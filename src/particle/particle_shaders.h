@@ -4836,34 +4836,45 @@ void main(){
        if(a < 0.005) discard;
        float wingU = fract(utag);
        vec3 col;
-        if(vAtlasColor != 0){
-          // v20f: 贴图直通 + 对比度增强 + 翅根暗化 + 伪光照
-          col = tc.rgb;
-          // 对比度增强: 拉开亮暗差距 (消除"塑料平涂"感)
-          float lum = dot(col, vec3(0.299, 0.587, 0.114));
-          col = mix(vec3(lum), col, 1.15); // 饱和度+15%
-          col = (col - 0.5) * 1.12 + 0.5;   // 对比度+12%
-          col = clamp(col, 0.0, 1.0);
-          // 翅根暗化 → 翅尖亮 (3D深度感)
-          float rootDark = smoothstep(0.0, 0.15, wingU);
-          col *= (0.80 + rootDark * 0.20);
-          // 伪光照: 从翅根右上方打光
-           float lit = mix(0.88, 1.06, (1.0 - abs(vUV.y - 0.5)) * (0.5 + wingU * 0.5));
-          col *= lit;
-          bool isTransparent = (isv==4 || isv==6 || isv==7);
-          if(isTransparent){
-           float edgeFade = pow(abs(vUV.y - 0.5) * 2.0, 3.0);
-            col += vec3(0.20, 0.25, 0.30) * edgeFade * 0.15;
-          }
-          // 闪蝶结构色虹彩
-          if(isv == 0){
-           float edgeGlow = pow(abs(vUV.y - 0.5) * 2.0, 4.0);
-           col += vec3(0.08, 0.12, 0.18) * edgeGlow * 0.25;
-          }
-          if(vGlow > 0.01){
-           col += tc.rgb * vGlow * 0.5;
-           col *= (0.7 + vBlink * 0.3);
-          }
+         if(vAtlasColor != 0){
+           // v21: 贴图直通 + 强对比度 + 结构色 + 深度光照
+           col = tc.rgb;
+           // 对比度增强 (消除"塑料平涂"感)
+           float lum = dot(col, vec3(0.299, 0.587, 0.114));
+           col = mix(vec3(lum), col, 1.25);  // 饱和度+25%
+           col = (col - 0.5) * 1.18 + 0.5;   // 对比度+18%
+           col = clamp(col, 0.0, 1.0);
+           // 翅根暗化 → 翅尖亮 (3D深度感)
+           float rootDark = smoothstep(0.0, 0.15, wingU);
+           col *= (0.75 + rootDark * 0.25);
+           // 伪光照: 中心亮, 边缘暗
+           float lit = mix(0.82, 1.10, (1.0 - abs(vUV.y - 0.5)) * (0.5 + wingU * 0.5));
+           col *= lit;
+           bool isTransparent = (isv==4 || isv==6 || isv==7);
+           if(isTransparent){
+            float edgeFade = pow(abs(vUV.y - 0.5) * 2.0, 3.0);
+             col += vec3(0.20, 0.25, 0.30) * edgeFade * 0.15;
+           }
+           // 闪蝶(isv==0): 结构色虹彩 — 基于位置的色相偏移+高光
+           if(isv == 0){
+            // 结构色: 蓝色随位置变化 (深蓝→青蓝→亮蓝)
+            float irid = sin(wingU * 6.0 + vUV.y * 4.0) * 0.5 + 0.5;
+            col.r *= 0.80 + irid * 0.15;
+            col.g *= 0.85 + irid * 0.20;
+            col.b *= 0.90 + irid * 0.15;
+            // 强高光带 (闪蝶标志: 中轴反光)
+            float edgeGlow = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 2.0);
+            col += vec3(0.05, 0.10, 0.20) * edgeGlow * 0.35;
+           }
+           // 甲虫(isv==5): 金属光泽
+           if(isv == 5){
+            float metalGloss = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 3.0);
+            col += vec3(0.15, 0.20, 0.12) * metalGloss * 0.4;
+           }
+           if(vGlow > 0.01){
+            col += tc.rgb * vGlow * 0.5;
+            col *= (0.7 + vBlink * 0.3);
+           }
         } else {
          // 自定义颜色模式
          float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
