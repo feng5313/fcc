@@ -763,7 +763,19 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 a *= 0.55f;
             }
 
-            // v20e: 有机边缘 — 噪声扰动产生不规则翅缘 + 更宽的渐变区
+            // v21: 伪3D凹凸光照 — 模拟鳞片粉末的立体感
+            // 翅面中轴亮(凸起反光), 边缘暗(凹陷阴影)
+            if (variant <= 3 || variant >= 8) { // 蝶类
+                float bumpGloss = 1.0f - fabsf(uy - 0.5f) * 1.8f;
+                bumpGloss = clampf(bumpGloss, 0.0f, 1.0f);
+                bumpGloss = pow(bumpGloss, 0.7f);
+                // 微噪声调制 (鳞片随机反光)
+                float bumpNoise = np.r01(30, 30) * 0.5f + np.r02(50, 50) * 0.3f + 0.2f;
+                r += bumpGloss * bumpNoise * 0.06f;
+                g += bumpGloss * bumpNoise * 0.07f;
+                b += bumpGloss * bumpNoise * 0.08f;
+            }
+            // 有机边缘 — 噪声扰动产生不规则翅缘
             if (wingD < 0.08f) {
                 float edgeNoise = np.r01(20, 20) * 0.3f + np.r02(40, 40) * 0.2f;
                 float edgeThresh = 0.03f + edgeNoise * 0.05f;
