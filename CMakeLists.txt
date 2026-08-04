@@ -293,8 +293,13 @@ if(EXISTS "${INSECT_WING_DIR}")
     else()
         message(STATUS "insect_wing_data.h: embedded from res/textures/*.png")
     endif()
-    # 与 fcc.jpg 同理: DEPENDS 指向源文件, 修改PNG时自动重新生成
-    file(GLOB INSECT_WING_PNGS CONFIGURE_DEPENDS "${INSECT_WING_DIR}/*.png")
+    # 与 fcc.jpg/firework_mp3 同理: DEPENDS 显式列出每个PNG源文件
+    # 中文文件名在CMake/MSBuild中可能编码异常 → 用相对路径+WORKING_DIRECTORY
+    set(INSECT_WING_PNGS
+        "${INSECT_WING_DIR}/凤蝶上翅.png" "${INSECT_WING_DIR}/凤蝶下翅.png"
+        "${INSECT_WING_DIR}/粉蝶上翅.png" "${INSECT_WING_DIR}/粉蝶下翅.png"
+        "${INSECT_WING_DIR}/斑蝶上翅.png" "${INSECT_WING_DIR}/斑蝶下翅.png"
+    )
     add_custom_command(
         OUTPUT "${INSECT_WING_HDR}"
         COMMAND python "${INSECT_WING_GEN}" --output "${INSECT_WING_HDR}"

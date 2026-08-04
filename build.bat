@@ -92,10 +92,6 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo === Regenerate embedded headers (fcc.jpg, insect wings, firework mp3) ===
-python "%~dp0res\gen_insect_wings.py" --output "%CD%\insect_wing_data.h"
-python "%~dp0res\gen_fcc_jpg.py" --output "%CD%\fcc_jpg.h"
-
 echo === Build (%BUILD_CONFIG%, parallel) ===
 cmake --build . --config %BUILD_CONFIG% -- /m
 if errorlevel 1 (
