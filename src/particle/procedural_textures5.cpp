@@ -353,30 +353,45 @@ static float scaleTexture(float ux, float uy, const NP& np, int variant) {
     }
 
     // 多频噪声叠加 — 模拟鳞片粉末的颗粒感
-    // Layer 1: 超高频 (~2px, 单鳞片级)
-    float n1 = np.r01(25, 25);
-    // Layer 2: 高频 (~4px, 鳞片群)
-    float n2 = np.r02(14, 14);
-    // Layer 3: 中频 (~8px, 鳞片带)
-    float n3 = np.r01(7, 7);
-    // Layer 4: 低频 (~30px, 大色域)
-    float n4 = np.r02(3, 3);
+    // v22f: 增加hash噪声层获取真正的高频细节 (Perlin在>0.3频率时太平滑)
 
-    // 加权合成: 高频权重最大
-    float scaleMod = (n1 - 0.5f) * amp * 1.8f
-                   + (n2 - 0.5f) * amp * 1.2f
-                   + (n3 - 0.5f) * amp * 0.7f
-                   + (n4 - 0.5f) * amp * 0.4f;
+    // Perlin层: 中低频色域变化
+    float n_mid = np.r01(8, 8);   // ~8px
+    float n_low = np.r02(3, 3);   // ~30px
 
-    // 像素级随机颗粒 (更高对比度的微亮点 — 模拟鳞片反光)
-    uint32_t h = (uint32_t)(np.px * 73856093u) ^ (uint32_t)(np.py * 19349663u);
-    h = (h ^ (h >> 13)) * 1274126177u;
-    h = (h ^ (h >> 16));
-    float grain = ((float)(h & 0x3FF) / 1023.0f - 0.5f) * 0.08f;
-    // 随机亮粒 (5%像素有额外亮点 — 模拟金属鳞片反光)
-    if ((h & 0xF) == 0) grain += 0.10f;
+    // Hash噪声: 1px无插值(锐利但低amplitude) + 中频插值 + Perlin低频
+    auto hashRaw = [](int x, int y, uint32_t s) -> float {
+        uint32_t h = (uint32_t)(x * 73856093u) ^ (uint32_t)(y * 19349663u) ^ s;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        h = (h ^ (h >> 16));
+        return (float)(h & 0xFFFF) / 65535.0f;
+    };
+    auto hashSmooth = [&](float fx, float fy, uint32_t s) -> float {
+        int xi = (int)floorf(fx), yi = (int)floorf(fy);
+        float u = fx - xi, v = fy - yi;
+        u = u*u*(3-2*u); v = v*v*(3-2*v);
+        float a = hashRaw(xi, yi, s), b = hashRaw(xi+1, yi, s);
+        float c = hashRaw(xi, yi+1, s), d = hashRaw(xi+1, yi+1, s);
+        return mixf(mixf(a,b,u), mixf(c,d,u), v);
+    };
+    // 1px: 无插值 (微粉末颗粒 — 低权重避免"磨砂"感)
+    float h1 = hashRaw(np.px, np.py, 0x12345);
+    // 3px: smoothstep插值 (鳞片级颗粒)
+    float h3 = hashSmooth(np.px/3.0f, np.py/3.0f, 0x67890);
+    // 6px: smoothstep插值 (中频)
+    float h6 = hashSmooth(np.px/6.0f, np.py/6.0f, 0xABCDE);
 
-    return clampf(1.0f + scaleMod + grain, 0.70f, 1.30f);
+    // 加权合成: 3px和6px为主(有机质感), 1px为辅(微颗粒)
+    float scaleMod = (h1 - 0.5f) * amp * 0.5f    // 微颗粒 (低权重)
+                   + (h3 - 0.5f) * amp * 1.0f    // 鳞片级 (主)
+                   + (h6 - 0.5f) * amp * 0.8f    // 中频
+                   + (n_mid - 0.5f) * amp * 0.5f // Perlin
+                   + (n_low - 0.5f) * amp * 0.3f;// Perlin低频
+
+    // 随机亮粒
+    if (h1 > 0.95f) scaleMod += 0.08f;
+
+    return clampf(1.0f + scaleMod, 0.60f, 1.40f);
 }
 
 // ============================================================================
