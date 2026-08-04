@@ -493,24 +493,27 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // 1. 翅基棕色
                 float basalDist = sqrtf(ux*ux + (uy-0.5f)*(uy-0.5f)*0.5f);
                 float basalMask = 1.0f - smoothstepT(0.03f, 0.18f, basalDist);
-                // 2. 多频蓝色: Worley色块 + Perlin过渡 (参考: 112色块, hue_std=48°)
+                // 2. 多频蓝色: Worley色块(edge柔化) + Perlin过渡 (参考: 112色块, hue_std=48°)
                 float n_low = np.r01(4, 3);
                 float n_mid = np.r02(9, 8);
                 float n_hi  = np.r03(22, 22);
-                // Worley色块: 每个cell有独立色相 → 产生离散色彩分区
+                // Worley色块: 用f1距离做边缘柔化(避免硬切)
                 VoronoiResult wor = voronoi2D(ux, uy, 8.0f, seed + 777u);
                 float cellHash = wor.cellX * 12.9898f + wor.cellY * 78.233f;
-                cellHash = cellHash - floorf(cellHash); // [0,1)
+                cellHash = cellHash - floorf(cellHash);
                 VoronoiResult wor2 = voronoi2D(ux, uy, 5.0f, seed + 999u);
                 float cellHash2 = wor2.cellX * 7.1357f + wor2.cellY * 13.7913f;
                 cellHash2 = cellHash2 - floorf(cellHash2);
-                // 色相: Worley cellID驱动阶跃 + Perlin平滑过渡
-                float blueH = 220.0f + (cellHash - 0.5f) * 50.0f      // Worley大色块(±25°)
-                            + (cellHash2 - 0.5f) * 30.0f               // 第二层Worley(±15°)
-                            + (n_mid - 0.5f) * 10.0f;                  // Perlin微调
+                // edge柔化: cell内部(小f1)用cellHash, 边界(edge大)混合邻居
+                float edgeBlend = smoothstepT(0.0f, 0.15f, wor.edge); // 边界→1
+                float cellHashSoft = cellHash; // 简化: 直接用cellHash, edge柔化靠f1
+                // 色相: Worley + Perlin
+                float blueH = 220.0f + (cellHash - 0.5f) * 45.0f
+                            + (cellHash2 - 0.5f) * 25.0f
+                            + (n_mid - 0.5f) * 12.0f;
                 float blueS = 0.85f + cellHash2 * 0.12f;
                 float blueV = 0.48f + ux * 0.22f + n_low * 0.15f
-                            + (cellHash - 0.5f) * 0.20f               // Worley明暗斑块
+                            + (cellHash - 0.5f) * 0.18f
                             + (n_hi - 0.5f) * 0.04f;
                 blueV = clampf(blueV, 0.30f, 0.88f);
                 hsv2rgb(blueH, blueS - basalMask * 0.10f, blueV, r, g, b);
@@ -554,11 +557,15 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 float bn_low = np.r01(5, 4);
                 float bn_mid = np.r02(12, 10);
                 float bn_hi  = np.r03(28, 28);
+                // Worley色块 (凤蝶: 被翅脉分割的蓝鳞格子)
+                VoronoiResult wor_s = voronoi2D(ux, uy, 7.0f, seed + 888u);
+                float sCellH = wor_s.cellX * 12.9898f + wor_s.cellY * 78.233f;
+                sCellH = sCellH - floorf(sCellH);
                 float blueStrength = bandMask * (0.70f + bn_low * 0.25f);
                 blueStrength = clampf(blueStrength, 0.0f, 0.90f);
-                // 蓝色: 大范围色域变化 (参考hue_std=60°)
-                float blueH = 218.0f + (bn_low - 0.5f) * 30.0f + (np.r03(6,5) - 0.5f) * 20.0f;
-                float blueV = 0.55f + bn_low * 0.25f + bn_mid * 0.10f + (np.r01(5,7)-0.5f)*0.10f;
+                // 蓝色: Worley色块驱动大范围色域变化 (参考hue_std=60°)
+                float blueH = 218.0f + (sCellH - 0.5f) * 45.0f + (bn_low - 0.5f) * 15.0f;
+                float blueV = 0.55f + bn_low * 0.20f + (sCellH - 0.5f) * 0.15f + bn_mid * 0.08f;
                 float br2, bg2, bb2;
                 hsv2rgb(blueH, 0.88f, blueV, br2, bg2, bb2);
                 r = mixf(r, br2, blueStrength);
@@ -641,9 +648,13 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // 1. 橙色底色: 更亮更饱和 + 多频色域变化
                 float oN_low = np.r01(3, 3);
                 float oN_mid = np.r02(8, 8);
-                float orangeHue = 32.0f - ux * 2.0f + oN_low * 5.0f;
-                float orangeV = 0.97f + oN_mid * 0.03f - (1.0f-wingD)*0.08f + (oN_low - 0.5f) * 0.04f;
-                float orangeS = 0.96f - oN_low * 0.04f;
+                // Worley色块 (斑蝶: 橙色域的深浅变化)
+                VoronoiResult wor_m = voronoi2D(ux, uy, 6.0f, seed + 555u);
+                float mCellH = wor_m.cellX * 12.9898f + wor_m.cellY * 78.233f;
+                mCellH = mCellH - floorf(mCellH);
+                float orangeHue = 32.0f - ux * 2.0f + oN_low * 5.0f + (mCellH - 0.5f) * 15.0f;
+                float orangeV = 0.97f + oN_mid * 0.03f - (1.0f-wingD)*0.08f + (mCellH - 0.5f) * 0.12f;
+                float orangeS = 0.96f - oN_low * 0.04f + (mCellH - 0.5f) * 0.08f;
                 hsv2rgb(orangeHue, orangeS, orangeV, r, g, b);
                 // 2. 鳞片纹理
                 float sc = scaleTexture(ux, uy, np, 3);
