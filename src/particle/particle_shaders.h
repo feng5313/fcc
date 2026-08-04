@@ -4831,10 +4831,10 @@ void main(){
        float wingU = fract(utag);
        vec3 col;
        if(vAtlasColor != 0){
-         // v12c: 纯贴图直通 — 蝴蝶翅膀是扁平的鳞片表面, 不应有3D曲率阴影
-         col = tc.rgb;
-         // 仅翅根极微暗化 (2%)
-         col *= (0.98 + smoothstep(0.0, 0.08, wingU) * 0.02);
+          // v20e: 贴图直通 + 翅根暗化 + 翅尖微亮 (3D深度感)
+          col = tc.rgb;
+          float rootDark = smoothstep(0.0, 0.15, wingU);
+          col *= (0.85 + rootDark * 0.15);
          bool isTransparent = (isv==4 || isv==6 || isv==7);
          if(isTransparent){
           // 透明翅: 仅边缘极微Fresnel

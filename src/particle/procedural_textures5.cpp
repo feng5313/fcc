@@ -312,12 +312,14 @@ static float voronoiVeins(float ux, float uy, const NP& np, float density, float
 // 3层Perlin叠加 + 像素级颗粒 = 天鹅绒/粉末质感
 // ============================================================================
 static float scaleTexture(float ux, float uy, const NP& np) {
-    // v20a: 极微弱鳞片颗粒 — 只在近距离可见, 渲染图不产生噪点感
-    uint32_t h = (uint32_t)(np.px * 73856093u) ^ (uint32_t)(np.py * 19349663u);
-    h = (h ^ (h >> 13)) * 1274126177u;
-    h = (h ^ (h >> 16));
-    float grain = ((float)(h & 0x3FF) / 1023.0f - 0.5f) * 0.02f;
-    return clampf(1.0f + grain, 0.99f, 1.01f);
+    // v20e: 方向性鳞片纹理 — 模拟真实蝴蝶鳞片行
+    // 真实鳞片: 沿翅脉方向排列成行, 像屋顶瓦片一样重叠
+    // 每行宽度~3-5像素, 带微弱亮度变化
+    float scaleRow = sinf(uy * 80.0f) * 0.5f + 0.5f;  // 行间距
+    scaleRow = pow(scaleRow, 3.0f);  // 尖锐化: 行间暗, 行中亮
+    float scaleVar = np.r01(12, 4) * 0.5f + 0.5f;  // 每个鳞片的微变化
+    float result = 1.0f + (scaleRow - 0.4f) * 0.06f * scaleVar;
+    return clampf(result, 0.94f, 1.06f);
 }
 
 // ============================================================================
@@ -718,9 +720,11 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 a *= 0.55f;
             }
 
-            // 边缘抗锯齿: 仅在最外缘3%处平滑 (v13: 更锐利)
-            if (wingD < 0.03f) {
-                float edgeFade = smoothstepT(wingD / 0.03f);
+            // v20e: 有机边缘 — 噪声扰动产生不规则翅缘 + 更宽的渐变区
+            if (wingD < 0.08f) {
+                float edgeNoise = np.r01(20, 20) * 0.3f + np.r02(40, 40) * 0.2f;
+                float edgeThresh = 0.03f + edgeNoise * 0.05f;
+                float edgeFade = smoothstepT(wingD / (edgeThresh + 0.02f));
                 a *= edgeFade;
             }
 
