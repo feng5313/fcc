@@ -498,7 +498,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 float n_mid = np.r02(9, 8);
                 float n_hi  = np.r03(22, 22);
                 // Worley色块: 用f1距离做边缘柔化(避免硬切)
-                VoronoiResult wor = voronoi2D(ux, uy, 8.0f, seed + 777u);
+                VoronoiResult wor = voronoi2D(ux, uy, 12.0f, seed + 777u);
                 float cellHash = wor.cellX * 12.9898f + wor.cellY * 78.233f;
                 cellHash = cellHash - floorf(cellHash);
                 VoronoiResult wor2 = voronoi2D(ux, uy, 5.0f, seed + 999u);
