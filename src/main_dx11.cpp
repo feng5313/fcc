@@ -2145,7 +2145,7 @@ int main(int argc, char **argv) {
           std::vector<PixelStats> topStats(10);
           for (int v = 0; v < 10; v++) {
             float tOpen = calcOpenTime(v);
-            renderInsect(topPx[v], v, -1.0f, 0.95f, 200.0f, vfxA, 0.6f, tOpen);
+            renderInsect(topPx[v], v, -1.0f, 0.95f, 600.0f, vfxA, 0.6f, tOpen);
             topStats[v] = analyzePixels(topPx[v].data(), kW, kH);
             float bw = topStats[v].bboxMaxX - topStats[v].bboxMinX + 1;
             float bh = topStats[v].bboxMaxY - topStats[v].bboxMinY + 1;

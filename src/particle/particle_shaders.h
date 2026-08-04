@@ -4818,79 +4818,43 @@ void main(){
       fragColor = vec4(col*a, a);
       return;
      }
-      // === 翅膀: 贴图纹理为主 (贴图已含翅脉/鳞片/色斑/边缘细节) ===
-      vec2 wingUV = vec2(fract(utag), vUV.y);
-      vec4 tc = vec4(1.0);
-      if(vTexIdx>=0 && vTexIdx<uAtlasCount){
-       vec4 aa = uAtlasUVs[vTexIdx];
-       vec2 auv = mix(aa.xy, aa.zw, wingUV);
-       tc = texture(uTextureAtlas, auv);
-      }
-      float a = tc.a * vColor.a * endFade * atmosW;
-      if(a < 0.005) discard;
-      float wingU = fract(utag);
-      float rootAO = smoothstep(0.0, 0.15, wingU);
-      float transmit = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 2.0);
-      // 翅面曲率: 中心凸起, 边缘薄 (模拟翅膀3D弯曲)
-      float wingCurve = 1.0 - pow(abs(vUV.y - 0.5) * 2.0, 2.5);  // 减弱边缘暗化
-      vec3 col;
-      if(vAtlasColor != 0){
-        // v10b: 忠实呈现贴图颜色, 不做饱和度/对比度增强 (贴图已是最终颜色)
-        float diffuse = vLight * 0.30 + 1.10;
-        diffuse *= (0.88 + wingCurve * 0.12);
-        vec3 texCol = tc.rgb;
-        col = texCol * diffuse;
-        // 透射 (翅膀薄处透过光线)
-        col += texCol * transmit * 0.12;
-        // 翅根AO
-        col *= (0.85 + rootAO * 0.15);
-
-        // === 物种特定翅膀光照 v3 (贴图色为主, 虹彩为辅) ===
-        bool isButterfly = (isv<=3 || isv==8 || isv==9);
-        bool isTransparent = (isv==4 || isv==6 || isv==7);
-        if(isButterfly){
-         // 虹彩: 基于翅膀曲率的微妙高光 (不覆盖贴图色)
-         float specMask = pow(wingCurve, 3.0) * (1.0 - transmit*0.5);
-         float specPow = pow(max(0.0, vLight), 2.5);
-         if(isv==0){
-          // 闪蝶: 结构色微闪烁 (保留贴图蓝色为主)
-          float angVar = sin(wingU*6.0 + vUV.y*4.0 + uTime*0.3) * 0.5 + 0.5;
-          vec3 iridCol = mix(vec3(0.3, 0.5, 0.9), vec3(0.5, 0.7, 1.0), angVar);
-          col += iridCol * specMask * specPow * 0.25;
-         } else {
-          // 其他蝴蝶: 仅微妙白光高光
-          vec3 specCol = vec3(0.85, 0.88, 0.92);
-          col += specCol * specMask * specPow * 0.10;
+       // === 翅膀: 贴图纹理绝对优先 (v12c: 完全平坦渲染) ===
+       vec2 wingUV = vec2(fract(utag), vUV.y);
+       vec4 tc = vec4(1.0);
+       if(vTexIdx>=0 && vTexIdx<uAtlasCount){
+        vec4 aa = uAtlasUVs[vTexIdx];
+        vec2 auv = mix(aa.xy, aa.zw, wingUV);
+        tc = texture(uTextureAtlas, auv);
+       }
+       float a = tc.a * vColor.a * endFade * atmosW;
+       if(a < 0.005) discard;
+       float wingU = fract(utag);
+       vec3 col;
+       if(vAtlasColor != 0){
+         // v12c: 纯贴图直通 — 蝴蝶翅膀是扁平的鳞片表面, 不应有3D曲率阴影
+         col = tc.rgb;
+         // 仅翅根极微暗化 (2%)
+         col *= (0.98 + smoothstep(0.0, 0.08, wingU) * 0.02);
+         bool isTransparent = (isv==4 || isv==6 || isv==7);
+         if(isTransparent){
+          // 透明翅: 仅边缘极微Fresnel
+          float edgeFade = pow(abs(vUV.y - 0.5) * 2.0, 3.0);
+          col += vec3(0.20, 0.25, 0.30) * edgeFade * 0.15;
          }
-        }
-        if(isTransparent){
-         // 透明翅(蜜蜂/蜻蜓/豆娘): 强Fresnel+清晰翅脉感
-         float fresnel = pow(1.0 - wingCurve, 2.0);
-         col += vec3(0.5, 0.65, 0.75) * fresnel * vLight * 0.35;
-         // 膜翅彩虹光
-         float irid2 = sin(wingU*25.0 + vUV.y*20.0 + uTime*2.0)*0.5+0.5;
-         col += vec3(0.2*irid2, 0.15, 0.2*(1.0-irid2)) * fresnel * 0.35;
-         // 蜻蜓/豆娘: 翅痣 (stigma) — 翅尖深色斑块
-         if((isv==6 || isv==7) && wingU > 0.65f && wingU < 0.78f && abs(vUV.y-0.5f) < 0.15f){
-          col *= 0.6;
-         }
-        }
-        // 自发光 (虚幻种类)
-        if(vGlow > 0.01){
-         col += tc.rgb * vGlow * 0.5;
-         col *= (0.7 + vBlink * 0.3);
-        }
-       } else {
-        // 自定义颜色模式
-        float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-        col = vColor.rgb * (0.45 + texLum * 0.55);
-        col *= (0.82 + rootAO * 0.18);
-        col += vColor.rgb * (1.0 - wingCurve) * 0.15;
          if(vGlow > 0.01){
-          col += vColor.rgb * vGlow * 0.3;
+          col += tc.rgb * vGlow * 0.5;
           col *= (0.7 + vBlink * 0.3);
          }
-        }
+        } else {
+         // 自定义颜色模式
+         float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+         col = vColor.rgb * (0.45 + texLum * 0.55);
+         col *= (0.92 + smoothstep(0.0, 0.08, wingU) * 0.08);
+          if(vGlow > 0.01){
+           col += vColor.rgb * vGlow * 0.3;
+           col *= (0.7 + vBlink * 0.3);
+          }
+         }
         // === 炫彩发光蝶(isv==8): 预生成循环worley发光光影 ===
        if(isv == 8){
         // 预生成循环worley: 8秒周期, 密度=15 (槽位158, 4帧循环)
