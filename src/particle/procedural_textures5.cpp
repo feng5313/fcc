@@ -584,10 +584,20 @@ static Texture decodeEmbeddedWingTexture(int variant) {
         return actualDstH;
     };
 
-    // 按宽度=256缩放, 前翅上半区后翅下半区
-    // FS使用固定v=0.5分界
-    blitWing(hindPx, hw, hh, 0, sz/2);        // 后翅: 下半区 y=[0,128)
-    blitWing(forePx, fw, fh, sz/2, sz/2);     // 前翅: 上半区 y=[128,256)
+    // 按宽度=256缩放, 前后翅垂直堆叠, 无裁剪
+    float foreScale = (float)sz / fw;
+    float hindScale = (float)sz / hw;
+    int foreH = (int)(fh * foreScale);
+    int hindH = (int)(hh * hindScale);
+    // 如果总高>sz, 等比缩小
+    if(foreH + hindH > sz) {
+        float shrink = (float)sz / (foreH + hindH);
+        foreH = (int)(foreH * shrink);
+        hindH = (int)(hindH * shrink);
+    }
+    // 后翅在底部 y=[0, hindH), 前翅在上方 y=[hindH, hindH+foreH)
+    blitWing(hindPx, hw, hh, 0, hindH);
+    blitWing(forePx, fw, fh, hindH, foreH);
 
     stbi_image_free(forePx);
     stbi_image_free(hindPx);
