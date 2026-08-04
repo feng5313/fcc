@@ -322,18 +322,26 @@ static float voronoiVeins(float ux, float uy, const NP& np, float density, float
     return clampf(veinMask, 0.0f, 1.0f);
 }
 
-// v21: 可见鳞片纹理 — 多层Perlin + 像素级颗粒
+// v21h: 可见鳞片纹理 — 瓦片状排列 + 多层Perlin + 像素级颗粒
+// 真实蝴蝶鳞片: 沿翅脉方向排列成行, 像屋顶瓦片一样重叠
+// 每行宽度约3-5像素, 带亮度变化
 static float scaleTexture(float ux, float uy, const NP& np) {
-    // 低频Perlin: 大尺度明暗变化 (模拟鳞片密度区域差异)
+    // 瓦片状鳞片行: 沿uy方向每隔约4像素一行 (在1024分辨率下)
+    // 行间距随ux变化 (翅根密, 翅尖疏)
+    float rowSpacing = 4.0f + ux * 2.0f;
+    float rowPhase = sinf(uy * 3.14159f * 2.0f / rowSpacing * 256.0f) * 0.5f + 0.5f;
+    rowPhase = pow(rowPhase, 2.5f); // 尖锐化: 行间暗, 行中亮
+    // 每个鳞片的微变化 (用噪声)
+    float scaleVar = np.r01(15, 5) * 0.5f + 0.5f;
+    float tileResult = 1.0f + (rowPhase - 0.35f) * 0.12f * scaleVar;
+    // 低频Perlin: 大尺度明暗变化
     float lowFreq = np.r01(3, 3) * 0.06f - 0.03f;
-    // 中频Perlin: 中等尺度纹理 (模拟鳞片行)
-    float midFreq = np.r02(8, 8) * 0.04f - 0.02f;
-    // 像素级高频: 每个鳞片的微变化
+    // 像素级高频: 微颗粒
     uint32_t h = (uint32_t)(np.px * 73856093u) ^ (uint32_t)(np.py * 19349663u);
     h = (h ^ (h >> 13)) * 1274126177u;
     h = (h ^ (h >> 16));
-    float grain = ((float)(h & 0x3FF) / 1023.0f - 0.5f) * 0.06f;
-    return clampf(1.0f + lowFreq + midFreq + grain, 0.90f, 1.10f);
+    float grain = ((float)(h & 0x3FF) / 1023.0f - 0.5f) * 0.04f;
+    return clampf(tileResult + lowFreq + grain, 0.85f, 1.15f);
 }
 
 // ============================================================================
