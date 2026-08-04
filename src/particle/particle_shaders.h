@@ -5009,6 +5009,8 @@ void main(){
         }
         // v41: 公共方向光照 — 翅膀也受vLight影响 (之前完全忽略!)
         col *= vLight;
+        // v41: 昆虫翅膀 — 应用菲涅耳散射
+        col = applyFresnelScatter(col);
         // v37: 昆虫翅膀 — 应用菲涅耳散射
        // v20b: 不透明翅膀物种输出不预乘alpha — 深色特征(黑边/翅脉)在黑底上可见!
        bool opaqueWing = (isv<=3 || isv==5 || isv==8 || isv==9);
