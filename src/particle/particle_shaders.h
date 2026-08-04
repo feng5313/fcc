@@ -4824,25 +4824,32 @@ void main(){
       fragColor = vec4(col*a, a);
       return;
      }
-       // === 翅膀: 贴图纹理绝对优先 (v29: 前翅/后翅动态分界) ===
-       // utag<1.0=前翅, utag>=1.0=后翅
-       // mesh: 前翅u=[0,1](0=翅根), 后翅u=[1,2](1=翅根) → fract后两者翅根都=0=贴图左
+       // === 翅膀: v30 mega-texture (6张PNG原样拼接256x512) ===
        float wingFu = fract(utag);
        bool isHindWing = (utag >= 1.0);
-       float wingV = vUV.y;
-       // v29: 内嵌PNG贴图按宽度=256缩放, 前后翅垂直堆叠, 分界线按species不同
        bool useEmbeddedLayout = (isv==1 || isv==2 || isv==3);
-       if(useEmbeddedLayout) {
-           // vb = hindH/256 (后翅占底部[0,vb], 前翅占上部[vb,1])
-           float vb = 0.5;
-           if(isv==1) vb = 0.5977;      // 凤蝶
-           else if(isv==2) vb = 0.5742; // 粉蝶
-           else if(isv==3) vb = 0.5312; // 斑蝶
-           wingV = isHindWing ? (vUV.y * vb) : (vb + vUV.y * (1.0 - vb));
-       }
-       vec2 wingUV = vec2(wingFu, wingV);
+       vec2 wingUV = vec2(wingFu, vUV.y);
        vec4 tc = vec4(1.0);
-       if(vTexIdx>=0 && vTexIdx<uAtlasCount){
+       if(useEmbeddedLayout) {
+           // mega-texture UV rects (hardcoded per species+wing)
+           vec4 wr;
+           if(isv==1) { // swallow
+               if(isHindWing) wr = vec4(0.0,0.0, 117.0/256.0, 170.0/512.0);
+               else           wr = vec4(117.0/256.0,0.0, 241.0/256.0, 120.0/512.0);
+           } else if(isv==2) { // pierid
+               if(isHindWing) wr = vec4(128.0/256.0,170.0/512.0, 1.0, 279.0/512.0);
+               else           wr = vec4(128.0/256.0,285.0/512.0, 1.0, 365.0/512.0);
+           } else { // monarch
+               if(isHindWing) wr = vec4(0.0,170.0/512.0, 128.0/256.0, 285.0/512.0);
+               else           wr = vec4(0.0,285.0/512.0, 128.0/256.0, 385.0/512.0);
+           }
+           if(vTexIdx>=0 && vTexIdx<uAtlasCount){
+            vec4 aa = uAtlasUVs[vTexIdx];
+            vec2 megaUV = mix(wr.xy, wr.zw, wingUV);
+            vec2 auv = mix(aa.xy, aa.zw, megaUV);
+            tc = texture(uTextureAtlas, auv);
+           }
+       } else if(vTexIdx>=0 && vTexIdx<uAtlasCount){
         vec4 aa = uAtlasUVs[vTexIdx];
         vec2 auv = mix(aa.xy, aa.zw, wingUV);
         tc = texture(uTextureAtlas, auv);

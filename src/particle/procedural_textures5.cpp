@@ -466,9 +466,9 @@ static void colorJitter(float& r, float& g, float& b, const NP& np, int variant,
 }
 
 // ============================================================================
-// 内嵌PNG翅膀贴图解码: 从内存PNG解码并合成到1024x1024 Texture
-// 布局: 上半区(前翅) + 下半区(后翅), 每半区左右镜像形成完整翅膀
-// UV映射与mesh addWing一致: u=[0,1]前翅, u=[1,2]后翅
+// v30: Mega-texture — 6张翅膀PNG原样(不缩放不旋转)拼入256x512
+// Shelf packing: 按高度降序排列
+// 翅根水平翻转到贴图左侧(u=0=翅根), PNG顶部翻转到贴图顶部(v大)
 // ============================================================================
 struct EmbeddedWing {
     const unsigned char* data;
@@ -476,131 +476,73 @@ struct EmbeddedWing {
 };
 
 #if HAS_INSECT_WING_PNG
-static Texture decodeEmbeddedWingTexture(int variant) {
-    // variant 1=凤蝶(swallow), 2=粉蝶(pierid), 3=斑蝶(monarch)
-    const char* species = nullptr;
-    switch(variant) {
-        case 1: species = "swallow"; break;
-        case 2: species = "pierid"; break;
-        case 3: species = "monarch"; break;
-        default: return Texture{};
-    }
+// 翅膀区域在mega-texture中的UV矩形 (256x512贴图, bottom-to-top)
+// 布局(y从底部0开始):
+//   Shelf0 y=[0,170): swallow_hind(117x170@0,0) + swallow_fore(124x120@117,0)
+//   Shelf1 y=[170,285): monarch_hind(128x115@0,170) + pierid_hind(128x109@128,170)
+//   Shelf2 y=[285,385): monarch_fore(128x100@0,285) + pierid_fore(128x80@128,285)
+// 归一化UV (u0,v0,u1,v1), v从底部开始:
+// v30 mega UV rects — FS中硬编码使用
+#define MEGA_W 256.0f
+#define MEGA_H 512.0f
+// swallow
+#define SW_FORE_U0 (117.0f/MEGA_W), (0.0f/MEGA_H)
+#define SW_FORE_U1 (241.0f/MEGA_W), (120.0f/MEGA_H)
+#define SW_HIND_U0 (0.0f/MEGA_W),   (0.0f/MEGA_H)
+#define SW_HIND_U1 (117.0f/MEGA_W), (170.0f/MEGA_H)
+// monarch
+#define MO_FORE_U0 (0.0f/MEGA_W),   (285.0f/MEGA_H)
+#define MO_FORE_U1 (128.0f/MEGA_W), (385.0f/MEGA_H)
+#define MO_HIND_U0 (0.0f/MEGA_W),   (170.0f/MEGA_H)
+#define MO_HIND_U1 (128.0f/MEGA_W), (285.0f/MEGA_H)
+// pierid
+#define PI_FORE_U0 (128.0f/MEGA_W), (285.0f/MEGA_H)
+#define PI_FORE_U1 (256.0f/MEGA_W), (365.0f/MEGA_H)
+#define PI_HIND_U0 (128.0f/MEGA_W), (170.0f/MEGA_H)
+#define PI_HIND_U1 (256.0f/MEGA_W), (279.0f/MEGA_H)
 
-    // 选择内嵌数据
-    EmbeddedWing foreWing{}, hindWing{};
-    #define SELECT_WING(sp, fw_data, fw_size, hw_data, hw_size) \
-        if(strcmp(species, sp) == 0) { \
-            foreWing = {fw_data, fw_size}; \
-            hindWing = {hw_data, hw_size}; \
-        }
-    SELECT_WING("swallow", insect_wing_swallow_fore_data, insect_wing_swallow_fore_size,
-                           insect_wing_swallow_hind_data,  insect_wing_swallow_hind_size)
-    SELECT_WING("pierid",  insect_wing_pierid_fore_data,  insect_wing_pierid_fore_size,
-                           insect_wing_pierid_hind_data,  insect_wing_pierid_hind_size)
-    SELECT_WING("monarch", insect_wing_monarch_fore_data, insect_wing_monarch_fore_size,
-                           insect_wing_monarch_hind_data, insect_wing_monarch_hind_size)
-    #undef SELECT_WING
+struct WingBlitInfo {
+    const unsigned char* data;
+    size_t size;
+    int dstX, dstY; // 目标位置(texture坐标, y从底部)
+};
 
-    if(!foreWing.data || !hindWing.data) return Texture{};
+static Texture generateWingMegaTexture() {
+    const int sz_w = 256, sz_h = 512;
+    Texture t = makeTex(sz_w, sz_h);
 
-    // 解码PNG
-    int fw, fh, fc, hw, hh, hc;
-    unsigned char* forePx = stbi_load_from_memory(foreWing.data, (int)foreWing.size, &fw, &fh, &fc, 4);
-    unsigned char* hindPx = stbi_load_from_memory(hindWing.data, (int)hindWing.size, &hw, &hh, &hc, 4);
-    if(!forePx || !hindPx) {
-        if(forePx) stbi_image_free(forePx);
-        if(hindPx) stbi_image_free(hindPx);
-        return Texture{};
-    }
-
-    // 合成到256x256: 上半区=前翅(fore), 下半区=后翅(hind)
-    // mesh UV: u=[0,1]单侧翅膀, v=[0,1]; v=0底部(后翅区), v=1顶部(前翅区)
-    // 不做左右镜像 — mesh已做双侧(addWing(-1)和addWing(+1)用同一UV)
-    // 翅根(u=0)对应身体侧, 翅尖(u=1)对应外侧
-    // 源PNG~128px, 放大到256约2倍, bilinear插值效果最优不浪费显存
-    const int sz = 256;
-    Texture t = makeTex(sz, sz);
-
-    // blitWing: 按宽度=256缩放(填满宽度), 高度按比例
-    // 前翅和后翅各占贴图一部分高度
-    auto blitWing = [&](unsigned char* src, int sw, int sh, int dstY0, int dstH) -> int {
-        // PNG: 左侧翅膀, 翅根在右(sx=sw-1), 翅尖在左(sx=0), 头朝上
-        // 按宽度=256缩放, 充分利用贴图空间
-        float scale = (float)sz / sw;  // 按宽度缩放
-        int dstW = sz;                  // 填满整个宽度
-        int actualDstH = (int)(sh * scale);
-        if(actualDstH > dstH) actualDstH = dstH; // 不超过分配高度
-        // 使用双线性插值 + 预乘alpha消除放大锯齿和暗边
-        for(int dy = 0; dy < actualDstH; dy++) {
-            // 垂直翻转: PNG顶→Texture高y(顶部), PNG底→Texture低y(底部)
-            float fy = (float)(actualDstH - 1 - dy) + 0.5f;
-            fy = fy / scale - 0.5f;
-            int sy0 = (int)floorf(fy);
-            float ty = fy - sy0;
-            int sy1 = sy0 + 1;
-            if(sy0 < 0) { sy0 = 0; ty = 0.0f; }
-            if(sy1 < 0) sy1 = 0;
-            if(sy0 >= sh) { sy0 = sh - 1; ty = 0.0f; }
-            if(sy1 >= sh) sy1 = sh - 1;
-            for(int dx = 0; dx < dstW; dx++) {
-                // 直接映射(不翻转): dx=0←PNG左(翅尖), dx=dstW-1←PNG右(翅根)
-                float fx = (dx + 0.5f) / scale - 0.5f;
-                int sx0 = (int)floorf(fx);
-                float tx = fx - sx0;
-                int sx1 = sx0 + 1;
-                if(sx0 < 0) { sx0 = 0; tx = 0.0f; }
-                if(sx1 < 0) sx1 = 0;
-                if(sx0 >= sw) { sx0 = sw - 1; tx = 0.0f; }
-                if(sx1 >= sw) sx1 = sw - 1;
-                int dstX = dx;
-                int dstYY = dstY0 + dy;
-                if(dstX < 0 || dstX >= sz || dstYY < 0 || dstYY >= sz) continue;
-                const unsigned char* sp00 = src + (sy0 * sw + sx0) * 4;
-                const unsigned char* sp01 = src + (sy0 * sw + sx1) * 4;
-                const unsigned char* sp10 = src + (sy1 * sw + sx0) * 4;
-                const unsigned char* sp11 = src + (sy1 * sw + sx1) * 4;
-                uint8_t* dp = t.pixel(dstX, dstYY);
-                // 双线性权重
-                float w00 = (1.0f - tx) * (1.0f - ty);
-                float w01 = tx * (1.0f - ty);
-                float w10 = (1.0f - tx) * ty;
-                float w11 = tx * ty;
-                // 预乘alpha插值: 先插值 alpha, 再插值 premultiplied RGB
-                float a00 = sp00[3] / 255.0f, a01 = sp01[3] / 255.0f;
-                float a10 = sp10[3] / 255.0f, a11 = sp11[3] / 255.0f;
-                float alpha = a00 * w00 + a01 * w01 + a10 * w10 + a11 * w11;
-                if(alpha < 0.003f) {
-                    dp[0] = dp[1] = dp[2] = dp[3] = 0;
-                } else {
-                    for(int c = 0; c < 3; c++) {
-                        float pm = sp00[c] * a00 * w00 + sp01[c] * a01 * w01 +
-                                   sp10[c] * a10 * w10 + sp11[c] * a11 * w11;
-                        dp[c] = (uint8_t)std::min(255.0f, pm / alpha + 0.5f);
-                    }
-                    dp[3] = (uint8_t)(alpha * 255.0f + 0.5f);
-                }
-            }
-        }
-        return actualDstH;
+    // 6张翅膀的blit信息
+    WingBlitInfo wings[6] = {
+        {insect_wing_swallow_hind_data,  insect_wing_swallow_hind_size,  0,   0  },
+        {insect_wing_swallow_fore_data,  insect_wing_swallow_fore_size,  117, 0  },
+        {insect_wing_monarch_hind_data,  insect_wing_monarch_hind_size,  0,   170},
+        {insect_wing_pierid_hind_data,   insect_wing_pierid_hind_size,   128, 170},
+        {insect_wing_monarch_fore_data,  insect_wing_monarch_fore_size,  0,   285},
+        {insect_wing_pierid_fore_data,   insect_wing_pierid_fore_size,   128, 285},
     };
 
-    // 按宽度=256缩放, 前后翅垂直堆叠, 无裁剪
-    float foreScale = (float)sz / fw;
-    float hindScale = (float)sz / hw;
-    int foreH = (int)(fh * foreScale);
-    int hindH = (int)(hh * hindScale);
-    // 如果总高>sz, 等比缩小
-    if(foreH + hindH > sz) {
-        float shrink = (float)sz / (foreH + hindH);
-        foreH = (int)(foreH * shrink);
-        hindH = (int)(hindH * shrink);
+    for(int wi = 0; wi < 6; wi++) {
+        int pw, ph, pc;
+        unsigned char* px = stbi_load_from_memory(wings[wi].data, (int)wings[wi].size,
+                                                   &pw, &ph, &pc, 4);
+        if(!px) continue;
+        int dx0 = wings[wi].dstX;
+        int dy0 = wings[wi].dstY;
+        // 原样拷贝(不缩放), 水平翻转(翅根PNG右→贴图左=u0=翅根)
+        // 垂直翻转(PNG顶sy=0→Texture顶dy=dy0+ph-1)
+        for(int y = 0; y < ph; y++) {
+            int dstY = dy0 + (ph - 1 - y); // 垂直翻转
+            if(dstY < 0 || dstY >= sz_h) continue;
+            for(int x = 0; x < pw; x++) {
+                int dstX = dx0 + (pw - 1 - x); // 水平翻转: 翅根→左
+                if(dstX < 0 || dstX >= sz_w) continue;
+                const unsigned char* sp = px + (y * pw + x) * 4;
+                uint8_t* dp = t.pixel(dstX, dstY);
+                dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+            }
+        }
+        stbi_image_free(px);
     }
-    // 后翅在底部 y=[0, hindH), 前翅在上方 y=[hindH, hindH+foreH)
-    blitWing(hindPx, hw, hh, 0, hindH);
-    blitWing(forePx, fw, fh, hindH, foreH);
-
-    stbi_image_free(forePx);
-    stbi_image_free(hindPx);
     return t;
 }
 #endif // HAS_INSECT_WING_PNG
@@ -609,12 +551,11 @@ static Texture decodeEmbeddedWingTexture(int variant) {
 Texture generateInsectVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
 
-    // v28: 凤蝶(1)/粉蝶(2)/斑蝶(3)使用内嵌真实翅膀PNG
+    // v30: 凤蝶(1)/粉蝶(2)/斑蝶(3)使用mega-texture (6张PNG原样拼接)
 #if HAS_INSECT_WING_PNG
     if (variant == 1 || variant == 2 || variant == 3) {
-        Texture t = decodeEmbeddedWingTexture(variant);
+        Texture t = generateWingMegaTexture();
         if (t.valid()) return t;
-        // 解码失败则回退到程序化 (不应发生)
     }
 #endif
 

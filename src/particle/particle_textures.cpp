@@ -338,7 +338,7 @@ static void initSlotDims() {
     s_slotDims[TEX_FROST] = {256, 256};
     s_slotDims[TEX_CRACK] = {256, 256};
     s_slotDims[TEX_PERLIN] = {256, 256};
-    for (int i = 0; i < TEX_INSECT_COUNT; i++) s_slotDims[TEX_INSECT_BASE + i] = {256, 256};
+    for (int i = 0; i < TEX_INSECT_COUNT; i++) s_slotDims[TEX_INSECT_BASE + i] = {256, 512};
 }
 
 void ParticleTextureManager::computeLayout() {
