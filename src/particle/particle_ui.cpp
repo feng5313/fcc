@@ -693,7 +693,7 @@ void ParticleUI::updateAndRender(float dt) {
         env.mouseWorldY = screenH_ * 0.5f - my;
         // 鼠标在窗口内: 检查坐标是否在屏幕范围内
         env.mouseInside = (mx >= 0.0f && my >= 0.0f && mx < (float)screenW_ && my < (float)screenH_);
-        // 吸引强度
+        // 吸引强度: mouseAttract_ 直接控制, 也在Insect选中时与vfxC_同步
         env.attractStrength = mouseAttract_;
         // 鼠标左键点击 (rising edge) → 散开冲量
         bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
@@ -1355,10 +1355,11 @@ void ParticleUI::renderUI() {
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s", _(u8"虚幻种类(炫彩蝶/小精灵)自发光强度"));
                     vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
-                    ImGui::SliderFloat(TI(u8"鼠标吸引", "##attract").c_str(), &mouseAttract_, -1.0f, 1.0f, "%.2f");
+                    ImGui::SliderFloat(TI(u8"鼠标吸引", "##attract").c_str(), &vfxC_, -1.0f, 1.0f, "%.2f");
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s", _(u8"负值驱散, 正值吸引, 0=无效果. 默认0.5"));
-                    mouseAttract_ = std::clamp(mouseAttract_, -1.0f, 1.0f);
+                    vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
+                    mouseAttract_ = vfxC_; // vfxC→mouseAttract: 统一参数通道
                     if (ImGui::Button(_(u8"散开!###scatter"))) {
                         scatterImpulse_ = 1.0f;
                     }

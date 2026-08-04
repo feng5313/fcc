@@ -722,16 +722,17 @@ static InsectParams getInsectParams(int variant) {
     const float S = 2.6316f;
     const int bodySeg = 10, bodyRings = 18, wingSubX = 8, wingSubY = 6;
     switch (variant) {
-        case 0: return {0.15f*S,0.025f*S,0.035f*S,0.030f*S, 0.38f*S,0.22f*S, 0.30f*S,0.18f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f}; // 闪蝶: 宽大圆翅
-        case 1: return {0.20f*S,0.024f*S,0.033f*S,0.028f*S, 0.40f*S,0.13f*S, 0.34f*S,0.10f*S, 0.18f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.1f, 0.0f}; // 凤蝶: 窄三角翅+长腹+尾突
-        case 2: return {0.13f*S,0.022f*S,0.030f*S,0.026f*S, 0.36f*S,0.20f*S, 0.28f*S,0.16f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.95f, 0.0f}; // 粉蝶: 中等圆翅
-        case 3: return {0.15f*S,0.025f*S,0.034f*S,0.029f*S, 0.40f*S,0.18f*S, 0.32f*S,0.15f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.05f, 0.0f}; // 斑蝶: 角度感翅
-        case 4: return {0.12f*S,0.038f*S,0.045f*S,0.042f*S, 0.24f*S,0.11f*S, 0.18f*S,0.09f*S, 0.10f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.7f, 0.3f}; // 蜜蜂: 粗短弯曲身体+短翅
-        case 5: return {0.11f*S,0.042f*S,0.052f*S,0.048f*S, 0.28f*S,0.18f*S, 0.24f*S,0.14f*S, 0.08f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.55f, 0.0f}; // 甲虫: 最粗短圆身
-        case 6: return {0.25f*S,0.016f*S,0.022f*S,0.018f*S, 0.50f*S,0.09f*S, 0.46f*S,0.07f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 2.0f, 0.0f}; // 蜻蜓: 极细长身+细长翅
-        case 7: return {0.22f*S,0.013f*S,0.018f*S,0.015f*S, 0.44f*S,0.07f*S, 0.40f*S,0.05f*S, 0.18f*S, bodySeg,bodyRings,wingSubX,wingSubY, 2.2f, 0.0f}; // 豆娘: 比蜻蜓更细
-        case 8: return {0.16f*S,0.024f*S,0.034f*S,0.029f*S, 0.44f*S,0.24f*S, 0.36f*S,0.19f*S, 0.16f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f}; // 炫彩蝶: 大翅带尖角
-        case 9: return {0.13f*S,0.020f*S,0.028f*S,0.024f*S, 0.38f*S,0.20f*S, 0.30f*S,0.16f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.9f, 0.0f}; // 小精灵: 瓣状翅
+        //              bodyLen  headR   thorR   abdR    foreLen foreWid hindLen hindWid antLen  seg  rings wSX wSY  aspect  curve
+        case 0: return {0.15f*S,0.025f*S,0.035f*S,0.030f*S, 0.42f*S,0.25f*S, 0.34f*S,0.20f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f}; // 闪蝶: 超大宽圆翅
+        case 1: return {0.22f*S,0.022f*S,0.030f*S,0.025f*S, 0.44f*S,0.14f*S, 0.38f*S,0.11f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.3f, 0.0f}; // 凤蝶: 窄三角翅+超长腹+尾突
+        case 2: return {0.13f*S,0.020f*S,0.028f*S,0.024f*S, 0.38f*S,0.22f*S, 0.30f*S,0.17f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.95f,0.0f}; // 粉蝶: 中等圆翅, 小巧
+        case 3: return {0.16f*S,0.024f*S,0.032f*S,0.028f*S, 0.42f*S,0.19f*S, 0.34f*S,0.16f*S, 0.15f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.05f,0.0f}; // 斑蝶: 角度翅, 橙黑配色
+        case 4: return {0.13f*S,0.040f*S,0.048f*S,0.045f*S, 0.22f*S,0.10f*S, 0.16f*S,0.08f*S, 0.10f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.6f, 0.4f}; // 蜜蜂: 超粗短弯曲身+极短翅
+        case 5: return {0.12f*S,0.045f*S,0.055f*S,0.050f*S, 0.26f*S,0.16f*S, 0.22f*S,0.12f*S, 0.08f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.45f,0.0f}; // 甲虫: 最圆胖身, 鞘翅
+        case 6: return {0.30f*S,0.014f*S,0.020f*S,0.016f*S, 0.54f*S,0.08f*S, 0.50f*S,0.06f*S, 0.22f*S, bodySeg,bodyRings,wingSubX,wingSubY, 2.8f, 0.0f}; // 蜻蜓: 超极细长身+细长翅
+        case 7: return {0.26f*S,0.011f*S,0.016f*S,0.013f*S, 0.48f*S,0.06f*S, 0.44f*S,0.04f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 3.0f, 0.0f}; // 豆娘: 比蜻蜓更细更优雅
+        case 8: return {0.17f*S,0.022f*S,0.032f*S,0.027f*S, 0.48f*S,0.26f*S, 0.40f*S,0.21f*S, 0.16f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f}; // 炫彩蝶: 超大翅带尖角
+        case 9: return {0.13f*S,0.018f*S,0.026f*S,0.022f*S, 0.40f*S,0.22f*S, 0.32f*S,0.17f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.9f, 0.0f}; // 小精灵: 瓣状翅
         default: return getInsectParams(0);
     }
 }

@@ -1023,9 +1023,9 @@ void ParticleSystem::update(float dt) {
             envUBO.typePhysics[i*4+3] = 0;
             envUBO.typeMass[i] = 1.0f;
         }
-        envUBO.typeBuoyancy[i] = 0.0f;  // 搴熷純, 缁熶竴鐢ㄨ礋璐ㄩ噺瀹炵幇娴姏
+        envUBO.typeBuoyancy[i] = 0.0f;
         // 昆虫(16): 复用废弃的 buoyancy 槽位传递 vfxA (翅膀频率) 到 CS 物理
-        if (i == (int)ParticleType::Insect && typeVfx_[i][3] >= 0.5f)
+        if (i == (int)ParticleType::Insect)
             envUBO.typeBuoyancy[i] = typeVfx_[i][0];
     }
 
