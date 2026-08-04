@@ -4840,9 +4840,9 @@ void main(){
            // v21: 贴图直通 + 强对比度 + 结构色 + 深度光照
            col = tc.rgb;
            // 对比度增强 (消除"塑料平涂"感)
-           float lum = dot(col, vec3(0.299, 0.587, 0.114));
-            col = mix(vec3(lum), col, 1.08);  // 饱和度+8% (原+25%太强放大色块边界)
-            col = (col - 0.5) * 1.05 + 0.5;   // 对比度+5% (原+18%)
+            float lum = dot(col, vec3(0.299, 0.587, 0.114));
+             col = mix(vec3(lum), col, 1.03);  // v23: 饱和度+3% (保持贴图原色)
+             col = (col - 0.5) * 1.02 + 0.5;   // v23: 对比度+2%
            col = clamp(col, 0.0, 1.0);
            // 翅根暗化 → 翅尖亮 (3D深度感)
            float rootDark = smoothstep(0.0, 0.15, wingU);
@@ -4855,17 +4855,20 @@ void main(){
             float edgeFade = pow(abs(vUV.y - 0.5) * 2.0, 3.0);
              col += vec3(0.20, 0.25, 0.30) * edgeFade * 0.15;
            }
-           // 闪蝶(isv==0): 结构色虹彩 — 基于位置的色相偏移+高光
-           if(isv == 0){
-            // 结构色: 蓝色随位置变化 (深蓝→青蓝→亮蓝)
-            float irid = sin(wingU * 6.0 + vUV.y * 4.0) * 0.5 + 0.5;
-            col.r *= 0.80 + irid * 0.15;
-            col.g *= 0.85 + irid * 0.20;
-            col.b *= 0.90 + irid * 0.15;
-            // 强高光带 (闪蝶标志: 中轴反光)
-            float edgeGlow = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 2.0);
-            col += vec3(0.05, 0.10, 0.20) * edgeGlow * 0.35;
-           }
+             // 闪蝶(isv==0): 结构色虹彩 — 强Fresnel金属光泽
+             if(isv == 0){
+              // Fresnel: 边缘色相偏移(青→紫) 模拟结构色角度依赖
+              float fresnel = pow(abs(vUV.y - 0.5) * 2.0, 3.0);
+              col.r *= 0.90 + fresnel * 0.25;
+              col.g *= 0.92 + fresnel * 0.05;
+              col.b *= 0.98 - fresnel * 0.08;
+              // 中轴强高光: 金属蓝反光带 (闪蝶标志)
+              float centerHi = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 1.8);
+              col += vec3(0.05, 0.12, 0.25) * centerHi * 0.45;
+              // 翅尖更亮 (结构色在翅尖最显著)
+              float tipGlow = smoothstep(0.3, 0.9, wingU);
+              col += vec3(0.02, 0.06, 0.12) * tipGlow * centerHi * 0.3;
+             }
            // 甲虫(isv==5): 金属光泽
            if(isv == 5){
             float metalGloss = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 3.0);
