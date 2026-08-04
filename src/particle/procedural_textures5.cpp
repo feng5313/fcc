@@ -603,7 +603,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
     }
 #endif
 
-    const int sz = 1024;
+    const int sz = 256;
     Texture t = makeTex(sz, sz);
     PerlinNoise2D noise1(seed + variant * 97u + 23u);
     PerlinNoise2D noise2(seed + variant * 53u + 7u);
