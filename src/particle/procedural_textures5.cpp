@@ -522,18 +522,22 @@ static Texture decodeEmbeddedWingTexture(int variant) {
     Texture t = makeTex(sz, sz);
 
     auto blitWing = [&](unsigned char* src, int sw, int sh, int dstY0, int dstH) {
-        // PNG布局: 翅根在右(sx=sw-1), 翅尖在左(sx=0)
-        // mesh UV: u=0=翅根(身体侧), u=1=翅尖
-        // 需要水平翻转: dstX=0←PNG右侧(翅根), dstX=dstW-1←PNG左侧(翅尖)
+        // PNG: 左侧翅膀, 翅根在右(sx=sw-1), 翅尖在左(sx=0), 头朝上
+        // 目标贴图: 翅根在右(=u大=身体侧), 翅尖在左(=u小)
+        // mesh UV已在addWing中翻转: u大=身体侧
+        // 所以直接映射, 不翻转: dstX=0←PNG左(翅尖), dstX=dstW-1←PNG右(翅根)
         // 使用双线性插值 + 预乘alpha消除放大锯齿和暗边
         float scale = (float)dstH / sh;
         int dstW = (int)(sw * scale);
         if(dstW > sz) dstW = sz;
-        int xOff = 0; // 翅根在dstX=0(xOff=0=贴图左边=身体侧)
-        if(dstW < sz) xOff = 0; // 从左开始, 翅根贴着身体
+        int xOff = 0; // 从左开始
         for(int dy = 0; dy < dstH; dy++) {
-            // 居中对齐采样: 中心偏移避免偏移锯齿
-            float fy = (dy + 0.5f) / scale - 0.5f;
+            // 垂直翻转: PNG顶→Texture高y(顶部), PNG底→Texture低y(底部)
+            // Texture是bottom-to-top: y=0=底部, y=max=顶部
+            // PNG是top-to-bottom: sy=0=顶部
+            // 所以 dy=0(dst底部) ← PNG底部(sy=sh-1), dy=max(dst顶部) ← PNG顶部(sy=0)
+            float fy = (float)(dstH - 1 - dy) + 0.5f;
+            fy = fy / scale - 0.5f;
             int sy0 = (int)floorf(fy);
             float ty = fy - sy0;
             int sy1 = sy0 + 1;
@@ -542,9 +546,8 @@ static Texture decodeEmbeddedWingTexture(int variant) {
             if(sy0 >= sh) { sy0 = sh - 1; ty = 0.0f; }
             if(sy1 >= sh) sy1 = sh - 1;
             for(int dx = 0; dx < dstW; dx++) {
-                // 水平翻转: dx=0→PNG右侧(翅根), dx=dstW-1→PNG左侧(翅尖)
-                float fx = (float)(dstW - 1 - dx) + 0.5f;
-                fx = fx / scale - 0.5f;
+                // 直接映射(不翻转): dx=0←PNG左(翅尖)
+                float fx = (dx + 0.5f) / scale - 0.5f;
                 int sx0 = (int)floorf(fx);
                 float tx = fx - sx0;
                 int sx1 = sx0 + 1;

@@ -1035,7 +1035,8 @@ ParticleMesh generateInsectMesh(int variant) {
         float yBot = rootY - wingWid * 0.55f;
         float yTop = rootY + wingWid * 0.55f;
         // UV: u从uvBase到uvBase+1, v从0到1
-        float u0 = uvBase, u1 = uvBase + 1.0f;
+        // v29c: 翻转u使贴图右=翅根(身体侧), 贴图左=翅尖
+        float u0 = uvBase + 1.0f, u1 = uvBase;
         // 正面 (朝上)
         addQuad(
             x0, yBot, 0, u0, 0,
