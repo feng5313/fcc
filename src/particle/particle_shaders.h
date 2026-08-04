@@ -2866,6 +2866,7 @@ uniform int uCurrentType;
 uniform float uTime;
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 uniform vec4 uTypeVfx[17]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (含type16昆虫)
+uniform vec3 uLightDir;   // v40: 公共方向光照 (x=roll°, y=pitch°, z=strength)
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
 out float vBlink;
@@ -3368,8 +3369,22 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
  if((type==11u||type==12u) && sat>0.04) litUse=min(lit, 0.78);
  vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,litUse,sat)*(1.0+litUse*0.35),alpha);
 }
-vec3 L=normalize(vec3(0.3,0.4,0.8));
-vLight=0.4+max(0.0,dot(rn,L))*0.6;
+// v40: 公共方向光照 — 从uLightDir(roll°,pitch°,strength)构建光源方向
+// 默认(0,0,1)→ L=normalize(0.3,0.4,0.8) 保持原始look
+{
+    float rollRad  = radians(uLightDir.x);
+    float pitchRad = radians(uLightDir.y);
+    float lStr     = clamp(uLightDir.z, 0.0, 2.0);
+    vec3 Lbase = vec3(0.3, 0.4, 0.8);
+    float cr = cos(rollRad), sr = sin(rollRad);
+    vec3 Lr = vec3(cr*Lbase.x - sr*Lbase.y, sr*Lbase.x + cr*Lbase.y, Lbase.z);
+    float cp = cos(pitchRad), sp = sin(pitchRad);
+    vec3 L = normalize(vec3(Lr.x, Lr.y*cp - Lr.z*sp, Lr.y*sp + Lr.z*cp));
+    float s01 = clamp(lStr, 0.0, 1.0);
+    float ambient = mix(0.7, 0.4, s01);
+    float dirAmt = 0.6 * lStr;
+    vLight = ambient + max(0.0, dot(rn, L)) * dirAmt;
+}
 vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
 // v40: 传法线到FS, per-fragment计算菲涅耳 (消除棋盘纹)
 vNormal = rn;

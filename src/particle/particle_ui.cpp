@@ -739,6 +739,8 @@ void ParticleUI::updateAndRender(float dt) {
             g_particleSystem->setFresnel(0, 0, 0, 0); // 关闭
         }
     }
+    // v40: 公共方向光照 — 每帧同步到粒子系统
+    g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
 
     // ImageArea FBO 已裁到图片, 无需再 scissor
     if (g_particleTextures)
@@ -1464,23 +1466,7 @@ void ParticleUI::renderUI() {
                 ImGui::SliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
                 float vfxCMax = isRipple ? 1.0f : 1.5f;
                 ImGui::SliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.2f");
-                // 棉花白云光照方向 (仅 Steam 类型)
-                if (pt == ParticleType::Steam) {
-                    ImGui::Separator();
-                    ImGui::SliderFloat(TI(_(u8"光照方向"), "##lightRoll").c_str(), &lightDirRoll_, 0.0f, 360.0f, "%.0f°");
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", _(u8"光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"));
-                    ImGui::SliderFloat(TI(_(u8"光照俯仰"), "##lightPitch").c_str(), &lightDirPitch_, 0.0f, 360.0f, "%.0f°");
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", _(u8"光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"));
-                    ImGui::SliderFloat(TI(_(u8"光照强度"), "##lightStr").c_str(), &lightDirStr_, 0.0f, 2.0f, "%.2f");
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", _(u8"0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"));
-                    // 同步到粒子系统
-                    if (g_particleSystem) {
-                        g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
-                    }
-                }
+                // v40: 光照设置已移到公共区域（菲涅耳散射下方）
                 if (pt == ParticleType::Firework) {
                     if (fwMaxRandomKinds_ < 1) fwMaxRandomKinds_ = 1;
                     if (fwMaxRandomKinds_ > 10) fwMaxRandomKinds_ = 10;
@@ -1621,6 +1607,24 @@ void ParticleUI::renderUI() {
                 ImGui::SliderFloat(TI(u8"散射强度", "##fresnelStr").c_str(), &fresnelStrength_, 0.0f, 1.0f, "%.2f");
             } else if (fresnelMode_ == 1) {
                 ImGui::TextColored(ImVec4(0.529f, 0.808f, 0.922f, 0.8f), "%s", _(u8"  天蓝色"));
+            }
+        }
+
+        // v40: 公共方向光照 — 所有粒子类型共享
+        {
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), "%s", _(u8"方向光照"));
+            ImGui::SliderFloat(TI(_(u8"水平角度"), "##lightRoll").c_str(), &lightDirRoll_, 0.0f, 360.0f, "%.0f°");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _(u8"光源水平旋转 0-360°, 控制亮面朝向"));
+            ImGui::SliderFloat(TI(_(u8"俯仰角度"), "##lightPitch").c_str(), &lightDirPitch_, 0.0f, 360.0f, "%.0f°");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _(u8"光源俯仰 0-360°, 0=默认, 90=水平侧光, 180=逆向"));
+            ImGui::SliderFloat(TI(_(u8"光照强度"), "##lightStr").c_str(), &lightDirStr_, 0.0f, 2.0f, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _(u8"0=纯环境光, 1=默认立体感, 2=强高光阴影"));
+            if (g_particleSystem) {
+                g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
             }
         }
 
@@ -1927,6 +1931,10 @@ ParticleSettings ParticleUI::getSettings() const {
     s.fresnelMode = fresnelMode_;
     s.fresnelR = fresnelR_; s.fresnelG = fresnelG_; s.fresnelB = fresnelB_;
     s.fresnelStrength = fresnelStrength_;
+    // v40: 公共方向光照
+    s.lightDirRoll = lightDirRoll_;
+    s.lightDirPitch = lightDirPitch_;
+    s.lightDirStr = lightDirStr_;
     return s;
 }
 
@@ -1973,6 +1981,10 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     fresnelMode_ = s.fresnelMode;
     fresnelR_ = s.fresnelR; fresnelG_ = s.fresnelG; fresnelB_ = s.fresnelB;
     fresnelStrength_ = s.fresnelStrength;
+    // v40: 公共方向光照
+    lightDirRoll_ = s.lightDirRoll;
+    lightDirPitch_ = s.lightDirPitch;
+    lightDirStr_ = s.lightDirStr;
     // 旧存档仅有 vfxE 色相: 重建 RGB
     if (s.selectedType == (int)ParticleType::Lightning &&
         s.glowR == 0.2196f && s.glowG == 0.7412f && s.glowB == 0.9725f && s.vfxE > 1.0f) {
@@ -3223,6 +3235,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         else
             g_particleSystem->setFresnel(0, 0, 0, 0);
     }
+    // v40: autotest路径也要设光照参数
+    g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
 
     // === 渲染 (单次, 用于像素读取) ===
     g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());
