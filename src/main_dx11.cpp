@@ -2127,6 +2127,8 @@ int main(int argc, char **argv) {
             logBoth2("  导出 insect_tex_%s.bmp (%dx%d) 可见像素=%d\n", insectNamesEn[v], tw, th, nz);
           }
         }
+        // v29g: 导出实际渲染采样的完整atlas贴图 (tex.png)
+        particles::g_particleTextures->saveAtlasPNG("temp\\tex.png");
 
         logBoth2("\n========== 昆虫粒子全面渲染验证 ==========\n");
         logBoth2("底图: temp\\black.bmp | 渲染: %dx%d | 粒子类型: 16 (Insect)\n", kW, kH);

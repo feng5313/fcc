@@ -4826,6 +4826,7 @@ void main(){
      }
        // === 翅膀: 贴图纹理绝对优先 (v29: 前翅/后翅动态分界) ===
        // utag<1.0=前翅, utag>=1.0=后翅
+       // mesh: 前翅u=[0,1](0=翅根), 后翅u=[1,2](1=翅根) → fract后两者翅根都=0=贴图左
        float wingFu = fract(utag);
        bool isHindWing = (utag >= 1.0);
        float wingV = vUV.y;

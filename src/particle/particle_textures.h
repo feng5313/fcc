@@ -121,6 +121,8 @@ public:
     int getAtlasCount() const { return (int)atlas_.entries.size(); }
 
     void saveAtlasPNGs(const char* dir) const;
+    // v29g: 导出实际atlas纹理PNG (验证用)
+    void saveAtlasPNG(const char* path) const;
 
     // 测试接口: 读取atlas中指定slot的像素数据(RGBA)
     // w/h=slot尺寸, stride=atlas行宽(用于像素寻址: px[(y*stride+x)*4])

@@ -859,6 +859,21 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // stb_image_write声明 (实现已在test_runner.cpp中)
 #include "stb_image_write.h"
 
+// v29g: 导出实际渲染采样的完整atlas贴图 (供验证)
+void saveAtlasToPNG(const char* path) {
+    if (!g_particleTextures) return;
+    g_particleTextures->saveAtlasPNG(path);
+}
+
+void ParticleTextureManager::saveAtlasPNG(const char* path) const {
+    if (!atlas_.texture.valid()) return;
+    // atlas数据bottom-to-top, 直接输出
+    stbi_write_png(path, atlas_.texture.width, atlas_.texture.height, 4,
+                   atlas_.texture.data.data(), atlas_.texture.width * 4);
+    dbgPrint("[particle_tex] 导出实际atlas贴图: %s (%dx%d)\n",
+             path, atlas_.texture.width, atlas_.texture.height);
+}
+
 void ParticleTextureManager::saveAtlasPNGs(const char* dir) const {
     if (!atlas_.texture.valid()) return;
     // 1. 保存完整atlas

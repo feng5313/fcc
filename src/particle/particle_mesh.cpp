@@ -1033,8 +1033,10 @@ ParticleMesh generateInsectMesh(int variant) {
         float x0 = 0, x1 = dirX * wingLen * 1.1f;
         float yBot = rootY - wingWid * 0.55f;
         float yTop = rootY + wingWid * 0.55f;
-        // v29c: 翻转u使贴图右=翅根(身体侧), 贴图左=翅尖
-        float u0 = uvBase + 1.0f, u1 = uvBase;
+        // UV: u从uvBase到uvBase+1, v从0到1
+        // 前翅uvBase=0 → u∈[0,1], 后翅uvBase=1 → u∈[1,2]
+        // u=uvBase(小)=翅根(身体侧), u=uvBase+1(大)=翅尖
+        float u0 = uvBase, u1 = uvBase + 1.0f;
         // camber: 微弧度, 翅膀中央微凸 (0.08×wingWid)
         float camber = wingWid * 0.08f;
         int gX = 8, gY = 4; // 细分网格
