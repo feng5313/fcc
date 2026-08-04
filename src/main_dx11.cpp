@@ -2117,14 +2117,14 @@ int main(int argc, char **argv) {
           int tw = 0, th = 0, stride = 0;
           const unsigned char* px = particles::g_particleTextures->getSlotPixels(insectBase + v, tw, th, stride);
           if (px && tw > 0 && th > 0) {
-            char bmpPath[256]; snprintf(bmpPath, sizeof(bmpPath), "temp\\insect_tex_%s.bmp", insectNames[v]);
+            char bmpPath[256]; snprintf(bmpPath, sizeof(bmpPath), "temp\\insect_tex_%s.bmp", insectNamesEn[v]);
             std::vector<unsigned char> tmp((size_t)tw * th * 4);
             for (int y = 0; y < th; y++)
               memcpy(&tmp[(size_t)y * tw * 4], &px[(size_t)y * stride * 4], (size_t)tw * 4);
             saveCloudBMP(bmpPath, tmp.data(), tw, th);
             int nz = 0;
             for (int i = 0; i < tw * th * 4; i += 4) if (tmp[i+3] > 5) nz++;
-            logBoth2("  导出 insect_tex_%s.bmp (%dx%d) 可见像素=%d\n", insectNames[v], tw, th, nz);
+            logBoth2("  导出 insect_tex_%s.bmp (%dx%d) 可见像素=%d\n", insectNamesEn[v], tw, th, nz);
           }
         }
 
