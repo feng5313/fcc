@@ -3656,6 +3656,24 @@ float perlin3D(vec3 p){
  mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);
 }
 float fbm3(vec3 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*perlin3D(p);p=p*2.11+vec3(1.7,9.2,2.3);a*=0.5;}return v;}
+
+// v39: GPU程序化Normal Map — FBM Perlin(有机凸起) + Worley(细胞结构) → 高度场,
+// dFdx/dFdy屏幕梯度推导法线, 仅需1次噪音采样
+// 返回: x=diffuse调制(0.7~1.15), y=spec高光(0~1), z=height(0~1)
+vec3 proceduralNormalLight(vec2 uv, float seed, float perlinScale, float worleyScale,
+                           float strength, float worleyWeight) {
+    float so = seed * 0.01;
+    float hPerlin = fbm3(vec3(uv * perlinScale, so));
+    float hWorley = 1.0 - worley2D(uv * worleyScale, 1.0).x;
+    float h = mix(hPerlin, hWorley, worleyWeight);
+    float dhx = dFdx(h);
+    float dhy = dFdy(h);
+    vec3 N = normalize(vec3(-dhx * strength, -dhy * strength, 1.0));
+    float diff = N.z * 0.5 + 0.5;
+    float spec = pow(max(0.0, N.z), 8.0) * 0.3;
+    return vec3(mix(0.7, 1.15, diff), spec, h * 0.5 + 0.5);
+}
+
 vec3 domainWarp(vec3 p,float s){return p+s*vec3(fbm3(p),fbm3(p+17.1),fbm3(p+31.4));}
 vec3 blackbodyApprox(float t){
  t=clamp(t,0.0,1.0);
@@ -4958,6 +4976,16 @@ void main(){
         vec3 fairyCol = fshsl(hue2, 0.7, 0.7) * fairyGlow * 0.4;
         col += fairyCol;
        }
+       // v39: 昆虫翅膀 Normal Map — Worley(鳞片/细胞结构) + Perlin(翅脉凸起)
+       {
+           float ps = 40.0, ws = 30.0, ww = 0.6;
+           if(isv == 4) { ps = 50.0; ws = 35.0; }      // 蜜蜂: 更密
+           else if(isv == 5) { ps = 30.0; ws = 20.0; ww = 0.3; } // 甲虫: 金属光泽少Worley
+           else if(isv == 6 || isv == 7) { ps = 60.0; ws = 45.0; ww = 0.5; } // 蜻蜓/豆娘: 密翅脉
+           vec3 nmap = proceduralNormalLight(wingUV, vSeed, ps, ws, 2.0, ww);
+           col *= nmap.x;
+           col += vec3(1.0, 0.95, 0.90) * nmap.y * 0.3;
+       }
        // v37: 昆虫翅膀 — 应用菲涅耳散射
        col = applyFresnelScatter(col);
        // v20b: 不透明翅膀物种输出不预乘alpha — 深色特征(黑边/翅脉)在黑底上可见!
@@ -5031,6 +5059,12 @@ void main(){
          bodyCol += vColor.rgb * vRim * 0.3;
         }
        if(vGlow>0.01) bodyCol*=(0.8+vBlink*0.2);
+       // v39: 昆虫身体 Normal Map — Perlin(体节毛绒凸起)
+       {
+           vec3 bnmap = proceduralNormalLight(vec2(bodyPos, vUV.y), vSeed, 35.0, 25.0, 1.5, 0.3);
+           bodyCol *= bnmap.x;
+           bodyCol += vec3(0.9, 0.85, 0.75) * bnmap.y * 0.2;
+       }
        // v37: 昆虫身体 — 应用菲涅耳散射
        bodyCol = applyFresnelScatter(bodyCol);
        fragColor=vec4(bodyCol*bodyA,bodyA);
@@ -5175,13 +5209,22 @@ void main(){
  }else if(vGlow>0.0){
   if(vAtlasColor!=0){col=tc.rgb;col*=(0.5+vBlink*0.5);col+=tc.rgb*vGlow*0.3;}
   else{float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));col=vColor.rgb*texLum;col=mix(col,col*tc.rgb*1.5,0.25);col*=(0.5+vBlink*0.5);col+=vColor.rgb*vGlow*0.3;}
- }else{
-  if(vAtlasColor!=0){col=tc.rgb*(vLight+vRim)*1.15;}
-  else{float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));col=vColor.rgb*(0.25+texLum*0.75)*(vLight+vRim);col=mix(col,tc.rgb*vColor.rgb*2.0,0.3);}
- }
- // v37: 叶/瓣/纸等实体mesh — 应用菲涅耳散射
- col = applyFresnelScatter(col);
- fragColor=vec4(col*a,a);
+  }else{
+   if(vAtlasColor!=0){col=tc.rgb*(vLight+vRim)*1.15;}
+   else{float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));col=vColor.rgb*(0.25+texLum*0.75)*(vLight+vRim);col=mix(col,tc.rgb*vColor.rgb*2.0,0.3);}
+  }
+  // v39: 叶/瓣 Normal Map — Perlin(叶面凸起) + Worley(细胞结构)
+  if(vType==0u || vType==1u) {
+      float ps = (vType==0u) ? 20.0 : 25.0;  // 叶子Perlin频率
+      float ws = (vType==0u) ? 15.0 : 18.0;  // 叶子Worley频率
+      float ww = (vType==0u) ? 0.4 : 0.5;    // 叶子Worley权重
+      vec3 nmap = proceduralNormalLight(uv, vSeed, ps, ws, 2.5, ww);
+      col *= nmap.x;                     // 漫反射调制
+      col += vec3(1.0, 0.98, 0.95) * nmap.y * 0.4; // 高光
+  }
+  // v37: 叶/瓣/纸等实体mesh — 应用菲涅耳散射
+  col = applyFresnelScatter(col);
+  fragColor=vec4(col*a,a);
 }
 )GLSL";
 
