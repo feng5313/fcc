@@ -904,8 +904,8 @@ ParticleMesh generateInsectMesh(int variant) {
     // === 6条腿: 3对, 胸部附着, 膝关节弯曲, 细锥形 ===
     // 昆虫标准: 前足/中足/后足各1对, 附着在胸部不同位置
     {
-        const float legR0 = 0.0035f * 2.6316f;   // 腿根部半径
-        const float legLen = ip.bodyThoraxR * 1.8f; // 腿长随胸径变化
+        const float legR0 = 0.0055f * 2.6316f;   // 腿根部半径 (增粗57%提升可见度)
+        const float legLen = ip.bodyThoraxR * 2.0f; // 腿长随胸径变化
         // 3对腿的附着Y位置 (前足靠头, 后足靠腹)
         float legYs[3] = {
             bodyNeckY - (bodyNeckY - bodyWaistY) * 0.25f,  // 前足
@@ -932,7 +932,7 @@ ParticleMesh generateInsectMesh(int variant) {
                 float tibiaEndZ = femurEndZ - tibiaLen * 0.7f;
                 float tibiaEndY = femurEndY - tibiaLen * 0.25f;
                 // 股节: 4面锥管
-                int legSides = 4;
+                int legSides = 6;  // 6面管 (从4面升级, 更圆滑)
                 for (int s = 0; s < legSides; s++) {
                     float a0 = (float)s / legSides * 6.28318f;
                     float a1 = (float)(s+1) / legSides * 6.28318f;
@@ -962,12 +962,18 @@ ParticleMesh generateInsectMesh(int variant) {
         }
     }
 
-    // === 复眼: 头部两侧半球 ===
+    // === 复眼: 头部两侧半球 (UV=4.0: FS复眼阈值) ===
+    // 蜻蜓/豆娘: 复眼巨大占头部大部分 (物种标志特征)
     {
-        const float eyeR = ip.bodyHeadR * 0.7f;
-        const float eyeCx = ip.bodyHeadR * 0.6f; // X偏移: 在头部两侧
-        const float eyeCy = bodyHeadY - ip.bodyHeadR * 0.3f;
-        const int eyeBands = 3, eyeSlices = 6;
+        // Per-variant eye size: 蜻蜓目复眼极大
+        float eyeSizeMul = 0.7f;  // 默认
+        if (variant == 6 || variant == 7) eyeSizeMul = 1.6f;  // 蜻蜓/豆娘: 巨大复眼
+        else if (variant == 5) eyeSizeMul = 0.9f;  // 甲虫: 中等
+        else if (variant == 4) eyeSizeMul = 0.75f; // 蜜蜂: 略大
+        const float eyeR = ip.bodyHeadR * eyeSizeMul;
+        const float eyeCx = ip.bodyHeadR * 0.55f;
+        const float eyeCy = bodyHeadY - ip.bodyHeadR * 0.2f;
+        const int eyeBands = 5, eyeSlices = 10;
         for (int side = 0; side < 2; side++) {
             float dirX = (side == 0) ? -1.0f : 1.0f;
             for (int band = 0; band < eyeBands; band++) {
@@ -978,12 +984,13 @@ ParticleMesh generateInsectMesh(int variant) {
                 for (int sl = 0; sl < eyeSlices; sl++) {
                     float th0 = (float)sl / eyeSlices * 6.28318f;
                     float th1 = (float)(sl+1) / eyeSlices * 6.28318f;
+                    // UV=4.0 → FS复眼分支 (之前2.7被误判为腿!)
                     addQuad(
-                        dirX*(eyeCx + r0*cosf(th0)), eyeCy + ry0, r0*sinf(th0), 2.7f, 0.0f,
-                        dirX*(eyeCx + r1*cosf(th0)), eyeCy + ry1, r1*sinf(th0), 2.7f, 0.2f,
-                        dirX*(eyeCx + r1*cosf(th1)), eyeCy + ry1, r1*sinf(th1), 2.7f, 0.2f,
-                        dirX*(eyeCx + r0*cosf(th1)), eyeCy + ry0, r0*sinf(th1), 2.7f, 0.0f,
-                        dirX*cosf(th0), sinf(phi0)*0.3f, sinf(th0)
+                        dirX*(eyeCx + r0*cosf(th0)), eyeCy + ry0, r0*sinf(th0), 4.0f, 0.0f,
+                        dirX*(eyeCx + r1*cosf(th0)), eyeCy + ry1, r1*sinf(th0), 4.0f, 0.2f,
+                        dirX*(eyeCx + r1*cosf(th1)), eyeCy + ry1, r1*sinf(th1), 4.0f, 0.2f,
+                        dirX*(eyeCx + r0*cosf(th1)), eyeCy + ry0, r0*sinf(th1), 4.0f, 0.0f,
+                        dirX*cosf(th0), sinf(phi0)*0.5f + 0.3f, sinf(th0)
                     );
                 }
             }
@@ -1015,9 +1022,9 @@ ParticleMesh generateInsectMesh(int variant) {
                 float yTop0 = rootY + halfW0 + ls0;
                 float yBot1 = rootY - halfW1 + ts1;
                 float yTop1 = rootY + halfW1 + ls1;
-                // 翅膀微曲(Z方向弧度, 模拟自然弯曲)
-                float zBow0 = sinf(t0 * 3.14159f) * wingWid * 0.08f * (s0+s1)*0.5f;
-                float zBow1 = sinf(t1 * 3.14159f) * wingWid * 0.08f * (s0+s1)*0.5f;
+                // 翅膀曲率(Z方向弧度, 模拟自然弯曲) — 增大至15%提升3D感
+                float zBow0 = sinf(t0 * 3.14159f) * wingWid * 0.15f * (s0+s1)*0.5f;
+                float zBow1 = sinf(t1 * 3.14159f) * wingWid * 0.15f * (s0+s1)*0.5f;
                 addQuad(
                     x0, yBot0, zBow0, uvBase + t0, s0,
                     x1, yBot1, zBow1, uvBase + t1, s0,

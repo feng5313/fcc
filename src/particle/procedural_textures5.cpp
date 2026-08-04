@@ -226,13 +226,10 @@ static float wingVeins(float ux, float uy, const NP& np, float density, float th
         float frac = (float)k / (float)(nSeg2 - 1);
         float startY = cellY0 + frac * (cellY1 - cellY0);
         float tipY = 0.04f + frac * 0.92f;
-        // 有机弯曲: 中间凸起或凹陷
+        // 有机弯曲: 确定性曲线 (不用噪声, 避免锯齿)
         float bendAmt = 0.08f + 0.06f * sinf(frac * 5.5f + 1.7f);
         float bendDir = (frac > 0.5f ? 1.0f : -1.0f);
         float ctrlY = mixf(startY, tipY, 0.5f) + bendAmt * bendDir;
-        // 噪声扰动
-        float noiseBend = np.r01((int)(frac * 20) + 3, 5) * 0.04f - 0.02f;
-        ctrlY += noiseBend;
         float t = clampf((ux - cellX1) / (1.0f - cellX1), 0, 1);
         if (t <= 0.001f) continue;
         float omt = 1.0f - t;
@@ -265,13 +262,39 @@ static float wingVeins(float ux, float uy, const NP& np, float density, float th
 }
 
 // ============================================================================
-// 鳞片微纹理 v5: 极细腻, 不产生可见噪点/扫描线
-// 只在近处观察时提供微弱的粉末质感
+// 鳞片微纹理 v7: 像素级鳞片颗粒 + 瓦片排列
+// 真实蝴蝶翅膀: 鳞片像屋顶瓦片重叠, 产生粉末光泽
+// 返回亮度乘数 [0.70, 1.25]
 static float scaleTexture(float ux, float uy, const NP& np) {
-    // 极低幅度多频段噪声 (最终幅度<±3%)
-    float n1 = np.r01(8, 8);  // 中频
-    float n2 = np.r02(4, 4);  // 低频
-    return 0.97f + n1 * 0.02f + n2 * 0.01f;
+    // === 瓦片状鳞片排列 (可见的行结构) ===
+    float scaleRow = uy * 60.0f;
+    int rowIdx = (int)floorf(scaleRow);
+    float rowFrac = scaleRow - rowIdx;
+    float xOff = (rowIdx % 2) * 0.5f;
+    float scaleCol = (ux * 50.0f) + xOff;
+    int colIdx = (int)floorf(scaleCol);
+    float colFrac = scaleCol - colIdx;
+    // 鳞片圆顶: 中心亮, 边缘暗
+    float sx = colFrac - 0.5f, sy = rowFrac - 0.5f;
+    float cellDist = sqrtf(sx*sx + sy*sy);
+    float cellGlow = 1.0f - cellDist * 0.35f;
+    // 鳞片间隙暗线
+    float gap = 0.0f;
+    if (rowFrac < 0.06f) gap = 0.12f;
+    if (colFrac < 0.06f) gap = 0.12f;
+    // === 像素级颗粒 (粉末感的关键!) ===
+    // 使用像素坐标直接hash, 不走Perlin (Perlin太平滑)
+    uint32_t h = (uint32_t)(np.px * 374761393u + np.py * 668265263u);
+    h = (h ^ (h >> 13)) * 1274126177u;
+    float grain = (float)(h & 0xFF) / 255.0f;  // 0~1 随机
+    float grain2 = (float)((h >> 8) & 0xFF) / 255.0f;
+    // 鳞片随机亮度 (每鳞片不同)
+    uint32_t h2 = (uint32_t)(colIdx * 2654435761u + rowIdx * 40503u);
+    h2 = (h2 ^ (h2 >> 16)) * 2246822519u;
+    float cellVar = (float)(h2 & 0x3FF) / 1023.0f - 0.5f;  // -0.5~0.5
+    // 组合: 瓦片结构 + 颗粒 + 鳞片变化
+    float result = cellGlow - gap + cellVar * 0.15f + grain * 0.12f + grain2 * 0.06f - 0.09f;
+    return result;
 }
 
 // ============================================================================
@@ -317,39 +340,42 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
             // ================================================================
             if (variant == 0) { // ── 闪蝶 Morpho: 结构色金属蓝 ──
                 float edge = 1.0f - wingD;
-                float rim = smoothstepT(edge * 2.5f);
-                // 明亮饱和的金属蓝
-                float blueV = 0.78f + wingD * 0.17f;
-                hsv2rgb(210, 0.92f, blueV, r, g, b);
-                // 结构色高光
-                float highlight = pow(wingD, 2.0f);
-                b += highlight * 0.15f;
-                // 鳞片质感 (极微弱)
+                float rim = smoothstepT(edge * 2.0f);
+                // 蓝色渐变: 翅根处深蓝, 翅尖处亮蓝 (真实闪蝶特征)
+                float blueDepth = 0.65f + ux * 0.25f + wingD * 0.10f;
+                // 色相微变: 中心偏青蓝, 边缘偏靛蓝
+                float hueShift = (1.0f - wingD) * 15.0f - uy * 8.0f;
+                hsv2rgb(210.0f + hueShift, 0.88f + wingD*0.08f, blueDepth, r, g, b);
+                // 鳞片质感 (v6: 可见瓦片状鳞片!)
                 float sc = scaleTexture(ux, uy, np);
                 r *= sc; g *= sc; b *= sc;
-                // 黑边
-                r = mixf(r, 0.01f, rim * 0.98f);
-                g = mixf(g, 0.01f, rim * 0.98f);
-                b = mixf(b, 0.02f, rim * 0.98f);
+                // 结构色高光: 翅面中心更亮的金属光泽
+                float iridescence = pow(wingD, 1.5f) * (0.7f + np.r01(6,6)*0.3f);
+                b += iridescence * 0.20f;
+                g += iridescence * 0.08f;
+                // 黑边过渡 (更自然的渐变)
+                r = mixf(r, 0.02f, rim * 0.95f);
+                g = mixf(g, 0.02f, rim * 0.95f);
+                b = mixf(b, 0.05f, rim * 0.90f);
                 // 翅缘白斑: 圆形, 沿边缘均匀排列
-                if (rim > 0.35f) {
-                    float spotPeriod = 1.0f / 6.0f;
+                if (rim > 0.30f) {
+                    float spotPeriod = 1.0f / 7.0f;
                     float spotPhase = fmodf(ux + 0.5f*spotPeriod, spotPeriod);
-                    float sx = (spotPhase / spotPeriod - 0.5f) * 2.0f; // -1~1
-                    float sy = (uy - 0.5f) * 2.0f; // -1~1
+                    float sx = (spotPhase / spotPeriod - 0.5f) * 2.0f;
+                    float sy = (uy - 0.5f) * 2.0f;
                     float spotDist = sqrtf(sx*sx + sy*sy*0.5f);
-                    if (spotDist < 0.6f) {
-                        float spotStr = smoothstepT(1.0f - spotDist/0.6f) * rim;
-                        r = mixf(r, 0.95f, spotStr * 0.88f);
-                        g = mixf(g, 0.95f, spotStr * 0.88f);
-                        b = mixf(b, 0.97f, spotStr * 0.88f);
+                    if (spotDist < 0.55f) {
+                        float spotStr = smoothstepT(1.0f - spotDist/0.55f) * rim;
+                        r = mixf(r, 0.92f, spotStr * 0.85f);
+                        g = mixf(g, 0.92f, spotStr * 0.85f);
+                        b = mixf(b, 0.95f, spotStr * 0.85f);
                     }
                 }
                 // 翅脉
                 float v = wingVeins(ux, uy, np, 1.5f, 0.018f);
-                r = mixf(r, 0.02f, v * 0.88f);
-                g = mixf(g, 0.01f, v * 0.88f);
-                b = mixf(b, 0.04f, v * 0.82f);
+                r = mixf(r, 0.03f, v * 0.85f);
+                g = mixf(g, 0.02f, v * 0.85f);
+                b = mixf(b, 0.06f, v * 0.80f);
                 a *= 0.95f;
 
             } else if (variant == 1) { // ── 凤蝶 Swallowtail: 黑底+黄带+红蓝眼斑 ──
@@ -439,35 +465,36 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 a *= 0.93f;
 
             } else if (variant == 3) { // ── 斑蝶 Monarch: 鲜橙+黑翅脉+白点 ──
-                // 明亮鲜艳的橙红色
-                float orangeVar = np.r01(3, 3) * 0.03f;
-                hsv2rgb(22 + orangeVar * 10.0f, 0.90f, 0.95f, r, g, b);
-                // 鳞片质感 (极微弱)
+                // 橙色渐变: 翅根偏深橙, 翅尖偏亮橙
+                float orangeVar = np.r01(3, 3) * 0.04f;
+                float orangeDepth = 0.82f + ux * 0.13f + orangeVar;
+                hsv2rgb(25.0f + orangeVar * 10.0f, 0.88f, orangeDepth, r, g, b);
+                // 鳞片质感 (v6)
                 float sc = scaleTexture(ux, uy, np);
                 r *= sc; g *= sc; b *= sc;
                 // 翅脉网: 粗黑
-                float v = wingVeins(ux, uy, np, 2.0f, 0.018f);
-                r = mixf(r, 0.02f, v * 0.93f);
-                g = mixf(g, 0.01f, v * 0.93f);
-                b = mixf(b, 0.01f, v * 0.93f);
-                // 黑色翅缘
+                float v = wingVeins(ux, uy, np, 2.0f, 0.020f);
+                r = mixf(r, 0.03f, v * 0.92f);
+                g = mixf(g, 0.02f, v * 0.92f);
+                b = mixf(b, 0.01f, v * 0.92f);
+                // 黑色翅缘 (渐变过渡)
                 float edge = 1 - wingD;
-                float rim = smoothstepT(edge * 2.5f);
-                r = mixf(r, 0.01f, rim * 0.98f);
-                g = mixf(g, 0.01f, rim * 0.98f);
-                b = mixf(b, 0.01f, rim * 0.98f);
-                // 翅缘白点: 圆形, 规则排列
-                if (rim > 0.30f) {
-                    float sp = 1.0f / 8.0f;
+                float rim = smoothstepT(edge * 2.0f);
+                r = mixf(r, 0.02f, rim * 0.95f);
+                g = mixf(g, 0.02f, rim * 0.95f);
+                b = mixf(b, 0.01f, rim * 0.95f);
+                // 翅缘白点: 规则排列
+                if (rim > 0.25f) {
+                    float sp = 1.0f / 9.0f;
                     float phase = fmodf(ux + sp*0.3f, sp);
                     float sx = (phase / sp - 0.5f) * 2.0f;
                     float sy = (uy - 0.5f) * 2.0f;
                     float spotDist = sqrtf(sx*sx + sy*sy*0.4f);
                     if (spotDist < 0.5f) {
                         float ss = smoothstepT(1.0f - spotDist/0.5f) * rim;
-                        r = mixf(r, 0.96f, ss * 0.90f);
-                        g = mixf(g, 0.96f, ss * 0.90f);
-                        b = mixf(b, 0.92f, ss * 0.90f);
+                        r = mixf(r, 0.95f, ss * 0.90f);
+                        g = mixf(g, 0.95f, ss * 0.90f);
+                        b = mixf(b, 0.90f, ss * 0.90f);
                     }
                 }
                 a *= 0.94f;
