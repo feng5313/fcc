@@ -3184,12 +3184,7 @@ int ti=clamp(uCurrentType,0,16);
             mnor = normalize(vec3(mnor.x * ca + mnor.z * sa * 0.3,
                                   mnor.y * cos(twistAng) - mnor.z * sin(twistAng) * 0.4,
                                   mnor.z * ca + sa));
-            // v35: 前翅z偏小(离相机更近) — 深度差异需足够大
-            // depthNDC = (pos.z + rp.z*size*0.08) * 0.0005
-            // 前翅rp.z = -0.5, size~500: meshZContrib = -0.5*500*0.08 = -20
-            // 后翅rp.z = 0: meshZContrib = 0
-            // depthNDC差异 = 20*0.0005 = 0.01 (足够区分)
-            if(!isHind) mpos.z -= 0.5;
+            // v35b: Z-sort纯靠mesh顶点顺序(后翅先画,前翅后画), VS不做z偏移
         }
     }
 
