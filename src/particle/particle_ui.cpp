@@ -320,8 +320,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             case ParticleType::Ripple:    g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
             case ParticleType::Insect:
                 g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
-                // 预生成循环worley纹理 (炫彩蝶/小精灵发光用)
-                g_particleTextures->ensureSlots(TEX_WORLEY_CYCLE, 1);
+                g_particleTextures->ensureWorleyCycleTex();
                 break;
             default: break;
         }
@@ -568,6 +567,7 @@ void ParticleUI::updateAndRender(float dt) {
     if (g_collisionSystem && g_collisionSystem->isReady()) {
         g_particleSystem->setCollisionTexture(g_collisionSystem->getCollisionTexture());
     }
+    g_particleSystem->setWorleyCycleTex(g_particleTextures->getWorleyCycleTex());
     g_particleSystem->setPixelCollisionEnabled(pixelCollision_);
 
     // 窗口边界 (CPU端获取)
@@ -2086,9 +2086,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
             case ParticleType::Ripple:    g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
             case ParticleType::Insect:
                 g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
-                g_particleTextures->ensureSlots(TEX_WORLEY_CYCLE, 1);
+                g_particleTextures->ensureWorleyCycleTex();
                 break;
-            default: break;
         }
     }
     EmitterConfig e;
@@ -3010,9 +3009,10 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         case 14: case 15: g_particleTextures->ensureSlotsSync(TEX_RAIN_BASE, 10); break;
         case 16:
             g_particleTextures->ensureSlotsSync(TEX_INSECT_BASE, TEX_INSECT_COUNT);
-            g_particleTextures->ensureSlotsSync(TEX_WORLEY_CYCLE, 1);
+            g_particleTextures->ensureWorleyCycleTex();
             break;
     }
+    g_particleTextures->flushPendingUploads();
     g_particleTextures->flushPendingUploads();
     // 必须刷新 atlas UV 到粒子系统, 否则新槽位采样错误
     if (g_particleSystem) {
@@ -3094,6 +3094,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         sceneImageSource_.clear();
     }
 
+    // 确保worley循环纹理已传递给粒子系统
+    g_particleSystem->setWorleyCycleTex(g_particleTextures->getWorleyCycleTex());
     // 注入单个粒子到SSBO (清零+写1个粒子)
     g_particleSystem->setTestSeed(testSeed_);
     g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size, 0.0f, rollDeg, pitchDeg);

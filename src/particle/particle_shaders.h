@@ -3381,6 +3381,7 @@ uniform int uMaskUvLocal;
 uniform vec2 uAtmosCenter;
 uniform vec2 uAtmosDisp;
 uniform vec2 uAtmosCosSin;
+uniform sampler2D uWorleyCycleTex; // 独立Worley循环纹理 (128x16384, 128帧)
 out vec4 fragColor;
 vec3 fshsl(float h,float l,float s){
  float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
@@ -3535,23 +3536,16 @@ float worleyFBM(vec2 uv, float density, int octaves){
 }
 
 
-// === 预生成循环Worley采样 (TEX_WORLEY_CYCLE槽位=158, 4帧256x1024) ===
-// 采样预生成纹理实现无缝循环worley动画, 零实时worley开销
+// === 预生成循环Worley采样 (独立纹理128x16384, 128帧×128px) ===
+// 零实时worley开销, 仅一次纹理采样
 // uv: 采样坐标, time: 时间(秒), period: 循环周期(秒)
-// speed: 循环速度倍率
 // 返回 F1 值 (0~1, 已归一化)
 float worleyCycleSample(vec2 uv, float time, float period, float speed){
-  // y坐标 = 时间在4帧纹理中循环 (0~1024像素 → UV 0~1)
-  // 帧间线性插值由GPU线性采样自动完成
   float phase = fract(time / max(period, 0.001) * speed);
-  // slot 158的atlas UV范围
-  vec4 aa = uAtlasUVs[158];
-  // 纹理: 256宽 x 1024高, 4帧竖直排列 (每帧256x256)
-  // y_uv: 0=帧0, 0.25=帧1, 0.5=帧2, 0.75=帧3, 1.0=帧0(循环)
-  // 映射 phase[0,1) → y_uv[0,1): 保持无缝 (1.0≡0.0)
-  float yUv = fract(phase);
-  vec2 suv = vec2(mix(aa.x, aa.z, uv.x), mix(aa.y, aa.w, yUv));
-  return texture(uTextureAtlas, suv).r;
+  // 纹理: 128宽 x 16384高 (128帧竖直排列, 每帧128px)
+  // y_uv: 0~1 循环 (GPU GL_REPEAT + 线性滤波自动插值帧间)
+  vec2 suv = vec2(uv.x, phase);
+  return texture(uWorleyCycleTex, suv).r;
 }
 
 // === 参数化连续Worley: jitter可控, 连续变化 ===

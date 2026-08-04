@@ -68,12 +68,7 @@ static constexpr int TEX_INSECT_BASE = 148;
 static constexpr int TEX_INSECT_COUNT = 10;
 // 0=闪蝶 1=凤蝶 2=粉蝶 3=斑蝶 4=蜜蜂 5=甲虫 6=蜻蜓 7=豆娘 8=炫彩发光蝶 9=小精灵
 
-// 预生成循环Worley噪声 (158): 256x1024, 4帧循环F1场
-// 每帧256x256, 帧k相位=k/4, 帧间双线性混合保证无缝循环
-// FS采样: y轴fract(time/period)映射到4帧纹理实现循环动画
-static constexpr int TEX_WORLEY_CYCLE = 158;
-
-static constexpr int TEX_COUNT   = 159;
+static constexpr int TEX_COUNT   = 158;
 
 // 真实植物名称表 (用于UI显示和测试)
 struct VariantName { const char* cn; const char* en; };
@@ -116,6 +111,9 @@ public:
     void flushPendingUploads();
 
     uint32_t getTextureHandle() const { return atlasTexture_; }
+    // 独立Worley循环纹理 (128x16384, 128帧×128px)
+    uint32_t getWorleyCycleTex() const { return worleyCycleTex_; }
+    void ensureWorleyCycleTex();
     const ptex::AtlasEntry& getAtlasEntry(int slot) const {
         return atlas_.entries[slot];
     }
@@ -133,6 +131,7 @@ private:
     ptex::TextureAtlas atlas_;
     std::vector<float> atlasUVData_;
     uint32_t atlasTexture_ = 0;
+    uint32_t worleyCycleTex_ = 0;  // 独立Worley循环纹理 (128x16384)
     bool initialized_ = false;
     bool layoutReady_ = false;       // atlas布局是否已计算
     bool slotGenerated_[TEX_COUNT] = {}; // 每个slot是否已生成像素(已拷贝到atlas CPU缓冲)

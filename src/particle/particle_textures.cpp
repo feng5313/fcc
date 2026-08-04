@@ -338,7 +338,6 @@ static void initSlotDims() {
     s_slotDims[TEX_FROST] = {256, 256};
     s_slotDims[TEX_CRACK] = {256, 256};
     s_slotDims[TEX_PERLIN] = {256, 256};
-    s_slotDims[TEX_WORLEY_CYCLE] = {256, 1024};
     for (int i = 0; i < TEX_INSECT_COUNT; i++) s_slotDims[TEX_INSECT_BASE + i] = {1024, 1024};
 }
 
@@ -468,7 +467,6 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     case TEX_FROST: { ptex::FrostedGlassParams fp; fp.width=256; fp.height=256; out=ptex::generateFrostedGlass(fp); return; }
     case TEX_CRACK: { ptex::CrackParams cp; cp.width=256; cp.height=256; out=ptex::generateCrack(cp); return; }
     case TEX_PERLIN: out=ptex::generatePerlin(256,256,baseSeed,4.0f,5); return;
-    case TEX_WORLEY_CYCLE: out=ptex::generateWorleyCycle(256,1024,baseSeed,10.0f,1.0f); return;
     }
     // === 10种昆虫 (148-157) ===
     if (slot >= TEX_INSECT_BASE && slot < TEX_INSECT_BASE + TEX_INSECT_COUNT) {
@@ -747,7 +745,6 @@ void ParticleTextureManager::generateAll() {
     { ptex::FrostedGlassParams fp; fp.width=256; fp.height=256; textures[TEX_FROST]=ptex::generateFrostedGlass(fp); }
     { ptex::CrackParams cp; cp.width=256; cp.height=256; textures[TEX_CRACK]=ptex::generateCrack(cp); }
     textures[TEX_PERLIN]=ptex::generatePerlin(256,256,42,4.0f,5);
-    textures[TEX_WORLEY_CYCLE]=ptex::generateWorleyCycle(256,1024,42,10.0f,1.0f);
     // === 10种昆虫 (TEX_INSECT_BASE) ===
     for(int i=0;i<TEX_INSECT_COUNT;i++) textures[TEX_INSECT_BASE+i]=ptex::generateInsectVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: all textures generated, building atlas...\n"); fflush(stderr);
@@ -930,6 +927,20 @@ void ParticleTextureManager::saveAtlasPNGs(const char* dir) const {
         stbi_write_png(path, e.w, e.h, 4, subData.data(), e.w * 4);
     }
     dbgPrint("[particle_tex] 保存了 %d 张单独贴图PNG\n", (int)atlas_.entries.size());
+}
+
+void ParticleTextureManager::ensureWorleyCycleTex() {
+    if (worleyCycleTex_) return;
+    ptex::Texture tex = ptex::generateWorleyCycle(128, 128*128, 42, 10.0f, 1.0f);
+    glGenTextures(1, &worleyCycleTex_);
+    glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, 128, 128*128, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.data.data());
+    glBindTexture(GL_TEXTURE_2D, 0);
+    dbgPrint("[ptex] Worley循环纹理已生成: 128x%d (128帧), tex=%u\n", 128*128, worleyCycleTex_);
 }
 
 bool initParticleTextures() {

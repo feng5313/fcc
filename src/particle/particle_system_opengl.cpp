@@ -1951,6 +1951,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         loc = myGetUniformLocation(meshProgram_, "uImgRect");
         if (loc >= 0) myUniform4fv(loc, 1, imgRectFbo_);
         bindAtmosMaskUniforms(meshProgram_, 2);
+        // 独立Worley循环纹理 (TEXTURE3)
+        glActiveTexture(GL_TEXTURE0 + 3);
+        glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
+        loc = myGetUniformLocation(meshProgram_, "uWorleyCycleTex");
+        if (loc >= 0) myUniform1i(loc, 3);
         glActiveTexture(GL_TEXTURE0);
 
         myBindVertexArray(gpu_->dummyVAO);
@@ -2029,6 +2034,12 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             if (loc >= 0) myUniform3f(loc, gr, gg, gb);
         }
         bindAtmosMaskUniforms(gpu_->renderProgram, 2);
+        glActiveTexture(GL_TEXTURE0);
+        // 独立Worley循环纹理 (TEXTURE3)
+        glActiveTexture(GL_TEXTURE0 + 3);
+        glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uWorleyCycleTex");
+        if (loc >= 0) myUniform1i(loc, 3);
         glActiveTexture(GL_TEXTURE0);
 
         // Pass 2a: 闈炲彂鍏?billboard
@@ -2264,6 +2275,11 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         loc = myGetUniformLocation(meshProgram_, "uImgRect");
         if (loc >= 0) myUniform4fv(loc, 1, imgRectFbo_);
         bindAtmosMaskUniforms(meshProgram_, 2);
+        // 独立Worley循环纹理 (TEXTURE3)
+        glActiveTexture(GL_TEXTURE0 + 3);
+        glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
+        loc = myGetUniformLocation(meshProgram_, "uWorleyCycleTex");
+        if (loc >= 0) myUniform1i(loc, 3);
         glActiveTexture(GL_TEXTURE0);
         myBindVertexArray(gpu_->dummyVAO);
         int t0 = (lastInjectType_ >= 0 && lastInjectType_ < (int)ParticleType::Count) ? lastInjectType_ : 0;
@@ -2325,6 +2341,12 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         if (loc >= 0) myUniform3f(loc, gr, gg, gb);
     }
     bindAtmosMaskUniforms(gpu_->renderProgram, 2);
+    glActiveTexture(GL_TEXTURE0);
+    // 独立Worley循环纹理 (TEXTURE3)
+    glActiveTexture(GL_TEXTURE0 + 3);
+    glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uWorleyCycleTex");
+    if (loc >= 0) myUniform1i(loc, 3);
     glActiveTexture(GL_TEXTURE0);
 
     // Pass 2a: 闈炲彂鍏夌被鍨?(normal alpha blend)
