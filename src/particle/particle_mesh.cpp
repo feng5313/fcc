@@ -740,10 +740,10 @@ static InsectParams getInsectParams(int variant) {
         case 4: return {0.16f*S,0.040f*S,0.050f*S,0.046f*S, 0.22f*S,0.13f*S, 0.16f*S,0.10f*S, 0.10f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.6f, 0.4f};
         // 甲虫: 鞘翅椭圆
         case 5: return {0.12f*S,0.045f*S,0.055f*S,0.050f*S, 0.26f*S,0.19f*S, 0.22f*S,0.16f*S, 0.08f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.45f,0.0f};
-        // 蜻蜓: 细长翅+长腹 (v14: 更长身体)
-        case 6: return {0.48f*S,0.016f*S,0.024f*S,0.014f*S, 0.54f*S,0.11f*S, 0.50f*S,0.10f*S, 0.22f*S, bodySeg,bodyRings,wingSubX,wingSubY, 3.2f, 0.0f};
-        // 豆娘: 更细更短腹
-        case 7: return {0.42f*S,0.012f*S,0.018f*S,0.011f*S, 0.48f*S,0.07f*S, 0.44f*S,0.06f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 3.5f, 0.0f};
+        // 蜻蜓: 细长翅+超长腹 (v16: 更细更长)
+        case 6: return {0.52f*S,0.014f*S,0.020f*S,0.011f*S, 0.54f*S,0.11f*S, 0.50f*S,0.10f*S, 0.22f*S, bodySeg,bodyRings,wingSubX,wingSubY, 4.0f, 0.0f};
+        // 豆娘: 更纤细
+        case 7: return {0.46f*S,0.010f*S,0.014f*S,0.009f*S, 0.48f*S,0.07f*S, 0.44f*S,0.06f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 4.5f, 0.0f};
         // 炫彩蝶: 大翅带尖角 (v14: 身体半径减30%)
         case 8: return {0.17f*S,0.015f*S,0.022f*S,0.019f*S, 0.48f*S,0.36f*S, 0.40f*S,0.30f*S, 0.16f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
         // 小精灵: 瓣状翅 (v14: 身体半径减30%)

@@ -4916,12 +4916,12 @@ void main(){
           bodyCol+=vec3(0.15,0.20,0.10)*furN1;
           bodyCol*=0.75+furN2*0.20;
          } else if(isDragon||isDamsel){
-          // 蜻蜓/豆娘: 金属色+条纹 (v14: 不用bodyMid)
+          // 蜻蜓/豆娘: 金属色+条纹 (v16: 变深V=0.35)
           float segStripe=fract(bodyPos*16.0);
           float bh=isDragon?(155.0+bodyPos*40.0):(195.0+bodyPos*30.0);
-          bodyCol=fshsl(bh/360.0,0.65,0.50);
-          if(segStripe>0.7) bodyCol*=0.45;
-          bodyCol*=0.85+furN1*0.15;
+          bodyCol=fshsl(bh/360.0,0.65,0.35);
+          if(segStripe>0.7) bodyCol*=0.30;
+          bodyCol*=0.80+furN1*0.15;
          } else if(isFantasy){
           float hue=280.0+bodyPos*60.0+sin(uTime*3.0+vSeed*0.1)*20.0;
           bodyCol=fshsl(hue/360.0,0.60,0.55);
