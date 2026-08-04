@@ -4833,16 +4833,18 @@ void main(){
        vec4 tc = vec4(1.0);
        if(useEmbeddedLayout) {
            // mega-texture UV rects (hardcoded per species+wing)
+           // v36: 内缩0.5像素, 避免线性插值采样到相邻翅膀区域
+           float hpx = 0.5/256.0, hpy = 0.5/512.0;
            vec4 wr;
            if(isv==1) { // swallow
-               if(isHindWing) wr = vec4(0.0,0.0, 117.0/256.0, 170.0/512.0);
-               else           wr = vec4(117.0/256.0,0.0, 241.0/256.0, 120.0/512.0);
+               if(isHindWing) wr = vec4(0.0+hpx, 0.0+hpy, 117.0/256.0-hpx, 170.0/512.0-hpy);
+               else           wr = vec4(117.0/256.0+hpx, 0.0+hpy, 241.0/256.0-hpx, 120.0/512.0-hpy);
            } else if(isv==2) { // pierid
-               if(isHindWing) wr = vec4(128.0/256.0,170.0/512.0, 1.0, 279.0/512.0);
-               else           wr = vec4(128.0/256.0,285.0/512.0, 1.0, 365.0/512.0);
+               if(isHindWing) wr = vec4(128.0/256.0+hpx, 170.0/512.0+hpy, 1.0-hpx, 279.0/512.0-hpy);
+               else           wr = vec4(128.0/256.0+hpx, 285.0/512.0+hpy, 1.0-hpx, 365.0/512.0-hpy);
            } else { // monarch
-               if(isHindWing) wr = vec4(0.0,170.0/512.0, 128.0/256.0, 285.0/512.0);
-               else           wr = vec4(0.0,285.0/512.0, 128.0/256.0, 385.0/512.0);
+               if(isHindWing) wr = vec4(0.0+hpx, 170.0/512.0+hpy, 128.0/256.0-hpx, 285.0/512.0-hpy);
+               else           wr = vec4(0.0+hpx, 285.0/512.0+hpy, 128.0/256.0-hpx, 385.0/512.0-hpy);
            }
            if(vTexIdx>=0 && vTexIdx<uAtlasCount){
             vec4 aa = uAtlasUVs[vTexIdx];
