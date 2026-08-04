@@ -64,8 +64,10 @@ struct ParticleSettings {
     int fwMaxRandomKinds = 3;
     // 视角: 0=俯视 … 0.5=平视 … 1=仰视
     float viewAngle = 0.5f;
+    // v38: 自定义颜色开关
+    bool useCustomColor = false;
     // v37: 菲涅耳散射
-    bool useCustomFresnel = false;
+    int fresnelMode = 0;  // 0=关, 1=默认天蓝, 2=自定义
     float fresnelR = 0.529f, fresnelG = 0.808f, fresnelB = 0.922f;
     float fresnelStrength = 0.4f;
 };
@@ -278,6 +280,7 @@ private:
     float paramLightness_ = 0.5f;
     float paramBounce_ = 0.3f;
     float paramMass_ = 1.0f;  // 惯性质量
+    bool useCustomColor_ = false; // v38: 自定义颜色开关 (默认关=用粒子默认色)
 
     // 自定义参数: 贴图/模型选择
     int paramTexIdx_ = 0;       // 贴图索引 (0-based, 每类型有不同变体数)
@@ -311,8 +314,8 @@ private:
     float scatterImpulse_ = 0.0f; // 散开冲量 (瞬时, CPU衰减)
     bool lmbWasDown_ = false;     // 左键上一帧状态 (rising edge检测)
 
-    // v37: 各向异性菲涅耳散射
-    bool useCustomFresnel_ = false;  // 自定义散射颜色开关 (默认关)
+    // v37: 各向异性菲涅耳散射 — 三态: 0=关, 1=默认天蓝, 2=自定义
+    int fresnelMode_ = 0;            // 默认关
     float fresnelR_ = 0.529f;       // 天蓝 #87CEEB
     float fresnelG_ = 0.808f;
     float fresnelB_ = 0.922f;

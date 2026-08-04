@@ -3108,8 +3108,8 @@ int ti=clamp(uCurrentType,0,16);
         float utag = muv.x;
         int isv = clamp(int(texIdxF) - 148, 0, 9);
         float phase = fract(seed * 0.013) * 6.2832;
-        // v37: 翅膀频率直接由面板vfxA控制 (0~30 Hz)
-        float wingFreq = max(uTypeVfx[16].x, 0.01);
+        // v38: wingFreq = 每秒振动次数(Hz), 乘2π转为角频率
+        float wingFreq = max(uTypeVfx[16].x, 0.01) * 6.2831853;
         // 非对称beat: 下扇猛烈(power stroke), 上扇优雅(recovery)
         float sinPhase = sin(uTime * wingFreq + phase);
         float flap01;
@@ -3375,7 +3375,8 @@ vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
 // 沿切向方向有各向异性调制(模拟叶脉/翅脉方向性散射)
 {
     vec3 V = vec3(0.0, 0.0, 1.0);
-    float NdotV = max(0.0, dot(rn, V));
+    float NdotV = abs(dot(rn, V));  // abs: 薄面双面一致, 消除棋盘纹
+    NdotV = max(NdotV, 0.001);
     // 切向方向 (垂直法线+垂直up)
     vec3 tan1 = normalize(cross(rn, vec3(0.0, 1.0, 0.001)));
     float TdotV = abs(dot(tan1, V));
@@ -3641,6 +3642,7 @@ float atmosCoverage(uint pType){
 }
 
 // v37: 各向异性菲涅耳散射 — 在掠射角处叠加散射颜色
+// 使用 abs(NdotV) 确保薄面双面一致 (消除棋盘纹闪烁)
 vec3 applyFresnelScatter(vec3 col) {
     return col + uFresnel.xyz * vFresnel * uFresnel.w;
 }

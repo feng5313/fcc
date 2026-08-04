@@ -2027,14 +2027,15 @@ int main(int argc, char **argv) {
           if (cond) nPass++; else nWarn++; } while(0)
 
         // 辅助: 计算翅膀展开/折叠时间 (wingFreq = vfxA rad/s)
+        // v38: wf = Hz * 2π (角频率), 与shader一致
         auto calcOpenTime = [&](int v) -> float {
-          float wf = vfxA;
+          float wf = vfxA * 6.2831853f;
           float t = (3.0f * 3.14159f / 2.0f - phase + 2.0f * 3.14159f) / wf;
           if (t < 0.001f) t += 2.0f * 3.14159f / wf;
           return t;
         };
         auto calcFoldTime = [&](int v) -> float {
-          float wf = vfxA;
+          float wf = vfxA * 6.2831853f;
           float t = (3.14159f / 2.0f - phase + 2.0f * 3.14159f) / wf;
           if (t < 0.001f) t += 2.0f * 3.14159f / wf;
           return t;
@@ -2459,11 +2460,12 @@ int main(int argc, char **argv) {
         // ================================================================
         // 测试F: 翅膀频率参数 (vfxA=1慢 vs vfxA=15快, 同一时刻)
         // ================================================================
-        logBoth2("\n=== 测试F: 翅膀频率参数 (vfxA=1慢 vs vfxA=15快, t=0.5) ===\n");
+        // v38: 测试F: 翅膀频率参数 (1Hz慢 vs 15Hz快, 同一时刻)
+        logBoth2("\n=== 测试F: 翅膀频率参数 (vfxA=1Hz慢 vs 15Hz快, t=0.3) ===\n");
         {
           std::vector<unsigned char> slowPx, fastPx;
-          renderInsect(slowPx, 0, -1.0f, 0.95f, 400.0f, 1.0f, 0.6f, 0.5f);
-          renderInsect(fastPx, 0, -1.0f, 0.95f, 400.0f, 15.0f, 0.6f, 0.5f);
+          renderInsect(slowPx, 0, -1.0f, 0.95f, 400.0f, 1.0f, 0.6f, 0.3f);
+          renderInsect(fastPx, 0, -1.0f, 0.95f, 400.0f, 15.0f, 0.6f, 0.3f);
           float diff = pixelDiff(slowPx, fastPx, kW, kH);
           logBoth2("  慢翅vs快翅差异(t=0.5, vfxA=1 vs 15): %.6f\n", diff);
           AT_CHECK(diff > 0.005f, "F:翅膀频率vfxA产生渲染差异(>0.005)");
