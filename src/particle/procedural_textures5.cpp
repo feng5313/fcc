@@ -535,47 +535,45 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // 2. 鳞片纹理
                 float sc = scaleTexture(ux, uy, np);
                 r *= sc; g *= sc; b *= sc;
-                // 3. 粗黑放射翅脉: 8条, 大幅弯曲 (斑蝶标志)
+                // 3. 黑色放射翅脉: 8条, 从基部直线放射到翅缘 (斑蝶标志)
                 {
                     float veinAlpha = 0.0f;
                     int nVeins = 8;
                     for (int k = 0; k < nVeins; k++) {
                         float frac = (float)k / (float)(nVeins - 1);
-                        float tipY = 0.04f + frac * 0.92f;
-                        // 弯曲: 3次贝塞尔控制点用噪声驱动
-                        float bendA = (np.r01(k+3, k+2) - 0.5f) * 0.12f;
-                        float bendB = (np.r02(k+1, k+5) - 0.5f) * 0.10f;
+                        // 翅缘目标点: 均匀分布在翅缘
+                        float tipY = 0.06f + frac * 0.88f;
                         float rootY = 0.50f;
-                        float midY = mixf(rootY, tipY, 0.45f) + bendA;
-                        float mid2Y = mixf(rootY, tipY, 0.75f) + bendB;
+                        // 微弱弯曲: 真实翅脉近基部直线, 远端略弯
+                        float bendA = (np.r01(k+3, k+2) - 0.5f) * 0.03f;
+                        float midY = mixf(rootY, tipY, 0.7f) + bendA;
                         float px2 = ux - 0.02f;
-                        // 沿脉参数化
                         float t = clampf(px2 / 0.98f, 0.0f, 1.0f);
                         float omt = 1.0f - t;
-                        float veinY = omt*omt*omt*rootY + 3.0f*omt*omt*t*midY
-                                    + 3.0f*omt*t*t*mid2Y + t*t*t*tipY;
-                        // 高频微抖动
-                        veinY += sinf(ux * 35.0f + k * 4.1f) * 0.004f;
+                        // 2次贝塞尔(3控制点) — 近直线但有微弯曲
+                        float veinY = omt*omt*rootY + 2.0f*omt*t*midY + t*t*tipY;
+                        // 极微抖动
+                        veinY += sinf(ux * 25.0f + k * 3.0f) * 0.002f;
                         float d = fabsf(uy - veinY);
-                        float thickness = 0.016f + 0.014f * (1.0f - t) - t * 0.004f;
-                        thickness = std::max(thickness, 0.005f);
+                        // 粗细: 翅根粗→翅缘细
+                        float thickness = 0.018f * (1.0f - t * 0.4f);
                         if (d < thickness)
                             veinAlpha = std::max(veinAlpha, 1.0f - d / thickness);
                     }
-                    // 中室 (粗框, 弯曲)
-                    if (ux > 0.05f && ux < 0.35f) {
-                        float cellTop = 0.65f + sinf(ux * 14.0f) * 0.01f;
-                        float cellBot = 0.35f + sinf(ux * 11.0f + 2.0f) * 0.01f;
+                    // 中室 (粗框) — 斑蝶标志性的封闭翅室
+                    if (ux > 0.05f && ux < 0.32f) {
+                        float cellTop = 0.64f, cellBot = 0.36f;
                         float dT = fabsf(uy - cellTop), dB = fabsf(uy - cellBot);
-                        if (dT < 0.028f) veinAlpha = std::max(veinAlpha, 1.0f - dT / 0.028f);
-                        if (dB < 0.028f) veinAlpha = std::max(veinAlpha, 1.0f - dB / 0.028f);
+                        if (dT < 0.024f) veinAlpha = std::max(veinAlpha, 1.0f - dT / 0.024f);
+                        if (dB < 0.024f) veinAlpha = std::max(veinAlpha, 1.0f - dB / 0.024f);
                     }
-                    if (fabsf(ux - 0.35f) < 0.024f && uy > 0.35f && uy < 0.65f)
-                        veinAlpha = std::max(veinAlpha, 1.0f - fabsf(ux - 0.35f) / 0.024f);
-                    // 翅脉深黑棕
-                    r = mixf(r, 0.05f, veinAlpha * 0.95f);
-                    g = mixf(g, 0.030f, veinAlpha * 0.95f);
-                    b = mixf(b, 0.015f, veinAlpha * 0.95f);
+                    // 中室端脉
+                    if (fabsf(ux - 0.32f) < 0.020f && uy > 0.36f && uy < 0.64f)
+                        veinAlpha = std::max(veinAlpha, 1.0f - fabsf(ux - 0.32f) / 0.020f);
+                    // 翅脉深黑
+                    r = mixf(r, 0.04f, veinAlpha * 0.92f);
+                    g = mixf(g, 0.025f, veinAlpha * 0.92f);
+                    b = mixf(b, 0.012f, veinAlpha * 0.92f);
                 }
                 // 4. 宽黑边 (带噪声波浪)
                 float edgeDist = 1.0f - wingD;
