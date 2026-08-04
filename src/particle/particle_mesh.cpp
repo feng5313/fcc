@@ -731,8 +731,8 @@ static InsectParams getInsectParams(int variant) {
         // v20a: 蝴蝶身体再加粗40% (Vision反馈"像蚊子")
         // 闪蝶: 大圆翅
         case 0: return {0.11f*S,0.028f*S,0.038f*S,0.030f*S, 0.50f*S,0.40f*S, 0.42f*S,0.34f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
-        // 凤蝶: 三角翅
-        case 1: return {0.14f*S,0.030f*S,0.040f*S,0.032f*S, 0.48f*S,0.26f*S, 0.40f*S,0.22f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.3f, 0.0f};
+        // 凤蝶: 三角翅 (v20d: 加宽翅膀)
+        case 1: return {0.14f*S,0.030f*S,0.040f*S,0.032f*S, 0.48f*S,0.38f*S, 0.40f*S,0.32f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.3f, 0.0f};
         // 粉蝶: 圆三角翅
         case 2: return {0.13f*S,0.030f*S,0.040f*S,0.034f*S, 0.38f*S,0.27f*S, 0.30f*S,0.21f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.95f,0.0f};
         // 斑蝶: 宽翅

@@ -366,33 +366,39 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
             // ================================================================
             // 物种着色 v8 — 参照真实照片wingtex提取对比修正
             // ================================================================
-            if (variant == 0) { // ── 闪蝶 v20a: 大色域蓝+宽黑边+明显翅基 ──
-                // 真实闪蝶: 65%均匀蓝色, 15%宽黑边, 10%棕色翅基, 10%翅脉
-                // 1. 翅基棕色 (占翅面积~12%, 明显可见)
+            if (variant == 0) { // ── 闪蝶 v20d: 高饱和蓝+金属光泽 ──
+                // 真实闪蝶: 65%高饱和金属蓝, 15%宽深色边, 10%棕色翅基
+                // 1. 翅基棕色
                 float basalDist = sqrtf(ux*ux + (uy-0.5f)*(uy-0.5f)*0.5f);
                 float basalMask = 1.0f - smoothstepT(0.03f, 0.20f, basalDist);
-                // 2. 蓝色: 大尺度色域变化 (只用低频噪声, 无高频噪点)
-                float n_low = np.r01(4, 4);
-                float n_mid = np.r02(8, 8);
-                float blueV = 0.58f + n_low * 0.18f + n_mid * 0.08f;
-                blueV = clampf(blueV, 0.52f, 0.82f);
-                float blueH = 210.0f + (n_mid - 0.5f) * 10.0f;
-                hsv2rgb(blueH, 0.92f - basalMask * 0.12f, blueV, r, g, b);
-                // 3. 棕色翅基 (明显, 占翅根10-20%)
+                // 2. 高饱和蓝色 (V提高, S=0.98 近全饱和)
+                float n_low = np.r01(5, 5);
+                float n_mid = np.r02(10, 10);
+                float blueV = 0.65f + n_low * 0.15f + n_mid * 0.06f;
+                blueV = clampf(blueV, 0.60f, 0.85f);
+                float blueH = 208.0f + (n_mid - 0.5f) * 8.0f;
+                hsv2rgb(blueH, 0.98f - basalMask * 0.10f, blueV, r, g, b);
+                // 金属光泽: 中线高亮 (模拟结构色反光带)
+                float midGloss = 1.0f - fabsf(uy - 0.5f) * 2.5f;
+                midGloss = clampf(midGloss, 0.0f, 1.0f);
+                float glossN = np.r02(6, 3) * 0.5f + 0.5f;
+                r += midGloss * glossN * 0.12f;
+                g += midGloss * glossN * 0.15f;
+                b += midGloss * glossN * 0.18f;
+                // 3. 棕色翅基
                 float br3, bg3, bb3;
                 hsv2rgb(28.0f, 0.60f, 0.14f, br3, bg3, bb3);
                 r = mixf(r, br3, basalMask * 0.92f);
                 g = mixf(g, bg3, basalMask * 0.92f);
                 b = mixf(b, bb3, basalMask * 0.92f);
-                // 4. 极淡翅脉 (闪蝶翅脉几乎不可见, 仅轻微暗化)
-                float v = wingVeins(ux, uy, np, 0.15f, 0.003f);
-                r *= mixf(1.0f, 0.88f, v * 0.25f);
-                g *= mixf(1.0f, 0.85f, v * 0.25f);
-                b *= mixf(1.0f, 0.82f, v * 0.25f);
-                // 5. 宽黑边: 占翅膀外缘~15% (清晰可见的黑色框)
+                // 4. 极淡翅脉
+                float v = wingVeins(ux, uy, np, 0.12f, 0.003f);
+                r *= mixf(1.0f, 0.90f, v * 0.20f);
+                g *= mixf(1.0f, 0.87f, v * 0.20f);
+                b *= mixf(1.0f, 0.84f, v * 0.20f);
+                // 5. 宽深色边
                 float edge2 = 1.0f - wingD;
                 float rim = smoothstepT(0.42f, 0.62f, edge2);
-                // v20b: 深棕灰而非纯黑 (在黑底上可见)
                 r = mixf(r, 0.08f, rim * 0.95f);
                 g = mixf(g, 0.045f, rim * 0.95f);
                 b = mixf(b, 0.025f, rim * 0.95f);
@@ -447,11 +453,12 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
             } else if (variant == 2) { // ── 粉蝶 v20: 淡黄+鳞片+清晰翅脉 ──
                 // 真实粉蝶: 柠檬黄/淡黄底色, 前翅顶角大黑斑, 中室黑点
                 // 1. 黄色底色 (多频变化: 基部偏白, 翅尖偏深)
-                float yellowShift = np.r01(5, 5) * 0.06f + np.r02(12, 12) * 0.04f;
+                float yellowShift = np.r01(5, 5) * 0.04f;
                 float basalW = 1.0f - smoothstepT(0.0f, 0.12f, ux);
-                float yellowH = 53.0f + yellowShift * 8.0f;
-                float yellowS = 0.48f + yellowShift * 0.12f - basalW * 0.15f;
-                float yellowV = 0.90f + basalW * 0.06f - ux * 0.05f;
+                // v20d: 更白更亮 (真实粉蝶: 雄性近白, 雌性淡黄)
+                float yellowH = 55.0f + yellowShift * 6.0f;
+                float yellowS = 0.28f + yellowShift * 0.08f - basalW * 0.08f;
+                float yellowV = 0.94f + basalW * 0.04f - ux * 0.04f;
                 hsv2rgb(yellowH, yellowS, yellowV, r, g, b);
                 // 2. 极淡鳞片纹理
                 float sc = scaleTexture(ux, uy, np);
