@@ -3646,17 +3646,18 @@ float atmosCoverage(uint pType){
   return 1.0 - m;
 }
 
-// v40: per-fragment各向异性菲涅耳散射 — 从插值法线计算 (消除棋盘纹)
-// vNormal从VS线性插值, 在FS中做abs+pow非线性变换 → 两个三角形结果一致
+// v41: 屏幕空间面法线菲涅耳 — 从dFdx/dFdy推导几何真实面朝向
+// 不依赖VS插值法线 → 无棋盘纹/横条纹/闪烁
+// 对薄面双面一致: 正反面得到相同菲涅耳值
 vec3 applyFresnelScatter(vec3 col) {
-    vec3 N = normalize(vNormal);
-    vec3 V = vec3(0.0, 0.0, 1.0);
-    float NdotV = abs(dot(N, V));       // abs: 双面一致
-    NdotV = max(NdotV, 0.001);
-    vec3 tan1 = normalize(cross(N, vec3(0.0, 1.0, 0.001)));
-    float TdotV = abs(dot(tan1, V));
-    float fresnelBase = pow(1.0 - NdotV, 2.5);
-    float fres = fresnelBase * (0.65 + 0.35 * TdotV);
+    // 屏幕空间面法线: 实际三角形面的法向, 稳定且精确
+    vec3 dPdx = dFdx(vLocalPos);
+    vec3 dPdy = dFdy(vLocalPos);
+    vec3 faceN = normalize(cross(dPdy, dPdx));
+    float NdotV = abs(faceN.z);          // abs: 双面一致
+    NdotV = clamp(NdotV, 0.045, 1.0);   // Schlick下限防过曝
+    float fres = pow(1.0 - NdotV, 5.0);  // Schlick近似
+    fres *= 0.8;
     return col + uFresnel.xyz * fres * uFresnel.w;
 }
 
@@ -3670,32 +3671,29 @@ float perlin3D(vec3 p){
 }
 float fbm3(vec3 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*perlin3D(p);p=p*2.11+vec3(1.7,9.2,2.3);a*=0.5;}return v;}
 
-// v40: GPU程序化Normal Map — FBM Perlin(有机凸起) + Worley(细胞结构) → 高度场,
-// UV空间有限差分推导法线 (替代dFdx/dFdy屏幕梯度, 消除帧间闪烁+三角形边界棋盘纹)
-// 返回: x=spec高光(0~1, 法线扰动产生的伪镜面), y=fresnel增强(0~1, 掠射角散射增强), z=height(0~1)
+// v41: GPU程序化Normal Map — FBM Perlin + Worley → 高度场
+// 用原始高度差(不除eps)推导法线扰动, 保证nz≈0.9+可见高光
+// 返回: x=spec高光(0~1), z=height(0~1)
 vec3 proceduralNormalLight(vec2 uv, float seed, float perlinScale, float worleyScale,
                            float strength, float worleyWeight) {
     float so = seed * 0.01;
-    // 步长与噪声尺度成反比: 大尺度噪声用大步长, 保证梯度在不同粒子尺寸下一致
-    float eps = 0.5 / max(perlinScale, worleyScale);
-    // 中心点高度 (混合 Perlin + Worley)
+    float eps = 1.0 / max(perlinScale, worleyScale);  // 一个噪声周期
+    // 中心+右邻+上邻: 3次采样
     float hP0 = fbm3(vec3(uv * perlinScale, so));
     float hW0 = 1.0 - worley2D(uv * worleyScale, 1.0).x;
     float h0 = mix(hP0, hW0, worleyWeight);
-    // UV空间前向差分: 右邻(u+)和上邻(v+), 各1次采样
     float hPx = fbm3(vec3((uv + vec2(eps, 0.0)) * perlinScale, so));
     float hWx = 1.0 - worley2D((uv + vec2(eps, 0.0)) * worleyScale, 1.0).x;
     float hPy = fbm3(vec3((uv + vec2(0.0, eps)) * perlinScale, so));
     float hWy = 1.0 - worley2D((uv + vec2(0.0, eps)) * worleyScale, 1.0).x;
-    float dhx = (mix(hPx, hWx, worleyWeight) - h0) / eps;
-    float dhy = (mix(hPy, hWy, worleyWeight) - h0) / eps;
+    // v41: 不除eps! 原始高度差作为法线扰动(幅度~0.1-0.3), 否则梯度被放大100x→nz≈0
+    float dhx = mix(hPx, hWx, worleyWeight) - h0;
+    float dhy = mix(hPy, hWy, worleyWeight) - h0;
     vec3 N = normalize(vec3(-dhx * strength, -dhy * strength, 1.0));
-    // 高光: 法线z分量越大(正面朝向)→越亮, 但需要倾斜才有镜面感
+    // v40b: 只输出spec高光(法线z→镜面), 去掉fres(菲涅耳由applyFresnelScatter统一处理)
     float nz = max(N.z, 0.0);
     float spec = pow(nz, 16.0) * 0.4 + pow(1.0 - nz, 4.0) * 0.15;
-    // 菲涅耳增强: 法线倾斜时(掠射角)增加散射
-    float fres = pow(1.0 - nz, 2.0) * 0.5;
-    return vec3(spec, fres, h0 * 0.5 + 0.5);
+    return vec3(spec, 0.0, h0 * 0.5 + 0.5);
 }
 
 vec3 domainWarp(vec3 p,float s){return p+s*vec3(fbm3(p),fbm3(p+17.1),fbm3(p+31.4));}
@@ -5000,18 +4998,18 @@ void main(){
         vec3 fairyCol = fshsl(hue2, 0.7, 0.7) * fairyGlow * 0.4;
         col += fairyCol;
        }
-       // v39: 昆虫翅膀 Normal Map — Worley(鳞片/细胞结构) + Perlin(翅脉凸起)
-       {
-           float ps = 40.0, ws = 30.0, ww = 0.6;
-           if(isv == 4) { ps = 50.0; ws = 35.0; }
-           else if(isv == 5) { ps = 30.0; ws = 20.0; ww = 0.3; }
-           else if(isv == 6 || isv == 7) { ps = 60.0; ws = 45.0; ww = 0.5; }
-           vec3 nmap = proceduralNormalLight(wingUV, vSeed, ps, ws, 2.0, ww);
-           col += vec3(1.0, 0.95, 0.90) * nmap.x * 0.3;    // 高光
-           col += uFresnel.xyz * nmap.y * uFresnel.w * 0.4; // 菲涅耳增强
-       }
-       // v37: 昆虫翅膀 — 应用菲涅耳散射
-       col = applyFresnelScatter(col);
+        // v41: 昆虫翅膀 Normal Map — Worley(鳞片/细胞结构) + Perlin(翅脉凸起)
+        {
+            float ps = 40.0, ws = 30.0, ww = 0.6;
+            if(isv == 4) { ps = 50.0; ws = 35.0; }
+            else if(isv == 5) { ps = 30.0; ws = 20.0; ww = 0.3; }
+            else if(isv == 6 || isv == 7) { ps = 60.0; ws = 45.0; ww = 0.5; }
+             vec3 nmap = proceduralNormalLight(wingUV, vSeed, ps, ws, 2.0, ww);
+             col += vec3(1.0, 0.95, 0.90) * nmap.x * 0.3;    // 高光
+        }
+        // v41: 公共方向光照 — 翅膀也受vLight影响 (之前完全忽略!)
+        col *= vLight;
+        // v37: 昆虫翅膀 — 应用菲涅耳散射
        // v20b: 不透明翅膀物种输出不预乘alpha — 深色特征(黑边/翅脉)在黑底上可见!
        bool opaqueWing = (isv<=3 || isv==5 || isv==8 || isv==9);
        if(opaqueWing){
@@ -5071,8 +5069,8 @@ void main(){
              float furMask = furN1*0.6 + furN2*0.4;
              bodyCol = mix(bodyCol, vec3(0.16, 0.12, 0.08), furMask*0.20);
            }
-            // v21: 身体光照降低 (让翅膀主导视觉)
-            bodyCol *= (0.80 + vLight * 0.10);
+             // v41: 身体受公共方向光照 (增强可见度: 0.10→0.40)
+             bodyCol *= (0.60 + vLight * 0.40);
             // Rim光: 微弱
             bodyCol += vec3(0.08, 0.06, 0.04) * vRim * 0.25;
          } else {

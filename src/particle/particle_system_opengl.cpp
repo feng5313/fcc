@@ -717,8 +717,8 @@ void ParticleSystem::uploadEmitterData() {
         } else {
             getParticleClassicColor(em.type, defHue, defSat, defLit);
         }
-        // 闅忔満妯″瀷(textureIndex<0): 浣跨敤璐村浘鑷甫缁忓吀鑹? 蹇界暐鐢ㄦ埛鑹茶缃?(hue=-1 鍝ㄥ叺)
-        if (em.textureIndex < 0) {
+        // v41: textureIndex<0(随机) 或 colorHue<0(关闭自定义颜色) → 使用贴图自带颜色
+        if (em.textureIndex < 0 || em.colorHue < 0.0f) {
             g.typeParams[2] = -1.0f;
             g.typeParams[3] = 1.0f;
         } else {
