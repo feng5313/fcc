@@ -493,19 +493,25 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // 1. 翅基棕色
                 float basalDist = sqrtf(ux*ux + (uy-0.5f)*(uy-0.5f)*0.5f);
                 float basalMask = 1.0f - smoothstepT(0.03f, 0.18f, basalDist);
-                // 2. 多频蓝色: 大幅度色域变化 (参考照片hue_std=48°, 112色块)
+                // 2. 多频蓝色: Worley色块 + Perlin过渡 (参考: 112色块, hue_std=48°)
                 float n_low = np.r01(4, 3);
                 float n_mid = np.r02(9, 8);
                 float n_hi  = np.r03(22, 22);
-                // 额外中频层: 产生更多色彩斑块
-                float n_patch1 = np.r01(5, 6);  // ~15px色块
-                float n_patch2 = np.r02(7, 5);  // ~12px色块
-                // 色相: 大范围变化 195-250° (蓝→青蓝→深蓝紫)
-                float blueH = 220.0f + (n_low - 0.5f) * 30.0f + (n_mid - 0.5f) * 15.0f
-                            + (n_patch1 - 0.5f) * 20.0f + (n_patch2 - 0.5f) * 12.0f;
-                float blueS = 0.88f + n_mid * 0.08f;
-                float blueV = 0.48f + ux * 0.22f + n_low * 0.15f + n_mid * 0.08f
-                            + (n_patch1 - 0.5f) * 0.10f + (n_hi - 0.5f) * 0.04f;
+                // Worley色块: 每个cell有独立色相 → 产生离散色彩分区
+                VoronoiResult wor = voronoi2D(ux, uy, 8.0f, seed + 777u);
+                float cellHash = wor.cellX * 12.9898f + wor.cellY * 78.233f;
+                cellHash = cellHash - floorf(cellHash); // [0,1)
+                VoronoiResult wor2 = voronoi2D(ux, uy, 5.0f, seed + 999u);
+                float cellHash2 = wor2.cellX * 7.1357f + wor2.cellY * 13.7913f;
+                cellHash2 = cellHash2 - floorf(cellHash2);
+                // 色相: Worley cellID驱动阶跃 + Perlin平滑过渡
+                float blueH = 220.0f + (cellHash - 0.5f) * 50.0f      // Worley大色块(±25°)
+                            + (cellHash2 - 0.5f) * 30.0f               // 第二层Worley(±15°)
+                            + (n_mid - 0.5f) * 10.0f;                  // Perlin微调
+                float blueS = 0.85f + cellHash2 * 0.12f;
+                float blueV = 0.48f + ux * 0.22f + n_low * 0.15f
+                            + (cellHash - 0.5f) * 0.20f               // Worley明暗斑块
+                            + (n_hi - 0.5f) * 0.04f;
                 blueV = clampf(blueV, 0.30f, 0.88f);
                 hsv2rgb(blueH, blueS - basalMask * 0.10f, blueV, r, g, b);
                 // 3. 鳞片纹理 (可见的粉末质感)
