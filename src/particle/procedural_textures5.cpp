@@ -513,33 +513,69 @@ static Texture decodeEmbeddedWingTexture(int variant) {
         return Texture{};
     }
 
-    // 合成到1024x1024: 上半区=前翅(fore), 下半区=后翅(hind)
+    // 合成到256x256: 上半区=前翅(fore), 下半区=后翅(hind)
     // mesh UV: u=[0,1]单侧翅膀, v=[0,1]; v=0底部(后翅区), v=1顶部(前翅区)
     // 不做左右镜像 — mesh已做双侧(addWing(-1)和addWing(+1)用同一UV)
     // 翅根(u=0)对应身体侧, 翅尖(u=1)对应外侧
-    const int sz = 1024;
+    // 源PNG~128px, 放大到256约2倍, bilinear插值效果最优不浪费显存
+    const int sz = 256;
     Texture t = makeTex(sz, sz);
 
     auto blitWing = [&](unsigned char* src, int sw, int sh, int dstY0, int dstH) {
         // PNG布局: 翅根在左, 翅尖在右 (头朝上的展翅图旋转90°CW)
         // 缩放到dstH高度, 宽度按比例; 居中放置在dstY0区域
+        // 使用双线性插值 + 预乘alpha消除放大锯齿和暗边
         float scale = (float)dstH / sh;
         int dstW = (int)(sw * scale);
         if(dstW > sz) dstW = sz;
         int xOff = 0; // 从左边缘开始 (u=0=翅根)
         if(dstW < sz) xOff = (sz - dstW) / 2;
         for(int dy = 0; dy < dstH; dy++) {
-            int sy = (int)(dy / scale);
-            if(sy >= sh) sy = sh - 1;
+            // 居中对齐采样: 中心偏移避免偏移锯齿
+            float fy = (dy + 0.5f) / scale - 0.5f;
+            int sy0 = (int)floorf(fy);
+            float ty = fy - sy0;
+            int sy1 = sy0 + 1;
+            if(sy0 < 0) { sy0 = 0; ty = 0.0f; }
+            if(sy1 < 0) sy1 = 0;
+            if(sy0 >= sh) { sy0 = sh - 1; ty = 0.0f; }
+            if(sy1 >= sh) sy1 = sh - 1;
             for(int dx = 0; dx < dstW; dx++) {
-                int sx = (int)(dx / scale);
-                if(sx >= sw) sx = sw - 1;
+                float fx = (dx + 0.5f) / scale - 0.5f;
+                int sx0 = (int)floorf(fx);
+                float tx = fx - sx0;
+                int sx1 = sx0 + 1;
+                if(sx0 < 0) { sx0 = 0; tx = 0.0f; }
+                if(sx1 < 0) sx1 = 0;
+                if(sx0 >= sw) { sx0 = sw - 1; tx = 0.0f; }
+                if(sx1 >= sw) sx1 = sw - 1;
                 int dstX = xOff + dx;
                 int dstYY = dstY0 + dy;
                 if(dstX < 0 || dstX >= sz || dstYY < 0 || dstYY >= sz) continue;
-                const unsigned char* sp = src + (sy * sw + sx) * 4;
+                const unsigned char* sp00 = src + (sy0 * sw + sx0) * 4;
+                const unsigned char* sp01 = src + (sy0 * sw + sx1) * 4;
+                const unsigned char* sp10 = src + (sy1 * sw + sx0) * 4;
+                const unsigned char* sp11 = src + (sy1 * sw + sx1) * 4;
                 uint8_t* dp = t.pixel(dstX, dstYY);
-                dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+                // 双线性权重
+                float w00 = (1.0f - tx) * (1.0f - ty);
+                float w01 = tx * (1.0f - ty);
+                float w10 = (1.0f - tx) * ty;
+                float w11 = tx * ty;
+                // 预乘alpha插值: 先插值 alpha, 再插值 premultiplied RGB
+                float a00 = sp00[3] / 255.0f, a01 = sp01[3] / 255.0f;
+                float a10 = sp10[3] / 255.0f, a11 = sp11[3] / 255.0f;
+                float alpha = a00 * w00 + a01 * w01 + a10 * w10 + a11 * w11;
+                if(alpha < 0.003f) {
+                    dp[0] = dp[1] = dp[2] = dp[3] = 0;
+                } else {
+                    for(int c = 0; c < 3; c++) {
+                        float pm = sp00[c] * a00 * w00 + sp01[c] * a01 * w01 +
+                                   sp10[c] * a10 * w10 + sp11[c] * a11 * w11;
+                        dp[c] = (uint8_t)std::min(255.0f, pm / alpha + 0.5f);
+                    }
+                    dp[3] = (uint8_t)(alpha * 255.0f + 0.5f);
+                }
             }
         }
     };
