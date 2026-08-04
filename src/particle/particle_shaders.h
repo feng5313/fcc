@@ -4839,12 +4839,17 @@ void main(){
          if(isTransparent){
           // 透明翅: 仅边缘极微Fresnel
           float edgeFade = pow(abs(vUV.y - 0.5) * 2.0, 3.0);
-          col += vec3(0.20, 0.25, 0.30) * edgeFade * 0.15;
-         }
-         if(vGlow > 0.01){
-          col += tc.rgb * vGlow * 0.5;
-          col *= (0.7 + vBlink * 0.3);
-         }
+           col += vec3(0.20, 0.25, 0.30) * edgeFade * 0.15;
+          }
+          // v20: 闪蝶(isv==0) Fresnel虹彩 (结构色模拟)
+          if(isv == 0){
+           float edgeGlow = pow(abs(vUV.y - 0.5) * 2.0, 4.0);
+           col += vec3(0.08, 0.12, 0.18) * edgeGlow * 0.25;
+          }
+          if(vGlow > 0.01){
+           col += tc.rgb * vGlow * 0.5;
+           col *= (0.7 + vBlink * 0.3);
+          }
         } else {
          // 自定义颜色模式
          float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
@@ -4881,7 +4886,13 @@ void main(){
         vec3 fairyCol = fshsl(hue2, 0.7, 0.7) * fairyGlow * 0.4;
         col += fairyCol;
        }
-       fragColor = vec4(col * a, a);
+       // v20b: 不透明翅膀物种输出不预乘alpha — 深色特征(黑边/翅脉)在黑底上可见!
+       bool opaqueWing = (isv<=3 || isv==5 || isv==8 || isv==9);
+       if(opaqueWing){
+        fragColor = vec4(col, 1.0);
+       } else {
+        fragColor = vec4(col * a, a);
+       }
        return;
       } else if(utag >= 5.0) {
        // === 身体: 程序化着色 (深色+体节+毛绒+头胸腹区分+高光) ===
@@ -4926,30 +4937,18 @@ void main(){
           float hue=280.0+bodyPos*60.0+sin(uTime*3.0+vSeed*0.1)*20.0;
           bodyCol=fshsl(hue/360.0,0.60,0.55);
           bodyCol+=vec3(0.15,0.10,0.20)*vGlow;
-          } else {
-           // 蝴蝶身体: 深棕色 (v15: 在黑底上可见但不抢眼)
-           bool isMonarch = (isv == 3);
-           if(isMonarch) {
-             bodyCol = vec3(0.12, 0.08, 0.05);
-             float seg = fract(bodyPos * 16.0);
-             if(seg > 0.85) bodyCol = vec3(0.16, 0.11, 0.07);
-             // 白色斑点 (斑蝶标志)
-             float spotPhase = fract(bodyPos * 7.0 + vUV.y * 3.0);
-             if(spotPhase > 0.88) bodyCol = vec3(0.75, 0.72, 0.65);
-             float furMask = furN1*0.6 + furN2*0.4;
-             bodyCol = mix(bodyCol, vec3(0.18, 0.12, 0.07), furMask*0.20);
            } else {
-             bodyCol = vec3(0.14, 0.09, 0.06);
-             float seg = fract(bodyPos * 18.0);
-             if(seg > 0.85) bodyCol = vec3(0.18, 0.12, 0.08);
-             float furMask = furN1*0.6 + furN2*0.4;
-             bodyCol = mix(bodyCol, vec3(0.22, 0.15, 0.09), furMask*0.25);
-             }
-          }
-          // v15: 弱光照 (身体可见但不抢眼, 所有物种共享)
-          bodyCol *= (0.90 + vLight * 0.10);
-          // Rim光: 让身体轮廓在黑底上可见
-          bodyCol += vec3(0.10,0.08,0.05) * vRim * 0.35;
+            // 蝴蝶身体: 深棕色 (v20: 更可见+无错误白斑)
+            bodyCol = vec3(0.16, 0.11, 0.08);
+            float seg = fract(bodyPos * 18.0);
+            if(seg > 0.85) bodyCol = vec3(0.20, 0.14, 0.10);
+            float furMask = furN1*0.6 + furN2*0.4;
+            bodyCol = mix(bodyCol, vec3(0.24, 0.17, 0.11), furMask*0.28);
+           }
+           // v20: 身体光照增强 (更可见)
+           bodyCol *= (0.92 + vLight * 0.12);
+           // Rim光: 让身体轮廓在黑底上可见
+           bodyCol += vec3(0.12, 0.10, 0.06) * vRim * 0.40;
          } else {
          // 自定义颜色模式
          bodyCol=vColor.rgb*(0.6+vLight*0.4);

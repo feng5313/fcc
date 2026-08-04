@@ -2083,7 +2083,7 @@ int main(int argc, char **argv) {
             for (int ti = 0; ti <= 16; ti++) {
               float tScan = (float)ti / 16.0f;
               std::vector<unsigned char> spx;
-              renderInsect(spx, diagVars[di], -1.0f, 0.95f, 400.0f, vfxA, 0.6f, tScan);
+              renderInsect(spx, diagVars[di], -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tScan);
               PixelStats sps = analyzePixels(spx.data(), kW, kH);
               float sw = sps.bboxMaxX - sps.bboxMinX + 1;
               logBoth2("  t=%.3f 宽=%.0f 像素=%d\n", tScan, sw, sps.nonZeroPixels);
@@ -2145,7 +2145,7 @@ int main(int argc, char **argv) {
           std::vector<PixelStats> topStats(10);
           for (int v = 0; v < 10; v++) {
             float tOpen = calcOpenTime(v);
-            renderInsect(topPx[v], v, -1.0f, 0.95f, 600.0f, vfxA, 0.6f, tOpen);
+            renderInsect(topPx[v], v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tOpen);
             topStats[v] = analyzePixels(topPx[v].data(), kW, kH);
             float bw = topStats[v].bboxMaxX - topStats[v].bboxMinX + 1;
             float bh = topStats[v].bboxMaxY - topStats[v].bboxMinY + 1;
@@ -2217,12 +2217,12 @@ int main(int argc, char **argv) {
             float tOpen = calcOpenTime(v);
             // 展开
             std::vector<unsigned char> openPx;
-            renderInsect(openPx, v, -1.0f, 0.95f, 400.0f, vfxA, 0.6f, tOpen);
+            renderInsect(openPx, v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tOpen);
             PixelStats openStats = analyzePixels(openPx.data(), kW, kH);
             float openW = openStats.bboxMaxX - openStats.bboxMinX + 1;
 
             // 折叠
-            renderInsect(foldPxAll[v], v, -1.0f, 0.95f, 400.0f, vfxA, 0.6f, tFold);
+            renderInsect(foldPxAll[v], v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tFold);
             PixelStats foldStats = analyzePixels(foldPxAll[v].data(), kW, kH);
             float foldW = foldStats.bboxMaxX - foldStats.bboxMinX + 1;
 
@@ -2253,7 +2253,7 @@ int main(int argc, char **argv) {
           for (int v = 0; v < 10; v++) {
             float tFold = calcFoldTime(v);
             std::vector<unsigned char> sidePx;
-            renderInsect(sidePx, v, -1.0f, 0.95f, 350.0f, vfxA, 0.6f, tFold, 0.0f, 90.0f);
+            renderInsect(sidePx, v, -1.0f, 0.95f, 450.0f, vfxA, 0.6f, tFold, 0.0f, 90.0f);
             PixelStats ss = analyzePixels(sidePx.data(), kW, kH);
             float sw = ss.bboxMaxX - ss.bboxMinX + 1;
             float sh = ss.bboxMaxY - ss.bboxMinY + 1;
@@ -2302,7 +2302,7 @@ int main(int argc, char **argv) {
           for (int v = 0; v < 10; v++) {
             float tOpen = calcOpenTime(v);
             std::vector<unsigned char> px;
-            renderInsect(px, v, -1.0f, 0.95f, 400.0f, vfxA, 0.6f, tOpen);
+            renderInsect(px, v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tOpen);
             PixelStats ps = analyzePixels(px.data(), kW, kH);
             widths[v] = ps.bboxMaxX - ps.bboxMinX + 1;
             heights[v] = ps.bboxMaxY - ps.bboxMinY + 1;
@@ -2351,7 +2351,7 @@ int main(int argc, char **argv) {
           for (int ci = 0; ci < 3; ci++) {
             std::vector<unsigned char> px;
             float tOpen = calcOpenTime(0);
-            renderInsect(px, 0, colorHues[ci], 0.5f, 400.0f, vfxA, 0.6f, tOpen);
+            renderInsect(px, 0, colorHues[ci], 0.5f, 500.0f, vfxA, 0.6f, tOpen);
             double rSum=0,gSum=0,bSum=0; int cnt=0;
             for (int i = 0; i < kW*kH*4; i += 4) {
               if (px[i+3] > 20) { rSum+=px[i]; gSum+=px[i+1]; bSum+=px[i+2]; cnt++; }
@@ -2379,7 +2379,7 @@ int main(int argc, char **argv) {
             int v = testVars[tv];
             std::vector<unsigned char> px;
             float tOpen = calcOpenTime(v);
-            renderInsect(px, v, -1.0f, 0.95f, 400.0f, vfxA, 0.6f, tOpen);
+            renderInsect(px, v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tOpen);
             int fullyOpaque = 0, semiTransparent = 0, totalVisible = 0;
             for (int i = 0; i < kW*kH*4; i += 4) {
               int a = px[i+3]; if (a < 5) continue;
@@ -2406,8 +2406,8 @@ int main(int argc, char **argv) {
             float tOpen = calcOpenTime(v);
             float tFold = calcFoldTime(v);
             std::vector<unsigned char> openPx, foldPx;
-            renderInsect(openPx, v, -1.0f, 0.95f, 400.0f, vfxA, 0.6f, tOpen);
-            renderInsect(foldPx, v, -1.0f, 0.95f, 400.0f, vfxA, 0.6f, tFold);
+            renderInsect(openPx, v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tOpen);
+            renderInsect(foldPx, v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tFold);
             float diff = pixelDiff(openPx, foldPx, kW, kH);
             PixelStats psO = analyzePixels(openPx.data(), kW, kH);
             PixelStats psF = analyzePixels(foldPx.data(), kW, kH);
@@ -2461,13 +2461,13 @@ int main(int argc, char **argv) {
           for (int v = 0; v < 8; v++) {
             std::vector<unsigned char> px;
             float tOpen = calcOpenTime(v);
-            renderInsect(px, v, -1.0f, 0.95f, 400.0f, vfxA, 1.0f, tOpen);
+            renderInsect(px, v, -1.0f, 0.95f, 500.0f, vfxA, 1.0f, tOpen);
             normalLum += analyzePixels(px.data(), kW, kH).meanLum;
           }
           for (int v = 8; v < 10; v++) {
             std::vector<unsigned char> px;
             float tOpen = calcOpenTime(v);
-            renderInsect(px, v, -1.0f, 0.95f, 400.0f, vfxA, 1.0f, tOpen);
+            renderInsect(px, v, -1.0f, 0.95f, 500.0f, vfxA, 1.0f, tOpen);
             fantasyLum += analyzePixels(px.data(), kW, kH).meanLum;
           }
           normalLum /= 8; fantasyLum /= 2;

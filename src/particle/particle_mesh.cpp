@@ -721,33 +721,34 @@ struct InsectParams {
 };
 
 static InsectParams getInsectParams(int variant) {
-    // 参数来源: 真实昆虫照片测量 (body_wing_ratios.json) + 曲线拟合 (fit_results_v4.json)
+    // 参数来源: 真实昆虫照片测量 + Vision反馈修正
     // S=基础缩放因子, bodyLen单位=S的倍数
     const float S = 2.6316f;
-    const int bodySeg = 20, bodyRings = 28, wingSubX = 24, wingSubY = 16;
+    // v20: bodySeg 28 (更平滑身体), wingSubX=wingSubY=20 (消除竖条纹)
+    const int bodySeg = 28, bodyRings = 28, wingSubX = 20, wingSubY = 20;
     switch (variant) {
         //               bodyLen  headR   thorR   abdR    foreLen foreWid hindLen hindWid antLen  seg  rings wSX wSY  aspect  curve
-        // v10: 翅宽≈翅长 (贴图是方形, mesh需要匹配避免变形)
-        // 闪蝶: 大圆翅 (v14: 身体半径减30%)
-        case 0: return {0.087f*S,0.012f*S,0.018f*S,0.014f*S, 0.50f*S,0.40f*S, 0.42f*S,0.34f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
-        // 凤蝶: 三角翅 (v14: 身体半径减30%)
-        case 1: return {0.14f*S,0.014f*S,0.018f*S,0.015f*S, 0.48f*S,0.26f*S, 0.40f*S,0.22f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.3f, 0.0f};
-        // 粉蝶: 圆三角翅 (v14: 身体半径减30%)
-        case 2: return {0.13f*S,0.014f*S,0.020f*S,0.017f*S, 0.38f*S,0.27f*S, 0.30f*S,0.21f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.95f,0.0f};
-        // 斑蝶: 宽翅 (v14: 身体半径减30%)
-        case 3: return {0.14f*S,0.015f*S,0.021f*S,0.018f*S, 0.42f*S,0.27f*S, 0.34f*S,0.22f*S, 0.15f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.05f,0.0f};
-        // 蜜蜂: 短小窄翅
+        // v20a: 蝴蝶身体再加粗40% (Vision反馈"像蚊子")
+        // 闪蝶: 大圆翅
+        case 0: return {0.11f*S,0.028f*S,0.038f*S,0.030f*S, 0.50f*S,0.40f*S, 0.42f*S,0.34f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
+        // 凤蝶: 三角翅
+        case 1: return {0.14f*S,0.030f*S,0.040f*S,0.032f*S, 0.48f*S,0.26f*S, 0.40f*S,0.22f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.3f, 0.0f};
+        // 粉蝶: 圆三角翅
+        case 2: return {0.13f*S,0.030f*S,0.040f*S,0.034f*S, 0.38f*S,0.27f*S, 0.30f*S,0.21f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.95f,0.0f};
+        // 斑蝶: 宽翅
+        case 3: return {0.14f*S,0.032f*S,0.042f*S,0.035f*S, 0.42f*S,0.27f*S, 0.34f*S,0.22f*S, 0.15f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.05f,0.0f};
+        // 蜜蜂: 短小窄翅 (胸腹粗壮)
         case 4: return {0.16f*S,0.040f*S,0.050f*S,0.046f*S, 0.22f*S,0.13f*S, 0.16f*S,0.10f*S, 0.10f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.6f, 0.4f};
-        // 甲虫: 鞘翅椭圆
+        // 甲虫: 鞘翅椭圆 (身体圆胖)
         case 5: return {0.12f*S,0.045f*S,0.055f*S,0.050f*S, 0.26f*S,0.19f*S, 0.22f*S,0.16f*S, 0.08f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.45f,0.0f};
-        // 蜻蜓: 细长翅+超长腹 (v16: 更细更长)
-        case 6: return {0.52f*S,0.014f*S,0.020f*S,0.011f*S, 0.54f*S,0.11f*S, 0.50f*S,0.10f*S, 0.22f*S, bodySeg,bodyRings,wingSubX,wingSubY, 4.0f, 0.0f};
+        // 蜻蜓: 细长翅+超长腹
+        case 6: return {0.52f*S,0.022f*S,0.030f*S,0.018f*S, 0.54f*S,0.11f*S, 0.50f*S,0.10f*S, 0.22f*S, bodySeg,bodyRings,wingSubX,wingSubY, 4.0f, 0.0f};
         // 豆娘: 更纤细
-        case 7: return {0.46f*S,0.010f*S,0.014f*S,0.009f*S, 0.48f*S,0.07f*S, 0.44f*S,0.06f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 4.5f, 0.0f};
-        // 炫彩蝶: 大翅带尖角 (v14: 身体半径减30%)
-        case 8: return {0.17f*S,0.015f*S,0.022f*S,0.019f*S, 0.48f*S,0.36f*S, 0.40f*S,0.30f*S, 0.16f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
-        // 小精灵: 瓣状翅 (v14: 身体半径减30%)
-        case 9: return {0.13f*S,0.012f*S,0.018f*S,0.015f*S, 0.40f*S,0.28f*S, 0.32f*S,0.22f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.9f, 0.0f};
+        case 7: return {0.46f*S,0.018f*S,0.024f*S,0.015f*S, 0.48f*S,0.07f*S, 0.44f*S,0.06f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 4.5f, 0.0f};
+        // 炫彩蝶: 大翅带尖角
+        case 8: return {0.16f*S,0.032f*S,0.042f*S,0.035f*S, 0.48f*S,0.36f*S, 0.40f*S,0.30f*S, 0.16f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f};
+        // 小精灵: 瓣状翅
+        case 9: return {0.13f*S,0.028f*S,0.038f*S,0.030f*S, 0.40f*S,0.28f*S, 0.32f*S,0.22f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.9f, 0.0f};
         default: return getInsectParams(0);
     }
 }
@@ -925,10 +926,10 @@ ParticleMesh generateInsectMesh(int variant) {
     }
 
     // === 6条腿: 3对, 胸部附着, 膝关节弯曲, 细锥形 ===
-    // 昆虫标准: 前足/中足/后足各1对, 附着在胸部不同位置
+    // v20: 缩短腿长30%+加粗50% (消除鹤蝇感)
     {
-        const float legR0 = 0.007f * 2.6316f;   // 腿根部半径 (增粗提升可见度)
-        const float legLen = ip.bodyThoraxR * 2.2f; // 腿长随胸径变化
+        const float legR0 = 0.010f * 2.6316f;   // v20: 腿根部加粗 (原0.007)
+        const float legLen = ip.bodyThoraxR * 1.5f; // v20: 缩短腿长 (原2.2)
         // 3对腿的附着Y位置 (前足靠头, 后足靠腹)
         float legYs[3] = {
             bodyNeckY - (bodyNeckY - bodyWaistY) * 0.25f,  // 前足
@@ -943,19 +944,18 @@ ParticleMesh generateInsectMesh(int variant) {
             for (int side = 0; side < 2; side++) {
                 float dirX = (side == 0) ? -1.0f : 1.0f;
                 // 腿分两段: 股节(向下外) + 胫节(向下内, 膝关节弯曲)
-                // 段1: 股节 — 从胸部向外下方伸出
                 float femurLen = legLen * 0.55f;
                 float tibiaLen = legLen * 0.45f;
                 // 股节方向: X向外, Z向下, Y略偏移
-                float femurEndX = dirX * (ip.bodyThoraxR + femurLen * 0.8f);
-                float femurEndZ = -femurLen * 0.5f;
+                float femurEndX = dirX * (ip.bodyThoraxR + femurLen * 0.6f);
+                float femurEndZ = -femurLen * 0.4f;
                 float femurEndY = legY - femurLen * 0.15f + legA * femurLen * 0.3f;
                 // 胫节方向: 从膝部向更下方+略向内 (膝关节弯曲)
-                float tibiaEndX = femurEndX + dirX * tibiaLen * 0.15f;
-                float tibiaEndZ = femurEndZ - tibiaLen * 0.7f;
+                float tibiaEndX = femurEndX + dirX * tibiaLen * 0.10f;
+                float tibiaEndZ = femurEndZ - tibiaLen * 0.6f;
                 float tibiaEndY = femurEndY - tibiaLen * 0.25f;
-                // 股节: 4面锥管
-                int legSides = 6;  // 6面管 (从4面升级, 更圆滑)
+                // 股节: 6面锥管
+                int legSides = 6;
                 for (int s = 0; s < legSides; s++) {
                     float a0 = (float)s / legSides * 6.28318f;
                     float a1 = (float)(s+1) / legSides * 6.28318f;
@@ -972,11 +972,11 @@ ParticleMesh generateInsectMesh(int variant) {
                         cosf(a0), 0, sinf(a0)
                     );
                     // 胫节: 从膝到足尖 (更细)
-                    float tibR0 = legR0 * 0.5f, tibR1 = legR0 * 0.15f;
+                    float tibR0 = legR0 * 0.55f, tibR1 = legR0 * 0.20f;
                     addQuad(
                         femurEndX + tibR0*cosf(a0), femurEndY, femurEndZ + tibR0*sinf(a0), 2.6f, 0.3f,
                         tibiaEndX + tibR1*cosf(a0), tibiaEndY, tibiaEndZ + tibR1*sinf(a0), 2.6f, 0.5f,
-                        tibiaEndX + tibR1*cosf(a1), tibiaEndY, tibiaEndZ + tibR1*sinf(a1), 2.6f, 0.5f,
+                        tibiaEndX + tibR1*cosf(a1), tibiaEndY, tibiaEndZ + tibR1*cosf(a1), 2.6f, 0.5f,
                         femurEndX + tibR0*cosf(a1), femurEndY, femurEndZ + tibR0*sinf(a1), 2.6f, 0.3f,
                         cosf(a0), 0, sinf(a0)
                     );
@@ -1024,50 +1024,41 @@ ParticleMesh generateInsectMesh(int variant) {
     const float foreRootY = bodyWaistY + 0.02f * 2.6316f;
     const float hindRootY = bodyWaistY - 0.04f * 2.6316f;
 
+    // v20c: 翅膀改为2三角形大面片 (消除wingSubX分段产生的竖条纹)
+    // 贴图alpha决定翅膀形状, 不再依赖几何体轮廓
     auto addWing = [&](float dirX, float rootY, float wingLen, float wingWid,
                        int subX, int subY, float uvBase, bool isHind) {
-        for (int j = 0; j < subY; j++) {
-            for (int i = 0; i < subX; i++) {
-                float t0 = (float)i / subX, t1 = (float)(i+1) / subX;
-                float s0 = (float)j / subY, s1 = (float)(j+1) / subY;
-                // Per-variant wing profile
-                WingProf wp0 = getWingProfile(variant, isHind, t0);
-                WingProf wp1 = getWingProfile(variant, isHind, t1);
-                float w0 = wp0.widMul, w1 = wp1.widMul;
-                float ls0 = wp0.leadShift * wingWid, ls1 = wp1.leadShift * wingWid;
-                float ts0 = wp0.trailShift * wingWid, ts1 = wp1.trailShift * wingWid;
-                float lenMul0 = wp0.lengthMul, lenMul1 = wp1.lengthMul;
-                float halfW0 = w0 * wingWid * 0.5f;
-                float halfW1 = w1 * wingWid * 0.5f;
-                float x0 = dirX * t0 * wingLen * lenMul0;
-                float x1 = dirX * t1 * wingLen * lenMul1;
-                float yBot0 = rootY - halfW0 + ts0;
-                float yTop0 = rootY + halfW0 + ls0;
-                float yBot1 = rootY - halfW1 + ts1;
-                float yTop1 = rootY + halfW1 + ls1;
-                // 翅膀完全平坦 (z=0), 避免俯视纹理扭曲
-                addQuad(
-                    x0, yBot0, 0, uvBase + t0, s0,
-                    x1, yBot1, 0, uvBase + t1, s0,
-                    x1, yTop1, 0, uvBase + t1, s1,
-                    x0, yTop0, 0, uvBase + t0, s1,
-                    0, 0, 1
-                );
-                addQuad(
-                    x0, yTop0, 0, uvBase + t0, s1,
-                    x1, yTop1, 0, uvBase + t1, s1,
-                    x1, yBot1, 0, uvBase + t1, s0,
-                    x0, yBot0, 0, uvBase + t0, s0,
-                    0, 0, -1
-                );
-            }
-        }
+        (void)subX; (void)subY; // 不再使用分段
+        // 翅膀覆盖区域: x=[0, wingLen*1.1], y=[-wingWid*0.55, +wingWid*0.55]
+        // 比实际翅膀稍大, 让贴图alpha控制精确边缘
+        float x0 = 0, x1 = dirX * wingLen * 1.1f;
+        float yBot = rootY - wingWid * 0.55f;
+        float yTop = rootY + wingWid * 0.55f;
+        // UV: u从uvBase到uvBase+1, v从0到1
+        float u0 = uvBase, u1 = uvBase + 1.0f;
+        // 正面 (朝上)
+        addQuad(
+            x0, yBot, 0, u0, 0,
+            x1, yBot, 0, u1, 0,
+            x1, yTop, 0, u1, 1,
+            x0, yTop, 0, u0, 1,
+            0, 0, 1
+        );
+        // 背面 (朝下)
+        addQuad(
+            x0, yTop, 0, u0, 1,
+            x1, yTop, 0, u1, 1,
+            x1, yBot, 0, u1, 0,
+            x0, yBot, 0, u0, 0,
+            0, 0, -1
+        );
     };
 
     addWing(-1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false);
     addWing(+1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false);
     addWing(-1, hindRootY, ip.hindWingLen, ip.hindWingWid, ip.wingSubX, ip.wingSubY, 1.0f, true);
     addWing(+1, hindRootY, ip.hindWingLen, ip.hindWingWid, ip.wingSubX, ip.wingSubY, 1.0f, true);
+
 
     m.textureIndex = 0;
     return m;
