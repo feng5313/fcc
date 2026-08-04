@@ -383,72 +383,65 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
             float r=0, g=0, b=0, a=wingD;
 
             // ================================================================
-            // 物种着色 v7 — 着色代码重写, 增强真实感
+            // 物种着色 v8 — 参照真实照片wingtex提取对比修正
             // ================================================================
-            if (variant == 0) { // ── 闪蝶 v7 ──
-                // 闪蝶特征: 大面积金属青蓝(H195 S90%), 翅基棕褐色, 宽黑外缘
+            if (variant == 0) { // ── 闪蝶 v8 ──
+                // 修正: 黑边只占5-8%(非1/3), 蓝色要高亮(V0.9+), 翅基深青绿(非橙色)
                 float edge = 1.0f - wingD;
-                float rim = smoothstepT(edge * 3.5f);  // 更宽黑边
+                float rim = smoothstepT(0.65f, 1.0f, edge);  // 极窄黑边
                 float basalDist = sqrtf(ux*ux + (uy-0.5f)*(uy-0.5f)*0.5f);
-                float basalMask = 1.0f - smoothstepT(0.12f, 0.32f, basalDist);
-                // 蓝色基础色: 翅尖更亮, 翅根更深
-                float blueV = 0.55f + ux * 0.35f + wingD * 0.08f;
-                hsv2rgb(198.0f - ux*8.0f, 0.92f - rim*0.3f, blueV, r, g, b);
-                // 虹彩效果: 高频色相变化模拟结构色
-                float irid1 = np.r01(8, 6) * 0.15f + np.r02(16, 12) * 0.08f;
-                float irid2 = sinf(ux * 18.0f + uy * 14.0f + np.r01(3,3)*6.28f) * 0.5f + 0.5f;
-                float iridStr = (1.0f - rim) * (1.0f - basalMask) * (0.12f + irid2 * 0.15f);
-                hsv2rgb(185.0f + irid1 * 40.0f, 0.80f, iridStr * 1.5f, r, g, b);
+                float basalMask = 1.0f - smoothstepT(0.10f, 0.28f, basalDist);
+                // 高亮金属蓝: H200 S90% V0.88-0.98
+                float blueV = 0.88f + wingD * 0.10f + ux * 0.05f;
+                hsv2rgb(200.0f - ux*6.0f + np.r01(5,4)*4.0f, 0.90f, blueV, r, g, b);
                 // 鳞片质感
                 float sc = scaleTexture(ux, uy, np);
                 r *= sc; g *= sc; b *= sc;
-                // 翅基棕褐色 (明显特征)
-                r = mixf(r, 0.35f, basalMask * 0.85f);
-                g = mixf(g, 0.22f, basalMask * 0.85f);
-                b = mixf(b, 0.10f, basalMask * 0.80f);
-                // 外缘宽黑边
-                r = mixf(r, 0.03f, rim * 0.95f);
-                g = mixf(g, 0.03f, rim * 0.95f);
-                b = mixf(b, 0.06f, rim * 0.90f);
+                // 翅基深青绿色 (非橙色!)
+                r = mixf(r, 0.08f, basalMask * 0.85f);
+                g = mixf(g, 0.18f, basalMask * 0.85f);
+                b = mixf(b, 0.16f, basalMask * 0.80f);
+                // 极窄黑边
+                r = mixf(r, 0.02f, rim * 0.92f);
+                g = mixf(g, 0.02f, rim * 0.92f);
+                b = mixf(b, 0.04f, rim * 0.88f);
                 // 翅脉极弱
-                float v = wingVeins(ux, uy, np, 0.6f, 0.006f);
-                r *= mixf(1.0f, 0.72f, v * 0.20f);
-                g *= mixf(1.0f, 0.62f, v * 0.20f);
-                b *= mixf(1.0f, 0.85f, v * 0.15f);
-                a *= 0.95f;
+                float v = wingVeins(ux, uy, np, 0.5f, 0.005f);
+                r *= mixf(1.0f, 0.75f, v * 0.15f);
+                g *= mixf(1.0f, 0.68f, v * 0.15f);
+                b *= mixf(1.0f, 0.88f, v * 0.10f);
+                a *= 0.96f;
 
-            } else if (variant == 1) { // ── 凤蝶 v7 ──
-                // 蓝凤蝶特征: 黑底+大面积亮蓝(60-70%), 蓝黑硬边, 无斑点, 黑色翅脉
+            } else if (variant == 1) { // ── 凤蝶 v8 ──
+                // 修正: 蓝色要更亮(V0.7+), 蓝色面积要大(wingD>0.08即可), 翅脉更清晰
                 float edge = 1.0f - wingD;
-                float rim = smoothstepT(edge * 2.5f);
-                // 蓝色区域: wingD>0.15的内部区域
-                float blueArea = smoothstepT(0.08f, 0.22f, wingD);
-                // 亮蓝色: H215, S85%, V随位置变化
-                float blueHue = 220.0f + np.r01(4,4)*10.0f - uy*4.0f;
-                float blueV = 0.45f + wingD * 0.30f + np.r02(3,3) * 0.08f;
+                float rim = smoothstepT(0.70f, 1.0f, edge);
+                // 蓝色区域: wingD>0.06内部 (大面积)
+                float blueArea = smoothstepT(0.04f, 0.14f, wingD);
+                // 亮蓝色
+                float blueV = 0.55f + wingD * 0.25f + np.r02(3,3) * 0.06f;
                 float br2, bg2, bb2;
-                hsv2rgb(blueHue, 0.88f, blueV, br2, bg2, bb2);
-                // 底色黑
+                hsv2rgb(220.0f + np.r01(4,4)*8.0f, 0.85f, blueV, br2, bg2, bb2);
                 r = mixf(0.03f, br2, blueArea);
                 g = mixf(0.03f, bg2, blueArea);
-                b = mixf(0.05f, bb2, blueArea);
+                b = mixf(0.06f, bb2, blueArea);
                 float sc = scaleTexture(ux, uy, np);
                 r *= sc; g *= sc; b *= sc;
-                // 外缘黑
-                r = mixf(r, 0.02f, rim * 0.93f);
-                g = mixf(g, 0.02f, rim * 0.93f);
+                // 翅脉: 黑色, 在蓝区清晰可见
+                float v = wingVeins(ux, uy, np, 0.8f, 0.007f);
+                r = mixf(r, 0.02f, v * 0.85f * blueArea);
+                g = mixf(g, 0.02f, v * 0.85f * blueArea);
+                b = mixf(b, 0.04f, v * 0.85f * blueArea);
+                // 窄黑边
+                r = mixf(r, 0.02f, rim * 0.92f);
+                g = mixf(g, 0.02f, rim * 0.92f);
                 b = mixf(b, 0.04f, rim * 0.88f);
                 // 翅根黑
-                if (ux < 0.10f) {
-                    float rd = smoothstepT(0.0f, 0.10f, ux);
-                    r *= 0.15f + rd * 0.85f; g *= 0.15f + rd * 0.85f; b *= 0.20f + rd * 0.80f;
+                if (ux < 0.08f) {
+                    float rd = smoothstepT(0.0f, 0.08f, ux);
+                    r *= 0.20f + rd * 0.80f; g *= 0.20f + rd * 0.80f; b *= 0.25f + rd * 0.75f;
                 }
-                // 翅脉: 黑色, 在蓝区可见
-                float v = wingVeins(ux, uy, np, 0.9f, 0.008f);
-                r = mixf(r, 0.02f, v * 0.80f * blueArea);
-                g = mixf(g, 0.02f, v * 0.80f * blueArea);
-                b = mixf(b, 0.05f, v * 0.80f * blueArea);
-                a *= 0.94f;
+                a *= 0.95f;
 
             } else if (variant == 2) { // ── 粉蝶 v7 ──
                 // 粉蝶特征: 柠檬黄(H50), 前翅顶角黑斑+中室黑点, 翅脉淡黄不可见
@@ -482,39 +475,36 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 r *= 1.0f - rim*0.15f; g *= 1.0f - rim*0.15f; b *= 1.0f - rim*0.10f;
                 a *= 0.93f;
 
-            } else if (variant == 3) { // ── 斑蝶 v7 ──
-                // 斑蝶特征: 鲜艳橙色(H30 S95%), 粗黑翅脉, 外缘宽黑边+双排白点
-                // 鲜艳橙色
-                float orangeVar = np.r01(3, 3) * 0.04f;
-                float orangeHue = 32.0f - ux * 4.0f + np.r02(4,4) * 5.0f;
-                float orangeV = 0.88f + wingD * 0.08f + orangeVar;
-                hsv2rgb(orangeHue, 0.95f, orangeV, r, g, b);
+            } else if (variant == 3) { // ── 斑蝶 v8 ──
+                // 修正: 橙色要更亮更鲜艳(V0.95+), 黑边要窄, 白点要清晰
+                float orangeVar = np.r01(3, 3) * 0.03f;
+                float orangeHue = 32.0f - ux * 3.0f + np.r02(4,4) * 4.0f;
+                hsv2rgb(orangeHue, 0.93f, 0.95f + orangeVar, r, g, b);
                 float sc = scaleTexture(ux, uy, np);
                 r *= sc; g *= sc; b *= sc;
                 // 粗黑翅脉
-                float v = wingVeins(ux, uy, np, 1.5f, 0.010f);
+                float v = wingVeins(ux, uy, np, 1.3f, 0.009f);
                 r = mixf(r, 0.05f, v * 0.92f);
                 g = mixf(g, 0.02f, v * 0.92f);
                 b = mixf(b, 0.01f, v * 0.92f);
-                // 外缘宽黑边
-                float edge = 1 - wingD;
-                float rim = smoothstepT(edge * 2.8f);
-                r = mixf(r, 0.04f, rim * 0.94f);
-                g = mixf(g, 0.02f, rim * 0.94f);
-                b = mixf(b, 0.01f, rim * 0.94f);
-                // 双排白点
-                if (rim > 0.15f) {
+                // 窄黑边
+                float edge = 1.0f - wingD;
+                float rim = smoothstepT(0.72f, 1.0f, edge);
+                r = mixf(r, 0.04f, rim * 0.95f);
+                g = mixf(g, 0.02f, rim * 0.95f);
+                b = mixf(b, 0.01f, rim * 0.95f);
+                // 白点: 仅在黑边区域
+                if (rim > 0.25f) {
                     float sp1 = 1.0f / 8.0f;
                     float ph1 = fmodf(ux + sp1*0.3f, sp1);
                     float sx1 = (ph1/sp1 - 0.5f) * 2.0f;
                     float sd1 = sqrtf(sx1*sx1 + ((uy-0.5f)*2.0f)*((uy-0.5f)*2.0f)*0.3f);
-                    float sr1 = 0.48f + np.r01(5,5)*0.08f;
-                    if (sd1 < sr1) {
-                        float ss1 = smoothstepT(1.0f - sd1/(sr1+0.05f)) * rim;
+                    if (sd1 < 0.45f + np.r01(5,5)*0.08f) {
+                        float ss1 = smoothstepT(1.0f - sd1/0.50f) * rim;
                         r = mixf(r, 0.97f, ss1 * 0.95f); g = mixf(g, 0.96f, ss1 * 0.95f); b = mixf(b, 0.92f, ss1 * 0.95f);
                     }
                 }
-                a *= 0.94f;
+                a *= 0.96f;
 
             } else if (variant == 4) { // ── 蜜蜂 v7 ──
                 // 真实照片: 半透明蓝白色; 翅脉浅灰中等密度; alpha 0.35-0.75根→尖

@@ -4834,15 +4834,21 @@ void main(){
       float wingCurve = 1.0 - pow(abs(vUV.y - 0.5) * 2.0, 1.5);
       vec3 col;
       if(vAtlasColor != 0){
-        // 经典配色: 贴图颜色直接使用 + 适度光照增强
-        // 保持贴图原有色彩，不过度处理
-        float diffuse = vLight * 0.30 + 0.85;
-        diffuse *= (0.75 + wingCurve * 0.25);
-        col = tc.rgb * diffuse;
+        // 经典配色: 贴图颜色 + 增强饱和度+对比度让细节在3D视角下可见
+        float diffuse = vLight * 0.35 + 0.90;
+        diffuse *= (0.72 + wingCurve * 0.28);
+        vec3 texCol = tc.rgb;
+        // 增强饱和度: 拉大各通道差异
+        float lum = dot(texCol, vec3(0.299, 0.587, 0.114));
+        texCol = mix(vec3(lum), texCol, 1.35); // 饱和度×1.35
+        // 增强对比度
+        texCol = (texCol - 0.5) * 1.20 + 0.5; // 对比度×1.2
+        texCol = clamp(texCol, 0.0, 1.0);
+        col = texCol * diffuse;
         // 透射 (翅膀薄处透过光线)
-        col += tc.rgb * transmit * 0.10;
+        col += texCol * transmit * 0.12;
         // 翅根AO
-        col *= (0.85 + rootAO * 0.15);
+        col *= (0.82 + rootAO * 0.18);
 
         // === 物种特定翅膀光照 v3 (贴图色为主, 虹彩为辅) ===
         bool isButterfly = (isv<=3 || isv==8 || isv==9);
@@ -4965,8 +4971,8 @@ void main(){
          bodyCol=fshsl(hue/360.0,0.60,0.60+0.25*bodyMid);
          bodyCol+=vec3(0.25,0.15,0.35)*vGlow;
         } else {
-         // 蝴蝶身体: 深色但可见 (增亮×2.5)
-         bodyCol=vec3(0.38,0.28,0.20)*(0.4+0.6*bodyMid);
+         // 蝴蝶身体: 深色但明显可见
+         bodyCol=vec3(0.45,0.32,0.22)*(0.45+0.55*bodyMid);
          float seg=fract(bodyPos*18.0);
          if(seg>0.85) bodyCol=vec3(0.50,0.40,0.30);
          else if(seg<0.15) bodyCol*=0.50;
