@@ -522,14 +522,15 @@ static Texture decodeEmbeddedWingTexture(int variant) {
     Texture t = makeTex(sz, sz);
 
     auto blitWing = [&](unsigned char* src, int sw, int sh, int dstY0, int dstH) {
-        // PNG布局: 翅根在左, 翅尖在右 (头朝上的展翅图旋转90°CW)
-        // 缩放到dstH高度, 宽度按比例; 居中放置在dstY0区域
+        // PNG布局: 翅根在右(sx=sw-1), 翅尖在左(sx=0)
+        // mesh UV: u=0=翅根(身体侧), u=1=翅尖
+        // 需要水平翻转: dstX=0←PNG右侧(翅根), dstX=dstW-1←PNG左侧(翅尖)
         // 使用双线性插值 + 预乘alpha消除放大锯齿和暗边
         float scale = (float)dstH / sh;
         int dstW = (int)(sw * scale);
         if(dstW > sz) dstW = sz;
-        int xOff = 0; // 从左边缘开始 (u=0=翅根)
-        if(dstW < sz) xOff = (sz - dstW) / 2;
+        int xOff = 0; // 翅根在dstX=0(xOff=0=贴图左边=身体侧)
+        if(dstW < sz) xOff = 0; // 从左开始, 翅根贴着身体
         for(int dy = 0; dy < dstH; dy++) {
             // 居中对齐采样: 中心偏移避免偏移锯齿
             float fy = (dy + 0.5f) / scale - 0.5f;
@@ -541,7 +542,9 @@ static Texture decodeEmbeddedWingTexture(int variant) {
             if(sy0 >= sh) { sy0 = sh - 1; ty = 0.0f; }
             if(sy1 >= sh) sy1 = sh - 1;
             for(int dx = 0; dx < dstW; dx++) {
-                float fx = (dx + 0.5f) / scale - 0.5f;
+                // 水平翻转: dx=0→PNG右侧(翅根), dx=dstW-1→PNG左侧(翅尖)
+                float fx = (float)(dstW - 1 - dx) + 0.5f;
+                fx = fx / scale - 0.5f;
                 int sx0 = (int)floorf(fx);
                 float tx = fx - sx0;
                 int sx1 = sx0 + 1;
