@@ -4963,17 +4963,17 @@ void main(){
           bodyCol=fshsl(hue/360.0,0.60,0.55);
           bodyCol+=vec3(0.15,0.10,0.20)*vGlow;
            } else {
-            // 蝴蝶身体: 深棕色 (v20: 更可见+无错误白斑)
-            bodyCol = vec3(0.16, 0.11, 0.08);
-            float seg = fract(bodyPos * 18.0);
-            if(seg > 0.85) bodyCol = vec3(0.20, 0.14, 0.10);
-            float furMask = furN1*0.6 + furN2*0.4;
-            bodyCol = mix(bodyCol, vec3(0.24, 0.17, 0.11), furMask*0.28);
+             // 蝴蝶身体: 深棕色 (v21: 更暗更细, 减少视觉干扰)
+             bodyCol = vec3(0.10, 0.07, 0.05);
+             float seg = fract(bodyPos * 18.0);
+             if(seg > 0.85) bodyCol = vec3(0.13, 0.09, 0.06);
+             float furMask = furN1*0.6 + furN2*0.4;
+             bodyCol = mix(bodyCol, vec3(0.16, 0.12, 0.08), furMask*0.20);
            }
-           // v20: 身体光照增强 (更可见)
-           bodyCol *= (0.92 + vLight * 0.12);
-           // Rim光: 让身体轮廓在黑底上可见
-           bodyCol += vec3(0.12, 0.10, 0.06) * vRim * 0.40;
+            // v21: 身体光照降低 (让翅膀主导视觉)
+            bodyCol *= (0.80 + vLight * 0.10);
+            // Rim光: 微弱
+            bodyCol += vec3(0.08, 0.06, 0.04) * vRim * 0.25;
          } else {
          // 自定义颜色模式
          bodyCol=vColor.rgb*(0.6+vLight*0.4);
