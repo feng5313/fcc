@@ -394,6 +394,54 @@ static float scaleTexture(float ux, float uy, const NP& np, int variant) {
     return clampf(1.0f + scaleMod, 0.60f, 1.40f);
 }
 
+// v22j: 色彩空间变化 — 对RGB做HSV微调 (模拟真实翅膀的色域变化)
+// 参考照片: 4px色相Δ=15°, 16px色相std=48° — 远超纯亮度调制
+static void colorJitter(float& r, float& g, float& b, const NP& np, int variant,
+                         float hueRange, float satRange) {
+    // 多频噪声驱动色相和饱和度变化
+    float h1 = np.r01(6, 6);   // 中频色块
+    float h2 = np.r02(12, 12); // 高频细节
+    float s1 = np.r01(4, 7);   // 饱和度变化
+
+    // 色相偏移 (以h1为主, h2为辅)
+    float hueShift = (h1 - 0.5f) * hueRange + (h2 - 0.5f) * hueRange * 0.4f;
+
+    // 饱和度调制
+    float satMod = (s1 - 0.5f) * satRange * 2.0f;
+
+    // RGB→HSV→调整→HSV→RGB
+    float maxc = std::max(r, std::max(g, b));
+    float minc = std::min(r, std::min(g, b));
+    float delta = maxc - minc;
+    if (delta < 0.001f || maxc < 0.01f) return; // 灰色/黑色不变
+
+    float hue;
+    if (maxc == r) hue = 60.0f * (fmodf((g - b) / delta, 6.0f));
+    else if (maxc == g) hue = 60.0f * ((b - r) / delta + 2.0f);
+    else hue = 60.0f * ((r - g) / delta + 4.0f);
+    if (hue < 0) hue += 360.0f;
+
+    float sat = delta / maxc;
+    float val = maxc;
+
+    hue += hueShift;
+    if (hue < 0) hue += 360.0f;
+    if (hue >= 360.0f) hue -= 360.0f;
+    sat = clampf(sat + satMod, 0.0f, 1.0f);
+
+    // HSV→RGB
+    float c = val * sat;
+    float hp = hue / 60.0f;
+    float x = c * (1 - fabsf(fmodf(hp, 2) - 1));
+    float m = val - c;
+    if (hp < 1) { r=c+m; g=x+m; b=m; }
+    else if (hp < 2) { r=x+m; g=c+m; b=m; }
+    else if (hp < 3) { r=m; g=c+m; b=x+m; }
+    else if (hp < 4) { r=m; g=x+m; b=c+m; }
+    else if (hp < 5) { r=x+m; g=m; b=c+m; }
+    else { r=c+m; g=m; b=x+m; }
+}
+
 // ============================================================================
 // 主生成函数
 // ============================================================================
@@ -460,7 +508,8 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // 3. 鳞片纹理 (可见的粉末质感)
                 float sc = scaleTexture(ux, uy, np, 0);
                 r *= sc; g *= sc; b *= sc;
-                // 4. 结构色高光: 中轴强反光带 (闪蝶标志 — 在深蓝背景上尤为醒目)
+                // 3b. 色彩空间变化 (真实翅膀的色域变化: 蓝→青→深蓝)
+                colorJitter(r, g, b, np, 0, 25.0f, 0.08f);
                 float gloss = 1.0f - fabsf(uy - 0.5f) * 2.0f;
                 gloss = pow(gloss, 1.2f);
                 float glossN = np.r02(5, 3) * 0.5f + 0.5f;
@@ -509,6 +558,8 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // 3. 鳞片纹理
                 float sc = scaleTexture(ux, uy, np, 1);
                 r *= sc; g *= sc; b *= sc;
+                // 3b. 色彩空间变化 (凤蝶: 蓝→紫→青色域)
+                colorJitter(r, g, b, np, 1, 30.0f, 0.10f);
                 // 4. 翅脉 (3D凹凸, 在蓝域中可见的暗沟)
                 float v = wingVeins(ux, uy, np, 0.5f, 0.007f);
                 applyVein3D(r, g, b, v, 0.75f);
@@ -588,6 +639,8 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // 2. 鳞片纹理
                 float sc = scaleTexture(ux, uy, np, 3);
                 r *= sc; g *= sc; b *= sc;
+                // 2b. 色彩空间变化 (斑蝶: 橙→黄橙→红橙色域)
+                colorJitter(r, g, b, np, 3, 18.0f, 0.08f);
                 // 3. 黑色放射翅脉: 8条, 从基部直线放射到翅缘 (斑蝶标志)
                 {
                     float veinAlpha = 0.0f;
