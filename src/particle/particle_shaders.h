@@ -4865,7 +4865,6 @@ void main(){
          float edge = 1.0 - wingCurve;
          col += tc.rgb * edge * 0.10;
         }
-        }
         if(isTransparent){
          // 透明翅(蜜蜂/蜻蜓/豆娘): 强Fresnel+清晰翅脉感
          float fresnel = pow(1.0 - wingCurve, 2.0);

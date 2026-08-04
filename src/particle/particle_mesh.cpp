@@ -720,7 +720,7 @@ struct InsectParams {
 
 static InsectParams getInsectParams(int variant) {
     const float S = 2.6316f;
-    const int bodySeg = 10, bodyRings = 18, wingSubX = 8, wingSubY = 6;
+    const int bodySeg = 12, bodyRings = 20, wingSubX = 12, wingSubY = 8;
     switch (variant) {
         //              bodyLen  headR   thorR   abdR    foreLen foreWid hindLen hindWid antLen  seg  rings wSX wSY  aspect  curve
         case 0: return {0.15f*S,0.025f*S,0.035f*S,0.030f*S, 0.42f*S,0.25f*S, 0.34f*S,0.20f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f}; // 闪蝶: 超大宽圆翅
@@ -873,21 +873,23 @@ ParticleMesh generateInsectMesh(int variant) {
         }
     }
 
-    // === 触角 ===
-    const float antR = 0.004f * 2.6316f;
+    // === 触角 (增粗+末端膨大球杆, 凤蝶特征) ===
+    const float antR = 0.006f * 2.6316f; // 增粗50%提升可见度
     for (int side = 0; side < 2; side++) {
         float dir = (side == 0) ? -1.0f : 1.0f;
         float startY = bodyHeadY - 0.005f * 2.6316f;
-        int antSegs = 5;
+        int antSegs = 6;
         for (int s = 0; s < antSegs; s++) {
             float t0 = (float)s / antSegs, t1 = (float)(s+1) / antSegs;
             float y0 = startY + t0 * ip.antLen * 0.8f;
             float y1 = startY + t1 * ip.antLen * 0.8f;
             float x0 = dir * t0 * ip.antLen * 0.6f;
             float x1 = dir * t1 * ip.antLen * 0.6f;
-            float r0 = antR * (1.0f - t0 * 0.5f);
-            float r1 = antR * (1.0f - t1 * 0.5f);
-            int aSeg = 5;
+            float r0 = antR * (1.0f - t0 * 0.3f);
+            float r1 = antR * (1.0f - t1 * 0.3f);
+            // 末端膨大 (凤蝶球杆状触角)
+            if (s == antSegs - 1) { r0 = antR * 1.8f; r1 = antR * 1.5f; }
+            int aSeg = 6;
             for (int i = 0; i < aSeg; i++) {
                 float a0 = (float)i / aSeg * 6.28318f;
                 float a1 = (float)(i+1) / aSeg * 6.28318f;
@@ -905,16 +907,16 @@ ParticleMesh generateInsectMesh(int variant) {
     // === 6条腿: 3对, 胸部附着, 膝关节弯曲, 细锥形 ===
     // 昆虫标准: 前足/中足/后足各1对, 附着在胸部不同位置
     {
-        const float legR0 = 0.0055f * 2.6316f;   // 腿根部半径 (增粗57%提升可见度)
-        const float legLen = ip.bodyThoraxR * 2.0f; // 腿长随胸径变化
+        const float legR0 = 0.007f * 2.6316f;   // 腿根部半径 (增粗提升可见度)
+        const float legLen = ip.bodyThoraxR * 2.2f; // 腿长随胸径变化
         // 3对腿的附着Y位置 (前足靠头, 后足靠腹)
         float legYs[3] = {
             bodyNeckY - (bodyNeckY - bodyWaistY) * 0.25f,  // 前足
             bodyWaistY + (bodyNeckY - bodyWaistY) * 0.10f,  // 中足
             bodyWaistY - (bodyWaistY - bodyTailY) * 0.10f    // 后足
         };
-        // 每对腿的伸展角度 (Z方向, 向外向下)
-        float legAngles[3] = { 0.3f, 0.0f, -0.3f }; // 前足前伸, 后足后伸
+        // 每对腿的伸展角度 (Z方向, 向外向下, 加大X方向展开)
+        float legAngles[3] = { 0.4f, 0.0f, -0.4f }; // 前足前伸, 后足后伸
         for (int pair = 0; pair < 3; pair++) {
             float legY = legYs[pair];
             float legA = legAngles[pair];
@@ -966,11 +968,11 @@ ParticleMesh generateInsectMesh(int variant) {
     // === 复眼: 头部两侧半球 (UV=4.0: FS复眼阈值) ===
     // 蜻蜓/豆娘: 复眼巨大占头部大部分 (物种标志特征)
     {
-        // Per-variant eye size: 蜻蜓目复眼极大
-        float eyeSizeMul = 0.7f;  // 默认
-        if (variant == 6 || variant == 7) eyeSizeMul = 1.6f;  // 蜻蜓/豆娘: 巨大复眼
-        else if (variant == 5) eyeSizeMul = 0.9f;  // 甲虫: 中等
-        else if (variant == 4) eyeSizeMul = 0.75f; // 蜜蜂: 略大
+        // Per-variant eye size: 蜻蜓目复眼极大; 蝶类也增大俯视可见度
+        float eyeSizeMul = 0.85f;  // 默认(增大)
+        if (variant == 6 || variant == 7) eyeSizeMul = 1.8f;  // 蜻蜓/豆娘: 巨大复眼
+        else if (variant == 5) eyeSizeMul = 1.0f;  // 甲虫: 中等偏大
+        else if (variant == 4) eyeSizeMul = 0.85f; // 蜜蜂: 略大
         const float eyeR = ip.bodyHeadR * eyeSizeMul;
         const float eyeCx = ip.bodyHeadR * 0.55f;
         const float eyeCy = bodyHeadY - ip.bodyHeadR * 0.2f;
@@ -1023,9 +1025,9 @@ ParticleMesh generateInsectMesh(int variant) {
                 float yTop0 = rootY + halfW0 + ls0;
                 float yBot1 = rootY - halfW1 + ts1;
                 float yTop1 = rootY + halfW1 + ls1;
-                // 翅膀曲率(Z方向弧度, 模拟自然弯曲) — 增大至15%提升3D感
-                float zBow0 = sinf(t0 * 3.14159f) * wingWid * 0.15f * (s0+s1)*0.5f;
-                float zBow1 = sinf(t1 * 3.14159f) * wingWid * 0.15f * (s0+s1)*0.5f;
+                // 翅膀曲率(Z方向弧度) — 减小至8%让俯视更平整
+                float zBow0 = sinf(t0 * 3.14159f) * wingWid * 0.08f * (s0+s1)*0.5f;
+                float zBow1 = sinf(t1 * 3.14159f) * wingWid * 0.08f * (s0+s1)*0.5f;
                 addQuad(
                     x0, yBot0, zBow0, uvBase + t0, s0,
                     x1, yBot1, zBow1, uvBase + t1, s0,
