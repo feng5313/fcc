@@ -4844,30 +4844,27 @@ void main(){
         // 翅根AO
         col *= (0.85 + rootAO * 0.15);
 
-        // === 物种特定翅膀光照 v2 (大幅增强) ===
+        // === 物种特定翅膀光照 v3 (贴图色为主, 虹彩为辅) ===
         bool isButterfly = (isv<=3 || isv==8 || isv==9);
         bool isTransparent = (isv==4 || isv==6 || isv==7);
         if(isButterfly){
-         // 蝴蝶: 结构色虹彩 (基于翅面曲率的金属光泽)
-         float specMask = pow(wingCurve, 1.5) * (1.0 - transmit*0.3);
-         vec3 iridCol;
+         // 虹彩仅作高光点缀, 不覆盖贴图色
+         float specMask = pow(wingCurve, 2.5) * (1.0 - transmit*0.4);
+         float specPow = pow(max(0.0, vLight), 3.0);
          if(isv==0){
-          // 闪蝶: 金属蓝 — 大幅增强! 模拟结构色鳞片
+          // 闪蝶: 蓝色结构色 — 虹彩是主色, 保持强
           float angVar = sin(wingU*8.0 + vUV.y*6.0 + uTime*0.5) * 0.5 + 0.5;
-          iridCol = mix(vec3(0.15, 0.35, 0.95), vec3(0.4, 0.6, 1.0), angVar);
-          iridCol *= 1.8; // 强度翻倍
-         } else if(isv==3){
-          iridCol = vec3(1.0, 0.65, 0.25) * 1.3;
-         } else if(isv==1){
-          iridCol = vec3(0.55, 0.75, 0.35) * 1.2;
+          vec3 iridCol = mix(vec3(0.2, 0.4, 1.0), vec3(0.5, 0.7, 1.0), angVar);
+          col += iridCol * specMask * specPow * 0.45;
          } else {
-          iridCol = vec3(0.7, 0.75, 0.85);
+          // 其他蝴蝶: 仅微妙高光, 不改变贴图色
+          vec3 specCol = vec3(0.9, 0.9, 0.95);
+          col += specCol * specMask * specPow * 0.15;
          }
-         float specPow = pow(max(0.0, vLight), 2.0);
-         col += iridCol * specMask * specPow * 0.55;
-         // 翅缘光 (黑底可见度)
+         // 翅缘微光 (黑底可见度)
          float edge = 1.0 - wingCurve;
-         col += tc.rgb * edge * 0.12;
+         col += tc.rgb * edge * 0.10;
+        }
         }
         if(isTransparent){
          // 透明翅(蜜蜂/蜻蜓/豆娘): 强Fresnel+清晰翅脉感
