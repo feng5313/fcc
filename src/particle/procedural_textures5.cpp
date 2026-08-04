@@ -498,7 +498,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 float n_mid = np.r02(9, 8);
                 float n_hi  = np.r03(22, 22);
                 // Worley色块: 用f1距离做边缘柔化(避免硬切)
-                VoronoiResult wor = voronoi2D(ux, uy, 12.0f, seed + 777u);
+                VoronoiResult wor = voronoi2D(ux, uy, 8.0f, seed + 777u);
                 float cellHash = wor.cellX * 12.9898f + wor.cellY * 78.233f;
                 cellHash = cellHash - floorf(cellHash);
                 VoronoiResult wor2 = voronoi2D(ux, uy, 5.0f, seed + 999u);
@@ -507,13 +507,13 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // edge柔化: cell内部(小f1)用cellHash, 边界(edge大)混合邻居
                 float edgeBlend = smoothstepT(0.0f, 0.15f, wor.edge); // 边界→1
                 float cellHashSoft = cellHash; // 简化: 直接用cellHash, edge柔化靠f1
-                // 色相: Worley + Perlin
-                float blueH = 220.0f + (cellHash - 0.5f) * 45.0f
-                            + (cellHash2 - 0.5f) * 25.0f
-                            + (n_mid - 0.5f) * 12.0f;
+                // 色相: Worley + Perlin (v22l最佳参数: ±25°/±15°)
+                float blueH = 220.0f + (cellHash - 0.5f) * 35.0f
+                            + (cellHash2 - 0.5f) * 20.0f
+                            + (n_mid - 0.5f) * 10.0f;
                 float blueS = 0.85f + cellHash2 * 0.12f;
                 float blueV = 0.48f + ux * 0.22f + n_low * 0.15f
-                            + (cellHash - 0.5f) * 0.18f
+                            + (cellHash - 0.5f) * 0.15f
                             + (n_hi - 0.5f) * 0.04f;
                 blueV = clampf(blueV, 0.30f, 0.88f);
                 hsv2rgb(blueH, blueS - basalMask * 0.10f, blueV, r, g, b);
