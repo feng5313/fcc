@@ -1956,6 +1956,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
         loc = myGetUniformLocation(meshProgram_, "uWorleyCycleTex");
         if (loc >= 0) myUniform1i(loc, 3);
+        // v37: 菲涅耳散射参数
+        loc = myGetUniformLocation(meshProgram_, "uFresnel");
+        if (loc >= 0) { float fv[4]={fresnelR_,fresnelG_,fresnelB_,fresnelStrength_}; myUniform4fv(loc, 1, fv); }
         glActiveTexture(GL_TEXTURE0);
 
         myBindVertexArray(gpu_->dummyVAO);
@@ -2282,6 +2285,9 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
         loc = myGetUniformLocation(meshProgram_, "uWorleyCycleTex");
         if (loc >= 0) myUniform1i(loc, 3);
+        // v37: 菲涅耳散射参数
+        loc = myGetUniformLocation(meshProgram_, "uFresnel");
+        if (loc >= 0) { float fv[4]={fresnelR_,fresnelG_,fresnelB_,fresnelStrength_}; myUniform4fv(loc, 1, fv); }
         glActiveTexture(GL_TEXTURE0);
         myBindVertexArray(gpu_->dummyVAO);
         int t0 = (lastInjectType_ >= 0 && lastInjectType_ < (int)ParticleType::Count) ? lastInjectType_ : 0;

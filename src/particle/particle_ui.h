@@ -64,6 +64,10 @@ struct ParticleSettings {
     int fwMaxRandomKinds = 3;
     // 视角: 0=俯视 … 0.5=平视 … 1=仰视
     float viewAngle = 0.5f;
+    // v37: 菲涅耳散射
+    bool useCustomFresnel = false;
+    float fresnelR = 0.529f, fresnelG = 0.808f, fresnelB = 0.922f;
+    float fresnelStrength = 0.4f;
 };
 
 // 预设效果
@@ -306,6 +310,13 @@ private:
     float mouseAttract_ = 0.5f;   // 吸引强度 -1~1 (负=驱散, 正=吸引)
     float scatterImpulse_ = 0.0f; // 散开冲量 (瞬时, CPU衰减)
     bool lmbWasDown_ = false;     // 左键上一帧状态 (rising edge检测)
+
+    // v37: 各向异性菲涅耳散射
+    bool useCustomFresnel_ = false;  // 自定义散射颜色开关 (默认关)
+    float fresnelR_ = 0.529f;       // 天蓝 #87CEEB
+    float fresnelG_ = 0.808f;
+    float fresnelB_ = 0.922f;
+    float fresnelStrength_ = 0.4f;   // 散射强度
 
     // === auto-test 参数 override ===
     float testVfxA_ = -1.0f, testVfxB_ = -1.0f, testVfxC_ = -1.0f;

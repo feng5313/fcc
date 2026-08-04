@@ -361,6 +361,11 @@ public:
     // 棉花白云光照方向
     void setLightDir(float roll, float pitch, float strength) { lightDirRoll_ = roll; lightDirPitch_ = pitch; lightDirStr_ = strength; }
 
+    // v37: 各向异性菲涅耳散射 (xyz=颜色, strength=强度, 0=关)
+    void setFresnel(float r, float g, float b, float strength) {
+        fresnelR_ = r; fresnelG_ = g; fresnelB_ = b; fresnelStrength_ = strength;
+    }
+
     // === auto-test 专用: 覆盖 typeVfx (在 injectSingleParticle 之后、renderOnly 之前调用) ===
     void setTypeVfxForTest(int typeIdx, float a, float b, float c) {
         if (typeIdx >= 0 && typeIdx <= 16) {
@@ -499,6 +504,10 @@ private:
     // 本帧需要绘制的粒子类型位掩码 (bit t = type t). 跳过无发射器/无存活的类型, 避免满池×全类型拖垮FPS
     uint32_t drawTypeMask_ = 0xFFFFFFFFu;
     int testSeed_ = -1; // auto-test固定种子: -1=随机, >=0=固定
+
+    // v37: 各向异性菲涅耳散射参数 (由UI设置, 渲染时上传到shader)
+    float fresnelR_ = 0.0f, fresnelG_ = 0.0f, fresnelB_ = 0.0f;
+    float fresnelStrength_ = 0.0f; // 0=关闭
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();

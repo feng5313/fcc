@@ -718,6 +718,19 @@ void ParticleUI::updateAndRender(float dt) {
 
     g_particleSystem->update(dt);
 
+    // v37: 设置各向异性菲涅耳散射参数
+    {
+        ParticleType pt = emitterIds_.empty() ? ParticleType::Leaf : g_particleSystem->getEmitter(emitterIds_[0]).type;
+        bool isFresnelType = (pt == ParticleType::Leaf || pt == ParticleType::Petal || pt == ParticleType::Insect);
+        if (useCustomFresnel_) {
+            g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
+        } else if (isFresnelType) {
+            g_particleSystem->setFresnel(0.529f, 0.808f, 0.922f, 0.4f); // 天蓝默认
+        } else {
+            g_particleSystem->setFresnel(0, 0, 0, 0); // 关闭
+        }
+    }
+
     // ImageArea FBO 已裁到图片, 无需再 scissor
     if (g_particleTextures)
         g_particleSystem->render(g_particleTextures->getTextureHandle());
@@ -1560,6 +1573,28 @@ void ParticleUI::renderUI() {
         }
         ImGui::EndDisabled();
 
+        // v37: 各向异性菲涅耳散射 (全局控制, 仅mesh类型: 叶/瓣/纸/昆虫等)
+        {
+            ParticleType curPt = (ParticleType)selectedType_;
+            bool isFresnelType = (curPt == ParticleType::Leaf || curPt == ParticleType::Petal ||
+                                  curPt == ParticleType::Insect || curPt == ParticleType::Dandelion ||
+                                  curPt == ParticleType::Paper || curPt == ParticleType::Hail);
+            bool fresnelOn = useCustomFresnel_ || isFresnelType;
+            ImGui::Separator();
+            ImGui::Checkbox(TI(u8"菲涅耳散射", "##fresnel").c_str(), &useCustomFresnel_);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _(u8"掠射角边缘散射光效. 落叶/花瓣/昆虫默认开(天蓝色), 自定义可调颜色"));
+            if (useCustomFresnel_) {
+                float fcol[3] = { fresnelR_, fresnelG_, fresnelB_ };
+                if (ImGui::ColorEdit3(TI(u8"散射颜色", "##fresnelCol").c_str(), fcol)) {
+                    fresnelR_ = fcol[0]; fresnelG_ = fcol[1]; fresnelB_ = fcol[2];
+                }
+                ImGui::SliderFloat(TI(u8"散射强度", "##fresnelStr").c_str(), &fresnelStrength_, 0.0f, 2.0f, "%.2f");
+            } else if (isFresnelType) {
+                ImGui::TextColored(ImVec4(0.529f, 0.808f, 0.922f, 0.8f), "%s", _(u8"  (默认天蓝)"));
+            }
+        }
+
         if (!emitterIds_.empty() && g_particleSystem) {
             int nEm = (int)emitterIds_.size();
             for (int id : emitterIds_) {
@@ -1857,6 +1892,10 @@ ParticleSettings ParticleUI::getSettings() const {
     s.fwSfxVolume = fwSfxVolume_;
     s.fwMaxRandomKinds = fwMaxRandomKinds_;
     s.viewAngle = viewAngle_;
+    // v37: 菲涅耳散射
+    s.useCustomFresnel = useCustomFresnel_;
+    s.fresnelR = fresnelR_; s.fresnelG = fresnelG_; s.fresnelB = fresnelB_;
+    s.fresnelStrength = fresnelStrength_;
     return s;
 }
 
@@ -1897,6 +1936,10 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     fwSfxVolume_ = std::clamp(s.fwSfxVolume, 0.0f, 1.0f);
     fwMaxRandomKinds_ = std::clamp(s.fwMaxRandomKinds, 1, 10);
     viewAngle_ = s.viewAngle;
+    // v37: 菲涅耳散射
+    useCustomFresnel_ = s.useCustomFresnel;
+    fresnelR_ = s.fresnelR; fresnelG_ = s.fresnelG; fresnelB_ = s.fresnelB;
+    fresnelStrength_ = s.fresnelStrength;
     // 旧存档仅有 vfxE 色相: 重建 RGB
     if (s.selectedType == (int)ParticleType::Lightning &&
         s.glowR == 0.2196f && s.glowG == 0.7412f && s.glowB == 0.9725f && s.vfxE > 1.0f) {
@@ -3137,6 +3180,19 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
     }
     if (testEnvTime_ >= 0.0f) {
         g_particleSystem->setEnvTimeForTest(testEnvTime_);
+    }
+    // v37: autotest路径也要设菲涅耳参数 (Insect/Leaf/Petal=天蓝默认)
+    {
+        ParticleType pt = (ParticleType)type;
+        bool isFresnelType = (pt == ParticleType::Leaf || pt == ParticleType::Petal ||
+                              pt == ParticleType::Insect || pt == ParticleType::Dandelion ||
+                              pt == ParticleType::Paper || pt == ParticleType::Hail);
+        if (useCustomFresnel_)
+            g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
+        else if (isFresnelType)
+            g_particleSystem->setFresnel(0.529f, 0.808f, 0.922f, 0.4f);
+        else
+            g_particleSystem->setFresnel(0, 0, 0, 0);
     }
 
     // === 渲染 (单次, 用于像素读取) ===

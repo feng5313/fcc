@@ -2878,6 +2878,7 @@ out float vSeed;
 out float vAge;         // 1-lifeRatio
 out vec2 vImpact;       // 撞击方向 (雨飞溅偏置)
 out float vImpactStr;   // 撞击/羽流强度 (shapeParam)
+out float vFresnel;     // 各向异性菲涅耳散射因子 (0=正面, 1=掠射角)
 vec3 hsl2rgb(float h,float l,float s){
 float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
 vec3 rgb;
@@ -2909,11 +2910,11 @@ float life=particleData[base+7];
 float initLife=particleData[base+10];
 vLocalPos=vec3(0); vSplash=0.0;
 if(life<=0.0||int(typeF)!=uCurrentType){
-gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vFresnel=0.0;return;
 }
 int ti=clamp(uCurrentType,0,16);
  int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
- if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
+ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;vFresnel=0.0;return;}
     float texIdxF_early = particleData[base+17];
     if(ti==16){ sv += clamp(int(texIdxF_early)-148,0,9) * meshInfo[16].z; }
     int vi=gl_VertexID;
@@ -3039,7 +3040,7 @@ int ti=clamp(uCurrentType,0,16);
         if(!vis){
             gl_Position = vec4(0,-10,1,1);
             vUV=vec2(0); vColor=vec4(0); vTexIdx=0;
-            vLifeRatio=0; vGlow=0; vLight=0; vRim=0; vType=99u;
+            vLifeRatio=0; vGlow=0; vLight=0; vRim=0; vType=99u; vFresnel=0.0;
             return;
         }
     }
@@ -3370,6 +3371,17 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
 vec3 L=normalize(vec3(0.3,0.4,0.8));
 vLight=0.4+max(0.0,dot(rn,L))*0.6;
 vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
+// v37: 各向异性菲涅耳散射因子 — 法线越垂直于视线(掠射角)散射越强,
+// 沿切向方向有各向异性调制(模拟叶脉/翅脉方向性散射)
+{
+    vec3 V = vec3(0.0, 0.0, 1.0);
+    float NdotV = max(0.0, dot(rn, V));
+    // 切向方向 (垂直法线+垂直up)
+    vec3 tan1 = normalize(cross(rn, vec3(0.0, 1.0, 0.001)));
+    float TdotV = abs(dot(tan1, V));
+    float fresnelBase = pow(1.0 - NdotV, 2.5);
+    vFresnel = fresnelBase * (0.65 + 0.35 * TdotV);
+}
  vGlow=0.0;
  if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
  else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=0.0;
@@ -3408,11 +3420,13 @@ in float vSeed;
 in float vAge;
 in vec2 vImpact;
 in float vImpactStr;
+in float vFresnel;     // 各向异性菲涅耳散射因子
 uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
 uniform float uTime;
 uniform vec4 uTypeVfx[17]; // 含type16昆虫
 uniform vec2 uScreenSize;
+uniform vec4 uFresnel; // v37: 各向异性菲涅耳散射 (xyz=颜色, w=强度, 0=关)
 // 全局方向光照: x=roll角(0-360), y=pitch角(0-360), z=强度(0=无, 1=默认, 2=强)
 uniform vec3 uLightDir = vec3(0.0, 0.0, 1.0);
 uniform vec3 uLtGlow;
@@ -3624,6 +3638,11 @@ float atmosCoverage(uint pType){
   }
   if(pType!=6u && pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return 1.0;
   return 1.0 - m;
+}
+
+// v37: 各向异性菲涅耳散射 — 在掠射角处叠加散射颜色
+vec3 applyFresnelScatter(vec3 col) {
+    return col + uFresnel.xyz * vFresnel * uFresnel.w;
 }
 
 vec3 hash33(vec3 p){p=fract(p*vec3(0.1031,0.1030,0.0973));p+=dot(p,p.yxz+19.19);return fract((p.xxy+p.yxx)*p.zyx)*2.0-1.0;}
@@ -4818,6 +4837,8 @@ void main(){
       if(vAtlasColor == 0) col = mix(col, vColor.rgb*0.8, 0.3);
       a *= (1.0 - vein*0.2);
       if(a < 0.005) discard;
+      // v37: 甲虫膜翅 — 应用菲涅耳散射
+      col = applyFresnelScatter(col);
       fragColor = vec4(col*a, a);
       return;
      }
@@ -4935,6 +4956,8 @@ void main(){
         vec3 fairyCol = fshsl(hue2, 0.7, 0.7) * fairyGlow * 0.4;
         col += fairyCol;
        }
+       // v37: 昆虫翅膀 — 应用菲涅耳散射
+       col = applyFresnelScatter(col);
        // v20b: 不透明翅膀物种输出不预乘alpha — 深色特征(黑边/翅脉)在黑底上可见!
        bool opaqueWing = (isv<=3 || isv==5 || isv==8 || isv==9);
        if(opaqueWing){
@@ -5006,6 +5029,8 @@ void main(){
          bodyCol += vColor.rgb * vRim * 0.3;
         }
        if(vGlow>0.01) bodyCol*=(0.8+vBlink*0.2);
+       // v37: 昆虫身体 — 应用菲涅耳散射
+       bodyCol = applyFresnelScatter(bodyCol);
        fragColor=vec4(bodyCol*bodyA,bodyA);
        return;
       } else if(utag >= 4.0) {
@@ -5152,6 +5177,8 @@ void main(){
   if(vAtlasColor!=0){col=tc.rgb*(vLight+vRim)*1.15;}
   else{float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));col=vColor.rgb*(0.25+texLum*0.75)*(vLight+vRim);col=mix(col,tc.rgb*vColor.rgb*2.0,0.3);}
  }
+ // v37: 叶/瓣/纸等实体mesh — 应用菲涅耳散射
+ col = applyFresnelScatter(col);
  fragColor=vec4(col*a,a);
 }
 )GLSL";
