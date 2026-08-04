@@ -2204,7 +2204,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
     e.colorSaturation = s.paramSaturation;
     e.colorAlpha = s.paramAlpha;
     e.textureIndex = (s.paramTexIdx == 0) ? -1 : s.paramTexIdx - 1;
-    if (e.textureIndex < 0) {
+    // v41: 关闭自定义颜色或随机模型 → hue=-1 → 使用贴图自带颜色
+    if (e.textureIndex < 0 || !s.useCustomColor) {
         e.colorHue = -1.0f;
         e.colorSaturation = -1.0f;
         e.colorLightness = -1.0f;
