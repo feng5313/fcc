@@ -3184,8 +3184,9 @@ int ti=clamp(uCurrentType,0,16);
             mnor = normalize(vec3(mnor.x * ca + mnor.z * sa * 0.3,
                                   mnor.y * cos(twistAng) - mnor.z * sin(twistAng) * 0.4,
                                   mnor.z * ca + sa));
-            // v33d: 前翅z偏上(覆盖后翅) — 旋转完成后叠加, 避免被旋转矩阵放大
-            if(!isHind) mpos.z += 0.003;
+            // v33e: 前翅z偏小(离相机更近=俯视图覆盖后翅)
+            // 渲染坐标系: pos.z越大=越远 → 前翅要更小z才能在上
+            if(!isHind) mpos.z -= 0.003;
         }
     }
 
