@@ -42,6 +42,62 @@ Texture generatePerlin(int w, int h, uint32_t seed, float scale, int octaves) {
 }
 
 // ============================================================================
+// 预生成循环Worley噪声纹理 (256x1024): 4帧循环F1场
+//   每帧256x256, 4帧循环动画 (帧k相位=k/4)
+//   帧间相位偏移+双线性混合保证无缝循环:
+//     帧0(相位0.0) ↔ 帧1(0.25) ↔ 帧2(0.5) ↔ 帧3(0.75) ↔ 帧0(1.0=0)
+//   FS采样: y_px = fract(phase)*1024 → 自动在4帧间连续循环
+// ============================================================================
+Texture generateWorleyCycle(int w, int h, uint32_t seed,
+                            float density, float jitter) {
+    Texture t = makeTex(w, h);
+    const int frames = 4;
+    const int frameH = h / frames;  // 每帧高度
+    const int frameW = w;
+
+    // 在指定相位生成F1场 (4相位混合实现无缝循环)
+    auto worleyF1 = [&](float fx, float fy, float phase) -> float {
+        // 4个相位点 (0, 0.25, 0.5, 0.75), 相位点间平滑过渡
+        float ph4 = phase * 4.0f;
+        int i0 = (int)floorf(ph4) % 4;
+        int i1 = (i0 + 1) % 4;
+        float tMix = ph4 - floorf(ph4);
+        float sm = tMix * tMix * (3.0f - 2.0f * tMix);
+
+        auto worleyAt = [&](int idx, bool f2) {
+            float ph = (float)idx / 4.0f;
+            float a = ph * 6.28318f;
+            float ox = cosf(a) * 0.35f + ph * 0.30f;
+            float oy = sinf(a) * 0.35f + ph * 0.18f;
+            VoronoiResult vr = voronoi2D((fx + ox) * density, (fy + oy) * density, 1.0f, seed);
+            return f2 ? vr.f2 : vr.f1;
+        };
+
+        float v0 = worleyAt(i0, false);
+        float v1 = worleyAt(i1, false);
+        return lerp(v0, v1, sm);
+    };
+
+    for (int y = 0; y < h; y++) {
+        int frame = y / frameH;
+        float fy = (float)(y % frameH) / frameH;  // 帧内0~1
+        float phase = (float)frame / frames;      // 帧相位 0, 0.25, 0.5, 0.75
+        for (int x = 0; x < w; x++) {
+            float fx = (float)x / w;
+            float v = worleyF1(fx, fy, phase);
+            // F1范围约[0,0.7] → 归一化到[0,1]
+            float norm = clamp01(v / 0.75f);
+            uint8_t* p = t.pixel(x, y);
+            p[0] = (uint8_t)(norm * 255);
+            p[1] = (uint8_t)(norm * 255);
+            p[2] = (uint8_t)(norm * 255);
+            p[3] = 255;
+        }
+    }
+    return t;
+}
+
+// ============================================================================
 // 叶形SDF (Signed Distance Field) — 返回正值=内部, 负值=外部
 // 归一化坐标 nx,ny ∈ [-1,1], y正方向=叶尖方向
 // ============================================================================

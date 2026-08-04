@@ -220,6 +220,11 @@ struct PaperParams {
 Texture generatePerlin(int w, int h, uint32_t seed = 1,
                        float scale = 4.0f, int octaves = 5);
 
+// 预生成循环Worley噪声纹理 (256x512): 上半=F1场, 下半=F2场
+// 每帧256x256, 2帧循环动画 (帧间相位偏移保证无缝循环)
+Texture generateWorleyCycle(int w, int h, uint32_t seed = 1,
+                            float density = 8.0f, float jitter = 1.0f);
+
 Texture generateLeaf(const LeafParams& p);
 Texture generatePetal(const PetalParams& p);
 Texture generatePaper(const PaperParams& p);

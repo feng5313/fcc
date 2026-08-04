@@ -318,7 +318,11 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             case ParticleType::Smoke:     g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
             case ParticleType::Firework:  g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
             case ParticleType::Ripple:    g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
-            case ParticleType::Insect:    g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT); break;
+            case ParticleType::Insect:
+                g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
+                // 预生成循环worley纹理 (炫彩蝶/小精灵发光用)
+                g_particleTextures->ensureSlots(TEX_WORLEY_CYCLE, 1);
+                break;
             default: break;
         }
     }
@@ -2080,7 +2084,10 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
             case ParticleType::Smoke:     g_particleTextures->ensureSlots(TEX_SMOKE_BASE, 10); break;
             case ParticleType::Firework:  g_particleTextures->ensureSlots(TEX_FW_BASE, 10); break;
             case ParticleType::Ripple:    g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10); break;
-            case ParticleType::Insect:    g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT); break;
+            case ParticleType::Insect:
+                g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
+                g_particleTextures->ensureSlots(TEX_WORLEY_CYCLE, 1);
+                break;
             default: break;
         }
     }
@@ -3001,7 +3008,10 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         case 12: g_particleTextures->ensureSlotsSync(TEX_SMOKE_BASE, 10); break;
         case 13: g_particleTextures->ensureSlotsSync(TEX_FW_BASE, 10); break;
         case 14: case 15: g_particleTextures->ensureSlotsSync(TEX_RAIN_BASE, 10); break;
-        case 16: g_particleTextures->ensureSlotsSync(TEX_INSECT_BASE, TEX_INSECT_COUNT); break;
+        case 16:
+            g_particleTextures->ensureSlotsSync(TEX_INSECT_BASE, TEX_INSECT_COUNT);
+            g_particleTextures->ensureSlotsSync(TEX_WORLEY_CYCLE, 1);
+            break;
     }
     g_particleTextures->flushPendingUploads();
     // 必须刷新 atlas UV 到粒子系统, 否则新槽位采样错误

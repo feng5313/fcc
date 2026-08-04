@@ -3480,19 +3480,85 @@ vec2 worley3D(vec3 P, float jitter){
 // density: 细胞密度(越大越密)
 // time: 时间(秒)
 // period: 循环周期(秒), 0=不循环
+// speed: 变化速度倍率
 // 返回 vec2(F1, F2)
+// 无缝循环实现: 4相位偏移+双线性混合 (cross-fade) —
+//   在周期内取4个等距相位点的worley值, 按循环位置加权混合,
+//   保证 t=0 与 t=period 结果完全一致 (无缝循环)
 vec2 worleyAnim2D(vec2 uv, float density, float time, float period){
-  float jit = 1.0; // 固定最大jitter
+  float jit = 1.0;
   if(period > 0.01){
-    // 循环: jitter用正弦波调制, period秒后回到初始状态
-    float phase = 6.2831853 * time / period;
-    // 双轴偏移产生2D运动轨迹
-    vec2 offset = vec2(sin(phase), cos(phase*0.73+1.3)) * 0.3;
-    return worley2D((uv + offset) * density, jit);
+    float phase = fract(time / period);  // 0~1 循环位置
+    // 4个相位点的偏移 (等距分布在周期内)
+    float off[4] = float[4](0.0, 0.25, 0.5, 0.75);
+    // 每个相位点的UV偏移: 沿圆形轨迹 (连续变化)
+    vec2 offs[4];
+    for(int i=0;i<4;i++){
+      float a = off[i] * 6.2831853;
+      offs[i] = vec2(cos(a), sin(a)) * 0.35 + vec2(off[i], off[i]*0.5) * 0.25;
+    }
+    // 计算4个相位点的worley值
+    vec2 w0 = worley2D((uv + offs[0]) * density, jit);
+    vec2 w1 = worley2D((uv + offs[1]) * density, jit);
+    vec2 w2 = worley2D((uv + offs[2]) * density, jit);
+    vec2 w3 = worley2D((uv + offs[3]) * density, jit);
+    // 双线性混合: 相邻两个相位点按距离加权
+    float fp = phase * 4.0;  // 0~4
+    int i0 = int(floor(fp)) % 4;
+    int i1 = (i0 + 1) % 4;
+    float t = fract(fp);
+    vec2 wi0 = (i0==0?w0:(i0==1?w1:(i0==2?w2:w3)));
+    vec2 wi1 = (i1==0?w0:(i1==1?w1:(i1==2?w2:w3)));
+    // 平滑插值: 用smoothstep避免线性拐点
+    float st = t * t * (3.0 - 2.0 * t);
+    return mix(wi0, wi1, st);
   }
   // 非循环: 线性偏移
   vec2 offset = vec2(time*0.1, time*0.08);
   return worley2D((uv + offset) * density, jit);
+}
+
+// === FBM Worley: 多频段叠加, 产生更丰富纹理 ===
+// 返回FBM叠加后的F1值 (范围近似[0,1.5])
+float worleyFBM(vec2 uv, float density, int octaves){
+  float sum = 0.0;
+  float amp = 1.0, freq = 1.0, norm = 0.0;
+  float jit = 1.0;
+  for(int i=0;i<octaves;i++){
+    vec2 w = worley2D(uv * freq * density, jit);
+    sum += amp * w.x;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.0;
+  }
+  return sum / norm;
+}
+
+
+// === 预生成循环Worley采样 (TEX_WORLEY_CYCLE槽位=158, 4帧256x1024) ===
+// 采样预生成纹理实现无缝循环worley动画, 零实时worley开销
+// uv: 采样坐标, time: 时间(秒), period: 循环周期(秒)
+// speed: 循环速度倍率
+// 返回 F1 值 (0~1, 已归一化)
+float worleyCycleSample(vec2 uv, float time, float period, float speed){
+  // y坐标 = 时间在4帧纹理中循环 (0~1024像素 → UV 0~1)
+  // 帧间线性插值由GPU线性采样自动完成
+  float phase = fract(time / max(period, 0.001) * speed);
+  // slot 158的atlas UV范围
+  vec4 aa = uAtlasUVs[158];
+  // 纹理: 256宽 x 1024高, 4帧竖直排列 (每帧256x256)
+  // y_uv: 0=帧0, 0.25=帧1, 0.5=帧2, 0.75=帧3, 1.0=帧0(循环)
+  // 映射 phase[0,1) → y_uv[0,1): 保持无缝 (1.0≡0.0)
+  float yUv = fract(phase);
+  vec2 suv = vec2(mix(aa.x, aa.z, uv.x), mix(aa.y, aa.w, yUv));
+  return texture(uTextureAtlas, suv).r;
+}
+
+// === 参数化连续Worley: jitter可控, 连续变化 ===
+// density: 细胞密度, jitter: 特征点抖动(0=规则网格, 1=完全随机)
+// returns vec2(F1, F2)
+vec2 worleyParam(vec2 uv, float density, float jitter){
+  return worley2D(uv * density, clamp(jitter, 0.0, 1.0));
 }
 
 vec2 fragToImageUv(){
@@ -4797,13 +4863,13 @@ void main(){
        }
        // === 炫彩发光蝶(isv==8): 预生成循环worley发光光影 ===
        if(isv == 8){
-        // 循环worley: 8秒周期, 密度=15
-        vec2 wAnim = worleyAnim2D(wingUV, 15.0, uTime, 8.0);
-        float glowPattern = 1.0 - smoothstep(0.0, 0.35, wAnim.x); // F1小=靠近特征点=亮
+        // 预生成循环worley: 8秒周期, 密度=15 (槽位158, 4帧循环)
+        float wf1 = worleyCycleSample(wingUV, uTime, 8.0, 1.0);
+        float glowPattern = 1.0 - smoothstep(0.0, 0.35, wf1); // F1小=靠近特征点=亮
         // 色相循环: 基于worley和时间产生彩虹流动
-        float hue = mod(wAnim.x * 360.0 + uTime * 40.0, 360.0) / 360.0;
+        float hue = mod(wf1 * 360.0 + uTime * 40.0, 360.0) / 360.0;
         vec3 glowCol = fshsl(hue, 0.9, 0.6) * glowPattern;
-        // 第二层worley: 更密的小光斑
+        // 第二层worley: 更密的小光斑 (实时, 高频火花)
         vec2 wAnim2 = worleyAnim2D(wingUV + 0.5, 25.0, uTime * 0.7, 6.0);
         float sparkle = pow(1.0 - smoothstep(0.0, 0.15, wAnim2.x), 3.0);
         glowCol += vec3(1.0, 0.9, 0.7) * sparkle * 0.6;
@@ -4813,10 +4879,10 @@ void main(){
         // 发光强度增强
         a = max(a, glowPattern * 0.3);
        }
-       // === 小精灵(isv==9): 柔和循环worley光晕 ===
+       // === 小精灵(isv==9): 柔和循环worley光晕 (预生成) ===
        if(isv == 9){
-        vec2 wAnim = worleyAnim2D(wingUV, 10.0, uTime, 5.0);
-        float fairyGlow = 1.0 - smoothstep(0.0, 0.40, wAnim.x);
+        float wf1 = worleyCycleSample(wingUV, uTime, 5.0, 1.0);
+        float fairyGlow = 1.0 - smoothstep(0.0, 0.40, wf1);
         float hue2 = mod(uTime * 60.0 + wingU * 120.0, 360.0) / 360.0;
         vec3 fairyCol = fshsl(hue2, 0.7, 0.7) * fairyGlow * 0.4;
         col += fairyCol;

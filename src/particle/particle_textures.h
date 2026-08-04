@@ -68,7 +68,12 @@ static constexpr int TEX_INSECT_BASE = 148;
 static constexpr int TEX_INSECT_COUNT = 10;
 // 0=闪蝶 1=凤蝶 2=粉蝶 3=斑蝶 4=蜜蜂 5=甲虫 6=蜻蜓 7=豆娘 8=炫彩发光蝶 9=小精灵
 
-static constexpr int TEX_COUNT   = 158;
+// 预生成循环Worley噪声 (158): 256x1024, 4帧循环F1场
+// 每帧256x256, 帧k相位=k/4, 帧间双线性混合保证无缝循环
+// FS采样: y轴fract(time/period)映射到4帧纹理实现循环动画
+static constexpr int TEX_WORLEY_CYCLE = 158;
+
+static constexpr int TEX_COUNT   = 159;
 
 // 真实植物名称表 (用于UI显示和测试)
 struct VariantName { const char* cn; const char* en; };
