@@ -293,10 +293,12 @@ if(EXISTS "${INSECT_WING_DIR}")
     else()
         message(STATUS "insect_wing_data.h: embedded from res/textures/*.png")
     endif()
+    # 与 fcc.jpg 同理: DEPENDS 指向源文件, 修改PNG时自动重新生成
+    file(GLOB INSECT_WING_PNGS CONFIGURE_DEPENDS "${INSECT_WING_DIR}/*.png")
     add_custom_command(
         OUTPUT "${INSECT_WING_HDR}"
         COMMAND python "${INSECT_WING_GEN}"
-        DEPENDS "${INSECT_WING_GEN}"
+        DEPENDS "${INSECT_WING_GEN}" ${INSECT_WING_PNGS}
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         COMMENT "Regenerating insect_wing_data.h from res/textures/翅膀PNG"
         VERBATIM
