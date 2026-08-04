@@ -734,7 +734,7 @@ void ParticleUI::updateAndRender(float dt) {
         if (fresnelMode_ == 2) {
             g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
         } else if (fresnelMode_ == 1) {
-            g_particleSystem->setFresnel(0.529f, 0.808f, 0.922f, 0.4f); // 天蓝默认
+            g_particleSystem->setFresnel(0.529f, 0.808f, 0.922f, 0.1f); // 天蓝默认
         } else {
             g_particleSystem->setFresnel(0, 0, 0, 0); // 关闭
         }
@@ -1618,7 +1618,7 @@ void ParticleUI::renderUI() {
                 if (ImGui::ColorEdit3(TI(u8"散射颜色", "##fresnelCol").c_str(), fcol)) {
                     fresnelR_ = fcol[0]; fresnelG_ = fcol[1]; fresnelB_ = fcol[2];
                 }
-                ImGui::SliderFloat(TI(u8"散射强度", "##fresnelStr").c_str(), &fresnelStrength_, 0.0f, 2.0f, "%.2f");
+                ImGui::SliderFloat(TI(u8"散射强度", "##fresnelStr").c_str(), &fresnelStrength_, 0.0f, 1.0f, "%.2f");
             } else if (fresnelMode_ == 1) {
                 ImGui::TextColored(ImVec4(0.529f, 0.808f, 0.922f, 0.8f), "%s", _(u8"  天蓝色"));
             }
@@ -3219,7 +3219,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         if (fresnelMode_ == 2)
             g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
         else if (fresnelMode_ == 1)
-            g_particleSystem->setFresnel(0.529f, 0.808f, 0.922f, 0.4f);
+            g_particleSystem->setFresnel(0.529f, 0.808f, 0.922f, 0.1f);
         else
             g_particleSystem->setFresnel(0, 0, 0, 0);
     }

@@ -69,7 +69,7 @@ struct ParticleSettings {
     // v37: 菲涅耳散射
     int fresnelMode = 0;  // 0=关, 1=默认天蓝, 2=自定义
     float fresnelR = 0.529f, fresnelG = 0.808f, fresnelB = 0.922f;
-    float fresnelStrength = 0.4f;
+    float fresnelStrength = 0.1f;
 };
 
 // 预设效果
@@ -319,7 +319,7 @@ private:
     float fresnelR_ = 0.529f;       // 天蓝 #87CEEB
     float fresnelG_ = 0.808f;
     float fresnelB_ = 0.922f;
-    float fresnelStrength_ = 0.4f;   // 散射强度
+    float fresnelStrength_ = 0.1f;   // 散射强度 (0~1, 默认0.1)
 
     // === auto-test 参数 override ===
     float testVfxA_ = -1.0f, testVfxB_ = -1.0f, testVfxC_ = -1.0f;
