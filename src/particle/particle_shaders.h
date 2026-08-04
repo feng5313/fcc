@@ -2923,10 +2923,11 @@ int ti=clamp(uCurrentType,0,16);
     vec4 d1=meshVerts[(sv+vi)*2+1];
     vec3 mpos=d0.xyz; vec2 muv=vec2(d0.w,d1.x); vec3 mnor=d1.yzw;
     vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
+    float camPitchAng = 0.0; // 保存供mesh顶点投影使用
     {
         float t=clamp(uViewAngle,0.0,1.0);
-        float pitchCam=(t<0.5)?mix(1.10,0.0,t*2.0):mix(0.0,-0.50,(t-0.5)*2.0);
-        float ca=cos(pitchCam), sa=sin(pitchCam);
+        camPitchAng=(t<0.5)?mix(1.10,0.0,t*2.0):mix(0.0,-0.50,(t-0.5)*2.0);
+        float ca=cos(camPitchAng), sa=sin(camPitchAng);
         float y2=pos.y*ca - pos.z*sa;
         float z2=pos.y*sa + pos.z*ca;
         pos=vec3(pos.x, y2, z2);
@@ -3284,8 +3285,20 @@ int ti=clamp(uCurrentType,0,16);
     mat3 mx=mat3(1,0,0,0,cp,-sp,0,sp,cp);
     mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);
     vec3 rp=mz*mx*mpos; vec3 rn=mz*mx*mnor;
+    // === 相机倾斜投影: 对mesh顶点+法线施加与粒子位置相同的pitchCam旋转 ===
+    // 此前只旋转pos不旋转rp → mesh恒为2D正交投影(翅膀Z位移不可见)
+    {
+        float cca=cos(camPitchAng), csa=sin(camPitchAng);
+        float ry = rp.y*cca - rp.z*csa;
+        float rz = rp.y*csa + rp.z*cca;
+        rp = vec3(rp.x, ry, rz);
+        float rny = rn.y*cca - rn.z*csa;
+        float rnz = rn.y*csa + rn.z*cca;
+        rn = vec3(rn.x, rny, rnz);
+    }
+    // vLocalPos = 相机空间顶点位置 → dFdx/dFdy推导正确面法线 → 菲涅耳散射生效
     if(!(type==6u||type==7u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u))
-        vLocalPos = mpos;
+        vLocalPos = rp;
     vSplash = splashW;
     vVel = pVel;
     vSeed = seed;
@@ -3380,9 +3393,9 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
     vec3 Lr = vec3(cr*Lbase.x - sr*Lbase.y, sr*Lbase.x + cr*Lbase.y, Lbase.z);
     float cp = cos(pitchRad), sp = sin(pitchRad);
     vec3 L = normalize(vec3(Lr.x, Lr.y*cp - Lr.z*sp, Lr.y*sp + Lr.z*cp));
-    float s01 = clamp(lStr, 0.0, 1.0);
-    float ambient = mix(0.7, 0.4, s01);
-    float dirAmt = 0.6 * lStr;
+    // 光照强度: 0=几乎纯黑(0.08环境光), 1=默认(0.30环境+0.70方向), 2=强光
+    float ambient = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0));
+    float dirAmt = lStr * 0.70;
     vLight = ambient + max(0.0, dot(rn, L)) * dirAmt;
 }
 vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
@@ -3655,9 +3668,9 @@ vec3 applyFresnelScatter(vec3 col) {
     vec3 dPdy = dFdy(vLocalPos);
     vec3 faceN = normalize(cross(dPdy, dPdx));
     float NdotV = abs(faceN.z);          // abs: 双面一致
-    NdotV = clamp(NdotV, 0.045, 1.0);   // Schlick下限防过曝
-    float fres = pow(1.0 - NdotV, 5.0);  // Schlick近似
-    fres *= 0.8;
+    NdotV = clamp(NdotV, 0.05, 1.0);    // Schlick下限防过曝
+    // v42: 降低指数从5→2.5, 扩大菲涅耳可见范围 (不仅限于极掠射角)
+    float fres = pow(1.0 - NdotV, 2.5);
     return col + uFresnel.xyz * fres * uFresnel.w;
 }
 
@@ -3671,13 +3684,13 @@ float perlin3D(vec3 p){
 }
 float fbm3(vec3 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*perlin3D(p);p=p*2.11+vec3(1.7,9.2,2.3);a*=0.5;}return v;}
 
-// v41: GPU程序化Normal Map — FBM Perlin + Worley → 高度场
-// 用原始高度差(不除eps)推导法线扰动, 保证nz≈0.9+可见高光
-// 返回: x=spec高光(0~1), z=height(0~1)
+// v42: GPU程序化Normal Map — FBM Perlin + Worley → 高度场
+// 除eps获取真实梯度 → 法线扰动 → 可见的漫反射变化+高光
+// 返回: x=signed spec (-0.3~+1.0, 负=凹陷暗化, 正=凸起高光), z=height(0~1)
 vec3 proceduralNormalLight(vec2 uv, float seed, float perlinScale, float worleyScale,
                            float strength, float worleyWeight) {
     float so = seed * 0.01;
-    float eps = 1.0 / max(perlinScale, worleyScale);  // 一个噪声周期
+    float eps = 1.0 / max(perlinScale, worleyScale);
     // 中心+右邻+上邻: 3次采样
     float hP0 = fbm3(vec3(uv * perlinScale, so));
     float hW0 = 1.0 - worley2D(uv * worleyScale, 1.0).x;
@@ -3686,14 +3699,19 @@ vec3 proceduralNormalLight(vec2 uv, float seed, float perlinScale, float worleyS
     float hWx = 1.0 - worley2D((uv + vec2(eps, 0.0)) * worleyScale, 1.0).x;
     float hPy = fbm3(vec3((uv + vec2(0.0, eps)) * perlinScale, so));
     float hWy = 1.0 - worley2D((uv + vec2(0.0, eps)) * worleyScale, 1.0).x;
-    // v41: 不除eps! 原始高度差作为法线扰动(幅度~0.1-0.3), 否则梯度被放大100x→nz≈0
-    float dhx = mix(hPx, hWx, worleyWeight) - h0;
-    float dhy = mix(hPy, hWy, worleyWeight) - h0;
-    vec3 N = normalize(vec3(-dhx * strength, -dhy * strength, 1.0));
-    // v40b: 只输出spec高光(法线z→镜面), 去掉fres(菲涅耳由applyFresnelScatter统一处理)
-    float nz = max(N.z, 0.0);
-    float spec = pow(nz, 16.0) * 0.4 + pow(1.0 - nz, 4.0) * 0.15;
-    return vec3(spec, 0.0, h0 * 0.5 + 0.5);
+    // v42: 除eps得到真实斜率, 乘bumpFactor控制法线扰动幅度
+    float dhx = (mix(hPx, hWx, worleyWeight) - h0) / eps;
+    float dhy = (mix(hPy, hWy, worleyWeight) - h0) / eps;
+    float bump = strength * 0.02;  // strength=2→bump=0.04, 斜率~10→法线偏移~0.4
+    vec3 N = normalize(vec3(-dhx * bump, -dhy * bump, 1.0));
+    float nz = clamp(N.z, 0.0, 1.0);
+    // 漫反射变化: 面向相机(nz→1)=亮, 斜面(nz→0.5)=暗
+    float diff = smoothstep(0.4, 1.0, nz);
+    // 镜面高光: 仅在最接近相机的区域
+    float spec = pow(nz, 6.0) * 0.8;
+    // signed输出: 山谷(斜面)减暗, 山脊(正面)增亮
+    float signedSpec = mix(-0.25, 0.65, diff) + spec * 0.4;
+    return vec3(signedSpec, 0.0, h0 * 0.5 + 0.5);
 }
 
 vec3 domainWarp(vec3 p,float s){return p+s*vec3(fbm3(p),fbm3(p+17.1),fbm3(p+31.4));}
@@ -4998,14 +5016,15 @@ void main(){
         vec3 fairyCol = fshsl(hue2, 0.7, 0.7) * fairyGlow * 0.4;
         col += fairyCol;
        }
-        // v41: 昆虫翅膀 Normal Map — Worley(鳞片/细胞结构) + Perlin(翅脉凸起)
+        // v42: 昆虫翅膀 Normal Map — Worley(鳞片/细胞结构) + Perlin(翅脉凸起)
         {
             float ps = 40.0, ws = 30.0, ww = 0.6;
             if(isv == 4) { ps = 50.0; ws = 35.0; }
             else if(isv == 5) { ps = 30.0; ws = 20.0; ww = 0.3; }
             else if(isv == 6 || isv == 7) { ps = 60.0; ws = 45.0; ww = 0.5; }
-             vec3 nmap = proceduralNormalLight(wingUV, vSeed, ps, ws, 2.0, ww);
-             col += vec3(1.0, 0.95, 0.90) * nmap.x * 0.3;    // 高光
+            vec3 nmap = proceduralNormalLight(wingUV, vSeed, ps, ws, 2.0, ww);
+            col *= (1.0 + nmap.x * 0.5);  // v42: signed spec→明暗变化 (山谷暗/山脊亮)
+            col += vec3(1.0, 0.97, 0.92) * max(0.0, nmap.x) * 0.4;  // 高光叠加
         }
         // v41: 公共方向光照 — 翅膀也受vLight影响 (之前完全忽略!)
         col *= vLight;
@@ -5083,10 +5102,11 @@ void main(){
          bodyCol += vColor.rgb * vRim * 0.3;
         }
        if(vGlow>0.01) bodyCol*=(0.8+vBlink*0.2);
-       // v39: 昆虫身体 Normal Map — Perlin(体节毛绒凸起)
+       // v42: 昆虫身体 Normal Map — 明暗变化 + 高光
        {
            vec3 bnmap = proceduralNormalLight(vec2(bodyPos, vUV.y), vSeed, 35.0, 25.0, 1.5, 0.3);
-           bodyCol += vec3(0.9, 0.85, 0.75) * bnmap.x * 0.2;  // 高光
+           bodyCol *= (1.0 + bnmap.x * 0.3);  // 体节明暗
+           bodyCol += vec3(0.9, 0.85, 0.75) * max(0.0, bnmap.x) * 0.25;
        }
        // v37: 昆虫身体 — 应用菲涅耳散射
        bodyCol = applyFresnelScatter(bodyCol);
@@ -5242,7 +5262,8 @@ void main(){
       float ws = (vType==0u) ? 15.0 : 18.0;
       float ww = (vType==0u) ? 0.4 : 0.5;
       vec3 nmap = proceduralNormalLight(uv, vSeed, ps, ws, 2.5, ww);
-      col += vec3(1.0, 0.98, 0.95) * nmap.x * 0.4;            // 高光
+      col *= (1.0 + nmap.x * 0.4);  // v42: 明暗变化
+      col += vec3(1.0, 0.98, 0.95) * max(0.0, nmap.x) * 0.35;  // 高光叠加
   }
   // v37: 叶/瓣/纸等实体mesh — 应用菲涅耳散射
   col = applyFresnelScatter(col);

@@ -69,7 +69,7 @@ struct ParticleSettings {
     // v37: 菲涅耳散射
     int fresnelMode = 0;  // 0=关, 1=默认天蓝, 2=自定义
     float fresnelR = 0.529f, fresnelG = 0.808f, fresnelB = 0.922f;
-    float fresnelStrength = 0.1f;
+    float fresnelStrength = 0.4f;
     // v40: 公共方向光照
     float lightDirRoll = 0.0f;   // 水平方位角 (度, 0-360)
     float lightDirPitch = 0.0f;  // 俯仰角 (度, 0-360)
@@ -323,7 +323,8 @@ private:
     float fresnelR_ = 0.529f;       // 天蓝 #87CEEB
     float fresnelG_ = 0.808f;
     float fresnelB_ = 0.922f;
-    float fresnelStrength_ = 0.1f;   // 散射强度 (0~1, 默认0.1)
+    float fresnelStrength_ = 0.4f;   // 散射强度 (0~2, 默认0.4)
+    bool showColorPopup_ = false;   // v42: 自定义颜色弹出式选择器开关
 
     // === auto-test 参数 override ===
     float testVfxA_ = -1.0f, testVfxB_ = -1.0f, testVfxC_ = -1.0f;
