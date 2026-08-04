@@ -3184,6 +3184,8 @@ int ti=clamp(uCurrentType,0,16);
             mnor = normalize(vec3(mnor.x * ca + mnor.z * sa * 0.3,
                                   mnor.y * cos(twistAng) - mnor.z * sin(twistAng) * 0.4,
                                   mnor.z * ca + sa));
+            // v33d: 前翅z偏上(覆盖后翅) — 旋转完成后叠加, 避免被旋转矩阵放大
+            if(!isHind) mpos.z += 0.003;
         }
     }
 

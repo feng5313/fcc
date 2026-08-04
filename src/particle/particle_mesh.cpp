@@ -1056,10 +1056,15 @@ ParticleMesh generateInsectMesh(int variant) {
                 float vu0 = mixf(u0, u1, tu0), vu1 = mixf(u0, u1, tu1);
                 // z弧度: sin(pi*u)沿翅长方向, sin(pi*v)沿翅宽方向
                 // 翅根(u=0)稍厚, 翅尖(u=1)收薄
-                float z00 = zOffset + camber * sinf(tu0 * 3.14159f) * sinf(tv0 * 3.14159f);
-                float z10 = zOffset + camber * sinf(tu1 * 3.14159f) * sinf(tv0 * 3.14159f);
-                float z11 = zOffset + camber * sinf(tu1 * 3.14159f) * sinf(tv1 * 3.14159f);
-                float z01 = zOffset + camber * sinf(tu0 * 3.14159f) * sinf(tv1 * 3.14159f);
+                // 正面: zOffset + camber凸起; 背面: zOffset - camber (围绕zOffset镜像!)
+                float cz00 = camber * sinf(tu0 * 3.14159f) * sinf(tv0 * 3.14159f);
+                float cz10 = camber * sinf(tu1 * 3.14159f) * sinf(tv0 * 3.14159f);
+                float cz11 = camber * sinf(tu1 * 3.14159f) * sinf(tv1 * 3.14159f);
+                float cz01 = camber * sinf(tu0 * 3.14159f) * sinf(tv1 * 3.14159f);
+                float z00 = zOffset + cz00;
+                float z10 = zOffset + cz10;
+                float z11 = zOffset + cz11;
+                float z01 = zOffset + cz01;
                 // 法线近似: 朝上+外侧
                 float nz = 0.85f;
                 float nx = dirX * 0.35f * (0.5f - (tu0+tu1)*0.5f);
@@ -1070,20 +1075,20 @@ ParticleMesh generateInsectMesh(int variant) {
                     vx0a, vy1, z01, vu0, tv1,
                     nx, 0, nz
                 );
-                // 背面 (朝下): 镜像z
+                // 背面 (朝下): 围绕zOffset镜像 (不再用-z否则zOffset!=0时正反面分裂!)
                 addQuad(
-                    vx0a, vy1, -z01, vu0, tv1,
-                    vx1a, vy1, -z11, vu1, tv1,
-                    vx1a, vy0, -z10, vu1, tv0,
-                    vx0a, vy0, -z00, vu0, tv0,
+                    vx0a, vy1, zOffset - cz01, vu0, tv1,
+                    vx1a, vy1, zOffset - cz11, vu1, tv1,
+                    vx1a, vy0, zOffset - cz10, vu1, tv0,
+                    vx0a, vy0, zOffset - cz00, vu0, tv0,
                     nx, 0, -nz
                 );
             }
         }
     };
 
-    // v33b: 前翅z微偏上(基本贴合, 仅前翅覆盖后翅), 后翅z=0
-    const float foreZ = 0.001f * 2.6316f;
+    // v33d: Z偏移移到VS shader (mesh空间z=0, 避免翅膀旋转矩阵错误放大)
+    const float foreZ = 0.0f;
     const float hindZ = 0.0f;
     addWing(-1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false, foreZ);
     addWing(+1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false, foreZ);
