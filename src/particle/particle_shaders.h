@@ -4841,8 +4841,8 @@ void main(){
            col = tc.rgb;
            // 对比度增强 (消除"塑料平涂"感)
            float lum = dot(col, vec3(0.299, 0.587, 0.114));
-           col = mix(vec3(lum), col, 1.25);  // 饱和度+25%
-           col = (col - 0.5) * 1.18 + 0.5;   // 对比度+18%
+            col = mix(vec3(lum), col, 1.08);  // 饱和度+8% (原+25%太强放大色块边界)
+            col = (col - 0.5) * 1.05 + 0.5;   // 对比度+5% (原+18%)
            col = clamp(col, 0.0, 1.0);
            // 翅根暗化 → 翅尖亮 (3D深度感)
            float rootDark = smoothstep(0.0, 0.15, wingU);
