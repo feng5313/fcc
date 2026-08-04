@@ -395,10 +395,9 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // 色相: 205-225° (深蓝, 偏冷)
                 float blueH = 215.0f + (n_low - 0.5f) * 16.0f + (n_mid - 0.5f) * 6.0f;
                 float blueS = 0.92f + n_mid * 0.06f;  // 近全饱和
-                // 明度: 降低 — 真实闪蝶蓝色较暗, 靠高光带出金属感
-                // V: 0.25-0.65 (比之前的0.35-0.88更深)
-                float blueV = 0.28f + ux * 0.22f + n_low * 0.12f + n_mid * 0.06f + (n_hi - 0.5f) * 0.04f;
-                blueV = clampf(blueV, 0.22f, 0.68f);
+                // 明度: 中等深度, 靠高对比出金属感
+                float blueV = 0.35f + ux * 0.25f + n_low * 0.15f + n_mid * 0.08f + (n_hi - 0.5f) * 0.04f;
+                blueV = clampf(blueV, 0.28f, 0.75f);
                 hsv2rgb(blueH, blueS - basalMask * 0.10f, blueV, r, g, b);
                 // 3. 鳞片纹理 (可见的粉末质感)
                 float sc = scaleTexture(ux, uy, np);
@@ -407,10 +406,10 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 float gloss = 1.0f - fabsf(uy - 0.5f) * 2.0f;
                 gloss = pow(gloss, 1.2f);
                 float glossN = np.r02(5, 3) * 0.5f + 0.5f;
-                // 高光: 比蓝色更亮的青蓝色
-                r += gloss * glossN * 0.20f;
-                g += gloss * glossN * 0.28f;
-                b += gloss * glossN * 0.35f;
+                // 高光: 强烈的青蓝色反光带 (闪蝶标志)
+                r += gloss * glossN * 0.25f;
+                g += gloss * glossN * 0.35f;
+                b += gloss * glossN * 0.45f;
                 // 5. 棕色翅基
                 float br3, bg3, bb3;
                 hsv2rgb(30.0f, 0.65f, 0.10f, br3, bg3, bb3);
