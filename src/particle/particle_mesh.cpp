@@ -1032,7 +1032,7 @@ ParticleMesh generateInsectMesh(int variant) {
     // v29d: 3D曲面翅膀 — 细分网格 + 微弧度camber
     // 翅膀是薄膜但不是绝对平面: 翅根厚→翅尖薄, 中央微凸
     auto addWing = [&](float dirX, float rootY, float wingLen, float wingWid,
-                       int subX, int subY, float uvBase, bool isHind) {
+                       int subX, int subY, float uvBase, bool isHind, float zOffset) {
         // 翅膀覆盖区域: x=[0, wingLen*1.1], y=[rootY±wingWid*0.55]
         float x0 = 0, x1 = dirX * wingLen * 1.1f;
         float yBot = rootY - wingWid * 0.55f;
@@ -1056,10 +1056,10 @@ ParticleMesh generateInsectMesh(int variant) {
                 float vu0 = mixf(u0, u1, tu0), vu1 = mixf(u0, u1, tu1);
                 // z弧度: sin(pi*u)沿翅长方向, sin(pi*v)沿翅宽方向
                 // 翅根(u=0)稍厚, 翅尖(u=1)收薄
-                float z00 = camber * sinf(tu0 * 3.14159f) * sinf(tv0 * 3.14159f);
-                float z10 = camber * sinf(tu1 * 3.14159f) * sinf(tv0 * 3.14159f);
-                float z11 = camber * sinf(tu1 * 3.14159f) * sinf(tv1 * 3.14159f);
-                float z01 = camber * sinf(tu0 * 3.14159f) * sinf(tv1 * 3.14159f);
+                float z00 = zOffset + camber * sinf(tu0 * 3.14159f) * sinf(tv0 * 3.14159f);
+                float z10 = zOffset + camber * sinf(tu1 * 3.14159f) * sinf(tv0 * 3.14159f);
+                float z11 = zOffset + camber * sinf(tu1 * 3.14159f) * sinf(tv1 * 3.14159f);
+                float z01 = zOffset + camber * sinf(tu0 * 3.14159f) * sinf(tv1 * 3.14159f);
                 // 法线近似: 朝上+外侧
                 float nz = 0.85f;
                 float nx = dirX * 0.35f * (0.5f - (tu0+tu1)*0.5f);
@@ -1082,10 +1082,13 @@ ParticleMesh generateInsectMesh(int variant) {
         }
     };
 
-    addWing(-1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false);
-    addWing(+1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false);
-    addWing(-1, hindRootY, ip.hindWingLen, ip.hindWingWid, ip.wingSubX, ip.wingSubY, 1.0f, true);
-    addWing(+1, hindRootY, ip.hindWingLen, ip.hindWingWid, ip.wingSubX, ip.wingSubY, 1.0f, true);
+    // v33: 前翅z偏上(覆盖后翅), 后翅z偏下
+    const float foreZ = 0.008f * 2.6316f;
+    const float hindZ = -0.008f * 2.6316f;
+    addWing(-1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false, foreZ);
+    addWing(+1, foreRootY, ip.foreWingLen, ip.foreWingWid, ip.wingSubX, ip.wingSubY, 0.0f, false, foreZ);
+    addWing(-1, hindRootY, ip.hindWingLen, ip.hindWingWid, ip.wingSubX, ip.wingSubY, 1.0f, true, hindZ);
+    addWing(+1, hindRootY, ip.hindWingLen, ip.hindWingWid, ip.wingSubX, ip.wingSubY, 1.0f, true, hindZ);
 
 
     m.textureIndex = 0;
