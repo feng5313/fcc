@@ -1382,17 +1382,29 @@ bool renderMusicControlPanel() {
     if(s_pendingCoverFileDlg){
         s_pendingCoverFileDlg = false;
 #ifdef _WIN32
-        OPENFILENAMEA ofn = {};
-        char szFile[MAX_PATH] = "";
+        // Use Wide (Unicode) API to correctly handle non-ASCII file names
+        const wchar_t* filterW =
+            L"Images\0*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp;*.tif;*.tiff\0"
+            L"All Files\0*.*\0";
+        wchar_t szFile[MAX_PATH] = L"";
+        OPENFILENAMEW ofn = {};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = g_hwnd;
         ofn.lpstrFile = szFile;
         ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrFilter = "Images\0*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp;*.tif;*.tiff\0All Files\0*.*\0";
+        ofn.lpstrFilter = filterW;
         ofn.nFilterIndex = 1;
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-        if(GetOpenFileNameA(&ofn)){
-            media::musicCoverLoadFile(szFile);
+        if(GetOpenFileNameW(&ofn)){
+            // Convert wide result to UTF-8 for the plugin API
+            std::wstring ws(szFile);
+            std::string utf8Path;
+            int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+            if (len > 0) {
+                utf8Path.resize(len - 1);
+                WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, utf8Path.data(), len, nullptr, nullptr);
+            }
+            media::musicCoverLoadFile(utf8Path);
             v.needsUpdate = true;
             setPanelResident(v);
         }

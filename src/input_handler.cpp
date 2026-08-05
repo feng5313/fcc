@@ -1294,7 +1294,7 @@ static void processKeyboard(double curTime) {
           std::string path = v.images.source(v.images.currentIndex());
           if (!path.empty() && copyFileToClipboard(path)) {
             v.showToast("已复制: " +
-                            std::filesystem::path(path).filename().string(),
+                            wideToUtf8(utf8ToPath(path).filename().wstring()),
                         3.0);
           }
         }

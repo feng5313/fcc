@@ -626,7 +626,7 @@ void MusicCover::buildDirectory(const std::string& musicPath) {
         Item item;
         item.source = Source::DIRECTORY_FILE;
         item.filePath = pathToUtf8(imgPath);
-        item.itemLabel = imgPath.filename().string();
+        item.itemLabel = pathToUtf8(imgPath.filename());
         // 立即预解码验证：避免后续 navigate/select 时在主线程惰性解码，
         // 防止 WIC COM 创建阻塞主线程导致卡住。
         if (ensureDecoded(item)) {

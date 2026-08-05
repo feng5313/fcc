@@ -185,12 +185,19 @@ int main(int argc, char **argv) {
 
   // ---- 配置：尽早加载（桌面背景恢复需要 path） ----
   {
-    char exePathBuf[MAX_PATH];
-    GetModuleFileNameA(nullptr, exePathBuf, MAX_PATH);
-    char *s = strrchr(exePathBuf, '\\');
-    if (s)
-      *s = '\0';
-    settingsInit(exePathBuf);
+    wchar_t exePathBufW[MAX_PATH];
+    GetModuleFileNameW(nullptr, exePathBufW, MAX_PATH);
+    fs::path exeDirW(exePathBufW);
+    exeDirW = exeDirW.parent_path();
+    // Convert to UTF-8
+    std::wstring ws = exeDirW.wstring();
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string exeDir;
+    if (len > 0) {
+      exeDir.resize(len - 1);
+      WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, exeDir.data(), len, nullptr, nullptr);
+    }
+    settingsInit(exeDir);
   }
 #ifdef _WIN32
   if (desktopWallpaperPrepareStartup(desktopWallpaperCli, pathArg)) {

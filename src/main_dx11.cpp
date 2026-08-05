@@ -380,13 +380,11 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
       if (!strcmp(argv[i], "--debug")) { cliDebug = true; break; }
     }
-    char exePath[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-      std::string exeDir = std::string(exePath);
-      size_t pos = exeDir.find_last_of('\\');
-      if (pos != std::string::npos)
-        exeDir = exeDir.substr(0, pos);
-      std::string jsonPath = exeDir + "\\fcc.json";
+    wchar_t exePathW[MAX_PATH];
+    if (GetModuleFileNameW(nullptr, exePathW, MAX_PATH) > 0) {
+      fs::path exeDirPath(exePathW);
+      exeDirPath = exeDirPath.parent_path();
+      fs::path jsonPath = exeDirPath / "fcc.json";
       try {
         if (std::filesystem::exists(jsonPath)) {
           std::ifstream ifs(jsonPath);
@@ -541,7 +539,7 @@ int main(int argc, char **argv) {
     int nSoft = sbgpu::precompileShaders();
     int nRipple = dx11ripples::precompileShaders();
     double ms = (platformGetTime() - t0) * 1000.0;
-    const int expect = 5 + 4 + 4; // image/overlay + softbody + ripples
+    const int expect = 5 + 6 + 4; // image(2)+overlay(3) + softbody(6) + ripples(4)
     int got = nRender + nSoft + nRipple;
     cliPrint("完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n",
              nRender, nSoft, nRipple, got, expect, ms);
@@ -886,12 +884,11 @@ int main(int argc, char **argv) {
   // ---- 多语言 + 设置初始化（必须尽早执行，mpvPluginEnabled 等配置在此加载） ----
   I18n::instance().init();
   {
-    char exePathBuf[MAX_PATH];
-    GetModuleFileNameA(nullptr, exePathBuf, MAX_PATH);
-    char *s = strrchr(exePathBuf, '\\');
-    if (s)
-      *s = '\0';
-    settingsInit(exePathBuf);
+    wchar_t exePathBufW[MAX_PATH];
+    GetModuleFileNameW(nullptr, exePathBufW, MAX_PATH);
+    fs::path exeDirPathW(exePathBufW);
+    exeDirPathW = exeDirPathW.parent_path();
+    settingsInit(pathToUtf8(exeDirPathW));
   }
 
 #ifdef _WIN32
@@ -904,18 +901,15 @@ int main(int argc, char **argv) {
   // ---- MPV插件可用性检查（用于决定视频是否进入图片列表） ----
   bool mpvPluginAvailable = false;
   if (g_config.mpvPluginEnabled) {
-    char exeDirBuf[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, exeDirBuf, MAX_PATH) > 0) {
-      char *slash = strrchr(exeDirBuf, '\\');
-      if (slash)
-        *slash = '\0';
-      std::string exeDir(exeDirBuf);
-      // 检查 exe 目录、plugins 子目录
-      std::string dllPath1 = exeDir + "\\fcc_mpv_plugin.dll";
-      std::string dllPath2 = exeDir + "\\plugins\\fcc_mpv_plugin.dll";
+    wchar_t exeDirBufW[MAX_PATH];
+    if (GetModuleFileNameW(nullptr, exeDirBufW, MAX_PATH) > 0) {
+      fs::path exeDirW(exeDirBufW);
+      exeDirW = exeDirW.parent_path();
+      fs::path dllPath1 = exeDirW / "fcc_mpv_plugin.dll";
+      fs::path dllPath2 = exeDirW / "plugins" / "fcc_mpv_plugin.dll";
       mpvPluginAvailable =
-          (GetFileAttributesA(dllPath1.c_str()) != INVALID_FILE_ATTRIBUTES ||
-           GetFileAttributesA(dllPath2.c_str()) != INVALID_FILE_ATTRIBUTES);
+          (GetFileAttributesW(dllPath1.wstring().c_str()) != INVALID_FILE_ATTRIBUTES ||
+           GetFileAttributesW(dllPath2.wstring().c_str()) != INVALID_FILE_ATTRIBUTES);
     }
   }
   // --always-clothes: 必须在目录扫描前生效
@@ -985,9 +979,9 @@ int main(int argc, char **argv) {
   }
 #else
   if (g_viewer.embeddedDisplay)
-    g_viewer.images.buildSingle(fs::path(pathArg));
+    g_viewer.images.buildSingle(utf8ToPath(pathArg));
   else
-    g_viewer.images.build(fs::path(pathArg));
+    g_viewer.images.build(utf8ToPath(pathArg));
 #endif
   double tDirEnd = platformGetTime();
   if (g_viewer.images.empty()) {
@@ -1882,7 +1876,7 @@ int main(int argc, char **argv) {
             // 清理可能残留的封面文件（保证检测到的是本次新生成的）
             if (!fsVideoDir.empty()) {
               for (auto& e : fsf::directory_iterator(utf8ToPath(fsVideoDir))) {
-                std::string fn2 = e.path().filename().string();
+                std::string fn2 = pathToUtf8(e.path().filename());
                 if (fn2.rfind(".fcc_cover_", 0) == 0) {
                   std::error_code ec;
                   fsf::remove(e.path(), ec);

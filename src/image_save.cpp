@@ -118,6 +118,23 @@ static Fmt fmtFromExt(const std::string& ext) {
 }
 
 // ============================================================================
+// fs::path → UTF-8 string (Windows: .string() returns ACP, not UTF-8)
+// ============================================================================
+static std::string pathToUtf8(const fs::path& p) {
+#ifdef _WIN32
+    std::wstring ws = p.wstring();
+    if (ws.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return p.string();
+    std::string s(len - 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
+    return s;
+#else
+    return p.string();
+#endif
+}
+
+// ============================================================================
 // stb_image_write 回调
 // ============================================================================
 static void stbiWriteCallback(void* context, void* data, int size) {
@@ -167,8 +184,8 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
 // convertImage — 命令行无 UI 转换
 // ============================================================================
 bool convertImage(const std::string& srcPath, const std::string& dstPath, int jpegQuality) {
-    fs::path srcFs(srcPath);
-    fs::path dstFs(dstPath);
+    fs::path srcFs = utf8ToPath(srcPath);
+    fs::path dstFs = utf8ToPath(dstPath);
 
     if (!fs::exists(srcFs)) {
         cliPrint("错误: 源文件不存在: %s\n", srcPath.c_str());
@@ -220,10 +237,11 @@ bool showSaveAsDialog() {
         return false;
     }
 
-    fs::path srcFs(srcPath);
-    std::string stem = srcFs.stem().string();
+    fs::path srcFs = utf8ToPath(srcPath);
 
-    fs::path defaultPath = srcFs.parent_path() / (stem + ".png");
+    // Build default path using wstring to avoid ACP corruption of non-ASCII stems
+    std::wstring stemW = srcFs.stem().wstring();
+    fs::path defaultPath = srcFs.parent_path() / (stemW + L".png");
     std::wstring defaultPathW = defaultPath.wstring();
 
     // ---- 过滤器（双 null 结尾）——仅可编码格式 ----
@@ -283,10 +301,10 @@ bool showSaveAsDialog() {
         return false;
     }
 
-    std::string msg = "已保存: " + outPath.filename().string();
+    std::string msg = "已保存: " + pathToUtf8(outPath.filename());
     v.showToast(msg);
     dbgPrint("[另存为] %s → %s (%dx%d)\n", srcPath.c_str(),
-             outPath.string().c_str(), pd.w, pd.h);
+             pathToUtf8(outPath).c_str(), pd.w, pd.h);
     return true;
 
 #else

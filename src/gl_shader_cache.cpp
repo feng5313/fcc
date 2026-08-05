@@ -157,12 +157,21 @@ void detectSupport() {
 
 std::string defaultCacheDir() {
 #ifdef _WIN32
-    char exe[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, exe, MAX_PATH) > 0) {
-        std::string d = exe;
-        size_t pos = d.find_last_of('\\');
-        if (pos != std::string::npos) d = d.substr(0, pos);
-        return d + "\\shader_cache\\gl";
+    wchar_t wexe[MAX_PATH];
+    if (GetModuleFileNameW(nullptr, wexe, MAX_PATH) > 0) {
+        // Extract parent dir via wide string
+        std::wstring ws(wexe);
+        size_t pos = ws.find_last_of(L'\\');
+        if (pos != std::wstring::npos) {
+            std::wstring dir = ws.substr(0, pos);
+            dir += L"\\shader_cache\\gl";
+            int len = WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0, nullptr, nullptr);
+            if (len > 0) {
+                std::string result(len - 1, 0);
+                WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, result.data(), len, nullptr, nullptr);
+                return result;
+            }
+        }
     }
 #endif
     return "shader_cache/gl";

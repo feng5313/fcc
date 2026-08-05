@@ -4155,17 +4155,27 @@ void I18n::init() {
     m_currentCode = "en_US";
     break;
   }
-  char exePath[MAX_PATH];
-  if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-    char *s = strrchr(exePath, '\\');
-    if (s) {
-      *s = '\0';
-      std::string jsonPath = std::string(exePath) + "\\language.json";
-      m_jsonPath = jsonPath;
-      if (!std::filesystem::exists(jsonPath)) {
-        save(jsonPath);
-      } else {
-        load(jsonPath);
+  // Use Wide API for exe path to support non-ASCII directories
+  wchar_t exePathW[MAX_PATH];
+  if (GetModuleFileNameW(nullptr, exePathW, MAX_PATH) > 0) {
+    std::wstring ws(exePathW);
+    size_t pos = ws.find_last_of(L'\\');
+    if (pos != std::wstring::npos) {
+      std::wstring dir = ws.substr(0, pos);
+      std::wstring jsonPathW = dir + L"\\language.json";
+      // Convert to UTF-8 for internal use
+      int len = WideCharToMultiByte(CP_UTF8, 0, jsonPathW.c_str(), -1, nullptr, 0, nullptr, nullptr);
+      if (len > 0) {
+        std::string jsonPath(len - 1, 0);
+        WideCharToMultiByte(CP_UTF8, 0, jsonPathW.c_str(), -1, jsonPath.data(), len, nullptr, nullptr);
+        m_jsonPath = jsonPath;
+        // Use wide path for filesystem::exists to avoid ACP issues
+        DWORD attr = GetFileAttributesW(jsonPathW.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES) {
+          save(jsonPath);
+        } else {
+          load(jsonPath);
+        }
       }
     }
   }
@@ -4174,12 +4184,33 @@ void I18n::init() {
 
 void I18n::load(const std::string &path) {
   m_jsonPath = path;
+  // MSVC: fs::path(const std::string&) interprets as ACP, not UTF-8.
+  // Use wide path for filesystem operations.
+  std::wstring wpath;
+#ifdef _WIN32
+  {
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen > 0) {
+      wpath.resize(wlen - 1);
+      MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    }
+  }
+  if (!wpath.empty() && GetFileAttributesW(wpath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    save(path);
+    return;
+  }
+#else
   if (!std::filesystem::exists(path)) {
     save(path);
     return;
   }
+#endif
   try {
+#ifdef _WIN32
+    std::ifstream ifs(wpath);
+#else
     std::ifstream ifs(path);
+#endif
     json j;
     ifs >> j;
     ifs.close();
@@ -4244,7 +4275,20 @@ void I18n::save(const std::string &path) const {
       j["languages"][code] = langObj;
     }
 
-    std::ofstream ofs(path);
+    std::ofstream ofs;
+#ifdef _WIN32
+    std::wstring wsav;
+    {
+      int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+      if (wlen > 0) {
+        wsav.resize(wlen - 1);
+        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wsav.data(), wlen);
+        ofs.open(wsav);
+      }
+    }
+#else
+    ofs.open(path);
+#endif
     ofs << j.dump(2);
     ofs.close();
   } catch (const std::exception &e) {

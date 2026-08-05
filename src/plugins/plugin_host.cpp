@@ -1970,19 +1970,68 @@ static void cb_set_bass_burst_drive(float intensity01, float remainSec) {
 #include <commdlg.h>
 #endif
 static thread_local std::string s_fileDialogBuf;
+
+#ifdef _WIN32
+// Convert a UTF-8 multi-string (double-null-terminated) to a UTF-16 multi-string.
+// Each \0-separated component is independently converted.
+static std::wstring utf8MultiToWide(const char* utf8Multi) {
+    if (!utf8Multi || utf8Multi[0] == 0) return std::wstring(1, L'\0');
+    std::wstring result;
+    const char* p = utf8Multi;
+    while (*p) {
+        size_t segLen = strlen(p);
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, p, (int)segLen, nullptr, 0);
+        std::wstring ws(wlen, 0);
+        MultiByteToWideChar(CP_UTF8, 0, p, (int)segLen, ws.data(), wlen);
+        result += ws;
+        result.push_back(L'\0');
+        p += segLen + 1;  // skip past the null terminator
+    }
+    result.push_back(L'\0');  // final terminating null for the multi-string
+    return result;
+}
+
+// Convert a UTF-8 string to a UTF-16 string (single component, no null logic).
+static std::wstring utf8ToWide(const char* utf8) {
+    if (!utf8 || !*utf8) return {};
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
+    if (wlen <= 0) return {};
+    std::wstring ws(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, ws.data(), wlen);
+    return ws;
+}
+
+// Convert a UTF-16 string to a UTF-8 string.
+static std::string wideToUtf8(const wchar_t* ws) {
+    if (!ws || !*ws) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string s(len - 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, ws, -1, s.data(), len, nullptr, nullptr);
+    return s;
+}
+#endif  // _WIN32
+
 static const char* cb_file_save_dialog(const char* filter, const char* defaultName) {
 #ifdef _WIN32
-    OPENFILENAMEA ofn = {};
-    char szFile[MAX_PATH] = "";
-    if (defaultName) strncpy(szFile, defaultName, MAX_PATH - 1);
-    ofn.lStructSize = sizeof(ofn);
-    ofn.lpstrFile = szFile;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = filter ? filter : "All Files\0*.*\0";
-    ofn.nFilterIndex = 1;
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-    if (GetSaveFileNameA(&ofn)) {
-        s_fileDialogBuf = szFile;
+    // Use Wide (Unicode) API to correctly handle non-ASCII file names
+    std::wstring filterW = utf8MultiToWide(filter ? filter : "All Files\0*.*\0");
+    std::wstring defaultNameW = utf8ToWide(defaultName);
+
+    wchar_t szFile[MAX_PATH] = L"";
+    if (!defaultNameW.empty())
+        wcsncpy(szFile, defaultNameW.c_str(), MAX_PATH - 1);
+
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize    = sizeof(ofn);
+    ofn.hwndOwner      = GetActiveWindow();
+    ofn.lpstrFile      = szFile;
+    ofn.nMaxFile       = MAX_PATH;
+    ofn.lpstrFilter    = filterW.c_str();
+    ofn.nFilterIndex   = 1;
+    ofn.Flags          = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (GetSaveFileNameW(&ofn)) {
+        s_fileDialogBuf = wideToUtf8(szFile);
         return s_fileDialogBuf.c_str();
     }
 #endif
@@ -1990,16 +2039,21 @@ static const char* cb_file_save_dialog(const char* filter, const char* defaultNa
 }
 static const char* cb_file_open_dialog(const char* filter) {
 #ifdef _WIN32
-    OPENFILENAMEA ofn = {};
-    char szFile[MAX_PATH] = "";
-    ofn.lStructSize = sizeof(ofn);
-    ofn.lpstrFile = szFile;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = filter ? filter : "All Files\0*.*\0";
-    ofn.nFilterIndex = 1;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-    if (GetOpenFileNameA(&ofn)) {
-        s_fileDialogBuf = szFile;
+    // Use Wide (Unicode) API to correctly handle non-ASCII file names
+    std::wstring filterW = utf8MultiToWide(filter ? filter : "All Files\0*.*\0");
+
+    wchar_t szFile[MAX_PATH] = L"";
+
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize    = sizeof(ofn);
+    ofn.hwndOwner      = GetActiveWindow();
+    ofn.lpstrFile      = szFile;
+    ofn.nMaxFile       = MAX_PATH;
+    ofn.lpstrFilter    = filterW.c_str();
+    ofn.nFilterIndex   = 1;
+    ofn.Flags          = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (GetOpenFileNameW(&ofn)) {
+        s_fileDialogBuf = wideToUtf8(szFile);
         return s_fileDialogBuf.c_str();
     }
 #endif
@@ -2148,9 +2202,10 @@ static const char* cb_get_exe_dir() {
     static std::string s_exeDir;
     if (s_exeDir.empty()) {
 #ifdef _WIN32
-        char path[MAX_PATH];
-        if (GetModuleFileNameA(nullptr, path, MAX_PATH) > 0) {
-            s_exeDir = std::string(fs::path(path).parent_path().string());
+        wchar_t wpath[MAX_PATH];
+        if (GetModuleFileNameW(nullptr, wpath, MAX_PATH) > 0) {
+            fs::path exePath(wpath);
+            s_exeDir = pathToUtf8(exePath.parent_path());
         }
 #endif
     }
@@ -2535,9 +2590,9 @@ void PluginHost::buildHostApi() {
 
 static std::string getExeDir() {
 #ifdef _WIN32
-    char path[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, path, MAX_PATH) > 0) {
-        return std::string(fs::path(path).parent_path().string());
+    wchar_t wpath[MAX_PATH];
+    if (GetModuleFileNameW(nullptr, wpath, MAX_PATH) > 0) {
+        return pathToUtf8(fs::path(wpath).parent_path());
     }
 #endif
     return ".";
@@ -2545,14 +2600,15 @@ static std::string getExeDir() {
 
 void PluginHost::scanPlugins(const std::string& dir) {
     namespace fs = std::filesystem;
-    if (!fs::exists(dir)) return;
+    fs::path dirPath = utf8ToPath(dir);
+    if (!fs::exists(dirPath)) return;
 
 #ifdef _WIN32
     // Ensure DLL search includes the plugin directory for dependency resolution
-    SetDllDirectoryA(dir.c_str());
+    SetDllDirectoryW(dirPath.wstring().c_str());
 #endif
 
-    for (auto& entry : fs::directory_iterator(dir)) {
+    for (auto& entry : fs::directory_iterator(dirPath)) {
         if (!entry.is_regular_file()) continue;
         auto ext = entry.path().extension().string();
         // Convert to lowercase
@@ -2561,7 +2617,7 @@ void PluginHost::scanPlugins(const std::string& dir) {
 
         if (extLower != ".dll") continue;
 
-        std::string name = entry.path().filename().string();
+        std::string name = pathToUtf8(entry.path().filename());
 
         // Skip runtime dependency DLLs
         if (name.find("libmpv") != std::string::npos) continue;
@@ -2588,7 +2644,7 @@ void PluginHost::scanPlugins(const std::string& dir) {
             continue;
         }
 
-        loadStandardPlugin(entry.path().string());
+        loadStandardPlugin(pathToUtf8(entry.path()));
     }
 }
 
@@ -2596,7 +2652,8 @@ void PluginHost::scanPlugins(const std::string& dir) {
 // Level 0 = dir itself, Level 1 = dir's subdirectories
 void PluginHost::scanPluginsRecursive(const std::string& dir, int maxDepth) {
     namespace fs = std::filesystem;
-    if (!fs::exists(dir)) return;
+    fs::path dirPath = utf8ToPath(dir);
+    if (!fs::exists(dirPath)) return;
 
     // Scan DLLs in this directory
     scanPlugins(dir);
@@ -2604,9 +2661,9 @@ void PluginHost::scanPluginsRecursive(const std::string& dir, int maxDepth) {
     if (maxDepth <= 0) return;
 
     // Recurse into subdirectories
-    for (auto& entry : fs::directory_iterator(dir)) {
+    for (auto& entry : fs::directory_iterator(dirPath)) {
         if (entry.is_directory()) {
-            scanPluginsRecursive(entry.path().string(), maxDepth - 1);
+            scanPluginsRecursive(pathToUtf8(entry.path()), maxDepth - 1);
         }
     }
 }
@@ -2622,7 +2679,8 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         }
     }
 
-    HMODULE dll = LoadLibraryA(path.c_str());
+    fs::path dllFsPath = utf8ToPath(path);
+    HMODULE dll = LoadLibraryW(dllFsPath.wstring().c_str());
     if (!dll) {
         DWORD err = GetLastError();
         dbgPrint("[Plugin] Failed to load %s (GetLastError=%lu)\n", path.c_str(), err);
@@ -2639,7 +2697,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     auto getApi = (GetApiFn)GetProcAddress(dll, "fcc_plugin_get_api");
     if (!getApi) {
         dbgPrint("[Plugin] %s: missing fcc_plugin_get_api export, not a standard plugin\n",
-                 fs::path(path).filename().string().c_str());
+                 pathToUtf8(utf8ToPath(path).filename()).c_str());
         FreeLibrary(dll);
         return false;
     }
@@ -2647,7 +2705,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     const FccPluginApi* api = getApi();
     if (!api || api->version != FCC_PLUGIN_API_VERSION) {
         dbgPrint("[Plugin] %s: API version mismatch (got %u, expected %d)\n",
-                 fs::path(path).filename().string().c_str(),
+                 pathToUtf8(utf8ToPath(path).filename()).c_str(),
                  api ? api->version : 0, FCC_PLUGIN_API_VERSION);
         FreeLibrary(dll);
         return false;
@@ -2661,7 +2719,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
 
     LoadedPlugin p;
     p.dllPath = path;
-    p.name = api->name ? api->name : fs::path(path).stem().string();
+    p.name = api->name ? api->name : pathToUtf8(utf8ToPath(path).stem());
     p.description = api->description ? api->description : "";
     p.category = api->category;
     p.api = api;

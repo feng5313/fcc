@@ -42,6 +42,30 @@
 
 namespace fs = std::filesystem;
 
+// fs::path ↔ UTF-8 string conversion helpers (Windows MSVC: .string() returns ACP)
+#ifdef _WIN32
+static fs::path utf8ToPath(const std::string& utf8) {
+    if (utf8.empty()) return fs::path();
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return fs::path();
+    std::wstring ws(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, ws.data(), wlen);
+    return fs::path(ws);
+}
+static std::string pathToUtf8(const fs::path& p) {
+    std::wstring ws = p.wstring();
+    if (ws.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return p.string();
+    std::string s(len - 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
+    return s;
+}
+#else
+static fs::path utf8ToPath(const std::string& utf8) { return fs::path(utf8); }
+static std::string pathToUtf8(const fs::path& p) { return p.string(); }
+#endif
+
 // ============================================================================
 // Global state
 // ============================================================================
@@ -2049,7 +2073,8 @@ static void loadAutoScripts() {
 
     std::vector<std::pair<std::string, std::string>> scriptsToLoad;
 
-    fs::path scriptsListPath = fs::path(exeDir) / "scripts.txt";
+    fs::path exeDirPath = utf8ToPath(exeDir);
+    fs::path scriptsListPath = exeDirPath / "scripts.txt";
     bool usedList = false;
     if (fs::exists(scriptsListPath)) {
         std::ifstream fin(scriptsListPath);
@@ -2060,21 +2085,21 @@ static void loadAutoScripts() {
             size_t e = line.find_last_not_of(" \t\r\n");
             line = line.substr(s, e - s + 1);
             if (line.empty() || line[0] == '#') continue;
-            fs::path scriptPath(line);
-            if (!scriptPath.is_absolute()) scriptPath = fs::path(exeDir) / line;
+            fs::path scriptPath = utf8ToPath(line);
+            if (!scriptPath.is_absolute()) scriptPath = exeDirPath / line;
             if (fs::exists(scriptPath)) {
-                scriptsToLoad.push_back({scriptPath.string(), scriptPath.filename().string()});
+                scriptsToLoad.push_back({pathToUtf8(scriptPath), pathToUtf8(scriptPath.filename())});
                 usedList = true;
             }
         }
     }
 
     if (!usedList) {
-        fs::path scriptsDir = fs::path(exeDir) / "scripts";
+        fs::path scriptsDir = exeDirPath / "scripts";
         if (fs::exists(scriptsDir)) {
             for (auto& entry : fs::directory_iterator(scriptsDir)) {
                 if (entry.path().extension() == ".lua") {
-                    scriptsToLoad.push_back({entry.path().string(), entry.path().filename().string()});
+                    scriptsToLoad.push_back({pathToUtf8(entry.path()), pathToUtf8(entry.path().filename())});
                 }
             }
         }
@@ -2085,10 +2110,39 @@ static void loadAutoScripts() {
 
     for (auto& [path, name] : scriptsToLoad) {
         luaLog("[Lua] Loading script: %s", name.c_str());
-        int r = luaL_dofile(g_L, path.c_str());
-        if (r != LUA_OK) {
-            const char* err = lua_tostring(g_L, -1);
-            luaLog("[Lua] Error loading %s: %s", name.c_str(), err ? err : "(unknown)");
+        // luaL_dofile uses fopen() which is ACP-only on MSVC;
+        // read the file via wide path and use luaL_loadbuffer for Unicode safety.
+        bool loaded = false;
+#ifdef _WIN32
+        {
+            fs::path fp = utf8ToPath(path);
+            FILE* f = _wfopen(fp.wstring().c_str(), L"rb");
+            if (f) {
+                fseek(f, 0, SEEK_END);
+                long sz = ftell(f);
+                fseek(f, 0, SEEK_SET);
+                if (sz > 0) {
+                    std::string buf(sz, '\0');
+                    size_t rd = fread(buf.data(), 1, sz, f);
+                    buf.resize(rd);
+                    int r = luaL_loadbuffer(g_L, buf.data(), buf.size(), path.c_str());
+                    if (r == LUA_OK) r = lua_pcall(g_L, 0, LUA_MULTRET, 0);
+                    if (r != LUA_OK) {
+                        const char* err = lua_tostring(g_L, -1);
+                        luaLog("[Lua] Error loading %s: %s", name.c_str(), err ? err : "(unknown)");
+                    }
+                    loaded = (r == LUA_OK);
+                }
+                fclose(f);
+            }
+        }
+#endif
+        if (!loaded) {
+            int r = luaL_dofile(g_L, path.c_str());
+            if (r != LUA_OK) {
+                const char* err = lua_tostring(g_L, -1);
+                luaLog("[Lua] Error loading %s: %s", name.c_str(), err ? err : "(unknown)");
+            }
         }
         lua_settop(g_L, 0);
     }

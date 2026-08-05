@@ -637,19 +637,30 @@ static std::string s_shaderCacheWriteDir; // 非空 = 强制写入此目录
 
 static bool ensureDirExists(const std::string& dir) {
     if (dir.empty()) return false;
-    CreateDirectoryA(dir.c_str(), nullptr);
-    DWORD attr = GetFileAttributesA(dir.c_str());
+    // Convert UTF-8 to wide for Unicode path support
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return false;
+    std::wstring wdir(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, wdir.data(), wlen);
+    CreateDirectoryW(wdir.c_str(), nullptr);
+    DWORD attr = GetFileAttributesW(wdir.c_str());
     return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 static bool getExeDir(std::string& outDir) {
-    char path[MAX_PATH];
-    DWORD n = GetModuleFileNameA(nullptr, path, MAX_PATH);
+    wchar_t wpath[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, wpath, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return false;
-    char* slash = strrchr(path, '\\');
-    if (!slash) return false;
-    *slash = '\0';
-    outDir = path;
+    std::wstring ws(wpath);
+    std::wstring dir;
+    size_t pos = ws.find_last_of(L'\\');
+    if (pos == std::wstring::npos) return false;
+    dir = ws.substr(0, pos);
+    // Convert wide to UTF-8
+    int len = WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return false;
+    outDir.resize(len - 1);
+    WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, outDir.data(), len, nullptr, nullptr);
     return true;
 }
 
