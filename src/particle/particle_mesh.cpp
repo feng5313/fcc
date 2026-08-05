@@ -1033,18 +1033,25 @@ ParticleMesh generateInsectMesh(int variant) {
     // 翅膀是薄膜但不是绝对平面: 翅根厚→翅尖薄, 中央微凸
     auto addWing = [&](float dirX, float rootY, float wingLen, float wingWid,
                        int subX, int subY, float uvBase, bool isHind, float zOffset) {
-        // 翅膀覆盖区域: x=[0, wingLen*1.1], y=[rootY±wingWid*0.55]
         float x0 = 0, x1 = dirX * wingLen * 1.1f;
         float yBot = rootY - wingWid * 0.55f;
         float yTop = rootY + wingWid * 0.55f;
-        // UV: u从uvBase到uvBase+1, v从0到1
-        // 前翅uvBase=0 → u∈[0,1], 后翅uvBase=1 → u∈[1,2]
-        // u=uvBase(小)=翅根(身体侧), u=uvBase+1(大)=翅尖
         float u0 = uvBase, u1 = uvBase + 1.0f;
-        // camber: 翅膀弧度, 增大3倍使面法线在透视下有显著变化
         float camber = wingWid * 0.25f;
-        int gX = 8, gY = 4; // 细分网格
-        // 正面 (朝上): 细分网格 + z弧度
+        int gX = 8, gY = 4;
+
+        // helper: 从参数(tu,tv)计算z高度和解析法线
+        auto wingZ = [&](float tu, float tv) -> float {
+            return zOffset + camber * sinf(tu * 3.14159f) * sinf(tv * 3.14159f);
+        };
+        // 解析偏导: z = camber * sin(pi*tu) * sin(pi*tv)
+        // dz/du = camber * pi * cos(pi*tu) * sin(pi*tv)
+        // dz/dv = camber * pi * sin(pi*tu) * cos(pi*tv)
+        auto wingNormal = [&](float tu, float tv, float side) -> void {
+            // 直接在addQuad前inline计算，这里仅占位
+        };
+        (void)wingNormal;
+
         for(int j = 0; j < gY; j++) {
             float tv0 = (float)j / gY, tv1 = (float)(j+1) / gY;
             float vy0 = mixf(yBot, yTop, tv0);
@@ -1052,37 +1059,53 @@ ParticleMesh generateInsectMesh(int variant) {
             for(int i = 0; i < gX; i++) {
                 float tu0 = (float)i / gX, tu1 = (float)(i+1) / gX;
                 float vx0a = mixf(x0, x1, tu0), vx1a = mixf(x0, x1, tu1);
-                // u用于贴图: u_base+1=翅根, u_base=翅尖
                 float vu0 = mixf(u0, u1, tu0), vu1 = mixf(u0, u1, tu1);
-                // z弧度: sin(pi*u)沿翅长方向, sin(pi*v)沿翅宽方向
-                // 翅根(u=0)稍厚, 翅尖(u=1)收薄
-                // 正面: zOffset + camber凸起; 背面: zOffset - camber (围绕zOffset镜像!)
-                float cz00 = camber * sinf(tu0 * 3.14159f) * sinf(tv0 * 3.14159f);
-                float cz10 = camber * sinf(tu1 * 3.14159f) * sinf(tv0 * 3.14159f);
-                float cz11 = camber * sinf(tu1 * 3.14159f) * sinf(tv1 * 3.14159f);
-                float cz01 = camber * sinf(tu0 * 3.14159f) * sinf(tv1 * 3.14159f);
-                float z00 = zOffset + cz00;
-                float z10 = zOffset + cz10;
-                float z11 = zOffset + cz11;
-                float z01 = zOffset + cz01;
-                // 法线近似: 朝上+外侧
-                float nz = 0.85f;
-                float nx = dirX * 0.35f * (0.5f - (tu0+tu1)*0.5f);
-                addQuad(
-                    vx0a, vy0, z00, vu0, tv0,
-                    vx1a, vy0, z10, vu1, tv0,
-                    vx1a, vy1, z11, vu1, tv1,
-                    vx0a, vy1, z01, vu0, tv1,
-                    nx, 0, nz
-                );
-                // 背面 (朝下): 围绕zOffset镜像 (不再用-z否则zOffset!=0时正反面分裂!)
-                addQuad(
-                    vx0a, vy1, zOffset - cz01, vu0, tv1,
-                    vx1a, vy1, zOffset - cz11, vu1, tv1,
-                    vx1a, vy0, zOffset - cz10, vu1, tv0,
-                    vx0a, vy0, zOffset - cz00, vu0, tv0,
-                    nx, 0, -nz
-                );
+
+                // 每个顶点独立的z和法线(从解析曲面计算)
+                float z00 = wingZ(tu0, tv0);
+                float z10 = wingZ(tu1, tv0);
+                float z11 = wingZ(tu1, tv1);
+                float z01 = wingZ(tu0, tv1);
+
+                // 解析法线: 每个顶点从 dz/du, dz/dv 计算
+                // 法线 = normalize(dirX*(-dz/du) * x_direction, -dz/dv, 1)
+                // 注意x方向: dx = dirX * wingLen * 1.1 / gX (均匀网格), 所以 dz/dx = dz/du / (dx/du)
+                auto calcNormal = [&](float tu, float tv) -> std::tuple<float,float,float> {
+                    float dzdu = camber * 3.14159f * cosf(tu * 3.14159f) * sinf(tv * 3.14159f);
+                    float dzdv = camber * 3.14159f * sinf(tu * 3.14159f) * cosf(tv * 3.14159f);
+                    // dx/du = dirX * wingLen * 1.1 / 1 (归一化坐标), dy/dv = wingWid*1.1 / 1
+                    float dxdu = dirX * wingLen * 1.1f;
+                    float dydv = wingWid * 1.1f;
+                    // 切向量 T = (dxdu, 0, dzdu), B = (0, dydv, dzdv)
+                    // 法线 = T × B = (-dzdu*dydv, -dzdv*dxdu, dxdu*dydv) 然后归一化
+                    float nx = -dzdu * dydv;
+                    float ny = -dzdv * dxdu;
+                    float nz = dxdu * dydv;
+                    float len = sqrtf(nx*nx + ny*ny + nz*nz);
+                    if (len < 1e-8f) len = 1e-8f;
+                    return {nx/len, ny/len, nz/len};
+                };
+                auto [nx0, ny0, nz0] = calcNormal(tu0, tv0);
+                auto [nx1, ny1, nz1] = calcNormal(tu1, tv0);
+                auto [nx2, ny2, nz2] = calcNormal(tu1, tv1);
+                auto [nx3, ny3, nz3] = calcNormal(tu0, tv1);
+
+                // 正面: 每顶点独立法线(平滑连续)
+                uint16_t base0 = (uint16_t)m.vertices.size();
+                m.vertices.push_back({vx0a, vy0, z00, vu0, tv0, nx0, ny0, nz0});
+                m.vertices.push_back({vx1a, vy0, z10, vu1, tv0, nx1, ny1, nz1});
+                m.vertices.push_back({vx1a, vy1, z11, vu1, tv1, nx2, ny2, nz2});
+                m.vertices.push_back({vx0a, vy1, z01, vu0, tv1, nx3, ny3, nz3});
+                pushTri(m.indices, base0, base0+1, base0+2);
+                pushTri(m.indices, base0, base0+2, base0+3);
+                // 背面: 法线翻转Z (围绕zOffset镜像)
+                uint16_t base1 = (uint16_t)m.vertices.size();
+                m.vertices.push_back({vx0a, vy1, zOffset - (z01-zOffset), vu0, tv1, nx3, ny3, -nz3});
+                m.vertices.push_back({vx1a, vy1, zOffset - (z11-zOffset), vu1, tv1, nx2, ny2, -nz2});
+                m.vertices.push_back({vx1a, vy0, zOffset - (z10-zOffset), vu1, tv0, nx1, ny1, -nz1});
+                m.vertices.push_back({vx0a, vy0, zOffset - (z00-zOffset), vu0, tv0, nx0, ny0, -nz0});
+                pushTri(m.indices, base1, base1+1, base1+2);
+                pushTri(m.indices, base1, base1+2, base1+3);
             }
         }
     };
