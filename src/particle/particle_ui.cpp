@@ -717,15 +717,9 @@ void ParticleUI::updateAndRender(float dt) {
         // 鼠标相对scope中心的偏移 (Y轴翻转为上正)
         float mxRel = mx - scopeCx;
         float myRel = scopeCy - my;
-        // 2) camPitch逆变换: 屏幕→世界
-        float t = std::clamp(viewAngle_, 0.0f, 1.0f);
-        float camAng = (t < 0.5f)
-            ? (1.5708f * (1.0f - t * 2.0f))
-            : (-1.5708f * (t - 0.5f) * 2.0f);
-        float ca = std::cos(camAng);
-        float sa = std::sin(camAng);
+        // 2) 鼠标世界坐标 = 屏幕坐标 (CS物理在屏幕空间运行, 视角旋转仅影响VS渲染投影)
         env.mouseWorldX = mxRel;
-        env.mouseWorldY = myRel * ca;   // 平视: =myRel; 俯视: ≈0
+        env.mouseWorldY = myRel;
         // 鼠标在scope内检查
         env.mouseInside = (mx >= sLeft && mx <= sRight && my >= sTop && my <= sBottom);
         // 吸引强度
@@ -1413,7 +1407,7 @@ void ParticleUI::renderUI() {
                     vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
                     mouseAttract_ = vfxC_; // vfxC→mouseAttract: 统一参数通道
                     if (ImGui::Button(_(u8"散开!###scatter"))) {
-                        scatterImpulse_ = 1.0f;
+                        scatterImpulse_ = 2.0f;
                     }
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s", _(u8"模拟鼠标点击: 昆虫快速散开 (声浪低音也会触发)"));
