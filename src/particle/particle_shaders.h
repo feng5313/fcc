@@ -535,15 +535,16 @@ void main(){
         }
         roll = mod(roll + 3.14159265, 6.2831853) - 3.14159265;
         
-        // 3c. 速度上限: per-species (3D!)
-        float maxSpeed = (isv == 4) ? 250.0 : (isv >= 6 && isv <= 7) ? 400.0 : 220.0;
-        if(speed3D > maxSpeed){ vel *= maxSpeed / speed3D; }
-        
         // CRITICAL FIX v47: 飞行力二次积分 — 基础积分已在line 382执行
         // 此处将飞行力增量(accel - basicAccel)积分到速度和位置
         vec3 flightAccel = accel - basicAccel;
         vel += flightAccel * dt;
         pos += flightAccel * dt * dt * 0.5; // 二阶位置修正
+        
+        // 速度上限: per-species (3D!) — 必须在飞行力积分之后!
+        float spd3D = length(vel);
+        float maxSpeed = (isv == 4) ? 250.0 : (isv >= 6 && isv <= 7) ? 400.0 : 220.0;
+        if(spd3D > maxSpeed){ vel *= maxSpeed / spd3D; }
     }
 
     // ================================================================
