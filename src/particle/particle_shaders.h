@@ -401,7 +401,7 @@ void main(){
     }
     pos.xy += uFrameParams.zw;
 
-    // === 昆虫: 3D飞行物理 v3 (速度驱动俯仰/转弯倾斜/深度飞舞/独立旋转积分) ===
+    // === v45: 昆虫3D飞行物理 — 真3D空间运动, 每种独特模式 ===
     if(type==16u){
         float speedXY = length(vel.xy);
         float speed3D = length(vel);
@@ -416,116 +416,123 @@ void main(){
         float freqMul = 0.3 + vfxA * 1.4;
         float wingFreq = baseFreq * freqMul;
         
-        // 1. Per-species飞行模式 → 加速度
+        // 每粒子3D噪声驱动参数
+        float tFlight = time + seed * 13.7;
+        vec3 noiseP = vec3(seed*0.1, tFlight*0.4, seed*0.2);
+        
+        // === 1. Per-species 3D飞行模式 ===
         if(isv <= 3 || isv == 8 || isv == 9){
-            // 蝶类(0-3,8,9): 慢速flutter + 大弧度蜿蜒 + 上下起伏
+            // 蝶类(0-3,8,9): 慢速flutter + 3D螺旋蜿蜒 + 上下起伏
             float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 90.0 * massInv;
             accel.y += flapLift;
             accel.y += max(0.0, sin(time * wingFreq + flapPhase + 3.14159)) * -45.0 * massInv;
+            // 3D蜿蜒: 大弧度XY转向
             float turnFreq = 0.4 + seedA * 0.3;
             accel.x += sin(time * turnFreq + seed * 3.0) * 200.0 * massInv;
             accel.y += sin(time * turnFreq * 0.7 + seed * 5.0) * 130.0 * massInv;
-            // 随机大转向
-            float dartChance = perlin3D(vec3(seed*0.1, time*0.3, 0.0) + noiseOffset*0.01);
-            if(dartChance > 0.6){
+            // v45: Z深度大幅螺旋 — 蝴蝶在花丛间穿梭的3D感
+            float spiralFreq = 0.3 + seedB * 0.2;
+            accel.z += sin(time * spiralFreq + seed * 7.0) * 450.0 * massInv;
+            accel.z += perlin3D(noiseP + vec3(0,0,50)) * 300.0 * massInv;
+            // 随机3D大转向 (蝴蝶忽上忽下忽前忽后)
+            float dartChance = perlin3D(noiseP);
+            if(dartChance > 0.5){
                 vec3 dartDir = vec3(
-                    perlin3D(vec3(seed*0.2, time*2.0, 10.0) + noiseOffset*0.01),
-                    perlin3D(vec3(seed*0.2, time*2.0, 20.0) + noiseOffset*0.01),
-                    perlin3D(vec3(seed*0.2, time*2.0, 30.0) + noiseOffset*0.01)
+                    perlin3D(noiseP + vec3(10,0,0)),
+                    perlin3D(noiseP + vec3(20,0,0)),
+                    perlin3D(noiseP + vec3(30,0,0))
                 );
-                accel += dartDir * 500.0 * (dartChance - 0.6) * massInv;
+                accel += dartDir * 600.0 * (dartChance - 0.5) * massInv;
             }
         } else if(isv == 4){
-            // 蜜蜂: zigzag + 持续前进
+            // 蜜蜂: 3D zigzag + 高频Z起伏 (采蜜飞行: 上下前后快速变向)
             float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 80.0 * massInv;
             accel.y += flapLift;
             float zigFreq = 3.5 + seedB * 2.0;
             accel.x += sin(time * zigFreq + seed*10.0) * 320.0 * massInv;
             accel.y += sin(time * zigFreq * 1.3 + seed*5.0) * 220.0 * massInv;
+            // v45: 蜜蜂Z方向高频zigzag (标志性的前后采蜜运动)
+            accel.z += sin(time * zigFreq * 0.8 + seed*8.0) * 380.0 * massInv;
+            accel.z += perlin3D(noiseP * 2.0) * 200.0 * massInv;
             vec2 fwdDir = speedXY > 1.0 ? vel.xy / speedXY : vec2(sin(seed*100.0), cos(seed*100.0));
             accel.xy += fwdDir * 100.0 * massInv;
         } else if(isv == 5){
-            // 甲虫: 直线笨重飞行
+            // 甲虫: 直线笨重飞行 + 缓慢Z深度俯冲/拉起
             float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 55.0 * massInv;
             accel.y += flapLift;
             if(speedXY < 60.0){
                 vec2 fwdDir = vec2(cos(roll), sin(roll));
                 accel.xy += fwdDir * 160.0 * massInv;
             }
+            // v45: 甲虫Z深度缓慢起伏 (笨重地高低变化)
+            accel.z += sin(time * 0.5 + seed*4.0) * 200.0 * massInv;
             float turnPulse = perlin3D(vec3(seed*0.05, time*0.15, 0.0) + noiseOffset*0.02);
             if(abs(turnPulse) > 0.5){
                 accel.x += turnPulse * 220.0 * massInv;
             }
         } else {
-            // 蜻蜓/豆娘(6,7): hover悬停 + 突然dart冲刺
+            // 蜻蜓/豆娘(6,7): 3D hover悬停 + 突然3D dart冲刺
             float hoverX = sin(time * 4.0 + seed*3.0) * 55.0;
             float hoverY = sin(time * 5.0 + seed*5.0) * 45.0;
-            float hoverZ = sin(time * 3.0 + seed*7.0) * 40.0;
+            float hoverZ = sin(time * 3.0 + seed*7.0) * 80.0; // v45: Z增强
             accel.x += (hoverX - vel.x) * 2.5 * massInv;
             accel.y += (hoverY - vel.y) * 2.5 * massInv;
             accel.z += (hoverZ - vel.z) * 2.0 * massInv;
+            // v45: 3D dart冲刺 (全方向)
             float dartPulse = perlin3D(vec3(seed*0.08, time*0.4, 0.0) + noiseOffset*0.02);
-            if(dartPulse > 0.55){
-                float dartStr = (dartPulse - 0.55) * 1500.0;
-                vec3 dartAng = vec3(
+            if(dartPulse > 0.5){
+                float dartStr = (dartPulse - 0.5) * 1800.0;
+                vec3 dartAng = normalize(vec3(
                     cos(seed*50.0 + time),
                     sin(seed*50.0 + time*1.3),
-                    sin(seed*30.0 + time*0.7) * 0.5
-                );
+                    sin(seed*30.0 + time*0.7)
+                ));
                 accel += dartAng * dartStr * massInv;
             }
             float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 65.0 * massInv;
             accel.y += flapLift;
         }
         
-        // 2. Z方向: 深度飞舞 (3D空间感) — v21大幅增强
-        if(isv != 6 && isv != 7){
-            accel.z += perlin3D(vec3(seed*0.1, time*0.5, 70.0) + noiseOffset*0.01) * 200.0 * massInv;
-            accel.z += sin(time * 0.6 + seed*5.0) * 80.0 * massInv;
-        } else {
-            // v21: 蜻蜓/豆娘也加Z方向漂移
-            accel.z += sin(time * 1.2 + seed*7.0) * 60.0 * massInv;
-        }
-        // Z速度阻尼 (v21: 降低阻尼=更多深度飞舞)
-        vel.z *= 0.92;
+        // === 2. 全种类共同Z深度飞舞 (v45: 大幅增强) ===
+        // 基础Z漂移 — 所有昆虫都有明显的深度方向运动
+        accel.z += perlin3D(vec3(seed*0.1, time*0.35, 70.0) + noiseOffset*0.01) * 350.0 * massInv;
+        accel.z += sin(time * 0.5 + seed*5.0) * 120.0 * massInv;
         
-        // 3. 独立3D旋转积分 (绕过通用旋转的0.5 pitchDamp杀手)
-        // 3a. Pitch: 随速度方向俯仰 (上升=抬头, 下降=低头)
+        // v45: Z速度阻尼大幅降低 (0.92→0.97) = 更多深度飞舞
+        vel.z *= 0.97;
+        
+        // === 3. 独立3D旋转积分 ===
+        // 3a. Pitch: 随速度方向俯仰
         float targetPitch = 0.0;
         if(isv == 6 || isv == 7){
-            targetPitch = 0.0; // 蜻蜓/豆娘: 水平飞行
+            targetPitch = 0.0;
         } else if(speedXY > 10.0){
-            // 俯仰跟随垂直速度分量
             targetPitch = atan(vel.y, speedXY) * 0.7;
             targetPitch = clamp(targetPitch, -0.8, 0.8);
         }
-        // 加入翅膀beat引起的俯仰振荡 (蝶类)
         if(isv <= 3 || isv >= 8){
             targetPitch += sin(time * wingFreq + flapPhase) * 0.08;
         }
         pitch = mix(pitch, targetPitch, clamp(dt * 8.0, 0.0, 1.0));
         
-        // 3b. Roll: 朝向运动方向 (banking turn) — 更强!
+        // 3b. Roll: 朝向运动方向 (banking turn)
         if(speedXY > 5.0){
             float targetRoll = atan(vel.x, -vel.y);
             float dRoll = targetRoll - roll;
             dRoll = mod(dRoll + 3.14159265, 6.2831853) - 3.14159265;
-            // 转弯banking: 越急转弯倾斜越大
             float bankAmount = clamp(speedXY / 120.0, 0.0, 1.0);
-            // 额外倾斜偏移 (身体向转弯内侧倾)
             float bankOffset = dRoll * bankAmount * 0.4;
             rollVel += dRoll * (8.0 + 6.0*bankAmount) * dt;
-            rollVel *= 0.72; // 更低阻尼 = 更明显的banking
+            rollVel *= 0.72;
             roll += rollVel * dt;
-            // 额外banking偏移直接叠加 (不经过vel, 更即时)
             roll += bankOffset * dt * 3.0;
         } else {
             rollVel *= 0.85;
         }
         roll = mod(roll + 3.14159265, 6.2831853) - 3.14159265;
         
-        // 3c. 速度上限: per-species
-        float maxSpeed = (isv == 4) ? 220.0 : (isv >= 6 && isv <= 7) ? 380.0 : 200.0;
+        // 3c. 速度上限: per-species (3D!)
+        float maxSpeed = (isv == 4) ? 250.0 : (isv >= 6 && isv <= 7) ? 400.0 : 220.0;
         if(speed3D > maxSpeed){ vel *= maxSpeed / speed3D; }
     }
 
@@ -3352,9 +3359,10 @@ int ti=clamp(uCurrentType,0,16);
         else if(type==6u) cap=120.0;
         size = min(size * sizeMul, cap);
     } else size *= sizeMul;
-    // === v43: 3D投影 — 相机倾斜后的rp, 用weak透视放大Z深度感 ===
-    // 透视: rp.z(相机空间深度)→ 近大远小; 系数0.05温和不夸张
-    float perspFactor = 1.0 / (1.0 + rp.z * 0.05);  // rp.z>0(近镜头)→略放大, <0→略缩小
+    // === v45: 3D投影 — 昆虫Z深度透视增强 ===
+    // 透视: rp.z(相机空间深度)→ 近大远小; 昆虫用更强系数让深度飞舞可见
+    float perspStrength = (type==16u) ? 0.15 : 0.05;
+    float perspFactor = 1.0 / (1.0 + rp.z * perspStrength);
     vec2 sp2 = pos.xy + rp.xy * size * dF * perspFactor * screenScale;
     // 深度: 粒子世界Z + mesh顶点Z贡献 → 正确的3D深度排序和z-buffer分析
     float meshZContrib = rp.z * size * 0.08;

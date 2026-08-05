@@ -1515,18 +1515,20 @@ void ParticleUI::renderUI() {
                 }
             }
         }
-        // v42: 自定义颜色 — 弹出式选择器 (仅占一行)
-        // 随机模型时颜色始终忽略; 指定模型时由开关决定
+        // v45: 自定义颜色 — 随机模型禁用开关, 不显示多余文字
         ImGui::Separator();
         const bool randomModel = (paramTexIdx_ == 0);
         const bool colorEnabled = useCustomColor_ && !randomModel;
         ImGui::BeginDisabled(isRipple);
+        // v45: 随机模型时禁用颜色开关
+        if (randomModel) ImGui::BeginDisabled();
         ImGui::Checkbox(TI(u8"自定义颜色", "##customcolor").c_str(), &useCustomColor_);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", _(u8"关闭时使用粒子默认颜色. 随机模型时颜色始终忽略"));
-        ImGui::SameLine();
-        // v44: 仅在自定义颜色启用时显示颜色选择器
+        if (randomModel) ImGui::EndDisabled();
+        // v45: 颜色选择器仅在启用时显示 (无多余文字标签)
         if (colorEnabled) {
+            ImGui::SameLine();
             float h = fmodf(paramHue_, 360.0f) / 360.0f;
             float C = (1.0f - fabsf(2.0f * paramLightness_ - 1.0f)) * paramSaturation_;
             float X = C * (1.0f - fabsf(fmodf(h * 6.0f, 2.0f) - 1.0f));
@@ -1546,11 +1548,6 @@ void ParticleUI::renderUI() {
                     ImVec2(ImGui::GetTextLineHeight() + 4, ImGui::GetTextLineHeight() + 4))) {
                 showColorPopup_ = !showColorPopup_;
             }
-            ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1), "%s",
-                (selectedType_ == (int)ParticleType::Lightning) ? _(u8"主颜色")
-                : (selectedType_ == (int)ParticleType::Firework) ? _(u8"主体颜色")
-                : _(u8"颜色"));
             if (showColorPopup_) {
                 ImGui::OpenPopup(u8"##colorpopup");
                 showColorPopup_ = false;
