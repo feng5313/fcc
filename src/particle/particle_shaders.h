@@ -3857,11 +3857,11 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
  float dhdy = -w1 * sin(nuv.y * 3.14159) * 3.14159
             + cos(nuv.x * 6.28318 + nuv.y * 3.14159) * 3.14159;
  // 构建扰动法线: 将梯度(切空间)叠加到几何法线vNormalVS
- // normalStrength控制扰动幅度, 0.02是尺度因子
+ // normalStrength控制扰动幅度, 0.08是尺度因子(增大让normal map可见)
  vec3 geoN = normalize(vNormalVS);
  vec3 N = normalize(vec3(
-     geoN.x - dhdx * normalStrength * 0.02,
-     geoN.y - dhdy * normalStrength * 0.02,
+     geoN.x - dhdx * normalStrength * 0.08,
+     geoN.y - dhdy * normalStrength * 0.08,
      geoN.z
  ));
  // === BRDF向量 ===
@@ -3882,11 +3882,11 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
  // === Diffuse (能量守恒) ===
  vec3 kd = (1.0 - F) * (1.0 - metallic);
  vec3 diffuse = baseColor * kd * (ambient + NdotL * lStr * 0.70);
- // === 菲涅耳散射: 扰动法线N→NdotV连续变化→平滑边缘发光 ===
- // schlick近似: F = F0 + (1-F0)*(1-NdotV)^5
- // 用基础0.04 F0: fresnelFactor ≈ (1-NdotV)^5 但NdotV范围窄需放大
- // 用更强的线性映射: 当法线几乎正对(NdotV≈1)→0, 斜角(NdotV<1)→强发光
- float fresnelFactor = pow(1.0 - NdotV, 3.0);
+ // === 菲涅耳散射 ===
+ // vRim: VS计算的掠射角因子(已含camber弧度+翅膀旋转+相机倾斜), 翅膀边缘和斜面→高
+ // 叠加normal map微扰贡献: 法线偏离视线越多→菲涅耳越强
+ float rimFromNormal = pow(1.0 - NdotV, 2.0);
+ float fresnelFactor = clamp(max(vRim, rimFromNormal) * 0.7 + min(vRim, rimFromNormal) * 0.3, 0.0, 1.0);
  vec3 fresnelGlow = uFresnel.xyz * fresnelFactor * uFresnel.w;
  // === Debug输出 ===
  if(uDebugMode == 1) return diffuse;
