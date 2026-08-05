@@ -3350,8 +3350,10 @@ int ti=clamp(uCurrentType,0,16);
         else if(type==6u) cap=120.0;
         size = min(size * sizeMul, cap);
     } else size *= sizeMul;
-    float perspShrink = isVol ? 1.0 : (1.0 - rp.z * 0.03);
-    vec2 sp2=pos.xy+rp.xy*size*dF*perspShrink*screenScale;
+    // === v43: 3D投影 — 相机倾斜后的rp, 用weak透视放大Z深度感 ===
+    // 透视: rp.z(相机空间深度)→ 近大远小; 系数0.05温和不夸张
+    float perspFactor = 1.0 / (1.0 + rp.z * 0.05);  // rp.z>0(近镜头)→略放大, <0→略缩小
+    vec2 sp2 = pos.xy + rp.xy * size * dF * perspFactor * screenScale;
     // 深度: 粒子世界Z + mesh顶点Z贡献 → 正确的3D深度排序和z-buffer分析
     float meshZContrib = rp.z * size * 0.08;
     float depthNDC=clamp((pos.z + meshZContrib)*0.0005,0.0,0.99);

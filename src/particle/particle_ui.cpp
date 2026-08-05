@@ -436,6 +436,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             particleCount_ = 80; paramEmitRate_ = 20.0f;
             emitPositionMode_ = 0; // 全屏
             paramHue_ = -1.0f; // 随机模型用贴图色
+            mouseAttract_ = vfxC_; // 同步鼠标吸引默认值
             break;
         default:
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
@@ -1377,7 +1378,7 @@ void ParticleUI::renderUI() {
                     vfxA_ = std::clamp(vfxA_, 0.0f, 30.0f);
                     ImGui::SliderFloat(TI(u8"发光强度", "##insectglow").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
                     if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", _(u8"虚幻种类(炫彩蝶/小精灵)自发光强度"));
+                        ImGui::SetTooltip("%s", _(u8"昆虫自发光强度. 虚幻种类默认1.0, 其他种类默认0(设置后生效)"));
                     vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
                     ImGui::SliderFloat(TI(u8"鼠标吸引", "##attract").c_str(), &vfxC_, -1.0f, 1.0f, "%.2f");
                     if (ImGui::IsItemHovered())
