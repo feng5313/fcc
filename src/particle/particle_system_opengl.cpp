@@ -1962,6 +1962,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // 法线贴图开关
         loc = myGetUniformLocation(meshProgram_, "uUseNormalMap");
         if (loc >= 0) myUniform1i(loc, normalMapEnabled_ ? 1 : 0);
+        loc = myGetUniformLocation(meshProgram_, "uNormalStrength");
+        if (loc >= 0) myUniform1f(loc, normalStrength_);
         glActiveTexture(GL_TEXTURE0);
 
         myBindVertexArray(gpu_->dummyVAO);
@@ -2294,6 +2296,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         // 法线贴图开关
         loc = myGetUniformLocation(meshProgram_, "uUseNormalMap");
         if (loc >= 0) myUniform1i(loc, normalMapEnabled_ ? 1 : 0);
+        loc = myGetUniformLocation(meshProgram_, "uNormalStrength");
+        if (loc >= 0) myUniform1f(loc, normalStrength_);
         loc = myGetUniformLocation(meshProgram_, "uDebugMode");
         if (loc >= 0) myUniform1i(loc, debugMode_);
         glActiveTexture(GL_TEXTURE0);

@@ -837,6 +837,10 @@ ParticleMesh generateInsectMesh(int variant) {
     };
 
     // === 身体: 沿Y轴三段封闭截面管 (头球/胸粗/腹锥 — 明显形态区分) ===
+    // 需求来源: 昆虫身体需要头/胸/腹三段明显区分, 体现物种特征
+    // 坐标系: 当前Mesh空间 — X=截面宽度, Y=身体纵轴(+Y=头部), Z=截面深度(腹部厚度)
+    //         截面圆参数化: X=r*cos(a), Z=r*sin(a)*bodyFlatZ
+    // 正确性: bodyHeadY>bodyNeckY>bodyWaistY>bodyTailY, Y从+bodyLen到-bodyLen*0.72
     const float bodyHeadY  = ip.bodyLen;
     const float bodyNeckY  = ip.bodyLen * 0.78f;   // 颈部收窄位置
     const float bodyWaistY = ip.bodyLen * 0.50f;   // 胸腹分界
@@ -1031,26 +1035,24 @@ ParticleMesh generateInsectMesh(int variant) {
     // v20c: 翅膀改为2三角形大面片 (消除wingSubX分段产生的竖条纹)
     // v29d: 3D曲面翅膀 — 细分网格 + 微弧度camber
     // 翅膀是薄膜但不是绝对平面: 翅根厚→翅尖薄, 中央微凸
+    // === 翅膀: 平坦单层双面面片 ===
+    // 需求来源: 风主要求翅膀必须是平坦、单层、双面面片!
+    //   - 平坦: Z=zOffset(常量), 无camber弧度
+    //   - 单层: 只生成一组三角形(不需要正反面几何)
+    //   - 双面: 通过shader的双面光照(abs(dot(N,V)))实现
+    // 数据来源: dirX=±1(左/右), rootY=翅根Y坐标, wingLen=翅长, wingWid=翅宽
+    //           uvBase=UV起始, zOffset=Z偏移(前翅0, 后翅0)
+    // 原理: 当前坐标系 — X=翅长(左右), Y=翅宽(沿身体前后), Z=翅膀法线
+    //       翅膀在XY平面展开, 法线=(0,0,1), Z恒定
+    // 正确性: 8×4网格细分确保flap扭转时有足够顶点变形
+    //         顶点格式: (x, y, z, u, v, nx, ny, nz)
     auto addWing = [&](float dirX, float rootY, float wingLen, float wingWid,
                        int subX, int subY, float uvBase, bool isHind, float zOffset) {
         float x0 = 0, x1 = dirX * wingLen * 1.1f;
         float yBot = rootY - wingWid * 0.55f;
         float yTop = rootY + wingWid * 0.55f;
         float u0 = uvBase, u1 = uvBase + 1.0f;
-        float camber = wingWid * 0.25f;
         int gX = 8, gY = 4;
-
-        // helper: 从参数(tu,tv)计算z高度和解析法线
-        auto wingZ = [&](float tu, float tv) -> float {
-            return zOffset + camber * sinf(tu * 3.14159f) * sinf(tv * 3.14159f);
-        };
-        // 解析偏导: z = camber * sin(pi*tu) * sin(pi*tv)
-        // dz/du = camber * pi * cos(pi*tu) * sin(pi*tv)
-        // dz/dv = camber * pi * sin(pi*tu) * cos(pi*tv)
-        auto wingNormal = [&](float tu, float tv, float side) -> void {
-            // 直接在addQuad前inline计算，这里仅占位
-        };
-        (void)wingNormal;
 
         for(int j = 0; j < gY; j++) {
             float tv0 = (float)j / gY, tv1 = (float)(j+1) / gY;
@@ -1060,52 +1062,14 @@ ParticleMesh generateInsectMesh(int variant) {
                 float tu0 = (float)i / gX, tu1 = (float)(i+1) / gX;
                 float vx0a = mixf(x0, x1, tu0), vx1a = mixf(x0, x1, tu1);
                 float vu0 = mixf(u0, u1, tu0), vu1 = mixf(u0, u1, tu1);
-
-                // 每个顶点独立的z和法线(从解析曲面计算)
-                float z00 = wingZ(tu0, tv0);
-                float z10 = wingZ(tu1, tv0);
-                float z11 = wingZ(tu1, tv1);
-                float z01 = wingZ(tu0, tv1);
-
-                // 解析法线: 每个顶点从 dz/du, dz/dv 计算
-                // 法线 = normalize(dirX*(-dz/du) * x_direction, -dz/dv, 1)
-                // 注意x方向: dx = dirX * wingLen * 1.1 / gX (均匀网格), 所以 dz/dx = dz/du / (dx/du)
-                auto calcNormal = [&](float tu, float tv) -> std::tuple<float,float,float> {
-                    float dzdu = camber * 3.14159f * cosf(tu * 3.14159f) * sinf(tv * 3.14159f);
-                    float dzdv = camber * 3.14159f * sinf(tu * 3.14159f) * cosf(tv * 3.14159f);
-                    // dx/du = dirX * wingLen * 1.1 / 1 (归一化坐标), dy/dv = wingWid*1.1 / 1
-                    float dxdu = dirX * wingLen * 1.1f;
-                    float dydv = wingWid * 1.1f;
-                    // 切向量 T = (dxdu, 0, dzdu), B = (0, dydv, dzdv)
-                    // 法线 = T × B = (-dzdu*dydv, -dzdv*dxdu, dxdu*dydv) 然后归一化
-                    float nx = -dzdu * dydv;
-                    float ny = -dzdv * dxdu;
-                    float nz = dxdu * dydv;
-                    float len = sqrtf(nx*nx + ny*ny + nz*nz);
-                    if (len < 1e-8f) len = 1e-8f;
-                    return {nx/len, ny/len, nz/len};
-                };
-                auto [nx0, ny0, nz0] = calcNormal(tu0, tv0);
-                auto [nx1, ny1, nz1] = calcNormal(tu1, tv0);
-                auto [nx2, ny2, nz2] = calcNormal(tu1, tv1);
-                auto [nx3, ny3, nz3] = calcNormal(tu0, tv1);
-
-                // 正面: 每顶点独立法线(平滑连续)
+                // 单层平坦面片: Z=zOffset(常量), 法线=(0,0,1)
                 uint16_t base0 = (uint16_t)m.vertices.size();
-                m.vertices.push_back({vx0a, vy0, z00, vu0, tv0, nx0, ny0, nz0});
-                m.vertices.push_back({vx1a, vy0, z10, vu1, tv0, nx1, ny1, nz1});
-                m.vertices.push_back({vx1a, vy1, z11, vu1, tv1, nx2, ny2, nz2});
-                m.vertices.push_back({vx0a, vy1, z01, vu0, tv1, nx3, ny3, nz3});
+                m.vertices.push_back({vx0a, vy0, zOffset, vu0, tv0, 0, 0, 1});
+                m.vertices.push_back({vx1a, vy0, zOffset, vu1, tv0, 0, 0, 1});
+                m.vertices.push_back({vx1a, vy1, zOffset, vu1, tv1, 0, 0, 1});
+                m.vertices.push_back({vx0a, vy1, zOffset, vu0, tv1, 0, 0, 1});
                 pushTri(m.indices, base0, base0+1, base0+2);
                 pushTri(m.indices, base0, base0+2, base0+3);
-                // 背面: 法线翻转Z (围绕zOffset镜像)
-                uint16_t base1 = (uint16_t)m.vertices.size();
-                m.vertices.push_back({vx0a, vy1, zOffset - (z01-zOffset), vu0, tv1, nx3, ny3, -nz3});
-                m.vertices.push_back({vx1a, vy1, zOffset - (z11-zOffset), vu1, tv1, nx2, ny2, -nz2});
-                m.vertices.push_back({vx1a, vy0, zOffset - (z10-zOffset), vu1, tv0, nx1, ny1, -nz1});
-                m.vertices.push_back({vx0a, vy0, zOffset - (z00-zOffset), vu0, tv0, nx0, ny0, -nz0});
-                pushTri(m.indices, base1, base1+1, base1+2);
-                pushTri(m.indices, base1, base1+2, base1+3);
             }
         }
     };
@@ -1121,6 +1085,24 @@ ParticleMesh generateInsectMesh(int variant) {
 
 
     m.textureIndex = 0;
+
+    // === 坐标系交换: 旧(x,y,z) → 新(x,z,-y) ===
+    // 图片坐标系: X+右, Y+上, Z+出屏幕(近), Z-进屏幕(远)
+    // 新Mesh: X=翅长(左右), Y=翅法线(上下/背), Z=身体纵轴(头=-Z远方)
+    // 翅膀法线(0,0,1)→(0,1,0): Y+上=背部朝天 ✓
+    // 身体头(+Y)→Z=-Y=-Z方向: 头朝远方(进屏幕) ✓
+    // 平视(camPitch=0): 翅膀XZ水平面, 从侧面看到上下扇动 ✓
+    // 俯视(camPitch=+90°绕X): 翅法线(0,1,0)→(0,0,1)=+Z朝相机 → 看背部 ✓
+    //   头(0,0,-1)→(0,1,0)=+Y上方 → 头朝远方(上方) ✓
+    for (auto& v : m.vertices) {
+        float oldY = v.y, oldZ = v.z;
+        v.y = oldZ;
+        v.z = -oldY;
+        float oldNy = v.ny, oldNz = v.nz;
+        v.ny = oldNz;
+        v.nz = -oldNy;
+    }
+
     return m;
 }
 

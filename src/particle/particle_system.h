@@ -366,6 +366,7 @@ public:
         fresnelR_ = r; fresnelG_ = g; fresnelB_ = b; fresnelStrength_ = strength;
     }
     void setNormalMapEnabled(bool e) { normalMapEnabled_ = e; }
+    void setNormalStrength(float s) { normalStrength_ = s; }
     void setDebugMode(int m) { debugMode_ = m; }
 
     // === auto-test 专用: 覆盖 typeVfx (在 injectSingleParticle 之后、renderOnly 之前调用) ===
@@ -511,6 +512,7 @@ private:
     float fresnelR_ = 0.0f, fresnelG_ = 0.0f, fresnelB_ = 0.0f;
     float fresnelStrength_ = 0.0f; // 0=关闭
     bool normalMapEnabled_ = true; // 法线贴图开关
+    float normalStrength_ = 0.3f; // 法线贴图强度 (0~1, 默认0.3)
     int debugMode_ = 0; // 0=正常, 1=diffuse, 2=specular, 3=normal_rgb, 4=fresnel
 
     // 内部: 上传发射器数据到GPU

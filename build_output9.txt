@@ -1,0 +1,88 @@
+**********************************************************************
+** Visual Studio 2026 Developer Command Prompt v18.7.0
+** Copyright (c) 2026 Microsoft Corporation
+**********************************************************************
+[vcvarsall.bat] Environment initialized for: 'x64'
+=== Initializing git submodules ===
+OK: git submodules initialized
+OK: mpv.lib already exists
+OK: LuaJIT already built
+=== CMake configure (MSVC / DX11) [RelWithDebInfo] ===
+-- 版本号: 1.21.41 -> 1.21.42
+-- 构建标识: 1.21.42 ac5dbe5b 2026-08-06 05:51:27
+-- Build type: RelWithDebInfo
+-- 编译器: MSVC 1951
+-- Including Win32 support
+-- Using the single-header code from D:/work/fcc/.peng/insect/3rd/json/single_include/
+-- ImGui 后端: DX11 + Win32
+OK: D:\work\fcc\.peng\insect\build\fcc_jpg.h up to date (593998 bytes)
+OK: D:\work\fcc\.peng\insect\build\firework_mp3.h up to date (310668 bytes, 10 mp3)
+-- firework_mp3.h: embedded from res/sounds/firework/*.mp3
+OK: 6 wings, 134100 bytes total -> D:\work\fcc\.peng\insect\build\insect_wing_data.h
+-- insect_wing_data.h: embedded from res/textures/*.png
+-- res/images.png not found, using existing fcc.ico if available
+-- fcc 渲染后端: DX11 + DirectComposition
+-- 粒子系统: 已启用 (纯GPU Compute Shader + 程序化贴图)
+-- 链接: d3d11 dxgi dcomp
+-- DELAYLOAD: comdlg32.dll
+-- fcc_mpv_plugin: libmpv linked
+-- FCC_BUILD_PYTHON_PLUGIN is OFF — skipping Python plugin build
+-- fcc_lua_plugin: LuaJIT linked
+-- Configuring done (2.1s)
+-- Generating done (1.3s)
+-- Build files have been written to: D:/work/fcc/.peng/insect/build
+=== Build (RelWithDebInfo, parallel) ===
+适用于 .NET Framework MSBuild 版本 18.7.1+024f5b037
+
+  glfw.vcxproj -> D:\work\fcc\.peng\insect\build\3rd\glfw\src\RelWithDebInfo\glfw3.lib
+  freetype.vcxproj -> D:\work\fcc\.peng\insect\build\3rd\freetype\RelWithDebInfo\freetype.lib
+  imgui.vcxproj -> D:\work\fcc\.peng\insect\build\RelWithDebInfo\imgui.lib
+  fcc_version_gen.cpp
+  particle_system_opengl.cpp
+  procedural_textures5.cpp
+  fcc.vcxproj -> D:\work\fcc\.peng\insect\build\RelWithDebInfo\fcc.exe
+  Auto build dll exports
+  Auto build dll exports
+  fcc_lua_plugin.vcxproj -> D:\work\fcc\.peng\insect\build\RelWithDebInfo\plugins\fcc_lua_plugin.dll
+  fcc_mpv_plugin.vcxproj -> D:\work\fcc\.peng\insect\build\RelWithDebInfo\plugins\fcc_mpv_plugin.dll
+
+=== Generate local shader cache ===
+[fcc] main 入口, argc=3
+[fcc] argv[0]=RelWithDebInfo\fcc.exe
+[fcc] argv[1]=--gen-shader-cache
+[fcc] argv[2]=D:\work\fcc\.peng\insect\build\RelWithDebInfo\shader_cache
+生成 shader cache → D:\work\fcc\.peng\insect\build\RelWithDebInfo\shader_cache
+完成: render 5, softbody 6, ripples 4  (合计 15/15, 16 ms)
+生成 GL shader cache (粒子系统) → D:\work\fcc\.peng\insect\build\RelWithDebInfo\shader_cache\gl\
+[gl_shader_cache] dir=D:\work\fcc\.peng\insect\build\RelWithDebInfo\shader_cache\gl supported=1 formats=1 driver=NVIDIA Corporation|NVIDIA GeForce RTX 4090 D/PCIe/SSE2|4.3.0 NVIDIA 610.62
+[particle_ui] init(1280,720): initParticleTextures...
+[ptex] computeLayout: atlas 6708x6708, 158 slots (pixels lazy)
+[particle_ui] textures OK, initParticleSystem...
+[particles] GL funcs: dispatch=1 barrier=1 bindBase=1 drawInst=1 vao=1 mapBuf=1 uniBlock=1 uniLoc=1 fbo=1
+[gl_shader_cache] MISS→WRITE particle_physics (particle_physics_b36f7d20709a4d09f8ff9a90062a267cd6be84f4)
+[gl_shader_cache] MISS→WRITE particle_emit (particle_emit_15fb1cfceba377355f6c67c059b6b0ad1bf47a9a)
+[gl_shader_cache] MISS→WRITE particle_render (particle_render_ab13e1a86745c7b98e0a0206bffd9ab98892d7ad)
+[particle_ui] system OK, initCollisionSystem...
+[particle_ui] collision OK, initParticleMeshes...
+[particle_ui] meshes OK, finalizing...
+[gl_shader_cache] MISS→WRITE particle_mesh (particle_mesh_c06a2883b1cf9ac7179b91359ac463e3bcfe13fe)
+[particles] mesh program: 10
+[gl_shader_cache] MISS→WRITE particle_rain (particle_rain_58b68062641fd6a38e2770f640bb114a0c3fecac)
+[particles] rain program: 13
+[particles] mesh[0]: offset=0 count=2880
+[particles] mesh[1]: offset=2880 count=2880
+[particles] mesh[2]: offset=5760 count=1200
+[particles] mesh[3]: offset=6960 count=96
+[particles] mesh[7]: offset=7056 count=1296
+[particles] mesh[8]: offset=8352 count=2352
+[particles] mesh[9]: offset=10704 count=1296
+[particles] mesh[10]: offset=12000 count=1296
+[particles] mesh[11]: offset=13296 count=36
+[particles] mesh[12]: offset=13332 count=36
+[particles] mesh[16]: offset=13368 count=69360
+[particles] mesh total verts=82728
+GL shader cache 完成: hits=0 misses=5 (6656 ms)
+[fw_sfx] async init FAILED (no clips)
+OK: RelWithDebInfo\shader_cache
+
+BUILD OK - D:\work\fcc\.peng\insect\build\RelWithDebInfo\fcc.exe [RelWithDebInfo]

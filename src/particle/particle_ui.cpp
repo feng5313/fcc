@@ -462,6 +462,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
         fresnelR_ = 0.529f; fresnelG_ = 0.808f; fresnelB_ = 0.922f;
         fresnelStrength_ = 0.4f;
         normalMapEnabled_ = true;
+        normalStrength_ = 0.3f;
     }
 
     currentPreset_ = -1;
@@ -723,13 +724,39 @@ void ParticleUI::updateAndRender(float dt) {
         env.mouseWorldY = myRel;
         // 鼠标在scope内检查
         env.mouseInside = (mx >= sLeft && mx <= sRight && my >= sTop && my <= sBottom);
-        // 吸引强度
-        env.attractStrength = mouseAttract_;
-        // 鼠标左键点击 (rising edge) → 散开冲量
-        bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-        if (lmbDown && !lmbWasDown_) {
-            scatterImpulse_ = 2.0f;
+        // 吸引强度 — 鼠标必须在图片范围内才生效
+        float effectiveAttract = env.mouseInside ? mouseAttract_ : 0.0f;
+        // 鼠标左键状态 — 鼠标在图片范围内才响应点击/长按
+        bool lmbDown = env.mouseInside && ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+        // cooldown计时器(attract>0模式: 点击后5秒无吸引)
+        static float attractCooldown_ = 0.0f;
+        static float lmbHoldTime_ = 0.0f;
+
+        if (mouseAttract_ > 0.0f) {
+            // === 吸引模式: 左键点击 → 散开 + 5秒cooldown ===
+            if (lmbDown && !lmbWasDown_) {
+                scatterImpulse_ = 2.0f;
+                attractCooldown_ = 5.0f; // 5秒内无吸引
+            }
+            if (attractCooldown_ > 0.0f) {
+                effectiveAttract = 0.0f; // cooldown期间关闭吸引
+                attractCooldown_ -= dt;
+            }
+            lmbHoldTime_ = 0.0f;
+        } else {
+            // === 驱散模式: 左键点击不散开, 长按(>0.3秒)产生吸引效果 ===
+            if (lmbDown) {
+                lmbHoldTime_ += dt;
+                if (lmbHoldTime_ > 0.3f) {
+                    // 长按: 逐渐增强吸引效果
+                    effectiveAttract = std::min(lmbHoldTime_ - 0.3f, 1.0f) * 0.8f;
+                }
+            } else {
+                lmbHoldTime_ = 0.0f;
+            }
+            // 驱散模式不产生scatterImpulse(除非声浪)
         }
+        env.attractStrength = effectiveAttract;
         lmbWasDown_ = lmbDown;
         // 声浪低音冲击 → 散开冲量
         if (isDirectWindActive()) {
@@ -757,6 +784,8 @@ void ParticleUI::updateAndRender(float dt) {
     }
     // 法线贴图开关
     g_particleSystem->setNormalMapEnabled(normalMapEnabled_);
+    g_particleSystem->setNormalStrength(normalStrength_);
+    g_particleSystem->setNormalStrength(normalStrength_);
     // v40: 公共方向光照 — 每帧同步到粒子系统
     g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
     // debug模式同步 (auto-test用)
@@ -1638,6 +1667,11 @@ void ParticleUI::renderUI() {
         // 法线贴图开关 (菲涅耳散射下方)
         {
             ImGui::Checkbox(TI(u8"法线贴图", "##normalmap").c_str(), &normalMapEnabled_);
+            if(normalMapEnabled_){
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(80);
+                ImGui::SliderFloat(TI(u8"强度", "##normstr").c_str(), &normalStrength_, 0.0f, 1.0f, "%.2f");
+            }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", _(u8"程序化生成的法线贴图, 影响高光和菲涅耳散射的各向异性效果"));
         }
@@ -1959,6 +1993,7 @@ ParticleSettings ParticleUI::getSettings() const {
     s.fresnelR = fresnelR_; s.fresnelG = fresnelG_; s.fresnelB = fresnelB_;
     s.fresnelStrength = fresnelStrength_;
     s.normalMapEnabled = normalMapEnabled_;
+    s.normalStrength = normalStrength_;
     // v40: 公共方向光照
     s.lightDirRoll = lightDirRoll_;
     s.lightDirPitch = lightDirPitch_;
@@ -2012,6 +2047,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     fresnelR_ = s.fresnelR; fresnelG_ = s.fresnelG; fresnelB_ = s.fresnelB;
     fresnelStrength_ = s.fresnelStrength;
     normalMapEnabled_ = s.normalMapEnabled;
+    normalStrength_ = s.normalStrength;
     // v40: 公共方向光照
     lightDirRoll_ = s.lightDirRoll;
     lightDirPitch_ = s.lightDirPitch;
@@ -3267,6 +3303,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
             g_particleSystem->setFresnel(0, 0, 0, 0);
     }
     g_particleSystem->setNormalMapEnabled(normalMapEnabled_);
+    g_particleSystem->setNormalStrength(normalStrength_);
     // v40: autotest路径也要设光照参数 — test override优先
     if (testLightRoll_ > -900.0f)
         g_particleSystem->setLightDir(testLightRoll_, testLightPitch_, testLightStr_);
