@@ -3844,18 +3844,28 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
  float ambient = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0));
  // 视线方向: 视图空间, 相机看向-Z (billboard面向相机)
  vec3 V = vec3(0.0, 0.0, 1.0);
- // === Normal map: 解析正弦波height field ===
- // 两个频率叠加模拟翅膀鳞片微观结构
+ // === Normal map: 连续平滑低频波纹 height field ===
+ // 用2层低频正弦波叠加，避免固定斑纹/条纹
+ // 加入缓慢时间流动模拟鳞片光泽变化
  vec2 nuv = uv * normalFreq;
- // height field及其解析偏导(正弦函数导数完全连续无跳变)
- float w1 = sin(nuv.x * 3.14159);
- float w2 = cos(nuv.y * 3.14159);
- float w3 = sin(nuv.x * 6.28318 + nuv.y * 3.14159);
- // 偏导
- float dhdx = w2 * cos(nuv.x * 3.14159) * 3.14159
-            + cos(nuv.x * 6.28318 + nuv.y * 3.14159) * 6.28318;
- float dhdy = -w1 * sin(nuv.y * 3.14159) * 3.14159
-            + cos(nuv.x * 6.28318 + nuv.y * 3.14159) * 3.14159;
+ float tShift = uTime * 0.3 + seed * 0.1;
+ // 第1层: 沿翅长方向的缓慢波纹
+ float phase1 = nuv.x * 2.0 + tShift;
+ float phase1b = nuv.y * 1.5;
+ // 第2层: 对角方向
+ float phase2 = (nuv.x + nuv.y) * 1.3 - tShift * 0.7;
+ // height field h = A1*sin(p1)*cos(p1b) + A2*sin(p2)
+ float h1x = sin(phase1);
+ float h1y = cos(phase1b);
+ float h2 = sin(phase2);
+ // 解析偏导 (正弦/余弦导数完全连续平滑)
+ float dh1x_du = cos(phase1) * 2.0 * normalFreq;
+ float dh1y_dv = -sin(phase1b) * 1.5 * normalFreq;
+ float dh2_du = cos(phase2) * 1.3 * normalFreq;
+ float dh2_dv = cos(phase2) * 1.3 * normalFreq;
+ // 合成偏导: h = h1x*h1y*0.6 + h2*0.4
+ float dhdx = dh1x_du * h1y * 0.6 + dh2_du * 0.4;
+ float dhdy = h1x * dh1y_dv * 0.6 + dh2_dv * 0.4;
  // 构建扰动法线: 将梯度(切空间)叠加到几何法线vNormalVS
  // normalStrength控制扰动幅度, 0.08是尺度因子(增大让normal map可见)
  vec3 geoN = normalize(vNormalVS);
