@@ -446,15 +446,14 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
         typeIdx != (int)ParticleType::Insect)
         getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
 
-    // v37: 按类型设菲涅耳默认 (落叶/花瓣/昆虫=默认开天蓝; 其他=关)
+    // v46: 菲涅耳散射默认 — 落叶/花瓣/昆虫=默认开; 其他=关
     {
         ParticleType fpt = (ParticleType)typeIdx;
         bool isFresnelType = (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
                               fpt == ParticleType::Insect);
-        if (isFresnelType)
-            fresnelMode_ = 1; // 默认天蓝
-        else
-            fresnelMode_ = 0; // 关
+        fresnelMode_ = isFresnelType ? 1 : 0;
+        fresnelR_ = 0.529f; fresnelG_ = 0.808f; fresnelB_ = 0.922f;
+        fresnelStrength_ = 0.4f;
     }
 
     currentPreset_ = -1;
@@ -730,14 +729,12 @@ void ParticleUI::updateAndRender(float dt) {
 
     g_particleSystem->update(dt);
 
-    // v37: 设置各向异性菲涅耳散射参数 (三态: 0=关, 1=默认天蓝, 2=自定义)
+    // v46: 菲涅耳散射 — 开=用用户颜色+强度, 关=关闭
     {
-        if (fresnelMode_ == 2) {
+        if (fresnelMode_ >= 1) {
             g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
-        } else if (fresnelMode_ == 1) {
-            g_particleSystem->setFresnel(0.529f, 0.808f, 0.922f, fresnelStrength_); // 天蓝默认, 使用用户强度
         } else {
-            g_particleSystem->setFresnel(0, 0, 0, 0); // 关闭
+            g_particleSystem->setFresnel(0, 0, 0, 0);
         }
     }
     // v40: 公共方向光照 — 每帧同步到粒子系统
@@ -1575,44 +1572,45 @@ void ParticleUI::renderUI() {
                 ImGui::EndPopup();
             }
         }
-        ImGui::EndDisabled();
-
-        // v37: 各向异性菲涅耳散射 (三态: 关/默认天蓝/自定义)
+        // v46: 菲涅耳散射 — 照自定义颜色模式做: checkbox+色块+强度, 只占一行
         {
-            ParticleType curPt = (ParticleType)selectedType_;
-            bool isFresnelType = (curPt == ParticleType::Leaf || curPt == ParticleType::Petal ||
-                                  curPt == ParticleType::Insect || curPt == ParticleType::Dandelion ||
-                                  curPt == ParticleType::Paper || curPt == ParticleType::Hail);
-            // isFresnelType → 默认模式1(天蓝); 非Fresnel类型 → 默认模式0(关)
             ImGui::Separator();
-            // Checkbox: 模式0↔1 切换 (总开关)
             bool fresnelEnabled = (fresnelMode_ >= 1);
-            if (ImGui::Checkbox(TI(u8"菲涅耳散射", "##fresnel").c_str(), &fresnelEnabled)) {
-                fresnelMode_ = fresnelEnabled ? (isFresnelType ? 1 : 2) : 0;
-            }
+            ImGui::Checkbox(TI(u8"菲涅耳散射", "##fresnel").c_str(), &fresnelEnabled);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", _(u8"掠射角边缘散射光效. 落叶/花瓣/昆虫默认开(天蓝色)"));
-            if (fresnelMode_ == 1) {
-                ImGui::SameLine();
-                if (ImGui::SmallButton(TI(u8"自定义颜色", "##fresnelCustom").c_str()))
-                    fresnelMode_ = 2;
+                ImGui::SetTooltip("%s", _(u8"掠射角边缘散射光效. 关闭=无散射"));
+            if (fresnelEnabled && fresnelMode_ == 0) {
+                fresnelMode_ = 1;
+                fresnelR_ = 0.529f; fresnelG_ = 0.808f; fresnelB_ = 0.922f;
+            } else if (!fresnelEnabled) {
+                fresnelMode_ = 0;
             }
-            if (fresnelMode_ == 2) {
+            if (fresnelEnabled) {
                 ImGui::SameLine();
-                if (ImGui::SmallButton(TI(u8"恢复默认", "##fresnelDefault").c_str()))
-                    fresnelMode_ = 1;
-            }
-            if (fresnelMode_ == 2) {
+                // 色块按钮
                 float fcol[3] = { fresnelR_, fresnelG_, fresnelB_ };
-                if (ImGui::ColorEdit3(TI(u8"散射颜色", "##fresnelCol").c_str(), fcol)) {
-                    fresnelR_ = fcol[0]; fresnelG_ = fcol[1]; fresnelB_ = fcol[2];
+                ImVec4 fbtnColor(fresnelR_, fresnelG_, fresnelB_, 1.0f);
+                std::string fbtnId = std::string("##fresbtn") + std::to_string((int)selectedType_);
+                if (ImGui::ColorButton(fbtnId.c_str(), fbtnColor,
+                        ImGuiColorEditFlags_NoTooltip,
+                        ImVec2(ImGui::GetTextLineHeight() + 4, ImGui::GetTextLineHeight() + 4))) {
+                    showFresnelPopup_ = !showFresnelPopup_;
                 }
-                ImGui::SliderFloat(TI(u8"散射强度", "##fresnelStr").c_str(), &fresnelStrength_, 0.0f, 2.0f, "%.2f");
-            } else if (fresnelMode_ == 1) {
-                // v42: 默认天蓝也允许调强度
                 ImGui::SameLine();
                 ImGui::SetNextItemWidth(80);
-                ImGui::SliderFloat(TI(u8"强度", "##fresnelStrDef").c_str(), &fresnelStrength_, 0.0f, 2.0f, "%.2f");
+                ImGui::SliderFloat(TI(u8"强度", "##fresStr").c_str(), &fresnelStrength_, 0.0f, 2.0f, "%.2f");
+                // 弹出色块选择器
+                if (showFresnelPopup_) {
+                    ImGui::OpenPopup(u8"##fresnelpopup");
+                    showFresnelPopup_ = false;
+                }
+                if (ImGui::BeginPopup(u8"##fresnelpopup")) {
+                    if (ImGui::ColorPicker3(u8"##fresnelpicker", fcol,
+                            ImGuiColorEditFlags_DisplayHSV)) {
+                        fresnelR_ = fcol[0]; fresnelG_ = fcol[1]; fresnelB_ = fcol[2];
+                    }
+                    ImGui::EndPopup();
+                }
             }
         }
 
@@ -3228,12 +3226,10 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
     if (testEnvTime_ >= 0.0f) {
         g_particleSystem->setEnvTimeForTest(testEnvTime_);
     }
-    // v37: autotest路径也要设菲涅耳参数 (三态)
+    // v46: autotest路径菲涅耳参数 (开=用户颜色+强度, 关=关闭)
     {
-        if (fresnelMode_ == 2)
+        if (fresnelMode_ >= 1)
             g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
-        else if (fresnelMode_ == 1)
-            g_particleSystem->setFresnel(0.529f, 0.808f, 0.922f, fresnelStrength_);
         else
             g_particleSystem->setFresnel(0, 0, 0, 0);
     }

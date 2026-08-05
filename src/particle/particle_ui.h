@@ -318,13 +318,14 @@ private:
     float scatterImpulse_ = 0.0f; // 散开冲量 (瞬时, CPU衰减)
     bool lmbWasDown_ = false;     // 左键上一帧状态 (rising edge检测)
 
-    // v37: 各向异性菲涅耳散射 — 三态: 0=关, 1=默认天蓝, 2=自定义
-    int fresnelMode_ = 0;            // 默认关
+    // v46: 菲涅耳散射 — 0=关, 1=开(用fresnelR/G/B颜色+fresnelStrength强度)
+    int fresnelMode_ = 0;
     float fresnelR_ = 0.529f;       // 天蓝 #87CEEB
     float fresnelG_ = 0.808f;
     float fresnelB_ = 0.922f;
     float fresnelStrength_ = 0.4f;   // 散射强度 (0~2, 默认0.4)
-    bool showColorPopup_ = false;   // v42: 自定义颜色弹出式选择器开关
+    bool showColorPopup_ = false;
+    bool showFresnelPopup_ = false;  // v46: 菲涅耳色块弹出器
 
     // === auto-test 参数 override ===
     float testVfxA_ = -1.0f, testVfxB_ = -1.0f, testVfxC_ = -1.0f;

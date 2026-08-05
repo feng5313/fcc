@@ -360,7 +360,9 @@ void main(){
         // 压横向飘移, 冰雹要砸下来不是飘
         if(type==8u){ windFactor *= 0.25; }
     }
-    accel -= velDir * dragK * speed * speed;
+    // v46: 昆虫靠翅膀飞行, 不受空气阻力影响(活物自有动力)
+    if(type!=16u)
+        accel -= velDir * dragK * speed * speed;
 
     // --- 5. 翻滚升力 (v4: 大幅增强!) ---
     // 翻转的叶片产生侧向气动力 → 滑翔/蛇形轨迹效果
@@ -498,8 +500,8 @@ void main(){
         accel.z += perlin3D(vec3(seed*0.1, time*0.35, 70.0) + noiseOffset*0.01) * 350.0 * massInv;
         accel.z += sin(time * 0.5 + seed*5.0) * 120.0 * massInv;
         
-        // v45: Z速度阻尼大幅降低 (0.92→0.97) = 更多深度飞舞
-        vel.z *= 0.97;
+        // v46: Z方向轻微阻尼(0.99), 不像之前0.97那样大幅削减
+        vel.z *= 0.99;
         
         // === 3. 独立3D旋转积分 ===
         // 3a. Pitch: 随速度方向俯仰
@@ -3719,7 +3721,7 @@ vec3 proceduralNormal(vec2 uv, float seed, float perlinScale, float worleyScale,
     float hWy = 1.0 - worley2D((uv + vec2(0.0, eps)) * worleyScale, 1.0).x;
     float dhx = (mix(hPx, hWx, worleyWeight) - h0) / eps;
     float dhy = (mix(hPy, hWy, worleyWeight) - h0) / eps;
-    float bump = strength * 0.15;
+    float bump = strength * 0.8;  // v46: 大幅增强法线扰动(0.15→0.8)
     return normalize(vec3(-dhx * bump, -dhy * bump, 1.0));
 }
 // v44: 逐像素漫反射+镜面高光 — 用真实法线N和全局光照方向计算Blinn-Phong
