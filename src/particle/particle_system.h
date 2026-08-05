@@ -365,6 +365,7 @@ public:
     void setFresnel(float r, float g, float b, float strength) {
         fresnelR_ = r; fresnelG_ = g; fresnelB_ = b; fresnelStrength_ = strength;
     }
+    void setNormalMapEnabled(bool e) { normalMapEnabled_ = e; }
     void setDebugMode(int m) { debugMode_ = m; }
 
     // === auto-test 专用: 覆盖 typeVfx (在 injectSingleParticle 之后、renderOnly 之前调用) ===
@@ -509,6 +510,7 @@ private:
     // v37: 各向异性菲涅耳散射参数 (由UI设置, 渲染时上传到shader)
     float fresnelR_ = 0.0f, fresnelG_ = 0.0f, fresnelB_ = 0.0f;
     float fresnelStrength_ = 0.0f; // 0=关闭
+    bool normalMapEnabled_ = true; // 法线贴图开关
     int debugMode_ = 0; // 0=正常, 1=diffuse, 2=specular, 3=normal_rgb, 4=fresnel
 
     // 内部: 上传发射器数据到GPU

@@ -461,6 +461,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
         fresnelMode_ = isFresnelType ? 1 : 0;
         fresnelR_ = 0.529f; fresnelG_ = 0.808f; fresnelB_ = 0.922f;
         fresnelStrength_ = 0.4f;
+        normalMapEnabled_ = true;
     }
 
     currentPreset_ = -1;
@@ -754,6 +755,8 @@ void ParticleUI::updateAndRender(float dt) {
             g_particleSystem->setFresnel(0, 0, 0, 0);
         }
     }
+    // 法线贴图开关
+    g_particleSystem->setNormalMapEnabled(normalMapEnabled_);
     // v40: 公共方向光照 — 每帧同步到粒子系统
     g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
     // debug模式同步 (auto-test用)
@@ -1406,11 +1409,6 @@ void ParticleUI::renderUI() {
                         ImGui::SetTooltip("%s", _(u8"负值驱散, 正值吸引, 0=无效果. 默认-0.2"));
                     vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
                     mouseAttract_ = vfxC_; // vfxC→mouseAttract: 统一参数通道
-                    if (ImGui::Button(_(u8"散开!###scatter"))) {
-                        scatterImpulse_ = 2.0f;
-                    }
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", _(u8"模拟鼠标点击: 昆虫快速散开 (声浪低音也会触发)"));
                 } else if (pt == ParticleType::Lightning) {
                     // 与 fl.html 分形闪电参数对齐
                     ImGui::SliderFloat(TI(u8"分支概率", "##ltBranch").c_str(), &vfxC_, 0.0f, 1.0f, "%.2f");
@@ -1636,6 +1634,12 @@ void ParticleUI::renderUI() {
                     ImGui::EndPopup();
                 }
             }
+        }
+        // 法线贴图开关 (菲涅耳散射下方)
+        {
+            ImGui::Checkbox(TI(u8"法线贴图", "##normalmap").c_str(), &normalMapEnabled_);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", _(u8"程序化生成的法线贴图, 影响高光和菲涅耳散射的各向异性效果"));
         }
         ImGui::EndDisabled(); // 关闭 line 1519 的 BeginDisabled(isRipple)
 
@@ -1954,6 +1958,7 @@ ParticleSettings ParticleUI::getSettings() const {
     s.fresnelMode = fresnelMode_;
     s.fresnelR = fresnelR_; s.fresnelG = fresnelG_; s.fresnelB = fresnelB_;
     s.fresnelStrength = fresnelStrength_;
+    s.normalMapEnabled = normalMapEnabled_;
     // v40: 公共方向光照
     s.lightDirRoll = lightDirRoll_;
     s.lightDirPitch = lightDirPitch_;
@@ -2006,6 +2011,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     fresnelMode_ = s.fresnelMode;
     fresnelR_ = s.fresnelR; fresnelG_ = s.fresnelG; fresnelB_ = s.fresnelB;
     fresnelStrength_ = s.fresnelStrength;
+    normalMapEnabled_ = s.normalMapEnabled;
     // v40: 公共方向光照
     lightDirRoll_ = s.lightDirRoll;
     lightDirPitch_ = s.lightDirPitch;
@@ -3260,6 +3266,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         else
             g_particleSystem->setFresnel(0, 0, 0, 0);
     }
+    g_particleSystem->setNormalMapEnabled(normalMapEnabled_);
     // v40: autotest路径也要设光照参数 — test override优先
     if (testLightRoll_ > -900.0f)
         g_particleSystem->setLightDir(testLightRoll_, testLightPitch_, testLightStr_);

@@ -3571,6 +3571,7 @@ uniform float uTime;
 uniform vec4 uTypeVfx[17]; // 含type16昆虫
 uniform vec2 uScreenSize;
 uniform vec4 uFresnel; // v37: 各向异性菲涅耳散射 (xyz=颜色, w=强度, 0=关)
+uniform int uUseNormalMap = 1; // 法线贴图开关: 1=开(默认), 0=关
 uniform int uDebugMode = 0; // 0=正常, 1=只输出diffuse, 2=只输出specular, 3=只输出normal_rgb, 4=只输出fresnel
 // 全局方向光照: x=roll角(0-360), y=pitch角(0-360), z=强度(0=无, 1=默认, 2=强)
 uniform vec3 uLightDir = vec3(0.0, 0.0, 1.0);
@@ -3838,6 +3839,8 @@ vec3 schlickF(float VH, vec3 F0){
 vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
                   float normalFreq, float normalStrength,
                   float roughness, float metallic, float specScale){
+ // 法线贴图开关: 关闭时强制normalStrength=0, 法线退化为纯几何法线
+ if(uUseNormalMap == 0) normalStrength = 0.0;
  // === 光照参数 ===
  vec3 L = fsLightDir();
  float lStr = clamp(uLightDir.z, 0.0, 2.0);
