@@ -3407,9 +3407,14 @@ int ti=clamp(uCurrentType,0,16);
         vec3 fwd = pVel;
         float fwdXZ = length(fwd.xz);
         float fwdLen3D = length(fwd);
-        if(fwdLen3D < 0.001){
-            fwd = vec3(0.0, 0.0, -1.0); // 默认头朝-Z(远方)
-            fwdXZ = 1.0;
+        // 速度太小时使用默认方向(头朝-Z远方), 避免数值不稳定
+        // 注意: 蜻蜓悬停时速度小但不会完全为零(有微弱速度), heading仍能工作
+        if(fwdLen3D < 1.0){
+            // 低速时混合默认方向, 越慢越偏向默认(防抖动)
+            float blend = fwdLen3D / 1.0;  // 0→默认方向, 1→真实方向
+            fwd = mix(vec3(0.0, 0.0, -1.0), fwd / max(fwdLen3D, 0.001), blend);
+            fwdXZ = length(fwd.xz);
+            if(fwdXZ < 0.001) fwdXZ = 1.0;
         }
 
         int isv = clamp(int(texIdxF_early) - 148, 0, 9);
