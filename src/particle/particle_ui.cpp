@@ -1613,6 +1613,7 @@ void ParticleUI::renderUI() {
                 }
             }
         }
+        ImGui::EndDisabled(); // 关闭 line 1519 的 BeginDisabled(isRipple)
 
         // v40: 公共方向光照 — 所有粒子类型共享
         {

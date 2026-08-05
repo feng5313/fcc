@@ -403,8 +403,10 @@ void main(){
     }
     pos.xy += uFrameParams.zw;
 
-    // === v45: 昆虫3D飞行物理 — 真3D空间运动, 每种独特模式 ===
+    // === v47: 昆虫3D飞行物理 — 真3D空间运动, 每种独特模式 ===
+    // CRITICAL FIX: 积分步骤(vel+=accel*dt)已在上方执行, 此处飞行力需二次积分
     if(type==16u){
+        vec3 basicAccel = accel; // 保存基础加速度(风/重力), 用于计算飞行力delta
         float speedXY = length(vel.xy);
         float speed3D = length(vel);
         int isv = clamp(int(shapeParam + 0.5), 0, 9);
@@ -536,6 +538,12 @@ void main(){
         // 3c. 速度上限: per-species (3D!)
         float maxSpeed = (isv == 4) ? 250.0 : (isv >= 6 && isv <= 7) ? 400.0 : 220.0;
         if(speed3D > maxSpeed){ vel *= maxSpeed / speed3D; }
+        
+        // CRITICAL FIX v47: 飞行力二次积分 — 基础积分已在line 382执行
+        // 此处将飞行力增量(accel - basicAccel)积分到速度和位置
+        vec3 flightAccel = accel - basicAccel;
+        vel += flightAccel * dt;
+        pos += flightAccel * dt * dt * 0.5; // 二阶位置修正
     }
 
     // ================================================================
@@ -3706,22 +3714,27 @@ float perlin3D(vec3 p){
 }
 float fbm3(vec3 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*perlin3D(p);p=p*2.11+vec3(1.7,9.2,2.3);a*=0.5;}return v;}
 
-// v44: GPU程序化Normal Map — 返回真实vec3法线(不再坍缩为标量!)
+// v47: GPU程序化Normal Map — 返回真实vec3法线
 // FBM Perlin(翅脉凸起) + Worley(鳞片/细胞) → 高度场 → 有限差分 → 法线
+// FIX: 去掉 /eps 除法(原来放大40x导致法线水平), 直接用高度差
 vec3 proceduralNormal(vec2 uv, float seed, float perlinScale, float worleyScale,
                       float strength, float worleyWeight) {
     float so = seed * 0.01;
-    float eps = 1.0 / max(perlinScale, worleyScale);
+    // 采样间距: noise空间0.5步长 (而非1.0整步), 更细腻的法线细节
+    float du = 0.5 / perlinScale;
+    float dv = 0.5 / worleyScale;
+    vec2 eps = vec2(max(du, dv), max(du, dv));
     float hP0 = fbm3(vec3(uv * perlinScale, so));
     float hW0 = 1.0 - worley2D(uv * worleyScale, 1.0).x;
     float h0 = mix(hP0, hW0, worleyWeight);
-    float hPx = fbm3(vec3((uv + vec2(eps, 0.0)) * perlinScale, so));
-    float hWx = 1.0 - worley2D((uv + vec2(eps, 0.0)) * worleyScale, 1.0).x;
-    float hPy = fbm3(vec3((uv + vec2(0.0, eps)) * perlinScale, so));
-    float hWy = 1.0 - worley2D((uv + vec2(0.0, eps)) * worleyScale, 1.0).x;
-    float dhx = (mix(hPx, hWx, worleyWeight) - h0) / eps;
-    float dhy = (mix(hPy, hWy, worleyWeight) - h0) / eps;
-    float bump = strength * 0.8;  // v46: 大幅增强法线扰动(0.15→0.8)
+    float hPx = fbm3(vec3((uv + vec2(eps.x, 0.0)) * perlinScale, so));
+    float hWx = 1.0 - worley2D((uv + vec2(eps.x, 0.0)) * worleyScale, 1.0).x;
+    float hPy = fbm3(vec3((uv + vec2(0.0, eps.y)) * perlinScale, so));
+    float hWy = 1.0 - worley2D((uv + vec2(0.0, eps.y)) * worleyScale, 1.0).x;
+    // 高度差直接用法线扰动 (不除eps, 高度差已是合理范围±0.5)
+    float dhx = mix(hPx, hWx, worleyWeight) - h0;
+    float dhy = mix(hPy, hWy, worleyWeight) - h0;
+    float bump = strength;  // strength=2.0时: normal.xy ≈ ±1.0 → 45°倾斜, 合理
     return normalize(vec3(-dhx * bump, -dhy * bump, 1.0));
 }
 // v44: 逐像素漫反射+镜面高光 — 用真实法线N和全局光照方向计算Blinn-Phong
