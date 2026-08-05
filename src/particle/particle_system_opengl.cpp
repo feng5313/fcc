@@ -1041,7 +1041,7 @@ void ParticleSystem::update(float dt) {
     envUBO.mouseInteract[2] = env_.mouseInside ? env_.attractStrength : 0.0f;
     envUBO.mouseInteract[3] = env_.scatterImpulse;
     // 鏁ｅ紑鍐查噺琛板噺 (CPU绔瘡甯?.85)
-    env_.scatterImpulse *= 0.85f;
+    env_.scatterImpulse *= 0.92f;
     if (env_.scatterImpulse < 0.01f) env_.scatterImpulse = 0.0f;
 
     // 鏇存柊棰勫垱寤篣BO (閬垮厤姣忓抚alloc/free)

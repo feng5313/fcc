@@ -3449,8 +3449,8 @@ int ti=clamp(uCurrentType,0,16);
         float focalLen   = uScreenSize.y * 3.0;
         // 视图空间Z (正值=在相机前方)
         float viewZ = cameraDist - worldPos.z;
-        // 接近镜头淡出
-        vNearFade = smoothstep(cameraDist * 0.15, cameraDist * 0.30, viewZ);
+        // 接近镜头淡出 (更平滑的范围, 避免突然消失)
+        vNearFade = smoothstep(cameraDist * 0.08, cameraDist * 0.20, viewZ);
         viewZ = max(viewZ, cameraDist * 0.1);
         // 视图空间位置 (供FS dFdx/dFdy计算真实面法线)
         // pos和rp均已含camPitch旋转 → worldPos在相机对齐空间
@@ -5035,8 +5035,8 @@ void main(){
  // 雨丝走全屏 FS; mesh 雨不画 (落地水花/水波也由全屏 rain FS 负责)
  if(vType==7u) discard;
   // v51: 双端淡入淡出 + 接近镜头淡出
-  float birthFade = smoothstep(0.0, 0.1, vLifeRatio);
-  float deathFade = smoothstep(0.0, 0.15, vLifeRatio);
+  float birthFade = smoothstep(0.0, 0.1, vLifeRatio);   // 前10%淡入
+  float deathFade = smoothstep(0.0, 0.3, vLifeRatio);    // 后30%淡出(平滑渐变非瞬间消失)
   float endFade = birthFade * deathFade * vNearFade;
  // 体积: 靠 dens 软边界消盒轮廓
  // 雪/雹/雾烟火: 只画朝向相机的壳体(防双层), 射线已从该面射入 → 翻面仍可见

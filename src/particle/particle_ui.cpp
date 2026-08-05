@@ -733,7 +733,7 @@ void ParticleUI::updateAndRender(float dt) {
         // 鼠标左键点击 (rising edge) → 散开冲量
         bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         if (lmbDown && !lmbWasDown_) {
-            scatterImpulse_ = 1.0f;
+            scatterImpulse_ = 2.0f;
         }
         lmbWasDown_ = lmbDown;
         // 声浪低音冲击 → 散开冲量
@@ -746,7 +746,7 @@ void ParticleUI::updateAndRender(float dt) {
             }
         }
         env.scatterImpulse = std::max(env.scatterImpulse, scatterImpulse_);
-        scatterImpulse_ *= 0.85f;
+        scatterImpulse_ *= 0.92f;
         if (scatterImpulse_ < 0.01f) scatterImpulse_ = 0.0f;
     }
 
