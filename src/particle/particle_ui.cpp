@@ -1550,7 +1550,7 @@ void ParticleUI::renderUI() {
                 (selectedType_ == (int)ParticleType::Lightning) ? _(u8"主颜色")
                 : (selectedType_ == (int)ParticleType::Firework) ? _(u8"主体颜色")
                 : _(u8"颜色"),
-                (!colorEnabled) ? _(u8" (默认)") : "");
+                (!colorEnabled) ? "" : "");
             // 弹出式颜色选择器
             if (showColorPopup_) {
                 ImGui::OpenPopup(u8"##colorpopup");

@@ -3398,16 +3398,20 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
     float dirAmt = lStr * 0.70;
     vLight = ambient + max(0.0, dot(rn, L)) * dirAmt;
 }
-vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),3.0)*0.5;
+// v43: vRim 基于rn(已含相机倾斜) → 正面法线z≈1→rim≈0, 斜面→rim高
+// 昆虫翅膀mesh的nz=0.85(默认), 相机倾斜后rn.z降低 → 掠射角rim增大
+vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),2.0);  // 指数2.0, 不预乘0.5(由菲涅耳函数控制)
 // v41: 菲涅耳改用屏幕空间面法线, 不再需要VS传法线
 // vNormal = rn; // (removed)
  vGlow=0.0;
  if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
  else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=0.0;
- // 昆虫: 虚幻种类(变体8,9)发光; vfxB控制发光强度
+ // 昆虫: vfxB控制所有种类发光强度. 虚幻种类(isv>=8)默认1.0, 其他种类默认0
  else if(type==16u){
    int isv=clamp(int(texIdxF)-148,0,9);
-   if(isv>=8) vGlow=clamp(uTypeVfx[16].y,0.0,1.5);
+   float userGlow = clamp(uTypeVfx[16].y, 0.0, 1.5);
+   if(userGlow > 0.001) vGlow = userGlow;  // 用户设置了发光强度 → 所有种类都发光
+   else if(isv >= 8) vGlow = 1.0;          // 无设置时, 仅虚幻种类默认发光
  }
  vType=type;
  // === 闪烁: 只对发光类型生效 ===
@@ -3658,19 +3662,16 @@ float atmosCoverage(uint pType){
   return 1.0 - m;
 }
 
-// v41: 屏幕空间面法线菲涅耳 — 从dFdx/dFdy推导几何真实面朝向
-// 不依赖VS插值法线 → 无棋盘纹/横条纹/闪烁
-// 对薄面双面一致: 正反面得到相同菲涅耳值
+// v43: 稳定菲涅耳散射 — 基于vRim(法线插值掠射角), 无dFdx棋盘纹
+// 乘法调制: col *= mix(1.0, fresnelTint, fres*w), 确保暗光下菲涅耳不喧宾夺主
 vec3 applyFresnelScatter(vec3 col) {
-    // 屏幕空间面法线: 实际三角形面的法向, 稳定且精确
-    vec3 dPdx = dFdx(vLocalPos);
-    vec3 dPdy = dFdy(vLocalPos);
-    vec3 faceN = normalize(cross(dPdy, dPdx));
-    float NdotV = abs(faceN.z);          // abs: 双面一致
-    NdotV = clamp(NdotV, 0.05, 1.0);    // Schlick下限防过曝
-    // v42: 降低指数从5→2.5, 扩大菲涅耳可见范围 (不仅限于极掠射角)
-    float fres = pow(1.0 - NdotV, 2.5);
-    return col + uFresnel.xyz * fres * uFresnel.w;
+    if(uFresnel.w < 0.001) return col;  // 开关关闭时直接返回, 零开销
+    float fres = clamp(vRim, 0.0, 1.0);
+    fres = pow(fres, 1.5);  // 1.5次方: 中等角度也有可见效果
+    float amount = fres * clamp(uFresnel.w, 0.0, 2.0);
+    // 掠射角处: 颜色向散射色混合(乘法), 同时微增亮度
+    vec3 scattered = col * (uFresnel.xyz + vec3(0.3));
+    return mix(col, scattered, clamp(amount, 0.0, 1.0));
 }
 
 vec3 hash33(vec3 p){p=fract(p*vec3(0.1031,0.1030,0.0973));p+=dot(p,p.yxz+19.19);return fract((p.xxy+p.yxx)*p.zyx)*2.0-1.0;}
@@ -3684,13 +3685,12 @@ float perlin3D(vec3 p){
 float fbm3(vec3 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*perlin3D(p);p=p*2.11+vec3(1.7,9.2,2.3);a*=0.5;}return v;}
 
 // v42: GPU程序化Normal Map — FBM Perlin + Worley → 高度场
-// 除eps获取真实梯度 → 法线扰动 → 可见的漫反射变化+高光
-// 返回: x=signed spec (-0.3~+1.0, 负=凹陷暗化, 正=凸起高光), z=height(0~1)
+// v43: GPU程序化Normal Map — 高度场→法线扰动→方向光照高光
+// 返回: x=signed lighting (-0.4~+0.8), z=height(0~1)
 vec3 proceduralNormalLight(vec2 uv, float seed, float perlinScale, float worleyScale,
                            float strength, float worleyWeight) {
     float so = seed * 0.01;
     float eps = 1.0 / max(perlinScale, worleyScale);
-    // 中心+右邻+上邻: 3次采样
     float hP0 = fbm3(vec3(uv * perlinScale, so));
     float hW0 = 1.0 - worley2D(uv * worleyScale, 1.0).x;
     float h0 = mix(hP0, hW0, worleyWeight);
@@ -3698,19 +3698,18 @@ vec3 proceduralNormalLight(vec2 uv, float seed, float perlinScale, float worleyS
     float hWx = 1.0 - worley2D((uv + vec2(eps, 0.0)) * worleyScale, 1.0).x;
     float hPy = fbm3(vec3((uv + vec2(0.0, eps)) * perlinScale, so));
     float hWy = 1.0 - worley2D((uv + vec2(0.0, eps)) * worleyScale, 1.0).x;
-    // v42: 除eps得到真实斜率, 乘bumpFactor控制法线扰动幅度
+    // v43: 除eps获取真实斜率, 大bump因子产生明显法线变化
     float dhx = (mix(hPx, hWx, worleyWeight) - h0) / eps;
     float dhy = (mix(hPy, hWy, worleyWeight) - h0) / eps;
-    float bump = strength * 0.02;  // strength=2→bump=0.04, 斜率~10→法线偏移~0.4
+    float bump = strength * 0.08;  // v43: 大幅增大(0.02→0.08), 法线明显偏转
     vec3 N = normalize(vec3(-dhx * bump, -dhy * bump, 1.0));
-    float nz = clamp(N.z, 0.0, 1.0);
-    // 漫反射变化: 面向相机(nz→1)=亮, 斜面(nz→0.5)=暗
-    float diff = smoothstep(0.4, 1.0, nz);
-    // 镜面高光: 仅在最接近相机的区域
-    float spec = pow(nz, 6.0) * 0.8;
-    // signed输出: 山谷(斜面)减暗, 山脊(正面)增亮
-    float signedSpec = mix(-0.25, 0.65, diff) + spec * 0.4;
-    return vec3(signedSpec, 0.0, h0 * 0.5 + 0.5);
+    // 方向高光: 用固定光源方向(左上方)计算漫反射+镜面
+    vec3 Ldir = normalize(vec3(0.4, 0.5, 0.8));
+    float diff = max(0.0, dot(N, Ldir));
+    float spec = pow(max(0.0, dot(N, normalize(vec3(0.3, 0.4, 0.9)))), 12.0);
+    // signed: 法线偏向光源→亮(正), 法线远离光源→暗(负)
+    float signedLight = (diff - 0.5) * 0.8 + spec * 0.6;
+    return vec3(signedLight, 0.0, h0 * 0.5 + 0.5);
 }
 
 vec3 domainWarp(vec3 p,float s){return p+s*vec3(fbm3(p),fbm3(p+17.1),fbm3(p+31.4));}
@@ -4975,10 +4974,11 @@ void main(){
             float metalGloss = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 3.0);
             col += vec3(0.15, 0.20, 0.12) * metalGloss * 0.4;
            }
-           if(vGlow > 0.01){
-            col += tc.rgb * vGlow * 0.5;
-            col *= (0.7 + vBlink * 0.3);
-           }
+            if(vGlow > 0.01){
+             col += tc.rgb * vGlow * 0.8;  // v43: 增强发光(0.5→0.8)
+             col += vec3(vGlow * 0.15);    // 全色提亮
+             col *= (0.8 + vBlink * 0.2);
+            }
         } else {
          // 自定义颜色模式
          float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
