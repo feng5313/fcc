@@ -1525,8 +1525,8 @@ void ParticleUI::renderUI() {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", _(u8"关闭时使用粒子默认颜色. 随机模型时颜色始终忽略"));
         ImGui::SameLine();
-        {
-            // 色块按钮 → 点击弹出颜色选择器
+        // v44: 仅在自定义颜色启用时显示颜色选择器
+        if (colorEnabled) {
             float h = fmodf(paramHue_, 360.0f) / 360.0f;
             float C = (1.0f - fabsf(2.0f * paramLightness_ - 1.0f)) * paramSaturation_;
             float X = C * (1.0f - fabsf(fmodf(h * 6.0f, 2.0f) - 1.0f));
@@ -1539,7 +1539,7 @@ void ParticleUI::renderUI() {
             else if (h < 5.0f/6.0f)  { col4[0]=X+M; col4[1]=M;   col4[2]=C+M; }
             else                     { col4[0]=C+M; col4[1]=M;   col4[2]=X+M; }
             col4[3] = paramAlpha_;
-            ImVec4 btnColor(col4[0], col4[1], col4[2], colorEnabled ? col4[3] : 1.0f);
+            ImVec4 btnColor(col4[0], col4[1], col4[2], col4[3]);
             std::string btnId = std::string("##colbtn") + std::to_string((int)selectedType_);
             if (ImGui::ColorButton(btnId.c_str(), btnColor,
                     ImGuiColorEditFlags_AlphaPreview | ImGuiColorEditFlags_NoTooltip,
@@ -1547,18 +1547,15 @@ void ParticleUI::renderUI() {
                 showColorPopup_ = !showColorPopup_;
             }
             ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1), "%s%s",
+            ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.4f, 1), "%s",
                 (selectedType_ == (int)ParticleType::Lightning) ? _(u8"主颜色")
                 : (selectedType_ == (int)ParticleType::Firework) ? _(u8"主体颜色")
-                : _(u8"颜色"),
-                (!colorEnabled) ? "" : "");
-            // 弹出式颜色选择器
+                : _(u8"颜色"));
             if (showColorPopup_) {
                 ImGui::OpenPopup(u8"##colorpopup");
                 showColorPopup_ = false;
             }
             if (ImGui::BeginPopup(u8"##colorpopup")) {
-                if (!colorEnabled) ImGui::BeginDisabled();
                 if (ImGui::ColorPicker4(u8"##colorpicker", col4,
                         ImGuiColorEditFlags_DisplayHSV | ImGuiColorEditFlags_AlphaBar)) {
                     float r = col4[0], g = col4[1], b = col4[2];
@@ -1578,7 +1575,6 @@ void ParticleUI::renderUI() {
                     paramLightness_ = newL;
                     paramAlpha_ = col4[3];
                 }
-                if (!colorEnabled) ImGui::EndDisabled();
                 ImGui::EndPopup();
             }
         }
@@ -1982,6 +1978,8 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     fwSfxVolume_ = std::clamp(s.fwSfxVolume, 0.0f, 1.0f);
     fwMaxRandomKinds_ = std::clamp(s.fwMaxRandomKinds, 1, 10);
     viewAngle_ = s.viewAngle;
+    // v44: 加载设置后同步 mouseAttract_ ← vfxC_ (修复: 鼠标吸引参数无效果)
+    mouseAttract_ = vfxC_;
     // v38: 自定义颜色开关
     useCustomColor_ = s.useCustomColor;
     // v37: 菲涅耳散射
@@ -1992,7 +1990,6 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings& s) {
     lightDirRoll_ = s.lightDirRoll;
     lightDirPitch_ = s.lightDirPitch;
     lightDirStr_ = s.lightDirStr;
-    // 旧存档仅有 vfxE 色相: 重建 RGB
     if (s.selectedType == (int)ParticleType::Lightning &&
         s.glowR == 0.2196f && s.glowG == 0.7412f && s.glowB == 0.9725f && s.vfxE > 1.0f) {
         float gh = std::fmod(s.vfxE, 360.0f);
@@ -3239,7 +3236,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         if (fresnelMode_ == 2)
             g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
         else if (fresnelMode_ == 1)
-            g_particleSystem->setFresnel(0.529f, 0.808f, 0.922f, 0.1f);
+            g_particleSystem->setFresnel(0.529f, 0.808f, 0.922f, fresnelStrength_);
         else
             g_particleSystem->setFresnel(0, 0, 0, 0);
     }

@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
 
   // ---- 解析命令???----
   std::string pathArg;
-  bool debugMode = false, autoTest = false, testAll = false;
+  bool debugMode = false, testAll = false;
   bool shotMode = false, testDragMode = false, logPositions = false,
        noExit = false;
   bool desktopWallpaperCli = false;
@@ -147,8 +147,6 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--debug") == 0)
       debugMode = true;
-    else if (strcmp(argv[i], "--auto-test") == 0)
-      autoTest = true;
     else if (strcmp(argv[i], "--test-all") == 0)
       testAll = true;
     else if (strcmp(argv[i], "--test-drag") == 0) {
@@ -177,10 +175,9 @@ int main(int argc, char **argv) {
   }
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);
-  initTestRunner(autoTest);
 
   // 启用调试日志
-  if (debugMode || autoTest || testAll)
+  if (debugMode || testAll)
     setDebugEnabled(true, "");
 
   // ---- 配置：尽早加载（桌面背景恢复需要 path） ----

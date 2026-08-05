@@ -318,7 +318,7 @@ void main(){
     if(type==16u) totalDrift.z *= 1.4;
     accel += totalDrift * driftMag;
 
-    // --- 3.5 昆虫鼠标交互力 (v21: 加Z方向3D散开) ---
+    // --- 3.5 昆虫鼠标交互力 (v44: 大幅增强吸引/驱散力度, 扩大影响范围) ---
     if(type==16u){
         vec2 mousePos = uMouse.xy;
         float attract = uMouse.z;       // -1~1
@@ -327,14 +327,15 @@ void main(){
         float dist = length(toMouse);
         if(dist > 1.0){
             vec2 dir = toMouse / dist;
-            float falloff = 1.0 / (1.0 + dist * dist * 0.00005);
-            accel.xy += dir * attract * 600.0 * falloff * massInv;
+            // v44: 更宽影响半径 + 更强力 (600→2500, falloff常数减小)
+            float falloff = 1.0 / (1.0 + dist * dist * 0.00001);
+            accel.xy += dir * attract * 2500.0 * falloff * massInv;
             // 散开冲量 (鼠标点击/声浪): 径向向外 + Z方向随机散开
             if(scatter > 0.01){
-                accel.xy -= dir * scatter * 1500.0 * falloff * massInv;
+                accel.xy -= dir * scatter * 3500.0 * falloff * massInv;
                 // v21: Z方向也散开 — 真3D散开效果
                 float zScatter = fract(seed * 0.731) * 2.0 - 1.0;
-                accel.z += zScatter * scatter * 800.0 * falloff * massInv;
+                accel.z += zScatter * scatter * 1500.0 * falloff * massInv;
             }
         }
     }
@@ -2926,7 +2927,8 @@ int ti=clamp(uCurrentType,0,16);
     float camPitchAng = 0.0; // 保存供mesh顶点投影使用
     {
         float t=clamp(uViewAngle,0.0,1.0);
-        camPitchAng=(t<0.5)?mix(1.10,0.0,t*2.0):mix(0.0,-0.50,(t-0.5)*2.0);
+        // v44: 完整180°俯仰范围 (0=俯视+90°, 0.5=平视0°, 1=仰视-90°)
+        camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
         float ca=cos(camPitchAng), sa=sin(camPitchAng);
         float y2=pos.y*ca - pos.z*sa;
         float z2=pos.y*sa + pos.z*ca;
@@ -3664,14 +3666,22 @@ float atmosCoverage(uint pType){
   return 1.0 - m;
 }
 
-// v43: 稳定菲涅耳散射 — 基于vRim(法线插值掠射角), 无dFdx棋盘纹
-// 乘法调制: col *= mix(1.0, fresnelTint, fres*w), 确保暗光下菲涅耳不喧宾夺主
+// v44: 旧版菲涅耳(基于vRim顶点法线) — 供无per-pixel法线的部件使用(复眼/腿/触角)
 vec3 applyFresnelScatter(vec3 col) {
-    if(uFresnel.w < 0.001) return col;  // 开关关闭时直接返回, 零开销
+    if(uFresnel.w < 0.001) return col;
     float fres = clamp(vRim, 0.0, 1.0);
-    fres = pow(fres, 1.5);  // 1.5次方: 中等角度也有可见效果
+    fres = pow(fres, 1.5);
     float amount = fres * clamp(uFresnel.w, 0.0, 2.0);
-    // 掠射角处: 颜色向散射色混合(乘法), 同时微增亮度
+    vec3 scattered = col * (uFresnel.xyz + vec3(0.3));
+    return mix(col, scattered, clamp(amount, 0.0, 1.0));
+}
+// v44: 逐像素法线菲涅耳 — 掠射角边缘散射, 由bumpy法线驱动各向异性
+vec3 applyFresnelScatterN(vec3 col, vec3 N) {
+    if(uFresnel.w < 0.001) return col;
+    vec3 V = vec3(0.0, 0.0, 1.0); // screen-space view dir
+    float NdV = max(0.0, dot(N, V));
+    float fres = pow(1.0 - NdV, 3.0); // Schlick近似: 法线偏离视角→强散射
+    float amount = fres * clamp(uFresnel.w, 0.0, 2.0);
     vec3 scattered = col * (uFresnel.xyz + vec3(0.3));
     return mix(col, scattered, clamp(amount, 0.0, 1.0));
 }
@@ -3686,11 +3696,10 @@ float perlin3D(vec3 p){
 }
 float fbm3(vec3 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*perlin3D(p);p=p*2.11+vec3(1.7,9.2,2.3);a*=0.5;}return v;}
 
-// v42: GPU程序化Normal Map — FBM Perlin + Worley → 高度场
-// v43: GPU程序化Normal Map — 高度场→法线扰动→方向光照高光
-// 返回: x=signed lighting (-0.4~+0.8), z=height(0~1)
-vec3 proceduralNormalLight(vec2 uv, float seed, float perlinScale, float worleyScale,
-                           float strength, float worleyWeight) {
+// v44: GPU程序化Normal Map — 返回真实vec3法线(不再坍缩为标量!)
+// FBM Perlin(翅脉凸起) + Worley(鳞片/细胞) → 高度场 → 有限差分 → 法线
+vec3 proceduralNormal(vec2 uv, float seed, float perlinScale, float worleyScale,
+                      float strength, float worleyWeight) {
     float so = seed * 0.01;
     float eps = 1.0 / max(perlinScale, worleyScale);
     float hP0 = fbm3(vec3(uv * perlinScale, so));
@@ -3700,18 +3709,30 @@ vec3 proceduralNormalLight(vec2 uv, float seed, float perlinScale, float worleyS
     float hWx = 1.0 - worley2D((uv + vec2(eps, 0.0)) * worleyScale, 1.0).x;
     float hPy = fbm3(vec3((uv + vec2(0.0, eps)) * perlinScale, so));
     float hWy = 1.0 - worley2D((uv + vec2(0.0, eps)) * worleyScale, 1.0).x;
-    // v43: 除eps获取真实斜率, 大bump因子产生明显法线变化
     float dhx = (mix(hPx, hWx, worleyWeight) - h0) / eps;
     float dhy = (mix(hPy, hWy, worleyWeight) - h0) / eps;
-    float bump = strength * 0.08;  // v43: 大幅增大(0.02→0.08), 法线明显偏转
-    vec3 N = normalize(vec3(-dhx * bump, -dhy * bump, 1.0));
-    // 方向高光: 用固定光源方向(左上方)计算漫反射+镜面
-    vec3 Ldir = normalize(vec3(0.4, 0.5, 0.8));
-    float diff = max(0.0, dot(N, Ldir));
-    float spec = pow(max(0.0, dot(N, normalize(vec3(0.3, 0.4, 0.9)))), 12.0);
-    // signed: 法线偏向光源→亮(正), 法线远离光源→暗(负)
-    float signedLight = (diff - 0.5) * 0.8 + spec * 0.6;
-    return vec3(signedLight, 0.0, h0 * 0.5 + 0.5);
+    float bump = strength * 0.15;
+    return normalize(vec3(-dhx * bump, -dhy * bump, 1.0));
+}
+// v44: 逐像素漫反射+镜面高光 — 用真实法线N和全局光照方向计算Blinn-Phong
+// 返回 vec2(diffuse, specular): diffuse=0~1环境+方向, specular=0~1镜面高光
+vec2 computeDiffuseSpec(vec3 N) {
+    float rollRad  = radians(uLightDir.x);
+    float pitchRad = radians(uLightDir.y);
+    float lStr     = clamp(uLightDir.z, 0.0, 2.0);
+    vec3 Lbase = vec3(0.3, 0.4, 0.8);
+    float cr = cos(rollRad), sr = sin(rollRad);
+    vec3 Lr = vec3(cr*Lbase.x - sr*Lbase.y, sr*Lbase.x + cr*Lbase.y, Lbase.z);
+    float cp = cos(pitchRad), sp = sin(pitchRad);
+    vec3 L = normalize(vec3(Lr.x, Lr.y*cp - Lr.z*sp, Lr.y*sp + Lr.z*cp));
+    float ambient = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0));
+    float dirAmt  = lStr * 0.70;
+    float diff = max(0.0, dot(N, L));
+    vec3 V = vec3(0.0, 0.0, 1.0);
+    vec3 H = normalize(L + V);
+    float spec = pow(max(0.0, dot(N, H)), 32.0);
+    float diffuseLight = ambient + diff * dirAmt;
+    return vec2(diffuseLight, spec * lStr);
 }
 
 vec3 domainWarp(vec3 p,float s){return p+s*vec3(fbm3(p),fbm3(p+17.1),fbm3(p+31.4));}
@@ -4892,15 +4913,21 @@ void main(){
        float d = abs(angle - va*0.5);
        if(d < 0.04) vein = max(vein, 1.0 - d/0.04);
       }
-      float a = (0.30 + 0.10*wingU) * vColor.a * endFade * atmosW;
-      vec3 col = vec3(0.85, 0.88, 0.80) * (1.0 - vein*0.6) * (vLight + vRim*0.5);
-      if(vAtlasColor == 0) col = mix(col, vColor.rgb*0.8, 0.3);
-      a *= (1.0 - vein*0.2);
-      if(a < 0.005) discard;
-      // v37: 甲虫膜翅 — 应用菲涅耳散射
-      col = applyFresnelScatter(col);
-      fragColor = vec4(col*a, a);
-      return;
+       float a = (0.30 + 0.10*wingU) * vColor.a * endFade * atmosW;
+       vec3 col = vec3(0.85, 0.88, 0.80) * (1.0 - vein*0.6);
+       // v44: 法线光照
+       vec2 bUV = vec2(wingU, vUV.y);
+       vec3 N = proceduralNormal(bUV, vSeed, 30.0, 20.0, 2.0, 0.3);
+       vec2 ds = computeDiffuseSpec(N);
+       col *= ds.x;
+       col += vec3(0.95, 0.95, 0.90) * ds.y * 0.5;
+       if(vAtlasColor == 0) col = mix(col, vColor.rgb*0.8, 0.3);
+       a *= (1.0 - vein*0.2);
+       if(a < 0.005) discard;
+       // v44: 逐像素法线菲涅耳
+       col = applyFresnelScatterN(col, N);
+       fragColor = vec4(col*a, a);
+       return;
      }
        // === 翅膀: v30 mega-texture (6张PNG原样拼接256x512) ===
        float wingFu = fract(utag);
@@ -4945,13 +4972,14 @@ void main(){
             float lum = dot(col, vec3(0.299, 0.587, 0.114));
              col = mix(vec3(lum), col, 1.03);  // v23: 饱和度+3% (保持贴图原色)
              col = (col - 0.5) * 1.02 + 0.5;   // v23: 对比度+2%
-           col = clamp(col, 0.0, 1.0);
-           // 翅根暗化 → 翅尖亮 (3D深度感)
-           float rootDark = smoothstep(0.0, 0.15, wingU);
-           col *= (0.75 + rootDark * 0.25);
-           // 伪光照: 中心亮, 边缘暗
-           float lit = mix(0.82, 1.10, (1.0 - abs(vUV.y - 0.5)) * (0.5 + wingU * 0.5));
-           col *= lit;
+            col = clamp(col, 0.0, 1.0);
+            // 翅根暗化 → 翅尖亮 (3D深度感)
+            float rootDark = smoothstep(0.0, 0.15, wingU);
+            col *= (0.75 + rootDark * 0.25);
+            // v43: 去掉硬编码伪光照lit — 由vLight统一控制亮度
+            // 中心亮边缘暗的微弱效果保留(不作为主要亮度来源)
+            float lit = mix(0.95, 1.05, (1.0 - abs(vUV.y - 0.5)) * (0.5 + wingU * 0.5));
+            col *= lit;
            bool isTransparent = (isv==4 || isv==6 || isv==7);
            if(isTransparent){
             float edgeFade = pow(abs(vUV.y - 0.5) * 2.0, 3.0);
@@ -4977,68 +5005,74 @@ void main(){
             col += vec3(0.15, 0.20, 0.12) * metalGloss * 0.4;
            }
             if(vGlow > 0.01){
-             col += tc.rgb * vGlow * 0.8;  // v43: 增强发光(0.5→0.8)
-             col += vec3(vGlow * 0.15);    // 全色提亮
-             col *= (0.8 + vBlink * 0.2);
+              col += tc.rgb * vGlow * 0.8;
+              col += vec3(vGlow * 0.15);
             }
-        } else {
-         // 自定义颜色模式
-         float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-         col = vColor.rgb * (0.45 + texLum * 0.55);
-         col *= (0.92 + smoothstep(0.0, 0.08, wingU) * 0.08);
-          if(vGlow > 0.01){
-           col += vColor.rgb * vGlow * 0.3;
-           col *= (0.7 + vBlink * 0.3);
+         } else {
+          // 自定义颜色模式
+          float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+          col = vColor.rgb * (0.45 + texLum * 0.55);
+          col *= (0.92 + smoothstep(0.0, 0.08, wingU) * 0.08);
+           if(vGlow > 0.01){
+            col += vColor.rgb * vGlow * 0.3;
+           }
           }
-         }
-        // === 炫彩发光蝶(isv==8): 预生成循环worley发光光影 ===
-       if(isv == 8){
-        // 预生成循环worley: 8秒周期, 密度=15 (槽位158, 4帧循环)
-        float wf1 = worleyCycleSample(wingUV, uTime, 8.0, 1.0);
-        float glowPattern = 1.0 - smoothstep(0.0, 0.35, wf1); // F1小=靠近特征点=亮
-        // 色相循环: 基于worley和时间产生彩虹流动
-        float hue = mod(wf1 * 360.0 + uTime * 40.0, 360.0) / 360.0;
-        vec3 glowCol = fshsl(hue, 0.9, 0.6) * glowPattern;
-        // 第二层worley: 更密的小光斑 (实时, 高频火花)
-        vec2 wAnim2 = worleyAnim2D(wingUV + 0.5, 25.0, uTime * 0.7, 6.0);
-        float sparkle = pow(1.0 - smoothstep(0.0, 0.15, wAnim2.x), 3.0);
-        glowCol += vec3(1.0, 0.9, 0.7) * sparkle * 0.6;
-        // 叠加到基础颜色 (additive)
-        col += glowCol * 0.5 * a;
-        col *= (0.8 + vBlink * 0.2);
-        // 发光强度增强
-        a = max(a, glowPattern * 0.3);
-       }
-       // === 小精灵(isv==9): 柔和循环worley光晕 (预生成) ===
-       if(isv == 9){
-        float wf1 = worleyCycleSample(wingUV, uTime, 5.0, 1.0);
-        float fairyGlow = 1.0 - smoothstep(0.0, 0.40, wf1);
-        float hue2 = mod(uTime * 60.0 + wingU * 120.0, 360.0) / 360.0;
-        vec3 fairyCol = fshsl(hue2, 0.7, 0.7) * fairyGlow * 0.4;
-        col += fairyCol;
-       }
-        // v42: 昆虫翅膀 Normal Map — Worley(鳞片/细胞结构) + Perlin(翅脉凸起)
-        {
-            float ps = 40.0, ws = 30.0, ww = 0.6;
-            if(isv == 4) { ps = 50.0; ws = 35.0; }
-            else if(isv == 5) { ps = 30.0; ws = 20.0; ww = 0.3; }
-            else if(isv == 6 || isv == 7) { ps = 60.0; ws = 45.0; ww = 0.5; }
-            vec3 nmap = proceduralNormalLight(wingUV, vSeed, ps, ws, 2.0, ww);
-            col *= (1.0 + nmap.x * 0.5);  // v42: signed spec→明暗变化 (山谷暗/山脊亮)
-            col += vec3(1.0, 0.97, 0.92) * max(0.0, nmap.x) * 0.4;  // 高光叠加
+         // === 炫彩发光蝶(isv==8): 预生成循环worley发光光影 ===
+        if(isv == 8){
+         float wf1 = worleyCycleSample(wingUV, uTime, 8.0, 1.0);
+         float glowPattern = 1.0 - smoothstep(0.0, 0.35, wf1);
+         float hue = mod(wf1 * 360.0 + uTime * 40.0, 360.0) / 360.0;
+         vec3 glowCol = fshsl(hue, 0.9, 0.6) * glowPattern;
+         vec2 wAnim2 = worleyAnim2D(wingUV + 0.5, 25.0, uTime * 0.7, 6.0);
+         float sparkle = pow(1.0 - smoothstep(0.0, 0.15, wAnim2.x), 3.0);
+         glowCol += vec3(1.0, 0.9, 0.7) * sparkle * 0.6;
+         col += glowCol * 0.5 * a;
+         a = max(a, glowPattern * 0.3);
         }
-        // v41: 公共方向光照 — 翅膀也受vLight影响 (之前完全忽略!)
-        col *= vLight;
-        // v41: 昆虫翅膀 — 应用菲涅耳散射
-        col = applyFresnelScatter(col);
-        // v37: 昆虫翅膀 — 应用菲涅耳散射
-       // v20b: 不透明翅膀物种输出不预乘alpha — 深色特征(黑边/翅脉)在黑底上可见!
-       bool opaqueWing = (isv<=3 || isv==5 || isv==8 || isv==9);
-       if(opaqueWing){
-        fragColor = vec4(col, 1.0);
-       } else {
-        fragColor = vec4(col * a, a);
-       }
+        // === 小精灵(isv==9): 柔和循环worley光晕 ===
+        if(isv == 9){
+         float wf1 = worleyCycleSample(wingUV, uTime, 5.0, 1.0);
+         float fairyGlow = 1.0 - smoothstep(0.0, 0.40, wf1);
+         float hue2 = mod(uTime * 60.0 + wingU * 120.0, 360.0) / 360.0;
+         vec3 fairyCol = fshsl(hue2, 0.7, 0.7) * fairyGlow * 0.4;
+         col += fairyCol;
+        }
+         // === v44: 真正的Normal Map光照 — 法线→漫反射+镜面高光 ===
+         // 不再把噪音贴到颜色上, 而是用法线扰动方向光照的N·L和N·H
+         // === v44: 真正的Normal Map光照 — 法线→漫反射+镜面高光 ===
+         {
+             float ps = 40.0, ws = 30.0, ww = 0.6;
+             if(isv == 4) { ps = 50.0; ws = 35.0; }
+             else if(isv == 5) { ps = 30.0; ws = 20.0; ww = 0.3; }
+             else if(isv == 6 || isv == 7) { ps = 60.0; ws = 45.0; ww = 0.5; }
+             vec3 N = proceduralNormal(wingUV, vSeed, ps, ws, 2.0, ww);
+             vec2 ds = computeDiffuseSpec(N);
+             col *= ds.x;                              // 漫反射: 真实N·L光照
+             col += vec3(1.0, 0.97, 0.92) * ds.y * 0.6; // 镜面高光: 基于N·H
+         }
+         // v44: 发光在光照之后叠加 (光照=0时发光仍可见!)
+         if(vGlow > 0.01){
+             col += tc.rgb * vGlow * 1.2;
+             col += vec3(vGlow * 0.25);
+         }
+         // v44: 闪烁(发光种类)
+         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
+         // v44: 逐像素法线菲涅耳散射 (复用同一法线)
+         {
+             float ps = 40.0, ws = 30.0, ww = 0.6;
+             if(isv == 4) { ps = 50.0; ws = 35.0; }
+             else if(isv == 5) { ps = 30.0; ws = 20.0; ww = 0.3; }
+             else if(isv == 6 || isv == 7) { ps = 60.0; ws = 45.0; ww = 0.5; }
+             vec3 Nf = proceduralNormal(wingUV, vSeed, ps, ws, 2.0, ww);
+             col = applyFresnelScatterN(col, Nf);
+         }
+        bool opaqueWing = (isv<=3 || isv==5 || isv==8 || isv==9);
+        if(opaqueWing){
+         fragColor = vec4(col, 1.0);
+        } else {
+         fragColor = vec4(col * a, a);
+        }
+        return;
        return;
       } else if(utag >= 5.0) {
        // === 身体: 程序化着色 (深色+体节+毛绒+头胸腹区分+高光) ===
@@ -5091,28 +5125,28 @@ void main(){
              float furMask = furN1*0.6 + furN2*0.4;
              bodyCol = mix(bodyCol, vec3(0.16, 0.12, 0.08), furMask*0.20);
            }
-             // v41: 身体受公共方向光照 (增强可见度: 0.10→0.40)
-             bodyCol *= (0.60 + vLight * 0.40);
-            // Rim光: 微弱
-            bodyCol += vec3(0.08, 0.06, 0.04) * vRim * 0.25;
-         } else {
-         // 自定义颜色模式
-         bodyCol=vColor.rgb*(0.6+vLight*0.4);
-         float seg=fract(bodyPos*14.0);
-         if(seg>0.8) bodyCol*=0.65;
-         bodyCol += vColor.rgb * vRim * 0.3;
-        }
-       if(vGlow>0.01) bodyCol*=(0.8+vBlink*0.2);
-       // v42: 昆虫身体 Normal Map — 明暗变化 + 高光
-       {
-           vec3 bnmap = proceduralNormalLight(vec2(bodyPos, vUV.y), vSeed, 35.0, 25.0, 1.5, 0.3);
-           bodyCol *= (1.0 + bnmap.x * 0.3);  // 体节明暗
-           bodyCol += vec3(0.9, 0.85, 0.75) * max(0.0, bnmap.x) * 0.25;
-       }
-       // v37: 昆虫身体 — 应用菲涅耳散射
-       bodyCol = applyFresnelScatter(bodyCol);
-       fragColor=vec4(bodyCol*bodyA,bodyA);
-       return;
+              // v44: 身体法线光照 — 漫反射+高光
+              {
+                  vec3 N = proceduralNormal(vec2(bodyPos, vUV.y), vSeed, 35.0, 25.0, 1.5, 0.3);
+                  vec2 ds = computeDiffuseSpec(N);
+                  bodyCol *= ds.x;
+                  bodyCol += vec3(0.9, 0.85, 0.75) * ds.y * 0.4;
+                  // v44: 发光在光照之后叠加
+                  if(vGlow>0.01) bodyCol += vec3(0.1,0.06,0.15) * vGlow * 1.5;
+                  // v44: 逐像素法线菲涅耳
+                  bodyCol = applyFresnelScatterN(bodyCol, N);
+              }
+          } else {
+          // 自定义颜色模式
+          bodyCol=vColor.rgb*(0.6+vLight*0.4);
+          float seg=fract(bodyPos*14.0);
+          if(seg>0.8) bodyCol*=0.65;
+          bodyCol += vColor.rgb * vRim * 0.3;
+          if(vGlow>0.01) bodyCol += vColor.rgb * vGlow * 0.5;
+          bodyCol = applyFresnelScatter(bodyCol);
+         }
+        fragColor=vec4(bodyCol*bodyA,bodyA);
+        return;
       } else if(utag >= 4.0) {
        // === 复眼: 光泽球体 (增亮+强高光) ===
        float bodyA = vColor.a * endFade * atmosW;
@@ -5247,29 +5281,35 @@ void main(){
  if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 aa=uAtlasUVs[vTexIdx];uv=mix(aa.xy,aa.zw,uv);}
  vec4 tc=texture(uTextureAtlas,uv);
  float a=tc.a*vColor.a*endFade*atmosW;
- if(a<0.005)discard;
- vec3 col;
- if(false){
- }else if(vGlow>0.0){
-  if(vAtlasColor!=0){col=tc.rgb;col*=(0.5+vBlink*0.5);col+=tc.rgb*vGlow*0.3;}
-  else{float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));col=vColor.rgb*texLum;col=mix(col,col*tc.rgb*1.5,0.25);col*=(0.5+vBlink*0.5);col+=vColor.rgb*vGlow*0.3;}
+  if(a<0.005)discard;
+  vec3 col;
+  if(vAtlasColor!=0){
+      col=tc.rgb;
   }else{
-   if(vAtlasColor!=0){col=tc.rgb*(vLight+vRim)*1.15;}
-   else{float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));col=vColor.rgb*(0.25+texLum*0.75)*(vLight+vRim);col=mix(col,tc.rgb*vColor.rgb*2.0,0.3);}
+      float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
+      col=vColor.rgb*(0.3+texLum*0.7);
+      col=mix(col,tc.rgb*vColor.rgb*1.8,0.25);
   }
-  // v39: 叶/瓣 Normal Map — Perlin(叶面凸起) + Worley(细胞结构)
-  if(vType==0u || vType==1u) {
-      float ps = (vType==0u) ? 20.0 : 25.0;
-      float ws = (vType==0u) ? 15.0 : 18.0;
-      float ww = (vType==0u) ? 0.4 : 0.5;
-      vec3 nmap = proceduralNormalLight(uv, vSeed, ps, ws, 2.5, ww);
-      col *= (1.0 + nmap.x * 0.4);  // v42: 明暗变化
-      col += vec3(1.0, 0.98, 0.95) * max(0.0, nmap.x) * 0.35;  // 高光叠加
+   // v44: 叶/瓣/纸 Normal Map — 真实法线光照
+   if(vType==0u || vType==1u) {
+       float ps = (vType==0u) ? 20.0 : 25.0;
+       float ws = (vType==0u) ? 15.0 : 18.0;
+       float ww = (vType==0u) ? 0.4 : 0.5;
+       vec3 N = proceduralNormal(uv, vSeed, ps, ws, 2.5, ww);
+       vec2 ds = computeDiffuseSpec(N);
+       col *= ds.x;
+       col += vec3(1.0, 0.98, 0.95) * ds.y * 0.45;
+       // 发光在光照后
+       if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}
+       col = applyFresnelScatterN(col, N);
+   } else {
+       // 非叶/瓣: 用vLight + 旧菲涅耳
+       col *= vLight;
+       if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}
+       col = applyFresnelScatter(col);
+   }
+   fragColor=vec4(col*a,a);
   }
-  // v37: 叶/瓣/纸等实体mesh — 应用菲涅耳散射
-  col = applyFresnelScatter(col);
-  fragColor=vec4(col*a,a);
-}
 )GLSL";
 
 // === 全屏程序化雨丝 — 零 mesh / 零 billboard / 纯 FS ===
