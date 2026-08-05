@@ -71,8 +71,8 @@ struct ParticleSettings {
     float fresnelR = 0.529f, fresnelG = 0.808f, fresnelB = 0.922f;
     float fresnelStrength = 0.4f;
     // v40: 公共方向光照
-    float lightDirRoll = 0.0f;   // 水平方位角 (度, 0-360)
-    float lightDirPitch = 0.0f;  // 俯仰角 (度, 0-360)
+    float lightDirRoll = 80.0f;  // 水平方位角 (度, 0-360; 80=上午10点钟阳光)
+    float lightDirPitch = 80.0f; // 俯仰角 (度, 0-360; 80=上午10点钟阳光)
     float lightDirStr = 1.0f;    // 强度: 0=纯环境光, 1=默认, 2=强
 };
 
@@ -222,12 +222,14 @@ public:
     void setTestLight(float roll, float pitch, float str) { testLightRoll_ = roll; testLightPitch_ = pitch; testLightStr_ = str; }
     void setTestTime(float t) { testEnvTime_ = t; }
     void setTestFresnel(float r, float g, float b, float str) { testFresR_ = r; testFresG_ = g; testFresB_ = b; testFresStr_ = str; testFresEn_ = true; }
+    void setTestDebugMode(int m) { testDebugMode_ = m; }
     void clearTestOverrides() {
         testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
         testLightRoll_ = -999.0f; testLightPitch_ = -999.0f; testLightStr_ = -1.0f;
         testEnvTime_ = -1.0f;
         testSeed_ = -1;
         testFresEn_ = false;
+        testDebugMode_ = 0;
     }
     void setTestSeed(int seed) { testSeed_ = seed; }
 
@@ -311,12 +313,12 @@ private:
     float fwSfxVolume_ = 1.0f; // 烟花音效音量 0~1
     int fwMaxRandomKinds_ = 3; // 随机模型同时种类 1~10
     float viewAngle_ = 0.5f; // 0=俯视 … 0.5=平视 … 1=仰视
-    float lightDirRoll_ = 0.0f;   // 光照方向旋转 (度, 0-360)
-    float lightDirPitch_ = 0.0f;  // 光照俯仰 (度, 0-360)
+    float lightDirRoll_ = 80.0f;  // 光照方向旋转 (度, 0-360; 80=上午10点钟阳光)
+    float lightDirPitch_ = 80.0f; // 光照俯仰 (度, 0-360; 80=上午10点钟阳光)
     float lightDirStr_ = 1.0f;    // 光照强度: 0=关, 1=默认, 2=强
 
     // 昆虫鼠标交互
-    float mouseAttract_ = 0.5f;   // 吸引强度 -1~1 (负=驱散, 正=吸引)
+    float mouseAttract_ = -0.2f;   // 吸引强度 -1~1 (负=驱散, 正=吸引; 默认-0.2=轻排斥)
     float scatterImpulse_ = 0.0f; // 散开冲量 (瞬时, CPU衰减)
     bool lmbWasDown_ = false;     // 左键上一帧状态 (rising edge检测)
 
@@ -336,6 +338,7 @@ private:
     int testSeed_ = -1;
     bool testFresEn_ = false;
     float testFresR_ = 0, testFresG_ = 0, testFresB_ = 0, testFresStr_ = 0;
+    int testDebugMode_ = 0;
 
     // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
     bool pendingKillAll_ = false;  // 需要killAllParticles

@@ -360,19 +360,26 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
         glowR_ = 0.2196f; glowG_ = 0.7412f; glowB_ = 0.9725f; // #38bdf8
     }
 
+    // 全局共享参数默认值 (恢复默认时也走这条路径)
+    viewAngle_ = 0.5f;     // 平视
+    lightDirRoll_ = 80.0f; // 上午10点钟阳光
+    lightDirPitch_ = 80.0f;
+    lightDirStr_ = 1.0f;
+    mouseAttract_ = -0.2f; // 轻排斥
+
     switch ((ParticleType)typeIdx) {
         case ParticleType::Leaf:
             paramHue_ = 90; paramLightness_ = 0.45f; paramSaturation_ = 0.7f;
-            particleCount_ = 80; paramEmitRate_ = 40.0f; emitPositionMode_ = 1; break; // 顶部
+            particleCount_ = 20; paramEmitRate_ = 40.0f; emitPositionMode_ = 1; break; // 顶部
         case ParticleType::Petal:
             paramHue_ = 340; paramLightness_ = 0.70f; paramSaturation_ = 0.8f;
-            particleCount_ = 80; paramEmitRate_ = 40.0f; emitPositionMode_ = 1; break; // 顶部
+            particleCount_ = 20; paramEmitRate_ = 40.0f; emitPositionMode_ = 1; break; // 顶部
         case ParticleType::Paper:
-            particleCount_ = 80; paramEmitRate_ = 40.0f; emitPositionMode_ = 1; // 顶部
+            particleCount_ = 20; paramEmitRate_ = 40.0f; emitPositionMode_ = 1; // 顶部
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Dandelion:
-            particleCount_ = 60; paramEmitRate_ = 30.0f; emitPositionMode_ = 3; // 逆风侧
+            particleCount_ = 20; paramEmitRate_ = 30.0f; emitPositionMode_ = 3; // 逆风侧
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Snow:
@@ -384,7 +391,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Hail:
-            particleCount_ = 120; paramEmitRate_ = 56.0f; emitPositionMode_ = 1; // 顶部
+            particleCount_ = 50; paramEmitRate_ = 56.0f; emitPositionMode_ = 1; // 顶部
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Steam:
@@ -399,7 +406,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Spark:
-            particleCount_ = 60; paramEmitRate_ = 30.0f;
+            particleCount_ = 20; paramEmitRate_ = 30.0f;
             emitPositionMode_ = 0; // 全图
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
@@ -424,7 +431,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Firefly:
-            particleCount_ = 60; paramEmitRate_ = 30.0f;
+            particleCount_ = 20; paramEmitRate_ = 30.0f;
             emitPositionMode_ = 2; // 底部
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
@@ -433,7 +440,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
             getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_, paramLightness_);
             break;
         case ParticleType::Insect:
-            particleCount_ = 80; paramEmitRate_ = 20.0f;
+            particleCount_ = 20; paramEmitRate_ = 20.0f;
             emitPositionMode_ = 0; // 全屏
             paramHue_ = -1.0f; // 随机模型用贴图色
             mouseAttract_ = vfxC_; // 同步鼠标吸引默认值
@@ -755,6 +762,8 @@ void ParticleUI::updateAndRender(float dt) {
     }
     // v40: 公共方向光照 — 每帧同步到粒子系统
     g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
+    // debug模式同步 (auto-test用)
+    g_particleSystem->setDebugMode(testDebugMode_);
 
     // ImageArea FBO 已裁到图片, 无需再 scissor
     if (g_particleTextures)
@@ -1289,6 +1298,8 @@ void ParticleUI::renderUI() {
                             else if (isv == 6) vfxA_ = 30.0f;  // 蜻蜓
                             else if (isv == 7) vfxA_ = 25.0f;  // 豆娘
                             else vfxA_ = 3.0f;                  // 蝶类/虚幻
+                            // 发光强度: 仅玄幻种类(isv>=8)默认1.0, 其他默认0
+                            vfxB_ = (isv >= 8) ? 1.0f : 0.0f;
                             break;
                         }
                         default:
@@ -1398,7 +1409,7 @@ void ParticleUI::renderUI() {
                     vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
                     ImGui::SliderFloat(TI(u8"鼠标吸引", "##attract").c_str(), &vfxC_, -1.0f, 1.0f, "%.2f");
                     if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", _(u8"负值驱散, 正值吸引, 0=无效果. 默认0.5"));
+                        ImGui::SetTooltip("%s", _(u8"负值驱散, 正值吸引, 0=无效果. 默认-0.2"));
                     vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
                     mouseAttract_ = vfxC_; // vfxC→mouseAttract: 统一参数通道
                     if (ImGui::Button(_(u8"散开!###scatter"))) {
@@ -1643,7 +1654,7 @@ void ParticleUI::renderUI() {
                 ImGui::SetTooltip("%s", _(u8"光源水平旋转 0-360°, 控制亮面朝向"));
             ImGui::SliderFloat(TI(_(u8"俯仰角度"), "##lightPitch").c_str(), &lightDirPitch_, 0.0f, 360.0f, "%.0f°");
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", _(u8"光源俯仰 0-360°, 0=默认, 90=水平侧光, 180=逆向"));
+                ImGui::SetTooltip("%s", _(u8"光源俯仰 0-360°, 80=上午10点钟阳光, 90=水平侧光, 180=逆向"));
             ImGui::SliderFloat(TI(_(u8"光照强度"), "##lightStr").c_str(), &lightDirStr_, 0.0f, 2.0f, "%.2f");
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", _(u8"0=纯环境光, 1=默认立体感, 2=强高光阴影"));
@@ -2294,7 +2305,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings& s, std::vector<int>
             }
         } else if (t == 8) {
             // 冰雹: 质量默认8, 速度滑条驱动终端下落
-            e.maxParticles = std::min(std::max(e.maxParticles, 64), 140);
+            e.maxParticles = std::min(std::max(e.maxParticles, 50), 140);
             e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
             if (e.sizeOverride <= 0.0f) e.sizeOverride = 10.0f;
             e.sizeOverride = std::clamp(e.sizeOverride, 5.0f, 24.0f);
@@ -3260,6 +3271,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
         g_particleSystem->setLightDir(testLightRoll_, testLightPitch_, testLightStr_);
     else
         g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
+    // debug模式同步
+    g_particleSystem->setDebugMode(testDebugMode_);
 
     // === 渲染 (单次, 用于像素读取) ===
     g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());

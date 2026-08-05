@@ -2288,6 +2288,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         // v37: 菲涅耳散射参数
         loc = myGetUniformLocation(meshProgram_, "uFresnel");
         if (loc >= 0) { float fv[4]={fresnelR_,fresnelG_,fresnelB_,fresnelStrength_}; myUniform4fv(loc, 1, fv); }
+        loc = myGetUniformLocation(meshProgram_, "uDebugMode");
+        if (loc >= 0) myUniform1i(loc, debugMode_);
         glActiveTexture(GL_TEXTURE0);
         myBindVertexArray(gpu_->dummyVAO);
         int t0 = (lastInjectType_ >= 0 && lastInjectType_ < (int)ParticleType::Count) ? lastInjectType_ : 0;

@@ -87,7 +87,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     case ParticleType::Smoke:     a=0.80f; b=0.65f; c=0.40f; break; // 密度/暗度/变化
     case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
     case ParticleType::Ripple:    a=0.16f; b=0.50f; c=0.30f; break; // 水面远近/折射幅度/涟漪强度 (衰减见 vfxD)
-    case ParticleType::Insect:    a=3.0f;  b=1.00f; c=0.50f; break; // 翅膀频率(Hz)/发光强度/鼠标吸引
+    case ParticleType::Insect:    a=3.0f;  b=0.0f;  c=-0.20f; break; // 翅膀频率(Hz)/发光强度(玄幻变体在切换时设1.0)/鼠标吸引
     default:                      a=0.70f; b=0.60f; c=0.50f; break;
     }
 }
@@ -365,6 +365,7 @@ public:
     void setFresnel(float r, float g, float b, float strength) {
         fresnelR_ = r; fresnelG_ = g; fresnelB_ = b; fresnelStrength_ = strength;
     }
+    void setDebugMode(int m) { debugMode_ = m; }
 
     // === auto-test 专用: 覆盖 typeVfx (在 injectSingleParticle 之后、renderOnly 之前调用) ===
     void setTypeVfxForTest(int typeIdx, float a, float b, float c) {
@@ -508,6 +509,7 @@ private:
     // v37: 各向异性菲涅耳散射参数 (由UI设置, 渲染时上传到shader)
     float fresnelR_ = 0.0f, fresnelG_ = 0.0f, fresnelB_ = 0.0f;
     float fresnelStrength_ = 0.0f; // 0=关闭
+    int debugMode_ = 0; // 0=正常, 1=diffuse, 2=specular, 3=normal_rgb, 4=fresnel
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();

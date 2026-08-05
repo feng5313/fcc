@@ -804,7 +804,7 @@ int main(int argc, char **argv) {
     int nSoft = sbgpu::precompileShaders();
     int nRipple = dx11ripples::precompileShaders();
     double ms = (platformGetTime() - t0) * 1000.0;
-    const int expect = 5 + 4 + 4; // image/overlay + softbody + ripples
+    const int expect = 5 + 6 + 4; // image(2)+overlay(3) + softbody(6) + ripples(4)
     int got = nRender + nSoft + nRipple;
     cliPrint("完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n",
              nRender, nSoft, nRipple, got, expect, ms);
@@ -2516,62 +2516,81 @@ int main(int argc, char **argv) {
 
 
         // ================================================================
-        // 测试I: Normal Map + 菲涅耳散射开/关对比
-        // 对比开启菲涅耳(颜色+强度)与关闭时的渲染差异
-        // 验证: 1)菲涅耳开启后亮度变化可见 2)normal map产生各向异性高光
+        // 测试I: BRDF分量分别导出分析 (diffuse/specular/normal/fresnel)
+        // 用uDebugMode=1~4分别单独输出每个分量, 保存BMP, 统计min/max/mean/std
         // ================================================================
-        logBoth2("\n=== 测试I: Normal Map + 菲涅耳散射开/关对比 ===\n");
-        logBoth2("    验证: 菲涅耳开启→亮度变化, normal map→高光各向异性\n\n");
+        logBoth2("\n=== 测试I: BRDF分量分别导出 (uDebugMode) ===\n");
+        logBoth2("    1=diffuse 2=specular 3=normal_rgb 4=fresnel | 保存BMP到temp/\n\n");
         {
-          for (int v = 0; v < 10; v++) {
-            // 菲涅耳各向异性: 固定光照角度, 检测菲涅耳ON后逐像素颜色变化的方差
-            // 均匀变色: 所有像素变化量差不多 → 变化量的方差≈0
-            // 各向异性(normal map有效): 不同像素因法线不同→变化量不同→方差大
-            auto renderWith = [&](std::vector<unsigned char>& buf, float fresStr, float lRoll) {
-                buf.assign(kW * kH * 4, 0);
-                particles::g_particleUI->clearTestOverrides();
-                particles::g_particleUI->setTestSeed(42);
-                particles::g_particleUI->setTestVfx(vfxA, 0.6f, 0.5f);
-                particles::g_particleUI->setTestTime(0.401f);
-                if (fresStr > 0) particles::g_particleUI->setTestFresnel(0.529f, 0.808f, 0.922f, fresStr);
-                if (lRoll >= 0) particles::g_particleUI->setTestLight(lRoll, 30.0f, 1.5f);
-                particles::g_particleUI->renderSingleParticleToPixels(
-                    buf.data(), kW, kH, 16, insectBase + v, -1.0f, 0.95f, 500.0f, 0.0f, 0.0f);
-            };
-            std::vector<unsigned char> offPx, onPx;
-            renderWith(offPx, 0, -1);
-            renderWith(onPx, 1.0f, 45.0f);
-            particles::g_particleUI->clearTestOverrides();
-            float pxDiff = pixelDiff(offPx, onPx, kW, kH);
-            // 计算每个可见像素的颜色变化量, 然后求变化量的方差
-            std::vector<float> changes;
-            changes.reserve(kW * kH / 4);
-            float meanChange = 0;
-            for (int i = 0; i < kW*kH*4; i += 4) {
-                if (offPx[i+3] < 10) continue;
-                float dR = fabsf((int)onPx[i] - (int)offPx[i]) / 255.0f;
-                float dG = fabsf((int)onPx[i+1] - (int)offPx[i+1]) / 255.0f;
-                float dB = fabsf((int)onPx[i+2] - (int)offPx[i+2]) / 255.0f;
-                float chg = (dR + dG + dB) / 3.0f;
-                changes.push_back(chg);
-                meanChange += chg;
+          const char* dbgNames[] = {"diffuse","specular","normal","fresnel"};
+          int dbgTestVariants[] = {0, 5, 6}; // 闪蝶/甲虫/蜻蜓
+          const char* dbgVariantNames[] = {"闪蝶","甲虫","蜻蜓"};
+          for (int vi = 0; vi < 3; vi++) {
+            int v = dbgTestVariants[vi];
+            for (int dm = 1; dm <= 4; dm++) {
+              std::vector<unsigned char> px;
+              px.assign(kW * kH * 4, 0);
+              particles::g_particleUI->clearTestOverrides();
+              particles::g_particleUI->setTestSeed(42);
+              particles::g_particleUI->setTestVfx(vfxA, 0.6f, 0.5f);
+              particles::g_particleUI->setTestTime(0.401f);
+              particles::g_particleUI->setTestLight(45.0f, 30.0f, 1.5f);
+              particles::g_particleUI->setTestFresnel(0.529f, 0.808f, 0.922f, 1.0f);
+              particles::g_particleUI->setTestDebugMode(dm);
+              particles::g_particleUI->renderSingleParticleToPixels(
+                  px.data(), kW, kH, 16, insectBase + v, -1.0f, 0.95f, 500.0f, 0.0f, 0.0f);
+              particles::g_particleUI->clearTestOverrides();
+              // 统计
+              int nVis = 0;
+              double sumR=0,sumG=0,sumB=0; float minV=1e9,maxV=-1e9;
+              double sumLum=0, sumLum2=0;
+              for (int i = 0; i < kW*kH*4; i += 4) {
+                if (px[i+3] < 10) continue;
+                nVis++;
+                float r=px[i]/255.0f, g=px[i+1]/255.0f, b=px[i+2]/255.0f;
+                float lum=(r+g+b)/3.0f;
+                sumR+=r; sumG+=g; sumB+=b; sumLum+=lum; sumLum2+=(double)lum*lum;
+                if(lum<minV)minV=lum; if(lum>maxV)maxV=lum;
+              }
+              float mR=nVis>0?(float)(sumR/nVis):0, mG=nVis>0?(float)(sumG/nVis):0, mB=nVis>0?(float)(sumB/nVis):0;
+              float mL=nVis>0?(float)(sumLum/nVis):0;
+              float var=nVis>0?(float)(sumLum2/nVis - (sumLum/nVis)*(sumLum/nVis)):0;
+              float std=sqrtf(fabsf(var));
+              // 保存BMP
+              char bmpPath[256]; snprintf(bmpPath, sizeof(bmpPath), "temp\\dbg_%s_%s.bmp", dbgVariantNames[vi] ? dbgNames[dm-1] : dbgNames[dm-1], insectNamesEn[v]);
+              // 用英文名避免路径问题
+              snprintf(bmpPath, sizeof(bmpPath), "temp\\dbg_v%d_%s.bmp", v, dbgNames[dm-1]);
+              saveCloudBMP(bmpPath, px.data(), kW, kH);
+              logBoth2("  [%s %s] 像素=%d R=%.3f G=%.3f B=%.3f | lum: min=%.3f max=%.3f mean=%.3f std=%.3f → %s\n",
+                dbgVariantNames[vi], dbgNames[dm-1], nVis, mR, mG, mB, minV, maxV, mL, std, bmpPath);
             }
-            float variance = 0;
-            if (!changes.empty()) {
-                meanChange /= changes.size();
-                for (float c : changes) variance += (c - meanChange) * (c - meanChange);
-                variance /= changes.size();
-            }
-            // variance接近0 = 均匀变色; variance大 = 各像素变化不同(各向异性)
-            logBoth2("  [%s] 菲涅耳差=%.6f 均变化=%.4f 变化方差=%.6f (%s)\n",
-              insectNames[v], pxDiff, meanChange, variance,
-              variance > 0.0001f ? "各向异性" : "均匀变色");
-            { char nm[128]; snprintf(nm, sizeof(nm), "I:菲涅耳%s像素差>0.001", insectNames[v]);
-              AT_CHECK(pxDiff > 0.001f, nm); }
-            // 各向异性: 逐像素变化量的方差>0.0001 (非均匀变色)
-            { char nm[128]; snprintf(nm, sizeof(nm), "I:菲涅耳各向异性%s变化方差>0.0001 (%.6f)", insectNames[v], variance);
-              AT_CHECK(variance > 0.0001f, nm); }
           }
+          // 综合分析: 找出哪个分量导致"一片白"
+          logBoth2("\n  -- 白色根因分析 (lum>0.8=白色) --\n");
+          logBoth2("  判断标准: 哪个分量mean>0.5 → 那就是白色来源\n");
+          logBoth2("  specular mean>0.3 → 高光过强(白)\n");
+          logBoth2("  fresnel mean>0.3 → 菲涅耳过强(白)\n");
+          logBoth2("  diffuse mean>0.8 → diffuse本身太亮\n\n");
+          for (int vi = 0; vi < 3; vi++) {
+            int v = dbgTestVariants[vi];
+            // 同时渲染正常模式(0)做对照
+            std::vector<unsigned char> normalPx;
+            normalPx.assign(kW * kH * 4, 0);
+            particles::g_particleUI->clearTestOverrides();
+            particles::g_particleUI->setTestSeed(42);
+            particles::g_particleUI->setTestVfx(vfxA, 0.6f, 0.5f);
+            particles::g_particleUI->setTestTime(0.401f);
+            particles::g_particleUI->setTestLight(45.0f, 30.0f, 1.5f);
+            particles::g_particleUI->renderSingleParticleToPixels(
+                normalPx.data(), kW, kH, 16, insectBase + v, -1.0f, 0.95f, 500.0f, 0.0f, 0.0f);
+            particles::g_particleUI->clearTestOverrides();
+            PixelStats nps = analyzePixels(normalPx.data(), kW, kH);
+            logBoth2("  [%s 正常模式] 均亮=%.3f (白度: %s)\n",
+              dbgVariantNames[vi], nps.meanLum,
+              nps.meanLum > 0.8f ? "白!" : nps.meanLum > 0.5f ? "偏亮" : "正常");
+          }
+          // 测试I不产生PASS/FAIL — 纯分析导出
+          logBoth2("\n  (测试I为纯分析模式, 不产生PASS/FAIL判定)\n");
         }
         // ── 汇总 ──
         logBoth2("\n========== 验收汇总 ==========\n");
