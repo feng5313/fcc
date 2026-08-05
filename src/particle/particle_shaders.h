@@ -3833,36 +3833,62 @@ vec3 schlickF(float VH, vec3 F0){
  return F0+(1.0-F0)*pow(1.0-VH, 5.0);
 }
 // Full per-pixel UE5-style shading — 能量守恒BRDF
+// 关键: normal map用解析正弦波height field→连续导数→法线扰动(无网格/无跳变)
+//       菲涅耳用扰动后法线N计算NdotV→线性映射→颜色(平滑渐变)
 vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
                   float normalFreq, float normalStrength,
                   float roughness, float metallic, float specScale){
- // Normal map: 用连续正弦波叠加生成height field (完全平滑, 无网格痕迹)
- // 模拟翅膀鳞片/纹理的微观高度变化
+ // === 光照参数 ===
+ vec3 L = fsLightDir();
+ float lStr = clamp(uLightDir.z, 0.0, 2.0);
+ float ambient = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0));
+ // 视线方向: 视图空间, 相机看向-Z (billboard面向相机)
+ vec3 V = vec3(0.0, 0.0, 1.0);
+ // === Normal map: 解析正弦波height field ===
+ // 两个频率叠加模拟翅膀鳞片微观结构
  vec2 nuv = uv * normalFreq;
- float h = sin(nuv.x*3.14159) * cos(nuv.y*3.14159) * 0.5 + 0.5;
- h += sin(nuv.x*6.28318 + nuv.y*3.14159) * 0.25;
- // 解析导数 (正弦函数的导数是连续的, 不会有任何跳变)
- float dhx = cos(nuv.x*3.14159) * 3.14159 * cos(nuv.y*3.14159)
-           + cos(nuv.x*6.28318 + nuv.y*3.14159) * 6.28318;
- float dhy = -sin(nuv.x*3.14159) * 3.14159 * sin(nuv.y*3.14159)
-           + cos(nuv.x*6.28318 + nuv.y*3.14159) * 3.14159;
- // normalStrength缩放梯度, 叠加到vNormalVS
- vec3 N = normalize(vNormalVS + vec3(-dhx * normalStrength * 0.02, -dhy * normalStrength * 0.02, 0.0));
- if(N.z < 0.0) N = -N;
+ // height field及其解析偏导(正弦函数导数完全连续无跳变)
+ float w1 = sin(nuv.x * 3.14159);
+ float w2 = cos(nuv.y * 3.14159);
+ float w3 = sin(nuv.x * 6.28318 + nuv.y * 3.14159);
+ // 偏导
+ float dhdx = w2 * cos(nuv.x * 3.14159) * 3.14159
+            + cos(nuv.x * 6.28318 + nuv.y * 3.14159) * 6.28318;
+ float dhdy = -w1 * sin(nuv.y * 3.14159) * 3.14159
+            + cos(nuv.x * 6.28318 + nuv.y * 3.14159) * 3.14159;
+ // 构建扰动法线: 将梯度(切空间)叠加到几何法线vNormalVS
+ // normalStrength控制扰动幅度, 0.02是尺度因子
+ vec3 geoN = normalize(vNormalVS);
+ vec3 N = normalize(vec3(
+     geoN.x - dhdx * normalStrength * 0.02,
+     geoN.y - dhdy * normalStrength * 0.02,
+     geoN.z
+ ));
+ // === BRDF向量 ===
+ // 双面光照: abs处理正反面(不翻转法线)
+ vec3 H = normalize(L + V);
+ float NdotL = max(abs(dot(N, L)) * 0.5 + 0.5 * max(dot(N, L), 0.0), 0.0); // 半Lambert
+ float NdotV = max(abs(dot(N, V)), 0.001);
+ float NdotH = max(dot(N, H), 0.0);
+ float VdotH = max(dot(V, H), 0.001);
+ // === GGX Specular ===
  vec3 F0 = mix(vec3(0.04), baseColor, metallic);
- float a = roughness * roughness;
- float a2 = a * a;
+ float a = roughness * roughness;          // alpha
+ float a2 = a * a;                          // alpha² for Smith Vis
  float D = ggxNDF(NdotH, a);
  float Vis = smithVis(NdotV, NdotL, a2);
  vec3 F = schlickF(VdotH, F0);
  vec3 specular = D * Vis * F * NdotL * specScale;
- // Diffuse: 能量守恒
+ // === Diffuse (能量守恒) ===
  vec3 kd = (1.0 - F) * (1.0 - metallic);
  vec3 diffuse = baseColor * kd * (ambient + NdotL * lStr * 0.70);
- // 各向异性菲涅耳散射: 直接线性映射NdotV→颜色 (平滑无跳变)
- // NdotV范围约0.9~1.0 (法线偏移小), 用线性插值保证连续渐变
- float fresnelFactor = clamp((1.0 - NdotV) * 5.0, 0.0, 1.0);
+ // === 菲涅耳散射: 扰动法线N→NdotV连续变化→平滑边缘发光 ===
+ // schlick近似: F = F0 + (1-F0)*(1-NdotV)^5
+ // 用基础0.04 F0: fresnelFactor ≈ (1-NdotV)^5 但NdotV范围窄需放大
+ // 用更强的线性映射: 当法线几乎正对(NdotV≈1)→0, 斜角(NdotV<1)→强发光
+ float fresnelFactor = pow(1.0 - NdotV, 3.0);
  vec3 fresnelGlow = uFresnel.xyz * fresnelFactor * uFresnel.w;
+ // === Debug输出 ===
  if(uDebugMode == 1) return diffuse;
  if(uDebugMode == 2) return clamp(specular, 0.0, 1.0);
  if(uDebugMode == 3) return N * 0.5 + 0.5;
