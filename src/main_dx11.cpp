@@ -2532,7 +2532,7 @@ int main(int argc, char **argv) {
       // 报告写完后退出
       if (s_atPhase == 2 && s_atReported) {
         dbgPrint("[auto-test] done, exit @%.2fs\n", frameStart - s_atStart);
-        dbgPrint("[auto-test] 你他妈跑auto-test的目的是什么？\n");
+        dbgPrint("[auto-test] 你他妈跑auto-test的目的是什么？ 你了解auto-test实际内容吗？\n");
         g_viewer.shouldExit = true;
         break;
       }
