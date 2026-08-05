@@ -695,16 +695,33 @@ void ParticleUI::updateAndRender(float dt) {
         env.breezeWindY = -wy;
     }
 
-    // 昆虫鼠标交互: 使用 g_viewer 的鼠标坐标 (Win32 GetCursorPos, 已含平台偏移)
+    // 昆虫鼠标交互: 正确的屏幕→世界坐标逆变换
+    // VS中camPitch: y2=pos.y*ca-pos.z*sa, z2=pos.y*sa+pos.z*ca
+    // 逆变换(假设鼠标在焦点平面z2=0):
+    //   worldY = screenY*ca, worldZ = -screenY*sa
     {
-        // 粒子世界坐标: 原点=屏幕中心, Y向上
         float mx = (float)g_viewer.lastMouseX;
         float my = (float)g_viewer.lastMouseY;
-        env.mouseWorldX = mx - screenW_ * 0.5f;
-        env.mouseWorldY = screenH_ * 0.5f - my;
-        // 鼠标在窗口内: 检查坐标是否在屏幕范围内
-        env.mouseInside = (mx >= 0.0f && my >= 0.0f && mx < (float)screenW_ && my < (float)screenH_);
-        // 吸引强度: mouseAttract_ 直接控制, 也在Insect选中时与vfxC_同步
+        // 1) 使用scope rect计算图片中心 (屏幕坐标)
+        float sLeft, sTop, sRight, sBottom;
+        getScopeRect(sLeft, sTop, sRight, sBottom);
+        float scopeCx = (sLeft + sRight) * 0.5f;
+        float scopeCy = (sTop + sBottom) * 0.5f;
+        // 鼠标相对scope中心的偏移 (Y轴翻转为上正)
+        float mxRel = mx - scopeCx;
+        float myRel = scopeCy - my;
+        // 2) camPitch逆变换: 屏幕→世界
+        float t = std::clamp(viewAngle_, 0.0f, 1.0f);
+        float camAng = (t < 0.5f)
+            ? (1.5708f * (1.0f - t * 2.0f))
+            : (-1.5708f * (t - 0.5f) * 2.0f);
+        float ca = std::cos(camAng);
+        float sa = std::sin(camAng);
+        env.mouseWorldX = mxRel;
+        env.mouseWorldY = myRel * ca;   // 平视: =myRel; 俯视: ≈0
+        // 鼠标在scope内检查
+        env.mouseInside = (mx >= sLeft && mx <= sRight && my >= sTop && my <= sBottom);
+        // 吸引强度
         env.attractStrength = mouseAttract_;
         // 鼠标左键点击 (rising edge) → 散开冲量
         bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
@@ -712,18 +729,17 @@ void ParticleUI::updateAndRender(float dt) {
             scatterImpulse_ = 1.0f;
         }
         lmbWasDown_ = lmbDown;
-        // 声浪低音冲击 → 散开冲量 (声浪力值超过阈值时触发)
+        // 声浪低音冲击 → 散开冲量
         if (isDirectWindActive()) {
             float airwaveMag = std::sqrt(getDirectWindForceX() * getDirectWindForceX() +
                                          getDirectWindForceY() * getDirectWindForceY());
-            // 声浪冲击阈值映射: 力值 > 0.5 → 产生散开冲量, 力值越大冲量越强
             if (airwaveMag > 0.5f) {
                 float impulse = std::min(1.0f, (airwaveMag - 0.5f) * 2.0f);
                 scatterImpulse_ = std::max(scatterImpulse_, impulse);
             }
         }
         env.scatterImpulse = std::max(env.scatterImpulse, scatterImpulse_);
-        scatterImpulse_ *= 0.85f; // UI侧衰减
+        scatterImpulse_ *= 0.85f;
         if (scatterImpulse_ < 0.01f) scatterImpulse_ = 0.0f;
     }
 
@@ -1156,7 +1172,10 @@ void ParticleUI::renderUI() {
                 }
             }
         }
-        if (prevMode != emitPositionMode_) rebuildCurrentSlotEmitter();
+        if (prevMode != emitPositionMode_) {
+            pendingKillAll_ = true; // 清掉旧位置粒子, 让新位置立即生效
+            rebuildCurrentSlotEmitter();
+        }
     }
     ImGui::EndDisabled();
 
@@ -3227,15 +3246,20 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char* pixelBuffer, int w,
     if (testEnvTime_ >= 0.0f) {
         g_particleSystem->setEnvTimeForTest(testEnvTime_);
     }
-    // v46: autotest路径菲涅耳参数 (开=用户颜色+强度, 关=关闭)
+    // v50: autotest路径菲涅耳参数 — test override优先
     {
-        if (fresnelMode_ >= 1)
+        if (testFresEn_)
+            g_particleSystem->setFresnel(testFresR_, testFresG_, testFresB_, testFresStr_);
+        else if (fresnelMode_ >= 1)
             g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
         else
             g_particleSystem->setFresnel(0, 0, 0, 0);
     }
-    // v40: autotest路径也要设光照参数
-    g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
+    // v40: autotest路径也要设光照参数 — test override优先
+    if (testLightRoll_ > -900.0f)
+        g_particleSystem->setLightDir(testLightRoll_, testLightPitch_, testLightStr_);
+    else
+        g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
 
     // === 渲染 (单次, 用于像素读取) ===
     g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());

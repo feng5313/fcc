@@ -1041,8 +1041,8 @@ ParticleMesh generateInsectMesh(int variant) {
         // 前翅uvBase=0 → u∈[0,1], 后翅uvBase=1 → u∈[1,2]
         // u=uvBase(小)=翅根(身体侧), u=uvBase+1(大)=翅尖
         float u0 = uvBase, u1 = uvBase + 1.0f;
-        // camber: 微弧度, 翅膀中央微凸 (0.08×wingWid)
-        float camber = wingWid * 0.08f;
+        // camber: 翅膀弧度, 增大3倍使面法线在透视下有显著变化
+        float camber = wingWid * 0.25f;
         int gX = 8, gY = 4; // 细分网格
         // 正面 (朝上): 细分网格 + z弧度
         for(int j = 0; j < gY; j++) {

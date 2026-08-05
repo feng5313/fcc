@@ -318,25 +318,45 @@ void main(){
     if(type==16u) totalDrift.z *= 1.4;
     accel += totalDrift * driftMag;
 
-    // --- 3.5 昆虫鼠标交互力 (v44: 大幅增强吸引/驱散力度, 扩大影响范围) ---
+    // --- 3.5 昆虫鼠标交互力 (v51: 轨道绕飞 + 强力散开) ---
     if(type==16u){
         vec2 mousePos = uMouse.xy;
         float attract = uMouse.z;       // -1~1
         float scatter = uMouse.w;       // 瞬时散开冲量
         vec2 toMouse = mousePos - pos.xy;
         float dist = length(toMouse);
-        if(dist > 1.0){
+        if(dist > 1.0 && abs(attract) > 0.001){
             vec2 dir = toMouse / dist;
-            // v44: 更宽影响半径 + 更强力 (600→2500, falloff常数减小)
-            float falloff = 1.0 / (1.0 + dist * dist * 0.00001);
-            accel.xy += dir * attract * 2500.0 * falloff * massInv;
-            // 散开冲量 (鼠标点击/声浪): 径向向外 + Z方向随机散开
-            if(scatter > 0.01){
-                accel.xy -= dir * scatter * 3500.0 * falloff * massInv;
-                // v21: Z方向也散开 — 真3D散开效果
-                float zScatter = fract(seed * 0.731) * 2.0 - 1.0;
-                accel.z += zScatter * scatter * 1500.0 * falloff * massInv;
-            }
+            // v51: 绕飞模式 — 近距离时切向力(轨道运动)取代纯径向吸引
+            // 远距离: 径向吸引(拉过来); 近距离(<200px): 切向力(绕着飞)
+            // falloff: 远距离弱, 近距离强
+            float falloff = 1.0 / (1.0 + dist * dist * 0.000003);
+            // 目标轨道半径 ~100px: 在此半径内切换为切向力
+            float orbitRadius = 100.0;
+            float radialForce = attract * 6000.0 * falloff * massInv;
+            // 距离 < orbitRadius: 径向力衰减(不聚点), 切向力增强(绕飞)
+            float proximity = clamp(1.0 - dist / orbitRadius, 0.0, 1.0);
+            radialForce *= (1.0 - proximity * 0.85);  // 近距离时径向力大幅减弱
+            // 切向力: 垂直于径向方向, 产生轨道运动
+            vec2 tangent = vec2(-dir.y, dir.x);
+            float orbitSign = (fract(seed * 0.137) > 0.5) ? 1.0 : -1.0; // 每粒子独立旋向
+            float tangentForce = attract * 4000.0 * falloff * proximity * orbitSign * massInv;
+            accel.xy += dir * radialForce + tangent * tangentForce;
+            // Z方向微扰: 绕飞时有3D感
+            accel.z += sin(time * 3.0 + seed * 0.1) * attract * 200.0 * falloff * massInv;
+        }
+        // v51: 散开冲量 — 大幅增强力度, 3D全方向散开
+        if(scatter > 0.01){
+            vec2 toM = mousePos - pos.xy;
+            float dist2 = length(toM);
+            // 所有人都受散开影响 (不仅是鼠标附近)
+            float falloff2 = (dist2 > 1.0) ? 1.0 / (1.0 + dist2 * dist2 * 0.000002) : 1.0;
+            vec2 dir2 = (dist2 > 1.0) ? toM / dist2 : vec2(cos(seed*6.28), sin(seed*6.28));
+            // 强力径向散开
+            accel.xy -= dir2 * scatter * 15000.0 * falloff2 * massInv;
+            // Z方向大幅散开 (3D逃离)
+            float zScatter = fract(seed * 0.731) * 2.0 - 1.0;
+            accel.z += zScatter * scatter * 8000.0 * falloff2 * massInv;
         }
     }
 
@@ -403,15 +423,15 @@ void main(){
     }
     pos.xy += uFrameParams.zw;
 
-    // === v47: 昆虫3D飞行物理 — 真3D空间运动, 每种独特模式 ===
-    // CRITICAL FIX: 积分步骤(vel+=accel*dt)已在上方执行, 此处飞行力需二次积分
+    // === v48: 昆虫3D飞行物理 — 多频噪声驱动有机飞行 ===
+    // 核心改进: 每粒子独立的频率/相位/幅度(从seed推导), 多倍频FBM叠加产生不可预测的有机轨迹
+    // CRITICAL: 积分步骤(vel+=accel*dt)已在上方执行, 此处飞行力需二次积分
     if(type==16u){
-        vec3 basicAccel = accel; // 保存基础加速度(风/重力), 用于计算飞行力delta
+        vec3 basicAccel = accel;
         float speedXY = length(vel.xy);
-        float speed3D = length(vel);
         int isv = clamp(int(shapeParam + 0.5), 0, 9);
         float flapPhase = fract(seed * 0.013) * 6.2832;
-        
+
         float speciesFreq[10] = float[10](
             7.0, 8.0, 9.0, 7.5, 14.0, 6.0, 28.0, 30.0, 6.5, 12.0
         );
@@ -419,94 +439,123 @@ void main(){
         float vfxA = uTypeBuoyancy[4].x;
         float freqMul = 0.3 + vfxA * 1.4;
         float wingFreq = baseFreq * freqMul;
-        
-        // 每粒子3D噪声驱动参数
-        float tFlight = time + seed * 13.7;
-        vec3 noiseP = vec3(seed*0.1, tFlight*0.4, seed*0.2);
-        
-        // === 1. Per-species 3D飞行模式 ===
+
+        // === 每粒子独特的"飞行性格"参数 ===
+        // 频率倍率: 0.5~2.0, 让每个个体有不同的运动节奏
+        float personalityFreq = 0.5 + seedA * 1.5;
+        // 转向偏好: -1~1, 有的个体喜欢左转, 有的右转
+        float turnBias = (seedB - 0.5) * 2.0;
+        // 活跃度: 0.5~1.5, 有的懒散有的好动
+        float activity = 0.5 + seedC * 1.0;
+        // 翱翔角度: 每粒子的螺旋半径不同
+        float spiralPhase = seed * 0.01;
+
+        float tF = time * personalityFreq;
+        // 3D噪声坐标 — 每粒子独立但时间相关
+        vec3 np = vec3(seed * 0.073, seed * 0.131, seed * 0.271);
+
+        // === 多频噪声飞行驱动器 (替代单调sin/cos) ===
+        // 低频: 大范围游荡 (2~5秒周期)
+        vec3 slowNP = np + vec3(tF * 0.3, tF * 0.22, tF * 0.17);
+        float wanderX = fbm3(slowNP);
+        float wanderY = fbm3(slowNP + vec3(31.7, 0, 0));
+        float wanderZ = fbm3(slowNP + vec3(0, 0, 73.3));
+        // 中频: 可见转向 (0.5~1秒周期)
+        vec3 medNP = np + vec3(tF * 1.2, tF * 0.9, tF * 1.5);
+        float turnX = fbm3(medNP);
+        float turnY = fbm3(medNP + vec3(17.3, 0, 0));
+        float turnZ = fbm3(medNP + vec3(0, 0, 43.7));
+        // 高频: 微颤抖 (0.1~0.3秒)
+        vec3 fastNP = np + vec3(tF * 5.0, tF * 4.0, tF * 6.0);
+        float jitterX = perlin3D(fastNP);
+        float jitterY = perlin3D(fastNP + vec3(5.0, 0, 0));
+        float jitterZ = perlin3D(fastNP + vec3(0, 0, 13.0));
+
+        // 合成3D飞行力: 低频(大范围)+中频(转向)+高频(颤抖) × 活跃度
+        float lowFreqW = 180.0 * activity;
+        float medFreqW = 120.0 * activity;
+        float hiFreqW = 35.0 * activity;
+
+        // === Per-species 调制 ===
         if(isv <= 3 || isv == 8 || isv == 9){
-            // 蝶类(0-3,8,9): 慢速flutter + 3D螺旋蜿蜒 + 上下起伏
-            float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 90.0 * massInv;
+            // 蝶类(0-3,8,9): 慢速flutter + 螺旋蜿蜒 + 翅膀拍动升力
+            float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 70.0 * massInv;
             accel.y += flapLift;
-            accel.y += max(0.0, sin(time * wingFreq + flapPhase + 3.14159)) * -45.0 * massInv;
-            // 3D蜿蜒: 大弧度XY转向
-            float turnFreq = 0.4 + seedA * 0.3;
-            accel.x += sin(time * turnFreq + seed * 3.0) * 200.0 * massInv;
-            accel.y += sin(time * turnFreq * 0.7 + seed * 5.0) * 130.0 * massInv;
-            // v45: Z深度大幅螺旋 — 蝴蝶在花丛间穿梭的3D感
-            float spiralFreq = 0.3 + seedB * 0.2;
-            accel.z += sin(time * spiralFreq + seed * 7.0) * 450.0 * massInv;
-            accel.z += perlin3D(noiseP + vec3(0,0,50)) * 300.0 * massInv;
-            // 随机3D大转向 (蝴蝶忽上忽下忽前忽后)
-            float dartChance = perlin3D(noiseP);
-            if(dartChance > 0.5){
+            // 3D蜿蜒飞行: 低频大范围 + 中频可见弧线
+            accel.x += (wanderX * lowFreqW + turnX * medFreqW) * massInv;
+            accel.y += (wanderY * lowFreqW * 0.6 + turnY * medFreqW * 0.8 + flapLift * 0.3) * massInv;
+            // Z深度: 蝴蝶在花丛间穿梭的3D感 — 噪声驱动有机Z运动
+            accel.z += (wanderZ * lowFreqW * 1.2 + turnZ * medFreqW * 0.7) * massInv;
+            // 偶发大转向: 噪声峰值触发(蝴蝶忽上忽下忽前忽后)
+            float dartT = perlin3D(np + vec3(tF * 0.15, 0, 0));
+            if(dartT > 0.45){
                 vec3 dartDir = vec3(
-                    perlin3D(noiseP + vec3(10,0,0)),
-                    perlin3D(noiseP + vec3(20,0,0)),
-                    perlin3D(noiseP + vec3(30,0,0))
-                );
-                accel += dartDir * 600.0 * (dartChance - 0.5) * massInv;
+                    perlin3D(np + vec3(tF*0.15, 11.0, 0)),
+                    perlin3D(np + vec3(tF*0.15, 22.0, 0)),
+                    perlin3D(np + vec3(tF*0.15, 33.0, 0))
+                ) * sign(turnBias);
+                accel += dartDir * 500.0 * (dartT - 0.45) * activity * massInv;
             }
         } else if(isv == 4){
-            // 蜜蜂: 3D zigzag + 高频Z起伏 (采蜜飞行: 上下前后快速变向)
-            float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 80.0 * massInv;
+            // 蜜蜂: 高频zigzag + 前后采蜜运动 + 翅膀拍动
+            float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 60.0 * massInv;
             accel.y += flapLift;
-            float zigFreq = 3.5 + seedB * 2.0;
-            accel.x += sin(time * zigFreq + seed*10.0) * 320.0 * massInv;
-            accel.y += sin(time * zigFreq * 1.3 + seed*5.0) * 220.0 * massInv;
-            // v45: 蜜蜂Z方向高频zigzag (标志性的前后采蜜运动)
-            accel.z += sin(time * zigFreq * 0.8 + seed*8.0) * 380.0 * massInv;
-            accel.z += perlin3D(noiseP * 2.0) * 200.0 * massInv;
-            vec2 fwdDir = speedXY > 1.0 ? vel.xy / speedXY : vec2(sin(seed*100.0), cos(seed*100.0));
-            accel.xy += fwdDir * 100.0 * massInv;
-        } else if(isv == 5){
-            // 甲虫: 直线笨重飞行 + 缓慢Z深度俯冲/拉起
-            float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 55.0 * massInv;
-            accel.y += flapLift;
-            if(speedXY < 60.0){
-                vec2 fwdDir = vec2(cos(roll), sin(roll));
-                accel.xy += fwdDir * 160.0 * massInv;
+            // 蜜蜂标志性zigzag: 中高频噪声 + 高活跃度
+            float beeW = 280.0 * activity;
+            accel.x += (wanderX * beeW * 0.5 + turnX * beeW * 1.2 + jitterX * 80.0) * massInv;
+            accel.y += (wanderY * beeW * 0.4 + turnY * beeW + jitterY * 60.0 + flapLift * 0.3) * massInv;
+            accel.z += (wanderZ * beeW * 0.6 + turnZ * beeW * 1.1 + jitterZ * 70.0) * massInv;
+            // 蜜蜂向前加速 (采蜜飞行: 有方向的探索)
+            if(speedXY > 1.0){
+                vec2 fwdDir = vel.xy / speedXY;
+                accel.xy += fwdDir * 80.0 * massInv;
             }
-            // v45: 甲虫Z深度缓慢起伏 (笨重地高低变化)
-            accel.z += sin(time * 0.5 + seed*4.0) * 200.0 * massInv;
-            float turnPulse = perlin3D(vec3(seed*0.05, time*0.15, 0.0) + noiseOffset*0.02);
-            if(abs(turnPulse) > 0.5){
-                accel.x += turnPulse * 220.0 * massInv;
+        } else if(isv == 5){
+            // 甲虫: 直线笨重飞行 + 缓慢深度变化 + 低活跃度
+            float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 40.0 * massInv;
+            accel.y += flapLift;
+            // 甲虫笨重: 低频为主, 几乎不颤抖
+            float beetleW = 100.0 * activity;
+            accel.x += wanderX * beetleW * massInv;
+            accel.z += wanderZ * beetleW * 1.5 * massInv; // 深度变化大
+            // 缓慢向前飞行
+            if(speedXY < 50.0){
+                vec2 fwdDir = vec2(cos(roll), sin(roll));
+                accel.xy += fwdDir * 120.0 * massInv;
             }
         } else {
-            // 蜻蜓/豆娘(6,7): 3D hover悬停 + 突然3D dart冲刺
-            float hoverX = sin(time * 4.0 + seed*3.0) * 55.0;
-            float hoverY = sin(time * 5.0 + seed*5.0) * 45.0;
-            float hoverZ = sin(time * 3.0 + seed*7.0) * 80.0; // v45: Z增强
-            accel.x += (hoverX - vel.x) * 2.5 * massInv;
-            accel.y += (hoverY - vel.y) * 2.5 * massInv;
-            accel.z += (hoverZ - vel.z) * 2.0 * massInv;
-            // v45: 3D dart冲刺 (全方向)
-            float dartPulse = perlin3D(vec3(seed*0.08, time*0.4, 0.0) + noiseOffset*0.02);
-            if(dartPulse > 0.5){
-                float dartStr = (dartPulse - 0.5) * 1800.0;
+            // 蜻蜓/豆娘(6,7): hover悬停 + 突然全方向dart冲刺
+            // 悬停力: 把速度拉向一个用噪声驱动的"目标点"
+            float hoverTX = perlin3D(np + vec3(tF * 1.5, 0, 0)) * 60.0;
+            float hoverTY = perlin3D(np + vec3(0, tF * 1.5, 0)) * 50.0;
+            float hoverTZ = perlin3D(np + vec3(0, 0, tF * 1.5)) * 90.0;
+            accel.x += (hoverTX - vel.x * 0.8) * 3.0 * massInv;
+            accel.y += (hoverTY - vel.y * 0.8) * 3.0 * massInv;
+            accel.z += (hoverTZ - vel.z * 0.8) * 2.5 * massInv;
+            float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 50.0 * massInv;
+            accel.y += flapLift;
+            // 突发3D冲刺: 用低频噪声驱动 (蜻蜓招牌)
+            float dartT = perlin3D(np + vec3(tF * 0.25, 0, 0));
+            if(dartT > 0.55){
+                float dartStr = (dartT - 0.55) * 1500.0 * activity;
                 vec3 dartAng = normalize(vec3(
-                    cos(seed*50.0 + time),
-                    sin(seed*50.0 + time*1.3),
-                    sin(seed*30.0 + time*0.7)
+                    perlin3D(np + vec3(0, tF*0.25, 0)),
+                    perlin3D(np + vec3(0, 0, tF*0.25)),
+                    sin(spiralPhase + time * 0.8)
                 ));
                 accel += dartAng * dartStr * massInv;
             }
-            float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * 65.0 * massInv;
-            accel.y += flapLift;
         }
-        
-        // === 2. 全种类共同Z深度飞舞 (v45: 大幅增强) ===
-        // 基础Z漂移 — 所有昆虫都有明显的深度方向运动
-        accel.z += perlin3D(vec3(seed*0.1, time*0.35, 70.0) + noiseOffset*0.01) * 350.0 * massInv;
-        accel.z += sin(time * 0.5 + seed*5.0) * 120.0 * massInv;
-        
-        // v46: Z方向轻微阻尼(0.99), 不像之前0.97那样大幅削减
-        vel.z *= 0.99;
-        
-        // === 3. 独立3D旋转积分 ===
-        // 3a. Pitch: 随速度方向俯仰
+
+        // === 全种类共同: 增强的Z深度飞舞 ===
+        // Z运动用低频噪声大幅驱动 → 明显的前后景穿梭感
+        accel.z += wanderZ * 250.0 * massInv;
+
+        // Z方向轻阻尼
+        vel.z *= 0.985;
+
+        // === 3D旋转积分 ===
+        // Pitch: 随速度方向俯仰
         float targetPitch = 0.0;
         if(isv == 6 || isv == 7){
             targetPitch = 0.0;
@@ -518,30 +567,33 @@ void main(){
             targetPitch += sin(time * wingFreq + flapPhase) * 0.08;
         }
         pitch = mix(pitch, targetPitch, clamp(dt * 8.0, 0.0, 1.0));
-        
-        // 3b. Roll: 朝向运动方向 (banking turn)
-        if(speedXY > 5.0){
-            float targetRoll = atan(vel.x, -vel.y);
-            float dRoll = targetRoll - roll;
-            dRoll = mod(dRoll + 3.14159265, 6.2831853) - 3.14159265;
-            float bankAmount = clamp(speedXY / 120.0, 0.0, 1.0);
-            float bankOffset = dRoll * bankAmount * 0.4;
-            rollVel += dRoll * (8.0 + 6.0*bankAmount) * dt;
-            rollVel *= 0.72;
-            roll += rollVel * dt;
-            roll += bankOffset * dt * 3.0;
-        } else {
-            rollVel *= 0.85;
+
+        // Roll: banking turn — 头部始终朝上(+Y), 仅根据水平速度做有限倾斜
+        // 修复: 旧代码 atan(vel.x, -vel.y) 导致向上飞时roll=π(头朝下)!
+        // 正确: head方向=(sin(roll), cos(roll)), 水平速度越大倾斜越多, 但不超过±0.6rad(~34°)
+        // 无360°翻转 — 昆虫不会倒着飞!
+        float bankTarget = 0.0;
+        if(speedXY > 3.0){
+            // atan(vx, |vy|+minUpward) → 向右飞时右倾, 向左飞时左倾
+            // |vy|+30 确保分母始终为正 → bankTarget ∈ (-π/2, π/2), 不会翻转
+            bankTarget = atan(vel.x, abs(vel.y) + 30.0) * 0.8;
+            bankTarget = clamp(bankTarget, -0.6, 0.6);
         }
-        roll = mod(roll + 3.14159265, 6.2831853) - 3.14159265;
-        
-        // CRITICAL FIX v47: 飞行力二次积分 — 基础积分已在line 382执行
-        // 此处将飞行力增量(accel - basicAccel)积分到速度和位置
+        // 加上翅膀拍动产生的轻微摇摆 (蝴蝶特有)
+        if(isv <= 3 || isv >= 8)
+            bankTarget += sin(time * wingFreq * 0.5 + flapPhase) * 0.12;
+        // 弹簧阻尼平滑过渡
+        float bankDelta = bankTarget - roll;
+        rollVel += bankDelta * 12.0 * dt;
+        rollVel *= 0.78;
+        roll += rollVel * dt;
+
+        // === 飞行力二次积分 ===
         vec3 flightAccel = accel - basicAccel;
         vel += flightAccel * dt;
-        pos += flightAccel * dt * dt * 0.5; // 二阶位置修正
-        
-        // 速度上限: per-species (3D!) — 必须在飞行力积分之后!
+        pos += flightAccel * dt * dt * 0.5;
+
+        // 速度上限: per-species
         float spd3D = length(vel);
         float maxSpeed = (isv == 4) ? 250.0 : (isv >= 6 && isv <= 7) ? 400.0 : 220.0;
         if(spd3D > maxSpeed){ vel *= maxSpeed / spd3D; }
@@ -2889,16 +2941,19 @@ uniform vec3 uLightDir;   // v40: 公共方向光照 (x=roll°, y=pitch°, z=str
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
 out float vBlink;
+out float vNearFade;   // v51: 接近镜头淡出因子 (1=正常, 0=完全淡出)
 flat out uint vType;
 flat out int vAtlasColor;
 out vec3 vLocalPos;
+out vec3 vNormalVS;     // v50: 顶点法线(视图空间, 已含roll/pitch/camPitch)
+out vec3 vTangentVS;    // 切线(视图空间) — mesh X方向经旋转
+out vec3 vBitangentVS;  // 副切线(视图空间) — mesh Y方向经旋转
 out float vSplash;
 out vec3 vVel;          // 物理速度 → 体积平流
 out float vSeed;
 out float vAge;         // 1-lifeRatio
 out vec2 vImpact;       // 撞击方向 (雨飞溅偏置)
 out float vImpactStr;   // 撞击/羽流强度 (shapeParam)
-// (v41: vNormal已移除, 菲涅耳用屏幕空间面法线)
 vec3 hsl2rgb(float h,float l,float s){
 float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
 vec3 rgb;
@@ -3199,10 +3254,12 @@ int ti=clamp(uCurrentType,0,16);
             float twistZZ = (cos(twistAng) - 1.0) * 0.4;
             mpos.y += wingHalf * twistYZ;
             mpos.z += wingHalf * twistZZ;
-            // 法线跟随旋转+扭转
-            mnor = normalize(vec3(mnor.x * ca + mnor.z * sa * 0.3,
+            // 法线跟随旋转+扭转 (v50c: 左右翅对称)
+            // 左翅ang取负→sa取负, 法线x镜像; 使用sign(px)确保对称
+            float sgn = (px >= 0.0) ? 1.0 : -1.0;
+            mnor = normalize(vec3(sgn * (abs(mnor.x) * ca + mnor.z * abs(sa) * 0.3),
                                   mnor.y * cos(twistAng) - mnor.z * sin(twistAng) * 0.4,
-                                  mnor.z * ca + sa));
+                                  mnor.z * ca + abs(sa)));
             // v35b: Z-sort纯靠mesh顶点顺序(后翅先画,前翅后画), VS不做z偏移
         }
     }
@@ -3305,8 +3362,10 @@ int ti=clamp(uCurrentType,0,16);
     mat3 mx=mat3(1,0,0,0,cp,-sp,0,sp,cp);
     mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);
     vec3 rp=mz*mx*mpos; vec3 rn=mz*mx*mnor;
-    // === 相机倾斜投影: 对mesh顶点+法线施加与粒子位置相同的pitchCam旋转 ===
-    // 此前只旋转pos不旋转rp → mesh恒为2D正交投影(翅膀Z位移不可见)
+    // 切线/副切线: mesh空间 X=(1,0,0)=UV.u方向, Y=(0,1,0)=UV.v方向
+    vec3 rtan = mz*mx*vec3(1,0,0);
+    vec3 rbit = mz*mx*vec3(0,1,0);
+    // === 相机倾斜投影: 对mesh顶点+法线+切线施加与粒子位置相同的pitchCam旋转 ===
     {
         float cca=cos(camPitchAng), csa=sin(camPitchAng);
         float ry = rp.y*cca - rp.z*csa;
@@ -3315,10 +3374,17 @@ int ti=clamp(uCurrentType,0,16);
         float rny = rn.y*cca - rn.z*csa;
         float rnz = rn.y*csa + rn.z*cca;
         rn = vec3(rn.x, rny, rnz);
+        float t_y = rtan.y*cca - rtan.z*csa;
+        float t_z = rtan.y*csa + rtan.z*cca;
+        rtan = vec3(rtan.x, t_y, t_z);
+        float b_y = rbit.y*cca - rbit.z*csa;
+        float b_z = rbit.y*csa + rbit.z*cca;
+        rbit = vec3(rbit.x, b_y, b_z);
     }
-    // vLocalPos = 相机空间顶点位置 → dFdx/dFdy推导正确面法线 → 菲涅耳散射生效
-    if(!(type==6u||type==7u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u))
-        vLocalPos = rp;
+    vNormalVS = rn;
+    vTangentVS = rtan;
+    vBitangentVS = rbit;
+    // vLocalPos: 非体积粒子在投影块中设置为视图空间坐标(Phase1)
     vSplash = splashW;
     vVel = pVel;
     vSeed = seed;
@@ -3370,15 +3436,43 @@ int ti=clamp(uCurrentType,0,16);
         else if(type==6u) cap=120.0;
         size = min(size * sizeMul, cap);
     } else size *= sizeMul;
-    // === v45: 3D投影 — 昆虫Z深度透视增强 ===
-    // 透视: rp.z(相机空间深度)→ 近大远小; 昆虫用更强系数让深度飞舞可见
-    float perspStrength = (type==16u) ? 0.15 : 0.05;
-    float perspFactor = 1.0 / (1.0 + rp.z * perspStrength);
+    // === Phase1: 真正的3D透视投影 ===
+    // 完整变换链: Model(rp已含roll/pitch/flap) → View(camPitch已应用到pos和rp) → Perspective
+    // 关键改进: cameraDist减小3倍使透视畸变可见; 输出视图空间位置供FS dFdx/dFdy
+    if(!isVol){
+        // 世界空间顶点: 粒子位置 + mesh偏移 * size
+        vec3 worldPos = vec3(pos.x + rp.x * size * screenScale,
+                             pos.y + rp.y * size * screenScale,
+                             pos.z + rp.z * size * screenScale);
+        // 相机参数: screenH*3提供有效透视(Z=±500时persp=0.87~1.18)
+        float cameraDist = uScreenSize.y * 3.0;
+        float focalLen   = uScreenSize.y * 3.0;
+        // 视图空间Z (正值=在相机前方)
+        float viewZ = cameraDist - worldPos.z;
+        // 接近镜头淡出
+        vNearFade = smoothstep(cameraDist * 0.15, cameraDist * 0.30, viewZ);
+        viewZ = max(viewZ, cameraDist * 0.1);
+        // 视图空间位置 (供FS dFdx/dFdy计算真实面法线)
+        // pos和rp均已含camPitch旋转 → worldPos在相机对齐空间
+        // viewPos.z = viewZ (距相机距离, 正值)
+        vec3 viewPos = vec3(worldPos.x, worldPos.y, viewZ);
+        vLocalPos = viewPos;
+        // 透视除法
+        float persp = focalLen / viewZ;
+        vec2 screenPos = worldPos.xy * persp;
+        float depthNDC = clamp(1.0 - viewZ / (cameraDist * 2.0), 0.0, 0.99);
+        gl_Position = vec4(screenPos / (uScreenSize * 0.5), depthNDC * 2.0 - 1.0, 1.0);
+    } else {
+    // === 体积粒子: raymarch投影 (保持旧逻辑) ===
+    vNearFade = 1.0;  // 体积粒子不做接近镜头淡出
+    float perspStrength = 0.05;
+    float worldZPersp = pos.z * 0.0005f;
+    float perspFactor = 1.0 / (1.0 + worldZPersp + rp.z * perspStrength);
     vec2 sp2 = pos.xy + rp.xy * size * dF * perspFactor * screenScale;
-    // 深度: 粒子世界Z + mesh顶点Z贡献 → 正确的3D深度排序和z-buffer分析
     float meshZContrib = rp.z * size * 0.08;
     float depthNDC=clamp((pos.z + meshZContrib)*0.0005,0.0,0.99);
     gl_Position=vec4(sp2/(uScreenSize*0.5),depthNDC*2.0-1.0,1.0);
+    }
 vUV=muv; vTexIdx=int(particleData[base+17]);
 float hue=particleData[base+18],lit=particleData[base+19];
 float alpha=particleData[base+20];
@@ -3457,9 +3551,13 @@ static const char* kFS_ParticleMesh = R"GLSL(#version 430 core
 in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vLight; in float vRim;
 in float vBlink;
+in float vNearFade;   // v51: 接近镜头淡出因子
 flat in uint vType;
 flat in int vAtlasColor;
 in vec3 vLocalPos;
+in vec3 vNormalVS;     // v50: 顶点法线(视图空间)
+in vec3 vTangentVS;    // 切线(视图空间)
+in vec3 vBitangentVS;  // 副切线(视图空间)
 in float vSplash;
 in vec3 vVel;
 in float vSeed;
@@ -3694,52 +3792,93 @@ vec3 applyFresnelScatter(vec3 col) {
     vec3 scattered = col * (uFresnel.xyz + vec3(0.3));
     return mix(col, scattered, clamp(amount, 0.0, 1.0));
 }
-// v44: 逐像素法线菲涅耳 — 掠射角边缘散射, 由bumpy法线驱动各向异性
-vec3 applyFresnelScatterN(vec3 col, vec3 N) {
-    if(uFresnel.w < 0.001) return col;
-    vec3 V = vec3(0.0, 0.0, 1.0); // screen-space view dir
-    float NdV = max(0.0, dot(N, V));
-    float fres = pow(1.0 - NdV, 3.0); // Schlick近似: 法线偏离视角→强散射
-    float amount = fres * clamp(uFresnel.w, 0.0, 2.0);
-    vec3 scattered = col * (uFresnel.xyz + vec3(0.3));
-    return mix(col, scattered, clamp(amount, 0.0, 1.0));
+// FS noise函数 (proceduralNormal依赖)
+vec3 hash33(vec3 p){
+  p=fract(p*vec3(0.1031,0.1030,0.0973));
+  p+=dot(p,p.yxz+19.19);
+  return fract((p.xxy+p.yxx)*p.zyx)*2.0-1.0;
 }
-
-vec3 hash33(vec3 p){p=fract(p*vec3(0.1031,0.1030,0.0973));p+=dot(p,p.yxz+19.19);return fract((p.xxy+p.yxx)*p.zyx)*2.0-1.0;}
 float perlin3D(vec3 p){
- vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);
- return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),
- mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),
- mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),
- mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);
+  vec3 i=floor(p),f=fract(p);
+  vec3 u=f*f*(3.0-2.0*f);
+  float n000=dot(hash33(i+vec3(0,0,0)),f-vec3(0,0,0));
+  float n100=dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0));
+  float n010=dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0));
+  float n110=dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0));
+  float n001=dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1));
+  float n101=dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1));
+  float n011=dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1));
+  float n111=dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1));
+  return mix(mix(mix(n000,n100,u.x),mix(n010,n110,u.x),u.y),
+             mix(mix(n001,n101,u.x),mix(n011,n111,u.x),u.y),u.z);
 }
 float fbm3(vec3 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*perlin3D(p);p=p*2.11+vec3(1.7,9.2,2.3);a*=0.5;}return v;}
 
-// v47: GPU程序化Normal Map — 返回真实vec3法线
-// FBM Perlin(翅脉凸起) + Worley(鳞片/细胞) → 高度场 → 有限差分 → 法线
-// FIX: 去掉 /eps 除法(原来放大40x导致法线水平), 直接用高度差
+// Phase7: 菲涅耳散射 — 翅膀薄膜曲率模型
+// 翅膀是薄膜: 中央朝相机(NdV≈1→无散射), 边缘曲率大(NdV小→强散射)
+// 法线来自UV空间的虚拟曲率 + proceduralNormal微法线叠加
+// 这样菲涅耳在翅膀边缘/翅脉处产生颜色变化, 中央保持原色 = 真正的各向异性
+vec3 applyFresnelScatterN(vec3 col, vec3 N) {
+    if(uFresnel.w < 0.001) return col;
+    vec3 V = vec3(0.0, 0.0, 1.0);
+    float NdV = clamp(dot(N, V), 0.0, 1.0);
+    float fres = pow(1.0 - NdV, 2.0);
+    float amount = clamp(fres * uFresnel.w, 0.0, 0.9);
+    return mix(col, uFresnel.xyz, amount);
+}
+
+// ================================================================
+// v51: 正常的GPU Normal Mapping管线 (标准做法)
+// 参考: OpenGL SuperBible Ch.14, LearnOpenGL Normal Mapping
+// 核心原理:
+//   1. 屏幕空间导数 dFdx/dFdy(vLocalPos) → 三角形面的真实切线/副切线
+//   2. dFdx/dFdy(vUV) → UV梯度, 用于求解TBN基
+//   3. 程序化高度场 → 中心差分 → 切线空间法线
+//   4. TBN * Ntangent → 视图空间法线 (用于光照和菲涅耳)
+// ================================================================
+
+// 几何面法线: 从屏幕空间导数重建真实三角形面法线
+// 比vNormalVS(恒定顶点法线)更准确: 反映翅膀因pitch/roll/flap后的真实3D朝向
+vec3 computeGeoNormal() {
+    vec3 dx = dFdx(vLocalPos);
+    vec3 dy = dFdy(vLocalPos);
+    vec3 n = normalize(cross(dx, dy));
+    // 确保朝向相机 (Z>0)
+    if(n.z < 0.0) n = -n;
+    return n;
+}
+
+// Phase5b: 正确的TBN变换 — 使用VS传递的几何切线/副切线(不依赖dFdx/dFdy)
+// mesh空间: X=UV.u方向(翅长), Y=UV.v方向(翅宽), Z=法线方向
+// 经过roll/pitch/camPitch旋转后, vTangentVS/vBitangentVS/vNormalVS构成视图空间TBN基
+vec3 perturbNormal(vec3 Ng, vec3 Nt) {
+    vec3 T = normalize(vTangentVS);
+    vec3 B = normalize(vBitangentVS);
+    return normalize(T * Nt.x + B * Nt.y + Ng * Nt.z);
+}
+// 程序化Normal Map: FBM翅脉 + Worley鳞片 → 高度场 → 切线空间法线
+// strength=2.0 → bumpScale=2.0 → 法线偏转最大±63° (非常可见!)
 vec3 proceduralNormal(vec2 uv, float seed, float perlinScale, float worleyScale,
                       float strength, float worleyWeight) {
     float so = seed * 0.01;
-    // 采样间距: noise空间0.5步长 (而非1.0整步), 更细腻的法线细节
-    float du = 0.5 / perlinScale;
-    float dv = 0.5 / worleyScale;
-    vec2 eps = vec2(max(du, dv), max(du, dv));
-    float hP0 = fbm3(vec3(uv * perlinScale, so));
-    float hW0 = 1.0 - worley2D(uv * worleyScale, 1.0).x;
-    float h0 = mix(hP0, hW0, worleyWeight);
-    float hPx = fbm3(vec3((uv + vec2(eps.x, 0.0)) * perlinScale, so));
-    float hWx = 1.0 - worley2D((uv + vec2(eps.x, 0.0)) * worleyScale, 1.0).x;
-    float hPy = fbm3(vec3((uv + vec2(0.0, eps.y)) * perlinScale, so));
-    float hWy = 1.0 - worley2D((uv + vec2(0.0, eps.y)) * worleyScale, 1.0).x;
-    // 高度差直接用法线扰动 (不除eps, 高度差已是合理范围±0.5)
-    float dhx = mix(hPx, hWx, worleyWeight) - h0;
-    float dhy = mix(hPy, hWy, worleyWeight) - h0;
-    float bump = strength;  // strength=2.0时: normal.xy ≈ ±1.0 → 45°倾斜, 合理
-    return normalize(vec3(-dhx * bump, -dhy * bump, 1.0));
+    float eps = 1.0 / max(perlinScale, worleyScale);
+    #define PTEX_HEIGHT(p) mix(fbm3(vec3((p) * perlinScale, so)), 1.0 - worley2D((p) * worleyScale, 1.0).x, worleyWeight)
+    float hL = PTEX_HEIGHT(uv - vec2(eps, 0.0));
+    float hR = PTEX_HEIGHT(uv + vec2(eps, 0.0));
+    float hD = PTEX_HEIGHT(uv - vec2(0.0, eps));
+    float hU = PTEX_HEIGHT(uv + vec2(0.0, eps));
+    #undef PTEX_HEIGHT
+    // 高度差: range ~[-2, 2]
+    float dhx = hR - hL;
+    float dhy = hU - hD;
+    // bumpScale: 大值→法线偏转大→菲涅耳各向异性可见
+    // strength=2.0, bumpScale=5.0 → 法线最大偏转~65° → NdV~0.42 → 菲涅耳强
+    // 在翅脉/鳞片高梯度区域: 大偏转→强散射; 在平坦区域: 无偏转→无散射
+    float bumpScale = strength * 2.5;
+    return normalize(vec3(-dhx * bumpScale, -dhy * bumpScale, 1.0));
 }
-// v44: 逐像素漫反射+镜面高光 — 用真实法线N和全局光照方向计算Blinn-Phong
-// 返回 vec2(diffuse, specular): diffuse=0~1环境+方向, specular=0~1镜面高光
+
+// Blinn-Phong光照: 漫反射 + 镜面高光
 vec2 computeDiffuseSpec(vec3 N) {
     float rollRad  = radians(uLightDir.x);
     float pitchRad = radians(uLightDir.y);
@@ -3749,17 +3888,15 @@ vec2 computeDiffuseSpec(vec3 N) {
     vec3 Lr = vec3(cr*Lbase.x - sr*Lbase.y, sr*Lbase.x + cr*Lbase.y, Lbase.z);
     float cp = cos(pitchRad), sp = sin(pitchRad);
     vec3 L = normalize(vec3(Lr.x, Lr.y*cp - Lr.z*sp, Lr.y*sp + Lr.z*cp));
-    float ambient = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0));
-    float dirAmt  = lStr * 0.70;
+    float ambient = mix(0.20, 0.40, clamp(lStr, 0.0, 1.0));
+    float dirAmt  = lStr * 0.75;
     float diff = max(0.0, dot(N, L));
     vec3 V = vec3(0.0, 0.0, 1.0);
     vec3 H = normalize(L + V);
-    float spec = pow(max(0.0, dot(N, H)), 32.0);
-    float diffuseLight = ambient + diff * dirAmt;
-    return vec2(diffuseLight, spec * lStr);
+    // 高指数=锐高光, 低指数=柔高光. 32=标准, 乘3倍亮度让高光明显
+    float spec = pow(max(0.0, dot(N, H)), 32.0) * 3.0;
+    return vec2(ambient + diff * dirAmt, spec * lStr);
 }
-
-vec3 domainWarp(vec3 p,float s){return p+s*vec3(fbm3(p),fbm3(p+17.1),fbm3(p+31.4));}
 vec3 blackbodyApprox(float t){
  t=clamp(t,0.0,1.0);
  vec3 c=mix(vec3(0.05,0.0,0.0),vec3(0.85,0.08,0.0),smoothstep(0.0,0.28,t));
@@ -4889,7 +5026,10 @@ void main(){
  if(atmosW < 0.002) discard;
  // 雨丝走全屏 FS; mesh 雨不画 (落地水花/水波也由全屏 rain FS 负责)
  if(vType==7u) discard;
- float endFade=smoothstep(0.0,0.1,vLifeRatio);
+  // v51: 双端淡入淡出 + 接近镜头淡出
+  float birthFade = smoothstep(0.0, 0.1, vLifeRatio);
+  float deathFade = smoothstep(0.0, 0.15, vLifeRatio);
+  float endFade = birthFade * deathFade * vNearFade;
  // 体积: 靠 dens 软边界消盒轮廓
  // 雪/雹/雾烟火: 只画朝向相机的壳体(防双层), 射线已从该面射入 → 翻面仍可见
  if(vType==6u||vType==7u||vType==9u||vType==10u||vType==11u||vType==12u||vType==14u||vType==15u){
@@ -4939,16 +5079,18 @@ void main(){
       }
        float a = (0.30 + 0.10*wingU) * vColor.a * endFade * atmosW;
        vec3 col = vec3(0.85, 0.88, 0.80) * (1.0 - vein*0.6);
-       // v44: 法线光照
+       // v49: 法线光照 — 几何面法线+程序化微法线
        vec2 bUV = vec2(wingU, vUV.y);
-       vec3 N = proceduralNormal(bUV, vSeed, 30.0, 20.0, 2.0, 0.3);
+       vec3 Ng = computeGeoNormal();
+       vec3 Nt = proceduralNormal(bUV, vSeed, 30.0, 20.0, 2.0, 0.3);
+       vec3 N = perturbNormal(Ng, Nt);
        vec2 ds = computeDiffuseSpec(N);
        col *= ds.x;
        col += vec3(0.95, 0.95, 0.90) * ds.y * 0.5;
        if(vAtlasColor == 0) col = mix(col, vColor.rgb*0.8, 0.3);
        a *= (1.0 - vein*0.2);
        if(a < 0.005) discard;
-       // v44: 逐像素法线菲涅耳
+       // v49: 逐像素法线菲涅耳
        col = applyFresnelScatterN(col, N);
        fragColor = vec4(col*a, a);
        return;
@@ -5061,41 +5203,44 @@ void main(){
          vec3 fairyCol = fshsl(hue2, 0.7, 0.7) * fairyGlow * 0.4;
          col += fairyCol;
         }
-         // === v44: 真正的Normal Map光照 — 法线→漫反射+镜面高光 ===
-         // 不再把噪音贴到颜色上, 而是用法线扰动方向光照的N·L和N·H
-         // === v44: 真正的Normal Map光照 — 法线→漫反射+镜面高光 ===
-         {
-             float ps = 40.0, ws = 30.0, ww = 0.6;
-             if(isv == 4) { ps = 50.0; ws = 35.0; }
-             else if(isv == 5) { ps = 30.0; ws = 20.0; ww = 0.3; }
-             else if(isv == 6 || isv == 7) { ps = 60.0; ws = 45.0; ww = 0.5; }
-             vec3 N = proceduralNormal(wingUV, vSeed, ps, ws, 2.0, ww);
-             vec2 ds = computeDiffuseSpec(N);
-             col *= ds.x;                              // 漫反射: 真实N·L光照
-             col += vec3(1.0, 0.97, 0.92) * ds.y * 0.6; // 镜面高光: 基于N·H
+          // === v49: Normal Map光照 — 几何面法线+程序化微法线 → 漫反射+高光+菲涅耳 ===
+          // Phase8: 法线 = 几何法线 + proceduralNormal微法线 (正确TBN)
+          vec3 wingN;
+          {
+              vec3 Ng = vNormalVS;  // VS传递的视图空间几何法线
+              float ps = 40.0, ws = 30.0, ww = 0.6;
+              if(isv == 4) { ps = 50.0; ws = 35.0; }
+              else if(isv == 5) { ps = 30.0; ws = 20.0; ww = 0.3; }
+              else if(isv == 6 || isv == 7) { ps = 60.0; ws = 45.0; ww = 0.5; }
+              vec3 Nt = proceduralNormal(wingUV, vSeed, ps, ws, 4.0, ww);
+              wingN = perturbNormal(Ng, Nt);
+          }
+          {
+              vec2 ds = computeDiffuseSpec(wingN);
+              col *= ds.x;                                // 漫反射: 真实N·L光照
+              col += vec3(1.0, 0.97, 0.92) * ds.y * 0.6;  // 镜面高光: 基于N·H
+          }
+          // 发光在光照之后叠加 (光照=0时发光仍可见!)
+          if(vGlow > 0.01){
+              col += tc.rgb * vGlow * 1.2;
+              col += vec3(vGlow * 0.25);
+          }
+          // 闪烁(发光种类)
+          if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
+          // 逐像素法线菲涅耳散射 (复用同一法线)
+          col = applyFresnelScatterN(col, wingN);
+         // 透明翅膀(蜻蜓/豆娘/蜜蜂): 菲涅耳增加边缘不透明度(薄膜干涉反射)
+         bool opaqueWing = (isv<=3 || isv==5 || isv==8 || isv==9);
+         if(!opaqueWing && uFresnel.w > 0.001){
+             float ndv = clamp(dot(wingN, vec3(0.0,0.0,1.0)), 0.0, 1.0);
+             float edgeF = pow(1.0 - ndv, 2.0);
+             a = clamp(a + edgeF * uFresnel.w * 0.3, 0.0, 1.0);
          }
-         // v44: 发光在光照之后叠加 (光照=0时发光仍可见!)
-         if(vGlow > 0.01){
-             col += tc.rgb * vGlow * 1.2;
-             col += vec3(vGlow * 0.25);
+         if(opaqueWing){
+          fragColor = vec4(col, 1.0);
+         } else {
+          fragColor = vec4(col * a, a);
          }
-         // v44: 闪烁(发光种类)
-         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
-         // v44: 逐像素法线菲涅耳散射 (复用同一法线)
-         {
-             float ps = 40.0, ws = 30.0, ww = 0.6;
-             if(isv == 4) { ps = 50.0; ws = 35.0; }
-             else if(isv == 5) { ps = 30.0; ws = 20.0; ww = 0.3; }
-             else if(isv == 6 || isv == 7) { ps = 60.0; ws = 45.0; ww = 0.5; }
-             vec3 Nf = proceduralNormal(wingUV, vSeed, ps, ws, 2.0, ww);
-             col = applyFresnelScatterN(col, Nf);
-         }
-        bool opaqueWing = (isv<=3 || isv==5 || isv==8 || isv==9);
-        if(opaqueWing){
-         fragColor = vec4(col, 1.0);
-        } else {
-         fragColor = vec4(col * a, a);
-        }
         return;
        return;
       } else if(utag >= 5.0) {
@@ -5149,17 +5294,17 @@ void main(){
              float furMask = furN1*0.6 + furN2*0.4;
              bodyCol = mix(bodyCol, vec3(0.16, 0.12, 0.08), furMask*0.20);
            }
-              // v44: 身体法线光照 — 漫反射+高光
-              {
-                  vec3 N = proceduralNormal(vec2(bodyPos, vUV.y), vSeed, 35.0, 25.0, 1.5, 0.3);
-                  vec2 ds = computeDiffuseSpec(N);
-                  bodyCol *= ds.x;
-                  bodyCol += vec3(0.9, 0.85, 0.75) * ds.y * 0.4;
-                  // v44: 发光在光照之后叠加
-                  if(vGlow>0.01) bodyCol += vec3(0.1,0.06,0.15) * vGlow * 1.5;
-                  // v44: 逐像素法线菲涅耳
-                  bodyCol = applyFresnelScatterN(bodyCol, N);
-              }
+               // v49: 身体法线光照 — 几何面法线+程序化微法线
+               {
+                   vec3 Ng = computeGeoNormal();
+                   vec3 Nt = proceduralNormal(vec2(bodyPos, vUV.y), vSeed, 35.0, 25.0, 1.5, 0.3);
+                   vec3 N = perturbNormal(Ng, Nt);
+                   vec2 ds = computeDiffuseSpec(N);
+                   bodyCol *= ds.x;
+                   bodyCol += vec3(0.9, 0.85, 0.75) * ds.y * 0.4;
+                   if(vGlow>0.01) bodyCol += vec3(0.1,0.06,0.15) * vGlow * 1.5;
+                   bodyCol = applyFresnelScatterN(bodyCol, N);
+               }
           } else {
           // 自定义颜色模式
           bodyCol=vColor.rgb*(0.6+vLight*0.4);
@@ -5314,16 +5459,17 @@ void main(){
       col=vColor.rgb*(0.3+texLum*0.7);
       col=mix(col,tc.rgb*vColor.rgb*1.8,0.25);
   }
-   // v44: 叶/瓣/纸 Normal Map — 真实法线光照
+   // v49: 叶/瓣/纸 Normal Map — 几何面法线+程序化微法线
    if(vType==0u || vType==1u) {
        float ps = (vType==0u) ? 20.0 : 25.0;
        float ws = (vType==0u) ? 15.0 : 18.0;
        float ww = (vType==0u) ? 0.4 : 0.5;
-       vec3 N = proceduralNormal(uv, vSeed, ps, ws, 2.5, ww);
+       vec3 Ng = computeGeoNormal();
+       vec3 Nt = proceduralNormal(uv, vSeed, ps, ws, 2.5, ww);
+       vec3 N = perturbNormal(Ng, Nt);
        vec2 ds = computeDiffuseSpec(N);
        col *= ds.x;
        col += vec3(1.0, 0.98, 0.95) * ds.y * 0.45;
-       // 发光在光照后
        if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}
        col = applyFresnelScatterN(col, N);
    } else {

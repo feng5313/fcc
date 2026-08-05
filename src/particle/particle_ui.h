@@ -221,11 +221,13 @@ public:
     void setTestVfx(float a, float b, float c) { testVfxA_ = a; testVfxB_ = b; testVfxC_ = c; }
     void setTestLight(float roll, float pitch, float str) { testLightRoll_ = roll; testLightPitch_ = pitch; testLightStr_ = str; }
     void setTestTime(float t) { testEnvTime_ = t; }
+    void setTestFresnel(float r, float g, float b, float str) { testFresR_ = r; testFresG_ = g; testFresB_ = b; testFresStr_ = str; testFresEn_ = true; }
     void clearTestOverrides() {
         testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
         testLightRoll_ = -999.0f; testLightPitch_ = -999.0f; testLightStr_ = -1.0f;
         testEnvTime_ = -1.0f;
         testSeed_ = -1;
+        testFresEn_ = false;
     }
     void setTestSeed(int seed) { testSeed_ = seed; }
 
@@ -332,6 +334,8 @@ private:
     float testLightRoll_ = -999.0f, testLightPitch_ = -999.0f, testLightStr_ = -1.0f;
     float testEnvTime_ = -1.0f;
     int testSeed_ = -1;
+    bool testFresEn_ = false;
+    float testFresR_ = 0, testFresG_ = 0, testFresB_ = 0, testFresStr_ = 0;
 
     // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
     bool pendingKillAll_ = false;  // 需要killAllParticles

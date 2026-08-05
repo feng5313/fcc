@@ -2217,12 +2217,11 @@ int main(int argc, char **argv) {
             float tOpen = calcOpenTime(v);
             // 展开
             std::vector<unsigned char> openPx;
-            renderInsect(openPx, v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tOpen);
+            renderInsect(openPx, v, -1.0f, 0.95f, 350.0f, vfxA, 0.6f, tOpen);
             PixelStats openStats = analyzePixels(openPx.data(), kW, kH);
             float openW = openStats.bboxMaxX - openStats.bboxMinX + 1;
-
             // 折叠
-            renderInsect(foldPxAll[v], v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tFold);
+            renderInsect(foldPxAll[v], v, -1.0f, 0.95f, 350.0f, vfxA, 0.6f, tFold);
             PixelStats foldStats = analyzePixels(foldPxAll[v].data(), kW, kH);
             float foldW = foldStats.bboxMaxX - foldStats.bboxMinX + 1;
 
@@ -2515,6 +2514,65 @@ int main(int argc, char **argv) {
           AT_WARN(fantasyLum >= normalLum * 0.8f, "H:虚幻昆虫亮度不低于普通(>=80%)");
         }
 
+
+        // ================================================================
+        // 测试I: Normal Map + 菲涅耳散射开/关对比
+        // 对比开启菲涅耳(颜色+强度)与关闭时的渲染差异
+        // 验证: 1)菲涅耳开启后亮度变化可见 2)normal map产生各向异性高光
+        // ================================================================
+        logBoth2("\n=== 测试I: Normal Map + 菲涅耳散射开/关对比 ===\n");
+        logBoth2("    验证: 菲涅耳开启→亮度变化, normal map→高光各向异性\n\n");
+        {
+          for (int v = 0; v < 10; v++) {
+            // 菲涅耳各向异性: 固定光照角度, 检测菲涅耳ON后逐像素颜色变化的方差
+            // 均匀变色: 所有像素变化量差不多 → 变化量的方差≈0
+            // 各向异性(normal map有效): 不同像素因法线不同→变化量不同→方差大
+            auto renderWith = [&](std::vector<unsigned char>& buf, float fresStr, float lRoll) {
+                buf.assign(kW * kH * 4, 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestSeed(42);
+                particles::g_particleUI->setTestVfx(vfxA, 0.6f, 0.5f);
+                particles::g_particleUI->setTestTime(0.401f);
+                if (fresStr > 0) particles::g_particleUI->setTestFresnel(0.529f, 0.808f, 0.922f, fresStr);
+                if (lRoll >= 0) particles::g_particleUI->setTestLight(lRoll, 30.0f, 1.5f);
+                particles::g_particleUI->renderSingleParticleToPixels(
+                    buf.data(), kW, kH, 16, insectBase + v, -1.0f, 0.95f, 500.0f, 0.0f, 0.0f);
+            };
+            std::vector<unsigned char> offPx, onPx;
+            renderWith(offPx, 0, -1);
+            renderWith(onPx, 1.0f, 45.0f);
+            particles::g_particleUI->clearTestOverrides();
+            float pxDiff = pixelDiff(offPx, onPx, kW, kH);
+            // 计算每个可见像素的颜色变化量, 然后求变化量的方差
+            std::vector<float> changes;
+            changes.reserve(kW * kH / 4);
+            float meanChange = 0;
+            for (int i = 0; i < kW*kH*4; i += 4) {
+                if (offPx[i+3] < 10) continue;
+                float dR = fabsf((int)onPx[i] - (int)offPx[i]) / 255.0f;
+                float dG = fabsf((int)onPx[i+1] - (int)offPx[i+1]) / 255.0f;
+                float dB = fabsf((int)onPx[i+2] - (int)offPx[i+2]) / 255.0f;
+                float chg = (dR + dG + dB) / 3.0f;
+                changes.push_back(chg);
+                meanChange += chg;
+            }
+            float variance = 0;
+            if (!changes.empty()) {
+                meanChange /= changes.size();
+                for (float c : changes) variance += (c - meanChange) * (c - meanChange);
+                variance /= changes.size();
+            }
+            // variance接近0 = 均匀变色; variance大 = 各像素变化不同(各向异性)
+            logBoth2("  [%s] 菲涅耳差=%.6f 均变化=%.4f 变化方差=%.6f (%s)\n",
+              insectNames[v], pxDiff, meanChange, variance,
+              variance > 0.0001f ? "各向异性" : "均匀变色");
+            { char nm[128]; snprintf(nm, sizeof(nm), "I:菲涅耳%s像素差>0.001", insectNames[v]);
+              AT_CHECK(pxDiff > 0.001f, nm); }
+            // 各向异性: 逐像素变化量的方差>0.0001 (非均匀变色)
+            { char nm[128]; snprintf(nm, sizeof(nm), "I:菲涅耳各向异性%s变化方差>0.0001 (%.6f)", insectNames[v], variance);
+              AT_CHECK(variance > 0.0001f, nm); }
+          }
+        }
         // ── 汇总 ──
         logBoth2("\n========== 验收汇总 ==========\n");
         logBoth2("[汇总] PASS=%d WARN=%d FAIL=%d\n", nPass, nWarn, nFail);
