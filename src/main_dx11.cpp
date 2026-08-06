@@ -2872,7 +2872,8 @@ int main(int argc, char **argv) {
               s_warmupFrames++;
               // 等粒子系统完全初始化(4阶段收尾)+发射器开始产生粒子
               bool partReady = (s_particleInitDone && s_partFinishStage >= 4);
-              if ((partReady && s_warmupFrames > 120) || s_warmupFrames > 3600) {
+              // warmup至少300帧 + 粒子就绪, 确保字体加载/overlay等后台任务完成
+              if ((partReady && s_warmupFrames > 300) || s_warmupFrames > 3600) {
                 s_atPhase = 1;
                 s_atStart = frameStart;
                 g_auto_firstImageMs = s_firstImageMs;

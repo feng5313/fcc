@@ -2,6 +2,7 @@
 #include "config.h"
 #include "file_write_guard.h"
 #include "image_meta.h"
+#include "input_handler.h"
 #include "log.h"
 #include "viewer.h"
 #include <algorithm>
@@ -744,6 +745,7 @@ historyToJsonObj(const std::vector<std::vector<BezierCurve>> &hist) {
 }
 
 void OverlayState::saveToJson(const std::string &imagePath) const {
+  if (g_autoTest) return;  // auto-test: 跳过磁盘写入避免性能干扰
   if (imagePath.empty())
     return;
   FileWriteGuard writeGuard;

@@ -826,9 +826,10 @@ void ParticleSystem::uploadEmitterData() {
     static int s_uploadDiagFrame = 0;
     static double s_lastDiagTime = 0;
     s_uploadDiagFrame++;
-    bool verboseDiag = (s_uploadDiagFrame <= 20);
-    // 姣忕鎵撳嵃涓€娆?浣跨敤鐜鏃堕棿)
-    if (env_.time - s_lastDiagTime > 1.0) {
+    extern bool g_autoTest;
+    bool verboseDiag = false;
+    if (!g_autoTest) verboseDiag = (s_uploadDiagFrame <= 20);
+    if (!g_autoTest && env_.time - s_lastDiagTime > 1.0) {
         s_lastDiagTime = env_.time;
         verboseDiag = true;
     }
