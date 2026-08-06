@@ -10,6 +10,7 @@
 // libwebp — WebP 解码
 #include "webp/decode.h"
 #include "webp/encode.h"
+#include "webp/demux.h"
 
 #include <algorithm>
 #include <cmath>
@@ -330,6 +331,52 @@ PixelData decodeWebP(const std::string& path) {
 
     uint8_t* rgba = WebPDecodeRGBA(fdata.data(), fdata.size(), &w, &h);
     if (!rgba) {
+        // 可能是 Animated WebP (VP8X) — WebPDecodeRGBA 不支持
+        // 用 WebPDemux 取第一帧解码
+        WebPData wd;
+        wd.bytes = fdata.data();
+        wd.size = fdata.size();
+        WebPDemuxer* demux = WebPDemux(&wd);
+        if (demux) {
+            uint32_t canvasW = WebPDemuxGetI(demux, WEBP_FF_CANVAS_WIDTH);
+            uint32_t canvasH = WebPDemuxGetI(demux, WEBP_FF_CANVAS_HEIGHT);
+            WebPIterator iter;
+            if (WebPDemuxGetFrame(demux, 1, &iter)) {
+                int fw = 0, fh = 0;
+                // 解码第一帧的 fragment
+                uint8_t* frameData = WebPDecodeRGBA(iter.fragment.bytes,
+                                                    iter.fragment.size, &fw, &fh);
+                if (frameData) {
+                    // 合成到画布（第一帧通常占满画布，但为安全起见做合成）
+                    w = (int)canvasW;
+                    h = (int)canvasH;
+                    auto buf = std::make_shared<std::vector<uint8_t>>((size_t)w * h * 4, 0);
+                    // 将帧合成到画布
+                    int xOff = iter.x_offset;
+                    int yOff = iter.y_offset;
+                    for (int y = 0; y < fh && yOff + y < h; y++) {
+                        for (int x = 0; x < fw && xOff + x < w; x++) {
+                            size_t srcOff = ((size_t)y * fw + x) * 4;
+                            size_t dstOff = ((size_t)(yOff + y) * w + (xOff + x)) * 4;
+                            (*buf)[dstOff + 0] = frameData[srcOff + 0];
+                            (*buf)[dstOff + 1] = frameData[srcOff + 1];
+                            (*buf)[dstOff + 2] = frameData[srcOff + 2];
+                            (*buf)[dstOff + 3] = frameData[srcOff + 3];
+                        }
+                    }
+                    WebPFree(frameData);
+                    result.pixels = buf;
+                    result.w = w;
+                    result.h = h;
+                    result.origW = w;
+                    result.origH = h;
+                    dbgPrint("[解码] WebP(animated frame1): %dx%d (%s)\n", w, h, path.c_str());
+                }
+                WebPDemuxReleaseIterator(&iter);
+            }
+            WebPDemuxDelete(demux);
+            if (result.pixels) return result;
+        }
         dbgPrint("[解码] WebP: 解码失败 %s\n", path.c_str());
         return result;
     }

@@ -345,7 +345,7 @@ void showImage(int idx) {
 #endif
 
         v.isVideo = false;
-        v.isAnimatedGif = true;
+        v.isAnimatedGif = false;  // GIF 不走 mpv，不设此标志
         v.isMusic = false;
         v.pendingVideoInit = false;
         v.currentSource = newSource;
