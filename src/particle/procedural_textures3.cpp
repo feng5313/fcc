@@ -272,6 +272,8 @@ Texture generateCrack(const CrackParams& p) {
     std::vector<Item> items;
     items.reserve(count);
     for (int i = 0; i < count; i++) {
+        // 跳过0x0纹理(从atlas移除的类型: 闪电/蒸汽/烟雾/蒲公英等)
+        if (textures[i].width <= 0 || textures[i].height <= 0) continue;
         items.push_back({i, textures[i].width + padding * 2,
                          textures[i].height + padding * 2});
     }
@@ -325,6 +327,11 @@ Texture generateCrack(const CrackParams& p) {
 
     for (int i = 0; i < count; i++) {
         const Texture& src = textures[i];
+        // 跳过0x0纹理(从atlas移除的类型)
+        if (src.width <= 0 || src.height <= 0) {
+            atlas.entries.push_back(AtlasEntry{}); // 占位，保持索引对齐
+            continue;
+        }
         int px = posX[i] + padding;
         int py = posY[i] + padding;
 

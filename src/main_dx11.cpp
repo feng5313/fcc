@@ -309,7 +309,8 @@ int main(int argc, char **argv) {
     bool skipDevice = false;
     for (int i = 1; i < argc; i++) {
       if (!strcmp(argv[i], "--gen-shader-cache") ||
-          !strcmp(argv[i], "--gen-gl-shader-cache")) { skipDevice = true; break; }
+          !strcmp(argv[i], "--gen-gl-shader-cache") ||
+          !strcmp(argv[i], "--dump-atlas")) { skipDevice = true; break; }
     }
     if (!skipDevice)
       dx11CreateDeviceAsync();
@@ -588,6 +589,42 @@ int main(int argc, char **argv) {
   }
 #endif
 
+  // --dump-atlas: 快速导出粒子atlas贴图 (不走窗口/渲染循环)
+  {
+    bool wantDump = false;
+    for (int i = 1; i < argc; i++) {
+      if (!strcmp(argv[i], "--dump-atlas")) { wantDump = true; break; }
+    }
+    if (wantDump) {
+    cliPrint("导出粒子atlas贴图 → temp\\tex.png\n");
+    if (glfwInit()) {
+      glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+      glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+      glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+      glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+      GLFWwindow* gw = glfwCreateWindow(16, 16, "dump_atlas", nullptr, nullptr);
+      if (gw) {
+        glfwMakeContextCurrent(gw);
+        if (imgl3wInit() == 0) {
+          if (particles::initParticleTextures()) {
+            particles::saveAtlasToPNG("temp\\tex.png");
+            cliPrint("atlas导出完成 → temp\\tex.png\n");
+          } else {
+            cliPrint("ERROR: initParticleTextures 失败\n");
+          }
+          if (particles::g_particleTextures) {
+            delete particles::g_particleTextures;
+            particles::g_particleTextures = nullptr;
+          }
+        }
+        glfwMakeContextCurrent(nullptr);
+        glfwDestroyWindow(gw);
+      }
+      glfwTerminate();
+    }
+    fccForceExitNow(0);
+    }
+  } // dump-atlas
   // --gen-gl-shader-cache [目录]: 仅预编译 GL 端粒子 shader
   // (与 --gen-shader-cache 中的 GL 段等价, 但跳过 HLSL, 用于单独刷新 GL cache)
   for (int i = 1; i < argc; i++) {
@@ -1363,12 +1400,6 @@ int main(int argc, char **argv) {
       if (s_partWantPanel.exchange(false) &&
           particles::g_particleUI && !particles::g_particleUI->isUIVisible())
         particles::g_particleUI->toggleUI();
-
-      // auto-test或dump-atlas模式: 粒子纹理初始化完成后导出atlas贴图
-      if ((dumpAtlas || autoTest) && particles::g_particleTextures) {
-        particles::saveAtlasToPNG("temp\\tex.png");
-        dbgPrint("[fcc] atlas已导出到 temp/tex.png\n");
-      }
 
       dbgPrint("[fcc] 异步收尾完成 (%.1fms)\n",
                (platformGetTime() - t0) * 1000.0);
@@ -2894,6 +2925,8 @@ int main(int argc, char **argv) {
             static double s_sum3D = 0, s_sumPresent = 0, s_sumPhys = 0, s_sumUI = 0;
             static double s_sumPump = 0, s_sumHit = 0, s_sumInput = 0, s_sumPre = 0;
             static double s_sumPlugin = 0, s_sumNav = 0;
+            static double s_minPresentMs = 1e9, s_maxPresentMs = 0;
+            static int s_presentUnder01 = 0; // present < 0.1ms 的帧数
             const int kTotalFrames = 300;
             s_benchFrame++;
             s_sumFrameMs += frameMs;
@@ -2903,6 +2936,11 @@ int main(int argc, char **argv) {
             s_sumMesh += tMesh * 1000.0; s_sumPart += tPart * 1000.0;
             s_sumImGui += tImGui * 1000.0; s_sum3D += t3D * 1000.0;
             s_sumPresent += tPresent * 1000.0; s_sumPhys += tPhysics * 1000.0;
+            { double pm = tPresent * 1000.0;
+              if (pm < s_minPresentMs) s_minPresentMs = pm;
+              if (pm > s_maxPresentMs) s_maxPresentMs = pm;
+              if (pm < 0.1) s_presentUnder01++;
+            }
             s_sumUI += tUI * 1000.0;
             s_sumPump += tPump * 1000.0; s_sumHit += tHit * 1000.0;
             s_sumInput += tInput * 1000.0; s_sumPre += tPre * 1000.0;
@@ -2947,6 +2985,8 @@ int main(int argc, char **argv) {
               logBoth("imgui:    %.3f\n", s_sumImGui / kTotalFrames);
               logBoth("3D total: %.3f\n", s_sum3D / kTotalFrames);
               logBoth("present:  %.3f\n", s_sumPresent / kTotalFrames);
+              logBoth("present min/max: %.3f / %.3f\n", s_minPresentMs, s_maxPresentMs);
+              logBoth("present <0.1ms frames: %d/%d\n", s_presentUnder01, kTotalFrames);
               double otherMs = avgMs - (s_sumUI + s_sumPhys + s_sumMesh + s_sumPart + s_sumImGui + s_sum3D + s_sumPresent
                                + s_sumPump + s_sumHit + s_sumInput + s_sumPre + s_sumPlugin + s_sumNav) / kTotalFrames;
               logBoth("\n--- Detailed Timing (ms avg) ---\n");

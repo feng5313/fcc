@@ -181,7 +181,7 @@ float getPetalSizeScale(int variantIndex) {
 }
 
 static void fillPetalParams(int i, ptex::PetalParams& pp) {
-    pp.width = 512; pp.height = 512;
+    pp.width = 128; pp.height = 128;
     pp.seed = i + 1;
     pp.aspectRatio = getPetalAspect(i);
     // 经典默认色: 玫瑰红 / 樱花白粉 / 玉兰白 / 腊梅黄 …
@@ -321,28 +321,44 @@ bool ParticleTextureManager::init() {
 static struct { int w, h; } s_slotDims[TEX_COUNT];
 
 static void initSlotDims() {
-    // 全部贴图分辨率至少 256×256 (非方图时两边均 ≥256)
-    for (int i = 0; i < TEX_LEAF_COUNT; i++) s_slotDims[TEX_LEAF_BASE + i] = {512, 512};
-    for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {512, 512};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_DAND_BASE + i] = {256, 256};
+    memset(s_slotDims, 0, sizeof(s_slotDims)); // 默认0x0(不放入atlas)
+    // 树叶/花瓣: 128x128 (风主指示#5564)
+    for (int i = 0; i < TEX_LEAF_COUNT; i++) s_slotDims[TEX_LEAF_BASE + i] = {128, 128};
+    for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {128, 128};
+    // 蒲公英: 纯3D mesh, 不需要纹理 (风主指示)
+    // for DAND: 0x0 → 从atlas移除
+    // 纸片: 256x256
     for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {256, 256};
+    // 火星/萤火虫: 256x256
     for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {256, 256};
     for (int i = 0; i < 10; i++) s_slotDims[TEX_FLY_BASE + i] = {256, 256};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_SNOW_BASE + i] = {256, 256};
+    // 雪花: 64x64 (风主指示)
+    for (int i = 0; i < TEX_SNOW_COUNT; i++) s_slotDims[TEX_SNOW_BASE + i] = {64, 64};
+    // 雨滴: 256x512
     for (int i = 0; i < 10; i++) s_slotDims[TEX_RAIN_BASE + i] = {256, 512};
+    // 冰雹: 256x256
     for (int i = 0; i < 10; i++) s_slotDims[TEX_HAIL_BASE + i] = {256, 256};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_LIGHT_BASE + i] = {256, 512};
+    // 闪电: 实时生成, 从atlas删除 (风主指示)
+    // for LIGHT: 0x0 → 从atlas移除
+    // 火焰: 256x384
     for (int i = 0; i < 10; i++) s_slotDims[TEX_FIRE_BASE + i] = {256, 384};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_STEAM_BASE + i] = {256, 256};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_SMOKE_BASE + i] = {256, 256};
+    // 蒸汽/烟雾: 体积特效, 从atlas删除 (风主指示)
+    // for STEAM: 0x0 → 从atlas移除
+    // for SMOKE: 0x0 → 从atlas移除
+    // 烟花: 64x64
     for (int i = 0; i < 10; i++) s_slotDims[TEX_FW_BASE + i] = {64, 64};
+    // 静态效果
     s_slotDims[TEX_LASER] = {256, 512};
     s_slotDims[TEX_INK] = {256, 256};
     s_slotDims[TEX_WATER] = {256, 256};
     s_slotDims[TEX_FROST] = {256, 256};
     s_slotDims[TEX_CRACK] = {256, 256};
     s_slotDims[TEX_PERLIN] = {256, 256};
-    for (int i = 0; i < TEX_INSECT_COUNT; i++) s_slotDims[TEX_INSECT_BASE + i] = {256, 512};
+    // 昆虫翅膀: 256x512, variant 2/3共用variant 1的纹理(shader重定向), 不单独生成
+    for (int i = 0; i < TEX_INSECT_COUNT; i++) {
+        if (i == 2 || i == 3) continue; // 蝴蝶去重
+        s_slotDims[TEX_INSECT_BASE + i] = {256, 512};
+    }
 }
 
 void ParticleTextureManager::computeLayout() {
@@ -398,7 +414,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
 
     // === 10种树叶 (0-9) ===
     if (slot >= TEX_LEAF_BASE && slot < TEX_LEAF_BASE + TEX_LEAF_COUNT) {
-        ptex::LeafParams lp; lp.width=512; lp.height=512;
+        ptex::LeafParams lp; lp.width=128; lp.height=128;
         int i = slot - TEX_LEAF_BASE;
         lp.seed=i+1; lp.aspectRatio=0.5f; lp.serration=0.1f; lp.veins=6;
         switch(i) {
@@ -421,8 +437,8 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         fillPetalParams(slot - TEX_PETAL_BASE, pp);
         out = ptex::generatePetal(pp); return;
     }
-    // === 10种蒲公英 (23-32) ===
-    if (slot >= TEX_DAND_BASE && slot < TEX_DAND_BASE + 10) { out = ptex::generateDandelionVariant(slot-TEX_DAND_BASE, baseSeed); return; }
+    // 蒲公英: 纯3D mesh, 不生成atlas纹理 (风主指示)
+    if (slot >= TEX_DAND_BASE && slot < TEX_DAND_BASE + 10) { return; }
     // === 10种纸片 (33-42) ===
     if (slot >= TEX_PAPER_BASE && slot < TEX_PAPER_BASE + 10) {
         ptex::PaperParams pa; pa.width=256; pa.height=256; pa.seed=slot-TEX_PAPER_BASE+1;
@@ -445,22 +461,16 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     if (slot >= TEX_RAIN_BASE && slot < TEX_RAIN_BASE + 10) { out = ptex::generateRainVariant(slot-TEX_RAIN_BASE, baseSeed); return; }
     // === 10种冰雹 (83-92) ===
     if (slot >= TEX_HAIL_BASE && slot < TEX_HAIL_BASE + 10) { out = ptex::generateHailVariant(slot-TEX_HAIL_BASE, baseSeed); return; }
-    // === 10种闪电 (93-102) ===
-    if (slot >= TEX_LIGHT_BASE && slot < TEX_LIGHT_BASE + 10) {
-        int i=slot-TEX_LIGHT_BASE; ptex::LightningParams lp; lp.width=256; lp.height=512; lp.seed=baseSeed+i*7; lp.jaggedness=0.4f+i*0.08f; lp.branches=2+i; lp.glowWidth=2.0f+i*0.3f;
-        out = ptex::generateLightning(lp); return;
-    }
+    // 闪电: 实时生成, 不放入atlas (风主指示)
+    if (slot >= TEX_LIGHT_BASE && slot < TEX_LIGHT_BASE + 10) { return; }
     // === 10种火焰 (103-112) ===
     if (slot >= TEX_FIRE_BASE && slot < TEX_FIRE_BASE + 10) {
         int i=slot-TEX_FIRE_BASE; ptex::FireParams fp; fp.width=256; fp.height=384; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f;
         out = ptex::generateFire(fp); return;
     }
-    // === 10种蒸汽 (113-122) ===
-    if (slot >= TEX_STEAM_BASE && slot < TEX_STEAM_BASE + 10) {
-        out = ptex::generateSteamVariant(slot - TEX_STEAM_BASE, baseSeed); return;
-    }
-    // === 10种烟雾 (123-132) ===
-    if (slot >= TEX_SMOKE_BASE && slot < TEX_SMOKE_BASE + 10) { out = ptex::generateSmokeVariant(slot-TEX_SMOKE_BASE, baseSeed); return; }
+    // 蒸汽/烟雾: 体积特效, 不放入atlas (风主指示)
+    if (slot >= TEX_STEAM_BASE && slot < TEX_STEAM_BASE + 10) { return; }
+    if (slot >= TEX_SMOKE_BASE && slot < TEX_SMOKE_BASE + 10) { return; }
     // === 10种烟花 (133-142) ===
     if (slot >= TEX_FW_BASE && slot < TEX_FW_BASE + 10) { out = ptex::generateFireworkVariant(slot-TEX_FW_BASE, baseSeed); return; }
     // === 静态效果 (143-148) ===
@@ -474,7 +484,11 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     }
     // === 10种昆虫 (148-157) ===
     if (slot >= TEX_INSECT_BASE && slot < TEX_INSECT_BASE + TEX_INSECT_COUNT) {
-        out = ptex::generateInsectVariant(slot - TEX_INSECT_BASE, baseSeed); return;
+        // 蝴蝶去重: variant 1/2/3共用同一纹理(slot 149), shader中已重定向
+        // variant 2/3(slot 150/151)不生成纹理, 避免atlas中3份重复
+        int vi = slot - TEX_INSECT_BASE;
+        if (vi == 2 || vi == 3) { return; }
+        out = ptex::generateInsectVariant(vi, baseSeed); return;
     }
 }
 
@@ -563,13 +577,14 @@ void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
             generateSlotPixels(slot, tex);
             if (tex.valid() && slot < (int)atlas_.entries.size()) {
                 const auto& e = atlas_.entries[slot];
-                for (int y = 0; y < tex.height; y++) {
-                    memcpy(atlas_.texture.pixel(e.x, e.y + y), tex.pixel(0, y), tex.width * 4);
+                int copyW = std::min(tex.width, e.w);
+                int copyH = std::min(tex.height, e.h);
+                for (int y = 0; y < copyH; y++) {
+                    memcpy(atlas_.texture.pixel(e.x, e.y + y), tex.pixel(0, y), copyW * 4);
                 }
             }
             slotGenerated_[slot] = true;
         }
-        // 强制重新排队上传: flush 可能把未生成的空槽标成 uploaded
         slotUploaded_[slot] = false;
         pendingUploadStart_ = std::min(pendingUploadStart_, slot);
         pendingUploadEnd_ = std::max(pendingUploadEnd_, slot + 1);
