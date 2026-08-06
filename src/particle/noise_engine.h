@@ -247,8 +247,49 @@ struct VoronoiResult {
     float cellY;  // 特征点y
 };
 
+// 环形(Toroidal) Voronoi: 在 gridN×gridN 网格上做平铺连续采样
+// 坐标 x,y ∈ [0, gridN), 越界自动环绕 → 纹理上下左右无缝平铺
+inline VoronoiResult voronoi2DTiled(float x, float y, int gridN,
+                                    uint32_t seed = 42, float jitter = 1.0f) {
+    VoronoiResult r = {1e10f, 1e10f, 0, 0, 0};
+    int cx = (int)floor(x);
+    int cy = (int)floor(y);
+    auto wrap = [gridN](int v) { return ((v % gridN) + gridN) % gridN; };
+
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            int wcx = wrap(cx + dx);
+            int wcy = wrap(cy + dy);
+            uint32_t h = (uint32_t)(wcx * 374761393u + wcy * 668265263u + seed);
+            h = (h ^ (h >> 13)) * 1274126177u;
+            // 特征点在环形空间中的位置
+            float ppx = (float)wcx + hash01(h) * jitter;
+            float ppy = (float)wcy + hash01(h * 13 + 3) * jitter;
+            // 环形距离: 找最短的环绕路径
+            float ddx = ppx - x, ddy = ppy - y;
+            // 考虑平移副本: 如果距离超过gridN/2, 从另一侧环绕
+            if (ddx >  gridN * 0.5f) ddx -= gridN;
+            if (ddx < -gridN * 0.5f) ddx += gridN;
+            if (ddy >  gridN * 0.5f) ddy -= gridN;
+            if (ddy < -gridN * 0.5f) ddy += gridN;
+            float d = sqrtf(ddx * ddx + ddy * ddy);
+            if (d < r.f1) {
+                r.f2 = r.f1;
+                r.f1 = d;
+                r.cellX = ppx;
+                r.cellY = ppy;
+            } else if (d < r.f2) {
+                r.f2 = d;
+            }
+        }
+    }
+    r.edge = r.f2 - r.f1;
+    return r;
+}
+
 inline VoronoiResult voronoi2D(float x, float y, float density = 1.0f,
                                uint32_t seed = 42) {
+
     VoronoiResult r = {1e10f, 1e10f, 0, 0, 0};
     int cx = (int)floor(x * density);
     int cy = (int)floor(y * density);

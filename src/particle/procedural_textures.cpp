@@ -71,12 +71,19 @@ Texture generateWorleyCycle(int w, int h, uint32_t seed,
         float fy = (float)(y % frameH) / frameH;
         for (int x = 0; x < w; x++) {
             float fx = (float)x / w;
-            // 两相位点的F1值
+            // 两相位点的F1值 (使用环形voronoi保证平铺连续)
             auto worleyAt = [&](float ph) {
                 float a = ph * 6.28318f;
                 float ox = cosf(a) * 0.35f + ph * 0.30f;
                 float oy = sinf(a) * 0.35f + ph * 0.18f;
-                VoronoiResult vr = voronoi2D((fx + ox) * density, (fy + oy) * density, 1.0f, seed);
+                // 坐标映射到gridN×gridN环形空间, density=gridN保证整数单元
+                float gx = (fx + ox) * density;
+                float gy = (fy + oy) * density;
+                int gridN = (int)density;
+                // 环绕到[0,gridN)范围
+                gx = fmodf(gx, (float)gridN); if (gx < 0) gx += gridN;
+                gy = fmodf(gy, (float)gridN); if (gy < 0) gy += gridN;
+                VoronoiResult vr = voronoi2DTiled(gx, gy, gridN, seed, 1.0f);
                 return vr.f1;
             };
             float v0 = worleyAt(p0);
