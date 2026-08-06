@@ -327,37 +327,39 @@ static void initSlotDims() {
     for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {128, 128};
     // 蒲公英: 纯3D mesh, 不需要纹理 (风主指示)
     // for DAND: 0x0 → 从atlas移除
-    // 纸片: 256x256
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {256, 256};
-    // 火星/萤火虫: 256x256
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {256, 256};
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_FLY_BASE + i] = {256, 256};
+    // 纸片: 128x128
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {128, 128};
+    // 火星/萤火虫: 各只用1个纹理 (风主指示)
+    s_slotDims[TEX_SPARK_BASE + 0] = {128, 128};
+    s_slotDims[TEX_FLY_BASE + 0] = {128, 128};
     // 雪花: 64x64 (风主指示)
     for (int i = 0; i < TEX_SNOW_COUNT; i++) s_slotDims[TEX_SNOW_BASE + i] = {64, 64};
-    // 雨滴: 256x512
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_RAIN_BASE + i] = {256, 512};
-    // 冰雹: 256x256
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_HAIL_BASE + i] = {256, 256};
+    // 雨滴: 各只用1个纹理 (风主指示), 128x128
+    s_slotDims[TEX_RAIN_BASE + 0] = {128, 128};
+    // 冰雹: 各只用1个纹理 (风主指示), 128x128
+    s_slotDims[TEX_HAIL_BASE + 0] = {128, 128};
     // 闪电: 实时生成, 从atlas删除 (风主指示)
     // for LIGHT: 0x0 → 从atlas移除
-    // 火焰: 256x384
-    for (int i = 0; i < 10; i++) s_slotDims[TEX_FIRE_BASE + i] = {256, 384};
+    // 火焰: 128x128 (所有纹理≤128, 风主指示)
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_FIRE_BASE + i] = {128, 128};
     // 蒸汽/烟雾: 体积特效, 从atlas删除 (风主指示)
     // for STEAM: 0x0 → 从atlas移除
     // for SMOKE: 0x0 → 从atlas移除
     // 烟花: 64x64
     for (int i = 0; i < 10; i++) s_slotDims[TEX_FW_BASE + i] = {64, 64};
-    // 静态效果
-    s_slotDims[TEX_LASER] = {256, 512};
-    s_slotDims[TEX_INK] = {256, 256};
-    s_slotDims[TEX_WATER] = {256, 256};
-    s_slotDims[TEX_FROST] = {256, 256};
-    s_slotDims[TEX_CRACK] = {256, 256};
+    // 静态效果: 128x128 (风主指示, 所有纹理≤128)
+    s_slotDims[TEX_LASER] = {128, 128};
+    s_slotDims[TEX_INK] = {128, 128};
+    s_slotDims[TEX_WATER] = {128, 128};
+    s_slotDims[TEX_FROST] = {128, 128};
+    s_slotDims[TEX_CRACK] = {128, 128};
+    // PERLIN: 噪声纹理, 保持256x256
     s_slotDims[TEX_PERLIN] = {256, 256};
-    // 昆虫翅膀: 256x512, variant 2/3共用variant 1的纹理(shader重定向), 不单独生成
+    // 昆虫翅膀: variant 2/3共用variant 1(蝴蝶mega-texture是嵌入PNG, 保持原始256x512)
     for (int i = 0; i < TEX_INSECT_COUNT; i++) {
         if (i == 2 || i == 3) continue; // 蝴蝶去重
-        s_slotDims[TEX_INSECT_BASE + i] = {256, 512};
+        if (i == 1) s_slotDims[TEX_INSECT_BASE + i] = {256, 512}; // 蝴蝶mega-texture
+        else s_slotDims[TEX_INSECT_BASE + i] = {128, 128}; // 程序化昆虫
     }
 }
 
@@ -441,7 +443,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     if (slot >= TEX_DAND_BASE && slot < TEX_DAND_BASE + 10) { return; }
     // === 10种纸片 (33-42) ===
     if (slot >= TEX_PAPER_BASE && slot < TEX_PAPER_BASE + 10) {
-        ptex::PaperParams pa; pa.width=256; pa.height=256; pa.seed=slot-TEX_PAPER_BASE+1;
+        ptex::PaperParams pa; pa.width=128; pa.height=128; pa.seed=slot-TEX_PAPER_BASE+1;
         static const struct { int hue; float sat, lit; int fiber; } paperData[] = {
             {0,0.02f,0.92f,2},{50,0.5f,0.75f,3},{220,0.4f,0.65f,3},{10,0.5f,0.55f,3},
             {210,0.15f,0.82f,4},{40,0.08f,0.85f,30},{30,0.25f,0.65f,40},{35,0.15f,0.70f,25},
@@ -451,21 +453,26 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         pa.hue=paperData[i].hue; pa.saturation=paperData[i].sat; pa.lightness=paperData[i].lit; pa.fiberDensity=paperData[i].fiber;
         out = ptex::generatePaper(pa); return;
     }
-    // === 10种火星 (43-52) ===
-    if (slot >= TEX_SPARK_BASE && slot < TEX_SPARK_BASE + 10) { out = ptex::generateSparkVariant(slot-TEX_SPARK_BASE, baseSeed); return; }
-    // === 10种萤火虫 (53-62) ===
-    if (slot >= TEX_FLY_BASE && slot < TEX_FLY_BASE + 10) { out = ptex::generateFireflyVariant(slot-TEX_FLY_BASE, baseSeed); return; }
+    // === 火星: 只用1个纹理 (风主指示) ===
+    if (slot == TEX_SPARK_BASE + 0) { out = ptex::generateSparkVariant(0, baseSeed); return; }
+    if (slot > TEX_SPARK_BASE && slot < TEX_SPARK_BASE + 10) { return; }
+    // === 萤火虫: 只用1个纹理 (风主指示) ===
+    if (slot == TEX_FLY_BASE + 0) { out = ptex::generateFireflyVariant(0, baseSeed); return; }
+    if (slot > TEX_FLY_BASE && slot < TEX_FLY_BASE + 10) { return; }
     // === 10种雪花 (63-72) ===
     if (slot >= TEX_SNOW_BASE && slot < TEX_SNOW_BASE + 10) { out = ptex::generateSnowflakeVariant(slot-TEX_SNOW_BASE, baseSeed); return; }
     // === 10种雨滴 (73-82) ===
-    if (slot >= TEX_RAIN_BASE && slot < TEX_RAIN_BASE + 10) { out = ptex::generateRainVariant(slot-TEX_RAIN_BASE, baseSeed); return; }
-    // === 10种冰雹 (83-92) ===
-    if (slot >= TEX_HAIL_BASE && slot < TEX_HAIL_BASE + 10) { out = ptex::generateHailVariant(slot-TEX_HAIL_BASE, baseSeed); return; }
+    // === 雨滴: 只用1个纹理 (风主指示) ===
+    if (slot == TEX_RAIN_BASE + 0) { out = ptex::generateRainVariant(0, baseSeed); return; }
+    if (slot > TEX_RAIN_BASE && slot < TEX_RAIN_BASE + 10) { return; }
+    // === 冰雹: 只用1个纹理 (风主指示) ===
+    if (slot == TEX_HAIL_BASE + 0) { out = ptex::generateHailVariant(0, baseSeed); return; }
+    if (slot > TEX_HAIL_BASE && slot < TEX_HAIL_BASE + 10) { return; }
     // 闪电: 实时生成, 不放入atlas (风主指示)
     if (slot >= TEX_LIGHT_BASE && slot < TEX_LIGHT_BASE + 10) { return; }
     // === 10种火焰 (103-112) ===
     if (slot >= TEX_FIRE_BASE && slot < TEX_FIRE_BASE + 10) {
-        int i=slot-TEX_FIRE_BASE; ptex::FireParams fp; fp.width=256; fp.height=384; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f;
+        int i=slot-TEX_FIRE_BASE; ptex::FireParams fp; fp.width=128; fp.height=128; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f;
         out = ptex::generateFire(fp); return;
     }
     // 蒸汽/烟雾: 体积特效, 不放入atlas (风主指示)
@@ -475,11 +482,11 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     if (slot >= TEX_FW_BASE && slot < TEX_FW_BASE + 10) { out = ptex::generateFireworkVariant(slot-TEX_FW_BASE, baseSeed); return; }
     // === 静态效果 (143-148) ===
     switch(slot) {
-    case TEX_LASER: { ptex::LaserParams lp; lp.width=256; lp.height=512; out=ptex::generateLaser(lp); return; }
-    case TEX_INK: { ptex::InkParams ip; ip.width=256; ip.height=256; out=ptex::generateInk(ip); return; }
-    case TEX_WATER: { ptex::WaterParams wp; wp.width=256; wp.height=256; out=ptex::generateWater(wp); return; }
-    case TEX_FROST: { ptex::FrostedGlassParams fp; fp.width=256; fp.height=256; out=ptex::generateFrostedGlass(fp); return; }
-    case TEX_CRACK: { ptex::CrackParams cp; cp.width=256; cp.height=256; out=ptex::generateCrack(cp); return; }
+    case TEX_LASER: { ptex::LaserParams lp; lp.width=128; lp.height=128; out=ptex::generateLaser(lp); return; }
+    case TEX_INK: { ptex::InkParams ip; ip.width=128; ip.height=128; out=ptex::generateInk(ip); return; }
+    case TEX_WATER: { ptex::WaterParams wp; wp.width=128; wp.height=128; out=ptex::generateWater(wp); return; }
+    case TEX_FROST: { ptex::FrostedGlassParams fp; fp.width=128; fp.height=128; out=ptex::generateFrostedGlass(fp); return; }
+    case TEX_CRACK: { ptex::CrackParams cp; cp.width=128; cp.height=128; out=ptex::generateCrack(cp); return; }
     case TEX_PERLIN: out=ptex::generatePerlin(256,256,baseSeed,4.0f,5); return;
     }
     // === 10种昆虫 (148-157) ===
@@ -710,7 +717,7 @@ void ParticleTextureManager::generateAll() {
     dbgPrint("[ptex] generateAll: dandelion done\n"); fflush(stderr);
     // === 10种纸片 (TEX_PAPER_BASE=32..41) ===
     // 一半光滑纯色(报纸/杂志/色纸), 一半有纤维/做旧效果
-    { ptex::PaperParams pa; pa.width=256; pa.height=256;
+    { ptex::PaperParams pa; pa.width=128; pa.height=128;
       // 0: 白纸 — 纯色光滑
       pa.seed=1;pa.hue=0;pa.saturation=0.02f;pa.lightness=0.92f;pa.fiberDensity=2;textures[TEX_PAPER_BASE+0]=ptex::generatePaper(pa);
       // 1: 黄纸 — 纯色光滑
@@ -732,37 +739,37 @@ void ParticleTextureManager::generateAll() {
       // 9: 紫色包装纸
       pa.seed=10;pa.hue=280;pa.saturation=0.2f;pa.lightness=0.60f;pa.fiberDensity=15;textures[TEX_PAPER_BASE+9]=ptex::generatePaper(pa);
     }
-    // === 10种火星 (TEX_SPARK_BASE) ===
-    for(int i=0;i<10;i++) textures[TEX_SPARK_BASE+i]=ptex::generateSparkVariant(i,baseSeed);
+    // === 火星: 只用1个纹理 (风主指示) ===
+    textures[TEX_SPARK_BASE]=ptex::generateSparkVariant(0,baseSeed);
     dbgPrint("[ptex] generateAll: spark done\n"); fflush(stderr);
-    // === 10种萤火虫 (TEX_FLY_BASE) ===
-    for(int i=0;i<10;i++) textures[TEX_FLY_BASE+i]=ptex::generateFireflyVariant(i,baseSeed);
+    // === 萤火虫: 只用1个纹理 (风主指示) ===
+    textures[TEX_FLY_BASE]=ptex::generateFireflyVariant(0,baseSeed);
     dbgPrint("[ptex] generateAll: firefly done\n"); fflush(stderr);
     // === 10种雪花 (TEX_SNOW_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_SNOW_BASE+i]=ptex::generateSnowflakeVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: snow done\n"); fflush(stderr);
-    // === 10种雨滴 (TEX_RAIN_BASE) ===
-    for(int i=0;i<10;i++) textures[TEX_RAIN_BASE+i]=ptex::generateRainVariant(i,baseSeed);
+    // === 雨滴: 只用1个纹理 (风主指示) ===
+    textures[TEX_RAIN_BASE]=ptex::generateRainVariant(0,baseSeed);
     dbgPrint("[ptex] generateAll: rain done\n"); fflush(stderr);
-    // === 10种冰雹 (TEX_HAIL_BASE) ===
-    for(int i=0;i<10;i++) textures[TEX_HAIL_BASE+i]=ptex::generateHailVariant(i,baseSeed);
+    // === 冰雹: 只用1个纹理 (风主指示) ===
+    textures[TEX_HAIL_BASE]=ptex::generateHailVariant(0,baseSeed);
     dbgPrint("[ptex] generateAll: hail done\n"); fflush(stderr);
     // === 10种闪电 (TEX_LIGHT_BASE) ===
     for(int i=0;i<10;i++){ ptex::LightningParams lp; lp.width=256; lp.height=512; lp.seed=baseSeed+i*7; lp.jaggedness=0.4f+i*0.08f; lp.branches=2+i; lp.glowWidth=2.0f+i*0.3f; textures[TEX_LIGHT_BASE+i]=ptex::generateLightning(lp); }
     // === 10种火焰 (TEX_FIRE_BASE) ===
-    for(int i=0;i<10;i++){ ptex::FireParams fp; fp.width=256; fp.height=384; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f; textures[TEX_FIRE_BASE+i]=ptex::generateFire(fp); }
+    for(int i=0;i<10;i++){ ptex::FireParams fp; fp.width=128; fp.height=128; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f; textures[TEX_FIRE_BASE+i]=ptex::generateFire(fp); }
     // === 10种蒸汽/云雾模型 (TEX_STEAM_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_STEAM_BASE+i]=ptex::generateSteamVariant(i, baseSeed);
     // === 10种烟雾 (TEX_SMOKE_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_SMOKE_BASE+i]=ptex::generateSmokeVariant(i,baseSeed);
     // === 10种烟花 (TEX_FW_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_FW_BASE+i]=ptex::generateFireworkVariant(i,baseSeed);
-    // === 静态效果贴图 (142..147) ===
-    { ptex::LaserParams lp; lp.width=256; lp.height=512; textures[TEX_LASER]=ptex::generateLaser(lp); }
-    { ptex::InkParams ip; ip.width=256; ip.height=256; textures[TEX_INK]=ptex::generateInk(ip); }
-    { ptex::WaterParams wp; wp.width=256; wp.height=256; textures[TEX_WATER]=ptex::generateWater(wp); }
-    { ptex::FrostedGlassParams fp; fp.width=256; fp.height=256; textures[TEX_FROST]=ptex::generateFrostedGlass(fp); }
-    { ptex::CrackParams cp; cp.width=256; cp.height=256; textures[TEX_CRACK]=ptex::generateCrack(cp); }
+    // === 静态效果贴图 (142..147) — 128x128 (风主指示) ===
+    { ptex::LaserParams lp; lp.width=128; lp.height=128; textures[TEX_LASER]=ptex::generateLaser(lp); }
+    { ptex::InkParams ip; ip.width=128; ip.height=128; textures[TEX_INK]=ptex::generateInk(ip); }
+    { ptex::WaterParams wp; wp.width=128; wp.height=128; textures[TEX_WATER]=ptex::generateWater(wp); }
+    { ptex::FrostedGlassParams fp; fp.width=128; fp.height=128; textures[TEX_FROST]=ptex::generateFrostedGlass(fp); }
+    { ptex::CrackParams cp; cp.width=128; cp.height=128; textures[TEX_CRACK]=ptex::generateCrack(cp); }
     textures[TEX_PERLIN]=ptex::generatePerlin(256,256,42,4.0f,5);
     // === 10种昆虫 (TEX_INSECT_BASE) ===
     for(int i=0;i<TEX_INSECT_COUNT;i++) textures[TEX_INSECT_BASE+i]=ptex::generateInsectVariant(i,baseSeed);

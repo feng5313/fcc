@@ -19,7 +19,7 @@ static Texture makeTex(int w, int h) {
 // 火星贴图变体 — 10种不同形态
 // ============================================================================
 Texture generateSparkVariant(int variant, uint32_t seed) {
-    const int sz = 256; // 至少 256×256
+    const int sz = 128; // 128×128 (风主指示)
     const float s = sz / 64.0f; // 相对旧 64px 基准缩放
     Texture t = makeTex(sz, sz);
     float cx = sz * 0.5f, cy = sz * 0.5f;
@@ -96,7 +96,7 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
 // ============================================================================
 Texture generateSnowflakeVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
-    const int sz = 256;
+    const int sz = 64;
     Texture t = makeTex(sz, sz);
     PerlinNoise2D perlin(seed + (uint32_t)variant * 97u + 13u);
     const float inv = 2.0f / (float)sz;
@@ -310,8 +310,8 @@ Texture generateSnowflakeVariant(int variant, uint32_t seed) {
 // 雨滴变体 — 10种不同形态
 // ============================================================================
 Texture generateRainVariant(int variant, uint32_t seed) {
-    // 雨滴=细长泪滴: 归一化绘制于 ≥256 画布
-    const int w = 256, h = 512;
+    // 雨滴=细长泪滴: 128×128 (风主指示)
+    const int w = 128, h = 128;
     Texture t = makeTex(w, h);
     PerlinNoise2D perlin(seed+variant*19);
     for(int y=0;y<h;y++)for(int x=0;x<w;x++){
@@ -571,7 +571,7 @@ Texture generateSmokeVariant(int variant, uint32_t seed) {
 // ============================================================================
 Texture generateFireflyVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
-    const int sz = 256; // 至少 256×256
+    const int sz = 128; // 128×128 (风主指示)
     Texture t = makeTex(sz, sz);
     const float cx = sz * 0.5f, cy = sz * 0.5f;
     PerlinNoise2D perlin(seed + variant * 97u + 11u);
@@ -683,7 +683,7 @@ Texture generateFireworkVariant(int variant, uint32_t seed) {
 // ============================================================================
 Texture generateHailVariant(int variant, uint32_t seed) {
     // 全覆盖不透明冰面材质 — 外形由封闭 hail mesh 决定, 贴图禁止透明洞
-    const int sz = 256;
+    const int sz = 128; // 128×128 (风主指示)
     Texture t = makeTex(sz, sz);
     PerlinNoise2D perlin(seed + variant * 43);
     PerlinNoise2D perlin2(seed + variant * 43 + 60);

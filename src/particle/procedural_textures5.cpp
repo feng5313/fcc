@@ -481,8 +481,6 @@ struct EmbeddedWing {
 //   Shelf0 y=[0,170): swallow_hind(117x170@0,0) + swallow_fore(124x120@117,0)
 //   Shelf1 y=[170,285): monarch_hind(128x115@0,170) + pierid_hind(128x109@128,170)
 //   Shelf2 y=[285,385): monarch_fore(128x100@0,285) + pierid_fore(128x80@128,285)
-// 归一化UV (u0,v0,u1,v1), v从底部开始:
-// v30 mega UV rects — FS中硬编码使用
 #define MEGA_W 256.0f
 #define MEGA_H 512.0f
 // swallow
@@ -511,7 +509,7 @@ static Texture generateWingMegaTexture() {
     const int sz_w = 256, sz_h = 512;
     Texture t = makeTex(sz_w, sz_h);
 
-    // 6张翅膀的blit信息
+    // 6张翅膀的blit信息 (原样拷贝, 不缩放)
     WingBlitInfo wings[6] = {
         {insect_wing_swallow_hind_data,  insect_wing_swallow_hind_size,  0,   0  },
         {insect_wing_swallow_fore_data,  insect_wing_swallow_fore_size,  117, 0  },
@@ -531,10 +529,10 @@ static Texture generateWingMegaTexture() {
         // 原样拷贝(不缩放), 水平翻转(翅根PNG右→贴图左=u0=翅根)
         // 垂直翻转(PNG顶sy=0→Texture顶dy=dy0+ph-1)
         for(int y = 0; y < ph; y++) {
-            int dstY = dy0 + (ph - 1 - y); // 垂直翻转
+            int dstY = dy0 + (ph - 1 - y);
             if(dstY < 0 || dstY >= sz_h) continue;
             for(int x = 0; x < pw; x++) {
-                int dstX = dx0 + (pw - 1 - x); // 水平翻转: 翅根→左
+                int dstX = dx0 + (pw - 1 - x);
                 if(dstX < 0 || dstX >= sz_w) continue;
                 const unsigned char* sp = px + (y * pw + x) * 4;
                 uint8_t* dp = t.pixel(dstX, dstY);
@@ -559,7 +557,7 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
     }
 #endif
 
-    const int sz = 256;
+    const int sz = 128;
     Texture t = makeTex(sz, sz);
     PerlinNoise2D noise1(seed + variant * 97u + 23u);
     PerlinNoise2D noise2(seed + variant * 53u + 7u);

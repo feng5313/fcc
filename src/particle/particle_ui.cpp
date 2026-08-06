@@ -344,19 +344,19 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
       g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10);
       break;
     case ParticleType::Spark:
-      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 1);
       break;
     case ParticleType::Firefly:
-      g_particleTextures->ensureSlots(TEX_FLY_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_FLY_BASE, 1);
       break;
     case ParticleType::Snow:
       g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10);
       break;
     case ParticleType::Rain:
-      g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
     case ParticleType::Hail:
-      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 1);
       break;
     case ParticleType::Lightning:
       g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10);
@@ -374,7 +374,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
       g_particleTextures->ensureSlots(TEX_FW_BASE, 10);
       break;
     case ParticleType::Ripple:
-      g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
     case ParticleType::Insect:
       g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
@@ -2794,19 +2794,19 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10);
       break;
     case ParticleType::Spark:
-      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 1);
       break;
     case ParticleType::Firefly:
-      g_particleTextures->ensureSlots(TEX_FLY_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_FLY_BASE, 1);
       break;
     case ParticleType::Snow:
       g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10);
       break;
     case ParticleType::Rain:
-      g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
     case ParticleType::Hail:
-      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 1);
       break;
     case ParticleType::Lightning:
       g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10);
@@ -2824,7 +2824,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       g_particleTextures->ensureSlots(TEX_FW_BASE, 10);
       break;
     case ParticleType::Ripple:
-      g_particleTextures->ensureSlots(TEX_RAIN_BASE, 10);
+      g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
     case ParticleType::Insect:
       g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
@@ -3966,19 +3966,19 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     g_particleTextures->ensureSlotsSync(TEX_PAPER_BASE, 10);
     break;
   case 4:
-    g_particleTextures->ensureSlotsSync(TEX_SPARK_BASE, 10);
+    g_particleTextures->ensureSlotsSync(TEX_SPARK_BASE, 1);
     break;
   case 5:
-    g_particleTextures->ensureSlotsSync(TEX_FLY_BASE, 10);
+    g_particleTextures->ensureSlotsSync(TEX_FLY_BASE, 1);
     break;
   case 6:
     g_particleTextures->ensureSlotsSync(TEX_SNOW_BASE, 10);
     break;
   case 7:
-    g_particleTextures->ensureSlotsSync(TEX_RAIN_BASE, 10);
+    g_particleTextures->ensureSlotsSync(TEX_RAIN_BASE, 1);
     break;
   case 8:
-    g_particleTextures->ensureSlotsSync(TEX_HAIL_BASE, 10);
+    g_particleTextures->ensureSlotsSync(TEX_HAIL_BASE, 1);
     break;
   case 9:
     g_particleTextures->ensureSlotsSync(TEX_LIGHT_BASE, 10);
@@ -3997,7 +3997,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     break;
   case 14:
   case 15:
-    g_particleTextures->ensureSlotsSync(TEX_RAIN_BASE, 10);
+    g_particleTextures->ensureSlotsSync(TEX_RAIN_BASE, 1);
     break;
   case 16:
     g_particleTextures->ensureSlotsSync(TEX_INSECT_BASE, TEX_INSECT_COUNT);
