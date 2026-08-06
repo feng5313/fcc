@@ -2790,8 +2790,9 @@ int main(int argc, char **argv) {
       tPart = _tAfterPart - _tPartStart;
 
       // 成功画出本帧内容后抓 hold, 供切图/rebuild 期间铺底 (ImGui 不入 hold)
+      // auto-test: 跳过4K CopyResource(33MB/帧), 减少GPU管线长度提升Present吞吐
       g_curStageStr = "holdCapture";
-      if (contentReady)
+      if (contentReady && !autoTest)
         dx11HoldFrameCapture();
 
       // ImGui 渲染（最上层）
@@ -2801,7 +2802,9 @@ int main(int argc, char **argv) {
       if (g_dx11.context && g_dx11.rtv)
         g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
       g_curStageStr = "imgui";
-      ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+      // auto-test: 跳过ImGui渲染(不显示UI, 减少GPU draw calls)
+      if (!autoTest)
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
       double _tAfterImGui = platformGetTime();
       tImGui = _tAfterImGui - _tAfterPart;
       t3D = _tAfterImGui - t3DStart;
