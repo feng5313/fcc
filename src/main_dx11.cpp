@@ -780,6 +780,7 @@ int main(int argc, char **argv) {
   ap.add_argument("--log-positions").flag().help("记录位置");
   ap.add_argument("--shot").help("截图输出路径");
   ap.add_argument("--no-exit").flag().help("不自动退出");
+  ap.add_argument("--dump-atlas").flag().help("导出粒子atlas贴图");
   ap.add_argument("--particle").flag().help("启动时自动打开粒子面板");
   ap.add_argument("--cpu").flag().help(
       "强制 CPU 柔体模拟 (不限帧; 左上角显示 backend/cpuSteps/gpuSteps 证据)");
@@ -1001,37 +1002,6 @@ int main(int argc, char **argv) {
   // ---- 获取屏幕尺寸 ----
   int fbW = GetSystemMetrics(SM_CXSCREEN);
   int fbH = GetSystemMetrics(SM_CYSCREEN);
-
-  // auto-test模式: 窗口缩小到图片区域大小，避免4K Present开销
-  // 风主指示"本程序并不需要全屏显示！只显示图片区域！"
-  // 4K(3840x2160) Present(0)开销~0.245ms → FPS上限~4000
-  // 小窗口(如800x600) Present(0)开销~0.02ms → FPS上限~50000
-  if (autoTest) {
-    // 读取图片尺寸，用于设置合适的测试窗口大小
-    int imgW = 0, imgH = 0;
-    if (!pathArg.empty() && pathArg != "embedded://fcc.jpg") {
-      // 用GDI+快速读取BMP头获取尺寸
-      FILE* fp = fopen(pathArg.c_str(), "rb");
-      if (fp) {
-        unsigned char hdr[26];
-        if (fread(hdr, 1, 26, fp) == 26 && hdr[0] == 'B' && hdr[1] == 'M') {
-          imgW = *(int*)(hdr + 18);
-          imgH = *(int*)(hdr + 22);
-        }
-        fclose(fp);
-      }
-    }
-    // 使用图片尺寸+padding，或默认800x600
-    int testW = (imgW > 0 && imgW < 4096) ? imgW + 80 : 800;
-    int testH = (imgH > 0 && imgH < 4096) ? imgH + 80 : 600;
-    // 最小尺寸保证
-    if (testW < 320) testW = 320;
-    if (testH < 240) testH = 240;
-    fbW = testW;
-    fbH = testH;
-    dbgPrint("[auto-test] 窗口尺寸: %dx%d (图片 %dx%d)\n", fbW, fbH, imgW, imgH);
-  }
-
   g_viewer.screenW = (float)fbW;
   g_viewer.screenH = (float)fbH;
 
@@ -1393,6 +1363,12 @@ int main(int argc, char **argv) {
       if (s_partWantPanel.exchange(false) &&
           particles::g_particleUI && !particles::g_particleUI->isUIVisible())
         particles::g_particleUI->toggleUI();
+
+      // auto-test或dump-atlas模式: 粒子纹理初始化完成后导出atlas贴图
+      if ((dumpAtlas || autoTest) && particles::g_particleTextures) {
+        particles::saveAtlasToPNG("temp\\tex.png");
+        dbgPrint("[fcc] atlas已导出到 temp/tex.png\n");
+      }
 
       dbgPrint("[fcc] 异步收尾完成 (%.1fms)\n",
                (platformGetTime() - t0) * 1000.0);
@@ -2912,6 +2888,8 @@ int main(int argc, char **argv) {
             static double s_sumFrameMs = 0, s_sumFrameMs2 = 0;
             static double s_sumMesh = 0, s_sumPart = 0, s_sumImGui = 0;
             static double s_sum3D = 0, s_sumPresent = 0, s_sumPhys = 0, s_sumUI = 0;
+            static double s_sumPump = 0, s_sumHit = 0, s_sumInput = 0, s_sumPre = 0;
+            static double s_sumPlugin = 0, s_sumNav = 0;
             const int kTotalFrames = 300;
             s_benchFrame++;
             s_sumFrameMs += frameMs;
@@ -2922,6 +2900,9 @@ int main(int argc, char **argv) {
             s_sumImGui += tImGui * 1000.0; s_sum3D += t3D * 1000.0;
             s_sumPresent += tPresent * 1000.0; s_sumPhys += tPhysics * 1000.0;
             s_sumUI += tUI * 1000.0;
+            s_sumPump += tPump * 1000.0; s_sumHit += tHit * 1000.0;
+            s_sumInput += tInput * 1000.0; s_sumPre += tPre * 1000.0;
+            s_sumPlugin += tPlugin * 1000.0; s_sumNav += tNav * 1000.0;
             if (s_benchFrame % 100 == 0) {
               double avgMs = s_sumFrameMs / s_benchFrame;
               dbgPrint("[auto-test] progress %d/%d  avg=%.1fms  fps≈%.0f\n",
@@ -2962,6 +2943,16 @@ int main(int argc, char **argv) {
               logBoth("imgui:    %.3f\n", s_sumImGui / kTotalFrames);
               logBoth("3D total: %.3f\n", s_sum3D / kTotalFrames);
               logBoth("present:  %.3f\n", s_sumPresent / kTotalFrames);
+              double otherMs = avgMs - (s_sumUI + s_sumPhys + s_sumMesh + s_sumPart + s_sumImGui + s_sum3D + s_sumPresent
+                               + s_sumPump + s_sumHit + s_sumInput + s_sumPre + s_sumPlugin + s_sumNav) / kTotalFrames;
+              logBoth("\n--- Detailed Timing (ms avg) ---\n");
+              logBoth("msgpump:  %.3f\n", s_sumPump / kTotalFrames);
+              logBoth("hit:      %.3f\n", s_sumHit / kTotalFrames);
+              logBoth("input:    %.3f\n", s_sumInput / kTotalFrames);
+              logBoth("pre:      %.3f\n", s_sumPre / kTotalFrames);
+              logBoth("plugin:   %.3f\n", s_sumPlugin / kTotalFrames);
+              logBoth("nav:      %.3f\n", s_sumNav / kTotalFrames);
+              logBoth("unaccounted: %.3f\n", otherMs);
               logBoth("\n--- Particle System ---\n");
               logBoth("Init done: %s (stage=%d)\n",
                       (s_particleInitDone && s_partFinishStage >= 4) ? "yes" : "no", s_partFinishStage);
