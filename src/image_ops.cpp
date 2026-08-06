@@ -355,6 +355,7 @@ void showImage(int idx) {
         v.textureId = (ImTextureID)(intptr_t)tex;
         v.currentTexW = gifW;
         v.currentTexH = gifH;
+        v.calcBaseSize(gifW, gifH);
         v.dimsLoaded = true;
         v.gifFrameDirty = false;
         v.videoFullscreen = false;
@@ -416,6 +417,7 @@ void showImage(int idx) {
             v.textureId = (ImTextureID)(intptr_t)tex;
             v.currentTexW = wpW;
             v.currentTexH = wpH;
+            v.calcBaseSize(wpW, wpH);
             v.dimsLoaded = true;
             v.webpFrameDirty = false;
             v.videoFullscreen = false;
