@@ -308,8 +308,27 @@ void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& l
 bool ParticleTextureManager::init() {
     if (initialized_) return true;
     // 只计算atlas布局 + 预分配GPU纹理, 不生成像素
-    // 像素在ensureSlots()中按需生成
+    // 像素在ensureSlots()中按需生成, 或从cache加载
     computeLayout();
+
+    // 优先加载预生成的atlas cache (避免运行时逐slot生成)
+    // cache路径: exe目录/particle_atlas.cache
+    {
+        char exePath[MAX_PATH];
+        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+            char* slash = strrchr(exePath, '\\');
+            if (slash) {
+                *slash = '\0';
+                std::string cachePath = std::string(exePath) + "\\particle_atlas.cache";
+                if (loadAtlasCache(cachePath.c_str())) {
+                    dbgPrint("[ptex] Atlas cache加载成功, 跳过运行时纹理生成\n");
+                } else {
+                    dbgPrint("[ptex] 无Atlas cache (%s), 将按需生成\n", cachePath.c_str());
+                }
+            }
+        }
+    }
+
     initialized_ = true;
     return layoutReady_;
 }
@@ -887,12 +906,120 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 
 // stb_image_write声明 (实现已在test_runner.cpp中)
 #include "stb_image_write.h"
+// stb_image声明 (用于cache加载)
+#define STB_IMAGE_IMPLEMENTATION_ALREADY
+#include "stb_image.h"
+
+// ============================================================================
+// Atlas纹理Cache — 预生成, 避免每次运行时逐slot生成
+// 文件格式: [magic(4)] [version(4)] [atlasW(4)] [atlasH(4)] [entryCount(4)]
+//           [entries: x,y,w,h per entry] [RGBA pixel data]
+// ============================================================================
+
+static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
+static const uint32_t CACHE_VERSION = 1;
+
+bool ParticleTextureManager::saveAtlasCache(const char* path) {
+    if (!layoutReady_) computeLayout();
+    // 确保所有slot已生成
+    ensureSlotsSync(0, TEX_COUNT);
+    if (!atlas_.texture.valid()) return false;
+
+    FILE* fp = fopen(path, "wb");
+    if (!fp) { dbgPrint("[ptex] saveAtlasCache: 无法创建 %s\n", path); return false; }
+
+    fwrite(&CACHE_MAGIC, 4, 1, fp);
+    fwrite(&CACHE_VERSION, 4, 1, fp);
+    int w = atlas_.texture.width, h = atlas_.texture.height;
+    fwrite(&w, 4, 1, fp);
+    fwrite(&h, 4, 1, fp);
+    int entryCount = (int)atlas_.entries.size();
+    fwrite(&entryCount, 4, 1, fp);
+    for (auto& e : atlas_.entries) {
+        fwrite(&e.x, 4, 1, fp);
+        fwrite(&e.y, 4, 1, fp);
+        fwrite(&e.w, 4, 1, fp);
+        fwrite(&e.h, 4, 1, fp);
+    }
+    // RGBA像素数据
+    size_t dataSize = (size_t)w * h * 4;
+    fwrite(atlas_.texture.data.data(), 1, dataSize, fp);
+    fclose(fp);
+    dbgPrint("[ptex] Atlas cache已保存: %s (%dx%d, %d entries, %.1fMB)\n",
+             path, w, h, entryCount, dataSize / 1048576.0);
+    return true;
+}
+
+bool ParticleTextureManager::loadAtlasCache(const char* path) {
+    FILE* fp = fopen(path, "rb");
+    if (!fp) return false;
+
+    uint32_t magic = 0, version = 0;
+    if (fread(&magic, 4, 1, fp) != 1 || magic != CACHE_MAGIC) { fclose(fp); return false; }
+    if (fread(&version, 4, 1, fp) != 1 || version != CACHE_VERSION) { fclose(fp); return false; }
+
+    int w = 0, h = 0, entryCount = 0;
+    if (fread(&w, 4, 1, fp) != 1 || fread(&h, 4, 1, fp) != 1 ||
+        fread(&entryCount, 4, 1, fp) != 1) { fclose(fp); return false; }
+
+    // 确保layout已计算(用于校验cache匹配)
+    if (!layoutReady_) computeLayout();
+    if (w != atlas_.texture.width || h != atlas_.texture.height ||
+        entryCount != (int)atlas_.entries.size()) {
+        dbgPrint("[ptex] Atlas cache尺寸不匹配 (cache=%dx%d/%d, layout=%dx%d/%d), 跳过\n",
+                 w, h, entryCount, atlas_.texture.width, atlas_.texture.height,
+                 (int)atlas_.entries.size());
+        fclose(fp);
+        return false;
+    }
+
+    // 校验entry布局
+    for (int i = 0; i < entryCount; i++) {
+        int ex, ey, ew, eh;
+        if (fread(&ex, 4, 1, fp) != 1 || fread(&ey, 4, 1, fp) != 1 ||
+            fread(&ew, 4, 1, fp) != 1 || fread(&eh, 4, 1, fp) != 1) { fclose(fp); return false; }
+        if (ex != atlas_.entries[i].x || ey != atlas_.entries[i].y ||
+            ew != atlas_.entries[i].w || eh != atlas_.entries[i].h) {
+            dbgPrint("[ptex] Atlas cache entry %d 布局不匹配, 跳过\n", i);
+            fclose(fp);
+            return false;
+        }
+    }
+
+    // 读取像素数据
+    size_t dataSize = (size_t)w * h * 4;
+    if (atlas_.texture.data.size() < dataSize)
+        atlas_.texture.data.resize(dataSize);
+    if (fread(atlas_.texture.data.data(), 1, dataSize, fp) != dataSize) {
+        fclose(fp);
+        return false;
+    }
+    fclose(fp);
+
+    // 所有slot标记为已生成+已上传(下次flushPendingUploads会上传到GPU)
+    for (int i = 0; i < TEX_COUNT; i++) {
+        slotGenerated_[i] = true;
+        slotUploaded_[i] = false;
+    }
+    pendingUploadStart_ = 0;
+    pendingUploadEnd_ = TEX_COUNT;
+
+    dbgPrint("[ptex] Atlas cache已加载: %s (%dx%d, %.1fMB), 所有slot就绪\n",
+             path, w, h, dataSize / 1048576.0);
+    return true;
+}
 
 // v29g: 导出实际渲染采样的完整atlas贴图 (供验证)
 void saveAtlasToPNG(const char* path) {
     if (!g_particleTextures) return;
     g_particleTextures->ensureSlotsSync(0, TEX_COUNT);
     g_particleTextures->saveAtlasPNG(path);
+}
+
+// 全局接口: 保存/加载atlas cache
+bool saveAtlasCache(const char* path) {
+    if (!g_particleTextures) return false;
+    return g_particleTextures->saveAtlasCache(path);
 }
 
 void ParticleTextureManager::saveAtlasPNG(const char* path) const {
@@ -976,16 +1103,16 @@ void ParticleTextureManager::saveAtlasPNGs(const char* dir) const {
 
 void ParticleTextureManager::ensureWorleyCycleTex() {
     if (worleyCycleTex_) return;
-    ptex::Texture tex = ptex::generateWorleyCycle(128, 128*128, 42, 10.0f, 1.0f);
+    ptex::Texture tex = ptex::generateWorleyCycle(256, 256*128, 42, 10.0f, 1.0f);
     glGenTextures(1, &worleyCycleTex_);
     glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, 128, 128*128, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.data.data());
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, 256, 256*128, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.data.data());
     glBindTexture(GL_TEXTURE_2D, 0);
-    dbgPrint("[ptex] Worley循环纹理已生成: 128x%d (128帧), tex=%u\n", 128*128, worleyCycleTex_);
+    dbgPrint("[ptex] Worley循环纹理已生成: 256x%d (128帧), tex=%u\n", 256*128, worleyCycleTex_);
 }
 
 void ParticleTextureManager::ensurePerlinNormalTex() {

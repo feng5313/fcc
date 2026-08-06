@@ -566,6 +566,20 @@ int main(int argc, char **argv) {
               cliPrint("GL shader cache 完成: hits=%d misses=%d (%.0f ms)\n",
                        glShaderCache::hitCount(), glShaderCache::missCount(),
                        (platformGetTime() - tg0) * 1000.0);
+              // 生成atlas纹理cache (预生成所有slot, 避免运行时逐个生成)
+              if (particles::g_particleTextures) {
+                std::string cachePath = std::string(outDir) + "\\particle_atlas.cache";
+                // cache需要放到exe目录(运行时从exe目录加载)
+                char exePath[MAX_PATH];
+                if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+                  char* slash = strrchr(exePath, '\\');
+                  if (slash) { *slash = '\0'; cachePath = std::string(exePath) + "\\particle_atlas.cache"; }
+                }
+                if (particles::saveAtlasCache(cachePath.c_str()))
+                  cliPrint("Atlas texture cache 已保存 → %s\n", cachePath.c_str());
+                else
+                  cliPrint("Atlas texture cache 保存失败\n");
+              }
             } else {
               cliPrint("GL shader cache WARNING: 粒子系统初始化失败\n");
             }
@@ -670,6 +684,17 @@ int main(int argc, char **argv) {
       particles::g_particleSystem->ensureRainShader();
       cliPrint("GL shader cache 完成: hits=%d misses=%d\n",
                glShaderCache::hitCount(), glShaderCache::missCount());
+      // 生成atlas纹理cache
+      if (particles::g_particleTextures) {
+        char exePath[MAX_PATH];
+        if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+          char* slash = strrchr(exePath, '\\');
+          if (slash) { *slash = '\0'; }
+          std::string cachePath = std::string(exePath) + "\\particle_atlas.cache";
+          if (particles::saveAtlasCache(cachePath.c_str()))
+            cliPrint("Atlas texture cache 已保存 → %s\n", cachePath.c_str());
+        }
+      }
     }
     if (particles::g_particleUI) {
       particles::g_particleUI->shutdown();

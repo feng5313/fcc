@@ -283,6 +283,7 @@ Texture generateCrack(const CrackParams& p) {
                   return a.w > b.w;
               });
 
+
     int64_t totalArea = 0;
     int maxW = 0;
     for (auto& it : items) {
