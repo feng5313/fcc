@@ -1744,11 +1744,11 @@ int main(int argc, char **argv) {
 
     // 更新窗口交互区域(在processWin32Input之前,确保WindowFromPoint使用当前区域)
     double _tHitStart = platformGetTime();
-    updateWindowHitRegion();
+    if (!autoTest) updateWindowHitRegion();
     tHit = platformGetTime() - _tHitStart;
 
     Win32InputBreakdown inputBreak;
-    processWin32Input(curTime, &inputBreak);
+    if (!autoTest) processWin32Input(curTime, &inputBreak);
     tInput = inputBreak.kbMouseSec;
     tCursor = inputBreak.cursorSec;
     // Esc/菜单退出：绝不能再跑本帧物理/视频/Present（可卡数秒）
