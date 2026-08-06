@@ -208,8 +208,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
     // FLIP_DISCARD交换链不支持MSAA backbuffer, 所以渲染到单独的MSAA纹理再resolve
     // 注意: 4K分辨率下MSAA 4x的ResolveSubresource极慢(158ms/帧),
     // 只在分辨率≤2560时启用MSAA
+    // auto-test模式禁用MSAA: ResolveSubresource在每帧Present中引入GPU stall
     {
-        bool msaaViable = (w <= 2560 && h <= 1600);
+        extern bool g_autoTest;
+        bool msaaViable = (w <= 2560 && h <= 1600) && !g_autoTest;
         if (msaaViable) {
             UINT qualLevels = 0;
             g_dx11.device->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &qualLevels);
