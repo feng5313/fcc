@@ -3,6 +3,7 @@
 // ============================================================================
 #include "particle_textures.h"
 #include "noise_engine.h"
+#include "insect_config.h"
 #include "log.h"
 
 #include <cstdlib>
@@ -127,22 +128,16 @@ const VariantName g_insectNames[10] = {
 };
 
 void getInsectClassicColor(int variantIndex, float& hue, float& sat, float& lit) {
-    // v31: 有贴图的蝴蝶(凤蝶/粉蝶/斑蝶)默认用贴图原始色 (hue=-1 → vAtlasColor=1)
-    if (variantIndex == 1 || variantIndex == 2 || variantIndex == 3) {
+    // 从 insects.ini 读取默认颜色
+    auto& ic = particles::InsectConfigManager::instance().get(variantIndex);
+    // color_enabled=false → hue=-1 哨兵 → GPU使用贴图原始色(vAtlasColor=1)
+    // 这对凤蝶/粉蝶/斑蝶(variant 1/2/3)尤其关键: 它们共用mega-texture, 需要直通模式
+    if (!ic.colorEnabled) {
         hue = -1.0f; sat = 1.0f; lit = 1.0f; return;
     }
-    switch (variantIndex) {
-        case 0:  hue=205.0f; sat=0.85f; lit=0.55f; break; // 闪蝶 金属蓝
-        case 1:  hue=48.0f;  sat=0.90f; lit=0.50f; break; // 凤蝶 黑底黄纹
-        case 2:  hue=55.0f;  sat=0.25f; lit=0.90f; break; // 粉蝶 白/淡黄
-        case 3:  hue=28.0f;  sat=0.85f; lit=0.55f; break; // 斑蝶 橙底
-        case 4:  hue=42.0f;  sat=0.80f; lit=0.48f; break; // 蜜蜂 棕黄
-        case 5:  hue=160.0f; sat=0.60f; lit=0.35f; break; // 甲虫 金属绿
-        case 6:  hue=190.0f; sat=0.30f; lit=0.70f; break; // 蜻蜓 淡蓝透明
-        case 7:  hue=170.0f; sat=0.35f; lit=0.60f; break; // 豆娘 青绿
-        case 8:  hue=280.0f; sat=0.90f; lit=0.60f; break; // 炫彩发光蝶
-        default: hue=320.0f; sat=0.85f; lit=0.70f; break; // 小精灵 粉紫
-    }
+    hue = ic.colorHue;
+    sat = ic.colorSat;
+    lit = ic.colorLit;
 }
 
 // 宽/长 — 对照真实花瓣: 玉兰窄卵≈0.42, 腊梅圆卵≈0.82, 彼岸花极窄等

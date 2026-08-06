@@ -116,9 +116,9 @@ static float wingShape(float ux, float uy,
 static float shapeMorpho(float ux, float uy) {
     return wingShape(ux, uy,
         // 前缘半宽 (uy>0.5): 基部窄→中段宽→翅尖收
-        0.02f, 0.38f, 0.44f, 0.43f, 0.40f, 0.34f, 0.16f,
+        0.02f, 0.38f, 0.44f, 0.43f, 0.40f, 0.30f, 0.0f,
         // 后缘半宽 (uy<0.5): 更弯曲, 中段更凸
-        0.02f, 0.34f, 0.40f, 0.38f, 0.34f, 0.28f, 0.14f);
+        0.02f, 0.34f, 0.40f, 0.38f, 0.34f, 0.24f, 0.0f);
 }
 
 // 凤蝶 (variant 1): 参照凤蝶.jpeg — 三角翅+尾突
@@ -126,9 +126,9 @@ static float shapeMorpho(float ux, float uy) {
 static float shapeSwallowtail(float ux, float uy) {
     float base = wingShape(ux, uy,
         // 前缘: 较直, 翅尖尖锐
-        0.02f, 0.34f, 0.33f, 0.28f, 0.22f, 0.14f, 0.05f,
+        0.02f, 0.34f, 0.33f, 0.28f, 0.22f, 0.10f, 0.0f,
         // 后缘: 弧形, 中段最宽
-        0.02f, 0.30f, 0.32f, 0.28f, 0.22f, 0.16f, 0.06f);
+        0.02f, 0.30f, 0.32f, 0.28f, 0.22f, 0.12f, 0.0f);
     // 尾突: 后翅末端细长突出
     float tail = 0;
     if (ux > 0.75f && uy < 0.28f) {
@@ -143,31 +143,31 @@ static float shapeSwallowtail(float ux, float uy) {
 static float shapePierid(float ux, float uy) {
     return wingShape(ux, uy,
         // 前缘: 中等宽度, 翅尖略尖
-        0.02f, 0.34f, 0.36f, 0.33f, 0.28f, 0.20f, 0.08f,
+        0.02f, 0.34f, 0.36f, 0.33f, 0.28f, 0.16f, 0.0f,
         // 后缘: 弧形
-        0.02f, 0.32f, 0.34f, 0.32f, 0.27f, 0.20f, 0.10f);
+        0.02f, 0.32f, 0.34f, 0.32f, 0.27f, 0.16f, 0.0f);
 }
 
 // 斑蝶 (variant 3): 参照斑蝶.jpeg — 宽翅, 翅尖略尖
 static float shapeMonarch(float ux, float uy) {
     return wingShape(ux, uy,
         // 前缘: 宽, 翅尖角度化
-        0.02f, 0.36f, 0.40f, 0.37f, 0.31f, 0.22f, 0.08f,
+        0.02f, 0.36f, 0.40f, 0.37f, 0.31f, 0.18f, 0.0f,
         // 后缘: 宽弧
-        0.02f, 0.34f, 0.38f, 0.35f, 0.29f, 0.21f, 0.10f);
+        0.02f, 0.34f, 0.38f, 0.35f, 0.29f, 0.17f, 0.0f);
 }
 
 // 蜜蜂 (variant 4): 参照蜜蜂.jpeg — 短小窄翅
 static float shapeBee(float ux, float uy) {
     return wingShape(ux, uy,
-        0.02f, 0.26f, 0.24f, 0.19f, 0.14f, 0.09f, 0.04f,
-        0.02f, 0.28f, 0.26f, 0.21f, 0.15f, 0.10f, 0.04f);
+        0.02f, 0.26f, 0.24f, 0.19f, 0.14f, 0.07f, 0.0f,
+        0.02f, 0.28f, 0.26f, 0.21f, 0.15f, 0.08f, 0.0f);
 }
 
 // 甲虫鞘翅 (variant 5): 椭圆, 前端宽后端收
 static float shapeBeetle(float ux, float uy) {
     if (ux<0||ux>1) return 0;
-    float w = sinf(ux*3.14159f*0.85f) * 0.30f; // v10: 限制宽度
+    float w = sinf(ux*3.14159f) * 0.30f; // 确保ux=1时w=0, 消除垂直切边
     if (ux < 0.08f) w *= ux/0.08f * 0.5f + 0.5f;
     float d = (uy-0.5f) / (w + 1e-6f);
     if (fabsf(d)>1) return 0;
@@ -177,14 +177,14 @@ static float shapeBeetle(float ux, float uy) {
 // 蜻蜓 (variant 6): 细长窄翅 — 非对称
 static float shapeDragonfly(float ux, float uy) {
     return wingShape(ux, uy,
-        0.02f, 0.15f, 0.18f, 0.16f, 0.12f, 0.08f, 0.04f,
-        0.02f, 0.17f, 0.18f, 0.15f, 0.11f, 0.08f, 0.05f);
+        0.02f, 0.15f, 0.18f, 0.16f, 0.12f, 0.06f, 0.0f,
+        0.02f, 0.17f, 0.18f, 0.15f, 0.11f, 0.06f, 0.0f);
 }
 
 // 豆娘 (variant 7): 比蜻蜓更细
 static float shapeDamselfly(float ux, float uy) {
     if (ux<0||ux>1) return 0;
-    float w = sinf(ux*3.14159f*0.95f) * 0.10f;
+    float w = sinf(ux*3.14159f) * 0.10f;
     float d = (uy-0.5f) / (w + 1e-6f);
     if (fabsf(d)>1) return 0;
     return sqrtf(1-d*d);
@@ -968,8 +968,8 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 // 柔和光斑
                 float glow = npSym.r02(6, 6);
                 r += glow * 0.18f; b += glow * 0.25f;
-                // 翅尖闪光
-                if (ux > 0.4f && muy < 0.16f) { r += 0.35f; g += 0.12f; b += 0.45f; }
+                // 翅尖闪光 (仅在翅膀边缘附近, 避免矩形亮块)
+                if (ux > 0.4f && wingD < 0.5f) { r += 0.35f * (1.0f-wingD); g += 0.12f * (1.0f-wingD); b += 0.45f * (1.0f-wingD); }
                 a *= 0.55f;
             }
 

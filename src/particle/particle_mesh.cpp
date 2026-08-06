@@ -4,6 +4,7 @@
 #include "particle_mesh.h"
 #include "noise_engine.h"
 #include "particle_system.h"
+#include "insect_config.h"
 #include "log.h"
 #include <cmath>
 #include <algorithm>
@@ -729,37 +730,30 @@ struct InsectParams {
 };
 
 static InsectParams getInsectParams(int variant) {
-    // 参数来源: 真实昆虫照片测量 + Vision反馈修正
-    // S=基础缩放因子, bodyLen单位=S的倍数
-    const float S = 2.6316f;
-    // v20: bodySeg 28 (更平滑身体), wingSubX=wingSubY=20 (消除竖条纹)
-    const int bodySeg = 28, bodyRings = 28, wingSubX = 20, wingSubY = 20;
-    switch (variant) {
-        //               bodyLen  headR   thorR   abdR    foreLen foreWid hindLen hindWid antLen  seg  rings wSX wSY  aspect  curve  foreOff hindOff
-        // v31: 身体半径×2 (v29的1/3→2/3), 触须×0.5 (v29的×2→×1=原始)
-        // v32: per-species翅膀Y偏移 (相对bodyWaistY, 正=向头部/负=向尾部)
-        // 闪蝶: 大圆翅 (无PNG, 保持程序化)
-        case 0: return {0.11f*S,0.0186f*S,0.0254f*S,0.020f*S, 0.50f*S,0.40f*S, 0.42f*S,0.34f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f, 0.14f*S, -0.16f*S};
-        // 凤蝶: 翅膀比例对齐PNG (前翅124x120 aspect=1.03, 后翅117x170 aspect=0.69)
-        case 1: return {0.14f*S,0.020f*S,0.0266f*S,0.0214f*S, 0.4341f*S,0.4201f*S, 0.2968f*S,0.4313f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.3f, 0.0f, 0.18f*S, -0.20f*S};
-        // 粉蝶: 翅膀比例对齐PNG (前翅128x80 aspect=1.60, 后翅128x109 aspect=1.17)
-        case 2: return {0.13f*S,0.020f*S,0.0266f*S,0.0226f*S, 0.4052f*S,0.2532f*S, 0.2720f*S,0.2316f*S, 0.12f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.95f,0.0f, 0.14f*S, -0.15f*S};
-        // 斑蝶: 翅膀比例对齐PNG (前翅128x100 aspect=1.28, 后翅128x115 aspect=1.11)
-        case 3: return {0.14f*S,0.0214f*S,0.028f*S,0.0234f*S, 0.3810f*S,0.2976f*S, 0.2885f*S,0.2592f*S, 0.15f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.05f,0.0f, 0.15f*S, -0.16f*S};
-        // 蜜蜂: 短小窄翅
-        case 4: return {0.16f*S,0.080f*S,0.100f*S,0.092f*S, 0.22f*S,0.13f*S, 0.16f*S,0.10f*S, 0.10f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.6f, 0.4f, 0.20f*S, -0.08f*S};
-        // 甲虫: 鞘翅椭圆
-        case 5: return {0.12f*S,0.090f*S,0.110f*S,0.100f*S, 0.26f*S,0.19f*S, 0.22f*S,0.16f*S, 0.08f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.45f,0.0f, 0.08f*S, -0.04f*S};
-        // 蜻蜓: 细长翅+超长腹
-        case 6: return {0.52f*S,0.044f*S,0.060f*S,0.036f*S, 0.54f*S,0.11f*S, 0.50f*S,0.10f*S, 0.22f*S, bodySeg,bodyRings,wingSubX,wingSubY, 4.0f, 0.0f, 0.50f*S, -0.30f*S};
-        // 豆娘: 更纤细
-        case 7: return {0.46f*S,0.036f*S,0.048f*S,0.030f*S, 0.48f*S,0.07f*S, 0.44f*S,0.06f*S, 0.20f*S, bodySeg,bodyRings,wingSubX,wingSubY, 4.5f, 0.0f, 0.44f*S, -0.26f*S};
-        // 炫彩蝶: 大翅带尖角
-        case 8: return {0.16f*S,0.0214f*S,0.028f*S,0.0234f*S, 0.48f*S,0.36f*S, 0.40f*S,0.30f*S, 0.16f*S, bodySeg,bodyRings,wingSubX,wingSubY, 1.0f, 0.0f, 0.18f*S, -0.18f*S};
-        // 小精灵: 瓣状翅
-        case 9: return {0.13f*S,0.0186f*S,0.0254f*S,0.020f*S, 0.40f*S,0.28f*S, 0.32f*S,0.22f*S, 0.14f*S, bodySeg,bodyRings,wingSubX,wingSubY, 0.9f, 0.0f, 0.16f*S, -0.16f*S};
-        default: return getInsectParams(0);
-    }
+    // 从 insects.ini 读取参数 (回退到硬编码默认值)
+    auto& cfg = InsectConfigManager::instance();
+    auto& g = cfg.global();
+    const InsectConfig& ic = cfg.get(variant);
+
+    InsectParams ip;
+    ip.bodyLen       = ic.bodyLen;
+    ip.bodyHeadR     = ic.bodyHeadR;
+    ip.bodyThoraxR   = ic.bodyThoraxR;
+    ip.bodyAbdomenR  = ic.bodyAbdomenR;
+    ip.foreWingLen   = ic.foreWingLen;
+    ip.foreWingWid   = ic.foreWingWid;
+    ip.hindWingLen   = ic.hindWingLen;
+    ip.hindWingWid   = ic.hindWingWid;
+    ip.antLen        = ic.antLen;
+    ip.bodySeg       = g.bodySeg;
+    ip.bodyRings     = g.bodyRings;
+    ip.wingSubX      = g.wingSubX;
+    ip.wingSubY      = g.wingSubY;
+    ip.bodyAspect    = ic.bodyAspect;
+    ip.bodyCurve     = ic.bodyCurve;
+    ip.foreRootOff   = ic.foreRootOff;
+    ip.hindRootOff   = ic.hindRootOff;
+    return ip;
 }
 
 // Per-variant wing profile: 返回宽度乘数和前后缘偏移
@@ -907,11 +901,13 @@ ParticleMesh generateInsectMesh(int variant) {
         }
     }
 
-    // === 触角 (v29: 粗细1/4=0.0015*S) ===
-    const float antR = 0.0015f * 2.6316f;
+    // === 触角 (粗细从INI配置读取) ===
+    auto& _icfg = InsectConfigManager::instance();
+    const float antR = _icfg.get(variant).antR;
+    const float S_global = _icfg.global().scale;
     for (int side = 0; side < 2; side++) {
         float dir = (side == 0) ? -1.0f : 1.0f;
-        float startY = bodyHeadY - 0.005f * 2.6316f;
+        float startY = bodyHeadY - 0.005f * S_global;
         int antSegs = 6;
         for (int s = 0; s < antSegs; s++) {
             float t0 = (float)s / antSegs, t1 = (float)(s+1) / antSegs;

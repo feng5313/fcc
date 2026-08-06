@@ -7,6 +7,7 @@
 #include "gl_helpers.h"    // ensureFBO, g_fbo, myGl*
 #include "i18n.h"          // _()
 #include "image_decoder.h" // PixelData
+#include "insect_config.h" // InsectConfigManager
 #include "log.h"
 #include "particle_collision.h"
 #include "particle_mesh.h"
@@ -77,7 +78,26 @@ bool ParticleUI::init(int screenW, int screenH) {
   if (!initCollisionSystem(screenW, screenH)) {
     dbgPrint("[particle_ui] Failed to init collision system (non-fatal)\n");
   }
-  dbgPrint("[particle_ui] collision OK, initParticleMeshes...\n");
+  dbgPrint("[particle_ui] collision OK, loading insect config...\n");
+  fflush(stderr);
+  // 加载 res/insects.ini (相对于exe目录或工作目录)
+  {
+    const char* paths[] = {
+      "res/insects.ini",
+      "insects.ini",
+      nullptr
+    };
+    bool loaded = false;
+    for (int i = 0; paths[i]; i++) {
+      if (InsectConfigManager::instance().load(paths[i])) {
+        loaded = true;
+        break;
+      }
+    }
+    if (!loaded)
+      dbgPrint("[particle_ui] insects.ini not found, using built-in defaults\n");
+  }
+  dbgPrint("[particle_ui] insect config OK, initParticleMeshes...\n");
   fflush(stderr);
   if (!initParticleMeshes()) {
     dbgPrint("[particle_ui] Failed to init meshes (non-fatal)\n");
@@ -570,16 +590,26 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
                             paramLightness_);
 
   // v46: 菲涅耳散射默认 — 落叶/花瓣/昆虫=默认开; 其他=关
+  // v47: 昆虫菲涅耳从 insects.ini 读取
   {
     ParticleType fpt = (ParticleType)typeIdx;
     bool isFresnelType =
         (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
          fpt == ParticleType::Insect);
-    fresnelMode_ = isFresnelType ? 1 : 0;
-    fresnelR_ = 0.529f;
-    fresnelG_ = 0.808f;
-    fresnelB_ = 0.922f;
-    fresnelStrength_ = 0.4f;
+    if (fpt == ParticleType::Insect) {
+      auto& ic = InsectConfigManager::instance().get(0); // 用variant0作为默认
+      fresnelMode_ = ic.fresnelEnabled ? 1 : 0;
+      fresnelR_ = ic.fresnelR;
+      fresnelG_ = ic.fresnelG;
+      fresnelB_ = ic.fresnelB;
+      fresnelStrength_ = ic.fresnelStrength;
+    } else {
+      fresnelMode_ = isFresnelType ? 1 : 0;
+      fresnelR_ = 0.529f;
+      fresnelG_ = 0.808f;
+      fresnelB_ = 0.922f;
+      fresnelStrength_ = 0.4f;
+    }
     normalMapEnabled_ = true;
     normalStrength_ = 0.3f;
   }
@@ -1558,22 +1588,19 @@ void ParticleUI::renderUI() {
             break;
           }
           case ParticleType::Insect: {
-            getInsectClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_,
-                                  paramLightness_);
-            // v37: 按物种设默认翅膀频率(Hz)
             int isv = paramTexIdx_ - 1;
-            if (isv == 4)
-              vfxA_ = 30.0f; // 蜜蜂
-            else if (isv == 5)
-              vfxA_ = 20.0f; // 甲虫
-            else if (isv == 6)
-              vfxA_ = 30.0f; // 蜻蜓
-            else if (isv == 7)
-              vfxA_ = 25.0f; // 豆娘
-            else
-              vfxA_ = 3.0f; // 蝶类/虚幻
-            // 发光强度: 仅玄幻种类(isv>=8)默认1.0, 其他默认0
-            vfxB_ = (isv >= 8) ? 1.0f : 0.0f;
+            auto& icfg = InsectConfigManager::instance();
+            const auto& ic = icfg.get(isv);
+            // 默认颜色从INI读取
+            paramHue_ = ic.colorHue;
+            paramSaturation_ = ic.colorSat;
+            paramLightness_ = ic.colorLit;
+            // 翅膀频率/发光强度从INI读取
+            vfxA_ = ic.wingFreq;
+            vfxB_ = ic.glow;
+            // 鼠标吸引从INI读取
+            vfxC_ = ic.mouseAttract;
+            mouseAttract_ = vfxC_;
             break;
           }
           default:
