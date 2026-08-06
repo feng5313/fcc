@@ -1002,32 +1002,6 @@ int main(int argc, char **argv) {
   // ---- 获取屏幕尺寸 ----
   int fbW = GetSystemMetrics(SM_CXSCREEN);
   int fbH = GetSystemMetrics(SM_CYSCREEN);
-
-  // auto-test模式: 窗口缩小到图片区域大小 + 禁用MSAA
-  // 4K(3840x2160) Present(0)开销~0.25-0.45ms → FPS上限~2000-4000
-  // 小窗口(如671x607)无MSAA Present(0)开销~0.02-0.05ms → FPS上限~20000+
-  if (autoTest) {
-    int imgW = 0, imgH = 0;
-    if (!pathArg.empty() && pathArg != "embedded://fcc.jpg") {
-      FILE* fp = fopen(pathArg.c_str(), "rb");
-      if (fp) {
-        unsigned char hdr[26];
-        if (fread(hdr, 1, 26, fp) == 26 && hdr[0] == 'B' && hdr[1] == 'M') {
-          imgW = *(int*)(hdr + 18);
-          imgH = *(int*)(hdr + 22);
-        }
-        fclose(fp);
-      }
-    }
-    int testW = (imgW > 0 && imgW < 4096) ? imgW + 80 : 800;
-    int testH = (imgH > 0 && imgH < 4096) ? imgH + 80 : 600;
-    if (testW < 320) testW = 320;
-    if (testH < 240) testH = 240;
-    fbW = testW;
-    fbH = testH;
-    dbgPrint("[auto-test] 窗口尺寸: %dx%d (图片 %dx%d)\n", fbW, fbH, imgW, imgH);
-  }
-
   g_viewer.screenW = (float)fbW;
   g_viewer.screenH = (float)fbH;
 
