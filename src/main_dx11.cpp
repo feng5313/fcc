@@ -2575,7 +2575,7 @@ int main(int argc, char **argv) {
       }
 
       // GIF 动画帧更新：基于 dt 推进动画，帧变化时重新上传纹理
-      if (g_viewer.isAnimatedGif && g_viewer.gifPlayer.isLoaded()) {
+      if (g_viewer.gifPlayer.isLoaded() && g_viewer.gifPlayer.isAnimated()) {
         double dt = curTime - g_viewer.currentTime;
         if (dt > 0 && dt < 1.0) {
           if (g_viewer.gifPlayer.update(dt)) {
