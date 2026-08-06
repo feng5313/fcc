@@ -20,6 +20,8 @@ temp/
 *.o
 RelWithDebInfo/
 shader_cache/
+# 运行时生成的cache文件 (atlas/worley/perlin/mesh)
+*.cache
 # OpenCV DLLs (compiled locally)
 libopencv_*.dll
 opencv_world*.dll
