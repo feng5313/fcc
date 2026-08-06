@@ -19,8 +19,12 @@ public:
     WebpPlayer();
     ~WebpPlayer();
 
+    bool loadAsync(const std::string& path);
     bool load(const std::string& path);
+    bool loadImpl(const std::string& path);
     void unload();
+
+    bool isLoading() const;
 
     bool update(double dtSeconds);
     const uint8_t* getFrameRGBA() const;

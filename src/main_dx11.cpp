@@ -1512,7 +1512,8 @@ int main(int argc, char **argv) {
            (tTotalEnd - tStart) * 1000);
 
   if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty() &&
-      !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic) {
+      !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic &&
+      !g_viewer.pendingGifLoad && !g_viewer.pendingWebpLoad) {
     dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
     stopPreloader();
     fccForceExitNow(1);
@@ -2572,6 +2573,75 @@ int main(int argc, char **argv) {
         double _tHiResStart = platformGetTime();
         pollHiResUpgrade();
         tPending += platformGetTime() - _tHiResStart;
+      }
+
+      // GIF 异步加载完成检查
+      if (g_viewer.pendingGifLoad && !g_viewer.gifPlayer.isLoading()) {
+          g_viewer.pendingGifLoad = false;
+          if (g_viewer.gifPlayer.isLoaded()) {
+              const uint8_t* rgba = g_viewer.gifPlayer.getFrameRGBA();
+              int gifW = g_viewer.gifPlayer.getWidth();
+              int gifH = g_viewer.gifPlayer.getHeight();
+              if (rgba && gifW > 0 && gifH > 0) {
+                  if (g_viewer.textureId) {
+                      dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+                  }
+                  unsigned int tex = dx11CreateTexture(rgba, gifW, gifH);
+                  int idx = g_viewer.images.currentIndex();
+                  g_viewer.textureId = (ImTextureID)(intptr_t)tex;
+                  g_viewer.currentTexW = gifW;
+                  g_viewer.currentTexH = gifH;
+                  g_viewer.images.setDimensions(idx, gifW, gifH);
+                  g_viewer.calcBaseSize(gifW, gifH);
+                  g_viewer.dimsLoaded = true;
+                  g_viewer.imageDownsampled = false;
+                  g_viewer.gifFrameDirty = false;
+                  g_viewer.needsUpdate = true;
+                  dbgPrint("[显示图片] GIF 异步加载完成: %dx%d %s\n", gifW, gifH,
+                           g_viewer.gifPlayer.isAnimated() ? "(动画)" : "(静态)");
+              }
+          } else {
+              dbgPrint("[显示图片] GIF 异步加载失败\n");
+              g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+          }
+      }
+
+      // WebP 异步加载完成检查
+      if (g_viewer.pendingWebpLoad && !g_viewer.webpPlayer.isLoading()) {
+          g_viewer.pendingWebpLoad = false;
+          if (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated()) {
+              // 动画 WebP — 创建纹理开始播放
+              const uint8_t* rgba = g_viewer.webpPlayer.getFrameRGBA();
+              int wpW = g_viewer.webpPlayer.getWidth();
+              int wpH = g_viewer.webpPlayer.getHeight();
+              if (rgba && wpW > 0 && wpH > 0) {
+                  if (g_viewer.textureId) {
+                      dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+                  }
+                  unsigned int tex = dx11CreateTexture(rgba, wpW, wpH);
+                  int idx = g_viewer.images.currentIndex();
+                  g_viewer.textureId = (ImTextureID)(intptr_t)tex;
+                  g_viewer.currentTexW = wpW;
+                  g_viewer.currentTexH = wpH;
+                  g_viewer.images.setDimensions(idx, wpW, wpH);
+                  g_viewer.calcBaseSize(wpW, wpH);
+                  g_viewer.dimsLoaded = true;
+                  g_viewer.imageDownsampled = false;
+                  g_viewer.webpFrameDirty = false;
+                  g_viewer.needsUpdate = true;
+                  dbgPrint("[显示图片] Animated WebP 异步加载完成: %dx%d\n", wpW, wpH);
+              }
+          } else {
+              // 非动画 WebP — 卸载 WebpPlayer，走静态图片路径
+              std::string savedSrc = g_viewer.pendingWebpPath;
+              g_viewer.webpPlayer.unload();
+              // 触发静态图片加载
+              int idx = g_viewer.images.currentIndex();
+              // 重新调用 showImage 走静态路径（此时 WebpPlayer 已卸载，不会再走动画分支）
+              extern void showImage(int idx);
+              showImage(idx);
+              dbgPrint("[显示图片] WebP 异步加载完成(静态), 走静态路径\n");
+          }
       }
 
       // GIF 动画帧更新：基于 dt 推进动画，帧变化时重新上传纹理

@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <future>
+#include <atomic>
 
 #include "webp/decode.h"
 #include "webp/demux.h"
@@ -25,6 +27,10 @@ struct WebpPlayer::Impl {
     bool loaded = false;
     bool firstFrameReady = false;
     bool hasIterator = false;
+
+    // 异步加载状态
+    std::future<bool> loadFuture;
+    std::atomic<bool> loading{false};
 
     int curFrameNum = 0;             // 当前已解码的帧号 (1-based)
     int frameDelayMs = 0;
@@ -144,8 +150,27 @@ WebpPlayer::~WebpPlayer() {
     unload();
 }
 
+bool WebpPlayer::loadAsync(const std::string& path) {
+    unload();  // 主线程卸载旧状态（安全）
+    m_impl->loading.store(true);
+    m_impl->loadFuture = std::async(std::launch::async, [this, path]() -> bool {
+        return this->loadImpl(path);
+    });
+    return true;
+}
+
+bool WebpPlayer::isLoading() const {
+    return m_impl->loading.load();
+}
+
+
 bool WebpPlayer::load(const std::string& path) {
     unload();
+    return loadImpl(path);
+}
+
+bool WebpPlayer::loadImpl(const std::string& path) {
+    // 不调用 unload()，由调用者负责
 
     auto bytes = readFileBytes(path);
     if (bytes.empty()) {
@@ -203,10 +228,17 @@ bool WebpPlayer::load(const std::string& path) {
     dbgPrint("[WebpPlayer] 加载成功: %s %dx%d %d帧 delay=%dms\n",
              path.c_str(), m_impl->canvasW, m_impl->canvasH,
              m_impl->frameCount, m_impl->frameDelayMs);
+    m_impl->loading.store(false);
     return true;
 }
 
 void WebpPlayer::unload() {
+    // 等待异步加载完成
+    if (m_impl->loadFuture.valid()) {
+        m_impl->loadFuture.wait();
+    }
+    m_impl->loadFuture = {};
+    m_impl->loading.store(false);
     if (m_impl->hasIterator) {
         WebPDemuxReleaseIterator(&m_impl->iter);
         m_impl->hasIterator = false;

@@ -140,10 +140,14 @@ struct ViewerState {
     // 内置 GIF 动画播放器（不依赖 mpv）
     GifPlayer gifPlayer;
     bool gifFrameDirty = false;  // GIF 帧已更新，需要重新上传纹理
+    bool pendingGifLoad = false; // GIF 异步加载中
+    std::string pendingGifPath;
 
     // 内置 Animated WebP 播放器
     WebpPlayer webpPlayer;
     bool webpFrameDirty = false;
+    bool pendingWebpLoad = false;
+    std::string pendingWebpPath;
 
     // 延迟视频初始化（等待MPV插件异步加载完成）
     bool pendingVideoInit = false;

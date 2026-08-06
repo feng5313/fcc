@@ -296,139 +296,54 @@ void showImage(int idx) {
         isWebp = (ext == ".webp");
     }
 
-    // GIF 不再走 mpv 视频管线 — 使用内置 AnimatedGIF 播放器
+    // GIF 不再走 mpv 视频管线 — 使用内置 AnimatedGIF 播放器（异步加载）
     if (isGif) {
-        // 切换前停止 mpv（如果之前在播视频/音乐）
         if (media::available()) media::stop();
-
-        // 卸载之前的 GIF/WebP 动画
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
 
-        // 加载 GIF 文件
-        if (!v.gifPlayer.load(newSource)) {
-            v.images.entry(idx).loadFailed = true;
-            dbgPrint("[显示图片] GIF 加载失败: %s\n", newSource.c_str());
-            return;
-        }
-
-        // 上传第一帧到 GPU 纹理
-        const uint8_t* rgba = v.gifPlayer.getFrameRGBA();
-        int gifW = v.gifPlayer.getWidth();
-        int gifH = v.gifPlayer.getHeight();
-        if (!rgba || gifW <= 0 || gifH <= 0) {
-            v.images.entry(idx).loadFailed = true;
-            return;
-        }
-
-        // 销毁旧纹理
-        if (v.textureId) {
-#ifdef FCC_USE_DX11
-            dx11DestroyTexture((unsigned int)(intptr_t)v.textureId);
-#else
-            glDeleteTextures(1, (unsigned int*)&v.textureId);
-#endif
-        }
-
-#ifdef FCC_USE_DX11
-        unsigned int tex = dx11CreateTexture(rgba, gifW, gifH);
-#else
-        unsigned int tex;
-        glGenTextures(1, &tex);
-        glBindTexture(GL_TEXTURE_2D, tex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, gifW, gifH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-        glBindTexture(GL_TEXTURE_2D, 0);
-#endif
+        // 异步加载 GIF（后台线程预解码所有帧）
+        v.pendingGifLoad = true;
+        v.pendingGifPath = newSource;
+        v.pendingWebpLoad = false;
+        v.gifPlayer.loadAsync(newSource);
 
         v.isVideo = false;
-        v.isAnimatedGif = false;  // GIF 不走 mpv，不设此标志
+        v.isAnimatedGif = false;
         v.isMusic = false;
         v.pendingVideoInit = false;
         v.currentSource = newSource;
-        v.images.setDimensions(idx, gifW, gifH);
         v.images.entry(idx).loadFailed = false;
-        v.imageDownsampled = false;
-        v.textureId = (ImTextureID)(intptr_t)tex;
-        v.currentTexW = gifW;
-        v.currentTexH = gifH;
-        v.calcBaseSize(gifW, gifH);
-        v.dimsLoaded = true;
-        v.gifFrameDirty = false;
         v.videoFullscreen = false;
         v.displayMode = 0;
         v.needsUpdate = true;
-        dbgPrint("[显示图片] GIF 已加载: %s %dx%d %s\n",
-                 newSource.c_str(), gifW, gifH,
-                 v.gifPlayer.isAnimated() ? "(动画)" : "(静态)");
+        dbgPrint("[显示图片] GIF 异步加载中: %s\n", newSource.c_str());
         goto skipVideoInit;
     }
 
-    // Animated WebP — 使用内置 WebpPlayer 播放
+    // Animated WebP — 异步加载，完成后检查是否动画
     if (isWebp) {
-        // 先用 WebpPlayer 尝试加载（支持动画）
         if (media::available()) media::stop();
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
 
-        if (v.webpPlayer.load(newSource) && v.webpPlayer.isAnimated()) {
-            const uint8_t* rgba = v.webpPlayer.getFrameRGBA();
-            int wpW = v.webpPlayer.getWidth();
-            int wpH = v.webpPlayer.getHeight();
-            if (!rgba || wpW <= 0 || wpH <= 0) {
-                v.images.entry(idx).loadFailed = true;
-                v.webpPlayer.unload();
-                return;
-            }
+        // 异步加载 WebP（后台线程解码）
+        v.pendingWebpLoad = true;
+        v.pendingWebpPath = newSource;
+        v.pendingGifLoad = false;
+        v.webpPlayer.loadAsync(newSource);
 
-            if (v.textureId) {
-#ifdef FCC_USE_DX11
-                dx11DestroyTexture((unsigned int)(intptr_t)v.textureId);
-#else
-                glDeleteTextures(1, (unsigned int*)&v.textureId);
-#endif
-            }
-
-#ifdef FCC_USE_DX11
-            unsigned int tex = dx11CreateTexture(rgba, wpW, wpH);
-#else
-            unsigned int tex;
-            glGenTextures(1, &tex);
-            glBindTexture(GL_TEXTURE_2D, tex);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, wpW, wpH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-            glBindTexture(GL_TEXTURE_2D, 0);
-#endif
-
-            v.isVideo = false;
-            v.isAnimatedGif = false;
-            v.isMusic = false;
-            v.pendingVideoInit = false;
-            v.currentSource = newSource;
-            v.images.setDimensions(idx, wpW, wpH);
-            v.images.entry(idx).loadFailed = false;
-            v.imageDownsampled = false;
-            v.textureId = (ImTextureID)(intptr_t)tex;
-            v.currentTexW = wpW;
-            v.currentTexH = wpH;
-            v.calcBaseSize(wpW, wpH);
-            v.dimsLoaded = true;
-            v.webpFrameDirty = false;
-            v.videoFullscreen = false;
-            v.displayMode = 0;
-            v.needsUpdate = true;
-            dbgPrint("[显示图片] Animated WebP 已加载: %s %dx%d %d帧\n",
-                     newSource.c_str(), wpW, wpH, 0);
-            goto skipVideoInit;
-        }
-        // 非动画 WebP — 卸载 WebpPlayer，走静态图片路径
-        v.webpPlayer.unload();
+        v.isVideo = false;
+        v.isAnimatedGif = false;
+        v.isMusic = false;
+        v.pendingVideoInit = false;
+        v.currentSource = newSource;
+        v.images.entry(idx).loadFailed = false;
+        v.videoFullscreen = false;
+        v.displayMode = 0;
+        v.needsUpdate = true;
+        dbgPrint("[显示图片] WebP 异步加载中: %s\n", newSource.c_str());
+        goto skipVideoInit;
     }
 
     if (isVideo || isMusic) {
