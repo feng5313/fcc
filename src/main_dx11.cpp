@@ -2663,10 +2663,6 @@ int main(int argc, char **argv) {
         static bool s_fboFuncsInit = false;
         if (!s_fboFuncsInit) { initFBOFuncs(); s_fboFuncsInit = true; }
 
-        // ── perf breakdown ──
-        static double s_ptSumUpdate = 0, s_ptSumRender = 0, s_ptSumInterop = 0, s_ptSumCopy = 0;
-        static int s_ptCount = 0;
-
         float particleDt = (float)s_particleBudget;
         if (particleDt <= 0.0f || particleDt > 0.25f) particleDt = (float)kParticleInterval;
         s_particleBudget = 0;
@@ -2693,11 +2689,8 @@ int main(int argc, char **argv) {
                   particleInteropEnsureSize(s_particleInterop, particleW, particleH) &&
                   particleInteropBegin(s_particleInterop)) {
                 particles::g_particleUI->setCollisionFBO(s_particleInterop.glFbo, particleW, particleH);
-                double _tRenderA = platformGetTime();
                 rendered = particles::g_particleUI->renderToBoundFBO(particleW, particleH, particleDt);
-                double _tRenderB = platformGetTime();
                 particleInteropEnd(s_particleInterop);
-                double _tInteropEnd = platformGetTime();
                 usedInterop = rendered;
                 if (rendered) {
                   // 展示帧禁止直接采样 interop 共享纹理 (每帧会 GL↔DX 同步 → 锁死 ~100fps)
@@ -2711,21 +2704,8 @@ int main(int argc, char **argv) {
                   }
                   if (!s_particleTex)
                     s_particleTex = dx11CreateColorTexture(particleW, particleH);
-                  double _tCopyA = platformGetTime();
                   if (s_particleTex &&
                       dx11CopyTexture(s_particleTex, s_particleInterop.dxTexId)) {
-                    double _tCopyB = platformGetTime();
-                    s_ptSumRender += (_tRenderB - _tRenderA) * 1000.0;
-                    s_ptSumInterop += (_tInteropEnd - _tRenderB) * 1000.0;
-                    s_ptSumCopy += (_tCopyB - _tCopyA) * 1000.0;
-                    s_ptCount++;
-                    if (s_ptCount % 300 == 0) {
-                      dbgPrint("[partBreak] GLrender=%.3f interop=%.3f copy=%.3f n=%d\n",
-                               s_ptSumRender/s_ptCount, s_ptSumInterop/s_ptCount,
-                               s_ptSumCopy/s_ptCount, s_ptCount);
-                    }
-                    s_particleTexW = particleW;
-                    s_particleTexH = particleH;
                     s_particleTexIsStreaming = false;
                     s_particleUseInteropFlip = false;
                   } else {
