@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include "curve.h"
 #include "gif_player.h"
+#include "webp_player.h"
 
 enum class WheelMode { Zoom, Switch };
 
@@ -139,6 +140,10 @@ struct ViewerState {
     // 内置 GIF 动画播放器（不依赖 mpv）
     GifPlayer gifPlayer;
     bool gifFrameDirty = false;  // GIF 帧已更新，需要重新上传纹理
+
+    // 内置 Animated WebP 播放器
+    WebpPlayer webpPlayer;
+    bool webpFrameDirty = false;
 
     // 延迟视频初始化（等待MPV插件异步加载完成）
     bool pendingVideoInit = false;

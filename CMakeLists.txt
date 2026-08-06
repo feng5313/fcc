@@ -148,6 +148,7 @@ if(MSVC)
     set_target_properties(webputils PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
     set_target_properties(webpencode PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
     set_target_properties(sharpyuv PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    set_target_properties(webpdemux PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
 # ---- AnimatedGIF (bitbank2, via submodule) ----
@@ -372,6 +373,7 @@ add_executable(fcc WIN32
     src/image_save.cpp
     src/texture_cache.cpp
     src/gif_player.cpp
+    src/webp_player.cpp
     src/preloader.cpp
     src/image_ops.cpp
     src/renderer.cpp
@@ -461,7 +463,7 @@ target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
 # AnimatedGIF: GIF 动画解码/播放
 target_link_libraries(fcc PRIVATE animated_gif)
 # libwebp: WebP 解码/编码
-target_link_libraries(fcc PRIVATE webp webpdecoder webputils webpencode sharpyuv)
+target_link_libraries(fcc PRIVATE webp webpdecoder webputils webpencode sharpyuv webpdemux)
 # 始终链接 GLFW — DX11 模式需要隐藏 OpenGL 上下文用于粒子系统渲染
 target_link_libraries(fcc PRIVATE glfw)
 

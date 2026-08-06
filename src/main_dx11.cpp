@@ -2597,6 +2597,28 @@ int main(int argc, char **argv) {
         }
       }
 
+      // Animated WebP 帧更新
+      if (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated()) {
+        double dt = curTime - g_viewer.currentTime;
+        if (dt > 0 && dt < 1.0) {
+          if (g_viewer.webpPlayer.update(dt)) {
+            const uint8_t* rgba = g_viewer.webpPlayer.getFrameRGBA();
+            int wpW = g_viewer.webpPlayer.getWidth();
+            int wpH = g_viewer.webpPlayer.getHeight();
+            if (rgba && wpW > 0 && wpH > 0) {
+#ifdef FCC_USE_DX11
+              dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, wpW, wpH);
+#else
+              glBindTexture(GL_TEXTURE_2D, (unsigned int)(intptr_t)g_viewer.textureId);
+              glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, wpW, wpH, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+              glBindTexture(GL_TEXTURE_2D, 0);
+#endif
+              g_viewer.needsUpdate = true;
+            }
+          }
+        }
+      }
+
       // 增量加载后台扫描到的系统字体
       // 前10帧跳过字体加载：让首图+物理先稳定
       // 之后每帧最多5个字体（分摊到~28帧），避免atlas重建卡顿

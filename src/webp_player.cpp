@@ -1,0 +1,278 @@
+// ============================================================================
+// webp_player.cpp — Animated WebP 播放器（基于 libwebp demux + decode）
+// ============================================================================
+#include "webp_player.h"
+#include "image_decoder.h"  // readFileBytes
+#include "log.h"
+
+#include <algorithm>
+#include <cstring>
+
+#include "webp/decode.h"
+#include "webp/demux.h"
+#include "webp/mux_types.h"  // WebPMuxAnimDispose, WebPMuxAnimBlend
+
+struct WebpPlayer::Impl {
+    std::vector<uint8_t> fileData;   // 原始 WebP 文件数据（demuxer 保持指针引用）
+    WebPDemuxer* demux = nullptr;
+    WebPIterator iter;
+
+    std::vector<uint8_t> rgba;       // 画布 RGBA 缓冲
+    std::vector<uint8_t> frameRgba;  // 单帧 RGBA 解码缓冲
+    int canvasW = 0;
+    int canvasH = 0;
+    int frameCount = 0;
+    bool loaded = false;
+    bool firstFrameReady = false;
+    bool hasIterator = false;
+
+    int curFrameNum = 0;             // 当前已解码的帧号 (1-based)
+    int frameDelayMs = 0;
+    double timeAccumMs = 0;
+
+    int prevX = 0, prevY = 0, prevW = 0, prevH = 0;
+    int prevDispose = 0;
+    bool hasPrev = false;
+
+    // 解码指定帧到 frameRgba，并合成到画布
+    bool decodeFrame(int frameNum) {
+        if (!WebPDemuxGetFrame(demux, frameNum, &iter)) {
+            dbgPrint("[WebpPlayer] WebPDemuxGetFrame(%d) 失败\n", frameNum);
+            return false;
+        }
+
+        // 处理前一帧的 disposal
+        if (hasPrev && prevDispose == WEBP_MUX_DISPOSE_BACKGROUND) {
+            uint8_t* dst = rgba.data();
+            for (int y = prevY; y < prevY + prevH && y < canvasH; y++) {
+                for (int x = prevX; x < prevX + prevW && x < canvasW; x++) {
+                    if (x < 0 || y < 0) continue;
+                    size_t off = ((size_t)y * canvasW + x) * 4;
+                    dst[off + 0] = 0;
+                    dst[off + 1] = 0;
+                    dst[off + 2] = 0;
+                    dst[off + 3] = 0;
+                }
+            }
+        }
+
+        // 解码当前帧
+        int fw = iter.width;
+        int fh = iter.height;
+        if (fw <= 0 || fh <= 0 || fw > 8192 || fh > 8192) {
+            dbgPrint("[WebpPlayer] 非法帧尺寸 %dx%d\n", fw, fh);
+            return false;
+        }
+
+        frameRgba.resize((size_t)fw * fh * 4);
+        WebPBitstreamFeatures features;
+        if (WebPGetFeatures(iter.fragment.bytes, iter.fragment.size, &features) != VP8_STATUS_OK) {
+            dbgPrint("[WebpPlayer] WebPGetFeatures 失败\n");
+            return false;
+        }
+
+        uint8_t* decoded = WebPDecodeRGBAInto(iter.fragment.bytes, iter.fragment.size,
+                                               frameRgba.data(), (int)frameRgba.size(),
+                                               fw * 4);
+        if (!decoded) {
+            dbgPrint("[WebpPlayer] WebPDecodeRGBAInto 失败 (frame %d)\n", frameNum);
+            return false;
+        }
+
+        // 合成到画布
+        int xOff = iter.x_offset;
+        int yOff = iter.y_offset;
+        int blend = iter.blend_method;
+        uint8_t* dst = rgba.data();
+        const uint8_t* src = frameRgba.data();
+
+        for (int y = 0; y < fh; y++) {
+            int dstY = yOff + y;
+            if (dstY < 0 || dstY >= canvasH) continue;
+            for (int x = 0; x < fw; x++) {
+                int dstX = xOff + x;
+                if (dstX < 0 || dstX >= canvasW) continue;
+                size_t srcOff = ((size_t)y * fw + x) * 4;
+                size_t dstOff = ((size_t)dstY * canvasW + dstX) * 4;
+
+                if (blend == WEBP_MUX_BLEND && src[srcOff + 3] > 0) {
+                    // Alpha blend: src over dst
+                    uint8_t sa = src[srcOff + 3];
+                    if (sa == 255) {
+                        dst[dstOff + 0] = src[srcOff + 0];
+                        dst[dstOff + 1] = src[srcOff + 1];
+                        dst[dstOff + 2] = src[srcOff + 2];
+                        dst[dstOff + 3] = 255;
+                    } else {
+                        float a = sa / 255.0f;
+                        float ia = 1.0f - a;
+                        dst[dstOff + 0] = (uint8_t)(src[srcOff + 0] * a + dst[dstOff + 0] * ia);
+                        dst[dstOff + 1] = (uint8_t)(src[srcOff + 1] * a + dst[dstOff + 1] * ia);
+                        dst[dstOff + 2] = (uint8_t)(src[srcOff + 2] * a + dst[dstOff + 2] * ia);
+                        dst[dstOff + 3] = (uint8_t)(sa + dst[dstOff + 3] * ia);
+                    }
+                } else if (blend == WEBP_MUX_BLEND && src[srcOff + 3] == 0) {
+                    // 完全透明，不修改
+                } else {
+                    // No blend: 直接替换
+                    dst[dstOff + 0] = src[srcOff + 0];
+                    dst[dstOff + 1] = src[srcOff + 1];
+                    dst[dstOff + 2] = src[srcOff + 2];
+                    dst[dstOff + 3] = src[srcOff + 3];
+                }
+            }
+        }
+
+        // 保存当前帧信息用于下一帧 disposal
+        prevX = xOff;
+        prevY = yOff;
+        prevW = fw;
+        prevH = fh;
+        prevDispose = iter.dispose_method;
+        hasPrev = true;
+
+        frameDelayMs = (iter.duration > 0) ? (int)iter.duration : 100;
+        curFrameNum = frameNum;
+        return true;
+    }
+};
+
+WebpPlayer::WebpPlayer() : m_impl(std::make_unique<Impl>()) {
+}
+
+WebpPlayer::~WebpPlayer() {
+    unload();
+}
+
+bool WebpPlayer::load(const std::string& path) {
+    unload();
+
+    auto bytes = readFileBytes(path);
+    if (bytes.empty()) {
+        dbgPrint("[WebpPlayer] 无法读取文件: %s\n", path.c_str());
+        return false;
+    }
+    m_impl->fileData = std::move(bytes);
+
+    WebPData wd;
+    wd.bytes = m_impl->fileData.data();
+    wd.size = m_impl->fileData.size();
+
+    m_impl->demux = WebPDemux(&wd);
+    if (!m_impl->demux) {
+        dbgPrint("[WebpPlayer] WebPDemux 失败: %s\n", path.c_str());
+        m_impl->fileData.clear();
+        return false;
+    }
+
+    m_impl->canvasW = (int)WebPDemuxGetI(m_impl->demux, WEBP_FF_CANVAS_WIDTH);
+    m_impl->canvasH = (int)WebPDemuxGetI(m_impl->demux, WEBP_FF_CANVAS_HEIGHT);
+    m_impl->frameCount = (int)WebPDemuxGetI(m_impl->demux, WEBP_FF_FRAME_COUNT);
+
+    if (m_impl->canvasW <= 0 || m_impl->canvasH <= 0 ||
+        m_impl->canvasW > 8192 || m_impl->canvasH > 8192) {
+        dbgPrint("[WebpPlayer] 非法画布尺寸 %dx%d: %s\n",
+                 m_impl->canvasW, m_impl->canvasH, path.c_str());
+        WebPDemuxDelete(m_impl->demux);
+        m_impl->demux = nullptr;
+        m_impl->fileData.clear();
+        return false;
+    }
+
+    m_impl->rgba.assign((size_t)m_impl->canvasW * m_impl->canvasH * 4, 0);
+
+    // 解码第一帧
+    if (!m_impl->decodeFrame(1)) {
+        dbgPrint("[WebpPlayer] 首帧解码失败: %s\n", path.c_str());
+        if (m_impl->hasIterator) {
+            WebPDemuxReleaseIterator(&m_impl->iter);
+            m_impl->hasIterator = false;
+        }
+        WebPDemuxDelete(m_impl->demux);
+        m_impl->demux = nullptr;
+        m_impl->fileData.clear();
+        m_impl->rgba.clear();
+        return false;
+    }
+    m_impl->hasIterator = true;
+
+    m_impl->firstFrameReady = true;
+    m_impl->loaded = true;
+    m_impl->timeAccumMs = 0;
+
+    dbgPrint("[WebpPlayer] 加载成功: %s %dx%d %d帧 delay=%dms\n",
+             path.c_str(), m_impl->canvasW, m_impl->canvasH,
+             m_impl->frameCount, m_impl->frameDelayMs);
+    return true;
+}
+
+void WebpPlayer::unload() {
+    if (m_impl->hasIterator) {
+        WebPDemuxReleaseIterator(&m_impl->iter);
+        m_impl->hasIterator = false;
+    }
+    if (m_impl->demux) {
+        WebPDemuxDelete(m_impl->demux);
+        m_impl->demux = nullptr;
+    }
+    m_impl->loaded = false;
+    m_impl->firstFrameReady = false;
+    m_impl->fileData.clear();
+    m_impl->rgba.clear();
+    m_impl->frameRgba.clear();
+    m_impl->canvasW = 0;
+    m_impl->canvasH = 0;
+    m_impl->frameCount = 0;
+    m_impl->timeAccumMs = 0;
+    m_impl->frameDelayMs = 0;
+    m_impl->curFrameNum = 0;
+    m_impl->hasPrev = false;
+}
+
+bool WebpPlayer::update(double dtSeconds) {
+    if (!m_impl->loaded || m_impl->frameCount <= 1) return false;
+
+    m_impl->timeAccumMs += dtSeconds * 1000.0;
+    if (m_impl->timeAccumMs < m_impl->frameDelayMs) return false;
+
+    if (m_impl->timeAccumMs > m_impl->frameDelayMs * 10) {
+        m_impl->timeAccumMs = m_impl->frameDelayMs;
+    }
+    m_impl->timeAccumMs -= m_impl->frameDelayMs;
+
+    int nextFrame = m_impl->curFrameNum + 1;
+    if (nextFrame > m_impl->frameCount) {
+        // 循环：重置画布并从头开始
+        std::fill(m_impl->rgba.begin(), m_impl->rgba.end(), 0);
+        m_impl->hasPrev = false;
+        nextFrame = 1;
+    }
+
+    if (!m_impl->decodeFrame(nextFrame)) {
+        dbgPrint("[WebpPlayer] 帧 %d 解码失败\n", nextFrame);
+        return false;
+    }
+    return true;
+}
+
+const uint8_t* WebpPlayer::getFrameRGBA() const {
+    if (!m_impl->firstFrameReady) return nullptr;
+    return m_impl->rgba.data();
+}
+
+int WebpPlayer::getWidth() const { return m_impl->canvasW; }
+int WebpPlayer::getHeight() const { return m_impl->canvasH; }
+
+bool WebpPlayer::isAnimated() const {
+    return m_impl->loaded && m_impl->frameCount > 1;
+}
+
+bool WebpPlayer::isLoaded() const { return m_impl->loaded; }
+
+void WebpPlayer::reset() {
+    if (!m_impl->loaded) return;
+    std::fill(m_impl->rgba.begin(), m_impl->rgba.end(), 0);
+    m_impl->hasPrev = false;
+    m_impl->decodeFrame(1);
+    m_impl->timeAccumMs = 0;
+}

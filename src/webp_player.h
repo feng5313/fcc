@@ -1,0 +1,36 @@
+#pragma once
+// ============================================================================
+// webp_player.h — Animated WebP 播放器
+//
+// 基于 libwebp 的 demux + decode API，逐帧解码 Animated WebP。
+// 接口与 GifPlayer 一致，便于在 image_ops.cpp 中统一使用。
+//
+// 线程安全：
+//   - load/unload 必须在主线程
+//   - update() 在主线程每帧调用，返回是否需要重新上传纹理
+// ============================================================================
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+class WebpPlayer {
+public:
+    WebpPlayer();
+    ~WebpPlayer();
+
+    bool load(const std::string& path);
+    void unload();
+
+    bool update(double dtSeconds);
+    const uint8_t* getFrameRGBA() const;
+    int getWidth() const;
+    int getHeight() const;
+    bool isAnimated() const;
+    bool isLoaded() const;
+    void reset();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
+};

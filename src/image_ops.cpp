@@ -288,10 +288,12 @@ void showImage(int idx) {
     bool isVideo = ImageList::isVideoFile(v.images.entry(idx).path);
     bool isMusic = ImageList::isMusicFile(v.images.entry(idx).path);
     bool isGif = false;
+    bool isWebp = false;
     {
         std::string ext = v.images.entry(idx).path.extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         isGif = (ext == ".gif");
+        isWebp = (ext == ".webp");
     }
 
     // GIF 不再走 mpv 视频管线 — 使用内置 AnimatedGIF 播放器
@@ -299,8 +301,9 @@ void showImage(int idx) {
         // 切换前停止 mpv（如果之前在播视频/音乐）
         if (media::available()) media::stop();
 
-        // 卸载之前的 GIF
+        // 卸载之前的 GIF/WebP 动画
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+        if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
 
         // 加载 GIF 文件
         if (!v.gifPlayer.load(newSource)) {
@@ -363,9 +366,73 @@ void showImage(int idx) {
         goto skipVideoInit;
     }
 
-    if (isVideo || isMusic) {
-        // 切换前卸载 GIF 播放器（如果之前在播 GIF）
+    // Animated WebP — 使用内置 WebpPlayer 播放
+    if (isWebp) {
+        // 先用 WebpPlayer 尝试加载（支持动画）
+        if (media::available()) media::stop();
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+        if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+
+        if (v.webpPlayer.load(newSource) && v.webpPlayer.isAnimated()) {
+            const uint8_t* rgba = v.webpPlayer.getFrameRGBA();
+            int wpW = v.webpPlayer.getWidth();
+            int wpH = v.webpPlayer.getHeight();
+            if (!rgba || wpW <= 0 || wpH <= 0) {
+                v.images.entry(idx).loadFailed = true;
+                v.webpPlayer.unload();
+                return;
+            }
+
+            if (v.textureId) {
+#ifdef FCC_USE_DX11
+                dx11DestroyTexture((unsigned int)(intptr_t)v.textureId);
+#else
+                glDeleteTextures(1, (unsigned int*)&v.textureId);
+#endif
+            }
+
+#ifdef FCC_USE_DX11
+            unsigned int tex = dx11CreateTexture(rgba, wpW, wpH);
+#else
+            unsigned int tex;
+            glGenTextures(1, &tex);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, wpW, wpH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            glBindTexture(GL_TEXTURE_2D, 0);
+#endif
+
+            v.isVideo = false;
+            v.isAnimatedGif = false;
+            v.isMusic = false;
+            v.pendingVideoInit = false;
+            v.currentSource = newSource;
+            v.images.setDimensions(idx, wpW, wpH);
+            v.images.entry(idx).loadFailed = false;
+            v.imageDownsampled = false;
+            v.textureId = (ImTextureID)(intptr_t)tex;
+            v.currentTexW = wpW;
+            v.currentTexH = wpH;
+            v.dimsLoaded = true;
+            v.webpFrameDirty = false;
+            v.videoFullscreen = false;
+            v.displayMode = 0;
+            v.needsUpdate = true;
+            dbgPrint("[显示图片] Animated WebP 已加载: %s %dx%d %d帧\n",
+                     newSource.c_str(), wpW, wpH, 0);
+            goto skipVideoInit;
+        }
+        // 非动画 WebP — 卸载 WebpPlayer，走静态图片路径
+        v.webpPlayer.unload();
+    }
+
+    if (isVideo || isMusic) {
+        // 切换前卸载 GIF/WebP 动画播放器（如果之前在播）
+        if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+        if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
 
         double startTime = -1.0;
         bool startPaused = false;
@@ -476,8 +543,9 @@ void showImage(int idx) {
         // 切到静止图：先释放 keep-open 文件与 AO（仅 pause 会留下音频设备），
         // 避免再切回视频时 loadFile 解暂停 / AO 重配产生噪音
         if (media::available()) media::stop();
-        // 卸载 GIF 播放器（如果之前在播 GIF）
+        // 卸载 GIF/WebP 动画播放器（如果之前在播）
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+        if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
 
         // 渐进式加载 - 严格异步, 主线程绝不阻塞:
         // 1. 先尝试缓存命中(loadTexture 只查 GL/像素缓存, 无 IO/解码)
