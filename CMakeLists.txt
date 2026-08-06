@@ -409,6 +409,19 @@ if(MSVC)
     set_target_properties(fcc PROPERTIES LINK_FLAGS "/ENTRY:mainCRTStartup /STACK:8388608")
 endif()
 
+# ============================================================================
+# POST_BUILD: 自动生成所有cache (shader + atlas + worley + perlin + mesh)
+# 每次编译后自动运行 --gen-shader-cache, 确保cache与exe同步
+# ============================================================================
+if(FCC_USE_DX11 AND WIN32)
+    add_custom_command(TARGET fcc POST_BUILD
+        COMMAND "$<TARGET_FILE:fcc>" --gen-shader-cache "$<TARGET_FILE_DIR:fcc>\\shader_cache"
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
+        COMMENT "生成所有cache (shader/atlas/worley/perlin/mesh)..."
+        VERBATIM
+    )
+endif()
+
 # backward.cpp: MinGW 用，MSVC 用自己的 SEH 处理
 if(NOT MSVC)
     target_sources(fcc PRIVATE src/backward.cpp)
