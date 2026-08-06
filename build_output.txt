@@ -8,8 +8,8 @@ OK: git submodules initialized
 OK: mpv.lib already exists
 OK: LuaJIT already built
 === CMake configure (MSVC / DX11) [RelWithDebInfo] ===
--- 版本号: 1.21.50 -> 1.21.51
--- 构建标识: 1.21.51 c9f6cd14 2026-08-06 06:58:02
+-- 版本号: 1.21.61 -> 1.21.62
+-- 构建标识: 1.21.62 17dabb7b 2026-08-06 08:08:12
 -- Build type: RelWithDebInfo
 -- 编译器: MSVC 1951
 -- Including Win32 support
@@ -28,8 +28,8 @@ OK: 6 wings, 134100 bytes total -> D:\work\fcc\.peng\insect\build\insect_wing_da
 -- fcc_mpv_plugin: libmpv linked
 -- FCC_BUILD_PYTHON_PLUGIN is OFF — skipping Python plugin build
 -- fcc_lua_plugin: LuaJIT linked
--- Configuring done (2.2s)
--- Generating done (1.3s)
+-- Configuring done (1.9s)
+-- Generating done (1.4s)
 -- Build files have been written to: D:/work/fcc/.peng/insect/build
 === Build (RelWithDebInfo, parallel) ===
 适用于 .NET Framework MSBuild 版本 18.7.1+024f5b037
@@ -38,7 +38,6 @@ OK: 6 wings, 134100 bytes total -> D:\work\fcc\.peng\insect\build\insect_wing_da
   freetype.vcxproj -> D:\work\fcc\.peng\insect\build\3rd\freetype\RelWithDebInfo\freetype.lib
   imgui.vcxproj -> D:\work\fcc\.peng\insect\build\RelWithDebInfo\imgui.lib
   fcc_version_gen.cpp
-  particle_system_opengl.cpp
   procedural_textures5.cpp
   fcc.vcxproj -> D:\work\fcc\.peng\insect\build\RelWithDebInfo\fcc.exe
   Auto build dll exports
@@ -52,7 +51,7 @@ OK: 6 wings, 134100 bytes total -> D:\work\fcc\.peng\insect\build\insect_wing_da
 [fcc] argv[1]=--gen-shader-cache
 [fcc] argv[2]=D:\work\fcc\.peng\insect\build\RelWithDebInfo\shader_cache
 生成 shader cache → D:\work\fcc\.peng\insect\build\RelWithDebInfo\shader_cache
-完成: render 5, softbody 6, ripples 4  (合计 15/15, 28 ms)
+完成: render 5, softbody 6, ripples 4  (合计 15/15, 18 ms)
 生成 GL shader cache (粒子系统) → D:\work\fcc\.peng\insect\build\RelWithDebInfo\shader_cache\gl\
 [gl_shader_cache] dir=D:\work\fcc\.peng\insect\build\RelWithDebInfo\shader_cache\gl supported=1 formats=1 driver=NVIDIA Corporation|NVIDIA GeForce RTX 4090 D/PCIe/SSE2|4.3.0 NVIDIA 610.62
 [particle_ui] init(1280,720): initParticleTextures...
@@ -65,7 +64,7 @@ OK: 6 wings, 134100 bytes total -> D:\work\fcc\.peng\insect\build\insect_wing_da
 [particle_ui] system OK, initCollisionSystem...
 [particle_ui] collision OK, initParticleMeshes...
 [particle_ui] meshes OK, finalizing...
-[gl_shader_cache] MISS→WRITE particle_mesh (particle_mesh_5195b32704253fe815086e83ead406ab0e89ae15)
+[gl_shader_cache] MISS→WRITE particle_mesh (particle_mesh_fbdc798947c9c9cd8a828d2a9c712019262456e5)
 [particles] mesh program: 10
 [gl_shader_cache] MISS→WRITE particle_rain (particle_rain_58b68062641fd6a38e2770f640bb114a0c3fecac)
 [particles] rain program: 13
@@ -81,7 +80,7 @@ OK: 6 wings, 134100 bytes total -> D:\work\fcc\.peng\insect\build\insect_wing_da
 [particles] mesh[12]: offset=13332 count=36
 [particles] mesh[16]: offset=13368 count=69360
 [particles] mesh total verts=82728
-GL shader cache 完成: hits=0 misses=5 (7363 ms)
+GL shader cache 完成: hits=0 misses=5 (12540 ms)
 [fw_sfx] async init FAILED (no clips)
 OK: RelWithDebInfo\shader_cache
 

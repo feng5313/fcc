@@ -361,6 +361,13 @@ public:
     // 棉花白云光照方向
     void setLightDir(float roll, float pitch, float strength) { lightDirRoll_ = roll; lightDirPitch_ = pitch; lightDirStr_ = strength; }
 
+    // v50: 全局环境光颜色(图片平均色) + 环境光系数
+    void setEnvAmbient(float r, float g, float b) { envAmbientR_ = r; envAmbientG_ = g; envAmbientB_ = b; }
+    void setEnvAmbientCoef(float c) { envAmbientCoef_ = c; }
+    float envAmbientR() const { return envAmbientR_; }
+    float envAmbientG() const { return envAmbientG_; }
+    float envAmbientB() const { return envAmbientB_; }
+
     // v37: 各向异性菲涅耳散射 (xyz=颜色, strength=强度, 0=关)
     void setFresnel(float r, float g, float b, float strength) {
         fresnelR_ = r; fresnelG_ = g; fresnelB_ = b; fresnelStrength_ = strength;
@@ -513,6 +520,9 @@ private:
     float fresnelStrength_ = 0.0f; // 0=关闭
     bool normalMapEnabled_ = true; // 法线贴图开关
     float normalStrength_ = 0.3f; // 法线贴图强度 (0~1, 默认0.3)
+    // v50: 全局环境光颜色(图片平均色) + 环境光系数
+    float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
+    float envAmbientCoef_ = 0.8f;
     int debugMode_ = 0; // 0=正常, 1=diffuse, 2=specular, 3=normal_rgb, 4=fresnel
 
     // 内部: 上传发射器数据到GPU

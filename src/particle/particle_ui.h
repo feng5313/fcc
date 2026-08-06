@@ -5,84 +5,87 @@
 // 用户可选择14种粒子类型独立配置参数, 并保存为自定义预设。
 // 通过ImGui控制面板调整参数
 // ============================================================================
+#include "i18n.h"
 #include "particle_system.h"
 #include "particle_textures.h"
-#include "i18n.h"
 #include <cstdint>
-#include <vector>
-#include <string>
 #include <map>
+#include <string>
+#include <vector>
 
 namespace particles {
 
 // 可持久化的粒子设置 (绑定到具体媒体文件, 全自动持久化到.fcc.json)
 struct ParticleSettings {
-    bool active = false;
-    int preset = -1;           // PresetEffect as int (-1=None, 0-8=builtin, 100+=custom index)
-    int particleCount = 80;
-    float windStrength = 0.5f;
-    float windDirection = 3.0f;
-    float turbulence = 1.0f;
-    int scope = 1;             // 固定为ImageArea
+  bool active = false;
+  int preset =
+      -1; // PresetEffect as int (-1=None, 0-8=builtin, 100+=custom index)
+  int particleCount = 80;
+  float windStrength = 0.5f;
+  float windDirection = 3.0f;
+  float turbulence = 1.0f;
+  int scope = 1; // 固定为ImageArea
 
-    // 单粒子类型详细参数 (用户在面板中调节的完整参数集)
-    int selectedType = 0;          // 当前选中的粒子类型 (0-13)
-    int paramTexIdx = 0;       // 贴图变体索引 (0=随机, 1..N=指定)
-    int paramMeshIdx = 0;      // 模型/形状索引
-    float paramGravity = 9.8f;  // 固定常量 (保留用于序列化兼容)
-    // paramDrag已废弃 — 空气阻力从质量推导
-    float paramWindFactor = 2.0f;
-    float paramSize = 20.0f;
-    float paramLife = 10.0f;
-    float paramEmitRate = 50.0f;
-    float paramSpeed = 1.0f;
-    float paramHue = 90.0f;
-    float paramLightness = 0.5f;
-    float paramSaturation = 1.0f;
-    float paramAlpha = 1.0f;  // 透明度 (0~1, 默认1.0=不透明)
-    float paramBounce = 0.3f;
-    float paramMass = 1.0f;   // 惯性质量 (0=特殊无重力漂浮)
-    bool pixelCollision = false;
-    // 外部风力叠加系数 (持久化到.fcc.json, 每图片独立)
-    float breezeScale = 0.0f;   // 0=使用全局g_config默认值, >0=图片特定值
-    float airwaveScale = 0.0f;  // 0=使用全局g_config默认值, >0=图片特定值
-    // 粒子发射位置设置
-    int emitPositionMode = 0;   // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
-    float emitPosX = 0.5f;      // 固定位置X (0.0~1.0)
-    float emitPosY = 0.5f;      // 固定位置Y (0.0~1.0)
-    // 特效参数 (雨/雪/闪电/体积云雾烟火) — UI按类型显示不同标签
-    float vfxA = 0.7f;
-    float vfxB = 0.6f;
-    float vfxC = 0.5f;
-    float vfxD = 0.6f; // 水波: 衰减速度（选中水波时默认 0.90）
-    float vfxE = 0.0f; // 水波透视(默认见 getDefaultVfxE=1); 闪电光晕色相(旧)
-    float vfxF = 0.0f; // 水波波纹速度(默认见 getDefaultVfxF=1.5)
-    float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f; // 闪电光晕 RGB #38bdf8
-    // 烟花音效总音量 (0~1, 仅 Firework 使用)
-    float fwSfxVolume = 1.0f;
-    // 烟花随机模型: 同时存在种类上限 (1~10, 默认3)
-    int fwMaxRandomKinds = 3;
-    // 视角: 0=俯视 … 0.5=平视 … 1=仰视
-    float viewAngle = 0.5f;
-    // v38: 自定义颜色开关
-    bool useCustomColor = false;
-    // v37: 菲涅耳散射
-    int fresnelMode = 0;  // 0=关, 1=默认天蓝, 2=自定义
-    float fresnelR = 0.529f, fresnelG = 0.808f, fresnelB = 0.922f;
-    float fresnelStrength = 0.4f;
-    // 法线贴图开关 (默认开)
-    bool normalMapEnabled = true;
-    float normalStrength = 0.3f;
-    // v40: 公共方向光照
-    float lightDirRoll = 80.0f;  // 水平方位角 (度, 0-360; 80=上午10点钟阳光)
-    float lightDirPitch = 80.0f; // 俯仰角 (度, 0-360; 80=上午10点钟阳光)
-    float lightDirStr = 1.0f;    // 强度: 0=纯环境光, 1=默认, 2=强
+  // 单粒子类型详细参数 (用户在面板中调节的完整参数集)
+  int selectedType = 0;      // 当前选中的粒子类型 (0-13)
+  int paramTexIdx = 0;       // 贴图变体索引 (0=随机, 1..N=指定)
+  int paramMeshIdx = 0;      // 模型/形状索引
+  float paramGravity = 9.8f; // 固定常量 (保留用于序列化兼容)
+  // paramDrag已废弃 — 空气阻力从质量推导
+  float paramWindFactor = 2.0f;
+  float paramSize = 20.0f;
+  float paramLife = 10.0f;
+  float paramEmitRate = 50.0f;
+  float paramSpeed = 1.0f;
+  float paramHue = 90.0f;
+  float paramLightness = 0.5f;
+  float paramSaturation = 1.0f;
+  float paramAlpha = 1.0f; // 透明度 (0~1, 默认1.0=不透明)
+  float paramBounce = 0.3f;
+  float paramMass = 1.0f; // 惯性质量 (0=特殊无重力漂浮)
+  bool pixelCollision = false;
+  // 外部风力叠加系数 (持久化到.fcc.json, 每图片独立)
+  float breezeScale = 0.0f;  // 0=使用全局g_config默认值, >0=图片特定值
+  float airwaveScale = 0.0f; // 0=使用全局g_config默认值, >0=图片特定值
+  // 粒子发射位置设置
+  int emitPositionMode = 0; // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
+  float emitPosX = 0.5f;    // 固定位置X (0.0~1.0)
+  float emitPosY = 0.5f;    // 固定位置Y (0.0~1.0)
+  // 特效参数 (雨/雪/闪电/体积云雾烟火) — UI按类型显示不同标签
+  float vfxA = 0.7f;
+  float vfxB = 0.6f;
+  float vfxC = 0.5f;
+  float vfxD = 0.6f; // 水波: 衰减速度（选中水波时默认 0.90）
+  float vfxE = 0.0f; // 水波透视(默认见 getDefaultVfxE=1); 闪电光晕色相(旧)
+  float vfxF = 0.0f; // 水波波纹速度(默认见 getDefaultVfxF=1.5)
+  float glowR = 0.2196f, glowG = 0.7412f,
+        glowB = 0.9725f; // 闪电光晕 RGB #38bdf8
+  // 烟花音效总音量 (0~1, 仅 Firework 使用)
+  float fwSfxVolume = 1.0f;
+  // 烟花随机模型: 同时存在种类上限 (1~10, 默认3)
+  int fwMaxRandomKinds = 3;
+  // 视角: 0=俯视 … 0.5=平视 … 1=仰视
+  float viewAngle = 0.5f;
+  // v38: 自定义颜色开关
+  bool useCustomColor = false;
+  // v37: 菲涅耳散射
+  int fresnelMode = 0; // 0=关, 1=默认天蓝, 2=自定义
+  float fresnelR = 0.529f, fresnelG = 0.808f, fresnelB = 0.922f;
+  float fresnelStrength = 0.4f;
+  // 法线贴图开关 (默认开)
+  bool normalMapEnabled = true;
+  float normalStrength = 0.3f;
+  // v40: 公共方向光照
+  float lightDirRoll = 80.0f;  // 水平方位角 (度, 0-360; 80=上午10点钟阳光)
+  float lightDirPitch = 80.0f; // 俯仰角 (度, 0-360; 80=上午10点钟阳光)
+  float lightDirStr = 1.0f;    // 强度: 0=纯环境光, 1=默认, 2=强
+  float envAmbientCoef = 1.0f; // 环境光系数: 0~2, 默认1.0
 };
 
 // 预设效果
 enum class PresetEffect : int {
-    None = -1,
-    CustomPresetBase = 100, // 自定义预设起始值: preset=100+index
+  None = -1,
+  CustomPresetBase = 100, // 自定义预设起始值: preset=100+index
 };
 
 // 内置预设数量 (已移除所有内置预设)
@@ -90,349 +93,402 @@ static constexpr int NUM_BUILTIN_PRESETS = 0;
 
 // 自定义预设: 用户保存的粒子配置 (可包含预设改名)
 struct CustomPreset {
-    std::string name;           // 用户定义名称
-    ParticleSettings settings;  // 完整参数
+  std::string name;          // 用户定义名称
+  ParticleSettings settings; // 完整参数
 };
 
 class ParticleUI {
 public:
-    ParticleUI() = default;
-    ~ParticleUI();
+  ParticleUI() = default;
+  ~ParticleUI();
 
-    // 初始化 (在GL上下文创建后)
-    bool init(int screenW, int screenH);
-    void shutdown();
+  // 初始化 (在GL上下文创建后)
+  bool init(int screenW, int screenH);
+  void shutdown();
 
-    // 每帧调用: 更新+渲染
-    void updateAndRender(float dt);
+  // 每帧调用: 更新+渲染
+  void updateAndRender(float dt);
 
-    // ImGui控制面板
-    void renderUI();
+  // ImGui控制面板
+  void renderUI();
 
-    // 获取/应用可持久化设置 (绑定到媒体文件)
-    ParticleSettings getSettings() const;
-    void applySettings(const ParticleSettings& s);
-    // 应用多个slot的设置列表 (切媒体时加载)
-    void applySettingsList(const std::vector<ParticleSettings>& list);
-    // 清除 pendingKillAll_ 标志 (异步首帧应用时, 粒子系统刚init无需killAll)
-    void clearPendingKillAll() { pendingKillAll_ = false; }
-    // 延迟应用设置 (ParticleUI初始化完成前, 由setCurrentImage调用)
-    void setPendingSettings(const ParticleSettings& s) { hasPendingSettings_ = true; pendingSettings_ = s; }
+  // 获取/应用可持久化设置 (绑定到媒体文件)
+  ParticleSettings getSettings() const;
+  void applySettings(const ParticleSettings &s);
+  // 应用多个slot的设置列表 (切媒体时加载)
+  void applySettingsList(const std::vector<ParticleSettings> &list);
+  // 清除 pendingKillAll_ 标志 (异步首帧应用时, 粒子系统刚init无需killAll)
+  void clearPendingKillAll() { pendingKillAll_ = false; }
+  // 延迟应用设置 (ParticleUI初始化完成前, 由setCurrentImage调用)
+  void setPendingSettings(const ParticleSettings &s) {
+    hasPendingSettings_ = true;
+    pendingSettings_ = s;
+  }
 
-    // 切换预设 (presetId: PresetEffect值, 或100+index=自定义预设)
-    void setPreset(int presetId);
-    int getCurrentPreset() const { return currentPreset_; }
+  // 切换预设 (presetId: PresetEffect值, 或100+index=自定义预设)
+  void setPreset(int presetId);
+  int getCurrentPreset() const { return currentPreset_; }
 
-    // === 自定义预设管理 ===
-    // 保存当前参数为自定义预设, 返回分配的presetId (100+index)
-    int saveCustomPreset(const char* name);
-    // 重命名预设 (presetId: 内置0-8, 自定义100+index)
-    void renamePreset(int presetId, const std::string& newName);
-    // 删除预设 (presetId: 内置0-8重置为默认名, 自定义100+index从列表移除)
-    void deletePreset(int presetId);
-    // 获取预设显示名 (含自定义名)
-    std::string getPresetDisplayName(int presetId) const;
-    // 自定义预设列表
-    const std::vector<CustomPreset>& getCustomPresets() const { return customPresets_; }
-    // 设置自定义预设列表 (从config加载)
-    void setCustomPresets(const std::vector<CustomPreset>& presets) { customPresets_ = presets; }
+  // === 自定义预设管理 ===
+  // 保存当前参数为自定义预设, 返回分配的presetId (100+index)
+  int saveCustomPreset(const char *name);
+  // 重命名预设 (presetId: 内置0-8, 自定义100+index)
+  void renamePreset(int presetId, const std::string &newName);
+  // 删除预设 (presetId: 内置0-8重置为默认名, 自定义100+index从列表移除)
+  void deletePreset(int presetId);
+  // 获取预设显示名 (含自定义名)
+  std::string getPresetDisplayName(int presetId) const;
+  // 自定义预设列表
+  const std::vector<CustomPreset> &getCustomPresets() const {
+    return customPresets_;
+  }
+  // 设置自定义预设列表 (从config加载)
+  void setCustomPresets(const std::vector<CustomPreset> &presets) {
+    customPresets_ = presets;
+  }
 
-    // 激活/停用
-    void setActive(bool active) { active_ = active; }
-    bool isActive() const { return active_; }
-    int selectedType() const { return selectedType_; }
-    /// 水波透视滑条当前值 (面板编辑中的值; 渲染侧应与此同步)
-    float ripplePerspective() const { return vfxE_; }
-    /// 选中水波时面板上的 A/B/C/D/E/F (半径/折射/强度/衰减/透视/波纹速度)
-    void ripplePanelVfx(float& a, float& b, float& c, float& d, float& e, float& f) const {
-        a = vfxA_; b = vfxB_; c = vfxC_; d = vfxD_; e = vfxE_; f = vfxF_;
-    }
-    /// 选中水波时面板上的微风系数/声浪系数 (控制微风/声浪触发水波概率)
-    void rippleWindScale(float& breeze, float& airwave) const {
-        breeze = breezeScale_; airwave = airwaveScale_;
-    }
-    /// 风向时钟值 (0=随机, 3=右, 6=下, 9=左, 12=上)
-    float rippleWindDir() const { return windDirection_; }
-    /// 有水面线框且尚无水波粒子时, 自动补一个激活的水波配置 (不切换当前编辑槽)
-    void ensureWaterRippleParticle();
-    /// 删除最后一个水面线框时调用: 清除全部水波粒子配置
-    void clearWaterRippleParticles();
-    // 雨/水花/水波折射: 用图片像素缓存, 禁止全屏捕获
-    bool needsSceneCapture() const { return false; }
-    // 从 g_viewer 当前图同步到折射纹理 (GL 上下文内调用)
-    void syncViewerImageToScene();
+  // 激活/停用
+  void setActive(bool active) { active_ = active; }
+  bool isActive() const { return active_; }
+  int selectedType() const { return selectedType_; }
+  /// 水波透视滑条当前值 (面板编辑中的值; 渲染侧应与此同步)
+  float ripplePerspective() const { return vfxE_; }
+  /// 选中水波时面板上的 A/B/C/D/E/F (半径/折射/强度/衰减/透视/波纹速度)
+  void ripplePanelVfx(float &a, float &b, float &c, float &d, float &e,
+                      float &f) const {
+    a = vfxA_;
+    b = vfxB_;
+    c = vfxC_;
+    d = vfxD_;
+    e = vfxE_;
+    f = vfxF_;
+  }
+  /// 选中水波时面板上的微风系数/声浪系数 (控制微风/声浪触发水波概率)
+  void rippleWindScale(float &breeze, float &airwave) const {
+    breeze = breezeScale_;
+    airwave = airwaveScale_;
+  }
+  /// 风向时钟值 (0=随机, 3=右, 6=下, 9=左, 12=上)
+  float rippleWindDir() const { return windDirection_; }
+  /// 有水面线框且尚无水波粒子时, 自动补一个激活的水波配置 (不切换当前编辑槽)
+  void ensureWaterRippleParticle();
+  /// 删除最后一个水面线框时调用: 清除全部水波粒子配置
+  void clearWaterRippleParticles();
+  // 雨/水花/水波折射: 用图片像素缓存, 禁止全屏捕获
+  bool needsSceneCapture() const { return false; }
+  // 从 g_viewer 当前图同步到折射纹理 (GL 上下文内调用)
+  void syncViewerImageToScene();
 
-    // UI可见性
-    void toggleUI() {
-        showUI_ = !showUI_;
-    }
-    void setUIVisible(bool v) {
-        showUI_ = v;
-    }
-    bool isUIVisible() const { return showUI_; }
-    bool isPanelOpen() const { return showUI_; }
+  // UI可见性
+  void toggleUI() { showUI_ = !showUI_; }
+  void setUIVisible(bool v) { showUI_ = v; }
+  bool isUIVisible() const { return showUI_; }
+  bool isPanelOpen() const { return showUI_; }
 
-    // 面板位置（屏幕坐标）— 供 updateWindowHitRegion 使用
-    void getPanelRect(float& left, float& top, float& right, float& bottom) const {
-        left = panelLeft_; top = panelTop_; right = panelRight_; bottom = panelBottom_;
-    }
-    bool isPanelRectValid() const { return panelRectValid_; }
+  // 面板位置（屏幕坐标）— 供 updateWindowHitRegion 使用
+  void getPanelRect(float &left, float &top, float &right,
+                    float &bottom) const {
+    left = panelLeft_;
+    top = panelTop_;
+    right = panelRight_;
+    bottom = panelBottom_;
+  }
+  bool isPanelRectValid() const { return panelRectValid_; }
 
-    // 粒子显示范围模式
-    enum class Scope { FullScreen = 0, ImageArea = 1 };
-    Scope getScope() const { return scope_; }
-    void setScope(Scope s) { scope_ = s; }
-    bool isImageAreaScope() const { return scope_ == Scope::ImageArea; }
-    // 获取当前显示范围（屏幕坐标系：左、上、右、下）
-    // FullScreen: 整个屏幕; ImageArea: 当前图片的AABB
-    void getScopeRect(float& left, float& top, float& right, float& bottom) const;
+  // 粒子显示范围模式
+  enum class Scope { FullScreen = 0, ImageArea = 1 };
+  Scope getScope() const { return scope_; }
+  void setScope(Scope s) { scope_ = s; }
+  bool isImageAreaScope() const { return scope_ == Scope::ImageArea; }
+  // 获取当前显示范围（屏幕坐标系：左、上、右、下）
+  // FullScreen: 整个屏幕; ImageArea: 当前图片的AABB
+  void getScopeRect(float &left, float &top, float &right, float &bottom) const;
 
-    // 碰撞FBO设置 (由main.cpp调用)
-    void setCollisionFBO(uint32_t fbo, int w, int h) {
-        collisionFBO_ = fbo; collisionFBOW_ = w; collisionFBOH_ = h;
-    }
+  // 碰撞FBO设置 (由main.cpp调用)
+  void setCollisionFBO(uint32_t fbo, int w, int h) {
+    collisionFBO_ = fbo;
+    collisionFBOW_ = w;
+    collisionFBOH_ = h;
+  }
 
-    // === 碰撞+风力测试控制 (由test_runner调用) ===
-    // 上传碰撞背景数据 (RGBA或BGRA, 左上角原点), 会在renderToPixels时延迟上传到GL
-    // bgra=true时数据为BGRA格式, GPU端使用GL_BGRA直接上传(避免CPU逐像素转换)
-    void setCollisionBackground(const uint8_t* data, int w, int h, bool bgra = false);
-    void setPixelCollisionEnabled(bool en) { pixelCollision_ = en; }
-    bool isPixelCollisionEnabled() const { return pixelCollision_; }
-    void setWind(float direction, float strength) {
-        windDirection_ = direction; windStrength_ = strength;
-    }
+  // === 碰撞+风力测试控制 (由test_runner调用) ===
+  // 上传碰撞背景数据 (RGBA或BGRA, 左上角原点), 会在renderToPixels时延迟上传到GL
+  // bgra=true时数据为BGRA格式, GPU端使用GL_BGRA直接上传(避免CPU逐像素转换)
+  void setCollisionBackground(const uint8_t *data, int w, int h,
+                              bool bgra = false);
+  void setPixelCollisionEnabled(bool en) { pixelCollision_ = en; }
+  bool isPixelCollisionEnabled() const { return pixelCollision_; }
+  void setWind(float direction, float strength) {
+    windDirection_ = direction;
+    windStrength_ = strength;
+  }
 
-    // DX11模式: 在GL上下文中渲染粒子到FBO并读回像素
-    // 调用前需已 glfwMakeContextCurrent 到GL窗口
-    // 输出: pixelBuffer (RGBA, w*h*4)
-    bool renderToPixels(unsigned char* pixelBuffer, int w, int h, float dt);
+  // DX11模式: 在GL上下文中渲染粒子到FBO并读回像素
+  // 调用前需已 glfwMakeContextCurrent 到GL窗口
+  // 输出: pixelBuffer (RGBA, w*h*4)
+  bool renderToPixels(unsigned char *pixelBuffer, int w, int h, float dt);
 
-    // DX11零拷贝: 渲染到当前已绑定的FBO（不读回），返回是否有内容需叠加
-    // 调用前需已 bind FBO + MakeContextCurrent；viewport/clear 由本函数处理
-    bool renderToBoundFBO(int w, int h, float dt);
+  // DX11零拷贝: 渲染到当前已绑定的FBO（不读回），返回是否有内容需叠加
+  // 调用前需已 bind FBO + MakeContextCurrent；viewport/clear 由本函数处理
+  bool renderToBoundFBO(int w, int h, float dt);
 
-    // auto-test专用: 渲染单个粒子到pixelBuffer (黑色底图, 同步glReadPixels)
-    // type=0..16, texIdx=atlas slot index, hue/lit/size=粒子参数
-    // rollDeg/pitchDeg: 粒子旋转角度 (0,0=正面俯视, 90,0=侧视)
-    bool renderSingleParticleToPixels(unsigned char* pixelBuffer, int w, int h,
-                                      int type, int texIdx, float hue, float lit, float size,
-                                      float rollDeg = 0.0f, float pitchDeg = 0.0f);
-    double lastSingleParticleGpuMs() const { return lastSingleParticleGpuMs_; }
+  // auto-test专用: 渲染单个粒子到pixelBuffer (黑色底图, 同步glReadPixels)
+  // type=0..16, texIdx=atlas slot index, hue/lit/size=粒子参数
+  // rollDeg/pitchDeg: 粒子旋转角度 (0,0=正面俯视, 90,0=侧视)
+  bool renderSingleParticleToPixels(unsigned char *pixelBuffer, int w, int h,
+                                    int type, int texIdx, float hue, float lit,
+                                    float size, float rollDeg = 0.0f,
+                                    float pitchDeg = 0.0f);
+  double lastSingleParticleGpuMs() const { return lastSingleParticleGpuMs_; }
 
-    // === auto-test 参数override (在 renderSingleParticleToPixels 之前设置) ===
-    // 设置后, inject 之后 renderOnly 之前会覆盖 typeVfx / lightDir / envTime
-    void setTestVfx(float a, float b, float c) { testVfxA_ = a; testVfxB_ = b; testVfxC_ = c; }
-    void setTestLight(float roll, float pitch, float str) { testLightRoll_ = roll; testLightPitch_ = pitch; testLightStr_ = str; }
-    void setTestTime(float t) { testEnvTime_ = t; }
-    void setTestFresnel(float r, float g, float b, float str) { testFresR_ = r; testFresG_ = g; testFresB_ = b; testFresStr_ = str; testFresEn_ = true; }
-    void setTestDebugMode(int m) { testDebugMode_ = m; }
-    void clearTestOverrides() {
-        testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
-        testLightRoll_ = -999.0f; testLightPitch_ = -999.0f; testLightStr_ = -1.0f;
-        testEnvTime_ = -1.0f;
-        testSeed_ = -1;
-        testFresEn_ = false;
-        testDebugMode_ = 0;
-    }
-    void setTestSeed(int seed) { testSeed_ = seed; }
+  // === auto-test 参数override (在 renderSingleParticleToPixels 之前设置) ===
+  // 设置后, inject 之后 renderOnly 之前会覆盖 typeVfx / lightDir / envTime
+  void setTestVfx(float a, float b, float c) {
+    testVfxA_ = a;
+    testVfxB_ = b;
+    testVfxC_ = c;
+  }
+  void setTestLight(float roll, float pitch, float str) {
+    testLightRoll_ = roll;
+    testLightPitch_ = pitch;
+    testLightStr_ = str;
+  }
+  void setTestTime(float t) { testEnvTime_ = t; }
+  void setTestFresnel(float r, float g, float b, float str) {
+    testFresR_ = r;
+    testFresG_ = g;
+    testFresB_ = b;
+    testFresStr_ = str;
+    testFresEn_ = true;
+  }
+  void setTestDebugMode(int m) { testDebugMode_ = m; }
+  void clearTestOverrides() {
+    testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
+    testLightRoll_ = -999.0f;
+    testLightPitch_ = -999.0f;
+    testLightStr_ = -1.0f;
+    testEnvTime_ = -1.0f;
+    testSeed_ = -1;
+    testFresEn_ = false;
+    testDebugMode_ = 0;
+  }
+  void setTestSeed(int seed) { testSeed_ = seed; }
 
-    // 测试接口: 清除所有发射器 (用于auto-test)
-    void clearAllEmitters() { clearAllSlotEmitters(); }
-    // 测试接口: 模拟UI面板自定义类型按钮点击 (与renderUI中按钮点击逻辑完全一致)
-    void simulateCustomButtonClick(int typeIdx);
-    // 测试接口: 获取指定slot的emitter ID列表
-    const std::vector<int>& getEmitterIdsForSlot(int slot) const {
-        static const std::vector<int> empty;
-        if (slot < 0 || slot >= (int)slotEmitterGroups_.size()) return empty;
-        return slotEmitterGroups_[slot];
-    }
-    // 测试接口: 获取slot数量
-    int getSlotCount() const { return (int)slotEmitterGroups_.size(); }
-    // 测试接口: 获取/设置当前slot (auto-test诊断用)
-    int getCurrentSlot() const { return currentSlot_; }
-    void setCurrentSlotForTest(int s) { currentSlot_ = s; }
-    // 测试接口: 获取内部scope计算结果 (auto-test诊断用)
-    void getScopeParams(float& w, float& h, float& offX, float& offY) const {
-        w = scopeW_; h = scopeH_; offX = scopeOffX_; offY = scopeOffY_;
-    }
-    int getScreenW() const { return screenW_; }
-    int getScreenH() const { return screenH_; }
-    // 测试接口: 获取最后应用的设置列表
-    const std::vector<ParticleSettings>& getLastAppliedSettings() const { return lastAppliedSettings_; }
+  // 测试接口: 清除所有发射器 (用于auto-test)
+  void clearAllEmitters() { clearAllSlotEmitters(); }
+  // 测试接口: 模拟UI面板自定义类型按钮点击 (与renderUI中按钮点击逻辑完全一致)
+  void simulateCustomButtonClick(int typeIdx);
+  // 测试接口: 获取指定slot的emitter ID列表
+  const std::vector<int> &getEmitterIdsForSlot(int slot) const {
+    static const std::vector<int> empty;
+    if (slot < 0 || slot >= (int)slotEmitterGroups_.size())
+      return empty;
+    return slotEmitterGroups_[slot];
+  }
+  // 测试接口: 获取slot数量
+  int getSlotCount() const { return (int)slotEmitterGroups_.size(); }
+  // 测试接口: 获取/设置当前slot (auto-test诊断用)
+  int getCurrentSlot() const { return currentSlot_; }
+  void setCurrentSlotForTest(int s) { currentSlot_ = s; }
+  // 测试接口: 获取内部scope计算结果 (auto-test诊断用)
+  void getScopeParams(float &w, float &h, float &offX, float &offY) const {
+    w = scopeW_;
+    h = scopeH_;
+    offX = scopeOffX_;
+    offY = scopeOffY_;
+  }
+  int getScreenW() const { return screenW_; }
+  int getScreenH() const { return screenH_; }
+  // 测试接口: 获取最后应用的设置列表
+  const std::vector<ParticleSettings> &getLastAppliedSettings() const {
+    return lastAppliedSettings_;
+  }
 
 private:
-
-    void setScreenSize(int w, int h) { screenW_ = w; screenH_ = h; }
+  void setScreenSize(int w, int h) {
+    screenW_ = w;
+    screenH_ = h;
+  }
 
 private:
-    bool active_ = false;
-    int currentPreset_ = -1;   // -1=None, 0-8=builtin, 100+=custom preset index
-    int screenW_ = 1920, screenH_ = 1080;
+  bool active_ = false;
+  int currentPreset_ = -1; // -1=None, 0-8=builtin, 100+=custom preset index
+  int screenW_ = 1920, screenH_ = 1080;
 
-    // UI参数
-    float windStrength_ = 0.5f;
-    float windDirection_ = 3.0f; // 时钟方向: 0=随机, 3=右(默认), 6=下, 9=左, 12=上
-    float turbulence_ = 1.0f;
-    int particleCount_ = 80;
-    bool showUI_ = false;
-    bool pixelCollision_ = false;
-    Scope scope_ = Scope::ImageArea; // 固定为图片区域
+  // UI参数
+  float windStrength_ = 0.5f;
+  float windDirection_ =
+      3.0f; // 时钟方向: 0=随机, 3=右(默认), 6=下, 9=左, 12=上
+  float turbulence_ = 1.0f;
+  int particleCount_ = 80;
+  bool showUI_ = false;
+  bool pixelCollision_ = false;
+  Scope scope_ = Scope::ImageArea; // 固定为图片区域
 
-    // 单粒子类型实时参数 (用于UI调节)
-    int selectedType_ = 0;          // 当前选中的粒子类型 (0-13)
-    float paramGravity_ = 9.8f;  // 固定常量, 不再可调
-    // paramDrag_已废弃 — 空气阻力从质量推导
-    float paramWindFactor_ = 2.0f;
-    float paramSize_ = 20.0f;
-    float paramLife_ = 10.0f;
-    float paramEmitRate_ = 50.0f;
-    float paramSpeed_ = 1.0f;
-    float paramHue_ = 90.0f;
-    float paramLightness_ = 0.5f;
-    float paramBounce_ = 0.3f;
-    float paramMass_ = 1.0f;  // 惯性质量
-    bool useCustomColor_ = false; // v38: 自定义颜色开关 (默认关=用粒子默认色)
+  // 单粒子类型实时参数 (用于UI调节)
+  int selectedType_ = 0;      // 当前选中的粒子类型 (0-13)
+  float paramGravity_ = 9.8f; // 固定常量, 不再可调
+  // paramDrag_已废弃 — 空气阻力从质量推导
+  float paramWindFactor_ = 2.0f;
+  float paramSize_ = 20.0f;
+  float paramLife_ = 10.0f;
+  float paramEmitRate_ = 50.0f;
+  float paramSpeed_ = 1.0f;
+  float paramHue_ = 90.0f;
+  float paramLightness_ = 0.5f;
+  float paramBounce_ = 0.3f;
+  float paramMass_ = 1.0f;      // 惯性质量
+  bool useCustomColor_ = false; // v38: 自定义颜色开关 (默认关=用粒子默认色)
 
-    // 自定义参数: 贴图/模型选择
-    int paramTexIdx_ = 0;       // 贴图索引 (0-based, 每类型有不同变体数)
-    int paramMeshIdx_ = 0;      // 模型/形状索引
-    float paramSaturation_ = 1.0f; // 饱和度 (HSL中的S)
-    float paramAlpha_ = 1.0f;  // 透明度 (0~1)
+  // 自定义参数: 贴图/模型选择
+  int paramTexIdx_ = 0;          // 贴图索引 (0-based, 每类型有不同变体数)
+  int paramMeshIdx_ = 0;         // 模型/形状索引
+  float paramSaturation_ = 1.0f; // 饱和度 (HSL中的S)
+  float paramAlpha_ = 1.0f;      // 透明度 (0~1)
 
-    // 外部风力叠加系数 (per-image持久化, 0=使用全局默认)
-    float breezeScale_ = 0.0f;
-    float airwaveScale_ = 0.0f;
-    // 粒子发射位置设置
-    int emitPositionMode_ = 0;   // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
-    float emitPosX_ = 0.5f;
-    float emitPosY_ = 0.5f;
-    float vfxA_ = 0.7f;
-    float vfxB_ = 0.6f;
-    float vfxC_ = 0.5f;
-    float vfxD_ = 0.6f; // 水波衰减速度（选中水波时默认 0.90）
-    float vfxE_ = 0.0f; // 水波透视 (选中水波时默认 1; 见 getDefaultVfxE)
-    float vfxF_ = 0.0f; // 水波波纹速度 (选中水波时默认 1.5; 见 getDefaultVfxF)
-    float glowR_ = 0.2196f, glowG_ = 0.7412f, glowB_ = 0.9725f; // 闪电光晕 RGB
-    float fwSfxVolume_ = 1.0f; // 烟花音效音量 0~1
-    int fwMaxRandomKinds_ = 3; // 随机模型同时种类 1~10
-    float viewAngle_ = 0.5f; // 0=俯视 … 0.5=平视 … 1=仰视
-    float lightDirRoll_ = 80.0f;  // 光照方向旋转 (度, 0-360; 80=上午10点钟阳光)
-    float lightDirPitch_ = 80.0f; // 光照俯仰 (度, 0-360; 80=上午10点钟阳光)
-    float lightDirStr_ = 1.0f;    // 光照强度: 0=关, 1=默认, 2=强
+  // 外部风力叠加系数 (per-image持久化, 0=使用全局默认)
+  float breezeScale_ = 0.0f;
+  float airwaveScale_ = 0.0f;
+  // 粒子发射位置设置
+  int emitPositionMode_ = 0; // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
+  float emitPosX_ = 0.5f;
+  float emitPosY_ = 0.5f;
+  float vfxA_ = 0.7f;
+  float vfxB_ = 0.6f;
+  float vfxC_ = 0.5f;
+  float vfxD_ = 0.6f; // 水波衰减速度（选中水波时默认 0.90）
+  float vfxE_ = 0.0f; // 水波透视 (选中水波时默认 1; 见 getDefaultVfxE)
+  float vfxF_ = 0.0f; // 水波波纹速度 (选中水波时默认 1.5; 见 getDefaultVfxF)
+  float glowR_ = 0.2196f, glowG_ = 0.7412f, glowB_ = 0.9725f; // 闪电光晕 RGB
+  float fwSfxVolume_ = 1.0f;    // 烟花音效音量 0~1
+  int fwMaxRandomKinds_ = 3;    // 随机模型同时种类 1~10
+  float viewAngle_ = 0.5f;      // 0=俯视 … 0.5=平视 … 1=仰视
+  float lightDirRoll_ = 80.0f;  // 光照方向旋转 (度, 0-360; 80=上午10点钟阳光)
+  float lightDirPitch_ = 80.0f; // 光照俯仰 (度, 0-360; 80=上午10点钟阳光)
+  float lightDirStr_ = 1.0f;    // 光照强度: 0=关, 1=默认, 2=强
+  float envAmbientCoef_ = 1.0f; // 环境光系数: 0~2, 默认1.0
 
-    // 昆虫鼠标交互
-    float mouseAttract_ = -0.2f;   // 吸引强度 -1~1 (负=驱散, 正=吸引; 默认-0.2=轻排斥)
-    float scatterImpulse_ = 0.0f; // 散开冲量 (瞬时, CPU衰减)
-    bool lmbWasDown_ = false;     // 左键上一帧状态 (rising edge检测)
+  // 昆虫鼠标交互
+  float mouseAttract_ =
+      -0.2f; // 吸引强度 -1~1 (负=驱散, 正=吸引; 默认-0.2=轻排斥)
+  float scatterImpulse_ = 0.0f; // 散开冲量 (瞬时, CPU衰减)
+  bool lmbWasDown_ = false;     // 左键上一帧状态 (rising edge检测)
 
-    // v46: 菲涅耳散射 — 0=关, 1=开(用fresnelR/G/B颜色+fresnelStrength强度)
-    int fresnelMode_ = 0;
-    float fresnelR_ = 0.529f;       // 天蓝 #87CEEB
-    float fresnelG_ = 0.808f;
-    float fresnelB_ = 0.922f;
-    float fresnelStrength_ = 0.4f;   // 散射强度 (0~2, 默认0.4)
-    bool normalMapEnabled_ = true;   // 法线贴图开关 (默认开)
-    float normalStrength_ = 0.3f;    // 法线贴图强度 (0~1, 默认0.3)
-    bool showColorPopup_ = false;
-    bool showFresnelPopup_ = false;  // v46: 菲涅耳色块弹出器
+  // v46: 菲涅耳散射 — 0=关, 1=开(用fresnelR/G/B颜色+fresnelStrength强度)
+  int fresnelMode_ = 0;
+  float fresnelR_ = 0.529f; // 天蓝 #87CEEB
+  float fresnelG_ = 0.808f;
+  float fresnelB_ = 0.922f;
+  float fresnelStrength_ = 0.4f; // 散射强度 (0~2, 默认0.4)
+  bool normalMapEnabled_ = true; // 法线贴图开关 (默认开)
+  float normalStrength_ = 0.3f;  // 法线贴图强度 (0~1, 默认0.3)
+  bool showColorPopup_ = false;
+  bool showFresnelPopup_ = false; // v46: 菲涅耳色块弹出器
 
-    // === auto-test 参数 override ===
-    float testVfxA_ = -1.0f, testVfxB_ = -1.0f, testVfxC_ = -1.0f;
-    float testLightRoll_ = -999.0f, testLightPitch_ = -999.0f, testLightStr_ = -1.0f;
-    float testEnvTime_ = -1.0f;
-    int testSeed_ = -1;
-    bool testFresEn_ = false;
-    float testFresR_ = 0, testFresG_ = 0, testFresB_ = 0, testFresStr_ = 0;
-    int testDebugMode_ = 0;
+  // === auto-test 参数 override ===
+  float testVfxA_ = -1.0f, testVfxB_ = -1.0f, testVfxC_ = -1.0f;
+  float testLightRoll_ = -999.0f, testLightPitch_ = -999.0f,
+        testLightStr_ = -1.0f;
+  float testEnvTime_ = -1.0f;
+  int testSeed_ = -1;
+  bool testFresEn_ = false;
+  float testFresR_ = 0, testFresG_ = 0, testFresB_ = 0, testFresStr_ = 0;
+  int testDebugMode_ = 0;
 
-    // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
-    bool pendingKillAll_ = false;  // 需要killAllParticles
-    Scope lastScope_ = Scope::ImageArea; // scope 变化检测基线 (applySettingsList/init 同步)
+  // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
+  bool pendingKillAll_ = false; // 需要killAllParticles
+  Scope lastScope_ =
+      Scope::ImageArea; // scope 变化检测基线 (applySettingsList/init 同步)
 
-    // 碰撞FBO句柄 (由外部设置)
-    uint32_t collisionFBO_ = 0;
-    int collisionFBOW_ = 0, collisionFBOH_ = 0;
+  // 碰撞FBO句柄 (由外部设置)
+  uint32_t collisionFBO_ = 0;
+  int collisionFBOW_ = 0, collisionFBOH_ = 0;
 
-    // 延迟上传的碰撞背景数据 (activateTestItem时存储, renderToPixels时上传)
-    // 直接存储原始指针和格式, 避免CPU端33MB复制+转换
-    std::vector<uint8_t> pendingCollisionBg_;
-    int pendingCollisionBgW_ = 0, pendingCollisionBgH_ = 0;
-    bool hasPendingCollisionBg_ = false;
-    bool pendingCollisionBgIsBGRA_ = false;
+  // 延迟上传的碰撞背景数据 (activateTestItem时存储, renderToPixels时上传)
+  // 直接存储原始指针和格式, 避免CPU端33MB复制+转换
+  std::vector<uint8_t> pendingCollisionBg_;
+  int pendingCollisionBgW_ = 0, pendingCollisionBgH_ = 0;
+  bool hasPendingCollisionBg_ = false;
+  bool pendingCollisionBgIsBGRA_ = false;
 
-    // 延迟应用设置 (ParticleUI初始化完成前, 由setCurrentImage调用)
-    bool hasPendingSettings_ = false;
-    ParticleSettings pendingSettings_{};
+  // 延迟应用设置 (ParticleUI初始化完成前, 由setCurrentImage调用)
+  bool hasPendingSettings_ = false;
+  ParticleSettings pendingSettings_{};
 
-    // 面板矩形（屏幕坐标）— 每帧由 renderUI 更新
-    float panelLeft_ = 0, panelTop_ = 0, panelRight_ = 0, panelBottom_ = 0;
-    bool panelRectValid_ = false;
+  // 面板矩形（屏幕坐标）— 每帧由 renderUI 更新
+  float panelLeft_ = 0, panelTop_ = 0, panelRight_ = 0, panelBottom_ = 0;
+  bool panelRectValid_ = false;
 
-    // 面板边缘吸附图片边缘 (snap & follow)
-    static constexpr float SNAP_THRESHOLD = 15.0f;  // 吸附阈值(像素)
-    // 吸附类型: 0=none, 1-4=边缘配对
-    // snapX_: 1=panelL→imgR, 2=panelR→imgL, 3=panelL→imgL, 4=panelR→imgR
-    // snapY_: 1=panelT→imgB, 2=panelB→imgT, 3=panelT→imgT, 4=panelB→imgB
-    int snapX_ = 0;
-    int snapY_ = 0;
+  // 面板边缘吸附图片边缘 (snap & follow)
+  static constexpr float SNAP_THRESHOLD = 15.0f; // 吸附阈值(像素)
+  // 吸附类型: 0=none, 1-4=边缘配对
+  // snapX_: 1=panelL→imgR, 2=panelR→imgL, 3=panelL→imgL, 4=panelR→imgR
+  // snapY_: 1=panelT→imgB, 2=panelB→imgT, 3=panelT→imgT, 4=panelB→imgB
+  int snapX_ = 0;
+  int snapY_ = 0;
 
-    // 跟踪面板打开/关闭状态变化（用于每次打开时重新定位）
-    bool wasOpen_ = false;
-    // 打开后前N帧持续修正位置（AlwaysAutoResize需要2~3帧才收敛到真实尺寸）
-    int repositionFrames_ = 0;
-    // 跟踪上一帧窗口高度和底部位置（展开/折叠内容时保持底部固定，向上增长）
-    float lastWinH_ = 0;
-    float lastWinBottom_ = 0;
-    double lastSingleParticleGpuMs_ = 0;
+  // 跟踪面板打开/关闭状态变化（用于每次打开时重新定位）
+  bool wasOpen_ = false;
+  // 打开后前N帧持续修正位置（AlwaysAutoResize需要2~3帧才收敛到真实尺寸）
+  int repositionFrames_ = 0;
+  // 跟踪上一帧窗口高度和底部位置（展开/折叠内容时保持底部固定，向上增长）
+  float lastWinH_ = 0;
+  float lastWinBottom_ = 0;
+  double lastSingleParticleGpuMs_ = 0;
 
-    // 发射器ID列表 (用于清除旧预设, 指向当前slot的emitter)
-    std::vector<int> emitterIds_;
+  // 发射器ID列表 (用于清除旧预设, 指向当前slot的emitter)
+  std::vector<int> emitterIds_;
 
-    // 多slot管理: 当前编辑的slot索引
-    int currentSlot_ = 0;
+  // 多slot管理: 当前编辑的slot索引
+  int currentSlot_ = 0;
 
-    // 多slot emitter组: 每个slot的emitter ID列表, 用于同时渲染多个粒子配置
-    std::vector<std::vector<int>> slotEmitterGroups_;
+  // 多slot emitter组: 每个slot的emitter ID列表, 用于同时渲染多个粒子配置
+  std::vector<std::vector<int>> slotEmitterGroups_;
 
-    // 最后一次applySettingsList应用的设置列表 (用于screenSize变化时重新应用)
-    std::vector<ParticleSettings> lastAppliedSettings_;
+  // 最后一次applySettingsList应用的设置列表 (用于screenSize变化时重新应用)
+  std::vector<ParticleSettings> lastAppliedSettings_;
 
-    // scope计算结果 (setupEnvironment计算, createCustomEmitter使用)
-    float scopeOffX_ = 0, scopeOffY_ = 0, scopeW_ = 1920, scopeH_ = 1080;
+  // scope计算结果 (setupEnvironment计算, createCustomEmitter使用)
+  float scopeOffX_ = 0, scopeOffY_ = 0, scopeW_ = 1920, scopeH_ = 1080;
 
-    // 自定义预设列表 (用户保存的, 持久化到config)
-    std::vector<CustomPreset> customPresets_;
-    // 编辑中的预设名buffer (双击改名用)
-    char editNameBuf_[256] = {};
-    int editingPresetId_ = -1;
-    bool editNeedsFocus_ = false;  // 仅在进入编辑模式首帧设焦点
+  // 自定义预设列表 (用户保存的, 持久化到config)
+  std::vector<CustomPreset> customPresets_;
+  // 编辑中的预设名buffer (双击改名用)
+  char editNameBuf_[256] = {};
+  int editingPresetId_ = -1;
+  bool editNeedsFocus_ = false; // 仅在进入编辑模式首帧设焦点
 
-    void clearEmitters();
-    void clearAllSlotEmitters();           // 清除所有slot的emitter (含当前emitterIds_)
-    void syncCurrentSlotEmitters();        // 将emitterIds_同步到slotEmitterGroups_[currentSlot_]
-    void rebuildCurrentSlotEmitter();      // 仅重建当前slot的emitter(不影响其他slot)
-    void rebuildAllEmitters();             // 重建所有slot的emitter(图片变化时调用)
-    void applyPreset();
-    void setupEnvironment();               // 设置环境(风/边界等), 从applyPreset提取
-    // 按当前 scope 写回发射器世界坐标/区域 (不重建、不杀粒子)
-    void applyEmitterPose(const ParticleSettings& s, EmitterConfig& e) const;
-    void syncAllEmitterTransforms();       // 每帧: 图片拖动/缩放后所有slot发射器对齐图片
-    void createCustomEmitter(const ParticleSettings& s, std::vector<int>& outIds); // 自定义单粒子emitter
-    void setMembersFromSettings(const ParticleSettings& s); // 仅设置成员变量(不创建emitter)
-    void applyCustomParamsToEmitters(const std::vector<int>& ids); // 将自定义参数应用到指定emitter列表
-    void applyTypeDefaults(int typeIdx); // 切换类型: 全量重置参数+清场, 禁止串味
+  void clearEmitters();
+  void clearAllSlotEmitters(); // 清除所有slot的emitter (含当前emitterIds_)
+  void
+  syncCurrentSlotEmitters(); // 将emitterIds_同步到slotEmitterGroups_[currentSlot_]
+  void rebuildCurrentSlotEmitter(); // 仅重建当前slot的emitter(不影响其他slot)
+  void rebuildAllEmitters();        // 重建所有slot的emitter(图片变化时调用)
+  void applyPreset();
+  void setupEnvironment(); // 设置环境(风/边界等), 从applyPreset提取
+  // 按当前 scope 写回发射器世界坐标/区域 (不重建、不杀粒子)
+  void applyEmitterPose(const ParticleSettings &s, EmitterConfig &e) const;
+  void
+  syncAllEmitterTransforms(); // 每帧: 图片拖动/缩放后所有slot发射器对齐图片
+  void createCustomEmitter(const ParticleSettings &s,
+                           std::vector<int> &outIds); // 自定义单粒子emitter
+  void setMembersFromSettings(
+      const ParticleSettings &s); // 仅设置成员变量(不创建emitter)
+  void applyCustomParamsToEmitters(
+      const std::vector<int> &ids);    // 将自定义参数应用到指定emitter列表
+  void applyTypeDefaults(int typeIdx); // 切换类型: 全量重置参数+清场, 禁止串味
 
-    // ImageArea 视图跟踪 (避免首帧/切图产生巨大 viewDelta)
-    float lastImgWorldX_ = 0.0f, lastImgWorldY_ = 0.0f;
-    float lastImgScale_ = 1.0f;
-    bool haveLastImgWorld_ = false;
-    // 折射: 当前已上传到 GL 的图片源 (切图时重传)
-    std::string sceneImageSource_;
-    int sceneUVMode_ = 0; // 0=验收棋盘全屏UV, 1=图片UV
+  // ImageArea 视图跟踪 (避免首帧/切图产生巨大 viewDelta)
+  float lastImgWorldX_ = 0.0f, lastImgWorldY_ = 0.0f;
+  float lastImgScale_ = 1.0f;
+  bool haveLastImgWorld_ = false;
+  // 折射: 当前已上传到 GL 的图片源 (切图时重传)
+  std::string sceneImageSource_;
+  int sceneUVMode_ = 0; // 0=验收棋盘全屏UV, 1=图片UV
 };
 
 // 全局演示实例
-extern ParticleUI* g_particleUI;
+extern ParticleUI *g_particleUI;
 
 bool initParticleUI(int screenW, int screenH);
 void shutdownParticleUI();

@@ -25,12 +25,13 @@ namespace particles {
 
 // === Compute Shader: 3D空气动力学物理步进 (v3: 真实落叶物理) ===
 // v3核心改进:
-//   1. 朝向相关阻力: pitch决定迎风面积, 平展=高阻(慢), 竖立=低阻(快) → 间歇性下落
+//   1. 朝向相关阻力: pitch决定迎风面积, 平展=高阻(慢), 竖立=低阻(快) →
+//   间歇性下落
 //   2. 动态压力驱动力矩: torque∝v², 旋转随下落加速 → 自动翻滚(autorotation)
 //   3. 翻滚升力: 旋转产生侧向力 → 滑翔/飘移
 //   4. 快湍流: 时间频率提高10x → 可见飘动
 //   5. 地面柔和消亡: 近地面减速+淡出, 不弹跳
-static const char* kCS_Physics = R"GLSL(#version 430 core
+static const char *kCS_Physics = R"GLSL(#version 430 core
 layout(local_size_x = 64) in;
 
 struct Particle {
@@ -1395,7 +1396,7 @@ void main(){
 )GLSL";
 
 // === Compute Shader: 粒子发射 (v2: 3D旋转初始化) ===
-static const char* kCS_Emit = R"GLSL(#version 430 core
+static const char *kCS_Emit = R"GLSL(#version 430 core
 layout(local_size_x=64) in;
 struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra;};
 layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
@@ -1777,7 +1778,7 @@ void main(){
 )GLSL";
 
 // === 渲染VS: 3D billboard + 翻转效果 ===
-static const char* kVS_Particle = R"GLSL(#version 430 core
+static const char *kVS_Particle = R"GLSL(#version 430 core
 layout(std430, binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
 vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
 vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
@@ -2004,7 +2005,7 @@ void main(){
 )GLSL";
 
 // === 渲染FS — Fire/Steam/Smoke: UE5风格本地体积光步进 ===
-static const char* kFS_Particle = R"GLSL(#version 430 core
+static const char *kFS_Particle = R"GLSL(#version 430 core
 in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vFlipScale;
 in float vBlink;
@@ -2916,12 +2917,10 @@ void main(){
 
 )GLSL";
 
-
-
 // ============================================================================
 // Mesh渲染: 使用3D网格顶点 (SSBO binding=4,5)
 // ============================================================================
-static const char* kVS_ParticleMesh = R"GLSL(#version 430 core
+static const char *kVS_ParticleMesh = R"GLSL(#version 430 core
 layout(std430,binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
 layout(std430,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
 layout(std430,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[17];};
@@ -3686,7 +3685,7 @@ vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),2.0);
  }
 }
 )GLSL";
-static const char* kFS_ParticleMesh = R"GLSL(#version 430 core
+static const char *kFS_ParticleMesh = R"GLSL(#version 430 core
 in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
 in float vLifeRatio; in float vGlow; in float vLight; in float vRim;
 in float vBlink;
@@ -3716,6 +3715,8 @@ uniform float uNormalStrength = 0.3; // 法线贴图强度: 0~1, 默认0.3
 uniform int uDebugMode = 0; // 0=正常, 1=只输出diffuse, 2=只输出specular, 3=只输出normal_rgb, 4=只输出fresnel
 // 全局方向光照: x=roll角(0-360), y=pitch角(0-360), z=强度(0=无, 1=默认, 2=强)
 uniform vec3 uLightDir = vec3(0.0, 0.0, 1.0);
+uniform vec3 uEnvAmbient = vec3(0.15, 0.15, 0.15); // 全局环境光颜色(图片平均色)
+uniform float uEnvAmbientCoef = 1.0; // 环境光系数(0~2, 用户控制)
 uniform vec3 uLtGlow;
 uniform sampler2D uSceneTex;
 uniform int uHasScene; // 1=可采样背景做真折射
@@ -4138,7 +4139,15 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     // 数据来源: uLightDir(vec3 uniform), CPU从particle_ui.cpp的lightDirRoll_/Pitch_/Str_传入
     vec3 L = fsLightDir();                             // 归一化光源方向(视图空间), 由fsLightDir()从UI角度重建
     float lStr = clamp(uLightDir.z, 0.0, 2.0);        // 光照强度: uLightDir.z直接取值, 0=暗, 1=默认, 2=强光
-    float ambient = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0)); // 环境光线性插值: 强度0→8%(暗), 强度≥1→30%(正常室内)
+    // === 全局环境光: 图片平均色 ===
+    // 需求来源(消息#5536): 把全图整体平均颜色作为全局环境光
+    // 数据来源: uEnvAmbient(vec3 uniform), CPU端在上传背景纹理时计算图片平均RGB
+    // 原理: 环境光不再是无色灰色, 而是带有图片主色调的有色环境光
+    //       昆虫颜色=baseColor×(环境光色 + 方向光照), 环境光色影响阴影区域的色调
+    float ambientStrength = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0)); // 环境光强度: lStr=0→8%, lStr≥1→30%
+    // 环境光强度: uEnvAmbient(0~1) × ambientStrength(0.08~0.30) × uEnvAmbientCoef(0~1, 用户控制)
+    // 用户系数uEnvAmbientCoef默认0.8, 范围0~1
+    vec3 ambientColor = uEnvAmbient * (ambientStrength + uEnvAmbientCoef * 1.0);
 
     // === 视线方向 V ===
     // 需求来源: BRDF计算需要视线方向 — 用于NdotV(掠射角), NdotH(高光), VdotH(菲涅耳)
@@ -4249,7 +4258,11 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     // 意图: baseColor×光照 = 受normal map影响的漫反射(通过NdotL), 但baseColor本身不被修改!
     // 合理性: UE5 Default Lit的diffuse项标准实现
     vec3 kd = (1.0 - F) * (1.0 - metallic);
-    vec3 diffuse = baseColor * kd * (ambient + NdotL * lStr * 0.70) * facingMul;  // facingMul: 正面1.0, 反面0.35
+    // 漫反射: 有色环境光 + 方向光照
+    // 关键1: 环境光(ambientColor)是弥散光, 不受kd(微表面能量守恒)影响!
+    // 关键2: 环境光是无方向漫反射, 对正反面有同样影响 → 不受facingMul影响!
+    //        只有方向光照(NdotL*lStr)受facingMul影响(正反面接收的方向光不同)
+    vec3 diffuse = baseColor * (ambientColor + facingMul * kd * NdotL * lStr * 0.70);
     // ========================================================================
     // === 菲涅耳散射 Fresnel Scattering — 与方向光照关联 ===
     // ========================================================================
@@ -5892,7 +5905,7 @@ void main(){
 
 // === 全屏程序化雨丝 — 零 mesh / 零 billboard / 纯 FS ===
 // 多层 hash 雨帘 + 风速倾斜 + 软胶囊剖面 (业界大气雨标准做法)
-static const char* kVS_FullscreenRain = R"GLSL(#version 430 core
+static const char *kVS_FullscreenRain = R"GLSL(#version 430 core
 void main(){
   // 覆盖裁剪空间的全屏大三角
   vec2 v = vec2((gl_VertexID == 2) ? 3.0 : -1.0, (gl_VertexID == 1) ? 3.0 : -1.0);
@@ -5900,7 +5913,7 @@ void main(){
 }
 )GLSL";
 
-static const char* kFS_FullscreenRain = R"GLSL(#version 430 core
+static const char *kFS_FullscreenRain = R"GLSL(#version 430 core
 uniform vec2 uScreenSize;
 uniform float uTime;
 uniform float uIntensity;

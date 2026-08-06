@@ -1938,6 +1938,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // 鏂瑰悜鍏夌収 (妫夎姳鐧戒簯鍚庡鐞嗙敤)
         loc = myGetUniformLocation(meshProgram_, "uLightDir");
         if (loc >= 0) myUniform3f(loc, lightDirRoll_, lightDirPitch_, lightDirStr_);
+        // v50: 全局环境光颜色(图片平均色) + 环境光系数
+        loc = myGetUniformLocation(meshProgram_, "uEnvAmbient");
+        if (loc >= 0) myUniform3f(loc, envAmbientR_, envAmbientG_, envAmbientB_);
+        loc = myGetUniformLocation(meshProgram_, "uEnvAmbientCoef");
+        if (loc >= 0) myUniform1f(loc, envAmbientCoef_);
         // 鍦烘櫙鑳屾櫙 鈫?姘磋姳/姘存尝灞忓箷绌洪棿鎶樺皠
         glActiveTexture(GL_TEXTURE0 + 1);
         if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
@@ -2273,6 +2278,11 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         // 鏂瑰悜鍏夌収 (妫夎姳鐧戒簯鍚庡鐞嗙敤)
         loc = myGetUniformLocation(meshProgram_, "uLightDir");
         if (loc >= 0) myUniform3f(loc, lightDirRoll_, lightDirPitch_, lightDirStr_);
+        // v50: 全局环境光颜色(图片平均色) + 环境光系数
+        loc = myGetUniformLocation(meshProgram_, "uEnvAmbient");
+        if (loc >= 0) myUniform3f(loc, envAmbientR_, envAmbientG_, envAmbientB_);
+        loc = myGetUniformLocation(meshProgram_, "uEnvAmbientCoef");
+        if (loc >= 0) myUniform1f(loc, envAmbientCoef_);
         glActiveTexture(GL_TEXTURE0 + 1);
         if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
         else glBindTexture(GL_TEXTURE_2D, 0);
