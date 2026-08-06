@@ -243,8 +243,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
 }
 
 void dx11Resize(int w, int h) {
-    if (!g_dx11.swapChain || (g_dx11.width == w && g_dx11.height == h)) return;
-    SAFE_RELEASE(g_dx11.rtv);
+    if (!g_dx11.swapChain || (g_dx11.width == w && g_dx11.height == h)) return;    SAFE_RELEASE(g_dx11.rtv);
     SAFE_RELEASE(g_dx11.msaaRtv);
     SAFE_RELEASE(g_dx11.msaaTex);
     HRESULT hr = g_dx11.swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);

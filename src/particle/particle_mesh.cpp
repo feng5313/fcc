@@ -4,10 +4,16 @@
 #include "particle_mesh.h"
 #include "noise_engine.h"
 #include "particle_system.h"
+#include "log.h"
 #include <cmath>
 #include <algorithm>
 #include <functional>
 #include <tuple>
+#include <string>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace particles {
 
@@ -1106,7 +1112,86 @@ ParticleMesh generateInsectMesh(int variant) {
     return m;
 }
 
+// ============================================================================
+// Mesh Cache — 序列化/反序列化所有mesh的顶点+索引数据
+// 格式: [magic(4)] [version(4)] [meshCount(4)]
+//       per mesh: [vertCount(4)] [idxCount(4)] [texIdx(4)]
+//                 [vertices data] [indices data]
+// ============================================================================
+static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
+static const uint32_t MESH_CACHE_VERSION = 1;
+
+bool ParticleMeshLibrary::saveCache(const char* path) {
+    FILE* fp = fopen(path, "wb");
+    if (!fp) return false;
+    fwrite(&MESH_CACHE_MAGIC, 4, 1, fp);
+    fwrite(&MESH_CACHE_VERSION, 4, 1, fp);
+    int mc = (int)meshes.size();
+    fwrite(&mc, 4, 1, fp);
+    for (auto& m : meshes) {
+        int vc = (int)m.vertices.size();
+        int ic = (int)m.indices.size();
+        fwrite(&vc, 4, 1, fp);
+        fwrite(&ic, 4, 1, fp);
+        fwrite(&m.textureIndex, 4, 1, fp);
+        if (vc > 0) fwrite(m.vertices.data(), sizeof(MeshVertex), vc, fp);
+        if (ic > 0) fwrite(m.indices.data(), sizeof(uint16_t), ic, fp);
+    }
+    fclose(fp);
+    dbgPrint("[pmesh] Mesh cache已保存: %s (%d meshes)\n", path, mc);
+    return true;
+}
+
+bool ParticleMeshLibrary::loadCache(const char* path) {
+    FILE* fp = fopen(path, "rb");
+    if (!fp) return false;
+    uint32_t magic=0, version=0;
+    if (fread(&magic,4,1,fp)!=1 || magic!=MESH_CACHE_MAGIC) { fclose(fp); return false; }
+    if (fread(&version,4,1,fp)!=1 || version!=MESH_CACHE_VERSION) { fclose(fp); return false; }
+    int mc=0;
+    if (fread(&mc,4,1,fp)!=1) { fclose(fp); return false; }
+    // 期望17种mesh type (0-16)
+    if (mc != 17) { fclose(fp); return false; }
+    meshes.resize(mc);
+    for (int i = 0; i < mc; i++) {
+        int vc=0, ic=0, tx=0;
+        if (fread(&vc,4,1,fp)!=1 || fread(&ic,4,1,fp)!=1 || fread(&tx,4,1,fp)!=1) { fclose(fp); return false; }
+        meshes[i].textureIndex = tx;
+        if (vc > 0) {
+            meshes[i].vertices.resize(vc);
+            if (fread(meshes[i].vertices.data(), sizeof(MeshVertex), vc, fp) != (size_t)vc) { fclose(fp); return false; }
+        }
+        if (ic > 0) {
+            meshes[i].indices.resize(ic);
+            if (fread(meshes[i].indices.data(), sizeof(uint16_t), ic, fp) != (size_t)ic) { fclose(fp); return false; }
+        }
+    }
+    fclose(fp);
+    // 计算insectVertsPerVariant
+    g_insectVertsPerVariant = 0;
+    if (meshes[16].vertices.size() > 0) {
+        g_insectVertsPerVariant = (int)meshes[16].vertices.size() / 10;
+    }
+    dbgPrint("[pmesh] Mesh cache已加载: %s (%d meshes, insect verts/variant=%d)\n", path, mc, g_insectVertsPerVariant);
+    return true;
+}
+
 bool ParticleMeshLibrary::init() {
+    // 尝试从exe目录加载cache
+    char exePath[MAX_PATH];
+    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+        char* slash = strrchr(exePath, '\\');
+        if (slash) {
+            *slash = '\0';
+            std::string cachePath = std::string(exePath) + "\\particle_mesh.cache";
+            if (loadCache(cachePath.c_str())) return true;
+            dbgPrint("[pmesh] Mesh cache未找到或无效, 实时生成mesh...\n");
+        }
+    }
+    return initFromScratch();
+}
+
+bool ParticleMeshLibrary::initFromScratch() {
     meshes.resize((int)ParticleType::Count);
     // 叶/瓣/纸: 实体 mesh; 天气/体积: 仅体积包围盒代理 (raymarch, 非实体)
     meshes[0]  = generateLeafMesh(24, 20, 0.45f, 1.0f);
@@ -1152,6 +1237,11 @@ bool initParticleMeshes() {
 void shutdownParticleMeshes() {
     delete g_particleMeshes;
     g_particleMeshes = nullptr;
+}
+
+bool saveParticleMeshCache(const char* path) {
+    if (!g_particleMeshes) return false;
+    return g_particleMeshes->saveCache(path);
 }
 
 } // namespace particles

@@ -566,19 +566,33 @@ int main(int argc, char **argv) {
               cliPrint("GL shader cache 完成: hits=%d misses=%d (%.0f ms)\n",
                        glShaderCache::hitCount(), glShaderCache::missCount(),
                        (platformGetTime() - tg0) * 1000.0);
-              // 生成atlas纹理cache (预生成所有slot, 避免运行时逐个生成)
+              // 生成所有纹理+mesh cache (预生成, 避免运行时逐个生成)
               if (particles::g_particleTextures) {
-                std::string cachePath = std::string(outDir) + "\\particle_atlas.cache";
-                // cache需要放到exe目录(运行时从exe目录加载)
+                // 确定cache目录: exe目录 (运行时从exe目录加载)
                 char exePath[MAX_PATH];
+                std::string cacheDir;
                 if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
                   char* slash = strrchr(exePath, '\\');
-                  if (slash) { *slash = '\0'; cachePath = std::string(exePath) + "\\particle_atlas.cache"; }
+                  if (slash) { *slash = '\0'; cacheDir = exePath; }
                 }
-                if (particles::saveAtlasCache(cachePath.c_str()))
-                  cliPrint("Atlas texture cache 已保存 → %s\n", cachePath.c_str());
-                else
-                  cliPrint("Atlas texture cache 保存失败\n");
+                if (!cacheDir.empty()) {
+                  // Atlas cache
+                  std::string atlasPath = cacheDir + "\\particle_atlas.cache";
+                  if (particles::saveAtlasCache(atlasPath.c_str()))
+                    cliPrint("Atlas cache 已保存 → %s\n", atlasPath.c_str());
+                  // Worley cache
+                  std::string worleyPath = cacheDir + "\\particle_worley.cache";
+                  if (particles::g_particleTextures->saveWorleyCache(worleyPath.c_str()))
+                    cliPrint("Worley cache 已保存 → %s\n", worleyPath.c_str());
+                  // Perlin cache
+                  std::string perlinPath = cacheDir + "\\particle_perlin.cache";
+                  if (particles::g_particleTextures->savePerlinCache(perlinPath.c_str()))
+                    cliPrint("Perlin cache 已保存 → %s\n", perlinPath.c_str());
+                  // Mesh cache
+                  std::string meshPath = cacheDir + "\\particle_mesh.cache";
+                  if (particles::saveParticleMeshCache(meshPath.c_str()))
+                    cliPrint("Mesh cache 已保存 → %s\n", meshPath.c_str());
+                }
               }
             } else {
               cliPrint("GL shader cache WARNING: 粒子系统初始化失败\n");
@@ -684,15 +698,29 @@ int main(int argc, char **argv) {
       particles::g_particleSystem->ensureRainShader();
       cliPrint("GL shader cache 完成: hits=%d misses=%d\n",
                glShaderCache::hitCount(), glShaderCache::missCount());
-      // 生成atlas纹理cache
+      // 生成所有纹理+mesh cache
       if (particles::g_particleTextures) {
         char exePath[MAX_PATH];
         if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
           char* slash = strrchr(exePath, '\\');
           if (slash) { *slash = '\0'; }
-          std::string cachePath = std::string(exePath) + "\\particle_atlas.cache";
-          if (particles::saveAtlasCache(cachePath.c_str()))
-            cliPrint("Atlas texture cache 已保存 → %s\n", cachePath.c_str());
+          std::string cacheDir = exePath;
+          // Atlas
+          std::string p = cacheDir + "\\particle_atlas.cache";
+          if (particles::saveAtlasCache(p.c_str()))
+            cliPrint("Atlas cache → %s\n", p.c_str());
+          // Worley
+          p = cacheDir + "\\particle_worley.cache";
+          if (particles::g_particleTextures->saveWorleyCache(p.c_str()))
+            cliPrint("Worley cache → %s\n", p.c_str());
+          // Perlin
+          p = cacheDir + "\\particle_perlin.cache";
+          if (particles::g_particleTextures->savePerlinCache(p.c_str()))
+            cliPrint("Perlin cache → %s\n", p.c_str());
+          // Mesh
+          p = cacheDir + "\\particle_mesh.cache";
+          if (particles::saveParticleMeshCache(p.c_str()))
+            cliPrint("Mesh cache → %s\n", p.c_str());
         }
       }
     }

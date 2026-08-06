@@ -127,11 +127,18 @@ public:
     // v29g: 导出实际atlas纹理PNG (验证用)
     void saveAtlasPNG(const char* path) const;
 
-    // === Atlas纹理Cache (预生成, 避免每次运行时生成) ===
-    // 保存: 生成所有slot像素后, 将atlas RGBA数据写入文件
+    // === 纹理Cache系统 (预生成, 避免每次运行时生成) ===
+    // Atlas纹理cache
     bool saveAtlasCache(const char* path);
-    // 加载: 从cache文件恢复atlas像素, 标记所有slot已生成(跳过运行时生成)
     bool loadAtlasCache(const char* path);
+    // Worley循环纹理cache (256x32768 RGBA = 32MB)
+    bool saveWorleyCache(const char* path);
+    bool loadWorleyCache(const char* path);
+    // Perlin法线贴图cache (256x256 RGBA)
+    bool savePerlinCache(const char* path);
+    bool loadPerlinCache(const char* path);
+    // 生成所有cache(包括worley/perlin), 供 --gen-shader-cache 调用
+    void generateAllTexCaches();
 
     // 测试接口: 读取atlas中指定slot的像素数据(RGBA)
     // w/h=slot尺寸, stride=atlas行宽(用于像素寻址: px[(y*stride+x)*4])
@@ -176,5 +183,7 @@ bool initParticleTextures();
 void shutdownParticleTextures();
 void saveAtlasToPNG(const char* path);
 bool saveAtlasCache(const char* path);
+// 生成所有纹理cache (atlas+worley+perlin), 供 --gen-shader-cache 调用
+bool saveAllTextureCaches(const char* dir);
 
 } // namespace particles

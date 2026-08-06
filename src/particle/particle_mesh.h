@@ -111,8 +111,13 @@ public:
     int getMeshCount() const { return (int)meshes.size(); }
     const ParticleMesh* getAllMeshes() const { return meshes.data(); }
 
+    // === Mesh Cache (预生成, 避免每次运行时生成82728顶点) ===
+    bool saveCache(const char* path);
+    bool loadCache(const char* path);
+
 private:
     std::vector<ParticleMesh> meshes;
+    bool initFromScratch();
 };
 
 // 全局模型库
@@ -120,5 +125,6 @@ extern ParticleMeshLibrary* g_particleMeshes;
 
 bool initParticleMeshes();
 void shutdownParticleMeshes();
+bool saveParticleMeshCache(const char* path);
 
 } // namespace particles

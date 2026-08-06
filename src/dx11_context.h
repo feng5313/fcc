@@ -49,6 +49,9 @@ void dx11WaitDevice();
 /// 窗口尺寸变化时重建交换链缓冲
 void dx11Resize(int w, int h);
 
+/// 设置DComp visual在窗口中的偏移位置(SwapChain≠窗口大小时定位)
+void dx11SetVisualOffset(int x, int y);
+
 /// 关闭释放所有资源
 void dx11Shutdown();
 
