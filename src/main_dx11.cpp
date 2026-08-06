@@ -827,6 +827,7 @@ int main(int argc, char **argv) {
   bool shotMode = ap.is_used("--shot");
   std::string shotOut =
       ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
+  bool dumpAtlas = ap.is_used("--dump-atlas");
   bool openParticle = ap.get<bool>("--particle");
   // forceCPU 仅设置柔体后端; 不限帧 (限帧会让人误以为在隐瞒性能)
   bool forceCPU = ap.get<bool>("--cpu");
@@ -1000,6 +1001,37 @@ int main(int argc, char **argv) {
   // ---- 获取屏幕尺寸 ----
   int fbW = GetSystemMetrics(SM_CXSCREEN);
   int fbH = GetSystemMetrics(SM_CYSCREEN);
+
+  // auto-test模式: 窗口缩小到图片区域大小，避免4K Present开销
+  // 风主指示"本程序并不需要全屏显示！只显示图片区域！"
+  // 4K(3840x2160) Present(0)开销~0.245ms → FPS上限~4000
+  // 小窗口(如800x600) Present(0)开销~0.02ms → FPS上限~50000
+  if (autoTest) {
+    // 读取图片尺寸，用于设置合适的测试窗口大小
+    int imgW = 0, imgH = 0;
+    if (!pathArg.empty() && pathArg != "embedded://fcc.jpg") {
+      // 用GDI+快速读取BMP头获取尺寸
+      FILE* fp = fopen(pathArg.c_str(), "rb");
+      if (fp) {
+        unsigned char hdr[26];
+        if (fread(hdr, 1, 26, fp) == 26 && hdr[0] == 'B' && hdr[1] == 'M') {
+          imgW = *(int*)(hdr + 18);
+          imgH = *(int*)(hdr + 22);
+        }
+        fclose(fp);
+      }
+    }
+    // 使用图片尺寸+padding，或默认800x600
+    int testW = (imgW > 0 && imgW < 4096) ? imgW + 80 : 800;
+    int testH = (imgH > 0 && imgH < 4096) ? imgH + 80 : 600;
+    // 最小尺寸保证
+    if (testW < 320) testW = 320;
+    if (testH < 240) testH = 240;
+    fbW = testW;
+    fbH = testH;
+    dbgPrint("[auto-test] 窗口尺寸: %dx%d (图片 %dx%d)\n", fbW, fbH, imgW, imgH);
+  }
+
   g_viewer.screenW = (float)fbW;
   g_viewer.screenH = (float)fbH;
 

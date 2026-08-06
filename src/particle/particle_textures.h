@@ -168,5 +168,6 @@ private:
 extern ParticleTextureManager* g_particleTextures;
 bool initParticleTextures();
 void shutdownParticleTextures();
+void saveAtlasToPNG(const char* path);
 
 } // namespace particles
