@@ -1227,8 +1227,10 @@ void ParticleSystem::update(float dt) {
         if ((typeMask & (1u << 13)) != 0)
             sparseOk = false;
         int alive = std::max(stats_.activeParticles, 0);
-        int need = std::max(emCap, alive) * 2 + 256;
-        if (need < 512) need = 512;
+        // 基于发射器配置容量(emCap) + 少量余量, 避免GPU处理大量无效instance
+        // 原emCap*2+256对少量粒子(如昆虫20)浪费巨大(512 instance × 6936索引)
+        int need = std::max(emCap, alive) + 16;
+        if (need < 32) need = 32;
         if (!sparseOk || need > maxParticles_)
             need = maxParticles_;
         renderInstanceCount_ = need;
@@ -1873,6 +1875,9 @@ void ParticleSystem::drawFullscreenRipples(bool testMode) {
 void ParticleSystem::render(uint32_t textureAtlas) {
     if (!initialized_ || !gpu_) return;
 
+    // 确保compute shader写入对vertex shader可见
+    myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
     // 纭繚compute shader鍐欏叆瀵箆ertex shader鍙
     myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
@@ -2079,7 +2084,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         myBindVertexArray(0);
     }
 
-    // 杞婚噺璇婃柇: 姣?20甯ц緭鍑轰竴娆℃覆鏌撶姸鎬?
+    // 轻量诊断: 每120帧输出一次渲染状态
     static int s_renderDiagCounter = 0;
     s_renderDiagCounter++;
     if (s_renderDiagCounter % 120 == 0) {
