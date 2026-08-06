@@ -3535,8 +3535,10 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
   // 碰撞系统需要FBO名；interop路径由调用方 setCollisionFBO
   updateAndRender(dt);
 
-  // v50: 诊断log — 每秒输出一次环境光、粒子状态、渲染像素亮度
-  {
+  // 诊断log — 仅debug模式下每60帧输出(避免glReadPixels GPU stall影响性能)
+  // auto-test模式即使debug=true也跳过(readback会stall GPU影响基准)
+  extern bool g_autoTest;
+  if (g_config.debug && !g_autoTest) {
     static int s_rtbfFrame = 0;
     s_rtbfFrame++;
     if (s_rtbfFrame % 60 == 0) {
@@ -3547,21 +3549,15 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
                g_particleSystem->envAmbientR(), g_particleSystem->envAmbientG(),
                g_particleSystem->envAmbientB(), lightDirRoll_, lightDirPitch_,
                lightDirStr_, fresnelMode_, fresnelStrength_, normalStrength_);
-      // 同步读取FBO像素分析昆虫区域亮度
-      // FBO当前绑定为s_fbo, 读取中心区域像素
       {
-        // 采样中心1024x1024区域, 步长32px
         int sx = std::max(0, (w - 1024) / 2);
         int sy = std::max(0, (h - 1024) / 2);
         int sw = std::min(1024, w);
         int sh = std::min(1024, h);
         int bufSize = sw * sh * 4;
         std::vector<unsigned char> px(bufSize);
-        // 设置FBO读取区域 (注意: glReadPixels读取当前绑定的FBO)
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(sx, sy, sw, sh, 0x1908, GL_UNSIGNED_BYTE,
-                     px.data()); // GL_RGBA
-        // 分析非零像素(昆虫像素 = alpha>0或RGB非零)
+        glReadPixels(sx, sy, sw, sh, 0x1908, GL_UNSIGNED_BYTE, px.data());
         int nonZero = 0;
         int maxR = 0, maxG = 0, maxB = 0, maxA = 0;
         uint64_t sumR = 0, sumG = 0, sumB = 0, sumA = 0;
@@ -3571,18 +3567,11 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
             int r = px[i], g = px[i + 1], b = px[i + 2], a = px[i + 3];
             if (a > 10 || r > 10 || g > 10 || b > 10) {
               nonZero++;
-              if (r > maxR)
-                maxR = r;
-              if (g > maxG)
-                maxG = g;
-              if (b > maxB)
-                maxB = b;
-              if (a > maxA)
-                maxA = a;
-              sumR += r;
-              sumG += g;
-              sumB += b;
-              sumA += a;
+              if (r > maxR) maxR = r;
+              if (g > maxG) maxG = g;
+              if (b > maxB) maxB = b;
+              if (a > maxA) maxA = a;
+              sumR += r; sumG += g; sumB += b; sumA += a;
             }
           }
         }
