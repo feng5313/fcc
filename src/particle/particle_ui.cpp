@@ -379,6 +379,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
     case ParticleType::Insect:
       g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
       g_particleTextures->ensureWorleyCycleTex();
+      g_particleTextures->ensurePerlinNormalTex();
       break;
     default:
       break;
@@ -722,6 +723,7 @@ void ParticleUI::updateAndRender(float dt) {
         g_collisionSystem->getCollisionTexture());
   }
   g_particleSystem->setWorleyCycleTex(g_particleTextures->getWorleyCycleTex());
+  g_particleSystem->setPerlinNormalTex(g_particleTextures->getPerlinNormalTex());
   g_particleSystem->setPixelCollisionEnabled(pixelCollision_);
 
   // 窗口边界 (CPU端获取)
@@ -2827,6 +2829,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     case ParticleType::Insect:
       g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
       g_particleTextures->ensureWorleyCycleTex();
+      g_particleTextures->ensurePerlinNormalTex();
       break;
     }
   }
@@ -4142,6 +4145,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
 
   // 确保worley循环纹理已传递给粒子系统
   g_particleSystem->setWorleyCycleTex(g_particleTextures->getWorleyCycleTex());
+  g_particleSystem->setPerlinNormalTex(g_particleTextures->getPerlinNormalTex());
   // 注入单个粒子到SSBO (清零+写1个粒子)
   g_particleSystem->setTestSeed(testSeed_);
   g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size, 0.0f,

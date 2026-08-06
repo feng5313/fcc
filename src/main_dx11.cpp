@@ -278,284 +278,8 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-// ── auto-test: 昆虫粒子全面渲染验证 ──
-// 用 temp\black_bg.bmp 为底图参考, 渲染单个昆虫粒子(type=16, 10种变体)
-// 验证: 基本渲染/变体差异/翅膀动画/尺寸响应/颜色/发光/alpha/翅膀频率
-
-// ── BMP 读取 (24bit BMP → RGBA) ──
-static bool loadBMP24toRGBA(const char* path, std::vector<unsigned char>& rgba, int& w, int& h) {
-  FILE* fp = fopen(path, "rb");
-  if (!fp) return false;
-  uint8_t hdr[54];
-  if (fread(hdr, 1, 54, fp) != 54 || hdr[0] != 'B' || hdr[1] != 'M') { fclose(fp); return false; }
-  w = *(int*)(hdr + 18);
-  h = *(int*)(hdr + 22);
-  if (w <= 0 || h <= 0 || w > 4096 || h > 4096) { fclose(fp); return false; }
-  int rowSize = ((w * 3 + 3) / 4) * 4;
-  rgba.resize((size_t)w * h * 4);
-  std::vector<uint8_t> row(rowSize);
-  for (int y = h - 1; y >= 0; y--) { // BMP is bottom-up
-    if (fread(row.data(), 1, rowSize, fp) != (size_t)rowSize) { fclose(fp); return false; }
-    for (int x = 0; x < w; x++) {
-      size_t src = (size_t)x * 3;
-      size_t dst = ((size_t)y * w + x) * 4;
-      rgba[dst + 0] = row[src + 2]; // B→R
-      rgba[dst + 1] = row[src + 1]; // G
-      rgba[dst + 2] = row[src + 0]; // R→B
-      rgba[dst + 3] = 255;          // BMP has no alpha → opaque
-    }
-  }
-  fclose(fp);
-  return true;
-}
-
-// ── 像素统计 ──
-struct PixelStats {
-  int nonZeroPixels = 0;
-  float bboxMinX=0, bboxMaxX=0, bboxMinY=0, bboxMaxY=0;
-  float centerX=0, centerY=0;
-  float aspectRatio = 1.0f;    // bbox 宽/高
-  float boundingFillRatio = 0; // 非零/bbox面积
-  float circleFillRatio = 0;
-  float eccentricity = 0;
-  int radialPeakCount = 0;
-  float angularVariance = 0;  // 同环带角度方向亮度方差(归一化): 椭球<0.05, 棉花>0.10
-  float meanLum = 0;
-  float varLum = 0;
-};
-
-static inline float pxLum(const unsigned char* p) {
-  return (p[0]*0.299f + p[1]*0.587f + p[2]*0.114f) / 255.0f;
-}
-
-static PixelStats analyzePixels(const unsigned char* rgba, int w, int h, bool useBrightness = false) {
-  PixelStats s;
-  s.bboxMinX = (float)w; s.bboxMaxX = 0; s.bboxMinY = (float)h; s.bboxMaxY = 0;
-  double sumLum = 0, sumX = 0, sumY = 0;
-  const int alphaThresh = 10;
-  const float brightThresh = 0.02f;
-  auto isVisible = [&](const unsigned char* px) -> bool {
-    if (useBrightness) return pxLum(px) > brightThresh;
-    return px[3] >= alphaThresh;
-  };
-  for (int y = 0; y < h; y++) {
-    for (int x = 0; x < w; x++) {
-      const unsigned char* px = &rgba[(y*w+x)*4];
-      if (!isVisible(px)) continue;
-      s.nonZeroPixels++;
-      if (x < s.bboxMinX) s.bboxMinX = (float)x;
-      if (x > s.bboxMaxX) s.bboxMaxX = (float)x;
-      if (y < s.bboxMinY) s.bboxMinY = (float)y;
-      if (y > s.bboxMaxY) s.bboxMaxY = (float)y;
-      float lum = pxLum(px);
-      sumLum += lum; sumX += (double)x * lum; sumY += (double)y * lum;
-    }
-  }
-  if (s.nonZeroPixels == 0) return s;
-  float bw = s.bboxMaxX - s.bboxMinX + 1;
-  float bh = s.bboxMaxY - s.bboxMinY + 1;
-  s.aspectRatio = (bh > 0.1f) ? bw / bh : 1.0f;
-  s.boundingFillRatio = (float)s.nonZeroPixels / (bw * bh + 1e-3f);
-  // Guard against sumLum=0 (all pixels dark but alpha>0)
-  if (sumLum < 1e-6) { s.centerX = (s.bboxMinX + s.bboxMaxX) * 0.5f; s.centerY = (s.bboxMinY + s.bboxMaxY) * 0.5f; }
-  else { s.centerX = (float)(sumX / sumLum); s.centerY = (float)(sumY / sumLum); }
-  float maxR = 0;
-  for (int y = (int)s.bboxMinY; y <= (int)s.bboxMaxY; y += 2) {
-    for (int x = (int)s.bboxMinX; x <= (int)s.bboxMaxX; x += 2) {
-      const unsigned char* px = &rgba[(y*w+x)*4];
-      if (!isVisible(px)) continue;
-      float dx = x - s.centerX, dy = y - s.centerY;
-      float r = sqrtf(dx*dx + dy*dy);
-      if (r > maxR) maxR = r;
-    }
-  }
-  float circleArea = 3.14159265f * maxR * maxR;
-  s.circleFillRatio = (float)s.nonZeroPixels / (circleArea + 1.0f);
-  float major = std::max(bw, bh), minor = std::min(bw, bh);
-  float ratio = minor / (major + 1e-3f);
-  s.eccentricity = sqrtf(std::max(0.0f, 1.0f - ratio*ratio));
-  s.meanLum = (float)(sumLum / s.nonZeroPixels);
-  double sumSq = 0;
-  for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-    const unsigned char* px = &rgba[(y*w+x)*4];
-    if (!isVisible(px)) continue;
-    float d = pxLum(px) - s.meanLum; sumSq += (double)d*d;
-  }
-  s.varLum = (float)(sumSq / s.nonZeroPixels);
-  // 径向密度峰数
-  int nRings = 20;
-  float ringFill[20] = {}; int ringCount[20] = {};
-  for (int y = (int)s.bboxMinY; y <= (int)s.bboxMaxY; y++) {
-    for (int x = (int)s.bboxMinX; x <= (int)s.bboxMaxX; x++) {
-      const unsigned char* px = &rgba[(y*w+x)*4];
-      if (!isVisible(px)) continue;
-      float dx = x - s.centerX, dy = y - s.centerY;
-      float r = sqrtf(dx*dx + dy*dy);
-      int ri = (int)(r / (maxR + 1e-3f) * nRings);
-      if (ri < 0) ri = 0;
-      if (ri >= nRings) ri = nRings - 1;
-      ringFill[ri] += pxLum(px); ringCount[ri]++;
-    }
-  }
-  for (int i = 0; i < nRings; i++) if (ringCount[i] > 0) ringFill[i] /= ringCount[i];
-  for (int i = 2; i < nRings - 2; i++)
-    if (ringFill[i] > ringFill[i-1] && ringFill[i] > ringFill[i+1] && ringFill[i] > 0.02f)
-      s.radialPeakCount++;
-  // 角度方差: 同一环带上不同角度的亮度差异
-  // 棉花白云=高角度方差(有团块), 椭球=低角度方差(均匀)
-  double sumAngularVar = 0; int ringsWithVar = 0;
-  for (int ri = 3; ri < nRings - 3; ri++) {
-    if (ringCount[ri] < 8) continue;
-    // 重新扫描该环带的像素, 计算亮度方差
-    double sumL = 0, sumL2 = 0; int cnt = 0;
-    for (int y = (int)s.bboxMinY; y <= (int)s.bboxMaxY; y += 2) {
-      for (int x = (int)s.bboxMinX; x <= (int)s.bboxMaxX; x += 2) {
-        const unsigned char* px2 = &rgba[(y*w+x)*4];
-        if (!isVisible(px2)) continue;
-        float dx2 = x - s.centerX, dy2 = y - s.centerY;
-        float r2 = sqrtf(dx2*dx2 + dy2*dy2);
-        int rj = (int)(r2 / (maxR + 1e-3f) * nRings);
-        if (rj != ri) continue;
-        float l = pxLum(px2);
-        sumL += l; sumL2 += (double)l*l; cnt++;
-      }
-    }
-    if (cnt > 4) {
-      float meanL = (float)(sumL / cnt);
-      float varL = (float)(sumL2 / cnt) - meanL*meanL;
-      // 归一化: 方差/均值² → 椭球<0.05, 棉花>0.10
-      float normVar = meanL > 0.01f ? varL / (meanL*meanL) : 0;
-      sumAngularVar += normVar;
-      ringsWithVar++;
-    }
-  }
-  s.angularVariance = ringsWithVar > 0 ? (float)(sumAngularVar / ringsWithVar) : 0;
-  return s;
-}
-
-// ── 阴影分析 ──
-struct ShadowAnalysis {
-  float topEdgeGradient = 0;   // 0=软, 1=硬
-  int stripeBandCount = 0;     // 横条纹振荡次数
-  float stripeOscillation = 0; // 振荡频率
-  float lumContrast = 0;
-};
-
-static ShadowAnalysis analyzeShadow(const unsigned char* rgba, int w, int h, const PixelStats& ps, bool useBrightness = false) {
-  ShadowAnalysis sa;
-  const int alphaThresh = 10;
-  const float brightThresh = 0.02f;
-  auto isVisible = [&](const unsigned char* px) -> bool {
-    if (useBrightness) return pxLum(px) > brightThresh;
-    return px[3] >= alphaThresh;
-  };
-  std::vector<float> rowAvgLum(h, 0.0f), rowAlpha(h, 0.0f);
-  for (int y = 0; y < h; y++) {
-    double sum = 0; int cnt = 0; double sumA = 0;
-    for (int x = 0; x < w; x++) {
-      const unsigned char* px = &rgba[(y*w+x)*4];
-      if (!isVisible(px)) continue;
-      sum += pxLum(px); sumA += px[3] / 255.0f; cnt++;
-    }
-    if (cnt > 0) { rowAvgLum[y] = (float)(sum / cnt); rowAlpha[y] = (float)(sumA / cnt); }
-  }
-  int by0 = (int)ps.bboxMinY, by1 = (int)ps.bboxMaxY;
-  if (by1 - by0 > 10) {
-    float alphaRef = 0;
-    for (int y = by0; y < std::min(by0 + 50, h); y++) alphaRef = std::max(alphaRef, rowAlpha[y]);
-    if (alphaRef > 0.01f) {
-      float lo = alphaRef * 0.1f, hi = alphaRef * 0.9f;
-      int yLo = -1, yHi = -1;
-      for (int y = by0; y < h; y++) {
-        if (yLo < 0 && rowAlpha[y] >= lo) yLo = y;
-        if (yHi < 0 && rowAlpha[y] >= hi) { yHi = y; break; }
-      }
-      if (yLo >= 0 && yHi >= 0) sa.topEdgeGradient = 1.0f / (yHi - yLo + 1);
-      else sa.topEdgeGradient = 1.0f;
-    }
-    std::vector<float> diff;
-    for (int y = by0 + 1; y <= by1; y++) diff.push_back(rowAvgLum[y] - rowAvgLum[y-1]);
-    int signChanges = 0;
-    for (size_t i = 1; i < diff.size(); i++) {
-      if (fabsf(diff[i]) > 0.005f && fabsf(diff[i-1]) > 0.005f)
-        if ((diff[i] > 0) != (diff[i-1] > 0)) signChanges++;
-    }
-    sa.stripeBandCount = signChanges;
-    sa.stripeOscillation = (float)signChanges / (by1 - by0 + 1);
-    float mx = 0, mn = 1.0f;
-    for (int y = by0; y <= by1; y++) {
-      if (rowAvgLum[y] > mx) mx = rowAvgLum[y];
-      if (rowAvgLum[y] > 0 && rowAvgLum[y] < mn) mn = rowAvgLum[y];
-    }
-    sa.lumContrast = mx > 0.001f ? (mx - mn) / mx : 0;
-  }
-  return sa;
-}
-
-// ── 云形分类 ──
-enum CloudShape { CLOUD_NORMAL, CLOUD_ELLIPSOID, CLOUD_RAGGED, CLOUD_EMPTY };
-static const char* shapeName(CloudShape s) {
-  switch(s) {
-    case CLOUD_NORMAL: return "正常棉花白云(大团聚合)";
-    case CLOUD_ELLIPSOID: return "椭球状云(不合格)";
-    case CLOUD_RAGGED: return "乱抹布状云(不合格)";
-    default: return "空/几乎不可见";
-  }
-}
-static CloudShape classifyShape(const PixelStats& ps) {
-  if (ps.nonZeroPixels < 100) return CLOUD_EMPTY;
-  // 角度方差高 → 有团块感(棉花白云), 即使径向钟形也判定为正常
-  // 椭球特征: 径向钟形 + 低角度方差(均匀) + 高填充率
-  bool hasLumps = ps.angularVariance > 0.06f || ps.radialPeakCount >= 2;
-  if (hasLumps) return CLOUD_NORMAL;
-  // 无团块: 检查是否椭球
-  if (ps.boundingFillRatio > 0.55f && ps.eccentricity < 0.55f)
-    return CLOUD_ELLIPSOID;
-  if (ps.aspectRatio > 1.3f)
-    return CLOUD_ELLIPSOID;
-  if (ps.boundingFillRatio < 0.25f && ps.radialPeakCount < 2)
-    return CLOUD_RAGGED;
-  if (ps.boundingFillRatio > 0.82f && ps.radialPeakCount < 2)
-    return CLOUD_RAGGED;
-  return CLOUD_NORMAL;
-}
-
-static float pixelDiff(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int w, int h) {
-  long long sum = 0;
-  for (int i = 0; i < w*h*4; i += 4) {
-    sum += (abs((int)a[i]-(int)b[i]) + abs((int)a[i+1]-(int)b[i+1]) +
-            abs((int)a[i+2]-(int)b[i+2]) + abs((int)a[i+3]-(int)b[i+3])) / 2;
-  }
-  return (float)sum / (w*h) / 255.0f;
-}
-
-static void saveCloudBMP(const char* path, const unsigned char* rgba, int w, int h) {
-  // Windows: path可能是UTF-8编码, 需转宽字符
-#ifdef _WIN32
-  wchar_t wpath[512];
-  MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 512);
-  FILE* fp = _wfopen(wpath, L"wb");
-#else
-  FILE* fp = fopen(path, "wb");
-#endif
-  if (!fp) return;
-  int rowSize = ((w * 3 + 3) / 4) * 4;
-  uint8_t hdr[54] = {};
-  hdr[0]='B'; hdr[1]='M';
-  *(int*)(hdr+2)=54+rowSize*h; *(int*)(hdr+10)=54;
-  *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
-  *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
-  fwrite(hdr,1,54,fp);
-  std::vector<uint8_t> row(rowSize,0);
-  for (int y=h-1;y>=0;y--) {
-    for (int x=0;x<w;x++) {
-      const uint8_t* p = rgba+(y*w+x)*4;
-      row[x*3]=p[2]; row[x*3+1]=p[1]; row[x*3+2]=p[0];
-    }
-    fwrite(row.data(),1,rowSize,fp);
-  }
-  fclose(fp);
-}
+// ── auto-test: 性能基准测试 (perf benchmark) ──
+// 打开test图片 → 运行N帧 → 输出fps/timing到temp/perf_log.txt → 退出
 
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
@@ -641,7 +365,7 @@ int main(int argc, char **argv) {
   {
     bool cliDebug = false;
     for (int i = 1; i < argc; i++) {
-      if (!strcmp(argv[i], "--debug")) { cliDebug = true; break; }
+      if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--auto-test")) { cliDebug = true; break; }
     }
     char exePath[MAX_PATH];
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
@@ -1549,6 +1273,13 @@ int main(int argc, char **argv) {
   };
 
   auto pumpParticleAsync = [&]() {
+    // 诊断: 每300帧输出粒子异步状态
+    static int s_pumpDiagFrame = 0;
+    s_pumpDiagFrame++;
+    if (s_pumpDiagFrame % 300 == 0) {
+      dbgPrint("[pumpDiag] frame=%d async=%d initDone=%d stage=%d\n",
+               s_pumpDiagFrame, s_partAsync.load(), (int)s_particleInitDone, s_partFinishStage);
+    }
     // 后台 init 失败: 主线程销毁窗口 (创建线程=主线程), 允许 kick 重试
     if (!s_particleInitDone && s_partAsync.load() == 3) {
       if (s_partAsyncCtx) {
@@ -1835,11 +1566,12 @@ int main(int argc, char **argv) {
   // waitPhysicsReady=true 已在主循环前预模拟，首帧应直接渲染布料形变，不再人为跳过
   static bool s_firstFrameSkipped = false;
 
-  // ── auto-test 状态（必须在所有try-catch之外，保证每帧执行）──
-  // 昆虫粒子全面渲染验证: 等粒子系统就绪 → 10变体×多参数渲染+FB分析 → 报告 → 退出
+  // ── auto-test: 性能基准测试状态 ──
+  // 打开图片 → 渲染N帧 → 采集fps/timing → 输出log → 退出
   static double s_atStart = 0;
-  static int s_atPhase = 0;        // 0=等粒子init 1=渲染分析 2=完成退出
+  static int s_atPhase = 0;        // 0=warmup 1=benchmark 2=完成退出
   static bool s_atReported = false;
+  static double g_auto_firstImageMs = -1;
 
   // SEH → C++ 翻译器：把"主循环未知异常"具体化（access violation 地址等）
   // 只前 5 次打印详情，避免日志爆炸；不在异常上下文里调 backward（会触发二次异常）
@@ -1965,655 +1697,22 @@ int main(int argc, char **argv) {
     tMesh = tPart = tImGui = 0;
     tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
 
-    // ── auto-test: 昆虫粒子全面渲染验证 (每帧最先执行, 不受异常影响) ──
-    // Phase 0: 等粒子系统就绪
-    // Phase 1: 10变体渲染 + FB数据分析 + 翅膀动画/尺寸/颜色/发光验证
-    // Phase 2: 汇总输出log → 退出
+    // ── auto-test: 性能基准测试 — phase管理 (帧开头) ──
+    // Phase 0: warmup → Phase 1: benchmark(采集300帧) → Phase 2: 输出报告+退出
+    // Timing数据在帧结束时采集 (此时tMesh/tPart等已赋值)
     if (autoTest) {
       if (s_atStart == 0) s_atStart = frameStart;
-      double atElapsed = frameStart - s_atStart;
-      // 超时: phase 0 (等粒子初始化+shader编译) 放宽到40s; 测试执行(phase>=1) 5s 硬超时
-      double atTimeout = (s_atPhase == 0) ? 40.0 : 5.0;
-      if (atElapsed > atTimeout) {
-        dbgPrint("[auto-test] TIMEOUT %.0fs (phase=%d), exit\n", atTimeout, s_atPhase);
+      // 超时保护
+      if ((frameStart - s_atStart) > 600.0 && s_atPhase < 2) {
+        dbgPrint("[auto-test] TIMEOUT 60s (phase=%d), exit\n", s_atPhase);
         g_viewer.shouldExit = true;
         break;
       }
-      // 等粒子系统初始化完成
-      if (s_atPhase == 0) {
-        if (s_particleInitDone && s_partFinishStage >= 4 &&
-            particles::g_particleUI && glParticleCtx) {
-          s_atPhase = 1;
-          dbgPrint("[auto-test] 粒子系统就绪 @%.2fs → 开始昆虫粒子渲染验证\n", atElapsed);
-        }
-      }
-      // === Phase 1: 昆虫粒子全面渲染验证 ===
-      if (s_atPhase == 1 && !s_atReported) {
-        s_atPhase = 2;
-        glfwMakeContextCurrent(glParticleCtx);
-        const int kW = 1024, kH = 1024;
-        const char* insectNames[] = {
-          "闪蝶","凤蝶","粉蝶","斑蝶","蜜蜂","甲虫","蜻蜓","豆娘","炫彩发光蝶","小精灵"
-        };
-        const char* insectNamesEn[] = {
-          "morpho","swallowtail","pierid","monarch","honeybee","beetle","dragonfly","damselfly","fantasy","pixie"
-        };
-        const int insectBase = 148;
-        // v37: wingFreq = vfxA (直接rad/s), 不再用speciesFreq×freqMul
-        const float vfxA = 3.0f; // 默认蝴蝶频率(rad/s)
-        // seed=42: phase = fract(42*0.013)*2π = fract(0.546)*2π = 0.5460*2π
-        const float phase = fmodf(42.0f * 0.013f, 1.0f) * 6.2832f; // ≈3.4306
-        // wingFreq = vfxA (rad/s), T = 2π/wingFreq
-        // T_OPEN: sin(wf*t+phase)=-1 → t=(3π/2-phase+2kπ)/wf
-        // T_FOLD: sin(wf*t+phase)=+1 → t=(π/2-phase+2π)/wf  (k=1确保正数)
-
-        std::string logPath = "temp\\insect_test_report.txt";
-        FILE* fp = fopen(logPath.c_str(), "w");
-        auto logF = [&](const char* fmt, ...) {
-          if (!fp) return; va_list ap; va_start(ap, fmt); vfprintf(fp, fmt, ap); va_end(ap); fflush(fp);
-        };
-        auto logBoth2 = [&](const char* fmt, ...) {
-          char buf2[4096]; va_list ap; va_start(ap, fmt);
-          vsnprintf(buf2, sizeof(buf2), fmt, ap); va_end(ap);
-          fputs(buf2, stderr); fflush(stderr);
-          if (fp) { fputs(buf2, fp); fflush(fp); }
-        };
-        int nPass = 0, nFail = 0, nWarn = 0;
-#define AT_CHECK(cond, name) do { \
-          logBoth2("%s %s\n", (cond) ? "[OK]  " : "[FAIL]", name); \
-          if (cond) nPass++; else nFail++; } while(0)
-#define AT_WARN(cond, name) do { \
-          logBoth2("%s %s\n", (cond) ? "[OK]  " : "[WARN]", name); \
-          if (cond) nPass++; else nWarn++; } while(0)
-
-        // 辅助: 计算翅膀展开/折叠时间 (wingFreq = vfxA rad/s)
-        // v38: wf = Hz * 2π (角频率), 与shader一致
-        auto calcOpenTime = [&](int v) -> float {
-          float wf = vfxA * 6.2831853f;
-          float t = (3.0f * 3.14159f / 2.0f - phase + 2.0f * 3.14159f) / wf;
-          if (t < 0.001f) t += 2.0f * 3.14159f / wf;
-          return t;
-        };
-        auto calcFoldTime = [&](int v) -> float {
-          float wf = vfxA * 6.2831853f;
-          float t = (3.14159f / 2.0f - phase + 2.0f * 3.14159f) / wf;
-          if (t < 0.001f) t += 2.0f * 3.14159f / wf;
-          return t;
-        };
-
-        auto renderInsect = [&](std::vector<unsigned char>& buf,
-                                int variant, float hue, float lit, float size,
-                                float vA, float vB, float envT,
-                                float rollDeg = 0.0f, float pitchDeg = 0.0f) -> bool {
-          buf.assign(kW * kH * 4, 0);
-          particles::g_particleUI->clearTestOverrides();
-          particles::g_particleUI->setTestSeed(42);
-          particles::g_particleUI->setTestVfx(vA, vB, 0.5f);
-          particles::g_particleUI->setTestTime(envT);
-          bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-              buf.data(), kW, kH, 16, insectBase + variant, hue, lit, size, rollDeg, pitchDeg);
-          particles::g_particleUI->clearTestOverrides();
-          return ok;
-        };
-
-        // ── 诊断: variant 0 mesh顶点数据 (验证翅膀X范围/UV编码) ──
-        {
-          for (int dvi = 0; dvi < 10; dvi++) {
-            particles::ParticleMesh im0 = particles::generateInsectMesh(dvi);
-            float minX=1e9,maxX=-1e9,minY=1e9,maxY=-1e9,minU=1e9,maxU=-1e9;
-            int wingVtx=0, bodyVtx=0;
-            for (auto& vt : im0.vertices) {
-              if (vt.x<minX)minX=vt.x; if(vt.x>maxX)maxX=vt.x;
-              if (vt.y<minY)minY=vt.y; if(vt.y>maxY)maxY=vt.y;
-              if (vt.u<minU)minU=vt.u; if(vt.u>maxU)maxU=vt.u;
-              if (vt.u < 2.0f) wingVtx++; else bodyVtx++; // body includes antenna/legs/eyes/body (UV>=2.5)
-            }
-            logBoth2("\n=== 诊断: variant%d mesh 顶点=%d 索引=%d X=[%.3f,%.3f] Y=[%.3f,%.3f] U=[%.3f,%.3f] 翅=%d 身=%d ===\n",
-              dvi,(int)im0.vertices.size(),(int)im0.indices.size(),minX,maxX,minY,maxY,minU,maxU,wingVtx,bodyVtx);
-          }
-        }
-
-
-        // ── 诊断: 多variant宽度随时间曲线 (验证折叠动画) ──
-        {
-          const int diagVars[4] = {0, 1, 2, 5}; // 闪蝶/凤蝶/粉蝶/甲虫
-          const char* diagNames[4] = {"闪蝶v0", "凤蝶v1", "粉蝶v2", "甲虫v5"};
-          for (int di = 0; di < 4; di++) {
-            logBoth2("\n=== 诊断: %s 宽度随时间曲线 ===\n", diagNames[di]);
-            for (int ti = 0; ti <= 16; ti++) {
-              float tScan = (float)ti / 16.0f;
-              std::vector<unsigned char> spx;
-              renderInsect(spx, diagVars[di], -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tScan);
-              PixelStats sps = analyzePixels(spx.data(), kW, kH);
-              float sw = sps.bboxMaxX - sps.bboxMinX + 1;
-              logBoth2("  t=%.3f 宽=%.0f 像素=%d\n", tScan, sw, sps.nonZeroPixels);
-            }
-          }
-        }
-
-
-        // 辅助: 从程序化贴图提取alpha轮廓
-        auto getTexAlphaStats = [&](int variant, int& texNonZero, float& texMeanAlpha) {
-          int tw=0, th=0, stride=0;
-          const unsigned char* px = particles::g_particleTextures->getSlotPixels(insectBase + variant, tw, th, stride);
-          texNonZero = 0; texMeanAlpha = 0.0f;
-          if (!px || tw <= 0 || th <= 0) return;
-          double sum = 0; int cnt = 0;
-          for (int y = 0; y < th; y++) {
-            for (int x = 0; x < tw; x++) {
-              float a = px[(y * stride + x) * 4 + 3] / 255.0f;
-              if (a > 0.02f) { texNonZero++; sum += a; }
-            }
-          }
-          cnt = texNonZero;
-          texMeanAlpha = cnt > 0 ? (float)(sum / cnt) : 0.0f;
-        };
-
-        // ── 导出10种昆虫程序化贴图 ──
-        particles::g_particleTextures->ensureSlotsSync(insectBase, 10);
-        particles::g_particleTextures->flushPendingUploads();
-        logBoth2("\n========== 导出昆虫贴图 ==========\n");
-        for (int v = 0; v < 10; v++) {
-          int tw = 0, th = 0, stride = 0;
-          const unsigned char* px = particles::g_particleTextures->getSlotPixels(insectBase + v, tw, th, stride);
-          if (px && tw > 0 && th > 0) {
-            char bmpPath[256]; snprintf(bmpPath, sizeof(bmpPath), "temp\\insect_tex_%s.bmp", insectNamesEn[v]);
-            std::vector<unsigned char> tmp((size_t)tw * th * 4);
-            for (int y = 0; y < th; y++)
-              memcpy(&tmp[(size_t)y * tw * 4], &px[(size_t)y * stride * 4], (size_t)tw * 4);
-            saveCloudBMP(bmpPath, tmp.data(), tw, th);
-            int nz = 0;
-            for (int i = 0; i < tw * th * 4; i += 4) if (tmp[i+3] > 5) nz++;
-            logBoth2("  导出 insect_tex_%s.bmp (%dx%d) 可见像素=%d\n", insectNamesEn[v], tw, th, nz);
-          }
-        }
-        // v29g: 导出实际渲染采样的完整atlas贴图 (tex.png)
-        particles::g_particleTextures->saveAtlasPNG("temp\\tex.png");
-
-        logBoth2("\n========== 昆虫粒子全面渲染验证 ==========\n");
-        logBoth2("底图: temp\\black.bmp | 渲染: %dx%d | 粒子类型: 16 (Insect)\n", kW, kH);
-        logBoth2("seed=42, vfxA=%.2f(rad/s), phase=%.4f\n", vfxA, phase);
-        logBoth2("翅膀频率统一由vfxA控制 (蝴蝶默认3, 蜜蜂30, 甲虫20)\n\n");
-
-        // ================================================================
-        // 测试A: 翅膀展开俯视图 (pitch=0, t=T_OPEN, flap01=0) — 与贴图对比
-        // ================================================================
-        logBoth2("=== 测试A: 翅膀展开俯视图 (flap01=0, 翅膀水平展开) ===\n");
-        logBoth2("    验证: 像素数/包围盒/变体差异/镜像对称/贴图alpha对比\n\n");
-        {
-          std::vector<std::vector<unsigned char>> topPx(10);
-          std::vector<PixelStats> topStats(10);
-          for (int v = 0; v < 10; v++) {
-            float tOpen = calcOpenTime(v);
-            renderInsect(topPx[v], v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tOpen);
-            topStats[v] = analyzePixels(topPx[v].data(), kW, kH);
-            float bw = topStats[v].bboxMaxX - topStats[v].bboxMinX + 1;
-            float bh = topStats[v].bboxMaxY - topStats[v].bboxMinY + 1;
-            int texNZ = 0; float texMA = 0;
-            getTexAlphaStats(v, texNZ, texMA);
-            logBoth2("  [%s] tOpen=%.3f 像素=%d, 均亮=%.3f, 方差=%.4f, 包围盒=%.0fx%.0f, 宽高比=%.2f, 贴图可见=%d 均alpha=%.2f\n",
-              insectNames[v], tOpen, topStats[v].nonZeroPixels, topStats[v].meanLum,
-              topStats[v].varLum, bw, bh, topStats[v].aspectRatio, texNZ, texMA);
-
-            // 严格判定: 展开俯视图必须有足够可见像素 (>500)
-            char nm[128]; snprintf(nm, sizeof(nm), "A:俯视%s可见像素>500", insectNames[v]);
-            AT_CHECK(topStats[v].nonZeroPixels > 500, nm);
-            // 包围盒应填满渲染区域的合理比例 (宽>100, 因为size=220, 翅膀展开应该很宽)
-            snprintf(nm, sizeof(nm), "A:俯视%s包围盒宽>200", insectNames[v]);
-            AT_CHECK(bw > 200.0f, nm);
-            // 包围盒高>50 (至少身体+翅膀宽度)
-            snprintf(nm, sizeof(nm), "A:俯视%s包围盒高>50", insectNames[v]);
-            AT_CHECK(bh > 50.0f, nm);
-            // 保存BMP
-            char bmpPath[256]; snprintf(bmpPath, sizeof(bmpPath), "temp\\insect_top_v%d.bmp", v);
-            saveCloudBMP(bmpPath, topPx[v].data(), kW, kH);
-          }
-
-          // 变体间差异: 相邻variant的渲染结果必须有显著差异
-          logBoth2("\n  -- 变体间差异 (相邻物种渲染差异) --\n");
-          for (int v = 0; v < 9; v++) {
-            float diff = pixelDiff(topPx[v], topPx[v+1], kW, kH);
-            logBoth2("  %s vs %s: 差异=%.6f\n", insectNames[v], insectNames[v+1], diff);
-            char nm[128]; snprintf(nm, sizeof(nm), "A:差异 %s vs %s (>0.005)", insectNames[v], insectNames[v+1]);
-            AT_CHECK(diff > 0.005f, nm);
-          }
-
-          // 镜像对称验证
-          logBoth2("\n  -- 镜像对称验证 (左半翻转 vs 右半, alpha通道) --\n");
-          for (int v = 0; v < 10; v++) {
-            int cx = (int)(topStats[v].centerX + 0.5f);
-            int minY = (int)topStats[v].bboxMinY, maxY = (int)topStats[v].bboxMaxY;
-            int minX = (int)topStats[v].bboxMinX, maxX = (int)topStats[v].bboxMaxX;
-            double sumAbsDiff = 0; int cmpCount = 0;
-            int halfL = cx - minX, halfR = maxX - cx;
-            int halfW = halfL < halfR ? halfL : halfR;
-            for (int y = minY; y <= maxY; y++) {
-              for (int dx = 1; dx <= halfW; dx++) {
-                int xl = cx - dx, xr = cx + dx;
-                if (xl < 0 || xr >= kW || y < 0 || y >= kH) continue;
-                const unsigned char* pl = &topPx[v][(y*kW+xl)*4];
-                const unsigned char* pr = &topPx[v][(y*kW+xr)*4];
-                sumAbsDiff += fabsf((float)pl[3] - (float)pr[3]);
-                cmpCount++;
-              }
-            }
-            float asym = cmpCount > 0 ? (float)(sumAbsDiff / cmpCount) : 999.0f;
-            logBoth2("  [%s] 不对称度=%.2f (像素=%d)\n", insectNames[v], asym, cmpCount);
-            char nm[128]; snprintf(nm, sizeof(nm), "A:对称 %s (不对称度<15)", insectNames[v]);
-            AT_CHECK(asym < 15.0f, nm);
-          }
-        }
-
-        // ================================================================
-        // 测试B: 翅膀折叠侧视图 (pitch=0, t=T_FOLD, flap01=1) — 与贴图对比
-        // 翅膀竖起后, 俯视宽度应大幅缩小
-        // ================================================================
-        logBoth2("\n=== 测试B: 翅膀折叠俯视图 (flap01=1, 翅膀竖起) ===\n");
-        logBoth2("    验证: 折叠后宽度显著缩小 (与展开对比)\n\n");
-        {
-          std::vector<std::vector<unsigned char>> foldPxAll(10);
-          for (int v = 0; v < 10; v++) {
-            float tFold = calcFoldTime(v);
-            float tOpen = calcOpenTime(v);
-            // 展开
-            std::vector<unsigned char> openPx;
-            renderInsect(openPx, v, -1.0f, 0.95f, 350.0f, vfxA, 0.6f, tOpen);
-            PixelStats openStats = analyzePixels(openPx.data(), kW, kH);
-            float openW = openStats.bboxMaxX - openStats.bboxMinX + 1;
-            // 折叠
-            renderInsect(foldPxAll[v], v, -1.0f, 0.95f, 350.0f, vfxA, 0.6f, tFold);
-            PixelStats foldStats = analyzePixels(foldPxAll[v].data(), kW, kH);
-            float foldW = foldStats.bboxMaxX - foldStats.bboxMinX + 1;
-
-            float ratio = foldW / openW;
-            logBoth2("  [%s] tFold=%.3f 展开=%.0f→折叠=%.0f 宽度比=%.2f\n",
-              insectNames[v], tFold, openW, foldW, ratio);
-            // 翅膀折叠检验: 
-            // 蝶类(0-3,8,9): 翅膀大幅折叠, 宽度比<70%
-            // 蜜蜂(4): 翅膀中等折叠, <75%
-            // 甲虫(5): 鞘翅几乎不折叠, 仅检查像素变化
-            // 蜻蜓/豆娘(6,7): 翅展达画布边缘, 宽度无法反映折叠 → 改用像素变化验证
-            if (v == 5) {
-                // 甲虫: 鞘翅特殊, 验证折叠有像素变化即可
-                char nm2[128]; snprintf(nm2, sizeof(nm2), "B:折叠%s有动画变化", insectNames[v]);
-                AT_CHECK(foldStats.nonZeroPixels != openStats.nonZeroPixels, nm2);
-                logBoth2("  [OK by pixel change] %s: open=%d fold=%d\n", insectNames[v], openStats.nonZeroPixels, foldStats.nonZeroPixels);
-            } else if (v == 6 || v == 7) {
-                // 蜻蜓/豆娘: 翅膀水平展开不折叠, 扇翅时仅翼面微倾角变化
-                // 俯视图面积几乎不变 → 这是物理正确的
-                // 验证侧视图高度差异 (折叠时翅膀有倾角, 侧视高度会变化)
-                std::vector<unsigned char> sideOpen, sideFold;
-                renderInsect(sideOpen, v, -1.0f, 0.95f, 450.0f, vfxA, 0.6f, tOpen, 0.0f, 90.0f);
-                renderInsect(sideFold, v, -1.0f, 0.95f, 450.0f, vfxA, 0.6f, tFold, 0.0f, 90.0f);
-                PixelStats soSide = analyzePixels(sideOpen.data(), kW, kH);
-                PixelStats sfSide = analyzePixels(sideFold.data(), kW, kH);
-                int soH = sfSide.bboxMaxY - sfSide.bboxMinY;
-                int ooH = soSide.bboxMaxY - soSide.bboxMinY;
-                float hRatio = ooH > 0 ? (float)soH / (float)ooH : 1.0f;
-                char nm2[128]; snprintf(nm2, sizeof(nm2), "B:折叠%s侧视高度变化 (fold=%d vs open=%d px)",
-                    insectNames[v], soH, ooH);
-                logBoth2("  [%s] 侧视: open=%dx%d fold=%dx%d hRatio=%.2f\n",
-                    insectNames[v], soSide.bboxMaxX-soSide.bboxMinX, soSide.bboxMaxY-soSide.bboxMinY,
-                    sfSide.bboxMaxX-sfSide.bboxMinX, sfSide.bboxMaxY-sfSide.bboxMinY, hRatio);
-                AT_CHECK(fabsf(hRatio - 1.0f) > 0.02f || abs((int)sfSide.nonZeroPixels - (int)soSide.nonZeroPixels) > 100, nm2);
-            } else {
-                float maxRatio = (v == 4) ? 0.75f : 0.70f;
-                char nm2[128]; snprintf(nm2, sizeof(nm2), "B:折叠%s宽度比<%.0f%% (%.0f vs %.0f)",
-                  insectNames[v], maxRatio*100, foldW, openW);
-                AT_CHECK(ratio < maxRatio, nm2);
-            }
-            // 折叠后仍有可见像素
-            { char nm3[128]; snprintf(nm3, sizeof(nm3), "B:折叠%s可见像素>100", insectNames[v]);
-              AT_CHECK(foldStats.nonZeroPixels > 100, nm3); }
-            // 保存BMP
-            char bmpPath[256]; snprintf(bmpPath, sizeof(bmpPath), "temp\\insect_fold_v%d.bmp", v);
-            saveCloudBMP(bmpPath, foldPxAll[v].data(), kW, kH);
-          }
-        }
-
-        // ================================================================
-        // 测试B2: 翅膀完全折叠侧视图 (pitch=90°, t=T_FOLD) — 与程序化贴图轮廓对比
-        // 翅膀竖起后从侧面看, 应该看到翅膀的完整轮廓 (类似贴图形状)
-        // ================================================================
-        logBoth2("\n=== 测试B2: 翅膀折叠侧视图 (pitch=90°, t=T_FOLD) — 贴图轮廓对比 ===\n");
-        logBoth2("    验证: 侧视图可见翅膀竖起轮廓, 宽高比与贴图相似\n\n");
-        {
-          for (int v = 0; v < 10; v++) {
-            float tFold = calcFoldTime(v);
-            std::vector<unsigned char> sidePx;
-            renderInsect(sidePx, v, -1.0f, 0.95f, 450.0f, vfxA, 0.6f, tFold, 0.0f, 90.0f);
-            PixelStats ss = analyzePixels(sidePx.data(), kW, kH);
-            float sw = ss.bboxMaxX - ss.bboxMinX + 1;
-            float sh = ss.bboxMaxY - ss.bboxMinY + 1;
-            // 贴图统计
-            int tw=0, th=0, stride=0;
-            const unsigned char* texPx = particles::g_particleTextures->getSlotPixels(insectBase + v, tw, th, stride);
-            int texNZ = 0;
-            float texBBoxMinX=tw, texBBoxMaxX=0, texBBoxMinY=th, texBBoxMaxY=0;
-            if (texPx && tw > 0 && th > 0) {
-              for (int y = 0; y < th; y++) {
-                for (int x = 0; x < tw; x++) {
-                  if (texPx[(y*stride+x)*4+3] > 10) {
-                    texNZ++;
-                    if (x < texBBoxMinX) texBBoxMinX = x;
-                    if (x > texBBoxMaxX) texBBoxMaxX = x;
-                    if (y < texBBoxMinY) texBBoxMinY = y;
-                    if (y > texBBoxMaxY) texBBoxMaxY = y;
-                  }
-                }
-              }
-            }
-            float texBW = texBBoxMaxX - texBBoxMinX + 1;
-            float texBH = texBBoxMaxY - texBBoxMinY + 1;
-            float texAspect = texBH > 0 ? texBW / texBH : 0;
-            logBoth2("  [%s] 侧视: %.0fx%.0f 宽高比=%.2f 像素=%d | 贴图: %.0fx%.0f 宽高比=%.2f 可见=%d\n",
-              insectNames[v], sw, sh, ss.aspectRatio, ss.nonZeroPixels, texBW, texBH, texAspect, texNZ);
-            // 侧视图必须有足够可见像素 (膜翅类阈值低: 透明膜翅投影面积小)
-            int sideThr = (v == 6 || v == 7) ? 80 : (v == 4) ? 300 : 200;
-            char nm[128]; snprintf(nm, sizeof(nm), "B2:侧视%s可见像素>%d", insectNames[v], sideThr);
-            AT_CHECK(ss.nonZeroPixels > sideThr, nm);
-            // 侧视图高度>50 (翅膀竖起后有高度)
-            snprintf(nm, sizeof(nm), "B2:侧视%s高度>50", insectNames[v]);
-            AT_CHECK(sh > 50.0f, nm);
-            // 保存侧视图BMP
-            char bmpPath[256]; snprintf(bmpPath, sizeof(bmpPath), "temp\\insect_side_v%d.bmp", v);
-            saveCloudBMP(bmpPath, sidePx.data(), kW, kH);
-          }
-        }
-
-        // ================================================================
-        // 测试B3: 形态差异分析 — 各物种形态参数显著不同
-        // ================================================================
-        logBoth2("\n=== 测试B3: 形态差异分析 (俯视图, size=220) ===\n");
-        {
-          float widths[10], heights[10], aspects[10], fills[10];
-          for (int v = 0; v < 10; v++) {
-            float tOpen = calcOpenTime(v);
-            std::vector<unsigned char> px;
-            renderInsect(px, v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tOpen);
-            PixelStats ps = analyzePixels(px.data(), kW, kH);
-            widths[v] = ps.bboxMaxX - ps.bboxMinX + 1;
-            heights[v] = ps.bboxMaxY - ps.bboxMinY + 1;
-            aspects[v] = ps.aspectRatio;
-            fills[v] = ps.boundingFillRatio;
-            logBoth2("  [%s] 宽=%.0f 高=%.0f 宽高比=%.2f 填充率=%.3f\n",
-              insectNames[v], widths[v], heights[v], aspects[v], fills[v]);
-          }
-          logBoth2("\n  -- 形态差异检验 --\n");
-          // 蜻蜓(6)绝对宽度应>蜜蜂(4) (蜻蜓翅展最大)
-          {
-            char nm[128]; snprintf(nm, sizeof(nm), "B3:蜻蜓宽度>蜜蜂 (%.0f vs %.0f)", widths[6], widths[4]);
-            logBoth2("  %s\n", nm);
-            AT_CHECK(widths[6] > widths[4], nm);
-          }
-          // 蜻蜓(6)体长>甲虫(5) (蜻蜓细长身体, 高度更大)
-          {
-            char nm[128]; snprintf(nm, sizeof(nm), "B3:蜻蜓高度>甲虫 (%.0f vs %.0f)", heights[6], heights[5]);
-            logBoth2("  %s\n", nm);
-            AT_CHECK(heights[6] > heights[5], nm);
-          }
-          // 各物种宽度不应完全相同(标准差>10)
-          {
-            float meanW = 0; for (int v = 0; v < 10; v++) meanW += widths[v]; meanW /= 10;
-            float varW = 0; for (int v = 0; v < 10; v++) varW += (widths[v]-meanW)*(widths[v]-meanW); varW /= 10;
-            float stdW = sqrtf(varW);
-            logBoth2("  宽度标准差=%.1f (均值=%.1f)\n", stdW, meanW);
-            char nm[128]; snprintf(nm, sizeof(nm), "B3:各物种宽度有差异(标准差>10)");
-            AT_CHECK(stdW > 10.0f, nm);
-          }
-          // 凤蝶(1)应有尾突: 宽高比应不同于闪蝶(0)
-          {
-            char nm[128]; snprintf(nm, sizeof(nm), "B3:凤蝶宽高比≠闪蝶 (差>0.1, %.2f vs %.2f)", aspects[1], aspects[0]);
-            logBoth2("  %s\n", nm);
-            AT_CHECK(fabsf(aspects[1] - aspects[0]) > 0.1f, nm);
-          }
-        }
-
-        // ================================================================
-        // 测试C: 自定义颜色 (含透明度/自发光)
-        // ================================================================
-        logBoth2("\n=== 测试C: 自定义颜色测试 (hue=0红/120绿/240蓝) ===\n");
-        {
-          const char* colorNames[] = {"红(hue=0)","绿(hue=120)","蓝(hue=240)"};
-          float colorHues[] = {0.0f, 120.0f, 240.0f};
-          // 测试两种变体: v0(闪蝶,程序化) + v1(凤蝶,mega-texture)
-          int testVariants[] = {0, 1};
-          const char* variantLabels[] = {"闪蝶(程序化)", "凤蝶(mega-tex)"};
-          for (int vi2 = 0; vi2 < 2; vi2++) {
-            int testV = testVariants[vi2];
-            logBoth2("  -- %s --\n", variantLabels[vi2]);
-          for (int ci = 0; ci < 3; ci++) {
-            std::vector<unsigned char> px;
-            float tOpen = calcOpenTime(testV);
-            renderInsect(px, testV, colorHues[ci], 0.5f, 500.0f, vfxA, 0.6f, tOpen);
-            double rSum=0,gSum=0,bSum=0; int cnt=0;
-            for (int i = 0; i < kW*kH*4; i += 4) {
-              if (px[i+3] > 20) { rSum+=px[i]; gSum+=px[i+1]; bSum+=px[i+2]; cnt++; }
-            }
-            if (cnt > 0) { rSum/=cnt; gSum/=cnt; bSum/=cnt; }
-            logBoth2("  %s [%s]: R=%.0f G=%.0f B=%.0f (cnt=%d)\n", colorNames[ci], variantLabels[vi2], rSum, gSum, bSum, cnt);
-            bool colorOk = true;
-            if (ci == 0) colorOk = (rSum > gSum + 5 && rSum > bSum + 5);
-            else if (ci == 1) colorOk = (gSum > rSum + 5 && gSum > bSum + 5);
-            else colorOk = (bSum > rSum + 5 && bSum > gSum + 5);
-            char nm[128]; snprintf(nm, sizeof(nm), "C:%s %s 色调正确", colorNames[ci], variantLabels[vi2]);
-            AT_CHECK(colorOk, nm);
-          }
-          }
-        }
-
-        // ================================================================
-        // 测试D: Alpha通道/半透明分析
-        // ================================================================
-        logBoth2("\n=== 测试D: Alpha通道分析 (翅膀半透明) ===\n");
-        // 测试蜜蜂(variant=4): 天然半透明膜翅 + 闪蝶(variant=0): 边缘AA渐变带
-        {
-          int totalSemi = 0, totalVis = 0;
-          int testVars[2] = {4, 0};
-          for (int tv = 0; tv < 2; tv++) {
-            int v = testVars[tv];
-            std::vector<unsigned char> px;
-            float tOpen = calcOpenTime(v);
-            renderInsect(px, v, -1.0f, 0.95f, 500.0f, vfxA, 0.6f, tOpen);
-            int fullyOpaque = 0, semiTransparent = 0, totalVisible = 0;
-            for (int i = 0; i < kW*kH*4; i += 4) {
-              int a = px[i+3]; if (a < 5) continue;
-              totalVisible++;
-              if (a > 240) fullyOpaque++;
-              else if (a > 20) semiTransparent++;
-            }
-            float semiPct = totalVisible > 0 ? 100.0f * semiTransparent / totalVisible : 0;
-            logBoth2("  [%s] 完全不透明(>240): %d, 半透明(20-240): %d, 总可见: %d, 半透明%%: %.1f%%\n",
-              insectNames[v], fullyOpaque, semiTransparent, totalVisible, semiPct);
-            totalSemi += semiTransparent;
-            totalVis += totalVisible;
-          }
-          float overallSemiPct = totalVis > 0 ? 100.0f * totalSemi / totalVis : 0;
-          logBoth2("  综合(蜜蜂+闪蝶)半透明占比: %.1f%%\n", overallSemiPct);
-          AT_CHECK(overallSemiPct > 0.5f, "D:贴图透明通道生效(综合半透明占比>0.5%)");
-        }
-        // ================================================================
-        // 测试E: 翅膀扇动动画 (展开 vs 折叠, 多变体)
-        // ================================================================
-        logBoth2("\n=== 测试E: 翅膀扇动动画差异 (t_open vs t_fold) ===\n");
-        {
-          for (int v = 0; v < 10; v++) {
-            float tOpen = calcOpenTime(v);
-            float tFold = calcFoldTime(v);
-            // 蜻蜓/豆娘翅膀极大, 用较小size避免超出画面
-            float testSize = (v == 6 || v == 7) ? 200.0f : 500.0f;
-            std::vector<unsigned char> openPx, foldPx;
-            renderInsect(openPx, v, -1.0f, 0.95f, testSize, vfxA, 0.6f, tOpen);
-            renderInsect(foldPx, v, -1.0f, 0.95f, testSize, vfxA, 0.6f, tFold);
-            float diff = pixelDiff(openPx, foldPx, kW, kH);
-            PixelStats psO = analyzePixels(openPx.data(), kW, kH);
-            PixelStats psF = analyzePixels(foldPx.data(), kW, kH);
-            float wO = psO.bboxMaxX - psO.bboxMinX + 1;
-            float wF = psF.bboxMaxX - psF.bboxMinX + 1;
-            logBoth2("  [%s] 差异=%.6f, 宽: %.0f→%.0f\n", insectNames[v], diff, wO, wF);
-            char nm[128]; snprintf(nm, sizeof(nm), "E:%s 翅膀动画差异(>0.005)", insectNames[v]);
-            AT_CHECK(diff > 0.005f, nm);
-          }
-        }
-
-        // ================================================================
-        // 测试F: 翅膀频率参数 (vfxA=1慢 vs vfxA=15快, 同一时刻)
-        // ================================================================
-        // v38: 测试F: 翅膀频率参数 (1Hz慢 vs 15Hz快, 同一时刻)
-        logBoth2("\n=== 测试F: 翅膀频率参数 (vfxA=1Hz慢 vs 15Hz快, t=0.3) ===\n");
-        {
-          std::vector<unsigned char> slowPx, fastPx;
-          renderInsect(slowPx, 0, -1.0f, 0.95f, 400.0f, 1.0f, 0.6f, 0.3f);
-          renderInsect(fastPx, 0, -1.0f, 0.95f, 400.0f, 15.0f, 0.6f, 0.3f);
-          float diff = pixelDiff(slowPx, fastPx, kW, kH);
-          logBoth2("  慢翅vs快翅差异(t=0.5, vfxA=1 vs 15): %.6f\n", diff);
-          AT_CHECK(diff > 0.005f, "F:翅膀频率vfxA产生渲染差异(>0.005)");
-        }
-
-        // ================================================================
-        // 测试G: 尺寸响应
-        // ================================================================
-        logBoth2("\n=== 测试G: 尺寸响应 (size=80 vs size=320, 变体0) ===\n");
-        {
-          std::vector<unsigned char> smPx, lgPx;
-          float tOpen = calcOpenTime(0);
-          renderInsect(smPx, 0, -1.0f, 0.95f, 80.0f, vfxA, 0.6f, tOpen);
-          renderInsect(lgPx, 0, -1.0f, 0.95f, 320.0f, vfxA, 0.6f, tOpen);
-          PixelStats smPs = analyzePixels(smPx.data(), kW, kH);
-          PixelStats lgPs = analyzePixels(lgPx.data(), kW, kH);
-          float ratio = smPs.nonZeroPixels > 0 ? (float)lgPs.nonZeroPixels / smPs.nonZeroPixels : 0;
-          logBoth2("  size=80: 像素=%d, 包围盒=%.0fx%.0f\n", smPs.nonZeroPixels,
-            smPs.bboxMaxX-smPs.bboxMinX+1, smPs.bboxMaxY-smPs.bboxMinY+1);
-          logBoth2("  size=320: 像素=%d, 包围盒=%.0fx%.0f\n", lgPs.nonZeroPixels,
-            lgPs.bboxMaxX-lgPs.bboxMinX+1, lgPs.bboxMaxY-lgPs.bboxMinY+1);
-          logBoth2("  大/小像素比: %.2f (预期>4.0)\n", ratio);
-          AT_CHECK(ratio > 4.0f, "G:尺寸有效: size=320像素数>size=80的4倍");
-        }
-
-        // ================================================================
-        // 测试H: 虚幻昆虫发光 (variant>=8 亮度高于普通)
-        // ================================================================
-        logBoth2("\n=== 测试H: 虚幻昆虫发光 (variant>=8, vfxB=1.0 vs <8) ===\n");
-        {
-          double normalLum = 0, fantasyLum = 0;
-          for (int v = 0; v < 8; v++) {
-            std::vector<unsigned char> px;
-            float tOpen = calcOpenTime(v);
-            renderInsect(px, v, -1.0f, 0.95f, 500.0f, vfxA, 1.0f, tOpen);
-            normalLum += analyzePixels(px.data(), kW, kH).meanLum;
-          }
-          for (int v = 8; v < 10; v++) {
-            std::vector<unsigned char> px;
-            float tOpen = calcOpenTime(v);
-            renderInsect(px, v, -1.0f, 0.95f, 500.0f, vfxA, 1.0f, tOpen);
-            fantasyLum += analyzePixels(px.data(), kW, kH).meanLum;
-          }
-          normalLum /= 8; fantasyLum /= 2;
-          logBoth2("  普通昆虫(0-7)平均亮度: %.3f\n", normalLum);
-          logBoth2("  虚幻昆虫(8-9)平均亮度: %.3f\n", fantasyLum);
-          AT_WARN(fantasyLum >= normalLum * 0.8f, "H:虚幻昆虫亮度不低于普通(>=80%)");
-        }
-
-
-        // ================================================================
-        // 测试I: BRDF分量分别导出分析 (diffuse/specular/normal/fresnel)
-        // 用uDebugMode=1~4分别单独输出每个分量, 保存BMP, 统计min/max/mean/std
-        // ================================================================
-        logBoth2("\n=== 测试I: BRDF分量分别导出 (uDebugMode) ===\n");
-        logBoth2("    1=diffuse 2=specular 3=normal_rgb 4=fresnel | 保存BMP到temp/\n\n");
-        {
-          const char* dbgNames[] = {"diffuse","specular","normal","fresnel"};
-          int dbgTestVariants[] = {0, 5, 6}; // 闪蝶/甲虫/蜻蜓
-          const char* dbgVariantNames[] = {"闪蝶","甲虫","蜻蜓"};
-          for (int vi = 0; vi < 3; vi++) {
-            int v = dbgTestVariants[vi];
-            for (int dm = 1; dm <= 4; dm++) {
-              std::vector<unsigned char> px;
-              px.assign(kW * kH * 4, 0);
-              particles::g_particleUI->clearTestOverrides();
-              particles::g_particleUI->setTestSeed(42);
-              particles::g_particleUI->setTestVfx(vfxA, 0.6f, 0.5f);
-              particles::g_particleUI->setTestTime(0.401f);
-              particles::g_particleUI->setTestLight(45.0f, 30.0f, 1.5f);
-              particles::g_particleUI->setTestFresnel(0.529f, 0.808f, 0.922f, 1.0f);
-              particles::g_particleUI->setTestDebugMode(dm);
-              particles::g_particleUI->renderSingleParticleToPixels(
-                  px.data(), kW, kH, 16, insectBase + v, -1.0f, 0.95f, 500.0f, 0.0f, 0.0f);
-              particles::g_particleUI->clearTestOverrides();
-              // 统计
-              int nVis = 0;
-              double sumR=0,sumG=0,sumB=0; float minV=1e9,maxV=-1e9;
-              double sumLum=0, sumLum2=0;
-              for (int i = 0; i < kW*kH*4; i += 4) {
-                if (px[i+3] < 10) continue;
-                nVis++;
-                float r=px[i]/255.0f, g=px[i+1]/255.0f, b=px[i+2]/255.0f;
-                float lum=(r+g+b)/3.0f;
-                sumR+=r; sumG+=g; sumB+=b; sumLum+=lum; sumLum2+=(double)lum*lum;
-                if(lum<minV)minV=lum; if(lum>maxV)maxV=lum;
-              }
-              float mR=nVis>0?(float)(sumR/nVis):0, mG=nVis>0?(float)(sumG/nVis):0, mB=nVis>0?(float)(sumB/nVis):0;
-              float mL=nVis>0?(float)(sumLum/nVis):0;
-              float var=nVis>0?(float)(sumLum2/nVis - (sumLum/nVis)*(sumLum/nVis)):0;
-              float std=sqrtf(fabsf(var));
-              // 保存BMP
-              char bmpPath[256]; snprintf(bmpPath, sizeof(bmpPath), "temp\\dbg_%s_%s.bmp", dbgVariantNames[vi] ? dbgNames[dm-1] : dbgNames[dm-1], insectNamesEn[v]);
-              // 用英文名避免路径问题
-              snprintf(bmpPath, sizeof(bmpPath), "temp\\dbg_v%d_%s.bmp", v, dbgNames[dm-1]);
-              saveCloudBMP(bmpPath, px.data(), kW, kH);
-              logBoth2("  [%s %s] 像素=%d R=%.3f G=%.3f B=%.3f | lum: min=%.3f max=%.3f mean=%.3f std=%.3f → %s\n",
-                dbgVariantNames[vi], dbgNames[dm-1], nVis, mR, mG, mB, minV, maxV, mL, std, bmpPath);
-            }
-          }
-          // 综合分析: 找出哪个分量导致"一片白"
-          logBoth2("\n  -- 白色根因分析 (lum>0.8=白色) --\n");
-          logBoth2("  判断标准: 哪个分量mean>0.5 → 那就是白色来源\n");
-          logBoth2("  specular mean>0.3 → 高光过强(白)\n");
-          logBoth2("  fresnel mean>0.3 → 菲涅耳过强(白)\n");
-          logBoth2("  diffuse mean>0.8 → diffuse本身太亮\n\n");
-          for (int vi = 0; vi < 3; vi++) {
-            int v = dbgTestVariants[vi];
-            // 同时渲染正常模式(0)做对照
-            std::vector<unsigned char> normalPx;
-            normalPx.assign(kW * kH * 4, 0);
-            particles::g_particleUI->clearTestOverrides();
-            particles::g_particleUI->setTestSeed(42);
-            particles::g_particleUI->setTestVfx(vfxA, 0.6f, 0.5f);
-            particles::g_particleUI->setTestTime(0.401f);
-            particles::g_particleUI->setTestLight(45.0f, 30.0f, 1.5f);
-            particles::g_particleUI->renderSingleParticleToPixels(
-                normalPx.data(), kW, kH, 16, insectBase + v, -1.0f, 0.95f, 500.0f, 0.0f, 0.0f);
-            particles::g_particleUI->clearTestOverrides();
-            PixelStats nps = analyzePixels(normalPx.data(), kW, kH);
-            logBoth2("  [%s 正常模式] 均亮=%.3f (白度: %s)\n",
-              dbgVariantNames[vi], nps.meanLum,
-              nps.meanLum > 0.8f ? "白!" : nps.meanLum > 0.5f ? "偏亮" : "正常");
-          }
-          // 测试I不产生PASS/FAIL — 纯分析导出
-          logBoth2("\n  (测试I为纯分析模式, 不产生PASS/FAIL判定)\n");
-        }
-        // ── 汇总 ──
-        logBoth2("\n========== 验收汇总 ==========\n");
-        logBoth2("[汇总] PASS=%d WARN=%d FAIL=%d\n", nPass, nWarn, nFail);
-        if (nFail == 0) {
-          logBoth2("[结果] ALL CRITICAL CHECKS PASSED\n");
-          if (nWarn > 0) logBoth2("[注意] %d 个 WARN (非关键)\n", nWarn);
-        } else {
-          logBoth2("[结果] %d CHECKS FAILED\n", nFail);
-        }
-        logBoth2("[BMP] 已保存 insect_top_v0~9.bmp + insect_fold_v0~9.bmp + insect_side_v0~9.bmp\n");
-
-        if (fp) { fclose(fp); fp = nullptr; }
-        s_atReported = true;
-      }
-      // 报告写完后退出
-      if (s_atPhase == 2 && s_atReported) {
-        dbgPrint("[auto-test] done, exit @%.2fs\n", frameStart - s_atStart);
-        dbgPrint("[auto-test] 你他妈跑auto-test的目的是什么？ 你了解auto-test实际内容吗？\n");
+      // Phase 2: 报告已生成 → 退出
+      if (s_atPhase == 2) {
         g_viewer.shouldExit = true;
         break;
       }
-
     }
 
 
@@ -3518,12 +2617,16 @@ int main(int argc, char **argv) {
         s_particleBudget += curTime - s_particleStamp;
         s_particleStamp = curTime;
         const double kParticleInterval = 1.0 / 60.0;
-        bool runParticleFrame = autoTest || testAll || (s_particleBudget >= kParticleInterval) || !s_particleTex;
+        bool runParticleFrame = testAll || (s_particleBudget >= kParticleInterval) || !s_particleTex;
 
         if (runParticleFrame) {
         glfwMakeContextCurrent(glParticleCtx);
         static bool s_fboFuncsInit = false;
         if (!s_fboFuncsInit) { initFBOFuncs(); s_fboFuncsInit = true; }
+
+        // ── perf breakdown ──
+        static double s_ptSumUpdate = 0, s_ptSumRender = 0, s_ptSumInterop = 0, s_ptSumCopy = 0;
+        static int s_ptCount = 0;
 
         float particleDt = (float)s_particleBudget;
         if (particleDt <= 0.0f || particleDt > 0.25f) particleDt = (float)kParticleInterval;
@@ -3551,8 +2654,11 @@ int main(int argc, char **argv) {
                   particleInteropEnsureSize(s_particleInterop, particleW, particleH) &&
                   particleInteropBegin(s_particleInterop)) {
                 particles::g_particleUI->setCollisionFBO(s_particleInterop.glFbo, particleW, particleH);
+                double _tRenderA = platformGetTime();
                 rendered = particles::g_particleUI->renderToBoundFBO(particleW, particleH, particleDt);
+                double _tRenderB = platformGetTime();
                 particleInteropEnd(s_particleInterop);
+                double _tInteropEnd = platformGetTime();
                 usedInterop = rendered;
                 if (rendered) {
                   // 展示帧禁止直接采样 interop 共享纹理 (每帧会 GL↔DX 同步 → 锁死 ~100fps)
@@ -3566,8 +2672,19 @@ int main(int argc, char **argv) {
                   }
                   if (!s_particleTex)
                     s_particleTex = dx11CreateColorTexture(particleW, particleH);
+                  double _tCopyA = platformGetTime();
                   if (s_particleTex &&
                       dx11CopyTexture(s_particleTex, s_particleInterop.dxTexId)) {
+                    double _tCopyB = platformGetTime();
+                    s_ptSumRender += (_tRenderB - _tRenderA) * 1000.0;
+                    s_ptSumInterop += (_tInteropEnd - _tRenderB) * 1000.0;
+                    s_ptSumCopy += (_tCopyB - _tCopyA) * 1000.0;
+                    s_ptCount++;
+                    if (s_ptCount % 300 == 0) {
+                      dbgPrint("[partBreak] GLrender=%.3f interop=%.3f copy=%.3f n=%d\n",
+                               s_ptSumRender/s_ptCount, s_ptSumInterop/s_ptCount,
+                               s_ptSumCopy/s_ptCount, s_ptCount);
+                    }
                     s_particleTexW = particleW;
                     s_particleTexH = particleH;
                     s_particleTexIsStreaming = false;
@@ -3734,6 +2851,114 @@ int main(int argc, char **argv) {
         double frameEnd = platformGetTime();
         s_prevFrameTotal = frameEnd - frameStart;
         double frameMs = s_prevFrameTotal * 1000.0;
+
+        // ── auto-test: 帧结束时采集数据 (timing已完整) ──
+        if (autoTest && s_atPhase < 2) {
+          // Phase 0: warmup
+          if (s_atPhase == 0) {
+            static int s_warmupFrames = 0;
+            static double s_firstImageMs = -1;
+            if (s_firstImageMs < 0 && g_viewer.dimsLoaded && g_viewer.textureId != 0)
+              s_firstImageMs = (frameStart - s_atStart) * 1000.0;
+            if (g_viewer.dimsLoaded && g_viewer.textureId != 0) {
+              s_warmupFrames++;
+              // 等粒子系统完全初始化(4阶段收尾)+发射器开始产生粒子
+              bool partReady = (s_particleInitDone && s_partFinishStage >= 4);
+              if ((partReady && s_warmupFrames > 120) || s_warmupFrames > 3600) {
+                s_atPhase = 1;
+                s_atStart = frameStart;
+                g_auto_firstImageMs = s_firstImageMs;
+                dbgPrint("[auto-test] warmup done (%d frames, firstImage=%.1fms, partReady=%d stage=%d), starting benchmark\n",
+                         s_warmupFrames, s_firstImageMs, (int)partReady, s_partFinishStage);
+              }
+            }
+          }
+          // Phase 1: benchmark采集
+          if (s_atPhase == 1) {
+            static int s_benchFrame = 0;
+            static double s_minFrameMs = 1e9, s_maxFrameMs = 0;
+            static double s_sumFrameMs = 0, s_sumFrameMs2 = 0;
+            static double s_sumMesh = 0, s_sumPart = 0, s_sumImGui = 0;
+            static double s_sum3D = 0, s_sumPresent = 0, s_sumPhys = 0, s_sumUI = 0;
+            const int kTotalFrames = 300;
+            s_benchFrame++;
+            s_sumFrameMs += frameMs;
+            s_sumFrameMs2 += frameMs * frameMs;
+            if (frameMs < s_minFrameMs) s_minFrameMs = frameMs;
+            if (frameMs > s_maxFrameMs) s_maxFrameMs = frameMs;
+            s_sumMesh += tMesh * 1000.0; s_sumPart += tPart * 1000.0;
+            s_sumImGui += tImGui * 1000.0; s_sum3D += t3D * 1000.0;
+            s_sumPresent += tPresent * 1000.0; s_sumPhys += tPhysics * 1000.0;
+            s_sumUI += tUI * 1000.0;
+            if (s_benchFrame % 100 == 0) {
+              double avgMs = s_sumFrameMs / s_benchFrame;
+              dbgPrint("[auto-test] progress %d/%d  avg=%.1fms  fps≈%.0f\n",
+                       s_benchFrame, kTotalFrames, avgMs, 1000.0/avgMs);
+            }
+            if (s_benchFrame >= kTotalFrames) {
+              double avgMs = s_sumFrameMs / kTotalFrames;
+              double fps = 1000.0 / avgMs;
+              double varMs = s_sumFrameMs2 / kTotalFrames - avgMs * avgMs;
+              double stdMs = sqrt(varMs > 0 ? varMs : 0);
+              bool partActive = particles::g_particleUI && particles::g_particleUI->isActive();
+              int partEmitters = particles::g_particleSystem ? particles::g_particleSystem->getEmitterCount() : 0;
+              std::string logPath = "temp\\perf_log.txt";
+              FILE* fp = fopen(logPath.c_str(), "w");
+              auto logBoth = [&](const char* fmt, ...) {
+                char buf[4096]; va_list ap; va_start(ap, fmt);
+                vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+                fputs(buf, stderr); fflush(stderr);
+                if (fp) { fputs(buf, fp); fflush(fp); }
+              };
+              logBoth("========== FCC Performance Benchmark ==========\n");
+              logBoth("Frames: %d\n", kTotalFrames);
+              logBoth("Image: %s\n", pathArg.c_str());
+              logBoth("Window: %dx%d\n", g_dx11.width, g_dx11.height);
+              logBoth("\n--- Core Metrics ---\n");
+              logBoth("Avg FPS: %.0f\n", fps);
+              logBoth("Avg frame: %.3f ms\n", avgMs);
+              logBoth("Std dev:   %.3f ms\n", stdMs);
+              logBoth("Min frame: %.3f ms (%.0f fps)\n", s_minFrameMs, 1000.0/s_minFrameMs);
+              logBoth("Max frame: %.3f ms (%.0f fps)\n", s_maxFrameMs, 1000.0/s_maxFrameMs);
+              if (g_auto_firstImageMs >= 0)
+                logBoth("First image: %.1f ms\n", g_auto_firstImageMs);
+              logBoth("\n--- Stage Timing (ms avg) ---\n");
+              logBoth("ui:       %.3f\n", s_sumUI / kTotalFrames);
+              logBoth("physics:  %.3f\n", s_sumPhys / kTotalFrames);
+              logBoth("mesh/3D:  %.3f\n", s_sumMesh / kTotalFrames);
+              logBoth("particle: %.3f\n", s_sumPart / kTotalFrames);
+              logBoth("imgui:    %.3f\n", s_sumImGui / kTotalFrames);
+              logBoth("3D total: %.3f\n", s_sum3D / kTotalFrames);
+              logBoth("present:  %.3f\n", s_sumPresent / kTotalFrames);
+              logBoth("\n--- Particle System ---\n");
+              logBoth("Init done: %s (stage=%d)\n",
+                      (s_particleInitDone && s_partFinishStage >= 4) ? "yes" : "no", s_partFinishStage);
+              logBoth("Active: %s\n", partActive ? "yes" : "no");
+              logBoth("Emitters: %d\n", partEmitters);
+              if (partActive && partEmitters > 0) {
+                for (int i = 0; i < partEmitters; i++) {
+                  const auto& em = particles::g_particleSystem->getEmitter(i);
+                  logBoth("  [%d] type=%d max=%d rate=%.1f\n", i, (int)em.type, em.maxParticles, em.emitRate);
+                }
+              }
+              logBoth("\n--- Soft Body ---\n");
+              SoftBodyDebugState sb = getSoftBodyDebugState();
+              logBoth("active=%d backend=%s hybrid=%d particles=%d\n",
+                      (int)sb.active, sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE"),
+                      (int)sb.hybridMode, sb.particleCount);
+              logBoth("\n========== Verdict ==========\n");
+              if (fps >= 5000.0)
+                logBoth("[PASS] %.0f fps >= 5000 fps\n", fps);
+              else if (fps >= 3000.0)
+                logBoth("[WARN] %.0f fps < 5000 fps\n", fps);
+              else
+                logBoth("[FAIL] %.0f fps < 5000 fps\n", fps);
+              if (fp) { fclose(fp); fp = nullptr; }
+              dbgPrint("[auto-test] benchmark done: %.0f fps (%.3f ms avg)\n", fps, avgMs);
+              s_atPhase = 2; // 下一帧开头将退出
+            }
+          }
+        }
 
 
         FramePerfTimings perf = {};

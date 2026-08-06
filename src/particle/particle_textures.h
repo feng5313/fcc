@@ -114,6 +114,9 @@ public:
     // 独立Worley循环纹理 (128x16384, 128帧×128px)
     uint32_t getWorleyCycleTex() const { return worleyCycleTex_; }
     void ensureWorleyCycleTex();
+    // Perlin法线贴图纹理 (256x256, RGB=height/dhdx/dhdy)
+    uint32_t getPerlinNormalTex() const { return perlinNormalTex_; }
+    void ensurePerlinNormalTex();
     const ptex::AtlasEntry& getAtlasEntry(int slot) const {
         return atlas_.entries[slot];
     }
@@ -134,6 +137,7 @@ private:
     std::vector<float> atlasUVData_;
     uint32_t atlasTexture_ = 0;
     uint32_t worleyCycleTex_ = 0;  // 独立Worley循环纹理 (128x16384)
+    uint32_t perlinNormalTex_ = 0; // Perlin法线贴图纹理 (256x256)
     bool initialized_ = false;
     bool layoutReady_ = false;       // atlas布局是否已计算
     bool slotGenerated_[TEX_COUNT] = {}; // 每个slot是否已生成像素(已拷贝到atlas CPU缓冲)

@@ -962,6 +962,57 @@ void ParticleTextureManager::ensureWorleyCycleTex() {
     dbgPrint("[ptex] Worley循环纹理已生成: 128x%d (128帧), tex=%u\n", 128*128, worleyCycleTex_);
 }
 
+void ParticleTextureManager::ensurePerlinNormalTex() {
+    if (perlinNormalTex_) return;
+    // 预生成256x256 Perlin法线贴图: RGBA = (height, dhdx, dhdy, 1)
+    // shader中一次texture()采样替代3次perlin3D调用
+    // 纹理在UV空间以8个周期/轴tiling(GL_REPEAT), shader按 normalFreq/8 缩放
+    const int W = 256, H = 256;
+    ptex::Texture tex;
+    tex.width = W; tex.height = H;
+    tex.data.resize((size_t)W * H * 4, 0);
+    ptex::PerlinNoise2D perlin(42);
+    // 生成height field: 8个周期/轴, 使用fbm(4 octave)模拟perlin3D的细节
+    std::vector<float> height(W * H);
+    const float freq = 8.0f;
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            float fx = (float)x / W * freq;
+            float fy = (float)y / H * freq;
+            height[y * W + x] = ptex::fbm2D(perlin, fx, fy, 4);
+        }
+    }
+    // 计算梯度: 在noise-space中eps = 1/freq = 1/8个周期
+    // dh = (h_neighbor - h) / eps_noise, 其中eps_noise = 1/8 (一个周期距离)
+    // 相邻像素距离 = 1/W个UV, = 1/(W*freq)个noise unit
+    // dh/dx_noise ≈ (h[x+1] - h[x]) * W * freq (差分→导数)
+    const float gradScale = (float)W / freq;  // = 256/8 = 32
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            float h = height[y * W + x];
+            float hx = height[y * W + ((x + 1) % W)];
+            float hy = height[((y + 1) % H) * W + x];
+            float dhdx = (hx - h) * gradScale;
+            float dhdy = (hy - h) * gradScale;
+            uint8_t* p = tex.pixel(x, y);
+            p[0] = (uint8_t)(std::clamp(h * 0.5f + 0.5f, 0.0f, 1.0f) * 255);
+            // 梯度范围约[-4,4], 用/4编码到[0,1]
+            p[1] = (uint8_t)(std::clamp(dhdx * 0.25f + 0.5f, 0.0f, 1.0f) * 255);
+            p[2] = (uint8_t)(std::clamp(dhdy * 0.25f + 0.5f, 0.0f, 1.0f) * 255);
+            p[3] = 255;
+        }
+    }
+    glGenTextures(1, &perlinNormalTex_);
+    glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.data.data());
+    glBindTexture(GL_TEXTURE_2D, 0);
+    dbgPrint("[ptex] Perlin法线贴图已生成: %dx%d, tex=%u\n", W, H, perlinNormalTex_);
+}
+
 bool initParticleTextures() {
     if (g_particleTextures) return true;
     g_particleTextures = new ParticleTextureManager();

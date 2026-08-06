@@ -493,6 +493,7 @@ void ParticleSystem::setAtlasUVs(const float* uvs, int count) {
 }
 
 void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
+    dbgPrint("[particles] setMeshData called: meshes=%p count=%d\n", (void*)meshes, count);
     if (!meshes || count <= 0) return;
     // 灞曞钩鎵€鏈塵esh椤剁偣鍒颁竴涓ぇSSBO
     // 姣忛《鐐? 2涓獀ec4 = [xyz, u] [v, nx, ny, nz]
@@ -551,8 +552,9 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
 
     // 缂栬瘧mesh娓叉煋鐫€鑹插櫒 (濡傛灉杩樻病缂栬瘧)
     if (!meshProgram_) {
+        dbgPrint("[particles] compiling mesh shader...\n"); fflush(stderr);
         meshProgram_ = glShaderCache::buildProgramVSFS("particle_mesh", kVS_ParticleMesh, kFS_ParticleMesh);
-        dbgPrint("[particles] mesh program: %d\n", (int)meshProgram_);
+        dbgPrint("[particles] mesh program: %d\n", (int)meshProgram_); fflush(stderr);
     }
     ensureRainProgram();
     // 鍏ㄥ浘姘存尝: DX11 鍚庡鐞? 涓嶅湪姝ゅ垵濮嬪寲 GL 楂樺害鍦?
@@ -1961,6 +1963,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
         loc = myGetUniformLocation(meshProgram_, "uWorleyCycleTex");
         if (loc >= 0) myUniform1i(loc, 3);
+        // Perlin法线贴图纹理 (TEXTURE4)
+        glActiveTexture(GL_TEXTURE0 + 4);
+        glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
+        loc = myGetUniformLocation(meshProgram_, "uPerlinNormalTex");
+        if (loc >= 0) myUniform1i(loc, 4);
         // v37: 菲涅耳散射参数
         loc = myGetUniformLocation(meshProgram_, "uFresnel");
         if (loc >= 0) { float fv[4]={fresnelR_,fresnelG_,fresnelB_,fresnelStrength_}; myUniform4fv(loc, 1, fv); }
@@ -2300,6 +2307,11 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
         loc = myGetUniformLocation(meshProgram_, "uWorleyCycleTex");
         if (loc >= 0) myUniform1i(loc, 3);
+        // Perlin法线贴图纹理 (TEXTURE4)
+        glActiveTexture(GL_TEXTURE0 + 4);
+        glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
+        loc = myGetUniformLocation(meshProgram_, "uPerlinNormalTex");
+        if (loc >= 0) myUniform1i(loc, 4);
         // v37: 菲涅耳散射参数
         loc = myGetUniformLocation(meshProgram_, "uFresnel");
         if (loc >= 0) { float fv[4]={fresnelR_,fresnelG_,fresnelB_,fresnelStrength_}; myUniform4fv(loc, 1, fv); }
@@ -2377,6 +2389,11 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uWorleyCycleTex");
     if (loc >= 0) myUniform1i(loc, 3);
+    // Perlin法线贴图纹理 (TEXTURE4)
+    glActiveTexture(GL_TEXTURE0 + 4);
+    glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uPerlinNormalTex");
+    if (loc >= 0) myUniform1i(loc, 4);
     glActiveTexture(GL_TEXTURE0);
 
     // Pass 2a: 闈炲彂鍏夌被鍨?(normal alpha blend)

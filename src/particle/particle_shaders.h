@@ -3729,6 +3729,7 @@ uniform vec2 uAtmosCenter;
 uniform vec2 uAtmosDisp;
 uniform vec2 uAtmosCosSin;
 uniform sampler2D uWorleyCycleTex; // 独立Worley循环纹理 (128x16384, 128帧)
+uniform sampler2D uPerlinNormalTex; // 预生成Perlin法线贴图 (256x256, RGBA: R=height, G=dhdx, B=dhdy)
 out vec4 fragColor;
 vec3 fshsl(float h,float l,float s){
  float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
@@ -4179,21 +4180,14 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     // 关键: 扰动后的N_spec只用于specular GGX计算; 菲涅耳用geoN(平滑)
     vec3 N_spec = N;  // 默认=几何法线
     if(uUseNormalMap != 0 && normalStrength > 0.001){
-        // 需求来源: 风主要求程序化normal map根据噪声生成细小鳞片凹凸细节感
-        // 数据来源: uv(翅膀UV坐标), normalFreq(频率20-35), seed(每粒子独立)
-        // 原理: 用Perlin噪声height field的梯度扰动法线 → 微观凹凸 → 影响specular高光分布
-        // 关键: eps要小(局部梯度), 扰动强度不能太弱(否则看不见效果)
-        float eps = 1.0 / normalFreq;  // 一个噪声周期的距离, 获取局部梯度
-        vec3 noiseP = vec3(uv * normalFreq, seed * 0.1);
-        float h   = perlin3D(noiseP);
-        float hpx = perlin3D(noiseP + vec3(eps, 0.0, 0.0));
-        float hpy = perlin3D(noiseP + vec3(0.0, eps, 0.0));
-        // 梯度(已归一化到[0,1]范围)
-        float dhdx = (hpx - h) / eps;  // x方向梯度
-        float dhdy = (hpy - h) / eps;  // y方向梯度
-        // 扰动法线(只用于高光!): 几何法线 + 噪声梯度×强度
-        // normalStrength控制扰动幅度, 典型值0.5-1.0
-        // 系数0.8: 使鳞片凹凸细节在高光中清晰可见(之前0.15太弱完全看不到!)
+        // 预生成Perlin法线贴图查找: 替代3次perlin3D调用
+        // 纹理256x256, 在UV空间tiling(normalFreq个周期/UV单位, 纹理每轴8个周期)
+        // seed偏移在V方向(REPEAT wrap), 每个粒子seed不同→不同凹凸模式
+        float tileScale = normalFreq / 8.0;
+        vec2 perlinUV = uv * tileScale + vec2(seed * 0.7, seed * 0.3);
+        vec3 normalSample = texture(uPerlinNormalTex, perlinUV).rgb;
+        float dhdx = normalSample.g * 4.0 - 2.0;  // 解码梯度dx (CPU端/4编码)
+        float dhdy = normalSample.b * 4.0 - 2.0;  // 解码梯度dy
         N_spec = normalize(geoN + (T * dhdx + B * dhdy) * normalStrength * 0.8);
     }
     // ========================================================================
@@ -5697,9 +5691,11 @@ void main(){
        vec3 bodyCol;
        float bodyGirth = abs(vUV.y - 0.5) * 2.0;
        float bodyMid = 1.0 - bodyGirth;
-       // 毛绒noise (增大幅度至可见级别)
-       float furN1 = perlin3D(vec3(vSeed*0.7 + vUV.y*25.0, bodyPos*35.0, vSeed*0.3)) * 0.5 + 0.5;
-       float furN2 = perlin3D(vec3(vSeed*1.3 + vUV.y*60.0, bodyPos*50.0, vSeed*0.5+10.0)) * 0.5 + 0.5;
+       // 毛绒noise: 用预生成纹理替代2次perlin3D
+       vec2 furUV1 = vec2(bodyPos * 4.0 + vSeed * 0.7, vUV.y * 4.0 + vSeed * 0.3);
+       vec2 furUV2 = vec2(bodyPos * 6.0 + vSeed * 1.3, vUV.y * 6.0 + vSeed * 0.5);
+       float furN1 = texture(uPerlinNormalTex, furUV1).r;
+       float furN2 = texture(uPerlinNormalTex, furUV2).r;
        // 胸部高光带 (显示体积感)
        float thoraxHi = smoothstep(0.15, 0.35, bodyPos) * (1.0 - smoothstep(0.35, 0.55, bodyPos));
        if(vAtlasColor != 0){
@@ -5896,8 +5892,9 @@ void main(){
       col=vColor.rgb*(0.3+texLum*0.7);
       col=mix(col,tc.rgb*vColor.rgb*1.8,0.25);
   }
-   // UE5 per-pixel BRDF with procedural normal map
-   col = ue5ShadeMesh(col, uv, vSeed, 20.0, 1.0, 0.50, 0.0, 0.2);
+   // 叶/瓣等非昆虫实体mesh: 简单光照(master分支方式), 不走PBR
+   if(vAtlasColor!=0){ col=tc.rgb*(vLight+vRim)*1.15; }
+   else{ float tl=dot(tc.rgb,vec3(0.299,0.587,0.114)); col=vColor.rgb*(0.25+tl*0.75)*(vLight+vRim); col=mix(col,tc.rgb*vColor.rgb*2.0,0.3); }
    if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}
    fragColor=vec4(col*a,a);
   }
