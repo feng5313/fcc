@@ -325,8 +325,8 @@ static void initSlotDims() {
     // 树叶/花瓣: 128x128 (风主指示#5564)
     for (int i = 0; i < TEX_LEAF_COUNT; i++) s_slotDims[TEX_LEAF_BASE + i] = {128, 128};
     for (int i = 0; i < TEX_PETAL_COUNT; i++) s_slotDims[TEX_PETAL_BASE + i] = {128, 128};
-    // 蒲公英: 纯3D mesh, 不需要纹理 (风主指示)
-    // for DAND: 0x0 → 从atlas移除
+    // 蒲公英: 128x128 (风主指示加回atlas)
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_DAND_BASE + i] = {128, 128};
     // 纸片: 128x128
     for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {128, 128};
     // 火星/萤火虫: 各只用1个纹理 (风主指示)
@@ -439,8 +439,11 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         fillPetalParams(slot - TEX_PETAL_BASE, pp);
         out = ptex::generatePetal(pp); return;
     }
-    // 蒲公英: 纯3D mesh, 不生成atlas纹理 (风主指示)
-    if (slot >= TEX_DAND_BASE && slot < TEX_DAND_BASE + 10) { return; }
+    // 蒲公英: 128x128
+    if (slot >= TEX_DAND_BASE && slot < TEX_DAND_BASE + 10) {
+        out = ptex::generateDandelionVariant(slot - TEX_DAND_BASE, baseSeed);
+        return;
+    }
     // === 10种纸片 (33-42) ===
     if (slot >= TEX_PAPER_BASE && slot < TEX_PAPER_BASE + 10) {
         ptex::PaperParams pa; pa.width=128; pa.height=128; pa.seed=slot-TEX_PAPER_BASE+1;

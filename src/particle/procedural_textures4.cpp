@@ -370,7 +370,7 @@ struct DandelionCfg {
 };
 
 Texture generateDandelionVariant(int variant, uint32_t seed) {
-    int sz=256; // 至少 256×256
+    int sz=128; // 128×128 (风主指示)
     Texture t=makeTex(sz,sz);
     PerlinNoise2D perlin(seed+variant*23);
     PerlinNoise2D perlin2(seed+variant*23+77);
