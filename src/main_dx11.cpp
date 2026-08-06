@@ -2972,6 +2972,7 @@ int main(int argc, char **argv) {
             static double s_sumPlugin = 0, s_sumNav = 0;
             static double s_minPresentMs = 1e9, s_maxPresentMs = 0;
             static int s_presentUnder01 = 0; // present < 0.1ms 的帧数
+            static int s_presentHist[6] = {0}; // <0.1, 0.1-0.2, 0.2-0.5, 0.5-1.0, 1-2, >2ms
             const int kTotalFrames = 300;
             s_benchFrame++;
             s_sumFrameMs += frameMs;
@@ -2985,6 +2986,12 @@ int main(int argc, char **argv) {
               if (pm < s_minPresentMs) s_minPresentMs = pm;
               if (pm > s_maxPresentMs) s_maxPresentMs = pm;
               if (pm < 0.1) s_presentUnder01++;
+              if (pm < 0.1) s_presentHist[0]++;
+              else if (pm < 0.2) s_presentHist[1]++;
+              else if (pm < 0.5) s_presentHist[2]++;
+              else if (pm < 1.0) s_presentHist[3]++;
+              else if (pm < 2.0) s_presentHist[4]++;
+              else s_presentHist[5]++;
             }
             s_sumUI += tUI * 1000.0;
             s_sumPump += tPump * 1000.0; s_sumHit += tHit * 1000.0;
@@ -3032,6 +3039,9 @@ int main(int argc, char **argv) {
               logBoth("present:  %.3f\n", s_sumPresent / kTotalFrames);
               logBoth("present min/max: %.3f / %.3f\n", s_minPresentMs, s_maxPresentMs);
               logBoth("present <0.1ms frames: %d/%d\n", s_presentUnder01, kTotalFrames);
+              logBoth("present histogram: <0.1=%d  0.1-0.2=%d  0.2-0.5=%d  0.5-1.0=%d  1-2=%d  >2=%d\n",
+                      s_presentHist[0], s_presentHist[1], s_presentHist[2],
+                      s_presentHist[3], s_presentHist[4], s_presentHist[5]);
               double otherMs = avgMs - (s_sumUI + s_sumPhys + s_sumMesh + s_sumPart + s_sumImGui + s_sum3D + s_sumPresent
                                + s_sumPump + s_sumHit + s_sumInput + s_sumPre + s_sumPlugin + s_sumNav) / kTotalFrames;
               logBoth("\n--- Detailed Timing (ms avg) ---\n");
