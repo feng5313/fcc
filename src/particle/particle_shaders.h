@@ -2984,6 +2984,8 @@ int ti=clamp(uCurrentType,0,16);
  int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
  if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
     float texIdxF_early = particleData[base+17];
+    // 蝴蝶mega-texture去重: variant 1/2/3共用同一纹理slot(149)
+    if(int(texIdxF_early)==150||int(texIdxF_early)==151) texIdxF_early=149.0;
     if(ti==16){ sv += clamp(int(texIdxF_early)-148,0,9) * meshInfo[16].z; }
     int vi=gl_VertexID;
     vec4 d0=meshVerts[(sv+vi)*2];

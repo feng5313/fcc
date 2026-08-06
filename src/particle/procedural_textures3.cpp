@@ -263,37 +263,70 @@ Texture generateCrack(const CrackParams& p) {
 // ============================================================================
 // 纹理图集构建 — 2D网格布局 (支持140+贴图)
 // ============================================================================
-TextureAtlas TextureAtlas::build(const Texture* textures, int count, int padding) {
+ TextureAtlas TextureAtlas::build(const Texture* textures, int count, int padding) {
     TextureAtlas atlas;
     if (count <= 0) return atlas;
 
-    // 找出最大宽高 → 用作网格cell尺寸
-    int cellW = 0, cellH = 0;
+    // === Shelf rect packing — 按高度分行, 每行从左到右放置 ===
+    struct Item { int idx; int w; int h; };
+    std::vector<Item> items;
+    items.reserve(count);
     for (int i = 0; i < count; i++) {
-        cellW = std::max(cellW, textures[i].width);
-        cellH = std::max(cellH, textures[i].height);
+        items.push_back({i, textures[i].width + padding * 2,
+                         textures[i].height + padding * 2});
     }
-    cellW += padding * 2;
-    cellH += padding * 2;
+    std::sort(items.begin(), items.end(),
+              [](const Item& a, const Item& b) {
+                  if (a.h != b.h) return a.h > b.h;
+                  return a.w > b.w;
+              });
 
-    // 计算网格列数: 目标接近正方形
-    int cols = (int)std::ceil(std::sqrt((float)count));
-    int rows = (int)std::ceil((float)count / cols);
+    int64_t totalArea = 0;
+    int maxW = 0;
+    for (auto& it : items) {
+        totalArea += (int64_t)it.w * it.h;
+        maxW = std::max(maxW, it.w);
+    }
+    int initW = (int)std::sqrt((double)totalArea) + 16;
+    initW = std::max(initW, maxW);
+    initW = (initW + 63) & ~63;
 
-    int atlasW = cols * cellW;
-    int atlasH = rows * cellH;
+    struct Shelf { int y; int h; int curX; };
+    std::vector<Shelf> shelves;
+    int atlasW = initW, atlasH = 0;
+    std::vector<int> posX(count), posY(count);
 
-    // GPU最大纹理尺寸通常8192-16384, 限制
-    if (atlasW > 8192) { cols = 8192 / cellW; rows = (count + cols - 1) / cols; atlasW = cols * cellW; atlasH = rows * cellH; }
+    for (auto& it : items) {
+        int placed = 0;
+        for (auto& sh : shelves) {
+            if (sh.h >= it.h && atlasW - sh.curX >= it.w) {
+                posX[it.idx] = sh.curX;
+                posY[it.idx] = sh.y;
+                sh.curX += it.w;
+                placed = 1;
+                break;
+            }
+        }
+        if (!placed) {
+            int newY = atlasH;
+            shelves.push_back({newY, it.h, it.w});
+            posX[it.idx] = 0;
+            posY[it.idx] = newY;
+            atlasH += it.h;
+        }
+    }
+
+    atlasW = (atlasW + 63) & ~63;
+    atlasH = (atlasH + 63) & ~63;
+    if (atlasW > 8192) atlasW = 8192;
+    if (atlasH > 8192) atlasH = 8192;
 
     atlas.texture = makeTex(atlasW, atlasH);
 
     for (int i = 0; i < count; i++) {
         const Texture& src = textures[i];
-        int col = i % cols;
-        int row = i / cols;
-        int px = col * cellW + padding + (cellW - padding * 2 - src.width) / 2; // 居中
-        int py = row * cellH + padding + (cellH - padding * 2 - src.height) / 2;
+        int px = posX[i] + padding;
+        int py = posY[i] + padding;
 
         AtlasEntry e;
         e.x = px; e.y = py;
@@ -309,6 +342,7 @@ TextureAtlas TextureAtlas::build(const Texture* textures, int count, int padding
         }
         atlas.entries.push_back(e);
     }
+
     return atlas;
 }
 
