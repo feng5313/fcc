@@ -2632,15 +2632,17 @@ int main(int argc, char **argv) {
                   dbgPrint("[显示图片] Animated WebP 异步加载完成: %dx%d\n", wpW, wpH);
               }
           } else {
-              // 非动画 WebP — 卸载 WebpPlayer，走静态图片路径
+              // 非动画 WebP — 理论上不会走到这里（showImage 已用 isAnimatedFile 预判），
+              // 防御性处理：卸载播放器，走静态图片加载
               std::string savedSrc = g_viewer.pendingWebpPath;
               g_viewer.webpPlayer.unload();
-              // 触发静态图片加载
-              int idx = g_viewer.images.currentIndex();
-              // 重新调用 showImage 走静态路径（此时 WebpPlayer 已卸载，不会再走动画分支）
-              extern void showImage(int idx);
-              showImage(idx);
-              dbgPrint("[显示图片] WebP 异步加载完成(静态), 走静态路径\n");
+              g_viewer.pendingWebpPath.clear();
+              // 标记为普通图片，走静态路径
+              g_viewer.pendingImagePath = savedSrc;
+              g_viewer.pendingImageStartTime = g_viewer.currentTime;
+              extern void enqueueQuickDecode(const std::string& path, int maxDim);
+              enqueueQuickDecode(savedSrc, 2048);
+              dbgPrint("[显示图片] WebP 非动画回退: 走静态路径 %s\n", savedSrc.c_str());
           }
       }
 

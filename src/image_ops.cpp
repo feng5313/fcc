@@ -321,29 +321,35 @@ void showImage(int idx) {
         goto skipVideoInit;
     }
 
-    // Animated WebP — 异步加载，完成后检查是否动画
+    // Animated WebP — 仅动画 WebP 走异步加载；静态 WebP 直接走静态图片路径
     if (isWebp) {
-        if (media::available()) media::stop();
-        if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
-        if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+        // 快速检测是否为动画 WebP（只读文件头，不完整解码）
+        bool isAnimated = WebpPlayer::isAnimatedFile(newSource);
+        if (isAnimated) {
+            if (media::available()) media::stop();
+            if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+            if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
 
-        // 异步加载 WebP（后台线程解码）
-        v.pendingWebpLoad = true;
-        v.pendingWebpPath = newSource;
-        v.pendingGifLoad = false;
-        v.webpPlayer.loadAsync(newSource);
+            // 异步加载 WebP（后台线程解码）
+            v.pendingWebpLoad = true;
+            v.pendingWebpPath = newSource;
+            v.pendingGifLoad = false;
+            v.webpPlayer.loadAsync(newSource);
 
-        v.isVideo = false;
-        v.isAnimatedGif = false;
-        v.isMusic = false;
-        v.pendingVideoInit = false;
-        v.currentSource = newSource;
-        v.images.entry(idx).loadFailed = false;
-        v.videoFullscreen = false;
-        v.displayMode = 0;
-        v.needsUpdate = true;
-        dbgPrint("[显示图片] WebP 异步加载中: %s\n", newSource.c_str());
-        goto skipVideoInit;
+            v.isVideo = false;
+            v.isAnimatedGif = false;
+            v.isMusic = false;
+            v.pendingVideoInit = false;
+            v.currentSource = newSource;
+            v.images.entry(idx).loadFailed = false;
+            v.videoFullscreen = false;
+            v.displayMode = 0;
+            v.needsUpdate = true;
+            dbgPrint("[显示图片] Animated WebP 异步加载中: %s\n", newSource.c_str());
+            goto skipVideoInit;
+        }
+        // 静态 WebP — 不进入 WebpPlayer，直接走下方静态图片加载路径
+        dbgPrint("[显示图片] 静态 WebP: %s（走静态图片路径）\n", newSource.c_str());
     }
 
     if (isVideo || isMusic) {

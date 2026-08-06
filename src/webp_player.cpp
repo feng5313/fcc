@@ -163,6 +163,29 @@ bool WebpPlayer::isLoading() const {
     return m_impl->loading.load();
 }
 
+bool WebpPlayer::isAnimatedFile(const std::string& path) {
+    // 只读取文件头，用 WebPGetFeatures 检测 has_animation 标志
+    // 无需完整解码，快速判断
+    auto bytes = readFileBytes(path);
+    if (bytes.empty()) return false;
+
+    WebPBitstreamFeatures features;
+    VP8StatusCode rc = WebPGetFeatures(bytes.data(), bytes.size(), &features);
+    if (rc != VP8_STATUS_OK) {
+        // 无法解析为 WebP 位流（可能是 VP8X 容器格式），尝试用 demux 判断
+        WebPData wd;
+        wd.bytes = bytes.data();
+        wd.size = bytes.size();
+        WebPDemuxer* demux = WebPDemux(&wd);
+        if (!demux) return false;
+        int frameCount = (int)WebPDemuxGetI(demux, WEBP_FF_FRAME_COUNT);
+        WebPDemuxDelete(demux);
+        return frameCount > 1;
+    }
+
+    return features.has_animation != 0;
+}
+
 
 bool WebpPlayer::load(const std::string& path) {
     unload();
