@@ -2977,12 +2977,15 @@ float typeF=particleData[base+16];
 float life=particleData[base+7];
 float initLife=particleData[base+10];
 vLocalPos=vec3(0); vSplash=0.0;
-if(life<=0.0||int(typeF)!=uCurrentType){
+int ft=int(typeF);
+if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==6||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15))){
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;
 }
-int ti=clamp(uCurrentType,0,16);
+int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
  int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
  if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
+ // 单draw-call: 顶点超出该type的mesh范围时跳过
+ if(gl_VertexID>=nv){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;}
     float texIdxF_early = particleData[base+17];
     // 蝴蝶mega-texture去重: variant 1/2/3共用同一纹理slot(149)
     if(int(texIdxF_early)==150||int(texIdxF_early)==151) texIdxF_early=149.0;

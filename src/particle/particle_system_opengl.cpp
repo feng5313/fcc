@@ -1995,22 +1995,31 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[8], renderInstanceCount_);
         }
         if (myDepthMask) myDepthMask(GL_FALSE);
-        // Pass 1a: 预乘 alpha
+        // Pass 1a: 单draw-call渲染所有mesh类型 (shader中按粒子type自动选择mesh范围)
+        // 合并前: 每种type一个draw call (最多9个), 合并后: 1个draw call
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         // v35b: 透明面Z-sort — 关闭深度写入(避免透明面闪烁)
         // 昆虫翅膀绘制顺序由mesh顶点顺序保证: 后翅先画→前翅后画→前翅覆盖
         if (myDepthMask) myDepthMask(GL_FALSE);
         glDisable(GL_DEPTH_TEST);
-        for (int t = 0; t < (int)ParticleType::Count; t++) {
-            if (meshCounts_[t] <= 0) continue;
-            if (t == 6 || t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
-            if ((mask & (1u << t)) == 0) continue;
-            loc = myGetUniformLocation(meshProgram_, "uCurrentType");
-            myUniform1i(loc, t);
-            int drawCount = meshCounts_[t];
-            if (t == (int)ParticleType::Insect)
-                drawCount = meshCounts_[t] / 10;
-            myDrawArraysInstanced(GL_TRIANGLES, 0, drawCount, renderInstanceCount_);
+        {
+            // 计算Pass 1a需要渲染的最大顶点数 (昆虫单变体最大)
+            int maxDraw = 0;
+            for (int t = 0; t < (int)ParticleType::Count; t++) {
+                if (meshCounts_[t] <= 0) continue;
+                if (t == 6 || t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
+                if ((mask & (1u << t)) == 0) continue;
+                int dc = meshCounts_[t];
+                if (t == (int)ParticleType::Insect)
+                    dc = meshCounts_[t] / 10;
+                if (dc > maxDraw) maxDraw = dc;
+            }
+            if (maxDraw > 0) {
+                // uCurrentType=-1: shader按粒子自身type选择mesh范围
+                loc = myGetUniformLocation(meshProgram_, "uCurrentType");
+                myUniform1i(loc, -1);
+                myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
+            }
         }
         // 闂數宸叉敼 CS 閾惧紡 billboard, 涓嶅啀鐢讳綋绉?mesh 鐧界洅
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -2330,19 +2339,32 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1i(loc, debugMode_);
         glActiveTexture(GL_TEXTURE0);
         myBindVertexArray(gpu_->dummyVAO);
-        int t0 = (lastInjectType_ >= 0 && lastInjectType_ < (int)ParticleType::Count) ? lastInjectType_ : 0;
-        int t1 = (lastInjectType_ >= 0 && lastInjectType_ < (int)ParticleType::Count) ? lastInjectType_ + 1 : (int)ParticleType::Count;
-        for (int t = t0; t < t1; t++) {
-            if (meshCounts_[t] <= 0) continue;
-            // 全类型预乘, 禁闪电 mesh additive 残留
-            myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            loc = myGetUniformLocation(meshProgram_, "uCurrentType");
-            myUniform1i(loc, t);
-            // 昆虫(16): 10个variant合并在一个slot, 只画单variant的顶点数 (VS按variant偏移)
-            int drawCount = meshCounts_[t];
-            if (t == (int)ParticleType::Insect)
-                drawCount = meshCounts_[t] / 10;
-            myDrawArraysInstanced(GL_TRIANGLES, 0, drawCount, renderInstanceCount_);
+        // 单draw-call: 合并所有mesh类型的渲染
+        // lastInjectType_ >= 0 时只渲染该type, 否则渲染所有type
+        {
+            int curType = -1; // -1 = 按粒子自身type渲染
+            int maxDraw = 0;
+            if (lastInjectType_ >= 0 && lastInjectType_ < (int)ParticleType::Count) {
+                curType = lastInjectType_;
+                int dc = meshCounts_[curType];
+                if (curType == (int)ParticleType::Insect)
+                    dc = meshCounts_[curType] / 10;
+                maxDraw = dc;
+            } else {
+                for (int t = 0; t < (int)ParticleType::Count; t++) {
+                    if (meshCounts_[t] <= 0) continue;
+                    int dc = meshCounts_[t];
+                    if (t == (int)ParticleType::Insect)
+                        dc = meshCounts_[t] / 10;
+                    if (dc > maxDraw) maxDraw = dc;
+                }
+            }
+            if (maxDraw > 0) {
+                myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                loc = myGetUniformLocation(meshProgram_, "uCurrentType");
+                myUniform1i(loc, curType);
+                myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
+            }
         }
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         myBindVertexArray(0);
