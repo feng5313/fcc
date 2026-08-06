@@ -866,6 +866,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // v29g: 导出实际渲染采样的完整atlas贴图 (供验证)
 void saveAtlasToPNG(const char* path) {
     if (!g_particleTextures) return;
+    g_particleTextures->ensureSlotsSync(0, TEX_COUNT);
     g_particleTextures->saveAtlasPNG(path);
 }
 
