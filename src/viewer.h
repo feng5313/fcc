@@ -7,6 +7,7 @@
 #include <vector>
 #include <unordered_map>
 #include "curve.h"
+#include "gif_player.h"
 
 enum class WheelMode { Zoom, Switch };
 
@@ -134,6 +135,10 @@ struct ViewerState {
     bool isVideo = false;
     bool isAnimatedGif = false;
     bool isMusic = false;  // 音乐播放模式
+
+    // 内置 GIF 动画播放器（不依赖 mpv）
+    GifPlayer gifPlayer;
+    bool gifFrameDirty = false;  // GIF 帧已更新，需要重新上传纹理
 
     // 延迟视频初始化（等待MPV插件异步加载完成）
     bool pendingVideoInit = false;

@@ -13,3 +13,9 @@
 [submodule "3rd/freetype"]
 	path = 3rd/freetype
 	url = https://github.com/freetype/freetype.git
+[submodule "3rd/AnimatedGIF"]
+	path = 3rd/AnimatedGIF
+	url = https://github.com/bitbank2/AnimatedGIF.git
+[submodule "3rd/libwebp"]
+	path = 3rd/libwebp
+	url = https://chromium.googlesource.com/webm/libwebp

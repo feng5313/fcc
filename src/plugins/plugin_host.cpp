@@ -2086,8 +2086,7 @@ static void cb_navigate_to(int idx) {
             const auto& ent = g_viewer.images.entry(i);
             std::string ext = ent.path.extension().string();
             for (char& c : ext) c = (char)tolower((unsigned char)c);
-            if (!ImageList::isVideoFile(ent.path) && !ImageList::isMusicFile(ent.path) &&
-                ext != ".gif")
+            if (!ImageList::isVideoFile(ent.path) && !ImageList::isMusicFile(ent.path))
                 return;
             double startTime = -1.0;
             const std::string& src = g_viewer.images.source(i);

@@ -1788,7 +1788,8 @@ int main(int argc, char **argv) {
             dbgPrint("[关联] MPV插件加载失败，已自动取消音乐关联\n");
           }
           // MPV加载失败且当前文件是媒体（视频/音乐）→ 无法播放，直接退出
-          if (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic) {
+          // GIF 不再依赖 MPV（使用内置 AnimatedGIF 播放器）
+          if (g_viewer.isVideo || g_viewer.isMusic) {
             dbgPrint("[fcc] MPV插件加载失败，无法播放媒体文件，退出程序\n");
             g_viewer.shouldExit = true;
           }
@@ -2571,6 +2572,29 @@ int main(int argc, char **argv) {
         double _tHiResStart = platformGetTime();
         pollHiResUpgrade();
         tPending += platformGetTime() - _tHiResStart;
+      }
+
+      // GIF 动画帧更新：基于 dt 推进动画，帧变化时重新上传纹理
+      if (g_viewer.isAnimatedGif && g_viewer.gifPlayer.isLoaded()) {
+        double dt = curTime - g_viewer.currentTime;
+        if (dt > 0 && dt < 1.0) {
+          if (g_viewer.gifPlayer.update(dt)) {
+            // 帧已变化：更新 GPU 纹理内容（不重建 mesh/物理）
+            const uint8_t* rgba = g_viewer.gifPlayer.getFrameRGBA();
+            int gifW = g_viewer.gifPlayer.getWidth();
+            int gifH = g_viewer.gifPlayer.getHeight();
+            if (rgba && gifW > 0 && gifH > 0) {
+#ifdef FCC_USE_DX11
+              dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, gifW, gifH);
+#else
+              glBindTexture(GL_TEXTURE_2D, (unsigned int)(intptr_t)g_viewer.textureId);
+              glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, gifW, gifH, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+              glBindTexture(GL_TEXTURE_2D, 0);
+#endif
+              g_viewer.needsUpdate = true;
+            }
+          }
+        }
       }
 
       // 增量加载后台扫描到的系统字体

@@ -52,3 +52,6 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim);
 /// 其它格式 (SVG/ICO/PCX/GIF) 回退到 decodeFileDownsampled (box-filter maxDim)
 /// origW/origH 始终是真实原始尺寸，w/h 是缩略尺寸，downsampled 标识是否需要后续升级
 PixelData decodeFileQuick(const std::string& path, int maxDim);
+
+/// 读取文件为字节数组（Windows 下 Unicode 安全）
+std::vector<unsigned char> readFileBytes(const std::string& path);

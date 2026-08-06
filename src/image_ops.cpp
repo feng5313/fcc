@@ -15,6 +15,7 @@
 #include "i18n.h"
 
 #ifdef FCC_USE_DX11
+extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t);
 #else
 #include "imgui_impl_opengl3_loader.h"
@@ -47,9 +48,7 @@ static int s_lastNavDir = 1;
 
 static bool isMediaPath(const fs::path& p) {
     if (ImageList::isVideoFile(p) || ImageList::isMusicFile(p)) return true;
-    std::string ext = p.extension().string();
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-    return ext == ".gif";
+    return false;
 }
 
 static void prefetchNeighborMedia(int preferDir) {
@@ -255,7 +254,7 @@ void showImage(int idx) {
     // 切换前保存当前视频/音乐播放位置（音乐不保存，始终从头播放）
     // 注意：EOF 状态不保存位置（列表循环切歌时当前文件已播到末尾，
     //       保存末尾位置会导致切回时立即 EOF 无法播放）
-    if ((v.isVideo || v.isAnimatedGif) && media::available() && !v.currentSource.empty()) {
+    if ((v.isVideo || v.isMusic) && media::available() && !v.currentSource.empty()) {
         // 异步预读尚未晋升时 player 仍是上一文件，禁止把旧状态写到新 currentSource
         // （否则会把「暂停」误记到未播视频上，切回去就不自动播放）
         if (!v.pendingVideoInit) {
@@ -295,7 +294,79 @@ void showImage(int idx) {
         isGif = (ext == ".gif");
     }
 
-    if (isVideo || isGif || isMusic) {
+    // GIF 不再走 mpv 视频管线 — 使用内置 AnimatedGIF 播放器
+    if (isGif) {
+        // 切换前停止 mpv（如果之前在播视频/音乐）
+        if (media::available()) media::stop();
+
+        // 卸载之前的 GIF
+        if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+
+        // 加载 GIF 文件
+        if (!v.gifPlayer.load(newSource)) {
+            v.images.entry(idx).loadFailed = true;
+            dbgPrint("[显示图片] GIF 加载失败: %s\n", newSource.c_str());
+            return;
+        }
+
+        // 上传第一帧到 GPU 纹理
+        const uint8_t* rgba = v.gifPlayer.getFrameRGBA();
+        int gifW = v.gifPlayer.getWidth();
+        int gifH = v.gifPlayer.getHeight();
+        if (!rgba || gifW <= 0 || gifH <= 0) {
+            v.images.entry(idx).loadFailed = true;
+            return;
+        }
+
+        // 销毁旧纹理
+        if (v.textureId) {
+#ifdef FCC_USE_DX11
+            dx11DestroyTexture((unsigned int)(intptr_t)v.textureId);
+#else
+            glDeleteTextures(1, (unsigned int*)&v.textureId);
+#endif
+        }
+
+#ifdef FCC_USE_DX11
+        unsigned int tex = dx11CreateTexture(rgba, gifW, gifH);
+#else
+        unsigned int tex;
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, gifW, gifH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        glBindTexture(GL_TEXTURE_2D, 0);
+#endif
+
+        v.isVideo = false;
+        v.isAnimatedGif = true;
+        v.isMusic = false;
+        v.pendingVideoInit = false;
+        v.currentSource = newSource;
+        v.images.setDimensions(idx, gifW, gifH);
+        v.images.entry(idx).loadFailed = false;
+        v.imageDownsampled = false;
+        v.textureId = (ImTextureID)(intptr_t)tex;
+        v.currentTexW = gifW;
+        v.currentTexH = gifH;
+        v.dimsLoaded = true;
+        v.gifFrameDirty = false;
+        v.videoFullscreen = false;
+        v.displayMode = 0;
+        v.needsUpdate = true;
+        dbgPrint("[显示图片] GIF 已加载: %s %dx%d %s\n",
+                 newSource.c_str(), gifW, gifH,
+                 v.gifPlayer.isAnimated() ? "(动画)" : "(静态)");
+        goto skipVideoInit;
+    }
+
+    if (isVideo || isMusic) {
+        // 切换前卸载 GIF 播放器（如果之前在播 GIF）
+        if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+
         double startTime = -1.0;
         bool startPaused = false;
         // 音乐模式：始终从头播放，不恢复上次位置
@@ -405,6 +476,8 @@ void showImage(int idx) {
         // 切到静止图：先释放 keep-open 文件与 AO（仅 pause 会留下音频设备），
         // 避免再切回视频时 loadFile 解暂停 / AO 重配产生噪音
         if (media::available()) media::stop();
+        // 卸载 GIF 播放器（如果之前在播 GIF）
+        if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
 
         // 渐进式加载 - 严格异步, 主线程绝不阻塞:
         // 1. 先尝试缓存命中(loadTexture 只查 GL/像素缓存, 无 IO/解码)
@@ -509,8 +582,8 @@ void showImage(int idx) {
     auto preload = v.images.preloadOrder(dynPreload);
     for (int pidx : preload) enqueuePreload(v.images.source(pidx));
 
-    // 视频/音乐/GIF：预读紧邻（槽数/内存均为一半空闲资源，动态）
-    if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.mediaInitialized)
+    // 视频/音乐：预读紧邻（槽数/内存均为一半空闲资源，动态）
+    if ((v.isVideo || v.isMusic) && v.mediaInitialized)
         prefetchNeighborMedia(s_lastNavDir);
 
     // 音乐文件不显示信息栏
