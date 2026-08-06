@@ -2900,8 +2900,20 @@ int main(int argc, char **argv) {
           if (s_atPhase == 0) {
             static int s_warmupFrames = 0;
             static double s_firstImageMs = -1;
+            static bool s_swapChainResized = false;
             if (s_firstImageMs < 0 && g_viewer.dimsLoaded && g_viewer.textureId != 0)
               s_firstImageMs = (frameStart - s_atStart) * 1000.0;
+            // auto-test: resize SwapChain到图片区域大小, 避免Present 4K全屏开销
+            if (!s_swapChainResized && g_viewer.dimsLoaded && g_viewer.textureId != 0) {
+              int bx, by, bw, bh;
+              g_viewer.getImageScreenBounds(bx, by, bw, bh, 0.0f);
+              if (bw > 0 && bh > 0) {
+                dx11Resize(bw, bh);
+                dbgPrint("[auto-test] SwapChain resized to %dx%d (was 3840x2160)\n", bw, bh);
+                s_swapChainResized = true;
+              }
+              s_swapChainResized = true; // 即使bw/bh=0也标记完成, 避免每帧重试
+            }
             if (g_viewer.dimsLoaded && g_viewer.textureId != 0) {
               s_warmupFrames++;
               // 等粒子系统完全初始化(4阶段收尾)+发射器开始产生粒子
