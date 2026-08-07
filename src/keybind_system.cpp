@@ -457,6 +457,17 @@ std::string KeyBindSystem::shortcutForAction(const std::string &action) const {
   return "";
 }
 
+std::string KeyBindSystem::shortcutForLabel(const std::string &label) const {
+  // Find action(s) whose description matches label, then find their binding
+  for (auto &b : m_bindings) {
+    for (auto &a : m_actions) {
+      if (a.name == b.action && a.description == label)
+        return formatBinding(b);
+    }
+  }
+  return "";
+}
+
 void KeyBindSystem::addBinding(const KeyBinding &b) { m_bindings.push_back(b); }
 
 void KeyBindSystem::removeBinding(int index) {

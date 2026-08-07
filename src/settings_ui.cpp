@@ -1521,7 +1521,8 @@ void renderContextMenu() {
         for (auto &mi : plugins().menuItems()) {
           if (!mi.afterLabel.empty()) continue;
           if (mi.visible && !mi.visible()) continue;
-          if (ImGui::MenuItem(_(mi.label.c_str()))) {
+          std::string sc = keybinds().shortcutForLabel(mi.label);
+          if (ImGui::MenuItem(_(mi.label.c_str()), sc.empty() ? nullptr : sc.c_str())) {
             mi.callback();
             ImGui::CloseCurrentPopup();
           }

@@ -85,6 +85,11 @@ public:
     // Returns "" if no binding found
     std::string shortcutForAction(const std::string& action) const;
 
+    // Find shortcut by action description/label (e.g., "切换预览条" → "Enter")
+    // Useful for plugin menu items where label is known but action_id is not
+    // Returns "" if no matching action or binding found
+    std::string shortcutForLabel(const std::string& label) const;
+
     // Check how many actions share this binding combination
     int countActionsForKey(BindInputType type, int key, int modifiers) const;
 
