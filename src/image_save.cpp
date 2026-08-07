@@ -7,6 +7,8 @@
 #include "image_decoder.h"
 #include "config.h"
 #include "file_write_guard.h"
+#include "cursor_format.h"
+#include "gif_player.h"
 #include "log.h"
 
 #ifdef _WIN32
@@ -25,6 +27,8 @@
 
 // libwebp 编码
 #include "webp/encode.h"
+#include "webp/demux.h"
+#include "webp/mux.h"
 
 #include <filesystem>
 #include <algorithm>
@@ -134,6 +138,7 @@ void cliPrint(const char* fmt, ...) {
 // ============================================================================
 enum class Fmt {
     PNG, JPEG, BMP, TGA, WebP,
+    CUR, ANI, XCUR,
     UNSUPPORTED,
 };
 
@@ -146,6 +151,9 @@ static Fmt fmtFromExt(const std::string& ext) {
     else if (e == ".bmp")                  return Fmt::BMP;
     else if (e == ".tga")                  return Fmt::TGA;
     else if (e == ".webp")                 return Fmt::WebP;
+    else if (e == ".cur")                  return Fmt::CUR;
+    else if (e == ".ani")                  return Fmt::ANI;
+    else if (e == ".xcur")                 return Fmt::XCUR;
     return Fmt::UNSUPPORTED;
 }
 
@@ -181,8 +189,48 @@ static void stbiWriteCallback(void* context, void* data, int size) {
 static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
                      int w, int h, Fmt fmt, int jpegQ, std::string& errMsg) {
     if (fmt == Fmt::UNSUPPORTED) {
-        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP）";
+        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/CUR/ANI/XCUR）";
         return false;
+    }
+
+    // Cursor 格式编码 (CUR/ANI/XCUR)
+    if (fmt == Fmt::CUR) {
+        cursor::CursorFrame frame;
+        cursor::CursorImage img;
+        img.rgba.assign(rgba, rgba + (size_t)w * h * 4);
+        img.width = w;
+        img.height = h;
+        img.hotX = w / 2;
+        img.hotY = h / 2;
+        img.nominal = w;
+        frame.images.push_back(std::move(img));
+        auto out = cursor::encodeCUR(frame);
+        if (out.empty()) { errMsg = "CUR 编码失败"; return false; }
+        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        if (!f) { errMsg = "无法创建文件"; return false; }
+        fwrite(out.data(), 1, out.size(), f);
+        fclose(f);
+        return true;
+    }
+    if (fmt == Fmt::XCUR) {
+        cursor::CursorFrame frame;
+        cursor::CursorImage img;
+        img.rgba.assign(rgba, rgba + (size_t)w * h * 4);
+        img.width = w;
+        img.height = h;
+        img.hotX = w / 2;
+        img.hotY = h / 2;
+        img.nominal = w;
+        frame.images.push_back(std::move(img));
+        std::vector<cursor::CursorFrame> frames;
+        frames.push_back(std::move(frame));
+        auto out = cursor::encodeXCursor(frames);
+        if (out.empty()) { errMsg = "XCursor 编码失败"; return false; }
+        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        if (!f) { errMsg = "无法创建文件"; return false; }
+        fwrite(out.data(), 1, out.size(), f);
+        fclose(f);
+        return true;
     }
 
     // WebP 使用 libwebp 编码，不走 stb_image_write
@@ -234,6 +282,122 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
 }
 
 // ============================================================================
+// 动画帧收集器：从动画源（GIF/ANI）读取所有 RGBA 帧 + 延迟
+// ============================================================================
+struct AnimFrameSet {
+    std::vector<std::vector<uint8_t>> frames;
+    std::vector<int> delaysMs;
+    int w = 0, h = 0;
+};
+
+static bool extractAnimFrames(const std::string& srcPath, AnimFrameSet& out) {
+    fs::path srcFs = utf8ToPath(srcPath);
+    std::string ext = srcFs.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+
+    if (ext == ".gif") {
+        GifPlayer gp;
+        if (!gp.load(srcPath)) return false;
+        if (!gp.isLoaded() || !gp.isAnimated()) return false;
+        out.w = gp.getWidth();
+        out.h = gp.getHeight();
+        std::vector<const uint8_t*> framePtrs;
+        std::vector<int> delays;
+        int n = gp.getAllFrames(framePtrs, delays);
+        if (n == 0) return false;
+        for (int i = 0; i < n; i++) {
+            out.frames.push_back(std::vector<uint8_t>(
+                framePtrs[i], framePtrs[i] + (size_t)out.w * out.h * 4));
+            out.delaysMs.push_back(delays[i] > 0 ? delays[i] : 100);
+        }
+        return !out.frames.empty();
+    } else if (ext == ".ani") {
+        auto bytes = readFileBytes(srcPath);
+        if (bytes.empty()) return false;
+        std::vector<cursor::CursorFrame> cframes;
+        if (!cursor::decodeANI(bytes.data(), bytes.size(), cframes)) return false;
+        for (auto& cf : cframes) {
+            if (cf.images.empty()) continue;
+            const auto& img = cf.images[0];
+            if (out.w == 0) { out.w = img.width; out.h = img.height; }
+            out.frames.push_back(img.rgba);
+            out.delaysMs.push_back((int)(cf.delay * 1000 + 0.5));
+        }
+        return !out.frames.empty();
+    }
+    return false;
+}
+
+// ============================================================================
+// Animated WebP 编码（多帧 RGBA → Animated WebP 文件）
+// ============================================================================
+static bool encodeAnimatedWebP(const std::wstring& outPathW,
+                               const AnimFrameSet& anim, int quality,
+                               std::string& errMsg) {
+    if (anim.frames.empty() || anim.w <= 0 || anim.h <= 0) {
+        errMsg = "空动画帧集";
+        return false;
+    }
+    WebPAnimEncoderOptions encOptions;
+    WebPAnimEncoderOptionsInit(&encOptions);
+    encOptions.minimize_size = 1;
+    WebPAnimEncoder* enc = WebPAnimEncoderNew(anim.w, anim.h, &encOptions);
+    if (!enc) { errMsg = "WebPAnimEncoderNew 失败"; return false; }
+
+    int timestampMs = 0;
+    for (size_t i = 0; i < anim.frames.size(); i++) {
+        WebPConfig config;
+        WebPConfigInit(&config);
+        config.lossless = 0;
+        config.quality = (float)quality;
+
+        WebPPicture pic;
+        WebPPictureInit(&pic);
+        pic.use_argb = 1;
+        pic.width = anim.w;
+        pic.height = anim.h;
+        if (!WebPPictureImportRGBA(&pic, anim.frames[i].data(), anim.w * 4)) {
+            errMsg = "WebPPictureImportRGBA 失败";
+            WebPAnimEncoderDelete(enc);
+            return false;
+        }
+        if (!WebPAnimEncoderAdd(enc, &pic, timestampMs, &config)) {
+            errMsg = std::string("WebPAnimEncoderAdd 失败: ") + WebPAnimEncoderGetError(enc);
+            WebPPictureFree(&pic);
+            WebPAnimEncoderDelete(enc);
+            return false;
+        }
+        WebPPictureFree(&pic);
+        timestampMs += (anim.delaysMs.size() > i) ? anim.delaysMs[i] : 100;
+    }
+    if (!WebPAnimEncoderAdd(enc, nullptr, timestampMs, nullptr)) {
+        errMsg = "WebPAnimEncoderAdd(null) 失败";
+        WebPAnimEncoderDelete(enc);
+        return false;
+    }
+    WebPData webpData;
+    WebPDataInit(&webpData);
+    if (!WebPAnimEncoderAssemble(enc, &webpData)) {
+        errMsg = "WebPAnimEncoderAssemble 失败";
+        WebPAnimEncoderDelete(enc);
+        return false;
+    }
+    FILE* f = _wfopen(outPathW.c_str(), L"wb");
+    if (!f) {
+        errMsg = "无法创建文件";
+        WebPAnimEncoderDelete(enc);
+        WebPDataClear(&webpData);
+        return false;
+    }
+    fwrite(webpData.bytes, 1, webpData.size, f);
+    fclose(f);
+    WebPAnimEncoderDelete(enc);
+    WebPDataClear(&webpData);
+    return true;
+}
+
+
+// ============================================================================
 // convertImage — 命令行无 UI 转换
 // ============================================================================
 bool convertImage(const std::string& srcPath, const std::string& dstPath, int jpegQuality) {
@@ -247,12 +411,152 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
 
     Fmt fmt = fmtFromExt(dstFs.extension().string());
     if (fmt == Fmt::UNSUPPORTED) {
-        cliPrint("错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP）: %s\n", dstPath.c_str());
+        cliPrint("错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/CUR/ANI/XCUR）: %s\n", dstPath.c_str());
         return false;
     }
     int q = (jpegQuality > 0) ? jpegQuality : g_config.jpegQuality;
 
     cliPrint("转换: %s → %s\n", srcPath.c_str(), dstPath.c_str());
+
+    // ANI 输出：需要从动画源（ANI/WebP）读取所有帧
+    if (fmt == Fmt::ANI) {
+        std::vector<cursor::CursorFrame> frames;
+
+        // 源是 ANI 文件
+        auto srcBytes = readFileBytes(srcPath);
+        if (!srcBytes.empty() && cursor::isANI(srcBytes.data(), srcBytes.size())) {
+            cursor::decodeANI(srcBytes.data(), srcBytes.size(), frames);
+        }
+        // 源是 Animated WebP — 用 WebPDemux 逐帧解码
+        else if (!srcBytes.empty()) {
+            // 尝试作为 WebP 动画
+            WebPData wd;
+            wd.bytes = srcBytes.data();
+            wd.size = srcBytes.size();
+            WebPDemuxer* demux = WebPDemux(&wd);
+            if (demux) {
+                int canvasW = (int)WebPDemuxGetI(demux, WEBP_FF_CANVAS_WIDTH);
+                int canvasH = (int)WebPDemuxGetI(demux, WEBP_FF_CANVAS_HEIGHT);
+                int frameCount = (int)WebPDemuxGetI(demux, WEBP_FF_FRAME_COUNT);
+                if (frameCount > 0 && canvasW > 0 && canvasH > 0) {
+                    std::vector<uint8_t> canvas((size_t)canvasW * canvasH * 4, 0);
+                    WebPIterator iter;
+                    if (WebPDemuxGetFrame(demux, 1, &iter)) {
+                        do {
+                            int fw = iter.width, fh = iter.height;
+                            std::vector<uint8_t> frameRgba((size_t)fw * fh * 4);
+                            uint8_t* decoded = WebPDecodeRGBAInto(
+                                iter.fragment.bytes, iter.fragment.size,
+                                frameRgba.data(), (int)frameRgba.size(), fw * 4);
+                            if (decoded) {
+                                // Composite onto canvas (simple replace blend)
+                                int xOff = iter.x_offset, yOff = iter.y_offset;
+                                for (int y = 0; y < fh && yOff + y < canvasH; y++) {
+                                    for (int x = 0; x < fw && xOff + x < canvasW; x++) {
+                                        size_t srcOff = ((size_t)y * fw + x) * 4;
+                                        size_t dstOff = ((size_t)(yOff + y) * canvasW + (xOff + x)) * 4;
+                                        memcpy(&canvas[dstOff], &frameRgba[srcOff], 4);
+                                    }
+                                }
+                                cursor::CursorFrame cf;
+                                cursor::CursorImage ci;
+                                ci.rgba = canvas;
+                                ci.width = canvasW;
+                                ci.height = canvasH;
+                                ci.hotX = canvasW / 2;
+                                ci.hotY = canvasH / 2;
+                                ci.nominal = canvasW;
+                                cf.images.push_back(ci);
+                                cf.delay = (iter.duration > 0) ? iter.duration / 1000.0 : 0.1;
+                                frames.push_back(cf);
+                            }
+                        } while (WebPDemuxNextFrame(&iter));
+                        WebPDemuxReleaseIterator(&iter);
+                    }
+                }
+                WebPDemuxDelete(demux);
+            }
+        }
+
+        if (frames.empty()) {
+            // 单帧源 → 单帧 ANI
+            PixelData pd = decodeFile(srcPath);
+            if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
+                cliPrint("错误: 解码失败: %s\n", srcPath.c_str());
+                return false;
+            }
+            cursor::CursorFrame cf;
+            cursor::CursorImage ci;
+            ci.rgba.assign(pd.pixels->begin(), pd.pixels->end());
+            ci.width = pd.w;
+            ci.height = pd.h;
+            ci.hotX = pd.w / 2;
+            ci.hotY = pd.h / 2;
+            ci.nominal = pd.w;
+            cf.images.push_back(std::move(ci));
+            cf.delay = 0.1;
+            frames.push_back(std::move(cf));
+        }
+
+        cliPrint("  解码完成: %d帧 %dx%d\n", (int)frames.size(),
+                 frames[0].images[0].width, frames[0].images[0].height);
+
+        auto out = cursor::encodeANI(frames);
+        if (out.empty()) {
+            cliPrint("错误: ANI 编码失败\n");
+            return false;
+        }
+        std::wstring outPathW = dstFs.wstring();
+        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        if (!f) { cliPrint("错误: 无法创建文件\n"); return false; }
+        fwrite(out.data(), 1, out.size(), f);
+        fclose(f);
+        auto sz = fs::file_size(dstFs);
+        cliPrint("  编码完成: %s (%lld bytes, %d帧)\n", dstPath.c_str(), (long long)sz, (int)frames.size());
+        cliPrint("OK\n");
+        return true;
+    }
+
+    // WebP 输出：检查源是否为动画（GIF/ANI），如果是则编码为 Animated WebP
+    if (fmt == Fmt::WebP) {
+        std::string srcExt = srcFs.extension().string();
+        std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
+
+        bool isAnimSource = (srcExt == ".gif" || srcExt == ".ani");
+        // 也检查 Animated WebP 源
+        if (!isAnimSource && srcExt == ".webp") {
+            auto srcBytes = readFileBytes(srcPath);
+            if (!srcBytes.empty()) {
+                WebPData wd; wd.bytes = srcBytes.data(); wd.size = srcBytes.size();
+                WebPDemuxer* demux = WebPDemux(&wd);
+                if (demux) {
+                    int fc = (int)WebPDemuxGetI(demux, WEBP_FF_FRAME_COUNT);
+                    if (fc > 1) isAnimSource = true;
+                    WebPDemuxDelete(demux);
+                }
+            }
+        }
+
+        if (isAnimSource) {
+            AnimFrameSet anim;
+            if (!extractAnimFrames(srcPath, anim)) {
+                cliPrint("警告: 动画帧提取失败，回退到单帧\n");
+            } else {
+                cliPrint("  解码完成: %d帧 %dx%d\n", (int)anim.frames.size(), anim.w, anim.h);
+                std::wstring outPathW = dstFs.wstring();
+                std::string errMsg;
+                if (!encodeAnimatedWebP(outPathW, anim, q, errMsg)) {
+                    cliPrint("错误: Animated WebP 编码失败: %s\n", errMsg.c_str());
+                    return false;
+                }
+                auto sz = fs::file_size(dstFs);
+                cliPrint("  编码完成: %s (%lld bytes, %d帧动画)\n", dstPath.c_str(), (long long)sz, (int)anim.frames.size());
+                cliPrint("OK\n");
+                return true;
+            }
+        }
+        // 非动画源 → 走下方静态单帧路径
+    }
 
     PixelData pd = decodeFile(srcPath);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
@@ -304,6 +608,9 @@ bool showSaveAsDialog() {
         L"WebP \x56fe\x7247 (*.webp)\0"         L"*.webp\0"
         L"BMP \x56fe\x7247 (*.bmp)\0"           L"*.bmp\0"
         L"TGA \x56fe\x7247 (*.tga)\0"           L"*.tga\0"
+        L"CUR \x5149\x6807 (*.cur)\0"           L"*.cur\0"
+        L"XCursor (*.xcur)\0"                    L"*.xcur\0"
+        L"ANI \x52a8\x753b\x5149\x6807 (*.ani)\0" L"*.ani\0"
         L"\0";
 
     wchar_t fileBuf[MAX_PATH];
@@ -337,10 +644,28 @@ bool showSaveAsDialog() {
         case 3: fmt = Fmt::WebP; break;
         case 4: fmt = Fmt::BMP;  break;
         case 5: fmt = Fmt::TGA;  break;
+        case 6: fmt = Fmt::CUR;  break;
+        case 7: fmt = Fmt::XCUR; break;
+        case 8: fmt = Fmt::ANI;  break;
         default: fmt = fmtFromExt(outPath.extension().string()); break;
     }
 
     // ---- 解码原始图片 ----
+    // ANI 输出需要多帧，直接用 convertImage 逻辑
+    if (fmt == Fmt::ANI) {
+        std::string srcUtf8 = pathToUtf8(srcFs);
+        std::string dstUtf8 = pathToUtf8(outPath);
+        if (convertImage(srcUtf8, dstUtf8, g_config.jpegQuality)) {
+            std::string msg = "已保存: " + pathToUtf8(outPath.filename());
+            v.showToast(msg);
+            return true;
+        } else {
+            v.showToast("保存失败");
+            DeleteFileW(outPathW.c_str());
+            return false;
+        }
+    }
+
     PixelData pd = decodeFile(srcPath);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         v.showToast("解码失败");

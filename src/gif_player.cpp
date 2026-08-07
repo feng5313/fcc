@@ -308,3 +308,17 @@ void GifPlayer::reset() {
     m_impl->curFrame = 0;
     m_impl->timeAccumMs = 0;
 }
+
+int GifPlayer::getAllFrames(std::vector<const uint8_t*>& outFrames,
+                            std::vector<int>& outDelays) const {
+    if (!m_impl->loaded) return 0;
+    outFrames.clear();
+    outDelays.clear();
+    outFrames.reserve(m_impl->frames.size());
+    outDelays.reserve(m_impl->frameDelays.size());
+    for (auto& f : m_impl->frames) {
+        outFrames.push_back(f.data());
+    }
+    outDelays = m_impl->frameDelays;
+    return (int)m_impl->frames.size();
+}
