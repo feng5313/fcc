@@ -1831,11 +1831,22 @@ int main(int argc, char **argv) {
       }
     }
 
-    // ── auto-test: 昆虫翅膀顶点弯曲分析 ──
-    // 用CPU完整复现VS变换逻辑, 计算翅膀顶点变换后的位置, 分析弯曲
+    // ── auto-test: 昆虫翅膀弯曲分析 — 渲染像素导出 ──
+    // 渲染所有10种昆虫, 从渲染像素提取翅膀轮廓, 导出顶点数据分析弯曲
     if (autoTest && !s_atInsectDone) {
       if (s_particleInitDone && s_partFinishStage >= 4
           && particles::g_particleUI && particles::g_particleSystem && glParticleCtx) {
+        glfwMakeContextCurrent(glParticleCtx);
+        static bool s_fboFuncsInitAT2 = false;
+        if (!s_fboFuncsInitAT2) { initFBOFuncs(); s_fboFuncsInitAT2 = true; }
+
+        const char* speciesNames[] = {
+            "闪蝶(0)", "凤蝶(1)", "粉蝶(2)", "斑蝶(3)", "蜜蜂(4)",
+            "甲虫(5)", "蜻蜓(6)", "豆娘(7)", "炫彩蝶(8)", "小精灵(9)"
+        };
+
+        const int TW = 512, TH = 512;
+        unsigned char* snap = (unsigned char*)malloc((size_t)TW * TH * 4);
 
         FILE* fp = fopen("temp\\wing_analysis.txt", "w");
         auto lb = [&](const char* fmt, ...) {
@@ -1844,121 +1855,138 @@ int main(int argc, char **argv) {
           if (fp) { fputs(buf, fp); fflush(fp); }
         };
 
-        lb("========== 昆虫翅膀顶点弯曲分析 ==========\n");
-        lb("方法: 从mesh顶点数据提取翅膀顶点(u<2.25), 分析mesh空间坐标\n");
-        lb("mesh坐标系: X=翅长(左右), Y=翅法线(上下), Z=身体纵轴(前后)\n");
-        lb("翅膀平直条件: 所有翅膀顶点 Y=0 (法线方向无位移)\n\n");
-
-        // generateInsectMesh 在 particles:: 命名空间中 (particle_mesh.h)
-
-        const char* speciesNames[] = {
-            "闪蝶(0)", "凤蝶(1)", "粉蝶(2)", "斑蝶(3)", "蜜蜂(4)",
-            "甲虫(5)", "蜻蜓(6)", "豆娘(7)", "炫彩蝶(8)", "小精灵(9)"
-        };
+        lb("========== 昆虫翅膀渲染像素分析 ==========\n");
+        lb("方法: 渲染昆虫→提取非零像素→按列导出Y范围(翅膀轮廓顶点)\n\n");
 
         for (int isv = 0; isv < 10; isv++) {
-          particles::ParticleMesh mesh = particles::generateInsectMesh(isv);
+          auto& icfg = particles::InsectConfigManager::instance();
+          const auto& ic = icfg.get(isv);
+          float hue = ic.colorHue, lit = ic.colorLit;
+          float wingFreq = ic.wingFreq, glow = ic.glow, mouseAttract = ic.mouseAttract;
+          bool fresEn = ic.fresnelEnabled;
+          float fR = ic.fresnelR, fG = ic.fresnelG, fB = ic.fresnelB, fS = ic.fresnelStrength;
 
-          lb("[%s] 总顶点数=%zu\n", speciesNames[isv], mesh.vertices.size());
+          particles::g_particleUI->clearTestOverrides();
+          particles::g_particleUI->setTestVfx(wingFreq, glow, mouseAttract);
+          if (fresEn) particles::g_particleUI->setTestFresnel(fR, fG, fB, fS);
 
-          // 提取翅膀顶点并分析
-          // 翅膀: u<2.25 (u: 0.0-1.0=前翅, 1.0-2.0=后翅)
-          struct WVtx { float x, y, z, u, v; };
-          std::vector<WVtx> foreWings, hindWings;
+          bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+              snap, TW, TH, (int)particles::ParticleType::Insect,
+              isv, hue, lit, 200.0f, 0.0f, 0.0f, 30);
 
-          for (size_t i = 0; i < mesh.vertices.size(); i++) {
-            auto& v = mesh.vertices[i];
-            if (v.u < 2.25f) {
-              WVtx w = {v.x, v.y, v.z, v.u, v.v};
-              if (v.u < 1.0f) foreWings.push_back(w);
-              else hindWings.push_back(w);
-            }
-          }
-
-          // 分析前翅和后翅
-          auto analyzeWing = [&](const char* wingName, std::vector<WVtx>& verts) {
-            if (verts.empty()) { lb("  %s: 无顶点\n", wingName); return; }
-
-            float yMin = 1e9f, yMax = -1e9f, yAbsMax = 0;
-            float xMin = 1e9f, xMax = -1e9f;
-            for (auto& v : verts) {
-              if (v.y < yMin) yMin = v.y;
-              if (v.y > yMax) yMax = v.y;
-              if (fabsf(v.y) > yAbsMax) yAbsMax = fabsf(v.y);
-              if (v.x < xMin) xMin = v.x;
-              if (v.x > xMax) xMax = v.x;
-            }
-
-            lb("  %s: %d顶点  X[%.4f,%.4f]  Y[%.6f,%.6f]  |Y|max=%.6f  Ydelta=%.6f\n",
-               wingName, (int)verts.size(), xMin, xMax, yMin, yMax, yAbsMax, yMax - yMin);
-
-            // 打印翅根(u≈0)和翅尖(u≈1)的几个采样点
-            lb("    采样: ");
-            int printed = 0;
-            for (size_t i = 0; i < verts.size() && printed < 10; i++) {
-              auto& v = verts[i];
-              // 采样翅根、中段、翅尖
-              float uu = fmodf(v.u, 1.0f);
-              if (fabsf(uu) < 0.01f || fabsf(uu - 0.5f) < 0.07f || fabsf(uu - 1.0f) < 0.01f) {
-                lb("(u=%.2f x=%.3f y=%.6f z=%.3f) ", v.u, v.x, v.y, v.z);
-                printed++;
-              }
-            }
-            lb("\n");
-
-            if (yAbsMax < 0.0001f) {
-              lb("    → Y=0, 完全平直 ✓\n");
+          // un-premultiply
+          for (int i = 0; i < TW * TH; i++) {
+            int idx = i * 4, a = snap[idx + 3];
+            if (a >= 30) {
+              for (int c = 0; c < 3; c++)
+                snap[idx+c] = (unsigned char)std::min(255, snap[idx+c] * 255 / a);
+              snap[idx + 3] = 255;
             } else {
-              lb("    → Y≠0, 存在弯曲! max|Y|=%.6f\n", yAbsMax);
-            }
-          };
-
-          analyzeWing("前翅(utag<1.0)", foreWings);
-          analyzeWing("后翅(utag≥1.0)", hindWings);
-
-          // 额外分析: 翅膀在XZ平面的轮廓是否平直矩形
-          // 对前翅, 按X值分组, 检查每组Z范围是否一致
-          if (!foreWings.empty()) {
-            lb("  前翅XZ轮廓分析(按X分组):\n");
-            // 找X范围
-            float fxMin = 1e9f, fxMax = -1e9f;
-            for (auto& v : foreWings) { if (v.x < fxMin) fxMin = v.x; if (v.x > fxMax) fxMax = v.x; }
-            float fxRange = fxMax - fxMin;
-            if (fxRange > 0.001f) {
-              int nGroups = 8;
-              for (int g = 0; g < nGroups; g++) {
-                float gx0 = fxMin + (float)g / nGroups * fxRange;
-                float gx1 = fxMin + (float)(g+1) / nGroups * fxRange;
-                float zMin = 1e9f, zMax = -1e9f;
-                int cnt = 0;
-                for (auto& v : foreWings) {
-                  // 只看左翅或右翅
-                  if ((fxMin < 0 && v.x < gx1 && v.x >= gx0) ||
-                      (fxMin >= 0 && v.x < gx1 && v.x >= gx0)) {
-                    if (v.z < zMin) zMin = v.z;
-                    if (v.z > zMax) zMax = v.z;
-                    cnt++;
-                  }
-                }
-                if (cnt > 0) {
-                  lb("    x∈[%.3f,%.3f]: Z[%.3f,%.3f] width=%.3f (%d顶点)\n",
-                     gx0, gx1, zMin, zMax, zMax - zMin, cnt);
-                }
-              }
+              snap[idx] = snap[idx+1] = snap[idx+2] = snap[idx+3] = 0;
             }
           }
 
-          lb("\n");
+          // 找bounding box
+          int bbMinX = TW, bbMinY = TH, bbMaxX = 0, bbMaxY = 0, nonBlack = 0;
+          double sumX = 0, sumY = 0;
+          for (int y = 0; y < TH; y++) for (int x = 0; x < TW; x++) {
+            int idx = (y * TW + x) * 4;
+            if (snap[idx] == 0 && snap[idx+1] == 0 && snap[idx+2] == 0) continue;
+            nonBlack++; sumX += x; sumY += y;
+            if (x < bbMinX) bbMinX = x; if (x > bbMaxX) bbMaxX = x;
+            if (y < bbMinY) bbMinY = y; if (y > bbMaxY) bbMaxY = y;
+          }
+
+          if (nonBlack < 10) {
+            lb("[%s] nonBlack=%d (太少, 跳过)\n\n", speciesNames[isv], nonBlack);
+            continue;
+          }
+
+          double centerX = sumX / nonBlack, centerY = sumY / nonBlack;
+          int bbW = bbMaxX - bbMinX + 1, bbH = bbMaxY - bbMinY + 1;
+
+          lb("[%s] BB:(%d,%d)-(%d,%d) %dx%d nonBlack=%d center=(%.1f,%.1f)\n",
+             speciesNames[isv], bbMinX, bbMinY, bbMaxX, bbMaxY, bbW, bbH, nonBlack, centerX, centerY);
+
+          // 按列(X)导出翅膀轮廓顶点: 每列的非零像素Y范围[yMin,yMax]和中轴
+          lb("  翅膀轮廓顶点(按X列导出, 格式: X yMin yMax midY width):\n");
+          int nCols = 0;
+          for (int x = bbMinX; x <= bbMaxX; x += std::max(1, bbW / 40)) {
+            int yMin = TH, yMax = 0, cnt = 0;
+            double ySum = 0;
+            for (int y = bbMinY; y <= bbMaxY; y++) {
+              int idx = (y * TW + x) * 4;
+              if (snap[idx] == 0 && snap[idx+1] == 0 && snap[idx+2] == 0) continue;
+              cnt++; ySum += y;
+              if (y < yMin) yMin = y; if (y > yMax) yMax = y;
+            }
+            if (cnt > 0) {
+              double midY = ySum / cnt;
+              lb("    %d %d %d %.1f %d\n", x, yMin, yMax, midY, yMax - yMin);
+              nCols++;
+            }
+          }
+
+          // 计算弯曲指标: 中轴线非线性度
+          // 对中轴做线性拟合, 残差越大=越弯曲
+          double sumX2 = 0, sumX1 = 0, sumY1 = 0, sumXY = 0;
+          int nValid = 0;
+          for (int x = bbMinX; x <= bbMaxX; x += std::max(1, bbW / 40)) {
+            int yMin = TH, yMax = 0, cnt = 0;
+            double ySum = 0;
+            for (int y = bbMinY; y <= bbMaxY; y++) {
+              int idx = (y * TW + x) * 4;
+              if (snap[idx] == 0 && snap[idx+1] == 0 && snap[idx+2] == 0) continue;
+              cnt++; ySum += y;
+              if (y < yMin) yMin = y; if (y > yMax) yMax = y;
+            }
+            if (cnt > 3) {
+              double sx = (double)(x - bbMinX) / std::max(1, bbW);
+              sumX1 += sx; sumY1 += ySum / cnt;
+              sumXY += sx * (ySum / cnt); sumX2 += sx * sx;
+              nValid++;
+            }
+          }
+          double det = nValid * sumX2 - sumX1 * sumX1;
+          double slope = 0, intercept = sumY1 / std::max(1, nValid);
+          if (fabs(det) > 0.001 && nValid > 2) {
+            slope = (nValid * sumXY - sumX1 * sumY1) / det;
+            intercept = (sumY1 - slope * sumX1) / nValid;
+          }
+          // 最大残差
+          double maxResidual = 0;
+          for (int x = bbMinX; x <= bbMaxX; x += std::max(1, bbW / 40)) {
+            int cnt = 0; double ySum = 0;
+            for (int y = bbMinY; y <= bbMaxY; y++) {
+              int idx = (y * TW + x) * 4;
+              if (snap[idx] == 0 && snap[idx+1] == 0 && snap[idx+2] == 0) continue;
+              cnt++; ySum += y;
+            }
+            if (cnt > 3) {
+              double sx = (double)(x - bbMinX) / std::max(1, bbW);
+              double fitted = slope * sx + intercept;
+              double resid = fabs(ySum / cnt - fitted);
+              if (resid > maxResidual) maxResidual = resid;
+            }
+          }
+
+          lb("  弯曲分析: nValid=%d 斜率=%.1f 最大非线性残差=%.1fpx\n", nValid, slope * bbW, maxResidual);
+          if (maxResidual < 8.0) lb("  判定: [基本平直]\n\n");
+          else lb("  判定: [弯曲!] 残差>8px\n\n");
+
+          // 导出isv=0的PNG
+          if (isv == 0) {
+            std::vector<unsigned char> flipped((size_t)TW * TH * 4);
+            for (int y = 0; y < TH; y++)
+              memcpy(&flipped[(size_t)(TH - 1 - y) * TW * 4], &snap[(size_t)y * TW * 4], (size_t)TW * 4);
+            stbi_write_png("temp\\xcd.png", TW, TH, 4, flipped.data(), TW * 4);
+          }
         }
 
-        // 总结
-        lb("========== 总结 ==========\n");
-        lb("mesh空间中翅膀Y=法线方向, Y=0表示完全平直\n");
-        lb("如果Y≠0, 说明mesh顶点在法线方向有位移(弯曲)\n");
-        lb("如果Y=0但渲染仍弯曲, 问题在VS变换(flap旋转/姿态旋转)\n");
-
+        free(snap);
         if (fp) { fclose(fp); fp = nullptr; }
-        dbgPrint("[auto-test] 翅膀顶点分析完成 → temp/wing_analysis.txt\n");
+        dbgPrint("[auto-test] 翅膀渲染像素分析完成 → temp/wing_analysis.txt\n");
+        glfwMakeContextCurrent(nullptr);
         s_atInsectDone = true;
       }
     }
