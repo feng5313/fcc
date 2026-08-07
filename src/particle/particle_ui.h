@@ -233,12 +233,15 @@ public:
   bool renderToBoundFBO(int w, int h, float dt);
 
   // auto-test专用: 渲染单个粒子到pixelBuffer (黑色底图, 同步glReadPixels)
-  // type=0..16, texIdx=atlas slot index, hue/lit/size=粒子参数
+  // type=0..16, texIdx=atlas相对变体索引(与正式emitter一致: vTexIdx=typeBase+texIdx,
+  //   昆虫texIdx=0..9对应变体, 如8=炫彩蝶), hue/lit/size=粒子参数
   // rollDeg/pitchDeg: 粒子旋转角度 (0,0=正面俯视, 90,0=侧视)
+  // warmupFrames: 渲染前物理预热帧数(昆虫翅膀扇动进入稳定态, 0=只渲染当前态)
   bool renderSingleParticleToPixels(unsigned char *pixelBuffer, int w, int h,
                                     int type, int texIdx, float hue, float lit,
                                     float size, float rollDeg = 0.0f,
-                                    float pitchDeg = 0.0f);
+                                    float pitchDeg = 0.0f,
+                                    int warmupFrames = 0);
   double lastSingleParticleGpuMs() const { return lastSingleParticleGpuMs_; }
 
   // === auto-test 参数override (在 renderSingleParticleToPixels 之前设置) ===
@@ -278,6 +281,8 @@ public:
   void clearAllEmitters() { clearAllSlotEmitters(); }
   // 测试接口: 模拟UI面板自定义类型按钮点击 (与renderUI中按钮点击逻辑完全一致)
   void simulateCustomButtonClick(int typeIdx);
+  // auto-test专用: 设置昆虫类型+指定变体(0-based isv), 从INI读取颜色/glow/freq
+  void setupAutoTestInsect(int isv);
   // 测试接口: 获取指定slot的emitter ID列表
   const std::vector<int> &getEmitterIdsForSlot(int slot) const {
     static const std::vector<int> empty;

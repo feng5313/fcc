@@ -1050,7 +1050,9 @@ ParticleMesh generateInsectMesh(int variant) {
     //         顶点格式: (x, y, z, u, v, nx, ny, nz)
     auto addWing = [&](float dirX, float rootY, float wingLen, float wingWid,
                        int subX, int subY, float uvBase, bool isHind, float zOffset) {
-        float x0 = 0, x1 = dirX * wingLen * 1.1f;
+        // v35: 翅根偏移到胸部宽度3/4处, 露出身体大部分
+        float wingRootOff = ip.bodyThoraxR * 0.75f;
+        float x0 = dirX * wingRootOff, x1 = dirX * (wingRootOff + wingLen * 1.1f);
         float yBot = rootY - wingWid * 0.55f;
         float yTop = rootY + wingWid * 0.55f;
         float u0 = uvBase, u1 = uvBase + 1.0f;
@@ -1110,12 +1112,13 @@ ParticleMesh generateInsectMesh(int variant) {
 
 // ============================================================================
 // Mesh Cache — 序列化/反序列化所有mesh的顶点+索引数据
-// 格式: [magic(4)] [version(4)] [meshCount(4)]
+// 格式: [magic(4)] [version(4)] [meshCount(4)] [insectIniHash(8)]
 //       per mesh: [vertCount(4)] [idxCount(4)] [texIdx(4)]
 //                 [vertices data] [indices data]
+// v2: 增加 insects.ini 内容哈希 — 昆虫几何参数变化时 cache 自动失效重建
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 1;
+static const uint32_t MESH_CACHE_VERSION = 2;
 
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
@@ -1124,6 +1127,10 @@ bool ParticleMeshLibrary::saveCache(const char* path) {
     fwrite(&MESH_CACHE_VERSION, 4, 1, fp);
     int mc = (int)meshes.size();
     fwrite(&mc, 4, 1, fp);
+    // 记录 insects.ini 内容哈希: 昆虫 mesh 由 ini 参数生成, ini 变化必须重建
+    uint64_t iniHash = InsectConfigManager::instance().iniContentHash(
+        InsectConfigManager::instance().loadedPath().c_str());
+    fwrite(&iniHash, 8, 1, fp);
     for (auto& m : meshes) {
         int vc = (int)m.vertices.size();
         int ic = (int)m.indices.size();
@@ -1134,7 +1141,8 @@ bool ParticleMeshLibrary::saveCache(const char* path) {
         if (ic > 0) fwrite(m.indices.data(), sizeof(uint16_t), ic, fp);
     }
     fclose(fp);
-    dbgPrint("[pmesh] Mesh cache已保存: %s (%d meshes)\n", path, mc);
+    dbgPrint("[pmesh] Mesh cache已保存: %s (%d meshes, iniHash=%016llX)\n", path, mc,
+             (unsigned long long)iniHash);
     return true;
 }
 
@@ -1148,6 +1156,17 @@ bool ParticleMeshLibrary::loadCache(const char* path) {
     if (fread(&mc,4,1,fp)!=1) { fclose(fp); return false; }
     // 期望17种mesh type (0-16)
     if (mc != 17) { fclose(fp); return false; }
+    // v2: 校验 insects.ini 内容哈希 — 不匹配说明昆虫参数已修改, cache 过期
+    uint64_t iniHash=0, curHash=0;
+    if (fread(&iniHash,8,1,fp)!=1) { fclose(fp); return false; }
+    curHash = InsectConfigManager::instance().iniContentHash(
+        InsectConfigManager::instance().loadedPath().c_str());
+    if (iniHash != curHash) {
+        dbgPrint("[pmesh] Mesh cache过期 (cache iniHash=%016llX, current=%016llX), 重新生成...\n",
+                 (unsigned long long)iniHash, (unsigned long long)curHash);
+        fclose(fp);
+        return false;
+    }
     meshes.resize(mc);
     for (int i = 0; i < mc; i++) {
         int vc=0, ic=0, tx=0;

@@ -126,6 +126,8 @@ int InsectConfigManager::handler(void* user, const char* section,
     // 触须
     else if (std::strcmp(name, "ant_len") == 0)         c.antLen = toFloat(value, 0);
     else if (std::strcmp(name, "ant_r") == 0)           c.antR = toFloat(value, 0.0015f);
+    // 视觉大小 (像素, 不随scale缩放)
+    else if (std::strcmp(name, "size_base") == 0)       c.sizeBase = toFloat(value, 20.0f);
     // 行为参数
     else if (std::strcmp(name, "wing_freq") == 0)       c.wingFreq = toFloat(value, 3.0f);
     else if (std::strcmp(name, "glow") == 0)            c.glow = toFloat(value, 0);
@@ -157,64 +159,64 @@ InsectConfigManager& InsectConfigManager::instance() {
 InsectConfigManager::InsectConfigManager() {
     // 初始化硬编码默认值 (与原 getInsectParams switch-case 一致)
     const float S = 2.6316f;
-    // variant 0: 闪蝶
+    // variant 0: 闪蝶 (sizeBase=16)
     configs_[0] = {0.11f*S,0.0186f*S,0.0254f*S,0.020f*S, 1.0f, 0.0f,
                    0.50f*S,0.40f*S, 0.42f*S,0.34f*S, 0.14f*S, -0.16f*S,
-                   0.12f*S, 0.0015f, 6.0f, 0.0f, -0.20f,
-                   false, 205.0f, 0.85f, 0.55f,
+                   0.12f*S, 0.0015f, 16.0f, 6.0f, 0.0f, -0.20f,
+                   true, 205.0f, 0.85f, 0.55f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
-    // variant 1: 凤蝶
+    // variant 1: 凤蝶 (sizeBase=20)
     configs_[1] = {0.14f*S,0.020f*S,0.0266f*S,0.0214f*S, 1.3f, 0.0f,
                    0.4341f*S,0.4201f*S, 0.2968f*S,0.4313f*S, 0.18f*S, -0.20f*S,
-                   0.20f*S, 0.0015f, 6.0f, 0.0f, -0.20f,
+                   0.20f*S, 0.0015f, 20.0f, 6.0f, 0.0f, -0.20f,
                    false, 48.0f, 0.90f, 0.50f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
-    // variant 2: 粉蝶
+    // variant 2: 粉蝶 (sizeBase=12)
     configs_[2] = {0.13f*S,0.020f*S,0.0266f*S,0.0226f*S, 0.95f, 0.0f,
                    0.4052f*S,0.2532f*S, 0.2720f*S,0.2316f*S, 0.14f*S, -0.15f*S,
-                   0.12f*S, 0.0015f, 6.0f, 0.0f, -0.20f,
+                   0.12f*S, 0.0015f, 12.0f, 6.0f, 0.0f, -0.20f,
                    false, 55.0f, 0.25f, 0.90f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
-    // variant 3: 斑蝶
+    // variant 3: 斑蝶 (sizeBase=16)
     configs_[3] = {0.14f*S,0.0214f*S,0.028f*S,0.0234f*S, 1.05f, 0.0f,
                    0.3810f*S,0.2976f*S, 0.2885f*S,0.2592f*S, 0.15f*S, -0.16f*S,
-                   0.15f*S, 0.0015f, 6.0f, 0.0f, -0.20f,
+                   0.15f*S, 0.0015f, 16.0f, 6.0f, 0.0f, -0.20f,
                    false, 28.0f, 0.85f, 0.55f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
-    // variant 4: 蜜蜂
-    configs_[4] = {0.16f*S,0.080f*S,0.100f*S,0.092f*S, 0.6f, 0.4f,
-                   0.22f*S,0.13f*S, 0.16f*S,0.10f*S, 0.20f*S, -0.08f*S,
-                   0.10f*S, 0.0015f, 30.0f, 0.0f, -0.20f,
+    // variant 4: 蜜蜂 (sizeBase=13) — INI调试值已写回
+    configs_[4] = {0.16f*S,0.030f*S,0.03f*S,0.03f*S, 0.6f, 0.4f,
+                   0.32f*S,0.23f*S, 0.01f*S,0.01f*S, 0.00f, 0.00f,
+                   0.02f*S, 0.015f, 13.0f, 30.0f, 0.0f, -0.20f,
                    false, 42.0f, 0.80f, 0.48f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
-    // variant 5: 甲虫
+    // variant 5: 甲虫 (sizeBase=9)
     configs_[5] = {0.12f*S,0.090f*S,0.110f*S,0.100f*S, 0.45f, 0.0f,
                    0.26f*S,0.19f*S, 0.22f*S,0.16f*S, 0.08f*S, -0.04f*S,
-                   0.08f*S, 0.0015f, 20.0f, 0.0f, -0.20f,
+                   0.08f*S, 0.0015f, 9.0f, 20.0f, 0.0f, -0.20f,
                    false, 160.0f, 0.60f, 0.35f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
-    // variant 6: 蜻蜓
+    // variant 6: 蜻蜓 (sizeBase=15)
     configs_[6] = {0.52f*S,0.044f*S,0.060f*S,0.036f*S, 4.0f, 0.0f,
                    0.54f*S,0.11f*S, 0.50f*S,0.10f*S, 0.50f*S, -0.30f*S,
-                   0.22f*S, 0.0015f, 30.0f, 0.0f, -0.20f,
+                   0.22f*S, 0.0015f, 15.0f, 30.0f, 0.0f, -0.20f,
                    false, 190.0f, 0.30f, 0.70f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
-    // variant 7: 豆娘
+    // variant 7: 豆娘 (sizeBase=13)
     configs_[7] = {0.46f*S,0.036f*S,0.048f*S,0.030f*S, 4.5f, 0.0f,
                    0.48f*S,0.07f*S, 0.44f*S,0.06f*S, 0.44f*S, -0.26f*S,
-                   0.20f*S, 0.0015f, 25.0f, 0.0f, -0.20f,
+                   0.20f*S, 0.0015f, 13.0f, 25.0f, 0.0f, -0.20f,
                    false, 170.0f, 0.35f, 0.60f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
-    // variant 8: 炫彩蝶
+    // variant 8: 炫彩蝶 (sizeBase=20)
     configs_[8] = {0.16f*S,0.0214f*S,0.028f*S,0.0234f*S, 1.0f, 0.0f,
                    0.48f*S,0.36f*S, 0.40f*S,0.30f*S, 0.18f*S, -0.18f*S,
-                   0.16f*S, 0.0015f, 6.0f, 1.0f, -0.20f,
-                   false, 280.0f, 0.90f, 0.60f,
+                   0.16f*S, 0.0015f, 20.0f, 6.0f, 1.0f, -0.20f,
+                   true, 280.0f, 0.90f, 0.60f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
-    // variant 9: 小精灵
+    // variant 9: 小精灵 (sizeBase=20)
     configs_[9] = {0.13f*S,0.0186f*S,0.0254f*S,0.020f*S, 0.9f, 0.0f,
                    0.40f*S,0.28f*S, 0.32f*S,0.22f*S, 0.16f*S, -0.16f*S,
-                   0.14f*S, 0.0015f, 6.0f, 1.0f, -0.20f,
+                   0.14f*S, 0.0015f, 20.0f, 6.0f, 1.0f, -0.20f,
                    false, 320.0f, 0.85f, 0.70f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
 }
@@ -228,6 +230,7 @@ bool InsectConfigManager::load(const char* path) {
                     path, err);
         return false;
     }
+    loadedPath_ = path;
 
     // 乘以全局缩放因子S (INI中的尺寸是相对值, 需要乘以scale)
     float S = global_.scale;
@@ -253,6 +256,23 @@ bool InsectConfigManager::load(const char* path) {
     loaded_ = true;
     std::printf("[insect_config] Loaded %s successfully (scale=%.4f)\n", path, S);
     return true;
+}
+
+uint64_t InsectConfigManager::iniContentHash(const char* path) {
+    const char* p = (path && path[0]) ? path : kInsectIniDebugPath;
+    FILE* fp = fopen(p, "rb");
+    if (!fp) return 0;
+    uint64_t h = 0xcbf29ce484222325ull; // FNV-1a 64bit offset basis
+    unsigned char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        for (size_t i = 0; i < n; i++) {
+            h ^= buf[i];
+            h *= 0x100000001b3ull;       // FNV prime
+        }
+    }
+    fclose(fp);
+    return h;
 }
 
 const InsectConfig& InsectConfigManager::get(int variant) const {

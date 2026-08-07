@@ -68,7 +68,10 @@ static constexpr int TEX_INSECT_BASE = 148;
 static constexpr int TEX_INSECT_COUNT = 10;
 // 0=闪蝶 1=凤蝶 2=粉蝶 3=斑蝶 4=蜜蜂 5=甲虫 6=蜻蜓 7=豆娘 8=炫彩发光蝶 9=小精灵
 
-static constexpr int TEX_COUNT   = 158;
+// Worley噪音纹理 (用于炫彩蝶流光UV动画)
+static constexpr int TEX_WORLEY_FLOW = 158;
+
+static constexpr int TEX_COUNT   = 159;
 
 // 真实植物名称表 (用于UI显示和测试)
 struct VariantName { const char* cn; const char* en; };

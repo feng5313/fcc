@@ -601,7 +601,6 @@ void main(){
     float flutterFreq = 2.0 + seedA * 3.0 + seedB * 2.0;
     float dynamicPress = speed * speed * 0.0002;
     float pitchNoise = perlin3D(vec3(seed*0.1, time*0.8, pos.y*0.008) + noiseOffset*0.01);
-    // 随机扰动: 周期性力矩突变 (模拟阵风冲击)
     float gustImpulse = perlin3D(vec3(seed*0.05, time*0.5, seed*0.3) + noiseOffset*0.02);
 
     float aeroTorquePitch = 0.0;
@@ -2928,6 +2927,7 @@ uniform vec2 uScreenSize;
 uniform int uCurrentType;
 uniform float uTime;
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
+uniform float uInsectDisplayMode; // 1=单粒子展示模式(头向上翅膀展平居中), 0=正式飞行(无影响)
 uniform vec4 uTypeVfx[17]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (含type16昆虫)
 uniform vec3 uLightDir;   // v40: 公共方向光照 (x=roll°, y=pitch°, z=strength)
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
@@ -3209,7 +3209,7 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         if(utag >= 2.25){
             float bobAmp;
             if(isv == 6 || isv == 7) bobAmp = 0.020;
-            else if(isv == 4) bobAmp = 0.060;
+            else if(isv == 4) bobAmp = 0.0;
             else if(isv == 5) bobAmp = 0.015;
             else bobAmp = 0.10;  // 蝶类: 大幅颠簸
             // 下扇时身体被推升 (用abs(sin)同步正向力)
@@ -3231,13 +3231,20 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
                 flapRange = 0.20f; flapMin = 0.10f;  // 甲虫: 鞘翅微开
                 flap01 = 0.3 + sin(uTime * 4.0 + phase) * 0.2;
             } else if(isv == 4){
-                flapRange = 1.4f; flapMin = -0.2f;  // 蜜蜂: -11°~+69°
+                flapRange = 0.25f; flapMin = -0.12f;  // 蜜蜂: 展平状态小幅高频振动 (~-7°~+7°)
             } else if(isv == 6 || isv == 7){
-                flapRange = 0.9f; flapMin = -0.15f;  // 蜻蜓/豆娘: -9°~+42°
+            } else if(isv == 8){
+                if(uInsectDisplayMode > 0.5){
+                    // 单粒子展示模式: 翅膀固定在近水平展开 (展示翅面渲染效果)
+                    flapRange = 0.34f; flapMin = -0.07f;
+                    flap01 = 0.28 + sin(uTime * 2.0 + phase) * 0.06;
+                } else {
+                    // 正式飞行: 大幅扇翅 (原逻辑)
+                    flapRange = 1.5f; flapMin = -0.25f;
+                }
             } else {
                 flapRange = 1.5f; flapMin = -0.25f;  // 蝶类: -14°~+72° (大幅扇翅)
             }
-            // 蜻蜓/豆娘: 前后翅反相位
             if((isv == 6 || isv == 7) && isHind){
                 flap01 = sin(sinPhase + 3.14159) * 0.5 + 0.5;
             }
@@ -3434,7 +3441,10 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         float velPitch = atan(fwd.y, max(fwdXZ, 0.001));
         float pitchH = velPitch;  // 基础: 跟随垂直速度
         // 蝶/蜂/甲虫(isv!=6,7): 头部45°朝上偏置
-        if(isv != 6 && isv != 7){
+        // 炫彩蝶展示模式: 头不抬起, 俯视正对(头向上翅膀展平)
+        if(isv == 8 && uInsectDisplayMode > 0.5){
+            pitchH += 0.0;  // 展示: 头正对相机
+        } else if(isv != 6 && isv != 7){
             pitchH += 0.7854;  // +45°: 头朝上
         }
         // 限制俯仰范围: ±60°(防止翻转)
@@ -3505,14 +3515,17 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         float b_z = rbit.y*csa + rbit.z*cca;
         rbit = vec3(rbit.x, b_y, b_z);
     }
+    // 炫彩蝶展示模式(uInsectDisplayMode=1): mesh质心居中补偿, 正式飞行(0)不受影响
+    // (头向上展平姿态下质心偏上偏右, 实测 mesh偏移 +0.28,+1.33)
+    if(uInsectDisplayMode > 0.5 && type == 16u){
+        int isvDisp = clamp(int(texIdxF_early) - 148, 0, 9);
+        if(isvDisp == 8){
+            rp.xy += vec2(0.28, 1.33);
+        }
+    }
     vNormalVS = rn;
     vTangentVS = rtan;
     vBitangentVS = rbit;
-    // vLocalPos: 非体积粒子在投影块中设置为视图空间坐标(Phase1)
-    vSplash = splashW;
-    vVel = pVel;
-    vSeed = seed;
-    vAge = clamp(1.0 - vLifeRatio, 0.0, 1.0);
     vInitLife = initLife;
     vImpact = length(impactDir) > 0.01 ? normalize(impactDir) : vec2(0.0);
     vImpactStr = impactStr;
@@ -5549,20 +5562,22 @@ void main(){
         // === 翅膀: v30 mega-texture (6张PNG原样拼接256x512) ===
         float wingFu = fract(utag);
         bool isHindWing = (utag >= 1.0);
-        bool useEmbeddedLayout = (isv==1 || isv==2 || isv==3);
+        // isv 0/1/2/3/8 都用mega-texture (闪蝶/炫彩蝶共用粉蝶贴图区域)
+        bool useEmbeddedLayout = (isv==0 || isv==1 || isv==2 || isv==3 || isv==8);
         vec2 wingUV = vec2(wingFu, vUV.y);
         vec4 tc = vec4(1.0);
-        // 粉蝶(150)/斑蝶(151)共用凤蝶(149)的mega-texture slot
-        int sampleTexIdx = (vTexIdx==150||vTexIdx==151) ? 149 : vTexIdx;
+        // 闪蝶(148)/粉蝶(150)/斑蝶(151)/炫彩蝶(156)都从凤蝶(149)的mega-texture采样
+        int sampleTexIdx = (vTexIdx==148||vTexIdx==150||vTexIdx==151||vTexIdx==156) ? 149 : vTexIdx;
         if(useEmbeddedLayout) {
-            // mega-texture UV rects (hardcoded per species+wing)
-            // v36: 内缩0.5像素, 避免线性插值采样到相邻翅膀区域
+            // mega-texture UV rects
             float hpx = 0.5/256.0, hpy = 0.5/512.0;
             vec4 wr;
-            if(isv==1) { // swallow
+            // isv 0(闪蝶)和8(炫彩蝶)使用粉蝶(isv==2)的贴图区域
+            int uvSv = (isv==0 || isv==8) ? 2 : isv;
+            if(uvSv==1) { // swallow
                 if(isHindWing) wr = vec4(0.0+hpx, 0.0+hpy, 117.0/256.0-hpx, 170.0/512.0-hpy);
                 else           wr = vec4(117.0/256.0+hpx, 0.0+hpy, 241.0/256.0-hpx, 120.0/512.0-hpy);
-            } else if(isv==2) { // pierid
+            } else if(uvSv==2) { // pierid (also morpho/glowWing)
                 if(isHindWing) wr = vec4(128.0/256.0+hpx, 170.0/512.0+hpy, 1.0-hpx, 279.0/512.0-hpy);
                 else           wr = vec4(128.0/256.0+hpx, 285.0/512.0+hpy, 1.0-hpx, 365.0/512.0-hpy);
             } else { // monarch
@@ -5584,113 +5599,161 @@ void main(){
         if(a < 0.005) discard;
         float wingU = wingFu;
         vec3 col;
-          if(vAtlasColor != 0){
-            // v21: 贴图直通 + 强对比度 + 结构色 + 深度光照
+        // ====================================================================
+        // 闪蝶(isv==0): 蓝色金属结构色 + 强绿色菲涅耳
+        // ====================================================================
+        if(isv == 0){
+            col = tc.rgb; // 粉蝶贴图作为亮度分布参考
+            float lum = dot(col, vec3(0.299, 0.587, 0.114));
+            // 用贴图亮度调制金属蓝
+            vec3 morphoBase = vec3(0.08, 0.32, 0.62) * (0.6 + lum * 0.8);
+            // 菲涅耳: 边缘强绿色高光 (闪蝶标志)
+            float fresnel = pow(abs(vUV.y - 0.5) * 2.0, 2.5);
+            vec3 fresnelColor = vec3(0.10, 0.85, 0.45); // 高强度绿色菲涅耳
+            morphoBase += fresnelColor * fresnel * 0.7;
+            // 中轴蓝色反光带
+            float centerHi = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 1.5);
+            morphoBase += vec3(0.05, 0.15, 0.35) * centerHi * 0.5;
+            // 翅尖渐亮
+            float tipGlow = smoothstep(0.3, 0.9, wingU);
+            morphoBase += vec3(0.02, 0.08, 0.15) * tipGlow * centerHi * 0.4;
+            col = morphoBase;
+        }
+        // ====================================================================
+        // 炫彩蝶(isv==8): 虚幻炫彩 — 流动彩虹+脉冲发光+自定义色相
+        // ====================================================================
+        else if(isv == 8){
+            // 炫彩蝶: 紫色发光翅面 + worley流光UV动画 + 翅脉细节 + 边缘增亮50%
+            // v47fix: 纹理细节必须可见(非纯色面片) — 用纹理亮度调制明暗产生翅脉/鳞片
+            vec3 texCol = tc.rgb;
+            float lum = dot(texCol, vec3(0.299, 0.587, 0.114));
+            float texDetail = lum;  // 纹理明暗细节 0~1
+            // 用户自定义色相 (vColor 已含 hue/lit 转换)
+            vec3 userCol = vColor.rgb;
+            float userMax = max(userCol.r, max(userCol.g, userCol.b));
+            float userMin = min(userCol.r, min(userCol.g, userCol.b));
+            float userH = 0.0;
+            if(userMax - userMin > 0.001){
+                float d = userMax - userMin;
+                if(userMax == userCol.r) userH = mod((userCol.g-userCol.b)/d, 6.0);
+                else if(userMax == userCol.g) userH = (userCol.b-userCol.r)/d + 2.0;
+                else userH = (userCol.r-userCol.g)/d + 4.0;
+                userH /= 6.0;
+            }
+            float span = abs(vUV.y - 0.5) * 2.0;
+
+            // === worley流光: 双层UV动画, 从atlas slot 158采样 ===
+            vec4 worleySlot = uAtlasUVs[158];
+            vec2 wuv1 = vec2(wingU * 3.0 + uTime * 0.15, vUV.y * 3.0 - uTime * 0.10);
+            vec2 auv1 = mix(worleySlot.xy, worleySlot.zw, fract(wuv1));
+            vec3 wn1 = texture(uTextureAtlas, auv1).rgb;
+            vec2 wuv2 = vec2(wingU * 5.0 - uTime * 0.12, vUV.y * 2.0 + uTime * 0.08);
+            vec2 auv2 = mix(worleySlot.xy, worleySlot.zw, fract(wuv2));
+            vec3 wn2 = texture(uTextureAtlas, auv2).rgb;
+            float flow1 = pow(1.0 - wn1.r, 1.5);
+            float flow2 = pow(1.0 - wn2.r, 1.5);
+            float flow = clamp(flow1 * 0.6 + flow2 * 0.4, 0.0, 1.0);
+            flow *= (0.6 + wn1.g * 0.8);
+
+            // === 色相流动: 用户色相 + worley B通道驱动偏移 ===
+            float hueShift = wn1.b * 0.08 + sin(uTime * 0.4 + wingU * 6.28) * 0.04;
+            float hue1 = mod(userH + hueShift + 1.0, 1.0);
+            float hue2 = mod(userH - hueShift * 0.7 + 0.5, 1.0);
+
+            // 基色(谷底): 饱和紫色 (fshsl参数顺序=(h,亮度,饱和度), 亮度适中/饱和度高 → 不是淡白!)
+            vec3 baseCol = fshsl(hue1, 0.48 + texDetail * 0.12, 0.85);
+            // 流光色(峰): 高饱和亮色
+            vec3 flowCol = fshsl(hue2, 0.60 + flow * 0.15, 0.92);
+            // 翅面 = lerp(紫底→流光斑) 而非 additive, 保持谷底有暗部
+            col = mix(baseCol, flowCol, flow * 0.55);
+
+            // 翅根暗化: 根部0.30x → 翅尖1.0x, 径向亮度梯度
+            float rootDark = smoothstep(0.0, 0.25, wingU);
+            col *= mix(0.30, 1.0, rootDark);
+
+            // 纹理细节叠加: 亮部提亮/暗部压暗 → 翅脉鳞片图案可见
+            col *= (0.82 + texDetail * 0.36);
+
+            // 边缘增亮50%: 翅尖+外缘显著增亮 (中心≈0.85x, 翅尖外缘≈1.35x)
+            float edgeBoost = smoothstep(0.25, 0.95, wingU) * (0.35 + span * 0.65);
+            col *= (0.85 + edgeBoost * 0.65);
+
+            // HDR发光: 仅worley峰值处局部高光(少数像素突破1.0)
+            float glowStr = max(vGlow, 0.0);
+            col += flowCol * pow(flow, 2.5) * 0.50 * glowStr;
+
+            // 翅尖+外缘炫光溢出(仅最边缘)
+            float edgeGlow = smoothstep(0.55, 1.0, wingU) * smoothstep(0.5, 1.0, span);
+            col += flowCol * edgeGlow * (0.20 + glowStr * 0.35);
+        }
+        // ====================================================================
+        // 其他昆虫: 原有逻辑 (贴图直通 或 自定义颜色)
+        // ====================================================================
+        else if(vAtlasColor != 0){
             col = tc.rgb;
-            // 对比度增强 (消除"塑料平涂"感)
-             float lum = dot(col, vec3(0.299, 0.587, 0.114));
-              col = mix(vec3(lum), col, 1.03);  // v23: 饱和度+3% (保持贴图原色)
-              col = (col - 0.5) * 1.02 + 0.5;   // v23: 对比度+2%
-             col = clamp(col, 0.0, 1.0);
-             // 翅根暗化 → 翅尖亮 (3D深度感)
-             float rootDark = smoothstep(0.0, 0.15, wingU);
-             col *= (0.75 + rootDark * 0.25);
-             // v43: 去掉硬编码伪光照lit — 由vLight统一控制亮度
-             // 中心亮边缘暗的微弱效果保留(不作为主要亮度来源)
-             float lit = mix(0.95, 1.05, (1.0 - abs(vUV.y - 0.5)) * (0.5 + wingU * 0.5));
-             col *= lit;
+            float lum = dot(col, vec3(0.299, 0.587, 0.114));
+            col = mix(vec3(lum), col, 1.03);
+            col = (col - 0.5) * 1.02 + 0.5;
+            col = clamp(col, 0.0, 1.0);
+            float rootDark = smoothstep(0.0, 0.15, wingU);
+            col *= (0.75 + rootDark * 0.25);
+            float lit = mix(0.95, 1.05, (1.0 - abs(vUV.y - 0.5)) * (0.5 + wingU * 0.5));
+            col *= lit;
             bool isTransparent = (isv==4 || isv==6 || isv==7);
             if(isTransparent){
-             float edgeFade = pow(abs(vUV.y - 0.5) * 2.0, 3.0);
-              col += vec3(0.20, 0.25, 0.30) * edgeFade * 0.15;
+                float edgeFade = pow(abs(vUV.y - 0.5) * 2.0, 3.0);
+                col += vec3(0.20, 0.25, 0.30) * edgeFade * 0.15;
             }
-              // 闪蝶(isv==0): 结构色虹彩 — 强Fresnel金属光泽
-              if(isv == 0){
-               // Fresnel: 边缘色相偏移(青→紫) 模拟结构色角度依赖
-               float fresnel = pow(abs(vUV.y - 0.5) * 2.0, 3.0);
-               col.r *= 0.90 + fresnel * 0.25;
-               col.g *= 0.92 + fresnel * 0.05;
-               col.b *= 0.98 - fresnel * 0.08;
-               // 中轴强高光: 金属蓝反光带 (闪蝶标志)
-               float centerHi = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 1.8);
-               col += vec3(0.05, 0.12, 0.25) * centerHi * 0.45;
-               // 翅尖更亮 (结构色在翅尖最显著)
-               float tipGlow = smoothstep(0.3, 0.9, wingU);
-               col += vec3(0.02, 0.06, 0.12) * tipGlow * centerHi * 0.3;
-              }
-            // 甲虫(isv==5): 金属光泽
-            if(isv == 5){
-             float metalGloss = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 3.0);
-             col += vec3(0.15, 0.20, 0.12) * metalGloss * 0.4;
+            if(isv == 5){ // 甲虫金属光泽
+                float metalGloss = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 3.0);
+                col += vec3(0.15, 0.20, 0.12) * metalGloss * 0.4;
             }
-             if(vGlow > 0.01){
-               col += tc.rgb * vGlow * 0.8;
-               col += vec3(vGlow * 0.15);
-             }
-          } else {
-           // 自定义颜色模式 — 风主要求: 只改色相和透明度!
-           // 保留贴图的饱和度(S)和明度(V), 只替换色相(H)为用户选的色相
-           float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-           // 提取用户色相: vColor是HSL转换后的RGB, 从中提取色相
-           vec3 userC = vColor.rgb;
-           float userMax = max(userC.r, max(userC.g, userC.b));
-           float userMin = min(userC.r, min(userC.g, userC.b));
-           float userH = 0.0;
-           if(userMax - userMin > 0.001){
-               float d = userMax - userMin;
-               if(userMax == userC.r) userH = mod((userC.g-userC.b)/d, 6.0);
-               else if(userMax == userC.g) userH = (userC.b-userC.r)/d + 2.0;
-               else userH = (userC.r-userC.g)/d + 4.0;
-               userH /= 6.0;
-           }
-           // 提取贴图饱和度和明度
-           float texMax = max(tc.r, max(tc.g, tc.b));
-           float texMin = min(tc.r, min(tc.g, tc.b));
-           float texV = texMax;
-           float texS = (texMax > 0.001) ? (texMax - texMin) / texMax : 0.0;
-           // 用贴图的S/V + 用户的色相重建RGB
-           float C2 = texV * texS;
-           float X2 = C2 * (1.0 - abs(mod(userH * 6.0, 2.0) - 1.0));
-           float M2 = texV - C2 * 0.5;
-           vec3 hsvCol;
-           if(userH < 1.0/6.0)       hsvCol = vec3(C2+M2, X2+M2, M2);
-           else if(userH < 2.0/6.0)  hsvCol = vec3(X2+M2, C2+M2, M2);
-           else if(userH < 3.0/6.0)  hsvCol = vec3(M2, C2+M2, X2+M2);
-           else if(userH < 4.0/6.0)  hsvCol = vec3(M2, X2+M2, C2+M2);
-           else if(userH < 5.0/6.0)  hsvCol = vec3(X2+M2, M2, C2+M2);
-           else                       hsvCol = vec3(C2+M2, M2, X2+M2);
-           col = hsvCol;
-            if(vGlow > 0.01){
-             col += vColor.rgb * vGlow * 0.3;
+        } else {
+            // 自定义颜色模式: 提取贴图亮度, 用用户色相重建
+            float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+            vec3 userC = vColor.rgb;
+            float userMax = max(userC.r, max(userC.g, userC.b));
+            float userMin = min(userC.r, min(userC.g, userC.b));
+            float userH = 0.0;
+            if(userMax - userMin > 0.001){
+                float d = userMax - userMin;
+                if(userMax == userC.r) userH = mod((userC.g-userC.b)/d, 6.0);
+                else if(userMax == userC.g) userH = (userC.b-userC.r)/d + 2.0;
+                else userH = (userC.r-userC.g)/d + 4.0;
+                userH /= 6.0;
             }
-           }
-       // === 炫彩发光蝶(isv==8): 循环worley发光光影 ===
-       if(isv == 8){
-        float wf1 = worleyCycleSample(wingUV, uTime, 8.0, 1.0);
-        float glowPattern = 1.0 - smoothstep(0.0, 0.35, wf1);
-        float hue = mod(wf1 * 360.0 + uTime * 40.0, 360.0) / 360.0;
-        vec3 glowCol = fshsl(hue, 0.9, 0.6) * glowPattern;
-        col += glowCol;
-       }
-         // === Per-pixel normal map params ===
-         // nFreq: 噪声频率. 蝴蝶鳞片极细密, 需要60-100; 之前25-35产生"大鱼鳞"效果
-         float nFreq=120.0, nStr=1.0, rough=0.45, metal=0.0, spec=0.3;
-         if(vAtlasColor != 0){
-          if(isv==0){ rough=0.25; metal=0.6; spec=0.6; nFreq=160.0; }   // Morpho: 半金属虹彩, 极密鳞片
-          else if(isv==5){ rough=0.22; metal=0.6; spec=0.6; nFreq=100.0; } // Beetle: 半金属壳(较光滑)
-          else if(isv==6||isv==7){ rough=0.30; spec=0.5; nFreq=140.0; } // Dragonfly/Damsel: 光滑膜翅, 细密翅脉
-          else if(isv==4){ rough=0.45; spec=0.25; nFreq=110.0; }       // Bee: 粗糙但鳞片细
-          else if(isv==8||isv==9){ rough=0.35; nFreq=150.0; }         // Fantasy: 密鳞片
-          else { nFreq=140.0; }                                         // 其他蝶类: 细密鳞片
-         } else { spec=0.15; rough=0.55; nFreq=120.0; }
-       col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
-        if(vGlow > 0.01){
-         col += tc.rgb * vGlow * 1.2;
-         col += vec3(vGlow * 0.25);
+            // 强制高饱和度 + 贴图亮度调制
+            col = fshsl(userH, 0.8, 0.35 + texLum * 0.5);
         }
-       if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
-       fragColor = vec4(col*a, a);
-       return;
+        // === Per-pixel normal map params ===
+        float nFreq=120.0, nStr=1.0, rough=0.45, metal=0.0, spec=0.3;
+        if(isv==0){ rough=0.20; metal=0.7; spec=0.7; nFreq=160.0; }
+        else if(isv==5){ rough=0.22; metal=0.6; spec=0.6; nFreq=100.0; }
+        else if(isv==6||isv==7){ rough=0.30; spec=0.5; nFreq=140.0; }
+        else if(isv==4){ rough=0.45; spec=0.25; nFreq=110.0; }
+        else if(isv==8){ rough=0.15; metal=0.3; spec=0.8; nFreq=150.0; }
+        else if(isv==9){ rough=0.35; nFreq=150.0; }
+        else if(vAtlasColor != 0) { nFreq=140.0; }
+        else { spec=0.15; rough=0.55; nFreq=120.0; }
+        // 闪蝶/炫彩蝶: 保存ue5ShadeMesh前的色相, 光照后恢复色相
+        vec3 preShadeCol = (isv==0 || isv==8) ? col : vec3(0.0);
+        float preShadeMax = max(preShadeCol.r, max(preShadeCol.g, preShadeCol.b));
+        col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
+        if(isv==0 || isv==8){
+            // ue5ShadeMesh提供光照调制(明暗), 但保持我们设定的色相
+            float postLum = dot(col, vec3(0.299, 0.587, 0.114));
+            float preLum = max(dot(preShadeCol, vec3(0.299, 0.587, 0.114)), 0.001);
+            float lightScale = clamp(postLum / preLum, 0.3, 1.8);
+            col = preShadeCol * lightScale;
+        }
+        // 发光: 只对非闪蝶/非炫彩蝶在此统一处理 (它们已各自处理发光)
+        if(vGlow > 0.01 && isv != 0 && isv != 8){
+            col *= (1.0 + vGlow * 0.5); // 乘法提亮, 保持色相
+        }
+        if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
+        col = clamp(col, 0.0, 1.5);
+        fragColor = vec4(col*a, a);
+        return;
       } else if(utag >= 5.0) {
        // === 身体: 程序化着色 (深色+体节+毛绒+头胸腹区分+高光) ===
        float bodyPos = clamp(utag - 5.0, 0.0, 1.0); // 0=头部, 0.5=胸部, 1=尾端

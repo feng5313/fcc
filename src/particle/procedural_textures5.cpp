@@ -37,6 +37,7 @@ static Texture makeTex(int w, int h) {
 static float clampf(float v, float lo, float hi){ return v<lo?lo:(v>hi?hi:v); }
 static float smoothstepT(float t) { t = clampf(t, 0.0f, 1.0f); return t * t * (3 - 2 * t); }
 static float smoothstepT(float a, float b, float x) { float t = clampf((x - a) / (b - a + 1e-6f), 0.0f, 1.0f); return t * t * (3 - 2 * t); }
+static float quinticT(float t) { t = clampf(t, 0.0f, 1.0f); return t*t*t*(t*(t*6.0f-15.0f)+10.0f); }
 static float mixf(float a, float b, float t) { return a * (1.0f - t) + b * t; }
 
 static void setPx(Texture& t, int x, int y, float r, float g, float b, float a) {
@@ -73,148 +74,94 @@ struct NP {
 };
 
 // ============================================================================
-// 贝塞尔曲线评估 (7控制点, 6阶)
-// 控制点由Python曲线拟合从真实昆虫照片提取
+// 翅膀形状函数 — 完全重写, 严格按风主规格
 // ============================================================================
-static float bezier7(float t, float c0, float c1, float c2, float c3, float c4, float c5, float c6) {
-    float u = 1.0f - t;
-    float u2=u*u, u3=u2*u, t2=t*t, t3=t2*t;
-    float u4=u3*u, u5=u4*u, t4=t3*t, t5=t4*t;
-    float u6=u5*u, t6=t5*t;
-    return c0*u6 + 6.0f*c1*u5*t + 15.0f*c2*u4*t2 + 20.0f*c3*u3*t3
-         + 15.0f*c4*u2*t4 + 6.0f*c5*u*t5 + c6*t6;
-}
+// 坐标系:
+//   ux: 0=翅根(身体附着处) → 1=翅尖
+//   uy: 0=下边缘(后缘) → 1=上边缘(前缘), 0.5=翅膀中轴
+//
+// 风主精确规格:
+//   1. 翅根端口: 半圆, 直径=maxW/3 (半径=maxW/6) — 与翅尖相同
+//   2. 上边缘(前缘): 从翅根半圆顶到翅尖半圆顶, 一条直线
+//   3. 下边缘(后缘): 从翅根弧形膨胀, 在ux=0.25处达到最宽; 0.25→1直线收缩
+//   4. 在ux=0.25处: 上半宽+下半宽 = maxW
+//   5. 翅尖端口: 圆弧形过渡 (椭圆方程, sqrt曲线)
+//   6. 上下非对称: 上30%/下70%
+//   7. 全程凸出, 无内凹, 无尖角
+// ============================================================================
 
-// v21: 非对称翅膀形状 — 前缘(uy>0.5)和后缘(uy<0.5)分别用独立半宽
-// 真实蝴蝶: 前缘(costa)近直线, 后缘弧形 → 上下不对称
-static float wingShape(float ux, float uy,
-    float lw0, float lw1, float lw2, float lw3, float lw4, float lw5, float lw6,
-    float tw0, float tw1, float tw2, float tw3, float tw4, float tw5, float tw6
-) {
-    if (ux < 0 || ux > 1) return 0;
-    float hw;
-    if (uy >= 0.5f) {
-        hw = bezier7(ux, lw0,lw1,lw2,lw3,lw4,lw5,lw6);
+static float wingAlpha(float ux, float uy, float maxW) {
+    if (ux < 0.0f || ux > 1.0f) return 0;
+
+    const float peakUx = 0.25f;
+
+    // ---- 椭圆轮廓: 分段椭圆, 峰值在peakUx ----
+    // sqrt(1-(1-t)^2)保证端部圆弧形(非尖刺非标准半圆)
+    float halfWidth;
+    if (ux <= peakUx) {
+        float t = ux / peakUx;  // 0→1
+        float oneMinusT = 1.0f - t;
+        halfWidth = sqrtf(std::max(0.0f, 1.0f - oneMinusT * oneMinusT)) * maxW * 0.5f;
     } else {
-        hw = bezier7(ux, tw0,tw1,tw2,tw3,tw4,tw5,tw6);
+        float t = (ux - peakUx) / (1.0f - peakUx);  // 0→1
+        halfWidth = sqrtf(std::max(0.0f, 1.0f - t * t)) * maxW * 0.5f;
     }
-    hw = std::max(hw, 0.002f);
-    hw = std::min(hw, 0.49f);
-    float d = fabsf(uy - 0.5f) / hw;
-    if (d > 1) return 0;
-    return sqrtf(1 - d*d);
+
+    // ---- 上下非对称分配 ----
+    // upperFrac大=弧线侧(后缘), lowerFrac小=直线侧(前缘)
+    // 在贴图中uy<0.5=直线侧(靠近头部), uy>0.5=弧线侧(靠近尾部)
+    const float upperFrac = 0.70f;  // uy>0.5侧: 弧线(后缘)
+    const float lowerFrac = 0.30f;  // uy<0.5侧: 直线(前缘)
+    float upperHW = halfWidth * upperFrac * 2.0f;
+    float lowerHW = halfWidth * lowerFrac * 2.0f;
+
+    // ---- 中轴居中 ----
+    float peakUpperHW = maxW * 0.5f * upperFrac * 2.0f;
+    float peakLowerHW = maxW * 0.5f * lowerFrac * 2.0f;
+    float midY = (1.0f + peakLowerHW - peakUpperHW) * 0.5f;
+    float upperUy = midY + upperHW;
+    float lowerUy = midY - lowerHW;
+
+    // ---- 抗锯齿 ----
+    const float aa = 0.7f / 128.0f;
+    if (uy > upperUy + aa || uy < lowerUy - aa) return 0;
+    if (uy <= upperUy - aa && uy >= lowerUy + aa) return 1.0f;
+    if (uy > upperUy) return clampf((upperUy + aa - uy) / (2.0f * aa), 0.0f, 1.0f);
+    return clampf((uy - lowerUy + aa) / (2.0f * aa), 0.0f, 1.0f);
 }
 
-// ============================================================================
-// 每种昆虫独立的翅膀轮廓函数: 返回alpha [0,1]
-// ux: 0=翅根 1=翅尖, uy: 0=后缘 1=前缘
-// 控制点数据来源: fit_wing_curves_v4.py 从真实昆虫照片贝塞尔曲线拟合
-// ============================================================================
+// --- 每种昆虫的翅膀形状 ---
+// maxW = 最宽处总宽 (在[0,1]UV空间中的比例)
 
-// 闪蝶 (variant 0): 参照闪蝶.jpeg — 大圆翅, 宽阔, 翅缘波浪
-// 前缘: 中段最宽, 翅尖圆; 后缘: 中段凸出, 基部到末端渐缩
-static float shapeMorpho(float ux, float uy) {
-    return wingShape(ux, uy,
-        // 前缘半宽 (uy>0.5): 基部窄→中段宽→翅尖收
-        0.02f, 0.38f, 0.44f, 0.43f, 0.40f, 0.30f, 0.0f,
-        // 后缘半宽 (uy<0.5): 更弯曲, 中段更凸
-        0.02f, 0.34f, 0.40f, 0.38f, 0.34f, 0.24f, 0.0f);
+static float shapeMorpho(float ux, float uy) {       // 闪蝶: 大型蝶, 宽翅膀
+    return wingAlpha(ux, uy, 0.90f);
 }
-
-// 凤蝶 (variant 1): 参照凤蝶.jpeg — 三角翅+尾突
-// 前缘: 近直线(costa), 翅尖尖; 后缘: 弧形
-static float shapeSwallowtail(float ux, float uy) {
-    float base = wingShape(ux, uy,
-        // 前缘: 较直, 翅尖尖锐
-        0.02f, 0.34f, 0.33f, 0.28f, 0.22f, 0.10f, 0.0f,
-        // 后缘: 弧形, 中段最宽
-        0.02f, 0.30f, 0.32f, 0.28f, 0.22f, 0.12f, 0.0f);
-    // 尾突: 后翅末端细长突出
-    float tail = 0;
-    if (ux > 0.75f && uy < 0.28f) {
-        float td = fabsf(uy - 0.10f);
-        float tw = 0.035f * (1.0f - (ux-0.75f)/0.25f*0.4f);
-        if (td < tw) tail = sqrtf(1-(td/tw)*(td/tw)) * 0.55f;
-    }
-    return std::max(base, tail);
+static float shapeSwallowtail(float ux, float uy) {   // 凤蝶: 中大型蝶
+    return wingAlpha(ux, uy, 0.72f);
 }
-
-// 粉蝶 (variant 2): 参照粉蝶.png — 圆三角翅
-static float shapePierid(float ux, float uy) {
-    return wingShape(ux, uy,
-        // 前缘: 中等宽度, 翅尖略尖
-        0.02f, 0.34f, 0.36f, 0.33f, 0.28f, 0.16f, 0.0f,
-        // 后缘: 弧形
-        0.02f, 0.32f, 0.34f, 0.32f, 0.27f, 0.16f, 0.0f);
+static float shapePierid(float ux, float uy) {        // 粉蝶: 中型蝶
+    return wingAlpha(ux, uy, 0.78f);
 }
-
-// 斑蝶 (variant 3): 参照斑蝶.jpeg — 宽翅, 翅尖略尖
-static float shapeMonarch(float ux, float uy) {
-    return wingShape(ux, uy,
-        // 前缘: 宽, 翅尖角度化
-        0.02f, 0.36f, 0.40f, 0.37f, 0.31f, 0.18f, 0.0f,
-        // 后缘: 宽弧
-        0.02f, 0.34f, 0.38f, 0.35f, 0.29f, 0.17f, 0.0f);
+static float shapeMonarch(float ux, float uy) {       // 斑蝶: 大型蝶
+    return wingAlpha(ux, uy, 0.85f);
 }
-
-// 蜜蜂 (variant 4): 参照蜜蜂.jpeg — 短小窄翅
-static float shapeBee(float ux, float uy) {
-    return wingShape(ux, uy,
-        0.02f, 0.26f, 0.24f, 0.19f, 0.14f, 0.07f, 0.0f,
-        0.02f, 0.28f, 0.26f, 0.21f, 0.15f, 0.08f, 0.0f);
+static float shapeBee(float ux, float uy) {           // 蜜蜂: 窄翅
+    return wingAlpha(ux, uy, 0.55f);
 }
-
-// 甲虫鞘翅 (variant 5): 椭圆, 前端宽后端收
-static float shapeBeetle(float ux, float uy) {
-    if (ux<0||ux>1) return 0;
-    float w = sinf(ux*3.14159f) * 0.30f; // 确保ux=1时w=0, 消除垂直切边
-    if (ux < 0.08f) w *= ux/0.08f * 0.5f + 0.5f;
-    float d = (uy-0.5f) / (w + 1e-6f);
-    if (fabsf(d)>1) return 0;
-    return sqrtf(1-d*d*0.95f);
+static float shapeBeetle(float ux, float uy) {        // 甲虫(鞘翅: 较窄椭圆)
+    return wingAlpha(ux, uy, 0.48f);
 }
-
-// 蜻蜓 (variant 6): 细长窄翅 — 非对称
-static float shapeDragonfly(float ux, float uy) {
-    return wingShape(ux, uy,
-        0.02f, 0.15f, 0.18f, 0.16f, 0.12f, 0.06f, 0.0f,
-        0.02f, 0.17f, 0.18f, 0.15f, 0.11f, 0.06f, 0.0f);
+static float shapeDragonfly(float ux, float uy) {     // 蜻蜓: 极窄长翅
+    return wingAlpha(ux, uy, 0.40f);
 }
-
-// 豆娘 (variant 7): 比蜻蜓更细
-static float shapeDamselfly(float ux, float uy) {
-    if (ux<0||ux>1) return 0;
-    float w = sinf(ux*3.14159f) * 0.10f;
-    float d = (uy-0.5f) / (w + 1e-6f);
-    if (fabsf(d)>1) return 0;
-    return sqrtf(1-d*d);
+static float shapeDamselfly(float ux, float uy) {     // 豆娘: 极窄长翅
+    return wingAlpha(ux, uy, 0.35f);
 }
-
-// 炫彩发光蝶 (variant 8): 大翅
-static float shapeFantasy(float ux, float uy) {
-    if (ux<0||ux>1) return 0;
-    float w = sinf(ux*3.14159f) * (1-ux*0.18f);
-    w *= 0.36f; // v10: 限制宽度
-    float ctr = 0.5f + ux*0.04f;
-    float d = (uy-ctr)/(w+1e-6f);
-    if (fabsf(d)>1) return 0;
-    return sqrtf(1-d*d);
+static float shapeFantasy(float ux, float uy) {       // 炫彩蝶: 大型宽翅
+    return wingAlpha(ux, uy, 0.88f);
 }
-
-// 小精灵 (variant 9): 翅膀分叉
-static float shapePixie(float ux, float uy) {
-    if (ux<0||ux>1) return 0;
-    float w = sinf(ux*3.14159f) * 0.32f;
-    float gap = 0;
-    if (ux > 0.4f) {
-        float gapW = 0.06f * smoothstepT((ux-0.4f)/0.3f);
-        float dist = fabsf(uy - 0.5f);
-        if (dist < gapW) gap = (1 - dist/gapW) * 0.5f;
-    }
-    float d = (uy-0.5f)/(w+1e-6f);
-    if (fabsf(d)>1) return 0;
-    float cov = sqrtf(1-d*d);
-    return std::max(0.0f, cov - gap);
+static float shapePixie(float ux, float uy) {         // 小精灵: 中等翅
+    return wingAlpha(ux, uy, 0.68f);
 }
 
 // ============================================================================
@@ -853,26 +800,16 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
                 a *= (0.15f + basalF * 0.40f + wingD * 0.25f);
 
             } else if (variant == 5) { // ── 甲虫 v20: 金属虹彩鞘翅 (镜像对称) ──
-                // 真实甲虫鞘翅: 金属色, 中线高光, 纵沟纹, 色彩沿体长变化
+                // 真实甲虫鞘翅: 金属色, 色彩沿体长变化
                 // 色相: 从绿(140°)到铜紫(300°)沿翅长渐变
                 float hueShift = npSym.r01(4, 7) * 40.0f + ux * 80.0f;
                 float baseHue = 140.0f + hueShift;
                 float br, bg, bb;
-                hsv2rgb(baseHue, 0.68f, 0.15f + wingD * 0.28f, br, bg, bb);
+                hsv2rgb(baseHue, 0.68f, 0.35f + wingD * 0.30f, br, bg, bb);
                 r = br; g = bg; b = bb;
-                // 中线高光带 (鞘翅脊线)
-                float metalBand = pow(1.0f - muy, 1.8f);
-                float spec = metalBand * (0.55f + npSym.r02(10, 4) * 0.45f);
-                r += spec * 0.35f; g += spec * 0.45f; b += spec * 0.25f;
-                // 纵沟纹 (鞘翅行间刻点)
-                float grooveFreq = 16.0f;
-                float groove = sinf((1.0f - muy) * 3.14159f * grooveFreq + ux * 0.8f) * 0.5f + 0.5f;
-                float dotp = pow(groove, 6.0f);
-                r *= 0.60f + dotp * 0.40f; g *= 0.60f + dotp * 0.40f; b *= 0.60f + dotp * 0.40f;
                 // 鳞片微纹理
                 float sc2 = scaleTexture(ux, uy, npSym, 5);
                 r *= sc2; g *= sc2; b *= sc2;
-                if (ux < 0.04f) { r *= 0.10f; g *= 0.10f; b *= 0.10f; }
                 a *= 0.98f;
 
             } else if (variant == 6) { // ── 蜻蜓 v20: 精细多边形翅脉+翅痣 (镜像对称) ──
@@ -1000,6 +937,31 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
             }
 
             if (a > 0.008f) setPx(t, px, py, r, g, b, a);
+        }
+    }
+    return t;
+}
+
+// ============================================================================
+// generateWorleyFlow — Worley流光噪音纹理 (无缝平铺, 供炫彩蝶UV动画)
+// R=F1(最近特征点距离), G=F2-F1(细胞壁), B=方向梯度, A=1
+// 使用voronoi2DTiled确保无缝平铺
+// ============================================================================
+Texture generateWorleyFlow(int width, int height) {
+    Texture t = makeTex(width, height);
+    // 网格密度: 8x8细胞 → 每细胞约16px, 适合128px纹理
+    const int gridN = 8;
+    for (int py = 0; py < height; py++) {
+        for (int px = 0; px < width; px++) {
+            float u = (float)px / width * gridN;
+            float v = (float)py / height * gridN;
+            VoronoiResult vor = voronoi2DTiled(u, v, gridN, 42, 0.85f);
+            float f1 = clampf(vor.f1 / 1.2f, 0.0f, 1.0f);     // 归一化
+            float edge = clampf(vor.edge / 0.8f, 0.0f, 1.0f); // 细胞壁强度
+            // 方向梯度: 用cellX/cellY编码方向 (供shader做各向异性流光)
+            float dirX = vor.cellX - floorf(vor.cellX);
+            float dirY = vor.cellY - floorf(vor.cellY);
+            setPx(t, px, py, f1, edge, (dirX + 1.0f) * 0.5f, 1.0f);
         }
     }
     return t;

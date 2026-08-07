@@ -16,8 +16,16 @@
 // ============================================================================
 
 #include <string>
+#include <cstdint> // uint64_t (iniContentHash)
 
 namespace particles {
+
+// ============================================================================
+// 调试配置路径: 硬编码源码目录 res/insects.ini
+// 该文件仅用于开发调试 (调试完成后参数写回代码硬编码默认值, 发布版不含此文件)
+// ============================================================================
+inline const char* kInsectIniDebugPath =
+    "D:\\work\\fcc\\.peng\\insect\\res\\insects.ini";
 
 // ============================================================================
 // 单个昆虫变体的配置参数 (与 InsectParams 对齐, 多出渲染/行为参数)
@@ -44,6 +52,9 @@ struct InsectConfig {
     // --- 触须 ---
     float antLen = 0.0f;
     float antR = 0.0f;
+
+    // --- 默认视觉大小 (像素, 不随scale缩放) ---
+    float sizeBase = 20.0f;
 
     // --- 行为参数 ---
     float wingFreq = 3.0f;      // 翅膀频率 Hz
@@ -99,11 +110,19 @@ public:
     // 是否已加载
     bool isLoaded() const { return loaded_; }
 
+    // 实际加载成功的 insects.ini 路径 (未加载则为空)
+    const std::string& loadedPath() const { return loadedPath_; }
+
+    // 计算 insects.ini 内容哈希 (FNV-1a 64bit) — 供 mesh/atlas cache 失效判断
+    // path 为空时使用 kInsectIniDebugPath; 文件不存在返回 0
+    static uint64_t iniContentHash(const char* path = nullptr);
+
 private:
     InsectConfigManager();
     InsectConfig configs_[10];
     InsectGlobalConfig global_;
     bool loaded_ = false;
+    std::string loadedPath_;
 
     // inih 回调: 解析每个 key=value
     static int handler(void* user, const char* section, const char* name,

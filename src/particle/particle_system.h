@@ -293,6 +293,9 @@ public:
     // 获取发射器配置 (可修改)
     EmitterConfig& getEmitter(int id) { return emitters_[id]; }
     int getEmitterCount() const { return (int)emitters_.size(); }
+    // 保存/恢复全部发射器 (用于 renderSingleParticleToPixels 内部状态隔离)
+    std::vector<EmitterConfig> getEmitters() const { return emitters_; }
+    void setEmitters(const std::vector<EmitterConfig>& ems) { emitters_ = ems; emitterFreeList_.clear(); }
 
     // 设置环境参数
     void setEnvironment(const Environment& env) { env_ = env; }
@@ -339,6 +342,9 @@ public:
     // 视角: 0=俯视 … 0.5=平视 … 1=仰视 (渲染 VS 绕 X 旋转)
     void setViewAngle(float a) { viewAngle_ = a; }
     float getViewAngle() const { return viewAngle_; }
+    // 昆虫展示模式: 1=单粒子展示(头向上翅膀展平居中, 仅影响炫彩蝶渲染), 0=正式飞行
+    void setInsectDisplayMode(bool m) { insectDisplayMode_ = m ? 1.0f : 0.0f; }
+    bool getInsectDisplayMode() const { return insectDisplayMode_ > 0.5f; }
     // 设置纹理图集UV (每次纹理更新后调用)
     void setAtlasUVs(const float* uvs, int count);
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
@@ -413,6 +419,7 @@ private:
     bool initialized_ = false;
     int screenW_ = 1920, screenH_ = 1080;
     float viewAngle_ = 0.5f; // 0=俯视 … 0.5=平视 … 1=仰视
+    float insectDisplayMode_ = 0.0f; // 1=单粒子展示模式(仅炫彩蝶头向上展平居中), 0=正式飞行
 
     // 发射器列表
     std::vector<EmitterConfig> emitters_;

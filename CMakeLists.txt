@@ -416,8 +416,12 @@ endif()
 if(FCC_USE_DX11 AND WIN32)
     add_custom_command(TARGET fcc POST_BUILD
         COMMAND "$<TARGET_FILE:fcc>" --gen-shader-cache "$<TARGET_FILE_DIR:fcc>\\shader_cache"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/temp"
+        COMMAND "$<TARGET_FILE:fcc>" --dump-atlas
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_SOURCE_DIR}/temp"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE_DIR:fcc>/temp/tex.png" "${CMAKE_CURRENT_SOURCE_DIR}/temp/tex.png"
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
-        COMMENT "生成所有cache (shader/atlas/worley/perlin/mesh)..."
+        COMMENT "生成所有cache (shader/atlas/worley/perlin/mesh) + 导出temp/tex.png..."
         VERBATIM
     )
 endif()

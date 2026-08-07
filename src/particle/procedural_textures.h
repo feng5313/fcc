@@ -253,6 +253,10 @@ Texture generateFireworkVariant(int variant, uint32_t seed);
 Texture generateHailVariant(int variant, uint32_t seed);
 Texture generateInsectVariant(int variant, uint32_t seed);
 
+// Worley流光噪音纹理 (128x128, RGBA, R=F1 G=F2 B=edge A=1)
+// 用于炫彩蝶流光UV动画, 打包进atlas
+Texture generateWorleyFlow(int width, int height);
+
 // ============================================================================
 // 纹理图集 (Atlas) — 将多个贴图打包到一个大贴图中
 // ============================================================================

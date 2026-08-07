@@ -313,14 +313,27 @@ bool ParticleTextureManager::init() {
 
     // 优先加载预生成的atlas cache (避免运行时逐slot生成)
     // cache路径: exe目录/particle_atlas.cache
+    // 构建模式(--gen-shader-cache/--shader_cache/--dump-atlas): 自动删除旧cache, 强制重新生成
     {
+        bool forceRegen = false;
+        for (int i = 1; i < __argc; i++) {
+            if (__argv[i] && (!strcmp(__argv[i], "--gen-shader-cache") ||
+                              !strcmp(__argv[i], "--shader_cache") ||
+                              !strcmp(__argv[i], "--dump-atlas"))) {
+                forceRegen = true; break;
+            }
+        }
         char exePath[MAX_PATH];
         if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
             char* slash = strrchr(exePath, '\\');
             if (slash) {
                 *slash = '\0';
                 std::string cachePath = std::string(exePath) + "\\particle_atlas.cache";
-                if (loadAtlasCache(cachePath.c_str())) {
+                if (forceRegen) {
+                    // 构建模式: 物理删除旧cache文件, 强制全量重新生成
+                    std::remove(cachePath.c_str());
+                    dbgPrint("[ptex] 构建模式: 删除旧atlas cache, 强制重新生成\n");
+                } else if (loadAtlasCache(cachePath.c_str())) {
                     dbgPrint("[ptex] Atlas cache加载成功, 跳过运行时纹理生成\n");
                 } else {
                     dbgPrint("[ptex] 无Atlas cache (%s), 将按需生成\n", cachePath.c_str());
@@ -374,12 +387,14 @@ static void initSlotDims() {
     s_slotDims[TEX_CRACK] = {128, 128};
     // PERLIN: 噪声纹理, 保持256x256
     s_slotDims[TEX_PERLIN] = {256, 256};
-    // 昆虫翅膀: variant 2/3共用variant 1(蝴蝶mega-texture是嵌入PNG, 保持原始256x512)
+    // 昆虫翅膀: variant 0(闪蝶)/2(粉蝶)/3(斑蝶)/8(炫彩蝶)共用variant 1(凤蝶mega-texture)
     for (int i = 0; i < TEX_INSECT_COUNT; i++) {
-        if (i == 2 || i == 3) continue; // 蝴蝶去重
+        if (i == 0 || i == 2 || i == 3 || i == 8) continue; // 共用凤蝶mega-texture
         if (i == 1) s_slotDims[TEX_INSECT_BASE + i] = {256, 512}; // 蝴蝶mega-texture
         else s_slotDims[TEX_INSECT_BASE + i] = {128, 128}; // 程序化昆虫
     }
+    // Worley噪音纹理: 供炫彩蝶流光UV动画采样
+    s_slotDims[TEX_WORLEY_FLOW] = {128, 128};
 }
 
 void ParticleTextureManager::computeLayout() {
@@ -513,11 +528,15 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     }
     // === 10种昆虫 (148-157) ===
     if (slot >= TEX_INSECT_BASE && slot < TEX_INSECT_BASE + TEX_INSECT_COUNT) {
-        // 蝴蝶去重: variant 1/2/3共用同一纹理(slot 149), shader中已重定向
-        // variant 2/3(slot 150/151)不生成纹理, 避免atlas中3份重复
+        // variant 0(闪蝶)/2(粉蝶)/3(斑蝶)/8(炫彩蝶)共用凤蝶mega-texture(slot 149)
+        // shader中已重定向采样到slot 149, 这些slot不生成纹理
         int vi = slot - TEX_INSECT_BASE;
-        if (vi == 2 || vi == 3) { return; }
+        if (vi == 0 || vi == 2 || vi == 3 || vi == 8) { return; }
         out = ptex::generateInsectVariant(vi, baseSeed); return;
+    }
+    // === Worley流光噪音纹理 ===
+    if (slot == TEX_WORLEY_FLOW) {
+        out = ptex::generateWorleyFlow(128, 128); return;
     }
 }
 
@@ -795,6 +814,8 @@ void ParticleTextureManager::generateAll() {
     textures[TEX_PERLIN]=ptex::generatePerlin(256,256,42,4.0f,5);
     // === 10种昆虫 (TEX_INSECT_BASE) ===
     for(int i=0;i<TEX_INSECT_COUNT;i++) textures[TEX_INSECT_BASE+i]=ptex::generateInsectVariant(i,baseSeed);
+    // === Worley流光噪音纹理 ===
+    textures[TEX_WORLEY_FLOW]=ptex::generateWorleyFlow(128,128);
     dbgPrint("[ptex] generateAll: all textures generated, building atlas...\n"); fflush(stderr);
 
     // 构建2D图集
@@ -1166,6 +1187,8 @@ void ParticleTextureManager::saveAtlasPNG(const char* path) const {
 
 void ParticleTextureManager::saveAtlasPNGs(const char* dir) const {
     if (!atlas_.texture.valid()) return;
+    // 创建输出目录
+    CreateDirectoryA(dir, nullptr);
     // 1. 保存完整atlas
     std::string atlasPath = std::string(dir) + "\\particle_atlas_full.png";
     // atlas数据是RGBA, stb_image_write要求RGBA, 但注意Y方向(bottom-to-top)

@@ -80,23 +80,9 @@ bool ParticleUI::init(int screenW, int screenH) {
   }
   dbgPrint("[particle_ui] collision OK, loading insect config...\n");
   fflush(stderr);
-  // 加载 res/insects.ini (相对于exe目录或工作目录)
-  {
-    const char* paths[] = {
-      "res/insects.ini",
-      "insects.ini",
-      nullptr
-    };
-    bool loaded = false;
-    for (int i = 0; paths[i]; i++) {
-      if (InsectConfigManager::instance().load(paths[i])) {
-        loaded = true;
-        break;
-      }
-    }
-    if (!loaded)
-      dbgPrint("[particle_ui] insects.ini not found, using built-in defaults\n");
-  }
+  // 加载 insects.ini (调试配置 — 硬编码源码目录路径; 发布版不含此文件, 用代码硬编码默认值)
+  if (!InsectConfigManager::instance().load("D:\\work\\fcc\\.peng\\insect\\res\\insects.ini"))
+    dbgPrint("[particle_ui] insects.ini not found, using built-in defaults\n");
   dbgPrint("[particle_ui] insect config OK, initParticleMeshes...\n");
   fflush(stderr);
   if (!initParticleMeshes()) {
@@ -323,7 +309,12 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
     em.massOverride = paramMass_;
     em.emitRate = paramEmitRate_;
     em.maxParticles = std::max(particleCount_ / nEm, 1);
-    if (actualTexIdx < 0 || !useCustomColor_) {
+    // 昆虫: INI中color_enabled=true的变体始终使用自定义颜色
+    bool forceCustomColor = false;
+    if ((ParticleType)selectedType_ == ParticleType::Insect && actualTexIdx >= 0) {
+      forceCustomColor = InsectConfigManager::instance().get(actualTexIdx).colorEnabled;
+    }
+    if (actualTexIdx < 0 || (!useCustomColor_ && !forceCustomColor)) {
       em.colorHue = -1.0f;
       em.colorSaturation = -1.0f;
       em.colorLightness = -1.0f;
@@ -626,6 +617,57 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
 // ============================================================================
 void ParticleUI::simulateCustomButtonClick(int typeIdx) {
   applyTypeDefaults(typeIdx);
+}
+
+void ParticleUI::setupAutoTestInsect(int isv) {
+  // 1. 清除所有旧slot的发射器 (fcc.jpg元数据中的Leaf/Petal/Ripple等)
+  clearAllSlotEmitters();
+  if (g_particleSystem)
+    g_particleSystem->killAllParticles();
+  // 2. 设置Insect类型 (16)
+  applyTypeDefaults((int)ParticleType::Insect);
+  // 3. 设置全屏范围 (不依赖图片区域)
+  scope_ = Scope::FullScreen;
+  lastScope_ = Scope::FullScreen;  // 防止 updateAndRender 检测scope变化触发rebuildAll
+  // 4. 设置变体: paramTexIdx_ = isv+1 (0=随机, N=N-1映射)
+  paramTexIdx_ = isv + 1;
+  useCustomColor_ = true;
+  // 5. auto-test: 单只大蝴蝶居中渲染
+  particleCount_ = 1;
+  paramEmitRate_ = 1.0f;
+  paramSize_ = 200.0f;
+  // 6. 从INI读取该变体的参数
+  auto& icfg = InsectConfigManager::instance();
+  const auto& ic = icfg.get(isv);
+  paramHue_ = ic.colorHue;
+  paramSaturation_ = ic.colorSat;
+  paramLightness_ = ic.colorLit;
+  vfxA_ = ic.wingFreq;
+  vfxB_ = ic.glow;
+  vfxC_ = ic.mouseAttract;
+  mouseAttract_ = vfxC_;
+  // 7. 写入emitter
+  int actualTexIdx = paramTexIdx_ - 1;
+  for (int id : emitterIds_) {
+    if (!g_particleSystem || id < 0 || id >= g_particleSystem->getEmitterCount())
+      continue;
+    EmitterConfig &em = g_particleSystem->getEmitter(id);
+    em.textureIndex = actualTexIdx;
+    em.colorHue = paramHue_;
+    em.colorSaturation = paramSaturation_;
+    em.colorLightness = paramLightness_;
+    em.vfxA = vfxA_;
+    em.vfxB = vfxB_;
+    em.vfxC = vfxC_;
+    em.colorAlpha = 1.0f;
+    em.maxParticles = particleCount_;
+    em.emitRate = paramEmitRate_;
+    em.sizeOverride = paramSize_;
+    // auto-test: 粒子从画面中心小范围发射, 零初速度
+    em.posX = 0.0f; em.posY = 0.0f; em.posZ = 0.0f;
+    em.sizeX = 10.0f; em.sizeY = 10.0f; em.sizeZ = 10.0f;
+    em.speedOverride = 0.0f;
+  }
 }
 
 } // namespace particles
@@ -1322,6 +1364,21 @@ void ParticleUI::renderUI() {
     const int keepTex = paramTexIdx_;
     applyTypeDefaults(keepType);
     paramTexIdx_ = keepTex; // 禁止改回「随机」
+    // 关闭自定义颜色开关, 恢复模型默认颜色
+    useCustomColor_ = false;
+    // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引)
+    if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
+      int isv = paramTexIdx_ - 1;
+      const auto& ic = InsectConfigManager::instance().get(isv);
+      paramHue_ = ic.colorHue;
+      paramSaturation_ = ic.colorSat;
+      paramLightness_ = ic.colorLit;
+      paramSize_ = ic.sizeBase;
+      vfxA_ = ic.wingFreq;
+      vfxB_ = ic.glow;
+      vfxC_ = ic.mouseAttract;
+      mouseAttract_ = vfxC_;
+    }
     // 写回 emitter 纹理索引 (applyTypeDefaults 会清成随机)
     if (!emitterIds_.empty() && g_particleSystem) {
       int actualTex = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
@@ -1330,7 +1387,11 @@ void ParticleUI::renderUI() {
           continue;
         EmitterConfig &em = g_particleSystem->getEmitter(id);
         em.textureIndex = actualTex;
-        if (actualTex < 0 || !useCustomColor_) {
+        bool forceCC = false;
+        if ((ParticleType)selectedType_ == ParticleType::Insect && actualTex >= 0) {
+          forceCC = InsectConfigManager::instance().get(actualTex).colorEnabled;
+        }
+        if (actualTex < 0 || (!useCustomColor_ && !forceCC)) {
           em.colorHue = -1.0f;
           em.colorSaturation = -1.0f;
           em.colorLightness = -1.0f;
@@ -1558,6 +1619,8 @@ void ParticleUI::renderUI() {
       // 切换模型分类: 清场旧粒子 + 更新默认色/尺寸
       if (paramTexIdx_ != prevTexIdx) {
         pendingKillAll_ = true;
+        // 关闭自定义颜色开关, 恢复模型默认颜色
+        useCustomColor_ = false;
         if (paramTexIdx_ > 0) {
           TypeParams tp = getDefaultParams((ParticleType)selectedType_);
           paramSize_ = tp.sizeBase;
@@ -1595,6 +1658,8 @@ void ParticleUI::renderUI() {
             paramHue_ = ic.colorHue;
             paramSaturation_ = ic.colorSat;
             paramLightness_ = ic.colorLit;
+            // 默认大小从INI读取 (每变体独立)
+            paramSize_ = ic.sizeBase;
             // 翅膀频率/发光强度从INI读取
             vfxA_ = ic.wingFreq;
             vfxB_ = ic.glow;
@@ -1939,7 +2004,12 @@ void ParticleUI::renderUI() {
     // v45: 自定义颜色 — 随机模型禁用开关, 不显示多余文字
     ImGui::Separator();
     const bool randomModel = (paramTexIdx_ == 0);
-    const bool colorEnabled = useCustomColor_ && !randomModel;
+    // 昆虫: INI中color_enabled=true的变体强制启用自定义颜色
+    bool forceInsectColor = false;
+    if (!randomModel && (ParticleType)selectedType_ == ParticleType::Insect) {
+      forceInsectColor = InsectConfigManager::instance().get(paramTexIdx_ - 1).colorEnabled;
+    }
+    const bool colorEnabled = (useCustomColor_ || forceInsectColor) && !randomModel;
     ImGui::BeginDisabled(isRipple);
     // v45: 随机模型时禁用颜色开关
     if (randomModel)
@@ -3972,7 +4042,8 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
 bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
                                               int h, int type, int texIdx,
                                               float hue, float lit, float size,
-                                              float rollDeg, float pitchDeg) {
+                                              float rollDeg, float pitchDeg,
+                                              int warmupFrames) {
   if (!g_particleSystem || !pixelBuffer)
     return false;
   if (!g_particleTextures)
@@ -4028,6 +4099,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     break;
   case 16:
     g_particleTextures->ensureSlotsSync(TEX_INSECT_BASE, TEX_INSECT_COUNT);
+    g_particleTextures->ensureSlotsSync(TEX_WORLEY_FLOW, 1);
     g_particleTextures->ensureWorleyCycleTex();
     break;
   }
@@ -4162,12 +4234,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
   // 确保worley循环纹理已传递给粒子系统
   g_particleSystem->setWorleyCycleTex(g_particleTextures->getWorleyCycleTex());
   g_particleSystem->setPerlinNormalTex(g_particleTextures->getPerlinNormalTex());
-  // 注入单个粒子到SSBO (清零+写1个粒子)
-  g_particleSystem->setTestSeed(testSeed_);
-  g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size, 0.0f,
-                                         rollDeg, pitchDeg);
 
-  // === auto-test 参数 override: inject 之后、renderOnly 之前 ===
+  // === 设置 test override 参数 (在渲染前) ===
   if (testVfxA_ >= 0.0f || testVfxB_ >= 0.0f || testVfxC_ >= 0.0f) {
     float curA, curB, curC;
     getDefaultVfx((ParticleType)type, curA, curB, curC);
@@ -4176,113 +4244,128 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
                                         testVfxB_ >= 0.0f ? testVfxB_ : curB,
                                         testVfxC_ >= 0.0f ? testVfxC_ : curC);
   }
-  if (testLightRoll_ >= -360.0f && testLightRoll_ != -999.0f) {
-    g_particleSystem->setLightDir(testLightRoll_, testLightPitch_,
-                                  testLightStr_);
-  }
-  if (testEnvTime_ >= 0.0f) {
+  if (testLightRoll_ > -900.0f)
+    g_particleSystem->setLightDir(testLightRoll_, testLightPitch_, testLightStr_);
+  else
+    g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
+  if (testEnvTime_ >= 0.0f)
     g_particleSystem->setEnvTimeForTest(testEnvTime_);
-  }
-  // v50: autotest路径菲涅耳参数 — test override优先
   {
     if (testFresEn_)
-      g_particleSystem->setFresnel(testFresR_, testFresG_, testFresB_,
-                                   testFresStr_);
+      g_particleSystem->setFresnel(testFresR_, testFresG_, testFresB_, testFresStr_);
     else if (fresnelMode_ >= 1)
-      g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_,
-                                   fresnelStrength_);
+      g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
     else
       g_particleSystem->setFresnel(0, 0, 0, 0);
   }
   g_particleSystem->setNormalMapEnabled(normalMapEnabled_);
   g_particleSystem->setNormalStrength(normalStrength_);
-  // v40: autotest路径也要设光照参数 — test override优先
-  if (testLightRoll_ > -900.0f)
-    g_particleSystem->setLightDir(testLightRoll_, testLightPitch_,
-                                  testLightStr_);
-  else
-    g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
-  // debug模式同步
   g_particleSystem->setDebugMode(testDebugMode_);
+  g_particleSystem->setTestSeed(testSeed_);
 
-  // v50: debug log — 输出光照和环境光参数用于分析
-  dbgPrint("[insect-debug] type=%d texIdx=%d hue=%.1f lit=%.1f size=%.1f\n",
-           type, texIdx, hue, lit, size);
-  dbgPrint("[insect-debug] lightDir: roll=%.1f pitch=%.1f str=%.2f\n",
-           lightDirRoll_, lightDirPitch_, lightDirStr_);
-  dbgPrint("[insect-debug] fresnel: mode=%d r=%.3f g=%.3f b=%.3f str=%.2f\n",
-           fresnelMode_, fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
-  dbgPrint("[insect-debug] normalMap: enabled=%d strength=%.2f\n",
-           normalMapEnabled_ ? 1 : 0, normalStrength_);
-  dbgPrint("[insect-debug] envAmbient: r=%.3f g=%.3f b=%.3f\n",
-           g_particleSystem->envAmbientR(), g_particleSystem->envAmbientG(),
-           g_particleSystem->envAmbientB());
-
-  // === 渲染 (单次, 用于像素读取) ===
-  g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());
-  typedef void (*PFNglFinish)(void);
-  static PFNglFinish pFinish = (PFNglFinish)glfwGetProcAddress("glFinish");
-  if (pFinish)
-    pFinish();
-
-  // 计时 (可选, 不影响读像素结果)
-  if (0) {
-    LARGE_INTEGER fre, t0, t1;
-    QueryPerformanceFrequency(&fre);
-    const int kReps = 16;
-    // 清FBO后计时: 避免多次累积导致半透明像素alpha→1.0
-    QueryPerformanceCounter(&t0);
-    for (int i = 0; i < kReps; i++) {
-      glClearColor(0, 0, 0, 0);
-      glClear(GL_COLOR_BUFFER_BIT);
-      g_particleSystem->renderOnly(g_particleTextures->getTextureHandle());
-    }
-    if (pFinish)
-      pFinish();
-    QueryPerformanceCounter(&t1);
-    lastSingleParticleGpuMs_ = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 /
-                               (double)fre.QuadPart / (double)kReps;
-  }
-  // 同步读取像素 (test模式不在乎性能)
-  glPixelStorei(GL_PACK_ALIGNMENT, 1);
-  glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer); // GL_RGBA
-
-  // v50: debug — 输出渲染结果的像素亮度统计
+  // === 渲染: emitter + update + render 完整物理管线 ===
+  // (和正式渲染效果一致 — GPU物理步进驱动翅膀扇动/3D姿态/位置演化)
   {
-    int nonZero = 0, maxR = 0, maxG = 0, maxB = 0, maxA = 0;
-    uint64_t sumR = 0, sumG = 0, sumB = 0, sumA = 0;
-    int totalPx = w * h;
-    for (int i = 0; i < totalPx; i++) {
-      int idx = i * 4;
-      int r = pixelBuffer[idx], g = pixelBuffer[idx + 1],
-          b = pixelBuffer[idx + 2], a = pixelBuffer[idx + 3];
-      if (a > 0)
-        nonZero++;
-      if (r > maxR)
-        maxR = r;
-      if (g > maxG)
-        maxG = g;
-      if (b > maxB)
-        maxB = b;
-      if (a > maxA)
-        maxA = a;
-      sumR += r;
-      sumG += g;
-      sumB += b;
-      sumA += a;
+    // 昆虫单粒子特写: 强制俯视视角(0)+展示模式(头向上翅膀展平居中)
+    // (炫彩蝶的翅面发光/worley流光/边缘增亮只有俯视可见 — 平视是侧影窄条)
+    // 展示模式仅影响炫彩蝶渲染姿态, 正式飞行(displayMode=0)不受影响
+    float savedViewAngle = viewAngle_;
+    bool savedDispMode = g_particleSystem->getInsectDisplayMode();
+    if (type == 16) {
+      viewAngle_ = 0.0f;
+      g_particleSystem->setViewAngle(0.0f);
+      g_particleSystem->setInsectDisplayMode(true);
     }
-    dbgPrint("[insect-debug] render result: nonZero=%d/%d "
-             "maxRGBA=(%d,%d,%d,%d) avgRGBA=(%.1f,%.1f,%.1f,%.1f)\n",
-             nonZero, totalPx, maxR, maxG, maxB, maxA, (float)sumR / totalPx,
-             (float)sumG / totalPx, (float)sumB / totalPx,
-             (float)sumA / totalPx);
-  }
+    // 保存当前emitter状态 (渲染结束后恢复)
+    std::vector<EmitterConfig> savedEmitters = g_particleSystem->getEmitters();
 
-  pBindFBO(GL_FRAMEBUFFER, 0);
-  pBindFBO(GL_FRAMEBUFFER, 0);
+    // 清除现有emitter
+    g_particleSystem->clearEmitters();
+    g_particleSystem->killAllParticles();
+
+    // 创建单粒子发射器 (中心位置, 零初速, 漂浮)
+    EmitterConfig ec;
+    ec.type = (ParticleType)type;
+    ec.shape = EmitterShape::Point;
+    ec.posX = 0.0f; ec.posY = 0.0f; ec.posZ = 0.0f;
+    ec.sizeX = 1.0f; ec.sizeY = 1.0f; ec.sizeZ = 1.0f;
+    ec.emitRate = 60.0f;  // 高发射率确保第一帧就发射
+    ec.maxParticles = 1;
+    ec.dirX = 0.0f; ec.dirY = 0.0f; ec.dirZ = 0.0f;
+    ec.speedOverride = 0.0f;
+    ec.massOverride = 0.0f;   // 漂浮: 无重力下落
+    ec.lifeOverride = 60.0f;  // 长寿命: warmup期间不死亡
+    ec.textureIndex = texIdx;
+    ec.sizeOverride = size;
+    // 颜色
+    if (hue < 0.0f) {
+      ec.colorHue = -1.0f; ec.colorSaturation = -1.0f; ec.colorLightness = -1.0f;
+    } else {
+      ec.colorHue = hue; ec.colorSaturation = 0.8f; ec.colorLightness = lit;
+    }
+    ec.colorAlpha = 1.0f;
+    // vfx参数 — 使用类型默认值
+    float defA, defB, defC;
+    getDefaultVfx((ParticleType)type, defA, defB, defC);
+    ec.vfxA = defA; ec.vfxB = defB; ec.vfxC = defC; ec.vfxD = 0.6f;
+    g_particleSystem->addEmitter(ec);
+
+    // 设置环境: 无风、大边界, 确保粒子不飞出画面
+    Environment &env = g_particleSystem->getEnvironment();
+    env.windBaseX = 0.0f; env.windBaseY = 0.0f; env.windBaseZ = 0.0f;
+    env.windTurbulence = 0.0f;
+    env.breezeWindX = 0.0f; env.breezeWindY = 0.0f;
+    env.boundMinX = -(float)w; env.boundMaxX = (float)w;
+    env.boundMinY = -(float)h; env.boundMaxY = (float)h;
+    env.boundMinZ = -800.0f; env.boundMaxZ = 800.0f;
+    env.groundY = -(float)h;
+    env.viewScale = 1.0f;
+    env.viewPivotX = 0.0f; env.viewPivotY = 0.0f;
+    env.viewDeltaX = 0.0f; env.viewDeltaY = 0.0f;
+
+    // 帧循环warmup: 推进GPU物理到成熟态 (翅膀扇动等)
+    // warmupFrames@60Hz, 0=不预热(直接渲染当前态)
+    uint32_t atlasTex = g_particleTextures->getTextureHandle();
+    const int kWarmupFrames = warmupFrames > 0 ? warmupFrames : 0;
+    const float kDt = 1.0f / 60.0f;
+    for (int i = 0; i < kWarmupFrames; i++) {
+      pBindFBO(GL_FRAMEBUFFER, s_fbo);
+      glViewport(0, 0, w, h);
+      glClearColor(0, 0, 0, 0);
+      glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
+      g_particleSystem->update(kDt);
+      g_particleSystem->render(atlasTex);
+      pBindFBO(GL_FRAMEBUFFER, 0);
+    }
+
+    // 最终采集帧: 清除FBO后 update+render (warmup=0时也保证粒子已发射)
+    pBindFBO(GL_FRAMEBUFFER, s_fbo);
+    glViewport(0, 0, w, h);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT | 0x00000100);
+    g_particleSystem->update(kDt);
+    g_particleSystem->render(atlasTex);
+
+    typedef void (*PFNglFinish)(void);
+    static PFNglFinish pFinish = (PFNglFinish)glfwGetProcAddress("glFinish");
+    if (pFinish) pFinish();
+
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
+    pBindFBO(GL_FRAMEBUFFER, 0);
+
+    // 恢复emitter状态 + 视角 + 展示模式
+    g_particleSystem->clearEmitters();
+    g_particleSystem->killAllParticles();
+    g_particleSystem->setEmitters(savedEmitters);
+    if (type == 16) {
+      viewAngle_ = savedViewAngle;
+      g_particleSystem->setViewAngle(savedViewAngle);
+      g_particleSystem->setInsectDisplayMode(savedDispMode);
+    }
+  }
   return true;
 #else
-  // OpenGL模式: 使用标准FBO
   if (!ensureFBO(w, h))
     return false;
   myGlBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
