@@ -12,7 +12,7 @@
 #include <algorithm>
 #include <cstring>
 
-// 内嵌翅膀PNG数据 (由CMake从res/insect_wings/*.png自动生成)
+// 内嵌翅膀PNG数据 (由CMake从res/textures/*.png自动生成到build/insect_wing_data.h)
 #if __has_include("insect_wing_data.h")
 #include "insect_wing_data.h"
 #define HAS_INSECT_WING_PNG 1
