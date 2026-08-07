@@ -449,12 +449,7 @@ target_sources(fcc PRIVATE
     src/particle/particle_collision.cpp
     src/particle/firework_sfx.cpp
     src/particle/insect_config.cpp
-    3rd/inih/ini.c
 )
-# inih 是 C 源文件, MSVC 需要 /utf-8
-if(MSVC)
-    set_source_files_properties(3rd/inih/ini.c PROPERTIES COMPILE_FLAGS "/utf-8")
-endif()
 message(STATUS "粒子系统: 已启用 (纯GPU Compute Shader + 程序化贴图)")
 
 if(WIN32)

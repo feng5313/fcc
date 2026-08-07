@@ -78,12 +78,7 @@ bool ParticleUI::init(int screenW, int screenH) {
   if (!initCollisionSystem(screenW, screenH)) {
     dbgPrint("[particle_ui] Failed to init collision system (non-fatal)\n");
   }
-  dbgPrint("[particle_ui] collision OK, loading insect config...\n");
-  fflush(stderr);
-  // 加载 insects.ini (调试配置 — 硬编码源码目录路径; 发布版不含此文件, 用代码硬编码默认值)
-  if (!InsectConfigManager::instance().load("D:\\work\\fcc\\.peng\\insect\\res\\insects.ini"))
-    dbgPrint("[particle_ui] insects.ini not found, using built-in defaults\n");
-  dbgPrint("[particle_ui] insect config OK, initParticleMeshes...\n");
+  dbgPrint("[particle_ui] collision OK, initParticleMeshes...\n");
   fflush(stderr);
   if (!initParticleMeshes()) {
     dbgPrint("[particle_ui] Failed to init meshes (non-fatal)\n");

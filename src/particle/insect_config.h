@@ -1,8 +1,8 @@
 #pragma once
 // ============================================================================
-// insect_config.h — 昆虫参数INI配置系统
+// insect_config.h — 昆虫参数配置
 //
-// 从 res/insects.ini 读取每种昆虫的:
+// 每种昆虫的参数:
 //   - 上翅/下翅位置 (fore_root_off / hind_root_off)
 //   - 身体长度/粗细 (body_len / body_head_r / body_thorax_r / body_abdomen_r)
 //   - 触须长度/粗细 (ant_len / ant_r)
@@ -11,21 +11,9 @@
 //   - 翅膀频率 (wing_freq)
 //   - 发光强度 (glow)
 //   - 鼠标吸引 (mouse_attract)
-//
-// 使用 inih 库 (https://github.com/benhoyt/inih) 解析INI文件
 // ============================================================================
-
-#include <string>
-#include <cstdint> // uint64_t (iniContentHash)
 
 namespace particles {
-
-// ============================================================================
-// 调试配置路径: 硬编码源码目录 res/insects.ini
-// 该文件仅用于开发调试 (调试完成后参数写回代码硬编码默认值, 发布版不含此文件)
-// ============================================================================
-inline const char* kInsectIniDebugPath =
-    "D:\\work\\fcc\\.peng\\insect\\res\\insects.ini";
 
 // ============================================================================
 // 单个昆虫变体的配置参数 (与 InsectParams 对齐, 多出渲染/行为参数)
@@ -79,13 +67,10 @@ struct InsectConfig {
     float fresnelG = 0.808f;
     float fresnelB = 0.922f;
     float fresnelStrength = 0.4f;
-
-    // --- 标记: 是否从INI加载 (false=使用硬编码默认值) ---
-    bool  loaded = false;
 };
 
 // ============================================================================
-// 全局参数 (从 [Global] section 读取)
+// 全局参数
 // ============================================================================
 struct InsectGlobalConfig {
     float scale = 2.6316f;
@@ -97,15 +82,11 @@ struct InsectGlobalConfig {
 };
 
 // ============================================================================
-// 配置管理器: 单例, 加载一次, 全局访问
+// 配置管理器: 单例, 硬编码参数, 全局访问
 // ============================================================================
 class InsectConfigManager {
 public:
     static InsectConfigManager& instance();
-
-    // 从指定路径加载 insects.ini
-    // 返回 true 表示成功 (至少有一个section被解析)
-    bool load(const char* path);
 
     // 获取指定变体的配置 (0-9), 越界返回 variant 0
     const InsectConfig& get(int variant) const;
@@ -113,26 +94,10 @@ public:
     // 获取全局参数
     const InsectGlobalConfig& global() const { return global_; }
 
-    // 是否已加载
-    bool isLoaded() const { return loaded_; }
-
-    // 实际加载成功的 insects.ini 路径 (未加载则为空)
-    const std::string& loadedPath() const { return loadedPath_; }
-
-    // 计算 insects.ini 内容哈希 (FNV-1a 64bit) — 供 mesh/atlas cache 失效判断
-    // path 为空时使用 kInsectIniDebugPath; 文件不存在返回 0
-    static uint64_t iniContentHash(const char* path = nullptr);
-
 private:
     InsectConfigManager();
     InsectConfig configs_[10];
     InsectGlobalConfig global_;
-    bool loaded_ = false;
-    std::string loadedPath_;
-
-    // inih 回调: 解析每个 key=value
-    static int handler(void* user, const char* section, const char* name,
-                       const char* value);
 };
 
 } // namespace particles

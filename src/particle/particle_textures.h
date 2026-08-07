@@ -126,10 +126,6 @@ public:
     const float* getAtlasUVs() const { return atlasUVData_.data(); }
     int getAtlasCount() const { return (int)atlas_.entries.size(); }
 
-    void saveAtlasPNGs(const char* dir) const;
-    // v29g: 导出实际atlas纹理PNG (验证用)
-    void saveAtlasPNG(const char* path) const;
-
     // === 纹理Cache系统 (预生成, 避免每次运行时生成) ===
     // Atlas纹理cache
     bool saveAtlasCache(const char* path);
@@ -184,7 +180,6 @@ private:
 extern ParticleTextureManager* g_particleTextures;
 bool initParticleTextures();
 void shutdownParticleTextures();
-void saveAtlasToPNG(const char* path);
 bool saveAtlasCache(const char* path);
 // 生成所有纹理cache (atlas+worley+perlin), 供 --gen-shader-cache 调用
 bool saveAllTextureCaches(const char* dir);

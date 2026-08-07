@@ -128,7 +128,7 @@ const VariantName g_insectNames[10] = {
 };
 
 void getInsectClassicColor(int variantIndex, float& hue, float& sat, float& lit) {
-    // 从 insects.ini 读取默认颜色
+    // 读取昆虫默认颜色
     auto& ic = particles::InsectConfigManager::instance().get(variantIndex);
     // color_enabled=false → hue=-1 哨兵 → GPU使用贴图原始色(vAtlasColor=1)
     // 这对凤蝶/粉蝶/斑蝶(variant 1/2/3)尤其关键: 它们共用mega-texture, 需要直通模式
@@ -313,13 +313,12 @@ bool ParticleTextureManager::init() {
 
     // 优先加载预生成的atlas cache (避免运行时逐slot生成)
     // cache路径: exe目录/particle_atlas.cache
-    // 构建模式(--gen-shader-cache/--shader_cache/--dump-atlas): 自动删除旧cache, 强制重新生成
+    // 构建模式(--gen-shader-cache/--shader_cache): 自动删除旧cache, 强制重新生成
     {
         bool forceRegen = false;
         for (int i = 1; i < __argc; i++) {
             if (__argv[i] && (!strcmp(__argv[i], "--gen-shader-cache") ||
-                              !strcmp(__argv[i], "--shader_cache") ||
-                              !strcmp(__argv[i], "--dump-atlas"))) {
+                              !strcmp(__argv[i], "--shader_cache"))) {
                 forceRegen = true; break;
             }
         }
@@ -1032,12 +1031,6 @@ bool ParticleTextureManager::loadAtlasCache(const char* path) {
     return true;
 }
 
-// v29g: 导出实际渲染采样的完整atlas贴图 (供验证)
-void saveAtlasToPNG(const char* path) {
-    if (!g_particleTextures) return;
-    g_particleTextures->ensureSlotsSync(0, TEX_COUNT);
-    g_particleTextures->saveAtlasPNG(path);
-}
 
 // 全局接口: 保存/加载atlas cache
 bool saveAtlasCache(const char* path) {
@@ -1176,87 +1169,6 @@ bool saveAllTextureCaches(const char* dir) {
     ok &= g_particleTextures->saveWorleyCache(worleyPath.c_str());
     ok &= g_particleTextures->savePerlinCache(perlinPath.c_str());
     return ok;
-}
-
-void ParticleTextureManager::saveAtlasPNG(const char* path) const {
-    if (!atlas_.texture.valid()) return;
-    // atlas数据bottom-to-top, 直接输出
-    stbi_write_png(path, atlas_.texture.width, atlas_.texture.height, 4,
-                   atlas_.texture.data.data(), atlas_.texture.width * 4);
-    dbgPrint("[particle_tex] 导出实际atlas贴图: %s (%dx%d)\n",
-             path, atlas_.texture.width, atlas_.texture.height);
-}
-
-void ParticleTextureManager::saveAtlasPNGs(const char* dir) const {
-    if (!atlas_.texture.valid()) return;
-    // 创建输出目录
-    CreateDirectoryA(dir, nullptr);
-    // 1. 保存完整atlas
-    std::string atlasPath = std::string(dir) + "\\particle_atlas_full.png";
-    // atlas数据是RGBA, stb_image_write要求RGBA, 但注意Y方向(bottom-to-top)
-    stbi_write_png(atlasPath.c_str(), atlas_.texture.width, atlas_.texture.height,
-                   4, atlas_.texture.data.data(), atlas_.texture.width * 4);
-    dbgPrint("[particle_tex] 保存atlas: %s (%dx%d %d槽位)\n",
-             atlasPath.c_str(), atlas_.texture.width, atlas_.texture.height,
-             (int)atlas_.entries.size());
-
-    // 2. 保存每个槽位单独PNG
-    static const char* typePrefix[] = {
-        "Leaf","Petal","Dand","Paper","Spark","Fly","Snow","Rain","Hail","Light",
-        "Fire","Steam","Smoke","FW"
-    };
-    static const char* extraNames[] = {
-        "Laser","Ink","Water","Frost","Crack","Perlin"
-    };
-    for (size_t i = 0; i < atlas_.entries.size(); i++) {
-        const auto& e = atlas_.entries[i];
-        std::vector<uint8_t> subData((size_t)e.w * e.h * 4);
-        for (int y = 0; y < e.h; y++) {
-            memcpy(&subData[(size_t)y * e.w * 4],
-                   atlas_.texture.pixel(e.x, e.y + y),
-                   (size_t)e.w * 4);
-        }
-        char name[64];
-        if (i < (size_t)TEX_LEAF_BASE + TEX_LEAF_COUNT) {
-            snprintf(name, sizeof(name), "Leaf_%03zd", i);
-        } else if (i < (size_t)TEX_PETAL_BASE + TEX_PETAL_COUNT) {
-            snprintf(name, sizeof(name), "Petal_%03zd", i);
-        } else if (i < (size_t)TEX_DAND_BASE + 10) {
-            snprintf(name, sizeof(name), "Dand_%03zd", i);
-        } else if (i < (size_t)TEX_PAPER_BASE + 10) {
-            snprintf(name, sizeof(name), "Paper_%03zd", i);
-        } else if (i < (size_t)TEX_SPARK_BASE + 10) {
-            snprintf(name, sizeof(name), "Spark_%03zd", i);
-        } else if (i < (size_t)TEX_FLY_BASE + 10) {
-            snprintf(name, sizeof(name), "Fly_%03zd", i);
-        } else if (i < (size_t)TEX_SNOW_BASE + 10) {
-            snprintf(name, sizeof(name), "Snow_%03zd", i);
-        } else if (i < (size_t)TEX_RAIN_BASE + 10) {
-            snprintf(name, sizeof(name), "Rain_%03zd", i);
-        } else if (i < (size_t)TEX_HAIL_BASE + 10) {
-            snprintf(name, sizeof(name), "Hail_%03zd", i);
-        } else if (i < (size_t)TEX_LIGHT_BASE + 10) {
-            snprintf(name, sizeof(name), "Light_%03zd", i);
-        } else if (i < (size_t)TEX_FIRE_BASE + 10) {
-            snprintf(name, sizeof(name), "Fire_%03zd", i);
-        } else if (i < (size_t)TEX_STEAM_BASE + 10) {
-            int vi = (int)i - TEX_STEAM_BASE;
-            snprintf(name, sizeof(name), "Steam_%s", g_steamNames[vi].en);
-        } else if (i < (size_t)TEX_SMOKE_BASE + 10) {
-            int vi = (int)i - TEX_SMOKE_BASE;
-            snprintf(name, sizeof(name), "Smoke_%s", g_smokeNames[vi].en);
-        } else if (i < (size_t)TEX_FW_BASE + 10) {
-            snprintf(name, sizeof(name), "FW_%03zd", i);
-        } else {
-            static const char* extraNames[] = {"Laser","Ink","Water","Frost","Crack","Perlin"};
-            int ei = (int)(i - TEX_LASER);
-            snprintf(name, sizeof(name), "%s", ei >= 0 && ei < 6 ? extraNames[ei] : "Unknown");
-        }
-        char path[512];
-        snprintf(path, sizeof(path), "%s\\tex_%03zd_%s.png", dir, i, name);
-        stbi_write_png(path, e.w, e.h, 4, subData.data(), e.w * 4);
-    }
-    dbgPrint("[particle_tex] 保存了 %d 张单独贴图PNG\n", (int)atlas_.entries.size());
 }
 
 void ParticleTextureManager::ensureWorleyCycleTex() {

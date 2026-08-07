@@ -311,8 +311,7 @@ int main(int argc, char **argv) {
     bool skipDevice = false;
     for (int i = 1; i < argc; i++) {
       if (!strcmp(argv[i], "--gen-shader-cache") ||
-          !strcmp(argv[i], "--gen-gl-shader-cache") ||
-          !strcmp(argv[i], "--dump-atlas")) { skipDevice = true; break; }
+          !strcmp(argv[i], "--gen-gl-shader-cache")) { skipDevice = true; break; }
     }
     if (!skipDevice)
       dx11CreateDeviceAsync();
@@ -620,45 +619,6 @@ int main(int argc, char **argv) {
   }
 #endif
 
-  // --dump-atlas: 快速导出粒子atlas贴图 (不走窗口/渲染循环)
-  {
-    bool wantDump = false;
-    for (int i = 1; i < argc; i++) {
-      if (!strcmp(argv[i], "--dump-atlas")) { wantDump = true; break; }
-    }
-    if (wantDump) {
-    cliPrint("导出粒子atlas贴图 → temp\\tex.png\n");
-    if (glfwInit()) {
-      glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-      glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-      glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-      glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-      GLFWwindow* gw = glfwCreateWindow(16, 16, "dump_atlas", nullptr, nullptr);
-      if (gw) {
-        glfwMakeContextCurrent(gw);
-        if (imgl3wInit() == 0) {
-          if (particles::initParticleTextures()) {
-            particles::saveAtlasToPNG("temp\\tex.png");
-            // 同时输出每个slot单独PNG用于检查
-            if (particles::g_particleTextures)
-              particles::g_particleTextures->saveAtlasPNGs("temp\\slots");
-            cliPrint("atlas导出完成 → temp\\tex.png\n");
-          } else {
-            cliPrint("ERROR: initParticleTextures 失败\n");
-          }
-          if (particles::g_particleTextures) {
-            delete particles::g_particleTextures;
-            particles::g_particleTextures = nullptr;
-          }
-        }
-        glfwMakeContextCurrent(nullptr);
-        glfwDestroyWindow(gw);
-      }
-      glfwTerminate();
-    }
-    fccForceExitNow(0);
-    }
-  } // dump-atlas
   // --gen-gl-shader-cache [目录]: 仅预编译 GL 端粒子 shader
   // (与 --gen-shader-cache 中的 GL 段等价, 但跳过 HLSL, 用于单独刷新 GL cache)
   for (int i = 1; i < argc; i++) {
@@ -878,7 +838,6 @@ int main(int argc, char **argv) {
   ap.add_argument("--log-positions").flag().help("记录位置");
   ap.add_argument("--shot").help("截图输出路径");
   ap.add_argument("--no-exit").flag().help("不自动退出");
-  ap.add_argument("--dump-atlas").flag().help("导出粒子atlas贴图");
   ap.add_argument("--particle").flag().help("启动时自动打开粒子面板");
   ap.add_argument("--cpu").flag().help(
       "强制 CPU 柔体模拟 (不限帧; 左上角显示 backend/cpuSteps/gpuSteps 证据)");
@@ -926,7 +885,6 @@ int main(int argc, char **argv) {
   bool shotMode = ap.is_used("--shot");
   std::string shotOut =
       ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
-  bool dumpAtlas = ap.is_used("--dump-atlas");
   bool openParticle = ap.get<bool>("--particle");
   // forceCPU 仅设置柔体后端; 不限帧 (限帧会让人误以为在隐瞒性能)
   bool forceCPU = ap.get<bool>("--cpu");
