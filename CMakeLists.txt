@@ -354,6 +354,15 @@ if(EXISTS "${INSECT_WING_DIR}")
         DEPENDS "${INSECT_WING_HDR}"
         SOURCES "${INSECT_WING_GEN}"
     )
+else()
+    # res/textures 不存在: 使用 src/ 中预提交的 fallback
+    set(INSECT_WING_FALLBACK "${CMAKE_CURRENT_SOURCE_DIR}/src/insect_wing_data.h")
+    if(EXISTS "${INSECT_WING_FALLBACK}")
+        file(COPY "${INSECT_WING_FALLBACK}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+        message(STATUS "insect_wing_data.h: using pre-built fallback from src/")
+    else()
+        message(WARNING "insect_wing_data.h: no res/textures/ and no src/insect_wing_data.h fallback — butterfly wings will be procedural only")
+    endif()
 endif()
 
 # fcc executable
@@ -460,7 +469,7 @@ endif()
 if(FCC_USE_DX11 AND WIN32)
     add_custom_command(TARGET fcc POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:fcc>/.cache"
-        COMMAND "$<TARGET_FILE:fcc>" --gen-shader-cache "$<TARGET_FILE_DIR:fcc>\\.cache\\shader_cache"
+        COMMAND "$<TARGET_FILE:fcc>" --gen-shader-cache "$<TARGET_FILE_DIR:fcc>/.cache/shader_cache"
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
         COMMENT "删除并重建 .cache (shader/atlas/worley/perlin/mesh)..."
         VERBATIM
