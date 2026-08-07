@@ -615,6 +615,22 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.fwSfxVolume   = pj.value("fwSfxVolume", ps.fwSfxVolume);
     ps.fwMaxRandomKinds = std::clamp(pj.value("fwMaxRandomKinds", ps.fwMaxRandomKinds), 1, 10);
     ps.viewAngle     = pj.value("viewAngle", ps.viewAngle);
+    // v38: 自定义颜色
+    ps.useCustomColor = pj.value("useCustomColor", ps.useCustomColor);
+    // v37: 菲涅耳散射
+    ps.fresnelMode   = pj.value("fresnelMode", ps.fresnelMode);
+    ps.fresnelR      = pj.value("fresnelR", ps.fresnelR);
+    ps.fresnelG      = pj.value("fresnelG", ps.fresnelG);
+    ps.fresnelB      = pj.value("fresnelB", ps.fresnelB);
+    ps.fresnelStrength = pj.value("fresnelStrength", ps.fresnelStrength);
+    // 法线贴图
+    ps.normalMapEnabled = pj.value("normalMapEnabled", ps.normalMapEnabled);
+    ps.normalStrength = pj.value("normalStrength", ps.normalStrength);
+    // v40: 公共方向光照
+    ps.lightDirRoll  = pj.value("lightDirRoll", ps.lightDirRoll);
+    ps.lightDirPitch = pj.value("lightDirPitch", ps.lightDirPitch);
+    ps.lightDirStr   = pj.value("lightDirStr", ps.lightDirStr);
+    ps.envAmbientCoef = pj.value("envAmbientCoef", ps.envAmbientCoef);
     return ps;
 }
 
@@ -923,6 +939,14 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
         p["fwSfxVolume"] = round6(ps.fwSfxVolume);
         p["fwMaxRandomKinds"] = ps.fwMaxRandomKinds;
         p["viewAngle"] = round6(ps.viewAngle);
+        p["useCustomColor"] = ps.useCustomColor;
+        p["fresnelMode"] = ps.fresnelMode;
+        p["fresnelR"] = round6(ps.fresnelR); p["fresnelG"] = round6(ps.fresnelG); p["fresnelB"] = round6(ps.fresnelB);
+        p["fresnelStrength"] = round6(ps.fresnelStrength);
+        p["normalMapEnabled"] = ps.normalMapEnabled;
+        p["normalStrength"] = round6(ps.normalStrength);
+        p["lightDirRoll"] = round6(ps.lightDirRoll); p["lightDirPitch"] = round6(ps.lightDirPitch); p["lightDirStr"] = round6(ps.lightDirStr);
+        p["envAmbientCoef"] = round6(ps.envAmbientCoef);
         pArr.push_back(p);
       }
       imgObj["particles"] = pArr;
@@ -1320,6 +1344,14 @@ static std::string serializeSingleImage(
       p["fwSfxVolume"] = round6(ps.fwSfxVolume);
       p["fwMaxRandomKinds"] = ps.fwMaxRandomKinds;
       p["viewAngle"] = round6(ps.viewAngle);
+      p["useCustomColor"] = ps.useCustomColor;
+      p["fresnelMode"] = ps.fresnelMode;
+      p["fresnelR"] = round6(ps.fresnelR); p["fresnelG"] = round6(ps.fresnelG); p["fresnelB"] = round6(ps.fresnelB);
+      p["fresnelStrength"] = round6(ps.fresnelStrength);
+      p["normalMapEnabled"] = ps.normalMapEnabled;
+      p["normalStrength"] = round6(ps.normalStrength);
+      p["lightDirRoll"] = round6(ps.lightDirRoll); p["lightDirPitch"] = round6(ps.lightDirPitch); p["lightDirStr"] = round6(ps.lightDirStr);
+      p["envAmbientCoef"] = round6(ps.envAmbientCoef);
       parr.push_back(p);
     }
     obj["particles"] = parr;
@@ -1355,6 +1387,14 @@ static std::string serializeSingleImage(
     p["fwSfxVolume"] = round6(particle->fwSfxVolume);
     p["fwMaxRandomKinds"] = particle->fwMaxRandomKinds;
     p["viewAngle"] = round6(particle->viewAngle);
+    p["useCustomColor"] = particle->useCustomColor;
+    p["fresnelMode"] = particle->fresnelMode;
+    p["fresnelR"] = round6(particle->fresnelR); p["fresnelG"] = round6(particle->fresnelG); p["fresnelB"] = round6(particle->fresnelB);
+    p["fresnelStrength"] = round6(particle->fresnelStrength);
+    p["normalMapEnabled"] = particle->normalMapEnabled;
+    p["normalStrength"] = round6(particle->normalStrength);
+    p["lightDirRoll"] = round6(particle->lightDirRoll); p["lightDirPitch"] = round6(particle->lightDirPitch); p["lightDirStr"] = round6(particle->lightDirStr);
+    p["envAmbientCoef"] = round6(particle->envAmbientCoef);
     obj["particle"] = p;
   }
   // 注意: undo/redo 不写入图片元数据, 仅持久化到 .fcc.json

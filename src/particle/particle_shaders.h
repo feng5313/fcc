@@ -5640,6 +5640,7 @@ void main(){
         float wingU = wingFu;
         vec3 col;
         float a;
+        float customTexLum = 1.0; // 自定义颜色模式: ue5ShadeMesh后乘的纹理亮度
         if(isv == 7){
             float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
             // 翅膀形状: 程序化椭圆形轮廓(与甲虫膜翅类似), 避免依赖低alpha贴图
@@ -5684,8 +5685,9 @@ void main(){
                 // 默认50%透明度 × 翅膀形状
                 a = 0.50 * shapeA * endFade * atmosW;
             } else {
-                // 自定义颜色模式: 用用户颜色, 透明度由用户控制 × 翅膀形状
-                col = vColor.rgb * (0.55 + texLum * 0.55);
+                // 自定义颜色模式: 与其他昆虫一致 — vColor.rgb经过ue5ShadeMesh后乘纹理亮度×2
+                customTexLum = texLum;
+                col = vColor.rgb;
                 col *= (1.0 - vein*0.4);
                 a = vColor.a * shapeA * endFade * atmosW;
             }
@@ -5696,20 +5698,16 @@ void main(){
         // ====================================================================
         // 闪蝶(isv==0): 蓝色金属结构色 + 强绿色菲涅耳
         // ====================================================================
-        if(isv == 0){
-            col = tc.rgb; // 粉蝶贴图作为亮度分布参考
-            float lum = dot(col, vec3(0.299, 0.587, 0.114));
-            // 用贴图亮度调制金属蓝
-            vec3 morphoBase = vec3(0.08, 0.32, 0.62) * (0.6 + lum * 0.8);
-            // 菲涅耳: 边缘强绿色高光 (闪蝶标志)
+        if(isv == 0 && vAtlasColor != 0){
+            float lum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
             float fresnel = pow(abs(vUV.y - 0.5) * 2.0, 2.5);
-            vec3 fresnelColor = vec3(0.10, 0.85, 0.45); // 高强度绿色菲涅耳
-            morphoBase += fresnelColor * fresnel * 0.7;
-            // 中轴蓝色反光带
             float centerHi = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 1.5);
-            morphoBase += vec3(0.05, 0.15, 0.35) * centerHi * 0.5;
-            // 翅尖渐亮
             float tipGlow = smoothstep(0.3, 0.9, wingU);
+            // 默认模式: 蓝色金属结构色 + 绿色菲涅耳高光
+            vec3 morphoBase = vec3(0.08, 0.32, 0.62) * (0.6 + lum * 0.8);
+            vec3 fresnelColor = vec3(0.10, 0.85, 0.45);
+            morphoBase += fresnelColor * fresnel * 0.7;
+            morphoBase += vec3(0.05, 0.15, 0.35) * centerHi * 0.5;
             morphoBase += vec3(0.02, 0.08, 0.15) * tipGlow * centerHi * 0.4;
             col = morphoBase;
         }
@@ -5803,21 +5801,10 @@ void main(){
                 col += vec3(0.15, 0.20, 0.12) * metalGloss * 0.4;
             }
         } else {
-            // 自定义颜色模式: 提取贴图亮度, 用用户色相重建
-            float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-            vec3 userC = vColor.rgb;
-            float userMax = max(userC.r, max(userC.g, userC.b));
-            float userMin = min(userC.r, min(userC.g, userC.b));
-            float userH = 0.0;
-            if(userMax - userMin > 0.001){
-                float d = userMax - userMin;
-                if(userMax == userC.r) userH = mod((userC.g-userC.b)/d, 6.0);
-                else if(userMax == userC.g) userH = (userC.b-userC.r)/d + 2.0;
-                else userH = (userC.r-userC.g)/d + 4.0;
-                userH /= 6.0;
-            }
-            // 强制高饱和度 + 贴图亮度调制
-            col = fshsl(userH, 0.8, 0.35 + texLum * 0.5);
+            // 自定义颜色模式 — 每像素乘以纹理亮度
+            // 先保存texLum, ue5ShadeMesh后再乘(避免双重压暗)
+            customTexLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+            col = vColor.rgb;
         }
         } // end else (非豆娘)
         // === Per-pixel normal map params ===
@@ -5830,19 +5817,16 @@ void main(){
         else if(isv==9){ rough=0.35; nFreq=150.0; }
         else if(vAtlasColor != 0) { nFreq=140.0; }
         else { spec=0.15; rough=0.55; nFreq=120.0; }
-        // 闪蝶/炫彩蝶: 保存ue5ShadeMesh前的色相, 光照后恢复色相
-        vec3 preShadeCol = (isv==0 || isv==8) ? col : vec3(0.0);
-        float preShadeMax = max(preShadeCol.r, max(preShadeCol.g, preShadeCol.b));
+        // 自定义颜色模式: 翅膀用与身体一致的ue5ShadeMesh参数, 避免亮度过低
+        if(vAtlasColor == 0){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
+        // 闪蝶/炫彩蝶: ue5ShadeMesh自然提供光照调制(法线贴图+高光), 不需要额外的色相恢复
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
-        if(isv==0 || isv==8){
-            // ue5ShadeMesh提供光照调制(明暗), 但保持我们设定的色相
-            float postLum = dot(col, vec3(0.299, 0.587, 0.114));
-            float preLum = max(dot(preShadeCol, vec3(0.299, 0.587, 0.114)), 0.001);
-            float lightScale = clamp(postLum / preLum, 0.3, 1.8);
-            col = preShadeCol * lightScale;
-        }
-        // 发光: 只对非闪蝶/非炫彩蝶在此统一处理 (它们已各自处理发光)
-        if(vGlow > 0.01 && isv != 0 && isv != 8){
+        // 自定义颜色模式: ue5ShadeMesh后再乘纹理亮度(翅脉/鳞片图案), ×2提亮
+        if(vAtlasColor == 0) col *= customTexLum * 2.0;
+        // 发光: 只对非闪蝶(默认)/非炫彩蝶在此统一处理 (它们已各自处理发光)
+        // 自定义颜色模式的闪蝶(isv==0, vAtlasColor==0)走通用路径, 允许发光
+        bool isSpecialGlow = (isv==8) || (isv==0 && vAtlasColor != 0);
+        if(vGlow > 0.01 && !isSpecialGlow){
             col *= (1.0 + vGlow * 0.5); // 乘法提亮, 保持色相
         }
         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
@@ -5907,7 +5891,7 @@ void main(){
             if(vGlow>0.01) bodyCol += vec3(0.1,0.06,0.15) * vGlow * 1.5;
           } else {
           // 自定义颜色模式
-          bodyCol = ue5ShadeMesh(vColor.rgb, vec2(bodyPos, vUV.y), vSeed, 35.0, 0.8, 0.50, 0.0, 0.15);
+          bodyCol = ue5ShadeMesh(vColor.rgb * 0.5, vec2(bodyPos, vUV.y), vSeed, 35.0, 0.8, 0.50, 0.0, 0.15);
           float seg=fract(bodyPos*14.0);
           if(seg>0.8) bodyCol*=0.65;
           bodyCol += vColor.rgb * vRim * 0.3;
