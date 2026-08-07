@@ -1581,7 +1581,8 @@ int main(int argc, char **argv) {
 
   if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty() &&
       !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic &&
-      !g_viewer.pendingGifLoad && !g_viewer.pendingWebpLoad) {
+      !g_viewer.pendingGifLoad && !g_viewer.pendingWebpLoad &&
+      !g_viewer.pendingCursorLoad) {
     dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
     stopPreloader();
     fccForceExitNow(1);
