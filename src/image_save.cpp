@@ -478,6 +478,26 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
             }
         }
 
+        // 源是 GIF 动画 — 用 GifPlayer 逐帧解码
+        if (frames.empty()) {
+            AnimFrameSet anim;
+            if (extractAnimFrames(srcPath, anim) && !anim.frames.empty()) {
+                for (size_t i = 0; i < anim.frames.size(); i++) {
+                    cursor::CursorFrame cf;
+                    cursor::CursorImage ci;
+                    ci.rgba = anim.frames[i];
+                    ci.width = anim.w;
+                    ci.height = anim.h;
+                    ci.hotX = anim.w / 2;
+                    ci.hotY = anim.h / 2;
+                    ci.nominal = anim.w;
+                    cf.images.push_back(ci);
+                    cf.delay = (anim.delaysMs.size() > i ? anim.delaysMs[i] : 100) / 1000.0;
+                    frames.push_back(cf);
+                }
+            }
+        }
+
         if (frames.empty()) {
             // 单帧源 → 单帧 ANI
             PixelData pd = decodeFile(srcPath);
