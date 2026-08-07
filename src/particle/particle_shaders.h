@@ -3199,7 +3199,8 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         // 非对称beat: 下扇猛烈(power stroke), 上扇优雅(recovery)
         float sinPhase = sin(uTime * wingFreq + phase);
         float flap01;
-        if(isv == 6 || isv == 7){
+        if(isv == 4 || isv == 6 || isv == 7){
+            // 蜜蜂/蜻蜓/豆娘: 线性映射, 以展平为基准对称振动
             flap01 = sinPhase * 0.5 + 0.5;
         } else {
             // 更强非对称: pow(x, 0.45) — 更猛烈下扇
@@ -3228,11 +3229,21 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
             // 映射: ang = flap01 * range + minAng
             float flapRange, flapMin;
             if(isv == 5){
-                flapRange = 0.20f; flapMin = 0.10f;  // 甲虫: 鞘翅微开
-                flap01 = 0.3 + sin(uTime * 4.0 + phase) * 0.2;
+                // 甲虫: 前翅(鞘翅)完全不振动(ang=0); 后翅(翅膜)以展平为基准小幅振动
+                if(!isHind){
+                    flapRange = 0.0f; flapMin = 0.0f;  // 鞘翅: 静止覆盖背部
+                } else {
+                    flapRange = 0.35f; flapMin = -0.10f;  // 翅膜: 展平基准±10°
+                    flap01 = sinPhase * 0.5 + 0.5;
+                }
             } else if(isv == 4){
                 flapRange = 0.25f; flapMin = -0.12f;  // 蜜蜂: 展平状态小幅高频振动 (~-7°~+7°)
-            } else if(isv == 6 || isv == 7){
+            } else if(isv == 6){
+                // 蜻蜓: 展平基准振动, 振幅中等(前后翅反相)
+                flapRange = 0.50f; flapMin = -0.15f;  // 展平±15°
+            } else if(isv == 7){
+                // 豆娘: 展平基准振动, 振幅较小
+                flapRange = 0.35f; flapMin = -0.10f;  // 展平±10°
             } else if(isv == 8){
                 if(uInsectDisplayMode > 0.5){
                     // 单粒子展示模式: 翅膀固定在近水平展开 (展示翅面渲染效果)
@@ -3245,6 +3256,7 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
             } else {
                 flapRange = 1.5f; flapMin = -0.25f;  // 蝶类: -14°~+72° (大幅扇翅)
             }
+            // 蜻蜓/豆娘后翅: 与前翅反相振动(更真实的飞行姿态)
             if((isv == 6 || isv == 7) && isHind){
                 flap01 = sin(sinPhase + 3.14159) * 0.5 + 0.5;
             }
@@ -5538,27 +5550,58 @@ void main(){
      if(utag < 2.25){
       // 甲虫后翅: 透明膜翅, 不采样鞘翅贴图
       bool isBeetleHind = (isv == 5 && utag >= 1.0);
-     if(isBeetleHind){
-      // 程序化膜翅: 透明+翅脉
-      float wingU = fract(utag);
-      // 翅脉
-      float angle = atan(vUV.y - 0.5, max(wingU, 0.01));
-      float vein = 0.0;
-      for(int k=0;k<8;k++){
-       float va = float(k)/7.0*2.0-1.0;
-       float d = abs(angle - va*0.5);
-       if(d < 0.04) vein = max(vein, 1.0 - d/0.04);
-      }
-       float a = (0.30 + 0.10*wingU) * vColor.a * endFade * atmosW;
-       vec3 col = vec3(0.85, 0.88, 0.80) * (1.0 - vein*0.6);
-        col = ue5ShadeMesh(col, vec2(wingU, vUV.y), vSeed, 30.0, 1.0, 0.35, 0.0, 0.4);
+      if(isBeetleHind){
+       // 程序化膜翅: 透明+翅脉+翅膀轮廓
+       float wingU = fract(utag);
+       float wingV = vUV.y;
+       // 翅膀轮廓: 椭圆形收窄(翅根窄→中段宽→翅尖窄), 雕刻掉矩形边角
+       float peakUx = 0.25;
+       float halfWidth;
+       if(wingU <= peakUx){
+            float t = wingU / peakUx;
+            float omt = 1.0 - t;
+            halfWidth = sqrt(max(0.0, 1.0 - omt*omt));
+       } else {
+            float t = (wingU - peakUx) / (1.0 - peakUx);
+            halfWidth = sqrt(max(0.0, 1.0 - t*t));
+       }
+       halfWidth *= 0.40; // 甲虫膜翅较窄
+       float mid = 0.5;
+        float upperEdge = mid + halfWidth * 0.30;  // 上缘(朝头): 平直
+        float lowerEdge = mid - halfWidth * 0.70;  // 下缘(朝尾): 凸出
+       float shapeA = 1.0;
+       if(wingV > upperEdge || wingV < lowerEdge) shapeA = 0.0;
+       else {
+            float dEdge = min(wingV - lowerEdge, upperEdge - wingV);
+            shapeA = smoothstep(0.0, 0.04, dEdge);
+       }
+       // 翅脉: 从翅根放射状
+       float vein = 0.0;
+       for(int k=0;k<10;k++){
+            float frac = float(k)/9.0;
+            float rootY = mid + (frac-0.5)*0.12;
+            float tipY = 0.02 + frac*0.96;
+            float bend = sin(float(k)*1.7) * 0.05;
+            float veinY = mix(rootY, tipY, wingU) + bend*wingU;
+            float d = abs(wingV - veinY);
+            float thick = 0.008 * (1.0 - wingU*0.4);
+            if(d < thick) vein = max(vein, 1.0 - d/thick);
+       }
+       // 横脉
+       for(int k=0;k<4;k++){
+            float crossX = 0.2 + float(k)*0.18;
+            float dx = abs(wingU - crossX);
+            if(dx < 0.006) vein = max(vein, (1.0 - dx/0.006)*0.5);
+       }
+       float a = shapeA * (0.35 + 0.10*wingU) * vColor.a * endFade * atmosW;
+       vec3 col = vec3(0.80, 0.82, 0.75) * (1.0 - vein*0.5);
+        col = ue5ShadeMesh(col, vec2(wingU, wingV), vSeed, 30.0, 1.0, 0.35, 0.0, 0.4);
         if(vAtlasColor == 0) col = mix(col, vColor.rgb*0.8, 0.3);
-        a *= (1.0 - vein*0.2);
+        a *= (1.0 - vein*0.15);
         if(a < 0.005) discard;
         fragColor = vec4(col*a, a);
        return;
-       return;
-      }
+       }
         // === 翅膀: v30 mega-texture (6张PNG原样拼接256x512) ===
         float wingFu = fract(utag);
         bool isHindWing = (utag >= 1.0);
@@ -5595,10 +5638,68 @@ void main(){
          vec2 auv = mix(aa.xy, aa.zw, wingUV);
          tc = texture(uTextureAtlas, auv);
         }
-        float a = tc.a * vColor.a * endFade * atmosW;
-        if(a < 0.005) discard;
+        // ====================================================================
+        // 豆娘(isv==7): 翅膀与身体同色, 默认50%透明度, 支持自定义颜色+透明度
+        // 需求来源(消息#5723): 豆娘翅膀应该和身体同色, 50%透明度
+        // vAtlasColor==1(默认/随机模型): 用身体金属色, alpha=0.5
+        // vAtlasColor==0(自定义颜色): 用vColor.rgb作翅膀色, alpha=vColor.a(用户控制)
+        // ====================================================================
         float wingU = wingFu;
         vec3 col;
+        float a;
+        if(isv == 7){
+            float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+            // 翅膀形状: 程序化椭圆形轮廓(与甲虫膜翅类似), 避免依赖低alpha贴图
+            // 椭圆形: 翅根窄→0.25处最宽→翅尖收窄
+            float peakUx = 0.25;
+            float hw;
+            if(wingFu <= peakUx){
+                float t = wingFu / peakUx;
+                float omt = 1.0 - t;
+                hw = sqrt(max(0.0, 1.0 - omt*omt));
+            } else {
+                float t = (wingFu - peakUx) / (1.0 - peakUx);
+                hw = sqrt(max(0.0, 1.0 - t*t));
+            }
+            hw *= 0.20; // 豆娘: 极窄长翅
+            float wmid = 0.5;
+            float wUpper = wmid + hw * 0.50;
+            float wLower = wmid - hw * 0.50;
+            float shapeA = 1.0;
+            if(vUV.y > wUpper || vUV.y < wLower) { discard; }
+            else {
+                float dEdge = min(vUV.y - wLower, wUpper - vUV.y);
+                shapeA = smoothstep(0.0, 0.05, dEdge);
+            }
+            // 翅脉: 从翅根放射状 (与甲虫类似但更密集)
+            float vein = 0.0;
+            for(int k=0;k<12;k++){
+                float frac = float(k)/11.0;
+                float rootY = wmid + (frac-0.5)*0.06;
+                float tipY = 0.02 + frac*0.96;
+                float veinY = mix(rootY, tipY, wingFu);
+                float d = abs(vUV.y - veinY);
+                float thick = 0.006 * (1.0 - wingFu*0.3);
+                if(d < thick) vein = max(vein, 1.0 - d/thick);
+            }
+            if(vAtlasColor != 0){
+                // 默认模式: 身体色 (与body FS一致 bh=195°+bodyPos*30°)
+                float bodyHue = (195.0 + wingFu * 30.0) / 360.0;
+                col = fshsl(bodyHue, 0.65, 0.30 + texLum * 0.25);
+                col *= (0.75 + texLum * 0.45);
+                col *= (1.0 - vein*0.4);
+                // 默认50%透明度 × 翅膀形状
+                a = 0.50 * shapeA * endFade * atmosW;
+            } else {
+                // 自定义颜色模式: 用用户颜色, 透明度由用户控制 × 翅膀形状
+                col = vColor.rgb * (0.55 + texLum * 0.55);
+                col *= (1.0 - vein*0.4);
+                a = vColor.a * shapeA * endFade * atmosW;
+            }
+            if(a < 0.005) discard;
+        } else {
+        a = tc.a * vColor.a * endFade * atmosW;
+        if(a < 0.005) discard;
         // ====================================================================
         // 闪蝶(isv==0): 蓝色金属结构色 + 强绿色菲涅耳
         // ====================================================================
@@ -5725,6 +5826,7 @@ void main(){
             // 强制高饱和度 + 贴图亮度调制
             col = fshsl(userH, 0.8, 0.35 + texLum * 0.5);
         }
+        } // end else (非豆娘)
         // === Per-pixel normal map params ===
         float nFreq=120.0, nStr=1.0, rough=0.45, metal=0.0, spec=0.3;
         if(isv==0){ rough=0.20; metal=0.7; spec=0.7; nFreq=160.0; }

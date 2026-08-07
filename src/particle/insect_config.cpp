@@ -197,7 +197,7 @@ InsectConfigManager::InsectConfigManager() {
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
     // variant 5: 甲虫 (Beetle)
     configs_[5] = {0.13f*S,0.020f*S,0.020f*S,0.030f*S, 0.0f,0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
-                   0.26f*S,0.19f*S, 0.31f*S,0.21f*S, 0.0f, 0.0f,
+                   0.25f*S,0.12f*S, 0.38f*S,0.28f*S, 0.025f*S, -0.01f*S,
                    0.12f*S, 0.002f*S, 9.0f, 20.0f, 0.0f, -0.20f,
                    false, 160.0f, 0.60f, 0.35f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
