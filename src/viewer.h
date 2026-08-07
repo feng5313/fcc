@@ -9,6 +9,7 @@
 #include "curve.h"
 #include "gif_player.h"
 #include "webp_player.h"
+#include "cursor_player.h"
 
 enum class WheelMode { Zoom, Switch };
 
@@ -148,6 +149,12 @@ struct ViewerState {
     bool webpFrameDirty = false;
     bool pendingWebpLoad = false;
     std::string pendingWebpPath;
+
+    // 内置 Animated Cursor (.ani/.cur/.xcur) 播放器
+    CursorPlayer cursorPlayer;
+    bool cursorFrameDirty = false;
+    bool pendingCursorLoad = false;
+    std::string pendingCursorPath;
 
     // 延迟视频初始化（等待MPV插件异步加载完成）
     bool pendingVideoInit = false;

@@ -411,6 +411,8 @@ add_executable(fcc WIN32
     src/texture_cache.cpp
     src/gif_player.cpp
     src/webp_player.cpp
+    src/cursor_format.cpp
+    src/cursor_player.cpp
     src/preloader.cpp
     src/image_ops.cpp
     src/renderer.cpp

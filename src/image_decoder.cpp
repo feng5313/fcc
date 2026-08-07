@@ -896,6 +896,45 @@ PixelData decodePCX(const std::string& path) {
 }
 
 // ============================================================================
+// 光标文件解码 (.cur / .xcur — 静态首帧；ANI 动画由 CursorPlayer 处理)
+// ============================================================================
+#include "cursor_format.h"
+
+PixelData decodeCursor(const std::string& path) {
+    PixelData result;
+    auto fdata = readFileBytes(path);
+    if (fdata.empty()) return result;
+
+    const uint8_t* data = fdata.data();
+    size_t size = fdata.size();
+
+    std::vector<cursor::CursorFrame> frames;
+    bool ok = false;
+
+    if (cursor::isCUR(data, size)) {
+        ok = cursor::decodeCUR(data, size, frames);
+    } else if (cursor::isXCursor(data, size)) {
+        ok = cursor::decodeXCursor(data, size, frames);
+    } else if (cursor::isANI(data, size)) {
+        // ANI 静态首帧（预览条缩略图场景）
+        ok = cursor::decodeANI(data, size, frames);
+    }
+
+    if (!ok || frames.empty() || frames[0].images.empty()) return result;
+
+    const auto& img = frames[0].images[0];
+    if (img.rgba.empty() || img.width <= 0 || img.height <= 0) return result;
+
+    result.pixels = std::make_shared<std::vector<uint8_t>>(img.rgba);
+    result.w = img.width;
+    result.h = img.height;
+    result.origW = img.width;
+    result.origH = img.height;
+    dbgPrint("[解码] Cursor: %dx%d (%s, %zu帧)\n", img.width, img.height, path.c_str(), frames.size());
+    return result;
+}
+
+// ============================================================================
 // Helper: try decoding via plugin
 // ============================================================================
 PixelData decodeViaPlugin(const std::string& path, const std::string& ext) {
@@ -1012,6 +1051,13 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
         if (r.pixels) {
             r.origW = r.w;
             r.origH = r.h;
+            return applyMaxDim(std::move(r), maxDim);
+        }
+    }
+    // Cursor: .cur / .ani / .xcur — 首帧 RGBA
+    if (ext == ".cur" || ext == ".ani" || ext == ".xcur") {
+        PixelData r = decodeCursor(path);
+        if (r.pixels) {
             return applyMaxDim(std::move(r), maxDim);
         }
     }
@@ -1181,6 +1227,13 @@ PixelData decodeFile(const std::string& path) {
         if (r.pixels) {
             r.origW = r.w;
             r.origH = r.h;
+            return r;
+        }
+    }
+    // Cursor: .cur / .ani / .xcur — 首帧 RGBA
+    if (ext == ".cur" || ext == ".ani" || ext == ".xcur") {
+        PixelData r = decodeCursor(path);
+        if (r.pixels) {
             return r;
         }
     }

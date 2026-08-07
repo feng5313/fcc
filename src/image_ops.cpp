@@ -9,6 +9,7 @@
 #include "preloader.h"
 #include "media_api.h"
 #include "image_list.h"
+#include "cursor_player.h"
 #include "log.h"
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
@@ -289,11 +290,13 @@ void showImage(int idx) {
     bool isMusic = ImageList::isMusicFile(v.images.entry(idx).path);
     bool isGif = false;
     bool isWebp = false;
+    bool isCursor = false;
     {
         std::string ext = v.images.entry(idx).path.extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         isGif = (ext == ".gif");
         isWebp = (ext == ".webp");
+        isCursor = (ext == ".cur" || ext == ".ani" || ext == ".xcur");
     }
 
     // GIF 不再走 mpv 视频管线 — 使用内置 AnimatedGIF 播放器（异步加载）
@@ -301,6 +304,7 @@ void showImage(int idx) {
         if (media::available()) media::stop();
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+        if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
 
         // 异步加载 GIF（后台线程预解码所有帧）
         v.pendingGifLoad = true;
@@ -329,6 +333,7 @@ void showImage(int idx) {
             if (media::available()) media::stop();
             if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
             if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+            if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
 
             // 异步加载 WebP（后台线程解码）
             v.pendingWebpLoad = true;
@@ -352,10 +357,45 @@ void showImage(int idx) {
         dbgPrint("[显示图片] 静态 WebP: %s（走静态图片路径）\n", newSource.c_str());
     }
 
+    // Cursor (.ani/.cur/.xcur) — ANI 动画走异步加载；.cur/.xcur 静态走静态路径
+    if (isCursor) {
+        std::string ext2 = v.images.entry(idx).path.extension().string();
+        std::transform(ext2.begin(), ext2.end(), ext2.begin(), ::tolower);
+        bool isAni = (ext2 == ".ani");
+        // .ani 也可能是单帧（非动画），需要检测
+        if (isAni && CursorPlayer::isAnimatedFile(newSource)) {
+            if (media::available()) media::stop();
+            if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+            if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+            if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
+
+            v.pendingCursorLoad = true;
+            v.pendingCursorPath = newSource;
+            v.pendingGifLoad = false;
+            v.pendingWebpLoad = false;
+            v.cursorPlayer.loadAsync(newSource);
+
+            v.isVideo = false;
+            v.isAnimatedGif = false;
+            v.isMusic = false;
+            v.pendingVideoInit = false;
+            v.currentSource = newSource;
+            v.images.entry(idx).loadFailed = false;
+            v.videoFullscreen = false;
+            v.displayMode = 0;
+            v.needsUpdate = true;
+            dbgPrint("[显示图片] Animated Cursor 异步加载中: %s\n", newSource.c_str());
+            goto skipVideoInit;
+        }
+        // .cur / .xcur / 单帧 .ani — 走静态图片路径（decodeCursor 首帧）
+        dbgPrint("[显示图片] 静态 Cursor: %s（走静态图片路径）\n", newSource.c_str());
+    }
+
     if (isVideo || isMusic) {
-        // 切换前卸载 GIF/WebP 动画播放器（如果之前在播）
+        // 切换前卸载 GIF/WebP/Cursor 动画播放器（如果之前在播）
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+        if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
 
         double startTime = -1.0;
         bool startPaused = false;
@@ -466,9 +506,10 @@ void showImage(int idx) {
         // 切到静止图：先释放 keep-open 文件与 AO（仅 pause 会留下音频设备），
         // 避免再切回视频时 loadFile 解暂停 / AO 重配产生噪音
         if (media::available()) media::stop();
-        // 卸载 GIF/WebP 动画播放器（如果之前在播）
+        // 卸载 GIF/WebP/Cursor 动画播放器（如果之前在播）
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+        if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
 
         // 渐进式加载 - 严格异步, 主线程绝不阻塞:
         // 1. 先尝试缓存命中(loadTexture 只查 GL/像素缓存, 无 IO/解码)

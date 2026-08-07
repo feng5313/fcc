@@ -2802,6 +2802,73 @@ int main(int argc, char **argv) {
         }
       }
 
+      // Cursor 异步加载完成检查
+      if (g_viewer.pendingCursorLoad && !g_viewer.cursorPlayer.isLoading()) {
+          g_viewer.pendingCursorLoad = false;
+          if (g_viewer.cursorPlayer.isLoaded()) {
+              const uint8_t* rgba = g_viewer.cursorPlayer.getFrameRGBA();
+              int cW = g_viewer.cursorPlayer.getWidth();
+              int cH = g_viewer.cursorPlayer.getHeight();
+              if (rgba && cW > 0 && cH > 0) {
+                  if (g_viewer.textureId) {
+#ifdef FCC_USE_DX11
+                      dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+#else
+                      glDeleteTextures(1, (unsigned int*)(intptr_t*)&g_viewer.textureId);
+#endif
+                  }
+#ifdef FCC_USE_DX11
+                  unsigned int tex = dx11CreateTexture(rgba, cW, cH);
+#else
+                  unsigned int tex;
+                  glGenTextures(1, &tex);
+                  glBindTexture(GL_TEXTURE_2D, tex);
+                  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cW, cH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                  glBindTexture(GL_TEXTURE_2D, 0);
+#endif
+                  int idx = g_viewer.images.currentIndex();
+                  g_viewer.textureId = (ImTextureID)(intptr_t)tex;
+                  g_viewer.currentTexW = cW;
+                  g_viewer.currentTexH = cH;
+                  g_viewer.images.setDimensions(idx, cW, cH);
+                  g_viewer.calcBaseSize(cW, cH);
+                  g_viewer.dimsLoaded = true;
+                  g_viewer.imageDownsampled = false;
+                  g_viewer.cursorFrameDirty = false;
+                  g_viewer.needsUpdate = true;
+                  dbgPrint("[显示图片] Cursor 异步加载完成: %dx%d %s\n", cW, cH,
+                           g_viewer.cursorPlayer.isAnimated() ? "(动画)" : "(静态)");
+              }
+          } else {
+              dbgPrint("[显示图片] Cursor 异步加载失败\n");
+              g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+          }
+      }
+
+      // Animated Cursor 帧更新
+      if (g_viewer.cursorPlayer.isLoaded() && g_viewer.cursorPlayer.isAnimated()) {
+        double dt = curTime - g_viewer.currentTime;
+        if (dt > 0 && dt < 1.0) {
+          if (g_viewer.cursorPlayer.update(dt)) {
+            const uint8_t* rgba = g_viewer.cursorPlayer.getFrameRGBA();
+            int cW = g_viewer.cursorPlayer.getWidth();
+            int cH = g_viewer.cursorPlayer.getHeight();
+            if (rgba && cW > 0 && cH > 0) {
+#ifdef FCC_USE_DX11
+              dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, cW, cH);
+#else
+              glBindTexture(GL_TEXTURE_2D, (unsigned int)(intptr_t)g_viewer.textureId);
+              glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cW, cH, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+              glBindTexture(GL_TEXTURE_2D, 0);
+#endif
+              g_viewer.needsUpdate = true;
+            }
+          }
+        }
+      }
+
       // 增量加载后台扫描到的系统字体
       // 前10帧跳过字体加载：让首图+物理先稳定
       // 之后每帧最多5个字体（分摊到~28帧），避免atlas重建卡顿

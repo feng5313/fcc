@@ -41,6 +41,9 @@ PixelData decodeViaWICQuick(const std::string& path, int maxDim);
 /// 内置 PCX 解码（不支持编码）
 PixelData decodePCX(const std::string& path);
 
+/// 解码光标文件 (.cur / .xcur) → RGBA（首帧；ANI 由 CursorPlayer 处理）
+PixelData decodeCursor(const std::string& path);
+
 /// 解码文件为 RGBA 像素（线程安全，无 GL 调用）
 PixelData decodeFile(const std::string& path);
 
