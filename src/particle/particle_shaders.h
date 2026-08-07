@@ -582,8 +582,8 @@ void main(){
                 float cross = vDir.x * tDir.y - vDir.y * tDir.x;  // >0左转, <0右转
                 bankFactor = clamp(cross * 2.0, -0.35, 0.35);
             }
-            // 蝶类叠加翅膀拍动摇摆
-            if(isv <= 3 || isv == 4 || isv == 5 || isv >= 8){
+            // 蝶类叠加翅膀拍动摇摆 (甲虫isv==5除外: 鞘翅不振动, 笨重直线飞行)
+            if(isv <= 3 || isv == 4 || isv >= 8){
                 bankFactor += sin(time * wingFreq * 0.5 + flapPhase) * 0.06;
             }
             roll = bankFactor;
@@ -3200,13 +3200,11 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         float sinPhase = sin(uTime * wingFreq + phase);
         // 统一线性映射: sinPhase∈[-1,1] → flap01∈[0,1], 保证连续无停顿
         float flap01 = sinPhase * 0.5 + 0.5;
-        // 身体颠簸: 大幅增强 (与翅膀beat同步)
+        // 身体颠簸: 仅蝶类(0-3,8,9)大幅颠簸, 其他物种不颠簸
         if(utag >= 2.25){
             float bobAmp;
-            if(isv == 6 || isv == 7) bobAmp = 0.020;
-            else if(isv == 4) bobAmp = 0.0;
-            else if(isv == 5) bobAmp = 0.015;
-            else bobAmp = 0.10;  // 蝶类: 大幅颠簸
+            if(isv <= 3 || isv >= 8) bobAmp = 0.10;  // 蝶类/炫彩蝶/小精灵: 大幅颠簸
+            else bobAmp = 0.0;  // 蜜蜂/甲虫/蜻蜓/豆娘: 不颠簸
             // 下扇时身体被推升 (用abs(sin)同步正向力)
             float beatForce = max(0.0, sin(uTime * wingFreq + phase));
             mpos.y += beatForce * bobAmp;
