@@ -666,6 +666,25 @@ bool showSaveAsDialog() {
         }
     }
 
+    // WebP 输出：如果是动画源（GIF/ANI），委托 convertImage 处理 Animated WebP
+    if (fmt == Fmt::WebP) {
+        std::string srcExt = srcFs.extension().string();
+        std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
+        if (srcExt == ".gif" || srcExt == ".ani") {
+            std::string srcUtf8 = pathToUtf8(srcFs);
+            std::string dstUtf8 = pathToUtf8(outPath);
+            if (convertImage(srcUtf8, dstUtf8, g_config.jpegQuality)) {
+                std::string msg = "已保存: " + pathToUtf8(outPath.filename());
+                v.showToast(msg);
+                return true;
+            } else {
+                v.showToast("保存失败");
+                DeleteFileW(outPathW.c_str());
+                return false;
+            }
+        }
+    }
+
     PixelData pd = decodeFile(srcPath);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         v.showToast("解码失败");
