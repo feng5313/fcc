@@ -7,6 +7,7 @@
 #include "editor_core.h"
 #include "editor_tools.h"
 #include "editor_history.h"
+#include "editor_3d.h"
 #include "../viewer.h"
 #include "../config.h"
 #include "../image_save.h"
@@ -418,6 +419,10 @@ void renderMenuBar() {
     }
     if (ImGui::BeginMenu(_("AI编辑"))) {
         if (ImGui::MenuItem(_("AI面板..."))) s_showAIPanel = !s_showAIPanel;
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(_("3D"))) {
+        if (ImGui::MenuItem(_("3D图层变换..."))) editor::toggleTransform3DPanel();
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(_("视图"))) {
@@ -1587,6 +1592,7 @@ void renderEditorUI() {
     renderCanvasPanel();
     renderCropPanel();
     renderAIPanel();
+    renderTransform3DPanel();
 }
 
 // ============================================================================
