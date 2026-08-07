@@ -1101,28 +1101,18 @@ ParticleMesh generateInsectMesh(int variant) {
         // v35: 翅根偏移到胸部宽度3/4处, 露出身体大部分
         float wingRootOff = ip.bodyThoraxR * 0.75f;
         float x0 = dirX * wingRootOff, x1 = dirX * (wingRootOff + wingLen * 1.1f);
-        float yBot = rootY - wingWid * 0.55f;
-        float yTop = rootY + wingWid * 0.55f;
+        float halfWid = wingWid * 0.55f;
         float u0 = uvBase, u1 = uvBase + 1.0f;
-        int gX = 8, gY = 4;
-
-        for(int j = 0; j < gY; j++) {
-            float tv0 = (float)j / gY, tv1 = (float)(j+1) / gY;
-            float vy0 = mixf(yBot, yTop, tv0);
-            float vy1 = mixf(yBot, yTop, tv1);
-            for(int i = 0; i < gX; i++) {
-                float tu0 = (float)i / gX, tu1 = (float)(i+1) / gX;
-                float vx0a = mixf(x0, x1, tu0), vx1a = mixf(x0, x1, tu1);
-                float vu0 = mixf(u0, u1, tu0), vu1 = mixf(u0, u1, tu1);
-                // 单层平坦面片: Z=zOffset(常量), 法线=(0,0,1)
-                uint16_t base0 = (uint16_t)m.vertices.size();
-                m.vertices.push_back({vx0a, vy0, zOffset, vu0, tv0, 0, 0, 1});
-                m.vertices.push_back({vx1a, vy0, zOffset, vu1, tv0, 0, 0, 1});
-                m.vertices.push_back({vx1a, vy1, zOffset, vu1, tv1, 0, 0, 1});
-                m.vertices.push_back({vx0a, vy1, zOffset, vu0, tv1, 0, 0, 1});
-                pushTri(m.indices, base0, base0+1, base0+2);
-                pushTri(m.indices, base0, base0+2, base0+3);
-            }
+        // v37: 翅膀=2三角形平面 (4顶点). 形状完全由FS alpha/discard控制
+        // 风主指示: 平面翅膀不需要细分, 多三角形反而产生弯曲视觉假象
+        {
+            uint16_t base0 = (uint16_t)m.vertices.size();
+            m.vertices.push_back({x0, rootY - halfWid, zOffset, u0, 0.0f, 0, 0, 1});
+            m.vertices.push_back({x1, rootY - halfWid, zOffset, u1, 0.0f, 0, 0, 1});
+            m.vertices.push_back({x1, rootY + halfWid, zOffset, u1, 1.0f, 0, 0, 1});
+            m.vertices.push_back({x0, rootY + halfWid, zOffset, u0, 1.0f, 0, 0, 1});
+            pushTri(m.indices, base0, base0+1, base0+2);
+            pushTri(m.indices, base0, base0+2, base0+3);
         }
     };
 

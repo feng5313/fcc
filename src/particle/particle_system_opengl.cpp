@@ -2027,16 +2027,15 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 // uCurrentType=-1: shader按粒子自身type选择mesh范围
                 loc = myGetUniformLocation(meshProgram_, "uCurrentType");
                 myUniform1i(loc, -1);
+
                 myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
             }
         }
-        // 闂數宸叉敼 CS 閾惧紡 billboard, 涓嶅啀鐢讳綋绉?mesh 鐧界洅
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         myBindVertexArray(0);
     }
 
-    // ===== Pass 2: Billboard 鈥?Snow/Spark/Firefly/Lightning/Fire/Firework =====
-    // Snow: 鍙岄潰璐村浘闈㈢墖; Fire: 妞悆浣撶Н姝ヨ繘; 绂佹 mesh 绔嬫柟浣撻潰鐗?
+    // ===== Pass 2: Billboard (Snow/Spark/Firefly/Lightning/Fire/Firework) =====
     const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 13);
     const bool needBillboard = (drawTypeMask_ & bbMask) != 0;
     if (needBillboard && gpu_->renderProgram) {

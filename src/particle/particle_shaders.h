@@ -3198,14 +3198,8 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         float wingFreq = max(uTypeVfx[16].x, 0.01) * 6.2831853;
         // 非对称beat: 下扇猛烈(power stroke), 上扇优雅(recovery)
         float sinPhase = sin(uTime * wingFreq + phase);
-        float flap01;
-        if(isv == 4 || isv == 6 || isv == 7){
-            // 蜜蜂/蜻蜓/豆娘: 线性映射, 以展平为基准对称振动
-            flap01 = sinPhase * 0.5 + 0.5;
-        } else {
-            // 更强非对称: pow(x, 0.45) — 更猛烈下扇
-            flap01 = pow(sinPhase * 0.5 + 0.5, 0.45);
-        }
+        // 统一线性映射: sinPhase∈[-1,1] → flap01∈[0,1], 保证连续无停顿
+        float flap01 = sinPhase * 0.5 + 0.5;
         // 身体颠簸: 大幅增强 (与翅膀beat同步)
         if(utag >= 2.25){
             float bobAmp;
@@ -3233,28 +3227,27 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
                 if(!isHind){
                     flapRange = 0.0f; flapMin = 0.0f;  // 鞘翅: 静止覆盖背部
                 } else {
-                    flapRange = 0.35f; flapMin = -0.10f;  // 翅膜: 展平基准±10°
-                    flap01 = sinPhase * 0.5 + 0.5;
+                    flapRange = 0.70f; flapMin = -0.20f;  // 翅膜: 展平基准±20°
                 }
             } else if(isv == 4){
-                flapRange = 0.25f; flapMin = -0.12f;  // 蜜蜂: 展平状态小幅高频振动 (~-7°~+7°)
+                flapRange = 0.50f; flapMin = -0.24f;  // 蜜蜂: 展平状态振动 (~-14°~+14°)
             } else if(isv == 6){
                 // 蜻蜓: 展平基准振动, 振幅中等(前后翅反相)
-                flapRange = 0.50f; flapMin = -0.15f;  // 展平±15°
+                flapRange = 1.00f; flapMin = -0.30f;  // 展平±30°
             } else if(isv == 7){
                 // 豆娘: 展平基准振动, 振幅较小
-                flapRange = 0.35f; flapMin = -0.10f;  // 展平±10°
+                flapRange = 0.70f; flapMin = -0.20f;  // 展平±20°
             } else if(isv == 8){
                 if(uInsectDisplayMode > 0.5){
                     // 单粒子展示模式: 翅膀固定在近水平展开 (展示翅面渲染效果)
                     flapRange = 0.34f; flapMin = -0.07f;
                     flap01 = 0.28 + sin(uTime * 2.0 + phase) * 0.06;
                 } else {
-                    // 正式飞行: 大幅扇翅 (原逻辑)
-                    flapRange = 1.5f; flapMin = -0.25f;
+                    // 正式飞行: 大幅扇翅 (振幅加倍)
+                    flapRange = 3.0f; flapMin = -0.50f;
                 }
             } else {
-                flapRange = 1.5f; flapMin = -0.25f;  // 蝶类: -14°~+72° (大幅扇翅)
+                flapRange = 3.0f; flapMin = -0.50f;  // 蝶类: 大幅扇翅 (振幅加倍)
             }
             // 蜻蜓/豆娘后翅: 与前翅反相振动(更真实的飞行姿态)
             if((isv == 6 || isv == 7) && isHind){
