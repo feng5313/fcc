@@ -153,6 +153,12 @@ void adjustColorBalance(Layer* layer, float temperature, float tint,
 void vignette(Layer* layer, float amount, float size,
               const Selection* sel = nullptr);
 
+/// 文字渲染到图层（使用ImGui字体光栅化）
+void renderTextToLayer(Layer* layer, float x, float y,
+                       const std::string& text, float fontSize,
+                       const uint8_t color[4],
+                       const Selection* sel = nullptr);
+
 // ============================================================================
 // 辅助函数
 // ============================================================================

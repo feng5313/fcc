@@ -1333,10 +1333,15 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
 
     case Tool::Text: {
         if (isDown && inCanvas && s_text.placing) {
-            // 在指定位置渲染文字
-            // TODO: 使用ImGui字体渲染到图层
-            s_text.placing = false;
-            pushHistorySnapshot();
+            // 在指定位置渲染文字到活跃图层
+            Layer* l = ctx.activeLayer();
+            if (l && !ctx.textParams.text.empty()) {
+                renderTextToLayer(l, canvasX, canvasY,
+                                  ctx.textParams.text, ctx.textParams.fontSize,
+                                  ctx.textParams.color, sel);
+                s_text.placing = false;
+                pushHistorySnapshot();
+            }
         }
         break;
     }

@@ -5,6 +5,9 @@
 #include "editor_history.h"
 #include "../log.h"
 
+#define IMGUI_DEFINE_MATH_OPERATORS
+#include "imgui.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -800,6 +803,97 @@ void vignette(Layer* layer, float amount, float size,
         for (int c = 0; c < 3; c++)
             p[c] = (uint8_t)(p[c] * v);
     });
+}
+
+void renderTextToLayer(Layer* layer, float x, float y,
+                       const std::string& text, float fontSize,
+                       const uint8_t color[4],
+                       const Selection* sel) {
+    if (!layer || text.empty()) return;
+    
+    ImFont* font = ImGui::GetFont();
+    if (!font) return;
+    
+    // 获取字体纹理
+    ImFontAtlas* atlas = font->OwnerAtlas;
+    if (!atlas || !atlas->TexData || !atlas->TexData->Pixels) return;
+    
+    unsigned char* fontPixels = atlas->TexData->Pixels;
+    int fontTexW = atlas->TexData->Width;
+    int fontTexH = atlas->TexData->Height;
+    
+    ImU32 textCol = IM_COL32(color[0], color[1], color[2], color[3]);
+    
+    // 使用临时ImDrawList渲染文字
+    ImDrawList dl(ImGui::GetDrawListSharedData());
+    dl.PushTexture(atlas->TexRef);
+    font->RenderText(&dl, fontSize, ImVec2(0, 0), textCol,
+                     ImVec4(0,0,0,0), text.c_str(), text.c_str() + text.size());
+    
+    // 渲染drawList中的三角形到像素缓冲
+    for (int cmdIdx = 0; cmdIdx < dl.CmdBuffer.Size; cmdIdx++) {
+        ImDrawCmd& cmd = dl.CmdBuffer[cmdIdx];
+        if (cmd.ElemCount == 0) continue;
+        
+        for (unsigned int ei = 0; ei < cmd.ElemCount; ei += 3) {
+            if (cmd.IdxOffset + ei + 2 >= dl.IdxBuffer.Size) break;
+            ImDrawIdx i0 = dl.IdxBuffer[cmd.IdxOffset + ei];
+            ImDrawIdx i1 = dl.IdxBuffer[cmd.IdxOffset + ei + 1];
+            ImDrawIdx i2 = dl.IdxBuffer[cmd.IdxOffset + ei + 2];
+            
+            const ImDrawVert& v0 = dl.VtxBuffer[cmd.VtxOffset + i0];
+            const ImDrawVert& v1 = dl.VtxBuffer[cmd.VtxOffset + i1];
+            const ImDrawVert& v2 = dl.VtxBuffer[cmd.VtxOffset + i2];
+            
+            float vx0 = v0.pos.x + x, vy0 = v0.pos.y + y;
+            float vx1 = v1.pos.x + x, vy1 = v1.pos.y + y;
+            float vx2 = v2.pos.x + x, vy2 = v2.pos.y + y;
+            
+            int minX = (int)std::floor(std::min({vx0, vx1, vx2}));
+            int maxX = (int)std::ceil(std::max({vx0, vx1, vx2}));
+            int minY = (int)std::floor(std::min({vy0, vy1, vy2}));
+            int maxY = (int)std::ceil(std::max({vy0, vy1, vy2}));
+            minX = std::max(0, minX); maxX = std::min(layer->w-1, maxX);
+            minY = std::max(0, minY); maxY = std::min(layer->h-1, maxY);
+            if (minX > maxX || minY > maxY) continue;
+            
+            for (int py = minY; py <= maxY; py++) {
+                for (int px = minX; px <= maxX; px++) {
+                    float denom = (vy1-vy2)*(vx0-vx2)+(vx2-vx1)*(vy0-vy2);
+                    if (std::abs(denom) < 1e-6f) continue;
+                    float a = ((vy1-vy2)*(px-vx2)+(vx2-vx1)*(py-vy2))/denom;
+                    float b = ((vy2-vy0)*(px-vx2)+(vx0-vx2)*(py-vy2))/denom;
+                    float c = 1.0f - a - b;
+                    if (a < 0 || b < 0 || c < 0) continue;
+                    
+                    float u = a*v0.uv.x + b*v1.uv.x + c*v2.uv.x;
+                    float v = a*v0.uv.y + b*v1.uv.y + c*v2.uv.y;
+                    int tx = (int)(u * fontTexW);
+                    int ty = (int)(v * fontTexH);
+                    if (tx < 0 || tx >= fontTexW || ty < 0 || ty >= fontTexH) continue;
+                    
+                    uint32_t fp = ((uint32_t*)fontPixels)[ty * fontTexW + tx];
+                    uint8_t fa = (fp >> 24) & 0xFF;
+                    if (fa < 2) continue;
+                    
+                    float selStrength = 1.0f;
+                    if (sel && sel->hasSelection()) {
+                        selStrength = sel->strengthAt(px, py);
+                        if (selStrength < 0.01f) continue;
+                    }
+                    
+                    uint8_t* p = layer->rowPtr(py) + px * 4;
+                    float alpha = (fa / 255.0f) * (color[3] / 255.0f) * selStrength;
+                    float invA = 1.0f - alpha;
+                    p[0] = (uint8_t)std::clamp(color[0]*alpha + p[0]*invA, 0.0f, 255.0f);
+                    p[1] = (uint8_t)std::clamp(color[1]*alpha + p[1]*invA, 0.0f, 255.0f);
+                    p[2] = (uint8_t)std::clamp(color[2]*alpha + p[2]*invA, 0.0f, 255.0f);
+                    p[3] = (uint8_t)std::clamp(255.0f*alpha + p[3]*invA, 0.0f, 255.0f);
+                }
+            }
+        }
+    }
+    layer->texDirty = true;
 }
 
 } // namespace editor
