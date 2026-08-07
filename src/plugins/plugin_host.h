@@ -164,6 +164,8 @@ public:
         double (*probe_duration)(const char*);
         // Video frame thumb via libmpv SW (no external ffmpeg)
         bool   (*video_thumbnail)(const char*, int, uint8_t**, int*, int*, int*, int*);
+        // Video frame thumb at specific seek time (seconds); -1 = default (3.0s)
+        bool   (*video_thumbnail_at)(const char*, int, double seekSec, uint8_t**, int*, int*, int*, int*);
         // Music lyrics
         bool   (*music_lyrics_build)(VideoPluginHandle*, const char*);
         bool   (*music_lyrics_has)(VideoPluginHandle*);
@@ -202,6 +204,8 @@ public:
     struct MenuItem {
         std::string label;
         std::function<void()> callback;
+        std::function<bool()> visible;   // optional: return false to hide
+        std::string afterLabel;          // if set, render after this built-in label
     };
     std::vector<MenuItem>& menuItems() { return m_menuItems; }
 
@@ -262,6 +266,67 @@ public:
     bool tryCommand(int argc, char** argv);
     // Direct dispatch to plugins (low-level, for advanced use)
     int dispatchCommand(int argc, char** argv);
+
+    // ---- Auto-test: get thumbnail pipeline raw pixels (no GPU upload) ----
+    // Requests thumbnail via the same pipeline used by the filmstrip Lua plugin,
+    // waits for completion, and returns the raw RGBA pixel data.
+    // This allows auto-test to verify the actual pixels shown in the filmstrip.
+    bool getThumbnailRaw(const char* path, int maxDim,
+                         std::vector<uint8_t>& outRgba, int& outW, int& outH,
+                         int timeoutMs = 5000);
+
+    // ---- Auto-test: FULL filmstrip display path (request → poll → GPU texture) ----
+    // Exercises the EXACT functions the Lua filmstrip uses:
+    //   cb_request_thumbnail_pri (Lua request_thumbnail)
+    //   cb_poll_thumbnail        (Lua poll_thumbnail → dx11CreateTexture)
+    // outPixels (optional): copies the ready cache pixels BEFORE polling (for
+    //   non-black verification without consuming the GPU-texture path).
+    bool requestAndPollThumbnail(const char* path, int maxDim,
+                                 unsigned int* outTexId, int* outW, int* outH,
+                                 std::vector<uint8_t>* outPixels = nullptr,
+                                 int timeoutMs = 4000);
+
+    // ---- Auto-test: fire-and-forget thumbnail request (no wait) ----
+    // Same entry point as Lua request_thumbnail. Used to request multiple
+    // videos concurrently so the worker pool extracts them in parallel
+    // (reproducing the real filmstrip multi-video scenario).
+    void requestThumbnailRaw(const char* path, int maxDim);
+
+    // ---- Auto-test: fire-and-forget with explicit priority ----
+    void requestThumbnailPri(const char* path, int maxDim, int priority);
+
+    // ---- Auto-test: query thumbnail cache statistics ----
+    // Returns counts of entries in various states across cache + queue.
+    struct ThumbCacheStats {
+        int totalInCache = 0;  // entries in s_thumbCache
+        int ready = 0;         // ready (decoded, awaiting poll)
+        int processing = 0;    // being decoded by worker
+        int failed = 0;        // decode failed
+        int queueSize = 0;     // pending in queue
+        uint64_t cumulativeReady = 0;   // total completed ever (never decreases)
+        uint64_t cumulativeFailed = 0;  // total failed ever
+    };
+    ThumbCacheStats getThumbCacheStats();
+
+    // ---- Auto-test: sample ready thumbnails for pixel verification ----
+    // Returns up to maxCount ready thumbnail paths (for non-black pixel check).
+    std::vector<std::string> sampleReadyThumbPaths(int maxCount);
+
+    // ---- Auto-test: get raw pixels of a ready thumbnail (no GPU upload) ----
+    // Returns false if not ready. Does NOT consume the cache entry.
+    bool peekThumbnailPixels(const char* path,
+                             std::vector<uint8_t>& outRgba, int& outW, int& outH);
+
+    // ---- Auto-test: get list of all paths that were ever completed (ready or polled) ----
+    // Returns paths sorted by completion order (earliest first).
+    std::vector<std::string> getCompletedThumbPaths();
+
+    // ---- Lua exec bridge (for end-to-end filmstrip test) ----
+    // Resolves fcc_lua_exec/fcc_lua_poll from the loaded lua_bridge plugin DLL.
+    // luaExec enqueues code on the Lua worker thread (async), returns task_id.
+    // luaPoll pops one completed result (non-blocking), returns task_id or 0.
+    int64_t luaExec(const char* code);
+    int64_t luaPoll(char* buf, int bufSize);
 private:
     PluginHost();
     ~PluginHost();

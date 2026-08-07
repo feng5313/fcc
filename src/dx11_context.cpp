@@ -636,7 +636,15 @@ static std::string s_shaderCacheWriteDir; // 非空 = 强制写入此目录
 
 static bool ensureDirExists(const std::string& dir) {
     if (dir.empty()) return false;
-    // 递归创建 (支持 .cache\shader_cache 多级)
+    // 递归创建 (支持 .cache\shader_cache 多级) + Unicode路径支持
+    auto mkdirWide = [](const std::string& path) {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+        if (wlen <= 0) return (DWORD)INVALID_FILE_ATTRIBUTES;
+        std::wstring wpath(wlen, 0);
+        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+        CreateDirectoryW(wpath.c_str(), nullptr);
+        return GetFileAttributesW(wpath.c_str());
+    };
     std::string accum;
     if (dir.size() >= 2 && dir[1] == ':') {
         accum = dir.substr(0, 3); // "X:\"
@@ -658,23 +666,28 @@ static bool ensureDirExists(const std::string& dir) {
         if (pos == std::string::npos) pos = dir.size();
         if (pos > start) {
             accum = dir.substr(0, pos);
-            CreateDirectoryA(accum.c_str(), nullptr);
+            mkdirWide(accum);
         }
         start = pos + 1;
     }
-    CreateDirectoryA(dir.c_str(), nullptr);
-    DWORD attr = GetFileAttributesA(dir.c_str());
+    DWORD attr = mkdirWide(dir);
     return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 static bool getExeDir(std::string& outDir) {
-    char path[MAX_PATH];
-    DWORD n = GetModuleFileNameA(nullptr, path, MAX_PATH);
+    wchar_t wpath[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, wpath, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return false;
-    char* slash = strrchr(path, '\\');
-    if (!slash) return false;
-    *slash = '\0';
-    outDir = path;
+    std::wstring ws(wpath);
+    std::wstring dir;
+    size_t pos = ws.find_last_of(L'\\');
+    if (pos == std::wstring::npos) return false;
+    dir = ws.substr(0, pos);
+    // Convert wide to UTF-8
+    int len = WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return false;
+    outDir.resize(len - 1);
+    WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), -1, outDir.data(), len, nullptr, nullptr);
     return true;
 }
 

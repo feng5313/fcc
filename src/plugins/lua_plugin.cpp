@@ -42,6 +42,30 @@
 
 namespace fs = std::filesystem;
 
+// fs::path ↔ UTF-8 string conversion helpers (Windows MSVC: .string() returns ACP)
+#ifdef _WIN32
+static fs::path utf8ToPath(const std::string& utf8) {
+    if (utf8.empty()) return fs::path();
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return fs::path();
+    std::wstring ws(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, ws.data(), wlen);
+    return fs::path(ws);
+}
+static std::string pathToUtf8(const fs::path& p) {
+    std::wstring ws = p.wstring();
+    if (ws.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return p.string();
+    std::string s(len - 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
+    return s;
+}
+#else
+static fs::path utf8ToPath(const std::string& utf8) { return fs::path(utf8); }
+static std::string pathToUtf8(const fs::path& p) { return p.string(); }
+#endif
+
 // ============================================================================
 // Global state
 // ============================================================================
@@ -374,7 +398,9 @@ static void json_encode_value(lua_State* L, int idx, std::string& out) {
                         out += '"';
                     }
                     out += ':';
-                    json_encode_value(L, lua_gettop(L) - 1, out);
+                    // After lua_next: key at -2, value at -1 (stack top).
+                    // Encode the VALUE (stack top), NOT the key!
+                    json_encode_value(L, lua_gettop(L), out);
                     lua_pop(L, 1);
                 }
                 out += '}';
@@ -1272,6 +1298,8 @@ static int l_register_keybind(lua_State* L) {
 // picks up and dispatches to the Lua handler (under g_luaRenderMutex lock).
 static std::unordered_map<std::string, int> g_menuHandlers;
 static std::mutex g_menuHandlerMutex;
+// Extended menu metadata: visible ref (conditional visibility callback)
+static std::unordered_map<std::string, int> g_menuVisibleRef;
 
 static void menuCallbackBridge(void* userdata) {
     const char* actionId = (const char*)userdata;
@@ -1279,6 +1307,31 @@ static void menuCallbackBridge(void* userdata) {
     {std::lock_guard<std::mutex> lk(g_keybindMutex);
      g_keybindEvents.push_back(std::string(actionId));}
     g_taskQueueCV.notify_one();
+}
+
+// Bridge for menu visible callback — called from render thread (inside ImGui frame)
+// Called from renderContextMenu (renderer.cpp), which runs BEFORE broadcastUIDraw.
+// g_luaRenderMutex is NOT held at this point, so we lock it here to protect Lua state
+// from concurrent access by the worker thread.
+static bool menuVisibleBridge(void* userdata) {
+    const char* actionId = (const char*)userdata;
+    if (!actionId || !g_L) return true;
+    int visRef = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_menuHandlerMutex);
+        auto it = g_menuVisibleRef.find(actionId);
+        if (it != g_menuVisibleRef.end()) visRef = it->second;
+    }
+    if (visRef == 0) return true;
+    std::lock_guard<std::mutex> lk(g_luaRenderMutex);
+    lua_rawgeti(g_L, LUA_REGISTRYINDEX, visRef);
+    if (lua_pcall(g_L, 0, 1, 0) != LUA_OK) {
+        lua_pop(g_L, 1);
+        return true;
+    }
+    bool vis = lua_toboolean(g_L, -1);
+    lua_pop(g_L, 1);
+    return vis;
 }
 
 static int l_register_menu_item(lua_State* L) {
@@ -1289,6 +1342,10 @@ static int l_register_menu_item(lua_State* L) {
     }
     const char* label = luaL_checkstring(L, 1);
     luaL_checktype(L, 2, LUA_TFUNCTION);
+    // CRITICAL: luaL_ref pops the TOP of the stack. The click handler is at
+    // position 2 with optional args 3 (afterLabel) and 4 (visible) after it.
+    // Copy it to the top so luaL_ref consumes the copy, NOT arg 4.
+    lua_pushvalue(L, 2);
     int handlerRef = luaL_ref(L, LUA_REGISTRYINDEX);
 
     // Use label as action ID (must be unique)
@@ -1306,6 +1363,31 @@ static int l_register_menu_item(lua_State* L) {
         s_menuActionPtrs[label] = strdup(label);
     }
     g_host->ui_register_menu(label, menuCallbackBridge, s_menuActionPtrs[label]);
+
+    // Optional: afterLabel (arg 3, string) — place after this built-in label
+    // Optional: visible (arg 4, function) — conditional visibility
+    if (lua_gettop(L) >= 3 && lua_isstring(L, 3)) {
+        std::string afterLabel = luaL_checkstring(L, 3);
+        if (g_host->ui_set_menu_after)
+            g_host->ui_set_menu_after(label, afterLabel.c_str());
+        int visibleRef = 0;
+        if (lua_gettop(L) >= 4 && lua_isfunction(L, 4)) {
+            // Same stack discipline: copy arg 4 to top, then luaL_ref consumes
+            // the copy. After handlerRef's pushvalue+pop above, the stack is
+            // back to [1]=label [2]=clickFn [3]=afterLabel [4]=visible.
+            lua_pushvalue(L, 4);
+            visibleRef = luaL_ref(L, LUA_REGISTRYINDEX);
+        }
+        if (visibleRef != 0 && g_host->ui_set_menu_visible) {
+            // Store visibleRef in a static map keyed by label for callback bridge
+            {
+                std::lock_guard<std::mutex> lk(g_menuHandlerMutex);
+                g_menuVisibleRef[label] = visibleRef;
+            }
+            g_host->ui_set_menu_visible(label, menuVisibleBridge,
+                                        const_cast<char*>(s_menuActionPtrs[label]));
+        }
+    }
 
     luaLog("[Lua] Registered menu item: %s", label);
     lua_pushboolean(L, 1);
@@ -1594,6 +1676,34 @@ static int l_drop_thumbnail(lua_State* L) {
     if (g_host && g_host->drop_thumbnail)
         g_host->drop_thumbnail(luaL_checkstring(L, 1));
     return 0;
+}
+
+// grab_video_frame() → rgba_string, w, h (or nil on error)
+// Copies current video frame pixels. Caller gets a fresh Lua string each call.
+static int l_grab_video_frame(lua_State* L) {
+    if (!g_host || !g_host->grab_video_frame) { lua_pushnil(L); return 1; }
+    // Probe frame size first; if 0, try grab anyway with a large buffer
+    int fw = 0, fh = 0;
+    if (g_host->video_get_frame_size) g_host->video_get_frame_size(&fw, &fh);
+    if (fw <= 0 || fh <= 0) {
+        // Frame size unavailable — try getLastVideoSWFrame directly via grab
+        // Use a generous max: 4K = 3840*2160*4
+        fw = 3840; fh = 2160;
+    }
+    size_t sz = (size_t)fw * fh * 4;
+    std::string buf(sz, '\0');
+    int outW = 0, outH = 0;
+    if (!g_host->grab_video_frame((uint8_t*)buf.data(), &outW, &outH) || outW <= 0 || outH <= 0) {
+        lua_pushnil(L); return 1;
+    }
+    // Resize to actual returned dimensions
+    if ((size_t)outW * outH * 4 < sz) {
+        buf.resize((size_t)outW * outH * 4);
+    }
+    lua_pushlstring(L, buf.data(), (size_t)outW * outH * 4);
+    lua_pushinteger(L, outW);
+    lua_pushinteger(L, outH);
+    return 3;
 }
 
 // v11: ImGui layout API
@@ -1910,6 +2020,7 @@ static const luaL_Reg fcc_funcs[] = {
     // v10: async thumbnail pipeline
     {"request_thumbnail",l_request_thumbnail},{"poll_thumbnail",l_poll_thumbnail},
     {"free_thumbnail",l_free_thumbnail},{"drop_thumbnail",l_drop_thumbnail},
+    {"grab_video_frame",l_grab_video_frame},
     // v11: ImGui layout API
     {"ui_begin_child",l_ui_begin_child},{"ui_end_child",l_ui_end_child},
     {"ui_push_style_color",l_ui_push_style_color},{"ui_pop_style_color",l_ui_pop_style_color},
@@ -1962,7 +2073,8 @@ static void loadAutoScripts() {
 
     std::vector<std::pair<std::string, std::string>> scriptsToLoad;
 
-    fs::path scriptsListPath = fs::path(exeDir) / "scripts.txt";
+    fs::path exeDirPath = utf8ToPath(exeDir);
+    fs::path scriptsListPath = exeDirPath / "scripts.txt";
     bool usedList = false;
     if (fs::exists(scriptsListPath)) {
         std::ifstream fin(scriptsListPath);
@@ -1973,21 +2085,21 @@ static void loadAutoScripts() {
             size_t e = line.find_last_not_of(" \t\r\n");
             line = line.substr(s, e - s + 1);
             if (line.empty() || line[0] == '#') continue;
-            fs::path scriptPath(line);
-            if (!scriptPath.is_absolute()) scriptPath = fs::path(exeDir) / line;
+            fs::path scriptPath = utf8ToPath(line);
+            if (!scriptPath.is_absolute()) scriptPath = exeDirPath / line;
             if (fs::exists(scriptPath)) {
-                scriptsToLoad.push_back({scriptPath.string(), scriptPath.filename().string()});
+                scriptsToLoad.push_back({pathToUtf8(scriptPath), pathToUtf8(scriptPath.filename())});
                 usedList = true;
             }
         }
     }
 
     if (!usedList) {
-        fs::path scriptsDir = fs::path(exeDir) / "scripts";
+        fs::path scriptsDir = exeDirPath / "scripts";
         if (fs::exists(scriptsDir)) {
             for (auto& entry : fs::directory_iterator(scriptsDir)) {
                 if (entry.path().extension() == ".lua") {
-                    scriptsToLoad.push_back({entry.path().string(), entry.path().filename().string()});
+                    scriptsToLoad.push_back({pathToUtf8(entry.path()), pathToUtf8(entry.path().filename())});
                 }
             }
         }
@@ -1998,10 +2110,39 @@ static void loadAutoScripts() {
 
     for (auto& [path, name] : scriptsToLoad) {
         luaLog("[Lua] Loading script: %s", name.c_str());
-        int r = luaL_dofile(g_L, path.c_str());
-        if (r != LUA_OK) {
-            const char* err = lua_tostring(g_L, -1);
-            luaLog("[Lua] Error loading %s: %s", name.c_str(), err ? err : "(unknown)");
+        // luaL_dofile uses fopen() which is ACP-only on MSVC;
+        // read the file via wide path and use luaL_loadbuffer for Unicode safety.
+        bool loaded = false;
+#ifdef _WIN32
+        {
+            fs::path fp = utf8ToPath(path);
+            FILE* f = _wfopen(fp.wstring().c_str(), L"rb");
+            if (f) {
+                fseek(f, 0, SEEK_END);
+                long sz = ftell(f);
+                fseek(f, 0, SEEK_SET);
+                if (sz > 0) {
+                    std::string buf(sz, '\0');
+                    size_t rd = fread(buf.data(), 1, sz, f);
+                    buf.resize(rd);
+                    int r = luaL_loadbuffer(g_L, buf.data(), buf.size(), path.c_str());
+                    if (r == LUA_OK) r = lua_pcall(g_L, 0, LUA_MULTRET, 0);
+                    if (r != LUA_OK) {
+                        const char* err = lua_tostring(g_L, -1);
+                        luaLog("[Lua] Error loading %s: %s", name.c_str(), err ? err : "(unknown)");
+                    }
+                    loaded = (r == LUA_OK);
+                }
+                fclose(f);
+            }
+        }
+#endif
+        if (!loaded) {
+            int r = luaL_dofile(g_L, path.c_str());
+            if (r != LUA_OK) {
+                const char* err = lua_tostring(g_L, -1);
+                luaLog("[Lua] Error loading %s: %s", name.c_str(), err ? err : "(unknown)");
+            }
         }
         lua_settop(g_L, 0);
     }
@@ -2330,6 +2471,7 @@ extern "C" __declspec(dllexport) int64_t fcc_lua_exec(const char* code) {
 
 // Poll for a completed task result (non-blocking).
 // Writes result string to buf (up to sz bytes), returns task_id or 0 if no result ready.
+// If the task errored, appends "[LUA_ERROR: <msg>]" so callers can diagnose.
 // Thread-safe, non-blocking.
 extern "C" __declspec(dllexport) int64_t fcc_lua_poll(char* buf, int sz) {
     if (!buf || sz <= 0) return 0;
@@ -2337,9 +2479,12 @@ extern "C" __declspec(dllexport) int64_t fcc_lua_poll(char* buf, int sz) {
     if (g_resultQueue.empty()) return 0;
     LuaResult r = std::move(g_resultQueue.front());
     g_resultQueue.pop_front();
-    int n = (int)r.output.size();
+    std::string combined = r.output;
+    if (!r.ok && !r.error.empty())
+        combined += "[LUA_ERROR: " + r.error + "]";
+    int n = (int)combined.size();
     if (n > sz - 1) n = sz - 1;
-    memcpy(buf, r.output.c_str(), n);
+    memcpy(buf, combined.c_str(), n);
     buf[n] = 0;
     return (int64_t)r.id;
 }

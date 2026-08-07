@@ -23,6 +23,9 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
+// libwebp 编码
+#include "webp/encode.h"
+
 #include <filesystem>
 #include <algorithm>
 #include <cstring>
@@ -130,7 +133,7 @@ void cliPrint(const char* fmt, ...) {
 // 输出格式枚举（仅 stb_image_write 支持的编码格式）
 // ============================================================================
 enum class Fmt {
-    PNG, JPEG, BMP, TGA,
+    PNG, JPEG, BMP, TGA, WebP,
     UNSUPPORTED,
 };
 
@@ -142,7 +145,25 @@ static Fmt fmtFromExt(const std::string& ext) {
     else if (e == ".jpg" || e == ".jpeg")  return Fmt::JPEG;
     else if (e == ".bmp")                  return Fmt::BMP;
     else if (e == ".tga")                  return Fmt::TGA;
+    else if (e == ".webp")                 return Fmt::WebP;
     return Fmt::UNSUPPORTED;
+}
+
+// ============================================================================
+// fs::path → UTF-8 string (Windows: .string() returns ACP, not UTF-8)
+// ============================================================================
+static std::string pathToUtf8(const fs::path& p) {
+#ifdef _WIN32
+    std::wstring ws = p.wstring();
+    if (ws.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return p.string();
+    std::string s(len - 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
+    return s;
+#else
+    return p.string();
+#endif
 }
 
 // ============================================================================
@@ -160,8 +181,29 @@ static void stbiWriteCallback(void* context, void* data, int size) {
 static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
                      int w, int h, Fmt fmt, int jpegQ, std::string& errMsg) {
     if (fmt == Fmt::UNSUPPORTED) {
-        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA）";
+        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP）";
         return false;
+    }
+
+    // WebP 使用 libwebp 编码，不走 stb_image_write
+    if (fmt == Fmt::WebP) {
+        float quality = (jpegQ > 0) ? (float)jpegQ : 90.0f;
+        uint8_t* webpOutput = nullptr;
+        size_t webpSize = WebPEncodeRGBA(rgba, w, h, w * 4, quality, &webpOutput);
+        if (webpSize == 0 || !webpOutput) {
+            errMsg = "libwebp 编码失败";
+            return false;
+        }
+        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        if (!f) {
+            WebPFree(webpOutput);
+            errMsg = "无法创建文件";
+            return false;
+        }
+        fwrite(webpOutput, 1, webpSize, f);
+        fclose(f);
+        WebPFree(webpOutput);
+        return true;
     }
 
     FileWriteGuard writeGuard;
@@ -195,8 +237,8 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
 // convertImage — 命令行无 UI 转换
 // ============================================================================
 bool convertImage(const std::string& srcPath, const std::string& dstPath, int jpegQuality) {
-    fs::path srcFs(srcPath);
-    fs::path dstFs(dstPath);
+    fs::path srcFs = utf8ToPath(srcPath);
+    fs::path dstFs = utf8ToPath(dstPath);
 
     if (!fs::exists(srcFs)) {
         cliPrint("错误: 源文件不存在: %s\n", srcPath.c_str());
@@ -205,7 +247,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
 
     Fmt fmt = fmtFromExt(dstFs.extension().string());
     if (fmt == Fmt::UNSUPPORTED) {
-        cliPrint("错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA）: %s\n", dstPath.c_str());
+        cliPrint("错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP）: %s\n", dstPath.c_str());
         return false;
     }
     int q = (jpegQuality > 0) ? jpegQuality : g_config.jpegQuality;
@@ -248,16 +290,18 @@ bool showSaveAsDialog() {
         return false;
     }
 
-    fs::path srcFs(srcPath);
-    std::string stem = srcFs.stem().string();
+    fs::path srcFs = utf8ToPath(srcPath);
 
-    fs::path defaultPath = srcFs.parent_path() / (stem + ".png");
+    // Build default path using wstring to avoid ACP corruption of non-ASCII stems
+    std::wstring stemW = srcFs.stem().wstring();
+    fs::path defaultPath = srcFs.parent_path() / (stemW + L".png");
     std::wstring defaultPathW = defaultPath.wstring();
 
     // ---- 过滤器（双 null 结尾）——仅可编码格式 ----
     const wchar_t* filter =
         L"PNG \x56fe\x7247 (*.png)\0"          L"*.png\0"
         L"JPEG \x56fe\x7247 (*.jpg;*.jpeg)\0"   L"*.jpg;*.jpeg\0"
+        L"WebP \x56fe\x7247 (*.webp)\0"         L"*.webp\0"
         L"BMP \x56fe\x7247 (*.bmp)\0"           L"*.bmp\0"
         L"TGA \x56fe\x7247 (*.tga)\0"           L"*.tga\0"
         L"\0";
@@ -290,8 +334,9 @@ bool showSaveAsDialog() {
     switch (ofn.nFilterIndex) {
         case 1: fmt = Fmt::PNG;  break;
         case 2: fmt = Fmt::JPEG; break;
-        case 3: fmt = Fmt::BMP;  break;
-        case 4: fmt = Fmt::TGA;  break;
+        case 3: fmt = Fmt::WebP; break;
+        case 4: fmt = Fmt::BMP;  break;
+        case 5: fmt = Fmt::TGA;  break;
         default: fmt = fmtFromExt(outPath.extension().string()); break;
     }
 
@@ -311,10 +356,10 @@ bool showSaveAsDialog() {
         return false;
     }
 
-    std::string msg = "已保存: " + outPath.filename().string();
+    std::string msg = "已保存: " + pathToUtf8(outPath.filename());
     v.showToast(msg);
     dbgPrint("[另存为] %s → %s (%dx%d)\n", srcPath.c_str(),
-             outPath.string().c_str(), pd.w, pd.h);
+             pathToUtf8(outPath).c_str(), pd.w, pd.h);
     return true;
 
 #else

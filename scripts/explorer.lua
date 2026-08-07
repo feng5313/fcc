@@ -169,6 +169,9 @@ local function regI18n()
             ["已复制到"] = "Copied to",
             ["已删除"] = "Moved to Recycle Bin",
             ["删除失败"] = "Delete failed",
+            ["设为封面"] = "Set as Cover",
+            ["已设为封面"] = "Cover set",
+            ["设为封面失败"] = "Cover failed",
         },
         ja_JP = {
             ["切换预览条"] = "フィルムストリップ切替",
@@ -183,6 +186,9 @@ local function regI18n()
             ["已复制到"] = "コピーしました",
             ["已删除"] = "ゴミ箱に移動しました",
             ["删除失败"] = "削除失敗",
+            ["设为封面"] = "表紙に設定",
+            ["已设为封面"] = "表紙に設定しました",
+            ["设为封面失败"] = "表紙設定失敗",
         },
         fr_FR = {
             ["切换预览条"] = "Bande de film",
@@ -197,6 +203,9 @@ local function regI18n()
             ["已复制到"] = "Copié vers",
             ["已删除"] = "Déplacé vers la corbeille",
             ["删除失败"] = "Échec de la suppression",
+            ["设为封面"] = "Définir comme couverture",
+            ["已设为封面"] = "Couverture définie",
+            ["设为封面失败"] = "Échec de la couverture",
         },
         de_DE = {
             ["切换预览条"] = "Filmleiste",
@@ -211,6 +220,9 @@ local function regI18n()
             ["已复制到"] = "Kopiert nach",
             ["已删除"] = "In den Papierkorb verschoben",
             ["删除失败"] = "Löschen fehlgeschlagen",
+            ["设为封面"] = "Als Cover festlegen",
+            ["已设为封面"] = "Cover festgelegt",
+            ["设为封面失败"] = "Cover fehlgeschlagen",
         },
         es_ES = {
             ["切换预览条"] = "Banda de película",
@@ -225,6 +237,9 @@ local function regI18n()
             ["已复制到"] = "Copiado a",
             ["已删除"] = "Movido a la papelera",
             ["删除失败"] = "Eliminación fallida",
+            ["设为封面"] = "Establecer como portada",
+            ["已设为封面"] = "Portada establecida",
+            ["设为封面失败"] = "Error de portada",
         },
     }
     for lang, entries in pairs(langs) do
@@ -253,6 +268,84 @@ M.pendingDelete = nil   -- deferred: recycle + remove from list after ui_end
 M.pendingCopyFile = nil -- deferred: save-as dialog after ui_end
 M.snapNext      = false -- snap scroll to target on next renderFilmstrip (prevents open-jump)
 
+-- ── Video cover management ───────────────────────────────────────────────────
+-- videoCovers: { videoPath → coverPath } — persistent mapping stored in .fcc_covers.json
+-- coverDir: directory of current covers.json (tracked to reload on directory change)
+M.videoCovers   = {}
+M.coverDir      = nil
+M.pendingSetCover = nil  -- deferred: set video cover after ui_end
+
+-- Video file extensions (lowercase, with dot)
+local VIDEO_EXTS = {
+    [".mp4"]=true, [".mkv"]=true, [".avi"]=true, [".mov"]=true,
+    [".wmv"]=true, [".flv"]=true, [".webm"]=true, [".m4v"]=true,
+    [".mpg"]=true, [".mpeg"]=true, [".ts"]=true, [".3gp"]=true,
+}
+
+local function isVideoPath(path)
+    local ext = path:match("%.([^.]+)$")
+    if not ext then return false end
+    return VIDEO_EXTS["." .. ext:lower()] == true
+end
+
+-- Get directory from a path (handles both / and \)
+local function getDir(path)
+    local pos = path:match("^.*[\\/]")
+    return pos and path:sub(1, pos:len() - 1) or ""
+end
+
+-- Get filename without extension from path
+local function getStem(path)
+    local fname = path:match("[^/\\]+$") or path
+    return fname:gsub("%.[^.]+$", "")
+end
+
+-- Logging helper (must be defined before loadCovers/saveCovers which use it)
+local function log(msg) fcc.log("[filmstrip] " .. tostring(msg)) end
+
+-- Load .fcc_covers.json for the given directory
+local function loadCovers(dir)
+    M.videoCovers = {}
+    M.coverDir = dir
+    if not dir or dir == "" then return end
+    local jsonPath = dir .. "/.fcc_covers.json"
+    local content = fcc.read_file(jsonPath)
+    if not content then return end
+    local data = fcc.json_decode(content)
+    if type(data) ~= "table" then return end
+    -- Use the same separator as dir (Windows = \, others = /)
+    local sep = dir:match("\\") and "\\" or "/"
+    local count = 0
+    for videoName, coverName in pairs(data) do
+        M.videoCovers[dir .. sep .. videoName] = dir .. sep .. coverName
+        count = count + 1
+    end
+    log("Loaded " .. count .. " video covers from " .. jsonPath)
+end
+
+-- Save .fcc_covers.json for the current coverDir
+local function saveCovers()
+    if not M.coverDir or M.coverDir == "" then return end
+    local jsonPath = M.coverDir .. "/.fcc_covers.json"
+    -- Build filename-only mapping from full paths
+    local data = {}
+    for videoPath, coverPath in pairs(M.videoCovers) do
+        local videoName = videoPath:match("[^/\\]+$") or videoPath
+        local coverName = coverPath:match("[^/\\]+$") or coverPath
+        -- Only include covers in current directory
+        if getDir(videoPath) == M.coverDir then
+            data[videoName] = coverName
+        end
+    end
+    local jsonStr = fcc.json_encode(data)
+    fcc.write_file(jsonPath, jsonStr)
+end
+
+-- Check if a video path has a custom cover and return the cover path
+local function getCoverPath(videoPath)
+    return M.videoCovers[videoPath]
+end
+
 -- Thumbnail cache
 M.thumbs     = {}
 M.thumbOrder = {}
@@ -266,7 +359,7 @@ local function freeThumbEntry(path, dropHost)
         fcc.free_thumbnail(t.texId)
     end
     -- 仅在关条/换目录时 drop 主机缓存；滚动淘汰只放 GPU，避免立刻重解
-    if dropHost and fcc.drop_thumbnail then fcc.drop_thumbnail(path) end
+    if dropHost and fcc.drop_thumbnail then fcc.drop_thumbnail(t.reqPath or path) end
     M.thumbs[path] = nil
 end
 
@@ -314,31 +407,49 @@ local m_wasVisible = false
 local lastScreenWidth = 0  -- track screen resize to trigger recenter
 
 -- ── Utilities ───────────────────────────────────────────────────────────────
-local function log(msg) fcc.log("[filmstrip] " .. tostring(msg)) end
 local function tr(key)  return fcc.tr(key) end
 
 -- ── Thumbnail lifecycle ─────────────────────────────────────────────────────
 -- Host pops highest priority first. priority ≈ 1e6 - distPx (center of strip wins).
+-- For videos with custom covers, the cover image path is used instead of the
+-- video path so the host decodes a JPEG (fast) instead of extracting a video frame.
 local function requestThumb(path, priority)
     priority = priority or 0
+    -- Check if this video has a custom cover image
+    local requestPath = path
+    if isVideoPath(path) then
+        local coverPath = getCoverPath(path)
+        if coverPath and fcc.file_exists(coverPath) then
+            requestPath = coverPath
+        end
+    end
     local t = M.thumbs[path]
     if t then
         if t.state == "ready" and t.texId > 0 then return end
         if t.state == "requested" then
-            -- Re-announce so host can raise priority if we scrolled toward it
-            fcc.request_thumbnail(path, THUMB_REQ, priority)
+            fcc.request_thumbnail(requestPath, THUMB_REQ, priority)
             return
         end
-        t.state = "requested"
-        t.reqTime = fcc.ui_get_time()
-        fcc.request_thumbnail(path, THUMB_REQ, priority)
-        return
+        -- Failed entries: retry after 30s cooldown (was: never retried)
+        if t.state == "failed" then
+            local now = fcc.ui_get_time()
+            if t.failTime and (now - t.failTime) < 30.0 then
+                return  -- still cooling down
+            end
+            -- Cooldown expired → allow retry
+            t.state = "requested"
+            t.reqTime = now
+            t.failTime = nil
+            fcc.request_thumbnail(requestPath, THUMB_REQ, priority)
+            return
+        end
     end
     M.thumbs[path] = { texId=0, w=0, h=0, origW=0, origH=0, duration=-1,
-                       fname="", state="requested", reqTime=fcc.ui_get_time() }
+                       fname="", state="requested", reqTime=fcc.ui_get_time(),
+                       reqPath=requestPath }
     M.thumbOrder[#M.thumbOrder + 1] = path
     M.thumbs[path].fname = path:match("[^/\\]+$") or path
-    fcc.request_thumbnail(path, THUMB_REQ, priority)
+    fcc.request_thumbnail(requestPath, THUMB_REQ, priority)
 end
 
 local MAX_POLL = 32  -- 每帧多上传一些，避免主机 ready 积压被 LRU 踢掉
@@ -346,7 +457,8 @@ local MAX_POLL = 32  -- 每帧多上传一些，避免主机 ready 积压被 LRU
 local function pollOne(path, now)
     local t = M.thumbs[path]
     if not t or t.state ~= "requested" then return false end
-    local texId, w, h, origW, origH, durationSec = fcc.poll_thumbnail(path)
+    local pollPath = t.reqPath or path
+    local texId, w, h, origW, origH, durationSec = fcc.poll_thumbnail(pollPath)
     if texId and texId > 0 then
         t.texId = texId
         t.w = w
@@ -364,9 +476,10 @@ local function pollOne(path, now)
         end
         M.thumbOrder[#M.thumbOrder + 1] = path
         return true
-    elseif now - (t.reqTime or 0) > 10.0 then
+    elseif now - (t.reqTime or 0) > 60.0 then
         t.state = "failed"
-        if fcc.drop_thumbnail then fcc.drop_thumbnail(path) end
+        t.failTime = now
+        if fcc.drop_thumbnail then fcc.drop_thumbnail(pollPath) end
     end
     return false
 end
@@ -819,6 +932,82 @@ local function renderUI()
         end
     end
 
+    -- Deferred set-cover: grab video frame → downscale → save JPEG → update mapping
+    -- MUST run before M.visible check — user may trigger "设为封面" while filmstrip is closed.
+    -- grab_video_frame runs on render thread (we're inside on_render callback).
+    if M.pendingSetCover then
+        local videoPath = M.pendingSetCover
+        M.pendingSetCover = nil
+        local ok, err = pcall(function()
+            if not fcc.grab_video_frame then
+                log("setCover: grab_video_frame API not available")
+                fcc.show_toast(tr("设为封面失败"))
+                return
+            end
+            local px, fw, fh = fcc.grab_video_frame()
+            if not px or fw <= 0 or fh <= 0 then
+                log("setCover: grab_video_frame failed fw=" .. tostring(fw) .. " fh=" .. tostring(fh))
+                fcc.show_toast(tr("设为封面失败"))
+                return
+            end
+            log("setCover: grabbed " .. fw .. "x" .. fh .. " (" .. #px .. " bytes)")
+
+            -- Downscale to 256px max via nearest sampling
+            local coverMaxDim = 256
+            local scale = math.min(coverMaxDim / fw, coverMaxDim / fh, 1.0)
+            local targetW = math.max(1, math.floor(fw * scale + 0.5))
+            local targetH = math.max(1, math.floor(fh * scale + 0.5))
+
+            local rows = {}
+            for ty = 0, targetH - 1 do
+                local srcY = math.floor((ty + 0.5) / scale)
+                if srcY >= fh then srcY = fh - 1 end
+                local rowBase = srcY * fw * 4 + 1  -- 1-based for Lua string
+                local pixels = {}
+                for tx = 0, targetW - 1 do
+                    local srcX = math.floor((tx + 0.5) / scale)
+                    if srcX >= fw then srcX = fw - 1 end
+                    local off = rowBase + srcX * 4
+                    pixels[#pixels + 1] = px:sub(off, off + 3)
+                end
+                rows[#rows + 1] = table.concat(pixels)
+            end
+            local coverData = table.concat(rows)
+
+            -- Save as JPEG (no file extension to avoid ImageList pickup)
+            local dir = getDir(videoPath)
+            local stem = getStem(videoPath):gsub('[\\/:*?"<>|]', '_')
+            local sep = dir:match("\\") and "\\" or "/"
+            local coverPath = (dir ~= "" and dir .. sep or "") .. ".fcc_cover_" .. stem
+
+            log("setCover: " .. targetW .. "x" .. targetH .. " -> " .. coverPath)
+            if not fcc.save_image(coverPath, coverData, targetW, targetH, "jpeg", 90) then
+                log("setCover: save_image failed")
+                fcc.show_toast(tr("设为封面失败"))
+                return
+            end
+
+            -- Update cover mapping + persist
+            M.videoCovers[videoPath] = coverPath
+            saveCovers()
+
+            -- Invalidate old thumbnail so next request uses the new cover
+            local oldEntry = M.thumbs[videoPath]
+            if oldEntry then
+                if oldEntry.texId and oldEntry.texId > 0 then fcc.free_thumbnail(oldEntry.texId) end
+                if oldEntry.reqPath and fcc.drop_thumbnail then fcc.drop_thumbnail(oldEntry.reqPath) end
+                M.thumbs[videoPath] = nil
+            end
+            if fcc.drop_thumbnail then fcc.drop_thumbnail(videoPath) end
+
+            fcc.show_toast(tr("已设为封面"))
+        end)
+        if not ok then
+            log("setCover ERROR: " .. tostring(err))
+            fcc.show_toast(tr("设为封面失败"))
+        end
+    end
+
     if not M.visible then
         if m_wasVisible then
             m_wasVisible = false
@@ -835,11 +1024,15 @@ local function renderUI()
         local p0 = fcc.get_file_path(0) or ""
         local dir = p0:match("^(.*)[/\\]") or p0
         local sig = dir
-        if lastThumbFolderSig and lastThumbFolderSig ~= sig then
-            clearAllThumbs()
-            lastFileIdx = -1
-            lastFilePath = nil
-            lastFileCount = -1
+        if lastThumbFolderSig ~= sig then
+            if lastThumbFolderSig then
+                clearAllThumbs()
+                lastFileIdx = -1
+                lastFilePath = nil
+                lastFileCount = -1
+            end
+            -- (Re)load video covers for the directory
+            loadCovers(dir)
         end
         lastThumbFolderSig = sig
     end
@@ -940,6 +1133,7 @@ local function renderUI()
             fcc.show_toast(tr("删除失败"))
         end
     end
+
 end
 
 -- ===========================================================================
@@ -959,6 +1153,19 @@ fcc.register_keybind("explorer_zoom_in",  "放大预览条缩略图",    "插件
 -- Main context menu — label translated by settings_ui.cpp _()
 fcc.register_menu_item("切换预览条", function() M.requestToggle = true end)
 
+-- "Set as Cover" — placed after "视频截帧" in the context menu.
+-- Visible only when current file is a video and filmstrip is open.
+fcc.register_menu_item("设为封面", function()
+    local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
+    if src == "" then return end
+    if not isVideoPath(src) then return end
+    M.pendingSetCover = src
+end, "视频截帧", function()
+    -- visible callback: only show for video files AND when filmstrip is open
+    local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
+    return src ~= "" and isVideoPath(src) and M.visible
+end)
+
 fcc.on_render(function() renderUI() end)
 
 -- ── Debug interface ─────────────────────────────────────────────────────────
@@ -968,11 +1175,18 @@ M._debug = function()
         nt = nt + 1
         if t.state == "ready" then nr = nr + 1 end
     end
+    -- 当前视频缩略图实际请求路径（验证设为封面后使用封面图）
+    local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
+    local cur = M.thumbs[src]
+    local curInfo = "none"
+    if cur then
+        curInfo = tostring(cur.reqPath or "") .. "|" .. tostring(cur.state)
+    end
     return string.format(
-        "visible=%s fileCount=%d curIdx=%d scroll=%.0f/%.0f cOff=%.0f/%.0f thumbs=%d/%d thumbSize=%d hovered=%d edgeSpeed=%.0f",
+        "visible=%s fileCount=%d curIdx=%d scroll=%.0f/%.0f cOff=%.0f/%.0f thumbs=%d/%d thumbSize=%d hovered=%d edgeSpeed=%.0f req=%s",
         tostring(M.visible), fcc.get_file_count(), fcc.get_current_file_index(),
         M.scrollOffset, M.scrollTarget, M_contentOffset, M_contentOffsetTarget,
-        nr, nt, THUMB(), M.hoveredIdx, M.edgeScrollSpeed)
+        nr, nt, THUMB(), M.hoveredIdx, M.edgeScrollSpeed, curInfo)
 end
 filmstrip_debug = M._debug
 

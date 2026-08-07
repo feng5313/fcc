@@ -1,0 +1,49 @@
+#pragma once
+// ============================================================================
+// gif_player.h — 基于 AnimatedGIF (bitbank2) 的 GIF 动画播放器
+//
+// 功能：
+//   - 从文件加载 GIF，预解码所有帧到内存
+//   - 支持异步加载（后台线程预解码，主线程零阻塞）
+//   - 按帧延迟自动推进
+//   - 提供 RGBA 帧数据供主线程上传 GPU 纹理
+// ============================================================================
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+class GifPlayer {
+public:
+    GifPlayer();
+    ~GifPlayer();
+
+    /// 异步加载 GIF（启动后台线程预解码）
+    /// 立即返回，通过 isLoaded() 轮询完成状态
+    bool loadAsync(const std::string& path);
+
+    /// 同步加载（阻塞，仅在特殊场景使用）
+    bool load(const std::string& path);
+
+    /// 内部加载实现（不调 unload，由 load/loadAsync 负责）
+    bool loadImpl(const std::string& path);
+
+    void unload();
+
+    /// 是否正在加载中
+    bool isLoading() const;
+
+    /// 每帧调用：根据时间推进动画
+    bool update(double dtSeconds);
+
+    const uint8_t* getFrameRGBA() const;
+    int getWidth() const;
+    int getHeight() const;
+    bool isAnimated() const;
+    bool isLoaded() const;
+    void reset();
+
+    struct Impl;
+private:
+    std::unique_ptr<Impl> m_impl;
+};

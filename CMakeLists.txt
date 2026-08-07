@@ -126,6 +126,48 @@ if(MSVC)
         MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+# ---- libwebp (via submodule) ----
+# 独立 WebP 解码/编码，不依赖 Windows WIC 编解码器
+set(WEBP_BUILD_ANIM_UTILS OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_CWEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_DWEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_GIF2WEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_IMG2WEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_VWEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_WEBPINFO OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_WEBPMUX OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_LIBWEBPMUX OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_EXTRAS OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_FUZZTEST OFF CACHE BOOL "" FORCE)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.16)
+add_subdirectory(3rd/libwebp)
+# 强制 libwebp 使用与主项目一致的 MSVC 运行时 (/MT)
+if(MSVC)
+    set_target_properties(webp PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    set_target_properties(webpdecoder PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    set_target_properties(webputils PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    set_target_properties(webpencode PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    set_target_properties(sharpyuv PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    set_target_properties(webpdemux PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
+# ---- AnimatedGIF (bitbank2, via submodule) ----
+# 纯 C++ GIF 解码库，支持逐帧动画播放
+add_library(animated_gif STATIC 3rd/AnimatedGIF/src/AnimatedGIF.cpp)
+target_include_directories(animated_gif PUBLIC 3rd/AnimatedGIF/src)
+if(MSVC)
+    # __LINUX__ 必须是 PUBLIC：GIFIMAGE 结构体大小依赖 MAX_WIDTH，
+    # 而 MAX_WIDTH 取决于 __LINUX__（2048 vs 480）。
+    # 库和使用者必须看到相同的结构体布局，否则 ABI 不一致。
+    target_compile_definitions(animated_gif PUBLIC __LINUX__)
+    target_compile_options(animated_gif PRIVATE /utf-8 /W1)
+    set_target_properties(animated_gif PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    # AnimatedGIF 使用 GCC 内置 __builtin_bswap16，MSVC 用 _byteswap_ushort 兼容
+    # 通过 PUBLIC 传播 /FI 确保所有引用 AnimatedGIF.h 的编译单元都有兼容定义
+    target_compile_options(animated_gif PUBLIC
+        "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/animated_gif_msvc_compat.h")
+endif()
+
 # ---- 渲染后端选择 ----
 option(FCC_USE_DX11 "使用 DX11 + DirectComposition 后端（仅 Windows）" OFF)
 
@@ -367,6 +409,8 @@ add_executable(fcc WIN32
     src/image_decoder.cpp
     src/image_save.cpp
     src/texture_cache.cpp
+    src/gif_player.cpp
+    src/webp_player.cpp
     src/preloader.cpp
     src/image_ops.cpp
     src/renderer.cpp
@@ -472,6 +516,10 @@ target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
 # GLFW 头文件始终包含（即使 DX11 模式也需要 GLFWwindow 类型定义）
 target_include_directories(fcc PRIVATE 3rd/glfw/include)
 target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
+# AnimatedGIF: GIF 动画解码/播放
+target_link_libraries(fcc PRIVATE animated_gif)
+# libwebp: WebP 解码/编码
+target_link_libraries(fcc PRIVATE webp webpdecoder webputils webpencode sharpyuv webpdemux)
 # 始终链接 GLFW — DX11 模式需要隐藏 OpenGL 上下文用于粒子系统渲染
 target_link_libraries(fcc PRIVATE glfw)
 

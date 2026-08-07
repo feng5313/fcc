@@ -1294,7 +1294,7 @@ static void processKeyboard(double curTime) {
           std::string path = v.images.source(v.images.currentIndex());
           if (!path.empty() && copyFileToClipboard(path)) {
             v.showToast("已复制: " +
-                            std::filesystem::path(path).filename().string(),
+                            wideToUtf8(utf8ToPath(path).filename().wstring()),
                         3.0);
           }
         }
@@ -2491,12 +2491,12 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
         if ((curTime - v.lastClickTime) < 0.35) {
           // 双击：撤销第一次单击的滚轮模式切换，取消toast，改为切换全屏
-          // 音乐模式单击不切换滚轮模式，故双击无需撤销
+          // 音乐模式：双击不触发任何操作（不切换滚轮模式，也不切换全屏）
           if (!v.isMusic) {
             toggleWheelMode();
             v.pendingWheelToast = false;
+            toggleFullscreen(v);
           }
-          toggleFullscreen(v);
         } else {
           // 单击：立即切换滚轮模式，toast延迟到确认不是双击后显示
           // 音乐模式：禁用滚轮切换，单击不触发模式切换

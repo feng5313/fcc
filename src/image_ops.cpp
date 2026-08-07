@@ -15,6 +15,7 @@
 #include "i18n.h"
 
 #ifdef FCC_USE_DX11
+extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
 extern "C" void dx11DestroyTexture(uint32_t);
 #else
 #include "imgui_impl_opengl3_loader.h"
@@ -47,9 +48,7 @@ static int s_lastNavDir = 1;
 
 static bool isMediaPath(const fs::path& p) {
     if (ImageList::isVideoFile(p) || ImageList::isMusicFile(p)) return true;
-    std::string ext = p.extension().string();
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-    return ext == ".gif";
+    return false;
 }
 
 static void prefetchNeighborMedia(int preferDir) {
@@ -255,7 +254,7 @@ void showImage(int idx) {
     // 切换前保存当前视频/音乐播放位置（音乐不保存，始终从头播放）
     // 注意：EOF 状态不保存位置（列表循环切歌时当前文件已播到末尾，
     //       保存末尾位置会导致切回时立即 EOF 无法播放）
-    if ((v.isVideo || v.isAnimatedGif) && media::available() && !v.currentSource.empty()) {
+    if ((v.isVideo || v.isMusic) && media::available() && !v.currentSource.empty()) {
         // 异步预读尚未晋升时 player 仍是上一文件，禁止把旧状态写到新 currentSource
         // （否则会把「暂停」误记到未播视频上，切回去就不自动播放）
         if (!v.pendingVideoInit) {
@@ -289,13 +288,75 @@ void showImage(int idx) {
     bool isVideo = ImageList::isVideoFile(v.images.entry(idx).path);
     bool isMusic = ImageList::isMusicFile(v.images.entry(idx).path);
     bool isGif = false;
+    bool isWebp = false;
     {
         std::string ext = v.images.entry(idx).path.extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         isGif = (ext == ".gif");
+        isWebp = (ext == ".webp");
     }
 
-    if (isVideo || isGif || isMusic) {
+    // GIF 不再走 mpv 视频管线 — 使用内置 AnimatedGIF 播放器（异步加载）
+    if (isGif) {
+        if (media::available()) media::stop();
+        if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+        if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+
+        // 异步加载 GIF（后台线程预解码所有帧）
+        v.pendingGifLoad = true;
+        v.pendingGifPath = newSource;
+        v.pendingWebpLoad = false;
+        v.gifPlayer.loadAsync(newSource);
+
+        v.isVideo = false;
+        v.isAnimatedGif = false;
+        v.isMusic = false;
+        v.pendingVideoInit = false;
+        v.currentSource = newSource;
+        v.images.entry(idx).loadFailed = false;
+        v.videoFullscreen = false;
+        v.displayMode = 0;
+        v.needsUpdate = true;
+        dbgPrint("[显示图片] GIF 异步加载中: %s\n", newSource.c_str());
+        goto skipVideoInit;
+    }
+
+    // Animated WebP — 仅动画 WebP 走异步加载；静态 WebP 直接走静态图片路径
+    if (isWebp) {
+        // 快速检测是否为动画 WebP（只读文件头，不完整解码）
+        bool isAnimated = WebpPlayer::isAnimatedFile(newSource);
+        if (isAnimated) {
+            if (media::available()) media::stop();
+            if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+            if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+
+            // 异步加载 WebP（后台线程解码）
+            v.pendingWebpLoad = true;
+            v.pendingWebpPath = newSource;
+            v.pendingGifLoad = false;
+            v.webpPlayer.loadAsync(newSource);
+
+            v.isVideo = false;
+            v.isAnimatedGif = false;
+            v.isMusic = false;
+            v.pendingVideoInit = false;
+            v.currentSource = newSource;
+            v.images.entry(idx).loadFailed = false;
+            v.videoFullscreen = false;
+            v.displayMode = 0;
+            v.needsUpdate = true;
+            dbgPrint("[显示图片] Animated WebP 异步加载中: %s\n", newSource.c_str());
+            goto skipVideoInit;
+        }
+        // 静态 WebP — 不进入 WebpPlayer，直接走下方静态图片加载路径
+        dbgPrint("[显示图片] 静态 WebP: %s（走静态图片路径）\n", newSource.c_str());
+    }
+
+    if (isVideo || isMusic) {
+        // 切换前卸载 GIF/WebP 动画播放器（如果之前在播）
+        if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+        if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+
         double startTime = -1.0;
         bool startPaused = false;
         // 音乐模式：始终从头播放，不恢复上次位置
@@ -405,6 +466,9 @@ void showImage(int idx) {
         // 切到静止图：先释放 keep-open 文件与 AO（仅 pause 会留下音频设备），
         // 避免再切回视频时 loadFile 解暂停 / AO 重配产生噪音
         if (media::available()) media::stop();
+        // 卸载 GIF/WebP 动画播放器（如果之前在播）
+        if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+        if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
 
         // 渐进式加载 - 严格异步, 主线程绝不阻塞:
         // 1. 先尝试缓存命中(loadTexture 只查 GL/像素缓存, 无 IO/解码)
@@ -509,8 +573,8 @@ void showImage(int idx) {
     auto preload = v.images.preloadOrder(dynPreload);
     for (int pidx : preload) enqueuePreload(v.images.source(pidx));
 
-    // 视频/音乐/GIF：预读紧邻（槽数/内存均为一半空闲资源，动态）
-    if ((v.isVideo || v.isAnimatedGif || v.isMusic) && v.mediaInitialized)
+    // 视频/音乐：预读紧邻（槽数/内存均为一半空闲资源，动态）
+    if ((v.isVideo || v.isMusic) && v.mediaInitialized)
         prefetchNeighborMedia(s_lastNavDir);
 
     // 音乐文件不显示信息栏

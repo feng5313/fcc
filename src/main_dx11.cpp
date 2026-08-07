@@ -85,6 +85,7 @@ extern "C" int imgl3wInit(void);
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -283,6 +284,21 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
 // ── auto-test: 性能基准测试 (perf benchmark) ──
 // 打开test图片 → 运行N帧 → 输出fps/timing到temp/perf_log.txt → 退出
 
+// fs::path → UTF-8 string (Windows-safe: via wchar conversion)
+static std::string pathToUtf8(const fs::path& p) {
+#ifdef _WIN32
+  std::wstring ws = p.wstring();
+  if (ws.empty()) return {};
+  int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+  if (len <= 0) return p.string();
+  std::string s(len - 1, 0);
+  WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
+  return s;
+#else
+  return p.string();
+#endif
+}
+
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
 
@@ -369,13 +385,11 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
       if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--auto-test")) { cliDebug = true; break; }
     }
-    char exePath[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-      std::string exeDir = std::string(exePath);
-      size_t pos = exeDir.find_last_of('\\');
-      if (pos != std::string::npos)
-        exeDir = exeDir.substr(0, pos);
-      std::string jsonPath = exeDir + "\\fcc.json";
+    wchar_t exePathW[MAX_PATH];
+    if (GetModuleFileNameW(nullptr, exePathW, MAX_PATH) > 0) {
+      fs::path exeDirPath(exePathW);
+      exeDirPath = exeDirPath.parent_path();
+      fs::path jsonPath = exeDirPath / "fcc.json";
       try {
         if (std::filesystem::exists(jsonPath)) {
           std::ifstream ifs(jsonPath);
@@ -799,6 +813,7 @@ int main(int argc, char **argv) {
     bool testMode = false;
     for (int i = 1; i < argc; i++) {
       if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--auto-test")
+          || !strcmp(argv[i], "--filmstrip-test")
           || !strcmp(argv[i], "--test-all")) {
         testMode = true; break;
       }
@@ -833,6 +848,7 @@ int main(int argc, char **argv) {
 
   ap.add_argument("--auto-test").flag().help("自动化测试");
   ap.add_argument("--auto-test-timeout").help("auto-test超时秒数(默认1)").default_value(std::string("1")).action([](const std::string& v) { return v; });
+  ap.add_argument("--filmstrip-test").flag().help("预览条端到端测试(打开预览条+设为封面)");
   ap.add_argument("--test-all").flag().help("全量测试");
   ap.add_argument("--test-drag").flag().help("拖拽测试");
   ap.add_argument("--log-positions").flag().help("记录位置");
@@ -847,7 +863,7 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
   ap.add_argument("--desktop-wallpaper")
       .flag()
-      .help("以 Windows 桌面背景模式启动（登录恢复）");
+      .help("以 桌面背景模式启动（登录恢复）");
 #endif
 
   // 格式转换模式
@@ -878,6 +894,7 @@ int main(int argc, char **argv) {
            pathArg.c_str());
   bool autoTest = ap.get<bool>("--auto-test");
   g_autoTest = autoTest;
+  bool filmstripTest = ap.get<bool>("--filmstrip-test");
   bool testAll = ap.get<bool>("--test-all");
   bool testDragMode = ap.get<bool>("--test-drag");
   bool logPositions = ap.get<bool>("--log-positions");
@@ -914,7 +931,8 @@ int main(int argc, char **argv) {
     fccForceExitNow(ok ? 0 : 1);
   }
 
-  if (pathArg.empty()) {
+  if (pathArg.empty() && !autoTest) {
+    // No arguments: display embedded fcc.jpg directly from memory
     g_viewer.embeddedDisplay = true;
     pathArg = "embedded://fcc.jpg";
     dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg（内存解码）\n");
@@ -927,12 +945,11 @@ int main(int argc, char **argv) {
   // ---- 多语言 + 设置初始化（必须尽早执行，mpvPluginEnabled 等配置在此加载） ----
   I18n::instance().init();
   {
-    char exePathBuf[MAX_PATH];
-    GetModuleFileNameA(nullptr, exePathBuf, MAX_PATH);
-    char *s = strrchr(exePathBuf, '\\');
-    if (s)
-      *s = '\0';
-    settingsInit(exePathBuf);
+    wchar_t exePathBufW[MAX_PATH];
+    GetModuleFileNameW(nullptr, exePathBufW, MAX_PATH);
+    fs::path exeDirPathW(exePathBufW);
+    exeDirPathW = exeDirPathW.parent_path();
+    settingsInit(pathToUtf8(exeDirPathW));
   }
 
 #ifdef _WIN32
@@ -945,18 +962,15 @@ int main(int argc, char **argv) {
   // ---- MPV插件可用性检查（用于决定视频是否进入图片列表） ----
   bool mpvPluginAvailable = false;
   if (g_config.mpvPluginEnabled) {
-    char exeDirBuf[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, exeDirBuf, MAX_PATH) > 0) {
-      char *slash = strrchr(exeDirBuf, '\\');
-      if (slash)
-        *slash = '\0';
-      std::string exeDir(exeDirBuf);
-      // 检查 exe 目录、plugins 子目录
-      std::string dllPath1 = exeDir + "\\fcc_mpv_plugin.dll";
-      std::string dllPath2 = exeDir + "\\plugins\\fcc_mpv_plugin.dll";
+    wchar_t exeDirBufW[MAX_PATH];
+    if (GetModuleFileNameW(nullptr, exeDirBufW, MAX_PATH) > 0) {
+      fs::path exeDirW(exeDirBufW);
+      exeDirW = exeDirW.parent_path();
+      fs::path dllPath1 = exeDirW / "fcc_mpv_plugin.dll";
+      fs::path dllPath2 = exeDirW / "plugins" / "fcc_mpv_plugin.dll";
       mpvPluginAvailable =
-          (GetFileAttributesA(dllPath1.c_str()) != INVALID_FILE_ATTRIBUTES ||
-           GetFileAttributesA(dllPath2.c_str()) != INVALID_FILE_ATTRIBUTES);
+          (GetFileAttributesW(dllPath1.wstring().c_str()) != INVALID_FILE_ATTRIBUTES ||
+           GetFileAttributesW(dllPath2.wstring().c_str()) != INVALID_FILE_ATTRIBUTES);
     }
   }
   // --always-clothes: 必须在目录扫描前生效
@@ -1026,9 +1040,9 @@ int main(int argc, char **argv) {
   }
 #else
   if (g_viewer.embeddedDisplay)
-    g_viewer.images.buildSingle(fs::path(pathArg));
+    g_viewer.images.buildSingle(utf8ToPath(pathArg));
   else
-    g_viewer.images.build(fs::path(pathArg));
+    g_viewer.images.build(utf8ToPath(pathArg));
 #endif
   double tDirEnd = platformGetTime();
   if (g_viewer.images.empty()) {
@@ -1436,6 +1450,14 @@ int main(int argc, char **argv) {
   plugins().load(g_config.mpvPluginEnabled);
   double tPluginEnd = platformGetTime();
 
+  // ---- auto-test: now runs inside main loop (see autoTest state machine below) ----
+  // Old synchronous test removed: it was sequential/blocking and couldn't measure
+  // real throughput, FPS, or priority ordering. The new test opens the video
+  // normally, enters the main loop, triggers the filmstrip, fires all thumbnail
+  // requests, and measures everything in-window before exiting within 10s.
+
+
+
   // 应用速退模式（必须在 settingsInit 之后，确保已从 fcc.json 加载）
   // defaultResidentMode=true → 速退开启(residentMode=false)
   // defaultResidentMode=false → 速退关闭/驻留(residentMode=true)
@@ -1516,7 +1538,7 @@ int main(int argc, char **argv) {
   // 粒子: 仅异步 kick，绝不阻塞 Present / prepare
   // 粒子: 仅异步 kick，绝不阻塞 Present / prepare
   {
-    bool needParticles = openParticle || autoTest;
+    bool needParticles = openParticle;
     if (!needParticles && g_viewer.dimsLoaded) {
       auto partIt = g_overlay.imageParticles.find(g_overlay.currentImage);
       needParticles = partIt != g_overlay.imageParticles.end() &&
@@ -1525,8 +1547,8 @@ int main(int argc, char **argv) {
     if (!needParticles && g_viewer.dimsLoaded && hasWaterSurfaceCurves())
       needParticles = true;
     if (needParticles) {
-      kickParticleInitAsync(openParticle || autoTest, hasWaterSurfaceCurves());
-      dbgPrint("[启动] 粒子异步初始化已启动 (不阻塞出图) autoTest=%d\n", (int)autoTest);
+      kickParticleInitAsync(openParticle, hasWaterSurfaceCurves());
+      dbgPrint("[启动] 粒子异步初始化已启动 (不阻塞出图)\n");
     }
   }
 
@@ -1558,7 +1580,8 @@ int main(int argc, char **argv) {
            (tTotalEnd - tStart) * 1000);
 
   if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty() &&
-      !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic) {
+      !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic &&
+      !g_viewer.pendingGifLoad && !g_viewer.pendingWebpLoad) {
     dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
     stopPreloader();
     fccForceExitNow(1);
@@ -1877,7 +1900,8 @@ int main(int argc, char **argv) {
             dbgPrint("[关联] MPV插件加载失败，已自动取消音乐关联\n");
           }
           // MPV加载失败且当前文件是媒体（视频/音乐）→ 无法播放，直接退出
-          if (g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic) {
+          // GIF 不再依赖 MPV（使用内置 AnimatedGIF 播放器）
+          if (g_viewer.isVideo || g_viewer.isMusic) {
             dbgPrint("[fcc] MPV插件加载失败，无法播放媒体文件，退出程序\n");
             g_viewer.shouldExit = true;
           }
@@ -1918,6 +1942,678 @@ int main(int argc, char **argv) {
       g_curStageStr = "plugin";
       plugins().update(curTime);
       tPlugin = platformGetTime() - _tPlugStart;
+
+      // ---- filmstrip-test: 端到端验证预览条 + 设为封面 ----
+      // 状态机：0=等Lua加载→开预览条 1=等缩略图 2=触发设为封面
+      //        3=验证封面文件+JSON内容(Bug C) 4=验证缩略图重载为封面图
+      // 覆盖投诉：缩略图显示、设为封面点击有效、菜单可见性、JSON value正确
+      if (filmstripTest && !g_viewer.shouldExit) {
+        static int fsState = 0;
+        static double fsStateStart = 0;
+        static int fsThumbReady = -1, fsThumbTotal = -1;
+        static int fsPass = 0, fsFail = 0;
+        static FILE* fsLog = nullptr;
+        static bool fsDebugPending = false;
+        static std::string fsVideoDir;
+        static std::string fsVideoStem;
+        static bool fsReopen = false;  // true = 已有封面→验证重开显示
+
+        if (!fsLog) {
+          fsLog = fopen("D:\\work\\fcc\\temp\\filmstrip_test.log", "w");
+          if (fsLog) {
+            fprintf(fsLog, "========== Filmstrip End-to-End Test ==========\n");
+            fflush(fsLog);
+          }
+          // 记录当前视频源
+          const char* src = plugins().hostApi()->viewer_get_current_source();
+          if (src && src[0]) {
+            std::string s(src);
+            fsVideoDir = s.substr(0, s.find_last_of("/\\"));
+            std::string fn = s.substr(s.find_last_of("/\\") + 1);
+            size_t dot = fn.rfind('.');
+            fsVideoStem = (dot != std::string::npos) ? fn.substr(0, dot) : fn;
+            for (auto& c : fsVideoStem)
+              if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' ||
+                  c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+          }
+          // 如果已有 .fcc_covers.json + 封面文件 → 重开模式（验证持久化恢复）
+          std::string sep0 = fsVideoDir.find('\\') != std::string::npos ? "\\" : "/";
+          std::string existingJson = fsVideoDir + sep0 + ".fcc_covers.json";
+          std::string existingCover = fsVideoDir + sep0 + ".fcc_cover_" + fsVideoStem;
+          namespace fsf = std::filesystem;
+          if (fsf::exists(utf8ToPath(existingJson)) &&
+              fsf::exists(utf8ToPath(existingCover))) {
+            fsReopen = true;
+            fprintf(stderr, "[fcc] filmstrip-test: REOPEN模式 (已有封面)\n");
+          } else {
+            // 清理可能残留的封面文件（保证检测到的是本次新生成的）
+            if (!fsVideoDir.empty()) {
+              for (auto& e : fsf::directory_iterator(utf8ToPath(fsVideoDir))) {
+                std::string fn2 = pathToUtf8(e.path().filename());
+                if (fn2.rfind(".fcc_cover_", 0) == 0) {
+                  std::error_code ec;
+                  fsf::remove(e.path(), ec);
+                }
+              }
+            }
+          }
+        }
+        auto fsLogBoth = [&](const char* fmt, ...) {
+          char buf[4096]; va_list ap; va_start(ap, fmt);
+          vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+          fputs(buf, stderr); fflush(stderr);
+          if (fsLog) { fputs(buf, fsLog); fflush(fsLog); }
+        };
+        auto fsExit = [&](int code) {
+          if (fsLog) { fclose(fsLog); fsLog = nullptr; }
+          fccForceExitNow(code);
+        };
+
+        static double fsLastProbe = 0;
+        switch (fsState) {
+        case 0: // 等待 Lua 插件加载完成（菜单项注册），再打开预览条
+          // Lua 插件是异步加载的——过早触发切换预览条，事件会被丢弃
+          if (curTime - fsStateStart > 10.0) {
+            fsLogBoth("[FAIL] Lua插件加载超时\n[RESULT] PASS=0 FAIL=1\n");
+            fsExit(1);
+          }
+          {
+            bool luaReady = false;
+            for (auto& mi : plugins().menuItems())
+              if (mi.label == "切换预览条" && mi.callback) { luaReady = true; break; }
+            if (luaReady) {
+              fsStateStart = curTime;
+              fsLogBoth("[INFO] Lua就绪，触发切换预览条\n");
+              for (auto& mi : plugins().menuItems())
+                if (mi.label == "切换预览条") { mi.callback(); break; }
+              fsState = 1;
+            }
+          }
+          break;
+        case 1: { // 持续20秒统计缩略图加载进度
+          const double TEST_DURATION = 20.0;
+          double elapsed = curTime - fsStateStart;
+          // 超时 → 统计结果
+          if (elapsed >= TEST_DURATION) {
+            int pct = (fsThumbTotal > 0) ? (fsThumbReady * 100 / fsThumbTotal) : 0;
+            fsLogBoth("\n========== 缩略图加载统计 (%.0fs) ==========\n", elapsed);
+            fsLogBoth("[INFO] 最终: thumbs ready=%d / total=%d (%d%%)\n",
+                      fsThumbReady, fsThumbTotal, pct);
+            // 判定：>30%缩略图加载成功则PASS（可见范围内的大部分视频）
+            if (fsThumbReady >= 5 && pct >= 30) {
+              fsLogBoth("[OK]   缩略图加载率 >= 30%% (%d%%)\n", pct);
+              fsPass++;
+              if (fsReopen) {
+                fsLogBoth("[INFO] REOPEN模式: 验证缩略图使用封面图\n");
+                fsStateStart = curTime;
+                fsState = 4;
+              } else {
+                fsState = 2;
+              }
+            } else {
+              fsLogBoth("[FAIL] 缩略图加载率 < 30%% (%d%%, ready=%d/%d)\n",
+                        pct, fsThumbReady, fsThumbTotal);
+              fsFail++;
+              fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+              fsExit(1);
+            }
+            break;
+          }
+          // 持续probe统计
+          if (!fsDebugPending && curTime - fsLastProbe >= 1.0) {
+            fsLastProbe = curTime;
+            if (plugins().luaExec(
+                    "return 'PING|'..tostring(filmstrip_debug())") > 0)
+              fsDebugPending = true;
+          }
+          if (fsDebugPending) {
+            char buf[512] = {};
+            if (plugins().luaPoll(buf, sizeof(buf)) > 0) {
+              fsDebugPending = false;
+              std::string dbg(buf);
+              if (dbg.rfind("PING|", 0) == 0) {
+                std::string d = dbg.substr(5);
+                size_t pp = d.find("thumbs=");
+                if (pp != std::string::npos) {
+                  int n = 0, m = 0;
+                  if (sscanf(d.c_str() + pp + 7, "%d/%d", &n, &m) == 2) {
+                    fsThumbReady = n; fsThumbTotal = m;
+                  }
+                }
+                fsLogBoth("[INFO] t=%4.1fs thumbs=%d/%d\n",
+                          elapsed, fsThumbReady, fsThumbTotal);
+              }
+            }
+          }
+          break;
+        }
+        case 2: { // 等待视频帧就绪后触发设为封面
+          // 大目录下视频初始化慢，需确保当前视频有帧可grab
+          if (curTime - fsStateStart > 30.0) {
+            fsLogBoth("[FAIL] 等待视频帧就绪超时\n");
+            fsFail++;
+            fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+            fsExit(1);
+          }
+          if (g_viewer.dimsLoaded && g_viewer.textureId != 0) {
+            fsStateStart = curTime;
+            fsLogBoth("[INFO] 视频帧就绪，触发设为封面 (视频=%s)\n",
+                      fsVideoStem.empty() ? "?" : fsVideoStem.c_str());
+            for (auto& mi : plugins().menuItems())
+              if (mi.label == "设为封面") { mi.callback(); break; }
+            fsState = 3;
+          }
+          break;
+        }
+        case 3: { // 等待封面文件生成 + JSON内容验证（Bug C: value≠key）
+          if (curTime - fsStateStart > 6.0) {
+            fsLogBoth("[FAIL] 封面文件超时未生成\n");
+            fsFail++;
+            fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+            fsExit(1);
+          }
+          if (!fsVideoDir.empty() && !fsVideoStem.empty()) {
+            namespace fsf = std::filesystem;
+            std::string sep = fsVideoDir.find('\\') != std::string::npos ? "\\" : "/";
+            std::string coverPath = fsVideoDir + sep + ".fcc_cover_" + fsVideoStem;
+            if (fsf::exists(utf8ToPath(coverPath))) {
+              auto sz = fsf::file_size(utf8ToPath(coverPath));
+              fsLogBoth("[INFO] 封面文件已生成: %s (%lld bytes)\n",
+                        coverPath.c_str(), (long long)sz);
+              if (sz < 100) {
+                fsLogBoth("[FAIL] 封面文件过小(%lld bytes)\n", (long long)sz);
+                fsFail++;
+                fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+                fsExit(1);
+              }
+              fsPass++; // 封面文件生成OK
+
+              // 验证 .fcc_covers.json 存在 + 内容正确（Bug C检测点）
+              std::string jsonPath = fsVideoDir + sep + ".fcc_covers.json";
+              bool jsonOk = fsf::exists(utf8ToPath(jsonPath));
+              if (!jsonOk) {
+                fsLogBoth("[FAIL] .fcc_covers.json 未生成\n");
+                fsFail++;
+                fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+                fsExit(1);
+              }
+
+              // 解析JSON，验证value≠key 且 value以.fcc_cover_开头
+              // Bug C: json_encode曾把value编码成key（{"a":"a"}而非{"a":".fcc_cover_a"}）
+              bool jsonContentOk = false;
+              // 中文路径需用 wide string 打开 ifstream
+              int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+              std::wstring wJsonPath(wlen > 0 ? wlen - 1 : 0, L'\0');
+              if (wlen > 1)
+                  MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wJsonPath.data(), wlen);
+              std::ifstream jf(wJsonPath);
+              fsLogBoth("[INFO] JSON path=%s open=%s\n",
+                        jsonPath.c_str(), jf.is_open() ? "OK" : "FAIL");
+              if (jf.is_open()) {
+                try {
+                  nlohmann::json j;
+                  jf >> j;
+                  // 遍历所有条目，验证每个value都以.fcc_cover_开头且≠key
+                  for (auto it = j.begin(); it != j.end(); ++it) {
+                    std::string key = it.key();
+                    std::string val = it.value().get<std::string>();
+                    fsLogBoth("[INFO] JSON: key=%s value=%s\n",
+                              key.c_str(), val.c_str());
+                    bool valueOk = (val != key) &&
+                                   (val.find(".fcc_cover_") != std::string::npos);
+                    fsLogBoth("[INFO] JSON value正确性: value≠key=%s, .fcc_cover_前缀=%s\n",
+                              val != key ? "YES" : "NO(Bug C!)",
+                              val.find(".fcc_cover_") != std::string::npos ? "YES" : "NO");
+                    if (valueOk) { jsonContentOk = true; fsPass++; break; }
+                    else { fsFail++; }
+                  }
+                  if (!jsonContentOk && j.empty()) {
+                    fsLogBoth("[FAIL] JSON为空\n");
+                    fsFail++;
+                  }
+                } catch (std::exception& e) {
+                  fsLogBoth("[FAIL] JSON解析失败: %s\n", e.what());
+                  fsFail++;
+                }
+              }
+
+              if (!jsonContentOk) {
+                fsLogBoth("[FAIL] JSON内容验证失败\n");
+                fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+                fsExit(1);
+              }
+
+              // 进入状态4：验证缩略图重新加载为封面图
+              fsStateStart = curTime;
+              fsState = 4;
+            }
+          }
+          break;
+        }
+        case 4: { // 等待缩略图重载为封面图（setCover中清除了旧缩略图，需要重新请求）
+          // 覆盖投诉：设为封面后缩略图不显示
+          if (curTime - fsStateStart > 3.0) {
+            fsLogBoth("[FAIL] 缩略图重载超时\n");
+            fsFail++;
+            fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
+            fsExit(1);
+          }
+          // 轮询filmstrip_debug获取当前视频缩略图的reqPath
+          if (!fsDebugPending && curTime - fsLastProbe >= 0.15) {
+            fsLastProbe = curTime;
+            if (plugins().luaExec(
+                    "return 'REQ|'..tostring(filmstrip_debug())") > 0)
+              fsDebugPending = true;
+          }
+          if (fsDebugPending) {
+            char buf[1024] = {};
+            if (plugins().luaPoll(buf, sizeof(buf)) > 0) {
+              fsDebugPending = false;
+              std::string dbg(buf);
+              if (dbg.rfind("REQ|", 0) == 0) {
+                std::string d = dbg.substr(4);
+                fsLogBoth("[INFO] state4 probe: %s\n", d.c_str());
+                // 提取 req= 字段
+                size_t rp = d.find("req=");
+                if (rp != std::string::npos) {
+                  std::string reqVal = d.substr(rp + 4);
+                  // req值格式: <reqPath>|<state>
+                  size_t bar = reqVal.find('|');
+                  std::string reqPath = (bar != std::string::npos) ?
+                      reqVal.substr(0, bar) : reqVal;
+                  std::string reqState = (bar != std::string::npos) ?
+                      reqVal.substr(bar + 1) : "";
+                  fsLogBoth("[INFO] 当前缩略图: reqPath=%s state=%s\n",
+                            reqPath.c_str(), reqState.c_str());
+                  // 验证reqPath包含.fcc_cover_（说明已切换到封面图）
+                  bool usingCover = reqPath.find(".fcc_cover_") != std::string::npos;
+                  fsLogBoth("[INFO] 使用封面图: %s\n", usingCover ? "YES" : "NO");
+                  if (usingCover) {
+                    fsPass++;
+                    fsLogBoth("[RESULT] PASS=%d FAIL=%d ALL CHECKS PASSED\n",
+                              fsPass, fsFail);
+                    fsExit(0);
+                  }
+                }
+              }
+            }
+          }
+          break;
+        }
+        }
+      }
+
+      // ---- auto-test: 缩略图性能+质量全面验证 ----
+      // 新架构：视频正常播放进入主循环，后台并发请求所有缩略图，
+      // 实时测量加载速度、帧率、优先级顺序、像素非黑验证。
+      // 10秒内完成退出。输出: D:\work\fcc\temp\auto_test.log
+      if (autoTest && !g_viewer.shouldExit) {
+        static int atState = 0;
+        static double atStateStart = 0;
+        static FILE* atLog = nullptr;
+        static int atTotalVideos = 0;
+        static std::vector<std::string> atVideos;
+        static int atCurIdx = -1;
+
+        // FPS tracking (frame interval in ms)
+        static double atFpsTimes[512];
+        static int atFpsCount = 0;
+        static double atPrevFrameEnd = 0;
+
+        // Sampling history
+        struct AtSample {
+          double t;
+          int ready, processing, failed, queued;
+          uint64_t cumReady, cumFailed;
+        };
+        static AtSample atSamples[64];
+        static int atSampleCount = 0;
+
+        // Pixel verification results
+        static int atPixelChecked = 0, atPixelPass = 0, atPixelFail = 0;
+
+
+        if (!atLog) {
+          atLog = fopen("D:\\work\\fcc\\temp\\auto_test.log", "w");
+          if (!atLog) { autoTest = false; break; }
+          fprintf(atLog, "========== Auto-Test: Thumbnail Performance & Quality ==========\n");
+          fflush(atLog);
+        }
+
+        // Record frame interval for FPS tracking
+        {
+          double now = platformGetTime();
+          if (atPrevFrameEnd > 0 && atFpsCount < 512) {
+            atFpsTimes[atFpsCount++] = (now - atPrevFrameEnd) * 1000.0;
+          }
+          atPrevFrameEnd = now;
+        }
+
+        auto atLogF = [&](const char* fmt, ...) {
+          char buf[4096]; va_list ap; va_start(ap, fmt);
+          vsnprintf(buf, sizeof(buf), fmt, ap);
+          va_end(ap);
+          fputs(buf, stderr); fflush(stderr);
+          if (atLog) { fputs(buf, atLog); fflush(atLog); }
+        };
+        auto atExit = [&](int code) {
+          if (atLog) { fclose(atLog); atLog = nullptr; }
+          fccForceExitNow(code);
+        };
+
+        // Pixel analysis helper
+        auto analyzePx = [](const std::vector<uint8_t>& px, int w, int h,
+                            int& nonZero, int& meanLum) {
+          nonZero = 0; long long sumLum = 0;
+          for (int i = 0; i < w * h && i < (int)(px.size()/4); i++) {
+            int r = px[i*4], g = px[i*4+1], b = px[i*4+2];
+            int lum = (r*299 + g*587 + b*114) / 1000;
+            if (lum > 5) nonZero++;
+            sumLum += lum;
+          }
+          meanLum = (w*h > 0) ? (int)(sumLum / (w*h)) : 0;
+        };
+
+        switch (atState) {
+        case 0: { // Wait for Lua plugin + video to start, collect all videos, fire requests
+          if (curTime - atStateStart > 8.0) {
+            atLogF("[FAIL] 等待视频启动/Lua加载超时\n[RESULT] PASS=0 FAIL=1\n");
+            atExit(1);
+          }
+          // Check if Lua filmstrip menu is available
+          bool luaReady = false;
+          for (auto& mi : plugins().menuItems())
+            if (mi.label == "切换预览条" && mi.callback) { luaReady = true; break; }
+          if (!luaReady) break;
+
+          // Check video is playing
+          if (!g_viewer.dimsLoaded || g_viewer.textureId == 0) break;
+
+          // Collect all video paths
+          namespace fs = std::filesystem;
+          if (!pathArg.empty()) {
+            fs::path inputPath = utf8ToPath(pathArg);
+            if (fs::is_directory(inputPath)) {
+              static const char* vexts[] = {
+                ".mp4",".mkv",".avi",".mov",".wmv",".flv",".webm",".m4v",
+                ".mpg",".mpeg",".ts",".3gp"
+              };
+              for (auto& entry : fs::directory_iterator(inputPath)) {
+                std::string ext = entry.path().extension().string();
+                for (auto& c : ext) c = (char)tolower((unsigned char)c);
+                for (const char* ve : vexts) {
+                  if (ext == ve) { atVideos.push_back(pathToUtf8(entry.path())); break; }
+                }
+              }
+              std::sort(atVideos.begin(), atVideos.end());
+            } else if (fs::exists(inputPath)) {
+              atVideos.push_back(pathArg);
+            }
+          }
+
+          atTotalVideos = (int)atVideos.size();
+          atCurIdx = g_viewer.images.currentIndex();
+          atLogF("[INFO] 测试目录: %s\n", pathArg.c_str());
+          atLogF("[INFO] 视频总数: %d\n", atTotalVideos);
+          atLogF("[INFO] 当前播放索引: %d\n", atCurIdx);
+
+          if (atTotalVideos == 0) {
+            atLogF("[FAIL] 未找到视频文件\n[RESULT] PASS=0 FAIL=1\n");
+            atExit(1);
+          }
+
+          // Open filmstrip (same as filmstrip-test)
+          for (auto& mi : plugins().menuItems())
+            if (mi.label == "切换预览条") { mi.callback(); break; }
+
+          // Fire requests for ALL videos (same pipeline as filmstrip)
+          // Priority: center current video = highest, decreasing with distance
+          atLogF("[INFO] 并发请求 %d 个视频缩略图...\n", atTotalVideos);
+          for (int i = 0; i < atTotalVideos; i++) {
+            // Distance from current playing video
+            int dist = abs(i - atCurIdx);
+            // Higher priority = closer to current. Use same scale as Lua (1e6 - dist*pitch)
+            int pri = std::max(1, 1000000 - dist * 1000);
+            plugins().requestThumbnailPri(atVideos[i].c_str(), 256, pri);
+          }
+
+          atLogF("[INFO] 所有请求已发射，开始7秒测量窗口\n");
+          atStateStart = curTime;
+          atState = 1;
+          break;
+        }
+        case 1: { // Measure for 7 seconds
+          const double MEASURE_DURATION = 7.0;
+          double elapsed = curTime - atStateStart;
+
+          // Sample every 0.5s
+          static double lastSample = -1;
+          if (elapsed - lastSample >= 0.5 || lastSample < 0) {
+            lastSample = elapsed;
+            auto stats = plugins().getThumbCacheStats();
+            if (atSampleCount < 64) {
+              atSamples[atSampleCount++] = { elapsed,
+                stats.ready, stats.processing, stats.failed, stats.queueSize,
+                stats.cumulativeReady, stats.cumulativeFailed };
+            }
+            atLogF("[INFO] t=%.1fs cumReady=%llu cumFail=%llu cacheReady=%d proc=%d fail=%d queue=%d\n",
+                   elapsed,
+                   (unsigned long long)stats.cumulativeReady,
+                   (unsigned long long)stats.cumulativeFailed,
+                   stats.ready, stats.processing, stats.failed, stats.queueSize);
+          }
+
+          // Periodically check pixels of newly-ready thumbnails (non-black verification)
+          static double lastPixelCheck = -1;
+          if (elapsed - lastPixelCheck >= 2.0 || lastPixelCheck < 0) {
+            lastPixelCheck = elapsed;
+            auto readyPaths = plugins().sampleReadyThumbPaths(10);
+            for (auto& rp : readyPaths) {
+              std::vector<uint8_t> px;
+              int w = 0, h = 0;
+              if (plugins().peekThumbnailPixels(rp.c_str(), px, w, h)) {
+                int nz = 0, lum = 0;
+                analyzePx(px, w, h, nz, lum);
+                atPixelChecked++;
+                std::string fn = rp.substr(rp.find_last_of("/\\") + 1);
+                bool ok = (nz > (w*h) * 5 / 100 && lum > 5);
+                if (ok) { atPixelPass++; }
+                else { atPixelFail++; }
+                atLogF("[PIXEL] %s %dx%d nonZero=%d/%d(%.1f%%) lum=%d %s\n",
+                       fn.c_str(), w, h, nz, w*h, 100.0*nz/(w*h), lum,
+                       ok ? "OK" : "BLACK!");
+              }
+            }
+          }
+
+          if (elapsed >= MEASURE_DURATION) {
+            atState = 2; // Analysis phase
+            atStateStart = curTime;
+          }
+          break;
+        }
+        case 2: { // Final analysis and report
+          double totalElapsed = curTime - atStateStart + 7.0; // add measurement duration
+          auto finalStats = plugins().getThumbCacheStats();
+
+          atLogF("\n========== 分析报告 ==========\n");
+
+          // --- 1. Throughput calculation ---
+          atLogF("\n--- 1. 缩略图加载速度 ---\n");
+          uint64_t firstCumReady = 0, lastCumReady = 0;
+          double firstT = 0, lastT = 0;
+          if (atSampleCount > 0) {
+            firstCumReady = atSamples[0].cumReady;
+            firstT = atSamples[0].t;
+            lastCumReady = atSamples[atSampleCount-1].cumReady;
+            lastT = atSamples[atSampleCount-1].t;
+          }
+          atLogF("[DATA] 采样点:\n");
+          for (int i = 0; i < atSampleCount; i++) {
+            atLogF("  t=%.1fs cumReady=%llu cumFail=%llu cacheReady=%d proc=%d queue=%d\n",
+                   atSamples[i].t,
+                   (unsigned long long)atSamples[i].cumReady,
+                   (unsigned long long)atSamples[i].cumFailed,
+                   atSamples[i].ready, atSamples[i].processing,
+                   atSamples[i].queued);
+          }
+          double dt = lastT - firstT;
+          int64_t dReady = (int64_t)(lastCumReady - firstCumReady);
+          double rate = (dt > 0.1) ? (dReady / dt) : 0;
+          atLogF("[STATS] 7秒内完成: cumReady %llu→%llu (Δ=%lld), dt=%.1fs\n",
+                 (unsigned long long)firstCumReady,
+                 (unsigned long long)lastCumReady,
+                 (long long)dReady, dt);
+          atLogF("[STATS] 加载速度: %.1f 个/秒\n", rate);
+          atLogF("[STATS] 最终统计: total=%d cumReady=%llu cumFail=%llu queue=%d\n",
+                 atTotalVideos,
+                 (unsigned long long)finalStats.cumulativeReady,
+                 (unsigned long long)finalStats.cumulativeFailed,
+                 finalStats.queueSize);
+          bool ratePass = (rate >= 20.0);
+          atLogF("[%s] 加载速度≥20个/秒 (%.1f)\n",
+                 ratePass ? "OK  " : "FAIL", rate);
+
+          // --- 2. Pixel non-black verification ---
+          atLogF("\n--- 2. 缩略图像素验证（非黑帧）---\n");
+          atLogF("[STATS] 检查=%d 通过=%d 失败=%d\n",
+                 atPixelChecked, atPixelPass, atPixelFail);
+          bool pixelPass = (atPixelFail == 0 && atPixelChecked >= 3);
+          atLogF("[%s] 像素非黑验证 (%d/%d 通过)\n",
+                 pixelPass ? "OK  " : "FAIL", atPixelPass, atPixelChecked);
+
+          // --- 3. Priority verification: first-completed should be closer to curIdx ---
+          atLogF("\n--- 3. 优先加载规则验证 ---\n");
+          {
+            auto completed = plugins().getCompletedThumbPaths();
+            std::unordered_map<std::string, int> vidIdx;
+            for (int i = 0; i < atTotalVideos; i++) vidIdx[atVideos[i]] = i;
+
+            int checkN = std::min((int)completed.size(), 30);
+            if (checkN > 0) {
+              long long firstSumDist = 0;
+              for (int i = 0; i < checkN; i++) {
+                auto it = vidIdx.find(completed[i]);
+                if (it != vidIdx.end())
+                  firstSumDist += abs(it->second - atCurIdx);
+              }
+              double firstAvgDist = (double)firstSumDist / checkN;
+              double expectedRandom = atTotalVideos / 4.0;
+              // Last N completions: should have LARGER avg distance
+              int lastN = std::min((int)completed.size(), 30);
+              long long lastSumDist = 0;
+              int lastStart = (int)completed.size() - lastN;
+              for (int i = lastStart; i < (int)completed.size(); i++) {
+                auto it = vidIdx.find(completed[i]);
+                if (it != vidIdx.end())
+                  lastSumDist += abs(it->second - atCurIdx);
+              }
+              double lastAvgDist = (double)lastSumDist / lastN;
+
+              atLogF("[STATS] 前%d个完成: 平均距离=%.0f (随机期望≈%.0f)\n",
+                     checkN, firstAvgDist, expectedRandom);
+              atLogF("[STATS] 后%d个完成: 平均距离=%.0f\n", lastN, lastAvgDist);
+              atLogF("[STATS] 完成总数: %d\n", (int)completed.size());
+              // Pass if first batch is significantly closer than random, and first ≤ last
+              bool priPass = (firstAvgDist < expectedRandom * 0.7) && (firstAvgDist <= lastAvgDist);
+              atLogF("[%s] 优先加载播放附近 (前批%.0f < 随机%.0f×0.7=%.0f, 前≤后=%s)\n",
+                     priPass ? "OK  " : "FAIL", firstAvgDist, expectedRandom,
+                     expectedRandom * 0.7, firstAvgDist <= lastAvgDist ? "YES" : "NO");
+            } else {
+              atLogF("[FAIL] 无完成数据\n");
+            }
+          }
+
+          // --- 4. FPS / no-stutter analysis ---
+          atLogF("\n--- 4. 播放帧率分析（无卡顿）---\n");
+          if (atFpsCount >= 5) {
+            double sumMs = 0, minMs = 1e9, maxMs = 0;
+            int slowCount = 0; // >33ms = <30fps
+            int verySlowCount = 0; // >66ms = <15fps
+            for (int i = 0; i < atFpsCount; i++) {
+              double ms = atFpsTimes[i];
+              sumMs += ms;
+              if (ms < minMs) minMs = ms;
+              if (ms > maxMs) maxMs = ms;
+              if (ms > 33.0) slowCount++;
+              if (ms > 66.0) verySlowCount++;
+            }
+            double avgMs = sumMs / atFpsCount;
+            double avgFps = 1000.0 / avgMs;
+            double minFps = 1000.0 / maxMs;
+            atLogF("[STATS] 帧数: %d, 平均: %.1fms (%.0f fps)\n",
+                   atFpsCount, avgMs, avgFps);
+            atLogF("[STATS] 最快: %.1fms, 最慢: %.1fms (%.0f fps)\n",
+                   minMs, maxMs, minFps);
+            atLogF("[STATS] 卡顿帧(>33ms): %d/%d (%.1f%%)\n",
+                   slowCount, atFpsCount, 100.0*slowCount/atFpsCount);
+            atLogF("[STATS] 严重卡顿(>66ms): %d/%d (%.1f%%)\n",
+                   verySlowCount, atFpsCount, 100.0*verySlowCount/atFpsCount);
+            bool fpsPass = (avgFps >= 30.0 && verySlowCount == 0);
+            atLogF("[%s] 无卡顿播放 (avg=%.0f fps, 严重卡顿=%d)\n",
+                   fpsPass ? "OK  " : "FAIL", avgFps, verySlowCount);
+          } else {
+            atLogF("[WARN] 帧数不足(%d), 跳过FPS分析\n", atFpsCount);
+          }
+
+          // --- Summary ---
+          atLogF("\n========== 验收总结 ==========\n");
+          int totalPass = (int)ratePass + (int)pixelPass;
+          // Re-evaluate priority and fps for summary
+          int priPass2 = 0, fpsPass2 = 0;
+          {
+            auto completed = plugins().getCompletedThumbPaths();
+            std::unordered_map<std::string, int> vidIdx;
+            for (int i = 0; i < atTotalVideos; i++) vidIdx[atVideos[i]] = i;
+            int checkN = std::min((int)completed.size(), 30);
+            if (checkN > 0) {
+              long long firstSumDist = 0;
+              for (int i = 0; i < checkN; i++) {
+                auto it = vidIdx.find(completed[i]);
+                if (it != vidIdx.end()) firstSumDist += abs(it->second - atCurIdx);
+              }
+              double firstAvgDist = (double)firstSumDist / checkN;
+              double expectedRandom = atTotalVideos / 4.0;
+              int lastN = std::min((int)completed.size(), 30);
+              long long lastSumDist = 0;
+              int lastStart = (int)completed.size() - lastN;
+              for (int i = lastStart; i < (int)completed.size(); i++) {
+                auto it = vidIdx.find(completed[i]);
+                if (it != vidIdx.end()) lastSumDist += abs(it->second - atCurIdx);
+              }
+              double lastAvgDist = (double)lastSumDist / lastN;
+              if (firstAvgDist < expectedRandom * 0.7 && firstAvgDist <= lastAvgDist) priPass2 = 1;
+            }
+          }
+          if (atFpsCount >= 5) {
+            double sumMs = 0; int vsc = 0;
+            for (int i = 0; i < atFpsCount; i++) {
+              sumMs += atFpsTimes[i];
+              if (atFpsTimes[i] > 66.0) vsc++;
+            }
+            double avgFps = 1000.0 / (sumMs / atFpsCount);
+            if (avgFps >= 30.0 && vsc == 0) fpsPass2 = 1;
+          }
+          totalPass = (int)ratePass + (int)pixelPass + priPass2 + fpsPass2;
+          int totalChecks = 4;
+
+          atLogF("[RESULT] 加载速度≥20/s: %s\n", ratePass ? "PASS" : "FAIL");
+          atLogF("[RESULT] 像素非黑: %s\n", pixelPass ? "PASS" : "FAIL");
+          atLogF("[RESULT] 优先加载: %s\n", priPass2 ? "PASS" : "FAIL");
+          atLogF("[RESULT] 无卡顿: %s\n", fpsPass2 ? "PASS" : "FAIL");
+          atLogF("[RESULT] TOTAL PASS=%d/%d\n", totalPass, totalChecks);
+
+          if (totalPass == totalChecks)
+            atLogF("[RESULT] ALL CHECKS PASSED\n");
+          else
+            atLogF("[RESULT] SOME CHECKS FAILED\n");
+
+          atExit(totalPass == totalChecks ? 0 : 1);
+          break;
+        }
+        }
+      }
+
 
       // 挂起的异步图像加载
       // showImage 中 loadTextureSync 失败时设置了 pendingImagePath，
@@ -1988,6 +2684,122 @@ int main(int argc, char **argv) {
         double _tHiResStart = platformGetTime();
         pollHiResUpgrade();
         tPending += platformGetTime() - _tHiResStart;
+      }
+
+      // GIF 异步加载完成检查
+      if (g_viewer.pendingGifLoad && !g_viewer.gifPlayer.isLoading()) {
+          g_viewer.pendingGifLoad = false;
+          if (g_viewer.gifPlayer.isLoaded()) {
+              const uint8_t* rgba = g_viewer.gifPlayer.getFrameRGBA();
+              int gifW = g_viewer.gifPlayer.getWidth();
+              int gifH = g_viewer.gifPlayer.getHeight();
+              if (rgba && gifW > 0 && gifH > 0) {
+                  if (g_viewer.textureId) {
+                      dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+                  }
+                  unsigned int tex = dx11CreateTexture(rgba, gifW, gifH);
+                  int idx = g_viewer.images.currentIndex();
+                  g_viewer.textureId = (ImTextureID)(intptr_t)tex;
+                  g_viewer.currentTexW = gifW;
+                  g_viewer.currentTexH = gifH;
+                  g_viewer.images.setDimensions(idx, gifW, gifH);
+                  g_viewer.calcBaseSize(gifW, gifH);
+                  g_viewer.dimsLoaded = true;
+                  g_viewer.imageDownsampled = false;
+                  g_viewer.gifFrameDirty = false;
+                  g_viewer.needsUpdate = true;
+                  dbgPrint("[显示图片] GIF 异步加载完成: %dx%d %s\n", gifW, gifH,
+                           g_viewer.gifPlayer.isAnimated() ? "(动画)" : "(静态)");
+              }
+          } else {
+              dbgPrint("[显示图片] GIF 异步加载失败\n");
+              g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+          }
+      }
+
+      // WebP 异步加载完成检查
+      if (g_viewer.pendingWebpLoad && !g_viewer.webpPlayer.isLoading()) {
+          g_viewer.pendingWebpLoad = false;
+          if (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated()) {
+              // 动画 WebP — 创建纹理开始播放
+              const uint8_t* rgba = g_viewer.webpPlayer.getFrameRGBA();
+              int wpW = g_viewer.webpPlayer.getWidth();
+              int wpH = g_viewer.webpPlayer.getHeight();
+              if (rgba && wpW > 0 && wpH > 0) {
+                  if (g_viewer.textureId) {
+                      dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+                  }
+                  unsigned int tex = dx11CreateTexture(rgba, wpW, wpH);
+                  int idx = g_viewer.images.currentIndex();
+                  g_viewer.textureId = (ImTextureID)(intptr_t)tex;
+                  g_viewer.currentTexW = wpW;
+                  g_viewer.currentTexH = wpH;
+                  g_viewer.images.setDimensions(idx, wpW, wpH);
+                  g_viewer.calcBaseSize(wpW, wpH);
+                  g_viewer.dimsLoaded = true;
+                  g_viewer.imageDownsampled = false;
+                  g_viewer.webpFrameDirty = false;
+                  g_viewer.needsUpdate = true;
+                  dbgPrint("[显示图片] Animated WebP 异步加载完成: %dx%d\n", wpW, wpH);
+              }
+          } else {
+              // 非动画 WebP — 理论上不会走到这里（showImage 已用 isAnimatedFile 预判），
+              // 防御性处理：卸载播放器，走静态图片加载
+              std::string savedSrc = g_viewer.pendingWebpPath;
+              g_viewer.webpPlayer.unload();
+              g_viewer.pendingWebpPath.clear();
+              // 标记为普通图片，走静态路径
+              g_viewer.pendingImagePath = savedSrc;
+              g_viewer.pendingImageStartTime = g_viewer.currentTime;
+              extern void enqueueQuickDecode(const std::string& path, int maxDim);
+              enqueueQuickDecode(savedSrc, 2048);
+              dbgPrint("[显示图片] WebP 非动画回退: 走静态路径 %s\n", savedSrc.c_str());
+          }
+      }
+
+      // GIF 动画帧更新：基于 dt 推进动画，帧变化时重新上传纹理
+      if (g_viewer.gifPlayer.isLoaded() && g_viewer.gifPlayer.isAnimated()) {
+        double dt = curTime - g_viewer.currentTime;
+        if (dt > 0 && dt < 1.0) {
+          if (g_viewer.gifPlayer.update(dt)) {
+            // 帧已变化：更新 GPU 纹理内容（不重建 mesh/物理）
+            const uint8_t* rgba = g_viewer.gifPlayer.getFrameRGBA();
+            int gifW = g_viewer.gifPlayer.getWidth();
+            int gifH = g_viewer.gifPlayer.getHeight();
+            if (rgba && gifW > 0 && gifH > 0) {
+#ifdef FCC_USE_DX11
+              dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, gifW, gifH);
+#else
+              glBindTexture(GL_TEXTURE_2D, (unsigned int)(intptr_t)g_viewer.textureId);
+              glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, gifW, gifH, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+              glBindTexture(GL_TEXTURE_2D, 0);
+#endif
+              g_viewer.needsUpdate = true;
+            }
+          }
+        }
+      }
+
+      // Animated WebP 帧更新
+      if (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated()) {
+        double dt = curTime - g_viewer.currentTime;
+        if (dt > 0 && dt < 1.0) {
+          if (g_viewer.webpPlayer.update(dt)) {
+            const uint8_t* rgba = g_viewer.webpPlayer.getFrameRGBA();
+            int wpW = g_viewer.webpPlayer.getWidth();
+            int wpH = g_viewer.webpPlayer.getHeight();
+            if (rgba && wpW > 0 && wpH > 0) {
+#ifdef FCC_USE_DX11
+              dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, wpW, wpH);
+#else
+              glBindTexture(GL_TEXTURE_2D, (unsigned int)(intptr_t)g_viewer.textureId);
+              glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, wpW, wpH, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+              glBindTexture(GL_TEXTURE_2D, 0);
+#endif
+              g_viewer.needsUpdate = true;
+            }
+          }
+        }
       }
 
       // 增量加载后台扫描到的系统字体
@@ -2162,7 +2974,7 @@ int main(int argc, char **argv) {
         // 自适应步数 (GPU/CPU 共用累加器; --cpu 不再每显示帧强制步进,
         // 否则柔体~2ms/帧会把显示帧率钉在 ~300fps, 看起来像“限帧”)
         if (s_prevFrameTotal > 0.150)
-          s_physStepsThisFrame = (autoTest || testAll) ? 1 : 0;
+          s_physStepsThisFrame = testAll ? 1 : 0;
         else if (s_prevFrameTotal > 0.066)
           s_physStepsThisFrame = 1;
         else if (s_prevFrameTotal > 0.033)

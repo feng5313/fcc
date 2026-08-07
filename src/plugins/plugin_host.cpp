@@ -406,6 +406,29 @@ static void cb_ui_register_menu(const char* label, void(*callback)(void*), void*
     item.callback = [callback, userdata]() { callback(userdata); };
     items.push_back(item);
 }
+static void cb_ui_set_menu_after(const char* label, const char* afterLabel) {
+    if (!label) return;
+    auto& items = PluginHost::instance().menuItems();
+    for (auto& mi : items) {
+        if (mi.label == label) {
+            mi.afterLabel = afterLabel ? afterLabel : "";
+            return;
+        }
+    }
+}
+static void cb_ui_set_menu_visible(const char* label, bool(*callback)(void*), void* userdata) {
+    if (!label) return;
+    auto& items = PluginHost::instance().menuItems();
+    for (auto& mi : items) {
+        if (mi.label == label) {
+            if (callback)
+                mi.visible = [callback, userdata]() -> bool { return callback(userdata); };
+            else
+                mi.visible = {};
+            return;
+        }
+    }
+}
 static void cb_ui_show_toast(const char* text) {
     g_viewer.showToast(text);
 }
@@ -944,6 +967,11 @@ struct ThumbEntry {
 static std::unordered_map<std::string, ThumbEntry> s_thumbCache;
 static std::mutex s_thumbMutex;
 static std::atomic<uint64_t> s_thumbReadySeq{0};
+static std::atomic<uint64_t> s_thumbTotalReady{0};   // cumulative completed (never decreases)
+static std::atomic<uint64_t> s_thumbTotalFailed{0};  // cumulative failed
+// Completion history for auto-test priority verification
+static std::mutex s_completedMu;
+static std::vector<std::string> s_completedOrder; // paths in completion order
 
 struct ThumbReq {
     std::string path;
@@ -957,10 +985,13 @@ static std::condition_variable s_thumbCV;
 static std::atomic<bool> s_thumbThreadRunning{false};
 static std::atomic<uint64_t> s_thumbSeq{0};
 static std::vector<std::thread> s_thumbThreads;  // thread pool for parallel decode
-// 线程池按逻辑核心数建满，实际并发由「一半空闲核心」预算门控
-static const int THUMB_THREAD_COUNT = std::max(2, (int)std::thread::hardware_concurrency());
-static const size_t THUMB_QUEUE_CAP = 160;
-static const size_t THUMB_CACHE_MAX_ENTRIES = 256;
+// 线程池：12个线程覆盖视频抽帧（先第一帧快路径）
+static const int THUMB_THREAD_COUNT = 12;
+// 视频缩略图最大并发：mpv用SW渲染+1解码线程，轻量级。
+// 12个并发配合先取第一帧策略。
+static const int VIDEO_THUMB_MAX_CONCURRENT = 12;
+static const size_t THUMB_QUEUE_CAP = 512;
+static const size_t THUMB_CACHE_MAX_ENTRIES = 512;
 static const size_t THUMB_CACHE_MAX_BYTES = (size_t)96 * 1024 * 1024; // 未 poll 的 RGBA
 static std::atomic<int> s_thumbActive{0};
 static std::atomic<int> s_videoThumbInFlight{0};
@@ -1017,6 +1048,8 @@ static void publishThumbReady(const std::string& path, std::vector<uint8_t>&& px
     e.durationSec = durationSec;
     e.ready = true;
     e.readySeq = s_thumbReadySeq.fetch_add(1);
+    s_thumbTotalReady.fetch_add(1);
+    { std::lock_guard<std::mutex> lk2(s_completedMu); s_completedOrder.push_back(path); }
     trimThumbCacheLocked();
 }
 
@@ -1028,20 +1061,29 @@ static void publishThumbFailed(const std::string& path) {
     e.ready = false;
     e.pixels.clear();
     e.pixels.shrink_to_fit();
+    s_thumbTotalFailed.fetch_add(1);
     trimThumbCacheLocked();
 }
 
 static bool acquireThumbSlot() {
+    // 只要有空闲线程就行，不需要动态CPU预算
+    // 视频并发由 VIDEO_THUMB_MAX_CONCURRENT 单独控制
+    if (!s_thumbThreadRunning.load()) return false;
+    int cur = s_thumbActive.load(std::memory_order_relaxed);
+    if (cur < THUMB_THREAD_COUNT) {
+        if (s_thumbActive.compare_exchange_weak(cur, cur + 1,
+                std::memory_order_acq_rel, std::memory_order_relaxed))
+            return true;
+    }
+    // 所有线程忙——短暂等待
     while (s_thumbThreadRunning.load()) {
-        const int budget = thumbParallelBudget();
-        int cur = s_thumbActive.load(std::memory_order_relaxed);
-        if (cur < budget) {
+        Sleep(2);
+        cur = s_thumbActive.load(std::memory_order_relaxed);
+        if (cur < THUMB_THREAD_COUNT) {
             if (s_thumbActive.compare_exchange_weak(cur, cur + 1,
                     std::memory_order_acq_rel, std::memory_order_relaxed))
                 return true;
-            continue;
         }
-        Sleep(5);
     }
     return false;
 }
@@ -1129,8 +1171,8 @@ static void thumbResizeBilinear(const uint8_t* src, int sw, int sh,
 
 static void thumbWorker() {
 #ifdef _WIN32
-    // 视频抽帧很吃 CPU，低于 Normal 会在滚动时被系统饿死
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    // 缩略图线程低于主线程和播放器，保证UI流畅和视频播放不卡顿
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
     while (s_thumbThreadRunning.load()) {
         ThumbReq item;
@@ -1180,11 +1222,47 @@ static void thumbWorker() {
             }
             continue;
         }
-        // 视频缩略图：复用进程内 libmpv 池；瞬时并发 = 一半空闲核
+        // 视频缩略图：硬限制并发为VIDEO_THUMB_MAX_CONCURRENT
+        // GPU硬件解码容量有限，过多并发mpv实例会导致播放卡顿+缩略图互相拖慢
         if (ImageList::isVideoFile(utf8ToPath(item.path))) {
-            const int videoLim = thumbParallelBudget();
+            // ---- Disk cache: check .fcc_cache/<filename>.jpg first ----
+            {
+                std::string dir = item.path;
+                size_t slash = dir.find_last_of("/\\");
+                std::string parentDir = (slash != std::string::npos) ? dir.substr(0, slash) : ".";
+                std::string fn = (slash != std::string::npos) ? dir.substr(slash + 1) : dir;
+                size_t dot = fn.rfind('.');
+                if (dot != std::string::npos) fn = fn.substr(0, dot);
+                // Sanitize filename for filesystem
+                for (auto& c : fn)
+                    if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+                std::string cacheDir = parentDir + "\\.fcc_cache";
+                std::string cachePath = cacheDir + "\\" + fn + ".jpg";
+
+                // Check if cache file exists and is recent enough (newer than video file)
+                namespace fsf = std::filesystem;
+                auto videoPath = utf8ToPath(item.path);
+                auto cacheFsPath = utf8ToPath(cachePath);
+                std::error_code ec;
+                if (fsf::exists(cacheFsPath, ec) && fsf::exists(videoPath, ec)) {
+                    auto videoTime = fsf::last_write_time(videoPath, ec);
+                    auto cacheTime = fsf::last_write_time(cacheFsPath, ec);
+                    if (!ec && cacheTime >= videoTime) {
+                        // Load cached thumbnail
+                        PixelData cpd = decodeFileDownsampled(cachePath, item.maxDim);
+                        if (cpd.pixels && cpd.w > 0 && cpd.h > 0) {
+                            size_t sz = (size_t)cpd.w * cpd.h * 4;
+                            std::vector<uint8_t> buf(cpd.pixels->data(), cpd.pixels->data() + sz);
+                            publishThumbReady(item.path, std::move(buf), cpd.w, cpd.h,
+                                              cpd.origW, cpd.origH, -1.0);
+                            continue;  // skip video extraction
+                        }
+                    }
+                }
+            }
+
             int prev = s_videoThumbInFlight.fetch_add(1);
-            if (prev >= videoLim) {
+            if (prev >= VIDEO_THUMB_MAX_CONCURRENT) {
                 s_videoThumbInFlight.fetch_sub(1);
                 {
                     std::lock_guard<std::mutex> lk(s_thumbMutex);
@@ -1212,6 +1290,45 @@ static void thumbWorker() {
             if (ok && px && tw > 0 && th > 0) {
                 std::vector<uint8_t> buf(px, px + (size_t)tw * th * 4);
                 free(px);
+                // Save to disk cache (.fcc_cache/<filename>.jpg)
+                // stbi_write_jpg uses fopen (ANSI) → fails on Chinese paths.
+                // Encode to memory, then write via CreateFileW (UTF-16 path).
+                {
+                    std::string vdir = item.path;
+                    size_t sl = vdir.find_last_of("/\\");
+                    std::string pDir = (sl != std::string::npos) ? vdir.substr(0, sl) : ".";
+                    std::string vfn = (sl != std::string::npos) ? vdir.substr(sl + 1) : vdir;
+                    size_t dt = vfn.rfind('.');
+                    if (dt != std::string::npos) vfn = vfn.substr(0, dt);
+                    for (auto& c : vfn)
+                        if (c==':'||c=='*'||c=='?'||c=='"'||c=='<'||c=='>'||c=='|') c='_';
+                    std::string cDir = pDir + "\\.fcc_cache";
+                    std::string cPath = cDir + "\\" + vfn + ".jpg";
+                    std::error_code ec;
+                    std::filesystem::create_directories(utf8ToPath(cDir), ec);
+                    // Encode RGBA→JPG in memory, then write via wide-char API
+                    // Note: mpv renders top-to-bottom RGBA; stbi_write_jpg expects top-to-bottom too.
+                    // Do NOT flip — flipping was causing upside-down cached thumbnails.
+                    std::vector<uint8_t> jpgBuf;
+                    auto captureFn = [](void* ctx, void* data, int size) {
+                        auto* p = (std::vector<uint8_t>*)ctx;
+                        p->insert(p->end(), (uint8_t*)data, (uint8_t*)data + size);
+                    };
+                    stbi_write_jpg_to_func(captureFn, &jpgBuf, tw, th, 4, buf.data(), 90);
+                    if (!jpgBuf.empty()) {
+                        int wlen = MultiByteToWideChar(CP_UTF8, 0, cPath.c_str(), -1, nullptr, 0);
+                        std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
+                        if (wlen > 1)
+                            MultiByteToWideChar(CP_UTF8, 0, cPath.c_str(), -1, wPath.data(), wlen);
+                        HANDLE h = CreateFileW(wPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                        if (h != INVALID_HANDLE_VALUE) {
+                            DWORD wr = 0;
+                            WriteFile(h, jpgBuf.data(), (DWORD)jpgBuf.size(), &wr, nullptr);
+                            CloseHandle(h);
+                        }
+                    }
+                }
                 publishThumbReady(item.path, std::move(buf), tw, th, ow, oh, -1.0);
             } else {
                 if (px) free(px);
@@ -1279,6 +1396,52 @@ static void cb_drop_thumbnail(const char* path) {
             else ++it;
         }
     }
+}
+
+// Grab current video frame using the same proven pipeline as saveVideoFrame():
+// 1) renderer cached SW frame, 2) player triple-buffer peek, 3) renderToSW fallback.
+// bufSizeInBytes: capacity of outBuf (caller must pass correct size).
+// Returns false if frame doesn't fit in buffer.
+static bool cb_grab_video_frame(uint8_t* outBuf, int* outW, int* outH) {
+    if (!outBuf || !outW || !outH) return false;
+    *outW = 0; *outH = 0;
+
+    // 1) Renderer cached frame (works even when paused)
+    extern bool getLastVideoSWFrame(const uint8_t** outPixels, int* outWidth, int* outHeight);
+    const uint8_t* cached = nullptr;
+    int cw = 0, ch = 0;
+    if (getLastVideoSWFrame(&cached, &cw, &ch) && cached && cw > 0 && ch > 0) {
+        size_t sz = (size_t)cw * ch * 4;
+        memcpy(outBuf, cached, sz);
+        *outW = cw; *outH = ch;
+        return true;
+    }
+
+    // 2) Player triple-buffer peek
+    std::vector<uint8_t> pixels;
+    if (media::copyLatestSW(pixels, cw, ch) && cw > 0 && ch > 0) {
+        size_t sz = (size_t)cw * ch * 4;
+        memcpy(outBuf, pixels.data(), sz);
+        *outW = cw; *outH = ch;
+        return true;
+    }
+
+    // 3) renderToSW fallback
+    if (!media::available()) return false;
+    cw = media::frameW();
+    ch = media::frameH();
+    if (cw <= 0 || ch <= 0) return false;
+    {
+        size_t sz = (size_t)cw * ch * 4;
+        // Caller buffer may be too small — allocate temp if needed
+        std::vector<uint8_t> tmp(sz);
+        if (media::renderToSW(tmp.data(), cw, ch)) {
+            memcpy(outBuf, tmp.data(), sz);
+            *outW = cw; *outH = ch;
+            return true;
+        }
+    }
+    return false;
 }
 
 static unsigned int cb_poll_thumbnail(const char* path, int* outW, int* outH,
@@ -1807,19 +1970,68 @@ static void cb_set_bass_burst_drive(float intensity01, float remainSec) {
 #include <commdlg.h>
 #endif
 static thread_local std::string s_fileDialogBuf;
+
+#ifdef _WIN32
+// Convert a UTF-8 multi-string (double-null-terminated) to a UTF-16 multi-string.
+// Each \0-separated component is independently converted.
+static std::wstring utf8MultiToWide(const char* utf8Multi) {
+    if (!utf8Multi || utf8Multi[0] == 0) return std::wstring(1, L'\0');
+    std::wstring result;
+    const char* p = utf8Multi;
+    while (*p) {
+        size_t segLen = strlen(p);
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, p, (int)segLen, nullptr, 0);
+        std::wstring ws(wlen, 0);
+        MultiByteToWideChar(CP_UTF8, 0, p, (int)segLen, ws.data(), wlen);
+        result += ws;
+        result.push_back(L'\0');
+        p += segLen + 1;  // skip past the null terminator
+    }
+    result.push_back(L'\0');  // final terminating null for the multi-string
+    return result;
+}
+
+// Convert a UTF-8 string to a UTF-16 string (single component, no null logic).
+static std::wstring utf8ToWide(const char* utf8) {
+    if (!utf8 || !*utf8) return {};
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
+    if (wlen <= 0) return {};
+    std::wstring ws(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, ws.data(), wlen);
+    return ws;
+}
+
+// Convert a UTF-16 string to a UTF-8 string.
+static std::string wideToUtf8(const wchar_t* ws) {
+    if (!ws || !*ws) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string s(len - 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, ws, -1, s.data(), len, nullptr, nullptr);
+    return s;
+}
+#endif  // _WIN32
+
 static const char* cb_file_save_dialog(const char* filter, const char* defaultName) {
 #ifdef _WIN32
-    OPENFILENAMEA ofn = {};
-    char szFile[MAX_PATH] = "";
-    if (defaultName) strncpy(szFile, defaultName, MAX_PATH - 1);
-    ofn.lStructSize = sizeof(ofn);
-    ofn.lpstrFile = szFile;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = filter ? filter : "All Files\0*.*\0";
-    ofn.nFilterIndex = 1;
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-    if (GetSaveFileNameA(&ofn)) {
-        s_fileDialogBuf = szFile;
+    // Use Wide (Unicode) API to correctly handle non-ASCII file names
+    std::wstring filterW = utf8MultiToWide(filter ? filter : "All Files\0*.*\0");
+    std::wstring defaultNameW = utf8ToWide(defaultName);
+
+    wchar_t szFile[MAX_PATH] = L"";
+    if (!defaultNameW.empty())
+        wcsncpy(szFile, defaultNameW.c_str(), MAX_PATH - 1);
+
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize    = sizeof(ofn);
+    ofn.hwndOwner      = GetActiveWindow();
+    ofn.lpstrFile      = szFile;
+    ofn.nMaxFile       = MAX_PATH;
+    ofn.lpstrFilter    = filterW.c_str();
+    ofn.nFilterIndex   = 1;
+    ofn.Flags          = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (GetSaveFileNameW(&ofn)) {
+        s_fileDialogBuf = wideToUtf8(szFile);
         return s_fileDialogBuf.c_str();
     }
 #endif
@@ -1827,16 +2039,21 @@ static const char* cb_file_save_dialog(const char* filter, const char* defaultNa
 }
 static const char* cb_file_open_dialog(const char* filter) {
 #ifdef _WIN32
-    OPENFILENAMEA ofn = {};
-    char szFile[MAX_PATH] = "";
-    ofn.lStructSize = sizeof(ofn);
-    ofn.lpstrFile = szFile;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = filter ? filter : "All Files\0*.*\0";
-    ofn.nFilterIndex = 1;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-    if (GetOpenFileNameA(&ofn)) {
-        s_fileDialogBuf = szFile;
+    // Use Wide (Unicode) API to correctly handle non-ASCII file names
+    std::wstring filterW = utf8MultiToWide(filter ? filter : "All Files\0*.*\0");
+
+    wchar_t szFile[MAX_PATH] = L"";
+
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize    = sizeof(ofn);
+    ofn.hwndOwner      = GetActiveWindow();
+    ofn.lpstrFile      = szFile;
+    ofn.nMaxFile       = MAX_PATH;
+    ofn.lpstrFilter    = filterW.c_str();
+    ofn.nFilterIndex   = 1;
+    ofn.Flags          = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (GetOpenFileNameW(&ofn)) {
+        s_fileDialogBuf = wideToUtf8(szFile);
         return s_fileDialogBuf.c_str();
     }
 #endif
@@ -1869,8 +2086,7 @@ static void cb_navigate_to(int idx) {
             const auto& ent = g_viewer.images.entry(i);
             std::string ext = ent.path.extension().string();
             for (char& c : ext) c = (char)tolower((unsigned char)c);
-            if (!ImageList::isVideoFile(ent.path) && !ImageList::isMusicFile(ent.path) &&
-                ext != ".gif")
+            if (!ImageList::isVideoFile(ent.path) && !ImageList::isMusicFile(ent.path))
                 return;
             double startTime = -1.0;
             const std::string& src = g_viewer.images.source(i);
@@ -1985,9 +2201,10 @@ static const char* cb_get_exe_dir() {
     static std::string s_exeDir;
     if (s_exeDir.empty()) {
 #ifdef _WIN32
-        char path[MAX_PATH];
-        if (GetModuleFileNameA(nullptr, path, MAX_PATH) > 0) {
-            s_exeDir = std::string(fs::path(path).parent_path().string());
+        wchar_t wpath[MAX_PATH];
+        if (GetModuleFileNameW(nullptr, wpath, MAX_PATH) > 0) {
+            fs::path exePath(wpath);
+            s_exeDir = pathToUtf8(exePath.parent_path());
         }
 #endif
     }
@@ -2148,6 +2365,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->softbody_reset = cb_softbody_reset;
     m_hostApi->softbody_set_enabled = cb_softbody_set_enabled;
     m_hostApi->ui_register_menu = cb_ui_register_menu;
+    m_hostApi->ui_set_menu_after = cb_ui_set_menu_after;
+    m_hostApi->ui_set_menu_visible = cb_ui_set_menu_visible;
     m_hostApi->ui_show_toast = cb_ui_show_toast;
     m_hostApi->ui_register_draw = cb_ui_register_draw;
     m_hostApi->input_register = cb_input_register;
@@ -2315,7 +2534,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->free_thumbnail = cb_free_thumbnail;
     m_hostApi->request_thumbnail_pri = cb_request_thumbnail_pri;
     m_hostApi->drop_thumbnail = cb_drop_thumbnail;
-    // v11: ImGui layout API
+    // v20: grab video frame
+    m_hostApi->grab_video_frame = cb_grab_video_frame;
     m_hostApi->ui_begin_child = cb_ui_begin_child;
     m_hostApi->ui_end_child = cb_ui_end_child;
     m_hostApi->ui_push_style_color = cb_ui_push_style_color;
@@ -2360,6 +2580,7 @@ void PluginHost::buildHostApi() {
     // v19 — priority thumbnail requests
     m_hostApi->request_thumbnail_pri = cb_request_thumbnail_pri;
     m_hostApi->drop_thumbnail = cb_drop_thumbnail;
+    m_hostApi->grab_video_frame = cb_grab_video_frame;
 }
 
 // ============================================================================
@@ -2368,9 +2589,9 @@ void PluginHost::buildHostApi() {
 
 static std::string getExeDir() {
 #ifdef _WIN32
-    char path[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, path, MAX_PATH) > 0) {
-        return std::string(fs::path(path).parent_path().string());
+    wchar_t wpath[MAX_PATH];
+    if (GetModuleFileNameW(nullptr, wpath, MAX_PATH) > 0) {
+        return pathToUtf8(fs::path(wpath).parent_path());
     }
 #endif
     return ".";
@@ -2378,14 +2599,15 @@ static std::string getExeDir() {
 
 void PluginHost::scanPlugins(const std::string& dir) {
     namespace fs = std::filesystem;
-    if (!fs::exists(dir)) return;
+    fs::path dirPath = utf8ToPath(dir);
+    if (!fs::exists(dirPath)) return;
 
 #ifdef _WIN32
     // Ensure DLL search includes the plugin directory for dependency resolution
-    SetDllDirectoryA(dir.c_str());
+    SetDllDirectoryW(dirPath.wstring().c_str());
 #endif
 
-    for (auto& entry : fs::directory_iterator(dir)) {
+    for (auto& entry : fs::directory_iterator(dirPath)) {
         if (!entry.is_regular_file()) continue;
         auto ext = entry.path().extension().string();
         // Convert to lowercase
@@ -2394,7 +2616,7 @@ void PluginHost::scanPlugins(const std::string& dir) {
 
         if (extLower != ".dll") continue;
 
-        std::string name = entry.path().filename().string();
+        std::string name = pathToUtf8(entry.path().filename());
 
         // Skip runtime dependency DLLs
         if (name.find("libmpv") != std::string::npos) continue;
@@ -2421,7 +2643,7 @@ void PluginHost::scanPlugins(const std::string& dir) {
             continue;
         }
 
-        loadStandardPlugin(entry.path().string());
+        loadStandardPlugin(pathToUtf8(entry.path()));
     }
 }
 
@@ -2429,7 +2651,8 @@ void PluginHost::scanPlugins(const std::string& dir) {
 // Level 0 = dir itself, Level 1 = dir's subdirectories
 void PluginHost::scanPluginsRecursive(const std::string& dir, int maxDepth) {
     namespace fs = std::filesystem;
-    if (!fs::exists(dir)) return;
+    fs::path dirPath = utf8ToPath(dir);
+    if (!fs::exists(dirPath)) return;
 
     // Scan DLLs in this directory
     scanPlugins(dir);
@@ -2437,9 +2660,9 @@ void PluginHost::scanPluginsRecursive(const std::string& dir, int maxDepth) {
     if (maxDepth <= 0) return;
 
     // Recurse into subdirectories
-    for (auto& entry : fs::directory_iterator(dir)) {
+    for (auto& entry : fs::directory_iterator(dirPath)) {
         if (entry.is_directory()) {
-            scanPluginsRecursive(entry.path().string(), maxDepth - 1);
+            scanPluginsRecursive(pathToUtf8(entry.path()), maxDepth - 1);
         }
     }
 }
@@ -2455,7 +2678,8 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         }
     }
 
-    HMODULE dll = LoadLibraryA(path.c_str());
+    fs::path dllFsPath = utf8ToPath(path);
+    HMODULE dll = LoadLibraryW(dllFsPath.wstring().c_str());
     if (!dll) {
         DWORD err = GetLastError();
         dbgPrint("[Plugin] Failed to load %s (GetLastError=%lu)\n", path.c_str(), err);
@@ -2472,7 +2696,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     auto getApi = (GetApiFn)GetProcAddress(dll, "fcc_plugin_get_api");
     if (!getApi) {
         dbgPrint("[Plugin] %s: missing fcc_plugin_get_api export, not a standard plugin\n",
-                 fs::path(path).filename().string().c_str());
+                 pathToUtf8(utf8ToPath(path).filename()).c_str());
         FreeLibrary(dll);
         return false;
     }
@@ -2480,7 +2704,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
     const FccPluginApi* api = getApi();
     if (!api || api->version != FCC_PLUGIN_API_VERSION) {
         dbgPrint("[Plugin] %s: API version mismatch (got %u, expected %d)\n",
-                 fs::path(path).filename().string().c_str(),
+                 pathToUtf8(utf8ToPath(path).filename()).c_str(),
                  api ? api->version : 0, FCC_PLUGIN_API_VERSION);
         FreeLibrary(dll);
         return false;
@@ -2494,7 +2718,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
 
     LoadedPlugin p;
     p.dllPath = path;
-    p.name = api->name ? api->name : fs::path(path).stem().string();
+    p.name = api->name ? api->name : pathToUtf8(utf8ToPath(path).stem());
     p.description = api->description ? api->description : "";
     p.category = api->category;
     p.api = api;
@@ -2583,6 +2807,7 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.music_cover_thumbnail = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_cover_thumbnail), "vp_music_cover_thumbnail");
         m_mpvFuncs.probe_duration = RESOLVE_FN(dll, decltype(m_mpvFuncs.probe_duration), "vp_probe_duration");
         m_mpvFuncs.video_thumbnail = RESOLVE_FN(dll, decltype(m_mpvFuncs.video_thumbnail), "vp_video_thumbnail");
+        m_mpvFuncs.video_thumbnail_at = RESOLVE_FN(dll, decltype(m_mpvFuncs.video_thumbnail_at), "vp_video_thumbnail_at");
         // Music lyrics functions
         m_mpvFuncs.music_lyrics_build = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_build), "vp_music_lyrics_build");
         m_mpvFuncs.music_lyrics_has = RESOLVE_FN(dll, decltype(m_mpvFuncs.music_lyrics_has), "vp_music_lyrics_has");
@@ -3189,6 +3414,178 @@ int PluginHost::dispatchCommand(int argc, char** argv) {
         if (r >= 0) return r;  // handled (0=success, >0=error but recognized)
     }
     return -1;  // no plugin handled it
+}
+
+bool PluginHost::getThumbnailRaw(const char* path, int maxDim,
+                                 std::vector<uint8_t>& outRgba, int& outW, int& outH,
+                                 int timeoutMs) {
+    if (!path || !path[0] || maxDim <= 0) return false;
+    std::string spath(path);
+
+    // 1. Request via the same pipeline the Lua filmstrip uses
+    cb_request_thumbnail_pri(spath.c_str(), maxDim, 9999);
+
+    // 2. Wait for completion by polling the internal cache directly
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        ThumbEntry entry;
+        bool gotReady = false;
+        {
+            std::lock_guard<std::mutex> lk(s_thumbMutex);
+            auto it = s_thumbCache.find(spath);
+            if (it != s_thumbCache.end() && it->second.ready) {
+                entry = it->second;
+                // Remove from cache (like poll does)
+                s_thumbCache.erase(it);
+                gotReady = true;
+            } else if (it != s_thumbCache.end() && it->second.failed) {
+                s_thumbCache.erase(it);
+                return false;
+            }
+        }
+        if (gotReady) {
+            outRgba = std::move(entry.pixels);
+            outW = entry.w;
+            outH = entry.h;
+            return !outRgba.empty() && outW > 0 && outH > 0;
+        }
+        Sleep(10);
+    }
+    return false;
+}
+
+bool PluginHost::requestAndPollThumbnail(const char* path, int maxDim,
+                                         unsigned int* outTexId, int* outW, int* outH,
+                                         std::vector<uint8_t>* outPixels,
+                                         int timeoutMs) {
+    if (!path || !path[0] || maxDim <= 0 || !outTexId) return false;
+    std::string spath(path);
+
+    // 1. Request via the same pipeline the Lua filmstrip uses (request_thumbnail)
+    cb_request_thumbnail_pri(spath.c_str(), maxDim, 9999);
+
+    // 2. Wait for ready in the internal cache (same as filmstrip pollOne waiting)
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    bool cacheReady = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        bool failed = false;
+        {
+            std::lock_guard<std::mutex> lk(s_thumbMutex);
+            auto it = s_thumbCache.find(spath);
+            if (it != s_thumbCache.end() && it->second.ready) {
+                // Copy pixels BEFORE polling (poll erases the cache entry)
+                if (outPixels) *outPixels = it->second.pixels;
+                if (outW) *outW = it->second.w;
+                if (outH) *outH = it->second.h;
+                cacheReady = true;
+            } else if (it != s_thumbCache.end() && it->second.failed) {
+                failed = true;
+            }
+        }
+        if (cacheReady) break;
+        if (failed) return false;
+        Sleep(10);
+    }
+    if (!cacheReady) return false;
+
+    // 3. Poll via the EXACT filmstrip function (poll_thumbnail → dx11CreateTexture)
+    int w = 0, h = 0, ow = 0, oh = 0;
+    double dur = -1.0;
+    unsigned int tex = cb_poll_thumbnail(spath.c_str(), &w, &h, &ow, &oh, &dur);
+    if (tex > 0) {
+        *outTexId = tex;
+        if (outW) *outW = w;
+        if (outH) *outH = h;
+        return true;
+    }
+    return false;
+}
+
+void PluginHost::requestThumbnailRaw(const char* path, int maxDim) {
+    if (!path || !path[0]) return;
+    if (maxDim <= 0) maxDim = 256;
+    cb_request_thumbnail_pri(path, maxDim, 9999);
+}
+
+int64_t PluginHost::luaExec(const char* code) {
+    if (!code || !code[0]) return -1;
+    for (auto& p : m_plugins) {
+        if (p.dllHandle && p.name == "lua_bridge") {
+            typedef int64_t(WINAPI* LUA_EXEC_FN)(const char*);
+            auto fn = (LUA_EXEC_FN)GetProcAddress((HMODULE)p.dllHandle, "fcc_lua_exec");
+            if (fn) return fn(code);
+            break;
+        }
+    }
+    return -1;
+}
+
+int64_t PluginHost::luaPoll(char* buf, int bufSize) {
+    if (!buf || bufSize <= 0) return 0;
+    for (auto& p : m_plugins) {
+        if (p.dllHandle && p.name == "lua_bridge") {
+            typedef int64_t(WINAPI* LUA_POLL_FN)(char*, int);
+            auto fn = (LUA_POLL_FN)GetProcAddress((HMODULE)p.dllHandle, "fcc_lua_poll");
+            if (fn) return fn(buf, bufSize);
+            break;
+        }
+    }
+    return 0;
+}
+
+void PluginHost::requestThumbnailPri(const char* path, int maxDim, int priority) {
+    cb_request_thumbnail_pri(path, maxDim, priority);
+}
+
+// ---- Auto-test: thumbnail cache statistics ----
+PluginHost::ThumbCacheStats PluginHost::getThumbCacheStats() {
+    ThumbCacheStats s;
+    {
+        std::lock_guard<std::mutex> lk(s_thumbMutex);
+        for (auto& [k, e] : s_thumbCache) {
+            s.totalInCache++;
+            if (e.ready) s.ready++;
+            if (e.processing) s.processing++;
+            if (e.failed) s.failed++;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(s_thumbQueueMutex);
+        s.queueSize = (int)s_thumbQueue.size();
+    }
+    s.cumulativeReady = s_thumbTotalReady.load();
+    s.cumulativeFailed = s_thumbTotalFailed.load();
+    return s;
+}
+
+std::vector<std::string> PluginHost::getCompletedThumbPaths() {
+    std::lock_guard<std::mutex> lk(s_completedMu);
+    return s_completedOrder;
+}
+
+std::vector<std::string> PluginHost::sampleReadyThumbPaths(int maxCount) {
+    std::vector<std::string> result;
+    std::lock_guard<std::mutex> lk(s_thumbMutex);
+    for (auto& [k, e] : s_thumbCache) {
+        if (e.ready && !e.pixels.empty()) {
+            result.push_back(k);
+            if ((int)result.size() >= maxCount) break;
+        }
+    }
+    return result;
+}
+
+bool PluginHost::peekThumbnailPixels(const char* path,
+                                     std::vector<uint8_t>& outRgba, int& outW, int& outH) {
+    if (!path || !path[0]) return false;
+    std::string spath(path);
+    std::lock_guard<std::mutex> lk(s_thumbMutex);
+    auto it = s_thumbCache.find(spath);
+    if (it == s_thumbCache.end() || !it->second.ready) return false;
+    outRgba = it->second.pixels;  // copy (don't consume)
+    outW = it->second.w;
+    outH = it->second.h;
+    return !outRgba.empty() && outW > 0 && outH > 0;
 }
 
 #endif

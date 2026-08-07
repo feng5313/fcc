@@ -214,7 +214,7 @@ void killExistingInstance() {
                         if (GetPropW(hw, L"fcc_resident")) { isProtected = true; break; }
                         // 插件忙碌（任意 fcc_plugin_* 属性）
                         if (GetPropW(hw, L"fcc_plugin_busy")) { isProtected = true; break; }
-                        // Windows 桌面背景模式：不被其他 fcc 进程替代/杀死
+                        // 桌面背景模式：不被其他 fcc 进程替代/杀死
                         if (GetPropW(hw, L"fcc_desktop_mode")) { isProtected = true; break; }
                     }
                     if (isProtected) {

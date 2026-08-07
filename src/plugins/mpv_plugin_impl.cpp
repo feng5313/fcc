@@ -1346,6 +1346,12 @@ double vp_probe_duration(const char* path) {
 bool vp_video_thumbnail(const char* path, int maxDim,
                         uint8_t** outPx, int* outW, int* outH,
                         int* outOrigW, int* outOrigH) {
+    return vp_video_thumbnail_at(path, maxDim, -1.0, outPx, outW, outH, outOrigW, outOrigH);
+}
+
+bool vp_video_thumbnail_at(const char* path, int maxDim, double seekSec,
+                           uint8_t** outPx, int* outW, int* outH,
+                           int* outOrigW, int* outOrigH) {
     if (outPx) *outPx = nullptr;
     if (outW) *outW = 0;
     if (outH) *outH = 0;
@@ -1355,7 +1361,7 @@ bool vp_video_thumbnail(const char* path, int maxDim,
     try {
         std::vector<uint8_t> rgba;
         int w = 0, h = 0, ow = 0, oh = 0;
-        if (!VideoPlayer::extractVideoThumb(path, maxDim, rgba, w, h, ow, oh) || rgba.empty())
+        if (!VideoPlayer::extractVideoThumb(path, maxDim, rgba, w, h, ow, oh, seekSec) || rgba.empty())
             return false;
         uint8_t* buf = (uint8_t*)malloc(rgba.size());
         if (!buf) return false;
@@ -1610,8 +1616,8 @@ static FccVideoPluginFuncs s_videoFuncs = {
     std_audio_channels, std_set_audio_channels, std_audio_channel_mode
 };
 
-// 音乐模式双击全屏已由主程序 toggleFullscreen() 统一处理（与F键一致）
-// 插件不再独立处理双击，避免状态冲突
+// 音乐模式双击不触发全屏（仅F键/菜单可切换）
+// 插件不处理双击，避免状态冲突
 
 static bool std_plugin_init(const FccHostApi* host) {
     s_hostApi = host;
@@ -1705,7 +1711,7 @@ static bool std_plugin_init(const FccHostApi* host) {
             74 /*J*/, 0 /*no mods*/, "J");
     }
 
-    // 音乐模式双击全屏已由主程序 toggleFullscreen() 统一处理，插件不再注册双击检测
+    // 音乐模式双击不触发全屏（仅F键/菜单可切换），插件不注册双击检测
 
     // 注册声浪面板 UI (仅音乐模式下, J键开关)
     if (host && host->ui_register_draw) {

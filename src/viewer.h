@@ -7,6 +7,8 @@
 #include <vector>
 #include <unordered_map>
 #include "curve.h"
+#include "gif_player.h"
+#include "webp_player.h"
 
 enum class WheelMode { Zoom, Switch };
 
@@ -135,6 +137,18 @@ struct ViewerState {
     bool isAnimatedGif = false;
     bool isMusic = false;  // 音乐播放模式
 
+    // 内置 GIF 动画播放器（不依赖 mpv）
+    GifPlayer gifPlayer;
+    bool gifFrameDirty = false;  // GIF 帧已更新，需要重新上传纹理
+    bool pendingGifLoad = false; // GIF 异步加载中
+    std::string pendingGifPath;
+
+    // 内置 Animated WebP 播放器
+    WebpPlayer webpPlayer;
+    bool webpFrameDirty = false;
+    bool pendingWebpLoad = false;
+    std::string pendingWebpPath;
+
     // 延迟视频初始化（等待MPV插件异步加载完成）
     bool pendingVideoInit = false;
     std::string pendingVideoPath;
@@ -146,7 +160,7 @@ struct ViewerState {
     int mutedVolumeBackup = -1;  // 静音前的音量，取消静音时恢复
     bool videoFullscreen = false;       // 双击切换全屏视频（displayMode==1时为true）
     int displayMode = 0;               // 双击三态：0=当前尺寸, 1=全屏, 2=原始尺寸
-    bool musicFullscreen = false;      // 音乐模式双击全屏（插件管理）
+    bool musicFullscreen = false;      // 音乐模式全屏标志（F键/菜单切换，双击不触发）
     // 按视频文件记住播放位置，切换时可续播
     std::unordered_map<std::string, double> videoPositions;
     // 按视频文件记住暂停状态，切换时可恢复

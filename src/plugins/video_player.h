@@ -143,7 +143,8 @@ public:
     // Extract one video frame via pooled SW libmpv (reused instances; no ffmpeg)
     static bool extractVideoThumb(const std::string& path, int maxDim,
                                   std::vector<uint8_t>& outRgba,
-                                  int& outW, int& outH, int& outOrigW, int& outOrigH);
+                                  int& outW, int& outH, int& outOrigW, int& outOrigH,
+                                  double seekTime = -1.0);
 
     // IMMNotificationClient 回调入口（任意线程）
     void notifyAudioDeviceChanged();

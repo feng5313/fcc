@@ -82,6 +82,18 @@ fs::path utf8ToPath(const std::string& utf8) {
 fs::path utf8ToPath(const std::string& utf8) { return fs::path(utf8); }
 #endif
 
+// Internal files created by fcc that should never appear in the image list.
+// Matches: .fcc_cover_* (video cover thumbnails), .fcc.json, .icc.json, fcc.jpg
+static bool isInternalFccFile(const fs::path& p) {
+    std::string name = pathToUtf8(p.filename());
+    if (name.empty()) return false;
+    if (name.size() >= 5 && name[0] == '.' &&
+        (name.rfind(".fcc_", 0) == 0 || name == ".fcc.json" || name == ".icc.json"))
+        return true;
+    if (name == "fcc.jpg") return true;
+    return false;
+}
+
 static const char* imageExtensions[] = {
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tga", ".tif", ".tiff",
     ".ico", ".svg", ".pcx"
@@ -212,7 +224,8 @@ void ImageList::build(const fs::path& inputPath) {
         std::error_code ec;
         for (fs::directory_iterator it(inputPath, ec), end; !ec && it != end; it.increment(ec)) {
             std::error_code fec;
-            if (it->is_regular_file(fec) && !fec && isImageFile(it->path())) {
+            if (it->is_regular_file(fec) && !fec && isImageFile(it->path())
+                && !isInternalFccFile(it->path())) {
                 seed = it->path();
                 break;
             }
@@ -261,7 +274,8 @@ void ImageList::startAsyncScanAndSort(fs::path dir) {
         std::error_code ec;
         for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
             std::error_code fec;
-            if (it->is_regular_file(fec) && !fec && ImageList::isImageFile(it->path()))
+            if (it->is_regular_file(fec) && !fec && ImageList::isImageFile(it->path())
+                && !isInternalFccFile(it->path()))
                 files.push_back(it->path());
         }
         sortLikeFileExplorer(dir, files);

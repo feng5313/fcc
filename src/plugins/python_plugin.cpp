@@ -42,6 +42,30 @@
 
 namespace fs = std::filesystem;
 
+// fs::path ↔ UTF-8 string conversion helpers (Windows MSVC: .string() returns ACP)
+#ifdef _WIN32
+static fs::path utf8ToPath(const std::string& utf8) {
+    if (utf8.empty()) return fs::path();
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return fs::path();
+    std::wstring ws(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, ws.data(), wlen);
+    return fs::path(ws);
+}
+static std::string pathToUtf8(const fs::path& p) {
+    std::wstring ws = p.wstring();
+    if (ws.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return p.string();
+    std::string s(len - 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
+    return s;
+}
+#else
+static fs::path utf8ToPath(const std::string& utf8) { return fs::path(utf8); }
+static std::string pathToUtf8(const fs::path& p) { return p.string(); }
+#endif
+
 // ============================================================================
 // Global state
 // ============================================================================
@@ -862,7 +886,16 @@ static void scriptThreadFunc(std::string path, std::string name) {
         return;
     }
 
-    FILE* f = fopen(path.c_str(), "r");
+    // Open script file using wide API for Unicode path support (Windows MSVC CRT fopen is ACP-only)
+    FILE* f = nullptr;
+#ifdef _WIN32
+    {
+        fs::path fp = utf8ToPath(path);
+        f = _wfopen(fp.wstring().c_str(), L"r");
+    }
+#else
+    f = fopen(path.c_str(), "r");
+#endif
     if (!f) {
         if (g_host) g_host->log("[Python] Cannot open script: %s", path.c_str());
         PyGILState_Release(gil);
@@ -894,10 +927,11 @@ static void loadAutoScripts() {
 
     // Priority 1: scripts.txt in exe directory
     {
-        fs::path scriptsListPath = fs::path(exeDir) / "scripts.txt";
+        fs::path exeDirPath = utf8ToPath(exeDir);
+        fs::path scriptsListPath = exeDirPath / "scripts.txt";
         bool usedList = false;
         if (fs::exists(scriptsListPath)) {
-            g_host->log("[Python] Reading script list: %s", scriptsListPath.string().c_str());
+            g_host->log("[Python] Reading script list: %s", pathToUtf8(scriptsListPath).c_str());
             std::ifstream fin(scriptsListPath);
             std::string line;
             while (std::getline(fin, line)) {
@@ -907,28 +941,28 @@ static void loadAutoScripts() {
                 line = line.substr(s, e - s + 1);
                 if (line.empty() || line[0] == '#') continue;
 
-                fs::path scriptPath(line);
+                fs::path scriptPath = utf8ToPath(line);
                 if (!scriptPath.is_absolute())
-                    scriptPath = fs::path(exeDir) / line;
+                    scriptPath = exeDirPath / line;
 
                 if (fs::exists(scriptPath)) {
-                    scriptsToLoad.push_back({scriptPath.string(), scriptPath.filename().string()});
+                    scriptsToLoad.push_back({pathToUtf8(scriptPath), pathToUtf8(scriptPath.filename())});
                     usedList = true;
                 } else {
-                    g_host->log("[Python]   not found: %s", scriptPath.string().c_str());
+                    g_host->log("[Python]   not found: %s", pathToUtf8(scriptPath).c_str());
                 }
             }
         }
 
         // Priority 3: scripts/ subdirectory
         if (!usedList) {
-            fs::path scriptsDir = fs::path(exeDir) / "scripts";
+            fs::path scriptsDir = exeDirPath / "scripts";
             if (fs::exists(scriptsDir)) {
                 for (auto& entry : fs::directory_iterator(scriptsDir)) {
                     if (entry.path().extension() == ".py") {
                         scriptsToLoad.push_back({
-                            entry.path().string(),
-                            entry.path().filename().string()
+                            pathToUtf8(entry.path()),
+                            pathToUtf8(entry.path().filename())
                         });
                     }
                 }
@@ -959,12 +993,12 @@ static FccPluginApi s_pluginApi;
 // Determine bundled Python home directory.
 // Returns empty string if the runtime is not found (plugin will skip init).
 static std::string findPythonHome(const char* exeDir) {
-    fs::path pyDir = fs::path(exeDir) / "plugins" / "python";
+    fs::path pyDir = utf8ToPath(exeDir) / "plugins" / "python";
     // Require BOTH python DLL and stdlib zip to consider the runtime present
     bool hasDll = fs::exists(pyDir / "python312.dll") || fs::exists(pyDir / "python311.dll");
     bool hasZip = fs::exists(pyDir / "python312.zip") || fs::exists(pyDir / "python311.zip");
     if (hasDll && hasZip) {
-        return pyDir.string();
+        return pathToUtf8(pyDir);
     }
     return "";  // Runtime not bundled — plugin disabled
 }
@@ -1012,8 +1046,8 @@ static bool pluginInit(const FccHostApi* host) {
     // loaded (static link), so we mainly need this for python3.dll and any extension
     // modules that load native DLLs at runtime.
 #ifdef _WIN32
-    // Convert g_pythonHome to wide string for AddDllDirectory
-    std::wstring wPyHome(g_pythonHome.begin(), g_pythonHome.end());
+    // Convert g_pythonHome (UTF-8) to wide string for AddDllDirectory
+    std::wstring wPyHome = utf8ToPath(g_pythonHome).wstring();
     PCWSTR pcwPyHome = wPyHome.c_str();
     // AddDllDirectory returns a cookie that can be used to remove it later.
     // We intentionally never remove it — the directory persists for the process lifetime.
@@ -1040,9 +1074,9 @@ static bool pluginInit(const FccHostApi* host) {
         config.use_environment = 0;       // ignore PYTHON* env vars
         config.pathconfig_warnings = 0;   // silence path warnings
 
-        // Set home and program name
-        std::wstring whome(g_pythonHome.begin(), g_pythonHome.end());
-        std::wstring wexeDir(exeDir, exeDir + strlen(exeDir));
+        // Set home and program name (convert UTF-8 to wide properly)
+        std::wstring whome = utf8ToPath(g_pythonHome).wstring();
+        std::wstring wexeDir = utf8ToPath(exeDir).wstring();
         std::wstring wprogram = wexeDir + L"\\fcc.exe";
 
         PyStatus status = PyStatus_Ok();
@@ -1248,8 +1282,8 @@ static int pluginCommand(int argc, char** argv) {
     // Command mode should run before GUI init.
     // Initialize Python minimally for command processing.
     if (!g_pythonReady) {
-        fs::path exePath(argv[0]);
-        std::string exeDir = exePath.parent_path().string();
+        fs::path exePath = utf8ToPath(argv[0]);
+        std::string exeDir = pathToUtf8(exePath.parent_path());
         g_pythonHome = findPythonHome(exeDir.c_str());
         if (g_pythonHome.empty()) {
             fprintf(stderr, "[fcc python] Runtime not found.\n");
@@ -1258,7 +1292,7 @@ static int pluginCommand(int argc, char** argv) {
         }
 
 #ifdef _WIN32
-        std::wstring wPyHome(g_pythonHome.begin(), g_pythonHome.end());
+        std::wstring wPyHome = utf8ToPath(g_pythonHome).wstring();
         AddDllDirectory(wPyHome.c_str());
 #endif
 
@@ -1272,8 +1306,8 @@ static int pluginCommand(int argc, char** argv) {
         config.use_environment = 0;
         config.pathconfig_warnings = 0;
 
-        std::wstring whome(g_pythonHome.begin(), g_pythonHome.end());
-        std::wstring wexeDir(exeDir.begin(), exeDir.end());
+        std::wstring whome = utf8ToPath(g_pythonHome).wstring();
+        std::wstring wexeDir = utf8ToPath(exeDir).wstring();
         std::wstring wprogram = wexeDir + L"\\fcc.exe";
 
         PyStatus status = PyStatus_Ok();

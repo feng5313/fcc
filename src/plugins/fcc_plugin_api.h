@@ -206,6 +206,10 @@ typedef struct FccHostApi {
     // ---- UI hooks ----
     // Register a menu item shown in right-click context menu
     void (*ui_register_menu)(const char* label, void (*callback)(void*), void* userdata);
+    // Set menu item placement: show after this built-in label (e.g. "视频截帧")
+    void (*ui_set_menu_after)(const char* label, const char* afterLabel);
+    // Set menu item conditional visibility callback (return false to hide)
+    void (*ui_set_menu_visible)(const char* label, bool (*callback)(void*), void* userdata);
     // Show a toast message
     void (*ui_show_toast)(const char* text);
     // Register ImGui draw callback (called every frame during UI pass)
@@ -677,6 +681,13 @@ typedef struct FccHostApi {
     // Drop host-side thumbnail cache/queue entry (e.g. after Lua timeout or GPU eviction).
     // Does not free GPU textures — call free_thumbnail for those.
     void (*drop_thumbnail)(const char* path);
+
+    // ---- v20: Grab current video frame (append-only) ----
+    // Copies the current video frame to outBuf (RGBA, w*h*4 bytes).
+    // outBuf must be pre-allocated by caller with at least w*h*4 bytes.
+    // Fills *outW and *outH with frame dimensions.
+    // Returns true on success. Only works when a video is loaded.
+    bool (*grab_video_frame)(uint8_t* outBuf, int* outW, int* outH);
 
 } FccHostApi;
 
