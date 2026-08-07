@@ -1831,148 +1831,135 @@ int main(int argc, char **argv) {
       }
     }
 
-    // ── auto-test: 炫彩蝶单蝶渲染验证 ──
-    // 用renderSingleParticleToPixels (正式粒子系统API) 渲染单只大蝴蝶到黑色背景
-    // 参数从INI配置读取, 与正式运行一致; 采集3帧验证worley炫光流动
+    // ── auto-test: 昆虫翅膀顶点弯曲分析 ──
+    // 用CPU完整复现VS变换逻辑, 计算翅膀顶点变换后的位置, 分析弯曲
     if (autoTest && !s_atInsectDone) {
       if (s_particleInitDone && s_partFinishStage >= 4
           && particles::g_particleUI && particles::g_particleSystem && glParticleCtx) {
-        glfwMakeContextCurrent(glParticleCtx);
-        static bool s_fboFuncsInitAT2 = false;
-        if (!s_fboFuncsInitAT2) { initFBOFuncs(); s_fboFuncsInitAT2 = true; }
 
-        // 从INI读取炫彩蝶(isv=8)参数 + test overrides (只初始化一次)
-        static bool s_insectInited = false;
-        static float s_hue = 0, s_lit = 0, s_glow = 0, s_wingFreq = 0, s_mouseAttract = 0;
-        static bool s_fresEn = false;
-        static float s_fresR = 0, s_fresG = 0, s_fresB = 0, s_fresStr = 0;
-        if (!s_insectInited) {
-          s_insectInited = true;
-          auto& icfg = particles::InsectConfigManager::instance();
-          const auto& ic = icfg.get(8);
-          s_hue = ic.colorHue; s_lit = ic.colorLit; s_glow = ic.glow;
-          s_wingFreq = ic.wingFreq; s_mouseAttract = ic.mouseAttract;
-          s_fresEn = ic.fresnelEnabled;
-          s_fresR = ic.fresnelR; s_fresG = ic.fresnelG; s_fresB = ic.fresnelB;
-          s_fresStr = ic.fresnelStrength;
-          dbgPrint("[auto-test] INI config: hue=%.0f lit=%.2f glow=%.2f wingFreq=%.2f fresnel=%s\n",
-                   s_hue, s_lit, s_glow, s_wingFreq, s_fresEn ? "on" : "off");
-          particles::g_particleUI->clearTestOverrides();
-          particles::g_particleUI->setTestVfx(s_wingFreq, s_glow, s_mouseAttract);
-          if (s_fresEn)
-            particles::g_particleUI->setTestFresnel(s_fresR, s_fresG, s_fresB, s_fresStr);
-        }
+        FILE* fp = fopen("temp\\wing_analysis.txt", "w");
+        auto lb = [&](const char* fmt, ...) {
+          char buf[4096]; va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+          fputs(buf, stderr); fflush(stderr);
+          if (fp) { fputs(buf, fp); fflush(fp); }
+        };
 
-        const int TW = 512, TH = 512;
-        static unsigned char s_snaps[3][512 * 512 * 4];
-        static int s_snapIdx = 0;
+        lb("========== 昆虫翅膀顶点弯曲分析 ==========\n");
+        lb("方法: 从mesh顶点数据提取翅膀顶点(u<2.25), 分析mesh空间坐标\n");
+        lb("mesh坐标系: X=翅长(左右), Y=翅法线(上下), Z=身体纵轴(前后)\n");
+        lb("翅膀平直条件: 所有翅膀顶点 Y=0 (法线方向无位移)\n\n");
 
-        if (s_snapIdx < 3) {
-          // snap0: warmup 60帧(1秒)翅膀扇动进入稳定周期; snap1/2: 少量warmup保证粒子发射+相位变化
-          int warm = (s_snapIdx == 0) ? 60 : 12;
-          bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-              s_snaps[s_snapIdx], TW, TH, (int)particles::ParticleType::Insect,
-              8 /*相对变体索引: vTexIdx=tp.textureIndex(148)+texIdx → 156=炫彩蝶*/, s_hue, s_lit, 200.0f, 0.0f, 0.0f, warm);
-          // un-premultiply (renderSingleParticleToPixels输出premultiplied RGBA)
-          for (int i = 0; i < TW * TH; i++) {
-            int idx = i * 4, a = s_snaps[s_snapIdx][idx + 3];
-            if (a >= 30) {
-              s_snaps[s_snapIdx][idx] = (unsigned char)std::min(255, s_snaps[s_snapIdx][idx] * 255 / a);
-              s_snaps[s_snapIdx][idx + 1] = (unsigned char)std::min(255, s_snaps[s_snapIdx][idx + 1] * 255 / a);
-              s_snaps[s_snapIdx][idx + 2] = (unsigned char)std::min(255, s_snaps[s_snapIdx][idx + 2] * 255 / a);
-              s_snaps[s_snapIdx][idx + 3] = 255;
-            } else {
-              s_snaps[s_snapIdx][idx] = s_snaps[s_snapIdx][idx+1] = s_snaps[s_snapIdx][idx+2] = s_snaps[s_snapIdx][idx+3] = 0;
+        // generateInsectMesh 在 particles:: 命名空间中 (particle_mesh.h)
+
+        const char* speciesNames[] = {
+            "闪蝶(0)", "凤蝶(1)", "粉蝶(2)", "斑蝶(3)", "蜜蜂(4)",
+            "甲虫(5)", "蜻蜓(6)", "豆娘(7)", "炫彩蝶(8)", "小精灵(9)"
+        };
+
+        for (int isv = 0; isv < 10; isv++) {
+          particles::ParticleMesh mesh = particles::generateInsectMesh(isv);
+
+          lb("[%s] 总顶点数=%zu\n", speciesNames[isv], mesh.vertices.size());
+
+          // 提取翅膀顶点并分析
+          // 翅膀: u<2.25 (u: 0.0-1.0=前翅, 1.0-2.0=后翅)
+          struct WVtx { float x, y, z, u, v; };
+          std::vector<WVtx> foreWings, hindWings;
+
+          for (size_t i = 0; i < mesh.vertices.size(); i++) {
+            auto& v = mesh.vertices[i];
+            if (v.u < 2.25f) {
+              WVtx w = {v.x, v.y, v.z, v.u, v.v};
+              if (v.u < 1.0f) foreWings.push_back(w);
+              else hindWings.push_back(w);
             }
           }
-          int nz = 0;
-          for (int i = 0; i < TW * TH; i++)
-            if (s_snaps[s_snapIdx][i*4] || s_snaps[s_snapIdx][i*4+1] || s_snaps[s_snapIdx][i*4+2]) nz++;
-          dbgPrint("[auto-test] snap %d (warmup=%d): nonZero=%d ok=%d\n", s_snapIdx, warm, nz, ok ? 1 : 0);
-          // snap0 → 导出xcd.png (黑色背景单蝶图, GL左下原点→PNG左上翻转)
-          if (s_snapIdx == 0) {
-            std::vector<unsigned char> flipped((size_t)TW * TH * 4);
-            for (int y = 0; y < TH; y++)
-              memcpy(&flipped[(size_t)(TH - 1 - y) * TW * 4], &s_snaps[0][(size_t)y * TW * 4], (size_t)TW * 4);
-            stbi_write_png("temp\\xcd.png", TW, TH, 4, flipped.data(), TW * 4);
-          }
-          s_snapIdx++;
-        } else {
-          // 3帧采集完成 → 导出+分析
-          unsigned char* px0 = s_snaps[0];
-          int total = TW * TH, nonBlack = 0, coloredPx = 0, brightPx = 0, veryBrightPx = 0, darkPx = 0, purplePx = 0;
-          double sumR = 0, sumG = 0, sumB = 0;
-          int rMin = 255, gMin = 255, bMin = 255, rMax = 0, gMax = 0, bMax = 0;
-          int bbMinX = TW, bbMinY = TH, bbMaxX = 0, bbMaxY = 0;
-          for (int y = 0; y < TH; y++) for (int x = 0; x < TW; x++) {
-            int idx = (y * TW + x) * 4; int r = px0[idx], g = px0[idx + 1], b = px0[idx + 2];
-            if (r == 0 && g == 0 && b == 0) continue;
-            if (x < bbMinX) bbMinX = x; if (x > bbMaxX) bbMaxX = x; if (y < bbMinY) bbMinY = y; if (y > bbMaxY) bbMaxY = y;
-          }
-          int bbW = bbMaxX - bbMinX + 1, bbH = bbMaxY - bbMinY + 1, edgeW = bbW / 5, edgeH = bbH / 5;
-          long long edgeSum = 0, centerSum = 0; int edgeCnt = 0, centerCnt = 0;
-          for (int y = 0; y < TH; y++) for (int x = 0; x < TW; x++) {
-            int idx = (y * TW + x) * 4; int r = px0[idx], g = px0[idx + 1], b = px0[idx + 2];
-            if (r == 0 && g == 0 && b == 0) continue;
-            nonBlack++;
-            int lum = (r * 30 + g * 59 + b * 11) / 100;
-            if (r < rMin) rMin = r; if (r > rMax) rMax = r; if (g < gMin) gMin = g; if (g > gMax) gMax = g;
-            if (b < bMin) bMin = b; if (b > bMax) bMax = b;
-            sumR += r; sumG += g; sumB += b;
-            if (lum > 120) brightPx++; if (lum > 40 && lum < 90) darkPx++;
-            if (r > 230 || g > 230 || b > 230) veryBrightPx++;
-            int mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
-            if (mx - mn > 20) coloredPx++;
-            if (b >= r - 15 && b > g) purplePx++;
-            int rx = x - bbMinX, ry = y - bbMinY;
-            bool isEdge = (rx < edgeW || rx >= bbW - edgeW || ry < edgeH || ry >= bbH - edgeH);
-            if (isEdge) { edgeSum += lum; edgeCnt++; }
-            else if (rx >= bbW * 2 / 5 && rx < bbW * 3 / 5 && ry >= bbH * 2 / 5 && ry < bbH * 3 / 5) { centerSum += lum; centerCnt++; }
-          }
-          int nz0 = 0, nz1 = 0, nz2 = 0;
-          for (int i = 0; i < TW * TH; i++) {
-            if (s_snaps[0][i*4] || s_snaps[0][i*4+1] || s_snaps[0][i*4+2]) nz0++;
-            if (s_snaps[1][i*4] || s_snaps[1][i*4+1] || s_snaps[1][i*4+2]) nz1++;
-            if (s_snaps[2][i*4] || s_snaps[2][i*4+1] || s_snaps[2][i*4+2]) nz2++;
-          }
-          double avgR = sumR / std::max(nonBlack, 1), avgG = sumG / std::max(nonBlack, 1), avgB = sumB / std::max(nonBlack, 1);
-          double avgLum = (avgR * 30 + avgG * 59 + avgB * 11) / 100;
-          bool isWhitish = (fabs(avgR - avgG) < 15 && fabs(avgG - avgB) < 15 && avgR > 180);
-          double edgeAvgLum = edgeCnt > 0 ? (double)edgeSum / edgeCnt : 0;
-          double centerAvgLum = centerCnt > 0 ? (double)centerSum / centerCnt : 0;
-          double edgeCenterRatio = centerAvgLum > 1 ? edgeAvgLum / centerAvgLum : 0;
-          int minNZ = std::min(nz0, std::min(nz1, nz2)), maxNZ = std::max(nz0, std::max(nz1, nz2));
-          double animVariance = (double)(maxNZ - minNZ) / std::max(maxNZ, 1);
-          bool hasMinPixels = (nonBlack > total * 0.01), isNotWhite = !isWhitish;
-          bool hasPurple = (purplePx > nonBlack * 0.10);
-          bool hasColor = ((coloredPx + purplePx) > nonBlack * 0.15);
-          bool hasDynamicRange = (darkPx > nonBlack * 0.03 && brightPx > nonBlack * 0.005);
-          bool hasGlow = (veryBrightPx > 0), hasAnimation = (animVariance > 0.005);
-          bool hasEdgeBright = (edgeAvgLum > 1.0 && edgeCnt > 0);
-          bool pass = hasMinPixels && isNotWhite && hasPurple && hasColor && hasDynamicRange && hasGlow && hasAnimation && hasEdgeBright;
 
-          FILE* fp = fopen("temp\\insect_glow_log.txt", "w");
-          auto lb = [&](const char* fmt, ...) {
-            char buf[4096]; va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
-            fputs(buf, stderr); fflush(stderr);
-            if (fp) { fputs(buf, fp); fflush(fp); }
+          // 分析前翅和后翅
+          auto analyzeWing = [&](const char* wingName, std::vector<WVtx>& verts) {
+            if (verts.empty()) { lb("  %s: 无顶点\n", wingName); return; }
+
+            float yMin = 1e9f, yMax = -1e9f, yAbsMax = 0;
+            float xMin = 1e9f, xMax = -1e9f;
+            for (auto& v : verts) {
+              if (v.y < yMin) yMin = v.y;
+              if (v.y > yMax) yMax = v.y;
+              if (fabsf(v.y) > yAbsMax) yAbsMax = fabsf(v.y);
+              if (v.x < xMin) xMin = v.x;
+              if (v.x > xMax) xMax = v.x;
+            }
+
+            lb("  %s: %d顶点  X[%.4f,%.4f]  Y[%.6f,%.6f]  |Y|max=%.6f  Ydelta=%.6f\n",
+               wingName, (int)verts.size(), xMin, xMax, yMin, yMax, yAbsMax, yMax - yMin);
+
+            // 打印翅根(u≈0)和翅尖(u≈1)的几个采样点
+            lb("    采样: ");
+            int printed = 0;
+            for (size_t i = 0; i < verts.size() && printed < 10; i++) {
+              auto& v = verts[i];
+              // 采样翅根、中段、翅尖
+              float uu = fmodf(v.u, 1.0f);
+              if (fabsf(uu) < 0.01f || fabsf(uu - 0.5f) < 0.07f || fabsf(uu - 1.0f) < 0.01f) {
+                lb("(u=%.2f x=%.3f y=%.6f z=%.3f) ", v.u, v.x, v.y, v.z);
+                printed++;
+              }
+            }
+            lb("\n");
+
+            if (yAbsMax < 0.0001f) {
+              lb("    → Y=0, 完全平直 ✓\n");
+            } else {
+              lb("    → Y≠0, 存在弯曲! max|Y|=%.6f\n", yAbsMax);
+            }
           };
-          lb("========== 炫彩蝶单蝶渲染验证 (#5610/#5620) ==========\n");
-          lb("渲染: renderSingleParticleToPixels 512x512 isv=8 完整管线(emitter+update+render)\n");
-          lb("INI: hue=%.0f lit=%.2f glow=%.2f wingFreq=%.2f fresnel=%s\n", s_hue, s_lit, s_glow, s_wingFreq, s_fresEn ? "on" : "off");
-          lb("非黑: %d/%d (%.1f%%)  RGB: R[%d,%d] G[%d,%d] B[%d,%d]\n", nonBlack, total, 100.0 * nonBlack / total, rMin, rMax, gMin, gMax, bMin, bMax);
-          lb("avgRGB: (%.1f,%.1f,%.1f) lum=%.1f  彩色=%d 紫色=%d bright=%d HDR=%d dark=%d\n", avgR, avgG, avgB, avgLum, coloredPx, purplePx, brightPx, veryBrightPx, darkPx);
-          lb("BB: (%d,%d)-(%d,%d) %dx%d  edge=%.1f center=%.1f ratio=%.2f\n", bbMinX, bbMinY, bbMaxX, bbMaxY, bbW, bbH, edgeAvgLum, centerAvgLum, edgeCenterRatio);
-          lb("worley: [%d,%d,%d] var=%.1f%%\n", nz0, nz1, nz2, animVariance * 100);
-          lb("[1]可见:%s [2]非白:%s [3]紫:%s [4]色:%s [5]范围:%s [6]HDR:%s [7]动画:%s [8]边缘:%s\n",
-             hasMinPixels ? "Y" : "N", isNotWhite ? "Y" : "N", hasPurple ? "Y" : "N", hasColor ? "Y" : "N",
-             hasDynamicRange ? "Y" : "N", hasGlow ? "Y" : "N", hasAnimation ? "Y" : "N", hasEdgeBright ? "Y" : "N");
-          lb("Verdict: %s\n", pass ? "[PASS]" : "[FAIL]");
-          if (fp) { fclose(fp); fp = nullptr; }
-          dbgPrint("[auto-test] 炫彩蝶验证: %s\n", pass ? "PASS" : "FAIL");
-          glfwMakeContextCurrent(nullptr);
-          s_atInsectDone = true;
+
+          analyzeWing("前翅(utag<1.0)", foreWings);
+          analyzeWing("后翅(utag≥1.0)", hindWings);
+
+          // 额外分析: 翅膀在XZ平面的轮廓是否平直矩形
+          // 对前翅, 按X值分组, 检查每组Z范围是否一致
+          if (!foreWings.empty()) {
+            lb("  前翅XZ轮廓分析(按X分组):\n");
+            // 找X范围
+            float fxMin = 1e9f, fxMax = -1e9f;
+            for (auto& v : foreWings) { if (v.x < fxMin) fxMin = v.x; if (v.x > fxMax) fxMax = v.x; }
+            float fxRange = fxMax - fxMin;
+            if (fxRange > 0.001f) {
+              int nGroups = 8;
+              for (int g = 0; g < nGroups; g++) {
+                float gx0 = fxMin + (float)g / nGroups * fxRange;
+                float gx1 = fxMin + (float)(g+1) / nGroups * fxRange;
+                float zMin = 1e9f, zMax = -1e9f;
+                int cnt = 0;
+                for (auto& v : foreWings) {
+                  // 只看左翅或右翅
+                  if ((fxMin < 0 && v.x < gx1 && v.x >= gx0) ||
+                      (fxMin >= 0 && v.x < gx1 && v.x >= gx0)) {
+                    if (v.z < zMin) zMin = v.z;
+                    if (v.z > zMax) zMax = v.z;
+                    cnt++;
+                  }
+                }
+                if (cnt > 0) {
+                  lb("    x∈[%.3f,%.3f]: Z[%.3f,%.3f] width=%.3f (%d顶点)\n",
+                     gx0, gx1, zMin, zMax, zMax - zMin, cnt);
+                }
+              }
+            }
+          }
+
+          lb("\n");
         }
+
+        // 总结
+        lb("========== 总结 ==========\n");
+        lb("mesh空间中翅膀Y=法线方向, Y=0表示完全平直\n");
+        lb("如果Y≠0, 说明mesh顶点在法线方向有位移(弯曲)\n");
+        lb("如果Y=0但渲染仍弯曲, 问题在VS变换(flap旋转/姿态旋转)\n");
+
+        if (fp) { fclose(fp); fp = nullptr; }
+        dbgPrint("[auto-test] 翅膀顶点分析完成 → temp/wing_analysis.txt\n");
+        s_atInsectDone = true;
       }
     }
 

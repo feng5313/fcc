@@ -1154,7 +1154,6 @@ ParticleMesh generateInsectMesh(int variant) {
         v.ny = oldNz;
         v.nz = -oldNy;
     }
-
     return m;
 }
 
