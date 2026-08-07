@@ -1695,45 +1695,20 @@ void main(){
     p.rotation=vec4(initRoll,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
     p.angVel=vec4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel; 烟花=seed
     p.typeColor=vec4(e.typeParams.x,texIdx,e.typeParams.z,e.typeParams.w);
-    // 烟花随机色: 原版 Color(Math.random()×3) — 含银白; 彩色 S=1 L=0.5
+    // 烟花随机色: 禁止白色主粒子 — 仅彩色 (S=0.99 L=0.5)
     if(pt==13u && e.typeParams.z < 0.0){
-        const int N = 20;
-        float fH[20] = float[20](
+        const int N = 13;
+        float fH[13] = float[13](
             2.0, 8.0, 28.0, 32.0, 48.0, 55.0,
             128.0, 135.0,
             215.0, 222.0,
             290.0, 300.0,
-            330.0,
-            // 银白加权 (原版随机 RGB 常出浅色)
-            0.0, 0.0, 0.0, 42.0, 0.0, 210.0, 0.0
-        );
-        float fS[20] = float[20](
-            1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
-            1.0, 1.0,
-            1.0, 1.0,
-            1.0, 1.0,
-            1.0,
-            0.0, 0.0, 0.0, 0.12, 0.0, 0.08, 0.0
-        );
-        float fL[20] = float[20](
-            0.50, 0.50, 0.50, 0.50, 0.52, 0.52,
-            0.50, 0.50,
-            0.50, 0.50,
-            0.50, 0.50,
-            0.52,
-            0.96, 0.94, 0.98, 0.90, 0.95, 0.92, 0.97
+            330.0
         );
         int ci = int(floor(rnd() * float(N)));
         ci = clamp(ci, 0, N - 1);
-        // 白色/银白出现概率 ×0.2 (原加权约 7/20, 保留时再乘 0.2)
-        if(fS[ci] < 0.20 && rnd() >= 0.2){
-            ci = int(floor(rnd() * 13.0)); // 重抽到彩色槽 0..12
-            ci = clamp(ci, 0, 12);
-        }
-        // 银白: 编码 S≥0.01 以便 VS 识别; 彩色: S=0.99 L=0.5
-        float sEnc = (fS[ci] < 0.20) ? max(fS[ci], 0.01) : 0.99;
-        float lUse = (fS[ci] < 0.20) ? fL[ci] : 0.50;
-        p.typeColor = vec4(13.0, texIdx, floor(fH[ci]) + sEnc, lUse);
+        // 彩色: S=0.99 L=0.5
+        p.typeColor = vec4(13.0, texIdx, floor(fH[ci]) + 0.99, 0.50);
         // 特殊模型在随机池中保留经典主体色, 便于辨认效果
         if(abs(iyv - 4.0) < 0.5) p.typeColor = vec4(13.0, texIdx, 55.99, 0.50);      // 满天星 黄
         else if(abs(iyv - 5.0) < 0.5) p.typeColor = vec4(13.0, texIdx, 55.99, 0.50); // 盘龙 黄
@@ -1744,9 +1719,13 @@ void main(){
         float sIn = fract(e.typeParams.z);
         if(sIn < 0.001) sIn = 0.0;
         float sUse = clamp(sIn, 0.0, 0.99);
-        // 近白仍保留可识别的低S, 避免 VS/着色当成无色崩掉
-        if(sUse < 0.01 && e.typeParams.w > 0.85) sUse = 0.01;
         float L = clamp(e.typeParams.w, 0.0, 1.0);
+        // 禁止白色主粒子: 低饱和+高亮度 → 提升饱和度并限制亮度
+        if(sUse < 0.15 && L > 0.82){
+            sUse = max(sUse, 0.15);
+            L = min(L, 0.80);
+        }
+        if(sUse < 0.01) sUse = 0.01; // 避免 VS 着色当成无色崩掉
         p.typeColor = vec4(13.0, texIdx, hInt + sUse, L);
     }
     float phaseW = 0.0;
