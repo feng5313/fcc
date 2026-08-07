@@ -19,6 +19,7 @@
 #include "softbody_render.h"
 #include "viewer.h"
 #include "font_registry.h"
+#include "photo_editor/editor_core.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -1477,6 +1478,13 @@ void renderContextMenu() {
 
     // ---- 文件操作 ----
     ImGui::Separator();
+    // 编辑图片（仅静态图片，非视频/音乐）
+    if (!isVid && !v.isMusic && v.dimsLoaded) {
+      if (ImGui::MenuItem(_("编辑图片"), "Ctrl+E")) {
+        editor::enterEditor(v.images.source(v.images.currentIndex()));
+        ImGui::CloseCurrentPopup();
+      }
+    }
     {
       std::string sc = keybinds().shortcutForAction("copy_curve");
       if (sc.empty())

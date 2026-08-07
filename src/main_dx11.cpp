@@ -38,6 +38,7 @@
 #include "stb_image_write.h"
 #include "particle_dx_interop.h"
 #include "gl_shader_cache.h"
+#include "photo_editor/editor_core.h"
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -2985,7 +2986,12 @@ int main(int argc, char **argv) {
       // 跳过的帧复用上一帧 DrawData 做 Present。
       clearPerfPanelDrawMs();
       static bool s_imguiEverBuilt = false;
-      if (!s_imguiEverBuilt || shouldRebuildImGui(curTime)) {
+      // 编辑器激活时：替代正常UI，不降频
+      if (editor::isEditorActive()) {
+        // 编辑器有自己的ImGui帧
+        editor::updateEditor();
+        s_imguiEverBuilt = true;
+      } else if (!s_imguiEverBuilt || shouldRebuildImGui(curTime)) {
         renderFrame();
         s_imguiEverBuilt = true;
       } else {
@@ -3082,6 +3088,12 @@ int main(int argc, char **argv) {
         double _tDxBegin = platformGetTime();
         dx11BeginFrame();
         tDxBegin = platformGetTime() - _tDxBegin;
+      }
+
+      // 编辑器激活时：跳过所有图片/物理/粒子渲染，仅ImGui
+      if (editor::isEditorActive()) {
+        dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+        goto editorSkipRender;
       }
 
       bool displayOverridden = plugins().isDisplayOverridden();
@@ -3724,6 +3736,7 @@ int main(int argc, char **argv) {
       if (contentReady && !autoTest)
         dx11HoldFrameCapture();
 
+editorSkipRender:
       // ImGui 渲染（最上层）
       // dx11HoldFrameCapture 会把 RT 清成 nullptr; imgui backend 自己管 RT,
       // 但实测在 NVIDIA 驱动下首次 RenderDrawData 时 RT 为 null 会触发 d3d11.dll

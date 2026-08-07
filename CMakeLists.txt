@@ -433,6 +433,10 @@ add_executable(fcc WIN32
     src/keybind_system.cpp
     src/file_association.cpp
     src/font_registry.cpp
+    src/photo_editor/editor_core.cpp
+    src/photo_editor/editor_history.cpp
+    src/photo_editor/editor_tools.cpp
+    src/photo_editor/editor_ui.cpp
 )
 
 if(WIN32)
