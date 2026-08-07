@@ -116,14 +116,16 @@ bool screenToImageUV(const ImageXform& m, float px, float py, float& u, float& v
     return u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f;
 }
 
-// 图片 UV → 高度场 UV: 恒等映射
-// 透视变扁由仿真各向异性传播 (kPSUpdate deltaY=8*deltaX) + 渲染各向异性法线采样 (dHyDsy=8) 实现
-// 不限制区域/高度: 全图水波
+// 图片 UV → 高度场 UV: 各向异性映射, 波纹在HF纹理空间圆形传播→屏幕圆形
+// 竖图(dw<dh): hu=u*aspect, hv=v (压缩U, HF用[0,aspect]×[0,1])
+// 横图(dw>dh): hu=u, hv=v/aspect (压缩V, HF用[0,1]×[0,1/aspect])
+// aspect=dw/dh, 始终≤1的因子乘到较短方向
 void imageUVToHf(float iu, float iv, float dw, float dh, float persp,
                  float& u, float& v) {
-    (void)dw; (void)dh; (void)persp;
-    u = iu;
-    v = iv;
+    (void)persp;
+    float asp = (std::max)(dw, 1e-4f) / (std::max)(dh, 1e-4f);
+    if (asp < 1.0f) { u = iu * asp; v = iv; }
+    else            { u = iu;       v = iv / asp; }
 }
 
 // 高度场/全屏 quad: UV(0,0)=左上 (= D3D 纹理 V=0)
@@ -227,14 +229,15 @@ SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 static const float PI = 3.141592653589793;
 
-// 图片UV → 高度场UV: 恒等映射 (全图水波)
-// 透视变扁: kPSUpdate 仿真各向异性 (deltaY=deltaX/stretch) → HF 中波纹 Y 方向传播慢 → 横向扁椭圆
-// dHyDsy = 1/stretch 匹配仿真各向异性, 控制渲染法线 Y 采样步长
+// 图片UV → 高度场UV: 各向异性映射, HF圆形传播→屏幕圆形
+// asp<1(竖图): hu=u*asp, hv=v; asp>1(横图): hu=u, hv=v/asp
+// dHyDsy = 1/stretch: 透视Y方向法线采样步长
 float2 imageToHf(float2 s, float p, float asp,
                  out float tNear, out float rowHalf, out float dHyDsy, out float xMap) {
     float stretch = lerp(1.0, 8.0, p);
-    tNear = s.y; rowHalf = 0.5; dHyDsy = 1.0 / stretch; xMap = 1.0;
-    return s;
+    tNear = s.y; rowHalf = 0.5; dHyDsy = 1.0 / stretch;
+    if (asp < 1.0) { xMap = asp; return float2(s.x * asp, s.y); }
+    else           { xMap = 1.0; dHyDsy /= asp; return float2(s.x, s.y / asp); }
 }
 
 float2 pixelToImageUV(float2 px) {
@@ -280,6 +283,9 @@ float4 main(PS_IN i) : SV_Target {
     float3 nrm = cross(dyv, dxv);
     float nlen = length(nrm);
     float2 offset = (nlen > 1e-8) ? (-nrm.xz / nlen) : float2(0, 0);
+    // offset 在高度场空间, 转回图片UV空间
+    if (asp < 1.0) offset.x /= max(asp, 1e-4);   // 竖图: hu=u*asp → du=dhu/asp
+    else           offset.y *= asp;                // 横图: hv=v/asp → dv=dhv*asp
     offset *= lerp(1.0, lerp(0.30, 1.25, tNear), p);
     // 高度衰减: 触发点越高(顶部 iuv.y→1) 折射位移越弱
     // 系数 = 1 - (透视 * 高度), 高度 = 1 - iuv.y ∈ [0,1]
@@ -362,7 +368,7 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 29;
+static constexpr int kShaderGen = 31;
 
 // 轨迹平滑 / 落点 — 图片 UV 空间
 float s_smU = -1, s_smV = -1;
@@ -654,7 +660,8 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     float radiusUV = radiusPx / L;
     CBDrop cb = {};
     imageUVToHf(iu, iv, dw, dh, s_perspective, cb.dropUV[0], cb.dropUV[1]);
-    // 圆形落点: 仿真各向异性传播会自然把波纹拉伸成 8:1 椭圆
+    // 高度场纹理空间圆形落点: 波纹在HF中各向同性传播→映射回屏幕为圆形
+    // perspective扁椭圆由渲染层dHyDsy=1/stretch实现, 不影响HF传播
     // 最小texel半径: 防止亚像素点脉冲 (音乐/雨丝小落点 < 1 texel → 棋盘纹)
     // 保证初始波形覆盖≥2 texel → 平滑圆形而非单texel激活
     const float minRadiusUV = 2.0f / (float)s_res;
@@ -686,10 +693,9 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
 void updateSim(float damp) {
     CBUpdate cb = {};
     float d = 1.0f / (float)s_res;
-    // CFL 安定性: delta 不得超过 1 texel; waveSpeed>1 时由子步加速 (见 frame 仿真循环)
     float speedScale = (std::min)(s_waveSpeed, 1.0f);
     cb.delta[0] = d * speedScale;
-    // 各向异性传播: p=1 时 Y 步长 = d/8 → 波纹在 Y 方向传播慢 8 倍 → 自然形成横向 8:1 扁椭圆
+    // delta只控制采样平滑度不改变传播速度(数值验证确认), perspective扁椭圆由渲染层dHyDsy实现
     float stretch = 1.0f + 7.0f * (std::max)(0.0f, (std::min)(1.0f, s_perspective));
     cb.delta[1] = (d / stretch) * speedScale;
     cb.damp = damp;
