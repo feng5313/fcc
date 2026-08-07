@@ -160,7 +160,7 @@ struct ViewerState {
     int mutedVolumeBackup = -1;  // 静音前的音量，取消静音时恢复
     bool videoFullscreen = false;       // 双击切换全屏视频（displayMode==1时为true）
     int displayMode = 0;               // 双击三态：0=当前尺寸, 1=全屏, 2=原始尺寸
-    bool musicFullscreen = false;      // 音乐模式双击全屏（插件管理）
+    bool musicFullscreen = false;      // 音乐模式全屏标志（F键/菜单切换，双击不触发）
     // 按视频文件记住播放位置，切换时可续播
     std::unordered_map<std::string, double> videoPositions;
     // 按视频文件记住暂停状态，切换时可恢复

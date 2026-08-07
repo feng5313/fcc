@@ -1616,8 +1616,8 @@ static FccVideoPluginFuncs s_videoFuncs = {
     std_audio_channels, std_set_audio_channels, std_audio_channel_mode
 };
 
-// 音乐模式双击全屏已由主程序 toggleFullscreen() 统一处理（与F键一致）
-// 插件不再独立处理双击，避免状态冲突
+// 音乐模式双击不触发全屏（仅F键/菜单可切换）
+// 插件不处理双击，避免状态冲突
 
 static bool std_plugin_init(const FccHostApi* host) {
     s_hostApi = host;
@@ -1711,7 +1711,7 @@ static bool std_plugin_init(const FccHostApi* host) {
             74 /*J*/, 0 /*no mods*/, "J");
     }
 
-    // 音乐模式双击全屏已由主程序 toggleFullscreen() 统一处理，插件不再注册双击检测
+    // 音乐模式双击不触发全屏（仅F键/菜单可切换），插件不注册双击检测
 
     // 注册声浪面板 UI (仅音乐模式下, J键开关)
     if (host && host->ui_register_draw) {
