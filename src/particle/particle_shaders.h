@@ -4237,22 +4237,24 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     float VdotH = max(dot(V, H), 0.001);
 
     // ========================================================================
-    // === GGX镜面高光 Specular (Cook-Torrance PBR) ===
-    // ========================================================================
     // === GGX镜面高光 Specular — 用N_spec(法线贴图扰动后的法线) ===
     // ========================================================================
     // 需求来源: 风主要求法线贴图产生凹凸细节感 — Perlin噪声扰动法线→微观凹凸→高光分布随细节变化
+    //           高光产生效果的光照角度范围太窄, 至少50%角度内应有效果, 弱-强-弱线性过渡
     // 数据来源: NdotH(用N_spec计算, 有凹凸细节), N_spec(法线贴图扰动后)
     //           roughness/metallic/specScale(调用方按物种传入)
-    // 原理: Cook-Torrance微表面BRDF: specular = D×Vis×F×NdotL
-    //   D用NdotH(N_spec): 凹凸细节使高光在表面散布
-    //   Vis用N_spec的NdotV/NdotL: 微观遮挡正确
+    //
+    // 双叶高光(Dual-lobe)方案 — 业界标准(UE5/Unity高品质角色着色常用):
+    //   1. 窄叶(Narrow lobe): 用原始roughness的GGX, 提供锐利高光峰(细节感)
+    //   2. 宽叶(Wide lobe): 用高roughness(0.75)的GGX, 提供宽角度柔和高光(可见性范围)
+    //   两者都用N_spec计算 → 法线贴图凹凸细节在宽角度范围内都可见
+    //   宽叶确保光源旋转50%+角度时法线贴图高光效果持续可见, 弱-强-弱过渡
     vec3 F0 = mix(vec3(0.04), baseColor, metallic);
 
+    // --- 窄叶: 原始roughness GGX (锐利细节) ---
     float a = roughness * roughness;
     float a2 = a * a;
 
-    // 高光专用BRDF值(用N_spec, 含凹凸细节)
     float specNdotL = max(abs(dot(N_spec, L)) * 0.5 + 0.5 * max(dot(N_spec, L), 0.0), 0.0);
     float specNdotV = max(abs(dot(N_spec, V)), 0.001);
 
@@ -4261,6 +4263,17 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     vec3 F = schlickF(VdotH, F0);
 
     vec3 specular = D * Vis * F * specNdotL * specScale * 3.0;
+
+    // --- 宽叶: 高roughness GGX (宽角度柔和高光, 拓宽可见角度范围至50%+) ---
+    // roughness=0.75 → GGX分布在NdotH=0.5处仍有峰值的~23%, 确保光源旋转时
+    // 法线贴图凹凸产生的高光在宽范围内持续可见
+    float roughWide = 0.75;
+    float aWide = roughWide * roughWide;
+    float a2Wide = aWide * aWide;
+    float D_wide = ggxNDF(NdotH, aWide);
+    float Vis_wide = smithVis(specNdotV, specNdotL, a2Wide);
+    // 宽叶强度: 约为窄叶的1/3, 不喧宾夺主但确保持续可见
+    specular += D_wide * Vis_wide * F * specNdotL * specScale * 1.0;
 
     // ========================================================================
     // === 漫反射 Diffuse (能量守恒 Lambertian) ===
@@ -4326,15 +4339,27 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     //   这不是"在原色上叠加颜色", 而是"原色在掠射角时色相发生偏移"!
 
     // 掠射角因子: geoN(平滑几何法线)与V(视线)的夹角
+    // 需求: 光照旋转时, 至少50%角度内应有效果, 按照 弱-强-弱 线性过渡
+    // 
+    // 核心分析:
+    //   菲涅耳散射效果取决于两个角度的配合:
+    //   1. 视线角 (geoN·V): 观察者与表面的夹角
+    //   2. 光源角 (geoN·L): 光源与表面的夹角 — 用户旋转UI光照角度时此值变化
+    //
+    //   旧代码 fresnelFactor=pow(1-|signedNdotV|,2) 完全不依赖L → 旋转光照角度时菲涅耳不变!
+    //   旧代码 lightMod=1-|geoNdotL|*0.3 范围仅[0.7,1.0] → 几乎看不出光照角度影响
+    //
+    // 新方案: 以 geoNdotL (光源-法线夹角) 为主驱动变量做 弱-强-弱 窗
+    //   geoNdotL=1 (光正对表面)→弱, geoNdotL=0 (光从侧面来)→强, geoNdotL=-1 (背光)→弱
+    //   抛物线: 1-geoNdotL² → 在 geoNdotL=0 时=1(最强), 在 ±1 时=0(最弱)
+    //   这覆盖了从光源正对到背光的完整180°范围的50%+ (geoNdotL∈[-0.7,0.7]区间因子>0.5)
     float signedNdotV = dot(geoN, V);
     float geoNdotL = dot(geoN, L);
-    // abs(signedNdotV)=1时(正面/反面)→factor=0; =0时(掠射角)→factor=1
-    float fresnelFactor = pow(1.0 - abs(signedNdotV), 2.0);
-    // 光源方向调制: 背光面(geoNdotL<0)散射更强
-    float lightMod = 1.0 - abs(geoNdotL) * 0.3;
-    fresnelFactor *= lightMod;
-    // 平滑过渡: 确保不是瞬间跳变
-    fresnelFactor = smoothstep(0.0, 0.8, fresnelFactor);
+    // 主因子: 光源角度的弱-强-弱窗 (以侧光最强)
+    float fresnelFactor = 1.0 - geoNdotL * geoNdotL;
+    // 观察角度调制: 掠射角观察时散射增强 (但不为0时也有效果, 用线性而非平方)
+    float viewMod = 0.4 + 0.6 * (1.0 - abs(signedNdotV));  // 正对=0.4, 掠射=1.0
+    fresnelFactor *= viewMod;
 
     // 色相偏移: 只在uFresnel.w>0时生效
     // 关键: 用baseColor(原始颜色)提取HSV, 不用diffuse(光照后颜色)!
