@@ -355,13 +355,13 @@ if(EXISTS "${INSECT_WING_DIR}")
         SOURCES "${INSECT_WING_GEN}"
     )
 else()
-    # res/textures 不存在: 使用 src/ 中预提交的 fallback
-    set(INSECT_WING_FALLBACK "${CMAKE_CURRENT_SOURCE_DIR}/src/insect_wing_data.h")
+    # res/textures 不存在: 使用 res/ 中预提交的 fallback
+    set(INSECT_WING_FALLBACK "${CMAKE_CURRENT_SOURCE_DIR}/res/insect_wing_data.h")
     if(EXISTS "${INSECT_WING_FALLBACK}")
         file(COPY "${INSECT_WING_FALLBACK}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
-        message(STATUS "insect_wing_data.h: using pre-built fallback from src/")
+        message(STATUS "insect_wing_data.h: using pre-built fallback from res/")
     else()
-        message(WARNING "insect_wing_data.h: no res/textures/ and no src/insect_wing_data.h fallback — butterfly wings will be procedural only")
+        message(WARNING "insect_wing_data.h: no res/textures/ and no res/insect_wing_data.h fallback — butterfly wings will be procedural only")
     endif()
 endif()
 
