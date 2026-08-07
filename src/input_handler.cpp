@@ -726,6 +726,29 @@ static void processRawInputImpl() {
               continue;
           }
 
+          // 鼠标在任意ImGui弹出菜单/弹出框/下拉框上时，滚轮交给ImGui处理
+          {
+            bool wheelOnPopup = false;
+            if (GImGui) {
+              ImVec2 mp = ImGui::GetMousePos();
+              ImGuiContext &gWheel = *GImGui;
+              for (ImGuiWindow *window : gWheel.Windows) {
+                if (!window->Active || window->Hidden)
+                  continue;
+                if (!(window->Flags & ImGuiWindowFlags_Popup))
+                  continue;
+                ImRect wr = window->Rect();
+                if (mp.x >= wr.Min.x && mp.x <= wr.Max.x &&
+                    mp.y >= wr.Min.y && mp.y <= wr.Max.y) {
+                  wheelOnPopup = true;
+                  break;
+                }
+              }
+            }
+            if (wheelOnPopup)
+              continue;
+          }
+
           // 鼠标在插件 ImGui 窗口上（预览条等）时，滚轮交给插件 UI，不缩放/切图
           // 用 ImGui 鼠标坐标（与 window->Pos 同一空间），避免 GetCursorPos 屏幕坐标错位
           if (GImGui) {
@@ -1818,6 +1841,42 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     static bool s_settingsRmbWasDown = false;
     s_settingsRmbWasDown = rmbDownNow;
     return;
+  }
+
+  // ImGui弹出菜单/弹出框/下拉框区域内的鼠标事件，不透传给图片
+  // 遍历ImGui窗口堆栈，检测鼠标是否在任何Popup/Tooltip窗口上
+  // 这些窗口由BeginPopup/BeginCombo/BeginPopupModal等创建，带ImGuiWindowFlags_Popup标志
+  {
+    ImVec2 mp = ImGui::GetMousePos();
+    ImGuiContext &gCtx = *GImGui;
+    bool mouseOverPopup = false;
+    for (ImGuiWindow *window : gCtx.Windows) {
+      if (!window->Active || window->Hidden)
+        continue;
+      // Popup窗口（弹出菜单/弹出框/下拉框/Tooltip）
+      if (!(window->Flags & ImGuiWindowFlags_Popup))
+        continue;
+      ImRect wr = window->Rect();
+      if (mp.x >= wr.Min.x && mp.x <= wr.Max.x &&
+          mp.y >= wr.Min.y && mp.y <= wr.Max.y) {
+        mouseOverPopup = true;
+        break;
+      }
+    }
+    if (mouseOverPopup) {
+      // 同步LMB状态：松开时清除拖拽防止幽灵状态
+      bool lmbDownNow2 = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+      if (!lmbDownNow2) {
+        v.isDragging = false;
+        v.lmbWasDown = false;
+      }
+      // 鼠标在弹出框上但不在图片区域内时，重置为未进入图片状态
+      // 防止速退模式下关闭弹出框后立即触发退出
+      if (!onImg)
+        v.mouseWasOnImage = false;
+      v.mouseOnImage = false;
+      return;
+    }
   }
   // 粒子面板打开时不阻止鼠标操作！
   // ImGui面板自动捕获其窗口区域内的鼠标，面板外的鼠标事件正常透传到图片区域
