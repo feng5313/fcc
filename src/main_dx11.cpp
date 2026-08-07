@@ -223,6 +223,9 @@ static void syncDisplayOverrideToViewer() {
 bool g_fccKeyboardFocusLost = false;
 
 // Win32 消息处理
+// 编辑器触摸手势回调（定义在 photo_editor/editor_ui.cpp）
+extern "C" void editorOnTouchInput(const TOUCHINPUT* inputs, UINT count, HWND hwnd);
+
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
                               LPARAM lParam) {
   // Track keys BEFORE ImGui so keybinds see physical edges even when ImGui
@@ -271,6 +274,19 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   }
   case WM_INPUT:
     break;
+  case WM_TOUCH: {
+    // 触摸消息转发给编辑器（如果在编辑模式）
+    if (editor::isEditorActive()) {
+      UINT numInputs = LOWORD(wParam);
+      HTOUCHINPUT hTI = (HTOUCHINPUT)lParam;
+      std::vector<TOUCHINPUT> inputs(numInputs);
+      if (GetTouchInputInfo(hTI, numInputs, inputs.data(), sizeof(TOUCHINPUT))) {
+        editorOnTouchInput(inputs.data(), numInputs, hWnd);
+      }
+      CloseTouchInputHandle(hTI);
+    }
+    break;
+  }
 #ifdef _WIN32
   case WM_SETTINGCHANGE: {
     // 检测外部壁纸修改：用户在 Windows 设置中更换壁纸时自动取消桌面模式
@@ -1165,6 +1181,9 @@ int main(int argc, char **argv) {
   rid.hwndTarget = g_hwnd;
   if (!RegisterRawInputDevices(&rid, 1, sizeof(rid)))
     dbgPrint("[fcc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
+
+  // 注册触摸支持（用于编辑器触摸手势）
+  RegisterTouchWindow(g_hwnd, 0);
 
   // ---- ImGui 上下文创建 + 字体加载 (不依赖DX11设备，提前与异步设备创建并行) ----
   IMGUI_CHECKVERSION();

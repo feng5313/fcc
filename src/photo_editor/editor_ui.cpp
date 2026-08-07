@@ -37,8 +37,129 @@ namespace fs = std::filesystem;
 
 namespace editor {
 
-// 全局状态
+// 蚂蚁线绘制：在矩形边上绘制黑白交替的虚线
+static void drawAntLine(ImDrawList* dl, const ImVec2& p0, const ImVec2& p1,
+                        float dashOffset, ImU32 col1, ImU32 col2) {
+    float dashLen = 8.0f;
+    float gapLen = 8.0f;
+    // 上边
+    for (float x = p0.x; x < p1.x; x += dashLen + gapLen) {
+        float sx = x + dashOffset;
+        float sx2 = std::min(sx + dashLen, p1.x);
+        if (sx < p1.x && sx2 > p0.x) {
+            sx = std::max(sx, p0.x);
+            ImU32 col = ((int)((x + dashOffset) / (dashLen + gapLen)) % 2 == 0) ? col1 : col2;
+            dl->AddLine(ImVec2(sx, p0.y), ImVec2(sx2, p0.y), col, 1.5f);
+        }
+    }
+    // 下边
+    for (float x = p0.x; x < p1.x; x += dashLen + gapLen) {
+        float sx = x + dashOffset;
+        float sx2 = std::min(sx + dashLen, p1.x);
+        if (sx < p1.x && sx2 > p0.x) {
+            sx = std::max(sx, p0.x);
+            ImU32 col = ((int)((x + dashOffset) / (dashLen + gapLen)) % 2 == 0) ? col1 : col2;
+            dl->AddLine(ImVec2(sx, p1.y), ImVec2(sx2, p1.y), col, 1.5f);
+        }
+    }
+    // 左边
+    for (float y = p0.y; y < p1.y; y += dashLen + gapLen) {
+        float sy = y + dashOffset;
+        float sy2 = std::min(sy + dashLen, p1.y);
+        if (sy < p1.y && sy2 > p0.y) {
+            sy = std::max(sy, p0.y);
+            ImU32 col = ((int)((y + dashOffset) / (dashLen + gapLen)) % 2 == 0) ? col1 : col2;
+            dl->AddLine(ImVec2(p0.x, sy), ImVec2(p0.x, sy2), col, 1.5f);
+        }
+    }
+    // 右边
+    for (float y = p0.y; y < p1.y; y += dashLen + gapLen) {
+        float sy = y + dashOffset;
+        float sy2 = std::min(sy + dashLen, p1.y);
+        if (sy < p1.y && sy2 > p0.y) {
+            sy = std::max(sy, p0.y);
+            ImU32 col = ((int)((y + dashOffset) / (dashLen + gapLen)) % 2 == 0) ? col1 : col2;
+            dl->AddLine(ImVec2(p1.x, sy), ImVec2(p1.x, sy2), col, 1.5f);
+        }
+    }
+}
+
+// 触摸手势状态
 TouchGestureState g_touch;
+static const int kMaxTouchPoints = 10;
+static struct {
+    int id = 0;
+    int x = 0, y = 0;
+    bool active = false;
+} s_touchPoints[kMaxTouchPoints];
+
+// Win32 WM_TOUCH → 编辑器手势识别
+extern "C" void editorOnTouchInput(const void* rawInputs, unsigned int count, void* hwndPtr) {
+    if (!editor::isEditorActive()) return;
+#ifdef _WIN32
+    HWND hwnd = (HWND)hwndPtr;
+    const TOUCHINPUT* inputs = (const TOUCHINPUT*)rawInputs;
+    auto& ctx = editorCtx();
+    auto& tg = g_touch;
+
+    // 收集当前活跃触摸点
+    int activePoints[10];
+    int nActive = 0;
+    for (unsigned int i = 0; i < count && i < 10; i++) {
+        if (inputs[i].dwFlags & (TOUCHEVENTF_DOWN | TOUCHEVENTF_MOVE)) {
+            // 转换触摸坐标到屏幕坐标
+            POINT pt;
+            pt.x = TOUCH_COORD_TO_PIXEL(inputs[i].x);
+            pt.y = TOUCH_COORD_TO_PIXEL(inputs[i].y);
+            ScreenToClient(hwnd, &pt);
+            activePoints[nActive*2] = pt.x;
+            activePoints[nActive*2+1] = pt.y;
+            nActive++;
+        }
+    }
+
+    if (nActive == 0) {
+        tg.active = false;
+        tg.panning = false;
+        tg.zooming = false;
+        tg.touchPoints = 0;
+        return;
+    }
+
+    if (nActive == 1) {
+        // 单指：平移画布
+        if (!tg.active) {
+            tg.active = true;
+            tg.panning = true;
+            tg.zooming = false;
+            tg.touchPoints = 1;
+            tg.startX = activePoints[0];
+            tg.startY = activePoints[1];
+            tg.startOffsetX = ctx.viewOffsetX;
+            tg.startOffsetY = ctx.viewOffsetY;
+        } else if (tg.panning) {
+            ctx.viewOffsetX = tg.startOffsetX + (activePoints[0] - tg.startX);
+            ctx.viewOffsetY = tg.startOffsetY + (activePoints[1] - tg.startY);
+        }
+    } else if (nActive >= 2) {
+        // 双指：缩放
+        float dx = activePoints[2] - activePoints[0];
+        float dy = activePoints[3] - activePoints[1];
+        float dist = std::sqrt(dx*dx + dy*dy);
+
+        if (!tg.zooming) {
+            tg.zooming = true;
+            tg.panning = false;
+            tg.startDist = dist;
+            tg.startScale = ctx.viewScale;
+            tg.touchPoints = 2;
+        } else if (tg.startDist > 10) {
+            float factor = dist / tg.startDist;
+            ctx.viewScale = std::clamp(tg.startScale * factor, 0.05f, 32.0f);
+        }
+    }
+#endif
+}
 static bool s_showAdjustPanel = false;
 static bool s_showFilterPanel = false;
 static bool s_showCanvasPanel = false;
@@ -1106,14 +1227,16 @@ static void renderCanvasInteraction() {
         zoomCanvasAt(screenX, screenY, io.MouseWheel > 0 ? 1.15f : 1.0f/1.15f);
     }
 
-    // 绘制选区边框（虚线效果）
-    if (ctx.selection.hasSelection()) {
-        // 简化：绘制选区边界框
+    // 绘制选区边框（蚂蚁线效果）
+    if (ctx.selection.hasSelection() && !ctx.selection.mask.empty()) {
         float bx, by, bw, bh;
         ctx.getCanvasScreenRect(bx, by, bw, bh);
-        // 在画布坐标系绘制选区（简化为全画布选区边框）
-        ImU32 selCol = IM_COL32(128, 192, 255, 200);
-        // TODO: 精确绘制选区轮廓
+        double t = ImGui::GetTime();
+        float dashOffset = (float)fmod(t * 30.0, 16.0);
+        ImU32 antCol1 = IM_COL32(0, 0, 0, 200);
+        ImU32 antCol2 = IM_COL32(255, 255, 255, 200);
+        drawAntLine(dl, ImVec2(bx, by), ImVec2(bx + bw, by + bh),
+                    dashOffset, antCol1, antCol2);
     }
 
     // 绘制画笔光标预览
