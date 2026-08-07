@@ -14,6 +14,7 @@
 #include "log.h"
 #include "media_api.h"
 #include "particle/particle_ui.h"
+#include "platform_time.h"
 #include "plugins/plugin_host.h"
 #include "softbody_render.h"
 #include "viewer.h"
@@ -45,11 +46,13 @@ using json = nlohmann::json;
 bool g_contextMenuTriggered = false;
 float g_contextMenuX = 0, g_contextMenuY = 0;
 int g_contextMenuCtrlPtCurve = -1;
+bool g_contextMenuOnCtrlPt = false; // 右键在控制点上触发 → 精简菜单
 
 // 右键菜单触发时的上下文快照（菜单弹出后 hoverCurveIdx 会失效）
 static int s_menuCurveIdx = -1;      // 触发时悬停的曲线索引
 static ImVec2 s_menuMouseNorm(0, 0); // 触发时的归一化鼠标坐标
 static int s_menuCtrlPtCurve = -1;   // 触发时控制点所属曲线索引(-1=不在控制点上)
+static bool s_menuOnCtrlPt = false;  // 触发时右键是否在控制点上(精简菜单)
 
 // 关联提示窗口状态（前向声明，定义在文件后面 renderAssocPrompt 区域）
 static bool s_assocPromptOpen = false;
@@ -766,6 +769,65 @@ void settingsFlushPending() {
   }
 }
 
+// ---- 渐进式提示 (toast hint) ----
+// 受频率限制的toast提示：每 cooldownSec 秒最多1次，总共最多 maxCount 次。
+// 提示次数持久化到 fcc.json 的 "hintCounts" 对象中（仅存次数）。
+// 冷却时间用内存跟踪（platformGetTime 每次重启归零，不适合跨会话持久化）。
+static bool s_hintCountsLoaded = false;
+static std::map<std::string, int> s_hintCountCache;          // key → count (持久化)
+static std::map<std::string, double> s_hintLastShown;        // key → 上次显示时间(内存)
+
+static void loadHintCounts() {
+  s_hintCountCache.clear();
+  if (s_userSettings.contains("hintCounts") &&
+      s_userSettings["hintCounts"].is_object()) {
+    for (auto &[k, v] : s_userSettings["hintCounts"].items()) {
+      int cnt = 0;
+      if (v.is_object()) {
+        if (v.contains("count") && v["count"].is_number())
+          cnt = v["count"].get<int>();
+      } else if (v.is_number()) {
+        cnt = v.get<int>();
+      }
+      s_hintCountCache[k] = cnt;
+    }
+  }
+  s_hintCountsLoaded = true;
+}
+
+static void saveHintCounts() {
+  json hj = json::object();
+  for (auto &[k, v] : s_hintCountCache)
+    hj[k] = {{"count", v}};
+  s_userSettings["hintCounts"] = hj;
+  s_configDirty = true;
+}
+
+bool tryShowHintToast(const std::string &hintKey, const std::string &text,
+                      int maxCount, double cooldownSec) {
+  if (!s_hintCountsLoaded)
+    loadHintCounts();
+
+  auto now = platformGetTime();
+
+  // 次数检查
+  int &count = s_hintCountCache[hintKey]; // 不存在则默认构造为0
+  if (count >= maxCount)
+    return false;
+
+  // 冷却检查（内存）
+  auto it = s_hintLastShown.find(hintKey);
+  if (it != s_hintLastShown.end() && (now - it->second) < cooldownSec)
+    return false;
+
+  count += 1;
+  s_hintLastShown[hintKey] = now;
+  saveHintCounts();
+
+  g_viewer.showToast(_(text.c_str()));
+  return true;
+}
+
 [[noreturn]] void fccForceExitNow(int exitCode, int waitMs) {
   // 脏配置尽量落盘；有进行中的写则最多等 waitMs，然后强杀进程。
   // 必须用 TerminateProcess：ExitProcess 会跑 DLL_PROCESS_DETACH（mpv 等常卡数秒）。
@@ -788,6 +850,7 @@ void settingsTryOpenContextMenu() {
     // 快照右键菜单触发时的上下文（弹出后 hoverCurveIdx 会失效）
     s_menuCurveIdx = g_overlay.hoverCurveIdx;
     s_menuCtrlPtCurve = g_contextMenuCtrlPtCurve;
+    s_menuOnCtrlPt = g_contextMenuOnCtrlPt;
     // 用触发时的屏幕坐标计算归一化坐标（粘贴位置基准）
     {
       auto &v = g_viewer;
@@ -841,6 +904,135 @@ void renderContextMenu() {
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(12.0f, 5.0f));
   if (ImGui::BeginPopup("##ContextMenu")) {
     s_contextMenuOpen = true;
+
+    // ========================================================================
+    // 精简右键菜单: 线框编辑模式下右键点击控制点时显示
+    // ========================================================================
+    if (s_menuOnCtrlPt && g_overlay.visible) {
+      bool onCurve = (s_menuCurveIdx >= 0 &&
+                      s_menuCurveIdx < (int)g_overlay.currentCurves().size());
+      bool hasClipboard = !g_overlay.clipboard.empty();
+
+      // 局部物理参数
+      {
+        std::string cpSc = keybinds().shortcutForAction("edit_curve_physics");
+        bool localSelected =
+            isCurvePhysicsOpen() && curvePhysicsCurveIdx() == s_menuCtrlPtCurve;
+        if (ImGui::MenuItem(_("局部物理参数"), cpSc.empty() ? nullptr : cpSc.c_str(),
+                            localSelected, s_menuCtrlPtCurve >= 0)) {
+          toggleCurvePhysicsParams(s_menuCtrlPtCurve);
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      ImGui::Separator();
+      {
+        std::string sc = keybinds().shortcutForAction("copy_curve");
+        if (sc.empty())
+          sc = "Ctrl+C";
+        if (ImGui::MenuItem(_("复制曲线"), sc.c_str(), false, onCurve)) {
+          g_overlay.copyCurves();
+          v.showToast(_("已复制曲线"));
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      {
+        std::string sc = keybinds().shortcutForAction("cut_curve");
+        if (sc.empty())
+          sc = "Ctrl+X";
+        if (ImGui::MenuItem(_("剪切曲线"), sc.c_str(), false, onCurve)) {
+          g_overlay.cutCurves();
+          v.showToast(_("已剪切曲线"));
+          v.needsUpdate = true;
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      {
+        std::string sc = keybinds().shortcutForAction("paste_curve");
+        if (sc.empty())
+          sc = "Ctrl+V";
+        if (ImGui::MenuItem(_("粘贴曲线"), sc.c_str(), false, hasClipboard)) {
+          if (g_overlay.pasteCurves(s_menuMouseNorm)) {
+            v.showToast(_("已粘贴曲线"));
+            v.needsUpdate = true;
+          }
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      {
+        std::string sc = keybinds().shortcutForAction("delete_curve");
+        if (sc.empty())
+          sc = "D";
+        if (ImGui::MenuItem(_("删除曲线"), sc.c_str(), false, onCurve)) {
+          g_overlay.deleteCurve(s_menuCurveIdx);
+          v.showToast(_("曲线已删除"));
+          v.needsUpdate = true;
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      ImGui::Separator();
+      {
+        std::string sc = keybinds().shortcutForAction("undo");
+        if (sc.empty())
+          sc = "Ctrl+Z";
+        if (ImGui::MenuItem(_("撤销"), sc.c_str())) {
+          if (g_overlay.undo()) {
+            v.showToast(_("撤销"));
+            v.needsUpdate = true;
+          }
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      {
+        std::string sc = keybinds().shortcutForAction("redo");
+        if (sc.empty())
+          sc = "Shift+Ctrl+Z";
+        if (ImGui::MenuItem(_("重做"), sc.c_str())) {
+          if (g_overlay.redo()) {
+            v.showToast(_("重做"));
+            v.needsUpdate = true;
+          }
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      ImGui::Separator();
+      // 保存到文件元数据
+      {
+        std::string imgPath = g_overlay.currentImage.empty()
+                                  ? v.images.source(v.images.currentIndex())
+                                  : g_overlay.currentImage;
+        bool isEmbedded = imgPath.find('#') != std::string::npos ||
+                          imgPath.find("embedded://") == 0;
+        bool canSaveMeta = !imgPath.empty();
+        if (!isEmbedded)
+          canSaveMeta = canSaveMeta && image_meta::supportsMetadata(imgPath);
+        std::string metaSc = keybinds().shortcutForAction("save_to_metadata");
+        if (metaSc.empty())
+          metaSc = "Ctrl+Shift+S";
+        if (ImGui::MenuItem(_("保存到文件元数据"), metaSc.c_str(), false,
+                            canSaveMeta)) {
+          if (saveCurrentToFileMetadata()) {
+            v.showToast(_("已保存到文件元数据"));
+          } else {
+            v.showToast(_("保存失败"));
+          }
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      ImGui::Separator();
+      {
+        std::string sc = keybinds().shortcutForAction("toggle_overlay");
+        if (sc.empty())
+          sc = "B";
+        if (ImGui::MenuItem(_("退出物体编辑"), sc.c_str())) {
+          toggleOverlayWithResident();
+          ImGui::CloseCurrentPopup();
+        }
+      }
+
+      ImGui::EndPopup();
+      ImGui::PopStyleVar(2);
+      return;
+    } // end 精简菜单
 
     // ---- 导航 ----
     {

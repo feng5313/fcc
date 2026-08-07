@@ -2174,8 +2174,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           !g_overlay.isDrawing) {
         // 设置控制点信息到全局变量（供右键菜单使用）
         extern int g_contextMenuCtrlPtCurve;
+        extern bool g_contextMenuOnCtrlPt;
         g_contextMenuCtrlPtCurve =
             s_rmbOnControlPoint ? s_rmbControlPointCurveIdx : -1;
+        g_contextMenuOnCtrlPt = s_rmbOnControlPoint;
 
         // 通过keybind判断右键单击的所有操作（允许一个按键触发多个操作）
         {
@@ -2358,9 +2360,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
             keybinds().findActions(BindInputType::Mouse, 0, lmbMods);
         s_dragWholeCurve = (std::find(lmbActions.begin(), lmbActions.end(),
                                       "drag_whole_curve") != lmbActions.end());
-        if (s_dragWholeCurve)
+        if (s_dragWholeCurve) {
           g_overlay.isDraggingCurve = true;
-        else
+          // 开始拖拽整条线框时提示可缩放
+          tryShowHintToast("scale_curve_hint", "Alt+左键+滚轮 缩放线框");
+        } else
           g_overlay.isDraggingPoint = true;
         g_overlay.dragCurveIdx = ci;
         g_overlay.dragAnchorIdx = ai;
@@ -2464,6 +2468,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (g_overlay.hoverCurveIdx != prevCi ||
           g_overlay.hoverAnchorIdx != prevAi)
         v.needsUpdate = true;
+
+      // 控制点悬浮提示：刚进入控制点时弹toast
+      if (g_overlay.hoverCurveIdx >= 0 && prevCi < 0) {
+        tryShowHintToast("drag_curve_hint", "Alt+左键 拖动线框");
+      }
     }
   }
 

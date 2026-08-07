@@ -101,3 +101,9 @@ bool isAssocPromptOpen();
 void closeAssocPrompt();
 bool isPointInAssocPrompt(float x, float y);
 bool getAssocPromptRect(float& left, float& top, float& right, float& bottom);
+
+// ---- 渐进式提示 (toast hint) ----
+// 受频率限制的toast提示：每5分钟最多1次，总共最多maxCount次。
+// 提示次数持久化到 fcc.json。返回 true 表示本次弹出了toast。
+bool tryShowHintToast(const std::string& hintKey, const std::string& text,
+                      int maxCount = 5, double cooldownSec = 300.0);

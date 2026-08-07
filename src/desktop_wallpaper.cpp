@@ -1017,6 +1017,8 @@ void desktopWallpaperApplyWindow() {
   closeCurvePhysicsParams();
   closeAssocPrompt();
   g_contextMenuTriggered = false;
+  extern bool g_contextMenuOnCtrlPt;
+  g_contextMenuOnCtrlPt = false;
   forceHideVideoControlPanel();
   forceHideMusicControlPanel();
   // 退出线框编辑模式（保留水波等鼠标交互特效）
