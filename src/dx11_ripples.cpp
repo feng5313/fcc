@@ -290,11 +290,6 @@ float4 main(PS_IN i) : SV_Target {
         hCoef = max(hCoef, 0.1);  // 不完全归零
         offset *= hCoef;
     }
-    // 解除折射偏移对图片长宽比的绑定:
-    // offset 在 UV 空间, 映射到屏幕时 offset.x*dw ≠ offset.y*dh (dw≠dh)
-    // 补偿: offset.x *= dh/dw = 1/aspect → 屏幕上 offset.x*dw = offset.x/aspect*dw = offset.y*dh (当 offset.x=offset.y 时)
-    // 透视变扁已由 dHyDsy (1/stretch) 在法线中实现, 此处仅补偿图片长宽比
-    offset.x /= max(asp, 1e-4);
     // 透视时以折射位移为主, 压低高光以免盖过像素位移
     float specular = pow(max(0.0, dot(offset, normalize(float2(-0.6, 1.0)))), 4.0)
                    * lerp(1.0, 0.40, p);
@@ -367,7 +362,7 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 30;
+static constexpr int kShaderGen = 29;
 
 // 轨迹平滑 / 落点 — 图片 UV 空间
 float s_smU = -1, s_smV = -1;
@@ -391,7 +386,6 @@ static constexpr float kClickStrength = 0.14f;
 
 float s_perspective = 0.0f;
 float s_waveSpeed = 1.0f;
-float s_invAspect = 1.0f; // dh/dw: 图片屏幕显示矩形的高宽比 (解除水波对图片长宽比的绑定)
 
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
@@ -660,16 +654,13 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     float radiusUV = radiusPx / L;
     CBDrop cb = {};
     imageUVToHf(iu, iv, dw, dh, s_perspective, cb.dropUV[0], cb.dropUV[1]);
-    // 屏幕圆形落点: 补偿图片长宽比
-    // 高度场纹理是正方形 res×res → UV空间均匀 texel; 但图片屏幕矩形 dw×dh 非正方形
-    // drop着色器用 length((dropUV - i.uv) / r) 计算归一化距离
-    // 屏幕上 X方向: r_x * dw 像素, Y方向: r_y * dh 像素
-    // 要屏幕圆形: r_x * dw = r_y * dh → r_x/r_y = dh/dw = 1/aspect
+    // 圆形落点: 仿真各向异性传播会自然把波纹拉伸成 8:1 椭圆
+    // 最小texel半径: 防止亚像素点脉冲 (音乐/雨丝小落点 < 1 texel → 棋盘纹)
+    // 保证初始波形覆盖≥2 texel → 平滑圆形而非单texel激活
     const float minRadiusUV = 2.0f / (float)s_res;
     if (radiusUV < minRadiusUV) radiusUV = minRadiusUV;
-    cb.radiusX = radiusUV * s_invAspect;  // s_invAspect = dh/dw
-    cb.radiusY = radiusUV;                 // 基准: Y方向
-    // 注意: aspect 补偿确保非透视时屏幕圆形; 透视变扁由 updateSim delta 各向异性实现
+    cb.radiusX = radiusUV;
+    cb.radiusY = radiusUV;
     cb.strength = strength;
 
     if (!quiet) {
@@ -697,20 +688,10 @@ void updateSim(float damp) {
     float d = 1.0f / (float)s_res;
     // CFL 安定性: delta 不得超过 1 texel; waveSpeed>1 时由子步加速 (见 frame 仿真循环)
     float speedScale = (std::min)(s_waveSpeed, 1.0f);
-    // 透视拉伸 (1~8): p=1 时 Y 步长缩小 8 倍 → 自然形成横向 8:1 扁椭圆
+    cb.delta[0] = d * speedScale;
+    // 各向异性传播: p=1 时 Y 步长 = d/8 → 波纹在 Y 方向传播慢 8 倍 → 自然形成横向 8:1 扁椭圆
     float stretch = 1.0f + 7.0f * (std::max)(0.0f, (std::min)(1.0f, s_perspective));
-    // 屏幕各向同性传播 + 透视拉伸:
-    //   要求 delta_x * dw = delta_y * dh * stretch (屏幕空间 X/Y 传播速度比 = stretch)
-    //   → delta_y = delta_x / (s_invAspect * stretch),  s_invAspect = dh/dw
-    //   CFL: max(delta_x, delta_y) ≤ d (1 texel)
-    float combinedY = s_invAspect * stretch; // 总 Y/X 步长比
-    if (combinedY >= 1.0f) {
-        cb.delta[0] = d * speedScale;                 // X 达 CFL 上限
-        cb.delta[1] = (d / combinedY) * speedScale;   // Y 缩小
-    } else {
-        cb.delta[1] = d * speedScale;                 // Y 达 CFL 上限
-        cb.delta[0] = (d * combinedY) * speedScale;   // X 缩小
-    }
+    cb.delta[1] = (d / stretch) * speedScale;
     cb.damp = damp;
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
                s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
@@ -720,8 +701,6 @@ void updateSim(float damp) {
 void applyRender(float perturbance, float perspective, const ImageXform& xf) {
     CBRender cb = {};
     float d = 1.0f / (float)s_res;
-    // 渲染法线采样: delta 仅控制采样精度, 不影响折射方向 (法线归一化消除幅度)
-    // 水波形状由高度场本身决定 (updateSim 的 aspect 补偿确保屏幕各向同性)
     cb.delta[0] = d;
     cb.delta[1] = d;
     // 高度场已是图片 UV, letterbox 比例恒为 1
@@ -876,8 +855,6 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     if (s_perspective < 0.0f) s_perspective = 0.0f;
     if (s_perspective > 1.0f) s_perspective = 1.0f;
     s_waveSpeed = (std::max)(0.01f, p.waveSpeed);
-    // 图片屏幕显示矩形的高宽比: 解除水波对图片长宽比的绑定
-    s_invAspect = (std::max)(xf.dh, 1e-4f) / (std::max)(xf.dw, 1e-4f);
 
     {
         static int s_prevMaskOn = -1;
@@ -1128,9 +1105,6 @@ void shutdown() {
     destroyScene();
     releaseShaders();
     s_shaderGen = 0;
-    s_perspective = 0.0f;
-    s_waveSpeed = 1.0f;
-    s_invAspect = 1.0f;
     s_prevX = s_prevY = -1;
     s_prevDown = false;
     s_smValid = false;
