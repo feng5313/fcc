@@ -141,7 +141,7 @@ static bool DoUninstall(){
     // 3. Delete registry entry
     RegDeleteTreeW(HKEY_CURRENT_USER,UNK);
     // 4. Delete install files
-    RmDirR(dir+L"\\plugins");RmDirR(dir+L"\\scripts");RmDirR(dir+L"\\shader_cache");
+    RmDirR(dir+L"\\plugins");RmDirR(dir+L"\\scripts");RmDirR(dir+L"\\.cache");RmDirR(dir+L"\\.wallpaper");
     DeleteFileW((dir+L"\\fcc.exe").c_str());
     DeleteFileW((dir+L"\\fcc.ico").c_str());
     // 5. Copy self to temp and launch cleanup from there

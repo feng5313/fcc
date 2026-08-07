@@ -36,8 +36,14 @@ struct InsectConfig {
     float bodyHeadR = 0.0f;
     float bodyThoraxR = 0.0f;
     float bodyAbdomenR = 0.0f;
+    float bodyAbdomenFrontR = 0.0f; // 腹部前端半球半径 (0=用bodyAbdomenR)
+    float bodyAbdomenBackR = 0.0f;  // 腹部尾端半球半径 (0=用bodyAbdomenR*0.4, 渐细)
+    float bodyAbdomenLen = 0.0f; // 腹部胶囊体长度 (0=自动按bodyLen算)
     float bodyAspect = 1.0f;    // 身体纵横比: >1=细长(蜻蜓), <1=粗短(甲虫)
     float bodyCurve = 0.0f;     // 身体弯曲度: 蜜蜂弯曲, 蜻蜓直
+
+    // --- 眼睛 ---
+    float eyeR = 0.0f;          // 复眼半径 (0=按物种自动)
 
     // --- 翅膀尺寸 ---
     float foreWingLen = 0.0f;

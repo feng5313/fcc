@@ -19,9 +19,9 @@ temp/
 *.lib
 *.o
 RelWithDebInfo/
-shader_cache/
-# 运行时生成的cache文件 (atlas/worley/perlin/mesh)
-*.cache
+.cache/
+.wallpaper/
+# 运行时生成的cache文件 (atlas/worley/perlin/mesh) - 现已统一到 .cache/ 目录
 # OpenCV DLLs (compiled locally)
 libopencv_*.dll
 opencv_world*.dll

@@ -483,7 +483,7 @@ int main(int argc, char **argv) {
           "  --quality <N>           JPEG/WebP 质量 1-100（默认95）\n"
           "  --gen-shader-cache [目录] 预编译本机 HLSL 缓存（安装/构建用）\n"
           "  --gen-gl-shader-cache [目录] 预编译 GL 粒子 shader 缓存（安装/构建用）\n"
-          "  --shader_cache           生成着色器缓存到 exe 旁 shader_cache 目录\n"
+          "  --shader_cache           生成着色器缓存到 exe 旁 .cache\\shader_cache 目录\n"
           "  --associate_file_types   关联所有支持的媒体文件类型并退出\n"
           "  --unassociate_file_types 取消所有媒体文件类型关联并退出\n"
           "  --shot <输出.png>       截图模式\n"
@@ -525,7 +525,7 @@ int main(int argc, char **argv) {
     }
 
     cliPrint("生成 shader cache → %s\n",
-             outDir && outDir[0] ? outDir : "%TEMP%\\fcc_shader_cache (+ exe旁)");
+             outDir && outDir[0] ? outDir : "exe旁 .cache\\shader_cache");
     double t0 = platformGetTime();
     int nRender = dx11PrecompileRenderShaders();
     int nSoft = sbgpu::precompileShaders();
@@ -570,14 +570,15 @@ int main(int argc, char **argv) {
                        (platformGetTime() - tg0) * 1000.0);
               // 生成所有纹理+mesh cache (预生成, 避免运行时逐个生成)
               if (particles::g_particleTextures) {
-                // 确定cache目录: exe目录 (运行时从exe目录加载)
+                // 确定cache目录: exe\.cache (运行时从exe\.cache加载)
                 char exePath[MAX_PATH];
                 std::string cacheDir;
                 if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
                   char* slash = strrchr(exePath, '\\');
-                  if (slash) { *slash = '\0'; cacheDir = exePath; }
+                  if (slash) { *slash = '\0'; cacheDir = std::string(exePath) + "\\.cache"; }
                 }
                 if (!cacheDir.empty()) {
+                  CreateDirectoryA(cacheDir.c_str(), nullptr);
                   // Atlas cache
                   std::string atlasPath = cacheDir + "\\particle_atlas.cache";
                   if (particles::saveAtlasCache(atlasPath.c_str()))
@@ -709,7 +710,8 @@ int main(int argc, char **argv) {
         if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
           char* slash = strrchr(exePath, '\\');
           if (slash) { *slash = '\0'; }
-          std::string cacheDir = exePath;
+          std::string cacheDir = std::string(exePath) + "\\.cache";
+          CreateDirectoryA(cacheDir.c_str(), nullptr);
           // Atlas
           std::string p = cacheDir + "\\particle_atlas.cache";
           if (particles::saveAtlasCache(p.c_str()))

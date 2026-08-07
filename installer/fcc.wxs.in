@@ -68,7 +68,7 @@
     <!-- Set CustomActionData (immediate) -->
     <CustomAction Id='SetGenShaderCacheData'
                   Property='GenShaderCache'
-                  Value='&quot;[INSTALLDIR]fcc.exe&quot; --gen-shader-cache &quot;[INSTALLDIR]shader_cache&quot;'
+                  Value='&quot;[INSTALLDIR]fcc.exe&quot; --gen-shader-cache &quot;[INSTALLDIR].cache\shader_cache&quot;'
                   Execute='immediate' />
     <CustomAction Id='SetAssociateData'
                   Property='AssociateFileTypes'
@@ -119,7 +119,9 @@
         <Directory Id='INSTALLDIR' Name='fcc'>
           <Directory Id='PluginsDir' Name='plugins' />
           <Directory Id='ScriptsDir' Name='scripts' />
-          <Directory Id='ShaderCacheDir' Name='shader_cache' />
+          <Directory Id='CacheDir' Name='.cache'>
+            <Directory Id='ShaderCacheDir' Name='shader_cache' />
+          </Directory>
         </Directory>
       </Directory>
 
@@ -149,12 +151,19 @@
       </Component>
     </DirectoryRef>
 
-    <!-- shader_cache directory -->
+    <!-- .cache\shader_cache directory -->
     <DirectoryRef Id='ShaderCacheDir'>
       <Component Id='shader_cache_dir' Guid='A1B2C3D4-E5F6-4789-9ABC-DEF012345678' Win64='yes' KeyPath='yes'>
         <CreateFolder />
         <RemoveFile Id='RemoveShaderCacheFiles' Name='*' On='uninstall' />
         <RemoveFolder Id='RemoveShaderCacheDir' On='uninstall' />
+      </Component>
+    </DirectoryRef>
+    <DirectoryRef Id='CacheDir'>
+      <Component Id='cache_dir' Guid='B2C3D4E5-F6A7-4890-ABCD-EF1234567890' Win64='yes' KeyPath='yes'>
+        <CreateFolder />
+        <RemoveFile Id='RemoveCacheFiles' Name='*' On='uninstall' />
+        <RemoveFolder Id='RemoveCacheDir' On='uninstall' />
       </Component>
     </DirectoryRef>
 
@@ -237,6 +246,7 @@
                Absent='disallow'>
         <ComponentRef Id='fcc.exe' />
         <ComponentRef Id='fcc.ico' />
+        <ComponentRef Id='cache_dir' />
         <ComponentRef Id='shader_cache_dir' />
         <ComponentRef Id='StartMenuFolderComp' />
       </Feature>

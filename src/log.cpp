@@ -104,7 +104,31 @@ void dbgPrint(const char* fmt, ...) {
         }
     }
     OutputDebugStringA(buf);
-    fwrite(buf, 1, (size_t)n, stderr);
+    // stderr 是管道/磁盘时转 GBK；是控制台时直接 UTF-8（chcp 65001）
+    {
+        HANDLE hErr = GetStdHandle(STD_ERROR_HANDLE);
+        bool isPipe = hErr && hErr != INVALID_HANDLE_VALUE &&
+                      GetFileType(hErr) != FILE_TYPE_CHAR;
+        if (isPipe) {
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, buf, n, nullptr, 0);
+            if (wlen > 0) {
+                std::wstring w(wlen, 0);
+                MultiByteToWideChar(CP_UTF8, 0, buf, n, w.data(), wlen);
+                int alen = WideCharToMultiByte(CP_ACP, 0, w.c_str(), wlen,
+                                               nullptr, 0, nullptr, nullptr);
+                if (alen > 0) {
+                    std::string a(alen, 0);
+                    WideCharToMultiByte(CP_ACP, 0, w.c_str(), wlen,
+                                        a.data(), alen, nullptr, nullptr);
+                    fwrite(a.data(), 1, a.size(), stderr);
+                    fflush(stderr);
+                    return;
+                }
+            }
+        }
+        fwrite(buf, 1, (size_t)n, stderr);
+        fflush(stderr);
+    }
 #else
     if (g_debugEnabled.load())
         fwrite(buf, 1, (size_t)n, stderr);

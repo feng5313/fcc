@@ -411,17 +411,14 @@ endif()
 
 # ============================================================================
 # POST_BUILD: 自动生成所有cache (shader + atlas + worley + perlin + mesh)
-# 每次编译后自动运行 --gen-shader-cache, 确保cache与exe同步
+# 每次编译后先删除 .cache 目录, 再运行 --gen-shader-cache 彻底重建
 # ============================================================================
 if(FCC_USE_DX11 AND WIN32)
     add_custom_command(TARGET fcc POST_BUILD
-        COMMAND "$<TARGET_FILE:fcc>" --gen-shader-cache "$<TARGET_FILE_DIR:fcc>\\shader_cache"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/temp"
-        COMMAND "$<TARGET_FILE:fcc>" --dump-atlas
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_SOURCE_DIR}/temp"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE_DIR:fcc>/temp/tex.png" "${CMAKE_CURRENT_SOURCE_DIR}/temp/tex.png"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:fcc>/.cache"
+        COMMAND "$<TARGET_FILE:fcc>" --gen-shader-cache "$<TARGET_FILE_DIR:fcc>\\.cache\\shader_cache"
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
-        COMMENT "生成所有cache (shader/atlas/worley/perlin/mesh) + 导出temp/tex.png..."
+        COMMENT "删除并重建 .cache (shader/atlas/worley/perlin/mesh)..."
         VERBATIM
     )
 endif()

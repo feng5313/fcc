@@ -626,7 +626,7 @@ void dx11CaptureBackground(uint8_t* buffer, int w, int h) {
 
 // ============================================================================
 // Shader Cache: 磁盘缓存编译后的 shader DXBC，避免每次启动重复 D3DCompile
-// 查找顺序: 显式写入目录 → exe旁 shader_cache → %TEMP%/fcc_shader_cache
+// 查找顺序: 显式写入目录 → exe旁 .cache\shader_cache
 // 文件名: {hash}_{target}.bin  hash = FNV-1a(source + entry + target)
 // ============================================================================
 #include <shlobj.h>
@@ -636,6 +636,32 @@ static std::string s_shaderCacheWriteDir; // 非空 = 强制写入此目录
 
 static bool ensureDirExists(const std::string& dir) {
     if (dir.empty()) return false;
+    // 递归创建 (支持 .cache\shader_cache 多级)
+    std::string accum;
+    if (dir.size() >= 2 && dir[1] == ':') {
+        accum = dir.substr(0, 3); // "X:\"
+    } else if (dir.size() >= 2 && (dir[0] == '\\' || dir[0] == '/') && dir[1] == '\\') {
+        // UNC path: \\server\share\...
+        size_t pos = 0;
+        int slashes = 0;
+        for (size_t k = 0; k < dir.size(); k++) {
+            if (dir[k] == '\\' || dir[k] == '/') { slashes++; if (slashes == 4) { pos = k; break; } }
+        }
+        accum = dir.substr(0, pos);
+    } else {
+        accum = ".";
+    }
+    // 逐级创建子目录
+    size_t start = accum.size();
+    while (start < dir.size()) {
+        size_t pos = dir.find_first_of("\\/", start);
+        if (pos == std::string::npos) pos = dir.size();
+        if (pos > start) {
+            accum = dir.substr(0, pos);
+            CreateDirectoryA(accum.c_str(), nullptr);
+        }
+        start = pos + 1;
+    }
     CreateDirectoryA(dir.c_str(), nullptr);
     DWORD attr = GetFileAttributesA(dir.c_str());
     return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
@@ -652,18 +678,10 @@ static bool getExeDir(std::string& outDir) {
     return true;
 }
 
-static bool getTempCacheDir(std::string& outDir) {
-    char tmp[MAX_PATH];
-    DWORD len = GetTempPathA(MAX_PATH, tmp);
-    if (len == 0 || len >= MAX_PATH) return false;
-    outDir = std::string(tmp) + "fcc_shader_cache";
-    return true;
-}
-
 static bool getBundledCacheDir(std::string& outDir) {
     std::string exe;
     if (!getExeDir(exe)) return false;
-    outDir = exe + "\\shader_cache";
+    outDir = exe + "\\.cache\\shader_cache";
     return true;
 }
 
@@ -696,9 +714,8 @@ static void collectSearchDirs(std::vector<std::string>& dirs) {
     };
     if (!s_shaderCacheWriteDir.empty())
         addUnique(s_shaderCacheWriteDir);
-    std::string bundled, temp;
+    std::string bundled;
     if (getBundledCacheDir(bundled)) addUnique(bundled);
-    if (getTempCacheDir(temp)) addUnique(temp);
 }
 
 static void collectWriteDirs(std::vector<std::string>& dirs) {
@@ -708,10 +725,9 @@ static void collectWriteDirs(std::vector<std::string>& dirs) {
             dirs.push_back(s_shaderCacheWriteDir);
         return;
     }
-    std::string temp, bundled;
-    if (getTempCacheDir(temp) && ensureDirExists(temp))
-        dirs.push_back(temp);
-    // 安装目录可写时一并写入，便于打包分发；Program Files 下可能失败，忽略
+    // 默认写入 exe 旁 .cache\shader_cache
+    // Program Files 下可能失败（只读），此时 cache 仅内存生效
+    std::string bundled;
     if (getBundledCacheDir(bundled) && ensureDirExists(bundled))
         dirs.push_back(bundled);
 }

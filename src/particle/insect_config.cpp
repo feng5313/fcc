@@ -113,8 +113,12 @@ int InsectConfigManager::handler(void* user, const char* section,
     else if (std::strcmp(name, "body_head_r") == 0)     c.bodyHeadR = toFloat(value, 0);
     else if (std::strcmp(name, "body_thorax_r") == 0)   c.bodyThoraxR = toFloat(value, 0);
     else if (std::strcmp(name, "body_abdomen_r") == 0)  c.bodyAbdomenR = toFloat(value, 0);
+    else if (std::strcmp(name, "body_abdomen_front_r") == 0) c.bodyAbdomenFrontR = toFloat(value, 0);
+    else if (std::strcmp(name, "body_abdomen_back_r") == 0)  c.bodyAbdomenBackR = toFloat(value, 0);
+    else if (std::strcmp(name, "body_abdomen_len") == 0) c.bodyAbdomenLen = toFloat(value, 0);
     else if (std::strcmp(name, "body_aspect") == 0)     c.bodyAspect = toFloat(value, 1.0f);
     else if (std::strcmp(name, "body_curve") == 0)      c.bodyCurve = toFloat(value, 0);
+    else if (std::strcmp(name, "eye_r") == 0)           c.eyeR = toFloat(value, 0);
     // 翅膀尺寸
     else if (std::strcmp(name, "fore_wing_len") == 0)   c.foreWingLen = toFloat(value, 0);
     else if (std::strcmp(name, "fore_wing_wid") == 0)   c.foreWingWid = toFloat(value, 0);
@@ -160,61 +164,63 @@ InsectConfigManager::InsectConfigManager() {
     // 初始化硬编码默认值 (与原 getInsectParams switch-case 一致)
     const float S = 2.6316f;
     // variant 0: 闪蝶 (sizeBase=16)
-    configs_[0] = {0.11f*S,0.0186f*S,0.0254f*S,0.020f*S, 1.0f, 0.0f,
+    // 结构体字段顺序: bodyLen, bodyHeadR, bodyThoraxR, bodyAbdomenR, bodyAbdomenFrontR, bodyAbdomenBackR, bodyAbdomenLen, bodyAspect, bodyCurve, eyeR, foreWingLen, foreWingWid, hindWingLen, hindWingWid, foreRootOff, hindRootOff, antLen, antR, sizeBase, wingFreq, glow, mouseAttract, colorEnabled, colorHue, colorSat, colorLit, fresnelEnabled, fresnelR, fresnelG, fresnelB, fresnelStrength, loaded
+    // variant 0: 闪蝶 (sizeBase=16)
+    configs_[0] = {0.11f*S,0.0186f*S,0.0254f*S,0.020f*S, 0.0f,0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
                    0.50f*S,0.40f*S, 0.42f*S,0.34f*S, 0.14f*S, -0.16f*S,
                    0.12f*S, 0.0015f, 16.0f, 6.0f, 0.0f, -0.20f,
                    true, 205.0f, 0.85f, 0.55f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
     // variant 1: 凤蝶 (sizeBase=20)
-    configs_[1] = {0.14f*S,0.020f*S,0.0266f*S,0.0214f*S, 1.3f, 0.0f,
+    configs_[1] = {0.14f*S,0.020f*S,0.0266f*S,0.0214f*S, 0.0f,0.0f, 0.0f, 1.3f, 0.0f, 0.0f,
                    0.4341f*S,0.4201f*S, 0.2968f*S,0.4313f*S, 0.18f*S, -0.20f*S,
                    0.20f*S, 0.0015f, 20.0f, 6.0f, 0.0f, -0.20f,
                    false, 48.0f, 0.90f, 0.50f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
     // variant 2: 粉蝶 (sizeBase=12)
-    configs_[2] = {0.13f*S,0.020f*S,0.0266f*S,0.0226f*S, 0.95f, 0.0f,
+    configs_[2] = {0.13f*S,0.020f*S,0.0266f*S,0.0226f*S, 0.0f,0.0f, 0.0f, 0.95f, 0.0f, 0.0f,
                    0.4052f*S,0.2532f*S, 0.2720f*S,0.2316f*S, 0.14f*S, -0.15f*S,
                    0.12f*S, 0.0015f, 12.0f, 6.0f, 0.0f, -0.20f,
-                   false, 55.0f, 0.25f, 0.90f,
+                   false, 53.0f, 0.80f, 0.60f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
     // variant 3: 斑蝶 (sizeBase=16)
-    configs_[3] = {0.14f*S,0.0214f*S,0.028f*S,0.0234f*S, 1.05f, 0.0f,
-                   0.3810f*S,0.2976f*S, 0.2885f*S,0.2592f*S, 0.15f*S, -0.16f*S,
-                   0.15f*S, 0.0015f, 16.0f, 6.0f, 0.0f, -0.20f,
-                   false, 28.0f, 0.85f, 0.55f,
+    configs_[3] = {0.14f*S,0.0214f*S,0.028f*S,0.0234f*S, 0.0f,0.0f, 0.0f, 1.05f, 0.0f, 0.0f,
+                   0.46f*S,0.36f*S, 0.40f*S,0.30f*S, 0.16f*S, -0.18f*S,
+                   0.14f*S, 0.0015f, 16.0f, 6.0f, 0.0f, -0.20f,
+                   false, 30.0f, 0.90f, 0.60f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
-    // variant 4: 蜜蜂 (sizeBase=13) — INI调试值已写回
-    configs_[4] = {0.16f*S,0.030f*S,0.03f*S,0.03f*S, 0.6f, 0.4f,
-                   0.32f*S,0.23f*S, 0.01f*S,0.01f*S, 0.00f, 0.00f,
-                   0.02f*S, 0.015f, 13.0f, 30.0f, 0.0f, -0.20f,
-                   false, 42.0f, 0.80f, 0.48f,
+    // variant 4: 蜜蜂 (sizeBase=13)
+    configs_[4] = {0.16f*S,0.030f*S,0.030f*S,0.030f*S, 0.0f,0.0f, 0.0f, 0.6f, 0.3f, 0.0f,
+                   0.36f*S,0.12f*S, 0.30f*S,0.10f*S, 0.16f*S, -0.14f*S,
+                   0.08f*S, 0.0015f, 13.0f, 60.0f, 0.0f, -0.20f,
+                   false, 50.0f, 0.80f, 0.30f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
     // variant 5: 甲虫 (sizeBase=9)
-    configs_[5] = {0.12f*S,0.090f*S,0.110f*S,0.100f*S, 0.45f, 0.0f,
-                   0.26f*S,0.19f*S, 0.22f*S,0.16f*S, 0.08f*S, -0.04f*S,
+    configs_[5] = {0.12f*S,0.090f*S,0.110f*S,0.100f*S, 0.0f,0.0f, 0.0f, 0.45f, 0.0f, 0.0f,
+                   0.28f*S,0.20f*S, 0.24f*S,0.16f*S, 0.10f*S, -0.12f*S,
                    0.08f*S, 0.0015f, 9.0f, 20.0f, 0.0f, -0.20f,
                    false, 160.0f, 0.60f, 0.35f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
     // variant 6: 蜻蜓 (sizeBase=15)
-    configs_[6] = {0.52f*S,0.044f*S,0.060f*S,0.036f*S, 4.0f, 0.0f,
+    configs_[6] = {0.52f*S,0.044f*S,0.060f*S,0.036f*S, 0.0f,0.0f, 0.0f, 4.0f, 0.0f, 0.0f,
                    0.54f*S,0.11f*S, 0.50f*S,0.10f*S, 0.50f*S, -0.30f*S,
                    0.22f*S, 0.0015f, 15.0f, 30.0f, 0.0f, -0.20f,
                    false, 190.0f, 0.30f, 0.70f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
     // variant 7: 豆娘 (sizeBase=13)
-    configs_[7] = {0.46f*S,0.036f*S,0.048f*S,0.030f*S, 4.5f, 0.0f,
+    configs_[7] = {0.46f*S,0.036f*S,0.048f*S,0.030f*S, 0.0f,0.0f, 0.0f, 4.5f, 0.0f, 0.0f,
                    0.48f*S,0.07f*S, 0.44f*S,0.06f*S, 0.44f*S, -0.26f*S,
                    0.20f*S, 0.0015f, 13.0f, 25.0f, 0.0f, -0.20f,
                    false, 170.0f, 0.35f, 0.60f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
     // variant 8: 炫彩蝶 (sizeBase=20)
-    configs_[8] = {0.16f*S,0.0214f*S,0.028f*S,0.0234f*S, 1.0f, 0.0f,
+    configs_[8] = {0.16f*S,0.0214f*S,0.028f*S,0.0234f*S, 0.0f,0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
                    0.48f*S,0.36f*S, 0.40f*S,0.30f*S, 0.18f*S, -0.18f*S,
                    0.16f*S, 0.0015f, 20.0f, 6.0f, 1.0f, -0.20f,
                    true, 280.0f, 0.90f, 0.60f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f, false};
     // variant 9: 小精灵 (sizeBase=20)
-    configs_[9] = {0.13f*S,0.0186f*S,0.0254f*S,0.020f*S, 0.9f, 0.0f,
+    configs_[9] = {0.13f*S,0.0186f*S,0.0254f*S,0.020f*S, 0.0f,0.0f, 0.0f, 0.9f, 0.0f, 0.0f,
                    0.40f*S,0.28f*S, 0.32f*S,0.22f*S, 0.16f*S, -0.16f*S,
                    0.14f*S, 0.0015f, 20.0f, 6.0f, 1.0f, -0.20f,
                    false, 320.0f, 0.85f, 0.70f,
@@ -241,6 +247,10 @@ bool InsectConfigManager::load(const char* path) {
         c.bodyHeadR     *= S;
         c.bodyThoraxR   *= S;
         c.bodyAbdomenR  *= S;
+        c.bodyAbdomenFrontR *= S;
+        c.bodyAbdomenBackR *= S;
+        c.bodyAbdomenLen *= S;
+        c.eyeR          *= S;
         c.foreWingLen   *= S;
         c.foreWingWid   *= S;
         c.hindWingLen   *= S;
@@ -248,9 +258,7 @@ bool InsectConfigManager::load(const char* path) {
         c.foreRootOff   *= S;
         c.hindRootOff   *= S;
         c.antLen        *= S;
-        // ant_r 从 [Global] ant_radius 覆盖 (如果INI中指定了)
-        if (global_.antRadius > 0.0f)
-            c.antR = global_.antRadius;
+        c.antR          *= S;
     }
 
     loaded_ = true;

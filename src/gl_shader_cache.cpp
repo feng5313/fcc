@@ -162,10 +162,10 @@ std::string defaultCacheDir() {
         std::string d = exe;
         size_t pos = d.find_last_of('\\');
         if (pos != std::string::npos) d = d.substr(0, pos);
-        return d + "\\shader_cache\\gl";
+        return d + "\\.cache\\shader_cache\\gl";
     }
 #endif
-    return "shader_cache/gl";
+    return ".cache/shader_cache/gl";
 }
 
 std::string driverSignature() {

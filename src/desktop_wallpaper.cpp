@@ -108,12 +108,24 @@ static std::wstring exePathW() {
   return buf;
 }
 
+// 统一 wallpaper 目录: exe\.wallpaper
+static std::string wallpaperCacheDir() {
+  return exeDirUtf8() + "\\.wallpaper";
+}
+
+// 确保 wallpaper 目录存在 (递归创建)
+static void ensureWallpaperCacheDir() {
+  std::string dir = wallpaperCacheDir();
+  std::wstring wdir = utf8ToWide(dir);
+  fs::create_directories(fs::path(wdir), std::error_code{});
+}
+
 static std::string wallpaperCachePath() {
-  return exeDirUtf8() + "\\desktop_wallpaper.jpg";
+  return wallpaperCacheDir() + "\\desktop_wallpaper.jpg";
 }
 
 static std::string previousWallpaperMetaPath() {
-  return exeDirUtf8() + "\\desktop_wallpaper_prev.meta";
+  return wallpaperCacheDir() + "\\desktop_wallpaper_prev.meta";
 }
 
 static std::wstring previousWallpaperBackupPathFromSrc(const std::wstring& src) {
@@ -121,14 +133,15 @@ static std::wstring previousWallpaperBackupPathFromSrc(const std::wstring& src) 
   size_t dot = src.find_last_of(L'.');
   if (dot != std::wstring::npos && dot + 1 < src.size())
     ext = src.substr(dot);
-  return utf8ToWide(exeDirUtf8() + "\\desktop_wallpaper_prev_img") + ext;
+  return utf8ToWide(wallpaperCacheDir() + "\\desktop_wallpaper_prev_img") + ext;
 }
 
 static std::string desktopPidPath() {
-  return exeDirUtf8() + "\\desktop_wallpaper.pid";
+  return wallpaperCacheDir() + "\\desktop_wallpaper.pid";
 }
 
 static void writeDesktopPid() {
+  ensureWallpaperCacheDir();
   FILE* fp = _wfopen(utf8ToWide(desktopPidPath()).c_str(), L"wb");
   if (!fp) return;
   char buf[32];
@@ -142,10 +155,11 @@ static void clearDesktopPid() {
   fs::remove(fs::path(utf8ToWide(desktopPidPath())), ec);
 }
 
-/// 将内嵌 fcc.jpg 写为持久文件（安装目录下），返回 UTF-8 路径。
+/// 将内嵌 fcc.jpg 写为持久文件（cache 目录下），返回 UTF-8 路径。
 /// 用于无参数启动时设桌面背景 — 重启后可用真实文件路径恢复。
 static std::string ensureEmbeddedWallpaperFile() {
-  std::string dst = exeDirUtf8() + "\\desktop_wallpaper_embedded.jpg";
+  ensureWallpaperCacheDir();
+  std::string dst = wallpaperCacheDir() + "\\desktop_wallpaper_embedded.jpg";
   const unsigned char* data = fcc_embedded::jpgData();
   size_t sz = fcc_embedded::jpgSize();
   if (!data || sz == 0) return {};
@@ -438,11 +452,11 @@ static std::wstring readWideTextFile(const std::wstring& wpath) {
 static void clearPrevWallpaperBackupFiles() {
   WIN32_FIND_DATAW fd;
   std::wstring pattern =
-      utf8ToWide(exeDirUtf8() + "\\desktop_wallpaper_prev_img.*");
+      utf8ToWide(wallpaperCacheDir() + "\\desktop_wallpaper_prev_img.*");
   HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
   if (hFind == INVALID_HANDLE_VALUE) return;
   do {
-    std::wstring del = utf8ToWide(exeDirUtf8() + "\\") + fd.cFileName;
+    std::wstring del = utf8ToWide(wallpaperCacheDir() + "\\") + fd.cFileName;
     DeleteFileW(del.c_str());
   } while (FindNextFileW(hFind, &fd));
   FindClose(hFind);
@@ -494,6 +508,7 @@ static void savePreviousWallpaper() {
   std::wstring bak;
   if (GetFileAttributesW(cur.c_str()) != INVALID_FILE_ATTRIBUTES) {
     clearPrevWallpaperBackupFiles();
+    ensureWallpaperCacheDir();
     bak = previousWallpaperBackupPathFromSrc(cur);
     if (!CopyFileW(cur.c_str(), bak.c_str(), FALSE)) {
       dbgPrint("[desktop] backup copy failed err=%lu\n", GetLastError());
@@ -530,7 +545,7 @@ static void clearSavedPreviousWallpaper() {
   std::error_code ec;
   fs::remove(fs::path(utf8ToWide(previousWallpaperMetaPath())), ec);
   clearPrevWallpaperBackupFiles();
-  fs::remove(fs::path(utf8ToWide(exeDirUtf8() + "\\desktop_wallpaper_prev.txt")),
+  fs::remove(fs::path(utf8ToWide(wallpaperCacheDir() + "\\desktop_wallpaper_prev.txt")),
              ec);
 }
 
@@ -601,10 +616,10 @@ static void restorePreviousWallpaper() {
       GetFileAttributesW(bakPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
     WIN32_FIND_DATAW fd;
     std::wstring pattern =
-        utf8ToWide(exeDirUtf8() + "\\desktop_wallpaper_prev_img.*");
+        utf8ToWide(wallpaperCacheDir() + "\\desktop_wallpaper_prev_img.*");
     HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
     if (hFind != INVALID_HANDLE_VALUE) {
-      std::wstring cand = utf8ToWide(exeDirUtf8() + "\\") + fd.cFileName;
+      std::wstring cand = utf8ToWide(wallpaperCacheDir() + "\\") + fd.cFileName;
       if (!isOurWallpaperFile(cand))
         bakPath = cand;
       FindClose(hFind);
@@ -786,6 +801,7 @@ static bool copyFileToWallpaperCache(const std::string& srcUtf8,
                                      std::wstring& outWpath,
                                      DesktopWallpaperFitMode mode) {
   std::wstring src = utf8ToWide(srcUtf8);
+  ensureWallpaperCacheDir();
   outWpath = utf8ToWide(wallpaperCachePath());
 
   // 解码后根据模式 letterbox/stretch，保证静态壁纸与 fcc 实时画面一致
@@ -1194,7 +1210,7 @@ bool desktopWallpaperDisable() {
   std::error_code ec;
   fs::remove(fs::path(utf8ToWide(wallpaperCachePath())), ec);
   // 清理内嵌图片持久化文件
-  fs::remove(fs::path(utf8ToWide(exeDirUtf8() + "\\desktop_wallpaper_embedded.jpg")), ec);
+  fs::remove(fs::path(utf8ToWide(wallpaperCacheDir() + "\\desktop_wallpaper_embedded.jpg")), ec);
   refreshDesktopAfterWallpaperChange();
 
   v.showToast(_("已取消 Windows 桌面背景"));

@@ -840,40 +840,75 @@ ParticleMesh generateInsectMesh(int variant) {
     // 需求来源: 昆虫身体需要头/胸/腹三段明显区分, 体现物种特征
     // 坐标系: 当前Mesh空间 — X=截面宽度, Y=身体纵轴(+Y=头部), Z=截面深度(腹部厚度)
     //         截面圆参数化: X=r*cos(a), Z=r*sin(a)*bodyFlatZ
-    // 正确性: bodyHeadY>bodyNeckY>bodyWaistY>bodyTailY, Y从+bodyLen到-bodyLen*0.72
-    const float bodyHeadY  = ip.bodyLen;
-    const float bodyNeckY  = ip.bodyLen * 0.78f;   // 颈部收窄位置
-    const float bodyWaistY = ip.bodyLen * 0.50f;   // 胸腹分界
-    const float bodyTailY  = -ip.bodyLen * 0.72f;
+    // === 3段式身体: 头球+胸球+尾胶囊体 ===
+    // 规格严格按风主指示:
+    //   头部: 球形 半径R1=bodyHeadR
+    //   胸部: 球形 半径R2=bodyThoraxR
+    //   尾部: 胶囊体 半径R3=bodyAbdomenR 长度按ini bodyLen
+    //   头胸交错深度=R1, 胸腹交错深度=R2
+    
+    const float R1 = ip.bodyHeadR;       // 头部半径
+    const float R2 = ip.bodyThoraxR;     // 胸部半径
+    const float R3 = ip.bodyAbdomenR;    // 腹部半径
 
+    // Y轴关键位置 (供bodyRadius和后续触角/腿/翅膀代码使用)
+    const float bodyHeadY  = ip.bodyLen;           // 头顶
+
+    // 头球中心: 头顶在bodyHeadY, 球心下移R1
+    float headCY = bodyHeadY - R1;
+    // 头胸交错深度=min(R1,R2)/2 → 球心距=R1+R2-min(R1,R2)/2
+    float headThoraxOverlap = std::min(R1, R2) * 0.5f;
+    float thoraxCY = headCY - (R1 + R2 - headThoraxOverlap);
+    // 胸腹交错深度=min(R2,R3)/2 → 胶囊体前端插入胸球内min(R2,R3)/2
+    float thoraxAbdOverlap = std::min(R2, R3) * 0.5f;
+    float abdTopY = thoraxCY + thoraxAbdOverlap;  // 胶囊体前端Y
+
+    // 腹部胶囊体长度: 优先从INI配置读取
+    auto& _icfg0 = InsectConfigManager::instance();
+    float abdLenCfg = _icfg0.get(variant).bodyAbdomenLen;
+    const float bodyTailY = (abdLenCfg > 0.0f) ? (abdTopY - abdLenCfg) : (-ip.bodyLen * 0.72f);
+
+    // 颈部和腰部位置 (供触角/腿/翅膀代码使用)
+    const float bodyNeckY  = headCY;   // 头胸交界 ≈ 头球中心
+    const float bodyWaistY = thoraxCY; // 胸腹交界 ≈ 胸球中心
+
+    
     auto bodyRadius = [&](float y) -> float {
-        if (y >= bodyNeckY) {
-            // === 头部: 球形 (明显膨大, 与胸部有颈部分隔) ===
-            float t = (bodyHeadY - y) / (bodyHeadY - bodyNeckY + 1e-5f);
-            // 头球: 中间最宽, 两端收窄
-            float headR = ip.bodyHeadR * sinf(t * 3.14159f);
-            // 颈部收窄 (头部底部明显变细)
-            if (t > 0.85f) headR *= mixf(1.0f, 0.45f, (t - 0.85f) / 0.15f);
-            return headR;
-        } else if (y >= bodyWaistY) {
-            // === 胸部: 粗壮纺锤形 (翅肌附着, 明显比头和腹粗) ===
-            float t = (bodyNeckY - y) / (bodyNeckY - bodyWaistY + 1e-5f);
-            // 颈部→胸部: 先收窄再膨大 (形成颈部缢缩)
-            float neckNarrow = 0.45f + 0.55f * smoothstepT(t * 2.5f);
-            float thoraxR = ip.bodyThoraxR * sinf(t * 3.14159f) * neckNarrow;
-            // 胸部最大处加宽 (翅肌标志)
-            if (t > 0.35f && t < 0.65f) thoraxR *= 1.15f;
-            return thoraxR;
-        } else {
-            // === 腹部: 锥形渐细 (尾部尖锐) ===
-            float t = (bodyWaistY - y) / (bodyWaistY - bodyTailY + 1e-5f);
-            float abdR = ip.bodyAbdomenR * sinf(t * 3.14159f);
-            // 尾部更尖锐 (真实昆虫腹部末端收尖)
-            if (t > 0.7f) abdR *= mixf(1.0f, 0.25f, (t - 0.7f) / 0.3f);
-            // 腹部中部微膨 (存储/消化器官)
-            if (t > 0.2f && t < 0.5f) abdR *= 1.08f;
-            return abdR;
+        // === 头球 ===
+        float dyH = y - headCY;
+        float headR = (fabsf(dyH) < R1) ? sqrtf(R1*R1 - dyH*dyH) : 0.0f;
+        
+        // === 胸球 ===
+        float dyT = y - thoraxCY;
+        float thoraxR = (fabsf(dyT) < R2) ? sqrtf(R2*R2 - dyT*dyT) : 0.0f;
+        
+        // === 腹部胶囊体 ===
+        // Y轴: 大=头, 小=尾. abdTopY=前端(大), bodyTailY=尾尖(小)
+        // 前端半球中心: abdTopY (在胸球内交错)
+        // 尾端半球中心: bodyTailY + backR
+        // 圆柱段: 在前端半球中心和尾端半球中心之间
+        float frontR = (_icfg0.get(variant).bodyAbdomenFrontR > 0.0f) ? _icfg0.get(variant).bodyAbdomenFrontR : R3;
+        float backR  = (_icfg0.get(variant).bodyAbdomenBackR > 0.0f) ? _icfg0.get(variant).bodyAbdomenBackR : R3 * 0.4f;
+        
+        float frontCenterY = abdTopY;              // 前端半球中心
+        float backCenterY  = bodyTailY + backR;    // 尾端半球中心
+        
+        float abdR = 0.0f;
+        if (y <= frontCenterY && y >= backCenterY) {
+            // 圆柱段: y在两个半球中心之间, 半径线性渐变
+            float t = (frontCenterY - y) / (frontCenterY - backCenterY + 1e-5f); // 0=前端 1=尾端
+            abdR = frontR + (backR - frontR) * t;
+        } else if (y > frontCenterY && y < frontCenterY + frontR) {
+            // 前端半球: y在frontCenterY上方(头部方向), 球心=frontCenterY, 半径=frontR
+            float dy = y - frontCenterY;
+            abdR = sqrtf(std::max(0.0f, frontR*frontR - dy*dy));
+        } else if (y < backCenterY && y > backCenterY - backR) {
+            // 尾端半球: y在backCenterY下方(尾部方向), 球心=backCenterY, 半径=backR
+            float dy = backCenterY - y;
+            abdR = sqrtf(std::max(0.0f, backR*backR - dy*dy));
         }
+        
+        return std::max(headR, std::max(thoraxR, abdR));
     };
 
     for (int j = 0; j < ip.bodyRings; j++) {
@@ -881,8 +916,14 @@ ParticleMesh generateInsectMesh(int variant) {
         float y0 = bodyHeadY + (bodyTailY - bodyHeadY) * t0;
         float y1 = bodyHeadY + (bodyTailY - bodyHeadY) * t1;
         float r0 = bodyRadius(y0), r1 = bodyRadius(y1);
-        // 身体纵横比: 蜻蜓细长(X/Z压扁), 甲虫圆胖
-        float bodyFlatZ = 1.0f / ip.bodyAspect; // Z方向压扁
+        // 身体纵横比: 头部球形(Z不压扁), 胸腹部可略扁
+        float yMid = (y0 + y1) * 0.5f;
+        float bodyFlatZ;
+        if (yMid >= bodyNeckY) {
+            bodyFlatZ = 1.0f;  // 头部: 完整球形
+        } else {
+            bodyFlatZ = 1.0f / ip.bodyAspect;  // 胸腹部: 椭球
+        }
         // 身体弯曲(蜜蜂): Y偏移随t变化
         float curve0 = ip.bodyCurve * sinf(t0 * 3.14159f) * ip.bodyLen * 0.3f;
         float curve1 = ip.bodyCurve * sinf(t1 * 3.14159f) * ip.bodyLen * 0.3f;
@@ -995,28 +1036,35 @@ ParticleMesh generateInsectMesh(int variant) {
     }
 
     // === 复眼: 头部两侧半球 (UV=4.0: FS复眼阈值) ===
-    // 蜻蜓/豆娘: 复眼巨大占头部大部分 (物种标志特征)
     {
-        // Per-variant eye size: 蜻蜓目复眼极大; 蝶类也增大俯视可见度
-        float eyeSizeMul = 0.85f;  // 默认(增大)
-        if (variant == 6 || variant == 7) eyeSizeMul = 1.8f;  // 蜻蜓/豆娘: 巨大复眼
-        else if (variant == 5) eyeSizeMul = 1.0f;  // 甲虫: 中等偏大
-        else if (variant == 4) eyeSizeMul = 0.85f; // 蜜蜂: 略大
-        const float eyeR = ip.bodyHeadR * eyeSizeMul;
-        const float eyeCx = ip.bodyHeadR * 0.55f;
-        const float eyeCy = bodyHeadY - ip.bodyHeadR * 0.2f;
+        // 眼睛半径: 优先从INI配置读取, 否则按物种自动
+        float eyeR;
+        if (_icfg.get(variant).eyeR > 0.0f) {
+            eyeR = _icfg.get(variant).eyeR;
+        } else {
+            float eyeSizeMul = 0.42f;
+            if (variant == 6 || variant == 7) eyeSizeMul = 0.90f;
+            else if (variant == 5) eyeSizeMul = 0.50f;
+            else if (variant == 4) eyeSizeMul = 0.42f;
+            eyeR = ip.bodyHeadR * eyeSizeMul;
+        }
+        // 眼球中心在头部侧前方45度: X方向(侧)+Y方向(前)各偏移
+        const float s45 = 0.30710678f;
+        const float eyeOff = -ip.bodyHeadR * 0.5f;
+        const float eyeCx = eyeOff * s45;           // X偏移(侧方)
+        const float eyeCy = bodyHeadY - ip.bodyHeadR * 0.2f + eyeOff * s45;  // Y偏移(前方)
         const int eyeBands = 5, eyeSlices = 10;
         for (int side = 0; side < 2; side++) {
             float dirX = (side == 0) ? -1.0f : 1.0f;
             for (int band = 0; band < eyeBands; band++) {
-                float phi0 = (float)band / eyeBands * 1.5708f;       // 0~π/2
+                float phi0 = (float)band / eyeBands * 1.5708f;
                 float phi1 = (float)(band+1) / eyeBands * 1.5708f;
                 float r0 = eyeR * cosf(phi0), ry0 = eyeR * sinf(phi0);
                 float r1 = eyeR * cosf(phi1), ry1 = eyeR * sinf(phi1);
                 for (int sl = 0; sl < eyeSlices; sl++) {
-                    float th0 = (float)sl / eyeSlices * 6.28318f;
+                    float th0 = (float)sl / eyeSlices * 2.28318f;
                     float th1 = (float)(sl+1) / eyeSlices * 6.28318f;
-                    // UV=4.0 → FS复眼分支 (之前2.7被误判为腿!)
+                    // 完整半球, 极轴朝侧前方(眼球中心已偏移到侧前方)
                     addQuad(
                         dirX*(eyeCx + r0*cosf(th0)), eyeCy + ry0, r0*sinf(th0), 4.0f, 0.0f,
                         dirX*(eyeCx + r1*cosf(th0)), eyeCy + ry1, r1*sinf(th0), 4.0f, 0.2f,

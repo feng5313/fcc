@@ -1,6 +1,9 @@
 @echo off
 cd /d "%~dp0"
 
+rem 设置控制台代码页为 UTF-8，确保所有中文输出（CMake/fcc）不乱码
+chcp 65001 >nul
+
 rem Usage: build.bat [Release|RelWithDebInfo|Debug|install]
 rem Default: RelWithDebInfo (optimized build with PDB for profiling)
 rem install: Release build + installer EXE + silent install to %%LOCALAPPDATA%%\fcc
@@ -151,12 +154,13 @@ exit /b 0
 
 echo.
 echo === Generate local shader cache ===
-if not exist "%BUILD_CONFIG%\shader_cache" mkdir "%BUILD_CONFIG%\shader_cache"
-"%BUILD_CONFIG%\fcc.exe" --gen-shader-cache "%CD%\%BUILD_CONFIG%\shader_cache"
+if exist "%BUILD_CONFIG%\.cache" rmdir /s /q "%BUILD_CONFIG%\.cache"
+mkdir "%BUILD_CONFIG%\.cache\shader_cache"
+"%BUILD_CONFIG%\fcc.exe" --gen-shader-cache "%CD%\%BUILD_CONFIG%\.cache\shader_cache"
 if errorlevel 1 (
     echo WARNING: shader cache generation failed
 ) else (
-    echo OK: %BUILD_CONFIG%\shader_cache
+    echo OK: %BUILD_CONFIG%\.cache\shader_cache
 )
 echo.
 if exist "%BUILD_CONFIG%\fcc.exe" (

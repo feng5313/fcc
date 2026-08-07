@@ -6,7 +6,7 @@
 // 系统等首次 program 创建耗时 (典型从 ~10ms/program → <1ms/program)。
 //
 // 缓存键: driver vendor + renderer + GLSL 源码 SHA1 → 唯一文件名
-// 缓存目录: 与 DX11 shader cache 同目录 (exe 旁 shader_cache/gl/), 启动期一次性确定
+// 缓存目录: 与 DX11 shader cache 同目录 (exe 旁 .cache\shader_cache\gl\), 启动期一次性确定
 //
 // 驱动若不支持 GL_ARB_get_program_binary, 自动回退到运行时编译 (无 cache)。
 // ============================================================================
@@ -20,7 +20,7 @@ namespace glShaderCache {
 /// 必须在持有 GL context 的线程调用 (通常在第一次 buildProgram 之前)。
 void init();
 
-/// 设置缓存读写目录 (相对/绝对均可)。未设置时使用默认 (exe旁 shader_cache/gl/)。
+/// 设置缓存读写目录 (相对/绝对均可)。未设置时使用默认 (exe旁 .cache\shader_cache\gl\)。
 void setCacheDir(const char* dir);
 
 /// 构建一个 program:

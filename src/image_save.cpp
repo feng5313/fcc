@@ -28,6 +28,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdarg>
+#include <string>
 #ifdef _WIN32
 #include <io.h>
 #include <fcntl.h>
@@ -48,6 +49,27 @@ void setCliOutput(void* fdOrHandle) {
     if (fd >= 0) s_cliFd = fd;
 }
 
+// 将 UTF-8 字符串转为系统 ANSI(ACP/GBK) 编码
+static std::string utf8ToAcp(const char* utf8, int len) {
+    if (len <= 0) return {};
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, len, nullptr, 0);
+    if (wlen <= 0) return std::string(utf8, len);
+    std::wstring w(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, utf8, len, w.data(), wlen);
+    int alen = WideCharToMultiByte(CP_ACP, 0, w.c_str(), wlen, nullptr, 0, nullptr, nullptr);
+    if (alen <= 0) return std::string(utf8, len);
+    std::string a(alen, 0);
+    WideCharToMultiByte(CP_ACP, 0, w.c_str(), wlen, a.data(), alen, nullptr, nullptr);
+    return a;
+}
+
+// stdout 是管道/磁盘（如 MSBuild POST_BUILD）时需转 GBK；是控制台时直接 UTF-8
+static bool shouldUseAcp() {
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!h || h == INVALID_HANDLE_VALUE) return false;
+    return GetFileType(h) != FILE_TYPE_CHAR;
+}
+
 void cliPrint(const char* fmt, ...) {
     char buf[4096];
     va_list args;
@@ -56,8 +78,15 @@ void cliPrint(const char* fmt, ...) {
     va_end(args);
     if (n <= 0) return;
     if (s_cliFd >= 0) {
+        // AttachConsole 路径：直接写 UTF-8（控制台已 chcp 65001）
         _write(s_cliFd, buf, (unsigned)n);
+    } else if (shouldUseAcp()) {
+        // 管道/磁盘（MSBuild POST_BUILD）：转 GBK
+        std::string acp = utf8ToAcp(buf, n);
+        fwrite(acp.data(), 1, acp.size(), stdout);
+        fflush(stdout);
     } else {
+        // 真实控制台（chcp 65001）：直接 UTF-8
         fwrite(buf, 1, (size_t)n, stdout);
         fflush(stdout);
     }
@@ -74,7 +103,6 @@ int consoleWrite(const char* data, int len) {
         WriteFile(h, data, (DWORD)len, &written, NULL);
         return (int)written;
     }
-    // Fallback: try CONOUT$ directly
     HANDLE hCon = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE,
                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                               OPEN_EXISTING, 0, nullptr);

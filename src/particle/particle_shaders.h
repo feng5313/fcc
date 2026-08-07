@@ -5826,26 +5826,11 @@ void main(){
        if(bodyA < 0.005) discard;
        vec3 eyeCol;
        if(vAtlasColor != 0) {
-        bool isBee=(isv==4),isBeetle=(isv==5),isDragon=(isv==6),isDamsel=(isv==7),isFantasy=(isv>=8);
-        if(isDragon||isDamsel) {
-         // 蜻蜓/豆娘: 巨大复眼, 鲜艳色+强高光
-         float eh = isDragon ? 130.0 : 200.0;
-         eyeCol = fshsl(eh/360.0, 0.90, 0.60);
-        } else if(isBee) eyeCol = vec3(0.30, 0.22, 0.12);
-        else if(isBeetle) eyeCol = vec3(0.10, 0.10, 0.08);
-        else if(isFantasy) {
-         float eh = mod(uTime*80.0 + vSeed*0.5, 360.0);
-         eyeCol = fshsl(eh/360.0, 0.9, 0.7);
-        } else eyeCol = vec3(0.20, 0.16, 0.12);
-        // 镜面高光 (增亮)
+        // 眼睛固定为黑色, 保留微弱高光
+        eyeCol = vec3(0.02, 0.02, 0.02);
         float eyeHi = pow(vRim, 0.4);
-        eyeCol += vec3(0.9, 0.92, 0.95) * eyeHi * 0.7;
-        // 小面晶体纹理 (复眼特征)
-        float facet = sin(vUV.y*80.0)*cos(vUV.y*53.0+0.3);
-        eyeCol *= 0.85 + facet * 0.15;
-        eyeCol *= (0.8 + vLight * 0.25);
-        // Rim光确保黑底可见
-        eyeCol += vec3(0.25, 0.22, 0.20) * vRim;
+        eyeCol += vec3(0.15, 0.15, 0.15) * eyeHi;
+        eyeCol *= (0.8 + vLight * 0.20);
        } else {
         eyeCol = vColor.rgb * (0.7 + vLight * 0.35);
        }

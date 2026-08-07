@@ -328,7 +328,9 @@ bool ParticleTextureManager::init() {
             char* slash = strrchr(exePath, '\\');
             if (slash) {
                 *slash = '\0';
-                std::string cachePath = std::string(exePath) + "\\particle_atlas.cache";
+                std::string cacheDir = std::string(exePath) + "\\.cache";
+                CreateDirectoryA(cacheDir.c_str(), nullptr);
+                std::string cachePath = cacheDir + "\\particle_atlas.cache";
                 if (forceRegen) {
                     // 构建模式: 物理删除旧cache文件, 强制全量重新生成
                     std::remove(cachePath.c_str());
@@ -1259,13 +1261,15 @@ void ParticleTextureManager::saveAtlasPNGs(const char* dir) const {
 
 void ParticleTextureManager::ensureWorleyCycleTex() {
     if (worleyCycleTex_) return;
-    // 尝试从exe目录加载cache
+    // 尝试从 exe\.cache 目录加载cache
     char exePath[MAX_PATH];
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
         char* slash = strrchr(exePath, '\\');
         if (slash) {
             *slash = '\0';
-            std::string cachePath = std::string(exePath) + "\\particle_worley.cache";
+            std::string cacheDir = std::string(exePath) + "\\.cache";
+            CreateDirectoryA(cacheDir.c_str(), nullptr);
+            std::string cachePath = cacheDir + "\\particle_worley.cache";
             if (loadWorleyCache(cachePath.c_str())) return;
         }
     }
@@ -1284,13 +1288,15 @@ void ParticleTextureManager::ensureWorleyCycleTex() {
 
 void ParticleTextureManager::ensurePerlinNormalTex() {
     if (perlinNormalTex_) return;
-    // 尝试从exe目录加载cache
+    // 尝试从 exe\.cache 目录加载cache
     char exePath[MAX_PATH];
     if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
         char* slash = strrchr(exePath, '\\');
         if (slash) {
             *slash = '\0';
-            std::string cachePath = std::string(exePath) + "\\particle_perlin.cache";
+            std::string cacheDir = std::string(exePath) + "\\.cache";
+            CreateDirectoryA(cacheDir.c_str(), nullptr);
+            std::string cachePath = cacheDir + "\\particle_perlin.cache";
             if (loadPerlinCache(cachePath.c_str())) return;
         }
     }

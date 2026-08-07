@@ -235,7 +235,7 @@ static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
     if(!MkDirR(dir))return false;
     for(int i=0;i<G_FC;i++)if(!Extract(hM,G_F[i],dir))return false;
     std::wstring exe=dir+L"\\fcc.exe";
-    if(o.sc){MkDirR(dir+L"\\shader_cache");RunCmd(exe,L"--gen-shader-cache \""+dir+L"\\shader_cache\"");}
+    if(o.sc){RmDirR(dir+L"\\.cache");MkDirR(dir+L"\\.cache\\shader_cache");RunCmd(exe,L"--gen-shader-cache \""+dir+L"\\.cache\\shader_cache\"");}
     if(o.as)RunCmd(exe,L"--associate_file_types");
     std::wstring ico=dir+L"\\fcc.ico",sm=StartMenuDir();MkDirR(sm);
     CleanOldShortcuts(); // overwrite install: drop old desktop/start-menu icons first
