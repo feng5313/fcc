@@ -296,6 +296,13 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
     em.glowB = glowB_;
     em.sfxVolume = fwSfxVolume_;
     em.fwMaxRandomKinds = fwMaxRandomKinds_;
+    // 菲涅耳/法线贴图 (per-emitter)
+    em.fresnelR = (fresnelMode_ >= 1) ? fresnelR_ : 0.0f;
+    em.fresnelG = (fresnelMode_ >= 1) ? fresnelG_ : 0.0f;
+    em.fresnelB = (fresnelMode_ >= 1) ? fresnelB_ : 0.0f;
+    em.fresnelStrength = (fresnelMode_ >= 1) ? fresnelStrength_ : 0.0f;
+    em.normalMapEnabled = normalMapEnabled_;
+    em.normalStrength = normalStrength_;
     if ((ParticleType)selectedType_ == ParticleType::Fire) {
       // 风感度 0~1 → 发射域 4~12 (与 VS 歪斜共用同一滑条)
       float wf = std::clamp(paramWindFactor_, 0.0f, 1.0f);
@@ -580,35 +587,49 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
 
-  // v46: 菲涅耳散射默认 — 落叶/花瓣/昆虫=默认开; 其他=关
-  // v47: 昆虫菲涅耳从 insects.ini 读取
-  {
-    ParticleType fpt = (ParticleType)typeIdx;
-    bool isFresnelType =
-        (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
-         fpt == ParticleType::Insect);
-    if (fpt == ParticleType::Insect) {
-      auto& ic = InsectConfigManager::instance().get(0); // 用variant0作为默认
-      fresnelMode_ = ic.fresnelEnabled ? 1 : 0;
-      fresnelR_ = ic.fresnelR;
-      fresnelG_ = ic.fresnelG;
-      fresnelB_ = ic.fresnelB;
-      fresnelStrength_ = ic.fresnelStrength;
-    } else {
-      fresnelMode_ = isFresnelType ? 1 : 0;
-      fresnelR_ = 0.529f;
-      fresnelG_ = 0.808f;
-      fresnelB_ = 0.922f;
-      fresnelStrength_ = 0.4f;
-    }
-    normalMapEnabled_ = true;
-    normalStrength_ = 0.3f;
-  }
+  // v46: 菲涅耳散射/法线贴图默认值
+  applyFresnelDefaults(typeIdx, 0);
 
   currentPreset_ = -1;
   active_ = true;
   pendingKillAll_ = true; // 清掉上一类型残留粒子
   rebuildCurrentSlotEmitter();
+}
+
+// 菲涅耳/法线贴图默认值恢复 (切换模型分类和恢复默认按钮共用)
+void ParticleUI::applyFresnelDefaults(int typeIdx, int texIdx) {
+  ParticleType fpt = (ParticleType)typeIdx;
+  // 昆虫指定变体: 从INI读取
+  if (fpt == ParticleType::Insect && texIdx > 0) {
+    auto& ic = InsectConfigManager::instance().get(texIdx - 1);
+    fresnelMode_ = ic.fresnelEnabled ? 1 : 0;
+    fresnelR_ = ic.fresnelR;
+    fresnelG_ = ic.fresnelG;
+    fresnelB_ = ic.fresnelB;
+    fresnelStrength_ = ic.fresnelStrength;
+  } else if (fpt == ParticleType::Insect) {
+    auto& ic = InsectConfigManager::instance().get(0);
+    fresnelMode_ = ic.fresnelEnabled ? 1 : 0;
+    fresnelR_ = ic.fresnelR;
+    fresnelG_ = ic.fresnelG;
+    fresnelB_ = ic.fresnelB;
+    fresnelStrength_ = ic.fresnelStrength;
+  } else {
+    bool isFresnelType =
+        (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
+         fpt == ParticleType::Insect);
+    fresnelMode_ = isFresnelType ? 1 : 0;
+    fresnelR_ = 0.529f;
+    fresnelG_ = 0.808f;
+    fresnelB_ = 0.922f;
+    fresnelStrength_ = 0.4f;
+  }
+  // 法线贴图默认: 有纹理细节的类型=开; 其他=关
+  normalMapEnabled_ =
+      (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
+       fpt == ParticleType::Insect || fpt == ParticleType::Fire ||
+       fpt == ParticleType::Steam || fpt == ParticleType::Smoke);
+  normalStrength_ = 0.3f;
 }
 
 // ============================================================================
@@ -992,18 +1013,14 @@ void ParticleUI::updateAndRender(float dt) {
 
   g_particleSystem->update(dt);
 
-  // v46: 菲涅耳散射 — 开=用用户颜色+强度, 关=关闭
-  {
-    if (fresnelMode_ >= 1) {
-      g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_,
-                                   fresnelStrength_);
-    } else {
-      g_particleSystem->setFresnel(0, 0, 0, 0);
-    }
+  // v46: 菲涅耳散射/法线贴图 — 每帧从面板值同步到所有emitter
+  // (per-emitter参数, 渲染时从emitter[0]读取uniform)
+  if (fresnelMode_ >= 1) {
+    g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
+  } else {
+    g_particleSystem->setFresnel(0, 0, 0, 0);
   }
-  // 法线贴图开关
   g_particleSystem->setNormalMapEnabled(normalMapEnabled_);
-  g_particleSystem->setNormalStrength(normalStrength_);
   g_particleSystem->setNormalStrength(normalStrength_);
   // v40: 公共方向光照 — 每帧同步到粒子系统
   g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
@@ -1366,7 +1383,7 @@ void ParticleUI::renderUI() {
     paramTexIdx_ = keepTex; // 禁止改回「随机」
     // 关闭自定义颜色开关, 恢复模型默认颜色
     useCustomColor_ = false;
-    // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引)
+    // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/菲涅耳)
     if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
       int isv = paramTexIdx_ - 1;
       const auto& ic = InsectConfigManager::instance().get(isv);
@@ -1378,31 +1395,17 @@ void ParticleUI::renderUI() {
       vfxB_ = ic.glow;
       vfxC_ = ic.mouseAttract;
       mouseAttract_ = vfxC_;
+      fresnelMode_ = ic.fresnelEnabled ? 1 : 0;
+      fresnelR_ = ic.fresnelR;
+      fresnelG_ = ic.fresnelG;
+      fresnelB_ = ic.fresnelB;
+      fresnelStrength_ = ic.fresnelStrength;
+      normalMapEnabled_ = true;
+      normalStrength_ = 0.3f;
     }
-    // 写回 emitter 纹理索引 (applyTypeDefaults 会清成随机)
-    if (!emitterIds_.empty() && g_particleSystem) {
-      int actualTex = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
-      for (int id : emitterIds_) {
-        if (id < 0 || id >= g_particleSystem->getEmitterCount())
-          continue;
-        EmitterConfig &em = g_particleSystem->getEmitter(id);
-        em.textureIndex = actualTex;
-        bool forceCC = false;
-        if ((ParticleType)selectedType_ == ParticleType::Insect && actualTex >= 0) {
-          forceCC = InsectConfigManager::instance().get(actualTex).colorEnabled;
-        }
-        if (actualTex < 0 || (!useCustomColor_ && !forceCC)) {
-          em.colorHue = -1.0f;
-          em.colorSaturation = -1.0f;
-          em.colorLightness = -1.0f;
-        } else {
-          em.colorHue = paramHue_;
-          em.colorSaturation = paramSaturation_;
-          em.colorLightness = paramLightness_;
-        }
-        em.colorAlpha = paramAlpha_;
-      }
-    }
+    // 全量同步面板参数到 emitter
+    pendingKillAll_ = true;
+    rebuildCurrentSlotEmitter();
     currentPreset_ = -1;
   }
   const char *typeNames[] = {
@@ -1616,80 +1619,38 @@ void ParticleUI::renderUI() {
           (paramTexIdx_ == 0) ? baseLabel : variantNames[paramTexIdx_ - 1];
       ImGui::SliderInt(TI(u8"模型分类", "##tex").c_str(), &paramTexIdx_, 0,
                        maxIdx, curName);
-      // 切换模型分类: 清场旧粒子 + 更新默认色/尺寸
+      // 切换模型分类: 与"恢复默认"按钮走完全相同的代码路径
       if (paramTexIdx_ != prevTexIdx) {
-        pendingKillAll_ = true;
-        // 关闭自定义颜色开关, 恢复模型默认颜色
+        const int keepType = selectedType_;
+        const int keepTex = paramTexIdx_;
+        applyTypeDefaults(keepType);
+        paramTexIdx_ = keepTex;
         useCustomColor_ = false;
-        if (paramTexIdx_ > 0) {
-          TypeParams tp = getDefaultParams((ParticleType)selectedType_);
-          paramSize_ = tp.sizeBase;
-          switch ((ParticleType)selectedType_) {
-          case ParticleType::Leaf:
-            paramHue_ = 90;
-            paramLightness_ = 0.45f;
-            paramSaturation_ = 0.7f;
-            break;
-          case ParticleType::Petal: {
-            getPetalClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_,
-                                 paramLightness_);
-            break;
-          }
-          case ParticleType::Steam: {
-            getSteamClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_,
-                                 paramLightness_);
-            break;
-          }
-          case ParticleType::Smoke: {
-            getSmokeClassicColor(paramTexIdx_ - 1, paramHue_, paramSaturation_,
-                                 paramLightness_);
-            break;
-          }
-          case ParticleType::Firework: {
-            getFireworkClassicColor(paramTexIdx_ - 1, paramHue_,
-                                    paramSaturation_, paramLightness_);
-            break;
-          }
-          case ParticleType::Insect: {
-            int isv = paramTexIdx_ - 1;
-            auto& icfg = InsectConfigManager::instance();
-            const auto& ic = icfg.get(isv);
-            // 默认颜色从INI读取
-            paramHue_ = ic.colorHue;
-            paramSaturation_ = ic.colorSat;
-            paramLightness_ = ic.colorLit;
-            // 默认大小从INI读取 (每变体独立)
-            paramSize_ = ic.sizeBase;
-            // 翅膀频率/发光强度从INI读取
-            vfxA_ = ic.wingFreq;
-            vfxB_ = ic.glow;
-            // 鼠标吸引从INI读取
-            vfxC_ = ic.mouseAttract;
-            mouseAttract_ = vfxC_;
-            break;
-          }
-          default:
-            getParticleClassicColor((ParticleType)selectedType_, paramHue_,
-                                    paramSaturation_, paramLightness_);
-            break;
-          }
+        // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/菲涅耳)
+        if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
+          int isv = paramTexIdx_ - 1;
+          const auto& ic = InsectConfigManager::instance().get(isv);
+          paramHue_ = ic.colorHue;
+          paramSaturation_ = ic.colorSat;
+          paramLightness_ = ic.colorLit;
+          paramSize_ = ic.sizeBase;
+          vfxA_ = ic.wingFreq;
+          vfxB_ = ic.glow;
+          vfxC_ = ic.mouseAttract;
+          mouseAttract_ = vfxC_;
+          fresnelMode_ = ic.fresnelEnabled ? 1 : 0;
+          fresnelR_ = ic.fresnelR;
+          fresnelG_ = ic.fresnelG;
+          fresnelB_ = ic.fresnelB;
+          fresnelStrength_ = ic.fresnelStrength;
+          normalMapEnabled_ = true;
+          normalStrength_ = 0.3f;
         }
-      }
-      int actualTexIdx = (paramTexIdx_ == 0) ? -1 : paramTexIdx_ - 1;
-      for (int id : emitterIds_) {
-        if (!g_particleSystem)
-          break;
-        EmitterConfig &em = g_particleSystem->getEmitter(id);
-        em.textureIndex = actualTexIdx;
-        if (actualTexIdx < 0 || !useCustomColor_) {
-          em.colorHue = -1.0f;
-          em.colorSaturation = -1.0f;
-          em.colorLightness = -1.0f;
-        } else {
-          em.colorHue = paramHue_;
-          em.colorSaturation = paramSaturation_;
-          em.colorLightness = paramLightness_;
-        }
+        pendingKillAll_ = true;
+        rebuildCurrentSlotEmitter();
+        currentPreset_ = -1;
+        dbgPrint("[texswitch] type=%d tex=%d fresnelMode=%d fresnelR=%.3f G=%.3f B=%.3f S=%.3f normalMap=%d normalStr=%.3f\n",
+                 keepType, keepTex, fresnelMode_, fresnelR_, fresnelG_, fresnelB_, fresnelStrength_, normalMapEnabled_, normalStrength_);
       }
     }
     // 重力=9.8统一常量, 不可调 — 物理行为由质量决定
@@ -2230,6 +2191,12 @@ void ParticleUI::renderUI() {
         em.glowB = glowB_;
         em.sfxVolume = fwSfxVolume_;
         em.fwMaxRandomKinds = fwMaxRandomKinds_;
+        em.fresnelR = (fresnelMode_ >= 1) ? fresnelR_ : 0.0f;
+        em.fresnelG = (fresnelMode_ >= 1) ? fresnelG_ : 0.0f;
+        em.fresnelB = (fresnelMode_ >= 1) ? fresnelB_ : 0.0f;
+        em.fresnelStrength = (fresnelMode_ >= 1) ? fresnelStrength_ : 0.0f;
+        em.normalMapEnabled = normalMapEnabled_;
+        em.normalStrength = normalStrength_;
         if ((ParticleType)selectedType_ == ParticleType::Fire) {
           float wf = std::clamp(paramWindFactor_, 0.0f, 1.0f);
           float sep = 4.0f * (1.0f + 2.0f * wf);
@@ -2969,6 +2936,13 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   e.glowB = s.glowB;
   e.sfxVolume = std::clamp(s.fwSfxVolume, 0.0f, 1.0f);
   e.fwMaxRandomKinds = std::clamp(s.fwMaxRandomKinds, 1, 10);
+  // 菲涅耳/法线贴图 (per-emitter)
+  e.fresnelR = (s.fresnelMode >= 1) ? s.fresnelR : 0.0f;
+  e.fresnelG = (s.fresnelMode >= 1) ? s.fresnelG : 0.0f;
+  e.fresnelB = (s.fresnelMode >= 1) ? s.fresnelB : 0.0f;
+  e.fresnelStrength = (s.fresnelMode >= 1) ? s.fresnelStrength : 0.0f;
+  e.normalMapEnabled = s.normalMapEnabled;
+  e.normalStrength = s.normalStrength;
   e.lifeOverride = s.paramLife;
   e.speedOverride = s.paramSpeed;
   e.massOverride = s.paramMass;

@@ -201,6 +201,12 @@ struct EmitterConfig {
     float sfxVolume = 1.0f;
     // 烟花随机模型: 同时存在的模型种类上限 (1~10)
     int fwMaxRandomKinds = 3;
+    // 菲涅耳散射 (per-emitter: xyz=颜色, w=强度, 0=关)
+    float fresnelR = 0.0f, fresnelG = 0.0f, fresnelB = 0.0f;
+    float fresnelStrength = 0.0f; // 0=关闭
+    // 法线贴图 (per-emitter)
+    bool normalMapEnabled = true;
+    float normalStrength = 0.3f;
 };
 
 // ============================================================================
@@ -376,12 +382,16 @@ public:
     float envAmbientG() const { return envAmbientG_; }
     float envAmbientB() const { return envAmbientB_; }
 
-    // v37: 各向异性菲涅耳散射 (xyz=颜色, strength=强度, 0=关)
+    // v37: 各向异性菲涅耳散射 (per-emitter, 写入所有emitter)
     void setFresnel(float r, float g, float b, float strength) {
-        fresnelR_ = r; fresnelG_ = g; fresnelB_ = b; fresnelStrength_ = strength;
+        for (auto& em : emitters_) { em.fresnelR = r; em.fresnelG = g; em.fresnelB = b; em.fresnelStrength = strength; }
     }
-    void setNormalMapEnabled(bool e) { normalMapEnabled_ = e; }
-    void setNormalStrength(float s) { normalStrength_ = s; }
+    void setNormalMapEnabled(bool e) {
+        for (auto& em : emitters_) em.normalMapEnabled = e;
+    }
+    void setNormalStrength(float s) {
+        for (auto& em : emitters_) em.normalStrength = s;
+    }
     void setDebugMode(int m) { debugMode_ = m; }
 
     // === auto-test 专用: 覆盖 typeVfx (在 injectSingleParticle 之后、renderOnly 之前调用) ===
@@ -525,11 +535,6 @@ private:
     uint32_t drawTypeMask_ = 0xFFFFFFFFu;
     int testSeed_ = -1; // auto-test固定种子: -1=随机, >=0=固定
 
-    // v37: 各向异性菲涅耳散射参数 (由UI设置, 渲染时上传到shader)
-    float fresnelR_ = 0.0f, fresnelG_ = 0.0f, fresnelB_ = 0.0f;
-    float fresnelStrength_ = 0.0f; // 0=关闭
-    bool normalMapEnabled_ = true; // 法线贴图开关
-    float normalStrength_ = 0.3f; // 法线贴图强度 (0~1, 默认0.3)
     // v50: 全局环境光颜色(图片平均色) + 环境光系数
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
     float envAmbientCoef_ = 0.8f;

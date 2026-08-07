@@ -1983,14 +1983,17 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
         loc = myGetUniformLocation(meshProgram_, "uPerlinNormalTex");
         if (loc >= 0) myUniform1i(loc, 4);
-        // v37: 菲涅耳散射参数
-        loc = myGetUniformLocation(meshProgram_, "uFresnel");
-        if (loc >= 0) { float fv[4]={fresnelR_,fresnelG_,fresnelB_,fresnelStrength_}; myUniform4fv(loc, 1, fv); }
-        // 法线贴图开关
-        loc = myGetUniformLocation(meshProgram_, "uUseNormalMap");
-        if (loc >= 0) myUniform1i(loc, normalMapEnabled_ ? 1 : 0);
-        loc = myGetUniformLocation(meshProgram_, "uNormalStrength");
-        if (loc >= 0) myUniform1f(loc, normalStrength_);
+        // v37: 菲涅耳散射参数 (从第一个emitter读取)
+        {
+          float fR=0, fG=0, fB=0, fS=0; bool nme=true; float nS=0.3f;
+          if (!emitters_.empty()) { const auto& e0=emitters_[0]; fR=e0.fresnelR; fG=e0.fresnelG; fB=e0.fresnelB; fS=e0.fresnelStrength; nme=e0.normalMapEnabled; nS=e0.normalStrength; }
+          loc = myGetUniformLocation(meshProgram_, "uFresnel");
+          if (loc >= 0) { float fv[4]={fR,fG,fB,fS}; myUniform4fv(loc, 1, fv); }
+          loc = myGetUniformLocation(meshProgram_, "uUseNormalMap");
+          if (loc >= 0) myUniform1i(loc, nme ? 1 : 0);
+          loc = myGetUniformLocation(meshProgram_, "uNormalStrength");
+          if (loc >= 0) myUniform1f(loc, nS);
+        }
         glActiveTexture(GL_TEXTURE0);
 
         myBindVertexArray(gpu_->dummyVAO);
@@ -2333,17 +2336,17 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1i(loc, 3);
         // Perlin法线贴图纹理 (TEXTURE4)
         glActiveTexture(GL_TEXTURE0 + 4);
-        glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
-        loc = myGetUniformLocation(meshProgram_, "uPerlinNormalTex");
-        if (loc >= 0) myUniform1i(loc, 4);
-        // v37: 菲涅耳散射参数
-        loc = myGetUniformLocation(meshProgram_, "uFresnel");
-        if (loc >= 0) { float fv[4]={fresnelR_,fresnelG_,fresnelB_,fresnelStrength_}; myUniform4fv(loc, 1, fv); }
-        // 法线贴图开关
-        loc = myGetUniformLocation(meshProgram_, "uUseNormalMap");
-        if (loc >= 0) myUniform1i(loc, normalMapEnabled_ ? 1 : 0);
-        loc = myGetUniformLocation(meshProgram_, "uNormalStrength");
-        if (loc >= 0) myUniform1f(loc, normalStrength_);
+        // v37: 菲涅耳散射参数 (从第一个emitter读取)
+        {
+          float fR=0, fG=0, fB=0, fS=0; bool nme=true; float nS=0.3f;
+          if (!emitters_.empty()) { const auto& e0=emitters_[0]; fR=e0.fresnelR; fG=e0.fresnelG; fB=e0.fresnelB; fS=e0.fresnelStrength; nme=e0.normalMapEnabled; nS=e0.normalStrength; }
+          loc = myGetUniformLocation(meshProgram_, "uFresnel");
+          if (loc >= 0) { float fv[4]={fR,fG,fB,fS}; myUniform4fv(loc, 1, fv); }
+          loc = myGetUniformLocation(meshProgram_, "uUseNormalMap");
+          if (loc >= 0) myUniform1i(loc, nme ? 1 : 0);
+          loc = myGetUniformLocation(meshProgram_, "uNormalStrength");
+          if (loc >= 0) myUniform1f(loc, nS);
+        }
         loc = myGetUniformLocation(meshProgram_, "uDebugMode");
         if (loc >= 0) myUniform1i(loc, debugMode_);
         glActiveTexture(GL_TEXTURE0);

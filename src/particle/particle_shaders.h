@@ -533,8 +533,17 @@ void main(){
             accel += seekDir * seekForce * distFactor * massInv;
         }
 
-        // === 翅膀拍动升力 (所有物种, 系数不同) ===
-        float flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * flapLiftCoef * massInv;
+        // === 翅膀拍动升力 ===
+        // 蝶类(0-3,8,9): 高频sin产生浮动颠簸效果 (蝴蝶特有飞行姿态)
+        // 其他物种(蜜蜂/甲虫/蜻蜓/豆娘): 常数升力, 平稳飞行不颠簸
+        // 原因: 非蝶类wingFreq高(甲虫20Hz/蜜蜂30Hz), sin在60fps下严重走样
+        //   导致力在帧间剧烈跳变→整个昆虫(含鞘翅)高频抖动
+        float flapLift;
+        if(isv <= 3 || isv >= 8){
+            flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * flapLiftCoef * massInv;
+        } else {
+            flapLift = flapLiftCoef * massInv * 0.5;  // 常数平均升力, 无振荡
+        }
         accel.y += flapLift;
 
         // === 悬停倾向 (蜻蜓/豆娘) ===
