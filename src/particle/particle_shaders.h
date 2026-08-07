@@ -3199,8 +3199,8 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         // 非对称beat: 下扇猛烈(power stroke), 上扇优雅(recovery)
         float sinPhase = sin(uTime * wingFreq + phase);
         float flap01;
-        if(isv == 4 || isv == 6 || isv == 7 || isv <= 3 || isv >= 8){
-            // 所有昆虫: 线性映射, 以展平为基准对称振动
+        if(isv == 4 || isv == 6 || isv == 7){
+            // 蜜蜂/蜻蜓/豆娘: 线性映射, 以展平为基准对称振动
             flap01 = sinPhase * 0.5 + 0.5;
         } else {
             // 更强非对称: pow(x, 0.45) — 更猛烈下扇
@@ -3250,12 +3250,11 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
                     flapRange = 0.34f; flapMin = -0.07f;
                     flap01 = 0.28 + sin(uTime * 2.0 + phase) * 0.06;
                 } else {
-                    // 炫彩蝶: 展平基准振动 (消除90°折角)
-                    flapRange = 0.60f; flapMin = -0.18f;
+                    // 正式飞行: 大幅扇翅 (原逻辑)
+                    flapRange = 1.5f; flapMin = -0.25f;
                 }
             } else {
-                // 蝶类: 展平基准振动, 中等振幅 (消除90°折角!)
-                flapRange = 0.60f; flapMin = -0.18f;
+                flapRange = 1.5f; flapMin = -0.25f;  // 蝶类: -14°~+72° (大幅扇翅)
             }
             // 蜻蜓/豆娘后翅: 与前翅反相振动(更真实的飞行姿态)
             if((isv == 6 || isv == 7) && isHind){
@@ -3457,10 +3456,9 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         // 炫彩蝶展示模式: 头不抬起, 俯视正对(头向上翅膀展平)
         if(isv == 8 && uInsectDisplayMode > 0.5){
             pitchH += 0.0;  // 展示: 头正对相机
-        } else if(isv <= 3 || isv == 8 || isv == 9){
-            pitchH += 0.35f;  // 蝶类: +20° 轻微抬头 (原45°导致翅膀90°折角)
+        } else if(isv != 6 && isv != 7){
+            pitchH += 0.7854;  // +45°: 头朝上
         }
-        // 蜜蜂(4)/甲虫(5)/蜻蜓(6)/豆娘(7): 不加偏置, 身体水平
         // 限制俯仰范围: ±60°(防止翻转)
         pitchH = clamp(pitchH, -1.0472, 1.0472);
         float pca = cos(pitchH), psa = sin(pitchH);

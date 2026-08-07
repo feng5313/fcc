@@ -117,6 +117,13 @@ static PFN_DEPTHFUNC       myDepthFunc = nullptr;
 static PFN_GETUNIFORMLOCATION myGetUniformLocation = nullptr;
 static PFN_UNIFORM4FV       myUniform4fv = nullptr;
 
+#ifndef GL_INTERLEAVED_ATTRIBS
+#define GL_INTERLEAVED_ATTRIBS 0x8C8C
+#endif
+#ifndef GL_RASTERIZER_DISCARD
+#define GL_RASTERIZER_DISCARD 0x8C89
+#endif
+
 // FBO (鍏ㄥ浘姘存尝楂樺害鍦?ping-pong)
 typedef void (*PFN_GENFRAMEBUFFERS)(GLsizei, GLuint*);
 typedef void (*PFN_DELETEFRAMEBUFFERS)(GLsizei, const GLuint*);
@@ -2020,7 +2027,125 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 // uCurrentType=-1: shader按粒子自身type选择mesh范围
                 loc = myGetUniformLocation(meshProgram_, "uCurrentType");
                 myUniform1i(loc, -1);
-                myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
+                {
+                    // === 导出正式渲染的VS输出顶点 (一次) ===
+                    static bool s_tfDone = false;
+                    static GLuint tfProgram = 0, tfBuffer = 0;
+                    static bool tfFailed = false;
+                    const char* TF_PATH = "D:\\work\\fcc\\.peng\\insect\\temp\\tf_vertices.txt";
+                    const char* TF_DBG = "D:\\work\\fcc\\.peng\\insect\\temp\\tf_debug.txt";
+                    if (!s_tfDone && !tfFailed) {
+                        s_tfDone = true;
+                        FILE* dbg = fopen(TF_DBG, "w");
+                        if (dbg) fprintf(dbg, "TF start: maxDraw=%d instances=%d screen=%dx%d\n", maxDraw, renderInstanceCount_, screenW_, screenH_);
+                        typedef void (*PFNGLTRANSFORMFEEDBACKVARYINGSX)(GLuint, GLsizei, const char* const*, GLenum);
+                        typedef void (*PFNGLBEGINTRANSFORMFEEDBACKX)(GLenum);
+                        typedef void (*PFNGLENDTRANSFORMFEEDBACKX)(void);
+                        typedef void (*PFNGLBINDBUFFERBASEX)(GLenum, GLuint, GLuint);
+                        typedef void (*PFNGLBUFFERDATAX)(GLenum, GLsizeiptr, const void*, GLenum);
+                        typedef void* (*PFNGLMAPBUFFERRANGEX)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
+                        typedef GLboolean (*PFNGLUNMAPBUFFERX)(GLenum);
+                        typedef void (*PFNGLGENBUFFERSX)(GLsizei, GLuint*);
+                        typedef void (*PFNGLBINDBUFFERX)(GLenum, GLuint);
+                        static auto pTFVaryings = (PFNGLTRANSFORMFEEDBACKVARYINGSX)glfwGetProcAddress("glTransformFeedbackVaryings");
+                        static auto pBeginTF = (PFNGLBEGINTRANSFORMFEEDBACKX)glfwGetProcAddress("glBeginTransformFeedback");
+                        static auto pEndTF = (PFNGLENDTRANSFORMFEEDBACKX)glfwGetProcAddress("glEndTransformFeedback");
+                        static auto pBindBaseX = (PFNGLBINDBUFFERBASEX)glfwGetProcAddress("glBindBufferBase");
+                        static auto pBufferDataX = (PFNGLBUFFERDATAX)glfwGetProcAddress("glBufferData");
+                        static auto pMapRange = (PFNGLMAPBUFFERRANGEX)glfwGetProcAddress("glMapBufferRange");
+                        static auto pUnmapX = (PFNGLUNMAPBUFFERX)glfwGetProcAddress("glUnmapBuffer");
+                        static auto pGenBufX = (PFNGLGENBUFFERSX)glfwGetProcAddress("glGenBuffers");
+                        static auto pBindBufX = (PFNGLBINDBUFFERX)glfwGetProcAddress("glBindBuffer");
+                        if (dbg) fprintf(dbg, "funcs: tfVary=%d begin=%d end=%d bindBase=%d bufData=%d mapRange=%d unmap=%d genBuf=%d bindBuf=%d\n",
+                            pTFVaryings?1:0, pBeginTF?1:0, pEndTF?1:0, pBindBaseX?1:0, pBufferDataX?1:0, pMapRange?1:0, pUnmapX?1:0, pGenBufX?1:0, pBindBufX?1:0);
+                        if (pTFVaryings && pBeginTF && pEndTF && pBindBaseX && pBufferDataX && pMapRange && pUnmapX && pGenBufX && pBindBufX) {
+                            if (!tfProgram) {
+                                tfProgram = glCreateProgram();
+                                GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+                                glShaderSource(vs, 1, &kVS_ParticleMesh, nullptr);
+                                glCompileShader(vs);
+                                GLint cOk = GL_FALSE;
+                                glGetShaderiv(vs, GL_COMPILE_STATUS, &cOk);
+                                if (dbg) fprintf(dbg, "VS compile: %d\n", (int)cOk);
+                                glAttachShader(tfProgram, vs);
+                                const char* varyings[] = {"gl_Position"};
+                                pTFVaryings(tfProgram, 1, varyings, GL_INTERLEAVED_ATTRIBS);
+                                glLinkProgram(tfProgram);
+                                glDeleteShader(vs);
+                                GLint linkOk = GL_FALSE;
+                                glGetProgramiv(tfProgram, GL_LINK_STATUS, &linkOk);
+                                if (dbg) fprintf(dbg, "TF link: %d\n", (int)linkOk);
+                                if (!linkOk) {
+                                    char log[2048]; glGetProgramInfoLog(tfProgram, sizeof(log), nullptr, log);
+                                    if (dbg) fprintf(dbg, "TF LINK FAILED: %s\n", log);
+                                    tfFailed = true; tfProgram = 0;
+                                }
+                            }
+                            if (tfProgram) {
+                                if (!tfBuffer) pGenBufX(1, &tfBuffer);
+                                int maxVerts = maxDraw * renderInstanceCount_;
+                                if (dbg) fprintf(dbg, "maxVerts=%d\n", maxVerts);
+                                pBindBufX(0x8892, tfBuffer);
+                                pBufferDataX(0x8892, (GLsizeiptr)(maxVerts * 4 * sizeof(float)), nullptr, 0x88E5);
+                                pBindBufX(0x8892, 0);
+                                // 设置TF program的uniforms
+                                glUseProgram(tfProgram);
+                                GLint tloc;
+                                tloc = myGetUniformLocation(tfProgram, "uScreenSize"); if (tloc>=0) myUniform2f(tloc, (float)screenW_, (float)screenH_);
+                                tloc = myGetUniformLocation(tfProgram, "uTextureAtlas"); if (tloc>=0) myUniform1i(tloc, 0);
+                                tloc = myGetUniformLocation(tfProgram, "uAtlasCount"); if (tloc>=0) myUniform1i(tloc, atlasCount_>0?atlasCount_:1);
+                                tloc = myGetUniformLocation(tfProgram, "uAtlasUVs[0]"); if (tloc>=0 && atlasCount_>0) myUniform4fv(tloc, atlasCount_, atlasUVs_);
+                                tloc = myGetUniformLocation(tfProgram, "uTime"); if (tloc>=0) myUniform1f(tloc, env_.time);
+                                tloc = myGetUniformLocation(tfProgram, "uViewAngle"); if (tloc>=0) myUniform1f(tloc, viewAngle_);
+                                tloc = myGetUniformLocation(tfProgram, "uInsectDisplayMode"); if (tloc>=0) myUniform1f(tloc, insectDisplayMode_);
+                                tloc = myGetUniformLocation(tfProgram, "uTypeVfx[0]"); if (tloc>=0) myUniform4fv(tloc, (int)ParticleType::Count, &typeVfx_[0][0]);
+                                tloc = myGetUniformLocation(tfProgram, "uCurrentType"); if (tloc>=0) myUniform1i(tloc, -1);
+                                // 绑定SSBO 4/5 (mesh顶点数据)
+                                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, meshVertSSBO_);
+                                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, meshInfoSSBO_);
+                                if (dbg) fprintf(dbg, "begin TF draw...\n");
+                                glEnable(GL_RASTERIZER_DISCARD);
+                                pBindBaseX(0x8C8A, 0, tfBuffer);
+                                pBeginTF(0x0004);
+                                myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
+                                pEndTF();
+                                glDisable(GL_RASTERIZER_DISCARD);
+                                if (dbg) fprintf(dbg, "TF draw done, mapping...\n");
+                                // 恢复meshProgram_绑定
+                                glUseProgram(meshProgram_);
+                                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, meshVertSSBO_);
+                                myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, meshInfoSSBO_);
+                                // 读取TF数据并写入文件
+                                int totalVerts = maxDraw * renderInstanceCount_;
+                                float* tfData = (float*)pMapRange(0x8C8A, 0, (GLsizeiptr)(totalVerts * 4 * sizeof(float)), 0x0001);
+                                if (dbg) fprintf(dbg, "mapRange: %s\n", tfData ? "OK" : "NULL");
+                                if (tfData) {
+                                    FILE* tfp = fopen(TF_PATH, "w");
+                                    if (tfp) {
+                                        fprintf(tfp, "=== TF: maxDraw=%d instances=%d totalVerts=%d ===\n", maxDraw, renderInstanceCount_, totalVerts);
+                                        int written = 0;
+                                        for (int vi = 0; vi < totalVerts && written < 40000; vi++) {
+                                            float x = tfData[vi*4], y = tfData[vi*4+1], z = tfData[vi*4+2], w = tfData[vi*4+3];
+                                            if (w > 0.01f && fabsf(x) < 100000.0f && fabsf(y) < 100000.0f) {
+                                                fprintf(tfp, "vtx[%d]: pos=(%.4f, %.4f, %.4f, %.4f)\n", vi, x, y, z, w);
+                                                written++;
+                                            }
+                                        }
+                                        fprintf(tfp, "total written: %d\n", written);
+                                        fclose(tfp);
+                                        if (dbg) fprintf(dbg, "written %d verts\n", written);
+                                    }
+                                    pUnmapX(0x8C8A);
+                                }
+                                pBindBaseX(0x8C8A, 0, 0);
+                            }
+                        } else {
+                            tfFailed = true;
+                            if (dbg) fprintf(dbg, "TF FUNCTIONS UNAVAILABLE\n");
+                        }
+                        if (dbg) { fprintf(dbg, "TF end\n"); fclose(dbg); }
+                    }
+                }
             }
         }
         // 闂數宸叉敼 CS 閾惧紡 billboard, 涓嶅啀鐢讳綋绉?mesh 鐧界洅
@@ -2368,6 +2493,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
                 myUniform1i(loc, curType);
                 dbgPrint("[renderOnly] mesh draw: curType=%d maxDraw=%d instances=%d screenW=%d screenH=%d\n",
                          curType, maxDraw, renderInstanceCount_, screenW_, screenH_);
+
+
                 myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
             } else {
                 dbgPrint("[renderOnly] mesh draw SKIPPED: maxDraw=0 curType=%d meshCounts[%d]=%d\n",
