@@ -43,6 +43,12 @@ public:
     bool isLoaded() const;
     void reset();
 
+    /// 获取所有帧的 RGBA 数据指针（用于格式转换）
+    /// 返回帧数；outFrames 填充每帧指针，outDelays 填充每帧延迟(ms)
+    /// 指针在 unload 前有效
+    int getAllFrames(std::vector<const uint8_t*>& outFrames,
+                     std::vector<int>& outDelays) const;
+
     struct Impl;
 private:
     std::unique_ptr<Impl> m_impl;
