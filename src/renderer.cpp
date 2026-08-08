@@ -176,6 +176,31 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
+    // 编辑器模式: 先渲染棋盘格底纹(透过透明像素可见)
+    if (editor::isEditorActive()) {
+        static render::TexHandle s_checkerTex = render::INVALID_TEX;
+        static const int checkerSize = 32; // 棋盘格每格像素大小
+        if (s_checkerTex == render::INVALID_TEX && render::g_backend) {
+            // 创建128x128棋盘格纹理 (4x4格, 每格32px)
+            const int texW = 128, texH = 128;
+            uint8_t pixels[texW * texH * 4];
+            for (int y = 0; y < texH; y++) {
+                for (int x = 0; x < texW; x++) {
+                    bool light = ((x / checkerSize + y / checkerSize) % 2) == 0;
+                    uint8_t v = light ? 200 : 150;
+                    int idx = (y * texW + x) * 4;
+                    pixels[idx] = v; pixels[idx+1] = v; pixels[idx+2] = v; pixels[idx+3] = 255;
+                }
+            }
+            s_checkerTex = render::g_backend->createTexture(pixels, texW, texH);
+        }
+        if (s_checkerTex != render::INVALID_TEX) {
+            render::g_backend->setForceOpaque(true);
+            render::g_backend->renderMesh(g_mesh, s_checkerTex, mvp, 1.0f, 0, 0, 0);
+            render::g_backend->setForceOpaque(false);
+        }
+    }
+
     render::g_backend->renderMesh(g_mesh, tex, mvp, 1.0f,
                           shadowPadX, shadowPadY,
                           g_config.shadowEnabled ? g_config.shadowOpacity : 0.0f);
