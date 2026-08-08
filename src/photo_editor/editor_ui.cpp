@@ -184,7 +184,7 @@ enum EdIcon{EDI_Brush,EDI_Eraser,EDI_Fill,EDI_Gradient,EDI_Text,EDI_Picker,EDI_S
     EDI_LayerUp,EDI_LayerDown,EDI_MergeDown,EDI_Delete,EDI_AddLayer,EDI_Duplicate,
     EDI_Visible,EDI_Hidden,EDI_Edit,EDI_FgColor,EDI_BgColor,
     // 面板功能图标
-    EDI_Adjust,EDI_Filter,EDI_Canvas,EDI_AI,EDI_Undo,EDI_Redo};
+    EDI_Adjust,EDI_Filter,EDI_Canvas,EDI_AI,EDI_Undo,EDI_Redo,EDI_PlaceText};
 static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     float cx=c.x,cy=c.y;
     auto P=[&](float sx,float sy)->ImVec2{return{cx+(sx-12)/12*s,cy+(sy-12)/12*s};};
@@ -250,6 +250,9 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         float r=s*0.3f;dl->PathArcTo({cx-r*0.3f,cy},r,0.7f,2.4f,12);dl->PathStroke(col,0,s*0.1f);
         dl->AddTriangleFilled({cx+r*0.6f,cy-r*0.1f},{cx+r*0.9f,cy+r*0.3f},{cx+r*0.3f,cy+r*0.3f},col);
         break;}
+    case EDI_PlaceText:{ // T + 向下箭头 (放置文字)
+        dl->AddLine(P(5,6),P(19,6),col,tk*1.3f);dl->AddLine(P(12,6),P(12,14),col,tk*1.3f);
+        dl->AddLine(P(9,17),P(12,21),col,tk);dl->AddLine(P(12,21),P(15,17),col,tk);break;}
     }
 }
 static bool toolBtn(Tool tool,EdIcon icon,const char* tip){
@@ -433,7 +436,7 @@ static void renderLeftPanel(){
         {char buf[256];strncpy(buf,ctx.textParams.text.c_str(),255);buf[255]=0;if(ImGui::InputText("##ti",buf,256))ctx.textParams.text=buf;}
         ImGui::Text("%s",_("字号"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##fs",&ctx.textParams.fontSize,8,200);
         ImGui::Text("%s",_("颜色"));colorEdit("##tc",ctx.textParams.color);
-        if(ImGui::Button(_("放置文字"),ImVec2(-1,28)))s_text.placing=true;break;
+        if(iconBtn(EDI_PlaceText,_("放置文字"),28.f))s_text.placing=true;break;
     case Tool::SelectMagic:
         ImGui::Text("%s",_("魔术棒"));ImGui::Separator();
         ImGui::Text("%s",_("容差"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##mt",&ctx.magicWand.tolerance,0,255);
@@ -537,7 +540,13 @@ static void renderRightPanel(){
             // 未选中: 显示图层名称, 点击切换选中
             char btnLabel[128];
             snprintf(btnLabel,sizeof(btnLabel),"%s##ly%d",layer->name.c_str(),i);
-            if(ImGui::Button(btnLabel,ImVec2(-1,0)))ctx.activeLayerIdx=i;
+            // 未选中: 显示图层名称, 点击切换选中 (使用图标+文字行)
+            // 用Selectable样式替代Button, 更贴合Photoshop风格
+            bool dummy=false;
+            ImGui::PushStyleColor(ImGuiCol_Header,IM_COL32(0,0,0,0));
+            ImGui::Selectable(btnLabel,&dummy,ImGuiSelectableFlags_None,ImVec2(-1,0));
+            ImGui::PopStyleColor();
+            if(ImGui::IsItemClicked())ctx.activeLayerIdx=i;
         }
         // 绘制选中高亮边框 (覆盖整行)
         float rowH2=thumbSize+4;
