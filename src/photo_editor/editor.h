@@ -73,6 +73,7 @@ struct Layer {
     int blendMode = BlendNormal;
     float offsetX = 0, offsetY = 0;
     float rotation = 0;  // 旋转角度(度), 顺时针
+    float scaleX = 1.0f, scaleY = 1.0f;  // 图层缩放
 
     Layer() = default;
     Layer(const std::string& n, int width, int height);

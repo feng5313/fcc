@@ -16,6 +16,7 @@ struct Snapshot {
         bool visible=true; float opacity=1.f; int blendMode=0;
         float offsetX=0,offsetY=0;
         float rotation=0;
+        float scaleX=1.f,scaleY=1.f;
     };
     std::vector<LayerSnap> layers;
     int activeLayerIdx=0, canvasW=0, canvasH=0;

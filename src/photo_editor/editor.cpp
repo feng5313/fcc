@@ -69,7 +69,7 @@ std::unique_ptr<Layer> Layer::clone() const {
     std::memcpy(c->pixels.data(), pixels.data(), pixels.size());
     c->visible = visible; c->opacity = opacity;
     c->blendMode = blendMode; c->offsetX = offsetX; c->offsetY = offsetY;
-    c->rotation = rotation;
+    c->rotation = rotation; c->scaleX = scaleX; c->scaleY = scaleY;
     return c;
 }
 
@@ -90,14 +90,17 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
         float rotRad = rotDeg * 3.14159265358979f / 180.f;
         float cosR = std::cos(rotRad), sinR = std::sin(rotRad);
         bool hasRotation = std::abs(rotDeg) > 0.01f;
+        bool hasScale = std::abs(layer->scaleX - 1.f) > 0.01f || std::abs(layer->scaleY - 1.f) > 0.01f;
+        bool hasTransform = hasRotation || hasScale;
+        float sx_scale = layer->scaleX, sy_scale = layer->scaleY;
 
-        if (hasRotation) {
-            // 旋转图层: 对画布每个像素, 反向变换到图层坐标
-            // 图层中心 = (layer->w/2, layer->h/2), 画布坐标偏移 = (ox+lw/2, oy+lh/2)
+        if (hasTransform) {
+            // 变换图层(旋转+缩放): 对画布每个像素, 反向变换到图层坐标
             float lcx = layer->w * 0.5f, lcy = layer->h * 0.5f;
-            // 计算旋转后图层的包围盒(画布坐标)
+            // 计算变换后图层的包围盒(画布坐标)
             float corners[4][2] = {
-                {-lcx,-lcy},{lcx,-lcy},{lcx,lcy},{-lcx,lcy}
+                {-lcx*sx_scale,-lcy*sy_scale},{lcx*sx_scale,-lcy*sy_scale},
+                {lcx*sx_scale,lcy*sy_scale},{-lcx*sx_scale,lcy*sy_scale}
             };
             float minX=1e9f,maxX=-1e9f,minY=1e9f,maxY=-1e9f;
             for(int ci=0;ci<4;ci++){
@@ -106,15 +109,19 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                 minX=std::min(minX,rx);maxX=std::max(maxX,rx);
                 minY=std::min(minY,ry);maxY=std::max(maxY,ry);
             }
-            int sx=std::max(0,(int)minX),ex=std::min(canvasW-1,(int)maxX);
-            int sy=std::max(0,(int)minY),ey=std::min(canvasH-1,(int)maxY);
-            for(int y=sy;y<=ey;y++){
+            int bbx=std::max(0,(int)minX),bbex=std::min(canvasW-1,(int)maxX);
+            int bby=std::max(0,(int)minY),bbey=std::min(canvasH-1,(int)maxY);
+            float invSx = 1.f/std::max(std::abs(sx_scale),0.001f);
+            float invSy = 1.f/std::max(std::abs(sy_scale),0.001f);
+            for(int y=bby;y<=bbey;y++){
                 uint8_t*dstRow=outRGBA+(size_t)y*canvasW*4;
-                for(int x=sx;x<=ex;x++){
-                    // 画布坐标 → 图层坐标 (反向旋转)
+                for(int x=bbx;x<=bbex;x++){
+                    // 画布坐标 → 图层坐标 (反向缩放 + 反向旋转)
                     float dx=x-ox-lcx,dy=y-oy-lcy;
-                    float lx2=dx*cosR+dy*sinR+lcx;
-                    float ly2=-dx*sinR+dy*cosR+lcy;
+                    float rx2=dx*cosR+dy*sinR;  // 反向旋转
+                    float ry2=-dx*sinR+dy*cosR;
+                    float lx2=rx2*invSx+lcx;    // 反向缩放
+                    float ly2=ry2*invSy+lcy;
                     int ilx=(int)(lx2+0.5f),ily=(int)(ly2+0.5f);
                     if(ilx<0||ilx>=layer->w||ily<0||ily>=layer->h)continue;
                     const uint8_t*src=layer->rowPtr(ily)+ilx*4;
