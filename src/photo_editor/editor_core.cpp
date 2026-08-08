@@ -318,6 +318,7 @@ void EditorContext::moveLayer(int fromIdx, int toIdx) {
 
 void EditorContext::markDirty() {
     backupDirty = true;
+    compositeDirty = true;
 }
 
 float EditorContext::screenW_val() const {
@@ -333,6 +334,24 @@ static int s_compositeTexW = 0, s_compositeTexH = 0;
 
 uint32_t EditorContext::getCompositeTexture() {
     if (canvasW <= 0 || canvasH <= 0) return 0;
+    if (!render::g_backend) return 0;
+    
+    // 优化：单图层且无偏移时直接用图层自身纹理
+    if (layers.size() == 1 && layers[0]->offsetX == 0 && layers[0]->offsetY == 0) {
+        Layer* l = layers[0].get();
+        if (l->texDirty) l->uploadTexture();
+        return l->texHandle;
+    }
+    
+    // 多图层：仅在脏时重新合成
+    if (!compositeDirty && s_compositeTex && s_compositeTexW == canvasW && s_compositeTexH == canvasH) {
+        // 检查所有图层纹理是否需要更新
+        bool anyDirty = false;
+        for (auto& l : layers) {
+            if (l->texDirty) { l->uploadTexture(); anyDirty = true; }
+        }
+        if (!anyDirty) return s_compositeTex;
+    }
     
     // 合成所有图层
     static std::vector<uint8_t> compositeBuf;
@@ -340,7 +359,6 @@ uint32_t EditorContext::getCompositeTexture() {
     compositeLayers(layers, canvasW, canvasH, compositeBuf.data());
     
     // 上传到GPU
-    if (!render::g_backend) return 0;
     if (s_compositeTex && s_compositeTexW == canvasW && s_compositeTexH == canvasH) {
         render::g_backend->updateTextureData(s_compositeTex, compositeBuf.data(), canvasW, canvasH);
     } else {
@@ -349,6 +367,7 @@ uint32_t EditorContext::getCompositeTexture() {
         s_compositeTexW = canvasW;
         s_compositeTexH = canvasH;
     }
+    compositeDirty = false;
     return s_compositeTex;
 }
 
@@ -405,9 +424,9 @@ void EditorContext::loadFromRGBA(const uint8_t* rgba, int w, int h, const std::s
     layers.push_back(std::move(bg));
     activeLayerIdx = 0;
     
-    // 重置历史
-    if (g_history) g_history->clear();
-    pushHistorySnapshot();
+    compositeDirty = true;
+    // 延迟快照：不在这里pushHistorySnapshot（大图会卡），
+    // 在enterEditor完成后异步建立首个快照
 }
 
 // ============================================================================
@@ -437,27 +456,49 @@ bool canRedo() { return g_history && g_history->canRedo(); }
 static uint8_t* s_editorPixelBuf = nullptr; // 备用像素缓冲
 
 bool enterEditor(const std::string& sourcePath) {
-    auto& v = g_viewer;
     auto& ctx = g_editorCtx;
     
-    // 解码原图（全分辨率）
-    PixelData pd;
     if (sourcePath.empty() || sourcePath == "__embedded__") {
         dbgPrint("[editor] 无有效图片路径\n");
         return false;
     }
     
-    pd = decodeFile(sourcePath);
+    // 延迟解码：只记录路径，标记active，在ensureEditorInitialized中实际解码
+    ctx.sourceImagePath = sourcePath;
+    ctx.active = true;
+    ctx.inputMode = InputMode::MouseTouch;
+    ctx.pendingImagePath = sourcePath; // 待加载路径
+    
+    dbgPrint("[editor] 进入编辑模式(延迟加载): %s\n", sourcePath.c_str());
+    return true;
+}
+
+bool ensureEditorInitialized() {
+    auto& ctx = g_editorCtx;
+    if (ctx.pendingImagePath.empty()) return true; // 无需初始化
+    
+    std::string path = ctx.pendingImagePath;
+    ctx.pendingImagePath.clear();
+    
+    // 同步解码（此时已在主循环中，不会阻塞右键菜单）
+    // 大图降采样：超过2048px的图片降采样到2048，保证编辑流畅
+    int maxDim = 2048;
+    PixelData pd = decodeFileDownsampled(path, maxDim);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
-        dbgPrint("[editor] 无法解码图片: %s\n", sourcePath.c_str());
+        dbgPrint("[editor] 无法解码图片: %s\n", path.c_str());
+        ctx.active = false;
         return false;
     }
     
-    ctx.loadFromRGBA(pd.pixels->data(), pd.w, pd.h, sourcePath);
-    ctx.active = true;
-    ctx.inputMode = InputMode::MouseTouch;
+    dbgPrint("[editor] 解码完成: %s %dx%d (orig %dx%d)\n", path.c_str(), pd.w, pd.h, pd.origW, pd.origH);
     
-    dbgPrint("[editor] 进入编辑模式: %s %dx%d\n", sourcePath.c_str(), pd.w, pd.h);
+    ctx.loadFromRGBA(pd.pixels->data(), pd.w, pd.h, path);
+    
+    // 建立首个历史快照
+    if (g_history) g_history->clear();
+    pushHistorySnapshot();
+    
+    dbgPrint("[editor] 编辑器初始化完成: %s %dx%d\n", path.c_str(), pd.w, pd.h);
     return true;
 }
 
