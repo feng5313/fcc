@@ -3251,9 +3251,17 @@ int main(int argc, char **argv) {
               continue;
             hasRippleEmitter = true;
             // vfxA=水面远近(dropRadiusPx=波纹视觉大小), vfxB=折射幅度(perturbance), vfxC=涟漪强度(strengthScale)
+            // vfxA=0代表水面无穷远→波纹小到不可见; vfxA=0.5保持当前效果; 中间线性过渡
             rp.dropRadiusPx = 20.0f * (e.vfxA / 0.50f);
             rp.perturbance = 0.03f * (e.vfxB / 0.50f);
             rp.strengthScale = e.vfxC / 0.30f;
+            // 水面远近(vfxA)作为全局缩放: vfxA<0.5时, 折射幅度和涟漪强度也按比例缩减
+            {
+                float vfxA_clamped = std::clamp(e.vfxA, 0.0f, 1.5f);
+                float distScale = std::clamp(vfxA_clamped / 0.50f, 0.0f, 1.0f); // 0=无穷远(不可见), 1=0.5(当前效果)
+                rp.perturbance *= distScale;
+                rp.strengthScale *= distScale;
+            }
             // 衰减速度 vfxD: 0.60→jquery 0.995; 默认 0.90 稍快; 1.5(顶)→0.92 ≈1秒平复(@60Hz)
             {
               float x = e.vfxD;
@@ -3290,6 +3298,13 @@ int main(int argc, char **argv) {
             rp.dropRadiusPx = 20.0f * (a / 0.50f);
             rp.perturbance = 0.03f * (b / 0.50f);
             rp.strengthScale = c / 0.30f;
+            // 水面远近(vfxA)作为全局缩放: vfxA<0.5时, 折射幅度和涟漪强度也按比例缩减
+            {
+                float vfxA_clamped = std::clamp(a, 0.0f, 1.5f);
+                float distScale = std::clamp(vfxA_clamped / 0.50f, 0.0f, 1.0f);
+                rp.perturbance *= distScale;
+                rp.strengthScale *= distScale;
+            }
             {
               float x = d;
               if (x < 0.0f) x = 0.0f;
