@@ -4,6 +4,7 @@
 // ============================================================================
 #include "editor_paint.h"
 #include "editor_history.h"
+#include "../i18n.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -338,7 +339,7 @@ bool cutSelection(EditorContext& ctx, ClipboardData& out) {
 
 void pasteSelection(EditorContext& ctx, const ClipboardData& clip) {
     if(clip.w<=0||clip.h<=0) return;
-    auto* l=ctx.addLayer("Pasted",clip.w,clip.h);
+    auto* l=ctx.addLayer(_("粘贴"),clip.w,clip.h);
     std::memcpy(l->pixels.data(),clip.pixels.data(),clip.pixels.size());
     l->offsetX=clip.offsetX; l->offsetY=clip.offsetY; l->texDirty=true;
     ctx.currentTool=Tool::Move; pushHistorySnapshot();

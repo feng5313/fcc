@@ -718,7 +718,7 @@ static Layer* ensureEditLayer(){
     auto&ctx=editorCtx();
     // 当前选中0号背景层 → 创建新图层
     if(ctx.activeLayerIdx==0){
-        return ctx.addLayer("Layer "+std::to_string(ctx.layers.size()));
+        return ctx.addLayer(_("图层")+std::to_string(ctx.layers.size()));
     }
     // 当前编辑层有内容 → 创建新空图层 (每次编辑都新开层)
     Layer* cur=ctx.activeLayer();
@@ -728,7 +728,7 @@ static Layer* ensureEditLayer(){
             if(cur->pixels[i]>0){hasContent=true;break;}
         }
         if(hasContent){
-            return ctx.addLayer("Layer "+std::to_string(ctx.layers.size()));
+            return ctx.addLayer(_("图层")+std::to_string(ctx.layers.size()));
         }
     }
     // 当前编辑层为空 → 复用
@@ -852,7 +852,7 @@ static void handleCanvasInteraction(){
                     // Ctrl+左键橡皮: 不在0号背景层上擦除
                     if(ctx.activeLayerIdx==0){
                         el=ctx.duplicateLayer(0);
-                        el->name="Erased Layer";
+                        el->name=_("擦除层");
                     } else {
                         el=ctx.activeLayer();
                     }
@@ -1056,7 +1056,7 @@ static void renderInlinePanels(){
             if(!s_adjustProtected){
                 if(ctx.activeLayerIdx==0){
                     Layer*dup=ctx.duplicateLayer(0);
-                    dup->name="Adjusted Layer";
+                    dup->name=_("调色层");
                 }
                 s_adjustProtected=true;
             }
@@ -1083,7 +1083,7 @@ static void renderInlinePanels(){
             if(!s_filterProtected){
                 if(ctx.activeLayerIdx==0){
                     Layer*dup=ctx.duplicateLayer(0);
-                    dup->name="Filtered Layer";
+                    dup->name=_("滤镜层");
                 }
                 s_filterProtected=true;
             }

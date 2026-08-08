@@ -11,6 +11,7 @@
 #include "editor.h"
 #include "../render_backend.h"
 #include "../log.h"
+#include "../i18n.h"
 #include "../viewer.h"
 #include "../config.h"
 #include "../image_decoder.h"
@@ -238,7 +239,7 @@ void EditorContext::mergeVisible() {
     std::vector<uint8_t> buf((size_t)canvasW * canvasH * 4, 0);
     compositeLayers(layers, canvasW, canvasH, buf.data());
     layers.clear();
-    auto l = std::make_unique<Layer>("Merged", canvasW, canvasH);
+    auto l = std::make_unique<Layer>(_("合并"), canvasW, canvasH);
     std::memcpy(l->pixels.data(), buf.data(), buf.size());
     layers.push_back(std::move(l));
     activeLayerIdx = 0;
@@ -364,7 +365,7 @@ void EditorContext::loadFromRGBA(const uint8_t* rgba, int w, int h, const std::s
     layers.clear();
     sourceImagePath = path;
     initCanvas(w, h);
-    auto bg = std::make_unique<Layer>("Background", w, h);
+    auto bg = std::make_unique<Layer>(_("背景"), w, h);
     std::memcpy(bg->pixels.data(), rgba, (size_t)w*h*4);
     layers.push_back(std::move(bg));
     activeLayerIdx = 0;
