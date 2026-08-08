@@ -47,6 +47,7 @@ static bool s_popupRectValid = false;
 static void setPanelResident(ViewerState& v){
     if(!v.residentMode){
         applyResidentMode(true);
+        v.showToast(_("速退模式: 关"));
     }
 }
 
