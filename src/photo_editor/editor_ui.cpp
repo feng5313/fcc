@@ -269,8 +269,39 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx-a,cy},{cx+a,cy},col,s*0.12f);
         break;}
     case EDI_Duplicate:{float a=s*0.5f;dl->AddRect({cx-a*0.5f,cy-a*0.8f},{cx+a,cy+a*0.8f},IM_COL32(120,120,130,200),0,0,s*0.05f);dl->AddRectFilled({cx-a,cy-a*0.4f},{cx+a*0.5f,cy+a},col);break;}
-    case EDI_Visible:{dl->AddEllipse(c,{s*0.6f,s*0.38f},col,12,s*0.08f);dl->AddCircleFilled(c,s*0.16f,col,8);break;}
-    case EDI_Hidden:{dl->AddEllipse(c,{s*0.6f,s*0.38f},IM_COL32(120,120,130,180),12,s*0.06f);dl->AddLine({cx-s*0.5f,cy-s*0.4f},{cx+s*0.5f,cy+s*0.4f},col,s*0.1f);break;}
+    case EDI_Visible:{ // 眼睛: 上下弧线+瞳孔
+        float ew=s*0.55f,eh=s*0.35f;
+        // 上弧线 (从左到右弧形)
+        dl->PathClear();
+        for(int i=0;i<=12;i++){
+            float t=(float)i/12,ang=t*3.14159265f;
+            dl->PathLineTo({cx-ew+2*ew*t,cy-eh*sinf(ang)});
+        }
+        dl->PathStroke(col,0,s*0.08f);
+        // 下弧线
+        dl->PathClear();
+        for(int i=0;i<=12;i++){
+            float t=(float)i/12,ang=t*3.14159265f;
+            dl->PathLineTo({cx-ew+2*ew*t,cy+eh*sinf(ang)});
+        }
+        dl->PathStroke(col,0,s*0.08f);
+        // 瞳孔
+        dl->AddCircleFilled(c,s*0.13f,col,10);
+        break;}
+    case EDI_Hidden:{ // 眼睛划线
+        float ew=s*0.55f,eh=s*0.35f;
+        ImU32 dimCol=IM_COL32(120,120,130,200);
+        // 上弧线
+        dl->PathClear();
+        for(int i=0;i<=12;i++){float t=(float)i/12,ang=t*3.14159265f;dl->PathLineTo({cx-ew+2*ew*t,cy-eh*sinf(ang)});}
+        dl->PathStroke(dimCol,0,s*0.06f);
+        // 下弧线
+        dl->PathClear();
+        for(int i=0;i<=12;i++){float t=(float)i/12,ang=t*3.14159265f;dl->PathLineTo({cx-ew+2*ew*t,cy+eh*sinf(ang)});}
+        dl->PathStroke(dimCol,0,s*0.06f);
+        // 划线
+        dl->AddLine({cx-ew*0.9f,cy-eh*1.1f},{cx+ew*0.9f,cy+eh*1.1f},col,s*0.09f);
+        break;}
     case EDI_Edit:{float a=s*0.55f;dl->AddLine({cx-a*0.6f,cy+a*0.6f},{cx+a*0.4f,cy-a*0.4f},col,s*0.11f);dl->AddTriangleFilled({cx+a*0.4f,cy-a*0.4f},{cx+a*0.7f,cy-a*0.1f},{cx+a*0.1f,cy+a*0.7f},col);break;}
     case EDI_FgColor:case EDI_BgColor:{
         float a=s*0.42f;
