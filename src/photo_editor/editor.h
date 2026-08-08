@@ -120,7 +120,7 @@ struct EditorContext {
     Selection selection;
 
     // 参数
-    struct { float size=20.f, hardness=0.8f, opacity=1.f, flow=1.f, spacing=0.25f; uint8_t color[4]={0,0,0,255}; bool smooth=true; } brush;
+    struct { float size=20.f, hardness=0.8f, opacity=1.f, flow=1.f, spacing=0.25f; uint8_t color[4]={255,255,255,255}; bool smooth=true; } brush;
     struct { uint8_t c1[4]={255,255,255,255}, c2[4]={0,0,0,255}; int type=0; } gradient;
     struct { std::string text; float fontSize=32.f; uint8_t color[4]={0,0,0,255}; } textParams;
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;

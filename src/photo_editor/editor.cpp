@@ -357,7 +357,7 @@ void EditorContext::initCanvas(int w, int h) {
     if (viewScale > 1.f) viewScale = 1.f;
     viewOffsetX = viewOffsetY = 0; viewRotation = 0;
     selection.reset(w, h);
-    currentTool = Tool::None;  // 默认非编辑状态: 左键拖动所有图层
+    currentTool = Tool::Hand;  // 默认平移状态
 }
 
 void EditorContext::loadFromRGBA(const uint8_t* rgba, int w, int h, const std::string& path) {
