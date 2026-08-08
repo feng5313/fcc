@@ -245,6 +245,11 @@ void updateViewerFrameLogic() {
         v.showInfoBar();
     }
 
+    // 编辑器模式: 信息栏持续显示（自动隐藏但鼠标移动时刷新）
+    if (editor::isEditorActive()) {
+        v.showInfoBar();
+    }
+
     // 信息栏自动隐藏
     if (v.infoBarVisible && v.currentTime > v.infoBarHideTime)
         v.infoBarVisible = false;
