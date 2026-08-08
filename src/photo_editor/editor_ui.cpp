@@ -326,6 +326,7 @@ static void renderRightPanel(){
     // 图层列表 (从上到下=从顶层到底层)
     float thumbSize=36;
     ImGuiWindow*lw=ImGui::GetCurrentWindow();
+    static int s_dragLayerIdx=-1;
     for(int i=(int)ctx.layers.size()-1;i>=0;i--){
         auto&layer=ctx.layers[i];ImGui::PushID(i);
         bool isSel=(i==ctx.activeLayerIdx);
@@ -394,6 +395,30 @@ static void renderRightPanel(){
             ImDrawList*wdl=ImGui::GetWindowDrawList();
             wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH2+1},
                 IM_COL32(80,150,255,200),3.f,0,2.f);
+        }
+        // 拖拽重排序: 以缩略图区域作为拖拽源
+        {
+            ImGui::PushID(999); // 唯一ID用于不可见拖拽按钮
+            ImGui::SetCursorScreenPos(rowStart);
+            ImGui::InvisibleButton("##drag",ImVec2(contentW,thumbSize+2));
+            if(ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)){
+                s_dragLayerIdx=i;
+                int payload=i;
+                ImGui::SetDragDropPayload("LAYER_REORDER",&payload,sizeof(int));
+                ImGui::Text("%s",layer->name.c_str());
+                ImGui::EndDragDropSource();
+            }
+            if(ImGui::BeginDragDropTarget()){
+                if(const ImGuiPayload*pl=ImGui::AcceptDragDropPayload("LAYER_REORDER")){
+                    int fromIdx=*(const int*)pl->Data;
+                    if(fromIdx!=i){
+                        ctx.moveLayer(fromIdx,i);
+                        pushHistorySnapshot();
+                    }
+                }
+                ImGui::EndDragDropTarget();
+            }
+            ImGui::PopID();
         }
         ImGui::PopID();
     }
