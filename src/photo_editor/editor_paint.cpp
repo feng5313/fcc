@@ -84,9 +84,14 @@ void paintDot(Layer* l, float cx, float cy, float radius,
     int minY=(int)std::max(0.f,cy-r),maxY=(int)std::min((float)l->h-1,cy+r);
     bool hasSel=sel&&sel->hasSelection();
     float invSoft=1.f/soft;
+    // 橡皮擦: 使用mask模式 — 写入eraseMask而非直接擦除像素
+    if(eraser){
+        if(!l->hasEraseMask())l->initEraseMask();
+    }
     for (int py=minY;py<=maxY;py++){
         uint8_t* row=l->rowPtr(py);
         const uint8_t* selRow=(hasSel&&py<sel->h)?sel->mask.data()+(size_t)py*sel->w:nullptr;
+        uint8_t* maskRow = eraser ? l->eraseMask.data()+(size_t)py*l->w : nullptr;
         float dy=py+0.5f-cy, dy2=dy*dy;
         for (int px=minX;px<=maxX;px++){
             float dx=px+0.5f-cx, dist=std::sqrt(dx*dx+dy2);
@@ -95,9 +100,16 @@ void paintDot(Layer* l, float cx, float cy, float radius,
             st*=opacity;
             if (hasSel&&selRow&&px<sel->w) st*=selRow[px]/255.f;
             if (st<0.004f) continue;
-            uint8_t* p=row+px*4;
-            if (eraser) p[3]=(uint8_t)std::clamp((float)p[3]*(1-st),0.f,255.f);
-            else blendOver(p,color,st);
+            if (eraser){
+                // mask模式: 累加擦除强度到mask
+                if(maskRow){
+                    int old=maskRow[px];
+                    maskRow[px]=(uint8_t)std::clamp(old+(int)(st*255),0,255);
+                }
+            } else {
+                uint8_t* p=row+px*4;
+                blendOver(p,color,st);
+            }
         }
     }
     l->texDirty=true;

@@ -179,17 +179,20 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     // 编辑器模式: 先渲染棋盘格底纹(透过透明像素可见)
     if (editor::isEditorActive()) {
         static render::TexHandle s_checkerTex = render::INVALID_TEX;
-        static const int checkerSize = 32; // 棋盘格每格像素大小
+        static const int checkerSize = 8; // 棋盘格每格像素大小 (与imgui透明棋盘格风格一致)
         if (s_checkerTex == render::INVALID_TEX && render::g_backend) {
-            // 创建128x128棋盘格纹理 (4x4格, 每格32px)
-            const int texW = 128, texH = 128;
+            // 创建32x32棋盘格纹理 (4x4格, 每格8px)
+            const int texW = 32, texH = 32;
             uint8_t pixels[texW * texH * 4];
             for (int y = 0; y < texH; y++) {
                 for (int x = 0; x < texW; x++) {
                     bool light = ((x / checkerSize + y / checkerSize) % 2) == 0;
-                    uint8_t v = light ? 200 : 150;
                     int idx = (y * texW + x) * 4;
-                    pixels[idx] = v; pixels[idx+1] = v; pixels[idx+2] = v; pixels[idx+3] = 255;
+                    // imgui风格: 浅灰(102,102,102)和深灰(153,153,153)
+                    pixels[idx] = light ? 153 : 102;
+                    pixels[idx+1] = light ? 153 : 102;
+                    pixels[idx+2] = light ? 153 : 102;
+                    pixels[idx+3] = 255;
                 }
             }
             s_checkerTex = render::g_backend->createTexture(pixels, texW, texH);

@@ -279,8 +279,8 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
             float hw=a*(0.65f-i*0.08f);
             dl->AddLine({cx-hw,y},{cx+hw,y},col,s*0.09f);
         }
-        // 大下箭头 (黑色, 充满下半部分)
-        ImU32 arrowCol=IM_COL32(0,0,0,240);
+        // 大下箭头 (白色, 充满下半部分)
+        ImU32 arrowCol=IM_COL32(255,255,255,240);
         float ay=cy+a*0.05f;
         // 箭头杆
         dl->AddRectFilled({cx-s*0.06f,ay},{cx+s*0.06f,ay+a*0.25f},arrowCol);
@@ -633,20 +633,62 @@ static void renderRightPanel(){
         bool isSel=(i==ctx.activeLayerIdx);
         ImVec2 rowStart=ImGui::GetCursorScreenPos();
         float contentW=ImGui::GetContentRegionAvail().x;
+        float rowH=thumbSize+4;
 
-        // ── 左侧: 可见性切换按钮 (垂直居中于缩略图高度) ──
-        ImGui::PushID(100+i);
-        // 计算垂直偏移使按钮居中: (thumbSize - statusBtnSize) / 2
-        ImGui::SetCursorPosY(rowStart.y + (thumbSize - statusBtnSize) * 0.5f);
-        if(iconBtn(layer->visible?EDI_Visible:EDI_Hidden,_("可见性"),statusBtnSize)){
+        // 先放一个整行InvisibleButton用于点击/拖拽
+        ImGui::InvisibleButton("##row",ImVec2(contentW,rowH));
+        bool rowHover=ImGui::IsItemHovered();
+        bool rowClick=ImGui::IsItemClicked();
+        bool rowActive=ImGui::IsItemActive();
+        ImVec2 rowEnd=ImGui::GetItemRectMax();
+
+        // 点击选中
+        if(rowClick)ctx.activeLayerIdx=i;
+
+        // 拖拽重排序
+        if(ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)){
+            s_dragLayerIdx=i;
+            int payload=i;
+            ImGui::SetDragDropPayload("LAYER_REORDER",&payload,sizeof(int));
+            ImGui::Text("%s",layer->name.c_str());
+            ImGui::EndDragDropSource();
+        }
+        if(ImGui::BeginDragDropTarget()){
+            if(const ImGuiPayload*pl=ImGui::AcceptDragDropPayload("LAYER_REORDER")){
+                int fromIdx=*(const int*)pl->Data;
+                if(fromIdx!=i){ctx.moveLayer(fromIdx,i);pushHistorySnapshot();}
+            }
+            ImGui::EndDragDropTarget();
+        }
+
+        ImDrawList*wdl=ImGui::GetWindowDrawList();
+        // 选中高亮边框
+        if(isSel){
+            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
+                IM_COL32(80,150,255,200),3.f,0,2.f);
+        } else if(rowHover){
+            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
+                IM_COL32(60,60,70,120),3.f,0,1.f);
+        }
+
+        // 可见性按钮 (检测鼠标是否在可见性按钮区域, 不触发选中)
+        float visBtnOffset=(thumbSize-statusBtnSize)*0.5f;
+        ImVec2 visBtnTL={rowStart.x, rowStart.y+visBtnOffset};
+        ImVec2 visBtnBR={rowStart.x+statusBtnSize, rowStart.y+visBtnOffset+statusBtnSize};
+        bool visHover = rowHover && ImGui::GetIO().MousePos.x>=visBtnTL.x && ImGui::GetIO().MousePos.x<=visBtnBR.x
+                       && ImGui::GetIO().MousePos.y>=visBtnTL.y && ImGui::GetIO().MousePos.y<=visBtnBR.y;
+        // 绘制可见性图标
+        EdIcon visIcon=layer->visible?EDI_Visible:EDI_Hidden;
+        ImU32 visCol=visHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255);
+        if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,IM_COL32(60,60,70,180),3.f);
+        drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
+        if(visHover)ImGui::SetTooltip("%s",_("可见性"));
+        // 可见性按钮点击 (检测在InvisibleButton的click中, 但位于可见性区域则切换可见性而非选中)
+        if(rowClick&&visHover){
             layer->visible=!layer->visible;ctx.markDirty();
         }
-        // 恢复Y到行起始
-        ImGui::SetCursorPosY(rowStart.y);
-        ImGui::SameLine(0,2);
-        ImGui::PopID();
 
-        // ── 缩略图 + 暗图边框 ──
+        // 缩略图
         if(layer->texDirty)layer->uploadTexture();
         ImTextureID tid=toImTex(layer->texHandle);
         bool isDark=false;
@@ -660,68 +702,48 @@ static void renderRightPanel(){
             }
             if(cnt>0&&sum/cnt<38)isDark=true;
         }
-        ImGui::Image(tid,ImVec2(thumbSize,thumbSize));
+        ImVec2 thumbTL={rowStart.x+statusBtnSize+2,rowStart.y};
+        ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
+        wdl->AddImage(tid,thumbTL,thumbBR,ImVec2(0,0),ImVec2(1,1));
         if(isDark){
-            ImVec2 tp=ImGui::GetItemRectMin(),tp2=ImGui::GetItemRectMax();
-            ImGui::GetWindowDrawList()->AddRect(tp,tp2,IM_COL32(120,120,130,255),0,0,1.5f);
+            wdl->AddRect(thumbTL,thumbBR,IM_COL32(120,120,130,255),0,0,1.5f);
         }
-        ImGui::SameLine(0,4);
+        // 擦除mask: 在缩略图上叠加淡粉色覆盖 (mask区域)
+        if(layer->hasEraseMask()){
+            // 按缩略图比例采样eraseMask, 在有mask的像素上画淡粉色
+            int lw=layer->w, lh=layer->h;
+            for(int ty=0;ty<(int)thumbSize;ty++){
+                int ly=ty*lh/(int)thumbSize;
+                for(int tx=0;tx<(int)thumbSize;tx++){
+                    int lx=tx*lw/(int)thumbSize;
+                    uint8_t em=layer->eraseMask[(size_t)ly*lw+lx];
+                    if(em>20){ // 有擦除
+                        float a=em/255.f*0.5f; // 半透明淡粉色
+                        ImU32 col=IM_COL32((int)(255*a),(int)(150*a),(int)(180*a),(int)(200*a));
+                        wdl->AddRectFilled({thumbTL.x+tx,thumbTL.y+ty},{thumbTL.x+tx+1,thumbTL.y+ty+1},col);
+                    }
+                }
+            }
+        }
 
-        // ── 右侧: 图层名称 (选中/未选中都显示名称) ──
-        // 缩略图右边不再有按钮，全部显示图层名
-        float remainW=ImGui::GetContentRegionAvail().x;
+        // 图层名称
+        float textX=thumbBR.x+4;
         const char* nameBuf=layer->name.c_str();
-        // 垂直居中文字
-        ImGui::SetCursorPosY(rowStart.y + (thumbSize - ImGui::GetTextLineHeight()) * 0.5f);
+        float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
         ImVec2 textSize=ImGui::CalcTextSize(nameBuf);
-        if(textSize.x>remainW){
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+remainW);
-            ImGui::TextWrapped("%s",nameBuf);
-            ImGui::PopTextWrapPos();
+        float maxTextW=rowStart.x+contentW-textX;
+        if(textSize.x>maxTextW){
+            // 截断显示
+            wdl->AddText(nullptr,0,{textX,textY},isSel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255),nameBuf);
         } else {
-            ImGui::Text("%s",nameBuf);
+            wdl->AddText(nullptr,0,{textX,textY},isSel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255),nameBuf);
         }
-        if(ImGui::IsItemHovered()){
+        if(rowHover&&!visHover){
             ImGui::SetTooltip("%s\n%s",nameBuf,_("点击设为编辑图层"));
         }
 
-        // 绘制选中高亮边框 (覆盖整行)
-        float rowH2=thumbSize+4;
-        if(isSel){
-            ImDrawList*wdl=ImGui::GetWindowDrawList();
-            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH2+1},
-                IM_COL32(80,150,255,200),3.f,0,2.f);
-        }
-        // 点击整行选中图层 + 拖拽重排序
-        // InvisibleButton覆盖整行(从可见性按钮右边开始)
-        {
-            ImGui::PushID(999);
-            ImGui::SetCursorScreenPos(rowStart);
-            // 整行可点击区域: 从可见性按钮右边到面板右边
-            float clickStartX=rowStart.x+statusBtnSize+2;
-            float clickW=contentW-statusBtnSize-2;
-            ImGui::InvisibleButton("##drag",ImVec2(clickW,thumbSize+2));
-            // 点击选中 (非可见性按钮区域)
-            if(ImGui::IsItemClicked())ctx.activeLayerIdx=i;
-            if(ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)){
-                s_dragLayerIdx=i;
-                int payload=i;
-                ImGui::SetDragDropPayload("LAYER_REORDER",&payload,sizeof(int));
-                ImGui::Text("%s",layer->name.c_str());
-                ImGui::EndDragDropSource();
-            }
-            if(ImGui::BeginDragDropTarget()){
-                if(const ImGuiPayload*pl=ImGui::AcceptDragDropPayload("LAYER_REORDER")){
-                    int fromIdx=*(const int*)pl->Data;
-                    if(fromIdx!=i){
-                        ctx.moveLayer(fromIdx,i);
-                        pushHistorySnapshot();
-                    }
-                }
-                ImGui::EndDragDropTarget();
-            }
-            ImGui::PopID();
-        }
+        // 推进光标到下一行
+        ImGui::Dummy(ImVec2(0,0)); // 已经被InvisibleButton推进了
         ImGui::PopID();
     }
     ImGui::End();
@@ -838,39 +860,33 @@ static void handleCanvasInteraction(){
         s_rmbDrag=false;
         if(s_rmbMoved){
             if(!ctrl&&s_sel.sel&&s_sel.lasso.size()>=6){
-                // 使用 Catmull-Rom 贝塞尔曲线平滑套索路径
-                // 复用 curve.cpp 的 sampleClosedCurve() 功能
+                // 复用 curve.cpp 贝塞尔曲线处理流程:
+                // 1. fitAnchors() — 等弧长重采样, 将手绘路径拟合为均匀分布的贝塞尔锚点
+                // 2. sampleClosedCurve() — Catmull-Rom 样条采样生成平滑闭合曲线
                 auto&lp=s_sel.lasso;
                 int n=(int)lp.size()/2;
                 if(n>=4){
-                    // 1. 将手绘点作为Catmull-Rom锚点
-                    // 2. 自适应降采样: 距离太近的点合并(减少冗余锚点)
-                    std::vector<ImVec2> anchors;
-                    anchors.reserve(n);
-                    float minDist2=16.f; // 最小锚点间距平方(4px)
-                    for(int i=0;i<n;i++){
-                        ImVec2 pt(lp[i*2],lp[i*2+1]);
-                        if(anchors.empty()||(pt.x-anchors.back().x)*(pt.x-anchors.back().x)+(pt.y-anchors.back().y)*(pt.y-anchors.back().y)>minDist2){
-                            anchors.push_back(pt);
+                    // 构建手绘路径点 (画布坐标)
+                    std::vector<ImVec2> path;
+                    path.reserve(n);
+                    for(int i=0;i<n;i++) path.push_back(ImVec2(lp[i*2],lp[i*2+1]));
+                    // 1. fitAnchors: 等弧长均匀采样, 自适应锚点数量(路径越长锚点越多)
+                    int numAnchors=std::clamp(n/3,6,32);
+                    std::vector<ImVec2> anchors=fitAnchors(path,numAnchors);
+                    if(anchors.size()>=3){
+                        // 2. sampleClosedCurve: Catmull-Rom 采样
+                        std::vector<ImVec2> smoothed=sampleClosedCurve(anchors,8);
+                        if(smoothed.size()>=3){
+                            std::vector<float> smoothFlat;
+                            smoothFlat.reserve(smoothed.size()*2);
+                            for(const auto&pt:smoothed){
+                                smoothFlat.push_back(pt.x);
+                                smoothFlat.push_back(pt.y);
+                            }
+                            selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,smoothFlat,ctx.selectionFeather);
+                        } else {
+                            selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);
                         }
-                    }
-                    // 确保闭合: 首尾点距离很近时去掉末点
-                    if(anchors.size()>=4){
-                        ImVec2 d=anchors.front()-anchors.back();
-                        if(d.x*d.x+d.y*d.y<minDist2)anchors.pop_back();
-                    }
-                    // 3. Catmull-Rom 采样生成平滑闭合曲线
-                    int segmentsPerArc=8; // 每段弧采样8个点
-                    std::vector<ImVec2> smoothed=sampleClosedCurve(anchors,segmentsPerArc);
-                    // 4. 转换为 selectLasso 需要的 float数组 [x0,y0,x1,y1,...]
-                    if(smoothed.size()>=3){
-                        std::vector<float> smoothFlat;
-                        smoothFlat.reserve(smoothed.size()*2);
-                        for(const auto&pt:smoothed){
-                            smoothFlat.push_back(pt.x);
-                            smoothFlat.push_back(pt.y);
-                        }
-                        selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,smoothFlat,ctx.selectionFeather);
                     } else {
                         selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);
                     }
@@ -881,7 +897,10 @@ static void handleCanvasInteraction(){
             s_sel.sel=false;s_sel.lasso.clear();
             if(ctx.selection.hasSelection())pushHistorySnapshot();
         } else {
-            ::g_contextMenuTriggered=true;::g_contextMenuX=mx;::g_contextMenuY=my;
+            // 取色器工具下右键取色，不弹菜单
+            if(ctx.currentTool!=Tool::Eyedropper){
+                ::g_contextMenuTriggered=true;::g_contextMenuX=mx;::g_contextMenuY=my;
+            }
         }
     }
     if(s_rmbDrag&&s_rmbMoved)return;

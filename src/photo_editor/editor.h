@@ -66,6 +66,7 @@ struct Layer {
     std::string name;
     int w = 0, h = 0;
     std::vector<uint8_t> pixels;   // RGBA8
+    std::vector<uint8_t> eraseMask; // 擦除mask (255=已擦除, 0=未擦除)
     uint32_t texHandle = 0;        // render::TexHandle
     bool texDirty = true;
     bool visible = true;
@@ -80,6 +81,10 @@ struct Layer {
 
     uint8_t* rowPtr(int y) { return y>=0&&y<h ? pixels.data()+(size_t)y*w*4 : nullptr; }
     const uint8_t* rowPtr(int y) const { return y>=0&&y<h ? pixels.data()+(size_t)y*w*4 : nullptr; }
+
+    // 初始化/重置eraseMask
+    void initEraseMask() { if(w>0&&h>0) eraseMask.assign((size_t)w*h, 0); }
+    bool hasEraseMask() const { return !eraseMask.empty(); }
 
     void uploadTexture();
     void releaseTexture();

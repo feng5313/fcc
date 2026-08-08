@@ -177,12 +177,32 @@ Layer::Layer(const std::string& n, int width, int height)
 
 void Layer::uploadTexture() {
     if (!render::g_backend) return;
-    if (texHandle) {
-        render::g_backend->updateTextureData(texHandle, pixels.data(), w, h);
+    // 如果有eraseMask, 先将mask应用到临时缓冲区再上传
+    if(hasEraseMask() && eraseMask.size()==(size_t)w*h){
+        // 创建临时缓冲区应用mask
+        static thread_local std::vector<uint8_t> tmpPixels;
+        tmpPixels = pixels;
+        for(size_t i=0;i<(size_t)w*h;i++){
+            if(eraseMask[i]>0){
+                float factor=1.f-eraseMask[i]/255.f;
+                tmpPixels[i*4+3]=(uint8_t)std::clamp((float)tmpPixels[i*4+3]*factor,0.f,255.f);
+            }
+        }
+        if (texHandle) {
+            render::g_backend->updateTextureData(texHandle, tmpPixels.data(), w, h);
+        } else {
+            texHandle = render::g_backend->createStreamingTexture(w, h);
+            if (texHandle)
+                render::g_backend->updateTextureData(texHandle, tmpPixels.data(), w, h);
+        }
     } else {
-        texHandle = render::g_backend->createStreamingTexture(w, h);
-        if (texHandle)
+        if (texHandle) {
             render::g_backend->updateTextureData(texHandle, pixels.data(), w, h);
+        } else {
+            texHandle = render::g_backend->createStreamingTexture(w, h);
+            if (texHandle)
+                render::g_backend->updateTextureData(texHandle, pixels.data(), w, h);
+        }
     }
     texDirty = false;
 }
@@ -197,6 +217,7 @@ void Layer::releaseTexture() {
 std::unique_ptr<Layer> Layer::clone() const {
     auto c = std::make_unique<Layer>(name, w, h);
     std::memcpy(c->pixels.data(), pixels.data(), pixels.size());
+    c->eraseMask = eraseMask;
     c->visible = visible; c->opacity = opacity;
     c->blendMode = blendMode; c->offsetX = offsetX; c->offsetY = offsetY;
     c->rotation = rotation; c->scaleX = scaleX; c->scaleY = scaleY;
@@ -257,6 +278,11 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                     const uint8_t*src=layer->rowPtr(ily)+ilx*4;
                     uint8_t*dst=dstRow+x*4;
                     float sa=(src[3]/255.f)*op;
+                    // 应用eraseMask
+                    if(layer->hasEraseMask()){
+                        uint8_t em=layer->eraseMask[(size_t)ily*layer->w+ilx];
+                        if(em>0) sa*=(1.f-em/255.f);
+                    }
                     if(sa<=0.f)continue;
                     float da=dst[3]/255.f;
                     float outA=sa+da*(1.f-sa);
@@ -293,12 +319,15 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
         for (int y = sy; y < ey; y++) {
             int cy = y + oy;
             const uint8_t* srcRow = layer->rowPtr(y);
+            const uint8_t* maskRow = layer->hasEraseMask() ? layer->eraseMask.data()+(size_t)y*layer->w : nullptr;
             uint8_t* dstRow = outRGBA + (size_t)cy * canvasW * 4;
             for (int x = sx; x < ex; x++) {
                 int cx = x + ox;
                 uint8_t* dst = dstRow + cx * 4;
                 const uint8_t* src = srcRow + x * 4;
                 float sa = (src[3]/255.f) * op;
+                // 应用eraseMask
+                if(maskRow && maskRow[x]>0) sa *= (1.f - maskRow[x]/255.f);
                 if (sa <= 0.f) continue;
                 float da = dst[3]/255.f;
                 float outA = sa + da * (1.f-sa);
