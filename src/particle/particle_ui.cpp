@@ -417,9 +417,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
   paramHue_ = 90.0f;
   paramSaturation_ = 0.7f;
   paramLightness_ = 0.5f;
-  pixelCollision_ = false;
-  breezeScale_ = 0.0f;
-  airwaveScale_ = 0.0f;
+  pixelCollision_ = getDefaultPixelCollision((ParticleType)typeIdx);
+  breezeScale_ = getDefaultBreeze((ParticleType)typeIdx);
+  airwaveScale_ = getDefaultAirwave((ParticleType)typeIdx);
   emitPositionMode_ = 0;
   emitPosX_ = 0.5f;
   emitPosY_ = 0.5f;
@@ -920,11 +920,9 @@ void ParticleUI::updateAndRender(float dt) {
 
     // 微风+声浪(曲线通道)+声浪(布料通道) → 分离存储 (雨/云雾等类型不受影响):
     // 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
-    // 系数: per-image breezeScale_/airwaveScale_, 0 则用全局默认
-    float bs =
-        (breezeScale_ > 0.0f) ? breezeScale_ : g_config.particleBreezeScale;
-    float as =
-        (airwaveScale_ > 0.0f) ? airwaveScale_ : g_config.particleAirwaveScale;
+    // 系数: per-type breezeScale_/airwaveScale_, 由 applyTypeDefaults 设置默认值
+    float bs = breezeScale_;
+    float as = airwaveScale_;
     float wx = getBreezeForceX() * bs + getDirectWindForceX() * as +
                getClothWindForceX() * as;
     float wy = getBreezeForceY() * bs + getDirectWindForceY() * as +
@@ -2213,13 +2211,8 @@ void ParticleUI::renderUI() {
 
   ImGui::Separator();
   ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"外部风力叠加"));
-  // per-image持久化: breezeScale_/airwaveScale_ 仅持久化到.fcc.json
-  // (ParticleSettings) 不写入全局g_config — 全局值仅作为首次默认值
-  // 当breezeScale_为0(未初始化)时, 使用全局默认值初始化per-image值
-  if (breezeScale_ == 0.0f)
-    breezeScale_ = g_config.particleBreezeScale;
-  if (airwaveScale_ == 0.0f)
-    airwaveScale_ = g_config.particleAirwaveScale;
+  // per-type 独立参数: 微风/声浪系数由 applyTypeDefaults() 设置默认值
+  // 用户可通过滑条调节, 切换类型/恢复默认时重置为该类型的默认值
   ImGui::SliderFloat(TI(u8"微风系数", "##breeze").c_str(), &breezeScale_, 0.0f,
                      80000.0f, "%.0f");
   ImGui::SliderFloat(TI(u8"声浪系数", "##airwave").c_str(), &airwaveScale_,
@@ -2324,6 +2317,32 @@ void ParticleUI::renderUI() {
     };
 
     if (isMovingThis) {
+      // ── 用户拖拽面板: 图片跟随移动 (维持面板与图片的相对位置关系) ──
+      // ImGui 拖拽窗口时 MouseDelta 即为面板移动量，图片施加相同位移
+      {
+        float dx = ImGui::GetIO().MouseDelta.x;
+        float dy = ImGui::GetIO().MouseDelta.y;
+        if (dx != 0.0f || dy != 0.0f) {
+          g_viewer.offsetX += dx;
+          g_viewer.offsetY += dy;
+          g_viewer.needsUpdate = true;
+        }
+      }
+
+      // 拖拽后重新读取图片矩形 (offsetX/Y 已变化)
+      cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+      cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+      halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+      halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+      if (g_viewer.isRotated90())
+        std::swap(halfW, halfH);
+      imgL = cx - halfW; imgT = cy - halfH;
+      imgR = cx + halfW; imgB = cy + halfH;
+      // 面板当前位置也需更新 (ImGui已在内部移动了窗口)
+      curPos = ImGui::GetWindowPos();
+      pL = curPos.x; pT = curPos.y;
+      pR = curPos.x + curSize.x; pB = curPos.y + curSize.y;
+
       // ── 用户拖拽面板: 检测吸附 ──
       float newX = curPos.x, newY = curPos.y;
       int newSnapX = 0, newSnapY = 0;

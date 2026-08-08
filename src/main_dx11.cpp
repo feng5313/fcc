@@ -3348,11 +3348,10 @@ int main(int argc, char **argv) {
           down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         }
         // 声浪系数控制 bassBurst 触发水波的概率; 微风系数控制微风触发水波的概率
+        // per-type 独立参数: 由 applyTypeDefaults() 设置默认值, 不再回退全局 g_config
         float rippleBreeze = 0.0f, rippleAirwave = 0.0f;
         if (particles::g_particleUI) {
           particles::g_particleUI->rippleWindScale(rippleBreeze, rippleAirwave);
-          if (rippleBreeze <= 0.0f) rippleBreeze = g_config.particleBreezeScale;
-          if (rippleAirwave <= 0.0f) rippleAirwave = g_config.particleAirwaveScale;
         }
         // 重低音爆发→声浪冲击: 从下往上延迟触发 (底部0ms→顶部360ms)
         {
