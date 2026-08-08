@@ -1,0 +1,424 @@
+// ============================================================================
+// fcc Photo Editor — Painting & Selection Tools
+// editor_paint.cpp: 画笔/橡皮擦/填充/渐变/文字/取色 + 选区操作
+// ============================================================================
+#include "editor_paint.h"
+#include "editor_history.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <random>
+#include <queue>
+
+namespace editor {
+
+// ============================================================================
+// 辅助
+// ============================================================================
+void getPixel(const Layer* l, int x, int y, uint8_t out[4]) {
+    if (x<0||x>=l->w||y<0||y>=l->h) { out[0]=out[1]=out[2]=out[3]=0; return; }
+    const uint8_t* p = l->rowPtr(y)+x*4;
+    out[0]=p[0]; out[1]=p[1]; out[2]=p[2]; out[3]=p[3];
+}
+
+void setPixel(Layer* l, int x, int y, const uint8_t c[4]) {
+    if (x<0||x>=l->w||y<0||y>=l->h) return;
+    uint8_t* p=l->rowPtr(y)+x*4; p[0]=c[0];p[1]=c[1];p[2]=c[2];p[3]=c[3];
+}
+
+void applyToSelection(Layer* l, const Selection* sel,
+                      std::function<void(int,int,uint8_t*)> fn) {
+    int w=l->w, h=l->h;
+    if (!sel||!sel->hasSelection()) {
+        for (int y=0;y<h;y++){uint8_t*row=l->rowPtr(y);for(int x=0;x<w;x++)fn(x,y,row+x*4);}
+        l->texDirty=true; return;
+    }
+    int sw=std::min(sel->w,w), sh=std::min(sel->h,h);
+    for (int y=0;y<sh;y++){
+        const uint8_t* sr=sel->mask.data()+(size_t)y*sel->w;
+        for (int x=0;x<sw;x++){
+            float st=sr[x]/255.f; if (st<0.01f) continue;
+            uint8_t* p=l->rowPtr(y)+x*4;
+            uint8_t orig[4]={p[0],p[1],p[2],p[3]}; fn(x,y,p);
+            for(int c=0;c<4;c++) p[c]=(uint8_t)std::clamp(orig[c]*(1-st)+p[c]*st,0.f,255.f);
+        }
+    }
+    l->texDirty=true;
+}
+
+static void rgbToHSL(int r,int g,int b,float&h,float&s,float&l){
+    float rf=r/255.f,gf=g/255.f,bf=b/255.f,mx=std::max({rf,gf,bf}),mn=std::min({rf,gf,bf});
+    l=(mx+mn)*0.5f;
+    if(mx==mn){h=s=0;return;}
+    float d=mx-mn; s=l>0.5f?d/(2-mx-mn):d/(mx+mn);
+    if(mx==rf)h=(gf-bf)/d+(gf<bf?6.f:0.f);
+    else if(mx==gf)h=(bf-rf)/d+2.f;
+    else h=(rf-gf)/d+4.f;
+    h/=6.f;
+}
+static void hslToRGB(float h,float s,float l,int&r,int&g,int&b){
+    if(s==0){r=g=b=(int)(l*255);return;}
+    auto h2r=[](float p,float q,float t){if(t<0)t+=1;if(t>1)t-=1;if(t<1.f/6)return p+(q-p)*6*t;if(t<.5f)return q;if(t<2.f/3)return p+(q-p)*(2.f/3-t)*6;return p;};
+    float q=l<.5f?l*(1+s):l+s-l*s, p=2*l-q;
+    r=(int)std::clamp(h2r(p,q,h+1.f/3)*255,0.f,255.f);
+    g=(int)std::clamp(h2r(p,q,h)*255,0.f,255.f);
+    b=(int)std::clamp(h2r(p,q,h-1.f/3)*255,0.f,255.f);
+}
+
+// ============================================================================
+// 画笔
+// ============================================================================
+void paintDot(Layer* l, float cx, float cy, float radius,
+              const uint8_t color[4], float hardness, float opacity,
+              bool eraser, const Selection* sel) {
+    if (!l||radius<0.5f) return;
+    float r=radius, innerR=r*hardness, soft=r-innerR;
+    if (soft<0.1f) soft=0.1f;
+    int minX=(int)std::max(0.f,cx-r),maxX=(int)std::min((float)l->w-1,cx+r);
+    int minY=(int)std::max(0.f,cy-r),maxY=(int)std::min((float)l->h-1,cy+r);
+    bool hasSel=sel&&sel->hasSelection();
+    float invSoft=1.f/soft;
+    for (int py=minY;py<=maxY;py++){
+        uint8_t* row=l->rowPtr(py);
+        const uint8_t* selRow=(hasSel&&py<sel->h)?sel->mask.data()+(size_t)py*sel->w:nullptr;
+        float dy=py+0.5f-cy, dy2=dy*dy;
+        for (int px=minX;px<=maxX;px++){
+            float dx=px+0.5f-cx, dist=std::sqrt(dx*dx+dy2);
+            if (dist>r) continue;
+            float st = dist<=innerR ? 1.f : std::max(0.f,1.f-(dist-innerR)*invSoft);
+            st*=opacity;
+            if (hasSel&&selRow&&px<sel->w) st*=selRow[px]/255.f;
+            if (st<0.004f) continue;
+            uint8_t* p=row+px*4;
+            if (eraser) p[3]=(uint8_t)std::clamp((float)p[3]*(1-st),0.f,255.f);
+            else blendOver(p,color,st);
+        }
+    }
+    l->texDirty=true;
+}
+
+void paintLine(Layer* l, float x0,float y0,float x1,float y1,
+               float radius,const uint8_t color[4],float hardness,
+               float opacity,bool eraser,const Selection* sel) {
+    if (!l) return;
+    float dx=x1-x0,dy=y1-y0,dist=std::sqrt(dx*dx+dy*dy);
+    if (dist<0.5f){paintDot(l,x0,y0,radius,color,hardness,opacity,eraser,sel);return;}
+    float sp=std::max(radius*0.25f,1.f), inv=1.f/dist;
+    for (float t=0;t<=dist;t+=sp){float f=t*inv;paintDot(l,x0+dx*f,y0+dy*f,radius,color,hardness,opacity,eraser,sel);}
+}
+
+// ============================================================================
+// 填充 — scanline flood fill
+// ============================================================================
+void floodFill(Layer* l, int sx, int sy, const uint8_t fill[4],
+               float tol, bool contig, const Selection* sel) {
+    if (!l||sx<0||sx>=l->w||sy<0||sy>=l->h) return;
+    uint8_t seed[4]; getPixel(l,sx,sy,seed);
+    int w=l->w,h=l->h,tol2=(int)(tol*tol*4);
+    bool hasSel=sel&&sel->hasSelection();
+    auto match=[&](int x,int y){uint8_t p[4];getPixel(l,x,y,p);int dr=p[0]-seed[0],dg=p[1]-seed[1],db=p[2]-seed[2],da=p[3]-seed[3];return(dr*dr+dg*dg+db*db+da*da)<=tol2;};
+    auto doFill=[&](int x,int y){
+        float st=1.f; if(hasSel){st=sel->strengthAt(x,y);if(st<0.01f)return;}
+        blendOver(l->rowPtr(y)+x*4, fill, st);
+    };
+    if (contig) {
+        std::vector<uint8_t> vis((size_t)w*h,0);
+        std::vector<int> stk; stk.reserve(h); stk.push_back(sy);
+        while(!stk.empty()){
+            int y=stk.back(); stk.pop_back();
+            int lx=0;
+            while(lx<w&&!vis[(size_t)y*w+lx]&&match(lx,y)) lx++;
+            // 找到第一个匹配且未访问
+            bool found=false;
+            for(int x=0;x<w;x++){if(!vis[(size_t)y*w+x]&&match(x,y)){lx=x;found=true;break;}}
+            if(!found) continue;
+            while(lx>0&&!vis[(size_t)y*w+lx-1]&&match(lx-1,y)) lx--;
+            int rx=lx;
+            while(rx<w-1&&!vis[(size_t)y*w+rx+1]&&match(rx+1,y)) rx++;
+            for(int x=lx;x<=rx;x++){vis[(size_t)y*w+x]=1;doFill(x,y);}
+            for(int dy=-1;dy<=1;dy+=2){int ny=y+dy;if(ny<0||ny>=h)continue;for(int x=lx;x<=rx;x++){if(!vis[(size_t)ny*w+x]&&match(x,ny)){stk.push_back(ny);break;}}}
+        }
+    } else {
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++)if(match(x,y))doFill(x,y);
+    }
+    l->texDirty=true;
+}
+
+// ============================================================================
+// 渐变
+// ============================================================================
+void drawGradient(Layer* l, float x0,float y0,float x1,float y1,
+                  const uint8_t c1[4],const uint8_t c2[4],int type,const Selection* sel) {
+    if (!l) return;
+    float dx=x1-x0,dy=y1-y0,len=std::sqrt(dx*dx+dy*dy);
+    if (len<0.001f) return;
+    float nx=dx/len,ny=dy/len,inv=1.f/len,twoPi=6.28318530718f;
+    bool hasSel=sel&&sel->hasSelection();
+    for(int y=0;y<l->h;y++){
+        uint8_t* row=l->rowPtr(y);
+        const uint8_t* selRow=hasSel?sel->mask.data()+(size_t)y*sel->w:nullptr;
+        for(int x=0;x<l->w;x++){
+            float t;
+            if(type==0)t=((x-x0)*nx+(y-y0)*ny)*inv;
+            else if(type==1){float ddx=x-x0,ddy=y-y0;t=std::sqrt(ddx*ddx+ddy*ddy)*inv;}
+            else{float a=std::atan2((float)(y-y0),(float)(x-x0)),ba=std::atan2(dy,dx);t=std::fmod((a-ba)/twoPi+1.f,1.f);}
+            t=std::clamp(t,0.f,1.f);
+            uint8_t col[4]; for(int c=0;c<4;c++)col[c]=(uint8_t)(c1[c]*(1-t)+c2[c]*t);
+            float st=1.f; if(hasSel&&selRow){st=selRow[x]/255.f;if(st<0.01f)continue;}
+            blendOver(row+x*4,col,st);
+        }
+    }
+    l->texDirty=true;
+}
+
+// ============================================================================
+// 文字 — Win32 GDI (高质量抗锯齿)
+// ============================================================================
+void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
+                       float fontSize, const uint8_t color[4], const Selection* sel) {
+    if (!l||text.empty()) return;
+#ifdef _WIN32
+    HDC hdc=GetDC(nullptr);
+    HDC memDC=CreateCompatibleDC(hdc);
+    ReleaseDC(nullptr,hdc);
+    if(!memDC) return;
+    HFONT hFont=CreateFontA(-(int)fontSize,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
+        DEFAULT_CHARSET,OUT_OUTLINE_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,VARIABLE_PITCH,"Segoe UI");
+    if(!hFont){DeleteDC(memDC);return;}
+    HGDIOBJ oldFont=SelectObject(memDC,hFont);
+    RECT rcm={0,0,0,0};
+    DrawTextA(memDC,text.c_str(),-1,&rcm,DT_CALCRECT|DT_NOPREFIX);
+    int tw=rcm.right,th=rcm.bottom;
+    if(tw<=0||th<=0){SelectObject(memDC,oldFont);DeleteObject(hFont);DeleteDC(memDC);return;}
+    BITMAPINFO bmi={}; bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth=tw; bmi.bmiHeader.biHeight=-th;
+    bmi.bmiHeader.biPlanes=1; bmi.bmiHeader.biBitCount=32;
+    bmi.bmiHeader.biCompression=BI_RGB;
+    uint8_t* dib=nullptr;
+    HBITMAP hBmp=CreateDIBSection(memDC,&bmi,DIB_RGB_COLORS,(void**)&dib,nullptr,0);
+    if(!hBmp||!dib){SelectObject(memDC,oldFont);DeleteObject(hFont);DeleteDC(memDC);return;}
+    HGDIOBJ oldBmp=SelectObject(memDC,hBmp);
+    std::memset(dib,0,(size_t)tw*th*4);
+    SetTextColor(memDC,RGB(color[0],color[1],color[2]));
+    SetBkMode(memDC,TRANSPARENT);
+    RECT rcd={0,0,tw,th}; DrawTextA(memDC,text.c_str(),-1,&rcd,DT_NOPREFIX);
+    int dstX=(int)x,dstY=(int)y;
+    bool hasSel=sel&&sel->hasSelection();
+    for(int py=0;py<th;py++){
+        int ly=dstY+py; if(ly<0||ly>=l->h) continue;
+        uint8_t* lr=l->rowPtr(ly);
+        const uint8_t* selRow=hasSel&&ly<sel->h?sel->mask.data()+(size_t)ly*sel->w:nullptr;
+        for(int px=0;px<tw;px++){
+            int lx=dstX+px; if(lx<0||lx>=l->w) continue;
+            const uint8_t* src=dib+((size_t)py*tw+px)*4;
+            int lum=(src[2]*299+src[1]*587+src[0]*114)/1000;
+            if(lum<2) continue;
+            float a=(lum/255.f)*(color[3]/255.f);
+            if(hasSel&&selRow&&lx<sel->w) a*=selRow[lx]/255.f;
+            if(a<0.004f) continue;
+            blendOver(lr+lx*4,color,a);
+        }
+    }
+    SelectObject(memDC,oldBmp); SelectObject(memDC,oldFont);
+    DeleteObject(hBmp); DeleteObject(hFont); DeleteDC(memDC);
+#else
+    // 非Win32: 简化矩形占位
+    int tw=(int)(text.size()*fontSize*0.6f), th=(int)fontSize;
+    for(int py=0;py<th;py++)for(int px=0;px<tw;px++){
+        int lx=(int)x+px,ly=(int)y+py;
+        if(lx<0||lx>=l->w||ly<0||ly>=l->h) continue;
+        blendOver(l->rowPtr(ly)+lx*4,color,1.f);
+    }
+#endif
+    l->texDirty=true;
+}
+
+// ============================================================================
+// 选区创建
+// ============================================================================
+void selectRect(Selection& s, int cw, int ch, int x0, int y0, int x1, int y1, float feather) {
+    if (s.w!=cw||s.h!=ch) s.reset(cw,ch); s.clear();
+    int minX=std::max(0,std::min(x0,x1)),maxX=std::min(cw-1,std::max(x0,x1));
+    int minY=std::max(0,std::min(y0,y1)),maxY=std::min(ch-1,std::max(y0,y1));
+    for(int y=minY;y<=maxY;y++) std::memset(s.mask.data()+(size_t)y*cw+minX,255,maxX-minX+1);
+    s.isEmpty=false; if(feather>0) featherSelection(s,feather);
+}
+
+void selectEllipse(Selection& s, int cw, int ch, int cx, int cy, float rx, float ry, float feather) {
+    if (s.w!=cw||s.h!=ch) s.reset(cw,ch); s.clear();
+    if(rx<0.5f||ry<0.5f) return;
+    float irx2=1.f/(rx*rx),iry2=1.f/(ry*ry);
+    for(int y=std::max(0,(int)(cy-ry));y<=std::min(ch-1,(int)(cy+ry));y++){
+        float dy=y-cy,dy2=dy*dy*iry2; uint8_t* row=s.mask.data()+(size_t)y*cw;
+        for(int x=std::max(0,(int)(cx-rx));x<=std::min(cw-1,(int)(cx+rx));x++){
+            float dx=x-cx; if(dx*dx*irx2+dy2<=1.f) row[x]=255;
+        }
+    }
+    s.isEmpty=false; if(feather>0) featherSelection(s,feather);
+}
+
+void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, float feather) {
+    if (s.w!=cw||s.h!=ch) s.reset(cw,ch); s.clear();
+    if(pts.size()<6) return;
+    int n=(int)pts.size()/2;
+    for(int y=0;y<ch;y++){
+        std::vector<float> xi;
+        for(int i=0;i<n;i++){int j=(i+1)%n;float yi=pts[i*2+1],yj=pts[j*2+1];
+            if((yi<=y&&yj>y)||(yj<=y&&yi>y)){float t=(y-yi)/(yj-yi);xi.push_back(pts[i*2]+t*(pts[j*2]-pts[i*2]));}}
+        std::sort(xi.begin(),xi.end());
+        uint8_t* row=s.mask.data()+(size_t)y*cw;
+        for(size_t k=0;k+1<xi.size();k+=2){int xa=std::max(0,(int)xi[k]),xb=std::min(cw-1,(int)xi[k+1]);if(xa<=xb)std::memset(row+xa,255,xb-xa+1);}
+    }
+    s.isEmpty=false; if(feather>0) featherSelection(s,feather);
+}
+
+void selectMagicWand(Selection& s, Layer* l, int sx, int sy, float tol, bool contig, float feather) {
+    if (!l||sx<0||sx>=l->w||sy<0||sy>=l->h) return;
+    if (s.w!=l->w||s.h!=l->h) s.reset(l->w,l->h); s.clear();
+    uint8_t seed[4]; getPixel(l,sx,sy,seed);
+    int w=l->w,h=l->h,tol2=(int)(tol*tol*4);
+    auto match=[&](int x,int y){uint8_t p[4];getPixel(l,x,y,p);int dr=p[0]-seed[0],dg=p[1]-seed[1],db=p[2]-seed[2],da=p[3]-seed[3];return(dr*dr+dg*dg+db*db+da*da)<=tol2;};
+    if(contig){
+        std::vector<uint8_t> vis((size_t)w*h,0);
+        std::queue<std::pair<int,int>> q; q.push({sx,sy}); vis[(size_t)sy*w+sx]=1;
+        while(!q.empty()){auto[x,y]=q.front();q.pop();s.mask[(size_t)y*w+x]=255;
+            int nb[4][2]={{x+1,y},{x-1,y},{x,y+1},{x,y-1}};
+            for(auto&nn:nb){int nx=nn[0],ny=nn[1];if(nx<0||nx>=w||ny<0||ny>=h)continue;if(vis[(size_t)ny*w+nx])continue;if(match(nx,ny)){vis[(size_t)ny*w+nx]=1;q.push({nx,ny});}}}
+    } else {for(int y=0;y<h;y++)for(int x=0;x<w;x++)if(match(x,y))s.mask[(size_t)y*w+x]=255;}
+    s.isEmpty=false; if(feather>0) featherSelection(s,feather);
+}
+
+// 可分离高斯模糊 — 用于选区羽化
+void featherSelection(Selection& s, float radius) {
+    if (radius<=0||s.isEmpty) return;
+    int w=s.w,h=s.h,r=(int)std::ceil(radius); if(r<1) return;
+    float sigma=radius/2.f; if(sigma<0.5f)sigma=0.5f;
+    float t2s2=2.f*sigma*sigma;
+    std::vector<float> k(r*2+1); float sum=0;
+    for(int i=-r;i<=r;i++){k[i+r]=std::exp(-(float)(i*i)/t2s2);sum+=k[i+r];}
+    float inv=1.f/sum; for(auto&v:k)v*=inv;
+    std::vector<float> tmp((size_t)w*h);
+    for(int y=0;y<h;y++){const uint8_t* sr=s.mask.data()+(size_t)y*w;
+        for(int x=0;x<w;x++){float a=0;for(int kk=-r;kk<=r;kk++){int nx=std::clamp(x+kk,0,w-1);a+=sr[nx]*k[kk+r];}tmp[(size_t)y*w+x]=a;}}
+    for(int y=0;y<h;y++){uint8_t* dr=s.mask.data()+(size_t)y*w;
+        for(int x=0;x<w;x++){float a=0;for(int kk=-r;kk<=r;kk++){int ny=std::clamp(y+kk,0,h-1);a+=tmp[(size_t)ny*w+x]*k[kk+r];}dr[x]=(uint8_t)std::clamp(a,0.f,255.f);}}
+}
+
+void invertSelection(Selection& s){if(s.isEmpty)return;for(auto&v:s.mask)v=255-v;}
+
+// 剪贴板 — ClipboardData定义在editor_paint.h中
+
+bool copySelection(EditorContext& ctx, ClipboardData& out) {
+    Layer* l=ctx.activeLayer(); if(!l) return false;
+    if(!ctx.selection.hasSelection()){out.pixels=l->pixels;out.w=l->w;out.h=l->h;out.offsetX=0;out.offsetY=0;return true;}
+    int minX=ctx.selection.w,minY=ctx.selection.h,maxX=0,maxY=0; bool found=false;
+    for(int y=0;y<ctx.selection.h;y++)for(int x=0;x<ctx.selection.w;x++)if(ctx.selection.mask[(size_t)y*ctx.selection.w+x]>0){minX=std::min(minX,x);minY=std::min(minY,y);maxX=std::max(maxX,x);maxY=std::max(maxY,y);found=true;}
+    if(!found) return false;
+    int w=maxX-minX+1,h=maxY-minY+1; out.w=w;out.h=h;out.offsetX=minX;out.offsetY=minY;
+    out.pixels.assign((size_t)w*h*4,0);
+    for(int y=0;y<h;y++)for(int x=0;x<w;x++){float st=ctx.selection.strengthAt(minX+x,minY+y);if(st<0.01f)continue;uint8_t*src=l->rowPtr(minY+y)+(minX+x)*4;uint8_t*dst=out.pixels.data()+((size_t)y*w+x)*4;for(int c=0;c<4;c++)dst[c]=(uint8_t)(src[c]*st);}
+    return true;
+}
+
+bool cutSelection(EditorContext& ctx, ClipboardData& out) {
+    if(!copySelection(ctx,out)) return false;
+    Layer* l=ctx.activeLayer(); if(!l) return false;
+    if(ctx.selection.hasSelection()){for(int y=0;y<ctx.selection.h;y++){const uint8_t*sr=ctx.selection.mask.data()+(size_t)y*ctx.selection.w;for(int x=0;x<ctx.selection.w;x++){float s=sr[x]/255.f;if(s<0.01f)continue;uint8_t*p=l->rowPtr(y)+x*4;p[3]=(uint8_t)(p[3]*(1-s));}}}
+    else std::fill(l->pixels.begin(),l->pixels.end(),0);
+    l->texDirty=true; return true;
+}
+
+void pasteSelection(EditorContext& ctx, const ClipboardData& clip) {
+    if(clip.w<=0||clip.h<=0) return;
+    auto* l=ctx.addLayer("Pasted",clip.w,clip.h);
+    std::memcpy(l->pixels.data(),clip.pixels.data(),clip.pixels.size());
+    l->offsetX=clip.offsetX; l->offsetY=clip.offsetY; l->texDirty=true;
+    ctx.currentTool=Tool::Move; pushHistorySnapshot();
+}
+
+// ============================================================================
+// 调光调色 & 滤镜
+// ============================================================================
+void adjustBrightnessContrast(Layer* l, float b, float c, const Selection* sel) {
+    float bv=b*2.55f, cf=(c+100)/100.f;
+    applyToSelection(l,sel,[&](int,int,uint8_t*p){for(int i=0;i<3;i++){float v=(p[i]-128)*cf+128+bv;p[i]=(uint8_t)std::clamp(v,0.f,255.f);}});
+}
+void adjustHSL(Layer* l, float h, float s, float li, const Selection* sel) {
+    float ha=h/360.f,sa=s/100.f,la=li/100.f;
+    applyToSelection(l,sel,[&](int,int,uint8_t*p){float hh,ss,ll;rgbToHSL(p[0],p[1],p[2],hh,ss,ll);hh=std::fmod(hh+ha+1.f,1.f);ss=std::clamp(ss+sa,0.f,1.f);ll=std::clamp(ll+la,0.f,1.f);int r,g,b;hslToRGB(hh,ss,ll,r,g,b);p[0]=r;p[1]=g;p[2]=b;});
+}
+void adjustLevels(Layer* l, int bp, int wp, float gamma, const Selection* sel) {
+    float range=wp-bp; if(range<1.f)range=1.f; float ig=1.f/std::max(gamma,0.01f);
+    applyToSelection(l,sel,[&](int,int,uint8_t*p){for(int i=0;i<3;i++){float v=(p[i]-bp)/range;v=std::clamp(v,0.f,1.f);v=std::pow(v,ig);p[i]=(uint8_t)std::clamp(v*255.f,0.f,255.f);}});
+}
+void gaussianBlur(Layer* l, float radius, const Selection* sel) {
+    if(radius<0.5f||!l) return;
+    int r=(int)std::ceil(radius),w=l->w,h=l->h;
+    float sigma=radius/2.f; if(sigma<0.5f)sigma=0.5f;
+    float t2s2=2.f*sigma*sigma;
+    std::vector<float> k(r*2+1); float sum=0;
+    for(int i=-r;i<=r;i++){k[i+r]=std::exp(-(float)(i*i)/t2s2);sum+=k[i+r];}
+    float inv=1.f/sum; for(auto&v:k)v*=inv;
+    std::vector<float> tmp((size_t)w*h*4);
+    for(int y=0;y<h;y++){const uint8_t* sr=l->pixels.data()+(size_t)y*w*4;float*dr=tmp.data()+(size_t)y*w*4;
+        for(int x=0;x<w;x++){float a[4]={};for(int kk=-r;kk<=r;kk++){int nx=std::clamp(x+kk,0,w-1);float wt=k[kk+r];const uint8_t*p=sr+nx*4;for(int c=0;c<4;c++)a[c]+=p[c]*wt;}float*o=dr+x*4;for(int c=0;c<4;c++)o[c]=a[c];}}
+    bool hasSel=sel&&sel->hasSelection();
+    for(int y=0;y<h;y++){uint8_t*dr=l->pixels.data()+(size_t)y*w*4;const uint8_t*selRow=hasSel?sel->mask.data()+(size_t)y*sel->w:nullptr;
+        for(int x=0;x<w;x++){float a[4]={};for(int kk=-r;kk<=r;kk++){int ny=std::clamp(y+kk,0,h-1);float wt=k[kk+r];const float*p=tmp.data()+((size_t)ny*w+x)*4;for(int c=0;c<4;c++)a[c]+=p[c]*wt;}
+            float st=1.f; if(hasSel&&selRow)st=selRow[x]/255.f; uint8_t*o=dr+x*4;
+            for(int c=0;c<4;c++)o[c]=(uint8_t)std::clamp(a[c]*st+o[c]*(1-st),0.f,255.f);}}
+    l->texDirty=true;
+}
+void motionBlur(Layer* l, float radius, float angle, const Selection* sel) {
+    if(radius<0.5f||!l) return;
+    float rad=angle*3.14159265f/180.f,dx=std::cos(rad),dy=std::sin(rad);
+    int r=(int)std::ceil(radius),w=l->w,h=l->h;
+    std::vector<uint8_t> src=l->pixels; bool hasSel=sel&&sel->hasSelection();
+    for(int y=0;y<h;y++){const uint8_t*selRow=hasSel?sel->mask.data()+(size_t)y*sel->w:nullptr;
+        for(int x=0;x<w;x++){float a[4]={};int cnt=0;for(int t=-r;t<=r;t++){int nx=(int)(x+dx*t),ny=(int)(y+dy*t);if(nx<0||nx>=w||ny<0||ny>=h)continue;const uint8_t*p=src.data()+((size_t)ny*w+nx)*4;for(int c=0;c<4;c++)a[c]+=p[c];cnt++;}
+            float st=1.f;if(hasSel&&selRow)st=selRow[x]/255.f;uint8_t*o=l->pixels.data()+((size_t)y*w+x)*4;
+            for(int c=0;c<4;c++){float v=a[c]/std::max(cnt,1);o[c]=(uint8_t)std::clamp(v*st+o[c]*(1-st),0.f,255.f);}}}
+    l->texDirty=true;
+}
+static void convolve3x3(Layer* l, const float kern[9], const Selection* sel, bool bias128=false) {
+    if (!l) return; int w=l->w,h=l->h; std::vector<uint8_t> src=l->pixels; bool hasSel=sel&&sel->hasSelection();
+    for(int y=1;y<h-1;y++){const uint8_t*selRow=hasSel?sel->mask.data()+(size_t)y*sel->w:nullptr;
+        for(int x=1;x<w-1;x++){float a[4]={};const float*kp=kern;
+            for(int ky=-1;ky<=1;ky++)for(int kx=-1;kx<=1;kx++){const uint8_t*p=src.data()+((size_t)(y+ky)*w+(x+kx))*4;float wt=*kp++;for(int c=0;c<4;c++)a[c]+=p[c]*wt;}
+            float st=1.f;if(hasSel&&selRow)st=selRow[x]/255.f;uint8_t*o=l->pixels.data()+((size_t)y*w+x)*4;
+            for(int c=0;c<3;c++){float v=bias128?a[c]+128:a[c];o[c]=(uint8_t)std::clamp(v*st+o[c]*(1-st),0.f,255.f);}}}
+    l->texDirty=true;
+}
+void sharpen(Layer* l, float amt, const Selection* sel) { if(!l||amt<=0)return; float k[9]={0,-amt,0,-amt,1+4*amt,-amt,0,-amt,0}; convolve3x3(l,k,sel); }
+void emboss(Layer* l, const Selection* sel) { float k[9]={-2,-1,0,-1,1,1,0,1,2}; convolve3x3(l,k,sel,true); }
+void edgeDetect(Layer* l, const Selection* sel) {
+    if(!l) return; int w=l->w,h=l->h; std::vector<uint8_t> src=l->pixels; bool hasSel=sel&&sel->hasSelection();
+    for(int y=1;y<h-1;y++){const uint8_t*selRow=hasSel?sel->mask.data()+(size_t)y*sel->w:nullptr;
+        for(int x=1;x<w-1;x++){float gx=0,gy=0;for(int c=0;c<3;c++){int sx=0,sy=0;
+            sx+=-src[((size_t)(y-1)*w+(x-1))*4+c]+src[((size_t)(y-1)*w+(x+1))*4+c];
+            sx+=-2*src[((size_t)y*w+(x-1))*4+c]+2*src[((size_t)y*w+(x+1))*4+c];
+            sx+=-src[((size_t)(y+1)*w+(x-1))*4+c]+src[((size_t)(y+1)*w+(x+1))*4+c];
+            sy+=-src[((size_t)(y-1)*w+(x-1))*4+c]-2*src[((size_t)(y-1)*w+x)*4+c]-src[((size_t)(y-1)*w+(x+1))*4+c];
+            sy+=src[((size_t)(y+1)*w+(x-1))*4+c]+2*src[((size_t)(y+1)*w+x)*4+c]+src[((size_t)(y+1)*w+(x+1))*4+c];
+            gx+=std::abs(sx);gy+=std::abs(sy);}
+            float mag=std::sqrt(gx*gx+gy*gy)/3.f; float st=1.f;if(hasSel&&selRow)st=selRow[x]/255.f;
+            uint8_t*o=l->pixels.data()+((size_t)y*w+x)*4;
+            for(int c=0;c<3;c++)o[c]=(uint8_t)std::clamp(mag*st+o[c]*(1-st),0.f,255.f);}}
+    l->texDirty=true;
+}
+void invertColors(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int,int,uint8_t*p){p[0]=255-p[0];p[1]=255-p[1];p[2]=255-p[2];}); }
+void toGrayscale(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int,int,uint8_t*p){uint8_t g=(uint8_t)(0.299f*p[0]+0.587f*p[1]+0.114f*p[2]);p[0]=p[1]=p[2]=g;}); }
+void sepia(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int,int,uint8_t*p){float r=p[0],g=p[1],b=p[2];p[0]=(uint8_t)std::clamp(0.393f*r+0.769f*g+0.189f*b,0.f,255.f);p[1]=(uint8_t)std::clamp(0.349f*r+0.686f*g+0.168f*b,0.f,255.f);p[2]=(uint8_t)std::clamp(0.272f*r+0.534f*g+0.131f*b,0.f,255.f);}); }
+void addNoise(Layer* l, float amt, const Selection* sel) { thread_local std::mt19937 rng(42); std::uniform_int_distribution<int> dist(-100,100); applyToSelection(l,sel,[&](int,int,uint8_t*p){int n=dist(rng)*amt;for(int c=0;c<3;c++)p[c]=(uint8_t)std::clamp((int)p[c]+n,0,255);}); }
+void adjustColorBalance(Layer* l, float temp, float tint, const Selection* sel) { applyToSelection(l,sel,[temp,tint](int,int,uint8_t*p){p[0]=(uint8_t)std::clamp(p[0]+temp,0.f,255.f);p[2]=(uint8_t)std::clamp(p[2]-temp,0.f,255.f);p[1]=(uint8_t)std::clamp(p[1]+tint,0.f,255.f);}); }
+void vignette(Layer* l, float amt, float sz, const Selection* sel) {
+    if(!l)return;int w=l->w,h=l->h;float cx=w*0.5f,cy=h*0.5f,md=std::sqrt(cx*cx+cy*cy);
+    applyToSelection(l,sel,[&](int x,int y,uint8_t*p){float dx=x-cx,dy=y-cy,d=std::sqrt(dx*dx+dy*dy)/md;float v=std::clamp(1.f-d*amt/(sz*10.f+0.01f),0.f,1.f);for(int c=0;c<3;c++)p[c]=(uint8_t)(p[c]*v);});
+}
+
+} // namespace editor

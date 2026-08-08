@@ -12,7 +12,7 @@
 #include "image_save.h"
 #include "keybind_system.h"
 #include "log.h"
-#include "photo_editor/editor_core.h"
+#include "photo_editor/editor.h"
 
 #include "log.h"
 #include "media_api.h"

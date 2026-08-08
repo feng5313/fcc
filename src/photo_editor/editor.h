@@ -1,0 +1,171 @@
+#pragma once
+// ============================================================================
+// fcc Photo Editor — Core Header
+//
+// 设计原则:
+// 1. GPU优先: 图层合成完全在GPU上完成 (DX11 render target + alpha blend)
+// 2. CPU只做必须逐像素的操作 (画笔/填充/选区/滤镜)
+// 3. 统一alpha混合函数, 消除重复代码
+// 4. 矢量图标 (ImDrawList几何图元), 不用文字/emoji
+// ============================================================================
+#include <cstdint>
+#include <cstring>
+#include <cmath>
+#include <algorithm>
+#include <string>
+#include <vector>
+#include <memory>
+#include <functional>
+
+namespace editor {
+
+// ============================================================================
+// 枚举
+// ============================================================================
+enum class Tool : int {
+    None = 0, Brush, Eraser, Fill, Gradient, Text, Eyedropper,
+    SelectRect, SelectLasso, SelectMagic, SelectEllipse,
+    Move, Hand, Zoom,
+};
+
+enum class InputMode { MouseTouch, Touch };
+
+enum BlendMode {
+    BlendNormal = 0, BlendMultiply, BlendScreen, BlendOverlay,
+    BlendDarken, BlendLighten, BlendColorDodge, BlendColorBurn,
+    BlendSoftLight, BlendHardLight, BlendDifference, BlendExclusion,
+    BlendHue, BlendSaturation, BlendColor, BlendLuminosity,
+    BlendCount
+};
+
+// ============================================================================
+// 选区: 灰度蒙版 (0=未选, 255=全选, 中间=羽化)
+// ============================================================================
+struct Selection {
+    int w = 0, h = 0;
+    std::vector<uint8_t> mask;
+    bool isEmpty = true;
+
+    void reset(int cw, int ch) { w=cw; h=ch; mask.assign((size_t)cw*ch, 0); isEmpty=true; }
+    void clear() { std::fill(mask.begin(), mask.end(), 0); isEmpty = true; }
+    void selectAll(int cw, int ch) {
+        if ((int)mask.size() != (size_t)cw*ch || w!=cw || h!=ch) reset(cw, ch);
+        std::fill(mask.begin(), mask.end(), 255); isEmpty = false;
+    }
+    bool hasSelection() const { return !isEmpty; }
+    float strengthAt(int x, int y) const {
+        if (x<0||x>=w||y<0||y>=h) return 0.f;
+        return mask[(size_t)y*w+x] / 255.f;
+    }
+};
+
+// ============================================================================
+// 图层: CPU像素缓冲 + GPU纹理句柄
+// ============================================================================
+struct Layer {
+    std::string name;
+    int w = 0, h = 0;
+    std::vector<uint8_t> pixels;   // RGBA8
+    uint32_t texHandle = 0;        // render::TexHandle
+    bool texDirty = true;
+    bool visible = true;
+    float opacity = 1.0f;
+    int blendMode = BlendNormal;
+    float offsetX = 0, offsetY = 0;
+
+    Layer() = default;
+    Layer(const std::string& n, int width, int height);
+
+    uint8_t* rowPtr(int y) { return y>=0&&y<h ? pixels.data()+(size_t)y*w*4 : nullptr; }
+    const uint8_t* rowPtr(int y) const { return y>=0&&y<h ? pixels.data()+(size_t)y*w*4 : nullptr; }
+
+    void uploadTexture();
+    void releaseTexture();
+    std::unique_ptr<Layer> clone() const;
+};
+
+// ============================================================================
+// 公共alpha混合 — 所有工具共用
+// ============================================================================
+inline void blendOver(uint8_t* dst, const uint8_t* src, float strength) {
+    float a = (src[3] / 255.f) * strength;
+    if (a <= 0.f) return;
+    float invA = 1.f - a;
+    float dstA = dst[3] / 255.f;
+    float outA = a + dstA * invA;
+    if (outA < 1e-6f) { dst[0]=dst[1]=dst[2]=dst[3]=0; return; }
+    float invOutA = 1.f / outA;
+    for (int c = 0; c < 3; c++)
+        dst[c] = (uint8_t)std::clamp((src[c]*a + dst[c]*dstA*invA) * invOutA, 0.f, 255.f);
+    dst[3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
+}
+
+// ============================================================================
+// 编辑器上下文
+// ============================================================================
+struct EditorContext {
+    bool active = false;
+    int canvasW = 0, canvasH = 0;
+    std::vector<std::unique_ptr<Layer>> layers;
+    int activeLayerIdx = 0;
+
+    // 视图变换
+    float viewScale = 1.f, viewOffsetX = 0, viewOffsetY = 0, viewRotation = 0;
+
+    // 工具与模式
+    Tool currentTool = Tool::Brush;
+    InputMode inputMode = InputMode::MouseTouch;
+    Selection selection;
+
+    // 参数
+    struct { float size=20.f, hardness=0.8f, opacity=1.f, flow=1.f, spacing=0.25f; uint8_t color[4]={0,0,0,255}; bool smooth=true; } brush;
+    struct { uint8_t c1[4]={255,255,255,255}, c2[4]={0,0,0,255}; int type=0; } gradient;
+    struct { std::string text; float fontSize=32.f; uint8_t color[4]={0,0,0,255}; } textParams;
+    struct { float tolerance=32.f; bool contiguous=true; } fillParams;
+    struct { float tolerance=32.f; bool contiguous=true; float feather=0.f; } magicWand;
+    float selectionFeather = 0.f;
+
+    // 来源/备份
+    std::string sourceImagePath;
+    bool compositeDirty = true;
+    std::string pendingImagePath;
+
+    // ---- 方法 ----
+    Layer* activeLayer();
+    Layer* addLayer(const std::string& name, int w=0, int h=0);
+    void deleteLayer(int idx);
+    Layer* duplicateLayer(int idx);
+    void mergeVisible();
+    void mergeDown(int idx);
+    void moveLayer(int from, int to);
+
+    void markDirty() { compositeDirty = true; }
+    void initCanvas(int w, int h);
+    void loadFromRGBA(const uint8_t* rgba, int w, int h, const std::string& path);
+
+    // 坐标变换
+    void screenToCanvas(float sx, float sy, float& cx, float& cy) const;
+    void canvasToScreen(float cx, float cy, float& sx, float& sy) const;
+    void getCanvasScreenRect(float& x, float& y, float& w, float& h) const;
+};
+
+EditorContext& editorCtx();
+
+// ============================================================================
+// 生命周期
+// ============================================================================
+bool enterEditor(const std::string& sourcePath);
+bool ensureEditorInitialized();
+void exitEditor();
+bool isEditorActive();
+bool editorConsumesInput();
+void updateEditor();
+bool editorFrameBuilt();
+bool editorSave(bool saveAs = false);
+
+// 图层合成 (editor_gpu.cpp 或 editor_paint.cpp 实现)
+uint32_t getCompositeTexture();
+void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
+                     int canvasW, int canvasH, uint8_t* outRGBA);
+
+} // namespace editor

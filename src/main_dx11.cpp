@@ -38,9 +38,8 @@
 #include "stb_image_write.h"
 #include "particle_dx_interop.h"
 #include "gl_shader_cache.h"
-#include "photo_editor/editor_core.h"
+#include "photo_editor/editor.h"
 #include "photo_editor/editor_ui.h"
-#include "photo_editor/editor_auto_test.h"
 
 #ifdef _WIN32
 #include "dx11_context.h"

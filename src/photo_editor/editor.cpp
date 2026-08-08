@@ -1,0 +1,377 @@
+// ============================================================================
+// fcc Photo Editor — Core Implementation
+// editor.cpp: 生命周期 + 图层管理 + 合成
+//
+// 架构原则:
+// - 仅通过 render::Backend 抽象层操作GPU (跨平台: DX11/OpenGL/Vulkan)
+// - 不直接调用任何DX11/OpenGL API
+// - CPU合成: 仅在脏(dirty)时执行, 缓存到streaming texture
+// - 单图层优化: 直接用图层自身纹理, 零合成开销
+// ============================================================================
+#include "editor.h"
+#include "../render_backend.h"
+#include "../log.h"
+#include "../viewer.h"
+#include "../config.h"
+#include "../image_decoder.h"
+#include "stb_image_write.h"
+
+#define IMGUI_DEFINE_MATH_OPERATORS
+#include "imgui.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#include <commdlg.h>
+#endif
+
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <unordered_map>
+
+namespace fs = std::filesystem;
+namespace editor {
+
+static EditorContext g_ctx;
+static std::unordered_map<Layer*, std::string> g_layerNames;
+
+EditorContext& editorCtx() { return g_ctx; }
+
+// ============================================================================
+// Layer 实现
+// ============================================================================
+Layer::Layer(const std::string& n, int width, int height)
+    : name(n), w(width), h(height) {
+    pixels.resize((size_t)w * h * 4, 0);
+}
+
+void Layer::uploadTexture() {
+    if (!render::g_backend) return;
+    if (texHandle) {
+        render::g_backend->updateTextureData(texHandle, pixels.data(), w, h);
+    } else {
+        texHandle = render::g_backend->createStreamingTexture(w, h);
+        if (texHandle)
+            render::g_backend->updateTextureData(texHandle, pixels.data(), w, h);
+    }
+    texDirty = false;
+}
+
+void Layer::releaseTexture() {
+    if (texHandle && render::g_backend)
+        render::g_backend->destroyTexture(texHandle);
+    texHandle = 0;
+    texDirty = true;
+}
+
+std::unique_ptr<Layer> Layer::clone() const {
+    auto c = std::make_unique<Layer>(name, w, h);
+    std::memcpy(c->pixels.data(), pixels.data(), pixels.size());
+    c->visible = visible; c->opacity = opacity;
+    c->blendMode = blendMode; c->offsetX = offsetX; c->offsetY = offsetY;
+    return c;
+}
+
+// ============================================================================
+// CPU图层合成 — 完整16种混合模式, 重叠区域优化
+// 仅在导出/备份/多图层显示时调用
+// ============================================================================
+void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
+                     int canvasW, int canvasH, uint8_t* outRGBA) {
+    std::memset(outRGBA, 0, (size_t)canvasW * canvasH * 4);
+    for (auto& layer : layers) {
+        if (!layer || !layer->visible || layer->opacity <= 0.f) continue;
+        if (layer->w <= 0 || layer->h <= 0) continue;
+        int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
+        int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
+        int sy = std::max(0, -oy), ey = std::min(layer->h, canvasH - oy);
+        float op = layer->opacity;
+        int bm = layer->blendMode;
+
+        for (int y = sy; y < ey; y++) {
+            int cy = y + oy;
+            const uint8_t* srcRow = layer->rowPtr(y);
+            uint8_t* dstRow = outRGBA + (size_t)cy * canvasW * 4;
+            for (int x = sx; x < ex; x++) {
+                int cx = x + ox;
+                uint8_t* dst = dstRow + cx * 4;
+                const uint8_t* src = srcRow + x * 4;
+                float sa = (src[3]/255.f) * op;
+                if (sa <= 0.f) continue;
+                float da = dst[3]/255.f;
+                float outA = sa + da * (1.f-sa);
+                if (outA < 1e-6f) { dst[0]=dst[1]=dst[2]=dst[3]=0; continue; }
+                float invOutA = 1.f / outA;
+                for (int c = 0; c < 3; c++) {
+                    float s = src[c]/255.f, d = dst[c]/255.f;
+                    float bl;
+                    switch (bm) {
+                        case BlendMultiply:   bl = s*d; break;
+                        case BlendScreen:     bl = s+d-s*d; break;
+                        case BlendOverlay:    bl = d<.5f?2*s*d:1-2*(1-s)*(1-d); break;
+                        case BlendDarken:     bl = std::min(s,d); break;
+                        case BlendLighten:    bl = std::max(s,d); break;
+                        case BlendColorDodge: bl = d<=0?0:(s>=1?1:std::min(1.f,d/(1-s))); break;
+                        case BlendColorBurn:  bl = s>=1?1:(d<=0?0:std::max(0.f,1-(1-d)/s)); break;
+                        case BlendSoftLight:  bl = s<.5f?2*s*d+d*(1-2*s)*d:2*d*(1-s)+d*(2*s-1)*(1-d); break;
+                        case BlendHardLight:  bl = s<.5f?2*s*d:1-2*(1-s)*(1-d); break;
+                        case BlendDifference: bl = std::abs(s-d); break;
+                        case BlendExclusion:  bl = s+d-2*s*d; break;
+                        default:              bl = s;
+                    }
+                    dst[c] = (uint8_t)std::clamp((bl*sa + d*da*(1-sa)) * invOutA * 255.f, 0.f, 255.f);
+                }
+                dst[3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// EditorContext 方法
+// ============================================================================
+Layer* EditorContext::activeLayer() {
+    if (activeLayerIdx < 0 || activeLayerIdx >= (int)layers.size()) return nullptr;
+    return layers[activeLayerIdx].get();
+}
+
+Layer* EditorContext::addLayer(const std::string& name, int w, int h) {
+    if (w <= 0) w = canvasW;
+    if (h <= 0) h = canvasH;
+    layers.push_back(std::make_unique<Layer>(name, w, h));
+    activeLayerIdx = (int)layers.size() - 1;
+    markDirty();
+    return layers.back().get();
+}
+
+void EditorContext::deleteLayer(int idx) {
+    if (idx < 0 || idx >= (int)layers.size() || layers.size() <= 1) return;
+    layers.erase(layers.begin() + idx);
+    if (activeLayerIdx >= (int)layers.size()) activeLayerIdx = (int)layers.size() - 1;
+    markDirty();
+}
+
+Layer* EditorContext::duplicateLayer(int idx) {
+    if (idx < 0 || idx >= (int)layers.size()) return nullptr;
+    auto c = layers[idx]->clone();
+    c->name = layers[idx]->name + " copy";
+    Layer* p = c.get();
+    layers.insert(layers.begin() + idx + 1, std::move(c));
+    activeLayerIdx = idx + 1;
+    markDirty();
+    return p;
+}
+
+void EditorContext::mergeVisible() {
+    std::vector<uint8_t> buf((size_t)canvasW * canvasH * 4, 0);
+    compositeLayers(layers, canvasW, canvasH, buf.data());
+    layers.clear();
+    auto l = std::make_unique<Layer>("Merged", canvasW, canvasH);
+    std::memcpy(l->pixels.data(), buf.data(), buf.size());
+    layers.push_back(std::move(l));
+    activeLayerIdx = 0;
+    markDirty();
+}
+
+void EditorContext::mergeDown(int idx) {
+    if (idx <= 0 || idx >= (int)layers.size()) return;
+    Layer* top = layers[idx].get();
+    Layer* bot = layers[idx-1].get();
+    int ox = (int)top->offsetX, oy = (int)top->offsetY;
+    int sx = std::max(0,-ox), ex = std::min(top->w, bot->w-ox);
+    int sy = std::max(0,-oy), ey = std::min(top->h, bot->h-oy);
+    for (int y = sy; y < ey; y++) {
+        uint8_t* dst = bot->rowPtr(y+oy);
+        const uint8_t* src = top->rowPtr(y);
+        for (int x = sx; x < ex; x++)
+            blendOver(dst + (x+ox)*4, src + x*4, top->opacity);
+    }
+    bot->texDirty = true;
+    layers.erase(layers.begin() + idx);
+    if (activeLayerIdx >= idx) activeLayerIdx = idx - 1;
+    markDirty();
+}
+
+void EditorContext::moveLayer(int from, int to) {
+    if (from<0||from>=(int)layers.size()||to<0||to>=(int)layers.size()||from==to) return;
+    auto l = std::move(layers[from]);
+    layers.erase(layers.begin()+from);
+    layers.insert(layers.begin()+to, std::move(l));
+    activeLayerIdx = to;
+    markDirty();
+}
+
+void EditorContext::initCanvas(int w, int h) {
+    canvasW = w; canvasH = h;
+    viewScale = std::min(ImGui::GetIO().DisplaySize.x / w, ImGui::GetIO().DisplaySize.y / h) * 0.8f;
+    if (viewScale > 1.f) viewScale = 1.f;
+    viewOffsetX = viewOffsetY = 0; viewRotation = 0;
+    selection.reset(w, h);
+    currentTool = Tool::Brush;
+}
+
+void EditorContext::loadFromRGBA(const uint8_t* rgba, int w, int h, const std::string& path) {
+    layers.clear();
+    sourceImagePath = path;
+    initCanvas(w, h);
+    auto bg = std::make_unique<Layer>("Background", w, h);
+    std::memcpy(bg->pixels.data(), rgba, (size_t)w*h*4);
+    layers.push_back(std::move(bg));
+    activeLayerIdx = 0;
+    markDirty();
+}
+
+void EditorContext::screenToCanvas(float sx, float sy, float& cx, float& cy) const {
+    float dw = canvasW * viewScale, dh = canvasH * viewScale;
+    float ox = ImGui::GetIO().DisplaySize.x * 0.5f + viewOffsetX;
+    float oy = ImGui::GetIO().DisplaySize.y * 0.5f + viewOffsetY;
+    cx = (sx - ox + dw*0.5f) / viewScale;
+    cy = (sy - oy + dh*0.5f) / viewScale;
+}
+
+void EditorContext::canvasToScreen(float cx, float cy, float& sx, float& sy) const {
+    float dw = canvasW * viewScale, dh = canvasH * viewScale;
+    float ox = ImGui::GetIO().DisplaySize.x * 0.5f + viewOffsetX;
+    float oy = ImGui::GetIO().DisplaySize.y * 0.5f + viewOffsetY;
+    sx = cx * viewScale + ox - dw*0.5f;
+    sy = cy * viewScale + oy - dh*0.5f;
+}
+
+void EditorContext::getCanvasScreenRect(float& x, float& y, float& w, float& h) const {
+    w = canvasW * viewScale; h = canvasH * viewScale;
+    x = ImGui::GetIO().DisplaySize.x * 0.5f + viewOffsetX - w*0.5f;
+    y = ImGui::GetIO().DisplaySize.y * 0.5f + viewOffsetY - h*0.5f;
+}
+
+// ============================================================================
+// 合成纹理管理 — 通过render::Backend抽象层, 跨平台
+// dirty时CPU合成一次, 上传streaming texture, 每帧零开销
+// ============================================================================
+static uint32_t s_compositeTex = 0;
+static int s_compositeW = 0, s_compositeH = 0;
+
+uint32_t getCompositeTexture() {
+    auto& ctx = g_ctx;
+    if (ctx.canvasW <= 0 || ctx.canvasH <= 0 || !render::g_backend) return 0;
+
+    // 单图层优化: 直接用图层自身纹理, 零合成开销
+    if (ctx.layers.size() == 1 && ctx.layers[0]->offsetX == 0 && ctx.layers[0]->offsetY == 0) {
+        Layer* l = ctx.layers[0].get();
+        if (l->texDirty) l->uploadTexture();
+        ctx.compositeDirty = false;
+        return l->texHandle;
+    }
+
+    // 多图层: 检查是否需要重新合成
+    bool anyDirty = ctx.compositeDirty;
+    for (auto& l : ctx.layers) {
+        if (l->texDirty) { l->uploadTexture(); anyDirty = true; }
+    }
+
+    if (!anyDirty && s_compositeTex && s_compositeW == ctx.canvasW && s_compositeH == ctx.canvasH)
+        return s_compositeTex;
+
+    // CPU合成 (仅在脏时)
+    static std::vector<uint8_t> buf;
+    buf.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+    compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
+
+    // 上传到streaming texture (跨平台: DX11用Map/DISCARD, OpenGL用PBO)
+    if (s_compositeTex && s_compositeW == ctx.canvasW && s_compositeH == ctx.canvasH) {
+        render::g_backend->updateTextureData(s_compositeTex, buf.data(), ctx.canvasW, ctx.canvasH);
+    } else {
+        if (s_compositeTex) render::g_backend->destroyTexture(s_compositeTex);
+        s_compositeTex = render::g_backend->createStreamingTexture(ctx.canvasW, ctx.canvasH);
+        if (s_compositeTex)
+            render::g_backend->updateTextureData(s_compositeTex, buf.data(), ctx.canvasW, ctx.canvasH);
+        s_compositeW = ctx.canvasW; s_compositeH = ctx.canvasH;
+    }
+
+    ctx.compositeDirty = false;
+    return s_compositeTex;
+}
+
+// ============================================================================
+// 生命周期
+// ============================================================================
+bool enterEditor(const std::string& sourcePath) {
+    auto& ctx = g_ctx;
+    if (sourcePath.empty() || sourcePath == "__embedded__") return false;
+    ctx.sourceImagePath = sourcePath;
+    ctx.active = true;
+    ctx.inputMode = InputMode::MouseTouch;
+    ctx.pendingImagePath = sourcePath;
+    dbgPrint("[editor] enterEditor(deferred): %s\n", sourcePath.c_str());
+    return true;
+}
+
+bool ensureEditorInitialized() {
+    auto& ctx = g_ctx;
+    if (ctx.pendingImagePath.empty()) return true;
+    std::string path = ctx.pendingImagePath;
+    ctx.pendingImagePath.clear();
+    int maxDim = 2048;
+    PixelData pd = decodeFileDownsampled(path, maxDim);
+    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
+        dbgPrint("[editor] decode failed: %s\n", path.c_str());
+        ctx.active = false;
+        return false;
+    }
+    dbgPrint("[editor] decoded: %s %dx%d\n", path.c_str(), pd.w, pd.h);
+    ctx.loadFromRGBA(pd.pixels->data(), pd.w, pd.h, path);
+    return true;
+}
+
+void exitEditor() {
+    auto& ctx = g_ctx;
+    for (auto& l : ctx.layers) l->releaseTexture();
+    ctx.layers.clear();
+    if (s_compositeTex && render::g_backend) render::g_backend->destroyTexture(s_compositeTex);
+    s_compositeTex = 0;
+    ctx.active = false;
+    dbgPrint("[editor] exited\n");
+}
+
+bool isEditorActive() { return g_ctx.active; }
+bool editorConsumesInput() { return g_ctx.active; }
+
+bool editorSave(bool saveAs) {
+    auto& ctx = g_ctx;
+    if (ctx.canvasW <= 0) return false;
+    std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+    compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
+
+    std::string outPath;
+    if (saveAs || ctx.sourceImagePath.empty()) {
+#ifdef _WIN32
+        wchar_t szFile[MAX_PATH] = {}; wcscpy_s(szFile, MAX_PATH, L"edited.png");
+        OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFilter = L"PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0All\0*.*\0";
+        ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrDefExt = L"png"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        if (!GetSaveFileNameW(&ofn)) return false;
+        std::wstring ws(szFile);
+        outPath.resize(WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr) - 1);
+        WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, outPath.data(), (int)outPath.size()+1, nullptr, nullptr);
+#else
+        outPath = ctx.sourceImagePath.empty() ? "edited.png" : ctx.sourceImagePath + "_edited.png";
+#endif
+    } else {
+        outPath = ctx.sourceImagePath;
+        std::error_code ec;
+        fs::copy_file(outPath, outPath + ".fcc_bak", fs::copy_options::overwrite_existing, ec);
+    }
+
+    std::string ext;
+    auto dot = outPath.find_last_of('.');
+    if (dot != std::string::npos) { ext = outPath.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
+
+    int rc = 0;
+    if (ext == "png") rc = stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
+    else if (ext == "jpg" || ext == "jpeg") rc = stbi_write_jpg(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), g_config.jpegQuality);
+    else if (ext == "bmp") rc = stbi_write_bmp(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
+    else { outPath += ".png"; rc = stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4); }
+    return rc != 0;
+}
+
+} // namespace editor

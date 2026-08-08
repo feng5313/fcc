@@ -1,0 +1,75 @@
+// ============================================================================
+// fcc Photo Editor — Painting & Selection Tools API
+// editor_paint.h
+// ============================================================================
+#pragma once
+#include "editor.h"
+
+namespace editor {
+
+// 辅助
+void getPixel(const Layer* l, int x, int y, uint8_t out[4]);
+void setPixel(Layer* l, int x, int y, const uint8_t c[4]);
+void applyToSelection(Layer* l, const Selection* sel,
+                      std::function<void(int,int,uint8_t*)> fn);
+void rgbToHSL(int r, int g, int b, float& h, float& s, float& l);
+void hslToRGB(float h, float s, float l, int& r, int& g, int& b);
+
+// 画笔
+void paintDot(Layer* l, float cx, float cy, float radius,
+              const uint8_t color[4], float hardness, float opacity,
+              bool eraser, const Selection* sel = nullptr);
+void paintLine(Layer* l, float x0, float y0, float x1, float y1,
+               float radius, const uint8_t color[4], float hardness,
+               float opacity, bool eraser, const Selection* sel = nullptr);
+
+// 填充
+void floodFill(Layer* l, int sx, int sy, const uint8_t fill[4],
+               float tol, bool contig, const Selection* sel = nullptr);
+
+// 渐变
+void drawGradient(Layer* l, float x0, float y0, float x1, float y1,
+                  const uint8_t c1[4], const uint8_t c2[4],
+                  int type, const Selection* sel = nullptr);
+
+// 文字
+void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
+                       float fontSize, const uint8_t color[4],
+                       const Selection* sel = nullptr);
+
+// 选区
+void selectRect(Selection& s, int cw, int ch, int x0, int y0, int x1, int y1, float feather = 0);
+void selectEllipse(Selection& s, int cw, int ch, int cx, int cy, float rx, float ry, float feather = 0);
+void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, float feather = 0);
+void selectMagicWand(Selection& s, Layer* l, int sx, int sy, float tol, bool contig, float feather = 0);
+void featherSelection(Selection& s, float radius);
+void invertSelection(Selection& s);
+
+// 剪贴板
+struct ClipboardData {
+    std::vector<uint8_t> pixels;
+    int w = 0, h = 0, offsetX = 0, offsetY = 0;
+};
+bool copySelection(EditorContext& ctx, ClipboardData& out);
+bool cutSelection(EditorContext& ctx, ClipboardData& out);
+void pasteSelection(EditorContext& ctx, const ClipboardData& clip);
+
+// 调光调色
+void adjustBrightnessContrast(Layer* l, float b, float c, const Selection* sel = nullptr);
+void adjustHSL(Layer* l, float h, float s, float li, const Selection* sel = nullptr);
+void adjustLevels(Layer* l, int bp, int wp, float gamma, const Selection* sel = nullptr);
+void adjustColorBalance(Layer* l, float temp, float tint, const Selection* sel = nullptr);
+
+// 滤镜
+void gaussianBlur(Layer* l, float radius, const Selection* sel = nullptr);
+void motionBlur(Layer* l, float radius, float angle, const Selection* sel = nullptr);
+void sharpen(Layer* l, float amount, const Selection* sel = nullptr);
+void emboss(Layer* l, const Selection* sel = nullptr);
+void edgeDetect(Layer* l, const Selection* sel = nullptr);
+void invertColors(Layer* l, const Selection* sel = nullptr);
+void toGrayscale(Layer* l, const Selection* sel = nullptr);
+void sepia(Layer* l, const Selection* sel = nullptr);
+void addNoise(Layer* l, float amount, const Selection* sel = nullptr);
+void vignette(Layer* l, float amount, float size, const Selection* sel = nullptr);
+
+} // namespace editor

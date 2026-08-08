@@ -19,7 +19,7 @@
 #include "softbody_render.h"
 #include "viewer.h"
 #include "font_registry.h"
-#include "photo_editor/editor_core.h"
+#include "photo_editor/editor.h"
 
 #include <algorithm>
 #include <filesystem>
