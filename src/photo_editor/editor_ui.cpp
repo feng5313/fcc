@@ -64,8 +64,25 @@ struct PanelSnapState {
     bool valid=false; float pos_x=0,pos_y=0,w=0,h=0;
     int snapX=0,snapY=0; // 0=none, 1=L→R, 2=R→L, 3=L→L, 4=R→R (X), same for Y
     bool wasOpen=false;
+    bool isLeftSide=true; // 标记面板当前在左侧(true)还是右侧(false)
 };
 static PanelSnapState s_leftPanel, s_rightPanel;
+
+// 面板交换: 拖拽一个面板到另一个面板位置时,交换两者的吸附侧
+static void checkPanelSwap(){
+    auto checkOverlap=[&](PanelSnapState&a,PanelSnapState&b)->bool{
+        if(!a.valid||!b.valid)return false;
+        return a.pos_x<b.pos_x+b.w&&a.pos_x+a.w>b.pos_x&&
+               a.pos_y<b.pos_y+b.h&&a.pos_y+a.h>b.pos_y;
+    };
+    // 当两个面板有重叠时,交换它们的isLeftSide标记
+    if(checkOverlap(s_leftPanel,s_rightPanel)){
+        std::swap(s_leftPanel.isLeftSide,s_rightPanel.isLeftSide);
+        // 强制重新吸附
+        s_leftPanel.wasOpen=false;
+        s_rightPanel.wasOpen=false;
+    }
+}
 
 // 获取图片屏幕矩形
 static void getImageRect(float&imgL,float&imgT,float&imgR,float&imgB){
@@ -201,7 +218,13 @@ static void renderLeftPanel(){
     auto&ctx=editorCtx();auto&v=g_viewer;
     float imgL,imgT,imgR,imgB;getImageRect(imgL,imgT,imgR,imgB);
     float pw=210;
-    float defX=imgL-pw-4; if(defX<8)defX=8;
+    // 根据isLeftSide决定吸附侧
+    float defX;
+    if(s_leftPanel.isLeftSide){
+        defX=imgL-pw-4; if(defX<8)defX=8;
+    } else {
+        defX=imgR+4; if(defX+pw>v.screenW-8)defX=v.screenW-pw-8;
+    }
     float defY=imgT;
 
     ImGui::SetNextWindowSize(ImVec2(pw,0),ImGuiCond_FirstUseEver);
@@ -284,7 +307,13 @@ static void renderRightPanel(){
     auto&ctx=editorCtx();auto&v=g_viewer;
     float imgL,imgT,imgR,imgB;getImageRect(imgL,imgT,imgR,imgB);
     float pw=240;
-    float defX=imgR+4; if(defX+pw>v.screenW-8)defX=v.screenW-pw-8;
+    // 根据isLeftSide决定吸附侧
+    float defX;
+    if(s_rightPanel.isLeftSide){
+        defX=imgL-pw-4; if(defX<8)defX=8;
+    } else {
+        defX=imgR+4; if(defX+pw>v.screenW-8)defX=v.screenW-pw-8;
+    }
     float defY=imgT;
 
     ImGui::SetNextWindowSize(ImVec2(pw,0),ImGuiCond_FirstUseEver);
@@ -702,6 +731,8 @@ void renderEditorPanels(){
     // 左右面板
     renderLeftPanel();
     renderRightPanel();
+    // 面板交换检测
+    checkPanelSwap();
     // 浮动面板
     renderFloatingPanels();
     // 选区蚂蚁线 (画在选区轮廓边缘)
