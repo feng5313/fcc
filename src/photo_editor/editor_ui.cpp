@@ -282,19 +282,249 @@ static void zoomCanvasAt(float screenX, float screenY, float factor) {
 }
 
 // ============================================================================
-// 工具栏图标按钮
+// 矢量图标按钮 — 参考 music_control_panel.cpp 的专业 ImDrawList 绘制方式
+// 不用文字标签, 用几何图形绘制图标
 // ============================================================================
-static bool toolButton(const char* label, Tool tool, const char* tooltip) {
+
+// 编辑器图标类型
+enum EdIcon {
+    EDI_Brush,      // 画笔
+    EDI_Eraser,     // 橡皮擦
+    EDI_Fill,       // 油漆桶
+    EDI_Gradient,   // 渐变
+    EDI_Text,       // 文字
+    EDI_Eyedropper, // 取色器
+    EDI_SelectRect, // 矩形选择
+    EDI_SelectLasso,// 套索
+    EDI_SelectMagic,// 魔术棒
+    EDI_SelectEllipse,// 椭圆选择
+    EDI_Move,       // 移动
+    EDI_Hand,       // 平移
+    EDI_Zoom,       // 缩放
+};
+
+// 在指定区域内绘制编辑器图标 (使用ImDrawList几何图元)
+static void drawEdIcon(ImDrawList* dl, EdIcon ic, const ImVec2& center, float s, ImU32 col) {
+    float cx = center.x, cy = center.y;
+    // P: 将24x24坐标系映射到实际坐标
+    auto P = [&](float sx, float sy) -> ImVec2 {
+        return { cx + (sx - 12.0f) / 12.0f * s, cy + (sy - 12.0f) / 12.0f * s };
+    };
+    float tk = s * 0.09f;
+
+    switch (ic) {
+    case EDI_Brush: {
+        // 画笔: 杆(斜线) + 笔头(圆形)
+        float tk2 = s * 0.14f;
+        dl->AddLine(P(6, 18), P(15, 7), col, tk2);
+        dl->AddCircleFilled(P(16, 6), s * 0.18f, col, 8);
+        dl->AddCircleFilled(P(16, 6), s * 0.10f, IM_COL32(40,40,50,255), 6);
+        break;
+    }
+    case EDI_Eraser: {
+        // 橡皮擦: 斜置矩形
+        float tk2 = s * 0.08f;
+        dl->AddQuadFilled(P(5, 14), P(11, 8), P(18, 15), P(12, 21), col);
+        dl->AddQuad(P(5, 14), P(11, 8), P(18, 15), P(12, 21), IM_COL32(40,40,50,255), tk2);
+        // 橡皮擦底面
+        dl->AddQuadFilled(P(5, 14), P(8, 11), P(9, 12), P(6, 15), IM_COL32(200,200,210,255));
+        break;
+    }
+    case EDI_Fill: {
+        // 油漆桶: 桶身(梯形) + 把手 + 液滴
+        dl->AddQuadFilled(P(6, 10), P(18, 10), P(16, 20), P(8, 20), col);
+        dl->AddLine(P(6, 10), P(18, 10), IM_COL32(40,40,50,255), tk);
+        // 把手
+        dl->AddLine(P(18, 10), P(20, 7), col, tk);
+        dl->AddLine(P(20, 7), P(17, 5), col, tk);
+        // 液滴
+        dl->AddCircleFilled(P(8, 22), s * 0.10f, col, 6);
+        break;
+    }
+    case EDI_Gradient: {
+        // 渐变: 左到右明暗渐变方块 (用多个竖条模拟)
+        int bands = 8;
+        for (int i = 0; i < bands; i++) {
+            float t = (float)i / bands;
+            uint8_t v = (uint8_t)(60 + t * 180);
+            ImU32 c = IM_COL32(v, v, v, 255);
+            float x0 = 5.0f + i * (14.0f / bands);
+            float x1 = 5.0f + (i + 1) * (14.0f / bands);
+            dl->AddRectFilled(P(x0, 6), P(x1, 18), c);
+        }
+        dl->AddRect(P(5, 6), P(19, 18), IM_COL32(40, 40, 50, 255), 0, 0, tk);
+        break;
+    }
+    case EDI_Text: {
+        // 文字: 大写T
+        // 横线
+        dl->AddLine(P(5, 6), P(19, 6), col, tk * 1.5f);
+        // 竖线
+        dl->AddLine(P(12, 6), P(12, 19), col, tk * 1.5f);
+        // 底座
+        dl->AddLine(P(8, 19), P(16, 19), col, tk * 1.5f);
+        break;
+    }
+    case EDI_Eyedropper: {
+        // 取色器: 斜管 + 液滴
+        float tk2 = s * 0.12f;
+        dl->AddLine(P(7, 19), P(16, 8), col, tk2);
+        dl->AddCircle(P(16, 8), s * 0.18f, col, 8, tk2 * 0.7f);
+        dl->AddCircleFilled(P(7, 19), s * 0.10f, col, 6);
+        break;
+    }
+    case EDI_SelectRect: {
+        // 矩形选区: 虚线矩形
+        float dash = s * 0.16f;
+        float x0 = cx - s * 0.6f, x1 = cx + s * 0.6f;
+        float y0 = cy - s * 0.55f, y1 = cy + s * 0.55f;
+        // 四条边用虚线
+        int n = (int)((x1 - x0) / dash);
+        for (int i = 0; i < n; i += 2) {
+            float xa = x0 + i * dash, xb = std::min(x0 + (i+1) * dash, x1);
+            dl->AddLine({xa, y0}, {xb, y0}, col, tk);
+            dl->AddLine({xa, y1}, {xb, y1}, col, tk);
+        }
+        n = (int)((y1 - y0) / dash);
+        for (int i = 0; i < n; i += 2) {
+            float ya = y0 + i * dash, yb = std::min(y0 + (i+1) * dash, y1);
+            dl->AddLine({x0, ya}, {x0, yb}, col, tk);
+            dl->AddLine({x1, ya}, {x1, yb}, col, tk);
+        }
+        break;
+    }
+    case EDI_SelectEllipse: {
+        // 椭圆选区: 虚线椭圆
+        int segs = 24;
+        float rx = s * 0.6f, ry = s * 0.5f;
+        for (int i = 0; i < segs; i += 2) {
+            float a0 = i * 2.0f * 3.14159265f / segs;
+            float a1 = (i + 1) * 2.0f * 3.14159265f / segs;
+            dl->AddLine({cx + cosf(a0) * rx, cy + sinf(a0) * ry},
+                        {cx + cosf(a1) * rx, cy + sinf(a1) * ry}, col, tk);
+        }
+        break;
+    }
+    case EDI_SelectLasso: {
+        // 套索: 弯曲绳圈
+        int segs = 20;
+        dl->PathClear();
+        for (int i = 0; i <= segs; i++) {
+            float t = (float)i / segs;
+            float a = t * 2.0f * 3.14159265f;
+            float r = s * (0.5f + 0.08f * sinf(a * 3));
+            float x = cx + cosf(a) * r * 0.9f;
+            float y = cy + sinf(a) * r * 0.6f - s * 0.05f;
+            dl->PathLineTo({x, y});
+        }
+        dl->PathStroke(col, ImDrawFlags_Closed, tk);
+        break;
+    }
+    case EDI_SelectMagic: {
+        // 魔术棒: 星形 + 杆
+        float tk2 = s * 0.10f;
+        dl->AddLine(P(12, 11), P(12, 21), col, tk2);
+        // 星形顶部
+        float starR = s * 0.28f;
+        ImVec2 starC = P(12, 7);
+        for (int i = 0; i < 5; i++) {
+            float a0 = i * 2.0f * 3.14159265f / 5 - 3.14159265f / 2;
+            float a1 = (i + 0.5f) * 2.0f * 3.14159265f / 5 - 3.14159265f / 2;
+            dl->AddLine({starC.x + cosf(a0) * starR, starC.y + sinf(a0) * starR},
+                        {starC.x + cosf(a1) * starR * 0.4f, starC.y + sinf(a1) * starR * 0.4f}, col, tk2);
+        }
+        break;
+    }
+    case EDI_Move: {
+        // 移动: 四向箭头
+        float tk2 = s * 0.12f;
+        float a = s * 0.55f;
+        // 十字
+        dl->AddLine({cx - a, cy}, {cx + a, cy}, col, tk2);
+        dl->AddLine({cx, cy - a}, {cx, cy + a}, col, tk2);
+        // 箭头头
+        float ah = s * 0.18f;
+        dl->AddLine({cx - a, cy}, {cx - a + ah, cy - ah}, col, tk2);
+        dl->AddLine({cx - a, cy}, {cx - a + ah, cy + ah}, col, tk2);
+        dl->AddLine({cx + a, cy}, {cx + a - ah, cy - ah}, col, tk2);
+        dl->AddLine({cx + a, cy}, {cx + a - ah, cy + ah}, col, tk2);
+        dl->AddLine({cx, cy - a}, {cx - ah, cy - a + ah}, col, tk2);
+        dl->AddLine({cx, cy - a}, {cx + ah, cy - a + ah}, col, tk2);
+        dl->AddLine({cx, cy + a}, {cx - ah, cy + a - ah}, col, tk2);
+        dl->AddLine({cx, cy + a}, {cx + ah, cy + a - ah}, col, tk2);
+        break;
+    }
+    case EDI_Hand: {
+        // 平移: 手掌轮廓
+        float tk2 = s * 0.10f;
+        // 手掌主体
+        dl->AddRectFilled(P(7, 10), P(17, 20), col, 2.0f);
+        // 手指
+        float fw = s * 0.06f;
+        for (int i = 0; i < 3; i++) {
+            float fx = 9.0f + i * 3.0f;
+            dl->AddRectFilled(P(fx - 0.8f, 5), P(fx + 0.8f, 12), col, 1.0f);
+        }
+        // 拇指
+        dl->AddRectFilled(P(5, 13), P(8, 16), col, 1.0f);
+        break;
+    }
+    case EDI_Zoom: {
+        // 缩放: 放大镜 (圆+把手+加号)
+        float tk2 = s * 0.10f;
+        float lensR = s * 0.35f;
+        ImVec2 lensC = { cx - s * 0.12f, cy - s * 0.12f };
+        dl->AddCircle(lensC, lensR, col, 16, tk2);
+        // 把手
+        dl->AddLine({lensC.x + lensR * 0.7f, lensC.y + lensR * 0.7f},
+                    {cx + s * 0.35f, cy + s * 0.35f}, col, tk2 * 1.3f);
+        // 加号
+        float ph = s * 0.13f;
+        dl->AddLine({lensC.x - ph, lensC.y}, {lensC.x + ph, lensC.y}, col, tk2 * 0.8f);
+        dl->AddLine({lensC.x, lensC.y - ph}, {lensC.x, lensC.y + ph}, col, tk2 * 0.8f);
+        break;
+    }
+    }
+}
+
+// 矢量图标工具按钮
+static bool toolButton(Tool tool, EdIcon icon, const char* tooltip) {
     auto& ctx = editorCtx();
     bool selected = ctx.currentTool == tool;
-    if (selected)
-        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-    bool clicked = ImGui::Button(label, ImVec2(36, 36));
-    if (selected)
-        ImGui::PopStyleColor();
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", tooltip);
+    ImVec2 btnSize(36, 36);
+    ImGui::PushID((int)tool);
+    
+    ImGuiWindow* w = ImGui::GetCurrentWindow();
+    if (w->SkipItems) { ImGui::PopID(); return false; }
+    
+    ImGuiID gid = w->GetID("#toolbtn");
+    ImRect bb(w->DC.CursorPos, {w->DC.CursorPos.x + btnSize.x, w->DC.CursorPos.y + btnSize.y});
+    ImGui::ItemSize(btnSize, 0);
+    if (!ImGui::ItemAdd(bb, gid)) { ImGui::PopID(); return false; }
+    
+    bool hov, held;
+    bool clicked = ImGui::ButtonBehavior(bb, gid, &hov, &held);
+    
+    ImDrawList* dl = w->DrawList;
+    // 背景
+    if (selected) {
+        dl->AddRectFilled(bb.Min, bb.Max, IM_COL32(80, 140, 220, 220), 4.0f);
+    } else if (hov) {
+        dl->AddRectFilled(bb.Min, bb.Max, IM_COL32(60, 60, 70, 200), 4.0f);
+    }
+    // 边框
+    if (selected) {
+        dl->AddRect(bb.Min, bb.Max, IM_COL32(100, 160, 240, 255), 4.0f);
+    }
+    // 图标
+    ImVec2 center = bb.GetCenter();
+    ImU32 iconCol = selected ? IM_COL32(255, 255, 255, 255) : IM_COL32(200, 200, 210, 255);
+    drawEdIcon(dl, icon, center, 10.0f, iconCol);
+    
+    if (hov) ImGui::SetTooltip("%s", tooltip);
     if (clicked) ctx.currentTool = tool;
+    
+    ImGui::PopID();
     return clicked;
 }
 
@@ -484,21 +714,21 @@ void renderToolbar() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4, 4));
     ImGui::Begin("##Toolbar", nullptr, flags);
 
-    toolButton("B", Tool::Brush, _("画笔 (B)"));
-    toolButton("E", Tool::Eraser, _("橡皮擦 (E)"));
-    toolButton("F", Tool::Fill, _("填充 (F)"));
-    toolButton("G", Tool::Gradient, _("渐变 (G)"));
-    toolButton("T", Tool::Text, _("文字 (T)"));
-    toolButton("I", Tool::Eyedropper, _("取色器 (I)"));
+    toolButton(Tool::Brush, EDI_Brush, _("画笔 (B)"));
+    toolButton(Tool::Eraser, EDI_Eraser, _("橡皮擦 (E)"));
+    toolButton(Tool::Fill, EDI_Fill, _("填充 (F)"));
+    toolButton(Tool::Gradient, EDI_Gradient, _("渐变 (G)"));
+    toolButton(Tool::Text, EDI_Text, _("文字 (T)"));
+    toolButton(Tool::Eyedropper, EDI_Eyedropper, _("取色器 (I)"));
     ImGui::Separator();
-    toolButton("R", Tool::SelectRect, _("矩形选择 (R)"));
-    toolButton("L", Tool::SelectLasso, _("套索 (L)"));
-    toolButton("W", Tool::SelectMagic, _("魔术棒 (W)"));
-    toolButton("O", Tool::SelectEllipse, _("椭圆选择 (O)"));
+    toolButton(Tool::SelectRect, EDI_SelectRect, _("矩形选择 (R)"));
+    toolButton(Tool::SelectLasso, EDI_SelectLasso, _("套索 (L)"));
+    toolButton(Tool::SelectMagic, EDI_SelectMagic, _("魔术棒 (W)"));
+    toolButton(Tool::SelectEllipse, EDI_SelectEllipse, _("椭圆选择 (O)"));
     ImGui::Separator();
-    toolButton("M", Tool::Move, _("移动 (M)"));
-    toolButton("H", Tool::Hand, _("平移 (H)"));
-    toolButton("Z", Tool::Zoom, _("缩放 (Z)"));
+    toolButton(Tool::Move, EDI_Move, _("移动 (M)"));
+    toolButton(Tool::Hand, EDI_Hand, _("平移 (H)"));
+    toolButton(Tool::Zoom, EDI_Zoom, _("缩放 (Z)"));
 
     ImGui::End();
     ImGui::PopStyleVar();
@@ -525,12 +755,35 @@ void renderLayerPanel() {
     for (int i = (int)ctx.layers.size() - 1; i >= 0; i--) {
         auto& layer = ctx.layers[i];
         ImGui::PushID(i);
-        char vis[32];
-        snprintf(vis, sizeof(vis), "%s##vis", layer->visible ? "👁" : "  ");
-        if (ImGui::Button(vis, ImVec2(24, 24))) {
-            layer->visible = !layer->visible;
-            ctx.markDirty();
+        
+        // 可见性图标按钮 (眼睛/闭合眼睛)
+        ImGuiWindow* lw = ImGui::GetCurrentWindow();
+        if (!lw->SkipItems) {
+            ImGuiID vid = lw->GetID("#vis");
+            ImRect vbb(lw->DC.CursorPos, {lw->DC.CursorPos.x + 24, lw->DC.CursorPos.y + 24});
+            ImGui::ItemSize(ImVec2(24, 24));
+            if (ImGui::ItemAdd(vbb, vid)) {
+                bool vhov, vheld;
+                if (ImGui::ButtonBehavior(vbb, vid, &vhov, &vheld)) {
+                    layer->visible = !layer->visible;
+                    ctx.markDirty();
+                }
+                ImDrawList* vdl = lw->DrawList;
+                ImU32 vcol = layer->visible ? IM_COL32(200, 200, 210, 255) : IM_COL32(120, 120, 130, 255);
+                ImVec2 vc = vbb.GetCenter();
+                float vs = 8.0f;
+                // 眼睛轮廓 (椭圆)
+                vdl->AddEllipse(vc, {vs, vs * 0.6f}, vcol, 16, vhov ? 2.0f : 1.5f);
+                // 瞳孔
+                if (layer->visible) {
+                    vdl->AddCircleFilled(vc, vs * 0.28f, vcol, 8);
+                } else {
+                    // 闭合眼睛: 横线
+                    vdl->AddLine({vbb.Min.x + 4, vc.y}, {vbb.Max.x - 4, vc.y}, vcol, 2.0f);
+                }
+            }
         }
+        
         ImGui::SameLine();
 
         bool selected = (i == ctx.activeLayerIdx);
@@ -1164,6 +1417,12 @@ static void renderCanvasInteraction() {
 
     // 获取合成纹理
     uint32_t compTex = ctx.getCompositeTexture();
+    
+    // 绘制深灰色背景
+    dl->AddRectFilled(canvasPos, 
+                      ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y),
+                      IM_COL32(35, 35, 38, 255));
+
     if (compTex) {
         float dispX, dispY, dispW, dispH;
         ctx.getCanvasScreenRect(dispX, dispY, dispW, dispH);
@@ -1171,10 +1430,23 @@ static void renderCanvasInteraction() {
         dispX -= canvasPos.x;
         dispY -= canvasPos.y;
 
-        // 绘制深灰色背景（替代逐格棋盘格，性能优化）
-        dl->AddRectFilled(canvasPos, 
-                          ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y),
-                          IM_COL32(45, 45, 48, 255));
+        // 绘制透明度棋盘格背景 (仅在画布区域)
+        float checkerSize = 12.0f;
+        ImVec2 chkOrigin(canvasPos.x + dispX, canvasPos.y + dispY);
+        int chkRows = (int)std::ceil(dispH / checkerSize);
+        int chkCols = (int)std::ceil(dispW / checkerSize);
+        for (int cy = 0; cy < chkRows; cy++) {
+            for (int cx = 0; cx < chkCols; cx++) {
+                bool light = ((cx + cy) % 2 == 0);
+                ImU32 col = light ? IM_COL32(200, 200, 200, 255) : IM_COL32(150, 150, 150, 255);
+                float x0 = chkOrigin.x + cx * checkerSize;
+                float y0 = chkOrigin.y + cy * checkerSize;
+                float x1 = std::min(x0 + checkerSize, chkOrigin.x + dispW);
+                float y1 = std::min(y0 + checkerSize, chkOrigin.y + dispH);
+                if (x1 > x0 && y1 > y0)
+                    dl->AddRectFilled({x0, y0}, {x1, y1}, col);
+            }
+        }
 
         // 绘制合成图像
         ImGui::SetCursorScreenPos(ImVec2(canvasPos.x + dispX, canvasPos.y + dispY));
@@ -1184,7 +1456,7 @@ static void renderCanvasInteraction() {
         // 绘制画布边框
         dl->AddRect(ImVec2(canvasPos.x+dispX-1, canvasPos.y+dispY-1),
                     ImVec2(canvasPos.x+dispX+dispW+1, canvasPos.y+dispY+dispH+1),
-                    IM_COL32(0,0,0,128));
+                    IM_COL32(0,0,0,100));
     }
 
     // 鼠标/触摸交互

@@ -108,11 +108,13 @@ const uint8_t* Layer::rowPtr(int y) const {
 void Layer::uploadTexture() {
     if (!render::g_backend) return;
     if (texHandle) {
-        // 更新已有纹理
         render::g_backend->updateTextureData(texHandle, pixels.data(), w, h);
     } else {
-        // 创建新纹理
-        texHandle = render::g_backend->createTexture(pixels.data(), w, h);
+        // 使用 streaming texture 以支持高频更新 (画笔拖动时每帧更新)
+        texHandle = render::g_backend->createStreamingTexture(w, h);
+        if (texHandle) {
+            render::g_backend->updateTextureData(texHandle, pixels.data(), w, h);
+        }
     }
     texDirty = false;
 }
@@ -141,44 +143,38 @@ std::unique_ptr<Layer> Layer::clone() const {
 // 图像合成
 // ============================================================================
 
-// 单像素混合
-static inline void blendPixel(uint8_t* dst, const uint8_t* src, int blendMode, float layerOpacity, float selStrength) {
-    float sa = (src[3] / 255.0f) * layerOpacity * selStrength;
+// 单像素混合 — 支持完整混合模式
+static inline void blendPixel(uint8_t* dst, const uint8_t* src, int blendMode, float layerOpacity) {
+    float sa = (src[3] / 255.0f) * layerOpacity;
     if (sa <= 0.0f) return;
-    if (blendMode == BlendNormal) {
-        float outA = sa + (dst[3] / 255.0f) * (1.0f - sa);
-        if (outA < 1e-6f) { dst[0]=dst[1]=dst[2]=dst[3]=0; return; }
-        for (int c = 0; c < 3; c++) {
-            float val = (src[c] / 255.0f) * sa + (dst[c] / 255.0f) * (dst[3] / 255.0f) * (1.0f - sa);
-            dst[c] = (uint8_t)std::clamp(val * 255.0f / outA, 0.0f, 255.0f);
+    float da = dst[3] / 255.0f;
+    float outA = sa + da * (1.0f - sa);
+    if (outA < 1e-6f) { dst[0]=dst[1]=dst[2]=dst[3]=0; return; }
+    float invOutA = 1.0f / outA;
+
+    for (int c = 0; c < 3; c++) {
+        float s = src[c] / 255.0f;
+        float d = dst[c] / 255.0f;
+        float blended;
+        switch (blendMode) {
+            case BlendNormal:      blended = s; break;
+            case BlendMultiply:    blended = s * d; break;
+            case BlendScreen:      blended = s + d - s * d; break;
+            case BlendOverlay:     blended = d < 0.5f ? 2*s*d : 1 - 2*(1-s)*(1-d); break;
+            case BlendDarken:      blended = std::min(s, d); break;
+            case BlendLighten:     blended = std::max(s, d); break;
+            case BlendColorDodge:  blended = d <= 0 ? 0 : (s >= 1 ? 1 : std::min(1.0f, d/(1-s))); break;
+            case BlendColorBurn:   blended = s >= 1 ? 1 : (d <= 0 ? 0 : std::max(0.0f, 1-(1-d)/s)); break;
+            case BlendSoftLight:   blended = s < 0.5f ? 2*s*d + d*(1-2*s)*d : 2*d*(1-s) + d*(2*s-1)*(1-d); break;
+            case BlendHardLight:   blended = s < 0.5f ? 2*s*d : 1 - 2*(1-s)*(1-d); break;
+            case BlendDifference:  blended = std::abs(s - d); break;
+            case BlendExclusion:   blended = s + d - 2*s*d; break;
+            default:               blended = s; break;
         }
-        dst[3] = (uint8_t)std::clamp(outA * 255.0f, 0.0f, 255.0f);
-    } else {
-        // 基本alpha合成，高级混合模式简化处理
-        float da = dst[3] / 255.0f;
-        float outA = sa + da * (1.0f - sa);
-        if (outA < 1e-6f) { dst[0]=dst[1]=dst[2]=dst[3]=0; return; }
-        auto applyBlend = [&](float s, float d) -> float {
-            switch (blendMode) {
-                case BlendMultiply:  return s * d;
-                case BlendScreen:    return s + d - s * d;
-                case BlendOverlay:   return d < 0.5f ? 2*s*d : 1 - 2*(1-s)*(1-d);
-                case BlendDarken:    return std::min(s, d);
-                case BlendLighten:   return std::max(s, d);
-                case BlendDifference: return std::abs(s - d);
-                case BlendExclusion: return s + d - 2*s*d;
-                default:             return s; // Normal
-            }
-        };
-        for (int c = 0; c < 3; c++) {
-            float s = src[c] / 255.0f;
-            float d = dst[c] / 255.0f;
-            float blended = applyBlend(s, d);
-            float val = blended * sa + d * da * (1.0f - sa);
-            dst[c] = (uint8_t)std::clamp(val * 255.0f / outA, 0.0f, 255.0f);
-        }
-        dst[3] = (uint8_t)std::clamp(outA * 255.0f, 0.0f, 255.0f);
+        float val = blended * sa + d * da * (1.0f - sa);
+        dst[c] = (uint8_t)std::clamp(val * invOutA * 255.0f, 0.0f, 255.0f);
     }
+    dst[3] = (uint8_t)std::clamp(outA * 255.0f, 0.0f, 255.0f);
 }
 
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
@@ -191,18 +187,22 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
         if (!layer || !layer->visible || layer->opacity <= 0.0f) continue;
         if (layer->w <= 0 || layer->h <= 0) continue;
         
-        // 确保纹理已上传
-        if (layer->texDirty) layer->uploadTexture();
+        int offX = (int)layer->offsetX;
+        int offY = (int)layer->offsetY;
         
-        for (int y = 0; y < layer->h; y++) {
-            int cy = y + (int)layer->offsetY;
-            if (cy < 0 || cy >= canvasH) continue;
+        // 计算重叠区域, 避免逐像素边界检查
+        int startX = std::max(0, -offX);
+        int endX = std::min(layer->w, canvasW - offX);
+        int startY = std::max(0, -offY);
+        int endY = std::min(layer->h, canvasH - offY);
+        
+        for (int y = startY; y < endY; y++) {
+            int cy = y + offY;
             const uint8_t* srcRow = layer->rowPtr(y);
             uint8_t* dstRow = outRGBA + (size_t)cy * canvasW * 4;
-            for (int x = 0; x < layer->w; x++) {
-                int cx = x + (int)layer->offsetX;
-                if (cx < 0 || cx >= canvasW) continue;
-                blendPixel(dstRow + cx * 4, srcRow + x * 4, layer->blendMode, layer->opacity, 1.0f);
+            for (int x = startX; x < endX; x++) {
+                int cx = x + offX;
+                blendPixel(dstRow + cx * 4, srcRow + x * 4, layer->blendMode, layer->opacity);
             }
         }
     }
@@ -281,20 +281,23 @@ void EditorContext::mergeVisible() {
 
 void EditorContext::mergeDown(int idx) {
     if (idx <= 0 || idx >= (int)layers.size()) return;
-    // 合成 idx 和 idx-1
     Layer* top = layers[idx].get();
     Layer* bottom = layers[idx - 1].get();
     
-    // 在 bottom 上合成 top
-    for (int y = 0; y < top->h; y++) {
-        int cy = y + (int)top->offsetY;
-        if (cy < 0 || cy >= bottom->h) continue;
+    int offX = (int)top->offsetX;
+    int offY = (int)top->offsetY;
+    int startX = std::max(0, -offX);
+    int endX = std::min(top->w, bottom->w - offX);
+    int startY = std::max(0, -offY);
+    int endY = std::min(top->h, bottom->h - offY);
+    
+    for (int y = startY; y < endY; y++) {
+        int cy = y + offY;
         uint8_t* dstRow = bottom->rowPtr(cy);
         const uint8_t* srcRow = top->rowPtr(y);
-        for (int x = 0; x < top->w; x++) {
-            int cx = x + (int)top->offsetX;
-            if (cx < 0 || cx >= bottom->w) continue;
-            blendPixel(dstRow + cx * 4, srcRow + x * 4, top->blendMode, top->opacity, 1.0f);
+        for (int x = startX; x < endX; x++) {
+            int cx = x + offX;
+            blendPixel(dstRow + cx * 4, srcRow + x * 4, top->blendMode, top->opacity);
         }
     }
     bottom->texDirty = true;

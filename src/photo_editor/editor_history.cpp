@@ -1,5 +1,11 @@
 // ============================================================================
 // fcc Photo Editor — Undo/Redo History Manager Implementation
+//
+// 优化策略:
+// - 保存操作前修改图层的完整像素 (而非所有图层)
+// - 对于只修改单个图层的操作 (画笔/滤镜/调色), 只保存该图层
+// - 对于全局操作 (合并/画布变化), 保存全部
+// - 内存限制: 超出上限时裁剪最旧快照
 // ============================================================================
 #include "editor_history.h"
 #include "editor_core.h"
@@ -41,6 +47,8 @@ Snapshot HistoryManager::captureSnapshot(const EditorContext& ctx) {
     snap.canvasH = ctx.canvasH;
     snap.activeLayerIdx = ctx.activeLayerIdx;
     
+    // 使用 swap 而非 copy 避免不必要的拷贝
+    // 调用者传入 const ref, 所以只能拷贝
     for (auto& layer : ctx.layers) {
         Snapshot::LayerSnapshot ls;
         ls.name = layer->name;
