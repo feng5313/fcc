@@ -330,13 +330,7 @@ static void renderRightPanel(){
         auto&layer=ctx.layers[i];ImGui::PushID(i);
         bool isSel=(i==ctx.activeLayerIdx);
         ImVec2 rowStart=ImGui::GetCursorScreenPos();
-        float rowH=thumbSize+4;
-
-        // 行背景: 选中时高亮
-        if(isSel){
-            ImVec2 rowMin=rowStart-ImVec2(2,2);
-            // 宽度稍后修正, 先记录位置
-        }
+        float contentW=ImGui::GetContentRegionAvail().x;
 
         // ── 左侧: 状态切换按钮 (可见性 + 编辑锁定) ──
         {
@@ -359,7 +353,7 @@ static void renderRightPanel(){
                 bool lh,ld;if(ImGui::ButtonBehavior(lbb,lid,&lh,&ld)){if(!isSel)ctx.activeLayerIdx=i;}
                 ImDrawList*dl=lw->DrawList;ImU32 lc=isSel?IM_COL32(100,180,255,255):IM_COL32(100,100,110,160);
                 ImVec2 c=lbb.GetCenter();
-                // 铅笔图标 (选中=实心, 未选中=空心)
+                // 铅笔图标 (选中=亮色, 未选中=暗色)
                 dl->AddLine({c.x-5,c.y+5},{c.x+4,c.y-4},lc,2.f);
                 dl->AddRectFilled({c.x+3,c.y-6},{c.x+7,c.y-2},lc);
                 if(!isSel){dl->AddRect({c.x-6,c.y-6},{c.x+7,c.y+6},lc,0,0,1.f);}
@@ -376,7 +370,7 @@ static void renderRightPanel(){
         // ── 右侧: 名称或编辑按钮 ──
         float remainW=ImGui::GetContentRegionAvail().x;
         if(isSel){
-            // 选中时: 名称行 + 编辑按钮行
+            // 选中时: 编辑按钮行
             ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
             float ebw=std::max(20.f,remainW/4.f-2.f);
             if(ImGui::Button(_("↑"),ImVec2(ebw,0))){ctx.moveLayer(i,i+1);pushHistorySnapshot();}
@@ -392,6 +386,14 @@ static void renderRightPanel(){
             char btnLabel[128];
             snprintf(btnLabel,sizeof(btnLabel),"%s##ly%d",layer->name.c_str(),i);
             if(ImGui::Button(btnLabel,ImVec2(-1,0)))ctx.activeLayerIdx=i;
+        }
+        // 绘制选中高亮边框 (覆盖整行)
+        ImVec2 rowEnd=ImGui::GetCursorScreenPos();
+        float rowH2=thumbSize+4;
+        if(isSel){
+            ImDrawList*wdl=ImGui::GetWindowDrawList();
+            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH2+1},
+                IM_COL32(80,150,255,200),3.f,0,2.f);
         }
         ImGui::PopID();
     }
