@@ -1869,7 +1869,7 @@ int main(int argc, char **argv) {
     tHit = platformGetTime() - _tHitStart;
 
     Win32InputBreakdown inputBreak;
-    if (!autoTest) processWin32Input(curTime, &inputBreak);
+    if (!autoTest && !editor::isEditorActive()) processWin32Input(curTime, &inputBreak);
     tInput = inputBreak.kbMouseSec;
     tCursor = inputBreak.cursorSec;
     // Esc/菜单退出：绝不能再跑本帧物理/视频/Present（可卡数秒）
