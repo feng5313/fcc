@@ -259,7 +259,7 @@ static void doAutoBackup() {
 // 前向声明内部函数
 // ============================================================================
 static void renderCanvasInteraction();
-static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isDrag);
+static void handleToolAction(float canvasX, float canvasY, bool mouseDown, bool mouseClick);
 static void updateAutoBackup();
 static void handleKeyboardShortcuts();
 static void ensureCanvasVisible();
@@ -1203,7 +1203,11 @@ static void renderCanvasInteraction() {
     bool isRightDown = ImGui::IsMouseDown(ImGuiMouseButton_Right) || ImGui::IsMouseClicked(ImGuiMouseButton_Right);
 
     // 工具操作
-    handleToolAction(canvasX_f, canvasY_f, isMouseClicked, isMouseDown && isHovered);
+    // mouseDown: 鼠标处于按下状态（持续，用于画笔连续绘制）
+    // mouseClick: 本帧刚点击（单次，用于填充/取色等）
+    bool mouseDown = isMouseDown && isHovered;
+    bool mouseClick = isMouseClicked && isHovered;
+    handleToolAction(canvasX_f, canvasY_f, mouseDown, mouseClick);
 
     // 释放
     if (isMouseReleased && s_paint.painting) {
@@ -1268,7 +1272,7 @@ static void renderCanvasInteraction() {
 // ============================================================================
 // 工具操作处理
 // ============================================================================
-static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isDrag) {
+static void handleToolAction(float canvasX, float canvasY, bool mouseDown, bool mouseClick) {
     auto& ctx = editorCtx();
     Layer* layer = ctx.activeLayer();
     if (!layer) return;
@@ -1280,7 +1284,7 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
 
     switch (ctx.currentTool) {
     case Tool::Brush:
-        if (isDown && inCanvas) {
+        if (mouseDown && inCanvas) {
             if (!s_paint.painting) {
                 s_paint.painting = true;
                 s_paint.lastCanvasX = canvasX;
@@ -1296,11 +1300,13 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
                 s_paint.lastCanvasX = canvasX;
                 s_paint.lastCanvasY = canvasY;
             }
+            layer->texDirty = true;
+            ctx.markCompositeDirty();
         }
         break;
 
     case Tool::Eraser:
-        if (isDown && inCanvas) {
+        if (mouseDown && inCanvas) {
             uint8_t eraseColor[4] = {0, 0, 0, 0};
             if (!s_paint.painting) {
                 s_paint.painting = true;
@@ -1312,41 +1318,38 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
             } else {
                 paintLine(layer, s_paint.lastCanvasX, s_paint.lastCanvasY,
                           canvasX, canvasY, ctx.brush.size * 0.5f,
-                         eraseColor, ctx.brush.hardness,
-                         ctx.brush.opacity * ctx.brush.flow, true, sel);
+                          eraseColor, ctx.brush.hardness,
+                          ctx.brush.opacity * ctx.brush.flow, true, sel);
                 s_paint.lastCanvasX = canvasX;
                 s_paint.lastCanvasY = canvasY;
             }
+            layer->texDirty = true;
+            ctx.markCompositeDirty();
         }
         break;
 
     case Tool::Fill:
-        if (isDown && inCanvas) {
+        if (mouseClick && inCanvas) {
             floodFill(layer, ix, iy, ctx.brush.color,
                       ctx.fillParams.tolerance, ctx.fillParams.contiguous, sel);
+            layer->texDirty = true;
+            ctx.markCompositeDirty();
             pushHistorySnapshot();
         }
         break;
 
     case Tool::Gradient:
-        if (isDown && inCanvas) {
+        if (mouseDown && inCanvas) {
             if (!s_gradient.dragging) {
                 s_gradient.dragging = true;
                 s_gradient.startX = canvasX;
                 s_gradient.startY = canvasY;
             }
-            // 实时预览渐变（可选，这里等待释放后应用）
-        } else if (isDrag && s_gradient.dragging) {
-            // 正在拖拽，显示预览线
-        }
-        if (!isDrag && s_gradient.dragging) {
-            // 释放：应用渐变
-            // isMouseReleased已在CanvasInteraction中处理
         }
         break;
 
     case Tool::Eyedropper:
-        if (isDown && inCanvas && layer) {
+        if (mouseClick && inCanvas && layer) {
             uint8_t pix[4];
             getPixel(layer, ix, iy, pix);
             ctx.brush.color[0] = pix[0];
@@ -1358,15 +1361,14 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
         break;
 
     case Tool::SelectRect: {
-        if (isDown && !s_select.selecting) {
+        if (mouseClick && !s_select.selecting) {
             s_select.selecting = true;
             s_select.startX = canvasX;
             s_select.startY = canvasY;
         }
-        if (isDrag && s_select.selecting) {
+        if (mouseDown && s_select.selecting) {
             s_select.curX = canvasX;
             s_select.curY = canvasY;
-            // 实时预览选区
             selectRect(ctx.selection, ctx.canvasW, ctx.canvasH,
                        (int)s_select.startX, (int)s_select.startY,
                        (int)s_select.curX, (int)s_select.curY,
@@ -1376,12 +1378,12 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
     }
 
     case Tool::SelectEllipse: {
-        if (isDown && !s_select.selecting) {
+        if (mouseClick && !s_select.selecting) {
             s_select.selecting = true;
             s_select.startX = canvasX;
             s_select.startY = canvasY;
         }
-        if (isDrag && s_select.selecting) {
+        if (mouseDown && s_select.selecting) {
             s_select.curX = canvasX;
             s_select.curY = canvasY;
             float cx = (s_select.startX + s_select.curX) * 0.5f;
@@ -1395,18 +1397,17 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
     }
 
     case Tool::SelectLasso: {
-        if (isDown && !s_select.selecting) {
+        if (mouseClick && !s_select.selecting) {
             s_select.selecting = true;
             s_select.lassoPoints.clear();
             s_select.lassoPoints.push_back(canvasX);
             s_select.lassoPoints.push_back(canvasY);
         }
-        if (isDrag && s_select.selecting) {
-            // 添加点（距离够远才添加）
+        if (mouseDown && s_select.selecting) {
             float lastX = s_select.lassoPoints[s_select.lassoPoints.size()-2];
             float lastY = s_select.lassoPoints[s_select.lassoPoints.size()-1];
             float dx = canvasX - lastX, dy = canvasY - lastY;
-            if (dx*dx + dy*dy > 16) { // 至少4px间距
+            if (dx*dx + dy*dy > 16) {
                 s_select.lassoPoints.push_back(canvasX);
                 s_select.lassoPoints.push_back(canvasY);
             }
@@ -1415,7 +1416,7 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
     }
 
     case Tool::SelectMagic:
-        if (isDown && inCanvas && layer) {
+        if (mouseClick && inCanvas && layer) {
             selectMagicWand(ctx.selection, layer, ix, iy,
                             ctx.magicWand.tolerance, ctx.magicWand.contiguous,
                             ctx.magicWand.feather);
@@ -1423,7 +1424,7 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
         break;
 
     case Tool::Move: {
-        if (isDown && layer) {
+        if (mouseDown && layer) {
             if (!s_paint.painting) {
                 s_paint.painting = true;
                 s_paint.lastCanvasX = canvasX;
@@ -1442,14 +1443,12 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
     }
 
     case Tool::Hand: {
-        // 画布平移已在右键拖拽中实现
-        if (isDown || isDrag) {
+        if (mouseDown) {
             if (!s_paint.painting) {
                 s_paint.painting = true;
                 s_paint.lastCanvasX = canvasX;
                 s_paint.lastCanvasY = canvasY;
             } else {
-                // 使用屏幕坐标差更自然
                 ImGuiIO& io = ImGui::GetIO();
                 ctx.viewOffsetX += io.MouseDelta.x;
                 ctx.viewOffsetY += io.MouseDelta.y;
@@ -1459,7 +1458,7 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
     }
 
     case Tool::Zoom: {
-        if (isDown) {
+        if (mouseClick) {
             float screenX = ImGui::GetMousePos().x;
             float screenY = ImGui::GetMousePos().y;
             zoomCanvasAt(screenX, screenY, 1.2f);
@@ -1468,8 +1467,7 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
     }
 
     case Tool::Text: {
-        if (isDown && inCanvas && s_text.placing) {
-            // 在指定位置渲染文字到活跃图层
+        if (mouseClick && inCanvas && s_text.placing) {
             Layer* l = ctx.activeLayer();
             if (l && !ctx.textParams.text.empty()) {
                 renderTextToLayer(l, canvasX, canvasY,
@@ -1486,8 +1484,8 @@ static void handleToolAction(float canvasX, float canvasY, bool isDown, bool isD
         break;
     }
 
-    // 处理套索完成
-    if (!isDrag && s_select.selecting && ctx.currentTool == Tool::SelectLasso) {
+    // Lasso completion on mouse release
+    if (!mouseDown && s_select.selecting && ctx.currentTool == Tool::SelectLasso) {
         if (s_select.lassoPoints.size() >= 6) {
             selectLasso(ctx.selection, ctx.canvasW, ctx.canvasH,
                         s_select.lassoPoints, ctx.selectionFeather);
