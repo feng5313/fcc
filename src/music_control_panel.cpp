@@ -108,6 +108,7 @@ static float s_coverBtnX = 0, s_coverBtnW = 0;
 static void setPanelResident(ViewerState& v){
     if(!v.residentMode){
         applyResidentMode(true);
+        v.showToast(_("速退模式: 关"));
     }
 }
 
