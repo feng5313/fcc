@@ -838,74 +838,72 @@ static void handleCanvasInteraction(){
     ImDrawList*dl=ImGui::GetForegroundDrawList();
     int ix=(int)cx,iy=(int)cy;
 
-    // 右键: 画贝塞尔曲线选区(拖动) / 弹菜单(单击)
-    // 复用 g_overlay 的贝塞尔曲线绘制系统(input_handler.cpp中已有完整流程)
-    // 编辑器模式下启用overlay可见性,让input_handler的右键画曲线流程正常工作
-    // Ctrl+右键=矩形选区
-    if(rClick&&onImage){
-        if(ctrl){
-            // Ctrl+右键 = 矩形选区
-            s_rmbDrag=true;s_rmbSx=cx;s_rmbSy=cy;s_rmbMoved=false;
-        } else {
-            // 右键拖动 = 复用g_overlay贝塞尔曲线
-            // 启用overlay visible,让input_handler.cpp接管右键画曲线
-            g_overlay.visible=true;
-            s_rmbDrag=true;s_rmbSx=mx;s_rmbSy=my;s_rmbMoved=false;
+    // 编辑器激活时: 始终启用 g_overlay.visible
+    // 右键画贝塞尔曲线完全由 input_handler.cpp 处理 (已有完整流程)
+    // 编辑器每帧检测: 如果 g_overlay 新增了曲线 → 转换为选区并删除临时曲线
+    if(!g_overlay.visible) g_overlay.visible=true;
+    {
+        static int s_lastCurveCount=0;
+        int curCount=(int)g_overlay.currentCurves().size();
+        // 不删除曲线, 不转换 — 保留贝塞尔曲线和控制点供用户编辑
+        // 曲线闭合区域即选区: 每帧从overlay曲线实时生成选区蒙版
+        // (marching ants会自动显示在renderEditorPanels中)
+        if(curCount>0&&!g_overlay.isDrawing){
+            // 从最新的overlay曲线生成选区
+            auto&curves=g_overlay.currentCurves();
+            // 重新生成选区: 清除旧的, 从所有曲线重建
+            ctx.selection.reset(ctx.canvasW,ctx.canvasH);
+            bool anySel=false;
+            for(const auto&curve:curves){
+                if(curve.anchors.size()<3)continue;
+                std::vector<ImVec2> sampled=sampleClosedCurve(curve.anchors,8);
+                if(sampled.size()<3)continue;
+                std::vector<float> flat;
+                flat.reserve(sampled.size()*2);
+                for(const auto&pt:sampled){
+                    flat.push_back(pt.x*ctx.canvasW);
+                    flat.push_back(pt.y*ctx.canvasH);
+                }
+                // 累加选区(多条曲线=多个选区区域)
+                Selection tmp;
+                selectLasso(tmp,ctx.canvasW,ctx.canvasH,flat,ctx.selectionFeather);
+                // 合并到主选区
+                if(tmp.hasSelection()){
+                    anySel=true;
+                    for(int si=0;si<ctx.canvasW*ctx.canvasH;si++){
+                        ctx.selection.mask[si]=std::max(ctx.selection.mask[si],tmp.mask[si]);
+                    }
+                }
+            }
+            ctx.selection.isEmpty=!anySel;
+            if(anySel)ctx.selection.isEmpty=false;
+            // 不pushHistorySnapshot每帧 — 只在曲线数变化时记录
+            if(curCount!=s_lastCurveCount){
+                if(anySel)pushHistorySnapshot();
+            }
         }
+        s_lastCurveCount=curCount;
     }
-    // 记录右键是否移动(用于区分单击弹菜单 vs 拖动画曲线)
-    if(rDown&&s_rmbDrag&&!ctrl){
-        float ddx=mx-s_rmbSx,ddy=my-s_rmbSy;
-        if(ddx*ddx+ddy*ddy>25)s_rmbMoved=true;
-    }
+
+    // Ctrl+右键 = 矩形选区 (编辑器自己的功能)
+    if(rClick&&onImage&&ctrl){s_rmbDrag=true;s_rmbSx=cx;s_rmbSy=cy;s_rmbMoved=false;}
     if(rDown&&s_rmbDrag&&ctrl){
         float ddx=cx-s_rmbSx,ddy=cy-s_rmbSy;
         if(ddx*ddx+ddy*ddy>25)s_rmbMoved=true;
-        if(s_rmbMoved){
-            selectRect(ctx.selection,ctx.canvasW,ctx.canvasH,(int)s_rmbSx,(int)s_rmbSy,(int)cx,(int)cy,ctx.selectionFeather);
-        }
+        if(s_rmbMoved) selectRect(ctx.selection,ctx.canvasW,ctx.canvasH,(int)s_rmbSx,(int)s_rmbSy,(int)cx,(int)cy,ctx.selectionFeather);
     }
-    if(rRel&&s_rmbDrag){
+    if(rRel&&s_rmbDrag&&ctrl){
         s_rmbDrag=false;
-        if(s_rmbMoved){
-            if(ctrl){
-                // Ctrl矩形选区释放
-                if(ctx.selection.hasSelection())pushHistorySnapshot();
-            } else {
-                // 贝塞尔曲线选区: g_overlay已由input_handler完成曲线绘制
-                // 从最新曲线提取选区
-                auto&curves=g_overlay.currentCurves();
-                if(!curves.empty()){
-                    const auto&curve=curves.back();
-                    if(curve.anchors.size()>=3){
-                        // Catmull-Rom采样闭合曲线
-                        std::vector<ImVec2> sampled=sampleClosedCurve(curve.anchors,8);
-                        if(sampled.size()>=3){
-                            // 归一化坐标→画布坐标
-                            std::vector<float> flat;
-                            flat.reserve(sampled.size()*2);
-                            for(const auto&pt:sampled){
-                                float cv_x=pt.x*ctx.canvasW;
-                                float cv_y=pt.y*ctx.canvasH;
-                                flat.push_back(cv_x);
-                                flat.push_back(cv_y);
-                            }
-                            selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,flat,ctx.selectionFeather);
-                            if(ctx.selection.hasSelection())pushHistorySnapshot();
-                        }
-                    }
-                    // 删除临时曲线(选区已提取)
-                    g_overlay.deleteCurve((int)curves.size()-1);
-                }
-            }
-        } else {
-            // 取色器工具下右键取色，不弹菜单
-            if(ctx.currentTool!=Tool::Eyedropper){
-                ::g_contextMenuTriggered=true;::g_contextMenuX=mx;::g_contextMenuY=my;
-            }
+        if(s_rmbMoved&&ctx.selection.hasSelection())pushHistorySnapshot();
+    }
+    // 右键单击(非拖动)=弹菜单/取色
+    if(rRel&&!s_rmbDrag&&!ctrl&&!s_rmbMoved){
+        // 仅在未拖动时弹出
+        if(!g_overlay.isDrawing&&ctx.currentTool!=Tool::Eyedropper&&onImage){
+            // 右键菜单由input_handler触发,这里不重复
         }
     }
-    if(s_rmbDrag&&s_rmbMoved)return;
+    if(s_rmbDrag&&ctrl)return; // Ctrl矩形选区时阻塞其他工具
 
     switch(ctx.currentTool){
     case Tool::Brush:{
