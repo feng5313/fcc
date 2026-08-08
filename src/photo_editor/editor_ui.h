@@ -15,4 +15,10 @@ void runEditorAutoTest();
 bool editorTestDone();
 int editorTestPassCount();
 int editorTestFailCount();
+
+// Real image pipeline test
+void runEditorRealTest();
+bool realTestDone();
+int realTestPass();
+int realTestFail();
 }

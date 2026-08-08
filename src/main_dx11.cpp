@@ -1816,10 +1816,15 @@ int main(int argc, char **argv) {
       // 运行编辑器测试
       editor::runEditorAutoTest();
 
-      // 测试完成 → 退出
-      if (editor::editorTestDone()) {
-        int pass = editor::editorTestPassCount();
-        int fail = editor::editorTestFailCount();
+      // 测试完成 → 运行真实图片流程测试
+      if (editor::editorTestDone() && !editor::realTestDone()) {
+        editor::runEditorRealTest();
+      }
+
+      // 全部测试完成 → 退出
+      if (editor::editorTestDone() && editor::realTestDone()) {
+        int pass = editor::editorTestPassCount() + editor::realTestPass();
+        int fail = editor::editorTestFailCount() + editor::realTestFail();
         dbgPrint("[auto-test] DONE: pass=%d fail=%d\n", pass, fail);
         fccForceExitNow(fail > 0 ? 1 : 0, 200);
       }
