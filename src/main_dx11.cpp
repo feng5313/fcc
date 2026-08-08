@@ -2756,10 +2756,7 @@ int main(int argc, char **argv) {
 
       // 编辑器激活时：跳过所有图片/物理/粒子渲染，仅ImGui
       if (editor::isEditorActive()) {
-        // 确保编辑器初始化完成（解码图片）
-        editor::ensureEditorInitialized();
-
-        // 构建编辑器ImGui帧（内部调用ImGui::NewFrame + Render）
+        // 构建编辑器ImGui帧（内部调用ensureEditorInitialized + ImGui::NewFrame + Render）
         editor::updateEditor();
 
         // 渲染
