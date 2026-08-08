@@ -1481,7 +1481,11 @@ void renderContextMenu() {
     // 编辑图片（仅静态图片，非视频/音乐）
     if (!isVid && !v.isMusic && v.dimsLoaded) {
       if (ImGui::MenuItem(_("编辑图片"), "Ctrl+E")) {
-        editor::enterEditor(v.images.source(v.images.currentIndex()));
+        // 延迟进入：设置标记，在主循环中处理（避免在ImGui popup回调中阻塞）
+        extern bool g_pendingEnterEditor;
+        extern std::string g_pendingEditorPath;
+        g_pendingEnterEditor = true;
+        g_pendingEditorPath = v.images.source(v.images.currentIndex());
         ImGui::CloseCurrentPopup();
       }
     }

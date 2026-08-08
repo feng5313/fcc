@@ -215,6 +215,12 @@ struct EditorContext {
     double lastBackupTime = 0;
     bool backupDirty = false;
     
+    // 合成纹理脏标志（仅在图层变化时重新合成，不是每帧）
+    bool compositeDirty = true;
+    
+    // 延迟加载路径（enterEditor设置，ensureEditorInitialized消费）
+    std::string pendingImagePath;
+    
     // ====== 方法 ======
     
     Layer* activeLayer();
@@ -234,8 +240,11 @@ struct EditorContext {
     // 移动图层顺序
     void moveLayer(int fromIdx, int toIdx);
     
-    // 获取合成后的预览纹理（实时上传）
+    // 获取合成后的预览纹理（仅在需要时重新合成）
     uint32_t getCompositeTexture();
+    
+    // 标记合成纹理需要更新
+    void markCompositeDirty() { compositeDirty = true; }
     
     // 标记需要重新渲染
     void markDirty();
@@ -269,7 +278,11 @@ EditorContext& editorCtx();
 
 /// 进入编辑模式（从图片浏览器右键菜单调用）
 /// sourcePath: 原始图片路径，用于加载初始图像
+/// 立即设置active=true，实际解码在updateEditor中延迟完成
 bool enterEditor(const std::string& sourcePath);
+
+/// 延迟初始化完成检查（在updateEditor中调用）
+bool ensureEditorInitialized();
 
 /// 退出编辑模式，返回图片浏览器
 void exitEditor();
