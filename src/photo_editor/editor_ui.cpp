@@ -577,12 +577,25 @@ static void handleCanvasInteraction(){
             bool eraser=ctrl;
             if(!s_paint.painting){
                 s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;
-                Layer*el=eraser?l:ensureEditLayer();
-                paintDot(el,cx,cy,ctx.brush.size*0.5f,ctx.brush.color,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,eraser,sp);
+                Layer*el;
+                if(eraser){
+                    // Ctrl+左键橡皮: 不在0号背景层上擦除
+                    if(ctx.activeLayerIdx==0){
+                        el=ctx.duplicateLayer(0);
+                        el->name="Erased Layer";
+                    } else {
+                        el=ctx.activeLayer();
+                    }
+                } else {
+                    el=ensureEditLayer();
+                }
+                uint8_t ec[4]={0,0,0,0};
+                paintDot(el,cx,cy,ctx.brush.size*0.5f,eraser?ec:ctx.brush.color,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,eraser,sp);
                 el->texDirty=true;ctx.markDirty();
             } else {
                 Layer*el=ctx.activeLayer();
-                paintLine(el,s_paint.lx,s_paint.ly,cx,cy,ctx.brush.size*0.5f,ctx.brush.color,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,eraser,sp);
+                uint8_t ec[4]={0,0,0,0};
+                paintLine(el,s_paint.lx,s_paint.ly,cx,cy,ctx.brush.size*0.5f,eraser?ec:ctx.brush.color,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,eraser,sp);
                 s_paint.lx=cx;s_paint.ly=cy;el->texDirty=true;ctx.markDirty();
             }
         }
