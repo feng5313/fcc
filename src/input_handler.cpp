@@ -12,6 +12,7 @@
 #include "image_save.h"
 #include "keybind_system.h"
 #include "log.h"
+#include "photo_editor/editor_core.h"
 
 #include "log.h"
 #include "media_api.h"
@@ -1912,7 +1913,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   } else if (!g_testAll && !g_autoTest && !g_noExit && !v.residentMode && !v.isMusic &&
               !settingsActive && !v.pluginFullscreenUI && v.mouseWasOnImage && !v.isDragging &&
               !g_overlay.isDrawing && !g_overlay.isDraggingPoint &&
-              !g_overlay.isDraggingCurve && mouseMoveDist > 1.0) {
+              !g_overlay.isDraggingCurve && mouseMoveDist > 1.0 &&
+              !editor::isEditorActive()) {
     dbgPrint("[退出] 鼠标移出图片区域触发退出\n");
     v.shouldExit = true;
   }
