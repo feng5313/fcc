@@ -377,6 +377,7 @@ void updateEditor(){
     if(!ensureEditorInitialized())return;
     auto&ctx=editorCtx();if(ctx.canvasW<=0||ctx.layers.empty())return;
     handleKeys();
+    editorAutoBackup();
     auto&v=g_viewer;
 #ifdef FCC_USE_DX11
     ImGui_ImplWin32_NewFrame();ImGui_ImplDX11_NewFrame();

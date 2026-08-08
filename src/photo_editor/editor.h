@@ -129,6 +129,8 @@ struct EditorContext {
     std::string sourceImagePath;
     bool compositeDirty = true;
     std::string pendingImagePath;
+    bool backupDirty = false;
+    double lastBackupTime = 0;
 
     // ---- 方法 ----
     Layer* activeLayer();
@@ -139,7 +141,7 @@ struct EditorContext {
     void mergeDown(int idx);
     void moveLayer(int from, int to);
 
-    void markDirty() { compositeDirty = true; }
+    void markDirty() { compositeDirty = true; backupDirty = true; }
     void initCanvas(int w, int h);
     void loadFromRGBA(const uint8_t* rgba, int w, int h, const std::string& path);
 
@@ -162,6 +164,7 @@ bool editorConsumesInput();
 void updateEditor();
 bool editorFrameBuilt();
 bool editorSave(bool saveAs = false);
+void editorAutoBackup();
 
 // 图层合成 (editor_gpu.cpp 或 editor_paint.cpp 实现)
 uint32_t getCompositeTexture();

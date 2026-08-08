@@ -201,6 +201,34 @@ void EditorContext::moveLayer(int from, int to) {
     markDirty();
 }
 
+// 自动备份
+#include "stb_image_write.h"
+void editorAutoBackup() {
+    auto& ctx = g_ctx;
+    if (!ctx.backupDirty || ctx.canvasW <= 0) return;
+    double now = ImGui::GetTime();
+    if (now - ctx.lastBackupTime < 30.0) return; // 30秒间隔
+    std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+    compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
+    char tmpDir[MAX_PATH];
+#ifdef _WIN32
+    GetTempPathA(MAX_PATH, tmpDir);
+#else
+    strcpy(tmpDir, "/tmp/");
+#endif
+    std::string baseName = "untitled";
+    if (!ctx.sourceImagePath.empty()) {
+        auto slash = ctx.sourceImagePath.find_last_of("\\/");
+        baseName = (slash != std::string::npos) ? ctx.sourceImagePath.substr(slash+1) : ctx.sourceImagePath;
+    }
+    std::string backupPath = std::string(tmpDir) + "fcc_editor_backup/" + baseName + ".backup.png";
+    std::filesystem::create_directories(std::string(tmpDir) + "fcc_editor_backup");
+    stbi_write_png(backupPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
+    ctx.backupDirty = false;
+    ctx.lastBackupTime = now;
+    dbgPrint("[editor] auto-backup: %s\n", backupPath.c_str());
+}
+
 void EditorContext::initCanvas(int w, int h) {
     canvasW = w; canvasH = h;
     viewScale = std::min(ImGui::GetIO().DisplaySize.x / w, ImGui::GetIO().DisplaySize.y / h) * 0.8f;
