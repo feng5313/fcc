@@ -28,6 +28,135 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+
+// stbi_write_png_to_mem 声明 (stb_image_write.h中可能没有暴露)
+extern "C" unsigned char* stbi_write_png_to_mem(const unsigned char* pixels, int stride_bytes, int x, int y, int n, int* out_len);
+
+// ============================================================================
+// 最小化ZIP写入器 (STORED模式, 无压缩)
+// 用于OpenRaster(.ora)多层格式保存
+// ============================================================================
+struct ZipEntry {
+    std::string name;
+    std::vector<uint8_t> data;
+    uint32_t crc32_val;
+};
+
+static uint32_t computeCRC32(const uint8_t* data, size_t len) {
+    static uint32_t table[256];
+    static bool init = false;
+    if (!init) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++)
+                c = (c & 1) ? (0xEDB88320 ^ (c >> 1)) : (c >> 1);
+            table[i] = c;
+        }
+        init = true;
+    }
+    uint32_t crc = 0xFFFFFFFF;
+    for (size_t i = 0; i < len; i++)
+        crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFF;
+}
+
+static void writeU16(std::vector<uint8_t>& out, uint16_t v) {
+    out.push_back(v & 0xFF);
+    out.push_back((v >> 8) & 0xFF);
+}
+static void writeU32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(v & 0xFF);
+    out.push_back((v >> 8) & 0xFF);
+    out.push_back((v >> 16) & 0xFF);
+    out.push_back((v >> 24) & 0xFF);
+}
+
+// 写入ZIP文件 (STORED模式)
+static bool writeZipFile(const std::string& path, const std::vector<ZipEntry>& entries) {
+    FILE* f = nullptr;
+    #ifdef _WIN32
+    std::wstring wpath; wpath.resize(MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0) - 1);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), (int)wpath.size() + 1);
+    f = _wfopen(wpath.c_str(), L"wb");
+    #else
+    f = fopen(path.c_str(), "wb");
+    #endif
+    if (!f) return false;
+
+    struct CentralDirEntry {
+        std::string name;
+        uint32_t crc, size;
+        uint32_t localHeaderOffset;
+    };
+    std::vector<CentralDirEntry> centralDir;
+    uint32_t offset = 0;
+
+    for (const auto& e : entries) {
+        // Local file header
+        std::vector<uint8_t> hdr;
+        writeU32(hdr, 0x04034b50);  // signature
+        writeU16(hdr, 20);          // version needed
+        writeU16(hdr, 0);           // flags
+        writeU16(hdr, 0);           // compression: STORED
+        writeU16(hdr, 0);           // mod time
+        writeU16(hdr, 0);           // mod date
+        writeU32(hdr, e.crc32_val);
+        writeU32(hdr, (uint32_t)e.data.size());
+        writeU32(hdr, (uint32_t)e.data.size());
+        writeU16(hdr, (uint16_t)e.name.size());
+        writeU16(hdr, 0);           // extra len
+        fwrite(hdr.data(), 1, hdr.size(), f);
+        fwrite(e.name.data(), 1, e.name.size(), f);
+        fwrite(e.data.data(), 1, e.data.size(), f);
+
+        centralDir.push_back({e.name, e.crc32_val, (uint32_t)e.data.size(), offset});
+        offset += (uint32_t)(hdr.size() + e.name.size() + e.data.size());
+    }
+
+    // Central directory
+    uint32_t cdStart = offset;
+    for (const auto& c : centralDir) {
+        std::vector<uint8_t> cd;
+        writeU32(cd, 0x02014b50);   // central dir signature
+        writeU16(cd, 20);           // version made by
+        writeU16(cd, 20);           // version needed
+        writeU16(cd, 0);            // flags
+        writeU16(cd, 0);            // compression
+        writeU16(cd, 0);            // mod time
+        writeU16(cd, 0);            // mod date
+        writeU32(cd, c.crc);
+        writeU32(cd, c.size);
+        writeU32(cd, c.size);
+        writeU16(cd, (uint16_t)c.name.size());
+        writeU16(cd, 0);            // extra len
+        writeU16(cd, 0);            // comment len
+        writeU16(cd, 0);            // disk number
+        writeU16(cd, 0);            // internal attrs
+        writeU32(cd, 0);            // external attrs
+        writeU32(cd, c.localHeaderOffset);
+        fwrite(cd.data(), 1, cd.size(), f);
+        fwrite(c.name.data(), 1, c.name.size(), f);
+    }
+    uint32_t cdEnd = cdStart;
+    for (const auto& c : centralDir) {
+        cdEnd += 46 + c.name.size();
+    }
+
+    // End of central directory
+    std::vector<uint8_t> eocd;
+    writeU32(eocd, 0x06054b50);
+    writeU16(eocd, 0);              // disk number
+    writeU16(eocd, 0);              // disk with CD
+    writeU16(eocd, (uint16_t)centralDir.size());
+    writeU16(eocd, (uint16_t)centralDir.size());
+    writeU32(eocd, cdEnd - cdStart);
+    writeU32(eocd, cdStart);
+    writeU16(eocd, 0);              // comment len
+    fwrite(eocd.data(), 1, eocd.size(), f);
+    fclose(f);
+    return true;
+}
+
 #include <unordered_map>
 
 namespace fs = std::filesystem;
@@ -529,6 +658,47 @@ bool requestExitEditor() {
 bool isEditorActive() { return g_ctx.active; }
 bool editorConsumesInput() { return g_ctx.active; }
 
+// 保存为OpenRaster(.ora)多层格式
+static bool editorSaveOpenRaster(const std::string& path) {
+    auto& ctx = g_ctx;
+    if (ctx.canvasW <= 0) return false;
+    std::vector<ZipEntry> entries;
+    // mimetype (必须第一个)
+    { std::string mt = "image/openraster"; ZipEntry e; e.name="mimetype"; e.data.assign(mt.begin(),mt.end()); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
+    // 各层PNG + stack.xml
+    std::string stackXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    stackXml += "<image w=\"" + std::to_string(ctx.canvasW) + "\" h=\"" + std::to_string(ctx.canvasH) + "\">\n  <stack>\n";
+    for (size_t i = 0; i < ctx.layers.size(); i++) {
+        Layer* l = ctx.layers[i].get();
+        if (!l) continue;
+        int outLen = 0;
+        unsigned char* pngData = stbi_write_png_to_mem(l->pixels.data(), l->w*4, l->w, l->h, 4, &outLen);
+        if (!pngData) continue;
+        std::string layerFile = "data/layer" + std::to_string(i) + ".png";
+        { ZipEntry e; e.name=layerFile; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
+        free(pngData);
+        stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + l->name + "\"";
+        if (!l->visible) stackXml += " visibility=\"hidden\"";
+        char buf[128];
+        snprintf(buf,sizeof(buf)," opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n", l->opacity,(int)l->offsetX,(int)l->offsetY);
+        stackXml += buf;
+    }
+    stackXml += "  </stack>\n</image>\n";
+    { ZipEntry e; e.name="stack.xml"; e.data.assign(stackXml.begin(),stackXml.end()); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
+    // mergedimage.png
+    { std::vector<uint8_t> merged((size_t)ctx.canvasW*ctx.canvasH*4,0); compositeLayers(ctx.layers,ctx.canvasW,ctx.canvasH,merged.data());
+      int outLen=0; unsigned char* pngData=stbi_write_png_to_mem(merged.data(),ctx.canvasW*4,ctx.canvasW,ctx.canvasH,4,&outLen);
+      if(pngData){ ZipEntry e; e.name="mergedimage.png"; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); free(pngData);} }
+    // thumbnail
+    { int tw=ctx.canvasW,th=ctx.canvasH; if(tw>256||th>256){float s=256.f/std::max(tw,th);tw=(int)(tw*s);th=(int)(th*s);}
+      std::vector<uint8_t> thumb((size_t)tw*th*4,0),merged((size_t)ctx.canvasW*ctx.canvasH*4,0);
+      compositeLayers(ctx.layers,ctx.canvasW,ctx.canvasH,merged.data());
+      for(int y=0;y<th;y++){int sy=y*ctx.canvasH/th;for(int x=0;x<tw;x++){int sx=x*ctx.canvasW/tw;memcpy(thumb.data()+(y*tw+x)*4,merged.data()+(sy*ctx.canvasW+sx)*4,4);}}
+      int outLen=0; unsigned char* pngData=stbi_write_png_to_mem(thumb.data(),tw*4,tw,th,4,&outLen);
+      if(pngData){ ZipEntry e; e.name="Thumbnails/thumbnail.png"; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); free(pngData);} }
+    return writeZipFile(path, entries);
+}
+
 bool editorSave(bool saveAs) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0) return false;
@@ -540,7 +710,7 @@ bool editorSave(bool saveAs) {
 #ifdef _WIN32
         wchar_t szFile[MAX_PATH] = {}; wcscpy_s(szFile, MAX_PATH, L"edited.png");
         OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = L"PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0All\0*.*\0";
+        ofn.lpstrFilter = L"PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0OpenRaster(\u591a\u5c42)\0*.ora\0All\0*.*\0";
         ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
         ofn.lpstrDefExt = L"png"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
         if (!GetSaveFileNameW(&ofn)) return false;
@@ -560,11 +730,19 @@ bool editorSave(bool saveAs) {
     auto dot = outPath.find_last_of('.');
     if (dot != std::string::npos) { ext = outPath.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
 
+    // OpenRaster多层格式
+    if (ext == "ora") {
+        bool ok = editorSaveOpenRaster(outPath);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
+
     int rc = 0;
     if (ext == "png") rc = stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
     else if (ext == "jpg" || ext == "jpeg") rc = stbi_write_jpg(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), g_config.jpegQuality);
     else if (ext == "bmp") rc = stbi_write_bmp(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
     else { outPath += ".png"; rc = stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4); }
+    if (rc) { ctx.backupDirty = false; ctx.compositeDirty = true; }
     return rc != 0;
 }
 
