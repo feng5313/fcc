@@ -1222,6 +1222,20 @@ static void renderCanvasInteraction() {
     }
     if (isMouseReleased && s_gradient.dragging) {
         s_gradient.dragging = false;
+        // 应用渐变到活动图层
+        Layer* l = ctx.activeLayer();
+        if (l) {
+            float curCanvasX, curCanvasY;
+            ImGuiIO& io = ImGui::GetIO();
+            ctx.screenToCanvas(io.MousePos.x, io.MousePos.y, curCanvasX, curCanvasY);
+            drawGradient(l, s_gradient.startX, s_gradient.startY,
+                         curCanvasX, curCanvasY,
+                         ctx.gradient.color1, ctx.gradient.color2,
+                         ctx.gradient.type,
+                         ctx.selection.hasSelection() ? &ctx.selection : nullptr);
+            l->texDirty = true;
+            ctx.markCompositeDirty();
+        }
         pushHistorySnapshot();
     }
 
