@@ -684,6 +684,9 @@ static void processRawInputImpl() {
           // 桌面壁纸模式：不处理滚轮事件
           if (desktopWallpaperIsActive())
             continue;
+          // 编辑器模式：滚轮由编辑器自己处理(画布缩放)，跳过全局滚轮切图/缩放
+          if (editor::isEditorActive())
+            continue;
           {
             POINT cp;
             if (GetCursorPos(&cp)) {
@@ -1181,6 +1184,9 @@ static void processKeyboard(double curTime) {
       if (action == "next_image" || action == "prev_image" ||
           action == "first_image" || action == "last_image" ||
           action == "page_up_image" || action == "page_down_image") {
+        // 编辑器模式：暂停按键切图
+        if (editor::isEditorActive())
+          continue;
         deferredNav = action; // 延迟到循环结束后执行
         continue;
       }
@@ -1591,6 +1597,12 @@ static void processKeyboard(double curTime) {
             curTime - st.lastRepeat >= 1.0 / g_config.keyRepeatRate) {
           // 执行所有匹配的repeatable action
           for (auto &action : repActions) {
+            // 编辑器模式：暂停按键切图
+            if (editor::isEditorActive() &&
+                (action == "next_image" || action == "prev_image" ||
+                 action == "first_image" || action == "last_image" ||
+                 action == "page_up_image" || action == "page_down_image"))
+              continue;
             if (keybinds().isPluginAction(action)) {
               keybinds().executePluginAction(action);
             } else if (action == "next_image")

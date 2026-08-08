@@ -1296,19 +1296,16 @@ static void testUI() {
     // ── 13. 验证ensureEditLayer保护0号层 ──
     // 模拟选中0号层后开始编辑
     ctx.activeLayerIdx=0;
+    Layer*bg13=ctx.layers[0].get(); // 重新捕获0号层指针
     // 直接测试ensureEditLayer逻辑
-    bool wouldCreateLayer=(ctx.layers.size()>=1&&ctx.activeLayerIdx==0);
-    if(wouldCreateLayer){
+    if(ctx.layers.size()>=1&&ctx.activeLayerIdx==0){
         // 执行一次编辑操作(画笔)
-        uint8_t red[4]={255,0,0,255};
         int beforeEdit=(int)ctx.layers.size();
         // 调用ensureEditLayer逻辑
-        if(ctx.activeLayerIdx==0){
-            ctx.addLayer("Auto Edit Layer");
-        }
+        ctx.addLayer("Auto Edit Layer");
         Layer*el=ctx.activeLayer();
-        if(el&&el!=bg) UP("ensureEditLayer: 新编辑层!=0号背景层");
-        else UF("ensureEditLayer","el==bg(背景层)");
+        if(el&&el!=bg13) UP("ensureEditLayer: 新编辑层!=0号背景层");
+        else UF("ensureEditLayer","el==bg(背景层) layers=%zu idx=%d",(size_t)ctx.layers.size(),ctx.activeLayerIdx);
         if((int)ctx.layers.size()>beforeEdit) UP("ensureEditLayer保护0号层: 自动创建编辑层");
         else UF("ensureEditLayer","未创建新层");
     }
