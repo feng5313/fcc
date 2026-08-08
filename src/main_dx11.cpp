@@ -1807,8 +1807,8 @@ int main(int argc, char **argv) {
         s_watchdogStarted = true;
         dbgPrint("[auto-test] editor test mode, watchdog=10s\n");
         std::thread([]() {
-          std::this_thread::sleep_for(std::chrono::seconds(10));
-          dbgPrint("[auto-test] WATCHDOG: 10s timeout, force exit!\n");
+          std::this_thread::sleep_for(std::chrono::seconds(30));
+          dbgPrint("[auto-test] WATCHDOG: 30s timeout, force exit!\n");
           ExitProcess(1);
         }).detach();
       }
@@ -1821,10 +1821,15 @@ int main(int argc, char **argv) {
         editor::runEditorRealTest();
       }
 
+      // 真实图片测试完成 → 运行UI验证测试
+      if (editor::editorTestDone() && editor::realTestDone() && !editor::uiTestDone()) {
+        editor::runEditorUITest();
+      }
+
       // 全部测试完成 → 退出
-      if (editor::editorTestDone() && editor::realTestDone()) {
-        int pass = editor::editorTestPassCount() + editor::realTestPass();
-        int fail = editor::editorTestFailCount() + editor::realTestFail();
+      if (editor::editorTestDone() && editor::realTestDone() && editor::uiTestDone()) {
+        int pass = editor::editorTestPassCount() + editor::realTestPass() + editor::uiTestPass();
+        int fail = editor::editorTestFailCount() + editor::realTestFail() + editor::uiTestFail();
         dbgPrint("[auto-test] DONE: pass=%d fail=%d\n", pass, fail);
         fccForceExitNow(fail > 0 ? 1 : 0, 200);
       }
@@ -1838,6 +1843,22 @@ int main(int argc, char **argv) {
       }
 
       dx11BeginFrame();
+      // UI测试需要ImGui帧: 构建ImGui来渲染编辑器面板, 验证窗口位置/内容
+      if (editor::editorTestDone() && editor::realTestDone() && !editor::uiTestDone()) {
+        ImGui_ImplDX11_NewFrame();
+        ImGui_ImplWin32_NewFrame();
+        ImGui::NewFrame();
+        // 设置viewer模拟状态(若尚未加载图片)
+        if (!g_viewer.dimsLoaded) {
+          g_viewer.screenW = 1920; g_viewer.screenH = 1080;
+          g_viewer.baseW = 800; g_viewer.baseH = 800;
+          g_viewer.scale = 1.0f; g_viewer.offsetX = 0; g_viewer.offsetY = 0;
+          g_viewer.dimsLoaded = true;
+        }
+        editor::runEditorUITest();
+        ImGui::Render();
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+      }
       dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
       if (g_dx11.context && g_dx11.rtv)
         g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);

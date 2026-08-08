@@ -10,6 +10,14 @@ bool editorFrameBuilt();
 struct TouchGestureState { bool active=false,panning=false,zooming=false; float startDist=0,startScale=1.f,startX=0,startY=0,startOffsetX=0,startOffsetY=0; int touchPoints=0; };
 extern TouchGestureState g_touchGesture;
 
+// 面板状态 (供测试读取)
+struct PanelState {
+    bool valid=false; float pos_x=0,pos_y=0,w=0,h=0;
+    bool isLeftSide=true;
+};
+PanelState getLeftPanelState();
+PanelState getRightPanelState();
+
 // Auto-test API
 void runEditorAutoTest();
 bool editorTestDone();
@@ -21,4 +29,10 @@ void runEditorRealTest();
 bool realTestDone();
 int realTestPass();
 int realTestFail();
+
+// UI verification test
+void runEditorUITest();
+bool uiTestDone();
+int uiTestPass();
+int uiTestFail();
 }
