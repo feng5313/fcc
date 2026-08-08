@@ -792,6 +792,47 @@ static void renderFloatingPanels(){
         for(int i=0;i<4;i++)if(ImGui::Button(ps[i],ImVec2(-1,24))){sw=dm[i][0];sh=dm[i][1];}
         ImGui::Separator();
         if(ImGui::Button(_("调整"),ImVec2(-1,30))){int nw=std::max(1,sw),nh=std::max(1,sh);for(auto&l:ctx2.layers){std::vector<uint8_t>np((size_t)nw*nh*4,0);int cw2=std::min(l->w,nw),ch2=std::min(l->h,nh);for(int y=0;y<ch2;y++)memcpy(np.data()+(size_t)y*nw*4,l->rowPtr(y),cw2*4);l->pixels=std::move(np);l->w=nw;l->h=nh;l->texDirty=true;l->releaseTexture();}ctx2.canvasW=nw;ctx2.canvasH=nh;ctx2.selection.reset(nw,nh);pushHistorySnapshot();s_showCanvas=false;}
+        ImGui::Separator();
+        // 翻转操作 (对所有图层)
+        float flipW=(ImGui::GetContentRegionAvail().x-8)*0.5f;
+        if(ImGui::Button(_("水平翻转"),ImVec2(flipW,28))){
+            for(auto&l:ctx2.layers){
+                for(int y=0;y<l->h;y++){
+                    uint8_t*r=l->rowPtr(y);
+                    for(int x=0;x<l->w/2;x++){
+                        for(int c=0;c<4;c++)std::swap(r[x*4+c],r[(l->w-1-x)*4+c]);
+                    }
+                }
+                l->texDirty=true;
+            }
+            pushHistorySnapshot();
+        }
+        ImGui::SameLine();
+        if(ImGui::Button(_("垂直翻转"),ImVec2(flipW,28))){
+            for(auto&l:ctx2.layers){
+                for(int y=0;y<l->h/2;y++){
+                    uint8_t*r1=l->rowPtr(y),*r2=l->rowPtr(l->h-1-y);
+                    std::swap_ranges(r1,r1+l->w*4,r2);
+                }
+                l->texDirty=true;
+            }
+            pushHistorySnapshot();
+        }
+        // 旋转90度 (对所有图层)
+        if(ImGui::Button(_("顺时针旋转90°"),ImVec2(-1,28))){
+            int nw=ctx2.canvasH,nh=ctx2.canvasW;
+            for(auto&l:ctx2.layers){
+                std::vector<uint8_t>np((size_t)nw*nh*4,0);
+                for(int y=0;y<l->h;y++)for(int x=0;x<l->w;x++){
+                    int nx=l->h-1-y,ny=x;
+                    memcpy(np.data()+((size_t)ny*nw+nx)*4,l->rowPtr(y)+x*4,4);
+                }
+                l->pixels=std::move(np);l->w=nw;l->h=nh;l->texDirty=true;l->releaseTexture();
+            }
+            ctx2.canvasW=nw;ctx2.canvasH=nh;
+            ctx2.selection.reset(nw,nh);
+            pushHistorySnapshot();
+        }
         ImGui::End();
     }
     // AI面板
