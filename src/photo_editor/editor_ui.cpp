@@ -665,10 +665,22 @@ static void handleCanvasInteraction(){
             v.needsUpdate=true;
         }
         break;
+    case Tool::None:
+        // 非编辑状态: 左键拖动所有图层, Ctrl+左键拖动选中图层 (同Move工具)
+        if(lDown&&onImage){
+            if(!s_paint.painting){s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;}
+            else{
+                float dx=cx-s_paint.lx,dy=cy-s_paint.ly;s_paint.lx=cx;s_paint.ly=cy;
+                if(ctrl){if(l){l->offsetX+=dx;l->offsetY+=dy;}}
+                else{for(auto&lyr:ctx.layers){lyr->offsetX+=dx;lyr->offsetY+=dy;}}
+                ctx.markDirty();
+            }
+        }
+        break;
     default:break;
     }
 
-    if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser||ctx.currentTool==Tool::Move||ctx.currentTool==Tool::Hand)){s_paint.painting=false;if(ctx.currentTool!=Tool::Hand){pushHistorySnapshot();ctx.autoMergeNonOverlapping();}}
+    if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser||ctx.currentTool==Tool::Move||ctx.currentTool==Tool::Hand||ctx.currentTool==Tool::None)){s_paint.painting=false;if(ctx.currentTool!=Tool::Hand){pushHistorySnapshot();ctx.autoMergeNonOverlapping();}}
     if(lRel&&s_sel.sel&&ctx.currentTool==Tool::SelectLasso){if(s_sel.lasso.size()>=6)selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);s_sel.sel=false;s_sel.lasso.clear();}
     if(lRel&&s_sel.sel&&ctx.currentTool!=Tool::SelectLasso){s_sel.sel=false;if(ctx.selection.hasSelection())pushHistorySnapshot();}
 
