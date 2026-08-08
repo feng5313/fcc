@@ -838,63 +838,66 @@ static void handleCanvasInteraction(){
     ImDrawList*dl=ImGui::GetForegroundDrawList();
     int ix=(int)cx,iy=(int)cy;
 
-    // 右键: 画选区(拖动) / 弹菜单(单击)
-    // Ctrl+右键=矩形选区, 右键=自由套索(Catmull-Rom贝塞尔曲线平滑)
-    // 复用 curve.cpp 的 Catmull-Rom 样条功能实现平滑选区
-    if(rClick&&onImage){s_rmbDrag=true;s_rmbSx=cx;s_rmbSy=cy;s_rmbMoved=false;}
-    if(rDown&&s_rmbDrag){
+    // 右键: 画贝塞尔曲线选区(拖动) / 弹菜单(单击)
+    // 复用 g_overlay 的贝塞尔曲线绘制系统(input_handler.cpp中已有完整流程)
+    // 编辑器模式下启用overlay可见性,让input_handler的右键画曲线流程正常工作
+    // Ctrl+右键=矩形选区
+    if(rClick&&onImage){
+        if(ctrl){
+            // Ctrl+右键 = 矩形选区
+            s_rmbDrag=true;s_rmbSx=cx;s_rmbSy=cy;s_rmbMoved=false;
+        } else {
+            // 右键拖动 = 复用g_overlay贝塞尔曲线
+            // 启用overlay visible,让input_handler.cpp接管右键画曲线
+            g_overlay.visible=true;
+            s_rmbDrag=true;s_rmbSx=mx;s_rmbSy=my;s_rmbMoved=false;
+        }
+    }
+    // 记录右键是否移动(用于区分单击弹菜单 vs 拖动画曲线)
+    if(rDown&&s_rmbDrag&&!ctrl){
+        float ddx=mx-s_rmbSx,ddy=my-s_rmbSy;
+        if(ddx*ddx+ddy*ddy>25)s_rmbMoved=true;
+    }
+    if(rDown&&s_rmbDrag&&ctrl){
         float ddx=cx-s_rmbSx,ddy=cy-s_rmbSy;
         if(ddx*ddx+ddy*ddy>25)s_rmbMoved=true;
         if(s_rmbMoved){
-            if(ctrl){
-                selectRect(ctx.selection,ctx.canvasW,ctx.canvasH,(int)s_rmbSx,(int)s_rmbSy,(int)cx,(int)cy,ctx.selectionFeather);
-            } else {
-                if(!s_sel.sel){s_sel.sel=true;s_sel.lasso.clear();s_sel.lasso.push_back(s_rmbSx);s_sel.lasso.push_back(s_rmbSy);}
-                float lx2=s_sel.lasso[s_sel.lasso.size()-2],ly2=s_sel.lasso[s_sel.lasso.size()-1];
-                if((cx-lx2)*(cx-lx2)+(cy-ly2)*(cy-ly2)>9){s_sel.lasso.push_back(cx);s_sel.lasso.push_back(cy);}
-            }
+            selectRect(ctx.selection,ctx.canvasW,ctx.canvasH,(int)s_rmbSx,(int)s_rmbSy,(int)cx,(int)cy,ctx.selectionFeather);
         }
     }
     if(rRel&&s_rmbDrag){
         s_rmbDrag=false;
         if(s_rmbMoved){
-            if(!ctrl&&s_sel.sel&&s_sel.lasso.size()>=6){
-                // 复用 curve.cpp 贝塞尔曲线处理流程:
-                // 1. fitAnchors() — 等弧长重采样, 将手绘路径拟合为均匀分布的贝塞尔锚点
-                // 2. sampleClosedCurve() — Catmull-Rom 样条采样生成平滑闭合曲线
-                auto&lp=s_sel.lasso;
-                int n=(int)lp.size()/2;
-                if(n>=4){
-                    // 构建手绘路径点 (画布坐标)
-                    std::vector<ImVec2> path;
-                    path.reserve(n);
-                    for(int i=0;i<n;i++) path.push_back(ImVec2(lp[i*2],lp[i*2+1]));
-                    // 1. fitAnchors: 等弧长均匀采样, 自适应锚点数量(路径越长锚点越多)
-                    int numAnchors=std::clamp(n/3,6,32);
-                    std::vector<ImVec2> anchors=fitAnchors(path,numAnchors);
-                    if(anchors.size()>=3){
-                        // 2. sampleClosedCurve: Catmull-Rom 采样
-                        std::vector<ImVec2> smoothed=sampleClosedCurve(anchors,8);
-                        if(smoothed.size()>=3){
-                            std::vector<float> smoothFlat;
-                            smoothFlat.reserve(smoothed.size()*2);
-                            for(const auto&pt:smoothed){
-                                smoothFlat.push_back(pt.x);
-                                smoothFlat.push_back(pt.y);
+            if(ctrl){
+                // Ctrl矩形选区释放
+                if(ctx.selection.hasSelection())pushHistorySnapshot();
+            } else {
+                // 贝塞尔曲线选区: g_overlay已由input_handler完成曲线绘制
+                // 从最新曲线提取选区
+                auto&curves=g_overlay.currentCurves();
+                if(!curves.empty()){
+                    const auto&curve=curves.back();
+                    if(curve.anchors.size()>=3){
+                        // Catmull-Rom采样闭合曲线
+                        std::vector<ImVec2> sampled=sampleClosedCurve(curve.anchors,8);
+                        if(sampled.size()>=3){
+                            // 归一化坐标→画布坐标
+                            std::vector<float> flat;
+                            flat.reserve(sampled.size()*2);
+                            for(const auto&pt:sampled){
+                                float cv_x=pt.x*ctx.canvasW;
+                                float cv_y=pt.y*ctx.canvasH;
+                                flat.push_back(cv_x);
+                                flat.push_back(cv_y);
                             }
-                            selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,smoothFlat,ctx.selectionFeather);
-                        } else {
-                            selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);
+                            selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,flat,ctx.selectionFeather);
+                            if(ctx.selection.hasSelection())pushHistorySnapshot();
                         }
-                    } else {
-                        selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);
                     }
-                } else {
-                    selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);
+                    // 删除临时曲线(选区已提取)
+                    g_overlay.deleteCurve((int)curves.size()-1);
                 }
             }
-            s_sel.sel=false;s_sel.lasso.clear();
-            if(ctx.selection.hasSelection())pushHistorySnapshot();
         } else {
             // 取色器工具下右键取色，不弹菜单
             if(ctx.currentTool!=Tool::Eyedropper){
