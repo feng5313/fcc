@@ -429,7 +429,7 @@ static bool isMouseOnImage(float sx,float sy){
 static void renderLeftPanel(){
     auto&ctx=editorCtx();auto&v=g_viewer;
     float imgL,imgT,imgR,imgB;getImageRect(imgL,imgT,imgR,imgB);
-    float pw=210;
+    float pw=200; // 固定宽度200像素
     // 根据isLeftSide决定吸附侧
     float defX;
     if(s_leftPanel.isLeftSide){
@@ -439,9 +439,9 @@ static void renderLeftPanel(){
     }
     float defY=imgT;
 
-    // 工具面板: 固定宽度，内容超出时出现垂直滚动条
+    // 工具面板: 固定宽度200px, 高度自适应内容
     ImGui::SetNextWindowSize(ImVec2(pw,0),ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(180,0),ImVec2(300,v.screenH-16));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,0),ImVec2(pw,v.screenH-16));
     ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar;
     // 注意: 不使用 AlwaysAutoResize — 展开内联面板时宽度不变,内容自适应
     char title[32];snprintf(title,sizeof(title),"##EdLeft");
@@ -505,7 +505,7 @@ static void renderLeftPanel(){
         float lblW=50.f, boxW=(ImGui::GetContentRegionAvail().x-lblW-8)*0.5f;
         float boxH=20.f;
         // 前景色
-        ImGui::Text("%s",_("前景"));ImGui::SameLine(lblW);
+        ImGui::Text("%s",_("颜色"));ImGui::SameLine(lblW);
         {
             ImVec4 fgc(ctx.brush.color[0]/255.f,ctx.brush.color[1]/255.f,ctx.brush.color[2]/255.f,ctx.brush.color[3]/255.f);
             ImGui::ColorButton("##fgcur",fgc,ImGuiColorEditFlags_AlphaPreview,ImVec2(boxW,boxH));
@@ -588,7 +588,7 @@ static void renderLeftPanel(){
 static void renderRightPanel(){
     auto&ctx=editorCtx();auto&v=g_viewer;
     float imgL,imgT,imgR,imgB;getImageRect(imgL,imgT,imgR,imgB);
-    float pw=240;
+    float pw=200; // 固定宽度200像素
     float defX;
     if(s_rightPanel.isLeftSide){
         defX=imgL-pw-4; if(defX<8)defX=8;
@@ -597,10 +597,9 @@ static void renderRightPanel(){
     }
     float defY=imgT;
 
-    // 图层面板: 最小高度512, 最高不超过全屏, 高度可调
-    float minH=std::min(512.f,v.screenH-16);
-    ImGui::SetNextWindowSize(ImVec2(pw,minH),ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(180,minH),ImVec2(320,v.screenH-16));
+    // 图层面板: 固定宽度200px, 高度自适应内容
+    ImGui::SetNextWindowSize(ImVec2(pw,0),ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,0),ImVec2(pw,v.screenH-16));
     ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar;
     if(!ImGui::Begin("##EdRight",nullptr,wf)){s_rightPanel.valid=false;ImGui::End();return;}
     updatePanelSnap("##EdRight",s_rightPanel,defX,defY);
@@ -1599,11 +1598,11 @@ static void testUI() {
 
     // ── 15. 面板尺寸约束验证 ──
     if(lp.valid){
-        if(lp.w>=180&&lp.w<=300) UP("左面板宽度在约束范围: %.0f",lp.w);
+        if(lp.w>=195&&lp.w<=205) UP("左面板宽度在约束范围: %.0f",lp.w);
         else UF("左面板宽度","%.0f 超出[180,300]",lp.w);
     }
     if(rp.valid){
-        if(rp.w>=180&&rp.w<=320) UP("右面板宽度在约束范围: %.0f",rp.w);
+        if(rp.w>=195&&rp.w<=205) UP("右面板宽度在约束范围: %.0f",rp.w);
         else UF("右面板宽度","%.0f 超出[180,320]",rp.w);
     }
 
