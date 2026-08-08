@@ -451,11 +451,16 @@ static bool isEditTool(Tool t){
     return t==Tool::Brush||t==Tool::Eraser||t==Tool::Fill||t==Tool::Gradient||t==Tool::Text;
 }
 
-// 自动创建透明图层: 编辑操作开始时，若只有Background(idx=0)，自动创建新图层
+// 自动创建透明图层: 编辑操作开始时，确保不在0号背景图层上直接编辑
 static Layer* ensureEditLayer(){
     auto&ctx=editorCtx();
+    // 只有0号背景层 → 创建新图层
     if(ctx.layers.size()==1&&ctx.activeLayerIdx==0){
         return ctx.addLayer("Layer 1");
+    }
+    // 当前选中0号背景层 → 创建新图层
+    if(ctx.activeLayerIdx==0){
+        return ctx.addLayer("Layer "+std::to_string(ctx.layers.size()));
     }
     return ctx.activeLayer();
 }
@@ -583,11 +588,19 @@ static void handleCanvasInteraction(){
         }
         break;}
     case Tool::Eraser:
-        if(lDown&&inCanvas&&l){
+        // 橡皮擦: 不能直接在0号背景层上擦除(非破坏性原则)
+        // 如果选中0号层,自动创建编辑层(复制背景) 
+        if(lDown&&inCanvas){
+            Layer*el=l;
+            if(ctx.activeLayerIdx==0){
+                // 复制背景层到新图层,在新图层上擦除
+                el=ctx.duplicateLayer(0);
+                el->name="Erased Layer";
+            }
             uint8_t ec[4]={0,0,0,0};
-            if(!s_paint.painting){s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;paintDot(l,cx,cy,ctx.brush.size*0.5f,ec,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,true,sp);}
-            else{paintLine(l,s_paint.lx,s_paint.ly,cx,cy,ctx.brush.size*0.5f,ec,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,true,sp);s_paint.lx=cx;s_paint.ly=cy;}
-            l->texDirty=true;ctx.markDirty();
+            if(!s_paint.painting){s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;paintDot(el,cx,cy,ctx.brush.size*0.5f,ec,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,true,sp);}
+            else{paintLine(el,s_paint.lx,s_paint.ly,cx,cy,ctx.brush.size*0.5f,ec,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,true,sp);s_paint.lx=cx;s_paint.ly=cy;}
+            el->texDirty=true;ctx.markDirty();
         }
         break;
     case Tool::Fill:
@@ -680,7 +693,16 @@ static void handleCanvasInteraction(){
     default:break;
     }
 
-    if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser||ctx.currentTool==Tool::Move||ctx.currentTool==Tool::Hand||ctx.currentTool==Tool::None)){s_paint.painting=false;if(ctx.currentTool!=Tool::Hand){pushHistorySnapshot();ctx.autoMergeNonOverlapping();}}
+    if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser)){
+        s_paint.painting=false;
+        pushHistorySnapshot();
+        ctx.autoMergeNonOverlapping(); // 仅画笔/橡皮操作后自动合并不重叠图层
+    }
+    if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Move||ctx.currentTool==Tool::None)){
+        s_paint.painting=false;
+        pushHistorySnapshot(); // 移动操作记录历史,但不自动合并
+    }
+    if(lRel&&s_paint.painting&&ctx.currentTool==Tool::Hand){s_paint.painting=false;}
     if(lRel&&s_sel.sel&&ctx.currentTool==Tool::SelectLasso){if(s_sel.lasso.size()>=6)selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);s_sel.sel=false;s_sel.lasso.clear();}
     if(lRel&&s_sel.sel&&ctx.currentTool!=Tool::SelectLasso){s_sel.sel=false;if(ctx.selection.hasSelection())pushHistorySnapshot();}
 
