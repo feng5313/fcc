@@ -141,6 +141,10 @@ struct EditorContext {
     void mergeDown(int idx);
     void moveLayer(int from, int to);
 
+    // 自动合并不重叠图层: 检测顶上两层(非0号)的非透明像素是否完全不重叠,
+    // 若是则合并到下方图层。不合并到0号原图层。
+    void autoMergeNonOverlapping();
+
     void markDirty() { compositeDirty = true; backupDirty = true; }
     void initCanvas(int w, int h);
     void loadFromRGBA(const uint8_t* rgba, int w, int h, const std::string& path);

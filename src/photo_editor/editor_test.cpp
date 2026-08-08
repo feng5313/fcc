@@ -856,6 +856,78 @@ static void testCanvasOps() {
 }
 
 // ============================================================================
+// T46: 自动合并不重叠图层
+// ============================================================================
+static void testAutoMerge() {
+    auto& ctx = editorCtx();
+    tl("\n--- T46: 自动合并不重叠图层 ---\n");
+
+    // 场景1: 两个不重叠的编辑图层应该被自动合并
+    setup();
+    // 创建两个图层, 分别在不同区域绘制
+    ctx.addLayer("Layer A");
+    Layer* la = ctx.layers[1].get();
+    {
+        uint8_t red[4] = {255, 0, 0, 255};
+        paintDot(la, 20, 20, 10, red, 1.0f, 1.0f, false);
+    }
+
+    ctx.addLayer("Layer B");
+    Layer* lb = ctx.layers[2].get();
+    {
+        uint8_t blue[4] = {0, 0, 255, 255};
+        paintDot(lb, 100, 100, 10, blue, 1.0f, 1.0f, false);
+    }
+
+    int layersBefore = (int)ctx.layers.size(); // should be 3
+    ctx.autoMergeNonOverlapping();
+    int layersAfter = (int)ctx.layers.size();
+    // A and B don't overlap → should merge B into A → 2 layers
+    if (layersAfter < layersBefore) TP("自动合并: 不重叠图层 %d→%d", layersBefore, layersAfter);
+    else TF("自动合并不重叠", "图层数未减少 %d→%d", layersBefore, layersAfter);
+
+    // 合并后验证两个颜色的像素都存在
+    {
+        auto c = getComp();
+        // 红点区域
+        bool hasRed = chkPx(c.data(), TW, TH, 20, 20, 255, 0, 0, 40);
+        bool hasBlue = chkPx(c.data(), TW, TH, 100, 100, 0, 0, 255, 40);
+        if (hasRed && hasBlue) TP("合并后保留两色: 红色+蓝色");
+        else TF("合并内容", "red=%d blue=%d", (int)hasRed, (int)hasBlue);
+    }
+
+    // 场景2: 两个重叠的图层不应该被合并
+    setup();
+    ctx.addLayer("Layer C");
+    Layer* lc = ctx.layers[1].get();
+    {
+        uint8_t red[4] = {255, 0, 0, 255};
+        paintDot(lc, 60, 60, 20, red, 1.0f, 1.0f, false);
+    }
+    ctx.addLayer("Layer D");
+    Layer* ld = ctx.layers[2].get();
+    {
+        uint8_t blue[4] = {0, 0, 255, 255};
+        paintDot(ld, 64, 64, 20, blue, 1.0f, 1.0f, false);
+    }
+    int before2 = (int)ctx.layers.size();
+    ctx.autoMergeNonOverlapping();
+    int after2 = (int)ctx.layers.size();
+    if (after2 == before2) TP("重叠图层不合并: 保持%d层", after2);
+    else TF("重叠图层", "不应合并但 %d→%d", before2, after2);
+
+    // 场景3: 不应合并到0号原图
+    setup();
+    // 此时只有0号背景层, 添加一个编辑层
+    ctx.addLayer("Edit Layer");
+    int before3 = (int)ctx.layers.size();
+    ctx.autoMergeNonOverlapping(); // 只有2层, bot=0, 不应合并到0号
+    int after3 = (int)ctx.layers.size();
+    if (after3 == before3) TP("不合并到0号原图: 保持%d层", after3);
+    else TF("保护0号原图", "不应合并但 %d→%d", before3, after3);
+}
+
+// ============================================================================
 // T43-T44: blendOver边界 + 单图层优化
 // ============================================================================
 static void testBlendAndOpt() {
@@ -971,6 +1043,7 @@ static void testAll() {
     testUndoRedo();
     testCanvasOps();
     testBlendAndOpt();
+    testAutoMerge();
     testAutoBackup();
 
     double elapsed = now() - t0;

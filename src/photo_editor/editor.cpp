@@ -201,6 +201,56 @@ void EditorContext::moveLayer(int from, int to) {
     markDirty();
 }
 
+// ============================================================================
+// autoMergeNonOverlapping — 检测顶上两层(非0号)非透明像素是否完全不重叠
+// 若是则合并到下方图层。不合并到0号原图层。
+// 检测方法: 对两个图层构建非透明像素的扫描线区间集合, 检测交集。
+// 优化: 仅检查可能重叠的区域(两图层offset+bbox交集), 逐像素alpha检测。
+// ============================================================================
+void EditorContext::autoMergeNonOverlapping() {
+    if (layers.size() < 3) return; // 需要至少3层(0号背景+2个编辑层)才有意义
+    int top = (int)layers.size() - 1;
+    int bot = top - 1;
+    if (bot <= 0) return; // 不合并到0号原图
+    Layer* topL = layers[top].get();
+    Layer* botL = layers[bot].get();
+
+    // 计算两图层在画布坐标系中的重叠区域
+    int tox = (int)topL->offsetX, toy = (int)topL->offsetY;
+    int box = (int)botL->offsetX, boy = (int)botL->offsetY;
+
+    // 在各自图层坐标系中的重叠区域
+    int x0 = std::max(tox, box);
+    int x1 = std::min(tox + topL->w, box + botL->w);
+    int y0 = std::max(toy, boy);
+    int y1 = std::min(toy + topL->h, boy + botL->h);
+
+    if (x0 >= x1 || y0 >= y1) {
+        // 无重叠区域 → 直接合并
+        mergeDown(top);
+        return;
+    }
+
+    // 检查重叠区域内两图层的非透明像素是否有交集
+    bool hasOverlap = false;
+    for (int cy = y0; cy < y1 && !hasOverlap; cy++) {
+        int ty = cy - toy, by = cy - boy;
+        if (ty < 0 || ty >= topL->h || by < 0 || by >= botL->h) continue;
+        const uint8_t* tr = topL->rowPtr(ty);
+        const uint8_t* br = botL->rowPtr(by);
+        for (int cx = x0; cx < x1; cx++) {
+            int tx = cx - tox, bx = cx - box;
+            if (tx < 0 || tx >= topL->w || bx < 0 || bx >= botL->w) continue;
+            if (tr[tx*4+3] > 0 && br[bx*4+3] > 0) { hasOverlap = true; break; }
+        }
+    }
+
+    if (!hasOverlap) {
+        dbgPrint("[editor] autoMerge: layers %d+%d non-overlapping → merge\n", bot, top);
+        mergeDown(top);
+    }
+}
+
 // 自动备份
 #include "stb_image_write.h"
 void editorAutoBackup() {

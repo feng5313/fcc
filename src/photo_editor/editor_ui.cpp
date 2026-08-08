@@ -17,6 +17,7 @@
 #include "../viewer.h"
 #include "../config.h"
 #include "../i18n.h"
+#include "../settings_ui.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 
@@ -276,67 +277,97 @@ static void renderLeftPanel(){
 
 // ============================================================================
 // 右面板: 图层面板 (吸附图片右边缘)
+// 布局: [状态切换(可见性)] [缩略图] [名称/编辑按钮]
+// 选中图层: 加亮边框, 缩略图右侧显示编辑按钮(上移/下移/合并/删除)
 // ============================================================================
 static void renderRightPanel(){
     auto&ctx=editorCtx();auto&v=g_viewer;
     float imgL,imgT,imgR,imgB;getImageRect(imgL,imgT,imgR,imgB);
-    float pw=220;
+    float pw=240;
     float defX=imgR+4; if(defX+pw>v.screenW-8)defX=v.screenW-pw-8;
     float defY=imgT;
 
     ImGui::SetNextWindowSize(ImVec2(pw,0),ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(180,100),ImVec2(300,v.screenH-16));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(180,100),ImVec2(320,v.screenH-16));
     ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar;
     if(!ImGui::Begin("##EdRight",nullptr,wf)){s_rightPanel.valid=false;ImGui::End();return;}
     updatePanelSnap("##EdRight",s_rightPanel,defX,defY);
 
     ImGui::Text("%s",_("图层"));ImGui::Separator();
     // 图层列表 (从上到下=从顶层到底层)
-    float thumbSize=40;
+    float thumbSize=36;
+    ImGuiWindow*lw=ImGui::GetCurrentWindow();
     for(int i=(int)ctx.layers.size()-1;i>=0;i--){
         auto&layer=ctx.layers[i];ImGui::PushID(i);
         bool isSel=(i==ctx.activeLayerIdx);
-        // 选中高亮边框
+        ImVec2 rowStart=ImGui::GetCursorScreenPos();
+        float rowH=thumbSize+4;
+
+        // 行背景: 选中时高亮
         if(isSel){
-            ImVec2 p0=ImGui::GetCursorScreenPos();
-            // 后面的控件会确定大小, 先绘制
+            ImVec2 rowMin=rowStart-ImVec2(2,2);
+            // 宽度稍后修正, 先记录位置
         }
-        // 缩略图: 用图层纹理
+
+        // ── 左侧: 状态切换按钮 (可见性 + 编辑锁定) ──
+        {
+            // 可见性
+            ImGuiID vid=lw->GetID("#vis");
+            ImRect vbb(lw->DC.CursorPos,{lw->DC.CursorPos.x+20,lw->DC.CursorPos.y+20});
+            ImGui::ItemSize(ImVec2(20,20));if(ImGui::ItemAdd(vbb,vid)){
+                bool vh,vd;if(ImGui::ButtonBehavior(vbb,vid,&vh,&vd)){layer->visible=!layer->visible;ctx.markDirty();}
+                ImDrawList*dl=lw->DrawList;ImU32 vc=layer->visible?IM_COL32(200,200,210,255):IM_COL32(120,120,130,255);
+                ImVec2 c2=vbb.GetCenter();
+                dl->AddEllipse(c2,{7,4},vc,16,vh?2.f:1.5f);
+                if(layer->visible)dl->AddCircleFilled(c2,2.f,vc,8);
+                else dl->AddLine({vbb.Min.x+3,c2.y},{vbb.Max.x-3,c2.y},vc,2.f);
+            }
+            ImGui::SameLine(0,2);
+            // 编辑锁定 (active editable) - 只有一个图层可编辑
+            ImGuiID lid=lw->GetID("#lock");
+            ImRect lbb(lw->DC.CursorPos,{lw->DC.CursorPos.x+20,lw->DC.CursorPos.y+20});
+            ImGui::ItemSize(ImVec2(20,20));if(ImGui::ItemAdd(lbb,lid)){
+                bool lh,ld;if(ImGui::ButtonBehavior(lbb,lid,&lh,&ld)){if(!isSel)ctx.activeLayerIdx=i;}
+                ImDrawList*dl=lw->DrawList;ImU32 lc=isSel?IM_COL32(100,180,255,255):IM_COL32(100,100,110,160);
+                ImVec2 c=lbb.GetCenter();
+                // 铅笔图标 (选中=实心, 未选中=空心)
+                dl->AddLine({c.x-5,c.y+5},{c.x+4,c.y-4},lc,2.f);
+                dl->AddRectFilled({c.x+3,c.y-6},{c.x+7,c.y-2},lc);
+                if(!isSel){dl->AddRect({c.x-6,c.y-6},{c.x+7,c.y+6},lc,0,0,1.f);}
+            }
+        }
+        ImGui::SameLine(0,2);
+
+        // ── 缩略图 ──
         if(layer->texDirty)layer->uploadTexture();
         ImTextureID tid=toImTex(layer->texHandle);
-        // 行布局: [可见按钮] [缩略图] [名称/选中状态] [编辑按钮(选中时)]
-        ImGuiWindow*lw=ImGui::GetCurrentWindow();
-        // 可见性切换按钮
-        {
-            ImGuiID vid=lw->GetID("#vis");ImRect vbb(lw->DC.CursorPos,{lw->DC.CursorPos.x+24,lw->DC.CursorPos.y+24});
-            ImGui::ItemSize(ImVec2(24,24));if(ImGui::ItemAdd(vbb,vid)){bool vh,vd;if(ImGui::ButtonBehavior(vbb,vid,&vh,&vd)){layer->visible=!layer->visible;ctx.markDirty();}ImDrawList*dl=lw->DrawList;ImU32 vc=layer->visible?IM_COL32(200,200,210,255):IM_COL32(120,120,130,255);ImVec2 c2=vbb.GetCenter();dl->AddEllipse(c2,{8,5},vc,16,vh?2.f:1.5f);if(layer->visible)dl->AddCircleFilled(c2,2.5f,vc,8);else dl->AddLine({vbb.Min.x+4,c2.y},{vbb.Max.x-4,c2.y},vc,2.f);}
-        }
-        ImGui::SameLine();
-        // 缩略图
         ImGui::Image(tid,ImVec2(thumbSize,thumbSize));
-        ImGui::SameLine();
-        // 选中时显示编辑按钮
+        ImGui::SameLine(0,4);
+
+        // ── 右侧: 名称或编辑按钮 ──
+        float remainW=ImGui::GetContentRegionAvail().x;
         if(isSel){
+            // 选中时: 名称行 + 编辑按钮行
             ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-            if(ImGui::Button(_("↑"),ImVec2(22,22))){ctx.moveLayer(i,i+1);pushHistorySnapshot();}
+            float ebw=std::max(20.f,remainW/4.f-2.f);
+            if(ImGui::Button(_("↑"),ImVec2(ebw,0))){ctx.moveLayer(i,i+1);pushHistorySnapshot();}
             ImGui::SameLine();
-            if(ImGui::Button(_("↓"),ImVec2(22,22))){ctx.moveLayer(i,i-1);pushHistorySnapshot();}
+            if(ImGui::Button(_("↓"),ImVec2(ebw,0))){ctx.moveLayer(i,i-1);pushHistorySnapshot();}
             ImGui::SameLine();
-            if(i>0&&ImGui::Button(_("合"),ImVec2(22,22))){ctx.mergeDown(i);pushHistorySnapshot();}
+            if(i>0&&ImGui::Button(_("M"),ImVec2(ebw,0))){ctx.mergeDown(i);pushHistorySnapshot();}
             ImGui::SameLine();
-            if(ctx.layers.size()>1&&ImGui::Button(_("删"),ImVec2(22,22))){ctx.deleteLayer(i);pushHistorySnapshot();}
+            if(ctx.layers.size()>1&&ImGui::Button(_("X"),ImVec2(ebw,0))){ctx.deleteLayer(i);pushHistorySnapshot();}
             ImGui::PopStyleColor();
         } else {
-            if(ImGui::Button((layer->name+"##ly").c_str(),ImVec2(-1,24)))ctx.activeLayerIdx=i;
-        }
-        // 选中状态边框
-        if(isSel){
-            ImVec2 rmin=ImGui::GetItemRectMin();ImVec2 rmax=ImGui::GetItemRectMax();
-            ImGui::GetWindowDrawList()->AddRect(rmin,rmax,IM_COL32(80,140,220,255),0,0,2.f);
+            // 未选中: 显示图层名称, 点击切换选中
+            char btnLabel[128];
+            snprintf(btnLabel,sizeof(btnLabel),"%s##ly%d",layer->name.c_str(),i);
+            if(ImGui::Button(btnLabel,ImVec2(-1,0)))ctx.activeLayerIdx=i;
         }
         ImGui::PopID();
     }
     ImGui::Separator();
+    // 底部: 添加/复制/合并/删除 + 图层属性
     float bw=(pw-24)/4.f;
     if(ImGui::Button("+",ImVec2(bw,24))){ctx.addLayer("Layer "+std::to_string(ctx.layers.size()));pushHistorySnapshot();}
     ImGui::SameLine();if(ImGui::Button(_("复"),ImVec2(bw,24))){ctx.duplicateLayer(ctx.activeLayerIdx);pushHistorySnapshot();}
@@ -354,16 +385,33 @@ static void renderRightPanel(){
 }
 
 // ============================================================================
+// 辅助: 检测是否为编辑工具(会修改像素)
+// ============================================================================
+static bool isEditTool(Tool t){
+    return t==Tool::Brush||t==Tool::Eraser||t==Tool::Fill||t==Tool::Gradient||t==Tool::Text;
+}
+
+// 自动创建透明图层: 编辑操作开始时，若只有Background(idx=0)，自动创建新图层
+static Layer* ensureEditLayer(){
+    auto&ctx=editorCtx();
+    if(ctx.layers.size()==1&&ctx.activeLayerIdx==0){
+        return ctx.addLayer("Layer 1");
+    }
+    return ctx.activeLayer();
+}
+
+// 右键拖动选区状态
+static bool s_rmbDrag=false; static float s_rmbSx=0,s_rmbSy=0;
+static bool s_rmbMoved=false;
+
 // 画布交互: 在图片显示区域处理鼠标
 // ============================================================================
 static void handleCanvasInteraction(){
     auto&ctx=editorCtx();auto&v=g_viewer;
     if(!v.dimsLoaded||ctx.canvasW<=0)return;
 
-    // 检测面板区域, 不在面板上时处理画布交互
     float mx=ImGui::GetIO().MousePos.x,my=ImGui::GetIO().MousePos.y;
     bool onImage=isMouseOnImage(mx,my);
-    // 检查是否在面板上
     auto inPanel=[&](PanelSnapState&s)->bool{return s.valid&&mx>=s.pos_x&&mx<=s.pos_x+s.w&&my>=s.pos_y&&my<=s.pos_y+s.h;};
     if(inPanel(s_leftPanel)||inPanel(s_rightPanel))return;
 
@@ -376,22 +424,96 @@ static void handleCanvasInteraction(){
     bool lDown=ImGui::IsMouseDown(ImGuiMouseButton_Left)&&onImage;
     bool lClick=ImGui::IsMouseClicked(ImGuiMouseButton_Left)&&onImage;
     bool lRel=ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-    // Ctrl+左键 = 橡皮功能 (画笔状态下)
+    bool rDown=ImGui::IsMouseDown(ImGuiMouseButton_Right)&&onImage;
+    bool rClick=ImGui::IsMouseClicked(ImGuiMouseButton_Right)&&onImage;
+    bool rRel=ImGui::IsMouseReleased(ImGuiMouseButton_Right);
     bool ctrl=ImGui::GetIO().KeyCtrl;
 
     ImDrawList*dl=ImGui::GetForegroundDrawList();
-
-    // 工具操作
     int ix=(int)cx,iy=(int)cy;
-    switch(ctx.currentTool){
-    case Tool::Brush:
-        if(lDown&&inCanvas&&l){
-            bool eraser=ctrl; // Ctrl+左键=橡皮
-            if(!s_paint.painting){s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;paintDot(l,cx,cy,ctx.brush.size*0.5f,ctx.brush.color,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,eraser,sp);}
-            else{paintLine(l,s_paint.lx,s_paint.ly,cx,cy,ctx.brush.size*0.5f,ctx.brush.color,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,eraser,sp);s_paint.lx=cx;s_paint.ly=cy;}
-            l->texDirty=true;ctx.markDirty();
+
+    // 右键: 画选区(拖动) / 弹菜单(单击)
+    // Ctrl+右键=矩形选区, 右键=自由套索(根据曲率自动平滑)
+    if(rClick&&onImage){s_rmbDrag=true;s_rmbSx=cx;s_rmbSy=cy;s_rmbMoved=false;}
+    if(rDown&&s_rmbDrag){
+        float ddx=cx-s_rmbSx,ddy=cy-s_rmbSy;
+        if(ddx*ddx+ddy*ddy>25)s_rmbMoved=true;
+        if(s_rmbMoved){
+            if(ctrl){
+                selectRect(ctx.selection,ctx.canvasW,ctx.canvasH,(int)s_rmbSx,(int)s_rmbSy,(int)cx,(int)cy,ctx.selectionFeather);
+            } else {
+                if(!s_sel.sel){s_sel.sel=true;s_sel.lasso.clear();s_sel.lasso.push_back(s_rmbSx);s_sel.lasso.push_back(s_rmbSy);}
+                float lx2=s_sel.lasso[s_sel.lasso.size()-2],ly2=s_sel.lasso[s_sel.lasso.size()-1];
+                if((cx-lx2)*(cx-lx2)+(cy-ly2)*(cy-ly2)>9){s_sel.lasso.push_back(cx);s_sel.lasso.push_back(cy);}
+            }
         }
-        break;
+    }
+    if(rRel&&s_rmbDrag){
+        s_rmbDrag=false;
+        if(s_rmbMoved){
+            if(!ctrl&&s_sel.sel&&s_sel.lasso.size()>=6){
+                // 根据曲率自动平滑套索路径:
+                // 1. 用局部曲率(相邻段夹角变化)检测弯折点
+                // 2. 在弯折处保留更多控制点, 平直处稀疏化
+                // 3. 轻度平滑消除手抖
+                auto&lp=s_sel.lasso;
+                int n=(int)lp.size()/2;
+                if(n>=6){
+                    // 计算每个点的曲率(转角)
+                    std::vector<float>curv(n);
+                    for(int i=0;i<n;i++){
+                        int pa=(i-1+n)%n,pb=(i+1)%n;
+                        float ax=lp[pa*2]-lp[i*2],ay=lp[pa*2+1]-lp[i*2+1];
+                        float bx=lp[pb*2]-lp[i*2],by=lp[pb*2+1]-lp[i*2+1];
+                        float la=std::sqrt(ax*ax+ay*ay),lb=std::sqrt(bx*bx+by*by);
+                        if(la<0.01f||lb<0.01f){curv[i]=0;continue;}
+                        float dot=ax*bx/(la*lb)+by*ay/(la*lb);
+                        curv[i]=std::acos(std::clamp(dot,-1.f,1.f));
+                    }
+                    // 自适应采样: 高曲率保留, 低曲率跳过(但至少每5个点保留1个)
+                    std::vector<float>smoothed;
+                    for(int i=0;i<n;i++){
+                        bool keep=true;
+                        if(curv[i]<0.15f){ // 近似直线, 可能跳过
+                            // 检查前后邻居曲率
+                            int skip=0;
+                            for(int j=1;j<=3;j++){int nb=(i-j+n)%n;if(curv[nb]>0.15f)break;skip++;}
+                            if(skip>=2)keep=false; // 已有2个直点在前方, 跳过此点
+                        }
+                        if(keep){smoothed.push_back(lp[i*2]);smoothed.push_back(lp[i*2+1]);}
+                    }
+                    if(smoothed.size()>=6)
+                        selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,smoothed,ctx.selectionFeather);
+                    else
+                        selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);
+                } else {
+                    selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);
+                }
+            }
+            s_sel.sel=false;s_sel.lasso.clear();
+            if(ctx.selection.hasSelection())pushHistorySnapshot();
+        } else {
+            ::g_contextMenuTriggered=true;::g_contextMenuX=mx;::g_contextMenuY=my;
+        }
+    }
+    if(s_rmbDrag&&s_rmbMoved)return;
+
+    switch(ctx.currentTool){
+    case Tool::Brush:{
+        if(lDown&&inCanvas){
+            bool eraser=ctrl;
+            if(!s_paint.painting){
+                s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;
+                Layer*el=eraser?l:ensureEditLayer();
+                paintDot(el,cx,cy,ctx.brush.size*0.5f,ctx.brush.color,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,eraser,sp);
+                el->texDirty=true;ctx.markDirty();
+            } else {
+                Layer*el=ctx.activeLayer();
+                paintLine(el,s_paint.lx,s_paint.ly,cx,cy,ctx.brush.size*0.5f,ctx.brush.color,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,eraser,sp);
+                s_paint.lx=cx;s_paint.ly=cy;el->texDirty=true;ctx.markDirty();
+            }
+        }
+        break;}
     case Tool::Eraser:
         if(lDown&&inCanvas&&l){
             uint8_t ec[4]={0,0,0,0};
@@ -401,11 +523,20 @@ static void handleCanvasInteraction(){
         }
         break;
     case Tool::Fill:
-        if(lClick&&inCanvas&&l){floodFill(l,ix,iy,ctx.brush.color,ctx.fillParams.tolerance,ctx.fillParams.contiguous,sp);l->texDirty=true;ctx.markDirty();pushHistorySnapshot();}
+        if(lClick&&inCanvas){
+            Layer*el=ensureEditLayer();
+            floodFill(el,ix,iy,ctx.brush.color,ctx.fillParams.tolerance,ctx.fillParams.contiguous,sp);
+            el->texDirty=true;ctx.markDirty();pushHistorySnapshot();
+        }
         break;
     case Tool::Gradient:
         if(lClick&&inCanvas){s_grad.drag=true;s_grad.sx=cx;s_grad.sy=cy;}
-        if(lRel&&s_grad.drag&&l){s_grad.drag=false;float ex,ey;screenToCanvas(ImGui::GetIO().MousePos.x,ImGui::GetIO().MousePos.y,ex,ey);drawGradient(l,s_grad.sx,s_grad.sy,ex,ey,ctx.gradient.c1,ctx.gradient.c2,ctx.gradient.type,sp);l->texDirty=true;ctx.markDirty();pushHistorySnapshot();}
+        if(lRel&&s_grad.drag){
+            s_grad.drag=false;Layer*el=ensureEditLayer();
+            float ex2,ey2;screenToCanvas(ImGui::GetIO().MousePos.x,ImGui::GetIO().MousePos.y,ex2,ey2);
+            drawGradient(el,s_grad.sx,s_grad.sy,ex2,ey2,ctx.gradient.c1,ctx.gradient.c2,ctx.gradient.type,sp);
+            el->texDirty=true;ctx.markDirty();pushHistorySnapshot();
+        }
         break;
     case Tool::Eyedropper:
         if(lClick&&inCanvas&&l){uint8_t p[4];getPixel(l,ix,iy,p);memcpy(ctx.brush.color,p,4);}
@@ -420,35 +551,40 @@ static void handleCanvasInteraction(){
         break;
     case Tool::SelectLasso:
         if(lClick&&!s_sel.sel){s_sel.sel=true;s_sel.lasso.clear();s_sel.lasso.push_back(cx);s_sel.lasso.push_back(cy);}
-        if(lDown&&s_sel.sel){float lx=s_sel.lasso[s_sel.lasso.size()-2],ly=s_sel.lasso[s_sel.lasso.size()-1];if((cx-lx)*(cx-lx)+(cy-ly)*(cy-ly)>16){s_sel.lasso.push_back(cx);s_sel.lasso.push_back(cy);}}
+        if(lDown&&s_sel.sel){float lx3=s_sel.lasso[s_sel.lasso.size()-2],ly3=s_sel.lasso[s_sel.lasso.size()-1];if((cx-lx3)*(cx-lx3)+(cy-ly3)*(cy-ly3)>16){s_sel.lasso.push_back(cx);s_sel.lasso.push_back(cy);}}
         break;
     case Tool::SelectMagic:
         if(lClick&&inCanvas&&l)selectMagicWand(ctx.selection,l,ix,iy,ctx.magicWand.tolerance,ctx.magicWand.contiguous,ctx.magicWand.feather);
         break;
-    case Tool::Move:
-        if(lDown&&l){
-            if(!s_paint.painting){s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;}
-            else{l->offsetX+=cx-s_paint.lx;l->offsetY+=cy-s_paint.ly;s_paint.lx=cx;s_paint.ly=cy;ctx.markDirty();}
+    case Tool::Text:
+        if(lClick&&inCanvas&&s_text.placing&&!ctx.textParams.text.empty()){
+            Layer*el=ensureEditLayer();
+            renderTextToLayer(el,cx,cy,ctx.textParams.text,ctx.textParams.fontSize,ctx.textParams.color,sp);
+            s_text.placing=false;pushHistorySnapshot();
         }
         break;
-    case Tool::Text:
-        if(lClick&&inCanvas&&s_text.placing&&l&&!ctx.textParams.text.empty()){renderTextToLayer(l,cx,cy,ctx.textParams.text,ctx.textParams.fontSize,ctx.textParams.color,sp);s_text.placing=false;pushHistorySnapshot();}
+    case Tool::Move:
+        if(lDown&&onImage){
+            if(!s_paint.painting){s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;}
+            else{
+                float dx=cx-s_paint.lx,dy=cy-s_paint.ly;s_paint.lx=cx;s_paint.ly=cy;
+                if(ctrl){if(l){l->offsetX+=dx;l->offsetY+=dy;}}
+                else{for(auto&lyr:ctx.layers){lyr->offsetX+=dx;lyr->offsetY+=dy;}}
+                ctx.markDirty();
+            }
+        }
         break;
     default:break;
     }
 
-    // 释放处理
-    if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser||ctx.currentTool==Tool::Move)){s_paint.painting=false;pushHistorySnapshot();}
+    if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser||ctx.currentTool==Tool::Move)){s_paint.painting=false;pushHistorySnapshot();ctx.autoMergeNonOverlapping();}
     if(lRel&&s_sel.sel&&ctx.currentTool==Tool::SelectLasso){if(s_sel.lasso.size()>=6)selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);s_sel.sel=false;s_sel.lasso.clear();}
     if(lRel&&s_sel.sel&&ctx.currentTool!=Tool::SelectLasso){s_sel.sel=false;if(ctx.selection.hasSelection())pushHistorySnapshot();}
 
-    // 画笔光标
     if(onImage&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser)){
-        // 在屏幕坐标画笔刷圆圈
         dl->AddCircle({mx,my},ctx.brush.size*0.5f*g_viewer.scale,ctx.currentTool==Tool::Eraser?IM_COL32(255,100,100,200):IM_COL32(255,255,255,200),32,1.5f);
     }
 }
-
 // ============================================================================
 // 浮动面板: 调色/滤镜/画布/AI
 // ============================================================================
@@ -568,12 +704,43 @@ void renderEditorPanels(){
     renderRightPanel();
     // 浮动面板
     renderFloatingPanels();
-    // 选区蚂蚁线 (画在图片边缘区域)
+    // 选区蚂蚁线 (画在选区轮廓边缘)
     if(ctx.selection.hasSelection()&&!ctx.selection.mask.empty()){
-        float imgL,imgT,imgR,imgB;getImageRect(imgL,imgT,imgR,imgB);
+        // 绘制marching ants: 在选区边缘画虚线
         ImDrawList*dl=ImGui::GetForegroundDrawList();
-        dl->AddRect({imgL,imgT},{imgR,imgB},IM_COL32(0,0,0,200),0,0,1.5f);
-        dl->AddRect({imgL+1,imgT+1},{imgR-1,imgB-1},IM_COL32(255,255,255,200),0,0,1.5f);
+        auto&v=g_viewer;
+        // 计算屏幕→画布缩放
+        float imgCx=v.screenW*0.5f+v.offsetX, imgCy=v.screenH*0.5f+v.offsetY;
+        float hw=v.baseW*v.scale*0.5f, hh=v.baseH*v.scale*0.5f;
+        float imgL=imgCx-hw, imgT=imgCy-hh;
+        float scaleX=(v.baseW*v.scale)/ctx.canvasW, scaleY=(v.baseH*v.scale)/ctx.canvasH;
+        float scale=std::min(scaleX,scaleY);
+        float dashOff=std::fmod(ImGui::GetTime()*30.f,8.f); // 动画偏移
+        // 边缘检测: 如果像素在选区内但相邻像素不在, 则是边缘
+        int cw=ctx.selection.w, ch=ctx.selection.h;
+        int step=std::max(1,(int)(4.f/scale)); // 隔几个像素采样一次(性能优化)
+        ImU32 antColor=IM_COL32(255,255,255,220);
+        ImU32 antColor2=IM_COL32(0,0,0,220);
+        for(int y=0;y<ch;y+=step){
+            const uint8_t*row=ctx.selection.mask.data()+(size_t)y*cw;
+            const uint8_t*rowBelow=(y+step<ch)?ctx.selection.mask.data()+(size_t)(y+step)*cw:nullptr;
+            for(int x=0;x<cw;x+=step){
+                uint8_t cur=row[x];
+                if(cur<10) continue; // 不在选区内
+                // 检查右、下邻居
+                bool isEdge=false;
+                if(x+step>=cw||row[x+step]<10) isEdge=true;
+                if(!isEdge&&rowBelow&&x<cw&&(y+step>=ch||rowBelow[x]<10)) isEdge=true;
+                if(!isEdge&&cur<200) isEdge=true; // 羽化边缘也算边界
+                if(isEdge){
+                    float sx=imgL+x*scaleX, sy=imgT+y*scaleY;
+                    // 交替黑白点形成蚂蚁线效果
+                    float phase=std::fmod((x+y)*0.5f+dashOff,8.f);
+                    dl->AddRectFilled({sx,sy},{sx+scale*step+1,sy+scale*step+1},
+                        phase<4.f?antColor:antColor2);
+                }
+            }
+        }
     }
     s_frameBuilt=true;
 }
