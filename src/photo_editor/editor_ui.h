@@ -2,6 +2,9 @@
 #include "editor.h"
 
 namespace editor {
+// 新架构: 在renderFrame()内调用的面板渲染
+void renderEditorPanels();
+// 旧接口兼容 (保留但不管理ImGui帧)
 void updateEditor();
 bool editorFrameBuilt();
 struct TouchGestureState { bool active=false,panning=false,zooming=false; float startDist=0,startScale=1.f,startX=0,startY=0,startOffsetX=0,startOffsetY=0; int touchPoints=0; };

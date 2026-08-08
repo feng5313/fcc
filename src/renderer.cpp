@@ -24,6 +24,9 @@
 #include "font_registry.h"
 #include "softbody_render.h"
 
+// 照片编辑器
+#include "photo_editor/editor_ui.h"
+
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
 #endif
@@ -777,6 +780,21 @@ void renderFrame() {
     // 粒子系统UI
     if (particles::g_particleUI)
         particles::g_particleUI->renderUI();
+
+    // 照片编辑器面板 (在renderFrame内渲染, 非全屏模式)
+    {
+        extern bool g_pendingEnterEditor;
+        extern std::string g_pendingEditorPath;
+        if (g_pendingEnterEditor) {
+            g_pendingEnterEditor = false;
+            std::string path = g_pendingEditorPath;
+            g_pendingEditorPath.clear();
+            editor::enterEditor(path);
+        }
+        if (editor::isEditorActive()) {
+            editor::renderEditorPanels();
+        }
+    }
 
     // 音量持久化：运行时音量变化 → 异步保存到 fcc.json（避免每帧写文件）
     if (g_viewer.videoVolume != g_config.mediaVolume) {

@@ -2642,12 +2642,8 @@ int main(int argc, char **argv) {
       // 跳过的帧复用上一帧 DrawData 做 Present。
       clearPerfPanelDrawMs();
       static bool s_imguiEverBuilt = false;
-      // 编辑器激活时：替代正常UI，不降频
-      if (editor::isEditorActive()) {
-        // 编辑器有自己的ImGui帧
-        editor::updateEditor();
-        s_imguiEverBuilt = true;
-      } else if (!s_imguiEverBuilt || shouldRebuildImGui(curTime)) {
+      // 编辑器激活时：仍然走正常renderFrame()（编辑器面板在renderFrame内渲染）
+      if (editor::isEditorActive() || !s_imguiEverBuilt || shouldRebuildImGui(curTime)) {
         renderFrame();
         s_imguiEverBuilt = true;
       } else {
@@ -2746,34 +2742,8 @@ int main(int argc, char **argv) {
         tDxBegin = platformGetTime() - _tDxBegin;
       }
 
-      // 处理延迟进入编辑器（从右键菜单触发）
-      if (g_pendingEnterEditor) {
-        g_pendingEnterEditor = false;
-        std::string path = g_pendingEditorPath;
-        g_pendingEditorPath.clear();
-        editor::enterEditor(path);
-      }
-
-      // 编辑器激活时：跳过所有图片/物理/粒子渲染，仅ImGui
-      if (editor::isEditorActive()) {
-        // 构建编辑器ImGui帧（内部调用ensureEditorInitialized + ImGui::NewFrame + Render）
-        editor::updateEditor();
-
-        // 仅当编辑器成功构建了ImGui帧时才渲染
-        if (editor::editorFrameBuilt()) {
-          // 渲染
-          dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-          if (g_dx11.context && g_dx11.rtv)
-            g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
-          g_curStageStr = "imgui-editor";
-          ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-          int syncInterval = (!testAll && g_config.vsync) ? 1 : 0;
-          dx11Present(syncInterval);
-        }
-        // 编辑器帧率控制（降低CPU占用）
-        std::this_thread::sleep_for(std::chrono::microseconds(1000));
-        goto editorFrameDone;
-      }
+      // 处理延迟进入编辑器（从右键菜单触发）— 现在在renderFrame()内处理
+      // 编辑器激活时仍走正常渲染管线 (图片+物理+ImGui)，编辑器面板在renderFrame内渲染
 
       bool displayOverridden = plugins().isDisplayOverridden();
 
