@@ -587,14 +587,15 @@ void renderMenuBar() {
         if (ImGui::MenuItem(_("裁剪..."))) s_showCropPanel = !s_showCropPanel;
         ImGui::Separator();
         if (ImGui::MenuItem(_("水平翻转"))) {
-            // 翻转当前图层
             Layer* l = ctx.activeLayer();
             if (l) {
+                // 逐行反转 (swap每行像素)
                 for (int y = 0; y < l->h; y++) {
-                    for (int x = 0; x < l->w/2; x++) {
-                        uint8_t* a = l->rowPtr(y) + x * 4;
-                        uint8_t* b = l->rowPtr(y) + (l->w-1-x) * 4;
-                        for (int c = 0; c < 4; c++) std::swap(a[c], b[c]);
+                    uint8_t* row = l->rowPtr(y);
+                    for (int x = 0; x < l->w / 2; x++) {
+                        uint8_t* a = row + x * 4;
+                        uint8_t* b = row + (l->w - 1 - x) * 4;
+                        uint32_t tmp; std::memcpy(&tmp, a, 4); std::memcpy(a, b, 4); std::memcpy(b, &tmp, 4);
                     }
                 }
                 l->texDirty = true;
@@ -604,11 +605,14 @@ void renderMenuBar() {
         if (ImGui::MenuItem(_("垂直翻转"))) {
             Layer* l = ctx.activeLayer();
             if (l) {
+                // 整行交换, 用memcpy
                 std::vector<uint8_t> tmpRow(l->w * 4);
-                for (int y = 0; y < l->h/2; y++) {
-                    std::memcpy(tmpRow.data(), l->rowPtr(y), l->w * 4);
-                    std::memcpy(l->rowPtr(y), l->rowPtr(l->h-1-y), l->w * 4);
-                    std::memcpy(l->rowPtr(l->h-1-y), tmpRow.data(), l->w * 4);
+                for (int y = 0; y < l->h / 2; y++) {
+                    uint8_t* rowA = l->rowPtr(y);
+                    uint8_t* rowB = l->rowPtr(l->h - 1 - y);
+                    std::memcpy(tmpRow.data(), rowA, l->w * 4);
+                    std::memcpy(rowA, rowB, l->w * 4);
+                    std::memcpy(rowB, tmpRow.data(), l->w * 4);
                 }
                 l->texDirty = true;
                 pushHistorySnapshot();
@@ -1103,8 +1107,23 @@ void renderAdjustPanel() {
     ImGui::Separator();
     bool hasSel = ctx.selection.hasSelection();
     Selection* selPtr = hasSel ? &ctx.selection : nullptr;
-    // 实时预览：从快照恢复后应用
-    if (al && !s_previewSnap.empty()) {
+    
+    // 实时预览: 仅在滑块值变化时重新应用 (节流优化, 避免每帧全图滤镜)
+    static float s_prev_b = 999, s_prev_c = 999, s_prev_h = 999;
+    static float s_prev_s = 999, s_prev_l = 999;
+    static int s_prev_bp = -1, s_prev_wp = -1;
+    static float s_prev_gamma = 999, s_prev_temp = 999, s_prev_tint = 999;
+    static int s_prev_tab = -1;
+    
+    bool needUpdate = (s_prev_tab != tab);
+    switch (tab) {
+    case 0: needUpdate = needUpdate || s_b != s_prev_b || s_c != s_prev_c; break;
+    case 1: needUpdate = needUpdate || s_h != s_prev_h || s_s != s_prev_s || s_l != s_prev_l; break;
+    case 2: needUpdate = needUpdate || s_bp != s_prev_bp || s_wp != s_prev_wp || s_gamma != s_prev_gamma; break;
+    case 3: needUpdate = needUpdate || s_temp != s_prev_temp || s_tint != s_prev_tint; break;
+    }
+    
+    if (needUpdate && al && !s_previewSnap.empty()) {
         std::memcpy(al->pixels.data(), s_previewSnap.data(), al->pixels.size());
         switch (tab) {
         case 0: adjustBrightnessContrast(al, s_b, s_c, selPtr); break;
@@ -1113,6 +1132,11 @@ void renderAdjustPanel() {
         case 3: adjustColorBalance(al, s_temp, s_tint, selPtr); break;
         }
         al->texDirty = true;
+        s_prev_b = s_b; s_prev_c = s_c;
+        s_prev_h = s_h; s_prev_s = s_s; s_prev_l = s_l;
+        s_prev_bp = s_bp; s_prev_wp = s_wp; s_prev_gamma = s_gamma;
+        s_prev_temp = s_temp; s_prev_tint = s_tint;
+        s_prev_tab = tab;
     }
 
     if (ImGui::Button(_("确定"), ImVec2(80, 0))) {
@@ -1200,18 +1224,37 @@ void renderFilterPanel() {
     }
 
     ImGui::Separator();
-    if (al && !s_filterSnap.empty()) {
+    
+    // 节流: 仅在滑块值变化时重新应用滤镜
+    static float s_prevBlurR = -1, s_prevSharpAmt = -1;
+    static float s_prevNoiseAmt = -1, s_prevVignetteAmt = -1, s_prevVignetteSize = -1;
+    static int s_prevFTab = -1;
+    
+    bool needUpdate = (s_prevFTab != tab);
+    switch (tab) {
+    case 0: needUpdate = needUpdate || s_blurR != s_prevBlurR; break;
+    case 1: needUpdate = needUpdate || s_sharpAmt != s_prevSharpAmt; break;
+    case 2: needUpdate = needUpdate || s_noiseAmt != s_prevNoiseAmt; break;
+    case 3: needUpdate = needUpdate || s_vignetteAmt != s_prevVignetteAmt || s_vignetteSize != s_prevVignetteSize; break;
+    }
+    
+    if (needUpdate && al && !s_filterSnap.empty()) {
         std::memcpy(al->pixels.data(), s_filterSnap.data(), al->pixels.size());
         switch (tab) {
         case 0:
             gaussianBlur(al, s_blurR, selPtr);
-            // 运动模糊需要单独按钮，避免同时应用
             break;
         case 1: sharpen(al, s_sharpAmt, selPtr); break;
         case 2: addNoise(al, s_noiseAmt, selPtr); break;
         case 3: vignette(al, s_vignetteAmt, s_vignetteSize, selPtr); break;
         }
         al->texDirty = true;
+        s_prevBlurR = s_blurR;
+        s_prevSharpAmt = s_sharpAmt;
+        s_prevNoiseAmt = s_noiseAmt;
+        s_prevVignetteAmt = s_vignetteAmt;
+        s_prevVignetteSize = s_vignetteSize;
+        s_prevFTab = tab;
     }
 
     if (ImGui::Button(_("确定"), ImVec2(80, 0))) {
@@ -1266,18 +1309,17 @@ void renderCanvasPanel() {
 
     ImGui::Separator();
     if (ImGui::Button(_("调整画布"), ImVec2(-1, 30))) {
-        // 创建新画布尺寸，扩展/裁剪各图层
         int newW = std::max(1, s_w);
         int newH = std::max(1, s_h);
         for (auto& layer : ctx.layers) {
-            auto newPixels = std::make_unique<Layer>(layer->name, newW, newH);
-            // 复制重叠区域
-            for (int y = 0; y < std::min(layer->h, newH); y++) {
-                for (int x = 0; x < std::min(layer->w, newW); x++) {
-                    std::memcpy(newPixels->rowPtr(y) + x*4, layer->rowPtr(y) + x*4, 4);
-                }
+            std::vector<uint8_t> newPixels((size_t)newW * newH * 4, 0);
+            int copyW = std::min(layer->w, newW);
+            int copyH = std::min(layer->h, newH);
+            for (int y = 0; y < copyH; y++) {
+                std::memcpy(newPixels.data() + (size_t)y * newW * 4,
+                            layer->rowPtr(y), copyW * 4);
             }
-            layer->pixels = std::move(newPixels->pixels);
+            layer->pixels = std::move(newPixels);
             layer->w = newW;
             layer->h = newH;
             layer->texDirty = true;
@@ -1324,14 +1366,16 @@ void renderCropPanel() {
         s_h = std::min(s_h, ctx.canvasH - s_y);
         if (s_w > 0 && s_h > 0) {
             for (auto& layer : ctx.layers) {
-                auto newLayer = std::make_unique<Layer>(layer->name, s_w, s_h);
-                for (int y = 0; y < s_h; y++) {
-                    for (int x = 0; x < s_w; x++) {
-                        if (s_x+x < layer->w && s_y+y < layer->h)
-                            std::memcpy(newLayer->rowPtr(y)+x*4, layer->rowPtr(s_y+y)+(s_x+x)*4, 4);
+                std::vector<uint8_t> newPixels((size_t)s_w * s_h * 4, 0);
+                int copyW = std::min(s_w, layer->w - s_x);
+                int copyH = std::min(s_h, layer->h - s_y);
+                if (s_x >= 0 && s_y >= 0 && copyW > 0 && copyH > 0) {
+                    for (int y = 0; y < copyH; y++) {
+                        std::memcpy(newPixels.data() + (size_t)y * s_w * 4,
+                                    layer->rowPtr(s_y + y) + s_x * 4, copyW * 4);
                     }
                 }
-                layer->pixels = std::move(newLayer->pixels);
+                layer->pixels = std::move(newPixels);
                 layer->w = s_w;
                 layer->h = s_h;
                 layer->texDirty = true;
