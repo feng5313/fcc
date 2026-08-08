@@ -46,8 +46,8 @@ static bool s_frameBuilt=false;
 TouchGestureState g_touchGesture;
 
 // ── 面板状态 ──
-static bool s_showAdjust=false, s_showFilter=false, s_showCanvas=false;
-static bool s_showAI=false, s_showCrop=false;
+static bool s_showAdjust=true, s_showFilter=true, s_showCanvas=true;
+static bool s_showAI=true, s_showCrop=false;
 struct PaintState{bool painting=false;float lx=0,ly=0;};
 static PaintState s_paint;
 struct SelState{bool sel=false;float sx=0,sy=0,cx=0,cy=0;std::vector<float> lasso;};
@@ -327,10 +327,10 @@ static void renderLeftPanel(){
     }
     float defY=imgT;
 
-    // 工具面板: 高度自适应
+    // 工具面板: 高度自适应内容，避免滚动条
     ImGui::SetNextWindowSize(ImVec2(pw,0),ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSizeConstraints(ImVec2(180,0),ImVec2(300,v.screenH-16));
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar;
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_AlwaysAutoResize;
     char title[32];snprintf(title,sizeof(title),"##EdLeft");
     if(!ImGui::Begin(title,nullptr,wf)){s_leftPanel.valid=false;ImGui::End();return;}
     updatePanelSnap(title,s_leftPanel,defX,defY);
@@ -349,8 +349,7 @@ static void renderLeftPanel(){
     toolBtn(Tool::SelectLasso,EDI_SelLasso,_("套索(L)"));ImGui::SameLine();
     toolBtn(Tool::SelectMagic,EDI_SelMagic,_("魔术棒(W)"));
     toolBtn(Tool::Move,EDI_Move,_("移动(M)"));ImGui::SameLine();
-    toolBtn(Tool::Hand,EDI_Hand,_("平移(H)"));ImGui::SameLine();
-    toolBtn(Tool::Zoom,EDI_Zoom,_("缩放(Z)"));
+    toolBtn(Tool::Hand,EDI_Hand,_("平移(H)"));
     ImGui::Separator();
 
     // ── 调色板 + 当前颜色 (工具按钮下方) ──
@@ -438,8 +437,6 @@ static void renderLeftPanel(){
         ImGui::Text("%s",er?_("橡皮擦"):_("画笔"));ImGui::Separator();
         ImGui::Text("%s",_("大小"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##bs",&ctx.brush.size,1,500,"%.0fpx");
         ImGui::Text("%s",_("硬度"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##bh",&ctx.brush.hardness,0,1);
-        ImGui::Text("%s",_("不透明度"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##bo",&ctx.brush.opacity,0,1);
-        if(!er){ImGui::Text("%s",_("颜色"));colorEdit("##bc",ctx.brush.color);}
         break;}
     case Tool::Fill:
         ImGui::Text("%s",_("油漆桶"));ImGui::Separator();
@@ -468,25 +465,7 @@ static void renderLeftPanel(){
     default:ImGui::Text("%s",_("无属性"));break;
     }
     ImGui::Separator();
-    // 调色/滤镜/画布/AI + Undo/Redo — 全矢量图标行
-    {
-        float bw=28.f;
-        // Undo/Redo 在最前
-        ImGui::PushID("editOps");
-        if(iconBtn(EDI_Undo,_("撤销 (Ctrl+Z)"),bw))undoHistory();
-        ImGui::SameLine(0,2);
-        if(iconBtn(EDI_Redo,_("重做 (Ctrl+Y)"),bw))redoHistory();
-        ImGui::SameLine(0,6);
-        if(iconBtn(EDI_Adjust,_("调光调色"),bw,s_showAdjust))s_showAdjust=!s_showAdjust;
-        ImGui::SameLine(0,2);
-        if(iconBtn(EDI_Filter,_("滤镜"),bw,s_showFilter))s_showFilter=!s_showFilter;
-        ImGui::SameLine(0,2);
-        if(iconBtn(EDI_Canvas,_("画布设置"),bw,s_showCanvas))s_showCanvas=!s_showCanvas;
-        ImGui::SameLine(0,2);
-        if(iconBtn(EDI_AI,_("AI编辑"),bw,s_showAI))s_showAI=!s_showAI;
-        ImGui::PopID();
-    }
-    // 内联面板 (调光调色/滤镜/画布/AI) — 嵌入工具面板
+    // 内联面板 (调光调色/滤镜/画布/AI) — 默认显示且折叠，嵌入工具面板
     renderInlinePanels();
     ImGui::End();
 }
@@ -869,16 +848,6 @@ static void handleCanvasInteraction(){
             }
         }
         break;
-    case Tool::Zoom:
-        // 滚轮缩放 (在 handleCanvasInteraction 开头已处理滚轮)
-        // 左键单击=放大, 右键单击=缩小 (右键已被选区占用, 用Shift+左键缩小)
-        if(lClick&&onImage){
-            auto&v=g_viewer;
-            if(ctrl){v.scale=std::clamp(v.scale*0.8f,0.05f,32.f);}
-            else{v.scale=std::clamp(v.scale*1.25f,0.05f,32.f);}
-            v.needsUpdate=true;
-        }
-        break;
     case Tool::None:
         // 非编辑状态: 左键拖动所有图层, Ctrl+左键拖动选中图层 (同Move工具)
         if(lDown&&onImage){
@@ -1044,7 +1013,6 @@ static void handleKeys(){
         if(ImGui::IsKeyPressed(ImGuiKey_O))ctx.currentTool=Tool::SelectEllipse;
         if(ImGui::IsKeyPressed(ImGuiKey_M))ctx.currentTool=Tool::Move;
         if(ImGui::IsKeyPressed(ImGuiKey_H))ctx.currentTool=Tool::Hand;
-        if(ImGui::IsKeyPressed(ImGuiKey_Z))ctx.currentTool=Tool::Zoom;
         if(ImGui::IsKeyPressed(ImGuiKey_Escape))exitEditor();
     }
 }
