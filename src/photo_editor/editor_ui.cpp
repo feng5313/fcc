@@ -14,6 +14,7 @@
 #include "../image_decoder.h"
 #include "../log.h"
 #include "../i18n.h"
+#include "../platform_win32.h"
 #include "stb_image_write.h"
 
 #ifdef _WIN32
@@ -1649,8 +1650,8 @@ void updateEditor() {
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
     ImGui::NewFrame();
     
-    // 设置字号
-    float uiSize = 15.0f * (ImGui::GetIO().DisplaySize.y > 1440 ? 1.5f : 1.0f);
+    // 设置字号（与正常viewer路径一致，使用dpi缩放）
+    float uiSize = dpi((float)g_config.uiFontSize);
     ImGui::GetStyle().FontSizeBase = uiSize;
     ImGui::PushFont(nullptr, uiSize);
     
