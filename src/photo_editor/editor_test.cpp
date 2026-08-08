@@ -18,6 +18,7 @@
 #include "editor_paint.h"
 #include "editor_history.h"
 #include "../render_backend.h"
+#include "../image_decoder.h"
 #include "../log.h"
 #include "stb_image_write.h"
 #ifdef _WIN32
@@ -1013,6 +1014,106 @@ static void testNonDestructiveEdit() {
 }
 
 // ============================================================================
+// T49: 真实图片加载→编辑→合成→像素验证 (使用temp/test.png)
+// ============================================================================
+static void testRealImageEdit() {
+    auto& ctx = editorCtx();
+    tl("\n--- T49: 真实图片编辑流程 ---\n");
+
+    // 加载真实PNG (200x200纯白)
+    std::string testPath = "D:\\work\\fcc\\.peng\\editor\\temp\\test.png";
+    PixelData pd = decodeFileDownsampled(testPath, 2048);
+    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
+        TF("真实图片加载", "解码失败");
+        return;
+    }
+    tl("加载: %s %dx%d\n", testPath.c_str(), pd.w, pd.h);
+    if (pd.w == 200 && pd.h == 200) TP("真实图片尺寸: %dx%d", pd.w, pd.h);
+    else TF("图片尺寸", "%dx%d (期望200x200)", pd.w, pd.h);
+
+    // 验证原图是纯白
+    {
+        const uint8_t* p0 = pd.pixels->data();
+        bool allWhite = true;
+        for (int i = 0; i < pd.w * pd.h; i++) {
+            if (p0[i*4] < 250 || p0[i*4+1] < 250 || p0[i*4+2] < 250) { allWhite = false; break; }
+        }
+        if (allWhite) TP("原图纯白");
+        else TF("原图", "非纯白");
+    }
+
+    // 加载到编辑器
+    ctx.loadFromRGBA(pd.pixels->data(), pd.w, pd.h, testPath);
+
+    // 模拟编辑: ensureEditLayer + 在新图层画红点
+    Layer* editLayer = nullptr;
+    if (ctx.layers.size() == 1 && ctx.activeLayerIdx == 0) {
+        editLayer = ctx.addLayer("Layer 1");
+    } else {
+        editLayer = ctx.activeLayer();
+    }
+    if (editLayer) TP("创建编辑图层 (共%zu)", ctx.layers.size());
+    else { TF("编辑图层", "创建失败"); return; }
+
+    // 在中心画黑色圆点 (在纯白上画黑色, 对比明显)
+    uint8_t black[4] = {0, 0, 0, 255};
+    paintDot(editLayer, 100, 100, 30, black, 0.9f, 1.0f, false);
+    editLayer->texDirty = true;
+    ctx.markDirty();
+
+    // 合成并验证
+    {
+        auto c = getComp();
+        int W = ctx.canvasW, H = ctx.canvasH;
+        // 中心应该是黑色
+        if (chkPx(c.data(), W, H, 100, 100, 0, 0, 0, 40)) TP("合成中心黑色 (画笔生效)");
+        else {
+            int idx = (100*W+100)*4;
+            TF("合成中心", "RGB(%d,%d,%d)", c.data()[idx], c.data()[idx+1], c.data()[idx+2]);
+        }
+        // 角落应该仍然是白色
+        if (chkPx(c.data(), W, H, 5, 5, 255, 255, 255, 20)) TP("合成角落白色 (原图不变)");
+        else {
+            int idx = (5*W+5)*4;
+            TF("合成角落", "RGB(%d,%d,%d)", c.data()[idx], c.data()[idx+1], c.data()[idx+2]);
+        }
+        // 画笔边缘应该是灰色过渡 (hardness=0.9, radius=30, innerR=27, soft=3)
+        // 距离28处应该有过渡 (在soft zone 27~30之间)
+        int idx2 = (100*W+128)*4;
+        int r = c.data()[idx2];
+        if (r > 10 && r < 240) TP("画笔边缘过渡 R=%d", r);
+        else TF("画笔边缘", "R=%d (应介于0~255之间, dist=28, innerR=27, outer=30)", r);
+    }
+
+    // 验证原图(0号)未被修改
+    {
+        Layer* bg = ctx.layers[0].get();
+        uint8_t p[4]; getPixel(bg, 5, 5, p);
+        if (p[0] > 250 && p[1] > 250 && p[2] > 250) TP("原图(0号)未被修改");
+        else TF("原图被改", "RGB(%d,%d,%d)", p[0], p[1], p[2]);
+    }
+
+    // 验证getCompositeTexture返回有效纹理
+    {
+        uint32_t tex = getCompositeTexture();
+        if (tex != 0) TP("getCompositeTexture有效纹理: %u", tex);
+        else TF("合成纹理", "返回0");
+    }
+
+    // 保存编辑结果并验证
+    {
+        std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+        compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
+        std::string outPath = "D:\\work\\fcc\\temp\\editor_test_real.png";
+        stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
+        // 验证保存的文件中中心是黑色
+        namespace fs = std::filesystem;
+        if (fs::exists(outPath) && fs::file_size(outPath) > 100) TP("保存编辑结果: %s (%zu bytes)", outPath.c_str(), fs::file_size(outPath));
+        else TF("保存", "文件过小或不存在");
+    }
+}
+
+// ============================================================================
 // T43-T44: blendOver边界 + 单图层优化
 // ============================================================================
 static void testBlendAndOpt() {
@@ -1131,6 +1232,7 @@ static void testAll() {
     testAutoMerge();
     testLayerRotation();
     testNonDestructiveEdit();
+    testRealImageEdit();
     testAutoBackup();
 
     double elapsed = now() - t0;

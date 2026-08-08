@@ -26,6 +26,7 @@
 
 // 照片编辑器
 #include "photo_editor/editor_ui.h"
+#include "photo_editor/editor.h"
 
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
@@ -157,6 +158,13 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     render::g_backend->setForceOpaque(v.isMusic);
 
     render::TexHandle tex = (render::TexHandle)(intptr_t)v.textureId;
+
+    // 编辑器模式: 用编辑器合成纹理替换原始图片
+    if (editor::isEditorActive()) {
+        uint32_t editorTex = editor::getCompositeTexture();
+        if (editorTex)
+            tex = (render::TexHandle)editorTex;
+    }
     float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
 
     render::Mat4 mvp;
