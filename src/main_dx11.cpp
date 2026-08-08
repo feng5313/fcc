@@ -1805,7 +1805,7 @@ int main(int argc, char **argv) {
       static bool s_watchdogStarted = false;
       if (!s_watchdogStarted) {
         s_watchdogStarted = true;
-        dbgPrint("[auto-test] editor test mode, watchdog=10s\n");
+        dbgPrint("[auto-test] editor test mode, watchdog=30s\n");
         std::thread([]() {
           std::this_thread::sleep_for(std::chrono::seconds(30));
           dbgPrint("[auto-test] WATCHDOG: 30s timeout, force exit!\n");
