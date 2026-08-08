@@ -2746,25 +2746,31 @@ int main(int argc, char **argv) {
         tDxBegin = platformGetTime() - _tDxBegin;
       }
 
+      // 处理延迟进入编辑器（从右键菜单触发）
+      if (g_pendingEnterEditor) {
+        g_pendingEnterEditor = false;
+        std::string path = g_pendingEditorPath;
+        g_pendingEditorPath.clear();
+        editor::enterEditor(path);
+      }
+
       // 编辑器激活时：跳过所有图片/物理/粒子渲染，仅ImGui
       if (editor::isEditorActive()) {
-        // 处理延迟进入编辑器（从右键菜单触发）
-        if (g_pendingEnterEditor) {
-          g_pendingEnterEditor = false;
-          std::string path = g_pendingEditorPath;
-          g_pendingEditorPath.clear();
-          editor::enterEditor(path);
-        }
+        // 确保编辑器初始化完成（解码图片）
+        editor::ensureEditorInitialized();
+
+        // 构建编辑器ImGui帧（内部调用ImGui::NewFrame + Render）
+        editor::updateEditor();
+
+        // 渲染
         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-        // 恢复RTV给ImGui
         if (g_dx11.context && g_dx11.rtv)
           g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
         g_curStageStr = "imgui-editor";
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        // 直接Present
         int syncInterval = (!testAll && g_config.vsync) ? 1 : 0;
         dx11Present(syncInterval);
-        // 编辑器自己的帧率控制（降低CPU占用）
+        // 编辑器帧率控制（降低CPU占用）
         std::this_thread::sleep_for(std::chrono::microseconds(1000));
         goto editorFrameDone;
       }
