@@ -49,3 +49,8 @@ bool fontScanComplete();
 
 /// 根据配置的字体名称查找ImFont（加载完成后自动匹配）
 void refreshLyricsFontSelection();
+
+/// 加载默认主字体到当前ImGui上下文（simsun.ttc fontNo=1 → msyh → simhei）
+/// 在 ImGui::CreateContext() 之后、DX11初始化之前调用
+/// 设置 style.FontSizeBase = dpi(g_config.uiFontSize)
+void loadDefaultFont();

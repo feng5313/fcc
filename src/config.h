@@ -259,6 +259,12 @@ struct FccConfig {
   std::string desktopWallpaperPrevTile;
   std::string desktopWallpaperPrevBackup; // 本地备份文件路径
   std::string desktopWallpaperPrevBg; // 桌面背景色 "R G B"（Fit 不满屏时用）
+
+  // 截屏功能（全局热键触发，启动 fcc.exe --screen-shot 子进程）
+  bool screenshotEnabled = true;       // 截屏功能总开关
+  int screenshotHotkeyVk = 0x58;       // 默认 'X' 键 (Ctrl+Alt+X)
+  int screenshotHotkeyMods = 0x06;     // MOD_CONTROL(0x02) | MOD_ALT(0x04) = 0x06
+  bool screenshotRegisterGlobal = true; // 是否注册全局热键（安装时可选）
 };
 
 extern FccConfig g_config;

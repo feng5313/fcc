@@ -5,6 +5,7 @@
 #include "font_registry.h"
 #include "config.h"
 #include "log.h"
+#include "platform_win32.h"
 #include "imgui_freetype.h"
 
 #ifdef _WIN32
@@ -66,6 +67,43 @@ ImFont* getUIFont() {
 void refreshLyricsFontSelection() {
     // 无需操作，getLyricsFont() 按名称查找
     // 此函数保留供未来扩展（如通知UI更新等）
+}
+
+void loadDefaultFont() {
+    ImGuiIO& io = ImGui::GetIO();
+    ImGuiStyle& style = ImGui::GetStyle();
+
+    io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines;
+    style.AntiAliasedLinesUseTex = false;
+
+    struct FontEntry { const wchar_t* path; const char* name; int fontNo; };
+    FontEntry primaryFonts[] = {
+        { L"C:\\Windows\\Fonts\\simsun.ttc", "NSimSun", 1 },
+        { L"C:\\Windows\\Fonts\\msyh.ttc",   "YaHei",   0 },
+        { L"C:\\Windows\\Fonts\\simhei.ttf", "SimHei",  0 },
+    };
+    bool fontLoaded = false;
+    for (auto& fe : primaryFonts) {
+        if (GetFileAttributesW(fe.path) != INVALID_FILE_ATTRIBUTES) {
+            char utf8Path[MAX_PATH];
+            WideCharToMultiByte(CP_UTF8, 0, fe.path, -1, utf8Path, MAX_PATH, nullptr, nullptr);
+            ImFontConfig cfg;
+            cfg.OversampleH = 1;
+            cfg.OversampleV = 1;
+            cfg.FontNo = fe.fontNo;
+            cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
+                                  ImGuiFreeTypeLoaderFlags_LightHinting;
+            io.Fonts->AddFontFromFileTTF(
+                utf8Path, 0.0f, &cfg,
+                io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+            fontLoaded = true;
+            break;
+        }
+    }
+    if (!fontLoaded)
+        io.Fonts->AddFontDefault();
+
+    style.FontSizeBase = dpi((float)g_config.uiFontSize);
 }
 
 // ── Win32 字体枚举 ──

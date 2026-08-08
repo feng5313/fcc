@@ -29,12 +29,22 @@ if not defined VCINSTALLDIR (
 
 rem === Initialize git submodules ===
 echo === Initializing git submodules ===
-git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp
+git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 2>nul
 if errorlevel 1 (
-    echo ERROR: Failed to init git submodules
-    exit /b 1
+    echo WARNING: git submodule update failed, checking if submodules exist...
+    set "SUBMODULE_OK=1"
+    if not exist "3rd\glfw\include\GLFW\glfw3.h" set "SUBMODULE_OK=0"
+    if not exist "3rd\imgui\imgui.h" set "SUBMODULE_OK=0"
+    if not exist "3rd\json\include\nlohmann\json.hpp" set "SUBMODULE_OK=0"
+    if not exist "3rd\freetype\include\freetype\freetype.h" set "SUBMODULE_OK=0"
+    if "%SUBMODULE_OK%"=="0" (
+        echo ERROR: Required submodules are missing
+        exit /b 1
+    )
+    echo OK: submodules already present (worktree mode)
+) else (
+    echo OK: git submodules initialized
 )
-echo OK: git submodules initialized
 
 rem === Generate libmpv import library (mpv.lib from .def) ===
 if not exist "3rd\mpv\lib\mpv.lib" (

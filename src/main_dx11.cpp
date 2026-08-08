@@ -38,6 +38,7 @@
 #include "stb_image_write.h"
 #include "particle_dx_interop.h"
 #include "gl_shader_cache.h"
+#include "screenshot_tool.h"
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -270,6 +271,11 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   }
   case WM_INPUT:
     break;
+  case WM_HOTKEY: {
+    // 截屏全局热键
+    handleScreenshotHotkey(wParam, lParam);
+    break;
+  }
 #ifdef _WIN32
   case WM_SETTINGCHANGE: {
     // 检测外部壁纸修改：用户在 Windows 设置中更换壁纸时自动取消桌面模式
@@ -305,6 +311,17 @@ int main(int argc, char **argv) {
   // Windows 高 DPI：须在任何窗口创建 / GetSystemMetrics 之前启用
 #ifdef _WIN32
   enableDpiAwareness();
+#endif
+
+#ifdef _WIN32
+  // --screen-shot: 独立截屏模式 — 不加载图片/窗口/DX11/插件等重资源
+  // 热键由主 fcc 进程注册，触发后启动 fcc.exe --screen-shot 子进程
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--screen-shot") == 0) {
+      int ret = runScreenshotMode();
+      fccForceExitNow(ret);
+    }
+  }
 #endif
 
   // === 全局随机数种子: 高精度时间初始化 ===
@@ -442,6 +459,7 @@ int main(int argc, char **argv) {
           !strcmp(argv[i], "--shader_cache") ||
           !strcmp(argv[i], "--associate_file_types") ||
           !strcmp(argv[i], "--unassociate_file_types") ||
+          !strcmp(argv[i], "--screen-shot") ||
           !strcmp(argv[i], "--test-particle-gl") ||
           !strcmp(argv[i], "--debug")) {
         isCli = true;
@@ -500,6 +518,7 @@ int main(int argc, char **argv) {
           "  --associate_file_types   关联所有支持的媒体文件类型并退出\n"
           "  --unassociate_file_types 取消所有媒体文件类型关联并退出\n"
           "  --shot <输出.png>       截图模式\n"
+          "  --screen-shot           屏幕截屏模式（全局热键触发）\n"
           "  --auto-test             自动化测试（昆虫粒子渲染验证）\n"
           "  --test-all              全量测试\n"
           "  --log-positions         记录位置\n"
@@ -953,6 +972,11 @@ int main(int argc, char **argv) {
   }
 
 #ifdef _WIN32
+  // ---- 截屏全局热键注册（配置已加载） ----
+  registerScreenshotHotkeyFromConfig();
+#endif
+
+#ifdef _WIN32
   // 登录恢复：注入桌面背景媒体路径（须在目录扫描之前）
   if (desktopWallpaperPrepareStartup(desktopWallpaperCli, pathArg)) {
     dbgPrint("[fcc] 桌面背景模式启动\n");
@@ -1170,45 +1194,14 @@ int main(int argc, char **argv) {
   ImGui::CreateContext();
   ImGuiIO &io = ImGui::GetIO();
   io.IniFilename = nullptr;
-  // 像素点对点：关闭需要双线性过滤的特性，启用NoBakedLines支持Nearest采样
-  ImGuiStyle &style = ImGui::GetStyle();
-  style.AntiAliasedLinesUseTex = false;
   // UI 间距/边框按系统 DPI 缩放（字号在每帧按 dpi 乘算，见 renderer）
+  ImGuiStyle &style = ImGui::GetStyle();
   if (dpiScale() != 1.0f)
     style.ScaleAllSizes(dpiScale());
-  io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines;
-  // 主字体：加载第一个可用字体（作为全局默认）
-  {
-    struct FontEntry { const wchar_t* path; const char* name; int fontNo; };
-    FontEntry primaryFonts[] = {
-        { L"C:\\Windows\\Fonts\\simsun.ttc", "NSimSun", 1 },  // 新宋体
-        { L"C:\\Windows\\Fonts\\msyh.ttc",   "YaHei",   0 },  // 微软雅黑
-        { L"C:\\Windows\\Fonts\\simhei.ttf", "SimHei",  0 },  // 黑体
-    };
-    bool fontLoaded = false;
-    for (auto& fe : primaryFonts) {
-      if (GetFileAttributesW(fe.path) != INVALID_FILE_ATTRIBUTES) {
-        char utf8Path[MAX_PATH];
-        WideCharToMultiByte(CP_UTF8, 0, fe.path, -1, utf8Path, MAX_PATH, nullptr, nullptr);
-        ImFontConfig cfg;
-        cfg.OversampleH = 1;
-        cfg.OversampleV = 1;
-        cfg.FontNo = fe.fontNo;
-        cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
-                              ImGuiFreeTypeLoaderFlags_LightHinting;
-        io.Fonts->AddFontFromFileTTF(
-            utf8Path, 0.0f, &cfg,
-            io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-        fontLoaded = true;
-        break;
-      }
-    }
-    if (!fontLoaded)
-      io.Fonts->AddFontDefault();
-  }
+  // 加载默认主字体（与截屏模式共用同一函数）
+  loadDefaultFont();
   // 启动后台异步扫描系统字体（供歌词等功能选用）
   startFontScan();
-  style.FontSizeBase = dpi((float)g_config.uiFontSize);
   dbgPrint("[字体] FontLoaderName=%s FontLoaderFlags=0x%x dpi=%.2f\n",
            io.Fonts->FontLoaderName ? io.Fonts->FontLoaderName : "NULL",
            io.Fonts->FontLoaderFlags, dpiScale());

@@ -436,7 +436,7 @@ add_executable(fcc WIN32
 )
 
 if(WIN32)
-    target_sources(fcc PRIVATE src/desktop_wallpaper.cpp)
+    target_sources(fcc PRIVATE src/desktop_wallpaper.cpp src/screenshot_tool.cpp)
 endif()
 
 # 确保 fcc 编译前 fcc_jpg.h / firework_mp3.h 已重新生成

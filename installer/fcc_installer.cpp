@@ -51,6 +51,8 @@ static const L10n
     S_Opt2      ={L"\u5173\u8054\u5a92\u4f53\u6587\u4ef6\u7c7b\u578b\uff08jpg/png/mp3/mp4\u7b49\uff09",
                    L"Associate media file types (jpg/png/mp3/mp4 etc.)"},
     S_Opt3      ={L"\u521b\u5efa\u684c\u9762\u5feb\u6377\u65b9\u5f0f",  L"Create desktop shortcut"},
+    S_Opt4      ={L"\u6ce8\u518c\u5c4f\u5e55\u622a\u56fe\u5168\u5c40\u5feb\u6377\u952e Ctrl+Alt+X",
+                   L"Register screenshot hotkey Ctrl+Alt+X"},
     S_InstMsg   ={L"\u6b63\u5728\u5b89\u88c5...",               L"Installing..."},
     S_DoneMsg   ={L"\u5b89\u88c5\u5b8c\u6210\uff01",             L"Installation complete!"},
     S_DoneDesc  ={L"\u5df2\u6210\u529f\u5b89\u88c5\u5230\u60a8\u7684\u8ba1\u7b97\u673a\u3002",
@@ -230,13 +232,22 @@ static void CleanOldShortcuts(){
 static bool Extract(HMODULE hM,const EF&ef,const std::wstring&dst){HRSRC hr=FindResourceW(hM,ef.rn,RT_RCDATA);if(!hr)return false;HGLOBAL hm=LoadResource(hM,hr);if(!hm)return false;DWORD sz=SizeofResource(hM,hr);void*d=LockResource(hm);if(!d||!sz)return false;std::wstring f=dst+L"\\"+ef.tp;size_t pos=f.find_last_of(L'\\');if(pos!=std::wstring::npos)MkDirR(f.substr(0,pos));HANDLE hf=CreateFileW(f.c_str(),GENERIC_WRITE,0,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);if(hf==INVALID_HANDLE_VALUE)return false;DWORD wr=0;WriteFile(hf,d,sz,&wr,0);CloseHandle(hf);return wr==sz;}
 
 // === Install/Uninstall ===
-struct IOpts{bool sc,as,dk;};
+struct IOpts{bool sc,as,dk,hk;};
 static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
     if(!MkDirR(dir))return false;
     for(int i=0;i<G_FC;i++)if(!Extract(hM,G_F[i],dir))return false;
     std::wstring exe=dir+L"\\fcc.exe";
     if(o.sc){RmDirR(dir+L"\\.cache");MkDirR(dir+L"\\.cache\\shader_cache");RunCmd(exe,L"--gen-shader-cache \""+dir+L"\\.cache\\shader_cache\"");}
     if(o.as)RunCmd(exe,L"--associate_file_types");
+    if(o.hk){
+        // 注册截屏热键信息到注册表
+        HKEY hk2;RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\fcc",0,0,0,KEY_WRITE,0,&hk2,0);
+        DWORD vk=0x58,mods=0x06,en=1; // Ctrl(2)+Alt(4)=6, 'X'=0x58
+        RegSetValueExW(hk2,L"ScreenshotHotkeyVk",0,REG_DWORD,(BYTE*)&vk,4);
+        RegSetValueExW(hk2,L"ScreenshotHotkeyMods",0,REG_DWORD,(BYTE*)&mods,4);
+        RegSetValueExW(hk2,L"ScreenshotEnabled",0,REG_DWORD,(BYTE*)&en,4);
+        RegCloseKey(hk2);
+    }
     std::wstring ico=dir+L"\\fcc.ico",sm=StartMenuDir();MkDirR(sm);
     CleanOldShortcuts(); // overwrite install: drop old desktop/start-menu icons first
     std::wstring lnkName=AppName(); // no version in shortcut name
@@ -257,7 +268,7 @@ static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
 
 // === Wizard UI ===
 enum Pg{PG_WEL,PG_LIC,PG_OPT,PG_INS,PG_DONE};
-static struct{HFONT hF,hTF,hBF;Pg pg=PG_WEL;bool licOk=false;IOpts opts{1,1,1};HMODULE hM;HWND hW;HICON hIco;
+static struct{HFONT hF,hTF,hBF;Pg pg=PG_WEL;bool licOk=false;IOpts opts{1,1,1,1};HMODULE hM;HWND hW;HICON hIco;
     Gdiplus::GdiplusStartupInput gdiSI;ULONG_PTR gdiToken;Gdiplus::Image* img=0;}UI;
 static void LoadWelcomeImage(){
     HRSRC hR=FindResourceW(UI.hM,L"FILE_fcc_jpg",RT_RCDATA);
@@ -289,9 +300,9 @@ static void MakePage(HWND hD){
         HWND c=CreateWindowW(L"BUTTON",L(S_LicAccept),WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,20,325,400,30,hD,(HMENU)202,UI.hM,0);SendMessageW(c,WM_SETFONT,(WPARAM)UI.hF,1);SendMessageW(c,BM_SETCHECK,UI.licOk?BST_CHECKED:BST_UNCHECKED,0);
     }else if(UI.pg==PG_OPT){
         HWND t=CreateWindowW(L"STATIC",L(S_OptTitle),WS_CHILD|WS_VISIBLE,20,15,500,30,hD,(HMENU)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
-        const wchar_t*ots[3]={L(S_Opt1),L(S_Opt2),L(S_Opt3)};
-        bool*vals[3]={&UI.opts.sc,&UI.opts.as,&UI.opts.dk};
-        for(int i=0;i<3;i++){HWND b=CreateWindowW(L"BUTTON",ots[i],WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,25,70+i*42,550,30,hD,(HMENU)(INT_PTR)(301+i),UI.hM,0);SendMessageW(b,WM_SETFONT,(WPARAM)UI.hF,1);SendMessageW(b,BM_SETCHECK,*vals[i]?BST_CHECKED:BST_UNCHECKED,0);}
+        const wchar_t*ots[4]={L(S_Opt1),L(S_Opt2),L(S_Opt3),L(S_Opt4)};
+        bool*vals[4]={&UI.opts.sc,&UI.opts.as,&UI.opts.dk,&UI.opts.hk};
+        for(int i=0;i<4;i++){HWND b=CreateWindowW(L"BUTTON",ots[i],WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,25,70+i*42,550,30,hD,(HMENU)(INT_PTR)(301+i),UI.hM,0);SendMessageW(b,WM_SETFONT,(WPARAM)UI.hF,1);SendMessageW(b,BM_SETCHECK,*vals[i]?BST_CHECKED:BST_UNCHECKED,0);}
     }else if(UI.pg==PG_INS){
         HWND t=CreateWindowW(L"STATIC",L(S_InstMsg),WS_CHILD|WS_VISIBLE|SS_CENTER,20,160,580,40,hD,(HMENU)400,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
     }else{
@@ -335,7 +346,7 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
         if(id==102){
             if(UI.pg==PG_DONE){PostQuitMessage(0);return 0;}
             if(UI.pg==PG_LIC){if(!UI.licOk)return 0;}
-            if(UI.pg==PG_OPT){UI.opts.sc=SendMessageW(GetDlgItem(hW,301),BM_GETCHECK,0,0)==BST_CHECKED;UI.opts.as=SendMessageW(GetDlgItem(hW,302),BM_GETCHECK,0,0)==BST_CHECKED;UI.opts.dk=SendMessageW(GetDlgItem(hW,303),BM_GETCHECK,0,0)==BST_CHECKED;}
+            if(UI.pg==PG_OPT){UI.opts.sc=SendMessageW(GetDlgItem(hW,301),BM_GETCHECK,0,0)==BST_CHECKED;UI.opts.as=SendMessageW(GetDlgItem(hW,302),BM_GETCHECK,0,0)==BST_CHECKED;UI.opts.dk=SendMessageW(GetDlgItem(hW,303),BM_GETCHECK,0,0)==BST_CHECKED;UI.opts.hk=SendMessageW(GetDlgItem(hW,304),BM_GETCHECK,0,0)==BST_CHECKED;}
             UI.pg=(Pg)(UI.pg+1);MakePage(hW);
             if(UI.pg==PG_INS){
                 std::wstring instDir=AppDataDir();
@@ -390,7 +401,7 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
             i=j;
         }
         if(silent){
-            IOpts o{true,true,true}; // shader cache + file assoc + desktop shortcut
+            IOpts o{true,true,true,true}; // shader cache + file assoc + desktop shortcut + screenshot hotkey
             std::wstring instDir=AppDataDir();
             bool restoreDesktop=ShouldRestoreDesktopWallpaper(instDir);
             if(IsFccRunning())KillFcc(); // silent: force-kill without prompt

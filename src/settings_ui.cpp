@@ -20,6 +20,10 @@
 #include "viewer.h"
 #include "font_registry.h"
 
+#ifdef _WIN32
+#include "screenshot_tool.h"
+#endif
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -264,6 +268,11 @@ static json configToJson() {
   j["desktop_wallpaper"]["prev_tile"] = g_config.desktopWallpaperPrevTile;
   j["desktop_wallpaper"]["prev_backup"] = g_config.desktopWallpaperPrevBackup;
   j["desktop_wallpaper"]["prev_bg"] = g_config.desktopWallpaperPrevBg;
+  // Screenshot
+  j["screenshot"]["enabled"] = g_config.screenshotEnabled;
+  j["screenshot"]["hotkey_vk"] = g_config.screenshotHotkeyVk;
+  j["screenshot"]["hotkey_mods"] = g_config.screenshotHotkeyMods;
+  j["screenshot"]["register_global"] = g_config.screenshotRegisterGlobal;
   return j;
 }
 
@@ -541,6 +550,11 @@ static void jsonToConfig(const json &j) {
       get("desktop_wallpaper", "prev_backup", g_config.desktopWallpaperPrevBackup);
   g_config.desktopWallpaperPrevBg =
       get("desktop_wallpaper", "prev_bg", g_config.desktopWallpaperPrevBg);
+  // Screenshot
+  g_config.screenshotEnabled = get("screenshot", "enabled", g_config.screenshotEnabled);
+  g_config.screenshotHotkeyVk = get("screenshot", "hotkey_vk", g_config.screenshotHotkeyVk);
+  g_config.screenshotHotkeyMods = get("screenshot", "hotkey_mods", g_config.screenshotHotkeyMods);
+  g_config.screenshotRegisterGlobal = get("screenshot", "register_global", g_config.screenshotRegisterGlobal);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }
@@ -1428,6 +1442,16 @@ void renderContextMenu() {
       if ((v.isVideo || v.isAnimatedGif) &&
           ImGui::MenuItem(_("视频截帧"), sc.c_str())) {
         saveVideoFrame();
+        ImGui::CloseCurrentPopup();
+      }
+    }
+    // 屏幕截屏（全局热键触发）
+    {
+      if (ImGui::MenuItem(_("屏幕截屏"), "Ctrl+Alt+X")) {
+#ifdef _WIN32
+        extern void launchScreenshotTool();
+        launchScreenshotTool();
+#endif
         ImGui::CloseCurrentPopup();
       }
     }
@@ -2341,6 +2365,65 @@ void renderSettingsWindow() {
         if (!s_forceTabSwitch)
           s_currentTab = SettingsTab::Input;
         keybinds().renderTab();
+
+        // ---- 截屏全局热键设置 ----
+        ImGui::Separator();
+        ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("屏幕截屏全局热键"));
+        ImGui::Spacing();
+
+        bool screenshotEnabled = g_config.screenshotEnabled;
+        if (ImGui::Checkbox(_("启用屏幕截屏全局热键"), &screenshotEnabled)) {
+          g_config.screenshotEnabled = screenshotEnabled;
+          s_configDirty = true;
+#ifdef _WIN32
+          // 重新注册/注销热键
+          extern bool registerScreenshotHotkeyFromConfig();
+          if (screenshotEnabled) {
+            registerScreenshotHotkeyFromConfig();
+          } else {
+            extern void unregisterScreenshotHotkey(int hotkeyId);
+            unregisterScreenshotHotkey(0xFCC1);
+          }
+#endif
+        }
+
+        if (g_config.screenshotEnabled) {
+          ImGui::TextWrapped("%s", _("当前快捷键: Ctrl+Alt+X (默认)。按下热键启动屏幕截屏工具。"));
+
+          // VK key selection
+          static const struct { int vk; const char* name; } vkOptions[] = {
+            {0x58, "X"}, {0x53, "S"}, {0x41, "A"}, {0x50, "P"},
+            {0x51, "Q"}, {0x5A, "Z"}, {0x43, "C"}, {0x56, "V"},
+            {0x2D, "Insert"}, {0x2E, "Delete"}, {0x2C, "PrintScreen"},
+          };
+          // Build current display
+          char curKey[64];
+          const char* curKeyName = "?";
+          for (auto& opt : vkOptions) {
+            if (opt.vk == g_config.screenshotHotkeyVk) { curKeyName = opt.name; break; }
+          }
+          snprintf(curKey, sizeof(curKey), "Ctrl+Alt+%s", curKeyName);
+          ImGui::Text("%s: %s", _("当前截屏热键"), curKey);
+
+          if (ImGui::Button(_("更改截屏热键键位"))) {
+            ImGui::OpenPopup("ScreenshotKeyPopup");
+          }
+          if (ImGui::BeginPopup("ScreenshotKeyPopup")) {
+            ImGui::Text("%s", _("选择按键:"));
+            for (auto& opt : vkOptions) {
+              char label[64];
+              snprintf(label, sizeof(label), "Ctrl+Alt+%s", opt.name);
+              if (ImGui::Selectable(label, opt.vk == g_config.screenshotHotkeyVk)) {
+                g_config.screenshotHotkeyVk = opt.vk;
+                s_configDirty = true;
+#ifdef _WIN32
+                registerScreenshotHotkeyFromConfig();
+#endif
+              }
+            }
+            ImGui::EndPopup();
+          }
+        }
         ImGui::EndTabItem();
       }
     }
