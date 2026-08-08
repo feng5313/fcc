@@ -271,20 +271,24 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx-a,cy},{cx+a,cy},col,s*0.12f);
         break;}
     case EDI_Duplicate:{float a=s*0.5f;dl->AddRect({cx-a*0.5f,cy-a*0.8f},{cx+a,cy+a*0.8f},IM_COL32(120,120,130,200),0,0,s*0.05f);dl->AddRectFilled({cx-a,cy-a*0.4f},{cx+a*0.5f,cy+a},col);break;}
-    case EDI_MergeAll:{ // 全部合并: 多层叠在一起的大箭头向下
-        float a=s*0.55f;
-        // 三条横线代表多个图层
+    case EDI_MergeAll:{ // 全部合并: 多层叠加+大箭头向下, 充满按钮
+        float a=s*0.85f; // 充满整个按钮区域
+        // 三条横线代表多个图层 (从上到下递增宽度)
         for(int i=0;i<3;i++){
-            float y=cy-a*0.6f+i*s*0.16f;
-            float hw=a*(0.8f-i*0.1f);
-            dl->AddLine({cx-hw,y},{cx+hw,y},col,s*0.07f);
+            float y=cy-a*0.42f+i*a*0.13f;
+            float hw=a*(0.65f-i*0.08f);
+            dl->AddLine({cx-hw,y},{cx+hw,y},col,s*0.09f);
         }
-        // 大下箭头
-        ImU32 arrowCol=IM_COL32(0,0,0,220);
-        float ay=cy+a*0.1f;
-        dl->AddLine({cx,ay},{cx,ay+a*0.4f},arrowCol,s*0.08f);
-        dl->AddLine({cx-a*0.3f,ay+a*0.1f},{cx,ay+a*0.4f},arrowCol,s*0.08f);
-        dl->AddLine({cx+a*0.3f,ay+a*0.1f},{cx,ay+a*0.4f},arrowCol,s*0.08f);
+        // 大下箭头 (黑色, 充满下半部分)
+        ImU32 arrowCol=IM_COL32(0,0,0,240);
+        float ay=cy+a*0.05f;
+        // 箭头杆
+        dl->AddRectFilled({cx-s*0.06f,ay},{cx+s*0.06f,ay+a*0.25f},arrowCol);
+        // 箭头头(三角形)
+        dl->AddTriangleFilled(
+            {cx-s*0.2f,ay+a*0.1f},
+            {cx+s*0.2f,ay+a*0.1f},
+            {cx,ay+a*0.35f},arrowCol);
         break;}
     case EDI_Visible:{ // 眼睛: 上下弧线+瞳孔
         float ew=s*0.55f,eh=s*0.35f;
@@ -630,11 +634,15 @@ static void renderRightPanel(){
         ImVec2 rowStart=ImGui::GetCursorScreenPos();
         float contentW=ImGui::GetContentRegionAvail().x;
 
-        // ── 左侧: 可见性切换按钮 ──
+        // ── 左侧: 可见性切换按钮 (垂直居中于缩略图高度) ──
         ImGui::PushID(100+i);
+        // 计算垂直偏移使按钮居中: (thumbSize - statusBtnSize) / 2
+        ImGui::SetCursorPosY(rowStart.y + (thumbSize - statusBtnSize) * 0.5f);
         if(iconBtn(layer->visible?EDI_Visible:EDI_Hidden,_("可见性"),statusBtnSize)){
             layer->visible=!layer->visible;ctx.markDirty();
         }
+        // 恢复Y到行起始
+        ImGui::SetCursorPosY(rowStart.y);
         ImGui::SameLine(0,2);
         ImGui::PopID();
 
@@ -659,42 +667,24 @@ static void renderRightPanel(){
         }
         ImGui::SameLine(0,4);
 
-        // ── 右侧: 名称或编辑按钮 ──
+        // ── 右侧: 图层名称 (选中/未选中都显示名称) ──
+        // 缩略图右边不再有按钮，全部显示图层名
         float remainW=ImGui::GetContentRegionAvail().x;
-        if(isSel){
-            // 选中时: 4个矢量图标按钮 (与可见性按钮同尺寸 statusBtnSize)
-            ImGui::PushID(300+i);
-            if(iconBtn(EDI_LayerUp,_("上移"),statusBtnSize)){ctx.moveLayer(i,i+1);pushHistorySnapshot();}
-            ImGui::SameLine(0,1);
-            if(iconBtn(EDI_LayerDown,_("下移"),statusBtnSize)){ctx.moveLayer(i,i-1);pushHistorySnapshot();}
-            ImGui::SameLine(0,1);
-            if(i>0){if(iconBtn(EDI_MergeDown,_("向下合并"),statusBtnSize)){ctx.mergeDown(i);pushHistorySnapshot();}}
-            else{ImGui::Dummy(ImVec2(statusBtnSize,statusBtnSize));}
-            ImGui::SameLine(0,1);
-            if(ctx.layers.size()>1){if(iconBtn(EDI_Delete,_("删除"),statusBtnSize)){ctx.deleteLayer(i);pushHistorySnapshot();}}
-            else{ImGui::Dummy(ImVec2(statusBtnSize,statusBtnSize));}
-            ImGui::PopID();
+        const char* nameBuf=layer->name.c_str();
+        // 垂直居中文字
+        ImGui::SetCursorPosY(rowStart.y + (thumbSize - ImGui::GetTextLineHeight()) * 0.5f);
+        ImVec2 textSize=ImGui::CalcTextSize(nameBuf);
+        if(textSize.x>remainW){
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+remainW);
+            ImGui::TextWrapped("%s",nameBuf);
+            ImGui::PopTextWrapPos();
         } else {
-            // 未选中: 显示图层名称, 点击切换选中
-            // 用Selectable实现可点击+完整tooltip+hover高亮
-            const char* nameBuf=layer->name.c_str();
-            ImGui::AlignTextToFramePadding();
-            ImVec2 textSize=ImGui::CalcTextSize(nameBuf);
-            float availTextW=remainW;
-            if(textSize.x>availTextW){
-                // 名称太长，截断+tooltip显示完整名称
-                ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+availTextW);
-                ImGui::TextWrapped("%s",nameBuf);
-                ImGui::PopTextWrapPos();
-            } else {
-                ImGui::Text("%s",nameBuf);
-            }
-            if(ImGui::IsItemHovered()){
-                // tooltip显示完整图层名+操作提示
-                ImGui::SetTooltip("%s\n%s",nameBuf,_("点击设为编辑图层"));
-            }
-            if(ImGui::IsItemClicked())ctx.activeLayerIdx=i;
+            ImGui::Text("%s",nameBuf);
         }
+        if(ImGui::IsItemHovered()){
+            ImGui::SetTooltip("%s\n%s",nameBuf,_("点击设为编辑图层"));
+        }
+
         // 绘制选中高亮边框 (覆盖整行)
         float rowH2=thumbSize+4;
         if(isSel){
@@ -702,11 +692,17 @@ static void renderRightPanel(){
             wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH2+1},
                 IM_COL32(80,150,255,200),3.f,0,2.f);
         }
-        // 拖拽重排序
+        // 点击整行选中图层 + 拖拽重排序
+        // InvisibleButton覆盖整行(从可见性按钮右边开始)
         {
             ImGui::PushID(999);
             ImGui::SetCursorScreenPos(rowStart);
-            ImGui::InvisibleButton("##drag",ImVec2(contentW,thumbSize+2));
+            // 整行可点击区域: 从可见性按钮右边到面板右边
+            float clickStartX=rowStart.x+statusBtnSize+2;
+            float clickW=contentW-statusBtnSize-2;
+            ImGui::InvisibleButton("##drag",ImVec2(clickW,thumbSize+2));
+            // 点击选中 (非可见性按钮区域)
+            if(ImGui::IsItemClicked())ctx.activeLayerIdx=i;
             if(ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)){
                 s_dragLayerIdx=i;
                 int payload=i;
