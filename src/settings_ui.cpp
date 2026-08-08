@@ -20,6 +20,8 @@
 #include "viewer.h"
 #include "font_registry.h"
 #include "photo_editor/editor.h"
+#include "photo_editor/editor_paint.h"
+#include "photo_editor/editor_history.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -905,6 +907,39 @@ void renderContextMenu() {
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(12.0f, 5.0f));
   if (ImGui::BeginPopup("##ContextMenu")) {
     s_contextMenuOpen = true;
+
+    // ========================================================================
+    // 编辑器模式: 显示编辑器专属右键菜单
+    // ========================================================================
+    if (editor::isEditorActive()) {
+      auto& ectx = editor::editorCtx();
+      if (ImGui::MenuItem(_("保存"), "Ctrl+S")) editor::editorSave(false);
+      if (ImGui::MenuItem(_("另存为..."), "Ctrl+Shift+S")) editor::editorSave(true);
+      ImGui::Separator();
+      if (ImGui::MenuItem(_("撤销"), "Ctrl+Z", nullptr, editor::canUndo())) editor::undoHistory();
+      if (ImGui::MenuItem(_("重做"), "Ctrl+Y", nullptr, editor::canRedo())) editor::redoHistory();
+      ImGui::Separator();
+      if (ImGui::BeginMenu(_("工具"))) {
+        const char* toolNames[] = {_("画笔"),_("橡皮擦"),_("填充"),_("渐变"),_("文字"),_("取色器"),
+                                   _("矩形选择"),_("套索"),_("魔术棒"),_("椭圆选择"),_("移动"),_("平移"),_("缩放")};
+        editor::Tool tools[] = {editor::Tool::Brush,editor::Tool::Eraser,editor::Tool::Fill,editor::Tool::Gradient,
+                                editor::Tool::Text,editor::Tool::Eyedropper,editor::Tool::SelectRect,editor::Tool::SelectLasso,
+                                editor::Tool::SelectMagic,editor::Tool::SelectEllipse,editor::Tool::Move,editor::Tool::Hand,editor::Tool::Zoom};
+        for (int i = 0; i < 13; i++) {
+          if (ImGui::MenuItem(toolNames[i], nullptr, ectx.currentTool == tools[i]))
+            ectx.currentTool = tools[i];
+        }
+        ImGui::EndMenu();
+      }
+      ImGui::Separator();
+      if (ImGui::MenuItem(_("全选"), "Ctrl+A")) ectx.selection.selectAll(ectx.canvasW, ectx.canvasH);
+      if (ImGui::MenuItem(_("取消选区"), "Ctrl+D")) ectx.selection.clear();
+      ImGui::Separator();
+      if (ImGui::MenuItem(_("退出编辑器"), "Esc")) editor::exitEditor();
+      ImGui::EndPopup();
+      ImGui::PopStyleVar(2);
+      return;
+    }
 
     // ========================================================================
     // 精简右键菜单: 线框编辑模式下右键点击控制点时显示

@@ -395,6 +395,31 @@ void renderFrame() {
                      idx + 1, v.images.size(), fn.c_str(), typeTag,
                      dimStr, actualZoom, volStr, posStr);
         }
+        // 编辑器模式: 追加编辑器状态到信息栏
+        if (editor::isEditorActive()) {
+            auto& ectx = editor::editorCtx();
+            const char* tn = "?";
+            switch (ectx.currentTool) {
+                case editor::Tool::Brush: tn = _("画笔"); break;
+                case editor::Tool::Eraser: tn = _("橡皮"); break;
+                case editor::Tool::Fill: tn = _("填充"); break;
+                case editor::Tool::Gradient: tn = _("渐变"); break;
+                case editor::Tool::Text: tn = _("文字"); break;
+                case editor::Tool::Eyedropper: tn = _("取色"); break;
+                case editor::Tool::SelectRect: tn = _("矩形"); break;
+                case editor::Tool::SelectEllipse: tn = _("椭圆"); break;
+                case editor::Tool::SelectLasso: tn = _("套索"); break;
+                case editor::Tool::SelectMagic: tn = _("魔术棒"); break;
+                case editor::Tool::Move: tn = _("移动"); break;
+                case editor::Tool::Hand: tn = _("平移"); break;
+                case editor::Tool::Zoom: tn = _("缩放"); break;
+                default: break;
+            }
+            char edInfo[256];
+            snprintf(edInfo, sizeof(edInfo), _("  [编辑] %s | %s:%dx%d | %s:%zu"),
+                     tn, _("画布"), ectx.canvasW, ectx.canvasH, _("图层"), ectx.layers.size());
+            strcat(info, edInfo);
+        }
         std::string modeHint = v.residentMode ? std::string("  ") + _("速退模式: 关") : std::string("  ") + _("速退模式：鼠标离图即退出");
         ImGui::GetWindowDrawList()->AddRectFilled(
             ImVec2(0, 0), ImVec2(v.screenW, 32),
