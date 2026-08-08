@@ -970,6 +970,49 @@ static void testLayerRotation() {
 }
 
 // ============================================================================
+// T48: ensureEditLayer逻辑 + 非破坏性编辑
+// ============================================================================
+static void testNonDestructiveEdit() {
+    auto& ctx = editorCtx();
+    tl("\n--- T48: 非破坏性编辑 ---\n");
+
+    // 场景: 加载原图, 然后开始编辑
+    // ensureEditLayer应在只有Background时创建新图层
+    setupSolid(100, 150, 200); // 模拟原图
+    int beforeLayers = (int)ctx.layers.size(); // 1 (背景)
+
+    // 模拟ensureEditLayer: 只有一个背景层时, 创建新图层
+    if (ctx.layers.size() == 1 && ctx.activeLayerIdx == 0) {
+        ctx.addLayer("Layer 1");
+    }
+    int afterLayers = (int)ctx.layers.size();
+    if (afterLayers == beforeLayers + 1) TP("ensureEditLayer创建新图层: %d→%d", beforeLayers, afterLayers);
+    else TF("ensureEditLayer", "%d→%d", beforeLayers, afterLayers);
+
+    // 验证原图(0号)未被修改
+    Layer* bg = ctx.layers[0].get();
+    uint8_t p[4]; getPixel(bg, 10, 10, p);
+    if (p[0] == 100 && p[1] == 150 && p[2] == 200) TP("原图(0号)未被修改");
+    else TF("原图修改", "RGB(%d,%d,%d)", p[0], p[1], p[2]);
+
+    // 在新图层上绘制
+    Layer* editLayer = ctx.layers[1].get();
+    {
+        uint8_t red[4] = {255, 0, 0, 255};
+        paintDot(editLayer, 64, 64, 20, red, 1.0f, 1.0f, false);
+    }
+    // 合成应该显示红点叠在原图上
+    auto c = getComp();
+    if (chkPx(c.data(), TW, TH, 64, 64, 255, 0, 0, 20)) TP("合成显示编辑层红点");
+    else TF("合成", "红点不可见");
+
+    // 原图仍然未被修改
+    getPixel(bg, 10, 10, p);
+    if (p[0] == 100 && p[1] == 150 && p[2] == 200) TP("编辑后原图仍不变");
+    else TF("原图被改", "RGB(%d,%d,%d)", p[0], p[1], p[2]);
+}
+
+// ============================================================================
 // T43-T44: blendOver边界 + 单图层优化
 // ============================================================================
 static void testBlendAndOpt() {
@@ -1087,6 +1130,7 @@ static void testAll() {
     testBlendAndOpt();
     testAutoMerge();
     testLayerRotation();
+    testNonDestructiveEdit();
     testAutoBackup();
 
     double elapsed = now() - t0;
