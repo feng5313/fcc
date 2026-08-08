@@ -204,7 +204,9 @@ void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
     if(!hBmp||!dib){SelectObject(memDC,oldFont);DeleteObject(hFont);DeleteDC(memDC);return;}
     HGDIOBJ oldBmp=SelectObject(memDC,hBmp);
     std::memset(dib,0,(size_t)tw*th*4);
-    SetTextColor(memDC,RGB(color[0],color[1],color[2]));
+    // 用白色渲染文字 → DIB的RGB就是alpha掩码 (背景黑=0, 字白=255)
+    // 然后用color着色, 大小由亮度决定
+    SetTextColor(memDC,RGB(255,255,255));
     SetBkMode(memDC,TRANSPARENT);
     RECT rcd={0,0,tw,th}; DrawTextA(memDC,text.c_str(),-1,&rcd,DT_NOPREFIX);
     int dstX=(int)x,dstY=(int)y;
@@ -216,9 +218,10 @@ void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
         for(int px=0;px<tw;px++){
             int lx=dstX+px; if(lx<0||lx>=l->w) continue;
             const uint8_t* src=dib+((size_t)py*tw+px)*4;
-            int lum=(src[2]*299+src[1]*587+src[0]*114)/1000;
-            if(lum<2) continue;
-            float a=(lum/255.f)*(color[3]/255.f);
+            // DIB是白色文字在黑色透明背景上 → 用任意通道作为alpha掩码
+            int mask=src[2]; // BGRA中R通道 = 白色文字强度
+            if(mask<2) continue;
+            float a=(mask/255.f)*(color[3]/255.f);
             if(hasSel&&selRow&&lx<sel->w) a*=selRow[lx]/255.f;
             if(a<0.004f) continue;
             blendOver(lr+lx*4,color,a);
