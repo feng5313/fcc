@@ -1267,8 +1267,10 @@ void renderEditorPanels(){
     renderRightPanel();
     // 面板交换检测
     checkPanelSwap();
-    // 选区蚂蚁线 — Marching Squares 提取轮廓线段, 动画虚线渲染
-    if(ctx.selection.hasSelection()&&!ctx.selection.mask.empty()){
+    // 选区蚂蚁线 — 当有overlay贝塞尔曲线时不显示(曲线本身就是选区视觉)
+    // 仅在没有贝塞尔曲线时才显示marching ants (如Ctrl+右键矩形选区)
+    if(ctx.selection.hasSelection()&&!ctx.selection.mask.empty()&&
+       g_overlay.currentCurves().empty()){
         ImDrawList*dl=ImGui::GetForegroundDrawList();
         auto&v=g_viewer;
         float imgCx=v.screenW*0.5f+v.offsetX, imgCy=v.screenH*0.5f+v.offsetY;

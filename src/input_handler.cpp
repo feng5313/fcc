@@ -2458,7 +2458,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         startedAnchorDrag = true;
       }
     }
-    if (!startedAnchorDrag) {
+    if (!startedAnchorDrag && !editor::isEditorActive()) {
       v.isDragging = true;
       v.hasDragged = false;
       v.mouseDownTime = curTime;
