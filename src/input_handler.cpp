@@ -1287,6 +1287,14 @@ static void processKeyboard(double curTime) {
         v.needsUpdate = true;
       } else if (action == "delete_file") {
         requestDeleteCurrentFile();
+      } else if (action == "edit_image") {
+        extern bool g_pendingEnterEditor;
+        extern std::string g_pendingEditorPath;
+        std::string src = v.images.source(v.images.currentIndex());
+        if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
+          g_pendingEnterEditor = true;
+          g_pendingEditorPath = src;
+        }
       } else if (action == "save_image") {
         std::string src = v.images.source(v.images.currentIndex());
         if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
