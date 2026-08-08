@@ -23,6 +23,7 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.visible=layer->visible; ls.opacity=layer->opacity;
         ls.blendMode=layer->blendMode;
         ls.offsetX=layer->offsetX; ls.offsetY=layer->offsetY;
+        ls.rotation=layer->rotation;
         snap.layers.push_back(std::move(ls));
     }
     snap.hasSelection=ctx.selection.hasSelection();
@@ -48,6 +49,7 @@ bool HistoryManager::undo(EditorContext& ctx) {
         l->pixels=ls.pixels; l->visible=ls.visible;
         l->opacity=ls.opacity; l->blendMode=ls.blendMode;
         l->offsetX=ls.offsetX; l->offsetY=ls.offsetY;
+        l->rotation=ls.rotation;
         l->texDirty=true;
         ctx.layers.push_back(std::move(l));
     }
@@ -72,6 +74,7 @@ bool HistoryManager::redo(EditorContext& ctx) {
         l->pixels=ls.pixels; l->visible=ls.visible;
         l->opacity=ls.opacity; l->blendMode=ls.blendMode;
         l->offsetX=ls.offsetX; l->offsetY=ls.offsetY;
+        l->rotation=ls.rotation;
         l->texDirty=true;
         ctx.layers.push_back(std::move(l));
     }

@@ -72,6 +72,7 @@ struct Layer {
     float opacity = 1.0f;
     int blendMode = BlendNormal;
     float offsetX = 0, offsetY = 0;
+    float rotation = 0;  // 旋转角度(度), 顺时针
 
     Layer() = default;
     Layer(const std::string& n, int width, int height);

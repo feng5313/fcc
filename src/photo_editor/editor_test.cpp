@@ -928,6 +928,48 @@ static void testAutoMerge() {
 }
 
 // ============================================================================
+// T47: 图层旋转
+// ============================================================================
+static void testLayerRotation() {
+    auto& ctx = editorCtx();
+    tl("\n--- T47: 图层旋转 ---\n");
+
+    // 在画布中心画一个红色方块, 然后旋转45度
+    setupSolid(0, 0, 0); // 黑色背景
+    ctx.addLayer("Rotated");
+    Layer* top = ctx.layers[1].get();
+    {
+        // 在图层中心画白色方块 (30x30, 中心64,64)
+        uint8_t white[4] = {255, 255, 255, 255};
+        for (int y = 49; y < 79; y++)
+            for (int x = 49; x < 79; x++)
+                setPixel(top, x, y, white);
+    }
+    top->rotation = 45.0f; // 旋转45度
+
+    // 合成
+    auto c = getComp();
+    // 旋转45度后, 方块的角落会超出原来的范围, 中心更亮
+    // 中心 (64,64) 应该仍然是白色
+    if (chkPx(c.data(), TW, TH, 64, 64, 255, 255, 255, 30)) TP("旋转中心白色");
+    else TF("旋转中心", "不白");
+
+    // 角落(原方块角, 旋转后应移开) (49,49)处应该变暗(不再是纯白)
+    // 旋转45度后(49,49)会移到大约(64-21,64)左右
+    int r, g, b;
+    rStats(c.data(), TW, TH, 46, 46, 52, 52, r, g, b);
+    // 旋转后角点应不再纯白
+    if (r < 250) TP("旋转后角点变暗 R=%d", r);
+    else TF("旋转角点", "R=%d (应<250)", r);
+
+    // 恢复0度旋转
+    top->rotation = 0;
+    auto c2 = getComp();
+    if (chkPx(c2.data(), TW, TH, 50, 50, 255, 255, 255, 10)) TP("恢复0度: 角点白色");
+    else TF("恢复0度", "角点不白");
+}
+
+// ============================================================================
 // T43-T44: blendOver边界 + 单图层优化
 // ============================================================================
 static void testBlendAndOpt() {
@@ -1044,6 +1086,7 @@ static void testAll() {
     testCanvasOps();
     testBlendAndOpt();
     testAutoMerge();
+    testLayerRotation();
     testAutoBackup();
 
     double elapsed = now() - t0;

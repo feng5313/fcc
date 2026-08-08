@@ -406,6 +406,8 @@ static void renderRightPanel(){
     if(al){
         ImGui::Separator();
         ImGui::Text("%s",_("不透明度"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##op",&al->opacity,0.f,1.f);
+        ImGui::Text("%s",_("旋转"));ImGui::SetNextItemWidth(-1);
+        if(ImGui::SliderFloat("##rot",&al->rotation,-180.f,180.f,"%.1f°")){al->texDirty=true;ctx.markDirty();}
         ImGui::Text("%s",_("混合模式"));ImGui::SetNextItemWidth(-1);
         const char*bn[]={"Normal","Multiply","Screen","Overlay","Darken","Lighten","Color Dodge","Color Burn","Soft Light","Hard Light","Difference","Exclusion","Hue","Saturation","Color","Luminosity"};
         ImGui::Combo("##bl",&al->blendMode,bn,BlendCount);

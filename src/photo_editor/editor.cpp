@@ -69,6 +69,7 @@ std::unique_ptr<Layer> Layer::clone() const {
     std::memcpy(c->pixels.data(), pixels.data(), pixels.size());
     c->visible = visible; c->opacity = opacity;
     c->blendMode = blendMode; c->offsetX = offsetX; c->offsetY = offsetY;
+    c->rotation = rotation;
     return c;
 }
 
@@ -83,10 +84,74 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
         if (!layer || !layer->visible || layer->opacity <= 0.f) continue;
         if (layer->w <= 0 || layer->h <= 0) continue;
         int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
-        int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
-        int sy = std::max(0, -oy), ey = std::min(layer->h, canvasH - oy);
         float op = layer->opacity;
         int bm = layer->blendMode;
+        float rotDeg = layer->rotation;
+        float rotRad = rotDeg * 3.14159265358979f / 180.f;
+        float cosR = std::cos(rotRad), sinR = std::sin(rotRad);
+        bool hasRotation = std::abs(rotDeg) > 0.01f;
+
+        if (hasRotation) {
+            // 旋转图层: 对画布每个像素, 反向变换到图层坐标
+            // 图层中心 = (layer->w/2, layer->h/2), 画布坐标偏移 = (ox+lw/2, oy+lh/2)
+            float lcx = layer->w * 0.5f, lcy = layer->h * 0.5f;
+            // 计算旋转后图层的包围盒(画布坐标)
+            float corners[4][2] = {
+                {-lcx,-lcy},{lcx,-lcy},{lcx,lcy},{-lcx,lcy}
+            };
+            float minX=1e9f,maxX=-1e9f,minY=1e9f,maxY=-1e9f;
+            for(int ci=0;ci<4;ci++){
+                float rx=corners[ci][0]*cosR-corners[ci][1]*sinR+ox+lcx;
+                float ry=corners[ci][0]*sinR+corners[ci][1]*cosR+oy+lcy;
+                minX=std::min(minX,rx);maxX=std::max(maxX,rx);
+                minY=std::min(minY,ry);maxY=std::max(maxY,ry);
+            }
+            int sx=std::max(0,(int)minX),ex=std::min(canvasW-1,(int)maxX);
+            int sy=std::max(0,(int)minY),ey=std::min(canvasH-1,(int)maxY);
+            for(int y=sy;y<=ey;y++){
+                uint8_t*dstRow=outRGBA+(size_t)y*canvasW*4;
+                for(int x=sx;x<=ex;x++){
+                    // 画布坐标 → 图层坐标 (反向旋转)
+                    float dx=x-ox-lcx,dy=y-oy-lcy;
+                    float lx2=dx*cosR+dy*sinR+lcx;
+                    float ly2=-dx*sinR+dy*cosR+lcy;
+                    int ilx=(int)(lx2+0.5f),ily=(int)(ly2+0.5f);
+                    if(ilx<0||ilx>=layer->w||ily<0||ily>=layer->h)continue;
+                    const uint8_t*src=layer->rowPtr(ily)+ilx*4;
+                    uint8_t*dst=dstRow+x*4;
+                    float sa=(src[3]/255.f)*op;
+                    if(sa<=0.f)continue;
+                    float da=dst[3]/255.f;
+                    float outA=sa+da*(1.f-sa);
+                    if(outA<1e-6f){dst[0]=dst[1]=dst[2]=dst[3]=0;continue;}
+                    float invOutA=1.f/outA;
+                    for(int c=0;c<3;c++){
+                        float s=src[c]/255.f,d=dst[c]/255.f,bl;
+                        switch(bm){
+                            case BlendMultiply:bl=s*d;break;
+                            case BlendScreen:bl=s+d-s*d;break;
+                            case BlendOverlay:bl=d<.5f?2*s*d:1-2*(1-s)*(1-d);break;
+                            case BlendDarken:bl=std::min(s,d);break;
+                            case BlendLighten:bl=std::max(s,d);break;
+                            case BlendColorDodge:bl=d<=0?0:(s>=1?1:std::min(1.f,d/(1-s)));break;
+                            case BlendColorBurn:bl=s>=1?1:(d<=0?0:std::max(0.f,1-(1-d)/s));break;
+                            case BlendSoftLight:bl=s<.5f?2*s*d+d*(1-2*s)*d:2*d*(1-s)+d*(2*s-1)*(1-d);break;
+                            case BlendHardLight:bl=s<.5f?2*s*d:1-2*(1-s)*(1-d);break;
+                            case BlendDifference:bl=std::abs(s-d);break;
+                            case BlendExclusion:bl=s+d-2*s*d;break;
+                            default:bl=s;
+                        }
+                        dst[c]=(uint8_t)std::clamp((bl*sa+d*da*(1-sa))*invOutA*255.f,0.f,255.f);
+                    }
+                    dst[3]=(uint8_t)std::clamp(outA*255.f,0.f,255.f);
+                }
+            }
+            continue;
+        }
+
+        // 无旋转: 快速路径
+        int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
+        int sy = std::max(0, -oy), ey = std::min(layer->h, canvasH - oy);
 
         for (int y = sy; y < ey; y++) {
             int cy = y + oy;
