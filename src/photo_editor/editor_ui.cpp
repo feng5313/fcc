@@ -446,6 +446,14 @@ static void handleCanvasInteraction(){
     auto inPanel=[&](PanelSnapState&s)->bool{return s.valid&&mx>=s.pos_x&&mx<=s.pos_x+s.w&&my>=s.pos_y&&my<=s.pos_y+s.h;};
     if(inPanel(s_leftPanel)||inPanel(s_rightPanel))return;
 
+    // 滚轮缩放 (编辑器激活时)
+    float wheel=ImGui::GetIO().MouseWheel;
+    if(onImage&&std::abs(wheel)>0.01f){
+        float factor=wheel>0?1.1f:0.9f;
+        v.scale=std::clamp(v.scale*factor,0.05f,32.f);
+        v.needsUpdate=true;
+    }
+
     float cx,cy;screenToCanvas(mx,my,cx,cy);
     bool inCanvas=(cx>=0&&cx<ctx.canvasW&&cy>=0&&cy<ctx.canvasH);
     bool hasSel=ctx.selection.hasSelection();
@@ -605,10 +613,33 @@ static void handleCanvasInteraction(){
             }
         }
         break;
+    case Tool::Hand:
+        // 左键拖动 = 平移视图 (操作 g_viewer 的 offset)
+        if(lDown&&onImage){
+            auto&v=g_viewer;
+            if(!s_paint.painting){s_paint.painting=true;s_paint.lx=mx;s_paint.ly=my;}
+            else{
+                float dx=mx-s_paint.lx,dy=my-s_paint.ly;
+                s_paint.lx=mx;s_paint.ly=my;
+                v.offsetX+=dx;v.offsetY+=dy;
+                v.targetOffsetX=v.offsetX;v.targetOffsetY=v.offsetY;
+            }
+        }
+        break;
+    case Tool::Zoom:
+        // 滚轮缩放 (在 handleCanvasInteraction 开头已处理滚轮)
+        // 左键单击=放大, 右键单击=缩小 (右键已被选区占用, 用Shift+左键缩小)
+        if(lClick&&onImage){
+            auto&v=g_viewer;
+            if(ctrl){v.scale=std::clamp(v.scale*0.8f,0.05f,32.f);}
+            else{v.scale=std::clamp(v.scale*1.25f,0.05f,32.f);}
+            v.needsUpdate=true;
+        }
+        break;
     default:break;
     }
 
-    if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser||ctx.currentTool==Tool::Move)){s_paint.painting=false;pushHistorySnapshot();ctx.autoMergeNonOverlapping();}
+    if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser||ctx.currentTool==Tool::Move||ctx.currentTool==Tool::Hand)){s_paint.painting=false;if(ctx.currentTool!=Tool::Hand){pushHistorySnapshot();ctx.autoMergeNonOverlapping();}}
     if(lRel&&s_sel.sel&&ctx.currentTool==Tool::SelectLasso){if(s_sel.lasso.size()>=6)selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);s_sel.sel=false;s_sel.lasso.clear();}
     if(lRel&&s_sel.sel&&ctx.currentTool!=Tool::SelectLasso){s_sel.sel=false;if(ctx.selection.hasSelection())pushHistorySnapshot();}
 
