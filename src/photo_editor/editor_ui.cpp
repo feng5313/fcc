@@ -583,8 +583,24 @@ static void renderRightPanel(){
     updatePanelSnap("##EdRight",s_rightPanel,defX,defY);
 
     ImGui::Text("%s",_("图层"));ImGui::Separator();
+
+    // 顶部: 添加/复制/合并/删除按钮行 (显示在所有图层上方)
+    {
+        float bw=28;
+        ImGui::PushID("topOps");
+        if(iconBtn(EDI_AddLayer,_("添加图层"),bw)){ctx.addLayer(_("图层")+std::to_string(ctx.layers.size()));pushHistorySnapshot();}
+        ImGui::SameLine(0,2);
+        if(iconBtn(EDI_Duplicate,_("复制图层"),bw)){ctx.duplicateLayer(ctx.activeLayerIdx);pushHistorySnapshot();}
+        ImGui::SameLine(0,2);
+        if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();}
+        ImGui::SameLine(0,2);
+        if(ctx.layers.size()>1){if(iconBtn(EDI_Delete,_("删除图层"),bw)){ctx.deleteLayer(ctx.activeLayerIdx);pushHistorySnapshot();}}
+        ImGui::PopID();
+    }
+    ImGui::Separator();
+
     float thumbSize=36;
-    float statusBtnSize=24.f; // 可见性/编辑按钮尺寸
+    float statusBtnSize=24.f;
     ImGuiWindow*lw=ImGui::GetCurrentWindow();
     static int s_dragLayerIdx=-1;
     for(int i=(int)ctx.layers.size()-1;i>=0;i--){
@@ -593,16 +609,10 @@ static void renderRightPanel(){
         ImVec2 rowStart=ImGui::GetCursorScreenPos();
         float contentW=ImGui::GetContentRegionAvail().x;
 
-        // ── 左侧: 状态切换按钮 (可见性 + 编辑) ──
+        // ── 左侧: 可见性切换按钮 ──
         ImGui::PushID(100+i);
         if(iconBtn(layer->visible?EDI_Visible:EDI_Hidden,_("可见性"),statusBtnSize)){
             layer->visible=!layer->visible;ctx.markDirty();
-        }
-        ImGui::SameLine(0,2);
-        ImGui::PopID();
-        ImGui::PushID(200+i);
-        if(iconBtn(EDI_Edit,isSel?_("当前编辑图层"):_("设为编辑图层"),statusBtnSize,isSel)){
-            if(!isSel)ctx.activeLayerIdx=i;
         }
         ImGui::SameLine(0,2);
         ImGui::PopID();
@@ -610,9 +620,8 @@ static void renderRightPanel(){
         // ── 缩略图 + 暗图边框 ──
         if(layer->texDirty)layer->uploadTexture();
         ImTextureID tid=toImTex(layer->texHandle);
-        // 检测暗图 (整体亮度<15%): 采样alpha>0像素的平均亮度
         bool isDark=false;
-        if(i==0){ // 仅检测0号背景层
+        if(i==0){
             long long sum=0;long long cnt=0;
             for(size_t pi=0;pi<layer->pixels.size();pi+=4){
                 if(layer->pixels[pi+3]>0){
@@ -620,11 +629,10 @@ static void renderRightPanel(){
                     cnt++;
                 }
             }
-            if(cnt>0&&sum/cnt<38)isDark=true; // 15%*255≈38
+            if(cnt>0&&sum/cnt<38)isDark=true;
         }
         ImGui::Image(tid,ImVec2(thumbSize,thumbSize));
         if(isDark){
-            // 暗图加灰色边框
             ImVec2 tp=ImGui::GetItemRectMin(),tp2=ImGui::GetItemRectMax();
             ImGui::GetWindowDrawList()->AddRect(tp,tp2,IM_COL32(120,120,130,255),0,0,1.5f);
         }
@@ -645,24 +653,19 @@ static void renderRightPanel(){
             if(ctx.layers.size()>1){if(iconBtn(EDI_Delete,_("删除"),iconSz)){ctx.deleteLayer(i);pushHistorySnapshot();}}
             ImGui::PopID();
         } else {
-            // 未选中: 显示图层名称 + 小按钮提示
-            char nameBuf[128];
-            snprintf(nameBuf,sizeof(nameBuf),"%s",layer->name.c_str());
+            // 未选中: 显示图层名称, 点击切换选中
+            const char* nameBuf=layer->name.c_str();
             ImGui::AlignTextToFramePadding();
-            // 截断长名称
             ImVec2 textSize=ImGui::CalcTextSize(nameBuf);
             float availTextW=remainW;
             if(textSize.x>availTextW){
-                // 截断显示
                 ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+availTextW);
                 ImGui::TextWrapped("%s",nameBuf);
                 ImGui::PopTextWrapPos();
             } else {
                 ImGui::Text("%s",nameBuf);
             }
-            // hover提示
             if(ImGui::IsItemHovered())ImGui::SetTooltip("%s\n%s",nameBuf,_("点击设为编辑图层"));
-            // 点击切换选中
             if(ImGui::IsItemClicked())ctx.activeLayerIdx=i;
         }
         // 绘制选中高亮边框 (覆盖整行)
@@ -696,20 +699,6 @@ static void renderRightPanel(){
             }
             ImGui::PopID();
         }
-        ImGui::PopID();
-    }
-    ImGui::Separator();
-    // 底部: 添加/复制/合并/删除 — 全矢量图标
-    {
-        float bw=28;
-        ImGui::PushID("bottomOps");
-        if(iconBtn(EDI_AddLayer,_("添加图层"),bw)){ctx.addLayer("Layer "+std::to_string(ctx.layers.size()));pushHistorySnapshot();}
-        ImGui::SameLine(0,2);
-        if(iconBtn(EDI_Duplicate,_("复制图层"),bw)){ctx.duplicateLayer(ctx.activeLayerIdx);pushHistorySnapshot();}
-        ImGui::SameLine(0,2);
-        if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();}
-        ImGui::SameLine(0,2);
-        if(ctx.layers.size()>1){if(iconBtn(EDI_Delete,_("删除图层"),bw)){ctx.deleteLayer(ctx.activeLayerIdx);pushHistorySnapshot();}}
         ImGui::PopID();
     }
     ImGui::End();

@@ -195,8 +195,12 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             s_checkerTex = render::g_backend->createTexture(pixels, texW, texH);
         }
         if (s_checkerTex != render::INVALID_TEX) {
+            // 棋盘格用无阴影padding的MVP，避免扩展到阴影区域
+            render::Mat4 checkerMvp;
+            buildImageMVP_FBO(checkerMvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
+                              v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
             render::g_backend->setForceOpaque(true);
-            render::g_backend->renderMesh(g_mesh, s_checkerTex, mvp, 1.0f, 0, 0, 0);
+            render::g_backend->renderMesh(g_mesh, s_checkerTex, checkerMvp, 1.0f, 0, 0, 0);
             render::g_backend->setForceOpaque(false);
         }
     }
