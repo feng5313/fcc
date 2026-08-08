@@ -27,6 +27,17 @@
 #include "../dx11_context.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
+
+// 将 render::TexHandle (uint32_t) 转换为 ImGui 需要的 SRV 指针
+extern "C" void* dx11GetTextureSRV(uint32_t handle);
+static ImTextureID toImTex(uint32_t handle) {
+    if (!handle) return (ImTextureID)nullptr;
+    return (ImTextureID)dx11GetTextureSRV(handle);
+}
+#else
+static ImTextureID toImTex(uint32_t handle) {
+    return (ImTextureID)(intptr_t)handle;
+}
 #endif
 
 #include <algorithm>
@@ -1156,20 +1167,14 @@ static void renderCanvasInteraction() {
         dispX -= canvasPos.x;
         dispY -= canvasPos.y;
 
-        // 绘制棋盘格背景（表示透明区域）
-        int checkerSize = 16;
-        for (int y = 0; y < (int)canvasSize.y; y += checkerSize) {
-            for (int x = 0; x < (int)canvasSize.x; x += checkerSize) {
-                bool dark = ((x/checkerSize + y/checkerSize) % 2) == 0;
-                ImU32 col = dark ? IM_COL32(128,128,128,255) : IM_COL32(180,180,180,255);
-                dl->AddRectFilled(ImVec2(canvasPos.x+x, canvasPos.y+y),
-                                  ImVec2(canvasPos.x+x+checkerSize, canvasPos.y+y+checkerSize), col);
-            }
-        }
+        // 绘制深灰色背景（替代逐格棋盘格，性能优化）
+        dl->AddRectFilled(canvasPos, 
+                          ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y),
+                          IM_COL32(45, 45, 48, 255));
 
         // 绘制合成图像
         ImGui::SetCursorScreenPos(ImVec2(canvasPos.x + dispX, canvasPos.y + dispY));
-        ImGui::Image((ImTextureID)(intptr_t)compTex, ImVec2(dispW, dispH));
+        ImGui::Image(toImTex(compTex), ImVec2(dispW, dispH));
         ImGui::SetCursorScreenPos(canvasPos);
 
         // 绘制画布边框
@@ -1600,6 +1605,15 @@ void renderEditorUI() {
 // ============================================================================
 void updateEditor() {
     if (!isEditorActive()) return;
+    
+    // 延迟初始化（在主循环中解码大图，不阻塞右键菜单）
+    if (!ensureEditorInitialized()) {
+        // 解码失败，退出编辑器
+        return;
+    }
+    // 如果刚完成初始化但画布还没数据，跳过本帧
+    auto& ctx = editorCtx();
+    if (ctx.canvasW <= 0 || ctx.layers.empty()) return;
     
     updateEditorInput();
     
