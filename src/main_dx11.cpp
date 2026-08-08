@@ -39,6 +39,7 @@
 #include "particle_dx_interop.h"
 #include "gl_shader_cache.h"
 #include "photo_editor/editor_core.h"
+#include "photo_editor/editor_ui.h"
 #include "photo_editor/editor_auto_test.h"
 
 #ifdef _WIN32
@@ -2759,14 +2760,17 @@ int main(int argc, char **argv) {
         // 构建编辑器ImGui帧（内部调用ensureEditorInitialized + ImGui::NewFrame + Render）
         editor::updateEditor();
 
-        // 渲染
-        dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-        if (g_dx11.context && g_dx11.rtv)
-          g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
-        g_curStageStr = "imgui-editor";
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        int syncInterval = (!testAll && g_config.vsync) ? 1 : 0;
-        dx11Present(syncInterval);
+        // 仅当编辑器成功构建了ImGui帧时才渲染
+        if (editor::editorFrameBuilt()) {
+          // 渲染
+          dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+          if (g_dx11.context && g_dx11.rtv)
+            g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+          g_curStageStr = "imgui-editor";
+          ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+          int syncInterval = (!testAll && g_config.vsync) ? 1 : 0;
+          dx11Present(syncInterval);
+        }
         // 编辑器帧率控制（降低CPU占用）
         std::this_thread::sleep_for(std::chrono::microseconds(1000));
         goto editorFrameDone;

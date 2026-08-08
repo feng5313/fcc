@@ -13,6 +13,9 @@ namespace editor {
 // 每帧调用：更新编辑器输入和逻辑
 void updateEditorInput();
 
+// 检查上一帧updateEditor是否成功构建了ImGui DrawData（可安全RenderDrawData）
+bool editorFrameBuilt();
+
 // 每帧调用：渲染编辑器ImGui界面
 void renderEditorUI();
 

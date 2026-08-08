@@ -49,6 +49,9 @@ namespace fs = std::filesystem;
 
 namespace editor {
 
+// 标记本帧编辑器ImGui是否已构建（供主循环判断是否可以RenderDrawData）
+static bool s_editorFrameBuilt = false;
+
 // 蚂蚁线绘制：在矩形边上绘制黑白交替的虚线
 static void drawAntLine(ImDrawList* dl, const ImVec2& p0, const ImVec2& p1,
                         float dashOffset, ImU32 col1, ImU32 col2) {
@@ -1604,6 +1607,7 @@ void renderEditorUI() {
 // 占位：在editor_core.h声明的全局接口
 // ============================================================================
 void updateEditor() {
+    s_editorFrameBuilt = false; // 每帧重置
     if (!isEditorActive()) return;
     
     // 延迟初始化（在主循环中解码大图，不阻塞右键菜单）
@@ -1643,6 +1647,11 @@ void updateEditor() {
     
     ImGui::PopFont();
     ImGui::Render();
+
+    // 标记：本帧已成功构建ImGui DrawData，可以安全渲染
+    s_editorFrameBuilt = true;
 }
+
+bool editorFrameBuilt() { return s_editorFrameBuilt; }
 
 } // namespace editor
