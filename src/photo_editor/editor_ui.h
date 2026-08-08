@@ -18,6 +18,9 @@ struct PanelState {
 PanelState getLeftPanelState();
 PanelState getRightPanelState();
 
+// 退出保存确认对话框标志 (settings_ui.cpp也需要访问)
+extern bool s_showSaveDialog;
+
 // Auto-test API
 void runEditorAutoTest();
 bool editorTestDone();

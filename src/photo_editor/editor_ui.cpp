@@ -18,6 +18,7 @@
 #include "../config.h"
 #include "../i18n.h"
 #include "../settings_ui.h"
+#include "../curve.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 
@@ -57,6 +58,7 @@ static GradState s_grad;
 struct TextState{bool placing=false;};
 static TextState s_text;
 static ClipboardData s_clip;
+bool s_showSaveDialog=false; // 退出时保存确认对话框 (extern in editor_ui.h)
 
 // ── 面板吸附 (复用粒子面板逻辑) ──
 static const float SNAP_THRESHOLD=20.f;
@@ -181,7 +183,7 @@ static void updatePanelSnap(const char* winName, PanelSnapState& st, float defau
 // ============================================================================
 enum EdIcon{EDI_Brush,EDI_Eraser,EDI_Fill,EDI_Gradient,EDI_Text,EDI_Picker,EDI_SelRect,EDI_SelLasso,EDI_SelMagic,EDI_SelEllipse,EDI_Move,EDI_Hand,EDI_Zoom,
     // 图层操作图标
-    EDI_LayerUp,EDI_LayerDown,EDI_MergeDown,EDI_Delete,EDI_AddLayer,EDI_Duplicate,
+    EDI_LayerUp,EDI_LayerDown,EDI_MergeDown,EDI_Delete,EDI_AddLayer,EDI_Duplicate,EDI_MergeAll,
     EDI_Visible,EDI_Hidden,EDI_Edit,EDI_FgColor,EDI_BgColor,
     // 面板功能图标
     EDI_Adjust,EDI_Filter,EDI_Canvas,EDI_AI,EDI_Undo,EDI_Redo,EDI_PlaceText};
@@ -269,6 +271,21 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx-a,cy},{cx+a,cy},col,s*0.12f);
         break;}
     case EDI_Duplicate:{float a=s*0.5f;dl->AddRect({cx-a*0.5f,cy-a*0.8f},{cx+a,cy+a*0.8f},IM_COL32(120,120,130,200),0,0,s*0.05f);dl->AddRectFilled({cx-a,cy-a*0.4f},{cx+a*0.5f,cy+a},col);break;}
+    case EDI_MergeAll:{ // 全部合并: 多层叠在一起的大箭头向下
+        float a=s*0.55f;
+        // 三条横线代表多个图层
+        for(int i=0;i<3;i++){
+            float y=cy-a*0.6f+i*s*0.16f;
+            float hw=a*(0.8f-i*0.1f);
+            dl->AddLine({cx-hw,y},{cx+hw,y},col,s*0.07f);
+        }
+        // 大下箭头
+        ImU32 arrowCol=IM_COL32(0,0,0,220);
+        float ay=cy+a*0.1f;
+        dl->AddLine({cx,ay},{cx,ay+a*0.4f},arrowCol,s*0.08f);
+        dl->AddLine({cx-a*0.3f,ay+a*0.1f},{cx,ay+a*0.4f},arrowCol,s*0.08f);
+        dl->AddLine({cx+a*0.3f,ay+a*0.1f},{cx,ay+a*0.4f},arrowCol,s*0.08f);
+        break;}
     case EDI_Visible:{ // 眼睛: 上下弧线+瞳孔
         float ew=s*0.55f,eh=s*0.35f;
         // 上弧线 (从左到右弧形)
@@ -378,6 +395,7 @@ static bool iconBtn(EdIcon icon,const char* tip,float size=24.f,bool active=fals
 
 // 前向声明
 static void renderInlinePanels();
+static std::string getToolLayerName();
 
 // ============================================================================
 // 坐标转换: 屏幕→画布 (基于g_viewer图片变换)
@@ -417,10 +435,11 @@ static void renderLeftPanel(){
     }
     float defY=imgT;
 
-    // 工具面板: 高度自适应内容，避免滚动条
+    // 工具面板: 固定宽度，内容超出时出现垂直滚动条
     ImGui::SetNextWindowSize(ImVec2(pw,0),ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSizeConstraints(ImVec2(180,0),ImVec2(300,v.screenH-16));
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_AlwaysAutoResize;
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar;
+    // 注意: 不使用 AlwaysAutoResize — 展开内联面板时宽度不变,内容自适应
     char title[32];snprintf(title,sizeof(title),"##EdLeft");
     if(!ImGui::Begin(title,nullptr,wf)){s_leftPanel.valid=false;ImGui::End();return;}
     updatePanelSnap(title,s_leftPanel,defX,defY);
@@ -588,9 +607,11 @@ static void renderRightPanel(){
     {
         float bw=28;
         ImGui::PushID("topOps");
-        if(iconBtn(EDI_AddLayer,_("添加图层"),bw)){ctx.addLayer(_("图层")+std::to_string(ctx.layers.size()));pushHistorySnapshot();}
+        if(iconBtn(EDI_AddLayer,_("添加图层"),bw)){ctx.addLayer(getToolLayerName());pushHistorySnapshot();}
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_Duplicate,_("复制图层"),bw)){ctx.duplicateLayer(ctx.activeLayerIdx);pushHistorySnapshot();}
+        ImGui::SameLine(0,2);
+        if(iconBtn(EDI_MergeAll,_("全部合并"),bw)){ctx.mergeAllExceptBase();pushHistorySnapshot();}
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();}
         ImGui::SameLine(0,2);
@@ -600,7 +621,7 @@ static void renderRightPanel(){
     ImGui::Separator();
 
     float thumbSize=36;
-    float statusBtnSize=24.f;
+    float statusBtnSize=24.f; // 所有按钮统一尺寸
     ImGuiWindow*lw=ImGui::GetCurrentWindow();
     static int s_dragLayerIdx=-1;
     for(int i=(int)ctx.layers.size()-1;i>=0;i--){
@@ -641,31 +662,37 @@ static void renderRightPanel(){
         // ── 右侧: 名称或编辑按钮 ──
         float remainW=ImGui::GetContentRegionAvail().x;
         if(isSel){
-            // 选中时: 4个矢量图标按钮
-            float iconSz=std::max(statusBtnSize,remainW/4.f-1.f);
+            // 选中时: 4个矢量图标按钮 (与可见性按钮同尺寸 statusBtnSize)
             ImGui::PushID(300+i);
-            if(iconBtn(EDI_LayerUp,_("上移"),iconSz)){ctx.moveLayer(i,i+1);pushHistorySnapshot();}
-            ImGui::SameLine(0,0);
-            if(iconBtn(EDI_LayerDown,_("下移"),iconSz)){ctx.moveLayer(i,i-1);pushHistorySnapshot();}
-            ImGui::SameLine(0,0);
-            if(i>0){if(iconBtn(EDI_MergeDown,_("向下合并"),iconSz)){ctx.mergeDown(i);pushHistorySnapshot();}}
-            ImGui::SameLine(0,0);
-            if(ctx.layers.size()>1){if(iconBtn(EDI_Delete,_("删除"),iconSz)){ctx.deleteLayer(i);pushHistorySnapshot();}}
+            if(iconBtn(EDI_LayerUp,_("上移"),statusBtnSize)){ctx.moveLayer(i,i+1);pushHistorySnapshot();}
+            ImGui::SameLine(0,1);
+            if(iconBtn(EDI_LayerDown,_("下移"),statusBtnSize)){ctx.moveLayer(i,i-1);pushHistorySnapshot();}
+            ImGui::SameLine(0,1);
+            if(i>0){if(iconBtn(EDI_MergeDown,_("向下合并"),statusBtnSize)){ctx.mergeDown(i);pushHistorySnapshot();}}
+            else{ImGui::Dummy(ImVec2(statusBtnSize,statusBtnSize));}
+            ImGui::SameLine(0,1);
+            if(ctx.layers.size()>1){if(iconBtn(EDI_Delete,_("删除"),statusBtnSize)){ctx.deleteLayer(i);pushHistorySnapshot();}}
+            else{ImGui::Dummy(ImVec2(statusBtnSize,statusBtnSize));}
             ImGui::PopID();
         } else {
             // 未选中: 显示图层名称, 点击切换选中
+            // 用Selectable实现可点击+完整tooltip+hover高亮
             const char* nameBuf=layer->name.c_str();
             ImGui::AlignTextToFramePadding();
             ImVec2 textSize=ImGui::CalcTextSize(nameBuf);
             float availTextW=remainW;
             if(textSize.x>availTextW){
+                // 名称太长，截断+tooltip显示完整名称
                 ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+availTextW);
                 ImGui::TextWrapped("%s",nameBuf);
                 ImGui::PopTextWrapPos();
             } else {
                 ImGui::Text("%s",nameBuf);
             }
-            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s\n%s",nameBuf,_("点击设为编辑图层"));
+            if(ImGui::IsItemHovered()){
+                // tooltip显示完整图层名+操作提示
+                ImGui::SetTooltip("%s\n%s",nameBuf,_("点击设为编辑图层"));
+            }
             if(ImGui::IsItemClicked())ctx.activeLayerIdx=i;
         }
         // 绘制选中高亮边框 (覆盖整行)
@@ -711,6 +738,25 @@ static bool isEditTool(Tool t){
     return t==Tool::Brush||t==Tool::Eraser||t==Tool::Fill||t==Tool::Gradient||t==Tool::Text;
 }
 
+// 辅助: 根据当前工具生成图层名称前缀
+static std::string getToolLayerName(){
+    auto&ctx=editorCtx();
+    const char*prefix=_("图层");
+    switch(ctx.currentTool){
+        case Tool::Brush: prefix=_("画笔"); break;
+        case Tool::Eraser: prefix=_("橡皮"); break;
+        case Tool::Fill: prefix=_("填充"); break;
+        case Tool::Gradient: prefix=_("渐变"); break;
+        case Tool::Text: prefix=_("文字"); break;
+        case Tool::Eyedropper: prefix=_("取色"); break;
+        case Tool::SelectMagic: prefix=_("选区"); break;
+        case Tool::Move: prefix=_("移动"); break;
+        case Tool::Hand: prefix=_("平移"); break;
+        default: break;
+    }
+    return std::string(prefix)+std::to_string(ctx.layers.size());
+}
+
 // 自动创建透明图层: 每次编辑操作开始时创建新空透明图层
 // 确保不在0号背景图层上直接编辑，且每次编辑都产生独立图层
 // 编辑结束后由autoMergeNonOverlapping自动合并不重叠的图层
@@ -718,7 +764,7 @@ static Layer* ensureEditLayer(){
     auto&ctx=editorCtx();
     // 当前选中0号背景层 → 创建新图层
     if(ctx.activeLayerIdx==0){
-        return ctx.addLayer(_("图层")+std::to_string(ctx.layers.size()));
+        return ctx.addLayer(getToolLayerName());
     }
     // 当前编辑层有内容 → 创建新空图层 (每次编辑都新开层)
     Layer* cur=ctx.activeLayer();
@@ -728,7 +774,7 @@ static Layer* ensureEditLayer(){
             if(cur->pixels[i]>0){hasContent=true;break;}
         }
         if(hasContent){
-            return ctx.addLayer(_("图层")+std::to_string(ctx.layers.size()));
+            return ctx.addLayer(getToolLayerName());
         }
     }
     // 当前编辑层为空 → 复用
@@ -776,7 +822,8 @@ static void handleCanvasInteraction(){
     int ix=(int)cx,iy=(int)cy;
 
     // 右键: 画选区(拖动) / 弹菜单(单击)
-    // Ctrl+右键=矩形选区, 右键=自由套索(根据曲率自动平滑)
+    // Ctrl+右键=矩形选区, 右键=自由套索(Catmull-Rom贝塞尔曲线平滑)
+    // 复用 curve.cpp 的 Catmull-Rom 样条功能实现平滑选区
     if(rClick&&onImage){s_rmbDrag=true;s_rmbSx=cx;s_rmbSy=cy;s_rmbMoved=false;}
     if(rDown&&s_rmbDrag){
         float ddx=cx-s_rmbSx,ddy=cy-s_rmbSy;
@@ -795,40 +842,42 @@ static void handleCanvasInteraction(){
         s_rmbDrag=false;
         if(s_rmbMoved){
             if(!ctrl&&s_sel.sel&&s_sel.lasso.size()>=6){
-                // 根据曲率自动平滑套索路径:
-                // 1. 用局部曲率(相邻段夹角变化)检测弯折点
-                // 2. 在弯折处保留更多控制点, 平直处稀疏化
-                // 3. 轻度平滑消除手抖
+                // 使用 Catmull-Rom 贝塞尔曲线平滑套索路径
+                // 复用 curve.cpp 的 sampleClosedCurve() 功能
                 auto&lp=s_sel.lasso;
                 int n=(int)lp.size()/2;
-                if(n>=6){
-                    // 计算每个点的曲率(转角)
-                    std::vector<float>curv(n);
+                if(n>=4){
+                    // 1. 将手绘点作为Catmull-Rom锚点
+                    // 2. 自适应降采样: 距离太近的点合并(减少冗余锚点)
+                    std::vector<ImVec2> anchors;
+                    anchors.reserve(n);
+                    float minDist2=16.f; // 最小锚点间距平方(4px)
                     for(int i=0;i<n;i++){
-                        int pa=(i-1+n)%n,pb=(i+1)%n;
-                        float ax=lp[pa*2]-lp[i*2],ay=lp[pa*2+1]-lp[i*2+1];
-                        float bx=lp[pb*2]-lp[i*2],by=lp[pb*2+1]-lp[i*2+1];
-                        float la=std::sqrt(ax*ax+ay*ay),lb=std::sqrt(bx*bx+by*by);
-                        if(la<0.01f||lb<0.01f){curv[i]=0;continue;}
-                        float dot=ax*bx/(la*lb)+by*ay/(la*lb);
-                        curv[i]=std::acos(std::clamp(dot,-1.f,1.f));
-                    }
-                    // 自适应采样: 高曲率保留, 低曲率跳过(但至少每5个点保留1个)
-                    std::vector<float>smoothed;
-                    for(int i=0;i<n;i++){
-                        bool keep=true;
-                        if(curv[i]<0.15f){ // 近似直线, 可能跳过
-                            // 检查前后邻居曲率
-                            int skip=0;
-                            for(int j=1;j<=3;j++){int nb=(i-j+n)%n;if(curv[nb]>0.15f)break;skip++;}
-                            if(skip>=2)keep=false; // 已有2个直点在前方, 跳过此点
+                        ImVec2 pt(lp[i*2],lp[i*2+1]);
+                        if(anchors.empty()||(pt.x-anchors.back().x)*(pt.x-anchors.back().x)+(pt.y-anchors.back().y)*(pt.y-anchors.back().y)>minDist2){
+                            anchors.push_back(pt);
                         }
-                        if(keep){smoothed.push_back(lp[i*2]);smoothed.push_back(lp[i*2+1]);}
                     }
-                    if(smoothed.size()>=6)
-                        selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,smoothed,ctx.selectionFeather);
-                    else
+                    // 确保闭合: 首尾点距离很近时去掉末点
+                    if(anchors.size()>=4){
+                        ImVec2 d=anchors.front()-anchors.back();
+                        if(d.x*d.x+d.y*d.y<minDist2)anchors.pop_back();
+                    }
+                    // 3. Catmull-Rom 采样生成平滑闭合曲线
+                    int segmentsPerArc=8; // 每段弧采样8个点
+                    std::vector<ImVec2> smoothed=sampleClosedCurve(anchors,segmentsPerArc);
+                    // 4. 转换为 selectLasso 需要的 float数组 [x0,y0,x1,y1,...]
+                    if(smoothed.size()>=3){
+                        std::vector<float> smoothFlat;
+                        smoothFlat.reserve(smoothed.size()*2);
+                        for(const auto&pt:smoothed){
+                            smoothFlat.push_back(pt.x);
+                            smoothFlat.push_back(pt.y);
+                        }
+                        selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,smoothFlat,ctx.selectionFeather);
+                    } else {
                         selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);
+                    }
                 } else {
                     selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);
                 }
@@ -1106,7 +1155,9 @@ static void renderInlinePanels(){
         ImGui::Separator();
         if(ImGui::TreeNode(_("画布设置"))){
             auto&ctx2=editorCtx();static int sw=0,sh=0;if(sw==0){sw=ctx2.canvasW;sh=ctx2.canvasH;}
-            ImGui::InputInt(_("宽度"),&sw);ImGui::InputInt(_("高度"),&sh);ImGui::Separator();
+            ImGui::Text("%s",_("宽度"));ImGui::SetNextItemWidth(-1);ImGui::InputInt("##cw",&sw);
+            ImGui::Text("%s",_("高度"));ImGui::SetNextItemWidth(-1);ImGui::InputInt("##ch",&sh);
+            ImGui::Separator();
             const char*ps[]={_("原图"),"1080p","720p","1:1"};int dm[][2]={{ctx2.canvasW,ctx2.canvasH},{1920,1080},{1280,720},{1080,1080}};
             for(int i=0;i<4;i++)if(ImGui::Button(ps[i],ImVec2(-1,0))){sw=dm[i][0];sh=dm[i][1];}
             ImGui::Separator();
@@ -1135,7 +1186,8 @@ static void renderInlinePanels(){
         if(ImGui::TreeNode(_("AI编辑"))){
             ImGui::TextWrapped("%s",_("AI编辑功能需要配置API接口。"));
             ImGui::Separator();static char url[256]="",key[128]="";
-            ImGui::InputText(_("接口"),url,256);ImGui::InputText(_("密钥"),key,128,ImGuiInputTextFlags_Password);
+            ImGui::Text("%s",_("接口"));ImGui::SetNextItemWidth(-1);ImGui::InputText("##aiurl",url,256);
+            ImGui::Text("%s",_("密钥"));ImGui::SetNextItemWidth(-1);ImGui::InputText("##aikey",key,128,ImGuiInputTextFlags_Password);
             if(ImGui::Button(_("自动抠图"),ImVec2(-1,0)))ImGui::OpenPopup("##AI");
             if(ImGui::BeginPopup("##AI")){ImGui::Text("%s",_("开发中..."));ImGui::EndPopup();}
             ImGui::TreePop();
@@ -1173,7 +1225,12 @@ static void handleKeys(){
         if(ImGui::IsKeyPressed(ImGuiKey_O))ctx.currentTool=Tool::SelectEllipse;
         if(ImGui::IsKeyPressed(ImGuiKey_M))ctx.currentTool=Tool::Move;
         if(ImGui::IsKeyPressed(ImGuiKey_H))ctx.currentTool=Tool::Hand;
-        if(ImGui::IsKeyPressed(ImGuiKey_Escape))exitEditor();
+        if(ImGui::IsKeyPressed(ImGuiKey_Escape)){
+            // 有未保存变更时提示保存
+            if(!requestExitEditor()){
+                s_showSaveDialog=true;
+            }
+        }
     }
 }
 
@@ -1264,6 +1321,41 @@ void renderEditorPanels(){
             }
         }
     }
+
+    // 退出保存确认对话框 (需要ImGui窗口上下文)
+    {
+        ImGui::SetNextWindowPos(ImVec2(0,0));
+        ImGui::SetNextWindowSize(ImVec2(0,0));
+        ImGui::Begin("##EdSaveDlgHost",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoSavedSettings);
+        bool isOpen=s_showSaveDialog;
+        if(s_showSaveDialog){
+            ImGui::OpenPopup("##SaveDialog");
+            s_showSaveDialog=false;
+        }
+        if(ImGui::BeginPopupModal("##SaveDialog",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+            ImGui::Text("%s",_("图片已修改，是否保存？"));
+            ImGui::Separator();
+            float bw=80;
+            if(ImGui::Button(_("保存"),ImVec2(bw,0))){
+                editorSave(false);
+                editorCtx().backupDirty=false;
+                ImGui::CloseCurrentPopup();
+                exitEditor();
+            }
+            ImGui::SameLine();
+            if(ImGui::Button(_("不保存"),ImVec2(bw,0))){
+                ImGui::CloseCurrentPopup();
+                exitEditor();
+            }
+            ImGui::SameLine();
+            if(ImGui::Button(_("取消"),ImVec2(bw,0))){
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::End();
+    }
+
     s_frameBuilt=true;
 }
 

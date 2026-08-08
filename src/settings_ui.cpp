@@ -22,6 +22,7 @@
 #include "photo_editor/editor.h"
 #include "photo_editor/editor_paint.h"
 #include "photo_editor/editor_history.h"
+#include "photo_editor/editor_ui.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -935,7 +936,7 @@ void renderContextMenu() {
       if (ImGui::MenuItem(_("全选"), "Ctrl+A")) ectx.selection.selectAll(ectx.canvasW, ectx.canvasH);
       if (ImGui::MenuItem(_("取消选区"), "Ctrl+D")) ectx.selection.clear();
       ImGui::Separator();
-      if (ImGui::MenuItem(_("退出编辑器"), "Esc")) editor::exitEditor();
+      if (ImGui::MenuItem(_("退出编辑器"), "Esc")) { if(!editor::requestExitEditor()) editor::s_showSaveDialog=true; }
       ImGui::EndPopup();
       ImGui::PopStyleVar(2);
       return;

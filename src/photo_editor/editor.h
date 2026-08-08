@@ -143,6 +143,9 @@ struct EditorContext {
     void mergeDown(int idx);
     void moveLayer(int from, int to);
 
+    // 合并除原图(0号层)外的所有可见图层为一个新图层
+    void mergeAllExceptBase();
+
     // 自动合并不重叠图层: 检测顶上两层(非0号)的非透明像素是否完全不重叠,
     // 若是则合并到下方图层。不合并到0号原图层。
     void autoMergeNonOverlapping();
@@ -171,6 +174,13 @@ void updateEditor();
 bool editorFrameBuilt();
 bool editorSave(bool saveAs = false);
 void editorAutoBackup();
+
+// 请求退出编辑器: 有未保存变更时返回false (UI层应弹出保存确认), 无变更直接退出返回true
+bool requestExitEditor();
+// 强制退出 (不检查变更)
+void forceExitEditor();
+// 检查是否有未保存变更
+bool editorHasUnsavedChanges();
 
 // 图层合成 (editor_gpu.cpp 或 editor_paint.cpp 实现)
 uint32_t getCompositeTexture();

@@ -246,6 +246,34 @@ void EditorContext::mergeVisible() {
     markDirty();
 }
 
+void EditorContext::mergeAllExceptBase() {
+    if (layers.size() <= 2) return; // 只有0号背景层+最多1个编辑层，无需合并
+    // 合成1号及以上的所有可见图层到一个新图层
+    std::vector<uint8_t> buf((size_t)canvasW * canvasH * 4, 0);
+    std::vector<std::unique_ptr<Layer>> keep;
+    keep.push_back(std::move(layers[0])); // 保留0号背景层
+
+    // 临时构建只含1号以上图层的列表用于合成
+    std::vector<std::unique_ptr<Layer>> above;
+    for (size_t i = 1; i < layers.size(); i++) {
+        if (layers[i]) above.push_back(std::move(layers[i]));
+    }
+    layers.clear();
+    if (above.empty()) {
+        layers = std::move(keep);
+        return;
+    }
+    compositeLayers(above, canvasW, canvasH, buf.data());
+    auto l = std::make_unique<Layer>(_("合并"), canvasW, canvasH);
+    std::memcpy(l->pixels.data(), buf.data(), buf.size());
+    l->texDirty = true;
+
+    layers = std::move(keep);
+    layers.push_back(std::move(l));
+    activeLayerIdx = 1;
+    markDirty();
+}
+
 void EditorContext::mergeDown(int idx) {
     if (idx <= 0 || idx >= (int)layers.size()) return;
     Layer* top = layers[idx].get();
@@ -480,7 +508,22 @@ void exitEditor() {
     if (s_compositeTex && render::g_backend) render::g_backend->destroyTexture(s_compositeTex);
     s_compositeTex = 0;
     ctx.active = false;
+    ctx.backupDirty = false;
     dbgPrint("[editor] exited\n");
+}
+
+void forceExitEditor() {
+    exitEditor();
+}
+
+bool editorHasUnsavedChanges() {
+    return g_ctx.active && g_ctx.backupDirty;
+}
+
+bool requestExitEditor() {
+    if (editorHasUnsavedChanges()) return false;
+    exitEditor();
+    return true;
 }
 
 bool isEditorActive() { return g_ctx.active; }
