@@ -438,6 +438,7 @@ add_executable(fcc WIN32
     src/photo_editor/editor_tools.cpp
     src/photo_editor/editor_ui.cpp
     src/photo_editor/editor_3d.cpp
+    src/photo_editor/editor_auto_test.cpp
 )
 
 if(WIN32)

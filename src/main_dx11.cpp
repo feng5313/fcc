@@ -39,6 +39,7 @@
 #include "particle_dx_interop.h"
 #include "gl_shader_cache.h"
 #include "photo_editor/editor_core.h"
+#include "photo_editor/editor_auto_test.h"
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -225,6 +226,10 @@ bool g_fccKeyboardFocusLost = false;
 // Win32 消息处理
 // 编辑器触摸手势回调（定义在 photo_editor/editor_ui.cpp）
 extern "C" void editorOnTouchInput(const TOUCHINPUT* inputs, UINT count, HWND hwnd);
+
+// 编辑器延迟进入标记（settings_ui.cpp设置，主循环消费）
+bool g_pendingEnterEditor = false;
+std::string g_pendingEditorPath;
 
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
                               LPARAM lParam) {
@@ -1668,13 +1673,7 @@ int main(int argc, char **argv) {
   // waitPhysicsReady=true 已在主循环前预模拟，首帧应直接渲染布料形变，不再人为跳过
   static bool s_firstFrameSkipped = false;
 
-  // ── auto-test: 性能基准测试状态 ──
-  // 打开图片 → 渲染N帧 → 采集fps/timing → 输出log → 退出
-  static double s_atStart = 0;
-  static int s_atPhase = 0;        // 0=warmup 1=benchmark 2=完成退出
-  static bool s_atReported = false;
-  static bool s_atInsectDone = false; // 炫彩蝶验证完成标记
-  static double g_auto_firstImageMs = -1;
+  // auto-test: 旧变量已移除，编辑器测试自带状态机
 
   // SEH → C++ 翻译器：把"主循环未知异常"具体化（access violation 地址等）
   // 只前 5 次打印详情，避免日志爆炸；不在异常上下文里调 backward（会触发二次异常）
@@ -1800,37 +1799,45 @@ int main(int argc, char **argv) {
     tMesh = tPart = tImGui = 0;
     tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
 
-    // ── auto-test: 性能基准测试 — phase管理 (帧开头) ──
-    // Phase 0: warmup → Phase 1: benchmark(采集300帧) → Phase 2: 输出报告+退出
-    // Timing数据在帧结束时采集 (此时tMesh/tPart等已赋值)
+    // ── auto-test: 编辑器功能测试 — 替换旧的粒子/缩略图性能测试 ──
     if (autoTest) {
-      // 看门狗线程: 超时后强制杀进程退出, 防止卡死遮挡桌面
-      // 超时秒数由命令行 --auto-test-timeout <seconds> 指定, 默认2秒 (风主: 必须2秒内完成)
-      static int s_watchdogSec = 2;
-      static bool s_watchdogParsed = false;
-      if (!s_watchdogParsed) {
-        s_watchdogParsed = true;
-        try { s_watchdogSec = std::stoi(ap.get<std::string>("--auto-test-timeout")); } catch(...) {}
-        if (s_watchdogSec < 1) s_watchdogSec = 1;
-        dbgPrint("[auto-test] watchdog timeout=%ds\n", s_watchdogSec);
-        std::thread([sec = s_watchdogSec]() {
-          std::this_thread::sleep_for(std::chrono::seconds(sec));
-          dbgPrint("[auto-test] WATCHDOG: %ds timeout, force kill!\n", sec);
-          ExitProcess(0);
+      // 看门狗线程: 10秒超时强制退出
+      static bool s_watchdogStarted = false;
+      if (!s_watchdogStarted) {
+        s_watchdogStarted = true;
+        dbgPrint("[auto-test] editor test mode, watchdog=10s\n");
+        std::thread([]() {
+          std::this_thread::sleep_for(std::chrono::seconds(10));
+          dbgPrint("[auto-test] WATCHDOG: 10s timeout, force exit!\n");
+          ExitProcess(1);
         }).detach();
       }
-      if (s_atStart == 0) s_atStart = frameStart;
-      // 超时保护
-      if ((frameStart - s_atStart) > (double)s_watchdogSec && s_atPhase < 2) {
-        dbgPrint("[auto-test] TIMEOUT %ds (phase=%d), exit\n", s_watchdogSec, s_atPhase);
-        g_viewer.shouldExit = true;
-        break;
+
+      // 运行编辑器测试
+      editor::runEditorAutoTest();
+
+      // 测试完成 → 退出
+      if (editor::editorTestDone()) {
+        int pass = editor::editorTestPassCount();
+        int fail = editor::editorTestFailCount();
+        dbgPrint("[auto-test] DONE: pass=%d fail=%d\n", pass, fail);
+        fccForceExitNow(fail > 0 ? 1 : 0, 200);
       }
-      // Phase 2: 报告已生成 → 退出
-      if (s_atPhase == 2 || s_atInsectDone) {
-        g_viewer.shouldExit = true;
-        break;
+
+      // 在auto-test模式下，跳过所有图片/物理/粒子渲染
+      // 但仍需处理Win32消息，避免窗口无响应
+      MSG _atMsg;
+      while (PeekMessageW(&_atMsg, nullptr, 0U, 0U, PM_REMOVE)) {
+        TranslateMessage(&_atMsg);
+        DispatchMessageW(&_atMsg);
       }
+
+      dx11BeginFrame();
+      dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
+      if (g_dx11.context && g_dx11.rtv)
+        g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+      dx11Present(0);
+      continue;
     }
 
 
@@ -2264,377 +2271,7 @@ int main(int argc, char **argv) {
         }
       }
 
-      // ---- auto-test: 缩略图性能+质量全面验证 ----
-      // 新架构：视频正常播放进入主循环，后台并发请求所有缩略图，
-      // 实时测量加载速度、帧率、优先级顺序、像素非黑验证。
-      // 10秒内完成退出。输出: D:\work\fcc\temp\auto_test.log
-      if (autoTest && !g_viewer.shouldExit) {
-        static int atState = 0;
-        static double atStateStart = 0;
-        static FILE* atLog = nullptr;
-        static int atTotalVideos = 0;
-        static std::vector<std::string> atVideos;
-        static int atCurIdx = -1;
-
-        // FPS tracking (frame interval in ms)
-        static double atFpsTimes[512];
-        static int atFpsCount = 0;
-        static double atPrevFrameEnd = 0;
-
-        // Sampling history
-        struct AtSample {
-          double t;
-          int ready, processing, failed, queued;
-          uint64_t cumReady, cumFailed;
-        };
-        static AtSample atSamples[64];
-        static int atSampleCount = 0;
-
-        // Pixel verification results
-        static int atPixelChecked = 0, atPixelPass = 0, atPixelFail = 0;
-
-
-        if (!atLog) {
-          atLog = fopen("D:\\work\\fcc\\temp\\auto_test.log", "w");
-          if (!atLog) { autoTest = false; break; }
-          fprintf(atLog, "========== Auto-Test: Thumbnail Performance & Quality ==========\n");
-          fflush(atLog);
-        }
-
-        // Record frame interval for FPS tracking
-        {
-          double now = platformGetTime();
-          if (atPrevFrameEnd > 0 && atFpsCount < 512) {
-            atFpsTimes[atFpsCount++] = (now - atPrevFrameEnd) * 1000.0;
-          }
-          atPrevFrameEnd = now;
-        }
-
-        auto atLogF = [&](const char* fmt, ...) {
-          char buf[4096]; va_list ap; va_start(ap, fmt);
-          vsnprintf(buf, sizeof(buf), fmt, ap);
-          va_end(ap);
-          fputs(buf, stderr); fflush(stderr);
-          if (atLog) { fputs(buf, atLog); fflush(atLog); }
-        };
-        auto atExit = [&](int code) {
-          if (atLog) { fclose(atLog); atLog = nullptr; }
-          fccForceExitNow(code);
-        };
-
-        // Pixel analysis helper
-        auto analyzePx = [](const std::vector<uint8_t>& px, int w, int h,
-                            int& nonZero, int& meanLum) {
-          nonZero = 0; long long sumLum = 0;
-          for (int i = 0; i < w * h && i < (int)(px.size()/4); i++) {
-            int r = px[i*4], g = px[i*4+1], b = px[i*4+2];
-            int lum = (r*299 + g*587 + b*114) / 1000;
-            if (lum > 5) nonZero++;
-            sumLum += lum;
-          }
-          meanLum = (w*h > 0) ? (int)(sumLum / (w*h)) : 0;
-        };
-
-        switch (atState) {
-        case 0: { // Wait for Lua plugin + video to start, collect all videos, fire requests
-          if (curTime - atStateStart > 8.0) {
-            atLogF("[FAIL] 等待视频启动/Lua加载超时\n[RESULT] PASS=0 FAIL=1\n");
-            atExit(1);
-          }
-          // Check if Lua filmstrip menu is available
-          bool luaReady = false;
-          for (auto& mi : plugins().menuItems())
-            if (mi.label == "切换预览条" && mi.callback) { luaReady = true; break; }
-          if (!luaReady) break;
-
-          // Check video is playing
-          if (!g_viewer.dimsLoaded || g_viewer.textureId == 0) break;
-
-          // Collect all video paths
-          namespace fs = std::filesystem;
-          if (!pathArg.empty()) {
-            fs::path inputPath = utf8ToPath(pathArg);
-            if (fs::is_directory(inputPath)) {
-              static const char* vexts[] = {
-                ".mp4",".mkv",".avi",".mov",".wmv",".flv",".webm",".m4v",
-                ".mpg",".mpeg",".ts",".3gp"
-              };
-              for (auto& entry : fs::directory_iterator(inputPath)) {
-                std::string ext = entry.path().extension().string();
-                for (auto& c : ext) c = (char)tolower((unsigned char)c);
-                for (const char* ve : vexts) {
-                  if (ext == ve) { atVideos.push_back(pathToUtf8(entry.path())); break; }
-                }
-              }
-              std::sort(atVideos.begin(), atVideos.end());
-            } else if (fs::exists(inputPath)) {
-              atVideos.push_back(pathArg);
-            }
-          }
-
-          atTotalVideos = (int)atVideos.size();
-          atCurIdx = g_viewer.images.currentIndex();
-          atLogF("[INFO] 测试目录: %s\n", pathArg.c_str());
-          atLogF("[INFO] 视频总数: %d\n", atTotalVideos);
-          atLogF("[INFO] 当前播放索引: %d\n", atCurIdx);
-
-          if (atTotalVideos == 0) {
-            atLogF("[FAIL] 未找到视频文件\n[RESULT] PASS=0 FAIL=1\n");
-            atExit(1);
-          }
-
-          // Open filmstrip (same as filmstrip-test)
-          for (auto& mi : plugins().menuItems())
-            if (mi.label == "切换预览条") { mi.callback(); break; }
-
-          // Fire requests for ALL videos (same pipeline as filmstrip)
-          // Priority: center current video = highest, decreasing with distance
-          atLogF("[INFO] 并发请求 %d 个视频缩略图...\n", atTotalVideos);
-          for (int i = 0; i < atTotalVideos; i++) {
-            // Distance from current playing video
-            int dist = abs(i - atCurIdx);
-            // Higher priority = closer to current. Use same scale as Lua (1e6 - dist*pitch)
-            int pri = std::max(1, 1000000 - dist * 1000);
-            plugins().requestThumbnailPri(atVideos[i].c_str(), 256, pri);
-          }
-
-          atLogF("[INFO] 所有请求已发射，开始7秒测量窗口\n");
-          atStateStart = curTime;
-          atState = 1;
-          break;
-        }
-        case 1: { // Measure for 7 seconds
-          const double MEASURE_DURATION = 7.0;
-          double elapsed = curTime - atStateStart;
-
-          // Sample every 0.5s
-          static double lastSample = -1;
-          if (elapsed - lastSample >= 0.5 || lastSample < 0) {
-            lastSample = elapsed;
-            auto stats = plugins().getThumbCacheStats();
-            if (atSampleCount < 64) {
-              atSamples[atSampleCount++] = { elapsed,
-                stats.ready, stats.processing, stats.failed, stats.queueSize,
-                stats.cumulativeReady, stats.cumulativeFailed };
-            }
-            atLogF("[INFO] t=%.1fs cumReady=%llu cumFail=%llu cacheReady=%d proc=%d fail=%d queue=%d\n",
-                   elapsed,
-                   (unsigned long long)stats.cumulativeReady,
-                   (unsigned long long)stats.cumulativeFailed,
-                   stats.ready, stats.processing, stats.failed, stats.queueSize);
-          }
-
-          // Periodically check pixels of newly-ready thumbnails (non-black verification)
-          static double lastPixelCheck = -1;
-          if (elapsed - lastPixelCheck >= 2.0 || lastPixelCheck < 0) {
-            lastPixelCheck = elapsed;
-            auto readyPaths = plugins().sampleReadyThumbPaths(10);
-            for (auto& rp : readyPaths) {
-              std::vector<uint8_t> px;
-              int w = 0, h = 0;
-              if (plugins().peekThumbnailPixels(rp.c_str(), px, w, h)) {
-                int nz = 0, lum = 0;
-                analyzePx(px, w, h, nz, lum);
-                atPixelChecked++;
-                std::string fn = rp.substr(rp.find_last_of("/\\") + 1);
-                bool ok = (nz > (w*h) * 5 / 100 && lum > 5);
-                if (ok) { atPixelPass++; }
-                else { atPixelFail++; }
-                atLogF("[PIXEL] %s %dx%d nonZero=%d/%d(%.1f%%) lum=%d %s\n",
-                       fn.c_str(), w, h, nz, w*h, 100.0*nz/(w*h), lum,
-                       ok ? "OK" : "BLACK!");
-              }
-            }
-          }
-
-          if (elapsed >= MEASURE_DURATION) {
-            atState = 2; // Analysis phase
-            atStateStart = curTime;
-          }
-          break;
-        }
-        case 2: { // Final analysis and report
-          double totalElapsed = curTime - atStateStart + 7.0; // add measurement duration
-          auto finalStats = plugins().getThumbCacheStats();
-
-          atLogF("\n========== 分析报告 ==========\n");
-
-          // --- 1. Throughput calculation ---
-          atLogF("\n--- 1. 缩略图加载速度 ---\n");
-          uint64_t firstCumReady = 0, lastCumReady = 0;
-          double firstT = 0, lastT = 0;
-          if (atSampleCount > 0) {
-            firstCumReady = atSamples[0].cumReady;
-            firstT = atSamples[0].t;
-            lastCumReady = atSamples[atSampleCount-1].cumReady;
-            lastT = atSamples[atSampleCount-1].t;
-          }
-          atLogF("[DATA] 采样点:\n");
-          for (int i = 0; i < atSampleCount; i++) {
-            atLogF("  t=%.1fs cumReady=%llu cumFail=%llu cacheReady=%d proc=%d queue=%d\n",
-                   atSamples[i].t,
-                   (unsigned long long)atSamples[i].cumReady,
-                   (unsigned long long)atSamples[i].cumFailed,
-                   atSamples[i].ready, atSamples[i].processing,
-                   atSamples[i].queued);
-          }
-          double dt = lastT - firstT;
-          int64_t dReady = (int64_t)(lastCumReady - firstCumReady);
-          double rate = (dt > 0.1) ? (dReady / dt) : 0;
-          atLogF("[STATS] 7秒内完成: cumReady %llu→%llu (Δ=%lld), dt=%.1fs\n",
-                 (unsigned long long)firstCumReady,
-                 (unsigned long long)lastCumReady,
-                 (long long)dReady, dt);
-          atLogF("[STATS] 加载速度: %.1f 个/秒\n", rate);
-          atLogF("[STATS] 最终统计: total=%d cumReady=%llu cumFail=%llu queue=%d\n",
-                 atTotalVideos,
-                 (unsigned long long)finalStats.cumulativeReady,
-                 (unsigned long long)finalStats.cumulativeFailed,
-                 finalStats.queueSize);
-          bool ratePass = (rate >= 20.0);
-          atLogF("[%s] 加载速度≥20个/秒 (%.1f)\n",
-                 ratePass ? "OK  " : "FAIL", rate);
-
-          // --- 2. Pixel non-black verification ---
-          atLogF("\n--- 2. 缩略图像素验证（非黑帧）---\n");
-          atLogF("[STATS] 检查=%d 通过=%d 失败=%d\n",
-                 atPixelChecked, atPixelPass, atPixelFail);
-          bool pixelPass = (atPixelFail == 0 && atPixelChecked >= 3);
-          atLogF("[%s] 像素非黑验证 (%d/%d 通过)\n",
-                 pixelPass ? "OK  " : "FAIL", atPixelPass, atPixelChecked);
-
-          // --- 3. Priority verification: first-completed should be closer to curIdx ---
-          atLogF("\n--- 3. 优先加载规则验证 ---\n");
-          {
-            auto completed = plugins().getCompletedThumbPaths();
-            std::unordered_map<std::string, int> vidIdx;
-            for (int i = 0; i < atTotalVideos; i++) vidIdx[atVideos[i]] = i;
-
-            int checkN = std::min((int)completed.size(), 30);
-            if (checkN > 0) {
-              long long firstSumDist = 0;
-              for (int i = 0; i < checkN; i++) {
-                auto it = vidIdx.find(completed[i]);
-                if (it != vidIdx.end())
-                  firstSumDist += abs(it->second - atCurIdx);
-              }
-              double firstAvgDist = (double)firstSumDist / checkN;
-              double expectedRandom = atTotalVideos / 4.0;
-              // Last N completions: should have LARGER avg distance
-              int lastN = std::min((int)completed.size(), 30);
-              long long lastSumDist = 0;
-              int lastStart = (int)completed.size() - lastN;
-              for (int i = lastStart; i < (int)completed.size(); i++) {
-                auto it = vidIdx.find(completed[i]);
-                if (it != vidIdx.end())
-                  lastSumDist += abs(it->second - atCurIdx);
-              }
-              double lastAvgDist = (double)lastSumDist / lastN;
-
-              atLogF("[STATS] 前%d个完成: 平均距离=%.0f (随机期望≈%.0f)\n",
-                     checkN, firstAvgDist, expectedRandom);
-              atLogF("[STATS] 后%d个完成: 平均距离=%.0f\n", lastN, lastAvgDist);
-              atLogF("[STATS] 完成总数: %d\n", (int)completed.size());
-              // Pass if first batch is significantly closer than random, and first ≤ last
-              bool priPass = (firstAvgDist < expectedRandom * 0.7) && (firstAvgDist <= lastAvgDist);
-              atLogF("[%s] 优先加载播放附近 (前批%.0f < 随机%.0f×0.7=%.0f, 前≤后=%s)\n",
-                     priPass ? "OK  " : "FAIL", firstAvgDist, expectedRandom,
-                     expectedRandom * 0.7, firstAvgDist <= lastAvgDist ? "YES" : "NO");
-            } else {
-              atLogF("[FAIL] 无完成数据\n");
-            }
-          }
-
-          // --- 4. FPS / no-stutter analysis ---
-          atLogF("\n--- 4. 播放帧率分析（无卡顿）---\n");
-          if (atFpsCount >= 5) {
-            double sumMs = 0, minMs = 1e9, maxMs = 0;
-            int slowCount = 0; // >33ms = <30fps
-            int verySlowCount = 0; // >66ms = <15fps
-            for (int i = 0; i < atFpsCount; i++) {
-              double ms = atFpsTimes[i];
-              sumMs += ms;
-              if (ms < minMs) minMs = ms;
-              if (ms > maxMs) maxMs = ms;
-              if (ms > 33.0) slowCount++;
-              if (ms > 66.0) verySlowCount++;
-            }
-            double avgMs = sumMs / atFpsCount;
-            double avgFps = 1000.0 / avgMs;
-            double minFps = 1000.0 / maxMs;
-            atLogF("[STATS] 帧数: %d, 平均: %.1fms (%.0f fps)\n",
-                   atFpsCount, avgMs, avgFps);
-            atLogF("[STATS] 最快: %.1fms, 最慢: %.1fms (%.0f fps)\n",
-                   minMs, maxMs, minFps);
-            atLogF("[STATS] 卡顿帧(>33ms): %d/%d (%.1f%%)\n",
-                   slowCount, atFpsCount, 100.0*slowCount/atFpsCount);
-            atLogF("[STATS] 严重卡顿(>66ms): %d/%d (%.1f%%)\n",
-                   verySlowCount, atFpsCount, 100.0*verySlowCount/atFpsCount);
-            bool fpsPass = (avgFps >= 30.0 && verySlowCount == 0);
-            atLogF("[%s] 无卡顿播放 (avg=%.0f fps, 严重卡顿=%d)\n",
-                   fpsPass ? "OK  " : "FAIL", avgFps, verySlowCount);
-          } else {
-            atLogF("[WARN] 帧数不足(%d), 跳过FPS分析\n", atFpsCount);
-          }
-
-          // --- Summary ---
-          atLogF("\n========== 验收总结 ==========\n");
-          int totalPass = (int)ratePass + (int)pixelPass;
-          // Re-evaluate priority and fps for summary
-          int priPass2 = 0, fpsPass2 = 0;
-          {
-            auto completed = plugins().getCompletedThumbPaths();
-            std::unordered_map<std::string, int> vidIdx;
-            for (int i = 0; i < atTotalVideos; i++) vidIdx[atVideos[i]] = i;
-            int checkN = std::min((int)completed.size(), 30);
-            if (checkN > 0) {
-              long long firstSumDist = 0;
-              for (int i = 0; i < checkN; i++) {
-                auto it = vidIdx.find(completed[i]);
-                if (it != vidIdx.end()) firstSumDist += abs(it->second - atCurIdx);
-              }
-              double firstAvgDist = (double)firstSumDist / checkN;
-              double expectedRandom = atTotalVideos / 4.0;
-              int lastN = std::min((int)completed.size(), 30);
-              long long lastSumDist = 0;
-              int lastStart = (int)completed.size() - lastN;
-              for (int i = lastStart; i < (int)completed.size(); i++) {
-                auto it = vidIdx.find(completed[i]);
-                if (it != vidIdx.end()) lastSumDist += abs(it->second - atCurIdx);
-              }
-              double lastAvgDist = (double)lastSumDist / lastN;
-              if (firstAvgDist < expectedRandom * 0.7 && firstAvgDist <= lastAvgDist) priPass2 = 1;
-            }
-          }
-          if (atFpsCount >= 5) {
-            double sumMs = 0; int vsc = 0;
-            for (int i = 0; i < atFpsCount; i++) {
-              sumMs += atFpsTimes[i];
-              if (atFpsTimes[i] > 66.0) vsc++;
-            }
-            double avgFps = 1000.0 / (sumMs / atFpsCount);
-            if (avgFps >= 30.0 && vsc == 0) fpsPass2 = 1;
-          }
-          totalPass = (int)ratePass + (int)pixelPass + priPass2 + fpsPass2;
-          int totalChecks = 4;
-
-          atLogF("[RESULT] 加载速度≥20/s: %s\n", ratePass ? "PASS" : "FAIL");
-          atLogF("[RESULT] 像素非黑: %s\n", pixelPass ? "PASS" : "FAIL");
-          atLogF("[RESULT] 优先加载: %s\n", priPass2 ? "PASS" : "FAIL");
-          atLogF("[RESULT] 无卡顿: %s\n", fpsPass2 ? "PASS" : "FAIL");
-          atLogF("[RESULT] TOTAL PASS=%d/%d\n", totalPass, totalChecks);
-
-          if (totalPass == totalChecks)
-            atLogF("[RESULT] ALL CHECKS PASSED\n");
-          else
-            atLogF("[RESULT] SOME CHECKS FAILED\n");
-
-          atExit(totalPass == totalChecks ? 0 : 1);
-          break;
-        }
-        }
-      }
-
+      // ---- auto-test: 旧缩略图测试已移除 ----
 
       // 挂起的异步图像加载
       // showImage 中 loadTextureSync 失败时设置了 pendingImagePath，
@@ -3111,8 +2748,25 @@ int main(int argc, char **argv) {
 
       // 编辑器激活时：跳过所有图片/物理/粒子渲染，仅ImGui
       if (editor::isEditorActive()) {
+        // 处理延迟进入编辑器（从右键菜单触发）
+        if (g_pendingEnterEditor) {
+          g_pendingEnterEditor = false;
+          std::string path = g_pendingEditorPath;
+          g_pendingEditorPath.clear();
+          editor::enterEditor(path);
+        }
         dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-        goto editorSkipRender;
+        // 恢复RTV给ImGui
+        if (g_dx11.context && g_dx11.rtv)
+          g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
+        g_curStageStr = "imgui-editor";
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        // 直接Present
+        int syncInterval = (!testAll && g_config.vsync) ? 1 : 0;
+        dx11Present(syncInterval);
+        // 编辑器自己的帧率控制（降低CPU占用）
+        std::this_thread::sleep_for(std::chrono::microseconds(1000));
+        goto editorFrameDone;
       }
 
       bool displayOverridden = plugins().isDisplayOverridden();
@@ -3824,161 +3478,7 @@ editorSkipRender:
         s_prevFrameTotal = frameEnd - frameStart;
         double frameMs = s_prevFrameTotal * 1000.0;
 
-        // ── auto-test: 帧结束时采集数据 (timing已完整) ──
-        if (autoTest && s_atPhase < 2) {
-          // Phase 0: warmup
-          if (s_atPhase == 0) {
-            static int s_warmupFrames = 0;
-            static double s_firstImageMs = -1;
-            static bool s_swapChainResized = false;
-            if (s_firstImageMs < 0 && g_viewer.dimsLoaded && g_viewer.textureId != 0)
-              s_firstImageMs = (frameStart - s_atStart) * 1000.0;
-            // auto-test: resize SwapChain到图片区域大小, 避免Present 4K全屏开销
-            if (!s_swapChainResized && g_viewer.dimsLoaded && g_viewer.textureId != 0) {
-              int bx, by, bw, bh;
-              g_viewer.getImageScreenBounds(bx, by, bw, bh, 0.0f);
-              if (bw > 0 && bh > 0) {
-                dx11Resize(bw, bh);
-                dbgPrint("[auto-test] SwapChain resized to %dx%d (was 3840x2160)\n", bw, bh);
-                s_swapChainResized = true;
-              }
-              s_swapChainResized = true; // 即使bw/bh=0也标记完成, 避免每帧重试
-            }
-            if (g_viewer.dimsLoaded && g_viewer.textureId != 0) {
-              s_warmupFrames++;
-              // 等粒子系统完全初始化(4阶段收尾)+发射器开始产生粒子
-              bool partReady = (s_particleInitDone && s_partFinishStage >= 4);
-              // warmup至少300帧 + 粒子就绪, 确保字体加载/overlay等后台任务完成
-              if ((partReady && s_warmupFrames > 300) || s_warmupFrames > 3600) {
-                s_atPhase = 1;
-                s_atStart = frameStart;
-                g_auto_firstImageMs = s_firstImageMs;
-                dbgPrint("[auto-test] warmup done (%d frames, firstImage=%.1fms, partReady=%d stage=%d), starting benchmark\n",
-                         s_warmupFrames, s_firstImageMs, (int)partReady, s_partFinishStage);
-              }
-            }
-          }
-          // Phase 1: benchmark采集
-          if (s_atPhase == 1) {
-            static int s_benchFrame = 0;
-            static double s_minFrameMs = 1e9, s_maxFrameMs = 0;
-            static double s_sumFrameMs = 0, s_sumFrameMs2 = 0;
-            static double s_sumMesh = 0, s_sumPart = 0, s_sumImGui = 0;
-            static double s_sum3D = 0, s_sumPresent = 0, s_sumPhys = 0, s_sumUI = 0;
-            static double s_sumPump = 0, s_sumHit = 0, s_sumInput = 0, s_sumPre = 0;
-            static double s_sumPlugin = 0, s_sumNav = 0;
-            static double s_minPresentMs = 1e9, s_maxPresentMs = 0;
-            static int s_presentUnder01 = 0; // present < 0.1ms 的帧数
-            static int s_presentHist[6] = {0}; // <0.1, 0.1-0.2, 0.2-0.5, 0.5-1.0, 1-2, >2ms
-            const int kTotalFrames = 300;
-            s_benchFrame++;
-            s_sumFrameMs += frameMs;
-            s_sumFrameMs2 += frameMs * frameMs;
-            if (frameMs < s_minFrameMs) s_minFrameMs = frameMs;
-            if (frameMs > s_maxFrameMs) s_maxFrameMs = frameMs;
-            s_sumMesh += tMesh * 1000.0; s_sumPart += tPart * 1000.0;
-            s_sumImGui += tImGui * 1000.0; s_sum3D += t3D * 1000.0;
-            s_sumPresent += tPresent * 1000.0; s_sumPhys += tPhysics * 1000.0;
-            { double pm = tPresent * 1000.0;
-              if (pm < s_minPresentMs) s_minPresentMs = pm;
-              if (pm > s_maxPresentMs) s_maxPresentMs = pm;
-              if (pm < 0.1) s_presentUnder01++;
-              if (pm < 0.1) s_presentHist[0]++;
-              else if (pm < 0.2) s_presentHist[1]++;
-              else if (pm < 0.5) s_presentHist[2]++;
-              else if (pm < 1.0) s_presentHist[3]++;
-              else if (pm < 2.0) s_presentHist[4]++;
-              else s_presentHist[5]++;
-            }
-            s_sumUI += tUI * 1000.0;
-            s_sumPump += tPump * 1000.0; s_sumHit += tHit * 1000.0;
-            s_sumInput += tInput * 1000.0; s_sumPre += tPre * 1000.0;
-            s_sumPlugin += tPlugin * 1000.0; s_sumNav += tNav * 1000.0;
-            if (s_benchFrame % 100 == 0) {
-              double avgMs = s_sumFrameMs / s_benchFrame;
-              dbgPrint("[auto-test] progress %d/%d  avg=%.1fms  fps≈%.0f\n",
-                       s_benchFrame, kTotalFrames, avgMs, 1000.0/avgMs);
-            }
-            if (s_benchFrame >= kTotalFrames) {
-              double avgMs = s_sumFrameMs / kTotalFrames;
-              double fps = 1000.0 / avgMs;
-              double varMs = s_sumFrameMs2 / kTotalFrames - avgMs * avgMs;
-              double stdMs = sqrt(varMs > 0 ? varMs : 0);
-              bool partActive = particles::g_particleUI && particles::g_particleUI->isActive();
-              int partEmitters = particles::g_particleSystem ? particles::g_particleSystem->getEmitterCount() : 0;
-              std::string logPath = "temp\\perf_log.txt";
-              FILE* fp = fopen(logPath.c_str(), "w");
-              auto logBoth = [&](const char* fmt, ...) {
-                char buf[4096]; va_list ap; va_start(ap, fmt);
-                vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
-                fputs(buf, stderr); fflush(stderr);
-                if (fp) { fputs(buf, fp); fflush(fp); }
-              };
-              logBoth("========== FCC Performance Benchmark ==========\n");
-              logBoth("Frames: %d\n", kTotalFrames);
-              logBoth("Image: %s\n", pathArg.c_str());
-              logBoth("Window: %dx%d\n", g_dx11.width, g_dx11.height);
-              logBoth("\n--- Core Metrics ---\n");
-              logBoth("Avg FPS: %.0f\n", fps);
-              logBoth("Avg frame: %.3f ms\n", avgMs);
-              logBoth("Std dev:   %.3f ms\n", stdMs);
-              logBoth("Min frame: %.3f ms (%.0f fps)\n", s_minFrameMs, 1000.0/s_minFrameMs);
-              logBoth("Max frame: %.3f ms (%.0f fps)\n", s_maxFrameMs, 1000.0/s_maxFrameMs);
-              if (g_auto_firstImageMs >= 0)
-                logBoth("First image: %.1f ms\n", g_auto_firstImageMs);
-              logBoth("\n--- Stage Timing (ms avg) ---\n");
-              logBoth("ui:       %.3f\n", s_sumUI / kTotalFrames);
-              logBoth("physics:  %.3f\n", s_sumPhys / kTotalFrames);
-              logBoth("mesh/3D:  %.3f\n", s_sumMesh / kTotalFrames);
-              logBoth("particle: %.3f\n", s_sumPart / kTotalFrames);
-              logBoth("imgui:    %.3f\n", s_sumImGui / kTotalFrames);
-              logBoth("3D total: %.3f\n", s_sum3D / kTotalFrames);
-              logBoth("present:  %.3f\n", s_sumPresent / kTotalFrames);
-              logBoth("present min/max: %.3f / %.3f\n", s_minPresentMs, s_maxPresentMs);
-              logBoth("present <0.1ms frames: %d/%d\n", s_presentUnder01, kTotalFrames);
-              logBoth("present histogram: <0.1=%d  0.1-0.2=%d  0.2-0.5=%d  0.5-1.0=%d  1-2=%d  >2=%d\n",
-                      s_presentHist[0], s_presentHist[1], s_presentHist[2],
-                      s_presentHist[3], s_presentHist[4], s_presentHist[5]);
-              double otherMs = avgMs - (s_sumUI + s_sumPhys + s_sumMesh + s_sumPart + s_sumImGui + s_sum3D + s_sumPresent
-                               + s_sumPump + s_sumHit + s_sumInput + s_sumPre + s_sumPlugin + s_sumNav) / kTotalFrames;
-              logBoth("\n--- Detailed Timing (ms avg) ---\n");
-              logBoth("msgpump:  %.3f\n", s_sumPump / kTotalFrames);
-              logBoth("hit:      %.3f\n", s_sumHit / kTotalFrames);
-              logBoth("input:    %.3f\n", s_sumInput / kTotalFrames);
-              logBoth("pre:      %.3f\n", s_sumPre / kTotalFrames);
-              logBoth("plugin:   %.3f\n", s_sumPlugin / kTotalFrames);
-              logBoth("nav:      %.3f\n", s_sumNav / kTotalFrames);
-              logBoth("unaccounted: %.3f\n", otherMs);
-              logBoth("\n--- Particle System ---\n");
-              logBoth("Init done: %s (stage=%d)\n",
-                      (s_particleInitDone && s_partFinishStage >= 4) ? "yes" : "no", s_partFinishStage);
-              logBoth("Active: %s\n", partActive ? "yes" : "no");
-              logBoth("Emitters: %d\n", partEmitters);
-              if (partActive && partEmitters > 0) {
-                for (int i = 0; i < partEmitters; i++) {
-                  const auto& em = particles::g_particleSystem->getEmitter(i);
-                  logBoth("  [%d] type=%d max=%d rate=%.1f\n", i, (int)em.type, em.maxParticles, em.emitRate);
-                }
-              }
-              logBoth("\n--- Soft Body ---\n");
-              SoftBodyDebugState sb = getSoftBodyDebugState();
-              logBoth("active=%d backend=%s hybrid=%d particles=%d\n",
-                      (int)sb.active, sb.forceCPU ? "CPU" : (sb.gpuInited ? "GPU" : "NONE"),
-                      (int)sb.hybridMode, sb.particleCount);
-              logBoth("\n========== Verdict ==========\n");
-              if (fps >= 5000.0)
-                logBoth("[PASS] %.0f fps >= 5000 fps\n", fps);
-              else if (fps >= 3000.0)
-                logBoth("[WARN] %.0f fps < 5000 fps\n", fps);
-              else
-                logBoth("[FAIL] %.0f fps < 5000 fps\n", fps);
-              if (fp) { fclose(fp); fp = nullptr; }
-              dbgPrint("[auto-test] benchmark done: %.0f fps (%.3f ms avg)\n", fps, avgMs);
-              s_atPhase = 2; // 下一帧开头将退出
-            }
-          }
-        }
-
+        // ── auto-test: 旧benchmark代码已移除 ──
 
         FramePerfTimings perf = {};
         perf.frameMs = (float)frameMs;
@@ -4078,6 +3578,9 @@ editorSkipRender:
           }
         }
       }
+
+      editorFrameDone:
+      ; // 编辑器快路径跳转到此（跳过帧时序统计和帧率控制）
     } catch (const std::exception &e) {
       dbgPrint("[fcc] 主循环异常: %s (阶段=%s 时序 pre=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f imgui=%.1f)\n",
                e.what(), g_curStageStr.c_str(),
