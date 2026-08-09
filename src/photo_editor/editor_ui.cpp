@@ -112,23 +112,23 @@ static void getImageRect(float&imgL,float&imgT,float&imgR,float&imgB){
     imgL=cx-hw;imgT=cy-hh;imgR=cx+hw;imgB=cy+hh;
 }
 
-// 面板位置更新: 面板始终吸附到图片边缘
-// 拖拽面板时图片同步移动，保持面板和图片相对位置永远不变
+// 面板位置更新
+// 拖动面板时图片同步移动，但拖动过程中不强制吸附(避免反馈循环导致瞬移)
+// 拖动结束后恢复吸附
 static void updatePanelSnap(const char* winName, PanelSnapState& st, float defaultX, float defaultY){
     auto&v=g_viewer;
     ImVec2 curPos=ImGui::GetWindowPos(), curSize=ImGui::GetWindowSize();
-    float imgL,imgT,imgR,imgB; getImageRect(imgL,imgT,imgR,imgB);
 
     // 检测拖拽
     bool isMoving=false;
     ImGuiWindow*win=ImGui::GetCurrentWindowRead();
     if(win&&GImGui->MovingWindow==win)isMoving=true;
 
-    // 拖动面板时图片同步移动 (计算delta并应用到g_viewer.offsetX/Y)
     if(isMoving&&!st.wasMoving){
         st.prevX=curPos.x; st.prevY=curPos.y; st.wasMoving=true;
     }
     if(isMoving&&st.wasMoving){
+        // 拖动中: 图片跟随面板delta移动, 但不强制吸附面板位置
         float dx=curPos.x-st.prevX, dy=curPos.y-st.prevY;
         if(std::abs(dx)>0.01f||std::abs(dy)>0.01f){
             v.offsetX+=dx; v.offsetY+=dy;
@@ -136,16 +136,21 @@ static void updatePanelSnap(const char* winName, PanelSnapState& st, float defau
             v.needsUpdate=true;
         }
         st.prevX=curPos.x; st.prevY=curPos.y;
+        // 拖动中只记录位置, 不吸附
+        st.pos_x=curPos.x; st.pos_y=curPos.y;
+        st.w=curSize.x; st.h=curSize.y; st.valid=true;
+        return;
     }
     if(!isMoving) st.wasMoving=false;
 
-    // 面板始终吸附在图片侧面 (不交换侧)
+    // 非拖动状态: 面板吸附到图片侧面
     st.wasOpen=true;
+    float imgL,imgT,imgR,imgB; getImageRect(imgL,imgT,imgR,imgB);
     float tx,ty=imgT;
     if(st.isLeftSide){
-        tx=imgL-curSize.x-4.f; // 左面板: 右边贴imgL
+        tx=imgL-curSize.x-4.f;
     }else{
-        tx=imgR+4.f; // 右面板: 左边贴imgR
+        tx=imgR+4.f;
     }
     tx=std::clamp(tx,4.f,v.screenW-curSize.x-4.f);
     ty=std::clamp(ty,4.f,v.screenH-curSize.y-4.f);
