@@ -525,7 +525,7 @@ static void renderInlinePanels(){
     };
 
     // ── 调光调色 ──
-    if(ImGui::CollapsingHeader(_("调光调色"))){
+    if(ImGui::CollapsingHeader(_("调光调色"),ImGuiTreeNodeFlags_DefaultOpen)){
         // 亮度对比度
         if(ImGui::TreeNodeEx(_("亮度/对比度"),ImGuiTreeNodeFlags_DefaultOpen)){
             resetBtn("reset_bc",snap_bc,snap_bc_init,[](){sb_bc_b=0;sb_bc_c=0;p_bc_b=999;p_bc_c=999;});
@@ -566,7 +566,7 @@ static void renderInlinePanels(){
         }
     }
     // ── 滤镜 ──
-    if(ImGui::CollapsingHeader(_("滤镜"))){
+    if(ImGui::CollapsingHeader(_("滤镜"),ImGuiTreeNodeFlags_DefaultOpen)){
         // 高斯模糊
         if(ImGui::TreeNodeEx(_("高斯模糊"),ImGuiTreeNodeFlags_DefaultOpen)){
             resetBtn("reset_blur",snap_blur,snap_blur_init,[](){fl_blur=0;p_blur=-1;});
