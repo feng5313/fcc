@@ -594,16 +594,20 @@ public:
 
         auto* ctx = g_dx11.context;
 
-        // 更新constant buffer (笔刷参数)
+        // 更新constant buffer — 必须与HLSL cbuffer布局完全一致
+        // HLSL: float4 brushParams, float4 brushColor, float4 brushDim, float4 brushPad
         struct BrushCB {
-            float radius, hardness, opacity, blendMode;
-            float colorR, colorG, colorB, unused;
+            float radius, hardness, opacity, blendMode;   // brushParams
+            float colorR, colorG, colorB, colorUnused;    // brushColor
+            float texW, texH, invTexW, invTexH;           // brushDim
+            float pad[4];                                  // brushPad
         };
         BrushCB cbData = {};
         cbData.radius = radius; cbData.hardness = hardness;
         cbData.opacity = opacity; cbData.blendMode = (float)blendMode;
         cbData.colorR = r; cbData.colorG = g; cbData.colorB = b;
-        cbData.unused = 0;
+        cbData.texW = (float)texW; cbData.texH = (float)texH;
+        cbData.invTexW = 1.f / texW; cbData.invTexH = 1.f / texH;
 
         if (!m_brushCB) {
             D3D11_BUFFER_DESC cbd = {};
