@@ -475,13 +475,13 @@ void EditorContext::mergeDown(int idx) {
     Layer* top = layers[idx].get();
     Layer* bot = layers[idx-1].get();
     // 拒绝混合类型合并: mask层只能合并mask层, 普通层只能合并普通层, curve层不参与合并
-    if (top->isCurveLayer || bot->isCurveLayer) return;
+    if (top->isCurveLayer != bot->isCurveLayer) return;
     if (top->isMaskLayer != bot->isMaskLayer) return;
     int ox = (int)top->offsetX, oy = (int)top->offsetY;
     int sx = std::max(0,-ox), ex = std::min(top->w, bot->w-ox);
     int sy = std::max(0,-oy), ey = std::min(top->h, bot->h-oy);
-    if (top->isMaskLayer && bot->isMaskLayer) {
-        // mask图层合并: 合并eraseMask (取最大值)
+    if ((top->isMaskLayer && bot->isMaskLayer) || (top->isCurveLayer && bot->isCurveLayer)) {
+        // mask/curve图层合并: 合并eraseMask (取最大值)
         if (!bot->hasEraseMask()) bot->initEraseMask();
         for (int y = sy; y < ey; y++) {
             for (int x = sx; x < ex; x++) {
@@ -489,6 +489,10 @@ void EditorContext::mergeDown(int idx) {
                 int si = y*top->w+x;
                 bot->eraseMask[di] = (uint8_t)std::max(bot->eraseMask[di], top->eraseMask[si]);
             }
+        }
+        // curve图层: 合并锚点
+        if(top->isCurveLayer){
+            for(const auto&a:top->curveAnchors)bot->curveAnchors.push_back(a);
         }
     } else {
         // 普通图层合并: 像素blend
@@ -527,9 +531,8 @@ void EditorContext::autoMergeNonOverlapping() {
     if (bot <= 0) return; // 不合并到0号原图
     Layer* topL = layers[top].get();
     Layer* botL = layers[bot].get();
-    // 不合并curve图层
-    if (topL->isCurveLayer || botL->isCurveLayer) return;
-    // mask图层只能与mask图层合并, 普通层只能与普通层合并
+    // curve图层只能与curve图层合并, mask图层只能与mask图层合并, 普通层只能与普通层合并
+    if (topL->isCurveLayer != botL->isCurveLayer) return;
     if (topL->isMaskLayer != botL->isMaskLayer) return;
 
     // 计算两图层在画布坐标系中的重叠区域
@@ -550,7 +553,7 @@ void EditorContext::autoMergeNonOverlapping() {
 
     // 检查重叠区域内两图层的内容是否有交集
     bool hasOverlap = false;
-    bool isMask = topL->isMaskLayer && botL->isMaskLayer;
+    bool isMask = (topL->isMaskLayer && botL->isMaskLayer) || (topL->isCurveLayer && botL->isCurveLayer);
     for (int cy = y0; cy < y1 && !hasOverlap; cy++) {
         int ty = cy - toy, by = cy - boy;
         if (ty < 0 || ty >= topL->h || by < 0 || by >= botL->h) continue;

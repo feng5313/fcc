@@ -89,6 +89,9 @@ struct Layer {
     float scaleX = 1.0f, scaleY = 1.0f;  // 图层缩放
     bool isMaskLayer = false;      // mask图层: 对所有下方图层起效(包含原图)
     bool isCurveLayer = false;     // 贝塞尔曲线图层: 可见时作为有效mask
+    // curve图层自有锚点(0-1归一化坐标), 不依赖overlay系统
+    struct CurvePt{float x,y;};
+    std::vector<CurvePt> curveAnchors;
 
     Layer() = default;
     Layer(const std::string& n, int width, int height);
