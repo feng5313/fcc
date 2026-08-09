@@ -187,11 +187,11 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                     // GPU模式: 用第一个可见图层的有效纹理
                     for (auto& l : editor::editorCtx().layers) {
                         if (l && l->visible) {
-                            if (l->isMaskLayer && l->maskTexHandle) {
+                            if ((l->isMaskLayer || l->isCurveLayer) && l->maskTexHandle) {
                                 tex = (render::TexHandle)l->maskTexHandle;
                                 break;
                             }
-                            if (!l->isMaskLayer && l->texHandle) {
+                            if (!l->isMaskLayer && !l->isCurveLayer && l->texHandle) {
                                 tex = (render::TexHandle)l->texHandle;
                                 break;
                             }

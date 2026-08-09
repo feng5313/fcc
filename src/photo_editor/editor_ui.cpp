@@ -1800,6 +1800,8 @@ static void handleCanvasInteraction(){
                     }
                 }
                 cl->texDirty=true;
+                cl->maskTexDirty=true;  // GPU erase blend需要新mask纹理
+                cl->invalidateMaskDirtyRect(); // 全量上传(非局部)
             }
 
             // 2. 重建编辑选区 = 所有可见curve图层的mask并集

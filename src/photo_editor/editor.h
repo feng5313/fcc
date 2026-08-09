@@ -266,10 +266,12 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
 // winX/winY/fboW/fboH = 当前FBO视口
 // 由renderer.cpp调用, 替代CPU合成+单次renderMesh
 // 返回true=已渲染(不需要再调用getCompositeTexture渲染)
-// 返回false=存在mask/curve图层需要CPU合成, 调用方应使用getCompositeTexture
+// 返回false=有变换(offset/rotation/scale)图层需CPU合成, 调用方应使用getCompositeTexture
+// mask图层和curve图层都用GPU erase blend, 无需CPU合成
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH);
 
-// 检查是否所有图层都是普通图层(无mask/curve), 可安全使用GPU逐层渲染
+// 检查是否所有图层都无变换(offset/rotation/scale), 可安全使用GPU逐层渲染
+// mask图层和curve图层已支持GPU erase blend, 不再阻塞GPU渲染
 bool editorCanGPURender();
 
 // 编辑器专用简单四边形网格 (4顶点6索引, 替代512×512物理变形网格)
