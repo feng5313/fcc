@@ -1037,6 +1037,17 @@ static void renderLeftPanel(){
     ImGui::Separator();
     // 内联面板 (调光调色/滤镜/画布/AI) — 默认显示且折叠，嵌入工具面板
     renderInlinePanels();
+    // 自动调整高度: 测量内容总高度, 消除滚动条
+    {
+        float contentH=ImGui::GetCursorPosY();
+        float targetH=contentH+ImGui::GetStyle().WindowPadding.y*2;
+        // 限制不超过屏幕高度
+        targetH=std::min(targetH,g_viewer.screenH-defY-4.f);
+        ImVec2 curSz=ImGui::GetWindowSize();
+        if(std::abs(curSz.y-targetH)>1.f){
+            ImGui::SetWindowSize(ImVec2(pw,targetH));
+        }
+    }
     ImGui::End();
 }
 
@@ -1250,6 +1261,16 @@ static void renderRightPanel(){
         // 推进光标到下一行
         ImGui::Dummy(ImVec2(0,0)); // 已经被InvisibleButton推进了
         ImGui::PopID();
+    }
+    // 自动调整高度: 测量内容总高度, 消除滚动条
+    {
+        float contentH=ImGui::GetCursorPosY();
+        float targetH=contentH+ImGui::GetStyle().WindowPadding.y*2;
+        targetH=std::min(targetH,g_viewer.screenH-defY-4.f);
+        ImVec2 curSz=ImGui::GetWindowSize();
+        if(std::abs(curSz.y-targetH)>1.f){
+            ImGui::SetWindowSize(ImVec2(200,targetH));
+        }
     }
     ImGui::End();
 }
