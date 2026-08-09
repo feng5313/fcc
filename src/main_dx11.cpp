@@ -1481,6 +1481,12 @@ int main(int argc, char **argv) {
     applyResidentMode(true); // residentMode=true = 速退关闭
   }
 
+  // 应用持久化的滚轮模式（音乐模式强制缩放）
+  if (!inputIsMusic && g_config.defaultWheelMode == 1 &&
+      g_viewer.images.size() > 1) {
+    g_viewer.wheelMode = WheelMode::Switch;
+  }
+
 #ifdef _WIN32
   // 桌面背景模式：挂到 WorkerW、全屏适应整图（覆盖普通 always_on_top）
   if (desktopWallpaperIsActive()) {
@@ -3402,13 +3408,22 @@ int main(int argc, char **argv) {
                 float t = plugins().bassBurstIntensity();
                 if (t < 0.0f) t = 0.0f;
                 if (t > 1.0f) t = 1.0f;
+                // 力度系数(airwaveVolume)直接乘到水波强度, 让面板参数生效
+                float volScale = g_config.airwaveVolume;
+                if (volScale < 0.0f) volScale = 0.0f;
+                if (volScale > 2.0f) volScale = 2.0f;
+                // 持续时间(airwaveDuration)影响落点数: 持续越长→更多落点(更强冲击)
+                float durScale = g_config.airwaveDuration / 0.16f; // 1.0=默认
+                if (durScale < 0.0f) durScale = 0.0f;
+                if (durScale > 3.0f) durScale = 3.0f;
                 const float rad = rp.dropRadiusPx * (0.7f + 0.3f * t) * 0.5f;
                 const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
-                const float str = 0.14f * strScale * (0.5f + 0.5f * t) * awScale;
+                const float str = 0.14f * strScale * (0.5f + 0.5f * t) * awScale * volScale;
                 // 冲击强度越高, 落点数越多 (3~6), 多点分散冲击形成明显水波
-                int nDrops = 2 + (int)(awScale + 0.5f);
+                // 持续时间也影响落点数
+                int nDrops = 2 + (int)((awScale + 0.5f) * durScale);
                 if (nDrops < 3) nDrops = 3;
-                if (nDrops > 6) nDrops = 6;
+                if (nDrops > 8) nDrops = 8;
                 // 从下往上延迟: UV空间 windDirV=-1 (v减小=向上)
                 // injectDelayedDrops按投影计算: v大(底部)→delay小, v小(顶部)→delay大
                 if (rad >= 0.05f && str >= 1e-6f)

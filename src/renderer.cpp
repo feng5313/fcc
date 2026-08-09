@@ -96,6 +96,8 @@ GLFWwindow* g_window = nullptr;
 
 // 信息栏退出按钮矩形（每帧由 renderFrame 更新）
 InfoBarCloseBtnRect g_infoBarCloseBtn;
+// 信息栏最小化按钮矩形（每帧由 renderFrame 更新）
+InfoBarMinBtnRect g_infoBarMinBtn;
 // 信息栏可点击文字区域（滚轮模式、速退模式）
 InfoBarClickRect g_infoBarWheelModeBtn;
 InfoBarClickRect g_infoBarResidentBtn;
@@ -742,6 +744,36 @@ void renderFrame() {
 
         ImGui::PopFont(); // 0.93f
 
+        // 右上角"最小化"按钮（—）：紧邻关闭按钮左侧
+        {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            float btnSize = 24.0f;
+            float cx2 = v.screenW;                   // 关闭按钮右边缘 = 屏幕右边缘
+            float cy2 = 32.0f * 0.5f + btnSize * 0.5f; // 垂直居中于信息栏
+            // 最小化按钮在关闭按钮左侧
+            float bx2 = cx2 - btnSize;
+            float by2 = cy2;
+            float bx1 = bx2 - btnSize;
+            float by1 = by2 - btnSize;
+            ImVec2 mp = ImGui::GetIO().MousePos;
+            bool hov = (mp.x >= bx1 && mp.x <= bx2 && mp.y >= by1 && mp.y <= by2);
+            if (hov) {
+                dl->AddRectFilled(ImVec2(bx1, by1), ImVec2(bx2, by2),
+                                  IM_COL32(255, 255, 255, (int)(50 * alpha)), 4.0f);
+            }
+            // "—" 横线图标（浅灰白色，悬停时加亮）
+            ImU32 minCol = hov ? IM_COL32(255, 255, 255, (int)(255 * alpha))
+                               : IM_COL32(210, 210, 210, (int)(230 * alpha));
+            float inset = btnSize * 0.28f;
+            float tk = std::max(1.5f, btnSize * 0.09f);
+            float midY = (by1 + by2) * 0.5f;
+            dl->AddLine(ImVec2(bx1 + inset, midY),
+                        ImVec2(bx2 - inset, midY), minCol, tk);
+            g_infoBarMinBtn.x1 = bx1; g_infoBarMinBtn.y1 = by1;
+            g_infoBarMinBtn.x2 = bx2; g_infoBarMinBtn.y2 = by2;
+            g_infoBarMinBtn.valid = true;
+        }
+
         // 右上角"退出"按钮（大叉 ✕）：红色 X 图标，鼠标悬停高亮，点击退出程序
         // 按钮右侧与信息栏右边缘对齐
         {
@@ -779,6 +811,7 @@ void renderFrame() {
     } else {
         // 信息栏隐藏时按钮矩形无效
         g_infoBarCloseBtn.valid = false;
+        g_infoBarMinBtn.valid = false;
         g_infoBarWheelModeBtn.valid = false;
         g_infoBarResidentBtn.valid = false;
     }

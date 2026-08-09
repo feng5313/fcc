@@ -247,6 +247,7 @@ static json configToJson() {
   j["interaction"]["resident_hold_duration"] = g_config.residentHoldDuration;
   j["interaction"]["long_press_max_duration"] = g_config.longPressMaxDuration;
   j["interaction"]["default_resident_mode"] = g_config.defaultResidentMode;
+  j["interaction"]["default_wheel_mode"] = g_config.defaultWheelMode;
   // File association
   j["association"]["associate_images"] = g_config.associateImages;
   j["association"]["associate_videos"] = g_config.associateVideos;
@@ -513,6 +514,8 @@ static void jsonToConfig(const json &j) {
                                       g_config.longPressMaxDuration);
   g_config.defaultResidentMode =
       get("interaction", "default_resident_mode", g_config.defaultResidentMode);
+  g_config.defaultWheelMode =
+      get("interaction", "default_wheel_mode", g_config.defaultWheelMode);
   // File association
   g_config.associateImages =
       get("association", "associate_images", g_config.associateImages);
@@ -1875,6 +1878,14 @@ void renderSettingsWindow() {
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
       configCheckbox(_("始终置顶"), &g_config.alwaysOnTop);
       configCheckbox(_("默认速退模式"), &g_config.defaultResidentMode);
+      {
+        const char* wheelModeNames[] = {_("滚轮缩放"), _("滚轮切换")};
+        int wheelModeVal = g_config.defaultWheelMode;
+        if (ImGui::Combo(_("默认滚轮模式"), &wheelModeVal, wheelModeNames, 2)) {
+          g_config.defaultWheelMode = wheelModeVal;
+          s_configDirty = true;
+        }
+      }
       configCheckbox(_("等待物理就绪再显示首图"), &g_config.waitPhysicsReady);
       configCheckbox(_("垂直同步"), &g_config.vsync);
       configCheckbox(_("信息栏显示FPS"), &g_config.showFps);

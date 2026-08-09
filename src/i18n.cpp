@@ -1003,6 +1003,7 @@ void I18n::initDefaults() {
     t["音乐视频"] = "Music & Video";
     t["音乐面板自动隐藏"] = "Auto-hide music panel";
     t["默认速退模式"] = "Default quick-exit mode";
+    t["默认滚轮模式"] = "Default wheel mode";
     // Keybind binding display names
     t["Ctrl+滚轮上"] = "Ctrl+Wheel Up";
     t["Ctrl+滚轮下"] = "Ctrl+Wheel Down";
@@ -1353,6 +1354,7 @@ void I18n::initDefaults() {
     t["信息栏显示FPS"] = "情報バーにFPS表示";
     t["最大帧率(200=不限)"] = "最大FPS(200=無制限)";
     t["默认速退模式"] = "デフォルトクイックエグジット";
+    t["默认滚轮模式"] = "デフォルトホイールモード";
     t["最大帧率(200=不限)"] = "最大FPS(200=無制限)";
     t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "カーソル非表示遅延(秒,最大=非表示)";
     t["小图跳过阈值"] = "小画像スキップ比";
@@ -2093,6 +2095,7 @@ void I18n::initDefaults() {
     t["垂直同步"] = "Sync. vertic.";
     t["信息栏显示FPS"] = "FPS dans barre info";
     t["默认速退模式"] = "Mode résident par défaut";
+    t["默认滚轮模式"] = "Mode molette par défaut";
     t["最大帧率(200=不限)"] = "FPS max(200=illimité)";
     t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Délai masquage souris(s,max=jamais)";
     t["小图跳过阈值"] = "Seuil img petite";
@@ -2880,7 +2883,7 @@ void I18n::initDefaults() {
     t["信息栏显示FPS"] = "FPS in Infoleiste";
     t["最大帧率(200=不限)"] = "Max FPS(200=unbegrenzt)";
     t["默认速退模式"] = "Default quick exit mode";
-    t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Maus ausblenden Verz.(s,max=nie)";
+    t["默认滚轮模式"] = "Standard-Radmodus";
     t["小图跳过阈值"] = "Kleinbild überspringen";
     t["右键长按判定(秒)"] = "RMT Haltedauer(s)";
     t["贝塞尔控制点数"] = "Bézier-Punkte";
@@ -3664,7 +3667,7 @@ void I18n::initDefaults() {
     t["最大帧率(200=不限)"] = "FPS máx(200=sin límite)";
     t["信息栏显示FPS"] = "FPS en barra info";
     t["默认速退模式"] = "Default quick exit mode";
-    t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Retraso ocultar cursor(s,máx=nunca)";
+    t["默认滚轮模式"] = "Modo de rueda predeterminado";
     t["小图跳过阈值"] = "Umbral img pequeña";
     t["右键长按判定(秒)"] = "Mantener clic der.(s)";
     t["贝塞尔控制点数"] = "Puntos Bézier";

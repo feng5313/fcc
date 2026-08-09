@@ -36,6 +36,10 @@ bool shouldRebuildImGui(double now, double minIntervalSec = 1.0 / 120.0);
 struct InfoBarCloseBtnRect { float x1=0, y1=0, x2=0, y2=0; bool valid=false; };
 extern InfoBarCloseBtnRect g_infoBarCloseBtn;
 
+/// 信息栏右上角"最小化"按钮的屏幕矩形
+struct InfoBarMinBtnRect { float x1=0, y1=0, x2=0, y2=0; bool valid=false; };
+extern InfoBarMinBtnRect g_infoBarMinBtn;
+
 /// 信息栏可点击文字区域（滚轮模式、速退模式）
 struct InfoBarClickRect { float x1=0, y1=0, x2=0, y2=0; bool valid=false; };
 extern InfoBarClickRect g_infoBarWheelModeBtn;   // 滚轮模式文字

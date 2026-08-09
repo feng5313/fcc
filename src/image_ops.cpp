@@ -4,6 +4,7 @@
 #include "image_ops.h"
 #include "viewer.h"
 #include "config.h"
+#include "settings_ui.h"
 #include "curve.h"
 #include "texture_cache.h"
 #include "preloader.h"
@@ -900,6 +901,9 @@ void toggleWheelMode() {
     }
     v.wheelMode = (v.wheelMode == WheelMode::Zoom) ? WheelMode::Switch : WheelMode::Zoom;
     v.needsUpdate = true;
+    // 持久化到 fcc.json
+    g_config.defaultWheelMode = (v.wheelMode == WheelMode::Switch) ? 1 : 0;
+    settingsSave();
 }
 
 // ============================================================================

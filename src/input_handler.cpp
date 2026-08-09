@@ -1937,18 +1937,35 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                       cursorPos.x <= (long)g_infoBarCloseBtn.x2 &&
                       cursorPos.y >= (long)g_infoBarCloseBtn.y1 &&
                       cursorPos.y <= (long)g_infoBarCloseBtn.y2;
-    if (onCloseBtn) {
-      // 仅当按下动作也发生在按钮上时才触发退出（防止从图片拖拽到此释放误触发）
+    bool onMinBtn = g_infoBarMinBtn.valid &&
+                    cursorPos.x >= (long)g_infoBarMinBtn.x1 &&
+                    cursorPos.x <= (long)g_infoBarMinBtn.x2 &&
+                    cursorPos.y >= (long)g_infoBarMinBtn.y1 &&
+                    cursorPos.y <= (long)g_infoBarMinBtn.y2;
+    if (onCloseBtn || onMinBtn) {
+      // 仅当按下动作也发生在按钮上时才触发（防止从图片拖拽到此释放误触发）
       static bool s_lmbPressedOnCloseBtn = false;
+      static bool s_lmbPressedOnMinBtn = false;
       if (lmbDownNow && !v.lmbWasDown) {
-        s_lmbPressedOnCloseBtn = true;
+        if (onCloseBtn) s_lmbPressedOnCloseBtn = true;
+        if (onMinBtn) s_lmbPressedOnMinBtn = true;
       }
-      if (!lmbDownNow && v.lmbWasDown && s_lmbPressedOnCloseBtn) {
-        dbgPrint("[退出] 信息栏退出按钮被点击\n");
-        v.shouldExit = true;
+      if (!lmbDownNow && v.lmbWasDown) {
+        if (s_lmbPressedOnCloseBtn && onCloseBtn) {
+          dbgPrint("[退出] 信息栏退出按钮被点击\n");
+          v.shouldExit = true;
+        }
+        if (s_lmbPressedOnMinBtn && onMinBtn) {
+          dbgPrint("[最小化] 信息栏最小化按钮被点击\n");
+          ShowWindow(g_hwnd, SW_MINIMIZE);
+        }
         s_lmbPressedOnCloseBtn = false;
+        s_lmbPressedOnMinBtn = false;
       }
-      if (!lmbDownNow) s_lmbPressedOnCloseBtn = false;
+      if (!lmbDownNow) {
+        s_lmbPressedOnCloseBtn = false;
+        s_lmbPressedOnMinBtn = false;
+      }
       // 在按钮区域：更新按键状态并阻止后续拖拽逻辑
       v.lmbWasDown = lmbDownNow;
       v.mouseOnImage = false;
@@ -1991,6 +2008,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           // 直接调用 applyResidentMode 避免 toggleResidentMode 内部的 toast
           if (!(v.isMusic && v.residentMode)) {
             applyResidentMode(!v.residentMode);
+            // 持久化到 fcc.json
+            g_config.defaultResidentMode = !v.residentMode;
+            settingsSave();
             v.needsUpdate = true;
           }
           v.showInfoBar();
@@ -2677,6 +2697,9 @@ void toggleResidentMode() {
   }
   applyResidentMode(!v.residentMode);
   // residentMode=true → 速退关闭；residentMode=false → 速退开启
+  // 持久化到 fcc.json: residentMode=true → defaultResidentMode=false; 反之亦然
+  g_config.defaultResidentMode = !v.residentMode;
+  settingsSave();
   v.showToast(v.residentMode ? _("速退模式: 关") : _("速退模式：鼠标离图即退出"));
   v.needsUpdate = true;
 }

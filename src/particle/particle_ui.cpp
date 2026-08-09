@@ -958,24 +958,28 @@ void ParticleUI::updateAndRender(float dt) {
     // 鼠标左键状态 — 鼠标在图片范围内才响应点击/长按
     bool lmbDown =
         env.mouseInside && ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
-    // cooldown计时器(attract>0模式: 点击后5秒无吸引)
+    // cooldown计时器(所有驱散事件后10秒内不被鼠标吸引)
     static float attractCooldown_ = 0.0f;
     static float lmbHoldTime_ = 0.0f;
 
+    // 先检查cooldown状态
+    bool inCooldown = (attractCooldown_ > 0.0f);
+    if (inCooldown) attractCooldown_ -= dt;
+
     if (mouseAttract_ > 0.0f) {
-      // === 吸引模式: 左键点击 → 散开 + 5秒cooldown ===
+      // === 吸引模式: 左键点击 → 散开 + 10秒cooldown ===
       if (lmbDown && !lmbWasDown_) {
-        scatterImpulse_ = 1.0f;
-        attractCooldown_ = 5.0f; // 5秒内无吸引
+        scatterImpulse_ = 0.5f;
+        attractCooldown_ = 10.0f; // 10秒内无吸引
+        inCooldown = true;
       }
-      if (attractCooldown_ > 0.0f) {
+      if (inCooldown) {
         effectiveAttract = 0.0f; // cooldown期间关闭吸引
-        attractCooldown_ -= dt;
       }
       lmbHoldTime_ = 0.0f;
     } else {
       // === 驱散模式: 左键点击不散开, 长按(>0.3秒)产生吸引效果 ===
-      if (lmbDown) {
+      if (lmbDown && !inCooldown) {
         lmbHoldTime_ += dt;
         if (lmbHoldTime_ > 0.3f) {
           // 长按: 逐渐增强吸引效果
@@ -984,20 +988,18 @@ void ParticleUI::updateAndRender(float dt) {
       } else {
         lmbHoldTime_ = 0.0f;
       }
-      // 驱散模式: 声浪低音不产生scatterImpulse, 声浪通过breezeWind风力通道处理
     }
     env.attractStrength = effectiveAttract;
     lmbWasDown_ = lmbDown;
-    // 声浪低音冲击 → 散开冲量 (仅在有效吸引 effectiveAttract>0 时作为驱离力;
+    // 声浪低音爆发 → 散开冲量 (仅在有效吸引 effectiveAttract>0 时作为驱离力;
     //   包括吸引模式正常态、以及驱散模式下长按进入吸引状态;
     //   否则声浪走原有 breezeWind 通道作为风力效果处理)
-    if (effectiveAttract > 0.0f && isDirectWindActive()) {
-      float airwaveMag =
-          std::sqrt(getDirectWindForceX() * getDirectWindForceX() +
-                    getDirectWindForceY() * getDirectWindForceY());
-      if (airwaveMag > 0.5f) {
-        float impulse = std::min(1.0f, (airwaveMag - 0.5f) * 2.0f);
-        scatterImpulse_ = std::max(scatterImpulse_, impulse);
+    // 数据源: PluginHost bassBurstIntensity(0~1) / bassBurstRemain(>0=活跃)
+    if (effectiveAttract > 0.0f) {
+      float bassIntensity = plugins().bassBurstIntensity();
+      if (plugins().bassBurstRemain() > 0.0f && bassIntensity > 0.0f) {
+        scatterImpulse_ = std::max(scatterImpulse_, bassIntensity);
+        attractCooldown_ = 10.0f; // 低音驱散后也触发10秒不被吸引
       }
     }
     env.scatterImpulse = std::max(env.scatterImpulse, scatterImpulse_);
