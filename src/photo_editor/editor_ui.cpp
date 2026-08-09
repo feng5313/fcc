@@ -858,7 +858,7 @@ static void renderLeftPanel(){
         }
         ImGui::SetCursorScreenPos({gridStart.x,gridStart.y+((int)(sizeof(palette)/sizeof(palette[0]))-1)/cols*(cs+2.f)+cs+4.f});
 
-        // 当前前景色/背景色显示 (横排) - 带灰色边框(alpha=0.5=128)
+        // 当前前景色/背景色显示 (横排) - 带灰色边框(alpha=0.5)
         ImVec2 curStart=ImGui::GetCursorScreenPos();
         float lblW=50.f, boxW=(ImGui::GetContentRegionAvail().x-lblW-8)*0.5f;
         float boxH=22.f;
@@ -867,7 +867,9 @@ static void renderLeftPanel(){
         {
             ImVec4 fgc(ctx.brush.color[0]/255.f,ctx.brush.color[1]/255.f,ctx.brush.color[2]/255.f,ctx.brush.color[3]/255.f);
             ImGui::PushStyleColor(ImGuiCol_Border,ImVec4(0.5f,0.5f,0.5f,0.5f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,1.0f);
             ImGui::ColorButton("##fgcur",fgc,ImGuiColorEditFlags_AlphaPreview|ImGuiColorEditFlags_NoTooltip,ImVec2(boxW,boxH));
+            ImGui::PopStyleVar();
             ImGui::PopStyleColor();
             if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){s_fgPickerOpen=!s_fgPickerOpen;s_bgPickerOpen=false;}
         }
@@ -878,7 +880,9 @@ static void renderLeftPanel(){
         {
             ImVec4 bgc(ctx.gradient.c2[0]/255.f,ctx.gradient.c2[1]/255.f,ctx.gradient.c2[2]/255.f,ctx.gradient.c2[3]/255.f);
             ImGui::PushStyleColor(ImGuiCol_Border,ImVec4(0.5f,0.5f,0.5f,0.5f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,1.0f);
             ImGui::ColorButton("##bgcur",bgc,ImGuiColorEditFlags_AlphaPreview|ImGuiColorEditFlags_NoTooltip,ImVec2(boxW,boxH));
+            ImGui::PopStyleVar();
             ImGui::PopStyleColor();
             if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){s_bgPickerOpen=!s_bgPickerOpen;s_fgPickerOpen=false;}
         }
