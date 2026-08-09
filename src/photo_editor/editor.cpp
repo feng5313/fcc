@@ -1300,12 +1300,17 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     for (auto& l : ctx.layers) {
         if (!l || !l->visible) continue;
         if (l->texDirty) l->uploadTexture();
+        // mask图层也需要确保mask纹理上传
+        if (l->isMaskLayer && l->maskTexDirty && l->hasEraseMask()) l->uploadMaskTexture();
     }
 
     // 2. 按序渲染每个可见图层(从底层到顶层)
     render::Mat4 mvp;
     buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                       v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
+
+    static int s_renderFrameCount = 0;
+    bool s_logThisFrame = ((s_renderFrameCount++ % 120) == 0);
 
     for (size_t i = 0; i < ctx.layers.size(); i++) {
         auto& l = ctx.layers[i];
@@ -1318,15 +1323,23 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // mask图层: 用erase blend遮蔽下方所有图层
         // GPU操作: dst *= (1 - srcAlpha), 零开销
         if (l->isMaskLayer) {
-            if (!l->maskTexHandle) continue;
+            if (!l->maskTexHandle) {
+                if (s_logThisFrame) dbgPrint("[render] skip mask layer %zu: no maskTexHandle\n", i);
+                continue;
+            }
             render::g_backend->setBlendMode(1);
             render::g_backend->renderMesh(mesh, (render::TexHandle)l->maskTexHandle,
                                            mvp, l->opacity, 0, 0, 0);
             render::g_backend->setBlendMode(0);
+            if (s_logThisFrame) dbgPrint("[render] mask layer %zu: maskTex=%u\n", i, l->maskTexHandle);
         } else {
-            if (!l->texHandle) continue;
+            if (!l->texHandle) {
+                if (s_logThisFrame) dbgPrint("[render] skip layer %zu: no texHandle (texDirty=%d)\n", i, (int)l->texDirty);
+                continue;
+            }
             render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
                                            mvp, l->opacity, 0, 0, 0);
+            if (s_logThisFrame) dbgPrint("[render] layer %zu: tex=%u dirty=%d w=%d h=%d\n", i, l->texHandle, (int)l->texDirty, l->w, l->h);
         }
     }
 

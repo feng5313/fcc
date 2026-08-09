@@ -2791,7 +2791,8 @@ int main(int argc, char **argv) {
       const bool mediaReady =
           !mediaNeedsFrame ||
           (g_viewer.dimsLoaded && g_viewer.textureId != 0);
-      const bool contentReady = mediaReady && isFullClothDisplayReady();
+      // 编辑器模式: 跳过布料物理门禁, 直接渲染 (编辑器用简单quad网格, 不需要布料)
+      const bool contentReady = mediaReady && (editor::isEditorActive() || isFullClothDisplayReady());
 
       double t3DStart = platformGetTime();
       g_curStageStr = "3d-draw";

@@ -23,6 +23,7 @@
 #include "imgui_internal.h"
 #include "../render_backend.h"
 #include "../keybind_system.h"
+#include "../log.h"
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -126,6 +127,7 @@ static PaintState s_paint;
 
 // GPU画笔: 绘制一条线段到图层纹理 (per-segment begin/paint/end)
 // CPU零像素操作 — 只传坐标/参数给GPU, GPU着色器完成全部渲染
+static int s_brushFrameCount = 0;
 static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
                             float radius, float hardness, float opacity,
                             const uint8_t color[4], bool eraser) {
@@ -137,10 +139,11 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
         if (isMask) { l->uploadMaskTexture(); }
         else { l->uploadTexture(); }
         tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
-        if (!tex) return;
+        if (!tex) { dbgPrint("[brush] ERROR: no texture for %s\n", isMask?"mask":"layer"); return; }
     }
     // GPU: 进入RT → 绘制线段 → 退出RT (RTV已缓存, 无纹理重建)
-    render::g_backend->beginPaintTarget(tex);
+    bool ok = render::g_backend->beginPaintTarget(tex);
+    if (!ok) { dbgPrint("[brush] ERROR: beginPaintTarget failed\n"); return; }
     float r = color[0] / 255.f, g = color[1] / 255.f, b = color[2] / 255.f;
     render::g_backend->paintSegment(lx, ly, cx, cy, radius, hardness, opacity,
                                     r, g, b, eraser ? 1 : 0, l->w, l->h);
@@ -148,6 +151,9 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     // GPU纹理已更新, 标记不需要重新上传
     if (isMask) l->maskTexDirty = false;
     else l->texDirty = false;
+    if ((s_brushFrameCount++ % 60) == 0)
+        dbgPrint("[brush] seg: tex=%u mask=%d (%.1f,%.1f)->(%.1f,%.1f) r=%.1f\n",
+                 tex, (int)isMask, lx, ly, cx, cy, radius);
 }
 
 // GPU画笔: 笔画结束 — 回读GPU数据供撤销/保存 (仅鼠标释放时调用一次)
