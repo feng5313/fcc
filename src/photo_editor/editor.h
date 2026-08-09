@@ -16,6 +16,7 @@
 #include <vector>
 #include <memory>
 #include <functional>
+#include "../render_backend.h"
 
 namespace editor {
 
@@ -270,6 +271,12 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH);
 
 // 检查是否所有图层都是普通图层(无mask/curve), 可安全使用GPU逐层渲染
 bool editorCanGPURender();
+
+// 编辑器专用简单四边形网格 (4顶点6索引, 替代512×512物理变形网格)
+// 编辑器渲染的是平面2D图层, 不需要物理变形网格的26万顶点开销
+extern render::MeshHandle g_editorMesh;
+void initEditorMesh();
+void releaseEditorMesh();
 
 // 编辑器曲线模式 (editor_ui.cpp 实现, editor.cpp 调用)
 // 进入/退出时切换曲线数据到编辑器独立集

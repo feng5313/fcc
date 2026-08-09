@@ -170,6 +170,33 @@ static std::unordered_map<Layer*, std::string> g_layerNames;
 EditorContext& editorCtx() { return g_ctx; }
 
 // ============================================================================
+// 编辑器专用简单四边形网格 (4顶点6索引)
+// 替代512×512物理变形网格: 编辑器渲染平面2D图层不需要26万顶点
+// 使用createDynamicMesh(stride=4: x,y,u,v), VS的input layout (m_inputLayoutDyn)
+// 匹配4-float stride, VS shader中pos.z不被使用, 安全
+// ============================================================================
+render::MeshHandle g_editorMesh = render::INVALID_MESH;
+
+void initEditorMesh() {
+    if (g_editorMesh != render::INVALID_MESH || !render::g_backend) return;
+    float verts[] = {
+        -1.f, -1.f,  0.f, 0.f,
+         1.f, -1.f,  1.f, 0.f,
+         1.f,  1.f,  1.f, 1.f,
+        -1.f,  1.f,  0.f, 1.f,
+    };
+    unsigned int indices[] = { 0, 1, 2, 0, 2, 3 };
+    g_editorMesh = render::g_backend->createDynamicMesh(verts, 4, indices, 6);
+}
+
+void releaseEditorMesh() {
+    if (g_editorMesh != render::INVALID_MESH && render::g_backend) {
+        render::g_backend->destroyMesh(g_editorMesh);
+        g_editorMesh = render::INVALID_MESH;
+    }
+}
+
+// ============================================================================
 // Layer 实现
 // ============================================================================
 Layer::Layer(const std::string& n, int width, int height)
@@ -907,6 +934,7 @@ void exitEditor() {
     ctx.layers.clear();
     if (s_compositeTex && render::g_backend) render::g_backend->destroyTexture(s_compositeTex);
     s_compositeTex = 0;
+    releaseEditorMesh(); // 释放编辑器专用网格
     ctx.active = false;
     ctx.backupDirty = false;
     // 清除曲线override, 恢复正常模式
@@ -1041,7 +1069,8 @@ bool editorCanGPURender() {
 
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     auto& ctx = g_ctx;
-    if (!render::g_backend || g_mesh == render::INVALID_MESH) return false;
+    // 使用编辑器专用简单四边形网格(4顶点), 替代512x512物理变形网格(26万顶点)
+    if (!render::g_backend || g_editorMesh == render::INVALID_MESH) return false;
     if (ctx.canvasW <= 0 || ctx.canvasH <= 0) return false;
     if (!editorCanGPURender()) return false;
 
@@ -1071,13 +1100,13 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             // mask纹理包含eraseMask值作为alpha, 用erase blend mode让GPU执行 dst *= (1-srcAlpha)
             if (!l->maskTexHandle) continue;
             render::g_backend->setBlendMode(1); // Erase mode
-            render::g_backend->renderMesh(g_mesh, (render::TexHandle)l->maskTexHandle,
+            render::g_backend->renderMesh(g_editorMesh, (render::TexHandle)l->maskTexHandle,
                                            mvp, l->opacity, 0, 0, 0);
             render::g_backend->setBlendMode(0); // Restore normal
         } else {
             // 普通图层: 正常alpha混合
             if (!l->texHandle) continue;
-            render::g_backend->renderMesh(g_mesh, (render::TexHandle)l->texHandle,
+            render::g_backend->renderMesh(g_editorMesh, (render::TexHandle)l->texHandle,
                                            mvp, l->opacity, 0, 0, 0);
         }
     }

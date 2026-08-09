@@ -1938,32 +1938,63 @@ static void handleCanvasInteraction(){
         }
         break;
     case Tool::Eyedropper:{
-        // 从合成图像取样 (而非仅当前图层)
+        // 局部像素采样: 从各图层直接计算单个像素的合成颜色, 避免全量compositeLayers
+        // 对鼠标周围5x5区域逐像素采样, 仅需 25 * numLayers 次像素查找
         bool rClickEd=ImGui::IsMouseClicked(ImGuiMouseButton_Right)&&onImage;
-        if(lClick&&inCanvas){
-            // 合成所有可见图层取样
-            static std::vector<uint8_t> comp;
-            comp.assign((size_t)ctx.canvasW*ctx.canvasH*4,0);
-            compositeLayers(ctx.layers,ctx.canvasW,ctx.canvasH,comp.data());
-            if(ix>=0&&ix<ctx.canvasW&&iy>=0&&iy<ctx.canvasH){
-                uint8_t*p=comp.data()+((size_t)iy*ctx.canvasW+ix)*4;
-                memcpy(ctx.brush.color,p,4); // 左键=前景色
+        // 辅助lambda: 从所有可见图层采样单个像素的合成结果
+        auto samplePixel=[&](int px,int py,uint8_t out[4]){
+            out[0]=out[1]=out[2]=out[3]=0;
+            for(auto&lyr:ctx.layers){
+                if(!lyr||!lyr->visible||lyr->opacity<=0.f)continue;
+                if(lyr->isCurveLayer)continue; // curve图层不参与显示合成
+                // mask图层: 擦除已合成内容
+                if(lyr->isMaskLayer){
+                    if(!lyr->hasEraseMask())continue;
+                    int ox=(int)lyr->offsetX,oy=(int)lyr->offsetY;
+                    int lx=px-ox,ly=py-oy;
+                    if(lx<0||lx>=lyr->w||ly<0||ly>=lyr->h)continue;
+                    float eraseStrength=(lyr->eraseMask[(size_t)ly*lyr->w+lx]/255.f)*lyr->opacity;
+                    if(eraseStrength>0.001f){
+                        float f=1.f-eraseStrength;
+                        out[0]=(uint8_t)std::clamp(out[0]*f,0.f,255.f);
+                        out[1]=(uint8_t)std::clamp(out[1]*f,0.f,255.f);
+                        out[2]=(uint8_t)std::clamp(out[2]*f,0.f,255.f);
+                        out[3]=(uint8_t)std::clamp(out[3]*f,0.f,255.f);
+                    }
+                    continue;
+                }
+                // 普通图层: alpha混合
+                int ox=(int)lyr->offsetX,oy=(int)lyr->offsetY;
+                int lx=px-ox,ly=py-oy;
+                if(lx<0||lx>=lyr->w||ly<0||ly>=lyr->h)continue;
+                const uint8_t*src=lyr->rowPtr(ly)+lx*4;
+                float sa=(src[3]/255.f)*lyr->opacity;
+                if(lyr->hasEraseMask()){
+                    uint8_t em=lyr->eraseMask[(size_t)ly*lyr->w+lx];
+                    if(em>0)sa*=(1.f-em/255.f);
+                }
+                if(sa<=0.f)continue;
+                float da=out[3]/255.f;
+                float outA=sa+da*(1.f-sa);
+                if(outA<1e-6f)continue;
+                float invOutA=1.f/outA;
+                for(int c=0;c<3;c++){
+                    float s=src[c]/255.f,d=out[c]/255.f;
+                    out[c]=(uint8_t)std::clamp((s*sa+d*da*(1.f-sa))*invOutA*255.f,0.f,255.f);
+                }
+                out[3]=(uint8_t)std::clamp(outA*255.f,0.f,255.f);
             }
+        };
+        if(lClick&&inCanvas){
+            uint8_t rgba[4]; samplePixel(ix,iy,rgba);
+            memcpy(ctx.brush.color,rgba,4); // 左键=前景色
         }
         if(rClickEd&&inCanvas){
-            static std::vector<uint8_t> comp2;
-            comp2.assign((size_t)ctx.canvasW*ctx.canvasH*4,0);
-            compositeLayers(ctx.layers,ctx.canvasW,ctx.canvasH,comp2.data());
-            if(ix>=0&&ix<ctx.canvasW&&iy>=0&&iy<ctx.canvasH){
-                uint8_t*p=comp2.data()+((size_t)iy*ctx.canvasW+ix)*4;
-                memcpy(ctx.gradient.c2,p,4); // 右键=背景色
-            }
+            uint8_t rgba[4]; samplePixel(ix,iy,rgba);
+            memcpy(ctx.gradient.c2,rgba,4); // 右键=背景色
         }
         // 放大镜光标: 隐藏鼠标，在光标位置显示5x5像素放大窗口
         if(onImage&&inCanvas){
-            static std::vector<uint8_t> comp3;
-            comp3.assign((size_t)ctx.canvasW*ctx.canvasH*4,0);
-            compositeLayers(ctx.layers,ctx.canvasW,ctx.canvasH,comp3.data());
             float zoomBoxSize=60.f; // 放大窗口屏幕尺寸
             float zoom=zoomBoxSize/5.f; // 5x5像素放大到60px
             ImVec2 boxTL={mx+16,my+16}; // 放大窗口在鼠标右下方
@@ -1972,14 +2003,13 @@ static void handleCanvasInteraction(){
             if(boxTL.y+zoomBoxSize>v.screenH)boxTL.y=my-zoomBoxSize-16;
             dl->AddRectFilled(boxTL,{boxTL.x+zoomBoxSize,boxTL.y+zoomBoxSize},IM_COL32(20,20,30,230));
             dl->AddRect(boxTL,{boxTL.x+zoomBoxSize,boxTL.y+zoomBoxSize},IM_COL32(200,200,210,255),0,0,2.f);
-            // 画5x5像素，每个放大zoom倍
+            // 画5x5像素，每个放大zoom倍 (局部采样, 无需全量合成)
             for(int dy=-2;dy<=2;dy++){
                 for(int dx=-2;dx<=2;dx++){
                     int px=ix+dx,py=iy+dy;
                     uint8_t rgba[4]={0,0,0,255};
                     if(px>=0&&px<ctx.canvasW&&py>=0&&py<ctx.canvasH){
-                        uint8_t*p=comp3.data()+((size_t)py*ctx.canvasW+px)*4;
-                        memcpy(rgba,p,4);
+                        samplePixel(px,py,rgba);
                     }
                     ImU32 pc=IM_COL32(rgba[0],rgba[1],rgba[2],255);
                     float cellX=boxTL.x+(dx+2)*zoom,cellY=boxTL.y+(dy+2)*zoom;
@@ -1988,10 +2018,7 @@ static void handleCanvasInteraction(){
             }
             // 中心像素反色边框 (1像素宽)
             uint8_t cp[4]={0,0,0,255};
-            if(ix>=0&&ix<ctx.canvasW&&iy>=0&&iy<ctx.canvasH){
-                uint8_t*p=comp3.data()+((size_t)iy*ctx.canvasW+ix)*4;
-                memcpy(cp,p,4);
-            }
+            samplePixel(ix,iy,cp);
             ImU32 invCol=IM_COL32(255-cp[0],255-cp[1],255-cp[2],255);
             float cX=boxTL.x+2*zoom,cY=boxTL.y+2*zoom;
             dl->AddRect({cX,cY},{cX+zoom,cY+zoom},invCol,0,0,1.f);

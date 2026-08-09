@@ -163,12 +163,15 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     // 若存在mask/curve图层则回退到CPU合成+单次renderMesh
     bool editorGPUDrawn = false;
     if (editor::isEditorActive()) {
+        // 确保编辑器专用网格已初始化
+        editor::initEditorMesh();
+        // 编辑器模式下使用简单四边形网格(4顶点), 避免512x512变形网格开销
+        render::MeshHandle editorMesh = editor::g_editorMesh;
+        if (editorMesh == render::INVALID_MESH) editorMesh = g_mesh; // 安全回退
+
         // 编辑器模式: 先渲染棋盘格底纹(透过透明像素可见)
         // GPU shader直接计算棋盘格, 不需要纹理, 格大小固定不受缩放影响
         float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
-        render::Mat4 mvp;
-        buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
-                          v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
         float dispW = v.baseW * v.scale;
         float dispH = v.baseH * v.scale;
         float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
@@ -205,7 +208,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                 float checkerScaleY = (float)ch / 8.0f;
                 render::g_backend->setForceOpaque(true);
                 render::g_backend->setCheckerMode(true, checkerScaleX, checkerScaleY);
-                render::g_backend->renderMesh(g_mesh, tex, checkerMvp, 1.0f, 0, 0, 0);
+                render::g_backend->renderMesh(editorMesh, tex, checkerMvp, 1.0f, 0, 0, 0);
                 render::g_backend->setCheckerMode(false);
                 render::g_backend->setForceOpaque(false);
             }
@@ -216,10 +219,15 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             editorGPUDrawn = editor::renderEditorLayers(winX, winY, fboW, fboH);
         }
         if (!editorGPUDrawn) {
-            // 回退: CPU合成 + 单次renderMesh
+            // 回退: CPU合成 + 单次renderMesh (使用editorMesh)
             uint32_t editorTex = editor::getCompositeTexture();
             if (editorTex)
                 tex = (render::TexHandle)editorTex;
+            render::Mat4 mvp2;
+            buildImageMVP_FBO(mvp2, v.baseW, v.baseH, v.scale, (float)v.rotation,
+                              v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
+            render::g_backend->renderMesh(editorMesh, tex, mvp2, 1.0f, 0, 0, 0);
+            editorGPUDrawn = true;
         }
     }
 
