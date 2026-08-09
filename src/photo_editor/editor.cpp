@@ -391,8 +391,34 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
         }
     }
 
-    // 注意: curve图层不参与compositeLayers的显示合成
-    // 贝塞尔曲线框仅作为选区限制编辑工具操作范围, 不隐藏曲线外的图片内容
+    // 注意: curve图层作为有效mask参与合成
+    // curve图层可见时: eraseMask=0的区域(曲线外)隐藏所有下方图层内容
+    for (auto& layer : layers) {
+        if (!layer || !layer->visible || !layer->isCurveLayer) continue;
+        if (layer->w <= 0 || layer->h <= 0) continue;
+        if (!layer->hasEraseMask()) continue;
+        int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
+        int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
+        int sy = std::max(0, -oy), ey = std::min(layer->h, canvasH - oy);
+        for (int y = sy; y < ey; y++) {
+            int cy = y + oy;
+            const uint8_t* maskRow = layer->eraseMask.data() + (size_t)y * layer->w;
+            uint8_t* dstRow = outRGBA + (size_t)cy * canvasW * 4;
+            for (int x = sx; x < ex; x++) {
+                int cx = x + ox;
+                uint8_t* dst = dstRow + cx * 4;
+                // curve mask: eraseMask=0 → 曲线外 → 隐藏(alpha和RGB归零)
+                //             eraseMask=255 → 曲线内 → 保持不变
+                float visFactor = maskRow[x] / 255.f; // 可见度
+                if (visFactor < 0.99f) {
+                    dst[0]=(uint8_t)std::clamp(dst[0]*visFactor,0.f,255.f);
+                    dst[1]=(uint8_t)std::clamp(dst[1]*visFactor,0.f,255.f);
+                    dst[2]=(uint8_t)std::clamp(dst[2]*visFactor,0.f,255.f);
+                    dst[3]=(uint8_t)std::clamp(dst[3]*visFactor,0.f,255.f);
+                }
+            }
+        }
+    }
 }
 
 // ============================================================================
