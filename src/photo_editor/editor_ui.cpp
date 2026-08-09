@@ -2244,6 +2244,11 @@ static void drawCheckerboardBackground(){}
 // ============================================================================
 // 公开接口: 在renderFrame()内调用
 // ============================================================================
+// 通知图层结构变化(ora加载/外部修改), 从curve图层重建overlay
+void notifyLayersChanged(){
+    syncOverlayFromCurveLayers();
+}
+
 void renderEditorPanels(){
     if(!isEditorActive())return;
     if(!ensureEditorInitialized())return;

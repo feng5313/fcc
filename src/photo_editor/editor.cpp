@@ -10,6 +10,7 @@
 // ============================================================================
 #include "editor.h"
 #include "editor_history.h"
+#include "editor_ui.h"
 #include "../render_backend.h"
 #include "../renderer.h"
 #include "../log.h"
@@ -1070,6 +1071,7 @@ bool ensureEditorInitialized() {
                     ctx.activeLayerIdx = (int)ctx.layers.size() > 1 ? 1 : 0;
                     ctx.markDirty();
                     dbgPrint("[editor] loaded ora: %s %dx%d %zu layers\n", path.c_str(), canvasW, canvasH, ctx.layers.size());
+                    notifyLayersChanged(); // 重建overlay曲线
                     clearHistory();
                     pushHistorySnapshot();
                     return true;

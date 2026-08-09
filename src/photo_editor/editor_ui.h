@@ -4,6 +4,8 @@
 namespace editor {
 // 新架构: 在renderFrame()内调用的面板渲染
 void renderEditorPanels();
+// 通知图层结构变化(ora加载等), 重置curve同步状态
+void notifyLayersChanged();
 // 旧接口兼容 (保留但不管理ImGui帧)
 void updateEditor();
 bool editorFrameBuilt();
