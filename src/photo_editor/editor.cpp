@@ -1069,8 +1069,10 @@ bool editorCanGPURender() {
 
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     auto& ctx = g_ctx;
-    // 使用编辑器专用简单四边形网格(4顶点), 替代512x512物理变形网格(26万顶点)
-    if (!render::g_backend || g_editorMesh == render::INVALID_MESH) return false;
+    if (!render::g_backend) return false;
+    // 使用主网格
+    render::MeshHandle mesh = ::g_mesh;
+    if (mesh == render::INVALID_MESH) return false;
     if (ctx.canvasW <= 0 || ctx.canvasH <= 0) return false;
     if (!editorCanGPURender()) return false;
 
@@ -1086,7 +1088,6 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     }
 
     // 2. 按序渲染每个可见图层(从底层到顶层)
-    // 编辑器模式不渲染阴影 — 所有图层使用相同的MVP(无shadow padding), 确保完美对齐
     render::Mat4 mvp;
     buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                       v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
@@ -1096,17 +1097,14 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         if (!l || !l->visible || l->opacity <= 0.f) continue;
 
         if (l->isMaskLayer) {
-            // mask图层: GPU擦除渲染
-            // mask纹理包含eraseMask值作为alpha, 用erase blend mode让GPU执行 dst *= (1-srcAlpha)
             if (!l->maskTexHandle) continue;
-            render::g_backend->setBlendMode(1); // Erase mode
-            render::g_backend->renderMesh(g_editorMesh, (render::TexHandle)l->maskTexHandle,
+            render::g_backend->setBlendMode(1);
+            render::g_backend->renderMesh(mesh, (render::TexHandle)l->maskTexHandle,
                                            mvp, l->opacity, 0, 0, 0);
-            render::g_backend->setBlendMode(0); // Restore normal
+            render::g_backend->setBlendMode(0);
         } else {
-            // 普通图层: 正常alpha混合
             if (!l->texHandle) continue;
-            render::g_backend->renderMesh(g_editorMesh, (render::TexHandle)l->texHandle,
+            render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
                                            mvp, l->opacity, 0, 0, 0);
         }
     }
