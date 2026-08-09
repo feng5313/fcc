@@ -215,6 +215,16 @@ uint32_t getCompositeTexture();
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                      int canvasW, int canvasH, uint8_t* outRGBA);
 
+// GPU逐图层渲染: 编辑器模式下在GPU上按序渲染所有可见图层
+// winX/winY/fboW/fboH = 当前FBO视口
+// 由renderer.cpp调用, 替代CPU合成+单次renderMesh
+// 返回true=已渲染(不需要再调用getCompositeTexture渲染)
+// 返回false=存在mask/curve图层需要CPU合成, 调用方应使用getCompositeTexture
+bool renderEditorLayers(int winX, int winY, int fboW, int fboH);
+
+// 检查是否所有图层都是普通图层(无mask/curve), 可安全使用GPU逐层渲染
+bool editorCanGPURender();
+
 // 编辑器曲线模式 (editor_ui.cpp 实现, editor.cpp 调用)
 // 进入/退出时切换曲线数据到编辑器独立集
 void editorEnterCurveMode();

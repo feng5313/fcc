@@ -11,6 +11,7 @@
 #include "editor.h"
 #include "editor_history.h"
 #include "../render_backend.h"
+#include "../renderer.h"
 #include "../log.h"
 #include "../i18n.h"
 #include "../viewer.h"
@@ -952,6 +953,53 @@ bool editorSave(bool saveAs) {
     else { outPath += ".png"; rc = stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4); }
     if (rc) { ctx.backupDirty = false; ctx.compositeDirty = true; }
     return rc != 0;
+}
+
+// ============================================================================
+// GPU逐图层渲染
+// 替代CPU compositeLayers + 单次renderMesh
+// 每个图层独立GPU纹理, 依次renderMesh, 利用GPU alpha blending合成
+// ============================================================================
+
+bool editorCanGPURender() {
+    auto& ctx = g_ctx;
+    for (auto& l : ctx.layers) {
+        if (!l) continue;
+        if (l->isMaskLayer || l->isCurveLayer) return false;
+    }
+    return true;
+}
+
+bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
+    auto& ctx = g_ctx;
+    if (!render::g_backend || g_mesh == render::INVALID_MESH) return false;
+    if (ctx.canvasW <= 0 || ctx.canvasH <= 0) return false;
+    if (!editorCanGPURender()) return false; // mask/curve图层需要CPU合成
+
+    auto& v = g_viewer;
+
+    // 1. 确保所有可见图层的纹理是最新的(仅上传dirty图层)
+    for (auto& l : ctx.layers) {
+        if (!l || !l->visible) continue;
+        if (l->texDirty) l->uploadTexture();
+    }
+
+    // 2. 按序渲染每个可见图层(从底层到顶层)
+    // 编辑器模式不渲染阴影 — 所有图层使用相同的MVP(无shadow padding), 确保完美对齐
+    render::Mat4 mvp;
+    buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
+                      v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
+
+    for (size_t i = 0; i < ctx.layers.size(); i++) {
+        auto& l = ctx.layers[i];
+        if (!l || !l->visible || l->opacity <= 0.f) continue;
+        if (!l->texHandle) continue;
+
+        render::g_backend->renderMesh(g_mesh, (render::TexHandle)l->texHandle,
+                                       mvp, l->opacity, 0, 0, 0);
+    }
+
+    return true;
 }
 
 } // namespace editor

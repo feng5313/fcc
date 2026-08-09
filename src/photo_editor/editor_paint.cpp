@@ -125,7 +125,8 @@ void paintLine(Layer* l, float x0,float y0,float x1,float y1,
     if (!l) return;
     float dx=x1-x0,dy=y1-y0,dist=std::sqrt(dx*dx+dy*dy);
     if (dist<0.5f){paintDot(l,x0,y0,radius,color,hardness,opacity,eraser,sel,shape);return;}
-    float sp=std::max(radius*0.25f,1.f), inv=1.f/dist;
+    // 间距 = radius * 0.1 (比0.25密2.5倍, 保证平滑曲线无明显锯齿)
+    float sp=std::max(radius*0.1f,0.5f), inv=1.f/dist;
     for (float t=0;t<=dist;t+=sp){float f=t*inv;paintDot(l,x0+dx*f,y0+dy*f,radius,color,hardness,opacity,eraser,sel,shape);}
 }
 

@@ -159,43 +159,74 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
 
     render::TexHandle tex = (render::TexHandle)(intptr_t)v.textureId;
 
-    // 编辑器模式: 用编辑器合成纹理替换原始图片
+    // 编辑器模式: GPU逐图层渲染(避免CPU全量合成)
+    // 若存在mask/curve图层则回退到CPU合成+单次renderMesh
+    bool editorGPUDrawn = false;
     if (editor::isEditorActive()) {
-        uint32_t editorTex = editor::getCompositeTexture();
-        if (editorTex)
-            tex = (render::TexHandle)editorTex;
-    }
-    float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+        // 编辑器模式: 先渲染棋盘格底纹(透过透明像素可见)
+        // GPU shader直接计算棋盘格, 不需要纹理, 格大小固定不受缩放影响
+        float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+        render::Mat4 mvp;
+        buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
+                          v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
+        float dispW = v.baseW * v.scale;
+        float dispH = v.baseH * v.scale;
+        float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
+        float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
+        // 棋盘格底纹
+        if (editor::editorCtx().showCheckerBg) {
+            auto& ectx = editor::editorCtx();
+            int cw = ectx.canvasW, ch = ectx.canvasH;
+            if (cw > 0 && ch > 0) {
+                // 获取一个有效纹理用于棋盘格渲染
+                if (editor::editorCanGPURender()) {
+                    // GPU模式: 用第一个可见图层的纹理
+                    for (auto& l : editor::editorCtx().layers) {
+                        if (l && l->visible && l->texHandle) {
+                            tex = (render::TexHandle)l->texHandle;
+                            break;
+                        }
+                    }
+                } else {
+                    uint32_t editorTex = editor::getCompositeTexture();
+                    if (editorTex) tex = (render::TexHandle)editorTex;
+                }
+                render::Mat4 checkerMvp;
+                buildImageMVP_FBO(checkerMvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
+                                  v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
+                float checkerScaleX = (float)cw / 8.0f;
+                float checkerScaleY = (float)ch / 8.0f;
+                render::g_backend->setForceOpaque(true);
+                render::g_backend->setCheckerMode(true, checkerScaleX, checkerScaleY);
+                render::g_backend->renderMesh(g_mesh, tex, checkerMvp, 1.0f, 0, 0, 0);
+                render::g_backend->setCheckerMode(false);
+                render::g_backend->setForceOpaque(false);
+            }
+        }
+
+        // GPU逐图层渲染
+        if (editor::editorCanGPURender()) {
+            editorGPUDrawn = editor::renderEditorLayers(winX, winY, fboW, fboH);
+        }
+        if (!editorGPUDrawn) {
+            // 回退: CPU合成 + 单次renderMesh
+            uint32_t editorTex = editor::getCompositeTexture();
+            if (editorTex)
+                tex = (render::TexHandle)editorTex;
+        }
+    }
+
+    if (editorGPUDrawn) return; // GPU已渲染完毕, 不再执行后续renderMesh
+
+    float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
     render::Mat4 mvp;
     buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                       v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
-
     float dispW = v.baseW * v.scale;
     float dispH = v.baseH * v.scale;
     float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
-
-    // 编辑器模式: 先渲染棋盘格底纹(透过透明像素可见)
-    // GPU shader直接计算棋盘格, 不需要纹理, 格大小固定不受缩放影响
-    if (editor::isEditorActive() && editor::editorCtx().showCheckerBg) {
-        auto& ectx = editor::editorCtx();
-        int cw = ectx.canvasW, ch = ectx.canvasH;
-        if (cw > 0 && ch > 0) {
-            render::Mat4 checkerMvp;
-            buildImageMVP_FBO(checkerMvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
-                              v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
-            // scale = canvas像素数 / 每格目标像素数(8px)
-            float checkerScaleX = (float)cw / 8.0f;
-            float checkerScaleY = (float)ch / 8.0f;
-            render::g_backend->setForceOpaque(true);
-            render::g_backend->setCheckerMode(true, checkerScaleX, checkerScaleY);
-            // 使用任意有效纹理(棋盘格模式下不采样纹理)
-            render::g_backend->renderMesh(g_mesh, tex, checkerMvp, 1.0f, 0, 0, 0);
-            render::g_backend->setCheckerMode(false);
-            render::g_backend->setForceOpaque(false);
-        }
-    }
 
     render::g_backend->renderMesh(g_mesh, tex, mvp, 1.0f,
                           shadowPadX, shadowPadY,
