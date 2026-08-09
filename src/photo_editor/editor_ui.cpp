@@ -86,6 +86,31 @@ void editorExitCurveMode() {
     s_lastTotalCurves = 0;
 }
 
+
+// 从curve图层重建overlay曲线(用于合并/undo/redo后同步)
+static void syncOverlayFromCurveLayers(){
+    auto&ctx=editorCtx();
+    auto&curves=g_overlay.currentCurves();
+    curves.clear();
+    for(auto&lyr:ctx.layers){
+        if(!lyr||!lyr->isCurveLayer||!lyr->visible)continue;
+        for(const auto&curvePts:lyr->curveAnchors){
+            if(curvePts.size()<3)continue;
+            BezierCurve bc;
+            bc.anchors.reserve(curvePts.size());
+            for(const auto&pt:curvePts)bc.anchors.push_back({pt.x,pt.y});
+            curves.push_back(std::move(bc));
+        }
+    }
+    int visCurveTotal=0;
+    for(auto&lyr:ctx.layers){
+        if(lyr&&lyr->isCurveLayer&&lyr->visible)visCurveTotal+=(int)lyr->curveAnchors.size();
+    }
+    s_lastTotalCurves=visCurveTotal;
+    s_curveMaskDirty=true;
+    g_overlay.resetInteraction();
+}
+
 static bool s_frameBuilt=false;
 TouchGestureState g_touchGesture;
 
@@ -1217,11 +1242,9 @@ static void renderRightPanel(){
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_MergeAll,_("全部合并"),bw)){
             ctx.mergeAllExceptBase();
-            // 合并后清除贝塞尔曲线和选区, 防止残留线框
-            if(g_overlay.activeCurveOverride){
-                g_overlay.activeCurveOverride->clear();
-                g_overlay.resetInteraction();
-            }
+            // 合并后: 从合并后的curve图层重新同步overlay曲线
+            // 不清除overlay! 否则handleCanvasInteraction会检测到曲线减少→删除curve图层
+            syncOverlayFromCurveLayers();
             ctx.selection.clear();
             pushHistorySnapshot();
         }
