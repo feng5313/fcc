@@ -5526,6 +5526,13 @@ void main(){
  // 雪/雹/雾烟火: 只画朝向相机的壳体(防双层), 射线已从该面射入 → 翻面仍可见
  if(vType==6u||vType==7u||vType==9u||vType==10u||vType==11u||vType==12u||vType==14u||vType==15u){
   if((vType==6u||vType==11u||vType==12u||vType==10u) && !gl_FrontFacing) discard;
+  // fix: volBox side faces (+-X/+-Y) project as thin strips under flat ext due to perspFactor
+  // gl_FrontFacing=true for these tris so they bypass discard above -> band artifacts
+  // Only allow raymarch on +-Z faces where |vLocalPos.z| is dominant component
+  if(vType==11u||vType==12u){
+   float ax=abs(vLocalPos.x), ay=abs(vLocalPos.y), az=abs(vLocalPos.z);
+   if(az < 0.99 || ax >= az || ay >= az) discard;
+  }
   vec3 rgb; float a;
   volumetricRaymarchAll(rgb,a);
   if(vType==14u||(vType==7u&&vSplash>=0.5&&vSplash<1.5)){
