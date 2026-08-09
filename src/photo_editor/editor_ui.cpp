@@ -1370,70 +1370,68 @@ static void handleCanvasInteraction(){
     {
         static int s_lastCurveCount=0;
         int curCount=(int)g_overlay.currentCurves().size();
-        // 不删除曲线, 不转换 — 保留贝塞尔曲线和控制点供用户编辑
-        // 曲线闭合区域即选区: 每帧从overlay曲线实时生成选区蒙版
-        // (marching ants会自动显示在renderEditorPanels中)
+
         if(curCount>0&&!g_overlay.isDrawing){
-            // 从最新的overlay曲线生成选区
-            auto&curves=g_overlay.currentCurves();
-            // 重新生成选区: 清除旧的, 从所有曲线重建
-            ctx.selection.reset(ctx.canvasW,ctx.canvasH);
-            bool anySel=false;
-            for(const auto&curve:curves){
-                if(curve.anchors.size()<3)continue;
-                std::vector<ImVec2> sampled=sampleClosedCurve(curve.anchors,8);
-                if(sampled.size()<3)continue;
-                std::vector<float> flat;
-                flat.reserve(sampled.size()*2);
-                for(const auto&pt:sampled){
-                    flat.push_back(pt.x*ctx.canvasW);
-                    flat.push_back(pt.y*ctx.canvasH);
-                }
-                // 累加选区(多条曲线=多个选区区域)
-                Selection tmp;
-                selectLasso(tmp,ctx.canvasW,ctx.canvasH,flat,ctx.selectionFeather);
-                // 合并到主选区
-                if(tmp.hasSelection()){
-                    anySel=true;
-                    for(int si=0;si<ctx.canvasW*ctx.canvasH;si++){
-                        ctx.selection.mask[si]=std::max(ctx.selection.mask[si],tmp.mask[si]);
+            // 曲线存在: 确保有curve图层
+            Layer* curveL=nullptr;
+            for(auto&lyr:ctx.layers){
+                if(lyr&&lyr->isCurveLayer){curveL=lyr.get();break;}
+            }
+            if(!curveL){
+                int savedIdx=ctx.activeLayerIdx;
+                curveL=ctx.addLayer(_("线框mask"));
+                curveL->isCurveLayer=true;
+                curveL->initEraseMask();
+                ctx.activeLayerIdx=savedIdx;
+            }
+            // curve图层可见时才生成选区和限制编辑
+            if(curveL->visible){
+                auto&curves=g_overlay.currentCurves();
+                ctx.selection.reset(ctx.canvasW,ctx.canvasH);
+                bool anySel=false;
+                for(const auto&curve:curves){
+                    if(curve.anchors.size()<3)continue;
+                    std::vector<ImVec2> sampled=sampleClosedCurve(curve.anchors,8);
+                    if(sampled.size()<3)continue;
+                    std::vector<float> flat;
+                    flat.reserve(sampled.size()*2);
+                    for(const auto&pt:sampled){
+                        flat.push_back(pt.x*ctx.canvasW);
+                        flat.push_back(pt.y*ctx.canvasH);
+                    }
+                    Selection tmp;
+                    selectLasso(tmp,ctx.canvasW,ctx.canvasH,flat,ctx.selectionFeather);
+                    if(tmp.hasSelection()){
+                        anySel=true;
+                        for(int si=0;si<ctx.canvasW*ctx.canvasH;si++){
+                            ctx.selection.mask[si]=std::max(ctx.selection.mask[si],tmp.mask[si]);
+                        }
                     }
                 }
-            }
-            ctx.selection.isEmpty=!anySel;
-            if(anySel)ctx.selection.isEmpty=false;
-            // 不pushHistorySnapshot每帧 — 只在曲线数变化时记录
-            if(curCount!=s_lastCurveCount){
-                if(anySel)pushHistorySnapshot();
-            }
-            // 贝塞尔曲线框作为图层处理: 创建/更新curve图层作为mask
-            // curve图层: eraseMask=255=曲线内(可见), 0=曲线外(隐藏)
-            if(anySel){
-                Layer* curveL=nullptr;
-                for(auto&lyr:ctx.layers){
-                    if(lyr&&lyr->isCurveLayer){curveL=lyr.get();break;}
-                }
-                if(!curveL){
-                    int savedIdx=ctx.activeLayerIdx; // 保存当前编辑层索引
-                    curveL=ctx.addLayer(_("线框mask"));
-                    curveL->isCurveLayer=true;
-                    curveL->initEraseMask();
-                    ctx.activeLayerIdx=savedIdx; // 恢复, 不激活curve图层
-                }
-                // 更新curve图层的eraseMask = 选区mask (仅在尺寸匹配时)
-                if(curveL->eraseMask.size()==(size_t)ctx.canvasW*ctx.canvasH && 
+                ctx.selection.isEmpty=!anySel;
+                // 更新curve图层的eraseMask = 选区mask
+                if(curveL->eraseMask.size()==(size_t)ctx.canvasW*ctx.canvasH &&
                    ctx.selection.mask.size()==(size_t)ctx.canvasW*ctx.canvasH){
                     memcpy(curveL->eraseMask.data(),ctx.selection.mask.data(),ctx.selection.mask.size());
+                    curveL->texDirty=true;
                 }
-                curveL->texDirty=true;
+                if(curCount!=s_lastCurveCount){
+                    if(anySel)pushHistorySnapshot();
+                }
             } else {
-                // 无曲线: 删除curve图层
-                for(int li=(int)ctx.layers.size()-1;li>=1;li--){
-                    if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer){
-                        ctx.layers.erase(ctx.layers.begin()+li);
-                        break;
-                    }
+                // curve图层不可见: 清除选区
+                if(ctx.selection.hasSelection())ctx.selection.clear();
+            }
+        } else if(curCount==0) {
+            // 无曲线: 如果有curve图层则删除
+            for(int li=(int)ctx.layers.size()-1;li>=1;li--){
+                if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer){
+                    ctx.layers.erase(ctx.layers.begin()+li);
+                    break;
                 }
+            }
+            if(ctx.selection.hasSelection()&&!ctx.selection.isEmpty){
+                // 检查选区是否来自曲线(通过检查是否有curve图层) - 无curve图层时清除曲线选区
             }
         }
         s_lastCurveCount=curCount;
