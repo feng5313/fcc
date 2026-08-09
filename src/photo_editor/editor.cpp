@@ -965,7 +965,12 @@ bool editorCanGPURender() {
     auto& ctx = g_ctx;
     for (auto& l : ctx.layers) {
         if (!l) continue;
+        // mask/curve图层需要CPU合成
         if (l->isMaskLayer || l->isCurveLayer) return false;
+        // 有变换(offset/rotation/scale)的图层需要CPU合成
+        if (std::abs(l->offsetX) > 0.01f || std::abs(l->offsetY) > 0.01f) return false;
+        if (std::abs(l->rotation) > 0.01f) return false;
+        if (std::abs(l->scaleX - 1.f) > 0.01f || std::abs(l->scaleY - 1.f) > 0.01f) return false;
     }
     return true;
 }
