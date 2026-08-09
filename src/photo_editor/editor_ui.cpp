@@ -925,10 +925,9 @@ static void renderLeftPanel(){
                 ImGui::PopID();
             }
         }
-        // 8种预设画笔 (参考Krita/Photoshop常用预设)
+        // 8种预设画笔 (参考Krita/Photoshop常用预设) - 图标按钮
         ImGui::Text("%s",_("预设画笔"));
         {
-            // preset: {size, hardness, opacity, flow, shape, name}
             struct Preset{float sz,hd,op,fl; int sh; const char*nm;};
             static const Preset presets[]={
                 {5,0.95f,1.f,0.9f,0,_("硬笔")},
@@ -941,11 +940,24 @@ static void renderLeftPanel(){
                 {35,0.85f,0.9f,0.8f,7,_("油画")},
             };
             int btnPerRow=4;
+            float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*2.f)/btnPerRow;
             for(int i=0;i<8;i++){
                 if(i%btnPerRow>0)ImGui::SameLine(0,2);
-                float bw=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*2.f)/btnPerRow;
                 ImGui::PushID(100+i);
-                if(ImGui::Button(presets[i].nm,ImVec2(bw,22))){
+                ImVec2 btnMin=ImGui::GetCursorScreenPos();
+                ImGui::Button("##preset",ImVec2(btnSz,btnSz));
+                ImVec2 btnMax={btnMin.x+btnSz,btnMin.y+btnSz};
+                ImDrawList*pdl=ImGui::GetWindowDrawList();
+                ImVec2 pcenter={btnMin.x+btnSz*0.5f,btnMin.y+btnSz*0.5f};
+                // 画预设画笔图标: 笔刷形状 + 简笔触线
+                drawBrushShapeIcon(pdl,pcenter,btnSz*0.45f,presets[i].sh,IM_COL32(180,180,200,255));
+                // 在按钮底部画一条简笔触线表示效果
+                float strokeY=btnMax.y-4.f;
+                float strokeHalfW=btnSz*0.3f;
+                ImU32 strokeCol=IM_COL32(200,200,210,180);
+                pdl->AddLine({btnMin.x+btnSz*0.5f-strokeHalfW,strokeY},{btnMin.x+btnSz*0.5f+strokeHalfW,strokeY},strokeCol,2.f);
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",presets[i].nm);
+                if(ImGui::IsItemClicked()){
                     ctx.brush.size=presets[i].sz;
                     ctx.brush.hardness=presets[i].hd;
                     ctx.brush.opacity=presets[i].op;
