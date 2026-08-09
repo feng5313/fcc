@@ -84,6 +84,56 @@ struct DX11Tex { ID3D11Texture2D* tex=nullptr; ID3D11ShaderResourceView* srv=nul
 std::unordered_map<uint32_t, DX11Tex> g_dx11Textures;
 uint32_t g_nextTexId = 1;
 
+// Krita-style dab brush shaders
+static const char* kBrushVSSrc = R"(
+    cbuffer BrushCB : register(b0) {
+        float4 brushParams;
+        float4 brushColor;
+        float4 brushDim;
+        float4 brushPad;
+    };
+    struct VS_IN { float2 pos : POSITION; float2 corner : TEXCOORD0; };
+    struct VS_OUT { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; };
+    VS_OUT main(VS_IN i) {
+        VS_OUT o;
+        float2 ndc;
+        ndc.x = i.pos.x * brushDim.z * 2.0 - 1.0;
+        ndc.y = -(i.pos.y * brushDim.w * 2.0 - 1.0);
+        o.pos = float4(ndc, 0, 1);
+        o.corner = i.corner;
+        return o;
+    }
+)";
+
+static const char* kBrushPSSrc = R"(
+    cbuffer BrushCB : register(b0) {
+        float4 brushParams;
+        float4 brushColor;
+        float4 brushDim;
+        float4 brushPad;
+    };
+    struct PS_IN { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; };
+    float4 main(PS_IN i) : SV_Target {
+        float dist = length(i.corner);
+        float r = brushParams.x;
+        float hardness = brushParams.y;
+        float opacity = brushParams.z;
+        float pixelDist = dist * (r + 1.0);
+        float innerR = r * hardness;
+        float alpha;
+        if (pixelDist <= innerR) alpha = 1.0;
+        else if (pixelDist >= r) alpha = 0.0;
+        else {
+            float t = (pixelDist - innerR) / max(r - innerR, 1e-6);
+            alpha = 1.0 - t * t * (3.0 - 2.0 * t);
+        }
+        alpha *= opacity;
+        if (alpha < 0.003) discard;
+        if (brushParams.w > 0.5) return float4(0, 0, 0, alpha);
+        return float4(brushColor.rgb * alpha, alpha);
+    }
+)";
+
 class DX11Backend : public Backend {
 public:
     bool init(void*, const BackendConfig& cfg) override {
@@ -143,8 +193,10 @@ public:
         // GPU画笔资源
         SAFE_RELEASE(m_brushVS); SAFE_RELEASE(m_brushPS);
         SAFE_RELEASE(m_brushCB);
+        SAFE_RELEASE(m_brushVB);
+        SAFE_RELEASE(m_brushIL);
         SAFE_RELEASE(m_brushPaintBlend); SAFE_RELEASE(m_brushEraseBlend);
-        SAFE_RELEASE(m_brushRS);
+        SAFE_RELEASE(m_brushRS); SAFE_RELEASE(m_brushRSNoScissor);
         for (auto& [id, rtv] : g_brushRTVs) { SAFE_RELEASE(rtv); }
         g_brushRTVs.clear();
     }
@@ -532,54 +584,25 @@ public:
         m_paintTexId = 0;
     }
 
-    void paintSegment(float x0, float y0, float x1, float y1,
-                      float radius, float hardness, float opacity,
-                      float r, float g, float b,
-                      int eraseMode, int texW, int texH) override {
-        if (!m_brushPS || texW <= 0 || texH <= 0) return;
+    void paintDabs(const float* dabX, const float* dabY, int dabCount,
+                   float radius, float hardness, float opacity,
+                   float r, float g, float b,
+                   int blendMode, int texW, int texH) override {
+        if (dabCount <= 0 || texW <= 0 || texH <= 0) return;
+        if (!m_brushPS) compileBrushShaders();
+        if (!m_brushPS || !m_brushVS) return;
 
         auto* ctx = g_dx11.context;
 
-        // 计算包围盒 (NDC坐标)
-        float minX = std::min(x0, x1) - radius - 1;
-        float maxX = std::max(x0, x1) + radius + 1;
-        float minY = std::min(y0, y1) - radius - 1;
-        float maxY = std::max(y0, y1) + radius + 1;
-        minX = std::max(0.f, minX); minY = std::max(0.f, minY);
-        maxX = std::min((float)texW, maxX); maxY = std::min((float)texH, maxY);
-        if (maxX <= minX || maxY <= minY) return;
-
-        // 设置scissor rect限制渲染区域
-        D3D11_RECT rect;
-        rect.left = (LONG)minX; rect.top = (LONG)minY;
-        rect.right = (LONG)maxX; rect.bottom = (LONG)maxY;
-        ctx->RSSetScissorRects(1, &rect);
-
-        // 设置viewport到包围盒区域
-        D3D11_VIEWPORT vp = {};
-        vp.TopLeftX = minX; vp.TopLeftY = minY;
-        vp.Width = maxX - minX; vp.Height = maxY - minY;
-        vp.MaxDepth = 1.0f;
-        ctx->RSSetViewports(1, &vp);
-
-        // 更新constant buffer — 必须与HLSL cbuffer布局完全一致
-        // HLSL: float4 p0p1, float4 params, float4 color(rgb,scaleX), float4 dim(scaleY,texW,texH,unused)
-        float boxW = maxX - minX, boxH = maxY - minY;
+        // 更新constant buffer (笔刷参数)
         struct BrushCB {
-            float p0x, p0y, p1x, p1y;       // p0p1: 线段端点(纹素坐标, 相对包围盒左上角)
-            float radius, hardness, opacity, eraseMode; // params
-            float colorR, colorG, colorB, scaleX;      // color: rgb + 包围盒宽度
-            float scaleY, texW, texH, unused;           // dim: 包围盒高度 + 纹理尺寸
+            float radius, hardness, opacity, blendMode;
+            float colorR, colorG, colorB, unused;
         };
         BrushCB cbData = {};
-        cbData.p0x = x0 - minX; cbData.p0y = y0 - minY;
-        cbData.p1x = x1 - minX; cbData.p1y = y1 - minY;
         cbData.radius = radius; cbData.hardness = hardness;
-        cbData.opacity = opacity; cbData.eraseMode = (float)eraseMode;
+        cbData.opacity = opacity; cbData.blendMode = (float)blendMode;
         cbData.colorR = r; cbData.colorG = g; cbData.colorB = b;
-        cbData.scaleX = boxW;   // color.w = scaleX (包围盒宽度)
-        cbData.scaleY = boxH;   // dim.x  = scaleY (包围盒高度)
-        cbData.texW = (float)texW; cbData.texH = (float)texH;
         cbData.unused = 0;
 
         if (!m_brushCB) {
@@ -588,6 +611,7 @@ public:
             cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
             cbd.ByteWidth = sizeof(BrushCB);
+            cbd.ByteWidth = (cbd.ByteWidth + 15) & ~15; // 16字节对齐
             g_dx11.device->CreateBuffer(&cbd, nullptr, &m_brushCB);
         }
         D3D11_MAPPED_SUBRESOURCE mp = {};
@@ -596,17 +620,85 @@ public:
             ctx->Unmap(m_brushCB, 0);
         }
 
+        // 构建顶点数据: 每个dab = 4顶点quad (triangle strip)
+        // 顶点格式: float2 pos (像素坐标), float2 cornerOffset (-1..1)
+        int totalVerts = dabCount * 4;
+        std::vector<float> verts(totalVerts * 4);
+        float r2 = radius + 1.f;
+        int vi = 0;
+        for (int d = 0; d < dabCount; d++) {
+            float dx = dabX[d], dy = dabY[d];
+            verts[vi++] = dx - r2; verts[vi++] = dy - r2; verts[vi++] = -1; verts[vi++] = -1;
+            verts[vi++] = dx + r2; verts[vi++] = dy - r2; verts[vi++] =  1; verts[vi++] = -1;
+            verts[vi++] = dx - r2; verts[vi++] = dy + r2; verts[vi++] = -1; verts[vi++] =  1;
+            verts[vi++] = dx + r2; verts[vi++] = dy + r2; verts[vi++] =  1; verts[vi++] =  1;
+        }
+
+        // 创建/更新动态顶点缓冲
+        UINT stride = 4 * sizeof(float);
+        if (!m_brushVB || m_brushVBCap < (size_t)totalVerts * stride) {
+            SAFE_RELEASE(m_brushVB);
+            D3D11_BUFFER_DESC vbd = {};
+            vbd.Usage = D3D11_USAGE_DYNAMIC;
+            vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+            vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            vbd.ByteWidth = totalVerts * stride;
+            g_dx11.device->CreateBuffer(&vbd, nullptr, &m_brushVB);
+            m_brushVBCap = totalVerts * stride;
+        }
+        if (m_brushVB) {
+            D3D11_MAPPED_SUBRESOURCE vmp = {};
+            if (SUCCEEDED(ctx->Map(m_brushVB, 0, D3D11_MAP_WRITE_DISCARD, 0, &vmp))) {
+                memcpy(vmp.pData, verts.data(), totalVerts * stride);
+                ctx->Unmap(m_brushVB, 0);
+            }
+        }
+
+        // 设置viewport到整个纹理
+        D3D11_VIEWPORT vp = {};
+        vp.Width = (float)texW; vp.Height = (float)texH;
+        vp.MaxDepth = 1.0f;
+        ctx->RSSetViewports(1, &vp);
+
+        // 关闭scissor (dab可能在纹理任意位置)
+        if (!m_brushRSNoScissor) {
+            D3D11_RASTERIZER_DESC rd = {};
+            rd.FillMode = D3D11_FILL_SOLID;
+            rd.CullMode = D3D11_CULL_NONE;
+            rd.DepthClipEnable = FALSE;
+            rd.ScissorEnable = FALSE;
+            g_dx11.device->CreateRasterizerState(&rd, &m_brushRSNoScissor);
+        }
+
         // 设置着色器
         ctx->PSSetShader(m_brushPS, nullptr, 0);
         ctx->PSSetConstantBuffers(0, 1, &m_brushCB);
-        // VS: 用overlay VS (无纹理, 全屏三角形strip)
-        if (!m_brushVS) compileBrushShaders();
         ctx->VSSetShader(m_brushVS, nullptr, 0);
-        ctx->IASetInputLayout(nullptr);
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ctx->VSSetConstantBuffers(0, 1, &m_brushCB);
 
-        // 混合模式: 绘画=预乘alpha, 擦除=erase blend
-        if (eraseMode) {
+        // 输入布局: position(xy) + cornerOffset(xy)
+        if (!m_brushIL) {
+            D3D11_INPUT_ELEMENT_DESC lay[] = {
+                {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+            };
+            // 需要VS blob创建input layout
+            ID3DBlob* vsBlob = nullptr;
+            dx11CompileShader(kBrushVSSrc, "main", "vs_5_0", &vsBlob);
+            if (vsBlob) {
+                g_dx11.device->CreateInputLayout(lay, 2, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_brushIL);
+                vsBlob->Release();
+            }
+        }
+        if (m_brushIL) {
+            ctx->IASetInputLayout(m_brushIL);
+            UINT off = 0;
+            ctx->IASetVertexBuffers(0, 1, &m_brushVB, &stride, &off);
+            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        }
+
+        // 混合模式
+        if (blendMode == 1) {
             // 擦除: dst *= (1 - srcAlpha)
             if (!m_brushEraseBlend) {
                 D3D11_BLEND_DESC ebd = {};
@@ -622,11 +714,11 @@ public:
             }
             ctx->OMSetBlendState(m_brushEraseBlend, nullptr, 0xFFFFFFFF);
         } else {
-            // 绘画: 预乘alpha (src*srcA + dst*(1-srcA))
+            // 绘画: 预乘alpha (src + dst*(1-srcA))
             if (!m_brushPaintBlend) {
                 D3D11_BLEND_DESC bd = {};
                 bd.RenderTarget[0].BlendEnable = TRUE;
-                bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE; // shader输出已预乘
+                bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
                 bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
                 bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
                 bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
@@ -638,19 +730,12 @@ public:
             ctx->OMSetBlendState(m_brushPaintBlend, nullptr, 0xFFFFFFFF);
         }
 
-        // Scissor enable
-        if (!m_brushRS) {
-            D3D11_RASTERIZER_DESC rd = {};
-            rd.FillMode = D3D11_FILL_SOLID;
-            rd.CullMode = D3D11_CULL_NONE;
-            rd.DepthClipEnable = FALSE;
-            rd.ScissorEnable = TRUE;
-            g_dx11.device->CreateRasterizerState(&rd, &m_brushRS);
-        }
-        ctx->RSSetState(m_brushRS);
+        ctx->RSSetState(m_brushRSNoScissor);
 
-        // 绘制全屏覆盖包围盒的triangle strip (4顶点)
-        ctx->Draw(4, 0);
+        // 绘制: 每个dab 4顶点triangle strip
+        for (int d = 0; d < dabCount; d++) {
+            ctx->Draw(4, d * 4);
+        }
     }
 
     void readbackTexture(TexHandle tex, uint8_t* out, int offsetX, int offsetY, int subW, int subH) override {
@@ -718,9 +803,13 @@ private:
     ID3D11VertexShader* m_brushVS = nullptr;
     ID3D11PixelShader* m_brushPS = nullptr;
     ID3D11Buffer* m_brushCB = nullptr;
+    ID3D11Buffer* m_brushVB = nullptr;
+    size_t m_brushVBCap = 0;
+    ID3D11InputLayout* m_brushIL = nullptr;
     ID3D11BlendState* m_brushPaintBlend = nullptr;
     ID3D11BlendState* m_brushEraseBlend = nullptr;
     ID3D11RasterizerState* m_brushRS = nullptr;
+    ID3D11RasterizerState* m_brushRSNoScissor = nullptr;
     ID3D11RenderTargetView* m_savedRTV = nullptr;
     ID3D11DepthStencilView* m_savedDSV = nullptr;
     D3D11_VIEWPORT m_savedViewport = {};
@@ -728,73 +817,8 @@ private:
     TexHandle m_paintTexId = 0;
     std::unordered_map<TexHandle, ID3D11RenderTargetView*> g_brushRTVs;
 
-    void compileBrushShaders() {
-        static const char* kBrushVS = R"(
-        struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-        VS_OUT main(uint vid : SV_VertexID) {
-            VS_OUT o;
-            float2 pts[4] = { float2(-1,-1), float2(1,-1), float2(-1,1), float2(1,1) };
-            float2 uvs[4] = { float2(0,0), float2(1,0), float2(0,1), float2(1,1) };
-            o.pos = float4(pts[vid], 0, 1);
-            o.uv = uvs[vid];
-            return o;
-        }
-        )";
-        static const char* kBrushPS = R"(
-        cbuffer BrushCB : register(b0) {
-            float4 p0p1;    // xy=p0(x,y相对包围盒), zw=p1(x,y相对包围盒)
-            float4 params;  // x=radius, y=hardness, z=opacity, w=eraseMode
-            float4 color;   // rgb=color, w=scaleX(包围盒宽度)
-            float4 dim;     // x=scaleY(包围盒高度), y=texW, z=texH, w=unused
-        };
-        struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-        // 计算点到线段p0->p1的最短距离, 返回归一化距离(0=在线上, 1=在端点外侧)
-        float distToSegment(float2 p, float2 a, float2 b) {
-            float2 pa = p - a, ba = b - a;
-            float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
-            return length(pa - ba * h);
-        }
-        float4 main(PS_IN i) : SV_Target {
-            // uv [0,1] → 像素坐标(相对包围盒)
-            float2 px;
-            px.x = i.uv.x * color.w;  // scaleX
-            px.y = i.uv.y * dim.x;    // scaleY
-            float2 p0 = p0p1.xy;
-            float2 p1 = p0p1.zw;
-            float d = distToSegment(px, p0, p1);
-            float r = params.x;       // radius
-            float hardness = params.y;
-            // 硬度: 0=完全软(线性渐变), 1=完全硬(阶跃)
-            float innerR = r * hardness;
-            float alpha;
-            if (d <= innerR) alpha = 1.0;
-            else if (d >= r) alpha = 0.0;
-            else {
-                float t = (d - innerR) / max(r - innerR, 1e-6);
-                // smoothstep
-                alpha = 1.0 - t * t * (3.0 - 2.0 * t);
-            }
-            alpha *= params.z; // opacity
-            if (alpha < 0.004) discard;
-            if (params.w > 0.5) {
-                // 擦除模式: 只输出alpha (blend state: dst *= (1-srcAlpha))
-                return float4(0, 0, 0, alpha);
-            }
-            // 绘画模式: 预乘alpha输出
-            float3 col = color.rgb;
-            return float4(col * alpha, alpha);
-        }
-        )";
-        ID3DBlob* vsBlob = nullptr, *psBlob = nullptr;
-        if (!dx11CompileShader(kBrushVS, "main", "vs_5_0", &vsBlob) || !vsBlob) {
-            dbgPrint("[DX11] brush VS compilation failed!\n");
-        }
-        if (!dx11CompileShader(kBrushPS, "main", "ps_5_0", &psBlob) || !psBlob) {
-            dbgPrint("[DX11] brush PS compilation failed!\n");
-        }
-        if (vsBlob) { g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_brushVS); vsBlob->Release(); }
-        if (psBlob) { g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_brushPS); psBlob->Release(); }
-    }
+    // Krita-style dab brush shaders
+    void compileBrushShaders();
 
     bool compileShaders() {
         if (!dx11CompileShader(kVS, "main", "vs_5_0", &m_vsBlob)) return false;
@@ -839,6 +863,18 @@ private:
         MeshHandle h=m_nextMeshId++; m_meshes[h]={vb,ib,ic,vc,5*(UINT)sizeof(float),false}; m_meshDiv[h]=div; return h;
     }
 };
+
+void DX11Backend::compileBrushShaders() {
+    ID3DBlob* vsBlob = nullptr, *psBlob = nullptr;
+    if (!dx11CompileShader(kBrushVSSrc, "main", "vs_5_0", &vsBlob) || !vsBlob) {
+        dbgPrint("[DX11] brush VS compilation failed!\n");
+    }
+    if (!dx11CompileShader(kBrushPSSrc, "main", "ps_5_0", &psBlob) || !psBlob) {
+        dbgPrint("[DX11] brush PS compilation failed!\n");
+    }
+    if (vsBlob) { g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_brushVS); vsBlob->Release(); }
+    if (psBlob) { g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_brushPS); psBlob->Release(); }
+}
 
 Backend* createBackend() { return new DX11Backend(); }
 void destroyBackend(Backend* b) { delete b; }

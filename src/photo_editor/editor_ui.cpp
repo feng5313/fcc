@@ -124,8 +124,11 @@ struct PaintState{bool painting=false;float lx=0,ly=0;double lastPaintTime=0;flo
 };
 static PaintState s_paint;
 
-// GPU画笔: 绘制一条线段到图层纹理 (per-segment begin/paint/end)
-// CPU零像素操作 — 只传坐标/参数给GPU, GPU着色器完成全部渲染
+// GPU画笔: Krita-style dab spacing
+// CPU计算dab位置(仅浮点运算), GPU渲染所有dab像素
+// 沿路径以spacing=radius*0.1间距放置dab, 保证笔迹完全连续
+static float s_remDist = 0.f; // 跨帧残留距离
+
 static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
                             float radius, float hardness, float opacity,
                             const uint8_t color[4], bool eraser) {
@@ -139,16 +142,47 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
         tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
         if (!tex) return;
     }
-    // GPU: 进入RT → 绘制线段 → 退出RT (RTV已缓存, 无纹理重建)
+
+    // Krita dab spacing: 间距 = max(1.0, radius * 0.1)
+    float dx = cx - lx, dy = cy - ly;
+    float segLen = std::sqrt(dx*dx + dy*dy);
+    float spacing = std::max(1.0f, radius * 0.1f);
+
+    // 计算dab位置
+    std::vector<float> dabX, dabY;
+    if (segLen < 0.001f) {
+        // 零长度: 单个dab
+        dabX.push_back(cx);
+        dabY.push_back(cy);
+        s_remDist = 0.f;
+    } else {
+        // 沿路径放置dab, 考虑跨帧残留距离
+        float nx = dx / segLen, ny = dy / segLen;
+        float dist = s_remDist;
+        while (dist <= segLen) {
+            dabX.push_back(lx + nx * dist);
+            dabY.push_back(ly + ny * dist);
+            dist += spacing;
+        }
+        s_remDist = dist - segLen;
+        // 确保至少有一个dab
+        if (dabX.empty()) {
+            dabX.push_back(cx);
+            dabY.push_back(cy);
+            s_remDist = 0.f;
+        }
+    }
+
+    // GPU: 进入RT → 绘制所有dab → 退出RT
     render::g_backend->beginPaintTarget(tex);
     float r = color[0] / 255.f, g = color[1] / 255.f, b = color[2] / 255.f;
-    // 对mask图层: 总是用paint模式(eraseMode=0), 因为橡皮擦是在mask上"画"擦除强度
-    // 对普通图层: 画笔用paint模式(0), Ctrl+画笔做擦除用erase模式(1)
-    int segEraseMode = isMask ? 0 : (eraser ? 1 : 0);
-    render::g_backend->paintSegment(lx, ly, cx, cy, radius, hardness, opacity,
-                                    r, g, b, segEraseMode, l->w, l->h);
+    // 对mask图层: 用paint模式(0)在mask上画擦除强度
+    // 对普通图层: 画笔用paint(0), Ctrl擦除用erase(1)
+    int blendMode = isMask ? 0 : (eraser ? 1 : 0);
+    render::g_backend->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(),
+                                 radius, hardness, opacity,
+                                 r, g, b, blendMode, l->w, l->h);
     render::g_backend->endPaintTarget();
-    // GPU纹理已更新, 标记不需要重新上传
     if (isMask) l->maskTexDirty = false;
     else l->texDirty = false;
 }
@@ -1964,6 +1998,7 @@ static void handleCanvasInteraction(){
                 Layer* el = eraser ? ensureMaskLayer() : ensureEditLayer();
                 s_paint.gpuActive=true; s_paint.gpuLayer=el;
                 s_paint.gpuErase=eraser; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
+                s_remDist = 0.f; // 重置dab残留距离
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity,
                                 eraser?ec:ctx.brush.color, eraser);
@@ -1997,6 +2032,7 @@ static void handleCanvasInteraction(){
                 Layer* el=ensureMaskLayer();
                 s_paint.gpuActive=true; s_paint.gpuLayer=el;
                 s_paint.gpuErase=true; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
+                s_remDist = 0.f;
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity, ec, true);
             } else if(s_paint.gpuActive) {
