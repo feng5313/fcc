@@ -1777,18 +1777,20 @@ static void handleCanvasInteraction(){
 static void handleKeys(){
     auto&ctx=editorCtx();ImGuiIO&io=ImGui::GetIO();
     if(io.KeyCtrl){
-        if(ImGui::IsKeyPressed(ImGuiKey_Z)){io.KeyShift?redoHistory():undoHistory();}
-        if(ImGui::IsKeyPressed(ImGuiKey_Y))redoHistory();
+        if(ImGui::IsKeyPressed(ImGuiKey_Z)){
+            // 编辑器和曲线的undo/redo同时执行
+            if(io.KeyShift){redoHistory();g_overlay.redo();}
+            else{undoHistory();g_overlay.undo();}
+        }
+        if(ImGui::IsKeyPressed(ImGuiKey_Y)){redoHistory();g_overlay.redo();}
         if(ImGui::IsKeyPressed(ImGuiKey_S))editorSave(io.KeyShift);
         if(ImGui::IsKeyPressed(ImGuiKey_A))ctx.selection.selectAll(ctx.canvasW,ctx.canvasH);
         if(ImGui::IsKeyPressed(ImGuiKey_D)){
-            // 删除选区: 清除选区 + 清除贝塞尔曲线 + 更新mask图层
             ctx.selection.clear();
             if(g_overlay.activeCurveOverride){
                 g_overlay.activeCurveOverride->clear();
                 g_overlay.resetInteraction();
             }
-            // 更新curve图层: 清除所有curve图层
             for(auto&lyr:ctx.layers){
                 if(lyr&&lyr->isCurveLayer){
                     std::fill(lyr->eraseMask.begin(),lyr->eraseMask.end(),0);
@@ -1797,9 +1799,30 @@ static void handleKeys(){
             }
             ctx.markDirty();
         }
-        if(ImGui::IsKeyPressed(ImGuiKey_C))copySelection(ctx,s_clip);
-        if(ImGui::IsKeyPressed(ImGuiKey_X)){if(cutSelection(ctx,s_clip))pushHistorySnapshot();}
-        if(ImGui::IsKeyPressed(ImGuiKey_V)&&s_clip.w>0)pasteSelection(ctx,s_clip);
+        // Ctrl+C/X/V: 有选区时操作选区, 无选区时操作曲线
+        if(ImGui::IsKeyPressed(ImGuiKey_C)){
+            if(ctx.selection.hasSelection()) copySelection(ctx,s_clip);
+            else if(g_overlay.visible){g_overlay.copyCurves();g_viewer.showToast(_("已复制曲线"));}
+        }
+        if(ImGui::IsKeyPressed(ImGuiKey_X)){
+            if(ctx.selection.hasSelection()){if(cutSelection(ctx,s_clip))pushHistorySnapshot();}
+            else if(g_overlay.visible){g_overlay.cutCurves();g_viewer.showToast(_("已剪切曲线"));g_viewer.needsUpdate=true;}
+        }
+        if(ImGui::IsKeyPressed(ImGuiKey_V)){
+            if(s_clip.w>0&&ctx.selection.hasSelection()) pasteSelection(ctx,s_clip);
+            else if(g_overlay.visible&&!g_overlay.clipboard.empty()){
+                // 粘贴曲线到鼠标位置
+                auto&v=g_viewer;
+                float dispW=v.baseW*v.scale,dispH=v.baseH*v.scale;
+                float cx2=v.screenW*0.5f+v.offsetX,cy2=v.screenH*0.5f+v.offsetY;
+                ImVec2 mouseNorm=ImVec2((io.MousePos.x-cx2)/(dispW*0.5f),(io.MousePos.y-cy2)/(dispH*0.5f));
+                // 考虑旋转
+                float rotRad=(float)v.rotation*3.14159265f/180.f;
+                float rx=mouseNorm.x*cosf(rotRad)+mouseNorm.y*sinf(rotRad);
+                float ry=-mouseNorm.x*sinf(rotRad)+mouseNorm.y*cosf(rotRad);
+                if(g_overlay.pasteCurves(ImVec2(rx,ry))){g_viewer.showToast(_("已粘贴曲线"));g_viewer.needsUpdate=true;}
+            }
+        }
         if(ImGui::IsKeyPressed(ImGuiKey_I)&&io.KeyShift)invertSelection(ctx.selection);
         return;
     }

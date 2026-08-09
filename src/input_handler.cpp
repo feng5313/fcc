@@ -1262,8 +1262,7 @@ static void processKeyboard(double curTime) {
       } else if (action == "toggle_fullscreen") {
         toggleFullscreen(v);
       } else if (action == "delete_curve") {
-        // 编辑器模式: Ctrl+D由编辑器自行处理选区删除, 跳过曲线删除toast
-        if (editor::isEditorActive()) continue;
+        // 编辑器模式下也允许D键删除曲线(编辑器Ctrl+D是不同操作)
         if (g_overlay.hoverCurveIdx >= 0) {
           g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
           g_overlay.hoverCurveIdx = -1;
@@ -1290,8 +1289,7 @@ static void processKeyboard(double curTime) {
         else if (g_overlay.visible)
           openPhysicsParams();
       } else if (action == "delete_all_curves") {
-        // 编辑器模式: D键由编辑器处理选区清除
-        if (editor::isEditorActive()) continue;
+        // 编辑器模式下也允许Shift+D删除所有曲线
         g_overlay.deleteCurrentCurves();
         v.showToast(_("所有曲线已删除"));
         v.needsUpdate = true;
@@ -1380,11 +1378,15 @@ static void processKeyboard(double curTime) {
           v.needsUpdate = true;
         }
       } else if (action == "undo") {
+        // 编辑器模式: undo由编辑器handleKeys统一处理(含编辑器+曲线)
+        if (editor::isEditorActive()) continue;
         if (g_overlay.undo()) {
           v.showToast("撤销");
           v.needsUpdate = true;
         }
       } else if (action == "redo") {
+        // 编辑器模式: redo由编辑器handleKeys统一处理(含编辑器+曲线)
+        if (editor::isEditorActive()) continue;
         if (g_overlay.redo()) {
           v.showToast("重做");
           v.needsUpdate = true;
