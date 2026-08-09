@@ -2326,8 +2326,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           }
         } // end for rmbActions
 
-        // 如果没有执行softbody_impulse，弹出右键菜单 (编辑器模式下不弹右键菜单)
-        if (!didSoftbodyImpulse && !editor::isEditorActive()) {
+        // 如果没有执行softbody_impulse，弹出右键菜单
+        if (!didSoftbodyImpulse) {
           g_contextMenuTriggered = true;
           g_contextMenuX = (float)cursorPos.x;
           g_contextMenuY = (float)cursorPos.y;
