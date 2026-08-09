@@ -1233,8 +1233,12 @@ static Layer* ensureEditLayer(){
     if(ctx.activeLayerIdx==0){
         return ctx.addLayer(getToolLayerName());
     }
-    // 当前编辑层有内容 → 创建新空图层 (每次编辑都新开层)
     Layer* cur=ctx.activeLayer();
+    // 如果当前层是mask/curve图层 → 创建新编辑层
+    if(cur&&(cur->isMaskLayer||cur->isCurveLayer)){
+        return ctx.addLayer(getToolLayerName());
+    }
+    // 当前编辑层有内容 → 创建新空图层 (每次编辑都新开层)
     if(cur){
         bool hasContent=false;
         for(size_t i=3;i<cur->pixels.size();i+=4){
@@ -1370,9 +1374,11 @@ static void handleCanvasInteraction(){
                     if(lyr&&lyr->isCurveLayer){curveL=lyr.get();break;}
                 }
                 if(!curveL){
+                    int savedIdx=ctx.activeLayerIdx; // 保存当前编辑层索引
                     curveL=ctx.addLayer(_("线框mask"));
                     curveL->isCurveLayer=true;
                     curveL->initEraseMask();
+                    ctx.activeLayerIdx=savedIdx; // 恢复, 不激活curve图层
                 }
                 // 更新curve图层的eraseMask = 选区mask (仅在尺寸匹配时)
                 if(curveL->eraseMask.size()==(size_t)ctx.canvasW*ctx.canvasH && 
