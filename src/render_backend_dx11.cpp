@@ -197,11 +197,12 @@ public:
     TexHandle createStagingTexture(int w, int h) override {
         // 创建DEFAULT纹理, 支持UpdateSubresource(box)局部更新
         // 用于编辑器图层: 避免DYNAMIC纹理DISCARD导致的全量重写
+        // 同时支持RENDER_TARGET (GPU画笔render-to-texture)
         if (w <= 0 || h <= 0) return INVALID_TEX;
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
         td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
         // 初始内容全0
         std::vector<uint8_t> zeros((size_t)w * h * 4, 0);
         D3D11_SUBRESOURCE_DATA srd = {}; srd.pSysMem = zeros.data(); srd.SysMemPitch = w * 4;
@@ -218,6 +219,9 @@ public:
     void destroyTexture(TexHandle id) override {
         auto it = g_dx11Textures.find(id);
         if (it != g_dx11Textures.end()) { SAFE_RELEASE(it->second.srv); SAFE_RELEASE(it->second.tex); g_dx11Textures.erase(it); }
+        // 清理缓存的RTV
+        auto rit = g_brushRTVs.find(id);
+        if (rit != g_brushRTVs.end()) { if (rit->second) rit->second->Release(); g_brushRTVs.erase(rit); }
     }
     void getTextureSize(TexHandle id, int& w, int& h) override {
         auto it = g_dx11Textures.find(id);
@@ -437,17 +441,43 @@ public:
         auto rit = g_brushRTVs.find(tex);
         if (rit != g_brushRTVs.end() && rit->second) return rit->second;
         // 创建RTV — 需要纹理有RENDER_TARGET bind flag
-        // staging texture只有SHADER_RESOURCE, 需要重建为同时支持RT
+        // 正常情况下createStagingTexture已带RT flag, 此处为安全后备
         D3D11_TEXTURE2D_DESC desc;
         it->second.tex->GetDesc(&desc);
         if (!(desc.BindFlags & D3D11_BIND_RENDER_TARGET)) {
-            // 重建纹理同时支持SRV+RT
+            // 备份当前像素数据 (通过staging copy)
+            D3D11_TEXTURE2D_DESC copyDesc = desc;
+            copyDesc.Usage = D3D11_USAGE_STAGING;
+            copyDesc.BindFlags = 0;
+            copyDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            copyDesc.MiscFlags = 0;
+            ID3D11Texture2D* copyTex = nullptr;
+            std::vector<uint8_t> savedData;
+            int savedW = (int)desc.Width, savedH = (int)desc.Height;
+            if (SUCCEEDED(g_dx11.device->CreateTexture2D(&copyDesc, nullptr, &copyTex))) {
+                g_dx11.context->CopyResource(copyTex, it->second.tex);
+                D3D11_MAPPED_SUBRESOURCE mp = {};
+                if (SUCCEEDED(g_dx11.context->Map(copyTex, 0, D3D11_MAP_READ, 0, &mp))) {
+                    savedData.resize((size_t)savedW * savedH * 4);
+                    for (int row = 0; row < savedH; row++)
+                        memcpy(savedData.data() + (size_t)row * savedW * 4,
+                               (uint8_t*)mp.pData + (size_t)row * mp.RowPitch, savedW * 4);
+                    g_dx11.context->Unmap(copyTex, 0);
+                }
+                copyTex->Release();
+            }
+            // 重建纹理同时支持SRV+RT, 保留原有像素数据
             SAFE_RELEASE(it->second.srv);
             SAFE_RELEASE(it->second.tex);
             desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-            std::vector<uint8_t> zeros((size_t)desc.Width * desc.Height * 4, 0);
             D3D11_SUBRESOURCE_DATA srd = {};
-            srd.pSysMem = zeros.data(); srd.SysMemPitch = desc.Width * 4;
+            if (!savedData.empty()) {
+                srd.pSysMem = savedData.data(); srd.SysMemPitch = desc.Width * 4;
+            } else {
+                static std::vector<uint8_t> zeros;
+                zeros.assign((size_t)desc.Width * desc.Height * 4, 0);
+                srd.pSysMem = zeros.data(); srd.SysMemPitch = desc.Width * 4;
+            }
             if (FAILED(g_dx11.device->CreateTexture2D(&desc, &srd, &it->second.tex))) return nullptr;
             D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
             svd.Format = desc.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
@@ -461,14 +491,22 @@ public:
     }
 
     bool beginPaintTarget(TexHandle tex) override {
+        // 解绑PS SRV, 避免纹理同时绑定为SRV和RTV (resource hazard)
+        ID3D11ShaderResourceView* nullSRV[1] = { nullptr };
+        g_dx11.context->PSSetShaderResources(0, 1, nullSRV);
+        
         ID3D11RenderTargetView* rtv = getOrCreateRTV(tex);
         if (!rtv) return false;
-        // 保存当前RT
+        // 保存当前RT和viewport
         ID3D11RenderTargetView* prevRTV = nullptr;
         ID3D11DepthStencilView* prevDSV = nullptr;
         g_dx11.context->OMGetRenderTargets(1, &prevRTV, &prevDSV);
         m_savedRTV = prevRTV;
         m_savedDSV = prevDSV;
+        // 保存当前viewport
+        UINT numVp = 1;
+        g_dx11.context->RSGetViewports(&numVp, &m_savedViewport);
+        m_hasSavedViewport = (numVp > 0);
         // 设置画笔RT
         g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
         m_paintTexId = tex;
@@ -483,6 +521,14 @@ public:
         g_dx11.context->OMSetRenderTargets(1, &rtv, m_savedDSV);
         if (m_savedRTV) { m_savedRTV->Release(); m_savedRTV = nullptr; }
         if (m_savedDSV) { m_savedDSV->Release(); m_savedDSV = nullptr; }
+        // 恢复viewport
+        if (m_hasSavedViewport) {
+            g_dx11.context->RSSetViewports(1, &m_savedViewport);
+            m_hasSavedViewport = false;
+        }
+        // 恢复默认rasterizer (关闭scissor)
+        if (m_rasterizerState)
+            g_dx11.context->RSSetState(m_rasterizerState);
         m_paintTexId = 0;
     }
 
@@ -516,12 +562,14 @@ public:
         vp.MaxDepth = 1.0f;
         ctx->RSSetViewports(1, &vp);
 
-        // 更新constant buffer
+        // 更新constant buffer — 必须与HLSL cbuffer布局完全一致
+        // HLSL: float4 p0p1, float4 params, float4 color(rgb,scaleX), float4 dim(scaleY,texW,texH,unused)
+        float boxW = maxX - minX, boxH = maxY - minY;
         struct BrushCB {
-            float p0x, p0y, p1x, p1y;     // 线段端点(纹素坐标, 相对包围盒左上角)
-            float radius, hardness, opacity, eraseMode;
-            float colorR, colorG, colorB, texW;
-            float texH, scaleX, scaleY, _pad; // scaleX/Y = 包围盒尺寸
+            float p0x, p0y, p1x, p1y;       // p0p1: 线段端点(纹素坐标, 相对包围盒左上角)
+            float radius, hardness, opacity, eraseMode; // params
+            float colorR, colorG, colorB, scaleX;      // color: rgb + 包围盒宽度
+            float scaleY, texW, texH, unused;           // dim: 包围盒高度 + 纹理尺寸
         };
         BrushCB cbData = {};
         cbData.p0x = x0 - minX; cbData.p0y = y0 - minY;
@@ -529,9 +577,10 @@ public:
         cbData.radius = radius; cbData.hardness = hardness;
         cbData.opacity = opacity; cbData.eraseMode = (float)eraseMode;
         cbData.colorR = r; cbData.colorG = g; cbData.colorB = b;
+        cbData.scaleX = boxW;   // color.w = scaleX (包围盒宽度)
+        cbData.scaleY = boxH;   // dim.x  = scaleY (包围盒高度)
         cbData.texW = (float)texW; cbData.texH = (float)texH;
-        cbData.scaleX = maxX - minX; cbData.scaleY = maxY - minY;
-        cbData._pad = 0;
+        cbData.unused = 0;
 
         if (!m_brushCB) {
             D3D11_BUFFER_DESC cbd = {};
@@ -674,6 +723,8 @@ private:
     ID3D11RasterizerState* m_brushRS = nullptr;
     ID3D11RenderTargetView* m_savedRTV = nullptr;
     ID3D11DepthStencilView* m_savedDSV = nullptr;
+    D3D11_VIEWPORT m_savedViewport = {};
+    bool m_hasSavedViewport = false;
     TexHandle m_paintTexId = 0;
     std::unordered_map<TexHandle, ID3D11RenderTargetView*> g_brushRTVs;
 
@@ -735,8 +786,12 @@ private:
         }
         )";
         ID3DBlob* vsBlob = nullptr, *psBlob = nullptr;
-        dx11CompileShader(kBrushVS, "main", "vs_5_0", &vsBlob);
-        dx11CompileShader(kBrushPS, "main", "ps_5_0", &psBlob);
+        if (!dx11CompileShader(kBrushVS, "main", "vs_5_0", &vsBlob) || !vsBlob) {
+            dbgPrint("[DX11] brush VS compilation failed!\n");
+        }
+        if (!dx11CompileShader(kBrushPS, "main", "ps_5_0", &psBlob) || !psBlob) {
+            dbgPrint("[DX11] brush PS compilation failed!\n");
+        }
         if (vsBlob) { g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_brushVS); vsBlob->Release(); }
         if (psBlob) { g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_brushPS); psBlob->Release(); }
     }
