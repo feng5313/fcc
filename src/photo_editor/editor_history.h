@@ -68,4 +68,9 @@ bool canUndo();
 bool canRedo();
 void clearHistory();
 
+// undo/redo恢复后的保护标志: 恢复后设置, UI层读取后清除
+// 用于跳过一帧的curve-layer sync, 防止undo后的曲线数量变化被误判为用户新增/删除曲线
+bool isHistoryJustRestored();
+void clearHistoryRestoredFlag();
+
 } // namespace editor

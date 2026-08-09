@@ -10,6 +10,7 @@
 namespace editor {
 
 static std::unique_ptr<HistoryManager> g_history;
+static bool g_justRestored = false; // undo/redo恢复后置true, 供UI层读取
 
 // 从 OverlayState 提取曲线快照
 static CurveSnap snapshotCurves() {
@@ -103,6 +104,7 @@ bool HistoryManager::undo(EditorContext& ctx) {
     auto& snap = m_snapshots[m_currentIdx];
     restoreLayers(ctx, snap);
     if(snap.hasOverlayCurves) restoreCurves(snap.overlayCurves);
+    g_justRestored = true;
     return true;
 }
 
@@ -112,6 +114,7 @@ bool HistoryManager::redo(EditorContext& ctx) {
     auto& snap = m_snapshots[m_currentIdx];
     restoreLayers(ctx, snap);
     if(snap.hasOverlayCurves) restoreCurves(snap.overlayCurves);
+    g_justRestored = true;
     return true;
 }
 
@@ -129,5 +132,7 @@ bool redoHistory() { return g_history && g_history->redo(editorCtx()); }
 bool canUndo() { return g_history && g_history->canUndo(); }
 bool canRedo() { return g_history && g_history->canRedo(); }
 void clearHistory() { if(g_history) g_history->clear(); }
+bool isHistoryJustRestored() { bool v=g_justRestored; g_justRestored=false; return v; }
+void clearHistoryRestoredFlag() { g_justRestored=false; }
 
 } // namespace editor

@@ -1497,6 +1497,11 @@ static Layer* ensureMaskLayer(){
 static bool s_rmbDrag=false; static float s_rmbSx=0,s_rmbSy=0;
 static bool s_rmbMoved=false;
 
+// 左键拖动持续追踪: 一旦鼠标按下在图片上开始拖动, 即使鼠标移出图片区域也继续追踪
+// 移到文件作用域, 以便在inPanel检查前也能重置释放状态
+static bool s_dragActive=false;
+static Tool s_dragTool=Tool::None;
+
 // 画布交互: 在图片显示区域处理鼠标
 // ============================================================================
 static void handleCanvasInteraction(){
@@ -1506,18 +1511,30 @@ static void handleCanvasInteraction(){
     float mx=ImGui::GetIO().MousePos.x,my=ImGui::GetIO().MousePos.y;
     bool onImage=isMouseOnImage(mx,my);
     auto inPanel=[&](PanelSnapState&s)->bool{return s.valid&&mx>=s.pos_x&&mx<=s.pos_x+s.w&&my>=s.pos_y&&my<=s.pos_y+s.h;};
-    if(inPanel(s_leftPanel)||inPanel(s_rightPanel))return;
-    // 颜色选择器等弹出窗口: 如果鼠标在颜色选择器窗口上, 不处理画布交互
+
+    // 鼠标释放: 即使在面板内释放也必须清除拖拽状态
+    // 否则Hand工具拖图片时鼠标移到面板释放, 下次点击会从旧offset跳跃
+    bool mouseLRel0=ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    bool inBlockedPanel = inPanel(s_leftPanel)||inPanel(s_rightPanel);
+    // 颜色选择器也算阻塞区域
     if(s_fgPickerOpen||s_bgPickerOpen){
-        // 检查鼠标是否在任何名为"选择器"的窗口上
         ImGuiContext*g=ImGui::GetCurrentContext();
         for(ImGuiWindow*win:g->Windows){
             if(win->WasActive&&win->Name&&strstr(win->Name,"选择器")){
                 ImVec2 wMin=win->Pos, wMax={win->Pos.x+win->Size.x,win->Pos.y+win->Size.y};
-                if(mx>=wMin.x&&mx<=wMax.x&&my>=wMin.y&&my<=wMax.y)return;
+                if(mx>=wMin.x&&mx<=wMax.x&&my>=wMin.y&&my<=wMax.y){inBlockedPanel=true;break;}
             }
         }
     }
+    // 在面板/选择器上释放鼠标: 清除所有拖拽状态, 防止下次点击跳跃
+    if(mouseLRel0&&inBlockedPanel){
+        s_dragActive=false;
+        s_paint.painting=false;
+        s_sel.sel=false;
+        s_grad.drag=false;
+    }
+
+    if(inBlockedPanel)return;
 
     // 滚轮缩放 (编辑器激活时)
     float wheel=ImGui::GetIO().MouseWheel;
@@ -1535,14 +1552,11 @@ static void handleCanvasInteraction(){
 
     bool lDown,lClick,lRel;
     {
-        // 拖动持续追踪: 一旦鼠标按下在图片上开始拖动, 即使鼠标移出图片区域也继续追踪
-        static bool s_dragActive=false;
-        static Tool s_dragTool=Tool::None;
+        // s_dragActive/s_dragTool 已移到文件作用域, 在inPanel检查前也能重置
         bool mouseLDown=ImGui::IsMouseDown(ImGuiMouseButton_Left);
         bool mouseLClick=ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-        bool mouseLRel0=ImGui::IsMouseReleased(ImGuiMouseButton_Left);
         if(mouseLClick&&onImage&&!s_dragActive){s_dragActive=true;s_dragTool=ctx.currentTool;}
-        if(mouseLRel0)s_dragActive=false;
+        // mouseLRel0已在函数开头处理过s_dragActive=false
         bool dragTrack=s_dragActive&&!inPanel(s_leftPanel)&&!inPanel(s_rightPanel);
         lDown=mouseLDown&&(onImage||dragTrack);
         lClick=mouseLClick&&onImage;
@@ -1564,8 +1578,13 @@ static void handleCanvasInteraction(){
         int curCount=(int)g_overlay.currentCurves().size();
         auto&curves=g_overlay.currentCurves();
 
+        // undo/redo恢复后: 跳过一帧的curve-layer sync, 仅更新s_lastCurveCount
+        // 防止undo后的曲线数量变化被误判为用户新增/删除曲线从而污染历史栈
+        if(isHistoryJustRestored()){
+            s_lastCurveCount=curCount;
+        }
         // 曲线数量增加: 为新增曲线创建新curve图层(保存锚点)
-        if(curCount>s_lastCurveCount&&!g_overlay.isDrawing){
+        else if(curCount>s_lastCurveCount&&!g_overlay.isDrawing){
             int savedIdx=ctx.activeLayerIdx;
             for(int ci=s_lastCurveCount;ci<curCount;ci++){
                 if(curves[ci].anchors.size()<3)continue;
@@ -1919,6 +1938,8 @@ static void handleCanvasInteraction(){
     default:break;
     }
 
+    // 鼠标释放处理 (面板外/图片区域内的正常释放)
+    // 面板内释放已在函数开头处理(直接清除状态, 不提交快照)
     if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser)){
         s_paint.painting=false;
         pushHistorySnapshot();
