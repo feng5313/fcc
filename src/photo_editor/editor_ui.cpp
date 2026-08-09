@@ -445,7 +445,7 @@ static bool toolBtn(Tool tool,EdIcon icon,const char* tip){
     ImDrawList*dl=w->DrawList;
     if(sel)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(80,140,220,220),4.f);
     else if(hov)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(60,60,70,200),4.f);
-    drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,sel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+    drawIcon(dl,icon,bb.GetCenter(),btnSz*0.9f,sel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
     if(hov)ImGui::SetTooltip("%s",tip);
     if(click)ctx.currentTool=tool;ImGui::PopID();return click;
 }
@@ -461,7 +461,7 @@ static bool iconBtn(EdIcon icon,const char* tip,float size=24.f,bool active=fals
     if(active)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(80,140,220,200),3.f);
     else if(hov)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(60,60,70,180),3.f);
     ImU32 col=customCol?customCol:(active?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
-    drawIcon(dl,icon,bb.GetCenter(),size*0.72f,col);
+    drawIcon(dl,icon,bb.GetCenter(),size*0.9f,col);
     if(hov)ImGui::SetTooltip("%s",tip);
     return click;
 }
@@ -1124,7 +1124,7 @@ static void renderRightPanel(){
         EdIcon visIcon=layer->visible?EDI_Visible:EDI_Hidden;
         ImU32 visCol=visHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255);
         if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,IM_COL32(60,60,70,180),3.f);
-        drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
+        drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.9f,visCol);
         if(visHover)ImGui::SetTooltip("%s",_("可见性"));
         // 可见性按钮点击 (检测在InvisibleButton的click中, 但位于可见性区域则切换可见性而非选中)
         if(rowClick&&visHover){
