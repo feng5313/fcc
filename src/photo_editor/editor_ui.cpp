@@ -1027,7 +1027,16 @@ static void renderRightPanel(){
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_Duplicate,_("复制图层"),bw)){ctx.duplicateLayer(ctx.activeLayerIdx);pushHistorySnapshot();}
         ImGui::SameLine(0,2);
-        if(iconBtn(EDI_MergeAll,_("全部合并"),bw)){ctx.mergeAllExceptBase();pushHistorySnapshot();}
+        if(iconBtn(EDI_MergeAll,_("全部合并"),bw)){
+            ctx.mergeAllExceptBase();
+            // 合并后清除贝塞尔曲线和选区, 防止残留线框
+            if(g_overlay.activeCurveOverride){
+                g_overlay.activeCurveOverride->clear();
+                g_overlay.resetInteraction();
+            }
+            ctx.selection.clear();
+            pushHistorySnapshot();
+        }
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();}
         ImGui::SameLine(0,2);
