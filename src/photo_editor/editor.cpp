@@ -1287,7 +1287,6 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     render::MeshHandle mesh = g_editorMesh;
     if (mesh == render::INVALID_MESH) return false;
     if (ctx.canvasW <= 0 || ctx.canvasH <= 0) return false;
-    if (!editorCanGPURender()) return false;
 
     auto& v = g_viewer;
 
@@ -1309,9 +1308,6 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                       v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
 
-    static int s_renderFrameCount = 0;
-    bool s_logThisFrame = ((s_renderFrameCount++ % 120) == 0);
-
     for (size_t i = 0; i < ctx.layers.size(); i++) {
         auto& l = ctx.layers[i];
         if (!l || !l->visible || l->opacity <= 0.f) continue;
@@ -1323,23 +1319,15 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // mask图层: 用erase blend遮蔽下方所有图层
         // GPU操作: dst *= (1 - srcAlpha), 零开销
         if (l->isMaskLayer) {
-            if (!l->maskTexHandle) {
-                if (s_logThisFrame) dbgPrint("[render] skip mask layer %zu: no maskTexHandle\n", i);
-                continue;
-            }
+            if (!l->maskTexHandle) continue;
             render::g_backend->setBlendMode(1);
             render::g_backend->renderMesh(mesh, (render::TexHandle)l->maskTexHandle,
                                            mvp, l->opacity, 0, 0, 0);
             render::g_backend->setBlendMode(0);
-            if (s_logThisFrame) dbgPrint("[render] mask layer %zu: maskTex=%u\n", i, l->maskTexHandle);
         } else {
-            if (!l->texHandle) {
-                if (s_logThisFrame) dbgPrint("[render] skip layer %zu: no texHandle (texDirty=%d)\n", i, (int)l->texDirty);
-                continue;
-            }
+            if (!l->texHandle) continue;
             render::g_backend->renderMesh(mesh, (render::TexHandle)l->texHandle,
                                            mvp, l->opacity, 0, 0, 0);
-            if (s_logThisFrame) dbgPrint("[render] layer %zu: tex=%u dirty=%d w=%d h=%d\n", i, l->texHandle, (int)l->texDirty, l->w, l->h);
         }
     }
 
