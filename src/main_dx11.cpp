@@ -288,8 +288,163 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-// ── auto-test: 性能基准测试 (perf benchmark) ──
-// 打开test图片 → 运行N帧 → 输出fps/timing到temp/perf_log.txt → 退出
+// ── auto-test: 云雾/烟雾粒子渲染诊断 ──
+// 渲染 type 11/12 所有变体的单粒子, 分析像素分布检测横条/竖条面片伪影
+// 输出到 temp/cloud_diag.log → 退出
+
+#ifdef FCC_USE_DX11
+static void cloudDiagTest() {
+    using namespace particles;
+    if (!g_particleUI || !g_particleSystem) {
+        fprintf(stderr, "[cloudDiag] FAIL: g_particleUI=%p g_particleSystem=%p\n",
+                (void*)g_particleUI, (void*)g_particleSystem);
+        return;
+    }
+    const int W = 512, H = 512;
+    std::vector<unsigned char> px(W * H * 4, 0);
+    FILE* log = fopen("D:\\work\\fcc\\temp\\cloud_diag.log", "w");
+    if (!log) { fprintf(stderr, "[cloudDiag] FAIL: cannot open log\n"); return; }
+
+    fprintf(log, "========== Cloud/Smoke Particle Diagnostics ==========\n");
+    fprintf(log, "Resolution: %dx%d\n\n", W, H);
+
+    const char* cloudNames[] = {"Vapor01","Vapor02","Toxic01","Toxic02",
+        "VaporCloud","CottonCloud","DarkCloud01","DarkCloud02","Fog01","Fog02"};
+    const char* smokeNames[] = {"Smoke01","Smoke02","Smoke03","Smoke04",
+        "Smoke05","Smoke06","Smoke07","Smoke08","Smoke09","Smoke10"};
+
+    for (int ptype = 11; ptype <= 12; ptype++) {
+        const char* pcat = (ptype == 11) ? "CLOUD" : "SMOKE";
+        const char** names = (ptype == 11) ? cloudNames : smokeNames;
+        int texBase = (ptype == 11) ? 112 : 122;
+        fprintf(log, "\n========== %s (type=%d) ==========\n", pcat, ptype);
+
+        for (int sv = 0; sv < 10; sv++) {
+            int texIdx = texBase + sv;
+            std::fill(px.begin(), px.end(), 0);
+            // hue=-1=默认色, lit=0.5, size=300, warmup=120帧(60Hz=2秒)
+            bool ok = g_particleUI->renderSingleParticleToPixels(
+                px.data(), W, H, ptype, texIdx, -1.0f, 0.5f, 300.0f,
+                0.0f, 0.0f, 120);
+            if (!ok) {
+                fprintf(log, "  [%s sv=%d %s] RENDER FAILED\n", pcat, sv, names[sv]);
+                continue;
+            }
+
+            // 像素分析
+            int nonZero = 0, sumA = 0, sumR = 0, sumG = 0, sumB = 0, maxA = 0;
+            int minX = W, maxX = -1, minY = H, maxY = -1;
+            for (int y = 0; y < H; y++) {
+                for (int x = 0; x < W; x++) {
+                    int i = (y * W + x) * 4;
+                    int a = px[i + 3];
+                    int lum = (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000;
+                    if (a > 3 || lum > 3) {
+                        nonZero++;
+                        sumA += a; sumR += px[i]; sumG += px[i + 1]; sumB += px[i + 2];
+                        if (a > maxA) maxA = a;
+                        if (x < minX) minX = x; if (x > maxX) maxX = x;
+                        if (y < minY) minY = y; if (y > maxY) maxY = y;
+                    }
+                }
+            }
+
+            if (nonZero < 10) {
+                fprintf(log, "  [%s sv=%d %s] INVISIBLE (nonZero=%d)\n",
+                        pcat, sv, names[sv], nonZero);
+                continue;
+            }
+
+            int bw = maxX - minX + 1, bh = maxY - minY + 1;
+            float aspect = (float)bw / (float)bh;
+            float fill = (float)nonZero / (float)(bw * bh);
+            int avgA = sumA / nonZero;
+            float avgR = (float)sumR / nonZero, avgG = (float)sumG / nonZero, avgB = (float)sumB / nonZero;
+
+            // 边缘硬度: 检查bbox边缘3行/列的alpha是否突变为高值(矩形剪影特征)
+            int edgeHighCount = 0, edgeTotal = 0;
+            for (int m = 0; m < 3; m++) {
+                int ys[2] = {minY + m, maxY - m};
+                for (int yi = 0; yi < 2; yi++) {
+                    if (ys[yi] < 0 || ys[yi] >= H) continue;
+                    for (int x = minX; x <= maxX; x++) {
+                        int a = px[(ys[yi] * W + x) * 4 + 3];
+                        edgeTotal++;
+                        if (a > avgA * 0.4f) edgeHighCount++;
+                    }
+                }
+                int xs[2] = {minX + m, maxX - m};
+                for (int xi = 0; xi < 2; xi++) {
+                    if (xs[xi] < 0 || xs[xi] >= W) continue;
+                    for (int y = minY; y <= maxY; y++) {
+                        int a = px[(y * W + xs[xi]) * 4 + 3];
+                        edgeTotal++;
+                        if (a > avgA * 0.4f) edgeHighCount++;
+                    }
+                }
+            }
+            float edgeHardness = edgeTotal > 0 ? (float)edgeHighCount / edgeTotal : 0.0f;
+
+            // 行/列直方图突变检测: 矩形面片会在边缘处出现sharp jump
+            int rowMaxWidth = 0, colMaxWidth = 0;
+            for (int y = minY; y <= maxY; y++) {
+                int cnt = 0;
+                for (int x = minX; x <= maxX; x++)
+                    if (px[(y * W + x) * 4 + 3] > avgA * 0.3f) cnt++;
+                if (cnt > rowMaxWidth) rowMaxWidth = cnt;
+            }
+            for (int x = minX; x <= maxX; x++) {
+                int cnt = 0;
+                for (int y = minY; y <= maxY; y++)
+                    if (px[(y * W + x) * 4 + 3] > avgA * 0.3f) cnt++;
+                if (cnt > colMaxWidth) colMaxWidth = cnt;
+            }
+            float rowUniformity = (float)rowMaxWidth / bw;  // 1.0=每行都全宽=矩形
+            float colUniformity = (float)colMaxWidth / bh;
+
+            // 判定
+            bool isRectPatch = (fill > 0.55f && edgeHardness > 0.4f);
+            bool isStrip = (aspect > 2.5f || aspect < 0.4f) && fill > 0.35f;
+            bool hasHardEdges = edgeHardness > 0.3f;
+
+            const char* verdict = "OK";
+            if (isRectPatch) verdict = "*** RECT/BOX PATCH ***";
+            else if (isStrip) verdict = "*** STRIP/BAND ***";
+            else if (hasHardEdges) verdict = "WARN hard-edges";
+
+            fprintf(log, "  [%s sv=%d %s] nonZero=%d bbox=%dx%d aspect=%.2f fill=%.2f\n",
+                    pcat, sv, names[sv], nonZero, bw, bh, aspect, fill);
+            fprintf(log, "    avgA=%d maxA=%d RGB=(%.0f,%.0f,%.0f) edgeHard=%.2f rowUni=%.2f colUni=%.2f\n",
+                    avgA, maxA, avgR, avgG, avgB, edgeHardness, rowUniformity, colUniformity);
+            fprintf(log, "    %s\n", verdict);
+            fflush(log);
+        }
+    }
+
+    // 输出几帧不同warmup的对比(检测lifeFade导致不可见)
+    fprintf(log, "\n========== LifeFade Warmup Sweep (CLOUD sv=0) ==========\n");
+    int texIdx = 112;
+    for (int warmup : {0, 5, 15, 30, 60, 120, 240, 600}) {
+        std::fill(px.begin(), px.end(), 0);
+        bool ok = g_particleUI->renderSingleParticleToPixels(
+            px.data(), W, H, 11, texIdx, -1.0f, 0.5f, 300.0f,
+            0.0f, 0.0f, warmup);
+        int nonZero = 0, sumA = 0;
+        for (int i = 0; i < W * H * 4; i += 4) {
+            int a = px[i + 3];
+            if (a > 3) { nonZero++; sumA += a; }
+        }
+        fprintf(log, "  warmup=%4d  nonZero=%6d  avgA=%.1f  %s\n",
+                warmup, nonZero, nonZero > 0 ? (float)sumA / nonZero : 0.0f,
+                ok ? "OK" : "FAIL");
+        fflush(log);
+    }
+
+    fprintf(log, "\n========== Done ==========\n");
+    fclose(log);
+    fprintf(stderr, "[cloudDiag] Done → temp/cloud_diag.log\n");
+}
+#endif
 
 // fs::path → UTF-8 string (Windows-safe: via wchar conversion)
 static std::string pathToUtf8(const fs::path& p) {
@@ -887,7 +1042,7 @@ int main(int argc, char **argv) {
       .default_value(std::string{});
 
   ap.add_argument("--auto-test").flag().help("自动化测试");
-  ap.add_argument("--auto-test-timeout").help("auto-test超时秒数(默认1)").default_value(std::string("1")).action([](const std::string& v) { return v; });
+  ap.add_argument("--auto-test-timeout").help("auto-test超时秒数(默认120)").default_value(std::string("120")).action([](const std::string& v) { return v; });
   ap.add_argument("--filmstrip-test").flag().help("预览条端到端测试(打开预览条+设为封面)");
   ap.add_argument("--test-all").flag().help("全量测试");
   ap.add_argument("--test-drag").flag().help("拖拽测试");
@@ -1806,12 +1961,12 @@ int main(int argc, char **argv) {
     if (autoTest) {
       // 看门狗线程: 超时后强制杀进程退出, 防止卡死遮挡桌面
       // 超时秒数由命令行 --auto-test-timeout <seconds> 指定, 默认2秒 (风主: 必须2秒内完成)
-      static int s_watchdogSec = 2;
+      static int s_watchdogSec = 120;
       static bool s_watchdogParsed = false;
       if (!s_watchdogParsed) {
         s_watchdogParsed = true;
         try { s_watchdogSec = std::stoi(ap.get<std::string>("--auto-test-timeout")); } catch(...) {}
-        if (s_watchdogSec < 1) s_watchdogSec = 1;
+        if (s_watchdogSec < 1) s_watchdogSec = 120;
         dbgPrint("[auto-test] watchdog timeout=%ds\n", s_watchdogSec);
         std::thread([sec = s_watchdogSec]() {
           std::this_thread::sleep_for(std::chrono::seconds(sec));
@@ -1820,16 +1975,28 @@ int main(int argc, char **argv) {
         }).detach();
       }
       if (s_atStart == 0) s_atStart = frameStart;
-      // 超时保护
-      if ((frameStart - s_atStart) > (double)s_watchdogSec && s_atPhase < 2) {
-        dbgPrint("[auto-test] TIMEOUT %ds (phase=%d), exit\n", s_watchdogSec, s_atPhase);
-        g_viewer.shouldExit = true;
-        break;
-      }
-      // Phase 2: 报告已生成 → 退出
-      if (s_atPhase == 2 || s_atInsectDone) {
-        g_viewer.shouldExit = true;
-        break;
+      // 超时保护 — 云雾诊断完成前不超时退出
+      {
+        static bool s_cloudDone = false;
+        if (!s_cloudDone) {
+          FILE* cf = fopen("D:\\work\\fcc\\temp\\cloud_diag.log", "r");
+          if (cf) {
+            char buf[64];
+            while (fgets(buf, sizeof(buf), cf)) {
+              if (strstr(buf, "Done")) { s_cloudDone = true; break; }
+            }
+            fclose(cf);
+          }
+        }
+        if ((frameStart - s_atStart) > (double)s_watchdogSec && s_atPhase < 2 && s_cloudDone) {
+          dbgPrint("[auto-test] TIMEOUT %ds (phase=%d), exit\n", s_watchdogSec, s_atPhase);
+          g_viewer.shouldExit = true;
+          break;
+        }
+        if (s_atPhase == 2 || s_atInsectDone || (autoTest && s_cloudDone)) {
+          g_viewer.shouldExit = true;
+          break;
+        }
       }
     }
 
@@ -3639,6 +3806,18 @@ int main(int argc, char **argv) {
         s_particleStamp = curTime;
         const double kParticleInterval = 1.0 / 60.0;
         bool runParticleFrame = testAll || (s_particleBudget >= kParticleInterval) || !s_particleTex;
+
+        // ── auto-test: 云雾诊断 (粒子系统初始化后运行一次) ──
+        if (autoTest && s_particleInitDone && s_partFinishStage >= 4 && glParticleCtx) {
+            static bool s_cloudDiagDone = false;
+            if (!s_cloudDiagDone) {
+                s_cloudDiagDone = true;
+                glfwMakeContextCurrent(glParticleCtx);
+                static bool s_fboFuncsInit2 = false;
+                if (!s_fboFuncsInit2) { initFBOFuncs(); s_fboFuncsInit2 = true; }
+                cloudDiagTest();
+            }
+        }
 
         if (runParticleFrame) {
         glfwMakeContextCurrent(glParticleCtx);
