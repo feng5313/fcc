@@ -457,6 +457,38 @@ void toGrayscale(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int
 void sepia(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int,int,uint8_t*p){float r=p[0],g=p[1],b=p[2];p[0]=(uint8_t)std::clamp(0.393f*r+0.769f*g+0.189f*b,0.f,255.f);p[1]=(uint8_t)std::clamp(0.349f*r+0.686f*g+0.168f*b,0.f,255.f);p[2]=(uint8_t)std::clamp(0.272f*r+0.534f*g+0.131f*b,0.f,255.f);}); }
 void addNoise(Layer* l, float amt, const Selection* sel) { thread_local std::mt19937 rng(42); std::uniform_int_distribution<int> dist(-100,100); applyToSelection(l,sel,[&](int,int,uint8_t*p){int n=dist(rng)*amt;for(int c=0;c<3;c++)p[c]=(uint8_t)std::clamp((int)p[c]+n,0,255);}); }
 void adjustColorBalance(Layer* l, float temp, float tint, const Selection* sel) { applyToSelection(l,sel,[temp,tint](int,int,uint8_t*p){p[0]=(uint8_t)std::clamp(p[0]+temp,0.f,255.f);p[2]=(uint8_t)std::clamp(p[2]-temp,0.f,255.f);p[1]=(uint8_t)std::clamp(p[1]+tint,0.f,255.f);}); }
+// HDR调节: 曝光(exposure, -2~+2档), 高光恢复(highlight, 0~100), 阴影恢复(shadow, 0~100)
+// 线性曝光: pixel *= 2^exposure
+// 高光恢复: 对高亮度区域降低亮度 (保护高光不溢出)
+// 阴影恢复: 对低亮度区域提升亮度 (提亮暗部细节)
+void adjustHDR(Layer* l, float exposure, float highlight, float shadow, const Selection* sel) {
+    float expMul = std::pow(2.f, exposure);
+    float hlAmt = highlight / 100.f;
+    float shAmt = shadow / 100.f;
+    applyToSelection(l, sel, [=](int, int, uint8_t* p) {
+        for (int c = 0; c < 3; c++) {
+            // 线性空间近似: 曝光
+            float v = p[c] * expMul;
+            // 高光恢复: 亮度>128时逐渐压缩
+            if (hlAmt > 0.f) {
+                float lum = v / 255.f;
+                if (lum > 0.5f) {
+                    float hlFactor = 1.f - hlAmt * (lum - 0.5f) * 1.5f;
+                    v *= std::clamp(hlFactor, 0.3f, 1.f);
+                }
+            }
+            // 阴影恢复: 亮度<128时逐渐提亮
+            if (shAmt > 0.f) {
+                float lum = v / 255.f;
+                if (lum < 0.5f) {
+                    float shFactor = 1.f + shAmt * (0.5f - lum) * 1.5f;
+                    v *= std::clamp(shFactor, 1.f, 3.f);
+                }
+            }
+            p[c] = (uint8_t)std::clamp(v, 0.f, 255.f);
+        }
+    });
+}
 void vignette(Layer* l, float amt, float sz, const Selection* sel) {
     if(!l)return;int w=l->w,h=l->h;float cx=w*0.5f,cy=h*0.5f,md=std::sqrt(cx*cx+cy*cy);
     applyToSelection(l,sel,[&](int x,int y,uint8_t*p){float dx=x-cx,dy=y-cy,d=std::sqrt(dx*dx+dy*dy)/md;float v=std::clamp(1.f-d*amt/(sz*10.f+0.01f),0.f,1.f);for(int c=0;c<3;c++)p[c]=(uint8_t)(p[c]*v);});

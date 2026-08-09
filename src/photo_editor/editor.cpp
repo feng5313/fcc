@@ -9,6 +9,7 @@
 // - 单图层优化: 直接用图层自身纹理, 零合成开销
 // ============================================================================
 #include "editor.h"
+#include "editor_history.h"
 #include "../render_backend.h"
 #include "../log.h"
 #include "../i18n.h"
@@ -444,30 +445,43 @@ void EditorContext::mergeVisible() {
 }
 
 void EditorContext::mergeAllExceptBase() {
-    if (layers.size() <= 2) return; // 只有0号背景层+最多1个编辑层，无需合并
-    // 合成1号及以上的所有可见图层到一个新图层
-    std::vector<uint8_t> buf((size_t)canvasW * canvasH * 4, 0);
-    std::vector<std::unique_ptr<Layer>> keep;
-    keep.push_back(std::move(layers[0])); // 保留0号背景层
+    if (layers.size() <= 2) return;
+    // 只合并相邻的同类普通图层, mask层和curve层保持原位不动
+    // 原因: mask层擦除的是原图(0号层)+下方图层的显示效果, 不能和画笔层合并
+    std::vector<std::unique_ptr<Layer>> result;
+    result.push_back(std::move(layers[0])); // 0号背景层
 
-    // 临时构建只含1号以上图层的列表用于合成
-    std::vector<std::unique_ptr<Layer>> above;
-    for (size_t i = 1; i < layers.size(); i++) {
-        if (layers[i]) above.push_back(std::move(layers[i]));
-    }
-    layers.clear();
-    if (above.empty()) {
-        layers = std::move(keep);
-        return;
-    }
-    compositeLayers(above, canvasW, canvasH, buf.data());
-    auto l = std::make_unique<Layer>(_("合并"), canvasW, canvasH);
-    std::memcpy(l->pixels.data(), buf.data(), buf.size());
-    l->texDirty = true;
+    // 收集1号以上的图层, 按顺序处理
+    // 连续的普通图层 → 合并; mask/curve层 → 原样插入(打断合并)
+    std::vector<std::unique_ptr<Layer>> pendingMerge;
+    auto flushMerge=[&](){
+        if(pendingMerge.empty())return;
+        if(pendingMerge.size()==1){
+            result.push_back(std::move(pendingMerge[0]));
+        } else {
+            std::vector<uint8_t> buf((size_t)canvasW*canvasH*4,0);
+            compositeLayers(pendingMerge,canvasW,canvasH,buf.data());
+            auto l=std::make_unique<Layer>(_("合并"),canvasW,canvasH);
+            std::memcpy(l->pixels.data(),buf.data(),buf.size());
+            l->texDirty=true;
+            result.push_back(std::move(l));
+        }
+        pendingMerge.clear();
+    };
 
-    layers = std::move(keep);
-    layers.push_back(std::move(l));
-    activeLayerIdx = 1;
+    for(size_t i=1;i<layers.size();i++){
+        if(!layers[i])continue;
+        if(layers[i]->isMaskLayer||layers[i]->isCurveLayer){
+            flushMerge(); // 遇到mask/curve, 打断连续合并
+            result.push_back(std::move(layers[i]));
+        } else {
+            pendingMerge.push_back(std::move(layers[i]));
+        }
+    }
+    flushMerge();
+
+    layers=std::move(result);
+    activeLayerIdx=(int)layers.size()>1?1:0;
     markDirty();
 }
 
@@ -665,8 +679,20 @@ uint32_t getCompositeTexture() {
     if (ctx.canvasW <= 0 || ctx.canvasH <= 0 || !render::g_backend) return 0;
 
     // 单图层优化: 直接用图层自身纹理, 零合成开销
+    // 但如果图层不可见, 返回一个透明纹理 (1x1)
     if (ctx.layers.size() == 1 && ctx.layers[0]->offsetX == 0 && ctx.layers[0]->offsetY == 0) {
         Layer* l = ctx.layers[0].get();
+        if(!l->visible){
+            // 图层不可见: 返回透明纹理
+            static uint32_t s_transparentTex=0;
+            if(!s_transparentTex&&render::g_backend){
+                s_transparentTex=render::g_backend->createStreamingTexture(1,1);
+                uint8_t zero[4]={0,0,0,0};
+                render::g_backend->updateTextureData(s_transparentTex,zero,1,1);
+            }
+            ctx.compositeDirty=false;
+            return s_transparentTex;
+        }
         if (l->texDirty) l->uploadTexture();
         ctx.compositeDirty = false;
         return l->texHandle;
@@ -745,6 +771,9 @@ bool ensureEditorInitialized() {
     }
     dbgPrint("[editor] decoded: %s %dx%d\n", path.c_str(), pd.w, pd.h);
     ctx.loadFromRGBA(pd.pixels->data(), pd.w, pd.h, path);
+    // 加载完成后push初始快照, 确保能undo到最初状态
+    clearHistory();
+    pushHistorySnapshot();
     return true;
 }
 

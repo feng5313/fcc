@@ -464,6 +464,9 @@ void OverlayState::deleteCurve(int curveIdx) {
 // ============================================================================
 
 void OverlayState::pushUndo() {
+  // 编辑器模式: 统一历史由 editor::HistoryManager 管理, 不走旧的undoStack
+  if (activeCurveOverride)
+    return;
   if (currentImage.empty())
     return;
   undoStack.push_back(currentCurves()); // snapshot

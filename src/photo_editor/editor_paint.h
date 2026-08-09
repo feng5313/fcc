@@ -59,6 +59,7 @@ void adjustBrightnessContrast(Layer* l, float b, float c, const Selection* sel =
 void adjustHSL(Layer* l, float h, float s, float li, const Selection* sel = nullptr);
 void adjustLevels(Layer* l, int bp, int wp, float gamma, const Selection* sel = nullptr);
 void adjustColorBalance(Layer* l, float temp, float tint, const Selection* sel = nullptr);
+void adjustHDR(Layer* l, float exposure, float highlight, float shadow, const Selection* sel = nullptr);
 
 // 滤镜
 void gaussianBlur(Layer* l, float radius, const Selection* sel = nullptr);

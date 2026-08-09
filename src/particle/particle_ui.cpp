@@ -2324,6 +2324,32 @@ void ParticleUI::renderUI() {
     };
 
     if (isMovingThis) {
+      // ── 用户拖拽面板: 图片跟随移动 (维持面板与图片的相对位置关系) ──
+      // ImGui 拖拽窗口时 MouseDelta 即为面板移动量，图片施加相同位移
+      {
+        float dx = ImGui::GetIO().MouseDelta.x;
+        float dy = ImGui::GetIO().MouseDelta.y;
+        if (dx != 0.0f || dy != 0.0f) {
+          g_viewer.offsetX += dx;
+          g_viewer.offsetY += dy;
+          g_viewer.needsUpdate = true;
+        }
+      }
+
+      // 拖拽后重新读取图片矩形 (offsetX/Y 已变化)
+      cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
+      cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
+      halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
+      halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
+      if (g_viewer.isRotated90())
+        std::swap(halfW, halfH);
+      imgL = cx - halfW; imgT = cy - halfH;
+      imgR = cx + halfW; imgB = cy + halfH;
+      // 面板当前位置也需更新 (ImGui已在内部移动了窗口)
+      curPos = ImGui::GetWindowPos();
+      pL = curPos.x; pT = curPos.y;
+      pR = curPos.x + curSize.x; pB = curPos.y + curSize.y;
+
       // ── 用户拖拽面板: 检测吸附 ──
       float newX = curPos.x, newY = curPos.y;
       int newSnapX = 0, newSnapY = 0;

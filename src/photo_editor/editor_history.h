@@ -1,6 +1,7 @@
 // ============================================================================
-// fcc Photo Editor — Undo/Redo History
-// editor_history.h / editor_history.cpp
+// fcc Photo Editor — 统一 Undo/Redo History
+// 合并图片编辑(图层)和线框编辑(曲线)的历史
+// 每次 push 同时快照图层+曲线, undo/redo 同时恢复两者
 // ============================================================================
 #pragma once
 #include "editor.h"
@@ -9,20 +10,40 @@
 
 namespace editor {
 
+// 曲线快照 (序列化锚点, 不依赖OverlayState内部结构)
+struct CurveSnap {
+    struct Anchor { float x, y; };
+    std::vector<std::vector<Anchor>> curves; // 每条曲线的锚点列表
+};
+
 struct Snapshot {
     struct LayerSnap {
         std::string name; int w=0,h=0;
         std::vector<uint8_t> pixels;
+        std::vector<uint8_t> eraseMask;
         bool visible=true; float opacity=1.f; int blendMode=0;
         float offsetX=0,offsetY=0;
         float rotation=0;
         float scaleX=1.f,scaleY=1.f;
+        bool isMaskLayer=false;
+        bool isCurveLayer=false;
+        // curve图层锚点
+        std::vector<CurveSnap::Anchor> curveAnchors;
     };
     std::vector<LayerSnap> layers;
     int activeLayerIdx=0, canvasW=0, canvasH=0;
     bool hasSelection=false;
     std::vector<uint8_t> selectionMask; int selW=0, selH=0;
-    size_t memorySize() const { size_t t=sizeof(*this); for(auto&l:layers)t+=l.pixels.size(); t+=selectionMask.size(); return t; }
+    // 曲线快照 (overlay曲线, 非curve图层)
+    CurveSnap overlayCurves;
+    bool hasOverlayCurves=false;
+
+    size_t memorySize() const {
+        size_t t=sizeof(*this);
+        for(auto&l:layers){t+=l.pixels.size(); t+=l.eraseMask.size();}
+        t+=selectionMask.size();
+        return t;
+    }
 };
 
 class HistoryManager {
@@ -34,6 +55,8 @@ public:
     bool canRedo() const { return m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size()-1; }
     void clear() { m_snapshots.clear(); m_currentIdx=-1; }
     void setMemoryLimit(size_t b) { m_memoryLimit = b; }
+    // 获取当前快照中的曲线 (供UI层恢复overlay曲线)
+    const CurveSnap* currentCurveSnap() const;
 private:
     std::vector<Snapshot> m_snapshots;
     int m_currentIdx = -1;
@@ -46,5 +69,6 @@ bool undoHistory();
 bool redoHistory();
 bool canUndo();
 bool canRedo();
+void clearHistory();
 
 } // namespace editor

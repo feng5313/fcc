@@ -13,6 +13,7 @@
 #include "keybind_system.h"
 #include "log.h"
 #include "photo_editor/editor.h"
+#include "photo_editor/editor_ui.h"
 
 #include "log.h"
 #include "media_api.h"
@@ -1296,12 +1297,19 @@ static void processKeyboard(double curTime) {
       } else if (action == "delete_file") {
         requestDeleteCurrentFile();
       } else if (action == "edit_image") {
-        extern bool g_pendingEnterEditor;
-        extern std::string g_pendingEditorPath;
-        std::string src = v.images.source(v.images.currentIndex());
-        if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
-          g_pendingEnterEditor = true;
-          g_pendingEditorPath = src;
+        if (editor::isEditorActive()) {
+          // 编辑器已激活: Ctrl+E退出编辑器
+          if (!editor::requestExitEditor()) {
+            editor::s_showSaveDialog = true;
+          }
+        } else {
+          extern bool g_pendingEnterEditor;
+          extern std::string g_pendingEditorPath;
+          std::string src = v.images.source(v.images.currentIndex());
+          if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
+            g_pendingEnterEditor = true;
+            g_pendingEditorPath = src;
+          }
         }
       } else if (action == "save_image") {
         std::string src = v.images.source(v.images.currentIndex());
@@ -2318,8 +2326,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           }
         } // end for rmbActions
 
-        // 如果没有执行softbody_impulse，弹出右键菜单
-        if (!didSoftbodyImpulse) {
+        // 如果没有执行softbody_impulse，弹出右键菜单 (编辑器模式下不弹右键菜单)
+        if (!didSoftbodyImpulse && !editor::isEditorActive()) {
           g_contextMenuTriggered = true;
           g_contextMenuX = (float)cursorPos.x;
           g_contextMenuY = (float)cursorPos.y;
@@ -2446,7 +2454,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (findNearestAnchor((float)v.lastMouseX, (float)v.lastMouseY, cx, cy,
                             dispW, dispH, (float)v.rotation,
                             g_config.bezierHandleRadius, ci, ai)) {
-        g_overlay.pushUndo(); // 拖拽前保存快照
+        if (!editor::isEditorActive())
+          g_overlay.pushUndo(); // 拖拽前保存快照(编辑器模式由统一历史管理)
         // 通过keybind查找Alt+左键 → drag_whole_curve（检查所有匹配action）
         int lmbMods = getCurrentMods();
         auto lmbActions =
