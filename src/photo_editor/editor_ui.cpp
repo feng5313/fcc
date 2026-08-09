@@ -49,18 +49,40 @@ namespace editor {
 // exitEditor时清除override
 static std::vector<BezierCurve> s_editorCurves;
 
+// 曲线mask脏标志: 文件作用域, 供renderRightPanel可见性切换设置
+static bool s_curveMaskDirty=true;
+// 曲线计数(跨帧状态): 文件作用域, 供enter/exit reset
+static int s_lastTotalCurves=0;
+
 // 进入/退出编辑器曲线模式 (供editor.cpp调用)
+// 完全隔离编辑器曲线数据与看图模式overlay状态
+static bool s_savedOverlayVisible = false; // 看图模式的overlay.visible备份
+static bool s_hasSavedOverlay = false;
+
 void editorEnterCurveMode() {
+    // 保存看图模式的overlay状态
+    s_savedOverlayVisible = g_overlay.visible;
+    s_hasSavedOverlay = true;
     s_editorCurves.clear();
     g_overlay.activeCurveOverride = &s_editorCurves;
     g_overlay.resetInteraction();
+    s_curveMaskDirty = true;
+    s_lastTotalCurves = 0;
     clearHistory(); // 统一历史, 清空
 }
 void editorExitCurveMode() {
     g_overlay.activeCurveOverride = nullptr;
-    g_overlay.resetInteraction();
-    clearHistory(); // 统一历史, 清空
     s_editorCurves.clear();
+    g_overlay.resetInteraction();
+    // 恢复看图模式的overlay状态 (不残留编辑器的影响)
+    if (s_hasSavedOverlay) {
+        g_overlay.visible = s_savedOverlayVisible;
+        s_hasSavedOverlay = false;
+    }
+    clearHistory(); // 统一历史, 清空
+    // 重置编辑器曲线同步的static状态
+    s_curveMaskDirty = true;
+    s_lastTotalCurves = 0;
 }
 
 static bool s_frameBuilt=false;
@@ -1284,8 +1306,7 @@ static void renderRightPanel(){
         // 可见性按钮点击 (检测在InvisibleButton的click中, 但位于可见性区域则切换可见性而非选中)
         if(rowClick&&visHover){
             layer->visible=!layer->visible;ctx.markDirty();
-            // curve图层可见性切换: 重建overlay曲线列表
-            // handleCanvasInteraction每帧处理曲线同步, 但overlay曲线需要立即更新
+            // curve图层可见性切换: 重建overlay曲线列表 + 标记mask需要重建
             if(layer->isCurveLayer){
                 // 重建overlay曲线: 仅包含可见curve图层的曲线
                 auto&editorCurves=g_overlay.currentCurves();
@@ -1300,6 +1321,7 @@ static void renderRightPanel(){
                     }
                 }
                 g_overlay.resetInteraction();
+                s_curveMaskDirty=true;
             }
         }
 
@@ -1611,8 +1633,9 @@ static void handleCanvasInteraction(){
     // 编辑器曲线关联: overlay曲线 ↔ curve图层
     // 一个curve图层可包含多条曲线(union), overlay曲线按所有可见curve图层的顺序展开
     // curve图层拥有自己的锚点数据(curveAnchors: vector<vector<CurvePt>>), 从锚点生成mask(并集)
+    // 性能优化: mask只在锚点变化时重新生成, 选区只在mask变化时重建
     {
-        static int s_lastTotalCurves=0; // 上一帧所有可见curve图层中的总曲线数
+        // s_lastTotalCurves 和 s_curveMaskDirty 已在文件作用域声明
         
         // 统计当前curve图层
         std::vector<Layer*> curveLayers;
@@ -1635,9 +1658,10 @@ static void handleCanvasInteraction(){
         int curCount=(int)g_overlay.currentCurves().size();
         auto&curves=g_overlay.currentCurves();
         
-        // undo/redo恢复后: 跳过一帧的curve-layer sync, 仅更新计数
+        // undo/redo恢复后: 跳过一帧的curve-layer sync, 仅更新计数, 但标记mask需要重建
         if(isHistoryJustRestored()){
             s_lastTotalCurves=visCurveTotal;
+            s_curveMaskDirty=true;
         }
         // 曲线增加: overlay中新增了曲线 → 创建新curve图层(每条overlay曲线→一个新图层)
         else if(curCount>s_lastTotalCurves&&!g_overlay.isDrawing){
@@ -1669,6 +1693,7 @@ static void handleCanvasInteraction(){
             for(auto*cl:curveLayers){
                 if(cl->visible)visCurveTotal+=(int)cl->curveAnchors.size();
             }
+            s_curveMaskDirty=true; // 新曲线 → mask需要重建
         }
         
         // 曲线数量减少(overlay删除了曲线): 删除对应数量的curve图层
@@ -1699,13 +1724,12 @@ static void handleCanvasInteraction(){
             for(auto*cl:curveLayers){
                 if(cl->visible)visCurveTotal+=(int)cl->curveAnchors.size();
             }
+            s_curveMaskDirty=true; // 曲线删除 → mask需要重建
         }
 
-        // 每帧: 从可见curve图层重建overlay曲线, 生成mask, 重建选区
-        // overlay曲线 = 所有可见curve图层中所有曲线按顺序展开
+        // 每帧: 同步overlay曲线→curve图层锚点(检测用户拖拽编辑)
+        // overlay曲线与图层曲线的映射: 按可见图层顺序展开
         if(!g_overlay.isDrawing){
-            // 1. 从overlay曲线同步到curve图层(检测用户拖拽锚点编辑)
-            // overlay曲线与图层曲线的映射: 按可见图层顺序展开
             int overlayIdx=0;
             for(auto*cl:curveLayers){
                 if(!cl->visible)continue;
@@ -1726,11 +1750,17 @@ static void handleCanvasInteraction(){
                     if(changed){
                         layerCurve.clear();
                         for(const auto&a:overlayCurve.anchors)layerCurve.push_back({a.x,a.y});
+                        s_curveMaskDirty=true; // 锚点变化 → mask需要重建
                     }
                 }
             }
+        }
+        
+        // 只在mask脏时才重新生成 (性能关键: selectLasso是逐像素O(W*H))
+        if(s_curveMaskDirty&&!g_overlay.isDrawing){
+            s_curveMaskDirty=false;
             
-            // 2. 从curve图层锚点重新生成mask (并集: 同一图层内所有曲线取OR)
+            // 1. 从curve图层锚点重新生成mask (并集: 同一图层内所有曲线取OR)
             for(auto*cl:curveLayers){
                 if(!cl->visible)continue;
                 if(cl->eraseMask.size()!=(size_t)ctx.canvasW*ctx.canvasH){
@@ -1764,7 +1794,7 @@ static void handleCanvasInteraction(){
                 cl->texDirty=true;
             }
 
-            // 3. 重建编辑选区 = 所有可见curve图层的mask并集
+            // 2. 重建编辑选区 = 所有可见curve图层的mask并集
             ctx.selection.reset(ctx.canvasW,ctx.canvasH);
             bool anySel=false;
             for(auto*cl:curveLayers){
