@@ -15,13 +15,13 @@ void applyToSelection(Layer* l, const Selection* sel,
 void rgbToHSL(int r, int g, int b, float& h, float& s, float& l);
 void hslToRGB(float h, float s, float l, int& r, int& g, int& b);
 
-// 画笔
+// 画笔 (shape: 0=Round,1=Square,2=Calligraphy,3=Chalk,4=Airbrush,5=Star,6=Texture,7=Flat)
 void paintDot(Layer* l, float cx, float cy, float radius,
               const uint8_t color[4], float hardness, float opacity,
-              bool eraser, const Selection* sel = nullptr);
+              bool eraser, const Selection* sel = nullptr, int shape = 0);
 void paintLine(Layer* l, float x0, float y0, float x1, float y1,
-               float radius, const uint8_t color[4], float hardness,
-               float opacity, bool eraser, const Selection* sel = nullptr);
+                float radius, const uint8_t color[4], float hardness,
+                float opacity, bool eraser, const Selection* sel = nullptr, int shape = 0);
 
 // 填充
 void floodFill(Layer* l, int sx, int sy, const uint8_t fill[4],

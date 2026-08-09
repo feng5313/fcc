@@ -221,6 +221,7 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->visible = visible; c->opacity = opacity;
     c->blendMode = blendMode; c->offsetX = offsetX; c->offsetY = offsetY;
     c->rotation = rotation; c->scaleX = scaleX; c->scaleY = scaleY;
+    c->isMaskLayer = isMaskLayer; c->isCurveLayer = isCurveLayer;
     return c;
 }
 
@@ -234,6 +235,7 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
     for (auto& layer : layers) {
         if (!layer || !layer->visible || layer->opacity <= 0.f) continue;
         if (layer->w <= 0 || layer->h <= 0) continue;
+        if (layer->isMaskLayer || layer->isCurveLayer) continue; // mask/curve图层不在主循环中合成
         int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
         float op = layer->opacity;
         int bm = layer->blendMode;
@@ -356,6 +358,61 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
             }
         }
     }
+
+    // 第二步: 应用mask图层 — 对所有已合成内容(含原图)起效
+    // mask图层: eraseMask=255的位置擦除合成结果(降低alpha)
+    for (auto& layer : layers) {
+        if (!layer || !layer->visible || !layer->isMaskLayer) continue;
+        if (layer->w <= 0 || layer->h <= 0) continue;
+        if (!layer->hasEraseMask()) continue;
+        int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
+        int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
+        int sy = std::max(0, -oy), ey = std::min(layer->h, canvasH - oy);
+        float op = layer->opacity;
+        for (int y = sy; y < ey; y++) {
+            int cy = y + oy;
+            const uint8_t* maskRow = layer->eraseMask.data() + (size_t)y * layer->w;
+            uint8_t* dstRow = outRGBA + (size_t)cy * canvasW * 4;
+            for (int x = sx; x < ex; x++) {
+                int cx = x + ox;
+                uint8_t* dst = dstRow + cx * 4;
+                float eraseStrength = (maskRow[x] / 255.f) * op;
+                if (eraseStrength > 0.001f) {
+                    dst[3] = (uint8_t)std::clamp(dst[3] * (1.f - eraseStrength), 0.f, 255.f);
+                }
+            }
+        }
+    }
+
+    // 第三步: 应用curve图层 — 可见的贝塞尔曲线框作为mask
+    // curve图层的eraseMask=255的区域保留, 其余区域擦除(或反之)
+    // 这里: curve图层用eraseMask作为可见mask(255=显示,0=隐藏)
+    for (auto& layer : layers) {
+        if (!layer || !layer->visible || !layer->isCurveLayer) continue;
+        if (layer->w <= 0 || layer->h <= 0) continue;
+        if (!layer->hasEraseMask()) continue;
+        int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
+        int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
+        int sy = std::max(0, -oy), ey = std::min(layer->h, canvasH - oy);
+        float op = layer->opacity;
+        // curve mask: eraseMask=255的区域可见, 其他区域alpha*=0
+        for (int y = 0; y < canvasH; y++) {
+            uint8_t* dstRow = outRGBA + (size_t)y * canvasW * 4;
+            for (int x = 0; x < canvasW; x++) {
+                uint8_t* dst = dstRow + x * 4;
+                // 查找对应曲线mask值
+                int lx = x - ox, ly = y - oy;
+                if (lx < 0 || lx >= layer->w || ly < 0 || ly >= layer->h) {
+                    // 画布范围外但图层范围外: 完全擦除
+                    dst[3] = (uint8_t)(dst[3] * (1.f - op));
+                } else {
+                    uint8_t mv = layer->eraseMask[(size_t)ly * layer->w + lx];
+                    float visibility = mv / 255.f * op;
+                    dst[3] = (uint8_t)(dst[3] * visibility);
+                }
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -473,6 +530,8 @@ void EditorContext::autoMergeNonOverlapping() {
     if (bot <= 0) return; // 不合并到0号原图
     Layer* topL = layers[top].get();
     Layer* botL = layers[bot].get();
+    // 不合并mask/curve图层
+    if (topL->isMaskLayer || topL->isCurveLayer || botL->isMaskLayer || botL->isCurveLayer) return;
 
     // 计算两图层在画布坐标系中的重叠区域
     int tox = (int)topL->offsetX, toy = (int)topL->offsetY;
@@ -638,6 +697,8 @@ bool enterEditor(const std::string& sourcePath) {
     ctx.active = true;
     ctx.inputMode = InputMode::MouseTouch;
     ctx.pendingImagePath = sourcePath;
+    // 设置曲线override: 编辑器使用独立的曲线集, 与物体区域曲线分离
+    editorEnterCurveMode();
     dbgPrint("[editor] enterEditor(deferred): %s\n", sourcePath.c_str());
     return true;
 }
@@ -667,6 +728,8 @@ void exitEditor() {
     s_compositeTex = 0;
     ctx.active = false;
     ctx.backupDirty = false;
+    // 清除曲线override, 恢复正常模式
+    editorExitCurveMode();
     dbgPrint("[editor] exited\n");
 }
 

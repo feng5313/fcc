@@ -233,12 +233,19 @@ struct OverlayState {
   // --- 剪贴板 (跨图片复制/粘贴) ---
   std::vector<BezierCurve> clipboard;
 
+  // --- 编辑器模式: 曲线数据分离 ---
+  // 当编辑器激活时, 指向编辑器自有的曲线集 (独立于imageCurves)
+  // nullptr = 使用正常的 imageCurves (默认模式)
+  std::vector<BezierCurve> *activeCurveOverride = nullptr;
+
   // --- API ---
 
   std::vector<BezierCurve> &currentCurves() {
+    if (activeCurveOverride) return *activeCurveOverride;
     return imageCurves[currentImage];
   }
   const std::vector<BezierCurve> &currentCurves() const {
+    if (activeCurveOverride) return *activeCurveOverride;
     static const std::vector<BezierCurve> empty;
     auto it = imageCurves.find(currentImage);
     return it != imageCurves.end() ? it->second : empty;

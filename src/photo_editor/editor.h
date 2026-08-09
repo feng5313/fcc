@@ -28,6 +28,18 @@ enum class Tool : int {
     Move, Hand, Zoom,
 };
 
+// 8种笔刷形状
+enum class BrushShape : int {
+    Round = 0,     // 圆形(默认)
+    Square,        // 方形
+    Calligraphy,   // 书法(45度扁)
+    Chalk,         // 粉笔(粗糙边缘)
+    Airbrush,      // 喷枪(散点)
+    Star,          // 星形
+    Texture,       // 纹理(蜂窝)
+    Flat,          // 扁平(水平)
+};
+
 enum class InputMode { MouseTouch, Touch };
 
 enum BlendMode {
@@ -75,6 +87,8 @@ struct Layer {
     float offsetX = 0, offsetY = 0;
     float rotation = 0;  // 旋转角度(度), 顺时针
     float scaleX = 1.0f, scaleY = 1.0f;  // 图层缩放
+    bool isMaskLayer = false;      // mask图层: 对所有下方图层起效(包含原图)
+    bool isCurveLayer = false;     // 贝塞尔曲线图层: 可见时作为有效mask
 
     Layer() = default;
     Layer(const std::string& n, int width, int height);
@@ -125,7 +139,8 @@ struct EditorContext {
     Selection selection;
 
     // 参数
-    struct { float size=20.f, hardness=0.8f, opacity=1.f, flow=1.f, spacing=0.25f; uint8_t color[4]={255,255,255,255}; bool smooth=true; } brush;
+    struct { float size=20.f, hardness=0.8f, opacity=1.f, flow=1.f, spacing=0.25f; uint8_t color[4]={255,255,255,255}; bool smooth=true;
+             BrushShape shape=BrushShape::Round; } brush;
     struct { uint8_t c1[4]={255,255,255,255}, c2[4]={0,0,0,255}; int type=0; } gradient;
     struct { std::string text; float fontSize=32.f; uint8_t color[4]={0,0,0,255}; } textParams;
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;
@@ -138,6 +153,9 @@ struct EditorContext {
     std::string pendingImagePath;
     bool backupDirty = false;
     double lastBackupTime = 0;
+
+    // 棋盘格背景底色 (非图层, 画布最底层)
+    bool showCheckerBg = true;
 
     // ---- 方法 ----
     Layer* activeLayer();
@@ -191,5 +209,10 @@ bool editorHasUnsavedChanges();
 uint32_t getCompositeTexture();
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                      int canvasW, int canvasH, uint8_t* outRGBA);
+
+// 编辑器曲线模式 (editor_ui.cpp 实现, editor.cpp 调用)
+// 进入/退出时切换曲线数据到编辑器独立集
+void editorEnterCurveMode();
+void editorExitCurveMode();
 
 } // namespace editor

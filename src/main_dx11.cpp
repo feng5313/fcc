@@ -2688,6 +2688,13 @@ int main(int argc, char **argv) {
 
       // 布料物理更新 — 固定步长累加器(不受显示帧率影响)
       g_curStageStr = "physics";
+      // 编辑器激活时: 暂停物理/粒子效果
+      if (editor::isEditorActive()) {
+        s_lastFrameTime = curTime;
+        s_physicsAccumulator = 0;
+        tPhysics = 0;
+        goto skipPhysicsFirstFrame;
+      }
       // 自适应步数: 根据上一帧总耗时动态限制物理步数
       // GPU管线饱和时(D3D11命令队列满→任何D3D11调用内部同步阻塞CPU)
       // 主动减少GPU负载，打破"帧慢→物理积压→GPU更忙→帧更慢"死亡螺旋
@@ -3262,6 +3269,12 @@ int main(int argc, char **argv) {
         s_particleStamp = curTime;
         const double kParticleInterval = 1.0 / 60.0;
         bool runParticleFrame = testAll || (s_particleBudget >= kParticleInterval) || !s_particleTex;
+
+        // 编辑器激活时: 暂停粒子效果
+        if (editor::isEditorActive()) {
+          runParticleFrame = false;
+          s_particleBudget = 0;
+        }
 
         if (runParticleFrame) {
         glfwMakeContextCurrent(glParticleCtx);

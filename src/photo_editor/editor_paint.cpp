@@ -5,6 +5,7 @@
 #include "editor_paint.h"
 #include "editor_history.h"
 #include "../i18n.h"
+#include "../curve.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -72,22 +73,34 @@ static void hslToRGB(float h,float s,float l,int&r,int&g,int&b){
 }
 
 // ============================================================================
-// 画笔
+// 画笔 (shape: 0=Round,1=Square,2=Calligraphy,3=Chalk,4=Airbrush,5=Star,6=Texture,7=Flat)
 // ============================================================================
+static float brushShapeStrength(float dx, float dy, float dist, float r, float innerR, float invSoft, int shape){
+    float st;
+    if (dist<=innerR){st=1.f;}
+    else{float t=(dist-innerR)*invSoft;st=1.f-(t*t*(3.f-2.f*t));}
+    switch(shape){
+        case 1: { float m=std::max(std::abs(dx),std::abs(dy)); if(m<=innerR)return 1.f; float t=(m-innerR)*invSoft; return std::max(0.f,1.f-(t*t*(3.f-2.f*t))); }
+        case 2: { float c45=0.7071f,s45=0.7071f; float rx2=(dx*c45+dy*s45)/(r*1.4f),ry2=(-dx*s45+dy*c45)/(r*0.5f); float e=rx2*rx2+ry2*ry2; if(e>1.f)return 0.f; float ei=sqrtf(e); if(ei*r<=innerR)return 1.f; float t=(ei*r-innerR)*invSoft; return std::max(0.f,1.f-(t*t*(3.f-2.f*t))); }
+        case 3: { thread_local uint32_t rs=12345; rs=rs*1664525u+1013904223u; return st*(0.5f+0.5f*((rs&0xFFFF)/65535.f)); }
+        case 4: { thread_local uint32_t rs2=54321; rs2=rs2*1664525u+1013904223u; return st*st*((rs2&0xFFFF)/65535.f)*2.f; }
+        case 5: { float ang=atan2f(dy,dx); float starR=r*(0.5f+0.5f*cosf(ang*5.f)); if(dist>starR)return 0.f; if(dist<=starR*0.5f)return 1.f; return std::max(0.f,1.f-(dist-starR*0.5f)/(starR*0.5f)); }
+        case 6: { float hx=dx*0.5f, hy=dy*0.866f; float tx=hx-floorf(hx)-0.5f, ty=hy-floorf(hy)-0.5f; if(sqrtf(tx*tx+ty*ty)<0.3f)return st*0.3f; return st; }
+        case 7: { float fy=dy/(r*0.5f); if(fy*fy>1.f)return 0.f; return st; }
+        default: return st;
+    }
+}
 void paintDot(Layer* l, float cx, float cy, float radius,
               const uint8_t color[4], float hardness, float opacity,
-              bool eraser, const Selection* sel) {
+              bool eraser, const Selection* sel, int shape) {
     if (!l||radius<0.5f) return;
     float r=radius, innerR=r*hardness, soft=r-innerR;
     if (soft<0.1f) soft=0.1f;
-    int minX=(int)std::max(0.f,cx-r),maxX=(int)std::min((float)l->w-1,cx+r);
-    int minY=(int)std::max(0.f,cy-r),maxY=(int)std::min((float)l->h-1,cy+r);
+    int minX=(int)std::max(0.f,cx-r-1),maxX=(int)std::min((float)l->w-1,cx+r+1);
+    int minY=(int)std::max(0.f,cy-r-1),maxY=(int)std::min((float)l->h-1,cy+r+1);
     bool hasSel=sel&&sel->hasSelection();
     float invSoft=1.f/soft;
-    // 橡皮擦: 使用mask模式 — 写入eraseMask而非直接擦除像素
-    if(eraser){
-        if(!l->hasEraseMask())l->initEraseMask();
-    }
+    if(eraser){if(!l->hasEraseMask())l->initEraseMask();}
     for (int py=minY;py<=maxY;py++){
         uint8_t* row=l->rowPtr(py);
         const uint8_t* selRow=(hasSel&&py<sel->h)?sel->mask.data()+(size_t)py*sel->w:nullptr;
@@ -95,35 +108,27 @@ void paintDot(Layer* l, float cx, float cy, float radius,
         float dy=py+0.5f-cy, dy2=dy*dy;
         for (int px=minX;px<=maxX;px++){
             float dx=px+0.5f-cx, dist=std::sqrt(dx*dx+dy2);
-            if (dist>r) continue;
-            float st = dist<=innerR ? 1.f : std::max(0.f,1.f-(dist-innerR)*invSoft);
+            if (dist>r+1.f) continue;
+            float st=brushShapeStrength(dx,dy,dist,r,innerR,invSoft,shape);
             st*=opacity;
             if (hasSel&&selRow&&px<sel->w) st*=selRow[px]/255.f;
             if (st<0.004f) continue;
-            if (eraser){
-                // mask模式: 累加擦除强度到mask
-                if(maskRow){
-                    int old=maskRow[px];
-                    maskRow[px]=(uint8_t)std::clamp(old+(int)(st*255),0,255);
-                }
-            } else {
-                uint8_t* p=row+px*4;
-                blendOver(p,color,st);
-            }
+            if (eraser){ if(maskRow){int old=maskRow[px];maskRow[px]=(uint8_t)std::clamp(old+(int)(st*255),0,255);} }
+            else { uint8_t* p=row+px*4; blendOver(p,color,st); }
         }
     }
     l->texDirty=true;
 }
-
 void paintLine(Layer* l, float x0,float y0,float x1,float y1,
-               float radius,const uint8_t color[4],float hardness,
-               float opacity,bool eraser,const Selection* sel) {
+                float radius,const uint8_t color[4],float hardness,
+                float opacity,bool eraser,const Selection* sel,int shape) {
     if (!l) return;
     float dx=x1-x0,dy=y1-y0,dist=std::sqrt(dx*dx+dy*dy);
-    if (dist<0.5f){paintDot(l,x0,y0,radius,color,hardness,opacity,eraser,sel);return;}
+    if (dist<0.5f){paintDot(l,x0,y0,radius,color,hardness,opacity,eraser,sel,shape);return;}
     float sp=std::max(radius*0.25f,1.f), inv=1.f/dist;
-    for (float t=0;t<=dist;t+=sp){float f=t*inv;paintDot(l,x0+dx*f,y0+dy*f,radius,color,hardness,opacity,eraser,sel);}
+    for (float t=0;t<=dist;t+=sp){float f=t*inv;paintDot(l,x0+dx*f,y0+dy*f,radius,color,hardness,opacity,eraser,sel,shape);}
 }
+
 
 // ============================================================================
 // 填充 — scanline flood fill
@@ -343,10 +348,28 @@ bool copySelection(EditorContext& ctx, ClipboardData& out) {
 
 bool cutSelection(EditorContext& ctx, ClipboardData& out) {
     if(!copySelection(ctx,out)) return false;
-    Layer* l=ctx.activeLayer(); if(!l) return false;
-    if(ctx.selection.hasSelection()){for(int y=0;y<ctx.selection.h;y++){const uint8_t*sr=ctx.selection.mask.data()+(size_t)y*ctx.selection.w;for(int x=0;x<ctx.selection.w;x++){float s=sr[x]/255.f;if(s<0.01f)continue;uint8_t*p=l->rowPtr(y)+x*4;p[3]=(uint8_t)(p[3]*(1-s));}}}
-    else std::fill(l->pixels.begin(),l->pixels.end(),0);
-    l->texDirty=true; return true;
+    // 通过mask图层实现剪切(非破坏性): 创建/更新mask图层的eraseMask
+    Layer* maskL=nullptr;
+    for(auto&lyr:ctx.layers){
+        if(lyr&&lyr->isMaskLayer){maskL=lyr.get();break;}
+    }
+    if(!maskL){
+        maskL=ctx.addLayer(_("剪切mask"));
+        maskL->isMaskLayer=true;
+        maskL->initEraseMask();
+    }
+    if(ctx.selection.hasSelection()){
+        for(int y=0;y<ctx.selection.h;y++){
+            const uint8_t*sr=ctx.selection.mask.data()+(size_t)y*ctx.selection.w;
+            uint8_t*mr=maskL->eraseMask.data()+(size_t)y*maskL->w;
+            for(int x=0;x<ctx.selection.w;x++){
+                float s=sr[x]/255.f;
+                if(s<0.01f)continue;
+                mr[x]=(uint8_t)std::clamp(mr[x]+(int)(s*255),0,255);
+            }
+        }
+    }
+    maskL->texDirty=true; return true;
 }
 
 void pasteSelection(EditorContext& ctx, const ClipboardData& clip) {
@@ -354,6 +377,8 @@ void pasteSelection(EditorContext& ctx, const ClipboardData& clip) {
     auto* l=ctx.addLayer(_("粘贴"),clip.w,clip.h);
     std::memcpy(l->pixels.data(),clip.pixels.data(),clip.pixels.size());
     l->offsetX=clip.offsetX; l->offsetY=clip.offsetY; l->texDirty=true;
+    // 保留线框(curve)图层, 不清除贝塞尔曲线
+    ctx.selection.clear();
     ctx.currentTool=Tool::Move; pushHistorySnapshot();
 }
 

@@ -1262,6 +1262,8 @@ static void processKeyboard(double curTime) {
       } else if (action == "toggle_fullscreen") {
         toggleFullscreen(v);
       } else if (action == "delete_curve") {
+        // 编辑器模式: Ctrl+D由编辑器自行处理选区删除, 跳过曲线删除toast
+        if (editor::isEditorActive()) continue;
         if (g_overlay.hoverCurveIdx >= 0) {
           g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
           g_overlay.hoverCurveIdx = -1;
@@ -1288,6 +1290,8 @@ static void processKeyboard(double curTime) {
         else if (g_overlay.visible)
           openPhysicsParams();
       } else if (action == "delete_all_curves") {
+        // 编辑器模式: D键由编辑器处理选区清除
+        if (editor::isEditorActive()) continue;
         g_overlay.deleteCurrentCurves();
         v.showToast(_("所有曲线已删除"));
         v.needsUpdate = true;
@@ -1317,6 +1321,8 @@ static void processKeyboard(double curTime) {
       } else if (action == "resident_mode") {
         toggleResidentMode();
       } else if (action == "copy_curve") {
+        // 编辑器模式: Ctrl+C由编辑器处理选区复制
+        if (editor::isEditorActive()) continue;
         if (g_overlay.visible) {
           g_overlay.copyCurves();
           int n = (int)g_overlay.clipboard.size();
@@ -1337,6 +1343,8 @@ static void processKeyboard(double curTime) {
           }
         }
       } else if (action == "paste_curve") {
+        // 编辑器模式: Ctrl+V由编辑器处理选区粘贴
+        if (editor::isEditorActive()) continue;
         if (g_overlay.visible) {
           float dispW = v.baseW * v.scale;
           float dispH = v.baseH * v.scale;
@@ -1356,6 +1364,8 @@ static void processKeyboard(double curTime) {
           }
         }
       } else if (action == "cut_curve") {
+        // 编辑器模式: Ctrl+X由编辑器处理选区剪切
+        if (editor::isEditorActive()) continue;
         if (g_overlay.visible) {
           int before = (int)g_overlay.currentCurves().size();
           g_overlay.cutCurves();
