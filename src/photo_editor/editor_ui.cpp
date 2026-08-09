@@ -230,73 +230,46 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     auto P=[&](float sx,float sy)->ImVec2{return{cx+(sx-12)/12*s,cy+(sy-12)/12*s};};
     float tk=s*0.09f;
     switch(ic){
-    case EDI_Brush:{ // 画笔图标: 铅笔头(三角形笔尖) + 两条线(笔身), 60度斜着, 充满按钮
-        // 方向: 从左下(笔尖)到右上(笔尾), 60度角
-        float half=s*0.5f;
-        float dx=0.5f, dy=-0.866f; // 60度方向(从左下到右上)
-        // 笔尖在左下
-        ImVec2 tip={cx-half*dx, cy-half*dy};  // 左下
-        float penLen=half*1.6f; // 总长充满按钮
-        float triLen=penLen*0.3f; // 三角形占30%
-        float bodyLen=penLen*0.7f; // 笔身占70%
-        float penHalfW=s*0.12f; // 笔身半宽
-        float perpX=-dy, perpY=dx; // 垂直方向
-        // 三角形底边两点
-        ImVec2 triBase1={tip.x+triLen*dx+penHalfW*perpX, tip.y+triLen*dy+penHalfW*perpY};
-        ImVec2 triBase2={tip.x+triLen*dx-penHalfW*perpX, tip.y+triLen*dy-penHalfW*perpY};
-        // 笔身顶端两点
-        ImVec2 top1={triBase1.x+bodyLen*dx, triBase1.y+bodyLen*dy};
-        ImVec2 top2={triBase2.x+bodyLen*dx, triBase2.y+bodyLen*dy};
-        // 三角形笔尖(填充)
-        dl->AddTriangleFilled(tip, triBase1, triBase2, col);
-        // 两条直线笔身
-        dl->AddLine(triBase1, top1, col, s*0.08f);
-        dl->AddLine(triBase2, top2, col, s*0.08f);
+    case EDI_Brush:{ // 画笔: 45°铅笔 — 笔尖(三角)左下 → 笔身(两线)右上
+        ImVec2 tip=P(4,20);
+        ImVec2 b1=P(10,18), b2=P(6,14); // 三角底边(垂直于笔身)
+        ImVec2 t1=P(18,10), t2=P(14,6); // 笔身顶端(同宽度)
+        dl->AddTriangleFilled(tip,b1,b2,col);
+        dl->AddLine(b1,t1,col,tk);
+        dl->AddLine(b2,t2,col,tk);
         break;}
     case EDI_Eraser:dl->AddQuadFilled(P(5,14),P(11,8),P(18,15),P(12,21),col);break;
     case EDI_Fill:dl->AddQuadFilled(P(6,10),P(18,10),P(16,20),P(8,20),col);dl->AddLine(P(18,10),P(20,7),col,tk);dl->AddCircleFilled(P(8,22),s*0.1f,col,6);break;
     case EDI_Gradient:for(int i=0;i<8;i++){float t=(float)i/8;uint8_t v=(uint8_t)(60+t*180);float xa=5.f+i*1.75f,xb=5.f+(i+1)*1.75f;dl->AddRectFilled(P(xa,6),P(xb,18),IM_COL32(v,v,v,255));}dl->AddRect(P(5,6),P(19,18),IM_COL32(40,40,50,255),0,0,tk);break;
     case EDI_Text:dl->AddLine(P(5,6),P(19,6),col,tk*1.5f);dl->AddLine(P(12,6),P(12,19),col,tk*1.5f);dl->AddLine(P(8,19),P(16,19),col,tk*1.5f);break;
-    case EDI_Picker:{ // 取色器: 圆形(橡胶头) + 两条线(细管子), 60度斜着, 充满按钮
-        float half=s*0.5f;
-        float dx=-0.5f, dy=0.866f; // 60度方向(从右上到左下)
-        float perpX=-dy, perpY=dx;
-        // 橡胶头(圆形)在右上端
-        ImVec2 head={cx+half*dx, cy+half*dy};  // 右上
-        float headR=s*0.18f;
-        dl->AddCircleFilled(head, headR, col, 12);
-        // 两条直线代表管子, 从圆形下方延伸到左下尖端
-        ImVec2 tubeStart=head; // 从圆心开始
-        float tubeLen=s*0.75f;
-        float tubeHalfW=s*0.05f;
-        ImVec2 t1s={tubeStart.x-tubeLen*dx+tubeHalfW*perpX, tubeStart.y-tubeLen*dy+tubeHalfW*perpY};
-        ImVec2 t1e={tubeStart.x+tubeHalfW*perpX, tubeStart.y+tubeHalfW*perpY};
-        ImVec2 t2s={tubeStart.x-tubeLen*dx-tubeHalfW*perpX, tubeStart.y-tubeLen*dy-tubeHalfW*perpY};
-        ImVec2 t2e={tubeStart.x-tubeHalfW*perpX, tubeStart.y-tubeHalfW*perpY};
-        dl->AddLine(t1s, t1e, col, s*0.06f);
-        dl->AddLine(t2s, t2e, col, s*0.06f);
+    case EDI_Picker:{ // 取色器: 橡胶头(圆)右上 + 双线管子 右上→左下
+        ImVec2 head=P(18,6); // 橡胶头中心(右上)
+        float hr=s*0.16f; // 橡胶头半径
+        dl->AddCircleFilled(head,hr,col,12);
+        // 管子: 从橡胶头下边缘到左下尖端, 双线
+        ImVec2 ts=P(15.5f,8.5f), te=P(6,18); // 管子两端
+        ImVec2 d={te.x-ts.x,te.y-ts.y}; float len=sqrtf(d.x*d.x+d.y*d.y);
+        d.x/=len; d.y/=len; // 单位方向
+        ImVec2 perp={-d.y,d.x}; // 垂直
+        float hw=s*0.06f; // 管子半宽
+        dl->AddLine({ts.x+perp.x*hw,ts.y+perp.y*hw},{te.x+perp.x*hw,te.y+perp.y*hw},col,tk*0.8f);
+        dl->AddLine({ts.x-perp.x*hw,ts.y-perp.y*hw},{te.x-perp.x*hw,te.y-perp.y*hw},col,tk*0.8f);
         break;}
     case EDI_SelRect:{float x0=cx-s*0.6f,x1=cx+s*0.6f,y0=cy-s*0.55f,y1=cy+s*0.55f,d=s*0.16f;for(float p=x0;p<x1;p+=d*2){float e=std::min(p+d,x1);dl->AddLine({p,y0},{e,y0},col,tk);dl->AddLine({p,y1},{e,y1},col,tk);}for(float p=y0;p<y1;p+=d*2){float e=std::min(p+d,y1);dl->AddLine({x0,p},{x0,e},col,tk);dl->AddLine({x1,p},{x1,e},col,tk);}break;}
     case EDI_SelEllipse:{for(int i=0;i<24;i+=2){float a0=i*2.f*3.14159265f/24,a1=(i+1)*2.f*3.14159265f/24;dl->AddLine({cx+cosf(a0)*s*0.6f,cy+sinf(a0)*s*0.5f},{cx+cosf(a1)*s*0.6f,cy+sinf(a1)*s*0.5f},col,tk);}break;}
     case EDI_SelLasso:{dl->PathClear();for(int i=0;i<=20;i++){float t=(float)i/20,a=t*2.f*3.14159265f,r=s*(0.5f+0.08f*sinf(a*3));dl->PathLineTo({cx+cosf(a)*r*0.9f,cy+sinf(a)*r*0.6f-s*0.05f});}dl->PathStroke(col,ImDrawFlags_Closed,tk);break;}
-    case EDI_SelMagic:{ // 魔术棒: 星形(发光端) + 直线棒子, 棒子对齐星形中心, 60度斜着
-        float half=s*0.5f;
-        // 星形在上半部, 棒子从星形中心向下延伸
-        float starCx=cx, starCy=cy-half*0.4f;
-        float sr=s*0.3f; // 星形外半径
-        // 画5角星
+    case EDI_SelMagic:{ // 魔术棒: 5角星(发光端)右上 + 直线棒子 右上→左下
+        ImVec2 starC=P(16,8); // 星形中心(右上)
+        float sr=s*0.18f; // 星形外半径
         dl->PathClear();
         for(int i=0;i<10;i++){
             float ang=i*3.14159265f/5-3.14159265f/2;
             float r2=(i%2==0)?sr:sr*0.4f;
-            dl->PathLineTo({starCx+cosf(ang)*r2, starCy+sinf(ang)*r2});
+            dl->PathLineTo({starC.x+cosf(ang)*r2,starC.y+sinf(ang)*r2});
         }
         dl->PathFillConvex(col);
-        // 棒子: 从星形中心垂直向下, 完全对齐
-        float stickLen=s*0.65f;
-        ImVec2 stickStart={starCx, starCy+sr*0.3f};
-        ImVec2 stickEnd={starCx, stickStart.y+stickLen};
-        dl->AddLine(stickStart, stickEnd, col, s*0.09f);
+        // 棒子: 从星形中心下方到左下端
+        dl->AddLine(P(13,11),P(6,18),col,tk);
         break;}
     case EDI_Move:{ // 四向箭头: 上下左右都有箭头头
         float a=s*0.5f,ah=s*0.15f,lw=s*0.1f;
