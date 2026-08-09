@@ -1071,7 +1071,9 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
     auto& v = g_viewer;
 
-    // 0. 重置混合模式为Normal (防止上一帧遗留的erase状态)
+    // 0. 清除GPU变形buffer (布料物理效果可能残留, 会覆盖编辑器quad顶点位置)
+    // 编辑器渲染的是平面2D图层, 不应有任何变形
+    render::g_backend->setDeformBuffer(nullptr, 0);
     render::g_backend->setBlendMode(0);
 
     // 1. 确保所有可见图层的纹理是最新的(仅上传dirty图层)

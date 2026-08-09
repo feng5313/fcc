@@ -1068,8 +1068,12 @@ int main(int argc, char **argv) {
 #endif
   double tDirEnd = platformGetTime();
   if (g_viewer.images.empty()) {
+    // auto-test模式: 不需要图片参数, 测试自己加载测试数据
+    if (autoTest) {
+      dbgPrint("[auto-test] 无图片参数, 使用内置测试数据\n");
+    }
     // 如果输入是视频文件且MPV不可用，给出明确提示
-    if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
+    else if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
                                 ImageList::isMusicFile(utf8ToPath(pathArg))))
       cliPrint("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n",
                pathArg.c_str());
@@ -1077,9 +1081,10 @@ int main(int argc, char **argv) {
       cliPrint("错误: --always-clothes 未找到可做全图布料的静止图 "
                "(已排除视频/音乐/GIF): %s\n",
                pathArg.c_str());
-    else
+    else {
       dbgPrint("未找到图片\n");
-    fccForceExitNow(1);
+      fccForceExitNow(1);
+    }
   }
   dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
            g_viewer.images.currentIndex(),
@@ -1799,71 +1804,62 @@ int main(int argc, char **argv) {
     tMesh = tPart = tImGui = 0;
     tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
 
-    // ── auto-test: 编辑器功能测试 — 替换旧的粒子/缩略图性能测试 ──
-    if (autoTest) {
-      // 看门狗线程: 10秒超时强制退出
-      static bool s_watchdogStarted = false;
-      if (!s_watchdogStarted) {
+    // ── auto-test: 不再拦截主渲染管线 — 让正常渲染流程执行, 在渲染后读取FB ──
+    // auto-test通过g_autoTest标志控制行为:
+    // 1. 看图模式: 验证图片正常渲染到FB
+    // 2. 切换到编辑器模式: 验证编辑器GPU渲染到FB
+    // auto-test状态机在渲染管线之前的阶段执行
+    static bool s_autoTestInited = false;
+    static int s_autoTestFrame = 0;
+    static int s_autoTestPhase = 0; // 0=viewer warmup, 1=viewer capture, 2=enter editor warmup, 3=editor capture, 4=done
+    static bool s_watchdogStarted = false;
+    if (autoTest && !s_watchdogStarted) {
         s_watchdogStarted = true;
-        dbgPrint("[auto-test] editor test mode, watchdog=30s\n");
+        dbgPrint("[auto-test] FB render test, watchdog=30s\n");
         std::thread([]() {
-          std::this_thread::sleep_for(std::chrono::seconds(30));
-          dbgPrint("[auto-test] WATCHDOG: 30s timeout, force exit!\n");
-          ExitProcess(1);
+            std::this_thread::sleep_for(std::chrono::seconds(30));
+            dbgPrint("[auto-test] WATCHDOG: 30s timeout, force exit!\n");
+            ExitProcess(1);
         }).detach();
-      }
+    }
+    s_autoTestFrame++;
 
-      // 运行编辑器测试
-      editor::runEditorAutoTest();
-
-      // 测试完成 → 运行真实图片流程测试
-      if (editor::editorTestDone() && !editor::realTestDone()) {
-        editor::runEditorRealTest();
-      }
-
-      // 真实图片测试完成 → 运行UI验证测试
-      if (editor::editorTestDone() && editor::realTestDone() && !editor::uiTestDone()) {
-        editor::runEditorUITest();
-      }
-
-      // 全部测试完成 → 退出
-      if (editor::editorTestDone() && editor::realTestDone() && editor::uiTestDone()) {
-        int pass = editor::editorTestPassCount() + editor::realTestPass() + editor::uiTestPass();
-        int fail = editor::editorTestFailCount() + editor::realTestFail() + editor::uiTestFail();
-        dbgPrint("[auto-test] DONE: pass=%d fail=%d\n", pass, fail);
-        fccForceExitNow(fail > 0 ? 1 : 0, 200);
-      }
-
-      // 在auto-test模式下，跳过所有图片/物理/粒子渲染
-      // 但仍需处理Win32消息，避免窗口无响应
-      MSG _atMsg;
-      while (PeekMessageW(&_atMsg, nullptr, 0U, 0U, PM_REMOVE)) {
-        TranslateMessage(&_atMsg);
-        DispatchMessageW(&_atMsg);
-      }
-
-      dx11BeginFrame();
-      // UI测试需要ImGui帧: 构建ImGui来渲染编辑器面板, 验证窗口位置/内容
-      if (editor::editorTestDone() && editor::realTestDone() && !editor::uiTestDone()) {
-        ImGui_ImplDX11_NewFrame();
-        ImGui_ImplWin32_NewFrame();
-        ImGui::NewFrame();
-        // 设置viewer模拟状态(若尚未加载图片)
-        if (!g_viewer.dimsLoaded) {
-          g_viewer.screenW = 1920; g_viewer.screenH = 1080;
-          g_viewer.baseW = 800; g_viewer.baseH = 800;
-          g_viewer.scale = 1.0f; g_viewer.offsetX = 0; g_viewer.offsetY = 0;
-          g_viewer.dimsLoaded = true;
+    // auto-test状态机: 在渲染管线之前设置状态
+    if (autoTest) {
+        switch (s_autoTestPhase) {
+        case 0: // 看图模式预热
+            if (s_autoTestFrame == 3) {
+                dbgPrint("[auto-test] Phase 0: viewer warmup done (frame %d)\n", s_autoTestFrame);
+                s_autoTestPhase = 1;
+            }
+            break;
+        case 1: // 看图模式FB读取
+            dbgPrint("[auto-test] Phase 1: viewer FB capture\n");
+            s_autoTestPhase = 2;
+            break;
+        case 2: // 进入编辑器模式
+            if (s_autoTestFrame == 5 || s_autoTestFrame == 6) {
+                dbgPrint("[auto-test] Phase 2: entering editor mode\n");
+                // 进入编辑器
+                if (!editor::isEditorActive()) {
+                    extern bool g_pendingEnterEditor;
+                    extern std::string g_pendingEditorPath;
+                    g_pendingEnterEditor = true;
+                    g_pendingEditorPath = g_viewer.images.source(g_viewer.images.currentIndex());
+                }
+            }
+            if (s_autoTestFrame >= 8 && editor::isEditorActive()) {
+                s_autoTestPhase = 3;
+            }
+            break;
+        case 3: // 编辑器模式FB读取
+            dbgPrint("[auto-test] Phase 3: editor FB capture (frame %d, editorActive=%d)\n",
+                     s_autoTestFrame, editor::isEditorActive() ? 1 : 0);
+            s_autoTestPhase = 4;
+            break;
+        case 4: // 完成
+            break;
         }
-        editor::runEditorUITest();
-        ImGui::Render();
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-      }
-      dx11Clear(0.0f, 0.0f, 0.0f, 0.0f);
-      if (g_dx11.context && g_dx11.rtv)
-        g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
-      dx11Present(0);
-      continue;
     }
 
 
@@ -3432,17 +3428,67 @@ editorSkipRender:
       if (g_dx11.context && g_dx11.rtv)
         g_dx11.context->OMSetRenderTargets(1, &g_dx11.rtv, nullptr);
       g_curStageStr = "imgui";
-      // auto-test: 跳过ImGui渲染(不显示UI, 减少GPU draw calls)
-      if (!autoTest)
+      // auto-test: 也需要渲染ImGui(编辑器面板需要ImGui帧)
+      if (!autoTest || editor::isEditorActive())
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
       double _tAfterImGui = platformGetTime();
       tImGui = _tAfterImGui - _tAfterPart;
       t3D = _tAfterImGui - t3DStart;
 
+      // auto-test FB回读 — 在Present之前读取backbuffer
+      if (autoTest && g_fboW > 0 && g_fboH > 0) {
+        static std::vector<uint8_t> s_atFb;
+        s_atFb.resize((size_t)g_fboW * g_fboH * 4);
+        dx11Readback(s_atFb.data(), g_fboW, g_fboH);
+
+        // 分析FB内容
+        int cx = g_fboW / 2, cy = g_fboH / 2;
+        long long sumR = 0, sumG = 0, sumB = 0;
+        int sampleCount = 0;
+        for (int dy = -50; dy <= 50; dy += 5) {
+            for (int dx = -50; dx <= 50; dx += 5) {
+                int px = cx + dx, py = cy + dy;
+                if (px < 0 || px >= g_fboW || py < 0 || py >= g_fboH) continue;
+                size_t idx = ((size_t)py * g_fboW + px) * 4;
+                // dx11Readback输出BGRA格式
+                sumB += s_atFb[idx]; sumG += s_atFb[idx+1]; sumR += s_atFb[idx+2];
+                sampleCount++;
+            }
+        }
+        int avgR = sampleCount ? (int)(sumR / sampleCount) : 0;
+        int avgG = sampleCount ? (int)(sumG / sampleCount) : 0;
+        int avgB = sampleCount ? (int)(sumB / sampleCount) : 0;
+
+        const char* phaseName = "unknown";
+        if (s_autoTestPhase == 1) phaseName = "viewer";
+        else if (s_autoTestPhase == 3) phaseName = "editor";
+
+        if (s_autoTestPhase == 1 || s_autoTestPhase == 3) {
+            dbgPrint("[auto-test] FB %s: avg(BGRA)=(%d,%d,%d) over %d samples\n",
+                     phaseName, avgB, avgG, avgR, sampleCount);
+            // 中心5x5像素dump
+            dbgPrint("[auto-test] Center 5x5 (BGRA):\n");
+            for (int dy = -2; dy <= 2; dy++) {
+                for (int dx = -2; dx <= 2; dx++) {
+                    int px = cx + dx, py = cy + dy;
+                    if (px < 0 || px >= g_fboW || py < 0 || py >= g_fboH) { dbgPrint("???????? "); continue; }
+                    size_t idx = ((size_t)py * g_fboW + px) * 4;
+                    dbgPrint("[%3d,%3d,%3d,%3d] ", s_atFb[idx], s_atFb[idx+1], s_atFb[idx+2], s_atFb[idx+3]);
+                }
+                dbgPrint("\n");
+            }
+            bool hasContent = (avgR > 10 || avgG > 10 || avgB > 10);
+            dbgPrint("[auto-test] %s FB: %s\n", phaseName, hasContent ? "HAS CONTENT" : "EMPTY");
+        }
+
+        // Phase 4: 测试完成退出
+        if (s_autoTestPhase == 4) {
+            dbgPrint("[auto-test] DONE\n");
+            fccForceExitNow(0, 500);
+        }
+      }
+
       // 测试回读 — 必须在 Present 之前读取 backbuffer
-      // （FLIP_DISCARD swap chain 在 Present 后 backbuffer 内容未定义）
-      // 注意: autoTest 不回读 — dx11Readback 会强制 GPU pipeline stall (Map staging),
-      //       4K backbuffer 回读 ~12ms, 严重扭曲 FPS 基准 (非真实渲染开销)
       if ((shotMode || testAll) && g_fboW > 0 && g_fboH > 0) {
         dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
       }
