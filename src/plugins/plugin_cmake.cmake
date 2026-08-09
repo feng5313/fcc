@@ -17,6 +17,7 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/airwave.cpp
     src/plugins/tag_writer.cpp
     src/plugins/tag_reader.cpp
+    src/image_meta.cpp
     src/log.cpp
 )
 add_library(fcc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})

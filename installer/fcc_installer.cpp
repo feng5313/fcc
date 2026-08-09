@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <windowsx.h>
 #include <shlobj.h>
 #include <shellapi.h>
 #include <gdiplus.h>
@@ -48,11 +49,14 @@ static const L10n
     S_OptTitle  ={L"\u5b89\u88c5\u9009\u9879",                  L"Installation Options"},
     S_Opt1      ={L"\u9884\u751f\u6210\u7f13\u5b58\uff08\u52a0\u901f\u9996\u6b21\u542f\u52a8\uff09",
                    L"Pre-generate caches (faster first launch)"},
-    S_Opt2      ={L"\u5173\u8054\u5a92\u4f53\u6587\u4ef6\u7c7b\u578b\uff08jpg/png/mp3/mp4\u7b49\uff09",
-                   L"Associate media file types (jpg/png/mp3/mp4 etc.)"},
+    S_Opt2      ={L"\u5173\u8054\u5a92\u4f53\u6587\u4ef6\u7c7b\u578b",  L"Associate media file types"},
     S_Opt3      ={L"\u521b\u5efa\u684c\u9762\u5feb\u6377\u65b9\u5f0f",  L"Create desktop shortcut"},
     S_Opt4      ={L"\u6ce8\u518c\u5c4f\u5e55\u622a\u56fe\u5168\u5c40\u5feb\u6377\u952e Ctrl+Alt+X",
                    L"Register screenshot hotkey Ctrl+Alt+X"},
+    S_OptSelAll ={L"\u5168\u9009",  L"Select All"},
+    S_OptSelNone={L"\u5168\u4e0d\u9009", L"Select None"},
+    S_OptFileAssoc={L"\u9009\u62e9\u8981\u5173\u8054\u7684\u6587\u4ef6\u7c7b\u578b\uff08\u9ed8\u8ba4\u5168\u9009\uff09",
+                    L"Select file types to associate (all selected by default)"},
     S_InstMsg   ={L"\u6b63\u5728\u5b89\u88c5...",               L"Installing..."},
     S_DoneMsg   ={L"\u5b89\u88c5\u5b8c\u6210\uff01",             L"Installation complete!"},
     S_DoneDesc  ={L"\u5df2\u6210\u529f\u5b89\u88c5\u5230\u60a8\u7684\u8ba1\u7b97\u673a\u3002",
@@ -228,6 +232,47 @@ static void CleanOldShortcuts(){
     }
 }
 
+// === File association extension definitions ===
+struct ExtCat{const wchar_t* name;const char*const* exts;int count;};
+static const char* const kImgExts[]={"jpg","jpeg","png","gif","webp","bmp","tga","tif","tiff","ico","svg","pcx","cur","ani","xcur"};
+static const char* const kVidExts[]={"mp4","mkv","avi","mov","wmv","flv","webm","m4v","mpg","mpeg","ts","m2ts","3gp","vob","ogv","mts"};
+static const char* const kMusExts[]={"mp3","flac","wav","ogg","oga","m4a","aac","opus","wma","ape","mka","aiff","aif","amr","mid","midi","ac3","dts","alac","caf"};
+static const int kNumImg=sizeof(kImgExts)/sizeof(kImgExts[0]);
+static const int kNumVid=sizeof(kVidExts)/sizeof(kVidExts[0]);
+static const int kNumMus=sizeof(kMusExts)/sizeof(kMusExts[0]);
+static const int kTotalExts=kNumImg+kNumVid+kNumMus;
+// Per-extension selection state (default all true)
+static bool g_extSel[sizeof(kImgExts)/sizeof(kImgExts[0])+sizeof(kVidExts)/sizeof(kVidExts[0])+sizeof(kMusExts)/sizeof(kMusExts[0])];
+static bool g_extSelInit=false;
+static void InitExtSel(){if(!g_extSelInit){for(int i=0;i<kTotalExts;i++)g_extSel[i]=true;g_extSelInit=true;}}
+// Category labels for UI
+static struct ExtCatDef{const wchar_t* zh;const wchar_t* en;const char*const* exts;int count;}g_cats[]={
+    {L"\u56fe\u7247\u683c\u5f0f",L"Image Formats",kImgExts,kNumImg},
+    {L"\u89c6\u9891\u683c\u5f0f",L"Video Formats",kVidExts,kNumVid},
+    {L"\u97f3\u4e50\u683c\u5f0f",L"Music Formats",kMusExts,kNumMus},
+};
+static const int kNumCats=3;
+
+// Build comma-separated extension list from selected checkboxes (ASCII→wstring)
+static std::wstring BuildSelectedExtsList(){
+    std::wstring result;
+    bool first=true;
+    int offset=0;
+    for(int ci=0;ci<kNumCats;ci++){
+        for(int ei=0;ei<g_cats[ci].count;ei++){
+            int idx=offset+ei;
+            if(g_extSel[idx]){
+                if(!first)result+=L",";
+                const char*e=g_cats[ci].exts[ei];
+                for(int j=0;e[j];j++)result+=(wchar_t)e[j];
+                first=false;
+            }
+        }
+        offset+=g_cats[ci].count;
+    }
+    return result;
+}
+
 // === Extract ===
 static bool Extract(HMODULE hM,const EF&ef,const std::wstring&dst){HRSRC hr=FindResourceW(hM,ef.rn,RT_RCDATA);if(!hr)return false;HGLOBAL hm=LoadResource(hM,hr);if(!hm)return false;DWORD sz=SizeofResource(hM,hr);void*d=LockResource(hm);if(!d||!sz)return false;std::wstring f=dst+L"\\"+ef.tp;size_t pos=f.find_last_of(L'\\');if(pos!=std::wstring::npos)MkDirR(f.substr(0,pos));HANDLE hf=CreateFileW(f.c_str(),GENERIC_WRITE,0,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,0);if(hf==INVALID_HANDLE_VALUE)return false;DWORD wr=0;WriteFile(hf,d,sz,&wr,0);CloseHandle(hf);return wr==sz;}
 
@@ -238,7 +283,12 @@ static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
     for(int i=0;i<G_FC;i++)if(!Extract(hM,G_F[i],dir))return false;
     std::wstring exe=dir+L"\\fcc.exe";
     if(o.sc){RmDirR(dir+L"\\.cache");MkDirR(dir+L"\\.cache\\shader_cache");RunCmd(exe,L"--gen-shader-cache \""+dir+L"\\.cache\\shader_cache\"");}
-    if(o.as)RunCmd(exe,L"--associate_file_types");
+    if(o.as){
+        // 根据用户选择的扩展名列表进行关联
+        std::wstring extList=BuildSelectedExtsList();
+        if(!extList.empty())
+            RunCmd(exe,L"--associate_file_types="+extList);
+    }
     if(o.hk){
         // 注册截屏热键信息到注册表
         HKEY hk2;RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\fcc",0,0,0,KEY_WRITE,0,&hk2,0);
@@ -268,7 +318,8 @@ static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
 
 // === Wizard UI ===
 enum Pg{PG_WEL,PG_LIC,PG_OPT,PG_INS,PG_DONE};
-static struct{HFONT hF,hTF,hBF;Pg pg=PG_WEL;bool licOk=false;IOpts opts{1,1,1,1};HMODULE hM;HWND hW;HICON hIco;
+static struct{HFONT hF,hTF,hBF,hSF;Pg pg=PG_WEL;bool licOk=false;IOpts opts{1,1,1,1};HMODULE hM;HWND hW;HICON hIco;
+    HWND scrollHwnd=nullptr;int scrollContentH=0;int scrollMaxPos=0;int scrollCurPos=0;
     Gdiplus::GdiplusStartupInput gdiSI;ULONG_PTR gdiToken;Gdiplus::Image* img=0;}UI;
 static void LoadWelcomeImage(){
     HRSRC hR=FindResourceW(UI.hM,L"FILE_fcc_jpg",RT_RCDATA);
@@ -285,7 +336,7 @@ static void UpdBtns(){bool ins=UI.pg==PG_INS;bool done=UI.pg==PG_DONE;
     ShowWindow(GetDlgItem(UI.hW,102),SW_SHOW);
     EnableWindow(GetDlgItem(UI.hW,102),done||(UI.pg==PG_LIC?UI.licOk:UI.pg<PG_INS&&!ins));
     SetWindowTextW(GetDlgItem(UI.hW,102),UI.pg==PG_OPT?L(S_BtnInstall):done?L(S_BtnFinish):L(S_BtnNext));}
-static void ClearPage(HWND hD){HWND c=GetWindow(hD,GW_CHILD);while(c){HWND n=GetWindow(c,GW_HWNDNEXT);if(GetDlgCtrlID(c)>=200)DestroyWindow(c);c=n;}}
+static void ClearPage(HWND hD){UI.scrollHwnd=nullptr;HWND c=GetWindow(hD,GW_CHILD);while(c){HWND n=GetWindow(c,GW_HWNDNEXT);if(GetDlgCtrlID(c)>=200)DestroyWindow(c);c=n;}}
 static void MakePage(HWND hD){
     ClearPage(hD);
     std::wstring an=std::wstring(AppName())+L" "+FCC_APP_VERSION;
@@ -299,10 +350,49 @@ static void MakePage(HWND hD){
         SetWindowTextW(e,LICENSE_TEXT);
         HWND c=CreateWindowW(L"BUTTON",L(S_LicAccept),WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,20,325,400,30,hD,(HMENU)202,UI.hM,0);SendMessageW(c,WM_SETFONT,(WPARAM)UI.hF,1);SendMessageW(c,BM_SETCHECK,UI.licOk?BST_CHECKED:BST_UNCHECKED,0);
     }else if(UI.pg==PG_OPT){
+        InitExtSel();
         HWND t=CreateWindowW(L"STATIC",L(S_OptTitle),WS_CHILD|WS_VISIBLE,20,15,500,30,hD,(HMENU)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
-        const wchar_t*ots[4]={L(S_Opt1),L(S_Opt2),L(S_Opt3),L(S_Opt4)};
-        bool*vals[4]={&UI.opts.sc,&UI.opts.as,&UI.opts.dk,&UI.opts.hk};
-        for(int i=0;i<4;i++){HWND b=CreateWindowW(L"BUTTON",ots[i],WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,25,70+i*42,550,30,hD,(HMENU)(INT_PTR)(301+i),UI.hM,0);SendMessageW(b,WM_SETFONT,(WPARAM)UI.hF,1);SendMessageW(b,BM_SETCHECK,*vals[i]?BST_CHECKED:BST_UNCHECKED,0);}
+        // 3 install options
+        const wchar_t*ots[3]={L(S_Opt1),L(S_Opt3),L(S_Opt4)};
+        bool*vals[3]={&UI.opts.sc,&UI.opts.dk,&UI.opts.hk};
+        for(int i=0;i<3;i++){HWND b=CreateWindowW(L"BUTTON",ots[i],WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,25,55+i*28,550,24,hD,(HMENU)(INT_PTR)(301+i),UI.hM,0);SendMessageW(b,WM_SETFONT,(WPARAM)UI.hF,1);SendMessageW(b,BM_SETCHECK,*vals[i]?BST_CHECKED:BST_UNCHECKED,0);}
+        // File association section header + Select All/None buttons
+        HWND fa=CreateWindowW(L"STATIC",L(S_OptFileAssoc),WS_CHILD|WS_VISIBLE,25,145,380,22,hD,(HMENU)520,UI.hM,0);SendMessageW(fa,WM_SETFONT,(WPARAM)UI.hF,1);
+        HWND sa=CreateWindowW(L"BUTTON",L(S_OptSelAll),WS_CHILD|WS_VISIBLE,415,144,80,24,hD,(HMENU)530,UI.hM,0);SendMessageW(sa,WM_SETFONT,(WPARAM)UI.hF,1);
+        HWND sn=CreateWindowW(L"BUTTON",L(S_OptSelNone),WS_CHILD|WS_VISIBLE,500,144,80,24,hD,(HMENU)531,UI.hM,0);SendMessageW(sn,WM_SETFONT,(WPARAM)UI.hF,1);
+        // File association checkboxes — horizontal flow with auto-wrap
+        // Each category: header line, then checkboxes flow left-to-right, wrapping as needed
+        int startX=25, startY=175;
+        int maxRight=575;   // right boundary (window content width ~555)
+        int cbW=65, cbH=22;  // checkbox width/height
+        int gapX=5, gapY=4;  // horizontal/vertical gap
+        int curX=startX, curY=startY;
+        int ctrlIdBase=600;
+        int globalIdx=0;
+        for(int ci=0;ci<kNumCats;ci++){
+            // Category header — always starts on its own line
+            if(curX>startX){curX=startX;curY+=cbH+gapY;}
+            const wchar_t* catName=IsZh()?g_cats[ci].zh:g_cats[ci].en;
+            HWND ch=CreateWindowW(L"STATIC",catName,WS_CHILD|WS_VISIBLE|SS_LEFT,curX,curY,120,cbH,hD,(HMENU)(ctrlIdBase+ci*100),UI.hM,0);
+            SendMessageW(ch,WM_SETFONT,(WPARAM)UI.hSF,1);
+            curY+=cbH+gapY;
+            curX=startX;
+            // Extension checkboxes — flow horizontally, wrap when exceeding maxRight
+            for(int ei=0;ei<g_cats[ci].count;ei++){
+                if(curX+cbW>maxRight){curX=startX;curY+=cbH+gapY;}
+                std::wstring label=L".";
+                const char*e=g_cats[ci].exts[ei];
+                for(int j=0;e[j];j++)label+=(wchar_t)e[j];
+                int itemId=ctrlIdBase+ci*100+10+ei;
+                HWND cb=CreateWindowW(L"BUTTON",label.c_str(),WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,curX,curY,cbW,cbH,hD,(HMENU)(INT_PTR)itemId,UI.hM,0);
+                SendMessageW(cb,WM_SETFONT,(WPARAM)UI.hF,1);
+                SendMessageW(cb,BM_SETCHECK,g_extSel[globalIdx]?BST_CHECKED:BST_UNCHECKED,0);
+                globalIdx++;
+                curX+=cbW+gapX;
+            }
+            curX=startX;curY+=cbH+gapY+4; // extra gap after each category
+        }
+        UI.scrollHwnd=hD; // checkbox parent is now main window
     }else if(UI.pg==PG_INS){
         HWND t=CreateWindowW(L"STATIC",L(S_InstMsg),WS_CHILD|WS_VISIBLE|SS_CENTER,20,160,580,40,hD,(HMENU)400,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
     }else{
@@ -319,10 +409,11 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
         UI.hW=hW;UI.hM=((LPCREATESTRUCT)lp)->hInstance;
         Gdiplus::GdiplusStartup(&UI.gdiToken,&UI.gdiSI,0);
         HDC hdc=GetDC(0);int dpi=GetDeviceCaps(hdc,LOGPIXELSY);ReleaseDC(0,hdc);
-        int fs=MulDiv(18,dpi,96),ts=MulDiv(28,dpi,96),bs=MulDiv(16,dpi,96);
+        int fs=MulDiv(18,dpi,96),ts=MulDiv(28,dpi,96),bs=MulDiv(16,dpi,96),ss=MulDiv(20,dpi,96);
         UI.hF=CreateFontW(fs,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
         UI.hTF=CreateFontW(ts,0,0,0,FW_BOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
         UI.hBF=CreateFontW(bs,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
+        UI.hSF=CreateFontW(ss,0,0,0,FW_BOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
         LoadWelcomeImage();
         HRSRC hR=FindResourceW(UI.hM,L"FILE_fcc_ico",RT_RCDATA);
         if(hR){HGLOBAL hG=LoadResource(UI.hM,hR);DWORD sz=SizeofResource(UI.hM,hR);void*d=LockResource(hG);
@@ -333,7 +424,7 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
                 DeleteFileW(tmpIco);}
         }
         if(UI.hIco){SendMessageW(hW,WM_SETICON,ICON_BIG,(LPARAM)UI.hIco);SendMessageW(hW,WM_SETICON,ICON_SMALL,(LPARAM)UI.hIco);}
-        int bx=MulDiv(410,dpi,96),by=MulDiv(420,dpi,96),bw=MulDiv(105,dpi,96),bh=MulDiv(36,dpi,96);
+        int bx=MulDiv(410,dpi,96),by=MulDiv(620,dpi,96),bw=MulDiv(105,dpi,96),bh=MulDiv(36,dpi,96);
         CreateWindowW(L"BUTTON",L(S_BtnPrev),WS_CHILD|WS_VISIBLE,bx,by,bw,bh,hW,(HMENU)101,UI.hM,0);
         CreateWindowW(L"BUTTON",L(S_BtnNext),WS_CHILD|WS_VISIBLE,bx+bw+10,by,bw,bh,hW,(HMENU)102,UI.hM,0);
         CreateWindowW(L"BUTTON",L(S_BtnCancel),WS_CHILD|WS_VISIBLE,bx+(bw+10)*2,by,bw,bh,hW,(HMENU)103,UI.hM,0);
@@ -346,7 +437,26 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
         if(id==102){
             if(UI.pg==PG_DONE){PostQuitMessage(0);return 0;}
             if(UI.pg==PG_LIC){if(!UI.licOk)return 0;}
-            if(UI.pg==PG_OPT){UI.opts.sc=SendMessageW(GetDlgItem(hW,301),BM_GETCHECK,0,0)==BST_CHECKED;UI.opts.as=SendMessageW(GetDlgItem(hW,302),BM_GETCHECK,0,0)==BST_CHECKED;UI.opts.dk=SendMessageW(GetDlgItem(hW,303),BM_GETCHECK,0,0)==BST_CHECKED;UI.opts.hk=SendMessageW(GetDlgItem(hW,304),BM_GETCHECK,0,0)==BST_CHECKED;}
+            if(UI.pg==PG_OPT){
+                UI.opts.sc=SendMessageW(GetDlgItem(hW,301),BM_GETCHECK,0,0)==BST_CHECKED;
+                UI.opts.dk=SendMessageW(GetDlgItem(hW,302),BM_GETCHECK,0,0)==BST_CHECKED;
+                UI.opts.hk=SendMessageW(GetDlgItem(hW,303),BM_GETCHECK,0,0)==BST_CHECKED;
+                // Read extension checkbox states from scrollable area
+                UI.opts.as=false;
+                int ctrlIdBase=600;
+                int globalIdx=0;
+                for(int ci=0;ci<kNumCats;ci++){
+                    for(int ei=0;ei<g_cats[ci].count;ei++){
+                        int itemId=ctrlIdBase+ci*100+10+ei;
+                        HWND cb=GetDlgItem(UI.scrollHwnd,itemId);
+                        if(cb){
+                            g_extSel[globalIdx]=SendMessageW(cb,BM_GETCHECK,0,0)==BST_CHECKED;
+                            if(g_extSel[globalIdx])UI.opts.as=true; // at least one selected
+                        }
+                        globalIdx++;
+                    }
+                }
+            }
             UI.pg=(Pg)(UI.pg+1);MakePage(hW);
             if(UI.pg==PG_INS){
                 std::wstring instDir=AppDataDir();
@@ -365,6 +475,66 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
             }
             return 0;}
         if(id==202&&code==BN_CLICKED){UI.licOk=SendMessageW((HWND)lp,BM_GETCHECK,0,0)==BST_CHECKED;UpdBtns();return 0;}
+        // Select All / Select None buttons (file association page)
+        if(id==530&&code==BN_CLICKED){
+            int ctrlIdBase=600;int globalIdx=0;
+            for(int ci=0;ci<kNumCats;ci++)for(int ei=0;ei<g_cats[ci].count;ei++){
+                int itemId=ctrlIdBase+ci*100+10+ei;
+                HWND cb=GetDlgItem(UI.scrollHwnd,itemId);
+                if(cb)SendMessageW(cb,BM_SETCHECK,BST_CHECKED,0);
+                g_extSel[globalIdx]=true;globalIdx++;
+            }return 0;
+        }
+        if(id==531&&code==BN_CLICKED){
+            int ctrlIdBase=600;int globalIdx=0;
+            for(int ci=0;ci<kNumCats;ci++)for(int ei=0;ei<g_cats[ci].count;ei++){
+                int itemId=ctrlIdBase+ci*100+10+ei;
+                HWND cb=GetDlgItem(UI.scrollHwnd,itemId);
+                if(cb)SendMessageW(cb,BM_SETCHECK,BST_UNCHECKED,0);
+                g_extSel[globalIdx]=false;globalIdx++;
+            }return 0;
+        }
+        break;}
+    case WM_VSCROLL:{
+        if(UI.pg!=PG_OPT||!UI.scrollHwnd||lp==0)break;
+        // Find which scroll bar (the STATIC control with id 540)
+        if((HWND)lp!=UI.scrollHwnd)break;
+        int oldPos=UI.scrollCurPos;
+        switch(LOWORD(wp)){
+            case SB_LINEUP: UI.scrollCurPos-=20;break;
+            case SB_LINEDOWN:UI.scrollCurPos+=20;break;
+            case SB_PAGEUP: UI.scrollCurPos-=100;break;
+            case SB_PAGEDOWN:UI.scrollCurPos+=100;break;
+            case SB_THUMBTRACK:
+            case SB_THUMBPOSITION:UI.scrollCurPos=HIWORD(wp);break;
+        }
+        if(UI.scrollCurPos<0)UI.scrollCurPos=0;
+        if(UI.scrollCurPos>UI.scrollMaxPos)UI.scrollCurPos=UI.scrollMaxPos;
+        if(UI.scrollCurPos!=oldPos){
+            SetScrollPos(UI.scrollHwnd,SB_VERT,UI.scrollCurPos,TRUE);
+            ScrollWindowEx(UI.scrollHwnd,0,oldPos-UI.scrollCurPos,nullptr,nullptr,nullptr,nullptr,SW_SCROLLCHILDREN|SW_INVALIDATE|SW_ERASE);
+            UpdateWindow(UI.scrollHwnd);
+        }
+        return 0;}
+    case WM_MOUSEWHEEL:{
+        if(UI.pg==PG_OPT&&UI.scrollHwnd&&UI.scrollMaxPos>0){
+            POINT pt;pt.x=GET_X_LPARAM(lp);pt.y=GET_Y_LPARAM(lp);
+            HWND hover=WindowFromPoint(pt);
+            if(hover==UI.scrollHwnd||IsChild(UI.scrollHwnd,hover)){
+                int delta=GET_WHEEL_DELTA_WPARAM(wp);
+                int scrollAmount=-(delta/WHEEL_DELTA)*40;
+                int oldPos=UI.scrollCurPos;
+                UI.scrollCurPos+=scrollAmount;
+                if(UI.scrollCurPos<0)UI.scrollCurPos=0;
+                if(UI.scrollCurPos>UI.scrollMaxPos)UI.scrollCurPos=UI.scrollMaxPos;
+                if(UI.scrollCurPos!=oldPos){
+                    SetScrollPos(UI.scrollHwnd,SB_VERT,UI.scrollCurPos,TRUE);
+                    ScrollWindowEx(UI.scrollHwnd,0,oldPos-UI.scrollCurPos,nullptr,nullptr,nullptr,nullptr,SW_SCROLLCHILDREN|SW_INVALIDATE|SW_ERASE);
+                    UpdateWindow(UI.scrollHwnd);
+                }
+                return 0;
+            }
+        }
         break;}
     case WM_ERASEBKGND:{HDC hdc=(HDC)wp;RECT rc;GetClientRect(hW,&rc);FillRect(hdc,&rc,(HBRUSH)(COLOR_BTNFACE+1));return 1;}
     case WM_PAINT:{
@@ -386,6 +556,24 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
         EndPaint(hW,&ps);return 0;}
     case WM_CLOSE:PostQuitMessage(0);return 0;}
     return DefWindowProcW(hW,msg,wp,lp);}
+
+// === Scrollable container window for file association checkboxes ===
+static LRESULT CALLBACK ScrollWndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
+    switch(msg){
+    case WM_ERASEBKGND:{HDC hdc=(HDC)wp;RECT rc;GetClientRect(hW,&rc);FillRect(hdc,&rc,(HBRUSH)(COLOR_BTNFACE+1));return 1;}
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLORSTATIC:{
+        HDC hdc=(HDC)wp;
+        SetBkColor(hdc,GetSysColor(COLOR_BTNFACE));
+        return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
+    }
+    case WM_COMMAND:
+        // Forward command messages (button clicks) to parent
+        SendMessageW(GetParent(hW),WM_COMMAND,wp,lp);
+        return 0;
+    }
+    return DefWindowProcW(hW,msg,wp,lp);}
+
 int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     // Silent install: /S /silent --silent (used by build.bat install)
@@ -401,6 +589,7 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
             i=j;
         }
         if(silent){
+            InitExtSel(); // default: all extensions selected
             IOpts o{true,true,true,true}; // shader cache + file assoc + desktop shortcut + screenshot hotkey
             std::wstring instDir=AppDataDir();
             bool restoreDesktop=ShouldRestoreDesktopWallpaper(instDir);
@@ -412,8 +601,11 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     }
     WNDCLASSW wc={};wc.lpfnWndProc=WndProc;wc.hInstance=hI;wc.hCursor=LoadCursor(0,IDC_ARROW);
     wc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);wc.lpszClassName=L"fccInst";RegisterClassW(&wc);
+    // Scrollable container window class for file association checkboxes
+    WNDCLASSW wsc={};wsc.lpfnWndProc=ScrollWndProc;wsc.hInstance=hI;wsc.hCursor=LoadCursor(0,IDC_ARROW);
+    wsc.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1);wsc.lpszClassName=L"fccScroll";RegisterClassW(&wsc);
     HDC hdc=GetDC(0);int dpi=GetDeviceCaps(hdc,LOGPIXELSY);ReleaseDC(0,hdc);
-    int ww=MulDiv(760,dpi,96),wh=MulDiv(520,dpi,96);
+    int ww=MulDiv(760,dpi,96),wh=MulDiv(700,dpi,96);
     // Center window on screen
     int sw=GetSystemMetrics(SM_CXSCREEN),sh=GetSystemMetrics(SM_CYSCREEN);
     int wx=(sw-ww)/2,wy=(sh-wh)/2;

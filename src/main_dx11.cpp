@@ -272,7 +272,8 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
   case WM_INPUT:
     break;
   case WM_HOTKEY: {
-    // 截屏全局热键
+    // 截屏全局热键（备用路径：RegisterHotKey(hwnd,...) 时走这里）
+    // 主路径在消息泵中直接处理（RegisterHotKey(nullptr,...) 的 WM_HOTKEY 不经过 WndProc）
     handleScreenshotHotkey(wParam, lParam);
     break;
   }
@@ -314,10 +315,10 @@ int main(int argc, char **argv) {
 #endif
 
 #ifdef _WIN32
-  // --screen-shot: 独立截屏模式 — 不加载图片/窗口/DX11/插件等重资源
-  // 热键由主 fcc 进程注册，触发后启动 fcc.exe --screen-shot 子进程
+  // --screenshot: 独立截屏模式 — 不加载图片/窗口/DX11/插件等重资源
+  // 热键由主 fcc 进程注册，触发后启动 fcc.exe --screenshot 子进程
   for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--screen-shot") == 0) {
+    if (strcmp(argv[i], "--screenshot") == 0) {
       int ret = runScreenshotMode();
       fccForceExitNow(ret);
     }
@@ -457,9 +458,9 @@ int main(int argc, char **argv) {
           !strcmp(argv[i], "--gen-shader-cache") ||
           !strcmp(argv[i], "--gen-gl-shader-cache") ||
           !strcmp(argv[i], "--shader_cache") ||
-          !strcmp(argv[i], "--associate_file_types") ||
+          !strncmp(argv[i], "--associate_file_types", 22) ||
           !strcmp(argv[i], "--unassociate_file_types") ||
-          !strcmp(argv[i], "--screen-shot") ||
+          !strcmp(argv[i], "--screenshot") ||
           !strcmp(argv[i], "--test-particle-gl") ||
           !strcmp(argv[i], "--debug")) {
         isCli = true;
@@ -515,10 +516,10 @@ int main(int argc, char **argv) {
           "  --gen-shader-cache [目录] 预编译本机 HLSL 缓存（安装/构建用）\n"
           "  --gen-gl-shader-cache [目录] 预编译 GL 粒子 shader 缓存（安装/构建用）\n"
           "  --shader_cache           生成着色器缓存到 exe 旁 .cache\\shader_cache 目录\n"
-          "  --associate_file_types   关联所有支持的媒体文件类型并退出\n"
+          "  --associate_file_types[=ext1,ext2,...]  关联媒体文件类型并退出（无参数=全部）\n"
           "  --unassociate_file_types 取消所有媒体文件类型关联并退出\n"
           "  --shot <输出.png>       截图模式\n"
-          "  --screen-shot           屏幕截屏模式（全局热键触发）\n"
+          "  --screenshot           屏幕截屏模式（全局热键触发）\n"
           "  --auto-test             自动化测试（昆虫粒子渲染验证）\n"
           "  --test-all              全量测试\n"
           "  --log-positions         记录位置\n"
@@ -735,19 +736,39 @@ int main(int argc, char **argv) {
     fccForceExitNow(ok ? 0 : 10);
   }
 
-  // 安装时使用: 注册所有支持的媒体文件类型关联，然后退出
+  // 安装时使用: 注册媒体文件类型关联，然后退出
+  // 支持 --associate_file_types（全部）或 --associate_file_types=jpg,png,...（指定）
   for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--associate_file_types") != 0)
+    if (strncmp(argv[i], "--associate_file_types", 22) != 0)
       continue;
+    // 检查是否有 =ext1,ext2,... 参数
+    const char* eq = strchr(argv[i], '=');
     std::string exePath = getFccExePath();
     cliPrint("注册文件类型关联...\n");
-    // 同步注册（安装时需要确认完成后再继续）
-    for (const auto& ext : getImageExts())
-      registerOneExtension(exePath, ext);
-    for (const auto& ext : getVideoExts())
-      registerOneExtension(exePath, ext);
-    for (const auto& ext : getMusicExts())
-      registerOneExtension(exePath, ext);
+    if (eq) {
+      // 选择性注册：解析逗号分隔的扩展名列表
+      std::string extList(eq + 1);
+      std::string cur;
+      for (size_t j = 0; j <= extList.size(); j++) {
+        if (j == extList.size() || extList[j] == ',') {
+          if (!cur.empty()) {
+            std::string ext = (cur[0] != '.') ? ("." + cur) : cur;
+            registerOneExtension(exePath, ext);
+          }
+          cur.clear();
+        } else {
+          cur += extList[j];
+        }
+      }
+    } else {
+      // 全部注册
+      for (const auto& ext : getImageExts())
+        registerOneExtension(exePath, ext);
+      for (const auto& ext : getVideoExts())
+        registerOneExtension(exePath, ext);
+      for (const auto& ext : getMusicExts())
+        registerOneExtension(exePath, ext);
+    }
     cliPrint("文件类型关联完成\n");
     fccForceExitNow(0);
   }
@@ -1815,6 +1836,13 @@ int main(int argc, char **argv) {
     processRawInput();
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
+      // RegisterHotKey(nullptr,...) 投递的 WM_HOTKEY 消息 hwnd 为 NULL，
+      // DispatchMessageW 不会将其路由到窗口过程。
+      // 必须在消息泵中直接拦截处理。
+      if (msg.message == WM_HOTKEY) {
+        handleScreenshotHotkey(msg.wParam, msg.lParam);
+        continue;
+      }
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
       if (msg.message == WM_QUIT) {

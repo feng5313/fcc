@@ -393,4 +393,23 @@ bool writeMeta(const std::string& imagePath, const std::string& data) {
     return writeFileAll(imagePath, out);
 }
 
+std::vector<uint8_t> writeMetaToMemory(const uint8_t* srcData, size_t srcSize,
+                                        const std::string& meta) {
+    if (!srcData || srcSize < 2) return {};
+
+    // JPEG
+    if (srcData[0] == 0xFF && srcData[1] == 0xD8) {
+        std::vector<uint8_t> src(srcData, srcData + srcSize);
+        return jpegWriteMeta(src, meta);
+    }
+
+    // PNG
+    if (srcSize >= 8 && memcmp(srcData, PNG_SIG, 8) == 0) {
+        std::vector<uint8_t> src(srcData, srcData + srcSize);
+        return pngWriteMeta(src, meta);
+    }
+
+    return {};
+}
+
 } // namespace image_meta

@@ -2441,7 +2441,7 @@ bool registerScreenshotHotkeyInRegistry() {
 void launchScreenshotTool() {
     wchar_t exePath[MAX_PATH];
     GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    std::wstring cmd = std::wstring(exePath) + L" --screen-shot";
+    std::wstring cmd = std::wstring(exePath) + L" --screenshot";
     STARTUPINFOW si = {}; si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
     if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE,
@@ -2521,13 +2521,12 @@ int runScreenshotMode() {
     HWND hwnd = CreateWindowExW(
         WS_EX_TOPMOST,
         L"fccScreenshotClass", L"fcc Screenshot",
-        WS_POPUP | WS_VISIBLE,
+        WS_POPUP,
         vx, vy, vw, vh,
         nullptr, nullptr, g_ctx.hInst, nullptr);
     if (!hwnd) return 1;
 
-    ShowWindow(hwnd, SW_SHOWNORMAL);
-    UpdateWindow(hwnd);
+    // 窗口稍后在首帧渲染完成后显示（避免黑屏闪烁）
 
     // 截屏模式独立 DX11 初始化（使用 CreateSwapChainForHwnd，不依赖 DComp）
     // 这样窗口内容可以被 GDI BitBlt 捕获，也不需要 WS_EX_NOREDIRECTIONBITMAP
@@ -2612,10 +2611,33 @@ int runScreenshotMode() {
     ImGui::GetIO().Fonts->Build();
     ImGui_ImplDX11_CreateDeviceObjects();
 
-    // First frame clear
-    dx11BeginFrame();
-    dx11Clear(0, 0, 0, 1);
+    // 首帧：先将截图像素写入backbuffer，再显示窗口（避免黑屏闪烁）
+    if (g_ctx.screenBGRA) {
+        D3D11_TEXTURE2D_DESC initTd = {};
+        initTd.Width = g_ctx.screenW; initTd.Height = g_ctx.screenH;
+        initTd.MipLevels = 1; initTd.ArraySize = 1;
+        initTd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        initTd.SampleDesc.Count = 1;
+        initTd.Usage = D3D11_USAGE_DEFAULT;
+        initTd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ID3D11Texture2D* initTex = nullptr;
+        g_dx11.device->CreateTexture2D(&initTd, nullptr, &initTex);
+        if (initTex) {
+            g_dx11.context->UpdateSubresource(initTex, 0, nullptr, g_ctx.screenBGRA, g_ctx.screenW * 4, 0);
+            ID3D11Texture2D* initBackBuf = nullptr;
+            g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&initBackBuf);
+            if (initBackBuf) {
+                g_dx11.context->CopyResource(initBackBuf, initTex);
+                initBackBuf->Release();
+            }
+            initTex->Release();
+        }
+    }
+    // 直接present已写入截图的backbuffer（不清除，避免覆盖截图像素）
     dx11Present(0);
+    // 现在backbuffer已有截图内容，显示窗口
+    ShowWindow(hwnd, SW_SHOWNORMAL);
+    UpdateWindow(hwnd);
 
     void* srv = dx11GetTextureSRV(g_ctx.screenTexId);
     dbgPrint("[screenshot] texture SRV=%p\n", srv);

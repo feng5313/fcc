@@ -156,13 +156,19 @@ struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float4 main(PS_IN i) : SV_Target {
     float4 info = tex.Sample(samp, i.uv);
     float2 r = max(float2(radiusX, radiusY), float2(1e-5, 1e-5));
-    // 负高斯凹陷: 模拟水滴冲击产生的瞬时凹陷 (而非驻波圆顶)
-    // 消除驻波振荡: cos_dome振荡36次→多环; gauss(sigma=1.0)振荡=1→单环
-    // 消除模糊: sigma=0.5在nd=3处仍有1.1%残留→全图微折射→模糊; sigma=1.0在nd=3处仅0.01%→自然衰减→不模糊
-    // sigma必须=1.0: sigma≥2在R_texel=2时avg/h<0.56→过冲→驻波振荡回归; sigma<1远处残留→模糊
-    // 数值仿真: avg/h>0.72时不产生过冲振荡 (sigma=1.0→avg/h=0.744)
+    // 零均值DoG(高斯差)核: 主凹陷 + 宽浅正底, 数学积分=0
+    // 解决持续落点输入时水面持续变亮 (纯负高斯积分≠0→DC累积→变亮)
+    // 负高斯sigma=1(中心=-1), 正高斯w=5极宽极浅(峰值~4%, 远场~2-3%)
+    // 正底太平坦→肉眼不可见(无"第二层波纹"), 但积分精确抵消负部
+    // 归一化: 中心深度=-1 (与原纯负高斯一致)
+    float w = 5.0;
+    float c = 1.0 / (w * w);  // 零均值系数
     float nd = length((dropUV - i.uv) / r);   // 归一化距离 (0=中心, 1=名义半径)
-    float drop = -exp(-1.0 * nd * nd);         // 负高斯(sigma=1.0): 中心=-1, nd=3处≈0
+    float nd2 = nd * nd;
+    float negGauss = -exp(-nd2);              // 负高斯: 中心=-1
+    float posGauss = c * exp(-nd2 / (w * w)); // 正高斯: 极宽极浅
+    float raw = negGauss + posGauss;
+    float drop = raw / (1.0 - c);             // 归一化中心到-1
     info.r += drop * strength;
     return info;
 }
@@ -203,9 +209,9 @@ float4 main(PS_IN i) : SV_Target {
     info.g += (average - info.r) * 2.0;
     info.g *= damp;
     info.r += info.g;
-    // 高度位置也施加阻尼: 防止 damp 接近1时残余高度/能量累积导致水面持续变亮
-    // (仅衰减速度 g 不足以消除持续落点输入造成的稳态偏移)
-    info.r *= damp;
+    // 只衰减速度g, 不衰减高度r: 标准波动方程阻尼
+    // (之前 r*= damp 是错误补丁: 导致衰减速度翻倍)
+    // DC偏移问题已通过零均值DoG drop核从根源解决
     return info;
 }
 )";
@@ -294,14 +300,13 @@ float4 main(PS_IN i) : SV_Target {
     // tNear: iuv.y=0=图片顶部, iuv.y=1=图片底部
     // 近处(底部)全强度, 远处(顶部)衰减
     offset *= lerp(1.0, lerp(0.55, 1.25, iuv.y), p);
-    // 透视高度衰减: 衰减0点=水面线框最高处(maskTopV), 该点以上水波消失, 该点以下全强度
-    // ht: 0=maskTopV(衰减0点), 1=图片底部; maskTopV以上→ht<0→clamp到0(无衰减区域不渲染)
+    // 透视高度衰减: 衰减到最小0.2=水面线框最高处(maskTopV), 该点以下全强度
+    // ht: 0=maskTopV(衰减下限0.2), 1=图片底部; maskTopV以上→ht<0→clamp到0(无衰减区域不渲染)
     {
         float range = max(1.0 - maskTopV, 1e-4);  // maskTopV到底部的距离
         float ht = saturate((iuv.y - maskTopV) / range);  // 0=maskTopV, 1=底部
-        ht = 1.0 - ht;  // 翻转: 0=底部(全强度), 1=maskTopV(衰减到0)
-        float hCoef = 1.0 - p * ht * ht;  // 非线性: 底部全强度, maskTopV处衰减到0
-        hCoef = max(hCoef, 0.0);
+        ht = 1.0 - ht;  // 翻转: 0=底部(全强度), 1=maskTopV(衰减到0.2)
+        float hCoef = 1.0 - 0.8 * p * ht;  // 线性: 底部全强度, maskTopV处衰减到0.2
         offset *= hCoef;
     }
     // 透视时以折射位移为主, 压低高光以免盖过像素位移
@@ -678,15 +683,14 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
                         kind[2] == 's' && kind[3] == 's');
 
-    // 透视高度衰减: 衰减0点=水面线框最高处(s_maskTopV), 该点以上水波消失
+    // 透视高度衰减: 衰减到最小0.2=水面线框最高处(s_maskTopV), 该点以下全强度
     // iv=0=图片顶部, iv=1=图片底部
     const float p = (std::max)(0.0f, (std::min)(1.0f, s_perspective));
     float range = (std::max)(1.0f - s_maskTopV, 1e-4f);  // maskTopV到底部的距离
     float ht = (iv - s_maskTopV) / range;  // 0=maskTopV, 1=底部
     ht = std::clamp(ht, 0.0f, 1.0f);
-    ht = 1.0f - ht;  // 翻转: 0=底部(全强), 1=maskTopV(衰减到0)
-    float hCoef = 1.0f - p * ht * ht;  // 非线性衰减
-    if (hCoef < 0.0f) hCoef = 0.0f;
+    ht = 1.0f - ht;  // 翻转: 0=底部(全强), 1=maskTopV(衰减到0.2)
+    float hCoef = 1.0f - 0.8f * p * ht;  // 线性衰减: 底部全强, maskTopV处衰减到0.2
     radiusPx *= hCoef;
     strength *= hCoef;
 

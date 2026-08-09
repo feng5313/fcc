@@ -10,6 +10,7 @@
 // ============================================================================
 #include <string>
 #include <cstdint>
+#include <vector>
 
 namespace image_meta {
 
@@ -27,5 +28,12 @@ std::string readMetaFromMemory(const uint8_t* data, size_t size);
 /// 将fcc元数据JSON字符串写入图片文件
 /// 返回 true 表示成功
 bool writeMeta(const std::string& imagePath, const std::string& data);
+
+/// 将fcc元数据JSON字符串注入到内存中的图片数据
+/// srcData/srcSize: 原始图片字节 (JPEG 或 PNG)
+/// meta: JSON字符串
+/// 返回注入元数据后的图片字节；失败返回空vector
+std::vector<uint8_t> writeMetaToMemory(const uint8_t* srcData, size_t srcSize,
+                                        const std::string& meta);
 
 } // namespace image_meta

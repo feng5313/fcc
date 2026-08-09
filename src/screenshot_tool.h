@@ -1,8 +1,8 @@
 #pragma once
 // ============================================================================
 // fcc — 截屏工具 (Screenshot Tool)
-// 命令行参数 --screen-shot 启动独立截屏模式。
-// 主程序通过全局热键 (RegisterHotKey) 触发，启动 fcc.exe --screen-shot 子进程。
+// 命令行参数 --screenshot 启动独立截屏模式。
+// 主程序通过全局热键 (RegisterHotKey) 触发，启动 fcc.exe --screenshot 子进程。
 // 不驻留后台进程 — 热键由系统管理，按下时启动子进程，截屏完毕后退出。
 //
 // 功能：
@@ -36,7 +36,7 @@ bool registerScreenshotHotkey(int hotkeyId, int vk, int mods);
 /// 取消注册全局热键
 void unregisterScreenshotHotkey(int hotkeyId);
 
-/// 启动截屏子进程（fcc.exe --screen-shot）
+/// 启动截屏子进程（fcc.exe --screenshot）
 void launchScreenshotTool();
 
 /// 在注册表中注册全局热键字符串（安装程序调用）
