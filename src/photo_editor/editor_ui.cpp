@@ -785,12 +785,21 @@ static void renderLeftPanel(){
     }
     float defY=imgT;
 
-    // 工具面板: 固定宽度200px, 高度自适应内容
-    ImGui::SetNextWindowSize(ImVec2(pw,0),ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,-1),ImVec2(pw,-1));
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoResize;
+    // 工具面板: 固定宽度200px, 高度自适应内容(不使用AlwaysAutoResize避免宽度波动)
+    ImGui::SetNextWindowPos(ImVec2(defX,defY));
+    ImGui::SetNextWindowSize(ImVec2(pw,600));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,100),ImVec2(pw,9999));
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize;
     char title[32];snprintf(title,sizeof(title),"##EdLeft");
     if(!ImGui::Begin(title,nullptr,wf)){s_leftPanel.valid=false;ImGui::End();return;}
+    // 每帧强制设置宽度
+    ImGuiWindow*lw=ImGui::GetCurrentWindow();
+    if(lw){
+        ImVec2 sz=ImGui::GetWindowSize();
+        if(std::abs(sz.x-pw)>0.5f){
+            ImGui::SetWindowSize(ImVec2(pw,sz.y));
+        }
+    }
     updatePanelSnap(title,s_leftPanel,defX,defY);
 
     // 工具栏 (自动换行布局, 1像素间距)
@@ -1022,10 +1031,15 @@ static void renderRightPanel(){
     float defY=imgT;
 
     // 图层面板: 固定宽度200px, 高度自适应内容
-    ImGui::SetNextWindowSize(ImVec2(pw,0),ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,-1),ImVec2(pw,-1));
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoResize;
+    ImGui::SetNextWindowPos(ImVec2(defX,defY));
+    ImGui::SetNextWindowSize(ImVec2(pw,400));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,100),ImVec2(pw,9999));
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize;
     if(!ImGui::Begin("##EdRight",nullptr,wf)){s_rightPanel.valid=false;ImGui::End();return;}
+    {
+        ImVec2 sz=ImGui::GetWindowSize();
+        if(std::abs(sz.x-pw)>0.5f){ImGui::SetWindowSize(ImVec2(pw,sz.y));}
+    }
     updatePanelSnap("##EdRight",s_rightPanel,defX,defY);
 
     ImGui::Text("%s",_("图层"));ImGui::Separator();
