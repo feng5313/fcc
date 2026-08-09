@@ -735,6 +735,13 @@ bool ensureEditorInitialized() {
         ctx.active = false;
         return false;
     }
+    // 安全校验: 像素缓冲区大小必须匹配 w*h*4
+    size_t expectedSize = (size_t)pd.w * pd.h * 4;
+    if (pd.pixels->size() < expectedSize) {
+        dbgPrint("[editor] decode buffer mismatch: %s got %zu expected %zu\n", path.c_str(), pd.pixels->size(), expectedSize);
+        ctx.active = false;
+        return false;
+    }
     dbgPrint("[editor] decoded: %s %dx%d\n", path.c_str(), pd.w, pd.h);
     ctx.loadFromRGBA(pd.pixels->data(), pd.w, pd.h, path);
     return true;
