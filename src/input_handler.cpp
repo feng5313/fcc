@@ -2090,10 +2090,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
     }
     // 线框可见时同时可以绘制曲线 (但右键在控制点上时不绘制)
-    // 编辑器模式: 右键只用于弹菜单, 不绘制曲线
     if (g_overlay.visible && v.dimsLoaded && !s_rmbOnControlPoint &&
-        v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y) &&
-        !editor::isEditorActive()) {
+        v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
       g_overlay.isDrawing = true;
       g_overlay.drawPoints.clear();
       g_overlay.drawPoints.push_back(
