@@ -914,6 +914,28 @@ void renderContextMenu() {
     // ========================================================================
     if (editor::isEditorActive()) {
       auto& ectx = editor::editorCtx();
+
+      // 编辑器模式下右键点击贝塞尔控制点: 显示曲线操作菜单
+      if (s_menuOnCtrlPt && g_overlay.visible) {
+        bool onCurve = (s_menuCurveIdx >= 0 &&
+                        s_menuCurveIdx < (int)g_overlay.currentCurves().size());
+        bool hasClipboard = !g_overlay.clipboard.empty();
+        if (ImGui::MenuItem(_("复制曲线"), "Ctrl+C", false, onCurve)) {
+          g_overlay.copyCurves(); v.showToast(_("已复制曲线")); ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("剪切曲线"), "Ctrl+X", false, onCurve)) {
+          g_overlay.cutCurves(); v.showToast(_("已剪切曲线")); v.needsUpdate = true; ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("粘贴曲线"), "Ctrl+V", false, hasClipboard)) {
+          if (g_overlay.pasteCurves(s_menuMouseNorm)) { v.showToast(_("已粘贴曲线")); v.needsUpdate = true; }
+          ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("删除曲线"), "D", false, onCurve)) {
+          g_overlay.deleteCurve(s_menuCurveIdx); v.showToast(_("曲线已删除")); v.needsUpdate = true; ImGui::CloseCurrentPopup();
+        }
+        ImGui::Separator();
+      }
+
       if (ImGui::MenuItem(_("保存"), "Ctrl+S")) editor::editorSave(false);
       if (ImGui::MenuItem(_("另存为..."), "Ctrl+Shift+S")) editor::editorSave(true);
       ImGui::Separator();
@@ -922,11 +944,11 @@ void renderContextMenu() {
       ImGui::Separator();
       if (ImGui::BeginMenu(_("工具"))) {
         const char* toolNames[] = {_("画笔"),_("橡皮擦"),_("填充"),_("渐变"),_("文字"),_("取色器"),
-                                   _("矩形选择"),_("套索"),_("魔术棒"),_("椭圆选择"),_("移动"),_("平移"),_("缩放")};
+                                   _("魔术棒"),_("移动"),_("平移")};
         editor::Tool tools[] = {editor::Tool::Brush,editor::Tool::Eraser,editor::Tool::Fill,editor::Tool::Gradient,
-                                editor::Tool::Text,editor::Tool::Eyedropper,editor::Tool::SelectRect,editor::Tool::SelectLasso,
-                                editor::Tool::SelectMagic,editor::Tool::SelectEllipse,editor::Tool::Move,editor::Tool::Hand,editor::Tool::Zoom};
-        for (int i = 0; i < 13; i++) {
+                                editor::Tool::Text,editor::Tool::Eyedropper,
+                                editor::Tool::SelectMagic,editor::Tool::Move,editor::Tool::Hand};
+        for (int i = 0; i < 9; i++) {
           if (ImGui::MenuItem(toolNames[i], nullptr, ectx.currentTool == tools[i]))
             ectx.currentTool = tools[i];
         }
