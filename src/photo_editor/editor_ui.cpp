@@ -122,14 +122,12 @@ static void updatePanelSnap(const char* winName, PanelSnapState& st, float defau
     float pL=curPos.x, pT=curPos.y;
     float pR=curPos.x+curSize.x, pB=curPos.y+curSize.y;
 
-    // 首次: 定位到默认位置并设置初始吸附状态
+    // 首次: 只设置吸附状态, 位置已由SetNextWindowPos设好
     if(!st.valid){
-        ImGui::SetWindowPos(ImVec2(defaultX,defaultY));
-        st.snapX=st.isLeftSide?2:1; // 左面板吸附R→L(右边贴图片左边), 右面板吸附L→R(左边贴图片右边)
-        st.snapY=3; // 顶边对齐图片顶边
-        st.valid=true;
-        st.pos_x=defaultX; st.pos_y=defaultY;
-        st.w=curSize.x; st.h=curSize.y;
+        st.snapX=st.isLeftSide?2:1;
+        st.snapY=3;
+        st.pos_x=curPos.x; st.pos_y=curPos.y;
+        st.w=curSize.x; st.h=curSize.y; st.valid=true;
         return;
     }
 
