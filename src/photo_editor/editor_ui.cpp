@@ -115,8 +115,78 @@ static bool s_frameBuilt=false;
 TouchGestureState g_touchGesture;
 
 // ── 面板状态 ──
-struct PaintState{bool painting=false;float lx=0,ly=0;double lastPaintTime=0;float offX=0,offY=0;};
+struct PaintState{bool painting=false;float lx=0,ly=0;double lastPaintTime=0;float offX=0,offY=0;
+    // GPU画笔: 追踪上次已绘制的GPU坐标
+    bool gpuActive=false;        // 正在使用GPU画笔
+    float gpuLX=0,gpuLY=0;       // 上次GPU绘制坐标(画布像素坐标)
+    Layer* gpuLayer=nullptr;     // 当前GPU绘制的目标图层
+    bool gpuErase=false;         // 是否擦除模式
+};
 static PaintState s_paint;
+
+// GPU画笔: 绘制一条线段到图层纹理
+// cx,cy = 当前画布坐标, lx,ly = 上次画布坐标
+static void gpuPaintStroke(Layer* l, float lx, float ly, float cx, float cy,
+                           float radius, float hardness, float opacity,
+                           const uint8_t color[4], bool eraser) {
+    if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return;
+    // 确保图层纹理存在且最新
+    // 对于普通图层: 纹理必须包含当前pixels数据
+    // 对于mask图层: 纹理必须包含当前eraseMask数据
+    bool isMask = l->isMaskLayer || l->isCurveLayer;
+    if (isMask) {
+        if (l->maskTexDirty) l->uploadMaskTexture();
+    } else {
+        if (l->texDirty) l->uploadTexture();
+    }
+    // 确定目标纹理
+    render::TexHandle tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
+    if (!tex) {
+        if (isMask) { l->uploadMaskTexture(); tex = (render::TexHandle)l->maskTexHandle; }
+        else { l->uploadTexture(); tex = (render::TexHandle)l->texHandle; }
+        if (!tex) return;
+    }
+
+    // GPU绘制
+    render::g_backend->beginPaintTarget(tex);
+    float r = color[0] / 255.f, g = color[1] / 255.f, b = color[2] / 255.f;
+    render::g_backend->paintSegment(lx, ly, cx, cy, radius, hardness, opacity,
+                                    r, g, b, eraser ? 1 : 0, l->w, l->h);
+    render::g_backend->endPaintTarget();
+
+    // GPU纹理已更新, 标记不需要重新上传
+    if (isMask) {
+        l->maskTexDirty = false;
+    } else {
+        l->texDirty = false;
+    }
+}
+
+// GPU画笔: 笔画结束, 回读GPU纹理到CPU pixels/mask
+static void gpuPaintFinish(Layer* l, bool eraser) {
+    if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return;
+    bool isMask = l->isMaskLayer || l->isCurveLayer;
+    render::TexHandle tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
+    if (!tex) return;
+
+    // 全量回读到CPU缓冲
+    if (isMask) {
+        // mask纹理是RGBA格式(R=0,G=0,B=0,A=eraseMask值), 需要从A通道提取
+        static thread_local std::vector<uint8_t> tmp;
+        tmp.resize((size_t)l->w * l->h * 4);
+        render::g_backend->readbackTexture(tex, tmp.data(), 0, 0, l->w, l->h);
+        if (l->eraseMask.size() != (size_t)l->w * l->h) l->initEraseMask();
+        for (size_t i = 0; i < (size_t)l->w * l->h; i++) {
+            l->eraseMask[i] = tmp[i * 4 + 3]; // A通道 = eraseMask
+        }
+        l->maskTexDirty = false;
+        l->invalidateMaskDirtyRect();
+    } else {
+        render::g_backend->readbackTexture(tex, l->pixels.data(), 0, 0, l->w, l->h);
+        l->texDirty = false;
+        l->invalidateDirtyRect();
+    }
+}
 struct SelState{bool sel=false;float sx=0,sy=0,cx=0,cy=0;std::vector<float> lasso;};
 static SelState s_sel;
 struct GradState{bool drag=false;float sx=0,sy=0;};
@@ -1588,7 +1658,7 @@ static void handleCanvasInteraction(){
     if(GImGui->MovingWindow!=nullptr){
         if(mouseLRel0){
             s_dragActive=false;
-            s_paint.painting=false;
+            s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
             s_sel.sel=false;
             s_grad.drag=false;
         }
@@ -1618,7 +1688,7 @@ static void handleCanvasInteraction(){
     // 面板内释放: 清除所有拖拽状态, 不提交历史快照
     if(mouseLRel0&&inBlockedPanel){
         s_dragActive=false;
-        s_paint.painting=false;
+        s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
         s_sel.sel=false;
         s_grad.drag=false;
     }
@@ -1871,7 +1941,7 @@ static void handleCanvasInteraction(){
     if(g_overlay.isDraggingPoint||g_overlay.isDraggingCurve) {
         // 仅处理释放逻辑
         if(lRel){
-            s_paint.painting=false;
+            s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
             s_sel.sel=false;
             s_grad.drag=false;
             // 控制点拖拽结束: 记录到统一历史(同时快照图层+曲线)
@@ -1890,63 +1960,89 @@ static void handleCanvasInteraction(){
             onBezierAnchor=true;
     }
     if(onBezierAnchor) {
-        if(lRel){s_paint.painting=false;s_sel.sel=false;s_grad.drag=false;}
+        if(lRel){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;s_sel.sel=false;s_grad.drag=false;}
         return;
     }
 
     switch(ctx.currentTool){
     case Tool::Brush:{
+        bool eraser=ctrl;
+        float paintOpacity=ctx.brush.opacity*ctx.brush.flow;
+        float radius=ctx.brush.size*0.5f;
         if(lDown&&inCanvas){
-            bool eraser=ctrl;
             double now=ImGui::GetTime();
             double dt=now-s_paint.lastPaintTime;
             if(dt>0.5f||dt<=0)dt=1.f/60.f;
             s_paint.lastPaintTime=now;
-            float paintOpacity=ctx.brush.opacity*ctx.brush.flow;
             if(!s_paint.painting){
-                s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;
-                Layer*el;
-                if(eraser){
-                    el=ensureMaskLayer();
-                } else {
-                    el=ensureEditLayer();
-                }
+                // 笔画开始
+                s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
+                Layer* el = eraser ? ensureMaskLayer() : ensureEditLayer();
+                s_paint.gpuActive=true; s_paint.gpuLayer=el;
+                s_paint.gpuErase=eraser; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
+                // 首个点: 绘制零长度线段(圆点)
                 uint8_t ec[4]={0,0,0,0};
-                paintDot(el,cx,cy,ctx.brush.size*0.5f,eraser?ec:ctx.brush.color,ctx.brush.hardness,paintOpacity,eraser,sp,(int)ctx.brush.shape);
-                el->texDirty=true;ctx.markDirty();
-            } else {
-                Layer*el=ctx.activeLayer();
-                // 如果是eraser模式, 使用ensureMaskLayer
-                if(eraser){
-                    el=ensureMaskLayer();
-                }
+                gpuPaintStroke(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity,
+                               eraser?ec:ctx.brush.color, eraser);
+                ctx.markDirty();
+            } else if(s_paint.gpuActive) {
+                // 继续笔画: GPU绘制线段
+                Layer* el = s_paint.gpuLayer;
+                if(!el) el = eraser ? ensureMaskLayer() : ensureEditLayer();
                 uint8_t ec[4]={0,0,0,0};
-                paintLine(el,s_paint.lx,s_paint.ly,cx,cy,ctx.brush.size*0.5f,eraser?ec:ctx.brush.color,ctx.brush.hardness,paintOpacity,eraser,sp,(int)ctx.brush.shape);
-                s_paint.lx=cx;s_paint.ly=cy;el->texDirty=true;ctx.markDirty();
+                gpuPaintStroke(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
+                               ctx.brush.hardness, paintOpacity,
+                               eraser?ec:ctx.brush.color, eraser);
+                s_paint.gpuLX=cx; s_paint.gpuLY=cy;
+                s_paint.lx=cx; s_paint.ly=cy;
+                ctx.markDirty();
             }
+        }
+        // 笔画结束: 回读GPU数据, 提交历史
+        if(lRel&&s_paint.painting){
+            s_paint.painting=false;
+            if(s_paint.gpuActive&&s_paint.gpuLayer){
+                gpuPaintFinish(s_paint.gpuLayer, s_paint.gpuErase);
+            }
+            s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+            pushHistorySnapshot();
         }
         break;}
-    case Tool::Eraser:
-        // 橡皮擦: 和画笔一样自动新建mask图层, 自动合并不重叠
+    case Tool::Eraser:{
+        float radius=ctx.brush.size*0.5f;
+        float paintOpacity=ctx.brush.opacity*ctx.brush.flow;
         if(lDown&&inCanvas){
-            uint8_t ec[4]={0,0,0,0};
             if(!s_paint.painting){
-                s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;
+                s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
                 Layer* el=ensureMaskLayer();
-                paintDot(el,cx,cy,ctx.brush.size*0.5f,ec,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,true,sp,(int)ctx.brush.shape);
-                el->texDirty=true;ctx.markDirty();
-            } else {
-                // 找最新的mask图层继续画
-                Layer* el=nullptr;
-                for(auto it=ctx.layers.rbegin();it!=ctx.layers.rend();++it){
-                    if(*it&&(*it)->isMaskLayer){el=it->get();break;}
+                s_paint.gpuActive=true; s_paint.gpuLayer=el;
+                s_paint.gpuErase=true; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
+                uint8_t ec[4]={0,0,0,0};
+                gpuPaintStroke(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity, ec, true);
+                ctx.markDirty();
+            } else if(s_paint.gpuActive) {
+                Layer* el=s_paint.gpuLayer;
+                if(!el||!el->isMaskLayer){
+                    el=ensureMaskLayer();
+                    s_paint.gpuLayer=el;
                 }
-                if(!el)el=ensureMaskLayer();
-                paintLine(el,s_paint.lx,s_paint.ly,cx,cy,ctx.brush.size*0.5f,ec,ctx.brush.hardness,ctx.brush.opacity*ctx.brush.flow,true,sp,(int)ctx.brush.shape);
-                s_paint.lx=cx;s_paint.ly=cy;el->texDirty=true;ctx.markDirty();
+                uint8_t ec[4]={0,0,0,0};
+                gpuPaintStroke(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
+                               ctx.brush.hardness, paintOpacity, ec, true);
+                s_paint.gpuLX=cx; s_paint.gpuLY=cy;
+                s_paint.lx=cx; s_paint.ly=cy;
+                ctx.markDirty();
             }
         }
-        break;
+        if(lRel&&s_paint.painting){
+            s_paint.painting=false;
+            if(s_paint.gpuActive&&s_paint.gpuLayer){
+                gpuPaintFinish(s_paint.gpuLayer, true);
+            }
+            s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+            pushHistorySnapshot();
+        }
+        break;}
     case Tool::Fill:
         if(lClick&&inCanvas){
             Layer*el=ensureEditLayer();
@@ -2125,16 +2221,17 @@ static void handleCanvasInteraction(){
 
     // 鼠标释放处理 (面板外/图片区域内的正常释放)
     // 面板内释放已在函数开头处理(直接清除状态, 不提交快照)
-    if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser)){
-        s_paint.painting=false;
-        pushHistorySnapshot();
+    // 注意: Brush/Eraser的lRel已在switch内部处理(gpuPaintFinish+pushHistory)
+    // 此处仅处理autoMerge和清理gpu状态
+    if(lRel&&s_paint.gpuActive){
+        s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
         ctx.autoMergeNonOverlapping(); // 仅画笔/橡皮操作后自动合并不重叠图层
     }
     if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Move||ctx.currentTool==Tool::None)){
         s_paint.painting=false;
         pushHistorySnapshot(); // 移动操作记录历史,但不自动合并
     }
-    if(lRel&&s_paint.painting&&ctx.currentTool==Tool::Hand){s_paint.painting=false;}
+    if(lRel&&s_paint.painting&&ctx.currentTool==Tool::Hand){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;}
     if(lRel&&s_sel.sel&&ctx.currentTool==Tool::SelectLasso){if(s_sel.lasso.size()>=6)selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);s_sel.sel=false;s_sel.lasso.clear();}
     if(lRel&&s_sel.sel&&ctx.currentTool!=Tool::SelectLasso){s_sel.sel=false;if(ctx.selection.hasSelection())pushHistorySnapshot();}
 

@@ -172,6 +172,28 @@ public:
   virtual void readPixels(uint8_t *buffer, int w, int h) = 0;
   virtual void getFramebufferSize(int &w, int &h) = 0;
 
+  // ---- 编辑器GPU画笔 (render-to-texture) ----
+  // 开始渲染到指定纹理 (作为render target)
+  // tex = 目标纹理, clearIfNeeded=true时先清空RT
+  virtual bool beginPaintTarget(TexHandle tex) = 0;
+  // 结束渲染到纹理, 恢复后台缓冲
+  virtual void endPaintTarget() = 0;
+  // 渲染一条笔刷线段到当前paint target
+  // x0,y0,x1,y1 = 线段端点 (纹素坐标, 左上角为0,0)
+  // radius/hardness/opacity = 笔刷参数
+  // r,g,b = 颜色 (非预乘, 0-1)
+  // eraseMode = 0=绘画(premul alpha), 1=擦除(erase blend)
+  // texW/texH = 纹理尺寸
+  virtual void paintSegment(float x0, float y0, float x1, float y1,
+                           float radius, float hardness, float opacity,
+                           float r, float g, float b,
+                           int eraseMode, int texW, int texH) = 0;
+  // 从GPU纹理回读到CPU缓冲 (笔刷结束同步pixels)
+  // subW/subH=-1 或 offsetX/Y=0 时全量回读
+  virtual void readbackTexture(TexHandle tex, uint8_t *out,
+                               int offsetX, int offsetY,
+                               int subW, int subH) = 0;
+
   // ---- ImGui 集成 ----
   virtual void imguiNewFrame() = 0;
   virtual void imguiRenderDrawData() = 0;

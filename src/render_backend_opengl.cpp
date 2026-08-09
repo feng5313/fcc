@@ -442,6 +442,12 @@ public:
   void imguiNewFrame() override {}
   void imguiRenderDrawData() override {}
 
+  // GPU画笔 — OpenGL暂不支持(仅DX11实现), 返回空操作
+  bool beginPaintTarget(TexHandle) override { return false; }
+  void endPaintTarget() override {}
+  void paintSegment(float,float,float,float,float,float,float,float,float,float,int,int) override {}
+  void readbackTexture(TexHandle,uint8_t*,int,int,int,int) override {}
+
 private:
   struct TexInfo {
     GLuint glId = 0;
