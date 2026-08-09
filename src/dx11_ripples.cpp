@@ -156,19 +156,13 @@ struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float4 main(PS_IN i) : SV_Target {
     float4 info = tex.Sample(samp, i.uv);
     float2 r = max(float2(radiusX, radiusY), float2(1e-5, 1e-5));
-    // 零均值DoG(高斯差)核: 主凹陷 + 宽浅正底, 数学积分=0
-    // 解决持续落点输入时水面持续变亮 (纯负高斯积分≠0→DC累积→变亮)
-    // 负高斯sigma=1(中心=-1), 正高斯w=5极宽极浅(峰值~4%, 远场~2-3%)
-    // 正底太平坦→肉眼不可见(无"第二层波纹"), 但积分精确抵消负部
-    // 归一化: 中心深度=-1 (与原纯负高斯一致)
-    float w = 5.0;
-    float c = 1.0 / (w * w);  // 零均值系数
+    // 负高斯凹陷: 模拟水滴冲击产生的瞬时凹陷 (而非驻波圆顶)
+    // 消除驻波振荡: cos_dome振荡36次→多环; gauss(sigma=1.0)振荡=1→单环
+    // 消除模糊: sigma=0.5在nd=3处仍有1.1%残留→全图微折射→模糊; sigma=1.0在nd=3处仅0.01%→自然衰减→不模糊
+    // sigma必须=1.0: sigma≥2在R_texel=2时avg/h<0.56→过冲→驻波振荡回归; sigma<1远处残留→模糊
+    // 数值仿真: avg/h>0.72时不产生过冲振荡 (sigma=1.0→avg/h=0.744)
     float nd = length((dropUV - i.uv) / r);   // 归一化距离 (0=中心, 1=名义半径)
-    float nd2 = nd * nd;
-    float negGauss = -exp(-nd2);              // 负高斯: 中心=-1
-    float posGauss = c * exp(-nd2 / (w * w)); // 正高斯: 极宽极浅
-    float raw = negGauss + posGauss;
-    float drop = raw / (1.0 - c);             // 归一化中心到-1
+    float drop = -exp(-1.0 * nd * nd);         // 负高斯(sigma=1.0): 中心=-1, nd=3处≈0
     info.r += drop * strength;
     return info;
 }
@@ -209,9 +203,6 @@ float4 main(PS_IN i) : SV_Target {
     info.g += (average - info.r) * 2.0;
     info.g *= damp;
     info.r += info.g;
-    // 只衰减速度g, 不衰减高度r: 标准波动方程阻尼
-    // (之前 r*= damp 是错误补丁: 导致衰减速度翻倍)
-    // DC偏移问题已通过零均值DoG drop核从根源解决
     return info;
 }
 )";
@@ -229,8 +220,6 @@ cbuffer CB : register(b0) {
     float perspective;
     float aspect;
     float2 screenSize;
-    float maskTopV;
-    float3 _pad;
 };
 Texture2D sceneTex : register(t0);
 Texture2D ripplesTex : register(t1);
@@ -297,16 +286,14 @@ float4 main(PS_IN i) : SV_Target {
     // offset 在高度场空间, 转回图片UV空间
     if (asp < 1.0) offset.x /= max(asp, 1e-4);   // 竖图: hu=u*asp → du=dhu/asp
     else           offset.y *= asp;                // 横图: hv=v/asp → dv=dhv*asp
-    // tNear: iuv.y=0=图片顶部, iuv.y=1=图片底部
-    // 近处(底部)全强度, 远处(顶部)衰减
-    offset *= lerp(1.0, lerp(0.55, 1.25, iuv.y), p);
-    // 透视高度衰减: 衰减到最小0.2=水面线框最高处(maskTopV), 该点以下全强度
-    // ht: 0=maskTopV(衰减下限0.2), 1=图片底部; maskTopV以上→ht<0→clamp到0(无衰减区域不渲染)
+    offset *= lerp(1.0, lerp(0.30, 1.25, tNear), p);
+    // 高度衰减: 触发点越高(顶部 iuv.y→1) 折射位移越弱
+    // 系数 = 1 - (透视 * 高度), 高度 = 1 - iuv.y ∈ [0,1]
+    // 必须在渲染着色器中衰减: dropAtImageUV 衰减 strength 无效(法线归一化抹掉强度差异)
     {
-        float range = max(1.0 - maskTopV, 1e-4);  // maskTopV到底部的距离
-        float ht = saturate((iuv.y - maskTopV) / range);  // 0=maskTopV, 1=底部
-        ht = 1.0 - ht;  // 翻转: 0=底部(全强度), 1=maskTopV(衰减到0.2)
-        float hCoef = 1.0 - 0.8 * p * ht;  // 线性: 底部全强度, maskTopV处衰减到0.2
+        float ht = 1.0 - iuv.y;  // 图片空间高度: 0=底部, 1=顶部
+        float hCoef = 1.0 - p * ht;
+        hCoef = max(hCoef, 0.1);  // 不完全归零
         offset *= hCoef;
     }
     // 透视时以折射位移为主, 压低高光以免盖过像素位移
@@ -348,10 +335,8 @@ struct CBRender {
     float perspective; // offset 48 — 须与 HLSL cb0[3].x 一致
     float aspect;      // offset 52
     float screenSize[2]; // offset 56 — DX 背板宽高
-    float maskTopV;    // offset 64 — 水面线框最高处的V坐标 (图片UV)
-    float pad[3];      // 对齐到80字节
 };
-static_assert(sizeof(CBRender) == 80, "CBRender must be 80 bytes for DX11 cbuffer");
+static_assert(sizeof(CBRender) == 64, "CBRender must be 64 bytes for DX11 cbuffer");
 static_assert(offsetof(CBRender, perspective) == 48, "perspective @48");
 static_assert(offsetof(CBRender, aspect) == 52, "aspect @52");
 static_assert(offsetof(CBRender, screenSize) == 56, "screenSize @56");
@@ -383,7 +368,7 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 35;
+static constexpr int kShaderGen = 31;
 
 // 轨迹平滑 / 落点 — 图片 UV 空间
 float s_smU = -1, s_smV = -1;
@@ -407,27 +392,6 @@ static constexpr float kClickStrength = 0.14f;
 
 float s_perspective = 0.0f;
 float s_waveSpeed = 1.0f;
-float s_maskTopV = 0.0f;  // 水面线框最高处的V坐标 (图片UV, 0=顶部); 0=无mask→用图片顶部=0
-
-// 扫描水面mask(Ripple slot)的CPU数据, 找到最高点(最小v值, v=0=图片顶部)
-// 返回值∈[0,1]: mask最高处的图片UV v坐标; 无mask时返回0(图片顶部)
-float computeMaskTopV() {
-    if (!fxcurvemask::active(fxcurvemask::Slot::Ripple)) return 0.0f;
-    const uint8_t* data = fxcurvemask::cpuData(fxcurvemask::Slot::Ripple);
-    int res = fxcurvemask::resolution(fxcurvemask::Slot::Ripple);
-    if (!data || res < 2) return 0.0f;
-    // mask纹理: uv(0,0)=左上(D3D V=0=顶部), v增大向下
-    // 找到第一个(最小行号=最顶部)有mask数据(r>0)的行
-    for (int y = 0; y < res; y++) {
-        const uint8_t* row = data + y * res;
-        for (int x = 0; x < res; x++) {
-            if (row[x] > 0) {
-                return (float)y / (float)res;
-            }
-        }
-    }
-    return 0.0f; // mask全空
-}
 
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
@@ -486,7 +450,7 @@ bool ensureShaders() {
     if (!compilePS(kPSRender, &s_psRender)) return false;
 
     D3D11_BUFFER_DESC cbd = {};
-    cbd.ByteWidth = 80; // CBRender (含 perspective + maskTopV)
+    cbd.ByteWidth = 64; // CBRender (含 perspective)
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -683,14 +647,12 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
                         kind[2] == 's' && kind[3] == 's');
 
-    // 透视高度衰减: 衰减到最小0.2=水面线框最高处(s_maskTopV), 该点以下全强度
-    // iv=0=图片顶部, iv=1=图片底部
+    // 透视高度衰减: 触发点越高(顶部 v→0) 半径和强度越小
+    // 系数 = 1 - (透视特效 * 高度), 高度 = 1 - v ∈ [0,1]
     const float p = (std::max)(0.0f, (std::min)(1.0f, s_perspective));
-    float range = (std::max)(1.0f - s_maskTopV, 1e-4f);  // maskTopV到底部的距离
-    float ht = (iv - s_maskTopV) / range;  // 0=maskTopV, 1=底部
-    ht = std::clamp(ht, 0.0f, 1.0f);
-    ht = 1.0f - ht;  // 翻转: 0=底部(全强), 1=maskTopV(衰减到0.2)
-    float hCoef = 1.0f - 0.8f * p * ht;  // 线性衰减: 底部全强, maskTopV处衰减到0.2
+    const float height = 1.0f - iv;
+    float hCoef = 1.0f - p * height;
+    if (hCoef < 0.1f) hCoef = 0.1f;  // 不完全归零: 避免视觉断层
     radiusPx *= hCoef;
     strength *= hCoef;
 
@@ -770,7 +732,6 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf) {
     cb.aspect = xf.dw / (std::max)(xf.dh, 1e-4f);
     cb.screenSize[0] = (float)g_dx11.width;
     cb.screenSize[1] = (float)g_dx11.height;
-    cb.maskTopV = s_maskTopV;
 
     static float s_loggedPersp = -1.0f;
     static int s_loggedMask = -1;
@@ -900,8 +861,6 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     if (s_perspective < 0.0f) s_perspective = 0.0f;
     if (s_perspective > 1.0f) s_perspective = 1.0f;
     s_waveSpeed = (std::max)(0.01f, p.waveSpeed);
-    // 每帧更新水面mask最高点 (用于透视高度衰减0点)
-    s_maskTopV = computeMaskTopV();
 
     {
         static int s_prevMaskOn = -1;
