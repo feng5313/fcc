@@ -549,7 +549,6 @@ static void renderInlinePanels(){
                 if(bg&&!snap_balance.empty()&&(cb_temp!=p_temp||cb_tint!=p_tint)){memcpy(bg->pixels.data(),snap_balance.data(),bg->pixels.size());adjustColorBalance(bg,cb_temp,cb_tint,sp);bg->texDirty=true;p_temp=cb_temp;p_tint=cb_tint;}
                 ImGui::TreePop();
             }
-            if(ImGui::Button(_("折叠调色"),ImVec2(-1,0)))s_adjustCollapsed=true;
             ImGui::TreePop();
         }
         } // end else (not collapsed)
@@ -601,7 +600,6 @@ static void renderInlinePanels(){
                 if(bg&&!snap_vig.empty()&&(fl_vigA!=p_vigA||fl_vigS!=p_vigS)){memcpy(bg->pixels.data(),snap_vig.data(),bg->pixels.size());vignette(bg,fl_vigA,fl_vigS,sp);bg->texDirty=true;p_vigA=fl_vigA;p_vigS=fl_vigS;}
                 ImGui::TreePop();
             }
-            if(ImGui::Button(_("折叠滤镜"),ImVec2(-1,0)))s_filterCollapsed=true;
             ImGui::TreePop();
         }
         } // end else (not collapsed)
@@ -721,7 +719,6 @@ static void renderInlinePanels(){
                 for(auto&l:ctx2.layers){std::vector<uint8_t>np((size_t)nw*nh*4,0);for(int y=0;y<l->h;y++)for(int x=0;x<l->w;x++){int nx=l->h-1-y,ny=x;memcpy(np.data()+((size_t)ny*nw+nx)*4,l->rowPtr(y)+x*4,4);}l->pixels=std::move(np);l->w=nw;l->h=nh;l->texDirty=true;l->releaseTexture();}
                 ctx2.canvasW=nw;ctx2.canvasH=nh;ctx2.selection.reset(nw,nh);pushHistorySnapshot();
             }
-            if(ImGui::Button(_("折叠画布设置"),ImVec2(-1,0)))s_canvasCollapsed=true;
             ImGui::TreePop();
         }
         } // end else (not collapsed)
@@ -741,7 +738,6 @@ static void renderInlinePanels(){
             ImGui::Text("%s",_("密钥"));ImGui::SetNextItemWidth(-1);ImGui::InputText("##aikey",key,128,ImGuiInputTextFlags_Password);
             if(ImGui::Button(_("自动抠图"),ImVec2(-1,0)))ImGui::OpenPopup("##AI");
             if(ImGui::BeginPopup("##AI")){ImGui::Text("%s",_("开发中..."));ImGui::EndPopup();}
-            if(ImGui::Button(_("折叠AI编辑"),ImVec2(-1,0)))s_aiCollapsed=true;
             ImGui::TreePop();
         }
         } // end else (not collapsed)
