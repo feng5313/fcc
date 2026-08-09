@@ -1512,8 +1512,7 @@ static void handleCanvasInteraction(){
     bool onImage=isMouseOnImage(mx,my);
     auto inPanel=[&](PanelSnapState&s)->bool{return s.valid&&mx>=s.pos_x&&mx<=s.pos_x+s.w&&my>=s.pos_y&&my<=s.pos_y+s.h;};
 
-    // 鼠标释放: 即使在面板内释放也必须清除拖拽状态
-    // 否则Hand工具拖图片时鼠标移到面板释放, 下次点击会从旧offset跳跃
+    // 鼠标释放: 无论在面板内还是画布上释放, 都必须清除拖拽追踪状态
     bool mouseLRel0=ImGui::IsMouseReleased(ImGuiMouseButton_Left);
     bool inBlockedPanel = inPanel(s_leftPanel)||inPanel(s_rightPanel);
     // 颜色选择器也算阻塞区域
@@ -1526,7 +1525,7 @@ static void handleCanvasInteraction(){
             }
         }
     }
-    // 在面板/选择器上释放鼠标: 清除所有拖拽状态, 防止下次点击跳跃
+    // 面板内释放: 清除所有拖拽状态, 不提交历史快照
     if(mouseLRel0&&inBlockedPanel){
         s_dragActive=false;
         s_paint.painting=false;
@@ -1535,6 +1534,9 @@ static void handleCanvasInteraction(){
     }
 
     if(inBlockedPanel)return;
+
+    // 画布上释放: 清除拖拽追踪 (后续的tool释放逻辑会处理状态/历史)
+    if(mouseLRel0) s_dragActive=false;
 
     // 滚轮缩放 (编辑器激活时)
     float wheel=ImGui::GetIO().MouseWheel;
