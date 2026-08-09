@@ -122,6 +122,7 @@ const CurveSnap* HistoryManager::currentCurveSnap() const {
 }
 
 void HistoryManager::enforceMemoryLimit() {
+    // 仅限制内存总量, 不限制快照数量
     size_t total=0; for (auto& s : m_snapshots) total+=s.memorySize();
     while (total > m_memoryLimit && m_snapshots.size() > 2 && m_currentIdx > 0) {
         total -= m_snapshots.front().memorySize();

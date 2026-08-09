@@ -67,7 +67,7 @@ static bool s_frameBuilt=false;
 TouchGestureState g_touchGesture;
 
 // ── 面板状态 ──
-struct PaintState{bool painting=false;float lx=0,ly=0;double lastPaintTime=0;};
+struct PaintState{bool painting=false;float lx=0,ly=0;double lastPaintTime=0;float offX=0,offY=0;};
 static PaintState s_paint;
 struct SelState{bool sel=false;float sx=0,sy=0,cx=0,cy=0;std::vector<float> lasso;};
 static SelState s_sel;
@@ -81,24 +81,25 @@ bool s_showSaveDialog=false; // 退出时保存确认对话框 (extern in editor
 static bool s_fgPickerOpen=false,s_bgPickerOpen=false;
 static ImVec2 s_fgPickerPos(0,0), s_bgPickerPos(0,0); // 按钮位置(选择器弹出处)
 
-// ── 面板吸附 (复用粒子面板逻辑) ──
-static const float SNAP_THRESHOLD=20.f;
+// ── 面板吸附状态机 (完全照搬master粒子面板架构) ──
+// snap编码: 0=none, 1=panelLeft→imgRight, 2=panelRight→imgLeft, 3=panelLeft→imgLeft, 4=panelRight→imgRight
+// 同理snapY: 1=panelTop→imgBottom, 2=panelBottom→imgTop, 3=panelTop→imgTop, 4=panelBottom→imgBottom
+static const float SNAP_THRESHOLD = 20.f;
+
 struct PanelSnapState {
-    bool valid=false; float pos_x=0,pos_y=0,w=0,h=0;
-    int snapX=0,snapY=0;
-    bool wasOpen=false;
-    bool isLeftSide=true;
-    float prevX=0,prevY=0;
-    bool wasMoving=false;
-    double swapCooldown=0;
-    int repositionFrames=0;
-    float lastWinH=0, lastWinBottom=0;
+    bool valid = false;
+    bool wasOpen = false;
+    int snapX = 0, snapY = 0;
+    bool isLeftSide = true;
+    int repositionFrames = 0;
+    float lastWinH = 0, lastWinBottom = 0;
+    // 面板区域 (供hit-test)
+    float pos_x = 0, pos_y = 0, w = 0, h = 0;
 };
 static PanelSnapState s_leftPanel, s_rightPanel;
-// 右面板默认在右侧
 static struct RightPanelInit{RightPanelInit(){s_rightPanel.isLeftSide=false;}}s_rightInit;
 
-// 公共接口: 获取面板状态 (供测试使用)
+// 公共接口: 获取面板状态
 PanelState getLeftPanelState(){PanelState p;p.valid=s_leftPanel.valid;p.pos_x=s_leftPanel.pos_x;p.pos_y=s_leftPanel.pos_y;p.w=s_leftPanel.w;p.h=s_leftPanel.h;p.isLeftSide=s_leftPanel.isLeftSide;return p;}
 PanelState getRightPanelState(){PanelState p;p.valid=s_rightPanel.valid;p.pos_x=s_rightPanel.pos_x;p.pos_y=s_rightPanel.pos_y;p.w=s_rightPanel.w;p.h=s_rightPanel.h;p.isLeftSide=s_rightPanel.isLeftSide;return p;}
 
@@ -115,7 +116,7 @@ static void getImageRect(float&imgL,float&imgT,float&imgR,float&imgB){
     imgL=cx-hw;imgT=cy-hh;imgR=cx+hw;imgB=cy+hh;
 }
 
-// clampPanelToScreen: 面板不得露出窗口外 (照搬粒子面板)
+// clampPanelToScreen: 面板不得露出窗口外
 static void clampPanelToScreen(float&x,float&y,float w,float h){
     auto&v=g_viewer;
     float realSW=v.screenW>0?v.screenW:1920.f;
@@ -127,144 +128,157 @@ static void clampPanelToScreen(float&x,float&y,float w,float h){
     if(x>maxX)x=maxX; if(y>maxY)y=maxY;
 }
 
-// 面板吸附: 照搬粒子面板的吸附状态机架构
-// 拖动面板时检测吸附(接近图片边缘则吸附), 松手后保持吸附跟随图片
-static const float PANEL_SNAP_THRESHOLD=20.f;
-
+// ── 面板吸附+图片跟随: 完全照搬master粒子面板renderUI中的逻辑 ──
+// 三阶段: 1) 打开前N帧精确定位 2) 用户拖动面板时图片跟随 3) 吸附后跟随图片移动
 static void updatePanelSnap(const char* winName, PanelSnapState& st, float defaultX, float defaultY){
-    auto&v=g_viewer;
-    ImVec2 curPos=ImGui::GetWindowPos(), curSize=ImGui::GetWindowSize();
-    float pL=curPos.x, pT=curPos.y;
-    float pR=curPos.x+curSize.x, pB=curPos.y+curSize.y;
+    auto& v = g_viewer;
+    ImVec2 curPos = ImGui::GetWindowPos();
+    ImVec2 curSize = ImGui::GetWindowSize();
 
-    // 首次: 只设置吸附状态, 位置已由SetNextWindowPos设好
-    if(!st.valid){
-        st.snapX=st.isLeftSide?2:1;
-        st.snapY=3;
-        st.pos_x=curPos.x; st.pos_y=curPos.y;
-        st.w=curSize.x; st.h=curSize.y; st.valid=true;
-        st.lastWinH=curSize.y;
-        st.lastWinBottom=curPos.y+curSize.y;
-        st.repositionFrames=3;
+    // ── 首次打开: 初始化吸附状态 ──
+    if(!st.wasOpen){
+        st.wasOpen = true;
+        st.snapX = st.isLeftSide ? 2 : 1;
+        st.snapY = 3;
+        st.repositionFrames = 3;
+        st.lastWinH = curSize.y;
+        st.lastWinBottom = curPos.y + curSize.y;
+        st.valid = true;
+        st.pos_x = curPos.x; st.pos_y = curPos.y;
+        st.w = curSize.x; st.h = curSize.y;
         return;
     }
 
     // 图片屏幕矩形
-    float cx=v.screenW*0.5f+v.offsetX, cy=v.screenH*0.5f+v.offsetY;
-    float hw=v.baseW*v.scale*0.5f, hh=v.baseH*v.scale*0.5f;
-    if(v.isRotated90())std::swap(hw,hh);
-    float imgL=cx-hw, imgT=cy-hh, imgR=cx+hw, imgB=cy+hh;
+    float cx = v.screenW*0.5f+v.offsetX, cy = v.screenH*0.5f+v.offsetY;
+    float hw = v.baseW*v.scale*0.5f, hh = v.baseH*v.scale*0.5f;
+    if(v.isRotated90()) std::swap(hw,hh);
+    float imgL = cx-hw, imgT = cy-hh, imgR = cx+hw, imgB = cy+hh;
 
-    // 检测拖拽
-    bool isMoving=false;
-    ImGuiWindow*win=ImGui::GetCurrentWindowRead();
-    if(win&&GImGui->MovingWindow==win)isMoving=true;
+    float pL = curPos.x, pT = curPos.y;
+    float pR = curPos.x + curSize.x, pB = curPos.y + curSize.y;
+
+    // 检测用户是否正在拖拽本面板
+    bool isMoving = false;
+    {
+        ImGuiWindow* win = ImGui::GetCurrentWindowRead();
+        if(win && GImGui->MovingWindow == win) isMoving = true;
+    }
 
     // 根据吸附类型计算目标X
-    auto targetXForSnap=[&](int snap)->float{
+    auto targetXForSnap = [&](int snap)->float{
         switch(snap){
-            case 1: return imgR;            // panelL→imgR
-            case 2: return imgL-curSize.x;  // panelR→imgL
-            case 3: return imgL;            // panelL→imgL
-            case 4: return imgR-curSize.x;  // panelR→imgR
-            default: return curPos.x;
+        case 1: return imgR;
+        case 2: return imgL - curSize.x;
+        case 3: return imgL;
+        case 4: return imgR - curSize.x;
+        default: return curPos.x;
         }
     };
-    // 根据吸附类型计算目标Y
-    auto targetYForSnap=[&](int snap)->float{
+    auto targetYForSnap = [&](int snap)->float{
         switch(snap){
-            case 1: return imgB;            // panelT→imgB
-            case 2: return imgT-curSize.y;  // panelB→imgT
-            case 3: return imgT;            // panelT→imgT
-            case 4: return imgB-curSize.y;  // panelB→imgB
-            default: return curPos.y;
+        case 1: return imgB;
+        case 2: return imgT - curSize.y;
+        case 3: return imgT;
+        case 4: return imgB - curSize.y;
+        default: return curPos.y;
         }
     };
 
-    // 打开后前N帧: 精确对齐 (AlwaysAutoResize需要数帧收敛)
-    if(st.repositionFrames>0 && v.dimsLoaded){
-        float targetX=targetXForSnap(st.snapX);
-        float targetY=targetYForSnap(st.snapY);
-        clampPanelToScreen(targetX,targetY,curSize.x,curSize.y);
-        ImGui::SetWindowPos(ImVec2(targetX,targetY));
+    // 打开后前N帧: 精确定位 (AlwaysAutoResize需要数帧收敛)
+    if(st.repositionFrames > 0 && v.dimsLoaded){
+        float tx = targetXForSnap(st.snapX);
+        float ty = targetYForSnap(st.snapY);
+        clampPanelToScreen(tx, ty, curSize.x, curSize.y);
+        ImGui::SetWindowPos(ImVec2(tx, ty));
         st.repositionFrames--;
-        st.lastWinH=curSize.y;
-        st.lastWinBottom=targetY+curSize.y;
-    } else if(isMoving){
-        // 拖拽面板: 图片跟随移动 (维持面板与图片的相对位置关系)
-        // 照搬粒子面板: ImGui拖拽窗口时MouseDelta即为面板移动量, 图片施加相同位移
-        {
-            float dx=ImGui::GetIO().MouseDelta.x;
-            float dy=ImGui::GetIO().MouseDelta.y;
-            if(dx!=0.f||dy!=0.f){
-                v.offsetX+=dx; v.offsetY+=dy;
-                v.needsUpdate=true;
-            }
-        }
-        // 拖拽后重新读取图片矩形
-        cx=v.screenW*0.5f+v.offsetX; cy=v.screenH*0.5f+v.offsetY;
-        hw=v.baseW*v.scale*0.5f; hh=v.baseH*v.scale*0.5f;
-        if(v.isRotated90())std::swap(hw,hh);
-        imgL=cx-hw; imgT=cy-hh; imgR=cx+hw; imgB=cy+hh;
-        // 面板当前位置也需更新 (ImGui已在内部移动了窗口)
-        curPos=ImGui::GetWindowPos();
-        pL=curPos.x; pT=curPos.y;
-        pR=curPos.x+curSize.x; pB=curPos.y+curSize.y;
-
-        // 拖拽面板: 检测吸附(接近图片边缘则吸附)
-        float newX=curPos.x, newY=curPos.y;
-        int newSnapX=0, newSnapY=0;
-        float bestDX=PANEL_SNAP_THRESHOLD+1;
-        if(std::abs(pL-imgR)<bestDX){bestDX=std::abs(pL-imgR);newX=imgR;newSnapX=1;}
-        if(std::abs(pR-imgL)<bestDX){bestDX=std::abs(pR-imgL);newX=imgL-curSize.x;newSnapX=2;}
-        if(std::abs(pL-imgL)<bestDX){bestDX=std::abs(pL-imgL);newX=imgL;newSnapX=3;}
-        if(std::abs(pR-imgR)<bestDX){bestDX=std::abs(pR-imgR);newX=imgR-curSize.x;newSnapX=4;}
-        float bestDY=PANEL_SNAP_THRESHOLD+1;
-        if(std::abs(pT-imgB)<bestDY){bestDY=std::abs(pT-imgB);newY=imgB;newSnapY=1;}
-        if(std::abs(pB-imgT)<bestDY){bestDY=std::abs(pB-imgT);newY=imgT-curSize.y;newSnapY=2;}
-        if(std::abs(pT-imgT)<bestDY){bestDY=std::abs(pT-imgT);newY=imgT;newSnapY=3;}
-        if(std::abs(pB-imgB)<bestDY){bestDY=std::abs(pB-imgB);newY=imgB-curSize.y;newSnapY=4;}
-        st.snapX=newSnapX; st.snapY=newSnapY;
-        if(newSnapX==1||newSnapX==3)st.isLeftSide=false;
-        else if(newSnapX==2||newSnapX==4)st.isLeftSide=true;
-        if(newSnapX||newSnapY){
-            clampPanelToScreen(newX,newY,curSize.x,curSize.y);
-            ImGui::SetWindowPos(ImVec2(newX,newY));
-        }
-    } else if(st.snapX||st.snapY){
-        // 未拖拽但已吸附: 跟随图片移动
-        float targetX=targetXForSnap(st.snapX);
-        float targetY=targetYForSnap(st.snapY);
-        clampPanelToScreen(targetX,targetY,curSize.x,curSize.y);
-        if(std::abs(curPos.x-targetX)>0.5f||std::abs(curPos.y-targetY)>0.5f)
-            ImGui::SetWindowPos(ImVec2(targetX,targetY));
-        st.lastWinH=curSize.y;
-        st.lastWinBottom=targetY+curSize.y;
-    } else if(st.lastWinH>0){
-        // 无吸附: 检测高度变化, 保持底部固定
-        if(fabs(curSize.y-st.lastWinH)>0.5f){
-            float newY=st.lastWinBottom-curSize.y;
-            float newX=curPos.x;
-            clampPanelToScreen(newX,newY,curSize.x,curSize.y);
-            ImGui::SetWindowPos(ImVec2(newX,newY));
-            st.lastWinBottom=newY+curSize.y;
+        st.lastWinH = curSize.y;
+        st.lastWinBottom = ty + curSize.y;
+    }
+    // 检测高度变化(展开/折叠): 无吸附时保持底部固定
+    else if(st.lastWinH > 0 && !st.snapX && !st.snapY){
+        if(fabs(curSize.y - st.lastWinH) > 0.5f){
+            float newY = st.lastWinBottom - curSize.y;
+            float newX = curPos.x;
+            clampPanelToScreen(newX, newY, curSize.x, curSize.y);
+            ImGui::SetWindowPos(ImVec2(newX, newY));
+            st.lastWinBottom = newY + curSize.y;
         } else {
-            st.lastWinBottom=curPos.y+curSize.y;
+            st.lastWinBottom = curPos.y + curSize.y;
         }
-        st.lastWinH=curSize.y;
+        st.lastWinH = curSize.y;
+    }
+
+    // ── 吸附逻辑 + 图片跟随 (只在图片加载后执行) ──
+    if(v.dimsLoaded && st.repositionFrames <= 0){
+        if(isMoving){
+            // ── 用户拖拽面板: 图片跟随移动 (维持面板与图片的相对位置关系) ──
+            // ImGui拖拽窗口时MouseDelta即为面板移动量, 图片施加相同位移
+            float dx = ImGui::GetIO().MouseDelta.x;
+            float dy = ImGui::GetIO().MouseDelta.y;
+            if(dx != 0.f || dy != 0.f){
+                v.offsetX += dx;
+                v.offsetY += dy;
+                v.needsUpdate = true;
+            }
+
+            // 拖拽后重新读取图片矩形 (offsetX/Y已变化)
+            cx = v.screenW*0.5f+v.offsetX; cy = v.screenH*0.5f+v.offsetY;
+            hw = v.baseW*v.scale*0.5f; hh = v.baseH*v.scale*0.5f;
+            if(v.isRotated90()) std::swap(hw,hh);
+            imgL = cx-hw; imgT = cy-hh; imgR = cx+hw; imgB = cy+hh;
+            curPos = ImGui::GetWindowPos();
+            pL = curPos.x; pT = curPos.y;
+            pR = curPos.x+curSize.x; pB = curPos.y+curSize.y;
+
+            // ── 用户拖拽面板: 检测吸附 ──
+            float newX = curPos.x, newY = curPos.y;
+            int newSnapX = 0, newSnapY = 0;
+
+            float bestDX = SNAP_THRESHOLD + 1;
+            if(std::abs(pL - imgR) < bestDX){bestDX=std::abs(pL-imgR);newX=imgR;newSnapX=1;}
+            if(std::abs(pR - imgL) < bestDX){bestDX=std::abs(pR-imgL);newX=imgL-curSize.x;newSnapX=2;}
+            if(std::abs(pL - imgL) < bestDX){bestDX=std::abs(pL-imgL);newX=imgL;newSnapX=3;}
+            if(std::abs(pR - imgR) < bestDX){bestDX=std::abs(pR-imgR);newX=imgR-curSize.x;newSnapX=4;}
+
+            float bestDY = SNAP_THRESHOLD + 1;
+            if(std::abs(pT - imgB) < bestDY){bestDY=std::abs(pT-imgB);newY=imgB;newSnapY=1;}
+            if(std::abs(pB - imgT) < bestDY){bestDY=std::abs(pB-imgT);newY=imgT-curSize.y;newSnapY=2;}
+            if(std::abs(pT - imgT) < bestDY){bestDY=std::abs(pT-imgT);newY=imgT;newSnapY=3;}
+            if(std::abs(pB - imgB) < bestDY){bestDY=std::abs(pB-imgB);newY=imgB-curSize.y;newSnapY=4;}
+
+            st.snapX = newSnapX; st.snapY = newSnapY;
+            if(newSnapX==1||newSnapX==3) st.isLeftSide=false;
+            else if(newSnapX==2||newSnapX==4) st.isLeftSide=true;
+            if(newSnapX||newSnapY){
+                clampPanelToScreen(newX, newY, curSize.x, curSize.y);
+                ImGui::SetWindowPos(ImVec2(newX, newY));
+            }
+        } else if(st.snapX || st.snapY){
+            // ── 面板未被拖拽但已吸附: 跟随图片移动/缩放 ──
+            float tx = targetXForSnap(st.snapX);
+            float ty = targetYForSnap(st.snapY);
+            clampPanelToScreen(tx, ty, curSize.x, curSize.y);
+            if(std::abs(curPos.x - tx) > 0.5f || std::abs(curPos.y - ty) > 0.5f)
+                ImGui::SetWindowPos(ImVec2(tx, ty));
+            st.lastWinH = curSize.y;
+            st.lastWinBottom = ty + curSize.y;
+        }
     }
 
     // 最终钳制: 不露出屏幕外
     {
-        ImVec2 p=ImGui::GetWindowPos();
-        float x=p.x, y=p.y;
-        clampPanelToScreen(x,y,curSize.x,curSize.y);
-        if(std::abs(x-p.x)>0.5f||std::abs(y-p.y)>0.5f)
-            ImGui::SetWindowPos(ImVec2(x,y));
+        ImVec2 p = ImGui::GetWindowPos();
+        float x = p.x, y = p.y;
+        clampPanelToScreen(x, y, curSize.x, curSize.y);
+        if(std::abs(x-p.x) > 0.5f || std::abs(y-p.y) > 0.5f)
+            ImGui::SetWindowPos(ImVec2(x, y));
     }
 
-    st.pos_x=ImGui::GetWindowPos().x; st.pos_y=ImGui::GetWindowPos().y;
-    st.w=curSize.x; st.h=curSize.y; st.valid=true;
+    // 更新面板区域记录 (供hit-test使用)
+    ImVec2 finalPos = ImGui::GetWindowPos();
+    st.pos_x = finalPos.x; st.pos_y = finalPos.y;
+    st.w = curSize.x; st.h = curSize.y;
 }
 
 // ============================================================================
@@ -1875,16 +1889,18 @@ static void handleCanvasInteraction(){
         break;
     case Tool::Hand:
         // 左键拖动 = 平移视图 (操作 g_viewer 的 offset)
-        // 注: 贝塞尔曲线控制点拖拽已在switch前统一拦截
-        // lDown已包含dragTrack(按下在图片上后, 移出图片仍继续追踪), 不再额外检查onImage
+        // 采用非编辑模式的绝对delta机制: 记录按下时的offset和鼠标位置, 每帧 offset = dragOff + delta
+        // 绝对delta不依赖逐帧MouseDelta, 即使丢帧/鼠标移出图片也不会跳变或中断
         if(lDown){
             auto&v=g_viewer;
-            if(!s_paint.painting){s_paint.painting=true;s_paint.lx=mx;s_paint.ly=my;}
-            else{
-                float dx=mx-s_paint.lx,dy=my-s_paint.ly;
-                s_paint.lx=mx;s_paint.ly=my;
-                v.offsetX+=dx;v.offsetY+=dy;
-                v.targetOffsetX=v.offsetX;v.targetOffsetY=v.offsetY;
+            if(!s_paint.painting){
+                s_paint.painting=true;
+                s_paint.lx=mx; s_paint.ly=my;
+                s_paint.offX=v.offsetX; s_paint.offY=v.offsetY;
+            } else {
+                v.offsetX=s_paint.offX+(mx-s_paint.lx);
+                v.offsetY=s_paint.offY+(my-s_paint.ly);
+                v.targetOffsetX=v.offsetX; v.targetOffsetY=v.offsetY;
             }
         }
         break;

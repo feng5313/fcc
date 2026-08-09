@@ -60,7 +60,7 @@ public:
 private:
     std::vector<Snapshot> m_snapshots;
     int m_currentIdx = -1;
-    size_t m_memoryLimit = 256*1024*1024;
+    size_t m_memoryLimit = 8192*1024*1024;
     void enforceMemoryLimit();
 };
 
