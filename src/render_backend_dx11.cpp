@@ -283,6 +283,27 @@ public:
 
     MeshHandle createMesh() override { return buildMesh(m_cfg.meshDivisions); }
 
+    MeshHandle createQuadMesh() override {
+        // 4顶点 stride=5: x,y,z,u,v (与主网格格式完全一致, 使用m_inputLayout)
+        float verts[] = {
+            -1.f, -1.f, 0.f,  0.f, 0.f,
+             1.f, -1.f, 0.f,  1.f, 0.f,
+             1.f,  1.f, 0.f,  1.f, 1.f,
+            -1.f,  1.f, 0.f,  0.f, 1.f,
+        };
+        unsigned int indices[] = { 0, 1, 2, 0, 2, 3 };
+        D3D11_BUFFER_DESC vbd = {}; vbd.Usage = D3D11_USAGE_DYNAMIC;
+        vbd.ByteWidth = 4 * 5 * sizeof(float); vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        vbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        D3D11_SUBRESOURCE_DATA vsd = {}; vsd.pSysMem = verts;
+        ID3D11Buffer* vb = nullptr; g_dx11.device->CreateBuffer(&vbd, &vsd, &vb);
+        D3D11_BUFFER_DESC ibd = {}; ibd.ByteWidth = 6 * sizeof(unsigned int); ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA isd = {}; isd.pSysMem = indices;
+        ID3D11Buffer* ib = nullptr; g_dx11.device->CreateBuffer(&ibd, &isd, &ib);
+        MeshHandle h = m_nextMeshId++; m_meshes[h] = {vb, ib, 6, 4, 5*(UINT)sizeof(float), false}; m_meshDiv[h]=2;
+        return h;
+    }
+
     MeshHandle createDynamicMesh(const float* vertices, int vc, const unsigned int* indices, int ic) override {
         D3D11_BUFFER_DESC vbd = {}; vbd.Usage = D3D11_USAGE_DYNAMIC;
         vbd.ByteWidth = vc * 4 * sizeof(float); vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;

@@ -179,14 +179,7 @@ render::MeshHandle g_editorMesh = render::INVALID_MESH;
 
 void initEditorMesh() {
     if (g_editorMesh != render::INVALID_MESH || !render::g_backend) return;
-    float verts[] = {
-        -1.f, -1.f,  0.f, 0.f,
-         1.f, -1.f,  1.f, 0.f,
-         1.f,  1.f,  1.f, 1.f,
-        -1.f,  1.f,  0.f, 1.f,
-    };
-    unsigned int indices[] = { 0, 1, 2, 0, 2, 3 };
-    g_editorMesh = render::g_backend->createDynamicMesh(verts, 4, indices, 6);
+    g_editorMesh = render::g_backend->createQuadMesh();
 }
 
 void releaseEditorMesh() {
@@ -1070,8 +1063,8 @@ bool editorCanGPURender() {
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     auto& ctx = g_ctx;
     if (!render::g_backend) return false;
-    // 使用主网格
-    render::MeshHandle mesh = ::g_mesh;
+    // 使用编辑器专用简单四边形网格(4顶点), 替代512x512物理变形网格(26万顶点)
+    render::MeshHandle mesh = g_editorMesh;
     if (mesh == render::INVALID_MESH) return false;
     if (ctx.canvasW <= 0 || ctx.canvasH <= 0) return false;
     if (!editorCanGPURender()) return false;

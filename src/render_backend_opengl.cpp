@@ -253,6 +253,34 @@ public:
 
   MeshHandle createMesh() override { return buildMesh(m_cfg.meshDivisions); }
 
+  MeshHandle createQuadMesh() override {
+    // 4顶点 stride=5: x,y,z,u,v (与主网格格式完全一致)
+    float verts[] = {
+        -1.f, -1.f, 0.f,  0.f, 0.f,
+         1.f, -1.f, 0.f,  1.f, 0.f,
+         1.f,  1.f, 0.f,  1.f, 1.f,
+        -1.f,  1.f, 0.f,  0.f, 1.f,
+    };
+    unsigned int indices[] = {0, 1, 2, 0, 2, 3};
+    GLuint vao, vbo, ibo;
+    m_glGenVertexArrays(1, &vao);
+    glGenBuffers(1, &vbo);
+    glGenBuffers(1, &ibo);
+    m_glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3*sizeof(float)));
+    glEnableVertexAttribArray(1);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+    m_glBindVertexArray(0);
+    MeshHandle h = m_nextMeshId++;
+    m_meshes[h] = {vao, vbo, ibo, 6, 4, false};
+    return h;
+  }
+
   MeshHandle createDynamicMesh(const float *vertices, int vertexCount,
                                const unsigned int *indices,
                                int indexCount) override {

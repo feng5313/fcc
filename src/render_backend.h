@@ -97,6 +97,10 @@ public:
   // 创建可局部更新的纹理（DEFAULT usage, 支持updateTextureSubData的box更新）
   // 用于编辑器图层: 初始内容为全0
   virtual TexHandle createStagingTexture(int w, int h) = 0;
+
+  // 创建简单四边形网格(4顶点6索引, stride=5: x,y,z,u,v)
+  // 用于编辑器2D图层渲染, 避免使用512×512变形网格的巨大开销
+  virtual MeshHandle createQuadMesh() = 0;
   virtual void destroyTexture(TexHandle id) = 0;
   virtual void getTextureSize(TexHandle id, int &w, int &h) = 0;
   // 更新已有纹理的像素数据（视频帧更新用，避免反复创建/销毁）

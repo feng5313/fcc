@@ -163,8 +163,11 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     // 若存在mask/curve图层则回退到CPU合成+单次renderMesh
     bool editorGPUDrawn = false;
     if (editor::isEditorActive()) {
-        // 编辑器模式下使用主网格 (后续优化: 改用简单四边形减少顶点数)
-        render::MeshHandle editorMesh = g_mesh;
+        // 确保编辑器专用网格已初始化 (4顶点quad, 替代512²变形网格)
+        editor::initEditorMesh();
+        // 编辑器模式下使用简单四边形网格(4顶点), 避免512x512变形网格开销
+        render::MeshHandle editorMesh = editor::g_editorMesh;
+        if (editorMesh == render::INVALID_MESH) editorMesh = g_mesh; // 安全回退
 
         // 编辑器模式: 先渲染棋盘格底纹(透过透明像素可见)
         // GPU shader直接计算棋盘格, 不需要纹理, 格大小固定不受缩放影响
