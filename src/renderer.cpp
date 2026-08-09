@@ -216,15 +216,10 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             editorGPUDrawn = editor::renderEditorLayers(winX, winY, fboW, fboH);
         }
         if (!editorGPUDrawn) {
-            // 回退: CPU合成 + 单次renderMesh (使用editorMesh)
+            // 回退: CPU合成 + 通用renderMesh (fall through到下面的代码)
             uint32_t editorTex = editor::getCompositeTexture();
             if (editorTex)
                 tex = (render::TexHandle)editorTex;
-            render::Mat4 mvp2;
-            buildImageMVP_FBO(mvp2, v.baseW, v.baseH, v.scale, (float)v.rotation,
-                              v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
-            render::g_backend->renderMesh(editorMesh, tex, mvp2, 1.0f, 0, 0, 0);
-            editorGPUDrawn = true;
         }
     }
 
