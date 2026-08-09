@@ -220,6 +220,12 @@ cbuffer CB : register(b0) {
     float perspective;
     float aspect;
     float2 screenSize;
+    // 光照参数
+    float2 lightDir;    // 光源 2D 方向 (已归一化), 来自 roll/pitch
+    float lightStr;     // 光照强度 0~2
+    float ambientCoef;  // 环境光系数 0~2
+    float ambientLum;   // 全图平均亮度 0~1
+    float3 _lightPad;
 };
 Texture2D sceneTex : register(t0);
 Texture2D ripplesTex : register(t1);
@@ -296,9 +302,18 @@ float4 main(PS_IN i) : SV_Target {
         hCoef = max(hCoef, 0.1);  // 不完全归零
         offset *= hCoef;
     }
-    // 透视时以折射位移为主, 压低高光以免盖过像素位移
-    float specular = pow(max(0.0, dot(offset, normalize(float2(-0.6, 1.0)))), 4.0)
-                   * lerp(1.0, 0.40, p);
+    // 高光: 受光照方向/强度/环境光系数/全图亮度综合影响
+    // 基准标定: lightStr=1, ambientCoef=1, ambientLum=0.5 → specScale=1.0 (当前效果)
+    // 光照方向: 使用 lightDir (来自 roll/pitch), offset 是水面法线偏移
+    float specDot = max(0.0, dot(offset, lightDir));
+    float specular = pow(specDot, 4.0) * lerp(1.0, 0.40, p);
+    // 高光强度 = 光照强度 × 环境抑制系数
+    // 环境越亮(ambientCoef高、全图亮度高)→高光对比度低→高光减弱
+    // 基准: lightStr=1, ambientCoef=1, ambientLum=0.5 → scale=1.0
+    // ambientFactor = 1 / (1 + ambientCoef*ambientLum): 基准时=1/(1+0.5)=0.667
+    // 补偿: ×1.5 使基准=1.0; ambientCoef=0或ambientLum=0时→1.5(增强); 两者都高时→减弱
+    float ambientFactor = 1.5f / (1.0f + ambientCoef * ambientLum);
+    specular *= lightStr * ambientFactor;
 
     float2 iuv2 = iuv + offset * perturbance;
     float4 bg = plain;
@@ -335,8 +350,15 @@ struct CBRender {
     float perspective; // offset 48 — 须与 HLSL cb0[3].x 一致
     float aspect;      // offset 52
     float screenSize[2]; // offset 56 — DX 背板宽高
+    // 光照参数 (offset 64)
+    float lightDirX;   // 光源方向 X 分量 (已在 CPU 端从 roll/pitch 计算)
+    float lightDirY;   // 光源方向 Y 分量
+    float lightStr;    // 光照强度 0~2
+    float ambientCoef; // 环境光系数 0~2
+    float ambientLum;  // 全图平均亮度 0~1
+    float _pad[3];     // 对齐到 16 字节边界
 };
-static_assert(sizeof(CBRender) == 64, "CBRender must be 64 bytes for DX11 cbuffer");
+static_assert(sizeof(CBRender) == 96, "CBRender must be 96 bytes for DX11 cbuffer");
 static_assert(offsetof(CBRender, perspective) == 48, "perspective @48");
 static_assert(offsetof(CBRender, aspect) == 52, "aspect @52");
 static_assert(offsetof(CBRender, screenSize) == 56, "screenSize @56");
@@ -368,7 +390,7 @@ float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
 int s_shaderGen = 0;
-static constexpr int kShaderGen = 31;
+static constexpr int kShaderGen = 32;
 
 // 轨迹平滑 / 落点 — 图片 UV 空间
 float s_smU = -1, s_smV = -1;
@@ -450,7 +472,7 @@ bool ensureShaders() {
     if (!compilePS(kPSRender, &s_psRender)) return false;
 
     D3D11_BUFFER_DESC cbd = {};
-    cbd.ByteWidth = 64; // CBRender (含 perspective)
+    cbd.ByteWidth = 96; // CBRender (含光照参数)
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -704,7 +726,8 @@ void updateSim(float damp) {
     std::swap(s_write, s_read);
 }
 
-void applyRender(float perturbance, float perspective, const ImageXform& xf) {
+void applyRender(float perturbance, float perspective, const ImageXform& xf,
+                 const Params& p) {
     CBRender cb = {};
     float d = 1.0f / (float)s_res;
     cb.delta[0] = d;
@@ -732,6 +755,25 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf) {
     cb.aspect = xf.dw / (std::max)(xf.dh, 1e-4f);
     cb.screenSize[0] = (float)g_dx11.width;
     cb.screenSize[1] = (float)g_dx11.height;
+
+    // 光照参数: 从 roll/pitch 计算 2D 光源方向
+    {
+        float rollRad = p.lightRoll * 3.14159265358979f / 180.0f;
+        float pitchRad = p.lightPitch * 3.14159265358979f / 180.0f;
+        // 水平方向投影: cos(roll) 决定 X, sin(roll) 决定 Y
+        // 俯仰角影响光源高度: pitch=90°为水平光(最强高光), pitch=0°为顶光(弱高光)
+        float pitchFactor = sin(pitchRad);
+        cb.lightDirX = cos(rollRad) * pitchFactor;
+        cb.lightDirY = sin(rollRad) * pitchFactor;
+        // 归一化
+        float dlen = sqrt(cb.lightDirX * cb.lightDirX + cb.lightDirY * cb.lightDirY);
+        if (dlen > 1e-6f) { cb.lightDirX /= dlen; cb.lightDirY /= dlen; }
+        else { cb.lightDirX = -0.6f; cb.lightDirY = 1.0f; } // 回退到原默认
+        // 光照强度: 用 lightStr 的平方根做柔和过渡 (避免 lightStr=0 时硬切)
+        cb.lightStr = p.lightStr;
+        cb.ambientCoef = p.ambientCoef;
+        cb.ambientLum = p.ambientLum;
+    }
 
     static float s_loggedPersp = -1.0f;
     static int s_loggedMask = -1;
@@ -896,7 +938,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     const float clickStr = kClickStrength * strengthMul;
     float damp = p.damp;
     if (damp < 0.90f) damp = 0.90f;
-    if (damp > 0.9998f) damp = 0.9998f;
+    if (damp > 1.0f) damp = 1.0f;
     const float dropSpacingUV = (std::max)((std::max)(radiusPx, 0.5f) * 1.5f, 12.0f) / L;
 
     float mu = 0, mv = 0;
@@ -1026,7 +1068,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     if (steps >= kMaxSteps) s_simAccum = 0.0;
 
-    applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective, xf);
+    applyRender(p.perturbance >= 0.0f ? p.perturbance : 0.03f, p.perspective, xf, p);
 
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);

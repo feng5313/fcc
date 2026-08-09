@@ -24,6 +24,12 @@ struct Params {
     float perspective = 1.0f;
     float waveSpeed = 1.0f;
     int resolution = 256;
+    // 光照参数 (影响高光亮度): 从 ParticleUI/ParticleSystem 传入
+    float lightRoll = 80.0f;       // 光源水平方位角 (度)
+    float lightPitch = 80.0f;      // 光源俯仰角 (度)
+    float lightStr = 1.0f;         // 光照强度: 0=无高光, 1=默认, 2=强
+    float ambientCoef = 1.0f;      // 环境光系数: 0~2
+    float ambientLum = 0.5f;       // 全图平均亮度 (envAmbient RGB 的灰度值): 0~1
 };
 
 /// 仅预编译水波 HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。

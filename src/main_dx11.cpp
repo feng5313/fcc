@@ -3283,14 +3283,14 @@ int main(int argc, char **argv) {
                 rp.perturbance *= distScale;
                 rp.strengthScale *= distScale;
             }
-            // 衰减速度 vfxD: 0.60→jquery 0.995; 默认 0.90 稍快; 1.5(顶)→0.92 ≈1秒平复(@60Hz)
+            // 衰减速度 vfxD: 0=永不衰减(damp=1.0); 0.60→0.995; 1.5(顶)→0.92 ≈1秒平复(@60Hz)
             {
               float x = e.vfxD;
               if (x < 0.0f) x = 0.0f;
               if (x > 1.5f) x = 1.5f;
               if (x <= 0.60f) {
                 float t = x / 0.60f;
-                rp.damp = 0.9995f + (0.995f - 0.9995f) * t;
+                rp.damp = 1.0f + (0.995f - 1.0f) * t;
               } else {
                 float t = (x - 0.60f) / (1.5f - 0.60f);
                 rp.damp = 0.995f + (0.92f - 0.995f) * t;
@@ -3301,7 +3301,7 @@ int main(int argc, char **argv) {
             if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
             if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
             if (rp.damp < 0.90f) rp.damp = 0.90f;
-            if (rp.damp > 0.9998f) rp.damp = 0.9998f;
+            if (rp.damp > 1.0f) rp.damp = 1.0f;
             // 透视: 取所有水波 emitter 的 max(vfxE); 再与面板滑条取 max
             // (旧逻辑 break 首个 emitter → 多 slot 时 UI 改了当前槽但渲染仍读到 vfxE=0)
             if (e.vfxE > rp.perspective) rp.perspective = e.vfxE;
@@ -3332,7 +3332,7 @@ int main(int argc, char **argv) {
               if (x > 1.5f) x = 1.5f;
               if (x <= 0.60f) {
                 float t = x / 0.60f;
-                rp.damp = 0.9995f + (0.995f - 0.9995f) * t;
+                rp.damp = 1.0f + (0.995f - 1.0f) * t;
               } else {
                 float t = (x - 0.60f) / (1.5f - 0.60f);
                 rp.damp = 0.995f + (0.92f - 0.995f) * t;
@@ -3342,7 +3342,7 @@ int main(int argc, char **argv) {
             if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
             if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
             if (rp.damp < 0.90f) rp.damp = 0.90f;
-            if (rp.damp > 0.9998f) rp.damp = 0.9998f;
+            if (rp.damp > 1.0f) rp.damp = 1.0f;
             rp.perspective = e;
             rp.waveSpeed = (std::max)(0.01f, f);
           }
@@ -3532,6 +3532,20 @@ int main(int argc, char **argv) {
             s_rainDropAccum = 0.0;
             s_hailDropAccum = 0.0;
           }
+        }
+        // 传入光照参数到水波渲染
+        if (particles::g_particleUI) {
+          rp.lightRoll = particles::g_particleUI->getLightRoll();
+          rp.lightPitch = particles::g_particleUI->getLightPitch();
+          rp.lightStr = particles::g_particleUI->getLightStr();
+          rp.ambientCoef = particles::g_particleUI->getAmbientCoef();
+        }
+        if (particles::g_particleSystem) {
+          // 全图平均亮度: envAmbient RGB → 灰度
+          float ar = particles::g_particleSystem->envAmbientR();
+          float ag = particles::g_particleSystem->envAmbientG();
+          float ab = particles::g_particleSystem->envAmbientB();
+          rp.ambientLum = 0.299f * ar + 0.587f * ag + 0.114f * ab;
         }
         dx11ripples::frame(mx, my, inside, down, rp);
       }
