@@ -1189,10 +1189,8 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                     if (layerEnd == std::string::npos) break;
                     std::string layerTag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
                     searchPos = layerEnd + 2;
-                    // 处理mask图层和curve图层 (两者都携带eraseMask, 都需要应用擦除)
-                    bool isMaskLayerTag = (layerTag.find("fcc_type=\"mask\"") != std::string::npos);
-                    bool isCurveLayerTag = (layerTag.find("fcc_type=\"curve\"") != std::string::npos);
-                    if (!isMaskLayerTag && !isCurveLayerTag) continue;
+                    // 只处理mask图层 (curve图层的eraseMask仅用于编辑器选区, 不影响最终显示)
+                    if (layerTag.find("fcc_type=\"mask\"") == std::string::npos) continue;
                     // 提取src
                     std::string src;
                     auto srcPos = layerTag.find("src=\"");
@@ -1420,6 +1418,11 @@ PixelData decodeFile(const std::string& path) {
         if (r.pixels) {
             return r;
         }
+    }
+    // OpenRaster (.ora): 与decodeFileDownsampled相同的合成逻辑
+    if (ext == ".ora") {
+        PixelData r = decodeFileDownsampled(path, 0);
+        if (r.pixels) return r;
     }
 #ifdef _WIN32
     if (ext == ".tiff" || ext == ".tif") {
