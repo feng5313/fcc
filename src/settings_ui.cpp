@@ -920,17 +920,21 @@ void renderContextMenu() {
         bool onCurve = (s_menuCurveIdx >= 0 &&
                         s_menuCurveIdx < (int)g_overlay.currentCurves().size());
         bool hasClipboard = !g_overlay.clipboard.empty();
-        if (ImGui::MenuItem(_("复制曲线"), "Ctrl+C", false, onCurve)) {
+        std::string scCopy = keybinds().shortcutForAction("copy_curve");
+        std::string scCut = keybinds().shortcutForAction("cut_curve");
+        std::string scPaste = keybinds().shortcutForAction("paste_curve");
+        std::string scDelCurve = keybinds().shortcutForAction("delete_curve");
+        if (ImGui::MenuItem(_("复制曲线"), scCopy.c_str(), false, onCurve)) {
           g_overlay.copyCurves(); v.showToast(_("已复制曲线")); ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem(_("剪切曲线"), "Ctrl+X", false, onCurve)) {
+        if (ImGui::MenuItem(_("剪切曲线"), scCut.c_str(), false, onCurve)) {
           g_overlay.cutCurves(); v.showToast(_("已剪切曲线")); v.needsUpdate = true; ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem(_("粘贴曲线"), "Ctrl+V", false, hasClipboard)) {
+        if (ImGui::MenuItem(_("粘贴曲线"), scPaste.c_str(), false, hasClipboard)) {
           if (g_overlay.pasteCurves(s_menuMouseNorm)) { v.showToast(_("已粘贴曲线")); v.needsUpdate = true; }
           ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem(_("删除曲线"), "D", false, onCurve)) {
+        if (ImGui::MenuItem(_("删除曲线"), scDelCurve.c_str(), false, onCurve)) {
           g_overlay.deleteCurve(s_menuCurveIdx); v.showToast(_("曲线已删除")); v.needsUpdate = true; ImGui::CloseCurrentPopup();
         }
         ImGui::Separator();
@@ -958,7 +962,7 @@ void renderContextMenu() {
       if (ImGui::MenuItem(_("全选"), keybinds().shortcutForAction("editor_select_all").c_str())) ectx.selection.selectAll(ectx.canvasW, ectx.canvasH);
       if (ImGui::MenuItem(_("取消选区"), keybinds().shortcutForAction("editor_deselect").c_str())) ectx.selection.clear();
       ImGui::Separator();
-      if (ImGui::MenuItem(_("退出编辑器"), "Esc")) { if(!editor::requestExitEditor()) editor::s_showSaveDialog=true; }
+      if (ImGui::MenuItem(_("退出编辑器"), keybinds().shortcutForAction("edit_image").c_str())) { if(!editor::requestExitEditor()) editor::s_showSaveDialog=true; }
       ImGui::EndPopup();
       ImGui::PopStyleVar(2);
       return;
