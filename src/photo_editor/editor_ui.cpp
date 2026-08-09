@@ -1576,15 +1576,7 @@ static void handleCanvasInteraction(){
                 s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;
                 Layer*el;
                 if(eraser){
-                    // Ctrl+左键橡皮: 使用mask图层
-                    for(auto&lyr:ctx.layers){
-                        if(lyr&&lyr->isMaskLayer){el=lyr.get();break;}
-                    }
-                    if(!el){
-                        el=ctx.addLayer(_("橡皮擦mask"));
-                        el->isMaskLayer=true;
-                        el->initEraseMask();
-                    }
+                    el=ensureMaskLayer();
                 } else {
                     el=ensureEditLayer();
                 }
@@ -1593,17 +1585,9 @@ static void handleCanvasInteraction(){
                 el->texDirty=true;ctx.markDirty();
             } else {
                 Layer*el=ctx.activeLayer();
-                // 如果是eraser模式且active layer不是mask layer, 则查找mask layer
+                // 如果是eraser模式, 使用ensureMaskLayer
                 if(eraser){
-                    el=nullptr;
-                    for(auto&lyr:ctx.layers){
-                        if(lyr&&lyr->isMaskLayer){el=lyr.get();break;}
-                    }
-                    if(!el){
-                        el=ctx.addLayer(_("橡皮擦mask"));
-                        el->isMaskLayer=true;
-                        el->initEraseMask();
-                    }
+                    el=ensureMaskLayer();
                 }
                 uint8_t ec[4]={0,0,0,0};
                 paintLine(el,s_paint.lx,s_paint.ly,cx,cy,ctx.brush.size*0.5f,eraser?ec:ctx.brush.color,ctx.brush.hardness,paintOpacity,eraser,sp,(int)ctx.brush.shape);
