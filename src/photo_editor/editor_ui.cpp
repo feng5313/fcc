@@ -81,6 +81,7 @@ static ClipboardData s_clip;
 bool s_showSaveDialog=false; // 退出时保存确认对话框 (extern in editor_ui.h)
 // 颜色选择器窗口状态
 static bool s_fgPickerOpen=false,s_bgPickerOpen=false;
+static ImVec2 s_fgPickerPos(0,0), s_bgPickerPos(0,0); // 按钮位置(选择器弹出处)
 
 // ── 面板吸附 (复用粒子面板逻辑) ──
 static const float SNAP_THRESHOLD=20.f;
@@ -310,10 +311,11 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         float a=s*0.5f;
         // 上半: 3条分离的横线 (明确的间距, 不重叠)
         float lineLen=a*0.7f;
-        float gap=a*0.13f;
+        float gap=a*0.28f; // 间距明显加大, 确保分离
+        float lineT=s*0.05f; // 线更细
         for(int i=0;i<3;i++){
             float y=cy-a*0.6f+i*gap;
-            dl->AddLine({cx-lineLen,y},{cx+lineLen,y},col,s*0.08f);
+            dl->AddLine({cx-lineLen,y},{cx+lineLen,y},col,lineT);
         }
         // 下半: 向下箭头 (宽度=1/3按钮区域, 高度充满下半部分)
         float arrowTop=cy+a*0.05f;
@@ -853,7 +855,7 @@ static void renderLeftPanel(){
             ImGui::ColorButton("##fgcur",fgc,ImGuiColorEditFlags_AlphaPreview|ImGuiColorEditFlags_NoTooltip,ImVec2(boxW,boxH));
             ImGui::PopStyleVar();
             ImGui::PopStyleColor();
-            if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){s_fgPickerOpen=!s_fgPickerOpen;s_bgPickerOpen=false;}
+            if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){s_fgPickerOpen=!s_fgPickerOpen;s_bgPickerOpen=false;ImVec2 r=ImGui::GetItemRectMin();s_fgPickerPos={r.x+r.y*0+r.x*0+ImGui::GetItemRectSize().x,r.y};}
         }
         ImGui::SameLine(0,4);
         // 背景色
@@ -866,7 +868,7 @@ static void renderLeftPanel(){
             ImGui::ColorButton("##bgcur",bgc,ImGuiColorEditFlags_AlphaPreview|ImGuiColorEditFlags_NoTooltip,ImVec2(boxW,boxH));
             ImGui::PopStyleVar();
             ImGui::PopStyleColor();
-            if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){s_bgPickerOpen=!s_bgPickerOpen;s_fgPickerOpen=false;}
+            if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){s_bgPickerOpen=!s_bgPickerOpen;s_fgPickerOpen=false;ImVec2 r=ImGui::GetItemRectMin();s_bgPickerPos={r.x,r.y};}
         }
         // 颜色选择器窗口由renderEditorPanels单独渲染(最高z-order)
         ImGui::Separator();
@@ -1761,13 +1763,18 @@ void renderEditorPanels(){
     // 面板交换检测
     checkPanelSwap();
 
-    // 颜色选择器 (独立顶层窗口, 不被图片遮挡)
+    // 颜色选择器 (独立顶层窗口, 不被图片遮挡, 从按钮附近弹出)
     {
         auto&ctx2=editorCtx();
         if(s_fgPickerOpen){
-            ImGui::SetNextWindowSize(ImVec2(300,360),ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowPos(ImVec2(g_viewer.screenW*0.5f-150,g_viewer.screenH*0.5f-180),ImGuiCond_FirstUseEver);
-            if(ImGui::Begin(_("前景色选择器"),&s_fgPickerOpen,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings)){
+            ImGui::SetNextWindowSize(ImVec2(280,340));
+            // 从按钮右侧弹出, 超出屏幕则从左侧
+            float px=s_fgPickerPos.x+30.f, py=s_fgPickerPos.y;
+            if(px+280>g_viewer.screenW)px=s_fgPickerPos.x-280-10.f;
+            if(py+340>g_viewer.screenH)py=g_viewer.screenH-340-4.f;
+            if(py<4.f)py=4.f;
+            ImGui::SetNextWindowPos(ImVec2(px,py));
+            if(ImGui::Begin(_("前景色选择器"),&s_fgPickerOpen,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoResize)){
                 ImGui::Text("%s",_("前景色"));ImGui::Separator();
                 ImVec4 fgc(ctx2.brush.color[0]/255.f,ctx2.brush.color[1]/255.f,ctx2.brush.color[2]/255.f,ctx2.brush.color[3]/255.f);
                 ImGui::ColorPicker4("##fgcp2",(float*)&fgc,ImGuiColorEditFlags_AlphaBar|ImGuiColorEditFlags_DisplayRGB);
@@ -1776,9 +1783,13 @@ void renderEditorPanels(){
             ImGui::End();
         }
         if(s_bgPickerOpen){
-            ImGui::SetNextWindowSize(ImVec2(300,360),ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowPos(ImVec2(g_viewer.screenW*0.5f-150,g_viewer.screenH*0.5f-180),ImGuiCond_FirstUseEver);
-            if(ImGui::Begin(_("背景色选择器"),&s_bgPickerOpen,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings)){
+            ImGui::SetNextWindowSize(ImVec2(280,340));
+            float px=s_bgPickerPos.x+30.f, py=s_bgPickerPos.y;
+            if(px+280>g_viewer.screenW)px=s_bgPickerPos.x-280-10.f;
+            if(py+340>g_viewer.screenH)py=g_viewer.screenH-340-4.f;
+            if(py<4.f)py=4.f;
+            ImGui::SetNextWindowPos(ImVec2(px,py));
+            if(ImGui::Begin(_("背景色选择器"),&s_bgPickerOpen,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoResize)){
                 ImGui::Text("%s",_("背景色"));ImGui::Separator();
                 ImVec4 bgc(ctx2.gradient.c2[0]/255.f,ctx2.gradient.c2[1]/255.f,ctx2.gradient.c2[2]/255.f,ctx2.gradient.c2[3]/255.f);
                 ImGui::ColorPicker4("##bgcp2",(float*)&bgc,ImGuiColorEditFlags_AlphaBar|ImGuiColorEditFlags_DisplayRGB);

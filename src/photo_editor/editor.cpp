@@ -360,7 +360,9 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
     }
 
     // 第二步: 应用mask图层 — 对所有已合成内容(含原图)起效
-    // mask图层: eraseMask=255的位置擦除合成结果(降低alpha)
+    // mask图层: eraseMask=255的位置擦除合成结果
+    // 渲染管线使用premultiplied alpha blend (ONE, INV_SRC_ALPHA),
+    // 所以擦除时RGB也要按比例衰减, 否则半透明像素RGB不衰减导致灰色
     for (auto& layer : layers) {
         if (!layer || !layer->visible || !layer->isMaskLayer) continue;
         if (layer->w <= 0 || layer->h <= 0) continue;
@@ -378,7 +380,12 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                 uint8_t* dst = dstRow + cx * 4;
                 float eraseStrength = (maskRow[x] / 255.f) * op;
                 if (eraseStrength > 0.001f) {
-                    dst[3] = (uint8_t)std::clamp(dst[3] * (1.f - eraseStrength), 0.f, 255.f);
+                    float factor = 1.f - eraseStrength;
+                    // RGB和Alpha同时按比例衰减 (premultiplied alpha兼容)
+                    dst[0]=(uint8_t)std::clamp(dst[0]*factor,0.f,255.f);
+                    dst[1]=(uint8_t)std::clamp(dst[1]*factor,0.f,255.f);
+                    dst[2]=(uint8_t)std::clamp(dst[2]*factor,0.f,255.f);
+                    dst[3]=(uint8_t)std::clamp(dst[3]*factor,0.f,255.f);
                 }
             }
         }
@@ -466,6 +473,9 @@ void EditorContext::mergeDown(int idx) {
     if (idx <= 0 || idx >= (int)layers.size()) return;
     Layer* top = layers[idx].get();
     Layer* bot = layers[idx-1].get();
+    // 拒绝混合类型合并: mask层只能合并mask层, 普通层只能合并普通层, curve层不参与合并
+    if (top->isCurveLayer || bot->isCurveLayer) return;
+    if (top->isMaskLayer != bot->isMaskLayer) return;
     int ox = (int)top->offsetX, oy = (int)top->offsetY;
     int sx = std::max(0,-ox), ex = std::min(top->w, bot->w-ox);
     int sy = std::max(0,-oy), ey = std::min(top->h, bot->h-oy);
