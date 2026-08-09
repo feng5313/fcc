@@ -97,7 +97,8 @@ static bool isInternalFccFile(const fs::path& p) {
 static const char* imageExtensions[] = {
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tga", ".tif", ".tiff",
     ".ico", ".svg", ".pcx",
-    ".cur", ".ani", ".xcur"
+    ".cur", ".ani", ".xcur",
+    ".ora"
 };
 
 static const char* videoExtensions[] = {

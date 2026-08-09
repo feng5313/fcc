@@ -17,7 +17,9 @@
 #include "../viewer.h"
 #include "../config.h"
 #include "../image_decoder.h"
+#include "stb_image.h"
 #include "stb_image_write.h"
+#include "zip_reader.h"
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -899,6 +901,129 @@ bool ensureEditorInitialized() {
     if (ctx.pendingImagePath.empty()) return true;
     std::string path = ctx.pendingImagePath;
     ctx.pendingImagePath.clear();
+
+    // 检测.ora格式: 从ZIP中解析stack.xml + 各层PNG
+    {
+        std::string ext = path;
+        auto dot = ext.find_last_of('.');
+        if (dot != std::string::npos) {
+            ext = ext.substr(dot);
+            std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        }
+        if (ext == ".ora") {
+            auto fdata = readFileBytes(path);
+            if (!fdata.empty()) {
+                auto entries = zipReadEntries(fdata.data(), fdata.size());
+                // 读取stack.xml获取画布尺寸和图层信息
+                int sIdx = zipFindFile(entries, "stack.xml");
+                std::string stackXml;
+                if (sIdx >= 0) {
+                    auto xmlData = zipExtractFile(fdata.data(), fdata.size(), entries[sIdx]);
+                    stackXml.assign(xmlData.begin(), xmlData.end());
+                }
+                // 解析画布尺寸
+                int canvasW = 0, canvasH = 0;
+                {
+                    auto pos = stackXml.find("w=\"");
+                    if (pos != std::string::npos) canvasW = std::atoi(stackXml.c_str() + pos + 3);
+                    pos = stackXml.find("h=\"");
+                    if (pos != std::string::npos) canvasH = std::atoi(stackXml.c_str() + pos + 3);
+                }
+                if (canvasW > 0 && canvasH > 0) {
+                    ctx.layers.clear();
+                    ctx.sourceImagePath = path;
+                    ctx.initCanvas(canvasW, canvasH);
+                    // 按XML中的layer顺序加载各层
+                    size_t searchPos = 0;
+                    while (true) {
+                        auto layerPos = stackXml.find("<layer", searchPos);
+                        if (layerPos == std::string::npos) break;
+                        auto layerEnd = stackXml.find("/>", layerPos);
+                        if (layerEnd == std::string::npos) break;
+                        std::string layerTag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
+                        searchPos = layerEnd + 2;
+                        // 提取src
+                        std::string src;
+                        auto srcPos = layerTag.find("src=\"");
+                        if (srcPos != std::string::npos) {
+                            auto srcEnd = layerTag.find('"', srcPos + 5);
+                            src = layerTag.substr(srcPos + 5, srcEnd - srcPos - 5);
+                        }
+                        // 提取name
+                        std::string lname = _("图层");
+                        auto namePos = layerTag.find("name=\"");
+                        if (namePos != std::string::npos) {
+                            auto nameEnd = layerTag.find('"', namePos + 6);
+                            lname = layerTag.substr(namePos + 6, nameEnd - namePos - 6);
+                        }
+                        // 提取opacity
+                        float opacity = 1.f;
+                        auto opPos = layerTag.find("opacity=\"");
+                        if (opPos != std::string::npos) opacity = (float)std::atof(layerTag.c_str() + opPos + 9);
+                        // 提取visibility
+                        bool visible = true;
+                        if (layerTag.find("visibility=\"hidden\"") != std::string::npos) visible = false;
+                        // 提取x,y offset
+                        int offX = 0, offY = 0;
+                        auto xPos = layerTag.find("x=\"");
+                        if (xPos != std::string::npos) offX = std::atoi(layerTag.c_str() + xPos + 3);
+                        auto yPos = layerTag.find("y=\"");
+                        if (yPos != std::string::npos) offY = std::atoi(layerTag.c_str() + yPos + 3);
+                        // 从ZIP提取PNG并解码
+                        if (!src.empty()) {
+                            int fi = zipFindFile(entries, src);
+                            if (fi >= 0) {
+                                auto pngData = zipExtractFile(fdata.data(), fdata.size(), entries[fi]);
+                                if (!pngData.empty()) {
+                                    int lw = 0, lh = 0, lch = 0;
+                                    unsigned char* rgba = stbi_load_from_memory(pngData.data(), (int)pngData.size(), &lw, &lh, &lch, 4);
+                                    if (rgba && lw > 0 && lh > 0) {
+                                        auto l = std::make_unique<Layer>(lname, canvasW, canvasH);
+                                        std::memcpy(l->pixels.data(), rgba, (size_t)std::min(lw*lh*4, canvasW*canvasH*4));
+                                        // 如果图层尺寸与画布不同, 居中放置
+                                        if (lw != canvasW || lh != canvasH) {
+                                            l->pixels.assign((size_t)canvasW * canvasH * 4, 0);
+                                            for (int y = 0; y < std::min(lh, canvasH); y++)
+                                                std::memcpy(l->pixels.data() + (size_t)(y + offY) * canvasW * 4 + (size_t)offX * 4,
+                                                            rgba + (size_t)y * lw * 4, (size_t)std::min(lw, canvasW - offX) * 4);
+                                        }
+                                        stbi_image_free(rgba);
+                                        l->opacity = opacity;
+                                        l->visible = visible;
+                                        l->offsetX = (float)offX;
+                                        l->offsetY = (float)offY;
+                                        l->texDirty = true;
+                                        ctx.layers.push_back(std::move(l));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (ctx.layers.empty()) {
+                        // 没有图层信息, 使用mergedimage.png作为单层
+                        int miIdx = zipFindFile(entries, "mergedimage.png");
+                        if (miIdx >= 0) {
+                            auto pngData = zipExtractFile(fdata.data(), fdata.size(), entries[miIdx]);
+                            int lw = 0, lh = 0, lch = 0;
+                            unsigned char* rgba = stbi_load_from_memory(pngData.data(), (int)pngData.size(), &lw, &lh, &lch, 4);
+                            if (rgba) {
+                                ctx.loadFromRGBA(rgba, lw, lh, path);
+                                stbi_image_free(rgba);
+                            }
+                        }
+                    }
+                    ctx.activeLayerIdx = (int)ctx.layers.size() > 1 ? 1 : 0;
+                    ctx.markDirty();
+                    dbgPrint("[editor] loaded ora: %s %dx%d %zu layers\n", path.c_str(), canvasW, canvasH, ctx.layers.size());
+                    clearHistory();
+                    pushHistorySnapshot();
+                    return true;
+                }
+            }
+            // ora解析失败, 回退到普通解码
+        }
+    }
+
     int maxDim = 2048;
     PixelData pd = decodeFileDownsampled(path, maxDim);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {

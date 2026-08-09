@@ -18,6 +18,10 @@
 #include <cstring>
 #include <filesystem>
 #include <cstdlib>
+#include <fstream>
+
+// zip_reader — 最小ZIP读取 (OpenRaster .ora 格式)
+#include "zip_reader.h"
 
 namespace fs = std::filesystem;
 
@@ -1067,6 +1071,30 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
         if (r.pixels) {
             return applyMaxDim(std::move(r), maxDim);
         }
+    }
+    // OpenRaster (.ora): ZIP包, 提取 mergedimage.png 解码
+    if (ext == ".ora") {
+        auto fdata_ora = readFileBytes(path);
+        if (fdata_ora.empty()) return result;
+        auto entries = zipReadEntries(fdata_ora.data(), fdata_ora.size());
+        int idx = zipFindFile(entries, "mergedimage.png");
+        if (idx < 0) { // 尝试带路径前缀
+            for (size_t i = 0; i < entries.size(); i++) {
+                if (entries[i].name.find("mergedimage.png") != std::string::npos) { idx = (int)i; break; }
+            }
+        }
+        if (idx < 0) return result;
+        auto pngBuf = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[idx]);
+        if (pngBuf.empty()) return result;
+        int w2 = 0, h2 = 0, ch2 = 0;
+        unsigned char* rgba = stbi_load_from_memory(pngBuf.data(), (int)pngBuf.size(), &w2, &h2, &ch2, 4);
+        if (!rgba) return result;
+        auto pd = std::make_shared<std::vector<uint8_t>>(rgba, rgba + (size_t)w2 * h2 * 4);
+        stbi_image_free(rgba);
+        result.pixels = pd;
+        result.w = w2; result.h = h2;
+        result.origW = w2; result.origH = h2;
+        return applyMaxDim(std::move(result), maxDim);
     }
 #ifdef _WIN32
     if (ext == ".tiff" || ext == ".tif") {
