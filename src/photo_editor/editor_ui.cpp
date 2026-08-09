@@ -1579,6 +1579,10 @@ static void handleCanvasInteraction(){
             if(win->Size.x<2||win->Size.y<2)continue;
             // 跳过隐藏窗口
             if(win->Hidden)continue;
+            // 跳过全屏宿主窗口(##fcc覆盖整个屏幕, 不应阻挡画布交互)
+            if(win->Flags & ImGuiWindowFlags_NoBackground)continue;
+            if(strcmp(win->Name,"##fcc")==0)continue;
+            if(strcmp(win->Name,"##EdSaveDlgHost")==0)continue;
             ImVec2 wMin=win->Pos, wMax={win->Pos.x+win->Size.x,win->Pos.y+win->Size.y};
             if(mx>=wMin.x&&mx<=wMax.x&&my>=wMin.y&&my<=wMax.y){inBlockedPanel=true;break;}
         }
