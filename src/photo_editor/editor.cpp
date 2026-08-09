@@ -969,6 +969,10 @@ bool ensureEditorInitialized() {
                         if (xPos != std::string::npos) offX = std::atoi(layerTag.c_str() + xPos + 3);
                         auto yPos = layerTag.find("y=\"");
                         if (yPos != std::string::npos) offY = std::atoi(layerTag.c_str() + yPos + 3);
+                        // 提取fcc_type (mask/curve/normal)
+                        bool isMaskLayer = false, isCurveLayer = false;
+                        if (layerTag.find("fcc_type=\"mask\"") != std::string::npos) isMaskLayer = true;
+                        if (layerTag.find("fcc_type=\"curve\"") != std::string::npos) isCurveLayer = true;
                         // 从ZIP提取PNG并解码
                         if (!src.empty()) {
                             int fi = zipFindFile(entries, src);
@@ -979,15 +983,66 @@ bool ensureEditorInitialized() {
                                     unsigned char* rgba = stbi_load_from_memory(pngData.data(), (int)pngData.size(), &lw, &lh, &lch, 4);
                                     if (rgba && lw > 0 && lh > 0) {
                                         auto l = std::make_unique<Layer>(lname, canvasW, canvasH);
-                                        std::memcpy(l->pixels.data(), rgba, (size_t)std::min(lw*lh*4, canvasW*canvasH*4));
-                                        // 如果图层尺寸与画布不同, 居中放置
-                                        if (lw != canvasW || lh != canvasH) {
-                                            l->pixels.assign((size_t)canvasW * canvasH * 4, 0);
-                                            for (int y = 0; y < std::min(lh, canvasH); y++)
-                                                std::memcpy(l->pixels.data() + (size_t)(y + offY) * canvasW * 4 + (size_t)offX * 4,
-                                                            rgba + (size_t)y * lw * 4, (size_t)std::min(lw, canvasW - offX) * 4);
+                                        if (isMaskLayer || isCurveLayer) {
+                                            // mask/curve图层: 从R通道恢复eraseMask
+                                            l->isMaskLayer = isMaskLayer;
+                                            l->isCurveLayer = isCurveLayer;
+                                            l->initEraseMask();
+                                            for (int y = 0; y < std::min(lh, canvasH); y++) {
+                                                for (int x = 0; x < std::min(lw, canvasW); x++) {
+                                                    int srcIdx = y * lw + x;
+                                                    int dstIdx = (y + offY) * canvasW + (x + offX);
+                                                    if (dstIdx >= 0 && dstIdx < canvasW * canvasH)
+                                                        l->eraseMask[dstIdx] = rgba[srcIdx * 4]; // R通道=mask值
+                                                }
+                                            }
+                                            l->maskTexDirty = true;
+                                            l->invalidateMaskDirtyRect();
+                                        } else {
+                                            // 普通图层: RGBA像素
+                                            if (lw == canvasW && lh == canvasH) {
+                                                std::memcpy(l->pixels.data(), rgba, (size_t)lw*lh*4);
+                                            } else {
+                                                l->pixels.assign((size_t)canvasW * canvasH * 4, 0);
+                                                for (int y = 0; y < std::min(lh, canvasH); y++)
+                                                    std::memcpy(l->pixels.data() + (size_t)(y + offY) * canvasW * 4 + (size_t)offX * 4,
+                                                                rgba + (size_t)y * lw * 4, (size_t)std::min(lw, canvasW - offX) * 4);
+                                            }
                                         }
                                         stbi_image_free(rgba);
+                                        // 恢复curve锚点
+                                        if (isCurveLayer) {
+                                            auto curvesAttr = layerTag.find("fcc_curves=\"");
+                                            if (curvesAttr != std::string::npos) {
+                                                auto curvesEnd = layerTag.find('"', curvesAttr + 13);
+                                                std::string curvesStr = layerTag.substr(curvesAttr + 13, curvesEnd - curvesAttr - 13);
+                                                // 格式: x1,y1;x2,y2;...|x3,y3;x4,y4;...
+                                                size_t cpos = 0;
+                                                while (cpos < curvesStr.size()) {
+                                                    auto pipePos = curvesStr.find('|', cpos);
+                                                    std::string oneCurve = (pipePos == std::string::npos) ?
+                                                        curvesStr.substr(cpos) : curvesStr.substr(cpos, pipePos - cpos);
+                                                    std::vector<Layer::CurvePt> pts;
+                                                    size_t ppos = 0;
+                                                    while (ppos < oneCurve.size()) {
+                                                        auto semiPos = oneCurve.find(';', ppos);
+                                                        std::string ptStr = (semiPos == std::string::npos) ?
+                                                            oneCurve.substr(ppos) : oneCurve.substr(ppos, semiPos - ppos);
+                                                        auto commaPos = ptStr.find(',');
+                                                        if (commaPos != std::string::npos) {
+                                                            float px = (float)std::atof(ptStr.c_str());
+                                                            float py = (float)std::atof(ptStr.c_str() + commaPos + 1);
+                                                            pts.push_back({px, py});
+                                                        }
+                                                        if (semiPos == std::string::npos) break;
+                                                        ppos = semiPos + 1;
+                                                    }
+                                                    if (pts.size() >= 3) l->curveAnchors.push_back(std::move(pts));
+                                                    if (pipePos == std::string::npos) break;
+                                                    cpos = pipePos + 1;
+                                                }
+                                            }
+                                        }
                                         l->opacity = opacity;
                                         l->visible = visible;
                                         l->offsetX = (float)offX;
@@ -1091,13 +1146,46 @@ static bool editorSaveOpenRaster(const std::string& path) {
         Layer* l = ctx.layers[i].get();
         if (!l) continue;
         int outLen = 0;
-        unsigned char* pngData = stbi_write_png_to_mem(l->pixels.data(), l->w*4, l->w, l->h, 4, &outLen);
+        unsigned char* pngData = nullptr;
+        // mask/curve图层: pixels全0, 实际数据在eraseMask中
+        // 保存eraseMask为RGBA PNG (R=mask值, G=0, B=0, A=255)
+        if ((l->isMaskLayer || l->isCurveLayer) && l->hasEraseMask()) {
+            std::vector<uint8_t> maskRGBA((size_t)l->w * l->h * 4, 0);
+            for (size_t mi = 0; mi < (size_t)l->w * l->h; mi++) {
+                maskRGBA[mi*4+0] = l->eraseMask[mi];
+                maskRGBA[mi*4+1] = 0;
+                maskRGBA[mi*4+2] = 0;
+                maskRGBA[mi*4+3] = 255;
+            }
+            pngData = stbi_write_png_to_mem(maskRGBA.data(), l->w*4, l->w, l->h, 4, &outLen);
+        } else {
+            pngData = stbi_write_png_to_mem(l->pixels.data(), l->w*4, l->w, l->h, 4, &outLen);
+        }
         if (!pngData) continue;
         std::string layerFile = "data/layer" + std::to_string(i) + ".png";
         { ZipEntry e; e.name=layerFile; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
         free(pngData);
-        stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + l->name + "\"";
+        // 在stack.xml中标记图层类型
+        std::string layerName = l->name;
+        std::string layerType = "normal";
+        if (l->isMaskLayer) layerType = "mask";
+        else if (l->isCurveLayer) layerType = "curve";
+        stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + layerName + "\"";
+        stackXml += " fcc_type=\"" + layerType + "\"";
         if (!l->visible) stackXml += " visibility=\"hidden\"";
+        // curve图层的锚点数据
+        if (l->isCurveLayer && !l->curveAnchors.empty()) {
+            stackXml += " fcc_curves=\"";
+            for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
+                for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
+                    char cb[64];
+                    snprintf(cb,sizeof(cb),"%s%.6f,%.6f", (ci>0||ai>0)?";":"", l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
+                    stackXml += cb;
+                }
+                if (ci + 1 < l->curveAnchors.size()) stackXml += "|"; // 曲线间分隔
+            }
+            stackXml += "\"";
+        }
         char buf[128];
         snprintf(buf,sizeof(buf)," opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n", l->opacity,(int)l->offsetX,(int)l->offsetY);
         stackXml += buf;
