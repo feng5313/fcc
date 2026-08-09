@@ -27,8 +27,8 @@ struct Snapshot {
         float scaleX=1.f,scaleY=1.f;
         bool isMaskLayer=false;
         bool isCurveLayer=false;
-        // curve图层锚点
-        std::vector<CurveSnap::Anchor> curveAnchors;
+        // curve图层锚点: 每个子vector = 一条独立曲线
+        std::vector<std::vector<CurveSnap::Anchor>> curveAnchors;
     };
     std::vector<LayerSnap> layers;
     int activeLayerIdx=0, canvasW=0, canvasH=0;

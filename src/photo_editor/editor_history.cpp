@@ -55,7 +55,11 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.scaleX=layer->scaleX; ls.scaleY=layer->scaleY;
         ls.isMaskLayer=layer->isMaskLayer;
         ls.isCurveLayer=layer->isCurveLayer;
-        for(auto&a:layer->curveAnchors)ls.curveAnchors.push_back({a.x,a.y});
+        for(const auto&curve:layer->curveAnchors){
+            std::vector<CurveSnap::Anchor> anchors;
+            for(const auto&a:curve)anchors.push_back({a.x,a.y});
+            ls.curveAnchors.push_back(std::move(anchors));
+        }
         snap.layers.push_back(std::move(ls));
     }
     snap.hasSelection=ctx.selection.hasSelection();
@@ -87,7 +91,11 @@ static void restoreLayers(EditorContext& ctx, const Snapshot& snap) {
         l->scaleX=ls.scaleX; l->scaleY=ls.scaleY;
         l->isMaskLayer=ls.isMaskLayer;
         l->isCurveLayer=ls.isCurveLayer;
-        for(auto&a:ls.curveAnchors)l->curveAnchors.push_back({a.x,a.y});
+        for(const auto&curve:ls.curveAnchors){
+            std::vector<Layer::CurvePt> anchors;
+            for(const auto&a:curve)anchors.push_back({a.x,a.y});
+            l->curveAnchors.push_back(std::move(anchors));
+        }
         l->texDirty=true;
         ctx.layers.push_back(std::move(l));
     }

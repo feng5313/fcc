@@ -1284,10 +1284,22 @@ static void renderRightPanel(){
         // 可见性按钮点击 (检测在InvisibleButton的click中, 但位于可见性区域则切换可见性而非选中)
         if(rowClick&&visHover){
             layer->visible=!layer->visible;ctx.markDirty();
-            // curve图层可见性切换: 同步控制overlay曲线显示
+            // curve图层可见性切换: 重建overlay曲线列表
+            // handleCanvasInteraction每帧处理曲线同步, 但overlay曲线需要立即更新
             if(layer->isCurveLayer){
-                // curve图层可见性: 控制该图层的选区是否生效
-                // overlay显示由是否有任何可见curve图层决定(每帧处理)
+                // 重建overlay曲线: 仅包含可见curve图层的曲线
+                auto&editorCurves=g_overlay.currentCurves();
+                editorCurves.clear();
+                for(auto&lyr:ctx.layers){
+                    if(!lyr||!lyr->isCurveLayer||!lyr->visible)continue;
+                    for(const auto&curvePts:lyr->curveAnchors){
+                        if(curvePts.size()<3)continue;
+                        BezierCurve bc;
+                        for(const auto&pt:curvePts)bc.anchors.push_back({pt.x,pt.y});
+                        editorCurves.push_back(std::move(bc));
+                    }
+                }
+                g_overlay.resetInteraction();
             }
         }
 
@@ -1533,15 +1545,20 @@ static void handleCanvasInteraction(){
         return;
     }
 
+    // 检测鼠标是否在任何有焦点的ImGui窗口内(编辑器面板/选择器/对话框等)
+    // 非画布交互窗口都应阻止鼠标消息透传给画布
     bool inBlockedPanel = inPanel(s_leftPanel)||inPanel(s_rightPanel);
-    // 颜色选择器也算阻塞区域
-    if(s_fgPickerOpen||s_bgPickerOpen){
+    // 遍历所有活跃的ImGui窗口, 检测鼠标是否在其中
+    {
         ImGuiContext*g=ImGui::GetCurrentContext();
         for(ImGuiWindow*win:g->Windows){
-            if(win->WasActive&&win->Name&&strstr(win->Name,"选择器")){
-                ImVec2 wMin=win->Pos, wMax={win->Pos.x+win->Size.x,win->Pos.y+win->Size.y};
-                if(mx>=wMin.x&&mx<=wMax.x&&my>=wMin.y&&my<=wMax.y){inBlockedPanel=true;break;}
-            }
+            if(!win->WasActive)continue;
+            // 跳过无尺寸的宿主窗口(如保存对话框的宿主)
+            if(win->Size.x<2||win->Size.y<2)continue;
+            // 跳过隐藏窗口
+            if(win->Hidden)continue;
+            ImVec2 wMin=win->Pos, wMax={win->Pos.x+win->Size.x,win->Pos.y+win->Size.y};
+            if(mx>=wMin.x&&mx<=wMax.x&&my>=wMin.y&&my<=wMax.y){inBlockedPanel=true;break;}
         }
     }
     // 面板内释放: 清除所有拖拽状态, 不提交历史快照
@@ -1576,9 +1593,9 @@ static void handleCanvasInteraction(){
         // s_dragActive/s_dragTool 已移到文件作用域, 在inPanel检查前也能重置
         bool mouseLDown=ImGui::IsMouseDown(ImGuiMouseButton_Left);
         bool mouseLClick=ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-        if(mouseLClick&&onImage&&!s_dragActive){s_dragActive=true;s_dragTool=ctx.currentTool;}
+        if(mouseLClick&&onImage&&!s_dragActive&&!inBlockedPanel){s_dragActive=true;s_dragTool=ctx.currentTool;}
         // mouseLRel0已在函数开头处理过s_dragActive=false
-        bool dragTrack=s_dragActive&&!inPanel(s_leftPanel)&&!inPanel(s_rightPanel);
+        bool dragTrack=s_dragActive&&!inBlockedPanel;
         lDown=mouseLDown&&(onImage||dragTrack);
         lClick=mouseLClick&&onImage;
         lRel=mouseLRel0;
@@ -1592,89 +1609,143 @@ static void handleCanvasInteraction(){
     int ix=(int)cx,iy=(int)cy;
 
     // 编辑器曲线关联: overlay曲线 ↔ curve图层
-    // 每条overlay曲线对应一个独立的curve图层(和画笔图层一样)
-    // curve图层拥有自己的锚点数据, 从锚点生成mask
+    // 一个curve图层可包含多条曲线(union), overlay曲线按所有可见curve图层的顺序展开
+    // curve图层拥有自己的锚点数据(curveAnchors: vector<vector<CurvePt>>), 从锚点生成mask(并集)
     {
-        static int s_lastCurveCount=0;
+        static int s_lastTotalCurves=0; // 上一帧所有可见curve图层中的总曲线数
+        
+        // 统计当前curve图层
+        std::vector<Layer*> curveLayers;
+        for(auto&lyr:ctx.layers){
+            if(lyr&&lyr->isCurveLayer)curveLayers.push_back(lyr.get());
+        }
+        
+        // overlay显示 = 有任何可见curve图层 (或无curve图层时允许新建)
+        bool anyVis=false;
+        for(auto*cl:curveLayers) if(cl->visible){anyVis=true;break;}
+        // 无curve图层时保持overlay可见, 允许右键绘制新曲线
+        g_overlay.visible=anyVis||curveLayers.empty();
+        
+        // 计算所有可见curve图层中的总曲线数
+        int visCurveTotal=0;
+        for(auto*cl:curveLayers){
+            if(cl->visible)visCurveTotal+=(int)cl->curveAnchors.size();
+        }
+        
         int curCount=(int)g_overlay.currentCurves().size();
         auto&curves=g_overlay.currentCurves();
-
-        // undo/redo恢复后: 跳过一帧的curve-layer sync, 仅更新s_lastCurveCount
-        // 防止undo后的曲线数量变化被误判为用户新增/删除曲线从而污染历史栈
+        
+        // undo/redo恢复后: 跳过一帧的curve-layer sync, 仅更新计数
         if(isHistoryJustRestored()){
-            s_lastCurveCount=curCount;
+            s_lastTotalCurves=visCurveTotal;
         }
-        // 曲线数量增加: 为新增曲线创建新curve图层(保存锚点)
-        else if(curCount>s_lastCurveCount&&!g_overlay.isDrawing){
+        // 曲线增加: overlay中新增了曲线 → 创建新curve图层(每条overlay曲线→一个新图层)
+        else if(curCount>s_lastTotalCurves&&!g_overlay.isDrawing){
             int savedIdx=ctx.activeLayerIdx;
-            for(int ci=s_lastCurveCount;ci<curCount;ci++){
+            for(int ci=s_lastTotalCurves;ci<curCount;ci++){
                 if(curves[ci].anchors.size()<3)continue;
                 Layer* nL=ctx.addLayer(std::string(_("线框"))+std::to_string(ci+1));
                 nL->isCurveLayer=true;
                 nL->initEraseMask();
-                // 保存锚点到图层
+                // 保存锚点到图层: 单条曲线
                 nL->curveAnchors.clear();
+                std::vector<Layer::CurvePt> singleCurve;
                 for(const auto&a:curves[ci].anchors){
-                    nL->curveAnchors.push_back({a.x,a.y});
+                    singleCurve.push_back({a.x,a.y});
                 }
+                nL->curveAnchors.push_back(std::move(singleCurve));
             }
             ctx.activeLayerIdx=savedIdx;
             // 尝试自动合并不重叠的curve图层
             ctx.autoMergeNonOverlapping();
             // 新曲线创建后记录到统一历史
             pushHistorySnapshot();
-        }
-
-        // 曲线数量减少: 删除末尾多余的curve图层
-        if(curCount<s_lastCurveCount){
-            // 统计当前curve图层数量, 删除多余的(从末尾)
-            std::vector<int> curveIndices;
-            for(int li=1;li<(int)ctx.layers.size();li++){
-                if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer)curveIndices.push_back(li);
-            }
-            while((int)curveIndices.size()>curCount&&!curveIndices.empty()){
-                int idx=curveIndices.back();
-                ctx.layers.erase(ctx.layers.begin()+idx);
-                if(ctx.activeLayerIdx>=idx)ctx.activeLayerIdx--;
-                curveIndices.pop_back();
-            }
-            ctx.markDirty();
-        }
-
-        // 每帧: 同步overlay曲线到对应curve图层(锚点+mask), 处理编辑
-        if(curCount>0&&!g_overlay.isDrawing){
-            std::vector<Layer*> curveLayers;
+            // 更新统计
+            curveLayers.clear();
             for(auto&lyr:ctx.layers){
                 if(lyr&&lyr->isCurveLayer)curveLayers.push_back(lyr.get());
             }
-            // overlay显示 = 有任何可见curve图层
-            bool anyVis=false;
-            for(auto*cl:curveLayers) if(cl->visible){anyVis=true;break;}
-            g_overlay.visible=anyVis;
-
-            // 按顺序同步overlay曲线→curve图层
-            for(int ci2=0;ci2<(int)curveLayers.size()&&ci2<curCount;ci2++){
-                Layer*cl=curveLayers[ci2];
-                const auto&curve=curves[ci2];
-                if(curve.anchors.size()<3)continue;
-                // 检测锚点是否变化(用户拖拽编辑了控制点)
-                bool changed=(int)cl->curveAnchors.size()!=(int)curve.anchors.size();
-                if(!changed){
-                    for(int ai=0;ai<(int)curve.anchors.size();ai++){
-                        if(std::abs(cl->curveAnchors[ai].x-curve.anchors[ai].x)>0.0001f||
-                           std::abs(cl->curveAnchors[ai].y-curve.anchors[ai].y)>0.0001f){
-                            changed=true;break;
-                        }
+            visCurveTotal=0;
+            for(auto*cl:curveLayers){
+                if(cl->visible)visCurveTotal+=(int)cl->curveAnchors.size();
+            }
+        }
+        
+        // 曲线数量减少(overlay删除了曲线): 删除对应数量的curve图层
+        // 策略: 从最顶部的curve图层开始删除, 直到总数匹配
+        if(curCount<s_lastTotalCurves&&!isHistoryJustRestored()){
+            int toRemove=s_lastTotalCurves-curCount;
+            for(int ri=(int)ctx.layers.size()-1;ri>=1&&toRemove>0;ri--){
+                if(ctx.layers[ri]&&ctx.layers[ri]->isCurveLayer){
+                    // 删除此层的曲线: 如果只有一条曲线, 删图层; 否则删最后一条曲线
+                    if(ctx.layers[ri]->curveAnchors.size()<=1){
+                        bool wasVisible=ctx.layers[ri]->visible;
+                        ctx.layers.erase(ctx.layers.begin()+ri);
+                        if(ctx.activeLayerIdx>=ri)ctx.activeLayerIdx--;
+                        if(wasVisible)toRemove--;
+                    } else {
+                        ctx.layers[ri]->curveAnchors.pop_back();
+                        if(ctx.layers[ri]->visible)toRemove--;
                     }
                 }
-                // 更新锚点
-                if(changed){
-                    cl->curveAnchors.clear();
-                    for(const auto&a:curve.anchors)cl->curveAnchors.push_back({a.x,a.y});
+            }
+            ctx.markDirty();
+            // 更新统计
+            curveLayers.clear();
+            for(auto&lyr:ctx.layers){
+                if(lyr&&lyr->isCurveLayer)curveLayers.push_back(lyr.get());
+            }
+            visCurveTotal=0;
+            for(auto*cl:curveLayers){
+                if(cl->visible)visCurveTotal+=(int)cl->curveAnchors.size();
+            }
+        }
+
+        // 每帧: 从可见curve图层重建overlay曲线, 生成mask, 重建选区
+        // overlay曲线 = 所有可见curve图层中所有曲线按顺序展开
+        if(!g_overlay.isDrawing){
+            // 1. 从overlay曲线同步到curve图层(检测用户拖拽锚点编辑)
+            // overlay曲线与图层曲线的映射: 按可见图层顺序展开
+            int overlayIdx=0;
+            for(auto*cl:curveLayers){
+                if(!cl->visible)continue;
+                for(int ci=0;ci<(int)cl->curveAnchors.size()&&overlayIdx<curCount;ci++,overlayIdx++){
+                    const auto&overlayCurve=curves[overlayIdx];
+                    auto&layerCurve=cl->curveAnchors[ci];
+                    if(overlayCurve.anchors.size()<3)continue;
+                    // 检测锚点变化
+                    bool changed=(int)layerCurve.size()!=(int)overlayCurve.anchors.size();
+                    if(!changed){
+                        for(int ai=0;ai<(int)overlayCurve.anchors.size();ai++){
+                            if(std::abs(layerCurve[ai].x-overlayCurve.anchors[ai].x)>0.0001f||
+                               std::abs(layerCurve[ai].y-overlayCurve.anchors[ai].y)>0.0001f){
+                                changed=true;break;
+                            }
+                        }
+                    }
+                    if(changed){
+                        layerCurve.clear();
+                        for(const auto&a:overlayCurve.anchors)layerCurve.push_back({a.x,a.y});
+                    }
                 }
-                // 可见时从锚点重新生成mask
-                if(cl->visible&&cl->eraseMask.size()==(size_t)ctx.canvasW*ctx.canvasH){
-                    std::vector<ImVec2> sampled=sampleClosedCurve(curve.anchors,8);
+            }
+            
+            // 2. 从curve图层锚点重新生成mask (并集: 同一图层内所有曲线取OR)
+            for(auto*cl:curveLayers){
+                if(!cl->visible)continue;
+                if(cl->eraseMask.size()!=(size_t)ctx.canvasW*ctx.canvasH){
+                    cl->initEraseMask();
+                }
+                // 先清零mask
+                std::fill(cl->eraseMask.begin(),cl->eraseMask.end(),0);
+                // 对每条曲线生成mask并取并集
+                for(const auto&curvePts:cl->curveAnchors){
+                    if(curvePts.size()<3)continue;
+                    // 构建ImVec2锚点用于sampleClosedCurve
+                    std::vector<ImVec2> anchors;
+                    anchors.reserve(curvePts.size());
+                    for(const auto&pt:curvePts)anchors.push_back({pt.x,pt.y});
+                    std::vector<ImVec2> sampled=sampleClosedCurve(anchors,8);
                     std::vector<float> flat;
                     flat.reserve(sampled.size()*2);
                     for(const auto&pt:sampled){
@@ -1684,15 +1755,16 @@ static void handleCanvasInteraction(){
                     Selection tmp;
                     selectLasso(tmp,ctx.canvasW,ctx.canvasH,flat,ctx.selectionFeather);
                     if(tmp.hasSelection()){
-                        memcpy(cl->eraseMask.data(),tmp.mask.data(),tmp.mask.size());
-                    } else {
-                        std::fill(cl->eraseMask.begin(),cl->eraseMask.end(),0);
+                        // 并集: 取最大值
+                        for(size_t si=0;si<(size_t)ctx.canvasW*ctx.canvasH;si++){
+                            cl->eraseMask[si]=(uint8_t)std::max(cl->eraseMask[si],tmp.mask[si]);
+                        }
                     }
-                    cl->texDirty=true;
                 }
+                cl->texDirty=true;
             }
 
-            // 重建编辑选区 = 所有可见curve图层的mask合集
+            // 3. 重建编辑选区 = 所有可见curve图层的mask并集
             ctx.selection.reset(ctx.canvasW,ctx.canvasH);
             bool anySel=false;
             for(auto*cl:curveLayers){
@@ -1703,11 +1775,12 @@ static void handleCanvasInteraction(){
                 }
             }
             ctx.selection.isEmpty=!anySel;
-        } else if(curCount==0) {
-            if(ctx.selection.hasSelection())ctx.selection.clear();
-            g_overlay.visible=true;
         }
-        s_lastCurveCount=curCount;
+        
+        if(curCount==0&&curveLayers.empty()){
+            if(ctx.selection.hasSelection())ctx.selection.clear();
+        }
+        s_lastTotalCurves=visCurveTotal;
     }
 
     // Ctrl+右键 = 矩形选区 (编辑器自己的功能)

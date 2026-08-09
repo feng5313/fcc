@@ -223,6 +223,7 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->blendMode = blendMode; c->offsetX = offsetX; c->offsetY = offsetY;
     c->rotation = rotation; c->scaleX = scaleX; c->scaleY = scaleY;
     c->isMaskLayer = isMaskLayer; c->isCurveLayer = isCurveLayer;
+    c->curveAnchors = curveAnchors;
     return c;
 }
 
@@ -444,39 +445,97 @@ void EditorContext::mergeVisible() {
     markDirty();
 }
 
+// 辅助: 合并两个mask图层 (eraseMask取最大值=并集)
+static void mergeMaskLayers(Layer* dst, const Layer* src){
+    if(!dst||!src)return;
+    if(!dst->hasEraseMask())dst->initEraseMask();
+    if(!src->hasEraseMask())return;
+    int ox=(int)src->offsetX-(int)dst->offsetX, oy=(int)src->offsetY-(int)dst->offsetY;
+    int sx=std::max(0,-ox), ex=std::min(src->w, dst->w-ox);
+    int sy=std::max(0,-oy), ey=std::min(src->h, dst->h-oy);
+    for(int y=sy;y<ey;y++){
+        for(int x=sx;x<ex;x++){
+            int di=(y+oy)*dst->w+(x+ox);
+            int si=y*src->w+x;
+            dst->eraseMask[di]=(uint8_t)std::max(dst->eraseMask[di],src->eraseMask[si]);
+        }
+    }
+    dst->texDirty=true;
+}
+
+// 辅助: 合并两个curve图层 (eraseMask取最大值 + 合并所有曲线锚点)
+static void mergeCurveLayers(Layer* dst, const Layer* src){
+    if(!dst||!src)return;
+    mergeMaskLayers(dst,src); // curve图层的mask也合并
+    // 合并所有曲线锚点 (每条曲线作为独立子vector)
+    for(const auto&curve:src->curveAnchors)dst->curveAnchors.push_back(curve);
+}
+
 void EditorContext::mergeAllExceptBase() {
     if (layers.size() <= 2) return;
-    // 只合并相邻的同类普通图层, mask层和curve层保持原位不动
-    // 原因: mask层擦除的是原图(0号层)+下方图层的显示效果, 不能和画笔层合并
+    // 合并相邻的同类图层: 普通层+普通层, mask层+mask层, curve层+curve层
+    // 不同类型之间不能合并(打断连续合并)
     std::vector<std::unique_ptr<Layer>> result;
     result.push_back(std::move(layers[0])); // 0号背景层
 
-    // 收集1号以上的图层, 按顺序处理
-    // 连续的普通图层 → 合并; mask/curve层 → 原样插入(打断合并)
+    // 分类标签: 0=普通, 1=mask, 2=curve
+    auto layerType=[](const Layer*l)->int{
+        if(!l)return -1;
+        if(l->isCurveLayer)return 2;
+        if(l->isMaskLayer)return 1;
+        return 0;
+    };
+
     std::vector<std::unique_ptr<Layer>> pendingMerge;
+    int pendingType=-1; // 当前待合并组的类型
+
     auto flushMerge=[&](){
         if(pendingMerge.empty())return;
         if(pendingMerge.size()==1){
             result.push_back(std::move(pendingMerge[0]));
         } else {
-            std::vector<uint8_t> buf((size_t)canvasW*canvasH*4,0);
-            compositeLayers(pendingMerge,canvasW,canvasH,buf.data());
-            auto l=std::make_unique<Layer>(_("合并"),canvasW,canvasH);
-            std::memcpy(l->pixels.data(),buf.data(),buf.size());
-            l->texDirty=true;
-            result.push_back(std::move(l));
+            if(pendingType==0){
+                // 普通图层: 像素合成
+                std::vector<uint8_t> buf((size_t)canvasW*canvasH*4,0);
+                compositeLayers(pendingMerge,canvasW,canvasH,buf.data());
+                auto l=std::make_unique<Layer>(_("合并"),canvasW,canvasH);
+                std::memcpy(l->pixels.data(),buf.data(),buf.size());
+                l->texDirty=true;
+                result.push_back(std::move(l));
+            } else if(pendingType==1){
+                // mask图层: eraseMask并集合并
+                auto l=std::make_unique<Layer>(_("橡皮擦合并"),canvasW,canvasH);
+                l->isMaskLayer=true;
+                l->initEraseMask();
+                for(auto&ml:pendingMerge){
+                    mergeMaskLayers(l.get(),ml.get());
+                }
+                l->texDirty=true;
+                result.push_back(std::move(l));
+            } else if(pendingType==2){
+                // curve图层: mask并集 + 锚点合并
+                auto l=std::make_unique<Layer>(_("线框合并"),canvasW,canvasH);
+                l->isCurveLayer=true;
+                l->initEraseMask();
+                for(auto&cl:pendingMerge){
+                    mergeCurveLayers(l.get(),cl.get());
+                }
+                l->texDirty=true;
+                result.push_back(std::move(l));
+            }
         }
         pendingMerge.clear();
+        pendingType=-1;
     };
 
     for(size_t i=1;i<layers.size();i++){
         if(!layers[i])continue;
-        if(layers[i]->isMaskLayer||layers[i]->isCurveLayer){
-            flushMerge(); // 遇到mask/curve, 打断连续合并
-            result.push_back(std::move(layers[i]));
-        } else {
-            pendingMerge.push_back(std::move(layers[i]));
+        int t=layerType(layers[i].get());
+        if(t!=pendingType){
+            flushMerge(); // 类型变化, 打断连续合并
+            pendingType=t;
         }
+        pendingMerge.push_back(std::move(layers[i]));
     }
     flushMerge();
 
@@ -505,9 +564,9 @@ void EditorContext::mergeDown(int idx) {
                 bot->eraseMask[di] = (uint8_t)std::max(bot->eraseMask[di], top->eraseMask[si]);
             }
         }
-        // curve图层: 合并锚点
+        // curve图层: 合并所有曲线锚点
         if(top->isCurveLayer){
-            for(const auto&a:top->curveAnchors)bot->curveAnchors.push_back(a);
+            for(const auto&curve:top->curveAnchors)bot->curveAnchors.push_back(curve);
         }
     } else {
         // 普通图层合并: 像素blend

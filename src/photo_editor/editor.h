@@ -91,7 +91,9 @@ struct Layer {
     bool isCurveLayer = false;     // 贝塞尔曲线图层: 可见时作为有效mask
     // curve图层自有锚点(0-1归一化坐标), 不依赖overlay系统
     struct CurvePt{float x,y;};
-    std::vector<CurvePt> curveAnchors;
+    // 每个子vector = 一条独立贝塞尔曲线的锚点
+    // 同一图层可包含多条曲线, mask为所有曲线的并集
+    std::vector<std::vector<CurvePt>> curveAnchors;
 
     Layer() = default;
     Layer(const std::string& n, int width, int height);
