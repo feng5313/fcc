@@ -985,8 +985,7 @@ bool ensureEditorInitialized() {
                                     if (rgba && lw > 0 && lh > 0) {
                                         auto l = std::make_unique<Layer>(lname, canvasW, canvasH);
                                         if (isMaskLayer || isCurveLayer) {
-                                            // mask/curve图层: 从灰度PNG恢复eraseMask
-                                            // (stbi_load req_comp=4 自动展开灰度为RGBA, R通道=mask值)
+                                            // mask/curve图层: RGBA PNG中 A通道=eraseMask值
                                             l->isMaskLayer = isMaskLayer;
                                             l->isCurveLayer = isCurveLayer;
                                             l->initEraseMask();
@@ -995,7 +994,7 @@ bool ensureEditorInitialized() {
                                                     int srcIdx = y * lw + x;
                                                     int dstIdx = (y + offY) * canvasW + (x + offX);
                                                     if (dstIdx >= 0 && dstIdx < canvasW * canvasH)
-                                                        l->eraseMask[dstIdx] = rgba[srcIdx * 4]; // R通道=mask值
+                                                        l->eraseMask[dstIdx] = rgba[srcIdx * 4 + 3]; // A通道=mask值
                                                 }
                                             }
                                             l->maskTexDirty = true;
@@ -1152,10 +1151,18 @@ static bool editorSaveOpenRaster(const std::string& path) {
         if (!l) continue;
         int outLen = 0;
         unsigned char* pngData = nullptr;
-        // mask/curve图层: pixels全0, 实际数据在eraseMask中
-        // 保存eraseMask为灰度PNG (n=1), 体积仅RGBA的1/4
+        // mask/curve图层: 将eraseMask转为RGBA (R=0,G=0,B=0,A=eraseMask值)
+        // 用RGBA而非灰度: 解码时stbi_load(4通道)直接得到正确的alpha=擦除强度
         if ((l->isMaskLayer || l->isCurveLayer) && l->hasEraseMask()) {
-            pngData = stbi_write_png_to_mem(l->eraseMask.data(), l->w, l->w, l->h, 1, &outLen);
+            static thread_local std::vector<uint8_t> maskRGBA;
+            maskRGBA.resize((size_t)l->w * l->h * 4);
+            for (size_t mi = 0; mi < (size_t)l->w * l->h; mi++) {
+                maskRGBA[mi*4+0] = 0;
+                maskRGBA[mi*4+1] = 0;
+                maskRGBA[mi*4+2] = 0;
+                maskRGBA[mi*4+3] = l->eraseMask[mi];
+            }
+            pngData = stbi_write_png_to_mem(maskRGBA.data(), l->w*4, l->w, l->h, 4, &outLen);
         } else {
             pngData = stbi_write_png_to_mem(l->pixels.data(), l->w*4, l->w, l->h, 4, &outLen);
         }
