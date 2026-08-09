@@ -1073,6 +1073,7 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
         }
     }
     // OpenRaster (.ora): ZIP包, 提取 mergedimage.png 解码
+    // fcc自身保存的ora不含mergedimage.png(省空间), 需从stack.xml合成图层
     if (ext == ".ora") {
         auto fdata_ora = readFileBytes(path);
         if (fdata_ora.empty()) return result;
@@ -1083,18 +1084,107 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                 if (entries[i].name.find("mergedimage.png") != std::string::npos) { idx = (int)i; break; }
             }
         }
-        if (idx < 0) return result;
-        auto pngBuf = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[idx]);
-        if (pngBuf.empty()) return result;
-        int w2 = 0, h2 = 0, ch2 = 0;
-        unsigned char* rgba = stbi_load_from_memory(pngBuf.data(), (int)pngBuf.size(), &w2, &h2, &ch2, 4);
-        if (!rgba) return result;
-        auto pd = std::make_shared<std::vector<uint8_t>>(rgba, rgba + (size_t)w2 * h2 * 4);
-        stbi_image_free(rgba);
-        result.pixels = pd;
-        result.w = w2; result.h = h2;
-        result.origW = w2; result.origH = h2;
-        return applyMaxDim(std::move(result), maxDim);
+        if (idx >= 0) {
+            // 有mergedimage.png, 直接解码
+            auto pngBuf = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[idx]);
+            if (!pngBuf.empty()) {
+                int w2 = 0, h2 = 0, ch2 = 0;
+                unsigned char* rgba = stbi_load_from_memory(pngBuf.data(), (int)pngBuf.size(), &w2, &h2, &ch2, 4);
+                if (rgba) {
+                    auto pd = std::make_shared<std::vector<uint8_t>>(rgba, rgba + (size_t)w2 * h2 * 4);
+                    stbi_image_free(rgba);
+                    result.pixels = pd;
+                    result.w = w2; result.h = h2;
+                    result.origW = w2; result.origH = h2;
+                    return applyMaxDim(std::move(result), maxDim);
+                }
+            }
+        }
+        // 没有mergedimage.png, 从stack.xml解析图层并合成
+        int sIdx = zipFindFile(entries, "stack.xml");
+        if (sIdx >= 0) {
+            auto xmlData = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[sIdx]);
+            std::string stackXml(xmlData.begin(), xmlData.end());
+            // 解析画布尺寸
+            int canvasW = 0, canvasH = 0;
+            {
+                auto pos = stackXml.find("w=\"");
+                if (pos != std::string::npos) canvasW = std::atoi(stackXml.c_str() + pos + 3);
+                pos = stackXml.find("h=\"");
+                if (pos != std::string::npos) canvasH = std::atoi(stackXml.c_str() + pos + 3);
+            }
+            if (canvasW > 0 && canvasH > 0) {
+                // 第一遍: 收集所有可见的normal图层 (跳过mask/curve, 它们是编辑器专用数据)
+                std::vector<uint8_t> composited((size_t)canvasW * canvasH * 4, 0);
+                size_t searchPos = 0;
+                while (true) {
+                    auto layerPos = stackXml.find("<layer", searchPos);
+                    if (layerPos == std::string::npos) break;
+                    auto layerEnd = stackXml.find("/>", layerPos);
+                    if (layerEnd == std::string::npos) break;
+                    std::string layerTag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
+                    searchPos = layerEnd + 2;
+                    // 跳过mask/curve图层 (fcc编辑器专用, 不是可显示图层)
+                    if (layerTag.find("fcc_type=\"mask\"") != std::string::npos) continue;
+                    if (layerTag.find("fcc_type=\"curve\"") != std::string::npos) continue;
+                    // 提取src
+                    std::string src;
+                    auto srcPos = layerTag.find("src=\"");
+                    if (srcPos != std::string::npos) {
+                        auto srcEnd = layerTag.find('"', srcPos + 5);
+                        src = layerTag.substr(srcPos + 5, srcEnd - srcPos - 5);
+                    }
+                    // 提取opacity
+                    float opacity = 1.f;
+                    auto opPos = layerTag.find("opacity=\"");
+                    if (opPos != std::string::npos) opacity = (float)std::atof(layerTag.c_str() + opPos + 9);
+                    // 提取visibility
+                    bool visible = true;
+                    if (layerTag.find("visibility=\"hidden\"") != std::string::npos) visible = false;
+                    // 提取x,y offset
+                    int offX = 0, offY = 0;
+                    auto xPos = layerTag.find("x=\"");
+                    if (xPos != std::string::npos) offX = std::atoi(layerTag.c_str() + xPos + 3);
+                    auto yPos = layerTag.find("y=\"");
+                    if (yPos != std::string::npos) offY = std::atoi(layerTag.c_str() + yPos + 3);
+                    if (!visible || src.empty()) continue;
+                    int fi = zipFindFile(entries, src);
+                    if (fi < 0) continue;
+                    auto pngBuf = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[fi]);
+                    if (pngBuf.empty()) continue;
+                    int lw = 0, lh = 0, lch = 0;
+                    unsigned char* rgba = stbi_load_from_memory(pngBuf.data(), (int)pngBuf.size(), &lw, &lh, &lch, 4);
+                    if (!rgba || lw <= 0 || lh <= 0) { if (rgba) stbi_image_free(rgba); continue; }
+                    // 非预乘Alpha合成 (与editor.cpp compositeLayers一致)
+                    for (int y = 0; y < lh && y + offY < canvasH; y++) {
+                        if (y + offY < 0) continue;
+                        for (int x = 0; x < lw && x + offX < canvasW; x++) {
+                            if (x + offX < 0) continue;
+                            int si = (y * lw + x) * 4;
+                            int di = ((y + offY) * canvasW + (x + offX)) * 4;
+                            float sa = (rgba[si+3] / 255.f) * opacity;
+                            if (sa <= 0.f) continue;
+                            float da = composited[di+3] / 255.f;
+                            float outA = sa + da * (1.f - sa);
+                            if (outA < 1e-6f) continue;
+                            float invOutA = 1.f / outA;
+                            for (int c = 0; c < 3; c++) {
+                                float s = rgba[si+c] / 255.f;
+                                float d = composited[di+c] / 255.f;
+                                composited[di+c] = (uint8_t)std::clamp((s*sa + d*da*(1.f-sa)) * invOutA * 255.f, 0.f, 255.f);
+                            }
+                            composited[di+3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
+                        }
+                    }
+                    stbi_image_free(rgba);
+                }
+                result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(composited));
+                result.w = canvasW; result.h = canvasH;
+                result.origW = canvasW; result.origH = canvasH;
+                return applyMaxDim(std::move(result), maxDim);
+            }
+        }
+        return result;
     }
 #ifdef _WIN32
     if (ext == ".tiff" || ext == ".tif") {

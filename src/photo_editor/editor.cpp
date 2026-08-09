@@ -985,7 +985,8 @@ bool ensureEditorInitialized() {
                                     if (rgba && lw > 0 && lh > 0) {
                                         auto l = std::make_unique<Layer>(lname, canvasW, canvasH);
                                         if (isMaskLayer || isCurveLayer) {
-                                            // mask/curve图层: 从R通道恢复eraseMask
+                                            // mask/curve图层: 从灰度PNG恢复eraseMask
+                                            // (stbi_load req_comp=4 自动展开灰度为RGBA, R通道=mask值)
                                             l->isMaskLayer = isMaskLayer;
                                             l->isCurveLayer = isCurveLayer;
                                             l->initEraseMask();
@@ -1138,6 +1139,8 @@ bool editorConsumesInput() { return g_ctx.active; }
 static bool editorSaveOpenRaster(const std::string& path) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0) return false;
+    // 设置最大PNG压缩级别
+    stbi_write_png_compression_level = 9;
     std::vector<ZipEntry> entries;
     // mimetype (必须第一个)
     { std::string mt = "image/openraster"; ZipEntry e; e.name="mimetype"; e.data.assign(mt.begin(),mt.end()); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
@@ -1150,16 +1153,9 @@ static bool editorSaveOpenRaster(const std::string& path) {
         int outLen = 0;
         unsigned char* pngData = nullptr;
         // mask/curve图层: pixels全0, 实际数据在eraseMask中
-        // 保存eraseMask为RGBA PNG (R=mask值, G=0, B=0, A=255)
+        // 保存eraseMask为灰度PNG (n=1), 体积仅RGBA的1/4
         if ((l->isMaskLayer || l->isCurveLayer) && l->hasEraseMask()) {
-            std::vector<uint8_t> maskRGBA((size_t)l->w * l->h * 4, 0);
-            for (size_t mi = 0; mi < (size_t)l->w * l->h; mi++) {
-                maskRGBA[mi*4+0] = l->eraseMask[mi];
-                maskRGBA[mi*4+1] = 0;
-                maskRGBA[mi*4+2] = 0;
-                maskRGBA[mi*4+3] = 255;
-            }
-            pngData = stbi_write_png_to_mem(maskRGBA.data(), l->w*4, l->w, l->h, 4, &outLen);
+            pngData = stbi_write_png_to_mem(l->eraseMask.data(), l->w, l->w, l->h, 1, &outLen);
         } else {
             pngData = stbi_write_png_to_mem(l->pixels.data(), l->w*4, l->w, l->h, 4, &outLen);
         }
@@ -1194,14 +1190,12 @@ static bool editorSaveOpenRaster(const std::string& path) {
     }
     stackXml += "  </stack>\n</image>\n";
     { ZipEntry e; e.name="stack.xml"; e.data.assign(stackXml.begin(),stackXml.end()); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
-    // mergedimage.png
-    { std::vector<uint8_t> merged((size_t)ctx.canvasW*ctx.canvasH*4,0); compositeLayers(ctx.layers,ctx.canvasW,ctx.canvasH,merged.data());
-      int outLen=0; unsigned char* pngData=stbi_write_png_to_mem(merged.data(),ctx.canvasW*4,ctx.canvasW,ctx.canvasH,4,&outLen);
-      if(pngData){ ZipEntry e; e.name="mergedimage.png"; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); free(pngData);} }
-    // thumbnail
+    // 合成全画布图像 (复用于缩略图, 不再单独保存mergedimage.png以减小体积)
+    std::vector<uint8_t> merged((size_t)ctx.canvasW*ctx.canvasH*4, 0);
+    compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, merged.data());
+    // thumbnail (从merged缩放, 复用已合成数据)
     { int tw=ctx.canvasW,th=ctx.canvasH; if(tw>256||th>256){float s=256.f/std::max(tw,th);tw=(int)(tw*s);th=(int)(th*s);}
-      std::vector<uint8_t> thumb((size_t)tw*th*4,0),merged((size_t)ctx.canvasW*ctx.canvasH*4,0);
-      compositeLayers(ctx.layers,ctx.canvasW,ctx.canvasH,merged.data());
+      std::vector<uint8_t> thumb((size_t)tw*th*4,0);
       for(int y=0;y<th;y++){int sy=y*ctx.canvasH/th;for(int x=0;x<tw;x++){int sx=x*ctx.canvasW/tw;memcpy(thumb.data()+(y*tw+x)*4,merged.data()+(sy*ctx.canvasW+sx)*4,4);}}
       int outLen=0; unsigned char* pngData=stbi_write_png_to_mem(thumb.data(),tw*4,tw,th,4,&outLen);
       if(pngData){ ZipEntry e; e.name="Thumbnails/thumbnail.png"; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); free(pngData);} }
