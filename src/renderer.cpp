@@ -181,11 +181,17 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             if (cw > 0 && ch > 0) {
                 // 获取一个有效纹理用于棋盘格渲染
                 if (editor::editorCanGPURender()) {
-                    // GPU模式: 用第一个可见图层的纹理
+                    // GPU模式: 用第一个可见图层的有效纹理
                     for (auto& l : editor::editorCtx().layers) {
-                        if (l && l->visible && l->texHandle) {
-                            tex = (render::TexHandle)l->texHandle;
-                            break;
+                        if (l && l->visible) {
+                            if (l->isMaskLayer && l->maskTexHandle) {
+                                tex = (render::TexHandle)l->maskTexHandle;
+                                break;
+                            }
+                            if (!l->isMaskLayer && l->texHandle) {
+                                tex = (render::TexHandle)l->texHandle;
+                                break;
+                            }
                         }
                     }
                 } else {

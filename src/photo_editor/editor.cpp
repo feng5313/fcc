@@ -179,41 +179,73 @@ Layer::Layer(const std::string& n, int width, int height)
 
 void Layer::uploadTexture() {
     if (!render::g_backend) return;
-    // 如果有eraseMask, 先将mask应用到临时缓冲区再上传
-    if(hasEraseMask() && eraseMask.size()==(size_t)w*h){
-        // 创建临时缓冲区应用mask
-        static thread_local std::vector<uint8_t> tmpPixels;
-        tmpPixels = pixels;
-        for(size_t i=0;i<(size_t)w*h;i++){
-            if(eraseMask[i]>0){
-                float factor=1.f-eraseMask[i]/255.f;
-                tmpPixels[i*4+3]=(uint8_t)std::clamp((float)tmpPixels[i*4+3]*factor,0.f,255.f);
+    // mask/curve图层: 不上传像素纹理到GPU, 它们在GPU渲染时用mask纹理+erase blend
+    // (mask图层的pixels是全0, 只有eraseMask有意义)
+    if (isMaskLayer || isCurveLayer) {
+        if (maskTexDirty) uploadMaskTexture();
+        texDirty = false;
+        return;
+    }
+    // 普通图层: 优先使用脏矩形局部上传, 无脏矩形则全量上传
+    if (texHandle) {
+        if (dirtyRectValid) {
+            // 局部更新: 只上传脏矩形区域
+            int subW = dirtyMaxX - dirtyMinX + 1;
+            int subH = dirtyMaxY - dirtyMinY + 1;
+            if (subW > 0 && subH > 0) {
+                static thread_local std::vector<uint8_t> subBuf;
+                subBuf.resize((size_t)subW * subH * 4);
+                for (int y = 0; y < subH; y++) {
+                    const uint8_t* src = pixels.data() + (size_t)(y + dirtyMinY) * w * 4 + (size_t)dirtyMinX * 4;
+                    memcpy(subBuf.data() + (size_t)y * subW * 4, src, (size_t)subW * 4);
+                }
+                render::g_backend->updateTextureSubData(texHandle, subBuf.data(),
+                    dirtyMinX, dirtyMinY, subW, subH);
             }
-        }
-        if (texHandle) {
-            render::g_backend->updateTextureData(texHandle, tmpPixels.data(), w, h);
-        } else {
-            texHandle = render::g_backend->createStreamingTexture(w, h);
-            if (texHandle)
-                render::g_backend->updateTextureData(texHandle, tmpPixels.data(), w, h);
+            dirtyRectValid = false;
+        } else if (texDirty) {
+            // 无脏矩形但标记为dirty (颜色调整/滤镜等全量修改): 全量上传
+            render::g_backend->updateTextureData(texHandle, pixels.data(), w, h);
         }
     } else {
-        if (texHandle) {
+        texHandle = render::g_backend->createStagingTexture(w, h);
+        if (texHandle)
             render::g_backend->updateTextureData(texHandle, pixels.data(), w, h);
-        } else {
-            texHandle = render::g_backend->createStreamingTexture(w, h);
-            if (texHandle)
-                render::g_backend->updateTextureData(texHandle, pixels.data(), w, h);
-        }
+        dirtyRectValid = false;
     }
     texDirty = false;
+}
+
+void Layer::uploadMaskTexture() {
+    if (!render::g_backend || !hasEraseMask()) return;
+    // mask纹理: 将eraseMask转换为RGBA (R=0,G=0,B=0, A=eraseMask值)
+    // GPU渲染时用erase blend: dst *= (1 - srcAlpha) = dst *= (1 - eraseMask/255)
+    if (!maskTexHandle) {
+        maskTexHandle = render::g_backend->createStagingTexture(w, h);
+    }
+    if (maskTexHandle) {
+        static thread_local std::vector<uint8_t> maskRGBA;
+        maskRGBA.resize((size_t)w * h * 4);
+        for (size_t i = 0; i < (size_t)w * h; i++) {
+            maskRGBA[i*4+0] = 0;
+            maskRGBA[i*4+1] = 0;
+            maskRGBA[i*4+2] = 0;
+            maskRGBA[i*4+3] = eraseMask[i]; // alpha = erase strength
+        }
+        render::g_backend->updateTextureData(maskTexHandle, maskRGBA.data(), w, h);
+    }
+    maskTexDirty = false;
 }
 
 void Layer::releaseTexture() {
     if (texHandle && render::g_backend)
         render::g_backend->destroyTexture(texHandle);
     texHandle = 0;
+    if (maskTexHandle && render::g_backend)
+        render::g_backend->destroyTexture(maskTexHandle);
+    maskTexHandle = 0;
     texDirty = true;
+    maskTexDirty = true;
 }
 
 std::unique_ptr<Layer> Layer::clone() const {
@@ -225,6 +257,8 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->rotation = rotation; c->scaleX = scaleX; c->scaleY = scaleY;
     c->isMaskLayer = isMaskLayer; c->isCurveLayer = isCurveLayer;
     c->curveAnchors = curveAnchors;
+    c->texDirty = true; c->maskTexDirty = hasEraseMask();
+    c->dirtyRectValid = false;
     return c;
 }
 
@@ -462,6 +496,7 @@ static void mergeMaskLayers(Layer* dst, const Layer* src){
         }
     }
     dst->texDirty=true;
+    dst->maskTexDirty=true;
 }
 
 // 辅助: 合并两个curve图层 (eraseMask取最大值 + 合并所有曲线锚点)
@@ -579,6 +614,7 @@ void EditorContext::mergeDown(int idx) {
         }
     }
     bot->texDirty = true;
+    if (bot->isMaskLayer || bot->isCurveLayer) bot->maskTexDirty = true;
     layers.erase(layers.begin() + idx);
     if (activeLayerIdx >= idx) activeLayerIdx = idx - 1;
     markDirty();
@@ -965,8 +1001,8 @@ bool editorCanGPURender() {
     auto& ctx = g_ctx;
     for (auto& l : ctx.layers) {
         if (!l) continue;
-        // mask/curve图层需要CPU合成
-        if (l->isMaskLayer || l->isCurveLayer) return false;
+        // curve图层仍需CPU合成 (曲线几何→mask的生成在CPU)
+        if (l->isCurveLayer) return false;
         // 有变换(offset/rotation/scale)的图层需要CPU合成
         if (std::abs(l->offsetX) > 0.01f || std::abs(l->offsetY) > 0.01f) return false;
         if (std::abs(l->rotation) > 0.01f) return false;
@@ -979,9 +1015,12 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     auto& ctx = g_ctx;
     if (!render::g_backend || g_mesh == render::INVALID_MESH) return false;
     if (ctx.canvasW <= 0 || ctx.canvasH <= 0) return false;
-    if (!editorCanGPURender()) return false; // mask/curve图层需要CPU合成
+    if (!editorCanGPURender()) return false;
 
     auto& v = g_viewer;
+
+    // 0. 重置混合模式为Normal (防止上一帧遗留的erase状态)
+    render::g_backend->setBlendMode(0);
 
     // 1. 确保所有可见图层的纹理是最新的(仅上传dirty图层)
     for (auto& l : ctx.layers) {
@@ -998,10 +1037,21 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     for (size_t i = 0; i < ctx.layers.size(); i++) {
         auto& l = ctx.layers[i];
         if (!l || !l->visible || l->opacity <= 0.f) continue;
-        if (!l->texHandle) continue;
 
-        render::g_backend->renderMesh(g_mesh, (render::TexHandle)l->texHandle,
-                                       mvp, l->opacity, 0, 0, 0);
+        if (l->isMaskLayer) {
+            // mask图层: GPU擦除渲染
+            // mask纹理包含eraseMask值作为alpha, 用erase blend mode让GPU执行 dst *= (1-srcAlpha)
+            if (!l->maskTexHandle) continue;
+            render::g_backend->setBlendMode(1); // Erase mode
+            render::g_backend->renderMesh(g_mesh, (render::TexHandle)l->maskTexHandle,
+                                           mvp, l->opacity, 0, 0, 0);
+            render::g_backend->setBlendMode(0); // Restore normal
+        } else {
+            // 普通图层: 正常alpha混合
+            if (!l->texHandle) continue;
+            render::g_backend->renderMesh(g_mesh, (render::TexHandle)l->texHandle,
+                                           mvp, l->opacity, 0, 0, 0);
+        }
     }
 
     return true;

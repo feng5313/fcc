@@ -97,6 +97,7 @@ static void restoreLayers(EditorContext& ctx, const Snapshot& snap) {
             l->curveAnchors.push_back(std::move(anchors));
         }
         l->texDirty=true;
+        if(l->hasEraseMask()) l->maskTexDirty=true;
         ctx.layers.push_back(std::move(l));
     }
     if (snap.hasSelection) {

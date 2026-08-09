@@ -79,8 +79,13 @@ struct Layer {
     int w = 0, h = 0;
     std::vector<uint8_t> pixels;   // RGBA8
     std::vector<uint8_t> eraseMask; // 擦除mask (255=已擦除, 0=未擦除)
-    uint32_t texHandle = 0;        // render::TexHandle
+    uint32_t texHandle = 0;        // render::TexHandle (像素纹理)
+    uint32_t maskTexHandle = 0;    // render::TexHandle (eraseMask纹理, GPU擦除用)
     bool texDirty = true;
+    bool maskTexDirty = false;
+    // 脏矩形: 标记pixels中已修改的区域, 避免全量纹理上传
+    bool dirtyRectValid = false;
+    int dirtyMinX = 0, dirtyMinY = 0, dirtyMaxX = 0, dirtyMaxY = 0;
     bool visible = true;
     float opacity = 1.0f;
     int blendMode = BlendNormal;
@@ -105,7 +110,27 @@ struct Layer {
     void initEraseMask() { if(w>0&&h>0) eraseMask.assign((size_t)w*h, 0); }
     bool hasEraseMask() const { return !eraseMask.empty(); }
 
+    // 标记脏矩形: 扩展当前脏矩形以包含给定区域
+    void markDirtyRect(int x0, int y0, int x1, int y1) {
+        x0 = std::max(0, std::min(x0, w-1));
+        y0 = std::max(0, std::min(y0, h-1));
+        x1 = std::max(0, std::min(x1, w-1));
+        y1 = std::max(0, std::min(y1, h-1));
+        if (x0 > x1 || y0 > y1) return;
+        if (!dirtyRectValid) {
+            dirtyMinX = x0; dirtyMinY = y0; dirtyMaxX = x1; dirtyMaxY = y1;
+            dirtyRectValid = true;
+        } else {
+            dirtyMinX = std::min(dirtyMinX, x0);
+            dirtyMinY = std::min(dirtyMinY, y0);
+            dirtyMaxX = std::max(dirtyMaxX, x1);
+            dirtyMaxY = std::max(dirtyMaxY, y1);
+        }
+    }
+    void invalidateDirtyRect() { dirtyRectValid = false; }
+
     void uploadTexture();
+    void uploadMaskTexture();
     void releaseTexture();
     std::unique_ptr<Layer> clone() const;
 };

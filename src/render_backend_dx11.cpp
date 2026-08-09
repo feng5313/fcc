@@ -101,6 +101,19 @@ public:
         bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         g_dx11.device->CreateBlendState(&bd, &m_blendState);
 
+        // 橡皮擦混合: dst *= (1 - srcAlpha), src贡献为0
+        // SrcBlend=ZERO, DestBlend=INV_SRC_ALPHA → dst = 0*src + dst*(1-srcA)
+        D3D11_BLEND_DESC ebd = {};
+        ebd.RenderTarget[0].BlendEnable = TRUE;
+        ebd.RenderTarget[0].SrcBlend = D3D11_BLEND_ZERO;
+        ebd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        ebd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        ebd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+        ebd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        ebd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        ebd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        g_dx11.device->CreateBlendState(&ebd, &m_eraseBlendState);
+
         D3D11_SAMPLER_DESC sd = {};
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -124,7 +137,7 @@ public:
         SAFE_RELEASE(m_vs); SAFE_RELEASE(m_ps);
         SAFE_RELEASE(m_inputLayout); SAFE_RELEASE(m_inputLayoutDyn);
         SAFE_RELEASE(m_vsBlob);
-        SAFE_RELEASE(m_blendState); SAFE_RELEASE(m_samplerState); SAFE_RELEASE(m_rasterizerState);
+        SAFE_RELEASE(m_blendState); SAFE_RELEASE(m_eraseBlendState); SAFE_RELEASE(m_samplerState); SAFE_RELEASE(m_rasterizerState);
         SAFE_RELEASE(m_cbufVS); SAFE_RELEASE(m_cbufPS);
         if (m_deformCB) { m_deformCB->Release(); m_deformCB = nullptr; }
     }
@@ -135,6 +148,8 @@ public:
     void setForceOpaque(bool v) override { m_forceOpaque = v ? 1.0f : 0.0f; }
     void setTileMode(bool v) override { m_tileMode = v; }
     void setCheckerMode(bool v, float sx, float sy) override { m_checkerMode = v ? 1.0f : 0.0f; m_checkerScaleX = sx; m_checkerScaleY = sy; }
+    void setBlendMode(int mode) override { m_blendMode = mode; }
+    int getBlendMode() override { return m_blendMode; }
 
     TexHandle createTexture(const uint8_t* rgba, int w, int h) override {
         if (!rgba || w <= 0 || h <= 0) return INVALID_TEX;
@@ -168,6 +183,27 @@ public:
         svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
         if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) { e.tex->Release(); return INVALID_TEX; }
         e.w = w; e.h = h; e.dynamic = true;
+        uint32_t id = g_nextTexId++;
+        g_dx11Textures[id] = e;
+        return (TexHandle)id;
+    }
+    TexHandle createStagingTexture(int w, int h) override {
+        // 创建DEFAULT纹理, 支持UpdateSubresource(box)局部更新
+        // 用于编辑器图层: 避免DYNAMIC纹理DISCARD导致的全量重写
+        if (w <= 0 || h <= 0) return INVALID_TEX;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        // 初始内容全0
+        std::vector<uint8_t> zeros((size_t)w * h * 4, 0);
+        D3D11_SUBRESOURCE_DATA srd = {}; srd.pSysMem = zeros.data(); srd.SysMemPitch = w * 4;
+        DX11Tex e;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, &srd, &e.tex))) return INVALID_TEX;
+        D3D11_SHADER_RESOURCE_VIEW_DESC svd = {};
+        svd.Format = td.Format; svd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; svd.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(e.tex, &svd, &e.srv))) { e.tex->Release(); return INVALID_TEX; }
+        e.w = w; e.h = h; e.dynamic = false;
         uint32_t id = g_nextTexId++;
         g_dx11Textures[id] = e;
         return (TexHandle)id;
@@ -218,6 +254,31 @@ public:
             g_dx11.device->CreateShaderResourceView(it->second.tex, &svd, &it->second.srv);
             it->second.w = w; it->second.h = h;
         }
+    }
+    void updateTextureSubData(TexHandle id, const uint8_t* rgba,
+                              int offsetX, int offsetY, int subW, int subH) override {
+        auto it = g_dx11Textures.find(id);
+        if (it == g_dx11Textures.end() || !it->second.tex) return;
+        auto& entry = it->second;
+        if (offsetX < 0 || offsetY < 0 || subW <= 0 || subH <= 0) return;
+        if (offsetX + subW > entry.w || offsetY + subH > entry.h) return;
+        // 动态纹理: Map(WRITE_NO_OVERWRITE) + partial copy
+        // 注意: DYNAMIC纹理不支持Map_NO_OVERWRITE, 用DISCARD会丢弃整张, 因此仍全量Map+局部写
+        if (entry.dynamic) {
+            D3D11_MAPPED_SUBRESOURCE mp = {};
+            if (SUCCEEDED(g_dx11.context->Map(entry.tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+                for (int row = 0; row < subH; row++)
+                    memcpy((uint8_t*)mp.pData + (size_t)(row + offsetY) * mp.RowPitch + (size_t)offsetX * 4,
+                           rgba + (size_t)row * subW * 4, (size_t)subW * 4);
+                g_dx11.context->Unmap(entry.tex, 0);
+            }
+            return;
+        }
+        // 静态纹理: UpdateSubresource with box (GPU driver uses staging internally)
+        D3D11_BOX box;
+        box.left = offsetX; box.top = offsetY; box.front = 0;
+        box.right = offsetX + subW; box.bottom = offsetY + subH; box.back = 1;
+        g_dx11.context->UpdateSubresource(entry.tex, 0, &box, rgba, subW * 4, 0);
     }
 
     MeshHandle createMesh() override { return buildMesh(m_cfg.meshDivisions); }
@@ -324,7 +385,9 @@ public:
 
         ctx->PSSetShaderResources(0, 1, &tit->second.srv);
         ctx->PSSetSamplers(0, 1, m_tileMode ? &m_samplerWrap : &m_samplerState);
-        ctx->OMSetBlendState(m_blendState, nullptr, 0xFFFFFFFF);
+        // 根据混合模式选择blend state
+        ID3D11BlendState* bs = (m_blendMode == 1 && m_eraseBlendState) ? m_eraseBlendState : m_blendState;
+        ctx->OMSetBlendState(bs, nullptr, 0xFFFFFFFF);
         ctx->RSSetState(m_rasterizerState);
         ctx->DrawIndexed(m.indexCount, 0, 0);
 
@@ -344,8 +407,10 @@ private:
     ID3D11VertexShader* m_vs=nullptr; ID3D11PixelShader* m_ps=nullptr;
     ID3D11InputLayout* m_inputLayout=nullptr; ID3D11InputLayout* m_inputLayoutDyn=nullptr;
     ID3DBlob* m_vsBlob=nullptr;
-    ID3D11BlendState* m_blendState=nullptr; ID3D11SamplerState* m_samplerState=nullptr;
+    ID3D11BlendState* m_blendState=nullptr; ID3D11BlendState* m_eraseBlendState=nullptr;
+    ID3D11SamplerState* m_samplerState=nullptr;
     ID3D11RasterizerState* m_rasterizerState=nullptr;
+    int m_blendMode = 0; // 0=Normal, 1=Erase
     ID3D11Buffer* m_cbufVS=nullptr; ID3D11Buffer* m_cbufPS=nullptr;
     float m_forceOpaque = 0.0f;  // shader标志：强制不透明渲染
     float m_checkerMode = 0.0f;  // shader标志：棋盘格模式

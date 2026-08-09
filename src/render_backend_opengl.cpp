@@ -171,9 +171,11 @@ public:
   void setForceOpaque(bool v) override { /* TODO: GL shader */ }
   void setTileMode(bool v) override { /* TODO: GL */ }
   void setCheckerMode(bool v, float sx, float sy) override { /* TODO: GL */ }
+  void setBlendMode(int mode) override { m_blendMode = mode; }
+  int getBlendMode() override { return m_blendMode; }
 
   TexHandle createTexture(const uint8_t *rgba, int w, int h) override {
-    if (!rgba || w <= 0 || h <= 0)
+    if (w <= 0 || h <= 0)
       return INVALID_TEX;
     GLuint glId;
     glGenTextures(1, &glId);
@@ -183,7 +185,7 @@ public:
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                 rgba);
+                 rgba ? rgba : nullptr);
     glBindTexture(GL_TEXTURE_2D, 0);
     TexInfo info{glId, w, h};
     m_textures[glId] = info;
@@ -193,6 +195,10 @@ public:
   TexHandle createStreamingTexture(int w, int h) override {
     if (w <= 0 || h <= 0) return INVALID_TEX;
     return createTexture(nullptr, w, h); // nullptr → glTexImage2D allocates only
+  }
+  TexHandle createStagingTexture(int w, int h) override {
+    if (w <= 0 || h <= 0) return INVALID_TEX;
+    return createTexture(nullptr, w, h); // GL不区分usage
   }
 
   void destroyTexture(TexHandle id) override {
@@ -233,6 +239,16 @@ public:
       it->second.w = w;
       it->second.h = h;
     }
+  }
+  void updateTextureSubData(TexHandle id, const uint8_t *rgba,
+                            int offsetX, int offsetY, int subW, int subH) override {
+    auto it = m_textures.find(id);
+    if (it == m_textures.end()) return;
+    GLuint tex = it->second.glId;
+    if (tex == 0) return;
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, offsetX, offsetY, subW, subH,
+                    GL_RGBA, GL_UNSIGNED_BYTE, rgba);
   }
 
   MeshHandle createMesh() override { return buildMesh(m_cfg.meshDivisions); }
@@ -356,10 +372,15 @@ public:
       glTexId = tit->second.glId;
 
     glEnable(GL_BLEND);
+    // 根据混合模式设置blend func
     typedef void (*BlendFuncProc)(GLenum, GLenum);
     auto blendFn = (BlendFuncProc)glfwGetProcAddress("glBlendFunc");
-    if (blendFn)
-      blendFn(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    if (m_blendMode == 1) {
+      // Erase: dst *= (1 - srcAlpha)
+      if (blendFn) blendFn(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+    } else {
+      if (blendFn) blendFn(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    }
 
     glUseProgram(m_program);
     loadUniformMatrix4fv(m_uMVP, 1, mvp);
@@ -414,6 +435,7 @@ private:
   std::unordered_map<MeshHandle, MeshInfo> m_meshes;
   std::unordered_map<MeshHandle, int> m_meshDiv; // 网格细分数
   MeshHandle m_nextMeshId = 1;
+  int m_blendMode = 0; // 0=Normal, 1=Erase
 
   // GL 函数指针（仅 VAO，不需要 FBO）
   PFNGLGENVERTEXARRAYS m_glGenVertexArrays = nullptr;

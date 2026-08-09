@@ -94,11 +94,19 @@ public:
   virtual TexHandle createTexture(const uint8_t *rgba, int w, int h) = 0;
   // 创建流式纹理（DYNAMIC usage + Map/DISCARD更新），适合频繁更新的视频帧
   virtual TexHandle createStreamingTexture(int w, int h) = 0;
+  // 创建可局部更新的纹理（DEFAULT usage, 支持updateTextureSubData的box更新）
+  // 用于编辑器图层: 初始内容为全0
+  virtual TexHandle createStagingTexture(int w, int h) = 0;
   virtual void destroyTexture(TexHandle id) = 0;
   virtual void getTextureSize(TexHandle id, int &w, int &h) = 0;
   // 更新已有纹理的像素数据（视频帧更新用，避免反复创建/销毁）
   virtual void updateTextureData(TexHandle id, const uint8_t *rgba, int w,
                                  int h) = 0;
+  // 局部更新纹理子区域（脏矩形优化: 只更新修改的像素区域）
+  // offsetX/Y = 子区域在纹理中的偏移, subW/subH = 子区域大小
+  virtual void updateTextureSubData(TexHandle id, const uint8_t *rgba,
+                                    int offsetX, int offsetY,
+                                    int subW, int subH) = 0;
 
   // ---- 网格 ----
   virtual MeshHandle createMesh() = 0;
@@ -138,6 +146,12 @@ public:
   // 棋盘格模式: 在GPU shader中直接绘制棋盘格, 不需要纹理
   // scaleX/Y = UV乘以该值后取整, 控制格子密度
   virtual void setCheckerMode(bool v, float scaleX = 64.0f, float scaleY = 64.0f) = 0;
+
+  // 混合模式: 控制renderMesh的GPU alpha blend
+  // 0=Normal(默认, premul alpha: src*1 + dst*(1-srcA))
+  // 1=EraseMultiply(橡皮擦: dst *= (1-srcA), src贡献为0)
+  virtual void setBlendMode(int mode) = 0;
+  virtual int getBlendMode() = 0;
   // 使用纹理、MVP 矩阵、alpha 渲染网格。
   // 阴影 uniform 控制 UV [0,1] 外部的柔和阴影渲染。
   virtual void renderMesh(MeshHandle mesh, TexHandle tex, const Mat4 &mvp,

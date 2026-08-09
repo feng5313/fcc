@@ -1327,7 +1327,11 @@ static void renderRightPanel(){
 
         // 缩略图
         if(layer->texDirty)layer->uploadTexture();
-        ImTextureID tid=toImTex(layer->texHandle);
+        // mask/curve图层用mask纹理显示缩略图
+        uint32_t thumbTex = layer->texHandle;
+        if(!thumbTex && (layer->isMaskLayer || layer->isCurveLayer))
+            thumbTex = layer->maskTexHandle;
+        ImTextureID tid=toImTex(thumbTex);
         bool isDark=false;
         if(i==0){
             // 缓存isDark计算, 避免每帧扫描所有像素

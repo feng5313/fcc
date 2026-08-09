@@ -117,6 +117,12 @@ void paintDot(Layer* l, float cx, float cy, float radius,
             else { uint8_t* p=row+px*4; blendOver(p,color,st); }
         }
     }
+    // 更新脏矩形
+    if (eraser) {
+        l->maskTexDirty = true;
+    } else {
+        l->markDirtyRect(minX, minY, maxX, maxY);
+    }
     l->texDirty=true;
 }
 void paintLine(Layer* l, float x0,float y0,float x1,float y1,
@@ -370,7 +376,7 @@ bool cutSelection(EditorContext& ctx, ClipboardData& out) {
             }
         }
     }
-    maskL->texDirty=true; return true;
+    maskL->texDirty=true; maskL->maskTexDirty=true; return true;
 }
 
 void pasteSelection(EditorContext& ctx, const ClipboardData& clip) {
