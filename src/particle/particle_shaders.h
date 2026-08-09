@@ -4419,12 +4419,11 @@ vec3 lightningSampleWarp(vec3 p, float tAnim, float seedN, float jag){
 }
 
 // 盒壁软衰减 — 密度必须在包围盒边缘归零, 消灭面片剪影
-// 云雾生消: 寿命比例前8%淡入、后20%淡出 (线性)
+// 云雾生消: 寿命比例前25%淡入、后25%淡出 (线性; 禁止二次Hermite把有效过渡压成一瞬)
 // age=已过寿命比例(0→1), lifeR=剩余寿命比例(1→0)
-// 注意: 淡入比例必须小(8%), 否则长寿命粒子(60s)在出生后数秒内几乎不可见
 float volCloudLifeFade(float age, float lifeR){
- float tin=clamp(age/0.08, 0.0, 1.0);
- float tout=clamp(lifeR/0.20, 0.0, 1.0);
+ float tin=clamp(age/0.25, 0.0, 1.0);
+ float tout=clamp(lifeR/0.25, 0.0, 1.0);
  return tin*tout;
 }
 float volSoftBound(vec3 p){
