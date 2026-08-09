@@ -322,8 +322,8 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
         if (!layer || !layer->visible || layer->opacity <= 0.f) continue;
         if (layer->w <= 0 || layer->h <= 0) continue;
         
-        // mask图层和curve图层: 擦除已合成内容(当前outRGBA中的所有像素 = mask下方所有图层)
-        if (layer->isMaskLayer || layer->isCurveLayer) {
+        // mask图层: 擦除已合成内容(当前outRGBA中的所有像素 = mask下方所有图层)
+        if (layer->isMaskLayer) {
             if (!layer->hasEraseMask()) continue;
             int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
             int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
@@ -348,6 +348,9 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
             }
             continue;
         }
+
+        // curve图层不参与显示合成
+        if (layer->isCurveLayer) continue;
 
         int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
         float op = layer->opacity;
@@ -1077,8 +1080,6 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     for (auto& l : ctx.layers) {
         if (!l || !l->visible) continue;
         if (l->texDirty) l->uploadTexture();
-        // curve图层和mask图层都需要mask纹理(erase blend), 确保mask纹理也上传
-        if ((l->isMaskLayer || l->isCurveLayer) && l->maskTexDirty) l->uploadMaskTexture();
     }
 
     // 2. 按序渲染每个可见图层(从底层到顶层)
@@ -1090,9 +1091,13 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         auto& l = ctx.layers[i];
         if (!l || !l->visible || l->opacity <= 0.f) continue;
 
-        // mask图层和curve图层: 都用erase blend遮蔽下方所有图层
+        // curve图层: 不参与显示渲染! 其eraseMask只用于构建selection(选区限制)
+        // 用户通过overlay看到曲线几何, 不是通过图层纹理
+        if (l->isCurveLayer) continue;
+
+        // mask图层: 用erase blend遮蔽下方所有图层
         // GPU操作: dst *= (1 - srcAlpha), 零开销
-        if (l->isMaskLayer || l->isCurveLayer) {
+        if (l->isMaskLayer) {
             if (!l->maskTexHandle) continue;
             render::g_backend->setBlendMode(1);
             render::g_backend->renderMesh(mesh, (render::TexHandle)l->maskTexHandle,
