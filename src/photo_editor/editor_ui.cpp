@@ -230,63 +230,73 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     auto P=[&](float sx,float sy)->ImVec2{return{cx+(sx-12)/12*s,cy+(sy-12)/12*s};};
     float tk=s*0.09f;
     switch(ic){
-    case EDI_Brush:{ // 画笔: 铅笔头(三角形) + 两条线(笔身), 60度斜着
-        float ux=0.5f, uy=-0.866f;    // 沿笔身方向
-        float vx=0.866f, vy=0.5f;     // 垂直笔身方向
-        float tri=s*0.18f; // 三角形长度
-        float body=s*0.42f; // 笔身长度
-        float w=s*0.10f;   // 笔身半宽
-        float totalHalf=(tri+body)*0.5f;
-        // 笔尖在-totalHalf, 笔尾在+totalHalf
-        float tipX=cx-ux*totalHalf, tipY=cy-uy*totalHalf;
-        float b1x=tipX+ux*tri+vx*w, b1y=tipY+uy*tri+vy*w;
-        float b2x=tipX+ux*tri-vx*w, b2y=tipY+uy*tri-vy*w;
-        float t1x=b1x+ux*body, t1y=b1y+uy*body;
-        float t2x=b2x+ux*body, t2y=b2y+uy*body;
-        dl->AddTriangleFilled({tipX,tipY},{b1x,b1y},{b2x,b2y},col);
-        dl->AddLine({b1x,b1y},{t1x,t1y},col,s*0.07f);
-        dl->AddLine({b2x,b2y},{t2x,t2y},col,s*0.07f);
+    case EDI_Brush:{ // 画笔图标: 铅笔头(三角形笔尖) + 两条线(笔身), 60度斜着, 充满按钮
+        // 方向: 从左下(笔尖)到右上(笔尾), 60度角
+        float half=s*0.5f;
+        float dx=0.5f, dy=-0.866f; // 60度方向(从左下到右上)
+        // 笔尖在左下
+        ImVec2 tip={cx-half*dx, cy-half*dy};  // 左下
+        float penLen=half*1.6f; // 总长充满按钮
+        float triLen=penLen*0.3f; // 三角形占30%
+        float bodyLen=penLen*0.7f; // 笔身占70%
+        float penHalfW=s*0.12f; // 笔身半宽
+        float perpX=-dy, perpY=dx; // 垂直方向
+        // 三角形底边两点
+        ImVec2 triBase1={tip.x+triLen*dx+penHalfW*perpX, tip.y+triLen*dy+penHalfW*perpY};
+        ImVec2 triBase2={tip.x+triLen*dx-penHalfW*perpX, tip.y+triLen*dy-penHalfW*perpY};
+        // 笔身顶端两点
+        ImVec2 top1={triBase1.x+bodyLen*dx, triBase1.y+bodyLen*dy};
+        ImVec2 top2={triBase2.x+bodyLen*dx, triBase2.y+bodyLen*dy};
+        // 三角形笔尖(填充)
+        dl->AddTriangleFilled(tip, triBase1, triBase2, col);
+        // 两条直线笔身
+        dl->AddLine(triBase1, top1, col, s*0.08f);
+        dl->AddLine(triBase2, top2, col, s*0.08f);
         break;}
     case EDI_Eraser:dl->AddQuadFilled(P(5,14),P(11,8),P(18,15),P(12,21),col);break;
     case EDI_Fill:dl->AddQuadFilled(P(6,10),P(18,10),P(16,20),P(8,20),col);dl->AddLine(P(18,10),P(20,7),col,tk);dl->AddCircleFilled(P(8,22),s*0.1f,col,6);break;
     case EDI_Gradient:for(int i=0;i<8;i++){float t=(float)i/8;uint8_t v=(uint8_t)(60+t*180);float xa=5.f+i*1.75f,xb=5.f+(i+1)*1.75f;dl->AddRectFilled(P(xa,6),P(xb,18),IM_COL32(v,v,v,255));}dl->AddRect(P(5,6),P(19,18),IM_COL32(40,40,50,255),0,0,tk);break;
     case EDI_Text:dl->AddLine(P(5,6),P(19,6),col,tk*1.5f);dl->AddLine(P(12,6),P(12,19),col,tk*1.5f);dl->AddLine(P(8,19),P(16,19),col,tk*1.5f);break;
-    case EDI_Picker:{ // 取色器: 圆形(橡胶头) + 两条线(管子), 60度斜着
-        float ux=-0.5f, uy=0.866f;    // 沿管子方向(从橡胶头到尖端)
-        float vx=-0.866f, vy=-0.5f;   // 垂直管子方向
-        float headR=s*0.14f;
-        float tubeLen=s*0.5f;
-        float w=s*0.05f;  // 管子半宽
-        float a=s*0.22f;  // 中心到橡胶头距离
-        // 橡胶头圆心(右上端)
-        float hx=cx-ux*a, hy=cy-uy*a;
-        dl->AddCircleFilled({hx,hy},headR,col,12);
-        // 管子从橡胶头边缘到左下尖端
-        float sx_=hx+ux*headR*0.6f, sy_=hy+uy*headR*0.6f;
-        float ex=hx+ux*tubeLen, ey=hy+uy*tubeLen;
-        dl->AddLine({sx_+vx*w,sy_+vy*w},{ex+vx*w,ey+vy*w},col,s*0.05f);
-        dl->AddLine({sx_-vx*w,sy_-vy*w},{ex-vx*w,ey-vy*w},col,s*0.05f);
+    case EDI_Picker:{ // 取色器: 圆形(橡胶头) + 两条线(细管子), 60度斜着, 充满按钮
+        float half=s*0.5f;
+        float dx=-0.5f, dy=0.866f; // 60度方向(从右上到左下)
+        float perpX=-dy, perpY=dx;
+        // 橡胶头(圆形)在右上端
+        ImVec2 head={cx+half*dx, cy+half*dy};  // 右上
+        float headR=s*0.18f;
+        dl->AddCircleFilled(head, headR, col, 12);
+        // 两条直线代表管子, 从圆形下方延伸到左下尖端
+        ImVec2 tubeStart=head; // 从圆心开始
+        float tubeLen=s*0.75f;
+        float tubeHalfW=s*0.05f;
+        ImVec2 t1s={tubeStart.x-tubeLen*dx+tubeHalfW*perpX, tubeStart.y-tubeLen*dy+tubeHalfW*perpY};
+        ImVec2 t1e={tubeStart.x+tubeHalfW*perpX, tubeStart.y+tubeHalfW*perpY};
+        ImVec2 t2s={tubeStart.x-tubeLen*dx-tubeHalfW*perpX, tubeStart.y-tubeLen*dy-tubeHalfW*perpY};
+        ImVec2 t2e={tubeStart.x-tubeHalfW*perpX, tubeStart.y-tubeHalfW*perpY};
+        dl->AddLine(t1s, t1e, col, s*0.06f);
+        dl->AddLine(t2s, t2e, col, s*0.06f);
         break;}
     case EDI_SelRect:{float x0=cx-s*0.6f,x1=cx+s*0.6f,y0=cy-s*0.55f,y1=cy+s*0.55f,d=s*0.16f;for(float p=x0;p<x1;p+=d*2){float e=std::min(p+d,x1);dl->AddLine({p,y0},{e,y0},col,tk);dl->AddLine({p,y1},{e,y1},col,tk);}for(float p=y0;p<y1;p+=d*2){float e=std::min(p+d,y1);dl->AddLine({x0,p},{x0,e},col,tk);dl->AddLine({x1,p},{x1,e},col,tk);}break;}
     case EDI_SelEllipse:{for(int i=0;i<24;i+=2){float a0=i*2.f*3.14159265f/24,a1=(i+1)*2.f*3.14159265f/24;dl->AddLine({cx+cosf(a0)*s*0.6f,cy+sinf(a0)*s*0.5f},{cx+cosf(a1)*s*0.6f,cy+sinf(a1)*s*0.5f},col,tk);}break;}
     case EDI_SelLasso:{dl->PathClear();for(int i=0;i<=20;i++){float t=(float)i/20,a=t*2.f*3.14159265f,r=s*(0.5f+0.08f*sinf(a*3));dl->PathLineTo({cx+cosf(a)*r*0.9f,cy+sinf(a)*r*0.6f-s*0.05f});}dl->PathStroke(col,ImDrawFlags_Closed,tk);break;}
-    case EDI_SelMagic:{ // 魔术棒: 5角星(发光端) + 棒子60度反斜
-        float ux=-0.5f, uy=0.866f;   // 沿棒子方向(星形→手柄)
-        float a=s*0.22f;  // 中心到星形距离
-        float sr=s*0.16f; // 星形外半径
-        float stx=cx-ux*a, sty=cy-uy*a;
+    case EDI_SelMagic:{ // 魔术棒: 星形(发光端) + 直线棒子, 棒子对齐星形中心, 60度斜着
+        float half=s*0.5f;
+        // 星形在上半部, 棒子从星形中心向下延伸
+        float starCx=cx, starCy=cy-half*0.4f;
+        float sr=s*0.3f; // 星形外半径
+        // 画5角星
         dl->PathClear();
         for(int i=0;i<10;i++){
             float ang=i*3.14159265f/5-3.14159265f/2;
-            float r2=(i%2==0)?sr:sr*0.42f;
-            dl->PathLineTo({stx+cosf(ang)*r2, sty+sinf(ang)*r2});
+            float r2=(i%2==0)?sr:sr*0.4f;
+            dl->PathLineTo({starCx+cosf(ang)*r2, starCy+sinf(ang)*r2});
         }
         dl->PathFillConvex(col);
-        // 棒子: 从星形中心沿ux,uy方向延伸
-        float stickLen=s*0.45f;
-        float sx2=stx+ux*sr*0.5f, sy2=sty+uy*sr*0.5f;
-        float ex2=stx+ux*stickLen, ey2=sty+uy*stickLen;
-        dl->AddLine({sx2,sy2},{ex2,ey2},col,s*0.07f);
+        // 棒子: 从星形中心垂直向下, 完全对齐
+        float stickLen=s*0.65f;
+        ImVec2 stickStart={starCx, starCy+sr*0.3f};
+        ImVec2 stickEnd={starCx, stickStart.y+stickLen};
+        dl->AddLine(stickStart, stickEnd, col, s*0.09f);
         break;}
     case EDI_Move:{ // 四向箭头: 上下左右都有箭头头
         float a=s*0.5f,ah=s*0.15f,lw=s*0.1f;
@@ -433,7 +443,7 @@ static bool toolBtn(Tool tool,EdIcon icon,const char* tip){
     ImDrawList*dl=w->DrawList;
     if(sel)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(80,140,220,220),4.f);
     else if(hov)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(60,60,70,200),4.f);
-    drawIcon(dl,icon,bb.GetCenter(),btnSz*0.8f,sel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+    drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,sel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
     if(hov)ImGui::SetTooltip("%s",tip);
     if(click)ctx.currentTool=tool;ImGui::PopID();return click;
 }
@@ -449,7 +459,7 @@ static bool iconBtn(EdIcon icon,const char* tip,float size=24.f,bool active=fals
     if(active)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(80,140,220,200),3.f);
     else if(hov)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(60,60,70,180),3.f);
     ImU32 col=customCol?customCol:(active?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
-    drawIcon(dl,icon,bb.GetCenter(),size*0.8f,col);
+    drawIcon(dl,icon,bb.GetCenter(),size*0.72f,col);
     if(hov)ImGui::SetTooltip("%s",tip);
     return click;
 }
@@ -1112,7 +1122,7 @@ static void renderRightPanel(){
         EdIcon visIcon=layer->visible?EDI_Visible:EDI_Hidden;
         ImU32 visCol=visHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255);
         if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,IM_COL32(60,60,70,180),3.f);
-        drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.8f,visCol);
+        drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
         if(visHover)ImGui::SetTooltip("%s",_("可见性"));
         // 可见性按钮点击 (检测在InvisibleButton的click中, 但位于可见性区域则切换可见性而非选中)
         if(rowClick&&visHover){
