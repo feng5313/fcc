@@ -1518,6 +1518,21 @@ static void handleCanvasInteraction(){
 
     // 鼠标释放: 无论在面板内还是画布上释放, 都必须清除拖拽追踪状态
     bool mouseLRel0=ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+
+    // ★ 关键修复: 当ImGui正在拖动窗口(面板)时, 完全跳过画布交互
+    // 防止面板拖动(MouseDelta改offset)和Hand拖动(绝对delta改offset)同时执行导致位置混乱
+    // 注意: MovingWindow检测比inBlockedPanel更可靠, 因为面板位置是上一帧的, 
+    // 而MovingWindow反映当前帧的真实拖动状态
+    if(GImGui->MovingWindow!=nullptr){
+        if(mouseLRel0){
+            s_dragActive=false;
+            s_paint.painting=false;
+            s_sel.sel=false;
+            s_grad.drag=false;
+        }
+        return;
+    }
+
     bool inBlockedPanel = inPanel(s_leftPanel)||inPanel(s_rightPanel);
     // 颜色选择器也算阻塞区域
     if(s_fgPickerOpen||s_bgPickerOpen){
