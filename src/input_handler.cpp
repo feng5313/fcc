@@ -1161,6 +1161,11 @@ static void processKeyboard(double curTime) {
       }
       // exit: 退出程序（若本键已关闭弹窗，则跳过退出）
       if (action == "exit") {
+        // 编辑器激活时: Q/exit键改为退出编辑器(带保存提示), 不退出程序
+        if (editor::isEditorActive()) {
+          if (!editor::requestExitEditor()) editor::s_showSaveDialog = true;
+          continue;
+        }
         if (popupClosedThisKey)
           continue;
         // 插件全屏UI（如预览条）打开时：仅 Esc 先关 UI 不退出（同键有 explorer_close）。

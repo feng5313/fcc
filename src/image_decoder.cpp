@@ -1114,9 +1114,10 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                 if (pos != std::string::npos) canvasH = std::atoi(stackXml.c_str() + pos + 3);
             }
             if (canvasW > 0 && canvasH > 0) {
-                // 第一遍: 收集所有可见的normal图层 (跳过mask/curve, 它们是编辑器专用数据)
+                // 两遍合成: 第一遍合成normal图层, 第二遍应用mask图层擦除
                 std::vector<uint8_t> composited((size_t)canvasW * canvasH * 4, 0);
                 size_t searchPos = 0;
+                // 第一遍: normal图层 (跳过mask/curve)
                 while (true) {
                     auto layerPos = stackXml.find("<layer", searchPos);
                     if (layerPos == std::string::npos) break;
@@ -1124,8 +1125,9 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                     if (layerEnd == std::string::npos) break;
                     std::string layerTag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
                     searchPos = layerEnd + 2;
-                    // 跳过mask/curve图层 (fcc编辑器专用, 不是可显示图层)
-                    if (layerTag.find("fcc_type=\"mask\"") != std::string::npos) continue;
+                    bool isMask = (layerTag.find("fcc_type=\"mask\"") != std::string::npos);
+                    // 跳过mask/curve图层 (第二遍处理mask)
+                    if (isMask) continue;
                     if (layerTag.find("fcc_type=\"curve\"") != std::string::npos) continue;
                     // 提取src
                     std::string src;
@@ -1174,6 +1176,61 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                                 composited[di+c] = (uint8_t)std::clamp((s*sa + d*da*(1.f-sa)) * invOutA * 255.f, 0.f, 255.f);
                             }
                             composited[di+3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
+                        }
+                    }
+                    stbi_image_free(rgba);
+                }
+                // 第二遍: 应用mask图层擦除 (mask图层的alpha = 擦除强度)
+                searchPos = 0;
+                while (true) {
+                    auto layerPos = stackXml.find("<layer", searchPos);
+                    if (layerPos == std::string::npos) break;
+                    auto layerEnd = stackXml.find("/>", layerPos);
+                    if (layerEnd == std::string::npos) break;
+                    std::string layerTag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
+                    searchPos = layerEnd + 2;
+                    // 只处理mask图层
+                    if (layerTag.find("fcc_type=\"mask\"") == std::string::npos) continue;
+                    // 提取src
+                    std::string src;
+                    auto srcPos = layerTag.find("src=\"");
+                    if (srcPos != std::string::npos) {
+                        auto srcEnd = layerTag.find('"', srcPos + 5);
+                        src = layerTag.substr(srcPos + 5, srcEnd - srcPos - 5);
+                    }
+                    float opacity = 1.f;
+                    auto opPos = layerTag.find("opacity=\"");
+                    if (opPos != std::string::npos) opacity = (float)std::atof(layerTag.c_str() + opPos + 9);
+                    bool visible = true;
+                    if (layerTag.find("visibility=\"hidden\"") != std::string::npos) visible = false;
+                    int offX = 0, offY = 0;
+                    auto xPos = layerTag.find("x=\"");
+                    if (xPos != std::string::npos) offX = std::atoi(layerTag.c_str() + xPos + 3);
+                    auto yPos = layerTag.find("y=\"");
+                    if (yPos != std::string::npos) offY = std::atoi(layerTag.c_str() + yPos + 3);
+                    if (!visible || src.empty()) continue;
+                    int fi = zipFindFile(entries, src);
+                    if (fi < 0) continue;
+                    auto pngBuf = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[fi]);
+                    if (pngBuf.empty()) continue;
+                    int lw = 0, lh = 0, lch = 0;
+                    unsigned char* rgba = stbi_load_from_memory(pngBuf.data(), (int)pngBuf.size(), &lw, &lh, &lch, 4);
+                    if (!rgba || lw <= 0 || lh <= 0) { if (rgba) stbi_image_free(rgba); continue; }
+                    // mask: alpha通道 = 擦除强度, 应用到已合成内容
+                    for (int y = 0; y < lh && y + offY < canvasH; y++) {
+                        if (y + offY < 0) continue;
+                        for (int x = 0; x < lw && x + offX < canvasW; x++) {
+                            if (x + offX < 0) continue;
+                            int si = (y * lw + x) * 4;
+                            int di = ((y + offY) * canvasW + (x + offX)) * 4;
+                            float eraseStrength = (rgba[si+3] / 255.f) * opacity;
+                            if (eraseStrength > 0.001f) {
+                                float factor = 1.f - eraseStrength;
+                                composited[di+0] = (uint8_t)std::clamp(composited[di+0]*factor, 0.f, 255.f);
+                                composited[di+1] = (uint8_t)std::clamp(composited[di+1]*factor, 0.f, 255.f);
+                                composited[di+2] = (uint8_t)std::clamp(composited[di+2]*factor, 0.f, 255.f);
+                                composited[di+3] = (uint8_t)std::clamp(composited[di+3]*factor, 0.f, 255.f);
+                            }
                         }
                     }
                     stbi_image_free(rgba);
