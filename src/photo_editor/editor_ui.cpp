@@ -142,8 +142,11 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     // GPU: 进入RT → 绘制线段 → 退出RT (RTV已缓存, 无纹理重建)
     render::g_backend->beginPaintTarget(tex);
     float r = color[0] / 255.f, g = color[1] / 255.f, b = color[2] / 255.f;
+    // 对mask图层: 总是用paint模式(eraseMode=0), 因为橡皮擦是在mask上"画"擦除强度
+    // 对普通图层: 画笔用paint模式(0), Ctrl+画笔做擦除用erase模式(1)
+    int segEraseMode = isMask ? 0 : (eraser ? 1 : 0);
     render::g_backend->paintSegment(lx, ly, cx, cy, radius, hardness, opacity,
-                                    r, g, b, eraser ? 1 : 0, l->w, l->h);
+                                    r, g, b, segEraseMode, l->w, l->h);
     render::g_backend->endPaintTarget();
     // GPU纹理已更新, 标记不需要重新上传
     if (isMask) l->maskTexDirty = false;
