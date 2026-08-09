@@ -832,8 +832,11 @@ static void renderLeftPanel(){
     float defY=imgT;
 
     // 工具面板: 固定宽度200px, 高度自适应内容, 有标题栏可拖动
+    // 只在首次打开时设置位置, 之后位置由吸附逻辑管理
     PanelLockW lw{pw,g_viewer.screenH};
-    ImGui::SetNextWindowPos(ImVec2(defX,defY));
+    if(!s_leftPanel.valid){
+        ImGui::SetNextWindowPos(ImVec2(defX,defY),ImGuiCond_Always);
+    }
     ImGui::SetNextWindowSizeConstraints(ImVec2(pw,50),ImVec2(pw,g_viewer.screenH),panelLockWidthCb,&lw);
     ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;
     char title[32];snprintf(title,sizeof(title),"%s##EdLeft",_("工具"));
@@ -841,7 +844,7 @@ static void renderLeftPanel(){
     updatePanelSnap(title,s_leftPanel,defX,defY);
 
     // 工具栏 (自动换行布局, 1像素间距)
-    ImGui::Text("%s",_("工具"));ImGui::Separator();
+    ImGui::Separator();
     {
         struct ToolBtn{Tool t;EdIcon ic;const char* tip;};
         const ToolBtn tools[]={
@@ -1099,8 +1102,11 @@ static void renderRightPanel(){
     float defY=imgT;
 
     // 图层面板: 固定宽度200px, 高度自适应内容, 有标题栏可拖动
+    // 只在首次打开时设置位置, 之后位置由吸附逻辑管理
     PanelLockW lwr{pw,g_viewer.screenH};
-    ImGui::SetNextWindowPos(ImVec2(defX,defY));
+    if(!s_rightPanel.valid){
+        ImGui::SetNextWindowPos(ImVec2(defX,defY),ImGuiCond_Always);
+    }
     ImGui::SetNextWindowSizeConstraints(ImVec2(pw,50),ImVec2(pw,g_viewer.screenH),panelLockWidthCb,&lwr);
     ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;
     if(!ImGui::Begin(_("图层##EdRight"),nullptr,wf)){s_rightPanel.valid=false;ImGui::End();return;}
