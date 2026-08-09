@@ -182,24 +182,18 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             auto& ectx = editor::editorCtx();
             int cw = ectx.canvasW, ch = ectx.canvasH;
             if (cw > 0 && ch > 0) {
-                // 获取一个有效纹理用于棋盘格渲染
-                if (editor::editorCanGPURender()) {
-                    // GPU模式: 用第一个可见图层的有效纹理
-                    for (auto& l : editor::editorCtx().layers) {
-                        if (l && l->visible) {
-                            if (l->isMaskLayer && l->maskTexHandle) {
-                                tex = (render::TexHandle)l->maskTexHandle;
-                                break;
-                            }
-                            if (!l->isMaskLayer && !l->isCurveLayer && l->texHandle) {
-                                tex = (render::TexHandle)l->texHandle;
-                                break;
-                            }
+                // GPU模式: 用第一个可见图层的有效纹理
+                for (auto& l : editor::editorCtx().layers) {
+                    if (l && l->visible) {
+                        if (l->isMaskLayer && l->maskTexHandle) {
+                            tex = (render::TexHandle)l->maskTexHandle;
+                            break;
+                        }
+                        if (!l->isMaskLayer && !l->isCurveLayer && l->texHandle) {
+                            tex = (render::TexHandle)l->texHandle;
+                            break;
                         }
                     }
-                } else {
-                    uint32_t editorTex = editor::getCompositeTexture();
-                    if (editorTex) tex = (render::TexHandle)editorTex;
                 }
                 render::Mat4 checkerMvp;
                 buildImageMVP_FBO(checkerMvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
@@ -214,16 +208,8 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             }
         }
 
-        // GPU逐图层渲染
-        if (editor::editorCanGPURender()) {
-            editorGPUDrawn = editor::renderEditorLayers(winX, winY, fboW, fboH);
-        }
-        if (!editorGPUDrawn) {
-            // 回退: CPU合成 + 通用renderMesh (fall through到下面的代码)
-            uint32_t editorTex = editor::getCompositeTexture();
-            if (editorTex)
-                tex = (render::TexHandle)editorTex;
-        }
+        // GPU逐图层渲染 — 唯一渲染路径, 不回退CPU合成
+        editorGPUDrawn = editor::renderEditorLayers(winX, winY, fboW, fboH);
     }
 
     if (editorGPUDrawn) return; // GPU已渲染完毕, 不再执行后续renderMesh

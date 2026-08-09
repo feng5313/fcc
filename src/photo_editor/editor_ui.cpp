@@ -124,60 +124,45 @@ struct PaintState{bool painting=false;float lx=0,ly=0;double lastPaintTime=0;flo
 };
 static PaintState s_paint;
 
-// GPU画笔: 绘制一条线段到图层纹理
-// cx,cy = 当前画布坐标, lx,ly = 上次画布坐标
-static void gpuPaintStroke(Layer* l, float lx, float ly, float cx, float cy,
-                           float radius, float hardness, float opacity,
-                           const uint8_t color[4], bool eraser) {
+// GPU画笔: 绘制一条线段到图层纹理 (per-segment begin/paint/end)
+// CPU零像素操作 — 只传坐标/参数给GPU, GPU着色器完成全部渲染
+static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
+                            float radius, float hardness, float opacity,
+                            const uint8_t color[4], bool eraser) {
     if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return;
-    // 确保图层纹理存在且最新
-    // 对于普通图层: 纹理必须包含当前pixels数据
-    // 对于mask图层: 纹理必须包含当前eraseMask数据
     bool isMask = l->isMaskLayer || l->isCurveLayer;
-    if (isMask) {
-        if (l->maskTexDirty) l->uploadMaskTexture();
-    } else {
-        if (l->texDirty) l->uploadTexture();
-    }
-    // 确定目标纹理
+    // 确保图层纹理存在(首次绘制时创建)
     render::TexHandle tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
     if (!tex) {
-        if (isMask) { l->uploadMaskTexture(); tex = (render::TexHandle)l->maskTexHandle; }
-        else { l->uploadTexture(); tex = (render::TexHandle)l->texHandle; }
+        if (isMask) { l->uploadMaskTexture(); }
+        else { l->uploadTexture(); }
+        tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
         if (!tex) return;
     }
-
-    // GPU绘制
+    // GPU: 进入RT → 绘制线段 → 退出RT (RTV已缓存, 无纹理重建)
     render::g_backend->beginPaintTarget(tex);
     float r = color[0] / 255.f, g = color[1] / 255.f, b = color[2] / 255.f;
     render::g_backend->paintSegment(lx, ly, cx, cy, radius, hardness, opacity,
                                     r, g, b, eraser ? 1 : 0, l->w, l->h);
     render::g_backend->endPaintTarget();
-
     // GPU纹理已更新, 标记不需要重新上传
-    if (isMask) {
-        l->maskTexDirty = false;
-    } else {
-        l->texDirty = false;
-    }
+    if (isMask) l->maskTexDirty = false;
+    else l->texDirty = false;
 }
 
-// GPU画笔: 笔画结束, 回读GPU纹理到CPU pixels/mask
-static void gpuPaintFinish(Layer* l, bool eraser) {
+// GPU画笔: 笔画结束 — 回读GPU数据供撤销/保存 (仅鼠标释放时调用一次)
+static void gpuPaintEnd(Layer* l, bool eraser) {
     if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return;
     bool isMask = l->isMaskLayer || l->isCurveLayer;
     render::TexHandle tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
     if (!tex) return;
-
-    // 全量回读到CPU缓冲
     if (isMask) {
-        // mask纹理是RGBA格式(R=0,G=0,B=0,A=eraseMask值), 需要从A通道提取
         static thread_local std::vector<uint8_t> tmp;
         tmp.resize((size_t)l->w * l->h * 4);
         render::g_backend->readbackTexture(tex, tmp.data(), 0, 0, l->w, l->h);
         if (l->eraseMask.size() != (size_t)l->w * l->h) l->initEraseMask();
         for (size_t i = 0; i < (size_t)l->w * l->h; i++) {
-            l->eraseMask[i] = tmp[i * 4 + 3]; // A通道 = eraseMask
+            l->eraseMask[i] = tmp[i * 4 + 3];
         }
         l->maskTexDirty = false;
         l->invalidateMaskDirtyRect();
@@ -1970,39 +1955,31 @@ static void handleCanvasInteraction(){
         float paintOpacity=ctx.brush.opacity*ctx.brush.flow;
         float radius=ctx.brush.size*0.5f;
         if(lDown&&inCanvas){
-            double now=ImGui::GetTime();
-            double dt=now-s_paint.lastPaintTime;
-            if(dt>0.5f||dt<=0)dt=1.f/60.f;
-            s_paint.lastPaintTime=now;
             if(!s_paint.painting){
                 // 笔画开始
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
                 Layer* el = eraser ? ensureMaskLayer() : ensureEditLayer();
                 s_paint.gpuActive=true; s_paint.gpuLayer=el;
                 s_paint.gpuErase=eraser; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
-                // 首个点: 绘制零长度线段(圆点)
                 uint8_t ec[4]={0,0,0,0};
-                gpuPaintStroke(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity,
-                               eraser?ec:ctx.brush.color, eraser);
-                ctx.markDirty();
+                gpuPaintSegment(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity,
+                                eraser?ec:ctx.brush.color, eraser);
             } else if(s_paint.gpuActive) {
-                // 继续笔画: GPU绘制线段
                 Layer* el = s_paint.gpuLayer;
                 if(!el) el = eraser ? ensureMaskLayer() : ensureEditLayer();
                 uint8_t ec[4]={0,0,0,0};
-                gpuPaintStroke(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
-                               ctx.brush.hardness, paintOpacity,
-                               eraser?ec:ctx.brush.color, eraser);
+                gpuPaintSegment(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
+                                ctx.brush.hardness, paintOpacity,
+                                eraser?ec:ctx.brush.color, eraser);
                 s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_paint.lx=cx; s_paint.ly=cy;
-                ctx.markDirty();
             }
         }
         // 笔画结束: 回读GPU数据, 提交历史
         if(lRel&&s_paint.painting){
             s_paint.painting=false;
             if(s_paint.gpuActive&&s_paint.gpuLayer){
-                gpuPaintFinish(s_paint.gpuLayer, s_paint.gpuErase);
+                gpuPaintEnd(s_paint.gpuLayer, s_paint.gpuErase);
             }
             s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
             pushHistorySnapshot();
@@ -2018,8 +1995,7 @@ static void handleCanvasInteraction(){
                 s_paint.gpuActive=true; s_paint.gpuLayer=el;
                 s_paint.gpuErase=true; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 uint8_t ec[4]={0,0,0,0};
-                gpuPaintStroke(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity, ec, true);
-                ctx.markDirty();
+                gpuPaintSegment(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity, ec, true);
             } else if(s_paint.gpuActive) {
                 Layer* el=s_paint.gpuLayer;
                 if(!el||!el->isMaskLayer){
@@ -2027,17 +2003,16 @@ static void handleCanvasInteraction(){
                     s_paint.gpuLayer=el;
                 }
                 uint8_t ec[4]={0,0,0,0};
-                gpuPaintStroke(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
-                               ctx.brush.hardness, paintOpacity, ec, true);
+                gpuPaintSegment(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
+                                ctx.brush.hardness, paintOpacity, ec, true);
                 s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_paint.lx=cx; s_paint.ly=cy;
-                ctx.markDirty();
             }
         }
         if(lRel&&s_paint.painting){
             s_paint.painting=false;
             if(s_paint.gpuActive&&s_paint.gpuLayer){
-                gpuPaintFinish(s_paint.gpuLayer, true);
+                gpuPaintEnd(s_paint.gpuLayer, true);
             }
             s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
             pushHistorySnapshot();
