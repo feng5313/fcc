@@ -1217,17 +1217,17 @@ bool editorSave(bool saveAs) {
     std::string outPath;
     if (saveAs || ctx.sourceImagePath.empty()) {
 #ifdef _WIN32
-        wchar_t szFile[MAX_PATH] = {}; wcscpy_s(szFile, MAX_PATH, L"edited.png");
+        wchar_t szFile[MAX_PATH] = {}; wcscpy_s(szFile, MAX_PATH, L"edited.ora");
         OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = L"PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0OpenRaster(\u591a\u5c42)\0*.ora\0All\0*.*\0";
+        ofn.lpstrFilter = L"OpenRaster(\u591a\u5c42)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0All\0*.*\0";
         ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrDefExt = L"png"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        ofn.lpstrDefExt = L"ora"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
         if (!GetSaveFileNameW(&ofn)) return false;
         std::wstring ws(szFile);
         outPath.resize(WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr) - 1);
         WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, outPath.data(), (int)outPath.size()+1, nullptr, nullptr);
 #else
-        outPath = ctx.sourceImagePath.empty() ? "edited.png" : ctx.sourceImagePath + "_edited.png";
+        outPath = ctx.sourceImagePath.empty() ? "edited.ora" : ctx.sourceImagePath + "_edited.ora";
 #endif
     } else {
         outPath = ctx.sourceImagePath;
