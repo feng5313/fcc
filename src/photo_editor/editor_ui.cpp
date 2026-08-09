@@ -1188,9 +1188,9 @@ static void renderRightPanel(){
         if(isDark){
             wdl->AddRect(thumbTL,thumbBR,IM_COL32(120,120,130,255),0,0,1.5f);
         }
-        // 擦除mask: 在缩略图上叠加淡粉色覆盖 (mask区域)
+        // 擦除mask: 在缩略图上叠加淡紫色覆盖 (mask区域)
         if(layer->hasEraseMask()){
-            // 按缩略图比例采样eraseMask, 在有mask的像素上画淡粉色
+            // 按缩略图比例采样eraseMask, 在有mask的像素上画淡紫色
             int lw=layer->w, lh=layer->h;
             for(int ty=0;ty<(int)thumbSize;ty++){
                 int ly=ty*lh/(int)thumbSize;
@@ -1198,8 +1198,8 @@ static void renderRightPanel(){
                     int lx=tx*lw/(int)thumbSize;
                     uint8_t em=layer->eraseMask[(size_t)ly*lw+lx];
                     if(em>20){ // 有擦除
-                        float a=em/255.f*0.5f; // 半透明淡粉色
-                        ImU32 col=IM_COL32((int)(255*a),(int)(150*a),(int)(180*a),(int)(200*a));
+                        float a=em/255.f*0.6f; // 淡紫色半透明
+                        ImU32 col=IM_COL32((int)(180*a),(int)(130*a),(int)(220*a),(int)(220*a));
                         wdl->AddRectFilled({thumbTL.x+tx,thumbTL.y+ty},{thumbTL.x+tx+1,thumbTL.y+ty+1},col);
                     }
                 }

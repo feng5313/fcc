@@ -232,10 +232,42 @@ std::unique_ptr<Layer> Layer::clone() const {
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                      int canvasW, int canvasH, uint8_t* outRGBA) {
     std::memset(outRGBA, 0, (size_t)canvasW * canvasH * 4);
+    // 从下到上合成: 遇到mask层时, 只擦除当前已合成的内容(即mask下方所有层)
+    // mask上方的图层不受mask影响 — 正确的Photoshop clip mask行为
     for (auto& layer : layers) {
         if (!layer || !layer->visible || layer->opacity <= 0.f) continue;
         if (layer->w <= 0 || layer->h <= 0) continue;
-        if (layer->isMaskLayer || layer->isCurveLayer) continue; // mask/curve图层不在主循环中合成
+        
+        // mask图层: 擦除已合成内容(当前outRGBA中的所有像素 = mask下方所有图层)
+        if (layer->isMaskLayer) {
+            if (!layer->hasEraseMask()) continue;
+            int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
+            int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
+            int sy = std::max(0, -oy), ey = std::min(layer->h, canvasH - oy);
+            float op = layer->opacity;
+            for (int y = sy; y < ey; y++) {
+                int cy = y + oy;
+                const uint8_t* maskRow = layer->eraseMask.data() + (size_t)y * layer->w;
+                uint8_t* dstRow = outRGBA + (size_t)cy * canvasW * 4;
+                for (int x = sx; x < ex; x++) {
+                    int cx = x + ox;
+                    uint8_t* dst = dstRow + cx * 4;
+                    float eraseStrength = (maskRow[x] / 255.f) * op;
+                    if (eraseStrength > 0.001f) {
+                        float factor = 1.f - eraseStrength;
+                        dst[0]=(uint8_t)std::clamp(dst[0]*factor,0.f,255.f);
+                        dst[1]=(uint8_t)std::clamp(dst[1]*factor,0.f,255.f);
+                        dst[2]=(uint8_t)std::clamp(dst[2]*factor,0.f,255.f);
+                        dst[3]=(uint8_t)std::clamp(dst[3]*factor,0.f,255.f);
+                    }
+                }
+            }
+            continue;
+        }
+        
+        // curve图层不参与显示合成
+        if (layer->isCurveLayer) continue;
+
         int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
         float op = layer->opacity;
         int bm = layer->blendMode;
@@ -359,38 +391,7 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
         }
     }
 
-    // 第二步: 应用mask图层 — 对所有已合成内容(含原图)起效
-    // mask图层: eraseMask=255的位置擦除合成结果
-    // 渲染管线使用premultiplied alpha blend (ONE, INV_SRC_ALPHA),
-    // 所以擦除时RGB也要按比例衰减, 否则半透明像素RGB不衰减导致灰色
-    for (auto& layer : layers) {
-        if (!layer || !layer->visible || !layer->isMaskLayer) continue;
-        if (layer->w <= 0 || layer->h <= 0) continue;
-        if (!layer->hasEraseMask()) continue;
-        int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
-        int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
-        int sy = std::max(0, -oy), ey = std::min(layer->h, canvasH - oy);
-        float op = layer->opacity;
-        for (int y = sy; y < ey; y++) {
-            int cy = y + oy;
-            const uint8_t* maskRow = layer->eraseMask.data() + (size_t)y * layer->w;
-            uint8_t* dstRow = outRGBA + (size_t)cy * canvasW * 4;
-            for (int x = sx; x < ex; x++) {
-                int cx = x + ox;
-                uint8_t* dst = dstRow + cx * 4;
-                float eraseStrength = (maskRow[x] / 255.f) * op;
-                if (eraseStrength > 0.001f) {
-                    float factor = 1.f - eraseStrength;
-                    // RGB和Alpha同时按比例衰减 (premultiplied alpha兼容)
-                    dst[0]=(uint8_t)std::clamp(dst[0]*factor,0.f,255.f);
-                    dst[1]=(uint8_t)std::clamp(dst[1]*factor,0.f,255.f);
-                    dst[2]=(uint8_t)std::clamp(dst[2]*factor,0.f,255.f);
-                    dst[3]=(uint8_t)std::clamp(dst[3]*factor,0.f,255.f);
-                }
-            }
-        }
-    }
-
+    // mask图层已在主循环中按位置顺序处理: 只擦除其下方的已合成内容
     // curve图层不参与compositeLayers的显示合成
     // 贝塞尔曲线框仅作为选区限制编辑工具操作范围, 不隐藏曲线外的图片内容
     // 曲线在画面上通过overlay系统显示(marching ants), 不通过图层合成
