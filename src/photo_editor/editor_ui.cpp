@@ -781,26 +781,17 @@ static void renderLeftPanel(){
     }
     float defY=imgT;
 
-    // 工具面板: 固定宽度200px, 高度自适应内容(不使用AlwaysAutoResize避免宽度波动)
+    // 工具面板: 固定宽度200px, 高度自适应内容
+    // 使用AlwaysAutoResize + SizeConstraints(固定宽度, 自由高度)
     ImGui::SetNextWindowPos(ImVec2(defX,defY));
-    ImGui::SetNextWindowSize(ImVec2(pw,600));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,100),ImVec2(pw,9999));
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,50),ImVec2(pw,g_viewer.screenH));
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_AlwaysAutoResize;
     char title[32];snprintf(title,sizeof(title),"##EdLeft");
     if(!ImGui::Begin(title,nullptr,wf)){s_leftPanel.valid=false;ImGui::End();return;}
-    // 每帧强制设置宽度
-    ImGuiWindow*lw=ImGui::GetCurrentWindow();
-    if(lw){
-        ImVec2 sz=ImGui::GetWindowSize();
-        if(std::abs(sz.x-pw)>0.5f){
-            ImGui::SetWindowSize(ImVec2(pw,sz.y));
-        }
-    }
     updatePanelSnap(title,s_leftPanel,defX,defY);
 
     // 工具栏 (自动换行布局, 1像素间距)
     ImGui::Text("%s",_("工具"));ImGui::Separator();
-    // 所有工具一行排列, 自动根据宽度换行
     {
         struct ToolBtn{Tool t;EdIcon ic;const char* tip;};
         const ToolBtn tools[]={
@@ -1037,17 +1028,6 @@ static void renderLeftPanel(){
     ImGui::Separator();
     // 内联面板 (调光调色/滤镜/画布/AI) — 默认显示且折叠，嵌入工具面板
     renderInlinePanels();
-    // 自动调整高度: 测量内容总高度, 消除滚动条
-    {
-        float contentH=ImGui::GetCursorPosY();
-        float targetH=contentH+ImGui::GetStyle().WindowPadding.y*2;
-        // 限制不超过屏幕高度
-        targetH=std::min(targetH,g_viewer.screenH-defY-4.f);
-        ImVec2 curSz=ImGui::GetWindowSize();
-        if(std::abs(curSz.y-targetH)>1.f){
-            ImGui::SetWindowSize(ImVec2(pw,targetH));
-        }
-    }
     ImGui::End();
 }
 
@@ -1070,14 +1050,9 @@ static void renderRightPanel(){
 
     // 图层面板: 固定宽度200px, 高度自适应内容
     ImGui::SetNextWindowPos(ImVec2(defX,defY));
-    ImGui::SetNextWindowSize(ImVec2(pw,400));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,100),ImVec2(pw,9999));
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,50),ImVec2(pw,g_viewer.screenH));
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_AlwaysAutoResize;
     if(!ImGui::Begin("##EdRight",nullptr,wf)){s_rightPanel.valid=false;ImGui::End();return;}
-    {
-        ImVec2 sz=ImGui::GetWindowSize();
-        if(std::abs(sz.x-pw)>0.5f){ImGui::SetWindowSize(ImVec2(pw,sz.y));}
-    }
     updatePanelSnap("##EdRight",s_rightPanel,defX,defY);
 
     ImGui::Text("%s",_("图层"));ImGui::Separator();
@@ -1261,16 +1236,6 @@ static void renderRightPanel(){
         // 推进光标到下一行
         ImGui::Dummy(ImVec2(0,0)); // 已经被InvisibleButton推进了
         ImGui::PopID();
-    }
-    // 自动调整高度: 测量内容总高度, 消除滚动条
-    {
-        float contentH=ImGui::GetCursorPosY();
-        float targetH=contentH+ImGui::GetStyle().WindowPadding.y*2;
-        targetH=std::min(targetH,g_viewer.screenH-defY-4.f);
-        ImVec2 curSz=ImGui::GetWindowSize();
-        if(std::abs(curSz.y-targetH)>1.f){
-            ImGui::SetWindowSize(ImVec2(200,targetH));
-        }
     }
     ImGui::End();
 }
