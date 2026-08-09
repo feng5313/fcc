@@ -68,7 +68,6 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
 
     m_snapshots.push_back(std::move(snap));
     m_currentIdx=(int)m_snapshots.size()-1;
-    enforceMemoryLimit();
 }
 
 // 从快照恢复图层
@@ -119,16 +118,6 @@ bool HistoryManager::redo(EditorContext& ctx) {
 const CurveSnap* HistoryManager::currentCurveSnap() const {
     if(m_currentIdx<0||m_currentIdx>=(int)m_snapshots.size())return nullptr;
     return m_snapshots[m_currentIdx].hasOverlayCurves?&m_snapshots[m_currentIdx].overlayCurves:nullptr;
-}
-
-void HistoryManager::enforceMemoryLimit() {
-    // 仅限制内存总量, 不限制快照数量
-    size_t total=0; for (auto& s : m_snapshots) total+=s.memorySize();
-    while (total > m_memoryLimit && m_snapshots.size() > 2 && m_currentIdx > 0) {
-        total -= m_snapshots.front().memorySize();
-        m_snapshots.erase(m_snapshots.begin());
-        m_currentIdx--;
-    }
 }
 
 void pushHistorySnapshot() {

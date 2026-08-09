@@ -54,14 +54,11 @@ public:
     bool canUndo() const { return m_currentIdx > 0; }
     bool canRedo() const { return m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size()-1; }
     void clear() { m_snapshots.clear(); m_currentIdx=-1; }
-    void setMemoryLimit(size_t b) { m_memoryLimit = b; }
     // 获取当前快照中的曲线 (供UI层恢复overlay曲线)
     const CurveSnap* currentCurveSnap() const;
 private:
     std::vector<Snapshot> m_snapshots;
     int m_currentIdx = -1;
-    size_t m_memoryLimit = 8192*1024*1024;
-    void enforceMemoryLimit();
 };
 
 void pushHistorySnapshot();
