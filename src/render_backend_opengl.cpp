@@ -445,7 +445,7 @@ public:
   // GPU画笔 — OpenGL暂不支持(仅DX11实现), 返回空操作
   bool beginPaintTarget(TexHandle) override { return false; }
   void endPaintTarget() override {}
-  void paintDabs(const float*, const float*, int, float, float, float, float, float, float, int, int, int) override {}
+  void paintDabs(const float*, const float*, int, float, float, float, float, float, float, int, int, int, TexHandle = INVALID_TEX) override {}
   void readbackTexture(TexHandle,uint8_t*,int,int,int,int) override {}
 
 private:

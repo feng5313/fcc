@@ -129,9 +129,47 @@ static PaintState s_paint;
 // 沿路径以spacing=radius*0.1间距放置dab, 保证笔迹完全连续
 static float s_remDist = 0.f; // 跨帧残留距离
 
+// GPU选区纹理: 从EditorContext::selection上传到GPU, 供画笔shader裁剪
+static render::TexHandle s_selTex = render::INVALID_TEX;
+static int s_selTexW = 0, s_selTexH = 0;
+static uint32_t s_selTexVersion = 0;
+
+// 获取或更新选区GPU纹理, 无选区时返回INVALID_TEX
+static render::TexHandle getSelectionTexture() {
+    auto& ctx = editorCtx();
+    if (!ctx.selection.hasSelection() || ctx.canvasW <= 0 || ctx.canvasH <= 0) {
+        return render::INVALID_TEX;
+    }
+    // 选区变化(version不匹配)时重建纹理
+    if (s_selTexVersion != ctx.selection.version ||
+        s_selTexW != ctx.canvasW || s_selTexH != ctx.canvasH ||
+        s_selTex == render::INVALID_TEX) {
+        if (s_selTex != render::INVALID_TEX && render::g_backend) {
+            render::g_backend->destroyTexture(s_selTex);
+            s_selTex = render::INVALID_TEX;
+        }
+        if (render::g_backend) {
+            // selection.mask是灰度数组, 转为RGBA (A=mask值)
+            std::vector<uint8_t> selRGBA((size_t)ctx.canvasW * ctx.canvasH * 4);
+            for (size_t i = 0; i < (size_t)ctx.canvasW * ctx.canvasH; i++) {
+                selRGBA[i*4+0] = 0;
+                selRGBA[i*4+1] = 0;
+                selRGBA[i*4+2] = 0;
+                selRGBA[i*4+3] = ctx.selection.mask[i];
+            }
+            s_selTex = render::g_backend->createTexture(selRGBA.data(), ctx.canvasW, ctx.canvasH);
+            s_selTexW = ctx.canvasW;
+            s_selTexH = ctx.canvasH;
+            s_selTexVersion = ctx.selection.version;
+        }
+    }
+    return s_selTex;
+}
+
 static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
                             float radius, float hardness, float opacity,
-                            const uint8_t color[4], bool eraser) {
+                            const uint8_t color[4], bool eraser,
+                            render::TexHandle selTex = render::INVALID_TEX) {
     if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return;
     bool isMask = l->isMaskLayer || l->isCurveLayer;
     // 确保图层纹理存在(首次绘制时创建)
@@ -181,7 +219,7 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     int blendMode = isMask ? 0 : (eraser ? 1 : 0);
     render::g_backend->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(),
                                  radius, hardness, opacity,
-                                 r, g, b, blendMode, l->w, l->h);
+                                 r, g, b, blendMode, l->w, l->h, selTex);
     render::g_backend->endPaintTarget();
     if (isMask) l->maskTexDirty = false;
     else l->texDirty = false;
@@ -1931,6 +1969,7 @@ static void handleCanvasInteraction(){
                 }
             }
             ctx.selection.isEmpty=!anySel;
+            ++ctx.selection.version; // GPU选区纹理需要更新
         }
         
         if(curCount==0&&curveLayers.empty()){
@@ -1992,6 +2031,7 @@ static void handleCanvasInteraction(){
         float paintOpacity=ctx.brush.opacity*ctx.brush.flow;
         float radius=ctx.brush.size*0.5f;
         if(lDown&&inCanvas){
+            render::TexHandle selTex = getSelectionTexture();
             if(!s_paint.painting){
                 // 笔画开始
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
@@ -2001,14 +2041,14 @@ static void handleCanvasInteraction(){
                 s_remDist = 0.f; // 重置dab残留距离
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity,
-                                eraser?ec:ctx.brush.color, eraser);
+                                eraser?ec:ctx.brush.color, eraser, selTex);
             } else if(s_paint.gpuActive) {
                 Layer* el = s_paint.gpuLayer;
                 if(!el) el = eraser ? ensureMaskLayer() : ensureEditLayer();
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
                                 ctx.brush.hardness, paintOpacity,
-                                eraser?ec:ctx.brush.color, eraser);
+                                eraser?ec:ctx.brush.color, eraser, selTex);
                 s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_paint.lx=cx; s_paint.ly=cy;
             }
@@ -2027,6 +2067,7 @@ static void handleCanvasInteraction(){
         float radius=ctx.brush.size*0.5f;
         float paintOpacity=ctx.brush.opacity*ctx.brush.flow;
         if(lDown&&inCanvas){
+            render::TexHandle selTex = getSelectionTexture();
             if(!s_paint.painting){
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
                 Layer* el=ensureMaskLayer();
@@ -2034,7 +2075,7 @@ static void handleCanvasInteraction(){
                 s_paint.gpuErase=true; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_remDist = 0.f;
                 uint8_t ec[4]={0,0,0,0};
-                gpuPaintSegment(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity, ec, true);
+                gpuPaintSegment(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity, ec, true, selTex);
             } else if(s_paint.gpuActive) {
                 Layer* el=s_paint.gpuLayer;
                 if(!el||!el->isMaskLayer){
@@ -2043,7 +2084,7 @@ static void handleCanvasInteraction(){
                 }
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
-                                ctx.brush.hardness, paintOpacity, ec, true);
+                                ctx.brush.hardness, paintOpacity, ec, true, selTex);
                 s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_paint.lx=cx; s_paint.ly=cy;
             }
@@ -2358,6 +2399,14 @@ static void drawCheckerboardBackground(){}
 // 通知图层结构变化(ora加载/外部修改), 从curve图层重建overlay
 void notifyLayersChanged(){
     syncOverlayFromCurveLayers();
+}
+
+void cleanupEditorUIResources(){
+    if (s_selTex != render::INVALID_TEX && render::g_backend) {
+        render::g_backend->destroyTexture(s_selTex);
+        s_selTex = render::INVALID_TEX;
+    }
+    s_selTexW = 0; s_selTexH = 0; s_selTexVersion = 0;
 }
 
 void renderEditorPanels(){

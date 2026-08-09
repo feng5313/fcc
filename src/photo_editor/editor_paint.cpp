@@ -275,7 +275,7 @@ void selectRect(Selection& s, int cw, int ch, int x0, int y0, int x1, int y1, fl
     int minX=std::max(0,std::min(x0,x1)),maxX=std::min(cw-1,std::max(x0,x1));
     int minY=std::max(0,std::min(y0,y1)),maxY=std::min(ch-1,std::max(y0,y1));
     for(int y=minY;y<=maxY;y++) std::memset(s.mask.data()+(size_t)y*cw+minX,255,maxX-minX+1);
-    s.isEmpty=false; if(feather>0) featherSelection(s,feather);
+    s.isEmpty=false; ++s.version; if(feather>0) featherSelection(s,feather);
 }
 
 void selectEllipse(Selection& s, int cw, int ch, int cx, int cy, float rx, float ry, float feather) {
@@ -288,7 +288,7 @@ void selectEllipse(Selection& s, int cw, int ch, int cx, int cy, float rx, float
             float dx=x-cx; if(dx*dx*irx2+dy2<=1.f) row[x]=255;
         }
     }
-    s.isEmpty=false; if(feather>0) featherSelection(s,feather);
+    s.isEmpty=false; ++s.version; if(feather>0) featherSelection(s,feather);
 }
 
 void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, float feather) {
@@ -303,7 +303,7 @@ void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, fl
         uint8_t* row=s.mask.data()+(size_t)y*cw;
         for(size_t k=0;k+1<xi.size();k+=2){int xa=std::max(0,(int)xi[k]),xb=std::min(cw-1,(int)xi[k+1]);if(xa<=xb)std::memset(row+xa,255,xb-xa+1);}
     }
-    s.isEmpty=false; if(feather>0) featherSelection(s,feather);
+    s.isEmpty=false; ++s.version; if(feather>0) featherSelection(s,feather);
 }
 
 void selectMagicWand(Selection& s, Layer* l, int sx, int sy, float tol, bool contig, float feather) {
@@ -319,7 +319,7 @@ void selectMagicWand(Selection& s, Layer* l, int sx, int sy, float tol, bool con
             int nb[4][2]={{x+1,y},{x-1,y},{x,y+1},{x,y-1}};
             for(auto&nn:nb){int nx=nn[0],ny=nn[1];if(nx<0||nx>=w||ny<0||ny>=h)continue;if(vis[(size_t)ny*w+nx])continue;if(match(nx,ny)){vis[(size_t)ny*w+nx]=1;q.push({nx,ny});}}}
     } else {for(int y=0;y<h;y++)for(int x=0;x<w;x++)if(match(x,y))s.mask[(size_t)y*w+x]=255;}
-    s.isEmpty=false; if(feather>0) featherSelection(s,feather);
+    s.isEmpty=false; ++s.version; if(feather>0) featherSelection(s,feather);
 }
 
 // 可分离高斯模糊 — 用于选区羽化
@@ -338,7 +338,7 @@ void featherSelection(Selection& s, float radius) {
         for(int x=0;x<w;x++){float a=0;for(int kk=-r;kk<=r;kk++){int ny=std::clamp(y+kk,0,h-1);a+=tmp[(size_t)ny*w+x]*k[kk+r];}dr[x]=(uint8_t)std::clamp(a,0.f,255.f);}}
 }
 
-void invertSelection(Selection& s){if(s.isEmpty)return;for(auto&v:s.mask)v=255-v;}
+void invertSelection(Selection& s){if(s.isEmpty)return;for(auto&v:s.mask)v=255-v; ++s.version;}
 
 // 剪贴板 — ClipboardData定义在editor_paint.h中
 

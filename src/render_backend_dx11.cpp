@@ -112,6 +112,8 @@ static const char* kBrushPSSrc = R"(
         float4 brushDim;
         float4 brushPad;
     };
+    Texture2D selTex : register(t0);
+    SamplerState selSamp : register(s0);
     struct PS_IN { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; };
     float4 main(PS_IN i) : SV_Target {
         float dist = length(i.corner);
@@ -128,9 +130,18 @@ static const char* kBrushPSSrc = R"(
             alpha = 1.0 - t * t * (3.0 - 2.0 * t);
         }
         alpha *= opacity;
+        // selection mask: 限制笔迹只在选区内绘制
+        // brushDim.zw = invTexW, invTexH; 从像素坐标(PS pos.xy)采样selection
+        if (brushPad.x > 0.5) {
+            float2 uv = i.pos.xy * float2(brushDim.z, brushDim.w);
+            float selStrength = selTex.Sample(selSamp, uv).a;
+            alpha *= selStrength;
+        }
         if (alpha < 0.003) discard;
         if (brushParams.w > 0.5) return float4(0, 0, 0, alpha);
-        return float4(brushColor.rgb * alpha, alpha);
+        // 非预乘alpha输出: blend state使用SRC_ALPHA/INV_SRC_ALPHA
+        // 重叠dab通过标准alpha混合趋近但不超过opacity, 实现Photoshop-style半透明效果
+        return float4(brushColor.rgb, alpha);
     }
 )";
 
@@ -587,7 +598,8 @@ public:
     void paintDabs(const float* dabX, const float* dabY, int dabCount,
                    float radius, float hardness, float opacity,
                    float r, float g, float b,
-                   int blendMode, int texW, int texH) override {
+                   int blendMode, int texW, int texH,
+                   TexHandle selTex = INVALID_TEX) override {
         if (dabCount <= 0 || texW <= 0 || texH <= 0) return;
         if (!m_brushPS) compileBrushShaders();
         if (!m_brushPS || !m_brushVS) return;
@@ -600,7 +612,7 @@ public:
             float radius, hardness, opacity, blendMode;   // brushParams
             float colorR, colorG, colorB, colorUnused;    // brushColor
             float texW, texH, invTexW, invTexH;           // brushDim
-            float pad[4];                                  // brushPad
+            float hasSelection, pad1, pad2, pad3;          // brushPad (hasSelection>0.5=有选区)
         };
         BrushCB cbData = {};
         cbData.radius = radius; cbData.hardness = hardness;
@@ -608,6 +620,7 @@ public:
         cbData.colorR = r; cbData.colorG = g; cbData.colorB = b;
         cbData.texW = (float)texW; cbData.texH = (float)texH;
         cbData.invTexW = 1.f / texW; cbData.invTexH = 1.f / texH;
+        cbData.hasSelection = (selTex != INVALID_TEX) ? 1.f : 0.f;
 
         if (!m_brushCB) {
             D3D11_BUFFER_DESC cbd = {};
@@ -718,11 +731,12 @@ public:
             }
             ctx->OMSetBlendState(m_brushEraseBlend, nullptr, 0xFFFFFFFF);
         } else {
-            // 绘画: 预乘alpha (src + dst*(1-srcA))
+            // 绘画: 标准alpha混合 src*srcA + dst*(1-srcA)
+            // 重叠dab通过alpha混合趋近但不超过opacity (Photoshop-style)
             if (!m_brushPaintBlend) {
                 D3D11_BLEND_DESC bd = {};
                 bd.RenderTarget[0].BlendEnable = TRUE;
-                bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+                bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
                 bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
                 bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
                 bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
@@ -735,6 +749,21 @@ public:
         }
 
         ctx->RSSetState(m_brushRSNoScissor);
+
+        // 绑定selection纹理SRV到PS slot 0 (无选区时绑nullptr)
+        if (selTex != INVALID_TEX) {
+            auto selIt = g_dx11Textures.find(selTex);
+            if (selIt != g_dx11Textures.end() && selIt->second.srv) {
+                ctx->PSSetShaderResources(0, 1, &selIt->second.srv);
+                ctx->PSSetSamplers(0, 1, &m_samplerState);
+            } else {
+                ID3D11ShaderResourceView* nullSRV[1] = { nullptr };
+                ctx->PSSetShaderResources(0, 1, nullSRV);
+            }
+        } else {
+            ID3D11ShaderResourceView* nullSRV[1] = { nullptr };
+            ctx->PSSetShaderResources(0, 1, nullSRV);
+        }
 
         // 绘制: 每个dab 4顶点triangle strip
         for (int d = 0; d < dabCount; d++) {

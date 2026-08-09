@@ -1189,8 +1189,10 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                     if (layerEnd == std::string::npos) break;
                     std::string layerTag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
                     searchPos = layerEnd + 2;
-                    // 只处理mask图层
-                    if (layerTag.find("fcc_type=\"mask\"") == std::string::npos) continue;
+                    // 处理mask图层和curve图层 (两者都携带eraseMask, 都需要应用擦除)
+                    bool isMaskLayerTag = (layerTag.find("fcc_type=\"mask\"") != std::string::npos);
+                    bool isCurveLayerTag = (layerTag.find("fcc_type=\"curve\"") != std::string::npos);
+                    if (!isMaskLayerTag && !isCurveLayerTag) continue;
                     // 提取src
                     std::string src;
                     auto srcPos = layerTag.find("src=\"");

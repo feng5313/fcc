@@ -962,7 +962,7 @@ void renderContextMenu() {
       if (ImGui::MenuItem(_("全选"), keybinds().shortcutForAction("editor_select_all").c_str())) ectx.selection.selectAll(ectx.canvasW, ectx.canvasH);
       if (ImGui::MenuItem(_("取消选区"), keybinds().shortcutForAction("editor_deselect").c_str())) ectx.selection.clear();
       ImGui::Separator();
-      if (ImGui::MenuItem(_("退出编辑器"), keybinds().shortcutForAction("edit_image").c_str())) { if(!editor::requestExitEditor()) editor::s_showSaveDialog=true; }
+      if (ImGui::MenuItem(_("退出编辑器"), keybinds().shortcutForAction("edit_image").c_str())) { editor::requestExitEditor(); }
       ImGui::EndPopup();
       ImGui::PopStyleVar(2);
       return;

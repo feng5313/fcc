@@ -1105,6 +1105,7 @@ bool ensureEditorInitialized() {
 
 void exitEditor() {
     auto& ctx = g_ctx;
+    cleanupEditorUIResources(); // 释放选区GPU纹理等UI层资源
     for (auto& l : ctx.layers) l->releaseTexture();
     ctx.layers.clear();
     if (s_compositeTex && render::g_backend) render::g_backend->destroyTexture(s_compositeTex);
@@ -1126,7 +1127,11 @@ bool editorHasUnsavedChanges() {
 }
 
 bool requestExitEditor() {
-    if (editorHasUnsavedChanges()) return false;
+    if (editorHasUnsavedChanges()) {
+        // 有未保存变更: 弹出保存确认对话框, 不退出
+        s_showSaveDialog = true;
+        return true; // 已处理(弹出对话框), 调用方无需再做任何事
+    }
     exitEditor();
     return true;
 }

@@ -58,12 +58,13 @@ struct Selection {
     int w = 0, h = 0;
     std::vector<uint8_t> mask;
     bool isEmpty = true;
+    uint32_t version = 0; // 变更计数器, 用于GPU纹理缓存失效检测
 
-    void reset(int cw, int ch) { w=cw; h=ch; mask.assign((size_t)cw*ch, 0); isEmpty=true; }
-    void clear() { std::fill(mask.begin(), mask.end(), 0); isEmpty = true; }
+    void reset(int cw, int ch) { w=cw; h=ch; mask.assign((size_t)cw*ch, 0); isEmpty=true; ++version; }
+    void clear() { std::fill(mask.begin(), mask.end(), 0); isEmpty = true; ++version; }
     void selectAll(int cw, int ch) {
         if ((int)mask.size() != (size_t)cw*ch || w!=cw || h!=ch) reset(cw, ch);
-        std::fill(mask.begin(), mask.end(), 255); isEmpty = false;
+        std::fill(mask.begin(), mask.end(), 255); isEmpty = false; ++version;
     }
     bool hasSelection() const { return !isEmpty; }
     float strengthAt(int x, int y) const {

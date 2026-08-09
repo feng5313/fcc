@@ -1161,9 +1161,9 @@ static void processKeyboard(double curTime) {
       }
       // exit: 退出程序（若本键已关闭弹窗，则跳过退出）
       if (action == "exit") {
-        // 编辑器激活时: Q/exit键改为退出编辑器(带保存提示), 不退出程序
+        // 编辑器激活时: exit键改为退出编辑器(带保存提示), 不退出程序
         if (editor::isEditorActive()) {
-          if (!editor::requestExitEditor()) editor::s_showSaveDialog = true;
+          editor::requestExitEditor();
           continue;
         }
         if (popupClosedThisKey)
@@ -1315,9 +1315,7 @@ static void processKeyboard(double curTime) {
       } else if (action == "edit_image") {
         if (editor::isEditorActive()) {
           // 编辑器已激活: Ctrl+E退出编辑器
-          if (!editor::requestExitEditor()) {
-            editor::s_showSaveDialog = true;
-          }
+          editor::requestExitEditor();
         } else {
           extern bool g_pendingEnterEditor;
           extern std::string g_pendingEditorPath;
@@ -1437,7 +1435,7 @@ static void processKeyboard(double curTime) {
       } else if (action == "editor_exit") {
         // 编辑器模式: 退出编辑器
         if (editor::isEditorActive()) {
-          if (!editor::requestExitEditor()) editor::s_showSaveDialog = true;
+          editor::requestExitEditor();
         }
       } else if (action == "editor_tool_brush" ||
                  action == "editor_tool_eraser" ||

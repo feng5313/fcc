@@ -181,12 +181,14 @@ public:
   // dabX/dabY = dab中心坐标数组 (纹素坐标), dabCount = dab数量
   // radius/hardness/opacity = 笔刷参数
   // r,g,b = 颜色 (0-1)
-  // blendMode = 0=绘画(premul alpha), 1=擦除(erase blend)
+  // blendMode = 0=绘画(alpha blend), 1=擦除(erase blend)
   // texW/texH = 纹理尺寸
+  // selTex = 选区纹理句柄 (INVALID_TEX=无选区限制)
   virtual void paintDabs(const float* dabX, const float* dabY, int dabCount,
                          float radius, float hardness, float opacity,
                          float r, float g, float b,
-                         int blendMode, int texW, int texH) = 0;
+                         int blendMode, int texW, int texH,
+                         TexHandle selTex = INVALID_TEX) = 0;
   // 从GPU纹理回读到CPU缓冲
   virtual void readbackTexture(TexHandle tex, uint8_t *out,
                                int offsetX, int offsetY,
