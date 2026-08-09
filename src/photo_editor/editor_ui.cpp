@@ -1096,7 +1096,19 @@ static void renderRightPanel(){
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();}
         ImGui::SameLine(0,2);
-        if(ctx.layers.size()>1){if(iconBtn(EDI_Delete,_("删除图层"),bw)){ctx.deleteLayer(ctx.activeLayerIdx);pushHistorySnapshot();}}
+        if(ctx.layers.size()>1){if(iconBtn(EDI_Delete,_("删除图层"),bw)){
+            // 删除curve图层时同步删除贝塞尔曲线
+            Layer* dl=ctx.activeLayer();
+            if(dl&&dl->isCurveLayer){
+                if(g_overlay.activeCurveOverride){
+                    g_overlay.activeCurveOverride->clear();
+                    g_overlay.resetInteraction();
+                }
+                ctx.selection.clear();
+            }
+            ctx.deleteLayer(ctx.activeLayerIdx);
+            pushHistorySnapshot();
+        }}
         ImGui::PopID();
     }
     // 棋盘格背景可见性切换
@@ -1167,6 +1179,14 @@ static void renderRightPanel(){
         // 可见性按钮点击 (检测在InvisibleButton的click中, 但位于可见性区域则切换可见性而非选中)
         if(rowClick&&visHover){
             layer->visible=!layer->visible;ctx.markDirty();
+            // curve图层可见性切换: 同步控制overlay曲线显示
+            if(layer->isCurveLayer){
+                g_overlay.visible=layer->visible;
+                if(!layer->visible){
+                    // 隐藏curve图层时清除选区
+                    ctx.selection.clear();
+                }
+            }
         }
 
         // 缩略图
@@ -1363,20 +1383,22 @@ static void handleCanvasInteraction(){
     ImDrawList*dl=ImGui::GetForegroundDrawList();
     int ix=(int)cx,iy=(int)cy;
 
-    // 编辑器激活时: 始终启用 g_overlay.visible
-    // 右键画贝塞尔曲线完全由 input_handler.cpp 处理 (已有完整流程)
-    // 编辑器每帧检测: 如果 g_overlay 新增了曲线 → 转换为选区并删除临时曲线
-    if(!g_overlay.visible) g_overlay.visible=true;
+    // 编辑器曲线关联: overlay曲线 ↔ curve图层
     {
         static int s_lastCurveCount=0;
         int curCount=(int)g_overlay.currentCurves().size();
 
+        // 查找curve图层
+        Layer* curveL=nullptr;
+        int curveIdx=-1;
+        for(int li=0;li<(int)ctx.layers.size();li++){
+            if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer){curveL=ctx.layers[li].get();curveIdx=li;break;}
+        }
+
+        // 情况1: 无overlay曲线但有curve图层 → 图层被用户删除时已清overlay, 此处清理残余
+        // 情况2: 有overlay曲线 → 确保有curve图层, 且visible状态控制overlay显示和选区
         if(curCount>0&&!g_overlay.isDrawing){
-            // 曲线存在: 确保有curve图层
-            Layer* curveL=nullptr;
-            for(auto&lyr:ctx.layers){
-                if(lyr&&lyr->isCurveLayer){curveL=lyr.get();break;}
-            }
+            // 确保有curve图层
             if(!curveL){
                 int savedIdx=ctx.activeLayerIdx;
                 curveL=ctx.addLayer(_("线框mask"));
@@ -1384,8 +1406,10 @@ static void handleCanvasInteraction(){
                 curveL->initEraseMask();
                 ctx.activeLayerIdx=savedIdx;
             }
-            // curve图层可见时才生成选区和限制编辑
+            // overlay曲线显示由curve图层visible控制
+            g_overlay.visible=curveL->visible;
             if(curveL->visible){
+                // 可见: 生成选区限制编辑
                 auto&curves=g_overlay.currentCurves();
                 ctx.selection.reset(ctx.canvasW,ctx.canvasH);
                 bool anySel=false;
@@ -1409,7 +1433,6 @@ static void handleCanvasInteraction(){
                     }
                 }
                 ctx.selection.isEmpty=!anySel;
-                // 更新curve图层的eraseMask = 选区mask
                 if(curveL->eraseMask.size()==(size_t)ctx.canvasW*ctx.canvasH &&
                    ctx.selection.mask.size()==(size_t)ctx.canvasW*ctx.canvasH){
                     memcpy(curveL->eraseMask.data(),ctx.selection.mask.data(),ctx.selection.mask.size());
@@ -1419,20 +1442,17 @@ static void handleCanvasInteraction(){
                     if(anySel)pushHistorySnapshot();
                 }
             } else {
-                // curve图层不可见: 清除选区
+                // 不可见: 清除选区, overlay不显示
                 if(ctx.selection.hasSelection())ctx.selection.clear();
             }
         } else if(curCount==0) {
-            // 无曲线: 如果有curve图层则删除
-            for(int li=(int)ctx.layers.size()-1;li>=1;li--){
-                if(ctx.layers[li]&&ctx.layers[li]->isCurveLayer){
-                    ctx.layers.erase(ctx.layers.begin()+li);
-                    break;
-                }
+            // 无曲线: 删除残余curve图层
+            if(curveIdx>=0){
+                ctx.layers.erase(ctx.layers.begin()+curveIdx);
+                if(ctx.activeLayerIdx>=(int)ctx.layers.size())ctx.activeLayerIdx=(int)ctx.layers.size()-1;
+                ctx.markDirty();
             }
-            if(ctx.selection.hasSelection()&&!ctx.selection.isEmpty){
-                // 检查选区是否来自曲线(通过检查是否有curve图层) - 无curve图层时清除曲线选区
-            }
+            g_overlay.visible=true; // 无曲线时overlay系统可见(可画新曲线)
         }
         s_lastCurveCount=curCount;
     }
