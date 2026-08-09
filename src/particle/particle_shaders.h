@@ -3337,15 +3337,16 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
             pitch = 0.0; roll = 0.0;
         } else if(type==11u || type==12u){
             // 云雾/烟雾: 扁盒包围盒, raymarch空间球形
-            // 棉花白云(sv5)需要更圆润有体积(extY=1.2), 水汽白云(sv4)中等(extY=0.8)
-            // 其他蒸汽/烟雾保持扁平(extY=0.5)
+            // 棉花白云(sv5): 宽厚比≈1.1:1, 凝实有体积
+            // 水汽白云(sv4): 中等扁平(extY=0.8)
+            // 其他蒸汽/烟雾: 扁平(extY=0.5), 宽XZ薄Y → 屏幕投影宽矮云团
             int cloudSV = int(clamp(texIdxF - (type==11u ? 112.0 : 122.0), 0.0, 9.0));
              if(type==11u && cloudSV==5){
-                 ext = vec3(1.30, 1.30, 1.30);  // 棉花白云: 各向同性, 球形团块
+                 ext = vec3(1.60, 1.40, 1.60);  // 棉花白云: 宽厚比≈1.1:1, 凝实有体积
             } else if(type==11u && cloudSV==4){
-                ext = vec3(1.40, 1.40, 1.40);  // 水汽白云: 各向同性
+                ext = vec3(2.00, 0.80, 2.00);  // 水汽白云: 中等厚度
             } else {
-                ext = vec3(1.50, 1.50, 1.50);  // 蒸汽/烟雾/雾气: 各向同性球形
+                ext = vec3(2.00, 0.50, 2.00);  // 蒸汽/烟雾/雾气: 扁平
             }
             pitch = 0.0; roll = 0.0;
         } else if(type==6u){
