@@ -219,6 +219,10 @@ static void updatePanelSnap(const char* winName, PanelSnapState& st, float defau
             if(dx != 0.f || dy != 0.f){
                 v.offsetX += dx;
                 v.offsetY += dy;
+                // 同步targetOffset并关闭动画插值, 防止renderer的offsetAnimating覆盖offset
+                v.targetOffsetX = v.offsetX;
+                v.targetOffsetY = v.offsetY;
+                v.offsetAnimating = false;
                 v.needsUpdate = true;
             }
 
