@@ -1409,6 +1409,12 @@ static void processKeyboard(double curTime) {
           v.showToast("重做");
           v.needsUpdate = true;
         }
+      } else if (action == "editor_select_all") {
+        // 编辑器模式: 由handleKeys统一处理
+        if (editor::isEditorActive()) continue;
+      } else if (action == "editor_deselect") {
+        // 编辑器模式: 由handleKeys统一处理
+        if (editor::isEditorActive()) continue;
       } else if (action == "zoom_in") {
         float step = g_config.keyboardZoomFactor;
         applyZoomFactor(step);

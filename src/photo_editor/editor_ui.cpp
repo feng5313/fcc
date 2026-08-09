@@ -22,6 +22,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "../render_backend.h"
+#include "../keybind_system.h"
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -2169,7 +2170,7 @@ static void handleKeys(){
             else{undoHistory();}
         }
         if(ImGui::IsKeyPressed(ImGuiKey_Y)){redoHistory();}
-        if(ImGui::IsKeyPressed(ImGuiKey_S))editorSave(io.KeyShift);
+        // Ctrl+S/Ctrl+Shift+S 已由 keybind系统(input_handler)统一处理, 不在此重复
         if(ImGui::IsKeyPressed(ImGuiKey_A))ctx.selection.selectAll(ctx.canvasW,ctx.canvasH);
         if(ImGui::IsKeyPressed(ImGuiKey_D)){
             ctx.selection.clear();

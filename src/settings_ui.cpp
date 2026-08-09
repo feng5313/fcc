@@ -936,11 +936,11 @@ void renderContextMenu() {
         ImGui::Separator();
       }
 
-      if (ImGui::MenuItem(_("保存"), "Ctrl+S")) editor::editorSave(false);
-      if (ImGui::MenuItem(_("另存为..."), "Ctrl+Shift+S")) editor::editorSave(true);
+      if (ImGui::MenuItem(_("保存"), keybinds().shortcutForAction("save_to_metadata").c_str())) editor::editorSave(false);
+      if (ImGui::MenuItem(_("另存为..."), keybinds().shortcutForAction("save_image").c_str())) editor::editorSave(true);
       ImGui::Separator();
-      if (ImGui::MenuItem(_("撤销"), "Ctrl+Z", nullptr, editor::canUndo())) editor::undoHistory();
-      if (ImGui::MenuItem(_("重做"), "Ctrl+Y", nullptr, editor::canRedo())) editor::redoHistory();
+      if (ImGui::MenuItem(_("撤销"), keybinds().shortcutForAction("undo").c_str(), nullptr, editor::canUndo())) editor::undoHistory();
+      if (ImGui::MenuItem(_("重做"), keybinds().shortcutForAction("redo").c_str(), nullptr, editor::canRedo())) editor::redoHistory();
       ImGui::Separator();
       if (ImGui::BeginMenu(_("工具"))) {
         const char* toolNames[] = {_("画笔"),_("橡皮擦"),_("填充"),_("渐变"),_("文字"),_("取色器"),
@@ -955,8 +955,8 @@ void renderContextMenu() {
         ImGui::EndMenu();
       }
       ImGui::Separator();
-      if (ImGui::MenuItem(_("全选"), "Ctrl+A")) ectx.selection.selectAll(ectx.canvasW, ectx.canvasH);
-      if (ImGui::MenuItem(_("取消选区"), "Ctrl+D")) ectx.selection.clear();
+      if (ImGui::MenuItem(_("全选"), keybinds().shortcutForAction("editor_select_all").c_str())) ectx.selection.selectAll(ectx.canvasW, ectx.canvasH);
+      if (ImGui::MenuItem(_("取消选区"), keybinds().shortcutForAction("editor_deselect").c_str())) ectx.selection.clear();
       ImGui::Separator();
       if (ImGui::MenuItem(_("退出编辑器"), "Esc")) { if(!editor::requestExitEditor()) editor::s_showSaveDialog=true; }
       ImGui::EndPopup();

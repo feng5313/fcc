@@ -156,6 +156,8 @@ void KeyBindSystem::initDefaults() {
       {"open_image_physics", "打开/关闭全图物理参数", "编辑", false},
       {"delete_file", "移动当前文件到回收站", "编辑", false},
       {"edit_image", "编辑图片（进入照片编辑器）", "编辑", false},
+      {"editor_select_all", "全选(编辑器)", "编辑", false},
+      {"editor_deselect", "取消选区(编辑器)", "编辑", false},
 
       // Display
       {"toggle_overlay", "切换曲线覆盖层显示", "显示", false},
@@ -275,6 +277,10 @@ void KeyBindSystem::initDefaults() {
        "Del"},
       {BindInputType::Keyboard, GLFW_KEY_E, BIND_MOD_CTRL, "edit_image",
        "Ctrl+E"},
+      {BindInputType::Keyboard, GLFW_KEY_A, BIND_MOD_CTRL, "editor_select_all",
+       "Ctrl+A"},
+      {BindInputType::Keyboard, GLFW_KEY_D, BIND_MOD_CTRL, "editor_deselect",
+       "Ctrl+D"},
 
       // Display
       {BindInputType::Keyboard, GLFW_KEY_B, BIND_MOD_NONE, "toggle_overlay",
