@@ -385,31 +385,26 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
     }
 
     // 第三步: 应用curve图层 — 可见的贝塞尔曲线框作为mask
-    // curve图层的eraseMask=255的区域保留, 其余区域擦除(或反之)
-    // 这里: curve图层用eraseMask作为可见mask(255=显示,0=隐藏)
+    // curve图层的eraseMask=255的区域可见, 其余区域alpha降低
     for (auto& layer : layers) {
         if (!layer || !layer->visible || !layer->isCurveLayer) continue;
         if (layer->w <= 0 || layer->h <= 0) continue;
         if (!layer->hasEraseMask()) continue;
         int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
+        float op = layer->opacity;
+        // 在curve图层覆盖的区域应用mask
         int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
         int sy = std::max(0, -oy), ey = std::min(layer->h, canvasH - oy);
-        float op = layer->opacity;
-        // curve mask: eraseMask=255的区域可见, 其他区域alpha*=0
-        for (int y = 0; y < canvasH; y++) {
-            uint8_t* dstRow = outRGBA + (size_t)y * canvasW * 4;
-            for (int x = 0; x < canvasW; x++) {
-                uint8_t* dst = dstRow + x * 4;
-                // 查找对应曲线mask值
-                int lx = x - ox, ly = y - oy;
-                if (lx < 0 || lx >= layer->w || ly < 0 || ly >= layer->h) {
-                    // 画布范围外但图层范围外: 完全擦除
-                    dst[3] = (uint8_t)(dst[3] * (1.f - op));
-                } else {
-                    uint8_t mv = layer->eraseMask[(size_t)ly * layer->w + lx];
-                    float visibility = mv / 255.f * op;
-                    dst[3] = (uint8_t)(dst[3] * visibility);
-                }
+        for (int y = sy; y < ey; y++) {
+            int cy = y + oy;
+            const uint8_t* maskRow = layer->eraseMask.data() + (size_t)y * layer->w;
+            uint8_t* dstRow = outRGBA + (size_t)cy * canvasW * 4;
+            for (int x = sx; x < ex; x++) {
+                int cx = x + ox;
+                uint8_t* dst = dstRow + cx * 4;
+                uint8_t mv = maskRow[x];
+                float visibility = mv / 255.f * op;
+                dst[3] = (uint8_t)(dst[3] * visibility);
             }
         }
     }
@@ -496,11 +491,24 @@ void EditorContext::mergeDown(int idx) {
     int ox = (int)top->offsetX, oy = (int)top->offsetY;
     int sx = std::max(0,-ox), ex = std::min(top->w, bot->w-ox);
     int sy = std::max(0,-oy), ey = std::min(top->h, bot->h-oy);
-    for (int y = sy; y < ey; y++) {
-        uint8_t* dst = bot->rowPtr(y+oy);
-        const uint8_t* src = top->rowPtr(y);
-        for (int x = sx; x < ex; x++)
-            blendOver(dst + (x+ox)*4, src + x*4, top->opacity);
+    if (top->isMaskLayer && bot->isMaskLayer) {
+        // mask图层合并: 合并eraseMask (取最大值)
+        if (!bot->hasEraseMask()) bot->initEraseMask();
+        for (int y = sy; y < ey; y++) {
+            for (int x = sx; x < ex; x++) {
+                int di = (y+oy)*bot->w+(x+ox);
+                int si = y*top->w+x;
+                bot->eraseMask[di] = (uint8_t)std::max(bot->eraseMask[di], top->eraseMask[si]);
+            }
+        }
+    } else {
+        // 普通图层合并: 像素blend
+        for (int y = sy; y < ey; y++) {
+            uint8_t* dst = bot->rowPtr(y+oy);
+            const uint8_t* src = top->rowPtr(y);
+            for (int x = sx; x < ex; x++)
+                blendOver(dst + (x+ox)*4, src + x*4, top->opacity);
+        }
     }
     bot->texDirty = true;
     layers.erase(layers.begin() + idx);
@@ -530,8 +538,10 @@ void EditorContext::autoMergeNonOverlapping() {
     if (bot <= 0) return; // 不合并到0号原图
     Layer* topL = layers[top].get();
     Layer* botL = layers[bot].get();
-    // 不合并mask/curve图层
-    if (topL->isMaskLayer || topL->isCurveLayer || botL->isMaskLayer || botL->isCurveLayer) return;
+    // 不合并curve图层
+    if (topL->isCurveLayer || botL->isCurveLayer) return;
+    // mask图层只能与mask图层合并, 普通层只能与普通层合并
+    if (topL->isMaskLayer != botL->isMaskLayer) return;
 
     // 计算两图层在画布坐标系中的重叠区域
     int tox = (int)topL->offsetX, toy = (int)topL->offsetY;
@@ -549,17 +559,28 @@ void EditorContext::autoMergeNonOverlapping() {
         return;
     }
 
-    // 检查重叠区域内两图层的非透明像素是否有交集
+    // 检查重叠区域内两图层的内容是否有交集
     bool hasOverlap = false;
+    bool isMask = topL->isMaskLayer && botL->isMaskLayer;
     for (int cy = y0; cy < y1 && !hasOverlap; cy++) {
         int ty = cy - toy, by = cy - boy;
         if (ty < 0 || ty >= topL->h || by < 0 || by >= botL->h) continue;
-        const uint8_t* tr = topL->rowPtr(ty);
-        const uint8_t* br = botL->rowPtr(by);
-        for (int cx = x0; cx < x1; cx++) {
-            int tx = cx - tox, bx = cx - box;
-            if (tx < 0 || tx >= topL->w || bx < 0 || bx >= botL->w) continue;
-            if (tr[tx*4+3] > 0 && br[bx*4+3] > 0) { hasOverlap = true; break; }
+        if (isMask) {
+            // mask图层: 检查eraseMask
+            for (int cx = x0; cx < x1; cx++) {
+                int tx = cx - tox, bx = cx - box;
+                if (tx < 0 || tx >= topL->w || bx < 0 || bx >= botL->w) continue;
+                if (topL->eraseMask[(size_t)ty*topL->w+tx] > 0 && botL->eraseMask[(size_t)by*botL->w+bx] > 0) { hasOverlap = true; break; }
+            }
+        } else {
+            // 普通图层: 检查alpha
+            const uint8_t* tr = topL->rowPtr(ty);
+            const uint8_t* br = botL->rowPtr(by);
+            for (int cx = x0; cx < x1; cx++) {
+                int tx = cx - tox, bx = cx - box;
+                if (tx < 0 || tx >= topL->w || bx < 0 || bx >= botL->w) continue;
+                if (tr[tx*4+3] > 0 && br[bx*4+3] > 0) { hasOverlap = true; break; }
+            }
         }
     }
 
@@ -693,6 +714,13 @@ uint32_t getCompositeTexture() {
 bool enterEditor(const std::string& sourcePath) {
     auto& ctx = g_ctx;
     if (sourcePath.empty() || sourcePath == "__embedded__") return false;
+    // 如果编辑器已激活(上次崩溃/异常退出), 先清理
+    if (ctx.active) {
+        for (auto& l : ctx.layers) l->releaseTexture();
+        ctx.layers.clear();
+        if (s_compositeTex && render::g_backend) render::g_backend->destroyTexture(s_compositeTex);
+        s_compositeTex = 0;
+    }
     ctx.sourceImagePath = sourcePath;
     ctx.active = true;
     ctx.inputMode = InputMode::MouseTouch;

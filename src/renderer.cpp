@@ -177,7 +177,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
     // 编辑器模式: 先渲染棋盘格底纹(透过透明像素可见)
-    if (editor::isEditorActive()) {
+    if (editor::isEditorActive() && editor::editorCtx().showCheckerBg) {
         static render::TexHandle s_checkerTex = render::INVALID_TEX;
         static const int checkerSize = 8; // 棋盘格每格像素大小 (与imgui透明棋盘格风格一致)
         if (s_checkerTex == render::INVALID_TEX && render::g_backend) {
