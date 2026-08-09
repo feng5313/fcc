@@ -120,6 +120,7 @@ void paintDot(Layer* l, float cx, float cy, float radius,
     // 更新脏矩形
     if (eraser) {
         l->maskTexDirty = true;
+        l->markMaskDirtyRect(minX, minY, maxX, maxY);
     } else {
         l->markDirtyRect(minX, minY, maxX, maxY);
     }
@@ -376,7 +377,7 @@ bool cutSelection(EditorContext& ctx, ClipboardData& out) {
             }
         }
     }
-    maskL->texDirty=true; maskL->maskTexDirty=true; return true;
+    maskL->texDirty=true; maskL->maskTexDirty=true; maskL->invalidateMaskDirtyRect(); return true;
 }
 
 void pasteSelection(EditorContext& ctx, const ClipboardData& clip) {

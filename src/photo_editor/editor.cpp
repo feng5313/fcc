@@ -224,15 +224,39 @@ void Layer::uploadMaskTexture() {
         maskTexHandle = render::g_backend->createStagingTexture(w, h);
     }
     if (maskTexHandle) {
-        static thread_local std::vector<uint8_t> maskRGBA;
-        maskRGBA.resize((size_t)w * h * 4);
-        for (size_t i = 0; i < (size_t)w * h; i++) {
-            maskRGBA[i*4+0] = 0;
-            maskRGBA[i*4+1] = 0;
-            maskRGBA[i*4+2] = 0;
-            maskRGBA[i*4+3] = eraseMask[i]; // alpha = erase strength
+        // 局部更新: 只上传mask脏矩形区域
+        if (maskDirtyRectValid) {
+            int subW = maskDirtyMaxX - maskDirtyMinX + 1;
+            int subH = maskDirtyMaxY - maskDirtyMinY + 1;
+            if (subW > 0 && subH > 0) {
+                static thread_local std::vector<uint8_t> subBuf;
+                subBuf.resize((size_t)subW * subH * 4);
+                for (int y = 0; y < subH; y++) {
+                    const uint8_t* src = eraseMask.data() + (size_t)(y + maskDirtyMinY) * w + (size_t)maskDirtyMinX;
+                    uint8_t* dst = subBuf.data() + (size_t)y * subW * 4;
+                    for (int x = 0; x < subW; x++) {
+                        dst[x*4+0] = 0;
+                        dst[x*4+1] = 0;
+                        dst[x*4+2] = 0;
+                        dst[x*4+3] = src[x]; // alpha = erase strength
+                    }
+                }
+                render::g_backend->updateTextureSubData(maskTexHandle, subBuf.data(),
+                    maskDirtyMinX, maskDirtyMinY, subW, subH);
+            }
+            maskDirtyRectValid = false;
+        } else {
+            // 全量上传 (初始化/clone/restore等)
+            static thread_local std::vector<uint8_t> maskRGBA;
+            maskRGBA.resize((size_t)w * h * 4);
+            for (size_t i = 0; i < (size_t)w * h; i++) {
+                maskRGBA[i*4+0] = 0;
+                maskRGBA[i*4+1] = 0;
+                maskRGBA[i*4+2] = 0;
+                maskRGBA[i*4+3] = eraseMask[i]; // alpha = erase strength
+            }
+            render::g_backend->updateTextureData(maskTexHandle, maskRGBA.data(), w, h);
         }
-        render::g_backend->updateTextureData(maskTexHandle, maskRGBA.data(), w, h);
     }
     maskTexDirty = false;
 }
@@ -246,6 +270,8 @@ void Layer::releaseTexture() {
     maskTexHandle = 0;
     texDirty = true;
     maskTexDirty = true;
+    dirtyRectValid = false;
+    maskDirtyRectValid = false;
 }
 
 std::unique_ptr<Layer> Layer::clone() const {
@@ -259,6 +285,7 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->curveAnchors = curveAnchors;
     c->texDirty = true; c->maskTexDirty = hasEraseMask();
     c->dirtyRectValid = false;
+    c->maskDirtyRectValid = false;
     return c;
 }
 
@@ -497,6 +524,7 @@ static void mergeMaskLayers(Layer* dst, const Layer* src){
     }
     dst->texDirty=true;
     dst->maskTexDirty=true;
+    dst->invalidateMaskDirtyRect(); // 全量修改: 强制下次全量上传
 }
 
 // 辅助: 合并两个curve图层 (eraseMask取最大值 + 合并所有曲线锚点)
@@ -614,7 +642,7 @@ void EditorContext::mergeDown(int idx) {
         }
     }
     bot->texDirty = true;
-    if (bot->isMaskLayer || bot->isCurveLayer) bot->maskTexDirty = true;
+    if (bot->isMaskLayer || bot->isCurveLayer) { bot->maskTexDirty = true; bot->invalidateMaskDirtyRect(); }
     layers.erase(layers.begin() + idx);
     if (activeLayerIdx >= idx) activeLayerIdx = idx - 1;
     markDirty();

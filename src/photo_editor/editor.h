@@ -86,6 +86,9 @@ struct Layer {
     // 脏矩形: 标记pixels中已修改的区域, 避免全量纹理上传
     bool dirtyRectValid = false;
     int dirtyMinX = 0, dirtyMinY = 0, dirtyMaxX = 0, dirtyMaxY = 0;
+    // mask脏矩形: 标记eraseMask中已修改的区域, 避免全量mask纹理上传
+    bool maskDirtyRectValid = false;
+    int maskDirtyMinX = 0, maskDirtyMinY = 0, maskDirtyMaxX = 0, maskDirtyMaxY = 0;
     bool visible = true;
     float opacity = 1.0f;
     int blendMode = BlendNormal;
@@ -128,6 +131,24 @@ struct Layer {
         }
     }
     void invalidateDirtyRect() { dirtyRectValid = false; }
+    // 标记mask脏矩形: 扩展当前mask脏矩形以包含给定区域
+    void markMaskDirtyRect(int x0, int y0, int x1, int y1) {
+        x0 = std::max(0, std::min(x0, w-1));
+        y0 = std::max(0, std::min(y0, h-1));
+        x1 = std::max(0, std::min(x1, w-1));
+        y1 = std::max(0, std::min(y1, h-1));
+        if (x0 > x1 || y0 > y1) return;
+        if (!maskDirtyRectValid) {
+            maskDirtyMinX = x0; maskDirtyMinY = y0; maskDirtyMaxX = x1; maskDirtyMaxY = y1;
+            maskDirtyRectValid = true;
+        } else {
+            maskDirtyMinX = std::min(maskDirtyMinX, x0);
+            maskDirtyMinY = std::min(maskDirtyMinY, y0);
+            maskDirtyMaxX = std::max(maskDirtyMaxX, x1);
+            maskDirtyMaxY = std::max(maskDirtyMaxY, y1);
+        }
+    }
+    void invalidateMaskDirtyRect() { maskDirtyRectValid = false; }
 
     void uploadTexture();
     void uploadMaskTexture();
