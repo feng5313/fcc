@@ -490,8 +490,8 @@ static void renderInlinePanels(){
             if(ImGui::TreeNodeEx(_("亮度/对比度"),ImGuiTreeNodeFlags_DefaultOpen)){
                 resetBtnOnRight("reset_bc",[](){sb_bc_b=0;sb_bc_c=0;p_bc_b=999;p_bc_c=999;});
                 if(!snap_bc_init&&bg){snap_bc=bg->pixels;snap_bc_init=true;}
-                ImGui::Text("%s",_("亮度"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##sb",&sb_bc_b,-100,100);
-                ImGui::Text("%s",_("对比度"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##sc",&sb_bc_c,-100,100);
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##sb",&sb_bc_b,-100,100);ImGui::SameLine();ImGui::Text("%s",_("亮度"));
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##sc",&sb_bc_c,-100,100);ImGui::SameLine();ImGui::Text("%s",_("对比度"));
                 if(bg&&!snap_bc.empty()&&(sb_bc_b!=p_bc_b||sb_bc_c!=p_bc_c)){memcpy(bg->pixels.data(),snap_bc.data(),bg->pixels.size());adjustBrightnessContrast(bg,sb_bc_b,sb_bc_c,sp);bg->texDirty=true;p_bc_b=sb_bc_b;p_bc_c=sb_bc_c;}
                 ImGui::TreePop();
             }
@@ -499,9 +499,9 @@ static void renderInlinePanels(){
             if(ImGui::TreeNodeEx(_("色相/饱和度"),ImGuiTreeNodeFlags_DefaultOpen)){
                 resetBtnOnRight("reset_hsl",[](){sh_h=0;sh_s=0;sh_l=0;p_h=999;p_s=999;p_l=999;});
                 if(!snap_hsl_init&&bg){snap_hsl=bg->pixels;snap_hsl_init=true;}
-                ImGui::Text("%s",_("色相"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##sh",&sh_h,-180,180);
-                ImGui::Text("%s",_("饱和度"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##ss",&sh_s,-100,100);
-                ImGui::Text("%s",_("明度"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##sl",&sh_l,-100,100);
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##sh",&sh_h,-180,180);ImGui::SameLine();ImGui::Text("%s",_("色相"));
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##ss",&sh_s,-100,100);ImGui::SameLine();ImGui::Text("%s",_("饱和度"));
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##sl",&sh_l,-100,100);ImGui::SameLine();ImGui::Text("%s",_("明度"));
                 if(bg&&!snap_hsl.empty()&&(sh_h!=p_h||sh_s!=p_s||sh_l!=p_l)){memcpy(bg->pixels.data(),snap_hsl.data(),bg->pixels.size());adjustHSL(bg,sh_h,sh_s,sh_l,sp);bg->texDirty=true;p_h=sh_h;p_s=sh_s;p_l=sh_l;}
                 ImGui::TreePop();
             }
@@ -509,9 +509,9 @@ static void renderInlinePanels(){
             if(ImGui::TreeNodeEx(_("色阶"),ImGuiTreeNodeFlags_DefaultOpen)){
                 resetBtnOnRight("reset_lv",[](){sl_bp=0;sl_wp=255;sl_gamma=1;p_bp=-1;p_wp=-1;p_gamma=999;});
                 if(!snap_levels_init&&bg){snap_levels=bg->pixels;snap_levels_init=true;}
-                ImGui::Text("%s",_("黑场"));ImGui::SetNextItemWidth(-1);ImGui::SliderInt("##sbp",&sl_bp,0,254);
-                ImGui::Text("%s",_("白场"));ImGui::SetNextItemWidth(-1);ImGui::SliderInt("##swp",&sl_wp,sl_bp+1,255);
-                ImGui::Text("%s",_("Gamma"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##sgamma",&sl_gamma,0.1f,9.99f);
+                ImGui::SetNextItemWidth(-50);ImGui::SliderInt("##sbp",&sl_bp,0,254);ImGui::SameLine();ImGui::Text("%s",_("黑场"));
+                ImGui::SetNextItemWidth(-50);ImGui::SliderInt("##swp",&sl_wp,sl_bp+1,255);ImGui::SameLine();ImGui::Text("%s",_("白场"));
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##sgamma",&sl_gamma,0.1f,9.99f);ImGui::SameLine();ImGui::Text("%s",_("Gamma"));
                 if(bg&&!snap_levels.empty()&&(sl_bp!=p_bp||sl_wp!=p_wp||sl_gamma!=p_gamma)){memcpy(bg->pixels.data(),snap_levels.data(),bg->pixels.size());adjustLevels(bg,sl_bp,sl_wp,sl_gamma,sp);bg->texDirty=true;p_bp=sl_bp;p_wp=sl_wp;p_gamma=sl_gamma;}
                 ImGui::TreePop();
             }
@@ -519,8 +519,8 @@ static void renderInlinePanels(){
             if(ImGui::TreeNodeEx(_("色彩平衡"),ImGuiTreeNodeFlags_DefaultOpen)){
                 resetBtnOnRight("reset_cb",[](){cb_temp=0;cb_tint=0;p_temp=999;p_tint=999;});
                 if(!snap_balance_init&&bg){snap_balance=bg->pixels;snap_balance_init=true;}
-                ImGui::Text("%s",_("色温"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##stemp",&cb_temp,-100,100);
-                ImGui::Text("%s",_("色调"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##stint",&cb_tint,-100,100);
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##stemp",&cb_temp,-100,100);ImGui::SameLine();ImGui::Text("%s",_("色温"));
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##stint",&cb_tint,-100,100);ImGui::SameLine();ImGui::Text("%s",_("色调"));
                 if(bg&&!snap_balance.empty()&&(cb_temp!=p_temp||cb_tint!=p_tint)){memcpy(bg->pixels.data(),snap_balance.data(),bg->pixels.size());adjustColorBalance(bg,cb_temp,cb_tint,sp);bg->texDirty=true;p_temp=cb_temp;p_tint=cb_tint;}
                 ImGui::TreePop();
             }
@@ -542,7 +542,7 @@ static void renderInlinePanels(){
             if(ImGui::TreeNodeEx(_("高斯模糊"),ImGuiTreeNodeFlags_DefaultOpen)){
                 resetBtnOnRight("reset_blur",[](){fl_blur=0;p_blur=-1;});
                 if(!snap_blur_init&&bg){snap_blur=bg->pixels;snap_blur_init=true;}
-                ImGui::Text("%s",_("半径"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##blurR",&fl_blur,0.1f,50);
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##blurR",&fl_blur,0.1f,50);ImGui::SameLine();ImGui::Text("%s",_("半径"));
                 if(bg&&!snap_blur.empty()&&fl_blur!=p_blur&&fl_blur>0){memcpy(bg->pixels.data(),snap_blur.data(),bg->pixels.size());gaussianBlur(bg,fl_blur,sp);bg->texDirty=true;p_blur=fl_blur;}
                 if(bg&&fl_blur<=0.01f&&p_blur>0){memcpy(bg->pixels.data(),snap_blur.data(),bg->pixels.size());bg->texDirty=true;p_blur=0;}
                 ImGui::TreePop();
@@ -551,7 +551,7 @@ static void renderInlinePanels(){
             if(ImGui::TreeNodeEx(_("锐化"),ImGuiTreeNodeFlags_DefaultOpen)){
                 resetBtnOnRight("reset_sharp",[](){fl_sharp=0;p_sharp=-1;});
                 if(!snap_sharp_init&&bg){snap_sharp=bg->pixels;snap_sharp_init=true;}
-                ImGui::Text("%s",_("锐化量"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##sharpA",&fl_sharp,0,5);
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##sharpA",&fl_sharp,0,5);ImGui::SameLine();ImGui::Text("%s",_("锐化量"));
                 if(bg&&!snap_sharp.empty()&&fl_sharp!=p_sharp){
                     memcpy(bg->pixels.data(),snap_sharp.data(),bg->pixels.size());
                     if(fl_sharp>0.001f){sharpen(bg,fl_sharp,sp);}
@@ -563,7 +563,7 @@ static void renderInlinePanels(){
             if(ImGui::TreeNodeEx(_("噪点"),ImGuiTreeNodeFlags_DefaultOpen)){
                 resetBtnOnRight("reset_noise",[](){fl_noise=0;p_noise=-1;});
                 if(!snap_noise_init&&bg){snap_noise=bg->pixels;snap_noise_init=true;}
-                ImGui::Text("%s",_("噪点量"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##noiseA",&fl_noise,0,1);
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##noiseA",&fl_noise,0,1);ImGui::SameLine();ImGui::Text("%s",_("噪点量"));
                 if(bg&&!snap_noise.empty()&&fl_noise!=p_noise){memcpy(bg->pixels.data(),snap_noise.data(),bg->pixels.size());addNoise(bg,fl_noise,sp);bg->texDirty=true;p_noise=fl_noise;}
                 ImGui::TreePop();
             }
@@ -571,8 +571,8 @@ static void renderInlinePanels(){
             if(ImGui::TreeNodeEx(_("暗角"),ImGuiTreeNodeFlags_DefaultOpen)){
                 resetBtnOnRight("reset_vig",[](){fl_vigA=0;fl_vigS=1;p_vigA=-1;p_vigS=-1;});
                 if(!snap_vig_init&&bg){snap_vig=bg->pixels;snap_vig_init=true;}
-                ImGui::Text("%s",_("强度"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##vigA",&fl_vigA,0,2);
-                ImGui::Text("%s",_("大小"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##vigS",&fl_vigS,0.1f,5);
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##vigA",&fl_vigA,0,2);ImGui::SameLine();ImGui::Text("%s",_("强度"));
+                ImGui::SetNextItemWidth(-50);ImGui::SliderFloat("##vigS",&fl_vigS,0.1f,5);ImGui::SameLine();ImGui::Text("%s",_("大小"));
                 if(bg&&!snap_vig.empty()&&(fl_vigA!=p_vigA||fl_vigS!=p_vigS)){memcpy(bg->pixels.data(),snap_vig.data(),bg->pixels.size());vignette(bg,fl_vigA,fl_vigS,sp);bg->texDirty=true;p_vigA=fl_vigA;p_vigS=fl_vigS;}
                 ImGui::TreePop();
             }
