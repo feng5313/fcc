@@ -342,24 +342,24 @@ static void MakePage(HWND hD){
     std::wstring an=std::wstring(AppName())+L" "+FCC_APP_VERSION;
     if(UI.pg==PG_WEL){
         std::wstring wt=std::wstring(L(S_WelTitle))+L" "+an;
-        HWND t=CreateWindowW(L"STATIC",wt.c_str(),WS_CHILD|WS_VISIBLE|SS_LEFT,20,15,560,40,hD,(HMENU)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
-        HWND d=CreateWindowW(L"STATIC",L(S_WelDesc),WS_CHILD|WS_VISIBLE|SS_LEFT,20,60,560,30,hD,(HMENU)501,UI.hM,0);SendMessageW(d,WM_SETFONT,(WPARAM)UI.hF,1);
+        HWND t=CreateWindowW(L"STATIC",wt.c_str(),WS_CHILD|WS_VISIBLE|SS_LEFT,20,15,560,40,hD,(HMENU)(INT_PTR)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
+        HWND d=CreateWindowW(L"STATIC",L(S_WelDesc),WS_CHILD|WS_VISIBLE|SS_LEFT,20,60,560,30,hD,(HMENU)(INT_PTR)501,UI.hM,0);SendMessageW(d,WM_SETFONT,(WPARAM)UI.hF,1);
     }else if(UI.pg==PG_LIC){
-        HWND t=CreateWindowW(L"STATIC",L(S_LicTitle),WS_CHILD|WS_VISIBLE,20,15,500,30,hD,(HMENU)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
-        HWND e=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|ES_MULTILINE|ES_READONLY,20,55,580,260,hD,(HMENU)201,UI.hM,0);SendMessageW(e,WM_SETFONT,(WPARAM)UI.hF,1);
+        HWND t=CreateWindowW(L"STATIC",L(S_LicTitle),WS_CHILD|WS_VISIBLE,20,15,500,30,hD,(HMENU)(INT_PTR)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
+        HWND e=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|ES_MULTILINE|ES_READONLY,20,55,580,260,hD,(HMENU)(INT_PTR)201,UI.hM,0);SendMessageW(e,WM_SETFONT,(WPARAM)UI.hF,1);
         SetWindowTextW(e,LICENSE_TEXT);
-        HWND c=CreateWindowW(L"BUTTON",L(S_LicAccept),WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,20,325,400,30,hD,(HMENU)202,UI.hM,0);SendMessageW(c,WM_SETFONT,(WPARAM)UI.hF,1);SendMessageW(c,BM_SETCHECK,UI.licOk?BST_CHECKED:BST_UNCHECKED,0);
+        HWND c=CreateWindowW(L"BUTTON",L(S_LicAccept),WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,20,325,400,30,hD,(HMENU)(INT_PTR)202,UI.hM,0);SendMessageW(c,WM_SETFONT,(WPARAM)UI.hF,1);SendMessageW(c,BM_SETCHECK,UI.licOk?BST_CHECKED:BST_UNCHECKED,0);
     }else if(UI.pg==PG_OPT){
         InitExtSel();
-        HWND t=CreateWindowW(L"STATIC",L(S_OptTitle),WS_CHILD|WS_VISIBLE,20,15,500,30,hD,(HMENU)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
+        HWND t=CreateWindowW(L"STATIC",L(S_OptTitle),WS_CHILD|WS_VISIBLE,20,15,500,30,hD,(HMENU)(INT_PTR)500,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
         // 3 install options
         const wchar_t*ots[3]={L(S_Opt1),L(S_Opt3),L(S_Opt4)};
         bool*vals[3]={&UI.opts.sc,&UI.opts.dk,&UI.opts.hk};
         for(int i=0;i<3;i++){HWND b=CreateWindowW(L"BUTTON",ots[i],WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,25,55+i*28,550,24,hD,(HMENU)(INT_PTR)(301+i),UI.hM,0);SendMessageW(b,WM_SETFONT,(WPARAM)UI.hF,1);SendMessageW(b,BM_SETCHECK,*vals[i]?BST_CHECKED:BST_UNCHECKED,0);}
         // File association section header + Select All/None buttons
-        HWND fa=CreateWindowW(L"STATIC",L(S_OptFileAssoc),WS_CHILD|WS_VISIBLE,25,145,380,22,hD,(HMENU)520,UI.hM,0);SendMessageW(fa,WM_SETFONT,(WPARAM)UI.hF,1);
-        HWND sa=CreateWindowW(L"BUTTON",L(S_OptSelAll),WS_CHILD|WS_VISIBLE,415,144,80,24,hD,(HMENU)530,UI.hM,0);SendMessageW(sa,WM_SETFONT,(WPARAM)UI.hF,1);
-        HWND sn=CreateWindowW(L"BUTTON",L(S_OptSelNone),WS_CHILD|WS_VISIBLE,500,144,80,24,hD,(HMENU)531,UI.hM,0);SendMessageW(sn,WM_SETFONT,(WPARAM)UI.hF,1);
+        HWND fa=CreateWindowW(L"STATIC",L(S_OptFileAssoc),WS_CHILD|WS_VISIBLE,25,145,380,22,hD,(HMENU)(INT_PTR)520,UI.hM,0);SendMessageW(fa,WM_SETFONT,(WPARAM)UI.hF,1);
+        HWND sa=CreateWindowW(L"BUTTON",L(S_OptSelAll),WS_CHILD|WS_VISIBLE,415,144,80,24,hD,(HMENU)(INT_PTR)530,UI.hM,0);SendMessageW(sa,WM_SETFONT,(WPARAM)UI.hF,1);
+        HWND sn=CreateWindowW(L"BUTTON",L(S_OptSelNone),WS_CHILD|WS_VISIBLE,500,144,80,24,hD,(HMENU)(INT_PTR)531,UI.hM,0);SendMessageW(sn,WM_SETFONT,(WPARAM)UI.hF,1);
         // File association checkboxes — horizontal flow with auto-wrap
         // Each category: header line, then checkboxes flow left-to-right, wrapping as needed
         int startX=25, startY=175;
@@ -373,7 +373,7 @@ static void MakePage(HWND hD){
             // Category header — always starts on its own line
             if(curX>startX){curX=startX;curY+=cbH+gapY;}
             const wchar_t* catName=IsZh()?g_cats[ci].zh:g_cats[ci].en;
-            HWND ch=CreateWindowW(L"STATIC",catName,WS_CHILD|WS_VISIBLE|SS_LEFT,curX,curY,120,cbH,hD,(HMENU)(ctrlIdBase+ci*100),UI.hM,0);
+            HWND ch=CreateWindowW(L"STATIC",catName,WS_CHILD|WS_VISIBLE|SS_LEFT,curX,curY,120,cbH,hD,(HMENU)(INT_PTR)(ctrlIdBase+ci*100),UI.hM,0);
             SendMessageW(ch,WM_SETFONT,(WPARAM)UI.hSF,1);
             curY+=cbH+gapY;
             curX=startX;
@@ -394,12 +394,12 @@ static void MakePage(HWND hD){
         }
         UI.scrollHwnd=hD; // checkbox parent is now main window
     }else if(UI.pg==PG_INS){
-        HWND t=CreateWindowW(L"STATIC",L(S_InstMsg),WS_CHILD|WS_VISIBLE|SS_CENTER,20,160,580,40,hD,(HMENU)400,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
+        HWND t=CreateWindowW(L"STATIC",L(S_InstMsg),WS_CHILD|WS_VISIBLE|SS_CENTER,20,160,580,40,hD,(HMENU)(INT_PTR)400,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
     }else{
         std::wstring dt=an+L" "+L(S_DoneMsg);
-        HWND t=CreateWindowW(L"STATIC",dt.c_str(),WS_CHILD|WS_VISIBLE|SS_CENTER,20,140,580,40,hD,(HMENU)400,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
+        HWND t=CreateWindowW(L"STATIC",dt.c_str(),WS_CHILD|WS_VISIBLE|SS_CENTER,20,140,580,40,hD,(HMENU)(INT_PTR)400,UI.hM,0);SendMessageW(t,WM_SETFONT,(WPARAM)UI.hTF,1);
         std::wstring dd=an+L" "+L(S_DoneDesc);
-        HWND d=CreateWindowW(L"STATIC",dd.c_str(),WS_CHILD|WS_VISIBLE|SS_CENTER,20,195,580,30,hD,(HMENU)401,UI.hM,0);SendMessageW(d,WM_SETFONT,(WPARAM)UI.hF,1);}
+        HWND d=CreateWindowW(L"STATIC",dd.c_str(),WS_CHILD|WS_VISIBLE|SS_CENTER,20,195,580,30,hD,(HMENU)(INT_PTR)401,UI.hM,0);SendMessageW(d,WM_SETFONT,(WPARAM)UI.hF,1);}
     UpdBtns();
     InvalidateRect(hD,0,TRUE);
     UpdateWindow(hD);}
@@ -425,9 +425,9 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
         }
         if(UI.hIco){SendMessageW(hW,WM_SETICON,ICON_BIG,(LPARAM)UI.hIco);SendMessageW(hW,WM_SETICON,ICON_SMALL,(LPARAM)UI.hIco);}
         int bx=MulDiv(410,dpi,96),by=MulDiv(620,dpi,96),bw=MulDiv(105,dpi,96),bh=MulDiv(36,dpi,96);
-        CreateWindowW(L"BUTTON",L(S_BtnPrev),WS_CHILD|WS_VISIBLE,bx,by,bw,bh,hW,(HMENU)101,UI.hM,0);
-        CreateWindowW(L"BUTTON",L(S_BtnNext),WS_CHILD|WS_VISIBLE,bx+bw+10,by,bw,bh,hW,(HMENU)102,UI.hM,0);
-        CreateWindowW(L"BUTTON",L(S_BtnCancel),WS_CHILD|WS_VISIBLE,bx+(bw+10)*2,by,bw,bh,hW,(HMENU)103,UI.hM,0);
+        CreateWindowW(L"BUTTON",L(S_BtnPrev),WS_CHILD|WS_VISIBLE,bx,by,bw,bh,hW,(HMENU)(INT_PTR)101,UI.hM,0);
+        CreateWindowW(L"BUTTON",L(S_BtnNext),WS_CHILD|WS_VISIBLE,bx+bw+10,by,bw,bh,hW,(HMENU)(INT_PTR)102,UI.hM,0);
+        CreateWindowW(L"BUTTON",L(S_BtnCancel),WS_CHILD|WS_VISIBLE,bx+(bw+10)*2,by,bw,bh,hW,(HMENU)(INT_PTR)103,UI.hM,0);
         for(int id=101;id<=103;id++)SendMessageW(GetDlgItem(hW,id),WM_SETFONT,(WPARAM)UI.hBF,1);
         MakePage(hW);break;}
     case WM_COMMAND:{

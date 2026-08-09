@@ -96,6 +96,9 @@ GLFWwindow* g_window = nullptr;
 
 // 信息栏退出按钮矩形（每帧由 renderFrame 更新）
 InfoBarCloseBtnRect g_infoBarCloseBtn;
+// 信息栏可点击文字区域（滚轮模式、速退模式）
+InfoBarClickRect g_infoBarWheelModeBtn;
+InfoBarClickRect g_infoBarResidentBtn;
 
 // ============================================================================
 // MVP 构建
@@ -392,7 +395,7 @@ void renderFrame() {
                      idx + 1, v.images.size(), fn.c_str(), typeTag,
                      dimStr, actualZoom, volStr, posStr);
         }
-        std::string modeHint = v.residentMode ? std::string("  ") + _("速退模式: 关") : std::string("  ") + _("速退模式：鼠标离图即退出");
+        // 滚轮模式、速退模式文字（可点击切换，在下方 center 区分段绘制）
         ImGui::GetWindowDrawList()->AddRectFilled(
             ImVec2(0, 0), ImVec2(v.screenW, 32),
             IM_COL32(0, 0, 0, (int)(180 * alpha)));
@@ -630,11 +633,13 @@ void renderFrame() {
         // 版本号（蓝色，字体12）
         const char* ver = FCC_VERSION_STR;
 
-        // 信息提示
-        char center[800];
-        snprintf(center, sizeof(center), "%s%s", info, modeHint.c_str());
+        // 信息提示：分为 info + 滚轮模式 + 速退模式 三段
+        // 滚轮模式文字（可点击切换）
+        std::string wheelHint = std::string("  ") + _(v.wheelMode == WheelMode::Zoom ? "滚轮缩放" : "滚轮切换");
+        // 速退模式文字（可点击切换）
+        std::string residentHint = v.residentMode ? std::string("  ") + _("速退模式: 关") : std::string("  ") + _("速退模式：鼠标离图即退出");
 
-        // 计算总宽度：appName + ver + 4空格 + center
+        // 计算各段宽度：appName + ver + 4空格 + info + wheelHint + residentHint
         float baseSize = ImGui::GetStyle().FontSizeBase;
         ImGui::PushFont(nullptr, baseSize);
         float appW = ImGui::CalcTextSize(appName).x;
@@ -643,14 +648,20 @@ void renderFrame() {
         float verW = ImGui::CalcTextSize(ver).x;
         ImGui::PopFont();
         ImGui::PushFont(nullptr, baseSize * 0.93f);
-        float centerW = ImGui::CalcTextSize(center).x;
+        float infoW = ImGui::CalcTextSize(info).x;
+        float wheelW = ImGui::CalcTextSize(wheelHint.c_str()).x;
+        float residentW = ImGui::CalcTextSize(residentHint.c_str()).x;
         ImGui::PopFont();
         float spacerW = ImGui::CalcTextSize("    ").x;
         float nameVerGap = ImGui::CalcTextSize(" ").x;
+        float centerW = infoW + wheelW + residentW;
         float totalW = appW + nameVerGap + verW + spacerW + centerW;
         float startX = (v.screenW - totalW) * 0.5f;
 
-        // 绘制：appName(绿15粗体) + ver(蓝12) + 4空格 + center(白14)
+        // 鼠标位置（用于检测 hover 变色）
+        ImVec2 mousePos = ImGui::GetIO().MousePos;
+
+        // 绘制：appName(绿15粗体) + ver(蓝12) + 4空格 + info(白) + 滚轮模式 + 速退模式
         float curX = startX;
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(80, 220, 80, (int)(255 * alpha)));
         ImGui::PushFont(nullptr, baseSize);
@@ -671,10 +682,65 @@ void renderFrame() {
         ImGui::PopStyleColor();
         curX += verW + spacerW;
 
+        // center 区（字体 0.93）
         ImGui::PushFont(nullptr, baseSize * 0.93f);
+        float centerFontH = ImGui::GetTextLineHeight();
+
+        // info 部分（白色）
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
         ImGui::SetCursorScreenPos(ImVec2(curX, 4));
-        ImGui::TextUnformatted(center);
-        ImGui::PopFont();
+        ImGui::TextUnformatted(info);
+        ImGui::PopStyleColor();
+        curX += infoW;
+
+        // 滚轮模式部分（可点击，hover 变色）
+        {
+            float wx1 = curX, wy1 = 4.0f, wx2 = curX + wheelW, wy2 = 4.0f + centerFontH;
+            bool wheelHov = (mousePos.x >= wx1 && mousePos.x <= wx2 && mousePos.y >= wy1 && mousePos.y <= wy2);
+            // hover 时黄色，否则白色
+            ImU32 wheelCol = wheelHov
+                ? IM_COL32(255, 210, 60, (int)(255 * alpha))
+                : IM_COL32(255, 255, 255, (int)(255 * alpha));
+            // hover 时半透明高亮背景
+            if (wheelHov) {
+                ImGui::GetWindowDrawList()->AddRectFilled(
+                    ImVec2(wx1, wy1), ImVec2(wx2, wy2),
+                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+            }
+            ImGui::PushStyleColor(ImGuiCol_Text, wheelCol);
+            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
+            ImGui::TextUnformatted(wheelHint.c_str());
+            ImGui::PopStyleColor();
+            // 记录点击区域
+            g_infoBarWheelModeBtn.x1 = wx1; g_infoBarWheelModeBtn.y1 = wy1;
+            g_infoBarWheelModeBtn.x2 = wx2; g_infoBarWheelModeBtn.y2 = wy2;
+            g_infoBarWheelModeBtn.valid = true;
+        }
+        curX += wheelW;
+
+        // 速退模式部分（可点击，hover 变色）
+        {
+            float rx1 = curX, ry1 = 4.0f, rx2 = curX + residentW, ry2 = 4.0f + centerFontH;
+            bool resHov = (mousePos.x >= rx1 && mousePos.x <= rx2 && mousePos.y >= ry1 && mousePos.y <= ry2);
+            ImU32 resCol = resHov
+                ? IM_COL32(255, 210, 60, (int)(255 * alpha))
+                : IM_COL32(255, 255, 255, (int)(255 * alpha));
+            if (resHov) {
+                ImGui::GetWindowDrawList()->AddRectFilled(
+                    ImVec2(rx1, ry1), ImVec2(rx2, ry2),
+                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+            }
+            ImGui::PushStyleColor(ImGuiCol_Text, resCol);
+            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
+            ImGui::TextUnformatted(residentHint.c_str());
+            ImGui::PopStyleColor();
+            // 记录点击区域
+            g_infoBarResidentBtn.x1 = rx1; g_infoBarResidentBtn.y1 = ry1;
+            g_infoBarResidentBtn.x2 = rx2; g_infoBarResidentBtn.y2 = ry2;
+            g_infoBarResidentBtn.valid = true;
+        }
+
+        ImGui::PopFont(); // 0.93f
 
         // 右上角"退出"按钮（大叉 ✕）：红色 X 图标，鼠标悬停高亮，点击退出程序
         // 按钮右侧与信息栏右边缘对齐
@@ -713,6 +779,8 @@ void renderFrame() {
     } else {
         // 信息栏隐藏时按钮矩形无效
         g_infoBarCloseBtn.valid = false;
+        g_infoBarWheelModeBtn.valid = false;
+        g_infoBarResidentBtn.valid = false;
     }
 
     // 提示文字（Toast）— 显示在鼠标光标上方
