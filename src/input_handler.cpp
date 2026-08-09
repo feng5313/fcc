@@ -2327,7 +2327,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         } // end for rmbActions
 
         // 如果没有执行softbody_impulse，弹出右键菜单
-        if (!didSoftbodyImpulse) {
+        // 编辑器模式+取色器: 右键取背景色, 不弹菜单
+        bool suppressMenu = false;
+        if(editor::isEditorActive() && editor::editorCtx().currentTool == editor::Tool::Eyedropper)
+          suppressMenu = true;
+        if (!didSoftbodyImpulse && !suppressMenu) {
           g_contextMenuTriggered = true;
           g_contextMenuX = (float)cursorPos.x;
           g_contextMenuY = (float)cursorPos.y;
