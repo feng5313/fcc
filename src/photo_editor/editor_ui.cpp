@@ -112,14 +112,101 @@ static void getImageRect(float&imgL,float&imgT,float&imgR,float&imgB){
     imgL=cx-hw;imgT=cy-hh;imgR=cx+hw;imgB=cy+hh;
 }
 
-// 面板位置更新: 初始吸附到图片侧面, 之后不再强制移动面板
-// 面板和图片完全独立, 消除一切反馈循环
+// 面板吸附: 照搬粒子面板的吸附状态机架构
+// 拖动面板时检测吸附(接近图片边缘则吸附), 松手后保持吸附跟随图片
+static const float PANEL_SNAP_THRESHOLD=20.f;
+
 static void updatePanelSnap(const char* winName, PanelSnapState& st, float defaultX, float defaultY){
+    auto&v=g_viewer;
     ImVec2 curPos=ImGui::GetWindowPos(), curSize=ImGui::GetWindowSize();
-    // 首次: 设置到默认吸附位置
+    float pL=curPos.x, pT=curPos.y;
+    float pR=curPos.x+curSize.x, pB=curPos.y+curSize.y;
+
+    // 首次: 定位到默认位置并设置初始吸附状态
     if(!st.valid){
         ImGui::SetWindowPos(ImVec2(defaultX,defaultY));
+        st.snapX=st.isLeftSide?2:1; // 左面板吸附R→L(右边贴图片左边), 右面板吸附L→R(左边贴图片右边)
+        st.snapY=3; // 顶边对齐图片顶边
+        st.valid=true;
+        st.pos_x=defaultX; st.pos_y=defaultY;
+        st.w=curSize.x; st.h=curSize.y;
+        return;
     }
+
+    // 图片屏幕矩形
+    float cx=v.screenW*0.5f+v.offsetX, cy=v.screenH*0.5f+v.offsetY;
+    float hw=v.baseW*v.scale*0.5f, hh=v.baseH*v.scale*0.5f;
+    if(v.isRotated90())std::swap(hw,hh);
+    float imgL=cx-hw, imgT=cy-hh, imgR=cx+hw, imgB=cy+hh;
+
+    // 检测拖拽
+    bool isMoving=false;
+    ImGuiWindow*win=ImGui::GetCurrentWindowRead();
+    if(win&&GImGui->MovingWindow==win)isMoving=true;
+
+    // 根据吸附类型计算目标X
+    auto targetXForSnap=[&](int snap)->float{
+        switch(snap){
+            case 1: return imgR;            // panelL→imgR
+            case 2: return imgL-curSize.x;  // panelR→imgL
+            case 3: return imgL;            // panelL→imgL
+            case 4: return imgR-curSize.x;  // panelR→imgR
+            default: return curPos.x;
+        }
+    };
+    // 根据吸附类型计算目标Y
+    auto targetYForSnap=[&](int snap)->float{
+        switch(snap){
+            case 1: return imgB;            // panelT→imgB
+            case 2: return imgT-curSize.y;  // panelB→imgT
+            case 3: return imgT;            // panelT→imgT
+            case 4: return imgB-curSize.y;  // panelB→imgB
+            default: return curPos.y;
+        }
+    };
+
+    if(isMoving){
+        // 拖拽中: 检测吸附(接近图片边缘才吸附)
+        float newX=curPos.x, newY=curPos.y;
+        int newSnapX=0, newSnapY=0;
+        float bestDX=PANEL_SNAP_THRESHOLD+1;
+        if(std::abs(pL-imgR)<bestDX){bestDX=std::abs(pL-imgR);newX=imgR;newSnapX=1;}
+        if(std::abs(pR-imgL)<bestDX){bestDX=std::abs(pR-imgL);newX=imgL-curSize.x;newSnapX=2;}
+        if(std::abs(pL-imgL)<bestDX){bestDX=std::abs(pL-imgL);newX=imgL;newSnapX=3;}
+        if(std::abs(pR-imgR)<bestDX){bestDX=std::abs(pR-imgR);newX=imgR-curSize.x;newSnapX=4;}
+        float bestDY=PANEL_SNAP_THRESHOLD+1;
+        if(std::abs(pT-imgB)<bestDY){bestDY=std::abs(pT-imgB);newY=imgB;newSnapY=1;}
+        if(std::abs(pB-imgT)<bestDY){bestDY=std::abs(pB-imgT);newY=imgT-curSize.y;newSnapY=2;}
+        if(std::abs(pT-imgT)<bestDY){bestDY=std::abs(pT-imgT);newY=imgT;newSnapY=3;}
+        if(std::abs(pB-imgB)<bestDY){bestDY=std::abs(pB-imgB);newY=imgB-curSize.y;newSnapY=4;}
+        st.snapX=newSnapX; st.snapY=newSnapY;
+        // 更新isLeftSide
+        if(newSnapX==1||newSnapX==3)st.isLeftSide=false; // 左边贴图片 → 面板在右侧
+        else if(newSnapX==2||newSnapX==4)st.isLeftSide=true; // 右边贴图片 → 面板在左侧
+        if(newSnapX||newSnapY){
+            newX=std::clamp(newX,4.f,v.screenW-curSize.x-4.f);
+            newY=std::clamp(newY,4.f,v.screenH-curSize.y-4.f);
+            ImGui::SetWindowPos(ImVec2(newX,newY));
+        }
+    } else if(st.snapX||st.snapY){
+        // 未拖拽但已吸附: 跟随图片移动
+        float targetX=targetXForSnap(st.snapX);
+        float targetY=targetYForSnap(st.snapY);
+        targetX=std::clamp(targetX,4.f,v.screenW-curSize.x-4.f);
+        targetY=std::clamp(targetY,4.f,v.screenH-curSize.y-4.f);
+        if(std::abs(curPos.x-targetX)>0.5f||std::abs(curPos.y-targetY)>0.5f)
+            ImGui::SetWindowPos(ImVec2(targetX,targetY));
+    }
+
+    // 最终钳制: 不露出屏幕外
+    {
+        ImVec2 p=ImGui::GetWindowPos();
+        float x=std::clamp(p.x,4.f,v.screenW-curSize.x-4.f);
+        float y=std::clamp(p.y,4.f,v.screenH-curSize.y-4.f);
+        if(std::abs(x-p.x)>0.5f||std::abs(y-p.y)>0.5f)
+            ImGui::SetWindowPos(ImVec2(x,y));
+    }
+
     st.pos_x=ImGui::GetWindowPos().x; st.pos_y=ImGui::GetWindowPos().y;
     st.w=curSize.x; st.h=curSize.y; st.valid=true;
 }
