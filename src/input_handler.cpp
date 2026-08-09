@@ -1182,6 +1182,17 @@ static void processKeyboard(double curTime) {
           keybinds().executePluginAction(action);
         continue;
       }
+      // 编辑器模式: 跳过看图模式全局快捷键(与编辑器工具切换键冲突)
+      // 编辑器专用action在下面单独处理
+      if (editor::isEditorActive()) {
+        if (action == "toggle_overlay" || action == "toggle_wind" ||
+            action == "toggle_fullscreen" || action == "toggle_softbody" ||
+            action == "toggle_cloth" || action == "toggle_particle_panel" ||
+            action == "edit_curve_physics" || action == "open_image_physics" ||
+            action == "delete_curve" || action == "delete_all_curves" ||
+            action == "close_popup" || action == "exit")
+          continue;
+      }
       if (action == "next_image" || action == "prev_image" ||
           action == "first_image" || action == "last_image" ||
           action == "page_up_image" || action == "page_down_image") {
@@ -1415,6 +1426,35 @@ static void processKeyboard(double curTime) {
       } else if (action == "editor_deselect") {
         // 编辑器模式: 由handleKeys统一处理
         if (editor::isEditorActive()) continue;
+      } else if (action == "editor_invert_sel") {
+        // 编辑器模式: 由handleKeys统一处理
+        if (editor::isEditorActive()) continue;
+      } else if (action == "editor_exit") {
+        // 编辑器模式: 退出编辑器
+        if (editor::isEditorActive()) {
+          if (!editor::requestExitEditor()) editor::s_showSaveDialog = true;
+        }
+      } else if (action == "editor_tool_brush" ||
+                 action == "editor_tool_eraser" ||
+                 action == "editor_tool_fill" ||
+                 action == "editor_tool_gradient" ||
+                 action == "editor_tool_text" ||
+                 action == "editor_tool_eyedropper" ||
+                 action == "editor_tool_magic" ||
+                 action == "editor_tool_move" ||
+                 action == "editor_tool_hand") {
+        // 编辑器工具切换
+        if (!editor::isEditorActive()) continue;
+        auto& ec = editor::editorCtx();
+        if (action == "editor_tool_brush") ec.currentTool = editor::Tool::Brush;
+        else if (action == "editor_tool_eraser") ec.currentTool = editor::Tool::Eraser;
+        else if (action == "editor_tool_fill") ec.currentTool = editor::Tool::Fill;
+        else if (action == "editor_tool_gradient") ec.currentTool = editor::Tool::Gradient;
+        else if (action == "editor_tool_text") ec.currentTool = editor::Tool::Text;
+        else if (action == "editor_tool_eyedropper") ec.currentTool = editor::Tool::Eyedropper;
+        else if (action == "editor_tool_magic") ec.currentTool = editor::Tool::SelectMagic;
+        else if (action == "editor_tool_move") ec.currentTool = editor::Tool::Move;
+        else if (action == "editor_tool_hand") ec.currentTool = editor::Tool::Hand;
       } else if (action == "zoom_in") {
         float step = g_config.keyboardZoomFactor;
         applyZoomFactor(step);

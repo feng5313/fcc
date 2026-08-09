@@ -2182,7 +2182,8 @@ static void handleCanvasInteraction(){
 // 在renderLeftPanel内调用，使用当前ImGui上下文
 
 // ============================================================================
-// 键盘快捷键
+// 键盘快捷键 — 工具切换/退出由keybind系统(input_handler)处理
+// 这里只处理编辑器内部数据操作(Ctrl+Z/Y/A/D/C/X/V), 因为需要访问编辑器私有状态
 // ============================================================================
 static void handleKeys(){
     auto&ctx=editorCtx();ImGuiIO&io=ImGui::GetIO();
@@ -2193,7 +2194,6 @@ static void handleKeys(){
             else{undoHistory();}
         }
         if(ImGui::IsKeyPressed(ImGuiKey_Y)){redoHistory();}
-        // Ctrl+S/Ctrl+Shift+S 已由 keybind系统(input_handler)统一处理, 不在此重复
         if(ImGui::IsKeyPressed(ImGuiKey_A))ctx.selection.selectAll(ctx.canvasW,ctx.canvasH);
         if(ImGui::IsKeyPressed(ImGuiKey_D)){
             ctx.selection.clear();
@@ -2235,24 +2235,6 @@ static void handleKeys(){
             }
         }
         if(ImGui::IsKeyPressed(ImGuiKey_I)&&io.KeyShift)invertSelection(ctx.selection);
-        return;
-    }
-    if(!io.WantTextInput){
-        if(ImGui::IsKeyPressed(ImGuiKey_B))ctx.currentTool=Tool::Brush;
-        if(ImGui::IsKeyPressed(ImGuiKey_E))ctx.currentTool=Tool::Eraser;
-        if(ImGui::IsKeyPressed(ImGuiKey_F))ctx.currentTool=Tool::Fill;
-        if(ImGui::IsKeyPressed(ImGuiKey_G))ctx.currentTool=Tool::Gradient;
-        if(ImGui::IsKeyPressed(ImGuiKey_T))ctx.currentTool=Tool::Text;
-        if(ImGui::IsKeyPressed(ImGuiKey_I))ctx.currentTool=Tool::Eyedropper;
-        if(ImGui::IsKeyPressed(ImGuiKey_W))ctx.currentTool=Tool::SelectMagic;
-        if(ImGui::IsKeyPressed(ImGuiKey_M))ctx.currentTool=Tool::Move;
-        if(ImGui::IsKeyPressed(ImGuiKey_H))ctx.currentTool=Tool::Hand;
-        if(ImGui::IsKeyPressed(ImGuiKey_Escape)){
-            // 有未保存变更时提示保存
-            if(!requestExitEditor()){
-                s_showSaveDialog=true;
-            }
-        }
     }
 }
 
