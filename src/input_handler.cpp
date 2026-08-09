@@ -1312,17 +1312,27 @@ static void processKeyboard(double curTime) {
           }
         }
       } else if (action == "save_image") {
-        std::string src = v.images.source(v.images.currentIndex());
-        if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
-          showSaveAsDialog();
-        } else if (v.isVideo || v.isAnimatedGif || v.isMusic) {
-          v.showToast(_("不支持视频格式转换"));
+        // 编辑器模式: Ctrl+S = 编辑器保存(覆盖原图)
+        if (editor::isEditorActive()) {
+          editor::editorSave(false);
+        } else {
+          std::string src = v.images.source(v.images.currentIndex());
+          if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
+            showSaveAsDialog();
+          } else if (v.isVideo || v.isAnimatedGif || v.isMusic) {
+            v.showToast(_("不支持视频格式转换"));
+          }
         }
       } else if (action == "save_to_metadata") {
-        if (saveCurrentToFileMetadata()) {
-          v.showToast(_("已保存到文件元数据"));
+        // 编辑器模式: Ctrl+Shift+S = 另存为
+        if (editor::isEditorActive()) {
+          editor::editorSave(true);
         } else {
-          v.showToast(_("保存失败"));
+          if (saveCurrentToFileMetadata()) {
+            v.showToast(_("已保存到文件元数据"));
+          } else {
+            v.showToast(_("保存失败"));
+          }
         }
       } else if (action == "resident_mode") {
         toggleResidentMode();
