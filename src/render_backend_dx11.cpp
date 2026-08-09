@@ -47,7 +47,7 @@ Texture2D uTex : register(t0);
 SamplerState uSamp : register(s0);
 cbuffer PSConst : register(b0) { 
     float uAlpha; float2 uShadowPad; float uShadowOpacity; 
-    float uForceOpaque; float3 _pad;
+    float uForceOpaque; float uCheckerMode; float2 uCheckerScale;
 };
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float4 main(PS_IN i) : SV_Target {
@@ -55,6 +55,14 @@ float4 main(PS_IN i) : SV_Target {
     bool in_ = (i.uv.x>=mn.x && i.uv.x<=mx.x && i.uv.y>=mn.y && i.uv.y<=mx.y);
     if (in_) {
         float2 tu = (i.uv - mn) / max(mx - mn, float2(0.0001,0.0001));
+        if (uCheckerMode > 0.5f) {
+            // GPU直接计算棋盘格: 每格uCheckerScale个纹理像素
+            float2 c = floor(tu * uCheckerScale);
+            float checker = fmod(c.x + c.y, 2.0);
+            float g = lerp(102.0/255.0, 153.0/255.0, checker);
+            float a = uAlpha;
+            return float4(g, g, g, a);
+        }
         float4 c = uTex.Sample(uSamp, tu);
         float a = (uForceOpaque > 0.5) ? uAlpha : c.a * uAlpha;
         return float4(c.rgb * a, a);
@@ -98,6 +106,9 @@ public:
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         sd.MaxLOD = D3D11_FLOAT32_MAX;
         g_dx11.device->CreateSamplerState(&sd, &m_samplerState);
+        // WRAP采样器 (棋盘格平铺)
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+        g_dx11.device->CreateSamplerState(&sd, &m_samplerWrap);
 
         D3D11_RASTERIZER_DESC rd = {};
         rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = FALSE;
@@ -122,6 +133,8 @@ public:
     void endFrame() override {}
     void clear(float r, float g, float b, float a) override { dx11Clear(r, g, b, a); }
     void setForceOpaque(bool v) override { m_forceOpaque = v ? 1.0f : 0.0f; }
+    void setTileMode(bool v) override { m_tileMode = v; }
+    void setCheckerMode(bool v, float sx, float sy) override { m_checkerMode = v ? 1.0f : 0.0f; m_checkerScaleX = sx; m_checkerScaleY = sy; }
 
     TexHandle createTexture(const uint8_t* rgba, int w, int h) override {
         if (!rgba || w <= 0 || h <= 0) return INVALID_TEX;
@@ -274,7 +287,7 @@ public:
         struct { float mvp[16]; } vsData; memcpy(vsData.mvp, mvp, 64);
         D3D11_MAPPED_SUBRESOURCE mp = {};
         if (SUCCEEDED(ctx->Map(m_cbufVS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &vsData, sizeof(vsData)); ctx->Unmap(m_cbufVS, 0); }
-        struct PSData { float a,padX,padY,so,forceOpaque; float pad[3]; } psData = { alpha, shadowPadX, shadowPadY, shadowOpacity, m_forceOpaque };
+        struct PSData { float a,padX,padY,so,forceOpaque,checkerMode,checkerScaleX,checkerScaleY; } psData = { alpha, shadowPadX, shadowPadY, shadowOpacity, m_forceOpaque, m_checkerMode, m_checkerScaleX, m_checkerScaleY };
         if (SUCCEEDED(ctx->Map(m_cbufPS, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) { memcpy(mp.pData, &psData, sizeof(psData)); ctx->Unmap(m_cbufPS, 0); }
 
         ctx->VSSetShader(m_vs, nullptr, 0); ctx->PSSetShader(m_ps, nullptr, 0);
@@ -310,7 +323,7 @@ public:
         }
 
         ctx->PSSetShaderResources(0, 1, &tit->second.srv);
-        ctx->PSSetSamplers(0, 1, &m_samplerState);
+        ctx->PSSetSamplers(0, 1, m_tileMode ? &m_samplerWrap : &m_samplerState);
         ctx->OMSetBlendState(m_blendState, nullptr, 0xFFFFFFFF);
         ctx->RSSetState(m_rasterizerState);
         ctx->DrawIndexed(m.indexCount, 0, 0);
@@ -335,6 +348,10 @@ private:
     ID3D11RasterizerState* m_rasterizerState=nullptr;
     ID3D11Buffer* m_cbufVS=nullptr; ID3D11Buffer* m_cbufPS=nullptr;
     float m_forceOpaque = 0.0f;  // shader标志：强制不透明渲染
+    float m_checkerMode = 0.0f;  // shader标志：棋盘格模式
+    float m_checkerScaleX = 64.0f, m_checkerScaleY = 64.0f; // 棋盘格密度(每轴)
+    bool m_tileMode = false; // WRAP寻址模式
+    ID3D11SamplerState* m_samplerWrap = nullptr;
     std::unordered_map<MeshHandle, MeshInfo> m_meshes;
     std::unordered_map<MeshHandle, int> m_meshDiv;
     MeshHandle m_nextMeshId = 1;

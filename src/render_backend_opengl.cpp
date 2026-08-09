@@ -169,6 +169,8 @@ public:
     glClear(GL_COLOR_BUFFER_BIT);
   }
   void setForceOpaque(bool v) override { /* TODO: GL shader */ }
+  void setTileMode(bool v) override { /* TODO: GL */ }
+  void setCheckerMode(bool v, float sx, float sy) override { /* TODO: GL */ }
 
   TexHandle createTexture(const uint8_t *rgba, int w, int h) override {
     if (!rgba || w <= 0 || h <= 0)

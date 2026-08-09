@@ -177,33 +177,22 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
     // 编辑器模式: 先渲染棋盘格底纹(透过透明像素可见)
+    // GPU shader直接计算棋盘格, 不需要纹理, 格大小固定不受缩放影响
     if (editor::isEditorActive() && editor::editorCtx().showCheckerBg) {
-        static render::TexHandle s_checkerTex = render::INVALID_TEX;
-        static const int checkerSize = 8; // 棋盘格每格像素大小 (与imgui透明棋盘格风格一致)
-        if (s_checkerTex == render::INVALID_TEX && render::g_backend) {
-            // 创建32x32棋盘格纹理 (4x4格, 每格8px)
-            const int texW = 32, texH = 32;
-            uint8_t pixels[texW * texH * 4];
-            for (int y = 0; y < texH; y++) {
-                for (int x = 0; x < texW; x++) {
-                    bool light = ((x / checkerSize + y / checkerSize) % 2) == 0;
-                    int idx = (y * texW + x) * 4;
-                    // imgui风格: 浅灰(102,102,102)和深灰(153,153,153)
-                    pixels[idx] = light ? 153 : 102;
-                    pixels[idx+1] = light ? 153 : 102;
-                    pixels[idx+2] = light ? 153 : 102;
-                    pixels[idx+3] = 255;
-                }
-            }
-            s_checkerTex = render::g_backend->createTexture(pixels, texW, texH);
-        }
-        if (s_checkerTex != render::INVALID_TEX) {
-            // 棋盘格用无阴影padding的MVP，避免扩展到阴影区域
+        auto& ectx = editor::editorCtx();
+        int cw = ectx.canvasW, ch = ectx.canvasH;
+        if (cw > 0 && ch > 0) {
             render::Mat4 checkerMvp;
             buildImageMVP_FBO(checkerMvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                               v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
+            // scale = canvas像素数 / 每格目标像素数(8px)
+            float checkerScaleX = (float)cw / 8.0f;
+            float checkerScaleY = (float)ch / 8.0f;
             render::g_backend->setForceOpaque(true);
-            render::g_backend->renderMesh(g_mesh, s_checkerTex, checkerMvp, 1.0f, 0, 0, 0);
+            render::g_backend->setCheckerMode(true, checkerScaleX, checkerScaleY);
+            // 使用任意有效纹理(棋盘格模式下不采样纹理)
+            render::g_backend->renderMesh(g_mesh, tex, checkerMvp, 1.0f, 0, 0, 0);
+            render::g_backend->setCheckerMode(false);
             render::g_backend->setForceOpaque(false);
         }
     }

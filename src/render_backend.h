@@ -133,6 +133,11 @@ public:
   // ---- 渲染 ----
   // 设置强制不透明模式（音乐模式用：忽略纹理alpha，黑色区域不透明）
   virtual void setForceOpaque(bool v) = 0;
+  // 设置纹理寻址模式: false=CLAMP(默认), true=WRAP(平铺, 用于棋盘格背景)
+  virtual void setTileMode(bool v) = 0;
+  // 棋盘格模式: 在GPU shader中直接绘制棋盘格, 不需要纹理
+  // scaleX/Y = UV乘以该值后取整, 控制格子密度
+  virtual void setCheckerMode(bool v, float scaleX = 64.0f, float scaleY = 64.0f) = 0;
   // 使用纹理、MVP 矩阵、alpha 渲染网格。
   // 阴影 uniform 控制 UV [0,1] 外部的柔和阴影渲染。
   virtual void renderMesh(MeshHandle mesh, TexHandle tex, const Mat4 &mvp,
