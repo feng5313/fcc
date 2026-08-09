@@ -243,34 +243,59 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     case EDI_Fill:dl->AddQuadFilled(P(6,10),P(18,10),P(16,20),P(8,20),col);dl->AddLine(P(18,10),P(20,7),col,tk);dl->AddCircleFilled(P(8,22),s*0.1f,col,6);break;
     case EDI_Gradient:for(int i=0;i<8;i++){float t=(float)i/8;uint8_t v=(uint8_t)(60+t*180);float xa=5.f+i*1.75f,xb=5.f+(i+1)*1.75f;dl->AddRectFilled(P(xa,6),P(xb,18),IM_COL32(v,v,v,255));}dl->AddRect(P(5,6),P(19,18),IM_COL32(40,40,50,255),0,0,tk);break;
     case EDI_Text:dl->AddLine(P(5,6),P(19,6),col,tk*1.5f);dl->AddLine(P(12,6),P(12,19),col,tk*1.5f);dl->AddLine(P(8,19),P(16,19),col,tk*1.5f);break;
-    case EDI_Picker:{ // 取色器: 橡胶头(圆)右上 + 双线管子 右上→左下
-        ImVec2 head=P(18,6); // 橡胶头中心(右上)
-        float hr=s*0.16f; // 橡胶头半径
-        dl->AddCircleFilled(head,hr,col,12);
-        // 管子: 从橡胶头下边缘到左下尖端, 双线
-        ImVec2 ts=P(15.5f,8.5f), te=P(6,18); // 管子两端
-        ImVec2 d={te.x-ts.x,te.y-ts.y}; float len=sqrtf(d.x*d.x+d.y*d.y);
-        d.x/=len; d.y/=len; // 单位方向
-        ImVec2 perp={-d.y,d.x}; // 垂直
-        float hw=s*0.06f; // 管子半宽
-        dl->AddLine({ts.x+perp.x*hw,ts.y+perp.y*hw},{te.x+perp.x*hw,te.y+perp.y*hw},col,tk*0.8f);
-        dl->AddLine({ts.x-perp.x*hw,ts.y-perp.y*hw},{te.x-perp.x*hw,te.y-perp.y*hw},col,tk*0.8f);
+    case EDI_Picker:{ // 取色器: 橡胶头(圆)右上 + 管子(梯形填充)连接到左下尖端
+        ImVec2 head=P(17,7); // 橡胶头中心
+        float hr=s*0.18f;
+        // 管子方向: 右上→左下 (45度)
+        ImVec2 tip=P(5,19); // 尖端(左下)
+        // 管子与橡胶头相切的起点: 在圆边缘
+        ImVec2 dir={tip.x-head.x,tip.y-head.y};
+        float dlen=sqrtf(dir.x*dir.x+dir.y*dir.y);
+        dir.x/=dlen; dir.y/=dlen;
+        ImVec2 tubeStart={head.x+dir.x*hr*0.7f, head.y+dir.y*hr*0.7f};
+        // 管子用梯形填充(从粗到细), 确保与橡胶头相连
+        ImVec2 perp={-dir.y,dir.x};
+        float w1=s*0.08f; // 管子起点半宽(粗)
+        float w2=s*0.02f; // 管子尖端半宽(细)
+        dl->AddQuadFilled(
+            {tubeStart.x+perp.x*w1, tubeStart.y+perp.y*w1},
+            {tubeStart.x-perp.x*w1, tubeStart.y-perp.y*w1},
+            {tip.x-perp.x*w2, tip.y-perp.y*w2},
+            {tip.x+perp.x*w2, tip.y+perp.y*w2},
+            col);
+        // 橡胶头画在管子上面
+        dl->AddCircleFilled(head,hr,col,14);
         break;}
     case EDI_SelRect:{float x0=cx-s*0.6f,x1=cx+s*0.6f,y0=cy-s*0.55f,y1=cy+s*0.55f,d=s*0.16f;for(float p=x0;p<x1;p+=d*2){float e=std::min(p+d,x1);dl->AddLine({p,y0},{e,y0},col,tk);dl->AddLine({p,y1},{e,y1},col,tk);}for(float p=y0;p<y1;p+=d*2){float e=std::min(p+d,y1);dl->AddLine({x0,p},{x0,e},col,tk);dl->AddLine({x1,p},{x1,e},col,tk);}break;}
     case EDI_SelEllipse:{for(int i=0;i<24;i+=2){float a0=i*2.f*3.14159265f/24,a1=(i+1)*2.f*3.14159265f/24;dl->AddLine({cx+cosf(a0)*s*0.6f,cy+sinf(a0)*s*0.5f},{cx+cosf(a1)*s*0.6f,cy+sinf(a1)*s*0.5f},col,tk);}break;}
     case EDI_SelLasso:{dl->PathClear();for(int i=0;i<=20;i++){float t=(float)i/20,a=t*2.f*3.14159265f,r=s*(0.5f+0.08f*sinf(a*3));dl->PathLineTo({cx+cosf(a)*r*0.9f,cy+sinf(a)*r*0.6f-s*0.05f});}dl->PathStroke(col,ImDrawFlags_Closed,tk);break;}
-    case EDI_SelMagic:{ // 魔术棒: 5角星(发光端)右上 + 直线棒子 右上→左下
-        ImVec2 starC=P(16,8); // 星形中心(右上)
-        float sr=s*0.18f; // 星形外半径
+    case EDI_SelMagic:{ // 魔术棒: 5角星(发光端)右上 + 棒子从星形边缘延伸到左下
+        ImVec2 starC=P(15,7); // 星形中心(右上)
+        float sr=s*0.22f; // 星形外半径
+        // 棒子方向: 右上→左下 (45度)
+        ImVec2 dir=P(6,18); dir.x-=starC.x; dir.y-=starC.y;
+        float dlen=sqrtf(dir.x*dir.x+dir.y*dir.y);
+        dir.x/=dlen; dir.y/=dlen;
+        ImVec2 perp={-dir.y,dir.x};
+        // 棒子从星形边缘(沿棒子方向)开始, 填充梯形确保与星形相连
+        ImVec2 stickStart={starC.x+dir.x*sr*0.6f, starC.y+dir.y*sr*0.6f};
+        ImVec2 stickEnd=P(6,18);
+        float w1=s*0.07f; // 起点半宽
+        float w2=s*0.04f; // 终点半宽(手柄端)
+        dl->AddQuadFilled(
+            {stickStart.x+perp.x*w1, stickStart.y+perp.y*w1},
+            {stickStart.x-perp.x*w1, stickStart.y-perp.y*w1},
+            {stickEnd.x-perp.x*w2, stickEnd.y-perp.y*w2},
+            {stickEnd.x+perp.x*w2, stickEnd.y+perp.y*w2},
+            col);
+        // 星形画在棒子上面
         dl->PathClear();
         for(int i=0;i<10;i++){
             float ang=i*3.14159265f/5-3.14159265f/2;
-            float r2=(i%2==0)?sr:sr*0.4f;
+            float r2=(i%2==0)?sr:sr*0.42f;
             dl->PathLineTo({starC.x+cosf(ang)*r2,starC.y+sinf(ang)*r2});
         }
         dl->PathFillConvex(col);
-        // 棒子: 从星形中心下方到左下端
-        dl->AddLine(P(13,11),P(6,18),col,tk);
         break;}
     case EDI_Move:{ // 四向箭头: 上下左右都有箭头头
         float a=s*0.5f,ah=s*0.15f,lw=s*0.1f;
@@ -884,36 +909,33 @@ static void renderLeftPanel(){
         ImGui::Text("%s",_("硬度"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##bh",&ctx.brush.hardness,0,1);
         ImGui::Text("%s",_("透明度"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##bop",&ctx.brush.opacity,0.01f,1);
         ImGui::Text("%s",_("流量"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##bflow",&ctx.brush.flow,0.01f,1);
-        // 8种笔刷形状 - 用图标表示
+        // 8种笔刷形状 - 与工具按钮风格一致的自定义图标按钮
         ImGui::Separator();
         ImGui::Text("%s",_("笔刷形状"));
         {
-            struct ShapeItem{const char* tip;};
-            const ShapeItem shapes[]={
-                {_("圆形")},{_("方形")},{_("书法")},{_("粉笔")},
-                {_("喷枪")},{_("星形")},{_("纹理")},{_("扁平")},
-            };
+            const char* shapeNames[]={_("圆形"),_("方形"),_("书法"),_("粉笔"),_("喷枪"),_("星形"),_("纹理"),_("扁平")};
             int btnPerRow=4;
-            float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*2.f)/btnPerRow;
+            float gap=2.f;
+            float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
+            ImDrawList*dl=ImGui::GetWindowDrawList();
             for(int i=0;i<8;i++){
-                if(i%btnPerRow>0)ImGui::SameLine(0,2);
+                if(i%btnPerRow>0)ImGui::SameLine(0,gap);
                 bool sel=((int)ctx.brush.shape==i);
                 ImGui::PushID(200+i);
-                if(sel)ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0.3f,0.55f,0.86f,0.8f));
-                ImVec2 btnMin=ImGui::GetCursorScreenPos();
-                ImGui::Button("##bs",ImVec2(btnSz,btnSz));
-                ImVec2 btnMax=ImGui::GetCursorScreenPos();
-                // 在按钮上画笔刷形状图标
-                ImDrawList*dl=ImGui::GetWindowDrawList();
-                ImVec2 center={(btnMin.x+btnMax.x-btnSz)*0.5f+btnSz*0.5f,(btnMin.y+btnMax.y-btnSz)*0.5f};
+                ImGui::InvisibleButton("##bs",ImVec2(btnSz,btnSz));
+                ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
+                bool hov=ImGui::IsItemHovered();
+                // 与toolBtn相同的背景风格
+                if(sel)dl->AddRectFilled(mn,mx,IM_COL32(80,140,220,220),4.f);
+                else if(hov)dl->AddRectFilled(mn,mx,IM_COL32(60,60,70,200),4.f);
+                ImVec2 center={(mn.x+mx.x)*0.5f,(mn.y+mx.y)*0.5f};
                 drawBrushShapeIcon(dl,center,btnSz*0.7f,i,sel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
-                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",shapes[i].tip);
+                if(hov)ImGui::SetTooltip("%s",shapeNames[i]);
                 if(ImGui::IsItemClicked())ctx.brush.shape=(BrushShape)i;
-                if(sel)ImGui::PopStyleColor();
                 ImGui::PopID();
             }
         }
-        // 8种预设画笔 (参考Krita/Photoshop常用预设) - 图标按钮
+        // 8种预设画笔 - 与工具按钮风格一致, 用笔迹效果图标表示
         ImGui::Text("%s",_("预设画笔"));
         {
             struct Preset{float sz,hd,op,fl; int sh; const char*nm;};
@@ -928,23 +950,57 @@ static void renderLeftPanel(){
                 {35,0.85f,0.9f,0.8f,7,_("油画")},
             };
             int btnPerRow=4;
-            float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*2.f)/btnPerRow;
+            float gap=2.f;
+            float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
+            ImDrawList*dl=ImGui::GetWindowDrawList();
             for(int i=0;i<8;i++){
-                if(i%btnPerRow>0)ImGui::SameLine(0,2);
+                if(i%btnPerRow>0)ImGui::SameLine(0,gap);
                 ImGui::PushID(100+i);
-                ImVec2 btnMin=ImGui::GetCursorScreenPos();
-                ImGui::Button("##preset",ImVec2(btnSz,btnSz));
-                ImVec2 btnMax={btnMin.x+btnSz,btnMin.y+btnSz};
-                ImDrawList*pdl=ImGui::GetWindowDrawList();
-                ImVec2 pcenter={btnMin.x+btnSz*0.5f,btnMin.y+btnSz*0.5f};
-                // 画预设画笔图标: 笔刷形状 + 简笔触线
-                drawBrushShapeIcon(pdl,pcenter,btnSz*0.45f,presets[i].sh,IM_COL32(180,180,200,255));
-                // 在按钮底部画一条简笔触线表示效果
-                float strokeY=btnMax.y-4.f;
+                ImGui::InvisibleButton("##preset",ImVec2(btnSz,btnSz));
+                ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
+                bool hov=ImGui::IsItemHovered();
+                // 与toolBtn相同的背景风格
+                dl->AddRectFilled(mn,mx,IM_COL32(60,60,70,200),4.f);
+                if(hov)dl->AddRectFilled(mn,mx,IM_COL32(80,80,90,220),4.f);
+                // 画预设画笔的笔迹效果图标: 根据形状+参数画代表性笔触
+                ImVec2 center={(mn.x+mx.x)*0.5f,(mn.y+mx.y)*0.5f};
+                ImU32 icCol=hov?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255);
+                // 上半: 小笔刷形状图标
+                drawBrushShapeIcon(dl,{center.x,center.y-btnSz*0.18f},btnSz*0.35f,presets[i].sh,icCol);
+                // 下半: 笔迹效果线 — 根据预设参数画不同效果
+                float strokeY=center.y+btnSz*0.2f;
                 float strokeHalfW=btnSz*0.3f;
-                ImU32 strokeCol=IM_COL32(200,200,210,180);
-                pdl->AddLine({btnMin.x+btnSz*0.5f-strokeHalfW,strokeY},{btnMin.x+btnSz*0.5f+strokeHalfW,strokeY},strokeCol,2.f);
-                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",presets[i].nm);
+                // 硬笔: 细实线; 柔笔: 粗渐变线; 水彩: 宽散线; 喷枪: 点状; 马克笔: 粗实线
+                // 书法: 斜线; 粉笔: 粗糙线; 油画: 宽扁线
+                switch(presets[i].sh){
+                case 0: // 圆形(硬笔/柔笔/水彩)
+                    if(presets[i].hd>0.9f) // 硬笔: 细实线
+                        dl->AddLine({center.x-strokeHalfW,strokeY},{center.x+strokeHalfW,strokeY},icCol,btnSz*0.04f);
+                    else if(presets[i].hd>0.5f) // 柔笔: 中等渐变
+                        for(int t=0;t<5;t++){float a=1.f-(float)t/5;ImU32 c=IM_COL32(200,200,210,(int)(180*a));dl->AddLine({center.x-strokeHalfW,strokeY-t+2},{center.x+strokeHalfW,strokeY-t+2},c,btnSz*0.05f);}
+                    else // 水彩: 宽散
+                        for(int t=-2;t<=2;t++){ImU32 c=IM_COL32(200,200,210,80);dl->AddLine({center.x-strokeHalfW,strokeY+t},{center.x+strokeHalfW,strokeY+t},c,btnSz*0.04f);}
+                    break;
+                case 4: // 喷枪: 散点
+                    for(int d=0;d<8;d++){float px=center.x-strokeHalfW+strokeHalfW*2*d/7;float py=strokeY+((d*37)%5-2);dl->AddCircleFilled({px,py},btnSz*0.04f,icCol,6);}
+                    break;
+                case 1: // 马克笔: 粗实线
+                    dl->AddRectFilled({center.x-strokeHalfW,strokeY-btnSz*0.05f},{center.x+strokeHalfW,strokeY+btnSz*0.05f},icCol);
+                    break;
+                case 2: // 书法: 斜线
+                    dl->AddQuadFilled({center.x-strokeHalfW,strokeY+btnSz*0.05f},{center.x+strokeHalfW,strokeY-btnSz*0.05f},{center.x+strokeHalfW,strokeY-btnSz*0.02f},{center.x-strokeHalfW,strokeY+btnSz*0.08f},icCol);
+                    break;
+                case 3: // 粉笔: 粗糙线
+                    for(int d=0;d<10;d++){float px=center.x-strokeHalfW+strokeHalfW*2*d/9;dl->AddCircleFilled({px,strokeY+((d*53)%3-1)*1.5f},btnSz*0.03f,icCol,5);}
+                    break;
+                case 7: // 油画: 宽扁线
+                    dl->AddRectFilled({center.x-strokeHalfW,strokeY-btnSz*0.07f},{center.x+strokeHalfW,strokeY+btnSz*0.07f},icCol);
+                    break;
+                default:
+                    dl->AddLine({center.x-strokeHalfW,strokeY},{center.x+strokeHalfW,strokeY},icCol,btnSz*0.05f);
+                    break;
+                }
+                if(hov)ImGui::SetTooltip("%s",presets[i].nm);
                 if(ImGui::IsItemClicked()){
                     ctx.brush.size=presets[i].sz;
                     ctx.brush.hardness=presets[i].hd;
