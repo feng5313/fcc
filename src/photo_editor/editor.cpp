@@ -384,30 +384,8 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
         }
     }
 
-    // 第三步: 应用curve图层 — 可见的贝塞尔曲线框作为mask
-    // curve图层的eraseMask=255的区域可见, 其余区域alpha降低
-    for (auto& layer : layers) {
-        if (!layer || !layer->visible || !layer->isCurveLayer) continue;
-        if (layer->w <= 0 || layer->h <= 0) continue;
-        if (!layer->hasEraseMask()) continue;
-        int ox = (int)layer->offsetX, oy = (int)layer->offsetY;
-        float op = layer->opacity;
-        // 在curve图层覆盖的区域应用mask
-        int sx = std::max(0, -ox), ex = std::min(layer->w, canvasW - ox);
-        int sy = std::max(0, -oy), ey = std::min(layer->h, canvasH - oy);
-        for (int y = sy; y < ey; y++) {
-            int cy = y + oy;
-            const uint8_t* maskRow = layer->eraseMask.data() + (size_t)y * layer->w;
-            uint8_t* dstRow = outRGBA + (size_t)cy * canvasW * 4;
-            for (int x = sx; x < ex; x++) {
-                int cx = x + ox;
-                uint8_t* dst = dstRow + cx * 4;
-                uint8_t mv = maskRow[x];
-                float visibility = mv / 255.f * op;
-                dst[3] = (uint8_t)(dst[3] * visibility);
-            }
-        }
-    }
+    // 注意: curve图层不参与compositeLayers的显示合成
+    // 贝塞尔曲线框仅作为选区限制编辑工具操作范围, 不隐藏曲线外的图片内容
 }
 
 // ============================================================================
