@@ -831,12 +831,12 @@ static void renderLeftPanel(){
     }
     float defY=imgT;
 
-    // 工具面板: 固定宽度200px, 高度自适应内容
+    // 工具面板: 固定宽度200px, 高度自适应内容, 有标题栏可拖动
     PanelLockW lw{pw,g_viewer.screenH};
     ImGui::SetNextWindowPos(ImVec2(defX,defY));
     ImGui::SetNextWindowSizeConstraints(ImVec2(pw,50),ImVec2(pw,g_viewer.screenH),panelLockWidthCb,&lw);
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_AlwaysAutoResize;
-    char title[32];snprintf(title,sizeof(title),"##EdLeft");
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;
+    char title[32];snprintf(title,sizeof(title),"%s##EdLeft",_("工具"));
     if(!ImGui::Begin(title,nullptr,wf)){s_leftPanel.valid=false;ImGui::End();return;}
     updatePanelSnap(title,s_leftPanel,defX,defY);
 
@@ -1098,15 +1098,15 @@ static void renderRightPanel(){
     }
     float defY=imgT;
 
-    // 图层面板: 固定宽度200px, 高度自适应内容
+    // 图层面板: 固定宽度200px, 高度自适应内容, 有标题栏可拖动
     PanelLockW lwr{pw,g_viewer.screenH};
     ImGui::SetNextWindowPos(ImVec2(defX,defY));
     ImGui::SetNextWindowSizeConstraints(ImVec2(pw,50),ImVec2(pw,g_viewer.screenH),panelLockWidthCb,&lwr);
-    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_AlwaysAutoResize;
-    if(!ImGui::Begin("##EdRight",nullptr,wf)){s_rightPanel.valid=false;ImGui::End();return;}
-    updatePanelSnap("##EdRight",s_rightPanel,defX,defY);
+    ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;
+    if(!ImGui::Begin(_("图层##EdRight"),nullptr,wf)){s_rightPanel.valid=false;ImGui::End();return;}
+    updatePanelSnap("图层##EdRight",s_rightPanel,defX,defY);
 
-    ImGui::Text("%s",_("图层"));ImGui::Separator();
+    ImGui::Separator();
 
     // 顶部: 添加/复制/合并/删除按钮行 + 棋盘格背景开关
     {
@@ -2142,11 +2142,11 @@ static void testUI() {
     }
 
     // ── 7. 验证ImGui窗口存在 ──
-    ImGuiWindow*wl=ImGui::FindWindowByName("##EdLeft");
+    ImGuiWindow*wl=ImGui::FindWindowByName("工具##EdLeft");
     if(wl) UP("ImGui左面板窗口存在: pos=(%.0f,%.0f)",wl->Pos.x,wl->Pos.y);
     else UF("ImGui左面板","FindWindowByName返回null");
 
-    ImGuiWindow*wr=ImGui::FindWindowByName("##EdRight");
+    ImGuiWindow*wr=ImGui::FindWindowByName("图层##EdRight");
     if(wr) UP("ImGui右面板窗口存在: pos=(%.0f,%.0f)",wr->Pos.x,wr->Pos.y);
     else UF("ImGui右面板","FindWindowByName返回null");
 
