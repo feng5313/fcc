@@ -152,11 +152,17 @@ static const char* kBrushPSSrc = R"(
             float m = max(nx, ny) * r;
             alpha = smoothFade(m, innerR, r);
         } else if (shape == 2) {
-            // 喷枪: 高斯分布低alpha, Alpha=ADD累积
-            // 每个像素alpha = gauss * 0.05 * opacity, 多dab叠加形成中间浓边缘淡
+            // 喷枪: 高斯密度 + 颗粒随机, 预乘alpha, 标准alpha blend累积
             float sigma = r * 0.4;
             float nd = pixelDist / sigma;
-            alpha = exp(-0.5 * nd * nd) * 0.05;
+            float gauss = exp(-0.5 * nd * nd);
+            // 颗粒: 像素坐标随机调制, 每像素alpha不同 → 颗粒状
+            float grain = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453);
+            // alpha = gauss * (0.3 + 0.7*grain) * 0.08 * opacity
+            float pa = gauss * (0.3 + 0.7 * grain) * 0.08 * opacity;
+            if (pa < 0.003) discard;
+            // 预乘alpha: blend用 SrcBlend=ONE, Dst=INV_SRC_ALPHA
+            return float4(brushColor.rgb * pa, pa);
         } else if (shape == 3) {
             // 扁平 (CPU case 3): 水平矩形, fy=dy/(r*0.5)
             float fy = pdy / (r * 0.5);
@@ -1028,21 +1034,25 @@ public:
             }
             ctx->OMSetBlendState(m_brushEraseBlend, nullptr, 0xFFFFFFFF);
         } else if (shape == 2) {
-            // 喷枪: 颗粒喷洒, RGB=REPLACE(保持非预乘), Alpha=ADD累积
-            // 显示时kPS做premultiply → 颜色正确
+            // 喷枪: 预乘alpha blend (SrcBlend=ONE, Dst=INV_SRC_ALPHA)
+            // shader返回预乘颜色 float4(rgb*alpha, alpha), 标准累积
             if (!m_brushAirbrushBlend) {
                 D3D11_BLEND_DESC abd = {};
                 abd.RenderTarget[0].BlendEnable = TRUE;
-                abd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;          // src.rgb 直接写入(非预乘)
-                abd.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;        // 忽略dst.rgb → RGB=REPLACE
+                abd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;              // src.rgb (已预乘)
+                abd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;   // dst.rgb * (1-srcA)
                 abd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-                abd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;     // src.a
-                abd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;    // dst.a
-                abd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;   // result.a = min(1, src.a + dst.a)
+                abd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;         // src.a
+                abd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA; // dst.a * (1-srcA)
+                abd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
                 abd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-                g_dx11.device->CreateBlendState(&abd, &m_brushAirbrushBlend);
+                HRESULT hr = g_dx11.device->CreateBlendState(&abd, &m_brushAirbrushBlend);
+                if (FAILED(hr)) dbgPrint("[AIRBRUSH] CreateBlendState FAILED hr=0x%08X\n", (unsigned)hr);
             }
-            ctx->OMSetBlendState(m_brushAirbrushBlend, nullptr, 0xFFFFFFFF);
+            if (m_brushAirbrushBlend)
+                ctx->OMSetBlendState(m_brushAirbrushBlend, nullptr, 0xFFFFFFFF);
+            else
+                ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF); // 无blend=直接写入(最坏情况)
         } else {
             // 绘画 (Krita-style): RGB=REPLACE, Alpha=MAX
             // 每个dab写入笔刷颜色和dab mask alpha

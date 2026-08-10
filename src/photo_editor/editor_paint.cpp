@@ -92,10 +92,13 @@ static float brushShapeStrength(float dx, float dy, float dist, float r, float i
             float nx=std::abs(lx)/r, ny=std::abs(ly)/(r*0.35f);
             return fade(std::max(nx,ny)*r);
         }
-        case 2: { // 喷枪: 高斯分布低alpha, 累积模式
+        case 2: { // 喷枪: 高斯+颗粒随机, 预乘alpha blend累积
             float sigma = r * 0.4f;
             float nd = dist / sigma;
-            return std::exp(-0.5f * nd * nd) * 0.05f;
+            float gauss = std::exp(-0.5f * nd * nd);
+            uint32_t h = (uint32_t)(std::hash<float>{}(dx*127.1f + dy*311.7f) & 0xFFFF);
+            float grain = (h & 0xFFFF) / 65535.f;
+            return gauss * (0.3f + 0.7f * grain) * 0.08f;
         }
         case 3: { // 扁平: 水平矩形, 高度=r*0.5
             float fy=std::abs(dy)/(r*0.5f);
