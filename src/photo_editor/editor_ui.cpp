@@ -767,34 +767,45 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
             {s2.x+spx*bw2,s2.y+spy*bw2},{s2.x-spx*bw2,s2.y-spy*bw2},
             {stickEnd.x-spx*bw2*0.5f,stickEnd.y-spy*bw2*0.5f},
             {stickEnd.x+spx*bw2*0.5f,stickEnd.y+spy*bw2*0.5f},col);
-        // 4条短线闪光 (从starC中心向4方向辐射, 不穿过中心, 避免六芒星效果)
-        float fl=s*0.35f;  // 线长度
+        // 4条短线闪光 (从starC向4方向辐射, 完全分开不连接)
+        float fl=s*0.30f;  // 线长度
         float fw=s*0.08f;  // 线宽
-        float gap2=s*0.06f; // 中心间隙
-        dl->AddLine({starC.x+gap2,starC.y},{starC.x+gap2+fl,starC.y},col,fw); // 右
-        dl->AddLine({starC.x,starC.y+gap2},{starC.x,starC.y+gap2+fl},col,fw); // 下
-        dl->AddLine({starC.x-gap2,starC.y},{starC.x-gap2-fl,starC.y},col,fw); // 左
-        dl->AddLine({starC.x,starC.y-gap2},{starC.x,starC.y-gap2-fl},col,fw); // 上
+        float gap2=s*0.08f; // 中心间隙(确保4条线分开)
+        // 右
+        dl->AddRectFilled({starC.x+gap2,starC.y-fw*0.5f},{starC.x+gap2+fl,starC.y+fw*0.5f},col);
+        // 下
+        dl->AddRectFilled({starC.x-fw*0.5f,starC.y+gap2},{starC.x+fw*0.5f,starC.y+gap2+fl},col);
+        // 左
+        dl->AddRectFilled({starC.x-gap2-fl,starC.y-fw*0.5f},{starC.x-gap2,starC.y+fw*0.5f},col);
+        // 上
+        dl->AddRectFilled({starC.x-fw*0.5f,starC.y-gap2-fl},{starC.x+fw*0.5f,starC.y-gap2},col);
         break;}
     case EDI_Move:{ // 移动+缩放图层: 上半十字箭头(移动) + 底部平行四边形(图层)
-        float a=s*0.85f;  // 充满按钮区域
-        float lw=s*0.10f;
-        // 十字箭头 (上半部分, 占60%高度)
-        float armLen=a*0.45f;
-        float ah=a*0.20f;
-        float aw=a*0.15f;
-        float cY=cy-a*0.20f; // 箭头中心偏上
+        float s2=s*0.9f;  // 充满按钮区域
+        float lw=s*0.09f;
+        float half=s2*0.5f;
+        // 十字箭头 (精确对称, 以cx,cy为中心)
+        float armLen=s2*0.38f;  // 臂长
+        float ah=s2*0.15f;      // 箭头头长度
+        float aw=s2*0.10f;      // 箭头头半宽
+        float cY=cy-half*0.25f; // 十字中心偏上(给底部平行四边形留空间)
+        // 水平线
         dl->AddLine({cx-armLen,cY},{cx+armLen,cY},col,lw);
+        // 垂直线
         dl->AddLine({cx,cY-armLen},{cx,cY+armLen},col,lw);
+        // 左箭头头
         dl->AddTriangleFilled({cx-armLen,cY},{cx-armLen+ah,cY-aw},{cx-armLen+ah,cY+aw},col);
+        // 右箭头头
         dl->AddTriangleFilled({cx+armLen,cY},{cx+armLen-ah,cY-aw},{cx+armLen-ah,cY+aw},col);
+        // 上箭头头
         dl->AddTriangleFilled({cx,cY-armLen},{cx-aw,cY-armLen+ah},{cx+aw,cY-armLen+ah},col);
+        // 下箭头头
         dl->AddTriangleFilled({cx,cY+armLen},{cx-aw,cY+armLen-ah},{cx+aw,cY+armLen-ah},col);
-        // 底部平行四边形 (表示图层, 占35%高度)
-        float pSkew=a*0.12f;
-        float pHalfW=a*0.42f;
-        float pTopY=cy+a*0.25f;
-        float pBotY=cy+a*0.55f;
+        // 底部平行四边形 (表示图层)
+        float pSkew=s2*0.08f;
+        float pHalfW=s2*0.30f;
+        float pTopY=cy+s2*0.18f;
+        float pBotY=cy+s2*0.42f;
         dl->AddQuadFilled(
             {cx-pHalfW+pSkew,pTopY},
             {cx+pHalfW+pSkew,pTopY},
@@ -802,14 +813,15 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
             {cx-pHalfW-pSkew,pBotY},col);
         break;}
     case EDI_Hand:{ // 平移: 4方向箭头充满, 精确对称
-        float a=s*0.85f, lw=s*0.11f;
-        float armLen=a*0.85f; // 到达图标边界 (留小余量给箭头头)
-        float ah=a*0.25f;
-        float aw=a*0.18f;
-        // 十字线 (精确居中)
+        float s2=s*0.9f;  // 充满按钮区域
+        float lw=s*0.09f;
+        float armLen=s2*0.42f;  // 臂长
+        float ah=s2*0.15f;      // 箭头头长度
+        float aw=s2*0.11f;      // 箭头头半宽
+        // 十字线 (精确居中于cx,cy)
         dl->AddLine({cx-armLen,cy},{cx+armLen,cy},col,lw);
         dl->AddLine({cx,cy-armLen},{cx,cy+armLen},col,lw);
-        // 4个箭头头 — 精确对称 (端点在±armLen)
+        // 4个箭头头 — 数学上完全对称
         dl->AddTriangleFilled({cx-armLen,cy},{cx-armLen+ah,cy-aw},{cx-armLen+ah,cy+aw},col);
         dl->AddTriangleFilled({cx+armLen,cy},{cx+armLen-ah,cy-aw},{cx+armLen-ah,cy+aw},col);
         dl->AddTriangleFilled({cx,cy-armLen},{cx-aw,cy-armLen+ah},{cx+aw,cy-armLen+ah},col);
@@ -995,42 +1007,43 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx-a*0.35f,cy+a*0.4f},{cx+a*0.35f,cy+a*0.4f},col,s*0.05f);
         dl->AddLine({cx-a*0.35f,cy+a*0.6f},{cx+a*0.35f,cy+a*0.6f},col,s*0.05f);
         break;}
-    case EDI_Curve:{ // 线框工具: 曲线边框 (每条边是向内凹的弧线, 像枕形/pillow形状)
-        float a=s*0.5f, tk2=s*0.08f;
+    case EDI_Curve:{ // 线框工具: 曲线边框 (每条边向外凸出的弧线, 形成连续曲线轮廓)
+        float s2=s*0.9f, tk2=s*0.07f;
+        float half=s2*0.35f;
         dl->PathClear();
-        // 4个角点 (保持矩形轮廓)
-        float px=cx-a*0.7f, py=cy-a*0.5f;  // 左上
-        float qx=cx+a*0.7f, qy=cy-a*0.5f;  // 右上
-        float rx=cx+a*0.7f, ry=cy+a*0.5f;  // 右下
-        float sx=cx-a*0.7f, sy=cy+a*0.5f;  // 左下
-        // 每条边: 二次贝塞尔, 控制点向中心方向凹陷(形成明显弧形边)
-        // 控制点在角点连线中点向内偏移0.3a, 使弧线明显但保持矩形轮廓
-        float bulge=a*0.3f; // 凹陷深度
-        // 上边: px→qx, 控制点在(cx, py+bulge) 向下凹
-        for(int i=0;i<=24;i++){
-            float t=(float)i/24,u=1-t;
+        // 4个角点 (缩小, 给曲线凸出留空间)
+        float px=cx-half, py=cy-half;  // 左上
+        float qx=cx+half, qy=cy-half;  // 右上
+        float rx=cx+half, ry=cy+half;  // 右下
+        float sx=cx-half, sy=cy+half;  // 左下
+        // 每条边: 二次贝塞尔, 控制点在角点连线中点向外凸出
+        // 凸出量 = half*0.5, 使弧线明显弯曲
+        float bulge=half*0.6f;
+        // 上边: px→qx, 控制点向上凸
+        for(int i=0;i<=20;i++){
+            float t=(float)i/20,u=1-t;
             float bx=u*u*px+2*u*t*(cx)+(t*t*qx);
-            float by=u*u*py+2*u*t*(py+bulge)+(t*t*qy);
+            float by=u*u*py+2*u*t*(cy-half-bulge)+(t*t*qy);
             dl->PathLineTo({bx,by});
         }
-        // 右边: qx→rx, 控制点在(cx+0.7a-bulge, cy) 向左凹
-        for(int i=1;i<=24;i++){
-            float t=(float)i/24,u=1-t;
-            float bx=u*u*qx+2*u*t*(qx-bulge)+(t*t*rx);
+        // 右边: qx→rx, 控制点向右凸
+        for(int i=1;i<=20;i++){
+            float t=(float)i/20,u=1-t;
+            float bx=u*u*qx+2*u*t*(cx+half+bulge)+(t*t*rx);
             float by=u*u*qy+2*u*t*(cy)+(t*t*ry);
             dl->PathLineTo({bx,by});
         }
-        // 下边: rx→sx, 控制点在(cx, sy-bulge) 向上凹
-        for(int i=1;i<=24;i++){
-            float t=(float)i/24,u=1-t;
+        // 下边: rx→sx, 控制点向下凸
+        for(int i=1;i<=20;i++){
+            float t=(float)i/20,u=1-t;
             float bx=u*u*rx+2*u*t*(cx)+(t*t*sx);
-            float by=u*u*ry+2*u*t*(sy-bulge)+(t*t*sy);
+            float by=u*u*ry+2*u*t*(cy+half+bulge)+(t*t*sy);
             dl->PathLineTo({bx,by});
         }
-        // 左边: sx→px, 控制点在(sx+bulge, cy) 向右凹
-        for(int i=1;i<=24;i++){
-            float t=(float)i/24,u=1-t;
-            float bx=u*u*sx+2*u*t*(sx+bulge)+(t*t*px);
+        // 左边: sx→px, 控制点向左凸
+        for(int i=1;i<=20;i++){
+            float t=(float)i/20,u=1-t;
+            float bx=u*u*sx+2*u*t*(cx-half-bulge)+(t*t*px);
             float by=u*u*sy+2*u*t*(cy)+(t*t*py);
             dl->PathLineTo({bx,by});
         }
