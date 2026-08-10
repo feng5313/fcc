@@ -795,80 +795,44 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         // 上
         dl->AddRectFilled({starC.x-fw*0.5f,starC.y-gap2-fl},{starC.x+fw*0.5f,starC.y-gap2},col);
         break;}
-    case EDI_Move:{ // 移动+缩放图层: 居中十字折线箭头(移动) + 底部小平行四边形(图层), 箭头完全对称
-        float s2=s*1.0f;  // 充满按钮区域
-        float lw=s*0.10f;
-        float half=s2*0.5f;
-        // 十字箭头 (完全居中于cx,cy, 4个V形折线箭头精确对称)
-        float armLen=s2*0.55f;  // 臂长
-        float ah=s2*0.16f;      // 箭头头长度
-        float aw=s2*0.12f;      // 箭头头半宽
-        float cY=cy;            // 十字中心=图标中心(不偏移!)
-        // 4条轴线
-        dl->AddLine({cx-armLen,cY},{cx+armLen,cY},col,lw);
-        dl->AddLine({cx,cY-armLen},{cx,cY+armLen},col,lw);
-        // 4个V形箭头头 (PathStroke折线, 抗锯齿一致, 绝对对称)
-        dl->PathClear();
-        dl->PathLineTo({cx-armLen+ah,cY-aw});  // 左箭头
-        dl->PathLineTo({cx-armLen,cY});
-        dl->PathLineTo({cx-armLen+ah,cY+aw});
-        dl->PathStroke(col,0,lw);
-        dl->PathClear();
-        dl->PathLineTo({cx+armLen-ah,cY-aw});  // 右箭头
-        dl->PathLineTo({cx+armLen,cY});
-        dl->PathLineTo({cx+armLen-ah,cY+aw});
-        dl->PathStroke(col,0,lw);
-        dl->PathClear();
-        dl->PathLineTo({cx-aw,cY-armLen+ah});  // 上箭头
-        dl->PathLineTo({cx,cY-armLen});
-        dl->PathLineTo({cx+aw,cY-armLen+ah});
-        dl->PathStroke(col,0,lw);
-        dl->PathClear();
-        dl->PathLineTo({cx-aw,cY+armLen-ah});  // 下箭头
-        dl->PathLineTo({cx,cY+armLen});
-        dl->PathLineTo({cx+aw,cY+armLen-ah});
-        dl->PathStroke(col,0,lw);
-        // 底部小平行四边形 (表示图层, 在下箭头下方不遮挡)
-        float pSkew=s2*0.07f;
-        float pHalfW=s2*0.28f;
-        float pTopY=cy+armLen+ah+s2*0.04f;
-        float pBotY=cy+s2*0.46f;
-        dl->AddQuadFilled(
-            {cx-pHalfW+pSkew,pTopY},
-            {cx+pHalfW+pSkew,pTopY},
-            {cx+pHalfW-pSkew,pBotY},
-            {cx-pHalfW-pSkew,pBotY},col);
+    case EDI_Move:{ // 移动/缩放图层: 居中4向箭头 + 中心小矩形(图层), 完全居中对称不溢出
+        float lwf=(float)std::max(1,(int)std::lround(s*0.09f));
+        int armLen=(int)std::lround(s*0.44f);  // 臂长
+        int ah=(int)std::lround(s*0.16f);      // 箭头头长度
+        int aw=(int)std::lround(s*0.12f);      // 箭头头半宽
+        // 4条轴线 (居中于cx,cy)
+        dl->AddLine({cx-armLen,cy},{cx+armLen,cy},col,lwf);
+        dl->AddLine({cx,cy-armLen},{cx,cy+armLen},col,lwf);
+        // 4个实心三角形箭头
+        dl->AddTriangleFilled({cx-armLen,cy},
+            {cx-armLen+ah,cy-aw},{cx-armLen+ah,cy+aw},col); // 左
+        dl->AddTriangleFilled({cx+armLen,cy},
+            {cx+armLen-ah,cy-aw},{cx+armLen-ah,cy+aw},col); // 右
+        dl->AddTriangleFilled({cx,cy-armLen},
+            {cx-aw,cy-armLen+ah},{cx+aw,cy-armLen+ah},col); // 上
+        dl->AddTriangleFilled({cx,cy+armLen},
+            {cx-aw,cy+armLen-ah},{cx+aw,cy+armLen-ah},col); // 下
+        // 中心小矩形 (表示图层, 与平移图标区分, 完全居中)
+        float hw=s*0.11f;
+        dl->AddRectFilled({cx-hw,cy-hw},{cx+hw,cy+hw},col);
         break;}
-    case EDI_Hand:{ // 平移: 4个V形折线箭头充满, 精确对称
-        float s2=s*1.0f;  // 充满按钮区域
-        float lw=s*0.10f;
-        float armLen=s2*0.66f;  // 臂长(放大充满)
-        float ah=s2*0.18f;      // 箭头头长度
-        float aw=s2*0.13f;      // 箭头头半宽
-        // 4条轴线
-        dl->AddLine({cx-armLen,cy},{cx+armLen,cy},col,lw);
-        dl->AddLine({cx,cy-armLen},{cx,cy+armLen},col,lw);
-        // 4个V形箭头头 (PathStroke折线, 绝对对称)
-        dl->PathClear();
-        dl->PathLineTo({cx-armLen+ah,cy-aw});  // 左箭头
-        dl->PathLineTo({cx-armLen,cy});
-        dl->PathLineTo({cx-armLen+ah,cy+aw});
-        dl->PathStroke(col,0,lw);
-        dl->PathClear();
-        dl->PathLineTo({cx+armLen-ah,cy-aw});  // 右箭头
-        dl->PathLineTo({cx+armLen,cy});
-        dl->PathLineTo({cx+armLen-ah,cy+aw});
-        dl->PathStroke(col,0,lw);
-        dl->PathClear();
-        dl->PathLineTo({cx-aw,cy-armLen+ah});  // 上箭头
-        dl->PathLineTo({cx,cy-armLen});
-        dl->PathLineTo({cx+aw,cy-armLen+ah});
-        dl->PathStroke(col,0,lw);
-        dl->PathClear();
-        dl->PathLineTo({cx-aw,cy+armLen-ah});  // 下箭头
-        dl->PathLineTo({cx,cy+armLen});
-        dl->PathLineTo({cx+aw,cy+armLen-ah});
-        dl->PathStroke(col,0,lw);
+    case EDI_Hand:{ // 平移: 4个实心三角形箭头, 居中对称, 不溢出按钮
+        float lwf=(float)std::max(1,(int)std::lround(s*0.09f));
+        int armLen=(int)std::lround(s*0.48f);  // 臂长
+        int ah=(int)std::lround(s*0.20f);      // 箭头头长度
+        int aw=(int)std::lround(s*0.13f);      // 箭头头半宽
+        // 4条轴线 (居中于cx,cy)
+        dl->AddLine({cx-armLen,cy},{cx+armLen,cy},col,lwf);
+        dl->AddLine({cx,cy-armLen},{cx,cy+armLen},col,lwf);
+        // 4个实心三角形箭头
+        dl->AddTriangleFilled({cx-armLen,cy},
+            {cx-armLen+ah,cy-aw},{cx-armLen+ah,cy+aw},col); // 左
+        dl->AddTriangleFilled({cx+armLen,cy},
+            {cx+armLen-ah,cy-aw},{cx+armLen-ah,cy+aw},col); // 右
+        dl->AddTriangleFilled({cx,cy-armLen},
+            {cx-aw,cy-armLen+ah},{cx+aw,cy-armLen+ah},col); // 上
+        dl->AddTriangleFilled({cx,cy+armLen},
+            {cx-aw,cy+armLen-ah},{cx+aw,cy+armLen-ah},col); // 下
         break;}
     case EDI_Zoom:{float lr=s*0.35f;ImVec2 lc={cx-s*0.12f,cy-s*0.12f};dl->AddCircle(lc,lr,col,16,s*0.1f);dl->AddLine({lc.x+lr*0.7f,lc.y+lr*0.7f},{cx+s*0.35f,cy+s*0.35f},col,s*0.13f);float ph=s*0.13f;dl->AddLine({lc.x-ph,lc.y},{lc.x+ph,lc.y},col,s*0.08f);dl->AddLine({lc.x,lc.y-ph},{lc.x,lc.y+ph},col,s*0.08f);break;}
     // 图层操作图标
