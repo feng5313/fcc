@@ -2771,6 +2771,7 @@ static void handleCanvasInteraction(){
                 gpuPaintEnd(s_paint.gpuLayer, s_paint.gpuErase);
             }
             s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+            ctx.markDirty();
             pushHistorySnapshot();
             s_autoMergeDirty=true;
         }
@@ -2809,6 +2810,7 @@ static void handleCanvasInteraction(){
                 gpuPaintEnd(s_paint.gpuLayer, true);
             }
             s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+            ctx.markDirty();
             pushHistorySnapshot();
             s_autoMergeDirty=true;
         }
