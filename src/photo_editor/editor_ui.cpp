@@ -591,18 +591,14 @@ static void cleanupBrushPreviewCache() {
 // ============================================================================
 // 矢量图标
 // ============================================================================
-// 笔刷形状图标绘制: shape 0-7
+// 笔刷形状图标绘制: shape 0=圆形 1=斜条 2=喷枪 3=扁平
 static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,ImU32 col){
     float cx=c.x,cy=c.y,halfS=s*0.5f;
     switch(shape){
-    case 0: // 圆形: 实心圆 + 硬度环
-        dl->AddCircleFilled(c,halfS*0.7f,col,24);
-        dl->AddCircle(c,halfS*0.9f,col,24,1.5f);
+    case 0: // 圆形: 纯实心圆 (无外环)
+        dl->AddCircleFilled(c,halfS*0.8f,col,24);
         break;
-    case 1: // 方形: 实心方形
-        dl->AddRectFilled({cx-halfS*0.7f,cy-halfS*0.7f},{cx+halfS*0.7f,cy+halfS*0.7f},col);
-        break;
-    case 2: { // 斜条: 45度窄平行四边形 (粗斜线)
+    case 1: { // 斜条: 45度窄平行四边形 (粗斜线)
         float c45=0.7071f,s45=0.7071f;
         float len=halfS*0.8f, wd=halfS*0.3f;
         // 平行四边形4角 (局部坐标系), 旋转45度到屏幕
@@ -615,82 +611,19 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
             {cx+(-lxs[3]*c45+lys[3]*s45), cy+(lxs[3]*s45+lys[3]*c45)},
             col);
         break;}
-    case 3: { // 粉笔: 圆形主体 + 随机粗糙边缘 (匹配实际渲染: fade(dist)*(0.5+0.5*rand))
-        float r=halfS*0.78f;
-        // 不规则边缘多边形: 16个点, 每个点半径有随机偏移 (模拟粗糙)
-        dl->PathClear();
-        const int N=16;
-        // 固定伪随机值 (不每帧变化, 用固定种子)
-        static const float rnd[N]={0.7f,1.0f,0.55f,0.85f,0.95f,0.6f,0.75f,1.0f,
-                                    0.65f,0.9f,0.5f,0.8f,1.0f,0.6f,0.85f,0.7f};
-        for(int i=0;i<=N;i++){
-            float ang=i*2.f*3.14159265f/N;
-            float rr=r*rnd[i%N];
-            dl->PathLineTo({cx+cosf(ang)*rr,cy+sinf(ang)*rr});
-        }
-        dl->PathFillConvex(col);
-        // 中心散点 (模拟粉笔颗粒感)
-        ImU32 cr=(col>>IM_COL32_R_SHIFT)&0xFF;
-        ImU32 cg=(col>>IM_COL32_G_SHIFT)&0xFF;
-        ImU32 cb=(col>>IM_COL32_B_SHIFT)&0xFF;
-        ImU32 dim=IM_COL32(cr*6/10, cg*6/10, cb*6/10, 255);
-        static const float dots[6][2]={{-0.3f,-0.2f},{0.25f,0.1f},{-0.1f,0.35f},{0.4f,-0.3f},{-0.4f,0.15f},{0.1f,-0.4f}};
-        for(int i=0;i<6;i++){
-            dl->AddCircleFilled({cx+dots[i][0]*r, cy+dots[i][1]*r}, s*0.04f, dim, 6);
-        }
-        break;}
-    case 4: { // 喷枪: 中心实心 + 径向扩散渐淡 (经典喷枪锥形)
+    case 2: { // 喷枪: 中心密实 + 径向扩散渐淡 (匹配"中间密外侧稀疏"实际效果)
         float r=halfS*0.85f;
         // 从传入颜色提取RGB通道
         ImU32 cr=(col>>IM_COL32_R_SHIFT)&0xFF;
         ImU32 cg=(col>>IM_COL32_G_SHIFT)&0xFF;
         ImU32 cb=(col>>IM_COL32_B_SHIFT)&0xFF;
-        // 3层同心圆, 由外到内逐渐变实 (只用alpha变化)
-        dl->AddCircleFilled(c,r,       IM_COL32(cr,cg,cb,50), 20);
-        dl->AddCircleFilled(c,r*0.65f, IM_COL32(cr,cg,cb,110),20);
-        dl->AddCircleFilled(c,r*0.30f, col,                    20);
+        // 3层同心圆, 中心实外圈淡 (只用alpha变化, 体现中间密外侧疏)
+        dl->AddCircleFilled(c,r,       IM_COL32(cr,cg,cb,35),  20);
+        dl->AddCircleFilled(c,r*0.60f, IM_COL32(cr,cg,cb,90),  20);
+        dl->AddCircleFilled(c,r*0.30f, IM_COL32(cr,cg,cb,200), 20);
+        dl->AddCircleFilled(c,r*0.12f, col,                     20);
         break;}
-    case 5: { // 星形: 5瓣星 (与实际笔刷形状一致: r*(0.5+0.5*cos(5*ang)))
-        dl->PathClear();
-        int N=60;
-        for(int i=0;i<=N;i++){
-            float ang=i*2.f*3.14159265f/N - 3.14159265f/2;
-            float sr=halfS*0.85f*(0.5f+0.5f*cosf(ang*5.f));
-            dl->PathLineTo({cx+cosf(ang)*sr,cy+sinf(ang)*sr});
-        }
-        dl->PathFillConvex(col);
-        break;}
-    case 6: { // 纹理: 蜂窝六边形纹理 (匹配实际渲染: 六边形网格)
-        float r=halfS*0.75f;
-        // 先画填充圆
-        dl->AddCircleFilled(c,r,col,24);
-        // 蜂窝六边形: 从col提取RGB减暗画小六边形点阵
-        ImU32 cr=(col>>IM_COL32_R_SHIFT)&0xFF;
-        ImU32 cg=(col>>IM_COL32_G_SHIFT)&0xFF;
-        ImU32 cb=(col>>IM_COL32_B_SHIFT)&0xFF;
-        ImU32 dark=IM_COL32(cr*3/10, cg*3/10, cb*3/10, 255);
-        float hexR=s*0.10f;   // 小六边形半径
-        float step=s*0.20f;   // 六边形间距
-        float h=step*0.866f;  // 垂直间距
-        for(int row=-4;row<=4;row++){
-            for(int col2=-4;col2<=4;col2++){
-                float hx=cx+col2*step+(row%2?step*0.5f:0);
-                float hy=cy+row*h;
-                float d=sqrtf((hx-cx)*(hx-cx)+(hy-cy)*(hy-cy));
-                if(d>r*0.8f)continue;
-                // 画小六边形
-                dl->PathClear();
-                for(int k=0;k<=6;k++){
-                    float a=k*3.14159265f/3.f;
-                    dl->PathLineTo({hx+cosf(a)*hexR, hy+sinf(a)*hexR});
-                }
-                dl->PathFillConvex(dark);
-            }
-        }
-        // 外圆轮廓
-        dl->AddCircle(c,r,col,24,s*0.05f);
-        break;}
-    case 7: // 扁平: 水平宽矩形
+    case 3: // 扁平: 水平宽矩形
         dl->AddRectFilled({cx-halfS*0.85f,cy-halfS*0.3f},{cx+halfS*0.85f,cy+halfS*0.3f},col);
         break;
     }
@@ -1695,16 +1628,16 @@ static void renderLeftPanel(){
         sliderRow(er?"##es":"##bs",pSize,1,200,_("大小"));
         sliderRow(er?"##eh":"##bh",pHardness,0,1,_("硬度"));
         sliderRow(er?"##eop":"##bop",pOpacity,0.01f,1,_("透明度"));
-        // 8种笔刷形状 - 与工具按钮风格一致的自定义图标按钮
+        // 4种笔刷形状 - 与工具按钮风格一致的自定义图标按钮
         ImGui::Separator();
         ImGui::Text("%s",_("笔刷形状"));
         {
-            const char* shapeNames[]={_("圆形"),_("方形"),_("斜条"),_("粉笔"),_("喷枪"),_("星形"),_("纹理"),_("扁平")};
+            const char* shapeNames[]={_("圆形"),_("斜条"),_("喷枪"),_("扁平")};
             int btnPerRow=4;
             float gap=2.f;
             float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
             ImDrawList*dl=ImGui::GetWindowDrawList();
-            for(int i=0;i<8;i++){
+            for(int i=0;i<4;i++){
                 if(i%btnPerRow>0)ImGui::SameLine(0,gap);
                 bool sel=((int)(*pShape)==i);
                 ImGui::PushID(200+i);
@@ -1729,16 +1662,16 @@ static void renderLeftPanel(){
         ImGui::Text("%s",_("预设画笔"));
         {
             struct Preset{float sz,hd,op; int sh;};
-            // 默认预设(初始值, "复原"时恢复)
+            // 默认预设(初始值, "复原"时恢复) — shape: 0=圆 1=斜条 2=喷枪 3=扁平
             static const Preset defaultPresets[8]={
-                {5,0.95f,1.f,0},
-                {15,0.7f,1.f,0},
-                {40,0.4f,0.7f,0},
-                {25,0.3f,0.3f,4},
-                {30,0.9f,1.f,1},
-                {20,0.6f,0.8f,2},
-                {18,0.5f,0.6f,3},
-                {35,0.85f,0.9f,7},
+                {5,0.95f,1.f,0},   // 硬笔
+                {15,0.7f,1.f,0},   // 柔笔
+                {40,0.4f,0.7f,0},  // 水彩
+                {25,0.3f,0.3f,2},  // 喷枪
+                {30,0.9f,1.f,0},   // 马克笔(原方形→圆)
+                {20,0.6f,0.8f,1},  // 斜条
+                {18,0.5f,0.6f,0},  // 粉笔(原粉笔→圆)
+                {35,0.85f,0.9f,3}, // 油画
             };
             static const char* presetNames[8]={
                 _("硬笔"),_("柔笔"),_("水彩"),_("喷枪"),
@@ -3091,10 +3024,7 @@ static void handleCanvasInteraction(){
         case 0: // 圆形
             dl->AddCircle({mx,my},cursorR,cursorCol,32,1.5f);
             break;
-        case 1: // 方形: max(|dx|,|dy|)<=r
-            dl->AddRect({mx-cursorR,my-cursorR},{mx+cursorR,my+cursorR},cursorCol,0,0,1.5f);
-            break;
-        case 2: { // 斜条: 45度旋转矩形, 长轴=r, 短轴=r*0.35 (与CPU/GPU一致)
+        case 1: { // 斜条: 45度旋转矩形, 长轴=r, 短轴=r*0.35 (与CPU/GPU一致)
             // CPU正变换: lx=-dx*c45+dy*s45, ly=dx*s45+dy*c45
             // 逆变换: dx=-lx*c45+ly*s45, dy=lx*s45+ly*c45
             float hw=cursorR, hh=cursorR*0.35f;
@@ -3110,26 +3040,10 @@ static void handleCanvasInteraction(){
             }
             dl->PathStroke(cursorCol,ImDrawFlags_Closed,1.5f);
             break;}
-        case 3: // 粉笔: 圆形外框(粉笔区域=圆, 边缘随机扰动但不影响光标轮廓)
+        case 2: // 喷枪: 圆形外框(散点半径=r)
             dl->AddCircle({mx,my},cursorR,cursorCol,32,1.5f);
             break;
-        case 4: // 喷枪: 圆形外框(散点半径=r)
-            dl->AddCircle({mx,my},cursorR,cursorCol,32,1.5f);
-            break;
-        case 5: { // 星形: 5角星轮廓 r*(0.5+0.5*cos(5*ang))
-            dl->PathClear();
-            int N=60;
-            for(int i=0;i<=N;i++){
-                float a=i*2.f*3.14159265f/N;
-                float sr=cursorR*(0.5f+0.5f*cosf(a*5.f));
-                dl->PathLineTo({mx+cosf(a)*sr,my+sinf(a)*sr});
-            }
-            dl->PathStroke(cursorCol,ImDrawFlags_Closed,1.5f);
-            break;}
-        case 6: // 纹理: 圆形外框(蜂窝纹理不影响光标形状)
-            dl->AddCircle({mx,my},cursorR,cursorCol,32,1.5f);
-            break;
-        case 7: // 扁平: 水平宽矩形 (fy=dy/(r*0.5), 水平全宽=r)
+        case 3: // 扁平: 水平宽矩形 (fy=dy/(r*0.5), 水平全宽=r)
             dl->AddRect({mx-cursorR,my-cursorR*0.5f},{mx+cursorR,my+cursorR*0.5f},cursorCol,0,0,1.5f);
             break;
         }

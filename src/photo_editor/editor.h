@@ -29,15 +29,11 @@ enum class Tool : int {
     Move, Hand, Zoom, Curve,
 };
 
-// 8种笔刷形状
+// 4种笔刷形状
 enum class BrushShape : int {
     Round = 0,     // 圆形(默认)
-    Square,        // 方形
     Calligraphy,   // 书法(45度扁)
-    Chalk,         // 粉笔(粗糙边缘)
     Airbrush,      // 喷枪(散点)
-    Star,          // 星形
-    Texture,       // 纹理(蜂窝)
     Flat,          // 扁平(水平)
 };
 

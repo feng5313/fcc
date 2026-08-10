@@ -1976,7 +1976,14 @@ void editorLoadBrushPresets(std::vector<BrushPreset>& presets) {
         p.sz = j.contains("sz") ? j["sz"].get<float>() : 5.f;
         p.hd = j.contains("hd") ? j["hd"].get<float>() : 0.9f;
         p.op = j.contains("op") ? j["op"].get<float>() : 1.f;
-        p.sh = j.contains("sh") ? j["sh"].get<int>() : 0;
+        int oldSh = j.contains("sh") ? j["sh"].get<int>() : 0;
+        // 旧版8种形状(0圆 1方 2斜条 3粉笔 4喷枪 5星形 6纹理 7扁平)
+        // → 新版4种形状(0圆 1斜条 2喷枪 3扁平) 兼容映射
+        static const int kShapeMap[8]={0,0,1,0,2,0,0,3}; // 被删除的形状映射到圆形
+        int sh=oldSh;
+        if(oldSh>=0&&oldSh<8)sh=kShapeMap[oldSh];
+        else if(oldSh<0||oldSh>3)sh=0;
+        p.sh=sh;
         presets.push_back(p);
     }
     dbgPrint("[editor] loadBrushPresets: %zu presets from %s\n", presets.size(), jsonPath.c_str());

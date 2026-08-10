@@ -75,7 +75,7 @@ static void hslToRGB(float h,float s,float l,int&r,int&g,int&b){
 // ============================================================================
 // 画笔形状强度: 精确匹配GPU shader (render_backend_dx11.cpp kBrushPSSrc)
 // dx,dy = 像素偏移, dist = sqrt(dx²+dy²), r = radius, innerR = r*hardness
-// shape 0=Round,1=Square,2=Calligraphy,3=Chalk,4=Airbrush,5=Star,6=Texture,7=Flat
+// shape 0=Round, 1=Calligraphy, 2=Airbrush, 3=Flat
 // ============================================================================
 static float brushShapeStrength(float dx, float dy, float dist, float r, float innerR, float invSoft, int shape){
     auto fade=[&](float m)->float{
@@ -85,39 +85,24 @@ static float brushShapeStrength(float dx, float dy, float dist, float r, float i
         return std::max(0.f,1.f-(t*t*(3.f-2.f*t)));
     };
     switch(shape){
-        case 1: // 方形: max(|dx|,|dy|)
-            return fade(std::max(std::abs(dx),std::abs(dy)));
-        case 2: { // 斜条: 45度旋转矩形, 长轴=r, 短轴=r*0.35
+        case 1: { // 斜条: 45度旋转矩形, 长轴=r, 短轴=r*0.35
             float c45=0.7071f,s45=0.7071f;
             float lx=-dx*c45+dy*s45, ly=dx*s45+dy*c45;
             // 归一化到r: 长轴方向除r, 短轴方向除(r*0.35)
             float nx=std::abs(lx)/r, ny=std::abs(ly)/(r*0.35f);
             return fade(std::max(nx,ny)*r);
         }
-        case 3: { // 粉笔: 圆形 + 随机粗糙
-            thread_local uint32_t rs=12345; rs=rs*1664525u+1013904223u;
-            return fade(dist)*(0.5f+0.5f*((rs&0xFFFF)/65535.f));
-        }
-        case 4: { // 喷枪: dist²衰减 * 随机
+        case 2: { // 喷枪: 中间密外侧稀疏 — 概率喷出, 中心浓度高边缘浓度低
             thread_local uint32_t rs2=54321; rs2=rs2*1664525u+1013904223u;
             float st=fade(dist);
-            return st*st*((rs2&0xFFFF)/65535.f)*2.f;
+            // 三次方衰减: 中心(spray≈1)密, 边缘(spray≈0)疏
+            float spray=st*st*st;
+            float rnd=(rs2&0xFFFF)/65535.f;
+            // 以spray为概率喷出墨点, 越靠边缘概率越低
+            if(rnd>spray)return 0.f;
+            return spray;
         }
-        case 5: { // 星形: 5瓣星
-            float ang=atan2f(dy,dx);
-            float starR=r*(0.5f+0.5f*cosf(ang*5.f));
-            if(dist>starR)return 0.f;
-            if(dist<=starR*0.5f)return 1.f;
-            return std::max(0.f,1.f-(dist-starR*0.5f)/(starR*0.5f));
-        }
-        case 6: { // 纹理: 蜂窝六边形纹理
-            float st=fade(dist);
-            float hx=dx*0.5f, hy=dy*0.866f;
-            float tx=hx-floorf(hx)-0.5f, ty=hy-floorf(hy)-0.5f;
-            if(sqrtf(tx*tx+ty*ty)<0.3f)return st*0.3f;
-            return st;
-        }
-        case 7: { // 扁平: 水平矩形, 高度=r*0.5
+        case 3: { // 扁平: 水平矩形, 高度=r*0.5
             float fy=std::abs(dy)/(r*0.5f);
             if(fy>1.f)return 0.f;
             return fade(dist);

@@ -137,16 +137,13 @@ static const char* kBrushPSSrc = R"(
         float innerR = r * hardness;
 
         // 每个shape完全独立计算alpha (精确匹配CPU brushShapeStrength)
+        // shape 0=圆形 1=斜条 2=喷枪 3=扁平
         float alpha;
         if (shape == 0) {
             // 圆形 (CPU default分支)
             alpha = smoothFade(pixelDist, innerR, r);
         } else if (shape == 1) {
-            // 方形 (CPU case 1): m=max(|dx|,|dy|), pixelM=m
-            float m = max(abs(pdx), abs(pdy));
-            alpha = smoothFade(m, innerR, r);
-        } else if (shape == 2) {
-            // 斜条 (CPU case 2): 45度旋转矩形, 长轴=r, 短轴=r*0.35
+            // 斜条 (CPU case 1): 45度旋转矩形, 长轴=r, 短轴=r*0.35
             float c45 = 0.7071, s45 = 0.7071;
             float lx = -pdx*c45 + pdy*s45;
             float ly = pdx*s45 + pdy*c45;
@@ -154,34 +151,16 @@ static const char* kBrushPSSrc = R"(
             float ny = abs(ly) / (r*0.35); // 归一化短轴
             float m = max(nx, ny) * r;
             alpha = smoothFade(m, innerR, r);
-        } else if (shape == 3) {
-            // 粉笔 (CPU case 3): 圆形alpha * 随机粗糙
-            float st = smoothFade(pixelDist, innerR, r);
-            float seed = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453);
-            alpha = st * (0.5 + 0.5 * seed);
-        } else if (shape == 4) {
-            // 喷枪 (CPU case 4): st^2 * random * 2
+        } else if (shape == 2) {
+            // 喷枪 (CPU case 2): 中间密外侧稀疏 — 概率喷出, 三次方衰减
             float st = smoothFade(pixelDist, innerR, r);
             float rnd = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453);
-            alpha = st * st * rnd * 2.0;
-        } else if (shape == 5) {
-            // 星形 (CPU case 5): 5瓣星
-            float ang = atan2(pdy, pdx);
-            float starR = r * (0.5 + 0.5 * cos(ang * 5.0));
-            if (pixelDist > starR) alpha = 0.0;
-            else if (pixelDist <= starR * 0.5) alpha = 1.0;
-            else alpha = max(0.0, 1.0 - (pixelDist - starR*0.5) / max(starR*0.5, 1e-6));
-        } else if (shape == 6) {
-            // 纹理 (CPU case 6): 蜂窝, st基础+蜂窝纹理
-            float st = smoothFade(pixelDist, innerR, r);
-            float hx = pdx * 0.5;
-            float hy = pdy * 0.866;
-            float tx = hx - floor(hx) - 0.5;
-            float ty = hy - floor(hy) - 0.5;
-            if (sqrt(tx*tx + ty*ty) < 0.3) alpha = st * 0.3;
-            else alpha = st;
-        } else if (shape == 7) {
-            // 扁平 (CPU case 7): 水平矩形, fy=dy/(r*0.5)
+            float spray = st * st * st;
+            // 以spray为概率喷出, 越靠边缘概率越低
+            if (rnd > spray) alpha = 0.0;
+            else alpha = spray;
+        } else if (shape == 3) {
+            // 扁平 (CPU case 3): 水平矩形, fy=dy/(r*0.5)
             float fy = pdy / (r * 0.5);
             if (fy*fy > 1.0) alpha = 0.0;
             else alpha = smoothFade(pixelDist, innerR, r);
