@@ -23,6 +23,7 @@
 #include "imgui_internal.h"
 #include "../render_backend.h"
 #include "../keybind_system.h"
+#include "stb_image.h"
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -124,8 +125,11 @@ struct PaintState{bool painting=false;float lx=0,ly=0;double lastPaintTime=0;flo
 };
 static PaintState s_paint;
 
-// 滚轮缩放图层模式: 选中时滚轮缩放选中图层而非视图
-static bool s_layerScaleMode=false;
+// 图层缩放参数: 合并到Move工具的滚轮缩放
+static int s_layerScaleSpeed = 10; // 滚轮缩放步进像素 (1~100, 默认10)
+
+// 另存为文件路径 (持久化到内存, 空时需要先浏览)
+static std::string s_saveAsPath;
 
 // GPU画笔: Krita-style dab spacing
 // CPU计算dab位置(仅浮点运算), GPU渲染所有dab像素
@@ -467,6 +471,103 @@ static void updatePanelSnap(const char* winName, PanelSnapState& st, float defau
 }
 
 // ============================================================================
+// 笔迹预览: 根据当前画笔参数(size/hardness/opacity/flow/shape/color)在ImDrawList上画一条笔触
+// 沿水平波浪曲线排列dab点, 模拟paintDot的视觉效果
+// ============================================================================
+static void drawBrushPreview(ImDrawList*dl,const ImVec2&start,float width,float height,
+                             float brushSize,float hardness,float opacity,float flow,
+                             int shape,const uint8_t color[4]){
+    // 预览区域高度限制, 使笔迹在UI中合理显示
+    float previewH=std::max(height,30.f);
+    float previewW=std::max(width,60.f);
+    // 实际渲染半径: 按预览区域缩放画笔尺寸, 使大画笔也能在预览中合理显示
+    // 基准: 画笔大小在预览中占比不超过预览高度的60%
+    float maxR=previewH*0.45f;
+    float minR=1.5f;
+    // 将画笔尺寸映射到预览半径: log缩放, 避免大画笔溢出
+    float renderR=std::clamp(brushSize*0.3f,minR,maxR);
+    float midY=start.y+previewH*0.5f;
+    // 画笔颜色 → ImU32
+    auto toCol=[&](float alpha)->ImU32{
+        return IM_COL32(color[0],color[1],color[2],(uint8_t)(color[3]*alpha));
+    };
+    // 沿波浪线放置dab
+    int numDabs=std::max(8,(int)(previewW/(renderR*0.3f)));
+    numDabs=std::min(numDabs,200); // 上限
+    float dabSpacing=previewW/numDabs;
+    // flow影响dab的不透明度(每次dab的强度)
+    float dabAlpha=opacity*flow;
+    for(int i=0;i<=numDabs;i++){
+        float t=(float)i/numDabs;
+        float x=start.x+t*previewW;
+        // 波浪: 正弦曲线, 振幅为预览高度的25%
+        float y=midY+sinf(t*3.14159265f*2.f)*previewH*0.2f;
+        // 根据形状绘制不同的dab
+        switch(shape){
+        case 0: // 圆形: 主圆 + 硬度渐变(外圈柔边)
+            if(hardness<0.95f){
+                float softR=renderR*(1.f+(1.f-hardness)*0.8f);
+                float softA=dabAlpha*(1.f-hardness)*0.3f;
+                dl->AddCircleFilled({x,y},softR,toCol(softA),16);
+            }
+            dl->AddCircleFilled({x,y},renderR*hardness,toCol(dabAlpha),16);
+            dl->AddCircleFilled({x,y},renderR,toCol(dabAlpha*(1.f-(1.f-hardness)*0.5f)),16);
+            break;
+        case 1: // 方形
+            dl->AddRectFilled({x-renderR,y-renderR},{x+renderR,y+renderR},toCol(dabAlpha));
+            break;
+        case 2: { // 书法(45度扁)
+            float c45=0.7071f,s45=0.7071f;
+            float w2=renderR*0.35f;
+            dl->AddQuadFilled(
+                {x-renderR*c45-w2*s45, y-renderR*s45+w2*c45},
+                {x+renderR*c45-w2*s45, y+renderR*s45+w2*c45},
+                {x+renderR*c45+w2*s45, y+renderR*s45-w2*c45},
+                {x-renderR*c45+w2*s45, y-renderR*s45-w2*c45},
+                toCol(dabAlpha));
+            break;}
+        case 3: // 粉笔(粗糙圆点)
+            dl->AddCircleFilled({x,y},renderR*0.7f,toCol(dabAlpha*0.8f),12);
+            for(int k=0;k<4;k++){
+                float ang=k*1.57f+((i*37)%100)*0.0628f;
+                float rr=renderR*(0.3f+0.4f*((i*53+k*29)%100)/100.f);
+                dl->AddCircleFilled({x+cosf(ang)*rr,y+sinf(ang)*rr},renderR*0.15f,toCol(dabAlpha*0.6f),5);
+            }
+            break;
+        case 4: // 喷枪(散点)
+            for(int k=0;k<6;k++){
+                float ang=((i*73+k*61)%360)*0.01745f;
+                float rr=renderR*(0.1f+0.7f*((i*31+k*17)%100)/100.f);
+                float sz=renderR*(0.08f+0.12f*((i*7+k*13)%100)/100.f);
+                dl->AddCircleFilled({x+cosf(ang)*rr,y+sinf(ang)*rr},sz,toCol(dabAlpha*0.5f),5);
+            }
+            break;
+        case 5: { // 星形
+            for(int k=0;k<5;k++){
+                float ang=k*1.2566f-1.5708f;
+                float rr=renderR*(0.4f+0.3f*((i*23+k*11)%100)/100.f);
+                dl->AddCircleFilled({x+cosf(ang)*rr,y+sinf(ang)*rr},renderR*0.15f,toCol(dabAlpha*0.7f),5);
+            }
+            dl->AddCircleFilled({x,y},renderR*0.3f,toCol(dabAlpha),8);
+            break;}
+        case 6: // 纹理(蜂窝)
+            for(int dr=-1;dr<=1;dr++){
+                for(int dc=-1;dc<=1;dc++){
+                    float hx=x+dc*renderR*0.5f;
+                    float hy=y+dr*renderR*0.45f;
+                    if(dc%2)hy+=renderR*0.225f;
+                    dl->AddCircleFilled({hx,hy},renderR*0.18f,toCol(dabAlpha*0.7f),5);
+                }
+            }
+            break;
+        case 7: // 扁平(水平宽扁)
+            dl->AddRectFilled({x-renderR*0.9f,y-renderR*0.3f},{x+renderR*0.9f,y+renderR*0.3f},toCol(dabAlpha));
+            break;
+        }
+    }
+}
+
+// ============================================================================
 // 矢量图标
 // ============================================================================
 // 笔刷形状图标绘制: shape 0-7
@@ -625,34 +726,30 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         // 闪光点(中心小圆)
         dl->AddCircleFilled(starC,sr*0.2f,IM_COL32(255,255,255,200),8);
         break;}
-    case EDI_Move:{ // 移动图层: 底部平行四边形(图层) + 左右箭头
+    case EDI_Move:{ // 移动+缩放图层: 底部空心平行四边形 + 中间十字排列4方向短箭头
         float a=s*0.5f;
-        float lw=s*0.1f; // 线宽
-        // 底部平行四边形(图层) — 略扁, 占下方60%
+        float lw=s*0.08f; // 线宽
+        // 底部空心平行四边形(图层) — 占下方55%
         float pY1=cy+a*0.15f, pY2=cy+a*0.6f;
-        float pHalfW=a*0.65f;
-        float pSkew=a*0.12f; // 平行四边形倾斜量
-        dl->AddQuadFilled(
+        float pHalfW=a*0.6f;
+        float pSkew=a*0.1f; // 平行四边形倾斜量
+        dl->AddQuad(
             {cx-pHalfW+pSkew,pY1},
             {cx+pHalfW+pSkew,pY1},
             {cx+pHalfW-pSkew,pY2},
-            {cx-pHalfW-pSkew,pY2},col);
-        // 上方左右箭头
-        float arrowY=cy-a*0.25f;
-        float arrowHalfW=a*0.55f;
-        float ah=a*0.18f; // 箭头头部长度
-        // 水平线
-        dl->AddRectFilled({cx-arrowHalfW,arrowY-lw*0.5f},{cx+arrowHalfW,arrowY+lw*0.5f},col);
-        // 左箭头头
-        dl->AddTriangleFilled(
-            {cx-arrowHalfW,arrowY},
-            {cx-arrowHalfW+ah,arrowY-ah*0.7f},
-            {cx-arrowHalfW+ah,arrowY+ah*0.7f},col);
-        // 右箭头头
-        dl->AddTriangleFilled(
-            {cx+arrowHalfW,arrowY},
-            {cx+arrowHalfW-ah,arrowY-ah*0.7f},
-            {cx+arrowHalfW-ah,arrowY+ah*0.7f},col);
+            {cx-pHalfW-pSkew,pY2},col,lw);
+        // 中间十字排列4方向短箭头 — 占上方55%
+        float crX=cx, crY=cy-a*0.22f; // 十字中心
+        float armLen=a*0.32f; // 箭头线长度
+        float ah=a*0.13f; // 箭头头部长度
+        // 水平: 左右箭头
+        dl->AddLine({crX-armLen,crY},{crX+armLen,crY},col,lw);
+        dl->AddTriangleFilled({crX-armLen,crY},{crX-armLen+ah,crY-ah*0.7f},{crX-armLen+ah,crY+ah*0.7f},col);
+        dl->AddTriangleFilled({crX+armLen,crY},{crX+armLen-ah,crY-ah*0.7f},{crX+armLen-ah,crY+ah*0.7f},col);
+        // 垂直: 上下箭头
+        dl->AddLine({crX,crY-armLen},{crX,crY+armLen},col,lw);
+        dl->AddTriangleFilled({crX,crY-armLen},{crX-ah*0.7f,crY-armLen+ah},{crX+ah*0.7f,crY-armLen+ah},col);
+        dl->AddTriangleFilled({crX,crY+armLen},{crX-ah*0.7f,crY+armLen-ah},{crX+ah*0.7f,crY+armLen-ah},col);
         break;}
     case EDI_Hand:dl->AddRectFilled(P(7,10),P(17,20),col,2.f);for(int i=0;i<3;i++){float fx=9.f+i*3.f;dl->AddRectFilled(P(fx-0.8f,5),P(fx+0.8f,12),col,1.f);}dl->AddRectFilled(P(5,13),P(8,16),col,1.f);break;
     case EDI_Zoom:{float lr=s*0.35f;ImVec2 lc={cx-s*0.12f,cy-s*0.12f};dl->AddCircle(lc,lr,col,16,s*0.1f);dl->AddLine({lc.x+lr*0.7f,lc.y+lr*0.7f},{cx+s*0.35f,cy+s*0.35f},col,s*0.13f);float ph=s*0.13f;dl->AddLine({lc.x-ph,lc.y},{lc.x+ph,lc.y},col,s*0.08f);dl->AddLine({lc.x,lc.y-ph},{lc.x,lc.y+ph},col,s*0.08f);break;}
@@ -1132,6 +1229,67 @@ static void panelLockWidthCb(ImGuiSizeCallbackData*data){
     if(data->DesiredSize.y>d->sh)data->DesiredSize.y=d->sh;
 }
 
+// 另存为逻辑: 有路径直接保存, 无路径先浏览
+#ifdef _WIN32
+static void handleSaveAs(){
+    if(!s_saveAsPath.empty()){
+        // 有路径: 直接保存
+        editorSaveToPath(s_saveAsPath);
+    } else {
+        // 无路径: 先浏览
+        std::string baseName;
+        auto& ctx = editorCtx();
+        if(!ctx.sourceImagePath.empty()){
+            auto slashPos = ctx.sourceImagePath.find_last_of("/\\");
+            baseName = (slashPos!=std::string::npos)?ctx.sourceImagePath.substr(slashPos+1):ctx.sourceImagePath;
+            auto dotPos = baseName.find_last_of('.');
+            if(dotPos!=std::string::npos) baseName = baseName.substr(0,dotPos);
+        }
+        if(baseName.empty()) baseName = "image";
+        std::string defName = baseName + ".ora";
+        wchar_t szFile[MAX_PATH] = {};
+        MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
+        OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFilter = L"OpenRaster(多层)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0All\0*.*\0";
+        ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrDefExt = L"ora"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        if(!GetSaveFileNameW(&ofn)) return;
+        std::wstring ws(szFile);
+        s_saveAsPath.resize(WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,nullptr,0,nullptr,nullptr)-1);
+        WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,s_saveAsPath.data(),(int)s_saveAsPath.size()+1,nullptr,nullptr);
+        editorSaveToPath(s_saveAsPath);
+    }
+}
+
+// 浏览另存为路径
+static void browseSaveAsPath(){
+    auto& ctx = editorCtx();
+    std::string baseName;
+    if(!ctx.sourceImagePath.empty()){
+        auto slashPos = ctx.sourceImagePath.find_last_of("/\\");
+        baseName = (slashPos!=std::string::npos)?ctx.sourceImagePath.substr(slashPos+1):ctx.sourceImagePath;
+        auto dotPos = baseName.find_last_of('.');
+        if(dotPos!=std::string::npos) baseName = baseName.substr(0,dotPos);
+    }
+    if(baseName.empty()) baseName = "image";
+    std::string defName = baseName + ".ora";
+    wchar_t szFile[MAX_PATH] = {};
+    MultiByteToWideChar(CP_UTF8,0,defName.c_str(),-1,szFile,MAX_PATH);
+    OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = L"OpenRaster(多层)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0All\0*.*\0";
+    ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = L"ora"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if(GetSaveFileNameW(&ofn)){
+        std::wstring ws(szFile);
+        s_saveAsPath.resize(WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,nullptr,0,nullptr,nullptr)-1);
+        WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,s_saveAsPath.data(),(int)s_saveAsPath.size()+1,nullptr,nullptr);
+    }
+}
+#else
+static void handleSaveAs(){ editorSave(true); }
+static void browseSaveAsPath(){}
+#endif
+
 // ============================================================================
 // 左面板: 编辑工具+属性 (吸附图片左边缘)
 // ============================================================================
@@ -1174,7 +1332,7 @@ static void renderLeftPanel(){
         };
         const ToolBtn row2[]={
             {Tool::SelectMagic,EDI_SelMagic,_("魔术棒(W)")},
-            {Tool::Move,EDI_Move,_("移动图层(M)")},
+            {Tool::Move,EDI_Move,_("移动/缩放图层(M)")},
             {Tool::Hand,EDI_Hand,_("平移(H)")},
         };
         float spacing=1.f;
@@ -1186,29 +1344,26 @@ static void renderLeftPanel(){
             if(i>0)ImGui::SameLine(0,spacing);
             toolBtn(row2[i].t,row2[i].ic,row2[i].tip);
         }
-        // 第三行: 功能按钮 (滚轮缩放图层 + 另存为)
+        // 第三行: 另存为按钮
         {
-            // 滚轮缩放图层: 这是一个切换状态按钮, 选中时滚轮缩放选中图层而非视图
-            bool hov;
-            {
-                ImGuiWindow*w=ImGui::GetCurrentWindow();
-                ImGuiID gid=w->GetID("#lscale");
-                float btnSz=30.f;
-                ImRect bb(w->DC.CursorPos,{w->DC.CursorPos.x+btnSz,w->DC.CursorPos.y+btnSz});
-                ImGui::ItemSize(ImVec2(btnSz,btnSz),0);
-                bool click=ImGui::ItemAdd(bb,gid)&&ImGui::ButtonBehavior(bb,gid,&hov,nullptr);
-                ImDrawList*dl=w->DrawList;
-                if(s_layerScaleMode)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(80,140,220,220),4.f);
-                else if(hov)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(60,60,70,200),4.f);
-                drawIcon(dl,EDI_LayerScale,bb.GetCenter(),btnSz*0.5f,s_layerScaleMode?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
-                if(hov)ImGui::SetTooltip("%s",_("滚轮缩放图层"));
-                if(click)s_layerScaleMode=!s_layerScaleMode;
-            }
-            ImGui::SameLine(0,spacing);
-            // 另存为按钮
             if(iconBtn(EDI_SaveAs,_("另存为"),30.f)){
-                editorSave(true); // saveAs=true
+                handleSaveAs(); // saveAs逻辑: 有路径直接保存, 无路径先浏览
             }
+        }
+    }
+    // 另存为路径 + 浏览按钮
+    {
+        ImGui::Separator();
+        ImGui::Text("%s",_("保存路径"));
+        // 显示当前路径(截断显示)
+        char pathDisp[256];
+        strncpy(pathDisp, s_saveAsPath.c_str(), 255); pathDisp[255]=0;
+        ImGui::SetNextItemWidth(-50);
+        ImGui::InputText("##savepath", pathDisp, 256, ImGuiInputTextFlags_EnterReturnsTrue);
+        s_saveAsPath = pathDisp;
+        ImGui::SameLine(0, 2);
+        if(ImGui::Button(_("浏览"), {-1, 0})){
+            browseSaveAsPath();
         }
     }
     ImGui::Separator();
@@ -1319,20 +1474,57 @@ static void renderLeftPanel(){
                 ImGui::PopID();
             }
         }
-        // 8种预设画笔 - 与工具按钮风格一致, 用笔迹效果图标表示
+        // 笔迹预览: 用当前画笔参数实际画出笔迹效果
+        ImGui::Separator();
+        ImGui::Text("%s",_("笔迹"));
+        {
+            float previewH=36.f;
+            float previewW=ImGui::GetContentRegionAvail().x;
+            ImVec2 pos=ImGui::GetCursorScreenPos();
+            ImDrawList*dl=ImGui::GetWindowDrawList();
+            // 背景: 深色棋盘格
+            dl->AddRectFilled(pos,{pos.x+previewW,pos.y+previewH},IM_COL32(40,40,48,255),3.f);
+            // 画笔迹预览
+            drawBrushPreview(dl,pos,previewW,previewH,
+                             ctx.brush.size,ctx.brush.hardness,ctx.brush.opacity,ctx.brush.flow,
+                             (int)ctx.brush.shape,ctx.brush.color);
+            ImGui::Dummy(ImVec2(previewW,previewH));
+        }
+        // 8种预设画笔 - 以实际笔迹为图标, 右键菜单(复原/换画笔), 持久化到fcc.json
         ImGui::Text("%s",_("预设画笔"));
         {
-            struct Preset{float sz,hd,op,fl; int sh; const char*nm;};
-            static const Preset presets[]={
-                {5,0.95f,1.f,0.9f,0,_("硬笔")},
-                {15,0.7f,1.f,0.6f,0,_("柔笔")},
-                {40,0.4f,0.7f,0.5f,0,_("水彩")},
-                {25,0.3f,0.3f,0.4f,4,_("喷枪")},
-                {30,0.9f,1.f,1.f,1,_("马克笔")},
-                {20,0.6f,0.8f,0.7f,2,_("书法")},
-                {18,0.5f,0.6f,0.5f,3,_("粉笔")},
-                {35,0.85f,0.9f,0.8f,7,_("油画")},
+            struct Preset{float sz,hd,op,fl; int sh;};
+            // 默认预设(初始值, "复原"时恢复)
+            static const Preset defaultPresets[8]={
+                {5,0.95f,1.f,0.9f,0},
+                {15,0.7f,1.f,0.6f,0},
+                {40,0.4f,0.7f,0.5f,0},
+                {25,0.3f,0.3f,0.4f,4},
+                {30,0.9f,1.f,1.f,1},
+                {20,0.6f,0.8f,0.7f,2},
+                {18,0.5f,0.6f,0.5f,3},
+                {35,0.85f,0.9f,0.8f,7},
             };
+            static const char* presetNames[8]={
+                _("硬笔"),_("柔笔"),_("水彩"),_("喷枪"),
+                _("马克笔"),_("书法"),_("粉笔"),_("油画"),
+            };
+            // 可变预设(从持久化加载或使用默认)
+            static Preset presets[8];
+            static bool presetsLoaded=false;
+            if(!presetsLoaded){
+                std::vector<BrushPreset> loaded;
+                editorLoadBrushPresets(loaded);
+                if(loaded.size()==8){
+                    for(int i=0;i<8;i++){
+                        presets[i]={loaded[i].sz,loaded[i].hd,loaded[i].op,loaded[i].fl,loaded[i].sh};
+                    }
+                } else {
+                    memcpy(presets,defaultPresets,sizeof(presets));
+                }
+                presetsLoaded=true;
+            }
+
             int btnPerRow=4;
             float gap=2.f;
             float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
@@ -1343,54 +1535,51 @@ static void renderLeftPanel(){
                 ImGui::InvisibleButton("##preset",ImVec2(btnSz,btnSz));
                 ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
                 bool hov=ImGui::IsItemHovered();
-                // 与toolBtn相同的背景风格
+                // 背景
                 dl->AddRectFilled(mn,mx,IM_COL32(60,60,70,200),4.f);
                 if(hov)dl->AddRectFilled(mn,mx,IM_COL32(80,80,90,220),4.f);
-                // 画预设画笔的笔迹效果图标: 根据形状+参数画代表性笔触
-                ImVec2 center={(mn.x+mx.x)*0.5f,(mn.y+mx.y)*0.5f};
-                ImU32 icCol=hov?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255);
-                // 上半: 小笔刷形状图标
-                drawBrushShapeIcon(dl,{center.x,center.y-btnSz*0.18f},btnSz*0.35f,presets[i].sh,icCol);
-                // 下半: 笔迹效果线 — 根据预设参数画不同效果
-                float strokeY=center.y+btnSz*0.2f;
-                float strokeHalfW=btnSz*0.3f;
-                // 硬笔: 细实线; 柔笔: 粗渐变线; 水彩: 宽散线; 喷枪: 点状; 马克笔: 粗实线
-                // 书法: 斜线; 粉笔: 粗糙线; 油画: 宽扁线
-                switch(presets[i].sh){
-                case 0: // 圆形(硬笔/柔笔/水彩)
-                    if(presets[i].hd>0.9f) // 硬笔: 细实线
-                        dl->AddLine({center.x-strokeHalfW,strokeY},{center.x+strokeHalfW,strokeY},icCol,btnSz*0.04f);
-                    else if(presets[i].hd>0.5f) // 柔笔: 中等渐变
-                        for(int t=0;t<5;t++){float a=1.f-(float)t/5;ImU32 c=IM_COL32(200,200,210,(int)(180*a));dl->AddLine({center.x-strokeHalfW,strokeY-t+2},{center.x+strokeHalfW,strokeY-t+2},c,btnSz*0.05f);}
-                    else // 水彩: 宽散
-                        for(int t=-2;t<=2;t++){ImU32 c=IM_COL32(200,200,210,80);dl->AddLine({center.x-strokeHalfW,strokeY+t},{center.x+strokeHalfW,strokeY+t},c,btnSz*0.04f);}
-                    break;
-                case 4: // 喷枪: 散点
-                    for(int d=0;d<8;d++){float px=center.x-strokeHalfW+strokeHalfW*2*d/7;float py=strokeY+((d*37)%5-2);dl->AddCircleFilled({px,py},btnSz*0.04f,icCol,6);}
-                    break;
-                case 1: // 马克笔: 粗实线
-                    dl->AddRectFilled({center.x-strokeHalfW,strokeY-btnSz*0.05f},{center.x+strokeHalfW,strokeY+btnSz*0.05f},icCol);
-                    break;
-                case 2: // 书法: 斜线
-                    dl->AddQuadFilled({center.x-strokeHalfW,strokeY+btnSz*0.05f},{center.x+strokeHalfW,strokeY-btnSz*0.05f},{center.x+strokeHalfW,strokeY-btnSz*0.02f},{center.x-strokeHalfW,strokeY+btnSz*0.08f},icCol);
-                    break;
-                case 3: // 粉笔: 粗糙线
-                    for(int d=0;d<10;d++){float px=center.x-strokeHalfW+strokeHalfW*2*d/9;dl->AddCircleFilled({px,strokeY+((d*53)%3-1)*1.5f},btnSz*0.03f,icCol,5);}
-                    break;
-                case 7: // 油画: 宽扁线
-                    dl->AddRectFilled({center.x-strokeHalfW,strokeY-btnSz*0.07f},{center.x+strokeHalfW,strokeY+btnSz*0.07f},icCol);
-                    break;
-                default:
-                    dl->AddLine({center.x-strokeHalfW,strokeY},{center.x+strokeHalfW,strokeY},icCol,btnSz*0.05f);
-                    break;
-                }
-                if(hov)ImGui::SetTooltip("%s",presets[i].nm);
-                if(ImGui::IsItemClicked()){
+                // 以实际笔迹作为图标: 用白色画笔在按钮区域画笔迹预览
+                uint8_t iconColor[4]={255,255,255,255};
+                drawBrushPreview(dl,mn,btnSz,btnSz,
+                                 presets[i].sz,presets[i].hd,presets[i].op,presets[i].fl,
+                                 presets[i].sh,iconColor);
+                // 边框
+                dl->AddRect(mn,mx,IM_COL32(100,100,110,180),4.f,0,1.f);
+                if(hov)ImGui::SetTooltip("%s",presetNames[i]);
+                // 左键: 应用预设到当前画笔
+                if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){
                     ctx.brush.size=presets[i].sz;
                     ctx.brush.hardness=presets[i].hd;
                     ctx.brush.opacity=presets[i].op;
                     ctx.brush.flow=presets[i].fl;
                     ctx.brush.shape=(BrushShape)presets[i].sh;
+                }
+                // 右键: 上下文菜单
+                if(ImGui::IsItemClicked(ImGuiMouseButton_Right)){
+                    ImGui::OpenPopup("##presetMenu");
+                }
+                if(ImGui::BeginPopup("##presetMenu")){
+                    ImGui::Text("%s",presetNames[i]);
+                    ImGui::Separator();
+                    if(ImGui::MenuItem(_("复原"))){
+                        // 恢复程序初始值
+                        presets[i]=defaultPresets[i];
+                        std::vector<BrushPreset> toSave;
+                        for(int j=0;j<8;j++) toSave.push_back({presets[j].sz,presets[j].hd,presets[j].op,presets[j].fl,presets[j].sh});
+                        editorSaveBrushPresets(toSave);
+                    }
+                    if(ImGui::MenuItem(_("换画笔"))){
+                        // 使用当前画笔参数, 更新笔迹图标
+                        presets[i].sz=ctx.brush.size;
+                        presets[i].hd=ctx.brush.hardness;
+                        presets[i].op=ctx.brush.opacity;
+                        presets[i].fl=ctx.brush.flow;
+                        presets[i].sh=(int)ctx.brush.shape;
+                        std::vector<BrushPreset> toSave;
+                        for(int j=0;j<8;j++) toSave.push_back({presets[j].sz,presets[j].hd,presets[j].op,presets[j].fl,presets[j].sh});
+                        editorSaveBrushPresets(toSave);
+                    }
+                    ImGui::EndPopup();
                 }
                 ImGui::PopID();
             }
@@ -1420,6 +1609,33 @@ static void renderLeftPanel(){
     case Tool::SelectRect:case Tool::SelectEllipse:case Tool::SelectLasso:
         ImGui::Text("%s",_("选择"));ImGui::Separator();
         ImGui::Text("%s",_("羽化"));ImGui::SetNextItemWidth(-1);ImGui::SliderFloat("##sf",&ctx.selectionFeather,0,50);break;
+    case Tool::Move:{
+        ImGui::Text("%s",_("移动/缩放"));ImGui::Separator();
+        ImGui::Text("%s",_("左键拖动移动图层"));
+        ImGui::Text("%s",_("滚轮缩放图层"));
+        ImGui::Text("%s",_("Ctrl同时操作线框图层"));
+        ImGui::Separator();
+        // 缩放速度滑动条: 1~100, 默认10
+        ImGui::Text("%s",_("缩放步进"));ImGui::SetNextItemWidth(-1);
+        ImGui::SliderInt("##lsspeed",&s_layerScaleSpeed,1,100);
+        // 缩放滑动条: 拖动直接以步进调整图层缩放
+        ImGui::Text("%s",_("缩放图层"));ImGui::SetNextItemWidth(-1);
+        {
+            Layer* al=ctx.activeLayer();
+            if(al){
+                float scalePct=al->scaleX*100.f;
+                float prev=scalePct;
+                ImGui::SliderFloat("##lsscale",&scalePct,1.f,1000.f,"%.0f%%");
+                if(std::abs(scalePct-prev)>0.01f){
+                    float factor=scalePct/prev;
+                    al->scaleX*=factor;al->scaleY*=factor;
+                    al->scaleX=std::max(al->scaleX,0.01f);
+                    al->scaleY=std::max(al->scaleY,0.01f);
+                    ctx.markDirty();
+                }
+            }
+        }
+        break;}
     default:ImGui::Text("%s",_("无属性"));break;
     }
     ImGui::Separator();
@@ -1857,22 +2073,36 @@ static void handleCanvasInteraction(){
     // 滚轮缩放: 编辑器激活时
     float wheel=ImGui::GetIO().MouseWheel;
     if(onImage&&std::abs(wheel)>0.01f){
-        if(s_layerScaleMode){
-            // 滚轮缩放选中图层: 默认步进1像素(基于图层实际大小), Shift=10像素
-            // 步进量 = 像素增量 / 图层尺寸 → 等效于scale按像素精度调整
-            int stepPx=ImGui::GetIO().KeyShift?10:1;
+        if(ctx.currentTool==Tool::Move){
+            // Move工具: 滚轮缩放选中图层
+            // 步进 = s_layerScaleSpeed像素; Shift=1像素
+            int stepPx=ImGui::GetIO().KeyShift?1:s_layerScaleSpeed;
+            bool ctrl=ImGui::GetIO().KeyCtrl;
             Layer* al=ctx.activeLayer();
             if(al){
-                // 使用图层宽度的较大值作为基准, 保证等比缩放
                 float refSize=(float)std::max(al->w,al->h);
                 if(refSize<1.f)refSize=1.f;
-                float stepScale=stepPx/refSize; // 像素增量→比例增量
+                float stepScale=(float)stepPx/refSize;
                 float factor=wheel>0?(1.f+stepScale):(1.f-stepScale);
                 al->scaleX*=factor;
                 al->scaleY*=factor;
-                // 钳制: 最小0.01
                 al->scaleX=std::max(al->scaleX,0.01f);
                 al->scaleY=std::max(al->scaleY,0.01f);
+                // Ctrl: 同时缩放所有可见线框(curve)图层
+                if(ctrl){
+                    for(auto&lyr:ctx.layers){
+                        if(lyr&&lyr.get()!=al&&lyr->isCurveLayer&&lyr->visible){
+                            float rs=(float)std::max(lyr->w,lyr->h);
+                            if(rs<1.f)rs=1.f;
+                            float ss=(float)stepPx/rs;
+                            float f2=wheel>0?(1.f+ss):(1.f-ss);
+                            lyr->scaleX*=f2;
+                            lyr->scaleY*=f2;
+                            lyr->scaleX=std::max(lyr->scaleX,0.01f);
+                            lyr->scaleY=std::max(lyr->scaleY,0.01f);
+                        }
+                    }
+                }
                 ctx.markDirty();
             }
         } else {
@@ -2363,7 +2593,7 @@ static void handleCanvasInteraction(){
         }
         break;
     case Tool::Move:
-        // 移动工具: 移动选中图层 + 可见线框图层一起移动
+        // 移动工具: 左键拖动移动选中图层, 滚轮缩放图层(在滚轮处理中)
         // lDown已包含dragTrack(按下在图片上后, 移出图片仍继续追踪), 不再额外检查onImage
         if(lDown){
             if(!s_paint.painting){s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;}
@@ -2371,10 +2601,13 @@ static void handleCanvasInteraction(){
                 float dx=cx-s_paint.lx,dy=cy-s_paint.ly;s_paint.lx=cx;s_paint.ly=cy;
                 // 移动选中图层
                 if(l){l->offsetX+=dx;l->offsetY+=dy;}
-                // 同时移动所有可见的线框(curve)图层
-                for(auto&lyr:ctx.layers){
-                    if(lyr&&lyr->isCurveLayer&&lyr->visible){
-                        lyr->offsetX+=dx;lyr->offsetY+=dy;
+                // Ctrl按下时: 同时移动所有可见的线框(curve)图层
+                // 非Ctrl时: 仅移动选中图层
+                if(ctrl){
+                    for(auto&lyr:ctx.layers){
+                        if(lyr&&lyr.get()!=l&&lyr->isCurveLayer&&lyr->visible){
+                            lyr->offsetX+=dx;lyr->offsetY+=dy;
+                        }
                     }
                 }
                 ctx.markDirty();
@@ -2522,9 +2755,41 @@ static void copyToSystemClipboard(const uint8_t* rgba, int w, int h) {
 }
 
 // 从系统剪贴板读取图像(返回RGBA像素, 支持alpha)
+static bool decodePngFromMemory(const uint8_t* data, size_t dataSize,
+                                 std::vector<uint8_t>& outRgba, int& outW, int& outH) {
+    int w = 0, h = 0, comp = 0;
+    stbi_uc* pPixels = stbi_load_from_memory(data, (int)dataSize, &w, &h, &comp, 4);
+    if (!pPixels || w <= 0 || h <= 0) { if (pPixels) stbi_image_free(pPixels); return false; }
+    outRgba.assign(pPixels, pPixels + (size_t)w * h * 4);
+    stbi_image_free(pPixels);
+    outW = w;
+    outH = h;
+    return true;
+}
+
 static bool pasteFromSystemClipboard(std::vector<uint8_t>& outRgba, int& outW, int& outH) {
     if (!OpenClipboard(nullptr)) return false;
-    
+
+    // 优先尝试读取PNG格式(大多数现代应用通过PNG格式支持透明通道)
+    // 很多截图工具/浏览器只写PNG不写32位DIB
+    UINT pngFormat = RegisterClipboardFormatA("PNG");
+    if (pngFormat && IsClipboardFormatAvailable(pngFormat)) {
+        HANDLE hPng = GetClipboardData(pngFormat);
+        if (hPng) {
+            uint8_t* pPng = (uint8_t*)GlobalLock(hPng);
+            SIZE_T pngSize = GlobalSize(hPng);
+            if (pPng && pngSize > 0) {
+                bool ok = decodePngFromMemory(pPng, pngSize, outRgba, outW, outH);
+                GlobalUnlock(hPng);
+                CloseClipboard();
+                if (ok) return true;
+            } else {
+                if (pPng) GlobalUnlock(hPng);
+            }
+        }
+    }
+
+    // 回退到CF_DIB
     HANDLE hData = GetClipboardData(CF_DIB);
     if (!hData) { CloseClipboard(); return false; }
     

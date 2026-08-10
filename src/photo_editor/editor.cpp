@@ -22,6 +22,7 @@
 #include "stb_image.h"
 #include "stb_image_write.h"
 #include "zip_reader.h"
+#include "../settings_ui.h"
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -1289,8 +1290,30 @@ bool editorSave(bool saveAs) {
     return rc != 0;
 }
 
-// ============================================================================
-// GPU逐图层渲染
+// 保存到指定路径(不弹对话框)
+bool editorSaveToPath(const std::string& path) {
+    auto& ctx = g_ctx;
+    if (ctx.canvasW <= 0 || path.empty()) return false;
+    std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+    compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
+
+    std::string ext;
+    auto dot = path.find_last_of('.');
+    if (dot != std::string::npos) { ext = path.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
+
+    if (ext == "ora") {
+        bool ok = editorSaveOpenRaster(path);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
+    int rc = 0;
+    if (ext == "png") rc = stbi_write_png(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
+    else if (ext == "jpg" || ext == "jpeg") rc = stbi_write_jpg(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), g_config.jpegQuality);
+    else if (ext == "bmp") rc = stbi_write_bmp(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
+    else { std::string p2 = path + ".png"; rc = stbi_write_png(p2.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4); }
+    if (rc) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+    return rc != 0;
+}
 // 替代CPU compositeLayers + 单次renderMesh
 // 每个图层独立GPU纹理, 依次renderMesh, 利用GPU alpha blending合成
 // ============================================================================
@@ -1645,6 +1668,62 @@ void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t
 
     std::memcpy(pixels.data(), tmp.pixels.data(), pixels.size());
     dbgPrint("[editor] applyAdjustToPixels: applied to %dx%d\n", w, h);
+}
+
+// ============================================================================
+// 预设画笔持久化 (全局, 存在exe目录的fcc.json中)
+// ============================================================================
+
+void editorSaveBrushPresets(const std::vector<BrushPreset>& presets) {
+    std::string jsonPath = ::settingsJsonPath();
+    if (jsonPath.empty()) return;
+
+    // 读取现有json
+    json root;
+    std::ifstream jf(jsonPath);
+    if (jf) { try { jf >> root; } catch (...) { root = json::object(); } }
+    if (!root.is_object()) root = json::object();
+
+    json arr = json::array();
+    for (const auto& p : presets) {
+        json j;
+        j["sz"] = p.sz;
+        j["hd"] = p.hd;
+        j["op"] = p.op;
+        j["fl"] = p.fl;
+        j["sh"] = p.sh;
+        arr.push_back(j);
+    }
+    root["brush_presets"] = arr;
+
+    std::ofstream f(jsonPath);
+    if (f) f << root.dump(2);
+    dbgPrint("[editor] saveBrushPresets: %zu presets to %s\n", presets.size(), jsonPath.c_str());
+}
+
+void editorLoadBrushPresets(std::vector<BrushPreset>& presets) {
+    std::string jsonPath = ::settingsJsonPath();
+    if (jsonPath.empty()) return;
+
+    std::ifstream jf(jsonPath);
+    if (!jf) return;
+    json root;
+    try { jf >> root; } catch (...) { return; }
+    if (!root.is_object() || !root.contains("brush_presets")) return;
+    auto& arr = root["brush_presets"];
+    if (!arr.is_array()) return;
+
+    presets.clear();
+    for (const auto& j : arr) {
+        BrushPreset p;
+        p.sz = j.contains("sz") ? j["sz"].get<float>() : 5.f;
+        p.hd = j.contains("hd") ? j["hd"].get<float>() : 0.9f;
+        p.op = j.contains("op") ? j["op"].get<float>() : 1.f;
+        p.fl = j.contains("fl") ? j["fl"].get<float>() : 0.9f;
+        p.sh = j.contains("sh") ? j["sh"].get<int>() : 0;
+        presets.push_back(p);
+    }
+    dbgPrint("[editor] loadBrushPresets: %zu presets from %s\n", presets.size(), jsonPath.c_str());
 }
 
 } // namespace editor

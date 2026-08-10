@@ -289,6 +289,8 @@ bool editorConsumesInput();
 void updateEditor();
 bool editorFrameBuilt();
 bool editorSave(bool saveAs = false);
+// 保存到指定路径(不弹对话框)
+bool editorSaveToPath(const std::string& path);
 void editorAutoBackup();
 
 // 请求退出编辑器: 有未保存变更时返回false (UI层应弹出保存确认), 无变更直接退出返回true
@@ -303,6 +305,11 @@ bool editorHasUnsavedChanges();
 void editorSaveAdjustData();
 // 从.fcc.json加载adjustData(进入编辑器时调用)
 void editorLoadAdjustData();
+
+// 预设画笔持久化到.fcc.json (全局, 非按图片隔离)
+struct BrushPreset { float sz,hd,op,fl; int sh; };
+void editorSaveBrushPresets(const std::vector<BrushPreset>& presets);
+void editorLoadBrushPresets(std::vector<BrushPreset>& presets);
 // 看图模式: 从.fcc.json加载adjustData并应用到给定像素(用于renderer)
 // 返回调整后的RGBA像素 (如果无调整数据则返回原pixels)
 void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t>& pixels, int w, int h);
