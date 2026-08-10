@@ -831,7 +831,7 @@ static bool toolBtn(Tool tool,EdIcon icon,const char* tip){
     else if(hov)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(60,60,70,200),4.f);
     drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,sel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
     if(hov)ImGui::SetTooltip("%s",tip);
-    if(click)ctx.currentTool=tool;ImGui::PopID();return click;
+    if(click){if(ctx.currentTool!=tool){ctx.currentTool=tool;editorResetInteractionState();}}ImGui::PopID();return click;
 }
 
 // 通用图标按钮 (用于图层面板等) — 返回true=点击
@@ -1855,11 +1855,16 @@ static void handleCanvasInteraction(){
     float wheel=ImGui::GetIO().MouseWheel;
     if(onImage&&std::abs(wheel)>0.01f){
         if(s_layerScaleMode){
-            // 滚轮缩放选中图层: 默认步进0.01(1%), Shift=0.1(10%)
-            float step=ImGui::GetIO().KeyShift?0.1f:0.01f;
+            // 滚轮缩放选中图层: 默认步进1像素(基于图层实际大小), Shift=10像素
+            // 步进量 = 像素增量 / 图层尺寸 → 等效于scale按像素精度调整
+            int stepPx=ImGui::GetIO().KeyShift?10:1;
             Layer* al=ctx.activeLayer();
             if(al){
-                float factor=wheel>0?(1.f+step):(1.f-step);
+                // 使用图层宽度的较大值作为基准, 保证等比缩放
+                float refSize=(float)std::max(al->w,al->h);
+                if(refSize<1.f)refSize=1.f;
+                float stepScale=stepPx/refSize; // 像素增量→比例增量
+                float factor=wheel>0?(1.f+stepScale):(1.f-stepScale);
                 al->scaleX*=factor;
                 al->scaleY*=factor;
                 // 钳制: 最小0.01
@@ -2324,30 +2329,25 @@ static void handleCanvasInteraction(){
     case Tool::SelectMagic:
         if(lClick&&inCanvas){
             // 魔术棒在所有可见图层合成的像素上操作(而非单个图层)
-            Layer* target=l;
-            if(!target){
-                // 没有激活图层: 尝试用0号背景层
-                if(!ctx.layers.empty())target=ctx.layers[0].get();
-            }
-            if(target){
-                selectMagicWand(ctx.selection,target,ix,iy,ctx.magicWand.tolerance,ctx.magicWand.contiguous,ctx.magicWand.feather);
-                // 从选区自动生成贝塞尔曲线
-                if(ctx.selection.hasSelection()){
-                    auto contourList=magicWandToAnchors(ctx.selection,ctx.canvasW,ctx.canvasH);
-                    for(auto&anchors:contourList){
-                        if(anchors.size()<3)continue;
-                        // 添加到overlay曲线系统 (pair<float,float> → ImVec2)
-                        BezierCurve bc;
-                        bc.anchors.reserve(anchors.size());
-                        for(const auto&[px,py]:anchors)
-                            bc.anchors.push_back(ImVec2(px,py));
-                        g_overlay.currentCurves().push_back(std::move(bc));
-                    }
-                    if(!contourList.empty()){
-                        g_overlay.resetInteraction();
-                        s_curveMaskDirty=true;
-                        pushHistorySnapshot();
-                    }
+            // 修复: 之前使用activeLayer, 当活动层为空透明层时无法选中任何区域
+            selectMagicWandComposite(ctx.selection,ctx.layers,ctx.canvasW,ctx.canvasH,ix,iy,
+                ctx.magicWand.tolerance,ctx.magicWand.contiguous,ctx.magicWand.feather);
+            // 从选区自动生成贝塞尔曲线
+            if(ctx.selection.hasSelection()){
+                auto contourList=magicWandToAnchors(ctx.selection,ctx.canvasW,ctx.canvasH);
+                for(auto&anchors:contourList){
+                    if(anchors.size()<3)continue;
+                    // 添加到overlay曲线系统 (pair<float,float> → ImVec2)
+                    BezierCurve bc;
+                    bc.anchors.reserve(anchors.size());
+                    for(const auto&[px,py]:anchors)
+                        bc.anchors.push_back(ImVec2(px,py));
+                    g_overlay.currentCurves().push_back(std::move(bc));
+                }
+                if(!contourList.empty()){
+                    g_overlay.resetInteraction();
+                    s_curveMaskDirty=true;
+                    pushHistorySnapshot();
                 }
             }
         }
@@ -2678,6 +2678,18 @@ static void drawCheckerboardBackground(){}
 // 通知图层结构变化(ora加载/外部修改), 从curve图层重建overlay
 void notifyLayersChanged(){
     syncOverlayFromCurveLayers();
+}
+
+// 重置编辑器交互状态(工具切换时调用)
+// 清除拖拽/绘画/选区等临时状态, 防止上个工具的残留状态干扰新工具
+void editorResetInteractionState(){
+    s_paint.painting=false; s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
+    s_sel.sel=false; s_sel.lasso.clear();
+    s_grad.drag=false;
+    s_text.placing=false;
+    s_rmbDrag=false; s_rmbMoved=false;
+    s_dragActive=false;
+    s_remDist=0.f;
 }
 
 void cleanupEditorUIResources(){

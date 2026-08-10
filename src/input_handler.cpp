@@ -1449,6 +1449,8 @@ static void processKeyboard(double curTime) {
         // 编辑器工具切换
         if (!editor::isEditorActive()) continue;
         auto& ec = editor::editorCtx();
+        // 工具切换时重置拖拽状态, 防止上个工具的残留状态干扰新工具
+        editor::editorResetInteractionState();
         if (action == "editor_tool_brush") ec.currentTool = editor::Tool::Brush;
         else if (action == "editor_tool_eraser") ec.currentTool = editor::Tool::Eraser;
         else if (action == "editor_tool_fill") ec.currentTool = editor::Tool::Fill;

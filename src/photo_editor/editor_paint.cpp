@@ -306,12 +306,17 @@ void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, fl
     s.isEmpty=false; ++s.version; if(feather>0) featherSelection(s,feather);
 }
 
-void selectMagicWand(Selection& s, Layer* l, int sx, int sy, float tol, bool contig, float feather) {
-    if (!l||sx<0||sx>=l->w||sy<0||sy>=l->h) return;
-    if (s.w!=l->w||s.h!=l->h) s.reset(l->w,l->h); s.clear();
-    uint8_t seed[4]; getPixel(l,sx,sy,seed);
-    int w=l->w,h=l->h,tol2=(int)(tol*tol*4);
-    auto match=[&](int x,int y){uint8_t p[4];getPixel(l,x,y,p);int dr=p[0]-seed[0],dg=p[1]-seed[1],db=p[2]-seed[2],da=p[3]-seed[3];return(dr*dr+dg*dg+db*db+da*da)<=tol2;};
+// 魔术棒: 在给定RGBA像素缓冲区(合成图像)上执行flood fill选区
+// pixels/w/h = 合成后的像素 (所有可见图层合成结果)
+static void selectMagicWandOnPixels(Selection& s, const uint8_t* pixels, int w, int h,
+                                     int sx, int sy, float tol, bool contig, float feather) {
+    if (!pixels||sx<0||sx>=w||sy<0||sy>=h) return;
+    if (s.w!=w||s.h!=h) s.reset(w,h); s.clear();
+    const uint8_t* seed = pixels + ((size_t)sy*w+sx)*4;
+    int tol2=(int)(tol*tol*4);
+    auto match=[&](int x,int y){const uint8_t* p=pixels+((size_t)y*w+x)*4;
+        int dr=p[0]-seed[0],dg=p[1]-seed[1],db=p[2]-seed[2],da=p[3]-seed[3];
+        return(dr*dr+dg*dg+db*db+da*da)<=tol2;};
     if(contig){
         std::vector<uint8_t> vis((size_t)w*h,0);
         std::queue<std::pair<int,int>> q; q.push({sx,sy}); vis[(size_t)sy*w+sx]=1;
@@ -320,6 +325,24 @@ void selectMagicWand(Selection& s, Layer* l, int sx, int sy, float tol, bool con
             for(auto&nn:nb){int nx=nn[0],ny=nn[1];if(nx<0||nx>=w||ny<0||ny>=h)continue;if(vis[(size_t)ny*w+nx])continue;if(match(nx,ny)){vis[(size_t)ny*w+nx]=1;q.push({nx,ny});}}}
     } else {for(int y=0;y<h;y++)for(int x=0;x<w;x++)if(match(x,y))s.mask[(size_t)y*w+x]=255;}
     s.isEmpty=false; ++s.version; if(feather>0) featherSelection(s,feather);
+}
+
+void selectMagicWand(Selection& s, Layer* l, int sx, int sy, float tol, bool contig, float feather) {
+    if (!l||sx<0||sx>=l->w||sy<0||sy>=l->h) return;
+    selectMagicWandOnPixels(s, l->pixels.data(), l->w, l->h, sx, sy, tol, contig, feather);
+}
+
+// 魔术棒在合成图像上操作: 合成所有可见图层 → flood fill
+// 这样魔术棒能在用户看到的实际图像上选区, 而非单个图层
+void selectMagicWandComposite(Selection& s, const std::vector<std::unique_ptr<Layer>>& layers,
+                               int canvasW, int canvasH, int sx, int sy,
+                               float tol, bool contig, float feather) {
+    if (canvasW<=0||canvasH<=0||sx<0||sx>=canvasW||sy<0||sy>=canvasH) return;
+    // 合成所有可见图层到一个临时缓冲区
+    static thread_local std::vector<uint8_t> composite;
+    composite.assign((size_t)canvasW*canvasH*4, 0);
+    compositeLayers(layers, canvasW, canvasH, composite.data());
+    selectMagicWandOnPixels(s, composite.data(), canvasW, canvasH, sx, sy, tol, contig, feather);
 }
 
 // 可分离高斯模糊 — 用于选区羽化

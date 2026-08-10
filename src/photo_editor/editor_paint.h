@@ -42,6 +42,10 @@ void selectRect(Selection& s, int cw, int ch, int x0, int y0, int x1, int y1, fl
 void selectEllipse(Selection& s, int cw, int ch, int cx, int cy, float rx, float ry, float feather = 0);
 void selectLasso(Selection& s, int cw, int ch, const std::vector<float>& pts, float feather = 0);
 void selectMagicWand(Selection& s, Layer* l, int sx, int sy, float tol, bool contig, float feather = 0);
+// 魔术棒在所有可见图层的合成像素上操作(推荐用于编辑器)
+void selectMagicWandComposite(Selection& s, const std::vector<std::unique_ptr<Layer>>& layers,
+                               int canvasW, int canvasH, int sx, int sy,
+                               float tol, bool contig, float feather = 0);
 
 // 魔术棒 → 贝塞尔曲线: 从选区mask追踪轮廓, 根据曲率自适应提取锚点
 // 返回归一化坐标 [0,1]^2 的锚点列表 (多条闭合曲线), 每条曲线是 vector<pair<x,y>>
