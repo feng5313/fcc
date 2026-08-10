@@ -2379,17 +2379,6 @@ static void handleCanvasInteraction(){
 
     // 滚轮缩放: 编辑器激活时
     float wheel=ImGui::GetIO().MouseWheel;
-    if(std::abs(wheel)>0.01f){
-        // DEBUG: 记录每次滚轮事件
-        {
-            FILE* dbg=fopen("D:/work/fcc/.peng/editor/wheel_zoom_debug.log","a");
-            if(dbg){
-                fprintf(dbg,"[wheel] wheel=%.2f onImage=%d tool=%d mx=%.1f my=%.1f\n",
-                    wheel,(int)onImage,(int)ctx.currentTool,mx,my);
-                fclose(dbg);
-            }
-        }
-    }
     if(onImage&&std::abs(wheel)>0.01f){
         if(ctx.currentTool==Tool::Move){
             // Move工具: 滚轮缩放选中图层, 以鼠标位置为缩放中心
