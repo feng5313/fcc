@@ -110,7 +110,7 @@ static const char* kBrushPSSrc = R"(
         float4 brushParams;   // radius, hardness, opacity, blendMode
         float4 brushColor;    // r, g, b, unused
         float4 brushDim;      // texW, texH, invTexW, invTexH
-        float4 brushPad;      // hasSelection, shape, pad2, pad3
+        float4 brushPad;      // hasSelection, shape, frameSeed, pad3
     };
     Texture2D selTex : register(t0);
     SamplerState selSamp : register(s0);
@@ -152,16 +152,20 @@ static const char* kBrushPSSrc = R"(
             float m = max(nx, ny) * r;
             alpha = smoothFade(m, innerR, r);
         } else if (shape == 2) {
-            // 喷枪: 颗粒高斯, 非预乘alpha (与kPS显示管线兼容)
-            // shader返回 float4(brushColor.rgb, pa), blend=REPLACE RGB + 标准alpha累积
+            // 喷枪: 颗粒状喷洒 — 每帧不同随机种子, 低alpha累积
             float sigma = r * 0.4;
             float nd = pixelDist / sigma;
             float gauss = exp(-0.5 * nd * nd);
-            float seed = brushPad.z;
-            float grain = frac(sin(dot(i.pos.xy + float2(seed, seed*1.7), float2(12.9898, 78.233))) * 43758.5453);
-            float pa = gauss * (0.3 + 0.7 * grain) * 0.08 * opacity;
-            if (pa < 0.003) discard;
-            alpha = pa; // 走通用return路径: float4(brushColor.rgb, alpha)
+            float density = gauss * 0.45;
+            // 用像素坐标 + frameSeed(每帧递增) 做hash → 颗粒随时间变化
+            uint ix = (uint)i.pos.x;
+            uint iy = (uint)i.pos.y;
+            uint seed = (uint)brushPad.z;
+            uint h = ix * 374761393u + iy * 668265263u + seed * 1442695040u;
+            h = (h ^ (h >> 13)) * 1274126177u;
+            float rnd = float(h & 0xFFFF) / 65535.0;
+            if (rnd > density) discard;
+            alpha = 0.12;
         } else if (shape == 3) {
             // 扁平 (CPU case 3): 水平矩形, fy=dy/(r*0.5)
             float fy = pdy / (r * 0.5);
@@ -904,6 +908,12 @@ public:
         if (dabCount <= 0 || texW <= 0 || texH <= 0) return;
         if (!m_brushPS) compileBrushShaders();
         if (!m_brushPS || !m_brushVS) return;
+        // DEBUG: airbrush trace
+        if (shape == 2) {
+            static int s_airbrushCalls = 0;
+            s_airbrushCalls++;
+            if (s_airbrushCalls <= 3) dbgPrint("[AIRBRUSH] paintDabs: count=%d shape=%d blendMode=%d opacity=%.3f radius=%.1f\n", dabCount, shape, blendMode, opacity, radius);
+        }
 
         auto* ctx = g_dx11.context;
 
@@ -913,7 +923,7 @@ public:
             float radius, hardness, opacity, blendMode;   // brushParams
             float colorR, colorG, colorB, colorUnused;    // brushColor
             float texW, texH, invTexW, invTexH;           // brushDim
-            float hasSelection, shape, pad2, pad3;          // brushPad (hasSelection>0.5=有选区, shape=笔刷形状)
+            float hasSelection, shape, frameSeed, pad3;       // brushPad (hasSelection>0.5=有选区, shape=笔刷形状, frameSeed=喷枪每帧随机种子)
         };
         BrushCB cbData = {};
         cbData.radius = radius; cbData.hardness = hardness;
@@ -923,7 +933,10 @@ public:
         cbData.invTexW = 1.f / texW; cbData.invTexH = 1.f / texH;
         cbData.hasSelection = (selTex != INVALID_TEX) ? 1.f : 0.f;
         cbData.shape = (float)shape;
-        cbData.pad2 = (float)(GetTickCount() & 0xFFFF); // 帧种子: 每帧不同的随机偏移
+        // 喷枪需要每帧变化的随机种子 — 用静态计数器
+        static uint32_t s_frameSeed = 0;
+        if (shape == 2) s_frameSeed++;
+        cbData.frameSeed = (float)s_frameSeed;
 
         if (!m_brushCB) {
             D3D11_BUFFER_DESC cbd = {};
@@ -1034,24 +1047,21 @@ public:
             }
             ctx->OMSetBlendState(m_brushEraseBlend, nullptr, 0xFFFFFFFF);
         } else if (shape == 2) {
-            // 喷枪: RGB=REPLACE(非预乘, 与kPS兼容), Alpha=标准累积(srcA + dstA*(1-srcA))
+            // 喷枪: 颗粒喷洒, RGB=REPLACE(保持非预乘), Alpha=ADD累积
+            // 显示时kPS做premultiply → 颜色正确
             if (!m_brushAirbrushBlend) {
                 D3D11_BLEND_DESC abd = {};
                 abd.RenderTarget[0].BlendEnable = TRUE;
-                abd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;              // RGB: src.rgb (REPLACE)
-                abd.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+                abd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;          // src.rgb 直接写入(非预乘)
+                abd.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;        // 忽略dst.rgb → RGB=REPLACE
                 abd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-                abd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;         // Alpha: srcA + dstA*(1-srcA)
-                abd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-                abd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+                abd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;     // src.a
+                abd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;    // dst.a
+                abd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;   // result.a = min(1, src.a + dst.a)
                 abd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-                HRESULT hr = g_dx11.device->CreateBlendState(&abd, &m_brushAirbrushBlend);
-                if (FAILED(hr)) dbgPrint("[AIRBRUSH] CreateBlendState FAILED hr=0x%08X\n", (unsigned)hr);
+                g_dx11.device->CreateBlendState(&abd, &m_brushAirbrushBlend);
             }
-            if (m_brushAirbrushBlend)
-                ctx->OMSetBlendState(m_brushAirbrushBlend, nullptr, 0xFFFFFFFF);
-            else
-                ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+            ctx->OMSetBlendState(m_brushAirbrushBlend, nullptr, 0xFFFFFFFF);
         } else {
             // 绘画 (Krita-style): RGB=REPLACE, Alpha=MAX
             // 每个dab写入笔刷颜色和dab mask alpha
