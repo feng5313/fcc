@@ -877,13 +877,16 @@ static void renderInlinePanels(){
     };
 
     static std::vector<uint8_t> s_baseSnapshot;
-    static bool s_baseSnapshotInit = false;
+    static std::string s_baseSnapshotPath; // 追踪快照对应的图片路径
     static EditorAdjustData s_prevAdjust;
     static bool s_prevInit = false;
 
-    if(!s_baseSnapshotInit && bg) {
+    // 基线快照: 在进入编辑器后首次渲染时初始化
+    // 切换到不同图片时(s_baseSnapshotPath不匹配), 重新初始化基线
+    if(bg && (s_baseSnapshotPath != ctx.sourceImagePath || s_baseSnapshot.size() != bg->pixels.size())) {
         s_baseSnapshot = bg->pixels;
-        s_baseSnapshotInit = true;
+        s_baseSnapshotPath = ctx.sourceImagePath;
+        s_prevInit = false; // 强制重新应用调整
     }
 
     auto resetBtnAdj=[&](const char* label, std::function<void()> resetVals){
