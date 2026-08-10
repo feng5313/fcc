@@ -1762,9 +1762,16 @@ static void renderLeftPanel(){
             for(int i=0;i<8;i++){
                 if(i%btnPerRow>0)ImGui::SameLine(0,gap);
                 ImGui::PushID(100+i);
-                ImGui::InvisibleButton("##preset",ImVec2(btnSz,btnSz));
-                ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
-                bool hov=ImGui::IsItemHovered();
+                // 纯手动按钮检测(同toolBtn), 不用InvisibleButton
+                ImGuiWindow*pw=ImGui::GetCurrentWindow();
+                ImGuiID pid=pw->GetID("##preset");
+                ImRect pbb(pw->DC.CursorPos,{pw->DC.CursorPos.x+btnSz,pw->DC.CursorPos.y+btnSz});
+                ImGui::ItemSize(ImVec2(btnSz,btnSz),0);
+                bool pAdded=ImGui::ItemAdd(pbb,pid);
+                ImVec2 mn=pbb.Min,mx=pbb.Max;
+                bool hov=pAdded&&pbb.Contains(ImGui::GetIO().MousePos);
+                bool plclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+                bool prclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Right);
                 if(hov) s_hoveredPreset = i;
                 // 以实际笔迹作为图标: 用白色画笔渲染真实笔迹纹理
                 uint8_t iconColor[4]={255,255,255,255};
@@ -1784,14 +1791,14 @@ static void renderLeftPanel(){
                 dl->AddRect(mn,mx,IM_COL32(100,100,110,180),4.f,0,1.f);
                 if(hov)ImGui::SetTooltip("%s",presetNames[i]);
                 // 左键: 应用预设到当前画笔
-                if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){
+                if(plclk){
                     ctx.brush.size=presets[i].sz;
                     ctx.brush.hardness=presets[i].hd;
                     ctx.brush.opacity=presets[i].op;
                     ctx.brush.shape=(BrushShape)presets[i].sh;
                 }
                 // 右键: 上下文菜单
-                if(ImGui::IsItemClicked(ImGuiMouseButton_Right)){
+                if(prclk){
                     ImGui::OpenPopup("##presetMenu");
                 }
                 if(ImGui::BeginPopup("##presetMenu")){
