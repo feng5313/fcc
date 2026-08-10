@@ -2391,24 +2391,19 @@ static void handleCanvasInteraction(){
                 if(refSize<1.f)refSize=1.f;
                 float stepScale=(float)stepPx/refSize;
                 float factor=wheel>0?(1.f+stepScale):(1.f/(1.f+stepScale));
-                // 以鼠标位置为缩放中心: 鼠标对应的图层像素位置在缩放前后不变
-                // 图层渲染: screenPos = canvasToScreen(offset + pixelPos * scale)
-                // 鼠标画布坐标 → 图层像素坐标: pixelPos = (mouseCanvas - offset) / scale
+                // 渲染矩阵推导: 图层以中心为缩放原点
+                // 图层像素piX的画布坐标 = offsetX + (piX - w/2 + 0.5) * scaleX
+                // 即 offsetX = 图层中心在画布中的位置
+                // 缩放前后鼠标位置对应的图层像素不变:
+                //   newOffset = mouseCanvas * (1-factor) + oldOffset * factor
                 float mouseCXL, mouseCYL;
-                screenToCanvas(mx, my, mouseCXL, mouseCYL); // 使用g_viewer实时视图状态
-                float scaleRatioX = factor; // scaleX_new / scaleX_old = factor
-                float scaleRatioY = factor;
-                // 缩放前鼠标对应的图层像素(归一化, 不含offset)
-                float pixelX = (mouseCXL - al->offsetX) / al->scaleX;
-                float pixelY = (mouseCYL - al->offsetY) / al->scaleY;
+                screenToCanvas(mx, my, mouseCXL, mouseCYL);
+                al->offsetX = mouseCXL*(1.f-factor) + al->offsetX*factor;
+                al->offsetY = mouseCYL*(1.f-factor) + al->offsetY*factor;
                 al->scaleX *= factor;
                 al->scaleY *= factor;
                 al->scaleX = std::max(al->scaleX, 0.01f);
                 al->scaleY = std::max(al->scaleY, 0.01f);
-                // 缩放后: mouseCanvas = newOffset + pixelPos * newScale
-                // newOffset = mouseCanvas - pixelPos * newScale
-                al->offsetX = mouseCXL - pixelX * al->scaleX;
-                al->offsetY = mouseCYL - pixelY * al->scaleY;
                 // Ctrl: 同时缩放所有可见线框(curve)图层
                 if(ctrl){
                     for(auto&lyr:ctx.layers){
@@ -2417,14 +2412,12 @@ static void handleCanvasInteraction(){
                             if(rs<1.f)rs=1.f;
                             float ss=(float)stepPx/rs;
                             float f2=wheel>0?(1.f+ss):(1.f/(1.f+ss));
-                            float px2=(mouseCXL-lyr->offsetX)/lyr->scaleX;
-                            float py2=(mouseCYL-lyr->offsetY)/lyr->scaleY;
+                            lyr->offsetX = mouseCXL*(1.f-f2) + lyr->offsetX*f2;
+                            lyr->offsetY = mouseCYL*(1.f-f2) + lyr->offsetY*f2;
                             lyr->scaleX*=f2;
                             lyr->scaleY*=f2;
                             lyr->scaleX=std::max(lyr->scaleX,0.01f);
                             lyr->scaleY=std::max(lyr->scaleY,0.01f);
-                            lyr->offsetX=mouseCXL-px2*lyr->scaleX;
-                            lyr->offsetY=mouseCYL-py2*lyr->scaleY;
                         }
                     }
                 }
