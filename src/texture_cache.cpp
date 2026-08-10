@@ -234,6 +234,23 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
     }
 }
 
+void invalidateTexture(const std::string& path) {
+    if (path.empty()) return;
+    auto it = g_textureCache.find(path);
+    if (it != g_textureCache.end()) {
+        gpuDestroyTexture(it->second.id);
+        g_textureCache.erase(it);
+    }
+    {
+        std::lock_guard<std::mutex> plk(g_pixelMutex);
+        g_pixelCache.erase(path);
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_texMutex3D);
+        g_texCache3D.erase(path);
+    }
+}
+
 // ============================================================================
 // 纹理上传辅助（仅主线程）
 // ============================================================================

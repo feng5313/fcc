@@ -23,6 +23,7 @@
 #include "stb_image_write.h"
 #include "zip_reader.h"
 #include "../settings_ui.h"
+#include "../texture_cache.h"
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -1151,6 +1152,11 @@ void exitEditor() {
     ctx.backupDirty = false;
     // 清除曲线override, 恢复正常模式
     editorExitCurveMode();
+    // 使当前图片的纹理缓存失效, 看图模式重新加载时应用最新的调光调色/滤镜参数
+    if (!ctx.sourceImagePath.empty()) {
+        invalidateTexture(ctx.sourceImagePath);
+        g_viewer.needsUpdate = true;
+    }
     dbgPrint("[editor] exited\n");
 }
 

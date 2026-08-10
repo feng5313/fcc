@@ -64,6 +64,10 @@ void evictTextures(const std::string& protectCurrent, const std::string& protect
 /// 上限基于实际系统空闲内存（getMemoryBudget()），不再硬编码。
 void evictPixelCache(const std::string& protectCurrent, const std::string& protectPrev);
 
+/// 使指定路径的纹理和像素缓存失效（销毁GPU纹理+删除缓存条目）
+/// 用于编辑器退出后强制重新加载图片（应用最新调色参数）
+void invalidateTexture(const std::string& path);
+
 // ---- 纹理加载（仅主线程 — GL 调用）----
 /// 尝试缓存 → 像素缓存 → 上传到 GL
 GLTexture loadTexture(const std::string& path);
