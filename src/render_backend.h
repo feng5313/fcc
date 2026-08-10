@@ -188,7 +188,8 @@ public:
                          float radius, float hardness, float opacity,
                          float r, float g, float b,
                          int blendMode, int texW, int texH,
-                         TexHandle selTex = INVALID_TEX) = 0;
+                         TexHandle selTex = INVALID_TEX,
+                         int shape = 0) = 0;
   // 从GPU纹理回读到CPU缓冲
   virtual void readbackTexture(TexHandle tex, uint8_t *out,
                                int offsetX, int offsetY,

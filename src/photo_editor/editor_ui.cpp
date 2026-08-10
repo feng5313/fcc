@@ -178,6 +178,7 @@ static render::TexHandle getSelectionTexture() {
 static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
                             float radius, float hardness, float opacity,
                             const uint8_t color[4], bool eraser, float flow,
+                            int shape,
                             render::TexHandle selTex = render::INVALID_TEX) {
     if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return;
     bool isMask = l->isMaskLayer || l->isCurveLayer;
@@ -190,11 +191,14 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
         if (!tex) return;
     }
 
-    // Dab间距: flow=1时紧密(radius*0.1), flow=0.01时稀疏(radius*1.0)
-    // flow控制dab间距的物理含义: 低flow=颜色输出慢, 形成断续纹理
+    // 流量(flow)实现真实效果:
+    // 1. flow控制每dab的alpha上限: 低flow=每个点颜色淡
+    // 2. flow控制dab间距: 低flow=稀疏dab (形成断续感)
+    // 两者结合: 低flow时既稀疏又淡, 高flow时密集且饱和
+    float dabOpacity = opacity * flow; // 每dab实际透明度 = opacity * flow
     float dx = cx - lx, dy = cy - ly;
     float segLen = std::sqrt(dx*dx + dy*dy);
-    // baseSpacing = radius * 0.1 (紧密), flow低时最大扩大到 radius * 1.0
+    // 间距: flow=1时紧密(radius*0.1), flow=0.01时稀疏(radius*1.0)
     float spacing = std::max(1.0f, radius * (0.1f + (1.0f - flow) * 0.9f));
 
     // 计算dab位置
@@ -229,8 +233,8 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     // 对普通图层: 画笔用paint(0), Ctrl擦除用erase(1)
     int blendMode = isMask ? 0 : (eraser ? 1 : 0);
     render::g_backend->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(),
-                                 radius, hardness, opacity,
-                                 r, g, b, blendMode, l->w, l->h, selTex);
+                                 radius, hardness, dabOpacity,
+                                 r, g, b, blendMode, l->w, l->h, selTex, shape);
     render::g_backend->endPaintTarget();
     if (isMask) l->maskTexDirty = false;
     else l->texDirty = false;
@@ -506,45 +510,46 @@ static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize,
     // 缩放画笔大小到预览纹理尺寸: 大画笔不超过纹理高度的50%
     float maxR = texH * 0.3f;
     float renderRadius = std::clamp(brushSize * 0.5f * 0.4f, 2.0f, maxR);
-    // 根据flow控制dab间距: flow=1紧密, flow=0.01稀疏
+    // 流量真实效果: 每dab透明度 = opacity * flow (与GPU一致)
+    float dabOpacity = opacity * flow;
+    // flow控制dab间距: flow=1紧密, flow=0.01稀疏
     float dabSpacing = std::max(1.0f, renderRadius * 2.0f * (0.1f + (1.0f - flow) * 0.9f));
 
     if(horizontal) {
-        // 水平波浪笔迹
+        // 水平波浪笔迹 — 曲率加倍 (4π周期, 增强波浪感)
         float midY = texH * 0.5f;
         float prevX = 2.f, prevY = midY;
         bool first = true;
         for(float x = 2.f; x < texW - 2.f; x += dabSpacing) {
             float t = x / (float)(texW - 4);
-            float y = midY + sinf(t * 3.14159265f * 2.f) * texH * 0.2f;
+            float y = midY + sinf(t * 3.14159265f * 4.f) * texH * 0.2f;
             if(!first) {
-                // 用CPU paintLine渲染 (不受GPU RT干扰, 适合小尺寸预览)
-                paintLine(&tmpLayer, prevX, prevY, x, y, renderRadius, color, hardness, opacity, false, nullptr, shape);
+                paintLine(&tmpLayer, prevX, prevY, x, y, renderRadius, color, hardness, dabOpacity, false, nullptr, shape);
             } else {
-                paintDot(&tmpLayer, x, y, renderRadius, color, hardness, opacity, false, nullptr, shape);
+                paintDot(&tmpLayer, x, y, renderRadius, color, hardness, dabOpacity, false, nullptr, shape);
                 first = false;
             }
             prevX = x; prevY = y;
         }
         // 末端dab
-        paintDot(&tmpLayer, prevX, prevY, renderRadius, color, hardness, opacity, false, nullptr, shape);
+        paintDot(&tmpLayer, prevX, prevY, renderRadius, color, hardness, dabOpacity, false, nullptr, shape);
     } else {
-        // 短垂直笔迹 (用于预设图标)
+        // 短垂直笔迹 (用于预设图标) — 曲率加倍
         float midX = texW * 0.5f;
         float prevX = midX, prevY = 2.f;
         bool first = true;
         for(float y = 2.f; y < texH - 2.f; y += dabSpacing) {
             float t = y / (float)(texH - 4);
-            float x = midX + sinf(t * 3.14159265f * 2.f) * texW * 0.15f;
+            float x = midX + sinf(t * 3.14159265f * 4.f) * texW * 0.15f;
             if(!first) {
-                paintLine(&tmpLayer, prevX, prevY, x, y, renderRadius, color, hardness, opacity, false, nullptr, shape);
+                paintLine(&tmpLayer, prevX, prevY, x, y, renderRadius, color, hardness, dabOpacity, false, nullptr, shape);
             } else {
-                paintDot(&tmpLayer, x, y, renderRadius, color, hardness, opacity, false, nullptr, shape);
+                paintDot(&tmpLayer, x, y, renderRadius, color, hardness, dabOpacity, false, nullptr, shape);
                 first = false;
             }
             prevX = x; prevY = y;
         }
-        paintDot(&tmpLayer, prevX, prevY, renderRadius, color, hardness, opacity, false, nullptr, shape);
+        paintDot(&tmpLayer, prevX, prevY, renderRadius, color, hardness, dabOpacity, false, nullptr, shape);
     }
 
     // 上传GPU纹理
@@ -593,64 +598,111 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
     case 1: // 方形: 实心方形
         dl->AddRectFilled({cx-halfS*0.7f,cy-halfS*0.7f},{cx+halfS*0.7f,cy+halfS*0.7f},col);
         break;
-    case 2: { // 书法: 45度扁菱形
+    case 2: { // 斜条: 45度扁菱形 (水平翻转)
         float c45=0.7071f,s45=0.7071f;
         float len=halfS*0.8f, wd=halfS*0.2f;
+        // 水平翻转: x坐标取负
         dl->AddQuadFilled(
-            {cx-len*c45-wd*s45, cy-len*s45+wd*c45},
-            {cx+len*c45-wd*s45, cy+len*s45+wd*c45},
-            {cx+len*c45+wd*s45, cy+len*s45-wd*c45},
-            {cx-len*c45+wd*s45, cy-len*s45-wd*c45},
+            {cx-(-len*c45-wd*s45), cy-len*s45+wd*c45},
+            {cx-(-len*c45+wd*s45), cy+len*s45-wd*c45},
+            {cx-(len*c45+wd*s45), cy+len*s45-wd*c45},
+            {cx-(len*c45-wd*s45), cy-len*s45+wd*c45},
             col);
         break;}
-    case 3: { // 粉笔: 实心圆 + 不规则碎片(稳定伪随机)
-        dl->AddCircleFilled(c,halfS*0.55f,col,20);
-        const float chalkDots[][3] = {
-            {-0.75f,-0.3f,0.14f},{0.68f,-0.5f,0.12f},{-0.5f,0.72f,0.15f},{0.8f,0.35f,0.1f},
-            {0.2f,-0.85f,0.13f},{-0.85f,0.15f,0.11f},{0.45f,0.82f,0.14f},{-0.3f,-0.78f,0.12f},
-        };
-        for(int i=0;i<8;i++){
-            float dx=chalkDots[i][0]*halfS, dy=chalkDots[i][1]*halfS, r=chalkDots[i][2]*halfS;
-            dl->AddCircleFilled({cx+dx,cy+dy},r,col,6);
-        }
-        break;}
-    case 4: { // 喷枪: 中心实心 + 向外渐小散点
-        dl->AddCircleFilled(c,halfS*0.25f,col,10);
-        const float airDots[][4] = {
-            {0.0f,-0.45f,0.12f,1.f},{0.35f,-0.25f,0.1f,0.8f},{-0.4f,-0.15f,0.11f,0.8f},
-            {0.5f,0.2f,0.09f,0.6f},{-0.55f,0.3f,0.08f,0.6f},{0.15f,0.5f,0.1f,0.7f},
-            {-0.2f,0.55f,0.08f,0.6f},{0.7f,0.0f,0.07f,0.5f},{-0.65f,-0.05f,0.07f,0.5f},
-            {0.0f,0.75f,0.06f,0.4f},{0.75f,0.45f,0.05f,0.3f},{-0.7f,0.55f,0.05f,0.3f},
-        };
-        for(int i=0;i<12;i++){
-            float dx=airDots[i][0]*halfS, dy=airDots[i][1]*halfS;
-            float r=airDots[i][2]*halfS, a=airDots[i][3];
-            ImU32 dCol = (col & 0x00FFFFFFu) | ((uint32_t)((col>>24)*a) << 24);
-            dl->AddCircleFilled({cx+dx,cy+dy},r,dCol,6);
-        }
-        break;}
-    case 5: { // 星形: 5角星
+    case 3: { // 粉笔: Krita风格 - 不规则实心块 + 边缘粗糙碎片
+        // 主体: 略不规则的多边形块 (粉笔有磨损边缘)
         dl->PathClear();
-        float sr=halfS*0.85f, sir=halfS*0.38f;
+        const float chalkShape[][2] = {
+            {-0.55f,-0.5f},{-0.2f,-0.65f},{0.3f,-0.6f},{0.6f,-0.3f},
+            {0.65f,0.1f},{0.45f,0.5f},{0.1f,0.6f},{-0.3f,0.55f},{-0.6f,0.2f},
+        };
+        for(int i=0;i<9;i++){
+            dl->PathLineTo({cx+chalkShape[i][0]*halfS, cy+chalkShape[i][1]*halfS});
+        }
+        dl->PathFillConvex(col);
+        // 边缘粗糙碎片 (粉笔颗粒感)
+        const float chalkDots[][3] = {
+            {-0.75f,-0.3f,0.10f},{0.68f,-0.55f,0.08f},{-0.5f,0.72f,0.12f},{0.8f,0.35f,0.07f},
+            {0.2f,-0.85f,0.09f},{-0.85f,0.15f,0.08f},{0.55f,0.78f,0.10f},{-0.35f,-0.78f,0.07f},
+            {0.85f,-0.15f,0.06f},{-0.65f,-0.6f,0.05f},
+        };
+        for(int i=0;i<10;i++){
+            float dx=chalkDots[i][0]*halfS, dy=chalkDots[i][1]*halfS, r=chalkDots[i][2]*halfS;
+            dl->AddCircleFilled({cx+dx,cy+dy},r,col,5);
+        }
+        break;}
+    case 4: { // 喷枪: Krita风格 - 中心渐实 + 向外渐散的密集小点
+        // 中心渐变圆 (喷枪中心密集区)
+        for(int r2=5;r2>=1;r2--){
+            float alpha=(6-r2)/6.f;
+            ImU32 dCol = (col & 0x00FFFFFFu) | ((uint32_t)((col>>24)*alpha) << 24);
+            dl->AddCircleFilled(c,halfS*(0.1f+r2*0.07f),dCol,16);
+        }
+        // 外围散点 (喷枪散射颗粒, 密度随距离递减)
+        const float airDots[][3] = {
+            {0.0f,-0.45f,0.06f},{0.35f,-0.25f,0.05f},{-0.4f,-0.15f,0.055f},
+            {0.5f,0.2f,0.045f},{-0.55f,0.3f,0.04f},{0.15f,0.5f,0.05f},
+            {-0.2f,0.55f,0.04f},{0.7f,0.0f,0.035f},{-0.65f,-0.05f,0.035f},
+            {0.0f,0.75f,0.03f},{0.75f,0.45f,0.025f},{-0.7f,0.55f,0.025f},
+            {0.6f,-0.4f,0.03f},{-0.55f,-0.5f,0.03f},{0.3f,0.7f,0.025f},
+            {-0.35f,-0.65f,0.025f},
+        };
+        for(int i=0;i<16;i++){
+            float dx=airDots[i][0]*halfS, dy=airDots[i][1]*halfS, r=airDots[i][2]*halfS;
+            float dist=sqrtf(airDots[i][0]*airDots[i][0]+airDots[i][1]*airDots[i][1]);
+            float a=std::max(0.2f,1.f-dist*1.2f);
+            ImU32 dCol = (col & 0x00FFFFFFu) | ((uint32_t)((col>>24)*a) << 24);
+            dl->AddCircleFilled({cx+dx,cy+dy},r,dCol,5);
+        }
+        break;}
+    case 5: { // 星形: Krita风格 - 5角星 + 清晰锐利的尖角
+        dl->PathClear();
+        float sr=halfS*0.9f, sir=halfS*0.35f;
         for(int i=0;i<10;i++){
             float ang=i*3.14159265f/5-3.14159265f/2;
             float r2=(i%2==0)?sr:sir;
             dl->PathLineTo({cx+cosf(ang)*r2,cy+sinf(ang)*r2});
         }
         dl->PathFillConvex(col);
+        // 中心高光 (星形核心更亮)
+        ImU32 brightCol = (col & 0x00FFFFFFu) | ((uint32_t)((col>>24)*1.0f) << 24);
+        // 用稍亮的颜色画小核心
+        dl->AddCircleFilled(c,halfS*0.15f,brightCol,8);
         break;}
-    case 6: { // 纹理: 蜂窝六边形排列
-        float cellR=halfS*0.2f;
-        float dx2=cellR*1.732f;
+    case 6: { // 纹理: Krita风格 - 蜂窝六边形网格
+        float cellR=halfS*0.18f;
+        float dx2=cellR*1.732f;  // sqrt(3)
         float dy2=cellR*1.5f;
-        for(int row=-1;row<=1;row++){
-            for(int col2=-1;col2<=1;col2++){
-                float hx=cx+col2*dx2;
-                float hy=cy+row*dy2;
-                if(row%2)hx+=dx2*0.5f;
-                float dist=sqrtf((float)(col2*col2)+(float)(row*row));
-                if(dist<=1.2f)
-                    dl->AddCircleFilled({hx,hy},cellR,col,6);
+        // 中心六边形
+        dl->PathClear();
+        for(int i=0;i<6;i++){
+            float a=i*3.14159265f/3;
+            dl->PathLineTo({cx+cosf(a)*cellR,cy+sinf(a)*cellR});
+        }
+        dl->PathFillConvex(col);
+        // 环绕六边形 (蜂窝结构)
+        for(int ring=1;ring<=2;ring++){
+            for(int side=0;side<6;side++){
+                float baseA=side*3.14159265f/3;
+                for(int off=0;off<ring;off++){
+                    float frac=(float)off/ring;
+                    // 六边形蜂巢位置
+                    float a1=baseA, a2=((side+1)%6)*3.14159265f/3;
+                    float px=cosf(a1)*dx2*ring + frac*(cosf(a2)*dx2*ring-cosf(a1)*dx2*ring);
+                    float py=sinf(a1)*dy2*ring*1.1547f + frac*(sinf(a2)*dy2*ring*1.1547f-sinf(a1)*dy2*ring*1.1547f);
+                    float dd=sqrtf(px*px+py*py);
+                    if(dd<=halfS*0.8f){
+                        float a=std::max(0.3f,1.f-dd/(halfS*0.9f));
+                        ImU32 dCol=(col & 0x00FFFFFFu)|((uint32_t)((col>>24)*a)<<24);
+                        dl->PathClear();
+                        float hx=cx+px, hy=cy+py;
+                        for(int vi=0;vi<6;vi++){
+                            float va=vi*3.14159265f/3;
+                            dl->PathLineTo({hx+cosf(va)*cellR*0.7f,hy+sinf(va)*cellR*0.7f});
+                        }
+                        dl->PathFillConvex(dCol);
+                    }
+                }
             }
         }
         break;}
@@ -1638,7 +1690,7 @@ static void renderLeftPanel(){
         ImGui::Separator();
         ImGui::Text("%s",_("笔刷形状"));
         {
-            const char* shapeNames[]={_("圆形"),_("方形"),_("书法"),_("粉笔"),_("喷枪"),_("星形"),_("纹理"),_("扁平")};
+            const char* shapeNames[]={_("圆形"),_("方形"),_("斜条"),_("粉笔"),_("喷枪"),_("星形"),_("纹理"),_("扁平")};
             int btnPerRow=4;
             float gap=2.f;
             float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
@@ -1660,28 +1712,11 @@ static void renderLeftPanel(){
                 ImGui::PopID();
             }
         }
-        // 笔迹预览: 用真实paintLine渲染到GPU纹理显示
-        ImGui::Separator();
-        ImGui::Text("%s",_("笔迹"));
-        {
-            float previewH=36.f;
-            float previewW=ImGui::GetContentRegionAvail().x;
-            ImVec2 pos=ImGui::GetCursorScreenPos();
-            ImDrawList*dl=ImGui::GetWindowDrawList();
-            // 背景: 深色棋盘格
-            dl->AddRectFilled(pos,{pos.x+previewW,pos.y+previewH},IM_COL32(40,40,48,255),3.f);
-            // 用真实渲染的笔迹纹理
-            int texW=(int)previewW, texH=(int)previewH;
-            renderBrushPreviewTexture(s_brushPreviewCache,
-                ctx.brush.size, ctx.brush.hardness, ctx.brush.opacity, ctx.brush.flow,
-                (int)ctx.brush.shape, ctx.brush.color, texW, texH, true);
-            if(s_brushPreviewCache.tex != render::INVALID_TEX) {
-                ImTextureID tid=toImTex(s_brushPreviewCache.tex);
-                if(tid) dl->AddImage(tid, pos, {pos.x+previewW, pos.y+previewH}, ImVec2(0,0), ImVec2(1,1));
-            }
-            ImGui::Dummy(ImVec2(previewW,previewH));
-        }
         // 8种预设画笔 - 以实际笔迹为图标, 右键菜单(复原/换画笔), 持久化到fcc.json
+        // 悬浮预设时, 修改顶部笔迹预览显示该预设效果
+        static int s_hoveredPreset = -1; // 当前悬浮的预设索引 (-1=无)
+        struct HoverPresetParams{ float sz=0,hd=0,op=0,fl=0; int sh=0; };
+        static HoverPresetParams s_hoverPresetParams; // 悬浮预设的参数缓存
         ImGui::Text("%s",_("预设画笔"));
         {
             struct Preset{float sz,hd,op,fl; int sh;};
@@ -1698,7 +1733,7 @@ static void renderLeftPanel(){
             };
             static const char* presetNames[8]={
                 _("硬笔"),_("柔笔"),_("水彩"),_("喷枪"),
-                _("马克笔"),_("书法"),_("粉笔"),_("油画"),
+                _("马克笔"),_("斜条"),_("粉笔"),_("油画"),
             };
             // 可变预设(从持久化加载或使用默认)
             static Preset presets[8];
@@ -1720,12 +1755,14 @@ static void renderLeftPanel(){
             float gap=2.f;
             float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
             ImDrawList*dl=ImGui::GetWindowDrawList();
+            s_hoveredPreset = -1;
             for(int i=0;i<8;i++){
                 if(i%btnPerRow>0)ImGui::SameLine(0,gap);
                 ImGui::PushID(100+i);
                 ImGui::InvisibleButton("##preset",ImVec2(btnSz,btnSz));
                 ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
                 bool hov=ImGui::IsItemHovered();
+                if(hov) s_hoveredPreset = i;
                 // 背景
                 dl->AddRectFilled(mn,mx,IM_COL32(60,60,70,200),4.f);
                 if(hov)dl->AddRectFilled(mn,mx,IM_COL32(80,80,90,220),4.f);
@@ -1746,19 +1783,6 @@ static void renderLeftPanel(){
                 // 边框
                 dl->AddRect(mn,mx,IM_COL32(100,100,110,180),4.f,0,1.f);
                 if(hov)ImGui::SetTooltip("%s",presetNames[i]);
-                // 悬浮时: 在按钮上叠加当前颜色的笔迹预览
-                if(hov) {
-                    // 临时用当前颜色渲染预览
-                    static BrushPreviewCache hoverCache;
-                    int iconSize=(int)btnSz;
-                    renderBrushPreviewTexture(hoverCache,
-                        presets[i].sz, presets[i].hd, presets[i].op, presets[i].fl,
-                        presets[i].sh, ctx.brush.color, iconSize, iconSize, false);
-                    if(hoverCache.tex != render::INVALID_TEX) {
-                        ImTextureID tid=toImTex(hoverCache.tex);
-                        if(tid) dl->AddImage(tid, mn, mx, ImVec2(0,0), ImVec2(1,1));
-                    }
-                }
                 // 左键: 应用预设到当前画笔
                 if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){
                     ctx.brush.size=presets[i].sz;
@@ -1796,6 +1820,44 @@ static void renderLeftPanel(){
                 }
                 ImGui::PopID();
             }
+            // 将当前预设数据缓存到s_hoveredPresetParams, 供笔迹预览使用
+            if(s_hoveredPreset >= 0) {
+                s_hoverPresetParams.sz = presets[s_hoveredPreset].sz;
+                s_hoverPresetParams.hd = presets[s_hoveredPreset].hd;
+                s_hoverPresetParams.op = presets[s_hoveredPreset].op;
+                s_hoverPresetParams.fl = presets[s_hoveredPreset].fl;
+                s_hoverPresetParams.sh = presets[s_hoveredPreset].sh;
+            }
+        }
+        // 笔迹预览: 用真实paintLine渲染到GPU纹理显示
+        // 悬浮预设时显示该预设的效果, 否则显示当前画笔效果
+        ImGui::Separator();
+        ImGui::Text("%s",_("笔迹"));
+        {
+            float previewH=100.f;
+            float previewW=ImGui::GetContentRegionAvail().x;
+            ImVec2 pos=ImGui::GetCursorScreenPos();
+            ImDrawList*dl=ImGui::GetWindowDrawList();
+            // 背景: 深色棋盘格
+            dl->AddRectFilled(pos,{pos.x+previewW,pos.y+previewH},IM_COL32(40,40,48,255),3.f);
+            // 用真实渲染的笔迹纹理
+            int texW=(int)previewW, texH=(int)previewH;
+            if(s_hoveredPreset >= 0) {
+                // 悬浮预设: 显示该预设的笔迹效果 (不改变实际画笔参数)
+                renderBrushPreviewTexture(s_brushPreviewCache,
+                    s_hoverPresetParams.sz, s_hoverPresetParams.hd,
+                    s_hoverPresetParams.op, s_hoverPresetParams.fl,
+                    s_hoverPresetParams.sh, ctx.brush.color, texW, texH, true);
+            } else {
+                renderBrushPreviewTexture(s_brushPreviewCache,
+                    ctx.brush.size, ctx.brush.hardness, ctx.brush.opacity, ctx.brush.flow,
+                    (int)ctx.brush.shape, ctx.brush.color, texW, texH, true);
+            }
+            if(s_brushPreviewCache.tex != render::INVALID_TEX) {
+                ImTextureID tid=toImTex(s_brushPreviewCache.tex);
+                if(tid) dl->AddImage(tid, pos, {pos.x+previewW, pos.y+previewH}, ImVec2(0,0), ImVec2(1,1));
+            }
+            ImGui::Dummy(ImVec2(previewW,previewH));
         }
         break;}
     case Tool::Fill:
@@ -2623,9 +2685,10 @@ static void handleCanvasInteraction(){
     switch(ctx.currentTool){
     case Tool::Brush:{
         bool eraser=ctrl;
-        // opacity控制每dab透明度, flow控制dab间距(不再相乘)
+        // flow控制每dab透明度上限和间距, opacity控制整体最大不透明度
         float paintOpacity=ctx.brush.opacity;
         float radius=ctx.brush.size*0.5f;
+        int brushShape=(int)ctx.brush.shape;
         if(lDown&&inCanvas){
             render::TexHandle selTex = getSelectionTexture();
             if(!s_paint.painting){
@@ -2637,14 +2700,14 @@ static void handleCanvasInteraction(){
                 s_remDist = 0.f; // 重置dab残留距离
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity,
-                                eraser?ec:ctx.brush.color, eraser, ctx.brush.flow, selTex);
+                                eraser?ec:ctx.brush.color, eraser, ctx.brush.flow, brushShape, selTex);
             } else if(s_paint.gpuActive) {
                 Layer* el = s_paint.gpuLayer;
                 if(!el) el = eraser ? ensureMaskLayer() : ensureEditLayer();
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
                                 ctx.brush.hardness, paintOpacity,
-                                eraser?ec:ctx.brush.color, eraser, ctx.brush.flow, selTex);
+                                eraser?ec:ctx.brush.color, eraser, ctx.brush.flow, brushShape, selTex);
                 s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_paint.lx=cx; s_paint.ly=cy;
             }
@@ -2662,6 +2725,7 @@ static void handleCanvasInteraction(){
     case Tool::Eraser:{
         float radius=ctx.brush.size*0.5f;
         float paintOpacity=ctx.brush.opacity;
+        int brushShape=(int)ctx.brush.shape;
         if(lDown&&inCanvas){
             render::TexHandle selTex = getSelectionTexture();
             if(!s_paint.painting){
@@ -2671,7 +2735,7 @@ static void handleCanvasInteraction(){
                 s_paint.gpuErase=true; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_remDist = 0.f;
                 uint8_t ec[4]={0,0,0,0};
-                gpuPaintSegment(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity, ec, true, ctx.brush.flow, selTex);
+                gpuPaintSegment(el, cx, cy, cx, cy, radius, ctx.brush.hardness, paintOpacity, ec, true, ctx.brush.flow, brushShape, selTex);
             } else if(s_paint.gpuActive) {
                 Layer* el=s_paint.gpuLayer;
                 if(!el||!el->isMaskLayer){
@@ -2680,7 +2744,7 @@ static void handleCanvasInteraction(){
                 }
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
-                                ctx.brush.hardness, paintOpacity, ec, true, ctx.brush.flow, selTex);
+                                ctx.brush.hardness, paintOpacity, ec, true, ctx.brush.flow, brushShape, selTex);
                 s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_paint.lx=cx; s_paint.ly=cy;
             }
@@ -2958,15 +3022,15 @@ static void handleCanvasInteraction(){
         case 1: // 方形: max(|dx|,|dy|)<=r
             dl->AddRect({mx-cursorR,my-cursorR},{mx+cursorR,my+cursorR},cursorCol,0,0,1.5f);
             break;
-        case 2: { // 书法(45度扁): rx=r*1.4, ry=r*0.5 椭圆, 旋转45度
+        case 2: { // 斜条(45度扁, 水平翻转): rx=r*1.4, ry=r*0.5 椭圆, 旋转-45度
             float rx=cursorR*1.4f, ry=cursorR*0.5f;
             dl->PathClear();
             for(int i=0;i<=32;i++){
                 float a=i*2.f*3.14159265f/32;
                 float px=cosf(a)*rx, py=sinf(a)*ry;
-                // 旋转45度
+                // 旋转-45度 (水平翻转)
                 float c45=0.7071f,s45=0.7071f;
-                float rx2=px*c45-py*s45, ry2=px*s45+py*c45;
+                float rx2=px*c45+py*s45, ry2=-px*s45+py*c45;
                 dl->PathLineTo({mx+rx2,my+ry2});
             }
             dl->PathStroke(cursorCol,ImDrawFlags_Closed,1.5f);

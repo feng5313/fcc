@@ -110,41 +110,112 @@ static const char* kBrushPSSrc = R"(
         float4 brushParams;   // radius, hardness, opacity, blendMode
         float4 brushColor;    // r, g, b, unused
         float4 brushDim;      // texW, texH, invTexW, invTexH
-        float4 brushPad;      // hasSelection, pad1, pad2, pad3
+        float4 brushPad;      // hasSelection, shape, pad2, pad3
     };
     Texture2D selTex : register(t0);
     SamplerState selSamp : register(s0);
     struct PS_IN { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; };
     float4 main(PS_IN i) : SV_Target {
-        // Krita-style dab mask: circular brush with hardness-controlled soft edge
-        // corner范围[-1,1], pixelDist = 到dab中心的像素距离
+        // corner范围[-1,1]
+        float dx = i.corner.x, dy = i.corner.y;
         float dist = length(i.corner);
         float r = brushParams.x;          // brush radius in pixels
         float hardness = brushParams.y;   // 0=very soft, 1=hard edge
         float opacity = brushParams.z;    // max alpha for this dab
+        int shape = (int)brushPad.y;      // 0=Round,1=Square,2=Calligraphy,3=Chalk,4=Airbrush,5=Star,6=Texture,7=Flat
         float pixelDist = dist * (r + 1.0);
-        float innerR = r * hardness;      // solid center radius
+        float innerR = r * hardness;
+        
+        // 基础圆形 alpha
         float alpha;
         if (pixelDist <= innerR) {
-            alpha = 1.0;                  // inner: full opacity
+            alpha = 1.0;
         } else if (pixelDist >= r) {
-            discard;                      // outside brush radius: nothing
+            alpha = 0.0;
         } else {
-            // soft edge: smoothstep falloff from innerR to r
             float t = (pixelDist - innerR) / max(r - innerR, 1e-6);
             alpha = 1.0 - t * t * (3.0 - 2.0 * t); // smoothstep
         }
+        
+        // 形状修饰
+        if (shape == 1) {
+            // 方形: max(|dx|,|dy|)
+            float m = max(abs(dx), abs(dy));
+            float pixelM = m * (r + 1.0);
+            if (pixelM >= r) { alpha = 0.0; }
+            else if (pixelM > innerR) {
+                float t = (pixelM - innerR) / max(r - innerR, 1e-6);
+                alpha = 1.0 - t * t * (3.0 - 2.0 * t);
+            }
+        } else if (shape == 2) {
+            // 斜条(Calligraphy): 45度扁椭圆 rx=r*1.4, ry=r*0.5, 水平翻转
+            float c45 = 0.70710678, s45 = 0.70710678;
+            float rx2 = (-dx*c45 + dy*s45) / 1.4;
+            float ry2 = (dx*s45 + dy*c45) / 0.5;
+            float e = rx2*rx2 + ry2*ry2;
+            if (e >= 1.0) { alpha = 0.0; }
+            else {
+                float ei = sqrt(e);
+                float pixEi = ei * r;
+                float pixInnerR = innerR;
+                if (pixEi <= pixInnerR) { alpha = 1.0; }
+                else {
+                    float soft = max(r - pixInnerR, 0.1);
+                    float t = (pixEi - pixInnerR) / soft;
+                    alpha = max(0.0, 1.0 - t*t*(3.0-2.0*t));
+                }
+            }
+        } else if (shape == 3) {
+            // 粉笔: 圆形 + 随机粗糙度 (稳定伪随机, 基于像素位置)
+            float seed = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453);
+            float noise = frac(sin(dot(i.pos.xy + 17.0, float2(12.9898, 78.233))) * 43758.5453);
+            alpha *= (0.5 + 0.5 * seed);
+            // 边缘锯齿
+            if (noise < 0.15 && pixelDist > innerR * 0.7) alpha *= 0.3;
+        } else if (shape == 4) {
+            // 喷枪: 散点 spray, 中心密外围疏
+            float seed1 = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453);
+            float seed2 = frac(sin(dot(i.pos.xy + 31.0, float2(12.9898, 78.233))) * 43758.5453);
+            float sprayT = pixelDist / max(r, 1.0);
+            // 近中心: 高概率保留; 远中心: 低概率保留
+            float threshold = 1.0 - sprayT * sprayT * 0.8;
+            float keep = (seed1 < threshold) ? 1.0 : 0.0;
+            alpha *= keep * (0.3 + 0.7 * seed2);
+        } else if (shape == 5) {
+            // 星形: r*(0.5+0.5*cos(5*ang))
+            float ang = atan2(dy, dx);
+            float starR = r * (0.5 + 0.5 * cos(ang * 5.0));
+            float pixelStarR = starR;
+            if (pixelDist > pixelStarR) {
+                alpha = 0.0;
+            } else if (pixelDist <= pixelStarR * 0.5) {
+                alpha = 1.0;
+            } else {
+                float t = (pixelDist - pixelStarR * 0.5) / max(pixelStarR * 0.5, 1e-6);
+                alpha = max(0.0, 1.0 - t);
+            }
+        } else if (shape == 6) {
+            // 纹理: 蜂窝六边形
+            float hx = dx * 0.5;
+            float hy = dy * 0.866;
+            float tx = hx - floor(hx + 0.5);
+            float ty = hy - floor(hy + 0.5);
+            float td = sqrt(tx*tx + ty*ty);
+            if (td < 0.3) alpha *= 0.3;
+        } else if (shape == 7) {
+            // 扁平: 水平矩形
+            float fy = abs(dy) / 0.5;
+            if (fy >= 1.0) alpha = 0.0;
+        }
+        
         alpha *= opacity;
-        // selection mask: 限制笔迹只在选区内绘制
+        // selection mask
         if (brushPad.x > 0.5) {
             float2 uv = i.pos.xy * float2(brushDim.z, brushDim.w);
             float selStrength = selTex.Sample(selSamp, uv).a;
             alpha *= selStrength;
         }
         if (alpha < 0.003) discard;
-        // 输出: RGB=笔刷颜色(直接写入), Alpha=dab mask值
-        // 配合blend state: RGB=REPLACE, Alpha=MAX
-        // 同一笔画内重叠dab不累积超过opacity → 真正的半透明笔迹
         return float4(brushColor.rgb, alpha);
     }
 )";
@@ -848,7 +919,8 @@ public:
                    float radius, float hardness, float opacity,
                    float r, float g, float b,
                    int blendMode, int texW, int texH,
-                   TexHandle selTex = INVALID_TEX) override {
+                   TexHandle selTex = INVALID_TEX,
+                   int shape = 0) override {
         if (dabCount <= 0 || texW <= 0 || texH <= 0) return;
         if (!m_brushPS) compileBrushShaders();
         if (!m_brushPS || !m_brushVS) return;
@@ -861,7 +933,7 @@ public:
             float radius, hardness, opacity, blendMode;   // brushParams
             float colorR, colorG, colorB, colorUnused;    // brushColor
             float texW, texH, invTexW, invTexH;           // brushDim
-            float hasSelection, pad1, pad2, pad3;          // brushPad (hasSelection>0.5=有选区)
+            float hasSelection, shape, pad2, pad3;          // brushPad (hasSelection>0.5=有选区, shape=笔刷形状)
         };
         BrushCB cbData = {};
         cbData.radius = radius; cbData.hardness = hardness;
@@ -870,6 +942,7 @@ public:
         cbData.texW = (float)texW; cbData.texH = (float)texH;
         cbData.invTexW = 1.f / texW; cbData.invTexH = 1.f / texH;
         cbData.hasSelection = (selTex != INVALID_TEX) ? 1.f : 0.f;
+        cbData.shape = (float)shape;
 
         if (!m_brushCB) {
             D3D11_BUFFER_DESC cbd = {};
