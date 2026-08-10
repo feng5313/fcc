@@ -614,70 +614,51 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
             {cx+(-lxs[3]*c45+lys[3]*s45), cy+(lxs[3]*s45+lys[3]*c45)},
             col);
         break;}
-    case 3: { // 粉笔: Krita风格 — 圆角矩形断面 + 边缘碎屑颗粒
-        // 主体: 圆角矩形 (粉笔的方形断面, 微微旋转)
-        float sz=halfS*0.62f;
-        float cs=sz*0.2f; // 圆角
-        ImU32 paleCol=(col&0x00FFFFFFu)|((uint32_t)((col>>24)*0.85f)<<24);
-        dl->AddRectFilled({cx-sz,cy-sz},{cx+sz,cy+sz},paleCol,cs);
-        dl->AddRect({cx-sz,cy-sz},{cx+sz,cy+sz},col,cs,0,s*0.04f);
-        // 内部纹理线 (粉笔磨损纹)
-        dl->AddLine({cx-sz*0.6f,cy-sz*0.3f},{cx+sz*0.6f,cy-sz*0.3f},(col&0x00FFFFFFu)|((uint32_t)((col>>24)*0.4f)<<24),s*0.025f);
-        dl->AddLine({cx-sz*0.5f,cy+sz*0.2f},{cx+sz*0.5f,cy+sz*0.2f},(col&0x00FFFFFFu)|((uint32_t)((col>>24)*0.4f)<<24),s*0.025f);
-        // 边缘碎屑 (4-6个小颗粒)
-        const float cd[][2]={{-0.75f,-0.5f},{0.7f,-0.55f},{-0.65f,0.6f},{0.75f,0.4f},{0.1f,-0.8f},{-0.1f,0.78f}};
-        for(int i=0;i<6;i++) dl->AddCircleFilled({cx+cd[i][0]*halfS,cy+cd[i][1]*halfS},s*0.04f,col,4);
-        break;}
-    case 4: { // 喷枪: Krita风格 — 径向渐变中心 + 均匀散布细点
-        // 中心实心圆 (核心区)
-        dl->AddCircleFilled(c,halfS*0.2f,col,16);
-        // 中间环 (半透明渐变)
-        for(int i=1;i<=3;i++){
-            float a=0.6f-i*0.15f;
-            ImU32 dCol=(col&0x00FFFFFFu)|((uint32_t)((col>>24)*a)<<24);
-            dl->AddCircleFilled(c,halfS*(0.2f+i*0.12f),dCol,16);
-        }
-        // 外围散点 (喷枪粒子, 环形分布)
-        for(int ring=0;ring<2;ring++){
-            float r2=halfS*(0.55f+ring*0.2f);
-            int n=8+ring*4;
-            for(int i=0;i<n;i++){
-                float ang=i*2.f*3.14159265f/n+ring*0.3f;
-                float px=cx+cosf(ang)*r2, py=cy+sinf(ang)*r2;
-                float a=std::max(0.15f,0.5f-ring*0.15f);
-                ImU32 dCol=(col&0x00FFFFFFu)|((uint32_t)((col>>24)*a)<<24);
-                dl->AddCircleFilled({px,py},s*0.025f,dCol,4);
-            }
+    case 3: { // 粉笔: 实心圆 + 边缘碎屑缺口 (粗糙圆形断面)
+        float r=halfS*0.7f;
+        dl->AddCircleFilled(c,r,col,20);
+        // 边缘缺口: 4个暗色小圆"咬"掉边缘
+        ImU32 bg=IM_COL32(50,50,58,255); // 面板背景色
+        for(int i=0;i<4;i++){
+            float ang=i*3.14159265f*0.5f+0.4f;
+            dl->AddCircleFilled({cx+cosf(ang)*r,cy+sinf(ang)*r},r*0.2f,bg,6);
         }
         break;}
-    case 5: { // 星形: 5角星 — 锐利清晰的尖角 + 中心亮点
+    case 4: { // 喷枪: 中心实心 + 径向散点
+        float r=halfS*0.75f;
+        // 中心亮区
+        dl->AddCircleFilled(c,r*0.3f,col,16);
+        // 散点 (12个随机分布的小点)
+        float pts[][2]={{0.2f,0.3f},{-0.3f,0.2f},{0.4f,-0.2f},{-0.2f,-0.4f},
+                        {0.6f,0.5f},{-0.5f,0.6f},{0.7f,-0.4f},{-0.6f,-0.5f},
+                        {0.1f,0.7f},{-0.7f,0.1f},{0.5f,0.7f},{-0.4f,-0.7f}};
+        for(int i=0;i<12;i++){
+            float px=cx+pts[i][0]*r, py=cy+pts[i][1]*r;
+            float d=sqrtf(pts[i][0]*pts[i][0]+pts[i][1]*pts[i][1]);
+            float sz=r*0.08f*(1.f-d*0.5f);
+            if(sz>0.5f) dl->AddCircleFilled({px,py},sz,col,4);
+        }
+        break;}
+    case 5: { // 星形: 4角星 (十字星芒, 清晰锐利)
         dl->PathClear();
-        float sr=halfS*0.85f, sir=halfS*0.36f;
-        for(int i=0;i<10;i++){
-            float ang=i*3.14159265f/5-3.14159265f/2;
+        float sr=halfS*0.85f, sir=halfS*0.25f;
+        for(int i=0;i<8;i++){
+            float ang=i*3.14159265f/4-3.14159265f/2;
             float r2=(i%2==0)?sr:sir;
             dl->PathLineTo({cx+cosf(ang)*r2,cy+sinf(ang)*r2});
         }
         dl->PathFillConvex(col);
-        // 中心小亮点
-        dl->AddCircleFilled(c,halfS*0.12f,(col&0x00FFFFFFu)|0xFF000000,8);
         break;}
-    case 6: { // 纹理: 平行斜线条纹填充的圆形 (Krita纹理笔刷)
-        // 外圆轮廓
-        dl->AddCircleFilled(c,halfS*0.7f,col,20);
-        // 内部斜线条纹 (用暗色线覆盖, 形成纹理感)
-        ImU32 darkCol=(col&0x00FFFFFFu)|((uint32_t)((col>>24)*0.35f)<<24);
+    case 6: { // 纹理: 圆 + 内部十字网格 (蜂窝纹理简化)
+        float r=halfS*0.7f;
+        dl->AddCircleFilled(c,r,col,20);
+        // 网格线
+        ImU32 darkCol=IM_COL32(50,50,58,200);
         float lw=s*0.06f;
-        for(int i=-3;i<=3;i++){
-            float yOff=i*halfS*0.18f;
-            // 裁剪到圆内的斜线段
-            float dy=yOff;
-            float halfChord=sqrtf(std::max(0.f,(halfS*0.7f)*(halfS*0.7f)-dy*dy));
-            if(halfChord>1.f){
-                dl->AddLine({cx-halfChord*0.7071f+dy*0.7071f,cy+dy*0.7071f+halfChord*0.7071f},
-                            {cx+halfChord*0.7071f+dy*0.7071f,cy+dy*0.7071f-halfChord*0.7071f},darkCol,lw);
-            }
-        }
+        dl->AddLine({cx-r*0.8f,cy},{cx+r*0.8f,cy},darkCol,lw);
+        dl->AddLine({cx,cy-r*0.8f},{cx,cy+r*0.8f},darkCol,lw);
+        dl->AddLine({cx-r*0.57f,cy-r*0.57f},{cx+r*0.57f,cy+r*0.57f},darkCol,lw*0.7f);
+        dl->AddLine({cx-r*0.57f,cy+r*0.57f},{cx+r*0.57f,cy-r*0.57f},darkCol,lw*0.7f);
         break;}
     case 7: // 扁平: 水平宽矩形
         dl->AddRectFilled({cx-halfS*0.85f,cy-halfS*0.3f},{cx+halfS*0.85f,cy+halfS*0.3f},col);
