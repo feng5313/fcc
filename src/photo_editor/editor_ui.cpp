@@ -1140,13 +1140,15 @@ static bool toolBtn(Tool tool,EdIcon icon,const char* tip){
     float btnSz=30.f;
     ImRect bb(w->DC.CursorPos,{w->DC.CursorPos.x+btnSz,w->DC.CursorPos.y+btnSz});
     ImGui::ItemSize(ImVec2(btnSz,btnSz),0);if(!ImGui::ItemAdd(bb,gid)){ImGui::PopID();return false;}
-    bool hov,held;bool click=ImGui::ButtonBehavior(bb,gid,&hov,&held);
+    bool hov,held;
+    // 只响应左键, 右键由下面的rclk单独处理(设置右键功能, 不切换工具)
+    bool click=ImGui::ButtonBehavior(bb,gid,&hov,&held,ImGuiButtonFlags_MouseButtonLeft);
     ImDrawList*dl=w->DrawList;
     if(sel)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(80,140,220,220),4.f);
     else if(hov)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(60,60,70,200),4.f);
     drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,sel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
-    // 右键点击工具按钮: 分配为右键功能 (不切换工具)
-    bool rclk=ImGui::IsItemClicked(ImGuiMouseButton_Right);
+    // 右键点击工具按钮: 分配为右键功能 (不切换工具, 不按下按钮)
+    bool rclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Right);
     if(hov)ImGui::SetTooltip("%s",tip);
     if(rclk){s_rightClickTool=tool;}
     else if(click){if(ctx.currentTool!=tool){ctx.currentTool=tool;editorResetInteractionState();}}
@@ -1159,14 +1161,16 @@ static bool iconBtn(EdIcon icon,const char* tip,float size=24.f,bool active=fals
     ImGuiID gid=w->GetID(tip);
     ImRect bb(w->DC.CursorPos,{w->DC.CursorPos.x+size,w->DC.CursorPos.y+size});
     ImGui::ItemSize(ImVec2(size,size),0);if(!ImGui::ItemAdd(bb,gid))return false;
-    bool hov,held;bool click=ImGui::ButtonBehavior(bb,gid,&hov,&held);
+    // 只响应左键, 右键不触发按钮点击
+    bool hov,held;bool click=ImGui::ButtonBehavior(bb,gid,&hov,&held,ImGuiButtonFlags_MouseButtonLeft);
+    bool rclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Right);
     ImDrawList*dl=w->DrawList;
     if(active)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(80,140,220,200),3.f);
     else if(hov)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(60,60,70,180),3.f);
     ImU32 col=customCol?customCol:(active?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
     drawIcon(dl,icon,bb.GetCenter(),size*0.72f,col);
     if(hov)ImGui::SetTooltip("%s",tip);
-    return click;
+    return click&&!rclk;
 }
 
 // 前向声明
