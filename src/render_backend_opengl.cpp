@@ -448,6 +448,11 @@ public:
   void paintDabs(const float*, const float*, int, float, float, float, float, float, float, int, int, int, TexHandle = INVALID_TEX) override {}
   void readbackTexture(TexHandle,uint8_t*,int,int,int,int) override {}
 
+  // GPU调光调色 — OpenGL暂不支持(仅DX11实现), 空操作
+  void applyAdjustments(TexHandle, TexHandle, int, int, const AdjustParams&) override {}
+  void applyBlurPass(TexHandle, TexHandle, int, int, float, int) override {}
+  void copyTexture(TexHandle, TexHandle) override {}
+
 private:
   struct TexInfo {
     GLuint glId = 0;

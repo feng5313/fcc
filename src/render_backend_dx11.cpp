@@ -149,6 +149,237 @@ static const char* kBrushPSSrc = R"(
     }
 )";
 
+// ============================================================================
+// GPU 调光调色/滤镜 Shaders
+// ============================================================================
+
+// 全屏quad顶点着色器: 4顶点覆盖整个NDC空间
+static const char* kAdjustVSSrc = R"(
+    struct VS_IN { float2 pos : POSITION; float2 uv : TEXCOORD0; };
+    struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+    VS_OUT main(VS_IN i) {
+        VS_OUT o;
+        o.pos = float4(i.pos, 0, 1);
+        o.uv = i.uv;
+        return o;
+    }
+)";
+
+// 调光调色像素着色器: HDR/亮度对比度/HSL/色阶/色彩平衡/锐化/噪点/暗角
+// 所有操作按顺序应用，单pass完成 (模糊除外)
+static const char* kAdjustPSSrc = R"(
+    cbuffer AdjustCB : register(b0) {
+        float4 p0;  // hdrExposure, hdrHighlight, hdrShadow, bcBrightness
+        float4 p1;  // bcContrast, hslHue, hslSaturation, hslLightness
+        float4 p2;  // levelsBlack, levelsWhite, levelsGamma, cbTemp
+        float4 p3;  // cbTint, sharpenAmount, noiseAmount, vignetteAmount
+        float4 p4;  // vignetteSize, imgW, imgH, pad0
+    };
+    Texture2D srcTex : register(t0);
+    SamplerState srcSamp : register(s0);
+
+    struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+
+    // RGB <-> HSV (HSL)
+    float3 rgb2hsl(float3 c) {
+        float maxc = max(c.r, max(c.g, c.b));
+        float minc = min(c.r, min(c.g, c.b));
+        float l = (maxc + minc) * 0.5;
+        float d = maxc - minc;
+        float h = 0, s = 0;
+        if (d > 1e-6) {
+            if (maxc == c.r) h = fmod((c.g - c.b) / d, 6.0);
+            else if (maxc == c.g) h = (c.b - c.r) / d + 2.0;
+            else h = (c.r - c.g) / d + 4.0;
+            h /= 6.0;
+            s = (l < 0.5) ? d / (maxc + minc) : d / (2.0 - maxc - minc);
+        }
+        return float3(h, s, l);
+    }
+    float hue2rgb(float p, float q, float t) {
+        if (t < 0) t += 1;
+        if (t > 1) t -= 1;
+        if (t < 1.0/6.0) return p + (q - p) * 6.0 * t;
+        if (t < 1.0/2.0) return q;
+        if (t < 2.0/3.0) return p + (q - p) * (2.0/3.0 - t) * 6.0;
+        return p;
+    }
+    float3 hsl2rgb(float h, float s, float l) {
+        if (s < 1e-6) return float3(l, l, l);
+        float q = (l < 0.5) ? l * (1.0 + s) : l + s - l * s;
+        float p = 2.0 * l - q;
+        float r = hue2rgb(p, q, h + 1.0/3.0);
+        float g = hue2rgb(p, q, h);
+        float b = hue2rgb(p, q, h - 1.0/3.0);
+        return float3(r, g, b);
+    }
+
+    // 简单hash噪声
+    float hash(float2 p) {
+        return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+    }
+
+    float4 main(PS_IN i) : SV_Target {
+        float4 col = srcTex.Sample(srcSamp, i.uv);
+        float a = col.a;
+
+        float exposure = p0.x;
+        float highlight = p0.y;
+        float shadow = p0.z;
+        float brightness = p0.w;
+        float contrast = p1.x;
+        float hueShift = p1.y;
+        float sat = p1.z;
+        float lightness = p1.w;
+        float levelsBlack = p2.x;
+        float levelsWhite = p2.y;
+        float levelsGamma = p2.z;
+        float cbTemp = p2.w;
+        float cbTint = p3.x;
+        float sharpenAmt = p3.y;
+        float noiseAmt = p3.z;
+        float vignetteAmt = p3.w;
+        float vignetteSize = p4.x;
+        float imgW = p4.y;
+        float imgH = p4.z;
+
+        float3 rgb = col.rgb;
+
+        // 1. HDR 曝光
+        if (exposure != 0.0) {
+            rgb *= pow(2.0, exposure);
+        }
+        // HDR 高光恢复
+        if (highlight > 0.0) {
+            float hlAmt = highlight / 100.0;
+            [unroll] for (int c = 0; c < 3; c++) {
+                float lum = rgb[c];
+                if (lum > 0.5) {
+                    float f = 1.0 - hlAmt * (lum - 0.5) * 1.5;
+                    rgb[c] *= clamp(f, 0.3, 1.0);
+                }
+            }
+        }
+        // HDR 阴影恢复
+        if (shadow > 0.0) {
+            float shAmt = shadow / 100.0;
+            [unroll] for (int c = 0; c < 3; c++) {
+                float lum = rgb[c];
+                if (lum < 0.5) {
+                    float f = 1.0 + shAmt * (0.5 - lum) * 1.5;
+                    rgb[c] *= clamp(f, 1.0, 3.0);
+                }
+            }
+        }
+
+        // 2. 亮度/对比度
+        if (brightness != 0.0) {
+            rgb += brightness / 100.0;
+        }
+        if (contrast != 0.0) {
+            float cf = (contrast + 100.0) / 100.0;
+            rgb = (rgb - 0.5) * cf + 0.5;
+        }
+
+        // 3. HSL (色相/饱和度/明度)
+        if (hueShift != 0.0 || sat != 0.0 || lightness != 0.0) {
+            float3 hsl = rgb2hsl(rgb);
+            hsl.x = fmod(hsl.x + hueShift / 360.0 + 1.0, 1.0);
+            hsl.y = clamp(hsl.y + sat / 100.0, 0.0, 1.0);
+            hsl.z = clamp(hsl.z + lightness / 100.0, 0.0, 1.0);
+            rgb = hsl2rgb(hsl.x, hsl.y, hsl.z);
+        }
+
+        // 4. 色阶
+        float lRange = levelsWhite - levelsBlack;
+        if (lRange > 1.0) {
+            float ig = 1.0 / max(levelsGamma, 0.01);
+            [unroll] for (int c2 = 0; c2 < 3; c2++) {
+                float v = (rgb[c2] * 255.0 - levelsBlack) / lRange;
+                v = clamp(v, 0.0, 1.0);
+                v = pow(v, ig);
+                rgb[c2] = v;
+            }
+        }
+
+        // 5. 色彩平衡
+        if (cbTemp != 0.0) {
+            rgb.r = clamp(rgb.r + cbTemp / 255.0, 0.0, 1.0);
+            rgb.b = clamp(rgb.b - cbTemp / 255.0, 0.0, 1.0);
+        }
+        if (cbTint != 0.0) {
+            rgb.g = clamp(rgb.g + cbTint / 255.0, 0.0, 1.0);
+        }
+
+        // 6. 锐化 (unsharp mask: 增强原始图像高频信息, 叠加到调整后结果)
+        // CPU内核 {-amt,1+4*amt,-amt} 等价于: center + 4*amt*(center - avg4邻居)
+        if (sharpenAmt > 0.001) {
+            float2 px = float2(1.0 / imgW, 1.0 / imgH);
+            float3 origCenter = srcTex.Sample(srcSamp, i.uv).rgb;
+            float3 origBlur = (srcTex.Sample(srcSamp, i.uv + float2(px.x, 0)).rgb +
+                              srcTex.Sample(srcSamp, i.uv - float2(px.x, 0)).rgb +
+                              srcTex.Sample(srcSamp, i.uv + float2(0, px.y)).rgb +
+                              srcTex.Sample(srcSamp, i.uv - float2(0, px.y)).rgb) * 0.25;
+            float3 highFreq = origCenter - origBlur;
+            rgb += highFreq * sharpenAmt * 4.0;
+        }
+
+        // 7. 噪点
+        if (noiseAmt > 0.001) {
+            float n = (hash(i.pos.xy) - 0.5) * 2.0 * noiseAmt;
+            rgb += n;
+        }
+
+        // 8. 暗角 (匹配CPU: dist归一化到角点=1.0)
+        if (vignetteAmt > 0.001) {
+            float2 d = i.uv - 0.5;
+            // 归一化到角点距离=1: maxDiag_uv = length(float2(0.5, 0.5)) = 0.7071
+            float maxDiag = length(float2(0.5, 0.5));
+            float dist = length(d) / maxDiag; // 0=center, 1=corner
+            float v = clamp(1.0 - dist * vignetteAmt / (vignetteSize * 10.0 + 0.01), 0.0, 1.0);
+            rgb *= v;
+        }
+
+        rgb = clamp(rgb, 0.0, 1.0);
+        return float4(rgb, a);
+    }
+)";
+
+// Separable高斯模糊像素着色器
+// direction: 0=水平, 1=垂直; radius通过cbuffer传入
+static const char* kBlurPSSrc = R"(
+    cbuffer BlurCB : register(b0) {
+        float4 blurParams; // radius, direction, texW, texH
+    };
+    Texture2D srcTex : register(t0);
+    SamplerState srcSamp : register(s0);
+    struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+
+    float4 main(PS_IN i) : SV_Target {
+        float radius = blurParams.x;
+        int dir = (int)blurParams.y;
+        float texW = blurParams.z;
+        float texH = blurParams.w;
+
+        float sigma = max(radius * 0.5, 0.5);
+        int r = (int)ceil(radius);
+        float2 px = (dir == 0) ? float2(1.0 / texW, 0) : float2(0, 1.0 / texH);
+
+        float weight0 = exp(0);
+        float wsum = weight0;
+        float4 col = srcTex.Sample(srcSamp, i.uv) * weight0;
+
+        [loop] for (int k = 1; k <= 16; k++) {
+            if (k > r) break;
+            float w = exp(-(float)(k * k) / (2.0 * sigma * sigma));
+            wsum += 2.0 * w;
+            col += srcTex.Sample(srcSamp, i.uv + px * k) * w;
+            col += srcTex.Sample(srcSamp, i.uv - px * k) * w;
+        }
+        return col / wsum;
+    }
+)";
+
 class DX11Backend : public Backend {
 public:
     bool init(void*, const BackendConfig& cfg) override {
@@ -214,6 +445,11 @@ public:
         SAFE_RELEASE(m_brushRS); SAFE_RELEASE(m_brushRSNoScissor);
         for (auto& [id, rtv] : g_brushRTVs) { SAFE_RELEASE(rtv); }
         g_brushRTVs.clear();
+        // GPU调光调色资源
+        SAFE_RELEASE(m_adjustVS); SAFE_RELEASE(m_adjustPS); SAFE_RELEASE(m_blurPS);
+        SAFE_RELEASE(m_adjustCB); SAFE_RELEASE(m_blurCB);
+        SAFE_RELEASE(m_fullscreenVB); SAFE_RELEASE(m_adjustIL);
+        SAFE_RELEASE(m_adjustBlend);
     }
     void resize(int w, int h) override { dx11Resize(w, h); }
     void beginFrame() override { dx11BeginFrame(); }
@@ -818,6 +1054,133 @@ public:
         staging->Release();
     }
 
+    // ---- GPU 调光调色/滤镜 ----
+    void copyTexture(TexHandle dstTex, TexHandle srcTex) override {
+        auto dit = g_dx11Textures.find(dstTex);
+        auto sit = g_dx11Textures.find(srcTex);
+        if (dit == g_dx11Textures.end() || sit == g_dx11Textures.end()) return;
+        if (!dit->second.tex || !sit->second.tex) return;
+        if (dit->second.w != sit->second.w || dit->second.h != sit->second.h) return;
+        g_dx11.context->CopyResource(dit->second.tex, sit->second.tex);
+    }
+
+    void applyAdjustments(TexHandle srcTex, TexHandle dstTex,
+                          int w, int h, const AdjustParams& params) override {
+        if (!m_adjustPS) compileAdjustShaders();
+        if (!m_adjustPS || !m_adjustVS) return;
+
+        auto sit = g_dx11Textures.find(srcTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return;
+        auto dit = g_dx11Textures.find(dstTex);
+        if (dit == g_dx11Textures.end() || !dit->second.tex) return;
+
+        ID3D11RenderTargetView* rtv = getOrCreateRTV(dstTex);
+        if (!rtv) return;
+
+        auto* ctx = g_dx11.context;
+
+        // 更新constant buffer
+        struct AdjCB {
+            float p0[4], p1[4], p2[4], p3[4], p4[4];
+        };
+        AdjCB cbData = {};
+        cbData.p0[0]=params.hdrExposure; cbData.p0[1]=params.hdrHighlight; cbData.p0[2]=params.hdrShadow; cbData.p0[3]=params.bcBrightness;
+        cbData.p1[0]=params.bcContrast; cbData.p1[1]=params.hslHue; cbData.p1[2]=params.hslSaturation; cbData.p1[3]=params.hslLightness;
+        cbData.p2[0]=params.levelsBlack; cbData.p2[1]=params.levelsWhite; cbData.p2[2]=params.levelsGamma; cbData.p2[3]=params.cbTemp;
+        cbData.p3[0]=params.cbTint; cbData.p3[1]=params.sharpenAmount; cbData.p3[2]=params.noiseAmount; cbData.p3[3]=params.vignetteAmount;
+        cbData.p4[0]=params.vignetteSize; cbData.p4[1]=(float)w; cbData.p4[2]=(float)h; cbData.p4[3]=0.f;
+
+        if (!m_adjustCB) {
+            D3D11_BUFFER_DESC cbd = {};
+            cbd.Usage = D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            cbd.ByteWidth = sizeof(AdjCB);
+            cbd.ByteWidth = (cbd.ByteWidth + 15) & ~15;
+            g_dx11.device->CreateBuffer(&cbd, nullptr, &m_adjustCB);
+        }
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(ctx->Map(m_adjustCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, &cbData, sizeof(cbData));
+            ctx->Unmap(m_adjustCB, 0);
+        }
+
+        // 设置RT
+        ID3D11RenderTargetView* prevRTV = nullptr;
+        ID3D11DepthStencilView* prevDSV = nullptr;
+        ctx->OMGetRenderTargets(1, &prevRTV, &prevDSV);
+        UINT numVp = 1;
+        D3D11_VIEWPORT prevVP;
+        ctx->RSGetViewports(&numVp, &prevVP);
+
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        D3D11_VIEWPORT vp = {};
+        vp.Width = (float)w; vp.Height = (float)h; vp.MaxDepth = 1.f;
+        ctx->RSSetViewports(1, &vp);
+
+        drawFullscreenQuad(m_adjustVS, m_adjustPS, m_adjustIL, m_fullscreenVB,
+                           m_adjustCB, sizeof(AdjCB), sit->second.srv);
+
+        // 恢复
+        ctx->OMSetRenderTargets(1, &prevRTV, prevDSV);
+        if (prevRTV) prevRTV->Release();
+        if (prevDSV) prevDSV->Release();
+        ctx->RSSetViewports(1, &prevVP);
+    }
+
+    void applyBlurPass(TexHandle srcTex, TexHandle dstTex,
+                       int w, int h, float radius, int direction) override {
+        if (!m_blurPS) compileAdjustShaders();
+        if (!m_blurPS || !m_adjustVS) return;
+
+        auto sit = g_dx11Textures.find(srcTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return;
+        ID3D11RenderTargetView* rtv = getOrCreateRTV(dstTex);
+        if (!rtv) return;
+
+        auto* ctx = g_dx11.context;
+
+        // 更新blur constant buffer
+        struct BlurCB { float radius, direction, texW, texH; };
+        BlurCB bcb = {radius, (float)direction, (float)w, (float)h};
+        if (!m_blurCB) {
+            D3D11_BUFFER_DESC cbd = {};
+            cbd.Usage = D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            cbd.ByteWidth = sizeof(BlurCB);
+            cbd.ByteWidth = (cbd.ByteWidth + 15) & ~15;
+            g_dx11.device->CreateBuffer(&cbd, nullptr, &m_blurCB);
+        }
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(ctx->Map(m_blurCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, &bcb, sizeof(bcb));
+            ctx->Unmap(m_blurCB, 0);
+        }
+
+        // 设置RT
+        ID3D11RenderTargetView* prevRTV = nullptr;
+        ID3D11DepthStencilView* prevDSV = nullptr;
+        ctx->OMGetRenderTargets(1, &prevRTV, &prevDSV);
+        UINT numVp = 1;
+        D3D11_VIEWPORT prevVP;
+        ctx->RSGetViewports(&numVp, &prevVP);
+
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        D3D11_VIEWPORT vp = {};
+        vp.Width = (float)w; vp.Height = (float)h; vp.MaxDepth = 1.f;
+        ctx->RSSetViewports(1, &vp);
+
+        drawFullscreenQuad(m_adjustVS, m_blurPS, m_adjustIL, m_fullscreenVB,
+                           m_blurCB, sizeof(BlurCB), sit->second.srv);
+
+        // 恢复
+        ctx->OMSetRenderTargets(1, &prevRTV, prevDSV);
+        if (prevRTV) prevRTV->Release();
+        if (prevDSV) prevDSV->Release();
+        ctx->RSSetViewports(1, &prevVP);
+    }
+
 private:
     struct MeshInfo { ID3D11Buffer* vb=nullptr; ID3D11Buffer* ib=nullptr; int indexCount=0,vertexCount=0; UINT stride=0; bool isDynamic=false; };
     BackendConfig m_cfg;
@@ -855,6 +1218,21 @@ private:
     bool m_hasSavedViewport = false;
     TexHandle m_paintTexId = 0;
     std::unordered_map<TexHandle, ID3D11RenderTargetView*> g_brushRTVs;
+
+    // GPU调光调色/模糊
+    ID3D11VertexShader* m_adjustVS = nullptr;
+    ID3D11PixelShader* m_adjustPS = nullptr;
+    ID3D11PixelShader* m_blurPS = nullptr;
+    ID3D11Buffer* m_adjustCB = nullptr;
+    ID3D11Buffer* m_blurCB = nullptr;
+    ID3D11Buffer* m_fullscreenVB = nullptr;
+    ID3D11InputLayout* m_adjustIL = nullptr;
+    ID3D11BlendState* m_adjustBlend = nullptr;
+    void compileAdjustShaders();
+    void drawFullscreenQuad(ID3D11VertexShader* vs, ID3D11PixelShader* ps,
+                            ID3D11InputLayout* il, ID3D11Buffer* vb,
+                            ID3D11Buffer* cb, int cbSize,
+                            ID3D11ShaderResourceView* srv);
 
     // Krita-style dab brush shaders
     void compileBrushShaders();
@@ -913,6 +1291,100 @@ void DX11Backend::compileBrushShaders() {
     }
     if (vsBlob) { g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_brushVS); vsBlob->Release(); }
     if (psBlob) { g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_brushPS); psBlob->Release(); }
+}
+
+void DX11Backend::compileAdjustShaders() {
+    ID3DBlob* vsBlob = nullptr, *psBlob = nullptr, *blurBlob = nullptr;
+    // 编译adjust VS
+    if (!dx11CompileShader(kAdjustVSSrc, "main", "vs_5_0", &vsBlob) || !vsBlob) {
+        dbgPrint("[DX11] adjust VS compilation failed!\n");
+        return;
+    }
+    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_adjustVS);
+    // input layout: float2 pos, float2 uv
+    D3D11_INPUT_ELEMENT_DESC lay[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    };
+    g_dx11.device->CreateInputLayout(lay, 2, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_adjustIL);
+    vsBlob->Release();
+
+    // 编译adjust PS
+    if (!dx11CompileShader(kAdjustPSSrc, "main", "ps_5_0", &psBlob) || !psBlob) {
+        dbgPrint("[DX11] adjust PS compilation failed!\n");
+        return;
+    }
+    g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_adjustPS);
+    psBlob->Release();
+
+    // 编译blur PS
+    if (!dx11CompileShader(kBlurPSSrc, "main", "ps_5_0", &blurBlob) || !blurBlob) {
+        dbgPrint("[DX11] blur PS compilation failed!\n");
+    } else {
+        g_dx11.device->CreatePixelShader(blurBlob->GetBufferPointer(), blurBlob->GetBufferSize(), nullptr, &m_blurPS);
+        blurBlob->Release();
+    }
+
+    // 创建全屏quad顶点缓冲: 4顶点 triangle strip, 2 triangles covering [-1,1]
+    // pos(xy), uv
+    float verts[] = {
+        -1.f, -1.f,  0.f, 1.f,
+         1.f, -1.f,  1.f, 1.f,
+        -1.f,  1.f,  0.f, 0.f,
+         1.f,  1.f,  1.f, 0.f,
+    };
+    D3D11_BUFFER_DESC vbd = {};
+    vbd.Usage = D3D11_USAGE_IMMUTABLE;
+    vbd.ByteWidth = sizeof(verts);
+    vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA vsd = {};
+    vsd.pSysMem = verts;
+    g_dx11.device->CreateBuffer(&vbd, &vsd, &m_fullscreenVB);
+
+    // 不透明blend state (替换模式: 直接写入)
+    D3D11_BLEND_DESC bd = {};
+    bd.RenderTarget[0].BlendEnable = FALSE;
+    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    g_dx11.device->CreateBlendState(&bd, &m_adjustBlend);
+}
+
+void DX11Backend::drawFullscreenQuad(ID3D11VertexShader* vs, ID3D11PixelShader* ps,
+                                      ID3D11InputLayout* il, ID3D11Buffer* vb,
+                                      ID3D11Buffer* cb, int cbSize,
+                                      ID3D11ShaderResourceView* srv) {
+    auto* ctx = g_dx11.context;
+
+    // 解绑PS SRV避免resource hazard
+    ID3D11ShaderResourceView* nullSRV[1] = { nullptr };
+
+    // 设置shader
+    ctx->VSSetShader(vs, nullptr, 0);
+    ctx->PSSetShader(ps, nullptr, 0);
+    ctx->VSSetConstantBuffers(0, 1, &cb);
+    ctx->PSSetConstantBuffers(0, 1, &cb);
+
+    // 设置顶点缓冲
+    UINT stride = 4 * sizeof(float);
+    UINT off = 0;
+    ctx->IASetInputLayout(il);
+    ctx->IASetVertexBuffers(0, 1, &vb, &stride, &off);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+
+    // 绑定src texture
+    ctx->PSSetShaderResources(0, 1, &srv);
+    ctx->PSSetSamplers(0, 1, &m_samplerState);
+
+    // 关闭depth, 关闭culling
+    if (m_rasterizerState) ctx->RSSetState(m_rasterizerState);
+    // 不透明blend
+    float blendFactor[4] = {0,0,0,0};
+    ctx->OMSetBlendState(m_adjustBlend, blendFactor, 0xFFFFFFFF);
+
+    // 绘制4顶点triangle strip
+    ctx->Draw(4, 0);
+
+    // 解绑SRV
+    ctx->PSSetShaderResources(0, 1, nullSRV);
 }
 
 Backend* createBackend() { return new DX11Backend(); }

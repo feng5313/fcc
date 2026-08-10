@@ -194,6 +194,41 @@ public:
                                int offsetX, int offsetY,
                                int subW, int subH) = 0;
 
+  // ---- GPU调光调色/滤镜 (全屏quad render-to-texture) ----
+  // GPU调整参数: 所有调光调色和滤镜参数打包为256字节constant buffer
+  // 操作: 从srcTex采样 → GPU shader处理 → 写入dstTex
+  // 模糊需要单独的applyBlurPass (separable gaussian, 两pass H+V)
+  struct AdjustParams {
+    // HDR
+    float hdrExposure, hdrHighlight, hdrShadow;     // 0-2
+    // 亮度/对比度
+    float bcBrightness, bcContrast;                 // 5-6 (-100~100)
+    // HSL
+    float hslHue, hslSaturation, hslLightness;      // 7-9
+    // 色阶
+    float levelsBlack, levelsWhite, levelsGamma;    // 10-12
+    // 色彩平衡
+    float cbTemp, cbTint;                           // 13-14
+    // 锐化
+    float sharpenAmount;                            // 15
+    // 噪点
+    float noiseAmount;                              // 16
+    // 暗角
+    float vignetteAmount, vignetteSize;             // 17-18
+    // 图像尺寸 (用于暗角计算)
+    float imgW, imgH;                               // 19-20
+    // padding to 256 bytes (16 floats * 4 = 64 bytes per row, need 4 rows)
+    float _pad[11];                                 // pad to 64*4=256
+  };
+  // 点调整: HDR/亮度对比度/HSL/色阶/色彩平衡/锐化/噪点/暗角 (无模糊)
+  virtual void applyAdjustments(TexHandle srcTex, TexHandle dstTex,
+                                int w, int h, const AdjustParams& params) = 0;
+  // Separable高斯模糊pass: direction=0=水平, 1=垂直
+  virtual void applyBlurPass(TexHandle srcTex, TexHandle dstTex,
+                             int w, int h, float radius, int direction) = 0;
+  // 从srcTex拷贝到dstTex (尺寸必须相同)
+  virtual void copyTexture(TexHandle dstTex, TexHandle srcTex) = 0;
+
   // ---- ImGui 集成 ----
   virtual void imguiNewFrame() = 0;
   virtual void imguiRenderDrawData() = 0;
