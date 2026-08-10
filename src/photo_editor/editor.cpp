@@ -1769,7 +1769,6 @@ static EditorAdjustData adjustDataFromJson(const json& j) {
 void editorSaveAdjustData() {
     auto& ctx = g_ctx;
     if (ctx.sourceImagePath.empty()) return;
-    if (ctx.adjustData.isDefault()) return; // 无调整不保存
 
     std::string jsonPath = getFccJsonPath(ctx.sourceImagePath);
     std::string fname = getFilename(ctx.sourceImagePath);
@@ -1799,7 +1798,14 @@ void editorSaveAdjustData() {
     if (!root.is_object()) root = json::object();
     if (!root.contains("images")) root["images"] = json::object();
 
-    root["images"][fname]["adjust"] = adjustDataToJson(ctx.adjustData);
+    if (ctx.adjustData.isDefault()) {
+        // 参数为默认值: 删除json中的adjust数据 (恢复按钮后清除之前保存的值)
+        if (root["images"].contains(fname) && root["images"][fname].contains("adjust")) {
+            root["images"][fname].erase("adjust");
+        }
+    } else {
+        root["images"][fname]["adjust"] = adjustDataToJson(ctx.adjustData);
+    }
 
 #ifdef _WIN32
     {
