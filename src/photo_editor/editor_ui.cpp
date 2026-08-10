@@ -3287,27 +3287,15 @@ void editorPreRenderAdjust(){
     auto&ctx=editorCtx();
     Layer*bg=ctx.layers.empty()?nullptr:ctx.layers[0].get();
     if(!bg||bg->w<=0||bg->h<=0) return;
-    if(!render::g_backend) return;
-
-    auto ensureGpuTex=[&](render::TexHandle& h, int w, int hgt)->render::TexHandle{
-        if(h==render::INVALID_TEX) h=render::g_backend->createStagingTexture(w,hgt);
-        return h;
-    };
 
     // 基线快照: 首次或图片切换时初始化
     if(s_adjBaseSnapshotPath != ctx.sourceImagePath || s_adjBaseSnapshot.size() != bg->pixels.size()) {
         s_adjBaseSnapshot = bg->pixels;
         s_adjBaseSnapshotPath = ctx.sourceImagePath;
         s_adjPrevInit = false;
-        if(s_adjBaseGpuTex != render::INVALID_TEX) { render::g_backend->destroyTexture(s_adjBaseGpuTex); s_adjBaseGpuTex=render::INVALID_TEX; }
-        if(s_adjTempTexA != render::INVALID_TEX) { render::g_backend->destroyTexture(s_adjTempTexA); s_adjTempTexA=render::INVALID_TEX; }
-        if(s_adjTempTexB != render::INVALID_TEX) { render::g_backend->destroyTexture(s_adjTempTexB); s_adjTempTexB=render::INVALID_TEX; }
-        s_adjBaseGpuTex = render::g_backend->createStagingTexture(bg->w, bg->h);
-        render::g_backend->updateTextureData(s_adjBaseGpuTex, s_adjBaseSnapshot.data(), bg->w, bg->h);
-        if(!bg->texHandle) bg->uploadTexture();
     }
 
-    if(s_adjBaseSnapshot.empty() || s_adjBaseGpuTex==render::INVALID_TEX) return;
+    if(s_adjBaseSnapshot.empty()) return;
 
     // 检测参数是否变化
     bool changed = !s_adjPrevInit;
@@ -3324,36 +3312,34 @@ void editorPreRenderAdjust(){
     }
     if(!changed) return;
 
+    // CPU调色路径 (与看图模式editorApplyAdjustToPixels完全一致)
+    // 从基线快照恢复原始像素, 然后应用所有调整
     auto& a = ctx.adjustData;
-    int w=bg->w, h=bg->h;
-    render::TexHandle bgTex = bg->texHandle;
-    if(!bgTex) { bg->uploadTexture(); bgTex=bg->texHandle; }
-    if(!bgTex) return;
+    bg->pixels = s_adjBaseSnapshot; // 恢复原始像素
+    Selection* sp = nullptr;
 
-    render::Backend::AdjustParams ap = {};
-    ap.hdrExposure = a.hdr_exposure; ap.hdrHighlight = a.hdr_highlight; ap.hdrShadow = a.hdr_shadow;
-    ap.bcBrightness = a.bc_brightness; ap.bcContrast = a.bc_contrast;
-    ap.hslHue = a.hsl_hue; ap.hslSaturation = a.hsl_saturation; ap.hslLightness = a.hsl_lightness;
-    ap.levelsBlack = (float)a.levels_black; ap.levelsWhite = (float)a.levels_white; ap.levelsGamma = a.levels_gamma;
-    ap.cbTemp = a.cb_temp; ap.cbTint = a.cb_tint;
-    ap.sharpenAmount = a.sharpen_amount; ap.noiseAmount = a.noise_amount;
-    ap.vignetteAmount = a.vignette_amount; ap.vignetteSize = a.vignette_size;
-    ap.imgW = (float)w; ap.imgH = (float)h;
+    if (a.hdr_exposure != 0 || a.hdr_highlight != 0 || a.hdr_shadow != 0)
+        adjustHDR(bg, a.hdr_exposure, a.hdr_highlight, a.hdr_shadow, sp);
+    if (a.bc_brightness != 0 || a.bc_contrast != 0)
+        adjustBrightnessContrast(bg, a.bc_brightness, a.bc_contrast, sp);
+    if (a.hsl_hue != 0 || a.hsl_saturation != 0 || a.hsl_lightness != 0)
+        adjustHSL(bg, a.hsl_hue, a.hsl_saturation, a.hsl_lightness, sp);
+    if (a.levels_black != 0 || a.levels_white != 255 || a.levels_gamma != 1.0f)
+        adjustLevels(bg, a.levels_black, a.levels_white, a.levels_gamma, sp);
+    if (a.cb_temp != 0 || a.cb_tint != 0)
+        adjustColorBalance(bg, a.cb_temp, a.cb_tint, sp);
+    if (a.blur_radius > 0.5f)
+        gaussianBlur(bg, a.blur_radius, sp);
+    if (a.sharpen_amount > 0.001f)
+        sharpen(bg, a.sharpen_amount, sp);
+    if (a.noise_amount > 0.001f)
+        addNoise(bg, a.noise_amount, sp);
+    if (a.vignette_amount > 0.001f)
+        vignette(bg, a.vignette_amount, a.vignette_size, sp);
 
-    if(a.blur_radius > 0.5f) {
-        ensureGpuTex(s_adjTempTexA, w, h);
-        ensureGpuTex(s_adjTempTexB, w, h);
-        render::g_backend->applyBlurPass(s_adjBaseGpuTex, s_adjTempTexA, w, h, a.blur_radius, 0);
-        render::g_backend->applyBlurPass(s_adjTempTexA, s_adjTempTexB, w, h, a.blur_radius, 1);
-        render::g_backend->applyAdjustments(s_adjTempTexB, bgTex, w, h, ap);
-    } else if(a.isDefault()) {
-        render::g_backend->copyTexture(bgTex, s_adjBaseGpuTex);
-    } else {
-        render::g_backend->applyAdjustments(s_adjBaseGpuTex, bgTex, w, h, ap);
-    }
-
-    render::g_backend->readbackTexture(bgTex, bg->pixels.data(), 0, 0, w, h);
-    bg->texDirty = false;
+    // 标记纹理需要重新上传 (renderEditorLayers会检测texDirty)
+    bg->texDirty = true;
+    bg->invalidateDirtyRect(); // 全量上传
     ctx.markDirty();
     ctx.adjustData.hasData = !ctx.adjustData.isDefault();
     s_adjPrevAdjust = ctx.adjustData;
