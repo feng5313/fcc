@@ -10,6 +10,8 @@ void notifyLayersChanged();
 void editorResetInteractionState();
 // 清理编辑器UI层GPU资源 (exitEditor时调用)
 void cleanupEditorUIResources();
+// GPU调色后同步bg->pixels (在compositeLayers/save前调用)
+void editorSyncGpuPixels();
 // 旧接口兼容 (保留但不管理ImGui帧)
 void updateEditor();
 bool editorFrameBuilt();

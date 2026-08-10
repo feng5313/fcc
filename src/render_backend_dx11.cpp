@@ -152,17 +152,18 @@ static const char* kBrushPSSrc = R"(
             float m = max(nx, ny) * r;
             alpha = smoothFade(m, innerR, r);
         } else if (shape == 2) {
-            // 喷枪: 颗粒状喷洒, 每个dab有不同的随机颗粒模式
-            // random基于dab中心位置+像素偏移 → 每个dab颗粒不同
-            // RGB=REPLACE+Alpha=ADD blend下, 颗粒逐渐累积, 形成中间密外侧稀
+            // 喷枪: 颗粒状喷洒 — 每个dab随机选择约45%的像素喷出低alpha
+            // 用SV_POSITION(像素坐标)做hash, 配合dab间距(0.25r)让每个dab中心不同
             float sigma = r * 0.4;
             float nd = pixelDist / sigma;
             float gauss = exp(-0.5 * nd * nd);
             float density = gauss * 0.45;
-            // dab中心 = 像素坐标 - 偏移, 用dab中心+偏移做hash
-            float2 dabCenter = i.pos.xy - float2(pdx, pdy);
-            float rnd = frac(sin(dot(float2(pdx*3.7 + dabCenter.x*0.1, pdy*1.3 + dabCenter.y*0.07),
-                             float2(12.9898, 78.233))) * 43758.5453);
+            // 用整数像素坐标做hash (每个像素的hash不同)
+            int ix = (int)i.pos.x;
+            int iy = (int)i.pos.y;
+            uint h = (uint(ix) * 374761393u + uint(iy) * 668265263u);
+            h = (h ^ (h >> 13)) * 1274126177u;
+            float rnd = float(h & 0xFFFF) / 65535.0;
             if (rnd > density) discard;
             alpha = 0.12;
         } else if (shape == 3) {

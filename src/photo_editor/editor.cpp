@@ -326,6 +326,8 @@ std::unique_ptr<Layer> Layer::clone() const {
 // ============================================================================
 void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                      int canvasW, int canvasH, uint8_t* outRGBA) {
+    // GPU调色后bg->pixels可能不同步, 先回读同步
+    editorSyncGpuPixels();
     std::memset(outRGBA, 0, (size_t)canvasW * canvasH * 4);
     // 从下到上合成: 遇到mask层时, 只擦除当前已合成的内容(即mask下方所有层)
     // mask上方的图层不受mask影响 — 正确的Photoshop clip mask行为
