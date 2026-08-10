@@ -783,9 +783,9 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
             {stickEnd.x-spx*bw2*0.5f,stickEnd.y-spy*bw2*0.5f},
             {stickEnd.x+spx*bw2*0.5f,stickEnd.y+spy*bw2*0.5f},col);
         // 4条短线闪光 (从starC向4方向辐射, 完全分开不连接)
-        float fl=s*0.30f;  // 线长度
-        float fw=s*0.08f;  // 线宽
-        float gap2=s*0.08f; // 中心间隙(确保4条线分开)
+        float fl=s*0.28f;  // 线长度
+        float fw=s*0.07f;  // 线宽
+        float gap2=s*0.13f; // 中心间隙 ≥3px(按钮尺寸24px时=3.1px), 确保4条线分开
         // 右
         dl->AddRectFilled({starC.x+gap2,starC.y-fw*0.5f},{starC.x+gap2+fl,starC.y+fw*0.5f},col);
         // 下
@@ -1022,26 +1022,26 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx-a*0.35f,cy+a*0.4f},{cx+a*0.35f,cy+a*0.4f},col,s*0.05f);
         dl->AddLine({cx-a*0.35f,cy+a*0.6f},{cx+a*0.35f,cy+a*0.6f},col,s*0.05f);
         break;}
-    case EDI_Curve:{ // 线框工具: 曲线框 — 不对称纯贝塞尔曲线封闭框, 边有凸有凹, 非圆非椭圆
-        float s2=s*0.88f, tk2=s*0.085f;
-        float u=s2*0.42f;
+    case EDI_Curve:{ // 线框工具: 曲线框 — 不对称纯贝塞尔曲线封闭框, 边有凸有凹, 非圆非椭圆, 充满按钮
+        float s2=s*1.0f, tk2=s*0.09f;
+        float u=s2*0.48f; // 放大: 控制点范围接近按钮边界
         // 6个不对称控制点 — 不用4角方形思维, 用不规则多点构成有机曲线框
         ImVec2 pts[6]={
-            {cx-u*0.90f, cy-u*0.60f}, // 左中上
-            {cx-u*0.15f, cy-u*1.00f}, // 上中偏左
-            {cx+u*0.95f, cy-u*0.30f}, // 右上
-            {cx+u*0.70f, cy+u*0.95f}, // 右下偏中
-            {cx-u*0.25f, cy+u*0.85f}, // 下中偏左
-            {cx-u*0.98f, cy+u*0.25f}, // 左中
+            {cx-u*0.95f, cy-u*0.55f}, // 左中上
+            {cx-u*0.15f, cy-u*0.98f}, // 上中偏左
+            {cx+u*0.95f, cy-u*0.35f}, // 右上
+            {cx+u*0.75f, cy+u*0.92f}, // 右下偏中
+            {cx-u*0.25f, cy+u*0.88f}, // 下中偏左
+            {cx-u*0.98f, cy+u*0.22f}, // 左中
         };
         // 贝塞尔控制点偏移 (每条边弯曲方向/幅度各异)
         ImVec2 ctrls[6]={
-            {cx-u*0.70f, cy-u*1.05f}, // 边0控制点: 向外凸(左上方向)
-            {cx+u*0.50f, cy-u*0.95f}, // 边1控制点: 向上偏右
-            {cx+u*1.10f, cy+u*0.40f}, // 边2控制点: 向右凸
-            {cx+u*0.35f, cy+u*1.15f}, // 边3控制点: 向下偏右
-            {cx-u*0.70f, cy+u*0.60f}, // 边4控制点: 向左下凹
-            {cx-u*0.55f, cy-u*0.35f}, // 边5控制点: 向左上凹
+            {cx-u*0.75f, cy-u*1.02f}, // 边0控制点: 向外凸(左上方向)
+            {cx+u*0.55f, cy-u*0.95f}, // 边1控制点: 向上偏右
+            {cx+u*1.08f, cy+u*0.40f}, // 边2控制点: 向右凸
+            {cx+u*0.35f, cy+u*1.10f}, // 边3控制点: 向下偏右
+            {cx-u*0.72f, cy+u*0.62f}, // 边4控制点: 向左下凹
+            {cx-u*0.55f, cy-u*0.38f}, // 边5控制点: 向左上凹
         };
         dl->PathClear();
         dl->PathLineTo(pts[0]);
