@@ -2379,45 +2379,86 @@ static void handleCanvasInteraction(){
 
     // 滚轮缩放: 编辑器激活时
     float wheel=ImGui::GetIO().MouseWheel;
+    if(std::abs(wheel)>0.01f){
+        // DEBUG: 记录每次滚轮事件
+        {
+            FILE* dbg=fopen("D:/work/fcc/.peng/editor/wheel_zoom_debug.log","a");
+            if(dbg){
+                fprintf(dbg,"[wheel] wheel=%.2f onImage=%d tool=%d mx=%.1f my=%.1f\n",
+                    wheel,(int)onImage,(int)ctx.currentTool,mx,my);
+                fclose(dbg);
+            }
+        }
+    }
     if(onImage&&std::abs(wheel)>0.01f){
         if(ctx.currentTool==Tool::Move){
             // Move工具: 滚轮缩放选中图层, 以鼠标位置为缩放中心
-            // 步进 = s_layerScaleSpeed像素; Shift=1像素
             int stepPx=ImGui::GetIO().KeyShift?1:(int)s_layerScaleSpeed;
             bool ctrl=ImGui::GetIO().KeyCtrl;
             Layer* al=ctx.activeLayer();
             if(al){
-                float refSize=(float)std::max(al->w,al->h);
-                if(refSize<1.f)refSize=1.f;
-                float stepScale=(float)stepPx/refSize;
-                float factor=wheel>0?(1.f+stepScale):(1.f/(1.f+stepScale));
-                // 渲染矩阵推导: 图层以中心为缩放原点
-                // 图层像素piX的画布坐标 = offsetX + (piX - w/2 + 0.5) * scaleX
-                // 即 offsetX = 图层中心在画布中的位置
-                // 缩放前后鼠标位置对应的图层像素不变:
-                //   newOffset = mouseCanvas * (1-factor) + oldOffset * factor
                 float mouseCXL, mouseCYL;
                 screenToCanvas(mx, my, mouseCXL, mouseCYL);
-                al->offsetX = mouseCXL*(1.f-factor) + al->offsetX*factor;
-                al->offsetY = mouseCYL*(1.f-factor) + al->offsetY*factor;
-                al->scaleX *= factor;
-                al->scaleY *= factor;
-                al->scaleX = std::max(al->scaleX, 0.01f);
-                al->scaleY = std::max(al->scaleY, 0.01f);
-                // Ctrl: 同时缩放所有可见线框(curve)图层
-                if(ctrl){
-                    for(auto&lyr:ctx.layers){
-                        if(lyr&&lyr.get()!=al&&lyr->isCurveLayer&&lyr->visible){
-                            float rs=(float)std::max(lyr->w,lyr->h);
-                            if(rs<1.f)rs=1.f;
-                            float ss=(float)stepPx/rs;
-                            float f2=wheel>0?(1.f+ss):(1.f/(1.f+ss));
-                            lyr->offsetX = mouseCXL*(1.f-f2) + lyr->offsetX*f2;
-                            lyr->offsetY = mouseCYL*(1.f-f2) + lyr->offsetY*f2;
-                            lyr->scaleX*=f2;
-                            lyr->scaleY*=f2;
-                            lyr->scaleX=std::max(lyr->scaleX,0.01f);
-                            lyr->scaleY=std::max(lyr->scaleY,0.01f);
+                // 缩放曲线锚点(归一化坐标)或图层scale
+                if(al->isCurveLayer){
+                    // curve图层: 缩放曲线锚点坐标(归一化0~1), 以鼠标位置为缩放中心
+                    // 锚点像素坐标 = norm * canvasW/H
+                    // newPixel = mouseCanvas + (oldPixel - mouseCanvas) * factor
+                    float refSize=(float)std::max(ctx.canvasW,ctx.canvasH);
+                    if(refSize<1.f)refSize=1.f;
+                    float stepScale=(float)stepPx/refSize;
+                    float factor=wheel>0?(1.f+stepScale):(1.f/(1.f+stepScale));
+                    float mxN=mouseCXL/ctx.canvasW, myN=mouseCYL/ctx.canvasH; // 鼠标归一化坐标
+                    // 缩放所有锚点
+                    for(auto&curvePts:al->curveAnchors){
+                        for(auto&pt:curvePts){
+                            pt.x = mxN + (pt.x - mxN) * factor;
+                            pt.y = myN + (pt.y - myN) * factor;
+                        }
+                    }
+                    s_curveMaskDirty=true;
+                    // Ctrl: 同时缩放所有可见curve图层
+                    if(ctrl){
+                        for(auto&lyr:ctx.layers){
+                            if(lyr&&lyr.get()!=al&&lyr->isCurveLayer&&lyr->visible){
+                                for(auto&curvePts:lyr->curveAnchors){
+                                    for(auto&pt:curvePts){
+                                        pt.x = mxN + (pt.x - mxN) * factor;
+                                        pt.y = myN + (pt.y - myN) * factor;
+                                    }
+                                }
+                                s_curveMaskDirty=true;
+                            }
+                        }
+                    }
+                } else {
+                    // 普通图层: 修改offset/scale
+                    float refSize=(float)std::max(al->w,al->h);
+                    if(refSize<1.f)refSize=1.f;
+                    float stepScale=(float)stepPx/refSize;
+                    float factor=wheel>0?(1.f+stepScale):(1.f/(1.f+stepScale));
+                    // 渲染矩阵推导: 图层以中心为缩放原点
+                    // 缩放前后鼠标位置对应的图层像素不变:
+                    //   newOffset = mouseCanvas * (1-factor) + oldOffset * factor
+                    al->offsetX = mouseCXL*(1.f-factor) + al->offsetX*factor;
+                    al->offsetY = mouseCYL*(1.f-factor) + al->offsetY*factor;
+                    al->scaleX *= factor;
+                    al->scaleY *= factor;
+                    al->scaleX = std::max(al->scaleX, 0.01f);
+                    al->scaleY = std::max(al->scaleY, 0.01f);
+                    // Ctrl: 同时缩放所有可见curve图层(锚点)
+                    if(ctrl){
+                        float mxN=mouseCXL/ctx.canvasW, myN=mouseCYL/ctx.canvasH;
+                        for(auto&lyr:ctx.layers){
+                            if(lyr&&lyr.get()!=al&&lyr->isCurveLayer&&lyr->visible){
+                                for(auto&curvePts:lyr->curveAnchors){
+                                    for(auto&pt:curvePts){
+                                        pt.x = mxN + (pt.x - mxN) * factor;
+                                        pt.y = myN + (pt.y - myN) * factor;
+                                    }
+                                }
+                                s_curveMaskDirty=true;
+                            }
                         }
                     }
                 }
@@ -2973,14 +3014,28 @@ static void handleCanvasInteraction(){
             if(!s_paint.painting){s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;}
             else{
                 float dx=cx-s_paint.lx,dy=cy-s_paint.ly;s_paint.lx=cx;s_paint.ly=cy;
-                // 移动选中图层
-                if(l){l->offsetX+=dx;l->offsetY+=dy;}
+                // 移动选中图层: curve图层移动锚点(归一化坐标), 普通图层移动offset
+                if(l){
+                    if(l->isCurveLayer){
+                        float dxN=dx/ctx.canvasW, dyN=dy/ctx.canvasH;
+                        for(auto&curvePts:l->curveAnchors){
+                            for(auto&pt:curvePts){pt.x+=dxN;pt.y+=dyN;}
+                        }
+                        s_curveMaskDirty=true;
+                    } else {
+                        l->offsetX+=dx;l->offsetY+=dy;
+                    }
+                }
                 // Ctrl按下时: 同时移动所有可见的线框(curve)图层
                 // 非Ctrl时: 仅移动选中图层
                 if(ctrl){
                     for(auto&lyr:ctx.layers){
                         if(lyr&&lyr.get()!=l&&lyr->isCurveLayer&&lyr->visible){
-                            lyr->offsetX+=dx;lyr->offsetY+=dy;
+                            float dxN=dx/ctx.canvasW, dyN=dy/ctx.canvasH;
+                            for(auto&curvePts:lyr->curveAnchors){
+                                for(auto&pt:curvePts){pt.x+=dxN;pt.y+=dyN;}
+                            }
+                            s_curveMaskDirty=true;
                         }
                     }
                 }
