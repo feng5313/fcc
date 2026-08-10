@@ -1682,14 +1682,13 @@ static void renderLeftPanel(){
         };
         int rmbIdx=0;
         for(int i=0;i<10;i++){if(s_rightClickTool==rmbEnums[i]){rmbIdx=i;break;}}
-        // 计算自适应宽度: 取最长的工具名宽度 + 下拉箭头预留
-        float maxLabelW=0.f;
-        for(int i=0;i<10;i++){
-            float w=ImGui::CalcTextSize(rmbTools[i]).x;
-            if(w>maxLabelW)maxLabelW=w;
-        }
-        float comboW=maxLabelW+ImGui::GetFrameHeight()+ImGui::GetStyle().ItemInnerSpacing.x*2;
-        comboW=std::min(comboW,ImGui::GetContentRegionAvail().x);
+        // 自适应宽度: 用剩余空间减去标签宽度, 不超出面板
+        float labelW=ImGui::CalcTextSize(_("右键")).x+ImGui::GetStyle().ItemSpacing.x;
+        float availW=ImGui::GetContentRegionAvail().x-labelW;
+        // 最长选项宽度 + 箭头
+        float maxItemW=0.f;
+        for(int i=0;i<10;i++){float w=ImGui::CalcTextSize(rmbTools[i]).x;if(w>maxItemW)maxItemW=w;}
+        float comboW=std::min(maxItemW+ImGui::GetFrameHeight(), availW);
         ImGui::SetNextItemWidth(comboW);
         if(ImGui::Combo(_("右键"),&rmbIdx,rmbTools,10)){
             s_rightClickTool=rmbEnums[rmbIdx];
