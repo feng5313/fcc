@@ -3414,7 +3414,7 @@ void editorPreRenderAdjust(){
     // 标记纹理需要重新上传 (renderEditorLayers会检测texDirty)
     bg->texDirty = true;
     bg->invalidateDirtyRect(); // 全量上传
-    ctx.markDirty();
+    ctx.compositeDirty = true; // 只标记合成脏, 不标记backupDirty(调色不算编辑变更)
     ctx.adjustData.hasData = !ctx.adjustData.isDefault();
     s_adjPrevAdjust = ctx.adjustData;
     s_adjPrevInit = true;

@@ -1169,6 +1169,7 @@ bool editorHasUnsavedChanges() {
 }
 
 bool requestExitEditor() {
+    dbgPrint("[editor] requestExitEditor: backupDirty=%d\n", (int)g_ctx.backupDirty);
     if (editorHasUnsavedChanges()) {
         // 有未保存变更: 弹出保存确认对话框
         s_showSaveDialog = true;
