@@ -2458,15 +2458,21 @@ static void handleCanvasInteraction(){
     if(s_rmbActive&&rDown){
         lDown=true;
     }
-    // 右键释放: 切回原工具, 映射为左键释放
+    // 右键释放: 映射为左键释放, 工具切回延迟到下一帧(避免影响当前帧的switch释放逻辑)
+    static bool s_rmbPendingRestore=false;
+    if(s_rmbPendingRestore){
+        s_rmbPendingRestore=false;
+        if(s_rmbPrevTool!=Tool::None&&ctx.currentTool!=s_rmbPrevTool){
+            ctx.currentTool=s_rmbPrevTool;
+            editorResetInteractionState();
+        }
+        s_rmbPrevTool=Tool::None;
+    }
     if(rRel&&s_rmbActive){
         s_rmbActive=false;
         lRel=true;
         s_dragActive=false;
-        if(s_rmbPrevTool!=Tool::None&&s_rightClickTool!=Tool::Curve&&ctx.currentTool!=s_rmbPrevTool){
-            ctx.currentTool=s_rmbPrevTool;
-            editorResetInteractionState();
-        }
+        s_rmbPendingRestore=true; // 下一帧切回原工具
     }
 
     ImDrawList*dl=ImGui::GetForegroundDrawList();
