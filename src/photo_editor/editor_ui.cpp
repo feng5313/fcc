@@ -141,6 +141,7 @@ static bool s_autoMergeDirty = false;
 // CPU计算dab位置(仅浮点运算), GPU渲染所有dab像素
 // 沿路径以spacing=radius*0.1间距放置dab, 保证笔迹完全连续
 static float s_remDist = 0.f; // 跨帧残留距离
+static float s_accumDabs = 0.f; // 喷枪/粉笔静止时基于时间的dab累积器
 
 // GPU选区纹理: 从EditorContext::selection上传到GPU, 供画笔shader裁剪
 static render::TexHandle s_selTex = render::INVALID_TEX;
@@ -216,13 +217,28 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     // 计算dab位置
     std::vector<float> dabX, dabY;
     if (segLen < 0.001f) {
-        // 所有形状: 鼠标静止时仅初始dab, 不重复绘制 (完全帧率独立)
-        if (s_remDist < -0.5f) {
-            // 已画过初始dab
+        if (isParticle) {
+            // 喷枪/粉笔: 静止时基于时间累积 (帧率独立)
+            // 目标: 每秒放置 sprayRate 个dab, deltaTime越大放越多
+            float dt = ImGui::GetIO().DeltaTime;
+            float sprayRate = 30.0f; // 每秒30个dab (约0.5秒填满一个区域)
+            s_accumDabs += dt * sprayRate;
+            int numDabs = (int)s_accumDabs;
+            s_accumDabs -= numDabs;
+            for (int i = 0; i < numDabs && i < 10; i++) { // 每帧最多10个dab防止极端情况
+                dabX.push_back(cx);
+                dabY.push_back(cy);
+            }
+            s_remDist = 0.f;
         } else {
-            dabX.push_back(cx);
-            dabY.push_back(cy);
-            s_remDist = -1.f;
+            // 其他形状: 静止时仅初始dab (帧率独立)
+            if (s_remDist < -0.5f) {
+                // 已画过初始dab
+            } else {
+                dabX.push_back(cx);
+                dabY.push_back(cy);
+                s_remDist = -1.f;
+            }
         }
     } else {
         // 沿路径放置dab, 考虑跨帧残留距离
@@ -2740,6 +2756,7 @@ static void handleCanvasInteraction(){
                 s_paint.gpuActive=true; s_paint.gpuLayer=el;
                 s_paint.gpuErase=eraser; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_remDist = 0.f;
+                s_accumDabs = 0.f;
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, cx, cy, cx, cy, radius, hardness, paintOpacity,
                                 eraser?ec:ctx.brush.color, eraser, 1.f, brushShape, selTex);
