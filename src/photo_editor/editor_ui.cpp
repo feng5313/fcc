@@ -2123,8 +2123,8 @@ static void renderRightPanel(){
         // 名称
         float textX=thumbBR.x+4;
         float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
-        wdl->AddText(nullptr,0,{textX,textY},IM_COL32(200,200,210,255),_("棋盘格背景"));
-        if(rowHover&&!visHover)ImGui::SetTooltip("%s",_("棋盘格背景"));
+        wdl->AddText(nullptr,0,{textX,textY},IM_COL32(200,200,210,255),_("背景"));
+        if(rowHover&&!visHover)ImGui::SetTooltip("%s",_("背景"));
         ImGui::Dummy(ImVec2(0,0));
     }
     ImGui::End();
@@ -2417,9 +2417,8 @@ static void handleCanvasInteraction(){
                 nL->curveAnchors.push_back(std::move(singleCurve));
             }
             ctx.activeLayerIdx=savedIdx;
-            // 尝试自动合并不重叠的curve图层
-            ctx.autoMergeNonOverlapping();
-            if(s_autoMergeOn){ ctx.mergeAllExceptBase(); }
+            // 曲线创建后: 不再调用mergeAllExceptBase (会触发CPU全像素合成导致卡死)
+            // 多个curve图层在GPU渲染时已正确处理, 无需合并
             // 新曲线创建后记录到统一历史
             pushHistorySnapshot();
             // 更新统计
@@ -2914,11 +2913,9 @@ static void handleCanvasInteraction(){
     // 鼠标释放处理 (面板外/图片区域内的正常释放)
     // 面板内释放已在函数开头处理(直接清除状态, 不提交快照)
     // 注意: Brush/Eraser的lRel已在switch内部处理(gpuPaintFinish+pushHistory)
-    // 此处仅处理autoMerge和清理gpu状态
+    // 自动合并已移除: mergeAllExceptBase会触发CPU全像素合成导致卡死
     if(lRel&&s_paint.gpuActive){
         s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
-        ctx.autoMergeNonOverlapping(); // 仅画笔/橡皮操作后自动合并不重叠图层
-        if(s_autoMergeOn){ ctx.mergeAllExceptBase(); syncOverlayFromCurveLayers(); }
     }
     if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Move||ctx.currentTool==Tool::None)){
         s_paint.painting=false;

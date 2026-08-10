@@ -792,7 +792,16 @@ void EditorContext::loadFromRGBA(const uint8_t* rgba, int w, int h, const std::s
     layers.clear();
     sourceImagePath = path;
     initCanvas(w, h);
-    auto bg = std::make_unique<Layer>(_("背景"), w, h);
+    // 图层名=文件名(无扩展名)
+    std::string layerName = _("背景");
+    if (!path.empty()) {
+        auto slash = path.find_last_of("\\/");
+        std::string fn = (slash != std::string::npos) ? path.substr(slash+1) : path;
+        auto dot = fn.find_last_of('.');
+        if (dot != std::string::npos) fn = fn.substr(0, dot);
+        if (!fn.empty()) layerName = fn;
+    }
+    auto bg = std::make_unique<Layer>(layerName, w, h);
     std::memcpy(bg->pixels.data(), rgba, (size_t)w*h*4);
     layers.push_back(std::move(bg));
     activeLayerIdx = 0;
