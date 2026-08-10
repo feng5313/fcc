@@ -115,98 +115,80 @@ static const char* kBrushPSSrc = R"(
     Texture2D selTex : register(t0);
     SamplerState selSamp : register(s0);
     struct PS_IN { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; };
+    // smoothstep helper (与CPU paintDot完全一致)
+    float smoothFade(float m, float innerR, float r) {
+        if (m <= innerR) return 1.0;
+        if (m >= r) return 0.0;
+        float invSoft = 1.0 / max(r - innerR, 0.1);
+        float t = (m - innerR) * invSoft;
+        return max(0.0, 1.0 - t * t * (3.0 - 2.0 * t));
+    }
+
     float4 main(PS_IN i) : SV_Target {
-        // corner范围[-1,1]
-        float dx = i.corner.x, dy = i.corner.y;
-        float dist = length(i.corner);
+        // corner是[-1,1]归一化quad坐标, quad物理尺寸 = 2*(r+1)像素
+        // 像素偏移(与CPU paintDot的dx,dy完全一致):
         float r = brushParams.x;          // brush radius in pixels
-        float hardness = brushParams.y;   // 0=very soft, 1=hard edge
-        float opacity = brushParams.z;    // max alpha for this dab
-        int shape = (int)brushPad.y;      // 0=Round,1=Square,2=Calligraphy,3=Chalk,4=Airbrush,5=Star,6=Texture,7=Flat
-        float pixelDist = dist * (r + 1.0);
+        float hardness = brushParams.y;
+        float opacity = brushParams.z;
+        int shape = (int)brushPad.y;
+        float pdx = i.corner.x * (r + 1.0);  // 像素偏移x
+        float pdy = i.corner.y * (r + 1.0);  // 像素偏移y
+        float pixelDist = sqrt(pdx*pdx + pdy*pdy);
         float innerR = r * hardness;
-        
-        // 基础圆形 alpha
+
+        // 每个shape完全独立计算alpha (精确匹配CPU brushShapeStrength)
         float alpha;
-        if (pixelDist <= innerR) {
-            alpha = 1.0;
-        } else if (pixelDist >= r) {
-            alpha = 0.0;
-        } else {
-            float t = (pixelDist - innerR) / max(r - innerR, 1e-6);
-            alpha = 1.0 - t * t * (3.0 - 2.0 * t); // smoothstep
-        }
-        
-        // 形状修饰
-        if (shape == 1) {
-            // 方形: max(|dx|,|dy|)
-            float m = max(abs(dx), abs(dy));
-            float pixelM = m * (r + 1.0);
-            if (pixelM >= r) { alpha = 0.0; }
-            else if (pixelM > innerR) {
-                float t = (pixelM - innerR) / max(r - innerR, 1e-6);
-                alpha = 1.0 - t * t * (3.0 - 2.0 * t);
-            }
+        if (shape == 0) {
+            // 圆形 (CPU default分支)
+            alpha = smoothFade(pixelDist, innerR, r);
+        } else if (shape == 1) {
+            // 方形 (CPU case 1): m=max(|dx|,|dy|), pixelM=m
+            float m = max(abs(pdx), abs(pdy));
+            alpha = smoothFade(m, innerR, r);
         } else if (shape == 2) {
-            // 斜条(Calligraphy): 45度窄矩形, 水平翻转
-            // 旋转坐标到矩形局部坐标系: 宽度方向=r*1.4(长轴), 高度方向=r*0.5(短轴)
-            float c45 = 0.70710678, s45 = 0.70710678;
-            // 水平翻转: x取负
-            float lx = -dx*c45 + dy*s45;  // 局部x (长轴方向)
-            float ly = dx*s45 + dy*c45;   // 局部y (短轴方向)
-            float halfW = 1.4, halfH = 0.5;
-            float nx = abs(lx) / halfW;   // 归一化到[0,1]
-            float ny = abs(ly) / halfH;
-            float m = max(nx, ny);         // 矩形: max(|nx|,|ny|)
-            float pixelM = m * (r + 1.0);
-            if (pixelM >= r) { alpha = 0.0; }
-            else if (pixelM > innerR) {
-                float t = (pixelM - innerR) / max(r - innerR, 1e-6);
-                alpha = 1.0 - t * t * (3.0 - 2.0 * t);
-            }
+            // 斜条 (CPU case 2): 45度旋转矩形, 长轴=r, 短轴=r*0.35
+            float c45 = 0.7071, s45 = 0.7071;
+            float lx = -pdx*c45 + pdy*s45;
+            float ly = pdx*s45 + pdy*c45;
+            float nx = abs(lx) / r;        // 归一化长轴
+            float ny = abs(ly) / (r*0.35); // 归一化短轴
+            float m = max(nx, ny) * r;
+            alpha = smoothFade(m, innerR, r);
         } else if (shape == 3) {
-            // 粉笔: 圆形 + 随机粗糙度 (稳定伪随机, 基于像素位置)
+            // 粉笔 (CPU case 3): 圆形alpha * 随机粗糙
+            float st = smoothFade(pixelDist, innerR, r);
             float seed = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453);
-            float noise = frac(sin(dot(i.pos.xy + 17.0, float2(12.9898, 78.233))) * 43758.5453);
-            alpha *= (0.5 + 0.5 * seed);
-            // 边缘锯齿
-            if (noise < 0.15 && pixelDist > innerR * 0.7) alpha *= 0.3;
+            alpha = st * (0.5 + 0.5 * seed);
         } else if (shape == 4) {
-            // 喷枪: 散点 spray, 中心密外围疏
-            float seed1 = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453);
-            float seed2 = frac(sin(dot(i.pos.xy + 31.0, float2(12.9898, 78.233))) * 43758.5453);
-            float sprayT = pixelDist / max(r, 1.0);
-            // 近中心: 高概率保留; 远中心: 低概率保留
-            float threshold = 1.0 - sprayT * sprayT * 0.8;
-            float keep = (seed1 < threshold) ? 1.0 : 0.0;
-            alpha *= keep * (0.3 + 0.7 * seed2);
+            // 喷枪 (CPU case 4): st^2 * random * 2
+            float st = smoothFade(pixelDist, innerR, r);
+            float rnd = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453);
+            alpha = st * st * rnd * 2.0;
         } else if (shape == 5) {
-            // 星形: r*(0.5+0.5*cos(5*ang))
-            float ang = atan2(dy, dx);
+            // 星形 (CPU case 5): 5瓣星
+            float ang = atan2(pdy, pdx);
             float starR = r * (0.5 + 0.5 * cos(ang * 5.0));
-            float pixelStarR = starR;
-            if (pixelDist > pixelStarR) {
-                alpha = 0.0;
-            } else if (pixelDist <= pixelStarR * 0.5) {
-                alpha = 1.0;
-            } else {
-                float t = (pixelDist - pixelStarR * 0.5) / max(pixelStarR * 0.5, 1e-6);
-                alpha = max(0.0, 1.0 - t);
-            }
+            if (pixelDist > starR) alpha = 0.0;
+            else if (pixelDist <= starR * 0.5) alpha = 1.0;
+            else alpha = max(0.0, 1.0 - (pixelDist - starR*0.5) / max(starR*0.5, 1e-6));
         } else if (shape == 6) {
-            // 纹理: 蜂窝六边形
-            float hx = dx * 0.5;
-            float hy = dy * 0.866;
-            float tx = hx - floor(hx + 0.5);
-            float ty = hy - floor(hy + 0.5);
-            float td = sqrt(tx*tx + ty*ty);
-            if (td < 0.3) alpha *= 0.3;
+            // 纹理 (CPU case 6): 蜂窝, st基础+蜂窝纹理
+            float st = smoothFade(pixelDist, innerR, r);
+            float hx = pdx * 0.5;
+            float hy = pdy * 0.866;
+            float tx = hx - floor(hx) - 0.5;
+            float ty = hy - floor(hy) - 0.5;
+            if (sqrt(tx*tx + ty*ty) < 0.3) alpha = st * 0.3;
+            else alpha = st;
         } else if (shape == 7) {
-            // 扁平: 水平矩形
-            float fy = abs(dy) / 0.5;
-            if (fy >= 1.0) alpha = 0.0;
+            // 扁平 (CPU case 7): 水平矩形, fy=dy/(r*0.5)
+            float fy = pdy / (r * 0.5);
+            if (fy*fy > 1.0) alpha = 0.0;
+            else alpha = smoothFade(pixelDist, innerR, r);
+        } else {
+            alpha = smoothFade(pixelDist, innerR, r);
         }
-        
+
         alpha *= opacity;
         // selection mask
         if (brushPad.x > 0.5) {

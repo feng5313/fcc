@@ -228,9 +228,10 @@ struct EditorContext {
     InputMode inputMode = InputMode::MouseTouch;
     Selection selection;
 
-    // 参数
-    struct { float size=20.f, hardness=0.8f, opacity=1.f, flow=1.f, spacing=0.25f; uint8_t color[4]={255,255,255,255}; bool smooth=true;
+    // 参数 (画笔/橡皮分离)
+    struct { float size=20.f, hardness=0.8f, opacity=1.f; uint8_t color[4]={255,255,255,255}; bool smooth=true;
              BrushShape shape=BrushShape::Round; } brush;
+    struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round; } eraser;
     struct { uint8_t c1[4]={255,255,255,255}, c2[4]={0,0,0,255}; int type=0; } gradient;
     struct { std::string text; float fontSize=32.f; uint8_t color[4]={0,0,0,255}; } textParams;
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;
@@ -320,7 +321,7 @@ void editorSaveAdjustData();
 void editorLoadAdjustData();
 
 // 预设画笔持久化到.fcc.json (全局, 非按图片隔离)
-struct BrushPreset { float sz,hd,op,fl; int sh; };
+struct BrushPreset { float sz,hd,op; int sh; };
 void editorSaveBrushPresets(const std::vector<BrushPreset>& presets);
 void editorLoadBrushPresets(std::vector<BrushPreset>& presets);
 // 看图模式: 从.fcc.json加载adjustData并应用到给定像素(用于renderer)

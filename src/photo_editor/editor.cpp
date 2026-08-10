@@ -1926,7 +1926,6 @@ void editorSaveBrushPresets(const std::vector<BrushPreset>& presets) {
         j["sz"] = p.sz;
         j["hd"] = p.hd;
         j["op"] = p.op;
-        j["fl"] = p.fl;
         j["sh"] = p.sh;
         arr.push_back(j);
     }
@@ -1955,7 +1954,6 @@ void editorLoadBrushPresets(std::vector<BrushPreset>& presets) {
         p.sz = j.contains("sz") ? j["sz"].get<float>() : 5.f;
         p.hd = j.contains("hd") ? j["hd"].get<float>() : 0.9f;
         p.op = j.contains("op") ? j["op"].get<float>() : 1.f;
-        p.fl = j.contains("fl") ? j["fl"].get<float>() : 0.9f;
         p.sh = j.contains("sh") ? j["sh"].get<int>() : 0;
         presets.push_back(p);
     }
