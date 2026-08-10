@@ -156,8 +156,9 @@ static const char* kBrushPSSrc = R"(
             float sigma = r * 0.4;
             float nd = pixelDist / sigma;
             float gauss = exp(-0.5 * nd * nd);
-            // 颗粒: 像素坐标随机调制, 每像素alpha不同 → 颗粒状
-            float grain = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453);
+            // 颗粒: 像素坐标+帧种子随机, 每帧颗粒模式不同
+            float seed = brushPad.z;
+            float grain = frac(sin(dot(i.pos.xy + float2(seed, seed*1.7), float2(12.9898, 78.233))) * 43758.5453);
             // alpha = gauss * (0.3 + 0.7*grain) * 0.08 * opacity
             float pa = gauss * (0.3 + 0.7 * grain) * 0.08 * opacity;
             if (pa < 0.003) discard;
@@ -924,6 +925,7 @@ public:
         cbData.invTexW = 1.f / texW; cbData.invTexH = 1.f / texH;
         cbData.hasSelection = (selTex != INVALID_TEX) ? 1.f : 0.f;
         cbData.shape = (float)shape;
+        cbData.pad2 = (float)(GetTickCount() & 0xFFFF); // 帧种子: 每帧不同的随机偏移
 
         if (!m_brushCB) {
             D3D11_BUFFER_DESC cbd = {};
