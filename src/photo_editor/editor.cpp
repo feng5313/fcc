@@ -1394,90 +1394,132 @@ void editorSaveToPathAsync(const std::string& path) {
         return;
     }
 
-    // === ORA格式: 主线程准备所有数据 ===
-    stbi_write_png_compression_level = 9;
-    std::vector<ZipEntry>& entries = g_asyncSave.entries;
-    // mimetype
-    { std::string mt = "image/openraster"; ZipEntry e; e.name="mimetype"; e.data.assign(mt.begin(),mt.end()); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
-
-    // 计算总工作量(用于进度)
-    int totalLayers = (int)ctx.layers.size() + 2; // +1 for stack.xml, +1 for thumbnail
-    int layersDone = 0;
-
-    std::string stackXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
-    stackXml += "<image w=\"" + std::to_string(ctx.canvasW) + "\" h=\"" + std::to_string(ctx.canvasH) + "\">\n  <stack>\n";
-
+    // === ORA格式: 主线程仅快照像素数据, 工作线程做PNG压缩+ZIP写入 ===
+    // 快照: 深拷贝各层像素数据(避免工作线程访问期间主线程修改)
+    struct LayerSnapshot {
+        std::vector<uint8_t> pixels;  // RGBA像素或mask数据
+        bool isMaskOrCurve;
+        std::string name;
+        bool visible;
+        float opacity;
+        int offsetX, offsetY;
+        int w, h;
+        std::string curveData; // 序列化的曲线锚点
+    };
+    std::vector<LayerSnapshot> layerSnapshots;
     for (size_t i = 0; i < ctx.layers.size(); i++) {
         Layer* l = ctx.layers[i].get();
         if (!l) continue;
-        int outLen = 0;
-        unsigned char* pngData = nullptr;
-        if ((l->isMaskLayer || l->isCurveLayer) && l->hasEraseMask()) {
-            static thread_local std::vector<uint8_t> maskRGBA;
-            maskRGBA.resize((size_t)l->w * l->h * 4);
+        LayerSnapshot ls;
+        ls.isMaskOrCurve = (l->isMaskLayer || l->isCurveLayer) && l->hasEraseMask();
+        if (ls.isMaskOrCurve) {
+            // mask/curve层: 快照eraseMask
+            ls.pixels.resize((size_t)l->w * l->h * 4);
             for (size_t mi = 0; mi < (size_t)l->w * l->h; mi++) {
-                maskRGBA[mi*4+0] = 0; maskRGBA[mi*4+1] = 0;
-                maskRGBA[mi*4+2] = 0; maskRGBA[mi*4+3] = l->eraseMask[mi];
+                ls.pixels[mi*4+0]=0; ls.pixels[mi*4+1]=0;
+                ls.pixels[mi*4+2]=0; ls.pixels[mi*4+3]=l->eraseMask[mi];
             }
-            pngData = stbi_write_png_to_mem(maskRGBA.data(), l->w*4, l->w, l->h, 4, &outLen);
         } else {
-            pngData = stbi_write_png_to_mem(l->pixels.data(), l->w*4, l->w, l->h, 4, &outLen);
+            ls.pixels = l->pixels; // 深拷贝
         }
-        if (!pngData) continue;
-        std::string layerFile = "data/layer" + std::to_string(i) + ".png";
-        { ZipEntry e; e.name=layerFile; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
-        free(pngData);
-        std::string layerName = l->name;
-        std::string layerType = "normal";
-        if (l->isMaskLayer) layerType = "mask";
-        else if (l->isCurveLayer) layerType = "curve";
-        stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + layerName + "\"";
-        stackXml += " fcc_type=\"" + layerType + "\"";
-        if (!l->visible) stackXml += " visibility=\"hidden\"";
+        ls.name = l->name;
+        ls.visible = l->visible;
+        ls.opacity = l->opacity;
+        ls.offsetX = (int)l->offsetX; ls.offsetY = (int)l->offsetY;
+        ls.w = l->w; ls.h = l->h;
         if (l->isCurveLayer && !l->curveAnchors.empty()) {
-            stackXml += " fcc_curves=\"";
+            // 序列化曲线锚点
+            std::string cd;
             for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
                 for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
                     char cb[64];
                     snprintf(cb,sizeof(cb),"%s%.6f,%.6f", (ci>0||ai>0)?";":"", l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
-                    stackXml += cb;
+                    cd += cb;
                 }
-                if (ci + 1 < l->curveAnchors.size()) stackXml += "|";
+                if (ci + 1 < l->curveAnchors.size()) cd += "|";
             }
-            stackXml += "\"";
+            ls.curveData = cd;
         }
-        char buf[128];
-        snprintf(buf,sizeof(buf)," opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n", l->opacity,(int)l->offsetX,(int)l->offsetY);
-        stackXml += buf;
-        layersDone++;
-        g_asyncSave.progress.store((float)layersDone / totalLayers * 0.8f);
+        layerSnapshots.push_back(std::move(ls));
     }
-    stackXml += "  </stack>\n</image>\n";
-    { ZipEntry e; e.name="stack.xml"; e.data.assign(stackXml.begin(),stackXml.end()); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
-    layersDone++;
+    int snapCanvasW = ctx.canvasW, snapCanvasH = ctx.canvasH;
 
-    // 缩略图
-    {
-        std::vector<uint8_t> merged((size_t)ctx.canvasW*ctx.canvasH*4, 0);
-        compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, merged.data());
-        int tw=ctx.canvasW,th=ctx.canvasH;
-        if(tw>256||th>256){float s=256.f/std::max(tw,th);tw=(int)(tw*s);th=(int)(th*s);}
-        std::vector<uint8_t> thumb((size_t)tw*th*4,0);
-        for(int y=0;y<th;y++){int sy=y*ctx.canvasH/th;for(int x=0;x<tw;x++){int sx=x*ctx.canvasW/tw;memcpy(thumb.data()+(y*tw+x)*4,merged.data()+(sy*ctx.canvasW+sx)*4,4);}}
-        int outLen=0; unsigned char* pngData=stbi_write_png_to_mem(thumb.data(),tw*4,tw,th,4,&outLen);
-        if(pngData){ ZipEntry e; e.name="Thumbnails/thumbnail.png"; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); free(pngData);}
-    }
-    g_asyncSave.progress.store(0.8f);
-
-    // === 工作线程: 仅写ZIP文件 (PNG压缩已在主线程完成) ===
+    // 启动工作线程: PNG压缩 + 缩略图 + ZIP写入
     std::string threadPath = path;
-    g_asyncSave.thread = std::thread([threadPath]() {
-        std::vector<ZipEntry> threadEntries;
-        {
-            std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
-            threadEntries = g_asyncSave.entries; // 深拷贝
+    g_asyncSave.thread = std::thread([threadPath, layerSnapshots=std::move(layerSnapshots), snapCanvasW, snapCanvasH]() {
+        stbi_write_png_compression_level = 9;
+        std::vector<ZipEntry>& entries = g_asyncSave.entries;
+        entries.clear();
+
+        // mimetype
+        { std::string mt = "image/openraster"; ZipEntry e; e.name="mimetype"; e.data.assign(mt.begin(),mt.end()); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
+
+        int totalLayers = (int)layerSnapshots.size() + 2;
+        int layersDone = 0;
+
+        // stack.xml 构建 + 各层PNG压缩
+        std::string stackXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+        stackXml += "<image w=\"" + std::to_string(snapCanvasW) + "\" h=\"" + std::to_string(snapCanvasH) + "\">\n  <stack>\n";
+
+        for (size_t i = 0; i < layerSnapshots.size(); i++) {
+            const auto& ls = layerSnapshots[i];
+            int outLen = 0;
+            unsigned char* pngData = stbi_write_png_to_mem(ls.pixels.data(), ls.w*4, ls.w, ls.h, 4, &outLen);
+            if (!pngData) continue;
+            std::string layerFile = "data/layer" + std::to_string(i) + ".png";
+            { ZipEntry e; e.name=layerFile; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
+            free(pngData);
+
+            std::string layerType = ls.isMaskOrCurve ? "mask" : "normal";
+            stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + ls.name + "\"";
+            stackXml += " fcc_type=\"" + layerType + "\"";
+            if (!ls.visible) stackXml += " visibility=\"hidden\"";
+            if (!ls.curveData.empty()) stackXml += " fcc_curves=\"" + ls.curveData + "\"";
+            char buf[128];
+            snprintf(buf,sizeof(buf)," opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n", ls.opacity, ls.offsetX, ls.offsetY);
+            stackXml += buf;
+            layersDone++;
+            g_asyncSave.progress.store((float)layersDone / totalLayers * 0.7f);
         }
-        bool ok = writeZipFile(threadPath, threadEntries);
+        stackXml += "  </stack>\n</image>\n";
+        { ZipEntry e; e.name="stack.xml"; e.data.assign(stackXml.begin(),stackXml.end()); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
+        layersDone++;
+
+        // 缩略图: 合成所有层 → 缩放到256px
+        {
+            std::vector<uint8_t> merged((size_t)snapCanvasW*snapCanvasH*4, 0);
+            // 简单合成: 遍历所有层做alpha混合
+            for (const auto& ls : layerSnapshots) {
+                if (!ls.visible || ls.opacity <= 0.f) continue;
+                int ox = ls.offsetX, oy = ls.offsetY;
+                for (int y = 0; y < ls.h; y++) {
+                    int cy = y + oy;
+                    if (cy < 0 || cy >= snapCanvasH) continue;
+                    for (int x = 0; x < ls.w; x++) {
+                        int cx = x + ox;
+                        if (cx < 0 || cx >= snapCanvasW) continue;
+                        const uint8_t* s = ls.pixels.data() + ((size_t)y*ls.w+x)*4;
+                        uint8_t* d = merged.data() + ((size_t)cy*snapCanvasW+cx)*4;
+                        float sa = (s[3]/255.f) * ls.opacity;
+                        float da = d[3]/255.f;
+                        float outA = sa + da*(1-sa);
+                        if (outA < 1e-6f) continue;
+                        for (int c=0;c<3;c++) d[c] = (uint8_t)std::clamp((s[c]*sa + d[c]*da*(1-sa))/outA, 0.f, 255.f);
+                        d[3] = (uint8_t)std::clamp(outA*255.f, 0.f, 255.f);
+                    }
+                }
+            }
+            int tw=snapCanvasW,th=snapCanvasH;
+            if(tw>256||th>256){float s=256.f/std::max(tw,th);tw=(int)(tw*s);th=(int)(th*s);}
+            std::vector<uint8_t> thumb((size_t)tw*th*4,0);
+            for(int y=0;y<th;y++){int sy=y*snapCanvasH/th;for(int x=0;x<tw;x++){int sx=x*snapCanvasW/tw;memcpy(thumb.data()+(y*tw+x)*4,merged.data()+(sy*snapCanvasW+sx)*4,4);}}
+            int outLen=0; unsigned char* thumbPng=stbi_write_png_to_mem(thumb.data(),tw*4,tw,th,4,&outLen);
+            if(thumbPng){ ZipEntry e; e.name="Thumbnails/thumbnail.png"; e.data.assign(thumbPng,thumbPng+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); free(thumbPng);}
+        }
+        g_asyncSave.progress.store(0.8f);
+
+        // ZIP写入
+        bool ok = writeZipFile(threadPath, entries);
         g_asyncSave.success.store(ok);
         g_asyncSave.progress.store(1.f);
         g_asyncSave.done.store(true);
