@@ -130,6 +130,8 @@ static int s_layerScaleSpeed = 10; // 滚轮缩放步进像素 (1~100, 默认10)
 
 // 另存为文件路径 (持久化到内存, 空时需要先浏览)
 static std::string s_saveAsPath;
+// 自动合并开关 (默认开, 图层编辑结束时自动执行mergeAllExceptBase)
+static bool s_autoMergeOn = true;
 
 // GPU画笔: Krita-style dab spacing
 // CPU计算dab位置(仅浮点运算), GPU渲染所有dab像素
@@ -666,6 +668,7 @@ enum EdIcon{EDI_Brush,EDI_Eraser,EDI_Fill,EDI_Gradient,EDI_Text,EDI_Picker,EDI_S
     // 新增功能图标
     EDI_LayerScale, // 滚轮缩放图层: 平行四边形+上下箭头
     EDI_SaveAs,     // 另存为: 软盘图标
+    EDI_Curve,      // 线框工具: 贝塞尔曲线
 };
 static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     float cx=c.x,cy=c.y;
@@ -780,7 +783,23 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddTriangleFilled({crX,crY-armLen},{crX-ah*0.7f,crY-armLen+ah},{crX+ah*0.7f,crY-armLen+ah},col);
         dl->AddTriangleFilled({crX,crY+armLen},{crX-ah*0.7f,crY+armLen-ah},{crX+ah*0.7f,crY+armLen-ah},col);
         break;}
-    case EDI_Hand:dl->AddRectFilled(P(7,10),P(17,20),col,2.f);for(int i=0;i<3;i++){float fx=9.f+i*3.f;dl->AddRectFilled(P(fx-0.8f,5),P(fx+0.8f,12),col,1.f);}dl->AddRectFilled(P(5,13),P(8,16),col,1.f);break;
+    case EDI_Hand:{ // 平移: 十字箭头(上下左右) 充满图标
+        float a=s*0.5f, lw=s*0.08f;
+        float armLen=a*0.8f; // 箭头线长度
+        float ah=a*0.2f; // 箭头头部长度
+        float cxh=cx, cyh=cy;
+        // 十字线
+        dl->AddLine({cxh-armLen,cyh},{cxh+armLen,cyh},col,lw);
+        dl->AddLine({cxh,cyh-armLen},{cxh,cyh+armLen},col,lw);
+        // 左箭头头
+        dl->AddTriangleFilled({cxh-armLen,cyh},{cxh-armLen+ah,cyh-ah*0.7f},{cxh-armLen+ah,cyh+ah*0.7f},col);
+        // 右箭头头
+        dl->AddTriangleFilled({cxh+armLen,cyh},{cxh+armLen-ah,cyh-ah*0.7f},{cxh+armLen-ah,cyh+ah*0.7f},col);
+        // 上箭头头
+        dl->AddTriangleFilled({cxh,cyh-armLen},{cxh-ah*0.7f,cyh-armLen+ah},{cxh+ah*0.7f,cyh-armLen+ah},col);
+        // 下箭头头
+        dl->AddTriangleFilled({cxh,cyh+armLen},{cxh-ah*0.7f,cyh+armLen-ah},{cxh+ah*0.7f,cyh+armLen-ah},col);
+        break;}
     case EDI_Zoom:{float lr=s*0.35f;ImVec2 lc={cx-s*0.12f,cy-s*0.12f};dl->AddCircle(lc,lr,col,16,s*0.1f);dl->AddLine({lc.x+lr*0.7f,lc.y+lr*0.7f},{cx+s*0.35f,cy+s*0.35f},col,s*0.13f);float ph=s*0.13f;dl->AddLine({lc.x-ph,lc.y},{lc.x+ph,lc.y},col,s*0.08f);dl->AddLine({lc.x,lc.y-ph},{lc.x,lc.y+ph},col,s*0.08f);break;}
     // 图层操作图标
     case EDI_LayerUp:{float a=s*0.45f;dl->AddLine({cx,cy-a},{cx,cy+a},col,s*0.12f);dl->AddLine({cx,cy-a},{cx-a*0.6f,cy+a*0.2f},col,s*0.12f);dl->AddLine({cx,cy-a},{cx+a*0.6f,cy+a*0.2f},col,s*0.12f);break;}
@@ -801,27 +820,27 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx-a,cy},{cx+a,cy},col,s*0.12f);
         break;}
     case EDI_Duplicate:{float a=s*0.5f;dl->AddRect({cx-a*0.5f,cy-a*0.8f},{cx+a,cy+a*0.8f},IM_COL32(120,120,130,200),0,0,s*0.05f);dl->AddRectFilled({cx-a,cy-a*0.4f},{cx+a*0.5f,cy+a},col);break;}
-    case EDI_MergeAll:{ // 全部合并: 上半3条分离的横线代表图层 + 下半箭头
+    case EDI_MergeAll:{ // 自动合并: 上半3条分离的横线代表图层 + 下半箭头(加宽100%, 居中)
         float a=s*0.5f;
         // 上半: 3条分离的横线 (明确的间距, 不重叠)
         float lineLen=a*0.7f;
-        float gap=a*0.28f; // 间距明显加大, 确保分离
-        float lineT=s*0.05f; // 线更细
+        float gap=a*0.28f;
+        float lineT=s*0.05f;
         for(int i=0;i<3;i++){
             float y=cy-a*0.6f+i*gap;
             dl->AddLine({cx-lineLen,y},{cx+lineLen,y},col,lineT);
         }
-        // 下半: 向下箭头 (宽度=1/3按钮区域, 高度充满下半部分)
+        // 下半: 向下箭头 (宽度加宽100%=2/3按钮区域, 居中)
         float arrowTop=cy+a*0.05f;
         float arrowBot=cy+a*0.85f;
-        float arrowHalfW=a*0.33f; // 宽度1/3按钮 = 2a/3, 半宽=a/3
-        // 箭头杆
-        float stemHalfW=arrowHalfW*0.25f;
-        dl->AddRectFilled({cx-stemHalfW,arrowTop},{cx+stemHalfW,cy+a*0.4f},col);
-        // 箭头头(实心三角)
+        float arrowHalfW=a*0.66f; // 加宽100%: 原0.33→0.66
+        // 箭头杆 (居中, 宽度=arrowHalfW*0.38)
+        float stemHalfW=arrowHalfW*0.19f;
+        dl->AddRectFilled({cx-stemHalfW,arrowTop},{cx+stemHalfW,cy+a*0.3f},col);
+        // 箭头头(实心三角, 居中)
         dl->AddTriangleFilled(
-            {cx-arrowHalfW,cy+a*0.3f},
-            {cx+arrowHalfW,cy+a*0.3f},
+            {cx-arrowHalfW,cy+a*0.2f},
+            {cx+arrowHalfW,cy+a*0.2f},
             {cx,arrowBot},col);
         break;}
     case EDI_Visible:{ // 眼睛: 上下弧线+瞳孔
@@ -940,6 +959,26 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         // 标签上的横线(文字模拟)
         dl->AddLine({cx-a*0.35f,cy+a*0.4f},{cx+a*0.35f,cy+a*0.4f},col,s*0.05f);
         dl->AddLine({cx-a*0.35f,cy+a*0.6f},{cx+a*0.35f,cy+a*0.6f},col,s*0.05f);
+        break;}
+    case EDI_Curve:{ // 线框工具: S形贝塞尔曲线 + 锚点
+        float a=s*0.5f, tk2=s*0.08f;
+        // S形曲线 (用多段折线近似)
+        dl->PathClear();
+        float x0=cx-a*0.7f, y0=cy-a*0.5f;
+        float x1=cx+a*0.7f, y1=cy+a*0.5f;
+        for(int i=0;i<=20;i++){
+            float t=(float)i/20;
+            // 三次贝塞尔: P0 + 3t(1-t)^2*(P1-P0) + 3t^2(1-t)*(P2-P0) + t^3*(P3-P0)
+            float u=1-t;
+            float bx=u*u*u*x0 + 3*t*u*u*(cx-a*0.3f) + 3*t*t*u*(cx+a*0.3f) + t*t*t*x1;
+            float by=u*u*u*y0 + 3*t*u*u*(cy-a*0.8f) + 3*t*t*u*(cy+a*0.8f) + t*t*t*y1;
+            dl->PathLineTo({bx,by});
+        }
+        dl->PathStroke(col,0,tk2);
+        // 锚点(小方块)
+        float ar=s*0.06f;
+        dl->AddRectFilled({x0-ar,y0-ar},{x0+ar,y0+ar},col);
+        dl->AddRectFilled({x1-ar,y1-ar},{x1+ar,y1+ar},col);
         break;}
     }
 }
@@ -1363,13 +1402,14 @@ static void renderLeftPanel(){
             {Tool::SelectMagic,EDI_SelMagic,_("魔术棒(W)")},
             {Tool::Move,EDI_Move,_("移动/缩放图层(M)")},
             {Tool::Hand,EDI_Hand,_("平移(H)")},
+            {Tool::Curve,EDI_Curve,_("线框(Q)")},
         };
         float spacing=1.f;
         for(int i=0;i<6;i++){
             if(i>0)ImGui::SameLine(0,spacing);
             toolBtn(row1[i].t,row1[i].ic,row1[i].tip);
         }
-        for(int i=0;i<3;i++){
+        for(int i=0;i<4;i++){
             if(i>0)ImGui::SameLine(0,spacing);
             toolBtn(row2[i].t,row2[i].ic,row2[i].tip);
         }
@@ -1722,6 +1762,10 @@ static void renderLeftPanel(){
             }
         }
         break;}
+    case Tool::Curve:
+        ImGui::Text("%s",_("线框"));ImGui::Separator();
+        ImGui::Text("%s",_("左键拖动绘制曲线"));
+        break;
     default:ImGui::Text("%s",_("无属性"));break;
     }
     ImGui::Separator();
@@ -1768,13 +1812,14 @@ static void renderRightPanel(){
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_Duplicate,_("复制图层"),bw)){ctx.duplicateLayer(ctx.activeLayerIdx);pushHistorySnapshot();}
         ImGui::SameLine(0,2);
-        if(iconBtn(EDI_MergeAll,_("全部合并"),bw)){
+        // 自动合并开关: 默认开, 蓝色底色=开, 点击切换
+        if(iconBtn(EDI_MergeAll,_("自动合并"),bw,s_autoMergeOn)){
+            s_autoMergeOn=!s_autoMergeOn;
+        }
+        // 开启时立即执行一次合并
+        if(s_autoMergeOn){
             ctx.mergeAllExceptBase();
-            // 合并后: 从合并后的curve图层重新同步overlay曲线
-            // 不清除overlay! 否则handleCanvasInteraction会检测到曲线减少→删除curve图层
             syncOverlayFromCurveLayers();
-            ctx.selection.clear();
-            pushHistorySnapshot();
         }
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();}
@@ -2291,6 +2336,7 @@ static void handleCanvasInteraction(){
             ctx.activeLayerIdx=savedIdx;
             // 尝试自动合并不重叠的curve图层
             ctx.autoMergeNonOverlapping();
+            if(s_autoMergeOn){ ctx.mergeAllExceptBase(); }
             // 新曲线创建后记录到统一历史
             pushHistorySnapshot();
             // 更新统计
@@ -2733,6 +2779,20 @@ static void handleCanvasInteraction(){
             }
         }
         break;
+    case Tool::Curve:{
+        // 线框工具: 左键拖动绘制贝塞尔曲线(同右键绘制功能)
+        // 使用overlay的isDrawing机制, 与input_handler的右键绘制共用代码
+        if(lClick&&onImage&&g_overlay.visible&&!onBezierAnchor){
+            g_overlay.isDrawing=true;
+            g_overlay.drawPoints.clear();
+            g_overlay.drawPoints.push_back(ImVec2((float)mx,(float)my));
+            g_viewer.needsUpdate=true;
+        }
+        if(lDown&&g_overlay.isDrawing&&!onBezierAnchor){
+            g_overlay.drawPoints.push_back(ImVec2((float)mx,(float)my));
+            g_viewer.needsUpdate=true;
+        }
+        break;}
     case Tool::None:
         // 非编辑状态: 左键拖动选中图层 (同Move工具)
         // lDown已包含dragTrack, 不再额外检查onImage
@@ -2755,12 +2815,34 @@ static void handleCanvasInteraction(){
     if(lRel&&s_paint.gpuActive){
         s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
         ctx.autoMergeNonOverlapping(); // 仅画笔/橡皮操作后自动合并不重叠图层
+        if(s_autoMergeOn){ ctx.mergeAllExceptBase(); syncOverlayFromCurveLayers(); }
     }
     if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Move||ctx.currentTool==Tool::None)){
         s_paint.painting=false;
         pushHistorySnapshot(); // 移动操作记录历史,但不自动合并
     }
     if(lRel&&s_paint.painting&&ctx.currentTool==Tool::Hand){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;}
+    // Curve工具释放: 将手绘点转为贝塞尔曲线 (同input_handler右键绘制逻辑)
+    if(lRel&&g_overlay.isDrawing&&ctx.currentTool==Tool::Curve){
+        if(g_overlay.drawPoints.size()>=5){
+            auto&v=g_viewer;
+            float dispW=v.baseW*v.scale,dispH=v.baseH*v.scale;
+            float ocx=v.screenW*0.5f+v.offsetX,ocy=v.screenH*0.5f+v.offsetY;
+            auto screenToNorm=[&](const ImVec2&sp)->ImVec2{
+                float dx=(sp.x-ocx)/(dispW*0.5f),dy=(sp.y-ocy)/(dispH*0.5f);
+                float rotRad=(float)v.rotation*3.14159265f/180.f;
+                return{dx*cosf(rotRad)+dy*sinf(rotRad),-dx*sinf(rotRad)+dy*cosf(rotRad)};
+            };
+            std::vector<ImVec2> normPoints;
+            normPoints.reserve(g_overlay.drawPoints.size());
+            for(const auto&sp:g_overlay.drawPoints) normPoints.push_back(screenToNorm(sp));
+            if(g_overlay.addCurveFromFreehand(normPoints,g_config.bezierControlPoints))
+                g_viewer.showToast(_("已添加曲线"));
+        }
+        g_overlay.isDrawing=false;
+        g_overlay.drawPoints.clear();
+        g_viewer.needsUpdate=true;
+    }
     if(lRel&&s_sel.sel&&ctx.currentTool==Tool::SelectLasso){if(s_sel.lasso.size()>=6)selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);s_sel.sel=false;s_sel.lasso.clear();}
     if(lRel&&s_sel.sel&&ctx.currentTool!=Tool::SelectLasso){s_sel.sel=false;if(ctx.selection.hasSelection())pushHistorySnapshot();}
 
@@ -3071,6 +3153,7 @@ void editorResetInteractionState(){
     s_rmbDrag=false; s_rmbMoved=false;
     s_dragActive=false;
     s_remDist=0.f;
+    g_overlay.isDrawing=false; g_overlay.drawPoints.clear();
 }
 
 void cleanupEditorUIResources(){

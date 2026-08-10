@@ -26,7 +26,7 @@ namespace editor {
 enum class Tool : int {
     None = 0, Brush, Eraser, Fill, Gradient, Text, Eyedropper,
     SelectRect, SelectLasso, SelectMagic, SelectEllipse,
-    Move, Hand, Zoom,
+    Move, Hand, Zoom, Curve,
 };
 
 // 8种笔刷形状
