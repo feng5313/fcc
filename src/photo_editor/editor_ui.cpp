@@ -795,52 +795,80 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         // 上
         dl->AddRectFilled({starC.x-fw*0.5f,starC.y-gap2-fl},{starC.x+fw*0.5f,starC.y-gap2},col);
         break;}
-    case EDI_Move:{ // 移动+缩放图层: 上半十字箭头(移动) + 底部平行四边形(图层)
+    case EDI_Move:{ // 移动+缩放图层: 居中十字折线箭头(移动) + 底部小平行四边形(图层), 箭头完全对称
         float s2=s*1.0f;  // 充满按钮区域
-        float lw=s*0.11f;
+        float lw=s*0.10f;
         float half=s2*0.5f;
-        // 十字箭头 (精确对称, 以cx,cy为中心) — 放大充满按钮
-        float armLen=s2*0.62f;  // 臂长(大幅放大)
-        float ah=s2*0.18f;      // 箭头头长度
-        float aw=s2*0.13f;      // 箭头头半宽
-        float cY=cy-half*0.30f; // 十字中心偏上(给底部平行四边形留空间)
-        // 水平线
+        // 十字箭头 (完全居中于cx,cy, 4个V形折线箭头精确对称)
+        float armLen=s2*0.55f;  // 臂长
+        float ah=s2*0.16f;      // 箭头头长度
+        float aw=s2*0.12f;      // 箭头头半宽
+        float cY=cy;            // 十字中心=图标中心(不偏移!)
+        // 4条轴线
         dl->AddLine({cx-armLen,cY},{cx+armLen,cY},col,lw);
-        // 垂直线
         dl->AddLine({cx,cY-armLen},{cx,cY+armLen},col,lw);
-        // 左箭头头
-        dl->AddTriangleFilled({cx-armLen,cY},{cx-armLen+ah,cY-aw},{cx-armLen+ah,cY+aw},col);
-        // 右箭头头
-        dl->AddTriangleFilled({cx+armLen,cY},{cx+armLen-ah,cY-aw},{cx+armLen-ah,cY+aw},col);
-        // 上箭头头
-        dl->AddTriangleFilled({cx,cY-armLen},{cx-aw,cY-armLen+ah},{cx+aw,cY-armLen+ah},col);
-        // 下箭头头
-        dl->AddTriangleFilled({cx,cY+armLen},{cx-aw,cY+armLen-ah},{cx+aw,cY+armLen-ah},col);
-        // 底部平行四边形 (表示图层) — 放大
-        float pSkew=s2*0.10f;
-        float pHalfW=s2*0.40f;
-        float pTopY=cy+s2*0.24f;
-        float pBotY=cy+s2*0.50f;
+        // 4个V形箭头头 (PathStroke折线, 抗锯齿一致, 绝对对称)
+        dl->PathClear();
+        dl->PathLineTo({cx-armLen+ah,cY-aw});  // 左箭头
+        dl->PathLineTo({cx-armLen,cY});
+        dl->PathLineTo({cx-armLen+ah,cY+aw});
+        dl->PathStroke(col,0,lw);
+        dl->PathClear();
+        dl->PathLineTo({cx+armLen-ah,cY-aw});  // 右箭头
+        dl->PathLineTo({cx+armLen,cY});
+        dl->PathLineTo({cx+armLen-ah,cY+aw});
+        dl->PathStroke(col,0,lw);
+        dl->PathClear();
+        dl->PathLineTo({cx-aw,cY-armLen+ah});  // 上箭头
+        dl->PathLineTo({cx,cY-armLen});
+        dl->PathLineTo({cx+aw,cY-armLen+ah});
+        dl->PathStroke(col,0,lw);
+        dl->PathClear();
+        dl->PathLineTo({cx-aw,cY+armLen-ah});  // 下箭头
+        dl->PathLineTo({cx,cY+armLen});
+        dl->PathLineTo({cx+aw,cY+armLen-ah});
+        dl->PathStroke(col,0,lw);
+        // 底部小平行四边形 (表示图层, 在下箭头下方不遮挡)
+        float pSkew=s2*0.07f;
+        float pHalfW=s2*0.28f;
+        float pTopY=cy+armLen+ah+s2*0.04f;
+        float pBotY=cy+s2*0.46f;
         dl->AddQuadFilled(
             {cx-pHalfW+pSkew,pTopY},
             {cx+pHalfW+pSkew,pTopY},
             {cx+pHalfW-pSkew,pBotY},
             {cx-pHalfW-pSkew,pBotY},col);
         break;}
-    case EDI_Hand:{ // 平移: 4方向箭头充满, 精确对称
+    case EDI_Hand:{ // 平移: 4个V形折线箭头充满, 精确对称
         float s2=s*1.0f;  // 充满按钮区域
-        float lw=s*0.11f;
-        float armLen=s2*0.66f;  // 臂长(大幅放大)
+        float lw=s*0.10f;
+        float armLen=s2*0.66f;  // 臂长(放大充满)
         float ah=s2*0.18f;      // 箭头头长度
         float aw=s2*0.13f;      // 箭头头半宽
-        // 十字线 (精确居中于cx,cy)
+        // 4条轴线
         dl->AddLine({cx-armLen,cy},{cx+armLen,cy},col,lw);
         dl->AddLine({cx,cy-armLen},{cx,cy+armLen},col,lw);
-        // 4个箭头头 — 数学上完全对称
-        dl->AddTriangleFilled({cx-armLen,cy},{cx-armLen+ah,cy-aw},{cx-armLen+ah,cy+aw},col);
-        dl->AddTriangleFilled({cx+armLen,cy},{cx+armLen-ah,cy-aw},{cx+armLen-ah,cy+aw},col);
-        dl->AddTriangleFilled({cx,cy-armLen},{cx-aw,cy-armLen+ah},{cx+aw,cy-armLen+ah},col);
-        dl->AddTriangleFilled({cx,cy+armLen},{cx-aw,cy+armLen-ah},{cx+aw,cy+armLen-ah},col);
+        // 4个V形箭头头 (PathStroke折线, 绝对对称)
+        dl->PathClear();
+        dl->PathLineTo({cx-armLen+ah,cy-aw});  // 左箭头
+        dl->PathLineTo({cx-armLen,cy});
+        dl->PathLineTo({cx-armLen+ah,cy+aw});
+        dl->PathStroke(col,0,lw);
+        dl->PathClear();
+        dl->PathLineTo({cx+armLen-ah,cy-aw});  // 右箭头
+        dl->PathLineTo({cx+armLen,cy});
+        dl->PathLineTo({cx+armLen-ah,cy+aw});
+        dl->PathStroke(col,0,lw);
+        dl->PathClear();
+        dl->PathLineTo({cx-aw,cy-armLen+ah});  // 上箭头
+        dl->PathLineTo({cx,cy-armLen});
+        dl->PathLineTo({cx+aw,cy-armLen+ah});
+        dl->PathStroke(col,0,lw);
+        dl->PathClear();
+        dl->PathLineTo({cx-aw,cy+armLen-ah});  // 下箭头
+        dl->PathLineTo({cx,cy+armLen});
+        dl->PathLineTo({cx+aw,cy+armLen-ah});
+        dl->PathStroke(col,0,lw);
         break;}
     case EDI_Zoom:{float lr=s*0.35f;ImVec2 lc={cx-s*0.12f,cy-s*0.12f};dl->AddCircle(lc,lr,col,16,s*0.1f);dl->AddLine({lc.x+lr*0.7f,lc.y+lr*0.7f},{cx+s*0.35f,cy+s*0.35f},col,s*0.13f);float ph=s*0.13f;dl->AddLine({lc.x-ph,lc.y},{lc.x+ph,lc.y},col,s*0.08f);dl->AddLine({lc.x,lc.y-ph},{lc.x,lc.y+ph},col,s*0.08f);break;}
     // 图层操作图标
@@ -2426,11 +2454,13 @@ static void handleCanvasInteraction(){
                     if(refSize<1.f)refSize=1.f;
                     float stepScale=(float)stepPx/refSize;
                     float factor=wheel>0?(1.f+stepScale):(1.f/(1.f+stepScale));
-                    // 渲染矩阵推导: 图层以中心为缩放原点
+                    // 渲染矩阵推导: offsetX = 图层中心相对画布中心的画布偏移
+                    // 图层像素piX的画布坐标 = canvasCenter + offsetX + (piX - w/2 + 0.5)*scaleX
                     // 缩放前后鼠标位置对应的图层像素不变:
-                    //   newOffset = mouseCanvas * (1-factor) + oldOffset * factor
-                    al->offsetX = mouseCXL*(1.f-factor) + al->offsetX*factor;
-                    al->offsetY = mouseCYL*(1.f-factor) + al->offsetY*factor;
+                    //   newOffset = (mouseCanvas - canvasCenter)*(1-factor) + oldOffset*factor
+                    float ccx=ctx.canvasW*0.5f, ccy=ctx.canvasH*0.5f; // 画布中心
+                    al->offsetX = (mouseCXL-ccx)*(1.f-factor) + al->offsetX*factor;
+                    al->offsetY = (mouseCYL-ccy)*(1.f-factor) + al->offsetY*factor;
                     al->scaleX *= factor;
                     al->scaleY *= factor;
                     al->scaleX = std::max(al->scaleX, 0.01f);
