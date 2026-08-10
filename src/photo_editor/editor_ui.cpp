@@ -23,6 +23,7 @@
 #include "imgui_internal.h"
 #include "../render_backend.h"
 #include "../keybind_system.h"
+#include "../image_ops.h"
 #include "stb_image.h"
 
 #ifdef FCC_USE_DX11
@@ -614,51 +615,65 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
             {cx+(-lxs[3]*c45+lys[3]*s45), cy+(lxs[3]*s45+lys[3]*c45)},
             col);
         break;}
-    case 3: { // 粉笔: 实心圆 + 边缘碎屑缺口 (粗糙圆形断面)
-        float r=halfS*0.7f;
-        dl->AddCircleFilled(c,r,col,20);
-        // 边缘缺口: 4个暗色小圆"咬"掉边缘
-        ImU32 bg=IM_COL32(50,50,58,255); // 面板背景色
-        for(int i=0;i<4;i++){
-            float ang=i*3.14159265f*0.5f+0.4f;
-            dl->AddCircleFilled({cx+cosf(ang)*r,cy+sinf(ang)*r},r*0.2f,bg,6);
-        }
-        break;}
-    case 4: { // 喷枪: 中心实心 + 径向散点
-        float r=halfS*0.75f;
-        // 中心亮区
-        dl->AddCircleFilled(c,r*0.3f,col,16);
-        // 散点 (12个随机分布的小点)
-        float pts[][2]={{0.2f,0.3f},{-0.3f,0.2f},{0.4f,-0.2f},{-0.2f,-0.4f},
-                        {0.6f,0.5f},{-0.5f,0.6f},{0.7f,-0.4f},{-0.6f,-0.5f},
-                        {0.1f,0.7f},{-0.7f,0.1f},{0.5f,0.7f},{-0.4f,-0.7f}};
-        for(int i=0;i<12;i++){
-            float px=cx+pts[i][0]*r, py=cy+pts[i][1]*r;
-            float d=sqrtf(pts[i][0]*pts[i][0]+pts[i][1]*pts[i][1]);
-            float sz=r*0.08f*(1.f-d*0.5f);
-            if(sz>0.5f) dl->AddCircleFilled({px,py},sz,col,4);
-        }
-        break;}
-    case 5: { // 星形: 4角星 (十字星芒, 清晰锐利)
+    case 3: { // 粉笔: 圆形主体 + 不规则锯齿边缘 (模拟粉笔粗糙质感)
+        float r=halfS*0.72f;
+        // 不规则多边形 (12个点, 半径固定抖动模式模拟粗糙边缘)
         dl->PathClear();
-        float sr=halfS*0.85f, sir=halfS*0.25f;
-        for(int i=0;i<8;i++){
-            float ang=i*3.14159265f/4-3.14159265f/2;
-            float r2=(i%2==0)?sr:sir;
-            dl->PathLineTo({cx+cosf(ang)*r2,cy+sinf(ang)*r2});
+        const int N=12;
+        float jv[12]={1.0f,0.85f,1.0f,0.9f,1.0f,0.82f,1.0f,0.88f,1.0f,0.85f,0.95f,0.9f};
+        for(int i=0;i<=N;i++){
+            float ang=i*2.f*3.14159265f/N;
+            float rr=r*jv[i%N];
+            dl->PathLineTo({cx+cosf(ang)*rr,cy+sinf(ang)*rr});
         }
         dl->PathFillConvex(col);
         break;}
-    case 6: { // 纹理: 圆 + 内部十字网格 (蜂窝纹理简化)
-        float r=halfS*0.7f;
-        dl->AddCircleFilled(c,r,col,20);
-        // 网格线
-        ImU32 darkCol=IM_COL32(50,50,58,200);
-        float lw=s*0.06f;
-        dl->AddLine({cx-r*0.8f,cy},{cx+r*0.8f,cy},darkCol,lw);
-        dl->AddLine({cx,cy-r*0.8f},{cx,cy+r*0.8f},darkCol,lw);
-        dl->AddLine({cx-r*0.57f,cy-r*0.57f},{cx+r*0.57f,cy+r*0.57f},darkCol,lw*0.7f);
-        dl->AddLine({cx-r*0.57f,cy+r*0.57f},{cx+r*0.57f,cy-r*0.57f},darkCol,lw*0.7f);
+    case 4: { // 喷枪: 中心实心圆 + 外圈虚线圆 + 中间散点 (渐淡效果)
+        float r=halfS*0.8f;
+        // 外圈虚线圆 (渐淡边缘)
+        int segs=16;
+        for(int i=0;i<segs;i+=2){
+            float a0=i*2.f*3.14159265f/segs, a1=(i+1)*2.f*3.14159265f/segs;
+            dl->AddLine({cx+cosf(a0)*r,cy+sinf(a0)*r},{cx+cosf(a1)*r,cy+sinf(a1)*r},col,s*0.05f);
+        }
+        // 中间环散点
+        float mr=r*0.55f;
+        for(int i=0;i<8;i++){
+            float ang=i*2.f*3.14159265f/8+0.3f;
+            dl->AddCircleFilled({cx+cosf(ang)*mr,cy+sinf(ang)*mr},s*0.05f,col,5);
+        }
+        // 中心实心圆
+        dl->AddCircleFilled(c,r*0.3f,col,16);
+        break;}
+    case 5: { // 星形: 5瓣星 (与实际笔刷形状一致: r*(0.5+0.5*cos(5*ang)))
+        dl->PathClear();
+        int N=60;
+        for(int i=0;i<=N;i++){
+            float ang=i*2.f*3.14159265f/N - 3.14159265f/2; // 从顶部开始
+            float sr=halfS*0.85f*(0.5f+0.5f*cosf(ang*5.f));
+            dl->PathLineTo({cx+cosf(ang)*sr,cy+sinf(ang)*sr});
+        }
+        dl->PathFillConvex(col);
+        break;}
+    case 6: { // 纹理: 蜂窝六边形图案 (圆内多个小六边形)
+        float r=halfS*0.75f;
+        // 外圆轮廓
+        dl->AddCircle(c,r,col,20,s*0.06f);
+        // 蜂窝六边形: 中心1个 + 周围6个
+        float hexR=r*0.22f;
+        auto drawHex=[&](float hx,float hy){
+            dl->PathClear();
+            for(int i=0;i<=6;i++){
+                float a=i*3.14159265f/3;
+                dl->PathLineTo({hx+cosf(a)*hexR,hy+sinf(a)*hexR});
+            }
+            dl->PathStroke(col,ImDrawFlags_Closed,s*0.04f);
+        };
+        drawHex(cx,cy);
+        for(int i=0;i<6;i++){
+            float a=i*3.14159265f/3;
+            drawHex(cx+cosf(a)*hexR*1.8f, cy+sinf(a)*hexR*1.8f);
+        }
         break;}
     case 7: // 扁平: 水平宽矩形
         dl->AddRectFilled({cx-halfS*0.85f,cy-halfS*0.3f},{cx+halfS*0.85f,cy+halfS*0.3f},col);
@@ -729,18 +744,17 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     case EDI_SelRect:{float x0=cx-s*0.6f,x1=cx+s*0.6f,y0=cy-s*0.55f,y1=cy+s*0.55f,d=s*0.16f;for(float p=x0;p<x1;p+=d*2){float e=std::min(p+d,x1);dl->AddLine({p,y0},{e,y0},col,tk);dl->AddLine({p,y1},{e,y1},col,tk);}for(float p=y0;p<y1;p+=d*2){float e=std::min(p+d,y1);dl->AddLine({x0,p},{x0,e},col,tk);dl->AddLine({x1,p},{x1,e},col,tk);}break;}
     case EDI_SelEllipse:{for(int i=0;i<24;i+=2){float a0=i*2.f*3.14159265f/24,a1=(i+1)*2.f*3.14159265f/24;dl->AddLine({cx+cosf(a0)*s*0.6f,cy+sinf(a0)*s*0.5f},{cx+cosf(a1)*s*0.6f,cy+sinf(a1)*s*0.5f},col,tk);}break;}
     case EDI_SelLasso:{dl->PathClear();for(int i=0;i<=20;i++){float t=(float)i/20,a=t*2.f*3.14159265f,r=s*(0.5f+0.08f*sinf(a*3));dl->PathLineTo({cx+cosf(a)*r*0.9f,cy+sinf(a)*r*0.6f-s*0.05f});}dl->PathStroke(col,ImDrawFlags_Closed,tk);break;}
-    case EDI_SelMagic:{ // 魔术棒: 经典魔杖 — 4条短线闪光(右上发光端) + 细杆(延伸到左下)
+    case EDI_SelMagic:{ // 魔术棒: 经典魔杖 — 4条短线闪光(发光端) + 细杆, 棒子精确穿过闪光中心
         ImVec2 starC=P(15,7);
-        float sr=s*0.4875f; // 加大30% (0.375*1.3)
-        // 棒子: 从星形下方延伸到左下
+        // 棒子: 从闪光中心(starC)延伸到左下
         ImVec2 stickEnd=P(6,18);
         float sdx=stickEnd.x-starC.x, sdy=stickEnd.y-starC.y;
         float sdlen=sqrtf(sdx*sdx+sdy*sdy);
         float snx=sdx/sdlen, sny=sdy/sdlen;
         float spx=-sny, spy=snx;
-        // 棒子从星形边缘开始, 3段渐缩
-        ImVec2 s0={starC.x+snx*sr*0.4f, starC.y+sny*sr*0.4f};
-        ImVec2 s1={s0.x+snx*sdlen*0.3f, s0.y+sny*sdlen*0.3f};
+        // 棒子从starC精确出发, 3段渐缩
+        ImVec2 s0=starC;
+        ImVec2 s1={s0.x+snx*sdlen*0.35f, s0.y+sny*sdlen*0.35f};
         ImVec2 s2={s0.x+snx*sdlen*0.7f, s0.y+sny*sdlen*0.7f};
         float bw0=s*0.05f, bw1=s*0.04f, bw2=s*0.03f;
         dl->AddQuadFilled(
@@ -753,33 +767,32 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
             {s2.x+spx*bw2,s2.y+spy*bw2},{s2.x-spx*bw2,s2.y-spy*bw2},
             {stickEnd.x-spx*bw2*0.5f,stickEnd.y-spy*bw2*0.5f},
             {stickEnd.x+spx*bw2*0.5f,stickEnd.y+spy*bw2*0.5f},col);
-        // 4条短线闪光 (从中心向4方向辐射, 不穿过中心, 避免六芒星效果)
-        float fl=sr*0.7f;  // 线长度
+        // 4条短线闪光 (从starC中心向4方向辐射, 不穿过中心, 避免六芒星效果)
+        float fl=s*0.35f;  // 线长度
         float fw=s*0.08f;  // 线宽
-        float gap2=sr*0.12f; // 中心间隙
-        // 4个方向: 右、下、左、上
+        float gap2=s*0.06f; // 中心间隙
         dl->AddLine({starC.x+gap2,starC.y},{starC.x+gap2+fl,starC.y},col,fw); // 右
         dl->AddLine({starC.x,starC.y+gap2},{starC.x,starC.y+gap2+fl},col,fw); // 下
         dl->AddLine({starC.x-gap2,starC.y},{starC.x-gap2-fl,starC.y},col,fw); // 左
         dl->AddLine({starC.x,starC.y-gap2},{starC.x,starC.y-gap2-fl},col,fw); // 上
         break;}
     case EDI_Move:{ // 移动+缩放图层: 上半十字箭头(移动) + 底部平行四边形(图层)
-        float a=s*0.5f;
-        // 十字4方向箭头 (上半)
+        float a=s*0.85f;  // 充满按钮区域
         float lw=s*0.10f;
-        float armLen=a*0.55f;
-        float ah=a*0.22f;
-        float aw=a*0.18f;
-        float cY=cy-a*0.15f; // 箭头中心偏上
+        // 十字箭头 (上半部分, 占60%高度)
+        float armLen=a*0.45f;
+        float ah=a*0.20f;
+        float aw=a*0.15f;
+        float cY=cy-a*0.20f; // 箭头中心偏上
         dl->AddLine({cx-armLen,cY},{cx+armLen,cY},col,lw);
         dl->AddLine({cx,cY-armLen},{cx,cY+armLen},col,lw);
         dl->AddTriangleFilled({cx-armLen,cY},{cx-armLen+ah,cY-aw},{cx-armLen+ah,cY+aw},col);
         dl->AddTriangleFilled({cx+armLen,cY},{cx+armLen-ah,cY-aw},{cx+armLen-ah,cY+aw},col);
         dl->AddTriangleFilled({cx,cY-armLen},{cx-aw,cY-armLen+ah},{cx+aw,cY-armLen+ah},col);
         dl->AddTriangleFilled({cx,cY+armLen},{cx-aw,cY+armLen-ah},{cx+aw,cY+armLen-ah},col);
-        // 底部平行四边形 (表示图层)
-        float pSkew=a*0.15f;
-        float pHalfW=a*0.5f;
+        // 底部平行四边形 (表示图层, 占35%高度)
+        float pSkew=a*0.12f;
+        float pHalfW=a*0.42f;
         float pTopY=cy+a*0.25f;
         float pBotY=cy+a*0.55f;
         dl->AddQuadFilled(
@@ -789,14 +802,14 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
             {cx-pHalfW-pSkew,pBotY},col);
         break;}
     case EDI_Hand:{ // 平移: 4方向箭头充满, 精确对称
-        float a=s*0.48f, lw=s*0.11f;
-        float armLen=a*0.95f; // 几乎到达图标边界
-        float ah=a*0.30f;
-        float aw=a*0.22f;
-        // 十字线
+        float a=s*0.85f, lw=s*0.11f;
+        float armLen=a*0.85f; // 到达图标边界 (留小余量给箭头头)
+        float ah=a*0.25f;
+        float aw=a*0.18f;
+        // 十字线 (精确居中)
         dl->AddLine({cx-armLen,cy},{cx+armLen,cy},col,lw);
         dl->AddLine({cx,cy-armLen},{cx,cy+armLen},col,lw);
-        // 4个箭头头 — 精确对称
+        // 4个箭头头 — 精确对称 (端点在±armLen)
         dl->AddTriangleFilled({cx-armLen,cy},{cx-armLen+ah,cy-aw},{cx-armLen+ah,cy+aw},col);
         dl->AddTriangleFilled({cx+armLen,cy},{cx+armLen-ah,cy-aw},{cx+armLen-ah,cy+aw},col);
         dl->AddTriangleFilled({cx,cy-armLen},{cx-aw,cy-armLen+ah},{cx+aw,cy-armLen+ah},col);
@@ -982,40 +995,42 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx-a*0.35f,cy+a*0.4f},{cx+a*0.35f,cy+a*0.4f},col,s*0.05f);
         dl->AddLine({cx-a*0.35f,cy+a*0.6f},{cx+a*0.35f,cy+a*0.6f},col,s*0.05f);
         break;}
-    case EDI_Curve:{ // 线框工具: 明显弯曲的曲线框 (非四边形!)
+    case EDI_Curve:{ // 线框工具: 曲线边框 (每条边是向内凹的弧线, 像枕形/pillow形状)
         float a=s*0.5f, tk2=s*0.08f;
         dl->PathClear();
-        // 用4条强弯曲贝塞尔曲线, 每条边向外凸起, 形成类似花瓣的曲线框
-        // 4个角点
-        float px=cx-a*0.6f, py=cy-a*0.45f;  // 左上
-        float qx=cx+a*0.6f, qy=cy-a*0.45f;  // 右上
-        float rx=cx+a*0.6f, ry=cy+a*0.45f;  // 右下
-        float sx=cx-a*0.6f, sy=cy+a*0.45f;  // 左下
-        // 上边: px→qx, 中间向上凸(控制点在cy-a*0.9, 远离直线cy-a*0.45)
-        for(int i=0;i<=20;i++){
-            float t=(float)i/20,u=1-t;
+        // 4个角点 (保持矩形轮廓)
+        float px=cx-a*0.7f, py=cy-a*0.5f;  // 左上
+        float qx=cx+a*0.7f, qy=cy-a*0.5f;  // 右上
+        float rx=cx+a*0.7f, ry=cy+a*0.5f;  // 右下
+        float sx=cx-a*0.7f, sy=cy+a*0.5f;  // 左下
+        // 每条边: 二次贝塞尔, 控制点向中心方向凹陷(形成明显弧形边)
+        // 控制点在角点连线中点向内偏移0.3a, 使弧线明显但保持矩形轮廓
+        float bulge=a*0.3f; // 凹陷深度
+        // 上边: px→qx, 控制点在(cx, py+bulge) 向下凹
+        for(int i=0;i<=24;i++){
+            float t=(float)i/24,u=1-t;
             float bx=u*u*px+2*u*t*(cx)+(t*t*qx);
-            float by=u*u*py+2*u*t*(cy-a*0.95f)+(t*t*qy);
+            float by=u*u*py+2*u*t*(py+bulge)+(t*t*qy);
             dl->PathLineTo({bx,by});
         }
-        // 右边: qx→rx, 中间向右凸
-        for(int i=1;i<=20;i++){
-            float t=(float)i/20,u=1-t;
-            float bx=u*u*qx+2*u*t*(cx+a*0.95f)+(t*t*rx);
+        // 右边: qx→rx, 控制点在(cx+0.7a-bulge, cy) 向左凹
+        for(int i=1;i<=24;i++){
+            float t=(float)i/24,u=1-t;
+            float bx=u*u*qx+2*u*t*(qx-bulge)+(t*t*rx);
             float by=u*u*qy+2*u*t*(cy)+(t*t*ry);
             dl->PathLineTo({bx,by});
         }
-        // 下边: rx→sx, 中间向下凸
-        for(int i=1;i<=20;i++){
-            float t=(float)i/20,u=1-t;
+        // 下边: rx→sx, 控制点在(cx, sy-bulge) 向上凹
+        for(int i=1;i<=24;i++){
+            float t=(float)i/24,u=1-t;
             float bx=u*u*rx+2*u*t*(cx)+(t*t*sx);
-            float by=u*u*ry+2*u*t*(cy+a*0.95f)+(t*t*sy);
+            float by=u*u*ry+2*u*t*(sy-bulge)+(t*t*sy);
             dl->PathLineTo({bx,by});
         }
-        // 左边: sx→px, 中间向左凸
-        for(int i=1;i<=20;i++){
-            float t=(float)i/20,u=1-t;
-            float bx=u*u*sx+2*u*t*(cx-a*0.95f)+(t*t*px);
+        // 左边: sx→px, 控制点在(sx+bulge, cy) 向右凹
+        for(int i=1;i<=24;i++){
+            float t=(float)i/24,u=1-t;
+            float bx=u*u*sx+2*u*t*(sx+bulge)+(t*t*px);
             float by=u*u*sy+2*u*t*(cy)+(t*t*py);
             dl->PathLineTo({bx,by});
         }
@@ -1438,7 +1453,7 @@ static void browseSaveAsPath(){}
 static void renderLeftPanel(){
     auto&ctx=editorCtx();auto&v=g_viewer;
     float imgL,imgT,imgR,imgB;getImageRect(imgL,imgT,imgR,imgB);
-    float pw=200; // 固定宽度200像素
+    float pw=300; // 固定宽度300像素
     // 根据isLeftSide决定吸附侧
     float defX;
     if(s_leftPanel.isLeftSide){
@@ -1448,7 +1463,7 @@ static void renderLeftPanel(){
     }
     float defY=imgT;
 
-    // 工具面板: 固定宽度200px, 高度自适应内容, 有标题栏可拖动
+    // 工具面板: 固定宽度300px, 高度自适应内容, 有标题栏可拖动
     // 照搬粒子面板: SizeConstraints限制宽度范围, 不用锁定回调
     if(!s_leftPanel.valid){
         ImGui::SetNextWindowPos(ImVec2(defX,defY),ImGuiCond_Always);
@@ -2382,9 +2397,9 @@ static void handleCanvasInteraction(){
                 ctx.markDirty();
             }
         } else {
+            // 非Move工具: 滚轮缩放整个画布视图, 以鼠标位置为中心
             float factor=wheel>0?1.1f:0.9f;
-            v.scale=std::clamp(v.scale*factor,0.05f,32.f);
-            v.needsUpdate=true;
+            zoomAtMouse(factor, (double)mx, (double)my);
         }
     }
 
