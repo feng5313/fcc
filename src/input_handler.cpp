@@ -1189,12 +1189,12 @@ static void processKeyboard(double curTime) {
       }
       // 编辑器模式: 跳过看图模式全局快捷键(与编辑器工具切换键冲突)
       // 编辑器专用action在下面单独处理
+      // 注意: delete_curve/delete_all_curves 不跳过, 需要到达后面的处理逻辑
       if (editor::isEditorActive()) {
         if (action == "toggle_overlay" || action == "toggle_wind" ||
             action == "toggle_fullscreen" || action == "toggle_softbody" ||
             action == "toggle_cloth" || action == "toggle_particle_panel" ||
             action == "edit_curve_physics" || action == "open_image_physics" ||
-            action == "delete_curve" || action == "delete_all_curves" ||
             action == "close_popup" || action == "exit")
           continue;
       }
