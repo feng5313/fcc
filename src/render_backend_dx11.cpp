@@ -107,40 +107,44 @@ static const char* kBrushVSSrc = R"(
 
 static const char* kBrushPSSrc = R"(
     cbuffer BrushCB : register(b0) {
-        float4 brushParams;
-        float4 brushColor;
-        float4 brushDim;
-        float4 brushPad;
+        float4 brushParams;   // radius, hardness, opacity, blendMode
+        float4 brushColor;    // r, g, b, unused
+        float4 brushDim;      // texW, texH, invTexW, invTexH
+        float4 brushPad;      // hasSelection, pad1, pad2, pad3
     };
     Texture2D selTex : register(t0);
     SamplerState selSamp : register(s0);
     struct PS_IN { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; };
     float4 main(PS_IN i) : SV_Target {
+        // Krita-style dab mask: circular brush with hardness-controlled soft edge
+        // corner范围[-1,1], pixelDist = 到dab中心的像素距离
         float dist = length(i.corner);
-        float r = brushParams.x;
-        float hardness = brushParams.y;
-        float opacity = brushParams.z;
+        float r = brushParams.x;          // brush radius in pixels
+        float hardness = brushParams.y;   // 0=very soft, 1=hard edge
+        float opacity = brushParams.z;    // max alpha for this dab
         float pixelDist = dist * (r + 1.0);
-        float innerR = r * hardness;
+        float innerR = r * hardness;      // solid center radius
         float alpha;
-        if (pixelDist <= innerR) alpha = 1.0;
-        else if (pixelDist >= r) alpha = 0.0;
-        else {
+        if (pixelDist <= innerR) {
+            alpha = 1.0;                  // inner: full opacity
+        } else if (pixelDist >= r) {
+            discard;                      // outside brush radius: nothing
+        } else {
+            // soft edge: smoothstep falloff from innerR to r
             float t = (pixelDist - innerR) / max(r - innerR, 1e-6);
-            alpha = 1.0 - t * t * (3.0 - 2.0 * t);
+            alpha = 1.0 - t * t * (3.0 - 2.0 * t); // smoothstep
         }
         alpha *= opacity;
         // selection mask: 限制笔迹只在选区内绘制
-        // brushDim.zw = invTexW, invTexH; 从像素坐标(PS pos.xy)采样selection
         if (brushPad.x > 0.5) {
             float2 uv = i.pos.xy * float2(brushDim.z, brushDim.w);
             float selStrength = selTex.Sample(selSamp, uv).a;
             alpha *= selStrength;
         }
         if (alpha < 0.003) discard;
-        if (brushParams.w > 0.5) return float4(0, 0, 0, alpha);
-        // 非预乘alpha输出: blend state使用SRC_ALPHA/INV_SRC_ALPHA
-        // 重叠dab通过标准alpha混合趋近但不超过opacity, 实现Photoshop-style半透明效果
+        // 输出: RGB=笔刷颜色(直接写入), Alpha=dab mask值
+        // 配合blend state: RGB=REPLACE, Alpha=MAX
+        // 同一笔画内重叠dab不累积超过opacity → 真正的半透明笔迹
         return float4(brushColor.rgb, alpha);
     }
 )";
@@ -731,17 +735,19 @@ public:
             }
             ctx->OMSetBlendState(m_brushEraseBlend, nullptr, 0xFFFFFFFF);
         } else {
-            // 绘画: 标准alpha混合 src*srcA + dst*(1-srcA)
-            // 重叠dab通过alpha混合趋近但不超过opacity (Photoshop-style)
+            // 绘画 (Krita-style): RGB=REPLACE, Alpha=MAX
+            // 每个dab写入笔刷颜色和dab mask alpha
+            // 重叠dab取alpha最大值 → 同一笔画不会累积超过opacity → 真正的半透明笔迹
+            // 柔软边缘: alpha从center(=opacity) smoothstep falloff到edge(=0)
             if (!m_brushPaintBlend) {
                 D3D11_BLEND_DESC bd = {};
                 bd.RenderTarget[0].BlendEnable = TRUE;
-                bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
-                bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
-                bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+                bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;      // src.rgb直接写入
+                bd.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;    // 忽略dst.rgb
+                bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;    // result.rgb = src.rgb
                 bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-                bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-                bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+                bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+                bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_MAX; // result.a = max(src.a, dst.a)
                 bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
                 g_dx11.device->CreateBlendState(&bd, &m_brushPaintBlend);
             }

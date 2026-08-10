@@ -1078,11 +1078,12 @@ bool ensureEditorInitialized() {
                         }
                     }
                     ctx.activeLayerIdx = (int)ctx.layers.size() > 1 ? 1 : 0;
-                    ctx.markDirty();
+                    ctx.compositeDirty = true;
                     dbgPrint("[editor] loaded ora: %s %dx%d %zu layers\n", path.c_str(), canvasW, canvasH, ctx.layers.size());
                     notifyLayersChanged(); // 重建overlay曲线
                     clearHistory();
                     pushHistorySnapshot();
+                    ctx.backupDirty = false; // 加载完成, 无未保存变更
                     return true;
                 }
             }
@@ -1109,6 +1110,7 @@ bool ensureEditorInitialized() {
     // 加载完成后push初始快照, 确保能undo到最初状态
     clearHistory();
     pushHistorySnapshot();
+    ctx.backupDirty = false; // 加载完成, 无未保存变更
     return true;
 }
 
