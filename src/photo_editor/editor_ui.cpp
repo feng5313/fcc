@@ -2378,21 +2378,24 @@ static void handleCanvasInteraction(){
                 if(refSize<1.f)refSize=1.f;
                 float stepScale=(float)stepPx/refSize;
                 float factor=wheel>0?(1.f+stepScale):(1.f/(1.f+stepScale));
-                // 以图层中心为缩放原点: 调整offset使鼠标对应的图层像素位置不变
-                // 鼠标画布坐标 → 图层本地坐标: (cx - offsetX, cy - offsetY)
-                // 缩放后: mouseCanvasLocal_new = mouseCanvasLocal_old * factor
-                // 要保持: mouseCanvas - newOffset = mouseCanvasLocal_old * factor
-                // newOffset = mouseCanvas - mouseCanvasLocal_old * factor
+                // 以鼠标位置为缩放中心: 鼠标对应的图层像素位置在缩放前后不变
+                // 图层渲染: screenPos = canvasToScreen(offset + pixelPos * scale)
+                // 鼠标画布坐标 → 图层像素坐标: pixelPos = (mouseCanvas - offset) / scale
                 float mouseCXL, mouseCYL;
                 ctx.screenToCanvas(mx, my, mouseCXL, mouseCYL);
-                float localX = mouseCXL - al->offsetX;
-                float localY = mouseCYL - al->offsetY;
-                al->scaleX*=factor;
-                al->scaleY*=factor;
-                al->scaleX=std::max(al->scaleX,0.01f);
-                al->scaleY=std::max(al->scaleY,0.01f);
-                al->offsetX = mouseCXL - localX*factor;
-                al->offsetY = mouseCYL - localY*factor;
+                float scaleRatioX = factor; // scaleX_new / scaleX_old = factor
+                float scaleRatioY = factor;
+                // 缩放前鼠标对应的图层像素(归一化, 不含offset)
+                float pixelX = (mouseCXL - al->offsetX) / al->scaleX;
+                float pixelY = (mouseCYL - al->offsetY) / al->scaleY;
+                al->scaleX *= factor;
+                al->scaleY *= factor;
+                al->scaleX = std::max(al->scaleX, 0.01f);
+                al->scaleY = std::max(al->scaleY, 0.01f);
+                // 缩放后: mouseCanvas = newOffset + pixelPos * newScale
+                // newOffset = mouseCanvas - pixelPos * newScale
+                al->offsetX = mouseCXL - pixelX * al->scaleX;
+                al->offsetY = mouseCYL - pixelY * al->scaleY;
                 // Ctrl: 同时缩放所有可见线框(curve)图层
                 if(ctrl){
                     for(auto&lyr:ctx.layers){
@@ -2401,14 +2404,14 @@ static void handleCanvasInteraction(){
                             if(rs<1.f)rs=1.f;
                             float ss=(float)stepPx/rs;
                             float f2=wheel>0?(1.f+ss):(1.f/(1.f+ss));
-                            float lx2=mouseCXL-lyr->offsetX;
-                            float ly2=mouseCYL-lyr->offsetY;
+                            float px2=(mouseCXL-lyr->offsetX)/lyr->scaleX;
+                            float py2=(mouseCYL-lyr->offsetY)/lyr->scaleY;
                             lyr->scaleX*=f2;
                             lyr->scaleY*=f2;
                             lyr->scaleX=std::max(lyr->scaleX,0.01f);
                             lyr->scaleY=std::max(lyr->scaleY,0.01f);
-                            lyr->offsetX=mouseCXL-lx2*f2;
-                            lyr->offsetY=mouseCYL-ly2*f2;
+                            lyr->offsetX=mouseCXL-px2*lyr->scaleX;
+                            lyr->offsetY=mouseCYL-py2*lyr->scaleY;
                         }
                     }
                 }
@@ -3506,36 +3509,34 @@ void renderEditorPanels(){
         }
     }
 
-    // 退出保存确认对话框 (需要ImGui窗口上下文)
-    {
-        ImGui::SetNextWindowPos(ImVec2(0,0));
-        ImGui::SetNextWindowSize(ImVec2(0,0));
-        ImGui::Begin("##EdSaveDlgHost",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoSavedSettings);
-        bool isOpen=s_showSaveDialog;
-        if(s_showSaveDialog){
-            ImGui::OpenPopup("##SaveDialog");
-            s_showSaveDialog=false;
-        }
-        if(ImGui::BeginPopupModal("##SaveDialog",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+    // 退出保存确认对话框 — 独立居中窗口, 不依赖ImGui popup机制
+    if(s_showSaveDialog){
+        ImVec2 center=ImGui::GetMainViewport()->GetCenter();
+        ImGui::SetNextWindowPos(center,ImGuiCond_Always,ImVec2(0.5f,0.5f));
+        ImGui::SetNextWindowSize(ImVec2(360,0),ImGuiCond_Always);
+        if(ImGui::Begin(_("保存确认##EdSaveDlg"),&s_showSaveDialog,
+            ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoMove)){
             ImGui::Text("%s",_("是否保存对图片的修改？"));
             ImGui::Separator();
-            float bw=80;
+            ImGui::Spacing();
+            float bw=100, totalW=bw*3+20;
+            ImGui::SetCursorPosX((360-totalW)*0.5f);
             if(ImGui::Button(_("保存"),ImVec2(bw,0))){
                 editorSave(false);
                 editorCtx().backupDirty=false;
-                ImGui::CloseCurrentPopup();
+                s_showSaveDialog=false;
                 exitEditor();
             }
-            ImGui::SameLine();
+            ImGui::SameLine(0,10);
             if(ImGui::Button(_("不保存"),ImVec2(bw,0))){
-                ImGui::CloseCurrentPopup();
+                s_showSaveDialog=false;
                 exitEditor();
             }
-            ImGui::SameLine();
+            ImGui::SameLine(0,10);
             if(ImGui::Button(_("取消"),ImVec2(bw,0))){
-                ImGui::CloseCurrentPopup();
+                s_showSaveDialog=false;
             }
-            ImGui::EndPopup();
+            ImGui::Spacing();
         }
         ImGui::End();
     }
