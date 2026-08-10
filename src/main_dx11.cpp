@@ -2576,6 +2576,7 @@ int main(int argc, char **argv) {
             g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
         bool uiActive = isSettingsOpen() || isPhysicsParamsOpen() ||
                         isCurvePhysicsOpen() || isAssocPromptOpen() ||
+                        editor::isEditorActive() ||
                         (particles::g_particleUI &&
                          (particles::g_particleUI->isPanelOpen() ||
                           particles::g_particleUI->isActive())) ||
@@ -3417,8 +3418,9 @@ int main(int argc, char **argv) {
 
       // 成功画出本帧内容后抓 hold, 供切图/rebuild 期间铺底 (ImGui 不入 hold)
       // auto-test: 跳过4K CopyResource(33MB/帧), 减少GPU管线长度提升Present吞吐
+      // 编辑器模式: 不需要hold frame (无切图/rebuild), 跳过CopyResource避免GPU管线同步
       g_curStageStr = "holdCapture";
-      if (contentReady && !autoTest)
+      if (contentReady && !autoTest && !editor::isEditorActive())
         dx11HoldFrameCapture();
 
 editorSkipRender:
