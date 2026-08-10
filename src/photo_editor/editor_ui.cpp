@@ -215,14 +215,20 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     // 计算dab位置
     std::vector<float> dabX, dabY;
     if (segLen < 0.001f) {
-        // 零长度(鼠标静止): 仅在笔画开始时画一个dab, 之后不再重复
-        // 用s_remDist作为标记: -1=已画过初始dab, 0=新笔画
-        if (s_remDist < -0.5f) {
-            // 已经画过初始dab, 鼠标静止时不重复绘制
-        } else {
+        if (shape == 2) {
+            // 喷枪: 原地持续喷洒是正常行为 — 每帧放1个dab持续累积
             dabX.push_back(cx);
             dabY.push_back(cy);
-            s_remDist = -1.f; // 标记: 初始dab已画
+            s_remDist = 0.f;
+        } else {
+            // 其他形状: 仅初始dab, 静止不重复(帧率独立)
+            if (s_remDist < -0.5f) {
+                // 已画过初始dab
+            } else {
+                dabX.push_back(cx);
+                dabY.push_back(cy);
+                s_remDist = -1.f;
+            }
         }
     } else {
         // 沿路径放置dab, 考虑跨帧残留距离

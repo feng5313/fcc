@@ -1035,17 +1035,17 @@ public:
             }
             ctx->OMSetBlendState(m_brushEraseBlend, nullptr, 0xFFFFFFFF);
         } else if (shape == 2) {
-            // 喷枪: 标准alpha blend, 低alpha颗粒通过多次dab累积
-            // RGB = src*srcA + dst*(1-srcA), Alpha = srcA + dstA*(1-srcA)
+            // 喷枪: 颗粒喷洒, RGB=REPLACE(保持非预乘), Alpha=ADD累积
+            // 显示时kPS做premultiply → 颜色正确
             if (!m_brushAirbrushBlend) {
                 D3D11_BLEND_DESC abd = {};
                 abd.RenderTarget[0].BlendEnable = TRUE;
-                abd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
-                abd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+                abd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;          // src.rgb 直接写入(非预乘)
+                abd.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;        // 忽略dst.rgb → RGB=REPLACE
                 abd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-                abd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-                abd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-                abd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+                abd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;     // src.a
+                abd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;    // dst.a
+                abd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;   // result.a = min(1, src.a + dst.a)
                 abd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
                 g_dx11.device->CreateBlendState(&abd, &m_brushAirbrushBlend);
             }
