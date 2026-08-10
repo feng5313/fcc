@@ -77,7 +77,7 @@ static void hslToRGB(float h,float s,float l,int&r,int&g,int&b){
 // dx,dy = 像素偏移, dist = sqrt(dx²+dy²), r = radius, innerR = r*hardness
 // shape 0=Round, 1=Calligraphy, 2=Airbrush, 3=Flat
 // ============================================================================
-static float brushShapeStrength(float dx, float dy, float dist, float r, float innerR, float invSoft, int shape){
+float brushShapeStrengthCPU(float dx, float dy, float dist, float r, float innerR, float invSoft, int shape){
     auto fade=[&](float m)->float{
         if(m<=innerR)return 1.f;
         if(m>=r)return 0.f;
@@ -112,52 +112,6 @@ static float brushShapeStrength(float dx, float dy, float dist, float r, float i
         }
         default: return fade(dist); // 圆形
     }
-}
-void paintDot(Layer* l, float cx, float cy, float radius,
-              const uint8_t color[4], float hardness, float opacity,
-              bool eraser, const Selection* sel, int shape) {
-    if (!l||radius<0.5f) return;
-    float r=radius, innerR=r*hardness, soft=r-innerR;
-    if (soft<0.1f) soft=0.1f;
-    int minX=(int)std::max(0.f,cx-r-1),maxX=(int)std::min((float)l->w-1,cx+r+1);
-    int minY=(int)std::max(0.f,cy-r-1),maxY=(int)std::min((float)l->h-1,cy+r+1);
-    bool hasSel=sel&&sel->hasSelection();
-    float invSoft=1.f/soft;
-    if(eraser){if(!l->hasEraseMask())l->initEraseMask();}
-    for (int py=minY;py<=maxY;py++){
-        uint8_t* row=l->rowPtr(py);
-        const uint8_t* selRow=(hasSel&&py<sel->h)?sel->mask.data()+(size_t)py*sel->w:nullptr;
-        uint8_t* maskRow = eraser ? l->eraseMask.data()+(size_t)py*l->w : nullptr;
-        float dy=py+0.5f-cy, dy2=dy*dy;
-        for (int px=minX;px<=maxX;px++){
-            float dx=px+0.5f-cx, dist=std::sqrt(dx*dx+dy2);
-            if (dist>r+1.f) continue;
-            float st=brushShapeStrength(dx,dy,dist,r,innerR,invSoft,shape);
-            st*=opacity;
-            if (hasSel&&selRow&&px<sel->w) st*=selRow[px]/255.f;
-            if (st<0.004f) continue;
-            if (eraser){ if(maskRow){int old=maskRow[px];maskRow[px]=(uint8_t)std::clamp(old+(int)(st*255),0,255);} }
-            else { uint8_t* p=row+px*4; blendOver(p,color,st); }
-        }
-    }
-    // 更新脏矩形
-    if (eraser) {
-        l->maskTexDirty = true;
-        l->markMaskDirtyRect(minX, minY, maxX, maxY);
-    } else {
-        l->markDirtyRect(minX, minY, maxX, maxY);
-    }
-    l->texDirty=true;
-}
-void paintLine(Layer* l, float x0,float y0,float x1,float y1,
-                float radius,const uint8_t color[4],float hardness,
-                float opacity,bool eraser,const Selection* sel,int shape) {
-    if (!l) return;
-    float dx=x1-x0,dy=y1-y0,dist=std::sqrt(dx*dx+dy*dy);
-    if (dist<0.5f){paintDot(l,x0,y0,radius,color,hardness,opacity,eraser,sel,shape);return;}
-    // 间距 = radius * 0.1 (比0.25密2.5倍, 保证平滑曲线无明显锯齿)
-    float sp=std::max(radius*0.1f,0.5f), inv=1.f/dist;
-    for (float t=0;t<=dist;t+=sp){float f=t*inv;paintDot(l,x0+dx*f,y0+dy*f,radius,color,hardness,opacity,eraser,sel,shape);}
 }
 
 

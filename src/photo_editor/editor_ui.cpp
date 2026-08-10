@@ -503,7 +503,7 @@ static void updatePanelSnap(const char* winName, PanelSnapState& st, float defau
 }
 
 // ============================================================================
-// 笔迹预览: 用真实paintLine在offscreen Layer上渲染笔迹, 上传GPU纹理, ImGui::Image显示
+// 笔迹预览: GPU paintDabs渲染到临时纹理, ImGui::Image显示
 // 缓存纹理, 仅参数变化时重新渲染
 // ============================================================================
 struct BrushPreviewCache {
@@ -1787,7 +1787,7 @@ static void renderLeftPanel(){
                 s_hoverPresetParams.sh = presets[s_hoveredPreset].sh;
             }
         }
-        // 笔迹预览: 用真实paintLine渲染到GPU纹理显示
+        // 笔迹预览: GPU paintDabs渲染到GPU纹理显示
         // 悬浮预设时显示该预设的效果, 否则显示当前画笔效果
         ImGui::Separator();
         ImGui::Text("%s",_("笔迹"));
@@ -3038,7 +3038,7 @@ static void handleCanvasInteraction(){
         float cursorR=(er?ctx.eraser.size:ctx.brush.size)*0.5f*g_viewer.scale;
         ImU32 cursorCol=er?IM_COL32(255,100,100,200):IM_COL32(255,255,255,200);
         int shape=(int)(er?ctx.eraser.shape:ctx.brush.shape);
-        // 光标轮廓与paintDot的brushShapeStrength精确一致
+        // 光标轮廓与GPU brushShapeStrength一致
         switch(shape){
         case 0: // 圆形
             dl->AddCircle({mx,my},cursorR,cursorCol,32,1.5f);
