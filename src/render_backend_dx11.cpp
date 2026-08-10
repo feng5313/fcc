@@ -152,18 +152,19 @@ static const char* kBrushPSSrc = R"(
             float m = max(nx, ny) * r;
             alpha = smoothFade(m, innerR, r);
         } else if (shape == 2) {
-            // 喷枪: 颗粒状喷洒 + 低alpha累积
-            // 高斯概率决定像素是否被喷出(discard), 被喷出的像素alpha很低
-            // 标准alpha blend下, 多次dab逐渐累积 → 中间密(多dab重叠)外侧稀(少dab覆盖)
+            // 喷枪: 颗粒状喷洒, 每个dab有不同的随机颗粒模式
+            // random基于dab中心位置+像素偏移 → 每个dab颗粒不同
+            // RGB=REPLACE+Alpha=ADD blend下, 颗粒逐渐累积, 形成中间密外侧稀
             float sigma = r * 0.4;
             float nd = pixelDist / sigma;
             float gauss = exp(-0.5 * nd * nd);
-            // 颗粒密度: 中心~50%像素被选中, 边缘渐降至0
-            float density = gauss * 0.5;
-            float rnd = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453);
+            float density = gauss * 0.45;
+            // dab中心 = 像素坐标 - 偏移, 用dab中心+偏移做hash
+            float2 dabCenter = i.pos.xy - float2(pdx, pdy);
+            float rnd = frac(sin(dot(float2(pdx*3.7 + dabCenter.x*0.1, pdy*1.3 + dabCenter.y*0.07),
+                             float2(12.9898, 78.233))) * 43758.5453);
             if (rnd > density) discard;
-            // 每个颗粒的低alpha → 需要多次dab叠加才变浓
-            alpha = 0.08;
+            alpha = 0.12;
         } else if (shape == 3) {
             // 扁平 (CPU case 3): 水平矩形, fy=dy/(r*0.5)
             float fy = pdy / (r * 0.5);

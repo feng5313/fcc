@@ -341,6 +341,9 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH);
 // 参数变化时持久化到fcc.json
 void editorPreRenderAdjust();
 
+// GPU调色后bg->pixels与GPU纹理不同步, 调用此函数回读同步 (在save/composite前调用)
+void editorSyncGpuPixels();
+
 // 检查是否所有图层都无变换(offset/rotation/scale), 可安全使用GPU逐层渲染
 // mask图层和curve图层已支持GPU erase blend, 不再阻塞GPU渲染
 bool editorCanGPURender();
