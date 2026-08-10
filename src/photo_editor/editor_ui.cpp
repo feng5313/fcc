@@ -615,65 +615,61 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
             {cx+(-lxs[3]*c45+lys[3]*s45), cy+(lxs[3]*s45+lys[3]*c45)},
             col);
         break;}
-    case 3: { // 粉笔: 圆形主体 + 不规则锯齿边缘 (模拟粉笔粗糙质感)
-        float r=halfS*0.72f;
-        // 不规则多边形 (12个点, 半径固定抖动模式模拟粗糙边缘)
+    case 3: { // 粉笔: 粗糙断面的粉笔头 — 圆形主体 + 明显锯齿边缘 + 中心粉笔截面
+        float r=halfS*0.78f;
+        // 大幅度锯齿多边形 (8个点, 交替长短半径, 明显粗糙)
         dl->PathClear();
-        const int N=12;
-        float jv[12]={1.0f,0.85f,1.0f,0.9f,1.0f,0.82f,1.0f,0.88f,1.0f,0.85f,0.95f,0.9f};
+        const int N=8;
         for(int i=0;i<=N;i++){
             float ang=i*2.f*3.14159265f/N;
-            float rr=r*jv[i%N];
+            float rr=r*((i%2)==0?1.0f:0.65f); // 大幅交替
             dl->PathLineTo({cx+cosf(ang)*rr,cy+sinf(ang)*rr});
         }
         dl->PathFillConvex(col);
         break;}
-    case 4: { // 喷枪: 中心实心圆 + 外圈虚线圆 + 中间散点 (渐淡效果)
-        float r=halfS*0.8f;
-        // 外圈虚线圆 (渐淡边缘)
-        int segs=16;
-        for(int i=0;i<segs;i+=2){
-            float a0=i*2.f*3.14159265f/segs, a1=(i+1)*2.f*3.14159265f/segs;
-            dl->AddLine({cx+cosf(a0)*r,cy+sinf(a0)*r},{cx+cosf(a1)*r,cy+sinf(a1)*r},col,s*0.05f);
-        }
-        // 中间环散点
-        float mr=r*0.55f;
-        for(int i=0;i<8;i++){
-            float ang=i*2.f*3.14159265f/8+0.3f;
-            dl->AddCircleFilled({cx+cosf(ang)*mr,cy+sinf(ang)*mr},s*0.05f,col,5);
-        }
-        // 中心实心圆
-        dl->AddCircleFilled(c,r*0.3f,col,16);
+    case 4: { // 喷枪: 中心实心 + 径向扩散渐淡 (经典喷枪锥形)
+        float r=halfS*0.85f;
+        // 最外圈: 大淡圆 (低alpha)
+        dl->AddCircleFilled(c,r,IM_COL32(
+            (col>>16)&0xFF?80:0,((col>>8)>>0)&0xFF?80:0,0,0),0); // 跳过, 改用多层
+        // 3层同心圆, 由外到内逐渐变实
+        ImU32 colDim1=IM_COL32(80,80,90,120);
+        ImU32 colDim2=IM_COL32(120,120,135,160);
+        dl->AddCircleFilled(c,r*0.85f,colDim1,20);
+        dl->AddCircleFilled(c,r*0.5f,colDim2,20);
+        dl->AddCircleFilled(c,r*0.25f,col,20);
         break;}
     case 5: { // 星形: 5瓣星 (与实际笔刷形状一致: r*(0.5+0.5*cos(5*ang)))
         dl->PathClear();
         int N=60;
         for(int i=0;i<=N;i++){
-            float ang=i*2.f*3.14159265f/N - 3.14159265f/2; // 从顶部开始
+            float ang=i*2.f*3.14159265f/N - 3.14159265f/2;
             float sr=halfS*0.85f*(0.5f+0.5f*cosf(ang*5.f));
             dl->PathLineTo({cx+cosf(ang)*sr,cy+sinf(ang)*sr});
         }
         dl->PathFillConvex(col);
         break;}
-    case 6: { // 纹理: 蜂窝六边形图案 (圆内多个小六边形)
+    case 6: { // 纹理: 交叉斜线网格 (清晰的大格纹理)
         float r=halfS*0.75f;
-        // 外圆轮廓
-        dl->AddCircle(c,r,col,20,s*0.06f);
-        // 蜂窝六边形: 中心1个 + 周围6个
-        float hexR=r*0.22f;
-        auto drawHex=[&](float hx,float hy){
-            dl->PathClear();
-            for(int i=0;i<=6;i++){
-                float a=i*3.14159265f/3;
-                dl->PathLineTo({hx+cosf(a)*hexR,hy+sinf(a)*hexR});
-            }
-            dl->PathStroke(col,ImDrawFlags_Closed,s*0.04f);
-        };
-        drawHex(cx,cy);
-        for(int i=0;i<6;i++){
-            float a=i*3.14159265f/3;
-            drawHex(cx+cosf(a)*hexR*1.8f, cy+sinf(a)*hexR*1.8f);
+        // 圆形剪裁: 先画填充圆
+        dl->AddCircleFilled(c,r,col,20);
+        // 暗色斜线网格 (用面板背景色挖出纹理)
+        ImU32 bg=IM_COL32(50,50,58,255);
+        float lw=s*0.08f;
+        float step=r*0.45f;
+        // 两条45度斜线方向
+        for(float d=-r*1.2f;d<=r*1.2f;d+=step){
+            // 方向1: 右上到左下
+            float x1=cx+d*0.707f, y1=cy-d*0.707f-r*0.707f;
+            float x2=cx-d*0.707f, y2=cy+d*0.707f+r*0.707f;
+            dl->AddLine({x1,y1},{x2,y2},bg,lw);
+            // 方向2: 左上到右下
+            float x3=cx-d*0.707f, y3=cy-d*0.707f-r*0.707f;
+            float x4=cx+d*0.707f, y4=cy+d*0.707f+r*0.707f;
+            dl->AddLine({x3,y3},{x4,y4},bg,lw);
         }
+        // 外圆轮廓
+        dl->AddCircle(c,r,col,20,s*0.05f);
         break;}
     case 7: // 扁平: 水平宽矩形
         dl->AddRectFilled({cx-halfS*0.85f,cy-halfS*0.3f},{cx+halfS*0.85f,cy+halfS*0.3f},col);
@@ -2431,9 +2427,19 @@ static void handleCanvasInteraction(){
                 ctx.markDirty();
             }
         } else {
-            // 非Move工具: 滚轮缩放整个画布视图, 以鼠标位置为中心
+            // 非Move工具: 滚轮缩放整个画布视图, 以鼠标位置为中心 (即时, 不用动画)
+            float oldScale=v.scale;
             float factor=wheel>0?1.1f:0.9f;
-            zoomAtMouse(factor, (double)mx, (double)my);
+            float newScale=std::clamp(oldScale*factor,0.05f,32.f);
+            // 以鼠标位置为缩放中心: 调整offset使鼠标对应的画布坐标不变
+            float cx0=v.screenW*0.5f+v.offsetX;
+            float cy0=v.screenH*0.5f+v.offsetY;
+            v.offsetX = (float)mx - cx0 - ((float)mx - cx0) * (newScale/oldScale);
+            v.offsetY = (float)my - cy0 - ((float)my - cy0) * (newScale/oldScale);
+            v.targetOffsetX=v.offsetX;
+            v.targetOffsetY=v.offsetY;
+            v.scale=newScale;
+            v.needsUpdate=true;
         }
     }
 
