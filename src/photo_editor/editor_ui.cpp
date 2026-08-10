@@ -982,11 +982,23 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         break;}
     }
 }
+// 右键功能分配: 默认线框(Curve), 可通过右键点击工具按钮切换
+static Tool s_rightClickTool = Tool::Curve;
+static const char* getToolName(Tool t){
+    switch(t){
+    case Tool::Brush:return "画笔";case Tool::Eraser:return "橡皮擦";
+    case Tool::Fill:return "填充";case Tool::Gradient:return "渐变";
+    case Tool::Text:return "文字";case Tool::Eyedropper:return "取色器";
+    case Tool::SelectMagic:return "魔术棒";case Tool::Move:return "移动/缩放";
+    case Tool::Hand:return "平移";case Tool::Curve:return "线框";
+    default:return "无";
+    }
+}
+
 static bool toolBtn(Tool tool,EdIcon icon,const char* tip){
     auto&ctx=editorCtx();bool sel=ctx.currentTool==tool;
     ImGuiWindow*w=ImGui::GetCurrentWindow();if(w->SkipItems)return false;
     ImGui::PushID((int)tool);ImGuiID gid=w->GetID("#tb");
-    // 按钮尺寸30x30, 间距1px
     float btnSz=30.f;
     ImRect bb(w->DC.CursorPos,{w->DC.CursorPos.x+btnSz,w->DC.CursorPos.y+btnSz});
     ImGui::ItemSize(ImVec2(btnSz,btnSz),0);if(!ImGui::ItemAdd(bb,gid)){ImGui::PopID();return false;}
@@ -995,8 +1007,12 @@ static bool toolBtn(Tool tool,EdIcon icon,const char* tip){
     if(sel)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(80,140,220,220),4.f);
     else if(hov)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(60,60,70,200),4.f);
     drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,sel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+    // 右键点击工具按钮: 分配为右键功能
+    bool rclk=ImGui::IsItemClicked(ImGuiMouseButton_Right);
     if(hov)ImGui::SetTooltip("%s",tip);
-    if(click){if(ctx.currentTool!=tool){ctx.currentTool=tool;editorResetInteractionState();}}ImGui::PopID();return click;
+    if(click){if(ctx.currentTool!=tool){ctx.currentTool=tool;editorResetInteractionState();}}
+    if(rclk){s_rightClickTool=tool;}
+    ImGui::PopID();return click;
 }
 
 // 通用图标按钮 (用于图层面板等) — 返回true=点击
@@ -1454,6 +1470,23 @@ static void renderLeftPanel(){
                     handleSaveAs();
                 }
             }
+        }
+    }
+    // 右键功能下拉框 (常态显示, 默认线框)
+    {
+        const char* rmbTools[]={
+            _("线框"),_("画笔"),_("橡皮擦"),_("填充"),_("渐变"),
+            _("文字"),_("取色器"),_("魔术棒"),_("移动/缩放"),_("平移")
+        };
+        const Tool rmbEnums[]={
+            Tool::Curve,Tool::Brush,Tool::Eraser,Tool::Fill,Tool::Gradient,
+            Tool::Text,Tool::Eyedropper,Tool::SelectMagic,Tool::Move,Tool::Hand
+        };
+        int rmbIdx=0;
+        for(int i=0;i<10;i++){if(s_rightClickTool==rmbEnums[i]){rmbIdx=i;break;}}
+        ImGui::SetNextItemWidth(-1);
+        if(ImGui::Combo(_("右键"),&rmbIdx,rmbTools,10)){
+            s_rightClickTool=rmbEnums[rmbIdx];
         }
     }
     // 另存为路径 + 浏览按钮 (常态显示, 无标签文字)
@@ -2472,6 +2505,26 @@ static void handleCanvasInteraction(){
     }
 
     // Ctrl+右键 = 矩形选区 (编辑器自己的功能)
+    // 右键单击画布: 临时使用 s_rightClickTool 的功能
+    // 当s_rightClickTool=Curve时, input_handler的右键绘制曲线机制自然生效
+    static Tool s_rmbPrevTool=Tool::None;
+    static bool s_rmbActive=false;
+    if(rClick&&onImage&&!ctrl&&!s_rmbActive){
+        s_rmbPrevTool=ctx.currentTool;
+        s_rmbActive=true;
+        if(s_rightClickTool!=ctx.currentTool&&s_rightClickTool!=Tool::Curve){
+            // 非Curve工具: 临时切换 (Curve由input_handler处理, 不需切换)
+            ctx.currentTool=s_rightClickTool;
+            editorResetInteractionState();
+        }
+    }
+    if(rRel&&s_rmbActive){
+        s_rmbActive=false;
+        if(s_rmbPrevTool!=Tool::None&&s_rightClickTool!=Tool::Curve&&ctx.currentTool!=s_rmbPrevTool){
+            ctx.currentTool=s_rmbPrevTool;
+            editorResetInteractionState();
+        }
+    }
     if(rClick&&onImage&&ctrl){s_rmbDrag=true;s_rmbSx=cx;s_rmbSy=cy;s_rmbMoved=false;}
     if(rDown&&s_rmbDrag&&ctrl){
         float ddx=cx-s_rmbSx,ddy=cy-s_rmbSy;
