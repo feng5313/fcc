@@ -2164,6 +2164,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         cursorPos.y >= (long)rp.pos_y && cursorPos.y <= (long)(rp.pos_y + rp.h))
       rmbOnEditorPanel = true;
   }
+  // 编辑器模式: 右键功能是编辑工具(非Curve)时, 跳过所有画布右键交互(曲线绘制/戳刺/菜单)
+  // 右键编辑功能由editor_ui.cpp的handleCanvasInteraction处理(rmb→lmb映射)
+  if (editor::isEditorActive() && editor::editorRightClickIsEditTool())
+    rmbOnEditorPanel = true; // 复用rmbOnEditorPanel标志跳过所有右键逻辑
   static double s_rmbDownTime = 0;
   static double s_lastRmbClickTime = 0;
   static float s_rmbDownX = 0, s_rmbDownY = 0;
