@@ -983,9 +983,18 @@ bool ensureEditorInitialized() {
                                     int lw = 0, lh = 0, lch = 0;
                                     unsigned char* rgba = stbi_load_from_memory(pngData.data(), (int)pngData.size(), &lw, &lh, &lch, 4);
                                     if (rgba && lw > 0 && lh > 0) {
+                                        // 检测PNG原始通道数: 灰度PNG(stbi_info comp<=2)需要特殊处理
+                                        // 旧版ORA(commit 49914e04)将mask保存为灰度PNG, 灰度值=eraseMask
+                                        // stbi_load(4通道)将灰度转为RGBA(G,G,G,255), alpha被强制为255
+                                        // 新版ORA保存为RGBA, alpha=eraseMask值
+                                        int infoW, infoH, infoComp;
+                                        stbi_info_from_memory(pngData.data(), (int)pngData.size(), &infoW, &infoH, &infoComp);
+                                        bool isGrayPNG = (infoComp <= 2);
                                         auto l = std::make_unique<Layer>(lname, canvasW, canvasH);
                                         if (isMaskLayer || isCurveLayer) {
-                                            // mask/curve图层: RGBA PNG中 A通道=eraseMask值
+                                            // mask/curve图层: eraseMask从PNG提取
+                                            // RGBA PNG: alpha通道=eraseMask值
+                                            // 灰度PNG(旧版兼容): 灰度值(R通道)=eraseMask值
                                             l->isMaskLayer = isMaskLayer;
                                             l->isCurveLayer = isCurveLayer;
                                             l->initEraseMask();
@@ -994,7 +1003,7 @@ bool ensureEditorInitialized() {
                                                     int srcIdx = y * lw + x;
                                                     int dstIdx = (y + offY) * canvasW + (x + offX);
                                                     if (dstIdx >= 0 && dstIdx < canvasW * canvasH)
-                                                        l->eraseMask[dstIdx] = rgba[srcIdx * 4 + 3]; // A通道=mask值
+                                                        l->eraseMask[dstIdx] = isGrayPNG ? rgba[srcIdx * 4] : rgba[srcIdx * 4 + 3];
                                                 }
                                             }
                                             l->maskTexDirty = true;

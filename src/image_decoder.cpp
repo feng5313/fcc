@@ -1157,15 +1157,25 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                     int lw = 0, lh = 0, lch = 0;
                     unsigned char* rgba = stbi_load_from_memory(pngBuf.data(), (int)pngBuf.size(), &lw, &lh, &lch, 4);
                     if (!rgba || lw <= 0 || lh <= 0) { if (rgba) stbi_image_free(rgba); continue; }
+                    // 检测PNG原始通道数: 灰度PNG(stbi_info comp<=2)需要特殊处理
+                    // 旧版ORA(commit 49914e04)将mask保存为灰度PNG, 灰度值=eraseMask
+                    // stbi_load(4通道)将灰度转为RGBA(G,G,G,255), alpha被强制为255
+                    // 新版ORA保存为RGBA, alpha=eraseMask值
+                    int infoW, infoH, infoComp;
+                    stbi_info_from_memory(pngBuf.data(), (int)pngBuf.size(), &infoW, &infoH, &infoComp);
+                    bool isGrayPNG = (infoComp <= 2);
                     if (isMask) {
-                        // mask图层: alpha通道=擦除强度, 擦除当前已合成内容(仅影响下方图层)
+                        // mask图层: 擦除当前已合成内容(仅影响下方图层)
+                        // RGBA PNG: alpha通道=擦除强度
+                        // 灰度PNG(旧版兼容): 灰度值(R通道)=擦除强度
+                        int maskChan = isGrayPNG ? 0 : 3;
                         for (int y = 0; y < lh && y + offY < canvasH; y++) {
                             if (y + offY < 0) continue;
                             for (int x = 0; x < lw && x + offX < canvasW; x++) {
                                 if (x + offX < 0) continue;
                                 int si = (y * lw + x) * 4;
                                 int di = ((y + offY) * canvasW + (x + offX)) * 4;
-                                float eraseStrength = (rgba[si+3] / 255.f) * opacity;
+                                float eraseStrength = (rgba[si+maskChan] / 255.f) * opacity;
                                 if (eraseStrength > 0.001f) {
                                     float factor = 1.f - eraseStrength;
                                     composited[di+0] = (uint8_t)std::clamp(composited[di+0]*factor, 0.f, 255.f);
