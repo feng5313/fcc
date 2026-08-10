@@ -1796,6 +1796,74 @@ static void processKeyboard(double curTime) {
   }
 }
 
+// ── 曲线绘制完成: RMB和LMB(编辑器Curve工具)共用 ──
+// 将overlay.drawPoints转为贝塞尔曲线/圆形/椭圆, 含弧线判断+最小直径过滤
+static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
+  if (!g_overlay.isDrawing) return;
+  if (g_overlay.drawPoints.size() >= 5) {
+    float dispW = v.baseW * v.scale;
+    float dispH = v.baseH * v.scale;
+    float cx = v.screenW * 0.5f + v.offsetX;
+    float cy = v.screenH * 0.5f + v.offsetY;
+
+    float maxDim = computeScreenBBoxMaxDim(g_overlay.drawPoints);
+    if (maxDim >= g_config.sbRmbDrawMinDiameter) {
+      std::vector<ImVec2> normPoints;
+      normPoints.reserve(g_overlay.drawPoints.size());
+      for (const auto& sp : g_overlay.drawPoints) {
+        normPoints.push_back(
+            screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation));
+      }
+
+      float sweepAngle = computeTotalSweepAngleDeg(g_overlay.drawPoints);
+      bool isArc = (drawDuration < g_config.sbRmbDrawArcTimeMax &&
+                    sweepAngle < g_config.sbRmbDrawArcTurnbackDeg);
+
+      if (isArc) {
+        ChordSagitta cs = computeChordSagitta(g_overlay.drawPoints);
+        if (cs.ratio > g_config.sbRmbDrawArcSagittaRatio) {
+          auto circle = circleAnchorsFromChord(
+              cs.chordStart, cs.chordEnd,
+              g_config.bezierControlPoints, dispW, dispH);
+          if (circle.size() >= 3) {
+            std::vector<ImVec2> normAnchors;
+            normAnchors.reserve(circle.size());
+            for (const auto& sp : circle) {
+              normAnchors.push_back(screenToNormalized(
+                  sp, cx, cy, dispW, dispH, (float)v.rotation));
+            }
+            g_overlay.currentCurves().push_back(makeBezierCurve(std::move(normAnchors)));
+            g_overlay.save(g_overlay.currentImage);
+            v.showToast(_("已添加圆形"));
+          }
+        } else {
+          auto ellipse = ellipseAnchorsFromArc(
+              g_overlay.drawPoints, normPoints,
+              g_config.bezierControlPoints, dispW, dispH);
+          if (ellipse.size() >= 3) {
+            std::vector<ImVec2> normAnchors;
+            normAnchors.reserve(ellipse.size());
+            for (const auto& sp : ellipse) {
+              normAnchors.push_back(screenToNormalized(
+                  sp, cx, cy, dispW, dispH, (float)v.rotation));
+            }
+            g_overlay.currentCurves().push_back(makeBezierCurve(std::move(normAnchors)));
+            g_overlay.save(g_overlay.currentImage);
+            v.showToast(_("已添加椭圆"));
+          }
+        }
+      } else {
+        if (g_overlay.addCurveFromFreehand(normPoints,
+                                           g_config.bezierControlPoints))
+          v.showToast(_("已添加曲线"));
+      }
+    }
+  }
+  g_overlay.isDrawing = false;
+  g_overlay.drawPoints.clear();
+  v.needsUpdate = true;
+}
+
 // Cursor tracking only (GetCursorPos / region / WindowFromPoint / hide).
 // Returns false if mouse button path should be skipped this frame.
 struct CursorTrackState {
@@ -2236,82 +2304,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     // RMB释放
     // 绘制曲线完成处理
     if (g_overlay.isDrawing) {
-      if (g_overlay.drawPoints.size() >= 5) {
-        float dispW = v.baseW * v.scale;
-        float dispH = v.baseH * v.scale;
-        float cx = v.screenW * 0.5f + v.offsetX;
-        float cy = v.screenH * 0.5f + v.offsetY;
-
-        // 需求2: 最小直径过滤 (屏幕像素)
-        float maxDim = computeScreenBBoxMaxDim(g_overlay.drawPoints);
-        if (maxDim < g_config.sbRmbDrawMinDiameter) {
-          // 形状太小, 忽略
-        } else {
-          std::vector<ImVec2> normPoints;
-          normPoints.reserve(g_overlay.drawPoints.size());
-          for (const auto &sp : g_overlay.drawPoints) {
-            normPoints.push_back(
-                screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation));
-          }
-
-          // 需求4: 弧线轨迹判断
-          double drawDuration = curTime - s_rmbDownTime;
-          float sweepAngle = computeTotalSweepAngleDeg(g_overlay.drawPoints);
-
-          bool isArc = (drawDuration < g_config.sbRmbDrawArcTimeMax &&
-                        sweepAngle < g_config.sbRmbDrawArcTurnbackDeg);
-
-          if (isArc) {
-            // 弧线判定: 检查弦高比
-            ChordSagitta cs = computeChordSagitta(g_overlay.drawPoints);
-            if (cs.ratio > g_config.sbRmbDrawArcSagittaRatio) {
-              // 弦高比大 → 以弦为直径生成圆形
-              auto circle = circleAnchorsFromChord(
-                  cs.chordStart, cs.chordEnd,
-                  g_config.bezierControlPoints, dispW, dispH);
-              if (circle.size() >= 3) {
-                // 转换为归一化坐标
-                std::vector<ImVec2> normAnchors;
-                normAnchors.reserve(circle.size());
-                for (const auto &sp : circle) {
-                  normAnchors.push_back(screenToNormalized(
-                      sp, cx, cy, dispW, dispH, (float)v.rotation));
-                }
-                g_overlay.pushUndo();
-                g_overlay.currentCurves().push_back(makeBezierCurve(std::move(normAnchors)));
-                g_overlay.save(g_overlay.currentImage);
-                v.showToast(_("已添加圆形"));
-              }
-            } else {
-              // 弦高比小 → 以弧线近似为椭圆半周线, 转化为完整椭圆
-              auto ellipse = ellipseAnchorsFromArc(
-                  g_overlay.drawPoints, normPoints,
-                  g_config.bezierControlPoints, dispW, dispH);
-              if (ellipse.size() >= 3) {
-                // 椭圆锚点为屏幕坐标, 转换为归一化坐标
-                std::vector<ImVec2> normAnchors;
-                normAnchors.reserve(ellipse.size());
-                for (const auto &sp : ellipse) {
-                  normAnchors.push_back(screenToNormalized(
-                      sp, cx, cy, dispW, dispH, (float)v.rotation));
-                }
-                g_overlay.pushUndo();
-                g_overlay.currentCurves().push_back(makeBezierCurve(std::move(normAnchors)));
-                g_overlay.save(g_overlay.currentImage);
-                v.showToast(_("已添加椭圆"));
-              }
-            }
-          } else {
-            // 非弧线: 自由曲线
-            if (g_overlay.addCurveFromFreehand(normPoints,
-                                               g_config.bezierControlPoints))
-              v.showToast(_("已添加曲线"));
-          }
-        }
-      }
-      g_overlay.isDrawing = false;
-      g_overlay.drawPoints.clear();
-      v.needsUpdate = true;
+      double drawDuration = curTime - s_rmbDownTime;
+      finalizeOverlayDrawing(v, drawDuration);
     }
     bool wasDragged = s_rmbDraggingParticle;
     if (s_rmbDraggingParticle) {
@@ -2553,6 +2547,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.dragOffX = v.offsetX;
       v.dragOffY = v.offsetY;
     }
+    // 编辑器模式 + Curve工具: 左键启动曲线绘制 (复用RMB绘制机制)
+    if (!startedAnchorDrag && editor::isEditorActive() &&
+        editor::editorCtx().currentTool == editor::Tool::Curve &&
+        g_overlay.visible && v.dimsLoaded &&
+        v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
+      g_overlay.isDrawing = true;
+      g_overlay.drawPoints.clear();
+      g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
+      v.needsUpdate = true;
+    }
   }
 
   // 左键长按状态跟踪（在释放时判定）
@@ -2602,6 +2606,12 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     v.needsUpdate = true;
   }
 
+  // LMB 曲线绘制采样 (编辑器模式 + Curve工具, 复用RMB绘制机制)
+  if (lmbDown && v.lmbWasDown && g_overlay.isDrawing && editor::isEditorActive()) {
+    g_overlay.drawPoints.push_back(ImVec2((float)v.lastMouseX, (float)v.lastMouseY));
+    v.needsUpdate = true;
+  }
+
 
   // 更新悬停状态（线框可见时）。全帧率扫锚点在 uncapped FPS 下很贵；
   // 限到 ~120Hz，且仅在 hover 索引变化时置 needsUpdate。
@@ -2645,6 +2655,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
   // LMB 释放
   if (!lmbDown && v.lmbWasDown) {
+    // 编辑器模式 + Curve工具: LMB释放完成曲线绘制 (复用公共函数)
+    if (g_overlay.isDrawing && editor::isEditorActive() &&
+        editor::editorCtx().currentTool == editor::Tool::Curve) {
+      finalizeOverlayDrawing(v, 0.5); // LMB无精确按下时间, 用保守值
+    }
     if (g_overlay.isDraggingPoint || g_overlay.isDraggingCurve) {
       g_overlay.isDraggingPoint = false;
       g_overlay.isDraggingCurve = false;

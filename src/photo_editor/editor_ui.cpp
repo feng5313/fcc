@@ -3033,20 +3033,10 @@ static void handleCanvasInteraction(){
             }
         }
         break;
-    case Tool::Curve:{
-        // 线框工具: 左键拖动绘制贝塞尔曲线(同右键绘制功能)
-        // 使用overlay的isDrawing机制, 与input_handler的右键绘制共用代码
-        if(lClick&&onImage&&g_overlay.visible&&!onBezierAnchor){
-            g_overlay.isDrawing=true;
-            g_overlay.drawPoints.clear();
-            g_overlay.drawPoints.push_back(ImVec2((float)mx,(float)my));
-            g_viewer.needsUpdate=true;
-        }
-        if(lDown&&g_overlay.isDrawing&&!onBezierAnchor){
-            g_overlay.drawPoints.push_back(ImVec2((float)mx,(float)my));
-            g_viewer.needsUpdate=true;
-        }
-        break;}
+    case Tool::Curve:
+        // 左键画线框: 由input_handler.cpp的LMB绘制逻辑统一处理
+        // 不在此处重复实现(复用右键绘制曲线的完整代码路径)
+        break;
     case Tool::None:
         // 非编辑状态: 左键拖动选中图层 (同Move工具)
         // lDown已包含dragTrack, 不再额外检查onImage
@@ -3074,27 +3064,7 @@ static void handleCanvasInteraction(){
         pushHistorySnapshot(); // 移动操作记录历史,但不自动合并
     }
     if(lRel&&s_paint.painting&&ctx.currentTool==Tool::Hand){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;}
-    // Curve工具释放: 将手绘点转为贝塞尔曲线 (同input_handler右键绘制逻辑)
-    if(lRel&&g_overlay.isDrawing&&ctx.currentTool==Tool::Curve){
-        if(g_overlay.drawPoints.size()>=5){
-            auto&v=g_viewer;
-            float dispW=v.baseW*v.scale,dispH=v.baseH*v.scale;
-            float ocx=v.screenW*0.5f+v.offsetX,ocy=v.screenH*0.5f+v.offsetY;
-            auto screenToNorm=[&](const ImVec2&sp)->ImVec2{
-                float dx=(sp.x-ocx)/(dispW*0.5f),dy=(sp.y-ocy)/(dispH*0.5f);
-                float rotRad=(float)v.rotation*3.14159265f/180.f;
-                return{dx*cosf(rotRad)+dy*sinf(rotRad),-dx*sinf(rotRad)+dy*cosf(rotRad)};
-            };
-            std::vector<ImVec2> normPoints;
-            normPoints.reserve(g_overlay.drawPoints.size());
-            for(const auto&sp:g_overlay.drawPoints) normPoints.push_back(screenToNorm(sp));
-            if(g_overlay.addCurveFromFreehand(normPoints,g_config.bezierControlPoints))
-                g_viewer.showToast(_("已添加曲线"));
-        }
-        g_overlay.isDrawing=false;
-        g_overlay.drawPoints.clear();
-        g_viewer.needsUpdate=true;
-    }
+    // Curve工具释放: 由input_handler.cpp的LMB释放逻辑统一处理(复用RMB代码)
     if(lRel&&s_sel.sel&&ctx.currentTool==Tool::SelectLasso){if(s_sel.lasso.size()>=6)selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);s_sel.sel=false;s_sel.lasso.clear();}
     if(lRel&&s_sel.sel&&ctx.currentTool!=Tool::SelectLasso){s_sel.sel=false;if(ctx.selection.hasSelection())pushHistorySnapshot();}
 
