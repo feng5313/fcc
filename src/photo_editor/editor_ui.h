@@ -27,6 +27,10 @@ PanelState getRightPanelState();
 // 退出保存确认对话框标志 (settings_ui.cpp也需要访问)
 extern bool s_showSaveDialog;
 
+// 右键功能是否为编辑工具(非Curve): 用于抑制input_handler的右键菜单
+// 返回true=右键在图片上执行编辑功能(不弹菜单), false=右键绘制曲线(可弹菜单)
+bool editorRightClickIsEditTool();
+
 // Auto-test API
 void runEditorAutoTest();
 bool editorTestDone();

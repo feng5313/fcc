@@ -2396,12 +2396,16 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         } // end for rmbActions
 
         // 如果没有执行softbody_impulse，弹出右键菜单
-        // 编辑器模式+取色器: 右键取背景色, 不弹菜单
-        // 编辑器模式+面板区域: 不弹菜单 (面板有自己的右键功能)
+        // 编辑器模式下的右键菜单抑制条件:
+        // 1. 取色器: 右键取背景色
+        // 2. 面板区域: 面板有自己的右键功能
+        // 3. 右键功能配置为编辑工具(非Curve): 右键执行编辑操作, 不弹菜单
         bool suppressMenu = false;
         if(editor::isEditorActive() && editor::editorCtx().currentTool == editor::Tool::Eyedropper)
           suppressMenu = true;
         if(rmbOnEditorPanel)
+          suppressMenu = true;
+        if(editor::isEditorActive() && editor::editorRightClickIsEditTool())
           suppressMenu = true;
         if (!didSoftbodyImpulse && !suppressMenu) {
           g_contextMenuTriggered = true;

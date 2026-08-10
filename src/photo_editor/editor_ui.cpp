@@ -1040,6 +1040,10 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
 }
 // 右键功能分配: 默认线框(Curve), 可通过右键点击工具按钮切换
 static Tool s_rightClickTool = Tool::Curve;
+// 右键功能是否为编辑工具(非Curve): 用于通知input_handler不要弹出右键菜单
+bool editorRightClickIsEditTool(){
+    return s_rightClickTool != Tool::Curve;
+}
 static const char* getToolName(Tool t){
     switch(t){
     case Tool::Brush:return "画笔";case Tool::Eraser:return "橡皮擦";
@@ -2426,6 +2430,41 @@ static void handleCanvasInteraction(){
     bool rRel=ImGui::IsMouseReleased(ImGuiMouseButton_Right);
     bool ctrl=ImGui::GetIO().KeyCtrl;
 
+    // 右键功能: 当右键在图片上按下且s_rightClickTool!=Curve时,
+    // 将右键映射为左键操作, 使工具(画笔/橡皮/填充等)通过右键执行编辑功能
+    static Tool s_rmbPrevTool=Tool::None;
+    static bool s_rmbActive=false;
+    // 右键按下: 临时切换到s_rightClickTool, 并将右键映射为左键
+    if(rClick&&onImage&&!ctrl&&!s_rmbActive){
+        if(s_rightClickTool!=Tool::Curve){
+            s_rmbPrevTool=ctx.currentTool;
+            s_rmbActive=true;
+            if(s_rightClickTool!=ctx.currentTool){
+                ctx.currentTool=s_rightClickTool;
+                editorResetInteractionState();
+            }
+            // 右键按下映射为左键按下/点击
+            lDown=true;
+            lClick=true;
+            s_dragActive=true;
+            s_dragTool=ctx.currentTool;
+        }
+    }
+    // 右键按住期间: 持续映射为左键按住
+    if(s_rmbActive&&rDown){
+        lDown=true;
+    }
+    // 右键释放: 切回原工具, 映射为左键释放
+    if(rRel&&s_rmbActive){
+        s_rmbActive=false;
+        lRel=true;
+        s_dragActive=false;
+        if(s_rmbPrevTool!=Tool::None&&s_rightClickTool!=Tool::Curve&&ctx.currentTool!=s_rmbPrevTool){
+            ctx.currentTool=s_rmbPrevTool;
+            editorResetInteractionState();
+        }
+    }
+
     ImDrawList*dl=ImGui::GetForegroundDrawList();
     int ix=(int)cx,iy=(int)cy;
 
@@ -2615,26 +2654,8 @@ static void handleCanvasInteraction(){
     }
 
     // Ctrl+右键 = 矩形选区 (编辑器自己的功能)
-    // 右键单击画布: 临时使用 s_rightClickTool 的功能
+    // 右键功能执行已在上面处理(s_rmbActive映射到lDown/lClick/lRel)
     // 当s_rightClickTool=Curve时, input_handler的右键绘制曲线机制自然生效
-    static Tool s_rmbPrevTool=Tool::None;
-    static bool s_rmbActive=false;
-    if(rClick&&onImage&&!ctrl&&!s_rmbActive){
-        s_rmbPrevTool=ctx.currentTool;
-        s_rmbActive=true;
-        if(s_rightClickTool!=ctx.currentTool&&s_rightClickTool!=Tool::Curve){
-            // 非Curve工具: 临时切换 (Curve由input_handler处理, 不需切换)
-            ctx.currentTool=s_rightClickTool;
-            editorResetInteractionState();
-        }
-    }
-    if(rRel&&s_rmbActive){
-        s_rmbActive=false;
-        if(s_rmbPrevTool!=Tool::None&&s_rightClickTool!=Tool::Curve&&ctx.currentTool!=s_rmbPrevTool){
-            ctx.currentTool=s_rmbPrevTool;
-            editorResetInteractionState();
-        }
-    }
     if(rClick&&onImage&&ctrl){s_rmbDrag=true;s_rmbSx=cx;s_rmbSy=cy;s_rmbMoved=false;}
     if(rDown&&s_rmbDrag&&ctrl){
         float ddx=cx-s_rmbSx,ddy=cy-s_rmbSy;
