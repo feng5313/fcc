@@ -9,6 +9,7 @@
 // - 单图层优化: 直接用图层自身纹理, 零合成开销
 // ============================================================================
 #include "editor.h"
+#include "editor_paint.h"
 #include "editor_history.h"
 #include "editor_ui.h"
 #include "../render_backend.h"
@@ -33,6 +34,8 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
 
 // stbi_write_png_to_mem 声明 (stb_image_write.h中可能没有暴露)
 extern "C" unsigned char* stbi_write_png_to_mem(const unsigned char* pixels, int stride_bytes, int x, int y, int n, int* out_len);
@@ -1084,6 +1087,7 @@ bool ensureEditorInitialized() {
                     clearHistory();
                     pushHistorySnapshot();
                     ctx.backupDirty = false; // 加载完成, 无未保存变更
+                    editorLoadAdjustData(); // 从.fcc.json加载调光调色/滤镜参数
                     return true;
                 }
             }
@@ -1111,11 +1115,13 @@ bool ensureEditorInitialized() {
     clearHistory();
     pushHistorySnapshot();
     ctx.backupDirty = false; // 加载完成, 无未保存变更
+    editorLoadAdjustData(); // 从.fcc.json加载调光调色/滤镜参数
     return true;
 }
 
 void exitEditor() {
     auto& ctx = g_ctx;
+    editorSaveAdjustData(); // 保存调光调色/滤镜参数到.fcc.json
     cleanupEditorUIResources(); // 释放选区GPU纹理等UI层资源
     for (auto& l : ctx.layers) l->releaseTexture();
     ctx.layers.clear();
@@ -1290,16 +1296,8 @@ bool editorSave(bool saveAs) {
 // ============================================================================
 
 bool editorCanGPURender() {
-    auto& ctx = g_ctx;
-    for (auto& l : ctx.layers) {
-        if (!l) continue;
-        // curve图层: mask已通过uploadMaskTexture上传GPU, 用erase blend渲染, 与mask图层完全一致
-        // 不再需要CPU合成! 曲线mask生成(selectLasso)只在锚点变化时执行, 非每帧
-        // 有变换(offset/rotation/scale)的图层需要CPU合成
-        if (std::abs(l->offsetX) > 0.01f || std::abs(l->offsetY) > 0.01f) return false;
-        if (std::abs(l->rotation) > 0.01f) return false;
-        if (std::abs(l->scaleX - 1.f) > 0.01f || std::abs(l->scaleY - 1.f) > 0.01f) return false;
-    }
+    // GPU逐图层渲染现在支持offset/rotation/scale变换
+    // 每个图层构建独立的MVP矩阵, 无需回退CPU合成
     return true;
 }
 
@@ -1327,10 +1325,9 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     }
 
     // 2. 按序渲染每个可见图层(从底层到顶层)
-    render::Mat4 mvp;
-    buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
-                      v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
-
+    // 每个图层构建独立MVP: 基础viewer变换 + 图层自身offset/rotation/scale
+    // buildImageMVP_FBO的offX/offY是屏幕空间偏移
+    // 图层offset是画布像素坐标, 需乘以viewer scale转为屏幕空间
     for (size_t i = 0; i < ctx.layers.size(); i++) {
         auto& l = ctx.layers[i];
         if (!l || !l->visible || l->opacity <= 0.f) continue;
@@ -1338,6 +1335,84 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // curve图层: 不参与显示渲染! 其eraseMask只用于构建selection(选区限制)
         // 用户通过overlay看到曲线几何, 不是通过图层纹理
         if (l->isCurveLayer) continue;
+
+        // 构建图层专用MVP: 基础viewer偏移 + 图层偏移(画布像素→屏幕空间)
+        float screenOffX = v.offsetX + l->offsetX * v.scale;
+        float screenOffY = v.offsetY + l->offsetY * v.scale;
+
+        // 图层有旋转/缩放时: 需要组合变换
+        bool hasLayerRot = std::abs(l->rotation) > 0.01f;
+        bool hasLayerScale = std::abs(l->scaleX - 1.f) > 0.01f || std::abs(l->scaleY - 1.f) > 0.01f;
+
+        render::Mat4 mvp;
+        if (!hasLayerRot && !hasLayerScale) {
+            // 无旋缩: 直接构建, offset叠加到viewer offset
+            buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
+                              screenOffX, screenOffY, (float)fboW, (float)fboH, 0.0f);
+        } else {
+            // 有旋缩: 构建基础MVP(无layer offset), 然后手动叠加layer变换
+            // 方案: buildImageMVP_FBO生成基础变换 → 在正交投影和模型变换之间插入layer T*R*S
+            // 更简单: 直接构建完整MVP
+            // 正交投影
+            render::Mat4 ortho;
+            for (int j = 0; j < 16; ++j) ortho[j] = 0.0f;
+            ortho[0] = 2.0f / fboW;
+            ortho[5] = -2.0f / fboH;
+            ortho[10] = 1.0f;
+            ortho[12] = -1.0f;
+            ortho[13] = 1.0f;
+            ortho[15] = 1.0f;
+
+            // viewer平移 (屏幕中心 + viewer偏移 + 图层偏移)
+            float dispW = v.baseW * v.scale;
+            float dispH = v.baseH * v.scale;
+            render::Mat4 Tview;
+            render::mat4Identity(Tview);
+            Tview[12] = fboW * 0.5f + screenOffX;
+            Tview[13] = fboH * 0.5f + screenOffY;
+
+            // viewer旋转
+            float vrad = (float)v.rotation * 3.14159265358979f / 180.0f;
+            float vrc = cosf(vrad), vrs = sinf(vrad);
+            render::Mat4 Rview;
+            for (int j = 0; j < 16; ++j) Rview[j] = 0.0f;
+            Rview[0] = vrc;  Rview[1] = vrs;
+            Rview[4] = -vrs; Rview[5] = vrc;
+            Rview[10] = 1.0f; Rview[15] = 1.0f;
+
+            // viewer缩放 (半尺寸)
+            render::Mat4 Sview;
+            for (int j = 0; j < 16; ++j) Sview[j] = 0.0f;
+            Sview[0] = dispW * 0.5f;
+            Sview[5] = dispH * 0.5f;
+            Sview[10] = 1.0f; Sview[15] = 1.0f;
+
+            // 图层变换: 在viewer缩放之后、viewer旋转之前应用
+            // 图层缩放 (相对于画布中心)
+            render::Mat4 Slayer;
+            for (int j = 0; j < 16; ++j) Slayer[j] = 0.0f;
+            Slayer[0] = std::max(l->scaleX, 0.001f);
+            Slayer[5] = std::max(l->scaleY, 0.001f);
+            Slayer[10] = 1.0f; Slayer[15] = 1.0f;
+
+            // 图层旋转
+            float lrad = l->rotation * 3.14159265358979f / 180.0f;
+            float lrc = cosf(lrad), lrs = sinf(lrad);
+            render::Mat4 Rlayer;
+            for (int j = 0; j < 16; ++j) Rlayer[j] = 0.0f;
+            Rlayer[0] = lrc;  Rlayer[1] = lrs;
+            Rlayer[4] = -lrs; Rlayer[5] = lrc;
+            Rlayer[10] = 1.0f; Rlayer[15] = 1.0f;
+
+            // MVP = ortho * Tview * Rview * Sview * Rlayer * Slayer
+            render::Mat4 tmp1, tmp2, tmp3;
+            render::mat4Mul(tmp1, Rlayer, Slayer);
+            render::mat4Mul(tmp2, Sview, tmp1);
+            render::mat4Mul(tmp3, Rview, tmp2);
+            render::Mat4 tmp4;
+            render::mat4Mul(tmp4, Tview, tmp3);
+            render::mat4Mul(mvp, ortho, tmp4);
+        }
 
         // mask图层: 用erase blend遮蔽下方所有图层
         // GPU操作: dst *= (1 - srcAlpha), 零开销
@@ -1355,6 +1430,221 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     }
 
     return true;
+}
+
+// ============================================================================
+// 调光调色/滤镜 持久化到 .fcc.json
+// ============================================================================
+using json = nlohmann::json;
+
+static std::string getDir(const std::string& path) {
+    size_t pos = path.find_last_of("\\/");
+    return (pos != std::string::npos) ? path.substr(0, pos) : "";
+}
+static std::string getFilename(const std::string& path) {
+    size_t pos = path.find_last_of("\\/");
+    return (pos != std::string::npos) ? path.substr(pos + 1) : path;
+}
+static std::string getFccJsonPath(const std::string& imagePath) {
+    std::string dir = getDir(imagePath);
+    if (dir.empty()) return ".fcc.json";
+    return dir + "/" + ".fcc.json";
+}
+
+// 序列化adjustData到JSON对象
+static json adjustDataToJson(const EditorAdjustData& a) {
+    json j;
+    j["hdr_exposure"] = a.hdr_exposure;
+    j["hdr_highlight"] = a.hdr_highlight;
+    j["hdr_shadow"] = a.hdr_shadow;
+    j["bc_brightness"] = a.bc_brightness;
+    j["bc_contrast"] = a.bc_contrast;
+    j["hsl_hue"] = a.hsl_hue;
+    j["hsl_saturation"] = a.hsl_saturation;
+    j["hsl_lightness"] = a.hsl_lightness;
+    j["levels_black"] = a.levels_black;
+    j["levels_white"] = a.levels_white;
+    j["levels_gamma"] = a.levels_gamma;
+    j["cb_temp"] = a.cb_temp;
+    j["cb_tint"] = a.cb_tint;
+    j["blur_radius"] = a.blur_radius;
+    j["sharpen_amount"] = a.sharpen_amount;
+    j["noise_amount"] = a.noise_amount;
+    j["vignette_amount"] = a.vignette_amount;
+    j["vignette_size"] = a.vignette_size;
+    return j;
+}
+
+// 从JSON对象解析adjustData
+static EditorAdjustData adjustDataFromJson(const json& j) {
+    EditorAdjustData a;
+    if (!j.is_object()) return a;
+    auto getF = [&](const char* key, float def) -> float {
+        return j.contains(key) ? j[key].get<float>() : def;
+    };
+    auto getI = [&](const char* key, int def) -> int {
+        return j.contains(key) ? j[key].get<int>() : def;
+    };
+    a.hdr_exposure = getF("hdr_exposure", 0);
+    a.hdr_highlight = getF("hdr_highlight", 0);
+    a.hdr_shadow = getF("hdr_shadow", 0);
+    a.bc_brightness = getF("bc_brightness", 0);
+    a.bc_contrast = getF("bc_contrast", 0);
+    a.hsl_hue = getF("hsl_hue", 0);
+    a.hsl_saturation = getF("hsl_saturation", 0);
+    a.hsl_lightness = getF("hsl_lightness", 0);
+    a.levels_black = getI("levels_black", 0);
+    a.levels_white = getI("levels_white", 255);
+    a.levels_gamma = getF("levels_gamma", 1.0f);
+    a.cb_temp = getF("cb_temp", 0);
+    a.cb_tint = getF("cb_tint", 0);
+    a.blur_radius = getF("blur_radius", 0);
+    a.sharpen_amount = getF("sharpen_amount", 0);
+    a.noise_amount = getF("noise_amount", 0);
+    a.vignette_amount = getF("vignette_amount", 0);
+    a.vignette_size = getF("vignette_size", 1);
+    a.hasData = !a.isDefault();
+    return a;
+}
+
+void editorSaveAdjustData() {
+    auto& ctx = g_ctx;
+    if (ctx.sourceImagePath.empty()) return;
+    if (ctx.adjustData.isDefault()) return; // 无调整不保存
+
+    std::string jsonPath = getFccJsonPath(ctx.sourceImagePath);
+    std::string fname = getFilename(ctx.sourceImagePath);
+    std::string dir = getDir(ctx.sourceImagePath);
+
+    // 读取现有json (保留其他图片的数据)
+    json root;
+    {
+#ifdef _WIN32
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+        if (wlen > 1) {
+            std::wstring wpath(wlen - 1, 0);
+            MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+            SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_NORMAL);
+            std::ifstream jf(wpath);
+            if (jf) {
+                try { jf >> root; } catch (...) { root = json::object(); }
+            }
+        }
+#else
+        std::ifstream jf(jsonPath);
+        if (jf) {
+            try { jf >> root; } catch (...) { root = json::object(); }
+        }
+#endif
+    }
+    if (!root.is_object()) root = json::object();
+    if (!root.contains("images")) root["images"] = json::object();
+
+    root["images"][fname]["adjust"] = adjustDataToJson(ctx.adjustData);
+
+#ifdef _WIN32
+    {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+        if (wlen > 1) {
+            std::wstring wpath(wlen - 1, 0);
+            MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+            SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_NORMAL);
+            std::ofstream f(wpath);
+            if (f) f << root.dump(2);
+            SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_HIDDEN);
+        }
+    }
+#else
+    std::ofstream f(jsonPath);
+    if (f) f << root.dump(2);
+#endif
+    dbgPrint("[editor] saveAdjustData: %s\n", jsonPath.c_str());
+}
+
+void editorLoadAdjustData() {
+    auto& ctx = g_ctx;
+    if (ctx.sourceImagePath.empty()) return;
+
+    std::string jsonPath = getFccJsonPath(ctx.sourceImagePath);
+    std::string fname = getFilename(ctx.sourceImagePath);
+
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return;
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+    std::ifstream jf(wpath);
+#else
+    std::ifstream jf(jsonPath);
+#endif
+    if (!jf) return;
+    json root;
+    try { jf >> root; } catch (...) { return; }
+    if (!root.is_object() || !root.contains("images")) return;
+    auto& images = root["images"];
+    if (!images.is_object() || !images.contains(fname)) return;
+    auto& imgObj = images[fname];
+    if (imgObj.contains("adjust")) {
+        ctx.adjustData = adjustDataFromJson(imgObj["adjust"]);
+        dbgPrint("[editor] loadAdjustData: loaded from %s\n", jsonPath.c_str());
+    }
+}
+
+// 看图模式: 应用调整数据到像素
+// 从.fcc.json读取adjustData, 应用到给定的RGBA像素缓冲区
+void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t>& pixels, int w, int h) {
+    if (imagePath.empty() || w <= 0 || h <= 0) return;
+
+    std::string jsonPath = getFccJsonPath(imagePath);
+    std::string fname = getFilename(imagePath);
+
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return;
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+    std::ifstream jf(wpath);
+#else
+    std::ifstream jf(jsonPath);
+#endif
+    if (!jf) return;
+    json root;
+    try { jf >> root; } catch (...) { return; }
+    if (!root.is_object() || !root.contains("images")) return;
+    auto& images = root["images"];
+    if (!images.is_object() || !images.contains(fname)) return;
+    auto& imgObj = images[fname];
+    if (!imgObj.contains("adjust")) return;
+
+    EditorAdjustData a = adjustDataFromJson(imgObj["adjust"]);
+    if (a.isDefault()) return;
+
+    // 创建临时Layer, 应用所有调整
+    Layer tmp("tmp", w, h);
+    std::memcpy(tmp.pixels.data(), pixels.data(), pixels.size());
+    Selection* sp = nullptr;
+
+    if (a.hdr_exposure != 0 || a.hdr_highlight != 0 || a.hdr_shadow != 0)
+        adjustHDR(&tmp, a.hdr_exposure, a.hdr_highlight, a.hdr_shadow, sp);
+    if (a.bc_brightness != 0 || a.bc_contrast != 0)
+        adjustBrightnessContrast(&tmp, a.bc_brightness, a.bc_contrast, sp);
+    if (a.hsl_hue != 0 || a.hsl_saturation != 0 || a.hsl_lightness != 0)
+        adjustHSL(&tmp, a.hsl_hue, a.hsl_saturation, a.hsl_lightness, sp);
+    if (a.levels_black != 0 || a.levels_white != 255 || a.levels_gamma != 1.0f)
+        adjustLevels(&tmp, a.levels_black, a.levels_white, a.levels_gamma, sp);
+    if (a.cb_temp != 0 || a.cb_tint != 0)
+        adjustColorBalance(&tmp, a.cb_temp, a.cb_tint, sp);
+    if (a.blur_radius > 0.5f)
+        gaussianBlur(&tmp, a.blur_radius, sp);
+    if (a.sharpen_amount > 0.001f)
+        sharpen(&tmp, a.sharpen_amount, sp);
+    if (a.noise_amount > 0.001f)
+        addNoise(&tmp, a.noise_amount, sp);
+    if (a.vignette_amount > 0.001f)
+        vignette(&tmp, a.vignette_amount, a.vignette_size, sp);
+
+    std::memcpy(pixels.data(), tmp.pixels.data(), pixels.size());
+    dbgPrint("[editor] applyAdjustToPixels: applied to %dx%d\n", w, h);
 }
 
 } // namespace editor

@@ -10,6 +10,7 @@
 #include "stb_image.h"
 #include "fcc_jpg.h"
 #include "softbody_render.h"  // suppressTextureRebuildFrames
+#include "photo_editor/editor.h"
 
 #ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t*, int, int);
@@ -297,6 +298,13 @@ static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
             upW = tW;
             upH = tH;
         }
+    }
+
+    // 应用编辑器调光调色/滤镜 (从.fcc.json加载, 非编辑器模式下生效)
+    if (!editor::isEditorActive()) {
+        std::vector<uint8_t> adjBuf(upPixels, upPixels + (size_t)upW * upH * 4);
+        editor::editorApplyAdjustToPixels(path, adjBuf, upW, upH);
+        upPixels = adjBuf.data();
     }
 
     unsigned int tex = gpuCreateTexture(upPixels, upW, upH);

@@ -175,6 +175,43 @@ inline void blendOver(uint8_t* dst, const uint8_t* src, float strength) {
 }
 
 // ============================================================================
+// 调光调色 + 滤镜 参数 (持久化到 .fcc.json)
+// 看图模式: 从 .fcc.json 加载, 应用到原始图片
+// 编辑模式: 滑块绑定到这些值, 实时应用到0号背景层快照
+// ============================================================================
+struct EditorAdjustData {
+    bool hasData = false; // 是否有任何非默认调整
+    
+    // HDR
+    float hdr_exposure = 0, hdr_highlight = 0, hdr_shadow = 0;
+    // 亮度/对比度
+    float bc_brightness = 0, bc_contrast = 0;
+    // 色相/饱和度/明度
+    float hsl_hue = 0, hsl_saturation = 0, hsl_lightness = 0;
+    // 色阶
+    int levels_black = 0, levels_white = 255;
+    float levels_gamma = 1.0f;
+    // 色彩平衡
+    float cb_temp = 0, cb_tint = 0;
+    // 滤镜
+    float blur_radius = 0;
+    float sharpen_amount = 0;
+    float noise_amount = 0;
+    float vignette_amount = 0, vignette_size = 1;
+    
+    bool isDefault() const {
+        return hdr_exposure==0 && hdr_highlight==0 && hdr_shadow==0 &&
+               bc_brightness==0 && bc_contrast==0 &&
+               hsl_hue==0 && hsl_saturation==0 && hsl_lightness==0 &&
+               levels_black==0 && levels_white==255 && levels_gamma==1.0f &&
+               cb_temp==0 && cb_tint==0 &&
+               blur_radius==0 && sharpen_amount==0 && noise_amount==0 &&
+               vignette_amount==0;
+    }
+    void reset() { *this = EditorAdjustData{}; }
+};
+
+// ============================================================================
 // 编辑器上下文
 // ============================================================================
 struct EditorContext {
@@ -199,6 +236,9 @@ struct EditorContext {
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;
     struct { float tolerance=32.f; bool contiguous=true; float feather=0.f; } magicWand;
     float selectionFeather = 0.f;
+
+    // 调光调色/滤镜参数 (持久化)
+    EditorAdjustData adjustData;
 
     // 来源/备份
     std::string sourceImagePath;
@@ -257,6 +297,15 @@ bool requestExitEditor();
 void forceExitEditor();
 // 检查是否有未保存变更
 bool editorHasUnsavedChanges();
+
+// 调光调色/滤镜 持久化到 .fcc.json
+// 保存当前编辑器的adjustData到图片目录的.fcc.json
+void editorSaveAdjustData();
+// 从.fcc.json加载adjustData(进入编辑器时调用)
+void editorLoadAdjustData();
+// 看图模式: 从.fcc.json加载adjustData并应用到给定像素(用于renderer)
+// 返回调整后的RGBA像素 (如果无调整数据则返回原pixels)
+void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t>& pixels, int w, int h);
 
 // 图层合成 (editor_gpu.cpp 或 editor_paint.cpp 实现)
 uint32_t getCompositeTexture();

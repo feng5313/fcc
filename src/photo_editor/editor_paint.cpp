@@ -340,6 +340,249 @@ void featherSelection(Selection& s, float radius) {
 
 void invertSelection(Selection& s){if(s.isEmpty)return;for(auto&v:s.mask)v=255-v; ++s.version;}
 
+// ============================================================================
+// 魔术棒 → 贝塞尔曲线: 从选区mask追踪轮廓 → 曲率自适应锚点提取
+// ============================================================================
+// 1. Moore-Neighborhood边界追踪: 找到选区mask的所有外轮廓
+// 2. Ramer-Douglas-Peucker简化: 根据曲率自适应保留锚点(直线上少点, 曲线处多点)
+// 3. 转换为归一化坐标[0,1]²
+
+// Ramer-Douglas-Peucker: 自适应简化闭合多边形
+// epsilon = 容差(像素), 越小保留越多细节
+static std::vector<std::pair<float,float>> rdpSimplify(
+    const std::vector<std::pair<float,float>>& pts, float epsilon) {
+    if (pts.size() < 3) return pts;
+    int n = (int)pts.size();
+    std::vector<bool> keep(n, false);
+    keep[0] = keep[n-1] = true;
+    
+    // 递归标记(用栈模拟)
+    std::vector<std::pair<int,int>> stack;
+    stack.push_back({0, n-1});
+    while (!stack.empty()) {
+        auto [s, e] = stack.back();
+        stack.pop_back();
+        if (e - s < 2) continue;
+        
+        // 找到离线段pts[s]→pts[e]最远的点
+        float maxDist = 0;
+        int maxIdx = s;
+        float dx = pts[e].first - pts[s].first;
+        float dy = pts[e].second - pts[s].second;
+        float segLen = std::sqrt(dx*dx + dy*dy);
+        if (segLen < 1e-6f) {
+            // 退化为点: 用欧氏距离
+            for (int i = s+1; i < e; i++) {
+                float ddx = pts[i].first - pts[s].first;
+                float ddy = pts[i].second - pts[s].second;
+                float d = std::sqrt(ddx*ddx + ddy*ddy);
+                if (d > maxDist) { maxDist = d; maxIdx = i; }
+            }
+        } else {
+            float invSegLen = 1.f / segLen;
+            for (int i = s+1; i < e; i++) {
+                // 点到线段的垂直距离
+                float px = pts[i].first - pts[s].first;
+                float py = pts[i].second - pts[s].second;
+                // 叉积 / 线段长度 = 垂直距离
+                float cross = std::abs(px*dy - py*dx) * invSegLen;
+                if (cross > maxDist) { maxDist = cross; maxIdx = i; }
+            }
+        }
+        
+        if (maxDist > epsilon) {
+            keep[maxIdx] = true;
+            stack.push_back({s, maxIdx});
+            stack.push_back({maxIdx, e});
+        }
+    }
+    
+    std::vector<std::pair<float,float>> result;
+    for (int i = 0; i < n; i++) {
+        if (keep[i]) result.push_back(pts[i]);
+    }
+    return result;
+}
+
+// Moore-Neighborhood边界追踪: 从mask中追踪一条闭合轮廓
+// 起始点: 扫描找到的第一个mask>0像素
+// 返回轮廓点列表(像素坐标), 如果没有找到返回空
+static std::vector<std::pair<float,float>> traceBoundary(
+    const uint8_t* mask, int w, int h, int startX, int startY) {
+    // 8邻域方向: 顺时针从东开始
+    // 方向编码: 0=E, 1=SE, 2=S, 3=SW, 4=W, 5=NW, 6=N, 7=NE
+    static const int dx8[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+    static const int dy8[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+    
+    auto isInside = [&](int x, int y) -> bool {
+        return x >= 0 && x < w && y >= 0 && y < h && mask[y*w+x] > 0;
+    };
+    
+    if (!isInside(startX, startY)) return {};
+    
+    std::vector<std::pair<float,float>> contour;
+    contour.push_back({(float)startX, (float)startY});
+    
+    // Jacob's stopping criterion: 当回到起点且方向相同时停止
+    // Moore追踪: 从当前像素出发, 顺时针扫描邻域找到下一个边界像素
+    int cx = startX, cy = startY;
+    int prevDir = 0; // 上次移动方向
+    
+    // 第一次: 找到第一个边界方向
+    int startDir = 7; // 从上方开始(逆时针回溯一步)
+    bool found = false;
+    for (int i = 0; i < 8; i++) {
+        int d = (startDir + i) % 8;
+        int nx = cx + dx8[d], ny = cy + dy8[d];
+        if (isInside(nx, ny)) {
+            cx = nx; cy = ny; prevDir = d; found = true;
+            contour.push_back({(float)cx, (float)cy});
+            break;
+        }
+    }
+    if (!found) return contour; // 单像素
+    
+    int maxIter = w * h * 2; // 安全限制
+    for (int iter = 0; iter < maxIter; iter++) {
+        // 从prevDir的逆时针第2个位置开始扫描
+        // 左手追踪法则: backtrace方向 + 1开始顺时针
+        int scanStart = (prevDir + 6) % 8; // 前进方向的反方向 + 1
+        bool moved = false;
+        for (int i = 0; i < 8; i++) {
+            int d = (scanStart + i) % 8;
+            int nx = cx + dx8[d], ny = cy + dy8[d];
+            if (isInside(nx, ny)) {
+                cx = nx; cy = ny; prevDir = d;
+                contour.push_back({(float)cx, (float)cy});
+                moved = true;
+                break;
+            }
+        }
+        if (!moved) break; // 孤立点
+        
+        // Jacob停止准则: 回到起点(或起点的邻域)且方向匹配
+        if (cx == startX && cy == startY) break;
+        // 也检查是否回到起点附近(避免无限循环)
+        if (iter > 8 && std::abs(cx - startX) <= 1 && std::abs(cy - startY) <= 1 && prevDir == 0) break;
+    }
+    
+    return contour;
+}
+
+std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Selection& sel, int canvasW, int canvasH) {
+    std::vector<std::vector<std::pair<float,float>>> result;
+    if (sel.isEmpty || sel.w <= 0 || sel.h <= 0) return result;
+    
+    int w = sel.w, h = sel.h;
+    const uint8_t* mask = sel.mask.data();
+    
+    // 二值化mask (阈值128)
+    std::vector<uint8_t> binMask((size_t)w*h, 0);
+    for (size_t i = 0; i < (size_t)w*h; i++) {
+        binMask[i] = mask[i] > 64 ? 1 : 0;
+    }
+    
+    // 追踪所有外轮廓
+    // 使用已访问标记避免重复追踪同一条轮廓
+    std::vector<uint8_t> visited((size_t)w*h, 0);
+    std::vector<std::vector<std::pair<float,float>>> allContours;
+    
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            if (binMask[y*w+x] && !visited[y*w+x]) {
+                // 标记已访问(粗略: 标记该像素周围的3x3)
+                // 这里用简单方法: 追踪后将轮廓点标记
+                auto contour = traceBoundary(binMask.data(), w, h, x, y);
+                if (contour.size() >= 8) { // 最小轮廓点数
+                    // 标记此区域的像素为已访问(避免重复追踪)
+                    // 用flood fill标记
+                    std::queue<std::pair<int,int>> fq;
+                    fq.push({x, y});
+                    while (!fq.empty()) {
+                        auto [fx, fy] = fq.front(); fq.pop();
+                        if (fx < 0 || fx >= w || fy < 0 || fy >= h) continue;
+                        if (visited[fy*w+fx] || !binMask[fy*w+fx]) continue;
+                        visited[fy*w+fx] = 1;
+                        fq.push({fx+1,fy}); fq.push({fx-1,fy});
+                        fq.push({fx,fy+1}); fq.push({fx,fy-1});
+                    }
+                    allContours.push_back(std::move(contour));
+                } else {
+                    // 小区域也标记
+                    std::queue<std::pair<int,int>> fq;
+                    fq.push({x, y});
+                    while (!fq.empty()) {
+                        auto [fx, fy] = fq.front(); fq.pop();
+                        if (fx < 0 || fx >= w || fy < 0 || fy >= h) continue;
+                        if (visited[fy*w+fx] || !binMask[fy*w+fx]) continue;
+                        visited[fy*w+fx] = 1;
+                        fq.push({fx+1,fy}); fq.push({fx-1,fy});
+                        fq.push({fx,fy+1}); fq.push({fx,fy-1});
+                    }
+                }
+            }
+        }
+    }
+    
+    // 对每条轮廓: RDP简化 → 转归一化坐标
+    // epsilon = 容差, 大约2像素 → 平滑曲线, 过多锯齿
+    float epsilon = 2.0f;
+    float minContourLen = 20.0f; // 最小轮廓周长(像素), 过滤噪点
+    
+    for (auto& contour : allContours) {
+        // 计算轮廓周长
+        float perim = 0;
+        int nc = (int)contour.size();
+        for (int i = 0; i < nc; i++) {
+            int j = (i+1) % nc;
+            float ddx = contour[j].first - contour[i].first;
+            float ddy = contour[j].second - contour[i].second;
+            perim += std::sqrt(ddx*ddx + ddy*ddy);
+        }
+        if (perim < minContourLen) continue;
+        
+        // RDP简化(开放路径模式: 闭合轮廓拆成开放路径处理)
+        // 将闭合轮廓的首尾相同点作为起止点
+        auto simplified = rdpSimplify(contour, epsilon);
+        
+        // 确保至少3个锚点
+        if (simplified.size() < 3) {
+            // fallback: 均匀采样4个点
+            simplified.clear();
+            for (int i = 0; i < 4; i++) {
+                int idx = i * nc / 4;
+                simplified.push_back(contour[idx]);
+            }
+        }
+        
+        // 限制最大锚点数(避免过于复杂)
+        if (simplified.size() > 64) {
+            // 用更大的epsilon重新简化
+            simplified = rdpSimplify(contour, epsilon * 4);
+            if (simplified.size() > 64) {
+                // 强制均匀下采样
+                std::vector<std::pair<float,float>> downsampled;
+                int step = (int)simplified.size() / 32;
+                if (step < 1) step = 1;
+                for (int i = 0; i < (int)simplified.size(); i += step) {
+                    downsampled.push_back(simplified[i]);
+                }
+                simplified = std::move(downsampled);
+            }
+        }
+        
+        // 转归一化坐标 [0,1]² (相对于canvasW/canvasH)
+        std::vector<std::pair<float,float>> anchors;
+        anchors.reserve(simplified.size());
+        for (const auto& [px, py] : simplified) {
+            anchors.push_back({px / canvasW, py / canvasH});
+        }
+        result.push_back(std::move(anchors));
+    }
+    
+    return result;
+}
+
 // 剪贴板 — ClipboardData定义在editor_paint.h中
 
 bool copySelection(EditorContext& ctx, ClipboardData& out) {
