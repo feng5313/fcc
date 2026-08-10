@@ -89,6 +89,8 @@ public:
   virtual void beginFrame() = 0;
   virtual void endFrame() = 0;
   virtual void clear(float r, float g, float b, float a) = 0;
+  // 清除当前绑定的渲染目标 (beginPaintTarget后使用, clear只清除backbuffer)
+  virtual void clearCurrentTarget(float r, float g, float b, float a) = 0;
 
   // ---- 纹理 ----
   virtual TexHandle createTexture(const uint8_t *rgba, int w, int h) = 0;

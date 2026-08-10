@@ -159,58 +159,50 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
 
     render::TexHandle tex = (render::TexHandle)(intptr_t)v.textureId;
 
-    // 编辑器模式: GPU逐图层渲染(避免CPU全量合成)
-    // 若存在mask/curve图层则回退到CPU合成+单次renderMesh
+    // 编辑器模式: GPU逐图层渲染到中间纹理, 再合成到backbuffer
+    // mask erase只影响中间纹理(图层像素), 不影响棋盘格底色
     bool editorGPUDrawn = false;
     if (editor::isEditorActive()) {
         // 确保编辑器专用网格已初始化 (4顶点quad, 替代512²变形网格)
         editor::initEditorMesh();
-        // 编辑器模式下使用简单四边形网格(4顶点), 避免512x512变形网格开销
+        // 编辑器模式下使用简单四边形网格(4顶点), 避免512x512物理变形网格开销
         render::MeshHandle editorMesh = editor::g_editorMesh;
         if (editorMesh == render::INVALID_MESH) editorMesh = g_mesh; // 安全回退
 
-        // 编辑器模式: 先渲染棋盘格底纹(透过透明像素可见)
-        // GPU shader直接计算棋盘格, 不需要纹理, 格大小固定不受缩放影响
-        float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
-        float dispW = v.baseW * v.scale;
-        float dispH = v.baseH * v.scale;
-        float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
-        float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
-
-        // 棋盘格底纹 (渲染在编辑器图层之前, mask erase不影响棋盘格)
-        // 方案: 清FBO为透明, 渲染棋盘格到临时区域, 然后渲染编辑器图层在上
-        if (editor::editorCtx().showCheckerBg) {
+        // GPU逐图层渲染到中间合成纹理 (透明起始, mask erase不影响棋盘格)
+        editorGPUDrawn = editor::renderEditorLayers(winX, winY, fboW, fboH);
+        if (editorGPUDrawn) {
             auto& ectx = editor::editorCtx();
-            int cw = ectx.canvasW, ch = ectx.canvasH;
-            if (cw > 0 && ch > 0) {
-                // GPU模式: 用第一个可见图层的有效纹理
-                for (auto& l : editor::editorCtx().layers) {
-                    if (l && l->visible) {
-                        if (l->isMaskLayer && l->maskTexHandle) {
-                            tex = (render::TexHandle)l->maskTexHandle;
-                            break;
-                        }
-                        if (!l->isMaskLayer && !l->isCurveLayer && l->texHandle) {
-                            tex = (render::TexHandle)l->texHandle;
-                            break;
-                        }
-                    }
+
+            // 棋盘格底纹: 渲染到backbuffer (在合成纹理之下)
+            if (ectx.showCheckerBg) {
+                int cw = ectx.canvasW, ch = ectx.canvasH;
+                if (cw > 0 && ch > 0) {
+                    render::Mat4 checkerMvp;
+                    buildImageMVP_FBO(checkerMvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
+                                      v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
+                    float checkerScaleX = (float)cw / 8.0f;
+                    float checkerScaleY = (float)ch / 8.0f;
+                    render::g_backend->setForceOpaque(true);
+                    render::g_backend->setCheckerMode(true, checkerScaleX, checkerScaleY);
+                    // 棋盘格不需要真实纹理采样, 用任意有效纹理
+                    render::g_backend->renderMesh(editorMesh, tex, checkerMvp, 1.0f, 0, 0, 0);
+                    render::g_backend->setCheckerMode(false);
+                    render::g_backend->setForceOpaque(false);
                 }
-                render::Mat4 checkerMvp;
-                buildImageMVP_FBO(checkerMvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
+            }
+
+            // 将中间合成纹理alpha合成到backbuffer (在棋盘格之上)
+            // 此时被mask erase的像素为透明(alpha=0), 自然透出棋盘格底色
+            if (ectx.compositeTexHandle) {
+                render::Mat4 compositeMvp;
+                buildImageMVP_FBO(compositeMvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                                   v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
-                float checkerScaleX = (float)cw / 8.0f;
-                float checkerScaleY = (float)ch / 8.0f;
-                render::g_backend->setForceOpaque(true);
-                render::g_backend->setCheckerMode(true, checkerScaleX, checkerScaleY);
-                render::g_backend->renderMesh(editorMesh, tex, checkerMvp, 1.0f, 0, 0, 0);
-                render::g_backend->setCheckerMode(false);
-                render::g_backend->setForceOpaque(false);
+                render::g_backend->setBlendMode(0); // 正常alpha blend
+                render::g_backend->renderMesh(editorMesh, (render::TexHandle)ectx.compositeTexHandle,
+                                              compositeMvp, 1.0f, 0, 0, 0);
             }
         }
-
-        // GPU逐图层渲染 — 唯一渲染路径, 不回退CPU合成
-        editorGPUDrawn = editor::renderEditorLayers(winX, winY, fboW, fboH);
     }
 
     if (editorGPUDrawn) return; // GPU已渲染完毕, 不再执行后续renderMesh

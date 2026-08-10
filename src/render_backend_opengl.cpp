@@ -168,6 +168,11 @@ public:
     glClearColor(r, g, b, a);
     glClear(GL_COLOR_BUFFER_BIT);
   }
+  void clearCurrentTarget(float r, float g, float b, float a) override {
+    // OpenGL: glClear清除当前绑定的FBO, 与clear行为一致
+    glClearColor(r, g, b, a);
+    glClear(GL_COLOR_BUFFER_BIT);
+  }
   void setForceOpaque(bool v) override { /* TODO: GL shader */ }
   void setTileMode(bool v) override { /* TODO: GL */ }
   void setCheckerMode(bool v, float sx, float sy) override { /* TODO: GL */ }

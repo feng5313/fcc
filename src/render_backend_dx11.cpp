@@ -535,6 +535,16 @@ public:
     void beginFrame() override { dx11BeginFrame(); }
     void endFrame() override {}
     void clear(float r, float g, float b, float a) override { dx11Clear(r, g, b, a); }
+    void clearCurrentTarget(float r, float g, float b, float a) override {
+        // 清除当前OMSetRenderTargets绑定的RTV (用于beginPaintTarget后的清除)
+        ID3D11RenderTargetView* rtv = nullptr;
+        g_dx11.context->OMGetRenderTargets(1, &rtv, nullptr);
+        if (rtv) {
+            float color[4] = { r, g, b, a };
+            g_dx11.context->ClearRenderTargetView(rtv, color);
+            rtv->Release();
+        }
+    }
     void setForceOpaque(bool v) override { m_forceOpaque = v ? 1.0f : 0.0f; }
     void setTileMode(bool v) override { m_tileMode = v; }
     void setCheckerMode(bool v, float sx, float sy) override { m_checkerMode = v ? 1.0f : 0.0f; m_checkerScaleX = sx; m_checkerScaleY = sy; }

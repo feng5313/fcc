@@ -1144,6 +1144,8 @@ void exitEditor() {
     ctx.layers.clear();
     if (s_compositeTex && render::g_backend) render::g_backend->destroyTexture(s_compositeTex);
     s_compositeTex = 0;
+    if (ctx.compositeTexHandle && render::g_backend) render::g_backend->destroyTexture(ctx.compositeTexHandle);
+    ctx.compositeTexHandle = 0; ctx.compositeTexW = 0; ctx.compositeTexH = 0;
     releaseEditorMesh(); // 释放编辑器专用网格
     ctx.active = false;
     ctx.backupDirty = false;
@@ -1547,6 +1549,18 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
     auto& v = g_viewer;
 
+    // 0. 创建/重建中间合成纹理 (与backbuffer同尺寸, 透明起始)
+    // 目的: 将所有编辑器图层渲染到此纹理, mask erase只影响图层像素不影响棋盘格底色
+    // 然后由renderer.cpp将此纹理alpha合成到棋盘格之上
+    if (ctx.compositeTexHandle == 0 || ctx.compositeTexW != fboW || ctx.compositeTexH != fboH) {
+        if (ctx.compositeTexHandle) render::g_backend->destroyTexture(ctx.compositeTexHandle);
+        // createStagingTexture: 初始全0(透明), 支持作为render target
+        ctx.compositeTexHandle = render::g_backend->createStagingTexture(fboW, fboH);
+        ctx.compositeTexW = fboW;
+        ctx.compositeTexH = fboH;
+    }
+    if (!ctx.compositeTexHandle) return false;
+
     // 0. 清除GPU变形buffer (布料物理效果可能残留, 会覆盖编辑器quad顶点位置)
     // 编辑器渲染的是平面2D图层, 不应有任何变形
     render::g_backend->setDeformBuffer(nullptr, 0);
@@ -1560,6 +1574,11 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         if (l->isMaskLayer && l->maskTexDirty && l->hasEraseMask()) l->uploadMaskTexture();
     }
 
+    // 1.5 切换渲染目标到中间合成纹理, 清除为透明
+    // 这样mask erase只影响图层像素(使其变透明), 不会影响后续叠加的棋盘格底色
+    if (!render::g_backend->beginPaintTarget(ctx.compositeTexHandle)) return false;
+    render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+
     // 2. 按序渲染每个可见图层(从底层到顶层)
     // 每个图层构建独立MVP: 基础viewer变换 + 图层自身offset/rotation/scale
     // buildImageMVP_FBO的offX/offY是屏幕空间偏移
@@ -1572,7 +1591,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         // 用户通过overlay看到曲线几何, 不是通过图层纹理
         if (l->isCurveLayer) continue;
 
-        // 构建图层专用MVP: 基础viewer偏移 + 图层偏移(画布像素→屏幕空间)
+        // 构建图层专用MVP: 使用图层实际尺寸(l->w, l->h), 而非画布尺寸
+        // 这样不同尺寸的图层(如粘贴的剪贴板图像)不会被拉伸到画布大小
         float screenOffX = v.offsetX + l->offsetX * v.scale;
         float screenOffY = v.offsetY + l->offsetY * v.scale;
 
@@ -1582,8 +1602,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
         render::Mat4 mvp;
         if (!hasLayerRot && !hasLayerScale) {
-            // 无旋缩: 直接构建, offset叠加到viewer offset
-            buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
+            // 无旋缩: 用图层实际尺寸构建MVP
+            buildImageMVP_FBO(mvp, (float)l->w, (float)l->h, v.scale, (float)v.rotation,
                               screenOffX, screenOffY, (float)fboW, (float)fboH, 0.0f);
         } else {
             // 有旋缩: 构建基础MVP(无layer offset), 然后手动叠加layer变换
@@ -1600,8 +1620,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             ortho[15] = 1.0f;
 
             // viewer平移 (屏幕中心 + viewer偏移 + 图层偏移)
-            float dispW = v.baseW * v.scale;
-            float dispH = v.baseH * v.scale;
+            float dispW = (float)l->w * v.scale;
+            float dispH = (float)l->h * v.scale;
             render::Mat4 Tview;
             render::mat4Identity(Tview);
             Tview[12] = fboW * 0.5f + screenOffX;
@@ -1664,6 +1684,9 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
                                            mvp, l->opacity, 0, 0, 0);
         }
     }
+
+    // 恢复渲染目标到backbuffer
+    render::g_backend->endPaintTarget();
 
     return true;
 }

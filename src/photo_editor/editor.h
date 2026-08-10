@@ -250,6 +250,11 @@ struct EditorContext {
     // 棋盘格背景底色 (非图层, 画布最底层)
     bool showCheckerBg = true;
 
+    // GPU中间合成纹理: 所有编辑器图层渲染到此纹理(透明起始),
+    // 再以棋盘格为底alpha合成到backbuffer, 使mask erase只影响图层不影响棋盘格
+    uint32_t compositeTexHandle = 0; // render::TexHandle, 0=未创建
+    int compositeTexW = 0, compositeTexH = 0;
+
     // ---- 方法 ----
     Layer* activeLayer();
     Layer* addLayer(const std::string& name, int w=0, int h=0);
