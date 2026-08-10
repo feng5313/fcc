@@ -1096,6 +1096,15 @@ bool ensureEditorInitialized() {
                     }
                     ctx.activeLayerIdx = (int)ctx.layers.size() > 1 ? 1 : 0;
                     ctx.compositeDirty = true;
+                    // 0号背景图层命名=文件名(无扩展名)
+                    if (!ctx.layers.empty()) {
+                        std::string fn = path;
+                        auto slash = fn.find_last_of("\\/");
+                        if (slash != std::string::npos) fn = fn.substr(slash+1);
+                        auto dot = fn.find_last_of('.');
+                        if (dot != std::string::npos) fn = fn.substr(0, dot);
+                        if (!fn.empty()) ctx.layers[0]->name = fn;
+                    }
                     dbgPrint("[editor] loaded ora: %s %dx%d %zu layers\n", path.c_str(), canvasW, canvasH, ctx.layers.size());
                     notifyLayersChanged(); // 重建overlay曲线
                     clearHistory();
