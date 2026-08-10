@@ -629,15 +629,14 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
         break;}
     case 4: { // 喷枪: 中心实心 + 径向扩散渐淡 (经典喷枪锥形)
         float r=halfS*0.85f;
-        // 最外圈: 大淡圆 (低alpha)
-        dl->AddCircleFilled(c,r,IM_COL32(
-            (col>>16)&0xFF?80:0,((col>>8)>>0)&0xFF?80:0,0,0),0); // 跳过, 改用多层
-        // 3层同心圆, 由外到内逐渐变实
-        ImU32 colDim1=IM_COL32(80,80,90,120);
-        ImU32 colDim2=IM_COL32(120,120,135,160);
-        dl->AddCircleFilled(c,r*0.85f,colDim1,20);
-        dl->AddCircleFilled(c,r*0.5f,colDim2,20);
-        dl->AddCircleFilled(c,r*0.25f,col,20);
+        // 从传入颜色提取RGB通道
+        ImU32 cr=(col>>IM_COL32_R_SHIFT)&0xFF;
+        ImU32 cg=(col>>IM_COL32_G_SHIFT)&0xFF;
+        ImU32 cb=(col>>IM_COL32_B_SHIFT)&0xFF;
+        // 3层同心圆, 由外到内逐渐变实 (只用alpha变化)
+        dl->AddCircleFilled(c,r,       IM_COL32(cr,cg,cb,50), 20);
+        dl->AddCircleFilled(c,r*0.65f, IM_COL32(cr,cg,cb,110),20);
+        dl->AddCircleFilled(c,r*0.30f, col,                    20);
         break;}
     case 5: { // 星形: 5瓣星 (与实际笔刷形状一致: r*(0.5+0.5*cos(5*ang)))
         dl->PathClear();
@@ -653,8 +652,11 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
         float r=halfS*0.75f;
         // 圆形剪裁: 先画填充圆
         dl->AddCircleFilled(c,r,col,20);
-        // 暗色斜线网格 (用面板背景色挖出纹理)
-        ImU32 bg=IM_COL32(50,50,58,255);
+        // 暗色斜线网格 (从col提取RGB并减暗, 不用硬编码背景色)
+        ImU32 cr=(col>>IM_COL32_R_SHIFT)&0xFF;
+        ImU32 cg=(col>>IM_COL32_G_SHIFT)&0xFF;
+        ImU32 cb=(col>>IM_COL32_B_SHIFT)&0xFF;
+        ImU32 dark=IM_COL32(cr*3/10, cg*3/10, cb*3/10, 255);
         float lw=s*0.08f;
         float step=r*0.45f;
         // 两条45度斜线方向
@@ -662,11 +664,11 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
             // 方向1: 右上到左下
             float x1=cx+d*0.707f, y1=cy-d*0.707f-r*0.707f;
             float x2=cx-d*0.707f, y2=cy+d*0.707f+r*0.707f;
-            dl->AddLine({x1,y1},{x2,y2},bg,lw);
+            dl->AddLine({x1,y1},{x2,y2},dark,lw);
             // 方向2: 左上到右下
             float x3=cx-d*0.707f, y3=cy-d*0.707f-r*0.707f;
             float x4=cx+d*0.707f, y4=cy+d*0.707f+r*0.707f;
-            dl->AddLine({x3,y3},{x4,y4},bg,lw);
+            dl->AddLine({x3,y3},{x4,y4},dark,lw);
         }
         // 外圆轮廓
         dl->AddCircle(c,r,col,20,s*0.05f);
@@ -1003,47 +1005,33 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx-a*0.35f,cy+a*0.4f},{cx+a*0.35f,cy+a*0.4f},col,s*0.05f);
         dl->AddLine({cx-a*0.35f,cy+a*0.6f},{cx+a*0.35f,cy+a*0.6f},col,s*0.05f);
         break;}
-    case EDI_Curve:{ // 线框工具: 曲线边框 (每条边向外凸出的弧线, 形成连续曲线轮廓)
-        float s2=s*0.9f, tk2=s*0.07f;
-        float half=s2*0.35f;
+    case EDI_Curve:{ // 线框工具: 曲线框 — 不对称纯贝塞尔曲线封闭框, 边有凸有凹, 非圆非椭圆
+        float s2=s*0.88f, tk2=s*0.085f;
+        float u=s2*0.42f;
+        // 6个不对称控制点 — 不用4角方形思维, 用不规则多点构成有机曲线框
+        ImVec2 pts[6]={
+            {cx-u*0.90f, cy-u*0.60f}, // 左中上
+            {cx-u*0.15f, cy-u*1.00f}, // 上中偏左
+            {cx+u*0.95f, cy-u*0.30f}, // 右上
+            {cx+u*0.70f, cy+u*0.95f}, // 右下偏中
+            {cx-u*0.25f, cy+u*0.85f}, // 下中偏左
+            {cx-u*0.98f, cy+u*0.25f}, // 左中
+        };
+        // 贝塞尔控制点偏移 (每条边弯曲方向/幅度各异)
+        ImVec2 ctrls[6]={
+            {cx-u*0.70f, cy-u*1.05f}, // 边0控制点: 向外凸(左上方向)
+            {cx+u*0.50f, cy-u*0.95f}, // 边1控制点: 向上偏右
+            {cx+u*1.10f, cy+u*0.40f}, // 边2控制点: 向右凸
+            {cx+u*0.35f, cy+u*1.15f}, // 边3控制点: 向下偏右
+            {cx-u*0.70f, cy+u*0.60f}, // 边4控制点: 向左下凹
+            {cx-u*0.55f, cy-u*0.35f}, // 边5控制点: 向左上凹
+        };
         dl->PathClear();
-        // 4个角点 (缩小, 给曲线凸出留空间)
-        float px=cx-half, py=cy-half;  // 左上
-        float qx=cx+half, qy=cy-half;  // 右上
-        float rx=cx+half, ry=cy+half;  // 右下
-        float sx=cx-half, sy=cy+half;  // 左下
-        // 每条边: 二次贝塞尔, 控制点在角点连线中点向外凸出
-        // 凸出量 = half*0.5, 使弧线明显弯曲
-        float bulge=half*0.6f;
-        // 上边: px→qx, 控制点向上凸
-        for(int i=0;i<=20;i++){
-            float t=(float)i/20,u=1-t;
-            float bx=u*u*px+2*u*t*(cx)+(t*t*qx);
-            float by=u*u*py+2*u*t*(cy-half-bulge)+(t*t*qy);
-            dl->PathLineTo({bx,by});
+        dl->PathLineTo(pts[0]);
+        for(int i=0;i<6;i++){
+            dl->PathBezierQuadraticCurveTo(ctrls[i], pts[(i+1)%6], 12);
         }
-        // 右边: qx→rx, 控制点向右凸
-        for(int i=1;i<=20;i++){
-            float t=(float)i/20,u=1-t;
-            float bx=u*u*qx+2*u*t*(cx+half+bulge)+(t*t*rx);
-            float by=u*u*qy+2*u*t*(cy)+(t*t*ry);
-            dl->PathLineTo({bx,by});
-        }
-        // 下边: rx→sx, 控制点向下凸
-        for(int i=1;i<=20;i++){
-            float t=(float)i/20,u=1-t;
-            float bx=u*u*rx+2*u*t*(cx)+(t*t*sx);
-            float by=u*u*ry+2*u*t*(cy+half+bulge)+(t*t*sy);
-            dl->PathLineTo({bx,by});
-        }
-        // 左边: sx→px, 控制点向左凸
-        for(int i=1;i<=20;i++){
-            float t=(float)i/20,u=1-t;
-            float bx=u*u*sx+2*u*t*(cx-half-bulge)+(t*t*px);
-            float by=u*u*sy+2*u*t*(cy)+(t*t*py);
-            dl->PathLineTo({bx,by});
-        }
-        dl->PathStroke(col,ImDrawFlags_Closed,tk2);
+        dl->PathStroke(col, ImDrawFlags_Closed, tk2);
         break;}
     }
 }
