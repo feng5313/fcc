@@ -108,7 +108,7 @@ float brushShapeStrengthCPU(float dx, float dy, float dist, float r, float inner
         case 3: { // 粉笔: 密度均匀的颗粒喷洒
             extern uint32_t g_airbrushSeed;
             if (dist > r) return 0.f;
-            float density = 0.45f;
+            float density = 0.58f;
             uint32_t h = (uint32_t)(dx*127.1f + dy*311.7f + g_airbrushSeed * 0.73f) * 2654435761u;
             h = (h ^ (h >> 16)) * 0x85ebca6b;
             float rnd = (h & 0xFFFF) / 65535.f;

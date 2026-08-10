@@ -170,7 +170,7 @@ static const char* kBrushPSSrc = R"(
             // 粉笔: 密度均匀的颗粒喷洒 (与喷枪相同机制, 但density均匀非高斯)
             float inside = (pixelDist < r) ? 1.0 : 0.0;
             if (inside < 0.5) discard;
-            float density = 0.45; // 均匀密度
+            float density = 0.58; // 均匀密度 (提高30%)
             uint ix = (uint)i.pos.x;
             uint iy = (uint)i.pos.y;
             uint seed = (uint)brushPad.z;
@@ -941,9 +941,9 @@ public:
         cbData.invTexW = 1.f / texW; cbData.invTexH = 1.f / texH;
         cbData.hasSelection = (selTex != INVALID_TEX) ? 1.f : 0.f;
         cbData.shape = (float)shape;
-        // 喷枪需要每帧变化的随机种子 — 用静态计数器
+        // 喷枪/粉笔需要每帧变化的随机种子 — 用静态计数器
         static uint32_t s_frameSeed = 0;
-        if (shape == 2) s_frameSeed++;
+        if (shape == 2 || shape == 3) s_frameSeed++;
         cbData.frameSeed = (float)s_frameSeed;
 
         if (!m_brushCB) {
