@@ -437,8 +437,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
 
   // 全局共享参数默认值 (恢复默认时也走这条路径)
   viewAngle_ = 0.5f;     // 平视
-  lightDirRoll_ = 80.0f; // 上午10点钟阳光
-  lightDirPitch_ = 80.0f;
+  lightDirRoll_ = 90.0f; // 默认: 上方亮 (太阳从上方照射)
+  lightDirPitch_ = 90.0f; // 默认: 方向光模式 (有立体感)
   lightDirStr_ = 1.0f;
   mouseAttract_ = -0.2f; // 轻排斥
 
@@ -2128,17 +2128,17 @@ void ParticleUI::renderUI() {
       ImGui::SliderFloat(TI(_(u8"水平角度"), "##lightRoll").c_str(),
                          &lightDirRoll_, 0.0f, 360.0f, "%.0f°");
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _(u8"光源水平旋转 0-360°, 控制亮面朝向"));
+        ImGui::SetTooltip("%s", _(u8"光源水平旋转 0-360°: 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮"));
       ImGui::SliderFloat(TI(_(u8"俯仰角度"), "##lightPitch").c_str(),
                          &lightDirPitch_, 0.0f, 360.0f, "%.0f°");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip(
             "%s",
-            _(u8"光源俯仰 0-360°, 80=上午10点钟阳光, 90=水平侧光, 180=逆向"));
+            _(u8"光照模式 0-360°: 0°=正面全亮, 90°=上方亮(方向光), 180°=逆光边缘亮, 270°=全暗"));
       ImGui::SliderFloat(TI(_(u8"光照强度"), "##lightStr").c_str(),
                          &lightDirStr_, 0.0f, 2.0f, "%.2f");
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _(u8"0=纯环境光, 1=默认立体感, 2=强高光阴影"));
+        ImGui::SetTooltip("%s", _(u8"0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"));
       if (g_particleSystem) {
         g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_,
                                       lightDirStr_);

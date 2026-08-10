@@ -76,8 +76,8 @@ struct ParticleSettings {
   bool normalMapEnabled = true;
   float normalStrength = 0.3f;
   // v40: 公共方向光照
-  float lightDirRoll = 80.0f;  // 水平方位角 (度, 0-360; 80=上午10点钟阳光)
-  float lightDirPitch = 80.0f; // 俯仰角 (度, 0-360; 80=上午10点钟阳光)
+  float lightDirRoll = 90.0f;  // 水平角度 (度, 0-360; 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮)
+  float lightDirPitch = 90.0f; // 仰角度 (度, 0-360; 0°=正面全亮, 90°=方向光, 180°=逆光, 270°=全暗)
   float lightDirStr = 1.0f;    // 强度: 0=纯环境光, 1=默认, 2=强
   float envAmbientCoef = 1.0f; // 环境光系数: 0~2, 默认1.0
 };

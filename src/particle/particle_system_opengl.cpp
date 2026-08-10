@@ -2069,6 +2069,10 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // 妫夎姳鐧戒簯鍏夌収鏂瑰悜
         loc = myGetUniformLocation(gpu_->renderProgram, "uLightDir");
         if (loc >= 0) myUniform3f(loc, lightDirRoll_, lightDirPitch_, lightDirStr_);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uEnvAmbient");
+        if (loc >= 0) myUniform3f(loc, envAmbientR_, envAmbientG_, envAmbientB_);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uEnvAmbientCoef");
+        if (loc >= 0) myUniform1f(loc, envAmbientCoef_);
         {
             // 闂數鍏夋檿: 鐩存帴鐢?emitter RGB (绂佽壊鐩稿線杩?
             float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
@@ -2419,6 +2423,10 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (loc >= 0) myUniform1f(loc, typeVfx_[13][1]);
     loc = myGetUniformLocation(gpu_->renderProgram, "uLightDir");
     if (loc >= 0) myUniform3f(loc, lightDirRoll_, lightDirPitch_, lightDirStr_);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uEnvAmbient");
+    if (loc >= 0) myUniform3f(loc, envAmbientR_, envAmbientG_, envAmbientB_);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uEnvAmbientCoef");
+    if (loc >= 0) myUniform1f(loc, envAmbientCoef_);
     {
         float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
         for (auto& em : emitters_) {
