@@ -517,6 +517,8 @@ struct BrushPreviewCache {
 };
 static BrushPreviewCache s_brushPreviewCache;
 static BrushPreviewCache s_presetPreviewCache[8]; // 预设画笔图标缓存
+// 喷枪CPU预览用全局seed (已废弃, 预览改用GPU)
+uint32_t g_airbrushSeed = 0;
 
 static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize, float hardness,
                                        float opacity, float flow, int shape, const uint8_t color[4],
@@ -527,67 +529,58 @@ static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize,
         cache.fl != flow || cache.sh != shape ||
         cache.col[0]!=color[0] || cache.col[1]!=color[1] || cache.col[2]!=color[2] || cache.col[3]!=color[3];
     if(!needRerender && cache.tex != render::INVALID_TEX) return;
+    if(!render::g_backend) return;
 
-    // 创建临时图层用于真实画笔渲染
-    Layer tmpLayer("preview", texW, texH);
-    // 画一条波浪线模拟笔迹
-    // 缩放画笔大小到预览纹理尺寸: 大画笔不超过纹理高度的50%
+    // 完全GPU渲染: 用GPU paintDabs在临时纹理上画笔迹, 与实际画笔效果完全一致
     float maxR = texH * 0.3f;
     float renderRadius = std::clamp(brushSize * 0.5f * 0.4f, 2.0f, maxR);
-    // 流量真实效果: 每dab透明度 = opacity * flow (与GPU一致)
     float dabOpacity = opacity * flow;
-    // 喷枪用更宽间距模拟additive累积效果
-    float dabSpacing;
-    if (shape == 2) {
-        dabSpacing = std::max(1.0f, renderRadius * 0.5f);
-    } else {
-        dabSpacing = std::max(1.0f, renderRadius * 2.0f * (0.1f + (1.0f - flow) * 0.9f));
-    }
+    float dabSpacing = std::max(1.0f, (shape == 2 ? renderRadius * 0.25f : renderRadius * 0.1f));
 
+    // 收集dab位置 (波浪线)
+    std::vector<float> dabX, dabY;
     if(horizontal) {
-        // 水平波浪笔迹 — 曲率加倍 (4π周期, 增强波浪感)
         float midY = texH * 0.5f;
-        float prevX = 2.f, prevY = midY;
-        bool first = true;
         for(float x = 2.f; x < texW - 2.f; x += dabSpacing) {
             float t = x / (float)(texW - 4);
             float y = midY + sinf(t * 3.14159265f * 4.f) * texH * 0.2f;
-            if(!first) {
-                paintLine(&tmpLayer, prevX, prevY, x, y, renderRadius, color, hardness, dabOpacity, false, nullptr, shape);
-            } else {
-                paintDot(&tmpLayer, x, y, renderRadius, color, hardness, dabOpacity, false, nullptr, shape);
-                first = false;
-            }
-            prevX = x; prevY = y;
+            dabX.push_back(x); dabY.push_back(y);
         }
-        // 末端dab
-        paintDot(&tmpLayer, prevX, prevY, renderRadius, color, hardness, dabOpacity, false, nullptr, shape);
     } else {
-        // 短垂直笔迹 (用于预设图标) — 曲率加倍
         float midX = texW * 0.5f;
-        float prevX = midX, prevY = 2.f;
-        bool first = true;
         for(float y = 2.f; y < texH - 2.f; y += dabSpacing) {
             float t = y / (float)(texH - 4);
             float x = midX + sinf(t * 3.14159265f * 4.f) * texW * 0.15f;
-            if(!first) {
-                paintLine(&tmpLayer, prevX, prevY, x, y, renderRadius, color, hardness, dabOpacity, false, nullptr, shape);
-            } else {
-                paintDot(&tmpLayer, x, y, renderRadius, color, hardness, dabOpacity, false, nullptr, shape);
-                first = false;
-            }
-            prevX = x; prevY = y;
+            dabX.push_back(x); dabY.push_back(y);
         }
-        paintDot(&tmpLayer, prevX, prevY, renderRadius, color, hardness, dabOpacity, false, nullptr, shape);
     }
 
-    // 上传GPU纹理
-    if(!render::g_backend) return;
+    // 创建/重建预览GPU纹理 (支持RT)
     if(cache.tex != render::INVALID_TEX) {
         render::g_backend->destroyTexture(cache.tex);
         cache.tex = render::INVALID_TEX;
     }
-    cache.tex = render::g_backend->createTexture(tmpLayer.pixels.data(), texW, texH);
+    cache.tex = render::g_backend->createStagingTexture(texW, texH);
+    if(cache.tex == render::INVALID_TEX) return;
+
+    // 清除纹理为透明
+    render::g_backend->beginPaintTarget(cache.tex);
+    render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    render::g_backend->endPaintTarget();
+
+    // GPU paintDabs — 与实际画笔完全一致的渲染路径
+    float cr = color[0] / 255.f, cg = color[1] / 255.f, cb = color[2] / 255.f;
+
+    // 喷枪需要多次pass模拟时间累积 (每个pass不同frameSeed)
+    int numPasses = (shape == 2) ? 6 : 1;
+    for(int pass = 0; pass < numPasses; pass++) {
+        render::g_backend->beginPaintTarget(cache.tex);
+        render::g_backend->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(),
+                                     renderRadius, hardness, dabOpacity,
+                                     cr, cg, cb, 0, texW, texH, render::INVALID_TEX, shape);
+        render::g_backend->endPaintTarget();
+    }
+
     cache.w = texW;
     cache.h = texH;
     cache.sz = brushSize; cache.hd = hardness; cache.op = opacity;

@@ -92,13 +92,18 @@ static float brushShapeStrength(float dx, float dy, float dist, float r, float i
             float nx=std::abs(lx)/r, ny=std::abs(ly)/(r*0.35f);
             return fade(std::max(nx,ny)*r);
         }
-        case 2: { // 喷枪: 高斯+颗粒随机, 预乘alpha blend累积
+        case 2: { // 喷枪: 高斯density + 随机颗粒, 低alpha累积
+            // 用像素坐标+全局seed做hash, seed每帧变化模拟GPU frameSeed
+            extern uint32_t g_airbrushSeed; // 声明在editor_ui.cpp
             float sigma = r * 0.4f;
             float nd = dist / sigma;
             float gauss = std::exp(-0.5f * nd * nd);
-            uint32_t h = (uint32_t)(std::hash<float>{}(dx*127.1f + dy*311.7f) & 0xFFFF);
-            float grain = (h & 0xFFFF) / 65535.f;
-            return gauss * (0.3f + 0.7f * grain) * 0.08f;
+            float density = gauss * 0.45f;
+            uint32_t h = (uint32_t)(dx*127.1f + dy*311.7f + g_airbrushSeed * 0.73f) * 2654435761u;
+            h = (h ^ (h >> 16)) * 0x85ebca6b;
+            float rnd = (h & 0xFFFF) / 65535.f;
+            if (rnd > density) return 0.f;
+            return 0.12f;
         }
         case 3: { // 扁平: 水平矩形, 高度=r*0.5
             float fy=std::abs(dy)/(r*0.5f);
