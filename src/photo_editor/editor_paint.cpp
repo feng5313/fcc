@@ -105,10 +105,15 @@ float brushShapeStrengthCPU(float dx, float dy, float dist, float r, float inner
             if (rnd > density) return 0.f;
             return 0.12f;
         }
-        case 3: { // 扁平: 水平矩形, 高度=r*0.5
-            float fy=std::abs(dy)/(r*0.5f);
-            if(fy>1.f)return 0.f;
-            return fade(dist);
+        case 3: { // 粉笔: 密度均匀的颗粒喷洒
+            extern uint32_t g_airbrushSeed;
+            if (dist > r) return 0.f;
+            float density = 0.45f;
+            uint32_t h = (uint32_t)(dx*127.1f + dy*311.7f + g_airbrushSeed * 0.73f) * 2654435761u;
+            h = (h ^ (h >> 16)) * 0x85ebca6b;
+            float rnd = (h & 0xFFFF) / 65535.f;
+            if (rnd > density) return 0.f;
+            return 0.12f;
         }
         default: return fade(dist); // 圆形
     }

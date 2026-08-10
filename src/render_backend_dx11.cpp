@@ -137,7 +137,7 @@ static const char* kBrushPSSrc = R"(
         float innerR = r * hardness;
 
         // 每个shape完全独立计算alpha (精确匹配CPU brushShapeStrength)
-        // shape 0=圆形 1=斜条 2=喷枪 3=扁平
+        // shape 0=圆形 1=斜条 2=喷枪 3=粉笔
         float alpha;
         if (shape == 0) {
             // 圆形 (CPU default分支)
@@ -167,10 +167,18 @@ static const char* kBrushPSSrc = R"(
             if (rnd > density) discard;
             alpha = 0.12;
         } else if (shape == 3) {
-            // 扁平 (CPU case 3): 水平矩形, fy=dy/(r*0.5)
-            float fy = pdy / (r * 0.5);
-            if (fy*fy > 1.0) alpha = 0.0;
-            else alpha = smoothFade(pixelDist, innerR, r);
+            // 粉笔: 密度均匀的颗粒喷洒 (与喷枪相同机制, 但density均匀非高斯)
+            float inside = (pixelDist < r) ? 1.0 : 0.0;
+            if (inside < 0.5) discard;
+            float density = 0.45; // 均匀密度
+            uint ix = (uint)i.pos.x;
+            uint iy = (uint)i.pos.y;
+            uint seed = (uint)brushPad.z;
+            uint h = ix * 374761393u + iy * 668265263u + seed * 1442695040u;
+            h = (h ^ (h >> 13)) * 1274126177u;
+            float rnd = float(h & 0xFFFF) / 65535.0;
+            if (rnd > density) discard;
+            alpha = 0.12;
         } else {
             alpha = smoothFade(pixelDist, innerR, r);
         }
@@ -1046,9 +1054,8 @@ public:
                 g_dx11.device->CreateBlendState(&ebd, &m_brushEraseBlend);
             }
             ctx->OMSetBlendState(m_brushEraseBlend, nullptr, 0xFFFFFFFF);
-        } else if (shape == 2) {
-            // 喷枪: 颗粒喷洒, RGB=REPLACE(保持非预乘), Alpha=ADD累积
-            // 显示时kPS做premultiply → 颜色正确
+        } else if (shape == 2 || shape == 3) {
+            // 喷枪/粉笔: 颗粒喷洒, RGB=REPLACE(保持非预乘), Alpha=ADD累积
             if (!m_brushAirbrushBlend) {
                 D3D11_BLEND_DESC abd = {};
                 abd.RenderTarget[0].BlendEnable = TRUE;

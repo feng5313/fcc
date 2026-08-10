@@ -196,14 +196,15 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     }
 
     // 画笔不受帧率影响: dab仅按距离放置, 不按时间
-    // 非喷枪: MAX alpha blend, opacity直接作为per-dab alpha (一笔画内不累积)
-    // 喷枪: 标准alpha blend + 低alpha颗粒, 但dab也仅按距离放置
+    // 非颗粒形状: MAX alpha blend, opacity直接作为per-dab alpha
+    // 喷枪/粉笔: 颗粒喷洒, ADD alpha累积
+    bool isParticle = (shape == 2 || shape == 3);
     float dx = cx - lx, dy = cy - ly;
     float segLen = std::sqrt(dx*dx + dy*dy);
     float spacing;
     float dabOpacity;
-    if (shape == 2) {
-        // 喷枪: 宽间距让累积与移动速度相关
+    if (isParticle) {
+        // 颗粒形状: 宽间距让累积与移动速度相关
         spacing = std::max(1.0f, radius * 0.25f);
         dabOpacity = opacity;
     } else {
@@ -215,7 +216,7 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     // 计算dab位置
     std::vector<float> dabX, dabY;
     if (segLen < 0.001f) {
-        if (shape == 2) {
+        if (isParticle) {
             // 喷枪: 原地持续喷洒是正常行为 — 每帧放1个dab持续累积
             dabX.push_back(cx);
             dabY.push_back(cy);
@@ -535,7 +536,7 @@ static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize,
     float maxR = texH * 0.3f;
     float renderRadius = std::clamp(brushSize * 0.5f * 0.4f, 2.0f, maxR);
     float dabOpacity = opacity * flow;
-    float dabSpacing = std::max(1.0f, (shape == 2 ? renderRadius * 0.25f : renderRadius * 0.1f));
+    float dabSpacing = std::max(1.0f, ((shape == 2 || shape == 3) ? renderRadius * 0.25f : renderRadius * 0.1f));
 
     // 收集dab位置 (波浪线)
     std::vector<float> dabX, dabY;
@@ -571,8 +572,8 @@ static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize,
     // GPU paintDabs — 与实际画笔完全一致的渲染路径
     float cr = color[0] / 255.f, cg = color[1] / 255.f, cb = color[2] / 255.f;
 
-    // 喷枪需要多次pass模拟时间累积 (每个pass不同frameSeed)
-    int numPasses = (shape == 2) ? 6 : 1;
+    // 喷枪/粉笔需要多次pass模拟时间累积 (每个pass不同frameSeed)
+    int numPasses = (shape == 2 || shape == 3) ? 6 : 1;
     for(int pass = 0; pass < numPasses; pass++) {
         render::g_backend->beginPaintTarget(cache.tex);
         render::g_backend->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(),
@@ -609,7 +610,7 @@ static void cleanupBrushPreviewCache() {
 // ============================================================================
 // 矢量图标
 // ============================================================================
-// 笔刷形状图标绘制: shape 0=圆形 1=斜条 2=喷枪 3=扁平
+// 笔刷形状图标绘制: shape 0=圆形 1=斜条 2=喷枪 3=粉笔
 static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,ImU32 col){
     float cx=c.x,cy=c.y,halfS=s*0.5f;
     switch(shape){
@@ -641,9 +642,25 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
         dl->AddCircleFilled(c,r*0.30f, IM_COL32(cr,cg,cb,200), 20);
         dl->AddCircleFilled(c,r*0.12f, col,                     20);
         break;}
-    case 3: // 扁平: 水平宽矩形
-        dl->AddRectFilled({cx-halfS*0.85f,cy-halfS*0.3f},{cx+halfS*0.85f,cy+halfS*0.3f},col);
-        break;
+    case 3: { // 粉笔: 斜条形状但左下方头部为圆头
+        // 与斜条相同的45度平行四边形, 但左下端加圆头
+        float c45=0.7071f,s45=0.7071f;
+        float len=halfS*0.8f, wd=halfS*0.3f;
+        // 平行四边形4角 (局部坐标系), 旋转45度到屏幕
+        float lxs[4]={len,-len,-len,len};
+        float lys[4]={wd,wd,-wd,-wd};
+        dl->AddQuadFilled(
+            {cx+(-lxs[0]*c45+lys[0]*s45), cy+(lxs[0]*s45+lys[0]*c45)},
+            {cx+(-lxs[1]*c45+lys[1]*s45), cy+(lxs[1]*s45+lys[1]*c45)},
+            {cx+(-lxs[2]*c45+lys[2]*s45), cy+(lxs[2]*s45+lys[2]*c45)},
+            {cx+(-lxs[3]*c45+lys[3]*s45), cy+(lxs[3]*s45+lys[3]*c45)},
+            col);
+        // 左下端圆头: 左下端在局部坐标 (-len, 0), 旋转45度后屏幕坐标
+        float headX_local=-len, headY_local=0;
+        float headX_screen=cx+(-headX_local*c45+headY_local*s45);
+        float headY_screen=cy+(headX_local*s45+headY_local*c45);
+        dl->AddCircleFilled({headX_screen,headY_screen}, wd, col, 16);
+        break;}
     }
 }
 enum EdIcon{EDI_Brush,EDI_Eraser,EDI_Fill,EDI_Gradient,EDI_Text,EDI_Picker,EDI_SelRect,EDI_SelLasso,EDI_SelMagic,EDI_SelEllipse,EDI_Move,EDI_Hand,EDI_Zoom,
@@ -1651,7 +1668,7 @@ static void renderLeftPanel(){
         ImGui::Separator();
         ImGui::Text("%s",_("笔刷形状"));
         {
-            const char* shapeNames[]={_("圆形"),_("斜条"),_("喷枪"),_("扁平")};
+            const char* shapeNames[]={_("圆形"),_("斜条"),_("喷枪"),_("粉笔")};
             int btnPerRow=4;
             float gap=2.f;
             float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
@@ -3062,8 +3079,8 @@ static void handleCanvasInteraction(){
         case 2: // 喷枪: 圆形外框(散点半径=r)
             dl->AddCircle({mx,my},cursorR,cursorCol,32,1.5f);
             break;
-        case 3: // 扁平: 水平宽矩形 (fy=dy/(r*0.5), 水平全宽=r)
-            dl->AddRect({mx-cursorR,my-cursorR*0.5f},{mx+cursorR,my+cursorR*0.5f},cursorCol,0,0,1.5f);
+        case 3: // 粉笔: 圆形外框(均匀散点半径=r)
+            dl->AddCircle({mx,my},cursorR,cursorCol,32,1.5f);
             break;
         }
     }
