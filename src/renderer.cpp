@@ -177,7 +177,8 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
         float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
-        // 棋盘格底纹
+        // 棋盘格底纹 (渲染在编辑器图层之前, mask erase不影响棋盘格)
+        // 方案: 清FBO为透明, 渲染棋盘格到临时区域, 然后渲染编辑器图层在上
         if (editor::editorCtx().showCheckerBg) {
             auto& ectx = editor::editorCtx();
             int cw = ectx.canvasW, ch = ectx.canvasH;

@@ -324,10 +324,19 @@ static const char* kAdjustPSSrc = R"(
             rgb += highFreq * sharpenAmt * 4.0;
         }
 
-        // 7. 噪点
+        // 7. 胶片噪点 (真实胶片效果: 基于亮度增强暗部噪点, 高斯分布, RGB独立)
         if (noiseAmt > 0.001) {
-            float n = (hash(i.pos.xy) - 0.5) * 2.0 * noiseAmt;
-            rgb += n;
+            // 高斯噪声近似 (两个uniform之和 → 三角分布, 接近高斯)
+            float2 seed = i.pos.xy;
+            float n1 = hash(seed) + hash(seed + 17.13) - 1.0;
+            // 暗部噪声增强: lum越低, 噪点越明显 (模拟胶片ISO噪声)
+            float lum = dot(rgb, float3(0.299, 0.587, 0.114));
+            float darkBoost = 1.0 + (1.0 - lum) * 0.8;
+            // 彩色噪点: R/G/B各通道独立噪声
+            float nr = (hash(seed + 31.7) + hash(seed + 48.9) - 1.0) * noiseAmt * darkBoost * 0.15;
+            float ng = (hash(seed + 73.2) + hash(seed + 91.5) - 1.0) * noiseAmt * darkBoost * 0.15;
+            float nb = (hash(seed + 12.4) + hash(seed + 65.8) - 1.0) * noiseAmt * darkBoost * 0.15;
+            rgb.r += nr; rgb.g += ng; rgb.b += nb;
         }
 
         // 8. 暗角 (匹配CPU: dist归一化到角点=1.0)

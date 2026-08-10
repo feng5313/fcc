@@ -729,7 +729,17 @@ void edgeDetect(Layer* l, const Selection* sel) {
 void invertColors(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int,int,uint8_t*p){p[0]=255-p[0];p[1]=255-p[1];p[2]=255-p[2];}); }
 void toGrayscale(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int,int,uint8_t*p){uint8_t g=(uint8_t)(0.299f*p[0]+0.587f*p[1]+0.114f*p[2]);p[0]=p[1]=p[2]=g;}); }
 void sepia(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int,int,uint8_t*p){float r=p[0],g=p[1],b=p[2];p[0]=(uint8_t)std::clamp(0.393f*r+0.769f*g+0.189f*b,0.f,255.f);p[1]=(uint8_t)std::clamp(0.349f*r+0.686f*g+0.168f*b,0.f,255.f);p[2]=(uint8_t)std::clamp(0.272f*r+0.534f*g+0.131f*b,0.f,255.f);}); }
-void addNoise(Layer* l, float amt, const Selection* sel) { thread_local std::mt19937 rng(42); std::uniform_int_distribution<int> dist(-100,100); applyToSelection(l,sel,[&](int,int,uint8_t*p){int n=dist(rng)*amt;for(int c=0;c<3;c++)p[c]=(uint8_t)std::clamp((int)p[c]+n,0,255);}); }
+// 胶片噪点: 基于亮度增强暗部噪点, 高斯分布近似, RGB独立通道
+void addNoise(Layer* l, float amt, const Selection* sel) {
+    thread_local std::mt19937 rng(42);
+    std::normal_distribution<float> dist(0.f, 1.f);
+    applyToSelection(l,sel,[&](int,int,uint8_t*p){
+        float lum=(0.299f*p[0]+0.587f*p[1]+0.114f*p[2])/255.f;
+        float darkBoost=1.f+(1.f-lum)*0.8f;
+        float strength=amt*darkBoost*0.15f*255.f;
+        for(int c=0;c<3;c++) p[c]=(uint8_t)std::clamp((int)p[c]+(int)(dist(rng)*strength),0,255);
+    });
+}
 void adjustColorBalance(Layer* l, float temp, float tint, const Selection* sel) { applyToSelection(l,sel,[temp,tint](int,int,uint8_t*p){p[0]=(uint8_t)std::clamp(p[0]+temp,0.f,255.f);p[2]=(uint8_t)std::clamp(p[2]-temp,0.f,255.f);p[1]=(uint8_t)std::clamp(p[1]+tint,0.f,255.f);}); }
 // HDR调节: 曝光(exposure, -2~+2档), 高光恢复(highlight, 0~100), 阴影恢复(shadow, 0~100)
 // 线性曝光: pixel *= 2^exposure
