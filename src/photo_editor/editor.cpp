@@ -36,6 +36,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <thread>
+#include <atomic>
+#include <mutex>
 #include <nlohmann/json.hpp>
 
 // stbi_write_png_to_mem 声明 (stb_image_write.h中可能没有暴露)
@@ -1120,8 +1123,12 @@ bool ensureEditorInitialized() {
     return true;
 }
 
+// 前向声明: 异步保存状态定义在后面
+static void waitForAsyncSave();
+
 void exitEditor() {
     auto& ctx = g_ctx;
+    waitForAsyncSave(); // 等待异步保存完成
     editorSaveAdjustData(); // 保存调光调色/滤镜参数到.fcc.json
     cleanupEditorUIResources(); // 释放选区GPU纹理等UI层资源
     for (auto& l : ctx.layers) l->releaseTexture();
@@ -1156,6 +1163,37 @@ bool requestExitEditor() {
 
 bool isEditorActive() { return g_ctx.active; }
 bool editorConsumesInput() { return g_ctx.active; }
+
+// ============================================================================
+// 异步ORA保存: 后台线程压缩+写文件, 进度0.0~1.0
+// ============================================================================
+struct AsyncSaveState {
+    std::thread thread;
+    std::atomic<float> progress{0.f};
+    std::atomic<bool> active{false};
+    std::atomic<bool> done{false};
+    std::atomic<bool> success{false};
+    std::mutex mtx;
+    std::vector<ZipEntry> entries;
+    std::string savePath;
+};
+static AsyncSaveState g_asyncSave;
+
+// 等待异步保存完成(由exitEditor调用)
+static void waitForAsyncSave() {
+    if (g_asyncSave.thread.joinable()) g_asyncSave.thread.join();
+}
+
+float editorGetSaveProgress() {
+    if(g_asyncSave.done.load()) return 1.f;
+    return g_asyncSave.progress.load();
+}
+bool editorIsSaving() {
+    return g_asyncSave.active.load() && !g_asyncSave.done.load();
+}
+bool editorSaveSucceeded() {
+    return g_asyncSave.done.load() && g_asyncSave.success.load();
+}
 
 // 保存为OpenRaster(.ora)多层格式
 static bool editorSaveOpenRaster(const std::string& path) {
@@ -1313,6 +1351,130 @@ bool editorSaveToPath(const std::string& path) {
     else { std::string p2 = path + ".png"; rc = stbi_write_png(p2.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4); }
     if (rc) { ctx.backupDirty = false; ctx.compositeDirty = true; }
     return rc != 0;
+}
+
+// 异步保存: 主线程快照+预压缩各层PNG, 工作线程写ZIP文件
+void editorSaveToPathAsync(const std::string& path) {
+    auto& ctx = g_ctx;
+    if (ctx.canvasW <= 0 || path.empty()) return;
+    // 如果已有保存在进行中, 等待完成
+    if (g_asyncSave.thread.joinable()) { g_asyncSave.thread.join(); }
+
+    // 重置状态
+    g_asyncSave.progress.store(0.f);
+    g_asyncSave.active.store(true);
+    g_asyncSave.done.store(false);
+    g_asyncSave.success.store(false);
+    {
+        std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
+        g_asyncSave.entries.clear();
+        g_asyncSave.savePath = path;
+    }
+
+    std::string ext;
+    auto dot = path.find_last_of('.');
+    if (dot != std::string::npos) { ext = path.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
+
+    if (ext != "ora") {
+        // 非ORA格式: 同步保存(非ORA通常很快)
+        bool ok = editorSaveToPath(path);
+        g_asyncSave.success.store(ok);
+        g_asyncSave.progress.store(1.f);
+        g_asyncSave.done.store(true);
+        g_asyncSave.active.store(false);
+        return;
+    }
+
+    // === ORA格式: 主线程准备所有数据 ===
+    stbi_write_png_compression_level = 9;
+    std::vector<ZipEntry>& entries = g_asyncSave.entries;
+    // mimetype
+    { std::string mt = "image/openraster"; ZipEntry e; e.name="mimetype"; e.data.assign(mt.begin(),mt.end()); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
+
+    // 计算总工作量(用于进度)
+    int totalLayers = (int)ctx.layers.size() + 2; // +1 for stack.xml, +1 for thumbnail
+    int layersDone = 0;
+
+    std::string stackXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    stackXml += "<image w=\"" + std::to_string(ctx.canvasW) + "\" h=\"" + std::to_string(ctx.canvasH) + "\">\n  <stack>\n";
+
+    for (size_t i = 0; i < ctx.layers.size(); i++) {
+        Layer* l = ctx.layers[i].get();
+        if (!l) continue;
+        int outLen = 0;
+        unsigned char* pngData = nullptr;
+        if ((l->isMaskLayer || l->isCurveLayer) && l->hasEraseMask()) {
+            static thread_local std::vector<uint8_t> maskRGBA;
+            maskRGBA.resize((size_t)l->w * l->h * 4);
+            for (size_t mi = 0; mi < (size_t)l->w * l->h; mi++) {
+                maskRGBA[mi*4+0] = 0; maskRGBA[mi*4+1] = 0;
+                maskRGBA[mi*4+2] = 0; maskRGBA[mi*4+3] = l->eraseMask[mi];
+            }
+            pngData = stbi_write_png_to_mem(maskRGBA.data(), l->w*4, l->w, l->h, 4, &outLen);
+        } else {
+            pngData = stbi_write_png_to_mem(l->pixels.data(), l->w*4, l->w, l->h, 4, &outLen);
+        }
+        if (!pngData) continue;
+        std::string layerFile = "data/layer" + std::to_string(i) + ".png";
+        { ZipEntry e; e.name=layerFile; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
+        free(pngData);
+        std::string layerName = l->name;
+        std::string layerType = "normal";
+        if (l->isMaskLayer) layerType = "mask";
+        else if (l->isCurveLayer) layerType = "curve";
+        stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + layerName + "\"";
+        stackXml += " fcc_type=\"" + layerType + "\"";
+        if (!l->visible) stackXml += " visibility=\"hidden\"";
+        if (l->isCurveLayer && !l->curveAnchors.empty()) {
+            stackXml += " fcc_curves=\"";
+            for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
+                for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
+                    char cb[64];
+                    snprintf(cb,sizeof(cb),"%s%.6f,%.6f", (ci>0||ai>0)?";":"", l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
+                    stackXml += cb;
+                }
+                if (ci + 1 < l->curveAnchors.size()) stackXml += "|";
+            }
+            stackXml += "\"";
+        }
+        char buf[128];
+        snprintf(buf,sizeof(buf)," opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n", l->opacity,(int)l->offsetX,(int)l->offsetY);
+        stackXml += buf;
+        layersDone++;
+        g_asyncSave.progress.store((float)layersDone / totalLayers * 0.8f);
+    }
+    stackXml += "  </stack>\n</image>\n";
+    { ZipEntry e; e.name="stack.xml"; e.data.assign(stackXml.begin(),stackXml.end()); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
+    layersDone++;
+
+    // 缩略图
+    {
+        std::vector<uint8_t> merged((size_t)ctx.canvasW*ctx.canvasH*4, 0);
+        compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, merged.data());
+        int tw=ctx.canvasW,th=ctx.canvasH;
+        if(tw>256||th>256){float s=256.f/std::max(tw,th);tw=(int)(tw*s);th=(int)(th*s);}
+        std::vector<uint8_t> thumb((size_t)tw*th*4,0);
+        for(int y=0;y<th;y++){int sy=y*ctx.canvasH/th;for(int x=0;x<tw;x++){int sx=x*ctx.canvasW/tw;memcpy(thumb.data()+(y*tw+x)*4,merged.data()+(sy*ctx.canvasW+sx)*4,4);}}
+        int outLen=0; unsigned char* pngData=stbi_write_png_to_mem(thumb.data(),tw*4,tw,th,4,&outLen);
+        if(pngData){ ZipEntry e; e.name="Thumbnails/thumbnail.png"; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); free(pngData);}
+    }
+    g_asyncSave.progress.store(0.8f);
+
+    // === 工作线程: 仅写ZIP文件 (PNG压缩已在主线程完成) ===
+    std::string threadPath = path;
+    g_asyncSave.thread = std::thread([threadPath]() {
+        std::vector<ZipEntry> threadEntries;
+        {
+            std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
+            threadEntries = g_asyncSave.entries; // 深拷贝
+        }
+        bool ok = writeZipFile(threadPath, threadEntries);
+        g_asyncSave.success.store(ok);
+        g_asyncSave.progress.store(1.f);
+        g_asyncSave.done.store(true);
+        g_asyncSave.active.store(false);
+        if (ok) { g_ctx.backupDirty = false; g_ctx.compositeDirty = true; }
+    });
 }
 // 替代CPU compositeLayers + 单次renderMesh
 // 每个图层独立GPU纹理, 依次renderMesh, 利用GPU alpha blending合成

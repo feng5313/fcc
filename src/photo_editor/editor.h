@@ -291,6 +291,14 @@ bool editorFrameBuilt();
 bool editorSave(bool saveAs = false);
 // 保存到指定路径(不弹对话框)
 bool editorSaveToPath(const std::string& path);
+// 异步保存(ORA格式): 后台线程压缩+写文件
+void editorSaveToPathAsync(const std::string& path);
+// 获取异步保存进度 (0.0~1.0), 1.0=完成
+float editorGetSaveProgress();
+// 是否正在异步保存
+bool editorIsSaving();
+// 异步保存是否成功完成 (progress>=1.0且成功)
+bool editorSaveSucceeded();
 void editorAutoBackup();
 
 // 请求退出编辑器: 有未保存变更时返回false (UI层应弹出保存确认), 无变更直接退出返回true
