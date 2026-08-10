@@ -615,17 +615,29 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
             {cx+(-lxs[3]*c45+lys[3]*s45), cy+(lxs[3]*s45+lys[3]*c45)},
             col);
         break;}
-    case 3: { // 粉笔: 粗糙断面的粉笔头 — 圆形主体 + 明显锯齿边缘 + 中心粉笔截面
+    case 3: { // 粉笔: 圆形主体 + 随机粗糙边缘 (匹配实际渲染: fade(dist)*(0.5+0.5*rand))
         float r=halfS*0.78f;
-        // 大幅度锯齿多边形 (8个点, 交替长短半径, 明显粗糙)
+        // 不规则边缘多边形: 16个点, 每个点半径有随机偏移 (模拟粗糙)
         dl->PathClear();
-        const int N=8;
+        const int N=16;
+        // 固定伪随机值 (不每帧变化, 用固定种子)
+        static const float rnd[N]={0.7f,1.0f,0.55f,0.85f,0.95f,0.6f,0.75f,1.0f,
+                                    0.65f,0.9f,0.5f,0.8f,1.0f,0.6f,0.85f,0.7f};
         for(int i=0;i<=N;i++){
             float ang=i*2.f*3.14159265f/N;
-            float rr=r*((i%2)==0?1.0f:0.65f); // 大幅交替
+            float rr=r*rnd[i%N];
             dl->PathLineTo({cx+cosf(ang)*rr,cy+sinf(ang)*rr});
         }
         dl->PathFillConvex(col);
+        // 中心散点 (模拟粉笔颗粒感)
+        ImU32 cr=(col>>IM_COL32_R_SHIFT)&0xFF;
+        ImU32 cg=(col>>IM_COL32_G_SHIFT)&0xFF;
+        ImU32 cb=(col>>IM_COL32_B_SHIFT)&0xFF;
+        ImU32 dim=IM_COL32(cr*6/10, cg*6/10, cb*6/10, 255);
+        static const float dots[6][2]={{-0.3f,-0.2f},{0.25f,0.1f},{-0.1f,0.35f},{0.4f,-0.3f},{-0.4f,0.15f},{0.1f,-0.4f}};
+        for(int i=0;i<6;i++){
+            dl->AddCircleFilled({cx+dots[i][0]*r, cy+dots[i][1]*r}, s*0.04f, dim, 6);
+        }
         break;}
     case 4: { // 喷枪: 中心实心 + 径向扩散渐淡 (经典喷枪锥形)
         float r=halfS*0.85f;
@@ -648,30 +660,35 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
         }
         dl->PathFillConvex(col);
         break;}
-    case 6: { // 纹理: 交叉斜线网格 (清晰的大格纹理)
+    case 6: { // 纹理: 蜂窝六边形纹理 (匹配实际渲染: 六边形网格)
         float r=halfS*0.75f;
-        // 圆形剪裁: 先画填充圆
-        dl->AddCircleFilled(c,r,col,20);
-        // 暗色斜线网格 (从col提取RGB并减暗, 不用硬编码背景色)
+        // 先画填充圆
+        dl->AddCircleFilled(c,r,col,24);
+        // 蜂窝六边形: 从col提取RGB减暗画小六边形点阵
         ImU32 cr=(col>>IM_COL32_R_SHIFT)&0xFF;
         ImU32 cg=(col>>IM_COL32_G_SHIFT)&0xFF;
         ImU32 cb=(col>>IM_COL32_B_SHIFT)&0xFF;
         ImU32 dark=IM_COL32(cr*3/10, cg*3/10, cb*3/10, 255);
-        float lw=s*0.08f;
-        float step=r*0.45f;
-        // 两条45度斜线方向
-        for(float d=-r*1.2f;d<=r*1.2f;d+=step){
-            // 方向1: 右上到左下
-            float x1=cx+d*0.707f, y1=cy-d*0.707f-r*0.707f;
-            float x2=cx-d*0.707f, y2=cy+d*0.707f+r*0.707f;
-            dl->AddLine({x1,y1},{x2,y2},dark,lw);
-            // 方向2: 左上到右下
-            float x3=cx-d*0.707f, y3=cy-d*0.707f-r*0.707f;
-            float x4=cx+d*0.707f, y4=cy+d*0.707f+r*0.707f;
-            dl->AddLine({x3,y3},{x4,y4},dark,lw);
+        float hexR=s*0.10f;   // 小六边形半径
+        float step=s*0.20f;   // 六边形间距
+        float h=step*0.866f;  // 垂直间距
+        for(int row=-4;row<=4;row++){
+            for(int col2=-4;col2<=4;col2++){
+                float hx=cx+col2*step+(row%2?step*0.5f:0);
+                float hy=cy+row*h;
+                float d=sqrtf((hx-cx)*(hx-cx)+(hy-cy)*(hy-cy));
+                if(d>r*0.8f)continue;
+                // 画小六边形
+                dl->PathClear();
+                for(int k=0;k<=6;k++){
+                    float a=k*3.14159265f/3.f;
+                    dl->PathLineTo({hx+cosf(a)*hexR, hy+sinf(a)*hexR});
+                }
+                dl->PathFillConvex(dark);
+            }
         }
         // 外圆轮廓
-        dl->AddCircle(c,r,col,20,s*0.05f);
+        dl->AddCircle(c,r,col,24,s*0.05f);
         break;}
     case 7: // 扁平: 水平宽矩形
         dl->AddRectFilled({cx-halfS*0.85f,cy-halfS*0.3f},{cx+halfS*0.85f,cy+halfS*0.3f},col);
