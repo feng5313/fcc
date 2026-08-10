@@ -3517,7 +3517,7 @@ void renderEditorPanels(){
             s_showSaveDialog=false;
         }
         if(ImGui::BeginPopupModal("##SaveDialog",nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
-            ImGui::Text("%s",_("图片已修改，是否保存？"));
+            ImGui::Text("%s",_("是否保存对图片的修改？"));
             ImGui::Separator();
             float bw=80;
             if(ImGui::Button(_("保存"),ImVec2(bw,0))){

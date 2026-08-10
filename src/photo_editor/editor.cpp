@@ -1169,12 +1169,8 @@ bool editorHasUnsavedChanges() {
 }
 
 bool requestExitEditor() {
-    if (editorHasUnsavedChanges()) {
-        // 有未保存变更: 弹出保存确认对话框, 不退出
-        s_showSaveDialog = true;
-        return true; // 已处理(弹出对话框), 调用方无需再做任何事
-    }
-    exitEditor();
+    // 退出编辑器时始终弹出保存确认对话框 (无论是否有未保存变更)
+    s_showSaveDialog = true;
     return true;
 }
 
