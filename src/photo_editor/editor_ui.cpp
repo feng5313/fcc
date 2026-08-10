@@ -195,14 +195,14 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     }
 
     // 流量(flow)实现真实效果:
-    // 1. flow控制每dab的alpha上限: 低flow=每个点颜色淡
-    // 2. flow控制dab间距: 低flow=稀疏dab (形成断续感)
-    // 两者结合: 低flow时既稀疏又淡, 高flow时密集且饱和
+    // flow控制每dab的alpha上限 — 低flow=颜色逐渐堆积(需多次dab叠加才饱和)
+    // 间距保持恒定(基于radius), 不随flow变化 — 避免断续效果
+    // 这是Photoshop/Krita的标准flow行为
     float dabOpacity = opacity * flow; // 每dab实际透明度 = opacity * flow
     float dx = cx - lx, dy = cy - ly;
     float segLen = std::sqrt(dx*dx + dy*dy);
-    // 间距: flow=1时紧密(radius*0.1), flow=0.01时稀疏(radius*1.0)
-    float spacing = std::max(1.0f, radius * (0.1f + (1.0f - flow) * 0.9f));
+    // 恒定间距: Krita标准 = radius * 0.1 (紧密, 保证笔迹连续)
+    float spacing = std::max(1.0f, radius * 0.1f);
 
     // 计算dab位置
     std::vector<float> dabX, dabY;
