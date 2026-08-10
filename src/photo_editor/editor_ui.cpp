@@ -1803,7 +1803,6 @@ static void renderLeftPanel(){
                 }
                 // 边框
                 dl->AddRect(mn,mx,IM_COL32(100,100,110,180),4.f,0,1.f);
-                if(hov)ImGui::SetTooltip("%s",presetNames[i]);
                 // 左键: 应用预设到当前画笔
                 if(plclk){
                     ctx.brush.size=presets[i].sz;
