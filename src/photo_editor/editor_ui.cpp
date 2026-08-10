@@ -2396,7 +2396,7 @@ static void handleCanvasInteraction(){
                 // 图层渲染: screenPos = canvasToScreen(offset + pixelPos * scale)
                 // 鼠标画布坐标 → 图层像素坐标: pixelPos = (mouseCanvas - offset) / scale
                 float mouseCXL, mouseCYL;
-                ctx.screenToCanvas(mx, my, mouseCXL, mouseCYL);
+                screenToCanvas(mx, my, mouseCXL, mouseCYL); // 使用g_viewer实时视图状态
                 float scaleRatioX = factor; // scaleX_new / scaleX_old = factor
                 float scaleRatioY = factor;
                 // 缩放前鼠标对应的图层像素(归一化, 不含offset)
