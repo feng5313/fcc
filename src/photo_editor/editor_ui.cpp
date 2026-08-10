@@ -785,7 +785,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         // 4条短线闪光 (从starC向4方向辐射, 完全分开不连接)
         float fl=s*0.28f;  // 线长度
         float fw=s*0.07f;  // 线宽
-        float gap2=s*0.13f; // 中心间隙 ≥3px(按钮尺寸24px时=3.1px), 确保4条线分开
+        float gap2=3.0f;    // 中心固定3像素间隙, 确保4条线分开
         // 右
         dl->AddRectFilled({starC.x+gap2,starC.y-fw*0.5f},{starC.x+gap2+fl,starC.y+fw*0.5f},col);
         // 下
