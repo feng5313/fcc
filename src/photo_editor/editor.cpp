@@ -1752,8 +1752,8 @@ static EditorAdjustData adjustDataFromJson(const json& j) {
     a.hsl_hue = getF("hsl_hue", 0);
     a.hsl_saturation = getF("hsl_saturation", 0);
     a.hsl_lightness = getF("hsl_lightness", 0);
-    a.levels_black = getI("levels_black", 0);
-    a.levels_white = getI("levels_white", 255);
+    a.levels_black = (float)getI("levels_black", 0);
+    a.levels_white = (float)getI("levels_white", 255);
     a.levels_gamma = getF("levels_gamma", 1.0f);
     a.cb_temp = getF("cb_temp", 0);
     a.cb_tint = getF("cb_tint", 0);

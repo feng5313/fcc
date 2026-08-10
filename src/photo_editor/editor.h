@@ -189,7 +189,7 @@ struct EditorAdjustData {
     // 色相/饱和度/明度
     float hsl_hue = 0, hsl_saturation = 0, hsl_lightness = 0;
     // 色阶
-    int levels_black = 0, levels_white = 255;
+    float levels_black = 0, levels_white = 255;
     float levels_gamma = 1.0f;
     // 色彩平衡
     float cb_temp = 0, cb_tint = 0;

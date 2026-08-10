@@ -126,7 +126,7 @@ struct PaintState{bool painting=false;float lx=0,ly=0;double lastPaintTime=0;flo
 static PaintState s_paint;
 
 // 图层缩放参数: 合并到Move工具的滚轮缩放
-static int s_layerScaleSpeed = 10; // 滚轮缩放步进像素 (1~100, 默认10)
+static float s_layerScaleSpeed = 10.f; // 滚轮缩放步进像素 (1~100, 默认10)
 
 // 另存为文件路径 (持久化到内存, 空时需要先浏览)
 static std::string s_saveAsPath;
@@ -1341,8 +1341,8 @@ static void renderInlinePanels(){
         sliderRow("##sl",&ctx.adjustData.hsl_lightness,-100,100,_("明度"));
         ImGui::Separator();ImGui::Text("%s",_("色阶"));
         resetBtnAdj("reset_lv",[&](){ctx.adjustData.levels_black=0;ctx.adjustData.levels_white=255;ctx.adjustData.levels_gamma=1.0f;});
-        sliderIntRow("##sbp",&ctx.adjustData.levels_black,0,254,_("黑场"));
-        sliderIntRow("##swp",&ctx.adjustData.levels_white,ctx.adjustData.levels_black+1,255,_("白场"));
+        sliderRow("##sbp",&ctx.adjustData.levels_black,0,254,_("黑场"));
+        sliderRow("##swp",&ctx.adjustData.levels_white,ctx.adjustData.levels_black+1,255,_("白场"));
         sliderRow("##sgamma",&ctx.adjustData.levels_gamma,0.1f,9.99f,_("Gamma"));
         ImGui::Separator();ImGui::Text("%s",_("色彩平衡"));
         resetBtnAdj("reset_cb",[&](){ctx.adjustData.cb_temp=0;ctx.adjustData.cb_tint=0;});
@@ -1992,7 +1992,7 @@ static void renderLeftPanel(){
         ImGui::Text("%s",_("左键移动/滚轮缩放图层"));
         if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("左键拖动=移动图层\n滚轮=缩放图层(以鼠标位置为中心)"));
         ImGui::Separator();
-        sliderIntRow("##lsspeed",&s_layerScaleSpeed,1,100,_("缩放步进"));
+        sliderRow("##lsspeed",&s_layerScaleSpeed,1.f,100.f,_("缩放步进"));
         {
             Layer* al=ctx.activeLayer();
             if(al){
@@ -2472,7 +2472,7 @@ static void handleCanvasInteraction(){
         if(ctx.currentTool==Tool::Move){
             // Move工具: 滚轮缩放选中图层, 以鼠标位置为缩放中心
             // 步进 = s_layerScaleSpeed像素; Shift=1像素
-            int stepPx=ImGui::GetIO().KeyShift?1:s_layerScaleSpeed;
+            int stepPx=ImGui::GetIO().KeyShift?1:(int)s_layerScaleSpeed;
             bool ctrl=ImGui::GetIO().KeyCtrl;
             Layer* al=ctx.activeLayer();
             if(al){
