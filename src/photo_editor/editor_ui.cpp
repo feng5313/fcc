@@ -612,100 +612,68 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
             {cx-(len*c45-wd*s45), cy-len*s45+wd*c45},
             col);
         break;}
-    case 3: { // 粉笔: Krita风格 - 不规则实心块 + 边缘粗糙碎片
-        // 主体: 略不规则的多边形块 (粉笔有磨损边缘)
-        dl->PathClear();
-        const float chalkShape[][2] = {
-            {-0.55f,-0.5f},{-0.2f,-0.65f},{0.3f,-0.6f},{0.6f,-0.3f},
-            {0.65f,0.1f},{0.45f,0.5f},{0.1f,0.6f},{-0.3f,0.55f},{-0.6f,0.2f},
-        };
-        for(int i=0;i<9;i++){
-            dl->PathLineTo({cx+chalkShape[i][0]*halfS, cy+chalkShape[i][1]*halfS});
+    case 3: { // 粉笔: Krita风格 — 圆角矩形断面 + 边缘碎屑颗粒
+        // 主体: 圆角矩形 (粉笔的方形断面, 微微旋转)
+        float sz=halfS*0.62f;
+        float cs=sz*0.2f; // 圆角
+        ImU32 paleCol=(col&0x00FFFFFFu)|((uint32_t)((col>>24)*0.85f)<<24);
+        dl->AddRectFilled({cx-sz,cy-sz},{cx+sz,cy+sz},paleCol,cs);
+        dl->AddRect({cx-sz,cy-sz},{cx+sz,cy+sz},col,cs,0,s*0.04f);
+        // 内部纹理线 (粉笔磨损纹)
+        dl->AddLine({cx-sz*0.6f,cy-sz*0.3f},{cx+sz*0.6f,cy-sz*0.3f},(col&0x00FFFFFFu)|((uint32_t)((col>>24)*0.4f)<<24),s*0.025f);
+        dl->AddLine({cx-sz*0.5f,cy+sz*0.2f},{cx+sz*0.5f,cy+sz*0.2f},(col&0x00FFFFFFu)|((uint32_t)((col>>24)*0.4f)<<24),s*0.025f);
+        // 边缘碎屑 (4-6个小颗粒)
+        const float cd[][2]={{-0.75f,-0.5f},{0.7f,-0.55f},{-0.65f,0.6f},{0.75f,0.4f},{0.1f,-0.8f},{-0.1f,0.78f}};
+        for(int i=0;i<6;i++) dl->AddCircleFilled({cx+cd[i][0]*halfS,cy+cd[i][1]*halfS},s*0.04f,col,4);
+        break;}
+    case 4: { // 喷枪: Krita风格 — 径向渐变中心 + 均匀散布细点
+        // 中心实心圆 (核心区)
+        dl->AddCircleFilled(c,halfS*0.2f,col,16);
+        // 中间环 (半透明渐变)
+        for(int i=1;i<=3;i++){
+            float a=0.6f-i*0.15f;
+            ImU32 dCol=(col&0x00FFFFFFu)|((uint32_t)((col>>24)*a)<<24);
+            dl->AddCircleFilled(c,halfS*(0.2f+i*0.12f),dCol,16);
         }
-        dl->PathFillConvex(col);
-        // 边缘粗糙碎片 (粉笔颗粒感)
-        const float chalkDots[][3] = {
-            {-0.75f,-0.3f,0.10f},{0.68f,-0.55f,0.08f},{-0.5f,0.72f,0.12f},{0.8f,0.35f,0.07f},
-            {0.2f,-0.85f,0.09f},{-0.85f,0.15f,0.08f},{0.55f,0.78f,0.10f},{-0.35f,-0.78f,0.07f},
-            {0.85f,-0.15f,0.06f},{-0.65f,-0.6f,0.05f},
-        };
-        for(int i=0;i<10;i++){
-            float dx=chalkDots[i][0]*halfS, dy=chalkDots[i][1]*halfS, r=chalkDots[i][2]*halfS;
-            dl->AddCircleFilled({cx+dx,cy+dy},r,col,5);
+        // 外围散点 (喷枪粒子, 环形分布)
+        for(int ring=0;ring<2;ring++){
+            float r2=halfS*(0.55f+ring*0.2f);
+            int n=8+ring*4;
+            for(int i=0;i<n;i++){
+                float ang=i*2.f*3.14159265f/n+ring*0.3f;
+                float px=cx+cosf(ang)*r2, py=cy+sinf(ang)*r2;
+                float a=std::max(0.15f,0.5f-ring*0.15f);
+                ImU32 dCol=(col&0x00FFFFFFu)|((uint32_t)((col>>24)*a)<<24);
+                dl->AddCircleFilled({px,py},s*0.025f,dCol,4);
+            }
         }
         break;}
-    case 4: { // 喷枪: Krita风格 - 中心渐实 + 向外渐散的密集小点
-        // 中心渐变圆 (喷枪中心密集区)
-        for(int r2=5;r2>=1;r2--){
-            float alpha=(6-r2)/6.f;
-            ImU32 dCol = (col & 0x00FFFFFFu) | ((uint32_t)((col>>24)*alpha) << 24);
-            dl->AddCircleFilled(c,halfS*(0.1f+r2*0.07f),dCol,16);
-        }
-        // 外围散点 (喷枪散射颗粒, 密度随距离递减)
-        const float airDots[][3] = {
-            {0.0f,-0.45f,0.06f},{0.35f,-0.25f,0.05f},{-0.4f,-0.15f,0.055f},
-            {0.5f,0.2f,0.045f},{-0.55f,0.3f,0.04f},{0.15f,0.5f,0.05f},
-            {-0.2f,0.55f,0.04f},{0.7f,0.0f,0.035f},{-0.65f,-0.05f,0.035f},
-            {0.0f,0.75f,0.03f},{0.75f,0.45f,0.025f},{-0.7f,0.55f,0.025f},
-            {0.6f,-0.4f,0.03f},{-0.55f,-0.5f,0.03f},{0.3f,0.7f,0.025f},
-            {-0.35f,-0.65f,0.025f},
-        };
-        for(int i=0;i<16;i++){
-            float dx=airDots[i][0]*halfS, dy=airDots[i][1]*halfS, r=airDots[i][2]*halfS;
-            float dist=sqrtf(airDots[i][0]*airDots[i][0]+airDots[i][1]*airDots[i][1]);
-            float a=std::max(0.2f,1.f-dist*1.2f);
-            ImU32 dCol = (col & 0x00FFFFFFu) | ((uint32_t)((col>>24)*a) << 24);
-            dl->AddCircleFilled({cx+dx,cy+dy},r,dCol,5);
-        }
-        break;}
-    case 5: { // 星形: Krita风格 - 5角星 + 清晰锐利的尖角
+    case 5: { // 星形: 5角星 — 锐利清晰的尖角 + 中心亮点
         dl->PathClear();
-        float sr=halfS*0.9f, sir=halfS*0.35f;
+        float sr=halfS*0.85f, sir=halfS*0.36f;
         for(int i=0;i<10;i++){
             float ang=i*3.14159265f/5-3.14159265f/2;
             float r2=(i%2==0)?sr:sir;
             dl->PathLineTo({cx+cosf(ang)*r2,cy+sinf(ang)*r2});
         }
         dl->PathFillConvex(col);
-        // 中心高光 (星形核心更亮)
-        ImU32 brightCol = (col & 0x00FFFFFFu) | ((uint32_t)((col>>24)*1.0f) << 24);
-        // 用稍亮的颜色画小核心
-        dl->AddCircleFilled(c,halfS*0.15f,brightCol,8);
+        // 中心小亮点
+        dl->AddCircleFilled(c,halfS*0.12f,(col&0x00FFFFFFu)|0xFF000000,8);
         break;}
-    case 6: { // 纹理: Krita风格 - 蜂窝六边形网格
-        float cellR=halfS*0.18f;
-        float dx2=cellR*1.732f;  // sqrt(3)
-        float dy2=cellR*1.5f;
-        // 中心六边形
-        dl->PathClear();
-        for(int i=0;i<6;i++){
-            float a=i*3.14159265f/3;
-            dl->PathLineTo({cx+cosf(a)*cellR,cy+sinf(a)*cellR});
-        }
-        dl->PathFillConvex(col);
-        // 环绕六边形 (蜂窝结构)
-        for(int ring=1;ring<=2;ring++){
-            for(int side=0;side<6;side++){
-                float baseA=side*3.14159265f/3;
-                for(int off=0;off<ring;off++){
-                    float frac=(float)off/ring;
-                    // 六边形蜂巢位置
-                    float a1=baseA, a2=((side+1)%6)*3.14159265f/3;
-                    float px=cosf(a1)*dx2*ring + frac*(cosf(a2)*dx2*ring-cosf(a1)*dx2*ring);
-                    float py=sinf(a1)*dy2*ring*1.1547f + frac*(sinf(a2)*dy2*ring*1.1547f-sinf(a1)*dy2*ring*1.1547f);
-                    float dd=sqrtf(px*px+py*py);
-                    if(dd<=halfS*0.8f){
-                        float a=std::max(0.3f,1.f-dd/(halfS*0.9f));
-                        ImU32 dCol=(col & 0x00FFFFFFu)|((uint32_t)((col>>24)*a)<<24);
-                        dl->PathClear();
-                        float hx=cx+px, hy=cy+py;
-                        for(int vi=0;vi<6;vi++){
-                            float va=vi*3.14159265f/3;
-                            dl->PathLineTo({hx+cosf(va)*cellR*0.7f,hy+sinf(va)*cellR*0.7f});
-                        }
-                        dl->PathFillConvex(dCol);
-                    }
-                }
+    case 6: { // 纹理: 平行斜线条纹填充的圆形 (Krita纹理笔刷)
+        // 外圆轮廓
+        dl->AddCircleFilled(c,halfS*0.7f,col,20);
+        // 内部斜线条纹 (用暗色线覆盖, 形成纹理感)
+        ImU32 darkCol=(col&0x00FFFFFFu)|((uint32_t)((col>>24)*0.35f)<<24);
+        float lw=s*0.06f;
+        for(int i=-3;i<=3;i++){
+            float yOff=i*halfS*0.18f;
+            // 裁剪到圆内的斜线段
+            float dy=yOff;
+            float halfChord=sqrtf(std::max(0.f,(halfS*0.7f)*(halfS*0.7f)-dy*dy));
+            if(halfChord>1.f){
+                dl->AddLine({cx-halfChord*0.7071f+dy*0.7071f,cy+dy*0.7071f+halfChord*0.7071f},
+                            {cx+halfChord*0.7071f+dy*0.7071f,cy+dy*0.7071f-halfChord*0.7071f},darkCol,lw);
             }
         }
         break;}
