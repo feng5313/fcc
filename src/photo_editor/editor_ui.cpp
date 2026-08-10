@@ -3143,15 +3143,17 @@ static void handleCanvasInteraction(){
         case 1: // 方形: max(|dx|,|dy|)<=r
             dl->AddRect({mx-cursorR,my-cursorR},{mx+cursorR,my+cursorR},cursorCol,0,0,1.5f);
             break;
-        case 2: { // 斜条(45度扁, 水平翻转): rx=r*1.4, ry=r*0.5 椭圆, 旋转-45度
-            float rx=cursorR*1.4f, ry=cursorR*0.5f;
+        case 2: { // 斜条: 45度窄矩形 (水平翻转), 与GPU shader一致
+            // 旋转45度的矩形: 宽=cursorR*1.4*2, 高=cursorR*0.5*2
+            float hw=cursorR*1.4f, hh=cursorR*0.5f;
+            float c45=0.7071f, s45=0.7071f;
+            // 矩形4个角(局部坐标), 旋转到屏幕坐标
+            ImVec2 corners[4]={{-hw,-hh},{hw,-hh},{hw,hh},{-hw,hh}};
             dl->PathClear();
-            for(int i=0;i<=32;i++){
-                float a=i*2.f*3.14159265f/32;
-                float px=cosf(a)*rx, py=sinf(a)*ry;
-                // 旋转-45度 (水平翻转)
-                float c45=0.7071f,s45=0.7071f;
-                float rx2=px*c45+py*s45, ry2=-px*s45+py*c45;
+            for(int i=0;i<4;i++){
+                // 水平翻转: x取负
+                float lx=-corners[i].x, ly=corners[i].y;
+                float rx2=lx*c45+ly*s45, ry2=-lx*s45+ly*c45;
                 dl->PathLineTo({mx+rx2,my+ry2});
             }
             dl->PathStroke(cursorCol,ImDrawFlags_Closed,1.5f);

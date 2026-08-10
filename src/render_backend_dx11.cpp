@@ -148,22 +148,21 @@ static const char* kBrushPSSrc = R"(
                 alpha = 1.0 - t * t * (3.0 - 2.0 * t);
             }
         } else if (shape == 2) {
-            // 斜条(Calligraphy): 45度扁椭圆 rx=r*1.4, ry=r*0.5, 水平翻转
+            // 斜条(Calligraphy): 45度窄矩形, 水平翻转
+            // 旋转坐标到矩形局部坐标系: 宽度方向=r*1.4(长轴), 高度方向=r*0.5(短轴)
             float c45 = 0.70710678, s45 = 0.70710678;
-            float rx2 = (-dx*c45 + dy*s45) / 1.4;
-            float ry2 = (dx*s45 + dy*c45) / 0.5;
-            float e = rx2*rx2 + ry2*ry2;
-            if (e >= 1.0) { alpha = 0.0; }
-            else {
-                float ei = sqrt(e);
-                float pixEi = ei * r;
-                float pixInnerR = innerR;
-                if (pixEi <= pixInnerR) { alpha = 1.0; }
-                else {
-                    float soft = max(r - pixInnerR, 0.1);
-                    float t = (pixEi - pixInnerR) / soft;
-                    alpha = max(0.0, 1.0 - t*t*(3.0-2.0*t));
-                }
+            // 水平翻转: x取负
+            float lx = -dx*c45 + dy*s45;  // 局部x (长轴方向)
+            float ly = dx*s45 + dy*c45;   // 局部y (短轴方向)
+            float halfW = 1.4, halfH = 0.5;
+            float nx = abs(lx) / halfW;   // 归一化到[0,1]
+            float ny = abs(ly) / halfH;
+            float m = max(nx, ny);         // 矩形: max(|nx|,|ny|)
+            float pixelM = m * (r + 1.0);
+            if (pixelM >= r) { alpha = 0.0; }
+            else if (pixelM > innerR) {
+                float t = (pixelM - innerR) / max(r - innerR, 1e-6);
+                alpha = 1.0 - t * t * (3.0 - 2.0 * t);
             }
         } else if (shape == 3) {
             // 粉笔: 圆形 + 随机粗糙度 (稳定伪随机, 基于像素位置)

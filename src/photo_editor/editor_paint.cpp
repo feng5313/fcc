@@ -81,7 +81,7 @@ static float brushShapeStrength(float dx, float dy, float dist, float r, float i
     else{float t=(dist-innerR)*invSoft;st=1.f-(t*t*(3.f-2.f*t));}
     switch(shape){
         case 1: { float m=std::max(std::abs(dx),std::abs(dy)); if(m<=innerR)return 1.f; float t=(m-innerR)*invSoft; return std::max(0.f,1.f-(t*t*(3.f-2.f*t))); }
-        case 2: { float c45=0.7071f,s45=0.7071f; float rx2=(-dx*c45+dy*s45)/(r*1.4f),ry2=(dx*s45+dy*c45)/(r*0.5f); float e=rx2*rx2+ry2*ry2; if(e>1.f)return 0.f; float ei=sqrtf(e); if(ei*r<=innerR)return 1.f; float t=(ei*r-innerR)*invSoft; return std::max(0.f,1.f-(t*t*(3.f-2.f*t))); }
+        case 2: { float c45=0.7071f,s45=0.7071f; float lx=-dx*c45+dy*s45, ly=dx*s45+dy*c45; float nx=std::abs(lx)/1.4f, ny=std::abs(ly)/0.5f; float m=std::max(nx,ny); float pixelM=m*(r+1.f); if(pixelM>=r)return 0.f; if(pixelM<=innerR)return 1.f; float t=(pixelM-innerR)*invSoft; return std::max(0.f,1.f-(t*t*(3.f-2.f*t))); }
         case 3: { thread_local uint32_t rs=12345; rs=rs*1664525u+1013904223u; return st*(0.5f+0.5f*((rs&0xFFFF)/65535.f)); }
         case 4: { thread_local uint32_t rs2=54321; rs2=rs2*1664525u+1013904223u; return st*st*((rs2&0xFFFF)/65535.f)*2.f; }
         case 5: { float ang=atan2f(dy,dx); float starR=r*(0.5f+0.5f*cosf(ang*5.f)); if(dist>starR)return 0.f; if(dist<=starR*0.5f)return 1.f; return std::max(0.f,1.f-(dist-starR*0.5f)/(starR*0.5f)); }
