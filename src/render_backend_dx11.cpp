@@ -152,11 +152,18 @@ static const char* kBrushPSSrc = R"(
             float m = max(nx, ny) * r;
             alpha = smoothFade(m, innerR, r);
         } else if (shape == 2) {
-            // 喷枪 (CPU case 2): 高斯密度分布, 低alpha × opacity, additive blend累积
-            // σ=r*0.35, 中心alpha≈0.15×opacity, 通过密集dab叠加形成中间浓边缘淡
-            float sigma = r * 0.35;
+            // 喷枪: 颗粒状喷洒 + 低alpha累积
+            // 高斯概率决定像素是否被喷出(discard), 被喷出的像素alpha很低
+            // 标准alpha blend下, 多次dab逐渐累积 → 中间密(多dab重叠)外侧稀(少dab覆盖)
+            float sigma = r * 0.4;
             float nd = pixelDist / sigma;
-            alpha = exp(-0.5 * nd * nd) * 0.15;
+            float gauss = exp(-0.5 * nd * nd);
+            // 颗粒密度: 中心~50%像素被选中, 边缘渐降至0
+            float density = gauss * 0.5;
+            float rnd = frac(sin(dot(i.pos.xy, float2(12.9898, 78.233))) * 43758.5453);
+            if (rnd > density) discard;
+            // 每个颗粒的低alpha → 需要多次dab叠加才变浓
+            alpha = 0.08;
         } else if (shape == 3) {
             // 扁平 (CPU case 3): 水平矩形, fy=dy/(r*0.5)
             float fy = pdy / (r * 0.5);
@@ -1028,19 +1035,17 @@ public:
             }
             ctx->OMSetBlendState(m_brushEraseBlend, nullptr, 0xFFFFFFFF);
         } else if (shape == 2) {
-            // 喷枪: alpha累加 (Additive)
-            // 每个dab输出低alpha(高斯×0.15×opacity), 多次dab叠加累积
-            // RGB=预乘alpha blend: dst.rgb = src.rgb*srcA + dst.rgb*(1-srcA)
-            // Alpha=ADD: dst.a = min(1, src.a + dst.a)
+            // 喷枪: 标准alpha blend, 低alpha颗粒通过多次dab累积
+            // RGB = src*srcA + dst*(1-srcA), Alpha = srcA + dstA*(1-srcA)
             if (!m_brushAirbrushBlend) {
                 D3D11_BLEND_DESC abd = {};
                 abd.RenderTarget[0].BlendEnable = TRUE;
-                abd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;        // src.rgb * srcA
-                abd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;   // dst.rgb * (1-srcA)
+                abd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+                abd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
                 abd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-                abd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;         // src.a
-                abd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;        // dst.a
-                abd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;       // result.a = src.a + dst.a (clamped to 1)
+                abd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+                abd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+                abd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
                 abd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
                 g_dx11.device->CreateBlendState(&abd, &m_brushAirbrushBlend);
             }

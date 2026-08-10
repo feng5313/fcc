@@ -195,26 +195,39 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
         if (!tex) return;
     }
 
-    // 流量(flow)实现真实效果:
-    // flow控制每dab的alpha上限 — 低flow=颜色逐渐堆积(需多次dab叠加才饱和)
-    // 间距保持恒定(基于radius), 不随flow变化 — 避免断续效果
-    // 这是Photoshop/Krita的标准flow行为
-    float dabOpacity = opacity * flow; // 每dab实际透明度 = opacity * flow
+    // 画笔不受帧率影响: dab仅按距离放置, 不按时间
+    // 非喷枪: MAX alpha blend, opacity直接作为per-dab alpha (一笔画内不累积)
+    // 喷枪: 标准alpha blend + 低alpha颗粒, 但dab也仅按距离放置
     float dx = cx - lx, dy = cy - ly;
     float segLen = std::sqrt(dx*dx + dy*dy);
-    // 喷枪: 用更宽间距(0.25r) — additive blend下, 宽间距让慢移多累积、快移少累积
-    // 其他形状: 紧密间距(0.1r) 保证笔迹连续
-    float spacing = std::max(1.0f, (shape == 2 ? radius * 0.25f : radius * 0.1f));
+    float spacing;
+    float dabOpacity;
+    if (shape == 2) {
+        // 喷枪: 宽间距让累积与移动速度相关
+        spacing = std::max(1.0f, radius * 0.25f);
+        dabOpacity = opacity;
+    } else {
+        // 其他形状: 紧密间距, MAX blend下dabOpacity=opacity
+        spacing = std::max(1.0f, radius * 0.1f);
+        dabOpacity = opacity * flow;
+    }
 
     // 计算dab位置
     std::vector<float> dabX, dabY;
     if (segLen < 0.001f) {
-        // 零长度: 单个dab
-        dabX.push_back(cx);
-        dabY.push_back(cy);
-        s_remDist = 0.f;
+        // 零长度(鼠标静止): 仅在笔画开始时画一个dab, 之后不再重复
+        // 用s_remDist作为标记: -1=已画过初始dab, 0=新笔画
+        if (s_remDist < -0.5f) {
+            // 已经画过初始dab, 鼠标静止时不重复绘制
+        } else {
+            dabX.push_back(cx);
+            dabY.push_back(cy);
+            s_remDist = -1.f; // 标记: 初始dab已画
+        }
     } else {
         // 沿路径放置dab, 考虑跨帧残留距离
+        // 如果s_remDist为负(初始dab标记), 重置为0开始正常间距
+        if (s_remDist < 0.f) s_remDist = 0.f;
         float nx = dx / segLen, ny = dy / segLen;
         float dist = s_remDist;
         while (dist <= segLen) {
