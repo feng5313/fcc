@@ -601,15 +601,17 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
     case 1: // 方形: 实心方形
         dl->AddRectFilled({cx-halfS*0.7f,cy-halfS*0.7f},{cx+halfS*0.7f,cy+halfS*0.7f},col);
         break;
-    case 2: { // 斜条: 45度扁菱形 (水平翻转)
+    case 2: { // 斜条: 45度窄平行四边形 (粗斜线)
         float c45=0.7071f,s45=0.7071f;
-        float len=halfS*0.8f, wd=halfS*0.2f;
-        // 水平翻转: x坐标取负
+        float len=halfS*0.8f, wd=halfS*0.3f;
+        // 平行四边形4角 (局部坐标系), 旋转45度到屏幕
+        float lxs[4]={len,-len,-len,len};
+        float lys[4]={wd,wd,-wd,-wd};
         dl->AddQuadFilled(
-            {cx-(-len*c45-wd*s45), cy-len*s45+wd*c45},
-            {cx-(-len*c45+wd*s45), cy+len*s45-wd*c45},
-            {cx-(len*c45+wd*s45), cy+len*s45-wd*c45},
-            {cx-(len*c45-wd*s45), cy-len*s45+wd*c45},
+            {cx+(-lxs[0]*c45+lys[0]*s45), cy+(lxs[0]*s45+lys[0]*c45)},
+            {cx+(-lxs[1]*c45+lys[1]*s45), cy+(lxs[1]*s45+lys[1]*c45)},
+            {cx+(-lxs[2]*c45+lys[2]*s45), cy+(lxs[2]*s45+lys[2]*c45)},
+            {cx+(-lxs[3]*c45+lys[3]*s45), cy+(lxs[3]*s45+lys[3]*c45)},
             col);
         break;}
     case 3: { // 粉笔: Krita风格 — 圆角矩形断面 + 边缘碎屑颗粒
@@ -1188,117 +1190,17 @@ static void renderInlinePanels(){
 
     Layer*bg=ctx.layers.empty()?nullptr:ctx.layers[0].get();
 
-    // sliderRow/sliderIntRow 已提升为文件级函数
-
-    // ===== GPU调光调色/滤镜 Pipeline =====
-    // 使用文件级static变量 (s_adjBaseGpuTex等), 供cleanupEditorUIResources清理
-    // Pipeline: s_adjBaseGpuTex → [blur H→V] → pointAdjust → bg->texHandle
-    auto& s_baseSnapshot = s_adjBaseSnapshot;
-    auto& s_baseSnapshotPath = s_adjBaseSnapshotPath;
-    auto& s_prevAdjust = s_adjPrevAdjust;
-    auto& s_prevInit = s_adjPrevInit;
-    auto& s_baseGpuTex = s_adjBaseGpuTex;
-    auto& s_tempTexA = s_adjTempTexA;
-    auto& s_tempTexB = s_adjTempTexB;
-
-    auto ensureGpuTex=[&](render::TexHandle& h, int w, int hgt)->render::TexHandle{
-        if(h==render::INVALID_TEX) h=render::g_backend->createStagingTexture(w,hgt);
-        return h;
-    };
-
-    // 基线快照: 首次或图片切换时初始化
-    if(bg && (s_baseSnapshotPath != ctx.sourceImagePath || s_baseSnapshot.size() != bg->pixels.size())) {
-        s_baseSnapshot = bg->pixels;
-        s_baseSnapshotPath = ctx.sourceImagePath;
-        s_prevInit = false;
-        // 创建/重建GPU基线纹理
-        if(s_baseGpuTex != render::INVALID_TEX) { render::g_backend->destroyTexture(s_baseGpuTex); s_baseGpuTex=render::INVALID_TEX; }
-        if(s_tempTexA != render::INVALID_TEX) { render::g_backend->destroyTexture(s_tempTexA); s_tempTexA=render::INVALID_TEX; }
-        if(s_tempTexB != render::INVALID_TEX) { render::g_backend->destroyTexture(s_tempTexB); s_tempTexB=render::INVALID_TEX; }
-        s_baseGpuTex = render::g_backend->createStagingTexture(bg->w, bg->h);
-        render::g_backend->updateTextureData(s_baseGpuTex, s_baseSnapshot.data(), bg->w, bg->h);
-        // 确保bg有GPU纹理
-        if(!bg->texHandle) bg->uploadTexture();
-    }
+    // GPU调光调色 pipeline 已移到 editorPreRenderAdjust() (在GPU渲染前调用)
+    // 此处仅负责UI控件渲染
 
     auto resetBtnAdj=[&](const char* label, std::function<void()> resetVals){
         ImGui::SameLine(ImGui::GetContentRegionAvail().x+ImGui::GetCursorPosX()-40);
         ImGui::PushID(label);
         if(ImGui::SmallButton(_("恢复"))){
             resetVals();
-            s_prevInit = false;
+            s_adjPrevInit = false;
         }
         ImGui::PopID();
-    };
-
-    auto applyAllIfNeeded=[&](){
-        if(!bg || s_baseSnapshot.empty() || s_baseGpuTex==render::INVALID_TEX) return;
-        if(!render::g_backend) return;
-        bool changed = !s_prevInit;
-        if(!changed) {
-            auto& a = ctx.adjustData;
-            auto& p = s_prevAdjust;
-            changed = a.hdr_exposure!=p.hdr_exposure || a.hdr_highlight!=p.hdr_highlight || a.hdr_shadow!=p.hdr_shadow ||
-                a.bc_brightness!=p.bc_brightness || a.bc_contrast!=p.bc_contrast ||
-                a.hsl_hue!=p.hsl_hue || a.hsl_saturation!=p.hsl_saturation || a.hsl_lightness!=p.hsl_lightness ||
-                a.levels_black!=p.levels_black || a.levels_white!=p.levels_white || a.levels_gamma!=p.levels_gamma ||
-                a.cb_temp!=p.cb_temp || a.cb_tint!=p.cb_tint ||
-                a.blur_radius!=p.blur_radius || a.sharpen_amount!=p.sharpen_amount ||
-                a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size;
-        }
-        if(!changed) return;
-
-        auto& a = ctx.adjustData;
-        int w=bg->w, h=bg->h;
-        render::TexHandle bgTex = bg->texHandle;
-        if(!bgTex) { bg->uploadTexture(); bgTex=bg->texHandle; }
-        if(!bgTex) return;
-
-        // 填充AdjustParams
-        render::Backend::AdjustParams ap = {};
-        ap.hdrExposure = a.hdr_exposure;
-        ap.hdrHighlight = a.hdr_highlight;
-        ap.hdrShadow = a.hdr_shadow;
-        ap.bcBrightness = a.bc_brightness;
-        ap.bcContrast = a.bc_contrast;
-        ap.hslHue = a.hsl_hue;
-        ap.hslSaturation = a.hsl_saturation;
-        ap.hslLightness = a.hsl_lightness;
-        ap.levelsBlack = (float)a.levels_black;
-        ap.levelsWhite = (float)a.levels_white;
-        ap.levelsGamma = a.levels_gamma;
-        ap.cbTemp = a.cb_temp;
-        ap.cbTint = a.cb_tint;
-        ap.sharpenAmount = a.sharpen_amount;
-        ap.noiseAmount = a.noise_amount;
-        ap.vignetteAmount = a.vignette_amount;
-        ap.vignetteSize = a.vignette_size;
-        ap.imgW = (float)w;
-        ap.imgH = (float)h;
-
-        if(a.blur_radius > 0.5f) {
-            // 有模糊: base → blurH → tempA → blurV → tempB → pointAdjust → bgTex
-            ensureGpuTex(s_tempTexA, w, h);
-            ensureGpuTex(s_tempTexB, w, h);
-            render::g_backend->applyBlurPass(s_baseGpuTex, s_tempTexA, w, h, a.blur_radius, 0); // 水平
-            render::g_backend->applyBlurPass(s_tempTexA, s_tempTexB, w, h, a.blur_radius, 1);   // 垂直
-            render::g_backend->applyAdjustments(s_tempTexB, bgTex, w, h, ap);
-        } else if(a.isDefault()) {
-            // 无任何调整: 直接拷贝基线
-            render::g_backend->copyTexture(bgTex, s_baseGpuTex);
-        } else {
-            // 有点调整无模糊: base → pointAdjust → bgTex
-            render::g_backend->applyAdjustments(s_baseGpuTex, bgTex, w, h, ap);
-        }
-
-        // readback到CPU pixels (供保存使用), 不设texDirty (GPU纹理已是最新)
-        render::g_backend->readbackTexture(bgTex, bg->pixels.data(), 0, 0, w, h);
-        bg->texDirty = false; // GPU纹理已更新, 不需要再upload
-
-        ctx.markDirty();
-        ctx.adjustData.hasData = !ctx.adjustData.isDefault();
-        s_prevAdjust = ctx.adjustData;
-        s_prevInit = true;
     };
 
     if(ImGui::CollapsingHeader(_("调光调色"))){
@@ -1341,7 +1243,7 @@ static void renderInlinePanels(){
         sliderRow("##vigA",&ctx.adjustData.vignette_amount,0,2,_("强度"));
         sliderRow("##vigS",&ctx.adjustData.vignette_size,0.1f,5,_("大小"));
     }
-    applyAllIfNeeded();
+    // GPU调光调色已移到 editorPreRenderAdjust() (在GPU渲染前调用)
     // ── 画布设置 ──
     if(ImGui::CollapsingHeader(_("画布设置"))){
         auto&ctx2=editorCtx();
@@ -3400,6 +3302,88 @@ void editorResetInteractionState(){
     s_dragActive=false;
     s_remDist=0.f;
     g_overlay.isDrawing=false; g_overlay.drawPoints.clear();
+}
+
+// GPU调光调色: 在renderEditorLayers之前调用
+// 确保bg层GPU纹理已应用当前调色参数, 参数变化时持久化到fcc.json
+void editorPreRenderAdjust(){
+    auto&ctx=editorCtx();
+    Layer*bg=ctx.layers.empty()?nullptr:ctx.layers[0].get();
+    if(!bg||bg->w<=0||bg->h<=0) return;
+    if(!render::g_backend) return;
+
+    auto ensureGpuTex=[&](render::TexHandle& h, int w, int hgt)->render::TexHandle{
+        if(h==render::INVALID_TEX) h=render::g_backend->createStagingTexture(w,hgt);
+        return h;
+    };
+
+    // 基线快照: 首次或图片切换时初始化
+    if(s_adjBaseSnapshotPath != ctx.sourceImagePath || s_adjBaseSnapshot.size() != bg->pixels.size()) {
+        s_adjBaseSnapshot = bg->pixels;
+        s_adjBaseSnapshotPath = ctx.sourceImagePath;
+        s_adjPrevInit = false;
+        if(s_adjBaseGpuTex != render::INVALID_TEX) { render::g_backend->destroyTexture(s_adjBaseGpuTex); s_adjBaseGpuTex=render::INVALID_TEX; }
+        if(s_adjTempTexA != render::INVALID_TEX) { render::g_backend->destroyTexture(s_adjTempTexA); s_adjTempTexA=render::INVALID_TEX; }
+        if(s_adjTempTexB != render::INVALID_TEX) { render::g_backend->destroyTexture(s_adjTempTexB); s_adjTempTexB=render::INVALID_TEX; }
+        s_adjBaseGpuTex = render::g_backend->createStagingTexture(bg->w, bg->h);
+        render::g_backend->updateTextureData(s_adjBaseGpuTex, s_adjBaseSnapshot.data(), bg->w, bg->h);
+        if(!bg->texHandle) bg->uploadTexture();
+    }
+
+    if(s_adjBaseSnapshot.empty() || s_adjBaseGpuTex==render::INVALID_TEX) return;
+
+    // 检测参数是否变化
+    bool changed = !s_adjPrevInit;
+    if(!changed) {
+        auto& a = ctx.adjustData;
+        auto& p = s_adjPrevAdjust;
+        changed = a.hdr_exposure!=p.hdr_exposure || a.hdr_highlight!=p.hdr_highlight || a.hdr_shadow!=p.hdr_shadow ||
+            a.bc_brightness!=p.bc_brightness || a.bc_contrast!=p.bc_contrast ||
+            a.hsl_hue!=p.hsl_hue || a.hsl_saturation!=p.hsl_saturation || a.hsl_lightness!=p.hsl_lightness ||
+            a.levels_black!=p.levels_black || a.levels_white!=p.levels_white || a.levels_gamma!=p.levels_gamma ||
+            a.cb_temp!=p.cb_temp || a.cb_tint!=p.cb_tint ||
+            a.blur_radius!=p.blur_radius || a.sharpen_amount!=p.sharpen_amount ||
+            a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size;
+    }
+    if(!changed) return;
+
+    auto& a = ctx.adjustData;
+    int w=bg->w, h=bg->h;
+    render::TexHandle bgTex = bg->texHandle;
+    if(!bgTex) { bg->uploadTexture(); bgTex=bg->texHandle; }
+    if(!bgTex) return;
+
+    render::Backend::AdjustParams ap = {};
+    ap.hdrExposure = a.hdr_exposure; ap.hdrHighlight = a.hdr_highlight; ap.hdrShadow = a.hdr_shadow;
+    ap.bcBrightness = a.bc_brightness; ap.bcContrast = a.bc_contrast;
+    ap.hslHue = a.hsl_hue; ap.hslSaturation = a.hsl_saturation; ap.hslLightness = a.hsl_lightness;
+    ap.levelsBlack = (float)a.levels_black; ap.levelsWhite = (float)a.levels_white; ap.levelsGamma = a.levels_gamma;
+    ap.cbTemp = a.cb_temp; ap.cbTint = a.cb_tint;
+    ap.sharpenAmount = a.sharpen_amount; ap.noiseAmount = a.noise_amount;
+    ap.vignetteAmount = a.vignette_amount; ap.vignetteSize = a.vignette_size;
+    ap.imgW = (float)w; ap.imgH = (float)h;
+
+    if(a.blur_radius > 0.5f) {
+        ensureGpuTex(s_adjTempTexA, w, h);
+        ensureGpuTex(s_adjTempTexB, w, h);
+        render::g_backend->applyBlurPass(s_adjBaseGpuTex, s_adjTempTexA, w, h, a.blur_radius, 0);
+        render::g_backend->applyBlurPass(s_adjTempTexA, s_adjTempTexB, w, h, a.blur_radius, 1);
+        render::g_backend->applyAdjustments(s_adjTempTexB, bgTex, w, h, ap);
+    } else if(a.isDefault()) {
+        render::g_backend->copyTexture(bgTex, s_adjBaseGpuTex);
+    } else {
+        render::g_backend->applyAdjustments(s_adjBaseGpuTex, bgTex, w, h, ap);
+    }
+
+    render::g_backend->readbackTexture(bgTex, bg->pixels.data(), 0, 0, w, h);
+    bg->texDirty = false;
+    ctx.markDirty();
+    ctx.adjustData.hasData = !ctx.adjustData.isDefault();
+    s_adjPrevAdjust = ctx.adjustData;
+    s_adjPrevInit = true;
+
+    // 参数变化时立即持久化到fcc.json
+    editorSaveAdjustData();
 }
 
 void cleanupEditorUIResources(){

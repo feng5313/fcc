@@ -169,6 +169,9 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         render::MeshHandle editorMesh = editor::g_editorMesh;
         if (editorMesh == render::INVALID_MESH) editorMesh = g_mesh; // 安全回退
 
+        // GPU调光调色: 在GPU渲染之前应用, 确保效果立即显示
+        editor::editorPreRenderAdjust();
+
         // GPU逐图层渲染到中间合成纹理 (透明起始, mask erase不影响棋盘格)
         editorGPUDrawn = editor::renderEditorLayers(winX, winY, fboW, fboH);
         if (editorGPUDrawn) {

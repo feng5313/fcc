@@ -341,6 +341,10 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
 // mask图层和curve图层都用GPU erase blend, 无需CPU合成
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH);
 
+// GPU调光调色: 在renderEditorLayers之前调用, 确保bg层GPU纹理已应用调色
+// 参数变化时持久化到fcc.json
+void editorPreRenderAdjust();
+
 // 检查是否所有图层都无变换(offset/rotation/scale), 可安全使用GPU逐层渲染
 // mask图层和curve图层已支持GPU erase blend, 不再阻塞GPU渲染
 bool editorCanGPURender();
