@@ -799,11 +799,11 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         float s2=s*1.0f;  // 充满按钮区域
         float lw=s*0.11f;
         float half=s2*0.5f;
-        // 十字箭头 (精确对称, 以cx,cy为中心)
-        float armLen=s2*0.45f;  // 臂长(放大充满)
-        float ah=s2*0.16f;      // 箭头头长度
-        float aw=s2*0.12f;      // 箭头头半宽
-        float cY=cy-half*0.25f; // 十字中心偏上(给底部平行四边形留空间)
+        // 十字箭头 (精确对称, 以cx,cy为中心) — 放大充满按钮
+        float armLen=s2*0.62f;  // 臂长(大幅放大)
+        float ah=s2*0.18f;      // 箭头头长度
+        float aw=s2*0.13f;      // 箭头头半宽
+        float cY=cy-half*0.30f; // 十字中心偏上(给底部平行四边形留空间)
         // 水平线
         dl->AddLine({cx-armLen,cY},{cx+armLen,cY},col,lw);
         // 垂直线
@@ -816,11 +816,11 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddTriangleFilled({cx,cY-armLen},{cx-aw,cY-armLen+ah},{cx+aw,cY-armLen+ah},col);
         // 下箭头头
         dl->AddTriangleFilled({cx,cY+armLen},{cx-aw,cY+armLen-ah},{cx+aw,cY+armLen-ah},col);
-        // 底部平行四边形 (表示图层)
-        float pSkew=s2*0.09f;
-        float pHalfW=s2*0.36f;
-        float pTopY=cy+s2*0.22f;
-        float pBotY=cy+s2*0.48f;
+        // 底部平行四边形 (表示图层) — 放大
+        float pSkew=s2*0.10f;
+        float pHalfW=s2*0.40f;
+        float pTopY=cy+s2*0.24f;
+        float pBotY=cy+s2*0.50f;
         dl->AddQuadFilled(
             {cx-pHalfW+pSkew,pTopY},
             {cx+pHalfW+pSkew,pTopY},
@@ -830,9 +830,9 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     case EDI_Hand:{ // 平移: 4方向箭头充满, 精确对称
         float s2=s*1.0f;  // 充满按钮区域
         float lw=s*0.11f;
-        float armLen=s2*0.48f;  // 臂长(放大充满)
-        float ah=s2*0.17f;      // 箭头头长度
-        float aw=s2*0.12f;      // 箭头头半宽
+        float armLen=s2*0.66f;  // 臂长(大幅放大)
+        float ah=s2*0.18f;      // 箭头头长度
+        float aw=s2*0.13f;      // 箭头头半宽
         // 十字线 (精确居中于cx,cy)
         dl->AddLine({cx-armLen,cy},{cx+armLen,cy},col,lw);
         dl->AddLine({cx,cy-armLen},{cx,cy+armLen},col,lw);
