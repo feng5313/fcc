@@ -2148,8 +2148,22 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   }
 
   // --- 右键交互: 线框可见→绘制曲线, 线框隐藏→戳刺+拖拽质点 ---
+  // 编辑器模式: 面板区域内的右键不触发画布右键菜单/曲线绘制等
   bool rmbDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
   static bool s_rmbWasDown = false;
+
+  // 编辑器面板区域检测: 右键在面板内时不触发任何画布右键逻辑
+  bool rmbOnEditorPanel = false;
+  if (editor::isEditorActive()) {
+    auto lp = editor::getLeftPanelState();
+    auto rp = editor::getRightPanelState();
+    if (lp.valid && cursorPos.x >= (long)lp.pos_x && cursorPos.x <= (long)(lp.pos_x + lp.w) &&
+        cursorPos.y >= (long)lp.pos_y && cursorPos.y <= (long)(lp.pos_y + lp.h))
+      rmbOnEditorPanel = true;
+    if (rp.valid && cursorPos.x >= (long)rp.pos_x && cursorPos.x <= (long)(rp.pos_x + rp.w) &&
+        cursorPos.y >= (long)rp.pos_y && cursorPos.y <= (long)(rp.pos_y + rp.h))
+      rmbOnEditorPanel = true;
+  }
   static double s_rmbDownTime = 0;
   static double s_lastRmbClickTime = 0;
   static float s_rmbDownX = 0, s_rmbDownY = 0;
@@ -2383,8 +2397,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
         // 如果没有执行softbody_impulse，弹出右键菜单
         // 编辑器模式+取色器: 右键取背景色, 不弹菜单
+        // 编辑器模式+面板区域: 不弹菜单 (面板有自己的右键功能)
         bool suppressMenu = false;
         if(editor::isEditorActive() && editor::editorCtx().currentTool == editor::Tool::Eyedropper)
+          suppressMenu = true;
+        if(rmbOnEditorPanel)
           suppressMenu = true;
         if (!didSoftbodyImpulse && !suppressMenu) {
           g_contextMenuTriggered = true;
@@ -2395,7 +2412,8 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
     }
   }
-  s_rmbWasDown = rmbDown;
+  // 面板内右键: 更新状态但不触发任何画布右键逻辑
+  s_rmbWasDown = rmbDown && !rmbOnEditorPanel;
 
   // --- 检查鼠标是否在视频控制面板区域 ---
   // 面板区域的左键点击由ImGui控件处理，不进入图片拖拽/单击逻辑
