@@ -2446,43 +2446,40 @@ static void handleCanvasInteraction(){
 
     // 右键功能: 当右键在图片上按下且s_rightClickTool!=Curve时,
     // 将右键映射为左键操作, 使工具(画笔/橡皮/填充等)通过右键执行编辑功能
-    static Tool s_rmbPrevTool=Tool::None;
-    static bool s_rmbActive=false;
-    // 右键按下: 临时切换到s_rightClickTool, 并将右键映射为左键
-    if(rClick&&onImage&&!ctrl&&!s_rmbActive){
+    // 不改变ctx.currentTool(面板始终显示当前工具属性), 工具操作用s_rmbActiveTool决定
+    static Tool s_rmbActiveTool=Tool::None; // 右键激活的工具(Tool::None=未激活)
+    static bool s_rmbPendingRestore=false;
+    // 上一帧的延迟恢复
+    if(s_rmbPendingRestore){
+        s_rmbPendingRestore=false;
+        s_rmbActiveTool=Tool::None;
+    }
+    // 右键按下: 记录要执行的工具, 映射为左键
+    if(rClick&&onImage&&!ctrl&&s_rmbActiveTool==Tool::None){
         if(s_rightClickTool!=Tool::Curve){
-            s_rmbPrevTool=ctx.currentTool;
-            s_rmbActive=true;
-            if(s_rightClickTool!=ctx.currentTool){
-                ctx.currentTool=s_rightClickTool;
-                editorResetInteractionState();
-            }
+            s_rmbActiveTool=s_rightClickTool;
             // 右键按下映射为左键按下/点击
             lDown=true;
             lClick=true;
             s_dragActive=true;
-            s_dragTool=ctx.currentTool;
+            s_dragTool=s_rightClickTool;
         }
     }
     // 右键按住期间: 持续映射为左键按住
-    if(s_rmbActive&&rDown){
+    if(s_rmbActiveTool!=Tool::None&&rDown){
         lDown=true;
     }
-    // 右键释放: 映射为左键释放, 工具切回延迟到下一帧(避免影响当前帧的switch释放逻辑)
-    static bool s_rmbPendingRestore=false;
-    if(s_rmbPendingRestore){
-        s_rmbPendingRestore=false;
-        if(s_rmbPrevTool!=Tool::None&&ctx.currentTool!=s_rmbPrevTool){
-            ctx.currentTool=s_rmbPrevTool;
-            editorResetInteractionState();
-        }
-        s_rmbPrevTool=Tool::None;
-    }
-    if(rRel&&s_rmbActive){
-        s_rmbActive=false;
+    // 右键释放: 映射为左键释放, 下一帧清除
+    if(rRel&&s_rmbActiveTool!=Tool::None){
         lRel=true;
         s_dragActive=false;
-        s_rmbPendingRestore=true; // 下一帧切回原工具
+        s_rmbPendingRestore=true;
+    }
+
+    // 当右键激活时, 临时覆盖currentTool用于switch分发 (不改变实际currentTool)
+    Tool actualTool=ctx.currentTool;
+    if(s_rmbActiveTool!=Tool::None){
+        ctx.currentTool=s_rmbActiveTool;
     }
 
     ImDrawList*dl=ImGui::GetForegroundDrawList();
@@ -3005,6 +3002,9 @@ static void handleCanvasInteraction(){
         break;
     default:break;
     }
+
+    // 右键操作完成: 恢复实际currentTool (switch已用临时值分发完毕)
+    ctx.currentTool=actualTool;
 
     // 鼠标释放处理 (面板外/图片区域内的正常释放)
     // 面板内释放已在函数开头处理(直接清除状态, 不提交快照)
