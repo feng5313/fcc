@@ -135,8 +135,6 @@ const CurveSnap* HistoryManager::currentCurveSnap() const {
 void pushHistorySnapshot() {
     if (!g_history) g_history = std::make_unique<HistoryManager>();
     g_history->pushSnapshot(editorCtx());
-    // 标记有未保存变更 (backupDirty), 使退出时弹出保存确认对话框
-    editorCtx().backupDirty = true;
 }
 bool undoHistory() { return g_history && g_history->undo(editorCtx()); }
 bool redoHistory() { return g_history && g_history->redo(editorCtx()); }
