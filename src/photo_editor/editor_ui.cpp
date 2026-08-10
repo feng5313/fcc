@@ -849,10 +849,28 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     // 图层操作图标
     case EDI_LayerUp:{float a=s*0.45f;dl->AddLine({cx,cy-a},{cx,cy+a},col,s*0.12f);dl->AddLine({cx,cy-a},{cx-a*0.6f,cy+a*0.2f},col,s*0.12f);dl->AddLine({cx,cy-a},{cx+a*0.6f,cy+a*0.2f},col,s*0.12f);break;}
     case EDI_LayerDown:{float a=s*0.45f;dl->AddLine({cx,cy+a},{cx,cy-a},col,s*0.12f);dl->AddLine({cx,cy+a},{cx-a*0.6f,cy-a*0.2f},col,s*0.12f);dl->AddLine({cx,cy+a},{cx+a*0.6f,cy-a*0.2f},col,s*0.12f);break;}
-    case EDI_MergeDown:{ // 下箭头改为黑色
-        float a=s*0.6f;dl->AddRectFilled({cx-a,cy-a*0.7f},{cx+a,cy+a*0.3f},IM_COL32(100,100,110,200));dl->AddRectFilled({cx-a*0.8f,cy-a*0.1f},{cx+a*0.8f,cy+a*0.9f},col);
-        ImU32 arrowCol=IM_COL32(0,0,0,220); // 黑色箭头
-        dl->AddLine({cx,cy-a*0.1f},{cx,cy+a*0.3f},arrowCol,s*0.06f);dl->AddLine({cx-a*0.3f,cy},{cx,cy+a*0.3f},arrowCol,s*0.06f);dl->AddLine({cx+a*0.3f,cy},{cx,cy+a*0.3f},arrowCol,s*0.06f);
+    case EDI_MergeDown:{ // 向下合并: 与自动合并形状相同, 颜色相反(暗色)
+        float a=s*0.5f;
+        ImU32 dimCol=IM_COL32(100,100,110,255); // 暗色(与自动合并亮色相反)
+        // 上半: 3条分离的横线
+        float lineLen=a*0.7f;
+        float gap=a*0.28f;
+        float lineT=s*0.05f;
+        for(int i=0;i<3;i++){
+            float y=cy-a*0.6f+i*gap;
+            dl->AddLine({cx-lineLen,y},{cx+lineLen,y},dimCol,lineT);
+        }
+        // 下半: 向下箭头 (与自动合并相同的参数: 下移2px, 宽度减20%)
+        float downShift=s*0.083f;
+        float arrowTop=cy+a*0.05f+downShift;
+        float arrowBot=cy+a*0.85f+downShift;
+        float arrowHalfW=a*0.528f;
+        float stemHalfW=arrowHalfW*0.19f;
+        dl->AddRectFilled({cx-stemHalfW,arrowTop},{cx+stemHalfW,cy+a*0.3f+downShift},dimCol);
+        dl->AddTriangleFilled(
+            {cx-arrowHalfW,cy+a*0.2f+downShift},
+            {cx+arrowHalfW,cy+a*0.2f+downShift},
+            {cx,arrowBot},dimCol);
         break;}
     case EDI_Delete:{ // 去除圆圈，大叉改小20%
         float a=s*0.44f; // 原来0.55*0.8=0.44
@@ -865,7 +883,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx-a,cy},{cx+a,cy},col,s*0.12f);
         break;}
     case EDI_Duplicate:{float a=s*0.5f;dl->AddRect({cx-a*0.5f,cy-a*0.8f},{cx+a,cy+a*0.8f},IM_COL32(120,120,130,200),0,0,s*0.05f);dl->AddRectFilled({cx-a,cy-a*0.4f},{cx+a*0.5f,cy+a},col);break;}
-    case EDI_MergeAll:{ // 自动合并: 上半3条分离的横线代表图层 + 下半箭头(加宽100%, 居中)
+    case EDI_MergeAll:{ // 自动合并: 上半3条分离的横线代表图层 + 下半箭头(箭头下移2px, 宽度减20%)
         float a=s*0.5f;
         // 上半: 3条分离的横线 (明确的间距, 不重叠)
         float lineLen=a*0.7f;
@@ -875,17 +893,18 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
             float y=cy-a*0.6f+i*gap;
             dl->AddLine({cx-lineLen,y},{cx+lineLen,y},col,lineT);
         }
-        // 下半: 向下箭头 (宽度加宽100%=2/3按钮区域, 居中)
-        float arrowTop=cy+a*0.05f;
-        float arrowBot=cy+a*0.85f;
-        float arrowHalfW=a*0.66f; // 加宽100%: 原0.33→0.66
+        // 下半: 向下箭头 (宽度减20%: 0.66→0.528, 箭头下移2px)
+        float downShift=s*0.083f; // 2px (在24px基准下)
+        float arrowTop=cy+a*0.05f+downShift;
+        float arrowBot=cy+a*0.85f+downShift;
+        float arrowHalfW=a*0.528f; // 减20%: 0.66*0.8
         // 箭头杆 (居中, 宽度=arrowHalfW*0.38)
         float stemHalfW=arrowHalfW*0.19f;
-        dl->AddRectFilled({cx-stemHalfW,arrowTop},{cx+stemHalfW,cy+a*0.3f},col);
+        dl->AddRectFilled({cx-stemHalfW,arrowTop},{cx+stemHalfW,cy+a*0.3f+downShift},col);
         // 箭头头(实心三角, 居中)
         dl->AddTriangleFilled(
-            {cx-arrowHalfW,cy+a*0.2f},
-            {cx+arrowHalfW,cy+a*0.2f},
+            {cx-arrowHalfW,cy+a*0.2f+downShift},
+            {cx+arrowHalfW,cy+a*0.2f+downShift},
             {cx,arrowBot},col);
         break;}
     case EDI_Visible:{ // 眼睛: 上下弧线+瞳孔
