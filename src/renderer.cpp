@@ -175,11 +175,12 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             auto& ectx = editor::editorCtx();
 
             // 棋盘格底纹: 渲染到backbuffer (在合成纹理之下)
+            // 棋盘格定位: 使用画布尺寸(canvasW/canvasH), 而非图片尺寸(v.baseW/v.baseH)
             if (ectx.showCheckerBg) {
                 int cw = ectx.canvasW, ch = ectx.canvasH;
                 if (cw > 0 && ch > 0) {
                     render::Mat4 checkerMvp;
-                    buildImageMVP_FBO(checkerMvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
+                    buildImageMVP_FBO(checkerMvp, (float)cw, (float)ch, v.scale, (float)v.rotation,
                                       v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
                     float checkerScaleX = (float)cw / 8.0f;
                     float checkerScaleY = (float)ch / 8.0f;
@@ -193,11 +194,12 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             }
 
             // 将中间合成纹理alpha合成到backbuffer (在棋盘格之上)
-            // 此时被mask erase的像素为透明(alpha=0), 自然透出棋盘格底色
+            // 合成纹理已是全屏(fboW×fboH), 内部图层已按viewer变换正确定位
+            // 只需1:1 blit到backbuffer, 不能再套viewer变换(否则双重变换)
             if (ectx.compositeTexHandle) {
                 render::Mat4 compositeMvp;
-                buildImageMVP_FBO(compositeMvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
-                                  v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
+                buildImageMVP_FBO(compositeMvp, (float)fboW, (float)fboH, 1.0f, 0.0f,
+                                  0.0f, 0.0f, (float)fboW, (float)fboH, 0.0f);
                 render::g_backend->setBlendMode(0); // 正常alpha blend
                 render::g_backend->renderMesh(editorMesh, (render::TexHandle)ectx.compositeTexHandle,
                                               compositeMvp, 1.0f, 0, 0, 0);
