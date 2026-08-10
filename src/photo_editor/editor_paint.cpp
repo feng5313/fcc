@@ -92,15 +92,11 @@ static float brushShapeStrength(float dx, float dy, float dist, float r, float i
             float nx=std::abs(lx)/r, ny=std::abs(ly)/(r*0.35f);
             return fade(std::max(nx,ny)*r);
         }
-        case 2: { // 喷枪: 中间密外侧稀疏 — 概率喷出, 中心浓度高边缘浓度低
-            thread_local uint32_t rs2=54321; rs2=rs2*1664525u+1013904223u;
-            float st=fade(dist);
-            // 三次方衰减: 中心(spray≈1)密, 边缘(spray≈0)疏
-            float spray=st*st*st;
-            float rnd=(rs2&0xFFFF)/65535.f;
-            // 以spray为概率喷出墨点, 越靠边缘概率越低
-            if(rnd>spray)return 0.f;
-            return spray;
+        case 2: { // 喷枪: 高斯密度分布, 低alpha通过stamp叠加形成渐变
+            // σ=r*0.35, 中心alpha≈0.15, additive blend下密集stamp累积
+            float sigma = r * 0.35f;
+            float nd = dist / sigma;
+            return std::exp(-0.5f * nd * nd) * 0.15f;
         }
         case 3: { // 扁平: 水平矩形, 高度=r*0.5
             float fy=std::abs(dy)/(r*0.5f);

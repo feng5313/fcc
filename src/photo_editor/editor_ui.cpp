@@ -202,8 +202,9 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     float dabOpacity = opacity * flow; // 每dab实际透明度 = opacity * flow
     float dx = cx - lx, dy = cy - ly;
     float segLen = std::sqrt(dx*dx + dy*dy);
-    // 恒定间距: Krita标准 = radius * 0.1 (紧密, 保证笔迹连续)
-    float spacing = std::max(1.0f, radius * 0.1f);
+    // 喷枪: 用更宽间距(0.25r) — additive blend下, 宽间距让慢移多累积、快移少累积
+    // 其他形状: 紧密间距(0.1r) 保证笔迹连续
+    float spacing = std::max(1.0f, (shape == 2 ? radius * 0.25f : radius * 0.1f));
 
     // 计算dab位置
     std::vector<float> dabX, dabY;
@@ -516,8 +517,13 @@ static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize,
     float renderRadius = std::clamp(brushSize * 0.5f * 0.4f, 2.0f, maxR);
     // 流量真实效果: 每dab透明度 = opacity * flow (与GPU一致)
     float dabOpacity = opacity * flow;
-    // flow控制dab间距: flow=1紧密, flow=0.01稀疏
-    float dabSpacing = std::max(1.0f, renderRadius * 2.0f * (0.1f + (1.0f - flow) * 0.9f));
+    // 喷枪用更宽间距模拟additive累积效果
+    float dabSpacing;
+    if (shape == 2) {
+        dabSpacing = std::max(1.0f, renderRadius * 0.5f);
+    } else {
+        dabSpacing = std::max(1.0f, renderRadius * 2.0f * (0.1f + (1.0f - flow) * 0.9f));
+    }
 
     if(horizontal) {
         // 水平波浪笔迹 — 曲率加倍 (4π周期, 增强波浪感)
