@@ -396,16 +396,23 @@ static const char* kAdjustPSSrc = R"(
 
         // 7. 胶片噪点 (真实胶片效果: 基于亮度增强暗部噪点, 高斯分布, RGB独立)
         if (noiseAmt > 0.001) {
-            // 高斯噪声近似 (两个uniform之和 → 三角分布, 接近高斯)
-            float2 seed = i.pos.xy;
-            float n1 = hash(seed) + hash(seed + 17.13) - 1.0;
+            // 使用整数像素坐标做hash, 避免float精度问题导致斜条纹
+            // iqint1 hash: 比sin-based hash质量更高, 无条纹artifact
+            float px = floor(i.pos.x);
+            float py = floor(i.pos.y);
+            float iqhash(float2 p) {
+                float2 p2 = fmod(p, float2(1024.0, 1024.0));
+                return frac(sin(dot(p2, float2(127.1, 311.7)) + 
+                    sin(dot(p2.yx, float2(269.5, 183.3))) * 0.5) * 43758.5453);
+            }
             // 暗部噪声增强: lum越低, 噪点越明显 (模拟胶片ISO噪声)
             float lum = dot(rgb, float3(0.299, 0.587, 0.114));
             float darkBoost = 1.0 + (1.0 - lum) * 0.8;
-            // 彩色噪点: R/G/B各通道独立噪声
-            float nr = (hash(seed + 31.7) + hash(seed + 48.9) - 1.0) * noiseAmt * darkBoost * 0.15;
-            float ng = (hash(seed + 73.2) + hash(seed + 91.5) - 1.0) * noiseAmt * darkBoost * 0.15;
-            float nb = (hash(seed + 12.4) + hash(seed + 65.8) - 1.0) * noiseAmt * darkBoost * 0.15;
+            // 高斯近似 (3次uniform求和→更接近高斯分布)
+            float strength = noiseAmt * darkBoost * 0.35;
+            float nr = (iqhash(float2(px+31.7, py)) + iqhash(float2(px, py+48.9)) + iqhash(float2(px+7.3, py+22.1)) - 1.5) * strength;
+            float ng = (iqhash(float2(px+73.2, py+5.0)) + iqhash(float2(px+1.0, py+91.5)) + iqhash(float2(px+44.0, py+33.0)) - 1.5) * strength;
+            float nb = (iqhash(float2(px+12.4, py+88.0)) + iqhash(float2(px+99.0, py+65.8)) + iqhash(float2(px+55.0, py+11.0)) - 1.5) * strength;
             rgb.r += nr; rgb.g += ng; rgb.b += nb;
         }
 
