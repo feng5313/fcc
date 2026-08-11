@@ -19,6 +19,7 @@
 #include "../viewer.h"
 #include "../config.h"
 #include "../image_decoder.h"
+#include "../image_ops.h"
 #include "stb_image.h"
 #include "stb_image_write.h"
 #include "zip_reader.h"
@@ -329,6 +330,16 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
     // GPU调色后bg->pixels可能不同步, 先回读同步
     editorSyncGpuPixels();
     std::memset(outRGBA, 0, (size_t)canvasW * canvasH * 4);
+    // 锁定图层保护mask: 记录哪些像素来自锁定的普通图层, 橡皮mask不可穿透
+    std::vector<uint8_t> lockGuard;
+    bool hasLockedLayer = false;
+    for (auto& layer : layers) {
+        if (layer && layer->visible && layer->locked && !layer->isMaskLayer && !layer->isCurveLayer) {
+            hasLockedLayer = true; break;
+        }
+    }
+    if (hasLockedLayer)
+        lockGuard.assign((size_t)canvasW * canvasH, 0);
     // 从下到上合成: 遇到mask层时, 只擦除当前已合成的内容(即mask下方所有层)
     // mask上方的图层不受mask影响 — 正确的Photoshop clip mask行为
     for (auto& layer : layers) {
@@ -346,8 +357,11 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                 int cy = y + oy;
                 const uint8_t* maskRow = layer->eraseMask.data() + (size_t)y * layer->w;
                 uint8_t* dstRow = outRGBA + (size_t)cy * canvasW * 4;
+                const uint8_t* guardRow = hasLockedLayer ? lockGuard.data() + (size_t)cy * canvasW : nullptr;
                 for (int x = sx; x < ex; x++) {
                     int cx = x + ox;
+                    // 锁定图层的像素不被橡皮穿透
+                    if (guardRow && guardRow[cx] > 0) continue;
                     uint8_t* dst = dstRow + cx * 4;
                     float eraseStrength = (maskRow[x] / 255.f) * op;
                     if (eraseStrength > 0.001f) {
@@ -415,6 +429,8 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                         if(em>0) sa*=(1.f-em/255.f);
                     }
                     if(sa<=0.f)continue;
+                    // 锁定图层: 标记该像素受保护(后续mask层不可擦除)
+                    if (hasLockedLayer && layer->locked) lockGuard[(size_t)y*canvasW+x]=1;
                     float da=dst[3]/255.f;
                     float outA=sa+da*(1.f-sa);
                     if(outA<1e-6f){dst[0]=dst[1]=dst[2]=dst[3]=0;continue;}
@@ -460,6 +476,8 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                 // 应用eraseMask
                 if(maskRow && maskRow[x]>0) sa *= (1.f - maskRow[x]/255.f);
                 if (sa <= 0.f) continue;
+                // 锁定图层: 标记该像素受保护(后续mask层不可擦除)
+                if (hasLockedLayer && layer->locked) lockGuard[(size_t)cy*canvasW+cx]=1;
                 float da = dst[3]/255.f;
                 float outA = sa + da * (1.f-sa);
                 if (outA < 1e-6f) { dst[0]=dst[1]=dst[2]=dst[3]=0; continue; }
@@ -513,6 +531,7 @@ Layer* EditorContext::addLayer(const std::string& name, int w, int h) {
 
 void EditorContext::deleteLayer(int idx) {
     if (idx < 0 || idx >= (int)layers.size() || layers.size() <= 1) return;
+    if (layers[idx] && layers[idx]->locked) return; // 锁定图层不可删除
     layers.erase(layers.begin() + idx);
     if (activeLayerIdx >= (int)layers.size()) activeLayerIdx = (int)layers.size() - 1;
     markDirty();
@@ -570,10 +589,13 @@ static void mergeCurveLayers(Layer* dst, const Layer* src){
 
 void EditorContext::mergeAllExceptBase() {
     if (layers.size() <= 2) return;
-    // 合并相邻的同类图层: 普通层+普通层, mask层+mask层, curve层+curve层
-    // 不同类型之间不能合并(打断连续合并)
+    // 合并规则:
+    // 1. 普通层/mask层: 同类型连续合并(相邻), 被curve层/锁定层打断
+    // 2. curve层: 所有可见curve图层跨图层合并为一个(不管中间隔着什么)
+    // 3. 锁定层(非curve): 不参与合并, 独立保留
+    // 4. curve层不阻挡其他类型图层合并
     std::vector<std::unique_ptr<Layer>> result;
-    result.push_back(std::move(layers[0])); // 0号背景层
+    result.push_back(std::move(layers[0])); // 0号原图层
 
     // 分类标签: 0=普通, 1=mask, 2=curve
     auto layerType=[](const Layer*l)->int{
@@ -584,7 +606,13 @@ void EditorContext::mergeAllExceptBase() {
     };
 
     std::vector<std::unique_ptr<Layer>> pendingMerge;
-    int pendingType=-1; // 当前待合并组的类型
+    int pendingType=-1; // 当前待合并组的类型 (仅0=普通 或 1=mask)
+
+    // 收集所有curve图层用于跨图层合并
+    std::vector<Layer*> allCurves;
+    for(auto&l:layers){
+        if(l&&l->isCurveLayer)allCurves.push_back(l.get());
+    }
 
     auto flushMerge=[&](){
         if(pendingMerge.empty())return;
@@ -609,16 +637,6 @@ void EditorContext::mergeAllExceptBase() {
                 }
                 l->texDirty=true;
                 result.push_back(std::move(l));
-            } else if(pendingType==2){
-                // curve图层: mask并集 + 锚点合并
-                auto l=std::make_unique<Layer>(_("线框合并"),canvasW,canvasH);
-                l->isCurveLayer=true;
-                l->initEraseMask();
-                for(auto&cl:pendingMerge){
-                    mergeCurveLayers(l.get(),cl.get());
-                }
-                l->texDirty=true;
-                result.push_back(std::move(l));
             }
         }
         pendingMerge.clear();
@@ -628,13 +646,59 @@ void EditorContext::mergeAllExceptBase() {
     for(size_t i=1;i<layers.size();i++){
         if(!layers[i])continue;
         int t=layerType(layers[i].get());
-        if(t!=pendingType){
-            flushMerge(); // 类型变化, 打断连续合并
-            pendingType=t;
+        if(t==2){
+            // curve图层: 跳过(后面统一合并), 不打断pending合并
+            continue;
+        } else if(layers[i]->locked){
+            // 锁定图层: 不参与合并, 独立保留
+            flushMerge();
+            result.push_back(std::move(layers[i]));
+        } else {
+            // 普通层/mask层: 同类型连续合并(curve层不阻断)
+            if(t!=pendingType){
+                flushMerge();
+                pendingType=t;
+            }
+            pendingMerge.push_back(std::move(layers[i]));
         }
-        pendingMerge.push_back(std::move(layers[i]));
     }
     flushMerge();
+
+    // 跨图层合并所有curve图层: 正选和反选分别合并
+    // 按inverted状态分组
+    std::vector<Layer*> normalCurves, invertedCurves;
+    for(auto*cl:allCurves){
+        if(cl->inverted) invertedCurves.push_back(cl);
+        else normalCurves.push_back(cl);
+    }
+    // 合并正选curve图层
+    if(normalCurves.size()>=2){
+        auto mc=std::make_unique<Layer>(_("线框合并"),canvasW,canvasH);
+        mc->isCurveLayer=true;
+        mc->inverted=false;
+        mc->initEraseMask();
+        for(auto*cl:normalCurves) mergeCurveLayers(mc.get(),cl);
+        mc->texDirty=true; mc->maskTexDirty=true; mc->invalidateMaskDirtyRect();
+        result.push_back(std::move(mc));
+    } else if(normalCurves.size()==1){
+        for(auto&l:layers){
+            if(l&&l->isCurveLayer&&!l->inverted){result.push_back(std::move(l));break;}
+        }
+    }
+    // 合并反选curve图层
+    if(invertedCurves.size()>=2){
+        auto mc=std::make_unique<Layer>(_("线框合并(反选)"),canvasW,canvasH);
+        mc->isCurveLayer=true;
+        mc->inverted=true;
+        mc->initEraseMask();
+        for(auto*cl:invertedCurves) mergeCurveLayers(mc.get(),cl);
+        mc->texDirty=true; mc->maskTexDirty=true; mc->invalidateMaskDirtyRect();
+        result.push_back(std::move(mc));
+    } else if(invertedCurves.size()==1){
+        for(auto&l:layers){
+            if(l&&l->isCurveLayer&&l->inverted){result.push_back(std::move(l));break;}
+        }
+    }
 
     layers=std::move(result);
     activeLayerIdx=(int)layers.size()>1?1:0;
@@ -644,8 +708,32 @@ void EditorContext::mergeAllExceptBase() {
 void EditorContext::mergeDown(int idx) {
     if (idx <= 0 || idx >= (int)layers.size()) return;
     Layer* top = layers[idx].get();
+    if(!top) return;
+
+    // curve图层: 跨图层向下寻找最近的同类型(正选/反选)curve图层合并
+    if(top->isCurveLayer){
+        for(int bot2=idx-1;bot2>0;bot2--){
+            if(layers[bot2]&&layers[bot2]->isCurveLayer){
+                Layer* botL=layers[bot2].get();
+                // 正选和反选不可合并
+                if(botL->inverted!=top->inverted) continue;
+                mergeCurveLayers(botL,top);
+                botL->texDirty=true;
+                botL->maskTexDirty=true;
+                botL->invalidateMaskDirtyRect();
+                layers.erase(layers.begin()+idx);
+                if(activeLayerIdx>=idx)activeLayerIdx=idx-1;
+                markDirty();
+                return;
+            }
+        }
+        return; // 没有其他curve图层可合并
+    }
+
     Layer* bot = layers[idx-1].get();
-    // 拒绝混合类型合并: mask层只能合并mask层, 普通层只能合并普通层, curve层不参与合并
+    // 锁定图层不可合并
+    if ((top->locked) || (bot->locked)) return;
+    // 拒绝混合类型合并: mask层只能合并mask层, 普通层只能合并普通层
     if (top->isCurveLayer != bot->isCurveLayer) return;
     if (top->isMaskLayer != bot->isMaskLayer) return;
     int ox = (int)top->offsetX, oy = (int)top->offsetY;
@@ -699,10 +787,38 @@ void EditorContext::moveLayer(int from, int to) {
 void EditorContext::autoMergeNonOverlapping() {
     if (layers.size() < 3) return; // 需要至少3层(0号背景+2个编辑层)才有意义
     int top = (int)layers.size() - 1;
+    if (top <= 0) return;
+    Layer* topL = layers[top].get();
+    if(!topL) return;
+
+    // curve图层: 跨图层寻找下一个同类型(正选/反选)curve图层合并(不要求相邻)
+    if(topL->isCurveLayer){
+        // 向下搜索最近的同类型curve图层
+        for(int bot2=top-1;bot2>0;bot2--){
+            if(layers[bot2]&&layers[bot2]->isCurveLayer){
+                Layer* botL2=layers[bot2].get();
+                // 正选和反选不可合并
+                if(botL2->inverted!=topL->inverted) continue;
+                // curve图层总是可以合并(mask并集 + 锚点合并, 无像素冲突)
+                mergeCurveLayers(botL2,topL);
+                botL2->texDirty=true;
+                botL2->maskTexDirty=true;
+                botL2->invalidateMaskDirtyRect();
+                layers.erase(layers.begin()+top);
+                if(activeLayerIdx>=top)activeLayerIdx=top-1;
+                markDirty();
+                dbgPrint("[editor] autoMerge: curve layers %d+%d → merge\n", bot2, top);
+                return;
+            }
+        }
+        return; // 没有其他curve图层可合并
+    }
+
     int bot = top - 1;
     if (bot <= 0) return; // 不合并到0号原图
-    Layer* topL = layers[top].get();
     Layer* botL = layers[bot].get();
+    // 锁定图层(非curve)不可合并
+    if ((topL->locked && !topL->isCurveLayer) || (botL->locked && !botL->isCurveLayer)) return;
     // curve图层只能与curve图层合并, mask图层只能与mask图层合并, 普通层只能与普通层合并
     if (topL->isCurveLayer != botL->isCurveLayer) return;
     if (topL->isMaskLayer != botL->isMaskLayer) return;
@@ -1098,7 +1214,7 @@ bool ensureEditorInitialized() {
                     }
                     ctx.activeLayerIdx = (int)ctx.layers.size() > 1 ? 1 : 0;
                     ctx.compositeDirty = true;
-                    // 0号背景图层命名=文件名(无扩展名)
+                    // 0号原图图层命名=文件名(无扩展名)
                     if (!ctx.layers.empty()) {
                         std::string fn = path;
                         auto slash = fn.find_last_of("\\/");
@@ -1165,7 +1281,16 @@ void exitEditor() {
     editorExitCurveMode();
     // 使当前图片的纹理缓存失效, 看图模式重新加载时应用最新的调光调色/滤镜参数
     if (!ctx.sourceImagePath.empty()) {
+        // 先同步重新加载图片到缓存 (此时isEditorActive()=false, 会应用最新调光调色/滤镜)
+        // 这样showImage调用loadTexture时能立即缓存命中, 避免异步解码期间的黑屏
         invalidateTexture(ctx.sourceImagePath);
+        loadTextureSync(ctx.sourceImagePath);
+        // 清除看图模式的纹理句柄和加载状态, 强制showImage重新加载
+        g_viewer.textureId = 0;
+        g_viewer.dimsLoaded = false;
+        g_viewer.currentSource.clear();
+        // showImage → loadTexture → 缓存命中 (loadTextureSync刚填充) → 无缝衔接
+        showImage(g_viewer.images.currentIndex());
         g_viewer.needsUpdate = true;
     }
     dbgPrint("[editor] exited\n");
@@ -1554,6 +1679,17 @@ void editorSaveToPathAsync(const std::string& path) {
 bool editorCanGPURender() {
     // GPU逐图层渲染现在支持offset/rotation/scale变换
     // 每个图层构建独立的MVP矩阵, 无需回退CPU合成
+    // 例外: 存在锁定普通图层 + mask图层时, GPU无法实现橡皮不穿透锁定层
+    // → 回退CPU合成(compositeLayers支持lockGuard)
+    auto& ctx = g_ctx;
+    bool hasLockedNormal = false;
+    bool hasMaskLayer = false;
+    for (auto& l : ctx.layers) {
+        if (!l || !l->visible) continue;
+        if (l->locked && !l->isMaskLayer && !l->isCurveLayer) hasLockedNormal = true;
+        if (l->isMaskLayer && l->hasEraseMask()) hasMaskLayer = true;
+    }
+    if (hasLockedNormal && hasMaskLayer) return false;
     return true;
 }
 
@@ -1583,6 +1719,12 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     // 编辑器渲染的是平面2D图层, 不应有任何变形
     render::g_backend->setDeformBuffer(nullptr, 0);
     render::g_backend->setBlendMode(0);
+    // 缩放为50%整数倍时像素点对点显示; >=100%也用最近邻
+    {
+        float nearestHalf = std::round(v.scale * 2.f) * 0.5f;
+        bool isHalfMultiple = std::abs(v.scale - nearestHalf) < 0.01f;
+        render::g_backend->setNearestFilter(v.scale >= 1.0f || isHalfMultiple);
+    }
 
     // 1. 确保所有可见图层的纹理是最新的(仅上传dirty图层)
     for (auto& l : ctx.layers) {
@@ -1873,7 +2015,34 @@ void editorLoadAdjustData() {
     }
 }
 
-// 看图模式: 应用调整数据到像素
+// 看图模式: 从.fcc.json加载指定图片的调色参数 (GPU调色用)
+void editorLoadAdjustDataForPath(const std::string& imagePath, EditorAdjustData& out) {
+    out = EditorAdjustData{}; // 默认值
+    if (imagePath.empty()) return;
+    std::string jsonPath = getFccJsonPath(imagePath);
+    std::string fname = getFilename(imagePath);
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return;
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+    std::ifstream jf(wpath);
+#else
+    std::ifstream jf(jsonPath);
+#endif
+    if (!jf) return;
+    json root;
+    try { jf >> root; } catch (...) { return; }
+    if (!root.is_object() || !root.contains("images")) return;
+    auto& images = root["images"];
+    if (!images.is_object() || !images.contains(fname)) return;
+    auto& imgObj = images[fname];
+    if (imgObj.contains("adjust")) {
+        out = adjustDataFromJson(imgObj["adjust"]);
+    }
+}
+
+// 看图模式: 应用调整数据到像素 (已废弃, 保留供兼容)
 // 从.fcc.json读取adjustData, 应用到给定的RGBA像素缓冲区
 void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t>& pixels, int w, int h) {
     if (imagePath.empty() || w <= 0 || h <= 0) return;

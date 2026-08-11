@@ -94,21 +94,24 @@ float brushShapeStrengthCPU(float dx, float dy, float dist, float r, float inner
         }
         case 2: { // 喷枪: 高斯density + 随机颗粒, 低alpha累积
             // 用像素坐标+全局seed做hash, seed每帧变化模拟GPU frameSeed
+            // hardness(innerR/r)控制基础密度: 0.15(稀疏) ~ 0.7(密集)
             extern uint32_t g_airbrushSeed; // 声明在editor_ui.cpp
+            float hardness = (r > 0.001f) ? (innerR / r) : 0.5f;
             float sigma = r * 0.4f;
             float nd = dist / sigma;
             float gauss = std::exp(-0.5f * nd * nd);
-            float density = gauss * 0.45f;
+            float density = gauss * (0.15f + 0.55f * hardness);
             uint32_t h = (uint32_t)(dx*127.1f + dy*311.7f + g_airbrushSeed * 0.73f) * 2654435761u;
             h = (h ^ (h >> 16)) * 0x85ebca6b;
             float rnd = (h & 0xFFFF) / 65535.f;
             if (rnd > density) return 0.f;
             return 0.12f;
         }
-        case 3: { // 粉笔: 密度均匀的颗粒喷洒
+        case 3: { // 粉笔: 均匀颗粒喷洒, hardness控制密度: 0.26(稀疏) ~ 1.0(密集)
             extern uint32_t g_airbrushSeed;
             if (dist > r) return 0.f;
-            float density = 0.58f;
+            float hardness = (r > 0.001f) ? (innerR / r) : 0.5f;
+            float density = 0.26f + 0.74f * hardness;
             uint32_t h = (uint32_t)(dx*127.1f + dy*311.7f + g_airbrushSeed * 0.73f) * 2654435761u;
             h = (h ^ (h >> 16)) * 0x85ebca6b;
             float rnd = (h & 0xFFFF) / 65535.f;
@@ -757,7 +760,10 @@ void adjustHDR(Layer* l, float exposure, float highlight, float shadow, const Se
 }
 void vignette(Layer* l, float amt, float sz, const Selection* sel) {
     if(!l)return;int w=l->w,h=l->h;float cx=w*0.5f,cy=h*0.5f,md=std::sqrt(cx*cx+cy*cy);
-    applyToSelection(l,sel,[&](int x,int y,uint8_t*p){float dx=x-cx,dy=y-cy,d=std::sqrt(dx*dx+dy*dy)/md;float v=std::clamp(1.f-d*amt/(sz*10.f+0.01f),0.f,1.f);for(int c=0;c<3;c++)p[c]=(uint8_t)(p[c]*v);});
+    // sz=0时无暗角, sz越大暗角越深/范围越大 (与GPU shader一致)
+    float edge0=std::max(0.001f,1.f-sz);
+    auto smoothstep=[](float e0,float e1,float x){float t=std::clamp((x-e0)/(e1-e0),0.f,1.f);return t*t*(3.f-2.f*t);};
+    applyToSelection(l,sel,[&](int x,int y,uint8_t*p){float dx=x-cx,dy=y-cy,d=std::sqrt(dx*dx+dy*dy)/md;float v=1.f-smoothstep(edge0,1.f,d)*amt;for(int c=0;c<3;c++)p[c]=(uint8_t)(p[c]*v);});
 }
 
 } // namespace editor

@@ -317,15 +317,6 @@ static GLTexture uploadPixelData(const std::string& path, const PixelData& pd) {
         }
     }
 
-    // 应用编辑器调光调色/滤镜 (从.fcc.json加载, 非编辑器模式下生效)
-    // adjBuf必须在函数作用域存活, 否则upPixels悬垂指针
-    std::vector<uint8_t> adjBuf;
-    if (!editor::isEditorActive()) {
-        adjBuf.assign(upPixels, upPixels + (size_t)upW * upH * 4);
-        editor::editorApplyAdjustToPixels(path, adjBuf, upW, upH);
-        upPixels = adjBuf.data();
-    }
-
     unsigned int tex = gpuCreateTexture(upPixels, upW, upH);
 
     GLTexture result{tex, upW, upH,

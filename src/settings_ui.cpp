@@ -940,6 +940,29 @@ void renderContextMenu() {
         ImGui::Separator();
       }
 
+      // 存在可见线框, 且鼠标不在控制点上: 显示选区像素操作
+      if (!s_menuOnCtrlPt && g_overlay.visible) {
+        bool hasSel = ectx.selection.hasSelection();
+        if (ImGui::MenuItem(_("复制"), "Ctrl+C", false, hasSel)) {
+          if (editor::editorCopySelection()) { v.showToast(_("已复制选区")); }
+          ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("剪切"), "Ctrl+X", false, hasSel)) {
+          if (editor::editorCutSelection()) { v.showToast(_("已剪切选区")); v.needsUpdate = true; }
+          ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("粘贴"), "Ctrl+V", false, editor::editorHasClipboardData())) {
+          if (editor::editorPasteSelection()) { v.showToast(_("已粘贴")); v.needsUpdate = true; }
+          ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("删除"), "Del", false, hasSel)) {
+          editor::editorDeleteSelection();
+          v.needsUpdate = true;
+          ImGui::CloseCurrentPopup();
+        }
+        ImGui::Separator();
+      }
+
       if (ImGui::MenuItem(_("保存"), keybinds().shortcutForAction("save_to_metadata").c_str())) editor::editorSave(false);
       if (ImGui::MenuItem(_("另存为..."), keybinds().shortcutForAction("save_image").c_str())) editor::editorSave(true);
       ImGui::Separator();
@@ -960,7 +983,6 @@ void renderContextMenu() {
       }
       ImGui::Separator();
       if (ImGui::MenuItem(_("全选"), keybinds().shortcutForAction("editor_select_all").c_str())) ectx.selection.selectAll(ectx.canvasW, ectx.canvasH);
-      if (ImGui::MenuItem(_("取消选区"), keybinds().shortcutForAction("editor_deselect").c_str())) ectx.selection.clear();
       ImGui::Separator();
       if (ImGui::MenuItem(_("退出编辑器"), keybinds().shortcutForAction("edit_image").c_str())) { editor::requestExitEditor(); }
       ImGui::EndPopup();

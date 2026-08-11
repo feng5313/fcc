@@ -198,8 +198,10 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
 
     // 画笔不受帧率影响: dab仅按距离放置, 不按时间
     // 非颗粒形状: MAX alpha blend, opacity直接作为per-dab alpha
-    // 喷枪/粉笔: 颗粒喷洒, ADD alpha累积
+    // 喷枪(shape==2): 颗粒喷洒, ADD alpha累积, 静止时也累积
+    // 粉笔(shape==3): 颗粒喷洒, ADD alpha累积, 静止时不累积 (与喷枪区别)
     bool isParticle = (shape == 2 || shape == 3);
+    bool accumOnIdle = (shape == 2); // 仅喷枪静止时累积
     float dx = cx - lx, dy = cy - ly;
     float segLen = std::sqrt(dx*dx + dy*dy);
     float spacing;
@@ -210,15 +212,16 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
         dabOpacity = opacity;
     } else {
         // 其他形状: 紧密间距, MAX blend下dabOpacity=opacity
-        spacing = std::max(1.0f, radius * 0.1f);
+        // 小画笔时spacing需<1避免虚线: 使用radius*0.1但最小0.1
+        spacing = std::max(0.1f, radius * 0.1f);
         dabOpacity = opacity * flow;
     }
 
     // 计算dab位置
     std::vector<float> dabX, dabY;
     if (segLen < 0.001f) {
-        if (isParticle) {
-            // 喷枪/粉笔: 静止时基于时间累积 (帧率独立)
+        if (accumOnIdle) {
+            // 喷枪: 静止时基于时间累积 (帧率独立)
             // 目标: 每秒放置 sprayRate 个dab, deltaTime越大放越多
             float dt = ImGui::GetIO().DeltaTime;
             float sprayRate = 30.0f; // 每秒30个dab (约0.5秒填满一个区域)
@@ -231,7 +234,7 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
             }
             s_remDist = 0.f;
         } else {
-            // 其他形状: 静止时仅初始dab (帧率独立)
+            // 其他形状/粉笔: 静止时仅初始dab (帧率独立, 不累积)
             if (s_remDist < -0.5f) {
                 // 已画过初始dab
             } else {
@@ -526,7 +529,12 @@ struct BrushPreviewCache {
     bool valid=false;
 };
 static BrushPreviewCache s_brushPreviewCache;
-static BrushPreviewCache s_presetPreviewCache[8]; // 预设画笔图标缓存
+static BrushPreviewCache s_presetPreviewCache[12]; // 预设画笔图标缓存
+// 预设画笔悬浮预览 (文件作用域, 供renderEditorPanels独立窗口使用)
+static int s_hoveredPreset = -1;
+static bool s_hoveredPresetValid = false;
+struct HoverPresetParams{ float sz=0,hd=0,op=0; int sh=0; };
+static HoverPresetParams s_hoverPresetParams;
 // 喷枪CPU预览用全局seed (已废弃, 预览改用GPU)
 uint32_t g_airbrushSeed = 0;
 
@@ -605,7 +613,7 @@ static void cleanupBrushPreviewCache() {
             render::g_backend->destroyTexture(s_brushPreviewCache.tex);
             s_brushPreviewCache.tex = render::INVALID_TEX;
         }
-        for(int i=0;i<8;i++) {
+        for(int i=0;i<12;i++) {
             if(s_presetPreviewCache[i].tex != render::INVALID_TEX) {
                 render::g_backend->destroyTexture(s_presetPreviewCache[i].tex);
                 s_presetPreviewCache[i].tex = render::INVALID_TEX;
@@ -613,7 +621,78 @@ static void cleanupBrushPreviewCache() {
         }
     }
     s_brushPreviewCache.valid = false;
-    for(int i=0;i<8;i++) s_presetPreviewCache[i].valid = false;
+    for(int i=0;i<12;i++) s_presetPreviewCache[i].valid = false;
+}
+
+// ============================================================================
+// GPU渲染笔刷形状图标 (喷枪/粉笔): 用实际GPU paintDabs渲染单个dab作为图标
+// ============================================================================
+struct ShapeIconCache {
+    render::TexHandle tex = render::INVALID_TEX;
+    int shape = -1;
+    ImU32 col = 0;
+    int size = 0;
+};
+static ShapeIconCache s_shapeIconCache[4]; // 按shape索引
+
+static render::TexHandle getBrushShapeIconGPU(int shape, ImU32 col, int iconSize) {
+    if (!render::g_backend || iconSize <= 0) return render::INVALID_TEX;
+    int idx = shape; // 0..3
+    ShapeIconCache& cache = s_shapeIconCache[idx];
+    // 检查缓存: 参数未变则复用
+    if (cache.tex != render::INVALID_TEX && cache.shape == shape &&
+        cache.col == col && cache.size == iconSize) {
+        return cache.tex;
+    }
+    // 重建
+    if (cache.tex != render::INVALID_TEX) {
+        render::g_backend->destroyTexture(cache.tex);
+        cache.tex = render::INVALID_TEX;
+    }
+    cache.tex = render::g_backend->createStagingTexture(iconSize, iconSize);
+    if (cache.tex == render::INVALID_TEX) return render::INVALID_TEX;
+
+    // 清除纹理为透明
+    render::g_backend->beginPaintTarget(cache.tex);
+    render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+    render::g_backend->endPaintTarget();
+
+    // 在中心放置单个dab — 模拟"原地画1帧的笔迹"
+    float cr = ((col >> IM_COL32_R_SHIFT) & 0xFF) / 255.f;
+    float cg = ((col >> IM_COL32_G_SHIFT) & 0xFF) / 255.f;
+    float cb = ((col >> IM_COL32_B_SHIFT) & 0xFF) / 255.f;
+    float ca = ((col >> IM_COL32_A_SHIFT) & 0xFF) / 255.f;
+
+    float radius = iconSize * 0.42f;
+    float cx = iconSize * 0.5f, cy = iconSize * 0.5f;
+    // 颗粒喷洒需要多次pass以填充密度 (每个pass不同frameSeed)
+    int numPasses = 6;
+    for (int pass = 0; pass < numPasses; pass++) {
+        render::g_backend->beginPaintTarget(cache.tex);
+        float dabX = cx, dabY = cy;
+        render::g_backend->paintDabs(&dabX, &dabY, 1,
+                                     radius, 0.5f, ca,
+                                     cr, cg, cb, 0, iconSize, iconSize,
+                                     render::INVALID_TEX, shape);
+        render::g_backend->endPaintTarget();
+    }
+
+    cache.shape = shape;
+    cache.col = col;
+    cache.size = iconSize;
+    return cache.tex;
+}
+
+static void cleanupShapeIconCache() {
+    if (render::g_backend) {
+        for (int i = 0; i < 4; i++) {
+            if (s_shapeIconCache[i].tex != render::INVALID_TEX) {
+                render::g_backend->destroyTexture(s_shapeIconCache[i].tex);
+                s_shapeIconCache[i].tex = render::INVALID_TEX;
+            }
+            s_shapeIconCache[i].shape = -1;
+        }
+    }
 }
 
 // ============================================================================
@@ -639,37 +718,56 @@ static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,Im
             {cx+(-lxs[3]*c45+lys[3]*s45), cy+(lxs[3]*s45+lys[3]*c45)},
             col);
         break;}
-    case 2: { // 喷枪: 中心密实 + 径向扩散渐淡 (匹配"中间密外侧稀疏"实际效果)
-        float r=halfS*0.85f;
-        // 从传入颜色提取RGB通道
-        ImU32 cr=(col>>IM_COL32_R_SHIFT)&0xFF;
-        ImU32 cg=(col>>IM_COL32_G_SHIFT)&0xFF;
-        ImU32 cb=(col>>IM_COL32_B_SHIFT)&0xFF;
-        // 3层同心圆, 中心实外圈淡 (只用alpha变化, 体现中间密外侧疏)
-        dl->AddCircleFilled(c,r,       IM_COL32(cr,cg,cb,35),  20);
-        dl->AddCircleFilled(c,r*0.60f, IM_COL32(cr,cg,cb,90),  20);
-        dl->AddCircleFilled(c,r*0.30f, IM_COL32(cr,cg,cb,200), 20);
-        dl->AddCircleFilled(c,r*0.12f, col,                     20);
-        break;}
-    case 3: { // 粉笔: 斜条形状但左下方头部为圆头
-        // 与斜条相同的45度平行四边形, 但左下端加圆头
-        float c45=0.7071f,s45=0.7071f;
-        float len=halfS*0.8f, wd=halfS*0.3f;
-        // 平行四边形4角 (局部坐标系), 旋转45度到屏幕
-        float lxs[4]={len,-len,-len,len};
-        float lys[4]={wd,wd,-wd,-wd};
+    case 2: { // 喷枪: GPU渲染实际颗粒效果
+        int iconSize = (int)(s * 1.1f);
+        render::TexHandle tex = getBrushShapeIconGPU(2, col, iconSize);
+        if (tex != render::INVALID_TEX) {
+            ImTextureID tid = toImTex(tex);
+            if (tid) {
+                dl->AddImage(tid, {cx - s*0.5f, cy - s*0.5f}, {cx + s*0.5f, cy + s*0.5f},
+                             ImVec2(0, 0), ImVec2(1, 1));
+                break;
+            }
+        }
+        // fallback: 矢量绘制
+        float r = halfS * 0.85f;
+        ImU32 cr = (col >> IM_COL32_R_SHIFT) & 0xFF;
+        ImU32 cg = (col >> IM_COL32_G_SHIFT) & 0xFF;
+        ImU32 cb = (col >> IM_COL32_B_SHIFT) & 0xFF;
+        dl->AddCircleFilled(c, r, IM_COL32(cr, cg, cb, 35), 20);
+        dl->AddCircleFilled(c, r * 0.60f, IM_COL32(cr, cg, cb, 90), 20);
+        dl->AddCircleFilled(c, r * 0.30f, IM_COL32(cr, cg, cb, 200), 20);
+        dl->AddCircleFilled(c, r * 0.12f, col, 20);
+        break;
+    }
+    case 3: { // 粉笔: GPU渲染实际颗粒效果
+        int iconSize = (int)(s * 1.1f);
+        render::TexHandle tex = getBrushShapeIconGPU(3, col, iconSize);
+        if (tex != render::INVALID_TEX) {
+            ImTextureID tid = toImTex(tex);
+            if (tid) {
+                dl->AddImage(tid, {cx - s*0.5f, cy - s*0.5f}, {cx + s*0.5f, cy + s*0.5f},
+                             ImVec2(0, 0), ImVec2(1, 1));
+                break;
+            }
+        }
+        // fallback: 矢量绘制
+        float c45 = 0.7071f, s45 = 0.7071f;
+        float len = halfS * 0.8f, wd = halfS * 0.3f;
+        float lxs[4] = {len, -len, -len, len};
+        float lys[4] = {wd, wd, -wd, -wd};
         dl->AddQuadFilled(
-            {cx+(-lxs[0]*c45+lys[0]*s45), cy+(lxs[0]*s45+lys[0]*c45)},
-            {cx+(-lxs[1]*c45+lys[1]*s45), cy+(lxs[1]*s45+lys[1]*c45)},
-            {cx+(-lxs[2]*c45+lys[2]*s45), cy+(lxs[2]*s45+lys[2]*c45)},
-            {cx+(-lxs[3]*c45+lys[3]*s45), cy+(lxs[3]*s45+lys[3]*c45)},
+            {cx + (-lxs[0]*c45 + lys[0]*s45), cy + (lxs[0]*s45 + lys[0]*c45)},
+            {cx + (-lxs[1]*c45 + lys[1]*s45), cy + (lxs[1]*s45 + lys[1]*c45)},
+            {cx + (-lxs[2]*c45 + lys[2]*s45), cy + (lxs[2]*s45 + lys[2]*c45)},
+            {cx + (-lxs[3]*c45 + lys[3]*s45), cy + (lxs[3]*s45 + lys[3]*c45)},
             col);
-        // 左下端圆头: 左下端在局部坐标 (-len, 0), 旋转45度后屏幕坐标
-        float headX_local=-len, headY_local=0;
-        float headX_screen=cx+(-headX_local*c45+headY_local*s45);
-        float headY_screen=cy+(headX_local*s45+headY_local*c45);
-        dl->AddCircleFilled({headX_screen,headY_screen}, wd, col, 16);
-        break;}
+        float headX_local = -len, headY_local = 0;
+        float headX_screen = cx + (-headX_local*c45 + headY_local*s45);
+        float headY_screen = cy + (headX_local*s45 + headY_local*c45);
+        dl->AddCircleFilled({headX_screen, headY_screen}, wd, col, 16);
+        break;
+    }
     }
 }
 enum EdIcon{EDI_Brush,EDI_Eraser,EDI_Fill,EDI_Gradient,EDI_Text,EDI_Picker,EDI_SelRect,EDI_SelLasso,EDI_SelMagic,EDI_SelEllipse,EDI_Move,EDI_Hand,EDI_Zoom,
@@ -682,39 +780,60 @@ enum EdIcon{EDI_Brush,EDI_Eraser,EDI_Fill,EDI_Gradient,EDI_Text,EDI_Picker,EDI_S
     EDI_LayerScale, // 滚轮缩放图层: 平行四边形+上下箭头
     EDI_SaveAs,     // 另存为: 软盘图标
     EDI_Curve,      // 线框工具: 贝塞尔曲线
+    EDI_Invert,     // 反选: 虚线方框(内部实心)
+    EDI_Lock,       // 锁定: 闭合挂锁
+    EDI_Unlock,     // 解锁: 开口挂锁
 };
 static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     float cx=c.x,cy=c.y;
     auto P=[&](float sx,float sy)->ImVec2{return{cx+(sx-12)/12*s,cy+(sy-12)/12*s};};
     float tk=s*0.09f;
     switch(ic){
-    case EDI_Brush:{ // 画笔: 经典画笔图标 — 宽扁笔头(左下) + 细长笔杆(右上) + 金属箍
-        // 笔头(梯形, 宽端在下, 窄端在上)
-        ImVec2 bTip=P(5,21), bTip2=P(9,21); // 笔头底边(接触面)
-        ImVec2 bTop1=P(8,16), bTop2=P(11,16); // 笔头顶端(连接金属箍)
-        dl->AddQuadFilled(bTip,bTip2,bTop2,bTop1,col);
-        // 金属箍(矩形, 稍浅色)
-        ImU32 metalCol=IM_COL32(160,165,175,255);
-        dl->AddRectFilled(P(8,13),P(11.5f,16),metalCol);
-        // 笔杆(细长矩形, 从金属箍到右上)
-        dl->AddRectFilled(P(8.5f,5),P(11,13),col);
+    case EDI_Brush:{ // 画笔: 斜条笔身 + 尖头朝左下
+        float c45=0.7071f,s45=0.7071f;
+        float len=s*0.46f, wd=s*0.138f;
+        float lxs[4]={len,-len,-len,len};
+        float lys[4]={wd,wd,-wd,-wd};
+        dl->AddQuadFilled(
+            {cx+(-lxs[0]*c45+lys[0]*s45), cy+(lxs[0]*s45+lys[0]*c45)},
+            {cx+(-lxs[1]*c45+lys[1]*s45), cy+(lxs[1]*s45+lys[1]*c45)},
+            {cx+(-lxs[2]*c45+lys[2]*s45), cy+(lxs[2]*s45+lys[2]*c45)},
+            {cx+(-lxs[3]*c45+lys[3]*s45), cy+(lxs[3]*s45+lys[3]*c45)},
+            col);
+        // 尖头: 左下端三角形 (笔尖朝左下延伸)
+        // 左下端在局部坐标 (-len, 0): 旋转45°后屏幕坐标 = (cx+len*c45, cy-len*s45) 不对
+        // 局部(-len,0): screen_x = cx+(-(-len)*c45+0*s45) = cx+len*c45, screen_y = cy+((-len)*s45+0*c45) = cy-len*s45
+        // 这是右上! 需要局部(len,0)才是左下
+        float tipX_local=len, tipY_local=0;
+        float tipX_screen=cx+(-tipX_local*c45+tipY_local*s45); // cx-len*c45
+        float tipY_screen=cy+(tipX_local*s45+tipY_local*c45);   // cy+len*s45
+        // 尖头延伸点: 更远的左下
+        float ex_local=len+s*0.15f, ey_local=0;
+        float ex_screen=cx+(-ex_local*c45+ey_local*s45);
+        float ey_screen=cy+(ex_local*s45+ey_local*c45);
+        // 笔身底端两侧
+        float p1x=cx+(-(len)*c45+wd*s45);
+        float p1y=cy+((len)*s45+wd*c45);
+        float p2x=cx+(-(len)*c45-wd*s45);
+        float p2y=cy+((len)*s45-wd*c45);
+        dl->AddTriangleFilled({ex_screen,ey_screen},{p1x,p1y},{p2x,p2y},col);
         break;}
-    case EDI_Eraser:dl->AddQuadFilled(P(5,14),P(11,8),P(18,15),P(12,21),col);break;
+    case EDI_Eraser:dl->AddQuad(P(5,12),P(11,6),P(18,13),P(12,19),col,tk);break;
     case EDI_Fill:dl->AddQuadFilled(P(6,10),P(18,10),P(16,20),P(8,20),col);dl->AddLine(P(18,10),P(20,7),col,tk);dl->AddCircleFilled(P(8,22),s*0.1f,col,6);break;
     case EDI_Gradient:for(int i=0;i<8;i++){float t=(float)i/8;uint8_t v=(uint8_t)(60+t*180);float xa=5.f+i*1.75f,xb=5.f+(i+1)*1.75f;dl->AddRectFilled(P(xa,6),P(xb,18),IM_COL32(v,v,v,255));}dl->AddRect(P(5,6),P(19,18),IM_COL32(40,40,50,255),0,0,tk);break;
-    case EDI_Text:dl->AddLine(P(5,6),P(19,6),col,tk*1.5f);dl->AddLine(P(12,6),P(12,19),col,tk*1.5f);dl->AddLine(P(8,19),P(16,19),col,tk*1.5f);break;
-    case EDI_Picker:{ // 取色器: 经典滴管 — 粗圆头(右上) + 渐缩管身 + 尖头(左下)
+    case EDI_Text:dl->AddLine(P(6,7),P(18,7),col,tk*1.5f);dl->AddLine(P(12,7),P(12,18),col,tk*1.5f);dl->AddLine(P(9,18),P(15,18),col,tk*1.5f);break;
+    case EDI_Picker:{ // 取色器: 经典滴管 — 粗圆头(右上) + 渐缩管身 + 尖头(左下) (放大10%)
         // 滴管管身: 从右上的圆头到左下的尖头, 用多段渐缩矩形填充
-        ImVec2 headC=P(16,8); // 球头中心
-        ImVec2 tip=P(7,16);   // 尖端 (管子缩短1/4)
-        float headR=s*0.2f;
+        ImVec2 headC=P(16.4f,6.8f); // 球头中心(放大10%)
+        ImVec2 tip=P(6.1f,16.8f);   // 尖端
+        float headR=s*0.22f;        // 放大10%
         // 方向
         float dx=tip.x-headC.x, dy=tip.y-headC.y;
         float dlen=sqrtf(dx*dx+dy*dy);
         float nx=dx/dlen, ny=dy/dlen;
         float px=-ny, py=nx; // 垂直方向
         // 管身用3段渐缩四边形
-        float w0=s*0.09f, w1=s*0.06f, w2=s*0.03f, w3=s*0.01f;
+        float w0=s*0.099f+1.1f, w1=s*0.066f+1.1f, w2=s*0.033f+1.1f, w3=s*0.011f+1.1f;
         ImVec2 p0={headC.x+nx*headR*0.5f, headC.y+ny*headR*0.5f};
         ImVec2 p1={p0.x+nx*dlen*0.3f, p0.y+ny*dlen*0.3f};
         ImVec2 p2={p0.x+nx*dlen*0.65f, p0.y+ny*dlen*0.65f};
@@ -728,8 +847,8 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddQuadFilled(
             {p2.x+px*w2,p2.y+py*w2},{p2.x-px*w2,p2.y-py*w2},
             {p3.x-px*w3,p3.y-py*w3},{p3.x+px*w3,p3.y+py*w3},col);
-        // 球头(橡胶头)
-        dl->AddCircleFilled(headC,headR,col,16);
+        // 球头(空心圆, 线宽同管身)
+        dl->AddCircle(headC,headR,col,16,s*0.09f);
         // 尖端高亮线
         dl->AddLine(p2,tip,col,tk*0.8f);
         break;}
@@ -748,7 +867,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         ImVec2 s0=starC;
         ImVec2 s1={s0.x+snx*sdlen*0.35f, s0.y+sny*sdlen*0.35f};
         ImVec2 s2={s0.x+snx*sdlen*0.7f, s0.y+sny*sdlen*0.7f};
-        float bw0=s*0.05f, bw1=s*0.04f, bw2=s*0.03f;
+        float bw0=s*0.09f, bw1=s*0.07f, bw2=s*0.06f;
         dl->AddQuadFilled(
             {s0.x+spx*bw0,s0.y+spy*bw0},{s0.x-spx*bw0,s0.y-spy*bw0},
             {s1.x-spx*bw1,s1.y-spy*bw1},{s1.x+spx*bw1,s1.y+spy*bw1},col);
@@ -759,57 +878,60 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
             {s2.x+spx*bw2,s2.y+spy*bw2},{s2.x-spx*bw2,s2.y-spy*bw2},
             {stickEnd.x-spx*bw2*0.5f,stickEnd.y-spy*bw2*0.5f},
             {stickEnd.x+spx*bw2*0.5f,stickEnd.y+spy*bw2*0.5f},col);
-        // 4条短线闪光 (从starC向4方向辐射, 完全分开不连接)
+        // 5条短线闪光 (五芒星, 从starC向5方向辐射, 72°间隔)
         float fl=s*0.28f;  // 线长度
         float fw=s*0.07f;  // 线宽
-        float gap2=3.0f;    // 中心固定3像素间隙, 确保4条线分开
-        // 右
-        dl->AddRectFilled({starC.x+gap2,starC.y-fw*0.5f},{starC.x+gap2+fl,starC.y+fw*0.5f},col);
-        // 下
-        dl->AddRectFilled({starC.x-fw*0.5f,starC.y+gap2},{starC.x+fw*0.5f,starC.y+gap2+fl},col);
-        // 左
-        dl->AddRectFilled({starC.x-gap2-fl,starC.y-fw*0.5f},{starC.x-gap2,starC.y+fw*0.5f},col);
-        // 上
-        dl->AddRectFilled({starC.x-fw*0.5f,starC.y-gap2-fl},{starC.x+fw*0.5f,starC.y-gap2},col);
+        float gap2=3.0f;    // 中心固定3像素间隙, 确保5条线分开
+        for(int k=0;k<5;k++){
+            float ang=-3.14159265f*0.5f+36.f*3.14159265f/180.f+k*2.f*3.14159265f/5.f; // 从正上方偏移36°开始, 72°间隔
+            float ddx=cosf(ang), ddy=sinf(ang);
+            // 垂直方向(用于线宽)
+            float ppx=-ddy, ppy=ddx;
+            // 内端=starC+gap2*dir, 外端=starC+(gap2+fl)*dir
+            float inX=starC.x+gap2*ddx, inY=starC.y+gap2*ddy;
+            float outX=starC.x+(gap2+fl)*ddx, outY=starC.y+(gap2+fl)*ddy;
+            dl->AddQuadFilled(
+                {inX+ppx*fw*0.5f,inY+ppy*fw*0.5f},
+                {inX-ppx*fw*0.5f,inY-ppy*fw*0.5f},
+                {outX-ppx*fw*0.5f,outY-ppy*fw*0.5f},
+                {outX+ppx*fw*0.5f,outY+ppy*fw*0.5f},col);
+        }
         break;}
-    case EDI_Move:{ // 移动/缩放图层: 居中4向箭头 + 中心小矩形(图层), 完全居中对称不溢出
-        float lwf=(float)std::max(1,(int)std::lround(s*0.09f));
-        int armLen=(int)std::lround(s*0.44f);  // 臂长
-        int ah=(int)std::lround(s*0.16f);      // 箭头头长度
-        int aw=(int)std::lround(s*0.12f);      // 箭头头半宽
-        // 4条轴线 (居中于cx,cy)
-        dl->AddLine({cx-armLen,cy},{cx+armLen,cy},col,lwf);
-        dl->AddLine({cx,cy-armLen},{cx,cy+armLen},col,lwf);
-        // 4个实心三角形箭头
-        dl->AddTriangleFilled({cx-armLen,cy},
-            {cx-armLen+ah,cy-aw},{cx-armLen+ah,cy+aw},col); // 左
-        dl->AddTriangleFilled({cx+armLen,cy},
-            {cx+armLen-ah,cy-aw},{cx+armLen-ah,cy+aw},col); // 右
-        dl->AddTriangleFilled({cx,cy-armLen},
-            {cx-aw,cy-armLen+ah},{cx+aw,cy-armLen+ah},col); // 上
-        dl->AddTriangleFilled({cx,cy+armLen},
-            {cx-aw,cy+armLen-ah},{cx+aw,cy+armLen-ah},col); // 下
-        // 中心小矩形 (表示图层, 与平移图标区分, 完全居中)
-        float hw=s*0.11f;
-        dl->AddRectFilled({cx-hw,cy-hw},{cx+hw,cy+hw},col);
+    case EDI_Move:{ // 移动/缩放: 4个箭头向外 + 底部灰色横线(图层)
+        float cx2=cx+1.f, cy2=cy-3.f;
+        float ah=s*0.21f;
+        float halfH=s*0.21f;
+        float gap=s*0.28f+1.f; // 4个箭头各向外移动1px
+        // 左箭头(尖端朝左/向外)
+        dl->AddTriangleFilled({cx2-gap,cy2-ah}, {cx2-gap,cy2+ah}, {cx2-gap-halfH,cy2}, col);
+        // 右箭头(尖端朝右/向外): 缩小1px
+        float ahR=ah-1.f, halfHR=halfH-1.f;
+        dl->AddTriangleFilled({cx2+gap+1.f,cy2-ahR}, {cx2+gap+1.f,cy2+ahR}, {cx2+gap+halfHR,cy2}, col);
+        // 上箭头(尖端朝上/向外): 缩小1px
+        dl->AddTriangleFilled({cx2-ahR,cy2-gap-1.f}, {cx2+ahR,cy2-gap-1.f}, {cx2,cy2-gap-halfHR}, col);
+        // 下箭头(尖端朝下/向外)
+        dl->AddTriangleFilled({cx2-ah,cy2+gap}, {cx2+ah,cy2+gap}, {cx2,cy2+gap+halfH}, col);
+        // 底部灰色横线 (代表图层底), 66%灰色
+        ImU32 grayCol=IM_COL32(168,168,168,255);
+        float lineLen=s*0.5f;
+        float lineT=s*0.08f+1.f;
+        float botY=cy+s*0.55f;
+        dl->AddLine({cx2-lineLen,botY},{cx2+lineLen,botY},grayCol,lineT);
         break;}
-    case EDI_Hand:{ // 平移: 4个实心三角形箭头, 居中对称, 不溢出按钮
-        float lwf=(float)std::max(1,(int)std::lround(s*0.09f));
-        int armLen=(int)std::lround(s*0.48f);  // 臂长
-        int ah=(int)std::lround(s*0.20f);      // 箭头头长度
-        int aw=(int)std::lround(s*0.13f);      // 箭头头半宽
-        // 4条轴线 (居中于cx,cy)
-        dl->AddLine({cx-armLen,cy},{cx+armLen,cy},col,lwf);
-        dl->AddLine({cx,cy-armLen},{cx,cy+armLen},col,lwf);
-        // 4个实心三角形箭头
-        dl->AddTriangleFilled({cx-armLen,cy},
-            {cx-armLen+ah,cy-aw},{cx-armLen+ah,cy+aw},col); // 左
-        dl->AddTriangleFilled({cx+armLen,cy},
-            {cx+armLen-ah,cy-aw},{cx+armLen-ah,cy+aw},col); // 右
-        dl->AddTriangleFilled({cx,cy-armLen},
-            {cx-aw,cy-armLen+ah},{cx+aw,cy-armLen+ah},col); // 上
-        dl->AddTriangleFilled({cx,cy+armLen},
-            {cx-aw,cy+armLen-ah},{cx+aw,cy+armLen-ah},col); // 下
+    case EDI_Hand:{ // 平移: 4个箭头向外(中心为空)
+        float cx2=cx+1.f, cy2=cy-1.f;
+        float ah=s*0.23f;
+        float halfH=s*0.23f;
+        float gap=s*0.30f+1.f; // 4个箭头各向外移动1px
+        // 左箭头(尖端朝左/向外)
+        dl->AddTriangleFilled({cx2-gap,cy2-ah}, {cx2-gap,cy2+ah}, {cx2-gap-halfH,cy2}, col);
+        // 右箭头(尖端朝右/向外): 右侧底边左移1px
+        float ahR=ah-1.f, halfHR=halfH-1.f;
+        dl->AddTriangleFilled({cx2+gap,cy2-ahR}, {cx2+gap,cy2+ahR}, {cx2+gap+halfHR,cy2}, col);
+        // 上箭头(尖端朝上/向外): 底边下移1px
+        dl->AddTriangleFilled({cx2-ahR,cy2-gap}, {cx2+ahR,cy2-gap}, {cx2,cy2-gap-halfHR}, col);
+        // 下箭头(尖端朝下/向外)
+        dl->AddTriangleFilled({cx2-ah,cy2+gap}, {cx2+ah,cy2+gap}, {cx2,cy2+gap+halfH}, col);
         break;}
     case EDI_Zoom:{float lr=s*0.35f;ImVec2 lc={cx-s*0.12f,cy-s*0.12f};dl->AddCircle(lc,lr,col,16,s*0.1f);dl->AddLine({lc.x+lr*0.7f,lc.y+lr*0.7f},{cx+s*0.35f,cy+s*0.35f},col,s*0.13f);float ph=s*0.13f;dl->AddLine({lc.x-ph,lc.y},{lc.x+ph,lc.y},col,s*0.08f);dl->AddLine({lc.x,lc.y-ph},{lc.x,lc.y+ph},col,s*0.08f);break;}
     // 图层操作图标
@@ -1019,6 +1141,43 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         }
         dl->PathStroke(col, ImDrawFlags_Closed, tk2);
         break;}
+    case EDI_Invert:{ // 反选: 外虚线方框 + 内实心填充方框
+        float a=s*0.5f, tk2=s*0.08f;
+        float dashLen=a*0.25f;
+        // 外框: 虚线
+        for(int side=0;side<4;side++){
+            for(float t=0;t<1.f;t+=0.34f){
+                float te=std::min(t+0.17f,1.f);
+                ImVec2 p0,p1;
+                if(side==0){p0={cx-a+a*2*t,cy-a};p1={cx-a+a*2*te,cy-a};}
+                else if(side==1){p0={cx+a,cy-a+a*2*t};p1={cx+a,cy-a+a*2*te};}
+                else if(side==2){p0={cx+a-a*2*t,cy+a};p1={cx+a-a*2*te,cy+a};}
+                else{p0={cx-a,cy+a-a*2*t};p1={cx-a,cy+a-a*2*te};}
+                dl->AddLine(p0,p1,col,tk2);
+            }
+        }
+        // 内框: 实心
+        float ia=a*0.35f;
+        dl->AddRectFilled({cx-ia,cy-ia},{cx+ia,cy+ia},col);
+        break;}
+    case EDI_Lock:{ // 锁定: 闭合挂锁
+        float a=s*0.42f;
+        // 锁体: 圆角矩形(下半)
+        dl->AddRectFilled({cx-a*0.7f,cy},{cx+a*0.7f,cy+a*0.85f},col,2.f);
+        // 锁环: 上方半圆弧 (闭合)
+        dl->PathClear();
+        dl->PathArcTo({cx,cy},a*0.7f,3.14159265f,2.f*3.14159265f,10);
+        dl->PathStroke(col,0,s*0.11f);
+        break;}
+    case EDI_Unlock:{ // 解锁: 开口挂锁(锁环倾斜开口)
+        float a=s*0.42f;
+        // 锁体: 圆角矩形(下半)
+        dl->AddRectFilled({cx-a*0.7f,cy},{cx+a*0.7f,cy+a*0.85f},col,2.f);
+        // 锁环: 上方3/4圆弧(右侧开口)
+        dl->PathClear();
+        dl->PathArcTo({cx+a*0.3f,cy-a*0.1f},a*0.6f,-0.5f,3.14159265f+0.5f,10);
+        dl->PathStroke(col,0,s*0.11f);
+        break;}
     }
 }
 // 右键功能分配: 默认线框(Curve), 可通过右键点击工具按钮切换
@@ -1042,17 +1201,25 @@ static const char* getToolName(Tool t){
 // 左右各加一个小箭头按钮, 步进 = (max-min)/1000
 // 文件级函数: 标签在滑动条后面(同行), 所有滑动条使用统一label宽度保证对齐
 static float s_sliderLabelW = 0.f; // 动态计算的统一label宽度
+// 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复(默认50ms=20次/秒)
+static bool repeatButton(const char* label, const ImVec2& size){
+    ImGui::PushButtonRepeat(true);
+    bool clicked = ImGui::Button(label, size);
+    ImGui::PopButtonRepeat();
+    return clicked;
+}
+
 static bool sliderRow(const char*id,float*v,float mn,float mx,const char* label){
     float lblW=s_sliderLabelW>0?s_sliderLabelW:(ImGui::CalcTextSize(label).x+ImGui::GetStyle().ItemSpacing.x+8.f);
     ImGui::PushID(id);
     float btnW=ImGui::GetFrameHeight()*0.7f;
     float step=(mx-mn)*0.001f;
-    if(ImGui::Button("<",{btnW,0})){*v=std::clamp(*v-step,mn,mx);}
+    if(repeatButton("<",{btnW,0})){*v=std::clamp(*v-step,mn,mx);}
     ImGui::SameLine(0,2);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW-btnW-2);
     ImGui::SliderFloat(id,v,mn,mx);
     ImGui::SameLine(0,2);
-    if(ImGui::Button(">",{btnW,0})){*v=std::clamp(*v+step,mn,mx);}
+    if(repeatButton(">",{btnW,0})){*v=std::clamp(*v+step,mn,mx);}
     ImGui::SameLine();
     ImGui::Text("%s",label);
     ImGui::PopID();
@@ -1063,12 +1230,12 @@ static bool sliderIntRow(const char*id,int*v,int mn,int mx,const char* label){
     ImGui::PushID(id);
     float btnW=ImGui::GetFrameHeight()*0.7f;
     int step=std::max(1,(int)((mx-mn)*0.001f+0.5f));
-    if(ImGui::Button("<",{btnW,0})){*v=std::clamp(*v-step,mn,mx);}
+    if(repeatButton("<",{btnW,0})){*v=std::clamp(*v-step,mn,mx);}
     ImGui::SameLine(0,2);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW-btnW-2);
     ImGui::SliderInt(id,v,mn,mx);
     ImGui::SameLine(0,2);
-    if(ImGui::Button(">",{btnW,0})){*v=std::clamp(*v+step,mn,mx);}
+    if(repeatButton(">",{btnW,0})){*v=std::clamp(*v+step,mn,mx);}
     ImGui::SameLine();
     ImGui::Text("%s",label);
     ImGui::PopID();
@@ -1080,7 +1247,7 @@ static bool sliderFloatStepped(const char* id,float*v,float mn,float mx,const ch
     float step=(mx-mn)*0.001f;
     float btnW=ImGui::GetFrameHeight()*0.7f;
     ImGui::PushID((ImGuiID)(intptr_t)(id+1));
-    if(ImGui::Button("<",{btnW,0})){
+    if(repeatButton("<",{btnW,0})){
         *v=std::clamp(*v-step,mn,mx);changed=true;
     }
     ImGui::PopID();
@@ -1089,7 +1256,7 @@ static bool sliderFloatStepped(const char* id,float*v,float mn,float mx,const ch
     changed=ImGui::SliderFloat(id,v,mn,mx,fmt?fmt:"%.3f")||changed;
     ImGui::SameLine(0,2);
     ImGui::PushID((ImGuiID)(intptr_t)(id+2));
-    if(ImGui::Button(">",{btnW,0})){
+    if(repeatButton(">",{btnW,0})){
         *v=std::clamp(*v+step,mn,mx);changed=true;
     }
     ImGui::PopID();
@@ -1101,7 +1268,7 @@ static bool sliderIntStepped(const char* id,int*v,int mn,int mx){
     int step=std::max(1,(int)((mx-mn)*0.001f+0.5f));
     float btnW=ImGui::GetFrameHeight()*0.7f;
     ImGui::PushID((ImGuiID)(intptr_t)(id+1));
-    if(ImGui::Button("<",{btnW,0})){
+    if(repeatButton("<",{btnW,0})){
         *v=std::clamp(*v-step,mn,mx);changed=true;
     }
     ImGui::PopID();
@@ -1110,17 +1277,16 @@ static bool sliderIntStepped(const char* id,int*v,int mn,int mx){
     changed=ImGui::SliderInt(id,v,mn,mx)||changed;
     ImGui::SameLine(0,2);
     ImGui::PushID((ImGuiID)(intptr_t)(id+2));
-    if(ImGui::Button(">",{btnW,0})){
+    if(repeatButton(">",{btnW,0})){
         *v=std::clamp(*v+step,mn,mx);changed=true;
     }
     ImGui::PopID();
     return changed;
 }
-static bool toolBtn(Tool tool,EdIcon icon,const char* tip){
+static bool toolBtn(Tool tool,EdIcon icon,const char* tip,float btnSz=30.f){
     auto&ctx=editorCtx();bool sel=ctx.currentTool==tool;
     ImGuiWindow*w=ImGui::GetCurrentWindow();if(w->SkipItems)return false;
     ImGui::PushID((int)tool);ImGuiID gid=w->GetID("#tb");
-    float btnSz=30.f;
     ImRect bb(w->DC.CursorPos,{w->DC.CursorPos.x+btnSz,w->DC.CursorPos.y+btnSz});
     ImGui::ItemSize(ImVec2(btnSz,btnSz),0);if(!ImGui::ItemAdd(bb,gid)){ImGui::PopID();return false;}
     // 纯手动鼠标检测: 不使用ButtonBehavior(它会响应右键导致工具切换)
@@ -1232,7 +1398,7 @@ static void renderInlinePanels(){
         ImGui::Separator();ImGui::Text("%s",_("暗角"));
         resetBtnAdj("reset_vig",[&](){ctx.adjustData.vignette_amount=0;ctx.adjustData.vignette_size=1;});
         sliderRow("##vigA",&ctx.adjustData.vignette_amount,0,2,_("强度"));
-        sliderRow("##vigS",&ctx.adjustData.vignette_size,0.1f,5,_("大小"));
+        sliderRow("##vigS",&ctx.adjustData.vignette_size,0.f,1.f,_("大小"));
     }
     // GPU调光调色已移到 editorPreRenderAdjust() (在GPU渲染前调用)
     // ── 画布设置 ──
@@ -1244,57 +1410,75 @@ static void renderInlinePanels(){
         static bool scaleOriginal=false;
         static int anchorCol=1, anchorRow=1;
 
-        ImGui::Text("%s",_("宽度"));ImGui::SetNextItemWidth(-1);ImGui::InputInt("##cw",&sw);
-        ImGui::Text("%s",_("高度"));ImGui::SetNextItemWidth(-1);ImGui::InputInt("##ch",&sh);
-        ImGui::Checkbox(_("保持宽高比"),&keepAspect);
-        ImGui::Checkbox(_("缩放原图"),&scaleOriginal);
-
-        ImGui::Separator();
-        ImGui::Text("%s",_("扩展方向"));
-        // 九宫格: 锚点格高亮(蓝色), 非锚点格画粗大箭头指向锚点(表示扩展方向)
-        // 参考Krita: 从锚点向各方向扩展
+        ImGui::Text("%s",_("宽度"));ImGui::SetNextItemWidth(-1);
+        if(ImGui::InputInt("##cw",&sw)){
+            if(keepAspect&&ctx2.canvasW>0){sh=(int)std::round((float)sw*ctx2.canvasH/ctx2.canvasW);}
+        }
+        ImGui::Text("%s",_("高度"));ImGui::SetNextItemWidth(-1);
+        if(ImGui::InputInt("##ch",&sh)){
+            if(keepAspect&&ctx2.canvasH>0){sw=(int)std::round((float)sh*ctx2.canvasW/ctx2.canvasH);}
+        }
+        // 左侧文字"扩展方向" + 九宫格 + 右侧保持宽高比/缩放原图
         {
             float cellSize=24.f;
+            float gridGap=3.f;
+            float gridW=3*cellSize+2*gridGap;
+            const char* dirLabel=_("扩展方向");
+            float labelW=ImGui::CalcTextSize(dirLabel).x+8.f;
             ImVec2 gridStart=ImGui::GetCursorScreenPos();
             ImDrawList*dl=ImGui::GetWindowDrawList();
+            // 左侧文字: 垂直居中与九宫格中间格对齐
+            float midRowCenterY=gridStart.y+cellSize+gridGap+cellSize*0.5f;
+            float labelY=midRowCenterY-ImGui::GetTextLineHeight()*0.5f;
+            ImGui::SetCursorScreenPos({gridStart.x, labelY});
+            ImGui::Text("%s",dirLabel);
+            // 九宫格向右偏移labelW
+            float gridX=gridStart.x+labelW;
+            // 九宫格: 高亮格=当前图片中心, 其他格=扩展/删除方向
             for(int r=0;r<3;r++){
                 for(int c=0;c<3;c++){
-                    if(c>0)ImGui::SameLine(0,3);
-                    float x=gridStart.x+c*(cellSize+3), y=gridStart.y+r*(cellSize+3);
-                    ImGui::SetCursorScreenPos({x,y});
+                    float x=gridX+c*(cellSize+gridGap), y=gridStart.y+r*(cellSize+gridGap);
+                    if(r==0&&c==0){ImGui::SetCursorScreenPos({x,y});}
+                    else if(c>0){ImGui::SameLine(0,gridGap);ImGui::SetCursorScreenPos({x,y});}
+                    else{ImGui::SetCursorScreenPos({x,y});}
                     int cellId=r*3+c+1;
                     ImGui::PushID(cellId);
                     bool isAnchor=(anchorCol==c&&anchorRow==r);
                     if(isAnchor)ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(0.3f,0.55f,0.86f,0.9f));
                     if(ImGui::Button("##anc",ImVec2(cellSize,cellSize))){anchorCol=c;anchorRow=r;}
                     if(isAnchor)ImGui::PopStyleColor();
-                    if(!isAnchor){
-                        // 非锚点格: 画从中心指向锚点的粗大箭头
-                        float ccx=x+cellSize*0.5f, ccy=y+cellSize*0.5f;
-                        int dirX=anchorCol-c, dirY=anchorRow-r;
-                        float arrowLen=cellSize*0.55f;
-                        float dx=(float)dirX, dy=(float)dirY;
-                        if(dx!=0||dy!=0){
-                            float len=std::sqrt(dx*dx+dy*dy);
-                            dx/=len; dy/=len;
-                            ImVec2 aStart={ccx-dx*arrowLen*0.5f, ccy-dy*arrowLen*0.5f};
-                            ImVec2 aEnd={ccx+dx*arrowLen*0.5f, ccy+dy*arrowLen*0.5f};
-                            dl->AddLine(aStart, aEnd, IM_COL32(100,180,255,220), 2.5f);
-                            float ah=cellSize*0.18f;
-                            dl->AddTriangleFilled(
-                                {aEnd.x, aEnd.y},
-                                {aEnd.x-dx*ah-dy*ah*0.7f, aEnd.y-dy*ah+dx*ah*0.7f},
-                                {aEnd.x-dx*ah+dy*ah*0.7f, aEnd.y-dy*ah-dx*ah*0.7f},
-                                IM_COL32(100,180,255,220));
-                        }
+                    // 高亮格: 中心白色方块(代表当前图片)
+                    float ccx=x+cellSize*0.5f, ccy=y+cellSize*0.5f;
+                    if(isAnchor){
+                        dl->AddRectFilled({ccx-5,ccy-5},{ccx+5,ccy+5},IM_COL32(255,255,255,220));
                     } else {
-                        float ccx=x+cellSize*0.5f, ccy=y+cellSize*0.5f;
-                        dl->AddRectFilled({ccx-4,ccy-4},{ccx+4,ccy+4},IM_COL32(255,255,255,220));
+                        // 非高亮格: 画箭头指向锚点格
+                        int dirX=anchorCol-c, dirY=anchorRow-r;
+                        float dx=(float)dirX, dy=(float)dirY;
+                        float len=std::sqrt(dx*dx+dy*dy);
+                        dx/=len; dy/=len;
+                        float arrowLen=cellSize*0.5f;
+                        ImVec2 aStart={ccx-dx*arrowLen*0.5f, ccy-dy*arrowLen*0.5f};
+                        ImVec2 aEnd={ccx+dx*arrowLen*0.5f, ccy+dy*arrowLen*0.5f};
+                        dl->AddLine(aStart, aEnd, IM_COL32(100,180,255,220), 2.5f);
+                        float ah=cellSize*0.18f;
+                        dl->AddTriangleFilled(
+                            {aEnd.x, aEnd.y},
+                            {aEnd.x-dx*ah-dy*ah*0.7f, aEnd.y-dy*ah+dx*ah*0.7f},
+                            {aEnd.x-dx*ah+dy*ah*0.7f, aEnd.y-dy*ah-dx*ah*0.7f},
+                            IM_COL32(100,180,255,220));
                     }
                     ImGui::PopID();
                 }
             }
-            ImGui::SetCursorScreenPos({gridStart.x,gridStart.y+3*(cellSize+3)+4});
+            // 右侧: 保持宽高比 + 缩放原图 (间隔20px)
+            float rightX=gridX+gridW+20.f;
+            ImGui::SetCursorScreenPos({rightX, gridStart.y});
+            ImGui::Checkbox(_("保持宽高比"),&keepAspect);
+            ImGui::SetCursorScreenPos({rightX, gridStart.y+ImGui::GetFrameHeight()+4});
+            ImGui::Checkbox(_("缩放原图"),&scaleOriginal);
+            // 移动光标到九宫格下方
+            ImGui::SetCursorScreenPos({gridStart.x,gridStart.y+3*(cellSize+gridGap)+4});
         }
 
         ImGui::Separator();
@@ -1308,15 +1492,38 @@ static void renderInlinePanels(){
                         memcpy(np.data()+((size_t)y*nw+x)*4,l->rowPtr(sy2)+sx2*4,4);
                     }
                 } else {
+                    // 锚点方向: anchorCol/Row定义原图在新画布中的位置
+                    // 放大: 在锚点方向添加空间; 缩小: 从非锚点方向删除像素
+                    // 计算源偏移(srcX/srcY)和目标偏移(dstX/dstY)
                     int dstX=0,dstY=0;
-                    if(anchorCol==0)dstX=0; else if(anchorCol==1)dstX=(nw-l->w)/2; else dstX=nw-l->w;
-                    if(anchorRow==0)dstY=0; else if(anchorRow==1)dstY=(nh-l->h)/2; else dstY=nh-l->h;
-                    int cw2=std::min(l->w,nw),ch2=std::min(l->h,nh);
-                    int srcX=std::max(0,-dstX),srcY=std::max(0,-dstY);
-                    dstX=std::max(0,dstX);dstY=std::max(0,dstY);
+                    int srcX=0,srcY=0;
+                    if(l->w<=nw){
+                        // 画布更宽: 原图在锚点位置
+                        if(anchorCol==0)dstX=0;
+                        else if(anchorCol==1)dstX=(nw-l->w)/2;
+                        else dstX=nw-l->w;
+                        srcX=0;
+                    } else {
+                        // 画布更窄: 从锚点对侧裁剪
+                        if(anchorCol==0)srcX=0;
+                        else if(anchorCol==1)srcX=(l->w-nw)/2;
+                        else srcX=l->w-nw;
+                        dstX=0;
+                    }
+                    if(l->h<=nh){
+                        if(anchorRow==0)dstY=0;
+                        else if(anchorRow==1)dstY=(nh-l->h)/2;
+                        else dstY=nh-l->h;
+                        srcY=0;
+                    } else {
+                        if(anchorRow==0)srcY=0;
+                        else if(anchorRow==1)srcY=(l->h-nh)/2;
+                        else srcY=l->h-nh;
+                        dstY=0;
+                    }
+                    int cw2=std::min(l->w-srcX,nw-dstX),ch2=std::min(l->h-srcY,nh-dstY);
                     for(int y=0;y<ch2;y++){
-                        if(y+dstY>=nh)break;
-                        int copyW=std::min(cw2-srcX,nw-dstX);
+                        int copyW=std::min(cw2,nw-dstX);
                         if(copyW>0)memcpy(np.data()+((size_t)(y+dstY)*nw+dstX)*4,l->rowPtr(y+srcY)+srcX*4,copyW*4);
                     }
                 }
@@ -1483,74 +1690,29 @@ static void renderLeftPanel(){
         s_sliderLabelW=maxW+ImGui::GetStyle().ItemSpacing.x+8.f;
     }
 
-    // 工具栏: 固定2行, 上6个下3个, 不自动换行
+    // 工具栏: 1行9个按钮, 自适应宽度
     ImGui::Separator();
     {
         struct ToolBtn{Tool t;EdIcon ic;const char* tip;};
-        const ToolBtn row1[]={
+        const ToolBtn row[]={
+            {Tool::Hand,EDI_Hand,_("平移(H)")},
             {Tool::Brush,EDI_Brush,_("画笔(B)")},
             {Tool::Eraser,EDI_Eraser,_("橡皮擦(E)")},
-            {Tool::Fill,EDI_Fill,_("填充(F)")},
             {Tool::Gradient,EDI_Gradient,_("渐变(G)")},
             {Tool::Text,EDI_Text,_("文字(T)")},
             {Tool::Eyedropper,EDI_Picker,_("取色器(I)")},
-        };
-        const ToolBtn row2[]={
-            {Tool::SelectMagic,EDI_SelMagic,_("魔术棒(W)")},
             {Tool::Move,EDI_Move,_("移动/缩放图层(M)")},
-            {Tool::Hand,EDI_Hand,_("平移(H)")},
+            {Tool::SelectMagic,EDI_SelMagic,_("魔术棒(W)")},
             {Tool::Curve,EDI_Curve,_("线框(Q)")},
         };
+        int nTools=sizeof(row)/sizeof(row[0]);
         float spacing=1.f;
-        for(int i=0;i<6;i++){
+        float availW=ImGui::GetContentRegionAvail().x;
+        float btnSz=std::floor((availW-(nTools-1)*spacing)/nTools);
+        btnSz=std::clamp(btnSz,24.f,40.f);
+        for(int i=0;i<nTools;i++){
             if(i>0)ImGui::SameLine(0,spacing);
-            toolBtn(row1[i].t,row1[i].ic,row1[i].tip);
-        }
-        for(int i=0;i<4;i++){
-            if(i>0)ImGui::SameLine(0,spacing);
-            toolBtn(row2[i].t,row2[i].ic,row2[i].tip);
-        }
-        // 第三行: 另存为按钮 (异步保存时显示进度掩模)
-        {
-            // 检查异步保存状态
-            bool saving = editorIsSaving();
-            float saveProgress = editorGetSaveProgress();
-            // 保存完成时清理
-            static bool s_saveDoneNotified = false;
-            if(!saving && saveProgress >= 1.f) {
-                if(!s_saveDoneNotified) {
-                    s_saveDoneNotified = true;
-                    if(editorSaveSucceeded()) {
-                        g_viewer.showToast(_("保存完成"));
-                    } else {
-                        g_viewer.showToast(_("保存失败"));
-                    }
-                }
-            } else {
-                s_saveDoneNotified = false;
-            }
-
-            if(saving) {
-                // 保存中: 显示带进度掩模的图标按钮(不可点击)
-                ImGui::PushID("##saveBtnSaving");
-                ImGui::InvisibleButton("##saveBtn", ImVec2(30,30));
-                ImVec2 mn=ImGui::GetItemRectMin(), mx=ImGui::GetItemRectMax();
-                ImDrawList*dl=ImGui::GetWindowDrawList();
-                dl->AddRectFilled(mn,mx,IM_COL32(60,60,70,200),4.f);
-                // 先画完整图标(暗淡)
-                ImVec2 center={(mn.x+mx.x)*0.5f,(mn.y+mx.y)*0.5f};
-                drawIcon(dl,EDI_SaveAs,center,15.f,IM_COL32(120,120,130,255));
-                // 50%透明度掩模从左到右清除
-                float clearX = mn.x + (mx.x-mn.x)*saveProgress;
-                if(clearX < mx.x) {
-                    dl->AddRectFilled({clearX,mn.y},mx,IM_COL32(0,0,0,128),0);
-                }
-                ImGui::PopID();
-            } else {
-                if(iconBtn(EDI_SaveAs,_("另存为"),30.f)){
-                    handleSaveAs();
-                }
-            }
+            toolBtn(row[i].t,row[i].ic,row[i].tip,btnSz);
         }
     }
     // 右键功能下拉框 (常态显示, 默认线框) — 自适应宽度
@@ -1574,22 +1736,63 @@ static void renderLeftPanel(){
             s_rightClickTool=rmbEnums[rmbIdx];
         }
     }
-    // 另存为路径 + 浏览按钮 (常态显示, 无标签文字)
+    // 另存为路径 + 浏览按钮 + 另存为图标按钮 — 整行自适应宽度
     {
         ImGui::Separator();
         char pathDisp[256];
         strncpy(pathDisp, s_saveAsPath.c_str(), 255); pathDisp[255]=0;
-        ImGui::SetNextItemWidth(-50);
+        float fp=ImGui::GetStyle().FramePadding.x;
+        float browseW = ImGui::CalcTextSize(_("浏览")).x + fp*2;
+        float saveIconW = ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.y; // 高度满格(含padding)
+        float gap=4.f;
+        float availW=ImGui::GetContentRegionAvail().x;
+        float inputW=availW - browseW - saveIconW - gap*2;
+        inputW=std::max(inputW,40.f);
+        ImGui::SetNextItemWidth(inputW);
         ImGui::InputText("##savepath", pathDisp, 256, ImGuiInputTextFlags_EnterReturnsTrue);
         s_saveAsPath = pathDisp;
-        ImGui::SameLine(0, 2);
-        if(ImGui::Button(_("浏览"), {-1, 0})){
+        ImGui::SameLine(0, gap);
+        if(ImGui::Button(_("浏览"), {browseW, 0})){
             browseSaveAsPath();
+        }
+        ImGui::SameLine(0, gap);
+        // 另存为图标按钮 (异步保存时显示进度遮罩)
+        {
+            bool saving = editorIsSaving();
+            float saveProgress = editorGetSaveProgress();
+            static bool s_saveDoneNotified = false;
+            if(!saving && saveProgress >= 1.f) {
+                if(!s_saveDoneNotified) {
+                    s_saveDoneNotified = true;
+                    if(editorSaveSucceeded()) g_viewer.showToast(_("保存完成"));
+                    else g_viewer.showToast(_("保存失败"));
+                }
+            } else { s_saveDoneNotified = false; }
+            // 统一用InvisibleButton做图标按钮(保存中/非保存中都显示图标)
+            ImGui::PushID("##saveBtn");
+            ImGui::InvisibleButton("##saveBtnIB", ImVec2(saveIconW, ImGui::GetFrameHeight()));
+            ImVec2 mn=ImGui::GetItemRectMin(), mx=ImGui::GetItemRectMax();
+            ImDrawList*dl=ImGui::GetWindowDrawList();
+            bool hov=ImGui::IsItemHovered();
+            // 背景
+            dl->AddRectFilled(mn,mx,hov?IM_COL32(80,80,90,220):IM_COL32(60,60,70,200),4.f);
+            // 图标
+            ImVec2 center={(mn.x+mx.x)*0.5f,(mn.y+mx.y)*0.5f};
+            ImU32 iconCol = saving ? IM_COL32(120,120,130,255) : (hov?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+            drawIcon(dl,EDI_SaveAs,center,saveIconW*0.7f,iconCol);
+            // 保存进度遮罩
+            if(saving){
+                float clearX = mn.x + (mx.x-mn.x)*saveProgress;
+                if(clearX < mx.x) dl->AddRectFilled({clearX,mn.y},mx,IM_COL32(0,0,0,128),0);
+            }
+            if(hov)ImGui::SetTooltip("%s",_("另存为"));
+            if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !saving) handleSaveAs();
+            ImGui::PopID();
         }
     }
     ImGui::Separator();
 
-    // ── 调色板 + 当前颜色 (工具按钮下方) ──
+    // ── 调色板 + 当前颜色 (调色板左, 重叠色块右, 等高) ──
     // 左键=选前景色, 右键=选背景色
     {
         // 常用色板 (HSV色环内圈+黑白灰)
@@ -1601,21 +1804,47 @@ static void renderLeftPanel(){
             {128,64,0,255},{64,128,0,255},{0,128,64,255},{0,64,128,255},
             {64,0,128,255},{128,0,64,255},{200,100,50,255},{50,100,200,255},
         };
+
+        // 右侧重叠色块尺寸
         int cols=8;
-        float cs=(ImGui::GetContentRegionAvail().x-(cols-1)*2.f)/cols;
-        cs=std::clamp(cs,14.f,26.f);
+        int nSwatch=(int)(sizeof(palette)/sizeof(palette[0]));
+        int rows=(nSwatch+cols-1)/cols;
+        float swGap=2.f;
+        float colorBlockGap=6.f;
+        float overlap=0.f; // 将在知道cbSz后计算
+
+        // 整体缩小调色板让前景背景色方块完整显示
+        // 先确定右侧色块区域所需宽度: 背景方块右下角对齐容器底边, 右移overlap
+        // 前景色背景色方块: 边长放大15% (0.525→0.604)
+        float availW=ImGui::GetContentRegionAvail().x;
+        float ratio=0.604f;
+        // 先估一个paletteW
+        float paletteW=availW*0.7f;
+        float csActual, paletteH, cbSz, colorAreaW, overlap2;
+        for(int iter=0;iter<5;iter++){
+            csActual=std::clamp((paletteW-(cols-1)*swGap)/cols, 10.f, 22.f);
+            paletteH=rows*csActual+(rows-1)*swGap;
+            cbSz=paletteH*ratio;
+            overlap2=cbSz*0.25f;
+            colorAreaW=cbSz+overlap2+colorBlockGap;
+            paletteW=availW-colorAreaW;
+        }
+        overlap=overlap2;
+
         ImDrawList*dl=ImGui::GetWindowDrawList();
         ImVec2 gridStart=ImGui::GetCursorScreenPos();
-        for(int i=0;i<(int)(sizeof(palette)/sizeof(palette[0]));i++){
+
+        // 调色板绘制
+        for(int i=0;i<nSwatch;i++){
             int col=i%cols,row=i/cols;
-            float x=gridStart.x+col*(cs+2.f),y=gridStart.y+row*(cs+2.f);
+            float x=gridStart.x+col*(csActual+swGap),y=gridStart.y+row*(csActual+swGap);
             ImU32 pc=IM_COL32(palette[i][0],palette[i][1],palette[i][2],palette[i][3]);
-            dl->AddRectFilled({x,y},{x+cs,y+cs},pc,2.f);
-            dl->AddRect({x,y},{x+cs,y+cs},IM_COL32(60,60,70,200),2.f,0,1.f);
+            dl->AddRectFilled({x,y},{x+csActual,y+csActual},pc,2.f);
+            dl->AddRect({x,y},{x+csActual,y+csActual},IM_COL32(60,60,70,200),2.f,0,1.f);
             // InvisibleButton per swatch
             ImGui::SetCursorScreenPos({x,y});
             ImGui::PushID(i);
-            ImGui::InvisibleButton("##sw",ImVec2(cs,cs));
+            ImGui::InvisibleButton("##sw",ImVec2(csActual,csActual));
             if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){
                 memcpy(ctx.brush.color,palette[i],4);
             }
@@ -1625,36 +1854,47 @@ static void renderLeftPanel(){
             if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("左键=前景色 右键=背景色"));
             ImGui::PopID();
         }
-        ImGui::SetCursorScreenPos({gridStart.x,gridStart.y+((int)(sizeof(palette)/sizeof(palette[0]))-1)/cols*(cs+2.f)+cs+4.f});
 
-        // 当前前景色/背景色显示 (横排) - 带灰色边框(alpha=0.5)
-        ImVec2 curStart=ImGui::GetCursorScreenPos();
-        float lblW=50.f, boxW=(ImGui::GetContentRegionAvail().x-lblW-8)*0.5f;
-        float boxH=22.f;
-        // 前景色
-        ImGui::Text("%s",_("颜色"));ImGui::SameLine(lblW);
-        {
-            ImVec4 fgc(ctx.brush.color[0]/255.f,ctx.brush.color[1]/255.f,ctx.brush.color[2]/255.f,ctx.brush.color[3]/255.f);
-            ImGui::PushStyleColor(ImGuiCol_Border,ImVec4(0.5f,0.5f,0.5f,0.5f));
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,1.0f);
-            ImGui::ColorButton("##fgcur",fgc,ImGuiColorEditFlags_AlphaPreview|ImGuiColorEditFlags_NoTooltip,ImVec2(boxW,boxH));
-            ImGui::PopStyleVar();
-            ImGui::PopStyleColor();
-            if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){s_fgPickerOpen=!s_fgPickerOpen;s_bgPickerOpen=false;ImVec2 r=ImGui::GetItemRectMin();s_fgPickerPos={r.x+r.y*0+r.x*0+ImGui::GetItemRectSize().x,r.y};}
-        }
-        ImGui::SameLine(0,4);
-        // 背景色
-        ImGui::Text("%s",_("")); // spacer
-        ImGui::SameLine(0,0);
-        {
-            ImVec4 bgc(ctx.gradient.c2[0]/255.f,ctx.gradient.c2[1]/255.f,ctx.gradient.c2[2]/255.f,ctx.gradient.c2[3]/255.f);
-            ImGui::PushStyleColor(ImGuiCol_Border,ImVec4(0.5f,0.5f,0.5f,0.5f));
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,1.0f);
-            ImGui::ColorButton("##bgcur",bgc,ImGuiColorEditFlags_AlphaPreview|ImGuiColorEditFlags_NoTooltip,ImVec2(boxW,boxH));
-            ImGui::PopStyleVar();
-            ImGui::PopStyleColor();
-            if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){s_bgPickerOpen=!s_bgPickerOpen;s_fgPickerOpen=false;ImVec2 r=ImGui::GetItemRectMin();s_bgPickerPos={r.x,r.y};}
-        }
+        // 右侧重叠色块: 前景(左上) 背景(右下), 重叠1/4
+        // 背景方块向右下45度移动到容器底边
+        float cbX=gridStart.x+paletteW+colorBlockGap;
+        // 前景方块: 在容器顶部, 左移30px
+        float cbY=gridStart.y;
+        // 背景方块: 右下角对齐容器底边
+        float containerBottom=gridStart.y+paletteH;
+        float fgLeftShift=20.f;
+        ImVec2 fgMin={cbX-fgLeftShift,cbY};
+        ImVec2 fgMax={cbX-fgLeftShift+cbSz,cbY+cbSz};
+        ImVec2 bgMax={cbX+cbSz+overlap, containerBottom};
+        ImVec2 bgMin={bgMax.x-cbSz, bgMax.y-cbSz};
+        ImU32 grayFrameCol=IM_COL32(120,120,130,200);
+        ImU32 fgCol=IM_COL32(ctx.brush.color[0],ctx.brush.color[1],ctx.brush.color[2],ctx.brush.color[3]);
+        ImU32 bgCol=IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],ctx.gradient.c2[3]);
+        // 先画背景色(下层)
+        dl->AddRectFilled(bgMin,bgMax,bgCol,2.f);
+        dl->AddRect(bgMin,bgMax,grayFrameCol,2.f,0,1.f);
+        // 再画前景色(上层)
+        dl->AddRectFilled(fgMin,fgMax,fgCol,2.f);
+        dl->AddRect(fgMin,fgMax,grayFrameCol,2.f,0,1.f);
+
+        // 交互: 左键点击前景色区域→前景色选择器, 左键点击背景色区域→背景色选择器
+        // 前景色可点区域(不与背景色重叠的部分)
+        ImGui::SetCursorScreenPos(fgMin);
+        ImGui::PushID("##fgColorBlock");
+        ImGui::InvisibleButton("##fgcb",ImVec2(cbSz,cbSz));
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("前景色"));
+        if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){s_fgPickerOpen=!s_fgPickerOpen;s_bgPickerOpen=false;s_fgPickerPos={fgMax.x,fgMin.y};}
+        ImGui::PopID();
+        // 背景色可点区域
+        ImGui::SetCursorScreenPos(bgMin);
+        ImGui::PushID("##bgColorBlock");
+        ImGui::InvisibleButton("##bgcb",ImVec2(cbSz,cbSz));
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("背景色"));
+        if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){s_bgPickerOpen=!s_bgPickerOpen;s_fgPickerOpen=false;s_bgPickerPos={bgMax.x,bgMin.y};}
+        ImGui::PopID();
+
+        // 移动光标到调色板下方
+        ImGui::SetCursorScreenPos({gridStart.x,gridStart.y+paletteH+4.f});
         // 颜色选择器窗口由renderEditorPanels单独渲染(最高z-order)
         ImGui::Separator();
     }
@@ -1699,38 +1939,53 @@ static void renderLeftPanel(){
                 ImGui::PopID();
             }
         }
-        // 8种预设画笔 - 以实际笔迹为图标, 右键菜单(复原/换画笔), 持久化到fcc.json
-        // 悬浮预设时, 修改顶部笔迹预览显示该预设效果
-        static int s_hoveredPreset = -1; // 当前悬浮的预设索引 (-1=无)
-        struct HoverPresetParams{ float sz=0,hd=0,op=0; int sh=0; };
-        static HoverPresetParams s_hoverPresetParams; // 悬浮预设的参数缓存
+        // 12种预设画笔 - 以实际笔迹为图标, 右键菜单(复原/换画笔), 持久化到fcc.json
+        // 悬浮预设时, 弹出独立笔迹预览框显示该预设效果
+        if(!s_hoveredPresetValid) {
+            s_hoveredPreset = -1;
+            s_hoveredPresetValid = true;
+        }
         ImGui::Text("%s",_("预设画笔"));
         {
             struct Preset{float sz,hd,op; int sh;};
             // 默认预设(初始值, "复原"时恢复) — shape: 0=圆 1=斜条 2=喷枪 3=扁平
-            static const Preset defaultPresets[8]={
-                {5,0.95f,1.f,0},   // 硬笔
-                {15,0.7f,1.f,0},   // 柔笔
-                {40,0.4f,0.7f,0},  // 水彩
-                {25,0.3f,0.3f,2},  // 喷枪
-                {30,0.9f,1.f,0},   // 马克笔(原方形→圆)
-                {20,0.6f,0.8f,1},  // 斜条
-                {18,0.5f,0.6f,0},  // 粉笔(原粉笔→圆)
-                {35,0.85f,0.9f,3}, // 油画
+            // 12种差异大: 从硬细到粗柔, 从实心到颗粒, 从不透明到半透
+            static const Preset defaultPresets[12]={
+                {2, 0.98f, 1.0f, 0},   // 铅笔: 极细极硬
+                {5, 0.95f, 1.0f, 0},   // 硬笔: 细硬
+                {12,0.8f, 1.0f, 0},    // 钢笔: 中硬
+                {25,0.5f, 1.0f, 0},    // 马克笔: 中粗中柔
+                {40,0.3f, 0.9f, 0},    // 水彩: 粗柔半透
+                {60,0.2f, 0.7f, 0},    // 大刷: 超粗超柔
+                {15,0.6f, 0.8f, 1},    // 斜条: 中等斜
+                {30,0.9f, 1.0f, 1},    // 扁刷: 粗斜硬
+                {25,0.3f, 0.3f, 2},    // 喷枪: 中等喷洒
+                {50,0.15f,0.2f, 2},    // 大喷: 粗喷低密度
+                {18,0.5f, 0.6f, 3},    // 粉笔: 中等颗粒
+                {35,0.85f,0.9f, 3},    // 油画: 粗颗粒高密度
             };
-            static const char* presetNames[8]={
-                _("硬笔"),_("柔笔"),_("水彩"),_("喷枪"),
-                _("马克笔"),_("斜条"),_("粉笔"),_("油画"),
+            static const char* presetNames[12]={
+                _("铅笔"),_("硬笔"),_("钢笔"),_("马克笔"),
+                _("水彩"),_("大刷"),_("斜条"),_("扁刷"),
+                _("喷枪"),_("大喷"),_("粉笔"),_("油画"),
             };
             // 可变预设(从持久化加载或使用默认)
-            static Preset presets[8];
+            static Preset presets[12];
             static bool presetsLoaded=false;
             if(!presetsLoaded){
                 std::vector<BrushPreset> loaded;
                 editorLoadBrushPresets(loaded);
-                if(loaded.size()==8){
-                    for(int i=0;i<8;i++){
-                        presets[i]={loaded[i].sz,loaded[i].hd,loaded[i].op,loaded[i].sh};
+                if(loaded.size()==12){
+                    // 版本检测: 旧版持久化数据全部sh==0(圆形), 不含形状信息
+                    // → 使用新默认预设(含各种形状)
+                    bool allRound=true;
+                    for(int i=0;i<12;i++) if(loaded[i].sh!=0){allRound=false;break;}
+                    if(allRound){
+                        memcpy(presets,defaultPresets,sizeof(presets));
+                    }else{
+                        for(int i=0;i<12;i++){
+                            presets[i]={loaded[i].sz,loaded[i].hd,loaded[i].op,loaded[i].sh};
+                        }
                     }
                 } else {
                     memcpy(presets,defaultPresets,sizeof(presets));
@@ -1738,12 +1993,13 @@ static void renderLeftPanel(){
                 presetsLoaded=true;
             }
 
-            int btnPerRow=4;
+            int btnPerRow=6;
+            int nPresets=12;
             float gap=2.f;
             float btnSz=(ImGui::GetContentRegionAvail().x-(btnPerRow-1)*gap)/btnPerRow;
             ImDrawList*dl=ImGui::GetWindowDrawList();
             s_hoveredPreset = -1;
-            for(int i=0;i<8;i++){
+            for(int i=0;i<nPresets;i++){
                 if(i%btnPerRow>0)ImGui::SameLine(0,gap);
                 ImGui::PushID(100+i);
                 // 纯手动按钮检测(同toolBtn), 不用InvisibleButton
@@ -1780,7 +2036,9 @@ static void renderLeftPanel(){
                     ctx.brush.opacity=presets[i].op;
                     ctx.brush.shape=(BrushShape)presets[i].sh;
                 }
-                // 右键: 上下文菜单
+                // 悬浮时显示预设名tooltip
+                if(hov) ImGui::SetTooltip("%s", presetNames[i]);
+                // 右键: 上下文菜单 (不透穿鼠标)
                 if(prclk){
                     ImGui::OpenPopup("##presetMenu");
                 }
@@ -1790,7 +2048,7 @@ static void renderLeftPanel(){
                     if(ImGui::MenuItem(_("复原"))){
                         presets[i]=defaultPresets[i];
                         std::vector<BrushPreset> toSave;
-                        for(int j=0;j<8;j++) toSave.push_back({presets[j].sz,presets[j].hd,presets[j].op,presets[j].sh});
+                        for(int j=0;j<12;j++) toSave.push_back({presets[j].sz,presets[j].hd,presets[j].op,presets[j].sh});
                         editorSaveBrushPresets(toSave);
                     }
                     if(ImGui::MenuItem(_("换画笔"))){
@@ -1799,7 +2057,7 @@ static void renderLeftPanel(){
                         presets[i].op=ctx.brush.opacity;
                         presets[i].sh=(int)ctx.brush.shape;
                         std::vector<BrushPreset> toSave;
-                        for(int j=0;j<8;j++) toSave.push_back({presets[j].sz,presets[j].hd,presets[j].op,presets[j].sh});
+                        for(int j=0;j<12;j++) toSave.push_back({presets[j].sz,presets[j].hd,presets[j].op,presets[j].sh});
                         editorSaveBrushPresets(toSave);
                     }
                     ImGui::EndPopup();
@@ -1813,35 +2071,58 @@ static void renderLeftPanel(){
                 s_hoverPresetParams.sh = presets[s_hoveredPreset].sh;
             }
         }
-        // 笔迹预览: GPU paintDabs渲染到GPU纹理显示
-        // 悬浮预设时显示该预设的效果, 否则显示当前画笔效果
+        // 笔迹预览: 仅显示当前画笔效果(悬浮预设时弹出独立预览框)
         ImGui::Separator();
         ImGui::Text("%s",_("笔迹"));
         {
+            static uint8_t s_previewBg[4]={40,40,48,255}; // 笔迹预览底色
+            static bool s_previewBgPickerOpen=false;
             float previewH=100.f;
             float previewW=ImGui::GetContentRegionAvail().x;
             ImVec2 pos=ImGui::GetCursorScreenPos();
             ImDrawList*dl=ImGui::GetWindowDrawList();
-            // 背景: 深色棋盘格
-            dl->AddRectFilled(pos,{pos.x+previewW,pos.y+previewH},IM_COL32(40,40,48,255),3.f);
-            // 用真实渲染的笔迹纹理
+            // 背景: 笔迹预览底色 (可点击弹出调色板)
+            ImU32 bgCol=IM_COL32(s_previewBg[0],s_previewBg[1],s_previewBg[2],s_previewBg[3]);
+            dl->AddRectFilled(pos,{pos.x+previewW,pos.y+previewH},bgCol,3.f);
+            // 用真实渲染的笔迹纹理(仅显示当前画笔, 不受悬浮预设影响)
             int texW=(int)previewW, texH=(int)previewH;
-            if(s_hoveredPreset >= 0) {
-                // 悬浮预设: 显示该预设的笔迹效果 (不改变实际画笔参数)
-                renderBrushPreviewTexture(s_brushPreviewCache,
-                    s_hoverPresetParams.sz, s_hoverPresetParams.hd,
-                    s_hoverPresetParams.op, 1.f,
-                    s_hoverPresetParams.sh, ctx.brush.color, texW, texH, true);
-            } else {
-                renderBrushPreviewTexture(s_brushPreviewCache,
-                    ctx.brush.size, ctx.brush.hardness, ctx.brush.opacity, 1.f,
-                    (int)ctx.brush.shape, ctx.brush.color, texW, texH, true);
-            }
+            renderBrushPreviewTexture(s_brushPreviewCache,
+                ctx.brush.size, ctx.brush.hardness, ctx.brush.opacity, 1.f,
+                (int)ctx.brush.shape, ctx.brush.color, texW, texH, true);
             if(s_brushPreviewCache.tex != render::INVALID_TEX) {
                 ImTextureID tid=toImTex(s_brushPreviewCache.tex);
                 if(tid) dl->AddImage(tid, pos, {pos.x+previewW, pos.y+previewH}, ImVec2(0,0), ImVec2(1,1));
             }
-            ImGui::Dummy(ImVec2(previewW,previewH));
+            // 点击弹出调色板选底色
+            ImGui::SetCursorScreenPos(pos);
+            ImGui::InvisibleButton("##previewBgClick",ImVec2(previewW,previewH));
+            if(ImGui::IsItemHovered()&&ImGui::IsItemClicked()){
+                s_previewBgPickerOpen=!s_previewBgPickerOpen;
+            }
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("点击选择底色"));
+            // 调色板弹出
+            if(s_previewBgPickerOpen){
+                ImGui::SetNextWindowSize(ImVec2(280,340));
+                float ppx=pos.x, ppy=pos.y+previewH+4;
+                if(ppx+280>g_viewer.screenW)ppx=g_viewer.screenW-280-4;
+                if(ppy+340>g_viewer.screenH)ppy=pos.y-340-4;
+                ImGui::SetNextWindowPos(ImVec2(ppx,ppy));
+                if(ImGui::Begin(_("预览底色##previewBgPicker"),&s_previewBgPickerOpen,
+                    ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoResize)){
+                    ImVec4 bgc(s_previewBg[0]/255.f,s_previewBg[1]/255.f,s_previewBg[2]/255.f,s_previewBg[3]/255.f);
+                    ImGui::ColorPicker4("##previewBgCP",(float*)&bgc,ImGuiColorEditFlags_AlphaBar|ImGuiColorEditFlags_DisplayRGB);
+                    s_previewBg[0]=(uint8_t)(bgc.x*255);s_previewBg[1]=(uint8_t)(bgc.y*255);
+                    s_previewBg[2]=(uint8_t)(bgc.z*255);s_previewBg[3]=(uint8_t)(bgc.w*255);
+                }
+                ImGui::End();
+                // 点击外部关闭
+                if(ImGui::IsMouseReleased(ImGuiMouseButton_Left)&&!ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow)){
+                    // 检查是否点击在预览区域
+                    ImVec2 mp=ImGui::GetIO().MousePos;
+                    if(!(mp.x>=pos.x&&mp.x<=pos.x+previewW&&mp.y>=pos.y&&mp.y<=pos.y+previewH))
+                        s_previewBgPickerOpen=false;
+                }
+            }
         }
         break;}
     case Tool::Fill:
@@ -2005,7 +2286,7 @@ static void renderRightPanel(){
         bool rowActive=ImGui::IsItemActive();
         ImVec2 rowEnd=ImGui::GetItemRectMax();
 
-        // 点击选中
+        // 点击选中 (原图图层i==0可选中, 棋盘格背景层不可选中)
         if(rowClick)ctx.activeLayerIdx=i;
 
         // 拖拽重排序
@@ -2045,7 +2326,7 @@ static void renderRightPanel(){
         ImU32 visCol=visHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255);
         if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,IM_COL32(60,60,70,180),3.f);
         drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
-        if(visHover)ImGui::SetTooltip("%s",_("可见性"));
+        if(visHover)ImGui::SetTooltip("%s",layer->visible?_("可见"):_("隐藏"));
         // 可见性按钮点击 (检测在InvisibleButton的click中, 但位于可见性区域则切换可见性而非选中)
         if(rowClick&&visHover){
             layer->visible=!layer->visible;ctx.markDirty();
@@ -2068,7 +2349,44 @@ static void renderRightPanel(){
             }
         }
 
-        // 缩略图
+        // 属性按钮: 可见性右侧第二个按钮
+        // curve图层 → 反选(invert); 普通层/mask层 → 锁定(lock)
+        // 原图层(0号)不显示属性按钮
+        if(i>0){
+            float propBtnGap=2.f;
+            ImVec2 propBtnTL={visBtnBR.x+propBtnGap, visBtnTL.y};
+            ImVec2 propBtnBR={propBtnTL.x+statusBtnSize, visBtnBR.y};
+            bool propHover = ImGui::IsMouseHoveringRect(propBtnTL,propBtnBR);
+            if(layer->isCurveLayer){
+                // 反选按钮
+                ImU32 propCol = layer->inverted ? IM_COL32(255,180,80,255) :
+                                (propHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+                if(propHover)wdl->AddRectFilled(propBtnTL,propBtnBR,IM_COL32(60,60,70,180),3.f);
+                if(layer->inverted)wdl->AddRectFilled(propBtnTL,propBtnBR,IM_COL32(100,70,30,180),3.f);
+                drawIcon(wdl,EDI_Invert,{(propBtnTL.x+propBtnBR.x)*0.5f,(propBtnTL.y+propBtnBR.y)*0.5f},statusBtnSize*0.72f,propCol);
+                if(propHover)ImGui::SetTooltip("%s",layer->inverted?_("反选"):_("选择"));
+                if(rowClick&&propHover){
+                    layer->inverted=!layer->inverted;
+                    ctx.markDirty();
+                    s_curveMaskDirty=true;
+                }
+            } else {
+                // 锁定按钮
+                bool isLocked=layer->locked;
+                ImU32 propCol = isLocked ? IM_COL32(255,200,80,255) :
+                                (propHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+                if(propHover)wdl->AddRectFilled(propBtnTL,propBtnBR,IM_COL32(60,60,70,180),3.f);
+                if(isLocked)wdl->AddRectFilled(propBtnTL,propBtnBR,IM_COL32(100,80,30,180),3.f);
+                drawIcon(wdl,isLocked?EDI_Lock:EDI_Unlock,
+                    {(propBtnTL.x+propBtnBR.x)*0.5f,(propBtnTL.y+propBtnBR.y)*0.5f},
+                    statusBtnSize*0.72f,propCol);
+                if(propHover)ImGui::SetTooltip("%s",isLocked?_("锁定"):_("未锁定"));
+                if(rowClick&&propHover){
+                    layer->locked=!layer->locked;
+                    ctx.markDirty();
+                }
+            }
+        }
         if(layer->texDirty)layer->uploadTexture();
         // mask/curve图层用mask纹理显示缩略图
         uint32_t thumbTex = layer->texHandle;
@@ -2094,7 +2412,10 @@ static void renderRightPanel(){
             }
             isDark=s_isDarkCached;
         }
-        ImVec2 thumbTL={rowStart.x+statusBtnSize+2,rowStart.y};
+        // 缩略图位置: 跳过可见性按钮 + (属性按钮, 仅i>0时)
+        float thumbStartX = rowStart.x+statusBtnSize+2;
+        if(i>0) thumbStartX += statusBtnSize+2; // 属性按钮占位
+        ImVec2 thumbTL={thumbStartX,rowStart.y};
         ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
         // 棋盘格透明背景 — 预渲染纹理替代逐格绘制
         {
@@ -2133,7 +2454,16 @@ static void renderRightPanel(){
             wdl->AddText(nullptr,0,{textX,textY},isSel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255),nameBuf);
         }
         if(rowHover&&!visHover){
-            ImGui::SetTooltip("%s\n%s",nameBuf,_("点击设为编辑图层"));
+            // 检查是否在属性按钮上(反选/锁定), 是则不显示行级tooltip
+            bool onPropBtn=false;
+            if(i>0){
+                float propBtnGap=2.f;
+                ImVec2 propBtnTL={visBtnBR.x+propBtnGap, visBtnTL.y};
+                ImVec2 propBtnBR={propBtnTL.x+statusBtnSize, visBtnBR.y};
+                onPropBtn=ImGui::IsMouseHoveringRect(propBtnTL,propBtnBR);
+            }
+            if(!onPropBtn)
+                ImGui::SetTooltip("%s\n%s",nameBuf,_("点击设为编辑图层"));
         }
 
         // 推进光标到下一行
@@ -2141,31 +2471,32 @@ static void renderRightPanel(){
         ImGui::PopID();
     }
     // ── 棋盘格背景伪图层行 (在最底部, 带可见性按钮) ──
+    // 可见性按钮外区域鼠标透穿(用Dummy代替InvisibleButton)
     {
         float thumbSize=36;
         float statusBtnSize=24.f;
         float rowH=thumbSize+4;
         float contentW=ImGui::GetContentRegionAvail().x;
         ImVec2 rowStart=ImGui::GetCursorScreenPos();
-        ImGui::InvisibleButton("##chkrow",ImVec2(contentW,rowH));
-        bool rowHover=ImGui::IsItemHovered();
-        bool rowClick=ImGui::IsItemClicked();
-        ImVec2 rowEnd=ImGui::GetItemRectMax();
         ImDrawList*wdl=ImGui::GetWindowDrawList();
-        // 背景行
-        if(rowHover)wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},IM_COL32(60,60,70,120),3.f,0,1.f);
-        // 可见性按钮
+        // 可见性按钮区域
         float visBtnOffset=(thumbSize-statusBtnSize)*0.5f;
         ImVec2 visBtnTL={rowStart.x, rowStart.y+visBtnOffset};
         ImVec2 visBtnBR={rowStart.x+statusBtnSize, rowStart.y+visBtnOffset+statusBtnSize};
-        bool visHover = rowHover && ImGui::GetIO().MousePos.x>=visBtnTL.x && ImGui::GetIO().MousePos.x<=visBtnBR.x
-                       && ImGui::GetIO().MousePos.y>=visBtnTL.y && ImGui::GetIO().MousePos.y<=visBtnBR.y;
+        bool visHover = ImGui::IsMouseHoveringRect(visBtnTL,visBtnBR);
+        // 可见性按钮用InvisibleButton
+        ImGui::SetCursorScreenPos(visBtnTL);
+        ImGui::InvisibleButton("##chkvis",ImVec2(statusBtnSize,statusBtnSize));
+        bool visClick=ImGui::IsItemClicked();
+        // Dummy占位整行(不捕获鼠标, 鼠标透穿给面板)
+        ImGui::SetCursorScreenPos(rowStart);
+        ImGui::Dummy(ImVec2(contentW,rowH));
         EdIcon visIcon=ctx.showCheckerBg?EDI_Visible:EDI_Hidden;
         ImU32 visCol=visHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255);
         if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,IM_COL32(60,60,70,180),3.f);
         drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
-        if(rowClick&&visHover){ctx.showCheckerBg=!ctx.showCheckerBg;ctx.markDirty();}
-        if(visHover)ImGui::SetTooltip("%s",_("可见性"));
+        if(visClick){ctx.showCheckerBg=!ctx.showCheckerBg;ctx.markDirty();}
+        if(visHover)ImGui::SetTooltip("%s",ctx.showCheckerBg?_("可见"):_("隐藏"));
         // 棋盘格缩略图 — 预渲染纹理
         ImVec2 thumbTL={rowStart.x+statusBtnSize+2,rowStart.y};
         ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
@@ -2187,10 +2518,55 @@ static void renderRightPanel(){
         float textX=thumbBR.x+4;
         float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
         wdl->AddText(nullptr,0,{textX,textY},IM_COL32(200,200,210,255),_("背景"));
-        if(rowHover&&!visHover)ImGui::SetTooltip("%s",_("背景"));
+        if(visHover)ImGui::SetTooltip("%s",ctx.showCheckerBg?_("可见"):_("隐藏"));
         ImGui::Dummy(ImVec2(0,0));
     }
     ImGui::End();
+}
+
+// ============================================================================
+// 选区像素操作包装函数 (供右键菜单调用)
+// ============================================================================
+bool editorCopySelection(){
+    auto&ctx=editorCtx();
+    return copySelection(ctx,s_clip);
+}
+bool editorCutSelection(){
+    auto&ctx=editorCtx();
+    return cutSelection(ctx,s_clip);
+}
+bool editorPasteSelection(){
+    auto&ctx=editorCtx();
+    if(s_clip.w<=0)return false;
+    pasteSelection(ctx,s_clip);
+    return true;
+}
+void editorDeleteSelection(){
+    auto&ctx=editorCtx();
+    if(!ctx.selection.hasSelection())return;
+    Layer* maskL=nullptr;
+    for(auto&lyr:ctx.layers){
+        if(lyr&&lyr->isMaskLayer){maskL=lyr.get();break;}
+    }
+    if(!maskL){
+        maskL=ctx.addLayer(_("删除mask"));
+        maskL->isMaskLayer=true;
+        maskL->initEraseMask();
+    }
+    for(int y=0;y<ctx.selection.h;y++){
+        const uint8_t*sr=ctx.selection.mask.data()+(size_t)y*ctx.selection.w;
+        uint8_t*mr=maskL->eraseMask.data()+(size_t)y*maskL->w;
+        for(int x=0;x<ctx.selection.w;x++){
+            float s=sr[x]/255.f;
+            if(s<0.01f)continue;
+            mr[x]=(uint8_t)std::clamp(mr[x]+(int)(s*255),0,255);
+        }
+    }
+    maskL->texDirty=true; maskL->maskTexDirty=true; maskL->invalidateMaskDirtyRect();
+    ctx.markDirty();
+}
+bool editorHasClipboardData(){
+    return s_clip.w>0;
 }
 
 // ============================================================================
@@ -2220,11 +2596,11 @@ static std::string getToolLayerName(){
 }
 
 // 自动创建透明图层: 每次编辑操作开始时创建新空透明图层
-// 确保不在0号背景图层上直接编辑，且每次编辑都产生独立图层
+// 确保不在0号原图图层上直接编辑，且每次编辑都产生独立图层
 // 编辑结束后由autoMergeNonOverlapping自动合并不重叠的图层
 static Layer* ensureEditLayer(){
     auto&ctx=editorCtx();
-    // 当前选中0号背景层 → 创建新图层
+    // 当前选中0号原图图层 → 创建新图层
     if(ctx.activeLayerIdx==0){
         return ctx.addLayer(getToolLayerName());
     }
@@ -2430,14 +2806,35 @@ static void handleCanvasInteraction(){
             float oldScale=v.scale;
             float factor=wheel>0?1.1f:0.9f;
             float newScale=std::clamp(oldScale*factor,0.05f,32.f);
-            // 以鼠标位置为缩放中心: 调整offset使鼠标对应的画布坐标不变
+            // 严禁跳过50%整数倍: 若目标跨过一个50%整数倍, 停在该值
+            // 注意: 不包含oldScale自身所在档位(否则会卡住无法离开)
+            {
+                float lo=std::min(oldScale,newScale), hi=std::max(oldScale,newScale);
+                // 找范围内不含lo的最近50%整数倍
+                float snap=std::ceil(lo*2.f)*0.5f; // 第一个>lo的50%整数倍
+                // 如果snap<=hi且snap!=oldScale所在档位, 吸附
+                if(snap>lo+0.001f && snap<=hi) {
+                    // 确保snap确实在oldScale和newScale之间(不包含oldScale本身)
+                    if((newScale<oldScale && snap<oldScale) || (newScale>oldScale && snap>oldScale))
+                        newScale=snap;
+                }
+            }
+            // 以鼠标位置为缩放中心: 鼠标对应的画布坐标在缩放前后不变
+            // cx0 = screenW*0.5 + offsetX (画布中心在屏幕上的x)
+            // 鼠标到画布中心的屏幕距离 = mx - cx0
+            // 缩放后该距离变为 (mx-cx0)*newScale/oldScale
+            // newCenter = mx - (mx-cx0)*newScale/oldScale
+            // newOffsetX = newCenter - screenW*0.5
             float cx0=v.screenW*0.5f+v.offsetX;
             float cy0=v.screenH*0.5f+v.offsetY;
-            v.offsetX = (float)mx - cx0 - ((float)mx - cx0) * (newScale/oldScale);
-            v.offsetY = (float)my - cy0 - ((float)my - cy0) * (newScale/oldScale);
+            float newCenterX=(float)mx-((float)mx-cx0)*(newScale/oldScale);
+            float newCenterY=(float)my-((float)my-cy0)*(newScale/oldScale);
+            v.offsetX=newCenterX-v.screenW*0.5f;
+            v.offsetY=newCenterY-v.screenH*0.5f;
             v.targetOffsetX=v.offsetX;
             v.targetOffsetY=v.offsetY;
             v.scale=newScale;
+            v.targetScale=newScale;
             v.needsUpdate=true;
         }
     }
@@ -2540,12 +2937,15 @@ static void handleCanvasInteraction(){
             s_curveMaskDirty=true;
         }
         // 曲线增加: overlay中新增了曲线 → 创建新curve图层(每条overlay曲线→一个新图层)
+        // Shift键: 创建反选线框(inverted=true)
         else if(curCount>s_lastTotalCurves&&!g_overlay.isDrawing){
             int savedIdx=ctx.activeLayerIdx;
+            bool shiftDown=ImGui::GetIO().KeyShift;
             for(int ci=s_lastTotalCurves;ci<curCount;ci++){
                 if(curves[ci].anchors.size()<3)continue;
                 Layer* nL=ctx.addLayer(std::string(_("线框"))+std::to_string(ci+1));
                 nL->isCurveLayer=true;
+                nL->inverted=shiftDown; // Shift=反选
                 nL->initEraseMask();
                 // 保存锚点到图层: 单条曲线
                 nL->curveAnchors.clear();
@@ -2671,14 +3071,19 @@ static void handleCanvasInteraction(){
                 cl->invalidateMaskDirtyRect(); // 全量上传(非局部)
             }
 
-            // 2. 重建编辑选区 = 所有可见curve图层的mask并集
+            // 2. 重建编辑选区: 按图层顺序处理(下→上), 上层优先覆盖
+            // 反选(inverted)图层的mask取反(255-m), 覆盖下方选区
             ctx.selection.reset(ctx.canvasW,ctx.canvasH);
             bool anySel=false;
+            // 从下到上遍历curve图层: 后处理的(上层)覆盖先处理的(下层)
             for(auto*cl:curveLayers){
                 if(!cl->visible||!cl->hasEraseMask())continue;
                 for(int si=0;si<ctx.canvasW*ctx.canvasH;si++){
-                    ctx.selection.mask[si]=std::max(ctx.selection.mask[si],cl->eraseMask[si]);
-                    if(cl->eraseMask[si]>0)anySel=true;
+                    uint8_t m=cl->eraseMask[si];
+                    if(cl->inverted) m=255-m; // 反选: mask取反
+                    // 上层优先: 直接覆盖(非取max)
+                    ctx.selection.mask[si]=m;
+                    if(m>0)anySel=true;
                 }
             }
             ctx.selection.isEmpty=!anySel;
@@ -3252,9 +3657,49 @@ static void handleKeys(){
         if(ImGui::IsKeyPressed(ImGuiKey_Z)){
             if(io.KeyShift){redoHistory();}
             else{undoHistory();}
+            // 撤销/重做后同步viewer尺寸到画布尺寸, 确保面板正确定位
+            auto&c=editorCtx();
+            if(g_viewer.baseW!=c.canvasW||g_viewer.baseH!=c.canvasH){
+                g_viewer.baseW=c.canvasW;g_viewer.baseH=c.canvasH;
+                g_viewer.currentNaturalW=c.canvasW;g_viewer.currentNaturalH=c.canvasH;
+                g_viewer.needsUpdate=true;
+            }
         }
-        if(ImGui::IsKeyPressed(ImGuiKey_Y)){redoHistory();}
+        if(ImGui::IsKeyPressed(ImGuiKey_Y)){
+            redoHistory();
+            auto&c=editorCtx();
+            if(g_viewer.baseW!=c.canvasW||g_viewer.baseH!=c.canvasH){
+                g_viewer.baseW=c.canvasW;g_viewer.baseH=c.canvasH;
+                g_viewer.currentNaturalW=c.canvasW;g_viewer.currentNaturalH=c.canvasH;
+                g_viewer.needsUpdate=true;
+            }
+        }
         if(ImGui::IsKeyPressed(ImGuiKey_A))ctx.selection.selectAll(ctx.canvasW,ctx.canvasH);
+        // Del键: 删除选区内像素 (通过mask图层实现, 非破坏性)
+        if(ImGui::IsKeyPressed(ImGuiKey_Delete)&&ctx.selection.hasSelection()){
+            Layer* maskL=nullptr;
+            for(auto&lyr:ctx.layers){
+                if(lyr&&lyr->isMaskLayer){maskL=lyr.get();break;}
+            }
+            if(!maskL){
+                maskL=ctx.addLayer(_("删除mask"));
+                maskL->isMaskLayer=true;
+                maskL->initEraseMask();
+            }
+            for(int y=0;y<ctx.selection.h;y++){
+                const uint8_t*sr=ctx.selection.mask.data()+(size_t)y*ctx.selection.w;
+                uint8_t*mr=maskL->eraseMask.data()+(size_t)y*maskL->w;
+                for(int x=0;x<ctx.selection.w;x++){
+                    float s=sr[x]/255.f;
+                    if(s<0.01f)continue;
+                    mr[x]=(uint8_t)std::clamp(mr[x]+(int)(s*255),0,255);
+                }
+            }
+            maskL->texDirty=true; maskL->maskTexDirty=true; maskL->invalidateMaskDirtyRect();
+            ctx.markDirty();
+            pushHistorySnapshot();
+            s_autoMergeDirty=true;
+        }
         if(ImGui::IsKeyPressed(ImGuiKey_D)){
             ctx.selection.clear();
             if(g_overlay.activeCurveOverride){
@@ -3399,6 +3844,9 @@ void editorPreRenderAdjust(){
             a.blur_radius!=p.blur_radius || a.sharpen_amount!=p.sharpen_amount ||
             a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size;
     }
+    // 如果bg->texDirty为true (uploadTexture会覆盖GPU纹理), 必须重新调色
+    // 否则renderEditorLayers会用bg->pixels(原始像素)覆盖调色结果
+    if(bg->texDirty) changed = true;
     if(!changed) return;
 
     // 创建/重建临时纹理 (与base同尺寸, 支持RT)
@@ -3488,6 +3936,7 @@ void cleanupEditorUIResources(){
     }
     s_selTexW = 0; s_selTexH = 0; s_selTexVersion = 0;
     cleanupBrushPreviewCache();
+    cleanupShapeIconCache();
     // 清理GPU调光调色临时纹理
     if (s_adjBaseGpuTex != render::INVALID_TEX && render::g_backend) {
         render::g_backend->destroyTexture(s_adjBaseGpuTex);
@@ -3614,6 +4063,32 @@ void renderEditorPanels(){
         ImGui::End();
     }
 
+    // 预设画笔悬浮独立预览框 — 使用ForegroundDrawList保证始终在最上层
+    if(s_hoveredPreset >= 0){
+        static BrushPreviewCache s_hoverPreviewCache;
+        float pvW=200.f, pvH=80.f;
+        // 渲染悬浮预设的笔迹到纹理
+        uint8_t iconColor[4]={255,255,255,255};
+        renderBrushPreviewTexture(s_hoverPreviewCache,
+            s_hoverPresetParams.sz, s_hoverPresetParams.hd,
+            s_hoverPresetParams.op, 1.f,
+            s_hoverPresetParams.sh, iconColor, (int)pvW, (int)pvH, true);
+        // 跟随鼠标定位
+        ImVec2 mp=ImGui::GetIO().MousePos;
+        float px=mp.x+16.f, py=mp.y+16.f;
+        if(px+pvW>g_viewer.screenW)px=mp.x-pvW-8.f;
+        if(py+pvH>g_viewer.screenH)py=g_viewer.screenH-pvH-8.f;
+        // 用ForegroundDrawList绘制, 绕过窗口系统, 保证最上层显示
+        ImDrawList*fg=ImGui::GetForegroundDrawList();
+        ImVec2 pmin(px,py), pmax(px+pvW,py+pvH);
+        fg->AddRectFilled(pmin,pmax,IM_COL32(40,40,48,255),3.f);
+        if(s_hoverPreviewCache.tex != render::INVALID_TEX) {
+            ImTextureID tid=toImTex(s_hoverPreviewCache.tex);
+            if(tid) fg->AddImage(tid, pmin, pmax, ImVec2(0,0),ImVec2(1,1));
+        }
+        fg->AddRect(pmin,pmax,IM_COL32(100,100,110,200),3.f,0,1.f);
+    }
+
     s_frameBuilt=true;
 }
 
@@ -3638,7 +4113,7 @@ extern "C" void editorOnTouchInput(const void* rawInputs, unsigned int count, vo
             ScreenToClient(hwnd,&pt);ap[n*2]=pt.x;ap[n*2+1]=pt.y;n++;}}
     if(n==0){tg.active=false;tg.panning=false;tg.zooming=false;tg.touchPoints=0;return;}
     if(n==1){if(!tg.active){tg.active=true;tg.panning=true;tg.zooming=false;tg.touchPoints=1;tg.startX=ap[0];tg.startY=ap[1];tg.startOffsetX=g_viewer.offsetX;tg.startOffsetY=g_viewer.offsetY;}else if(tg.panning){g_viewer.offsetX=tg.startOffsetX+(ap[0]-tg.startX);g_viewer.offsetY=tg.startOffsetY+(ap[1]-tg.startY);g_viewer.targetOffsetX=g_viewer.offsetX;g_viewer.targetOffsetY=g_viewer.offsetY;}}
-    else if(n>=2){float dx=ap[2]-ap[0],dy=ap[3]-ap[1],dist=std::sqrt(dx*dx+dy*dy);if(!tg.zooming){tg.zooming=true;tg.panning=false;tg.startDist=dist;tg.startScale=g_viewer.scale;tg.touchPoints=2;}else if(tg.startDist>10){float f=dist/tg.startDist;g_viewer.scale=std::clamp(tg.startScale*f,0.05f,32.f);g_viewer.needsUpdate=true;}}
+    else if(n>=2){float dx=ap[2]-ap[0],dy=ap[3]-ap[1],dist=std::sqrt(dx*dx+dy*dy);if(!tg.zooming){tg.zooming=true;tg.panning=false;tg.startDist=dist;tg.startScale=g_viewer.scale;tg.touchPoints=2;}else if(tg.startDist>10){float f=dist/tg.startDist;float oldS=g_viewer.scale;float newS=std::clamp(tg.startScale*f,0.05f,32.f);/*严禁跳过50%整数倍*/float lo=std::min(oldS,newS),hi=std::max(oldS,newS);float snap=std::ceil(lo*2.f)*0.5f;if(snap>lo+0.001f&&snap<=hi){if((newS<oldS&&snap<oldS)||(newS>oldS&&snap>oldS))newS=snap;}g_viewer.scale=newS;g_viewer.targetScale=newS;g_viewer.needsUpdate=true;}}
 #endif
 }
 

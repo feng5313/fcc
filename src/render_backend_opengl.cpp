@@ -174,6 +174,7 @@ public:
     glClear(GL_COLOR_BUFFER_BIT);
   }
   void setForceOpaque(bool v) override { /* TODO: GL shader */ }
+  void setNearestFilter(bool v) override { /* TODO: GL */ }
   void setTileMode(bool v) override { /* TODO: GL */ }
   void setCheckerMode(bool v, float sx, float sy) override { /* TODO: GL */ }
   void setBlendMode(int mode) override { m_blendMode = mode; }

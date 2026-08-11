@@ -33,6 +33,13 @@ extern bool s_showSaveDialog;
 // 返回true=右键在图片上执行编辑功能(不弹菜单), false=右键绘制曲线(可弹菜单)
 bool editorRightClickIsEditTool();
 
+// 选区像素操作 (供右键菜单调用, 内部使用s_clip)
+bool editorCopySelection();   // 复制选区像素到剪贴板
+bool editorCutSelection();    // 剪切选区像素
+bool editorPasteSelection();  // 粘贴选区像素
+void editorDeleteSelection(); // 删除选区像素(Del键功能)
+bool editorHasClipboardData(); // 是否有剪贴板数据
+
 // Auto-test API
 void runEditorAutoTest();
 bool editorTestDone();

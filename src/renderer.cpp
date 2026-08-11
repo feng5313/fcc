@@ -204,13 +204,106 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                 buildImageMVP_FBO(compositeMvp, (float)fboW, (float)fboH, 1.0f, 0.0f,
                                   0.0f, 0.0f, (float)fboW, (float)fboH, 0.0f);
                 render::g_backend->setBlendMode(0); // 正常alpha blend
+                render::g_backend->setNearestFilter(true); // 合成纹理1:1 blit, 像素点对点
                 render::g_backend->renderMesh(editorMesh, (render::TexHandle)ectx.compositeTexHandle,
                                               compositeMvp, 1.0f, 0, 0, 0);
+                render::g_backend->setNearestFilter(false); // 恢复线性过滤
             }
         }
     }
 
     if (editorGPUDrawn) return; // GPU已渲染完毕, 不再执行后续renderMesh
+
+    // 看图模式GPU调色: 对当前图片纹理应用调光调色/滤镜
+    // 创建/复用调色纹理, 从原始纹理GPU调色后用于渲染 (不修改缓存纹理)
+    render::TexHandle renderTex = tex;
+    {
+        // 从.fcc.json加载当前图片的调色参数
+        const auto& entry = v.images.entry(v.images.currentIndex());
+        std::string imgPath;
+#ifdef _WIN32
+        {
+            std::wstring ws = entry.path.wstring();
+            int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+            if (len > 0) { imgPath.resize(len - 1); WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, imgPath.data(), len, nullptr, nullptr); }
+        }
+#else
+        imgPath = entry.path.string();
+#endif
+        editor::EditorAdjustData adjData;
+        editor::editorLoadAdjustDataForPath(imgPath, adjData);
+        if (!adjData.isDefault()) {
+            // 需要调色: 创建临时纹理, GPU调色
+            static render::TexHandle s_viewerAdjTex = render::INVALID_TEX;
+            static int s_viewerAdjW = 0, s_viewerAdjH = 0;
+            static std::string s_viewerAdjPath;
+            static editor::EditorAdjustData s_viewerAdjPrev;
+            // 获取原始纹理尺寸
+            int texW = 0, texH = 0;
+            render::g_backend->getTextureSize(tex, texW, texH);
+            if (texW > 0 && texH > 0) {
+                bool needRecreate = (s_viewerAdjTex == render::INVALID_TEX) ||
+                    s_viewerAdjW != texW || s_viewerAdjH != texH ||
+                    s_viewerAdjPath != imgPath;
+                bool paramsChanged = false;
+                {
+                    auto& a = adjData;
+                    auto& p = s_viewerAdjPrev;
+                    paramsChanged = a.hdr_exposure!=p.hdr_exposure || a.hdr_highlight!=p.hdr_highlight || a.hdr_shadow!=p.hdr_shadow ||
+                        a.bc_brightness!=p.bc_brightness || a.bc_contrast!=p.bc_contrast ||
+                        a.hsl_hue!=p.hsl_hue || a.hsl_saturation!=p.hsl_saturation || a.hsl_lightness!=p.hsl_lightness ||
+                        a.levels_black!=p.levels_black || a.levels_white!=p.levels_white || a.levels_gamma!=p.levels_gamma ||
+                        a.cb_temp!=p.cb_temp || a.cb_tint!=p.cb_tint ||
+                        a.blur_radius!=p.blur_radius || a.sharpen_amount!=p.sharpen_amount ||
+                        a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size;
+                }
+                if (needRecreate || paramsChanged) {
+                    if (needRecreate) {
+                        if (s_viewerAdjTex != render::INVALID_TEX)
+                            render::g_backend->destroyTexture(s_viewerAdjTex);
+                        s_viewerAdjTex = render::g_backend->createStagingTexture(texW, texH);
+                        s_viewerAdjW = texW; s_viewerAdjH = texH;
+                        s_viewerAdjPath = imgPath;
+                    }
+                    auto& a = adjData;
+                    bool hasBlur = a.blur_radius > 0.5f;
+                    if (hasBlur) {
+                        // 需要临时模糊纹理
+                        static render::TexHandle s_vBlurA = render::INVALID_TEX;
+                        static render::TexHandle s_vBlurB = render::INVALID_TEX;
+                        if (s_vBlurA == render::INVALID_TEX) s_vBlurA = render::g_backend->createStagingTexture(texW, texH);
+                        if (s_vBlurB == render::INVALID_TEX) s_vBlurB = render::g_backend->createStagingTexture(texW, texH);
+                        render::g_backend->applyBlurPass(tex, s_vBlurA, texW, texH, a.blur_radius, 0);
+                        render::g_backend->applyBlurPass(s_vBlurA, s_vBlurB, texW, texH, a.blur_radius, 1);
+                        render::Backend::AdjustParams ap = {};
+                        ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
+                        ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
+                        ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
+                        ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
+                        ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
+                        ap.sharpenAmount=a.sharpen_amount; ap.noiseAmount=a.noise_amount;
+                        ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
+                        ap.imgW=(float)texW; ap.imgH=(float)texH;
+                        render::g_backend->applyAdjustments(s_vBlurB, s_viewerAdjTex, texW, texH, ap);
+                    } else {
+                        render::Backend::AdjustParams ap = {};
+                        ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
+                        ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
+                        ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
+                        ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
+                        ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
+                        ap.sharpenAmount=a.sharpen_amount; ap.noiseAmount=a.noise_amount;
+                        ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
+                        ap.imgW=(float)texW; ap.imgH=(float)texH;
+                        render::g_backend->applyAdjustments(tex, s_viewerAdjTex, texW, texH, ap);
+                    }
+                    s_viewerAdjPrev = adjData;
+                }
+                if (s_viewerAdjTex != render::INVALID_TEX)
+                    renderTex = s_viewerAdjTex;
+            }
+        }
+    }
 
     float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
     render::Mat4 mvp;
@@ -221,7 +314,7 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
-    render::g_backend->renderMesh(g_mesh, tex, mvp, 1.0f,
+    render::g_backend->renderMesh(g_mesh, renderTex, mvp, 1.0f,
                           shadowPadX, shadowPadY,
                           g_config.shadowEnabled ? g_config.shadowOpacity : 0.0f);
 }
@@ -243,11 +336,23 @@ void updateViewerFrameLogic() {
             v.scale = v.targetScale;
             v.zoomAnimating = false;
         } else {
+            float oldScale = v.scale;
             v.scale += diff * lerp;
+            // 编辑器模式: 严禁跳过50%整数倍, 若跨过则吸附到该值(下一帧继续动画)
+            // 不包含oldScale自身所在档位(否则卡住)
+            if (editor::isEditorActive()) {
+                float lo = std::min(oldScale, v.scale);
+                float hi = std::max(oldScale, v.scale);
+                float snap = std::ceil(lo * 2.f) * 0.5f;
+                if (snap > lo + 0.001f && snap <= hi) {
+                    if ((v.scale < oldScale && snap < oldScale) || (v.scale > oldScale && snap > oldScale))
+                        v.scale = snap;
+                }
+            }
             float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;
             float mx = (float)v.zoomAnimMouseX, my = (float)v.zoomAnimMouseY;
-            v.offsetX = mx - cx - (mx - cx - v.offsetX) * (1.0f + diff * lerp / v.scale);
-            v.offsetY = my - cy - (my - cy - v.offsetY) * (1.0f + diff * lerp / v.scale);
+            v.offsetX = mx - cx - (mx - cx - v.offsetX) * (1.0f + (v.scale - oldScale) / oldScale);
+            v.offsetY = my - cy - (my - cy - v.offsetY) * (1.0f + (v.scale - oldScale) / oldScale);
         }
     } else if (v.isDragging && v.zoomAnimating) {
         v.zoomAnimating = false;

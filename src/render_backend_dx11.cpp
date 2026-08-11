@@ -153,10 +153,11 @@ static const char* kBrushPSSrc = R"(
             alpha = smoothFade(m, innerR, r);
         } else if (shape == 2) {
             // 喷枪: 颗粒状喷洒 — 每帧不同随机种子, 低alpha累积
+            // hardness控制基础密度: 0.15(稀疏) ~ 0.7(密集)
             float sigma = r * 0.4;
             float nd = pixelDist / sigma;
             float gauss = exp(-0.5 * nd * nd);
-            float density = gauss * 0.45;
+            float density = gauss * lerp(0.15, 0.7, hardness);
             // 用像素坐标 + frameSeed(每帧递增) 做hash → 颗粒随时间变化
             uint ix = (uint)i.pos.x;
             uint iy = (uint)i.pos.y;
@@ -167,10 +168,10 @@ static const char* kBrushPSSrc = R"(
             if (rnd > density) discard;
             alpha = 0.12;
         } else if (shape == 3) {
-            // 粉笔: 密度均匀的颗粒喷洒 (与喷枪相同机制, 但density均匀非高斯)
+            // 粉笔: 均匀颗粒喷洒, hardness控制密度: 0.26(稀疏) ~ 1.0(密集)
             float inside = (pixelDist < r) ? 1.0 : 0.0;
             if (inside < 0.5) discard;
-            float density = 0.58; // 均匀密度 (提高30%)
+            float density = lerp(0.26, 1.0, hardness);
             uint ix = (uint)i.pos.x;
             uint iy = (uint)i.pos.y;
             uint seed = (uint)brushPad.z;
@@ -263,6 +264,13 @@ static const char* kAdjustPSSrc = R"(
     // 简单hash噪声
     float hash(float2 p) {
         return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+    }
+
+    // 噪点hash函数 (必须在main外部定义, HLSL不支持嵌套函数)
+    float iqhash(float2 p) {
+        float2 p2 = fmod(p, float2(1024.0, 1024.0));
+        return frac(sin(dot(p2, float2(127.1, 311.7)) +
+            sin(dot(p2.yx, float2(269.5, 183.3))) * 0.5) * 43758.5453);
     }
 
     float4 main(PS_IN i) : SV_Target {
@@ -373,14 +381,8 @@ static const char* kAdjustPSSrc = R"(
         // 7. 胶片噪点 (真实胶片效果: 基于亮度增强暗部噪点, 高斯分布, RGB独立)
         if (noiseAmt > 0.001) {
             // 使用整数像素坐标做hash, 避免float精度问题导致斜条纹
-            // iqint1 hash: 比sin-based hash质量更高, 无条纹artifact
             float px = floor(i.pos.x);
             float py = floor(i.pos.y);
-            float iqhash(float2 p) {
-                float2 p2 = fmod(p, float2(1024.0, 1024.0));
-                return frac(sin(dot(p2, float2(127.1, 311.7)) + 
-                    sin(dot(p2.yx, float2(269.5, 183.3))) * 0.5) * 43758.5453);
-            }
             // 暗部噪声增强: lum越低, 噪点越明显 (模拟胶片ISO噪声)
             float lum = dot(rgb, float3(0.299, 0.587, 0.114));
             float darkBoost = 1.0 + (1.0 - lum) * 0.8;
@@ -392,13 +394,13 @@ static const char* kAdjustPSSrc = R"(
             rgb.r += nr; rgb.g += ng; rgb.b += nb;
         }
 
-        // 8. 暗角 (匹配CPU: dist归一化到角点=1.0)
+        // 8. 暗角: vignetteSize=0时无暗角, 越大暗角越强/范围越大
         if (vignetteAmt > 0.001) {
             float2 d = i.uv - 0.5;
-            // 归一化到角点距离=1: maxDiag_uv = length(float2(0.5, 0.5)) = 0.7071
             float maxDiag = length(float2(0.5, 0.5));
             float dist = length(d) / maxDiag; // 0=center, 1=corner
-            float v = clamp(1.0 - dist * vignetteAmt / (vignetteSize * 10.0 + 0.01), 0.0, 1.0);
+            // vignetteSize越大, 暗角起始位置越往中心延伸; vignetteAmt是基础强度
+            float v = 1.0 - smoothstep(max(0.001, 1.0 - vignetteSize), 1.0, dist) * vignetteAmt;
             rgb *= v;
         }
 
@@ -480,6 +482,10 @@ public:
         // WRAP采样器 (棋盘格平铺)
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
         g_dx11.device->CreateSamplerState(&sd, &m_samplerWrap);
+        // POINT采样器 (像素点对点, 编辑器>=100%缩放)
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+        g_dx11.device->CreateSamplerState(&sd, &m_samplerPoint);
 
         D3D11_RASTERIZER_DESC rd = {};
         rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = FALSE;
@@ -495,7 +501,7 @@ public:
         SAFE_RELEASE(m_vs); SAFE_RELEASE(m_ps);
         SAFE_RELEASE(m_inputLayout); SAFE_RELEASE(m_inputLayoutDyn);
         SAFE_RELEASE(m_vsBlob);
-        SAFE_RELEASE(m_blendState); SAFE_RELEASE(m_eraseBlendState); SAFE_RELEASE(m_samplerState); SAFE_RELEASE(m_rasterizerState);
+        SAFE_RELEASE(m_blendState); SAFE_RELEASE(m_eraseBlendState); SAFE_RELEASE(m_samplerState); SAFE_RELEASE(m_rasterizerState); SAFE_RELEASE(m_samplerWrap); SAFE_RELEASE(m_samplerPoint);
         SAFE_RELEASE(m_cbufVS); SAFE_RELEASE(m_cbufPS);
         if (m_deformCB) { m_deformCB->Release(); m_deformCB = nullptr; }
         // GPU画笔资源
@@ -528,6 +534,7 @@ public:
         }
     }
     void setForceOpaque(bool v) override { m_forceOpaque = v ? 1.0f : 0.0f; }
+    void setNearestFilter(bool v) override { m_nearestFilter = v; }
     void setTileMode(bool v) override { m_tileMode = v; }
     void setCheckerMode(bool v, float sx, float sy) override { m_checkerMode = v ? 1.0f : 0.0f; m_checkerScaleX = sx; m_checkerScaleY = sy; }
     void setBlendMode(int mode) override { m_blendMode = mode; }
@@ -791,7 +798,11 @@ public:
         }
 
         ctx->PSSetShaderResources(0, 1, &tit->second.srv);
-        ctx->PSSetSamplers(0, 1, m_tileMode ? &m_samplerWrap : &m_samplerState);
+        // 采样器选择: nearestFilter优先 > tileMode > 默认线性
+        ID3D11SamplerState* samp = m_samplerState;
+        if (m_nearestFilter && m_samplerPoint) samp = m_samplerPoint;
+        else if (m_tileMode) samp = m_samplerWrap;
+        ctx->PSSetSamplers(0, 1, &samp);
         // 根据混合模式选择blend state
         ID3D11BlendState* bs = (m_blendMode == 1 && m_eraseBlendState) ? m_eraseBlendState : m_blendState;
         ctx->OMSetBlendState(bs, nullptr, 0xFFFFFFFF);
@@ -941,7 +952,7 @@ public:
         cbData.invTexW = 1.f / texW; cbData.invTexH = 1.f / texH;
         cbData.hasSelection = (selTex != INVALID_TEX) ? 1.f : 0.f;
         cbData.shape = (float)shape;
-        // 喷枪/粉笔需要每帧变化的随机种子 — 用静态计数器
+        // 喷枪需要每帧变化的随机种子 — 用静态计数器
         static uint32_t s_frameSeed = 0;
         if (shape == 2 || shape == 3) s_frameSeed++;
         cbData.frameSeed = (float)s_frameSeed;
@@ -1295,7 +1306,9 @@ private:
     float m_checkerMode = 0.0f;  // shader标志：棋盘格模式
     float m_checkerScaleX = 64.0f, m_checkerScaleY = 64.0f; // 棋盘格密度(每轴)
     bool m_tileMode = false; // WRAP寻址模式
+    bool m_nearestFilter = false; // 最近邻过滤(像素点对点)
     ID3D11SamplerState* m_samplerWrap = nullptr;
+    ID3D11SamplerState* m_samplerPoint = nullptr; // POINT过滤(像素点对点)
     std::unordered_map<MeshHandle, MeshInfo> m_meshes;
     std::unordered_map<MeshHandle, int> m_meshDiv;
     MeshHandle m_nextMeshId = 1;

@@ -95,6 +95,8 @@ struct Layer {
     float scaleX = 1.0f, scaleY = 1.0f;  // 图层缩放
     bool isMaskLayer = false;      // mask图层: 对所有下方图层起效(包含原图)
     bool isCurveLayer = false;     // 贝塞尔曲线图层: 可见时作为有效mask
+    bool inverted = false;         // 反选(仅curve图层): mask取反(255-mask)
+    bool locked = false;           // 锁定(仅普通/mask图层): 不可合并/删除/橡皮穿透
     // curve图层自有锚点(0-1归一化坐标), 不依赖overlay系统
     struct CurvePt{float x,y;};
     // 每个子vector = 一条独立贝塞尔曲线的锚点
@@ -173,7 +175,7 @@ inline void blendOver(uint8_t* dst, const uint8_t* src, float strength) {
 // ============================================================================
 // 调光调色 + 滤镜 参数 (持久化到 .fcc.json)
 // 看图模式: 从 .fcc.json 加载, 应用到原始图片
-// 编辑模式: 滑块绑定到这些值, 实时应用到0号背景层快照
+// 编辑模式: 滑块绑定到这些值, 实时应用到0号原图层快照
 // ============================================================================
 struct EditorAdjustData {
     bool hasData = false; // 是否有任何非默认调整
@@ -323,6 +325,8 @@ void editorLoadBrushPresets(std::vector<BrushPreset>& presets);
 // 看图模式: 从.fcc.json加载adjustData并应用到给定像素(用于renderer)
 // 返回调整后的RGBA像素 (如果无调整数据则返回原pixels)
 void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t>& pixels, int w, int h);
+// 看图模式: 从.fcc.json加载指定图片的调色参数 (GPU调色用)
+void editorLoadAdjustDataForPath(const std::string& imagePath, EditorAdjustData& out);
 
 // 图层合成 (editor_gpu.cpp 或 editor_paint.cpp 实现)
 uint32_t getCompositeTexture();
