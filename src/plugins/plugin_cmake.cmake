@@ -17,6 +17,7 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/airwave.cpp
     src/plugins/tag_writer.cpp
     src/plugins/tag_reader.cpp
+    src/plugins/midi_parser.cpp
     src/image_meta.cpp
     src/log.cpp
 )
@@ -79,7 +80,7 @@ if(EXISTS "${MPV_DIR}/include/mpv/client.h")
 endif()
 
 if(WIN32)
-    target_link_libraries(fcc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32 windowscodecs ole32)
+    target_link_libraries(fcc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32 windowscodecs ole32 winmm)
     if(NOT FCC_USE_DX11)
         find_package(OpenGL REQUIRED)
         if(OPENGL_FOUND)

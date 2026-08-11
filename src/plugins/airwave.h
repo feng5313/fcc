@@ -3,9 +3,10 @@
 // airwave.h — 音乐实时音频驱动的声浪系统
 //
 // 工作流程:
-//   1. 后台线程异步解码完整音频为单声道 float32 PCM (使用 mpv)
-//   2. PCM 数据上传到 GPU (DX11 StructuredBuffer)
-//   3. 每帧 GPU compute shader 分析当前播放位置的频段能量 + 律动检测
+//   1. 常规音频: 后台线程异步解码完整音频为单声道 float32 PCM (使用 mpv)
+//      MIDI 音频: 直接解析 MIDI 音符事件 (midi_parser)，按时间窗口计算能量
+//   2. PCM/音符数据用于频段能量分析 (bass/mid/treble)
+//   3. 每帧分析当前播放位置的频段能量 + 律动检测
 //   4. 根据分析结果计算声浪力度 U (律动/重低音爆发/背景扰动)
 //   5. 通过 host API physics_set_direct_wind 施加力到柔体
 //
@@ -21,6 +22,8 @@
 #include <mutex>
 #include <cstdint>
 #include <functional>
+
+#include "midi_parser.h"
 
 // Plugin logging function (defined in mpv_plugin_impl.cpp)
 extern void pluginLog(const char* fmt, ...);
@@ -75,6 +78,13 @@ public:
 
     // 加载音乐文件 (启动后台解码线程)
     void loadMusic(const std::string& path);
+
+    // 加载 MIDI 文件 (直接解析音符事件，无需PCM解码)
+    // file: 已解析的 MIDI 数据（可复制或移动）
+    void loadMidi(midi::MidiFile file);
+
+    // 当前是否为 MIDI 模式
+    bool isMidiMode() const { return m_isMidi; }
 
     // 每帧更新 (在 plugin update 回调中调用)
     // playbackPos: 当前播放位置 (秒)
@@ -140,6 +150,10 @@ private:
     void decodeThreadFunc(const std::string path);
     // 使用 mpv 实例分段解码 (单一持久实例, 内部完成时长查询+分段解码)
 
+    // ---- MIDI 分析 ----
+    // MIDI 声浪分析: 从音符事件计算当前播放位置的频段能量
+    void runAnalysisMidi(double playbackPos);
+
     // ---- GPU 资源管理 ----
     bool initGPU();
     void releaseGPU();
@@ -161,6 +175,11 @@ private:
     bool m_decoding = false;
     bool m_gpuAllocPending = false;  // 解码线程请求主线程预分配GPU缓冲
     int64_t m_gpuAllocSamples = 0;   // 需要分配的总采样数
+
+    // ---- MIDI 模式 ----
+    bool m_isMidi = false;           // 当前是否 MIDI 模式
+    midi::MidiFile m_midiFile;       // MIDI 音符数据
+    size_t m_midiSearchIdx = 0;      // 音符搜索游标（线性扫描优化）
 
     // DX11
     ID3D11Device* m_device = nullptr;

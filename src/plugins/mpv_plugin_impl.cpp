@@ -8,6 +8,7 @@
 #include "music_cover.h"
 #include "music_lyrics.h"
 #include "airwave.h"
+#include "midi_parser.h"
 #include "../log.h"
 #include "../cpu_idle.h"
 #include "../image_meta.h"
@@ -458,6 +459,10 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
     // 不一致 → 拒绝本次 promote（返回 false），让上层改走 cold loadFile 重新加载，
     // 确保屏幕上显示的永远是「实例内部确实正在播放的那个文件」。
     to->pauseRenderThread();
+    if (to->isMidiMode())
+        pluginLog("[视频] promote MIDI槽: path=%s device=%u paused=%d\n",
+                  to->currentPath().c_str(), (unsigned)to->m_midiDevice,
+                  (int)to->m_midiPaused);
     if (!to->mpvFileMatchesCurrent()) {
         dbgPrint("[视频] promote 拒绝：槽内 mpv 文件与目标不一致，改走 cold load: %s\n",
                  to->currentPath().c_str());
@@ -549,6 +554,9 @@ static int findSlotIndexByVp(VideoPluginHandle* h, VideoPlayer* vp) {
 static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double startTime) {
     if (!h || path.empty()) return;
     if (h->workerStop.load(std::memory_order_acquire) || !h->inited) return;
+    // MIDI 文件: 不预读。MCI 播放轻量且加载快, 由 vp_load_file/vp_try_promote
+    // 直接在 active 槽加载; 预读 MIDI 会与 promote 产生 MCI 设备竞态 (263)。
+    if (midi::isMidiFile(path)) return;
 
     const uint64_t epochAtStart = h->prefetchEpoch.load(std::memory_order_acquire);
     VideoPlayer* vp = nullptr;
@@ -880,6 +888,21 @@ void vp_shutdown(VideoPluginHandle* h) {
 bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool startPaused) {
     if (!h || !h->player || !path) return false;
     try {
+        // MIDI 文件: 绕过预读槽/promote 机制, 直接在 active 槽加载。
+        // 原因: MCI 播放器无帧、轻量, 预读/promote 的并发竞态会导致
+        // promote 先于 loadFile 完成时 MCI 设备未就绪 (seek/play 报 263)。
+        // MIDI 加载本身极快 (open+set+length <50ms), 无需预读。
+        if (midi::isMidiFile(path)) {
+            s_activeHandle = h;
+            bool ok = h->player->loadFile(path, startTime, startPaused);
+            if (ok) {
+                std::lock_guard<std::mutex> lk(h->poolMu);
+                h->slots[h->activeIdx].path = path;
+                h->slots[h->activeIdx].state = SlotState::Idle;
+                h->touch(h->activeIdx);
+            }
+            return ok;
+        }
         s_activeHandle = h;
         {
             std::unique_lock<std::mutex> lk(h->poolMu);
@@ -912,6 +935,22 @@ bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool
 bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bool startPaused) {
     if (!h || !h->player || !path) return false;
     try {
+        // MIDI 文件: 不走预读槽 promote。已在 active 槽则恢复位置/暂停态,
+        // 否则直接加载 (MIDI 加载快, 无需异步预读)。
+        if (midi::isMidiFile(path)) {
+            s_activeHandle = h;
+            std::unique_lock<std::mutex> lk(h->poolMu);
+            if (h->player->currentPath() == path) {
+                applyResumePosition(h->player, startTime, false);
+                h->player->setPaused(startPaused);
+                if (!startPaused) h->player->setPaused(false);
+                h->slots[h->activeIdx].path = path;
+                h->touch(h->activeIdx);
+                return true;
+            }
+            lk.unlock();
+            return vp_load_file(h, path, startTime, startPaused);
+        }
         s_activeHandle = h;
         std::unique_lock<std::mutex> lk(h->poolMu);
         if (h->player && h->player->currentPath() == path) {
@@ -2401,6 +2440,9 @@ static void std_plugin_update(double curTime) {
         if (s_activeHandle && s_activeHandle->player) {
             bool isPaused = false;
             try { isPaused = s_activeHandle->player->isPaused(); } catch(...) {}
+
+            // MIDI 模式: 轮询 MCI 状态 (EOF检测+循环重播)
+            try { s_activeHandle->player->pollMidiState(); } catch(...) {}
 
             // 获取当前音乐文件路径
             const char* curSource = nullptr;

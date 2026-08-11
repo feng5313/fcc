@@ -374,6 +374,13 @@ void AirWaveSystem::decodeThreadFunc(const std::string path) {
 
 
 void AirWaveSystem::loadMusic(const std::string& path) {
+    // MIDI 文件直接解析音符事件（不经过PCM解码）
+    if (midi::isMidiFile(path)) {
+        midi::MidiFile file = midi::parseMidiFile(path);
+        loadMidi(std::move(file));
+        return;
+    }
+
     if (path == m_currentPath && m_pcmReady) return;
 
     // 取消之前的解码
@@ -432,7 +439,141 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     m_readbackHasData = false; // Reset async readback state
 
     // 启动后台分段解码线程
+    m_isMidi = false;
     m_decodeThread = std::thread(&AirWaveSystem::decodeThreadFunc, this, path);
+}
+
+// ============================================================================
+// MIDI 模式 — 直接解析音符事件，无需PCM解码
+// ============================================================================
+void AirWaveSystem::loadMidi(midi::MidiFile file) {
+    // 取消之前的解码
+    m_decodeCancel.store(true);
+    if (m_decodeThread.joinable()) m_decodeThread.join();
+    m_decodeCancel.store(false);
+
+    m_isMidi = file.valid;
+    m_midiFile = std::move(file);
+    m_midiSearchIdx = 0;
+    m_currentPath = m_midiFile.valid ? m_currentPath : std::string();
+    m_pcmReady = m_midiFile.valid;
+    m_decoding = false;
+    m_gpuAllocPending = false;
+    m_gpuAllocSamples = 0;
+    m_gpuUploadedSamples = 0;
+    m_pcmFrameCount = m_midiFile.valid ? (int64_t)(m_midiFile.duration * m_sampleRate) : 0;
+
+    // 清除待上传分段
+    {
+        std::lock_guard<std::mutex> lock(m_segmentMutex);
+        m_pendingSegments.clear();
+    }
+
+    // 清除分析结果和历史
+    m_analysis = AnalysisResult{};
+    memset(m_bassHistory, 0, sizeof(m_bassHistory));
+    memset(m_energyHistory, 0, sizeof(m_energyHistory));
+    memset(m_bassHist, 0, sizeof(m_bassHist));
+    memset(m_forceHist, 0, sizeof(m_forceHist));
+    memset(m_intensityHist, 0, sizeof(m_intensityHist));
+    m_histOffset = 0;
+    m_histAccumulator = 0;
+    m_historyIdx = 0;
+    m_bassAvg = 0;
+    m_energyAvg = 0;
+    m_bassPrev = 0;
+    m_totalPrev = 0;
+    m_beatCooldown = 0;
+    m_bassBurstCooldown = 0;
+    m_bassDrivePushed = false;
+    m_currentEvent = EventType::Idle;
+    m_currentMult = m_idleMult;
+    m_dirTimer = 0;
+    m_aeroDirTimer = 0;
+    m_beatAccumulator = 0;
+
+    // 释放旧 GPU PCM 缓冲 (MIDI模式不需要GPU PCM)
+    if (m_pcmSRV) { m_pcmSRV->Release(); m_pcmSRV = nullptr; }
+    if (m_pcmBuffer) { m_pcmBuffer->Release(); m_pcmBuffer = nullptr; }
+
+    m_forceDecayX = 0;
+    m_forceDecayY = 0;
+    m_forceTargetX = 0;
+    m_forceTargetY = 0;
+    m_clothForceDecayX = 0;
+    m_clothForceDecayY = 0;
+    m_clothForceTargetX = 0;
+    m_clothForceTargetY = 0;
+    m_readbackHasData = false;
+
+    if (m_midiFile.valid) {
+        pluginLog("[声浪] MIDI模式: %zu 音符, 时长 %.1f秒\n",
+                  m_midiFile.notes.size(), m_midiFile.duration);
+    } else {
+        pluginLog("[声浪] MIDI解析失败\n");
+    }
+}
+
+// ============================================================================
+// MIDI 声浪分析 — 从音符事件计算频段能量
+// 音符按音高映射到频段:
+//   note  0-47  → bass  (低音区, 约C1~G3)
+//   note 48-83  → mid   (中音区, 约G3~B5)
+//   note 84-127 → treble(高音区, 约C6以上)
+// 力度 (velocity) 作为能量权重。
+// ============================================================================
+void AirWaveSystem::runAnalysisMidi(double playbackPos) {
+    if (m_midiFile.notes.empty()) {
+        m_analysis.bassEnergy = 0;
+        m_analysis.midEnergy = 0;
+        m_analysis.trebleEnergy = 0;
+        m_analysis.totalEnergy = 0;
+        return;
+    }
+
+    // 时间窗口: 以播放位置为中心, ±100ms (与PCM 4096样本@44.1k ≈ 93ms 相当)
+    constexpr double WINDOW_HALF = 0.1;
+    double winStart = playbackPos - WINDOW_HALF;
+    double winEnd = playbackPos + WINDOW_HALF;
+    if (winStart < 0) winStart = 0;
+
+    const auto& notes = m_midiFile.notes;
+    const size_t n = notes.size();
+
+    // 线性扫描优化: 从上次位置继续向前找窗口起点
+    // 音符按startTime排序, 向前移动时窗口起点也向前, 只需推进游标
+    size_t i = m_midiSearchIdx;
+    while (i < n && notes[i].startTime < winStart)
+        i++;
+    m_midiSearchIdx = i;
+
+    float bass = 0, mid = 0, treble = 0;
+    float totalVel = 0;
+    int noteCount = 0;
+
+    // 从窗口起点开始扫描窗口内的音符
+    for (size_t j = i; j < n; j++) {
+        const auto& nt = notes[j];
+        if (nt.startTime > winEnd) break; // 已超出窗口
+        // 音符在窗口内发声 (start<=winEnd && end>=winStart)
+        if (nt.endTime < winStart) continue;
+        if (nt.velocity <= 0) continue;
+
+        float vel = (float)nt.velocity / 127.0f;
+        totalVel += vel;
+        noteCount++;
+        if (nt.note < 48) bass += vel;
+        else if (nt.note < 84) mid += vel;
+        else treble += vel;
+    }
+
+    // 归一化: MIDI力度能量与PCM分析量级对齐
+    // 窗口±100ms内同时发声的音符通常0~10个, 力度归一化后×0.15使能量在0~1.5范围
+    constexpr float MIDI_ENERGY_SCALE = 0.15f;
+    m_analysis.bassEnergy = bass * MIDI_ENERGY_SCALE;
+    m_analysis.midEnergy = mid * MIDI_ENERGY_SCALE;
+    m_analysis.trebleEnergy = treble * MIDI_ENERGY_SCALE;
+    m_analysis.totalEnergy = totalVel * MIDI_ENERGY_SCALE;
 }
 
 // ============================================================================
@@ -992,6 +1133,31 @@ void AirWaveSystem::update(double playbackPos, float dt) {
     checkGPUAllocation();
     processPendingSegments();
 
+    // MIDI 模式: 直接分析音符事件 (无PCM)
+    if (m_isMidi) {
+        if (dt > 0.0f) {
+            m_analysisAccumulator += dt;
+            constexpr float ANALYSIS_INTERVAL = 1.0f / 30.0f;
+            if (m_analysisAccumulator >= ANALYSIS_INTERVAL) {
+                m_analysisAccumulator = std::fmod(m_analysisAccumulator, ANALYSIS_INTERVAL);
+                runAnalysisMidi(playbackPos);
+            }
+        }
+        computeIntensity(dt);
+        applyForces(dt);
+        // 记录历史数据 (环形缓冲区) — 固定时间间隔采样, 与fps无关
+        m_histAccumulator += dt;
+        constexpr float HIST_SAMPLE_INTERVAL = 1.0f / 60.0f;
+        while (m_histAccumulator >= HIST_SAMPLE_INTERVAL) {
+            m_histAccumulator -= HIST_SAMPLE_INTERVAL;
+            m_bassHist[m_histOffset] = m_analysis.bassEnergy;
+            m_forceHist[m_histOffset] = getCurrentForceMag();
+            m_intensityHist[m_histOffset] = m_analysis.intensity;
+            m_histOffset = (m_histOffset + 1) % HISTORY_LEN;
+        }
+        return;
+    }
+
     // 至少有首段PCM就绪才能分析
     if (!m_pcmReady) return;
 
@@ -1050,6 +1216,9 @@ void AirWaveSystem::shutdown() {
         m_pendingSegments.clear();
     }
     m_pcmReady = false;
+    m_isMidi = false;
+    m_midiFile = midi::MidiFile{};
+    m_midiSearchIdx = 0;
 }
 
 void AirWaveSystem::restoreClothOverride() {

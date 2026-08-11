@@ -1,6 +1,10 @@
 #pragma once
 // ============================================================================
 // fcc VideoPlayer — Plugin DLL implementation (compiled into fcc_mpv_plugin.dll)
+//
+// 支持两种播放模式:
+//   1. mpv 模式: 常规音视频文件 (通过 libmpv)
+//   2. MIDI 模式: MIDI 文件 (通过 Windows MCI Sequencer, 使用系统波表合成器)
 // ============================================================================
 #include <string>
 #include <cstdint>
@@ -12,6 +16,8 @@
 
 typedef struct mpv_handle mpv_handle;
 typedef struct mpv_render_context mpv_render_context;
+// MCI 设备ID类型 (与 Windows mmsystem.h 中 MCIERROR 一致的32位无符号)
+typedef unsigned long FCC_MCIDEVICEID;
 
 class VideoPlayer {
 public:
@@ -41,12 +47,12 @@ public:
     /// 清除实例层的路径状态（promote 校验失败时作废不可信的 path）。
     void clearPathState();
 
-    bool isReady() const { return m_mpvGl != nullptr; }
-    bool hasVideo() const { return m_hasVideo; }
-    bool hasAudio() const { return m_hasAudio; }
+    bool isReady() const { return m_isMidi ? m_midiDevice != 0 : (m_mpvGl != nullptr); }
+    bool hasVideo() const { return m_isMidi ? false : m_hasVideo; }
+    bool hasAudio() const { return m_isMidi ? true : m_hasAudio; }
     bool fileChanged() const { return m_fileChanged; }
-    bool firstFrameReady() const { return m_firstFrameReady; }
-    bool fileLoaded() const { return m_fileLoaded; }
+    bool firstFrameReady() const { return m_isMidi ? false : m_firstFrameReady; }
+    bool fileLoaded() const { return m_isMidi ? m_midiDevice != 0 : m_fileLoaded; }
     const std::string& currentPath() const { return m_currentPath; }
     /// After promote-from-prefetch: force renderer to pick up new dims/frame.
     /// Does not drop SW frames that were published for the current path (秒切).
@@ -101,15 +107,33 @@ public:
     void setPaused(bool paused);
     bool isPaused() const { return m_paused; }
 
-    /// Stop playback and release the file handle (mpv "stop" command)
+    /// 停止播放并释放当前文件 (mpv "stop" 或 MCI "close")
     void stop();
+
+    /// 当前是否 MIDI 播放模式 (MCI)
+    bool isMidiMode() const { return m_isMidi; }
+
+    /// MIDI 模式周期性状态轮询: 处理EOF检测+循环重播
+    /// 由插件 update 回调调用 (每帧)
+    void pollMidiState();
 
     double duration() const { return m_duration; }
     double position() const;
 
     void setLoop(bool loop);
     bool loop() const { return m_loop; }
-    bool eofReached() const { return m_eofReached; }
+    // eofReached: MIDI模式下查询MCI播放位置, 到达末尾返回true
+    bool eofReached() const {
+        if (m_isMidi) {
+            if (!m_midiDevice || m_midiPaused) return false;
+            double pos = const_cast<VideoPlayer*>(this)->mciQueryPosition();
+            double dur = m_duration;
+            if (dur <= 0) dur = const_cast<VideoPlayer*>(this)->mciQueryLength();
+            if (dur <= 0) return false;
+            return pos >= dur - 0.1;
+        }
+        return m_eofReached;
+    }
 
     bool open(const std::string& path) { if (!init()) return false; return loadFile(path); }
     void close() { }
@@ -148,6 +172,28 @@ public:
 
     // IMMNotificationClient 回调入口（任意线程）
     void notifyAudioDeviceChanged();
+
+    // ---- MIDI 播放模式 (MCI Sequencer, 系统波表) ----
+    // MCI 播放 MIDI 文件: 使用 Windows 自带波表合成器, 不经过 mpv
+    bool m_isMidi = false;               // 当前是否 MIDI 模式
+    FCC_MCIDEVICEID m_midiDevice = 0;    // MCI 设备 ID (0=未打开)
+    bool m_midiPaused = false;           // MCI 暂停状态
+    double m_midiPausePos = 0;           // MCI 暂停时位置(秒), 用于恢复播放
+    bool m_midiLoop = false;             // MIDI 循环标志
+    std::string m_midiTempPath;          // 临时ASCII路径(非ASCII路径时使用)
+    bool m_midiHasTemp = false;          // 是否使用了临时文件
+
+    // MCI 内部辅助
+    bool mciOpenDevice(const std::string& path, double startTime, bool startPaused);
+    void mciCloseDevice();
+    double mciQueryPosition();           // 查询位置(秒)
+    double mciQueryLength();             // 查询时长(秒)
+    void mciApplyPause();                // 暂停
+    void mciApplyResume();               // 恢复(play from 暂停位置)
+    void mciApplySeek(double seconds);   // 跳转
+    void mciApplyLoop();                 // 设置循环
+    // 路径转换: UTF-8 → ANSI (MCI需要ANSI路径, 非ASCII时复制到临时文件)
+    std::string mciPreparePath(const std::string& utf8Path);
 
 private:
     bool m_hasVideo = false;

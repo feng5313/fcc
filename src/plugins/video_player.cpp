@@ -3,8 +3,12 @@
 // Supports both DX11 (SW rendering) and OpenGL (FBO rendering) backends.
 // ============================================================================
 #include "video_player.h"
+#include "midi_parser.h"
 #include "../log.h"
 #include "../cpu_idle.h"
+
+// DLL 内日志 (直接写 stderr, 不受主程序 g_debugEnabled 影响)
+extern void pluginLog(const char* fmt, ...);
 
 #include <cstdio>
 #include <cstring>
@@ -22,6 +26,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <mmsystem.h>
 #include <mmdeviceapi.h>
 #include <GL/gl.h>
 static PROC(APIENTRY* p_wglGetProcAddress)(LPCSTR) = nullptr;
@@ -29,6 +34,7 @@ static PROC(APIENTRY* p_wglGetProcAddress)(LPCSTR) = nullptr;
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "avrt.lib")
 #pragma comment(lib, "psapi.lib")
+#pragma comment(lib, "winmm.lib")
 #include <avrt.h>
 #include <psapi.h>
 
@@ -94,6 +100,10 @@ static size_t processWorkingSetBytes() { return 0; }
 #include "mpv/client.h"
 #include "mpv/render.h"
 #include "mpv/render_gl.h"
+
+// ---- MCI 辅助函数前向声明 (实现在文件末尾 MIDI 模式区域) ----
+static MCIERROR mciSendStr(const char* cmd);
+static double mciQueryValue(const char* cmd);
 
 VideoPlayer::VideoPlayer() {}
 VideoPlayer::~VideoPlayer() { shutdown(); }
@@ -649,6 +659,10 @@ void VideoPlayer::refreshMemoryEstimateFromMpv() {
 }
 
 void VideoPlayer::shutdown() {
+    // MIDI 模式: 先关闭 MCI 设备
+    if (m_isMidi)
+        mciCloseDevice();
+    m_isMidi = false;
     stopAudioDeviceWatch();
     {
         std::lock_guard<std::mutex> gate(m_mpvGate);
@@ -800,6 +814,51 @@ void VideoPlayer::flushPendingAoReload() {
 }
 
 bool VideoPlayer::loadFile(const std::string& path, double startTime, bool startPaused) {
+    // ---- MIDI 文件: 使用 MCI Sequencer (系统波表) 播放 ----
+    if (midi::isMidiFile(path)) {
+        // 关闭可能存在的 mpv 播放
+        if (m_mpv) {
+            std::lock_guard<std::mutex> gate(m_mpvGate);
+            if (m_renderThreadRunning.load(std::memory_order_relaxed))
+                stopRenderThread();
+            // 静音并停止 mpv 音频, 避免与 MCI 输出混音
+            int pause = 1;
+            mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &pause);
+            mpv_set_property_string(m_mpv, "volume", "0");
+            const char* cmd[] = {"stop", nullptr};
+            mpv_command(m_mpv, cmd);
+            m_fileLoaded = false;
+            m_firstFrameReady = false;
+        }
+        // 关闭旧的 MIDI 播放
+        mciCloseDevice();
+        // 打开并播放 MIDI
+        bool ok = mciOpenDevice(path, startTime, startPaused);
+        if (ok) {
+            m_isMidi = true;
+            m_currentPath = path;
+            m_loadedPath = path;
+            m_fileLoaded = true;
+            m_hasVideo = false;
+            m_hasAudio = true;
+            m_paused = startPaused;
+            m_eofReached = false;
+            m_firstFrameReady = false;
+            m_duration = mciQueryLength();
+            m_position = (startTime > 0) ? startTime : 0;
+            m_fileChanged = true;
+        } else {
+            m_isMidi = false;
+            m_currentPath.clear();
+            m_loadedPath.clear();
+        }
+        return ok;
+    }
+    // 非MIDI: 如果之前是MIDI模式, 先关闭MCI设备
+    if (m_isMidi)
+        mciCloseDevice();
+    m_isMidi = false;
+
     if (!m_mpv) return false;
     m_frameW = 0; m_frameH = 0; m_position = 0; m_duration = 0;
     // m_paused 记录目标状态（供 isPaused/续播），不要写成 true，否则快速切视频会把
@@ -1137,6 +1196,8 @@ bool VideoPlayer::copyLatestSW(uint8_t* outPixels, int* outW, int* outH) {
 }
 
 bool VideoPlayer::mpvFileMatchesCurrent() const {
+    // MIDI 模式: 不经过 mpv, 直接认为匹配 (避免 promote 校验失败导致反复 reload)
+    if (m_isMidi) return true;
     if (!m_mpv || m_currentPath.empty()) return false;
     char* fn = mpv_get_property_string(m_mpv, "filename");
     if (!fn || !fn[0]) {
@@ -1220,9 +1281,33 @@ void VideoPlayer::flushPendingControls() {
     }
 }
 
+// MIDI 音量: MCI sequencer 不支持 setaudio 命令, 改用 midiOutSetVolume
+// 设置所有 MIDI 输出设备 (Microsoft GS Wavetable Synth 等) 的主音量。
+// 注意: midiOutSetVolume 需要先 midiOutOpen 获取句柄, 直接用设备ID会失败。
+// volPct: 0-100
+static void midiApplyVolume(int volPct) {
+    if (volPct < 0) volPct = 0;
+    if (volPct > 100) volPct = 100;
+    DWORD vol = (DWORD)(volPct * 655.35);  // 0..0xFFFF
+    DWORD vv = (vol << 16) | vol;          // 低16位左声道, 高16位右声道
+    UINT n = midiOutGetNumDevs();
+    for (UINT i = 0; i < n; i++) {
+        HMIDIOUT h = nullptr;
+        if (midiOutOpen(&h, i, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR) {
+            midiOutSetVolume(h, vv);
+            midiOutClose(h);
+        }
+    }
+}
+
 void VideoPlayer::setVolume(int vol) {
     vol = std::max(0, std::min(100, vol));
     m_volume = vol;
+    // MIDI 模式: 设置 MIDI 输出设备音量 (0-100)
+    if (m_isMidi) {
+        midiApplyVolume(m_volume);
+        return;
+    }
     if (m_volumeMutedForLoad) return;
     queueMpvVolume(m_outputMuted ? 0 : m_volume);
 }
@@ -1232,6 +1317,11 @@ void VideoPlayer::applyVolumeNow(int vol) {
     m_volume = vol;
     m_volumeMutedForLoad = false;
     m_outputMuted = false;
+    // MIDI 模式: 设置 MIDI 输出设备音量 (0-100)
+    if (m_isMidi) {
+        midiApplyVolume(m_volume);
+        return;
+    }
     queueMpvVolume(m_volume);
 }
 
@@ -1243,11 +1333,24 @@ void VideoPlayer::setOutputMuted(bool muted) {
 
 void VideoPlayer::seek(double seconds) {
     if (seconds < 0) seconds = 0;
+    // MIDI 模式: 直接 MCI seek
+    if (m_isMidi) {
+        mciApplySeek(seconds);
+        m_position = seconds;
+        return;
+    }
     m_pendingSeekAbsMs.store((int)(seconds * 1000.0 + 0.5), std::memory_order_release);
     kickPendingControls();
 }
 
 void VideoPlayer::seekRelative(double delta) {
+    // MIDI 模式: 相对跳转 = 当前位置 + delta
+    if (m_isMidi) {
+        double cur = position();
+        mciApplySeek(cur + delta);
+        m_position = cur + delta;
+        return;
+    }
     m_pendingSeekRelMs.store((int)(delta * 1000.0 + (delta >= 0 ? 0.5 : -0.5)),
                              std::memory_order_release);
     m_hasPendingSeekRel.store(true, std::memory_order_release);
@@ -1258,14 +1361,34 @@ void VideoPlayer::setSpeed(double speed) {
     speed = std::max(0.1, std::min(10.0, speed));
     if (std::abs(speed - m_speed) < 0.01) return;
     m_speed = speed;
+    // MIDI 模式: MCI 支持 set speed (千分之一, 1000=正常)
+    if (m_isMidi) {
+        char spdCmd[64];
+        snprintf(spdCmd, sizeof(spdCmd), "set fcc_midi speed %d", (int)(speed * 1000));
+        mciSendStr(spdCmd);
+        return;
+    }
     m_pendingSpeedMilli.store((int)(speed * 1000.0 + 0.5), std::memory_order_release);
     kickPendingControls();
 }
 
-double VideoPlayer::position() const { return m_position; }
+double VideoPlayer::position() const {
+    if (m_isMidi) {
+        // MIDI 模式: 暂停时返回冻结位置, 播放时查询 MCI
+        if (m_midiPaused) return m_midiPausePos;
+        return const_cast<VideoPlayer*>(this)->mciQueryPosition();
+    }
+    return m_position;
+}
 
 void VideoPlayer::setLoop(bool loop) {
     m_loop = loop;
+    // MIDI 模式: 记录循环标志并应用到 MCI
+    if (m_isMidi) {
+        m_midiLoop = loop;
+        mciApplyLoop();
+        return;
+    }
     m_pendingLoop.store(loop ? 1 : 0, std::memory_order_release);
     kickPendingControls();
 }
@@ -1274,6 +1397,14 @@ void VideoPlayer::togglePause() { setPaused(!m_paused); }
 
 void VideoPlayer::setPaused(bool paused) {
     m_paused = paused;
+    // MIDI 模式: 直接控制 MCI
+    if (m_isMidi) {
+        if (paused)
+            mciApplyPause();
+        else
+            mciApplyResume();
+        return;
+    }
     // 清除 pending：预读槽 loadFile(paused=true) 后若已晋升并 setPaused(false)，
     // 迟到的 FILE_LOADED 不得再按 pendingPause 把画面冻住。
     m_pendingPause = paused;
@@ -1282,6 +1413,20 @@ void VideoPlayer::setPaused(bool paused) {
 }
 
 void VideoPlayer::stop() {
+    // MIDI 模式: 关闭 MCI 设备
+    if (m_isMidi) {
+        mciCloseDevice();
+        m_isMidi = false;
+        m_fileLoaded = false;
+        m_firstFrameReady = false;
+        m_eofReached = false;
+        m_duration = 0;
+        m_position = 0;
+        m_paused = true;
+        m_currentPath.clear();
+        m_loadedPath.clear();
+        return;
+    }
     // 渲染线程持有 mpv 时，主线程/预读/插件线程直接 mpv_command 会崩。
     // 停渲染线程后独占 stop，且故意不拉起：删除后同帧面板还会 setLoop，
     // 若此时空转渲染线程已在跑，主线程再写 mpv 必崩。下次 loadFile 再拉起。
@@ -1814,4 +1959,270 @@ bool VideoPlayer::extractVideoThumb(const std::string& path, int maxDim,
         if (!ok) tl_thumbExtractor->reset();
     }
     return ok;
+}
+
+// ============================================================================
+// MIDI 播放模式 — MCI Sequencer (Windows 系统波表合成器)
+// ============================================================================
+
+// MCI 命令辅助: 发送命令并检查错误
+static MCIERROR mciSendStr(const char* cmd) {
+    MCIERROR err = mciSendStringA(cmd, nullptr, 0, nullptr);
+    if (err != 0) {
+        char errBuf[256];
+        mciGetErrorStringA(err, errBuf, sizeof(errBuf));
+        pluginLog("[MCI] 命令失败: %s → %s (err=%u tid=%lu)\n",
+                  cmd, errBuf, (unsigned)err, (unsigned long)GetCurrentThreadId());
+    }
+    return err;
+}
+
+// 查询 MCI 状态值 (毫秒)
+static double mciQueryValue(const char* cmd) {
+    char ret[64] = {0};
+    MCIERROR err = mciSendStringA(cmd, ret, sizeof(ret) - 1, nullptr);
+    if (err != 0) return -1;
+    return atof(ret);
+}
+
+// UTF-8 → ANSI (使用系统代码页, MCI需要ANSI路径)
+static bool utf8ToAnsi(const std::string& utf8, std::string& ansi) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    if (wlen <= 0) return false;
+    std::wstring ws(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, ws.data(), wlen);
+    int alen = WideCharToMultiByte(CP_ACP, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (alen <= 0) return false;
+    ansi.resize(alen - 1);
+    WideCharToMultiByte(CP_ACP, 0, ws.c_str(), -1, ansi.data(), alen, nullptr, nullptr);
+    return true;
+#else
+    ansi = utf8;
+    return true;
+#endif
+}
+
+// 检查字符串是否纯ASCII (MCI路径需要)
+static bool isPureAscii(const std::string& s) {
+    for (unsigned char c : s)
+        if (c >= 0x80) return false;
+    return true;
+}
+
+std::string VideoPlayer::mciPreparePath(const std::string& utf8Path) {
+    // 清理旧的临时文件
+    if (m_midiHasTemp && !m_midiTempPath.empty()) {
+        DeleteFileA(m_midiTempPath.c_str());
+        m_midiTempPath.clear();
+        m_midiHasTemp = false;
+    }
+
+    // 纯ASCII路径直接转换ANSI
+    if (isPureAscii(utf8Path)) {
+        std::string ansi;
+        if (utf8ToAnsi(utf8Path, ansi))
+            return ansi;
+        return utf8Path; // 转换失败兜底
+    }
+
+    // 非ASCII路径: 复制到临时ASCII路径
+    // 这保证MCI能打开中文/Unicode路径的MIDI文件
+    char tempDir[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, tempDir)) {
+        strcpy_s(tempDir, ".\\");
+    }
+    // 用当前时间+进程ID生成唯一临时文件名
+    static uint32_t s_tempCounter = 0;
+    char tempFile[MAX_PATH];
+    snprintf(tempFile, sizeof(tempFile), "%sfcc_midi_%lu_%u.mid",
+             tempDir, (unsigned long)GetCurrentProcessId(), s_tempCounter++);
+
+    // 读取源文件并写入临时文件 (用宽字符API支持中文/Unicode路径)
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, nullptr, 0);
+    HANDLE hSrc = INVALID_HANDLE_VALUE;
+    if (wlen > 0) {
+        std::wstring ws(wlen - 1, 0);
+        MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, ws.data(), wlen);
+        hSrc = CreateFileW(ws.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    if (hSrc == INVALID_HANDLE_VALUE) {
+        // 兜底: 尝试UTF-8字节直读 (某些系统代码页为UTF-8)
+        hSrc = CreateFileA(utf8Path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hSrc == INVALID_HANDLE_VALUE) return "";
+    }
+    HANDLE hDst = CreateFileA(tempFile, GENERIC_WRITE, 0,
+                              nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hDst == INVALID_HANDLE_VALUE) {
+        CloseHandle(hSrc);
+        return "";
+    }
+    BYTE buf[8192];
+    DWORD rd;
+    while (ReadFile(hSrc, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+        DWORD wr;
+        WriteFile(hDst, buf, rd, &wr, nullptr);
+    }
+    CloseHandle(hDst);
+    CloseHandle(hSrc);
+
+    m_midiTempPath = tempFile;
+    m_midiHasTemp = true;
+    return tempFile;
+}
+
+bool VideoPlayer::mciOpenDevice(const std::string& path, double startTime, bool startPaused) {
+    // 准备MCI路径 (ANSI或临时文件)
+    std::string mciPath = mciPreparePath(path);
+    if (mciPath.empty()) {
+        pluginLog("[MCI] 路径准备失败: %s\n", path.c_str());
+        return false;
+    }
+
+    // 打开 MCI Sequencer 设备
+    char openCmd[1024];
+    snprintf(openCmd, sizeof(openCmd),
+             "open \"%s\" type sequencer alias fcc_midi", mciPath.c_str());
+    MCIERROR err = mciSendStringA(openCmd, nullptr, 0, nullptr);
+    if (err != 0) {
+        char errBuf[256];
+        mciGetErrorStringA(err, errBuf, sizeof(errBuf));
+        pluginLog("[MCI] 打开失败: %s → %s\n", openCmd, errBuf);
+        return false;
+    }
+    m_midiDevice = 1; // MCI alias设备ID
+
+    // 设置时间格式为毫秒
+    mciSendStr("set fcc_midi time format milliseconds");
+
+    // 查询时长
+    double len = mciQueryValue("status fcc_midi length");
+    if (len > 0) m_duration = len / 1000.0;
+
+    m_midiLoop = false;
+    m_midiPaused = startPaused;
+
+    // 播放 (从startTime开始)
+    if (startTime > 0) {
+        char playCmd[128];
+        snprintf(playCmd, sizeof(playCmd), "play fcc_midi from %d", (int)(startTime * 1000));
+        mciSendStr(playCmd);
+        if (startPaused) {
+            // 播放后立即暂停
+            Sleep(10);
+            mciApplyPause();
+        }
+    } else {
+        mciSendStr("play fcc_midi");
+        if (startPaused) {
+            Sleep(10);
+            mciApplyPause();
+        }
+    }
+
+    pluginLog("[MCI] MIDI打开成功: %s (时长%.1fs, %s, tid=%lu)\n",
+              path.c_str(), m_duration, startPaused ? "暂停" : "播放",
+              (unsigned long)GetCurrentThreadId());
+    return true;
+}
+
+void VideoPlayer::mciCloseDevice() {
+    if (!m_midiDevice) return;
+    mciSendStr("stop fcc_midi");
+    mciSendStr("close fcc_midi");
+    m_midiDevice = 0;
+    m_midiPaused = false;
+    m_midiPausePos = 0;
+
+    // 清理临时文件
+    if (m_midiHasTemp && !m_midiTempPath.empty()) {
+        DeleteFileA(m_midiTempPath.c_str());
+        m_midiTempPath.clear();
+        m_midiHasTemp = false;
+    }
+}
+
+double VideoPlayer::mciQueryPosition() {
+    if (!m_midiDevice) return 0;
+    double ms = mciQueryValue("status fcc_midi position");
+    if (ms < 0) return m_midiPausePos;
+    return ms / 1000.0;
+}
+
+double VideoPlayer::mciQueryLength() {
+    if (!m_midiDevice) return 0;
+    double ms = mciQueryValue("status fcc_midi length");
+    if (ms < 0) return 0;
+    return ms / 1000.0;
+}
+
+void VideoPlayer::mciApplyPause() {
+    if (!m_midiDevice) return;
+    // 记录暂停位置 (用于恢复播放)
+    m_midiPausePos = mciQueryPosition();
+    mciSendStr("pause fcc_midi");
+    m_midiPaused = true;
+}
+
+void VideoPlayer::mciApplyResume() {
+    if (!m_midiDevice) return;
+    // MCI resume 命令在部分系统返回 MCIERR_SEQ_DIV_INCOMPATIBLE (274),
+    // 使用 play from 暂停位置恢复更可靠
+    if (m_midiPausePos > 0) {
+        char playCmd[128];
+        snprintf(playCmd, sizeof(playCmd), "play fcc_midi from %d",
+                 (int)(m_midiPausePos * 1000));
+        mciSendStr(playCmd);
+    } else {
+        mciSendStr("play fcc_midi");
+    }
+    m_midiPaused = false;
+    m_midiPausePos = 0;
+}
+
+void VideoPlayer::mciApplySeek(double seconds) {
+    if (!m_midiDevice) return;
+    char seekCmd[128];
+    snprintf(seekCmd, sizeof(seekCmd), "seek fcc_midi to %d", (int)(seconds * 1000));
+    mciSendStr(seekCmd);
+    m_midiPausePos = seconds;
+    // seek后如果是播放状态需要重新play
+    if (!m_midiPaused) {
+        char playCmd[128];
+        snprintf(playCmd, sizeof(playCmd), "play fcc_midi from %d", (int)(seconds * 1000));
+        mciSendStr(playCmd);
+        m_midiPausePos = 0;
+    }
+}
+
+void VideoPlayer::mciApplyLoop() {
+    if (!m_midiDevice) return;
+    // MCI 没有原生循环, 循环重播在 pollMidiState() 中处理 (EOF检测+重播)
+    dbgPrint("[MCI] loop=%d (pollMidiState 处理循环重播)\n", m_midiLoop);
+}
+
+void VideoPlayer::pollMidiState() {
+    if (!m_isMidi || !m_midiDevice) return;
+    if (m_midiPaused) return;
+
+    // 检测EOF
+    double pos = mciQueryPosition();
+    double dur = m_duration > 0 ? m_duration : mciQueryLength();
+    m_position = pos;
+
+    if (dur > 0 && pos >= dur - 0.1) {
+        if (m_midiLoop) {
+            // 单曲循环: 回到开头重新播放
+            dbgPrint("[MCI] EOF, 循环重播\n");
+            mciSendStr("seek fcc_midi to 0");
+            mciSendStr("play fcc_midi");
+            m_position = 0;
+            m_eofReached = false;
+        } else {
+            // 播放结束 (不循环): 标记EOF, 由上层决定切歌/暂停
+            m_eofReached = true;
+        }
+    }
 }

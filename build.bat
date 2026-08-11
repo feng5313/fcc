@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
 
-rem 设置控制台代码页为 UTF-8，确保所有中文输出（CMake/fcc）不乱码
+rem Set console code page to UTF-8 for correct Chinese output (CMake/fcc)
 chcp 65001 >nul
 
 rem Usage: build.bat [Release|RelWithDebInfo|Debug|install]
@@ -85,9 +85,9 @@ if not exist "3rd\luajit\src\lua51.lib" (
     echo OK: LuaJIT already built
 )
 
-rem === CMake configure (仅首次/配置变更时执行) ===
-rem VS 生成器增量构建(ZERO_CHECK)会自动检测CMakeLists/cache变更并rerun configure，
-rem 无需每次build都全量configure —— 避免每次构建重跑 libwebp SIMD flag 测试
+rem === CMake configure -- only on first run or when config changes ===
+rem VS generator incremental build (ZERO_CHECK) auto-detects CMakeLists/cache changes and reruns configure
+rem No need to full configure every build -- avoids re-running libwebp SIMD flag tests
 if not exist build mkdir build
 pushd build
 if errorlevel 1 (
@@ -96,7 +96,7 @@ if errorlevel 1 (
 )
 copy ..\res\fcc.ico .\ >nul 2>&1
 
-rem 判断是否需要重新configure: 未配置 / build type不匹配 / install模式
+rem Determine if reconfigure is needed: not configured / build type mismatch / install mode
 set "NEED_CONFIGURE=0"
 if not exist CMakeCache.txt set "NEED_CONFIGURE=1"
 if exist CMakeCache.txt (
@@ -106,7 +106,7 @@ if exist CMakeCache.txt (
 if "%BUILD_INSTALLER%"=="1" set "NEED_CONFIGURE=1"
 
 if "%NEED_CONFIGURE%"=="1" (
-    echo === CMake configure (MSVC / DX11) [%BUILD_CONFIG%] ===
+    echo === CMake configure - MSVC / DX11 - %BUILD_CONFIG% ===
     if "%BUILD_INSTALLER%"=="1" (
         cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=ON
     ) else (
@@ -118,7 +118,7 @@ if "%NEED_CONFIGURE%"=="1" (
         exit /b 1
     )
 ) else (
-    echo === CMake already configured [%BUILD_CONFIG%], skip configure ===
+    echo === CMake already configured - %BUILD_CONFIG% - skip configure ===
 )
 
 echo === Build (%BUILD_CONFIG%, parallel) ===
