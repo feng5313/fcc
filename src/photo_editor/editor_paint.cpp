@@ -93,14 +93,16 @@ float brushShapeStrengthCPU(float dx, float dy, float dist, float r, float inner
             return fade(std::max(nx,ny)*r);
         }
         case 2: { // 喷枪: 高斯density + 随机颗粒, 低alpha累积
-            // 用像素坐标+全局seed做hash, seed每帧变化模拟GPU frameSeed
-            // hardness(innerR/r)控制基础密度: 0.15(稀疏) ~ 0.7(密集)
+            // 边界平滑过渡: r以内正常density, r到2r之间平滑降到0, >2r返回0
+            if (dist > r * 2.f) return 0.f;
             extern uint32_t g_airbrushSeed; // 声明在editor_ui.cpp
             float hardness = (r > 0.001f) ? (innerR / r) : 0.5f;
             float sigma = r * 0.4f;
             float nd = dist / sigma;
             float gauss = std::exp(-0.5f * nd * nd);
             float density = gauss * (0.15f + 0.55f * hardness);
+            float edgeFade = std::clamp(1.f - (dist - r) / r, 0.f, 1.f);
+            density *= edgeFade;
             uint32_t h = (uint32_t)(dx*127.1f + dy*311.7f + g_airbrushSeed * 0.73f) * 2654435761u;
             h = (h ^ (h >> 16)) * 0x85ebca6b;
             float rnd = (h & 0xFFFF) / 65535.f;

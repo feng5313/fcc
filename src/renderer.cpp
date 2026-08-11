@@ -183,19 +183,20 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             auto& ectx = editor::editorCtx();
 
             // 棋盘格底纹: 渲染到backbuffer (在合成纹理之下)
-            // 棋盘格定位: 使用画布尺寸(canvasW/canvasH), 而非图片尺寸(v.baseW/v.baseH)
             // 编辑模式也显示阴影边框
             float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+            // 编辑器有效缩放: 使显示尺寸 = baseW * scale (与面板定位一致)
+            float edScale = v.scale * v.baseW / (float)ectx.canvasW;
             if (ectx.showCheckerBg) {
                 int cw = ectx.canvasW, ch = ectx.canvasH;
                 if (cw > 0 && ch > 0) {
                     render::Mat4 checkerMvp;
-                    buildImageMVP_FBO(checkerMvp, (float)cw, (float)ch, v.scale, (float)v.rotation,
+                    buildImageMVP_FBO(checkerMvp, (float)cw, (float)ch, edScale, (float)v.rotation,
                                       v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
                     float checkerScaleX = (float)cw / 8.0f;
                     float checkerScaleY = (float)ch / 8.0f;
-                    float dispW2 = cw * v.scale;
-                    float dispH2 = ch * v.scale;
+                    float dispW2 = cw * edScale;
+                    float dispH2 = ch * edScale;
                     float shadowPadX = shadowPx / std::max(dispW2 + shadowPx * 2.0f, 1.0f);
                     float shadowPadY = shadowPx / std::max(dispH2 + shadowPx * 2.0f, 1.0f);
                     render::g_backend->setForceOpaque(true);

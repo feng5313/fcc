@@ -1544,8 +1544,6 @@ static void renderInlinePanels(){
                 l->pixels=std::move(np);l->w=nw;l->h=nh;l->texDirty=true;l->releaseTexture();
             }
             ctx2.canvasW=nw;ctx2.canvasH=nh;ctx2.selection.reset(nw,nh);
-            g_viewer.baseW=nw;g_viewer.baseH=nh;
-            g_viewer.currentNaturalW=nw;g_viewer.currentNaturalH=nh;
             g_viewer.needsUpdate=true;
             pushHistorySnapshot();
         }
@@ -3806,25 +3804,13 @@ static void handleKeys(){
     auto&ctx=editorCtx();ImGuiIO&io=ImGui::GetIO();
     if(io.KeyCtrl){
         // 统一Undo/Redo: undoHistory()/redoHistory()同时恢复图层和曲线
+        // edScale方案: 渲染端自动修正baseW/canvasW差异, 无需手动同步baseW
         if(ImGui::IsKeyPressed(ImGuiKey_Z)){
             if(io.KeyShift){redoHistory();}
             else{undoHistory();}
-            // 撤销/重做后同步viewer尺寸到画布尺寸, 确保面板正确定位
-            auto&c=editorCtx();
-            if(g_viewer.baseW!=c.canvasW||g_viewer.baseH!=c.canvasH){
-                g_viewer.baseW=c.canvasW;g_viewer.baseH=c.canvasH;
-                g_viewer.currentNaturalW=c.canvasW;g_viewer.currentNaturalH=c.canvasH;
-                g_viewer.needsUpdate=true;
-            }
         }
         if(ImGui::IsKeyPressed(ImGuiKey_Y)){
             redoHistory();
-            auto&c=editorCtx();
-            if(g_viewer.baseW!=c.canvasW||g_viewer.baseH!=c.canvasH){
-                g_viewer.baseW=c.canvasW;g_viewer.baseH=c.canvasH;
-                g_viewer.currentNaturalW=c.canvasW;g_viewer.currentNaturalH=c.canvasH;
-                g_viewer.needsUpdate=true;
-            }
         }
         if(ImGui::IsKeyPressed(ImGuiKey_A)){
             // Ctrl+A: 生成全图矩形线框 (覆盖整个图像的4角矩形curve)

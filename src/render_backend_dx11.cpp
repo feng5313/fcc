@@ -131,8 +131,8 @@ static const char* kBrushPSSrc = R"(
         float hardness = brushParams.y;
         float opacity = brushParams.z;
         int shape = (int)brushPad.y;
-        float pdx = i.corner.x * (r + 1.0);  // 像素偏移x
-        float pdy = i.corner.y * (r + 1.0);  // 像素偏移y
+        float pdx = i.corner.x * (r * 2.0);  // 像素偏移x (quad half-size = 2r)
+        float pdy = i.corner.y * (r * 2.0);  // 像素偏移y
         float pixelDist = sqrt(pdx*pdx + pdy*pdy);
         float innerR = r * hardness;
 
@@ -154,10 +154,15 @@ static const char* kBrushPSSrc = R"(
         } else if (shape == 2) {
             // 喷枪: 颗粒状喷洒 — 每帧不同随机种子, 低alpha累积
             // hardness控制基础密度: 0.15(稀疏) ~ 0.7(密集)
+            // 边界平滑过渡: r以内正常密度, r到2r之间density平滑降到0
             float sigma = r * 0.4;
             float nd = pixelDist / sigma;
             float gauss = exp(-0.5 * nd * nd);
             float density = gauss * lerp(0.15, 0.7, hardness);
+            // 平滑边缘衰减: pixelDist在[r, 2r]区间线性降到0, >2r直接discard
+            if (pixelDist > r * 2.0) discard;
+            float edgeFade = saturate(1.0 - (pixelDist - r) / r);
+            density *= edgeFade;
             // 用像素坐标 + frameSeed(每帧递增) 做hash → 颗粒随时间变化
             uint ix = (uint)i.pos.x;
             uint iy = (uint)i.pos.y;
@@ -976,7 +981,7 @@ public:
         // 顶点格式: float2 pos (像素坐标), float2 cornerOffset (-1..1)
         int totalVerts = dabCount * 4;
         std::vector<float> verts(totalVerts * 4);
-        float r2 = radius + 1.f;
+        float r2 = radius * 2.f; // quad half-size = 2*radius (放大一倍, 供边缘平滑过渡)
         int vi = 0;
         for (int d = 0; d < dabCount; d++) {
             float dx = dabX[d], dy = dabY[d];

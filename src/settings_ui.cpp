@@ -1161,6 +1161,7 @@ void renderContextMenu() {
           ImGui::CloseCurrentPopup();
         }
       }
+      ImGui::Separator();
       if (ImGui::MenuItem(_("删除全部线框"), nullptr, false, !g_overlay.currentCurves().empty())) {
         g_overlay.deleteCurrentCurves(); v.showToast(_("所有曲线已删除")); v.needsUpdate = true; ImGui::CloseCurrentPopup();
       }

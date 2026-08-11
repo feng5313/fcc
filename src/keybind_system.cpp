@@ -150,7 +150,7 @@ void KeyBindSystem::initDefaults() {
       {"paste_curve", "粘贴曲线", "编辑", false},
       {"undo", "撤销操作", "编辑", false},
       {"redo", "重做操作", "编辑", false},
-      {"delete_curve", "删除悬停曲线(仅右键菜单)", "编辑", true},
+      {"delete_curve", "删除选中曲线", "编辑", false},
       {"delete_ctrl_point", "删除控制点(锚点)", "编辑", false},
       {"duplicate_ctrl_point", "复制控制点(锚点)", "编辑", false},
       {"delete_all_curves", "删除所有曲线(仅右键菜单)", "编辑", true},
@@ -278,7 +278,8 @@ void KeyBindSystem::initDefaults() {
        "Ctrl+V"},
       {BindInputType::Keyboard, GLFW_KEY_Z, BIND_MOD_CTRL, "undo", "Ctrl+Z"},
       {BindInputType::Keyboard, GLFW_KEY_Y, BIND_MOD_CTRL, "redo", "Ctrl+Y"},
-      // D键删除全部线框已移除, 改由右键菜单"删除全部线框"操作
+      {BindInputType::Keyboard, GLFW_KEY_D, BIND_MOD_NONE, "delete_curve", "D"},
+      // Shift+D删除全部线框已移除, 改由右键菜单"删除全部线框"操作
       {BindInputType::Keyboard, GLFW_KEY_E, BIND_MOD_NONE, "edit_curve_physics",
        "E"},
       {BindInputType::Keyboard, GLFW_KEY_T, BIND_MOD_NONE, "open_image_physics",

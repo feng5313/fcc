@@ -1389,8 +1389,25 @@ void exitEditor() {
         g_viewer.textureId = 0;
         g_viewer.dimsLoaded = false;
         g_viewer.currentSource.clear();
+        // 保存退出瞬间的viewer显示参数 (showImage/calcBaseSize会重算baseW/scale导致跳变)
+        float exitScale = g_viewer.scale;
+        float exitOffX = g_viewer.offsetX;
+        float exitOffY = g_viewer.offsetY;
+        float exitBaseW = g_viewer.baseW;
+        float exitBaseH = g_viewer.baseH;
         // showImage → loadTexture → 缓存命中 (loadTextureSync刚填充) → 无缝衔接
         showImage(g_viewer.images.currentIndex());
+        // 恢复退出瞬间的显示参数 (保持图片位置/缩放不变)
+        g_viewer.scale = exitScale;
+        g_viewer.targetScale = exitScale;
+        g_viewer.offsetX = exitOffX;
+        g_viewer.offsetY = exitOffY;
+        g_viewer.targetOffsetX = exitOffX;
+        g_viewer.targetOffsetY = exitOffY;
+        g_viewer.baseW = exitBaseW;
+        g_viewer.baseH = exitBaseH;
+        g_viewer.zoomAnimating = false;
+        g_viewer.offsetAnimating = false;
         g_viewer.needsUpdate = true;
     }
     dbgPrint("[editor] exited\n");
@@ -2117,11 +2134,14 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     // 编辑器渲染的是平面2D图层, 不应有任何变形
     render::g_backend->setDeformBuffer(nullptr, 0);
     render::g_backend->setBlendMode(0);
+    // 编辑器有效缩放: 使渲染显示尺寸 = baseW * scale (与面板定位getImageRect一致)
+    // canvasW(画布像素, 可能降采样) ≠ baseW(看图fit尺寸), 用比例修正消除面板间隙
+    float edScale = v.scale * v.baseW / (float)ctx.canvasW;
     // 缩放为50%整数倍时像素点对点显示; >=100%也用最近邻
     {
-        float nearestHalf = std::round(v.scale * 2.f) * 0.5f;
-        bool isHalfMultiple = std::abs(v.scale - nearestHalf) < 0.01f;
-        render::g_backend->setNearestFilter(v.scale >= 1.0f || isHalfMultiple);
+        float nearestHalf = std::round(edScale * 2.f) * 0.5f;
+        bool isHalfMultiple = std::abs(edScale - nearestHalf) < 0.01f;
+        render::g_backend->setNearestFilter(edScale >= 1.0f || isHalfMultiple);
     }
 
     // 1. 确保所有可见图层的纹理是最新的(仅上传dirty图层)
@@ -2151,8 +2171,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
         // 构建图层专用MVP: 使用图层实际尺寸(l->w, l->h), 而非画布尺寸
         // 这样不同尺寸的图层(如粘贴的剪贴板图像)不会被拉伸到画布大小
-        float screenOffX = v.offsetX + l->offsetX * v.scale;
-        float screenOffY = v.offsetY + l->offsetY * v.scale;
+        float screenOffX = v.offsetX + l->offsetX * edScale;
+        float screenOffY = v.offsetY + l->offsetY * edScale;
 
         // 图层有旋转/缩放时: 需要组合变换
         bool hasLayerRot = std::abs(l->rotation) > 0.01f;
@@ -2161,7 +2181,7 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         render::Mat4 mvp;
         if (!hasLayerRot && !hasLayerScale) {
             // 无旋缩: 用图层实际尺寸构建MVP
-            buildImageMVP_FBO(mvp, (float)l->w, (float)l->h, v.scale, (float)v.rotation,
+            buildImageMVP_FBO(mvp, (float)l->w, (float)l->h, edScale, (float)v.rotation,
                               screenOffX, screenOffY, (float)fboW, (float)fboH, 0.0f);
         } else {
             // 有旋缩: 构建基础MVP(无layer offset), 然后手动叠加layer变换
@@ -2178,8 +2198,8 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             ortho[15] = 1.0f;
 
             // viewer平移 (屏幕中心 + viewer偏移 + 图层偏移)
-            float dispW = (float)l->w * v.scale;
-            float dispH = (float)l->h * v.scale;
+            float dispW = (float)l->w * edScale;
+            float dispH = (float)l->h * edScale;
             render::Mat4 Tview;
             render::mat4Identity(Tview);
             Tview[12] = fboW * 0.5f + screenOffX;
