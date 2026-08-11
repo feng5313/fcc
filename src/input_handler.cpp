@@ -1222,6 +1222,7 @@ static void processKeyboard(double curTime) {
       } else if (action == "toggle_keybind_settings") {
         toggleKeybindSettings();
       } else if (action == "rotate_right") {
+        if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
         rotateBy90(90);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
         // 音乐模式下旋转存储在 overlay key (含封面标签)，普通模式存储在图片路径
@@ -1237,6 +1238,7 @@ static void processKeyboard(double curTime) {
         g_overlay.save(g_overlay.currentImage);
         v.showInfoBar();
       } else if (action == "rotate_left") {
+        if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
         rotateBy90(-90);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
         std::string rotKey = v.isMusic
@@ -1311,7 +1313,9 @@ static void processKeyboard(double curTime) {
         v.showToast(_("所有曲线已删除"));
         v.needsUpdate = true;
       } else if (action == "delete_file") {
-        requestDeleteCurrentFile();
+        // 编辑模式下暂停移入回收站功能
+        if (!editor::isEditorActive())
+          requestDeleteCurrentFile();
       } else if (action == "edit_image") {
         if (editor::isEditorActive()) {
           // 编辑器已激活: Ctrl+E退出编辑器
@@ -1429,6 +1433,12 @@ static void processKeyboard(double curTime) {
       } else if (action == "editor_deselect") {
         // 编辑器模式: 由handleKeys统一处理
         if (editor::isEditorActive()) continue;
+      } else if (action == "editor_delete_sel") {
+        // 编辑器模式: Del键删除选区像素
+        if (editor::isEditorActive()) {
+          editor::editorDeleteSelection();
+          g_viewer.needsUpdate = true;
+        }
       } else if (action == "editor_invert_sel") {
         // 编辑器模式: 由handleKeys统一处理
         if (editor::isEditorActive()) continue;
@@ -1517,6 +1527,7 @@ static void processKeyboard(double curTime) {
           v.showToast(m);
         }
       } else if (action == "rotate_cw_fine") {
+        if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
         rotateBy(10);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
         std::string rotKey = v.isMusic
@@ -1531,6 +1542,7 @@ static void processKeyboard(double curTime) {
         g_overlay.save(g_overlay.currentImage);
         v.showInfoBar();
       } else if (action == "rotate_ccw_fine") {
+        if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
         rotateBy(-10);
         int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
         std::string rotKey = v.isMusic
@@ -1759,6 +1771,7 @@ static void processKeyboard(double curTime) {
                 v.showToast(m);
               }
             } else if (action == "rotate_cw_fine") {
+              if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
               rotateBy(10);
               int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
               std::string rotKey =
@@ -1773,6 +1786,7 @@ static void processKeyboard(double curTime) {
               g_overlay.save(g_overlay.currentImage);
               v.showInfoBar();
             } else if (action == "rotate_ccw_fine") {
+              if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
               rotateBy(-10);
               int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
               std::string rotKey =

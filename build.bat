@@ -97,6 +97,7 @@ copy ..\res\fcc.ico .\ >nul 2>&1
 if "%BUILD_INSTALLER%"=="1" (
     cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=ON
 ) else (
+    rem 只在首次或CMakeLists变更时重新配置, 避免每次编译都重跑WEBP flag test
     cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%
 )
 if errorlevel 1 (

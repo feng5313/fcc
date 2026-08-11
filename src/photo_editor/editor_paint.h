@@ -28,10 +28,14 @@ void drawGradient(Layer* l, float x0, float y0, float x1, float y1,
                   const uint8_t c1[4], const uint8_t c2[4],
                   int type, const Selection* sel = nullptr);
 
-// 文字
+// 文字 — 渲染到普通图层像素(用前景色着色)
 void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
-                       float fontSize, const uint8_t color[4],
+                       float fontSize, const std::string& fontFamily,
+                       const uint8_t color[4],
                        const Selection* sel = nullptr);
+// 文字 — 渲染到mask图层的eraseMask (文字mask图层用)
+void renderTextToMask(Layer* l, float x, float y, const std::string& text,
+                      float fontSize, const std::string& fontFamily);
 
 // 选区
 void selectRect(Selection& s, int cw, int ch, int x0, int y0, int x1, int y1, float feather = 0);

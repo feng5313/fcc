@@ -184,18 +184,26 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
 
             // 棋盘格底纹: 渲染到backbuffer (在合成纹理之下)
             // 棋盘格定位: 使用画布尺寸(canvasW/canvasH), 而非图片尺寸(v.baseW/v.baseH)
+            // 编辑模式也显示阴影边框
+            float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
             if (ectx.showCheckerBg) {
                 int cw = ectx.canvasW, ch = ectx.canvasH;
                 if (cw > 0 && ch > 0) {
                     render::Mat4 checkerMvp;
                     buildImageMVP_FBO(checkerMvp, (float)cw, (float)ch, v.scale, (float)v.rotation,
-                                      v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
+                                      v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
                     float checkerScaleX = (float)cw / 8.0f;
                     float checkerScaleY = (float)ch / 8.0f;
+                    float dispW2 = cw * v.scale;
+                    float dispH2 = ch * v.scale;
+                    float shadowPadX = shadowPx / std::max(dispW2 + shadowPx * 2.0f, 1.0f);
+                    float shadowPadY = shadowPx / std::max(dispH2 + shadowPx * 2.0f, 1.0f);
                     render::g_backend->setForceOpaque(true);
                     render::g_backend->setCheckerMode(true, checkerScaleX, checkerScaleY);
                     // 棋盘格不需要真实纹理采样, 用任意有效纹理
-                    render::g_backend->renderMesh(editorMesh, tex, checkerMvp, 1.0f, 0, 0, 0);
+                    render::g_backend->renderMesh(editorMesh, tex, checkerMvp, 1.0f,
+                                                  shadowPadX, shadowPadY,
+                                                  g_config.shadowEnabled ? g_config.shadowOpacity : 0.0f);
                     render::g_backend->setCheckerMode(false);
                     render::g_backend->setForceOpaque(false);
                 }

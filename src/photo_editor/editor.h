@@ -95,7 +95,8 @@ struct Layer {
     float scaleX = 1.0f, scaleY = 1.0f;  // 图层缩放
     bool isMaskLayer = false;      // mask图层: 对所有下方图层起效(包含原图)
     bool isCurveLayer = false;     // 贝塞尔曲线图层: 可见时作为有效mask
-    bool inverted = false;         // 反选(仅curve图层): mask取反(255-mask)
+    bool isTextMask = false;       // 文字mask图层(也是curve图层): isCurveLayer+isTextMask 标记来源为文字
+    bool inverted = false;         // 反选(仅curve/文字mask图层): mask取反(255-mask)
     bool locked = false;           // 锁定(仅普通/mask图层): 不可合并/删除/橡皮穿透
     // curve图层自有锚点(0-1归一化坐标), 不依赖overlay系统
     struct CurvePt{float x,y;};
@@ -231,7 +232,7 @@ struct EditorContext {
              BrushShape shape=BrushShape::Round; } brush;
     struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round; } eraser;
     struct { uint8_t c1[4]={255,255,255,255}, c2[4]={0,0,0,255}; int type=0; } gradient;
-    struct { std::string text; float fontSize=32.f; uint8_t color[4]={0,0,0,255}; } textParams;
+    struct { std::string text; float fontSize=32.f; std::string fontFamily; bool asMask=false; } textParams;
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;
     struct { float tolerance=32.f; bool contiguous=true; float feather=0.f; } magicWand;
     float selectionFeather = 0.f;

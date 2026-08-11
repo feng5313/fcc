@@ -960,19 +960,19 @@ void renderContextMenu() {
       // 存在可见线框, 且鼠标不在控制点上: 显示选区像素操作
       if (!s_menuOnCtrlPt && g_overlay.visible) {
         bool hasSel = ectx.selection.hasSelection();
-        if (ImGui::MenuItem(_("复制"), "Ctrl+C", false, hasSel)) {
+        if (ImGui::MenuItem(_("复制"), keybinds().shortcutForAction("copy_curve").c_str(), false, hasSel)) {
           if (editor::editorCopySelection()) { v.showToast(_("已复制选区")); }
           ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem(_("剪切"), "Ctrl+X", false, hasSel)) {
+        if (ImGui::MenuItem(_("剪切"), keybinds().shortcutForAction("cut_curve").c_str(), false, hasSel)) {
           if (editor::editorCutSelection()) { v.showToast(_("已剪切选区")); v.needsUpdate = true; }
           ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem(_("粘贴"), "Ctrl+V", false, editor::editorHasClipboardData())) {
+        if (ImGui::MenuItem(_("粘贴"), keybinds().shortcutForAction("paste_curve").c_str(), false, editor::editorHasClipboardData())) {
           if (editor::editorPasteSelection()) { v.showToast(_("已粘贴")); v.needsUpdate = true; }
           ImGui::CloseCurrentPopup();
         }
-        if (ImGui::MenuItem(_("删除"), "Del", false, hasSel)) {
+        if (ImGui::MenuItem(_("删除"), keybinds().shortcutForAction("editor_delete_sel").c_str(), false, hasSel)) {
           editor::editorDeleteSelection();
           v.needsUpdate = true;
           ImGui::CloseCurrentPopup();
@@ -1591,7 +1591,7 @@ void renderContextMenu() {
     ImGui::Separator();
     // 编辑图片（仅静态图片，非视频/音乐）
     if (!isVid && !v.isMusic && v.dimsLoaded) {
-      if (ImGui::MenuItem(_("编辑图片"), "Ctrl+E")) {
+      if (ImGui::MenuItem(_("编辑图片"), keybinds().shortcutForAction("edit_image").c_str())) {
         // 延迟进入：设置标记，在主循环中处理（避免在ImGui popup回调中阻塞）
         extern bool g_pendingEnterEditor;
         extern std::string g_pendingEditorPath;
@@ -1624,7 +1624,8 @@ void renderContextMenu() {
       std::string sc = keybinds().shortcutForAction("delete_file");
       if (sc.empty())
         sc = "Del";
-      if (ImGui::MenuItem(_("移入回收站"), sc.c_str())) {
+      // 编辑模式下暂停移入回收站功能
+      if (ImGui::MenuItem(_("移入回收站"), sc.c_str(), false, !editor::isEditorActive())) {
         requestDeleteCurrentFile();
         ImGui::CloseCurrentPopup();
       }

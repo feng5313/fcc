@@ -188,22 +188,35 @@ void drawGradient(Layer* l, float x0,float y0,float x1,float y1,
 }
 
 // ============================================================================
-// 文字 — Win32 GDI (高质量抗锯齿)
+// 文字 — Win32 GDI (高质量抗锯齿, 支持中文+自定义字体)
 // ============================================================================
+// UTF-8 → UTF-16 转换
+static std::wstring utf8ToWide(const std::string& s){
+    if(s.empty())return L"";
+    int n=MultiByteToWideChar(CP_UTF8,0,s.c_str(),(int)s.size(),nullptr,0);
+    if(n<=0)return L"";
+    std::wstring ws(n,0);
+    MultiByteToWideChar(CP_UTF8,0,s.c_str(),(int)s.size(),&ws[0],n);
+    return ws;
+}
+
 void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
-                       float fontSize, const uint8_t color[4], const Selection* sel) {
+                       float fontSize, const std::string& fontFamily,
+                       const uint8_t color[4], const Selection* sel) {
     if (!l||text.empty()) return;
 #ifdef _WIN32
     HDC hdc=GetDC(nullptr);
     HDC memDC=CreateCompatibleDC(hdc);
     ReleaseDC(nullptr,hdc);
     if(!memDC) return;
-    HFONT hFont=CreateFontA(-(int)fontSize,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
-        DEFAULT_CHARSET,OUT_OUTLINE_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,VARIABLE_PITCH,"Segoe UI");
+    std::wstring wfont=fontFamily.empty()?L"Microsoft YaHei UI":utf8ToWide(fontFamily);
+    HFONT hFont=CreateFontW(-(int)fontSize,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
+        DEFAULT_CHARSET,OUT_OUTLINE_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,VARIABLE_PITCH,wfont.c_str());
     if(!hFont){DeleteDC(memDC);return;}
     HGDIOBJ oldFont=SelectObject(memDC,hFont);
+    std::wstring wtext=utf8ToWide(text);
     RECT rcm={0,0,0,0};
-    DrawTextA(memDC,text.c_str(),-1,&rcm,DT_CALCRECT|DT_NOPREFIX);
+    DrawTextW(memDC,wtext.c_str(),-1,&rcm,DT_CALCRECT|DT_NOPREFIX);
     int tw=rcm.right,th=rcm.bottom;
     if(tw<=0||th<=0){SelectObject(memDC,oldFont);DeleteObject(hFont);DeleteDC(memDC);return;}
     BITMAPINFO bmi={}; bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
@@ -219,7 +232,7 @@ void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
     // 然后用color着色, 大小由亮度决定
     SetTextColor(memDC,RGB(255,255,255));
     SetBkMode(memDC,TRANSPARENT);
-    RECT rcd={0,0,tw,th}; DrawTextA(memDC,text.c_str(),-1,&rcd,DT_NOPREFIX);
+    RECT rcd={0,0,tw,th}; DrawTextW(memDC,wtext.c_str(),-1,&rcd,DT_NOPREFIX);
     int dstX=(int)x,dstY=(int)y;
     bool hasSel=sel&&sel->hasSelection();
     for(int py=0;py<th;py++){
@@ -250,6 +263,68 @@ void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
     }
 #endif
     l->texDirty=true;
+}
+
+void renderTextToMask(Layer* l, float x, float y, const std::string& text,
+                      float fontSize, const std::string& fontFamily){
+    if(!l||text.empty())return;
+    // 确保layer有eraseMask
+    if(!l->hasEraseMask()) l->initEraseMask();
+#ifdef _WIN32
+    HDC hdc=GetDC(nullptr);
+    HDC memDC=CreateCompatibleDC(hdc);
+    ReleaseDC(nullptr,hdc);
+    if(!memDC) return;
+    std::wstring wfont=fontFamily.empty()?L"Microsoft YaHei UI":utf8ToWide(fontFamily);
+    HFONT hFont=CreateFontW(-(int)fontSize,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
+        DEFAULT_CHARSET,OUT_OUTLINE_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,VARIABLE_PITCH,wfont.c_str());
+    if(!hFont){DeleteDC(memDC);return;}
+    HGDIOBJ oldFont=SelectObject(memDC,hFont);
+    std::wstring wtext=utf8ToWide(text);
+    RECT rcm={0,0,0,0};
+    DrawTextW(memDC,wtext.c_str(),-1,&rcm,DT_CALCRECT|DT_NOPREFIX);
+    int tw=rcm.right,th=rcm.bottom;
+    if(tw<=0||th<=0){SelectObject(memDC,oldFont);DeleteObject(hFont);DeleteDC(memDC);return;}
+    BITMAPINFO bmi={}; bmi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth=tw; bmi.bmiHeader.biHeight=-th;
+    bmi.bmiHeader.biPlanes=1; bmi.bmiHeader.biBitCount=32;
+    bmi.bmiHeader.biCompression=BI_RGB;
+    uint8_t* dib=nullptr;
+    HBITMAP hBmp=CreateDIBSection(memDC,&bmi,DIB_RGB_COLORS,(void**)&dib,nullptr,0);
+    if(!hBmp||!dib){SelectObject(memDC,oldFont);DeleteObject(hFont);DeleteDC(memDC);return;}
+    HGDIOBJ oldBmp=SelectObject(memDC,hBmp);
+    std::memset(dib,0,(size_t)tw*th*4);
+    SetTextColor(memDC,RGB(255,255,255));
+    SetBkMode(memDC,TRANSPARENT);
+    RECT rcd={0,0,tw,th}; DrawTextW(memDC,wtext.c_str(),-1,&rcd,DT_NOPREFIX);
+    int dstX=(int)x,dstY=(int)y;
+    // 将文字像素写入eraseMask (取最大值, 与其他mask内容合并)
+    for(int py=0;py<th;py++){
+        int ly=dstY+py; if(ly<0||ly>=l->h) continue;
+        uint8_t* maskRow=l->eraseMask.data()+(size_t)ly*l->w;
+        for(int px=0;px<tw;px++){
+            int lx=dstX+px; if(lx<0||lx>=l->w) continue;
+            const uint8_t* src=dib+((size_t)py*tw+px)*4;
+            int val=src[2]; // 白色文字强度
+            if(val<2) continue;
+            int idx=lx;
+            maskRow[idx]=(uint8_t)std::max((int)maskRow[idx],val);
+        }
+    }
+    SelectObject(memDC,oldBmp); SelectObject(memDC,oldFont);
+    DeleteObject(hBmp); DeleteObject(hFont); DeleteDC(memDC);
+#else
+    // 非Win32: 简化矩形占位到eraseMask
+    int tw=(int)(text.size()*fontSize*0.6f), th=(int)fontSize;
+    for(int py=0;py<th;py++)for(int px=0;px<tw;px++){
+        int lx=(int)x+px,ly=(int)y+py;
+        if(lx<0||lx>=l->w||ly<0||ly>=l->h) continue;
+        size_t idx=(size_t)ly*l->w+lx;
+        l->eraseMask[idx]=255;
+    }
+#endif
+    l->maskTexDirty=true;
+    l->invalidateMaskDirtyRect();
 }
 
 // ============================================================================
@@ -595,13 +670,116 @@ std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Select
 
 bool copySelection(EditorContext& ctx, ClipboardData& out) {
     Layer* l=ctx.activeLayer(); if(!l) return false;
-    if(!ctx.selection.hasSelection()){out.pixels=l->pixels;out.w=l->w;out.h=l->h;out.offsetX=0;out.offsetY=0;return true;}
+    // 无选区: 复制变换后的完整图层 (渲染到画布坐标空间)
+    if(!ctx.selection.hasSelection()){
+        // 将变换后的图层渲染到临时缓冲
+        int ox=(int)l->offsetX, oy=(int)l->offsetY;
+        float rotDeg=l->rotation;
+        float rotRad=rotDeg*3.14159265358979f/180.f;
+        float cosR=std::cos(rotRad), sinR=std::sin(rotRad);
+        bool hasRotation=std::abs(rotDeg)>0.01f;
+        bool hasScale=std::abs(l->scaleX-1.f)>0.01f||std::abs(l->scaleY-1.f)>0.01f;
+        bool hasTransform=hasRotation||hasScale;
+        if(!hasTransform){
+            // 无变换: 直接复制图层像素, 偏移=offset
+            out.pixels=l->pixels; out.w=l->w; out.h=l->h;
+            out.offsetX=ox; out.offsetY=oy;
+            return true;
+        }
+        // 有变换: 需要将图层变换渲染到画布坐标空间的临时缓冲
+        float sx_scale=l->scaleX, sy_scale=l->scaleY;
+        float lcx=l->w*0.5f, lcy=l->h*0.5f;
+        float corners[4][2]={{-lcx*sx_scale,-lcy*sy_scale},{lcx*sx_scale,-lcy*sy_scale},
+            {lcx*sx_scale,lcy*sy_scale},{-lcx*sx_scale,lcy*sy_scale}};
+        float minX=1e9f,maxX=-1e9f,minY=1e9f,maxY=-1e9f;
+        for(int ci=0;ci<4;ci++){
+            float rx=corners[ci][0]*cosR-corners[ci][1]*sinR+ox+lcx;
+            float ry=corners[ci][0]*sinR+corners[ci][1]*cosR+oy+lcy;
+            minX=std::min(minX,rx);maxX=std::max(maxX,rx);
+            minY=std::min(minY,ry);maxY=std::max(maxY,ry);
+        }
+        int tw=(int)std::ceil(maxX-minX), th=(int)std::ceil(maxY-minY);
+        if(tw<=0||th<=0) return false;
+        out.w=tw; out.h=th;
+        out.offsetX=(int)minX; out.offsetY=(int)minY;
+        out.pixels.assign((size_t)tw*th*4,0);
+        float invSx=1.f/std::max(std::abs(sx_scale),0.001f);
+        float invSy=1.f/std::max(std::abs(sy_scale),0.001f);
+        for(int y=0;y<th;y++){
+            for(int x=0;x<tw;x++){
+                // 临时缓冲坐标 → 画布坐标
+                float cx2=x+minX, cy2=y+minY;
+                // 画布坐标 → 图层坐标 (反向变换)
+                float dx=cx2-ox-lcx, dy=cy2-oy-lcy;
+                float rx2=dx*cosR+dy*sinR;
+                float ry2=-dx*sinR+dy*cosR;
+                float lx2=rx2*invSx+lcx;
+                float ly2=ry2*invSy+lcy;
+                int ilx=(int)(lx2+0.5f), ily=(int)(ly2+0.5f);
+                if(ilx<0||ilx>=l->w||ily<0||ily>=l->h)continue;
+                const uint8_t*src=l->rowPtr(ily)+ilx*4;
+                uint8_t*dst=out.pixels.data()+((size_t)y*tw+x)*4;
+                float sa=src[3]/255.f;
+                if(l->hasEraseMask()){
+                    uint8_t em=l->eraseMask[(size_t)ily*l->w+ilx];
+                    if(em>0) sa*=(1.f-em/255.f);
+                }
+                for(int c=0;c<4;c++) dst[c]=(uint8_t)(src[c]*sa);
+            }
+        }
+        return true;
+    }
+    // 有选区: 选区坐标是画布坐标, 需要反向变换到图层坐标
     int minX=ctx.selection.w,minY=ctx.selection.h,maxX=0,maxY=0; bool found=false;
     for(int y=0;y<ctx.selection.h;y++)for(int x=0;x<ctx.selection.w;x++)if(ctx.selection.mask[(size_t)y*ctx.selection.w+x]>0){minX=std::min(minX,x);minY=std::min(minY,y);maxX=std::max(maxX,x);maxY=std::max(maxY,y);found=true;}
     if(!found) return false;
     int w=maxX-minX+1,h=maxY-minY+1; out.w=w;out.h=h;out.offsetX=minX;out.offsetY=minY;
     out.pixels.assign((size_t)w*h*4,0);
-    for(int y=0;y<h;y++)for(int x=0;x<w;x++){float st=ctx.selection.strengthAt(minX+x,minY+y);if(st<0.01f)continue;uint8_t*src=l->rowPtr(minY+y)+(minX+x)*4;uint8_t*dst=out.pixels.data()+((size_t)y*w+x)*4;for(int c=0;c<4;c++)dst[c]=(uint8_t)(src[c]*st);}
+    // 图层变换参数
+    int ox=(int)l->offsetX, oy=(int)l->offsetY;
+    float rotDeg=l->rotation;
+    float rotRad=rotDeg*3.14159265358979f/180.f;
+    float cosR=std::cos(rotRad), sinR=std::sin(rotRad);
+    bool hasRotation=std::abs(rotDeg)>0.01f;
+    bool hasScale=std::abs(l->scaleX-1.f)>0.01f||std::abs(l->scaleY-1.f)>0.01f;
+    bool hasTransform=hasRotation||hasScale;
+    if(!hasTransform){
+        // 无变换: 画布坐标到图层坐标只需减去offset
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            float st=ctx.selection.strengthAt(minX+x,minY+y); if(st<0.01f)continue;
+            int lx=(minX+x)-ox, ly=(minY+y)-oy;
+            if(lx<0||lx>=l->w||ly<0||ly>=l->h)continue;
+            const uint8_t*src=l->rowPtr(ly)+lx*4;
+            uint8_t*dst=out.pixels.data()+((size_t)y*w+x)*4;
+            float sa=(src[3]/255.f)*st;
+            if(l->hasEraseMask()){uint8_t em=l->eraseMask[(size_t)ly*l->w+lx];if(em>0)sa*=(1.f-em/255.f);}
+            for(int c=0;c<4;c++) dst[c]=(uint8_t)(src[c]*sa);
+        }
+    } else {
+        // 有变换: 对每个选区像素, 反向变换到图层坐标采样
+        float sx_scale=l->scaleX, sy_scale=l->scaleY;
+        float lcx=l->w*0.5f, lcy=l->h*0.5f;
+        float invSx=1.f/std::max(std::abs(sx_scale),0.001f);
+        float invSy=1.f/std::max(std::abs(sy_scale),0.001f);
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            float st=ctx.selection.strengthAt(minX+x,minY+y); if(st<0.01f)continue;
+            // 选区画布坐标
+            float cx2=minX+x, cy2=minY+y;
+            // 画布坐标 → 图层坐标 (反向变换)
+            float dx=cx2-ox-lcx, dy=cy2-oy-lcy;
+            float rx2=dx*cosR+dy*sinR;
+            float ry2=-dx*sinR+dy*cosR;
+            float lx2=rx2*invSx+lcx;
+            float ly2=ry2*invSy+lcy;
+            int ilx=(int)(lx2+0.5f), ily=(int)(ly2+0.5f);
+            if(ilx<0||ilx>=l->w||ily<0||ily>=l->h)continue;
+            const uint8_t*src=l->rowPtr(ily)+ilx*4;
+            uint8_t*dst=out.pixels.data()+((size_t)y*w+x)*4;
+            float sa=(src[3]/255.f)*st;
+            if(l->hasEraseMask()){uint8_t em=l->eraseMask[(size_t)ily*l->w+ilx];if(em>0)sa*=(1.f-em/255.f);}
+            for(int c=0;c<4;c++) dst[c]=(uint8_t)(src[c]*sa);
+        }
+    }
     return true;
 }
 

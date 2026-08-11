@@ -314,6 +314,7 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->blendMode = blendMode; c->offsetX = offsetX; c->offsetY = offsetY;
     c->rotation = rotation; c->scaleX = scaleX; c->scaleY = scaleY;
     c->isMaskLayer = isMaskLayer; c->isCurveLayer = isCurveLayer;
+    c->isTextMask = isTextMask;
     c->curveAnchors = curveAnchors;
     c->texDirty = true; c->maskTexDirty = hasEraseMask();
     c->dirtyRectValid = false;
@@ -673,8 +674,12 @@ void EditorContext::mergeAllExceptBase() {
     }
     // 合并正选curve图层
     if(normalCurves.size()>=2){
-        auto mc=std::make_unique<Layer>(_("线框合并"),canvasW,canvasH);
+        // 检查是否全部都是文字mask
+        bool allText=true;
+        for(auto*cl:normalCurves) if(!cl->isTextMask){allText=false;break;}
+        auto mc=std::make_unique<Layer>(allText?_("文字蒙版合并"):_("线框合并"),canvasW,canvasH);
         mc->isCurveLayer=true;
+        mc->isTextMask=allText;
         mc->inverted=false;
         mc->initEraseMask();
         for(auto*cl:normalCurves) mergeCurveLayers(mc.get(),cl);
@@ -687,8 +692,11 @@ void EditorContext::mergeAllExceptBase() {
     }
     // 合并反选curve图层
     if(invertedCurves.size()>=2){
-        auto mc=std::make_unique<Layer>(_("线框合并(反选)"),canvasW,canvasH);
+        bool allText=true;
+        for(auto*cl:invertedCurves) if(!cl->isTextMask){allText=false;break;}
+        auto mc=std::make_unique<Layer>(allText?_("文字蒙版合并(反选)"):_("线框合并(反选)"),canvasW,canvasH);
         mc->isCurveLayer=true;
+        mc->isTextMask=allText;
         mc->inverted=true;
         mc->initEraseMask();
         for(auto*cl:invertedCurves) mergeCurveLayers(mc.get(),cl);
@@ -1015,6 +1023,12 @@ uint32_t getCompositeTexture() {
 bool enterEditor(const std::string& sourcePath) {
     auto& ctx = g_ctx;
     if (sourcePath.empty() || sourcePath == "__embedded__") return false;
+    // 编辑模式前回正图片旋转
+    auto& v = g_viewer;
+    if (std::abs(v.rotation) > 0.01f || std::abs(v.rotAnimTarget) > 0.01f) {
+        v.rotation = 0;
+        v.rotAnimTarget = 0;
+    }
     // 如果编辑器已激活(上次崩溃/异常退出), 先清理
     if (ctx.active) {
         for (auto& l : ctx.layers) l->releaseTexture();
@@ -1105,10 +1119,12 @@ bool ensureEditorInitialized() {
                         if (xPos != std::string::npos) offX = std::atoi(layerTag.c_str() + xPos + 3);
                         auto yPos = layerTag.find("y=\"");
                         if (yPos != std::string::npos) offY = std::atoi(layerTag.c_str() + yPos + 3);
-                        // 提取fcc_type (mask/curve/normal)
+                        // 提取fcc_type (mask/curve/curve-text/normal)
                         bool isMaskLayer = false, isCurveLayer = false;
+                        bool isTextMask = false;
                         if (layerTag.find("fcc_type=\"mask\"") != std::string::npos) isMaskLayer = true;
                         if (layerTag.find("fcc_type=\"curve\"") != std::string::npos) isCurveLayer = true;
+                        if (layerTag.find("fcc_type=\"curve-text\"") != std::string::npos) { isCurveLayer = true; isTextMask = true; }
                         // 从ZIP提取PNG并解码
                         if (!src.empty()) {
                             int fi = zipFindFile(entries, src);
@@ -1132,6 +1148,7 @@ bool ensureEditorInitialized() {
                                             // 灰度PNG(旧版兼容): 灰度值(R通道)=eraseMask值
                                             l->isMaskLayer = isMaskLayer;
                                             l->isCurveLayer = isCurveLayer;
+                                            l->isTextMask = isTextMask;
                                             l->initEraseMask();
                                             for (int y = 0; y < std::min(lh, canvasH); y++) {
                                                 for (int x = 0; x < std::min(lw, canvasW); x++) {
@@ -1389,6 +1406,7 @@ static bool editorSaveOpenRaster(const std::string& path) {
         std::string layerName = l->name;
         std::string layerType = "normal";
         if (l->isMaskLayer) layerType = "mask";
+        else if (l->isCurveLayer && l->isTextMask) layerType = "curve-text";
         else if (l->isCurveLayer) layerType = "curve";
         stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + layerName + "\"";
         stackXml += " fcc_type=\"" + layerType + "\"";
@@ -1544,6 +1562,9 @@ void editorSaveToPathAsync(const std::string& path) {
     struct LayerSnapshot {
         std::vector<uint8_t> pixels;  // RGBA像素或mask数据
         bool isMaskOrCurve;
+        bool isMaskLayer=false;
+        bool isCurveLayer=false;
+        bool isTextMask=false;
         std::string name;
         bool visible;
         float opacity;
@@ -1557,6 +1578,9 @@ void editorSaveToPathAsync(const std::string& path) {
         if (!l) continue;
         LayerSnapshot ls;
         ls.isMaskOrCurve = (l->isMaskLayer || l->isCurveLayer) && l->hasEraseMask();
+        ls.isMaskLayer = l->isMaskLayer;
+        ls.isCurveLayer = l->isCurveLayer;
+        ls.isTextMask = l->isTextMask;
         if (ls.isMaskOrCurve) {
             // mask/curve层: 快照eraseMask
             ls.pixels.resize((size_t)l->w * l->h * 4);
@@ -1615,7 +1639,10 @@ void editorSaveToPathAsync(const std::string& path) {
             { ZipEntry e; e.name=layerFile; e.data.assign(pngData,pngData+outLen); e.crc32_val=computeCRC32(e.data.data(),e.data.size()); entries.push_back(e); }
             free(pngData);
 
-            std::string layerType = ls.isMaskOrCurve ? "mask" : "normal";
+            std::string layerType = "normal";
+            if (ls.isMaskLayer) layerType = "mask";
+            else if (ls.isCurveLayer && ls.isTextMask) layerType = "curve-text";
+            else if (ls.isCurveLayer) layerType = "curve";
             stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + ls.name + "\"";
             stackXml += " fcc_type=\"" + layerType + "\"";
             if (!ls.visible) stackXml += " visibility=\"hidden\"";
@@ -1820,10 +1847,12 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
             Rlayer[4] = -lrs; Rlayer[5] = lrc;
             Rlayer[10] = 1.0f; Rlayer[15] = 1.0f;
 
-            // MVP = ortho * Tview * Rview * Sview * Rlayer * Slayer
+            // MVP = ortho * Tview * Rview * Rlayer * Sview * Slayer
+            // 变换顺序(应用于顶点): Slayer → Sview → Rlayer → Rview → Tview → ortho
+            // 先Sview(图层宽高比)再Rlayer(旋转): 避免非均匀缩放拉伸旋转后的图像
             render::Mat4 tmp1, tmp2, tmp3;
-            render::mat4Mul(tmp1, Rlayer, Slayer);
-            render::mat4Mul(tmp2, Sview, tmp1);
+            render::mat4Mul(tmp1, Sview, Slayer);
+            render::mat4Mul(tmp2, Rlayer, tmp1);
             render::mat4Mul(tmp3, Rview, tmp2);
             render::Mat4 tmp4;
             render::mat4Mul(tmp4, Tview, tmp3);
