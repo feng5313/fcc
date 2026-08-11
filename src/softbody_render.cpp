@@ -285,6 +285,10 @@ void noteTextureContentOnlySwap() {
   s_textureContentOnlySwap = true;
 }
 
+void syncLastTextureId() {
+  s_lastTextureId = g_viewer.textureId;
+}
+
 bool prepareFirstFramePhysics() {
   // GPU 未就绪则短等, 禁止直接 return 导致首显无物理
   {

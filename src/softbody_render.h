@@ -76,6 +76,11 @@ void suppressTextureRebuildFrames(int frames);
 /// 这是一次性消费标记.
 void noteTextureContentOnlySwap();
 
+/// 直接同步 s_lastTextureId = g_viewer.textureId (编辑器退出时调用).
+/// 不依赖物理step运行, 立即让 isFullClothDisplayReady() 纹理门禁通过,
+/// 避免编辑器退出时因物理尚未step导致 s_lastTextureId 未同步而黑屏闪烁.
+void syncLastTextureId();
+
 /// 每帧调用：物理步进 + 更新图片网格VBO
 void updateSoftBody(float dt);
 

@@ -1394,10 +1394,11 @@ void exitEditor() {
         // 保留旧纹理句柄避免黑屏, showImage内部会替换为新纹理
         g_viewer.currentSource.clear();
         showImage(g_viewer.images.currentIndex());
-        // 通知软体系统: 纹理ID已变但内容是同一张图(仅GPU纹理重建),
-        // 下次checkSoftBodyRebuild同步s_lastTextureId, 跳过rebuild/countdown,
-        // 避免isFullClothDisplayReady()返回false导致编辑器退出时黑屏闪烁
-        noteTextureContentOnlySwap();
+        // 直接同步软体纹理跟踪, 不依赖物理step运行
+        // 编辑器退出后第一帧物理可能因accumulator不足而跳过(s_physicsAccumulator≈0),
+        // 导致checkSoftBodyRebuild不执行, s_lastTextureId不同步,
+        // isFullClothDisplayReady()返回false → 黑屏闪烁
+        syncLastTextureId();
         // 恢复退出瞬间的显示参数 (保持图片位置/缩放不变)
         g_viewer.scale = exitScale;
         g_viewer.targetScale = exitScale;
