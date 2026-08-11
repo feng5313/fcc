@@ -552,7 +552,7 @@ static std::vector<std::pair<float,float>> traceBoundary(
     return contour;
 }
 
-std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Selection& sel, int canvasW, int canvasH) {
+std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Selection& sel, int canvasW, int canvasH, float precision) {
     std::vector<std::vector<std::pair<float,float>>> result;
     if (sel.isEmpty || sel.w <= 0 || sel.h <= 0) return result;
     
@@ -608,8 +608,8 @@ std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Select
     }
     
     // 对每条轮廓: RDP简化 → 转归一化坐标
-    // epsilon = 容差, 大约2像素 → 平滑曲线, 过多锯齿
-    float epsilon = 2.0f;
+    // precision: 曲率精度, 值越小→锚点越多(细节越丰富), 值越大→锚点越少(更平滑)
+    float epsilon = precision;
     float minContourLen = 20.0f; // 最小轮廓周长(像素), 过滤噪点
     
     for (auto& contour : allContours) {

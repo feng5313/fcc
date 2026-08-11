@@ -54,12 +54,14 @@ using json = nlohmann::json;
 bool g_contextMenuTriggered = false;
 float g_contextMenuX = 0, g_contextMenuY = 0;
 int g_contextMenuCtrlPtCurve = -1;
+int g_contextMenuCtrlPtAnchor = -1;
 bool g_contextMenuOnCtrlPt = false; // 右键在控制点上触发 → 精简菜单
 
 // 右键菜单触发时的上下文快照（菜单弹出后 hoverCurveIdx 会失效）
 static int s_menuCurveIdx = -1;      // 触发时悬停的曲线索引
 static ImVec2 s_menuMouseNorm(0, 0); // 触发时的归一化鼠标坐标
 static int s_menuCtrlPtCurve = -1;   // 触发时控制点所属曲线索引(-1=不在控制点上)
+static int s_menuCtrlPtAnchor = -1;  // 触发时控制点锚点索引(-1=不在控制点上)
 static bool s_menuOnCtrlPt = false;  // 触发时右键是否在控制点上(精简菜单)
 
 // 关联提示窗口状态（前向声明，定义在文件后面 renderAssocPrompt 区域）
@@ -871,6 +873,7 @@ void settingsTryOpenContextMenu() {
     // 快照右键菜单触发时的上下文（弹出后 hoverCurveIdx 会失效）
     s_menuCurveIdx = g_overlay.hoverCurveIdx;
     s_menuCtrlPtCurve = g_contextMenuCtrlPtCurve;
+    s_menuCtrlPtAnchor = g_contextMenuCtrlPtAnchor;
     s_menuOnCtrlPt = g_contextMenuOnCtrlPt;
     // 用触发时的屏幕坐标计算归一化坐标（粘贴位置基准）
     {
@@ -953,6 +956,25 @@ void renderContextMenu() {
         }
         if (ImGui::MenuItem(_("删除曲线"), scDelCurve.c_str(), false, onCurve)) {
           g_overlay.deleteCurve(s_menuCurveIdx); v.showToast(_("曲线已删除")); v.needsUpdate = true; ImGui::CloseCurrentPopup();
+        }
+        // 控制点操作 (需要锚点索引)
+        {
+          bool onCtrlPt = onCurve && s_menuCtrlPtAnchor >= 0 &&
+                          s_menuCtrlPtAnchor < (int)g_overlay.currentCurves()[s_menuCurveIdx].anchors.size();
+          std::string scDelPt = keybinds().shortcutForAction("delete_ctrl_point");
+          std::string scDupPt = keybinds().shortcutForAction("duplicate_ctrl_point");
+          if (ImGui::MenuItem(_("删除控制点"), scDelPt.c_str(), false, onCtrlPt)) {
+            if (g_overlay.deleteControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
+              v.showToast(_("控制点已删除")); v.needsUpdate = true;
+            }
+            ImGui::CloseCurrentPopup();
+          }
+          if (ImGui::MenuItem(_("复制控制点"), scDupPt.c_str(), false, onCtrlPt)) {
+            if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
+              v.showToast(_("控制点已复制")); v.needsUpdate = true;
+            }
+            ImGui::CloseCurrentPopup();
+          }
         }
         ImGui::Separator();
       }
@@ -1071,6 +1093,64 @@ void renderContextMenu() {
           ImGui::CloseCurrentPopup();
         }
       }
+      // 控制点操作
+      {
+        bool onCtrlPt = onCurve && s_menuCtrlPtAnchor >= 0 &&
+                        s_menuCtrlPtAnchor < (int)g_overlay.currentCurves()[s_menuCurveIdx].anchors.size();
+        {
+          std::string scDelPt = keybinds().shortcutForAction("delete_ctrl_point");
+          if (scDelPt.empty())
+            scDelPt = "Ctrl+D";
+          if (ImGui::MenuItem(_("删除控制点"), scDelPt.c_str(), false, onCtrlPt)) {
+            if (g_overlay.deleteControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
+              v.showToast(_("控制点已删除"));
+              v.needsUpdate = true;
+            }
+            ImGui::CloseCurrentPopup();
+          }
+        }
+        {
+          std::string scDupPt = keybinds().shortcutForAction("duplicate_ctrl_point");
+          if (scDupPt.empty())
+            scDupPt = "Ctrl+Shift+D";
+          if (ImGui::MenuItem(_("复制控制点"), scDupPt.c_str(), false, onCtrlPt)) {
+            if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
+              v.showToast(_("控制点已复制"));
+              v.needsUpdate = true;
+            }
+            ImGui::CloseCurrentPopup();
+          }
+        }
+      }
+      // 控制点操作
+      {
+        bool onCtrlPt = onCurve && s_menuCtrlPtAnchor >= 0 &&
+                        s_menuCtrlPtAnchor < (int)g_overlay.currentCurves()[s_menuCurveIdx].anchors.size();
+        {
+          std::string scDelPt = keybinds().shortcutForAction("delete_ctrl_point");
+          if (scDelPt.empty())
+            scDelPt = "Ctrl+D";
+          if (ImGui::MenuItem(_("删除控制点"), scDelPt.c_str(), false, onCtrlPt)) {
+            if (g_overlay.deleteControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
+              v.showToast(_("控制点已删除"));
+              v.needsUpdate = true;
+            }
+            ImGui::CloseCurrentPopup();
+          }
+        }
+        {
+          std::string scDupPt = keybinds().shortcutForAction("duplicate_ctrl_point");
+          if (scDupPt.empty())
+            scDupPt = "Ctrl+Shift+D";
+          if (ImGui::MenuItem(_("复制控制点"), scDupPt.c_str(), false, onCtrlPt)) {
+            if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
+              v.showToast(_("控制点已复制"));
+              v.needsUpdate = true;
+            }
+            ImGui::CloseCurrentPopup();
+          }
+        }
+      }
       ImGui::Separator();
       {
         std::string sc = keybinds().shortcutForAction("undo");
@@ -1087,7 +1167,7 @@ void renderContextMenu() {
       {
         std::string sc = keybinds().shortcutForAction("redo");
         if (sc.empty())
-          sc = "Shift+Ctrl+Z";
+          sc = "Ctrl+Y";
         if (ImGui::MenuItem(_("重做"), sc.c_str())) {
           if (g_overlay.redo()) {
             v.showToast(_("重做"));
@@ -1465,6 +1545,35 @@ void renderContextMenu() {
           ImGui::CloseCurrentPopup();
         }
       }
+      // 控制点操作
+      {
+        bool onCtrlPt = onCurve && s_menuCtrlPtAnchor >= 0 &&
+                        s_menuCtrlPtAnchor < (int)g_overlay.currentCurves()[s_menuCurveIdx].anchors.size();
+        {
+          std::string scDelPt = keybinds().shortcutForAction("delete_ctrl_point");
+          if (scDelPt.empty())
+            scDelPt = "Ctrl+D";
+          if (ImGui::MenuItem(_("删除控制点"), scDelPt.c_str(), false, onCtrlPt)) {
+            if (g_overlay.deleteControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
+              v.showToast(_("控制点已删除"));
+              v.needsUpdate = true;
+            }
+            ImGui::CloseCurrentPopup();
+          }
+        }
+        {
+          std::string scDupPt = keybinds().shortcutForAction("duplicate_ctrl_point");
+          if (scDupPt.empty())
+            scDupPt = "Ctrl+Shift+D";
+          if (ImGui::MenuItem(_("复制控制点"), scDupPt.c_str(), false, onCtrlPt)) {
+            if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
+              v.showToast(_("控制点已复制"));
+              v.needsUpdate = true;
+            }
+            ImGui::CloseCurrentPopup();
+          }
+        }
+      }
       ImGui::Separator();
       {
         std::string sc = keybinds().shortcutForAction("undo");
@@ -1481,7 +1590,7 @@ void renderContextMenu() {
       {
         std::string sc = keybinds().shortcutForAction("redo");
         if (sc.empty())
-          sc = "Shift+Ctrl+Z";
+          sc = "Ctrl+Y";
         if (ImGui::MenuItem(_("重做"), sc.c_str())) {
           if (g_overlay.redo()) {
             v.showToast(_("重做"));

@@ -58,3 +58,18 @@ PixelData decodeFileQuick(const std::string& path, int maxDim);
 
 /// 读取文件为字节数组（Windows 下 Unicode 安全）
 std::vector<unsigned char> readFileBytes(const std::string& path);
+
+// ============================================================================
+// 动画帧解码 — 用于编辑模式将所有帧展开为图层
+// 支持格式: GIF, WebP(动画), ANI, ICO(多分辨率)
+// ============================================================================
+struct AnimFrameData {
+    std::vector<uint8_t> rgba;   // RGBA像素
+    int w = 0, h = 0;
+    double delay = 0.0;          // 帧延迟(秒)
+};
+
+/// 解码动画文件为所有帧
+/// 成功时返回true, outFrames按帧序填充
+/// 对于ICO(非动画), 返回所有分辨率帧
+bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& outFrames);

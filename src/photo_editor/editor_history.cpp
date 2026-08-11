@@ -12,27 +12,39 @@ namespace editor {
 static std::unique_ptr<HistoryManager> g_history;
 static bool g_justRestored = false; // undo/redo恢复后置true, 供UI层读取
 
-// 从 OverlayState 提取曲线快照
+// 从 OverlayState 提取曲线快照(含物体属性)
 static CurveSnap snapshotCurves() {
     CurveSnap snap;
     auto& curves = g_overlay.currentCurves();
     for (auto& c : curves) {
-        std::vector<CurveSnap::Anchor> anchors;
+        CurveSnap::CurveData cd;
         for (auto& a : c.anchors)
-            anchors.push_back({a.x, a.y});
-        snap.curves.push_back(std::move(anchors));
+            cd.anchors.push_back({a.x, a.y});
+        cd.objectKind = (int)c.objectKind;
+        cd.physActive = c.physics.active;
+        cd.massMult = c.physics.massMult;
+        cd.damping = c.physics.damping;
+        cd.stiffness = c.physics.stiffness;
+        cd.springK = c.physics.springK;
+        snap.curves.push_back(std::move(cd));
     }
     return snap;
 }
 
-// 将曲线快照恢复到 OverlayState
+// 将曲线快照恢复到 OverlayState(含物体属性)
 static void restoreCurves(const CurveSnap& snap) {
     auto& curves = g_overlay.currentCurves();
     curves.clear();
-    for (auto& anchors : snap.curves) {
+    for (auto& cd : snap.curves) {
         BezierCurve c;
-        for (auto& a : anchors)
+        for (auto& a : cd.anchors)
             c.anchors.push_back({a.x, a.y});
+        c.objectKind = (ObjectKind)cd.objectKind;
+        c.physics.active = cd.physActive;
+        c.physics.massMult = cd.massMult;
+        c.physics.damping = cd.damping;
+        c.physics.stiffness = cd.stiffness;
+        c.physics.springK = cd.springK;
         curves.push_back(std::move(c));
     }
 }

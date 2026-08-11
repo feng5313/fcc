@@ -598,6 +598,15 @@ void I18n::initDefaults() {
     t["重做操作"] = "Redo";
     t["删除选中曲线"] = "Delete selected curve (D)";
     t["删除曲线"] = "Delete Curve";
+    t["删除控制点"] = "Delete control point";
+    t["复制控制点"] = "Duplicate control point";
+    t["删除控制点(锚点)"] = "Delete control point (anchor)";
+    t["复制控制点(锚点)"] = "Duplicate control point (anchor)";
+    t["控制点已删除"] = "Control point deleted";
+    t["控制点已复制"] = "Control point duplicated";
+    t["无可重做"] = "Nothing to redo";
+    t["精度"] = "Precision";
+    t["控制轮廓曲率精度\n值越小→控制点越多(细节丰富)\n值越大→控制点越少(更平滑)"] = "Controls contour curvature precision\nLower = more control points (more detail)\nHigher = fewer control points (smoother)";
     t["删除所有曲线"] = "Delete all curves";
     t["鼠标在控制点上时开关局部物体参数"] = "Toggle local object params (hover over control point)";
     t["打开/关闭全图物理参数"] = "Open/close global physics params";
@@ -1452,6 +1461,15 @@ void I18n::initDefaults() {
     t["打开/关闭全图物理参数"] = "全体物理パラメータを開く/閉じる";
     t["删除选中曲线"] = "カーブ削除";
     t["删除曲线"] = "カーブ削除";
+    t["删除控制点"] = "制御点を削除";
+    t["复制控制点"] = "制御点を複製";
+    t["删除控制点(锚点)"] = "制御点(アンカー)を削除";
+    t["复制控制点(锚点)"] = "制御点(アンカー)を複製";
+    t["控制点已删除"] = "制御点を削除しました";
+    t["控制点已复制"] = "制御点を複製しました";
+    t["无可重做"] = "やり直し不可";
+    t["精度"] = "精度";
+    t["控制轮廓曲率精度\n值越小→控制点越多(细节丰富)\n值越大→控制点越少(更平滑)"] = "輪郭曲率の精度\n低い=制御点多(詳細)\n高い=制御点少(滑らか)";
     t["剪切曲线"] = "カーブ切取";
     // renderer + video panel
     t[" [视频]"] = " [動画]";
@@ -2235,6 +2253,15 @@ void I18n::initDefaults() {
     t["打开/关闭全图物理参数"] = "Ouvrir/fermer paramètres physiques globaux";
     t["删除选中曲线"] = "Suppr. courbe (D)";
     t["删除曲线"] = "Supprimer courbe";
+    t["删除控制点"] = "Supprimer point de contrôle";
+    t["复制控制点"] = "Dupliquer point de contrôle";
+    t["删除控制点(锚点)"] = "Supprimer point de contrôle (ancre)";
+    t["复制控制点(锚点)"] = "Dupliquer point de contrôle (ancre)";
+    t["控制点已删除"] = "Point de contrôle supprimé";
+    t["控制点已复制"] = "Point de contrôle dupliqué";
+    t["无可重做"] = "Rien à refaire";
+    t["精度"] = "Précision";
+    t["控制轮廓曲率精度\n值越小→控制点越多(细节丰富)\n值越大→控制点越少(更平滑)"] = "Précision de courbure du contour\nBas = plus de points (détail)\nHaut = moins de points (lisse)";
     t["剪切曲线"] = "Couper courbe";
     // renderer + video panel
     t[" [视频]"] = " [Vidéo]";
@@ -3021,6 +3048,15 @@ void I18n::initDefaults() {
     t["打开/关闭全图物理参数"] = "Globale Physikparameter öffnen/schließen";
     t["删除选中曲线"] = "Kurve loesch. (D)";
     t["删除曲线"] = "Kurve löschen";
+    t["删除控制点"] = "Kontrollpunkt löschen";
+    t["复制控制点"] = "Kontrollpunkt duplizieren";
+    t["删除控制点(锚点)"] = "Kontrollpunkt (Anker) löschen";
+    t["复制控制点(锚点)"] = "Kontrollpunkt (Anker) duplizieren";
+    t["控制点已删除"] = "Kontrollpunkt gelöscht";
+    t["控制点已复制"] = "Kontrollpunkt dupliziert";
+    t["无可重做"] = "Nichts zu wiederholen";
+    t["精度"] = "Präzision";
+    t["控制轮廓曲率精度\n值越小→控制点越多(细节丰富)\n值越大→控制点越少(更平滑)"] = "Konturkrümmungspräzision\nNiedrig = mehr Kontrollpunkte (Detail)\nHoch = weniger Kontrollpunkte (glatt)";
     t["剪切曲线"] = "Kurve ausschneiden";
     // renderer + video panel
     t[" [视频]"] = " [Video]";
@@ -3806,6 +3842,15 @@ void I18n::initDefaults() {
     t["打开/关闭全图物理参数"] = "Abrir/cerrar parámetros físicos globales";
     t["删除选中曲线"] = "Eliminar curva (D)";
     t["删除曲线"] = "Eliminar curva";
+    t["删除控制点"] = "Eliminar punto de control";
+    t["复制控制点"] = "Duplicar punto de control";
+    t["删除控制点(锚点)"] = "Eliminar punto de control (ancla)";
+    t["复制控制点(锚点)"] = "Duplicar punto de control (ancla)";
+    t["控制点已删除"] = "Punto de control eliminado";
+    t["控制点已复制"] = "Punto de control duplicado";
+    t["无可重做"] = "Nada que rehacer";
+    t["精度"] = "Precisión";
+    t["控制轮廓曲率精度\n值越小→控制点越多(细节丰富)\n值越大→控制点越少(更平滑)"] = "Precisión de curvatura del contorno\nBajo = más puntos (detalle)\nAlto = menos puntos (suave)";
     t["剪切曲线"] = "Cortar curva";
     // renderer + video panel
     t[" [视频]"] = " [Vídeo]";

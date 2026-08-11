@@ -20,11 +20,16 @@
 #include "../config.h"
 #include "../image_decoder.h"
 #include "../image_ops.h"
+#include "../cursor_format.h"
 #include "stb_image.h"
 #include "stb_image_write.h"
 #include "zip_reader.h"
 #include "../settings_ui.h"
 #include "../texture_cache.h"
+
+// WebP animated encoding
+#include "webp/encode.h"
+#include "webp/mux.h"
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -315,6 +320,8 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->rotation = rotation; c->scaleX = scaleX; c->scaleY = scaleY;
     c->isMaskLayer = isMaskLayer; c->isCurveLayer = isCurveLayer;
     c->isTextMask = isTextMask;
+    c->frameDelay = frameDelay;
+    c->isAnimationFrame = isAnimationFrame;
     c->curveAnchors = curveAnchors;
     c->texDirty = true; c->maskTexDirty = hasEraseMask();
     c->dirtyRectValid = false;
@@ -524,14 +531,20 @@ Layer* EditorContext::activeLayer() {
 Layer* EditorContext::addLayer(const std::string& name, int w, int h) {
     if (w <= 0) w = canvasW;
     if (h <= 0) h = canvasH;
-    layers.push_back(std::make_unique<Layer>(name, w, h));
-    activeLayerIdx = (int)layers.size() - 1;
+    auto newLayer = std::make_unique<Layer>(name, w, h);
+    Layer* ptr = newLayer.get();
+    // 插入到当前选中图层上方, 而非追加到顶部
+    int insertIdx = activeLayerIdx + 1;
+    if (insertIdx < 0 || insertIdx > (int)layers.size()) insertIdx = (int)layers.size();
+    layers.insert(layers.begin() + insertIdx, std::move(newLayer));
+    activeLayerIdx = insertIdx;
     markDirty();
-    return layers.back().get();
+    return ptr;
 }
 
 void EditorContext::deleteLayer(int idx) {
     if (idx < 0 || idx >= (int)layers.size() || layers.size() <= 1) return;
+    if (idx == 0) return; // 禁止删除原图图层
     if (layers[idx] && layers[idx]->locked) return; // 锁定图层不可删除
     layers.erase(layers.begin() + idx);
     if (activeLayerIdx >= (int)layers.size()) activeLayerIdx = (int)layers.size() - 1;
@@ -652,6 +665,10 @@ void EditorContext::mergeAllExceptBase() {
             continue;
         } else if(layers[i]->locked){
             // 锁定图层: 不参与合并, 独立保留
+            flushMerge();
+            result.push_back(std::move(layers[i]));
+        } else if(layers[i]->isAnimationFrame){
+            // 动画帧图层: 不参与合并, 独立保留(保持每帧独立)
             flushMerge();
             result.push_back(std::move(layers[i]));
         } else {
@@ -827,6 +844,8 @@ void EditorContext::autoMergeNonOverlapping() {
     Layer* botL = layers[bot].get();
     // 锁定图层(非curve)不可合并
     if ((topL->locked && !topL->isCurveLayer) || (botL->locked && !botL->isCurveLayer)) return;
+    // 动画帧图层不可自动合并(保持每帧独立)
+    if (topL->isAnimationFrame || botL->isAnimationFrame) return;
     // curve图层只能与curve图层合并, mask图层只能与mask图层合并, 普通层只能与普通层合并
     if (topL->isCurveLayer != botL->isCurveLayer) return;
     if (topL->isMaskLayer != botL->isMaskLayer) return;
@@ -1253,6 +1272,77 @@ bool ensureEditorInitialized() {
         }
     }
 
+    // === 动画/多帧格式: 将所有帧展开为图层 ===
+    {
+        std::string ext = path;
+        auto dotPos = ext.find_last_of('.');
+        if (dotPos != std::string::npos) {
+            ext = ext.substr(dotPos);
+            std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        }
+        bool isAnim = (ext == ".gif" || ext == ".webp" || ext == ".ani" || ext == ".ico" || ext == ".cur");
+        if (isAnim) {
+            std::vector<AnimFrameData> animFrames;
+            if (decodeAnimatedFrames(path, animFrames) && !animFrames.empty()) {
+                // 找到最大帧尺寸作为画布尺寸
+                int maxW = 0, maxH = 0;
+                for (auto& af : animFrames) {
+                    if (af.w > maxW) maxW = af.w;
+                    if (af.h > maxH) maxH = af.h;
+                }
+                ctx.layers.clear();
+                ctx.sourceImagePath = path;
+                ctx.initCanvas(maxW, maxH);
+                // 图层名=文件名(无扩展名)
+                std::string layerName = _("帧");
+                {
+                    auto slash = path.find_last_of("\\/");
+                    std::string fn = (slash != std::string::npos) ? path.substr(slash+1) : path;
+                    auto dot = fn.find_last_of('.');
+                    if (dot != std::string::npos) fn = fn.substr(0, dot);
+                    if (!fn.empty()) layerName = fn;
+                }
+                bool singleFrame = (animFrames.size() == 1);
+                for (size_t i = 0; i < animFrames.size(); i++) {
+                    auto& af = animFrames[i];
+                    std::string name;
+                    if (singleFrame) {
+                        name = layerName;
+                    } else {
+                        char nm[64];
+                        snprintf(nm, sizeof(nm), "%s %zu", _("帧"), i + 1);
+                        name = nm;
+                    }
+                    auto l = std::make_unique<Layer>(name, af.w, af.h);
+                    // 将帧像素复制到图层(帧尺寸可能小于画布, 放在左上角)
+                    for (int y = 0; y < af.h; y++) {
+                        const uint8_t* src = af.rgba.data() + (size_t)y * af.w * 4;
+                        uint8_t* dst = l->pixels.data() + (size_t)y * af.w * 4;
+                        memcpy(dst, src, (size_t)af.w * 4);
+                    }
+                    l->frameDelay = (float)af.delay;
+                    l->isAnimationFrame = true;
+                    l->texDirty = true;
+                    // 动画帧: 只有首帧可见, 其余帧默认隐藏
+                    if (i > 0) l->visible = false;
+                    ctx.layers.push_back(std::move(l));
+                }
+                ctx.activeLayerIdx = 0;
+                ctx.compositeDirty = true;
+                dbgPrint("[editor] loaded animation: %s %dx%d %zu frames → layers\n",
+                         path.c_str(), maxW, maxH, animFrames.size());
+                notifyLayersChanged();
+                clearHistory();
+                pushHistorySnapshot();
+                ctx.backupDirty = false;
+                editorLoadAdjustData();
+                return true;
+            }
+            // 动画解码失败, 回退到普通解码
+            dbgPrint("[editor] animation decode failed, fallback: %s\n", path.c_str());
+        }
+    }
+
     int maxDim = 2048;
     PixelData pd = decodeFileDownsampled(path, maxDim);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
@@ -1442,6 +1532,237 @@ static bool editorSaveOpenRaster(const std::string& path) {
     return writeZipFile(path, entries);
 }
 
+// ============================================================================
+// 动画/多帧格式保存: 将图层作为帧
+// ============================================================================
+
+// 收集每个普通图层(非mask/curve)的RGBA数据作为动画帧
+// 返回每帧的合成RGBA + 帧延迟
+static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels,
+                                   std::vector<int>& frameW, std::vector<int>& frameH,
+                                   std::vector<float>& frameDelays) {
+    auto& ctx = g_ctx;
+    for (auto& l : ctx.layers) {
+        if (!l || l->isMaskLayer || l->isCurveLayer) continue;
+        framePixels.push_back(l->pixels);
+        frameW.push_back(l->w);
+        frameH.push_back(l->h);
+        frameDelays.push_back(l->frameDelay > 0 ? l->frameDelay : 0.1f);
+    }
+    if (framePixels.empty() && !ctx.layers.empty()) {
+        // 没有普通图层: 合成所有图层为单帧
+        std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+        compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
+        framePixels.push_back(std::move(buf));
+        frameW.push_back(ctx.canvasW);
+        frameH.push_back(ctx.canvasH);
+        frameDelays.push_back(0.1f);
+    }
+}
+
+// 保存为 Animated WebP (每层一帧)
+static bool editorSaveWebP(const std::string& path) {
+    auto& ctx = g_ctx;
+    std::vector<std::vector<uint8_t>> framePixels;
+    std::vector<int> frameW, frameH;
+    std::vector<float> frameDelays;
+    collectLayersAsFrames(framePixels, frameW, frameH, frameDelays);
+    if (framePixels.empty()) return false;
+
+    int canvasW = ctx.canvasW;
+    int canvasH = ctx.canvasH;
+
+    WebPAnimEncoderOptions encOptions;
+    if (!WebPAnimEncoderOptionsInit(&encOptions)) return false;
+    encOptions.minimize_size = 1; // 尽量减小文件
+
+    WebPAnimEncoder* enc = WebPAnimEncoderNew(canvasW, canvasH, &encOptions);
+    if (!enc) return false;
+
+    int timestampMs = 0;
+    for (size_t i = 0; i < framePixels.size(); i++) {
+        // 如果帧尺寸与画布不同, 放到画布上(左上角对齐, 其余透明)
+        std::vector<uint8_t> canvasBuf;
+        const uint8_t* frameData;
+        if (frameW[i] == canvasW && frameH[i] == canvasH) {
+            frameData = framePixels[i].data();
+        } else {
+            canvasBuf.assign((size_t)canvasW * canvasH * 4, 0);
+            for (int y = 0; y < std::min(frameH[i], canvasH); y++) {
+                memcpy(canvasBuf.data() + (size_t)y * canvasW * 4,
+                       framePixels[i].data() + (size_t)y * frameW[i] * 4,
+                       (size_t)std::min(frameW[i], canvasW) * 4);
+            }
+            frameData = canvasBuf.data();
+        }
+
+        WebPConfig config;
+        WebPConfigInit(&config);
+        config.lossless = 1; // 无损模式保留alpha
+        config.quality = 90;
+
+        WebPPicture pic;
+        WebPPictureInit(&pic);
+        pic.use_argb = 1;
+        pic.width = canvasW;
+        pic.height = canvasH;
+        if (!WebPPictureAlloc(&pic)) break;
+        WebPPictureImportRGBA(&pic, frameData, canvasW * 4);
+
+        WebPAnimEncoderAdd(enc, &pic, timestampMs, &config);
+        WebPPictureFree(&pic);
+        timestampMs += (int)(frameDelays[i] * 1000 + 0.5);
+    }
+    // 添加结束帧
+    WebPAnimEncoderAdd(enc, nullptr, timestampMs, nullptr);
+
+    // 获取编码数据
+    WebPData webpData;
+    WebPDataInit(&webpData);
+    bool ok = WebPAnimEncoderAssemble(enc, &webpData);
+    WebPAnimEncoderDelete(enc);
+
+    if (!ok || webpData.size == 0) return false;
+
+    // 写文件
+    bool wroteOk = false;
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    FILE* f = _wfopen(wpath.c_str(), L"wb");
+#else
+    FILE* f = fopen(path.c_str(), "wb");
+#endif
+    if (f) {
+        wroteOk = (fwrite(webpData.bytes, 1, webpData.size, f) == webpData.size);
+        fclose(f);
+    }
+    WebPDataClear(&webpData);
+    return wroteOk;
+}
+
+// 保存为 ANI (每层一帧)
+static bool editorSaveANI(const std::string& path) {
+    auto& ctx = g_ctx;
+    std::vector<std::vector<uint8_t>> framePixels;
+    std::vector<int> frameW, frameH;
+    std::vector<float> frameDelays;
+    collectLayersAsFrames(framePixels, frameW, frameH, frameDelays);
+    if (framePixels.empty()) return false;
+
+    std::vector<cursor::CursorFrame> cframes;
+    for (size_t i = 0; i < framePixels.size(); i++) {
+        cursor::CursorFrame cf;
+        cursor::CursorImage img;
+        img.rgba = framePixels[i];
+        img.width = frameW[i];
+        img.height = frameH[i];
+        img.hotX = 0;
+        img.hotY = 0;
+        cf.images.push_back(std::move(img));
+        cf.delay = frameDelays[i];
+        cframes.push_back(std::move(cf));
+    }
+
+    auto aniData = cursor::encodeANI(cframes);
+    if (aniData.empty()) return false;
+
+    bool wroteOk = false;
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    FILE* f = _wfopen(wpath.c_str(), L"wb");
+#else
+    FILE* f = fopen(path.c_str(), "wb");
+#endif
+    if (f) {
+        wroteOk = (fwrite(aniData.data(), 1, aniData.size(), f) == aniData.size());
+        fclose(f);
+    }
+    return wroteOk;
+}
+
+// 保存为多分辨率 ICO
+// 校验: 图层必须包含至少一个合规分辨率(16/24/32/48/64/128/256, 正方形)
+// 不合规的图层被忽略
+static bool editorSaveICO(const std::string& path) {
+    auto& ctx = g_ctx;
+    // 合规尺寸
+    static const int validSizes[] = {16, 24, 32, 48, 64, 128, 256};
+    const int numValidSizes = (int)(sizeof(validSizes) / sizeof(validSizes[0]));
+
+    cursor::CursorFrame cf;
+    int validCount = 0;
+    for (auto& l : ctx.layers) {
+        if (!l || l->isMaskLayer || l->isCurveLayer) continue;
+        // 检查是否为合规正方形尺寸
+        if (l->w != l->h) continue;
+        bool valid = false;
+        for (int i = 0; i < numValidSizes; i++) {
+            if (l->w == validSizes[i]) { valid = true; break; }
+        }
+        if (!valid) continue;
+        cursor::CursorImage img;
+        img.rgba = l->pixels;
+        img.width = l->w;
+        img.height = l->h;
+        cf.images.push_back(std::move(img));
+        validCount++;
+    }
+
+    if (validCount == 0) {
+        dbgPrint("[editor] ICO保存失败: 没有合规分辨率图层(需要16/24/32/48/64/128/256像素正方形)\n");
+        return false;
+    }
+
+    auto icoData = cursor::encodeICO(cf);
+    if (icoData.empty()) {
+        dbgPrint("[editor] ICO编码失败\n");
+        return false;
+    }
+
+    bool wroteOk = false;
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    FILE* f = _wfopen(wpath.c_str(), L"wb");
+#else
+    FILE* f = fopen(path.c_str(), "wb");
+#endif
+    if (f) {
+        wroteOk = (fwrite(icoData.data(), 1, icoData.size(), f) == icoData.size());
+        fclose(f);
+    }
+    return wroteOk;
+}
+
+// 保存为静态 WebP (单帧)
+static bool editorSaveStaticWebP(const std::string& path,
+                                  const std::vector<uint8_t>& rgba, int w, int h) {
+    uint8_t* outData = nullptr;
+    size_t outSize = WebPEncodeLosslessRGBA(rgba.data(), w, h, w * 4, &outData);
+    if (!outData || outSize == 0) return false;
+
+    bool wroteOk = false;
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    FILE* f = _wfopen(wpath.c_str(), L"wb");
+#else
+    FILE* f = fopen(path.c_str(), "wb");
+#endif
+    if (f) {
+        wroteOk = (fwrite(outData, 1, outSize, f) == outSize);
+        fclose(f);
+    }
+    WebPFree(outData);
+    return wroteOk;
+}
+
 bool editorSave(bool saveAs) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0) return false;
@@ -1464,7 +1785,7 @@ bool editorSave(bool saveAs) {
         wchar_t szFile[MAX_PATH] = {};
         MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
         OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = L"OpenRaster(\u591a\u5c42)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0All\0*.*\0";
+        ofn.lpstrFilter = L"OpenRaster(\u591a\u5c42)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0WebP\0*.webp\0ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0All\0*.*\0";
         ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
         ofn.lpstrDefExt = L"ora"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
         if (!GetSaveFileNameW(&ofn)) return false;
@@ -1491,6 +1812,31 @@ bool editorSave(bool saveAs) {
         return ok;
     }
 
+    // WebP格式 (多图层=动画, 单图层=静态)
+    if (ext == "webp") {
+        int normalLayers = 0;
+        for (auto& l : ctx.layers) if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
+        bool ok;
+        if (normalLayers > 1) ok = editorSaveWebP(outPath);
+        else ok = editorSaveStaticWebP(outPath, buf, ctx.canvasW, ctx.canvasH);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
+
+    // ANI格式 (每层一帧)
+    if (ext == "ani") {
+        bool ok = editorSaveANI(outPath);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
+
+    // ICO格式 (多分辨率)
+    if (ext == "ico") {
+        bool ok = editorSaveICO(outPath);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
+
     int rc = 0;
     if (ext == "png") rc = stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
     else if (ext == "jpg" || ext == "jpeg") rc = stbi_write_jpg(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), g_config.jpegQuality);
@@ -1513,6 +1859,28 @@ bool editorSaveToPath(const std::string& path) {
 
     if (ext == "ora") {
         bool ok = editorSaveOpenRaster(path);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
+    // WebP格式 (多图层=动画, 单图层=静态)
+    if (ext == "webp") {
+        int normalLayers = 0;
+        for (auto& l : ctx.layers) if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
+        bool ok;
+        if (normalLayers > 1) ok = editorSaveWebP(path);
+        else ok = editorSaveStaticWebP(path, buf, ctx.canvasW, ctx.canvasH);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
+    // ANI格式 (每层一帧)
+    if (ext == "ani") {
+        bool ok = editorSaveANI(path);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
+    // ICO格式 (多分辨率)
+    if (ext == "ico") {
+        bool ok = editorSaveICO(path);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }

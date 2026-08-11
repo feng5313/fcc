@@ -1312,6 +1312,29 @@ static void processKeyboard(double curTime) {
         g_overlay.deleteCurrentCurves();
         v.showToast(_("所有曲线已删除"));
         v.needsUpdate = true;
+      } else if (action == "delete_ctrl_point") {
+        // Ctrl+D: 删除悬停的控制点(锚点)
+        // 编辑器模式下由handleKeys统一处理(editor_deselect)
+        if (editor::isEditorActive()) continue;
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          if (g_overlay.deleteControlPoint(g_overlay.hoverCurveIdx,
+                                           g_overlay.hoverAnchorIdx)) {
+            v.showToast(_("控制点已删除"));
+            v.needsUpdate = true;
+          }
+        }
+      } else if (action == "duplicate_ctrl_point") {
+        // Ctrl+Shift+D: 复制悬停的控制点(锚点)
+        if (editor::isEditorActive()) continue;
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          if (g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
+                                              g_overlay.hoverAnchorIdx)) {
+            v.showToast(_("控制点已复制"));
+            v.needsUpdate = true;
+          }
+        }
       } else if (action == "delete_file") {
         // 编辑模式下暂停移入回收站功能
         if (!editor::isEditorActive())
@@ -1426,6 +1449,8 @@ static void processKeyboard(double curTime) {
         if (g_overlay.redo()) {
           v.showToast("重做");
           v.needsUpdate = true;
+        } else if (g_overlay.visible) {
+          v.showToast(_("无可重做"));
         }
       } else if (action == "editor_select_all") {
         // 编辑器模式: 由handleKeys统一处理
@@ -2265,6 +2290,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   static bool s_dragInCurve = false;    // 拖动起点在曲线内
   static bool s_rmbOnControlPoint = false;     // 右键按下时在控制点上
   static int s_rmbControlPointCurveIdx = -1;   // 控制点所属曲线索引
+  static int s_rmbControlPointAnchorIdx = -1;  // 控制点锚点索引
 
   auto screenToNorm = [&](POINT cp) -> ImVec2 {
     float dispW = v.baseW * v.scale;
@@ -2284,6 +2310,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     s_dragInCurve = false;
     s_rmbOnControlPoint = false;
     s_rmbControlPointCurveIdx = -1;
+    s_rmbControlPointAnchorIdx = -1;
 
     // 线框可见时: 检测右键是否在控制点上 → 不启动绘制
     if (g_overlay.visible && v.dimsLoaded) {
@@ -2297,6 +2324,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                             g_config.bezierHandleRadius, ci_cp, ai_cp)) {
         s_rmbOnControlPoint = true;
         s_rmbControlPointCurveIdx = ci_cp;
+        s_rmbControlPointAnchorIdx = ai_cp;
       }
     }
 
@@ -2437,9 +2465,12 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           !g_overlay.isDrawing) {
         // 设置控制点信息到全局变量（供右键菜单使用）
         extern int g_contextMenuCtrlPtCurve;
+        extern int g_contextMenuCtrlPtAnchor;
         extern bool g_contextMenuOnCtrlPt;
         g_contextMenuCtrlPtCurve =
             s_rmbOnControlPoint ? s_rmbControlPointCurveIdx : -1;
+        g_contextMenuCtrlPtAnchor =
+            s_rmbOnControlPoint ? s_rmbControlPointAnchorIdx : -1;
         g_contextMenuOnCtrlPt = s_rmbOnControlPoint;
 
         // 通过keybind判断右键单击的所有操作（允许一个按键触发多个操作）

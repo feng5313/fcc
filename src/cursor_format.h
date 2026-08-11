@@ -87,6 +87,11 @@ bool decodeXCursor(const uint8_t* data, size_t size, std::vector<CursorFrame>& o
 /// 返回编码后的字节
 std::vector<uint8_t> encodeCUR(const CursorFrame& frame);
 
+/// 多分辨率 → .ico 字节（ICO格式, type=1, PNG-based）
+/// frame.images 中的每个图像作为一个分辨率子帧
+/// 合规尺寸: 16, 24, 32, 48, 64, 128, 256 (其它尺寸将被忽略)
+std::vector<uint8_t> encodeICO(const CursorFrame& frame);
+
 /// 多帧 → .ani 字节
 /// frames: 动画帧列表（每帧 images[0] 被使用）
 std::vector<uint8_t> encodeANI(const std::vector<CursorFrame>& frames);

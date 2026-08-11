@@ -578,6 +578,81 @@ std::vector<uint8_t> encodeCUR(const CursorFrame& frame) {
 }
 
 // ===========================================================================
+// ICO 编码 (多分辨率, PNG-based, type=1 icon)
+// ===========================================================================
+std::vector<uint8_t> encodeICO(const CursorFrame& frame) {
+    if (frame.images.empty()) return {};
+
+    // 合规尺寸检查
+    static const int validSizes[] = {16, 24, 32, 48, 64, 128, 256};
+    const int numValidSizes = (int)(sizeof(validSizes) / sizeof(validSizes[0]));
+
+    // 筛选合规的图像
+    struct IcoEntry {
+        const CursorImage* img;
+        std::vector<uint8_t> pngData;
+    };
+    std::vector<IcoEntry> entries;
+    for (const auto& img : frame.images) {
+        // 检查是否为合规尺寸 (正方形)
+        if (img.width != img.height) continue;
+        bool valid = false;
+        for (int i = 0; i < numValidSizes; i++) {
+            if (img.width == validSizes[i]) { valid = true; break; }
+        }
+        if (!valid) continue;
+        // 编码为 PNG
+        PngMemCtx pngCtx;
+        stbi_write_png_to_func(pngWriteCb, &pngCtx, img.width, img.height, 4, img.rgba.data(), img.width * 4);
+        if (pngCtx.data.empty()) continue;
+        entries.push_back({&img, std::move(pngCtx.data)});
+    }
+
+    if (entries.empty()) return {};
+
+    uint16_t count = (uint16_t)entries.size();
+
+    // 计算偏移: ICONDIR(6) + count * ICONDIRENTRY(16) = header
+    uint32_t headerSize = 6 + (uint32_t)count * 16;
+
+    // 构建结果
+    std::vector<uint8_t> result;
+    result.reserve(headerSize);
+    // ICONDIR: reserved=0, type=1(icon), count
+    uint8_t icondir[6] = {0};
+    wrU16(icondir + 2, 1);  // type=1 (icon)
+    wrU16(icondir + 4, count);
+    result.insert(result.end(), icondir, icondir + 6);
+
+    // ICONDIRENTRY + 收集 PNG 数据偏移
+    uint32_t dataOffset = headerSize;
+    std::vector<std::pair<uint32_t, uint32_t>> entryMeta; // (size, offset)
+    for (int i = 0; i < (int)entries.size(); i++) {
+        uint8_t dir[16] = {0};
+        uint8_t w = (entries[i].img->width >= 256) ? 0 : (uint8_t)entries[i].img->width;
+        uint8_t h = (entries[i].img->height >= 256) ? 0 : (uint8_t)entries[i].img->height;
+        dir[0] = w;
+        dir[1] = h;
+        dir[2] = 0; // color count (0 = >=256 colors)
+        dir[3] = 0; // reserved
+        wrU16(dir + 4, 1);  // planes
+        wrU16(dir + 6, 32); // bit count
+        wrU32(dir + 8, (uint32_t)entries[i].pngData.size());  // size
+        wrU32(dir + 12, dataOffset);  // offset
+        result.insert(result.end(), dir, dir + 16);
+        entryMeta.push_back({(uint32_t)entries[i].pngData.size(), dataOffset});
+        dataOffset += (uint32_t)entries[i].pngData.size();
+    }
+
+    // 追加 PNG 数据
+    for (auto& e : entries) {
+        result.insert(result.end(), e.pngData.begin(), e.pngData.end());
+    }
+
+    return result;
+}
+
+// ===========================================================================
 // ANI 编码
 // ===========================================================================
 std::vector<uint8_t> encodeANI(const std::vector<CursorFrame>& frames) {

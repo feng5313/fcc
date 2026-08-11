@@ -1601,7 +1601,7 @@ static void handleSaveAs(){
         wchar_t szFile[MAX_PATH] = {};
         MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
         OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = L"OpenRaster(多层)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0All\0*.*\0";
+        ofn.lpstrFilter = L"OpenRaster(多层)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0WebP\0*.webp\0ICO(多分辨率)\0*.ico\0ANI(动画)\0*.ani\0All\0*.*\0";
         ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
         ofn.lpstrDefExt = L"ora"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
         if(!GetSaveFileNameW(&ofn)) return;
@@ -1627,7 +1627,7 @@ static void browseSaveAsPath(){
     wchar_t szFile[MAX_PATH] = {};
     MultiByteToWideChar(CP_UTF8,0,defName.c_str(),-1,szFile,MAX_PATH);
     OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-    ofn.lpstrFilter = L"OpenRaster(多层)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0All\0*.*\0";
+    ofn.lpstrFilter = L"OpenRaster(多层)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0WebP\0*.webp\0ICO(多分辨率)\0*.ico\0ANI(动画)\0*.ani\0All\0*.*\0";
     ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
     ofn.lpstrDefExt = L"ora"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
     if(GetSaveFileNameW(&ofn)){
@@ -2160,8 +2160,10 @@ static void renderLeftPanel(){
     case Tool::SelectMagic:
         ImGui::Text("%s",_("魔术棒"));ImGui::Separator();
         sliderRow("##mt",&ctx.magicWand.tolerance,0,255,_("容差"));
-        ImGui::Checkbox(_("连续"),&ctx.magicWand.contiguous);
-        sliderRow("##mf",&ctx.magicWand.feather,0,50,_("羽化"));break;
+        sliderRow("##mf",&ctx.magicWand.feather,0,50,_("羽化"));
+        sliderRow("##mp",&ctx.magicWand.precision,0.5f,20.0f,_("精度"));
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("控制轮廓曲率精度\n值越小→控制点越多(细节丰富)\n值越大→控制点越少(更平滑)"));
+        break;
     case Tool::SelectRect:case Tool::SelectEllipse:case Tool::SelectLasso:
         ImGui::Text("%s",_("选择"));ImGui::Separator();
         sliderRow("##sf",&ctx.selectionFeather,0,50,_("羽化"));break;
@@ -2330,7 +2332,7 @@ static void renderRightPanel(){
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();s_autoMergeDirty=true;}
         ImGui::SameLine(0,2);
-        if(ctx.layers.size()>1){if(iconBtn(EDI_Delete,_("删除图层"),bw)){
+        if(ctx.layers.size()>1&&ctx.activeLayerIdx>0){if(iconBtn(EDI_Delete,_("删除图层"),bw)){
             // 删除curve图层时同步删除贝塞尔曲线
             Layer* dl=ctx.activeLayer();
             if(dl&&dl->isCurveLayer){
@@ -3430,10 +3432,10 @@ static void handleCanvasInteraction(){
             // 魔术棒在所有可见图层合成的像素上操作(而非单个图层)
             // 修复: 之前使用activeLayer, 当活动层为空透明层时无法选中任何区域
             selectMagicWandComposite(ctx.selection,ctx.layers,ctx.canvasW,ctx.canvasH,ix,iy,
-                ctx.magicWand.tolerance,ctx.magicWand.contiguous,ctx.magicWand.feather);
+                ctx.magicWand.tolerance, true, ctx.magicWand.feather);
             // 从选区自动生成贝塞尔曲线
             if(ctx.selection.hasSelection()){
-                auto contourList=magicWandToAnchors(ctx.selection,ctx.canvasW,ctx.canvasH);
+                auto contourList=magicWandToAnchors(ctx.selection,ctx.canvasW,ctx.canvasH,ctx.magicWand.precision);
                 for(auto&anchors:contourList){
                     if(anchors.size()<3)continue;
                     // 添加到overlay曲线系统 (pair<float,float> → ImVec2)
@@ -3446,7 +3448,8 @@ static void handleCanvasInteraction(){
                 if(!contourList.empty()){
                     g_overlay.resetInteraction();
                     s_curveMaskDirty=true;
-                    pushHistorySnapshot();
+                    // 不调用pushHistorySnapshot — 由curve-layer sync在检测到新曲线时
+                    // 统一创建图层并push，确保undo能一步回到魔术棒前状态
                 }
             }
         }
@@ -3785,20 +3788,46 @@ static void handleKeys(){
         }
         if(ImGui::IsKeyPressed(ImGuiKey_A))ctx.selection.selectAll(ctx.canvasW,ctx.canvasH);
         // Del键删除选区像素现由keybind系统统一处理(editor_delete_sel)
+        // Ctrl+D: 悬停在控制点上时删除控制点，否则清除选区(editor_deselect)
         if(ImGui::IsKeyPressed(ImGuiKey_D)){
-            ctx.selection.clear();
-            if(g_overlay.activeCurveOverride){
-                g_overlay.activeCurveOverride->clear();
-                g_overlay.resetInteraction();
-            }
-            for(auto&lyr:ctx.layers){
-                if(lyr&&lyr->isCurveLayer){
-                    std::fill(lyr->eraseMask.begin(),lyr->eraseMask.end(),0);
-                    lyr->texDirty=true;
+            if(io.KeyShift){
+                // Ctrl+Shift+D: 复制控制点
+                if(g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+                   g_overlay.hoverAnchorIdx >= 0 &&
+                   g_overlay.hoverCurveIdx < (int)g_overlay.currentCurves().size()){
+                    if(g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
+                                                       g_overlay.hoverAnchorIdx)){
+                        g_viewer.showToast(_("控制点已复制"));
+                        g_viewer.needsUpdate=true;
+                        pushHistorySnapshot();
+                    }
                 }
+            } else if(g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+                      g_overlay.hoverAnchorIdx >= 0 &&
+                      g_overlay.hoverCurveIdx < (int)g_overlay.currentCurves().size()){
+                // Ctrl+D on control point: 删除控制点
+                if(g_overlay.deleteControlPoint(g_overlay.hoverCurveIdx,
+                                                 g_overlay.hoverAnchorIdx)){
+                    g_viewer.showToast(_("控制点已删除"));
+                    g_viewer.needsUpdate=true;
+                    pushHistorySnapshot();
+                }
+            } else {
+                // Ctrl+D not on control point: 清除选区(原editor_deselect行为)
+                ctx.selection.clear();
+                if(g_overlay.activeCurveOverride){
+                    g_overlay.activeCurveOverride->clear();
+                    g_overlay.resetInteraction();
+                }
+                for(auto&lyr:ctx.layers){
+                    if(lyr&&lyr->isCurveLayer){
+                        std::fill(lyr->eraseMask.begin(),lyr->eraseMask.end(),0);
+                        lyr->texDirty=true;
+                    }
+                }
+                ctx.markDirty();
+                pushHistorySnapshot();
             }
-            ctx.markDirty();
-            pushHistorySnapshot();
         }
         // Ctrl+C/X/V: 有选区时操作选区, 无选区时操作曲线
         if(ImGui::IsKeyPressed(ImGuiKey_C)){

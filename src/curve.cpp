@@ -460,6 +460,44 @@ void OverlayState::deleteCurve(int curveIdx) {
   }
 }
 
+bool OverlayState::deleteControlPoint(int curveIdx, int anchorIdx) {
+  auto &curves = currentCurves();
+  if (curveIdx < 0 || curveIdx >= (int)curves.size())
+    return false;
+  auto &anchors = curves[curveIdx].anchors;
+  if (anchorIdx < 0 || anchorIdx >= (int)anchors.size())
+    return false;
+  // 闭合曲线至少保留3个锚点
+  if (anchors.size() <= 3) {
+    // 锚点不足以构成闭合曲线 → 直接删除整条曲线
+    deleteCurve(curveIdx);
+    return true;
+  }
+  pushUndo();
+  anchors.erase(anchors.begin() + anchorIdx);
+  save(currentImage);
+  return true;
+}
+
+bool OverlayState::duplicateControlPoint(int curveIdx, int anchorIdx) {
+  auto &curves = currentCurves();
+  if (curveIdx < 0 || curveIdx >= (int)curves.size())
+    return false;
+  auto &anchors = curves[curveIdx].anchors;
+  if (anchorIdx < 0 || anchorIdx >= (int)anchors.size())
+    return false;
+  pushUndo();
+  // 复制锚点并插入到其后方（与原点稍有偏移，方便用户拖动区分）
+  ImVec2 src = anchors[anchorIdx];
+  ImVec2 next = anchors[(anchorIdx + 1) % (int)anchors.size()];
+  // 偏移：向当前锚点与下一锚点连线中点方向移动一小段距离
+  ImVec2 offset((next.x - src.x) * 0.15f, (next.y - src.y) * 0.15f);
+  ImVec2 dup(src.x + offset.x, src.y + offset.y);
+  anchors.insert(anchors.begin() + anchorIdx + 1, dup);
+  save(currentImage);
+  return true;
+}
+
 // ============================================================================
 // Undo/Redo
 // ============================================================================

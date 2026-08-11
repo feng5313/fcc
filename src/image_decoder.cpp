@@ -1489,3 +1489,183 @@ PixelData decodeFileQuick(const std::string& path, int maxDim) {
     // 其它格式 (PNG/WebP/TIFF/BMP/SVG/ICO/PCX/GIF): stb_image 完整解码 → box-filter
     return decodeFileDownsampled(path, maxDim);
 }
+
+// ============================================================================
+// decodeAnimatedFrames — 解码动画/多帧文件为所有帧
+// 支持: GIF, Animated WebP, ANI, ICO(多分辨率)
+// ============================================================================
+#include "gif_player.h"
+#include "webp/mux_types.h"
+
+bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& outFrames) {
+    outFrames.clear();
+    fs::path fp = utf8ToPath(path);
+    std::string ext = fp.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+
+    // --- GIF: 使用 GifPlayer ---
+    if (ext == ".gif") {
+        GifPlayer gif;
+        if (!gif.load(path)) return false;
+        std::vector<const uint8_t*> framePtrs;
+        std::vector<int> delays;
+        int n = gif.getAllFrames(framePtrs, delays);
+        if (n <= 0) return false;
+        int gw = gif.getWidth(), gh = gif.getHeight();
+        for (int i = 0; i < n; i++) {
+            AnimFrameData fd;
+            fd.w = gw; fd.h = gh;
+            fd.delay = (delays[i] > 0) ? delays[i] / 1000.0 : 0.1;
+            fd.rgba.assign(framePtrs[i], framePtrs[i] + (size_t)gw * gh * 4);
+            outFrames.push_back(std::move(fd));
+        }
+        return !outFrames.empty();
+    }
+
+    // --- Animated WebP ---
+    if (ext == ".webp") {
+        auto fdata = readFileBytes(path);
+        if (fdata.empty()) return false;
+        WebPData wd;
+        wd.bytes = fdata.data();
+        wd.size = fdata.size();
+        WebPDemuxer* demux = WebPDemux(&wd);
+        if (!demux) return false;
+        uint32_t frameCount = WebPDemuxGetI(demux, WEBP_FF_FRAME_COUNT);
+        int canvasW = (int)WebPDemuxGetI(demux, WEBP_FF_CANVAS_WIDTH);
+        int canvasH = (int)WebPDemuxGetI(demux, WEBP_FF_CANVAS_HEIGHT);
+        if (frameCount <= 1 || canvasW <= 0 || canvasH <= 0) {
+            WebPDemuxDelete(demux);
+            return false;
+        }
+        // 逐帧解码 + 合成到画布
+        std::vector<uint8_t> canvas((size_t)canvasW * canvasH * 4, 0);
+        std::vector<uint8_t> frameRgba;
+        WebPIterator iter;
+        int prevX = 0, prevY = 0, prevW = 0, prevH = 0, prevDispose = 0;
+        bool hasPrev = false;
+        for (uint32_t fi = 1; fi <= frameCount; fi++) {
+            if (!WebPDemuxGetFrame(demux, fi, &iter)) break;
+            int fw = iter.width, fh = iter.height;
+            if (fw <= 0 || fh <= 0) { WebPDemuxReleaseIterator(&iter); continue; }
+            // 处理前一帧 disposal
+            if (hasPrev && prevDispose == WEBP_MUX_DISPOSE_BACKGROUND) {
+                for (int y = prevY; y < prevY + prevH && y < canvasH; y++)
+                    for (int x = prevX; x < prevX + prevW && x < canvasW; x++) {
+                        if (x < 0 || y < 0) continue;
+                        size_t off = ((size_t)y * canvasW + x) * 4;
+                        canvas[off]=canvas[off+1]=canvas[off+2]=canvas[off+3]=0;
+                    }
+            }
+            frameRgba.resize((size_t)fw * fh * 4);
+            uint8_t* decoded = WebPDecodeRGBAInto(iter.fragment.bytes, iter.fragment.size,
+                                                   frameRgba.data(), (int)frameRgba.size(), fw * 4);
+            if (decoded) {
+                int xOff = iter.x_offset, yOff = iter.y_offset;
+                int blend = iter.blend_method;
+                for (int y = 0; y < fh; y++) {
+                    int dy = yOff + y;
+                    if (dy < 0 || dy >= canvasH) continue;
+                    for (int x = 0; x < fw; x++) {
+                        int dx = xOff + x;
+                        if (dx < 0 || dx >= canvasW) continue;
+                        size_t so = ((size_t)y * fw + x) * 4;
+                        size_t doff = ((size_t)dy * canvasW + dx) * 4;
+                        if (blend == WEBP_MUX_BLEND && frameRgba[so+3] > 0) {
+                            uint8_t sa = frameRgba[so+3];
+                            float a = sa/255.f, ia = 1.f-a;
+                            canvas[doff]=(uint8_t)(frameRgba[so]*a+canvas[doff]*ia);
+                            canvas[doff+1]=(uint8_t)(frameRgba[so+1]*a+canvas[doff+1]*ia);
+                            canvas[doff+2]=(uint8_t)(frameRgba[so+2]*a+canvas[doff+2]*ia);
+                            canvas[doff+3]=(uint8_t)(sa+canvas[doff+3]*ia);
+                        } else if (blend != WEBP_MUX_BLEND || frameRgba[so+3] > 0) {
+                            canvas[doff]=frameRgba[so]; canvas[doff+1]=frameRgba[so+1];
+                            canvas[doff+2]=frameRgba[so+2]; canvas[doff+3]=frameRgba[so+3];
+                        }
+                    }
+                }
+            }
+            prevX = iter.x_offset; prevY = iter.y_offset;
+            prevW = fw; prevH = fh;
+            prevDispose = iter.dispose_method;
+            hasPrev = true;
+            int durMs = (iter.duration > 0) ? (int)iter.duration : 100;
+            WebPDemuxReleaseIterator(&iter);
+            // 快照当前画布状态作为帧
+            AnimFrameData fd;
+            fd.w = canvasW; fd.h = canvasH;
+            fd.delay = durMs / 1000.0;
+            fd.rgba = canvas;
+            outFrames.push_back(std::move(fd));
+        }
+        WebPDemuxDelete(demux);
+        return !outFrames.empty();
+    }
+
+    // --- ANI: 使用 cursor_format ---
+    if (ext == ".ani") {
+        auto fdata = readFileBytes(path);
+        if (fdata.empty()) return false;
+        std::vector<cursor::CursorFrame> cframes;
+        if (!cursor::decodeANI(fdata.data(), fdata.size(), cframes)) return false;
+        for (auto& cf : cframes) {
+            if (cf.images.empty()) continue;
+            const auto& img = cf.images[0];
+            AnimFrameData fd;
+            fd.w = img.width; fd.h = img.height;
+            fd.delay = cf.delay;
+            fd.rgba = img.rgba;
+            outFrames.push_back(std::move(fd));
+        }
+        return !outFrames.empty();
+    }
+
+    // --- ICO: 使用 WIC 枚举所有分辨率帧 ---
+#ifdef _WIN32
+    if (ext == ".ico") {
+        if (!ensureDecoderCOM()) return false;
+        IWICImagingFactory* factory = getDecoderWICFactory();
+        if (!factory) return false;
+        auto fdata = readFileBytes(path);
+        if (fdata.empty()) return false;
+        IWICStream* stream = nullptr;
+        HRESULT hr = factory->CreateStream(&stream);
+        if (FAILED(hr) || !stream) return false;
+        hr = stream->InitializeFromMemory(fdata.data(), (DWORD)fdata.size());
+        if (FAILED(hr)) { stream->Release(); return false; }
+        IWICBitmapDecoder* pDecoder = nullptr;
+        hr = factory->CreateDecoderFromStream(stream, nullptr,
+              WICDecodeMetadataCacheOnDemand, &pDecoder);
+        if (FAILED(hr) || !pDecoder) { stream->Release(); return false; }
+        UINT frameCount = 0;
+        pDecoder->GetFrameCount(&frameCount);
+        for (UINT i = 0; i < frameCount; i++) {
+            IWICBitmapFrameDecode* pFrame = nullptr;
+            if (FAILED(pDecoder->GetFrame(i, &pFrame)) || !pFrame) continue;
+            UINT w = 0, h = 0;
+            pFrame->GetSize(&w, &h);
+            if (w == 0 || h == 0) { pFrame->Release(); continue; }
+            IWICFormatConverter* pConv = nullptr;
+            if (SUCCEEDED(factory->CreateFormatConverter(&pConv)) && pConv) {
+                if (SUCCEEDED(pConv->Initialize(pFrame, GUID_WICPixelFormat32bppRGBA,
+                       WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+                    auto pixels = std::make_shared<std::vector<uint8_t>>((size_t)w * h * 4);
+                    if (SUCCEEDED(pConv->CopyPixels(nullptr, w * 4, (UINT)pixels->size(), pixels->data()))) {
+                        AnimFrameData fd;
+                        fd.w = (int)w; fd.h = (int)h;
+                        fd.delay = 0; // ICO 非动画
+                        fd.rgba = *pixels;
+                        outFrames.push_back(std::move(fd));
+                    }
+                }
+                pConv->Release();
+            }
+            pFrame->Release();
+        }
+        pDecoder->Release(); stream->Release();
+        return !outFrames.empty();
+    }
+#endif
+
+    return false;
+}

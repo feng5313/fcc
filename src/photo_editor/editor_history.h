@@ -10,10 +10,20 @@
 
 namespace editor {
 
-// 曲线快照 (序列化锚点, 不依赖OverlayState内部结构)
+// 曲线快照 (序列化锚点+物体属性, 不依赖OverlayState内部结构)
 struct CurveSnap {
     struct Anchor { float x, y; };
-    std::vector<std::vector<Anchor>> curves; // 每条曲线的锚点列表
+    struct CurveData {
+        std::vector<Anchor> anchors;
+        int objectKind = 0; // ObjectKind 枚举值
+        // CurvePhysicsParams
+        bool physActive = false;
+        float massMult = 1.0f;
+        float damping = 160.0f;
+        float stiffness = 0.66f;
+        float springK = 16.0f;
+    };
+    std::vector<CurveData> curves; // 每条曲线的完整数据
 };
 
 struct Snapshot {

@@ -256,6 +256,10 @@ struct OverlayState {
                             int numAnchors);
   void deleteCurrentCurves();
   void deleteCurve(int curveIdx);
+  // 删除指定曲线上的控制点(anchorIdx)，保留至少3个锚点
+  bool deleteControlPoint(int curveIdx, int anchorIdx);
+  // 复制指定曲线上的控制点(anchorIdx)，在其后方插入
+  bool duplicateControlPoint(int curveIdx, int anchorIdx);
   void toggleVisible() { visible = !visible; }
 
   // Undo/Redo

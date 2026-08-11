@@ -49,7 +49,7 @@ void selectMagicWandComposite(Selection& s, const std::vector<std::unique_ptr<La
 
 // 魔术棒 → 贝塞尔曲线: 从选区mask追踪轮廓, 根据曲率自适应提取锚点
 // 返回归一化坐标 [0,1]^2 的锚点列表 (多条闭合曲线), 每条曲线是 vector<pair<x,y>>
-std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Selection& sel, int canvasW, int canvasH);
+std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Selection& sel, int canvasW, int canvasH, float precision = 2.0f);
 void featherSelection(Selection& s, float radius);
 void invertSelection(Selection& s);
 

@@ -98,6 +98,8 @@ struct Layer {
     bool isTextMask = false;       // 文字mask图层(也是curve图层): isCurveLayer+isTextMask 标记来源为文字
     bool inverted = false;         // 反选(仅curve/文字mask图层): mask取反(255-mask)
     bool locked = false;           // 锁定(仅普通/mask图层): 不可合并/删除/橡皮穿透
+    float frameDelay = 0.0f;       // 动画帧延迟(秒), >0表示此图层来自动画帧
+    bool isAnimationFrame = false; // 动画帧图层: 标记来自动画文件, 禁止自动合并
     // curve图层自有锚点(0-1归一化坐标), 不依赖overlay系统
     struct CurvePt{float x,y;};
     // 每个子vector = 一条独立贝塞尔曲线的锚点
@@ -234,7 +236,7 @@ struct EditorContext {
     struct { uint8_t c1[4]={255,255,255,255}, c2[4]={0,0,0,255}; int type=0; } gradient;
     struct { std::string text; float fontSize=32.f; std::string fontFamily; bool asMask=false; } textParams;
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;
-    struct { float tolerance=32.f; bool contiguous=true; float feather=0.f; } magicWand;
+    struct { float tolerance=32.f; bool contiguous=true; float feather=0.f; float precision=2.0f; } magicWand;
     float selectionFeather = 0.f;
 
     // 调光调色/滤镜参数 (持久化)

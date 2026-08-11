@@ -92,6 +92,7 @@ void renderCurvePhysicsWindow();
 extern bool g_contextMenuTriggered;
 extern float g_contextMenuX, g_contextMenuY;
 extern int g_contextMenuCtrlPtCurve; // 右键菜单触发时控制点所属曲线索引(-1=不在控制点上)
+extern int g_contextMenuCtrlPtAnchor; // 右键菜单触发时控制点的锚点索引(-1=不在控制点上)
 
 // ---- 首次启动文件关联提示窗口 ----
 // 参照设置窗口的独立 ImGui 窗口（非 modal popup）
