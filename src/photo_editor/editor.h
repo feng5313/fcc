@@ -105,6 +105,8 @@ struct Layer {
     // 每个子vector = 一条独立贝塞尔曲线的锚点
     // 同一图层可包含多条曲线, mask为所有曲线的并集
     std::vector<std::vector<CurvePt>> curveAnchors;
+    // 每条曲线是否为矩形线框(与curveAnchors一一对应), mask生成时4角直线多边形
+    std::vector<bool> curveIsRect;
 
     Layer() = default;
     Layer(const std::string& n, int width, int height);
@@ -237,6 +239,10 @@ struct EditorContext {
     struct { std::string text; float fontSize=32.f; std::string fontFamily; bool asMask=false; } textParams;
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;
     struct { float tolerance=32.f; bool contiguous=true; float feather=0.f; float precision=2.0f; } magicWand;
+    // 线框(Curve)工具参数
+    struct { bool rectMode=false;      // 矩形线框开关: 开启则绘制矩形线框
+             float precision=2.0f;     // 曲线精度: 同魔术棒精度, 值越小→控制点越多(细节丰富), 值越大→控制点越少(更平滑)
+    } curve;
     float selectionFeather = 0.f;
 
     // 调光调色/滤镜参数 (持久化)

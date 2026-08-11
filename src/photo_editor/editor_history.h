@@ -16,6 +16,7 @@ struct CurveSnap {
     struct CurveData {
         std::vector<Anchor> anchors;
         int objectKind = 0; // ObjectKind 枚举值
+        bool isRect = false; // 矩形线框标志
         // CurvePhysicsParams
         bool physActive = false;
         float massMult = 1.0f;
@@ -41,6 +42,8 @@ struct Snapshot {
         bool locked=false; // 锁定状态(原图默认锁定, 解锁后视为普通图层)
         // curve图层锚点: 每个子vector = 一条独立曲线
         std::vector<std::vector<CurveSnap::Anchor>> curveAnchors;
+        // 每条曲线是否为矩形线框(与curveAnchors一一对应)
+        std::vector<bool> curveIsRect;
     };
     std::vector<LayerSnap> layers;
     int activeLayerIdx=0, canvasW=0, canvasH=0;

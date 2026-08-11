@@ -638,14 +638,16 @@ std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Select
             }
         }
         
-        // 限制最大锚点数(避免过于复杂)
-        if (simplified.size() > 64) {
+        // 限制最大锚点数(避免过于复杂) — 上限与精度联动: 精度越低(值越小)允许锚点越多
+        // 0.1→192, 0.5→128, 1.0→64, 3.0→32; 保证低精度时精确匹配轮廓细节
+        int maxAnchors = std::clamp((int)std::lround(64.0f / precision), 32, 192);
+        if (simplified.size() > maxAnchors) {
             // 用更大的epsilon重新简化
             simplified = rdpSimplify(contour, epsilon * 4);
-            if (simplified.size() > 64) {
+            if (simplified.size() > maxAnchors) {
                 // 强制均匀下采样
                 std::vector<std::pair<float,float>> downsampled;
-                int step = (int)simplified.size() / 32;
+                int step = (int)simplified.size() / std::max(maxAnchors / 2, 16);
                 if (step < 1) step = 1;
                 for (int i = 0; i < (int)simplified.size(); i += step) {
                     downsampled.push_back(simplified[i]);

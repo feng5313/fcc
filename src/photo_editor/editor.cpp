@@ -323,6 +323,7 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->frameDelay = frameDelay;
     c->isAnimationFrame = isAnimationFrame;
     c->curveAnchors = curveAnchors;
+    c->curveIsRect = curveIsRect;
     c->texDirty = true; c->maskTexDirty = hasEraseMask();
     c->dirtyRectValid = false;
     c->maskDirtyRectValid = false;
@@ -603,6 +604,7 @@ static void mergeCurveLayers(Layer* dst, const Layer* src){
     mergeMaskLayers(dst,src); // curve图层的mask也合并
     // 合并所有曲线锚点 (每条曲线作为独立子vector)
     for(const auto&curve:src->curveAnchors)dst->curveAnchors.push_back(curve);
+    for(bool r:src->curveIsRect)dst->curveIsRect.push_back(r);
 }
 
 void EditorContext::mergeAllExceptBase() {
@@ -834,6 +836,7 @@ void EditorContext::mergeDown(int idx) {
         // curve图层: 合并所有曲线锚点
         if(top->isCurveLayer){
             for(const auto&curve:top->curveAnchors)bot->curveAnchors.push_back(curve);
+            for(bool r:top->curveIsRect)bot->curveIsRect.push_back(r);
         }
     } else {
         // 普通图层合并: 像素blend
@@ -1171,12 +1174,19 @@ bool ensureEditorInitialized() {
                                             if (curvesAttr != std::string::npos) {
                                                 auto curvesEnd = layerTag.find('"', curvesAttr + 13);
                                                 std::string curvesStr = layerTag.substr(curvesAttr + 13, curvesEnd - curvesAttr - 13);
-                                                // 格式: x1,y1;x2,y2;...|x3,y3;x4,y4;...
+                                                // 格式: [R:]x1,y1;x2,y2;...|x3,y3;x4,y4;...
+                                                // 前缀 "R:" = 矩形线框
                                                 size_t cpos = 0;
                                                 while (cpos < curvesStr.size()) {
                                                     auto pipePos = curvesStr.find('|', cpos);
                                                     std::string oneCurve = (pipePos == std::string::npos) ?
                                                         curvesStr.substr(cpos) : curvesStr.substr(cpos, pipePos - cpos);
+                                                    // 检测矩形线框前缀
+                                                    bool isRectCurve = false;
+                                                    if (oneCurve.rfind("R:", 0) == 0) {
+                                                        isRectCurve = true;
+                                                        oneCurve = oneCurve.substr(2);
+                                                    }
                                                     std::vector<Layer::CurvePt> pts;
                                                     size_t ppos = 0;
                                                     while (ppos < oneCurve.size()) {
@@ -1192,7 +1202,10 @@ bool ensureEditorInitialized() {
                                                         if (semiPos == std::string::npos) break;
                                                         ppos = semiPos + 1;
                                                     }
-                                                    if (pts.size() >= 3) l->curveAnchors.push_back(std::move(pts));
+                                                    if (pts.size() >= 3) {
+                                                        l->curveAnchors.push_back(std::move(pts));
+                                                        l->curveIsRect.push_back(isRectCurve);
+                                                    }
                                                     if (pipePos == std::string::npos) break;
                                                     cpos = pipePos + 1;
                                                 }
@@ -1486,6 +1499,9 @@ static bool editorSaveOpenRaster(const std::string& path) {
         if (l->isCurveLayer && !l->curveAnchors.empty()) {
             stackXml += " fcc_curves=\"";
             for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
+                // 矩形线框曲线加 "R:" 前缀
+                bool isRect = (ci < l->curveIsRect.size()) ? l->curveIsRect[ci] : false;
+                if (isRect) stackXml += "R:";
                 for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
                     char cb[64];
                     snprintf(cb,sizeof(cb),"%s%.6f,%.6f", (ci>0||ai>0)?";":"", l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
@@ -1948,9 +1964,11 @@ void editorSaveToPathAsync(const std::string& path) {
         ls.offsetX = (int)l->offsetX; ls.offsetY = (int)l->offsetY;
         ls.w = l->w; ls.h = l->h;
         if (l->isCurveLayer && !l->curveAnchors.empty()) {
-            // 序列化曲线锚点
+            // 序列化曲线锚点 (矩形线框曲线加 "R:" 前缀)
             std::string cd;
             for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
+                bool isRect = (ci < l->curveIsRect.size()) ? l->curveIsRect[ci] : false;
+                if (isRect) cd += "R:";
                 for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
                     char cb[64];
                     snprintf(cb,sizeof(cb),"%s%.6f,%.6f", (ci>0||ai>0)?";":"", l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);

@@ -81,6 +81,7 @@ void I18n::initDefaults() {
     t["已添加圆形"] = "已添加圆形";
     t["已添加椭圆"] = "已添加椭圆";
     t["已添加曲线"] = "已添加曲线";
+    t["已添加矩形线框"] = "已添加矩形线框";
     t["恢复默认"] = "恢复默认";
     t["关于"] = "关于";
     t["软件简介"] = "软件简介";
@@ -196,6 +197,8 @@ void I18n::initDefaults() {
     t["直线"] = "Line";
     t["矩形"] = "Rect";
     t["文字"] = "Text";
+    t["输入文字"] = "Enter text";
+    t["预设"] = "Preset";
     t["撤销 (Ctrl+Z)"] = "Undo (Ctrl+Z)";
     t["完成"] = "Done";
     t["标注"] = "Annotate";
@@ -264,6 +267,12 @@ void I18n::initDefaults() {
     t["保存失败"] = "Save failed";
     t["已添加圆形"] = "Circle added";
     t["已添加曲线"] = "Curve added";
+    t["已添加矩形线框"] = "Rectangle frame added";
+    t["左键画线框"] = "LMB draw wireframe";
+    t["矩形线框"] = "Rectangle frame";
+    t["矩形线框 ( Ctrl )"] = "Rectangle frame ( Ctrl )";
+    t["曲线精度"] = "Curve precision";
+    t["开启后绘制矩形线框(4角直线边框)\n也可按住Ctrl键临时强制矩形线框"] = "Draw rectangle wireframe (4-corner straight edges)\nHold Ctrl to force rectangle mode temporarily";
     // 物理参数面板
     t["物理参数"] = "Physics Parameters";
     t["全图物理参数"] = "Global Physics";
@@ -1050,6 +1059,9 @@ void I18n::initDefaults() {
     ld.name = "日本語";
     auto &t = ld.translations;
     t["已保存"] = "保存しました";
+    t["输入文字"] = "テキストを入力";
+    t["预设"] = "プリセット";
+    t["字体"] = "フォント";
     t["已复制曲线"] = "曲線をコピー";
     t["已剪切曲线"] = "曲線を切り取り";
     t["已粘贴曲线"] = "曲線を貼り付け";
@@ -1074,6 +1086,12 @@ void I18n::initDefaults() {
     t["保存失败"] = "保存に失敗しました";
     t["已添加圆形"] = "円を追加しました";
     t["已添加曲线"] = "曲線を追加しました";
+    t["已添加矩形线框"] = "矩形ワイヤーフレームを追加しました";
+    t["左键画线框"] = "左ドラッグでワイヤーフレーム描画";
+    t["矩形线框"] = "矩形ワイヤーフレーム";
+    t["矩形线框 ( Ctrl )"] = "矩形ワイヤーフレーム ( Ctrl )";
+    t["曲线精度"] = "曲線精度";
+    t["开启后绘制矩形线框(4角直线边框)\n也可按住Ctrl键临时强制矩形线框"] = "矩形ワイヤーフレームを描画します(4角直線枠)\nCtrlキーで一時的に矩形モードを強制";
     // 物理参数面板
     t["物理参数"] = "物理パラメータ";
     t["全图物理参数"] = "全体物理パラメータ";
@@ -1838,6 +1856,9 @@ void I18n::initDefaults() {
     ld.name = "Français";
     auto &t = ld.translations;
     t["已保存"] = "Enregistré";
+    t["输入文字"] = "Saisir le texte";
+    t["预设"] = "Préréglage";
+    t["字体"] = "Police";
     t["已复制曲线"] = "Courbe copiée";
     t["已剪切曲线"] = "Courbe coupée";
     t["已粘贴曲线"] = "Courbe collée";
@@ -1862,6 +1883,12 @@ void I18n::initDefaults() {
     t["保存失败"] = "Échec de l'enregistrement";
     t["已添加圆形"] = "Cercle ajouté";
     t["已添加曲线"] = "Courbe ajoutée";
+    t["已添加矩形线框"] = "Cadre rectangulaire ajouté";
+    t["左键画线框"] = "Glisser-gauche dessine une bordure";
+    t["矩形线框"] = "Cadre rectangulaire";
+    t["矩形线框 ( Ctrl )"] = "Cadre rectangulaire ( Ctrl )";
+    t["曲线精度"] = "Précision de la courbe";
+    t["开启后绘制矩形线框(4角直线边框)\n也可按住Ctrl键临时强制矩形线框"] = "Dessiner un cadre rectangulaire (4 angles droits)\nMaintenir Ctrl pour forcer temporairement le mode rectangle";
     // Panneau de paramètres physiques
     t["物理参数"] = "Paramètres physiques";
     t["全图物理参数"] = "Paramètres physiques globaux";
@@ -2634,6 +2661,9 @@ void I18n::initDefaults() {
     ld.name = "Deutsch";
     auto &t = ld.translations;
     t["已保存"] = "Gespeichert";
+    t["输入文字"] = "Text eingeben";
+    t["预设"] = "Voreinstellung";
+    t["字体"] = "Schriftart";
     t["已复制曲线"] = "Kurve kopiert";
     t["已剪切曲线"] = "Kurve ausgeschnitten";
     t["已粘贴曲线"] = "Kurve eingefügt";
@@ -2658,6 +2688,12 @@ void I18n::initDefaults() {
     t["保存失败"] = "Speichern fehlgeschlagen";
     t["已添加圆形"] = "Kreis hinzugefügt";
     t["已添加曲线"] = "Kurve hinzugefügt";
+    t["已添加矩形线框"] = "Rechteckrahmen hinzugefügt";
+    t["左键画线框"] = "Links ziehen zum Rahmen zeichnen";
+    t["矩形线框"] = "Rechteckrahmen";
+    t["矩形线框 ( Ctrl )"] = "Rechteckrahmen ( Ctrl )";
+    t["曲线精度"] = "Kurvengenauigkeit";
+    t["开启后绘制矩形线框(4角直线边框)\n也可按住Ctrl键临时强制矩形线框"] = "Rechteckrahmen zeichnen (4-Eck-Geraden)\nStrg halten für temporären Rechteckmodus";
     // Physik-Parameter Panel
     t["物理参数"] = "Physikparameter";
     t["全图物理参数"] = "Globale Physikparameter";
@@ -3429,6 +3465,9 @@ void I18n::initDefaults() {
     ld.name = "Español";
     auto &t = ld.translations;
     t["已保存"] = "Guardado";
+    t["输入文字"] = "Ingresar texto";
+    t["预设"] = "Preajuste";
+    t["字体"] = "Fuente";
     t["已复制曲线"] = "Curva copiada";
     t["已剪切曲线"] = "Curva cortada";
     t["已粘贴曲线"] = "Curva pegada";
@@ -3453,6 +3492,12 @@ void I18n::initDefaults() {
     t["保存失败"] = "Error al guardar";
     t["已添加圆形"] = "Círculo añadido";
     t["已添加曲线"] = "Curva añadida";
+    t["已添加矩形线框"] = "Marco rectangular añadido";
+    t["左键画线框"] = "Arrastrar-izquierda dibuja marco";
+    t["矩形线框"] = "Marco rectangular";
+    t["矩形线框 ( Ctrl )"] = "Marco rectangular ( Ctrl )";
+    t["曲线精度"] = "Precisión de curva";
+    t["开启后绘制矩形线框(4角直线边框)\n也可按住Ctrl键临时强制矩形线框"] = "Dibujar marco rectangular (4 esquinas rectas)\nMantener Ctrl para forzar temporalmente modo rectángulo";
     // Panel de parámetros físicos
     t["物理参数"] = "Parámetros físicos";
     t["全图物理参数"] = "Parámetros físicos globales";

@@ -97,11 +97,13 @@ static void syncOverlayFromCurveLayers(){
     curves.clear();
     for(auto&lyr:ctx.layers){
         if(!lyr||!lyr->isCurveLayer||!lyr->visible)continue;
-        for(const auto&curvePts:lyr->curveAnchors){
+        for(size_t ci=0;ci<lyr->curveAnchors.size();ci++){
+            const auto&curvePts=lyr->curveAnchors[ci];
             if(curvePts.size()<3)continue;
             BezierCurve bc;
             bc.anchors.reserve(curvePts.size());
             for(const auto&pt:curvePts)bc.anchors.push_back({pt.x,pt.y});
+            bc.isRect=(ci<lyr->curveIsRect.size())?lyr->curveIsRect[ci]:false;
             curves.push_back(std::move(bc));
         }
     }
@@ -1965,11 +1967,6 @@ static void renderLeftPanel(){
                 {18,0.5f, 0.6f, 3},    // 粉笔: 中等颗粒
                 {35,0.85f,0.9f, 3},    // 油画: 粗颗粒高密度
             };
-            static const char* presetNames[12]={
-                _("铅笔"),_("硬笔"),_("钢笔"),_("马克笔"),
-                _("水彩"),_("大刷"),_("斜条"),_("扁刷"),
-                _("喷枪"),_("大喷"),_("粉笔"),_("油画"),
-            };
             // 可变预设(从持久化加载或使用默认)
             static Preset presets[12];
             static bool presetsLoaded=false;
@@ -2014,15 +2011,17 @@ static void renderLeftPanel(){
                 bool plclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Left);
                 bool prclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Right);
                 if(hov) s_hoveredPreset = i;
-                // 以实际笔迹作为图标: 用白色画笔渲染真实笔迹纹理
-                uint8_t iconColor[4]={255,255,255,255};
+                // 以实际笔迹作为图标: 用当前前景色渲染真实笔迹纹理
                 int iconSize=(int)btnSz;
                 renderBrushPreviewTexture(s_presetPreviewCache[i],
                     presets[i].sz, presets[i].hd, presets[i].op, 1.f,
-                    presets[i].sh, iconColor, iconSize, iconSize, false);
-                // 背景
-                dl->AddRectFilled(mn,mx,IM_COL32(50,50,58,255),4.f);
-                if(hov)dl->AddRectFilled(mn,mx,IM_COL32(70,70,80,255),4.f);
+                    presets[i].sh, ctx.brush.color, iconSize, iconSize, false);
+                // 背景: 自动使用当前背景色 (hover时向白加亮30%)
+                auto brighten=[](uint8_t c)->uint8_t{return (uint8_t)(c+(255-c)*0.3f);};
+                ImU32 presetBgCol=IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],255);
+                ImU32 presetBgHov=IM_COL32(brighten(ctx.gradient.c2[0]),brighten(ctx.gradient.c2[1]),brighten(ctx.gradient.c2[2]),255);
+                dl->AddRectFilled(mn,mx,presetBgCol,4.f);
+                if(hov)dl->AddRectFilled(mn,mx,presetBgHov,4.f);
                 // 用clip rect限制笔迹在按钮范围内
                 if(s_presetPreviewCache[i].tex != render::INVALID_TEX) {
                     ImTextureID tid=toImTex(s_presetPreviewCache[i].tex);
@@ -2037,14 +2036,12 @@ static void renderLeftPanel(){
                     ctx.brush.opacity=presets[i].op;
                     ctx.brush.shape=(BrushShape)presets[i].sh;
                 }
-                // 悬浮时显示预设名tooltip
-                if(hov) ImGui::SetTooltip("%s", presetNames[i]);
                 // 右键: 上下文菜单 (不透穿鼠标)
                 if(prclk){
                     ImGui::OpenPopup("##presetMenu");
                 }
                 if(ImGui::BeginPopup("##presetMenu")){
-                    ImGui::Text("%s",presetNames[i]);
+                    ImGui::Text("%s %d",_("预设"),i+1);
                     ImGui::Separator();
                     if(ImGui::MenuItem(_("复原"))){
                         presets[i]=defaultPresets[i];
@@ -2076,16 +2073,14 @@ static void renderLeftPanel(){
         ImGui::Separator();
         ImGui::Text("%s",_("笔迹"));
         {
-            static uint8_t s_previewBg[4]={40,40,48,255}; // 笔迹预览底色
-            static bool s_previewBgPickerOpen=false;
             float previewH=100.f;
             float previewW=ImGui::GetContentRegionAvail().x;
             ImVec2 pos=ImGui::GetCursorScreenPos();
             ImDrawList*dl=ImGui::GetWindowDrawList();
-            // 背景: 笔迹预览底色 (可点击弹出调色板)
-            ImU32 bgCol=IM_COL32(s_previewBg[0],s_previewBg[1],s_previewBg[2],s_previewBg[3]);
+            // 背景: 自动使用当前背景色
+            ImU32 bgCol=IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],ctx.gradient.c2[3]);
             dl->AddRectFilled(pos,{pos.x+previewW,pos.y+previewH},bgCol,3.f);
-            // 用真实渲染的笔迹纹理(仅显示当前画笔, 不受悬浮预设影响)
+            // 用真实渲染的笔迹纹理(仅显示当前画笔, 不受悬浮预设影响), 前景色自动使用当前前景色
             int texW=(int)previewW, texH=(int)previewH;
             renderBrushPreviewTexture(s_brushPreviewCache,
                 ctx.brush.size, ctx.brush.hardness, ctx.brush.opacity, 1.f,
@@ -2094,36 +2089,8 @@ static void renderLeftPanel(){
                 ImTextureID tid=toImTex(s_brushPreviewCache.tex);
                 if(tid) dl->AddImage(tid, pos, {pos.x+previewW, pos.y+previewH}, ImVec2(0,0), ImVec2(1,1));
             }
-            // 点击弹出调色板选底色
-            ImGui::SetCursorScreenPos(pos);
-            ImGui::InvisibleButton("##previewBgClick",ImVec2(previewW,previewH));
-            if(ImGui::IsItemHovered()&&ImGui::IsItemClicked()){
-                s_previewBgPickerOpen=!s_previewBgPickerOpen;
-            }
-            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("点击选择底色"));
-            // 调色板弹出
-            if(s_previewBgPickerOpen){
-                ImGui::SetNextWindowSize(ImVec2(280,340));
-                float ppx=pos.x, ppy=pos.y+previewH+4;
-                if(ppx+280>g_viewer.screenW)ppx=g_viewer.screenW-280-4;
-                if(ppy+340>g_viewer.screenH)ppy=pos.y-340-4;
-                ImGui::SetNextWindowPos(ImVec2(ppx,ppy));
-                if(ImGui::Begin(_("预览底色##previewBgPicker"),&s_previewBgPickerOpen,
-                    ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoResize)){
-                    ImVec4 bgc(s_previewBg[0]/255.f,s_previewBg[1]/255.f,s_previewBg[2]/255.f,s_previewBg[3]/255.f);
-                    ImGui::ColorPicker4("##previewBgCP",(float*)&bgc,ImGuiColorEditFlags_AlphaBar|ImGuiColorEditFlags_DisplayRGB);
-                    s_previewBg[0]=(uint8_t)(bgc.x*255);s_previewBg[1]=(uint8_t)(bgc.y*255);
-                    s_previewBg[2]=(uint8_t)(bgc.z*255);s_previewBg[3]=(uint8_t)(bgc.w*255);
-                }
-                ImGui::End();
-                // 点击外部关闭
-                if(ImGui::IsMouseReleased(ImGuiMouseButton_Left)&&!ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow)){
-                    // 检查是否点击在预览区域
-                    ImVec2 mp=ImGui::GetIO().MousePos;
-                    if(!(mp.x>=pos.x&&mp.x<=pos.x+previewW&&mp.y>=pos.y&&mp.y<=pos.y+previewH))
-                        s_previewBgPickerOpen=false;
-                }
-            }
+            // 占位推进布局光标, 避免与下方内容重叠
+            ImGui::Dummy(ImVec2(previewW, previewH));
         }
         break;}
     case Tool::Fill:
@@ -2137,40 +2104,42 @@ static void renderLeftPanel(){
         ImGui::Text("%s",_("起始色=前景色, 终止色=背景色"));
         break;
     case Tool::Text:
-        ImGui::Text("%s",_("文字"));ImGui::Separator();
-        {char buf[256];strncpy(buf,ctx.textParams.text.c_str(),255);buf[255]=0;if(ImGui::InputText("##ti",buf,256))ctx.textParams.text=buf;}
+        ImGui::Text("%s",_("文字"));
+        ImGui::SameLine(0,20); // 间隔20像素
+        ImGui::Checkbox(_("作为蒙版"),&ctx.textParams.asMask);
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("放置的文字作为蒙版图层\n功能同线框蒙版, 可反选\n同类蒙版自动合并"));
+        ImGui::Separator();
+        {char buf[256];strncpy(buf,ctx.textParams.text.c_str(),255);buf[255]=0;
+         float lblW=ImGui::CalcTextSize(_("输入文字")).x+ImGui::GetStyle().ItemSpacing.x;
+         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW);
+         if(ImGui::InputText("##ti",buf,256))ctx.textParams.text=buf;
+         ImGui::SameLine();
+         ImGui::TextUnformatted(_("输入文字"));}
         sliderRow("##fs",&ctx.textParams.fontSize,8,200,_("字号"));
         // 字体下拉框 (复用 g_fontFamilies + 搜索)
         {const char*curFont=ctx.textParams.fontFamily.empty()?_("默认"):ctx.textParams.fontFamily.c_str();
+         float lblW=ImGui::CalcTextSize(_("字体")).x+ImGui::GetStyle().ItemSpacing.x;
+         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW);
          if(ImGui::BeginCombo("##textfont",curFont)){
-             static char fontFilter[128]="";
-             ImGui::SetNextItemWidth(-1);
-             ImGui::InputTextWithHint("##textfontfilter",_("搜索字体..."),fontFilter,sizeof(fontFilter));
-             ImGui::Separator();
              if(ImGui::Selectable(_("默认"),ctx.textParams.fontFamily.empty()))
                  ctx.textParams.fontFamily.clear();
              if(ctx.textParams.fontFamily.empty())ImGui::SetItemDefaultFocus();
-             auto toLower=[](std::string s){for(auto&c:s)c=(char)tolower((unsigned char)c);return s;};
              for(int i=0;i<(int)g_fontFamilies.size();i++){
-                 if(fontFilter[0]){
-                     std::string nl=toLower(g_fontFamilies[i].name),fl=toLower(fontFilter);
-                     if(nl.find(fl)==std::string::npos)continue;
-                 }
                  bool isSel=(g_fontFamilies[i].name==ctx.textParams.fontFamily);
                  if(ImGui::Selectable(g_fontFamilies[i].name.c_str(),isSel))
                      ctx.textParams.fontFamily=g_fontFamilies[i].name;
                  if(isSel)ImGui::SetItemDefaultFocus();
              }
              ImGui::EndCombo();
-        }}
-        ImGui::Checkbox(_("作为蒙版"),&ctx.textParams.asMask);
-        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("放置的文字作为蒙版图层\n功能同线框蒙版, 可反选\n同类蒙版自动合并"));
+         }
+         ImGui::SameLine();
+         ImGui::TextUnformatted(_("字体"));}
         break;
     case Tool::SelectMagic:
         ImGui::Text("%s",_("魔术棒"));ImGui::Separator();
         sliderRow("##mt",&ctx.magicWand.tolerance,0,255,_("容差"));
         sliderRow("##mf",&ctx.magicWand.feather,0,50,_("羽化"));
-        sliderRow("##mp",&ctx.magicWand.precision,0.5f,20.0f,_("精度"));
+        sliderRow("##mp",&ctx.magicWand.precision,0.1f,3.0f,_("精度"));
         if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("控制轮廓曲率精度\n值越小→控制点越多(细节丰富)\n值越大→控制点越少(更平滑)"));
         break;
     case Tool::SelectRect:case Tool::SelectEllipse:case Tool::SelectLasso:
@@ -2273,10 +2242,16 @@ static void renderLeftPanel(){
             }
         }
         break;}
-    case Tool::Curve:
-        ImGui::Text("%s",_("线框"));ImGui::Separator();
-        ImGui::Text("%s",_("左键拖动绘制曲线"));
-        break;
+    case Tool::Curve:{
+        ImGui::Text("%s",_("线框"));
+        ImGui::SameLine(0,20); // 间隔20像素
+        ImGui::Checkbox(_("矩形线框 ( Ctrl )"),&ctx.curve.rectMode);
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("开启后绘制矩形线框(4角直线边框)\n也可按住Ctrl键临时强制矩形线框"));
+        ImGui::Separator();
+        ImGui::Text("%s",_("左键画线框"));
+        sliderRow("##cprec",&ctx.curve.precision,0.1f,3.0f,_("曲线精度"));
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("控制轮廓曲率精度\n值越小→控制点越多(细节丰富)\n值越大→控制点越少(更平滑)"));
+        break;}
     default:ImGui::Text("%s",_("无属性"));break;
     }
     ImGui::Separator();
@@ -3068,11 +3043,13 @@ static void handleCanvasInteraction(){
                 nL->initEraseMask();
                 // 保存锚点到图层: 单条曲线
                 nL->curveAnchors.clear();
+                nL->curveIsRect.clear();
                 std::vector<Layer::CurvePt> singleCurve;
                 for(const auto&a:curves[ci].anchors){
                     singleCurve.push_back({a.x,a.y});
                 }
                 nL->curveAnchors.push_back(std::move(singleCurve));
+                nL->curveIsRect.push_back(curves[ci].isRect); // 矩形线框标志
             }
             ctx.activeLayerIdx=savedIdx;
             // 曲线创建后: 自动合并只合并同类curve图层(无CPU像素合成开销)
@@ -3104,6 +3081,8 @@ static void handleCanvasInteraction(){
                         if(wasVisible)toRemove--;
                     } else {
                         ctx.layers[ri]->curveAnchors.pop_back();
+                        if(!ctx.layers[ri]->curveIsRect.empty())
+                            ctx.layers[ri]->curveIsRect.pop_back();
                         if(ctx.layers[ri]->visible)toRemove--;
                     }
                 }
@@ -3119,6 +3098,7 @@ static void handleCanvasInteraction(){
                 if(cl->visible)visCurveTotal+=(int)cl->curveAnchors.size();
             }
             s_curveMaskDirty=true; // 曲线删除 → mask需要重建
+            pushHistorySnapshot(); // 记录删除后的状态到统一历史
         }
 
         // 每帧: 同步overlay曲线→curve图层锚点(检测用户拖拽编辑)
@@ -3146,6 +3126,13 @@ static void handleCanvasInteraction(){
                         for(const auto&a:overlayCurve.anchors)layerCurve.push_back({a.x,a.y});
                         s_curveMaskDirty=true; // 锚点变化 → mask需要重建
                     }
+                    // 同步矩形线框标志(undo/redo后或曲线类型变化)
+                    bool layerIsRect=(ci<(int)cl->curveIsRect.size())?cl->curveIsRect[ci]:false;
+                    if(layerIsRect!=overlayCurve.isRect){
+                        if(ci<(int)cl->curveIsRect.size())cl->curveIsRect[ci]=overlayCurve.isRect;
+                        else cl->curveIsRect.push_back(overlayCurve.isRect);
+                        s_curveMaskDirty=true;
+                    }
                 }
             }
         }
@@ -3165,13 +3152,15 @@ static void handleCanvasInteraction(){
                 // 先清零mask
                 std::fill(cl->eraseMask.begin(),cl->eraseMask.end(),0);
                 // 对每条曲线生成mask并取并集
-                for(const auto&curvePts:cl->curveAnchors){
+                for(size_t ci=0;ci<cl->curveAnchors.size();ci++){
+                    const auto&curvePts=cl->curveAnchors[ci];
                     if(curvePts.size()<3)continue;
-                    // 构建ImVec2锚点用于sampleClosedCurve
+                    bool isRect=(ci<cl->curveIsRect.size())?cl->curveIsRect[ci]:false;
+                    // 构建ImVec2锚点用于sampleClosedCurve (矩形线框→4角直线多边形)
                     std::vector<ImVec2> anchors;
                     anchors.reserve(curvePts.size());
                     for(const auto&pt:curvePts)anchors.push_back({pt.x,pt.y});
-                    std::vector<ImVec2> sampled=sampleClosedCurve(anchors,8);
+                    std::vector<ImVec2> sampled=sampleClosedCurve(anchors,8,isRect);
                     std::vector<float> flat;
                     flat.reserve(sampled.size()*2);
                     for(const auto&pt:sampled){
@@ -3837,7 +3826,16 @@ static void handleKeys(){
                 g_viewer.needsUpdate=true;
             }
         }
-        if(ImGui::IsKeyPressed(ImGuiKey_A))ctx.selection.selectAll(ctx.canvasW,ctx.canvasH);
+        if(ImGui::IsKeyPressed(ImGuiKey_A)){
+            // Ctrl+A: 生成全图矩形线框 (覆盖整个图像的4角矩形curve)
+            auto&curves=g_overlay.currentCurves();
+            curves.push_back(makeRectCurve({{0,0},{1,0},{1,1},{0,1}}));
+            g_overlay.save(g_overlay.currentImage);
+            g_overlay.resetInteraction();
+            ctx.selection.selectAll(ctx.canvasW,ctx.canvasH);
+            g_viewer.needsUpdate=true;
+            // overlay→layer同步由per-frame sync自动处理(创建curve图层+pushHistorySnapshot)
+        }
         // Del键删除选区像素现由keybind系统统一处理(editor_delete_sel)
         // Ctrl+D: 悬停在控制点上时删除控制点，否则清除选区(editor_deselect)
         if(ImGui::IsKeyPressed(ImGuiKey_D)){
@@ -4261,21 +4259,21 @@ void renderEditorPanels(){
     if(s_hoveredPreset >= 0){
         static BrushPreviewCache s_hoverPreviewCache;
         float pvW=200.f, pvH=80.f;
-        // 渲染悬浮预设的笔迹到纹理
-        uint8_t iconColor[4]={255,255,255,255};
+        // 渲染悬浮预设的笔迹到纹理 (前景色自动使用当前前景色)
         renderBrushPreviewTexture(s_hoverPreviewCache,
             s_hoverPresetParams.sz, s_hoverPresetParams.hd,
             s_hoverPresetParams.op, 1.f,
-            s_hoverPresetParams.sh, iconColor, (int)pvW, (int)pvH, true);
-        // 跟随鼠标定位
+            s_hoverPresetParams.sh, ctx.brush.color, (int)pvW, (int)pvH, true);
+        // 跟随鼠标定位: 显示在鼠标上方
         ImVec2 mp=ImGui::GetIO().MousePos;
-        float px=mp.x+16.f, py=mp.y+16.f;
+        float px=mp.x+16.f, py=mp.y-pvH-16.f;
         if(px+pvW>g_viewer.screenW)px=mp.x-pvW-8.f;
-        if(py+pvH>g_viewer.screenH)py=g_viewer.screenH-pvH-8.f;
+        if(py<0)py=mp.y+16.f;
         // 用ForegroundDrawList绘制, 绕过窗口系统, 保证最上层显示
         ImDrawList*fg=ImGui::GetForegroundDrawList();
         ImVec2 pmin(px,py), pmax(px+pvW,py+pvH);
-        fg->AddRectFilled(pmin,pmax,IM_COL32(40,40,48,255),3.f);
+        // 背景: 自动使用当前背景色
+        fg->AddRectFilled(pmin,pmax,IM_COL32(ctx.gradient.c2[0],ctx.gradient.c2[1],ctx.gradient.c2[2],255),3.f);
         if(s_hoverPreviewCache.tex != render::INVALID_TEX) {
             ImTextureID tid=toImTex(s_hoverPreviewCache.tex);
             if(tid) fg->AddImage(tid, pmin, pmax, ImVec2(0,0),ImVec2(1,1));

@@ -41,6 +41,8 @@ inline const char* curveObjectKindName(ObjectKind k) { return objectKindKey(k); 
 struct BezierCurve {
   // 锚点：归一化图像坐标 [0,1]²
   std::vector<ImVec2> anchors;
+  // 矩形线框: anchors为4个角点, 渲染/采样时直接作为多边形顶点(不过Catmull-Rom平滑)
+  bool isRect = false;
   // 线框独立物理参数
   CurvePhysicsParams physics;
   // 局部物体属性（全局 ObjectKind，默认布料）
@@ -55,6 +57,14 @@ inline BezierCurve makeBezierCurve(std::vector<ImVec2> anchors) {
   BezierCurve c;
   c.anchors = std::move(anchors);
   c.objectKind = kDefaultObjectKind;
+  return c;
+}
+
+/// 新建矩形线框: 4角锚点(归一化坐标), isRect=true
+/// 矩形线框渲染/采样时4角直接作为多边形顶点(直线边), 不过Catmull-Rom平滑
+inline BezierCurve makeRectCurve(std::vector<ImVec2> rectAnchors) {
+  BezierCurve c = makeBezierCurve(std::move(rectAnchors));
+  c.isRect = true;
   return c;
 }
 
@@ -210,6 +220,8 @@ struct OverlayState {
   // 绘制状态（右键拖拽手绘）
   bool isDrawing = false;
   std::vector<ImVec2> drawPoints; // 拖拽期间的屏幕坐标
+  ImVec2 drawStartPoint;          // 绘制起始点(屏幕坐标)
+  bool drawRectMode = false;      // 矩形线框绘制模式(实时显示矩形)
 
   // 控制点拖拽状态（左键拖拽锚点）
   bool isDraggingPoint = false;
@@ -290,6 +302,7 @@ struct OverlayState {
   void resetInteraction() {
     isDrawing = false;
     drawPoints.clear();
+    drawRectMode = false;
     isDraggingPoint = false;
     isDraggingCurve = false;
     dragCurveIdx = -1;
@@ -371,7 +384,7 @@ ImVec2 catmullRom(const ImVec2 &p0, const ImVec2 &p1, const ImVec2 &p2,
                   const ImVec2 &p3, float t);
 
 std::vector<ImVec2> sampleClosedCurve(const std::vector<ImVec2> &anchors,
-                                      int segmentsPerArc);
+                                      int segmentsPerArc, bool isRect = false);
 
 // ============================================================================
 // 渲染

@@ -56,6 +56,9 @@ size_t curveSignature(const std::vector<BezierCurve>& curves, Slot slot) {
         const auto& a = curves[ci].anchors;
         h ^= a.size() + 0x9e3779b9;
         h = h * 1315423911u + (size_t)curves[ci].objectKind * 0x85ebca6bu;
+        // 矩形线框标志影响签名 (矩形vs曲线采样结果不同)
+        if (curves[ci].isRect)
+            h = h * 1315423911u + 0x5f3759dfu;
         for (const auto& p : a) {
             uint32_t ux, uy;
             memcpy(&ux, &p.x, 4);
@@ -144,7 +147,7 @@ void rasterizeSlot(SlotState& s, const std::vector<BezierCurve>& curves, Slot sl
     for (size_t ci = 0; ci < curves.size(); ci++) {
         if (!kindMatchesSlot(curves[ci].objectKind, slot)) continue;
         if (curves[ci].anchors.size() < 3) continue;
-        auto dense = sampleClosedCurve(curves[ci].anchors, 8);
+        auto dense = sampleClosedCurve(curves[ci].anchors, 8, curves[ci].isRect);
         if (dense.size() < 3) continue;
         PolyBB p;
         p.minU = p.maxU = dense[0].x;

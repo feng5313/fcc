@@ -467,6 +467,9 @@ bool OverlayState::deleteControlPoint(int curveIdx, int anchorIdx) {
   auto &anchors = curves[curveIdx].anchors;
   if (anchorIdx < 0 || anchorIdx >= (int)anchors.size())
     return false;
+  // 矩形线框: 4角固定, 不可删除控制点 (删除会破坏矩形形状)
+  if (curves[curveIdx].isRect)
+    return false;
   // 闭合曲线至少保留3个锚点
   if (anchors.size() <= 3) {
     // 锚点不足以构成闭合曲线 → 直接删除整条曲线
@@ -485,6 +488,9 @@ bool OverlayState::duplicateControlPoint(int curveIdx, int anchorIdx) {
     return false;
   auto &anchors = curves[curveIdx].anchors;
   if (anchorIdx < 0 || anchorIdx >= (int)anchors.size())
+    return false;
+  // 矩形线框: 4角固定, 不可复制控制点 (复制会破坏矩形形状)
+  if (curves[curveIdx].isRect)
     return false;
   pushUndo();
   // 复制锚点并插入到其后方（与原点稍有偏移，方便用户拖动区分）
@@ -579,6 +585,7 @@ bool OverlayState::pasteCurves(const ImVec2 &mouseNorm) {
     nc.anchors.reserve(c.anchors.size());
     for (const auto &a : c.anchors)
       nc.anchors.push_back(ImVec2(a.x + offset.x, a.y + offset.y));
+    nc.isRect = c.isRect; // 复制矩形线框标志
     nc.physics = c.physics; // 复制线框独立物理参数
     nc.objectKind = c.objectKind;
     currentCurves().push_back(std::move(nc));
@@ -783,6 +790,9 @@ static json curvesToJsonObj(const std::vector<BezierCurve> &curves) {
     for (const auto &a : c.anchors)
       anchors.push_back({round6(a.x), round6(a.y)});
     json cobj = {{"anchors", anchors}};
+    // 矩形线框标志
+    if (c.isRect)
+      cobj["isRect"] = true;
     // 局部物体属性 (默认布料不写也可, 非默认才写以保持旧档简洁 — 统一写出便于编辑)
     cobj["objectKind"] = (int)c.objectKind;
     // 线框独立物理参数
@@ -814,6 +824,8 @@ static std::vector<BezierCurve> curvesFromJsonObj(const json &j) {
               ImVec2(pt[0].get<float>(), pt[1].get<float>()));
       }
     }
+    // 矩形线框标志
+    curve.isRect = cj.value("isRect", false);
     // 局部物体属性
     {
       int k = cj.value("objectKind", (int)kDefaultObjectKind);
@@ -2415,7 +2427,11 @@ ImVec2 catmullRom(const ImVec2 &p0, const ImVec2 &p1, const ImVec2 &p2,
 }
 
 std::vector<ImVec2> sampleClosedCurve(const std::vector<ImVec2> &anchors,
-                                      int segmentsPerArc) {
+                                      int segmentsPerArc, bool isRect) {
+  // 矩形线框: 4角锚点直接作为多边形顶点(直线边), 不过Catmull-Rom平滑
+  if (isRect && anchors.size() >= 4)
+    return anchors;
+
   std::vector<ImVec2> points;
   int n = (int)anchors.size();
   if (n < 3 || segmentsPerArc < 1)
@@ -2436,8 +2452,16 @@ std::vector<ImVec2> sampleClosedCurve(const std::vector<ImVec2> &anchors,
 }
 
 static void sampleClosedCurveInto(const std::vector<ImVec2> &anchors,
-                                  int segmentsPerArc, std::vector<ImVec2> &out) {
+                                  int segmentsPerArc, std::vector<ImVec2> &out,
+                                  bool isRect = false) {
   out.clear();
+  // 矩形线框: 4角锚点直接作为多边形顶点(直线边), 不过Catmull-Rom平滑
+  if (isRect && anchors.size() >= 4) {
+    out.reserve(anchors.size());
+    for (const auto &a : anchors)
+      out.push_back(a);
+    return;
+  }
   int n = (int)anchors.size();
   if (n < 3 || segmentsPerArc < 1)
     return;
@@ -2482,7 +2506,8 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     ImU32 curveColor = objectKindColor(curve.objectKind);
     ImU32 handleBorderColor = curveColor;
 
-    sampleClosedCurveInto(curve.anchors, segmentsPerArc, s_samples);
+    sampleClosedCurveInto(curve.anchors, segmentsPerArc, s_samples,
+                          curve.isRect);
     for (auto &p : s_samples)
       p = normalizedToScreen(p, centerX, centerY, dispW, dispH, rotationDeg);
 
@@ -2506,11 +2531,21 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
 
   if (g_overlay.isDrawing && g_overlay.drawPoints.size() > 1) {
     ImU32 drawColor = objectKindColor(kDefaultObjectKind, 180);
-    dl->AddPolyline(g_overlay.drawPoints.data(),
-                    (int)g_overlay.drawPoints.size(), drawColor, 2.0f, 0);
-    if (g_overlay.drawPoints.size() > 2) {
-      dl->AddLine(g_overlay.drawPoints.back(), g_overlay.drawPoints[0],
-                  objectKindColor(kDefaultObjectKind, 80), 1.0f);
+    if (g_overlay.drawRectMode) {
+      // 矩形线框绘制: 实时显示从起点到当前鼠标位置的矩形
+      ImVec2 &p0 = g_overlay.drawStartPoint;
+      ImVec2 &p1 = g_overlay.drawPoints.back();
+      dl->AddRect(p0, p1, drawColor, 0, 0, 2.0f);
+      // 半透明填充提示
+      dl->AddRectFilled(p0, p1, objectKindColor(kDefaultObjectKind, 30), 0);
+    } else {
+      // 曲线绘制: 显示鼠标轨迹
+      dl->AddPolyline(g_overlay.drawPoints.data(),
+                      (int)g_overlay.drawPoints.size(), drawColor, 2.0f, 0);
+      if (g_overlay.drawPoints.size() > 2) {
+        dl->AddLine(g_overlay.drawPoints.back(), g_overlay.drawPoints[0],
+                    objectKindColor(kDefaultObjectKind, 80), 1.0f);
+      }
     }
   }
 }

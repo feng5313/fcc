@@ -566,16 +566,14 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     break;
   }
   case GLFW_KEY_D:
+    // D键: 仅删除悬停的单条曲线, 不再删除全部线框(全部删除由右键菜单操作)
     if (g_overlay.hoverCurveIdx >= 0) {
       g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
       g_overlay.hoverCurveIdx = -1;
       g_overlay.hoverAnchorIdx = -1;
       v.showToast(_("曲线已删除"));
-    } else {
-      g_overlay.deleteCurrentCurves();
-      v.showToast(_("所有曲线已删除"));
+      v.needsUpdate = true;
     }
-    v.needsUpdate = true;
     break;
   case GLFW_KEY_SPACE:
     if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
@@ -1281,17 +1279,14 @@ static void processKeyboard(double curTime) {
       } else if (action == "toggle_fullscreen") {
         toggleFullscreen(v);
       } else if (action == "delete_curve") {
-        // 编辑器模式下也允许D键删除曲线(编辑器Ctrl+D是不同操作)
+        // D键: 仅删除悬停的单条曲线, 不再删除全部线框(全部删除由右键菜单操作)
         if (g_overlay.hoverCurveIdx >= 0) {
           g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
           g_overlay.hoverCurveIdx = -1;
           g_overlay.hoverAnchorIdx = -1;
           v.showToast(_("曲线已删除"));
-        } else {
-          g_overlay.deleteCurrentCurves();
-          v.showToast(_("所有曲线已删除"));
+          v.needsUpdate = true;
         }
-        v.needsUpdate = true;
       } else if (action == "edit_curve_physics") {
         // 鼠标在控制点上时开关局部物体参数窗口；已打开时再按可关闭
         if (isCurvePhysicsOpen() &&
@@ -1308,10 +1303,8 @@ static void processKeyboard(double curTime) {
         else if (g_overlay.visible)
           openPhysicsParams();
       } else if (action == "delete_all_curves") {
-        // 编辑器模式下也允许Shift+D删除所有曲线
-        g_overlay.deleteCurrentCurves();
-        v.showToast(_("所有曲线已删除"));
-        v.needsUpdate = true;
+        // 删除全部线框已移至右键菜单, 禁止按键触发
+        continue;
       } else if (action == "delete_ctrl_point") {
         // Ctrl+D: 删除悬停的控制点(锚点)
         // 编辑器模式下由handleKeys统一处理(editor_deselect)
@@ -1835,11 +1828,47 @@ static void processKeyboard(double curTime) {
   }
 }
 
+// ── 曲线绘制采样: LMB/RMB共用 ──
+// 矩形模式只保留起点+当前点; 曲线模式做≥2px最小距离过滤
+static void sampleDrawPoint(float mx, float my) {
+  if (!g_overlay.isDrawing) return;
+  ImVec2 newPt(mx, my);
+  if (g_overlay.drawRectMode) {
+    if (g_overlay.drawPoints.size() > 1)
+      g_overlay.drawPoints.pop_back();
+    g_overlay.drawPoints.push_back(newPt);
+  } else {
+    const auto &last = g_overlay.drawPoints.back();
+    float dx = newPt.x - last.x, dy = newPt.y - last.y;
+    if (dx * dx + dy * dy >= 4.0f) // ≥2px
+      g_overlay.drawPoints.push_back(newPt);
+  }
+}
+
+// ── 曲线绘制启动: LMB/RMB共用 ──
+static void startDrawing(float mx, float my) {
+  bool rectMode = false;
+  if (editor::isEditorActive() &&
+      editor::editorCtx().currentTool == editor::Tool::Curve &&
+      editor::editorCtx().curve.rectMode)
+    rectMode = true;
+  if ((getCurrentMods() & BIND_MOD_CTRL) != 0)
+    rectMode = true;
+  g_overlay.isDrawing = true;
+  g_overlay.drawPoints.clear();
+  g_overlay.drawPoints.push_back(ImVec2(mx, my));
+  g_overlay.drawStartPoint = ImVec2(mx, my);
+  g_overlay.drawRectMode = rectMode;
+}
+
+
 // ── 曲线绘制完成: RMB和LMB(编辑器Curve工具)共用 ──
-// 将overlay.drawPoints转为贝塞尔曲线/圆形/椭圆, 含弧线判断+最小直径过滤
+// 将overlay.drawPoints转为贝塞尔曲线/圆形/椭圆/矩形, 含弧线判断+最小直径过滤
 static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
   if (!g_overlay.isDrawing) return;
-  if (g_overlay.drawPoints.size() >= 5) {
+  // 矩形模式: 只需起点+终点2个点; 曲线模式: 至少5个采样点
+  int minPoints = g_overlay.drawRectMode ? 2 : 5;
+  if ((int)g_overlay.drawPoints.size() >= minPoints) {
     float dispW = v.baseW * v.scale;
     float dispH = v.baseH * v.scale;
     float cx = v.screenW * 0.5f + v.offsetX;
@@ -1847,11 +1876,50 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
 
     float maxDim = computeScreenBBoxMaxDim(g_overlay.drawPoints);
     if (maxDim >= g_config.sbRmbDrawMinDiameter) {
+      if (g_overlay.drawRectMode) {
+        // 矩形线框: 用起点+当前点作为对角线, 生成4角矩形
+        ImVec2 p0 = g_overlay.drawStartPoint;
+        ImVec2 p1 = g_overlay.drawPoints.back();
+        float minX = std::min(p0.x, p1.x), maxX = std::max(p0.x, p1.x);
+        float minY = std::min(p0.y, p1.y), maxY = std::max(p0.y, p1.y);
+        std::vector<ImVec2> rectAnchors;
+        rectAnchors.reserve(4);
+        rectAnchors.push_back(screenToNormalized(ImVec2(minX, minY), cx, cy,
+                                                 dispW, dispH, (float)v.rotation));
+        rectAnchors.push_back(screenToNormalized(ImVec2(maxX, minY), cx, cy,
+                                                 dispW, dispH, (float)v.rotation));
+        rectAnchors.push_back(screenToNormalized(ImVec2(maxX, maxY), cx, cy,
+                                                 dispW, dispH, (float)v.rotation));
+        rectAnchors.push_back(screenToNormalized(ImVec2(minX, maxY), cx, cy,
+                                                 dispW, dispH, (float)v.rotation));
+        g_overlay.currentCurves().push_back(makeRectCurve(std::move(rectAnchors)));
+        g_overlay.save(g_overlay.currentImage);
+        v.showToast(_("已添加矩形线框"));
+      } else {
       std::vector<ImVec2> normPoints;
       normPoints.reserve(g_overlay.drawPoints.size());
       for (const auto& sp : g_overlay.drawPoints) {
         normPoints.push_back(
             screenToNormalized(sp, cx, cy, dispW, dispH, (float)v.rotation));
+      }
+
+      // 曲线精度: 编辑器Curve工具的曲线精度滑动条控制控制点数量
+      // 精度值越小→控制点越多, 值越大→控制点越少
+      // 映射: numAnchors = 16 / precision, 范围 [4, 24]
+      int numAnchors = g_config.bezierControlPoints;
+      if (editor::isEditorActive()) {
+        float prec = editor::editorCtx().curve.precision;
+        numAnchors = (int)std::lround(16.0f / prec);
+        numAnchors = std::clamp(numAnchors, 4, 24);
+      }
+      // 自由手绘曲线: 低精度时必须精确匹配实际画线轨迹
+      // 锚点上限放宽到轨迹点数(仍设192安全上限避免极端复杂)
+      int freehandAnchors = numAnchors;
+      if (editor::isEditorActive()) {
+        float prec = editor::editorCtx().curve.precision;
+        freehandAnchors = (int)std::lround(16.0f / prec);
+        int cap = std::max(24, (int)normPoints.size());
+        freehandAnchors = std::clamp(freehandAnchors, 4, std::min(cap, 192));
       }
 
       float sweepAngle = computeTotalSweepAngleDeg(g_overlay.drawPoints);
@@ -1863,7 +1931,7 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
         if (cs.ratio > g_config.sbRmbDrawArcSagittaRatio) {
           auto circle = circleAnchorsFromChord(
               cs.chordStart, cs.chordEnd,
-              g_config.bezierControlPoints, dispW, dispH);
+              numAnchors, dispW, dispH);
           if (circle.size() >= 3) {
             std::vector<ImVec2> normAnchors;
             normAnchors.reserve(circle.size());
@@ -1878,7 +1946,7 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
         } else {
           auto ellipse = ellipseAnchorsFromArc(
               g_overlay.drawPoints, normPoints,
-              g_config.bezierControlPoints, dispW, dispH);
+              numAnchors, dispW, dispH);
           if (ellipse.size() >= 3) {
             std::vector<ImVec2> normAnchors;
             normAnchors.reserve(ellipse.size());
@@ -1892,9 +1960,9 @@ static void finalizeOverlayDrawing(ViewerState& v, double drawDuration) {
           }
         }
       } else {
-        if (g_overlay.addCurveFromFreehand(normPoints,
-                                           g_config.bezierControlPoints))
+        if (g_overlay.addCurveFromFreehand(normPoints, freehandAnchors))
           v.showToast(_("已添加曲线"));
+      }
       }
     }
   }
@@ -2356,10 +2424,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     // 线框可见时同时可以绘制曲线 (但右键在控制点上时不绘制)
     if (g_overlay.visible && v.dimsLoaded && !s_rmbOnControlPoint &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-      g_overlay.isDrawing = true;
-      g_overlay.drawPoints.clear();
-      g_overlay.drawPoints.push_back(
-          ImVec2((float)cursorPos.x, (float)cursorPos.y));
+      startDrawing((float)cursorPos.x, (float)cursorPos.y);
       v.needsUpdate = true;
     }
   } else if (rmbDown && s_rmbWasDown) {
@@ -2429,10 +2494,9 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         }
       }
     }
-    // 绘制曲线(拖拽时不绘制)
+    // 绘制曲线采样(拖拽时不绘制)
     if (g_overlay.isDrawing && !s_rmbDraggingParticle) {
-      g_overlay.drawPoints.push_back(
-          ImVec2((float)cursorPos.x, (float)cursorPos.y));
+      sampleDrawPoint((float)cursorPos.x, (float)cursorPos.y);
       v.needsUpdate = true;
     }
   } else if (!rmbDown && s_rmbWasDown) {
@@ -2693,14 +2757,12 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       v.dragOffX = v.offsetX;
       v.dragOffY = v.offsetY;
     }
-    // 编辑器模式 + Curve工具: 左键启动曲线绘制 (复用RMB绘制机制)
+    // 编辑器模式 + Curve工具: 左键启动曲线绘制
     if (!startedAnchorDrag && editor::isEditorActive() &&
         editor::editorCtx().currentTool == editor::Tool::Curve &&
         g_overlay.visible && v.dimsLoaded &&
         v.isPointOnImage((float)cursorPos.x, (float)cursorPos.y)) {
-      g_overlay.isDrawing = true;
-      g_overlay.drawPoints.clear();
-      g_overlay.drawPoints.push_back(ImVec2((float)cursorPos.x, (float)cursorPos.y));
+      startDrawing((float)cursorPos.x, (float)cursorPos.y);
       v.needsUpdate = true;
     }
   }
@@ -2745,19 +2807,35 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         }
         g_overlay.dragCurveLastNorm = npos;
       } else {
-        if (s_dragAnchorIdx < (int)curves[s_dragCurveIdx].anchors.size())
-          curves[s_dragCurveIdx].anchors[s_dragAnchorIdx] = npos;
+        if (s_dragAnchorIdx < (int)curves[s_dragCurveIdx].anchors.size()) {
+          // 矩形线框: 拖拽角点时保持矩形形状(对角点固定, 相邻角点同步)
+          if (curves[s_dragCurveIdx].isRect &&
+              curves[s_dragCurveIdx].anchors.size() >= 4) {
+            auto &anchors = curves[s_dragCurveIdx].anchors;
+            int di = s_dragAnchorIdx;
+            anchors[di] = npos;
+            int opp = (di + 2) % 4;
+            ImVec2 &o = anchors[opp];
+            ImVec2 &cur = anchors[di];
+            if (di == 0) { anchors[1].x = cur.x; anchors[1].y = o.y; anchors[3].x = o.x; anchors[3].y = cur.y; anchors[2] = o; }
+            else if (di == 1) { anchors[0].x = cur.x; anchors[0].y = o.y; anchors[2].x = o.x; anchors[2].y = cur.y; anchors[3] = o; }
+            else if (di == 2) { anchors[3].x = cur.x; anchors[3].y = o.y; anchors[1].x = o.x; anchors[1].y = cur.y; anchors[0] = o; }
+            else if (di == 3) { anchors[2].x = cur.x; anchors[2].y = o.y; anchors[0].x = o.x; anchors[0].y = cur.y; anchors[1] = o; }
+          } else {
+            curves[s_dragCurveIdx].anchors[s_dragAnchorIdx] = npos;
+          }
+        }
       }
     }
     v.needsUpdate = true;
   }
 
-  // LMB 曲线绘制采样 (编辑器模式 + Curve工具, 复用RMB绘制机制)
+  // LMB 曲线绘制采样 (编辑器模式 + Curve工具)
   // 注意: 严格检查currentTool==Curve, 防止右键功能切换工具后(临时覆盖currentTool)
   // 左键按住期间误把普通工具操作当成曲线绘制采样
   if (lmbDown && v.lmbWasDown && g_overlay.isDrawing && editor::isEditorActive() &&
       editor::editorCtx().currentTool == editor::Tool::Curve) {
-    g_overlay.drawPoints.push_back(ImVec2((float)v.lastMouseX, (float)v.lastMouseY));
+    sampleDrawPoint((float)v.lastMouseX, (float)v.lastMouseY);
     v.needsUpdate = true;
   }
 

@@ -1981,7 +1981,7 @@ static SoftBodyCurve makeSoftBodyCurveFromBezier(const BezierCurve &c) {
     sc.physics.stiffness = 0.66f;
     sc.physics.massMult = 1.0f;
   }
-  sc.densePath = sampleClosedCurve(c.anchors, 16);
+  sc.densePath = sampleClosedCurve(c.anchors, 16, c.isRect);
   sc.bbMin = ImVec2(1e9f, 1e9f);
   sc.bbMax = ImVec2(-1e9f, -1e9f);
   sc.centroid = ImVec2(0, 0);
