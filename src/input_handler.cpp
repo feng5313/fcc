@@ -2753,7 +2753,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   }
 
   // LMB 曲线绘制采样 (编辑器模式 + Curve工具, 复用RMB绘制机制)
-  if (lmbDown && v.lmbWasDown && g_overlay.isDrawing && editor::isEditorActive()) {
+  // 注意: 严格检查currentTool==Curve, 防止右键功能切换工具后(临时覆盖currentTool)
+  // 左键按住期间误把普通工具操作当成曲线绘制采样
+  if (lmbDown && v.lmbWasDown && g_overlay.isDrawing && editor::isEditorActive() &&
+      editor::editorCtx().currentTool == editor::Tool::Curve) {
     g_overlay.drawPoints.push_back(ImVec2((float)v.lastMouseX, (float)v.lastMouseY));
     v.needsUpdate = true;
   }
@@ -2801,10 +2804,18 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
   // LMB 释放
   if (!lmbDown && v.lmbWasDown) {
-    // 编辑器模式 + Curve工具: LMB释放完成曲线绘制 (复用公共函数)
-    if (g_overlay.isDrawing && editor::isEditorActive() &&
-        editor::editorCtx().currentTool == editor::Tool::Curve) {
-      finalizeOverlayDrawing(v, 0.5); // LMB无精确按下时间, 用保守值
+    // 编辑器模式: LMB释放完成曲线绘制 (复用公共函数)
+    // 注意: 即使当前工具不是Curve(例如右键功能临时覆盖currentTool后切回),
+    // 只要g_overlay.isDrawing残留为true就必须清除, 防止下次LMB按下误入画曲线模式
+    if (g_overlay.isDrawing && editor::isEditorActive()) {
+      if (editor::editorCtx().currentTool == editor::Tool::Curve) {
+        finalizeOverlayDrawing(v, 0.5); // LMB无精确按下时间, 用保守值
+      } else {
+        // 当前工具不是Curve: 曲线绘制不可能真正发生, 仅清除残留状态
+        g_overlay.isDrawing = false;
+        g_overlay.drawPoints.clear();
+        v.needsUpdate = true;
+      }
     }
     if (g_overlay.isDraggingPoint || g_overlay.isDraggingCurve) {
       g_overlay.isDraggingPoint = false;

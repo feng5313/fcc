@@ -68,6 +68,7 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.isMaskLayer=layer->isMaskLayer;
         ls.isCurveLayer=layer->isCurveLayer;
         ls.isTextMask=layer->isTextMask;
+        ls.locked=layer->locked;
         for(const auto&curve:layer->curveAnchors){
             std::vector<CurveSnap::Anchor> anchors;
             for(const auto&a:curve)anchors.push_back({a.x,a.y});
@@ -105,6 +106,7 @@ static void restoreLayers(EditorContext& ctx, const Snapshot& snap) {
         l->isMaskLayer=ls.isMaskLayer;
         l->isCurveLayer=ls.isCurveLayer;
         l->isTextMask=ls.isTextMask;
+        l->locked=ls.locked;
         for(const auto&curve:ls.curveAnchors){
             std::vector<Layer::CurvePt> anchors;
             for(const auto&a:curve)anchors.push_back({a.x,a.y});

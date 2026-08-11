@@ -339,10 +339,12 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
     editorSyncGpuPixels();
     std::memset(outRGBA, 0, (size_t)canvasW * canvasH * 4);
     // 锁定图层保护mask: 记录哪些像素来自锁定的普通图层, 橡皮mask不可穿透
+    // 注: 0号原图锁定仅保护位置/合并, 不阻止橡皮擦擦除(擦除原图像素是显式功能)
     std::vector<uint8_t> lockGuard;
     bool hasLockedLayer = false;
     for (auto& layer : layers) {
-        if (layer && layer->visible && layer->locked && !layer->isMaskLayer && !layer->isCurveLayer) {
+        if (layer && layer->visible && layer->locked && !layer->isMaskLayer && !layer->isCurveLayer
+            && layer.get() != layers[0].get()) {
             hasLockedLayer = true; break;
         }
     }
@@ -437,8 +439,8 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                         if(em>0) sa*=(1.f-em/255.f);
                     }
                     if(sa<=0.f)continue;
-                    // 锁定图层: 标记该像素受保护(后续mask层不可擦除)
-                    if (hasLockedLayer && layer->locked) lockGuard[(size_t)y*canvasW+x]=1;
+                    // 锁定图层: 标记该像素受保护(后续mask层不可擦除); 0号原图除外(擦除原图像素功能)
+                    if (hasLockedLayer && layer->locked && layer.get() != layers[0].get()) lockGuard[(size_t)y*canvasW+x]=1;
                     float da=dst[3]/255.f;
                     float outA=sa+da*(1.f-sa);
                     if(outA<1e-6f){dst[0]=dst[1]=dst[2]=dst[3]=0;continue;}
@@ -484,8 +486,8 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
                 // 应用eraseMask
                 if(maskRow && maskRow[x]>0) sa *= (1.f - maskRow[x]/255.f);
                 if (sa <= 0.f) continue;
-                // 锁定图层: 标记该像素受保护(后续mask层不可擦除)
-                if (hasLockedLayer && layer->locked) lockGuard[(size_t)cy*canvasW+cx]=1;
+                // 锁定图层: 标记该像素受保护(后续mask层不可擦除); 0号原图除外(擦除原图像素功能)
+                if (hasLockedLayer && layer->locked && layer.get() != layers[0].get()) lockGuard[(size_t)cy*canvasW+cx]=1;
                 float da = dst[3]/255.f;
                 float outA = sa + da * (1.f-sa);
                 if (outA < 1e-6f) { dst[0]=dst[1]=dst[2]=dst[3]=0; continue; }
@@ -544,8 +546,8 @@ Layer* EditorContext::addLayer(const std::string& name, int w, int h) {
 
 void EditorContext::deleteLayer(int idx) {
     if (idx < 0 || idx >= (int)layers.size() || layers.size() <= 1) return;
-    if (idx == 0) return; // 禁止删除原图图层
-    if (layers[idx] && layers[idx]->locked) return; // 锁定图层不可删除
+    // 锁定图层不可删除 (原图默认锁定; 解锁后视为普通图层可删除)
+    if (layers[idx] && layers[idx]->locked) return;
     layers.erase(layers.begin() + idx);
     if (activeLayerIdx >= (int)layers.size()) activeLayerIdx = (int)layers.size() - 1;
     markDirty();
@@ -573,7 +575,7 @@ void EditorContext::mergeVisible() {
     markDirty();
 }
 
-// 辅助: 合并两个mask图层 (eraseMask取最大值=并集)
+// 辅助: 合并两个mask图层 (半透明橡皮擦叠加: combined = 1-(1-a)*(1-b))
 static void mergeMaskLayers(Layer* dst, const Layer* src){
     if(!dst||!src)return;
     if(!dst->hasEraseMask())dst->initEraseMask();
@@ -585,7 +587,9 @@ static void mergeMaskLayers(Layer* dst, const Layer* src){
         for(int x=sx;x<ex;x++){
             int di=(y+oy)*dst->w+(x+ox);
             int si=y*src->w+x;
-            dst->eraseMask[di]=(uint8_t)std::max(dst->eraseMask[di],src->eraseMask[si]);
+            // 半透明橡皮擦叠加: combined = 1 - (1-a)*(1-b)
+            { int a=dst->eraseMask[di], b=src->eraseMask[si];
+              dst->eraseMask[di]=(uint8_t)(255-(255-a)*(255-b)/255); }
         }
     }
     dst->texDirty=true;
@@ -603,13 +607,34 @@ static void mergeCurveLayers(Layer* dst, const Layer* src){
 
 void EditorContext::mergeAllExceptBase() {
     if (layers.size() <= 2) return;
+    // 记录合并前选中图层的指针, 合并后追踪其归属的结果图层
+    Layer* activePtr = (activeLayerIdx >= 0 && activeLayerIdx < (int)layers.size())
+                       ? layers[activeLayerIdx].get() : nullptr;
+    // 0号原图: 默认锁定(不可合并/移动); 手动解锁后视为普通图层参与合并
+    bool baseLocked = layers[0] ? layers[0]->locked : true;
     // 合并规则:
     // 1. 普通层/mask层: 同类型连续合并(相邻), 被curve层/锁定层打断
     // 2. curve层: 所有可见curve图层跨图层合并为一个(不管中间隔着什么)
     // 3. 锁定层(非curve): 不参与合并, 独立保留
     // 4. curve层不阻挡其他类型图层合并
-    std::vector<std::unique_ptr<Layer>> result;
-    result.push_back(std::move(layers[0])); // 0号原图层
+    // 5. 合并结果保持原始上下顺序 (用order排序键还原位置)
+
+    // 结果槽: order=原始位置(排序键), containsActive=是否包含合并前选中图层
+    struct MSlot {
+        int order = 0;
+        bool containsActive = false;
+        std::unique_ptr<Layer> layer;
+    };
+    std::vector<MSlot> slots;
+
+    // 0号原图: 锁定则独立保留在第一位, 解锁则从索引0开始参与合并
+    size_t startIdx = 1;
+    if (baseLocked) {
+        bool wasActive = (layers[0].get()==activePtr);
+        slots.push_back({0, wasActive, std::move(layers[0])});
+    } else {
+        startIdx = 0;
+    }
 
     // 分类标签: 0=普通, 1=mask, 2=curve
     auto layerType=[](const Layer*l)->int{
@@ -621,43 +646,47 @@ void EditorContext::mergeAllExceptBase() {
 
     std::vector<std::unique_ptr<Layer>> pendingMerge;
     int pendingType=-1; // 当前待合并组的类型 (仅0=普通 或 1=mask)
+    int pendingStartIdx=0; // 当前组第一个图层的原始索引(排序键)
 
-    // 收集所有curve图层用于跨图层合并
-    std::vector<Layer*> allCurves;
-    for(auto&l:layers){
-        if(l&&l->isCurveLayer)allCurves.push_back(l.get());
+    // 收集所有curve图层(带原始索引)用于跨图层合并
+    std::vector<std::pair<int,Layer*>> allCurves;
+    for(size_t i=startIdx;i<layers.size();i++){
+        if(layers[i]&&layers[i]->isCurveLayer) allCurves.emplace_back((int)i,layers[i].get());
     }
 
     auto flushMerge=[&](){
         if(pendingMerge.empty())return;
+        // 检查当前批次是否包含合并前的选中图层
+        bool containsActive=false;
+        for(auto&ml:pendingMerge){if(ml.get()==activePtr){containsActive=true;break;}}
         if(pendingMerge.size()==1){
-            result.push_back(std::move(pendingMerge[0]));
+            slots.push_back({pendingStartIdx, containsActive, std::move(pendingMerge[0])});
         } else {
+            std::unique_ptr<Layer> l;
             if(pendingType==0){
                 // 普通图层: 像素合成
                 std::vector<uint8_t> buf((size_t)canvasW*canvasH*4,0);
                 compositeLayers(pendingMerge,canvasW,canvasH,buf.data());
-                auto l=std::make_unique<Layer>(_("合并"),canvasW,canvasH);
+                l=std::make_unique<Layer>(_("合并"),canvasW,canvasH);
                 std::memcpy(l->pixels.data(),buf.data(),buf.size());
                 l->texDirty=true;
-                result.push_back(std::move(l));
             } else if(pendingType==1){
                 // mask图层: eraseMask并集合并
-                auto l=std::make_unique<Layer>(_("橡皮擦合并"),canvasW,canvasH);
+                l=std::make_unique<Layer>(_("橡皮擦合并"),canvasW,canvasH);
                 l->isMaskLayer=true;
                 l->initEraseMask();
                 for(auto&ml:pendingMerge){
                     mergeMaskLayers(l.get(),ml.get());
                 }
                 l->texDirty=true;
-                result.push_back(std::move(l));
             }
+            slots.push_back({pendingStartIdx, containsActive, std::move(l)});
         }
         pendingMerge.clear();
         pendingType=-1;
     };
 
-    for(size_t i=1;i<layers.size();i++){
+    for(size_t i=startIdx;i<layers.size();i++){
         if(!layers[i])continue;
         int t=layerType(layers[i].get());
         if(t==2){
@@ -666,30 +695,36 @@ void EditorContext::mergeAllExceptBase() {
         } else if(layers[i]->locked){
             // 锁定图层: 不参与合并, 独立保留
             flushMerge();
-            result.push_back(std::move(layers[i]));
+            bool wasActive=(layers[i].get()==activePtr);
+            slots.push_back({(int)i, wasActive, std::move(layers[i])});
         } else if(layers[i]->isAnimationFrame){
             // 动画帧图层: 不参与合并, 独立保留(保持每帧独立)
             flushMerge();
-            result.push_back(std::move(layers[i]));
+            bool wasActive=(layers[i].get()==activePtr);
+            slots.push_back({(int)i, wasActive, std::move(layers[i])});
         } else {
             // 普通层/mask层: 同类型连续合并(curve层不阻断)
             if(t!=pendingType){
                 flushMerge();
                 pendingType=t;
+                pendingStartIdx=(int)i;
             }
             pendingMerge.push_back(std::move(layers[i]));
         }
     }
     flushMerge();
 
-    // 跨图层合并所有curve图层: 正选和反选分别合并
-    // 按inverted状态分组
+    // 跨图层合并所有curve图层: 正选和反选分别合并, 位置取组内最底部(最小原始索引)
+    int normalMinIdx=(int)layers.size(), invertedMinIdx=(int)layers.size();
     std::vector<Layer*> normalCurves, invertedCurves;
-    for(auto*cl:allCurves){
-        if(cl->inverted) invertedCurves.push_back(cl);
-        else normalCurves.push_back(cl);
+    for(auto&ci:allCurves){
+        Layer* cl=ci.second;
+        if(cl->inverted){ invertedCurves.push_back(cl); invertedMinIdx=std::min(invertedMinIdx,ci.first); }
+        else { normalCurves.push_back(cl); normalMinIdx=std::min(normalMinIdx,ci.first); }
     }
-    // 合并正选curve图层
+    bool activeInNormalCurves=false, activeInInvertedCurves=false;
+    for(auto*cl:normalCurves){if(cl==activePtr){activeInNormalCurves=true;break;}}
+    for(auto*cl:invertedCurves){if(cl==activePtr){activeInInvertedCurves=true;break;}}
     if(normalCurves.size()>=2){
         // 检查是否全部都是文字mask
         bool allText=true;
@@ -701,13 +736,16 @@ void EditorContext::mergeAllExceptBase() {
         mc->initEraseMask();
         for(auto*cl:normalCurves) mergeCurveLayers(mc.get(),cl);
         mc->texDirty=true; mc->maskTexDirty=true; mc->invalidateMaskDirtyRect();
-        result.push_back(std::move(mc));
+        slots.push_back({normalMinIdx, activeInNormalCurves, std::move(mc)});
     } else if(normalCurves.size()==1){
         for(auto&l:layers){
-            if(l&&l->isCurveLayer&&!l->inverted){result.push_back(std::move(l));break;}
+            if(l&&l->isCurveLayer&&!l->inverted){
+                bool wasActive=(l.get()==activePtr);
+                slots.push_back({normalMinIdx, wasActive, std::move(l)});
+                break;
+            }
         }
     }
-    // 合并反选curve图层
     if(invertedCurves.size()>=2){
         bool allText=true;
         for(auto*cl:invertedCurves) if(!cl->isTextMask){allText=false;break;}
@@ -718,15 +756,30 @@ void EditorContext::mergeAllExceptBase() {
         mc->initEraseMask();
         for(auto*cl:invertedCurves) mergeCurveLayers(mc.get(),cl);
         mc->texDirty=true; mc->maskTexDirty=true; mc->invalidateMaskDirtyRect();
-        result.push_back(std::move(mc));
+        slots.push_back({invertedMinIdx, activeInInvertedCurves, std::move(mc)});
     } else if(invertedCurves.size()==1){
         for(auto&l:layers){
-            if(l&&l->isCurveLayer&&l->inverted){result.push_back(std::move(l));break;}
+            if(l&&l->isCurveLayer&&l->inverted){
+                bool wasActive=(l.get()==activePtr);
+                slots.push_back({invertedMinIdx, wasActive, std::move(l)});
+                break;
+            }
         }
     }
 
+    // 按原始顺序稳定排序还原图层位置
+    std::stable_sort(slots.begin(), slots.end(),
+        [](const MSlot&a,const MSlot&b){return a.order<b.order;});
+
+    std::vector<std::unique_ptr<Layer>> result;
+    int newActiveIdx = (int)layers.size()>1 ? 1 : 0;
+    for(auto&s:slots){
+        if(s.containsActive) newActiveIdx=(int)result.size();
+        result.push_back(std::move(s.layer));
+    }
+
     layers=std::move(result);
-    activeLayerIdx=(int)layers.size()>1?1:0;
+    activeLayerIdx = newActiveIdx < (int)layers.size() ? newActiveIdx : ((int)layers.size()>1?1:0);
     markDirty();
 }
 
@@ -747,7 +800,9 @@ void EditorContext::mergeDown(int idx) {
                 botL->maskTexDirty=true;
                 botL->invalidateMaskDirtyRect();
                 layers.erase(layers.begin()+idx);
-                if(activeLayerIdx>=idx)activeLayerIdx=idx-1;
+                // 维持选中状态: 被合并的层→指向合并目标bot2, 上方的层→下移
+                if(activeLayerIdx==idx) activeLayerIdx=bot2;
+                else if(activeLayerIdx>idx) activeLayerIdx--;
                 markDirty();
                 return;
             }
@@ -765,13 +820,15 @@ void EditorContext::mergeDown(int idx) {
     int sx = std::max(0,-ox), ex = std::min(top->w, bot->w-ox);
     int sy = std::max(0,-oy), ey = std::min(top->h, bot->h-oy);
     if ((top->isMaskLayer && bot->isMaskLayer) || (top->isCurveLayer && bot->isCurveLayer)) {
-        // mask/curve图层合并: 合并eraseMask (取最大值)
+        // mask/curve图层合并: 半透明橡皮擦叠加 (combined = 1-(1-a)*(1-b))
         if (!bot->hasEraseMask()) bot->initEraseMask();
         for (int y = sy; y < ey; y++) {
             for (int x = sx; x < ex; x++) {
                 int di = (y+oy)*bot->w+(x+ox);
                 int si = y*top->w+x;
-                bot->eraseMask[di] = (uint8_t)std::max(bot->eraseMask[di], top->eraseMask[si]);
+                // 半透明橡皮擦叠加: combined = 1 - (1-a)*(1-b)
+                int a = bot->eraseMask[di], b = top->eraseMask[si];
+                bot->eraseMask[di] = (uint8_t)(255-(255-a)*(255-b)/255);
             }
         }
         // curve图层: 合并所有曲线锚点
@@ -790,111 +847,22 @@ void EditorContext::mergeDown(int idx) {
     bot->texDirty = true;
     if (bot->isMaskLayer || bot->isCurveLayer) { bot->maskTexDirty = true; bot->invalidateMaskDirtyRect(); }
     layers.erase(layers.begin() + idx);
-    if (activeLayerIdx >= idx) activeLayerIdx = idx - 1;
+    // 维持选中状态: 被合并的层→指向合并目标idx-1, 上方的层→下移
+    if(activeLayerIdx==idx) activeLayerIdx=idx-1;
+    else if(activeLayerIdx>idx) activeLayerIdx--;
     markDirty();
 }
 
 void EditorContext::moveLayer(int from, int to) {
     if (from<0||from>=(int)layers.size()||to<0||to>=(int)layers.size()||from==to) return;
+    // 锁定图层不可移动位置 (原图默认锁定, 解锁后视为普通图层可移动)
+    if (layers[from] && layers[from]->locked) return;
+    if (layers[to] && layers[to]->locked) return;
     auto l = std::move(layers[from]);
     layers.erase(layers.begin()+from);
     layers.insert(layers.begin()+to, std::move(l));
     activeLayerIdx = to;
     markDirty();
-}
-
-// ============================================================================
-// autoMergeNonOverlapping — 检测顶上两层(非0号)非透明像素是否完全不重叠
-// 若是则合并到下方图层。不合并到0号原图层。
-// 检测方法: 对两个图层构建非透明像素的扫描线区间集合, 检测交集。
-// 优化: 仅检查可能重叠的区域(两图层offset+bbox交集), 逐像素alpha检测。
-// ============================================================================
-void EditorContext::autoMergeNonOverlapping() {
-    if (layers.size() < 3) return; // 需要至少3层(0号背景+2个编辑层)才有意义
-    int top = (int)layers.size() - 1;
-    if (top <= 0) return;
-    Layer* topL = layers[top].get();
-    if(!topL) return;
-
-    // curve图层: 跨图层寻找下一个同类型(正选/反选)curve图层合并(不要求相邻)
-    if(topL->isCurveLayer){
-        // 向下搜索最近的同类型curve图层
-        for(int bot2=top-1;bot2>0;bot2--){
-            if(layers[bot2]&&layers[bot2]->isCurveLayer){
-                Layer* botL2=layers[bot2].get();
-                // 正选和反选不可合并
-                if(botL2->inverted!=topL->inverted) continue;
-                // curve图层总是可以合并(mask并集 + 锚点合并, 无像素冲突)
-                mergeCurveLayers(botL2,topL);
-                botL2->texDirty=true;
-                botL2->maskTexDirty=true;
-                botL2->invalidateMaskDirtyRect();
-                layers.erase(layers.begin()+top);
-                if(activeLayerIdx>=top)activeLayerIdx=top-1;
-                markDirty();
-                dbgPrint("[editor] autoMerge: curve layers %d+%d → merge\n", bot2, top);
-                return;
-            }
-        }
-        return; // 没有其他curve图层可合并
-    }
-
-    int bot = top - 1;
-    if (bot <= 0) return; // 不合并到0号原图
-    Layer* botL = layers[bot].get();
-    // 锁定图层(非curve)不可合并
-    if ((topL->locked && !topL->isCurveLayer) || (botL->locked && !botL->isCurveLayer)) return;
-    // 动画帧图层不可自动合并(保持每帧独立)
-    if (topL->isAnimationFrame || botL->isAnimationFrame) return;
-    // curve图层只能与curve图层合并, mask图层只能与mask图层合并, 普通层只能与普通层合并
-    if (topL->isCurveLayer != botL->isCurveLayer) return;
-    if (topL->isMaskLayer != botL->isMaskLayer) return;
-
-    // 计算两图层在画布坐标系中的重叠区域
-    int tox = (int)topL->offsetX, toy = (int)topL->offsetY;
-    int box = (int)botL->offsetX, boy = (int)botL->offsetY;
-
-    // 在各自图层坐标系中的重叠区域
-    int x0 = std::max(tox, box);
-    int x1 = std::min(tox + topL->w, box + botL->w);
-    int y0 = std::max(toy, boy);
-    int y1 = std::min(toy + topL->h, boy + botL->h);
-
-    if (x0 >= x1 || y0 >= y1) {
-        // 无重叠区域 → 直接合并
-        mergeDown(top);
-        return;
-    }
-
-    // 检查重叠区域内两图层的内容是否有交集
-    bool hasOverlap = false;
-    bool isMask = (topL->isMaskLayer && botL->isMaskLayer) || (topL->isCurveLayer && botL->isCurveLayer);
-    for (int cy = y0; cy < y1 && !hasOverlap; cy++) {
-        int ty = cy - toy, by = cy - boy;
-        if (ty < 0 || ty >= topL->h || by < 0 || by >= botL->h) continue;
-        if (isMask) {
-            // mask图层: 检查eraseMask
-            for (int cx = x0; cx < x1; cx++) {
-                int tx = cx - tox, bx = cx - box;
-                if (tx < 0 || tx >= topL->w || bx < 0 || bx >= botL->w) continue;
-                if (topL->eraseMask[(size_t)ty*topL->w+tx] > 0 && botL->eraseMask[(size_t)by*botL->w+bx] > 0) { hasOverlap = true; break; }
-            }
-        } else {
-            // 普通图层: 检查alpha
-            const uint8_t* tr = topL->rowPtr(ty);
-            const uint8_t* br = botL->rowPtr(by);
-            for (int cx = x0; cx < x1; cx++) {
-                int tx = cx - tox, bx = cx - box;
-                if (tx < 0 || tx >= topL->w || bx < 0 || bx >= botL->w) continue;
-                if (tr[tx*4+3] > 0 && br[bx*4+3] > 0) { hasOverlap = true; break; }
-            }
-        }
-    }
-
-    if (!hasOverlap) {
-        dbgPrint("[editor] autoMerge: layers %d+%d non-overlapping → merge\n", bot, top);
-        mergeDown(top);
-    }
 }
 
 // 自动备份
@@ -949,6 +917,7 @@ void EditorContext::loadFromRGBA(const uint8_t* rgba, int w, int h, const std::s
     }
     auto bg = std::make_unique<Layer>(layerName, w, h);
     std::memcpy(bg->pixels.data(), rgba, (size_t)w*h*4);
+    bg->locked = true; // 原图默认锁定
     layers.push_back(std::move(bg));
     activeLayerIdx = 0;
     markDirty();
@@ -1080,6 +1049,7 @@ bool ensureEditorInitialized() {
             std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         }
         if (ext == ".ora") {
+            bool firstLockAttrMissing = false; // 旧版ORA缺省锁定属性时0号默认锁定
             auto fdata = readFileBytes(path);
             if (!fdata.empty()) {
                 auto entries = zipReadEntries(fdata.data(), fdata.size());
@@ -1144,6 +1114,10 @@ bool ensureEditorInitialized() {
                         if (layerTag.find("fcc_type=\"mask\"") != std::string::npos) isMaskLayer = true;
                         if (layerTag.find("fcc_type=\"curve\"") != std::string::npos) isCurveLayer = true;
                         if (layerTag.find("fcc_type=\"curve-text\"") != std::string::npos) { isCurveLayer = true; isTextMask = true; }
+                        // 提取fcc_locked (锁定状态: 0/1, 缺省=0)
+                        bool layerLocked = false;
+                        bool hasLockAttr = layerTag.find("fcc_locked=") != std::string::npos;
+                        if (hasLockAttr && layerTag.find("fcc_locked=\"1\"") != std::string::npos) layerLocked = true;
                         // 从ZIP提取PNG并解码
                         if (!src.empty()) {
                             int fi = zipFindFile(entries, src);
@@ -1226,9 +1200,12 @@ bool ensureEditorInitialized() {
                                         }
                                         l->opacity = opacity;
                                         l->visible = visible;
+                                        l->locked = layerLocked;
                                         l->offsetX = (float)offX;
                                         l->offsetY = (float)offY;
                                         l->texDirty = true;
+                                        // 记录0号图层(第一个)是否有fcc_locked属性: 旧版ORA缺省时0号默认锁定
+                                        if (ctx.layers.empty() && !hasLockAttr) firstLockAttrMissing = true;
                                         ctx.layers.push_back(std::move(l));
                                     }
                                 }
@@ -1259,6 +1236,8 @@ bool ensureEditorInitialized() {
                         if (dot != std::string::npos) fn = fn.substr(0, dot);
                         if (!fn.empty()) ctx.layers[0]->name = fn;
                     }
+                    // 0号原图默认锁定 (新版ORA保存fcc_locked则尊重保存值; 旧版缺省时锁定)
+                    if (!ctx.layers.empty() && firstLockAttrMissing) ctx.layers[0]->locked = true;
                     dbgPrint("[editor] loaded ora: %s %dx%d %zu layers\n", path.c_str(), canvasW, canvasH, ctx.layers.size());
                     notifyLayersChanged(); // 重建overlay曲线
                     clearHistory();
@@ -1327,6 +1306,7 @@ bool ensureEditorInitialized() {
                     if (i > 0) l->visible = false;
                     ctx.layers.push_back(std::move(l));
                 }
+                ctx.layers[0]->locked = true; // 首帧(原图)默认锁定
                 ctx.activeLayerIdx = 0;
                 ctx.compositeDirty = true;
                 dbgPrint("[editor] loaded animation: %s %dx%d %zu frames → layers\n",
@@ -1501,6 +1481,7 @@ static bool editorSaveOpenRaster(const std::string& path) {
         stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + layerName + "\"";
         stackXml += " fcc_type=\"" + layerType + "\"";
         if (!l->visible) stackXml += " visibility=\"hidden\"";
+        stackXml += std::string(" fcc_locked=\"") + (l->locked ? "1" : "0") + "\"";
         // curve图层的锚点数据
         if (l->isCurveLayer && !l->curveAnchors.empty()) {
             stackXml += " fcc_curves=\"";
@@ -1933,6 +1914,7 @@ void editorSaveToPathAsync(const std::string& path) {
         bool isMaskLayer=false;
         bool isCurveLayer=false;
         bool isTextMask=false;
+        bool locked=false; // 锁定状态(原图默认锁定)
         std::string name;
         bool visible;
         float opacity;
@@ -1961,6 +1943,7 @@ void editorSaveToPathAsync(const std::string& path) {
         }
         ls.name = l->name;
         ls.visible = l->visible;
+        ls.locked = l->locked;
         ls.opacity = l->opacity;
         ls.offsetX = (int)l->offsetX; ls.offsetY = (int)l->offsetY;
         ls.w = l->w; ls.h = l->h;
@@ -2014,6 +1997,7 @@ void editorSaveToPathAsync(const std::string& path) {
             stackXml += "    <layer src=\"" + layerFile + "\" name=\"" + ls.name + "\"";
             stackXml += " fcc_type=\"" + layerType + "\"";
             if (!ls.visible) stackXml += " visibility=\"hidden\"";
+            stackXml += std::string(" fcc_locked=\"") + (ls.locked ? "1" : "0") + "\"";
             if (!ls.curveData.empty()) stackXml += " fcc_curves=\"" + ls.curveData + "\"";
             char buf[128];
             snprintf(buf,sizeof(buf)," opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n", ls.opacity, ls.offsetX, ls.offsetY);
@@ -2081,7 +2065,8 @@ bool editorCanGPURender() {
     bool hasMaskLayer = false;
     for (auto& l : ctx.layers) {
         if (!l || !l->visible) continue;
-        if (l->locked && !l->isMaskLayer && !l->isCurveLayer) hasLockedNormal = true;
+        // 0号原图锁定仅保护位置/合并, 不阻止橡皮擦擦除 → 不触发CPU回退
+        if (l->locked && !l->isMaskLayer && !l->isCurveLayer && l.get() != ctx.layers[0].get()) hasLockedNormal = true;
         if (l->isMaskLayer && l->hasEraseMask()) hasMaskLayer = true;
     }
     if (hasLockedNormal && hasMaskLayer) return false;

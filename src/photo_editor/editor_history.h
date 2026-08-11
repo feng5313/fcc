@@ -38,6 +38,7 @@ struct Snapshot {
         bool isMaskLayer=false;
         bool isCurveLayer=false;
         bool isTextMask=false;
+        bool locked=false; // 锁定状态(原图默认锁定, 解锁后视为普通图层)
         // curve图层锚点: 每个子vector = 一条独立曲线
         std::vector<std::vector<CurveSnap::Anchor>> curveAnchors;
     };

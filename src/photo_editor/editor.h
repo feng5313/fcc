@@ -232,7 +232,7 @@ struct EditorContext {
     // 参数 (画笔/橡皮分离)
     struct { float size=20.f, hardness=0.8f, opacity=1.f; uint8_t color[4]={255,255,255,255}; bool smooth=true;
              BrushShape shape=BrushShape::Round; } brush;
-    struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round; } eraser;
+    struct { float size=20.f, hardness=0.8f, opacity=1.f; BrushShape shape=BrushShape::Round; bool eraseOriginal=false; } eraser;
     struct { uint8_t c1[4]={255,255,255,255}, c2[4]={0,0,0,255}; int type=0; } gradient;
     struct { std::string text; float fontSize=32.f; std::string fontFamily; bool asMask=false; } textParams;
     struct { float tolerance=32.f; bool contiguous=true; } fillParams;
@@ -268,10 +268,6 @@ struct EditorContext {
 
     // 合并除原图(0号层)外的所有可见图层为一个新图层
     void mergeAllExceptBase();
-
-    // 自动合并不重叠图层: 检测顶上两层(非0号)的非透明像素是否完全不重叠,
-    // 若是则合并到下方图层。不合并到0号原图层。
-    void autoMergeNonOverlapping();
 
     void markDirty() { compositeDirty = true; backupDirty = true; }
     void initCanvas(int w, int h);

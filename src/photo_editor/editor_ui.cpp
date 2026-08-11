@@ -974,7 +974,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx-a,cy},{cx+a,cy},col,s*0.12f);
         break;}
     case EDI_Duplicate:{float a=s*0.5f;dl->AddRect({cx-a*0.5f,cy-a*0.8f},{cx+a,cy+a*0.8f},IM_COL32(120,120,130,200),0,0,s*0.05f);dl->AddRectFilled({cx-a,cy-a*0.4f},{cx+a*0.5f,cy+a},col);break;}
-    case EDI_MergeAll:{ // 自动合并: 上半3条横线(66%灰色)代表图层 + 下半箭头(杆宽度加宽2倍)
+    case EDI_MergeAll:{ // 自动合并: 上半3条横线(66%灰色)代表图层 + 下半大写字母A(All/合并)
         float a=s*0.5f;
         ImU32 grayCol=IM_COL32(168,168,168,255); // 66%灰色 (255*0.66≈168)
         // 上半: 3条横线 (66%灰色)
@@ -985,19 +985,20 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
             float y=cy-a*0.6f+i*gap;
             dl->AddLine({cx-lineLen,y},{cx+lineLen,y},grayCol,lineT);
         }
-        // 下半: 向下箭头
+        // 下半: 大写字母A (代表 All/自动合并)
         float downShift=s*0.083f;
-        float arrowTop=cy+a*0.05f+downShift;
-        float arrowBot=cy+a*0.85f+downShift;
-        float arrowHalfW=a*0.528f;
-        // 箭头杆 (宽度加宽2倍: 原0.19→0.38)
-        float stemHalfW=arrowHalfW*0.38f;
-        dl->AddRectFilled({cx-stemHalfW,arrowTop},{cx+stemHalfW,cy+a*0.3f+downShift},col);
-        // 箭头头(实心三角)
-        dl->AddTriangleFilled(
-            {cx-arrowHalfW,cy+a*0.2f+downShift},
-            {cx+arrowHalfW,cy+a*0.2f+downShift},
-            {cx,arrowBot},col);
+        float aTop=cy+a*0.1f+downShift;
+        float aBot=cy+a*0.85f+downShift;
+        float aHalfW=a*0.5f*0.85f; // 宽度减小15%
+        float aThick=1.0f; // 笔画粗细固定1像素
+        // 左斜边
+        dl->AddLine({cx-aHalfW,aBot},{cx,aTop},col,aThick);
+        // 右斜边
+        dl->AddLine({cx+aHalfW,aBot},{cx,aTop},col,aThick);
+        // 中间横杠 (下移1像素)
+        float aBarY=cy+a*0.45f+downShift+1.f;
+        float aBarHalfW=aHalfW*0.58f;
+        dl->AddLine({cx-aBarHalfW,aBarY},{cx+aBarHalfW,aBarY},col,aThick);
         break;}
     case EDI_Visible:{ // 眼睛: 上下弧线+瞳孔
         float ew=s*0.55f,eh=s*0.35f;
@@ -1724,7 +1725,8 @@ static void renderLeftPanel(){
         float labelW=ImGui::CalcTextSize(rmbLabel).x+ImGui::GetStyle().ItemSpacing.x;
         float comboW=ImGui::GetContentRegionAvail().x-labelW;
         ImGui::SetNextItemWidth(comboW);
-        if(ImGui::Combo(rmbLabel,&rmbIdx,rmbTools,10)){
+        // 第5参数popup_max_height_in_items=10: 完整显示所有10个选项, 不出现滚动条
+        if(ImGui::Combo(rmbLabel,&rmbIdx,rmbTools,10,10)){
             s_rightClickTool=rmbEnums[rmbIdx];
         }
     }
@@ -1901,7 +1903,14 @@ static void renderLeftPanel(){
         float* pHardness=er?&ctx.eraser.hardness:&ctx.brush.hardness;
         float* pOpacity=er?&ctx.eraser.opacity:&ctx.brush.opacity;
         BrushShape* pShape=er?&ctx.eraser.shape:&ctx.brush.shape;
-        ImGui::Text("%s",er?_("橡皮擦"):_("画笔"));ImGui::Separator();
+        // "橡皮擦"标题 + 右侧"擦除原图像素"开关
+        ImGui::Text("%s",er?_("橡皮擦"):_("画笔"));
+        if(er){
+            ImGui::SameLine(0,20);
+            ImGui::Checkbox(_("擦除原图像素"), &ctx.eraser.eraseOriginal);
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("开启: 擦除效果作用于所有图层(含原图)\n关闭: 仅擦除画笔图层, 不影响原图"));
+        }
+        ImGui::Separator();
         sliderRow(er?"##es":"##bs",pSize,1,200,_("大小"));
         sliderRow(er?"##eh":"##bh",pHardness,0,1,_("硬度"));
         sliderRow(er?"##eop":"##bop",pOpacity,0.01f,1,_("透明度"));
@@ -2332,7 +2341,9 @@ static void renderRightPanel(){
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();s_autoMergeDirty=true;}
         ImGui::SameLine(0,2);
-        if(ctx.layers.size()>1&&ctx.activeLayerIdx>0){if(iconBtn(EDI_Delete,_("删除图层"),bw)){
+        // 删除图层: 锁定图层不可删除(原图默认锁定); 解锁后视为普通图层可删除
+        Layer* delL=ctx.activeLayer();
+        if(ctx.layers.size()>1&&delL&&!delL->locked){if(iconBtn(EDI_Delete,_("删除图层"),bw)){
             // 删除curve图层时同步删除贝塞尔曲线
             Layer* dl=ctx.activeLayer();
             if(dl&&dl->isCurveLayer){
@@ -2433,8 +2444,8 @@ static void renderRightPanel(){
 
         // 属性按钮: 可见性右侧第二个按钮
         // curve图层 → 反选(invert); 普通层/mask层 → 锁定(lock)
-        // 原图层(0号)不显示属性按钮
-        if(i>0){
+        // 原图层(0号)也显示锁定图标(默认锁定, 解锁后视为普通图层)
+        {
             float propBtnGap=2.f;
             ImVec2 propBtnTL={visBtnBR.x+propBtnGap, visBtnTL.y};
             ImVec2 propBtnBR={propBtnTL.x+statusBtnSize, visBtnBR.y};
@@ -2494,9 +2505,9 @@ static void renderRightPanel(){
             }
             isDark=s_isDarkCached;
         }
-        // 缩略图位置: 跳过可见性按钮 + (属性按钮, 仅i>0时)
+        // 缩略图位置: 跳过可见性按钮 + 属性按钮(所有图层含0号都预留, 否则缩略图会覆盖锁定图标)
         float thumbStartX = rowStart.x+statusBtnSize+2;
-        if(i>0) thumbStartX += statusBtnSize+2; // 属性按钮占位
+        thumbStartX += statusBtnSize+2; // 属性按钮占位
         ImVec2 thumbTL={thumbStartX,rowStart.y};
         ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
         // 棋盘格透明背景 — 预渲染纹理替代逐格绘制
@@ -2538,7 +2549,7 @@ static void renderRightPanel(){
         if(rowHover&&!visHover){
             // 检查是否在属性按钮上(反选/锁定), 是则不显示行级tooltip
             bool onPropBtn=false;
-            if(i>0){
+            {
                 float propBtnGap=2.f;
                 ImVec2 propBtnTL={visBtnBR.x+propBtnGap, visBtnTL.y};
                 ImVec2 propBtnBR={propBtnTL.x+statusBtnSize, visBtnBR.y};
@@ -2681,7 +2692,7 @@ static std::string getToolLayerName(){
 
 // 自动创建透明图层: 每次编辑操作开始时创建新空透明图层
 // 确保不在0号原图图层上直接编辑，且每次编辑都产生独立图层
-// 编辑结束后由autoMergeNonOverlapping自动合并不重叠的图层
+// 编辑结束后由自动合并(mergeAllExceptBase)合并
 static Layer* ensureEditLayer(){
     auto&ctx=editorCtx();
     // 当前选中0号原图图层 → 创建新图层
@@ -2709,7 +2720,7 @@ static Layer* ensureEditLayer(){
 
 // 自动创建mask图层: 和画笔图层一样的逻辑
 // 每次橡皮擦操作开始时创建新mask图层(如果当前mask层已有内容)
-// 编辑结束后由autoMergeNonOverlapping自动合并不重叠的mask图层
+// 编辑结束后由自动合并(mergeAllExceptBase)合并非重叠的mask图层
 static Layer* ensureMaskLayer(){
     auto&ctx=editorCtx();
     // 查找当前激活的mask图层
@@ -2735,6 +2746,30 @@ static Layer* ensureMaskLayer(){
     auto* el=ctx.addLayer(_("橡皮擦mask"));
     el->isMaskLayer=true;
     el->initEraseMask();
+    return el;
+}
+
+// "擦除原图像素"关闭时: 橡皮擦直接在下方未锁定画笔图层上擦除alpha像素
+// 逻辑: 优先使用当前选中图层(若是画笔层), 否则从顶到底查找最近的未锁定画笔图层
+// 不改变activeLayerIdx → 维持用户当前选中状态
+static Layer* ensureDirectEraseLayer(){
+    auto&ctx=editorCtx();
+    // 优先: 当前选中图层本身就是可擦除画笔层 → 直接复用
+    Layer* cur=ctx.activeLayer();
+    if(cur && cur!=ctx.layers[0].get() && !cur->isMaskLayer && !cur->isCurveLayer && !cur->locked){
+        return cur;
+    }
+    // 从顶到底查找最近的未锁定普通画笔图层
+    for(int i=(int)ctx.layers.size()-1;i>0;i--){
+        Layer* l=ctx.layers[i].get();
+        if(!l||!l->visible)continue;
+        if(l->isMaskLayer||l->isCurveLayer)continue;
+        if(l->locked)continue;
+        // 找到可用画笔图层 → 复用(直接在上面擦除), 不改变选中状态
+        return l;
+    }
+    // 没有可用画笔图层 → 创建新空图层
+    auto* el=ctx.addLayer(getToolLayerName());
     return el;
 }
 
@@ -3202,7 +3237,7 @@ static void handleCanvasInteraction(){
             // 右键菜单由input_handler触发,这里不重复
         }
     }
-    if(s_rmbDrag&&ctrl)return; // Ctrl矩形选区时阻塞其他工具
+    if(s_rmbDrag&&ctrl){ctx.currentTool=actualTool;return;} // Ctrl矩形选区时阻塞其他工具
 
     // 贝塞尔曲线控制点拖拽中: 阻塞所有编辑工具，避免画笔/橡皮/取色/填充等误触发
     if(g_overlay.isDraggingPoint||g_overlay.isDraggingCurve) {
@@ -3214,6 +3249,7 @@ static void handleCanvasInteraction(){
             // 控制点拖拽结束: 记录到统一历史(同时快照图层+曲线)
             pushHistorySnapshot();
         }
+        ctx.currentTool=actualTool;
         return;
     }
 
@@ -3228,6 +3264,7 @@ static void handleCanvasInteraction(){
     }
     if(onBezierAnchor) {
         if(lRel){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;s_sel.sel=false;s_grad.drag=false;}
+        ctx.currentTool=actualTool;
         return;
     }
 
@@ -3239,11 +3276,13 @@ static void handleCanvasInteraction(){
         float radius = (eraser ? ctx.eraser.size : ctx.brush.size) * 0.5f;
         float hardness = eraser ? ctx.eraser.hardness : ctx.brush.hardness;
         int brushShape = (int)(eraser ? ctx.eraser.shape : ctx.brush.shape);
+        // Ctrl擦除时也遵循eraseOriginal开关
+        bool useMask = eraser ? ctx.eraser.eraseOriginal : false;
         if(lDown&&inCanvas){
             render::TexHandle selTex = getSelectionTexture();
             if(!s_paint.painting){
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
-                Layer* el = eraser ? ensureMaskLayer() : ensureEditLayer();
+                Layer* el = eraser ? (useMask ? ensureMaskLayer() : ensureDirectEraseLayer()) : ensureEditLayer();
                 s_paint.gpuActive=true; s_paint.gpuLayer=el;
                 s_paint.gpuErase=eraser; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_remDist = 0.f;
@@ -3253,7 +3292,7 @@ static void handleCanvasInteraction(){
                                 eraser?ec:ctx.brush.color, eraser, 1.f, brushShape, selTex);
             } else if(s_paint.gpuActive) {
                 Layer* el = s_paint.gpuLayer;
-                if(!el) el = eraser ? ensureMaskLayer() : ensureEditLayer();
+                if(!el) el = eraser ? (useMask ? ensureMaskLayer() : ensureDirectEraseLayer()) : ensureEditLayer();
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
                                 hardness, paintOpacity,
@@ -3278,11 +3317,14 @@ static void handleCanvasInteraction(){
         float paintOpacity=ctx.eraser.opacity;
         float hardness=ctx.eraser.hardness;
         int brushShape=(int)ctx.eraser.shape;
+        // eraseOriginal=true → mask图层擦除(影响所有下方图层含原图)
+        // eraseOriginal=false → 直接在画笔图层上擦除alpha(不影响原图)
+        bool useMask = ctx.eraser.eraseOriginal;
         if(lDown&&inCanvas){
             render::TexHandle selTex = getSelectionTexture();
             if(!s_paint.painting){
                 s_paint.painting=true; s_paint.lx=cx; s_paint.ly=cy;
-                Layer* el=ensureMaskLayer();
+                Layer* el = useMask ? ensureMaskLayer() : ensureDirectEraseLayer();
                 s_paint.gpuActive=true; s_paint.gpuLayer=el;
                 s_paint.gpuErase=true; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_remDist = 0.f;
@@ -3290,9 +3332,16 @@ static void handleCanvasInteraction(){
                 gpuPaintSegment(el, cx, cy, cx, cy, radius, hardness, paintOpacity, ec, true, 1.f, brushShape, selTex);
             } else if(s_paint.gpuActive) {
                 Layer* el=s_paint.gpuLayer;
-                if(!el||!el->isMaskLayer){
-                    el=ensureMaskLayer();
-                    s_paint.gpuLayer=el;
+                if(useMask){
+                    if(!el||!el->isMaskLayer){
+                        el=ensureMaskLayer();
+                        s_paint.gpuLayer=el;
+                    }
+                } else {
+                    if(!el||el->isMaskLayer||el->isCurveLayer){
+                        el=ensureDirectEraseLayer();
+                        s_paint.gpuLayer=el;
+                    }
                 }
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
@@ -3565,17 +3614,19 @@ static void handleCanvasInteraction(){
     // 面板内释放已在函数开头处理(直接清除状态, 不提交快照)
     // 注意: Brush/Eraser的lRel已在switch内部处理(gpuPaintFinish+pushHistory)
     // 自动合并已移除: mergeAllExceptBase会触发CPU全像素合成导致卡死
+    // 注意: 使用s_dragTool而非ctx.currentTool判断, 因为ctx.currentTool已被恢复为
+    // 实际工具(actualTool), 而右键拖动时s_dragTool记录的是右键功能对应的工具
     if(lRel&&s_paint.gpuActive){
         s_paint.gpuActive=false; s_paint.gpuLayer=nullptr;
     }
-    if(lRel&&s_paint.painting&&(ctx.currentTool==Tool::Move||ctx.currentTool==Tool::None)){
+    if(lRel&&s_paint.painting&&(s_dragTool==Tool::Move||s_dragTool==Tool::None)){
         s_paint.painting=false;
         pushHistorySnapshot(); // 移动操作记录历史,但不自动合并
     }
-    if(lRel&&s_paint.painting&&ctx.currentTool==Tool::Hand){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;}
+    if(lRel&&s_paint.painting&&s_dragTool==Tool::Hand){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;}
     // Curve工具释放: 由input_handler.cpp的LMB释放逻辑统一处理(复用RMB代码)
-    if(lRel&&s_sel.sel&&ctx.currentTool==Tool::SelectLasso){if(s_sel.lasso.size()>=6)selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);s_sel.sel=false;s_sel.lasso.clear();}
-    if(lRel&&s_sel.sel&&ctx.currentTool!=Tool::SelectLasso){s_sel.sel=false;if(ctx.selection.hasSelection())pushHistorySnapshot();}
+    if(lRel&&s_sel.sel&&s_dragTool==Tool::SelectLasso){if(s_sel.lasso.size()>=6)selectLasso(ctx.selection,ctx.canvasW,ctx.canvasH,s_sel.lasso,ctx.selectionFeather);s_sel.sel=false;s_sel.lasso.clear();}
+    if(lRel&&s_sel.sel&&s_dragTool!=Tool::SelectLasso){s_sel.sel=false;if(ctx.selection.hasSelection())pushHistorySnapshot();}
 
     if(onImage&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser)){
         bool er=ctx.currentTool==Tool::Eraser;
@@ -4147,16 +4198,45 @@ void renderEditorPanels(){
 
     // 退出保存确认对话框 — 独立居中窗口, 不依赖ImGui popup机制
     if(s_showSaveDialog){
-        ImVec2 center=ImGui::GetMainViewport()->GetCenter();
-        ImGui::SetNextWindowPos(center,ImGuiCond_Always,ImVec2(0.5f,0.5f));
-        ImGui::SetNextWindowSize(ImVec2(360,0),ImGuiCond_Always);
+        auto& ctx=editorCtx();
+        const std::string& srcPath=ctx.sourceImagePath;
+        // 自适应宽度: 取 提示文本/原图路径/按钮行 中最宽, 限制不超过屏幕
+        float padX=ImGui::GetStyle().WindowPadding.x*2.f;
+        float textW=ImGui::CalcTextSize(_("是否保存对图片的修改？")).x;
+        float btnRowW=100.f*3+20.f;
+        float pathW=srcPath.empty()?0.f:ImGui::CalcTextSize(srcPath.c_str()).x;
+        float contentW=std::max(std::max(textW,btnRowW),pathW);
+        float dlgW=contentW+padX;
+        float maxW=std::max(240.f,g_viewer.screenW-24.f);
+        if(dlgW>maxW)dlgW=maxW;
+        if(dlgW<320.f)dlgW=320.f;
+        // 定位到图片中心 (高度自适应, 用估算高度做屏幕clamp)
+        float imgL,imgT,imgR,imgB;
+        getImageRect(imgL,imgT,imgR,imgB);
+        ImVec2 imgCenter((imgL+imgR)*0.5f,(imgT+imgB)*0.5f);
+        float estH=140.f;
+        float px=imgCenter.x-dlgW*0.5f, py=imgCenter.y-estH*0.5f;
+        float maxX=std::max(4.f,g_viewer.screenW-dlgW-4.f);
+        float maxY=std::max(4.f,g_viewer.screenH-estH-4.f);
+        if(px<4.f)px=4.f;
+        if(py<4.f)py=4.f;
+        if(px>maxX)px=maxX;
+        if(py>maxY)py=maxY;
+        ImGui::SetNextWindowPos(ImVec2(px,py),ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(dlgW,0),ImGuiCond_Always); // 高度0=自适应内容
         if(ImGui::Begin(_("保存确认##EdSaveDlg"),&s_showSaveDialog,
-            ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoMove)){
+            ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
             ImGui::Text("%s",_("是否保存对图片的修改？"));
             ImGui::Separator();
             ImGui::Spacing();
+            // 显示原图路径 (自动换行)
+            if(!srcPath.empty()){
+                ImGui::TextWrapped("%s",srcPath.c_str());
+                ImGui::Spacing();
+            }
+            // 按钮行 (内容末尾=窗口底部)
             float bw=100, totalW=bw*3+20;
-            ImGui::SetCursorPosX((360-totalW)*0.5f);
+            ImGui::SetCursorPosX((dlgW-totalW)*0.5f);
             if(ImGui::Button(_("保存"),ImVec2(bw,0))){
                 editorSave(false);
                 editorCtx().backupDirty=false;
