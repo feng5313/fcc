@@ -85,7 +85,9 @@ if not exist "3rd\luajit\src\lua51.lib" (
     echo OK: LuaJIT already built
 )
 
-echo === CMake configure (MSVC / DX11) [%BUILD_CONFIG%] ===
+rem === CMake configure (仅首次/配置变更时执行) ===
+rem VS 生成器增量构建(ZERO_CHECK)会自动检测CMakeLists/cache变更并rerun configure，
+rem 无需每次build都全量configure —— 避免每次构建重跑 libwebp SIMD flag 测试
 if not exist build mkdir build
 pushd build
 if errorlevel 1 (
@@ -94,16 +96,29 @@ if errorlevel 1 (
 )
 copy ..\res\fcc.ico .\ >nul 2>&1
 
-if "%BUILD_INSTALLER%"=="1" (
-    cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=ON
-) else (
-    rem 只在首次或CMakeLists变更时重新配置, 避免每次编译都重跑WEBP flag test
-    cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%
+rem 判断是否需要重新configure: 未配置 / build type不匹配 / install模式
+set "NEED_CONFIGURE=0"
+if not exist CMakeCache.txt set "NEED_CONFIGURE=1"
+if exist CMakeCache.txt (
+    findstr /c:"CMAKE_BUILD_TYPE:STRING=%BUILD_CONFIG%" CMakeCache.txt >nul 2>&1
+    if errorlevel 1 set "NEED_CONFIGURE=1"
 )
-if errorlevel 1 (
-    echo CMAKE CONFIGURE FAILED
-    popd
-    exit /b 1
+if "%BUILD_INSTALLER%"=="1" set "NEED_CONFIGURE=1"
+
+if "%NEED_CONFIGURE%"=="1" (
+    echo === CMake configure (MSVC / DX11) [%BUILD_CONFIG%] ===
+    if "%BUILD_INSTALLER%"=="1" (
+        cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=ON
+    ) else (
+        cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%
+    )
+    if errorlevel 1 (
+        echo CMAKE CONFIGURE FAILED
+        popd
+        exit /b 1
+    )
+) else (
+    echo === CMake already configured [%BUILD_CONFIG%], skip configure ===
 )
 
 echo === Build (%BUILD_CONFIG%, parallel) ===
