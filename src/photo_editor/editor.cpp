@@ -26,6 +26,7 @@
 #include "zip_reader.h"
 #include "../settings_ui.h"
 #include "../texture_cache.h"
+#include "../softbody_render.h"
 
 // WebP animated encoding
 #include "webp/encode.h"
@@ -1382,21 +1383,21 @@ void exitEditor() {
     // 使当前图片的纹理缓存失效, 看图模式重新加载时应用最新的调光调色/滤镜参数
     if (!ctx.sourceImagePath.empty()) {
         // 先同步重新加载图片到缓存 (此时isEditorActive()=false, 会应用最新调光调色/滤镜)
-        // 这样showImage调用loadTexture时能立即缓存命中, 避免异步解码期间的黑屏
         invalidateTexture(ctx.sourceImagePath);
         loadTextureSync(ctx.sourceImagePath);
-        // 清除看图模式的纹理句柄和加载状态, 强制showImage重新加载
-        g_viewer.textureId = 0;
-        g_viewer.dimsLoaded = false;
-        g_viewer.currentSource.clear();
         // 保存退出瞬间的viewer显示参数 (showImage/calcBaseSize会重算baseW/scale导致跳变)
         float exitScale = g_viewer.scale;
         float exitOffX = g_viewer.offsetX;
         float exitOffY = g_viewer.offsetY;
         float exitBaseW = g_viewer.baseW;
         float exitBaseH = g_viewer.baseH;
-        // showImage → loadTexture → 缓存命中 (loadTextureSync刚填充) → 无缝衔接
+        // 保留旧纹理句柄避免黑屏, showImage内部会替换为新纹理
+        g_viewer.currentSource.clear();
         showImage(g_viewer.images.currentIndex());
+        // 通知软体系统: 纹理ID已变但内容是同一张图(仅GPU纹理重建),
+        // 下次checkSoftBodyRebuild同步s_lastTextureId, 跳过rebuild/countdown,
+        // 避免isFullClothDisplayReady()返回false导致编辑器退出时黑屏闪烁
+        noteTextureContentOnlySwap();
         // 恢复退出瞬间的显示参数 (保持图片位置/缩放不变)
         g_viewer.scale = exitScale;
         g_viewer.targetScale = exitScale;
