@@ -200,6 +200,15 @@ void vp_music_lyrics_select_source(VideoPluginHandle* handle, int idx);
 // Returns true on success.
 bool vp_music_lyrics_save_embedded(const char* musicPath, const char* lrcText);
 
+// ---- Save cover art embedded into music file ----
+// Saves the currently displayed cover image (with injected .fcc.json metadata)
+// into the music file's tag (MP3: ID3v2 APIC, FLAC: PICTURE block).
+// The cover's overlay data (curves/physics/rotation) is embedded into the image
+// bytes via image_meta before writing.
+// musicPath: path to the music file (UTF-8)
+// Returns true on success.
+bool vp_music_cover_save_embedded(const char* musicPath);
+
 #ifdef __cplusplus
 }
 #endif

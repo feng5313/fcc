@@ -166,6 +166,7 @@ struct FccConfig {
   float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按
   bool defaultResidentMode =
       false; // 默认速退模式：true=启动时速退开启(residentMode=false)，false=启动时速退关闭(residentMode=true)
+  int defaultWheelMode = 0; // 默认滚轮模式：0=Zoom(缩放), 1=Switch(切图)
 
   // EDSR 超分辨率放大
   bool srEnabled = true;                   // 超分辨率开关（默认开）
@@ -259,6 +260,12 @@ struct FccConfig {
   std::string desktopWallpaperPrevTile;
   std::string desktopWallpaperPrevBackup; // 本地备份文件路径
   std::string desktopWallpaperPrevBg; // 桌面背景色 "R G B"（Fit 不满屏时用）
+
+  // 截屏功能（全局热键触发，启动 fcc.exe --screenshot 子进程）
+  bool screenshotEnabled = true;       // 截屏功能总开关
+  int screenshotHotkeyVk = 0x58;       // 默认 'X' 键 (Ctrl+Alt+X)
+  int screenshotHotkeyMods = 0x06;     // MOD_CONTROL(0x02) | MOD_ALT(0x04) = 0x06
+  bool screenshotRegisterGlobal = true; // 是否注册全局热键（安装时可选）
 };
 
 extern FccConfig g_config;

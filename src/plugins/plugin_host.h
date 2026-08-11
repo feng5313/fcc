@@ -180,6 +180,8 @@ public:
         void   (*music_lyrics_select_source)(VideoPluginHandle*, int);
         // Save embedded lyrics into music file
         bool   (*music_lyrics_save_embedded)(const char*, const char*);
+        // Save embedded cover art into music file
+        bool   (*music_cover_save_embedded)(const char*);
     };
 
 

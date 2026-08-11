@@ -65,6 +65,12 @@ static bool s_popupRectValid = false;
 // 延迟打开封面文件选择对话框
 static bool s_pendingCoverFileDlg = false;
 
+// 延迟保存内嵌封面（后台线程）
+static bool s_pendingSaveEmbeddedCover = false;
+static std::atomic<int> s_coverSaveResult{0}; // 0=未完成, 1=成功, -1=失败
+static std::mutex s_coverSaveMsgMutex;
+static std::string s_coverSaveMsg;
+
 // 延迟下载歌词：异步入队 Lua 任务 + 轮询结果
 static bool s_pendingDownloadLyrics = false;
 static int64_t s_luaTaskId = 0;      // 当前等待的 Lua 任务 ID (>0 = pending)
@@ -1207,11 +1213,12 @@ bool renderMusicControlPanel() {
         // 计算弹出框大小
         float popW = 240.0f;
         float itemH = std::max(24.0f, btnS);
-        // 弹出框高度估算：各 items + "风吹吹"选项 + "加载..."选项
+        // 弹出框高度估算：各 items + "风吹吹"选项 + "加载..."选项 + "保存为内嵌封面"选项
         float popH = itemH; // "风吹吹" (单行选项)
         popH += embeddedItems.size() * itemH;
         popH += externalItems.size() * itemH;
         popH += itemH; // 加载...
+        popH += itemH; // 保存为内嵌封面
         popH = std::min(popH, itemH * 14.0f);
 
         float popX = std::clamp(s_coverBtnX + s_coverBtnW*0.5f - popW*0.5f, s_pX + 8.0f, s_pX + s_pW - popW - 8.0f);
@@ -1279,6 +1286,62 @@ bool renderMusicControlPanel() {
                 return clicked;
             };
 
+            // ── 加载... ──
+            {
+                const char* loadLabel = _("加载...");
+                ImVec2 ipos=ImGui::GetCursorScreenPos();
+                ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
+                ImGuiID iid=ImGui::GetID("##mcovload");
+                ImGui::ItemSize({popW-8,itemH},0);
+                if(ImGui::ItemAdd(ibb,iid)){
+                    bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
+                    ImDrawList* idl=ImGui::GetWindowDrawList();
+                    ImU32 ibg=iclicked?cAct(255):(ihov?cHov(255):0);
+                    if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
+                    ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,loadLabel);
+                    idl->AddText(pfont,pfs,{ibb.Min.x+(popW-8-tsz.x)*0.5f,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},
+                                 IM_COL32(100,200,255,255),loadLabel);
+                    if(iclicked){
+                        media::musicCoverSetNoneMode(false);
+                        ImGui::CloseCurrentPopup();
+                        setPanelResident(v);
+                        // 延迟到下一帧打开文件对话框（在popup外调用）
+                        s_pendingCoverFileDlg = true;
+                    }
+                }
+            }
+
+            // ── 保存为内嵌封面 ──
+            {
+                const char* saveLabel = _("保存为内嵌封面");
+                ImVec2 ipos=ImGui::GetCursorScreenPos();
+                ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
+                ImGuiID iid=ImGui::GetID("##mcovsaveembedded");
+                ImGui::ItemSize({popW-8,itemH},0);
+                if(ImGui::ItemAdd(ibb,iid)){
+                    bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
+                    ImDrawList* idl=ImGui::GetWindowDrawList();
+                    ImU32 ibg=iclicked?cAct(255):(ihov?cHov(255):0);
+                    if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
+                    ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,saveLabel);
+                    idl->AddText(pfont,pfs,{ibb.Min.x+(popW-8-tsz.x)*0.5f,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},
+                                 IM_COL32(100,220,150,255),saveLabel);
+                    if(iclicked){
+                        ImGui::CloseCurrentPopup();
+                        setPanelResident(v);
+                        s_pendingSaveEmbeddedCover = true;
+                    }
+                }
+            }
+
+            // ── 分隔线 ──
+            {
+                ImVec2 sp=ImGui::GetCursorScreenPos();
+                ImDrawList* idl=ImGui::GetWindowDrawList();
+                idl->AddLine({sp.x,sp.y},{sp.x+popW-8,sp.y},IM_COL32(60,60,70,200),1.0f);
+                ImGui::ItemSize({popW-8,2},0);
+            }
+
             // ── 无 (使用内嵌fcc.jpg，切歌不切图) ──
             {
                 bool noneMode = media::musicCoverGetNoneMode();
@@ -1337,34 +1400,6 @@ bool renderMusicControlPanel() {
                         media::musicCoverSelect(ci.idx);
                         ImGui::CloseCurrentPopup();
                         setPanelResident(v);
-                    }
-                }
-            }
-
-            // ── 加载... ──
-            {
-                const char* loadLabel = _("加载...");
-                ImVec2 ipos=ImGui::GetCursorScreenPos();
-                ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
-                ImGuiID iid=ImGui::GetID("##mcovload");
-                ImGui::ItemSize({popW-8,itemH},0);
-                if(ImGui::ItemAdd(ibb,iid)){
-                    bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
-                    ImDrawList* idl=ImGui::GetWindowDrawList();
-                    ImU32 ibg=iclicked?cAct(255):(ihov?cHov(255):0);
-                    if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
-                    // 分隔线
-                    idl->AddLine({ibb.Min.x,ibb.Min.y},{ibb.Min.x+popW-8,ibb.Min.y},
-                                 IM_COL32(60,60,70,200),1.0f);
-                    ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,loadLabel);
-                    idl->AddText(pfont,pfs,{ibb.Min.x+(popW-8-tsz.x)*0.5f,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},
-                                 IM_COL32(100,200,255,255),loadLabel);
-                    if(iclicked){
-                        media::musicCoverSetNoneMode(false);
-                        ImGui::CloseCurrentPopup();
-                        setPanelResident(v);
-                        // 延迟到下一帧打开文件对话框（在popup外调用）
-                        s_pendingCoverFileDlg = true;
                     }
                 }
             }
@@ -1525,6 +1560,43 @@ bool renderMusicControlPanel() {
             v.needsUpdate = true;
             setPanelResident(v);
         }
+    }
+
+    // 延迟处理保存内嵌封面（将当前封面+其.fcc.json数据写入音乐文件tag）
+    if(s_pendingSaveEmbeddedCover){
+        s_pendingSaveEmbeddedCover = false;
+        std::string curPath = v.currentSource;
+        if(!curPath.empty()){
+            v.showToast("正在保存内嵌封面...");
+            // 在后台线程保存（文件IO可能较慢，且需要停止播放释放文件句柄）
+            s_coverSaveResult.store(0);
+            std::thread([curPath](){
+                FileWriteGuard writeGuard;
+                bool ok = media::musicCoverSaveEmbedded(curPath);
+                s_coverSaveResult.store(ok ? 1 : -1);
+                {std::lock_guard<std::mutex> lk(s_coverSaveMsgMutex);
+                 s_coverSaveMsg = ok ? "封面已保存到文件" : "保存失败（文件可能被占用）";}
+            }).detach();
+        }
+        v.needsUpdate = true;
+        setPanelResident(v);
+    }
+
+    // 后台保存内嵌封面结果反馈（主线程检查）
+    if(s_coverSaveResult.load() != 0){
+        int result = s_coverSaveResult.exchange(0);
+        std::string msg;
+        {std::lock_guard<std::mutex> lk(s_coverSaveMsgMutex); msg = s_coverSaveMsg;}
+        if(result > 0){
+            v.showToast(msg.empty() ? "封面已保存到文件" : msg);
+            // 保存成功后重建封面列表以刷新（内嵌封面已更新）
+            if(!v.currentSource.empty()){
+                media::musicCoverBuild(v.currentSource);
+            }
+        } else {
+            v.showToast(msg.empty() ? "保存失败" : msg);
+        }
+        v.needsUpdate = true;
     }
 
     if(mouseInTrig){v.needsUpdate=true;s_lastMoveT=v.currentTime;}

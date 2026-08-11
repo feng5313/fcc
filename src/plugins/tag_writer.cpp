@@ -526,3 +526,338 @@ bool saveLyricsEmbedded(const std::string& musicPath, const std::string& lrcText
     TAG_LOG("Unsupported format for lyrics embedding: %s", ext.c_str());
     return false;
 }
+
+// ============================================================================
+// Embedded Cover Art Writing
+// ============================================================================
+
+// ---------------------------------------------------------------------------
+// Detect MIME type from image bytes
+// ---------------------------------------------------------------------------
+static std::string detectMIME(const uint8_t* data, size_t size) {
+    if (size >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF)
+        return "image/jpeg";
+    if (size >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G')
+        return "image/png";
+    return "application/octet-stream";
+}
+
+// ---------------------------------------------------------------------------
+// ID3v2: Create APIC frame bytes
+// APIC frame structure:
+//   Text encoding (1 byte): 0=ISO-8859-1, 3=UTF-8
+//   MIME type (null-terminated ASCII string)
+//   Picture type (1 byte): 0x03 = Front Cover
+//   Description (null-terminated, encoding-dependent)
+//   Picture data
+// ---------------------------------------------------------------------------
+static std::vector<uint8_t> makeAPICFrame(const std::string& mime,
+                                           const std::vector<uint8_t>& imgData) {
+    std::vector<uint8_t> frameData;
+    // Text encoding: 0 = ISO-8859-1 (for MIME/description)
+    frameData.push_back(0x00);
+    // MIME type (null-terminated)
+    frameData.insert(frameData.end(), mime.begin(), mime.end());
+    frameData.push_back(0x00);
+    // Picture type: 0x03 = Front Cover
+    frameData.push_back(0x03);
+    // Description (empty, just null terminator)
+    frameData.push_back(0x00);
+    // Picture data
+    frameData.insert(frameData.end(), imgData.begin(), imgData.end());
+
+    // Build complete frame: "APIC" + syncsafe size + flags(2) + data
+    std::vector<uint8_t> frame;
+    frame.push_back('A'); frame.push_back('P'); frame.push_back('I'); frame.push_back('C');
+    uint32_t sz = (uint32_t)frameData.size();
+    // Syncsafe encoding (v2.4)
+    frame.push_back((sz >> 21) & 0x7F);
+    frame.push_back((sz >> 14) & 0x7F);
+    frame.push_back((sz >> 7) & 0x7F);
+    frame.push_back(sz & 0x7F);
+    frame.push_back(0x00); frame.push_back(0x00); // flags
+    frame.insert(frame.end(), frameData.begin(), frameData.end());
+    return frame;
+}
+
+// ---------------------------------------------------------------------------
+// Write embedded cover into MP3 file (ID3v2 APIC frame, replaces existing)
+// ---------------------------------------------------------------------------
+static bool writeMP3Cover(const std::string& path, const std::vector<uint8_t>& imgData) {
+    std::vector<uint8_t> fileData;
+    if (!readFile(path, fileData)) {
+        TAG_LOG("Failed to read MP3 file: %s", path.c_str());
+        return false;
+    }
+
+    std::string mime = detectMIME(imgData.data(), imgData.size());
+    auto apicFrame = makeAPICFrame(mime, imgData);
+
+    bool hasID3v2 = (fileData.size() >= 10 &&
+                     fileData[0] == 'I' && fileData[1] == 'D' && fileData[2] == '3');
+
+    if (hasID3v2) {
+        uint8_t verMajor = fileData[3];
+        uint8_t flags = fileData[5];
+        uint32_t tagSize = ((uint32_t)fileData[6] << 21) |
+                           ((uint32_t)fileData[7] << 14) |
+                           ((uint32_t)fileData[8] << 7) |
+                           ((uint32_t)fileData[9]);
+
+        size_t headerSize = 10;
+        size_t totalTagSize = headerSize + tagSize;
+        if (verMajor >= 4 && (flags & 0x10)) {
+            totalTagSize += 10; // footer
+        }
+
+        // Rebuild tag: keep non-APIC frames, upgrade to v2.4
+        std::vector<uint8_t> newTag;
+        newTag.insert(newTag.end(), fileData.begin(), fileData.begin() + headerSize);
+        if (verMajor < 4) {
+            newTag[3] = 0x04; // major version
+            newTag[4] = 0x00; // minor version
+            newTag[5] &= 0x7F; // clear unsynchronisation
+        }
+
+        size_t pos = headerSize;
+        bool foundAPIC = false;
+        while (pos + 10 <= totalTagSize) {
+            char frameID[5] = {0};
+            memcpy(frameID, &fileData[pos], 4);
+            if (frameID[0] == 0) break;
+
+            uint32_t frameSize;
+            if (verMajor >= 4) {
+                frameSize = ((uint32_t)fileData[pos+4] << 21) |
+                            ((uint32_t)fileData[pos+5] << 14) |
+                            ((uint32_t)fileData[pos+6] << 7) |
+                            ((uint32_t)fileData[pos+7]);
+            } else {
+                frameSize = ((uint32_t)fileData[pos+4] << 24) |
+                            ((uint32_t)fileData[pos+5] << 16) |
+                            ((uint32_t)fileData[pos+6] << 8) |
+                            ((uint32_t)fileData[pos+7]);
+            }
+
+            if (frameSize == 0) break;
+            size_t frameTotalSize = 10 + frameSize;
+
+            if (strcmp(frameID, "APIC") != 0) {
+                // Keep this frame — re-encode size as syncsafe for v2.4
+                std::vector<uint8_t> frameCopy(fileData.begin() + pos,
+                                               fileData.begin() + pos + frameTotalSize);
+                if (verMajor < 4) {
+                    uint32_t fsz = frameSize;
+                    frameCopy[4] = (uint8_t)((fsz >> 21) & 0x7F);
+                    frameCopy[5] = (uint8_t)((fsz >> 14) & 0x7F);
+                    frameCopy[6] = (uint8_t)((fsz >> 7) & 0x7F);
+                    frameCopy[7] = (uint8_t)(fsz & 0x7F);
+                }
+                newTag.insert(newTag.end(), frameCopy.begin(), frameCopy.end());
+            } else {
+                foundAPIC = true;
+            }
+
+            pos += frameTotalSize;
+        }
+
+        // Add new APIC frame
+        newTag.insert(newTag.end(), apicFrame.begin(), apicFrame.end());
+
+        // Update tag size in header (syncsafe)
+        uint32_t newTagDataSize = (uint32_t)(newTag.size() - headerSize);
+        newTag[6] = (newTagDataSize >> 21) & 0x7F;
+        newTag[7] = (newTagDataSize >> 14) & 0x7F;
+        newTag[8] = (newTagDataSize >> 7) & 0x7F;
+        newTag[9] = newTagDataSize & 0x7F;
+
+        std::vector<uint8_t> outFile;
+        outFile.insert(outFile.end(), newTag.begin(), newTag.end());
+        outFile.insert(outFile.end(), fileData.begin() + totalTagSize, fileData.end());
+
+        TAG_LOG("writeMP3Cover: foundAPIC=%d, newTag=%zu, total=%zu",
+                (int)foundAPIC, newTag.size(), outFile.size());
+        return writeFile(path, outFile);
+    } else {
+        // No existing ID3v2 tag — create one with APIC
+        std::vector<uint8_t> newTag;
+        newTag.push_back('I'); newTag.push_back('D'); newTag.push_back('3');
+        newTag.push_back(0x04); newTag.push_back(0x00); // v2.4.0
+        newTag.push_back(0x00); // flags
+        newTag.push_back(0); newTag.push_back(0); newTag.push_back(0); newTag.push_back(0); // size
+        newTag.insert(newTag.end(), apicFrame.begin(), apicFrame.end());
+        uint32_t tagDataSize = (uint32_t)(newTag.size() - 10);
+        newTag[6] = (tagDataSize >> 21) & 0x7F;
+        newTag[7] = (tagDataSize >> 14) & 0x7F;
+        newTag[8] = (tagDataSize >> 7) & 0x7F;
+        newTag[9] = tagDataSize & 0x7F;
+
+        std::vector<uint8_t> outFile;
+        outFile.insert(outFile.end(), newTag.begin(), newTag.end());
+        outFile.insert(outFile.end(), fileData.begin(), fileData.end());
+        return writeFile(path, outFile);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Write embedded cover into FLAC file (PICTURE block, replaces existing)
+// ---------------------------------------------------------------------------
+static bool writeFLACCover(const std::string& path, const std::vector<uint8_t>& imgData) {
+    std::vector<uint8_t> fileData;
+    if (!readFile(path, fileData)) {
+        TAG_LOG("Failed to read FLAC file: %s", path.c_str());
+        return false;
+    }
+
+    if (fileData.size() < 4 || fileData[0]!='f'||fileData[1]!='L'||fileData[2]!='a'||fileData[3]!='C') {
+        TAG_LOG("Not a valid FLAC file");
+        return false;
+    }
+
+    std::string mime = detectMIME(imgData.data(), imgData.size());
+
+    // Build FLAC PICTURE block data (without block header)
+    std::vector<uint8_t> picBlock;
+    // Picture type: 0x03 = Front Cover (4 bytes BE)
+    uint32_t picType = 3;
+    picBlock.push_back((picType >> 24) & 0xFF);
+    picBlock.push_back((picType >> 16) & 0xFF);
+    picBlock.push_back((picType >> 8) & 0xFF);
+    picBlock.push_back(picType & 0xFF);
+    // MIME type length (4 bytes BE) + data
+    uint32_t mimeLen = (uint32_t)mime.size();
+    picBlock.push_back((mimeLen >> 24) & 0xFF);
+    picBlock.push_back((mimeLen >> 16) & 0xFF);
+    picBlock.push_back((mimeLen >> 8) & 0xFF);
+    picBlock.push_back(mimeLen & 0xFF);
+    picBlock.insert(picBlock.end(), mime.begin(), mime.end());
+    // Description length (4 bytes BE) + empty description
+    uint32_t descLen = 0;
+    picBlock.push_back((descLen >> 24) & 0xFF);
+    picBlock.push_back((descLen >> 16) & 0xFF);
+    picBlock.push_back((descLen >> 8) & 0xFF);
+    picBlock.push_back(descLen & 0xFF);
+    // Width, Height, Color depth, Color count (16 bytes, all 0)
+    picBlock.insert(picBlock.end(), 16, 0);
+    // Picture data length (4 bytes BE) + data
+    uint32_t dataLen = (uint32_t)imgData.size();
+    picBlock.push_back((dataLen >> 24) & 0xFF);
+    picBlock.push_back((dataLen >> 16) & 0xFF);
+    picBlock.push_back((dataLen >> 8) & 0xFF);
+    picBlock.push_back(dataLen & 0xFF);
+    picBlock.insert(picBlock.end(), imgData.begin(), imgData.end());
+
+    // Iterate through FLAC blocks, replace existing PICTURE (type 6) blocks
+    size_t pos = 4;
+    bool lastBlock = false;
+    std::vector<uint8_t> outFile;
+    outFile.insert(outFile.end(), fileData.begin(), fileData.begin() + pos); // "fLaC"
+
+    bool pictureWritten = false;
+
+    while (!lastBlock && pos + 4 <= fileData.size()) {
+        uint8_t blockType = fileData[pos] & 0x7F;
+        lastBlock = (fileData[pos] & 0x80) != 0;
+        uint32_t blockLen = ((uint32_t)fileData[pos+1] << 16) |
+                            ((uint32_t)fileData[pos+2] << 8) |
+                            ((uint32_t)fileData[pos+3]);
+
+        if (pos + 4 + blockLen > fileData.size()) break;
+
+        if (blockType == 6) {
+            // PICTURE block — skip (replace with our new one on first encounter)
+            if (!pictureWritten) {
+                // Write our PICTURE block with same last-block flag
+                uint8_t header[4];
+                header[0] = 0x06 | (lastBlock ? 0x80 : 0);
+                header[1] = (picBlock.size() >> 16) & 0xFF;
+                header[2] = (picBlock.size() >> 8) & 0xFF;
+                header[3] = picBlock.size() & 0xFF;
+                outFile.insert(outFile.end(), header, header + 4);
+                outFile.insert(outFile.end(), picBlock.begin(), picBlock.end());
+                pictureWritten = true;
+            }
+            // Skip old PICTURE block
+        } else {
+            // Copy block as-is
+            outFile.insert(outFile.end(), fileData.begin() + pos,
+                           fileData.begin() + pos + 4 + blockLen);
+        }
+
+        pos += 4 + blockLen;
+    }
+
+    // If no existing PICTURE block found, insert before audio data
+    if (!pictureWritten) {
+        // We need to insert a PICTURE block. The last metadata block before
+        // audio should have bit 7 set. We need to handle this carefully.
+        // Find the last metadata block in outFile and fix its last-block flag.
+        uint8_t header[4];
+        header[0] = 0x06; // PICTURE, not last (we'll fix flags below)
+        header[1] = (picBlock.size() >> 16) & 0xFF;
+        header[2] = (picBlock.size() >> 8) & 0xFF;
+        header[3] = picBlock.size() & 0xFF;
+        outFile.insert(outFile.end(), header, header + 4);
+        outFile.insert(outFile.end(), picBlock.begin(), picBlock.end());
+    }
+
+    // Fix last-block flag: the last metadata block before audio should have bit 7 set
+    {
+        size_t p = 4;
+        size_t lastMetaPos = 0;
+        while (p + 4 <= outFile.size()) {
+            uint8_t bt = outFile[p] & 0x7F;
+            uint32_t bl = ((uint32_t)outFile[p+1] << 16) | ((uint32_t)outFile[p+2] << 8) | outFile[p+3];
+            lastMetaPos = p;
+            outFile[p] &= 0x7F; // clear last flag
+            if (p + 4 + bl > outFile.size()) break;
+            p += 4 + bl;
+            // STREAMINFO (type 0) with len 0 means we've hit audio
+            if (p >= outFile.size() || (bt == 0 && bl == 0)) break;
+        }
+        if (lastMetaPos + 4 <= outFile.size()) {
+            outFile[lastMetaPos] |= 0x80;
+        }
+    }
+
+    // Append audio data (from pos onwards)
+    outFile.insert(outFile.end(), fileData.begin() + pos, fileData.end());
+
+    TAG_LOG("writeFLACCover: pictureWritten=%d, picBlock=%zu, total=%zu",
+            (int)pictureWritten, picBlock.size(), outFile.size());
+    return writeFile(path, outFile);
+}
+
+// ---------------------------------------------------------------------------
+// Main entry: save embedded cover art based on file extension
+// ---------------------------------------------------------------------------
+bool saveCoverEmbedded(const std::string& musicPath,
+                       const uint8_t* coverData, size_t coverSize) {
+    if (musicPath.empty() || !coverData || coverSize == 0) return false;
+
+    std::string ext;
+    size_t dotPos = musicPath.rfind('.');
+    if (dotPos != std::string::npos) {
+        ext = musicPath.substr(dotPos);
+        for (auto& c : ext) c = (char)tolower((unsigned char)c);
+    }
+
+    std::vector<uint8_t> imgData(coverData, coverData + coverSize);
+
+    if (ext == ".mp3") {
+        TAG_LOG("Writing APIC frame to MP3: %s (%zu bytes cover)", musicPath.c_str(), coverSize);
+        return writeMP3Cover(musicPath, imgData);
+    } else if (ext == ".flac") {
+        TAG_LOG("Writing PICTURE to FLAC: %s (%zu bytes cover)", musicPath.c_str(), coverSize);
+        return writeFLACCover(musicPath, imgData);
+    } else if (ext == ".ogg" || ext == ".oga") {
+        TAG_LOG("OGG not yet supported for cover embedding");
+        return false;
+    } else if (ext == ".m4a" || ext == ".mp4") {
+        TAG_LOG("M4A/MP4 not yet supported for cover embedding");
+        return false;
+    }
+
+    TAG_LOG("Unsupported format for cover embedding: %s", ext.c_str());
+    return false;
+}

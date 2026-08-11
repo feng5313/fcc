@@ -203,6 +203,12 @@ void killExistingInstance() {
                         dbgPrint("[fcc] 跳过桌面背景实例 PID=%lu\n", pe.th32ProcessID);
                         continue;
                     }
+                    // 截屏进程保护：fccScreenshotClass 窗口存在时跳过
+                    if (FindWindowW(L"fccScreenshotClass", nullptr) != nullptr &&
+                        GetWindowThreadProcessId(FindWindowW(L"fccScreenshotClass", nullptr), nullptr) == pe.th32ProcessID) {
+                        dbgPrint("[fcc] 跳过截屏进程 PID=%lu\n", pe.th32ProcessID);
+                        continue;
+                    }
                     // 检查目标进程是否受保护（速退关闭(驻留) 或 插件忙碌）
                     bool isProtected = false;
                     HWND hw = nullptr;

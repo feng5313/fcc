@@ -6,6 +6,7 @@
 #include "log.h"
 #include "viewer.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -657,6 +658,49 @@ static std::string getFccJsonPath(const std::string &imagePath) {
   return dir + "/" + ".fcc.json";
 }
 
+// 获取当前 Unix 时间戳 (秒)
+static int64_t getCurrentTimestamp() {
+  return std::chrono::duration_cast<std::chrono::seconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+// 从 .fcc.json 中读取指定图片的时间戳
+// 无时间戳视为老数据 (ts=0)
+static int64_t getImageTimestampFromFccJson(const std::string &imagePath) {
+  std::string jsonPath = getFccJsonPath(imagePath);
+  std::string fname = getFilename(imagePath);
+#ifdef _WIN32
+  std::ifstream jf;
+  {
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+    if (wlen <= 1)
+      return 0;
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+    jf.open(wpath);
+  }
+#else
+  std::ifstream jf(jsonPath);
+#endif
+  if (!jf)
+    return 0;
+  json jroot;
+  try {
+    jf >> jroot;
+  } catch (...) {
+    return 0;
+  }
+  if (!jroot.is_object() || !jroot.contains("images") || !jroot["images"].is_object())
+    return 0;
+  auto it = jroot["images"].find(fname);
+  if (it == jroot["images"].end() || !it->is_object())
+    return 0;
+  if (it->contains("ts") && (*it)["ts"].is_number())
+    return (*it)["ts"].get<int64_t>();
+  return 0; // 无时间戳 → 老数据
+}
+
 // .fcc.json 是否含该图的用户编辑线框/物理。
 // save() 只写 json、不改图片文件 → 若 json 有 curves/physics, 必须优先于
 // 可能过期的文件内嵌元数据 (否则水面 objectKind 等改动加载后丢失)。
@@ -791,6 +835,45 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
     if (getDir(p) == dir)
       allFiles.insert(getFilename(p));
 
+  // 读取现有 .fcc.json 中各图片的时间戳 (用于保留非当前图片的旧时间戳)
+  std::map<std::string, int64_t> existingTimestamps;
+  {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+    if (wlen > 1) {
+      std::wstring wpath(wlen - 1, 0);
+      MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+      std::ifstream oldJf(wpath);
+      if (oldJf) {
+        json oldRoot;
+        try { oldJf >> oldRoot; } catch(...) {}
+        if (oldRoot.is_object() && oldRoot.contains("images") && oldRoot["images"].is_object()) {
+          for (auto it = oldRoot["images"].begin(); it != oldRoot["images"].end(); ++it) {
+            if (it->is_object() && it->contains("ts") && (*it)["ts"].is_number())
+              existingTimestamps[it.key()] = (*it)["ts"].get<int64_t>();
+          }
+        }
+      }
+    }
+#else
+    std::ifstream oldJf(jsonPath);
+    if (oldJf) {
+      json oldRoot;
+      try { oldJf >> oldRoot; } catch(...) {}
+      if (oldRoot.is_object() && oldRoot.contains("images") && oldRoot["images"].is_object()) {
+        for (auto it = oldRoot["images"].begin(); it != oldRoot["images"].end(); ++it) {
+          if (it->is_object() && it->contains("ts") && (*it)["ts"].is_number())
+            existingTimestamps[it.key()] = (*it)["ts"].get<int64_t>();
+        }
+      }
+    }
+#endif
+  }
+
+  // 当前图片获得新时间戳, 其他图片保留旧时间戳
+  int64_t nowTs = getCurrentTimestamp();
+  std::string currentFname = getFilename(imagePath);
+
   json root;
   root["images"] = json::object();
 
@@ -799,6 +882,14 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
 
     json imgObj = json::object();
     bool hasData = false;
+
+    // 时间戳: 当前图片=now, 其他图片=保留旧值 (无旧值则=0即老数据)
+    if (fname == currentFname) {
+      imgObj["ts"] = nowTs;
+    } else {
+      auto tsIt = existingTimestamps.find(fname);
+      imgObj["ts"] = (tsIt != existingTimestamps.end()) ? tsIt->second : (int64_t)0;
+    }
 
     // rotation
     if (rotations) {
@@ -1638,6 +1729,7 @@ void OverlayState::load(const std::string &imagePath) {
   if (isEmbedded) {
     // 先检查 .fcc.json 是否有当前图片的数据（用户编辑过的数据存这里）
     bool hasJsonData = false;
+    int64_t jsonTs = 0;
     {
       std::string jsonPath = getFccJsonPath(imagePath);
       std::string fname = getFilename(imagePath);
@@ -1664,89 +1756,94 @@ void OverlayState::load(const std::string &imagePath) {
             hasJsonData = it->contains("curves") || it->contains("rotation") ||
                           it->contains("physics") || it->contains("undo") ||
                           it->contains("redo");
+            if (hasJsonData && (*it).contains("ts") && (*it)["ts"].is_number())
+              jsonTs = (*it)["ts"].get<int64_t>();
           }
         }
       }
     }
 
-    if (hasJsonData) {
-      // .fcc.json 有数据 → 用户编辑优先
-      dbgPrint("[元数据] 内嵌封面'%s': 使用.fcc.json(用户编辑)\n", embeddedLabel.c_str());
+    // 读取内嵌封面元数据及其时间戳
+    int64_t embeddedMetaTs = 0;
+    std::string embeddedMeta;
+    {
+      const uint8_t *data = nullptr;
+      size_t size = 0;
+      if (embeddedLabel == "fcc.jpg") {
+        data = fcc_embedded::jpgData();
+        size = fcc_embedded::jpgSize();
+      } else {
+        music_cover_meta::getRawData(&data, &size);
+      }
+      if (data && size > 0) {
+        embeddedMeta = image_meta::readMetaFromMemory(data, size);
+        if (!embeddedMeta.empty()) {
+          json metaRoot;
+          try { metaRoot = json::parse(embeddedMeta); } catch(...) {}
+          if (metaRoot.is_object() && metaRoot.contains("ts") && metaRoot["ts"].is_number())
+            embeddedMetaTs = metaRoot["ts"].get<int64_t>();
+        }
+      }
+    }
+
+    // 时间戳比较: jsonTs >= embeddedMetaTs → 使用 .fcc.json (向后兼容无ts的老数据)
+    if (hasJsonData && jsonTs >= embeddedMetaTs) {
+      dbgPrint("[元数据] 内嵌封面'%s': 使用.fcc.json(用户编辑, jsonTs=%lld metaTs=%lld)\n",
+               embeddedLabel.c_str(), (long long)jsonTs, (long long)embeddedMetaTs);
       loadFromJson(imagePath);
       return;
     }
 
-    // .fcc.json 无数据 → 从内嵌元数据读取(出厂默认)
-    const uint8_t *data = nullptr;
-    size_t size = 0;
-
-    if (embeddedLabel == "fcc.jpg") {
-      // 程序内嵌 fcc.jpg
-      data = fcc_embedded::jpgData();
-      size = fcc_embedded::jpgSize();
-      dbgPrint("[元数据] 内嵌fcc.jpg: data=%p size=%zu\n", (void*)data, size);
-    } else {
-      // 音乐文件内嵌封面 — 通过插件API获取当前封面的原始编码数据
-      bool ok = music_cover_meta::getRawData(&data, &size);
-      dbgPrint("[元数据] 内嵌封面'%s': getRawData=%d data=%p size=%zu\n",
-               embeddedLabel.c_str(), ok, (void*)data, size);
-    }
-
-    if (data && size > 0) {
-      std::string meta = image_meta::readMetaFromMemory(data, size);
-      dbgPrint("[元数据] readMetaFromMemory: meta.size()=%zu%s\n", meta.size(),
-               meta.empty() ? " (EMPTY)" : "");
-      if (!meta.empty() && meta != "{}") {
-        int rotation = 0;
-        bool hasRotation = false;
-        std::vector<BezierCurve> curves;
-        PhysicsParams loadedPhysics;
-        ensurePhysicsDefaults();
-        loadedPhysics = s_physicsDefaults;
-        particles::ParticleSettings loadedParticle;
-        // 解析元数据中的 particles 数组 (多slot完整粒子列表)
-        std::vector<particles::ParticleSettings> loadedParticlesList;
-        if (parseSingleImageMeta(meta, rotation, hasRotation, curves, nullptr,
-                                 nullptr, &loadedPhysics, &loadedParticle)) {
-          // 额外解析 particles 数组
-          {
-            json metaRoot;
-            try { metaRoot = json::parse(meta); } catch(...) {}
-            if (metaRoot.is_object() && metaRoot.contains("particles") && metaRoot["particles"].is_array()) {
-              for (const auto &pj : metaRoot["particles"]) {
-                if (!pj.is_object()) continue;
-                loadedParticlesList.push_back(parseParticleSettingsFromJson(pj));
-              }
+    // .fcc.json 无数据或元数据更新 → 从内嵌元数据读取
+    if (!embeddedMeta.empty() && embeddedMeta != "{}") {
+      int rotation = 0;
+      bool hasRotation = false;
+      std::vector<BezierCurve> curves;
+      PhysicsParams loadedPhysics;
+      ensurePhysicsDefaults();
+      loadedPhysics = s_physicsDefaults;
+      particles::ParticleSettings loadedParticle;
+      std::vector<particles::ParticleSettings> loadedParticlesList;
+      if (parseSingleImageMeta(embeddedMeta, rotation, hasRotation, curves, nullptr,
+                               nullptr, &loadedPhysics, &loadedParticle)) {
+        // 额外解析 particles 数组
+        {
+          json metaRoot;
+          try { metaRoot = json::parse(embeddedMeta); } catch(...) {}
+          if (metaRoot.is_object() && metaRoot.contains("particles") && metaRoot["particles"].is_array()) {
+            for (const auto &pj : metaRoot["particles"]) {
+              if (!pj.is_object()) continue;
+              loadedParticlesList.push_back(parseParticleSettingsFromJson(pj));
             }
           }
-          bool hasData = hasRotation || !curves.empty() ||
-                         loadedPhysics.active || loadedPhysics.airwaveActive;
-          if (loadedParticle.preset >= 0 || !loadedParticlesList.empty()) hasData = true;
-          if (hasData) {
-            dbgPrint("[元数据] 内嵌封面'%s': 从元数据加载成功 (curves=%zu particles=%zu)\n",
-                     embeddedLabel.c_str(), curves.size(), loadedParticlesList.size());
-            if (hasRotation && rotations) {
-              (*rotations)[imagePath] = rotation;
-              std::string rawKey = imagePath;
-              for (auto &c : rawKey)
-                if (c == '/')
-                  c = '\\';
-              (*rotations)[rawKey] = rotation;
-            }
-            if (!curves.empty()) {
-              imageCurves[imagePath] = std::move(curves);
-            }
-            // undo/redo 不从内嵌元数据加载, 而是从 .fcc.json 加载
-            loadUndoRedoFromJson(imagePath);
-            if (loadedPhysics.active || loadedPhysics.airwaveActive)
-              imagePhysics[imagePath] = loadedPhysics;
-            // 粒子设置: particles数组优先, 其次单particle对象(向后兼容)
-            if (!loadedParticlesList.empty())
-              imageParticles[imagePath] = std::move(loadedParticlesList);
-            else if (loadedParticle.preset >= 0)
-              imageParticles[imagePath] = {loadedParticle};
-            return;
+        }
+        bool hasData = hasRotation || !curves.empty() ||
+                       loadedPhysics.active || loadedPhysics.airwaveActive;
+        if (loadedParticle.preset >= 0 || !loadedParticlesList.empty()) hasData = true;
+        if (hasData) {
+          dbgPrint("[元数据] 内嵌封面'%s': 从元数据加载成功 (curves=%zu particles=%zu)\n",
+                   embeddedLabel.c_str(), curves.size(), loadedParticlesList.size());
+          if (hasRotation && rotations) {
+            (*rotations)[imagePath] = rotation;
+            std::string rawKey = imagePath;
+            for (auto &c : rawKey)
+              if (c == '/')
+                c = '\\';
+            (*rotations)[rawKey] = rotation;
           }
+          if (!curves.empty()) {
+            imageCurves[imagePath] = std::move(curves);
+          }
+          // undo/redo 不从内嵌元数据加载, 而是从 .fcc.json 加载
+          loadUndoRedoFromJson(imagePath);
+          if (loadedPhysics.active || loadedPhysics.airwaveActive)
+            imagePhysics[imagePath] = loadedPhysics;
+          // 粒子设置: particles数组优先, 其次单particle对象(向后兼容)
+          if (!loadedParticlesList.empty())
+            imageParticles[imagePath] = std::move(loadedParticlesList);
+          else if (loadedParticle.preset >= 0)
+            imageParticles[imagePath] = {loadedParticle};
+          return;
         }
       }
     }
@@ -1759,15 +1856,33 @@ void OverlayState::load(const std::string &imagePath) {
   //     undo/redo 不从元数据读取, 而是从 .fcc.json 读取
   //     save() 只写 .fcc.json → 若 json 已有该图 curves/physics, 优先于
   //     可能过期的文件内嵌元数据 (与内嵌封面路径一致)。
-  if (fccJsonHasOverlayEdits(imagePath)) {
-    dbgPrint("[元数据] '%s': 使用.fcc.json(优先于图片元数据)\n",
-             getFilename(imagePath).c_str());
+  //     时间戳比较: 新版本通过 ts 判断哪个数据源更新 (无 ts 视为老数据 ts=0)。
+  bool jsonHasEdits = fccJsonHasOverlayEdits(imagePath);
+  int64_t jsonTs = jsonHasEdits ? getImageTimestampFromFccJson(imagePath) : 0;
+
+  // 先读取文件元数据 (一次读取, 同时用于时间戳比较和数据解析)
+  std::string meta;
+  if (image_meta::supportsMetadata(imagePath))
+    meta = image_meta::readMeta(imagePath);
+
+  // 从元数据中提取时间戳
+  int64_t metaTs = 0;
+  if (!meta.empty()) {
+    json metaPeekRoot;
+    try { metaPeekRoot = json::parse(meta); } catch(...) {}
+    if (metaPeekRoot.is_object() && metaPeekRoot.contains("ts") &&
+        metaPeekRoot["ts"].is_number())
+      metaTs = metaPeekRoot["ts"].get<int64_t>();
+  }
+
+  // 时间戳比较: .fcc.json 更新或相等 → 使用 .fcc.json (保持向后兼容)
+  if (jsonHasEdits && jsonTs >= metaTs) {
+    dbgPrint("[元数据] '%s': 使用.fcc.json(优先于图片元数据, jsonTs=%lld metaTs=%lld)\n",
+             getFilename(imagePath).c_str(), (long long)jsonTs, (long long)metaTs);
     loadFromJson(imagePath);
     return;
   }
-  if (image_meta::supportsMetadata(imagePath)) {
-    std::string meta = image_meta::readMeta(imagePath);
-    if (!meta.empty()) {
+  if (!meta.empty()) {
       int rotation = 0;
       bool hasRotation = false;
       std::vector<BezierCurve> curves;
@@ -1875,7 +1990,6 @@ void OverlayState::load(const std::string &imagePath) {
         // 元数据无数据，继续尝试 .fcc.json
       }
     }
-  }
 
   // 2. 回退到 .fcc.json
   loadFromJson(imagePath);

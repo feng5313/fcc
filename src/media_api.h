@@ -446,4 +446,11 @@ inline bool musicLyricsSaveEmbedded(const std::string& musicPath, const std::str
     return mpv->music_lyrics_save_embedded(musicPath.c_str(), lrcText.c_str());
 }
 
+// Save current cover image (with .fcc.json metadata) into music file tag
+inline bool musicCoverSaveEmbedded(const std::string& musicPath) {
+    auto* mpv = plugins().mpv();
+    if (!mpv || !mpv->music_cover_save_embedded) return false;
+    return mpv->music_cover_save_embedded(musicPath.c_str());
+}
+
 } // namespace media

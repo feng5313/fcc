@@ -417,9 +417,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
   paramHue_ = 90.0f;
   paramSaturation_ = 0.7f;
   paramLightness_ = 0.5f;
-  pixelCollision_ = false;
-  breezeScale_ = 0.0f;
-  airwaveScale_ = 0.0f;
+  pixelCollision_ = getDefaultPixelCollision((ParticleType)typeIdx);
+  breezeScale_ = getDefaultBreeze((ParticleType)typeIdx);
+  airwaveScale_ = getDefaultAirwave((ParticleType)typeIdx);
   emitPositionMode_ = 0;
   emitPosX_ = 0.5f;
   emitPosY_ = 0.5f;
@@ -437,8 +437,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
 
   // 全局共享参数默认值 (恢复默认时也走这条路径)
   viewAngle_ = 0.5f;     // 平视
-  lightDirRoll_ = 80.0f; // 上午10点钟阳光
-  lightDirPitch_ = 80.0f;
+  lightDirRoll_ = 90.0f; // 默认: 上方亮 (太阳从上方照射)
+  lightDirPitch_ = 90.0f; // 默认: 方向光模式 (有立体感)
   lightDirStr_ = 1.0f;
   mouseAttract_ = -0.2f; // 轻排斥
 
@@ -920,11 +920,9 @@ void ParticleUI::updateAndRender(float dt) {
 
     // 微风+声浪(曲线通道)+声浪(布料通道) → 分离存储 (雨/云雾等类型不受影响):
     // 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
-    // 系数: per-image breezeScale_/airwaveScale_, 0 则用全局默认
-    float bs =
-        (breezeScale_ > 0.0f) ? breezeScale_ : g_config.particleBreezeScale;
-    float as =
-        (airwaveScale_ > 0.0f) ? airwaveScale_ : g_config.particleAirwaveScale;
+    // 系数: per-type breezeScale_/airwaveScale_, 由 applyTypeDefaults 设置默认值
+    float bs = breezeScale_;
+    float as = airwaveScale_;
     float wx = getBreezeForceX() * bs + getDirectWindForceX() * as +
                getClothWindForceX() * as;
     float wy = getBreezeForceY() * bs + getDirectWindForceY() * as +
@@ -960,24 +958,28 @@ void ParticleUI::updateAndRender(float dt) {
     // 鼠标左键状态 — 鼠标在图片范围内才响应点击/长按
     bool lmbDown =
         env.mouseInside && ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
-    // cooldown计时器(attract>0模式: 点击后5秒无吸引)
+    // cooldown计时器(所有驱散事件后10秒内不被鼠标吸引)
     static float attractCooldown_ = 0.0f;
     static float lmbHoldTime_ = 0.0f;
 
+    // 先检查cooldown状态
+    bool inCooldown = (attractCooldown_ > 0.0f);
+    if (inCooldown) attractCooldown_ -= dt;
+
     if (mouseAttract_ > 0.0f) {
-      // === 吸引模式: 左键点击 → 散开 + 5秒cooldown ===
+      // === 吸引模式: 左键点击 → 散开 + 10秒cooldown ===
       if (lmbDown && !lmbWasDown_) {
-        scatterImpulse_ = 2.0f;
-        attractCooldown_ = 5.0f; // 5秒内无吸引
+        scatterImpulse_ = 0.5f;
+        attractCooldown_ = 10.0f; // 10秒内无吸引
+        inCooldown = true;
       }
-      if (attractCooldown_ > 0.0f) {
+      if (inCooldown) {
         effectiveAttract = 0.0f; // cooldown期间关闭吸引
-        attractCooldown_ -= dt;
       }
       lmbHoldTime_ = 0.0f;
     } else {
       // === 驱散模式: 左键点击不散开, 长按(>0.3秒)产生吸引效果 ===
-      if (lmbDown) {
+      if (lmbDown && !inCooldown) {
         lmbHoldTime_ += dt;
         if (lmbHoldTime_ > 0.3f) {
           // 长按: 逐渐增强吸引效果
@@ -986,18 +988,18 @@ void ParticleUI::updateAndRender(float dt) {
       } else {
         lmbHoldTime_ = 0.0f;
       }
-      // 驱散模式不产生scatterImpulse(除非声浪)
     }
     env.attractStrength = effectiveAttract;
     lmbWasDown_ = lmbDown;
-    // 声浪低音冲击 → 散开冲量
-    if (isDirectWindActive()) {
-      float airwaveMag =
-          std::sqrt(getDirectWindForceX() * getDirectWindForceX() +
-                    getDirectWindForceY() * getDirectWindForceY());
-      if (airwaveMag > 0.5f) {
-        float impulse = std::min(1.0f, (airwaveMag - 0.5f) * 2.0f);
-        scatterImpulse_ = std::max(scatterImpulse_, impulse);
+    // 声浪低音爆发 → 散开冲量 (仅在有效吸引 effectiveAttract>0 时作为驱离力;
+    //   包括吸引模式正常态、以及驱散模式下长按进入吸引状态;
+    //   否则声浪走原有 breezeWind 通道作为风力效果处理)
+    // 数据源: PluginHost bassBurstIntensity(0~1) / bassBurstRemain(>0=活跃)
+    if (effectiveAttract > 0.0f) {
+      float bassIntensity = plugins().bassBurstIntensity();
+      if (plugins().bassBurstRemain() > 0.0f && bassIntensity > 0.0f) {
+        scatterImpulse_ = std::max(scatterImpulse_, bassIntensity);
+        attractCooldown_ = 10.0f; // 低音驱散后也触发10秒不被吸引
       }
     }
     env.scatterImpulse = std::max(env.scatterImpulse, scatterImpulse_);
@@ -1900,7 +1902,7 @@ void ParticleUI::renderUI() {
                                1.5f, "%.2f");
             if (ImGui::IsItemHovered())
               ImGui::SetTooltip("%s",
-                                _(u8"越大消失越快; 0.80=默认, 顶格≈1秒平复"));
+                                 _(u8"越大消失越快; 0=永不衰减, 0.80=默认, 顶格≈1秒平复"));
             ImGui::SliderFloat(TI(u8"透视效果", "##vfxE").c_str(), &vfxE_, 0.0f,
                                1.0f, "%.2f");
             if (ImGui::IsItemHovered())
@@ -2126,17 +2128,17 @@ void ParticleUI::renderUI() {
       ImGui::SliderFloat(TI(_(u8"水平角度"), "##lightRoll").c_str(),
                          &lightDirRoll_, 0.0f, 360.0f, "%.0f°");
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _(u8"光源水平旋转 0-360°, 控制亮面朝向"));
+        ImGui::SetTooltip("%s", _(u8"光源水平旋转 0-360°: 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮"));
       ImGui::SliderFloat(TI(_(u8"俯仰角度"), "##lightPitch").c_str(),
                          &lightDirPitch_, 0.0f, 360.0f, "%.0f°");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip(
             "%s",
-            _(u8"光源俯仰 0-360°, 80=上午10点钟阳光, 90=水平侧光, 180=逆向"));
+            _(u8"光照模式 0-360°: 0°=正面全亮, 90°=上方亮(方向光), 180°=逆光边缘亮, 270°=全暗"));
       ImGui::SliderFloat(TI(_(u8"光照强度"), "##lightStr").c_str(),
                          &lightDirStr_, 0.0f, 2.0f, "%.2f");
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _(u8"0=纯环境光, 1=默认立体感, 2=强高光阴影"));
+        ImGui::SetTooltip("%s", _(u8"0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"));
       if (g_particleSystem) {
         g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_,
                                       lightDirStr_);
@@ -2213,13 +2215,8 @@ void ParticleUI::renderUI() {
 
   ImGui::Separator();
   ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"外部风力叠加"));
-  // per-image持久化: breezeScale_/airwaveScale_ 仅持久化到.fcc.json
-  // (ParticleSettings) 不写入全局g_config — 全局值仅作为首次默认值
-  // 当breezeScale_为0(未初始化)时, 使用全局默认值初始化per-image值
-  if (breezeScale_ == 0.0f)
-    breezeScale_ = g_config.particleBreezeScale;
-  if (airwaveScale_ == 0.0f)
-    airwaveScale_ = g_config.particleAirwaveScale;
+  // per-type 独立参数: 微风/声浪系数由 applyTypeDefaults() 设置默认值
+  // 用户可通过滑条调节, 切换类型/恢复默认时重置为该类型的默认值
   ImGui::SliderFloat(TI(u8"微风系数", "##breeze").c_str(), &breezeScale_, 0.0f,
                      80000.0f, "%.0f");
   ImGui::SliderFloat(TI(u8"声浪系数", "##airwave").c_str(), &airwaveScale_,

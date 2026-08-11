@@ -428,6 +428,12 @@ int main(int argc, char **argv) {
   if (inputIsMusic || !g_config.defaultResidentMode) {
     applyResidentMode(true);
   }
+
+  // 应用持久化的滚轮模式（音乐模式强制缩放）
+  if (!inputIsMusic && g_config.defaultWheelMode == 1 &&
+      g_viewer.images.size() > 1) {
+    g_viewer.wheelMode = WheelMode::Switch;
+  }
 #ifdef _WIN32
   if (desktopWallpaperIsActive())
     desktopWallpaperApplyWindow();

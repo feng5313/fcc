@@ -1646,11 +1646,12 @@ void main(){
         if(pt==7u) psize = clamp(psize, 4.0, 16.0);
         else if(pt==10u) psize = clamp(psize, 60.0, 220.0);
         else if(pt==11u || pt==12u){
-            // 语义对齐: paramSize = 云絮团块视觉宽度(像素)
-            // paramSize=1000 → 宽2000×高500; psize需 ≈ paramSize*0.85
+            // 语义: paramSize = 云絮团块半宽(像素)
+            // VS: sp2 = pos.xy + rp.xy * size, 其中 rp.xy ∈ [-1,1] (ext=2.0 使 mpos.x ∈ [-1,1])
+            // → 粒子全宽 = 2 * psize, 全高 = psize * ext_y/ext_x = psize * 0.25
+            // paramSize=1000 → psize=1000 → 全宽2000×全高500 ✓
             float D=max(e.lifeParams.z, 0.0);
-            float pmax=D*0.85;
-            psize=mix(pmax*0.65, pmax, rnd());
+            psize=D;
             psize=clamp(psize, 0.0, 1500.0);
          }
          else if(pt==14u) psize = clamp(psize, 36.0, 88.0);
@@ -1673,11 +1674,11 @@ void main(){
                     vel.y = max(abs(vel.y), 2.5) * 0.16;
                     vel.x *= 0.35;
                     psize *= (sv==4u) ? mix(1.05, 1.35, rnd()) : mix(1.20, 1.55, rnd());
-                    psize=clamp(psize, 0.0, 1000.0);
+                    psize=clamp(psize, 0.0, 1500.0);
                 } else if(sv>=8u){ // 雾气: 几乎不升、很散
                     vel.y = max(abs(vel.y), 1.5) * 0.12;
                     psize *= mix(1.10, 1.40, rnd());
-                    psize=clamp(psize, 0.0, 1000.0);
+                    psize=clamp(psize, 0.0, 1500.0);
                 }
             }
         }
@@ -3009,6 +3010,9 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     float shapeParam=particleData[base+14]; // angVel.z = aspect ratio or flatness
     float seed=particleData[base+13];       // angVel.y = seed
     vLifeRatio=life/initLife;
+    vAge=1.0-vLifeRatio;
+    vSeed=seed;
+    vVel=vec3(particleData[base+4],particleData[base+5],particleData[base+6]);
     // === Per-particle shape deformation ===
     uint type=uint(typeF);
     // 烟/雾: w=随机上限; 每粒子用 seed 映射到 [30%,100%], 滑条立刻生效
@@ -3280,6 +3284,7 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     vec3 pVel = vec3(particleData[base+4], particleData[base+5], particleData[base+6]);
     float impactStr = shapeParam;
     vec2 impactDir = vec2(particleData[base+12], particleData[base+15]); // pitchVel, yawVel 复用为撞击方向
+    float volExtX = 1.0; // 保存云雾ext.x供VS size补偿
     if(type==6u||type==7u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u){
         vec3 ext = vec3(1.0);
         float vlen = length(pVel.xy);
@@ -3334,16 +3339,18 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
             pitch = 0.0; roll = 0.0;
         } else if(type==11u || type==12u){
             // 云雾/烟雾: 扁盒包围盒, raymarch空间球形
-            // 棉花白云(sv5)需要更圆润有体积(extY=1.2), 水汽白云(sv4)中等(extY=0.8)
-            // 其他蒸汽/烟雾保持扁平(extY=0.5)
+            // 棉花白云(sv5): 宽厚比≈1.1:1, 凝实有体积
+            // 水汽白云(sv4): 中等扁平(extY=0.8)
+            // 其他蒸汽/烟雾: 扁平(extY=0.5), 宽XZ薄Y → 屏幕投影宽矮云团
             int cloudSV = int(clamp(texIdxF - (type==11u ? 112.0 : 122.0), 0.0, 9.0));
              if(type==11u && cloudSV==5){
-                 ext = vec3(1.60, 1.40, 1.60);  // 棉花白云: 更接近方形团块, 非拉长椭球
+                 ext = vec3(1.60, 0.40, 1.60);  // 棉花白云: 宽厚比4:1
             } else if(type==11u && cloudSV==4){
-                ext = vec3(2.00, 0.80, 2.00);  // 水汽白云: 中等厚度
+                ext = vec3(2.00, 0.50, 2.00);  // 水汽白云: 宽厚比4:1
             } else {
-                ext = vec3(2.00, 0.50, 2.00);  // 蒸汽/烟雾/雾气: 扁平
+                ext = vec3(2.00, 0.50, 2.00);  // 蒸汽/烟雾/雾气: 扁平, 宽厚比4:1
             }
+            volExtX = ext.x;
             pitch = 0.0; roll = 0.0;
         } else if(type==6u){
             ext = vec3(1.15, 1.05, 1.15); // 加大雪晶包围盒, 避免裁切
@@ -3533,7 +3540,12 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     }
     if(type==9u) sizeMul = 1.35;
     if(type==10u) sizeMul = 1.55;
-    if(type==11u || type==12u) sizeMul = 1.0; // 尺寸只听「大小」/sizeBase, 勿被柔软度劫持
+    if(type==11u || type==12u){
+        // 云雾/烟雾: 补偿 volCloudCore 可见半径 (~0.58) 和 ext.x
+        // 目标: 可见云宽 = 2 * paramSize
+        // 可见全宽 ≈ 0.58 * volExtX * size = 2 * paramSize → sizeMul = 2/(0.58*volExtX)
+        sizeMul = 2.0 / (0.58 * volExtX);
+    }
     if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
     if(type==15u) sizeMul = 1.2;
     if(type==6u){
@@ -3567,7 +3579,7 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         }
         else if(type==9u) cap=150.0;
         else if(type==10u) cap=160.0;
-        else if(type==11u||type==12u) cap=1000.0; // 与UI大小上限一致
+        else if(type==11u||type==12u) cap=2500.0; // 允许 sizeMul 补偿后的大尺寸
         else if(type==15u) cap=130.0;
         else if(type==14u) cap=26.0; // 原 88, 减小70%
         else if(type==6u) cap=120.0;
@@ -5318,15 +5330,6 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   rgb=min(rgb, vec3(1.25,1.05,0.75));
  }
   alpha=clamp((1.0-transm)*vColor.a*lifeFade*bodyFade,0.0,1.0);
-  // 云雾/烟雾: 密度滑条只影响整体亮度(稀薄感), 绝对不改变alpha阈值/形状/大小
-  if(vType==11u||vType==12u){
-   float sDensFinal=clamp((vType==11u?uTypeVfx[11].x:uTypeVfx[12].x),0.0,1.5);
-   // sDens(密度滑条): 只影响最终rgb亮度(稀薄感), 绝对不改变alpha/形状/大小
-   // sv==5棉花白云在后处理中单独应用; 其他云类型在此应用
-   float sDensEarly=clamp((vType==11u?uTypeVfx[11].x:uTypeVfx[12].x),0.0,1.5);
-   int svPre=clamp(vTexIdx-(vType==11u?112:122), 0, 9);
-   if(vType==12u || svPre!=5) rgb*=mix(0.35, 1.30, sDensEarly/1.5);
-  }
  // 水花/水波: 屏幕折射 — 适度像素位移 (过大则光影来源错乱)
  bool isWater=(vType==14u||vType==15u||(vType==7u&&vSplash>=0.5));
  if(isWater){
@@ -5428,38 +5431,72 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
           // carving: 低perlin区域压暗RGB → 角度方向有明暗变化(团块感)
           float lumpCarve = smoothstep(0.20, 0.65, lumpField);
           float lumpMul = mix(0.30, 1.0, lumpCarve);
-         // ── 方向光照 (XY平面, 适配billboard z≈0) ──
-         // uLightDir.xy = (roll, pitch) 度数
-         // pitch = 太阳高度角: 0=天顶(正上方照下), 90=地平线(水平), 180=正下方
-         // roll = 水平方位角: 0=前方, 90=右, 180=后方, 270=左
-          float rollRad = uLightDir.x * 0.0174533;
-          float pitchRad = uLightDir.y * 0.0174533;
-          // 太阳方向在XY平面的投影:
-          // pitch=0(天顶) → (0,1) 纯垂直: 上亮下暗
-          // pitch=90(地平线) → (cos(roll),0) 纯水平: roll控制左右
-          // pitch=45(斜阳) → (cos(roll)*0.707, 0.707) 斜向
-          vec2 lightDir2D = normalize(vec2(
-              cos(rollRad) * sin(pitchRad) + 0.001,
-              cos(pitchRad)
-          ));
-          vec2 lp2 = vec2(vLocalPos.x, -vLocalPos.y * 2.0);  // 翻转Y: 屏幕坐标Y向下, 光照Y向上
-          float lStr = clamp(uLightDir.z, 0.0, 2.0);
-          float ndl = clamp(dot(lp2, lightDir2D)*0.5+0.5, 0.0, 1.0);
-          float hi = pow(smoothstep(0.55, 0.95, ndl), 1.2);
-          float lo = smoothstep(0.02, 0.65, ndl);
-          vec3 shadowCol = lightColor * vec3(0.30, 0.32, 0.42);
-          vec3 hiCol = min(lightColor*vec3(1.25, 1.20, 1.12), vec3(1.30));
-          // 光照直接决定rgb: lit已经是带光照信息的云体颜色
-          // lStr控制光照强度(0=无光照→纯阴影色, 1=正常, 2=强光)
-          vec3 lit = mix(shadowCol, lightColor, lo);
-          lit = mix(lit, hiCol, hi*0.60);
-          // mix光照强度: lStr=0时lit偏暗, lStr=1时正常, lStr>1时增强
-          rgb = mix(lightColor*0.55, lit, clamp(lStr, 0.0, 1.0));
-          rgb *= lumpMul;
-          // 密度参数: 在后处理之后施加, 改变整体亮度/稀薄感(不碰alpha/形状)
-          float sDensF = clamp(uTypeVfx[11].x, 0.0, 1.5);
-          rgb *= mix(0.30, 1.25, sDensF/1.5);
-          rgb = min(rgb, vec3(1.30));
+          // ── 方向光照 (屏幕空间, roll/pitch完全解耦) ──
+          // uLightDir.xy = (roll, pitch) 度数
+          //
+          // === roll (水平角度): 光源绕图片旋转, 控制亮面方位 ===
+          //   0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮, 360°线性过渡
+          //   光照方向向量: roll=0°→(-1,0), 90°→(0,1), 180°→(1,0), 270°→(0,-1)
+          //
+          // === pitch (仰角度): 光照模式, 4个关键角度间线性过渡 ===
+          //   0°=正面光: 全亮(均匀照亮, 无方向差异)
+          //   90°=侧光: roll控制方向(上方/侧面/下方等)
+          //   180°=逆光: 边缘亮(菲涅耳, 中心暗)
+          //   270°=无光: 全暗
+          //   原理: 用cos/sin正交分解为4个权重
+          //     A=cos(pitch): 正→前亮, 负→逆光
+          //     B=sin(pitch): 正→方向光, 负→全暗
+           float rollRad = uLightDir.x * 0.0174533;
+           float pitchRad = uLightDir.y * 0.0174533;
+           float lStr = clamp(uLightDir.z, 0.0, 2.0);
+           // vLocalPos: 云粒子在单位盒[-2,2]内的屏幕空间坐标 (X右Y上)
+           // lp2: Y方向适当拉伸使光照效果更明显
+           vec2 lp2 = vec2(vLocalPos.x, vLocalPos.y * 2.0);
+           // ── roll: 2D方向光照向量 ──
+           // roll=0°: lightVec=(-1,0)→光源在左→左亮
+           // roll=90°: lightVec=(0,1)→光源在上→上亮
+           // roll=180°: lightVec=(1,0)→光源在右→右亮
+           // roll=270°: lightVec=(0,-1)→光源在下→下亮
+           vec2 lightVec = vec2(-cos(rollRad), sin(rollRad));
+           // 方向亮度: 朝光源的像素亮, 背光源的像素暗
+           float dirNdl = clamp(dot(lp2, lightVec) * 0.5 + 0.5, 0.0, 1.0);
+           // ── pitch: 4状态权重 (cos/sin正交分解) ──
+           float pA = cos(pitchRad);
+           float pB = sin(pitchRad);
+           float frontW = max(0.0, pA);   // 正面光强度: 0°=1(全亮)
+           float dirW   = max(0.0, pB);   // 方向光强度: 90°=1(roll控制)
+           float rimW   = max(0.0, -pA);  // 逆光边缘强度: 180°=1(边缘亮)
+           float darkW  = max(0.0, -pB);  // 全暗强度: 270°=1(全暗)
+           // ── 边缘亮度: 离中心越远越亮 (菲涅耳效应) ──
+           float rimFactor = clamp(length(lp2) / 2.8, 0.0, 1.0);
+           // ── 综合亮度 [0,1] ──
+           // frontW: 全亮 → brightness贡献1.0
+           // dirW: 方向光 → brightness贡献dirNdl (0~1, roll控制)
+           // rimW: 逆光 → brightness贡献rimFactor (中心暗边缘亮)
+           // darkW: 全暗 → 贡献0
+           float brightness = frontW * 1.0
+                            + dirW * dirNdl
+                            + rimW * rimFactor;
+           // darkW降低整体亮度: 270°时darkW=1→brightness归零
+           brightness *= (1.0 - darkW);
+           brightness = clamp(brightness, 0.0, 1.0);
+           // ── 亮度→颜色映射 (方向光照) ──
+           vec3 shadowCol = lightColor * vec3(0.50, 0.52, 0.58);
+           vec3 hiCol = min(lightColor * vec3(1.25, 1.20, 1.12), vec3(1.35));
+           float litW = smoothstep(0.10, 0.75, brightness);
+           float hiW = pow(smoothstep(0.55, 1.0, brightness), 1.5);
+           vec3 dirLit = mix(shadowCol, lightColor, litW);
+           dirLit = mix(dirLit, hiCol, hiW * 0.50);
+           // ── 环境光: 全图亮度×环境光系数 ──
+           // uEnvAmbient = 图片平均色RGB, uEnvAmbientCoef = 用户控制系数(0~2)
+           vec3 ambientLit = lightColor * (0.45 + uEnvAmbient * 1.5 * uEnvAmbientCoef);
+           // ── 最终颜色: 方向光照 × lStr + 环境光 × (1-lStr) ──
+           // lStr=0: 纯环境光(均匀照亮, 无方向差异)
+           // lStr=1: 方向光照+50%环境光(立体感+底色)
+           // lStr=2: 强方向光照(浓烈明暗对比)
+           float lMix = clamp(lStr * 0.5, 0.0, 1.0); // lStr 0→0, 1→0.5, 2→1.0
+           rgb = mix(ambientLit, dirLit, lMix);
+           rgb *= mix(0.65, 1.0, lumpMul); // lumpMul: 团块亮度调制
        } else if(sv==4){
      vec3 albedo=applyUserColor(vec3(1.0));
      float cover=clamp(alpha, 0.0, 1.0);
@@ -5495,6 +5532,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    alpha=clamp(alpha*1.35, 0.0, 0.95);
   }
  }
+ // 云雾/烟雾: 密度滑条统一影响alpha透明度(低=稀薄, 高=浓密), 不碰rgb亮度
+ // 放在所有变体后处理之后, 确保不被覆盖
+ if(vType==11u||vType==12u){
+  float sDensFinal=clamp((vType==11u?uTypeVfx[11].x:uTypeVfx[12].x),0.0,1.5);
+  alpha*=mix(0.30, 1.0, sDensFinal/1.5);
+ }
  if(vType==9u){
   alpha=clamp(max(alpha, length(accum)*0.55*vColor.a*lifeFade*bodyFade),0.0,1.4);
   rgb*=mix(0.55,1.0,clamp(alpha*1.2,0.0,1.0));
@@ -5522,6 +5565,13 @@ void main(){
  // 雪/雹/雾烟火: 只画朝向相机的壳体(防双层), 射线已从该面射入 → 翻面仍可见
  if(vType==6u||vType==7u||vType==9u||vType==10u||vType==11u||vType==12u||vType==14u||vType==15u){
   if((vType==6u||vType==11u||vType==12u||vType==10u) && !gl_FrontFacing) discard;
+  // fix: volBox side faces (+-X/+-Y) project as thin strips under flat ext due to perspFactor
+  // gl_FrontFacing=true for these tris so they bypass discard above -> band artifacts
+  // Only allow raymarch on +-Z faces where |vLocalPos.z| is dominant component
+  if(vType==11u||vType==12u){
+   float ax=abs(vLocalPos.x), ay=abs(vLocalPos.y), az=abs(vLocalPos.z);
+   if(az < 0.99 || ax >= az || ay >= az) discard;
+  }
   vec3 rgb; float a;
   volumetricRaymarchAll(rgb,a);
   if(vType==14u||(vType==7u&&vSplash>=0.5&&vSplash<1.5)){

@@ -40,6 +40,7 @@
 #include "gl_shader_cache.h"
 #include "photo_editor/editor.h"
 #include "photo_editor/editor_ui.h"
+#include "screenshot_tool.h"
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -292,6 +293,12 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam,
     }
     break;
   }
+  case WM_HOTKEY: {
+    // 截屏全局热键（备用路径：RegisterHotKey(hwnd,...) 时走这里）
+    // 主路径在消息泵中直接处理（RegisterHotKey(nullptr,...) 的 WM_HOTKEY 不经过 WndProc）
+    handleScreenshotHotkey(wParam, lParam);
+    break;
+  }
 #ifdef _WIN32
   case WM_SETTINGCHANGE: {
     // 检测外部壁纸修改：用户在 Windows 设置中更换壁纸时自动取消桌面模式
@@ -327,6 +334,17 @@ int main(int argc, char **argv) {
   // Windows 高 DPI：须在任何窗口创建 / GetSystemMetrics 之前启用
 #ifdef _WIN32
   enableDpiAwareness();
+#endif
+
+#ifdef _WIN32
+  // --screenshot: 独立截屏模式 — 不加载图片/窗口/DX11/插件等重资源
+  // 热键由主 fcc 进程注册，触发后启动 fcc.exe --screenshot 子进程
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--screenshot") == 0) {
+      int ret = runScreenshotMode();
+      fccForceExitNow(ret);
+    }
+  }
 #endif
 
   // === 全局随机数种子: 高精度时间初始化 ===
@@ -462,8 +480,9 @@ int main(int argc, char **argv) {
           !strcmp(argv[i], "--gen-shader-cache") ||
           !strcmp(argv[i], "--gen-gl-shader-cache") ||
           !strcmp(argv[i], "--shader_cache") ||
-          !strcmp(argv[i], "--associate_file_types") ||
+          !strncmp(argv[i], "--associate_file_types", 22) ||
           !strcmp(argv[i], "--unassociate_file_types") ||
+          !strcmp(argv[i], "--screenshot") ||
           !strcmp(argv[i], "--test-particle-gl") ||
           !strcmp(argv[i], "--debug")) {
         isCli = true;
@@ -519,9 +538,10 @@ int main(int argc, char **argv) {
           "  --gen-shader-cache [目录] 预编译本机 HLSL 缓存（安装/构建用）\n"
           "  --gen-gl-shader-cache [目录] 预编译 GL 粒子 shader 缓存（安装/构建用）\n"
           "  --shader_cache           生成着色器缓存到 exe 旁 .cache\\shader_cache 目录\n"
-          "  --associate_file_types   关联所有支持的媒体文件类型并退出\n"
+          "  --associate_file_types[=ext1,ext2,...]  关联媒体文件类型并退出（无参数=全部）\n"
           "  --unassociate_file_types 取消所有媒体文件类型关联并退出\n"
           "  --shot <输出.png>       截图模式\n"
+          "  --screenshot           屏幕截屏模式（全局热键触发）\n"
           "  --auto-test             自动化测试（昆虫粒子渲染验证）\n"
           "  --test-all              全量测试\n"
           "  --log-positions         记录位置\n"
@@ -738,19 +758,39 @@ int main(int argc, char **argv) {
     fccForceExitNow(ok ? 0 : 10);
   }
 
-  // 安装时使用: 注册所有支持的媒体文件类型关联，然后退出
+  // 安装时使用: 注册媒体文件类型关联，然后退出
+  // 支持 --associate_file_types（全部）或 --associate_file_types=jpg,png,...（指定）
   for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--associate_file_types") != 0)
+    if (strncmp(argv[i], "--associate_file_types", 22) != 0)
       continue;
+    // 检查是否有 =ext1,ext2,... 参数
+    const char* eq = strchr(argv[i], '=');
     std::string exePath = getFccExePath();
     cliPrint("注册文件类型关联...\n");
-    // 同步注册（安装时需要确认完成后再继续）
-    for (const auto& ext : getImageExts())
-      registerOneExtension(exePath, ext);
-    for (const auto& ext : getVideoExts())
-      registerOneExtension(exePath, ext);
-    for (const auto& ext : getMusicExts())
-      registerOneExtension(exePath, ext);
+    if (eq) {
+      // 选择性注册：解析逗号分隔的扩展名列表
+      std::string extList(eq + 1);
+      std::string cur;
+      for (size_t j = 0; j <= extList.size(); j++) {
+        if (j == extList.size() || extList[j] == ',') {
+          if (!cur.empty()) {
+            std::string ext = (cur[0] != '.') ? ("." + cur) : cur;
+            registerOneExtension(exePath, ext);
+          }
+          cur.clear();
+        } else {
+          cur += extList[j];
+        }
+      }
+    } else {
+      // 全部注册
+      for (const auto& ext : getImageExts())
+        registerOneExtension(exePath, ext);
+      for (const auto& ext : getVideoExts())
+        registerOneExtension(exePath, ext);
+      for (const auto& ext : getMusicExts())
+        registerOneExtension(exePath, ext);
+    }
     cliPrint("文件类型关联完成\n");
     fccForceExitNow(0);
   }
@@ -973,6 +1013,11 @@ int main(int argc, char **argv) {
     exeDirPathW = exeDirPathW.parent_path();
     settingsInit(pathToUtf8(exeDirPathW));
   }
+
+#ifdef _WIN32
+  // ---- 截屏全局热键注册（配置已加载） ----
+  registerScreenshotHotkeyFromConfig();
+#endif
 
 #ifdef _WIN32
   // 登录恢复：注入桌面背景媒体路径（须在目录扫描之前）
@@ -1200,45 +1245,14 @@ int main(int argc, char **argv) {
   ImGui::CreateContext();
   ImGuiIO &io = ImGui::GetIO();
   io.IniFilename = nullptr;
-  // 像素点对点：关闭需要双线性过滤的特性，启用NoBakedLines支持Nearest采样
-  ImGuiStyle &style = ImGui::GetStyle();
-  style.AntiAliasedLinesUseTex = false;
   // UI 间距/边框按系统 DPI 缩放（字号在每帧按 dpi 乘算，见 renderer）
+  ImGuiStyle &style = ImGui::GetStyle();
   if (dpiScale() != 1.0f)
     style.ScaleAllSizes(dpiScale());
-  io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines;
-  // 主字体：加载第一个可用字体（作为全局默认）
-  {
-    struct FontEntry { const wchar_t* path; const char* name; int fontNo; };
-    FontEntry primaryFonts[] = {
-        { L"C:\\Windows\\Fonts\\simsun.ttc", "NSimSun", 1 },  // 新宋体
-        { L"C:\\Windows\\Fonts\\msyh.ttc",   "YaHei",   0 },  // 微软雅黑
-        { L"C:\\Windows\\Fonts\\simhei.ttf", "SimHei",  0 },  // 黑体
-    };
-    bool fontLoaded = false;
-    for (auto& fe : primaryFonts) {
-      if (GetFileAttributesW(fe.path) != INVALID_FILE_ATTRIBUTES) {
-        char utf8Path[MAX_PATH];
-        WideCharToMultiByte(CP_UTF8, 0, fe.path, -1, utf8Path, MAX_PATH, nullptr, nullptr);
-        ImFontConfig cfg;
-        cfg.OversampleH = 1;
-        cfg.OversampleV = 1;
-        cfg.FontNo = fe.fontNo;
-        cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
-                              ImGuiFreeTypeLoaderFlags_LightHinting;
-        io.Fonts->AddFontFromFileTTF(
-            utf8Path, 0.0f, &cfg,
-            io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-        fontLoaded = true;
-        break;
-      }
-    }
-    if (!fontLoaded)
-      io.Fonts->AddFontDefault();
-  }
+  // 加载默认主字体（与截屏模式共用同一函数）
+  loadDefaultFont();
   // 启动后台异步扫描系统字体（供歌词等功能选用）
   startFontScan();
-  style.FontSizeBase = dpi((float)g_config.uiFontSize);
   dbgPrint("[字体] FontLoaderName=%s FontLoaderFlags=0x%x dpi=%.2f\n",
            io.Fonts->FontLoaderName ? io.Fonts->FontLoaderName : "NULL",
            io.Fonts->FontLoaderFlags, dpiScale());
@@ -1495,6 +1509,12 @@ int main(int argc, char **argv) {
   // 无参数启动(embeddedDisplay)固定速退模式，无论设置如何
   if (inputIsMusic || (!g_config.defaultResidentMode && !g_viewer.embeddedDisplay)) {
     applyResidentMode(true); // residentMode=true = 速退关闭
+  }
+
+  // 应用持久化的滚轮模式（音乐模式强制缩放）
+  if (!inputIsMusic && g_config.defaultWheelMode == 1 &&
+      g_viewer.images.size() > 1) {
+    g_viewer.wheelMode = WheelMode::Switch;
   }
 
 #ifdef _WIN32
@@ -1871,6 +1891,13 @@ int main(int argc, char **argv) {
     processRawInput();
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
+      // RegisterHotKey(nullptr,...) 投递的 WM_HOTKEY 消息 hwnd 为 NULL，
+      // DispatchMessageW 不会将其路由到窗口过程。
+      // 必须在消息泵中直接拦截处理。
+      if (msg.message == WM_HOTKEY) {
+        handleScreenshotHotkey(msg.wParam, msg.lParam);
+        continue;
+      }
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
       if (msg.message == WM_QUIT) {
@@ -2943,17 +2970,25 @@ int main(int argc, char **argv) {
               continue;
             hasRippleEmitter = true;
             // vfxA=水面远近(dropRadiusPx=波纹视觉大小), vfxB=折射幅度(perturbance), vfxC=涟漪强度(strengthScale)
+            // vfxA=0代表水面无穷远→波纹小到不可见; vfxA=0.5保持当前效果; 中间线性过渡
             rp.dropRadiusPx = 20.0f * (e.vfxA / 0.50f);
             rp.perturbance = 0.03f * (e.vfxB / 0.50f);
             rp.strengthScale = e.vfxC / 0.30f;
-            // 衰减速度 vfxD: 0.60→jquery 0.995; 默认 0.90 稍快; 1.5(顶)→0.92 ≈1秒平复(@60Hz)
+            // 水面远近(vfxA)作为全局缩放: vfxA<0.5时, 折射幅度和涟漪强度也按比例缩减
+            {
+                float vfxA_clamped = std::clamp(e.vfxA, 0.0f, 1.5f);
+                float distScale = std::clamp(vfxA_clamped / 0.50f, 0.0f, 1.0f); // 0=无穷远(不可见), 1=0.5(当前效果)
+                rp.perturbance *= distScale;
+                rp.strengthScale *= distScale;
+            }
+            // 衰减速度 vfxD: 0=永不衰减(damp=1.0); 0.60→0.995; 1.5(顶)→0.92 ≈1秒平复(@60Hz)
             {
               float x = e.vfxD;
               if (x < 0.0f) x = 0.0f;
               if (x > 1.5f) x = 1.5f;
               if (x <= 0.60f) {
                 float t = x / 0.60f;
-                rp.damp = 0.9995f + (0.995f - 0.9995f) * t;
+                rp.damp = 1.0f + (0.995f - 1.0f) * t;
               } else {
                 float t = (x - 0.60f) / (1.5f - 0.60f);
                 rp.damp = 0.995f + (0.92f - 0.995f) * t;
@@ -2964,7 +2999,7 @@ int main(int argc, char **argv) {
             if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
             if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
             if (rp.damp < 0.90f) rp.damp = 0.90f;
-            if (rp.damp > 0.9998f) rp.damp = 0.9998f;
+            if (rp.damp > 1.0f) rp.damp = 1.0f;
             // 透视: 取所有水波 emitter 的 max(vfxE); 再与面板滑条取 max
             // (旧逻辑 break 首个 emitter → 多 slot 时 UI 改了当前槽但渲染仍读到 vfxE=0)
             if (e.vfxE > rp.perspective) rp.perspective = e.vfxE;
@@ -2982,13 +3017,20 @@ int main(int argc, char **argv) {
             rp.dropRadiusPx = 20.0f * (a / 0.50f);
             rp.perturbance = 0.03f * (b / 0.50f);
             rp.strengthScale = c / 0.30f;
+            // 水面远近(vfxA)作为全局缩放: vfxA<0.5时, 折射幅度和涟漪强度也按比例缩减
+            {
+                float vfxA_clamped = std::clamp(a, 0.0f, 1.5f);
+                float distScale = std::clamp(vfxA_clamped / 0.50f, 0.0f, 1.0f);
+                rp.perturbance *= distScale;
+                rp.strengthScale *= distScale;
+            }
             {
               float x = d;
               if (x < 0.0f) x = 0.0f;
               if (x > 1.5f) x = 1.5f;
               if (x <= 0.60f) {
                 float t = x / 0.60f;
-                rp.damp = 0.9995f + (0.995f - 0.9995f) * t;
+                rp.damp = 1.0f + (0.995f - 1.0f) * t;
               } else {
                 float t = (x - 0.60f) / (1.5f - 0.60f);
                 rp.damp = 0.995f + (0.92f - 0.995f) * t;
@@ -2998,7 +3040,7 @@ int main(int argc, char **argv) {
             if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
             if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
             if (rp.damp < 0.90f) rp.damp = 0.90f;
-            if (rp.damp > 0.9998f) rp.damp = 0.9998f;
+            if (rp.damp > 1.0f) rp.damp = 1.0f;
             rp.perspective = e;
             rp.waveSpeed = (std::max)(0.01f, f);
           }
@@ -3040,11 +3082,10 @@ int main(int argc, char **argv) {
           down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         }
         // 声浪系数控制 bassBurst 触发水波的概率; 微风系数控制微风触发水波的概率
+        // per-type 独立参数: 由 applyTypeDefaults() 设置默认值, 不再回退全局 g_config
         float rippleBreeze = 0.0f, rippleAirwave = 0.0f;
         if (particles::g_particleUI) {
           particles::g_particleUI->rippleWindScale(rippleBreeze, rippleAirwave);
-          if (rippleBreeze <= 0.0f) rippleBreeze = g_config.particleBreezeScale;
-          if (rippleAirwave <= 0.0f) rippleAirwave = g_config.particleAirwaveScale;
         }
         // 重低音爆发→声浪冲击: 从下往上延迟触发 (底部0ms→顶部360ms)
         {
@@ -3059,13 +3100,22 @@ int main(int argc, char **argv) {
                 float t = plugins().bassBurstIntensity();
                 if (t < 0.0f) t = 0.0f;
                 if (t > 1.0f) t = 1.0f;
+                // 力度系数(airwaveVolume)直接乘到水波强度, 让面板参数生效
+                float volScale = g_config.airwaveVolume;
+                if (volScale < 0.0f) volScale = 0.0f;
+                if (volScale > 2.0f) volScale = 2.0f;
+                // 持续时间(airwaveDuration)影响落点数: 持续越长→更多落点(更强冲击)
+                float durScale = g_config.airwaveDuration / 0.16f; // 1.0=默认
+                if (durScale < 0.0f) durScale = 0.0f;
+                if (durScale > 3.0f) durScale = 3.0f;
                 const float rad = rp.dropRadiusPx * (0.7f + 0.3f * t) * 0.5f;
                 const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
-                const float str = 0.14f * strScale * (0.5f + 0.5f * t) * awScale;
+                const float str = 0.14f * strScale * (0.5f + 0.5f * t) * awScale * volScale;
                 // 冲击强度越高, 落点数越多 (3~6), 多点分散冲击形成明显水波
-                int nDrops = 2 + (int)(awScale + 0.5f);
+                // 持续时间也影响落点数
+                int nDrops = 2 + (int)((awScale + 0.5f) * durScale);
                 if (nDrops < 3) nDrops = 3;
-                if (nDrops > 6) nDrops = 6;
+                if (nDrops > 8) nDrops = 8;
                 // 从下往上延迟: UV空间 windDirV=-1 (v减小=向上)
                 // injectDelayedDrops按投影计算: v大(底部)→delay小, v小(顶部)→delay大
                 if (rad >= 0.05f && str >= 1e-6f)
@@ -3189,6 +3239,20 @@ int main(int argc, char **argv) {
             s_rainDropAccum = 0.0;
             s_hailDropAccum = 0.0;
           }
+        }
+        // 传入光照参数到水波渲染
+        if (particles::g_particleUI) {
+          rp.lightRoll = particles::g_particleUI->getLightRoll();
+          rp.lightPitch = particles::g_particleUI->getLightPitch();
+          rp.lightStr = particles::g_particleUI->getLightStr();
+          rp.ambientCoef = particles::g_particleUI->getAmbientCoef();
+        }
+        if (particles::g_particleSystem) {
+          // 全图平均亮度: envAmbient RGB → 灰度
+          float ar = particles::g_particleSystem->envAmbientR();
+          float ag = particles::g_particleSystem->envAmbientG();
+          float ab = particles::g_particleSystem->envAmbientB();
+          rp.ambientLum = 0.299f * ar + 0.587f * ag + 0.114f * ab;
         }
         dx11ripples::frame(mx, my, inside, down, rp);
       }

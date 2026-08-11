@@ -10,6 +10,7 @@
 #include "airwave.h"
 #include "../log.h"
 #include "../cpu_idle.h"
+#include "../image_meta.h"
 
 #include <exception>
 #include <cstdarg>
@@ -27,6 +28,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
+#include <fstream>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1444,6 +1446,7 @@ void vp_music_lyrics_select_source(VideoPluginHandle* h, int idx) {
 // Forward declaration for the C++ function in tag_writer.cpp
 } // extern "C"
 bool saveLyricsEmbedded(const std::string& musicPath, const std::string& lrcText);
+bool saveCoverEmbedded(const std::string& musicPath, const uint8_t* coverData, size_t coverSize);
 extern "C" {
 
 bool vp_music_lyrics_save_embedded(const char* musicPath, const char* lrcText) {
@@ -1472,6 +1475,155 @@ bool vp_music_lyrics_save_embedded(const char* musicPath, const char* lrcText) {
         if (player) {
             // Reload the file and restore position
             pluginLog("[歌词] 重新加载文件并恢复播放位置: %.1f\n", savedPos);
+            player->loadFile(path, savedPos, wasPaused);
+        }
+
+        return ok;
+    } catch(...) { return false; }
+}
+
+// ---- Save embedded cover art into music file ----
+// Saves the currently displayed cover image with injected .fcc.json overlay data
+// into the music file's tag (MP3: APIC, FLAC: PICTURE).
+// Forward declarations for functions in tag_writer.cpp and host-provided helpers
+
+bool vp_music_cover_save_embedded(const char* musicPath) {
+    if (!musicPath) return false;
+    try {
+        std::string path(musicPath);
+
+        // 1. Get current cover raw image data (JPEG/PNG bytes)
+        const uint8_t* coverRaw = nullptr;
+        int coverSize = 0;
+        if (!s_coverBrowser.getRawData(&coverRaw, &coverSize) || !coverRaw || coverSize <= 0) {
+            pluginLog("[封面] 保存内嵌封面: 无法获取当前封面原始数据\n");
+            return false;
+        }
+
+        // 2. Get the current overlay key to read .fcc.json data for this cover
+        //    The overlay key is computed by syncMusicOverlayKey() in the host.
+        //    For embedded covers: musicPath#CoverLabel (e.g. "song.mp3#Cover 1")
+        //    For fcc.jpg: dir/#fcc.jpg
+        //    For directory files: the image path directly
+        //    We need the host to provide the overlay data JSON.
+        std::string coverMetaJson;
+        if (s_hostApi && s_hostApi->get_current_file_path) {
+            // Build overlay key the same way as computeMusicOverlayKey()
+            std::string overlayKey;
+            std::string coverLabel = s_coverBrowser.label();
+            std::string musicPathNorm = path;
+            for (auto& c : musicPathNorm) if (c == '\\') c = '/';
+            if (coverLabel == "fcc.jpg") {
+                size_t pos = musicPathNorm.find_last_of('/');
+                std::string dir = (pos != std::string::npos) ? musicPathNorm.substr(0, pos) : "";
+                if (!dir.empty())
+                    overlayKey = dir + "/#fcc.jpg";
+                else
+                    overlayKey = "#fcc.jpg";
+            } else {
+                // Check if it's a directory file
+                if (s_coverBrowser.isDirectoryFile()) {
+                    overlayKey = s_coverBrowser.sourcePath();
+                } else {
+                    overlayKey = musicPathNorm + "#" + coverLabel;
+                }
+            }
+
+            // Read .fcc.json overlay data for this key
+            // Use the host API to get the JSON (same mechanism as saveToMetadata)
+            // We read .fcc.json directly from disk
+            if (!overlayKey.empty()) {
+                // Extract dir and filename from overlayKey
+                std::string dir;
+                size_t slashPos = overlayKey.find_last_of('/');
+                std::string fname = (slashPos != std::string::npos) ? overlayKey.substr(slashPos + 1) : overlayKey;
+                dir = (slashPos != std::string::npos) ? overlayKey.substr(0, slashPos) : "";
+
+                std::string jsonPath = dir.empty() ? ".fcc.json" : (dir + "/.fcc.json");
+
+#ifdef _WIN32
+                std::ifstream jf;
+                {
+                    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+                    if (wlen > 1) {
+                        std::wstring wpath(wlen - 1, 0);
+                        MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
+                        jf.open(wpath);
+                    }
+                }
+#else
+                std::ifstream jf(jsonPath);
+#endif
+                if (jf) {
+                    // Parse JSON using simple string matching (avoid nlohmann/json dependency in plugin)
+                    std::string content((std::istreambuf_iterator<char>(jf)),
+                                        std::istreambuf_iterator<char>());
+                    jf.close();
+                    // Find the image entry by filename
+                    // We need to extract the JSON object for this specific image
+                    // Simple approach: use nlohmann/json if available, otherwise manual parse
+                    // Since tag_writer.cpp already has nlohmann via curve.cpp pattern...
+                    // Actually the plugin DLL doesn't link nlohmann/json directly.
+                    // We'll do a simple manual extraction.
+                    // Look for "fname": { ... } in the images object
+                    std::string searchKey = "\"" + fname + "\":";
+                    size_t keyPos = content.find(searchKey);
+                    if (keyPos != std::string::npos) {
+                        // Find the opening brace after the key
+                        size_t bracePos = content.find('{', keyPos);
+                        if (bracePos != std::string::npos) {
+                            // Find matching closing brace
+                            int depth = 1;
+                            size_t i = bracePos + 1;
+                            while (i < content.size() && depth > 0) {
+                                if (content[i] == '{') depth++;
+                                else if (content[i] == '}') depth--;
+                                if (depth == 0) break;
+                                i++;
+                            }
+                            if (depth == 0 && i < content.size()) {
+                                coverMetaJson = content.substr(bracePos, i - bracePos + 1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Inject metadata into cover image bytes
+        std::vector<uint8_t> finalCoverData;
+        if (!coverMetaJson.empty() && coverMetaJson != "{}") {
+            auto injected = image_meta::writeMetaToMemory(coverRaw, (size_t)coverSize, coverMetaJson);
+            if (!injected.empty()) {
+                finalCoverData = std::move(injected);
+                pluginLog("[封面] 注入元数据成功: %zu → %zu bytes\n",
+                          (size_t)coverSize, finalCoverData.size());
+            } else {
+                pluginLog("[封面] 元数据注入失败，使用原始图片\n");
+                finalCoverData.assign(coverRaw, coverRaw + coverSize);
+            }
+        } else {
+            pluginLog("[封面] 无.fcc.json数据，使用原始图片\n");
+            finalCoverData.assign(coverRaw, coverRaw + coverSize);
+        }
+
+        // 4. Record playback state for restoration after save
+        double savedPos = 0;
+        bool wasPaused = false;
+        VideoPlayer* player = (s_activeHandle && s_activeHandle->player) ? s_activeHandle->player : nullptr;
+
+        if (player) {
+            savedPos = player->position();
+            wasPaused = player->isPaused();
+            player->stop();
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        }
+
+        pluginLog("[封面] 保存内嵌封面: %s (%zu bytes cover)\n", path.c_str(), finalCoverData.size());
+        bool ok = saveCoverEmbedded(path, finalCoverData.data(), finalCoverData.size());
+
+        if (player) {
+            pluginLog("[封面] 重新加载文件并恢复播放位置: %.1f\n", savedPos);
             player->loadFile(path, savedPos, wasPaused);
         }
 

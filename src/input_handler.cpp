@@ -2108,19 +2108,94 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                       cursorPos.x <= (long)g_infoBarCloseBtn.x2 &&
                       cursorPos.y >= (long)g_infoBarCloseBtn.y1 &&
                       cursorPos.y <= (long)g_infoBarCloseBtn.y2;
-    if (onCloseBtn) {
-      // 仅当按下动作也发生在按钮上时才触发退出（防止从图片拖拽到此释放误触发）
+    bool onMinBtn = g_infoBarMinBtn.valid &&
+                    cursorPos.x >= (long)g_infoBarMinBtn.x1 &&
+                    cursorPos.x <= (long)g_infoBarMinBtn.x2 &&
+                    cursorPos.y >= (long)g_infoBarMinBtn.y1 &&
+                    cursorPos.y <= (long)g_infoBarMinBtn.y2;
+    if (onCloseBtn || onMinBtn) {
+      // 仅当按下动作也发生在按钮上时才触发（防止从图片拖拽到此释放误触发）
       static bool s_lmbPressedOnCloseBtn = false;
+      static bool s_lmbPressedOnMinBtn = false;
       if (lmbDownNow && !v.lmbWasDown) {
-        s_lmbPressedOnCloseBtn = true;
+        if (onCloseBtn) s_lmbPressedOnCloseBtn = true;
+        if (onMinBtn) s_lmbPressedOnMinBtn = true;
       }
-      if (!lmbDownNow && v.lmbWasDown && s_lmbPressedOnCloseBtn) {
-        dbgPrint("[退出] 信息栏退出按钮被点击\n");
-        v.shouldExit = true;
+      if (!lmbDownNow && v.lmbWasDown) {
+        if (s_lmbPressedOnCloseBtn && onCloseBtn) {
+          dbgPrint("[退出] 信息栏退出按钮被点击\n");
+          v.shouldExit = true;
+        }
+        if (s_lmbPressedOnMinBtn && onMinBtn) {
+          dbgPrint("[最小化] 信息栏最小化按钮被点击\n");
+          ShowWindow(g_hwnd, SW_MINIMIZE);
+        }
         s_lmbPressedOnCloseBtn = false;
+        s_lmbPressedOnMinBtn = false;
       }
-      if (!lmbDownNow) s_lmbPressedOnCloseBtn = false;
+      if (!lmbDownNow) {
+        s_lmbPressedOnCloseBtn = false;
+        s_lmbPressedOnMinBtn = false;
+      }
       // 在按钮区域：更新按键状态并阻止后续拖拽逻辑
+      v.lmbWasDown = lmbDownNow;
+      v.mouseOnImage = false;
+      return;
+    }
+  }
+
+  // 信息栏可点击文字区域：滚轮模式 / 速退模式
+  // 检测点击（按下→释放在同一区域内），切换相应模式
+  {
+    bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+
+    auto checkClickRect = [&](const InfoBarClickRect& rect) -> bool {
+      return rect.valid &&
+             cursorPos.x >= (long)rect.x1 &&
+             cursorPos.x <= (long)rect.x2 &&
+             cursorPos.y >= (long)rect.y1 &&
+             cursorPos.y <= (long)rect.y2;
+    };
+
+    bool onWheelMode = checkClickRect(g_infoBarWheelModeBtn);
+    bool onResident = checkClickRect(g_infoBarResidentBtn);
+
+    if (onWheelMode || onResident) {
+      static bool s_lmbPressedOnText = false;
+      static bool s_pressedOnWheel = false;  // 记录按下时在哪个文字上
+      static bool s_pressedOnResident = false;
+
+      if (lmbDownNow && !v.lmbWasDown) {
+        s_lmbPressedOnText = true;
+        s_pressedOnWheel = onWheelMode;
+        s_pressedOnResident = onResident;
+      }
+      if (!lmbDownNow && v.lmbWasDown && s_lmbPressedOnText) {
+        if (s_pressedOnWheel && onWheelMode) {
+          toggleWheelMode();
+          v.showInfoBar();
+        }
+        if (s_pressedOnResident && onResident) {
+          // 直接调用 applyResidentMode 避免 toggleResidentMode 内部的 toast
+          if (!(v.isMusic && v.residentMode)) {
+            applyResidentMode(!v.residentMode);
+            // 持久化到 fcc.json
+            g_config.defaultResidentMode = !v.residentMode;
+            settingsSave();
+            v.needsUpdate = true;
+          }
+          v.showInfoBar();
+        }
+        s_lmbPressedOnText = false;
+        s_pressedOnWheel = false;
+        s_pressedOnResident = false;
+      }
+      if (!lmbDownNow) {
+        s_lmbPressedOnText = false;
+        s_pressedOnWheel = false;
+        s_pressedOnResident = false;
+      }
+      // 在文字区域：更新按键状态并阻止后续拖拽逻辑
       v.lmbWasDown = lmbDownNow;
       v.mouseOnImage = false;
       return;
@@ -2707,20 +2782,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (!v.hasDragged &&
           (curTime - v.mouseDownTime) * 1000.0 < g_config.clickThresholdMs) {
         if ((curTime - v.lastClickTime) < 0.35) {
-          // 双击：撤销第一次单击的滚轮模式切换，取消toast，改为切换全屏
-          // 音乐模式：双击不触发任何操作（不切换滚轮模式，也不切换全屏）
+          // 双击：切换全屏
+          // 音乐模式：双击不触发任何操作
           if (!v.isMusic) {
-            toggleWheelMode();
-            v.pendingWheelToast = false;
             toggleFullscreen(v);
-          }
-        } else {
-          // 单击：立即切换滚轮模式，toast延迟到确认不是双击后显示
-          // 音乐模式：禁用滚轮切换，单击不触发模式切换
-          if (!v.isMusic) {
-            toggleWheelMode();
-            v.pendingWheelToast = true;
-            v.pendingWheelToastTime = curTime;
           }
         }
         v.lastClickTime = curTime;
@@ -2738,12 +2803,6 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
   v.lmbWasDown = lmbDown;
-
-  // 延迟显示滚轮模式toast（确认不是双击后才显示）
-  if (v.pendingWheelToast && (curTime - v.pendingWheelToastTime) > 0.35) {
-    v.pendingWheelToast = false;
-    v.showToast(_(v.wheelMode == WheelMode::Zoom ? "滚轮缩放" : "滚轮切换"));
-  }
 }
 
 void processRawInput() { processRawInputImpl(); }
@@ -2787,6 +2846,9 @@ void toggleResidentMode() {
   }
   applyResidentMode(!v.residentMode);
   // residentMode=true → 速退关闭；residentMode=false → 速退开启
+  // 持久化到 fcc.json: residentMode=true → defaultResidentMode=false; 反之亦然
+  g_config.defaultResidentMode = !v.residentMode;
+  settingsSave();
   v.showToast(v.residentMode ? _("速退模式: 关") : _("速退模式：鼠标离图即退出"));
   v.needsUpdate = true;
 }

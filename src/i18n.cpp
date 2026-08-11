@@ -189,6 +189,57 @@ void I18n::initDefaults() {
     auto &t = ld.translations;
     // Toasts
     t["已保存"] = "Saved";
+    // Screenshot tool
+    t["拖拽选择截屏区域    ESC 取消"] = "Drag to select    ESC to cancel";
+    t["已复制到剪贴板"] = "Copied to clipboard";
+    t["箭头"] = "Arrow";
+    t["直线"] = "Line";
+    t["矩形"] = "Rect";
+    t["文字"] = "Text";
+    t["撤销 (Ctrl+Z)"] = "Undo (Ctrl+Z)";
+    t["完成"] = "Done";
+    t["标注"] = "Annotate";
+    t["标注工具"] = "Annotation tools";
+    t["重选"] = "Reset";
+    t["重新选区"] = "Reset selection";
+    t["保存"] = "Save";
+    t["保存为文件"] = "Save to file";
+    t["复制"] = "Copy";
+    t["复制到剪贴板 (Enter)"] = "Copy to clipboard (Enter)";
+    t["编辑"] = "Edit";
+    t["打开系统编辑器"] = "Open in system editor";
+    t["取消"] = "Cancel";
+    t["取消 (ESC)"] = "Cancel (ESC)";
+    t["输入标注文字:"] = "Enter annotation text:";
+    // Screenshot tool - new features
+    t["截屏帮助##shot_help"] = "Screenshot Help##shot_help";
+    t["操作方式（帮助窗口不会被截取）"] = "Controls (help window is excluded from capture)";
+    t["左键拖拽 — 矩形选择截屏区域"] = "Left drag - Rectangle select";
+    t["Ctrl+左键点击 — 选择程序窗口区域"] = "Ctrl+Left click - Select window region";
+    t["右键拖拽 — 画贝塞尔曲线选区"] = "Right drag - Draw Bezier curve selection";
+    t["Ctrl+右键点击 — 魔术棒自动轮廓"] = "Ctrl+Right click - Magic wand auto contour";
+    t["曲线内左键拖拽 — 移动曲线"] = "Left drag inside curve - Move curve";
+    t["曲线内滚轮 — 缩放曲线(步进1px)"] = "Wheel inside curve - Scale curve (1px step)";
+    t["控制点左键拖拽 — 移动控制点"] = "Left drag on handle - Move control point";
+    t["控制点右键 — 菜单(复制/剪切/粘贴/删除/撤销/重做)"] = "Right click on handle - Menu (copy/cut/paste/delete/undo/redo)";
+    t["按 H 键可再次打开此帮助"] = "Press H to reopen this help";
+    t["复制线框"] = "Copy curve";
+    t["剪切线框"] = "Cut curve";
+    t["粘贴线框"] = "Paste curve";
+    t["删除线框"] = "Delete curve";
+    t["椭圆"] = "Ellipse";
+    t["画笔"] = "Brush";
+    t["颜色"] = "Color";
+    t["选择颜色"] = "Select color";
+    t["字体"] = "Font";
+    t["大小"] = "Size";
+    t["清空"] = "Clear";
+    t["清空所有线框"] = "Clear all frames";
+    t["左键拖拽 — 矩形线框"] = "Left drag - Rectangle frame";
+    t["右键拖拽 — 画贝塞尔曲线线框"] = "Right drag - Bezier curve frame";
+    t["线框内左键拖拽 — 移动线框"] = "Left drag inside frame - Move frame";
+    t["线框内滚轮 — 缩放线框"] = "Wheel inside frame - Scale frame";
+    t["线框内右键 — 菜单(复制/剪切/粘贴/删除/撤销/重做)"] = "Right click inside frame - Menu (copy/cut/paste/delete/undo/redo)";
     t["已复制曲线"] = "Curve copied";
     t["已剪切曲线"] = "Curve cut";
     t["已粘贴曲线"] = "Curve pasted";
@@ -952,6 +1003,7 @@ void I18n::initDefaults() {
     t["音乐视频"] = "Music & Video";
     t["音乐面板自动隐藏"] = "Auto-hide music panel";
     t["默认速退模式"] = "Default quick-exit mode";
+    t["默认滚轮模式"] = "Default wheel mode";
     // Keybind binding display names
     t["Ctrl+滚轮上"] = "Ctrl+Wheel Up";
     t["Ctrl+滚轮下"] = "Ctrl+Wheel Down";
@@ -1302,6 +1354,7 @@ void I18n::initDefaults() {
     t["信息栏显示FPS"] = "情報バーにFPS表示";
     t["最大帧率(200=不限)"] = "最大FPS(200=無制限)";
     t["默认速退模式"] = "デフォルトクイックエグジット";
+    t["默认滚轮模式"] = "デフォルトホイールモード";
     t["最大帧率(200=不限)"] = "最大FPS(200=無制限)";
     t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "カーソル非表示遅延(秒,最大=非表示)";
     t["小图跳过阈值"] = "小画像スキップ比";
@@ -2042,6 +2095,7 @@ void I18n::initDefaults() {
     t["垂直同步"] = "Sync. vertic.";
     t["信息栏显示FPS"] = "FPS dans barre info";
     t["默认速退模式"] = "Mode résident par défaut";
+    t["默认滚轮模式"] = "Mode molette par défaut";
     t["最大帧率(200=不限)"] = "FPS max(200=illimité)";
     t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Délai masquage souris(s,max=jamais)";
     t["小图跳过阈值"] = "Seuil img petite";
@@ -2829,7 +2883,7 @@ void I18n::initDefaults() {
     t["信息栏显示FPS"] = "FPS in Infoleiste";
     t["最大帧率(200=不限)"] = "Max FPS(200=unbegrenzt)";
     t["默认速退模式"] = "Default quick exit mode";
-    t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Maus ausblenden Verz.(s,max=nie)";
+    t["默认滚轮模式"] = "Standard-Radmodus";
     t["小图跳过阈值"] = "Kleinbild überspringen";
     t["右键长按判定(秒)"] = "RMT Haltedauer(s)";
     t["贝塞尔控制点数"] = "Bézier-Punkte";
@@ -3613,7 +3667,7 @@ void I18n::initDefaults() {
     t["最大帧率(200=不限)"] = "FPS máx(200=sin límite)";
     t["信息栏显示FPS"] = "FPS en barra info";
     t["默认速退模式"] = "Default quick exit mode";
-    t["鼠标隐藏延迟(秒,最大=不隐藏)"] = "Retraso ocultar cursor(s,máx=nunca)";
+    t["默认滚轮模式"] = "Modo de rueda predeterminado";
     t["小图跳过阈值"] = "Umbral img pequeña";
     t["右键长按判定(秒)"] = "Mantener clic der.(s)";
     t["贝塞尔控制点数"] = "Puntos Bézier";
