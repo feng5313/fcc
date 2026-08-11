@@ -2206,6 +2206,8 @@ void VideoPlayer::mciApplyLoop() {
 void VideoPlayer::pollMidiState() {
     if (!m_isMidi || !m_midiDevice) return;
     if (m_midiPaused) return;
+    // EOF已标记: 不再查MCI (播放结束后MCI设备可能阻塞)
+    if (m_eofReached) return;
 
     // 检测EOF
     double pos = mciQueryPosition();
@@ -2215,7 +2217,6 @@ void VideoPlayer::pollMidiState() {
     if (dur > 0 && pos >= dur - 0.1) {
         if (m_midiLoop) {
             // 单曲循环: 回到开头重新播放
-            dbgPrint("[MCI] EOF, 循环重播\n");
             mciSendStr("seek fcc_midi to 0");
             mciSendStr("play fcc_midi");
             m_position = 0;
@@ -2223,6 +2224,8 @@ void VideoPlayer::pollMidiState() {
         } else {
             // 播放结束 (不循环): 标记EOF, 由上层决定切歌/暂停
             m_eofReached = true;
+            m_paused = true;
+            m_midiPaused = true;
         }
     }
 }

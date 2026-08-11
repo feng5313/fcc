@@ -540,6 +540,11 @@ void AirWaveSystem::runAnalysisMidi(double playbackPos) {
     const auto& notes = m_midiFile.notes;
     const size_t n = notes.size();
 
+    // 检测seek跳变: 如果播放位置向后跳了>2秒, 重置搜索游标
+    if (m_lastPlayPos >= 0 && playbackPos < m_lastPlayPos - 2.0)
+        m_midiSearchIdx = 0;
+    m_lastPlayPos = playbackPos;
+
     // 线性扫描优化: 从上次位置继续向前找窗口起点
     // 音符按startTime排序, 向前移动时窗口起点也向前, 只需推进游标
     size_t i = m_midiSearchIdx;
@@ -568,9 +573,11 @@ void AirWaveSystem::runAnalysisMidi(double playbackPos) {
     }
 
     // 归一化: MIDI力度能量与PCM分析量级对齐
-    // 窗口±100ms内同时发声的音符通常0~10个, 力度归一化后×0.15使能量在0~1.5范围
-    constexpr float MIDI_ENERGY_SCALE = 0.15f;
-    m_analysis.bassEnergy = bass * MIDI_ENERGY_SCALE;
+    // 窗口±100ms内同时发声的音符通常0~10个, 力度归一化后×0.5使能量在0.3~3.0范围
+    // bass频段额外×1.5增强低音驱动感（GS Wavetable低音丰满但PCM分析中bass通常更强）
+    constexpr float MIDI_ENERGY_SCALE = 0.5f;
+    constexpr float BASS_BOOST = 1.5f;
+    m_analysis.bassEnergy = bass * MIDI_ENERGY_SCALE * BASS_BOOST;
     m_analysis.midEnergy = mid * MIDI_ENERGY_SCALE;
     m_analysis.trebleEnergy = treble * MIDI_ENERGY_SCALE;
     m_analysis.totalEnergy = totalVel * MIDI_ENERGY_SCALE;

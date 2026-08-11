@@ -122,16 +122,9 @@ public:
 
     void setLoop(bool loop);
     bool loop() const { return m_loop; }
-    // eofReached: MIDI模式下查询MCI播放位置, 到达末尾返回true
+    // eofReached: MIDI模式下使用缓存状态(由pollMidiState更新), 不直接查MCI避免阻塞
     bool eofReached() const {
-        if (m_isMidi) {
-            if (!m_midiDevice || m_midiPaused) return false;
-            double pos = const_cast<VideoPlayer*>(this)->mciQueryPosition();
-            double dur = m_duration;
-            if (dur <= 0) dur = const_cast<VideoPlayer*>(this)->mciQueryLength();
-            if (dur <= 0) return false;
-            return pos >= dur - 0.1;
-        }
+        if (m_isMidi) return m_eofReached;
         return m_eofReached;
     }
 

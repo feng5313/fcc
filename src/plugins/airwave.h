@@ -86,6 +86,9 @@ public:
     // 当前是否为 MIDI 模式
     bool isMidiMode() const { return m_isMidi; }
 
+    // 重置MIDI搜索游标（seek/跳转位置后调用）
+    void resetMidiSearch() { m_midiSearchIdx = 0; m_lastPlayPos = -1; }
+
     // 每帧更新 (在 plugin update 回调中调用)
     // playbackPos: 当前播放位置 (秒)
     // dt: 帧间隔 (秒)
@@ -180,6 +183,7 @@ private:
     bool m_isMidi = false;           // 当前是否 MIDI 模式
     midi::MidiFile m_midiFile;       // MIDI 音符数据
     size_t m_midiSearchIdx = 0;      // 音符搜索游标（线性扫描优化）
+    double m_lastPlayPos = -1;       // 上次播放位置（检测seek跳变）
 
     // DX11
     ID3D11Device* m_device = nullptr;
