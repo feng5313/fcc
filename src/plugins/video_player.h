@@ -136,11 +136,6 @@ public:
     bool trackInfo(int idx, char* type, int type_sz, int* id,
                    char* title, int title_sz, char* lang, int lang_sz, bool* selected);
 
-    // Chapter list (CUE sheet tracks, etc.)
-    int chapterCount();
-    bool chapterInfo(int idx, char* title, int title_sz, double* startTime);
-    int currentChapter();
-    void setChapter(int idx);
     void setSid(int id);
     int  getSid();
     void setAid(int id);
@@ -199,6 +194,7 @@ public:
     std::atomic<double> m_midiResultPos{0};
     std::atomic<bool> m_midiStopReq{false};
     std::atomic<bool> m_midiPauseReq{false};
+    std::atomic<bool> m_midiStopped{true}; // 播放线程已确认停止
 
     // MIDI 操作接口
     void midiThreadFunc();
@@ -270,7 +266,6 @@ private:
     std::atomic<int> m_pendingSeekAbsMs{-1};    // -1=无；>=0 绝对毫秒
     std::atomic<int> m_pendingSeekRelMs{0};
     std::atomic<bool> m_hasPendingSeekRel{false};
-    std::atomic<int> m_pendingChapter{-1}; // -1=无；>=0 设置 chapter
 
     void flushPendingControls();
     void flushPendingDemuxer();

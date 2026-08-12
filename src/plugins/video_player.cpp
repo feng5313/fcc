@@ -1283,11 +1283,6 @@ void VideoPlayer::flushPendingControls() {
         const char* seekCmd[] = {"seek", cmd, "relative+exact", nullptr};
         mpv_command_async(m_mpv, 0, seekCmd);
     }
-    int chap = m_pendingChapter.exchange(-1, std::memory_order_acq_rel);
-    if (chap >= 0) {
-        int64_t ch = chap;
-        mpv_set_property(m_mpv, "chapter", MPV_FORMAT_INT64, &ch);
-    }
 }
 
 void VideoPlayer::setVolume(int vol) {
@@ -1555,67 +1550,6 @@ bool VideoPlayer::trackInfo(int idx, char* type, int type_sz, int* id,
     mpv_get_property(m_mpv, prop, MPV_FORMAT_FLAG, &selFlag);
     *selected = selFlag != 0;
     return true;
-}
-
-// ── Chapter list (CUE sheet tracks) ──
-int VideoPlayer::chapterCount() {
-    if (!m_mpv) return 0;
-    if (m_renderThreadRunning.load(std::memory_order_acquire)) return 0;
-    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
-    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return 0;
-    int64_t cnt = 0;
-    if (mpv_get_property(m_mpv, "chapter-list/count", MPV_FORMAT_INT64, &cnt) < 0) return 0;
-    return (int)cnt;
-}
-
-bool VideoPlayer::chapterInfo(int idx, char* title, int title_sz, double* startTime) {
-    if (!m_mpv || idx < 0) return false;
-    if (m_renderThreadRunning.load(std::memory_order_acquire)) return false;
-    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
-    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return false;
-    char prop[64];
-    // title
-    if (title && title_sz > 0) title[0] = 0;
-    snprintf(prop, sizeof(prop), "chapter-list/%d/title", idx);
-    char* tval = mpv_get_property_string(m_mpv, prop);
-    if (tval) { snprintf(title, title_sz, "%s", tval); mpv_free(tval); }
-    // start time
-    if (startTime) {
-        *startTime = 0;
-        snprintf(prop, sizeof(prop), "chapter-list/%d/time", idx);
-        double t = 0;
-        if (mpv_get_property(m_mpv, prop, MPV_FORMAT_DOUBLE, &t) >= 0)
-            *startTime = t;
-    }
-    return true;
-}
-
-int VideoPlayer::currentChapter() {
-    if (!m_mpv) return -1;
-    if (m_renderThreadRunning.load(std::memory_order_acquire)) return -1;
-    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
-    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) return -1;
-    int64_t ch = -1;
-    if (mpv_get_property(m_mpv, "chapter", MPV_FORMAT_INT64, &ch) < 0) return -1;
-    return (int)ch;
-}
-
-void VideoPlayer::setChapter(int idx) {
-    if (!m_mpv || idx < 0) return;
-    if (m_renderThreadRunning.load(std::memory_order_acquire)) {
-        // 渲染线程活跃：排队 chapter 切换，由 flushPendingControls 消费
-        m_pendingChapter.store(idx, std::memory_order_release);
-        kickPendingControls();
-        return;
-    }
-    // 渲染线程停着：直接设置
-    std::unique_lock<std::mutex> gate(m_mpvGate, std::try_to_lock);
-    if (!gate.owns_lock() || m_renderThreadRunning.load(std::memory_order_relaxed)) {
-        m_pendingChapter.store(idx, std::memory_order_release);
-        return;
-    }
-    int64_t ch = idx;
-    mpv_set_property(m_mpv, "chapter", MPV_FORMAT_INT64, &ch);
 }
 
 void VideoPlayer::setVideoEnabled(bool enabled) {
@@ -2105,18 +2039,21 @@ void VideoPlayer::midiCloseDevice() {
     if (!m_midiOutHandle) return;
     pluginLog("[MIDI] midiCloseDevice\n");
 
-    // 停止播放
+    // 停止播放线程
     m_midiPlaying.store(false);
     m_midiPauseReq.store(false);
     m_midiCv.notify_all();
 
-    // 关闭所有音符
-    HMIDIOUT hMidi = (HMIDIOUT)m_midiOutHandle;
-    for (int ch = 0; ch < 16; ch++) {
-        midiOutShortMsg(hMidi, (ch | 0xB000) | (123 << 8));
-    }
+    // 等待播放线程确认停止（最多500ms）
+    for (int i = 0; i < 50 && !m_midiStopped.load(); i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
-    // 关闭设备
+    // 此时播放线程已停止发送消息，安全关闭设备
+    HMIDIOUT hMidi = (HMIDIOUT)m_midiOutHandle;
+    // All Sound Off (CC 120 = 立即静音所有振荡器)
+    for (int ch = 0; ch < 16; ch++) {
+        midiOutShortMsg(hMidi, (ch | 0xB000) | (120 << 8));
+    }
     midiOutReset(hMidi);
     midiOutClose(hMidi);
     m_midiOutHandle = nullptr;
@@ -2141,6 +2078,7 @@ void VideoPlayer::midiPlayEventsFrom(double startTime) {
     m_midiPaused = false;
     m_midiPauseReq.store(false);
     m_midiPlaying.store(true);
+    m_midiStopped.store(false);
     m_midiCv.notify_one();
     pluginLog("[MIDI] playFrom: %.2fs idx=%zu/%zu\n",
               startTime, m_midiPlayIdx, m_midiPlayEvents.size());
@@ -2214,12 +2152,16 @@ void VideoPlayer::midiThreadFunc() {
             double nextTime = m_midiPlayEvents[idx].timeSec;
             double waitSec = nextTime - curTime;
             if (waitSec > 0.001) {
-                std::this_thread::sleep_for(
-                    std::chrono::microseconds((int)(waitSec * 1000000)));
+                // 用 cv.wait_for 替代 sleep_for，能立即响应停止信号
+                std::unique_lock<std::mutex> lk(m_midiMutex);
+                m_midiCv.wait_for(lk, std::chrono::microseconds((int)(waitSec * 1000000)),
+                    [this] { return !m_midiPlaying.load() || m_midiPauseReq.load() || !m_midiThreadRun; });
             }
         }
 
         m_midiPlaying.store(false);
+        m_midiStopped.store(true);
+        m_midiCv.notify_all();
 
         // 检测EOF
         if (m_midiThreadRun && idx >= m_midiPlayEvents.size()) {
