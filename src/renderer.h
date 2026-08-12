@@ -44,6 +44,7 @@ extern InfoBarMinBtnRect g_infoBarMinBtn;
 struct InfoBarClickRect { float x1=0, y1=0, x2=0, y2=0; bool valid=false; };
 extern InfoBarClickRect g_infoBarWheelModeBtn;   // 滚轮模式文字
 extern InfoBarClickRect g_infoBarResidentBtn;    // 速退模式文字
+extern InfoBarClickRect g_infoBarFpsBtn;         // FPS 文字（可点击切换模式）
 
 /// 渲染视频帧到 GL 纹理（管理暂存/显示纹理交换）
 void renderVideoFrame();

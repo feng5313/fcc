@@ -35,9 +35,14 @@ struct FccConfig {
 
   // 窗口
   bool alwaysOnTop = false;       // 窗口始终置顶
-  bool vsync = false;             // 垂直同步（true=开, false=关）
-  bool showFps = true;            // 信息栏显示FPS
-  int maxFps = 120;               // 最大帧率（0或200=不限）
+  // FPS 模式（可点击循环切换，持久化到 fcc.json）
+  //   0 = 垂直同步 (vsync=true,  maxFps=200)  FPS绿色
+  //   1 = 帧率上限180 (vsync=false, maxFps=180) FPS蓝色
+  //   2 = 无限制   (vsync=false, maxFps=200)  FPS橙色
+  int fpsMode = 1;
+  // 以下字段由 fpsMode 派生，不再独立持久化（保留供设置面板兼容）
+  bool vsync = false;             // 垂直同步（由 fpsMode 派生）
+  int maxFps = 180;               // 最大帧率（由 fpsMode 派生）
   float cursorHideDelay = 10.0f;  // 鼠标静止后自动隐藏延迟（秒，10.0=不隐藏）
   int settingsWindowWidth = 800;  // 设置窗口宽度（像素）
   int settingsWindowHeight = 800; // 设置窗口高度（像素）

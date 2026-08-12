@@ -235,9 +235,7 @@ static json configToJson() {
   j["sr"]["scale_factor"] = g_config.srScaleFactor;
   // Window
   j["window"]["always_on_top"] = g_config.alwaysOnTop;
-  j["window"]["vsync"] = g_config.vsync;
-  j["window"]["show_fps"] = g_config.showFps;
-  j["window"]["max_fps"] = g_config.maxFps;
+  j["window"]["fps_mode"] = g_config.fpsMode;
   j["window"]["cursor_hide_delay"] = g_config.cursorHideDelay;
   j["window"]["settings_width"] = g_config.settingsWindowWidth;
   j["window"]["settings_height"] = g_config.settingsWindowHeight;
@@ -490,9 +488,31 @@ static void jsonToConfig(const json &j) {
   g_config.srScaleFactor = get("sr", "scale_factor", g_config.srScaleFactor);
   // Window
   g_config.alwaysOnTop = get("window", "always_on_top", g_config.alwaysOnTop);
-  g_config.vsync = get("window", "vsync", g_config.vsync);
-  g_config.showFps = get("window", "show_fps", g_config.showFps);
-  g_config.maxFps = get("window", "max_fps", g_config.maxFps);
+  // fps_mode 统一管理 vsync/maxFps，向后兼容旧 vsync/show_fps/max_fps 字段
+  {
+      // 优先读取新字段 fps_mode
+      bool hasFpsMode = false;
+      if (s_userSettings.contains("window") && s_userSettings["window"].contains("fps_mode")) {
+          g_config.fpsMode = s_userSettings["window"]["fps_mode"].get<int>();
+          hasFpsMode = true;
+      }
+      // 向后兼容：旧版没有 fps_mode 但有 vsync/max_fps
+      if (!hasFpsMode) {
+          bool oldVsync = get("window", "vsync", g_config.vsync);
+          int oldMaxFps = get("window", "max_fps", g_config.maxFps);
+          // 旧版 show_fps=false → fpsMode=默认（不改，保留默认值）
+          // 推断 fpsMode
+          if (oldVsync) {
+              g_config.fpsMode = 0; // vsync
+          } else if (oldMaxFps >= 200) {
+              g_config.fpsMode = 2; // unlimited
+          } else {
+              g_config.fpsMode = 1; // limit (保留旧 maxFps 值)
+          }
+      }
+      // 根据 fpsMode 派生 vsync 和 maxFps
+      applyFpsMode(g_config.fpsMode);
+  }
   g_config.cursorHideDelay =
       get("window", "cursor_hide_delay", g_config.cursorHideDelay);
   g_config.settingsWindowWidth =
@@ -609,6 +629,26 @@ void settingsInit(const std::string &exeDir) {
 }
 
 std::string settingsJsonPath() { return s_jsonPath; }
+
+// 根据 fpsMode 派生 vsync 和 maxFps
+void applyFpsMode(int mode) {
+    g_config.fpsMode = mode;
+    switch (mode) {
+        case 0:  // 垂直同步
+            g_config.vsync = true;
+            g_config.maxFps = 200;  // vsync 主导，maxFps 不额外限制
+            break;
+        case 1:  // 帧率上限180
+            g_config.vsync = false;
+            g_config.maxFps = 180;
+            break;
+        case 2:  // 无限制
+        default:
+            g_config.vsync = false;
+            g_config.maxFps = 200;  // 200 = 不限
+            break;
+    }
+}
 
 void settingsSave() {
   if (s_jsonPath.empty())
@@ -2053,9 +2093,7 @@ void renderSettingsWindow() {
           g_config.alwaysOnTop = d.alwaysOnTop;
           g_config.defaultResidentMode = d.defaultResidentMode;
           g_config.waitPhysicsReady = d.waitPhysicsReady;
-          g_config.vsync = d.vsync;
-          g_config.showFps = d.showFps;
-          g_config.maxFps = d.maxFps;
+          applyFpsMode(d.fpsMode);
           g_config.cursorHideDelay = d.cursorHideDelay;
           g_config.uiFontName = d.uiFontName;
           g_config.uiFontSize = d.uiFontSize;
@@ -2082,12 +2120,11 @@ void renderSettingsWindow() {
         }
       }
       configCheckbox(_("等待物理就绪再显示首图"), &g_config.waitPhysicsReady);
-      configCheckbox(_("垂直同步"), &g_config.vsync);
-      configCheckbox(_("信息栏显示FPS"), &g_config.showFps);
       {
-        int fpsVal = g_config.maxFps;
-        if (ImGui::SliderInt(_("最大帧率(200=不限)"), &fpsVal, 0, 200)) {
-          g_config.maxFps = std::clamp(fpsVal, 0, 200);
+        const char* fpsModeNames[] = {_("垂直同步"), _("帧率上限180"), _("无限制")};
+        int fpsModeVal = g_config.fpsMode;
+        if (ImGui::Combo(_("FPS模式"), &fpsModeVal, fpsModeNames, 3)) {
+          applyFpsMode(fpsModeVal);
           s_configDirty = true;
         }
       }

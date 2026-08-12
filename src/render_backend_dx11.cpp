@@ -92,8 +92,8 @@ static const char* kBrushVSSrc = R"(
         float4 brushDim;
         float4 brushPad;
     };
-    struct VS_IN { float2 pos : POSITION; float2 corner : TEXCOORD0; };
-    struct VS_OUT { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; };
+    struct VS_IN { float2 pos : POSITION; float2 corner : TEXCOORD0; float dabSeed : TEXCOORD1; };
+    struct VS_OUT { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; float dabSeed : TEXCOORD1; };
     VS_OUT main(VS_IN i) {
         VS_OUT o;
         float2 ndc;
@@ -101,6 +101,7 @@ static const char* kBrushVSSrc = R"(
         ndc.y = -(i.pos.y * brushDim.w * 2.0 - 1.0);
         o.pos = float4(ndc, 0, 1);
         o.corner = i.corner;
+        o.dabSeed = i.dabSeed;
         return o;
     }
 )";
@@ -114,7 +115,7 @@ static const char* kBrushPSSrc = R"(
     };
     Texture2D selTex : register(t0);
     SamplerState selSamp : register(s0);
-    struct PS_IN { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; };
+    struct PS_IN { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; float dabSeed : TEXCOORD1; };
     // smoothstep helper (与CPU paintDot完全一致)
     float smoothFade(float m, float innerR, float r) {
         if (m <= innerR) return 1.0;
@@ -152,7 +153,7 @@ static const char* kBrushPSSrc = R"(
             float m = max(nx, ny) * r;
             alpha = smoothFade(m, innerR, r);
         } else if (shape == 2) {
-            // 喷枪: 颗粒状喷洒 — 每帧不同随机种子, 低alpha累积
+            // 喷枪: 颗粒状喷洒 — per-dab种子使重叠dab颗粒互补
             // hardness控制基础密度: 0.15(稀疏) ~ 0.7(密集)
             // 边界平滑过渡: r以内正常密度, r到2r之间density平滑降到0
             float sigma = r * 0.4;
@@ -163,28 +164,32 @@ static const char* kBrushPSSrc = R"(
             if (pixelDist > r * 2.0) discard;
             float edgeFade = saturate(1.0 - (pixelDist - r) / r);
             density *= edgeFade;
-            // 用像素坐标 + frameSeed(每帧递增) 做hash → 颗粒随时间变化
+            // 用像素坐标 + per-dab种子 做hash → 每个dab独立的颗粒图案, 重叠dab互相填补
             uint ix = (uint)i.pos.x;
             uint iy = (uint)i.pos.y;
-            uint seed = (uint)brushPad.z;
+            uint seed = (uint)i.dabSeed;
             uint h = ix * 374761393u + iy * 668265263u + seed * 1442695040u;
             h = (h ^ (h >> 13)) * 1274126177u;
             float rnd = float(h & 0xFFFF) / 65535.0;
             if (rnd > density) discard;
             alpha = 0.12;
         } else if (shape == 3) {
-            // 粉笔: 均匀颗粒喷洒, hardness控制密度: 0.26(稀疏) ~ 1.0(密集)
-            float inside = (pixelDist < r) ? 1.0 : 0.0;
-            if (inside < 0.5) discard;
-            float density = lerp(0.26, 1.0, hardness);
+            // 粉笔: smoothFade底色 × 程序化噪声 = 颗粒质感的连续笔迹
+            // 不使用discard, 重叠dab通过MAX blend自然填补 → 笔迹连续无间隙
+            // hardness同时控制边缘渐变和噪声密度
+            float base = smoothFade(pixelDist, innerR, r);
+            // 程序化噪声: per-dab种子使每个dab的颗粒纹理不同
             uint ix = (uint)i.pos.x;
             uint iy = (uint)i.pos.y;
-            uint seed = (uint)brushPad.z;
+            uint seed = (uint)i.dabSeed;
             uint h = ix * 374761393u + iy * 668265263u + seed * 1442695040u;
             h = (h ^ (h >> 13)) * 1274126177u;
             float rnd = float(h & 0xFFFF) / 65535.0;
-            if (rnd > density) discard;
-            alpha = 0.12;
+            // hardness越高噪声越均匀(密度越高), hardness低则颗粒感更强
+            // noise范围: [1-density, 1], density = lerp(0.26, 1.0, hardness)
+            float density = lerp(0.26, 1.0, hardness);
+            float noise = (rnd > density) ? (1.0 - density) * 0.3 : 1.0;
+            alpha = base * noise;
         } else {
             alpha = smoothFade(pixelDist, innerR, r);
         }
@@ -978,21 +983,24 @@ public:
         }
 
         // 构建顶点数据: 每个dab = 4顶点quad (triangle strip)
-        // 顶点格式: float2 pos (像素坐标), float2 cornerOffset (-1..1)
+        // 顶点格式: float2 pos (像素坐标), float2 cornerOffset (-1..1), float dabSeed (per-dab随机种子)
         int totalVerts = dabCount * 4;
-        std::vector<float> verts(totalVerts * 4);
+        std::vector<float> verts(totalVerts * 5);
         float r2 = radius * 2.f; // quad half-size = 2*radius (放大一倍, 供边缘平滑过渡)
         int vi = 0;
+        // per-dab种子: 全局frameSeed + dab索引, 保证同一paintDabs调用内每个dab的随机图案不同
+        // 这样重叠dab的颗粒互相填补, 产生连续笔迹而非离散圆点
         for (int d = 0; d < dabCount; d++) {
             float dx = dabX[d], dy = dabY[d];
-            verts[vi++] = dx - r2; verts[vi++] = dy - r2; verts[vi++] = -1; verts[vi++] = -1;
-            verts[vi++] = dx + r2; verts[vi++] = dy - r2; verts[vi++] =  1; verts[vi++] = -1;
-            verts[vi++] = dx - r2; verts[vi++] = dy + r2; verts[vi++] = -1; verts[vi++] =  1;
-            verts[vi++] = dx + r2; verts[vi++] = dy + r2; verts[vi++] =  1; verts[vi++] =  1;
+            float dabSeed = (float)(s_frameSeed * 1000 + (uint32_t)d);
+            verts[vi++] = dx - r2; verts[vi++] = dy - r2; verts[vi++] = -1; verts[vi++] = -1; verts[vi++] = dabSeed;
+            verts[vi++] = dx + r2; verts[vi++] = dy - r2; verts[vi++] =  1; verts[vi++] = -1; verts[vi++] = dabSeed;
+            verts[vi++] = dx - r2; verts[vi++] = dy + r2; verts[vi++] = -1; verts[vi++] =  1; verts[vi++] = dabSeed;
+            verts[vi++] = dx + r2; verts[vi++] = dy + r2; verts[vi++] =  1; verts[vi++] =  1; verts[vi++] = dabSeed;
         }
 
         // 创建/更新动态顶点缓冲
-        UINT stride = 4 * sizeof(float);
+        UINT stride = 5 * sizeof(float);
         if (!m_brushVB || m_brushVBCap < (size_t)totalVerts * stride) {
             SAFE_RELEASE(m_brushVB);
             D3D11_BUFFER_DESC vbd = {};
@@ -1033,17 +1041,18 @@ public:
         ctx->VSSetShader(m_brushVS, nullptr, 0);
         ctx->VSSetConstantBuffers(0, 1, &m_brushCB);
 
-        // 输入布局: position(xy) + cornerOffset(xy)
+        // 输入布局: position(xy) + cornerOffset(xy) + dabSeed(x)
         if (!m_brushIL) {
             D3D11_INPUT_ELEMENT_DESC lay[] = {
                 {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
                 {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},
             };
             // 需要VS blob创建input layout
             ID3DBlob* vsBlob = nullptr;
             dx11CompileShader(kBrushVSSrc, "main", "vs_5_0", &vsBlob);
             if (vsBlob) {
-                g_dx11.device->CreateInputLayout(lay, 2, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_brushIL);
+                g_dx11.device->CreateInputLayout(lay, 3, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_brushIL);
                 vsBlob->Release();
             }
         }
@@ -1070,8 +1079,8 @@ public:
                 g_dx11.device->CreateBlendState(&ebd, &m_brushEraseBlend);
             }
             ctx->OMSetBlendState(m_brushEraseBlend, nullptr, 0xFFFFFFFF);
-        } else if (shape == 2 || shape == 3) {
-            // 喷枪/粉笔: 颗粒喷洒, RGB=REPLACE(保持非预乘), Alpha=ADD累积
+        } else if (shape == 2) {
+            // 喷枪: 颗粒喷洒, RGB=REPLACE(保持非预乘), Alpha=ADD累积
             if (!m_brushAirbrushBlend) {
                 D3D11_BLEND_DESC abd = {};
                 abd.RenderTarget[0].BlendEnable = TRUE;

@@ -202,8 +202,8 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     // 画笔不受帧率影响: dab仅按距离放置, 不按时间
     // 非颗粒形状: MAX alpha blend, opacity直接作为per-dab alpha
     // 喷枪(shape==2): 颗粒喷洒, ADD alpha累积, 静止时也累积
-    // 粉笔(shape==3): 颗粒喷洒, ADD alpha累积, 静止时不累积 (与喷枪区别)
-    bool isParticle = (shape == 2 || shape == 3);
+    // 粉笔(shape==3): smoothFade×噪声, MAX alpha blend (与圆形相同路径), 紧密间距
+    bool isParticle = (shape == 2); // 仅喷枪走颗粒ADD路径
     bool accumOnIdle = (shape == 2); // 仅喷枪静止时累积
     float dx = cx - lx, dy = cy - ly;
     float segLen = std::sqrt(dx*dx + dy*dy);
@@ -556,7 +556,7 @@ static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize,
     float maxR = texH * 0.3f;
     float renderRadius = std::clamp(brushSize * 0.5f * 0.4f, 2.0f, maxR);
     float dabOpacity = opacity * flow;
-    float dabSpacing = std::max(1.0f, ((shape == 2 || shape == 3) ? renderRadius * 0.25f : renderRadius * 0.1f));
+    float dabSpacing = std::max(1.0f, ((shape == 2) ? renderRadius * 0.25f : renderRadius * 0.1f));
 
     // 收集dab位置 (波浪线)
     std::vector<float> dabX, dabY;
@@ -592,8 +592,9 @@ static void renderBrushPreviewTexture(BrushPreviewCache& cache, float brushSize,
     // GPU paintDabs — 与实际画笔完全一致的渲染路径
     float cr = color[0] / 255.f, cg = color[1] / 255.f, cb = color[2] / 255.f;
 
-    // 喷枪/粉笔需要多次pass模拟时间累积 (每个pass不同frameSeed)
-    int numPasses = (shape == 2 || shape == 3) ? 6 : 1;
+    // 喷枪需要多次pass模拟时间累积 (每个pass不同frameSeed)
+    // 粉笔现在走MAX blend路径, 单pass即可
+    int numPasses = (shape == 2) ? 6 : 1;
     for(int pass = 0; pass < numPasses; pass++) {
         render::g_backend->beginPaintTarget(cache.tex);
         render::g_backend->paintDabs(dabX.data(), dabY.data(), (int)dabX.size(),
@@ -668,8 +669,9 @@ static render::TexHandle getBrushShapeIconGPU(int shape, ImU32 col, int iconSize
 
     float radius = iconSize * 0.42f;
     float cx = iconSize * 0.5f, cy = iconSize * 0.5f;
-    // 颗粒喷洒需要多次pass以填充密度 (每个pass不同frameSeed)
-    int numPasses = 6;
+    // 喷枪需要多次pass以填充颗粒密度; 粉笔现在用MAX blend, 2次pass增加噪声多样性
+    // 其他形状(MAX blend)单pass足够
+    int numPasses = (shape == 2) ? 6 : (shape == 3) ? 2 : 1;
     for (int pass = 0; pass < numPasses; pass++) {
         render::g_backend->beginPaintTarget(cache.tex);
         float dabX = cx, dabY = cy;

@@ -9,6 +9,10 @@
 // Initialize settings system (loads fcc.json if exists)
 void settingsInit(const std::string& exeDir);
 
+// FPS 模式: 0=垂直同步(绿), 1=帧率上限180(蓝), 2=无限制(橙)
+// 根据 fpsMode 设置 g_config.vsync 和 g_config.maxFps
+void applyFpsMode(int mode);
+
 // Save settings to fcc.json
 void settingsSave();
 

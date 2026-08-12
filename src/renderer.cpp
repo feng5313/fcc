@@ -105,6 +105,7 @@ InfoBarMinBtnRect g_infoBarMinBtn;
 // 信息栏可点击文字区域（滚轮模式、速退模式）
 InfoBarClickRect g_infoBarWheelModeBtn;
 InfoBarClickRect g_infoBarResidentBtn;
+InfoBarClickRect g_infoBarFpsBtn;
 
 // ============================================================================
 // MVP 构建
@@ -563,15 +564,17 @@ void renderFrame() {
         snprintf(dimStr, sizeof(dimStr), "%dx%d",
                  v.currentNaturalW, v.currentNaturalH);
 
-        if (g_config.showFps) {
-            snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%  %.0f FPS%s%s",
-                     idx + 1, v.images.size(), fn.c_str(), typeTag,
-                     dimStr, actualZoom, v.fps, volStr, posStr);
-        } else {
-            snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%%s%s",
-                     idx + 1, v.images.size(), fn.c_str(), typeTag,
-                     dimStr, actualZoom, volStr, posStr);
-        }
+        // FPS 始终显示（可点击切换模式）
+        // suffix = volStr + posStr（FPS 之后的部分）
+        char suffixStr[128] = "";
+        if (volStr[0]) strncat(suffixStr, volStr, sizeof(suffixStr) - strlen(suffixStr) - 1);
+        if (posStr[0]) strncat(suffixStr, posStr, sizeof(suffixStr) - strlen(suffixStr) - 1);
+        snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%  ",
+                 idx + 1, v.images.size(), fn.c_str(), typeTag,
+                 dimStr, actualZoom);
+        // FPS 文字独立渲染（带颜色），便于点击检测
+        char fpsStr[64];
+        snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", v.fps);
         // 编辑器模式: 追加编辑器状态到信息栏
         if (editor::isEditorActive()) {
             auto& ectx = editor::editorCtx();
@@ -851,12 +854,14 @@ void renderFrame() {
         ImGui::PopFont();
         ImGui::PushFont(nullptr, baseSize * 0.93f);
         float infoW = ImGui::CalcTextSize(info).x;
+        float fpsW = ImGui::CalcTextSize(fpsStr).x;
+        float suffixW = suffixStr[0] ? ImGui::CalcTextSize(suffixStr).x : 0.0f;
         float wheelW = ImGui::CalcTextSize(wheelHint.c_str()).x;
         float residentW = ImGui::CalcTextSize(residentHint.c_str()).x;
         ImGui::PopFont();
         float spacerW = ImGui::CalcTextSize("    ").x;
         float nameVerGap = ImGui::CalcTextSize(" ").x;
-        float centerW = infoW + wheelW + residentW;
+        float centerW = infoW + fpsW + suffixW + wheelW + residentW;
         float totalW = appW + nameVerGap + verW + spacerW + centerW;
         float startX = (v.screenW - totalW) * 0.5f;
 
@@ -894,6 +899,53 @@ void renderFrame() {
         ImGui::TextUnformatted(info);
         ImGui::PopStyleColor();
         curX += infoW;
+
+        // FPS 部分（可点击，根据模式着色：0=绿, 1=蓝, 2=橙）
+        {
+            float fx1 = curX, fy1 = 4.0f, fx2 = curX + fpsW, fy2 = 4.0f + centerFontH;
+            bool fpsHov = (mousePos.x >= fx1 && mousePos.x <= fx2 && mousePos.y >= fy1 && mousePos.y <= fy2);
+            // 根据 fpsMode 选择基色
+            ImU32 fpsBaseCol;
+            switch (g_config.fpsMode) {
+                case 0: // 垂直同步 → 绿色
+                    fpsBaseCol = IM_COL32(80, 220, 80, (int)(255 * alpha));
+                    break;
+                case 1: // 帧率上限180 → 蓝色
+                    fpsBaseCol = IM_COL32(80, 160, 255, (int)(255 * alpha));
+                    break;
+                case 2: // 无限制 → 橙色
+                default:
+                    fpsBaseCol = IM_COL32(255, 165, 30, (int)(255 * alpha));
+                    break;
+            }
+            // hover 时高亮加亮
+            ImU32 fpsCol = fpsHov
+                ? IM_COL32(255, 235, 120, (int)(255 * alpha))
+                : fpsBaseCol;
+            if (fpsHov) {
+                ImGui::GetWindowDrawList()->AddRectFilled(
+                    ImVec2(fx1, fy1), ImVec2(fx2, fy2),
+                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+            }
+            ImGui::PushStyleColor(ImGuiCol_Text, fpsCol);
+            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
+            ImGui::TextUnformatted(fpsStr);
+            ImGui::PopStyleColor();
+            // 记录点击区域
+            g_infoBarFpsBtn.x1 = fx1; g_infoBarFpsBtn.y1 = fy1;
+            g_infoBarFpsBtn.x2 = fx2; g_infoBarFpsBtn.y2 = fy2;
+            g_infoBarFpsBtn.valid = true;
+        }
+        curX += fpsW;
+
+        // suffix 部分（白色: 音量/进度等）
+        if (suffixStr[0]) {
+            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, (int)(255 * alpha)));
+            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
+            ImGui::TextUnformatted(suffixStr);
+            ImGui::PopStyleColor();
+            curX += suffixW;
+        }
 
         // 滚轮模式部分（可点击，hover 变色）
         {
@@ -1014,6 +1066,7 @@ void renderFrame() {
         g_infoBarMinBtn.valid = false;
         g_infoBarWheelModeBtn.valid = false;
         g_infoBarResidentBtn.valid = false;
+        g_infoBarFpsBtn.valid = false;
     }
 
     // 提示文字（Toast）— 显示在鼠标光标上方

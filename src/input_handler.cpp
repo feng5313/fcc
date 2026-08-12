@@ -2251,7 +2251,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     }
   }
 
-  // 信息栏可点击文字区域：滚轮模式 / 速退模式
+  // 信息栏可点击文字区域：滚轮模式 / 速退模式 / FPS模式
   // 检测点击（按下→释放在同一区域内），切换相应模式
   {
     bool lmbDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
@@ -2266,16 +2266,19 @@ static void processMouse(double curTime, bool wasSettingsOpen,
 
     bool onWheelMode = checkClickRect(g_infoBarWheelModeBtn);
     bool onResident = checkClickRect(g_infoBarResidentBtn);
+    bool onFps = checkClickRect(g_infoBarFpsBtn);
 
-    if (onWheelMode || onResident) {
+    if (onWheelMode || onResident || onFps) {
       static bool s_lmbPressedOnText = false;
       static bool s_pressedOnWheel = false;  // 记录按下时在哪个文字上
       static bool s_pressedOnResident = false;
+      static bool s_pressedOnFps = false;
 
       if (lmbDownNow && !v.lmbWasDown) {
         s_lmbPressedOnText = true;
         s_pressedOnWheel = onWheelMode;
         s_pressedOnResident = onResident;
+        s_pressedOnFps = onFps;
       }
       if (!lmbDownNow && v.lmbWasDown && s_lmbPressedOnText) {
         if (s_pressedOnWheel && onWheelMode) {
@@ -2293,14 +2296,32 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           }
           v.showInfoBar();
         }
+        if (s_pressedOnFps && onFps) {
+          // FPS 模式循环切换: 0=vsync → 1=limit180 → 2=unlimited → 0
+          int newMode = (g_config.fpsMode + 1) % 3;
+          applyFpsMode(newMode);
+          settingsSave();
+          // 显示 toast 提示当前模式
+          const char* modeName = nullptr;
+          switch (newMode) {
+            case 0: modeName = _("垂直同步"); break;
+            case 1: modeName = _("帧率上限180"); break;
+            case 2: modeName = _("无限制"); break;
+          }
+          if (modeName) v.showToast(std::string(_("FPS模式")) + ": " + modeName);
+          v.showInfoBar();
+          v.needsUpdate = true;
+        }
         s_lmbPressedOnText = false;
         s_pressedOnWheel = false;
         s_pressedOnResident = false;
+        s_pressedOnFps = false;
       }
       if (!lmbDownNow) {
         s_lmbPressedOnText = false;
         s_pressedOnWheel = false;
         s_pressedOnResident = false;
+        s_pressedOnFps = false;
       }
       // 在文字区域：更新按键状态并阻止后续拖拽逻辑
       v.lmbWasDown = lmbDownNow;
