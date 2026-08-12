@@ -1567,6 +1567,13 @@ void ParticleUI::renderUI() {
         baseLabel = _(u8"随机");
         break;
       }
+      case ParticleType::Spark:   // 火星: 仅1种纹理, 无模型变体
+      case ParticleType::Firefly: // 萤火虫: 仅1种纹理, 无模型变体
+      case ParticleType::Rain: {  // 雨: 仅1种纹理, 无模型变体
+        variantCount = 0;
+        baseLabel = _(u8"标准");
+        break;
+      }
       case ParticleType::Lightning: {
         for (int i = 0; i < 10; i++)
           variantNames[i] = _(g_lightningNames[i].cn);
@@ -1614,8 +1621,11 @@ void ParticleUI::renderUI() {
         paramTexIdx_ = maxIdx;
       const char *curName =
           (paramTexIdx_ == 0) ? baseLabel : variantNames[paramTexIdx_ - 1];
+      // 仅1种变体(maxIdx==0): 禁用滑动条
+      ImGui::BeginDisabled(maxIdx == 0);
       ImGui::SliderInt(TI(u8"模型分类", "##tex").c_str(), &paramTexIdx_, 0,
                        maxIdx, curName);
+      ImGui::EndDisabled();
       // 切换模型分类: 与"恢复默认"按钮走完全相同的代码路径
       if (paramTexIdx_ != prevTexIdx) {
         const int keepType = selectedType_;

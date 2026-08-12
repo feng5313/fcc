@@ -1495,8 +1495,10 @@ void main(){
     // shapeParam编码: angVel.z
     // 对于叶子/花瓣: shapeParam = aspect ratio (length/width ratio, <1=长条, >1=宽圆)
     // texIdx先计算(需要用于形状参数)
-    // Leaf有10种(0-9), Petal有12种(0-11), 其余10种(0-9)
-    float numVariants = (pt==0u) ? 10.0 : (pt==1u) ? 12.0 : 10.0;
+    // 每种类型的实际变体数 (与纹理生成一致)
+    // Leaf 10种, Petal 12种, Spark/Firefly/Rain 各1种, 其余10种
+    float numVariants = (pt==0u) ? 10.0 : (pt==1u) ? 12.0
+                   : (pt==4u||pt==5u||pt==7u) ? 1.0 : 10.0;
     // typeBase从CPU端传入(e.extraParams.w = tp.textureIndex = TEX_xxx_BASE)
     // 不再在shader中硬编码, 避免删/增粒子类型时遗漏
     float typeBase = e.extraParams.w;
@@ -6033,13 +6035,15 @@ void main(){
 
  vec2 uv = vUV;  // 初始化为 mesh 原始 UV, 有 atlas 时重映射
  // 叶/瓣/冰雹等实体 atlas mesh
- if(vType==8u){
-  // 冰雹: 冰晶透感+菲涅尔高光 (默认即有透明感/高光, 非平白)
-  if(vTexIdx>=0&&vTexIdx<uAtlasCount){
-   vec4 aa=uAtlasUVs[vTexIdx];
-   vec2 uvi=clamp(vUV,0.06,0.94);
-   uv=mix(aa.xy,aa.zw,uvi);
-  }
+  if(vType==8u){
+   // 冰雹: 冰晶透感+菲涅尔高光 (默认即有透明感/高光, 非平白)
+   // 所有变体共用 slot 82 (TEX_HAIL_BASE) 纹理, 变体差异在程序化颜色/大小
+   int hailTexSlot = 82;
+   if(hailTexSlot>=0&&hailTexSlot<uAtlasCount){
+    vec4 aa=uAtlasUVs[hailTexSlot];
+    vec2 uvi=clamp(vUV,0.06,0.94);
+    uv=mix(aa.xy,aa.zw,uvi);
+   }
   vec4 tc=texture(uTextureAtlas,uv);
   float clarity=clamp(uTypeVfx[8].x,0.0,1.5);
   float facet=clamp(uTypeVfx[8].y,0.0,1.5);
