@@ -531,8 +531,32 @@ void AirWaveSystem::runAnalysisMidi(double playbackPos) {
         return;
     }
 
-    // 时间窗口: 以播放位置为中心, ±100ms (与PCM 4096样本@44.1k ≈ 93ms 相当)
-    constexpr double WINDOW_HALF = 0.1;
+    // ====================================================================
+    // ADSR 包络模拟 — 让 MIDI 能量具有与 PCM 频谱分析相似的动态特征
+    //
+    // PCM Goertzel 分析在 4096 样本窗口内对音频波形做频率分解, 产生:
+    //   - 平滑连续的能量变化（波形 → 频域积分 → 平滑曲线）
+    //   - 音符 attack 瞬间能量尖峰（因为波形振幅突变）
+    //   - 音符持续期间能量逐渐衰减（因为 Hann 窗中心权重大）
+    //
+    // 旧版 MIDI 分析直接对 velocity 求和, 产生阶跃函数:
+    //   音符开始 → 能量瞬时跳变 → 持续期间保持不变 → 音符结束 → 能量骤降
+    // 这导致 bassRatio/totalRatio 在 MIDI 模式下无法产生足够的动态范围
+    // 来触发 beat/bassBurst 检测。
+    //
+    // 解决方案: 对每个音符施加 ADSR 包络:
+    //   - Attack: 音符开始时能量 = velocity × 2.0 (突出起音瞬间)
+    //   - Decay:  ~50ms 内衰减到 velocity × 1.0
+    //   - Sustain: 持续期间维持 velocity × 1.0
+    //   - Release: 音符结束前 ~50ms 开始衰减
+    // 同时使用更宽的 ±200ms 窗口来模拟 PCM 的频率分辨率平滑效果。
+    // ====================================================================
+
+    constexpr double WINDOW_HALF = 0.2;  // ±200ms (更宽, 模拟 PCM 平滑)
+    constexpr float ATTACK_BOOST = 2.0f;  // 起音瞬间 2 倍放大
+    constexpr float ATTACK_TIME = 0.05f;  // 50ms attack 衰减
+    constexpr float RELEASE_TIME = 0.05f; // 50ms release 衰减
+
     double winStart = playbackPos - WINDOW_HALF;
     double winEnd = playbackPos + WINDOW_HALF;
     if (winStart < 0) winStart = 0;
@@ -546,7 +570,6 @@ void AirWaveSystem::runAnalysisMidi(double playbackPos) {
     m_lastPlayPos = playbackPos;
 
     // 线性扫描优化: 从上次位置继续向前找窗口起点
-    // 音符按startTime排序, 向前移动时窗口起点也向前, 只需推进游标
     size_t i = m_midiSearchIdx;
     while (i < n && notes[i].startTime < winStart)
         i++;
@@ -554,27 +577,57 @@ void AirWaveSystem::runAnalysisMidi(double playbackPos) {
 
     float bass = 0, mid = 0, treble = 0;
     float totalVel = 0;
-    int noteCount = 0;
 
-    // 从窗口起点开始扫描窗口内的音符
+    // 扫描窗口内的音符, 施加 ADSR 包络
     for (size_t j = i; j < n; j++) {
         const auto& nt = notes[j];
-        if (nt.startTime > winEnd) break; // 已超出窗口
-        // 音符在窗口内发声 (start<=winEnd && end>=winStart)
+        if (nt.startTime > winEnd) break;
         if (nt.endTime < winStart) continue;
         if (nt.velocity <= 0) continue;
 
         float vel = (float)nt.velocity / 127.0f;
-        totalVel += vel;
-        noteCount++;
-        if (nt.note < 48) bass += vel;
-        else if (nt.note < 84) mid += vel;
-        else treble += vel;
+
+        // 计算音符在播放时刻的 ADSR 包络系数
+        double timeSinceStart = playbackPos - nt.startTime;
+        double timeUntilEnd = nt.endTime - playbackPos;
+        float env = 1.0f;  // Sustain level
+
+        // Attack + Decay: 音符开始后 ATTACK_TIME 内, 从 ATTACK_BOOST 衰减到 1.0
+        if (timeSinceStart >= 0 && timeSinceStart < ATTACK_TIME) {
+            float phase = (float)(timeSinceStart / ATTACK_TIME);
+            env = 1.0f + (ATTACK_BOOST - 1.0f) * (1.0f - phase);
+        }
+        // 音符开始前的极短预触发（Hann窗泄漏效应模拟）
+        else if (timeSinceStart < 0 && timeSinceStart > -ATTACK_TIME) {
+            float phase = (float)((ATTACK_TIME + timeSinceStart) / ATTACK_TIME);
+            env = phase * 0.3f;  // 微弱预触发
+        }
+
+        // Release: 音符结束前 RELEASE_TIME 内, 从 1.0 衰减
+        if (timeUntilEnd >= 0 && timeUntilEnd < RELEASE_TIME) {
+            float relPhase = (float)(timeUntilEnd / RELEASE_TIME);
+            env *= relPhase;
+        }
+
+        // 窗口边缘渐变（模拟 Hann 窗在边缘的低权重）
+        double distFromCenter = fabs(playbackPos - (nt.startTime + nt.endTime) * 0.5);
+        if (distFromCenter > 0.1) {  // 距中心 >100ms
+            float edgeFade = 1.0f - (float)((distFromCenter - 0.1) / (WINDOW_HALF - 0.1));
+            if (edgeFade < 0.0f) edgeFade = 0.0f;
+            if (edgeFade > 1.0f) edgeFade = 1.0f;
+            env *= edgeFade;
+        }
+
+        float contribution = vel * env;
+        totalVel += contribution;
+        if (nt.note < 48) bass += contribution;
+        else if (nt.note < 84) mid += contribution;
+        else treble += contribution;
     }
 
-    // 归一化: MIDI力度能量与PCM分析量级对齐
-    // 窗口±100ms内同时发声的音符通常0~10个, 力度归一化后×0.5使能量在0.3~3.0范围
-    // bass频段额外×1.5增强低音驱动感（GS Wavetable低音丰满但PCM分析中bass通常更强）
+    // 归一化: 与 PCM 能量量级对齐
+    // ADSR attack 瞬间能量可达 velocity_sum × 2.0, 持续期间 × 1.0
+    // 缩放使持续期间能量约 0.3~3.0, attack 瞬间 0.6~6.0 (提供足够动态范围)
     constexpr float MIDI_ENERGY_SCALE = 0.5f;
     constexpr float BASS_BOOST = 1.5f;
     m_analysis.bassEnergy = bass * MIDI_ENERGY_SCALE * BASS_BOOST;
@@ -937,9 +990,20 @@ void AirWaveSystem::computeIntensity(float dt) {
     float totalRatio = (m_energyAvg > 1e-10f) ?
                        (m_analysis.totalEnergy / (m_energyAvg + 1e-10f)) : 0;
 
+    // ---- MIDI vs PCM 差异化阈值 ----
+    // PCM: 连续频谱能量, 瞬态(鼓/贝斯)可产生 bassRatio 3~6, totalRatio 1.5~3
+    // MIDI: 即使有 ADSR 包络, 持续音符的背景能量基线仍较高,
+    //        bassRatio 典型 1.2~2.5, totalRatio 典型 1.1~2.0
+    // 因此 MIDI 模式使用更低的阈值, 确保事件能正常触发
+    const float beatThreshold   = m_isMidi ? 1.2f  : 1.44f;
+    const float bassThreshold   = m_isMidi ? 1.6f  : 2.5f;
+    const float intensityDiv    = m_isMidi ? 2.0f  : 3.0f;
+    const float burstDriveBase  = m_isMidi ? 1.6f  : 2.5f; // set_bass_burst_drive 的 t 计算
+    const float burstDriveRange = m_isMidi ? 3.0f  : 5.0f;
+
     // ---- 连续强度 (全频驱动) ----
     // intensity 由全频能量比值映射, 范围0~1
-    m_analysis.intensity = std::clamp(totalRatio / 3.0f, 0.0f, 1.0f);
+    m_analysis.intensity = std::clamp(totalRatio / intensityDiv, 0.0f, 1.0f);
 
     // 冷却
     m_beatCooldown = std::max(m_beatCooldown - dt, 0.0f);
@@ -949,15 +1013,15 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_analysis.beatFlag = 0;
     m_analysis.bassBurstFlag = 0;
 
-    if (totalRatio > 1.44f && m_analysis.totalDerivative > 0 && m_beatCooldown <= 0) {
+    if (totalRatio > beatThreshold && m_analysis.totalDerivative > 0 && m_beatCooldown <= 0) {
         m_analysis.beatFlag = 1;
         m_beatCooldown = 0.15f;
     }
 
     // 重低音爆发 — 独立检测, 基于bass频段 (与律动独立, 可同时触发)
-    // bassRatio = bassEnergy / bassAvg, 阈值2.5倍即可
+    // bassRatio = bassEnergy / bassAvg
     // 爆发窗口 = 声浪持续时间 m_duration (粒子发射倍增 / 水波冲击共用)
-    if (bassRatio > 2.5f && m_analysis.bassDerivative > 0 && m_bassBurstCooldown <= 0) {
+    if (bassRatio > bassThreshold && m_analysis.bassDerivative > 0 && m_bassBurstCooldown <= 0) {
         m_analysis.bassBurstFlag = 1;
         float burstWin = m_duration;
         if (burstWin < 0.05f) burstWin = 0.05f;
@@ -985,12 +1049,13 @@ void AirWaveSystem::computeIntensity(float dt) {
     m_currentMult = eventBoost;
 
     // 粒子/水波驱动: 爆发窗口内按 live bassRatio → intensity01
-    // t = clamp((bassRatio - 2.5) / 5, 0, 1) → emitMult 6..32
+    // t = clamp((bassRatio - burstDriveBase) / burstDriveRange, 0, 1)
+    // PCM: t=(ratio-2.5)/5  MIDI: t=(ratio-1.6)/3 (更敏感)
     // 仅在窗口开着或需要清零时回调，避免每帧跨 DLL 写 0
     auto* host = (const FccHostApi*)m_hostApi;
     if (host && host->set_bass_burst_drive) {
         if (m_enabled && m_bassBurstCooldown > 0.0f) {
-            float t = (bassRatio - 2.5f) / 5.0f;
+            float t = (bassRatio - burstDriveBase) / burstDriveRange;
             if (t < 0.0f) t = 0.0f;
             if (t > 1.0f) t = 1.0f;
             host->set_bass_burst_drive(t, m_bassBurstCooldown);
