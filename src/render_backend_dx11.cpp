@@ -1090,9 +1090,16 @@ public:
         int vi = 0;
         // per-dab种子: 全局frameSeed + dab索引, 保证同一paintDabs调用内每个dab的随机图案不同
         // 这样重叠dab的颗粒互相填补, 产生连续笔迹而非离散圆点
+        // 粉笔(shape==3)例外: 所有dab用同一seed(frameSeed), 颗粒图案固定在空间中
+        // → 重叠dab不互相填补 → 保留颗粒感; 不同笔画frameSeed不同 → 合并叠加
         for (int d = 0; d < dabCount; d++) {
             float dx = dabX[d], dy = dabY[d];
-            float dabSeed = (float)(s_frameSeed * 1000 + (uint32_t)d);
+            float dabSeed;
+            if (shape == 3) {
+                dabSeed = (float)s_frameSeed; // 粉笔: 固定seed, 颗粒不随dab位置变化
+            } else {
+                dabSeed = (float)(s_frameSeed * 1000 + (uint32_t)d);
+            }
             verts[vi++] = dx - r2; verts[vi++] = dy - r2; verts[vi++] = -1; verts[vi++] = -1; verts[vi++] = dabSeed;
             verts[vi++] = dx + r2; verts[vi++] = dy - r2; verts[vi++] =  1; verts[vi++] = -1; verts[vi++] = dabSeed;
             verts[vi++] = dx - r2; verts[vi++] = dy + r2; verts[vi++] = -1; verts[vi++] =  1; verts[vi++] = dabSeed;
