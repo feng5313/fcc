@@ -17,6 +17,9 @@
 
 DX11Ctx g_dx11;
 
+// 前向声明: render::s_cursorAlreadyResolved (定义在render_backend_dx11.cpp)
+namespace render { extern bool s_cursorAlreadyResolved; }
+
 // 动态加载函数指针
 typedef HRESULT (WINAPI *PFN_D3D11CreateDevice)(
     IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
@@ -479,11 +482,9 @@ void dx11HoldFrameBlit() {
 }
 
 void dx11Present(int syncInterval) {
-    // MSAA resolve已在dx11Readback中完成(如有)
-    // 仅当readback未执行时(正常渲染模式)需要在此resolve
-    if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
-        // 检查MSAA RTV是否已解绑(readback会先解绑)
-        // 安全起见仍然执行resolve, 重复resolve不影响正确性
+    // MSAA resolve: 正常渲染模式在此resolve
+    // 但如果drawInvertCursor已经resolve并绘制了光标到backbuffer, 跳过(否则覆盖光标)
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !render::s_cursorAlreadyResolved) {
         ID3D11RenderTargetView* nullRtv = nullptr;
         g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
@@ -494,6 +495,7 @@ void dx11Present(int syncInterval) {
             backBuf->Release();
         }
     }
+    render::s_cursorAlreadyResolved = false; // 每帧重置
     // FLIP_DISCARD + DComp: Present(syncInterval)的效果
     //   syncInterval=0: 立即提交帧到DWM, CPU不阻塞 → 无限制帧率
     //   syncInterval=1: 帧排队到下一个VBlank, 超过MaximumFrameLatency帧时CPU阻塞 → 锁定到刷新率

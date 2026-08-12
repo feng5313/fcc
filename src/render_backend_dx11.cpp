@@ -18,6 +18,9 @@
 
 namespace render {
 
+// MSAA resolve标志: drawInvertCursor已执行resolve, dx11Present应跳过
+bool s_cursorAlreadyResolved = false;
+
 Backend* g_backend = nullptr;
 
 // HLSL 着色器源码
@@ -490,7 +493,8 @@ static const char* kCursorPSSrc = R"(
     float4 main(PS_IN i) : SV_Target {
         float radius = cursorParam.x;
         int shape = (int)cursorParam.y;
-        // p是[-1,1]归一化, 实际像素坐标
+        // 使用SV_POSITION的像素中心坐标做hash (MSAA下子样本值一致)
+        float2 pxCenter = floor(i.pos.xy);
         float2 pxPos = i.local * radius; // 像素坐标(以光标中心为原点)
         float dist = length(pxPos);
 
@@ -530,8 +534,8 @@ static const char* kCursorPSSrc = R"(
             float gauss = exp(-0.5 * nd * nd);
             // 使用默认hardness=0.8时的density系数
             float density = gauss * (0.15 + 0.55 * 0.8);
-            // 颗粒随机
-            float rnd = hash21(pxPos.x, pxPos.y);
+            // 颗粒随机 (使用像素中心坐标, MSAA下子样本一致)
+            float rnd = hash21(pxCenter.x, pxCenter.y);
             if (rnd > density) discard;
             return float4(1.0, 1.0, 1.0, 1.0);
         }
@@ -541,7 +545,7 @@ static const char* kCursorPSSrc = R"(
         if (shape == 3) {
             if (dist > radius) discard;
             float density = 0.85; // 默认hardness=0.8
-            float rnd = hash21(pxPos.x, pxPos.y);
+            float rnd = hash21(pxCenter.x, pxCenter.y);
             if (rnd > density) discard;
             return float4(1.0, 1.0, 1.0, 1.0);
         }
@@ -1450,7 +1454,7 @@ public:
 
     void drawInvertCursor(float sx, float sy, float radius, int shape) override {
         if (radius < 1.0f) return;
-        if (!g_dx11.context || !g_dx11.rtv) return;
+        if (!g_dx11.context) return;
         compileCursorShaders();
         if (!m_cursorVS || !m_cursorPS || !m_cursorVB || !m_cursorIL || !m_cursorCB || !m_cursorInvertBlend) return;
 
@@ -1469,6 +1473,23 @@ public:
             ctx->Unmap(m_cursorCB, 0);
         }
 
+        // MSAA模式: 先将MSAA RT resolve到backbuffer, 然后切换到非MSAA backbuffer绘制光标
+        // 原因: 颗粒随机hash在MSAA下每个子样本结果不同, 导致"半颗粒半圆饼"
+        if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+            // 解绑RT (resolve前必须解绑)
+            ID3D11RenderTargetView* nullRTV = nullptr;
+            ctx->OMSetRenderTargets(1, &nullRTV, nullptr);
+            // MSAA → backbuffer resolve
+            ID3D11Texture2D* backBuf = nullptr;
+            g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
+            if (backBuf) {
+                ctx->ResolveSubresource(backBuf, 0, g_dx11.msaaTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+                backBuf->Release();
+            }
+            // 标记: dx11Present需要知道已resolve, 避免重复resolve覆盖光标
+            s_cursorAlreadyResolved = true;
+        }
+
         // 保存当前RT/viewport
         ID3D11RenderTargetView* prevRTV = nullptr;
         ID3D11DepthStencilView* prevDSV = nullptr;
@@ -1476,8 +1497,10 @@ public:
         UINT numVp = 1; D3D11_VIEWPORT prevVP;
         ctx->RSGetViewports(&numVp, &prevVP);
 
-        // 使用当前绑定的RT (ImGui RenderDrawData已设置正确的RT: MSAA或backbuffer)
-        // 不强制设置g_dx11.rtv, 以兼容MSAA模式
+        // 绑定非MSAA backbuffer RT (避免MSAA导致颗粒shader每子样本结果不一致)
+        ID3D11RenderTargetView* rtv = g_dx11.rtv;
+        if (!rtv) { if (prevRTV) prevRTV->Release(); if (prevDSV) prevDSV->Release(); return; }
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
         D3D11_VIEWPORT vp = {};
         vp.Width = (float)fbW; vp.Height = (float)fbH; vp.MaxDepth = 1.f;
         ctx->RSSetViewports(1, &vp);
