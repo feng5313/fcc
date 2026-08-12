@@ -107,6 +107,7 @@ static void syncOverlayFromCurveLayers(){
             bc.anchors.reserve(curvePts.size());
             for(const auto&pt:curvePts)bc.anchors.push_back({pt.x,pt.y});
             bc.isRect=(ci<lyr->curveIsRect.size())?lyr->curveIsRect[ci]:false;
+            bc.inverted=(ci<lyr->curveInverted.size())?lyr->curveInverted[ci]:false;
             curves.push_back(std::move(bc));
         }
     }
@@ -204,9 +205,8 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
 
     // 画笔不受帧率影响: dab仅按距离放置, 不按时间
     // 非颗粒形状: MAX alpha blend, opacity直接作为per-dab alpha
-    // 喷枪(shape==2): 颗粒喷洒, ADD alpha累积, 静止时也累积
-    // 粉笔(shape==3): smoothFade×噪声, MAX alpha blend (与圆形相同路径), 紧密间距
-    bool isParticle = (shape == 2); // 仅喷枪走颗粒ADD路径
+    // 喷枪(shape==2)/粉笔(shape==3): 颗粒喷洒, ADD alpha累积
+    bool isParticle = (shape == 2 || shape == 3); // 喷枪和粉笔走颗粒ADD路径
     bool accumOnIdle = (shape == 2); // 仅喷枪静止时累积
     float dx = cx - lx, dy = cy - ly;
     float segLen = std::sqrt(dx*dx + dy*dy);
@@ -3172,12 +3172,17 @@ static void handleCanvasInteraction(){
                 }
                 // 先清零mask
                 std::fill(cl->eraseMask.begin(),cl->eraseMask.end(),0);
-                // 对每条曲线生成mask: 正相OR取并集, 反相做差集挖孔
+                // 两遍处理: 第一遍正相曲线(并集), 第二遍反相曲线(差集挖孔)
+                // 保证正相区域先建立, 反相再从中挖孔
+                for(int pass=0;pass<2;pass++){
                 for(size_t ci=0;ci<cl->curveAnchors.size();ci++){
                     const auto&curvePts=cl->curveAnchors[ci];
                     if(curvePts.size()<3)continue;
                     bool isRect=(ci<cl->curveIsRect.size())?cl->curveIsRect[ci]:false;
                     bool isInverted=(ci<cl->curveInverted.size())?cl->curveInverted[ci]:false;
+                    // pass0=正相, pass1=反相
+                    if(pass==0&&isInverted)continue;
+                    if(pass==1&&!isInverted)continue;
                     // 构建ImVec2锚点用于sampleClosedCurve (矩形线框→4角直线多边形)
                     std::vector<ImVec2> anchors;
                     anchors.reserve(curvePts.size());
@@ -3208,6 +3213,7 @@ static void handleCanvasInteraction(){
                         }
                     }
                 }
+                } // end pass loop
                 cl->texDirty=true;
                 cl->maskTexDirty=true;  // GPU erase blend需要新mask纹理
                 cl->invalidateMaskDirtyRect(); // 全量上传(非局部)
