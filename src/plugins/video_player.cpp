@@ -2112,6 +2112,7 @@ void VideoPlayer::midiCloseDevice() {
     m_midiPlayIdx = 0;
     m_midiPaused = false;
     m_midiPausePos = 0;
+    m_isMidi = false;  // 标记不再处于MIDI模式，防止后续seek/pause走MIDI路径
     pluginLog("[MIDI] midiCloseDevice 完成\n");
 }
 
