@@ -214,8 +214,15 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     float dabOpacity;
     if (isParticle) {
         // 颗粒形状: 宽间距让累积与移动速度相关
-        spacing = std::max(1.0f, radius * 0.25f);
-        dabOpacity = opacity;
+        if (shape == 3) {
+            // 粉笔: 比喷枪更宽的间距, 避免dab密集重叠累积成实心
+            spacing = std::max(1.0f, radius * 0.5f);
+            dabOpacity = opacity * 0.3f; // 降低per-dab opacity, 避免快速累积到1
+        } else {
+            // 喷枪
+            spacing = std::max(1.0f, radius * 0.25f);
+            dabOpacity = opacity;
+        }
     } else {
         // 其他形状: 紧密间距, MAX blend下dabOpacity=opacity
         // 小画笔时spacing需<1避免虚线: 使用radius*0.1但最小0.1
