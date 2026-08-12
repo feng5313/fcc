@@ -540,11 +540,11 @@ static const char* kCursorPSSrc = R"(
             return float4(1.0, 1.0, 1.0, 1.0);
         }
 
-        // shape 3: 粉笔 — 均匀颗粒 (匹配CPU chalk算法, 硬度减半使效果更柔和)
-        // density = 0.26 + 0.74 * (hardness*0.5), hardness=0.8 → effective=0.4 → density≈0.556
+        // shape 3: 粉笔 — 均匀颗粒 (匹配CPU chalk算法, 硬度x0.3使效果更柔和)
+        // density = 0.26 + 0.74 * (hardness*0.3), hardness=0.8 → effective=0.24 → density≈0.438
         if (shape == 3) {
             if (dist > radius) discard;
-            float density = 0.556; // 0.26 + 0.74 * 0.4
+            float density = 0.438; // 0.26 + 0.74 * 0.24
             float rnd = hash21(pxCenter.x, pxCenter.y);
             if (rnd > density) discard;
             return float4(1.0, 1.0, 1.0, 1.0);
