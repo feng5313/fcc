@@ -177,11 +177,16 @@ static const char* kBrushPSSrc = R"(
             if (rnd > density) discard;
             alpha = 0.12;
         } else if (shape == 3) {
-            // 粉笔: discard式颗粒喷洒, 硬度x0.3使效果更柔和
-            // 边界限制: 超出半径r直接discard (不画方块!)
+            // 粉笔: smoothFade底色 + per-dab种子discard产生颗粒感
+            // MAX blend: 重叠dab取最大alpha, 不累积 → 不会变实心
+            // 硬度x0.3使边缘更柔和
             if (pixelDist > r) discard;
             float effHardness = hardness * 0.3;
-            float density = lerp(0.26, 1.0, effHardness);
+            float chalkInnerR = r * effHardness;
+            float base = smoothFade(pixelDist, chalkInnerR, r);
+            // 颗粒discard: 用per-dab种子的hash, rnd>density的像素丢弃
+            // density基于有效硬度: hardness越高颗粒越密
+            float density = lerp(0.5, 1.0, effHardness);
             uint ix = (uint)i.pos.x;
             uint iy = (uint)i.pos.y;
             uint seed = (uint)i.dabSeed;
@@ -189,7 +194,7 @@ static const char* kBrushPSSrc = R"(
             h = (h ^ (h >> 13)) * 1274126177u;
             float rnd = float(h & 0xFFFF) / 65535.0;
             if (rnd > density) discard;
-            alpha = 0.12;
+            alpha = base;
         } else {
             alpha = smoothFade(pixelDist, innerR, r);
         }
@@ -1177,8 +1182,8 @@ public:
                 g_dx11.device->CreateBlendState(&ebd, &m_brushEraseBlend);
             }
             ctx->OMSetBlendState(m_brushEraseBlend, nullptr, 0xFFFFFFFF);
-        } else if (shape == 2 || shape == 3) {
-            // 喷枪/粉笔: 颗粒喷洒, RGB=REPLACE(保持非预乘), Alpha=ADD累积
+        } else if (shape == 2) {
+            // 喷枪: 颗粒喷洒, RGB=REPLACE(保持非预乘), Alpha=ADD累积
             // 重叠dab通过ADD累积填补颗粒间隙 → 连续笔迹
             if (!m_brushAirbrushBlend) {
                 D3D11_BLEND_DESC abd = {};

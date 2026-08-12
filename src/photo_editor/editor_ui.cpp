@@ -204,28 +204,21 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     }
 
     // 画笔不受帧率影响: dab仅按距离放置, 不按时间
-    // 非颗粒形状: MAX alpha blend, opacity直接作为per-dab alpha
-    // 喷枪(shape==2)/粉笔(shape==3): 颗粒喷洒, ADD alpha累积
-    bool isParticle = (shape == 2 || shape == 3); // 喷枪和粉笔走颗粒ADD路径
+    // 圆形/斜条/粉笔: MAX alpha blend, 紧密间距, 不累积
+    // 喷枪(shape==2): 颗粒喷洒, ADD alpha累积, 静止时也累积
+    bool isParticle = (shape == 2); // 仅喷枪走颗粒ADD路径
     bool accumOnIdle = (shape == 2); // 仅喷枪静止时累积
     float dx = cx - lx, dy = cy - ly;
     float segLen = std::sqrt(dx*dx + dy*dy);
     float spacing;
     float dabOpacity;
     if (isParticle) {
-        // 颗粒形状: 宽间距让累积与移动速度相关
-        if (shape == 3) {
-            // 粉笔: 比喷枪更宽的间距, 避免dab密集重叠累积成实心
-            spacing = std::max(1.0f, radius * 0.5f);
-            dabOpacity = opacity * 0.3f; // 降低per-dab opacity, 避免快速累积到1
-        } else {
-            // 喷枪
-            spacing = std::max(1.0f, radius * 0.25f);
-            dabOpacity = opacity;
-        }
+        // 喷枪: 宽间距让累积与移动速度相关
+        spacing = std::max(1.0f, radius * 0.25f);
+        dabOpacity = opacity;
     } else {
-        // 其他形状: 紧密间距, MAX blend下dabOpacity=opacity
-        // 小画笔时spacing需<1避免虚线: 使用radius*0.1但最小0.1
+        // 圆形/斜条/粉笔: 紧密间距, MAX blend
+        // 粉笔的颗粒感来自shader内per-dab种子的discard, 不靠累积
         spacing = std::max(0.1f, radius * 0.1f);
         dabOpacity = opacity * flow;
     }
