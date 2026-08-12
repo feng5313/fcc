@@ -113,6 +113,7 @@ float brushShapeStrengthCPU(float dx, float dy, float dist, float r, float inner
             extern uint32_t g_airbrushSeed;
             if (dist > r) return 0.f;
             float hardness = (r > 0.001f) ? (innerR / r) : 0.5f;
+            hardness *= 0.3f; // 粉笔效果更柔和: 硬度x0.3
             float density = 0.26f + 0.74f * hardness;
             uint32_t h = (uint32_t)(dx*127.1f + dy*311.7f + g_airbrushSeed * 0.73f) * 2654435761u;
             h = (h ^ (h >> 16)) * 0x85ebca6b;

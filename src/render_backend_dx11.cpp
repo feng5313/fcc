@@ -177,22 +177,23 @@ static const char* kBrushPSSrc = R"(
             if (rnd > density) discard;
             alpha = 0.12;
         } else if (shape == 3) {
-            // 粉笔: smoothFade底色 × 程序化噪声 = 颗粒质感的连续笔迹
-            // 不使用discard, 重叠dab通过MAX blend自然填补 → 笔迹连续无间隙
-            // hardness同时控制边缘渐变和噪声密度
-            float base = smoothFade(pixelDist, innerR, r);
-            // 程序化噪声: per-dab种子使每个dab的颗粒纹理不同
+            // 粉笔: discard式颗粒喷洒 (匹配CPU chalk算法, 硬度x0.3使效果更柔和)
+            // hardness控制密度: density = 0.26 + 0.74 * (hardness*0.3)
+            // 边缘用smoothFade做alpha渐变, 颗粒用hash随机discard
+            float effHardness = hardness * 0.3; // 粉笔有效硬度
+            float density = lerp(0.26, 1.0, effHardness);
+            // 边缘渐变: 用有效硬度的innerR
+            float chalkInnerR = r * effHardness;
+            float base = smoothFade(pixelDist, chalkInnerR, r);
+            // 颗粒随机discard: rnd > density的像素直接丢弃
             uint ix = (uint)i.pos.x;
             uint iy = (uint)i.pos.y;
             uint seed = (uint)i.dabSeed;
             uint h = ix * 374761393u + iy * 668265263u + seed * 1442695040u;
             h = (h ^ (h >> 13)) * 1274126177u;
             float rnd = float(h & 0xFFFF) / 65535.0;
-            // hardness越高噪声越均匀(密度越高), hardness低则颗粒感更强
-            // noise范围: [1-density, 1], density = lerp(0.26, 1.0, hardness)
-            float density = lerp(0.26, 1.0, hardness);
-            float noise = (rnd > density) ? (1.0 - density) * 0.3 : 1.0;
-            alpha = base * noise;
+            if (rnd > density) discard;
+            alpha = base * 0.12;
         } else {
             alpha = smoothFade(pixelDist, innerR, r);
         }
