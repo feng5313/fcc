@@ -227,6 +227,12 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         }
     }
 
+    // 追踪编辑器活跃状态: 必须在editorGPUDrawn的return之前执行
+    // 否则编辑器关闭时无法检测到editorJustClosed, 看图模式不会重新加载JSON
+    static bool s_adjPrevEditorActive = false;
+    bool editorJustClosed = s_adjPrevEditorActive && !editor::isEditorActive();
+    s_adjPrevEditorActive = editor::isEditorActive();
+
     if (editorGPUDrawn) return; // GPU已渲染完毕, 不再执行后续renderMesh
 
     // 看图模式GPU调色: 对当前图片纹理应用调光调色/滤镜
@@ -236,17 +242,12 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         // 缓存: 仅在图片切换(index变化)或编辑器关闭时重新加载JSON
         // (避免每帧磁盘I/O导致帧率骤降)
         static int s_adjCachedIndex = -1;
-        static bool s_adjPrevEditorActive = false;
         static std::string s_adjCachedPath;
         static editor::EditorAdjustData s_adjCachedData;
-
         int curIdx = v.images.currentIndex();
-        bool editorJustClosed = s_adjPrevEditorActive && !editor::isEditorActive();
-        s_adjPrevEditorActive = editor::isEditorActive();
         if (s_adjCachedIndex != curIdx || editorJustClosed) {
             s_adjCachedIndex = curIdx;
-            s_adjCachedIndex = curIdx;
-            // 仅在图片切换时: 构造路径 + 读取JSON
+            // 构造路径 + 读取JSON
             const auto& entry = v.images.entry(curIdx);
 #ifdef _WIN32
             {
@@ -274,7 +275,8 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                 bool needRecreate = (s_viewerAdjTex == render::INVALID_TEX) ||
                     s_viewerAdjW != texW || s_viewerAdjH != texH ||
                     s_viewerAdjPath != imgPath;
-                bool paramsChanged = false;
+                // 编辑器刚关闭: 强制重新处理 (JSON可能已更新)
+                bool paramsChanged = editorJustClosed;
                 {
                     auto& a = adjData;
                     auto& p = s_viewerAdjPrev;
@@ -284,7 +286,10 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                         a.levels_black!=p.levels_black || a.levels_white!=p.levels_white || a.levels_gamma!=p.levels_gamma ||
                         a.cb_temp!=p.cb_temp || a.cb_tint!=p.cb_tint ||
                         a.blur_radius!=p.blur_radius || a.sharpen_amount!=p.sharpen_amount ||
-                        a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size;
+                        a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size ||
+                        a.beauty_smooth!=p.beauty_smooth || a.beauty_whiten!=p.beauty_whiten ||
+                        a.beauty_redden!=p.beauty_redden || a.beauty_sharpen!=p.beauty_sharpen ||
+                        a.beauty_eye_brighten!=p.beauty_eye_brighten;
                 }
                 if (needRecreate || paramsChanged) {
                     if (needRecreate) {
@@ -296,35 +301,57 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                     }
                     auto& a = adjData;
                     bool hasBlur = a.blur_radius > 0.5f;
+                    bool hasBeautySmooth = a.beauty_smooth > 0.001f;
+                    bool hasBeautyAdjust = (a.beauty_whiten > 0.001f || a.beauty_redden > 0.001f ||
+                                             a.beauty_sharpen > 0.001f || a.beauty_eye_brighten > 0.001f);
+                    bool hasBeauty = hasBeautySmooth || hasBeautyAdjust;
+
+                    // 临时纹理 (blur + beauty共用)
+                    static render::TexHandle s_vBlurA = render::INVALID_TEX;
+                    static render::TexHandle s_vBlurB = render::INVALID_TEX;
+                    if (s_vBlurA == render::INVALID_TEX) s_vBlurA = render::g_backend->createStagingTexture(texW, texH);
+                    if (s_vBlurB == render::INVALID_TEX) s_vBlurB = render::g_backend->createStagingTexture(texW, texH);
+
+                    auto fillAdjustParams = [&]() {
+                        render::Backend::AdjustParams ap = {};
+                        ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
+                        ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
+                        ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
+                        ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
+                        ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
+                        ap.sharpenAmount=a.sharpen_amount; ap.noiseAmount=a.noise_amount;
+                        ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
+                        ap.imgW=(float)texW; ap.imgH=(float)texH;
+                        return ap;
+                    };
+
+                    // Step 1: 可选模糊
+                    render::TexHandle src = tex;
                     if (hasBlur) {
-                        // 需要临时模糊纹理
-                        static render::TexHandle s_vBlurA = render::INVALID_TEX;
-                        static render::TexHandle s_vBlurB = render::INVALID_TEX;
-                        if (s_vBlurA == render::INVALID_TEX) s_vBlurA = render::g_backend->createStagingTexture(texW, texH);
-                        if (s_vBlurB == render::INVALID_TEX) s_vBlurB = render::g_backend->createStagingTexture(texW, texH);
                         render::g_backend->applyBlurPass(tex, s_vBlurA, texW, texH, a.blur_radius, 0);
                         render::g_backend->applyBlurPass(s_vBlurA, s_vBlurB, texW, texH, a.blur_radius, 1);
-                        render::Backend::AdjustParams ap = {};
-                        ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
-                        ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
-                        ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
-                        ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
-                        ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
-                        ap.sharpenAmount=a.sharpen_amount; ap.noiseAmount=a.noise_amount;
-                        ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
-                        ap.imgW=(float)texW; ap.imgH=(float)texH;
-                        render::g_backend->applyAdjustments(s_vBlurB, s_viewerAdjTex, texW, texH, ap);
-                    } else {
-                        render::Backend::AdjustParams ap = {};
-                        ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
-                        ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
-                        ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
-                        ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
-                        ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
-                        ap.sharpenAmount=a.sharpen_amount; ap.noiseAmount=a.noise_amount;
-                        ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
-                        ap.imgW=(float)texW; ap.imgH=(float)texH;
-                        render::g_backend->applyAdjustments(tex, s_viewerAdjTex, texW, texH, ap);
+                        src = s_vBlurB;
+                    }
+
+                    // Step 2: 调色 → 有美颜时输出到tempA, 否则直接到viewerAdjTex
+                    render::TexHandle adjustDst = hasBeauty ? s_vBlurA : s_viewerAdjTex;
+                    render::g_backend->applyAdjustments(src, adjustDst, texW, texH, fillAdjustParams());
+
+                    // Step 3+4: 美颜处理
+                    if (hasBeauty) {
+                        render::TexHandle beautySrc = s_vBlurA;
+                        if (hasBeautySmooth) {
+                            render::g_backend->applyBeautySmooth(s_vBlurA, s_vBlurB, texW, texH, a.beauty_smooth);
+                            beautySrc = s_vBlurB;
+                        }
+                        render::Backend::BeautyParams bp = {};
+                        bp.smooth = a.beauty_smooth;
+                        bp.whiten = a.beauty_whiten;
+                        bp.redden = a.beauty_redden;
+                        bp.sharpen = a.beauty_sharpen;
+                        bp.eyeBrighten = a.beauty_eye_brighten;
+                        bp.imgW = (float)texW; bp.imgH = (float)texH;
+                        render::g_backend->applyBeautyAdjust(beautySrc, s_viewerAdjTex, texW, texH, bp);
                     }
                     s_viewerAdjPrev = adjData;
                 }

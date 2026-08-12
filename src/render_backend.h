@@ -232,6 +232,17 @@ public:
     // padding to 256 bytes (16 floats * 4 = 64 bytes per row, need 4 rows)
     float _pad[11];                                 // pad to 64*4=256
   };
+
+  // 美颜参数: 单独的constant buffer结构 (与调色参数分离)
+  struct BeautyParams {
+    float smooth;        // 磨皮强度 0~1
+    float whiten;        // 美白强度 0~1
+    float redden;        // 红润强度 0~1
+    float sharpen;       // 细节锐化 0~1
+    float eyeBrighten;   // 亮眼 0~1
+    float imgW, imgH;    // 图像尺寸
+    float _pad, _pad2;   // pad to 32 bytes (8 floats)
+  };
   // 点调整: HDR/亮度对比度/HSL/色阶/色彩平衡/锐化/噪点/暗角 (无模糊)
   virtual void applyAdjustments(TexHandle srcTex, TexHandle dstTex,
                                 int w, int h, const AdjustParams& params) = 0;
@@ -240,6 +251,14 @@ public:
                              int w, int h, float radius, int direction) = 0;
   // 从srcTex拷贝到dstTex (尺寸必须相同)
   virtual void copyTexture(TexHandle dstTex, TexHandle srcTex) = 0;
+
+  // ---- GPU 美颜 (多pass: bilateral smooth + color adjust) ----
+  // 美颜bilateral磨皮pass: 边缘保持平滑
+  virtual void applyBeautySmooth(TexHandle srcTex, TexHandle dstTex,
+                                  int w, int h, float strength) = 0;
+  // 美颜调色pass: 美白/红润/锐化/亮眼 (在磨皮后应用)
+  virtual void applyBeautyAdjust(TexHandle srcTex, TexHandle dstTex,
+                                  int w, int h, const BeautyParams& params) = 0;
 
   // ---- ImGui 集成 ----
   virtual void imguiNewFrame() = 0;

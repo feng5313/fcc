@@ -1452,6 +1452,23 @@ static void renderInlinePanels(){
         sliderRow("##vigA",&ctx.adjustData.vignette_amount,0,2,_("强度"));
         sliderRow("##vigS",&ctx.adjustData.vignette_size,0.f,1.f,_("大小"));
     }
+    if(ImGui::CollapsingHeader(_("美颜"))){
+        ImGui::Separator();ImGui::Text("%s",_("磨皮"));
+        resetBtnAdj("reset_bsmooth",[&](){ctx.adjustData.beauty_smooth=0;});
+        sliderRow("##bsmooth",&ctx.adjustData.beauty_smooth,0.f,1.f,_("强度"));
+        ImGui::Separator();ImGui::Text("%s",_("美白"));
+        resetBtnAdj("reset_bwhiten",[&](){ctx.adjustData.beauty_whiten=0;});
+        sliderRow("##bwhiten",&ctx.adjustData.beauty_whiten,0.f,1.f,_("强度"));
+        ImGui::Separator();ImGui::Text("%s",_("红润"));
+        resetBtnAdj("reset_bredden",[&](){ctx.adjustData.beauty_redden=0;});
+        sliderRow("##bredden",&ctx.adjustData.beauty_redden,0.f,1.f,_("强度"));
+        ImGui::Separator();ImGui::Text("%s",_("锐化"));
+        resetBtnAdj("reset_bsharp",[&](){ctx.adjustData.beauty_sharpen=0;});
+        sliderRow("##bsharp",&ctx.adjustData.beauty_sharpen,0.f,1.f,_("强度"));
+        ImGui::Separator();ImGui::Text("%s",_("亮眼"));
+        resetBtnAdj("reset_beye",[&](){ctx.adjustData.beauty_eye_brighten=0;});
+        sliderRow("##beye",&ctx.adjustData.beauty_eye_brighten,0.f,1.f,_("强度"));
+    }
     // GPU调光调色已移到 editorPreRenderAdjust() (在GPU渲染前调用)
     // ── 画布设置 ──
     if(ImGui::CollapsingHeader(_("画布设置"))){
@@ -4040,7 +4057,10 @@ void editorPreRenderAdjust(){
             a.levels_black!=p.levels_black || a.levels_white!=p.levels_white || a.levels_gamma!=p.levels_gamma ||
             a.cb_temp!=p.cb_temp || a.cb_tint!=p.cb_tint ||
             a.blur_radius!=p.blur_radius || a.sharpen_amount!=p.sharpen_amount ||
-            a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size;
+            a.noise_amount!=p.noise_amount || a.vignette_amount!=p.vignette_amount || a.vignette_size!=p.vignette_size ||
+            a.beauty_smooth!=p.beauty_smooth || a.beauty_whiten!=p.beauty_whiten ||
+            a.beauty_redden!=p.beauty_redden || a.beauty_sharpen!=p.beauty_sharpen ||
+            a.beauty_eye_brighten!=p.beauty_eye_brighten;
     }
     // 如果bg->texDirty为true (uploadTexture会覆盖GPU纹理), 必须重新调色
     // 否则renderEditorLayers会用bg->pixels(原始像素)覆盖调色结果
@@ -4057,10 +4077,16 @@ void editorPreRenderAdjust(){
 
     auto& a = ctx.adjustData;
     bool hasBlur = a.blur_radius > 0.5f;
+    bool hasBeautySmooth = a.beauty_smooth > 0.001f;
+    bool hasBeautyAdjust = (a.beauty_whiten > 0.001f || a.beauty_redden > 0.001f ||
+                             a.beauty_sharpen > 0.001f || a.beauty_eye_brighten > 0.001f);
+    bool hasBeauty = hasBeautySmooth || hasBeautyAdjust;
 
-    // GPU调色pipeline:
-    // 1. 如果有模糊: base → applyBlurPass(H) → tempA → applyBlurPass(V) → tempB → applyAdjustments → bgTex
-    // 2. 如果无模糊: base → applyAdjustments → bgTex
+    // GPU调色pipeline (含美颜):
+    // 1. [可选]模糊: base → blurH → tempA → blurV → tempB
+    // 2. 调色: src → adjust → (hasBeauty ? tempA : bgTex)
+    // 3. [可选]美颜磨皮: tempA → beautySmooth → tempB
+    // 4. [可选]美颜调色: src → beautyAdjust → bgTex
 
     render::TexHandle bgTex = (render::TexHandle)bg->texHandle;
     if(bgTex == render::INVALID_TEX) {
@@ -4069,36 +4095,50 @@ void editorPreRenderAdjust(){
         if(bgTex == render::INVALID_TEX) return;
     }
 
+    // AdjustParams 公共参数组装
+    auto fillAdjustParams = [&]() {
+        render::Backend::AdjustParams ap = {};
+        ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
+        ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
+        ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
+        ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
+        ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
+        ap.sharpenAmount=a.sharpen_amount;
+        ap.noiseAmount=a.noise_amount;
+        ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
+        ap.imgW=(float)w; ap.imgH=(float)h;
+        return ap;
+    };
+
+    // Step 1: 可选模糊 → src指向模糊结果或base
+    render::TexHandle src = s_adjBaseGpuTex;
     if(hasBlur) {
-        // Pass 1: 水平模糊 base → tempA
         render::g_backend->applyBlurPass(s_adjBaseGpuTex, s_adjTempTexA, w, h, a.blur_radius, 0);
-        // Pass 2: 垂直模糊 tempA → tempB
         render::g_backend->applyBlurPass(s_adjTempTexA, s_adjTempTexB, w, h, a.blur_radius, 1);
-        // Pass 3: 调色 tempB → bgTex
-        render::Backend::AdjustParams ap = {};
-        ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
-        ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
-        ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
-        ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
-        ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
-        ap.sharpenAmount=a.sharpen_amount;
-        ap.noiseAmount=a.noise_amount;
-        ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
-        ap.imgW=(float)w; ap.imgH=(float)h;
-        render::g_backend->applyAdjustments(s_adjTempTexB, bgTex, w, h, ap);
-    } else {
-        // 直接调色 base → bgTex
-        render::Backend::AdjustParams ap = {};
-        ap.hdrExposure=a.hdr_exposure; ap.hdrHighlight=a.hdr_highlight; ap.hdrShadow=a.hdr_shadow;
-        ap.bcBrightness=a.bc_brightness; ap.bcContrast=a.bc_contrast;
-        ap.hslHue=a.hsl_hue; ap.hslSaturation=a.hsl_saturation; ap.hslLightness=a.hsl_lightness;
-        ap.levelsBlack=a.levels_black; ap.levelsWhite=a.levels_white; ap.levelsGamma=a.levels_gamma;
-        ap.cbTemp=a.cb_temp; ap.cbTint=a.cb_tint;
-        ap.sharpenAmount=a.sharpen_amount;
-        ap.noiseAmount=a.noise_amount;
-        ap.vignetteAmount=a.vignette_amount; ap.vignetteSize=a.vignette_size;
-        ap.imgW=(float)w; ap.imgH=(float)h;
-        render::g_backend->applyAdjustments(s_adjBaseGpuTex, bgTex, w, h, ap);
+        src = s_adjTempTexB;
+    }
+
+    // Step 2: 调色 → 如果有美颜, 输出到tempA; 否则直接输出到bgTex
+    render::TexHandle adjustDst = hasBeauty ? s_adjTempTexA : bgTex;
+    render::g_backend->applyAdjustments(src, adjustDst, w, h, fillAdjustParams());
+
+    // Step 3+4: 美颜处理 (如果有)
+    if(hasBeauty) {
+        render::TexHandle beautySrc = s_adjTempTexA;
+        // 美颜磨皮: bilateral filter (tempA → tempB)
+        if(hasBeautySmooth) {
+            render::g_backend->applyBeautySmooth(s_adjTempTexA, s_adjTempTexB, w, h, a.beauty_smooth);
+            beautySrc = s_adjTempTexB;
+        }
+        // 美颜调色: 美白/红润/锐化/亮眼 → bgTex
+        render::Backend::BeautyParams bp = {};
+        bp.smooth = a.beauty_smooth;
+        bp.whiten = a.beauty_whiten;
+        bp.redden = a.beauty_redden;
+        bp.sharpen = a.beauty_sharpen;
+        bp.eyeBrighten = a.beauty_eye_brighten;
+        bp.imgW = (float)w; bp.imgH = (float)h;
+        render::g_backend->applyBeautyAdjust(beautySrc, bgTex, w, h, bp);
     }
 
     bg->texDirty = false; // GPU已直接写入纹理, 无需重新上传

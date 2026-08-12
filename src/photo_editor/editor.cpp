@@ -2331,6 +2331,12 @@ static json adjustDataToJson(const EditorAdjustData& a) {
     j["noise_amount"] = a.noise_amount;
     j["vignette_amount"] = a.vignette_amount;
     j["vignette_size"] = a.vignette_size;
+    // 美颜
+    j["beauty_smooth"] = a.beauty_smooth;
+    j["beauty_whiten"] = a.beauty_whiten;
+    j["beauty_redden"] = a.beauty_redden;
+    j["beauty_sharpen"] = a.beauty_sharpen;
+    j["beauty_eye_brighten"] = a.beauty_eye_brighten;
     return j;
 }
 
@@ -2362,6 +2368,12 @@ static EditorAdjustData adjustDataFromJson(const json& j) {
     a.noise_amount = getF("noise_amount", 0);
     a.vignette_amount = getF("vignette_amount", 0);
     a.vignette_size = getF("vignette_size", 1);
+    // 美颜
+    a.beauty_smooth = getF("beauty_smooth", 0);
+    a.beauty_whiten = getF("beauty_whiten", 0);
+    a.beauty_redden = getF("beauty_redden", 0);
+    a.beauty_sharpen = getF("beauty_sharpen", 0);
+    a.beauty_eye_brighten = getF("beauty_eye_brighten", 0);
     a.hasData = !a.isDefault();
     return a;
 }

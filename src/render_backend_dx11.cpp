@@ -456,6 +456,196 @@ static const char* kBlurPSSrc = R"(
     }
 )";
 
+// ============================================================================
+// GPU 美颜 Shaders
+// ============================================================================
+
+// 美颜 bilateral 磨皮: 边缘保持平滑 (单pass, 5x5邻域)
+// 不同于高斯模糊, bilateral考虑颜色差异: 颜色相近的像素权重高, 颜色差异大的权重低
+// 这样可以平滑皮肤纹理而保留五官边缘
+static const char* kBeautySmoothPSSrc = R"(
+    cbuffer BeautySmoothCB : register(b0) {
+        float4 smoothParams; // strength, texW, texH, radius
+    };
+    Texture2D srcTex : register(t0);
+    SamplerState srcSamp : register(s0);
+    struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+
+    // 颜色空间距离权重 (高斯)
+    float spatialWeight(float2 offset) {
+        float d = length(offset);
+        // sigma ~ radius/2, 让整个kernel范围内的像素都有合理权重
+        return exp(-d * d * 0.25);
+    }
+    // 色彩空间距离权重 (双边滤波核心)
+    float colorWeight(float3 c1, float3 c2) {
+        float diff = length(c1 - c2);
+        // sigmaColor: 颜色差异阈值, 越大越容易跨边缘模糊
+        float sigma = 0.3;
+        return exp(-diff * diff / (2.0 * sigma * sigma));
+    }
+
+    float4 main(PS_IN i) : SV_Target {
+        float strength = smoothParams.x;
+        float texW = smoothParams.y;
+        float texH = smoothParams.z;
+        int radius = (int)smoothParams.w;
+
+        float2 px = float2(1.0 / texW, 1.0 / texH);
+        float3 centerColor = srcTex.Sample(srcSamp, i.uv).rgb;
+        float centerA = srcTex.Sample(srcSamp, i.uv).a;
+
+        float3 sum = centerColor;
+        float wsum = 1.0;
+
+        [loop] for (int dy = -radius; dy <= radius; dy++) {
+            [loop] for (int dx = -radius; dx <= radius; dx++) {
+                if (dx == 0 && dy == 0) continue;
+                float2 offset = float2(dx, dy);
+                float2 sampleUV = i.uv + offset * px;
+                float3 sampleColor = srcTex.Sample(srcSamp, sampleUV).rgb;
+
+                float sw = spatialWeight(offset);
+                float cw = colorWeight(centerColor, sampleColor);
+                float w = sw * cw;
+
+                sum += sampleColor * w;
+                wsum += w;
+            }
+        }
+
+        float3 result = sum / wsum;
+        // 根据强度混合原始和平滑结果
+        result = lerp(centerColor, result, strength);
+
+        return float4(result, centerA);
+    }
+)";
+
+// 美颜调色: 美白/红润/锐化/亮眼 (在磨皮后应用)
+static const char* kBeautyAdjustPSSrc = R"(
+    cbuffer BeautyCB : register(b0) {
+        float4 beauty0; // smooth(unused here), whiten, redden, sharpen
+        float4 beauty1; // eyeBrighten, imgW, imgH, pad
+    };
+    Texture2D srcTex : register(t0);
+    SamplerState srcSamp : register(s0);
+    struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+
+    float3 rgb2hsl(float3 c) {
+        float maxc = max(c.r, max(c.g, c.b));
+        float minc = min(c.r, min(c.g, c.b));
+        float l = (maxc + minc) * 0.5;
+        float d = maxc - minc;
+        float h = 0, s = 0;
+        if (d > 1e-6) {
+            if (maxc == c.r) h = fmod((c.g - c.b) / d, 6.0);
+            else if (maxc == c.g) h = (c.b - c.r) / d + 2.0;
+            else h = (c.r - c.g) / d + 4.0;
+            h /= 6.0;
+            s = (l < 0.5) ? d / (maxc + minc) : d / (2.0 - maxc - minc);
+        }
+        return float3(h, s, l);
+    }
+    float hue2rgb(float p, float q, float t) {
+        if (t < 0) t += 1;
+        if (t > 1) t -= 1;
+        if (t < 1.0/6.0) return p + (q - p) * 6.0 * t;
+        if (t < 1.0/2.0) return q;
+        if (t < 2.0/3.0) return p + (q - p) * (2.0/3.0 - t) * 6.0;
+        return p;
+    }
+    float3 hsl2rgb(float h, float s, float l) {
+        if (s < 1e-6) return float3(l, l, l);
+        float q = (l < 0.5) ? l * (1.0 + s) : l + s - l * s;
+        float p = 2.0 * l - q;
+        float r = hue2rgb(p, q, h + 1.0/3.0);
+        float g = hue2rgb(p, q, h);
+        float b = hue2rgb(p, q, h - 1.0/3.0);
+        return float3(r, g, b);
+    }
+
+    // 皮肤检测: 基于颜色判断当前像素是否为肤色区域
+    // 返回0~1的皮肤概率
+    float skinMask(float3 rgb) {
+        float3 hsl = rgb2hsl(rgb);
+        // 肤色色相范围: 约0.0~0.12 (红橙色调)
+        float hueMask = 1.0 - smoothstep(0.05, 0.15, abs(hsl.x - 0.05));
+        // 肤色饱和度范围: 0.1~0.6
+        float satMask = 1.0 - smoothstep(0.3, 0.6, hsl.y);
+        // 肤色亮度范围: 0.2~0.95
+        float lumMask = smoothstep(0.15, 0.3, hsl.z) * (1.0 - smoothstep(0.9, 1.0, hsl.z));
+        return hueMask * satMask * lumMask;
+    }
+
+    float4 main(PS_IN i) : SV_Target {
+        float4 col = srcTex.Sample(srcSamp, i.uv);
+        float a = col.a;
+        float3 rgb = col.rgb;
+
+        float whiten = beauty0.y;
+        float redden = beauty0.z;
+        float sharpen = beauty0.w;
+        float eyeBrighten = beauty1.x;
+        float imgW = beauty1.y;
+        float imgH = beauty1.z;
+
+        // 皮肤概率mask
+        float skin = skinMask(rgb);
+
+        // 1. 美白: 在肤色区域提亮 (保持对比度, 不发灰)
+        if (whiten > 0.001) {
+            float3 hsl = rgb2hsl(rgb);
+            // 提亮亮度, 降低饱和度 (使肤色更白皙)
+            float newL = clamp(hsl.z + whiten * 0.12 * skin, 0.0, 1.0);
+            float newS = clamp(hsl.y * (1.0 - whiten * 0.2 * skin), 0.0, 1.0);
+            // 色相微调: 向暖白偏移
+            float newH = hsl.x;
+            float3 whiteRgb = hsl2rgb(newH, newS, newL);
+            rgb = whiteRgb;
+        }
+
+        // 2. 红润: 增加肤色区域的暖红色调
+        if (redden > 0.001) {
+            float3 hsl = rgb2hsl(rgb);
+            // 饱和度微增, 色相向红偏移
+            float newS = clamp(hsl.y + redden * 0.08 * skin, 0.0, 1.0);
+            float newH = hsl.x + redden * 0.01 * skin;
+            newH = fmod(newH + 1.0, 1.0);
+            float3 warmRgb = hsl2rgb(newH, newS, hsl.z);
+            rgb = warmRgb;
+        }
+
+        // 3. 锐化: 增强高频细节 (unsharp mask, 全图)
+        if (sharpen > 0.001) {
+            float2 px = float2(1.0 / imgW, 1.0 / imgH);
+            float3 blur = (srcTex.Sample(srcSamp, i.uv + float2(px.x, 0)).rgb +
+                           srcTex.Sample(srcSamp, i.uv - float2(px.x, 0)).rgb +
+                           srcTex.Sample(srcSamp, i.uv + float2(0, px.y)).rgb +
+                           srcTex.Sample(srcSamp, i.uv - float2(0, px.y)).rgb) * 0.25;
+            float3 highFreq = rgb - blur;
+            // 锐化强度, 但限制在合理范围
+            rgb += highFreq * sharpen * 3.0;
+        }
+
+        // 4. 亮眼: 提亮高光区域 (模拟眼白/瞳孔反光增亮)
+        if (eyeBrighten > 0.001) {
+            float lum = dot(rgb, float3(0.299, 0.587, 0.114));
+            // 高光区域mask: 亮度>0.6的区域增强
+            float highlightMask = smoothstep(0.5, 0.85, lum);
+            // 在高光区增强亮度和微增对比度
+            rgb = lerp(rgb, rgb * (1.0 + eyeBrighten * 0.3), highlightMask);
+            // 微增高光区饱和度, 避免发灰
+            float3 hsl = rgb2hsl(rgb);
+            hsl.y = clamp(hsl.y + eyeBrighten * 0.05 * highlightMask, 0.0, 1.0);
+            rgb = hsl2rgb(hsl.x, hsl.y, hsl.z);
+        }
+
+        rgb = clamp(rgb, 0.0, 1.0);
+        return float4(rgb, a);
+    }
+)";
+
 // GPU反色光标 shader源码 (在namespace render内, 供DX11Backend和precompile使用)
 static const char* kCursorVSSrc = R"(
     cbuffer CursorCB : register(b0) {
@@ -628,6 +818,9 @@ public:
         SAFE_RELEASE(m_adjustCB); SAFE_RELEASE(m_blurCB);
         SAFE_RELEASE(m_fullscreenVB); SAFE_RELEASE(m_adjustIL);
         SAFE_RELEASE(m_adjustBlend);
+        // GPU美颜资源
+        SAFE_RELEASE(m_beautySmoothPS); SAFE_RELEASE(m_beautyAdjustPS);
+        SAFE_RELEASE(m_beautySmoothCB); SAFE_RELEASE(m_beautyAdjustCB);
     }
     void resize(int w, int h) override { dx11Resize(w, h); }
     void beginFrame() override { dx11BeginFrame(); }
@@ -1409,6 +1602,152 @@ public:
         ctx->RSSetViewports(1, &prevVP);
     }
 
+    void compileBeautyShaders() {
+        if (m_beautySmoothPS) return;
+        // 编译beauty smooth PS
+        ID3D11PixelShader* smoothPS = nullptr;
+        ID3DBlob* smoothBlob = nullptr;
+        if (!dx11CompileShader(kBeautySmoothPSSrc, "main", "ps_5_0", &smoothBlob) || !smoothBlob) {
+            dbgPrint("[DX11] beauty smooth PS compilation failed!\n");
+        } else {
+            g_dx11.device->CreatePixelShader(smoothBlob->GetBufferPointer(), smoothBlob->GetBufferSize(), nullptr, &m_beautySmoothPS);
+            smoothBlob->Release();
+        }
+        // 编译beauty adjust PS
+        ID3DBlob* adjBlob = nullptr;
+        if (!dx11CompileShader(kBeautyAdjustPSSrc, "main", "ps_5_0", &adjBlob) || !adjBlob) {
+            dbgPrint("[DX11] beauty adjust PS compilation failed!\n");
+        } else {
+            g_dx11.device->CreatePixelShader(adjBlob->GetBufferPointer(), adjBlob->GetBufferSize(), nullptr, &m_beautyAdjustPS);
+            adjBlob->Release();
+        }
+        // 创建constant buffers
+        D3D11_BUFFER_DESC cbd = {};
+        cbd.Usage = D3D11_USAGE_DYNAMIC;
+        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        cbd.ByteWidth = 16; // 4 floats (16 bytes), 16-aligned
+        cbd.ByteWidth = (cbd.ByteWidth + 15) & ~15;
+        g_dx11.device->CreateBuffer(&cbd, nullptr, &m_beautySmoothCB);
+        cbd.ByteWidth = 32; // 8 floats (32 bytes), 16-aligned
+        cbd.ByteWidth = (cbd.ByteWidth + 15) & ~15;
+        g_dx11.device->CreateBuffer(&cbd, nullptr, &m_beautyAdjustCB);
+    }
+
+    void applyBeautySmooth(TexHandle srcTex, TexHandle dstTex,
+                            int w, int h, float strength) override {
+        if (!m_beautySmoothPS) compileBeautyShaders();
+        if (!m_beautySmoothPS || !m_adjustVS) return;
+
+        auto sit = g_dx11Textures.find(srcTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return;
+        ID3D11RenderTargetView* rtv = getOrCreateRTV(dstTex);
+        if (!rtv) return;
+
+        auto* ctx = g_dx11.context;
+
+        // 更新constant buffer
+        struct BeautySmoothCB { float strength, texW, texH, radius; };
+        BeautySmoothCB cbData = { strength, (float)w, (float)h, 4.0f }; // radius=4 (9x9 kernel)
+        if (!m_beautySmoothCB) {
+            D3D11_BUFFER_DESC cbd = {};
+            cbd.Usage = D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            cbd.ByteWidth = sizeof(BeautySmoothCB);
+            cbd.ByteWidth = (cbd.ByteWidth + 15) & ~15;
+            g_dx11.device->CreateBuffer(&cbd, nullptr, &m_beautySmoothCB);
+        }
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(ctx->Map(m_beautySmoothCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, &cbData, sizeof(cbData));
+            ctx->Unmap(m_beautySmoothCB, 0);
+        }
+
+        // 设置RT
+        ID3D11RenderTargetView* prevRTV = nullptr;
+        ID3D11DepthStencilView* prevDSV = nullptr;
+        ctx->OMGetRenderTargets(1, &prevRTV, &prevDSV);
+        UINT numVp = 1;
+        D3D11_VIEWPORT prevVP;
+        ctx->RSGetViewports(&numVp, &prevVP);
+
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        D3D11_VIEWPORT vp = {};
+        vp.Width = (float)w; vp.Height = (float)h; vp.MaxDepth = 1.f;
+        ctx->RSSetViewports(1, &vp);
+
+        drawFullscreenQuad(m_adjustVS, m_beautySmoothPS, m_adjustIL, m_fullscreenVB,
+                           m_beautySmoothCB, sizeof(BeautySmoothCB), sit->second.srv);
+
+        // 恢复
+        ctx->OMSetRenderTargets(1, &prevRTV, prevDSV);
+        if (prevRTV) prevRTV->Release();
+        if (prevDSV) prevDSV->Release();
+        ctx->RSSetViewports(1, &prevVP);
+    }
+
+    void applyBeautyAdjust(TexHandle srcTex, TexHandle dstTex,
+                            int w, int h, const BeautyParams& params) override {
+        if (!m_beautyAdjustPS) compileBeautyShaders();
+        if (!m_beautyAdjustPS || !m_adjustVS) return;
+
+        auto sit = g_dx11Textures.find(srcTex);
+        if (sit == g_dx11Textures.end() || !sit->second.srv) return;
+        ID3D11RenderTargetView* rtv = getOrCreateRTV(dstTex);
+        if (!rtv) return;
+
+        auto* ctx = g_dx11.context;
+
+        // 更新constant buffer
+        struct BeautyCB { float b0[4], b1[4]; };
+        BeautyCB cbData = {};
+        cbData.b0[0] = params.smooth;    // unused in adjust pass, kept for consistency
+        cbData.b0[1] = params.whiten;
+        cbData.b0[2] = params.redden;
+        cbData.b0[3] = params.sharpen;
+        cbData.b1[0] = params.eyeBrighten;
+        cbData.b1[1] = params.imgW;
+        cbData.b1[2] = params.imgH;
+        cbData.b1[3] = 0.f;
+        if (!m_beautyAdjustCB) {
+            D3D11_BUFFER_DESC cbd = {};
+            cbd.Usage = D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            cbd.ByteWidth = sizeof(BeautyCB);
+            cbd.ByteWidth = (cbd.ByteWidth + 15) & ~15;
+            g_dx11.device->CreateBuffer(&cbd, nullptr, &m_beautyAdjustCB);
+        }
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(ctx->Map(m_beautyAdjustCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, &cbData, sizeof(cbData));
+            ctx->Unmap(m_beautyAdjustCB, 0);
+        }
+
+        // 设置RT
+        ID3D11RenderTargetView* prevRTV = nullptr;
+        ID3D11DepthStencilView* prevDSV = nullptr;
+        ctx->OMGetRenderTargets(1, &prevRTV, &prevDSV);
+        UINT numVp = 1;
+        D3D11_VIEWPORT prevVP;
+        ctx->RSGetViewports(&numVp, &prevVP);
+
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        D3D11_VIEWPORT vp = {};
+        vp.Width = (float)w; vp.Height = (float)h; vp.MaxDepth = 1.f;
+        ctx->RSSetViewports(1, &vp);
+
+        drawFullscreenQuad(m_adjustVS, m_beautyAdjustPS, m_adjustIL, m_fullscreenVB,
+                           m_beautyAdjustCB, sizeof(BeautyCB), sit->second.srv);
+
+        // 恢复
+        ctx->OMSetRenderTargets(1, &prevRTV, prevDSV);
+        if (prevRTV) prevRTV->Release();
+        if (prevDSV) prevDSV->Release();
+        ctx->RSSetViewports(1, &prevVP);
+    }
+
     void compileCursorShaders() {
         if (m_cursorVS) return;
         ID3DBlob* vsBlob = nullptr;
@@ -1595,6 +1934,13 @@ private:
     ID3D11BlendState* m_cursorInvertBlend = nullptr;  // dst = src*(1-dst) → 反色
     ID3D11InputLayout* m_adjustIL = nullptr;
     ID3D11BlendState* m_adjustBlend = nullptr;
+
+    // Beauty shaders
+    ID3D11PixelShader* m_beautySmoothPS = nullptr;
+    ID3D11PixelShader* m_beautyAdjustPS = nullptr;
+    ID3D11Buffer* m_beautySmoothCB = nullptr;
+    ID3D11Buffer* m_beautyAdjustCB = nullptr;
+
     void compileAdjustShaders();
     void drawFullscreenQuad(ID3D11VertexShader* vs, ID3D11PixelShader* ps,
                             ID3D11InputLayout* il, ID3D11Buffer* vb,

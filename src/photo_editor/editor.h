@@ -204,7 +204,14 @@ struct EditorAdjustData {
     float sharpen_amount = 0;
     float noise_amount = 0;
     float vignette_amount = 0, vignette_size = 1;
-    
+
+    // 美颜
+    float beauty_smooth = 0;     // 磨皮强度 (0=off, 0~1)
+    float beauty_whiten = 0;     // 美白强度 (0=off, 0~1)
+    float beauty_redden = 0;     // 红润强度 (0=off, 0~1)
+    float beauty_sharpen = 0;    // 细节锐化 (0=off, 0~1)
+    float beauty_eye_brighten = 0; // 亮眼 (0=off, 0~1)
+
     bool isDefault() const {
         return hdr_exposure==0 && hdr_highlight==0 && hdr_shadow==0 &&
                bc_brightness==0 && bc_contrast==0 &&
@@ -212,7 +219,9 @@ struct EditorAdjustData {
                levels_black==0 && levels_white==255 && levels_gamma==1.0f &&
                cb_temp==0 && cb_tint==0 &&
                blur_radius==0 && sharpen_amount==0 && noise_amount==0 &&
-               vignette_amount==0;
+               vignette_amount==0 &&
+               beauty_smooth==0 && beauty_whiten==0 && beauty_redden==0 &&
+               beauty_sharpen==0 && beauty_eye_brighten==0;
     }
     void reset() { *this = EditorAdjustData{}; }
 };
