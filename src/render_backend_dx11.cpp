@@ -479,30 +479,75 @@ static const char* kCursorPSSrc = R"(
         float4 cursorParam; // x=radius, y=shape, zw=pad
     };
     struct PS_IN { float4 pos : SV_POSITION; float2 local : TEXCOORD0; };
+
+    // 哈希函数: 匹配CPU brushShapeStrength的颗粒随机
+    float hash21(float x, float y) {
+        uint h = (uint)(x * 127.1 + y * 311.7) * 2654435761u;
+        h = (h ^ (h >> 16)) * 0x85ebca6b;
+        return (float)(h & 0xFFFF) / 65535.0;
+    }
+
     float4 main(PS_IN i) : SV_Target {
         float radius = cursorParam.x;
         int shape = (int)cursorParam.y;
-        float2 p = i.local; // [-1,1]归一化, 实际像素距离 = local * radius
-        float ringWidth = 1.5;
-        float outerR = 1.0;
-        float innerR = max(outerR - ringWidth / radius, 0.0);
-        float mask = 0.0;
-        if (shape == 0 || shape == 2 || shape == 3) {
-            float dist = length(p);
-            if (dist > outerR) discard;
-            float t = (dist - innerR) / max(outerR - innerR, 0.001);
-            mask = 1.0 - smoothstep(0.0, 1.0, t);
-        } else if (shape == 1) {
-            float c45 = 0.7071, s45 = 0.7071;
-            float lx = -p.x * c45 + p.y * s45;
-            float ly = p.x * s45 + p.y * c45;
-            float hw = 1.0, hh = 0.35;
-            if (abs(lx) > hw || abs(ly) > hh) discard;
-            float edgePx = min(hw - abs(lx), hh - abs(ly)) * radius;
-            mask = 1.0 - smoothstep(0.0, ringWidth, edgePx);
+        // p是[-1,1]归一化, 实际像素坐标
+        float2 pxPos = i.local * radius; // 像素坐标(以光标中心为原点)
+        float dist = length(pxPos);
+
+        // shape 0: 圆形 — 空心1px线条
+        // shape 1: 斜条 — 空心1px线条 (45度旋转矩形轮廓)
+        if (shape == 0 || shape == 1) {
+            float edgeDist; // 到轮廓线的像素距离
+            if (shape == 0) {
+                edgeDist = abs(dist - radius);
+            } else {
+                // 斜条: 45度旋转矩形
+                float c45 = 0.7071, s45 = 0.7071;
+                float lx = -pxPos.x * c45 + pxPos.y * s45;
+                float ly = pxPos.x * s45 + pxPos.y * c45;
+                float hw = radius, hh = radius * 0.35;
+                // 到矩形边缘的距离
+                float dx = abs(lx) - hw;
+                float dy = abs(ly) - hh;
+                // 外部: 到最近边的距离; 内部: 到最近边的距离
+                if (dx > 0.0 && dy > 0.0) {
+                    edgeDist = sqrt(dx*dx + dy*dy); // 角点外
+                } else {
+                    edgeDist = max(dx, dy); // 在边的内侧或外侧
+                    edgeDist = abs(edgeDist);
+                }
+            }
+            // 1px线条: 在轮廓0.5px范围内反色
+            if (edgeDist > 0.5) discard;
+            return float4(1.0, 1.0, 1.0, 1.0);
         }
-        if (mask < 0.01) discard;
-        return float4(1.0, 1.0, 1.0, 1.0);
+
+        // shape 2: 喷枪 — 高斯密度 + 随机颗粒 (匹配CPU airbrush算法)
+        if (shape == 2) {
+            if (dist > radius) discard;
+            float sigma = radius * 0.4;
+            float nd = dist / max(sigma, 0.001);
+            float gauss = exp(-0.5 * nd * nd);
+            // 使用默认hardness=0.8时的density系数
+            float density = gauss * (0.15 + 0.55 * 0.8);
+            // 颗粒随机
+            float rnd = hash21(pxPos.x, pxPos.y);
+            if (rnd > density) discard;
+            return float4(1.0, 1.0, 1.0, 1.0);
+        }
+
+        // shape 3: 粉笔 — 均匀颗粒 (匹配CPU chalk算法)
+        // density = 0.26 + 0.74 * hardness, hardness=0.8 → density≈0.85
+        if (shape == 3) {
+            if (dist > radius) discard;
+            float density = 0.85; // 默认hardness=0.8
+            float rnd = hash21(pxPos.x, pxPos.y);
+            if (rnd > density) discard;
+            return float4(1.0, 1.0, 1.0, 1.0);
+        }
+
+        discard;
+        return float4(0,0,0,0);
     }
 )";
 
