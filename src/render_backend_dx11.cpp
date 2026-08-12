@@ -177,20 +177,17 @@ static const char* kBrushPSSrc = R"(
             if (rnd > density) discard;
             alpha = 0.12;
         } else if (shape == 3) {
-            // 粉笔: smoothFade底色 + per-dab种子discard产生颗粒感
-            // MAX blend: 重叠dab取最大alpha, 不累积
-            // 关键: density必须很低, 否则紧密spacing下大量dab重叠MAX后覆盖所有像素→无颗粒
+            // 粉笔: 固定hash discard + MAX blend
+            // density=hardness: h=0→0%保留, h=1→100%保留
+            // 固定hash(基于像素坐标, 不含dabSeed): 同一像素在所有dab中discard结果一致
+            // → 重叠dab不互相填补 → 保留true颗粒感
+            // → 但不同图层/不同位置的颗粒自然不同(因为像素坐标不同)
             if (pixelDist > r) discard;
-            float effHardness = hardness * 0.3;
-            float chalkInnerR = r * effHardness;
-            float base = smoothFade(pixelDist, chalkInnerR, r);
-            // density范围: hardness=0→0.08(极稀疏), hardness=1→0.35(较密)
-            // 低density确保即使几十个dab重叠MAX, 仍有明显颗粒间隙
-            float density = lerp(0.08, 0.35, hardness);
+            float base = smoothFade(pixelDist, innerR, r);
+            float density = hardness; // 直接等于硬度
             uint ix = (uint)i.pos.x;
             uint iy = (uint)i.pos.y;
-            uint seed = (uint)i.dabSeed;
-            uint h = ix * 374761393u + iy * 668265263u + seed * 1442695040u;
+            uint h = ix * 374761393u + iy * 668265263u;
             h = (h ^ (h >> 13)) * 1274126177u;
             float rnd = float(h & 0xFFFF) / 65535.0;
             if (rnd > density) discard;
