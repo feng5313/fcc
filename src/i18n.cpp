@@ -45,7 +45,7 @@ void I18n::initDefaults() {
     t["视图变换"] = "旋转缩放";
     // 布料→布料 (zh_CN only)
     t["布料"] = "布料";
-    t["布料开关"] = "布料模拟";
+    t["布料开关"] = "局部物理";
     t["布料: 开"] = "布料: 开";
     t["布料: 关"] = "布料: 关";
     t["布料质量"] = "布料质量";
@@ -54,7 +54,7 @@ void I18n::initDefaults() {
     t["切换布料物理开关"] = "切换布料物理开关";
     // 全图布料→全图布料 (zh_CN only)
     t["全图布料"] = "全图布料";
-    t["全图布料开关"] = "全图布料";
+    t["全图布料开关"] = "全图动感";
     t["全图布料: 开"] = "全图布料: 开";
     t["全图布料: 关"] = "全图布料: 关";
     t["全图布料网格"] = "全图布料网格";
@@ -75,8 +75,12 @@ void I18n::initDefaults() {
     // 软体编辑→局部物体编辑 (zh_CN)
     t["局部物体编辑"] = "局部物体编辑";
     t["退出物体编辑"] = "退出物体编辑";
-    t["粒子系统编辑"] = "粒子系统编辑";
-    t["退出粒子编辑"] = "退出粒子编辑";
+    t["物理模拟"] = "物理模拟";
+    t["特效编辑"] = "特效编辑";
+    t["退出特效编辑"] = "退出特效编辑";
+    t["粒子系统编辑"] = "特效编辑";
+    t["退出粒子编辑"] = "退出特效编辑";
+    t["编辑图片"] = "编辑图片";
     t["右键画线框"] = "右键画线框";
     t["已添加圆形"] = "已添加圆形";
     t["已添加椭圆"] = "已添加椭圆";
@@ -373,8 +377,12 @@ void I18n::initDefaults() {
     t["关闭速退模式"] = "Disable Quick Exit";
     t["退出物体编辑"] = "Exit Object Edit";
     t["局部物体编辑"] = "Local Object Edit";
-    t["粒子系统编辑"] = "Particle System Edit";
-    t["退出粒子编辑"] = "Exit Particle Edit";
+    t["物理模拟"] = "Physics";
+    t["特效编辑"] = "Effects";
+    t["退出特效编辑"] = "Exit Effects";
+    t["粒子系统编辑"] = "Effects";
+    t["退出粒子编辑"] = "Exit Effects";
+    t["编辑图片"] = "Edit Image";
     t["右键画线框"] = "Right-click to draw";
     t["已添加椭圆"] = "Ellipse added";
     t["视频截帧"] = "Video Frame Capture";
@@ -423,7 +431,7 @@ void I18n::initDefaults() {
     t["界面字号"] = "UI font size";
     t["歌词颜色"] = "Lyrics color";
     t["阴影颜色"] = "Shadow color";
-    t["布料开关"] = "Soft body";
+    t["布料开关"] = "Local Physics";
     t["重力加速度"] = "Gravity";
     t["物理帧率"] = "Physics FPS";
     t["物理缩放"] = "Physics scale";
@@ -446,7 +454,7 @@ void I18n::initDefaults() {
     t["右键拖拽截断"] = "RMB drag break";
     t["右键拖拽半径"] = "RMB drag radius";
     t["右键拖拽力度"] = "RMB drag strength";
-    t["全图布料开关"] = "Cloth";
+    t["全图布料开关"] = "Motion";
     t["全图布料网格"] = "Cloth mesh";
     t["全图布料质量"] = "Cloth mass";
     t["全图布料阻尼"] = "Cloth damping";
@@ -1176,8 +1184,12 @@ void I18n::initDefaults() {
     t["关闭速退模式"] = "常駐モード終了";
     t["退出物体编辑"] = "オブジェクト編集終了";
     t["局部物体编辑"] = "ローカルオブジェクト編集";
-    t["粒子系统编辑"] = "パーティクル編集";
-    t["退出粒子编辑"] = "パーティクル編集終了";
+    t["物理模拟"] = "物理シミュレーション";
+    t["特效编辑"] = "エフェクト編集";
+    t["退出特效编辑"] = "エフェクト編集終了";
+    t["粒子系统编辑"] = "エフェクト編集";
+    t["退出粒子编辑"] = "エフェクト編集終了";
+    t["编辑图片"] = "画像編集";
     t["右键画线框"] = "右クリックで描画";
     t["已添加椭圆"] = "楕円を追加しました";
     t["视频截帧"] = "動画フレーム保存";
@@ -1233,7 +1245,7 @@ void I18n::initDefaults() {
     t["界面字号"] = "UIフォントサイズ";
     t["歌词颜色"] = "歌詞の色";
     t["阴影颜色"] = "影の色";
-    t["布料开关"] = "ソフトボディ";
+    t["布料开关"] = "ローカル物理";
     t["重力加速度"] = "重力";
     t["物理帧率"] = "物理FPS";
     t["物理缩放"] = "物理スケール";
@@ -1256,7 +1268,7 @@ void I18n::initDefaults() {
     t["右键拖拽截断"] = "右ドラッグ切断";
     t["右键拖拽半径"] = "右ドラッグ半径";
     t["右键拖拽力度"] = "右ドラッグ強度";
-    t["全图布料开关"] = "クロス";
+    t["全图布料开关"] = "ダイナミック";
     t["全图布料网格"] = "クロスメッシュ";
     t["全图布料质量"] = "クロス質量";
     t["全图布料阻尼"] = "クロスダンピング";
@@ -1974,8 +1986,12 @@ void I18n::initDefaults() {
     t["关闭速退模式"] = "Quitter le mode résident";
     t["退出物体编辑"] = "Quitter l'édition objet";
     t["局部物体编辑"] = "Édition objet local";
-    t["粒子系统编辑"] = "Édition particules";
-    t["退出粒子编辑"] = "Quitter l'édition particules";
+    t["物理模拟"] = "Simulation physique";
+    t["特效编辑"] = "Édition effets";
+    t["退出特效编辑"] = "Quitter l'édition effets";
+    t["粒子系统编辑"] = "Édition effets";
+    t["退出粒子编辑"] = "Quitter l'édition effets";
+    t["编辑图片"] = "Éditer l'image";
     t["右键画线框"] = "Clic droit pour dessiner";
     t["已添加椭圆"] = "Ellipse ajoutée";
     t["视频截帧"] = "Capture d'image vidéo";
@@ -2039,7 +2055,7 @@ void I18n::initDefaults() {
         "Fermer popup (paramètres/physique/particules)";
     t["阴影开关"] = "Ombre";
     t["预加载数量"] = "Préchargement";
-    t["布料开关"] = "Corps mou";
+    t["布料开关"] = "Physique locale";
     t["重力加速度"] = "Gravité";
     t["物理帧率"] = "FPS physique";
     t["物理缩放"] = "Échelle physique";
@@ -2062,7 +2078,7 @@ void I18n::initDefaults() {
     t["右键拖拽截断"] = "Rupture glisser droit";
     t["右键拖拽半径"] = "Rayon glisser droit";
     t["右键拖拽力度"] = "Force glisser droit";
-    t["全图布料开关"] = "Tissu";
+    t["全图布料开关"] = "Dynamique";
     t["全图布料网格"] = "Maillage tissu";
     t["全图布料质量"] = "Masse tissu";
     t["全图布料阻尼"] = "Amortissement tissu";
@@ -2780,8 +2796,12 @@ void I18n::initDefaults() {
     t["关闭速退模式"] = "Quick Exit Mode beenden";
     t["退出物体编辑"] = "Objektbearbeitung beenden";
     t["局部物体编辑"] = "Lokale Objektbearbeitung";
-    t["粒子系统编辑"] = "Partikelsystem bearbeiten";
-    t["退出粒子编辑"] = "Partikelbearbeitung beenden";
+    t["物理模拟"] = "Physiksimulation";
+    t["特效编辑"] = "Effekt-Bearbeitung";
+    t["退出特效编辑"] = "Effekt-Bearbeitung beenden";
+    t["粒子系统编辑"] = "Effekt-Bearbeitung";
+    t["退出粒子编辑"] = "Effekt-Bearbeitung beenden";
+    t["编辑图片"] = "Bild bearbeiten";
     t["右键画线框"] = "Rechtsklick zum Zeichnen";
     t["已添加椭圆"] = "Ellipse hinzugefügt";
     t["视频截帧"] = "Videobild speichern";
@@ -2845,7 +2865,7 @@ void I18n::initDefaults() {
         "Popup schließen (Einstellungen/Physik/Partikel)";
     t["阴影开关"] = "Schatten";
     t["预加载数量"] = "Vorladen";
-    t["布料开关"] = "Weichkörper";
+    t["布料开关"] = "Lokale Physik";
     t["重力加速度"] = "Schwerkraft";
     t["物理帧率"] = "Physik FPS";
     t["物理缩放"] = "Physik-Skala";
@@ -2868,7 +2888,7 @@ void I18n::initDefaults() {
     t["右键拖拽截断"] = "RKT-Ziehabbruch";
     t["右键拖拽半径"] = "RKT-Ziehradius";
     t["右键拖拽力度"] = "RKT-Ziehkraft";
-    t["全图布料开关"] = "Stoff";
+    t["全图布料开关"] = "Dynamisch";
     t["全图布料网格"] = "Stoff-Netz";
     t["全图布料质量"] = "Stoffmasse";
     t["全图布料阻尼"] = "Stoffdämpfung";
@@ -3583,8 +3603,12 @@ void I18n::initDefaults() {
     t["关闭速退模式"] = "Disable Quick Exit";
     t["退出物体编辑"] = "Salir edición objeto";
     t["局部物体编辑"] = "Edición objeto local";
-    t["粒子系统编辑"] = "Edición de partículas";
-    t["退出粒子编辑"] = "Salir edición partículas";
+    t["物理模拟"] = "Simulación física";
+    t["特效编辑"] = "Edición de efectos";
+    t["退出特效编辑"] = "Salir edición de efectos";
+    t["粒子系统编辑"] = "Edición de efectos";
+    t["退出粒子编辑"] = "Salir edición de efectos";
+    t["编辑图片"] = "Editar imagen";
     t["右键画线框"] = "Clic derecho para dibujar";
     t["已添加椭圆"] = "Elipse añadida";
     t["视频截帧"] = "Captura de fotograma";
@@ -3648,7 +3672,7 @@ void I18n::initDefaults() {
         "Cerrar popup (ajustes/física/partículas)";
     t["阴影开关"] = "Sombra";
     t["预加载数量"] = "Precarga";
-    t["布料开关"] = "Cuerpo blando";
+    t["布料开关"] = "Física local";
     t["重力加速度"] = "Gravedad";
     t["物理帧率"] = "FPS física";
     t["物理缩放"] = "Escala física";
@@ -3671,7 +3695,7 @@ void I18n::initDefaults() {
     t["右键拖拽截断"] = "Corte arrastre der.";
     t["右键拖拽半径"] = "Radio arrastre der.";
     t["右键拖拽力度"] = "Fuerza arrastre der.";
-    t["全图布料开关"] = "Tela";
+    t["全图布料开关"] = "Dinámico";
     t["全图布料网格"] = "Malla tela";
     t["全图布料质量"] = "Masa tela";
     t["全图布料阻尼"] = "Amortiguación tela";

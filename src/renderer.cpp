@@ -394,15 +394,16 @@ void updateViewerFrameLogic() {
         } else {
             float oldScale = v.scale;
             v.scale += diff * lerp;
-            // 编辑器模式: 严禁跳过50%整数倍, 若跨过则吸附到该值(下一帧继续动画)
-            // 不包含oldScale自身所在档位(否则卡住)
+            // 编辑器模式: 严禁跳过50%整数倍(actualZoom空间), 若跨过则吸附
             if (editor::isEditorActive()) {
-                float lo = std::min(oldScale, v.scale);
-                float hi = std::max(oldScale, v.scale);
-                float snap = std::ceil(lo * 2.f) * 0.5f;
-                if (snap > lo + 0.001f && snap <= hi) {
-                    if ((v.scale < oldScale && snap < oldScale) || (v.scale > oldScale && snap > oldScale))
-                        v.scale = snap;
+                float ratio = (v.currentNaturalW>0 && v.baseW>0) ?
+                    (float)v.currentNaturalW / v.baseW : 1.0f;
+                float oldZ = oldScale / ratio, newZ = v.scale / ratio;
+                float lo = std::min(oldZ, newZ), hi = std::max(oldZ, newZ);
+                float snapZ = std::ceil(lo * 2.f) * 0.5f;
+                if (snapZ > lo + 0.001f && snapZ <= hi) {
+                    if ((newZ < oldZ && snapZ < oldZ) || (newZ > oldZ && snapZ > oldZ))
+                        v.scale = snapZ * ratio;
                 }
             }
             float cx = v.screenW * 0.5f, cy = v.screenH * 0.5f;

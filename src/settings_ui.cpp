@@ -1262,6 +1262,18 @@ void renderContextMenu() {
       return;
     } // end 精简菜单
 
+    // ---- 编辑图片（菜单顶部，仅静态图片） ----
+    if (!isVid && !g_viewer.isMusic && v.dimsLoaded) {
+      if (ImGui::MenuItem(_("编辑图片"), keybinds().shortcutForAction("edit_image").c_str())) {
+        extern bool g_pendingEnterEditor;
+        extern std::string g_pendingEditorPath;
+        g_pendingEnterEditor = true;
+        g_pendingEditorPath = v.images.source(v.images.currentIndex());
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::Separator();
+    }
+
     // ---- 导航 ----
     {
       // 音乐模式下显示封面切换快捷键，普通模式显示图片切换快捷键
@@ -1454,74 +1466,83 @@ void renderContextMenu() {
       }
     }
 
-    // ---- 布料/全图布料/微风/编辑模式 (视频模式下隐藏) ----
+    // ---- 物理模拟 (视频模式下隐藏) ----
     if (!isVid) {
     ImGui::Separator();
-    if (ImGui::MenuItem(_("布料开关"),
-                        g_config.sbEnabled ? _("ON") : nullptr)) {
-      g_config.sbEnabled = !g_config.sbEnabled;
-      v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
-      v.needsUpdate = true;
-      s_configDirty = true;
-      ImGui::CloseCurrentPopup();
-    }
-    if (ImGui::MenuItem(_("全图布料开关"),
-                        g_config.clothEnabled ? _("ON") : nullptr)) {
-      g_config.clothEnabled = !g_config.clothEnabled;
-      v.showToast(g_config.clothEnabled ? _("全图布料: 开")
-                                        : _("全图布料: 关"));
-      v.needsUpdate = true;
-      s_configDirty = true;
-      ImGui::CloseCurrentPopup();
-    }
-    if (ImGui::MenuItem(_("微风"), isWindEnabled() ? _("ON") : nullptr)) {
-      bool enabled = toggleWind();
-      g_config.windEnabled = enabled; // 同步到config以持久化
-      v.showToast(enabled ? _("微风开") : _("微风关"));
-      v.needsUpdate = true;
-      s_configDirty = true;
-      ImGui::CloseCurrentPopup();
-    }
-    // 全图物理参数 (本图专用, 仅线框编辑模式显示) — 开关
-    {
-      std::string ipSc = keybinds().shortcutForAction("open_image_physics");
-      if (g_overlay.visible &&
-          ImGui::MenuItem(_("全图物理参数"),
-                          ipSc.empty() ? nullptr : ipSc.c_str(),
-                          isPhysicsParamsOpen())) {
-        togglePhysicsParams();
+    if (ImGui::BeginMenu(_("物理模拟"))) {
+      // 布料模拟
+      if (ImGui::MenuItem(_("布料开关"),
+                          g_config.sbEnabled ? _("ON") : nullptr)) {
+        g_config.sbEnabled = !g_config.sbEnabled;
+        v.showToast(g_config.sbEnabled ? _("布料: 开") : _("布料: 关"));
+        v.needsUpdate = true;
+        s_configDirty = true;
         ImGui::CloseCurrentPopup();
       }
-    }
-    // 局部物体参数（仅线框可见且右键点击控制点时可用）— 开关
-    {
-      std::string cpSc = keybinds().shortcutForAction("edit_curve_physics");
-      bool localSelected =
-          isCurvePhysicsOpen() && curvePhysicsCurveIdx() == s_menuCtrlPtCurve;
-      if (g_overlay.visible &&
-          ImGui::MenuItem(_("局部物体参数"), cpSc.empty() ? nullptr : cpSc.c_str(),
-                          localSelected, s_menuCtrlPtCurve >= 0)) {
-        toggleCurvePhysicsParams(s_menuCtrlPtCurve);
+      // 全图布料
+      if (ImGui::MenuItem(_("全图布料开关"),
+                          g_config.clothEnabled ? _("ON") : nullptr)) {
+        g_config.clothEnabled = !g_config.clothEnabled;
+        v.showToast(g_config.clothEnabled ? _("全图布料: 开")
+                                          : _("全图布料: 关"));
+        v.needsUpdate = true;
+        s_configDirty = true;
         ImGui::CloseCurrentPopup();
       }
-    }
-    {
-      std::string sc = keybinds().shortcutForAction("toggle_overlay");
-      if (sc.empty())
-        sc = "B";
-      if (ImGui::MenuItem(g_overlay.visible ? _("退出物体编辑") : _("局部物体编辑"),
-                          sc.c_str())) {
-        toggleOverlayWithResident();
+      // 微风
+      if (ImGui::MenuItem(_("微风"), isWindEnabled() ? _("ON") : nullptr)) {
+        bool enabled = toggleWind();
+        g_config.windEnabled = enabled; // 同步到config以持久化
+        v.showToast(enabled ? _("微风开") : _("微风关"));
+        v.needsUpdate = true;
+        s_configDirty = true;
         ImGui::CloseCurrentPopup();
       }
+      ImGui::Separator();
+      // 全图物理参数 (本图专用, 仅线框编辑模式显示)
+      {
+        std::string ipSc = keybinds().shortcutForAction("open_image_physics");
+        if (g_overlay.visible &&
+            ImGui::MenuItem(_("全图物理参数"),
+                            ipSc.empty() ? nullptr : ipSc.c_str(),
+                            isPhysicsParamsOpen())) {
+          togglePhysicsParams();
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      // 局部物体参数（仅线框可见且右键点击控制点时可用）
+      {
+        std::string cpSc = keybinds().shortcutForAction("edit_curve_physics");
+        bool localSelected =
+            isCurvePhysicsOpen() && curvePhysicsCurveIdx() == s_menuCtrlPtCurve;
+        if (g_overlay.visible &&
+            ImGui::MenuItem(_("局部物体参数"), cpSc.empty() ? nullptr : cpSc.c_str(),
+                            localSelected, s_menuCtrlPtCurve >= 0)) {
+          toggleCurvePhysicsParams(s_menuCtrlPtCurve);
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      // 局部物体编辑
+      {
+        std::string sc = keybinds().shortcutForAction("toggle_overlay");
+        if (sc.empty())
+          sc = "B";
+        if (ImGui::MenuItem(g_overlay.visible ? _("退出物体编辑") : _("局部物体编辑"),
+                            sc.c_str())) {
+          toggleOverlayWithResident();
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      ImGui::EndMenu();
     }
+    // 特效编辑（原粒子系统编辑）
     {
       std::string sc = keybinds().shortcutForAction("toggle_particle_panel");
       if (sc.empty())
         sc = "P";
       bool particleOpen =
           particles::g_particleUI && particles::g_particleUI->isPanelOpen();
-      if (ImGui::MenuItem(particleOpen ? _("退出粒子编辑") : _("粒子系统编辑"),
+      if (ImGui::MenuItem(particleOpen ? _("退出特效编辑") : _("特效编辑"),
                           sc.c_str())) {
         if (particles::g_particleUI) {
           particles::g_particleUI->toggleUI();
@@ -1744,17 +1765,6 @@ void renderContextMenu() {
 
     // ---- 文件操作 ----
     ImGui::Separator();
-    // 编辑图片（仅静态图片，非视频/音乐）
-    if (!isVid && !v.isMusic && v.dimsLoaded) {
-      if (ImGui::MenuItem(_("编辑图片"), keybinds().shortcutForAction("edit_image").c_str())) {
-        // 延迟进入：设置标记，在主循环中处理（避免在ImGui popup回调中阻塞）
-        extern bool g_pendingEnterEditor;
-        extern std::string g_pendingEditorPath;
-        g_pendingEnterEditor = true;
-        g_pendingEditorPath = v.images.source(v.images.currentIndex());
-        ImGui::CloseCurrentPopup();
-      }
-    }
     {
       std::string sc = keybinds().shortcutForAction("copy_curve");
       if (sc.empty())
@@ -1763,15 +1773,6 @@ void renderContextMenu() {
         std::string path = v.images.source(v.images.currentIndex());
         if (!path.empty() && copyFileToClipboard(path))
           v.showToast(_("已复制"));
-        ImGui::CloseCurrentPopup();
-      }
-    }
-    if (!isVid && !v.isMusic) {
-      std::string sc = keybinds().shortcutForAction("save_image");
-      if (sc.empty())
-        sc = "Ctrl+S";
-      if (ImGui::MenuItem(_("格式转换"), sc.c_str())) {
-        showSaveAsDialog();
         ImGui::CloseCurrentPopup();
       }
     }
@@ -1811,15 +1812,6 @@ void renderContextMenu() {
 
     // ---- 设置 ----
     ImGui::Separator();
-    {
-      std::string sc = keybinds().shortcutForAction("toggle_keybind_settings");
-      if (sc.empty())
-        sc = "F1";
-      if (ImGui::MenuItem(_("键鼠设置"), sc.c_str(), isKeybindSettingsOpen())) {
-        toggleKeybindSettings();
-        ImGui::CloseCurrentPopup();
-      }
-    }
     {
       std::string sc = keybinds().shortcutForAction("toggle_settings");
       if (sc.empty())

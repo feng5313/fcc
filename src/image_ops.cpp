@@ -15,6 +15,7 @@
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
 #include "i18n.h"
+#include "photo_editor/editor.h"
 
 #ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
@@ -772,6 +773,18 @@ static float clampZoomTarget(float from, float raw, const ViewerState& v) {
 }
 
 void smoothZoomTo(float newTarget) {
+    // 编辑器模式: 严禁跳过50%整数倍 (actualZoom空间)
+    if (editor::isEditorActive()) {
+        float ratio = (g_viewer.currentNaturalW>0 && g_viewer.baseW>0) ?
+            (float)g_viewer.currentNaturalW / g_viewer.baseW : 1.0f;
+        float oldZ = g_viewer.scale / ratio, newZ = newTarget / ratio;
+        float lo = std::min(oldZ, newZ), hi = std::max(oldZ, newZ);
+        float snapZ = std::ceil(lo * 2.f) * 0.5f;
+        if (snapZ > lo + 0.001f && snapZ <= hi) {
+            if ((newZ < oldZ && snapZ < oldZ) || (newZ > oldZ && snapZ > oldZ))
+                newTarget = snapZ * ratio;
+        }
+    }
     newTarget = std::max(newTarget, minPanelScale(g_viewer));
 
     auto& v = g_viewer;
@@ -789,6 +802,18 @@ void applyZoomFactor(float factor) {
     // 从实际 scale 出发计算，不用 targetScale（动画可能未到位）
     float raw = v.scale * factor;
     float target = clampZoomTarget(v.scale, raw, v);
+    // 编辑器模式: 严禁跳过50%整数倍 (actualZoom空间)
+    if (editor::isEditorActive()) {
+        float ratio = (v.currentNaturalW>0 && v.baseW>0) ?
+            (float)v.currentNaturalW / v.baseW : 1.0f;
+        float oldZ = v.scale / ratio, newZ = target / ratio;
+        float lo = std::min(oldZ, newZ), hi = std::max(oldZ, newZ);
+        float snapZ = std::ceil(lo * 2.f) * 0.5f;
+        if (snapZ > lo + 0.001f && snapZ <= hi) {
+            if ((newZ < oldZ && snapZ < oldZ) || (newZ > oldZ && snapZ > oldZ))
+                target = snapZ * ratio;
+        }
+    }
     target = std::max(target, minPanelScale(v));
 
     v.zoomAnimStartScale = v.scale;
@@ -805,6 +830,18 @@ void zoomAtMouse(float factor, double mouseX, double mouseY) {
     // 从实际 scale 出发计算，不用 targetScale（动画可能未到位）
     float raw = v.scale * factor;
     float targetScale = clampZoomTarget(v.scale, raw, v);
+    // 编辑器模式: 严禁跳过50%整数倍 (actualZoom空间)
+    if (editor::isEditorActive()) {
+        float ratio = (v.currentNaturalW>0 && v.baseW>0) ?
+            (float)v.currentNaturalW / v.baseW : 1.0f;
+        float oldZ = v.scale / ratio, newZ = targetScale / ratio;
+        float lo = std::min(oldZ, newZ), hi = std::max(oldZ, newZ);
+        float snapZ = std::ceil(lo * 2.f) * 0.5f;
+        if (snapZ > lo + 0.001f && snapZ <= hi) {
+            if ((newZ < oldZ && snapZ < oldZ) || (newZ > oldZ && snapZ > oldZ))
+                targetScale = snapZ * ratio;
+        }
+    }
     targetScale = std::max(targetScale, minPanelScale(v));
 
 

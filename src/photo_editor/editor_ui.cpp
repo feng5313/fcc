@@ -3032,17 +3032,21 @@ static void handleCanvasInteraction(){
             float oldScale=v.scale;
             float factor=wheel>0?1.1f:0.9f;
             float newScale=std::clamp(oldScale*factor,0.05f,32.f);
-            // 严禁跳过50%整数倍: 若目标跨过一个50%整数倍, 停在该值
-            // 注意: 不包含oldScale自身所在档位(否则会卡住无法离开)
+            // 严禁跳过50%整数倍(actualZoom空间): 若目标跨过, 停在该值
+            // actualZoom = baseW/naturalW * scale * 100
+            // snap点(N*50%)对应的scale = N*0.5 * naturalW/baseW
             {
-                float lo=std::min(oldScale,newScale), hi=std::max(oldScale,newScale);
-                // 找范围内不含lo的最近50%整数倍
-                float snap=std::ceil(lo*2.f)*0.5f; // 第一个>lo的50%整数倍
-                // 如果snap<=hi且snap!=oldScale所在档位, 吸附
-                if(snap>lo+0.001f && snap<=hi) {
-                    // 确保snap确实在oldScale和newScale之间(不包含oldScale本身)
-                    if((newScale<oldScale && snap<oldScale) || (newScale>oldScale && snap>oldScale))
-                        newScale=snap;
+                float ratio = (v.currentNaturalW>0 && v.baseW>0) ?
+                    (float)v.currentNaturalW / v.baseW : 1.0f;
+                // 转到actualZoom空间找snap点
+                float oldZoom = oldScale / ratio;
+                float newZoom = newScale / ratio;
+                float lo=std::min(oldZoom,newZoom), hi=std::max(oldZoom,newZoom);
+                float snapZ=std::ceil(lo*2.f)*0.5f;
+                if(snapZ>lo+0.001f && snapZ<=hi) {
+                    if((newZoom<oldZoom && snapZ<oldZoom) || (newZoom>oldZoom && snapZ>oldZoom)) {
+                        newScale = snapZ * ratio;
+                    }
                 }
             }
             // 以鼠标位置为缩放中心: 鼠标对应的画布坐标在缩放前后不变
@@ -4497,7 +4501,7 @@ extern "C" void editorOnTouchInput(const void* rawInputs, unsigned int count, vo
             ScreenToClient(hwnd,&pt);ap[n*2]=pt.x;ap[n*2+1]=pt.y;n++;}}
     if(n==0){tg.active=false;tg.panning=false;tg.zooming=false;tg.touchPoints=0;return;}
     if(n==1){if(!tg.active){tg.active=true;tg.panning=true;tg.zooming=false;tg.touchPoints=1;tg.startX=ap[0];tg.startY=ap[1];tg.startOffsetX=g_viewer.offsetX;tg.startOffsetY=g_viewer.offsetY;}else if(tg.panning){g_viewer.offsetX=tg.startOffsetX+(ap[0]-tg.startX);g_viewer.offsetY=tg.startOffsetY+(ap[1]-tg.startY);g_viewer.targetOffsetX=g_viewer.offsetX;g_viewer.targetOffsetY=g_viewer.offsetY;}}
-    else if(n>=2){float dx=ap[2]-ap[0],dy=ap[3]-ap[1],dist=std::sqrt(dx*dx+dy*dy);if(!tg.zooming){tg.zooming=true;tg.panning=false;tg.startDist=dist;tg.startScale=g_viewer.scale;tg.touchPoints=2;}else if(tg.startDist>10){float f=dist/tg.startDist;float oldS=g_viewer.scale;float newS=std::clamp(tg.startScale*f,0.05f,32.f);/*严禁跳过50%整数倍*/float lo=std::min(oldS,newS),hi=std::max(oldS,newS);float snap=std::ceil(lo*2.f)*0.5f;if(snap>lo+0.001f&&snap<=hi){if((newS<oldS&&snap<oldS)||(newS>oldS&&snap>oldS))newS=snap;}g_viewer.scale=newS;g_viewer.targetScale=newS;g_viewer.needsUpdate=true;}}
+    else if(n>=2){float dx=ap[2]-ap[0],dy=ap[3]-ap[1],dist=std::sqrt(dx*dx+dy*dy);if(!tg.zooming){tg.zooming=true;tg.panning=false;tg.startDist=dist;tg.startScale=g_viewer.scale;tg.touchPoints=2;}else if(tg.startDist>10){float f=dist/tg.startDist;float oldS=g_viewer.scale;float newS=std::clamp(tg.startScale*f,0.05f,32.f);/*严禁跳过50%整数倍(actualZoom空间)*/float ratio=(g_viewer.currentNaturalW>0&&g_viewer.baseW>0)?(float)g_viewer.currentNaturalW/g_viewer.baseW:1.0f;float oldZ=oldS/ratio,newZ=newS/ratio;float lo=std::min(oldZ,newZ),hi=std::max(oldZ,newZ);float snapZ=std::ceil(lo*2.f)*0.5f;if(snapZ>lo+0.001f&&snapZ<=hi){if((newZ<oldZ&&snapZ<oldZ)||(newZ>oldZ&&snapZ>oldZ))newS=snapZ*ratio;}g_viewer.scale=newS;g_viewer.targetScale=newS;g_viewer.needsUpdate=true;}}
 #endif
 }
 
