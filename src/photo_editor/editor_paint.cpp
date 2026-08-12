@@ -109,17 +109,17 @@ float brushShapeStrengthCPU(float dx, float dy, float dist, float r, float inner
             if (rnd > density) return 0.f;
             return 0.12f;
         }
-        case 3: { // 粉笔: 均匀颗粒喷洒, hardness控制密度: 0.26(稀疏) ~ 1.0(密集)
+        case 3: { // 粉笔: 均匀颗粒喷洒, 硬度x0.3使效果更柔和
             extern uint32_t g_airbrushSeed;
             if (dist > r) return 0.f;
             float hardness = (r > 0.001f) ? (innerR / r) : 0.5f;
-            hardness *= 0.3f; // 粉笔效果更柔和: 硬度x0.3
+            hardness *= 0.3f; // 粉笔有效硬度
             float density = 0.26f + 0.74f * hardness;
             uint32_t h = (uint32_t)(dx*127.1f + dy*311.7f + g_airbrushSeed * 0.73f) * 2654435761u;
             h = (h ^ (h >> 16)) * 0x85ebca6b;
             float rnd = (h & 0xFFFF) / 65535.f;
             if (rnd > density) return 0.f;
-            return 0.12f;
+            return 0.12f; // 固定alpha, 重叠累积
         }
         default: return fade(dist); // 圆形
     }
