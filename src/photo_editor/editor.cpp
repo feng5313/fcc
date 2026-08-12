@@ -325,6 +325,7 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->isAnimationFrame = isAnimationFrame;
     c->curveAnchors = curveAnchors;
     c->curveIsRect = curveIsRect;
+    c->curveInverted = curveInverted;
     c->texDirty = true; c->maskTexDirty = hasEraseMask();
     c->dirtyRectValid = false;
     c->maskDirtyRectValid = false;
@@ -606,6 +607,7 @@ static void mergeCurveLayers(Layer* dst, const Layer* src){
     // 合并所有曲线锚点 (每条曲线作为独立子vector)
     for(const auto&curve:src->curveAnchors)dst->curveAnchors.push_back(curve);
     for(bool r:src->curveIsRect)dst->curveIsRect.push_back(r);
+    for(bool i:src->curveInverted)dst->curveInverted.push_back(i);
 }
 
 void EditorContext::mergeAllExceptBase() {
@@ -654,7 +656,7 @@ void EditorContext::mergeAllExceptBase() {
     // 收集所有curve图层(带原始索引)用于跨图层合并
     std::vector<std::pair<int,Layer*>> allCurves;
     for(size_t i=startIdx;i<layers.size();i++){
-        if(layers[i]&&layers[i]->isCurveLayer) allCurves.emplace_back((int)i,layers[i].get());
+        if(layers[i]&&layers[i]->isCurveLayer&&layers[i]->visible&&!layers[i]->locked) allCurves.emplace_back((int)i,layers[i].get());
     }
 
     auto flushMerge=[&](){
@@ -691,15 +693,22 @@ void EditorContext::mergeAllExceptBase() {
 
     for(size_t i=startIdx;i<layers.size();i++){
         if(!layers[i])continue;
-        int t=layerType(layers[i].get());
-        if(t==2){
-            // curve图层: 跳过(后面统一合并), 不打断pending合并
-            continue;
-        } else if(layers[i]->locked){
-            // 锁定图层: 不参与合并, 独立保留
+        // 隐藏图层: 不参与合并, 独立保留
+        if(!layers[i]->visible){
             flushMerge();
             bool wasActive=(layers[i].get()==activePtr);
             slots.push_back({(int)i, wasActive, std::move(layers[i])});
+            continue;
+        }
+        int t=layerType(layers[i].get());
+        if(layers[i]->locked){
+            // 锁定图层(含curve): 不参与合并, 独立保留
+            flushMerge();
+            bool wasActive=(layers[i].get()==activePtr);
+            slots.push_back({(int)i, wasActive, std::move(layers[i])});
+        } else if(t==2){
+            // curve图层: 跳过(后面统一合并), 不打断pending合并
+            continue;
         } else if(layers[i]->isAnimationFrame){
             // 动画帧图层: 不参与合并, 独立保留(保持每帧独立)
             flushMerge();
@@ -742,7 +751,7 @@ void EditorContext::mergeAllExceptBase() {
         slots.push_back({normalMinIdx, activeInNormalCurves, std::move(mc)});
     } else if(normalCurves.size()==1){
         for(auto&l:layers){
-            if(l&&l->isCurveLayer&&!l->inverted){
+            if(l&&l->isCurveLayer&&l->visible&&!l->locked&&!l->inverted){
                 bool wasActive=(l.get()==activePtr);
                 slots.push_back({normalMinIdx, wasActive, std::move(l)});
                 break;
@@ -762,7 +771,7 @@ void EditorContext::mergeAllExceptBase() {
         slots.push_back({invertedMinIdx, activeInInvertedCurves, std::move(mc)});
     } else if(invertedCurves.size()==1){
         for(auto&l:layers){
-            if(l&&l->isCurveLayer&&l->inverted){
+            if(l&&l->isCurveLayer&&l->visible&&!l->locked&&l->inverted){
                 bool wasActive=(l.get()==activePtr);
                 slots.push_back({invertedMinIdx, wasActive, std::move(l)});
                 break;
@@ -838,6 +847,7 @@ void EditorContext::mergeDown(int idx) {
         if(top->isCurveLayer){
             for(const auto&curve:top->curveAnchors)bot->curveAnchors.push_back(curve);
             for(bool r:top->curveIsRect)bot->curveIsRect.push_back(r);
+            for(bool i:top->curveInverted)bot->curveInverted.push_back(i);
         }
     } else {
         // 普通图层合并: 像素blend
@@ -1182,10 +1192,13 @@ bool ensureEditorInitialized() {
                                                     auto pipePos = curvesStr.find('|', cpos);
                                                     std::string oneCurve = (pipePos == std::string::npos) ?
                                                         curvesStr.substr(cpos) : curvesStr.substr(cpos, pipePos - cpos);
-                                                    // 检测矩形线框前缀
+                                                    // 检测矩形线框前缀 R: 和反相前缀 I: (顺序不限)
                                                     bool isRectCurve = false;
-                                                    if (oneCurve.rfind("R:", 0) == 0) {
-                                                        isRectCurve = true;
+                                                    bool isInvertedCurve = false;
+                                                    while (oneCurve.size() >= 2 && oneCurve[1] == ':' &&
+                                                           (oneCurve[0] == 'R' || oneCurve[0] == 'I')) {
+                                                        if (oneCurve[0] == 'R') isRectCurve = true;
+                                                        if (oneCurve[0] == 'I') isInvertedCurve = true;
                                                         oneCurve = oneCurve.substr(2);
                                                     }
                                                     std::vector<Layer::CurvePt> pts;
@@ -1206,6 +1219,7 @@ bool ensureEditorInitialized() {
                                                     if (pts.size() >= 3) {
                                                         l->curveAnchors.push_back(std::move(pts));
                                                         l->curveIsRect.push_back(isRectCurve);
+                                                        l->curveInverted.push_back(isInvertedCurve);
                                                     }
                                                     if (pipePos == std::string::npos) break;
                                                     cpos = pipePos + 1;
@@ -1518,9 +1532,11 @@ static bool editorSaveOpenRaster(const std::string& path) {
         if (l->isCurveLayer && !l->curveAnchors.empty()) {
             stackXml += " fcc_curves=\"";
             for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
-                // 矩形线框曲线加 "R:" 前缀
+                // 矩形线框曲线加 "R:" 前缀, 反相曲线加 "I:" 前缀
                 bool isRect = (ci < l->curveIsRect.size()) ? l->curveIsRect[ci] : false;
+                bool isInverted = (ci < l->curveInverted.size()) ? l->curveInverted[ci] : false;
                 if (isRect) stackXml += "R:";
+                if (isInverted) stackXml += "I:";
                 for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
                     char cb[64];
                     snprintf(cb,sizeof(cb),"%s%.6f,%.6f", (ci>0||ai>0)?";":"", l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
@@ -1987,7 +2003,9 @@ void editorSaveToPathAsync(const std::string& path) {
             std::string cd;
             for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
                 bool isRect = (ci < l->curveIsRect.size()) ? l->curveIsRect[ci] : false;
+                bool isInverted = (ci < l->curveInverted.size()) ? l->curveInverted[ci] : false;
                 if (isRect) cd += "R:";
+                if (isInverted) cd += "I:";
                 for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
                     char cb[64];
                     snprintf(cb,sizeof(cb),"%s%.6f,%.6f", (ci>0||ai>0)?";":"", l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);

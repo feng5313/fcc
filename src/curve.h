@@ -43,6 +43,8 @@ struct BezierCurve {
   std::vector<ImVec2> anchors;
   // 矩形线框: anchors为4个角点, 渲染/采样时直接作为多边形顶点(不过Catmull-Rom平滑)
   bool isRect = false;
+  // 反相线框: 删除mask区域(挖孔效果), 显示为橙色
+  bool inverted = false;
   // 线框独立物理参数
   CurvePhysicsParams physics;
   // 局部物体属性（全局 ObjectKind，默认布料）
@@ -222,6 +224,7 @@ struct OverlayState {
   std::vector<ImVec2> drawPoints; // 拖拽期间的屏幕坐标
   ImVec2 drawStartPoint;          // 绘制起始点(屏幕坐标)
   bool drawRectMode = false;      // 矩形线框绘制模式(实时显示矩形)
+  bool drawInvertMode = false;    // 反相线框绘制模式(橙色实时显示)
 
   // 控制点拖拽状态（左键拖拽锚点）
   bool isDraggingPoint = false;
@@ -303,6 +306,7 @@ struct OverlayState {
     isDrawing = false;
     drawPoints.clear();
     drawRectMode = false;
+    drawInvertMode = false;
     isDraggingPoint = false;
     isDraggingCurve = false;
     dragCurveIdx = -1;

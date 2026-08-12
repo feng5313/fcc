@@ -33,6 +33,10 @@ extern bool s_showSaveDialog;
 // 返回true=右键在图片上执行编辑功能(不弹菜单), false=右键绘制曲线(可弹菜单)
 bool editorRightClickIsEditTool();
 
+// 检查overlay曲线索引是否属于当前选中的图层
+// 用于编辑器模式下控制点拖拽权限: 选中图层的曲线可直接拖拽, 未选中需Ctrl
+bool editorCurveBelongsToActiveLayer(int overlayCurveIdx);
+
 // 选区像素操作 (供右键菜单调用, 内部使用s_clip)
 bool editorCopySelection();   // 复制选区像素到剪贴板
 bool editorCutSelection();    // 剪切选区像素

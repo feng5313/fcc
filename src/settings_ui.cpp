@@ -979,6 +979,24 @@ void renderContextMenu() {
       if (s_menuOnCtrlPt && g_overlay.visible) {
         bool onCurve = (s_menuCurveIdx >= 0 &&
                         s_menuCurveIdx < (int)g_overlay.currentCurves().size());
+        // 反相/反选: 放在菜单顶部
+        std::string scInvertCurve = keybinds().shortcutForAction("editor_invert_curve");
+        if (ImGui::MenuItem(_("反相"), scInvertCurve.c_str(), false, onCurve)) {
+          g_overlay.currentCurves()[s_menuCurveIdx].inverted =
+              !g_overlay.currentCurves()[s_menuCurveIdx].inverted;
+          v.needsUpdate = true; ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::MenuItem(_("反选"), nullptr, false, onCurve)) {
+          bool curInverted = g_overlay.currentCurves()[s_menuCurveIdx].inverted;
+          BezierCurve fullRect = makeRectCurve({{0,0},{1,0},{1,1},{0,1}});
+          fullRect.inverted = curInverted;
+          g_overlay.currentCurves().push_back(std::move(fullRect));
+          g_overlay.currentCurves()[s_menuCurveIdx].inverted = !curInverted;
+          g_overlay.save(g_overlay.currentImage);
+          g_overlay.resetInteraction();
+          v.needsUpdate = true; ImGui::CloseCurrentPopup();
+        }
+        ImGui::Separator();
         bool hasClipboard = !g_overlay.clipboard.empty();
         std::string scCopy = keybinds().shortcutForAction("copy_curve");
         std::string scCut = keybinds().shortcutForAction("cut_curve");
@@ -1049,7 +1067,6 @@ void renderContextMenu() {
       if (ImGui::MenuItem(_("重做"), keybinds().shortcutForAction("redo").c_str(), nullptr, editor::canRedo())) editor::redoHistory();
       // "删除全部线框"仅在控制点右键菜单中显示
       if (s_menuOnCtrlPt && g_overlay.visible) {
-        ImGui::Separator();
         if (ImGui::MenuItem(_("删除全部线框"), nullptr, false, !g_overlay.currentCurves().empty())) {
           g_overlay.deleteCurrentCurves(); v.showToast(_("所有曲线已删除")); v.needsUpdate = true; ImGui::CloseCurrentPopup();
         }

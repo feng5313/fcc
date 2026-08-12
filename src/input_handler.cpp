@@ -684,7 +684,8 @@ static void processRawInputImpl() {
           if (desktopWallpaperIsActive())
             continue;
           // 编辑器模式：滚轮由编辑器自己处理(画布缩放)，跳过全局滚轮切图/缩放
-          if (editor::isEditorActive())
+          // 但拖拽曲线进行中时，滚轮用于缩放曲线，需继续处理
+          if (editor::isEditorActive() && !g_overlay.isDraggingCurve)
             continue;
           {
             POINT cp;
@@ -1469,7 +1470,6 @@ static void processKeyboard(double curTime) {
                  action == "editor_tool_eraser" ||
                  action == "editor_tool_fill" ||
                  action == "editor_tool_gradient" ||
-                 action == "editor_tool_text" ||
                  action == "editor_tool_eyedropper" ||
                  action == "editor_tool_magic" ||
                  action == "editor_tool_move" ||
@@ -1483,11 +1483,20 @@ static void processKeyboard(double curTime) {
         else if (action == "editor_tool_eraser") ec.currentTool = editor::Tool::Eraser;
         else if (action == "editor_tool_fill") ec.currentTool = editor::Tool::Fill;
         else if (action == "editor_tool_gradient") ec.currentTool = editor::Tool::Gradient;
-        else if (action == "editor_tool_text") ec.currentTool = editor::Tool::Text;
         else if (action == "editor_tool_eyedropper") ec.currentTool = editor::Tool::Eyedropper;
         else if (action == "editor_tool_magic") ec.currentTool = editor::Tool::SelectMagic;
         else if (action == "editor_tool_move") ec.currentTool = editor::Tool::Move;
         else if (action == "editor_tool_hand") ec.currentTool = editor::Tool::Hand;
+      } else if (action == "editor_invert_curve") {
+        // 反相线框: 翻转悬停曲线的inverted相位
+        if (editor::isEditorActive() && g_overlay.visible && g_overlay.hoverCurveIdx >= 0) {
+          auto& curves = g_overlay.currentCurves();
+          int ci = g_overlay.hoverCurveIdx;
+          if (ci < (int)curves.size()) {
+            curves[ci].inverted = !curves[ci].inverted;
+            g_viewer.needsUpdate = true;
+          }
+        }
       } else if (action == "zoom_in") {
         float step = g_config.keyboardZoomFactor;
         applyZoomFactor(step);
@@ -1859,6 +1868,10 @@ static void startDrawing(float mx, float my) {
   g_overlay.drawPoints.push_back(ImVec2(mx, my));
   g_overlay.drawStartPoint = ImVec2(mx, my);
   g_overlay.drawRectMode = rectMode;
+  // 反相模式: editor invertMode开关 或 Shift按下
+  // 右键绘制曲线时currentTool可能是其他工具, 但只要编辑器激活就检查invertMode/Shift
+  g_overlay.drawInvertMode = (editor::isEditorActive() &&
+      (editor::editorCtx().curve.invertMode || (getCurrentMods() & BIND_MOD_SHIFT) != 0));
 }
 
 
@@ -2744,10 +2757,21 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       if (findNearestAnchor((float)v.lastMouseX, (float)v.lastMouseY, cx, cy,
                             dispW, dispH, (float)v.rotation,
                             g_config.bezierHandleRadius, ci, ai)) {
+        // 编辑器模式: 仅选中图层的曲线可直接拖拽, 未选中需Ctrl
+        bool canDrag = true;
+        if (editor::isEditorActive()) {
+          bool belongsToActive = editor::editorCurveBelongsToActiveLayer(ci);
+          bool ctrlHeld = (getCurrentMods() & BIND_MOD_CTRL) != 0;
+          canDrag = belongsToActive || ctrlHeld;
+        }
+        if (canDrag) {
         if (!editor::isEditorActive())
           g_overlay.pushUndo(); // 拖拽前保存快照(编辑器模式由统一历史管理)
         // 通过keybind查找Alt+左键 → drag_whole_curve（检查所有匹配action）
+        // 编辑器模式下Ctrl用于解锁未选中图层的拖拽权限, 查找drag_whole_curve时忽略Ctrl
         int lmbMods = getCurrentMods();
+        if (editor::isEditorActive())
+          lmbMods &= ~BIND_MOD_CTRL; // 编辑器模式: Ctrl仅用于解锁权限, 不参与keybind匹配
         auto lmbActions =
             keybinds().findActions(BindInputType::Mouse, 0, lmbMods);
         s_dragWholeCurve = (std::find(lmbActions.begin(), lmbActions.end(),
@@ -2767,6 +2791,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
                                cx, cy, dispW, dispH, (float)v.rotation);
         v.needsUpdate = true;
         startedAnchorDrag = true;
+        } // end if(canDrag)
       }
     }
     if (!startedAnchorDrag && !editor::isEditorActive()) {

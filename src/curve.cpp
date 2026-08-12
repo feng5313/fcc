@@ -2493,6 +2493,7 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
 
   ImU32 handleColor = IM_COL32(255, 255, 255, 220);
   ImU32 hoverColor = IM_COL32(255, 193, 7, 255);
+  ImU32 invertedColor = IM_COL32(255, 152, 0, 255); // 橙色 — 反相线框
   int segmentsPerArc = 24;
 
   // Reused buffer avoids per-curve heap alloc on every ImGui rebuild.
@@ -2503,7 +2504,7 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     if (curve.anchors.size() < 3)
       continue;
 
-    ImU32 curveColor = objectKindColor(curve.objectKind);
+    ImU32 curveColor = curve.inverted ? invertedColor : objectKindColor(curve.objectKind);
     ImU32 handleBorderColor = curveColor;
 
     sampleClosedCurveInto(curve.anchors, segmentsPerArc, s_samples,
@@ -2530,21 +2531,25 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
   }
 
   if (g_overlay.isDrawing && g_overlay.drawPoints.size() > 1) {
-    ImU32 drawColor = objectKindColor(kDefaultObjectKind, 180);
+    // 检测是否处于反相绘制状态: 由input_handler设置的drawInvertMode标志
+    bool drawInverted = g_overlay.drawInvertMode;
+    ImU32 drawColor = drawInverted ? IM_COL32(255, 152, 0, 180) : objectKindColor(kDefaultObjectKind, 180);
+    ImU32 drawFillColor = drawInverted ? IM_COL32(255, 152, 0, 30) : objectKindColor(kDefaultObjectKind, 30);
+    ImU32 drawHintColor = drawInverted ? IM_COL32(255, 152, 0, 80) : objectKindColor(kDefaultObjectKind, 80);
     if (g_overlay.drawRectMode) {
       // 矩形线框绘制: 实时显示从起点到当前鼠标位置的矩形
       ImVec2 &p0 = g_overlay.drawStartPoint;
       ImVec2 &p1 = g_overlay.drawPoints.back();
       dl->AddRect(p0, p1, drawColor, 0, 0, 2.0f);
       // 半透明填充提示
-      dl->AddRectFilled(p0, p1, objectKindColor(kDefaultObjectKind, 30), 0);
+      dl->AddRectFilled(p0, p1, drawFillColor, 0);
     } else {
       // 曲线绘制: 显示鼠标轨迹
       dl->AddPolyline(g_overlay.drawPoints.data(),
                       (int)g_overlay.drawPoints.size(), drawColor, 2.0f, 0);
       if (g_overlay.drawPoints.size() > 2) {
         dl->AddLine(g_overlay.drawPoints.back(), g_overlay.drawPoints[0],
-                    objectKindColor(kDefaultObjectKind, 80), 1.0f);
+                    drawHintColor, 1.0f);
       }
     }
   }

@@ -1221,6 +1221,23 @@ static Tool s_rightClickTool = Tool::Curve;
 bool editorRightClickIsEditTool(){
     return s_rightClickTool != Tool::Curve;
 }
+
+// 检查overlay曲线索引是否属于当前选中的curve图层
+// overlay曲线按可见curve图层顺序展开, 每个图层可含多条曲线
+bool editorCurveBelongsToActiveLayer(int overlayCurveIdx){
+    auto&ctx=editorCtx();
+    int idx=0;
+    for(int li=0;li<(int)ctx.layers.size();li++){
+        auto&lyr=ctx.layers[li];
+        if(!lyr||!lyr->isCurveLayer||!lyr->visible)continue;
+        int nCurves=(int)lyr->curveAnchors.size();
+        if(overlayCurveIdx>=idx&&overlayCurveIdx<idx+nCurves){
+            return li==ctx.activeLayerIdx;
+        }
+        idx+=nCurves;
+    }
+    return false;
+}
 static const char* getToolName(Tool t){
     switch(t){
     case Tool::Brush:return "画笔";case Tool::Eraser:return "橡皮擦";
@@ -1697,7 +1714,7 @@ static void renderLeftPanel(){
             {Tool::Brush,EDI_Brush,_("画笔(B)")},
             {Tool::Eraser,EDI_Eraser,_("橡皮擦(E)")},
             {Tool::Gradient,EDI_Gradient,_("渐变(G)")},
-            {Tool::Text,EDI_Text,_("文字(T)")},
+            {Tool::Text,EDI_Text,_("文字")},
             {Tool::Eyedropper,EDI_Picker,_("取色器(I)")},
             {Tool::Move,EDI_Move,_("移动/缩放图层(M)")},
             {Tool::SelectMagic,EDI_SelMagic,_("魔术棒(W)")},
@@ -2112,31 +2129,31 @@ static void renderLeftPanel(){
         ImGui::Checkbox(_("作为蒙版"),&ctx.textParams.asMask);
         if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("放置的文字作为蒙版图层\n功能同线框蒙版, 可反选\n同类蒙版自动合并"));
         ImGui::Separator();
-        {char buf[256];strncpy(buf,ctx.textParams.text.c_str(),255);buf[255]=0;
-         float lblW=ImGui::CalcTextSize(_("输入文字")).x+ImGui::GetStyle().ItemSpacing.x;
-         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW);
-         if(ImGui::InputText("##ti",buf,256))ctx.textParams.text=buf;
-         ImGui::SameLine();
-         ImGui::TextUnformatted(_("输入文字"));}
-        sliderRow("##fs",&ctx.textParams.fontSize,8,200,_("字号"));
-        // 字体下拉框 (复用 g_fontFamilies + 搜索)
-        {const char*curFont=ctx.textParams.fontFamily.empty()?_("默认"):ctx.textParams.fontFamily.c_str();
-         float lblW=ImGui::CalcTextSize(_("字体")).x+ImGui::GetStyle().ItemSpacing.x;
-         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW);
-         if(ImGui::BeginCombo("##textfont",curFont)){
-             if(ImGui::Selectable(_("默认"),ctx.textParams.fontFamily.empty()))
-                 ctx.textParams.fontFamily.clear();
-             if(ctx.textParams.fontFamily.empty())ImGui::SetItemDefaultFocus();
-             for(int i=0;i<(int)g_fontFamilies.size();i++){
-                 bool isSel=(g_fontFamilies[i].name==ctx.textParams.fontFamily);
-                 if(ImGui::Selectable(g_fontFamilies[i].name.c_str(),isSel))
-                     ctx.textParams.fontFamily=g_fontFamilies[i].name;
-                 if(isSel)ImGui::SetItemDefaultFocus();
-             }
-             ImGui::EndCombo();
+         {char buf[256];strncpy(buf,ctx.textParams.text.c_str(),255);buf[255]=0;
+          float lblW=s_sliderLabelW>0?s_sliderLabelW:(ImGui::CalcTextSize(_("输入文字")).x+ImGui::GetStyle().ItemSpacing.x+8.f);
+          ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW);
+          if(ImGui::InputText("##ti",buf,256))ctx.textParams.text=buf;
+          ImGui::SameLine();
+          ImGui::TextUnformatted(_("输入文字"));}
+        sliderRow("##fs",&ctx.textParams.fontSize,1,1000,_("字号"));
+         // 字体下拉框: 标签在右, 与"字号"使用相同的label宽度对齐
+         {const char*curFont=ctx.textParams.fontFamily.empty()?_("默认"):ctx.textParams.fontFamily.c_str();
+          float lblW=s_sliderLabelW>0?s_sliderLabelW:(ImGui::CalcTextSize(_("字体")).x+ImGui::GetStyle().ItemSpacing.x+8.f);
+          ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW);
+          if(ImGui::BeginCombo("##textfont",curFont)){
+                  ctx.textParams.fontFamily.clear();
+              if(ctx.textParams.fontFamily.empty())ImGui::SetItemDefaultFocus();
+              for(int i=0;i<(int)g_fontFamilies.size();i++){
+                  bool isSel=(g_fontFamilies[i].name==ctx.textParams.fontFamily);
+                  if(ImGui::Selectable(g_fontFamilies[i].name.c_str(),isSel))
+                      ctx.textParams.fontFamily=g_fontFamilies[i].name;
+                  if(isSel)ImGui::SetItemDefaultFocus();
+              }
+              ImGui::EndCombo();
+          }
+          ImGui::SameLine();
+          ImGui::TextUnformatted(_("字体"));
          }
-         ImGui::SameLine();
-         ImGui::TextUnformatted(_("字体"));}
         break;
     case Tool::SelectMagic:
         ImGui::Text("%s",_("魔术棒"));ImGui::Separator();
@@ -2425,41 +2442,26 @@ static void renderRightPanel(){
         }
 
         // 属性按钮: 可见性右侧第二个按钮
-        // curve图层 → 反选(invert); 普通层/mask层 → 锁定(lock)
+        // 所有图层 → 锁定(lock)
         // 原图层(0号)也显示锁定图标(默认锁定, 解锁后视为普通图层)
         {
             float propBtnGap=2.f;
             ImVec2 propBtnTL={visBtnBR.x+propBtnGap, visBtnTL.y};
             ImVec2 propBtnBR={propBtnTL.x+statusBtnSize, visBtnBR.y};
             bool propHover = ImGui::IsMouseHoveringRect(propBtnTL,propBtnBR);
-            if(layer->isCurveLayer){
-                // 反选按钮
-                ImU32 propCol = layer->inverted ? IM_COL32(255,180,80,255) :
-                                (propHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
-                if(propHover)wdl->AddRectFilled(propBtnTL,propBtnBR,IM_COL32(60,60,70,180),3.f);
-                if(layer->inverted)wdl->AddRectFilled(propBtnTL,propBtnBR,IM_COL32(100,70,30,180),3.f);
-                drawIcon(wdl,EDI_Invert,{(propBtnTL.x+propBtnBR.x)*0.5f,(propBtnTL.y+propBtnBR.y)*0.5f},statusBtnSize*0.72f,propCol);
-                if(propHover)ImGui::SetTooltip("%s",layer->inverted?_("反选"):_("选择"));
-                if(rowClick&&propHover){
-                    layer->inverted=!layer->inverted;
-                    ctx.markDirty();
-                    s_curveMaskDirty=true;
-                }
-            } else {
-                // 锁定按钮
-                bool isLocked=layer->locked;
-                ImU32 propCol = isLocked ? IM_COL32(255,200,80,255) :
-                                (propHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
-                if(propHover)wdl->AddRectFilled(propBtnTL,propBtnBR,IM_COL32(60,60,70,180),3.f);
-                if(isLocked)wdl->AddRectFilled(propBtnTL,propBtnBR,IM_COL32(100,80,30,180),3.f);
-                drawIcon(wdl,isLocked?EDI_Lock:EDI_Unlock,
-                    {(propBtnTL.x+propBtnBR.x)*0.5f,(propBtnTL.y+propBtnBR.y)*0.5f},
-                    statusBtnSize*0.72f,propCol);
-                if(propHover)ImGui::SetTooltip("%s",isLocked?_("锁定"):_("未锁定"));
-                if(rowClick&&propHover){
-                    layer->locked=!layer->locked;
-                    ctx.markDirty();
-                }
+            // 锁定按钮 (所有图层统一)
+            bool isLocked=layer->locked;
+            ImU32 propCol = isLocked ? IM_COL32(255,200,80,255) :
+                            (propHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+            if(propHover)wdl->AddRectFilled(propBtnTL,propBtnBR,IM_COL32(60,60,70,180),3.f);
+            if(isLocked)wdl->AddRectFilled(propBtnTL,propBtnBR,IM_COL32(100,80,30,180),3.f);
+            drawIcon(wdl,isLocked?EDI_Lock:EDI_Unlock,
+                {(propBtnTL.x+propBtnBR.x)*0.5f,(propBtnTL.y+propBtnBR.y)*0.5f},
+                statusBtnSize*0.72f,propCol);
+            if(propHover)ImGui::SetTooltip("%s",isLocked?_("锁定"):_("未锁定"));
+            if(rowClick&&propHover){
+                layer->locked=!layer->locked;
+                ctx.markDirty();
             }
         }
         if(layer->texDirty)layer->uploadTexture();
@@ -2827,9 +2829,9 @@ static void handleCanvasInteraction(){
     // 画布上释放: 清除拖拽追踪 (后续的tool释放逻辑会处理状态/历史)
     if(mouseLRel0) s_dragActive=false;
 
-    // 滚轮缩放: 编辑器激活时
+    // 滚轮缩放: 编辑器激活时 (拖拽曲线时滚轮用于缩放曲线, 不缩放画布/图层)
     float wheel=ImGui::GetIO().MouseWheel;
-    if(onImage&&std::abs(wheel)>0.01f){
+    if(onImage&&std::abs(wheel)>0.01f&&!g_overlay.isDraggingCurve){
         if(ctx.currentTool==Tool::Move){
             // Move工具: 滚轮缩放选中图层, 以鼠标位置为缩放中心
             int stepPx=ImGui::GetIO().KeyShift?1:(int)s_layerScaleSpeed;
@@ -3045,9 +3047,10 @@ static void handleCanvasInteraction(){
         else if(curCount>s_lastTotalCurves&&!g_overlay.isDrawing){
             int savedIdx=ctx.activeLayerIdx;
             bool shiftDown=ImGui::GetIO().KeyShift;
-            bool invertThis=ctx.curve.invertMode||shiftDown;
             for(int ci=s_lastTotalCurves;ci<curCount;ci++){
                 if(curves[ci].anchors.size()<3)continue;
+                // 优先使用曲线自身的inverted标志(菜单操作设置), 否则用invertMode/shift
+                bool invertThis=curves[ci].inverted||ctx.curve.invertMode||shiftDown;
                 Layer* nL=ctx.addLayer(std::string(_("线框"))+std::to_string(ci+1));
                 nL->isCurveLayer=true;
                 nL->initEraseMask();
@@ -3175,18 +3178,20 @@ static void handleCanvasInteraction(){
                 }
                 // 先清零mask
                 std::fill(cl->eraseMask.begin(),cl->eraseMask.end(),0);
-                // 两遍处理: 第一遍正相曲线(并集), 第二遍反相曲线(差集挖孔)
-                // 保证正相区域先建立, 反相再从中挖孔
-                for(int pass=0;pass<2;pass++){
+                // 嵌套mask生成: 按面积从大到小处理曲线(外→内), 正相并集/反相差集交替
+                // 这样外层曲线先建立基础mask, 内层曲线依次挖孔/补丁
+                struct CurveMaskInfo {
+                    std::vector<float> flat;  // 光栅化用的flat坐标
+                    bool isRect;
+                    bool isInverted;
+                    int area;  // 像素数(面积)
+                };
+                std::vector<CurveMaskInfo> infos;
                 for(size_t ci=0;ci<cl->curveAnchors.size();ci++){
                     const auto&curvePts=cl->curveAnchors[ci];
                     if(curvePts.size()<3)continue;
                     bool isRect=(ci<cl->curveIsRect.size())?cl->curveIsRect[ci]:false;
                     bool isInverted=(ci<cl->curveInverted.size())?cl->curveInverted[ci]:false;
-                    // pass0=正相, pass1=反相
-                    if(pass==0&&isInverted)continue;
-                    if(pass==1&&!isInverted)continue;
-                    // 构建ImVec2锚点用于sampleClosedCurve (矩形线框→4角直线多边形)
                     std::vector<ImVec2> anchors;
                     anchors.reserve(curvePts.size());
                     for(const auto&pt:curvePts)anchors.push_back({pt.x,pt.y});
@@ -3197,17 +3202,30 @@ static void handleCanvasInteraction(){
                         flat.push_back(pt.x*ctx.canvasW);
                         flat.push_back(pt.y*ctx.canvasH);
                     }
+                    // 预计算面积: 用bounding box面积近似(避免逐像素count开销)
+                    float minX=1e9f,minY=1e9f,maxX=-1e9f,maxY=-1e9f;
+                    for(const auto&pt:sampled){
+                        minX=std::min(minX,pt.x); minY=std::min(minY,pt.y);
+                        maxX=std::max(maxX,pt.x); maxY=std::max(maxY,pt.y);
+                    }
+                    int area=(int)((maxX-minX)*(maxY-minY)*ctx.canvasW*ctx.canvasH);
+                    infos.push_back({std::move(flat),isRect,isInverted,area});
+                }
+                // 按面积从大到小排序(外层先处理)
+                std::sort(infos.begin(),infos.end(),
+                    [](const CurveMaskInfo&a,const CurveMaskInfo&b){return a.area>b.area;});
+                // 依次应用: 正相并集, 反相差集
+                for(const auto&info:infos){
                     Selection tmp;
-                    selectLasso(tmp,ctx.canvasW,ctx.canvasH,flat,ctx.selectionFeather);
+                    selectLasso(tmp,ctx.canvasW,ctx.canvasH,info.flat,ctx.selectionFeather);
                     if(tmp.hasSelection()){
-                        if(!isInverted){
-                            // 正相: 并集(取最大值)
+                        if(!info.isInverted){
+                            // 正相: 并集(取最大值) — 添加/补丁
                             for(size_t si=0;si<(size_t)ctx.canvasW*ctx.canvasH;si++){
                                 cl->eraseMask[si]=(uint8_t)std::max(cl->eraseMask[si],tmp.mask[si]);
                             }
                         } else {
-                            // 反相: 差集(mask减去反相曲线区域)
-                            // eraseMask = eraseMask * (255 - curveMask) / 255
+                            // 反相: 差集 — 挖孔
                             for(size_t si=0;si<(size_t)ctx.canvasW*ctx.canvasH;si++){
                                 int cur=cl->eraseMask[si];
                                 int sub=tmp.mask[si];
@@ -3216,7 +3234,6 @@ static void handleCanvasInteraction(){
                         }
                     }
                 }
-                } // end pass loop
                 cl->texDirty=true;
                 cl->maskTexDirty=true;  // GPU erase blend需要新mask纹理
                 cl->invalidateMaskDirtyRect(); // 全量上传(非局部)

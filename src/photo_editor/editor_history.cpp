@@ -22,6 +22,7 @@ static CurveSnap snapshotCurves() {
             cd.anchors.push_back({a.x, a.y});
         cd.objectKind = (int)c.objectKind;
         cd.isRect = c.isRect;
+        cd.inverted = c.inverted;
         cd.physActive = c.physics.active;
         cd.massMult = c.physics.massMult;
         cd.damping = c.physics.damping;
@@ -42,6 +43,7 @@ static void restoreCurves(const CurveSnap& snap) {
             c.anchors.push_back({a.x, a.y});
         c.objectKind = (ObjectKind)cd.objectKind;
         c.isRect = cd.isRect;
+        c.inverted = cd.inverted;
         c.physics.active = cd.physActive;
         c.physics.massMult = cd.massMult;
         c.physics.damping = cd.damping;
@@ -77,6 +79,7 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
             ls.curveAnchors.push_back(std::move(anchors));
         }
         ls.curveIsRect = layer->curveIsRect;
+        ls.curveInverted = layer->curveInverted;
         snap.layers.push_back(std::move(ls));
     }
     snap.hasSelection=ctx.selection.hasSelection();
@@ -116,6 +119,7 @@ static void restoreLayers(EditorContext& ctx, const Snapshot& snap) {
             l->curveAnchors.push_back(std::move(anchors));
         }
         l->curveIsRect = ls.curveIsRect;
+        l->curveInverted = ls.curveInverted;
         l->texDirty=true;
         if(l->hasEraseMask()) l->maskTexDirty=true;
         ctx.layers.push_back(std::move(l));
