@@ -178,15 +178,15 @@ static const char* kBrushPSSrc = R"(
             alpha = 0.12;
         } else if (shape == 3) {
             // 粉笔: smoothFade底色 + per-dab种子discard产生颗粒感
-            // MAX blend: 重叠dab取最大alpha, 不累积 → 不会变实心
-            // 硬度x0.3使边缘更柔和
+            // MAX blend: 重叠dab取最大alpha, 不累积
+            // 关键: density必须很低, 否则紧密spacing下大量dab重叠MAX后覆盖所有像素→无颗粒
             if (pixelDist > r) discard;
             float effHardness = hardness * 0.3;
             float chalkInnerR = r * effHardness;
             float base = smoothFade(pixelDist, chalkInnerR, r);
-            // 颗粒discard: 用per-dab种子的hash, rnd>density的像素丢弃
-            // density基于有效硬度: hardness越高颗粒越密
-            float density = lerp(0.5, 1.0, effHardness);
+            // density范围: hardness=0→0.08(极稀疏), hardness=1→0.35(较密)
+            // 低density确保即使几十个dab重叠MAX, 仍有明显颗粒间隙
+            float density = lerp(0.08, 0.35, hardness);
             uint ix = (uint)i.pos.x;
             uint iy = (uint)i.pos.y;
             uint seed = (uint)i.dabSeed;
