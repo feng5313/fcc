@@ -47,12 +47,12 @@ public:
     /// 清除实例层的路径状态（promote 校验失败时作废不可信的 path）。
     void clearPathState();
 
-    bool isReady() const { return m_isMidi ? m_midiDevice != 0 : (m_mpvGl != nullptr); }
+    bool isReady() const { return m_isMidi ? m_midiDevId.load() != 0 : (m_mpvGl != nullptr); }
     bool hasVideo() const { return m_isMidi ? false : m_hasVideo; }
     bool hasAudio() const { return m_isMidi ? true : m_hasAudio; }
     bool fileChanged() const { return m_fileChanged; }
     bool firstFrameReady() const { return m_isMidi ? false : m_firstFrameReady; }
-    bool fileLoaded() const { return m_isMidi ? m_midiDevice != 0 : m_fileLoaded; }
+    bool fileLoaded() const { return m_isMidi ? m_midiDevId.load() != 0 : m_fileLoaded; }
     const std::string& currentPath() const { return m_currentPath; }
     /// After promote-from-prefetch: force renderer to pick up new dims/frame.
     /// Does not drop SW frames that were published for the current path (秒切).
@@ -137,6 +137,12 @@ public:
     int trackCount();
     bool trackInfo(int idx, char* type, int type_sz, int* id,
                    char* title, int title_sz, char* lang, int lang_sz, bool* selected);
+
+    // Chapter list (CUE sheet tracks, etc.)
+    int chapterCount();
+    bool chapterInfo(int idx, char* title, int title_sz, double* startTime);
+    int currentChapter();
+    void setChapter(int idx);
     void setSid(int id);
     int  getSid();
     void setAid(int id);
@@ -167,25 +173,51 @@ public:
     void notifyAudioDeviceChanged();
 
     // ---- MIDI 播放模式 (MCI Sequencer, 系统波表) ----
-    // MCI 播放 MIDI 文件: 使用 Windows 自带波表合成器, 不经过 mpv
-    bool m_isMidi = false;               // 当前是否 MIDI 模式
-    FCC_MCIDEVICEID m_midiDevice = 0;    // MCI 设备 ID (0=未打开)
-    bool m_midiPaused = false;           // MCI 暂停状态
-    double m_midiPausePos = 0;           // MCI 暂停时位置(秒), 用于恢复播放
-    bool m_midiLoop = false;             // MIDI 循环标志
-    std::string m_midiTempPath;          // 临时ASCII路径(非ASCII路径时使用)
-    bool m_midiHasTemp = false;          // 是否使用了临时文件
+    // 所有 MCI 操作通过 midiCommandThread 在工作线程串行执行
+    // 避免主线程阻塞（MCI open/close 可能阻塞数秒）
+    bool m_isMidi = false;
+    bool m_midiPaused = false;
+    double m_midiPausePos = 0;
+    bool m_midiLoop = false;
+    std::string m_midiTempPath;
+    bool m_midiHasTemp = false;
+    double m_midiDuration = 0;         // MIDI 时长（秒）
 
-    // MCI 内部辅助
-    bool mciOpenDevice(const std::string& path, double startTime, bool startPaused);
-    void mciCloseDevice();
-    double mciQueryPosition();           // 查询位置(秒)
-    double mciQueryLength();             // 查询时长(秒)
-    void mciApplyPause();                // 暂停
-    void mciApplyResume();               // 恢复(play from 暂停位置)
-    void mciApplySeek(double seconds);   // 跳转
-    void mciApplyLoop();                 // 设置循环
-    // 路径转换: UTF-8 → ANSI (MCI需要ANSI路径, 非ASCII时复制到临时文件)
+    // MIDI 工作线程（串行处理所有 MCI 命令）
+    struct MidiCmd {
+        enum Type { None, Open, Close, Play, Stop, Pause, Resume, Seek, QueryPos, QueryLen, SetSpeed } type = None;
+        std::string path;
+        double startTime = 0;
+        bool startPaused = false;
+        double seekTime = 0;
+        double speed = 0;
+    };
+    std::thread m_midiThread;
+    std::mutex m_midiMutex;
+    std::condition_variable m_midiCv;
+    MidiCmd m_midiPending;       // 待执行的命令
+    bool m_midiHasCmd = false;   // 有待执行命令
+    bool m_midiThreadRun = true; // 线程运行标志
+    // 工作线程写入的结果（主线程读取）
+    std::atomic<FCC_MCIDEVICEID> m_midiDevId{0};
+    std::atomic<double> m_midiResultPos{0};
+    std::atomic<bool> m_midiOpenOk{false};
+    std::atomic<bool> m_midiCmdDone{true};
+    std::atomic<bool> m_midiPolling{false}; // 工作线程是否在播放期间周期轮询位置
+
+    // MIDI 操作接口（主线程调用 → 投递到工作线程）
+    void midiThreadFunc();
+    void midiSendCmd(MidiCmd::Type type, const std::string& path = "",
+                     double startTime = 0, bool startPaused = false, double seekTime = 0,
+                     double speed = 0);
+    bool midiOpenSync(const std::string& path, double startTime, bool startPaused);
+    void midiCloseSync();
+    void midiPlayAsync(double startTime = 0);
+    void midiStopAsync();
+    void midiPauseAsync();
+    void midiResumeAsync();
+    double midiQueryPos() const;
+    double midiQueryLenSync();
     std::string mciPreparePath(const std::string& utf8Path);
 
 private:
@@ -250,6 +282,7 @@ private:
     std::atomic<int> m_pendingSeekAbsMs{-1};    // -1=无；>=0 绝对毫秒
     std::atomic<int> m_pendingSeekRelMs{0};
     std::atomic<bool> m_hasPendingSeekRel{false};
+    std::atomic<int> m_pendingChapter{-1}; // -1=无；>=0 设置 chapter
 
     void flushPendingControls();
     void flushPendingDemuxer();

@@ -122,6 +122,18 @@ static size_t systemAvailPhys() {
 }
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
+// 同时写入临时目录日志文件，方便诊断卡死问题
+static FILE* getPluginLogFile() {
+    static FILE* s_logFile = []() -> FILE* {
+        char tmpDir[MAX_PATH];
+        if (!GetTempPathA(MAX_PATH, tmpDir)) return nullptr;
+        char logPath[MAX_PATH];
+        snprintf(logPath, sizeof(logPath), "%sfcc_plugin.log", tmpDir);
+        return fopen(logPath, "a");
+    }();
+    return s_logFile;
+}
+
 void pluginLog(const char* fmt, ...) {
     char buf[4096];
     va_list args;
@@ -131,6 +143,9 @@ void pluginLog(const char* fmt, ...) {
     // Direct stderr output (bypasses g_debugEnabled which is false in DLL)
     fputs(buf, stderr);
     fflush(stderr);
+    // Write to temp log file
+    FILE* f = getPluginLogFile();
+    if (f) { fputs(buf, f); fflush(f); }
     // Also via host API if available
     if (s_hostApi && s_hostApi->log) {
         s_hostApi->log("%s", buf);
@@ -504,8 +519,8 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
     // 确保屏幕上显示的永远是「实例内部确实正在播放的那个文件」。
     to->pauseRenderThread();
     if (to->isMidiMode())
-        pluginLog("[视频] promote MIDI槽: path=%s device=%u paused=%d\n",
-                  to->currentPath().c_str(), (unsigned)to->m_midiDevice,
+        pluginLog("[视频] promote MIDI槽: path=%s devId=%u paused=%d\n",
+                  to->currentPath().c_str(), (unsigned)to->m_midiDevId.load(),
                   (int)to->m_midiPaused);
     if (!to->mpvFileMatchesCurrent()) {
         dbgPrint("[视频] promote 拒绝：槽内 mpv 文件与目标不一致，改走 cold load: %s\n",
@@ -1291,6 +1306,24 @@ void vp_set_aid(VideoPluginHandle* h, int id) {
 int vp_get_aid(VideoPluginHandle* h) {
     if (!h || !h->player) return 0;
     try { return h->player->getAid(); } catch(...) { return 0; }
+}
+
+// ---- Chapter list ----
+int vp_chapter_count(VideoPluginHandle* h) {
+    if (!h || !h->player) return 0;
+    try { return h->player->chapterCount(); } catch(...) { return 0; }
+}
+bool vp_chapter_info(VideoPluginHandle* h, int idx, char* title, int title_sz, double* startTime) {
+    if (!h || !h->player) return false;
+    try { return h->player->chapterInfo(idx, title, title_sz, startTime); }
+    catch(...) { return false; }
+}
+int vp_chapter_current(VideoPluginHandle* h) {
+    if (!h || !h->player) return -1;
+    try { return h->player->currentChapter(); } catch(...) { return -1; }
+}
+void vp_chapter_set(VideoPluginHandle* h, int idx) {
+    if (h && h->player) try { h->player->setChapter(idx); } catch(...) {}
 }
 
 int vp_audio_channels(VideoPluginHandle* h) {
@@ -2530,7 +2563,13 @@ static void std_plugin_update(double curTime) {
             try { isPaused = s_activeHandle->player->isPaused(); } catch(...) {}
 
             // MIDI 模式: 轮询 MCI 状态 (EOF检测+循环重播)
-            try { s_activeHandle->player->pollMidiState(); } catch(...) {}
+            {
+                double _tMidiStart = nowMs() / 1000.0;
+                try { s_activeHandle->player->pollMidiState(); } catch(...) {}
+                double _tMidiDur = nowMs() / 1000.0 - _tMidiStart;
+                if (_tMidiDur > 0.050) // >50ms就记录
+                    pluginLog("[MIDI] pollMidiState 耗时 %.0fms\n", _tMidiDur * 1000);
+            }
 
             // 获取当前音乐文件路径
             const char* curSource = nullptr;
