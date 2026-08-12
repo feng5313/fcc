@@ -520,7 +520,7 @@ void main(){
         vec3 target = boundsCenter + vec3(
             (ts1 - 0.5) * 2.0 * boundsExtent.x,
             (ts2 - 0.5) * 2.0 * boundsExtent.y,
-            (ts3 - 0.5) * boundsExtent.z  // Z范围减半
+            (ts3 - 0.5) * 1.7 * boundsExtent.z  // Z范围扩大(1.7倍): 更多前后景深飞舞
         );
 
         // Seek: 朝目标方向施加力 (有速度惯性 → 自动绕圈转向, 不会原地转圈!)
@@ -560,7 +560,7 @@ void main(){
         float wanderY = fbm3(np + vec3(0, tF * 0.2, 0)) - 0.5;
         float wanderZ = fbm3(np + vec3(0, 0, tF * 0.2)) - 0.5;
         float wanderStrength = 40.0 * activity * massInv;
-        accel += vec3(wanderX, wanderY * 0.7, wanderZ * 0.5) * wanderStrength;
+        accel += vec3(wanderX, wanderY * 0.7, wanderZ * 0.9) * wanderStrength;
 
         // 蜜蜂(isv==4)特有: 中频zigzag (采蜜飞行标志)
         if(isv == 4){
@@ -2998,10 +2998,10 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         float t=clamp(uViewAngle,0.0,1.0);
         // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
         camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
-        // 深度透视偏移: 俯视/仰视时, 远处(pos.z大)的昆虫在屏幕上应有Y方向偏移
+        // 深度透视偏移: Z方向运动→屏幕Y偏移
         // 原理: 俯视时sin(ang)=+1 → pos.z>0(远处)的昆虫屏幕Y偏上(模拟高处更远)
         //       仰视时sin(ang)=-1 → pos.z>0的昆虫屏幕Y偏下
-        //       平视时sin(ang)=0 → 无偏移
+        //       平视时sin(ang)=0 → 仅靠透视投影自然缩放
         // 系数0.3: 控制深度透视强度(不宜过大, 否则远处昆虫飞出屏幕)
         float ca=cos(camPitchAng), sa=sin(camPitchAng);
         float depthShift = pos.z * sa * 0.3;
@@ -3592,7 +3592,7 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     // 数据来源: pos(粒子位置, 已含camPitch深度偏移), rp(mesh顶点偏移, 已含flap+roll/pitch+camPitch旋转)
     //           size(粒子尺寸), screenScale(屏幕缩放, 基准1080p)
     // 原理: 世界空间合成 worldPos = pos + rp*size, 然后透视除法
-    //   cameraDist = screenH*3: 相机距离(像素), 提供有效透视(Z=±500时persp=0.87~1.18)
+    //   cameraDist = screenH*2: 相机距离(像素), 提供有效透视(Z=±500时persp=0.81~1.30, 近大远小明显)
     //   viewZ = cameraDist - worldPos.z: 视图空间深度(正值=在相机前方)
     //   persp = focalLen / viewZ: 透视缩放因子(近大远小)
     //   screenPos = worldPos.xy * persp: 透视投影后的屏幕坐标
@@ -3602,13 +3602,13 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         vec3 worldPos = vec3(pos.x + rp.x * size * screenScale,
                              pos.y + rp.y * size * screenScale,
                              pos.z + rp.z * size * screenScale);
-        float cameraDist = uScreenSize.y * 3.0;  // 相机距离(像素)
-        float focalLen   = uScreenSize.y * 3.0;  // 焦距(像素)
+        float cameraDist = uScreenSize.y * 2.0;  // 相机距离(像素) — 较近以增强Z方向透视感
+        float focalLen   = uScreenSize.y * 2.0;  // 焦距(像素)
         // 视图空间Z (正值=在相机前方, 负值=在相机后方应被裁剪)
         float viewZ = cameraDist - worldPos.z;
         // 接近镜头淡出: viewZ太小时(靠近相机)平滑淡出, 避免突然消失
-        vNearFade = smoothstep(cameraDist * 0.08, cameraDist * 0.20, viewZ);
-        viewZ = max(viewZ, cameraDist * 0.1);  // 防止除零和透视反转
+        vNearFade = smoothstep(cameraDist * 0.05, cameraDist * 0.15, viewZ);
+        viewZ = max(viewZ, cameraDist * 0.08);  // 防止除零和透视反转
         // 视图空间位置 (供FS dFdx/dFdy计算真实面法线和透视校正)
         vec3 viewPos = vec3(worldPos.x, worldPos.y, viewZ);
         vLocalPos = viewPos;

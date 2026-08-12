@@ -1494,13 +1494,13 @@ bool renderMusicControlPanel() {
         std::string msg;
         {std::lock_guard<std::mutex> lk(s_saveEmbeddedMsgMutex); msg = s_saveEmbeddedMsg;}
         if(result > 0){
-            v.showToast(msg.empty() ? "歌词已保存到文件" : msg);
+            v.showToast(msg.empty() ? _("歌词已保存到文件") : msg);
             // 保存成功后重建歌词以刷新
             if(!v.currentSource.empty()){
                 media::musicLyricsBuild(v.currentSource);
             }
         } else {
-            v.showToast(msg.empty() ? "保存失败" : msg);
+            v.showToast(msg.empty() ? _("保存失败") : msg);
         }
         v.needsUpdate = true;
     }
@@ -1544,7 +1544,7 @@ bool renderMusicControlPanel() {
             }
 #endif
             if(lrcLoaded && !lrcContent.empty()){
-                v.showToast("正在保存歌词...");
+                v.showToast(_("正在保存歌词..."));
                 // 在后台线程保存（文件IO可能较慢）
                 s_saveEmbeddedResult.store(0);
                 std::thread([curPath, lrcContent](){
@@ -1552,10 +1552,10 @@ bool renderMusicControlPanel() {
                     bool ok = media::musicLyricsSaveEmbedded(curPath, lrcContent);
                     s_saveEmbeddedResult.store(ok ? 1 : -1);
                     {std::lock_guard<std::mutex> lk(s_saveEmbeddedMsgMutex);
-                     s_saveEmbeddedMsg = ok ? "歌词已保存到文件" : "保存失败（文件可能被占用）";}
+                     s_saveEmbeddedMsg = ok ? _("歌词已保存到文件") : _("保存失败（文件可能被占用）");}
                 }).detach();
             } else {
-                v.showToast("无 .lrc 歌词文件，请先下载歌词");
+                v.showToast(_("无 .lrc 歌词文件，请先下载歌词"));
             }
             v.needsUpdate = true;
             setPanelResident(v);
@@ -1567,7 +1567,7 @@ bool renderMusicControlPanel() {
         s_pendingSaveEmbeddedCover = false;
         std::string curPath = v.currentSource;
         if(!curPath.empty()){
-            v.showToast("正在保存内嵌封面...");
+            v.showToast(_("正在保存内嵌封面..."));
             // 在后台线程保存（文件IO可能较慢，且需要停止播放释放文件句柄）
             s_coverSaveResult.store(0);
             std::thread([curPath](){
@@ -1575,7 +1575,7 @@ bool renderMusicControlPanel() {
                 bool ok = media::musicCoverSaveEmbedded(curPath);
                 s_coverSaveResult.store(ok ? 1 : -1);
                 {std::lock_guard<std::mutex> lk(s_coverSaveMsgMutex);
-                 s_coverSaveMsg = ok ? "封面已保存到文件" : "保存失败（文件可能被占用）";}
+                 s_coverSaveMsg = ok ? _("封面已保存到文件") : _("保存失败（文件可能被占用）");}
             }).detach();
         }
         v.needsUpdate = true;
@@ -1588,13 +1588,13 @@ bool renderMusicControlPanel() {
         std::string msg;
         {std::lock_guard<std::mutex> lk(s_coverSaveMsgMutex); msg = s_coverSaveMsg;}
         if(result > 0){
-            v.showToast(msg.empty() ? "封面已保存到文件" : msg);
+            v.showToast(msg.empty() ? _("封面已保存到文件") : msg);
             // 保存成功后重建封面列表以刷新（内嵌封面已更新）
             if(!v.currentSource.empty()){
                 media::musicCoverBuild(v.currentSource);
             }
         } else {
-            v.showToast(msg.empty() ? "保存失败" : msg);
+            v.showToast(msg.empty() ? _("保存失败") : msg);
         }
         v.needsUpdate = true;
     }

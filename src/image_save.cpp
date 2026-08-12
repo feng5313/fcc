@@ -7,6 +7,7 @@
 #include "image_decoder.h"
 #include "config.h"
 #include "file_write_guard.h"
+#include "i18n.h"
 #include "cursor_format.h"
 #include "gif_player.h"
 #include "log.h"
@@ -610,7 +611,7 @@ bool showSaveAsDialog() {
 
     std::string srcPath = v.images.source(v.images.currentIndex());
     if (srcPath.empty()) {
-        v.showToast("无图片可保存");
+        v.showToast(_("无图片可保存"));
         return false;
     }
 
@@ -680,7 +681,7 @@ bool showSaveAsDialog() {
             v.showToast(msg);
             return true;
         } else {
-            v.showToast("保存失败");
+            v.showToast(_("保存失败"));
             DeleteFileW(outPathW.c_str());
             return false;
         }
@@ -698,7 +699,7 @@ bool showSaveAsDialog() {
                 v.showToast(msg);
                 return true;
             } else {
-                v.showToast("保存失败");
+                v.showToast(_("保存失败"));
                 DeleteFileW(outPathW.c_str());
                 return false;
             }
@@ -707,7 +708,7 @@ bool showSaveAsDialog() {
 
     PixelData pd = decodeFile(srcPath);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
-        v.showToast("解码失败");
+        v.showToast(_("解码失败"));
         return false;
     }
 
@@ -715,7 +716,7 @@ bool showSaveAsDialog() {
     std::string errMsg;
     if (!doEncode(outPathW, pd.pixels->data(), pd.w, pd.h, fmt, g_config.jpegQuality, errMsg)) {
         DeleteFileW(outPathW.c_str());
-        v.showToast("保存失败: " + errMsg);
+        v.showToast(std::string(_("保存失败: ")) + errMsg);
         dbgPrint("[另存为] %s: %s\n", errMsg.c_str(), srcPath.c_str());
         return false;
     }

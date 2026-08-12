@@ -394,7 +394,7 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
         fs::path src(v.currentSource);
         fs::copy_file(src, fs::current_path() / src.filename(),
                       fs::copy_options::overwrite_existing);
-        v.showToast("已保存");
+        v.showToast(_("已保存"));
       }
       return;
     case GLFW_KEY_LEFT:
@@ -420,13 +420,13 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     case GLFW_KEY_C:
       if (g_overlay.visible) {
         g_overlay.copyCurves();
-        v.showToast("已复制曲线");
+        v.showToast(_("已复制曲线"));
       }
       return;
     case GLFW_KEY_X:
       if (g_overlay.visible) {
         g_overlay.cutCurves();
-        v.showToast("已剪切曲线");
+        v.showToast(_("已剪切曲线"));
         v.needsUpdate = true;
       }
       return;
@@ -440,7 +440,7 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
             screenToNormalized(ImVec2((float)v.lastMouseX, (float)v.lastMouseY),
                                cx, cy, dispW, dispH, (float)v.rotation);
         if (g_overlay.pasteCurves(mouseNorm)) {
-          v.showToast("已粘贴曲线");
+          v.showToast(_("已粘贴曲线"));
           v.needsUpdate = true;
         }
       }
@@ -449,19 +449,19 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     case GLFW_KEY_Z:
       if (shift) {
         if (g_overlay.redo()) {
-          v.showToast("重做");
+          v.showToast(_("重做"));
           v.needsUpdate = true;
         }
       } else {
         if (g_overlay.undo()) {
-          v.showToast("撤销");
+          v.showToast(_("撤销"));
           v.needsUpdate = true;
         }
       }
       return;
     case GLFW_KEY_Y:
       if (g_overlay.redo()) {
-        v.showToast("重做");
+        v.showToast(_("重做"));
         v.needsUpdate = true;
       }
       return;
@@ -1388,7 +1388,7 @@ static void processKeyboard(double curTime) {
           // 非线框模式: 复制文件到系统剪贴板（HDROP + 路径文本）
           std::string path = v.images.source(v.images.currentIndex());
           if (!path.empty() && copyFileToClipboard(path)) {
-            v.showToast("已复制: " +
+            v.showToast(std::string(_("已复制: ")) +
                             wideToUtf8(utf8ToPath(path).filename().wstring()),
                         3.0);
           }
@@ -1434,14 +1434,14 @@ static void processKeyboard(double curTime) {
         // 编辑器模式: undo由编辑器handleKeys统一处理(含编辑器+曲线)
         if (editor::isEditorActive()) continue;
         if (g_overlay.undo()) {
-          v.showToast("撤销");
+          v.showToast(_("撤销"));
           v.needsUpdate = true;
         }
       } else if (action == "redo") {
         // 编辑器模式: redo由编辑器handleKeys统一处理(含编辑器+曲线)
         if (editor::isEditorActive()) continue;
         if (g_overlay.redo()) {
-          v.showToast("重做");
+          v.showToast(_("重做"));
           v.needsUpdate = true;
         } else if (g_overlay.visible) {
           v.showToast(_("无可重做"));
@@ -1611,7 +1611,7 @@ static void processKeyboard(double curTime) {
             v.mutedVolumeBackup = v.videoVolume;
             v.videoVolume = 0;
             media::setVolume(0);
-            v.showToast("静音");
+            v.showToast(_("静音"));
           } else {
             v.videoVolume = v.mutedVolumeBackup > 0 ? v.mutedVolumeBackup : 50;
             media::setVolume(v.videoVolume);

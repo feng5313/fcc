@@ -200,7 +200,7 @@ void processPendingDelete() {
         v.shouldExit = true;
     } else {
         v.deferredNavigateAbs.store(newIdx, std::memory_order_relaxed);
-        v.showToast("已删除: " + filename, 3.0);
+        v.showToast(std::string(_("已删除: ")) + filename, 3.0);
     }
     v.needsUpdate = true;
 }

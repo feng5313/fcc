@@ -2148,7 +2148,7 @@ static void renderLeftPanel(){
         ImGui::Checkbox(_("连续填充"),&ctx.fillParams.contiguous);break;
     case Tool::Gradient:
         ImGui::Text("%s",_("渐变"));ImGui::Separator();
-        {const char*ty[]={"线性","径向","角度"};ImGui::Combo(_("类型"),&ctx.gradient.type,ty,3);}
+        {const char*ty[]={_("线性"),_("径向"),_("角度")};ImGui::Combo(_("类型"),&ctx.gradient.type,ty,3);}
         ImGui::Text("%s",_("起始色=前景色, 终止色=背景色"));
         break;
     case Tool::Text:

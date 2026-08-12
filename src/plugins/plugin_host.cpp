@@ -539,7 +539,17 @@ static bool cb_ui_begin(const char* title, float x, float y, float w, float h, i
         // X按钮关闭时返回false → 插件停止调用ui_begin → 窗口自然消失.
         // 下次插件再次调用ui_begin(如J键)时, 此处重置为true → 面板重新显示.
         it->second = true;
-        bool ret = ImGui::Begin(title, &it->second, decodeWinFlags(flags));
+        // Translate display part before ##, keep ##ID part for window identity
+        std::string titleStr(title);
+        std::string translated = _(title);
+        // If title has ##, translate only the part before ##
+        size_t pos = titleStr.find("##");
+        if (pos != std::string::npos) {
+            std::string displayPart(title, 0, pos);
+            std::string idPart(title, pos);
+            translated = std::string(_(displayPart.c_str())) + idPart;
+        }
+        bool ret = ImGui::Begin(translated.c_str(), &it->second, decodeWinFlags(flags));
         if (!it->second) {
             // 用户点了X → 窗口标记关闭, Begin返回true(本帧), 必须调End
             ImGui::End();
@@ -547,7 +557,18 @@ static bool cb_ui_begin(const char* title, float x, float y, float w, float h, i
         }
         return ret;
     }
-    return ImGui::Begin(title, nullptr, decodeWinFlags(flags));
+    // Translate display part before ##, keep ##ID part for window identity
+    {
+        std::string titleStr(title);
+        std::string translated = _(title);
+        size_t pos = titleStr.find("##");
+        if (pos != std::string::npos) {
+            std::string displayPart(title, 0, pos);
+            std::string idPart(title, pos);
+            translated = std::string(_(displayPart.c_str())) + idPart;
+        }
+        return ImGui::Begin(translated.c_str(), nullptr, decodeWinFlags(flags));
+    }
 }
 static void cb_ui_end() { ImGui::End(); }
 static void cb_ui_text(const char* text) { ImGui::TextUnformatted(_(text)); }
