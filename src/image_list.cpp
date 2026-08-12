@@ -110,7 +110,7 @@ static constexpr int numVideoExtensions = sizeof(videoExtensions) / sizeof(video
 static const char* musicExtensions[] = {
     ".mp3", ".flac", ".wav", ".ogg", ".oga", ".m4a", ".aac", ".opus",
     ".wma", ".ape", ".mka", ".aiff", ".aif", ".amr", ".mid", ".midi",
-    ".ac3", ".dts", ".alac", ".caf"
+    ".ac3", ".dts", ".alac", ".caf", ".cue"
 };
 static constexpr int numMusicExtensions = sizeof(musicExtensions) / sizeof(musicExtensions[0]);
 

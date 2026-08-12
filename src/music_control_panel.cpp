@@ -404,7 +404,104 @@ static const std::vector<int>& getMusicIndices() {
     return s_cachedMusicIndices;
 }
 
-// 跳转到指定方向的音乐文件
+// ── CUE 曲目数据 ──
+struct CueTrack { std::string title; double startTime; };
+static std::vector<CueTrack> s_cueTracks;
+static std::string s_cueParsedPath;
+
+// 检测路径是否为 CUE 文件
+static bool isCueFile(const char* path) {
+    size_t sl = strlen(path);
+    return sl >= 4 && (path[sl-4]=='.' && (path[sl-3]=='c'||path[sl-3]=='C') &&
+           (path[sl-2]=='u'||path[sl-2]=='U') && (path[sl-1]=='e'||path[sl-1]=='E'));
+}
+
+// 解析 CUE 文本文件（纯文本，不依赖 mpv/libmpv）
+static void parseCueFile(const std::string& cuePath) {
+    s_cueParsedPath = cuePath;
+    s_cueTracks.clear();
+    std::ifstream f;
+#ifdef _WIN32
+    {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, cuePath.c_str(), -1, nullptr, 0);
+        std::wstring wp(wlen > 0 ? wlen - 1 : 0, 0);
+        if (wlen > 1) MultiByteToWideChar(CP_UTF8, 0, cuePath.c_str(), -1, wp.data(), wlen);
+        f.open(wp);
+    }
+#else
+    f.open(cuePath);
+#endif
+    if (!f) return;
+    std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    f.close();
+    const char* p = content.c_str();
+    // 跳过 UTF-8 BOM
+    if ((unsigned char)p[0]==0xEF && (unsigned char)p[1]==0xBB && (unsigned char)p[2]==0xBF) p += 3;
+    CueTrack cur;
+    bool inTrack = false;
+    const char* line = p;
+    while (*line) {
+        const char* eol = line;
+        while (*eol && *eol != '\n' && *eol != '\r') eol++;
+        const char* s = line;
+        while (s < eol && (*s==' '||*s=='\t')) s++;
+        const char* e = eol;
+        while (e > s && (e[-1]==' '||e[-1]=='\t'||e[-1]=='\r')) e--;
+        if ((int)(e - s) >= 5 && (_strnicmp(s, "TRACK", 5) == 0)) {
+            if (inTrack) s_cueTracks.push_back(cur);
+            cur = CueTrack{};
+            inTrack = true;
+        } else if ((int)(e - s) >= 5 && (_strnicmp(s, "TITLE", 5) == 0) && inTrack) {
+            const char* q1 = (const char*)memchr(s + 5, '"', e - s - 5);
+            if (q1 && q1 < e) {
+                const char* q2 = (const char*)memchr(q1 + 1, '"', e - q1 - 1);
+                if (q2) cur.title.assign(q1 + 1, q2);
+            }
+        } else if ((int)(e - s) >= 5 && (_strnicmp(s, "INDEX", 5) == 0) && inTrack) {
+            // 解析 INDEX NN MM:SS:FF
+            const char* sp = s + 5;
+            while (sp < e && (*sp==' '||*sp=='\t')) sp++;
+            while (sp < e && *sp >= '0' && *sp <= '9') sp++; // 跳过 index 编号
+            while (sp < e && (*sp==' '||*sp=='\t')) sp++;
+            int mm = 0, ss = 0, ff = 0;
+            if (sp < e) {
+                const char* c = sp;
+                while (c < e && *c >= '0' && *c <= '9') { mm = mm * 10 + (*c - '0'); c++; }
+                if (c < e && *c == ':') { c++; while (c < e && *c >= '0' && *c <= '9') { ss = ss * 10 + (*c - '0'); c++; } }
+                if (c < e && *c == ':') { c++; while (c < e && *c >= '0' && *c <= '9') { ff = ff * 10 + (*c - '0'); c++; } }
+                cur.startTime = mm * 60.0 + ss + ff / 75.0;
+            }
+        }
+        line = eol;
+        while (*line == '\n' || *line == '\r') line++;
+    }
+    if (inTrack) s_cueTracks.push_back(cur);
+}
+
+// 获取当前播放位置对应的 CUE 曲目索引（-1=未匹配）
+static int cueCurrentTrack() {
+    if (s_cueTracks.empty()) return -1;
+    double pos = media::position();
+    for (int i = (int)s_cueTracks.size() - 1; i >= 0; i--) {
+        if (pos >= s_cueTracks[i].startTime - 0.1) return i;
+    }
+    return 0; // 在第一首之前也算第一首
+}
+
+// 获取曲目结束时间（下一曲的起始时间，或 CD 总时长）
+static double cueTrackEnd(int idx) {
+    if (idx + 1 < (int)s_cueTracks.size()) return s_cueTracks[idx + 1].startTime;
+    return media::duration(); // 最后一首，结束时间为总时长
+}
+
+// 确保 CUE 已解析（如路径变化则重新解析）
+static void ensureCueParsed(const std::string& source) {
+    if (isCueFile(source.c_str()) && s_cueParsedPath != source) {
+        parseCueFile(source);
+    }
+}
+
+// 跳转到指定方向的音乐文件（CUE 模式下在曲目间导航）
 static void skipMusic(int direction) {
     auto& v = g_viewer;
     const auto& musicIdx = getMusicIndices();
@@ -424,6 +521,28 @@ static void skipMusic(int direction) {
     showImage(musicIdx[nextPos]);
 }
 
+// CUE 曲目导航：在当前 CUE 文件内跳转曲目
+static void cueSkipTrack(int direction) {
+    if (s_cueTracks.empty()) return;
+    int curT = cueCurrentTrack();
+    if (curT < 0) curT = 0;
+    int nextT = curT + direction;
+    if (nextT < 0) {
+        // 已是第一首，向前跳到上一个音乐文件
+        skipMusic(-1);
+        return;
+    }
+    if (nextT >= (int)s_cueTracks.size()) {
+        // 已是最后一首，向后跳到下一个音乐文件
+        skipMusic(1);
+        return;
+    }
+    media::seek(s_cueTracks[nextT].startTime);
+    auto& v = g_viewer;
+    v.needsUpdate = true;
+    setPanelResident(v);
+}
+
 bool renderMusicControlPanel() {
     auto& v=g_viewer;
     bool isMedia=v.isMusic&&media::available();
@@ -432,9 +551,16 @@ bool renderMusicControlPanel() {
     // 重置弹出框跟踪（在渲染过程中重新设置）
     s_popupRectValid = false;
 
+    // ── CUE 曲目支持：解析 CUE 文件，计算当前曲目信息 ──
+    std::string curSource = v.currentSource;
+    ensureCueParsed(curSource);
+    bool cueActive = isCueFile(curSource.c_str()) && !s_cueTracks.empty();
+    int cueCurT = cueActive ? cueCurrentTrack() : -1;
+    double cueTrackStart = (cueActive && cueCurT >= 0) ? s_cueTracks[cueCurT].startTime : 0;
+    double cueTrackDur = (cueActive && cueCurT >= 0) ? (cueTrackEnd(cueCurT) - cueTrackStart) : 0;
+
     // 文件切换时重新应用循环模式（showImage 中 setLoop(false) 重置了 m_loop）
     static std::string s_lastAppliedSource;
-    std::string curSource = v.currentSource;
     if(!s_loopApplied || s_lastAppliedSource != curSource){
         media::setLoop(s_loopMode==1);
         s_loopApplied=true;
@@ -445,6 +571,7 @@ bool renderMusicControlPanel() {
     // 使用 eof-reached 属性（可靠检测 keep-open 暂停的 EOF），辅以位置检测
     static double s_lastSkipTime = -10.0;
     static double s_lastStatusLog = -10.0;
+    static double s_lastCueTrackJump = -10.0;
     if(s_loopMode==2){
         double dur=media::duration();
         double pos=media::position();
@@ -456,7 +583,25 @@ bool renderMusicControlPanel() {
             dbgPrint("[音乐面板] 状态: eof=%d pos=%.2f dur=%.2f paused=%d atEnd=%d\n",
                      (int)eof, pos, dur, (int)media::isPaused(), (int)atEnd);
         }
-        if(atEnd
+        if(cueActive && cueCurT >= 0){
+            // ── CUE 模式：曲目结束时自动跳入下一首 ──
+            double trackEnd = cueTrackEnd(cueCurT);
+            bool trackFinished = (cueCurT < (int)s_cueTracks.size()-1)
+                ? (pos >= trackEnd - 0.05 && !media::isPaused())
+                : atEnd; // 最后一首用 atEnd
+            if(trackFinished && (v.currentTime - s_lastCueTrackJump) > 0.3){
+                s_lastCueTrackJump = v.currentTime;
+                if(cueCurT < (int)s_cueTracks.size()-1){
+                    int nextT = cueCurT + 1;
+                    media::seek(s_cueTracks[nextT].startTime);
+                    dbgPrint("[CUE] 曲目 %d 结束，自动跳入曲目 %d @ %.2f\n", cueCurT+1, nextT+1, s_cueTracks[nextT].startTime);
+                } else {
+                    // CUE 最后一首结束，跳到下一个音乐文件
+                    dbgPrint("[CUE] 最后曲目结束，跳到下一首音乐文件\n");
+                    skipMusic(1);
+                }
+            }
+        } else if(atEnd
            && (v.currentTime - s_lastSkipTime) > 0.5){
             s_lastSkipTime = v.currentTime;
             dbgPrint("[音乐面板] 列表循环：当前歌曲结束(eof=%d,pos=%.2f,dur=%.2f)，跳到下一首\n",
@@ -469,7 +614,16 @@ bool renderMusicControlPanel() {
         double dur=media::duration();
         double pos=media::position();
         bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1 && !media::isPaused());
-        if(atEnd
+        // CUE 模式下，非最后一首仍自动跳曲目
+        if(cueActive && cueCurT >= 0 && cueCurT < (int)s_cueTracks.size()-1){
+            double trackEnd = cueTrackEnd(cueCurT);
+            if(pos >= trackEnd - 0.05 && !media::isPaused()
+               && (v.currentTime - s_lastCueTrackJump) > 0.3){
+                s_lastCueTrackJump = v.currentTime;
+                media::seek(s_cueTracks[cueCurT+1].startTime);
+                dbgPrint("[CUE] 不循环模式: 曲目 %d 结束，自动跳入曲目 %d\n", cueCurT+1, cueCurT+2);
+            }
+        } else if(atEnd
            && (v.currentTime - s_lastSkipTime) > 0.5){
             s_lastSkipTime = v.currentTime;
             media::setPaused(true);
@@ -565,24 +719,39 @@ bool renderMusicControlPanel() {
 
     double dur=media::duration();
     double realPos=media::position();
-    double curPos;
+
+    // CUE 模式：进度条/时间显示基于当前曲目
+    double displayDur, displayPosBase;
+    if(cueActive && cueCurT >= 0){
+        displayDur = cueTrackDur;
+        displayPosBase = cueTrackStart; // 减去曲目起始偏移得到曲内位置
+    } else {
+        displayDur = dur;
+        displayPosBase = 0;
+    }
+
+    double curPos; // 曲内相对位置
     if(s_seeking){
         curPos=s_seekTarget;
     } else if(s_seekHoldFrames>0){
         curPos=s_seekTarget;
         s_seekHoldFrames--;
-        if(std::abs(realPos-s_seekTarget)<0.5) s_seekHoldFrames=0;
+        double realRel = realPos - displayPosBase;
+        if(std::abs(realRel-s_seekTarget)<0.5) s_seekHoldFrames=0;
     } else {
-        curPos=realPos;
+        curPos=realPos - displayPosBase;
+        if(curPos < 0) curPos = 0;
     }
 
     ImGui::SetCursorScreenPos({panelX+progPad,progY});
     double seekVal=-1;
-    if(seekBar("##msk",{progW,progH},curPos,dur,a,&seekVal)){
+    if(seekBar("##msk",{progW,progH},curPos,displayDur,a,&seekVal)){
         s_seeking=true; s_seekTarget=seekVal; setPanelResident(v);
     }
     if(s_seeking&&!ImGui::IsMouseDown(ImGuiMouseButton_Left)){
-        media::seek(s_seekTarget);
+        // CUE 模式：实际 seek 目标 = 曲目起始 + 曲内偏移
+        double actualSeek = cueActive ? (displayPosBase + s_seekTarget) : s_seekTarget;
+        media::seek(actualSeek);
         s_seeking=false;
         s_seekHoldFrames=10;
         v.needsUpdate=true;
@@ -622,7 +791,7 @@ bool renderMusicControlPanel() {
     // ── 预计算各段宽度 ──
     float volW=std::min(50.0f, std::max(30.0f, panelW*0.08f));
     float pbS=btnS;
-    char t1[16],t2[16],tf[48]; fmtTime(curPos,t1,sizeof(t1)); fmtTime(dur,t2,sizeof(t2));
+    char t1[16],t2[16],tf[48]; fmtTime(curPos,t1,sizeof(t1)); fmtTime(displayDur,t2,sizeof(t2));
     snprintf(tf,sizeof(tf),"%s/%s",t1,t2);
     ImGui::PushFont(nullptr, fontBase);
     ImFont* font=ImGui::GetFont();
@@ -737,7 +906,15 @@ bool renderMusicControlPanel() {
     #define DO_BTN(nm,icon,act) { ImGui::SetCursorScreenPos({curX,btnY}); \
         if(iconBtn(nm,icon,{btnS,btnS},a)){act;v.needsUpdate=true;setPanelResident(v);} curX+=btnS+gap; }
 
-    if(showPrevNext) DO_BTN("##mp",IC_Prev,skipMusic(-1))
+    if(showPrevNext) DO_BTN("##mp",IC_Prev,{
+        if(cueActive){
+            double trackRel = media::position() - cueTrackStart;
+            if(trackRel < 3.0 && cueCurT > 0)
+                cueSkipTrack(-1);     // 前3秒 → 跳前一首曲目
+            else
+                media::seek(cueTrackStart); // 重启当前曲目
+        } else skipMusic(-1);
+    })
     if(showRwFf) DO_BTN("##mr",IC_RW,media::seekRelative(-5.0))
     // 播放/暂停
     if(showPlay) {
@@ -746,7 +923,10 @@ bool renderMusicControlPanel() {
      curX+=pbS+gap;
     }
     if(showRwFf) DO_BTN("##mf",IC_FF,media::seekRelative(5.0))
-    if(showPrevNext) DO_BTN("##mn",IC_Next,skipMusic(1))
+    if(showPrevNext) DO_BTN("##mn",IC_Next,{
+        if(cueActive) cueSkipTrack(1);
+        else skipMusic(1);
+    })
 
     // ── 时间 ──
     if(showTime) {
@@ -814,18 +994,26 @@ bool renderMusicControlPanel() {
      curX+=btnS+gap;
     }
 
-    // ── 文件名 ──
+    // ── 文件名（CUE 模式下显示曲目标题）──
     if(showFname) {
      ImGui::PushFont(nullptr, fontBase);
      ImFont* fnFont=ImGui::GetFont();
-     const char* fname=v.currentSource.c_str();
-     const char* slash=strrchr(fname,'/');
-     const char* bslash=strrchr(fname,'\\');
-     if(bslash>slash) slash=bslash;
-     if(slash) fname=slash+1;
+     char fname[256];
+     if(cueActive && cueCurT >= 0){
+         // CUE 模式：显示 "N. 曲目标题"
+         const char* tval = s_cueTracks[cueCurT].title.empty() ? _("未知曲目") : s_cueTracks[cueCurT].title.c_str();
+         snprintf(fname, sizeof(fname), "%d. %s", cueCurT+1, tval);
+     } else {
+         const char* src=v.currentSource.c_str();
+         const char* slash=strrchr(src,'/');
+         const char* bslash=strrchr(src,'\\');
+         if(bslash>slash) slash=bslash;
+         if(slash) src=slash+1;
+         snprintf(fname, sizeof(fname), "%s", src);
+     }
      ImVec2 tsz=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,fname);
      float maxW=fnameMaxW-4;
-     char disp[192];
+     char disp[256];
      if(tsz.x<=maxW){ strncpy(disp,fname,sizeof(disp)-1); disp[sizeof(disp)-1]=0; }
      else {
          float ellW=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,"...").x;
@@ -834,7 +1022,7 @@ bool renderMusicControlPanel() {
              unsigned char c=(unsigned char)fname[i]; int charLen=1;
              if(c>=0xF0)charLen=4; else if(c>=0xE0)charLen=3; else if(c>=0xC0)charLen=2;
              if(i+charLen>len) break;
-             char tmp[192]; memcpy(tmp,fname,i+charLen); tmp[i+charLen]=0;
+             char tmp[256]; memcpy(tmp,fname,i+charLen); tmp[i+charLen]=0;
              if(fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,tmp).x>avail) break;
              cutBytes=i+charLen; i+=charLen;
          }
@@ -940,94 +1128,11 @@ bool renderMusicControlPanel() {
     ImGui::PopFont();
 
     // ── 音乐列表面出小窗 ──
-    // CUE 文件：直接解析 CUE 文本，显示曲目列表（TITLE + 起始时间）
+    // CUE 文件：显示曲目列表（TITLE + 起始时间）
     // 其他文件：显示同目录音乐列表
     {
-         // 检测当前是否为 CUE 文件
-         bool isCue = false;
-         {
-             const char* src = v.currentSource.c_str();
-             size_t sl = strlen(src);
-             if (sl >= 4 && (src[sl-4]=='.' && (src[sl-3]=='c'||src[sl-3]=='C') &&
-                 (src[sl-2]=='u'||src[sl-2]=='U') && (src[sl-1]=='e'||src[sl-1]=='E')))
-                 isCue = true;
-         }
-
-         // ── 直接解析 CUE 文本文件，不依赖 mpv/libmpv ──
-         struct CueTrack { std::string title; double startTime; };
-         static std::vector<CueTrack> s_cueTracks;
-         static std::string s_cueParsedPath;
-         if (isCue && s_cueParsedPath != v.currentSource) {
-             s_cueParsedPath = v.currentSource;
-             s_cueTracks.clear();
-             std::ifstream f;
-#ifdef _WIN32
-             {
-                 int wlen = MultiByteToWideChar(CP_UTF8, 0, v.currentSource.c_str(), -1, nullptr, 0);
-                 std::wstring wp(wlen > 0 ? wlen - 1 : 0, 0);
-                 if (wlen > 1) MultiByteToWideChar(CP_UTF8, 0, v.currentSource.c_str(), -1, wp.data(), wlen);
-                 f.open(wp);
-             }
-#else
-             f.open(v.currentSource);
-#endif
-             if (f) {
-                 std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-                 f.close();
-                 const char* p = content.c_str();
-                 if ((unsigned char)p[0]==0xEF && (unsigned char)p[1]==0xBB && (unsigned char)p[2]==0xBF) p += 3;
-                 CueTrack cur;
-                 bool inTrack = false;
-                 const char* line = p;
-                 while (*line) {
-                     const char* eol = line;
-                     while (*eol && *eol != '\n' && *eol != '\r') eol++;
-                     const char* s = line;
-                     while (s < eol && (*s==' '||*s=='\t')) s++;
-                     const char* e = eol;
-                     while (e > s && (e[-1]==' '||e[-1]=='\t'||e[-1]=='\r')) e--;
-                     if ((int)(e - s) >= 5 && (_strnicmp(s, "TRACK", 5) == 0)) {
-                         if (inTrack) s_cueTracks.push_back(cur);
-                         cur = CueTrack{};
-                         inTrack = true;
-                     } else if ((int)(e - s) >= 5 && (_strnicmp(s, "TITLE", 5) == 0) && inTrack) {
-                         const char* q1 = (const char*)memchr(s + 5, '"', e - s - 5);
-                         if (q1 && q1 < e) {
-                             const char* q2 = (const char*)memchr(q1 + 1, '"', e - q1 - 1);
-                             if (q2) cur.title.assign(q1 + 1, q2);
-                         }
-                     } else if ((int)(e - s) >= 5 && (_strnicmp(s, "INDEX", 5) == 0) && inTrack) {
-                         const char* sp = s + 5;
-                         while (sp < e && (*sp==' '||*sp=='\t')) sp++;
-                         while (sp < e && *sp >= '0' && *sp <= '9') sp++;
-                         while (sp < e && (*sp==' '||*sp=='\t')) sp++;
-                         int mm = 0, ss = 0, ff = 0;
-                         if (sp < e) {
-                             const char* c = sp;
-                             while (c < e && *c >= '0' && *c <= '9') { mm = mm * 10 + (*c - '0'); c++; }
-                             if (c < e && *c == ':') { c++; while (c < e && *c >= '0' && *c <= '9') { ss = ss * 10 + (*c - '0'); c++; } }
-                             if (c < e && *c == ':') { c++; while (c < e && *c >= '0' && *c <= '9') { ff = ff * 10 + (*c - '0'); c++; } }
-                             cur.startTime = mm * 60.0 + ss + ff / 75.0;
-                         }
-                     }
-                     line = eol;
-                     while (*line == '\n' || *line == '\r') line++;
-                 }
-                 if (inTrack) s_cueTracks.push_back(cur);
-             }
-         }
-
-         // 当前播放位置对应的曲目索引
-         int curTrack = -1;
-         if (isCue && !s_cueTracks.empty()) {
-             double pos = media::position();
-             for (int i = (int)s_cueTracks.size() - 1; i >= 0; i--) {
-                 if (pos >= s_cueTracks[i].startTime - 0.1) { curTrack = i; break; }
-             }
-         }
-
          const auto& musicIdx = getMusicIndices();
-         bool useCueTracks = isCue && !s_cueTracks.empty();
+         bool useCueTracks = cueActive;
          int numItems = useCueTracks ? (int)s_cueTracks.size() : (int)musicIdx.size();
          if(numItems > 0){
            float popW = useCueTracks ? 340.0f : 280.0f;
@@ -1055,12 +1160,16 @@ bool renderMusicControlPanel() {
                   // ── CUE 曲目列表（直接解析自 CUE 文件）──
                   for (int ti = 0; ti < (int)s_cueTracks.size(); ti++) {
                       auto& track = s_cueTracks[ti];
-                      bool isCur = (ti == curTrack);
+                      bool isCur = (ti == cueCurT);
                       bool isPlaying = isCur && !paused;
-                      char timeStr[16];
-                      int mm = (int)(track.startTime / 60);
-                      double ss = track.startTime - mm * 60;
-                      snprintf(timeStr, sizeof(timeStr), "%d:%02d", mm, (int)ss);
+                       char timeStr[16];
+                       double trackDur = (ti + 1 < (int)s_cueTracks.size())
+                           ? (s_cueTracks[ti+1].startTime - track.startTime)
+                           : (media::duration() - track.startTime);
+                       if (trackDur < 0) trackDur = 0;
+                       int mm = (int)(trackDur / 60);
+                       double ss = trackDur - mm * 60;
+                       snprintf(timeStr, sizeof(timeStr), "%d:%02d", mm, (int)ss);
                       char label[320];
                       const char* tval = track.title.empty() ? _("未知曲目") : track.title.c_str();
                       snprintf(label, sizeof(label), "%d. %s  (%s)", ti + 1, tval, timeStr);

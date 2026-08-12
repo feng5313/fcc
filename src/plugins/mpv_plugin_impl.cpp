@@ -100,6 +100,8 @@ static void coverBuildWorker() {
     pluginLog("[封面] 异步构建线程退出\n");
 }
 static VideoPluginHandle* s_activeHandle = nullptr;
+// 由 video_player.cpp 提供：关闭全局活跃MIDI设备
+void vp_forceCloseGlobalMidi();
 static bool s_coverOverrideActive = false;
 static bool s_coverForceNone = false;
 static const FccHostApi* s_hostApi = nullptr;
@@ -961,6 +963,10 @@ bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool
             }
             return ok;
         }
+        // 非MIDI文件: 在 active 槽 loadFile 之前，先关闭全局活跃MIDI实例。
+        // （不能在 VideoPlayer::loadFile 内部做，因为预读线程也调用 loadFile，
+        // 会在后台加载非MIDI邻居时误关正在播放的MIDI设备。）
+        vp_forceCloseGlobalMidi();
         s_activeHandle = h;
         {
             std::unique_lock<std::mutex> lk(h->poolMu);
@@ -1012,6 +1018,8 @@ bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bo
             return vp_load_file(h, path, startTime, startPaused);
         }
         s_activeHandle = h;
+        // 非MIDI promote: 先关闭全局活跃MIDI（如果有）
+        vp_forceCloseGlobalMidi();
         std::unique_lock<std::mutex> lk(h->poolMu);
         if (h->player && h->player->currentPath() == path) {
             applyResumePosition(h->player, startTime, false);

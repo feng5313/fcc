@@ -49,7 +49,7 @@ static constexpr int kNumVideoExts = sizeof(kVideoExts) / sizeof(kVideoExts[0]);
 static const char* kMusicExts[] = {
     "mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "opus",
     "wma", "ape", "mka", "aiff", "aif", "amr", "mid", "midi",
-    "ac3", "dts", "alac", "caf"
+    "ac3", "dts", "alac", "caf", "cue"
 };
 static constexpr int kNumMusicExts = sizeof(kMusicExts) / sizeof(kMusicExts[0]);
 
@@ -842,7 +842,7 @@ static bool cleanupLegacyIccProgIds() {
         "m4v", "mpg", "mpeg", "ts", "m2ts", "3gp", "vob", "ogv", "mts",
         "mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "opus",
         "wma", "ape", "mka", "aiff", "aif", "amr", "mid", "midi",
-        "ac3", "dts", "alac", "caf"
+        "ac3", "dts", "alac", "caf", "cue"
     };
     constexpr int kNumAllExts = sizeof(allExts) / sizeof(allExts[0]);
 
@@ -909,7 +909,7 @@ static bool refreshAssociationDisplayNames(const std::wstring& exePath) {
         "m4v", "mpg", "mpeg", "ts", "m2ts", "3gp", "vob", "ogv", "mts",
         "mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "opus",
         "wma", "ape", "mka", "aiff", "aif", "amr", "mid", "midi",
-        "ac3", "dts", "alac", "caf"
+        "ac3", "dts", "alac", "caf", "cue"
     };
     constexpr int kNumAll = sizeof(allExts) / sizeof(allExts[0]);
     for (int i = 0; i < kNumAll; i++) {

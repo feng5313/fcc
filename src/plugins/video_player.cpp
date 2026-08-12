@@ -824,8 +824,8 @@ void VideoPlayer::flushPendingAoReload() {
 bool VideoPlayer::loadFile(const std::string& path, double startTime, bool startPaused) {
     // ---- MIDI 文件: 使用 midiOut API 播放 ----
     if (midi::isMidiFile(path)) {
-        pluginLog("[loadFile] MIDI: %s (当前isMidi=%d handle=%p)\n",
-                  path.c_str(), (int)m_isMidi, m_midiOutHandle);
+        pluginLog("[loadFile] MIDI: %s (isMidi=%d handle=%p this=%p)\n",
+                  path.c_str(), (int)m_isMidi, m_midiOutHandle, this);
         // 关闭可能存在的 mpv 播放
         if (m_mpv) {
             std::lock_guard<std::mutex> gate(m_mpvGate);
@@ -866,10 +866,15 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     // 非MIDI: 如果之前是MIDI模式（本实例或其他实例），先关闭
     if (m_isMidi)
         midiCloseDevice();
-    // 检查全局：是否有其他实例正在播放MIDI？强制关闭
-    if (g_activeMidiPlayer && g_activeMidiPlayer != this) {
-        pluginLog("[MIDI] 切到非MIDI文件，强制关闭全局活跃MIDI实例\n");
-        g_activeMidiPlayer->midiCloseDevice();
+    // 只有当本实例就是全局活跃MIDI实例时才不需要关闭其他实例。
+    // 预读槽加载非MIDI文件时绝不能关闭活跃MIDI设备！
+    // （否则预读线程在后台加载非MIDI邻居时会误关正在播放的MIDI设备）
+    if (g_activeMidiPlayer && g_activeMidiPlayer != this &&
+        g_activeMidiPlayer->m_isMidi) {
+        pluginLog("[MIDI] 切到非MIDI文件(可能预读)，跳过关闭活跃MIDI this=%p active=%p\n",
+                  this, g_activeMidiPlayer);
+        // 不关闭！预读槽加载非MIDI不应该影响活跃MIDI播放。
+        // 只有 vp_load_file/vp_try_promote 中的 active 槽切换才需要关闭MIDI。
     }
     m_isMidi = false;
 
@@ -1371,7 +1376,14 @@ double VideoPlayer::position() const {
     if (m_isMidi) {
         // MIDI 模式: 暂停时返回冻结位置, 播放时从工作线程缓存读取
         if (m_midiPaused) return m_midiPausePos;
-        return midiQueryPos();
+        double pos = midiQueryPos();
+        // 诊断：每秒最多记录一次（避免刷屏）
+        static thread_local double lastLoggedPos = -999;
+        if (fabs(pos - lastLoggedPos) > 1.0) {
+            pluginLog("[MIDI] position()=%.2f this=%p handle=%p\n", pos, this, m_midiOutHandle);
+            lastLoggedPos = pos;
+        }
+        return pos;
     }
     return m_position;
 }
@@ -1980,6 +1992,34 @@ static void midiApplyVolumeGlobal(int volPct) {
 
 // g_midiGlobalMutex / g_activeMidiOut / g_activeMidiPlayer 已在文件头部前向声明
 
+// 供 mpv_plugin_impl.cpp 调用：关闭全局活跃MIDI设备（仅 active 槽切换时调用）
+void vp_forceCloseGlobalMidi() {
+    std::unique_lock<std::mutex> gk(g_midiGlobalMutex);
+    if (!g_activeMidiOut || !g_activeMidiPlayer) return;
+    pluginLog("[MIDI] vp_forceCloseGlobalMidi: 关闭活跃MIDI player=%p\n", g_activeMidiPlayer);
+    VideoPlayer* old = g_activeMidiPlayer;
+    HMIDIOUT oldHandle = g_activeMidiOut;
+    old->m_midiPlaying.store(false);
+    old->m_midiPauseReq.store(false);
+    old->m_midiCv.notify_all();
+    gk.unlock();
+    // 等待播放线程停止
+    for (int i = 0; i < 50 && !old->m_midiStopped.load(); i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // 关闭设备
+    for (int ch = 0; ch < 16; ch++)
+        midiOutShortMsg(oldHandle, (0xB0 | ch) | (120 << 8));
+    midiOutReset(oldHandle);
+    midiOutClose(oldHandle);
+    old->m_midiOutHandle = nullptr;
+    old->m_midiPlayEvents.clear();
+    old->m_midiPlaying.store(false);
+    old->m_midiStopped.store(true);
+    old->m_isMidi = false;
+    g_activeMidiOut = nullptr;
+    g_activeMidiPlayer = nullptr;
+}
+
 void VideoPlayer::midiApplyVolume(int volPct) {
     m_midiVolume = volPct;
     midiApplyVolumeGlobal(volPct);
@@ -2030,14 +2070,27 @@ bool VideoPlayer::midiOpenDevice(const std::string& path, double startTime, bool
     }
 
     // 打开 MIDI 输出设备
+    // 优先用设备0（Microsoft GS Wavetable Synth），而非 MIDI_MAPPER。
+    // MIDI_MAPPER 是一个间接层，多次 open/close 后可能出现状态不一致。
     HMIDIOUT hMidi = nullptr;
-    MMRESULT mmr = midiOutOpen(&hMidi, MIDI_MAPPER, 0, 0, CALLBACK_NULL);
-    if (mmr != MMSYSERR_NOERROR) {
-        mmr = midiOutOpen(&hMidi, 0, 0, 0, CALLBACK_NULL);
-        if (mmr != MMSYSERR_NOERROR) {
-            pluginLog("[MIDI] midiOutOpen 失败: mmr=%u\n", (unsigned)mmr);
-            return false;
+    // 枚举找到第一个支持 MIDI 的输出设备
+    UINT nDevs = midiOutGetNumDevs();
+    pluginLog("[MIDI] midiOutGetNumDevs=%u\n", nDevs);
+    MMRESULT mmr = MMSYSERR_ERROR;
+    for (UINT i = 0; i < nDevs; i++) {
+        MIDIOUTCAPSW caps{};
+        if (midiOutGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR) {
+            pluginLog("[MIDI] 设备%u: '%ls' tech=%u\n", i, caps.szPname, caps.wTechnology);
         }
+        mmr = midiOutOpen(&hMidi, i, 0, 0, CALLBACK_NULL);
+        if (mmr == MMSYSERR_NOERROR) {
+            pluginLog("[MIDI] midiOutOpen(设备%u) 成功\n", i);
+            break;
+        }
+    }
+    if (mmr != MMSYSERR_NOERROR) {
+        pluginLog("[MIDI] 所有 midiOutOpen 均失败\n");
+        return false;
     }
     m_midiOutHandle = hMidi;
     g_activeMidiOut = hMidi;
@@ -2052,9 +2105,26 @@ bool VideoPlayer::midiOpenDevice(const std::string& path, double startTime, bool
             m_midiPlayEvents.push_back({ev.timeSec, ev.msg});
     }
     pluginLog("[MIDI] 播放事件: %zu (过滤后)\n", m_midiPlayEvents.size());
+    // 诊断: 打印前10个事件
+    for (size_t i = 0; i < m_midiPlayEvents.size() && i < 10; i++) {
+        uint32_t msg = m_midiPlayEvents[i].msg;
+        int status = msg & 0xFF;
+        int d1 = (msg >> 8) & 0xFF;
+        int d2 = (msg >> 16) & 0xFF;
+        pluginLog("[MIDI] ev[%zu] t=%.3f status=0x%02X d1=%d d2=%d\n",
+                  i, m_midiPlayEvents[i].timeSec, status, d1, d2);
+    }
 
     // 设置音量
     midiApplyVolume(m_volume);
+    {
+        DWORD vol = 0;
+        if (midiOutGetVolume(hMidi, &vol) == MMSYSERR_NOERROR)
+            pluginLog("[MIDI] 音量设置: volPct=%d getVol=0x%08X handle=%p\n",
+                      m_midiVolume, (unsigned)vol, hMidi);
+        else
+            pluginLog("[MIDI] midiOutGetVolume失败 handle=%p\n", hMidi);
+    }
 
     // 重置所有通道（关闭所有音符）
     if (hMidi) {
@@ -2080,7 +2150,7 @@ bool VideoPlayer::midiOpenDevice(const std::string& path, double startTime, bool
 
 void VideoPlayer::midiCloseDevice() {
     if (!m_midiOutHandle) return;
-    pluginLog("[MIDI] midiCloseDevice\n");
+    pluginLog("[MIDI] midiCloseDevice this=%p handle=%p\n", this, m_midiOutHandle);
 
     std::unique_lock<std::mutex> gk(g_midiGlobalMutex);
     // 停止播放线程
@@ -2138,9 +2208,9 @@ void VideoPlayer::midiPlayEventsFrom(double startTime) {
     m_midiPlaying.store(true);
     m_midiStopped.store(false);
     m_midiCv.notify_one();
-    pluginLog("[MIDI] playFrom: %.2fs idx=%zu/%zu epoch=%u\n",
+    pluginLog("[MIDI] playFrom: %.2fs idx=%zu/%zu epoch=%u this=%p\n",
               startTime, m_midiPlayIdx, m_midiPlayEvents.size(),
-              m_midiEpoch.load());
+              m_midiEpoch.load(), this);
 }
 
 double VideoPlayer::midiQueryPos() const {
@@ -2175,7 +2245,10 @@ void VideoPlayer::midiThreadFunc() {
             continue;
         }
 
-        pluginLog("[MIDI] 播放开始: seekOff=%.2fs idx=%zu epoch=%u\n", seekOff, idx, myEpoch);
+        pluginLog("[MIDI] 播放开始: seekOff=%.2fs idx=%zu epoch=%u handle=%p events=%zu this=%p\n",
+                  seekOff, idx, myEpoch, hMidi, m_midiPlayEvents.size(), this);
+
+        int localHeartbeat = 0; // 每次进入播放循环重置
 
         while (m_midiThreadRun && m_midiPlaying.load() && idx < m_midiPlayEvents.size()) {
             // 检查 epoch 变化（seek/切歌触发）
@@ -2209,13 +2282,29 @@ void VideoPlayer::midiThreadFunc() {
             m_midiResultPos.store(curTime, std::memory_order_relaxed);
 
             // 发送所有 <= curTime 的事件
+            int evCountThisIter = 0;
             while (idx < m_midiPlayEvents.size() &&
                    m_midiPlayEvents[idx].timeSec <= curTime) {
-                midiOutShortMsg(hMidi, m_midiPlayEvents[idx].msg);
+                MMRESULT mmr2 = midiOutShortMsg(hMidi, m_midiPlayEvents[idx].msg);
+                if (mmr2 != MMSYSERR_NOERROR && idx < 10) {
+                    pluginLog("[MIDI] midiOutShortMsg失败: idx=%zu mmr=%u msg=0x%08X\n",
+                              idx, (unsigned)mmr2, m_midiPlayEvents[idx].msg);
+                }
                 idx++;
+                evCountThisIter++;
+            }
+            // 每发50个事件记录一次心跳
+            localHeartbeat += evCountThisIter;
+            if (localHeartbeat >= 50) {
+                pluginLog("[MIDI] 心跳: curTime=%.2f idx=%zu/%zu this=%p playing=%d hb=%d\n",
+                          curTime, idx, m_midiPlayEvents.size(), this, (int)m_midiPlaying.load(), localHeartbeat);
+                localHeartbeat = 0;
             }
 
-            if (idx >= m_midiPlayEvents.size()) break;
+            if (idx >= m_midiPlayEvents.size()) {
+                pluginLog("[MIDI] 所有事件发送完毕 idx=%zu this=%p\n", idx, this);
+                break;
+            }
 
             // 计算到下一个事件的等待时间
             double nextTime = m_midiPlayEvents[idx].timeSec;
@@ -2228,6 +2317,13 @@ void VideoPlayer::midiThreadFunc() {
                                !m_midiThreadRun ||
                                m_midiEpoch.load() != myEpoch;
                     });
+                // 等待被唤醒后记录原因
+                if (!m_midiPlaying.load() || m_midiPauseReq.load() ||
+                    !m_midiThreadRun || m_midiEpoch.load() != myEpoch) {
+                    pluginLog("[MIDI] wait_for被唤醒: playing=%d pause=%d threadRun=%d epochChg=%d this=%p\n",
+                              (int)m_midiPlaying.load(), (int)m_midiPauseReq.load(),
+                              (int)m_midiThreadRun, (int)(m_midiEpoch.load() != myEpoch), this);
+                }
             }
         }
 
