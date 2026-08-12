@@ -160,10 +160,12 @@ static bool decodeViaWIC(const uint8_t* data, size_t size,
 #endif // _WIN32
 
 // ============================================================================
-// 统一图像字节解码器: stb_image → WIC（无 ffmpeg）
+// 统一图像字节解码器: stb_image → libwebp → WIC
 // data/size: 原始图像字节 (JPEG, PNG, WebP, TIFF, BMP, GIF 等)
 // filePath: 保留参数以兼容调用方（现已不使用外部进程）
 // ============================================================================
+#include <webp/decode.h>
+
 static bool decodeImageData(const uint8_t* data, size_t size,
                             const std::string& /*filePath*/,
                             std::vector<uint8_t>& outRGBA, int& outW, int& outH) {
@@ -179,7 +181,21 @@ static bool decodeImageData(const uint8_t* data, size_t size,
         }
     }
 
-    // 2. WIC (TIFF, WebP, HEIF, ICO — 依赖系统编解码器)
+    // 2. libwebp (WebP — 不依赖系统编解码器)
+    {
+        WebPBitstreamFeatures features;
+        if (WebPGetInfo(data, size, &features.width, &features.height) &&
+            features.width > 0 && features.height > 0) {
+            uint8_t* px = WebPDecodeRGBA(data, size, &outW, &outH);
+            if (px) {
+                outRGBA.assign(px, px + (size_t)outW * outH * 4);
+                WebPFree(px);
+                return true;
+            }
+        }
+    }
+
+    // 3. WIC (TIFF, HEIF, ICO — 依赖系统编解码器)
 #ifdef _WIN32
     if (decodeViaWIC(data, size, outRGBA, outW, outH))
         return true;

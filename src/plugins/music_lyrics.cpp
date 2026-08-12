@@ -404,6 +404,16 @@ void MusicLyrics::build(const std::string& musicPath, VideoPlayer* player) {
     // 检测内嵌歌词
     detectEmbedded(player);
 
+    // MIDI 文件不可能有内嵌歌词（不是音频容器），直接标记已确认
+    if (musicPath.size() >= 4) {
+        std::string ext = musicPath.substr(musicPath.size() - 4);
+        for (auto& c : ext) c = (char)tolower(c);
+        if (ext == ".mid" || ext == "midi") {
+            m_fileDirectChecked = true;
+            m_needRetry = false;
+        }
+    }
+
     // 默认选中第一个源
     if (!m_sources.empty()) {
         m_selectedSource = 1;

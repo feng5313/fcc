@@ -3,6 +3,7 @@
 // ============================================================================
 #include "image_ops.h"
 #include "viewer.h"
+#include <cstdio>
 #include "config.h"
 #include "settings_ui.h"
 #include "curve.h"
@@ -465,7 +466,12 @@ void showImage(int idx) {
         }
 
         // UI 线程禁止 cold loadFile：Ready 则秒切，否则只排队异步预读
+        double _tPromoteStart = platformGetTime();
         bool promoted = media::tryPromote(newSource, startTime, startPaused);
+        double _tPromoteEnd = platformGetTime();
+        fprintf(stderr, "[showImage] tryPromote: %.1fms promoted=%d\n",
+                (_tPromoteEnd - _tPromoteStart) * 1000, (int)promoted);
+        fflush(stderr);
         if (!promoted) {
             media::prefetch(newSource, startTime);
             v.pendingVideoInit = true;
@@ -493,9 +499,18 @@ void showImage(int idx) {
         if (isMusic && media::musicCoverAvailable()) {
             // 封面提取是纯文件I/O，不依赖MPV播放器加载状态。
             // 无论 promote 成功与否，都立即构建封面。
+            double _tCoverStart = platformGetTime();
             media::musicCoverBuild(newSource);
+            double _tLyricsStart = platformGetTime();
             media::musicLyricsBuild(newSource);
+            double _tOverlayStart = platformGetTime();
             syncMusicOverlayKey();
+            double _tCoverEnd = platformGetTime();
+            fprintf(stderr, "[showImage] cover=%.1fms lyrics=%.1fms overlay=%.1fms\n",
+                     (_tLyricsStart - _tCoverStart) * 1000,
+                     (_tOverlayStart - _tLyricsStart) * 1000,
+                     (_tCoverEnd - _tOverlayStart) * 1000);
+            fflush(stderr);
         }
         if (isMusic && v.baseH < 1.0f) {
             float maxW = v.musicFullscreen ? (float)v.screenW

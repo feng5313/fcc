@@ -86,7 +86,7 @@ private:
     // 重试机制
     bool m_needRetry = false;
     int m_retryCount = 0;
-    static constexpr int m_maxRetry = 150;
+    static constexpr int m_maxRetry = 30;
     bool m_fileDirectChecked = false;  // 文件直读已解析该格式（即使无歌词，也无须mpv重试）
 
     // 内部方法
