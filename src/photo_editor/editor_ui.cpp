@@ -3620,12 +3620,16 @@ static void handleCanvasInteraction(){
     if(onImage&&(ctx.currentTool==Tool::Brush||ctx.currentTool==Tool::Eraser)){
         bool er=ctx.currentTool==Tool::Eraser;
         float cursorR=(er?ctx.eraser.size:ctx.brush.size)*0.5f*g_viewer.scale;
-        ImU32 cursorCol=er?IM_COL32(255,100,100,200):IM_COL32(255,255,255,200);
         int shape=(int)(er?ctx.eraser.shape:ctx.brush.shape);
+        // 双描边: 黑底白线(或白底黑线), 在任何背景上都清晰可见 (Photoshop式光标)
+        ImU32 outerCol=IM_COL32(0,0,0,220);   // 深色外框
+        ImU32 innerCol=IM_COL32(255,255,255,220); // 浅色内框
+        float outerW=3.0f, innerW=1.0f;
         // 光标轮廓与GPU brushShapeStrength一致
         switch(shape){
         case 0: // 圆形
-            dl->AddCircle({mx,my},cursorR,cursorCol,32,1.5f);
+            dl->AddCircle({mx,my},cursorR,outerCol,32,outerW);
+            dl->AddCircle({mx,my},cursorR,innerCol,32,innerW);
             break;
         case 1: { // 斜条: 45度旋转矩形, 长轴=r, 短轴=r*0.35 (与CPU/GPU一致)
             // CPU正变换: lx=-dx*c45+dy*s45, ly=dx*s45+dy*c45
@@ -3635,19 +3639,30 @@ static void handleCanvasInteraction(){
             // 矩形4个角在(lx,ly)空间
             float lxs[4]={hw,-hw,-hw,hw};
             float lys[4]={hh,hh,-hh,-hh};
+            // 外框(深色)
             dl->PathClear();
             for(int i=0;i<4;i++){
                 float dx2=-lxs[i]*c45+lys[i]*s45;
                 float dy2=lxs[i]*s45+lys[i]*c45;
                 dl->PathLineTo({mx+dx2,my+dy2});
             }
-            dl->PathStroke(cursorCol,ImDrawFlags_Closed,1.5f);
+            dl->PathStroke(outerCol,ImDrawFlags_Closed,outerW);
+            // 内框(浅色)
+            dl->PathClear();
+            for(int i=0;i<4;i++){
+                float dx2=-lxs[i]*c45+lys[i]*s45;
+                float dy2=lxs[i]*s45+lys[i]*c45;
+                dl->PathLineTo({mx+dx2,my+dy2});
+            }
+            dl->PathStroke(innerCol,ImDrawFlags_Closed,innerW);
             break;}
         case 2: // 喷枪: 圆形外框(散点半径=r)
-            dl->AddCircle({mx,my},cursorR,cursorCol,32,1.5f);
+            dl->AddCircle({mx,my},cursorR,outerCol,32,outerW);
+            dl->AddCircle({mx,my},cursorR,innerCol,32,innerW);
             break;
         case 3: // 粉笔: 圆形外框(均匀散点半径=r)
-            dl->AddCircle({mx,my},cursorR,cursorCol,32,1.5f);
+            dl->AddCircle({mx,my},cursorR,outerCol,32,outerW);
+            dl->AddCircle({mx,my},cursorR,innerCol,32,innerW);
             break;
         }
     }
