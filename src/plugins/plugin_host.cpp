@@ -18,6 +18,7 @@
 #include "../settings_ui.h"
 #include "../i18n.h"
 #include "../image_decoder.h"
+#include "../photo_editor/editor.h"
 #include "../image_save.h"
 #include "../image_list.h"
 #include "../image_ops.h"  // showImage() — needed by navigation callbacks
@@ -193,6 +194,9 @@ static int cb_config_get_int(const char* key) {
     if (strcmp(key, "music_cover_width") == 0) return g_config.musicCoverWidth;
     return 0;
 }
+// 编辑器状态查询（供插件 API 使用）
+bool isEditorActive_forPlugin() { return editor::isEditorActive(); }
+
 static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "shadowEnabled") == 0) return g_config.shadowEnabled;
     if (strcmp(key, "alwaysOnTop") == 0) return g_config.alwaysOnTop;
@@ -204,6 +208,10 @@ static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "musicCoverForceNone") == 0) return g_config.musicCoverForceNone;
     if (strcmp(key, "airwaveEnabled") == 0) return g_config.airwaveEnabled;
     if (strcmp(key, "airwavePanelOpen") == 0) return g_config.airwavePanelOpen;
+    if (strcmp(key, "__editor_active") == 0) {
+        extern bool isEditorActive_forPlugin();
+        return isEditorActive_forPlugin();
+    }
     return false;
 }
 // 延迟保存标志: 声浪面板slider拖动时不立即写盘, 停止拖拽5ms后才保存

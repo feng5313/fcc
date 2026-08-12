@@ -446,6 +446,27 @@ void updateWindowHitRegion() {
         }
     }
 
+    // Toast 提示区域（Toast 可能在信息栏/图片/面板之外，需要纳入窗口可见区域）
+    if (!g_viewer.toastText.empty() && g_viewer.currentTime < g_viewer.toastHideTime) {
+        // 估算 Toast 矩形：与 renderer.cpp 中 toast 渲染逻辑一致
+        // tpY 至少 36（信息栏下方），toastX/toastY 为鼠标位置快照
+        float padX = 24.0f, padY = 12.0f;
+        float cx = g_viewer.toastX;
+        float cy = g_viewer.toastY - 20.0f;
+        float minY = g_viewer.infoBarVisible ? 36.0f : 4.0f;
+        // 用保守估算：toast 宽度≈300px, 高度≈40px
+        float boxW = 300.0f + padX * 2.0f;
+        float boxH = 20.0f + padY * 2.0f;
+        float tpX = cx - boxW * 0.5f;
+        if (tpX < 4.0f) tpX = 4.0f;
+        if (tpX + boxW > g_viewer.screenW - 4.0f) tpX = g_viewer.screenW - boxW - 4.0f;
+        float tpY = cy - boxH;
+        if (tpY < minY) tpY = minY;
+        HRGN toastRgn = CreateRectRgn((int)tpX, (int)tpY,
+                                       (int)(tpX + boxW), (int)(tpY + boxH));
+        CombineRgn(hitRgn, hitRgn, toastRgn, RGN_OR); DeleteObject(toastRgn);
+    }
+
     // 插件UI窗口（如声浪面板）：合并所有可见的非主窗口ImGui窗口到命中区域
     {
         ImGuiContext& g = *GImGui;

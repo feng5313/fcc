@@ -568,7 +568,8 @@ int main(int argc, char **argv) {
       bool softBodyActive = hasVisibleCurves; // 布料活跃=有布料属性线框
       if (animating)
         g_viewer.showInfoBar();
-      bool needsRefresh = g_viewer.infoBarVisible;
+      bool needsRefresh = g_viewer.infoBarVisible ||
+                          (!g_viewer.toastText.empty() && glfwGetTime() < g_viewer.toastHideTime);
       bool videoActive =
           (g_viewer.mediaInitialized || g_viewer.pendingVideoInit) &&
           (g_viewer.isVideo || g_viewer.isAnimatedGif);

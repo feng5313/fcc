@@ -1008,6 +1008,21 @@ local function renderUI()
         end
     end
 
+    -- 编辑模式: 暂停预览条渲染（但不改变 visible 状态，退出编辑后自动恢复）
+    local editorActive = fcc.config_get("__editor_active", "bool")
+    if editorActive then
+        if m_wasVisible then
+            m_wasVisible = false
+            fcc.set_fullscreen_ui(false)
+        end
+        return
+    end
+    -- 编辑器刚关闭且预览条仍可见: 恢复全屏UI
+    if M.visible and not m_wasVisible then
+        fcc.set_fullscreen_ui(true)
+        m_wasVisible = true
+    end
+
     if not M.visible then
         if m_wasVisible then
             m_wasVisible = false

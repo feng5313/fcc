@@ -586,6 +586,7 @@ void renderFrame() {
         snprintf(info, sizeof(info), "%d / %zu  %s%s  %s  %d%%  ",
                  idx + 1, v.images.size(), fn.c_str(), typeTag,
                  dimStr, actualZoom);
+        // 编辑器模式追加前，info 尾部需要给 FPS 留出 3 个空格的间隔
         // FPS 文字独立渲染（带颜色），便于点击检测
         char fpsStr[64];
         snprintf(fpsStr, sizeof(fpsStr), "%.0f FPS", v.fps);
@@ -872,10 +873,12 @@ void renderFrame() {
         float suffixW = suffixStr[0] ? ImGui::CalcTextSize(suffixStr).x : 0.0f;
         float wheelW = ImGui::CalcTextSize(wheelHint.c_str()).x;
         float residentW = ImGui::CalcTextSize(residentHint.c_str()).x;
+        // 编辑模式: info 和 FPS 之间额外留 3 个空格宽度（图层数量到FPS的间隔）
+        float editorFpsGap = editor::isEditorActive() ? ImGui::CalcTextSize("   ").x : 0.0f;
         ImGui::PopFont();
         float spacerW = ImGui::CalcTextSize("    ").x;
         float nameVerGap = ImGui::CalcTextSize(" ").x;
-        float centerW = infoW + fpsW + suffixW + wheelW + residentW;
+        float centerW = infoW + editorFpsGap + fpsW + suffixW + wheelW + residentW;
         float totalW = appW + nameVerGap + verW + spacerW + centerW;
         float startX = (v.screenW - totalW) * 0.5f;
 
@@ -913,6 +916,9 @@ void renderFrame() {
         ImGui::TextUnformatted(info);
         ImGui::PopStyleColor();
         curX += infoW;
+
+        // 编辑模式: info 和 FPS 之间的额外间隔（3 个空格宽度）
+        curX += editorFpsGap;
 
         // FPS 部分（可点击，根据模式着色：0=绿, 1=蓝, 2=橙）
         {
@@ -1096,7 +1102,9 @@ void renderFrame() {
         float cy = v.toastY - 20.0f;
         // 钳制到屏幕边界
         float tpX = std::max(4.0f, std::min(cx - boxW * 0.5f, v.screenW - boxW - 4.0f));
-        float tpY = std::max(4.0f, cy - boxH);
+        // 钳制到屏幕边界，信息栏可见时避免遮挡信息栏（顶部 32px）
+        float minY = (v.infoBarVisible) ? (32.0f + 4.0f) : 4.0f;
+        float tpY = std::max(minY, cy - boxH);
         ImVec2 tp(tpX, tpY);
         ImGui::GetWindowDrawList()->AddRectFilled(tp,
             ImVec2(tp.x + boxW, tp.y + boxH),
@@ -1107,6 +1115,11 @@ void renderFrame() {
         ImGui::PopStyleColor();
     }
 
+    // Toast 过期后清空文本，触发 updateWindowHitRegion 移除 Toast 区域
+    if (!v.toastText.empty() && v.currentTime >= v.toastHideTime) {
+        v.toastText.clear();
+        v.needsUpdate = true;
+    }
     // 右键菜单（桌面壁纸模式不显示）
     if (!desktopWallpaperIsActive()) {
       extern void settingsTryOpenContextMenu();

@@ -2597,7 +2597,8 @@ int main(int argc, char **argv) {
         bool softBodyActive = hasVisibleCurves || g_softbody.active;
         if (animating)
           g_viewer.showInfoBar();
-        bool needsRefresh = g_viewer.infoBarVisible;
+        bool needsRefresh = g_viewer.infoBarVisible ||
+                            (!g_viewer.toastText.empty() && g_viewer.currentTime < g_viewer.toastHideTime);
         bool pendingLoad = !g_viewer.pendingImagePath.empty();
         bool videoPlaying =
             g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.isMusic;
