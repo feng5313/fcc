@@ -1971,6 +1971,13 @@ static void midiApplyVolumeGlobal(int volPct) {
     }
 }
 
+// 全局：跟踪当前活跃的 midiOut 句柄
+// 多个 VideoPlayer 实例可能同时存在（prefetch 槽），但 MIDI 合成器只有一个。
+// 新实例打开 midiOut 前，强制关闭旧实例的句柄，确保同一时刻只有一个 MIDI 播放。
+static std::mutex g_midiGlobalMutex;
+static HMIDIOUT g_activeMidiOut = nullptr;
+static VideoPlayer* g_activeMidiPlayer = nullptr;
+
 void VideoPlayer::midiApplyVolume(int volPct) {
     m_midiVolume = volPct;
     midiApplyVolumeGlobal(volPct);
@@ -1988,6 +1995,27 @@ bool VideoPlayer::midiOpenDevice(const std::string& path, double startTime, bool
     m_midiDuration = mf.duration;
     pluginLog("[MIDI] 解析成功: %zu 事件, 时长%.1fs\n", mf.events.size(), m_midiDuration);
 
+    // 全局锁：确保同一时刻只有一个 midiOut 句柄活跃
+    std::lock_guard<std::mutex> gk(g_midiGlobalMutex);
+    // 如果有其他实例正在播放 MIDI，强制关闭它
+    if (g_activeMidiOut && g_activeMidiPlayer != this) {
+        pluginLog("[MIDI] 强制关闭旧实例的 midiOut: handle=%p player=%p\n",
+                  g_activeMidiOut, g_activeMidiPlayer);
+        g_activeMidiPlayer->m_midiPlaying.store(false);
+        g_activeMidiPlayer->m_midiCv.notify_all();
+        // All Sound Off
+        for (int ch = 0; ch < 16; ch++)
+            midiOutShortMsg(g_activeMidiOut, (ch | 0xB000) | (120 << 8));
+        midiOutReset(g_activeMidiOut);
+        midiOutClose(g_activeMidiOut);
+        g_activeMidiPlayer->m_midiOutHandle = nullptr;
+        g_activeMidiPlayer->m_midiPlayEvents.clear();
+        g_activeMidiPlayer->m_midiPlaying.store(false);
+        g_activeMidiPlayer->m_midiStopped.store(true);
+        g_activeMidiOut = nullptr;
+        g_activeMidiPlayer = nullptr;
+    }
+
     // 打开 MIDI 输出设备
     HMIDIOUT hMidi = nullptr;
     MMRESULT mmr = midiOutOpen(&hMidi, MIDI_MAPPER, 0, 0, CALLBACK_NULL);
@@ -1999,6 +2027,8 @@ bool VideoPlayer::midiOpenDevice(const std::string& path, double startTime, bool
         }
     }
     m_midiOutHandle = hMidi;
+    g_activeMidiOut = hMidi;
+    g_activeMidiPlayer = this;
     pluginLog("[MIDI] midiOutOpen 成功: handle=%p\n", m_midiOutHandle);
 
     // 将事件复制到播放列表
@@ -2039,14 +2069,18 @@ void VideoPlayer::midiCloseDevice() {
     if (!m_midiOutHandle) return;
     pluginLog("[MIDI] midiCloseDevice\n");
 
+    std::unique_lock<std::mutex> gk(g_midiGlobalMutex);
     // 停止播放线程
     m_midiPlaying.store(false);
     m_midiPauseReq.store(false);
     m_midiCv.notify_all();
 
+    // 临时解锁让播放线程能响应停止信号
+    gk.unlock();
     // 等待播放线程确认停止（最多500ms）
     for (int i = 0; i < 50 && !m_midiStopped.load(); i++)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    gk.lock();
 
     // 此时播放线程已停止发送消息，安全关闭设备
     HMIDIOUT hMidi = (HMIDIOUT)m_midiOutHandle;
@@ -2057,6 +2091,10 @@ void VideoPlayer::midiCloseDevice() {
     midiOutReset(hMidi);
     midiOutClose(hMidi);
     m_midiOutHandle = nullptr;
+    if (g_activeMidiOut == hMidi) {
+        g_activeMidiOut = nullptr;
+        g_activeMidiPlayer = nullptr;
+    }
     m_midiPlayEvents.clear();
     m_midiPlayIdx = 0;
     m_midiPaused = false;
@@ -2077,11 +2115,13 @@ void VideoPlayer::midiPlayEventsFrom(double startTime) {
     m_midiSeekOffset = startTime;
     m_midiPaused = false;
     m_midiPauseReq.store(false);
+    m_midiEpoch.fetch_add(1, std::memory_order_release); // 中断旧播放循环
     m_midiPlaying.store(true);
     m_midiStopped.store(false);
     m_midiCv.notify_one();
-    pluginLog("[MIDI] playFrom: %.2fs idx=%zu/%zu\n",
-              startTime, m_midiPlayIdx, m_midiPlayEvents.size());
+    pluginLog("[MIDI] playFrom: %.2fs idx=%zu/%zu epoch=%u\n",
+              startTime, m_midiPlayIdx, m_midiPlayEvents.size(),
+              m_midiEpoch.load());
 }
 
 double VideoPlayer::midiQueryPos() const {
@@ -2104,6 +2144,7 @@ void VideoPlayer::midiThreadFunc() {
         }
 
         // 播放循环
+        uint32_t myEpoch = m_midiEpoch.load();
         auto playStart = std::chrono::high_resolution_clock::now();
         double seekOff = m_midiSeekOffset;
         size_t idx = m_midiPlayIdx;
@@ -2111,12 +2152,18 @@ void VideoPlayer::midiThreadFunc() {
 
         if (!hMidi) {
             m_midiPlaying.store(false);
+            m_midiStopped.store(true);
             continue;
         }
 
-        pluginLog("[MIDI] 播放开始: seekOff=%.2fs idx=%zu\n", seekOff, idx);
+        pluginLog("[MIDI] 播放开始: seekOff=%.2fs idx=%zu epoch=%u\n", seekOff, idx, myEpoch);
 
         while (m_midiThreadRun && m_midiPlaying.load() && idx < m_midiPlayEvents.size()) {
+            // 检查 epoch 变化（seek/切歌触发）
+            if (m_midiEpoch.load() != myEpoch) {
+                pluginLog("[MIDI] epoch变化，重启播放循环\n");
+                break; // 退出内循环，外循环重新读取参数
+            }
             // 检查暂停
             if (m_midiPauseReq.load()) {
                 m_midiPaused = true;

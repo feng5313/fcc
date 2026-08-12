@@ -195,6 +195,7 @@ public:
     std::atomic<bool> m_midiStopReq{false};
     std::atomic<bool> m_midiPauseReq{false};
     std::atomic<bool> m_midiStopped{true}; // 播放线程已确认停止
+    std::atomic<uint32_t> m_midiEpoch{0};  // 每次 playFrom/seek 递增，用于中断旧播放循环
 
     // MIDI 操作接口
     void midiThreadFunc();
