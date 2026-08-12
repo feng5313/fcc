@@ -998,7 +998,8 @@ bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bo
         if (midi::isMidiFile(path)) {
             s_activeHandle = h;
             std::unique_lock<std::mutex> lk(h->poolMu);
-            if (h->player->currentPath() == path) {
+            if (h->player->currentPath() == path && h->player->isReady()) {
+                // 同一首 MIDI 且设备仍活跃: 恢复位置/暂停态
                 applyResumePosition(h->player, startTime, false);
                 h->player->setPaused(startPaused);
                 if (!startPaused) h->player->setPaused(false);
@@ -1007,6 +1008,7 @@ bool vp_try_promote(VideoPluginHandle* h, const char* path, double startTime, bo
                 return true;
             }
             lk.unlock();
+            // 设备已关闭（被切到非MIDI时关闭）或切到不同的MIDI文件: 重新加载
             return vp_load_file(h, path, startTime, startPaused);
         }
         s_activeHandle = h;
@@ -1305,24 +1307,6 @@ void vp_set_aid(VideoPluginHandle* h, int id) {
 int vp_get_aid(VideoPluginHandle* h) {
     if (!h || !h->player) return 0;
     try { return h->player->getAid(); } catch(...) { return 0; }
-}
-
-// ---- Chapter list ----
-int vp_chapter_count(VideoPluginHandle* h) {
-    if (!h || !h->player) return 0;
-    try { return h->player->chapterCount(); } catch(...) { return 0; }
-}
-bool vp_chapter_info(VideoPluginHandle* h, int idx, char* title, int title_sz, double* startTime) {
-    if (!h || !h->player) return false;
-    try { return h->player->chapterInfo(idx, title, title_sz, startTime); }
-    catch(...) { return false; }
-}
-int vp_chapter_current(VideoPluginHandle* h) {
-    if (!h || !h->player) return -1;
-    try { return h->player->currentChapter(); } catch(...) { return -1; }
-}
-void vp_chapter_set(VideoPluginHandle* h, int idx) {
-    if (h && h->player) try { h->player->setChapter(idx); } catch(...) {}
 }
 
 int vp_audio_channels(VideoPluginHandle* h) {

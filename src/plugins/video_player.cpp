@@ -1965,19 +1965,16 @@ bool VideoPlayer::extractVideoThumb(const std::string& path, int maxDim,
 // 不依赖 MCI，不会阻塞，可处理任意大小的MIDI文件。
 // ============================================================================
 
-// MIDI 音量: 设置所有 MIDI 输出设备的主音量
+// MIDI 音量: 设置已打开的 MIDI 输出设备音量
 static void midiApplyVolumeGlobal(int volPct) {
     if (volPct < 0) volPct = 0;
     if (volPct > 100) volPct = 100;
     DWORD vol = (DWORD)(volPct * 655.35);
     DWORD vv = (vol << 16) | vol;
-    UINT n = midiOutGetNumDevs();
-    for (UINT i = 0; i < n; i++) {
-        HMIDIOUT h = nullptr;
-        if (midiOutOpen(&h, i, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR) {
-            midiOutSetVolume(h, vv);
-            midiOutClose(h);
-        }
+    // 仅对全局活跃句柄设置音量，不再遍历open/close所有设备
+    // （遍历方式会与已打开的 MIDI_MAPPER 句柄产生干扰）
+    if (g_activeMidiOut) {
+        midiOutSetVolume(g_activeMidiOut, vv);
     }
 }
 
@@ -2001,22 +1998,33 @@ bool VideoPlayer::midiOpenDevice(const std::string& path, double startTime, bool
     pluginLog("[MIDI] 解析成功: %zu 事件, 时长%.1fs\n", mf.events.size(), m_midiDuration);
 
     // 全局锁：确保同一时刻只有一个 midiOut 句柄活跃
-    std::lock_guard<std::mutex> gk(g_midiGlobalMutex);
+    std::unique_lock<std::mutex> gk(g_midiGlobalMutex);
     // 如果有其他实例正在播放 MIDI，强制关闭它
     if (g_activeMidiOut && g_activeMidiPlayer != this) {
         pluginLog("[MIDI] 强制关闭旧实例的 midiOut: handle=%p player=%p\n",
                   g_activeMidiOut, g_activeMidiPlayer);
-        g_activeMidiPlayer->m_midiPlaying.store(false);
-        g_activeMidiPlayer->m_midiCv.notify_all();
+        VideoPlayer* old = g_activeMidiPlayer;
+        HMIDIOUT oldHandle = g_activeMidiOut;
+        // 停止旧实例的播放线程
+        old->m_midiPlaying.store(false);
+        old->m_midiPauseReq.store(false);
+        old->m_midiCv.notify_all();
+        // 临时解锁让旧播放线程能响应停止信号
+        gk.unlock();
+        // 等待旧播放线程确认停止（最多500ms）
+        for (int i = 0; i < 50 && !old->m_midiStopped.load(); i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        gk.lock();
+        // 此时旧播放线程已停止发送消息，安全关闭设备
         // All Sound Off
         for (int ch = 0; ch < 16; ch++)
-            midiOutShortMsg(g_activeMidiOut, (ch | 0xB000) | (120 << 8));
-        midiOutReset(g_activeMidiOut);
-        midiOutClose(g_activeMidiOut);
-        g_activeMidiPlayer->m_midiOutHandle = nullptr;
-        g_activeMidiPlayer->m_midiPlayEvents.clear();
-        g_activeMidiPlayer->m_midiPlaying.store(false);
-        g_activeMidiPlayer->m_midiStopped.store(true);
+            midiOutShortMsg(oldHandle, ((0xB0 | ch)) | (120 << 8));
+        midiOutReset(oldHandle);
+        midiOutClose(oldHandle);
+        old->m_midiOutHandle = nullptr;
+        old->m_midiPlayEvents.clear();
+        old->m_midiPlaying.store(false);
+        old->m_midiStopped.store(true);
         g_activeMidiOut = nullptr;
         g_activeMidiPlayer = nullptr;
     }
@@ -2051,8 +2059,8 @@ bool VideoPlayer::midiOpenDevice(const std::string& path, double startTime, bool
     // 重置所有通道（关闭所有音符）
     if (hMidi) {
         for (int ch = 0; ch < 16; ch++) {
-            midiOutShortMsg(hMidi, (ch | 0xB000) | (123 << 8)); // All Notes Off
-            midiOutShortMsg(hMidi, (ch | 0xB000) | (121 << 8)); // Reset All Controllers
+            midiOutShortMsg(hMidi, (0xB0 | ch) | (123 << 8)); // All Notes Off
+            midiOutShortMsg(hMidi, (0xB0 | ch) | (121 << 8)); // Reset All Controllers
         }
     }
 
@@ -2091,7 +2099,7 @@ void VideoPlayer::midiCloseDevice() {
     HMIDIOUT hMidi = (HMIDIOUT)m_midiOutHandle;
     // All Sound Off (CC 120 = 立即静音所有振荡器)
     for (int ch = 0; ch < 16; ch++) {
-        midiOutShortMsg(hMidi, (ch | 0xB000) | (120 << 8));
+        midiOutShortMsg(hMidi, (0xB0 | ch) | (120 << 8));
     }
     midiOutReset(hMidi);
     midiOutClose(hMidi);
@@ -2108,7 +2116,12 @@ void VideoPlayer::midiCloseDevice() {
 }
 
 void VideoPlayer::midiPlayEventsFrom(double startTime) {
-    if (!m_midiOutHandle) return;
+    if (!m_midiOutHandle) {
+        pluginLog("[MIDI] playFrom 失败: handle为空!\n");
+        return;
+    }
+    // startTime < 0 (默认-1) 表示从头播放，归零
+    if (startTime < 0) startTime = 0;
     // 找到 startTime 之后的事件索引
     m_midiPlayIdx = 0;
     for (size_t i = 0; i < m_midiPlayEvents.size(); i++) {
@@ -2166,7 +2179,10 @@ void VideoPlayer::midiThreadFunc() {
         while (m_midiThreadRun && m_midiPlaying.load() && idx < m_midiPlayEvents.size()) {
             // 检查 epoch 变化（seek/切歌触发）
             if (m_midiEpoch.load() != myEpoch) {
-                pluginLog("[MIDI] epoch变化，重启播放循环\n");
+                pluginLog("[MIDI] epoch变化，发送All Sound Off后重启播放循环\n");
+                // 先停止所有正在响的音符，否则旧NoteOn的音会持续到新循环
+                for (int ch = 0; ch < 16; ch++)
+                    midiOutShortMsg(hMidi, (0xB0 | ch) | (120 << 8)); // CC120 All Sound Off
                 break; // 退出内循环，外循环重新读取参数
             }
             // 检查暂停
