@@ -107,6 +107,9 @@ struct Layer {
     std::vector<std::vector<CurvePt>> curveAnchors;
     // 每条曲线是否为矩形线框(与curveAnchors一一对应), mask生成时4角直线多边形
     std::vector<bool> curveIsRect;
+    // 每条曲线是否为反相线框(与curveAnchors一一对应): 反相=删除mask区域(挖孔)
+    // 同一图层内正相/反相曲线可嵌套: 正相OR取并集, 反相做差集挖孔
+    std::vector<bool> curveInverted;
 
     Layer() = default;
     Layer(const std::string& n, int width, int height);
@@ -241,6 +244,7 @@ struct EditorContext {
     struct { float tolerance=32.f; bool contiguous=true; float feather=0.f; float precision=2.0f; } magicWand;
     // 线框(Curve)工具参数
     struct { bool rectMode=false;      // 矩形线框开关: 开启则绘制矩形线框
+             bool invertMode=false;     // 反相开关: 开启或Shift按下时画出的线框带反相属性
              float precision=2.0f;     // 曲线精度: 同魔术棒精度, 值越小→控制点越多(细节丰富), 值越大→控制点越少(更平滑)
     } curve;
     float selectionFeather = 0.f;
@@ -367,5 +371,16 @@ void releaseEditorMesh();
 // 进入/退出时切换曲线数据到编辑器独立集
 void editorEnterCurveMode();
 void editorExitCurveMode();
+
+// GPU反色光标: 在ImGui渲染后调用, 在backbuffer上GPU反色绘制光标
+// 光标状态由handleCanvasInteraction设置, 此函数读取并绘制
+struct EditorCursorState {
+    bool active = false;       // 是否显示光标
+    float sx = 0, sy = 0;      // 屏幕坐标
+    float radius = 0;          // 屏幕像素半径
+    int shape = 0;             // 0=圆形 1=斜条 2=喷枪 3=粉笔
+};
+extern EditorCursorState g_cursorState;
+void drawEditorCursorGPU();
 
 } // namespace editor

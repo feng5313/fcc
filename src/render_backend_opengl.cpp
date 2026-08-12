@@ -458,6 +458,7 @@ public:
   void applyAdjustments(TexHandle, TexHandle, int, int, const AdjustParams&) override {}
   void applyBlurPass(TexHandle, TexHandle, int, int, float, int) override {}
   void copyTexture(TexHandle, TexHandle) override {}
+  void drawInvertCursor(float, float, float, int) override {}
 
 private:
   struct TexInfo {

@@ -586,7 +586,7 @@ int main(int argc, char **argv) {
     int nSoft = sbgpu::precompileShaders();
     int nRipple = dx11ripples::precompileShaders();
     double ms = (platformGetTime() - t0) * 1000.0;
-    const int expect = 5 + 6 + 4; // image(2)+overlay(3) + softbody(6) + ripples(4)
+    const int expect = 7 + 6 + 4; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4)
     int got = nRender + nSoft + nRipple;
     cliPrint("完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n",
              nRender, nSoft, nRipple, got, expect, ms);
@@ -3499,6 +3499,9 @@ editorSkipRender:
       // auto-test: 也需要渲染ImGui(编辑器面板需要ImGui帧)
       if (!autoTest || editor::isEditorActive())
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+      // GPU反色光标: 在ImGui渲染后, 直接在backbuffer上GPU反色绘制光标
+      if (editor::isEditorActive())
+        editor::drawEditorCursorGPU();
       double _tAfterImGui = platformGetTime();
       tImGui = _tAfterImGui - _tAfterPart;
       t3D = _tAfterImGui - t3DStart;

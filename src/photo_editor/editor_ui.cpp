@@ -48,6 +48,9 @@ namespace fs=std::filesystem;
 
 namespace editor {
 
+// GPU反色光标全局状态 (由handleCanvasInteraction设置, drawEditorCursorGPU读取)
+EditorCursorState g_cursorState;
+
 // 编辑器专用贝塞尔曲线集 (与物体区域曲线分离)
 // enterEditor时设置g_overlay.activeCurveOverride指向此向量
 // exitEditor时清除override
@@ -2247,6 +2250,8 @@ static void renderLeftPanel(){
         ImGui::SameLine(0,20); // 间隔20像素
         ImGui::Checkbox(_("矩形线框 ( Ctrl )"),&ctx.curve.rectMode);
         if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("开启后绘制矩形线框(4角直线边框)\n也可按住Ctrl键临时强制矩形线框"));
+        ImGui::Checkbox(_("反相（Shift）"),&ctx.curve.invertMode);
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("开启或按住Shift键时, 画出的线框带反相属性(橙色显示)\n反相线框从mask区域中挖孔\n图层内正相和反相线框可嵌套"));
         ImGui::Separator();
         ImGui::Text("%s",_("左键画线框"));
         sliderRow("##cprec",&ctx.curve.precision,0.1f,3.0f,_("曲线精度"));
@@ -2405,10 +2410,12 @@ static void renderRightPanel(){
                 editorCurves.clear();
                 for(auto&lyr:ctx.layers){
                     if(!lyr||!lyr->isCurveLayer||!lyr->visible)continue;
-                    for(const auto&curvePts:lyr->curveAnchors){
+                    for(size_t ci=0;ci<lyr->curveAnchors.size();ci++){
+                        const auto&curvePts=lyr->curveAnchors[ci];
                         if(curvePts.size()<3)continue;
                         BezierCurve bc;
                         for(const auto&pt:curvePts)bc.anchors.push_back({pt.x,pt.y});
+                        bc.inverted=(ci<lyr->curveInverted.size())?lyr->curveInverted[ci]:false;
                         editorCurves.push_back(std::move(bc));
                     }
                 }
@@ -3031,25 +3038,29 @@ static void handleCanvasInteraction(){
             s_curveMaskDirty=true;
         }
         // 曲线增加: overlay中新增了曲线 → 创建新curve图层(每条overlay曲线→一个新图层)
-        // Shift键: 创建反选线框(inverted=true)
+        // 反相: 反相开关开启 或 Shift按下时, 线框带反相属性
         else if(curCount>s_lastTotalCurves&&!g_overlay.isDrawing){
             int savedIdx=ctx.activeLayerIdx;
             bool shiftDown=ImGui::GetIO().KeyShift;
+            bool invertThis=ctx.curve.invertMode||shiftDown;
             for(int ci=s_lastTotalCurves;ci<curCount;ci++){
                 if(curves[ci].anchors.size()<3)continue;
                 Layer* nL=ctx.addLayer(std::string(_("线框"))+std::to_string(ci+1));
                 nL->isCurveLayer=true;
-                nL->inverted=shiftDown; // Shift=反选
                 nL->initEraseMask();
                 // 保存锚点到图层: 单条曲线
                 nL->curveAnchors.clear();
                 nL->curveIsRect.clear();
+                nL->curveInverted.clear();
                 std::vector<Layer::CurvePt> singleCurve;
                 for(const auto&a:curves[ci].anchors){
                     singleCurve.push_back({a.x,a.y});
                 }
                 nL->curveAnchors.push_back(std::move(singleCurve));
                 nL->curveIsRect.push_back(curves[ci].isRect); // 矩形线框标志
+                nL->curveInverted.push_back(invertThis); // 反相线框标志
+                // 同步inverted到曲线overlay (用于绘制颜色)
+                curves[ci].inverted=invertThis;
             }
             ctx.activeLayerIdx=savedIdx;
             // 曲线创建后: 自动合并只合并同类curve图层(无CPU像素合成开销)
@@ -3083,6 +3094,8 @@ static void handleCanvasInteraction(){
                         ctx.layers[ri]->curveAnchors.pop_back();
                         if(!ctx.layers[ri]->curveIsRect.empty())
                             ctx.layers[ri]->curveIsRect.pop_back();
+                        if(!ctx.layers[ri]->curveInverted.empty())
+                            ctx.layers[ri]->curveInverted.pop_back();
                         if(ctx.layers[ri]->visible)toRemove--;
                     }
                 }
@@ -3133,6 +3146,13 @@ static void handleCanvasInteraction(){
                         else cl->curveIsRect.push_back(overlayCurve.isRect);
                         s_curveMaskDirty=true;
                     }
+                    // 同步反相线框标志
+                    bool layerIsInverted=(ci<(int)cl->curveInverted.size())?cl->curveInverted[ci]:false;
+                    if(layerIsInverted!=overlayCurve.inverted){
+                        if(ci<(int)cl->curveInverted.size())cl->curveInverted[ci]=overlayCurve.inverted;
+                        else cl->curveInverted.push_back(overlayCurve.inverted);
+                        s_curveMaskDirty=true;
+                    }
                 }
             }
         }
@@ -3141,7 +3161,8 @@ static void handleCanvasInteraction(){
         if(s_curveMaskDirty&&!g_overlay.isDrawing){
             s_curveMaskDirty=false;
             
-            // 1. 从curve图层锚点重新生成mask (并集: 同一图层内所有曲线取OR)
+            // 1. 从curve图层锚点重新生成mask
+            // 正相曲线: 并集(OR取最大值); 反相曲线: 差集(从mask中减去)
             // 跳过文字mask图层(isTextMask): 其eraseMask由renderTextToMask直接写入, 不可覆盖
             for(auto*cl:curveLayers){
                 if(!cl->visible)continue;
@@ -3151,11 +3172,12 @@ static void handleCanvasInteraction(){
                 }
                 // 先清零mask
                 std::fill(cl->eraseMask.begin(),cl->eraseMask.end(),0);
-                // 对每条曲线生成mask并取并集
+                // 对每条曲线生成mask: 正相OR取并集, 反相做差集挖孔
                 for(size_t ci=0;ci<cl->curveAnchors.size();ci++){
                     const auto&curvePts=cl->curveAnchors[ci];
                     if(curvePts.size()<3)continue;
                     bool isRect=(ci<cl->curveIsRect.size())?cl->curveIsRect[ci]:false;
+                    bool isInverted=(ci<cl->curveInverted.size())?cl->curveInverted[ci]:false;
                     // 构建ImVec2锚点用于sampleClosedCurve (矩形线框→4角直线多边形)
                     std::vector<ImVec2> anchors;
                     anchors.reserve(curvePts.size());
@@ -3170,9 +3192,19 @@ static void handleCanvasInteraction(){
                     Selection tmp;
                     selectLasso(tmp,ctx.canvasW,ctx.canvasH,flat,ctx.selectionFeather);
                     if(tmp.hasSelection()){
-                        // 并集: 取最大值
-                        for(size_t si=0;si<(size_t)ctx.canvasW*ctx.canvasH;si++){
-                            cl->eraseMask[si]=(uint8_t)std::max(cl->eraseMask[si],tmp.mask[si]);
+                        if(!isInverted){
+                            // 正相: 并集(取最大值)
+                            for(size_t si=0;si<(size_t)ctx.canvasW*ctx.canvasH;si++){
+                                cl->eraseMask[si]=(uint8_t)std::max(cl->eraseMask[si],tmp.mask[si]);
+                            }
+                        } else {
+                            // 反相: 差集(mask减去反相曲线区域)
+                            // eraseMask = eraseMask * (255 - curveMask) / 255
+                            for(size_t si=0;si<(size_t)ctx.canvasW*ctx.canvasH;si++){
+                                int cur=cl->eraseMask[si];
+                                int sub=tmp.mask[si];
+                                cl->eraseMask[si]=(uint8_t)(cur*(255-sub)/255);
+                            }
                         }
                     }
                 }
@@ -3182,7 +3214,8 @@ static void handleCanvasInteraction(){
             }
 
             // 2. 重建编辑选区: 按图层顺序处理(下→上), 上层优先覆盖
-            // 反选(inverted)图层的mask取反(255-m), 覆盖下方选区
+            // 图层级inverted: mask取反(255-m), 覆盖下方选区
+            // (per-curve的反相已在eraseMask生成时处理, 此处只处理图层级inverted)
             ctx.selection.reset(ctx.canvasW,ctx.canvasH);
             bool anySel=false;
             // 从下到上遍历curve图层: 后处理的(上层)覆盖先处理的(下层)
@@ -3190,7 +3223,7 @@ static void handleCanvasInteraction(){
                 if(!cl->visible||!cl->hasEraseMask())continue;
                 for(int si=0;si<ctx.canvasW*ctx.canvasH;si++){
                     uint8_t m=cl->eraseMask[si];
-                    if(cl->inverted) m=255-m; // 反选: mask取反
+                    if(cl->inverted) m=255-m; // 图层级反选: mask取反
                     // 上层优先: 直接覆盖(非取max)
                     ctx.selection.mask[si]=m;
                     if(m>0)anySel=true;
@@ -3621,51 +3654,24 @@ static void handleCanvasInteraction(){
         bool er=ctx.currentTool==Tool::Eraser;
         float cursorR=(er?ctx.eraser.size:ctx.brush.size)*0.5f*g_viewer.scale;
         int shape=(int)(er?ctx.eraser.shape:ctx.brush.shape);
-        // 双描边: 黑底白线(或白底黑线), 在任何背景上都清晰可见 (Photoshop式光标)
-        ImU32 outerCol=IM_COL32(0,0,0,220);   // 深色外框
-        ImU32 innerCol=IM_COL32(255,255,255,220); // 浅色内框
-        float outerW=3.0f, innerW=1.0f;
-        // 光标轮廓与GPU brushShapeStrength一致
-        switch(shape){
-        case 0: // 圆形
-            dl->AddCircle({mx,my},cursorR,outerCol,32,outerW);
-            dl->AddCircle({mx,my},cursorR,innerCol,32,innerW);
-            break;
-        case 1: { // 斜条: 45度旋转矩形, 长轴=r, 短轴=r*0.35 (与CPU/GPU一致)
-            // CPU正变换: lx=-dx*c45+dy*s45, ly=dx*s45+dy*c45
-            // 逆变换: dx=-lx*c45+ly*s45, dy=lx*s45+ly*c45
-            float hw=cursorR, hh=cursorR*0.35f;
-            float c45=0.7071f, s45=0.7071f;
-            // 矩形4个角在(lx,ly)空间
-            float lxs[4]={hw,-hw,-hw,hw};
-            float lys[4]={hh,hh,-hh,-hh};
-            // 外框(深色)
-            dl->PathClear();
-            for(int i=0;i<4;i++){
-                float dx2=-lxs[i]*c45+lys[i]*s45;
-                float dy2=lxs[i]*s45+lys[i]*c45;
-                dl->PathLineTo({mx+dx2,my+dy2});
-            }
-            dl->PathStroke(outerCol,ImDrawFlags_Closed,outerW);
-            // 内框(浅色)
-            dl->PathClear();
-            for(int i=0;i<4;i++){
-                float dx2=-lxs[i]*c45+lys[i]*s45;
-                float dy2=lxs[i]*s45+lys[i]*c45;
-                dl->PathLineTo({mx+dx2,my+dy2});
-            }
-            dl->PathStroke(innerCol,ImDrawFlags_Closed,innerW);
-            break;}
-        case 2: // 喷枪: 圆形外框(散点半径=r)
-            dl->AddCircle({mx,my},cursorR,outerCol,32,outerW);
-            dl->AddCircle({mx,my},cursorR,innerCol,32,innerW);
-            break;
-        case 3: // 粉笔: 圆形外框(均匀散点半径=r)
-            dl->AddCircle({mx,my},cursorR,outerCol,32,outerW);
-            dl->AddCircle({mx,my},cursorR,innerCol,32,innerW);
-            break;
-        }
+        // 设置GPU反色光标状态 (由drawEditorCursorGPU在ImGui渲染后执行)
+        g_cursorState.active=true;
+        g_cursorState.sx=mx;
+        g_cursorState.sy=my;
+        g_cursorState.radius=cursorR;
+        g_cursorState.shape=shape;
+    } else {
+        g_cursorState.active=false;
     }
+}
+
+// GPU反色光标: 在ImGui RenderDrawData之后调用, 直接在backbuffer上反色绘制
+void drawEditorCursorGPU(){
+    if(!g_cursorState.active) return;
+    if(g_cursorState.radius < 1.0f) return;
+    if(!render::g_backend) return;
+    render::g_backend->drawInvertCursor(g_cursorState.sx, g_cursorState.sy,
+                                        g_cursorState.radius, g_cursorState.shape);
 }
 // ============================================================================
 // 内联面板: 调光调色/滤镜/画布/AI (嵌入工具面板，非独立窗口)

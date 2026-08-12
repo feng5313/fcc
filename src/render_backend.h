@@ -172,6 +172,13 @@ public:
   virtual void renderDynamicMesh(MeshHandle mesh, TexHandle tex,
                                  const Mat4 &mvp, float alpha = 1.0f) = 0;
 
+  // ---- GPU反色光标 (直接在backbuffer上反色绘制) ----
+  // 在屏幕坐标(sx,sy)处绘制反色光标环, radius=屏幕像素半径
+  // shape=0:圆形 1:斜条 2:喷枪 3:粉笔
+  // blendState: dst = src * (1-dst) → src=白色时 dst=1-dst (反色)
+  // shader内clip丢弃环以外的像素, 只反色轮廓带
+  virtual void drawInvertCursor(float sx, float sy, float radius, int shape) = 0;
+
   // ---- 帧缓冲输出 ----
   virtual void readPixels(uint8_t *buffer, int w, int h) = 0;
   virtual void getFramebufferSize(int &w, int &h) = 0;

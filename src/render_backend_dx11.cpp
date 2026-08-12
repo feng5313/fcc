@@ -454,6 +454,58 @@ static const char* kBlurPSSrc = R"(
     }
 )";
 
+// GPU反色光标 shader源码 (在namespace render内, 供DX11Backend和precompile使用)
+static const char* kCursorVSSrc = R"(
+    cbuffer CursorCB : register(b0) {
+        float4 cursorPos;   // xy=屏幕坐标, z=1/screenW, w=1/screenH
+        float4 cursorParam; // x=radius, y=shape, zw=pad
+    };
+    struct VS_IN { float2 pos : POSITION; };
+    struct VS_OUT { float4 pos : SV_POSITION; float2 local : TEXCOORD0; };
+    VS_OUT main(VS_IN i) {
+        VS_OUT o;
+        float2 screenPos = cursorPos.xy + i.pos * cursorParam.x;
+        o.pos.x = screenPos.x * cursorPos.z * 2.0 - 1.0;
+        o.pos.y = -(screenPos.y * cursorPos.w * 2.0 - 1.0);
+        o.pos.z = 0.0; o.pos.w = 1.0;
+        o.local = i.pos;
+        return o;
+    }
+)";
+
+static const char* kCursorPSSrc = R"(
+    cbuffer CursorCB : register(b0) {
+        float4 cursorPos;   // xy=屏幕坐标, z=1/screenW, w=1/screenH
+        float4 cursorParam; // x=radius, y=shape, zw=pad
+    };
+    struct PS_IN { float4 pos : SV_POSITION; float2 local : TEXCOORD0; };
+    float4 main(PS_IN i) : SV_Target {
+        float radius = cursorParam.x;
+        int shape = (int)cursorParam.y;
+        float2 p = i.local; // [-1,1]归一化, 实际像素距离 = local * radius
+        float ringWidth = 1.5;
+        float outerR = 1.0;
+        float innerR = max(outerR - ringWidth / radius, 0.0);
+        float mask = 0.0;
+        if (shape == 0 || shape == 2 || shape == 3) {
+            float dist = length(p);
+            if (dist > outerR) discard;
+            float t = (dist - innerR) / max(outerR - innerR, 0.001);
+            mask = 1.0 - smoothstep(0.0, 1.0, t);
+        } else if (shape == 1) {
+            float c45 = 0.7071, s45 = 0.7071;
+            float lx = -p.x * c45 + p.y * s45;
+            float ly = p.x * s45 + p.y * c45;
+            float hw = 1.0, hh = 0.35;
+            if (abs(lx) > hw || abs(ly) > hh) discard;
+            float edgePx = min(hw - abs(lx), hh - abs(ly)) * radius;
+            mask = 1.0 - smoothstep(0.0, ringWidth, edgePx);
+        }
+        if (mask < 0.01) discard;
+        return float4(1.0, 1.0, 1.0, 1.0);
+    }
+)";
+
 class DX11Backend : public Backend {
 public:
     bool init(void*, const BackendConfig& cfg) override {
@@ -1305,6 +1357,115 @@ public:
         ctx->RSSetViewports(1, &prevVP);
     }
 
+    void compileCursorShaders() {
+        if (m_cursorVS) return;
+        ID3DBlob* vsBlob = nullptr;
+        if (!dx11CompileShader(kCursorVSSrc, "main", "vs_5_0", &vsBlob) || !vsBlob) { dbgPrint("[DX11] cursor VS compile failed!\n"); return; }
+        g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_cursorVS);
+        ID3DBlob* psBlob = nullptr;
+        if (!dx11CompileShader(kCursorPSSrc, "main", "ps_5_0", &psBlob) || !psBlob) { dbgPrint("[DX11] cursor PS compile failed!\n"); vsBlob->Release(); return; }
+        g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_cursorPS);
+        psBlob->Release();
+
+        // InputLayout: float2 pos
+        D3D11_INPUT_ELEMENT_DESC lay[] = {
+            {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        };
+        g_dx11.device->CreateInputLayout(lay, 1, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_cursorIL);
+        vsBlob->Release();
+
+        // 4顶点triangle strip quad: [-1,-1]~[1,1]
+        float verts[] = { -1.f,-1.f,  1.f,-1.f,  -1.f,1.f,  1.f,1.f };
+        D3D11_BUFFER_DESC vbd = {};
+        vbd.Usage = D3D11_USAGE_IMMUTABLE; vbd.ByteWidth = sizeof(verts); vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA vsd = {}; vsd.pSysMem = verts;
+        g_dx11.device->CreateBuffer(&vbd, &vsd, &m_cursorVB);
+
+        // Constant buffer: 32 bytes (8 floats)
+        D3D11_BUFFER_DESC cbd = {};
+        cbd.Usage = D3D11_USAGE_DYNAMIC; cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE; cbd.ByteWidth = 32; // 16-aligned
+        g_dx11.device->CreateBuffer(&cbd, nullptr, &m_cursorCB);
+
+        // 反色blend: result = src.rgb * (1 - dst.rgb)
+        // SrcBlend=INV_DEST_COLOR: src*(1-dst), DestBlend=ZERO, BlendOp=ADD
+        // 当src=白色(1,1,1)时: result = 1*(1-dst) = 1-dst → 完美反色
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].BlendEnable = TRUE;
+        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_INV_DEST_COLOR;
+        bd.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        // Alpha通道不变
+        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        g_dx11.device->CreateBlendState(&bd, &m_cursorInvertBlend);
+    }
+
+    void drawInvertCursor(float sx, float sy, float radius, int shape) override {
+        if (radius < 1.0f) return;
+        if (!g_dx11.context || !g_dx11.rtv) return;
+        compileCursorShaders();
+        if (!m_cursorVS || !m_cursorPS || !m_cursorVB || !m_cursorIL || !m_cursorCB || !m_cursorInvertBlend) return;
+
+        auto* ctx = g_dx11.context;
+        int fbW = g_dx11.width, fbH = g_dx11.height;
+
+        // 更新constant buffer
+        struct CursorCBData {
+            float sx, sy, invW, invH;  // cursorPos
+            float radius, shape, pad1, pad2; // cursorParam
+        };
+        CursorCBData cbData = { sx, sy, 1.0f/fbW, 1.0f/fbH, radius, (float)shape, 0, 0 };
+        D3D11_MAPPED_SUBRESOURCE mp = {};
+        if (SUCCEEDED(ctx->Map(m_cursorCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+            memcpy(mp.pData, &cbData, sizeof(cbData));
+            ctx->Unmap(m_cursorCB, 0);
+        }
+
+        // 保存当前RT/viewport
+        ID3D11RenderTargetView* prevRTV = nullptr;
+        ID3D11DepthStencilView* prevDSV = nullptr;
+        ctx->OMGetRenderTargets(1, &prevRTV, &prevDSV);
+        UINT numVp = 1; D3D11_VIEWPORT prevVP;
+        ctx->RSGetViewports(&numVp, &prevVP);
+
+        // 使用当前绑定的RT (ImGui RenderDrawData已设置正确的RT: MSAA或backbuffer)
+        // 不强制设置g_dx11.rtv, 以兼容MSAA模式
+        D3D11_VIEWPORT vp = {};
+        vp.Width = (float)fbW; vp.Height = (float)fbH; vp.MaxDepth = 1.f;
+        ctx->RSSetViewports(1, &vp);
+
+        // 设置shader
+        ctx->VSSetShader(m_cursorVS, nullptr, 0);
+        ctx->PSSetShader(m_cursorPS, nullptr, 0);
+        ctx->VSSetConstantBuffers(0, 1, &m_cursorCB);
+        ctx->PSSetConstantBuffers(0, 1, &m_cursorCB);
+
+        // 设置顶点缓冲
+        UINT stride = 2 * sizeof(float), off = 0;
+        ctx->IASetInputLayout(m_cursorIL);
+        ctx->IASetVertexBuffers(0, 1, &m_cursorVB, &stride, &off);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+
+        // 关闭depth/cull
+        if (m_rasterizerState) ctx->RSSetState(m_rasterizerState);
+
+        // 反色blend
+        float blendFactor[4] = {0,0,0,0};
+        ctx->OMSetBlendState(m_cursorInvertBlend, blendFactor, 0xFFFFFFFF);
+
+        // 绘制4顶点quad
+        ctx->Draw(4, 0);
+
+        // 恢复
+        ctx->OMSetRenderTargets(1, &prevRTV, prevDSV);
+        if (prevRTV) prevRTV->Release();
+        if (prevDSV) prevDSV->Release();
+        ctx->RSSetViewports(1, &prevVP);
+    }
+
 private:
     struct MeshInfo { ID3D11Buffer* vb=nullptr; ID3D11Buffer* ib=nullptr; int indexCount=0,vertexCount=0; UINT stride=0; bool isDynamic=false; };
     BackendConfig m_cfg;
@@ -1353,6 +1514,14 @@ private:
     ID3D11Buffer* m_adjustCB = nullptr;
     ID3D11Buffer* m_blurCB = nullptr;
     ID3D11Buffer* m_fullscreenVB = nullptr;
+
+    // GPU反色光标
+    ID3D11VertexShader* m_cursorVS = nullptr;
+    ID3D11PixelShader* m_cursorPS = nullptr;
+    ID3D11Buffer* m_cursorCB = nullptr;
+    ID3D11Buffer* m_cursorVB = nullptr;  // 4顶点quad: [-1,-1] ~ [1,1]
+    ID3D11InputLayout* m_cursorIL = nullptr;
+    ID3D11BlendState* m_cursorInvertBlend = nullptr;  // dst = src*(1-dst) → 反色
     ID3D11InputLayout* m_adjustIL = nullptr;
     ID3D11BlendState* m_adjustBlend = nullptr;
     void compileAdjustShaders();
@@ -1835,6 +2004,8 @@ int dx11PrecompileRenderShaders() {
         {kOverlayVS, "vs_5_0"},
         {kOverlayVSFlip, "vs_5_0"},
         {kOverlayPS, "ps_5_0"},
+        {render::kCursorVSSrc, "vs_5_0"},
+        {render::kCursorPSSrc, "ps_5_0"},
     };
     for (const auto& it : items) {
         ID3DBlob* blob = nullptr;
