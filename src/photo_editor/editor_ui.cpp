@@ -2767,6 +2767,9 @@ static Tool s_dragTool=Tool::None;
 // 画布交互: 在图片显示区域处理鼠标
 // ============================================================================
 static void handleCanvasInteraction(){
+    // 每帧默认隐藏光标, 仅在鼠标位于图片区域内且工具为画笔/橡皮时才激活
+    // 放在最前面确保所有提前return路径都隐藏光标
+    g_cursorState.active=false;
     auto&ctx=editorCtx();auto&v=g_viewer;
     if(!v.dimsLoaded||ctx.canvasW<=0)return;
 

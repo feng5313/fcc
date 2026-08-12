@@ -177,10 +177,10 @@ static const char* kBrushPSSrc = R"(
             if (rnd > density) discard;
             alpha = 0.12;
         } else if (shape == 3) {
-            // 粉笔: per-dab种子discard + MAX blend
-            // density=hardness: h=0→0%保留(无笔迹), h=1→100%(实心)
-            // per-dab种子: 不同dab/笔画/图层的颗粒图案不同 → 合并时叠加
-            // MAX blend: 重叠dab取最大alpha, 不累积
+            // 粉笔: per-stroke种子discard + MAX blend
+            // density=hardness: h=0→0%保留, h=1→100%保留
+            // hash包含dabSeed: 不同笔画/图层的颗粒图案不同 → 合并时叠加效果
+            // 同一笔画内dabSeed相同(由CPU统一设置) → 重叠dab不互相填补 → 颗粒感保持
             if (pixelDist > r) discard;
             float base = smoothFade(pixelDist, innerR, r);
             float density = hardness;
@@ -1088,18 +1088,14 @@ public:
         std::vector<float> verts(totalVerts * 5);
         float r2 = radius * 2.f; // quad half-size = 2*radius (放大一倍, 供边缘平滑过渡)
         int vi = 0;
-        // per-dab种子: 全局frameSeed + dab索引, 保证同一paintDabs调用内每个dab的随机图案不同
-        // 这样重叠dab的颗粒互相填补, 产生连续笔迹而非离散圆点
-        // 粉笔(shape==3)例外: 所有dab用同一seed(frameSeed), 颗粒图案固定在空间中
-        // → 重叠dab不互相填补 → 保留颗粒感; 不同笔画frameSeed不同 → 合并叠加
+        // 种子策略:
+        // - 喷枪(shape==2): per-dab种子(frameSeed*1000+d), 重叠dab颗粒互补 → 连续笔迹
+        // - 粉笔(shape==3): per-stroke种子(frameSeed), 同一笔画所有dab共用 → 重叠不互补 → 颗粒感
+        //   不同笔画/图层的frameSeed递增 → 颗粒图案不同 → 合并时自然叠加
         for (int d = 0; d < dabCount; d++) {
             float dx = dabX[d], dy = dabY[d];
-            float dabSeed;
-            if (shape == 3) {
-                dabSeed = (float)s_frameSeed; // 粉笔: 固定seed, 颗粒不随dab位置变化
-            } else {
-                dabSeed = (float)(s_frameSeed * 1000 + (uint32_t)d);
-            }
+            float dabSeed = (shape == 3) ? (float)s_frameSeed
+                                         : (float)(s_frameSeed * 1000 + (uint32_t)d);
             verts[vi++] = dx - r2; verts[vi++] = dy - r2; verts[vi++] = -1; verts[vi++] = -1; verts[vi++] = dabSeed;
             verts[vi++] = dx + r2; verts[vi++] = dy - r2; verts[vi++] =  1; verts[vi++] = -1; verts[vi++] = dabSeed;
             verts[vi++] = dx - r2; verts[vi++] = dy + r2; verts[vi++] = -1; verts[vi++] =  1; verts[vi++] = dabSeed;
