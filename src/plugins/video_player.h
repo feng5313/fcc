@@ -16,8 +16,6 @@
 
 typedef struct mpv_handle mpv_handle;
 typedef struct mpv_render_context mpv_render_context;
-// MCI 设备ID类型 (与 Windows mmsystem.h 中 MCIERROR 一致的32位无符号)
-typedef unsigned long FCC_MCIDEVICEID;
 
 class VideoPlayer {
 public:
@@ -47,12 +45,12 @@ public:
     /// 清除实例层的路径状态（promote 校验失败时作废不可信的 path）。
     void clearPathState();
 
-    bool isReady() const { return m_isMidi ? m_midiDevId.load() != 0 : (m_mpvGl != nullptr); }
+    bool isReady() const { return m_isMidi ? (m_midiOutHandle != nullptr) : (m_mpvGl != nullptr); }
     bool hasVideo() const { return m_isMidi ? false : m_hasVideo; }
     bool hasAudio() const { return m_isMidi ? true : m_hasAudio; }
     bool fileChanged() const { return m_fileChanged; }
     bool firstFrameReady() const { return m_isMidi ? false : m_firstFrameReady; }
-    bool fileLoaded() const { return m_isMidi ? m_midiDevId.load() != 0 : m_fileLoaded; }
+    bool fileLoaded() const { return m_isMidi ? (m_midiOutHandle != nullptr) : m_fileLoaded; }
     const std::string& currentPath() const { return m_currentPath; }
     /// After promote-from-prefetch: force renderer to pick up new dims/frame.
     /// Does not drop SW frames that were published for the current path (秒切).
@@ -172,53 +170,43 @@ public:
     // IMMNotificationClient 回调入口（任意线程）
     void notifyAudioDeviceChanged();
 
-    // ---- MIDI 播放模式 (MCI Sequencer, 系统波表) ----
-    // 所有 MCI 操作通过 midiCommandThread 在工作线程串行执行
-    // 避免主线程阻塞（MCI open/close 可能阻塞数秒）
+    // ---- MIDI 播放模式 (midiOut API, 完全替代 MCI Sequencer) ----
+    // 使用 midiOutOpen + midiOutShortMsg 播放，不依赖 MCI，不阻塞
     bool m_isMidi = false;
     bool m_midiPaused = false;
     double m_midiPausePos = 0;
     bool m_midiLoop = false;
-    std::string m_midiTempPath;
-    bool m_midiHasTemp = false;
     double m_midiDuration = 0;         // MIDI 时长（秒）
 
-    // MIDI 工作线程（串行处理所有 MCI 命令）
-    struct MidiCmd {
-        enum Type { None, Open, Close, Play, Stop, Pause, Resume, Seek, QueryPos, QueryLen, SetSpeed } type = None;
-        std::string path;
-        double startTime = 0;
-        bool startPaused = false;
-        double seekTime = 0;
-        double speed = 0;
-    };
+    // midiOut 播放器状态
+    void* m_midiOutHandle = nullptr;   // HMIDIOUT (void* 避免头文件依赖)
+    std::vector<uint32_t> m_midiEvents; // 预编码的MIDI事件（时间戳+消息交替存储）
+    // 格式: [time_ms_lo, time_ms_hi, midi_msg_lo, midi_msg_hi, ...]
+    // 实际用 double timeSec + DWORD msg 对
+    struct PlayEvent { double timeSec; uint32_t msg; };
+    std::vector<PlayEvent> m_midiPlayEvents;
+    size_t m_midiPlayIdx = 0;          // 当前播放位置（事件索引）
+    double m_midiStartTime = 0;        // 播放开始的时间戳（用于计算position）
+    double m_midiSeekOffset = 0;       // seek偏移量
+    int m_midiVolume = 30;             // MIDI音量 (0-100, 映射到所有通道)
+
+    // MIDI 工作线程（播放线程）
     std::thread m_midiThread;
     std::mutex m_midiMutex;
     std::condition_variable m_midiCv;
-    MidiCmd m_midiPending;       // 待执行的命令
-    bool m_midiHasCmd = false;   // 有待执行命令
-    bool m_midiThreadRun = true; // 线程运行标志
-    // 工作线程写入的结果（主线程读取）
-    std::atomic<FCC_MCIDEVICEID> m_midiDevId{0};
+    bool m_midiThreadRun = true;
+    std::atomic<bool> m_midiPlaying{false};
     std::atomic<double> m_midiResultPos{0};
-    std::atomic<bool> m_midiOpenOk{false};
-    std::atomic<bool> m_midiCmdDone{true};
-    std::atomic<bool> m_midiPolling{false}; // 工作线程是否在播放期间周期轮询位置
+    std::atomic<bool> m_midiStopReq{false};
+    std::atomic<bool> m_midiPauseReq{false};
 
-    // MIDI 操作接口（主线程调用 → 投递到工作线程）
+    // MIDI 操作接口
     void midiThreadFunc();
-    void midiSendCmd(MidiCmd::Type type, const std::string& path = "",
-                     double startTime = 0, bool startPaused = false, double seekTime = 0,
-                     double speed = 0);
-    bool midiOpenSync(const std::string& path, double startTime, bool startPaused);
-    void midiCloseSync();
-    void midiPlayAsync(double startTime = 0);
-    void midiStopAsync();
-    void midiPauseAsync();
-    void midiResumeAsync();
+    bool midiOpenDevice(const std::string& path, double startTime, bool startPaused);
+    void midiCloseDevice();
+    void midiPlayEventsFrom(double startTime);
+    void midiApplyVolume(int volPct);
     double midiQueryPos() const;
-    double midiQueryLenSync();
-    std::string mciPreparePath(const std::string& utf8Path);
 
 private:
     bool m_hasVideo = false;

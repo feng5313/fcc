@@ -519,9 +519,8 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
     // 确保屏幕上显示的永远是「实例内部确实正在播放的那个文件」。
     to->pauseRenderThread();
     if (to->isMidiMode())
-        pluginLog("[视频] promote MIDI槽: path=%s devId=%u paused=%d\n",
-                  to->currentPath().c_str(), (unsigned)to->m_midiDevId.load(),
-                  (int)to->m_midiPaused);
+        pluginLog("[视频] promote MIDI槽: path=%s paused=%d\n",
+                  to->currentPath().c_str(), (int)to->m_midiPaused);
     if (!to->mpvFileMatchesCurrent()) {
         dbgPrint("[视频] promote 拒绝：槽内 mpv 文件与目标不一致，改走 cold load: %s\n",
                  to->currentPath().c_str());

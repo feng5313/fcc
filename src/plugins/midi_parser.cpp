@@ -142,6 +142,8 @@ MidiFile parseMidiFile(const std::string& path) {
         int velocity;
     };
     std::vector<RawEvent> rawEvents;
+    // 同时收集所有通道事件（用于 midiOut 播放）
+    std::vector<RawMidiEvent> playEvents;
 
     // 解析各轨道
     size_t pos = 8 + headerLen; // 第一个 MTrk 位置
@@ -215,6 +217,8 @@ MidiFile parseMidiFile(const std::string& path) {
                     uint8_t note = data[p];
                     uint8_t vel = data[p + 1];
                     p += 2;
+                    // 收集播放事件
+                    playEvents.push_back({timeSec, (DWORD)(status | (note << 8) | (vel << 16)), {}, true});
                     if (type == 0x80 || vel == 0) {
                         // Note Off（或velocity=0的NoteOn）
                         rawEvents.push_back({timeSec, 1, (int)channel, (int)note, 0});
@@ -223,10 +227,16 @@ MidiFile parseMidiFile(const std::string& path) {
                     }
                 } else if (type == 0xA0 || type == 0xB0 || type == 0xE0) {
                     // Poly Pressure / Control Change / Pitch Bend: 2数据字节
+                    if (p + 1 >= trkEnd) break;
+                    uint8_t d1 = data[p], d2 = data[p+1];
                     p += 2;
+                    playEvents.push_back({timeSec, (DWORD)(status | (d1 << 8) | (d2 << 16)), {}, true});
                 } else if (type == 0xC0 || type == 0xD0) {
                     // Program Change / Channel Pressure: 1数据字节
+                    if (p >= trkEnd) break;
+                    uint8_t d1 = data[p];
                     p += 1;
+                    playEvents.push_back({timeSec, (DWORD)(status | (d1 << 8)), {}, true});
                 } else {
                     break; // 未知事件
                 }
@@ -315,6 +325,13 @@ MidiFile parseMidiFile(const std::string& path) {
     for (const auto& n : result.notes)
         maxEnd = std::max(maxEnd, n.endTime);
     result.duration = maxEnd;
+
+    // 排序播放事件
+    std::sort(playEvents.begin(), playEvents.end(),
+              [](const RawMidiEvent& a, const RawMidiEvent& b) {
+                  return a.timeSec < b.timeSec;
+              });
+    result.events = std::move(playEvents);
 
     result.valid = true;
     return result;

@@ -940,110 +940,265 @@ bool renderMusicControlPanel() {
     ImGui::PopFont();
 
     // ── 音乐列表面出小窗 ──
+    // CUE 文件：直接解析 CUE 文本，显示曲目列表（TITLE + 起始时间）
+    // 其他文件：显示同目录音乐列表
     {
-     const auto& musicIdx = getMusicIndices();
-     int numMusic = (int)musicIdx.size();
-     if(numMusic > 0){
-          float popW = 280.0f;
-          float itemH = std::max(24.0f, btnS);
-          float popH = std::min(itemH * numMusic, itemH * 12.0f); // 最多12项可见
-          // 从列表按钮位置向上弹出，横向以列表按钮为中心
-          float popX = std::clamp(curX + pbS*0.5f - popW*0.5f, panelX + 8.0f, panelX + panelW - popW - 8.0f);
-          float popY = btnY - popH - 2;
-          if(popY < 0) popY = panelY + panelH + 2; // 不够空间时向下弹出
-
-         ImGui::SetNextWindowPos({popX, popY});
-         ImGui::SetNextWindowSize({popW, popH});
-         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{4,2});
-         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
-         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
-         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,4);
-         ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(15,15,20,235));
-         if(ImGui::BeginPopup("##mlistpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
-               ImGuiWindowFlags_NoMove)){
-             {ImRect pr=ImGui::GetCurrentWindow()->Rect();
-              s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
-             ImFont* pfont=ImGui::GetFont();
-             float pfs=ImGui::GetFontSize();
-             int curIdx = v.images.currentIndex();
-             for(int mi : musicIdx){
-                 const char* fpath = v.images.source(mi).c_str();
-                 const char* slash=strrchr(fpath,'/');
-                 const char* bslash=strrchr(fpath,'\\');
-                 if(bslash>slash) slash=bslash;
-                 if(slash) fpath=slash+1;
-                 char label[256];
-                 snprintf(label,sizeof(label),"%s",fpath);
-                 bool isCur = (mi == curIdx);
-                 bool isPlaying = isCur && !paused;
-                 ImVec2 ipos=ImGui::GetCursorScreenPos();
-                 ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
-                 ImGuiID iid=ImGui::GetID((std::string("ml")+std::to_string(mi)).c_str());
-                 ImGui::ItemSize({popW-8,itemH},0);
-                 if(ImGui::ItemAdd(ibb,iid)){
-                     bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
-                     ImDrawList* idl=ImGui::GetWindowDrawList();
-                     ImU32 ibg;
-                     if(isCur) ibg=IM_COL32(40,60,100,200);
-                     else if(iclicked) ibg=cAct(255);
-                     else if(ihov) ibg=cHov(255);
-                     else ibg=0;
-                     if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
-                     // 播放图标
-                     float iconX = ibb.Min.x + 6;
-                     float iconCY = ibb.Min.y + itemH * 0.5f;
-                     ImU32 iconCol = isCur ? IM_COL32(80,220,80,255) : IM_COL32(160,160,170,255);
-                     if(isPlaying){
-                         // 撪放中：两条竖线
-                         idl->AddRectFilled({iconX,iconCY-5},{iconX+3,iconCY+5},iconCol);
-                         idl->AddRectFilled({iconX+5,iconCY-5},{iconX+8,iconCY+5},iconCol);
-                     } else if(isCur){
-                         // 当前但暂停：三角形
-                         idl->AddTriangleFilled({iconX,iconCY-5},{iconX,iconCY+5},{iconX+7,iconCY},iconCol);
-                     } else {
-                         // 未播放：小圆点
-                         idl->AddCircleFilled({iconX+3,iconCY},2,IM_COL32(120,120,130,200));
-                     }
-                     // 文件名
-                     ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,label);
-                     float maxTxtW = popW - 30;
-                     char dispLabel[256];
-                     if(tsz.x <= maxTxtW){
-                         strncpy(dispLabel,label,sizeof(dispLabel)-1);
-                         dispLabel[sizeof(dispLabel)-1]=0;
-                     } else {
-                         float ellW=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,"...").x;
-                         float avail=maxTxtW-ellW;
-                         int len=(int)strlen(label);
-                         int cutBytes=0;
-                         for(int i=0;i<len;){
-                             unsigned char c=(unsigned char)label[i];
-                             int charLen=1;
-                             if(c>=0xF0) charLen=4;
-                             else if(c>=0xE0) charLen=3;
-                             else if(c>=0xC0) charLen=2;
-                             if(i+charLen>len) break;
-                             char tmp[256]; memcpy(tmp,label,i+charLen); tmp[i+charLen]=0;
-                             if(pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,tmp).x>avail) break;
-                             cutBytes=i+charLen;
-                             i+=charLen;
-                         }
-                         snprintf(dispLabel,sizeof(dispLabel),"%.*s...",cutBytes,label);
-                     }
-                     ImU32 txtCol = isCur ? IM_COL32(80,220,80,255) : IM_COL32(190,190,200,255);
-                     idl->AddText(pfont,pfs,{iconX+16,iconCY-tsz.y*0.5f},txtCol,dispLabel);
-                     if(iclicked){
-                         showImage(mi);
-                         ImGui::CloseCurrentPopup();
-                         setPanelResident(v);
-                     }
-                 }
-             }
-             ImGui::EndPopup();
+         // 检测当前是否为 CUE 文件
+         bool isCue = false;
+         {
+             const char* src = v.currentSource.c_str();
+             size_t sl = strlen(src);
+             if (sl >= 4 && (src[sl-4]=='.' && (src[sl-3]=='c'||src[sl-3]=='C') &&
+                 (src[sl-2]=='u'||src[sl-2]=='U') && (src[sl-1]=='e'||src[sl-1]=='E')))
+                 isCue = true;
          }
-         ImGui::PopStyleColor();
-         ImGui::PopStyleVar(4);
-     }
+
+         // ── 直接解析 CUE 文本文件，不依赖 mpv/libmpv ──
+         struct CueTrack { std::string title; double startTime; };
+         static std::vector<CueTrack> s_cueTracks;
+         static std::string s_cueParsedPath;
+         if (isCue && s_cueParsedPath != v.currentSource) {
+             s_cueParsedPath = v.currentSource;
+             s_cueTracks.clear();
+             std::ifstream f;
+#ifdef _WIN32
+             {
+                 int wlen = MultiByteToWideChar(CP_UTF8, 0, v.currentSource.c_str(), -1, nullptr, 0);
+                 std::wstring wp(wlen > 0 ? wlen - 1 : 0, 0);
+                 if (wlen > 1) MultiByteToWideChar(CP_UTF8, 0, v.currentSource.c_str(), -1, wp.data(), wlen);
+                 f.open(wp);
+             }
+#else
+             f.open(v.currentSource);
+#endif
+             if (f) {
+                 std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                 f.close();
+                 const char* p = content.c_str();
+                 if ((unsigned char)p[0]==0xEF && (unsigned char)p[1]==0xBB && (unsigned char)p[2]==0xBF) p += 3;
+                 CueTrack cur;
+                 bool inTrack = false;
+                 const char* line = p;
+                 while (*line) {
+                     const char* eol = line;
+                     while (*eol && *eol != '\n' && *eol != '\r') eol++;
+                     const char* s = line;
+                     while (s < eol && (*s==' '||*s=='\t')) s++;
+                     const char* e = eol;
+                     while (e > s && (e[-1]==' '||e[-1]=='\t'||e[-1]=='\r')) e--;
+                     if ((int)(e - s) >= 5 && (_strnicmp(s, "TRACK", 5) == 0)) {
+                         if (inTrack) s_cueTracks.push_back(cur);
+                         cur = CueTrack{};
+                         inTrack = true;
+                     } else if ((int)(e - s) >= 5 && (_strnicmp(s, "TITLE", 5) == 0) && inTrack) {
+                         const char* q1 = (const char*)memchr(s + 5, '"', e - s - 5);
+                         if (q1 && q1 < e) {
+                             const char* q2 = (const char*)memchr(q1 + 1, '"', e - q1 - 1);
+                             if (q2) cur.title.assign(q1 + 1, q2);
+                         }
+                     } else if ((int)(e - s) >= 5 && (_strnicmp(s, "INDEX", 5) == 0) && inTrack) {
+                         const char* sp = s + 5;
+                         while (sp < e && (*sp==' '||*sp=='\t')) sp++;
+                         while (sp < e && *sp >= '0' && *sp <= '9') sp++;
+                         while (sp < e && (*sp==' '||*sp=='\t')) sp++;
+                         int mm = 0, ss = 0, ff = 0;
+                         if (sp < e) {
+                             const char* c = sp;
+                             while (c < e && *c >= '0' && *c <= '9') { mm = mm * 10 + (*c - '0'); c++; }
+                             if (c < e && *c == ':') { c++; while (c < e && *c >= '0' && *c <= '9') { ss = ss * 10 + (*c - '0'); c++; } }
+                             if (c < e && *c == ':') { c++; while (c < e && *c >= '0' && *c <= '9') { ff = ff * 10 + (*c - '0'); c++; } }
+                             cur.startTime = mm * 60.0 + ss + ff / 75.0;
+                         }
+                     }
+                     line = eol;
+                     while (*line == '\n' || *line == '\r') line++;
+                 }
+                 if (inTrack) s_cueTracks.push_back(cur);
+             }
+         }
+
+         // 当前播放位置对应的曲目索引
+         int curTrack = -1;
+         if (isCue && !s_cueTracks.empty()) {
+             double pos = media::position();
+             for (int i = (int)s_cueTracks.size() - 1; i >= 0; i--) {
+                 if (pos >= s_cueTracks[i].startTime - 0.1) { curTrack = i; break; }
+             }
+         }
+
+         const auto& musicIdx = getMusicIndices();
+         bool useCueTracks = isCue && !s_cueTracks.empty();
+         int numItems = useCueTracks ? (int)s_cueTracks.size() : (int)musicIdx.size();
+         if(numItems > 0){
+           float popW = useCueTracks ? 340.0f : 280.0f;
+           float itemH = std::max(24.0f, btnS);
+           float popH = std::min(itemH * numItems, itemH * 12.0f);
+           float popX = std::clamp(curX + pbS*0.5f - popW*0.5f, panelX + 8.0f, panelX + panelW - popW - 8.0f);
+           float popY = btnY - popH - 2;
+           if(popY < 0) popY = panelY + panelH + 2;
+
+          ImGui::SetNextWindowPos({popX, popY});
+          ImGui::SetNextWindowSize({popW, popH});
+          ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{4,2});
+          ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
+          ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
+          ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,4);
+          ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(15,15,20,235));
+          if(ImGui::BeginPopup("##mlistpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
+                ImGuiWindowFlags_NoMove)){
+              {ImRect pr=ImGui::GetCurrentWindow()->Rect();
+               s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
+              ImFont* pfont=ImGui::GetFont();
+              float pfs=ImGui::GetFontSize();
+              int curIdx = v.images.currentIndex();
+              if (useCueTracks) {
+                  // ── CUE 曲目列表（直接解析自 CUE 文件）──
+                  for (int ti = 0; ti < (int)s_cueTracks.size(); ti++) {
+                      auto& track = s_cueTracks[ti];
+                      bool isCur = (ti == curTrack);
+                      bool isPlaying = isCur && !paused;
+                      char timeStr[16];
+                      int mm = (int)(track.startTime / 60);
+                      double ss = track.startTime - mm * 60;
+                      snprintf(timeStr, sizeof(timeStr), "%d:%02d", mm, (int)ss);
+                      char label[320];
+                      const char* tval = track.title.empty() ? _("未知曲目") : track.title.c_str();
+                      snprintf(label, sizeof(label), "%d. %s  (%s)", ti + 1, tval, timeStr);
+                      ImVec2 ipos=ImGui::GetCursorScreenPos();
+                      ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
+                      ImGuiID iid=ImGui::GetID((std::string("mcue")+std::to_string(ti)).c_str());
+                      ImGui::ItemSize({popW-8,itemH},0);
+                      if(ImGui::ItemAdd(ibb,iid)){
+                          bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
+                          ImDrawList* idl=ImGui::GetWindowDrawList();
+                          ImU32 ibg;
+                          if(isCur) ibg=IM_COL32(40,60,100,200);
+                          else if(iclicked) ibg=cAct(255);
+                          else if(ihov) ibg=cHov(255);
+                          else ibg=0;
+                          if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
+                          float iconX = ibb.Min.x + 6;
+                          float iconCY = ibb.Min.y + itemH * 0.5f;
+                          ImU32 iconCol = isCur ? IM_COL32(80,220,80,255) : IM_COL32(160,160,170,255);
+                          if(isPlaying){
+                              idl->AddRectFilled({iconX,iconCY-5},{iconX+3,iconCY+5},iconCol);
+                              idl->AddRectFilled({iconX+5,iconCY-5},{iconX+8,iconCY+5},iconCol);
+                          } else if(isCur){
+                              idl->AddTriangleFilled({iconX,iconCY-5},{iconX,iconCY+5},{iconX+7,iconCY},iconCol);
+                          } else {
+                              idl->AddCircleFilled({iconX+3,iconCY},2,IM_COL32(120,120,130,200));
+                          }
+                          ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,label);
+                          float maxTxtW = popW - 30;
+                          char dispLabel[320];
+                          if(tsz.x <= maxTxtW){
+                              strncpy(dispLabel,label,sizeof(dispLabel)-1);
+                              dispLabel[sizeof(dispLabel)-1]=0;
+                          } else {
+                              float ellW=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,"...").x;
+                              float avail=maxTxtW-ellW;
+                              int len=(int)strlen(label);
+                              int cutBytes=0;
+                              for(int i=0;i<len;){
+                                  unsigned char c=(unsigned char)label[i];
+                                  int charLen=1;
+                                  if(c>=0xF0) charLen=4;
+                                  else if(c>=0xE0) charLen=3;
+                                  else if(c>=0xC0) charLen=2;
+                                  if(i+charLen>len) break;
+                                  char tmp[320]; memcpy(tmp,label,i+charLen); tmp[i+charLen]=0;
+                                  if(pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,tmp).x>avail) break;
+                                  cutBytes=i+charLen;
+                                  i+=charLen;
+                              }
+                              snprintf(dispLabel,sizeof(dispLabel),"%.*s...",cutBytes,label);
+                          }
+                          ImU32 txtCol = isCur ? IM_COL32(80,220,80,255) : IM_COL32(190,190,200,255);
+                          idl->AddText(pfont,pfs,{iconX+16,iconCY-tsz.y*0.5f},txtCol,dispLabel);
+                          if(iclicked){
+                              media::seek(track.startTime);
+                              v.needsUpdate=true;
+                              ImGui::CloseCurrentPopup();
+                              setPanelResident(v);
+                          }
+                      }
+                  }
+              } else {
+                  // ── 普通音乐列表（同目录） ──
+                  for(int mi : musicIdx){
+                      const char* fpath = v.images.source(mi).c_str();
+                      const char* slash=strrchr(fpath,'/');
+                      const char* bslash=strrchr(fpath,'\\');
+                      if(bslash>slash) slash=bslash;
+                      if(slash) fpath=slash+1;
+                      char label[256];
+                      snprintf(label,sizeof(label),"%s",fpath);
+                      bool isCur = (mi == curIdx);
+                      bool isPlaying = isCur && !paused;
+                      ImVec2 ipos=ImGui::GetCursorScreenPos();
+                      ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
+                      ImGuiID iid=ImGui::GetID((std::string("ml")+std::to_string(mi)).c_str());
+                      ImGui::ItemSize({popW-8,itemH},0);
+                      if(ImGui::ItemAdd(ibb,iid)){
+                          bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
+                          ImDrawList* idl=ImGui::GetWindowDrawList();
+                          ImU32 ibg;
+                          if(isCur) ibg=IM_COL32(40,60,100,200);
+                          else if(iclicked) ibg=cAct(255);
+                          else if(ihov) ibg=cHov(255);
+                          else ibg=0;
+                          if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
+                          float iconX = ibb.Min.x + 6;
+                          float iconCY = ibb.Min.y + itemH * 0.5f;
+                          ImU32 iconCol = isCur ? IM_COL32(80,220,80,255) : IM_COL32(160,160,170,255);
+                          if(isPlaying){
+                              idl->AddRectFilled({iconX,iconCY-5},{iconX+3,iconCY+5},iconCol);
+                              idl->AddRectFilled({iconX+5,iconCY-5},{iconX+8,iconCY+5},iconCol);
+                          } else if(isCur){
+                              idl->AddTriangleFilled({iconX,iconCY-5},{iconX,iconCY+5},{iconX+7,iconCY},iconCol);
+                          } else {
+                              idl->AddCircleFilled({iconX+3,iconCY},2,IM_COL32(120,120,130,200));
+                          }
+                          ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,label);
+                          float maxTxtW = popW - 30;
+                          char dispLabel[256];
+                          if(tsz.x <= maxTxtW){
+                              strncpy(dispLabel,label,sizeof(dispLabel)-1);
+                              dispLabel[sizeof(dispLabel)-1]=0;
+                          } else {
+                              float ellW=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,"...").x;
+                              float avail=maxTxtW-ellW;
+                              int len=(int)strlen(label);
+                              int cutBytes=0;
+                              for(int i=0;i<len;){
+                                  unsigned char c=(unsigned char)label[i];
+                                  int charLen=1;
+                                  if(c>=0xF0) charLen=4;
+                                  else if(c>=0xE0) charLen=3;
+                                  else if(c>=0xC0) charLen=2;
+                                  if(i+charLen>len) break;
+                                  char tmp[256]; memcpy(tmp,label,i+charLen); tmp[i+charLen]=0;
+                                  if(pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,tmp).x>avail) break;
+                                  cutBytes=i+charLen;
+                                  i+=charLen;
+                              }
+                              snprintf(dispLabel,sizeof(dispLabel),"%.*s...",cutBytes,label);
+                          }
+                          ImU32 txtCol = isCur ? IM_COL32(80,220,80,255) : IM_COL32(190,190,200,255);
+                          idl->AddText(pfont,pfs,{iconX+16,iconCY-tsz.y*0.5f},txtCol,dispLabel);
+                          if(iclicked){
+                              showImage(mi);
+                              ImGui::CloseCurrentPopup();
+                              setPanelResident(v);
+                          }
+                      }
+                  }
+              }
+              ImGui::EndPopup();
+          }
+          ImGui::PopStyleColor();
+          ImGui::PopStyleVar(4);
+      }
     }
 
     // ── 歌词菜单弹出小窗（下载 + 保存 + 源选择，"无歌词"源即关闭显示） ──

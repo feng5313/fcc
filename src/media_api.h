@@ -453,4 +453,43 @@ inline bool musicCoverSaveEmbedded(const std::string& musicPath) {
     return mpv->music_cover_save_embedded(musicPath.c_str());
 }
 
+// ---- Chapter list (CUE sheet tracks, etc.) ----
+struct ChapterInfo {
+    std::string title;
+    double startTime = 0;
+};
+inline int chapterCount() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->chapter_count) return 0;
+    return mpv->chapter_count((VideoPluginHandle*)vh);
+}
+inline int currentChapter() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->chapter_current) return -1;
+    return mpv->chapter_current((VideoPluginHandle*)vh);
+}
+inline std::vector<ChapterInfo> getChapters() {
+    std::vector<ChapterInfo> result;
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->chapter_info) return result;
+    int n = mpv->chapter_count ? mpv->chapter_count((VideoPluginHandle*)vh) : 0;
+    result.reserve(n);
+    for (int i = 0; i < n; i++) {
+        char title[256] = {0};
+        double start = 0;
+        mpv->chapter_info((VideoPluginHandle*)vh, i, title, sizeof(title), &start);
+        result.push_back({title, start});
+    }
+    return result;
+}
+inline void setChapter(int idx) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->chapter_set) return;
+    mpv->chapter_set((VideoPluginHandle*)vh, idx);
+}
+
 } // namespace media
