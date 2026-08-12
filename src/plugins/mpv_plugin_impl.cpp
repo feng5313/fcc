@@ -1352,6 +1352,17 @@ int vp_music_cover_build(VideoPluginHandle* h, const char* musicPath) {
         if (s_coverBrowser.lastPath() == musicPath && s_coverBrowser.count() > 0)
             return s_coverBrowser.count();
 
+        // 首次构建（s_coverBrowser 为空）：同步执行，确保封面与控制面板同时显示。
+        // 后续构建（切歌，已有旧封面数据）：异步执行，避免主线程卡顿。
+        if (s_coverBrowser.count() == 0) {
+            uint64_t t0 = nowMs();
+            int cnt = s_coverBrowser.build(musicPath);
+            uint64_t t1 = nowMs();
+            pluginLog("[封面] 首次同步构建完成: %d 项, 耗时 %llu ms\n",
+                      cnt, (unsigned long long)(t1 - t0));
+            return cnt;
+        }
+
         // 提交异步构建请求（非阻塞：只设置路径并唤醒工作线程）
         {
             std::lock_guard<std::mutex> lk(s_coverBuild.reqMtx);
@@ -1360,7 +1371,7 @@ int vp_music_cover_build(VideoPluginHandle* h, const char* musicPath) {
         }
         s_coverBuild.cv.notify_one();
 
-        // 如果工作线程还没创建（首次调用），启动它
+        // 如果工作线程还没创建，启动它
         if (!s_coverBuild.thread.joinable()) {
             s_coverBuild.thread = std::thread(coverBuildWorker);
         }
