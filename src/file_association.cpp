@@ -36,7 +36,7 @@
 static const char* kImageExts[] = {
     "jpg", "jpeg", "png", "gif", "webp", "bmp", "tga",
     "tif", "tiff", "ico", "svg", "pcx",
-    "cur", "ani", "xcur"
+    "cur", "ani", "xcur", "ora"
 };
 static constexpr int kNumImageExts = sizeof(kImageExts) / sizeof(kImageExts[0]);
 
@@ -837,7 +837,7 @@ static bool cleanupLegacyIccProgIds() {
     // 合并所有扩展名列表
     const char* const allExts[] = {
         "jpg", "jpeg", "png", "gif", "webp", "bmp", "tga",
-        "tif", "tiff", "ico", "svg", "pcx",
+        "tif", "tiff", "ico", "svg", "pcx", "ora",
         "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm",
         "m4v", "mpg", "mpeg", "ts", "m2ts", "3gp", "vob", "ogv", "mts",
         "mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "opus",
@@ -904,7 +904,7 @@ static bool refreshAssociationDisplayNames(const std::wstring& exePath) {
 
     const char* const allExts[] = {
         "jpg", "jpeg", "png", "gif", "webp", "bmp", "tga",
-        "tif", "tiff", "ico", "svg", "pcx",
+        "tif", "tiff", "ico", "svg", "pcx", "ora",
         "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm",
         "m4v", "mpg", "mpeg", "ts", "m2ts", "3gp", "vob", "ogv", "mts",
         "mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "opus",
