@@ -2206,40 +2206,78 @@ static void renderLeftPanel(){
             auto selIndices=ctx.getSelectedIndices();
             if(!selIndices.empty()){
                 Layer* al=ctx.activeLayer();
-                // 保护: 确保scaleX==scaleY (维持宽高比)
-                if(std::abs(al->scaleX-al->scaleY)>0.001f){
-                    al->scaleY=al->scaleX;
+                bool isCurve = al && al->isCurveLayer;
+                // curve图层使用独立的累积缩放/旋转状态
+                static float s_curveScalePct = 100.f;
+                static float s_curveRotDeg = 0.f;
+                static int s_curveTrackLayer = -1;
+                // 切换图层时重置累积状态
+                if(ctx.activeLayerIdx != s_curveTrackLayer){
+                    s_curveScalePct = 100.f;
+                    s_curveRotDeg = 0.f;
+                    s_curveTrackLayer = ctx.activeLayerIdx;
                 }
-                // 缩放滑动条
-                float scalePct=al->scaleX*100.f;
-                float prev=scalePct;
-                ImGui::PushID("##lsscale");
+
                 float btnW=ImGui::GetFrameHeight()*0.7f;
-                float lblW=ImGui::CalcTextSize(_("缩放图层")).x+ImGui::GetStyle().ItemSpacing.x+8.f;
-                float step=(200.f-1.f)*0.001f;
-                if(ImGui::Button("<",{btnW,0})){scalePct=std::clamp(scalePct-step,1.f,200.f);}
+                float lblW;
+                // 缩放滑动条
+                float scalePct, prev;
+                if(isCurve){
+                    scalePct = s_curveScalePct;
+                } else {
+                    if(std::abs(al->scaleX-al->scaleY)>0.001f) al->scaleY=al->scaleX;
+                    scalePct = al->scaleX*100.f;
+                }
+                prev = scalePct;
+                ImGui::PushID("##lsscale");
+                lblW=ImGui::CalcTextSize(_("缩放图层")).x+ImGui::GetStyle().ItemSpacing.x+8.f;
+                float stepVal=(200.f-1.f)*0.001f;
+                if(ImGui::Button("<",{btnW,0})){scalePct=std::clamp(scalePct-stepVal,1.f,200.f);}
                 ImGui::SameLine(0,2);
                 ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-lblW-btnW-2);
                 ImGui::SliderFloat("##lssl",&scalePct,1.f,200.f,"%.1f%%");
                 ImGui::SameLine(0,2);
-                if(ImGui::Button(">",{btnW,0})){scalePct=std::clamp(scalePct+step,1.f,200.f);}
+                if(ImGui::Button(">",{btnW,0})){scalePct=std::clamp(scalePct+stepVal,1.f,200.f);}
                 ImGui::SameLine();
                 ImGui::Text("%s",_("缩放图层"));
                 ImGui::PopID();
                 if(std::abs(scalePct-prev)>0.01f){
                     float factor=scalePct/prev;
+                    if(isCurve) s_curveScalePct = scalePct;
+                    bool anyCurve=false;
                     for(int idx:selIndices){
                         if(idx<0||idx>=(int)ctx.layers.size())continue;
                         Layer* sl=ctx.layers[idx].get();
-                        sl->scaleX*=factor;sl->scaleY*=factor;
-                        sl->scaleX=std::max(sl->scaleX,0.01f);
-                        sl->scaleY=std::max(sl->scaleY,0.01f);
+                        if(sl->isCurveLayer){
+                            anyCurve=true;
+                            for(auto&curvePts:sl->curveAnchors){
+                                for(auto&pt:curvePts){
+                                    pt.x = 0.5f + (pt.x - 0.5f) * factor;
+                                    pt.y = 0.5f + (pt.y - 0.5f) * factor;
+                                }
+                            }
+                        } else {
+                            // 普通图层: 以画布中心为中心缩放
+                            // 1. 缩放offset(相对于画布中心)
+                            sl->offsetX*=factor;
+                            sl->offsetY*=factor;
+                            // 2. 缩放图层尺寸
+                            sl->scaleX*=factor;sl->scaleY*=factor;
+                            sl->scaleX=std::max(sl->scaleX,0.01f);
+                            sl->scaleY=std::max(sl->scaleY,0.01f);
+                        }
                     }
+                    if(anyCurve) syncOverlayFromCurveLayers();
                     ctx.markDirty();
                 }
-                // 旋转滑动条 (-180~180, 步进1)
-                float rotDeg=al->rotation;
-                float prevRot=rotDeg;
+                // 旋转滑动条
+                float rotDeg, prevRot;
+                if(isCurve){
+                    rotDeg = s_curveRotDeg;
+                } else {
+                    rotDeg = al->rotation;
+                }
+                prevRot = rotDeg;
                 ImGui::PushID("##lsrot");
                 lblW=ImGui::CalcTextSize(_("旋转图层")).x+ImGui::GetStyle().ItemSpacing.x+8.f;
                 if(ImGui::Button("<",{btnW,0})){rotDeg=std::clamp(rotDeg-1.f,-180.f,180.f);}
@@ -2252,55 +2290,98 @@ static void renderLeftPanel(){
                 ImGui::Text("%s",_("旋转图层"));
                 ImGui::PopID();
                 if(std::abs(rotDeg-prevRot)>0.01f){
-                    for(int idx:selIndices){
-                        if(idx<0||idx>=(int)ctx.layers.size())continue;
-                        ctx.layers[idx]->rotation=rotDeg;
-                    }
-                    ctx.markDirty();
-                }
-                // 水平/垂直翻转 (对选中图层像素翻转)
-                float flipW=(ImGui::GetContentRegionAvail().x-4)*0.5f;
-                if(ImGui::Button(_("水平翻转"),ImVec2(flipW,0))){
+                    if(isCurve) s_curveRotDeg = rotDeg;
+                    float deltaRad=(rotDeg-prevRot)*3.14159265358979f/180.f;
+                    float cosA=cosf(deltaRad), sinA=sinf(deltaRad);
+                    // 归一化坐标旋转需考虑宽高比, 否则非正方形画布会变形
+                    float aspect=(float)ctx.canvasW/(float)ctx.canvasH;
+                    bool anyCurve=false;
                     for(int idx:selIndices){
                         if(idx<0||idx>=(int)ctx.layers.size())continue;
                         Layer* sl=ctx.layers[idx].get();
-                        if(sl->isCurveLayer)continue;
-                        for(int y=0;y<sl->h;y++){
-                            uint8_t*r=sl->rowPtr(y);
-                            for(int x=0;x<sl->w/2;x++)
-                                for(int c2=0;c2<4;c2++)std::swap(r[x*4+c2],r[(sl->w-1-x)*4+c2]);
-                        }
-                        if(sl->hasEraseMask()){
-                            for(int y=0;y<sl->h;y++){
-                                uint8_t*r=sl->eraseMask.data()+(size_t)y*sl->w;
-                                for(int x=0;x<sl->w/2;x++)std::swap(r[x],r[sl->w-1-x]);
+                        if(sl->isCurveLayer){
+                            anyCurve=true;
+                            for(auto&curvePts:sl->curveAnchors){
+                                for(auto&pt:curvePts){
+                                    // 归一化→等比坐标(补偿宽高比)→旋转→归一化
+                                    float dx=(pt.x-0.5f)*aspect;
+                                    float dy=pt.y-0.5f;
+                                    pt.x = 0.5f + (dx*cosA - dy*sinA)/aspect;
+                                    pt.y = 0.5f + dx*sinA + dy*cosA;
+                                }
                             }
-                            sl->maskTexDirty=true;sl->invalidateMaskDirtyRect();
+                        } else {
+                            // 普通图层: 以画布中心为中心旋转
+                            // 1. 旋转offset位置(绕画布中心)
+                            float dx=sl->offsetX, dy=sl->offsetY;
+                            sl->offsetX=dx*cosA - dy*sinA;
+                            sl->offsetY=dx*sinA + dy*cosA;
+                            // 2. 累加旋转角度(相对旋转, 不覆盖各图层原有角度)
+                            sl->rotation += (rotDeg - prevRot);
                         }
-                        sl->texDirty=true;
                     }
+                    if(anyCurve) syncOverlayFromCurveLayers();
+                    ctx.markDirty();
+                }
+                // 水平/垂直翻转
+                float flipW=(ImGui::GetContentRegionAvail().x-4)*0.5f;
+                if(ImGui::Button(_("水平翻转"),ImVec2(flipW,0))){
+                    bool anyCurve=false;
+                    for(int idx:selIndices){
+                        if(idx<0||idx>=(int)ctx.layers.size())continue;
+                        Layer* sl=ctx.layers[idx].get();
+                        if(sl->isCurveLayer){
+                            anyCurve=true;
+                            for(auto&curvePts:sl->curveAnchors){
+                                for(auto&pt:curvePts){pt.x=1.f-pt.x;}
+                            }
+                        } else {
+                            for(int y=0;y<sl->h;y++){
+                                uint8_t*r=sl->rowPtr(y);
+                                for(int x=0;x<sl->w/2;x++)
+                                    for(int c2=0;c2<4;c2++)std::swap(r[x*4+c2],r[(sl->w-1-x)*4+c2]);
+                            }
+                            if(sl->hasEraseMask()){
+                                for(int y=0;y<sl->h;y++){
+                                    uint8_t*r=sl->eraseMask.data()+(size_t)y*sl->w;
+                                    for(int x=0;x<sl->w/2;x++)std::swap(r[x],r[sl->w-1-x]);
+                                }
+                                sl->maskTexDirty=true;sl->invalidateMaskDirtyRect();
+                            }
+                            sl->texDirty=true;
+                        }
+                    }
+                    if(anyCurve) syncOverlayFromCurveLayers();
                     ctx.markDirty();pushHistorySnapshot();
                 }
                 ImGui::SameLine();
                 if(ImGui::Button(_("垂直翻转"),ImVec2(flipW,0))){
+                    bool anyCurve=false;
                     for(int idx:selIndices){
                         if(idx<0||idx>=(int)ctx.layers.size())continue;
                         Layer* sl=ctx.layers[idx].get();
-                        if(sl->isCurveLayer)continue;
-                        for(int y=0;y<sl->h/2;y++){
-                            uint8_t*r1=sl->rowPtr(y),*r2=sl->rowPtr(sl->h-1-y);
-                            std::swap_ranges(r1,r1+sl->w*4,r2);
-                        }
-                        if(sl->hasEraseMask()){
-                            for(int y=0;y<sl->h/2;y++){
-                                uint8_t*r1=sl->eraseMask.data()+(size_t)y*sl->w;
-                                uint8_t*r2=sl->eraseMask.data()+(size_t)(sl->h-1-y)*sl->w;
-                                std::swap_ranges(r1,r1+sl->w,r2);
+                        if(sl->isCurveLayer){
+                            anyCurve=true;
+                            for(auto&curvePts:sl->curveAnchors){
+                                for(auto&pt:curvePts){pt.y=1.f-pt.y;}
                             }
-                            sl->maskTexDirty=true;sl->invalidateMaskDirtyRect();
+                        } else {
+                            for(int y=0;y<sl->h/2;y++){
+                                uint8_t*r1=sl->rowPtr(y),*r2=sl->rowPtr(sl->h-1-y);
+                                std::swap_ranges(r1,r1+sl->w*4,r2);
+                            }
+                            if(sl->hasEraseMask()){
+                                for(int y=0;y<sl->h/2;y++){
+                                    uint8_t*r1=sl->eraseMask.data()+(size_t)y*sl->w;
+                                    uint8_t*r2=sl->eraseMask.data()+(size_t)(sl->h-1-y)*sl->w;
+                                    std::swap_ranges(r1,r1+sl->w,r2);
+                                }
+                                sl->maskTexDirty=true;sl->invalidateMaskDirtyRect();
+                            }
+                            sl->texDirty=true;
                         }
-                        sl->texDirty=true;
                     }
+                    if(anyCurve) syncOverlayFromCurveLayers();
                     ctx.markDirty();pushHistorySnapshot();
                 }
             }
@@ -2914,9 +2995,11 @@ static void handleCanvasInteraction(){
                 float mouseCXL, mouseCYL;
                 screenToCanvas(mx, my, mouseCXL, mouseCYL);
                 float ccx=ctx.canvasW*0.5f, ccy=ctx.canvasH*0.5f;
+                bool anyCurve=false;
                 for(int idx:selIndices){
                     Layer* sl=ctx.layers[idx].get();
                     if(sl->isCurveLayer){
+                        anyCurve=true;
                         float refSize=(float)std::max(ctx.canvasW,ctx.canvasH);
                         if(refSize<1.f)refSize=1.f;
                         float stepScale=(float)stepPx/refSize;
@@ -2928,7 +3011,6 @@ static void handleCanvasInteraction(){
                                 pt.y = myN + (pt.y - myN) * factor;
                             }
                         }
-                        s_curveMaskDirty=true;
                     } else {
                         float refSize=(float)std::max(sl->w,sl->h);
                         if(refSize<1.f)refSize=1.f;
@@ -2942,6 +3024,7 @@ static void handleCanvasInteraction(){
                         sl->scaleY = std::max(sl->scaleY, 0.01f);
                     }
                 }
+                if(anyCurve) syncOverlayFromCurveLayers();
                 ctx.markDirty();
             }
         } else {
@@ -3082,7 +3165,6 @@ static void handleCanvasInteraction(){
         // 曲线增加: overlay中新增了曲线 → 创建新curve图层(每条overlay曲线→一个新图层)
         // 反相: 反相开关开启 或 Shift按下时, 线框带反相属性
         else if(curCount>s_lastTotalCurves&&!g_overlay.isDrawing){
-            int savedIdx=ctx.activeLayerIdx;
             bool shiftDown=ImGui::GetIO().KeyShift;
             for(int ci=s_lastTotalCurves;ci<curCount;ci++){
                 if(curves[ci].anchors.size()<3)continue;
@@ -3105,7 +3187,9 @@ static void handleCanvasInteraction(){
                 // 同步inverted到曲线overlay (用于绘制颜色)
                 curves[ci].inverted=invertThis;
             }
-            ctx.activeLayerIdx=savedIdx;
+            // 新建线框图层自动选中最新创建的一个, 清除多选状态
+            ctx.multiSelectIndices.clear();
+            // addLayer已设置activeLayerIdx为最后插入的图层
             // 曲线创建后: 自动合并只合并同类curve图层(无CPU像素合成开销)
             pushHistorySnapshot();
             s_autoMergeDirty=true;
@@ -3631,23 +3715,42 @@ static void handleCanvasInteraction(){
                 float dx=cx-s_paint.lx,dy=cy-s_paint.ly;s_paint.lx=cx;s_paint.ly=cy;
                 // 移动所有选中图层: curve图层移动锚点(归一化坐标), 普通图层移动offset
                 auto selIndices=ctx.getSelectedIndices();
+                bool anyCurve=false;
                 for(int idx:selIndices){
                     if(idx<0||idx>=(int)ctx.layers.size())continue;
                     Layer* sl=ctx.layers[idx].get();
                     if(sl->isCurveLayer){
+                        anyCurve=true;
                         float dxN=dx/ctx.canvasW, dyN=dy/ctx.canvasH;
                         for(auto&curvePts:sl->curveAnchors){
                             for(auto&pt:curvePts){pt.x+=dxN;pt.y+=dyN;}
                         }
-                        s_curveMaskDirty=true;
                     } else {
                         sl->offsetX+=dx;sl->offsetY+=dy;
                     }
                 }
-                // 如果没有多选但active层有效, 也需处理 (getSelectedIndices保证单选时返回active)
+                if(anyCurve){
+                    // 拖拽时直接更新overlay锚点, 不重建mask(性能: mask重建是O(W*H))
+                    // 释放鼠标时由s_curveMaskDirty的per-frame逻辑重建
+                    auto&curves=g_overlay.currentCurves();
+                    int ci=0;
+                    for(auto&lyr:ctx.layers){
+                        if(!lyr||!lyr->isCurveLayer||!lyr->visible)continue;
+                        for(auto&layerCurve:lyr->curveAnchors){
+                            if(ci<(int)curves.size()&&layerCurve.size()==curves[ci].anchors.size()){
+                                for(size_t ai=0;ai<layerCurve.size();ai++){
+                                    curves[ci].anchors[ai].x=layerCurve[ai].x;
+                                    curves[ci].anchors[ai].y=layerCurve[ai].y;
+                                }
+                            }
+                            ci++;
+                        }
+                    }
+                    s_curveMaskDirty=false; // 拖拽中不重建mask
+                }
                 ctx.markDirty();
-            }
-        }
+            } // close else
+        } // close if(lDown)
         break;
     case Tool::Hand:
         // 左键拖动 = 平移视图 (操作 g_viewer 的 offset)
@@ -3699,6 +3802,7 @@ static void handleCanvasInteraction(){
     }
     if(lRel&&s_paint.painting&&(s_dragTool==Tool::Move||s_dragTool==Tool::None)){
         s_paint.painting=false;
+        s_curveMaskDirty=true; // 拖拽释放时重建curve mask
         pushHistorySnapshot(); // 移动操作记录历史,但不自动合并
     }
     if(lRel&&s_paint.painting&&s_dragTool==Tool::Hand){s_paint.painting=false;s_paint.gpuActive=false;s_paint.gpuLayer=nullptr;}
