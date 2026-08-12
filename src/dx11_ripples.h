@@ -57,6 +57,11 @@ void injectDelayedDrops(int count, float radiusPx, float strength,
                         float windDirU, float windDirV, float maxDelaySec,
                         fxcurvemask::Slot maskSlot = fxcurvemask::Slot::Ripple);
 
+/// 软重置: 临时强制 damp 衰减以快速消散高度场（用于切歌等场景）
+/// \param durationSec  持续时间（秒），超时后自动恢复
+/// \param decayVfxD    衰减速度（vfxD 空间: 0=不衰减, 0.6=标准0.995, 1.5=最大0.92）
+void requestSoftReset(float durationSec, float decayVfxD);
+
 void shutdown();
 
 } // namespace dx11ripples

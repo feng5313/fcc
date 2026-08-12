@@ -541,13 +541,14 @@ static bool cb_ui_begin(const char* title, float x, float y, float w, float h, i
         it->second = true;
         // Translate display part before ##, keep ##ID part for window identity
         std::string titleStr(title);
-        std::string translated = _(title);
-        // If title has ##, translate only the part before ##
+        std::string translated = title;
         size_t pos = titleStr.find("##");
         if (pos != std::string::npos) {
-            std::string displayPart(title, 0, pos);
-            std::string idPart(title, pos);
+            std::string displayPart(title, pos); // (s, count): 前 pos 字节
+            std::string idPart(title + pos);     // 从 ## 开始到结尾
             translated = std::string(_(displayPart.c_str())) + idPart;
+        } else {
+            translated = _(title);
         }
         bool ret = ImGui::Begin(translated.c_str(), &it->second, decodeWinFlags(flags));
         if (!it->second) {
@@ -564,7 +565,7 @@ static bool cb_ui_begin(const char* title, float x, float y, float w, float h, i
         size_t pos = titleStr.find("##");
         if (pos != std::string::npos) {
             std::string displayPart(title, 0, pos);
-            std::string idPart(title, pos);
+            std::string idPart(title + pos);
             translated = std::string(_(displayPart.c_str())) + idPart;
         }
         return ImGui::Begin(translated.c_str(), nullptr, decodeWinFlags(flags));

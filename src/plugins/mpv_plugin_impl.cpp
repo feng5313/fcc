@@ -44,8 +44,61 @@
 // ============================================================================
 // 全局封面浏览器（单例：同一时间只有一个活跃的音乐播放器）
 // ============================================================================
+
+static uint64_t nowMs() {
+#ifdef _WIN32
+    return GetTickCount64();
+#else
+    using namespace std::chrono;
+    return (uint64_t)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+#endif
+}
+
 static MusicCover s_coverBrowser;
+static std::mutex s_coverMutex;  // 保护 s_coverBrowser 的 swap 操作
 static MusicLyrics s_lyrics;
+
+// 异步封面构建：避免在主线程同步解码36张图片导致2秒卡顿
+// 持久化工作线程模型：vp_music_cover_build 只设路径并唤醒线程，绝不阻塞主线程
+struct CoverBuildState {
+    std::thread thread;
+    std::mutex reqMtx;                    // 保护 pendingPath / hasWork / shutdown
+    std::condition_variable cv;
+    std::string pendingPath;
+    bool hasWork = false;
+    bool shutdown = false;
+    std::atomic<bool> resultReady{false}; // 工作线程已构建完，结果待主线程swap
+    MusicCover builtResult;               // 工作线程构建结果
+};
+static CoverBuildState s_coverBuild;
+
+// 封面构建工作线程主循环
+static void coverBuildWorker() {
+    pluginLog("[封面] 异步构建线程启动\n");
+    while (true) {
+        std::string path;
+        {
+            std::unique_lock<std::mutex> lk(s_coverBuild.reqMtx);
+            s_coverBuild.cv.wait(lk, [] {
+                return s_coverBuild.hasWork || s_coverBuild.shutdown;
+            });
+            if (s_coverBuild.shutdown) break;
+            path = s_coverBuild.pendingPath;
+            s_coverBuild.hasWork = false;
+        }
+        uint64_t t0 = nowMs();
+        MusicCover local;
+        int cnt = local.build(path);
+        uint64_t t1 = nowMs();
+        pluginLog("[封面] 异步构建完成: %d 项, 耗时 %llu ms\n", cnt, (unsigned long long)(t1 - t0));
+        {
+            std::lock_guard<std::mutex> lk(s_coverMutex);
+            std::swap(s_coverBuild.builtResult, local);
+        }
+        s_coverBuild.resultReady.store(true);
+    }
+    pluginLog("[封面] 异步构建线程退出\n");
+}
 static VideoPluginHandle* s_activeHandle = nullptr;
 static bool s_coverOverrideActive = false;
 static bool s_coverForceNone = false;
@@ -66,15 +119,6 @@ static bool s_userSelectedCover = false;
 
 static size_t systemAvailPhys() {
     return systemAvailPhysBytes();
-}
-
-static uint64_t nowMs() {
-#ifdef _WIN32
-    return GetTickCount64();
-#else
-    using namespace std::chrono;
-    return (uint64_t)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-#endif
 }
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
@@ -1265,9 +1309,40 @@ void vp_audio_channel_mode(VideoPluginHandle* h, char* buf, int buf_sz) {
 }
 
 // ---- Music cover browsing ----
+
+// 检查并应用异步构建结果（在主线程的 std_plugin_update 中调用）
+static void pollCoverBuildResult() {
+    if (s_coverBuild.resultReady.load()) {
+        s_coverBuild.resultReady.store(false);
+        std::lock_guard<std::mutex> lk(s_coverMutex);
+        std::swap(s_coverBrowser, s_coverBuild.builtResult);
+        s_coverBuild.builtResult.reset();
+        pluginLog("[封面] 异步构建结果已应用: %zu 项\n", s_coverBrowser.count());
+    }
+}
+
 int vp_music_cover_build(VideoPluginHandle* h, const char* musicPath) {
     if (!musicPath) return 0;
-    try { return s_coverBrowser.build(musicPath); }
+    try {
+        // 如果路径相同且已有结果，直接返回（避免重复构建）
+        if (s_coverBrowser.lastPath() == musicPath && s_coverBrowser.count() > 0)
+            return s_coverBrowser.count();
+
+        // 提交异步构建请求（非阻塞：只设置路径并唤醒工作线程）
+        {
+            std::lock_guard<std::mutex> lk(s_coverBuild.reqMtx);
+            s_coverBuild.pendingPath = musicPath;
+            s_coverBuild.hasWork = true;
+        }
+        s_coverBuild.cv.notify_one();
+
+        // 如果工作线程还没创建（首次调用），启动它
+        if (!s_coverBuild.thread.joinable()) {
+            s_coverBuild.thread = std::thread(coverBuildWorker);
+        }
+
+        return s_coverBrowser.count();  // 返回当前数（构建中先用旧数据）
+    }
     catch(...) { return 0; }
 }
 int vp_music_cover_navigate(VideoPluginHandle* h, int direction) {
@@ -2233,11 +2308,24 @@ static bool std_plugin_init(const FccHostApi* host) {
     return true;
 }
 static void std_plugin_shutdown() {
+    // 通知封面构建线程关闭
+    {
+        std::lock_guard<std::mutex> lk(s_coverBuild.reqMtx);
+        s_coverBuild.shutdown = true;
+    }
+    s_coverBuild.cv.notify_all();
+    if (s_coverBuild.thread.joinable())
+        s_coverBuild.thread.join();
+
     airwave::g_airwave.shutdown();
     s_hostApi = nullptr;
 }
 static void std_plugin_update(double curTime) {
     if (!s_hostApi) return;
+
+    // 检查异步封面构建是否完成，完成则swap到s_coverBrowser
+    pollCoverBuildResult();
+
     static int s_lastSentIdx = -2;
     static std::string s_lastMusicPath;
     static uint32_t s_lastBuildGen = 0;
@@ -2454,7 +2542,7 @@ static void std_plugin_update(double curTime) {
                 // 文件变化时重新解码
                 if (musicPath != s_lastAirwavePath) {
                     s_lastAirwavePath = musicPath;
-                    airwave::g_airwave.loadMusic(musicPath);
+                    airwave::g_airwave.requestLoadMusic(musicPath);
                 }
 
                 // 每帧更新声浪 (获取播放位置)

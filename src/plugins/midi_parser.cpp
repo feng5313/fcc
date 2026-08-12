@@ -328,11 +328,14 @@ bool isMidiFile(const std::string& path) {
         lower.push_back((char)tolower((unsigned char)c));
 
     // 支持 .mid .midi .rmi .kar（kar是带歌词的MIDI）
-    return lower.size() >= 4 &&
-           (lower.substr(lower.size() - 4) == ".mid" ||
-            lower.substr(lower.size() - 4) == ".midi" ||
-            lower.substr(lower.size() - 4) == ".rmi" ||
-            lower.substr(lower.size() - 4) == ".kar");
+    auto endsWith = [](const std::string& s, const char* suffix) {
+        size_t sl = strlen(suffix);
+        return s.size() >= sl && s.compare(s.size() - sl, sl, suffix) == 0;
+    };
+    return (endsWith(lower, ".mid") ||
+            endsWith(lower, ".midi") ||
+            endsWith(lower, ".rmi") ||
+            endsWith(lower, ".kar"));
 }
 
 } // namespace midi

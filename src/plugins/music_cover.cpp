@@ -73,18 +73,18 @@ static std::vector<uint8_t> readFileAll(const std::string& path) {
 #include <wincodec.h>
 #include <objbase.h>
 
-// COM 初始化辅助（线程安全，仅首次调用时初始化）
+// COM 初始化辅助（每个线程需要独立的 COM 初始化）
 static bool ensureCOM() {
-    static bool s_comInitialized = []() {
+    thread_local bool s_comInitialized = []() {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         return (hr == S_OK || hr == S_FALSE);
     }();
     return s_comInitialized;
 }
 
-// WIC 工厂单例：避免每次解码都创建 COM factory
+// WIC 工厂：每个线程独立的 COM factory（WIC 对象不能跨线程使用）
 static IWICImagingFactory* getWICFactory() {
-    static IWICImagingFactory* s_factory = []() -> IWICImagingFactory* {
+    thread_local IWICImagingFactory* s_factory = []() -> IWICImagingFactory* {
         if (!ensureCOM()) return nullptr;
         IWICImagingFactory* factory = nullptr;
         HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,

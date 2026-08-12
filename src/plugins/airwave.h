@@ -79,6 +79,10 @@ public:
     // 加载音乐文件 (启动后台解码线程)
     void loadMusic(const std::string& path);
 
+    // 异步加载音乐 (在独立线程中执行 loadMusic，不阻塞主线程)
+    // 多次调用时自动去重: 仅最后一次请求生效
+    void requestLoadMusic(const std::string& path);
+
     // 加载 MIDI 文件 (直接解析音符事件，无需PCM解码)
     // file: 已解析的 MIDI 数据（可复制或移动）
     void loadMidi(midi::MidiFile file);
@@ -214,6 +218,11 @@ private:
     // 解码线程
     std::thread m_decodeThread;
     std::atomic<bool> m_decodeCancel{false};
+
+    // 异步加载线程 (封装 loadMusic 的阻塞调用，避免主线程卡顿)
+    std::thread m_loadThread;
+    std::mutex m_loadMutex;
+    std::string m_pendingLoadPath;  // 待加载路径 (空=无待处理请求)
 
     // 分析结果
     AnalysisResult m_analysis;

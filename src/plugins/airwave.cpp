@@ -444,6 +444,37 @@ void AirWaveSystem::loadMusic(const std::string& path) {
 }
 
 // ============================================================================
+// 异步加载: 在独立线程中执行 loadMusic，避免阻塞主线程
+// 核心原理: loadMusic 内部的 m_decodeThread.join() 和 parseMidiFile() 可能
+// 阻塞数秒（等待旧 PCM 解码完成 / 大 MIDI 文件解析），必须移出主线程
+// ============================================================================
+void AirWaveSystem::requestLoadMusic(const std::string& path) {
+    {
+        std::lock_guard<std::mutex> lock(m_loadMutex);
+        m_pendingLoadPath = path;
+    }
+    // 如果加载线程已在运行，它会在下一次循环检查 m_pendingLoadPath
+    if (m_loadThread.joinable()) return;
+
+    m_loadThread = std::thread([this]() {
+#ifdef _WIN32
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+        while (true) {
+            std::string loadPath;
+            {
+                std::lock_guard<std::mutex> lock(m_loadMutex);
+                loadPath = m_pendingLoadPath;
+                m_pendingLoadPath.clear();
+            }
+            if (loadPath.empty()) break;
+            pluginLog("[声浪] 异步加载: %s\n", loadPath.c_str());
+            loadMusic(loadPath);
+        }
+    });
+}
+
+// ============================================================================
 // MIDI 模式 — 直接解析音符事件，无需PCM解码
 // ============================================================================
 void AirWaveSystem::loadMidi(midi::MidiFile file) {
@@ -1275,6 +1306,13 @@ void AirWaveSystem::update(double playbackPos, float dt) {
 }
 
 void AirWaveSystem::shutdown() {
+    // 先清除待加载请求, 再join加载线程
+    {
+        std::lock_guard<std::mutex> lock(m_loadMutex);
+        m_pendingLoadPath.clear();
+    }
+    if (m_loadThread.joinable()) m_loadThread.join();
+
     m_decodeCancel.store(true);
     if (m_decodeThread.joinable()) m_decodeThread.join();
     m_decodeCancel.store(false);

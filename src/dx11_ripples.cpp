@@ -415,6 +415,12 @@ static constexpr float kClickStrength = 0.14f;
 float s_perspective = 0.0f;
 float s_waveSpeed = 1.0f;
 
+// ── 软重置状态 ──
+// 切歌等场景: 临时强制 damp 衰减以快速消散水波高度场
+bool s_softResetActive = false;
+double s_softResetDeadline = 0.0;   // 平台时间戳: 超过则停止
+float s_softResetDamp = 0.92f;      // 软重置期间使用的 damp 值
+
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
     if (!dx11CompileShader(src, "main", "ps_5_0", &blob) || !blob) return false;
@@ -951,6 +957,15 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     double frameDt = now - s_simLastTime;
     s_simLastTime = now;
     if (frameDt < 0.0) frameDt = 0.0;
+
+    // 软重置: 在持续期内用强制 damp 值覆盖（快速消散水波高度场）
+    if (s_softResetActive) {
+        if (now >= s_softResetDeadline) {
+            s_softResetActive = false;
+        } else {
+            damp = s_softResetDamp;
+        }
+    }
     if (frameDt > 0.25) frameDt = 0.25;
 
     float smU = mu, smV = mv;
@@ -1148,6 +1163,31 @@ void injectDelayedDrops(int count, float radiusPx, float strength,
     }
 }
 
+void requestSoftReset(float durationSec, float decayVfxD) {
+    if (durationSec <= 0.0f) return;
+    // vfxD → damp 映射（与 main_dx11.cpp frame() 中一致）
+    float x = decayVfxD;
+    if (x < 0.0f) x = 0.0f;
+    if (x > 1.5f) x = 1.5f;
+    float damp;
+    if (x <= 0.60f) {
+        float t = x / 0.60f;
+        damp = 1.0f + (0.995f - 1.0f) * t;
+    } else {
+        float t = (x - 0.60f) / (1.5f - 0.60f);
+        damp = 0.995f + (0.92f - 0.995f) * t;
+    }
+    if (damp < 0.90f) damp = 0.90f;
+    if (damp > 1.0f) damp = 1.0f;
+
+    double now = platformGetTime();
+    s_softResetActive = true;
+    s_softResetDeadline = now + (double)durationSec;
+    s_softResetDamp = damp;
+    dbgPrint("[ripples] softReset: duration=%.3fs decayVfxD=%.2f damp=%.4f deadline=%.3f\n",
+             durationSec, decayVfxD, damp, s_softResetDeadline);
+}
+
 void shutdown() {
     destroyHeight();
     destroyScene();
@@ -1163,6 +1203,7 @@ void shutdown() {
     s_simLastTime = 0.0;
     s_subStepFrac = 0.0f;
     s_dropDiagLeft = 30;
+    s_softResetActive = false;
 }
 
 } // namespace dx11ripples
