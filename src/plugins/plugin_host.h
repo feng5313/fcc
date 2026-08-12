@@ -231,6 +231,11 @@ public:
     // 1 when idle; 6..32 while bass-burst window active
     float bassBurstEmitMult() const;
 
+    // ---- SoundField impacts (airwave soundfield mode → ripples/particles/softbody) ----
+    void addSoundFieldImpact(float x, float y, float force);
+    // Consume all pending impacts (thread-safe, called from main thread)
+    std::vector<std::tuple<float, float, float>> consumeSoundFieldImpacts();
+
     // ---- v4: Physics plugin hooks ----
     bool hasCustomPhysics() const;
     bool customPhysicsStep(double curTime, float dt);
@@ -418,6 +423,10 @@ private:
     // Bass-burst drive from airwave (for particle emit boost / ripple impacts)
     float m_bassBurstIntensity = 0;
     float m_bassBurstRemain = 0;
+
+    // SoundField impacts from airwave (for ripples/particles/softbody)
+    std::vector<std::tuple<float, float, float>> m_soundFieldImpacts;
+    std::mutex m_soundFieldMutex;
 
     std::string m_lastError;
 

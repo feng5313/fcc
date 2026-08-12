@@ -58,6 +58,22 @@ enum class EventType {
     BassBurst = 3,  // 重低音爆发
 };
 
+// ---- 声场事件 (SoundField mode) ----
+// 每个声音触发事件产生一个声场冲击
+struct SoundFieldEvent {
+    float x = 0.0f;        // 左右定位: -1(全左) ~ +1(全右)
+    float y = 0.0f;        // 上下定位: -1(低频/底部) ~ +1(高频/顶部)
+    float force = 0.0f;    // 力度: 0~1 (归一化能量变化)
+    int   bandIdx = 0;     // 触发频段索引 (0~31, 供调试)
+};
+
+// 声场冲击队列 (airwave插件 → host → ripples/particles/softbody)
+struct SoundFieldImpact {
+    float x = 0.0f;        // 同 SoundFieldEvent.x
+    float y = 0.0f;        // 同 SoundFieldEvent.y
+    float force = 0.0f;    // 同 SoundFieldEvent.force
+};
+
 // ---- 分段PCM数据 (解码线程→主线程传递) ----
 struct SegmentData {
     std::vector<float> pcm;
@@ -112,7 +128,7 @@ public:
     
     // 设置基础力度 (来自 config airwaveBaseForce × forceFactor)
     void setBaseWindForce(float force) { m_baseWindForce = force; }
-    
+
     // 设置声浪总体参数
     void setVolume(float vol) { m_volume = vol; }
     void setDuration(float dur) { m_duration = dur; }
@@ -120,6 +136,12 @@ public:
     void setFrequency(float freq) { m_frequency = freq; }
     void setDirection(float dir) { m_direction = dir; }
     void setAeroDirection(float dir) { m_aeroDirection = dir; }
+
+    // ---- 声场模式 ----
+    void setSoundField(bool enabled) { m_soundFieldEnabled = enabled; }
+    bool isSoundFieldEnabled() const { return m_soundFieldEnabled; }
+    // 获取并清空声场冲击队列 (host每帧消费)
+    std::vector<SoundFieldImpact> consumeSoundFieldImpacts();
 
     // 获取当前分析结果 (供 UI 显示)
     AnalysisResult getAnalysis() const;
@@ -175,6 +197,11 @@ private:
     void computeIntensity(float dt);
     void applyForces(float dt);
 
+    // ---- 声场模式分析 ----
+    void runSoundFieldAnalysisCPU(double playbackPos);
+    void runSoundFieldAnalysisMidi(double playbackPos);
+    void detectSoundFieldEvents(float dt);
+
     // ---- 成员变量 ----
     bool m_enabled = true;
     bool m_gpuReady = false;
@@ -187,6 +214,7 @@ private:
     bool m_isMidi = false;           // 当前是否 MIDI 模式
     midi::MidiFile m_midiFile;       // MIDI 音符数据
     size_t m_midiSearchIdx = 0;      // 音符搜索游标（线性扫描优化）
+    size_t m_midiSfSearchIdx = 0;    // 声场MIDI音符搜索游标(独立于m_midiSearchIdx)
     double m_lastPlayPos = -1;       // 上次播放位置（检测seek跳变）
 
     // DX11
@@ -296,6 +324,24 @@ private:
 
     // 布料override状态跟踪
     bool m_clothOverrideActive = false;
+
+    // ---- 声场模式 ----
+    bool m_soundFieldEnabled = true;     // 声场开关(默认开)
+
+    // 声场冲击队列 (供 host 消费)
+    std::vector<SoundFieldImpact> m_soundFieldImpacts;
+
+    // 双声道能量 (声场定位用)
+    float m_leftEnergy[32] = {};
+    float m_rightEnergy[32] = {};
+    float m_leftEnergyPrev[32] = {};
+    float m_rightEnergyPrev[32] = {};
+
+    // 每频段声场事件冷却 (秒)
+    float m_bandCooldown[32] = {};
+
+    // 声场采样时间累加器
+    float m_sfAccumulator = 0.0f;
 };
 
 // 全局实例

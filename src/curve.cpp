@@ -168,6 +168,7 @@ void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   airwaveIdleMult = cfg.airwaveIdleMult;
   airwaveDirection = cfg.airwaveDirection;
   airwaveAeroDirection = cfg.airwaveAeroDirection;
+  airwaveSoundField = cfg.airwaveSoundField;
   // 微风
   windIntervalMin = cfg.windIntervalMin;
   windIntervalMax = cfg.windIntervalMax;
@@ -212,6 +213,7 @@ void PhysicsParams::applyToConfig(FccConfig &cfg) const {
   cfg.airwaveIdleMult = airwaveIdleMult;
   cfg.airwaveDirection = airwaveDirection;
   cfg.airwaveAeroDirection = airwaveAeroDirection;
+  cfg.airwaveSoundField = airwaveSoundField;
   // 微风
   cfg.windIntervalMin = windIntervalMin;
   cfg.windIntervalMax = windIntervalMax;
@@ -266,6 +268,7 @@ std::string PhysicsParams::toJsonString() const {
   j["airwaveIdleMult"] = round6(airwaveIdleMult);
   j["airwaveDirection"] = round6(airwaveDirection);
   j["airwaveAeroDirection"] = round6(airwaveAeroDirection);
+  j["airwaveSoundField"] = airwaveSoundField;
   return j.dump();
 }
 
@@ -326,6 +329,7 @@ bool PhysicsParams::parseFromJson(const std::string &jsonStr) {
   airwaveIdleMult = getF("airwaveIdleMult", airwaveIdleMult);
   airwaveDirection = getF("airwaveDirection", airwaveDirection);
   airwaveAeroDirection = getF("airwaveAeroDirection", airwaveAeroDirection);
+  airwaveSoundField = j.value("airwaveSoundField", airwaveSoundField);
   return true;
 }
 
@@ -1015,6 +1019,7 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
       p["airwaveIdleMult"] = round6(ph.airwaveIdleMult);
       p["airwaveDirection"] = round6(ph.airwaveDirection);
       p["airwaveAeroDirection"] = round6(ph.airwaveAeroDirection);
+      p["airwaveSoundField"] = ph.airwaveSoundField;
       imgObj["physics"] = p;
       hasData = true;
     }
@@ -1033,6 +1038,7 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
       aw["airwaveIdleMult"] = round6(ph.airwaveIdleMult);
       aw["airwaveDirection"] = round6(ph.airwaveDirection);
       aw["airwaveAeroDirection"] = round6(ph.airwaveAeroDirection);
+      aw["airwaveSoundField"] = ph.airwaveSoundField;
       imgObj["airwave"] = aw;
       hasData = true;
     }
@@ -1275,6 +1281,7 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
           pp.airwaveIdleMult = getF("airwaveIdleMult", pp.airwaveIdleMult);
           pp.airwaveDirection = getF("airwaveDirection", pp.airwaveDirection);
           pp.airwaveAeroDirection = getF("airwaveAeroDirection", pp.airwaveAeroDirection);
+          pp.airwaveSoundField = p.contains("airwaveSoundField") ? p["airwaveSoundField"].get<bool>() : pp.airwaveSoundField;
           imagePhysics[fullImgPath] = pp;
         }
       }
@@ -1305,6 +1312,7 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
         pp.airwaveIdleMult = getF("airwaveIdleMult", pp.airwaveIdleMult);
         pp.airwaveDirection = getF("airwaveDirection", pp.airwaveDirection);
         pp.airwaveAeroDirection = getF("airwaveAeroDirection", pp.airwaveAeroDirection);
+        pp.airwaveSoundField = aw.value("airwaveSoundField", pp.airwaveSoundField);
       }
     }
 
@@ -1438,6 +1446,7 @@ static std::string serializeSingleImage(
     p["airwaveIdleMult"] = round6(physics->airwaveIdleMult);
     p["airwaveDirection"] = round6(physics->airwaveDirection);
     p["airwaveAeroDirection"] = round6(physics->airwaveAeroDirection);
+    p["airwaveSoundField"] = physics->airwaveSoundField;
     obj["physics"] = p;
   } else if (physics && physics->airwaveActive) {
     // physics.active=false 但有airwave设置: 只写声浪参数到physics
@@ -1452,6 +1461,7 @@ static std::string serializeSingleImage(
     p["airwaveIdleMult"] = round6(physics->airwaveIdleMult);
     p["airwaveDirection"] = round6(physics->airwaveDirection);
     p["airwaveAeroDirection"] = round6(physics->airwaveAeroDirection);
+    p["airwaveSoundField"] = physics->airwaveSoundField;
     obj["physics"] = p;
   }
   // 粒子设置: 保存所有slots到元数据 (除undo/redo外的完整数据)
@@ -1632,6 +1642,7 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outPhysics->airwaveIdleMult = getF("airwaveIdleMult", outPhysics->airwaveIdleMult);
       outPhysics->airwaveDirection = getF("airwaveDirection", outPhysics->airwaveDirection);
       outPhysics->airwaveAeroDirection = getF("airwaveAeroDirection", outPhysics->airwaveAeroDirection);
+      outPhysics->airwaveSoundField = p.value("airwaveSoundField", outPhysics->airwaveSoundField);
     }
   }
 
@@ -1652,6 +1663,7 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outPhysics->airwaveIdleMult = getF("airwaveIdleMult", outPhysics->airwaveIdleMult);
       outPhysics->airwaveDirection = getF("airwaveDirection", outPhysics->airwaveDirection);
       outPhysics->airwaveAeroDirection = getF("airwaveAeroDirection", outPhysics->airwaveAeroDirection);
+      outPhysics->airwaveSoundField = aw.value("airwaveSoundField", outPhysics->airwaveSoundField);
     }
   }
 

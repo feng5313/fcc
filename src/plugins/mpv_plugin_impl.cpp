@@ -1947,6 +1947,10 @@ static bool std_plugin_init(const FccHostApi* host) {
         airwave::g_airwave.setFrequency(awFreq);
         airwave::g_airwave.setHostApi(host);
 
+        // 声场模式开关
+        bool awSoundField = host->config_get_bool ? host->config_get_bool("airwaveSoundField") : true;
+        airwave::g_airwave.setSoundField(awSoundField);
+
         // 声浪基础力度 = airwaveBaseForce × forceFactor
         float awBaseForce = host->config_get_float ? host->config_get_float("airwaveBaseForce") : 0.03f;
         float forceFactor = host->config_get_float ? host->config_get_float("forceFactor") : 0.001f;
@@ -2172,12 +2176,19 @@ static bool std_plugin_init(const FccHostApi* host) {
                 panelH = ph;
             }
 
-                // 声浪开关 + 恢复默认
+                // 声浪开关 + 声场开关 + 恢复默认
                 bool awEnabled = airwave::g_airwave.isEnabled();
                 if (s_hostApi->ui_checkbox("声浪效果", &awEnabled)) {
                     airwave::g_airwave.setEnabled(awEnabled);
                     if (s_hostApi->config_set_bool)
                         s_hostApi->config_set_bool("airwaveEnabled", awEnabled);
+                }
+                if (s_hostApi->ui_same_line) s_hostApi->ui_same_line();
+                bool awSoundField = airwave::g_airwave.isSoundFieldEnabled();
+                if (s_hostApi->ui_checkbox("声场", &awSoundField)) {
+                    airwave::g_airwave.setSoundField(awSoundField);
+                    if (s_hostApi->config_set_bool)
+                        s_hostApi->config_set_bool("airwaveSoundField", awSoundField);
                 }
                 if (s_hostApi->ui_same_line) s_hostApi->ui_same_line();
                 if (s_hostApi->ui_button("恢复默认")) {
@@ -2195,6 +2206,8 @@ static bool std_plugin_init(const FccHostApi* host) {
                     airwave::g_airwave.setMultipliers(50.0f, 100.0f, defIdle);
                     airwave::g_airwave.setDirection(11.0f);
                     airwave::g_airwave.setAeroDirection(10.0f);
+                    if (s_hostApi->config_set_bool) s_hostApi->config_set_bool("airwaveSoundField", true);
+                    airwave::g_airwave.setSoundField(true);
                 }
 
                 s_hostApi->ui_separator();
@@ -2538,6 +2551,7 @@ static void std_plugin_update(double curTime) {
         // 每帧从g_config同步参数到声浪系统（设置窗口中的修改也生效）
         if (s_hostApi->config_get_float && s_hostApi->config_get_bool) {
             airwave::g_airwave.setEnabled(s_hostApi->config_get_bool("airwaveEnabled"));
+            airwave::g_airwave.setSoundField(s_hostApi->config_get_bool("airwaveSoundField"));
             airwave::g_airwave.setVolume(s_hostApi->config_get_float("airwaveVolume"));
             airwave::g_airwave.setDuration(s_hostApi->config_get_float("airwaveDuration"));
             airwave::g_airwave.setWavelength(s_hostApi->config_get_float("airwaveWavelength"));
@@ -2607,6 +2621,13 @@ static void std_plugin_update(double curTime) {
                 while (s_airwaveAccumulator >= AIRWAVE_FIXED_DT && maxSteps-- > 0) {
                     s_airwaveAccumulator -= AIRWAVE_FIXED_DT;
                     airwave::g_airwave.update(playPos, AIRWAVE_FIXED_DT);
+                }
+                // 声场模式: 消费声场冲击事件并推送到 host
+                if (airwave::g_airwave.isSoundFieldEnabled() && s_hostApi->soundfield_impact) {
+                    auto impacts = airwave::g_airwave.consumeSoundFieldImpacts();
+                    for (const auto& imp : impacts) {
+                        s_hostApi->soundfield_impact(imp.x, imp.y, imp.force);
+                    }
                 }
             } else {
                 // 暂停时: 关闭直接风力, 但仍需处理cloth override状态变化

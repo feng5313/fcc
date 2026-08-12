@@ -1004,10 +1004,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         for (int i = 0; i < n; i++) {
             auto& d = s_pendingDrops[i];
             if (d.triggerTime > now) continue; // 还没到触发时刻
-            auto slot = (fxcurvemask::Slot)d.maskSlot;
-            if (fxcurvemask::active(slot) &&
-                !fxcurvemask::containsUV(slot, d.u, d.v))
-                continue;
+            // maskSlot=-1: 精确位置注入 (声场模式), 跳过mask复核
+            if (d.maskSlot >= 0) {
+                auto slot = (fxcurvemask::Slot)d.maskSlot;
+                if (fxcurvemask::active(slot) &&
+                    !fxcurvemask::containsUV(slot, d.u, d.v))
+                    continue;
+            }
             dropAtImageUV(d.u, d.v, xf.dw, xf.dh, d.radiusPx, d.strength, "bass");
             d.triggerTime = -1.0; // 标记已处理
         }
@@ -1119,6 +1122,16 @@ void injectRandomDrops(int count, float radiusPx, float strength,
         if (!ok) continue;
         s_pendingDrops.push_back({u, v, radiusPx, strength, (int)maskSlot, 0.0});
     }
+}
+
+void injectDropAt(float u, float v, float radiusPx, float strength) {
+    if (!g_dx11.device || g_dx11.width < 2 || g_dx11.height < 2) return;
+    if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return;
+    if (radiusPx < 0.05f) radiusPx = 0.05f;
+    if (strength < 0.0f) strength = 0.0f;
+    if (strength < 1e-6f) return;
+    // maskSlot=-1 表示不做mask复核 (精确位置注入)
+    s_pendingDrops.push_back({u, v, radiusPx, strength, -1, 0.0});
 }
 
 void injectDelayedDrops(int count, float radiusPx, float strength,

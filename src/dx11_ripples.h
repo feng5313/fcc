@@ -51,6 +51,11 @@ void injectRandomDrops(int count, float radiusPx, float strength,
                        fxcurvemask::Slot maskSlot = fxcurvemask::Slot::Ripple,
                        bool avoidObstacle = false);
 
+/// 在指定 UV 坐标注入一个精确落点 (声场模式用)
+/// u,v: 图片UV坐标 (0~1)
+/// radiusPx: 落点半径(像素), strength: 落点强度
+void injectDropAt(float u, float v, float radiusPx, float strength);
+
 /// 带风向延迟的排队落点: 从风入口到风出口依次触发 (最多 maxDelaySec)
 /// windDirU/windDirV: 风向在UV空间的单位向量 (右=+u, 下=+v)
 void injectDelayedDrops(int count, float radiusPx, float strength,

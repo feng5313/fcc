@@ -201,7 +201,7 @@ void AirWaveSystem::decodeThreadFunc(const std::string path) {
     mpv_set_option_string(decMpv, "ao", "pcm");
     mpv_set_option_string(decMpv, "ao-pcm-file", pcmFile.c_str());
     mpv_set_option_string(decMpv, "ao-pcm-waveheader", "no");
-    mpv_set_option_string(decMpv, "audio-channels", "mono");
+    mpv_set_option_string(decMpv, "audio-channels", "stereo");
     mpv_set_option_string(decMpv, "audio-format", "float");
     mpv_set_option_string(decMpv, "audio-samplerate", "44100");
     mpv_set_option_string(decMpv, "terminal", "no");
@@ -276,10 +276,12 @@ void AirWaveSystem::decodeThreadFunc(const std::string path) {
         return;
     }
 
-    int64_t totalSamples = (int64_t)(duration * SAMPLE_RATE * 1.01);
+    // 立体声: 每帧2个采样值(交错 L,R,L,R,...)
+    constexpr int CHANNELS = 2;
+    int64_t totalSamples = (int64_t)(duration * SAMPLE_RATE * CHANNELS * 1.01);
     int totalSegments = (int)std::ceil(duration / SEGMENT_SEC);
 
-    pluginLog("[声浪] 时长 %.1f秒, %d段, 总采样 %lld\n",
+    pluginLog("[声浪] 时长 %.1f秒, %d段, 总采样 %lld (立体声交错)\n",
               duration, totalSegments, (long long)totalSamples);
 
     // 通知主线程预分配 GPU 缓冲 (不等待, 段会在 GPU 就绪后上传)
@@ -345,7 +347,7 @@ void AirWaveSystem::decodeThreadFunc(const std::string path) {
 
         std::vector<float> segPCM;
         if (readPCMFile(pcmFile.c_str(), segPCM) && !segPCM.empty()) {
-            int64_t offsetSamples = (int64_t)(segStart * SAMPLE_RATE);
+            int64_t offsetSamples = (int64_t)(segStart * SAMPLE_RATE * CHANNELS);
             size_t segSampleCount = segPCM.size();
             SegmentData sdata;
             sdata.pcm = std::move(segPCM);
@@ -423,6 +425,14 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     m_dirTimer = 0;
     m_aeroDirTimer = 0;
     m_beatAccumulator = 0;
+    // 声场重置
+    m_soundFieldImpacts.clear();
+    memset(m_leftEnergy, 0, sizeof(m_leftEnergy));
+    memset(m_rightEnergy, 0, sizeof(m_rightEnergy));
+    memset(m_leftEnergyPrev, 0, sizeof(m_leftEnergyPrev));
+    memset(m_rightEnergyPrev, 0, sizeof(m_rightEnergyPrev));
+    memset(m_bandCooldown, 0, sizeof(m_bandCooldown));
+    m_sfAccumulator = 0;
 
     // 释放旧 GPU PCM 缓冲
     if (m_pcmSRV) { m_pcmSRV->Release(); m_pcmSRV = nullptr; }
@@ -486,6 +496,7 @@ void AirWaveSystem::loadMidi(midi::MidiFile file) {
     m_isMidi = file.valid;
     m_midiFile = std::move(file);
     m_midiSearchIdx = 0;
+    m_midiSfSearchIdx = 0;
     m_currentPath = m_midiFile.valid ? m_currentPath : std::string();
     m_pcmReady = m_midiFile.valid;
     m_decoding = false;
@@ -522,6 +533,14 @@ void AirWaveSystem::loadMidi(midi::MidiFile file) {
     m_dirTimer = 0;
     m_aeroDirTimer = 0;
     m_beatAccumulator = 0;
+    // 声场重置
+    m_soundFieldImpacts.clear();
+    memset(m_leftEnergy, 0, sizeof(m_leftEnergy));
+    memset(m_rightEnergy, 0, sizeof(m_rightEnergy));
+    memset(m_leftEnergyPrev, 0, sizeof(m_leftEnergyPrev));
+    memset(m_rightEnergyPrev, 0, sizeof(m_rightEnergyPrev));
+    memset(m_bandCooldown, 0, sizeof(m_bandCooldown));
+    m_sfAccumulator = 0;
 
     // 释放旧 GPU PCM 缓冲 (MIDI模式不需要GPU PCM)
     if (m_pcmSRV) { m_pcmSRV->Release(); m_pcmSRV = nullptr; }
@@ -904,22 +923,26 @@ void AirWaveSystem::runAnalysisShader(double playbackPos) {
 // runAnalysisCPU — CPU端Goertzel频谱分析
 // 彻底替代GPU CS+readback方案, 消除fps依赖
 // 算法与CS shader完全一致: 32频段Goertzel, 4096样本窗口, Hann窗
+// 立体声: PCM为交错float32 (L,R,L,R,...)，每帧=2个采样
 // ============================================================================
 void AirWaveSystem::runAnalysisCPU(double playbackPos) {
     if (m_cpuPCM.empty()) return;
     if (m_gpuUploadedSamples <= 0) return;
 
     constexpr int WINDOW_SIZE = 4096;
+    constexpr int CHANNELS = 2;
 
-    float samplePos = (float)(playbackPos * m_sampleRate);
-    samplePos = std::clamp(samplePos, 0.0f, (float)(m_gpuUploadedSamples - 1));
+    // 播放位置→音频帧索引
+    float framePos = (float)(playbackPos * m_sampleRate);
+    int totalFrames = (int)(m_gpuUploadedSamples / CHANNELS);
+    framePos = std::clamp(framePos, 0.0f, (float)(totalFrames - 1));
 
-    int startIdx = (int)samplePos - WINDOW_SIZE / 2;
-    if (startIdx < 0) startIdx = 0;
-    int maxStart = (int)m_gpuUploadedSamples - WINDOW_SIZE;
-    if (startIdx > maxStart) startIdx = maxStart;
+    int startFrame = (int)framePos - WINDOW_SIZE / 2;
+    if (startFrame < 0) startFrame = 0;
+    int maxStart = totalFrames - WINDOW_SIZE;
+    if (startFrame > maxStart) startFrame = maxStart;
     if (maxStart < 0) {
-        // PCM数据不足4096个采样点
+        // PCM数据不足4096个音频帧
         m_analysis.bassEnergy = 0;
         m_analysis.midEnergy = 0;
         m_analysis.trebleEnergy = 0;
@@ -934,7 +957,7 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
         5000, 6000, 8000, 10000, 12000, 14000, 16000, 18000, 20000
     };
 
-    // Hann 窗预计算一次；窗乘也只做一遍（旧代码在 32 个频段内重复 cosf+乘）
+    // Hann 窗预计算一次
     static float s_hann[WINDOW_SIZE];
     static bool s_hannReady = false;
     if (!s_hannReady) {
@@ -943,47 +966,209 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
                                            (float)i / (float)(WINDOW_SIZE - 1));
         s_hannReady = true;
     }
-    float windowed[WINDOW_SIZE];
-    const int nAvail = (int)m_gpuUploadedSamples;
+
+    // 提取窗口: 声场模式需要L/R分离; 传统模式用mono=(L+R)/2
+    float winL[WINDOW_SIZE], winR[WINDOW_SIZE];
     for (int i = 0; i < WINDOW_SIZE; i++) {
-        int idx = startIdx + i;
-        windowed[i] = (idx >= 0 && idx < nAvail) ? (m_cpuPCM[idx] * s_hann[i]) : 0.0f;
+        int frameIdx = startFrame + i;
+        int pcmIdx = frameIdx * CHANNELS;
+        float l = (pcmIdx >= 0 && pcmIdx + 1 < (int)m_gpuUploadedSamples)
+                  ? m_cpuPCM[pcmIdx] : 0.0f;
+        float r = (pcmIdx >= 0 && pcmIdx + 1 < (int)m_gpuUploadedSamples)
+                  ? m_cpuPCM[pcmIdx + 1] : 0.0f;
+        winL[i] = l * s_hann[i];
+        winR[i] = r * s_hann[i];
     }
 
-    float bandEnergy[32];
-
-    for (int b = 0; b < 32; b++) {
-        float freq = freqs[b];
-        int k = (int)(WINDOW_SIZE * freq / m_sampleRate);
-        if (k <= 0) { bandEnergy[b] = 0; continue; }
-        float omega = 2.0f * 3.14159265358979f * k / WINDOW_SIZE;
-        float coeff = 2.0f * cosf(omega);
-
-        float s1 = 0, s2 = 0;
-        for (int i = 0; i < WINDOW_SIZE; i++) {
-            float s0 = windowed[i] + coeff * s1 - s2;
-            s2 = s1;
-            s1 = s0;
+    // 对每个通道跑32频段Goertzel
+    auto goertzelBands = [&](const float* win, float* bands) {
+        for (int b = 0; b < 32; b++) {
+            int k = (int)(WINDOW_SIZE * freqs[b] / m_sampleRate);
+            if (k <= 0) { bands[b] = 0; continue; }
+            float omega = 2.0f * 3.14159265358979f * k / WINDOW_SIZE;
+            float coeff = 2.0f * cosf(omega);
+            float s1 = 0, s2 = 0;
+            for (int i = 0; i < WINDOW_SIZE; i++) {
+                float s0 = win[i] + coeff * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            bands[b] = s1 * s1 + s2 * s2 - coeff * s1 * s2;
         }
-        bandEnergy[b] = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    };
+
+    float bandL[32], bandR[32];
+    goertzelBands(winL, bandL);
+    goertzelBands(winR, bandR);
+
+    // 声场模式: 存储左右声道各频段能量
+    if (m_soundFieldEnabled) {
+        memcpy(m_leftEnergy, bandL, sizeof(bandL));
+        memcpy(m_rightEnergy, bandR, sizeof(bandR));
     }
 
-    // 累加频段到bass/mid/treble (与CS shader一致)
+    // 使用mono = (L+R)/2 做标准分析
+    float bandEnergy[32];
+    float norm = 1.0f / (WINDOW_SIZE * WINDOW_SIZE * 0.25f);
+    for (int i = 0; i < 32; i++)
+        bandEnergy[i] = (bandL[i] + bandR[i]) * 0.5f * norm;
+
+    // 累加频段到bass/mid/treble
     float bass = 0, mid = 0, treble = 0;
     for (int i = 0; i < 12; i++) bass += bandEnergy[i];
     for (int i = 12; i < 23; i++) mid += bandEnergy[i];
     for (int i = 23; i < 32; i++) treble += bandEnergy[i];
 
-    // 归一化
-    float norm = 1.0f / (WINDOW_SIZE * WINDOW_SIZE * 0.25f);
-    bass *= norm;
-    mid *= norm;
-    treble *= norm;
-
     m_analysis.bassEnergy = bass;
     m_analysis.midEnergy = mid;
     m_analysis.trebleEnergy = treble;
     m_analysis.totalEnergy = bass + mid + treble;
+}
+
+// ============================================================================
+// 声场模式: PCM 频段 onset detection
+// 对每个频段, 检测能量相对于上一帧的突变(derivative > threshold)
+// 当突变超过阈值时, 生成 SoundFieldEvent 并推入冲击队列
+//
+// 定位算法:
+//   x = clamp((R - L) / (L + R + eps), -1, 1)   立体声平衡
+//   y = 将频段索引线性映射: band 0(最低频)→-1(底部), band 31(最高频)→+1(顶部)
+//   f = clamp(delta / (prevEnergy * sensitivity), 0, 1)  归一化力度
+// ============================================================================
+void AirWaveSystem::detectSoundFieldEvents(float dt) {
+    if (!m_soundFieldEnabled) return;
+
+    // 冷却递减
+    for (int b = 0; b < 32; b++)
+        m_bandCooldown[b] = std::max(m_bandCooldown[b] - dt, 0.0f);
+
+    // 归一化系数 (与 runAnalysisCPU 一致)
+    constexpr int WINDOW_SIZE = 4096;
+    float norm = 1.0f / (WINDOW_SIZE * WINDOW_SIZE * 0.25f);
+
+    for (int b = 0; b < 32; b++) {
+        // 归一化能量 (mono)
+        float monoCur = (m_leftEnergy[b] + m_rightEnergy[b]) * 0.5f * norm;
+        float monoPrev = (m_leftEnergyPrev[b] + m_rightEnergyPrev[b]) * 0.5f * norm;
+
+        // 保存上一帧能量
+        m_leftEnergyPrev[b] = m_leftEnergy[b];
+        m_rightEnergyPrev[b] = m_rightEnergy[b];
+
+        if (m_bandCooldown[b] > 0.0f) continue;
+
+        // 能量变化检测: 突变幅度 = max(0, cur - prev)
+        float delta = monoCur - monoPrev;
+        if (delta <= 0.0f) continue;  // 能量下降不触发
+
+        // 灵敏度: 相对于背景能量基线
+        // 基线 = 历史平均能量 (使用一个自适应的滑动平均)
+        // 简化: 使用 prev 作为参考, ratio = delta / (prev + eps)
+        float ratio = delta / (monoPrev + 1e-10f);
+
+        // 触发阈值: 相对变化 > 0.3 (30%能量突变)
+        // 低频段需要更高阈值(bass更容易产生突变), 高频段较低
+        float threshold = 0.3f;
+        if (b < 12) threshold = 0.5f;        // bass频段: 更高阈值
+        else if (b < 23) threshold = 0.35f;  // mid频段: 中等
+
+        if (ratio < threshold) continue;
+
+        // 力度: 基于绝对能量大小和突变比例
+        // f = clamp(ratio / maxRatio, 0, 1) × 能量权重
+        float forceFromRatio = std::clamp(ratio / 2.0f, 0.0f, 1.0f);
+        float energyWeight = std::clamp(monoCur * 10.0f, 0.1f, 1.0f);
+        float force = forceFromRatio * energyWeight;
+        if (force < 0.05f) continue;
+
+        // 立体声定位: x = (R - L) / (L + R)
+        float sumLR = m_leftEnergy[b] + m_rightEnergy[b];
+        float x = (sumLR > 1e-12f)
+                  ? std::clamp((m_rightEnergy[b] - m_leftEnergy[b]) / sumLR, -1.0f, 1.0f)
+                  : 0.0f;
+
+        // 频率定位: y = 线性映射 band index
+        // band 0 → -1 (最低频/底部), band 31 → +1 (最高频/顶部)
+        float y = -1.0f + 2.0f * (float)b / 31.0f;
+
+        SoundFieldImpact impact;
+        impact.x = x;
+        impact.y = y;
+        impact.force = force * m_volume;
+        m_soundFieldImpacts.push_back(impact);
+
+        // 冷却: 防止同一频段连续触发 (低频冷却更长)
+        float cd = (b < 12) ? 0.15f : 0.08f;
+        m_bandCooldown[b] = cd;
+    }
+}
+
+// ============================================================================
+// 声场模式: MIDI 音符 onset detection
+// MIDI每个新音符的起始 = onset事件
+// 定位:
+//   x: MIDI音符没有立体声信息, 使用 note 值在中音区附近的微弱偏移
+//      或使用 pan CC (如果有)。简单方案: x=0 (居中)
+//      更好: 利用 note 范围在 -0.3~+0.3 微微随机
+//   y: note 0(最低) → -1 (底部), note 127 → +1 (顶部)
+//   f: velocity / 127
+// ============================================================================
+void AirWaveSystem::runSoundFieldAnalysisMidi(double playbackPos) {
+    if (!m_soundFieldEnabled) return;
+    if (m_midiFile.notes.empty()) return;
+
+    // 检测在当前帧窗口内开始的新音符 (onset)
+    // 窗口: ±16ms (约1帧 @60fps)
+    constexpr double WINDOW_HALF = 0.016;
+
+    const auto& notes = m_midiFile.notes;
+    const size_t n = notes.size();
+
+    // seek检测 (独立游标)
+    if (m_lastPlayPos >= 0 && playbackPos < m_lastPlayPos - 2.0)
+        m_midiSfSearchIdx = 0;
+
+    // 线性扫描到窗口起点
+    size_t i = m_midiSfSearchIdx;
+    double winStart = playbackPos - WINDOW_HALF;
+    while (i < n && notes[i].startTime < winStart)
+        i++;
+    m_midiSfSearchIdx = (i > 0) ? i - 1 : 0;  // 保留一个用于回溯
+
+    double winEnd = playbackPos + WINDOW_HALF;
+
+    for (size_t j = m_midiSfSearchIdx; j < n; j++) {
+        const auto& nt = notes[j];
+        if (nt.startTime > winEnd) break;
+        if (nt.startTime < winStart) continue;
+        if (nt.velocity <= 0) continue;
+
+        // 这是一个新音符onset
+        float vel = (float)nt.velocity / 127.0f;
+        if (vel < 0.05f) continue;
+
+        // 频率定位: note 0 → -1, note 127 → +1
+        float y = -1.0f + 2.0f * (float)nt.note / 127.0f;
+
+        // 立体声: MIDI无声道信息, 居中微随机
+        // 用note做确定性"伪声像": 不同音符固定在不同位置
+        float x = sinf((float)nt.note * 0.7f) * 0.6f;
+
+        // 力度: velocity × volume
+        float force = vel * m_volume;
+
+        SoundFieldImpact impact;
+        impact.x = x;
+        impact.y = y;
+        impact.force = force;
+        m_soundFieldImpacts.push_back(impact);
+    }
+}
+
+std::vector<SoundFieldImpact> AirWaveSystem::consumeSoundFieldImpacts() {
+    std::vector<SoundFieldImpact> result;
+    result.swap(m_soundFieldImpacts);
+    return result;
 }
 
 // ============================================================================
@@ -1245,11 +1430,18 @@ void AirWaveSystem::update(double playbackPos, float dt) {
                 m_analysisAccumulator = std::fmod(m_analysisAccumulator, ANALYSIS_INTERVAL);
                 runAnalysisMidi(playbackPos);
             }
+            // 声场模式: MIDI onset detection
+            m_sfAccumulator += dt;
+            constexpr float SF_INTERVAL = 1.0f / 60.0f;
+            if (m_sfAccumulator >= SF_INTERVAL) {
+                m_sfAccumulator = std::fmod(m_sfAccumulator, SF_INTERVAL);
+                runSoundFieldAnalysisMidi(playbackPos);
+            }
         }
         computeIntensity(dt);
         applyForces(dt);
-        // 记录历史数据 (环形缓冲区) — 固定时间间隔采样, 与fps无关
-        m_histAccumulator += dt;
+        // (声场MIDI onset检测已在 runSoundFieldAnalysisMidi 中完成)
+        // 记录历史数据
         constexpr float HIST_SAMPLE_INTERVAL = 1.0f / 60.0f;
         while (m_histAccumulator >= HIST_SAMPLE_INTERVAL) {
             m_histAccumulator -= HIST_SAMPLE_INTERVAL;
@@ -1286,6 +1478,9 @@ void AirWaveSystem::update(double playbackPos, float dt) {
         if (m_analysisAccumulator >= ANALYSIS_INTERVAL) {
             m_analysisAccumulator = std::fmod(m_analysisAccumulator, ANALYSIS_INTERVAL);
             runAnalysisCPU(playbackPos);
+            // 声场模式: 在每次频谱分析后检测 onset 事件
+            if (m_soundFieldEnabled)
+                detectSoundFieldEvents(dt);
         }
     }
 
@@ -1329,6 +1524,7 @@ void AirWaveSystem::shutdown() {
     m_isMidi = false;
     m_midiFile = midi::MidiFile{};
     m_midiSearchIdx = 0;
+    m_midiSfSearchIdx = 0;
 }
 
 void AirWaveSystem::restoreClothOverride() {

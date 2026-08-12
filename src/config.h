@@ -217,6 +217,7 @@ struct FccConfig {
       10.0f; // 气动方向(全图气动): 0=随机, >0=几点钟方向
   float airwaveClothBoost =
       10.0f; // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响线框柔体)
+  bool airwaveSoundField = true; // 声场模式开关(默认开): 事件驱动的空间声场冲击
 
   // 粒子系统风力叠加系数 (粒子受微风/声浪影响的强度)
   float particleBreezeScale = 20000.0f;  // 微风→粒子风力叠加系数

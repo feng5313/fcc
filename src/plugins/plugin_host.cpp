@@ -208,6 +208,7 @@ static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "musicCoverForceNone") == 0) return g_config.musicCoverForceNone;
     if (strcmp(key, "airwaveEnabled") == 0) return g_config.airwaveEnabled;
     if (strcmp(key, "airwavePanelOpen") == 0) return g_config.airwavePanelOpen;
+    if (strcmp(key, "airwaveSoundField") == 0) return g_config.airwaveSoundField;
     if (strcmp(key, "__editor_active") == 0) {
         extern bool isEditorActive_forPlugin();
         return isEditorActive_forPlugin();
@@ -285,6 +286,8 @@ static void cb_config_set_bool(const char* key, bool val) {
         g_config.airwaveEnabled = val; changed = true;
     } else if (strcmp(key, "airwavePanelOpen") == 0) {
         g_config.airwavePanelOpen = val; changed = true; persist = false;
+    } else if (strcmp(key, "airwaveSoundField") == 0) {
+        g_config.airwaveSoundField = val; changed = true;
     } else if (strcmp(key, "__plugin_fullscreen_ui") == 0) {
         g_viewer.pluginFullscreenUI = val; persist = false;
     }
@@ -1995,6 +1998,22 @@ static void cb_set_bass_burst_drive(float intensity01, float remainSec) {
     PluginHost::instance().setBassBurstDrive(intensity01, remainSec);
 }
 
+// ---- SoundField impact callbacks ----
+static void cb_soundfield_impact(float x, float y, float force) {
+    PluginHost::instance().addSoundFieldImpact(x, y, force);
+}
+static int cb_soundfield_consume(float* outBuf, int bufSize) {
+    auto impacts = PluginHost::instance().consumeSoundFieldImpacts();
+    int n = (int)impacts.size();
+    if (n > bufSize / 3) n = bufSize / 3;  // limit to buffer capacity
+    for (int i = 0; i < n; i++) {
+        outBuf[i * 3 + 0] = std::get<0>(impacts[i]);
+        outBuf[i * 3 + 1] = std::get<1>(impacts[i]);
+        outBuf[i * 3 + 2] = std::get<2>(impacts[i]);
+    }
+    return n;
+}
+
 // ---- File operations ----
 #ifdef _WIN32
 #include <commdlg.h>
@@ -2611,6 +2630,9 @@ void PluginHost::buildHostApi() {
     m_hostApi->request_thumbnail_pri = cb_request_thumbnail_pri;
     m_hostApi->drop_thumbnail = cb_drop_thumbnail;
     m_hostApi->grab_video_frame = cb_grab_video_frame;
+    // v21 — soundfield impact
+    m_hostApi->soundfield_impact = cb_soundfield_impact;
+    m_hostApi->soundfield_consume = cb_soundfield_consume;
 }
 
 // ============================================================================
@@ -3372,6 +3394,19 @@ float PluginHost::bassBurstEmitMult() const {
     //   低音力度较低 (t=0): 原×2 → ×3 → ×6
     //   低音力度最高 (t=1): 原×16 → ×2 → ×32
     return 6.0f + 26.0f * m_bassBurstIntensity;
+}
+
+// ---- SoundField impacts ----
+void PluginHost::addSoundFieldImpact(float x, float y, float force) {
+    std::lock_guard<std::mutex> lock(m_soundFieldMutex);
+    m_soundFieldImpacts.emplace_back(x, y, force);
+}
+
+std::vector<std::tuple<float, float, float>> PluginHost::consumeSoundFieldImpacts() {
+    std::lock_guard<std::mutex> lock(m_soundFieldMutex);
+    std::vector<std::tuple<float, float, float>> result;
+    result.swap(m_soundFieldImpacts);
+    return result;
 }
 
 // ---- Physics plugin hooks ----

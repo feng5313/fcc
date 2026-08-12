@@ -3128,6 +3128,50 @@ int main(int argc, char **argv) {
             s_bassBurstFired = false;
           }
         }
+        // 声场模式冲击: 从 PluginHost 消费声场事件 → 水波/粒子/柔体
+        {
+          auto sfImpacts = plugins().consumeSoundFieldImpacts();
+          if (!sfImpacts.empty()) {
+            const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
+            for (const auto& [sx, sy, sforce] : sfImpacts) {
+              // --- 水面冲击 ---
+              if (hasRippleEmitter) {
+                // x(-1~1)→u(0~1), y(-1~1)→v(1~0) (高频在上=v小)
+                float u = (sx + 1.0f) * 0.5f;
+                float v = (1.0f - sy) * 0.5f; // y=+1(顶部)→v=0, y=-1(底部)→v=1
+                if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
+                  float rad = rp.dropRadiusPx * (0.5f + 0.5f * sforce) * 0.6f;
+                  if (rad < 0.05f) rad = 0.05f;
+                  float str = 0.14f * strScale * (0.3f + 0.7f * sforce) * g_config.airwaveVolume;
+                  if (str > 1e-6f) {
+                    dx11ripples::injectDropAt(u, v, rad, str);
+                  }
+                }
+              }
+              // --- 柔体 poke ---
+              {
+                float u = (sx + 1.0f) * 0.5f;
+                float vi = (1.0f - sy) * 0.5f;
+                float pokeStrength = sforce * 0.5f * g_config.airwaveVolume;
+                if (pokeStrength > 0.01f) {
+                  g_softbody.poke(u, vi, pokeStrength);
+                }
+              }
+            }
+            // --- 粒子散开冲量 ---
+            if (particles::g_particleSystem && !sfImpacts.empty()) {
+              float totalForce = 0.0f;
+              for (const auto& [sx, sy, sforce] : sfImpacts)
+                totalForce += sforce;
+              float avgForce = totalForce / (float)sfImpacts.size();
+              if (avgForce > 0.1f) {
+                auto& env = particles::g_particleSystem->getEnvironment();
+                env.scatterImpulse = std::max(env.scatterImpulse,
+                                               avgForce * 3.0f * g_config.airwaveVolume);
+              }
+            }
+          }
+        }
         // 微风触发水波: 微风系数控制触发频率 (效果减半)
         {
           static double s_breezeDropAccum = 0.0;

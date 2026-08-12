@@ -689,6 +689,18 @@ typedef struct FccHostApi {
     // Returns true on success. Only works when a video is loaded.
     bool (*grab_video_frame)(uint8_t* outBuf, int* outW, int* outH);
 
+    // ---- v21: SoundField impact (append-only) ----
+    // Airwave soundfield mode pushes spatial impact events for ripples/particles/softbody.
+    // x: -1 (full left) ~ +1 (full right) stereo position
+    // y: -1 (low freq/bottom) ~ +1 (high freq/top) frequency position
+    // force: 0~1 normalized impact strength
+    void (*soundfield_impact)(float x, float y, float force);
+
+    // Consume pending soundfield impacts: fills outBuf with {x,y,force} triplets.
+    // outBuf: caller-provided array of floats, bufSize = max number of triplets * 3
+    // Returns number of impacts consumed (each impact = 3 floats).
+    int (*soundfield_consume)(float* outBuf, int bufSize);
+
 } FccHostApi;
 
 // ============================================================================

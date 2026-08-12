@@ -164,6 +164,7 @@ struct PhysicsParams {
   float airwaveIdleMult = 1.0f;    // 全图气动: 有线框→0, 无线框→1
   float airwaveDirection = 11.0f;  // 力度方向(事件力度)
   float airwaveAeroDirection = 10.0f; // 气动方向(全图气动)
+  bool airwaveSoundField = true;  // 声场模式开关
 
   // 微风
   float windIntervalMin = 0.0f;  // 微风随机间隔最小值(秒)
