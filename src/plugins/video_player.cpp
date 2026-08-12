@@ -101,6 +101,11 @@ static size_t processWorkingSetBytes() { return 0; }
 #include "mpv/render.h"
 #include "mpv/render_gl.h"
 
+// 前向声明：全局MIDI活跃实例跟踪（定义在文件后面的MIDI区域）
+static std::mutex g_midiGlobalMutex;
+static HMIDIOUT g_activeMidiOut = nullptr;
+static VideoPlayer* g_activeMidiPlayer = nullptr;
+
 VideoPlayer::VideoPlayer() {
     // MIDI 播放线程在工作线程中运行，不阻塞主线程
     m_midiThreadRun = true;
@@ -858,9 +863,14 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
         }
         return ok;
     }
-    // 非MIDI: 如果之前是MIDI模式, 先关闭
+    // 非MIDI: 如果之前是MIDI模式（本实例或其他实例），先关闭
     if (m_isMidi)
         midiCloseDevice();
+    // 检查全局：是否有其他实例正在播放MIDI？强制关闭
+    if (g_activeMidiPlayer && g_activeMidiPlayer != this) {
+        pluginLog("[MIDI] 切到非MIDI文件，强制关闭全局活跃MIDI实例\n");
+        g_activeMidiPlayer->midiCloseDevice();
+    }
     m_isMidi = false;
 
     if (!m_mpv) return false;
@@ -1971,12 +1981,7 @@ static void midiApplyVolumeGlobal(int volPct) {
     }
 }
 
-// 全局：跟踪当前活跃的 midiOut 句柄
-// 多个 VideoPlayer 实例可能同时存在（prefetch 槽），但 MIDI 合成器只有一个。
-// 新实例打开 midiOut 前，强制关闭旧实例的句柄，确保同一时刻只有一个 MIDI 播放。
-static std::mutex g_midiGlobalMutex;
-static HMIDIOUT g_activeMidiOut = nullptr;
-static VideoPlayer* g_activeMidiPlayer = nullptr;
+// g_midiGlobalMutex / g_activeMidiOut / g_activeMidiPlayer 已在文件头部前向声明
 
 void VideoPlayer::midiApplyVolume(int volPct) {
     m_midiVolume = volPct;
@@ -2199,11 +2204,20 @@ void VideoPlayer::midiThreadFunc() {
             double nextTime = m_midiPlayEvents[idx].timeSec;
             double waitSec = nextTime - curTime;
             if (waitSec > 0.001) {
-                // 用 cv.wait_for 替代 sleep_for，能立即响应停止信号
                 std::unique_lock<std::mutex> lk(m_midiMutex);
                 m_midiCv.wait_for(lk, std::chrono::microseconds((int)(waitSec * 1000000)),
-                    [this] { return !m_midiPlaying.load() || m_midiPauseReq.load() || !m_midiThreadRun; });
+                    [this, myEpoch] {
+                        return !m_midiPlaying.load() || m_midiPauseReq.load() ||
+                               !m_midiThreadRun ||
+                               m_midiEpoch.load() != myEpoch;
+                    });
             }
+        }
+
+        // epoch 是否变化（seek/切歌）？如果是，直接重启循环，不清除 m_midiPlaying
+        if (m_midiEpoch.load() != myEpoch) {
+            pluginLog("[MIDI] epoch变化, 重启播放\n");
+            continue; // 回到外循环，重新读取 m_midiPlayIdx/m_midiSeekOffset/m_midiEpoch
         }
 
         m_midiPlaying.store(false);
