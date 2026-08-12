@@ -1335,20 +1335,23 @@ static bool sliderIntStepped(const char* id,int*v,int mn,int mx){
     ImGui::PopID();
     return changed;
 }
-static bool toolBtn(Tool tool,EdIcon icon,const char* tip,float btnSz=30.f){
+static bool toolBtn(Tool tool,EdIcon icon,const char* tip,float btnSz=30.f,bool disabled=false){
     auto&ctx=editorCtx();bool sel=ctx.currentTool==tool;
     ImGuiWindow*w=ImGui::GetCurrentWindow();if(w->SkipItems)return false;
     ImGui::PushID((int)tool);ImGuiID gid=w->GetID("#tb");
     ImRect bb(w->DC.CursorPos,{w->DC.CursorPos.x+btnSz,w->DC.CursorPos.y+btnSz});
     ImGui::ItemSize(ImVec2(btnSz,btnSz),0);if(!ImGui::ItemAdd(bb,gid)){ImGui::PopID();return false;}
     // 纯手动鼠标检测: 不使用ButtonBehavior(它会响应右键导致工具切换)
-    bool hov=bb.Contains(ImGui::GetIO().MousePos);
+    bool hov=bb.Contains(ImGui::GetIO().MousePos)&&!disabled;
     bool lclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     bool rclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Right);
     ImDrawList*dl=w->DrawList;
-    if(sel)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(80,140,220,220),4.f);
+    if(disabled){
+        dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(40,40,45,150),4.f);
+        drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,IM_COL32(90,90,95,180));
+    } else if(sel)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(80,140,220,220),4.f);
     else if(hov)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(60,60,70,200),4.f);
-    drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,sel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+    if(!disabled)drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,sel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
     if(hov)ImGui::SetTooltip("%s",tip);
     // 右键: 设置右键功能 (不切换工具)
     if(rclk){s_rightClickTool=tool;}
@@ -1475,7 +1478,7 @@ static void renderInlinePanels(){
         auto&ctx2=editorCtx();
         static int sw=0,sh=0;
         if(sw==0){sw=ctx2.canvasW;sh=ctx2.canvasH;}
-        static bool keepAspect=false;
+        static bool keepAspect=true;
         static bool scaleOriginal=false;
         static int anchorCol=1, anchorRow=1;
 
@@ -1733,7 +1736,7 @@ static void renderLeftPanel(){
             {Tool::Gradient,EDI_Gradient,_("渐变(G)")},
             {Tool::Text,EDI_Text,_("文字")},
             {Tool::Eyedropper,EDI_Picker,_("取色器(I)")},
-            {Tool::Move,EDI_Move,_("移动/缩放图层(M)")},
+            {Tool::Move,EDI_Move,_("平移/旋转/缩放(M)")},
             {Tool::SelectMagic,EDI_SelMagic,_("魔术棒(W)")},
             {Tool::Curve,EDI_Curve,_("线框(Q)")},
         };
@@ -1742,9 +1745,18 @@ static void renderLeftPanel(){
         float availW=ImGui::GetContentRegionAvail().x;
         float btnSz=std::floor((availW-(nTools-1)*spacing)/nTools);
         btnSz=std::clamp(btnSz,24.f,40.f);
+        // 检查活动图层是否锁定: 锁定时禁用Move工具
+        Layer* al=ctx.activeLayer();
+        bool moveDisabled = al && al->locked;
+        // 如果当前是Move工具但图层刚锁定, 自动切换到Hand
+        if(moveDisabled && ctx.currentTool==Tool::Move){
+            ctx.currentTool=Tool::Hand;
+            editorResetInteractionState();
+        }
         for(int i=0;i<nTools;i++){
             if(i>0)ImGui::SameLine(0,spacing);
-            toolBtn(row[i].t,row[i].ic,row[i].tip,btnSz);
+            bool dis = (row[i].t==Tool::Move) && moveDisabled;
+            toolBtn(row[i].t,row[i].ic,row[i].tip,btnSz,dis);
         }
     }
     // 右键功能下拉框 (常态显示, 默认线框) — 自适应宽度
@@ -2183,6 +2195,11 @@ static void renderLeftPanel(){
         ImGui::Text("%s",_("选择"));ImGui::Separator();
         sliderRow("##sf",&ctx.selectionFeather,0,50,_("羽化"));break;
     case Tool::Move:{
+        Layer* al0=ctx.activeLayer();
+        if(al0&&al0->locked){
+            ImGui::Text("%s",_("图层已锁定"));
+            break;
+        }
         ImGui::Text("%s",_("左键移动/滚轮缩放/滑动条旋转"));
         if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("左键拖动=移动图层\n滚轮=缩放图层(以鼠标位置为中心)\n滑动条=旋转图层"));
         ImGui::Separator();
@@ -2394,7 +2411,33 @@ static void renderRightPanel(){
         ImVec2 rowEnd=ImGui::GetItemRectMax();
 
         // 点击选中 (原图图层i==0可选中, 棋盘格背景层不可选中)
-        if(rowClick)ctx.activeLayerIdx=i;
+        if(rowClick){
+            bool ctrl=ImGui::GetIO().KeyCtrl;
+            bool shift=ImGui::GetIO().KeyShift;
+            if(ctrl){
+                // Ctrl: 切换当前图层的多选状态
+                if(ctx.multiSelectIndices.empty()){
+                    // 从单选进入多选: 先加入当前active
+                    ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
+                }
+                if(ctx.multiSelectIndices.count(i))
+                    ctx.multiSelectIndices.erase(i);
+                else
+                    ctx.multiSelectIndices.insert(i);
+                ctx.activeLayerIdx=i;
+            } else if(shift){
+                // Shift: 范围选择 (从activeLayerIdx到i)
+                int lo=std::min(ctx.activeLayerIdx,i);
+                int hi=std::max(ctx.activeLayerIdx,i);
+                if(ctx.multiSelectIndices.empty())
+                    ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
+                for(int k=lo;k<=hi;k++) ctx.multiSelectIndices.insert(k);
+            } else {
+                // 普通点击: 清除多选, 单选
+                ctx.multiSelectIndices.clear();
+                ctx.activeLayerIdx=i;
+            }
+        }
 
         // 拖拽重排序
         if(ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)){
@@ -2854,7 +2897,7 @@ static void handleCanvasInteraction(){
             int stepPx=ImGui::GetIO().KeyShift?1:(int)s_layerScaleSpeed;
             bool ctrl=ImGui::GetIO().KeyCtrl;
             Layer* al=ctx.activeLayer();
-            if(al){
+            if(al&&!al->locked){
                 float mouseCXL, mouseCYL;
                 screenToCanvas(mx, my, mouseCXL, mouseCYL);
                 // 缩放曲线锚点(归一化坐标)或图层scale
@@ -3602,6 +3645,8 @@ static void handleCanvasInteraction(){
         break;
     case Tool::Move:
         // 移动工具: 左键拖动移动选中图层, 滚轮缩放图层(在滚轮处理中)
+        // 锁定图层禁止变换
+        if(l&&l->locked) break;
         // lDown已包含dragTrack(按下在图片上后, 移出图片仍继续追踪), 不再额外检查onImage
         if(lDown){
             if(!s_paint.painting){s_paint.painting=true;s_paint.lx=cx;s_paint.ly=cy;}

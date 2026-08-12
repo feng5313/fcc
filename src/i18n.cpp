@@ -355,6 +355,7 @@ void I18n::initDefaults() {
     t["键鼠设置"] = "Key/Mouse";
     // Context menu items
     t["视图变换"] = "Transform";
+    t["平移/旋转/缩放(M)"] = "Transform(M)";
     t["顺时针旋转90°"] = "Rotate CW 90°";
     t["逆时针旋转90°"] = "Rotate CCW 90°";
     t["放大"] = "Zoom In";
@@ -1157,6 +1158,7 @@ void I18n::initDefaults() {
     t["旋转90度"] = "90°回転";
     t["键鼠设置"] = "キー/マウス";
     t["视图变换"] = "変換";
+    t["平移/旋转/缩放(M)"] = "Transform(M)";
     t["顺时针旋转90°"] = "時計回り90°";
     t["逆时针旋转90°"] = "反時計回り90°";
     t["放大"] = "拡大";
@@ -1954,6 +1956,7 @@ void I18n::initDefaults() {
     t["旋转90度"] = "Rotation 90°";
     t["键鼠设置"] = "Clavier/Souris";
     t["视图变换"] = "Transformation";
+    t["平移/旋转/缩放(M)"] = "Transform(M)";
     t["顺时针旋转90°"] = "Rotation horaire 90°";
     t["逆时针旋转90°"] = "Rotation anti-horaire 90°";
     t["放大"] = "Agrandir";
@@ -2759,6 +2762,7 @@ void I18n::initDefaults() {
     t["旋转90度"] = "90° drehen";
     t["键鼠设置"] = "Taste/Maus";
     t["视图变换"] = "Transformation";
+    t["平移/旋转/缩放(M)"] = "Transform(M)";
     t["顺时针旋转90°"] = "Im Uhrzeigersinn 90°";
     t["逆时针旋转90°"] = "Gegen Uhrzeiger 90°";
     t["放大"] = "Vergrößern";
@@ -3561,6 +3565,7 @@ void I18n::initDefaults() {
     t["旋转90度"] = "Rotar 90°";
     t["键鼠设置"] = "Teclado/Ratón";
     t["视图变换"] = "Transformar";
+    t["平移/旋转/缩放(M)"] = "Transform(M)";
     t["顺时针旋转90°"] = "Rotar horario 90°";
     t["逆时针旋转90°"] = "Rotar antihorario 90°";
     t["放大"] = "Ampliar";

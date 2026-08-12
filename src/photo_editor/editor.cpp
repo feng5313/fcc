@@ -187,6 +187,30 @@ static std::unordered_map<Layer*, std::string> g_layerNames;
 
 EditorContext& editorCtx() { return g_ctx; }
 
+// 图层多选辅助函数
+std::vector<int> EditorContext::getSelectedIndices() const {
+    if (multiSelectIndices.empty()) {
+        if (activeLayerIdx >= 0 && activeLayerIdx < (int)layers.size())
+            return {activeLayerIdx};
+        return {};
+    }
+    return std::vector<int>(multiSelectIndices.begin(), multiSelectIndices.end());
+}
+
+bool EditorContext::isLayerSelected(int idx) const {
+    if (multiSelectIndices.count(idx)) return true;
+    return multiSelectIndices.empty() && idx == activeLayerIdx;
+}
+
+bool EditorContext::anySelectedLocked() const {
+    auto indices = getSelectedIndices();
+    for (int i : indices) {
+        if (i >= 0 && i < (int)layers.size() && layers[i]->locked)
+            return true;
+    }
+    return false;
+}
+
 // ============================================================================
 // 编辑器专用简单四边形网格 (4顶点6索引)
 // 替代512×512物理变形网格: 编辑器渲染平面2D图层不需要26万顶点

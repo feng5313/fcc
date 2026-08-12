@@ -16,6 +16,7 @@
 #include <vector>
 #include <memory>
 #include <functional>
+#include <set>
 #include "../render_backend.h"
 
 namespace editor {
@@ -234,6 +235,14 @@ struct EditorContext {
     int canvasW = 0, canvasH = 0;
     std::vector<std::unique_ptr<Layer>> layers;
     int activeLayerIdx = 0;
+    // 图层多选 (参考Windows文件浏览器: Ctrl=切换, Shift=范围)
+    std::set<int> multiSelectIndices;
+    // 获取所有选中图层索引 (多选时返回multiSelectIndices, 单选时返回{activeLayerIdx})
+    std::vector<int> getSelectedIndices() const;
+    // 检查图层是否选中
+    bool isLayerSelected(int idx) const;
+    // 选中图层中是否有锁定的
+    bool anySelectedLocked() const;
 
     // 视图变换
     float viewScale = 1.f, viewOffsetX = 0, viewOffsetY = 0, viewRotation = 0;
