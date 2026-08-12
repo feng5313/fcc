@@ -233,20 +233,34 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     // 创建/复用调色纹理, 从原始纹理GPU调色后用于渲染 (不修改缓存纹理)
     render::TexHandle renderTex = tex;
     {
-        // 从.fcc.json加载当前图片的调色参数
-        const auto& entry = v.images.entry(v.images.currentIndex());
-        std::string imgPath;
+        // 缓存: 仅在图片切换(index变化)或编辑器关闭时重新加载JSON
+        // (避免每帧磁盘I/O导致帧率骤降)
+        static int s_adjCachedIndex = -1;
+        static bool s_adjPrevEditorActive = false;
+        static std::string s_adjCachedPath;
+        static editor::EditorAdjustData s_adjCachedData;
+
+        int curIdx = v.images.currentIndex();
+        bool editorJustClosed = s_adjPrevEditorActive && !editor::isEditorActive();
+        s_adjPrevEditorActive = editor::isEditorActive();
+        if (s_adjCachedIndex != curIdx || editorJustClosed) {
+            s_adjCachedIndex = curIdx;
+            s_adjCachedIndex = curIdx;
+            // 仅在图片切换时: 构造路径 + 读取JSON
+            const auto& entry = v.images.entry(curIdx);
 #ifdef _WIN32
-        {
-            std::wstring ws = entry.path.wstring();
-            int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
-            if (len > 0) { imgPath.resize(len - 1); WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, imgPath.data(), len, nullptr, nullptr); }
-        }
+            {
+                std::wstring ws = entry.path.wstring();
+                int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                if (len > 0) { s_adjCachedPath.resize(len - 1); WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s_adjCachedPath.data(), len, nullptr, nullptr); }
+            }
 #else
-        imgPath = entry.path.string();
+            s_adjCachedPath = entry.path.string();
 #endif
-        editor::EditorAdjustData adjData;
-        editor::editorLoadAdjustDataForPath(imgPath, adjData);
+            editor::editorLoadAdjustDataForPath(s_adjCachedPath, s_adjCachedData);
+        }
+        const auto& imgPath = s_adjCachedPath;
+        const auto& adjData = s_adjCachedData;
         if (!adjData.isDefault()) {
             // 需要调色: 创建临时纹理, GPU调色
             static render::TexHandle s_viewerAdjTex = render::INVALID_TEX;
