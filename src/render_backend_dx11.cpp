@@ -177,17 +177,17 @@ static const char* kBrushPSSrc = R"(
             if (rnd > density) discard;
             alpha = 0.12;
         } else if (shape == 3) {
-            // 粉笔: 固定hash discard + MAX blend
-            // density=hardness: h=0→0%保留, h=1→100%保留
-            // 固定hash(基于像素坐标, 不含dabSeed): 同一像素在所有dab中discard结果一致
-            // → 重叠dab不互相填补 → 保留true颗粒感
-            // → 但不同图层/不同位置的颗粒自然不同(因为像素坐标不同)
+            // 粉笔: per-dab种子discard + MAX blend
+            // density=hardness: h=0→0%保留(无笔迹), h=1→100%(实心)
+            // per-dab种子: 不同dab/笔画/图层的颗粒图案不同 → 合并时叠加
+            // MAX blend: 重叠dab取最大alpha, 不累积
             if (pixelDist > r) discard;
             float base = smoothFade(pixelDist, innerR, r);
-            float density = hardness; // 直接等于硬度
+            float density = hardness;
             uint ix = (uint)i.pos.x;
             uint iy = (uint)i.pos.y;
-            uint h = ix * 374761393u + iy * 668265263u;
+            uint seed = (uint)i.dabSeed;
+            uint h = ix * 374761393u + iy * 668265263u + seed * 1442695040u;
             h = (h ^ (h >> 13)) * 1274126177u;
             float rnd = float(h & 0xFFFF) / 65535.0;
             if (rnd > density) discard;
