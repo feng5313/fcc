@@ -3054,6 +3054,9 @@ int main(int argc, char **argv) {
         if (particles::g_particleUI) {
           particles::g_particleUI->rippleWindScale(rippleBreeze, rippleAirwave);
         }
+        // 声浪/声场有效触发水波的时间戳: 雨丝/冰雹在此后3秒内暂停触发水波
+        // (声浪冲击的延迟落点最多360ms, 加上传播消散约1s, 3秒覆盖完整周期)
+        static double s_soundRippleLastT = 0.0;
         // 重低音爆发→声浪冲击: 从下往上延迟触发 (底部0ms→顶部360ms)
         // 声场模式开启时关闭此效果, 只允许声场对水波冲击
         {
@@ -3087,9 +3090,11 @@ int main(int argc, char **argv) {
                 if (nDrops > 8) nDrops = 8;
                 // 从下往上延迟: UV空间 windDirV=-1 (v减小=向上)
                 // injectDelayedDrops按投影计算: v大(底部)→delay小, v小(顶部)→delay大
-                if (rad >= 0.05f && str >= 1e-6f)
+                if (rad >= 0.05f && str >= 1e-6f) {
                   dx11ripples::injectDelayedDrops(nDrops, rad, str,
                                                   0.0f, -1.0f, 0.36f);
+                  s_soundRippleLastT = curTime;
+                }
               }
             }
           } else {
@@ -3119,7 +3124,9 @@ int main(int argc, char **argv) {
               boundVMax = 1.0f;
             }
 
+            bool sfAnyRippleHit = false; // 本帧声场是否有效触发了水波
             for (const auto& [sx, sy, sforce] : sfImpacts) {
+              bool sfRippleHit = false; // 本轮声场是否有效触发了水波
               // --- 水面冲击 ---
               // force(=ratio归一化能量)范围0~1
               if (hasRippleEmitter) {
@@ -3153,17 +3160,23 @@ int main(int argc, char **argv) {
                   float u2 = uBase + uOffset;
                   // 每个落点力度减半(2个落点合计不变)
                   float strHalf = str * 0.5f;
-                  if (u1 >= 0.0f && u1 <= 1.0f)
+                  if (u1 >= 0.0f && u1 <= 1.0f) {
                     dx11ripples::injectDropAt(u1, v, rad, strHalf);
-                  if (u2 >= 0.0f && u2 <= 1.0f)
+                    sfRippleHit = true;
+                  }
+                  if (u2 >= 0.0f && u2 <= 1.0f) {
                     dx11ripples::injectDropAt(u2, v, rad, strHalf);
+                    sfRippleHit = true;
+                  }
                 } else {
                   // 高频段: 使用原始立体声定位
                   // sx(-1~1) 映射到水面边界 [boundUMin, boundUMax]
                   float u = boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
                   if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
-                    if (str > 1e-6f)
+                    if (str > 1e-6f) {
                       dx11ripples::injectDropAt(u, v, rad, str);
+                      sfRippleHit = true;
+                    }
                   }
                 }
               }
@@ -3177,7 +3190,11 @@ int main(int argc, char **argv) {
                   g_softbody.poke(u, vi, pokeStrength);
                 }
               }
+              sfAnyRippleHit = sfAnyRippleHit || sfRippleHit;
             }
+            // 声场有效触发水波 → 更新时间戳 (雨丝3秒内暂停)
+            if (sfAnyRippleHit)
+              s_soundRippleLastT = curTime;
             // --- 粒子散开冲量 ---
             // 声场不再直接触发粒子散开冲量(避免低音持续驱散昆虫)
             // 散开冲量只由鼠标左键点击触发(particle_ui.cpp中处理)
@@ -3235,10 +3252,17 @@ int main(int argc, char **argv) {
           const float kWeatherRadMul = 0.3f;     // 雨/雹水面水花大小 ×0.3
           const float kHailRadMul = 1.5f * kWeatherRadMul;
           const bool rippleDriveOn = (baseRad >= 0.05f && baseStr >= 1e-4f);
+          // 声浪/声场有效触发水波后 3秒内暂停雨丝/冰雹触发水波
+          // (声浪冲击波纹大而明显, 雨丝小波纹叠加会破坏视觉)
+          const double kSoundRippleSuppressSec = 3.0;
+          const bool soundRippleSuppress =
+              (s_soundRippleLastT > 0.0 &&
+               (curTime - s_soundRippleLastT) < kSoundRippleSuppressSec);
           float rainRate = 0.0f;
           float hailRate = 0.0f;
           int rainN = 0, hailN = 0;
-          if (rippleDriveOn && weatherMaskOn && particles::g_particleSystem) {
+          if (rippleDriveOn && weatherMaskOn && !soundRippleSuppress &&
+              particles::g_particleSystem) {
             for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
               const auto& e = particles::g_particleSystem->getEmitter(i);
               if (e.emitRate <= 0.0f) continue;
