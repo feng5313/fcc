@@ -512,12 +512,17 @@ static void skipMusic(int direction) {
     for (int i = 0; i < (int)musicIdx.size(); i++) {
         if (musicIdx[i] == curIdx) { pos = i; break; }
     }
+    dbgPrint("[音乐面板] skipMusic(%d): curIdx=%d musicListPos=%d listSize=%d currentSource=%s\n",
+             direction, curIdx, pos, (int)musicIdx.size(), v.currentSource.c_str());
     if (pos < 0) { // 当前不是音乐文件，直接播放第一个
+        dbgPrint("[音乐面板] skipMusic: 当前文件不在音乐列表中，播放第一个\n");
         showImage(musicIdx[0]);
         return;
     }
     int n = (int)musicIdx.size();
     int nextPos = ((pos + direction) % n + n) % n;
+    dbgPrint("[音乐面板] skipMusic: 从 pos=%d 跳到 pos=%d (idx=%d) path=%s\n",
+             pos, nextPos, musicIdx[nextPos], v.images.source(musicIdx[nextPos]).c_str());
     showImage(musicIdx[nextPos]);
 }
 
@@ -589,7 +594,7 @@ bool renderMusicControlPanel() {
             bool trackFinished = (cueCurT < (int)s_cueTracks.size()-1)
                 ? (pos >= trackEnd - 0.05 && !media::isPaused())
                 : atEnd; // 最后一首用 atEnd
-            if(trackFinished && (v.currentTime - s_lastCueTrackJump) > 0.3){
+            if(trackFinished && !v.pendingVideoInit && (v.currentTime - s_lastCueTrackJump) > 0.3){
                 s_lastCueTrackJump = v.currentTime;
                 if(cueCurT < (int)s_cueTracks.size()-1){
                     int nextT = cueCurT + 1;
@@ -598,15 +603,21 @@ bool renderMusicControlPanel() {
                 } else {
                     // CUE 最后一首结束，跳到下一个音乐文件
                     dbgPrint("[CUE] 最后曲目结束，跳到下一首音乐文件\n");
+                    media::setLoop(false);
                     skipMusic(1);
+                    s_loopApplied = false;
                 }
             }
         } else if(atEnd
+           && !v.pendingVideoInit  // 有异步加载在等待时不重复跳，防止绕回同一首
            && (v.currentTime - s_lastSkipTime) > 0.5){
             s_lastSkipTime = v.currentTime;
+            // skipMusic 前强制设 loop=false：防止 promote 时从旧槽继承错误的 loop=true
+            media::setLoop(false);
             dbgPrint("[音乐面板] 列表循环：当前歌曲结束(eof=%d,pos=%.2f,dur=%.2f)，跳到下一首\n",
                      (int)eof, pos, dur);
             skipMusic(1);
+            s_loopApplied = false; // 强制下一帧重新 apply loop（确保新文件 loop-file=no）
         }
     }
     // 不循环模式：结束时暂停

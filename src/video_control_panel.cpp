@@ -315,7 +315,8 @@ bool renderVideoControlPanel() {
         // 位置检测不要求 !isPaused：keep-open 会在末尾自动暂停，
         // 此时 isPaused=true，如果加 !isPaused 条件则永远检测不到末尾
         bool atEnd = eof || (dur>0 && pos>=dur-0.1);
-        if(atEnd && (v.currentTime - s_lastSkipTime) > 0.5){
+        if(atEnd && !v.pendingVideoInit
+           && (v.currentTime - s_lastSkipTime) > 0.5){
             s_lastSkipTime = v.currentTime;
             dbgPrint("[面板] 列表循环：视频结束(eof=%d)，跳到下一个视频\n", (int)media::eofReached());
             // 列表循环：清除当前文件的位置（末尾位置会导致切回时立即EOF）
@@ -345,7 +346,9 @@ bool renderVideoControlPanel() {
                     std::string targetPath = v.images.entry(nextVideoIdx).path.string();
                     v.videoPositions.erase(targetPath);
                     v.videoPaused.erase(targetPath);
+                    media::setLoop(false); // 防止 promote 时继承错误的 loop=true
                     showImage(nextVideoIdx);
+                    s_loopApplied = false; // 强制下一帧重新 apply loop
                 }
             }
         }

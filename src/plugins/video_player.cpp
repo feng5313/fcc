@@ -524,9 +524,11 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
         mpv_set_option_string(m_mpv, "demuxer-max-back-bytes", backBuf);
     }
     mpv_set_option_string(m_mpv, "demuxer-seekable-cache", "yes");
-    // 默认 loop-file=inf：mpv 加载新文件时将 file-local option 重置为此全局默认值。
+    // 默认 loop-file=no：mpv 加载新文件时将 file-local option 重置为此全局默认值。
     // FILE_LOADED 事件中会根据 m_loop 再次设置（单文件循环=inf，列表/不循环=no）。
-    mpv_set_option_string(m_mpv, "loop-file", "inf");
+    // 默认 no 而非 inf：万一 FILE_LOADED 尚未处理时文件已到 EOF，
+    // no 模式下 keep-open 会暂停 → 面板可靠检测 EOF → 列表循环正常工作。
+    mpv_set_option_string(m_mpv, "loop-file", "no");
     mpv_set_option_string(m_mpv, "audio-wait-open", "1");
     // AO 初始化失败时落到 null（而非无 AO），便于检测并在设备恢复后 ao-reload
     mpv_set_option_string(m_mpv, "audio-fallback-to-null", "yes");

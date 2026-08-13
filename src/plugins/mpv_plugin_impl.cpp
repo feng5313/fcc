@@ -690,6 +690,10 @@ static void prefetchDoSync(VideoPluginHandle* h, const std::string& path, double
     vp->setStandbyMode(true);
     vp->setDemuxerProfile(false);
     vp->setOutputMuted(true); // FILE_LOADED 不得把预读槽恢复成有声
+    // 预读槽加载文件时设 loop=false：FILE_LOADED 会用 m_loop 设置 loop-file，
+    // 若保留默认 m_loop=true 则 loop-file=inf → 列表循环无法检测 EOF → 歌曲重复。
+    // promoteSlot 中会从旧槽继承正确的 loop 值并覆盖。
+    vp->setLoop(false);
     bool ok = false;
     try {
         ok = vp->loadFile(path, startTime, true);
@@ -1280,7 +1284,7 @@ void vp_set_loop(VideoPluginHandle* h, bool loop) {
 }
 
 bool vp_loop(VideoPluginHandle* h) {
-    return h && h->player ? h->player->loop() : true;
+    return h && h->player ? h->player->loop() : false;
 }
 
 bool vp_eof_reached(VideoPluginHandle* h) {

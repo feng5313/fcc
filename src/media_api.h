@@ -212,7 +212,7 @@ inline void setLoop(bool lp) {
 }
 inline bool loop() {
     auto* vf = plugins().videoFuncs(); auto* vh = plugins().videoHandle();
-    return vf && vh && vf->loop ? vf->loop(vh) : true;
+    return vf && vh && vf->loop ? vf->loop(vh) : false;
 }
 inline bool eofReached() {
     auto* mpv = plugins().mpv();
