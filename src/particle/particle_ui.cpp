@@ -999,7 +999,7 @@ void ParticleUI::updateAndRender(float dt) {
     // 鼠标左键状态 — 鼠标在图片范围内才响应点击/长按
     bool lmbDown =
         env.mouseInside && ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
-    // cooldown计时器(所有驱散事件后10秒内不被鼠标吸引)
+    // cooldown计时器(左键散开后10秒内不被吸引)
     static float attractCooldown_ = 0.0f;
     static float lmbHoldTime_ = 0.0f;
 
@@ -1032,17 +1032,6 @@ void ParticleUI::updateAndRender(float dt) {
     }
     env.attractStrength = effectiveAttract;
     lmbWasDown_ = lmbDown;
-    // 声浪低音爆发 → 散开冲量 (仅在有效吸引 effectiveAttract>0 时作为驱离力;
-    //   包括吸引模式正常态、以及驱散模式下长按进入吸引状态;
-    //   否则声浪走原有 breezeWind 通道作为风力效果处理)
-    // 数据源: PluginHost bassBurstIntensity(0~1) / bassBurstRemain(>0=活跃)
-    if (effectiveAttract > 0.0f) {
-      float bassIntensity = plugins().bassBurstIntensity();
-      if (plugins().bassBurstRemain() > 0.0f && bassIntensity > 0.0f) {
-        scatterImpulse_ = std::max(scatterImpulse_, bassIntensity);
-        attractCooldown_ = 10.0f; // 低音驱散后也触发10秒不被吸引
-      }
-    }
     env.scatterImpulse = std::max(env.scatterImpulse, scatterImpulse_);
     scatterImpulse_ *= 0.92f;
     if (scatterImpulse_ < 0.01f)
@@ -1824,9 +1813,9 @@ void ParticleUI::renderUI() {
                              -1.0f, 1.0f, "%.2f");
           if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s",
-                              _(u8"负值驱散, 正值吸引, 0=无效果. 默认-0.2"));
+                              _(u8"正值吸引(昆虫绕鼠标飞行), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"));
           vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
-          mouseAttract_ = vfxC_; // vfxC→mouseAttract: 统一参数通道
+          mouseAttract_ = vfxC_;
         } else if (pt == ParticleType::Lightning) {
           // 与 fl.html 分形闪电参数对齐
           ImGui::SliderFloat(TI(u8"分支概率", "##ltBranch").c_str(), &vfxC_,

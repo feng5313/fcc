@@ -585,6 +585,12 @@ void showImage(int idx) {
     }
 
     skipVideoInit:
+    // 延迟初始化路径也要构建封面(纯文件I/O, 不依赖MPV播放器加载状态)
+    if (v.isMusic && media::musicCoverAvailable()) {
+        media::musicCoverBuild(v.currentSource);
+        media::musicLyricsBuild(v.currentSource);
+        syncMusicOverlayKey();
+    }
     if (v.isMusic && !v.firstFit) {
         // 音乐模式切歌：保持用户的缩放和拖拽位置，面板不跳动
         // 软重置水波：衰减速度1.5维持0.3秒后恢复

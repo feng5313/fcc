@@ -3177,18 +3177,10 @@ int main(int argc, char **argv) {
                 }
               }
             }
-            // --- 粒子散开冲量 (仅昆虫被吸引聚集时由低音驱散, 否则不触发) ---
-            if (particles::g_particleSystem && !sfImpacts.empty()) {
-              float totalForce = 0.0f;
-              for (const auto& [sx, sy, sforce] : sfImpacts)
-                totalForce += sforce;
-              float avgForce = totalForce / (float)sfImpacts.size();
-              if (avgForce > 0.1f) {
-                auto& env = particles::g_particleSystem->getEnvironment();
-                env.scatterImpulse = std::max(env.scatterImpulse,
-                                               avgForce * 3.0f * g_config.airwaveVolume);
-              }
-            }
+            // --- 粒子散开冲量 ---
+            // 声场不再直接触发粒子散开冲量(避免低音持续驱散昆虫)
+            // 散开冲量只由鼠标左键点击触发(particle_ui.cpp中处理)
+            // 声场对粒子的影响完全通过 breezeWind/airwaveWind 风力通道
           }
         }
         // 微风触发水波: 微风系数控制触发频率 (效果减半)

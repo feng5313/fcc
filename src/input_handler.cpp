@@ -553,7 +553,7 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
   case GLFW_KEY_F1:
     // F1 always toggles settings (fixed binding, not rebindable)
     toggleSettings();
-    v.showToast(isSettingsOpen() ? "设置" : "关闭");
+    // 面板开关不弹toast
     break;
   case GLFW_KEY_F4: break; // F4不再硬编码, 粒子面板通过keybind系统处理(默认P键)
   case GLFW_KEY_B:
@@ -1264,14 +1264,14 @@ static void processKeyboard(double curTime) {
       } else if (action == "toggle_particle_panel") {
         if (particles::g_particleUI) {
           particles::g_particleUI->toggleUI();
-          v.showToast(particles::g_particleUI->isUIVisible() ? "粒子系统" : "关闭");
+          // 面板开关不弹toast
         } else {
           v.requestParticleInit = true;
           v.requestParticlePanel = true;
         }
       } else if (action == "toggle_perf_panel") {
         bool on = togglePerfPanel();
-        v.showToast(on ? "Perf panel: ON" : "Perf panel: OFF");
+        // 面板开关不弹toast
       } else if (action == "toggle_cloth") {
         g_config.clothEnabled = !g_config.clothEnabled;
         v.showToast(g_config.clothEnabled ? _("全图布料: 开")

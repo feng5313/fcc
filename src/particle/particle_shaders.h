@@ -333,15 +333,9 @@ void main(){
     if(type==16u) totalDrift.z *= 1.4;
     accel += totalDrift * driftMag;
 
-    // --- 3.5 昆虫鼠标交互力 (v52: 正确的绕飞/驱散) ---
-    // 需求来源: 风主要求鼠标位置对飞行昆虫有吸引/驱散效果
-    //   吸引参数>0: 昆虫绕鼠标附近飞行(不聚点), 值越大绕飞半径越小, 吸引半径越大
-    //   吸引参数<0: 远离鼠标, 值越小驱散半径越大
-    //   默认-0.2(轻微驱散), 范围-1~1
-    // 数据来源: uMouse vec4 — xy=鼠标屏幕坐标(像素), z=吸引强度(-1~1), w=散开冲量(>0触发)
-    //           pos.xy=昆虫屏幕坐标(像素), seed=每粒子独立
-    // 原理: 在屏幕XY平面施加力 — 吸引=径向力(保持orbitR距离)+切向力(绕飞);
-    //       驱散=径向远离力(指数衰减)
+    // --- 3.5 昆虫鼠标交互力 ---
+    // attract参数: 正=吸引绕飞, 负=驱散; 绝对值0~1对应影响半径=图片宽度×|attract|/2
+    // 昆虫是活体自行飞行, 鼠标交互力与质量无关
     if(type==16u){
         vec2 mousePos = uMouse.xy;
         float attract = uMouse.z;       // -1~1: 正=吸引绕飞, 负=驱散
@@ -349,50 +343,42 @@ void main(){
         vec2 toMouse = mousePos - pos.xy;
         float dist = length(toMouse);
 
-        if(dist > 1.0 && abs(attract) > 0.001){
+        // 影响半径: |attract| × 图片宽度/2
+        float imgW = uBoundsMax.x - uBoundsMin.x;
+        float influenceR = abs(attract) * imgW * 0.5;
+
+        if(dist > 1.0 && abs(attract) > 0.001 && dist < influenceR){
             vec2 dir = toMouse / dist;  // 指向鼠标的单位向量
+            // falloff: 线性衰减(中心=1, 边缘=0), 不平方避免过度衰减
+            float falloff = 1.0 - dist / influenceR;
 
             if(attract > 0.0){
                 // === 吸引(正值): 绕鼠标附近飞行, 不聚点 ===
-                // 吸引半径: attract越大, 影响范围越大
-                float influenceRadius = 150.0 + attract * 350.0; // 0~500px
-                // 绕飞半径: attract越大, 绕飞圈越紧(越接近鼠标)
-                float orbitR = mix(200.0, 40.0, attract); // 弱吸引=大圈, 强吸引=小圈
-                // falloff: 距离越远力越弱
-                float falloff = 1.0 / (1.0 + (dist / influenceRadius) * (dist / influenceRadius));
-                // 径向力: 远距离拉向鼠标, 到达orbitR后停止拉近(不聚点)
+                float orbitR = mix(influenceR * 0.4, influenceR * 0.08, attract);
                 float radialError = dist - orbitR;
-                float radialForce = sign(radialError) * min(abs(radialError), 100.0) * 15.0 * attract * falloff * massInv;
-                // 切向力: 绕飞 (垂直于径向)
+                float radialForce = sign(radialError) * min(abs(radialError), 200.0) * 50.0 * attract * falloff;
                 vec2 tangent = vec2(-dir.y, dir.x);
                 float orbitSign = (fract(seed * 0.137) > 0.5) ? 1.0 : -1.0;
-                float tangentForce = attract * 3000.0 * falloff * orbitSign * massInv;
+                float tangentForce = attract * 8000.0 * falloff * orbitSign;
                 accel.xy += dir * radialForce + tangent * tangentForce;
-                // Z方向3D绕飞感
-                accel.z += sin(time * 2.0 + seed * 0.1) * attract * 150.0 * falloff * massInv;
+                accel.z += sin(time * 2.0 + seed * 0.1) * attract * 300.0 * falloff;
             } else {
-                // === 驱散(负值): 远离鼠标, 值越小驱散半径越大 ===
-                float repelRadius = 200.0 + (-attract) * 600.0; // 0→200px, -1→800px
-                float falloff = 1.0 / (1.0 + (dist / repelRadius) * (dist / repelRadius));
-                float repelForce = attract * 5000.0 * falloff * massInv; // attract<0→负=远离
+                // === 驱散(负值): 远离鼠标 ===
+                float repelForce = attract * 15000.0 * falloff;
                 accel.xy += dir * repelForce;
-                accel.z += cos(time * 2.5 + seed * 0.2) * attract * 120.0 * falloff * massInv;
+                accel.z += cos(time * 2.5 + seed * 0.2) * attract * 300.0 * falloff;
             }
         }
 
         // === 散开冲量 (鼠标点击/声浪低音) ===
-        // 受per-type airwaveScale控制, 不乘massInv (活体飞行不按质量计算外部冲击)
         if(scatter > 0.01){
-            uint pairIdx2 = (type % 2u) * 2u;
-            float airwaveSc = uTypeWindScale[type/2u][pairIdx2 + 1u]; // airwaveScale
-            float scatterK = (airwaveSc / 30000.0) * scatter; // 归一化0~1 × 冲量值
             vec2 toM = mousePos - pos.xy;
             float dist2 = length(toM);
             float falloff2 = (dist2 > 1.0) ? 1.0 / (1.0 + dist2 * dist2 * 0.000002) : 1.0;
             vec2 dir2 = (dist2 > 1.0) ? toM / dist2 : vec2(cos(seed*6.28), sin(seed*6.28));
-            accel.xy -= dir2 * scatterK * 5000.0 * falloff2;
+            accel.xy -= dir2 * scatter * 12000.0 * falloff2;
             float zScatter = fract(seed * 0.731) * 2.0 - 1.0;
-            accel.z += zScatter * scatterK * 2500.0 * falloff2;
+            accel.z += zScatter * scatter * 6000.0 * falloff2;
         }
     }
 
