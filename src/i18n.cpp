@@ -717,6 +717,11 @@ void I18n::initDefaults() {
     t["声道: 5.1环绕"] = "Ch: 5.1 Surround";
     t["声道: 7.1环绕"] = "Ch: 7.1 Surround";
     t["声道: 立体声"] = "Ch: Stereo";
+    // 均衡器
+    t["声道平衡"] = "Channel Balance";
+    t["左"] = "L";
+    t["右"] = "R";
+    t["中"] = "C";
     t["关闭字幕"] = "Subtitles Off";
     t["多声道 5.1"] = "Multich 5.1";
     t["立体声 2.0"] = "Stereo 2.0";
@@ -1715,6 +1720,11 @@ void I18n::initDefaults() {
     t["声道: 5.1环绕"] = "チャンネル: 5.1サラウンド";
     t["声道: 7.1环绕"] = "チャンネル: 7.1サラウンド";
     t["声道: 立体声"] = "チャンネル: ステレオ";
+    // 均衡器
+    t["声道平衡"] = "チャンネルバランス";
+    t["左"] = "左";
+    t["右"] = "右";
+    t["中"] = "中";
     t["关闭字幕"] = "字幕オフ";
     t["多声道 5.1"] = "マルチチャンネル 5.1";
     t["立体声 2.0"] = "ステレオ 2.0";
@@ -2736,6 +2746,11 @@ void I18n::initDefaults() {
     t["声道: 5.1环绕"] = "Canaux: 5.1 Surround";
     t["声道: 7.1环绕"] = "Canaux: 7.1 Surround";
     t["声道: 立体声"] = "Canaux: Stéréo";
+    // 均衡器
+    t["声道平衡"] = "Balance canaux";
+    t["左"] = "G";
+    t["右"] = "D";
+    t["中"] = "C";
     t["关闭字幕"] = "Sous-titres Désactivés";
     t["多声道 5.1"] = "Multicanal 5.1";
     t["立体声 2.0"] = "Stéréo 2.0";
@@ -3759,6 +3774,11 @@ void I18n::initDefaults() {
     t["声道: 5.1环绕"] = "Kanäle: 5.1 Surround";
     t["声道: 7.1环绕"] = "Kanäle: 7.1 Surround";
     t["声道: 立体声"] = "Kanäle: Stereo";
+    // Equalizer
+    t["声道平衡"] = "Kanalbalance";
+    t["左"] = "L";
+    t["右"] = "R";
+    t["中"] = "M";
     t["关闭字幕"] = "Untertitel Aus";
     t["多声道 5.1"] = "Mehrkanal 5.1";
     t["立体声 2.0"] = "Stereo 2.0";
@@ -4782,6 +4802,11 @@ void I18n::initDefaults() {
     t["声道: 5.1环绕"] = "Canales: 5.1 Surround";
     t["声道: 7.1环绕"] = "Canales: 7.1 Surround";
     t["声道: 立体声"] = "Canales: Estéreo";
+    // Ecualizador
+    t["声道平衡"] = "Balance de canales";
+    t["左"] = "I";
+    t["右"] = "D";
+    t["中"] = "C";
     t["关闭字幕"] = "Subtítulos Desactivados";
     t["多声道 5.1"] = "Multicanal 5.1";
     t["立体声 2.0"] = "Estéreo 2.0";

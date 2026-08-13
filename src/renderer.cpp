@@ -1211,6 +1211,28 @@ void renderFrame() {
             settingsSave();
         }
     }
+    // 均衡器持久化：运行时 balance/gains 变化 → 异步保存到 fcc.json
+    {
+        static float s_lastSavedBalance = 0.0f;
+        static float s_lastSavedGains[EQ_BAND_COUNT] = {0,0,0,0,0,0,0,0,0,0};
+        static double s_lastEqSaveTime = 0;
+        bool eqDirty = false;
+        if (g_config.audioBalance != s_lastSavedBalance) eqDirty = true;
+        for (int i = 0; i < EQ_BAND_COUNT; i++) {
+            if (g_config.eqGains[i] != s_lastSavedGains[i]) { eqDirty = true; break; }
+        }
+        if (eqDirty) {
+            if (g_viewer.currentTime - s_lastEqSaveTime > 1.0) {
+                s_lastEqSaveTime = g_viewer.currentTime;
+                s_lastSavedBalance = g_config.audioBalance;
+                memcpy(s_lastSavedGains, g_config.eqGains, sizeof(s_lastSavedGains));
+                settingsSave();
+            }
+        } else {
+            s_lastSavedBalance = g_config.audioBalance;
+            memcpy(s_lastSavedGains, g_config.eqGains, sizeof(s_lastSavedGains));
+        }
+    }
 
     // 弹出全局UI字体
     if (uiFont)

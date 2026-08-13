@@ -105,6 +105,20 @@ int  vp_audio_channels(VideoPluginHandle* handle);
 void vp_set_audio_channels(VideoPluginHandle* handle, const char* mode);
 void vp_audio_channel_mode(VideoPluginHandle* handle, char* buf, int buf_sz);
 
+// ---- Audio balance (stereo pan) ----
+// balance: -1.0 (full left) ~ +1.0 (full right), 0.0 = center
+void vp_set_audio_balance(VideoPluginHandle* handle, float balance);
+// Returns current balance (-1.0 ~ +1.0), 0.0 if unavailable
+float vp_get_audio_balance(VideoPluginHandle* handle);
+
+// ---- Equalizer (multi-band) ----
+// Set firequalizer audio filter with given frequency bands and gains.
+// freqs: array of center frequencies in Hz (e.g. 31, 62, 125, ...)
+// gains: array of gains in dB (-20 ~ +20, 0 = flat)
+// count: number of bands (max 16)
+// Passing count=0 clears the equalizer filter.
+void vp_set_equalizer(VideoPluginHandle* handle, const float* freqs, const float* gains, int count);
+
 // ---- Music cover browsing ----
 // Build cover list for a music file. Returns total count (item 0 = mpv default).
 int  vp_music_cover_build(VideoPluginHandle* handle, const char* musicPath);

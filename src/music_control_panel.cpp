@@ -136,7 +136,7 @@ static ImU32 cAct(int a){return IM_COL32(255,255,255,a*70/255);}
 
 enum IC{IC_Play,IC_Pause,IC_Prev,IC_Next,IC_RW,IC_FF,
         IC_LoopNone,IC_LoopFile,IC_LoopList,IC_Volume,IC_Mute,IC_List,
-        IC_Lyrics,IC_Cover,IC_AirWave};
+        IC_Lyrics,IC_Cover,IC_AirWave,IC_EQ};
 
 static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
     ImGuiWindow* w=ImGui::GetCurrentWindow();
@@ -310,6 +310,25 @@ static bool iconBtn(const char* id, IC ic, ImVec2 sz, int a, bool hl=false) {
         }
         break;
     }
+    case IC_EQ:{
+        // 均衡器图标：三个垂直滑块 + 底座线
+        float s2=s*1.15f;
+        float tk=s2*0.10f;
+        // 底座线
+        dl->AddLine({cx-s2*0.55f,cy+s2*0.55f},{cx+s2*0.55f,cy+s2*0.55f},col,tk);
+        // 三个滑块（x间距, 各自的把手位置）
+        float sliderXs[3]={-s2*0.35f, 0.0f, s2*0.35f};
+        float sliderTops[3]={-s2*0.55f, -s2*0.55f, -s2*0.55f};
+        float handlePos[3]={-s2*0.1f, -s2*0.3f, s2*0.2f}; // 三个滑块把手不同高度
+        for(int i=0;i<3;i++){
+            float sx=cx+sliderXs[i];
+            // 竖线
+            dl->AddLine({sx,cy+sliderTops[i]},{sx,cy+s2*0.55f},col,tk*0.7f);
+            // 把手（小水平线）
+            dl->AddLine({sx-s2*0.12f,cy+handlePos[i]},{sx+s2*0.12f,cy+handlePos[i]},col,tk);
+        }
+        break;
+    }
     }
     return p;
 }
@@ -382,6 +401,8 @@ void forceHideMusicControlPanel(){
     s_loopApplied=false;
     s_listPopupOpen=false;
     s_popupRectValid=false;
+    // 关闭所有可能的弹出框（在 ImGui frame 内调用）
+    if(ImGui::IsPopupOpen("##meqpop")) ImGui::CloseCurrentPopup();
 }
 
 // 收集所有音乐文件索引（带缓存，避免每帧遍历）
@@ -568,6 +589,8 @@ bool renderMusicControlPanel() {
     static std::string s_lastAppliedSource;
     if(!s_loopApplied || s_lastAppliedSource != curSource){
         media::setLoop(s_loopMode==1);
+        media::setAudioBalance(g_config.audioBalance);
+        media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
         s_loopApplied=true;
         s_lastAppliedSource = curSource;
     }
@@ -710,7 +733,7 @@ bool renderMusicControlPanel() {
         return false;
     }
 
-    s_listPopupPrev = ImGui::IsPopupOpen("##mlistpop") || ImGui::IsPopupOpen("##mcoverpop");
+    s_listPopupPrev = ImGui::IsPopupOpen("##mlistpop") || ImGui::IsPopupOpen("##mcoverpop") || ImGui::IsPopupOpen("##meqpop");
 
     if(s_listPopupPrev){
         s_alpha=1.0f;
@@ -818,7 +841,7 @@ bool renderMusicControlPanel() {
     float btnAreaW = panelX + panelW - 8.0f - appX;
 
     // ══ 数据驱动响应式布局 ══
-    // 隐藏优先级：文件名(0) > 倍率(1) > 时间(2) > 快进快退(3) > 上一首下一首(4) > 循环(5) > 封面(6) > 歌词(6.5) > 声浪(7) > 音量(8) > 静音(9) > 列表(10) > 应用名(11) > 所有空白(消除gap) > 播放/暂停(12) > 电源(永不隐藏)
+    // 隐藏优先级：均衡器(0.5) > 文件名(0) > 倍率(1) > 时间(2) > 快进快退(3) > 上一首下一首(4) > 循环(5) > 封面(6) > 歌词(6.5) > 声浪(7) > 音量(8) > 静音(9) > 列表(10) > 应用名(11) > 所有空白(消除gap) > 播放/暂停(12) > 电源(永不隐藏)
     struct Elem { float prio; float baseW; int gapCount; bool show; };
     Elem elems[] = {
         {3, btnS*2, 2, true},          // RW+FF
@@ -830,6 +853,7 @@ bool renderMusicControlPanel() {
         {6.5f, pbS, 1, true},          // Lyrics (在声浪左侧)
         {7, pbS, 1, true},             // AirWave (在歌词右侧)
         {8, volW, 1, true},            // Volume
+        {0.5f, pbS, 1, true},          // EQ (隐藏优先级最高=最先隐藏, 在静音左侧)
         {9, pbS, 1, true},             // Mute
         {10, pbS+8.0f, 1, true},       // List (+8 extra spacing)
         {11, appVerTotalW, 0, true},   // App name+version
@@ -846,6 +870,11 @@ bool renderMusicControlPanel() {
 
     // 文件名隐藏优先级最高：在贪心循环之前，用所有元素可见时的宽度判断
     bool showFname = (btnAreaW - visWidth(gap)) >= 240; // 文件名区固定200px+余量
+
+    // 阶段0：EQ 隐藏优先级最高（最先隐藏）
+    if(visWidth(gap) > btnAreaW) {
+        for(auto& e : elems) if(e.prio==0.5f){ e.show=false; }
+    }
 
     // 阶段1：贪心隐藏普通元素 (prio 1~11, 含0.5步进)
     float prios[] = {1,2,3,4,5,6,6.5f,7,8,9,10,11};
@@ -878,7 +907,7 @@ bool renderMusicControlPanel() {
     float fnameActualW = 0;
     if(showFname) fnameActualW = fnameTotalW;
 
-    bool showAppName = elems[11].show;
+    bool showAppName = elems[12].show;
     float btnAreaStart = showAppName ? (appX + appVerTotalW) : appX;
     float effAreaW = btnAreaW - (showAppName ? appVerTotalW : 0);
     float totalW = visFixedW + fnameActualW;
@@ -897,9 +926,10 @@ bool renderMusicControlPanel() {
     bool showLyrics  = elems[6].show;
     bool showAirWave = elems[7].show;
     bool showVolume  = elems[8].show;
-    bool showMute    = elems[9].show;
-    bool showList    = elems[10].show;
-    bool showPlay    = elems[12].show;
+    bool showEQ      = elems[9].show;
+    bool showMute    = elems[10].show;
+    bool showList    = elems[11].show;
+    bool showPlay    = elems[13].show;
 
     // ── 绘制应用名+版本号 ──
     if(showAppName) {
@@ -1083,6 +1113,15 @@ bool renderMusicControlPanel() {
         curX+=pbS+gap;
     }
 
+    // ── 均衡器 ──
+    static float s_eqBtnX = 0, s_eqBtnW = 0; // EQ按钮屏幕位置（用于弹出窗口定位）
+    if(showEQ) {
+        ImGui::SetCursorScreenPos({curX,btnY});
+        s_eqBtnX = curX; s_eqBtnW = pbS;
+        if(iconBtn("##meq",IC_EQ,{pbS,pbS},a)){ImGui::OpenPopup("##meqpop");setPanelResident(v);}
+        curX+=pbS+gap;
+    }
+
     // ── 静音 ──
     if(showMute) {
      ImGui::SetCursorScreenPos({curX,btnY});
@@ -1137,6 +1176,199 @@ bool renderMusicControlPanel() {
         }
     }
     ImGui::PopFont();
+
+    // ── 均衡器弹出小窗 ──
+    {
+        float eqPopW = 360.0f;
+        float eqPopH = 230.0f;
+        float eqBtnCenterX = s_eqBtnX + s_eqBtnW * 0.5f;
+        float eqPopX = std::clamp(eqBtnCenterX - eqPopW * 0.5f, panelX + 8.0f, panelX + panelW - eqPopW - 8.0f);
+        float eqPopY = btnY - eqPopH - 2;
+        if(eqPopY < 0) eqPopY = panelY + panelH + 2;
+
+        ImGui::SetNextWindowPos({eqPopX, eqPopY});
+        ImGui::SetNextWindowSize({eqPopW, eqPopH});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12, 8});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4, 6});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8);
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(18, 18, 24, 245));
+        ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(60, 60, 75, 120));
+        if(ImGui::BeginPopup("##meqpop", ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar)) {
+            {ImRect pr = ImGui::GetCurrentWindow()->Rect();
+             s_popupX = pr.Min.x; s_popupY = pr.Min.y; s_popupW = pr.Max.x - pr.Min.x; s_popupH = pr.Max.y - pr.Min.y; s_popupRectValid = true;}
+
+            ImGui::PushFont(nullptr, fontBase);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            float padX = 12.0f;
+
+            // ── 标题 ──
+            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(180, 180, 195, 255));
+            ImGui::TextUnformatted(_("均衡器"));
+            ImGui::PopStyleColor();
+            ImGui::Separator();
+
+            // ── 声道平衡 ──
+            {
+                float balance = g_config.audioBalance * 100.0f;
+                float lblW = 18.0f;
+                float sliderW = eqPopW - 2 * padX - 2 * lblW - 8.0f;
+                float balY = ImGui::GetCursorPosY();
+                // "左" 标签
+                ImGui::SetCursorPosX(padX);
+                ImGui::AlignTextToFramePadding();
+                ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(160, 190, 255, 220));
+                ImGui::TextUnformatted(_("左"));
+                ImGui::PopStyleColor();
+                // 滑块
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(35, 35, 45, 200));
+                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(50, 50, 65, 220));
+                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(60, 60, 80, 240));
+                ImGui::PushStyleColor(ImGuiCol_SliderGrab, IM_COL32(100, 160, 220, 230));
+                ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, IM_COL32(130, 180, 240, 255));
+                ImGui::SetNextItemWidth(sliderW);
+                // 拖动中仅更新 UI 显示值（避免每次重建 af 滤镜链导致爆音），
+                // 鼠标释放(IsItemDeactivatedAfterEdit)时才应用一次
+                if(ImGui::SliderFloat("##meqbal", &balance, -100.0f, 100.0f, "%.0f")) {
+                    g_config.audioBalance = balance / 100.0f;
+                    v.needsUpdate = true;
+                    setPanelResident(v);
+                }
+                if (ImGui::IsItemDeactivatedAfterEdit()) {
+                    media::setAudioBalance(g_config.audioBalance);
+                    v.needsUpdate = true;
+                    setPanelResident(v);
+                }
+                ImGui::PopStyleColor(5);
+                // "右" 标签
+                ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
+                ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 170, 160, 220));
+                ImGui::TextUnformatted(_("右"));
+                ImGui::PopStyleColor();
+            }
+
+            ImGui::Spacing();
+
+            // ── 均衡器频段滑块（垂直） ──
+            {
+                float sliderH = 90.0f;
+                float sliderW = 24.0f;
+                float gap = 5.0f;
+                float totalSliderW = EQ_BAND_COUNT * sliderW + (EQ_BAND_COUNT - 1) * gap;
+                float startX = padX + (eqPopW - 2 * padX - totalSliderW) * 0.5f;
+                float innerLeft = ImGui::GetCursorScreenPos().x - ImGui::GetScrollX();
+                float sliderRowY = ImGui::GetCursorPosY();
+                float sliderRowScreenY = ImGui::GetCursorScreenPos().y;
+
+                // 0dB 中线（背景刻度线）
+                float midY = sliderRowScreenY + sliderH * 0.5f;
+                float lineX0 = innerLeft + startX - 4.0f;
+                float lineX1 = lineX0 + totalSliderW + 8.0f;
+                dl->AddLine({lineX0, midY}, {lineX1, midY}, IM_COL32(80, 80, 100, 60), 1.0f);
+                // ±10dB 辅助线
+                for (float off : {0.25f, 0.75f}) {
+                    dl->AddLine({lineX0, sliderRowScreenY + sliderH * off}, {lineX1, sliderRowScreenY + sliderH * off}, IM_COL32(60, 60, 75, 40), 1.0f);
+                }
+
+                // 第一行：10个垂直滑块
+                // 拖动中仅更新 UI 显示值（避免每次重建 af 滤镜链导致爆音），
+                // 鼠标释放(IsItemDeactivatedAfterEdit)时才应用一次
+                bool applyEqNow = false;
+                for (int i = 0; i < EQ_BAND_COUNT; i++) {
+                    int gainInt = (int)std::round(g_config.eqGains[i]);
+                    gainInt = std::clamp(gainInt, -20, 20);
+                    ImGui::SetCursorPos({startX + i * (sliderW + gap), sliderRowY});
+                    ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(35, 35, 45, 200));
+                    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(50, 50, 65, 220));
+                    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(60, 60, 80, 240));
+                    // 正值=绿色, 负值=橙色, 零=灰色
+                    ImU32 grabCol = gainInt > 0 ? IM_COL32(100, 200, 120, 230) :
+                                   gainInt < 0 ? IM_COL32(220, 160, 80, 230) :
+                                                 IM_COL32(120, 120, 140, 180);
+                    ImU32 grabActiveCol = gainInt > 0 ? IM_COL32(130, 230, 150, 255) :
+                                         gainInt < 0 ? IM_COL32(240, 180, 100, 255) :
+                                                       IM_COL32(140, 140, 160, 200);
+                    ImGui::PushStyleColor(ImGuiCol_SliderGrab, grabCol);
+                    ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, grabActiveCol);
+                    char sliderId[8]; snprintf(sliderId, sizeof(sliderId), "##eq%d", i);
+                    if (ImGui::VSliderInt(sliderId, {sliderW, sliderH}, &gainInt, -20, 20, "")) {
+                        g_config.eqGains[i] = (float)gainInt;
+                        v.needsUpdate = true;
+                        setPanelResident(v);
+                    }
+                    if (ImGui::IsItemDeactivatedAfterEdit()) {
+                        applyEqNow = true;
+                    }
+                    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
+                        g_config.eqGains[i] = 0.0f;
+                        applyEqNow = true;
+                    }
+                    ImGui::PopStyleColor(5);
+                    if (i < EQ_BAND_COUNT - 1) ImGui::SameLine();
+                }
+
+                // 第二行：增益数值（小号，居中在每个滑块下方）
+                float valueY = sliderRowY + sliderH + 1.0f;
+                for (int i = 0; i < EQ_BAND_COUNT; i++) {
+                    int gi = (int)std::round(g_config.eqGains[i]);
+                    char valStr[8]; snprintf(valStr, sizeof(valStr), "%+d", gi);
+                    ImVec2 valSz = ImGui::CalcTextSize(valStr);
+                    ImGui::SetCursorPos({startX + i * (sliderW + gap) + (sliderW - valSz.x) * 0.5f, valueY});
+                    ImU32 valCol = gi > 0 ? IM_COL32(100, 200, 120, 200) :
+                                   gi < 0 ? IM_COL32(220, 160, 80, 200) :
+                                            IM_COL32(120, 120, 130, 150);
+                    ImGui::TextColored(ImVec4((float)((valCol>>0)&0xFF)/255.0f, (float)((valCol>>8)&0xFF)/255.0f,
+                                              (float)((valCol>>16)&0xFF)/255.0f, (float)((valCol>>24)&0xFF)/255.0f), "%s", valStr);
+                    if (i < EQ_BAND_COUNT - 1) ImGui::SameLine();
+                }
+
+                // 第三行：频率标签
+                float labelY = valueY + ImGui::GetTextLineHeightWithSpacing() + 1.0f;
+                for (int i = 0; i < EQ_BAND_COUNT; i++) {
+                    ImVec2 lblSz = ImGui::CalcTextSize(EQ_BAND_LABELS[i]);
+                    ImGui::SetCursorPos({startX + i * (sliderW + gap) + (sliderW - lblSz.x) * 0.5f, labelY});
+                    ImGui::TextDisabled("%s", EQ_BAND_LABELS[i]);
+                    if (i < EQ_BAND_COUNT - 1) ImGui::SameLine();
+                }
+
+                if (applyEqNow) {
+                    media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
+                    v.needsUpdate = true;
+                    setPanelResident(v);
+                }
+            }
+
+            // ── 重置按钮 ──
+            {
+                ImGui::Spacing();
+                float btnW = 90.0f;
+                ImGui::SetCursorPosX((eqPopW - btnW) * 0.5f);
+                ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(50, 50, 65, 200));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(70, 70, 90, 230));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(90, 90, 110, 255));
+                ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(200, 200, 210, 220));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4);
+                if (ImGui::Button(_("重置"), {btnW, 0})) {
+                    for (int i = 0; i < EQ_BAND_COUNT; i++) g_config.eqGains[i] = 0.0f;
+                    g_config.audioBalance = 0.0f;
+                    media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
+                    media::setAudioBalance(g_config.audioBalance);
+                    v.needsUpdate = true;
+                    setPanelResident(v);
+                }
+                ImGui::PopStyleVar();
+                ImGui::PopStyleColor(4);
+            }
+
+            ImGui::PopFont();
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(4);
+    }
 
     // ── 音乐列表面出小窗 ──
     // CUE 文件：显示曲目列表（TITLE + 起始时间）

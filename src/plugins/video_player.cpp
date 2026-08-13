@@ -1038,6 +1038,11 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             const char* loopVal = loop ? "inf" : "no";
             mpv_set_property_string(mpv, "loop-file", loopVal);
             dbgPrint("[视频] FILE_LOADED: 应用 loop-file=%s\n", loopVal);
+
+            // 重新应用音频滤镜（mpv 加载新文件时音频滤镜链被重置）
+            if (self) {
+                self->reapplyAudioFilters();
+            }
         }
         else if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
             // 新文件的 VIDEO_RECONFIG：loadFile 已先 stopRenderThread+pre-drain，
@@ -1251,6 +1256,45 @@ void VideoPlayer::kickPendingControls() {
     // stop() 后线程停着，pending 等下次 loadFile 拉起渲染线程再消费。
 }
 
+void VideoPlayer::reapplyAudioFilters() {
+    // 在渲染线程上下文中调用（FILE_LOADED 事件处理器内）
+    // mpv 加载新文件后音频滤镜链被重置，需要重新设置 pan + eq 滤镜
+    if (!m_mpv) return;
+
+    std::string af = buildAfFilterString();
+    int ret = mpv_set_property_string(m_mpv, "af", af.c_str());
+    pluginLog("[音频] FILE_LOADED 重新应用 af ret=%d filter=%s\n", ret, af.c_str());
+}
+
+std::string VideoPlayer::buildAfFilterString() {
+    // 构建完整 af 滤镜链: pan(声道平衡) + firequalizer(均衡器) 组合
+    // 该 mpv 版本只能用 set af 属性设置整个链，所以这里拼接完整字符串
+    std::string filters;
+
+    // pan 滤镜（声道平衡，balance≠0 时）
+    if (std::abs(m_balance) >= 0.001f) {
+        // balance: -1.0 = 全左, 0.0 = 居中(左右各满), +1.0 = 全右
+        // 线性衰减模型: 平衡向一侧移动时衰减另一侧
+        float leftGain = m_balance <= 0 ? 1.0f : (1.0f - m_balance);
+        float rightGain = m_balance >= 0 ? 1.0f : (1.0f + m_balance);
+        char buf[128];
+        snprintf(buf, sizeof(buf),
+                 "pan=stereo|c0=%.4f*c0|c1=%.4f*c1",
+                 (double)leftGain, (double)rightGain);
+        filters += buf;
+    }
+
+    // firequalizer 滤镜（均衡器，有非零增益时）
+    if (m_eqActive && !m_lastEqGains.empty()) {
+        if (!filters.empty()) filters += ",";
+        filters += "firequalizer=gain_entry='" + m_lastEqGains + "'";
+    }
+
+    // 包装为 lavfi 图（空=清空滤镜链）
+    if (filters.empty()) return "";
+    return "lavfi=[" + filters + "]";
+}
+
 void VideoPlayer::flushPendingControls() {
     if (!m_mpv) return;
     flushPendingDemuxer();
@@ -1299,6 +1343,26 @@ void VideoPlayer::flushPendingControls() {
         snprintf(cmd, sizeof(cmd), "%.3f", seekRel / 1000.0);
         const char* seekCmd[] = {"seek", cmd, "relative+exact", nullptr};
         mpv_command_async(m_mpv, 0, seekCmd);
+    }
+    // 音频滤镜链 (pan 声道平衡 + firequalizer 均衡器)
+    // 注意：该 mpv 版本不支持 af-add/af-remove 命令，必须用 set af 属性
+    // 设置整个滤镜链。pan 和 eq 组合在同一个 lavfi 图中（逗号分隔）。
+    {
+        std::string afFilter;
+        bool hasPending = false;
+        {
+            std::lock_guard<std::mutex> lk(m_eqMutex);
+            if (m_afPending) {
+                afFilter = m_pendingAfFilter;
+                m_afPending = false;
+                m_pendingAfFilter.clear();
+                hasPending = true;
+            }
+        }
+        if (hasPending) {
+            int ret = mpv_set_property_string(m_mpv, "af", afFilter.c_str());
+            pluginLog("[音频] set af ret=%d filter=%s\n", ret, afFilter.c_str());
+        }
     }
 }
 
@@ -1626,6 +1690,57 @@ std::string VideoPlayer::getAudioChannelMode() {
     std::string r(s);
     mpv_free(s);
     return r;
+}
+
+void VideoPlayer::setAudioBalance(float balance) {
+    if (m_isMidi) return; // MIDI 模式不支持 balance
+    m_balance = std::max(-1.0f, std::min(1.0f, balance));
+    // 重新构建滤镜链并排队应用
+    queueAfFilter(buildAfFilterString());
+}
+
+float VideoPlayer::getAudioBalance() {
+    return m_balance;
+}
+
+void VideoPlayer::queueAfFilter(const std::string& filter) {
+    {
+        std::lock_guard<std::mutex> lk(m_eqMutex);
+        m_pendingAfFilter = filter;
+        m_afPending = true;
+    }
+    kickPendingControls();
+}
+
+void VideoPlayer::setEqualizer(const float* freqs, const float* gains, int count) {
+    if (m_isMidi) return;
+
+    // 检查是否全零（无需滤镜）
+    bool allZero = true;
+    if (count > 0 && freqs && gains) {
+        for (int i = 0; i < count && i < 16; i++) {
+            if (std::abs(gains[i]) > 0.01f) { allZero = false; break; }
+        }
+    }
+
+    if (allZero || count <= 0 || !freqs || !gains) {
+        // 清除滤镜
+        m_eqActive = false;
+        m_lastEqGains.clear();
+    } else {
+        // 构建 firequalizer gain_entry 参数
+        std::string entries;
+        for (int i = 0; i < count && i < 16; i++) {
+            if (i > 0) entries += ";";
+            char buf[64];
+            snprintf(buf, sizeof(buf), "entry(%.1f,%.1f)", (double)freqs[i], (double)gains[i]);
+            entries += buf;
+        }
+        m_eqActive = true;
+        m_lastEqGains = entries;
+    }
+    // 重新构建滤镜链并排队应用
+    queueAfFilter(buildAfFilterString());
 }
 
 std::string VideoPlayer::getLyricsMetadata() {

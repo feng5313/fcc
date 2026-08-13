@@ -117,6 +117,13 @@ static json configToJson() {
   j["display"]["video_panel_auto_hide"] = g_config.videoPanelAutoHide;
   j["display"]["music_panel_auto_hide"] = g_config.musicPanelAutoHide;
   j["display"]["media_volume"] = g_config.mediaVolume;
+  // Equalizer
+  j["eq"]["balance"] = g_config.audioBalance;
+  {
+    json gainsArr = json::array();
+    for (int i = 0; i < EQ_BAND_COUNT; i++) gainsArr.push_back(g_config.eqGains[i]);
+    j["eq"]["gains"] = gainsArr;
+  }
   // Lyrics
   j["display"]["lyrics_font_size"] = g_config.lyricsFontSize;
   j["display"]["lyrics_font_family"] = g_config.lyricsFontName;
@@ -330,6 +337,13 @@ static void jsonToConfig(const json &j) {
   g_config.lyricsShadowB =
       get("display", "lyrics_shadow_b", g_config.lyricsShadowB);
   g_config.mediaVolume = get("display", "media_volume", g_config.mediaVolume);
+  // Equalizer
+  g_config.audioBalance = get("eq", "balance", g_config.audioBalance);
+  if (j.contains("eq") && j["eq"].contains("gains") && j["eq"]["gains"].is_array()) {
+    auto& ga = j["eq"]["gains"];
+    for (int i = 0; i < EQ_BAND_COUNT && i < (int)ga.size(); i++)
+      g_config.eqGains[i] = ga[i].get<float>();
+  }
   // Shadow
   g_config.shadowEnabled = get("shadow", "enabled", g_config.shadowEnabled);
   g_config.shadowBlur = get("shadow", "blur", g_config.shadowBlur);

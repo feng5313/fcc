@@ -1336,6 +1336,20 @@ void vp_audio_channel_mode(VideoPluginHandle* h, char* buf, int buf_sz) {
     } catch(...) { buf[0] = 0; }
 }
 
+// ---- Audio balance (stereo pan) ----
+void vp_set_audio_balance(VideoPluginHandle* h, float balance) {
+    if (h && h->player) try { h->player->setAudioBalance(balance); } catch(...) {}
+}
+float vp_get_audio_balance(VideoPluginHandle* h) {
+    if (!h || !h->player) return 0.0f;
+    try { return h->player->getAudioBalance(); } catch(...) { return 0.0f; }
+}
+
+// ---- Equalizer (multi-band) ----
+void vp_set_equalizer(VideoPluginHandle* h, const float* freqs, const float* gains, int count) {
+    if (h && h->player) try { h->player->setEqualizer(freqs, gains, count); } catch(...) {}
+}
+
 // ---- Music cover browsing ----
 
 // 检查并应用异步构建结果（在主线程的 std_plugin_update 中调用）

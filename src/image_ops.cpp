@@ -461,6 +461,11 @@ void showImage(int idx) {
                 return;
             }
             media::setVolume(v.videoVolume);
+            // 从配置应用均衡器和声道平衡
+            if (g_config.audioBalance != 0.0f) media::setAudioBalance(g_config.audioBalance);
+            bool hasEqGain = false;
+            for (int i = 0; i < EQ_BAND_COUNT; i++) if (g_config.eqGains[i] != 0.0f) { hasEqGain = true; break; }
+            if (hasEqGain) media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
             v.mediaInitialized = true;
             dbgPrint("[显示图片] 媒体播放器已初始化（持久）\n");
         }
@@ -1005,6 +1010,11 @@ void tryCompletePendingVideo() {
             return;
         }
         media::setVolume(v.videoVolume);
+        // 从配置应用均衡器和声道平衡
+        if (g_config.audioBalance != 0.0f) media::setAudioBalance(g_config.audioBalance);
+        bool hasEqGain = false;
+        for (int i = 0; i < EQ_BAND_COUNT; i++) if (g_config.eqGains[i] != 0.0f) { hasEqGain = true; break; }
+        if (hasEqGain) media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
         v.mediaInitialized = true;
         dbgPrint("[视频] 媒体播放器已初始化（延迟）\n");
     }

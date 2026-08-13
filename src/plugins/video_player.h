@@ -150,6 +150,17 @@ public:
     void setAudioChannels(const char* mode);
     std::string getAudioChannelMode();
 
+    // Audio balance (stereo pan): -1.0 (full left) ~ +1.0 (full right), 0.0 = center
+    void setAudioBalance(float balance);
+    float getAudioBalance();
+
+    // Equalizer: set firequalizer filter with bands (freqs Hz, gains dB, count bands)
+    // count=0 clears the filter
+    void setEqualizer(const float* freqs, const float* gains, int count);
+
+    // Internal: queue an af filter chain update for the render thread
+    void queueAfFilter(const std::string& filter);
+
     // Metadata: get lyrics from embedded metadata tags
     std::string getLyricsMetadata();
 
@@ -267,12 +278,24 @@ private:
     std::atomic<int> m_pendingSeekAbsMs{-1};    // -1=无；>=0 绝对毫秒
     std::atomic<int> m_pendingSeekRelMs{0};
     std::atomic<bool> m_hasPendingSeekRel{false};
+    // EQ + pan 滤镜：通过渲染线程安全应用 af 滤镜链
+    // 注意：该 mpv 版本不支持 af-add/af-remove 命令，必须用 mpv_set_property("af") 
+    // 设置整个滤镜链。pan 和 eq 组合在同一个 lavfi 图中（逗号分隔）。
+    std::mutex m_eqMutex;
+    std::string m_pendingAfFilter;  // 待应用的完整 af 滤镜链字符串（空=无pending）
+    bool m_afPending = false;
+    float m_balance = 0.0f;  // 缓存当前 balance 值供 getAudioBalance 返回
+    bool m_eqActive = false;  // 当前是否有 EQ 增益非零（决定是否加 firequalizer）
+    std::string m_lastEqGains;  // 最后设置的 EQ gains（用于文件加载后重新应用，格式 "31,3;62,2;..."）
 
     void flushPendingControls();
     void flushPendingDemuxer();
+    void reapplyAudioFilters();
     void queueMpvVolume(int mpvVol);
     /// 渲染线程未跑时立即 flush；否则等渲染线程消费
     void kickPendingControls();
+    /// 构建完整 af 滤镜链（pan + firequalizer 组合），空串=无滤镜
+    std::string buildAfFilterString();
     /// 停渲染线程期间独占 mpv（防主线程/预读/插件线程并发 join）
     std::mutex m_mpvGate;
 

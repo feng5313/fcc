@@ -2913,6 +2913,9 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         BRIDGE_FN(audio_channels);
         BRIDGE_FN(set_audio_channels);
         BRIDGE_FN(audio_channel_mode);
+        m_mpvFuncs.set_audio_balance = RESOLVE_FN(dll, decltype(m_mpvFuncs.set_audio_balance), "vp_set_audio_balance");
+        m_mpvFuncs.get_audio_balance = RESOLVE_FN(dll, decltype(m_mpvFuncs.get_audio_balance), "vp_get_audio_balance");
+        m_mpvFuncs.set_equalizer = RESOLVE_FN(dll, decltype(m_mpvFuncs.set_equalizer), "vp_set_equalizer");
         #undef BRIDGE_FN
         // Music cover browsing functions — loaded via GetProcAddress (not in standard API struct)
 #ifdef _WIN32

@@ -280,6 +280,34 @@ inline std::string getAudioChannelMode() {
     return buf;
 }
 
+// ---- Audio balance (stereo pan) ----
+inline void setAudioBalance(float balance) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->set_audio_balance) return;
+    mpv->set_audio_balance((VideoPluginHandle*)vh, balance);
+}
+inline float getAudioBalance() {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->get_audio_balance) return 0.0f;
+    return mpv->get_audio_balance((VideoPluginHandle*)vh);
+}
+
+// ---- Equalizer (multi-band) ----
+// Set firequalizer with given frequency bands and gains.
+// freqs: center frequencies in Hz, gains: dB values (-20~+20, 0=flat)
+// count: number of bands. count=0 clears the filter.
+inline void setEqualizer(const float* freqs, const float* gains, int count) {
+    auto* mpv = plugins().mpv();
+    auto* vh = plugins().videoHandle();
+    if (!mpv || !vh || !mpv->set_equalizer) return;
+    mpv->set_equalizer((VideoPluginHandle*)vh, freqs, gains, count);
+}
+inline void clearEqualizer() {
+    setEqualizer(nullptr, nullptr, 0);
+}
+
 // ---- Music cover browsing (delegates to plugin legacy API) ----
 // Legacy mpv() funcs use VideoPluginHandle*, which is ABI-compatible with void*
 // music_cover_* 是纯文件 I/O，不依赖 VideoPlayer；只要插件已加载即可调用。

@@ -141,6 +141,11 @@ public:
         int    (*audio_channels)(VideoPluginHandle*);
         void   (*set_audio_channels)(VideoPluginHandle*, const char*);
         void   (*audio_channel_mode)(VideoPluginHandle*, char*, int);
+        // Audio balance (stereo pan)
+        void   (*set_audio_balance)(VideoPluginHandle*, float);
+        float  (*get_audio_balance)(VideoPluginHandle*);
+        // Equalizer (multi-band firequalizer)
+        void   (*set_equalizer)(VideoPluginHandle*, const float*, const float*, int);
         // Music cover browsing
         int    (*music_cover_build)(VideoPluginHandle*, const char*);
         int    (*music_cover_navigate)(VideoPluginHandle*, int);

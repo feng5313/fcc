@@ -4,6 +4,9 @@
 #include <set>
 #include <string>
 
+// 均衡器频段数量（ISO 标准十频段）
+#define EQ_BAND_COUNT 10
+
 struct FccConfig {
   // 图像显示
   int preloadCount = 20;  // 后台预加载数量
@@ -166,6 +169,11 @@ struct FccConfig {
   // 视频/音乐音量（持久化到 fcc.json）
   int mediaVolume = 50;
 
+  // 均衡器设置（持久化到 fcc.json）
+  float audioBalance = 0.0f;   // 声道平衡: -1.0=全左, 0.0=居中, +1.0=全右
+  // EQ 增益 (dB, -20~+20, 0=平坦), 对应 EQ_BAND_FREQS
+  float eqGains[EQ_BAND_COUNT] = {0,0,0,0,0,0,0,0,0,0};
+
   // 速退模式
   float residentHoldDuration = 0.5f; // 速退模式左键长按触发时长(秒)
   float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按
@@ -277,3 +285,12 @@ struct FccConfig {
 };
 
 extern FccConfig g_config;
+
+// 均衡器标准十频段中心频率 (Hz)
+static const float EQ_BAND_FREQS[EQ_BAND_COUNT] = {
+    31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
+};
+// 均衡器频段显示标签
+static const char* EQ_BAND_LABELS[EQ_BAND_COUNT] = {
+    "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"
+};
