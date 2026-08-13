@@ -1040,7 +1040,106 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
 }
 
 // ============================================================================
-// 声场模式: PCM 频段 onset detection
+// 系统音频模式: 从 WASAPI Loopback 捕获获取最新窗口做 Goertzel 分析
+// 捕获窗口大小由 m_sysCaptureMs 控制 (50~250ms, 默认100ms)
+// ============================================================================
+void AirWaveSystem::runAnalysisSystemAudio() {
+    if (!m_sysCapture.isReady()) return;
+
+    constexpr int CHANNELS = 2;
+    constexpr int MAX_WINDOW = 16384;  // 最大窗口 (250ms @48000Hz ≈ 12000, 16k 够用)
+
+    // 根据 m_sysCaptureMs 计算实际窗口大小
+    int sysSampleRate = m_sysCapture.getSampleRate();
+    int windowSize = (int)(sysSampleRate * m_sysCaptureMs / 1000.0f);
+    if (windowSize < 1024) windowSize = 1024;
+    if (windowSize > MAX_WINDOW) windowSize = MAX_WINDOW;
+
+    // 从环形缓冲获取最新的 windowSize 个采样帧 (交错 float32 立体声)
+    static float sysWindow[MAX_WINDOW * CHANNELS];
+    int got = m_sysCapture.getLatestWindow(sysWindow, windowSize);
+    if (got <= 0) return;
+
+    int availableFrames = got;
+    if (availableFrames < 256) return;  // 数据太少, 跳过
+
+    // 32个频段中心频率 (与 runAnalysisCPU 一致)
+    static const float freqs[32] = {
+        5, 8, 12, 16, 20, 25, 30, 40, 50, 60, 80, 100,
+        120, 160, 220, 300, 450, 650, 900, 1300, 1800, 2500, 3500,
+        5000, 6500, 8000, 10000, 13000, 16000, 18000, 19000, 20000
+    };
+
+    // Hann 窗 (动态大小, 缓存上次的)
+    static float s_hann[MAX_WINDOW];
+    static int s_hannSize = 0;
+    if (s_hannSize != windowSize) {
+        for (int i = 0; i < windowSize; i++)
+            s_hann[i] = 0.5f - 0.5f * cosf(2.0f * 3.14159265358979f *
+                                           (float)i / (float)(windowSize - 1));
+        s_hannSize = windowSize;
+    }
+
+    // 提取窗口
+    static float winL[MAX_WINDOW], winR[MAX_WINDOW];
+    int analyzeFrames = std::min(availableFrames, windowSize);
+
+    for (int i = 0; i < analyzeFrames; i++) {
+        float l = sysWindow[i * CHANNELS];
+        float r = sysWindow[i * CHANNELS + 1];
+        winL[i] = l * s_hann[i];
+        winR[i] = r * s_hann[i];
+    }
+    // 不足部分补零
+    for (int i = analyzeFrames; i < windowSize; i++) {
+        winL[i] = 0.0f;
+        winR[i] = 0.0f;
+    }
+
+    // 对每个通道跑32频段Goertzel
+    auto goertzelBands = [&](const float* win, float* bands) {
+        for (int b = 0; b < 32; b++) {
+            int k = (int)(windowSize * freqs[b] / sysSampleRate + 0.5f);
+            if (k < 1) k = 1;
+            float omega = 2.0f * 3.14159265358979f * k / windowSize;
+            float coeff = 2.0f * cosf(omega);
+            float s1 = 0, s2 = 0;
+            for (int i = 0; i < windowSize; i++) {
+                float s0 = win[i] + coeff * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            bands[b] = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+        }
+    };
+
+    float bandL[32], bandR[32];
+    goertzelBands(winL, bandL);
+    goertzelBands(winR, bandR);
+
+    // 声场模式: 存储左右声道各频段能量
+    if (m_soundFieldEnabled) {
+        memcpy(m_leftEnergy, bandL, sizeof(bandL));
+        memcpy(m_rightEnergy, bandR, sizeof(bandR));
+    }
+
+    // 使用mono = (L+R)/2 做标准分析
+    float bandEnergy[32];
+    float norm = 1.0f / (windowSize * windowSize * 0.25f);
+    for (int i = 0; i < 32; i++)
+        bandEnergy[i] = (bandL[i] + bandR[i]) * 0.5f * norm;
+
+    // 累加频段到bass/mid/treble
+    float bass = 0, mid = 0, treble = 0;
+    for (int i = 0; i < 12; i++) bass += bandEnergy[i];
+    for (int i = 12; i < 23; i++) mid += bandEnergy[i];
+    for (int i = 23; i < 32; i++) treble += bandEnergy[i];
+
+    m_analysis.bassEnergy = bass;
+    m_analysis.midEnergy = mid;
+    m_analysis.trebleEnergy = treble;
+    m_analysis.totalEnergy = bass + mid + treble;
+}
 // 对每个频段, 检测能量相对于历史均值的突变
 //
 // 定位算法 (标准):
@@ -1536,6 +1635,36 @@ void AirWaveSystem::update(double playbackPos, float dt) {
     if (host && host->physics_set_cloth_force_disable)
         host->physics_set_cloth_force_disable(m_idleMult <= 0.0f);
 
+    // ============================================================
+    // 系统音频模式: 使用 WASAPI Loopback 实时捕获系统声音
+    // 不依赖文件解码, 不依赖播放位置, 可在图片模式工作
+    // ============================================================
+    if (m_systemMode) {
+        if (dt > 0.0f && m_sysCapture.isReady()) {
+            m_analysisAccumulator += dt;
+            constexpr float ANALYSIS_INTERVAL = 1.0f / 30.0f;
+            if (m_analysisAccumulator >= ANALYSIS_INTERVAL) {
+                m_analysisAccumulator = std::fmod(m_analysisAccumulator, ANALYSIS_INTERVAL);
+                runAnalysisSystemAudio();
+                if (m_soundFieldEnabled)
+                    detectSoundFieldEvents(dt);
+            }
+        }
+        computeIntensity(dt);
+        applyForces(dt);
+        // 记录历史数据
+        m_histAccumulator += dt;
+        constexpr float HIST_SAMPLE_INTERVAL = 1.0f / 60.0f;
+        while (m_histAccumulator >= HIST_SAMPLE_INTERVAL) {
+            m_histAccumulator -= HIST_SAMPLE_INTERVAL;
+            m_bassHist[m_histOffset] = m_analysis.bassEnergy;
+            m_forceHist[m_histOffset] = getCurrentForceMag();
+            m_intensityHist[m_histOffset] = m_analysis.intensity;
+            m_histOffset = (m_histOffset + 1) % HISTORY_LEN;
+        }
+        return;
+    }
+
     // 主线程: GPU 预分配 + 增量上传已解码的分段
     // 必须在 m_pcmReady 检查之前执行, 否则死锁:
     //   解码线程等 GPU 预分配完成 → 但 update 因 m_pcmReady=false 直接 return
@@ -1646,6 +1775,10 @@ void AirWaveSystem::shutdown() {
     m_midiFile = midi::MidiFile{};
     m_midiSearchIdx = 0;
     m_midiSfSearchIdx = 0;
+
+    // 停止系统音频捕获
+    m_sysCapture.stop();
+    m_systemMode = false;
 }
 
 void AirWaveSystem::restoreClothOverride() {
@@ -1666,6 +1799,21 @@ void AirWaveSystem::setEnabled(bool enabled) {
         m_forceDecayY = 0;
         m_clothForceDecayX = 0;
         m_clothForceDecayY = 0;
+    }
+}
+
+void AirWaveSystem::setSystemMode(bool enabled) {
+    if (m_systemMode == enabled) return;
+    m_systemMode = enabled;
+    if (enabled) {
+        // 启动系统音频捕获
+        if (!m_sysCapture.start()) {
+            pluginLog("[声浪] 系统音频捕获启动失败\n");
+            m_systemMode = false;
+        }
+    } else {
+        // 停止系统音频捕获
+        m_sysCapture.stop();
     }
 }
 

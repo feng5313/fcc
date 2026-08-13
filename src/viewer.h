@@ -310,10 +310,9 @@ struct ViewerState {
     }
 
     void showInfoBar() {
-        // 内嵌图片(embedded://fcc.jpg)和音乐tag封面不是真实图片文件，
-        // 信息栏左侧 EXIF 图片信息区会因无真实文件路径而 imgui 报错
-        if (currentSource.size() >= 10 && currentSource.substr(0, 10) == "embedded:/") return;
-        if (isMusic && !g_config.musicInfoBar) return;  // 音乐模式可通过配置关闭信息栏
+        // 音乐模式可通过配置关闭信息栏
+        if (isMusic && !g_config.musicInfoBar) return;
+        // 内嵌图片(embedded://fcc.jpg)虽然无EXIF，但信息栏应正常显示（图片模式）
         infoBarVisible = true;
         infoBarHideTime = currentTime + g_config.infoBarDurationMs / 1000.0;
         needsUpdate = true;

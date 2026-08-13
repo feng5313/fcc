@@ -175,6 +175,7 @@ static float cb_config_get_float(const char* key) {
     if (strcmp(key, "airwaveDirection") == 0) return g_config.airwaveDirection;
     if (strcmp(key, "airwaveAeroDirection") == 0) return g_config.airwaveAeroDirection;
     if (strcmp(key, "airwaveClothBoost") == 0) return g_config.airwaveClothBoost;
+    if (strcmp(key, "airwaveSysCaptureMs") == 0) return g_config.airwaveSysCaptureMs;
     if (strcmp(key, "forceFactor") == 0) return g_config.forceFactor;
     return 0.0f;
 }
@@ -209,6 +210,7 @@ static bool cb_config_get_bool(const char* key) {
     if (strcmp(key, "airwaveEnabled") == 0) return g_config.airwaveEnabled;
     if (strcmp(key, "airwavePanelOpen") == 0) return g_config.airwavePanelOpen;
     if (strcmp(key, "airwaveSoundField") == 0) return g_config.airwaveSoundField;
+    if (strcmp(key, "airwaveSystemMode") == 0) return g_config.airwaveSystemMode;
     if (strcmp(key, "__editor_active") == 0) {
         extern bool isEditorActive_forPlugin();
         return isEditorActive_forPlugin();
@@ -245,6 +247,7 @@ static void cb_config_set_float(const char* key, float val) {
     else if (strcmp(key, "airwaveDirection") == 0) { g_config.airwaveDirection = val; changed = true; }
     else if (strcmp(key, "airwaveAeroDirection") == 0) { g_config.airwaveAeroDirection = val; changed = true; }
     else if (strcmp(key, "airwaveClothBoost") == 0) { g_config.airwaveClothBoost = val; changed = true; }
+    else if (strcmp(key, "airwaveSysCaptureMs") == 0) { g_config.airwaveSysCaptureMs = val; changed = true; }
 
     if (changed) {
         if (isAirwavePanel && !g_overlay.currentImage.empty()) {
@@ -288,6 +291,8 @@ static void cb_config_set_bool(const char* key, bool val) {
         g_config.airwavePanelOpen = val; changed = true; persist = false;
     } else if (strcmp(key, "airwaveSoundField") == 0) {
         g_config.airwaveSoundField = val; changed = true;
+    } else if (strcmp(key, "airwaveSystemMode") == 0) {
+        g_config.airwaveSystemMode = val; changed = true;
     } else if (strcmp(key, "__plugin_fullscreen_ui") == 0) {
         g_viewer.pluginFullscreenUI = val; persist = false;
     }
@@ -306,6 +311,7 @@ static void cb_config_set_float_runtime(const char* key, float val) {
     else if (strcmp(key, "airwaveDirection") == 0) g_config.airwaveDirection = val;
     else if (strcmp(key, "airwaveAeroDirection") == 0) g_config.airwaveAeroDirection = val;
     else if (strcmp(key, "airwaveClothBoost") == 0) g_config.airwaveClothBoost = val;
+    else if (strcmp(key, "airwaveSysCaptureMs") == 0) g_config.airwaveSysCaptureMs = val;
 }
 
 // Viewer callbacks

@@ -1498,6 +1498,16 @@ void renderContextMenu() {
         s_configDirty = true;
         ImGui::CloseCurrentPopup();
       }
+      // 声浪 (显示快捷键映射, 默认J键)
+      {
+        std::string awSc = keybinds().shortcutForAction("toggle_airwave_panel");
+        if (ImGui::MenuItem(_("声浪/声场设置"), awSc.empty() ? nullptr : awSc.c_str())) {
+          // 触发与J键相同的行为: 切换声浪面板
+          g_config.airwavePanelOpen = !g_config.airwavePanelOpen;
+          s_configDirty = true;
+          ImGui::CloseCurrentPopup();
+        }
+      }
       ImGui::Separator();
       // 全图物理参数 (本图专用, 仅线框编辑模式显示)
       {

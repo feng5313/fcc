@@ -24,6 +24,7 @@
 #include <functional>
 
 #include "midi_parser.h"
+#include "system_audio_capture.h"
 
 // Plugin logging function (defined in mpv_plugin_impl.cpp)
 extern void pluginLog(const char* fmt, ...);
@@ -105,6 +106,15 @@ public:
 
     // 当前是否为 MIDI 模式
     bool isMidiMode() const { return m_isMidi; }
+
+    // ---- 系统音频模式 ----
+    // 使用 WASAPI Loopback 捕获系统声音输出进行分析
+    void setSystemMode(bool enabled);
+    bool isSystemMode() const { return m_systemMode; }
+    bool isSystemCaptureReady() const { return m_systemMode && m_sysCapture.isReady(); }
+    // 设置系统音频捕获窗口(毫秒), 影响频谱分析窗口大小
+    void setSysCaptureMs(float ms) { m_sysCaptureMs = ms; }
+    float getSysCaptureMs() const { return m_sysCaptureMs; }
 
     // 重置MIDI搜索游标（seek/跳转位置后调用）
     void resetMidiSearch() { m_midiSearchIdx = 0; m_lastPlayPos = -1; }
@@ -202,6 +212,9 @@ private:
     void runSoundFieldAnalysisMidi(double playbackPos);
     void detectSoundFieldEvents(float dt);
 
+    // ---- 系统音频分析 ----
+    void runAnalysisSystemAudio();  // 从系统音频捕获获取最新窗口做 Goertzel 分析
+
     // ---- 成员变量 ----
     bool m_enabled = true;
     bool m_gpuReady = false;
@@ -216,6 +229,11 @@ private:
     size_t m_midiSearchIdx = 0;      // 音符搜索游标（线性扫描优化）
     size_t m_midiSfSearchIdx = 0;    // 声场MIDI音符搜索游标(独立于m_midiSearchIdx)
     double m_lastPlayPos = -1;       // 上次播放位置（检测seek跳变）
+
+    // ---- 系统音频模式 ----
+    bool m_systemMode = false;       // 是否使用系统音频输出
+    SystemAudioCapture m_sysCapture; // WASAPI Loopback 捕获器
+    float m_sysCaptureMs = 100.0f;   // 捕获窗口(毫秒)
 
     // DX11
     ID3D11Device* m_device = nullptr;

@@ -2008,7 +2008,7 @@ static bool std_plugin_init(const FccHostApi* host) {
             pluginLog("[声浪] J键回调: 面板=%s\n", !panelOpen ? "打开" : "关闭");
         };
         host->keybind_register_action(
-            "toggle_airwave_panel", "声浪监控面板", "音乐封面",
+            "toggle_airwave_panel", "声浪监控面板", "物理模拟",
             airwavePanelCb, nullptr);
         // GLFW_KEY_J = 74, no mods
         host->keybind_register_binding(
@@ -2018,12 +2018,14 @@ static bool std_plugin_init(const FccHostApi* host) {
 
     // 音乐模式双击不触发全屏（仅F键/菜单可切换），插件不注册双击检测
 
-    // 注册声浪面板 UI (仅音乐模式下, J键开关)
+    // 注册声浪面板 UI (音乐模式和系统音频模式下, J键开关)
     if (host && host->ui_register_draw) {
         host->ui_register_draw([](void* /*userdata*/) {
             if (!s_hostApi) return;
-            // 仅音乐模式下显示
-            if (!s_hostApi->viewer_get_is_music || !s_hostApi->viewer_get_is_music())
+            // 面板在音乐模式下显示，或在系统音频模式开启时显示
+            bool isMusic = s_hostApi->viewer_get_is_music && s_hostApi->viewer_get_is_music();
+            bool isSystemMode = airwave::g_airwave.isSystemMode();
+            if (!isMusic && !isSystemMode)
                 return;
             // 面板可见性由 airwavePanelOpen 决定 (与声浪开关独立)
             bool panelVisible = s_hostApi->config_get_bool &&
@@ -2104,9 +2106,9 @@ static bool std_plugin_init(const FccHostApi* host) {
             //          正常运行时用flag32让位置由后续逻辑管理
             bool panelOpen;
             if (justOpened) {
-                panelOpen = s_hostApi->ui_begin("声浪##airwave", followX, followY, 280, desiredPanelH, 2);
+                panelOpen = s_hostApi->ui_begin("声浪/声场设置##airwave", followX, followY, 280, desiredPanelH, 2);
             } else {
-                panelOpen = s_hostApi->ui_begin("声浪##airwave", 0, 0, 280, desiredPanelH, 2 | 32);
+                panelOpen = s_hostApi->ui_begin("声浪/声场设置##airwave", 0, 0, 280, desiredPanelH, 2 | 32);
             }
             if (!panelOpen) {
                 if (s_hostApi->config_set_bool)
@@ -2176,9 +2178,9 @@ static bool std_plugin_init(const FccHostApi* host) {
                 panelH = ph;
             }
 
-                // 声浪开关 + 声场开关 + 恢复默认
+                // 声浪开关 + 声场开关 + 系统开关 + 恢复默认
                 bool awEnabled = airwave::g_airwave.isEnabled();
-                if (s_hostApi->ui_checkbox("声浪效果", &awEnabled)) {
+                if (s_hostApi->ui_checkbox("声浪", &awEnabled)) {
                     airwave::g_airwave.setEnabled(awEnabled);
                     if (s_hostApi->config_set_bool)
                         s_hostApi->config_set_bool("airwaveEnabled", awEnabled);
@@ -2189,6 +2191,26 @@ static bool std_plugin_init(const FccHostApi* host) {
                     airwave::g_airwave.setSoundField(awSoundField);
                     if (s_hostApi->config_set_bool)
                         s_hostApi->config_set_bool("airwaveSoundField", awSoundField);
+                }
+                if (s_hostApi->ui_same_line) s_hostApi->ui_same_line();
+                // "系统"复选框: 显示配置值, 非内部强制状态
+                // 图片模式下系统音频自动启用(不可关闭), 音乐模式下可手动开关
+                {
+                    bool isMusic = s_hostApi->viewer_get_is_music && s_hostApi->viewer_get_is_music();
+                    bool awSystemMode;
+                    if (isMusic) {
+                        awSystemMode = s_hostApi->config_get_bool("airwaveSystemMode");
+                    } else {
+                        // 图片模式: 系统模式强制开启, 复选框显示为开但不可交互关闭
+                        awSystemMode = true;
+                    }
+                    if (s_hostApi->ui_checkbox("系统", &awSystemMode)) {
+                        if (isMusic) {
+                            airwave::g_airwave.setSystemMode(awSystemMode);
+                            if (s_hostApi->config_set_bool)
+                                s_hostApi->config_set_bool("airwaveSystemMode", awSystemMode);
+                        }
+                    }
                 }
                 if (s_hostApi->ui_same_line) s_hostApi->ui_same_line();
                 if (s_hostApi->ui_button("恢复默认")) {
@@ -2208,9 +2230,22 @@ static bool std_plugin_init(const FccHostApi* host) {
                     airwave::g_airwave.setAeroDirection(10.0f);
                     if (s_hostApi->config_set_bool) s_hostApi->config_set_bool("airwaveSoundField", true);
                     airwave::g_airwave.setSoundField(true);
+                    if (s_hostApi->config_set_bool) s_hostApi->config_set_bool("airwaveSystemMode", false);
+                    airwave::g_airwave.setSystemMode(false);
+                    if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveSysCaptureMs", 100.0f);
+                    airwave::g_airwave.setSysCaptureMs(100.0f);
                 }
 
                 s_hostApi->ui_separator();
+
+                // 系统音频捕获窗口 (仅在系统模式下显示)
+                if (airwave::g_airwave.isSystemMode()) {
+                    float awSysMs = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveSysCaptureMs") : 100.0f;
+                    if (s_hostApi->ui_slider_float("捕获窗口##sysms", &awSysMs, 50, 250)) {
+                        if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveSysCaptureMs", awSysMs);
+                        airwave::g_airwave.setSysCaptureMs(awSysMs);
+                    }
+                }
 
                 // 声浪总体参数
                     float awVol = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveVolume") : 1.0f;
@@ -2534,47 +2569,69 @@ static void std_plugin_update(double curTime) {
     }
 
     // ── 声浪系统更新 ──
-    // 仅在音乐模式下运行 (有音频播放器且当前为音乐模式)
+    // 音乐模式: PCM/MIDI 分析 (或系统音频模式)
+    // 非音乐模式: 仅系统音频模式时运行
     static std::string s_lastAirwavePath;
     static double s_lastUpdateTime = 0;
     static float s_airwaveAccumulator = 0;
     static bool s_prevPanelOpen = false;
-    if (s_hostApi && s_hostApi->viewer_get_is_music && s_hostApi->viewer_get_is_music()) {
-        // 检测airwavePanelOpen变化: false→true时设置justOpened标记(重置面板跟随位置)
-        if (s_hostApi->config_get_bool) {
-            bool curPanelOpen = s_hostApi->config_get_bool("airwavePanelOpen");
-            if (curPanelOpen && !s_prevPanelOpen) {
-                s_airwavePanelJustOpened = true;
-            }
-            s_prevPanelOpen = curPanelOpen;
-        }
-        // 每帧从g_config同步参数到声浪系统（设置窗口中的修改也生效）
-        if (s_hostApi->config_get_float && s_hostApi->config_get_bool) {
-            airwave::g_airwave.setEnabled(s_hostApi->config_get_bool("airwaveEnabled"));
-            airwave::g_airwave.setSoundField(s_hostApi->config_get_bool("airwaveSoundField"));
-            airwave::g_airwave.setVolume(s_hostApi->config_get_float("airwaveVolume"));
-            airwave::g_airwave.setDuration(s_hostApi->config_get_float("airwaveDuration"));
-            airwave::g_airwave.setWavelength(s_hostApi->config_get_float("airwaveWavelength"));
-            airwave::g_airwave.setFrequency(s_hostApi->config_get_float("airwaveFrequency"));
-            // 全图气动(idleMult): 直接使用g_config值
-            // idleMult的自动默认逻辑由setCurrentImage统一处理:
-            //   - 有线框 + 无持久化声浪设置 → idleMult=0
-            //   - 用户修改面板slider → 持久化到.fcc.json, 切回时恢复
-            float idleMult = s_hostApi->config_get_float("airwaveIdleMult");
-            airwave::g_airwave.setMultipliers(
-                s_hostApi->config_get_float("airwaveBeatMult"),
-                s_hostApi->config_get_float("airwaveBassMult"),
-                idleMult);
-            // 声浪基础力度 = airwaveBaseForce × forceFactor
-            float awBaseForce = s_hostApi->config_get_float("airwaveBaseForce");
-            float forceFactor = s_hostApi->config_get_float("forceFactor");
-            airwave::g_airwave.setBaseWindForce(awBaseForce * forceFactor);
-            airwave::g_airwave.setDirection(s_hostApi->config_get_float("airwaveDirection"));
-            airwave::g_airwave.setAeroDirection(s_hostApi->config_get_float("airwaveAeroDirection"));
-        }
 
-        // 获取当前播放器状态
-        if (s_activeHandle && s_activeHandle->player) {
+    bool isMusicMode = s_hostApi && s_hostApi->viewer_get_is_music && s_hostApi->viewer_get_is_music();
+
+    // 每帧从g_config同步参数到声浪系统（设置窗口/面板中的修改也生效）
+    if (s_hostApi && s_hostApi->config_get_float && s_hostApi->config_get_bool) {
+        airwave::g_airwave.setEnabled(s_hostApi->config_get_bool("airwaveEnabled"));
+        airwave::g_airwave.setSoundField(s_hostApi->config_get_bool("airwaveSoundField"));
+        airwave::g_airwave.setSysCaptureMs(s_hostApi->config_get_float("airwaveSysCaptureMs"));
+        airwave::g_airwave.setVolume(s_hostApi->config_get_float("airwaveVolume"));
+        airwave::g_airwave.setDuration(s_hostApi->config_get_float("airwaveDuration"));
+        airwave::g_airwave.setWavelength(s_hostApi->config_get_float("airwaveWavelength"));
+        airwave::g_airwave.setFrequency(s_hostApi->config_get_float("airwaveFrequency"));
+        float idleMult = s_hostApi->config_get_float("airwaveIdleMult");
+        airwave::g_airwave.setMultipliers(
+            s_hostApi->config_get_float("airwaveBeatMult"),
+            s_hostApi->config_get_float("airwaveBassMult"),
+            idleMult);
+        float awBaseForce = s_hostApi->config_get_float("airwaveBaseForce");
+        float forceFactor = s_hostApi->config_get_float("forceFactor");
+        airwave::g_airwave.setBaseWindForce(awBaseForce * forceFactor);
+        airwave::g_airwave.setDirection(s_hostApi->config_get_float("airwaveDirection"));
+        airwave::g_airwave.setAeroDirection(s_hostApi->config_get_float("airwaveAeroDirection"));
+
+        // 系统音频模式逻辑:
+        // - 图片模式: 自动使用系统音频 (不需要面板或开关)
+        // - 音乐模式: 仅当用户开启"系统"开关时使用系统音频, 否则用PCM/MIDI
+        bool cfgSystemMode = s_hostApi->config_get_bool("airwaveSystemMode");
+        bool effectiveSystemMode = cfgSystemMode || !isMusicMode;
+        airwave::g_airwave.setSystemMode(effectiveSystemMode);
+    }
+
+    // 检测airwavePanelOpen变化: false→true时设置justOpened标记(重置面板跟随位置)
+    if (s_hostApi && s_hostApi->config_get_bool) {
+        bool curPanelOpen = s_hostApi->config_get_bool("airwavePanelOpen");
+        if (curPanelOpen && !s_prevPanelOpen) {
+            s_airwavePanelJustOpened = true;
+        }
+        s_prevPanelOpen = curPanelOpen;
+    }
+
+    bool awEnabled = airwave::g_airwave.isEnabled();
+    bool isSystemMode = airwave::g_airwave.isSystemMode();
+
+    // 判断声浪是否应该活跃: 音乐模式 或 系统音频模式
+    bool airwaveActive = awEnabled && (isMusicMode || isSystemMode);
+
+    // 图片模式(非音乐模式): 无线框/粒子时不分析系统音频, 节省CPU
+    if (airwaveActive && !isMusicMode) {
+        bool hasCurves = s_hostApi->physics_has_curves ? s_hostApi->physics_has_curves() : false;
+        int particleCount = s_hostApi->physics_get_particle_count ? s_hostApi->physics_get_particle_count() : 0;
+        if (!hasCurves && particleCount <= 0)
+            airwaveActive = false;
+    }
+
+    if (airwaveActive) {
+        if (isMusicMode && s_activeHandle && s_activeHandle->player && !isSystemMode) {
+            // ── 音乐模式 + PCM/MIDI 分析 ──
             bool isPaused = false;
             try { isPaused = s_activeHandle->player->isPaused(); } catch(...) {}
 
@@ -2583,29 +2640,24 @@ static void std_plugin_update(double curTime) {
                 double _tMidiStart = nowMs() / 1000.0;
                 try { s_activeHandle->player->pollMidiState(); } catch(...) {}
                 double _tMidiDur = nowMs() / 1000.0 - _tMidiStart;
-                if (_tMidiDur > 0.050) // >50ms就记录
+                if (_tMidiDur > 0.050)
                     pluginLog("[MIDI] pollMidiState 耗时 %.0fms\n", _tMidiDur * 1000);
             }
 
-            // 获取当前音乐文件路径
             const char* curSource = nullptr;
             if (s_hostApi->get_current_file_path)
                 curSource = s_hostApi->get_current_file_path();
 
             if (curSource && !isPaused) {
                 std::string musicPath(curSource);
-                // 文件变化时重新解码
                 if (musicPath != s_lastAirwavePath) {
                     s_lastAirwavePath = musicPath;
                     airwave::g_airwave.requestLoadMusic(musicPath);
                 }
 
-                // 每帧更新声浪 (获取播放位置)
                 double playPos = 0;
                 try { playPos = s_activeHandle->player->position(); } catch(...) {}
 
-                // 固定60Hz更新声浪, 与渲染帧率完全解耦
-                // 原因: GPU分析readback在高fps下stall; 能量导数随fps变化
                 double curTime = s_hostApi->ui_get_time ? s_hostApi->ui_get_time() : 0;
                 float frameDt = (s_lastUpdateTime > 0)
                     ? std::clamp((float)(curTime - s_lastUpdateTime), 0.001f, 0.1f)
@@ -2614,15 +2666,13 @@ static void std_plugin_update(double curTime) {
 
                 constexpr float AIRWAVE_FIXED_DT = 1.0f / 60.0f;
                 s_airwaveAccumulator += frameDt;
-                // 封顶累加器：防止卡顿后级联（每次卡顿都积攒大量待执行步数）
                 if (s_airwaveAccumulator > AIRWAVE_FIXED_DT * 4)
                     s_airwaveAccumulator = AIRWAVE_FIXED_DT * 2;
-                int maxSteps = 4; // 限制最大追赶步数, 防止卡顿后连续触发
+                int maxSteps = 4;
                 while (s_airwaveAccumulator >= AIRWAVE_FIXED_DT && maxSteps-- > 0) {
                     s_airwaveAccumulator -= AIRWAVE_FIXED_DT;
                     airwave::g_airwave.update(playPos, AIRWAVE_FIXED_DT);
                 }
-                // 声场模式: 消费声场冲击事件并推送到 host
                 if (airwave::g_airwave.isSoundFieldEnabled() && s_hostApi->soundfield_impact) {
                     auto impacts = airwave::g_airwave.consumeSoundFieldImpacts();
                     for (const auto& imp : impacts) {
@@ -2630,20 +2680,41 @@ static void std_plugin_update(double curTime) {
                     }
                 }
             } else {
-                // 暂停时: 关闭直接风力, 但仍需处理cloth override状态变化
                 if (s_hostApi->physics_set_direct_wind)
                     s_hostApi->physics_set_direct_wind(false, 0, 0, 0, 0);
-                // 暂停时也调用update以处理cloth override (idleMult=0时关闭布料)
                 airwave::g_airwave.update(0.0, 0.0f);
+            }
+        } else {
+            // ── 系统音频模式 (音乐或图片模式均可) ──
+            // 系统音频不依赖播放位置, playbackPos 传 0
+            double curTime = s_hostApi->ui_get_time ? s_hostApi->ui_get_time() : 0;
+            float frameDt = (s_lastUpdateTime > 0)
+                ? std::clamp((float)(curTime - s_lastUpdateTime), 0.001f, 0.1f)
+                : 1.0f / 60.0f;
+            s_lastUpdateTime = curTime;
+
+            constexpr float AIRWAVE_FIXED_DT = 1.0f / 60.0f;
+            s_airwaveAccumulator += frameDt;
+            if (s_airwaveAccumulator > AIRWAVE_FIXED_DT * 4)
+                s_airwaveAccumulator = AIRWAVE_FIXED_DT * 2;
+            int maxSteps = 4;
+            while (s_airwaveAccumulator >= AIRWAVE_FIXED_DT && maxSteps-- > 0) {
+                s_airwaveAccumulator -= AIRWAVE_FIXED_DT;
+                airwave::g_airwave.update(0.0, AIRWAVE_FIXED_DT);
+            }
+            if (airwave::g_airwave.isSoundFieldEnabled() && s_hostApi->soundfield_impact) {
+                auto impacts = airwave::g_airwave.consumeSoundFieldImpacts();
+                for (const auto& imp : impacts) {
+                    s_hostApi->soundfield_impact(imp.x, imp.y, imp.force);
+                }
             }
         }
     } else {
-        // 非音乐模式: 关闭直接风力+布料风力, 恢复布料override和forceDisable, 清除路径
+        // 声浪不活跃: 关闭直接风力+布料风力, 恢复布料override和forceDisable, 清除路径
         if (s_hostApi && s_hostApi->physics_set_direct_wind)
             s_hostApi->physics_set_direct_wind(false, 0, 0, 0, 0);
         if (s_hostApi && s_hostApi->physics_set_cloth_wind)
             s_hostApi->physics_set_cloth_wind(false, 0, 0);
-        // 恢复布料override和forceDisable (airwave不活跃时应该恢复原状)
         airwave::g_airwave.restoreClothOverride();
         if (s_hostApi && s_hostApi->physics_set_cloth_force_disable)
             s_hostApi->physics_set_cloth_force_disable(false);

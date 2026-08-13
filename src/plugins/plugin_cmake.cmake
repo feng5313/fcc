@@ -15,6 +15,7 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/music_cover.cpp
     src/plugins/music_lyrics.cpp
     src/plugins/airwave.cpp
+    src/plugins/system_audio_capture.cpp
     src/plugins/tag_writer.cpp
     src/plugins/tag_reader.cpp
     src/plugins/midi_parser.cpp
