@@ -108,13 +108,10 @@ public:
     bool isMidiMode() const { return m_isMidi; }
 
     // ---- 系统音频模式 ----
-    // 使用 WASAPI Loopback 捕获系统声音输出进行分析
+    // 使用 WASAPI Loopback 捕获系统声音输出进行分析 (所有情况统一使用)
     void setSystemMode(bool enabled);
     bool isSystemMode() const { return m_systemMode; }
     bool isSystemCaptureReady() const { return m_systemMode && m_sysCapture.isReady(); }
-    // 设置系统音频捕获窗口(毫秒), 影响频谱分析窗口大小
-    void setSysCaptureMs(float ms) { m_sysCaptureMs = ms; }
-    float getSysCaptureMs() const { return m_sysCaptureMs; }
 
     // 重置MIDI搜索游标（seek/跳转位置后调用）
     void resetMidiSearch() { m_midiSearchIdx = 0; m_lastPlayPos = -1; }
@@ -233,7 +230,7 @@ private:
     // ---- 系统音频模式 ----
     bool m_systemMode = false;       // 是否使用系统音频输出
     SystemAudioCapture m_sysCapture; // WASAPI Loopback 捕获器
-    float m_sysCaptureMs = 100.0f;   // 捕获窗口(毫秒)
+    // 捕获窗口固定50ms (不再提供配置项, 影响频谱分析窗口大小)
 
     // DX11
     ID3D11Device* m_device = nullptr;

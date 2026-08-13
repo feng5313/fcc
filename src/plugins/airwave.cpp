@@ -1074,7 +1074,7 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
 
 // ============================================================================
 // 系统音频模式: 从 WASAPI Loopback 捕获获取最新窗口做 Goertzel 分析
-// 捕获窗口大小由 m_sysCaptureMs 控制 (50~250ms, 默认100ms)
+// 捕获窗口固定 50ms (需求: 去除捕获窗口设置)
 // ============================================================================
 void AirWaveSystem::runAnalysisSystemAudio() {
     if (!m_sysCapture.isReady()) return;
@@ -1082,9 +1082,10 @@ void AirWaveSystem::runAnalysisSystemAudio() {
     constexpr int CHANNELS = 2;
     constexpr int MAX_WINDOW = 16384;  // 最大窗口 (250ms @48000Hz ≈ 12000, 16k 够用)
 
-    // 根据 m_sysCaptureMs 计算实际窗口大小
+    // 固定 50ms 捕获窗口
+    constexpr float SYS_CAPTURE_MS = 50.0f;
     int sysSampleRate = m_sysCapture.getSampleRate();
-    int windowSize = (int)(sysSampleRate * m_sysCaptureMs / 1000.0f);
+    int windowSize = (int)(sysSampleRate * SYS_CAPTURE_MS / 1000.0f);
     if (windowSize < 1024) windowSize = 1024;
     if (windowSize > MAX_WINDOW) windowSize = MAX_WINDOW;
 
