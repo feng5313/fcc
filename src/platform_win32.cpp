@@ -477,7 +477,7 @@ void updateWindowHitRegion() {
             if (!name) continue;
             if (strcmp(name, "##fcc") == 0) continue;
             if (strstr(name, "Raw GLFW events") != nullptr) continue;
-            if (strstr(name, "###Settings") != nullptr) continue;
+            if (strstr(name, "###SettingsWin") != nullptr) continue;
             if (strstr(name, "###PhysicsParamsWin") != nullptr) continue;
             if (strstr(name, "###CurvePhysics") != nullptr) continue;
             ImVec2 pos = window->Pos;
@@ -487,6 +487,20 @@ void updateWindowHitRegion() {
                 (int)(pos.x + size.x), (int)(pos.y + size.y));
             CombineRgn(hitRgn, hitRgn, pluginRgn, RGN_OR);
             DeleteObject(pluginRgn);
+        }
+        // 显式遍历所有打开的Popup窗口（调色板/下拉菜单等），
+        // 确保其矩形始终在命中区域内，鼠标事件不会透穿到图片或桌面
+        for (int pi = 0; pi < g.OpenPopupStack.Size; pi++) {
+            ImGuiWindow* pw = g.OpenPopupStack[pi].Window;
+            if (!pw || !pw->Active || pw->Hidden) continue;
+            ImVec2 pos = pw->Pos;
+            ImVec2 size = pw->Size;
+            if (size.x <= 0.0f || size.y <= 0.0f) continue;
+            HRGN popupRgn = CreateRectRgn(
+                (int)pos.x, (int)pos.y,
+                (int)(pos.x + size.x), (int)(pos.y + size.y));
+            CombineRgn(hitRgn, hitRgn, popupRgn, RGN_OR);
+            DeleteObject(popupRgn);
         }
     }
 

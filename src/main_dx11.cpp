@@ -28,6 +28,7 @@
 #include "preloader.h"
 #include "render_backend.h"
 #include "renderer.h"
+#include "ui_theme.h"
 #include "settings_ui.h"
 #include "file_write_guard.h"
 #include "texture_cache.h"
@@ -1250,6 +1251,8 @@ int main(int argc, char **argv) {
   ImGuiStyle &style = ImGui::GetStyle();
   if (dpiScale() != 1.0f)
     style.ScaleAllSizes(dpiScale());
+  // 保存 ImGui 默认（Dark）主题样式快照 — "恢复默认"将恢复此样式
+  saveDefaultUITheme();
   // 加载默认主字体（与截屏模式共用同一函数）
   loadDefaultFont();
   // 启动后台异步扫描系统字体（供歌词等功能选用）
@@ -2698,6 +2701,10 @@ int main(int argc, char **argv) {
       if (editor::isEditorActive() || !s_imguiEverBuilt || shouldRebuildImGui(curTime)) {
         renderFrame();
         s_imguiEverBuilt = true;
+        // 渲染完成后立即更新窗口命中区域：
+        // 本帧新弹出的ImGui Popup（颜色调色板/下拉菜单等）此时已在g.Windows中，
+        // 立即纳入命中区域，防止鼠标点击透穿到图片或桌面导致无法操作
+        if (!autoTest) updateWindowHitRegion();
       } else {
         updateViewerFrameLogic();
       }

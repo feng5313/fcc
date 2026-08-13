@@ -1204,6 +1204,8 @@ void I18n::initDefaults() {
     t["羽化"] = "Feather";
     t["背景"] = "Background";
     t["背景色"] = "Background Color";
+    t["文字色"] = "Text Color";
+    t["强调色"] = "Accent Color";
     t["背景色选择器"] = "BG Color Picker";
     t["自动合并"] = "Auto Merge";
     t["色彩平衡"] = "Color Balance";
@@ -2225,6 +2227,8 @@ void I18n::initDefaults() {
     t["羽化"] = " feather";
     t["背景"] = "背景";
     t["背景色"] = "背景色";
+    t["文字色"] = "文字色";
+    t["强调色"] = "アクセントカラー";
     t["背景色选择器"] = "背景色選択";
     t["自动合并"] = "自動統合";
     t["色彩平衡"] = "カラーバランス";
@@ -3252,6 +3256,8 @@ void I18n::initDefaults() {
     t["羽化"] = "Adoucir";
     t["背景"] = "Arrière-plan";
     t["背景色"] = "Couleur de fond";
+    t["文字色"] = "Couleur du texte";
+    t["强调色"] = "Couleur d'accent";
     t["背景色选择器"] = "Sélecteur couleur fond";
     t["自动合并"] = "Fusion auto";
     t["色彩平衡"] = "Équilibre des couleurs";
@@ -4280,6 +4286,8 @@ void I18n::initDefaults() {
     t["羽化"] = "Feder";
     t["背景"] = "Hintergrund";
     t["背景色"] = "Hintergrundfarbe";
+    t["文字色"] = "Textfarbe";
+    t["强调色"] = "Akzentfarbe";
     t["背景色选择器"] = "HG-Farbwähler";
     t["自动合并"] = "Auto zusammenführen";
     t["色彩平衡"] = "Farbbalance";
@@ -5308,6 +5316,8 @@ void I18n::initDefaults() {
     t["羽化"] = "Difuminar";
     t["背景"] = "Fondo";
     t["背景色"] = "Color de fondo";
+    t["文字色"] = "Color de texto";
+    t["强调色"] = "Color de acento";
     t["背景色选择器"] = "Selector color fondo";
     t["自动合并"] = "Auto combinar";
     t["色彩平衡"] = "Balance de color";

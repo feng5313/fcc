@@ -3,6 +3,7 @@
 // ============================================================================
 #include "particle_ui.h"
 #include "config.h"        // g_config
+#include "ui_theme.h"      // getAccentColor
 #include "curve.h"         // OverlayState / imageParticles
 #include "gl_helpers.h"    // ensureFBO, g_fbo, myGl*
 #include "i18n.h"          // _()
@@ -1391,7 +1392,7 @@ void ParticleUI::renderUI() {
 
   ImGui::Separator();
   // "自定义" + "保存为预设" + "恢复默认" 按钮在同一行，与"自定义"间隔20px
-  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"自定义"));
+  ImGui::TextColored(getAccentColor(), _(u8"自定义"));
   ImGui::SameLine();
   ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 20.0f);
   if (ImGui::Button(TI(u8"保存为预设", "##savepreset").c_str())) {
@@ -1480,7 +1481,7 @@ void ParticleUI::renderUI() {
 
   ImGui::Separator();
   const bool isRipple = ((ParticleType)selectedType_ == ParticleType::Ripple);
-  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"环境参数"));
+  ImGui::TextColored(getAccentColor(), _(u8"环境参数"));
   ImGui::BeginDisabled(isRipple);
   ImGui::SliderFloat(TI(u8"风力", "##wind").c_str(), &windStrength_, 0.0f,
                      30.0f, "%.1f");
@@ -1524,7 +1525,7 @@ void ParticleUI::renderUI() {
 
   ImGui::Separator();
   // === 粒子发射位置 ===
-  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"发射位置"));
+  ImGui::TextColored(getAccentColor(), _(u8"发射位置"));
   ImGui::BeginDisabled(isRipple);
   {
     const char *posModeNames[] = {_(u8"全图"), _(u8"顶部"), _(u8"底部"),
@@ -1559,7 +1560,7 @@ void ParticleUI::renderUI() {
   ImGui::EndDisabled();
 
   ImGui::Separator();
-  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"粒子参数"));
+  ImGui::TextColored(getAccentColor(), _(u8"粒子参数"));
   // (自定义参数永久开启, 不再有开关)
   bool anyVfxChanged = false;
   {
@@ -1788,7 +1789,7 @@ void ParticleUI::renderUI() {
            pt == ParticleType::Insect);
       if (showVfx) {
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.8f, 1), _(u8"特效参数"));
+        ImGui::TextColored(getAccentColor(), _(u8"特效参数"));
         if (isRipple && ImGui::IsItemHovered())
           ImGui::SetTooltip("%s", _(u8"在图上移动/点击鼠标产生水波"));
         if (pt == ParticleType::Firefly) {
@@ -2171,7 +2172,7 @@ void ParticleUI::renderUI() {
     // v40: 公共方向光照 — 所有粒子类型共享
     {
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), "%s", _(u8"方向光照"));
+      ImGui::TextColored(getAccentColor(), "%s", _(u8"方向光照"));
       ImGui::SliderFloat(TI(_(u8"水平角度"), "##lightRoll").c_str(),
                          &lightDirRoll_, 0.0f, 360.0f, "%.0f°");
       if (ImGui::IsItemHovered())
@@ -2262,7 +2263,7 @@ void ParticleUI::renderUI() {
   }
 
   ImGui::Separator();
-  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"外部风力叠加"));
+  ImGui::TextColored(getAccentColor(), _(u8"外部风力叠加"));
   // per-type 独立参数: 微风/声浪系数由 applyTypeDefaults() 设置默认值
   // 用户可通过滑条调节, 切换类型/恢复默认时重置为该类型的默认值
   ImGui::SliderFloat(TI(u8"微风系数", "##breeze").c_str(), &breezeScale_, 0.0f,
@@ -2271,7 +2272,7 @@ void ParticleUI::renderUI() {
                      0.0f, 30000.0f, "%.0f");
 
   ImGui::Separator();
-  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"碰撞"));
+  ImGui::TextColored(getAccentColor(), _(u8"碰撞"));
   ImGui::BeginDisabled(isRipple);
   ImGui::Checkbox(TI(u8"像素碰撞", "##pcoll").c_str(),
                   &pixelCollision_);

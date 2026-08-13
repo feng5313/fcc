@@ -4,6 +4,7 @@
 #include "keybind_system.h"
 #include "i18n.h"
 #include "settings_ui.h"
+#include "ui_theme.h"
 #include "log.h"
 
 #include <algorithm>
@@ -804,7 +805,7 @@ void KeyBindSystem::renderTab() {
       ImGui::NextColumn();
       ImGui::NextColumn();
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), "%s",
+      ImGui::TextColored(getAccentColor(), "%s",
                          _(currentCategory.c_str()));
       ImGui::Separator();
       ImGui::NextColumn();
@@ -922,7 +923,7 @@ void KeyBindSystem::renderTab() {
   // ========== 不可配置操作说明（help） ==========
   ImGui::Spacing();
   ImGui::Separator();
-  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), "%s",
+  ImGui::TextColored(getAccentColor(), "%s",
                      _("以下操作无法在键鼠设置中修改"));
   ImGui::Separator();
 

@@ -28,6 +28,7 @@
 #include "log.h"
 #include "preloader.h"
 #include "renderer.h"
+#include "ui_theme.h"
 #include "settings_ui.h"
 #include "file_write_guard.h"
 #include "test_runner.h"
@@ -305,6 +306,8 @@ int main(int argc, char **argv) {
   ImGui::CreateContext();
   ImGuiIO &io = ImGui::GetIO();
   io.IniFilename = nullptr;
+  // 保存 ImGui 默认（Dark）主题样式快照 — "恢复默认"将恢复此样式
+  saveDefaultUITheme();
 #ifdef _WIN32
   {
     ImGuiStyle &style = ImGui::GetStyle();

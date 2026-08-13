@@ -2,6 +2,7 @@
 // fcc Settings UI Implementation
 // ============================================================================
 #include "settings_ui.h"
+#include "ui_theme.h"
 #include "file_association.h"
 #include "file_write_guard.h"
 #include "i18n.h"
@@ -33,6 +34,7 @@
 #include <filesystem>
 #include <fstream>
 #include <imgui.h>
+#include "imgui_internal.h" // g.Windows / ImGuiWindowFlags_Popup — 用于检测调色板popup区域
 #include <nlohmann/json.hpp>
 
 #ifdef _WIN32
@@ -286,6 +288,16 @@ static json configToJson() {
   j["screenshot"]["hotkey_vk"] = g_config.screenshotHotkeyVk;
   j["screenshot"]["hotkey_mods"] = g_config.screenshotHotkeyMods;
   j["screenshot"]["register_global"] = g_config.screenshotRegisterGlobal;
+  // Theme
+  j["theme"]["bg_r"] = g_config.themeBgR;
+  j["theme"]["bg_g"] = g_config.themeBgG;
+  j["theme"]["bg_b"] = g_config.themeBgB;
+  j["theme"]["text_r"] = g_config.themeTextR;
+  j["theme"]["text_g"] = g_config.themeTextG;
+  j["theme"]["text_b"] = g_config.themeTextB;
+  j["theme"]["accent_r"] = g_config.themeAccentR;
+  j["theme"]["accent_g"] = g_config.themeAccentG;
+  j["theme"]["accent_b"] = g_config.themeAccentB;
   return j;
 }
 
@@ -605,6 +617,16 @@ static void jsonToConfig(const json &j) {
     dbgPrint("[设置] 截屏热键修正: 旧值0x06(Ctrl+Shift) → 新值0x03(Ctrl+Alt)\n");
   }
   g_config.screenshotRegisterGlobal = get("screenshot", "register_global", g_config.screenshotRegisterGlobal);
+  // Theme
+  g_config.themeBgR = get("theme", "bg_r", g_config.themeBgR);
+  g_config.themeBgG = get("theme", "bg_g", g_config.themeBgG);
+  g_config.themeBgB = get("theme", "bg_b", g_config.themeBgB);
+  g_config.themeTextR = get("theme", "text_r", g_config.themeTextR);
+  g_config.themeTextG = get("theme", "text_g", g_config.themeTextG);
+  g_config.themeTextB = get("theme", "text_b", g_config.themeTextB);
+  g_config.themeAccentR = get("theme", "accent_r", g_config.themeAccentR);
+  g_config.themeAccentG = get("theme", "accent_g", g_config.themeAccentG);
+  g_config.themeAccentB = get("theme", "accent_b", g_config.themeAccentB);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }
@@ -2010,7 +2032,23 @@ void renderSettingsWindow() {
                          mx <= s_settingsWinPos.x + s_settingsWinSize.x &&
                          my >= s_settingsWinPos.y &&
                          my <= s_settingsWinPos.y + s_settingsWinSize.y);
-        if (!inWindow && g_viewer.isPointOnImage(mx, my)) {
+        // 点击在ImGui弹窗（调色板/下拉菜单等）上时，不关闭设置窗口：
+        // 调色板等popup可能超出设置窗口边界，若按设置窗口rect判断会误关，
+        // 导致后续鼠标事件透穿到图片/桌面
+        bool inAnyPopup = false;
+        {
+          ImGuiContext& g = *GImGui;
+          for (int pi = 0; pi < g.OpenPopupStack.Size; pi++) {
+            ImGuiWindow* pw = g.OpenPopupStack[pi].Window;
+            if (!pw || !pw->Active || pw->Hidden) continue;
+            if (mx >= pw->Pos.x && mx <= pw->Pos.x + pw->Size.x &&
+                my >= pw->Pos.y && my <= pw->Pos.y + pw->Size.y) {
+              inAnyPopup = true;
+              break;
+            }
+          }
+        }
+        if (!inWindow && !inAnyPopup && g_viewer.isPointOnImage(mx, my)) {
           closeSettings();
           s_lmbWasDown = lmbDown;
           return; // 窗口已关闭，不需要渲染
@@ -2055,13 +2093,6 @@ void renderSettingsWindow() {
   s_settingsWinSize = ImGui::GetWindowSize();
   s_settingsWinValid = true;
 
-  // 未激活标签页用灰色，激活的用蓝色，便于区分
-  ImGui::PushStyleColor(ImGuiCol_Tab, IM_COL32(80, 80, 80, 255)); // 未激活
-  ImGui::PushStyleColor(ImGuiCol_TabHovered,
-                        IM_COL32(100, 110, 130, 255)); // 悬停（未激活）
-  ImGui::PushStyleColor(ImGuiCol_TabActive,
-                        IM_COL32(50, 90, 160, 255)); // 激活：蓝色
-
   if (ImGui::BeginTabBar("##SettingsTabs")) {
     // ---- 常规 (显示+缩放+阴影+交互+关联+语言) ----
     if (ImGui::BeginTabItem(
@@ -2080,7 +2111,7 @@ void renderSettingsWindow() {
       ImGui::PushItemWidth(contentW * 0.5f);
 
       // ---- 语言 ----
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("语言"));
+      ImGui::TextColored(getAccentColor(), _("语言"));
       auto &langs = I18n::instance().availableLanguages();
       for (auto &[code, name] : langs) {
         bool selected = (I18n::instance().currentLanguageCode() == code);
@@ -2098,7 +2129,7 @@ void renderSettingsWindow() {
       // 从注册表读取真实状态，直接操作注册表，无中间 config 覆盖
       // 扩展名列表与 ImageList / 解码器 / mpv 支持集一致
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("文件关联"));
+      ImGui::TextColored(getAccentColor(), _("文件关联"));
       {
         static std::string s_exePath;
         static bool s_exeInit = false;
@@ -2201,7 +2232,7 @@ void renderSettingsWindow() {
 
       // ---- 显示 ----
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("显示"));
+      ImGui::TextColored(getAccentColor(), _("显示"));
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##display"))) {
@@ -2221,6 +2252,16 @@ void renderSettingsWindow() {
           g_config.shadowBlur = d.shadowBlur;
           g_config.shadowOpacity = d.shadowOpacity;
           g_config.shadowSpread = d.shadowSpread;
+          // 主题颜色
+          g_config.themeBgR = d.themeBgR;
+          g_config.themeBgG = d.themeBgG;
+          g_config.themeBgB = d.themeBgB;
+          g_config.themeTextR = d.themeTextR;
+          g_config.themeTextG = d.themeTextG;
+          g_config.themeTextB = d.themeTextB;
+          g_config.themeAccentR = d.themeAccentR;
+          g_config.themeAccentG = d.themeAccentG;
+          g_config.themeAccentB = d.themeAccentB;
           s_configDirty = true; g_viewer.needsUpdate = true;
         }
       }
@@ -2289,6 +2330,50 @@ void renderSettingsWindow() {
         }
       }
 
+      // ---- 主题颜色 ----
+      ImGui::Separator();
+      ImGui::TextColored(getAccentColor(), _("主题颜色"));
+      {
+        // 自定义颜色编辑器：背景色 / 文字色 / 强调色 同一行
+        ImGui::Dummy(ImVec2(0, 2));
+        ImVec4 bgCol4(g_config.themeBgR/255.0f, g_config.themeBgG/255.0f, g_config.themeBgB/255.0f, 1.0f);
+        ImVec4 txtCol4(g_config.themeTextR/255.0f, g_config.themeTextG/255.0f, g_config.themeTextB/255.0f, 1.0f);
+        ImVec4 accCol4(g_config.themeAccentR/255.0f, g_config.themeAccentG/255.0f, g_config.themeAccentB/255.0f, 1.0f);
+        const float colW = contentW * 0.22f;
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(_("背景色"));
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(colW);
+        if (ImGui::ColorEdit3("##themeBg", (float*)&bgCol4, ImGuiColorEditFlags_NoInputs)) {
+          g_config.themeBgR = (int)(bgCol4.x * 255.0f + 0.5f);
+          g_config.themeBgG = (int)(bgCol4.y * 255.0f + 0.5f);
+          g_config.themeBgB = (int)(bgCol4.z * 255.0f + 0.5f);
+          s_configDirty = true;
+        }
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(_("文字色"));
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(colW);
+        if (ImGui::ColorEdit3("##themeText", (float*)&txtCol4, ImGuiColorEditFlags_NoInputs)) {
+          g_config.themeTextR = (int)(txtCol4.x * 255.0f + 0.5f);
+          g_config.themeTextG = (int)(txtCol4.y * 255.0f + 0.5f);
+          g_config.themeTextB = (int)(txtCol4.z * 255.0f + 0.5f);
+          s_configDirty = true;
+        }
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(_("强调色"));
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(colW);
+        if (ImGui::ColorEdit3("##themeAccent", (float*)&accCol4, ImGuiColorEditFlags_NoInputs)) {
+          g_config.themeAccentR = (int)(accCol4.x * 255.0f + 0.5f);
+          g_config.themeAccentG = (int)(accCol4.y * 255.0f + 0.5f);
+          g_config.themeAccentB = (int)(accCol4.z * 255.0f + 0.5f);
+          s_configDirty = true;
+        }
+      }
+
       // ---- 阴影（合并到显示） ----
       ImGui::Separator();
       configCheckbox(_("阴影开关"), &g_config.shadowEnabled);
@@ -2302,7 +2387,7 @@ void renderSettingsWindow() {
       // ---- 音乐视频（仅MPV插件加载成功时显示） ----
       if (media::available()) {
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("音乐视频"));
+        ImGui::TextColored(getAccentColor(), _("音乐视频"));
         {
           ImGui::SameLine(0, 20);
           if (ImGui::SmallButton(_("恢复默认##media"))) {
@@ -2375,7 +2460,6 @@ void renderSettingsWindow() {
               ImGuiColorEditFlags_NoTooltip;
           // 两个色块统一边框：1像素宽，灰度50%
           ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-          ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.5f, 0.5f, 0.5f, 1.0f));
           ImGui::AlignTextToFramePadding();
           ImGui::TextUnformatted(_("歌词颜色"));
           ImGui::SameLine();
@@ -2400,7 +2484,6 @@ void renderSettingsWindow() {
             g_config.lyricsShadowB = (int)(shCol.z * 255);
             s_configDirty = true;
           }
-          ImGui::PopStyleColor();
           ImGui::PopStyleVar();
         }
 
@@ -2470,7 +2553,7 @@ void renderSettingsWindow() {
 
       // ---- 交互与缩放 ----
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("交互与缩放"));
+      ImGui::TextColored(getAccentColor(), _("交互与缩放"));
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##interaction"))) {
@@ -2541,7 +2624,7 @@ void renderSettingsWindow() {
       float contentW2 = ImGui::GetWindowContentRegionMax().x -
                         ImGui::GetWindowContentRegionMin().x;
       ImGui::PushItemWidth(contentW2 * 0.5f);
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料"));
+      ImGui::TextColored(getAccentColor(), _("布料"));
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##cloth"))) {
@@ -2571,7 +2654,7 @@ void renderSettingsWindow() {
       configSliderInt(_("碰撞迭代"), &g_config.sbCollisionIterations, 0, 6);
 
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料初始与交互"));
+      ImGui::TextColored(getAccentColor(), _("布料初始与交互"));
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##cloth_inter"))) {
@@ -2604,7 +2687,7 @@ void renderSettingsWindow() {
                         3.0f, "%.2f");
 
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("全图布料"));
+      ImGui::TextColored(getAccentColor(), _("全图布料"));
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##fullcloth"))) {
@@ -2631,7 +2714,7 @@ void renderSettingsWindow() {
                         0.0f, 12.0f, "%.1f");
 
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("全图布料初始与交互"));
+      ImGui::TextColored(getAccentColor(), _("全图布料初始与交互"));
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##fullcloth_inter"))) {
@@ -2659,7 +2742,7 @@ void renderSettingsWindow() {
                         &g_config.sbClothRmbDragStrength, 0.0f, 1.5f, "%.2f");
 
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("微风"));
+      ImGui::TextColored(getAccentColor(), _("微风"));
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##wind"))) {
@@ -2698,7 +2781,7 @@ void renderSettingsWindow() {
 
       // ---- 贝塞尔曲线 ----
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("贝塞尔曲线"));
+      ImGui::TextColored(getAccentColor(), _("贝塞尔曲线"));
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##bezier"))) {
@@ -2730,7 +2813,7 @@ void renderSettingsWindow() {
 
         // ---- 截屏全局热键设置 ----
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("屏幕截屏全局热键"));
+        ImGui::TextColored(getAccentColor(), _("屏幕截屏全局热键"));
         ImGui::Spacing();
 
         bool screenshotEnabled = g_config.screenshotEnabled;
@@ -2849,7 +2932,7 @@ void renderSettingsWindow() {
                 : 0)) {
       if (!s_forceTabSwitch)
         s_currentTab = SettingsTab::Plugins;
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("插件开关"));
+      ImGui::TextColored(getAccentColor(), _("插件开关"));
       // Auto-generate toggle for each discovered plugin DLL
       auto& dlls = plugins().discoveredPluginDLLs();
       if (dlls.empty()) {
@@ -2908,7 +2991,7 @@ void renderSettingsWindow() {
         ImGui::PopStyleColor();
       }
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("已加载插件"));
+      ImGui::TextColored(getAccentColor(), _("已加载插件"));
       if (plugins().plugins().empty()) {
         ImGui::TextDisabled(_("  无"));
       }
@@ -2928,7 +3011,7 @@ void renderSettingsWindow() {
       }
 
       ImGui::Separator();
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1),
+      ImGui::TextColored(getAccentColor(),
                          "Plugin API Reference (C Header)");
       static const char *s_apiRef =
           R"(// ============================================================================
@@ -3431,13 +3514,11 @@ const FccPluginApi* fcc_plugin_get_api(void);
       float afterH = ImGui::GetTextLineHeightWithSpacing()    // Separator
                      + ImGui::GetTextLineHeightWithSpacing(); // 提示文字
       float apiTextH = std::max(150.0f, availH - afterH);
-      ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(30, 30, 35, 255));
       // 合并两个字符串(绕过MSVC 16384字符限制)
       static std::string s_apiFull = std::string(s_apiRef) + s_apiRef2;
       ImGui::InputTextMultiline("##apiRef", const_cast<char *>(s_apiFull.c_str()),
                                 s_apiFull.length(), ImVec2(-1, apiTextH),
                                 ImGuiInputTextFlags_ReadOnly);
-      ImGui::PopStyleColor();
 
       ImGui::Separator();
       ImGui::TextDisabled(_("插件由独立DLL提供，放于exe同目录plugins子目录"));
@@ -3479,7 +3560,7 @@ const FccPluginApi* fcc_plugin_get_api(void);
       ImGui::Dummy(ImVec2(0, 6));
 
       // 软件简介
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1.0f), _("软件简介"));
+      ImGui::TextColored(getAccentColor(), _("软件简介"));
       ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
       ImGui::TextUnformatted(
           _("风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果"
@@ -3490,7 +3571,7 @@ const FccPluginApi* fcc_plugin_get_api(void);
       ImGui::Dummy(ImVec2(0, 6));
 
       // 主要特性
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1.0f), _("主要特性"));
+      ImGui::TextColored(getAccentColor(), _("主要特性"));
       const char *features[] = {_("高性能图片浏览，后台预加载"),
                                 _("布料物理引擎，果冻质感交互"),
                                 _("全图布料模拟，真实拖拽惯性"),
@@ -3509,7 +3590,7 @@ const FccPluginApi* fcc_plugin_get_api(void);
       ImGui::Dummy(ImVec2(0, 6));
 
       // 版权声明
-      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1.0f), _("版权声明"));
+      ImGui::TextColored(getAccentColor(), _("版权声明"));
       ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
       ImGui::TextUnformatted(
           _("版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"));
@@ -3535,7 +3616,6 @@ const FccPluginApi* fcc_plugin_get_api(void);
     s_forceTabSwitch = false; // one-shot consumed
     ImGui::EndTabBar();
   }
-  ImGui::PopStyleColor(3);
 
   ImGui::End();
 
@@ -3642,7 +3722,7 @@ void renderPhysicsParamsWindow() {
                       imgPath.substr(imgPath.find_last_of("\\/") + 1).c_str());
 
   ImGui::Separator();
-  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料"));
+  ImGui::TextColored(getAccentColor(), _("布料"));
   if (ImGui::SliderFloat(_("物理缩放"), &params.sbScale, 0.01f, 0.53f, "%.3f"))
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("布料质量"), &params.sbMass, -120.0f, 120.0f, "%.0f"))
@@ -3662,7 +3742,7 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = true;
 
   ImGui::Separator();
-  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("布料初始与交互"));
+  ImGui::TextColored(getAccentColor(), _("布料初始与交互"));
   if (ImGui::SliderFloat(_("初始冲量"), &params.sbInitialImpulse, 0.0f, 0.02f,
                          "%.4f"))
     s_ppDirty = true;
@@ -3680,7 +3760,7 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = true;
 
   ImGui::Separator();
-  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("全图布料"));
+  ImGui::TextColored(getAccentColor(), _("全图布料"));
   if (ImGui::SliderInt(_("全图布料网格"), &params.sbClothMeshDivisions, 8, 120))
     s_ppDirty = true;
   if (ImGui::SliderFloat(_("全图布料质量"), &params.sbClothMass, 0.01f, 30.0f,
@@ -3706,7 +3786,7 @@ void renderPhysicsParamsWindow() {
     s_ppDirty = true;
 
   ImGui::Separator();
-  ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("微风"));
+  ImGui::TextColored(getAccentColor(), _("微风"));
   if (ImGui::SliderFloat(_("间隔最小(秒)"), &params.windIntervalMin, 0.0f,
                          60.0f, "%.1f"))
     s_ppDirty = true;
@@ -3971,7 +4051,7 @@ void renderCurvePhysicsWindow() {
 
   if (curvePhys.active) {
     ImGui::Separator();
-    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _("物理参数"));
+    ImGui::TextColored(getAccentColor(), _("物理参数"));
     if (ImGui::SliderFloat(_("质量系数"), &curvePhys.massMult, -2.0f, 2.0f, "%.1f")) {
       curvePhys.massMult = roundf(curvePhys.massMult * 10.0f) / 10.0f;
       s_cpDirty = true;

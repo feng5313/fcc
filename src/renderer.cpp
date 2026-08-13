@@ -108,6 +108,232 @@ InfoBarClickRect g_infoBarResidentBtn;
 InfoBarClickRect g_infoBarFpsBtn;
 
 // ============================================================================
+// UI 主题 — 根据用户配置的背景色和文字色，设置 ImGui 全局颜色样式
+// 在 ImGui::NewFrame() 后、所有窗口渲染前调用
+//
+// 设计原则：
+//   1. 默认主题（黑底白字）== 修改前的 ImGui 默认样式（Dark 主题）。
+//      恢复默认 = 恢复修改前的界面外观，这是"最好的主题"。
+//   2. 用户自定义 bg/text 时，以 Dark 主题为基准做色调变换：
+//      - 背景类颜色跟随用户背景色偏移
+//      - 文字类颜色跟随用户文字色偏移
+//      - 强调色（滑块/按钮/勾选/标签头）保持 Dark 主题的蓝色系结构，
+//        仅按背景明暗在亮蓝/深蓝之间切换，保证任意配色下控件可辨识。
+// ============================================================================
+
+// ImGui 默认（Dark）主题颜色快照，在 saveDefaultUITheme() 中保存
+// （必须在任何样式修改前调用，否则快照不是"修改前"的默认值）
+static ImVec4 s_defaultThemeColors[ImGuiCol_COUNT];
+static bool s_defaultThemeSaved = false;
+
+void saveDefaultUITheme() {
+    const ImVec4* colors = ImGui::GetStyle().Colors;
+    for (int i = 0; i < ImGuiCol_COUNT; i++)
+        s_defaultThemeColors[i] = colors[i];
+    s_defaultThemeSaved = true;
+}
+
+void restoreDefaultUITheme() {
+    if (s_defaultThemeSaved) {
+        ImVec4* colors = ImGui::GetStyle().Colors;
+        for (int i = 0; i < ImGuiCol_COUNT; i++)
+            colors[i] = s_defaultThemeColors[i];
+    } else {
+        // 未保存过快照（理论上不会发生）：直接用 ImGui 内置 Dark 主题
+        ImGui::StyleColorsDark();
+    }
+}
+
+// 判断当前主题配置是否为"默认主题"（黑底白字 + 默认亮蓝强调色）
+static bool isDefaultThemeConfig() {
+    return g_config.themeBgR == 0 && g_config.themeBgG == 0 && g_config.themeBgB == 0 &&
+           g_config.themeTextR == 255 && g_config.themeTextG == 255 && g_config.themeTextB == 255 &&
+           g_config.themeAccentR == 66 && g_config.themeAccentG == 150 && g_config.themeAccentB == 250;
+}
+
+// 颜色亮度（0-1）
+static float colorLum(const ImVec4& c) {
+    return 0.299f * c.x + 0.587f * c.y + 0.114f * c.z;
+}
+
+static void applyUITheme() {
+    // 只在主题色变化时重新设置（避免每帧重复计算所有颜色）
+    static int s_lastBgR = -1, s_lastBgG = -1, s_lastBgB = -1;
+    static int s_lastTxR = -1, s_lastTxG = -1, s_lastTxB = -1;
+    static int s_lastAcR = -1, s_lastAcG = -1, s_lastAcB = -1;
+    if (s_lastBgR == g_config.themeBgR && s_lastBgG == g_config.themeBgG &&
+        s_lastBgB == g_config.themeBgB && s_lastTxR == g_config.themeTextR &&
+        s_lastTxG == g_config.themeTextG && s_lastTxB == g_config.themeTextB &&
+        s_lastAcR == g_config.themeAccentR && s_lastAcG == g_config.themeAccentG &&
+        s_lastAcB == g_config.themeAccentB)
+        return;
+    s_lastBgR = g_config.themeBgR; s_lastBgG = g_config.themeBgG; s_lastBgB = g_config.themeBgB;
+    s_lastTxR = g_config.themeTextR; s_lastTxG = g_config.themeTextG; s_lastTxB = g_config.themeTextB;
+    s_lastAcR = g_config.themeAccentR; s_lastAcG = g_config.themeAccentG; s_lastAcB = g_config.themeAccentB;
+
+    // 默认主题（黑底白字）→ 恢复修改前的 ImGui 默认样式
+    if (isDefaultThemeConfig()) {
+        restoreDefaultUITheme();
+        return;
+    }
+
+    // 用户自定义主题 → 以 Dark 主题为基准做色调变换
+    // 若快照缺失则先建立（保证算法可用）
+    if (!s_defaultThemeSaved)
+        saveDefaultUITheme();
+
+    ImVec4 bg(g_config.themeBgR / 255.0f, g_config.themeBgG / 255.0f, g_config.themeBgB / 255.0f, 1.0f);
+    ImVec4 text(g_config.themeTextR / 255.0f, g_config.themeTextG / 255.0f, g_config.themeTextB / 255.0f, 1.0f);
+    const float bgLum = colorLum(bg);
+    const float txLum = colorLum(text);
+
+    // mix: 线性插值两个颜色
+    auto mix = [](const ImVec4& a, const ImVec4& b, float t) {
+        return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, 1.0f);
+    };
+    // clamp 颜色分量到 [0,1]（保留 alpha）
+    auto clampV = [](const ImVec4& v) {
+        return ImVec4(std::clamp(v.x, 0.0f, 1.0f), std::clamp(v.y, 0.0f, 1.0f),
+                      std::clamp(v.z, 0.0f, 1.0f), std::clamp(v.w, 0.0f, 1.0f));
+    };
+    // Dark 主题基准：背景基准 = 默认 WindowBg 的 RGB，文字基准 = 默认 Text 的 RGB
+    const ImVec4& darkBg = s_defaultThemeColors[ImGuiCol_WindowBg];
+    const ImVec4& darkText = s_defaultThemeColors[ImGuiCol_Text];
+    // 背景/文字相对 Dark 基准的偏移量
+    const ImVec4 bgOff(bg.x - darkBg.x, bg.y - darkBg.y, bg.z - darkBg.z, 0.0f);
+    const ImVec4 txOff(text.x - darkText.x, text.y - darkText.y, text.z - darkText.z, 0.0f);
+
+    // 对 Dark 主题颜色施加偏移（保留原 alpha）
+    auto shiftBy = [&](ImGuiCol col, const ImVec4& off, float f = 1.0f) {
+        const ImVec4& c = s_defaultThemeColors[col];
+        return clampV(ImVec4(c.x + off.x * f, c.y + off.y * f, c.z + off.z * f, c.w));
+    };
+
+    // 用户选择的强调色（按钮/滑块/标签等控件色系）
+    ImVec4 accent(g_config.themeAccentR / 255.0f, g_config.themeAccentG / 255.0f,
+                  g_config.themeAccentB / 255.0f, 1.0f);
+    // 背景较亮时加深强调色基准，保证控件在亮背景下可见
+    if (bgLum > 0.55f && colorLum(accent) > bgLum - 0.18f)
+        accent = clampV(mix(accent, ImVec4(0, 0, 0, 1), 0.18f));
+    // 强调色明暗层次（保持色系、深浅分明，参照 Dark 主题的层次结构）：
+    ImVec4 accentFaint = clampV(mix(accent, bg, 0.78f));  // 最淡：控件默认底
+    ImVec4 accentSoft  = clampV(mix(accent, bg, 0.55f));  // 浅：按钮/滑块槽
+    ImVec4 accentMid   = accent;                           // 基准：手柄/勾选/选中
+    ImVec4 accentLight = clampV(mix(accent, ImVec4(1,1,1,1), 0.30f)); // 亮：悬停/激活
+    ImVec4 accentDark  = clampV(mix(accent, ImVec4(0,0,0,1), 0.35f)); // 暗：按下/标题
+    ImVec4 accentDeep  = clampV(mix(accent, ImVec4(0,0,0,1), 0.55f)); // 深：深背景
+
+    // 滑块/手柄类强调色：必须与文字色形成足够对比，保证"滑块中间的文字"可读
+    // 规则：若强调色与文字色亮度接近，则在保持色系的前提下加深/提亮
+    ImVec4 grabCol = accentMid;
+    {
+        const float grabLum = colorLum(grabCol);
+        const float lumDiff = fabsf(grabLum - txLum);
+        if (lumDiff < 0.30f) {
+            // 文字偏亮→深色grab，文字偏暗→亮色grab（保持强调色色系）
+            grabCol = (txLum < 0.5f) ? accentLight : accentDark;
+            if (fabsf(colorLum(grabCol) - txLum) < 0.25f)
+                grabCol = (txLum < 0.5f) ? clampV(mix(accent, ImVec4(1, 1, 1, 1), 0.5f))
+                                         : clampV(mix(accent, ImVec4(0, 0, 0, 1), 0.55f));
+        }
+    }
+
+    // 滑块值文字：画在 FrameBg 上，必须与 FrameBg 有足够对比
+    // 滑块背景 = 强调色系最淡层次（接近背景），保证文字清晰
+    ImVec4 frameBg = accentFaint;
+    {
+        const float frameLum = colorLum(frameBg);
+        const float lumDiff = fabsf(frameLum - txLum);
+        if (lumDiff < 0.25f) {
+            // 滑块背景与文字亮度太接近 → 向文字反方向调整
+            frameBg = mix(frameBg, (txLum < 0.5f) ? ImVec4(1, 1, 1, 1) : ImVec4(0, 0, 0, 1), 0.45f);
+        }
+    }
+
+    ImVec4* colors = ImGui::GetStyle().Colors;
+
+    // ---- 文字类（跟随文字色偏移） ----
+    colors[ImGuiCol_Text] = text;
+    colors[ImGuiCol_TextDisabled] = shiftBy(ImGuiCol_TextDisabled, txOff, 0.8f);
+    colors[ImGuiCol_InputTextCursor] = text;
+    colors[ImGuiCol_PlotLines] = shiftBy(ImGuiCol_PlotLines, txOff, 0.7f);
+    colors[ImGuiCol_PlotLinesHovered] = grabCol;
+    colors[ImGuiCol_PlotHistogram] = shiftBy(ImGuiCol_PlotHistogram, txOff, 0.6f);
+    colors[ImGuiCol_PlotHistogramHovered] = grabCol;
+    colors[ImGuiCol_TextLink] = grabCol;
+    colors[ImGuiCol_TextSelectedBg] = shiftBy(ImGuiCol_TextSelectedBg, bgOff, 0.5f);
+    colors[ImGuiCol_TreeLines] = shiftBy(ImGuiCol_TreeLines, bgOff, 0.6f);
+
+    // ---- 背景类：窗口/标题栏/弹窗跟随用户背景色；控件背景用强调色层次 ----
+    colors[ImGuiCol_WindowBg] = shiftBy(ImGuiCol_WindowBg, bgOff);
+    colors[ImGuiCol_ChildBg] = s_defaultThemeColors[ImGuiCol_ChildBg];
+    colors[ImGuiCol_PopupBg] = shiftBy(ImGuiCol_PopupBg, bgOff);
+    colors[ImGuiCol_FrameBg] = frameBg;                    // 输入框/滑块背景（最淡）
+    colors[ImGuiCol_FrameBgHovered] = accentSoft;
+    colors[ImGuiCol_FrameBgActive] = accentMid;
+    colors[ImGuiCol_TitleBg] = shiftBy(ImGuiCol_TitleBg, bgOff);
+    colors[ImGuiCol_TitleBgActive] = accentDark;           // 激活标题栏（暗）
+    colors[ImGuiCol_TitleBgCollapsed] = shiftBy(ImGuiCol_TitleBgCollapsed, bgOff);
+    colors[ImGuiCol_MenuBarBg] = shiftBy(ImGuiCol_MenuBarBg, bgOff);
+    colors[ImGuiCol_ScrollbarBg] = mix(bg, accent, 0.08f);
+    colors[ImGuiCol_TableHeaderBg] = accentSoft;
+    colors[ImGuiCol_TableRowBg] = s_defaultThemeColors[ImGuiCol_TableRowBg];
+    colors[ImGuiCol_TableRowBgAlt] = mix(bg, accent, 0.05f);
+    colors[ImGuiCol_TableBorderStrong] = mix(bg, accent, 0.35f);
+    colors[ImGuiCol_TableBorderLight] = mix(bg, accent, 0.20f);
+    colors[ImGuiCol_DragDropTargetBg] = s_defaultThemeColors[ImGuiCol_DragDropTargetBg];
+
+    // ---- 边框/分隔线/滚动条（强调色层次） ----
+    colors[ImGuiCol_Border] = mix(bg, accent, 0.35f);
+    colors[ImGuiCol_BorderShadow] = s_defaultThemeColors[ImGuiCol_BorderShadow];
+    colors[ImGuiCol_Separator] = mix(bg, accent, 0.30f);
+    colors[ImGuiCol_SeparatorHovered] = accentLight;
+    colors[ImGuiCol_SeparatorActive] = accentMid;
+    colors[ImGuiCol_ResizeGrip] = accentFaint;
+    colors[ImGuiCol_ResizeGripHovered] = accentMid;
+    colors[ImGuiCol_ResizeGripActive] = accentLight;
+    colors[ImGuiCol_ScrollbarGrab] = accentSoft;
+    colors[ImGuiCol_ScrollbarGrabHovered] = accentMid;
+    colors[ImGuiCol_ScrollbarGrabActive] = accentLight;
+
+    // ---- 强调类（层次分明：勾选/手柄亮、按钮中、按下暗、标题深） ----
+    colors[ImGuiCol_CheckMark] = grabCol;                  // 勾选框（亮）
+    colors[ImGuiCol_CheckboxSelectedBg] = accentSoft;
+    colors[ImGuiCol_SliderGrab] = grabCol;                 // 滑块手柄（亮）
+    colors[ImGuiCol_SliderGrabActive] = clampV(mix(grabCol, text, 0.3f));
+    colors[ImGuiCol_Button] = accentSoft;                  // 按钮默认（浅）
+    colors[ImGuiCol_ButtonHovered] = accentLight;          // 悬停（亮）
+    colors[ImGuiCol_ButtonActive] = accentDark;            // 按下（暗）
+    colors[ImGuiCol_Header] = accentFaint;                 // 列表项/可折叠头（最淡）
+    colors[ImGuiCol_HeaderHovered] = accentSoft;
+    colors[ImGuiCol_HeaderActive] = accentMid;
+    colors[ImGuiCol_Tab] = accentFaint;                    // Tab 未选中（最淡）
+    colors[ImGuiCol_TabHovered] = accentSoft;
+    colors[ImGuiCol_TabSelected] = accentMid;              // Tab 选中（基准）
+    colors[ImGuiCol_TabSelectedOverline] = grabCol;
+    colors[ImGuiCol_TabDimmed] = mix(bg, accent, 0.10f);
+    colors[ImGuiCol_TabDimmedSelected] = accentFaint;
+    colors[ImGuiCol_TabDimmedSelectedOverline] = s_defaultThemeColors[ImGuiCol_TabDimmedSelectedOverline];
+    colors[ImGuiCol_DragDropTarget] = clampV(mix(accentLight, ImVec4(1, 1, 1, 1), 0.3f));
+    colors[ImGuiCol_NavCursor] = grabCol;
+    colors[ImGuiCol_NavWindowingHighlight] = ImVec4(1, 1, 1, 0.7f);
+    colors[ImGuiCol_NavWindowingDimBg] = ImVec4(0, 0, 0, 0.5f);
+    colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.5f);
+    colors[ImGuiCol_UnsavedMarker] = s_defaultThemeColors[ImGuiCol_UnsavedMarker];
+}
+
+// ============================================================================
+// UI 主题强调色 — 返回当前主题的强调色（用于分类标题等）
+// 默认主题 → 默认亮蓝；自定义主题 → 用户选择的强调色
+// ============================================================================
+ImVec4 getAccentColor() {
+    if (isDefaultThemeConfig())
+        return ImVec4(0.26f, 0.59f, 0.98f, 1.0f);   // 默认亮蓝
+    return ImVec4(g_config.themeAccentR / 255.0f, g_config.themeAccentG / 255.0f,
+                  g_config.themeAccentB / 255.0f, 1.0f);
+}
+
+// ============================================================================
 // MVP 构建
 // ============================================================================
 void buildImageMVP_FBO(render::Mat4& mvp, float baseW, float baseH,
@@ -515,6 +741,9 @@ void renderFrame() {
     io.DisplaySize = ImVec2(v.screenW, v.screenH);
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
     ImGui::NewFrame();
+
+    // 应用 UI 主题颜色（每帧，影响所有后续 ImGui 窗口/面板/弹窗）
+    applyUITheme();
 
     // 每帧NewFrame后立即设置字号（直接修改当前帧生效的值；乘以系统 DPI）
     float uiSize = dpi((float)g_config.uiFontSize);

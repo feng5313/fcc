@@ -235,6 +235,17 @@ struct FccConfig {
   // 粒子自定义预设 (JSON字符串, 包含用户保存的预设和内置预设改名)
   std::string particleCustomPresets;
 
+  // UI 主题（默认黑底白字 + 蓝色系强调）
+  int themeBgR = 0;     // 背景色 R (0-255)
+  int themeBgG = 0;     // 背景色 G
+  int themeBgB = 0;     // 背景色 B
+  int themeTextR = 255; // 文字色 R (0-255)
+  int themeTextG = 255; // 文字色 G
+  int themeTextB = 255; // 文字色 B
+  int themeAccentR = 66;  // 强调色 R — 按钮/滑块/标签等控件色系 (默认亮蓝 #4296FA)
+  int themeAccentG = 150; // 强调色 G
+  int themeAccentB = 250; // 强调色 B
+
   // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
   bool debug = true;
 
