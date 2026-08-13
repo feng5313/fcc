@@ -3177,7 +3177,7 @@ int main(int argc, char **argv) {
                 }
               }
             }
-            // --- 粒子散开冲量 ---
+            // --- 粒子散开冲量 (仅昆虫被吸引聚集时由低音驱散, 否则不触发) ---
             if (particles::g_particleSystem && !sfImpacts.empty()) {
               float totalForce = 0.0f;
               for (const auto& [sx, sy, sforce] : sfImpacts)

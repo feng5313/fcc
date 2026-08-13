@@ -958,13 +958,18 @@ void ParticleUI::updateAndRender(float dt) {
     env.windBaseZ = 0.0f;
     env.windTurbulence = turbulence_;
 
-    // 微风+声浪(曲线通道)+声浪(布料通道) → 基础方向(未乘per-type系数)
-    // per-type系数在GPU CS端由uTypeWindScale[type]控制各emitter响应倍率
+    // 微风/声浪分离存储, GPU CS端由uTypeWindScale[type]分别乘breezeScale/airwaveScale
     // 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
-    float wx = getBreezeForceX() + getDirectWindForceX() + getClothWindForceX();
-    float wy = getBreezeForceY() + getDirectWindForceY() + getClothWindForceY();
-    env.breezeWindX = wx;
-    env.breezeWindY = -wy;
+    // 微风力 (breeze通道)
+    float bx = getBreezeForceX();
+    float by = getBreezeForceY();
+    // 声浪力 (directWind曲线通道 + clothWind布料通道)
+    float ax = getDirectWindForceX() + getClothWindForceX();
+    float ay = getDirectWindForceY() + getClothWindForceY();
+    env.breezeWindX = bx;
+    env.breezeWindY = -by;
+    env.airwaveWindX = ax;
+    env.airwaveWindY = -ay;
   }
 
   // 昆虫鼠标交互: 正确的屏幕→世界坐标逆变换
@@ -4216,6 +4221,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     env.windBaseX = 0.0f; env.windBaseY = 0.0f; env.windBaseZ = 0.0f;
     env.windTurbulence = 0.0f;
     env.breezeWindX = 0.0f; env.breezeWindY = 0.0f;
+    env.airwaveWindX = 0.0f; env.airwaveWindY = 0.0f;
     env.boundMinX = -(float)w; env.boundMaxX = (float)w;
     env.boundMinY = -(float)h; env.boundMaxY = (float)h;
     env.boundMinZ = -800.0f; env.boundMaxZ = 800.0f;

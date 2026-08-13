@@ -83,7 +83,8 @@ struct EnvUBO {
     float typePhysics[17*4];   // uTypePhysics[17] — per type: gravity, drag, windFactor, turbFactor
     float typeMass[20];        // uTypeMass[5] — per type mass, padded to vec4[5]
     float typeBuoyancy[20];    // uTypeBuoyancy[5] — per type buoyancy
-    float breezeWind[4];       // uBreezeWind — 微风/声浪风力基础方向 xyz
+    float breezeWind[4];       // uBreezeWind — 微风风力基础方向 xyz
+    float airwaveWind[4];      // uAirwaveWind — 声浪风力基础方向 xyz
     float typeWindScale[9*4];  // uTypeWindScale[9] — per-type [breezeScale, airwaveScale] packed 2 types per vec4
     float mouseInteract[4];    // uMouse — xy=鼠标坐标, z=吸引强度, w=散开冲量
 };
@@ -1033,11 +1034,14 @@ void ParticleSystem::update(float dt) {
             envUBO.typeBuoyancy[i] = typeVfx_[i][0];
     }
 
-    // 微风/声浪风力: 基础方向(未乘per-type系数), CS端按uTypeWindScale[type]放大
-    // CPU端env_.breezeWindX/Y已包含方向但未乘系数(updateAndRender中用单位系数计算)
+    // 微风风力: 仅breeze力, CS端按uTypeWindScale[type].breezeScale放大
     envUBO.breezeWind[0] = env_.breezeWindX;
     envUBO.breezeWind[1] = env_.breezeWindY;
     envUBO.breezeWind[2] = 0.0f;
+    // 声浪风力: directWind + clothWind, CS端按uTypeWindScale[type].airwaveScale放大
+    envUBO.airwaveWind[0] = env_.airwaveWindX;
+    envUBO.airwaveWind[1] = env_.airwaveWindY;
+    envUBO.airwaveWind[2] = 0.0f;
     // per-type 风力系数: 2 types per vec4 [breeze0, airwave0, breeze1, airwave1]
     memset(envUBO.typeWindScale, 0, sizeof(envUBO.typeWindScale));
     for (int i = 0; i < 17; i++) {
@@ -2072,7 +2076,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         loc = myGetUniformLocation(gpu_->renderProgram, "uTypeNormalWind[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
         loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
-        if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX, env_.windBaseY + env_.breezeWindY);
+        if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX + env_.airwaveWindX, env_.windBaseY + env_.breezeWindY + env_.airwaveWindY);
         loc = myGetUniformLocation(gpu_->renderProgram, "uFireWindFactor");
         if (loc >= 0) myUniform1f(loc, fireWindFactorFromEmitters(emitters_));
         loc = myGetUniformLocation(gpu_->renderProgram, "uFwTrail");

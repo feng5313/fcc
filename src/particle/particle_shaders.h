@@ -51,7 +51,8 @@ layout(std140) uniform Env {
     vec4 uTypePhysics[17];
     vec4 uTypeMass[5]; // per-type mass: uTypeMass[type/4][type%4], 0=极轻(高阻力悬浮)
     vec4 uTypeBuoyancy[5]; // per-type buoyancy: 正=上升(px/s²)
-    vec4 uBreezeWind; // 微风/声浪风力基础向量 xyz (与面板风分离; 雨/云雾免疫)
+    vec4 uBreezeWind; // 微风风力基础向量 xyz (与面板风分离; 雨/云雾免疫)
+    vec4 uAirwaveWind; // 声浪风力基础向量 xyz (与面板风分离; 雨/云雾免疫)
     vec4 uTypeWindScale[9]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4 — 17 types need 9 vec4
     vec4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
 };
@@ -275,18 +276,19 @@ void main(){
     // 所有粒子类型都受微风/声浪影响 (系数为0时自然不受力)
     // 注意: 不乘windFactor — windFactor只控制基础Perlin风场;
     //       微风/声浪系数本身就是per-type的独立控制, 不应被windFactor=0的类型(火/闪电/烟花)屏蔽
+    // 注意2: 外部风力(微风/声浪)不乘massInv, 用与风力值匹配的固定系数;
+    //        质量0的昆虫(massInv=5)不能被放大, 质量5的落叶(massInv=0.2)也不能被缩小
     {
         // uTypeWindScale: 2 types per vec4, [breezeScale, airwaveScale, ...]
         uint pairIdx = (type % 2u) * 2u;
         float breezeScale = uTypeWindScale[type/2u][pairIdx];
         float airwaveScale = uTypeWindScale[type/2u][pairIdx + 1u];
-        // 归一化到0~1 (面板范围: breeze 0~80000, airwave 0~30000)
-        float breezeNorm = breezeScale / 80000.0;
-        float airwaveNorm = airwaveScale / 30000.0;
-        // uBreezeWind是基础方向(已含forceFactor), 归一化系数控制per-type响应倍率
-        windForce += uBreezeWind.xyz * 100.0 * (breezeNorm + airwaveNorm);
+        // 微风力: 直接施加, 不经massInv, 系数含100放大
+        windForce += uBreezeWind.xyz * breezeScale * 100.0;
+        // 声浪力: 直接施加, 不经massInv, 系数含100放大
+        windForce += uAirwaveWind.xyz * airwaveScale * 100.0;
     }
-    accel += windForce * massInv;
+    accel += windForce;
 
     // --- 3. 多尺度湍流飘移 (v4: 大幅增强, 加入阵风和多层频率) ---
     // 三层频率叠加:
@@ -379,14 +381,18 @@ void main(){
         }
 
         // === 散开冲量 (鼠标点击/声浪低音) ===
+        // 受per-type airwaveScale控制, 不乘massInv (活体飞行不按质量计算外部冲击)
         if(scatter > 0.01){
+            uint pairIdx2 = (type % 2u) * 2u;
+            float airwaveSc = uTypeWindScale[type/2u][pairIdx2 + 1u]; // airwaveScale
+            float scatterK = (airwaveSc / 30000.0) * scatter; // 归一化0~1 × 冲量值
             vec2 toM = mousePos - pos.xy;
             float dist2 = length(toM);
             float falloff2 = (dist2 > 1.0) ? 1.0 / (1.0 + dist2 * dist2 * 0.000002) : 1.0;
             vec2 dir2 = (dist2 > 1.0) ? toM / dist2 : vec2(cos(seed*6.28), sin(seed*6.28));
-            accel.xy -= dir2 * scatter * 12000.0 * falloff2 * massInv;
+            accel.xy -= dir2 * scatterK * 5000.0 * falloff2;
             float zScatter = fract(seed * 0.731) * 2.0 - 1.0;
-            accel.z += zScatter * scatter * 6000.0 * falloff2 * massInv;
+            accel.z += zScatter * scatterK * 2500.0 * falloff2;
         }
     }
 
