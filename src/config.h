@@ -272,7 +272,7 @@ struct FccConfig {
   // 截屏功能（全局热键触发，启动 fcc.exe --screenshot 子进程）
   bool screenshotEnabled = true;       // 截屏功能总开关
   int screenshotHotkeyVk = 0x58;       // 默认 'X' 键 (Ctrl+Alt+X)
-  int screenshotHotkeyMods = 0x06;     // MOD_CONTROL(0x02) | MOD_ALT(0x04) = 0x06
+  int screenshotHotkeyMods = 0x03;     // Win32: MOD_ALT(0x01) | MOD_CONTROL(0x02) = 0x03 = Ctrl+Alt
   bool screenshotRegisterGlobal = true; // 是否注册全局热键（安装时可选）
 };
 

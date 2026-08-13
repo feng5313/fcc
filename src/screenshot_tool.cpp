@@ -2392,6 +2392,45 @@ static LRESULT CALLBACK ScreenshotWndProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM
 // ============================================================================
 static bool g_screenshotHotkeyRegistered = false;
 
+// 格式化截屏热键为可读字符串（如 "Ctrl+Alt+X"）
+// vk: Win32 虚拟键码, mods: Win32 MOD_ 标志位
+std::string formatScreenshotHotkeyStr(int vk, int mods) {
+    std::string s;
+    if (mods & MOD_CONTROL) s += "Ctrl+";
+    if (mods & MOD_SHIFT)   s += "Shift+";
+    if (mods & MOD_ALT)     s += "Alt+";
+    if (mods & MOD_WIN)     s += "Win+";
+    // VK → 名称
+    if (vk >= 'A' && vk <= 'Z') {
+        s += (char)vk;
+    } else if (vk >= '0' && vk <= '9') {
+        s += (char)vk;
+    } else if (vk >= VK_F1 && vk <= VK_F12) {
+        s += "F" + std::to_string(vk - VK_F1 + 1);
+    } else {
+        switch (vk) {
+        case VK_INSERT:      s += "Insert"; break;
+        case VK_DELETE:      s += "Delete"; break;
+        case VK_HOME:        s += "Home"; break;
+        case VK_END:         s += "End"; break;
+        case VK_PRIOR:       s += "PageUp"; break;
+        case VK_NEXT:        s += "PageDown"; break;
+        case VK_SPACE:       s += "Space"; break;
+        case VK_PRINT:       s += "PrintScreen"; break;
+        case VK_SCROLL:      s += "ScrollLock"; break;
+        case VK_PAUSE:       s += "Pause"; break;
+        default:             s += "?"; break;
+        }
+    }
+    return s;
+}
+
+// 从 g_config 获取当前截屏热键的可读字符串
+std::string getCurrentScreenshotHotkeyStr() {
+    return formatScreenshotHotkeyStr(g_config.screenshotHotkeyVk,
+                                     g_config.screenshotHotkeyMods);
+}
+
 bool registerScreenshotHotkey(int hotkeyId, int vk, int mods) {
     DWORD winMods = (DWORD)mods | MOD_NOREPEAT;
     return RegisterHotKey(nullptr, hotkeyId, winMods, vk) != 0;

@@ -26,6 +26,13 @@
 /// 返回 0=成功/正常退出，非 0=错误
 int runScreenshotMode();
 
+/// 格式化截屏热键为可读字符串（如 "Ctrl+Alt+X"）
+/// vk: Win32 虚拟键码, mods: Win32 MOD_ 标志位
+std::string formatScreenshotHotkeyStr(int vk, int mods);
+
+/// 从 g_config 获取当前截屏热键的可读字符串
+std::string getCurrentScreenshotHotkeyStr();
+
 /// 注册全局热键（在 fcc 主程序中调用）
 /// hotkeyId: 热键ID（用于 WM_HOTKEY 处理）
 /// vk: 虚拟键码

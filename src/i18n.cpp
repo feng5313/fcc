@@ -1141,6 +1141,7 @@ void I18n::initDefaults() {
     t["开启: 擦除效果作用于所有图层(含原图)\n关闭: 仅擦除画笔图层, 不影响原图"] = "ON: Erase affects all layers (incl. original)\nOFF: Erase brush layer only, no change to original";
     t["开启或按住Shift键时, 画出的线框带反相属性(橙色显示)\n反相线框从mask区域中挖孔\n图层内正相和反相线框可嵌套"] = "When Shift held, drawn wireframe has inverse property (orange)\nInverse wireframes cut holes from mask\nSame-type wireframes can nest within a layer";
     t["当前快捷键: Ctrl+Alt+X (默认)。按下热键启动屏幕截屏工具。"] = "Current: Ctrl+Alt+X (default). Press hotkey to start screenshot.";
+    t["按下热键启动屏幕截屏工具。可自由组合修饰键和按键。"] = "Press the hotkey to start screenshot. Modifier keys and key can be freely combined.";
     t["当前截屏热键"] = "Current Screenshot Hotkey";
     t["恢复"] = "Restore";
     t["换画笔"] = "Change Brush";
@@ -2142,6 +2143,7 @@ void I18n::initDefaults() {
     t["开启: 擦除效果作用于所有图层(含原图)\n关闭: 仅擦除画笔图层, 不影响原图"] = "オン: 消去効果が全レイヤー(元画像含む)に作用\nオフ: ブラシレイヤーのみ消去、元画像は変更なし";
     t["开启或按住Shift键时, 画出的线框带反相属性(橙色显示)\n反相线框从mask区域中挖孔\n图层内正相和反相线框可嵌套"] = "Shift押下時、描いたワイヤーフレームに反転属性(オレンジ表示)\n反転ワイヤーフレームはマスクから穴を掘る\n正反転ワイヤーフレームはレイヤー内でネスト可能";
     t["当前快捷键: Ctrl+Alt+X (默认)。按下热键启动屏幕截屏工具。"] = "現在: Ctrl+Alt+X(デフォルト)。ホットキーでスクリーンショット起動。";
+    t["按下热键启动屏幕截屏工具。可自由组合修饰键和按键。"] = "ホットキーでスクリーンショット起動。修飾キーとキーは自由に組み合わせ可能。";
     t["当前截屏热键"] = "現在のスクリーンショットホットキー";
     t["恢复"] = "復元";
     t["打开系统编辑器"] = "システムエディタを開く";
@@ -3163,6 +3165,7 @@ void I18n::initDefaults() {
     t["开启: 擦除效果作用于所有图层(含原图)\n关闭: 仅擦除画笔图层, 不影响原图"] = "ON: Efface tous calques (incl. original)\nOFF: Seulement calque pinceau, sans modification original";
     t["开启或按住Shift键时, 画出的线框带反相属性(橙色显示)\n反相线框从mask区域中挖孔\n图层内正相和反相线框可嵌套"] = "Quand Shift maintenu, cadre a propriété inverse (orange)\nCadres inverses percent le masque\nCadres directs/inverses peuvent s'imbriquer";
     t["当前快捷键: Ctrl+Alt+X (默认)。按下热键启动屏幕截屏工具。"] = "Actuel: Ctrl+Alt+X (défaut). Appuyez pour capturer.";
+    t["按下热键启动屏幕截屏工具。可自由组合修饰键和按键。"] = "Appuyez pour capturer. Touches modificatrices et touche librement combinables.";
     t["当前截屏热键"] = "Raccourci capture actuel";
     t["恢复"] = "Restaurer";
     t["打开系统编辑器"] = "Ouvrir éditeur système";
@@ -4185,6 +4188,7 @@ void I18n::initDefaults() {
     t["开启: 擦除效果作用于所有图层(含原图)\n关闭: 仅擦除画笔图层, 不影响原图"] = "AN: Löschen wirkt auf alle Ebenen (inkl. Original)\nAUS: Nur Pinsel-Ebene, Original unverändert";
     t["开启或按住Shift键时, 画出的线框带反相属性(橙色显示)\n反相线框从mask区域中挖孔\n图层内正相和反相线框可嵌套"] = "Wenn Shift gedrückt, Rahmen hat inverse Eigenschaft (orange)\nInverse Rahmen stanzen Löcher in Maske\nDirekte/inverse Rahmen können verschachteln";
     t["当前快捷键: Ctrl+Alt+X (默认)。按下热键启动屏幕截屏工具。"] = "Aktuell: Ctrl+Alt+X (Standard). Hotkey startet Screenshot.";
+    t["按下热键启动屏幕截屏工具。可自由组合修饰键和按键。"] = "Hotkey startet Screenshot. Modifikatoren und Taste frei kombinierbar.";
     t["当前截屏热键"] = "Aktueller Screenshot-Hotkey";
     t["恢复"] = "Wiederherstellen";
     t["打开系统编辑器"] = "System-Editor öffnen";
@@ -5207,6 +5211,7 @@ void I18n::initDefaults() {
     t["开启: 擦除效果作用于所有图层(含原图)\n关闭: 仅擦除画笔图层, 不影响原图"] = "ON: Borrar afecta todas capas (incl. original)\nOFF: Solo capa pincel, original sin cambios";
     t["开启或按住Shift键时, 画出的线框带反相属性(橙色显示)\n反相线框从mask区域中挖孔\n图层内正相和反相线框可嵌套"] = "Cuando Shift presionado, marco tiene propiedad inversa (naranja)\nMarcos inversos perforan la máscara\nMarcos directo/inverso se pueden anidar";
     t["当前快捷键: Ctrl+Alt+X (默认)。按下热键启动屏幕截屏工具。"] = "Actual: Ctrl+Alt+X (predet.). Pulse para capturar.";
+    t["按下热键启动屏幕截屏工具。可自由组合修饰键和按键。"] = "Pulse para capturar. Modificadores y tecla libremente combinables.";
     t["当前截屏热键"] = "Hotkey de captura actual";
     t["恢复"] = "Restaurar";
     t["打开系统编辑器"] = "Abrir editor del sistema";

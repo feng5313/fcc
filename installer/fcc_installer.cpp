@@ -292,7 +292,7 @@ static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
     if(o.hk){
         // 注册截屏热键信息到注册表
         HKEY hk2;RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\fcc",0,0,0,KEY_WRITE,0,&hk2,0);
-        DWORD vk=0x58,mods=0x06,en=1; // Ctrl(2)+Alt(4)=6, 'X'=0x58
+        DWORD vk=0x58,mods=0x03,en=1; // Win32: MOD_ALT(0x01)|MOD_CONTROL(0x02)=0x03 = Ctrl+Alt, 'X'=0x58
         RegSetValueExW(hk2,L"ScreenshotHotkeyVk",0,REG_DWORD,(BYTE*)&vk,4);
         RegSetValueExW(hk2,L"ScreenshotHotkeyMods",0,REG_DWORD,(BYTE*)&mods,4);
         RegSetValueExW(hk2,L"ScreenshotEnabled",0,REG_DWORD,(BYTE*)&en,4);

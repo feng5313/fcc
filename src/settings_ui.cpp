@@ -584,6 +584,12 @@ static void jsonToConfig(const json &j) {
   g_config.screenshotEnabled = get("screenshot", "enabled", g_config.screenshotEnabled);
   g_config.screenshotHotkeyVk = get("screenshot", "hotkey_vk", g_config.screenshotHotkeyVk);
   g_config.screenshotHotkeyMods = get("screenshot", "hotkey_mods", g_config.screenshotHotkeyMods);
+  // 修正历史遗留的MOD值错误：旧版注释误将MOD_ALT标为0x04(实际是MOD_SHIFT)，
+  // 导致默认值0x06=Ctrl+Shift而非Ctrl+Alt。如果检测到旧错误值，自动修正。
+  if (g_config.screenshotHotkeyMods == 0x06 && g_config.screenshotHotkeyVk == 0x58) {
+    g_config.screenshotHotkeyMods = 0x03; // MOD_ALT(0x01) | MOD_CONTROL(0x02) = Ctrl+Alt
+    dbgPrint("[设置] 截屏热键修正: 旧值0x06(Ctrl+Shift) → 新值0x03(Ctrl+Alt)\n");
+  }
   g_config.screenshotRegisterGlobal = get("screenshot", "register_global", g_config.screenshotRegisterGlobal);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
@@ -1796,7 +1802,12 @@ void renderContextMenu() {
     }
     // 屏幕截屏（全局热键触发）
     {
-      if (ImGui::MenuItem(_("屏幕截屏"), "Ctrl+Alt+X")) {
+#ifdef _WIN32
+      std::string shotShortcut = getCurrentScreenshotHotkeyStr();
+#else
+      std::string shotShortcut = "Ctrl+Alt+X";
+#endif
+      if (ImGui::MenuItem(_("屏幕截屏"), shotShortcut.c_str())) {
 #ifdef _WIN32
         extern void launchScreenshotTool();
         launchScreenshotTool();
@@ -2725,32 +2736,83 @@ void renderSettingsWindow() {
         }
 
         if (g_config.screenshotEnabled) {
-          ImGui::TextWrapped("%s", _("当前快捷键: Ctrl+Alt+X (默认)。按下热键启动屏幕截屏工具。"));
+          ImGui::TextWrapped("%s", _("按下热键启动屏幕截屏工具。可自由组合修饰键和按键。"));
 
-          // VK key selection
+          // ---- 修饰键复选框 (使用 Win32 标准 MOD_ 值) ----
+          // Win32: MOD_ALT=0x0001, MOD_CONTROL=0x0002, MOD_SHIFT=0x0004, MOD_WIN=0x0008
+          {
+            bool hasCtrl = (g_config.screenshotHotkeyMods & 0x0002) != 0; // MOD_CONTROL
+            bool hasAlt  = (g_config.screenshotHotkeyMods & 0x0001) != 0; // MOD_ALT
+            bool hasShift= (g_config.screenshotHotkeyMods & 0x0004) != 0; // MOD_SHIFT
+            bool hasWin  = (g_config.screenshotHotkeyMods & 0x0008) != 0; // MOD_WIN
+
+            bool changed = false;
+            if (ImGui::Checkbox(_("Ctrl"), &hasCtrl)) changed = true;
+            ImGui::SameLine();
+            if (ImGui::Checkbox(_("Alt"), &hasAlt)) changed = true;
+            ImGui::SameLine();
+            if (ImGui::Checkbox(_("Shift"), &hasShift)) changed = true;
+            ImGui::SameLine();
+            if (ImGui::Checkbox(_("Win"), &hasWin)) changed = true;
+
+            if (changed) {
+              int newMods = 0;
+              if (hasCtrl)  newMods |= 0x0002; // MOD_CONTROL
+              if (hasAlt)   newMods |= 0x0001; // MOD_ALT
+              if (hasShift) newMods |= 0x0004; // MOD_SHIFT
+              if (hasWin)   newMods |= 0x0008; // MOD_WIN
+              // 至少需要一个修饰键
+              if (newMods == 0) newMods = 0x0003; // 默认 Ctrl+Alt
+              g_config.screenshotHotkeyMods = newMods;
+              s_configDirty = true;
+#ifdef _WIN32
+              registerScreenshotHotkeyFromConfig();
+#endif
+            }
+          }
+
+          // ---- 当前热键显示 ----
+#ifdef _WIN32
+          std::string curHotkey = getCurrentScreenshotHotkeyStr();
+#else
+          std::string curHotkey = "Ctrl+Alt+X";
+#endif
+          ImGui::Text("%s: %s", _("当前截屏热键"), curHotkey.c_str());
+
+          // ---- VK 按键选择 ----
           static const struct { int vk; const char* name; } vkOptions[] = {
             {0x58, "X"}, {0x53, "S"}, {0x41, "A"}, {0x50, "P"},
             {0x51, "Q"}, {0x5A, "Z"}, {0x43, "C"}, {0x56, "V"},
+            {0x42, "B"}, {0x4E, "N"}, {0x4D, "M"}, {0x44, "D"},
+            {0x46, "F"}, {0x47, "G"}, {0x52, "R"}, {0x54, "T"},
+            {0x45, "E"}, {0x57, "W"}, {0x31, "1"}, {0x32, "2"},
+            {0x33, "3"}, {0x34, "4"}, {0x35, "5"},
+            {0x70, "F1"},  {0x71, "F2"},  {0x72, "F3"},  {0x73, "F4"},
+            {0x74, "F5"},  {0x75, "F6"},  {0x76, "F7"},  {0x77, "F8"},
+            {0x78, "F9"},  {0x79, "F10"}, {0x7A, "F11"}, {0x7B, "F12"},
             {0x2D, "Insert"}, {0x2E, "Delete"}, {0x2C, "PrintScreen"},
+            {0x24, "Home"}, {0x23, "End"}, {0x21, "PageUp"}, {0x22, "PageDown"},
+            {0x20, "Space"},
           };
-          // Build current display
-          char curKey[64];
-          const char* curKeyName = "?";
+          const char* curVkName = "?";
           for (auto& opt : vkOptions) {
-            if (opt.vk == g_config.screenshotHotkeyVk) { curKeyName = opt.name; break; }
+            if (opt.vk == g_config.screenshotHotkeyVk) { curVkName = opt.name; break; }
           }
-          snprintf(curKey, sizeof(curKey), "Ctrl+Alt+%s", curKeyName);
-          ImGui::Text("%s: %s", _("当前截屏热键"), curKey);
 
           if (ImGui::Button(_("更改截屏热键键位"))) {
             ImGui::OpenPopup("ScreenshotKeyPopup");
           }
           if (ImGui::BeginPopup("ScreenshotKeyPopup")) {
             ImGui::Text("%s", _("选择按键:"));
+            ImGui::Separator();
             for (auto& opt : vkOptions) {
-              char label[64];
-              snprintf(label, sizeof(label), "Ctrl+Alt+%s", opt.name);
-              if (ImGui::Selectable(label, opt.vk == g_config.screenshotHotkeyVk)) {
+              bool selected = (opt.vk == g_config.screenshotHotkeyVk);
+#ifdef _WIN32
+              std::string fullLabel = formatScreenshotHotkeyStr(opt.vk, g_config.screenshotHotkeyMods);
+#else
+              std::string fullLabel = opt.name;
+#endif
+              if (ImGui::Selectable(fullLabel.c_str(), selected)) {
                 g_config.screenshotHotkeyVk = opt.vk;
                 s_configDirty = true;
 #ifdef _WIN32
