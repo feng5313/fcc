@@ -22,6 +22,8 @@
 #include "renderer.h"
 #include "curve.h"
 #include "keybind_system.h"
+#include "particle/particle_ui.h"
+#include "softbody_render.h"
 #include "log.h"
 #include "i18n.h"
 
@@ -1017,7 +1019,6 @@ void desktopWallpaperApplyWindow() {
   closeCurvePhysicsParams();
   closeAssocPrompt();
   g_contextMenuTriggered = false;
-  extern bool g_contextMenuOnCtrlPt;
   g_contextMenuOnCtrlPt = false;
   forceHideVideoControlPanel();
   forceHideMusicControlPanel();
@@ -1031,6 +1032,13 @@ void desktopWallpaperApplyWindow() {
     keybinds().executePluginAction("explorer_close");
     g_viewer.pluginFullscreenUI = false;
   }
+  // 关闭粒子UI面板（仅关闭面板，不影响特效运行）
+  if (particles::g_particleUI && particles::g_particleUI->isPanelOpen())
+    particles::g_particleUI->toggleUI();
+  // 关闭性能面板
+  setPerfPanelVisible(false);
+  // 关闭声浪面板
+  g_config.airwavePanelOpen = false;
 
   // 登录恢复时再次应用缓存壁纸（确保系统壁纸仍在）
   {

@@ -27,6 +27,11 @@
 #include "../settings_ui.h"
 #include "../texture_cache.h"
 #include "../softbody_render.h"
+#include "../video_control_panel.h"
+#include "../music_control_panel.h"
+#include "../curve.h"
+#include "../keybind_system.h"
+#include "../particle/particle_ui.h"
 
 // WebP animated encoding
 #include "webp/encode.h"
@@ -1049,6 +1054,34 @@ uint32_t getCompositeTexture() {
 bool enterEditor(const std::string& sourcePath) {
     auto& ctx = g_ctx;
     if (sourcePath.empty() || sourcePath == "__embedded__") return false;
+
+    // 关闭所有其他弹出框/面板，避免与编辑器UI冲突
+    closeSettings();
+    closePhysicsParams();
+    closeCurvePhysicsParams();
+    closeAssocPrompt();
+    g_contextMenuTriggered = false;
+    g_contextMenuOnCtrlPt = false;
+    forceHideVideoControlPanel();
+    forceHideMusicControlPanel();
+    // 退出线框编辑模式（保留水波等鼠标交互特效）
+    if (g_overlay.visible) {
+        g_overlay.visible = false;
+        g_overlay.resetInteraction();
+    }
+    // 关闭插件全屏UI
+    if (g_viewer.pluginFullscreenUI) {
+        keybinds().executePluginAction("explorer_close");
+        g_viewer.pluginFullscreenUI = false;
+    }
+    // 关闭粒子UI面板（仅关闭面板，不影响特效运行）
+    if (particles::g_particleUI && particles::g_particleUI->isPanelOpen())
+        particles::g_particleUI->toggleUI();
+    // 关闭性能面板
+    setPerfPanelVisible(false);
+    // 关闭声浪面板
+    g_config.airwavePanelOpen = false;
+
     // 编辑模式前回正图片旋转
     auto& v = g_viewer;
     if (std::abs(v.rotation) > 0.01f || std::abs(v.rotAnimTarget) > 0.01f) {

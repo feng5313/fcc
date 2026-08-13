@@ -95,6 +95,7 @@ void renderCurvePhysicsWindow();
 // (used to trigger context menu)
 extern bool g_contextMenuTriggered;
 extern float g_contextMenuX, g_contextMenuY;
+extern bool g_contextMenuOnCtrlPt; // 右键在控制点上触发 → 精简菜单
 extern int g_contextMenuCtrlPtCurve; // 右键菜单触发时控制点所属曲线索引(-1=不在控制点上)
 extern int g_contextMenuCtrlPtAnchor; // 右键菜单触发时控制点的锚点索引(-1=不在控制点上)
 
