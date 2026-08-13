@@ -701,6 +701,11 @@ typedef struct FccHostApi {
     // Returns number of impacts consumed (each impact = 3 floats).
     int (*soundfield_consume)(float* outBuf, int bufSize);
 
+    // ---- v22: Copy file to system clipboard (CF_HDROP + CF_UNICODETEXT) ----
+    // Places the file on the clipboard so it can be pasted in Explorer (as file)
+    // or in text editors (as path text). Returns true on success.
+    bool (*clipboard_copy_file)(const char* utf8Path);
+
 } FccHostApi;
 
 // ============================================================================

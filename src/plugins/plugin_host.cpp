@@ -2242,6 +2242,16 @@ static const char* cb_clipboard_get_text() {
     return nullptr;
 }
 
+// Copy file to system clipboard (CF_HDROP + CF_UNICODETEXT) — reuses platform_win32 impl
+static bool cb_clipboard_copy_file(const char* utf8Path) {
+#ifdef _WIN32
+    if (!utf8Path || !utf8Path[0]) return false;
+    return copyFileToClipboard(std::string(utf8Path));
+#else
+    return false;
+#endif
+}
+
 // ---- System info ----
 static const char* cb_get_fcc_version() {
     return FCC_VERSION_STR;
@@ -2633,6 +2643,8 @@ void PluginHost::buildHostApi() {
     // v21 — soundfield impact
     m_hostApi->soundfield_impact = cb_soundfield_impact;
     m_hostApi->soundfield_consume = cb_soundfield_consume;
+    // v22 — copy file to clipboard (CF_HDROP)
+    m_hostApi->clipboard_copy_file = cb_clipboard_copy_file;
 }
 
 // ============================================================================

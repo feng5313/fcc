@@ -1129,6 +1129,7 @@ static int l_clipboard_copy_image(lua_State* L) {
     lua_pushboolean(L, g_host->clipboard_copy_image((const uint8_t*)data,w,h)); return 1;
 }
 static int l_clipboard_copy_text(lua_State* L) { g_host->clipboard_copy_text(luaL_checkstring(L,1)); return 0; }
+static int l_clipboard_copy_file(lua_State* L) { lua_pushboolean(L, g_host->clipboard_copy_file && g_host->clipboard_copy_file(luaL_checkstring(L,1))); return 1; }
 static int l_clipboard_get_text(lua_State* L) { const char* s=g_host->clipboard_get_text(); if(s) lua_pushstring(L,s); else lua_pushnil(L); return 1; }
 
 // ---- System info ----
@@ -1995,6 +1996,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"get_current_file_path",l_get_current_file_path},{"navigate_file",l_navigate_file},{"navigate_to",l_navigate_to},
     {"get_file_count",l_get_file_count},{"get_current_file_index",l_get_current_file_index},
     {"clipboard_copy_image",l_clipboard_copy_image},{"clipboard_copy_text",l_clipboard_copy_text},
+    {"clipboard_copy_file",l_clipboard_copy_file},
     {"clipboard_get_text",l_clipboard_get_text},
     {"get_fcc_version",l_get_fcc_version},{"get_exe_dir",l_get_exe_dir},{"get_config_dir",l_get_config_dir},
     {"has_arg",l_has_arg},{"get_arg_value",l_get_arg_value},

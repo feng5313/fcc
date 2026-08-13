@@ -161,12 +161,10 @@ local function regI18n()
             ["关闭预览条"] = "Close Filmstrip",
             ["缩小预览条缩略图"] = "Filmstrip Smaller",
             ["放大预览条缩略图"] = "Filmstrip Larger",
-            ["复制路径"] = "Copy Path",
-            ["复制到..."] = "Copy To...",
+            ["复制文件"] = "Copy File",
             ["移入回收站"] = "Move to Recycle Bin",
-            ["路径已复制"] = "Path copied",
+            ["已复制"] = "Copied",
             ["复制失败"] = "Copy failed",
-            ["已复制到"] = "Copied to",
             ["已删除"] = "Moved to Recycle Bin",
             ["删除失败"] = "Delete failed",
             ["设为封面"] = "Set as Cover",
@@ -178,12 +176,10 @@ local function regI18n()
             ["关闭预览条"] = "フィルムストリップを閉じる",
             ["缩小预览条缩略图"] = "フィルムストリップ縮小",
             ["放大预览条缩略图"] = "フィルムストリップ拡大",
-            ["复制路径"] = "パスをコピー",
-            ["复制到..."] = "コピー先...",
+            ["复制文件"] = "ファイルをコピー",
             ["移入回收站"] = "ごみ箱に移動",
-            ["路径已复制"] = "パスをコピーしました",
+            ["已复制"] = "コピーしました",
             ["复制失败"] = "コピー失敗",
-            ["已复制到"] = "コピーしました",
             ["已删除"] = "ゴミ箱に移動しました",
             ["删除失败"] = "削除失敗",
             ["设为封面"] = "表紙に設定",
@@ -195,12 +191,10 @@ local function regI18n()
             ["关闭预览条"] = "Fermer la bande",
             ["缩小预览条缩略图"] = "Réduire la bande",
             ["放大预览条缩略图"] = "Agrandir la bande",
-            ["复制路径"] = "Copier le chemin",
-            ["复制到..."] = "Copier vers...",
+            ["复制文件"] = "Copier le fichier",
             ["移入回收站"] = "Corbeille",
-            ["路径已复制"] = "Chemin copié",
+            ["已复制"] = "Copié",
             ["复制失败"] = "Échec de la copie",
-            ["已复制到"] = "Copié vers",
             ["已删除"] = "Déplacé vers la corbeille",
             ["删除失败"] = "Échec de la suppression",
             ["设为封面"] = "Définir comme couverture",
@@ -212,12 +206,10 @@ local function regI18n()
             ["关闭预览条"] = "Filmleiste schließen",
             ["缩小预览条缩略图"] = "Filmleiste verkleinern",
             ["放大预览条缩略图"] = "Filmleiste vergrößern",
-            ["复制路径"] = "Pfad kopieren",
-            ["复制到..."] = "Kopieren nach...",
+            ["复制文件"] = "Datei kopieren",
             ["移入回收站"] = "Papierkorb",
-            ["路径已复制"] = "Pfad kopiert",
+            ["已复制"] = "Kopiert",
             ["复制失败"] = "Kopieren fehlgeschlagen",
-            ["已复制到"] = "Kopiert nach",
             ["已删除"] = "In den Papierkorb verschoben",
             ["删除失败"] = "Löschen fehlgeschlagen",
             ["设为封面"] = "Als Cover festlegen",
@@ -229,12 +221,10 @@ local function regI18n()
             ["关闭预览条"] = "Cerrar banda",
             ["缩小预览条缩略图"] = "Reducir banda",
             ["放大预览条缩略图"] = "Ampliar banda",
-            ["复制路径"] = "Copiar ruta",
-            ["复制到..."] = "Copiar a...",
+            ["复制文件"] = "Copiar archivo",
             ["移入回收站"] = "Papelera",
-            ["路径已复制"] = "Ruta copiada",
+            ["已复制"] = "Copiado",
             ["复制失败"] = "Copia fallida",
-            ["已复制到"] = "Copiado a",
             ["已删除"] = "Movido a la papelera",
             ["删除失败"] = "Eliminación fallida",
             ["设为封面"] = "Establecer como portada",
@@ -265,7 +255,6 @@ M.requestClose  = false
 M.ctxAction     = nil
 M.pendingNav    = nil
 M.pendingDelete = nil   -- deferred: recycle + remove from list after ui_end
-M.pendingCopyFile = nil -- deferred: save-as dialog after ui_end
 M.snapNext      = false -- snap scroll to target on next renderFilmstrip (prevents open-jump)
 
 -- ── Video cover management ───────────────────────────────────────────────────
@@ -531,19 +520,19 @@ local function requestThumbsCenterFirst(i0, i1, fileCount, layoutX, layoutW, vie
 end
 
 -- ── Deferred context-menu actions ───────────────────────────────────────────
--- copy_path is fine mid-frame. copy_file (save dialog) and delete (SHFileOperation)
+-- copy_file_clip (clipboard) is fine mid-frame. delete (SHFileOperation)
 -- must run after ui_end — shell APIs mid-ImGui deadlock the UI thread.
 local function processContextAction()
     if not M.ctxAction then return end
     local act = M.ctxAction
     M.ctxAction = nil
     local fn = act.path:match("[^/\\]+$") or act.path
-    if act.type == "copy_path" then
-        fcc.clipboard_copy_text(act.path)
-        fcc.show_toast(tr("路径已复制") .. ": " .. fn)
-    elseif act.type == "copy_file" then
-        -- Defer file dialog to post-End
-        M.pendingCopyFile = act.path
+    if act.type == "copy_file_clip" then
+        if fcc.clipboard_copy_file(act.path) then
+            fcc.show_toast(tr("已复制") .. ": " .. fn)
+        else
+            fcc.show_toast(tr("复制失败"))
+        end
     elseif act.type == "delete" then
         -- Defer recycle + unlist entirely to post-End
         M.pendingDelete = act.path
@@ -748,11 +737,8 @@ local function renderFilmstrip()
         end
 
         if fcc.ui_begin_popup_context_item("##ctx_" .. i) then
-            if fcc.ui_menu_item(tr("复制路径"), nil, false, true) then
-                M.ctxAction = {type="copy_path", path=path}
-            end
-            if fcc.ui_menu_item(tr("复制到..."), nil, false, true) then
-                M.ctxAction = {type="copy_file", path=path}
+            if fcc.ui_menu_item(tr("复制文件"), nil, false, true) then
+                M.ctxAction = {type="copy_file_clip", path=path}
             end
             if fcc.ui_menu_item(tr("移入回收站"), nil, false, true) then
                 M.ctxAction = {type="delete", path=path}
@@ -1110,21 +1096,6 @@ local function renderUI()
         -- Do NOT call centerOn here — navigate_to changes curIdx,
         -- which triggers centerOn next frame via the curIdx~=lastFileIdx check.
         lastFileIdx = -1  -- force centerOn next frame
-    end
-
-    -- Deferred copy-to (file dialog after ui_end)
-    if M.pendingCopyFile then
-        local cpath = M.pendingCopyFile
-        M.pendingCopyFile = nil
-        local fn = cpath:match("[^/\\]+$") or cpath
-        local savePath = fcc.file_save_dialog(fn, fn)
-        if savePath and savePath ~= "" then
-            if fcc.copy_file(cpath, savePath) then
-                fcc.show_toast(tr("已复制到") .. ": " .. savePath)
-            else
-                fcc.show_toast(tr("复制失败"))
-            end
-        end
     end
 
     -- Deferred delete: recycle bin + remove from list (after ui_end)
