@@ -1103,27 +1103,33 @@ void AirWaveSystem::detectSoundFieldEvents(float dt) {
         // 预热期: 仅积累EMA基线, 不触发事件
         if (m_sfWarmupFrames <= SF_WARMUP_FRAMES) continue;
 
-        // 绝对能量门限: 静音/底噪不触发onset (防止开头虚假水波)
-        // 经验值: Goertzel归一化后, 可听声音能量通常 >1e-7
-        if (monoCur < 1e-7f) continue;
-
         if (m_bandCooldown[b] > 0.0f) continue;
 
-        // onset检测: 当前能量 vs 历史均值 (与computeIntensity的ratio方式一致)
+        // 无阈值设计: 完全由力度(能量)控制
+        // force = 相对变化(ratio) × 绝对能量(音量), 小音量→力度低, 大音量→力度高
         float ratio = (m_bandAvg[b] > 1e-15f)
                       ? (monoCur / m_bandAvg[b]) : 0.0f;
 
-        // 触发阈值: ratio需要超过1.0(高于平均)才有意义
-        float threshold = 1.3f;
-        if (b < 12) threshold = 1.25f;       // bass频段: 能量持续性强, 波动小, 低阈值
-        else if (b < 23) threshold = 1.3f;   // mid频段: 中等
+        // ratio > 1 才有意义 (能量高于平均)
+        if (ratio <= 1.0f) continue;
 
-        if (ratio < threshold) continue;
+        // 相对变化部分: (ratio-1)/3 映射到 0~1
+        float relForce = std::clamp((ratio - 1.0f) / 3.0f, 0.0f, 1.0f);
 
-        // 力度 = (ratio - 1) 映射到 0~1
-        // ratio=1.5→force=0.125, ratio=2→force=0.33, ratio=3→force=0.67, ratio=4→1.0
-        float force = std::clamp((ratio - 1.0f) / 3.0f, 0.0f, 1.0f);
-        if (force < 0.05f) continue;
+        // 绝对能量部分: sqrt(归一化能量) 反映实际音量
+        // 典型值: 强音monoCur≈1e-4→sqrt≈0.01, 中等≈1e-6→0.001, 微弱≈1e-8→0.0001
+        // 用对数映射使力度范围更平滑: log10(monoCur) 从 -4(强) 到 -10(极弱)
+        // 映射到 0~1: energyScale = clamp((log10(monoCur)+10)/6, 0, 1)
+        float energyScale = 0.0f;
+        if (monoCur > 1e-15f) {
+            float lg = log10f(monoCur);
+            // lg=-4(1e-4,强音)→1.0, lg=-7(1e-7,中等)→0.5, lg=-10(1e-10,极弱)→0
+            energyScale = std::clamp((lg + 10.0f) / 6.0f, 0.0f, 1.0f);
+        }
+        if (energyScale < 0.01f) continue;
+
+        float force = relForce * energyScale;
+        if (force < 0.01f) continue;
 
         // 频段力度系数: 律动力度(beatMult)作用于中高频, 重低音力度(bassMult)作用于低频
         float freqCoeff = 1.0f;
