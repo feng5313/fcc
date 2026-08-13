@@ -252,6 +252,7 @@ private:
     int m_sampleRate = 44100;
     int64_t m_pcmFrameCount = 0;       // 完整PCM总帧数 (由时长计算)
     int64_t m_gpuUploadedSamples = 0;  // 已实际上传到GPU的采样数 (≤m_pcmFrameCount)
+    int64_t m_contiguousSamples = 0;  // 连续有效PCM数据的终点(无空洞) (≤m_gpuUploadedSamples)
     std::string m_currentPath;
 
     // CPU端PCM镜像 (用于CPU Goertzel分析, 彻底避免GPU readback)

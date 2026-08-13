@@ -314,51 +314,64 @@ void AirWaveSystem::decodeThreadFunc(const std::string path) {
         double segStart = seg * SEGMENT_SEC;
         double segEnd = std::min(segStart + SEGMENT_SEC, duration);
 
-        DeleteFileA(pcmFile.c_str());
+        // 段解码重试: 最多尝试3次, 防止 PCM 空洞导致声浪永久平直
+        bool segOK = false;
+        constexpr int MAX_RETRY = 3;
+        for (int retry = 0; retry < MAX_RETRY && !m_decodeCancel.load(); retry++) {
+            DeleteFileA(pcmFile.c_str());
 
-        char startStr[64], endStr[64];
-        snprintf(startStr, sizeof(startStr), "%.3f", segStart);
-        snprintf(endStr, sizeof(endStr), "%.3f", segEnd);
-        mpv_set_property_string(decMpv, "start", startStr);
-        mpv_set_property_string(decMpv, "end", endStr);
+            char startStr[64], endStr[64];
+            snprintf(startStr, sizeof(startStr), "%.3f", segStart);
+            snprintf(endStr, sizeof(endStr), "%.3f", segEnd);
+            mpv_set_property_string(decMpv, "start", startStr);
+            mpv_set_property_string(decMpv, "end", endStr);
 
-        const char* cmd[] = {"loadfile", path.c_str(), NULL};
-        if (mpv_command(decMpv, cmd) < 0) {
-            pluginLog("[声浪] 第%d段 loadfile 失败\n", seg);
-            continue;
-        }
-
-        bool segError = false;
-        while (!m_decodeCancel.load()) {
-            mpv_event* event = mpv_wait_event(decMpv, 0.5);
-            if (event->event_id == MPV_EVENT_END_FILE) {
-                auto* ef = (mpv_event_end_file*)event->data;
-                if (ef->reason == MPV_END_FILE_REASON_ERROR) segError = true;
-                break;
+            const char* cmd[] = {"loadfile", path.c_str(), NULL};
+            if (mpv_command(decMpv, cmd) < 0) {
+                pluginLog("[声浪] 第%d段 loadfile 失败 (尝试 %d/%d)\n", seg, retry + 1, MAX_RETRY);
+                continue;
             }
-            if (event->event_id == MPV_EVENT_SHUTDOWN) break;
-        }
 
-        if (m_decodeCancel.load()) break;
-        if (segError) {
-            pluginLog("[声浪] 第%d段解码失败, 跳过\n", seg);
-            continue;
-        }
-
-        std::vector<float> segPCM;
-        if (readPCMFile(pcmFile.c_str(), segPCM) && !segPCM.empty()) {
-            int64_t offsetSamples = (int64_t)(segStart * SAMPLE_RATE * CHANNELS);
-            size_t segSampleCount = segPCM.size();
-            SegmentData sdata;
-            sdata.pcm = std::move(segPCM);
-            sdata.offsetSamples = offsetSamples;
-            {
-                std::lock_guard<std::mutex> lock(m_segmentMutex);
-                m_pendingSegments.push_back(std::move(sdata));
+            bool segError = false;
+            while (!m_decodeCancel.load()) {
+                mpv_event* event = mpv_wait_event(decMpv, 0.5);
+                if (event->event_id == MPV_EVENT_END_FILE) {
+                    auto* ef = (mpv_event_end_file*)event->data;
+                    if (ef->reason == MPV_END_FILE_REASON_ERROR) segError = true;
+                    break;
+                }
+                if (event->event_id == MPV_EVENT_SHUTDOWN) break;
             }
-            pluginLog("[声浪] 第%d/%d段 (%.0f-%.0fs) %lld samples @ %lld\n",
-                      seg + 1, totalSegments, segStart, segEnd,
-                      (long long)segSampleCount, (long long)offsetSamples);
+
+            if (m_decodeCancel.load()) break;
+            if (segError) {
+                pluginLog("[声浪] 第%d段解码失败 (尝试 %d/%d)\n", seg, retry + 1, MAX_RETRY);
+                continue;
+            }
+
+            std::vector<float> segPCM;
+            if (readPCMFile(pcmFile.c_str(), segPCM) && !segPCM.empty()) {
+                int64_t offsetSamples = (int64_t)(segStart * SAMPLE_RATE * CHANNELS);
+                size_t segSampleCount = segPCM.size();
+                SegmentData sdata;
+                sdata.pcm = std::move(segPCM);
+                sdata.offsetSamples = offsetSamples;
+                {
+                    std::lock_guard<std::mutex> lock(m_segmentMutex);
+                    m_pendingSegments.push_back(std::move(sdata));
+                }
+                pluginLog("[声浪] 第%d/%d段 (%.0f-%.0fs) %lld samples @ %lld\n",
+                          seg + 1, totalSegments, segStart, segEnd,
+                          (long long)segSampleCount, (long long)offsetSamples);
+                segOK = true;
+                break;  // 成功, 退出重试循环
+            } else {
+                pluginLog("[声浪] 第%d段 PCM 为空 (尝试 %d/%d)\n", seg, retry + 1, MAX_RETRY);
+            }
+        }
+
+        if (!segOK && !m_decodeCancel.load()) {
+            pluginLog("[声浪] 第%d段 %d次重试均失败, 跳过 (存在PCM空洞)\n", seg, MAX_RETRY);
         }
     }
 
@@ -395,6 +408,7 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     m_gpuAllocPending = false;
     m_gpuAllocSamples = 0;
     m_gpuUploadedSamples = 0;
+    m_contiguousSamples = 0;
     m_pcmFrameCount = 0;
 
     // 清除待上传分段
@@ -504,6 +518,7 @@ void AirWaveSystem::loadMidi(midi::MidiFile file) {
     m_gpuAllocPending = false;
     m_gpuAllocSamples = 0;
     m_gpuUploadedSamples = 0;
+    m_contiguousSamples = 0;
     m_pcmFrameCount = m_midiFile.valid ? (int64_t)(m_midiFile.duration * m_sampleRate) : 0;
 
     // 清除待上传分段
@@ -687,6 +702,11 @@ void AirWaveSystem::runAnalysisMidi(double playbackPos) {
     m_analysis.midEnergy = mid * MIDI_ENERGY_SCALE;
     m_analysis.trebleEnergy = treble * MIDI_ENERGY_SCALE;
     m_analysis.totalEnergy = totalVel * MIDI_ENERGY_SCALE;
+    // 防御: 确保无 NaN/Inf 污染历史缓冲区
+    if (!std::isfinite(m_analysis.bassEnergy)) m_analysis.bassEnergy = 0;
+    if (!std::isfinite(m_analysis.midEnergy)) m_analysis.midEnergy = 0;
+    if (!std::isfinite(m_analysis.trebleEnergy)) m_analysis.trebleEnergy = 0;
+    if (!std::isfinite(m_analysis.totalEnergy)) m_analysis.totalEnergy = 0;
 }
 
 // ============================================================================
@@ -801,6 +821,7 @@ void AirWaveSystem::allocatePCMGPUBuffer(int64_t totalSamples) {
 
     m_pcmFrameCount = totalSamples;
     m_gpuUploadedSamples = 0;
+    m_contiguousSamples = 0;
     pluginLog("[声浪] CPU PCM缓冲: %lld samples (%.1fMB, 无GPU上传)\n",
               (long long)totalSamples, totalSamples * 4.0 / (1024 * 1024));
 #endif
@@ -820,11 +841,23 @@ void AirWaveSystem::uploadSegmentToGPU(const float* pcm, int64_t sampleCount, in
         writable = bufSize - offset;  // 截断超出部分
 
     if (writable > 0) {
-        memcpy(m_cpuPCM.data() + offset, pcm, (size_t)writable * sizeof(float));
+        // 逐样本拷贝并过滤 NaN/Inf (mpv解码损坏帧可能产生异常float值)
+        // NaN/Inf 一旦进入Goertzel会污染整个能量历史, 导致声浪永久归零
+        float* dst = m_cpuPCM.data() + offset;
+        for (int64_t i = 0; i < writable; i++) {
+            float v = pcm[i];
+            if (std::isnan(v) || std::isinf(v)) v = 0.0f;
+            dst[i] = v;
+        }
     }
 
-    // m_gpuUploadedSamples 仅在数据实际写入时更新
+    // m_gpuUploadedSamples: 已上传的最大位置 (可能存在空洞)
     m_gpuUploadedSamples = std::max(m_gpuUploadedSamples, offset + writable);
+    // m_contiguousSamples: 连续有效数据终点 (无空洞)
+    // 仅当新数据段与已有连续区域紧密衔接时才推进
+    if (offset <= m_contiguousSamples) {
+        m_contiguousSamples = std::max(m_contiguousSamples, offset + writable);
+    }
 #endif
 }
 
@@ -940,14 +973,14 @@ void AirWaveSystem::runAnalysisShader(double playbackPos) {
 // ============================================================================
 void AirWaveSystem::runAnalysisCPU(double playbackPos) {
     if (m_cpuPCM.empty()) return;
-    if (m_gpuUploadedSamples <= 0) return;
+    if (m_contiguousSamples <= 0) return;  // 使用连续有效数据终点(防空洞)
 
     constexpr int WINDOW_SIZE = 16384;
     constexpr int CHANNELS = 2;
 
     // 播放位置→音频帧索引
     float framePos = (float)(playbackPos * m_sampleRate);
-    int totalFrames = (int)(m_gpuUploadedSamples / CHANNELS);
+    int totalFrames = (int)(m_contiguousSamples / CHANNELS);  // 连续有效帧数
     framePos = std::clamp(framePos, 0.0f, (float)(totalFrames - 1));
 
     int startFrame = (int)framePos - WINDOW_SIZE / 2;
@@ -986,9 +1019,9 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
     for (int i = 0; i < WINDOW_SIZE; i++) {
         int frameIdx = startFrame + i;
         int pcmIdx = frameIdx * CHANNELS;
-        float l = (pcmIdx >= 0 && pcmIdx + 1 < (int)m_gpuUploadedSamples)
+        float l = (pcmIdx >= 0 && pcmIdx + 1 < (int)m_contiguousSamples)
                   ? m_cpuPCM[pcmIdx] : 0.0f;
-        float r = (pcmIdx >= 0 && pcmIdx + 1 < (int)m_gpuUploadedSamples)
+        float r = (pcmIdx >= 0 && pcmIdx + 1 < (int)m_contiguousSamples)
                   ? m_cpuPCM[pcmIdx + 1] : 0.0f;
         winL[i] = l * s_hann[i];
         winR[i] = r * s_hann[i];
@@ -1033,10 +1066,10 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
     for (int i = 12; i < 23; i++) mid += bandEnergy[i];
     for (int i = 23; i < 32; i++) treble += bandEnergy[i];
 
-    m_analysis.bassEnergy = bass;
-    m_analysis.midEnergy = mid;
-    m_analysis.trebleEnergy = treble;
-    m_analysis.totalEnergy = bass + mid + treble;
+    m_analysis.bassEnergy = (std::isfinite(bass)) ? bass : 0;
+    m_analysis.midEnergy = (std::isfinite(mid)) ? mid : 0;
+    m_analysis.trebleEnergy = (std::isfinite(treble)) ? treble : 0;
+    m_analysis.totalEnergy = m_analysis.bassEnergy + m_analysis.midEnergy + m_analysis.trebleEnergy;
 }
 
 // ============================================================================
@@ -1135,10 +1168,10 @@ void AirWaveSystem::runAnalysisSystemAudio() {
     for (int i = 12; i < 23; i++) mid += bandEnergy[i];
     for (int i = 23; i < 32; i++) treble += bandEnergy[i];
 
-    m_analysis.bassEnergy = bass;
-    m_analysis.midEnergy = mid;
-    m_analysis.trebleEnergy = treble;
-    m_analysis.totalEnergy = bass + mid + treble;
+    m_analysis.bassEnergy = (std::isfinite(bass)) ? bass : 0;
+    m_analysis.midEnergy = (std::isfinite(mid)) ? mid : 0;
+    m_analysis.trebleEnergy = (std::isfinite(treble)) ? treble : 0;
+    m_analysis.totalEnergy = m_analysis.bassEnergy + m_analysis.midEnergy + m_analysis.trebleEnergy;
 }
 // 对每个频段, 检测能量相对于历史均值的突变
 //
@@ -1183,9 +1216,11 @@ void AirWaveSystem::detectSoundFieldEvents(float dt) {
     std::vector<Candidate> candidates;
 
     for (int b = 0; b < 32; b++) {
-        // 归一化能量 (mono)
+        // 归一化能量 (mono) — 防御 NaN/Inf
         float monoCur = (m_leftEnergy[b] + m_rightEnergy[b]) * 0.5f * norm;
         float monoPrev = (m_leftEnergyPrev[b] + m_rightEnergyPrev[b]) * 0.5f * norm;
+        if (!std::isfinite(monoCur)) monoCur = 0.0f;
+        if (!std::isfinite(monoPrev)) monoPrev = 0.0f;
 
         // 保存上一帧能量
         m_leftEnergyPrev[b] = m_leftEnergy[b];
@@ -1194,7 +1229,7 @@ void AirWaveSystem::detectSoundFieldEvents(float dt) {
         // 更新滑动平均 (EMA)
         // 预热期内用保守值初始化: 设为实测能量的50%, 这样预热结束后
         // 持续声音的ratio = cur/avg = cur/(0.5*cur) = 2.0 > threshold, 能正常触发
-        if (m_bandAvg[b] < 1e-15f)
+        if (m_bandAvg[b] < 1e-15f || !std::isfinite(m_bandAvg[b]))
             m_bandAvg[b] = monoCur * 0.5f;  // 保守初始化: 实测能量的50%
         else
             m_bandAvg[b] = m_bandAvg[b] * (1.0f - EMA_ALPHA) + monoCur * EMA_ALPHA;
@@ -1402,15 +1437,23 @@ void AirWaveSystem::computeIntensity(float dt) {
     while (m_beatAccumulator >= BEAT_SAMPLE_INTERVAL) {
         m_beatAccumulator -= BEAT_SAMPLE_INTERVAL;
         m_historyIdx = (m_historyIdx + 1) % HISTORY_SIZE;
-        m_bassHistory[m_historyIdx] = m_analysis.bassEnergy;
-        m_energyHistory[m_historyIdx] = m_analysis.totalEnergy;
+        // 防御: NaN/Inf 绝不进入历史环形缓冲区
+        // 一旦污染会导致 sum=NaN → avg=NaN → ratio=0 永久死锁
+        float bassE = m_analysis.bassEnergy;
+        float totalE = m_analysis.totalEnergy;
+        if (!std::isfinite(bassE)) bassE = 0.0f;
+        if (!std::isfinite(totalE)) totalE = 0.0f;
+        m_bassHistory[m_historyIdx] = bassE;
+        m_energyHistory[m_historyIdx] = totalE;
     }
 
-    // 历史均值 (bass + total energy)
+    // 历史均值 (bass + total energy) — 跳过残留的 NaN/Inf (防御性)
     float bassSum = 0, energySum = 0;
     for (int i = 0; i < HISTORY_SIZE; i++) {
-        bassSum += m_bassHistory[i];
-        energySum += m_energyHistory[i];
+        float bv = m_bassHistory[i];
+        float ev = m_energyHistory[i];
+        if (std::isfinite(bv)) bassSum += bv;
+        if (std::isfinite(ev)) energySum += ev;
     }
     m_bassAvg = bassSum / HISTORY_SIZE;
     m_energyAvg = energySum / HISTORY_SIZE;
@@ -1439,7 +1482,9 @@ void AirWaveSystem::computeIntensity(float dt) {
 
     // ---- 连续强度 (全频驱动) ----
     // intensity 由全频能量比值映射, 范围0~1
-    m_analysis.intensity = std::clamp(totalRatio / intensityDiv, 0.0f, 1.0f);
+    // totalRatio/energyAvg 已在前面防护 NaN, 此处 clamp 为终极保险
+    float rawIntensity = std::clamp(totalRatio / intensityDiv, 0.0f, 1.0f);
+    m_analysis.intensity = std::isfinite(rawIntensity) ? rawIntensity : 0.0f;
 
     // 冷却
     m_beatCooldown = std::max(m_beatCooldown - dt, 0.0f);
@@ -1718,7 +1763,7 @@ void AirWaveSystem::update(double playbackPos, float dt) {
         return;
     }
 
-    if (m_gpuUploadedSamples > 0) {
+    if (m_contiguousSamples > 0) {
         // Goertzel ~1ms；力衰减仍 60Hz，分析 30Hz 足够驱动强度/律动
         m_analysisAccumulator += dt;
         constexpr float ANALYSIS_INTERVAL = 1.0f / 30.0f;
