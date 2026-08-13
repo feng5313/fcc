@@ -996,6 +996,7 @@ int main(int argc, char **argv) {
   if (pathArg.empty() && !autoTest) {
     // No arguments: display embedded fcc.jpg directly from memory
     g_viewer.embeddedDisplay = true;
+    g_viewer.residentMode = true; // 无参数启动：速退模式默认关闭（驻留）
     pathArg = "embedded://fcc.jpg";
     dbgPrint("[fcc] 无参数启动，显示内嵌 fcc.jpg（内存解码）\n");
   }
