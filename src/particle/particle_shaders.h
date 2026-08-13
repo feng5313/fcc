@@ -51,7 +51,8 @@ layout(std140) uniform Env {
     vec4 uTypePhysics[17];
     vec4 uTypeMass[5]; // per-type mass: uTypeMass[type/4][type%4], 0=极轻(高阻力悬浮)
     vec4 uTypeBuoyancy[5]; // per-type buoyancy: 正=上升(px/s²)
-    vec4 uBreezeWind; // 微风/声浪风力 xyz (与面板风分离; 雨/云雾免疫)
+    vec4 uBreezeWind; // 微风/声浪风力基础向量 xyz (与面板风分离; 雨/云雾免疫)
+    vec4 uTypeWindScale[9]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4 — 17 types need 9 vec4
     vec4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
 };
 
@@ -270,9 +271,16 @@ void main(){
     vec3 wp = pos*uWindParams.x + vec3(0, time*uWindParams.y, 0) + noiseOffset*0.1;
     vec3 wn = vec3(perlin3D(wp), perlin3D(wp+vec3(100)), perlin3D(wp+vec3(200)));
     vec3 windForce = (uWindBase.xyz*100.0 + wn*uWindBase.w*50.0*turbFactor) * windFactor;
-    // 微风/声浪风力: 雨(7)和云雾(11)免疫 (烟花13/lightning9/fire10 已 windFactor=0)
+    // 微风/声浪风力: per-type系数(uTypeWindScale)控制各emitter的响应倍率
+    // 雨(7)和云雾(11)免疫 (烟花13/lightning9/fire10 已 windFactor=0)
     if(type != 7u && type != 11u) {
-        windForce += uBreezeWind.xyz * 100.0 * windFactor;
+        // uTypeWindScale: 2 types per vec4, [breezeScale, airwaveScale, ...]
+        uint pairIdx = (type % 2u) * 2u;
+        float breezeScale = uTypeWindScale[type/2u][pairIdx];
+        float airwaveScale = uTypeWindScale[type/2u][pairIdx + 1u];
+        // uBreezeWind是基础方向(未乘系数), 乘以per-type系数
+        // 系数范围~10000-20000, 与旧代码 getBreezeForceX()*breezeScale 量级一致
+        windForce += uBreezeWind.xyz * 100.0 * windFactor * (breezeScale + airwaveScale);
     }
     accel += windForce * massInv;
 
@@ -2008,6 +2016,10 @@ uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
 uniform float uTime;
 uniform vec4 uTypeVfx[17]; // per-type A/B/C (含type16昆虫)
+// per-type 光照/菲涅耳/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
+uniform vec4 uTypeLight[17];      // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
+uniform vec4 uTypeFresnel[17];    // [fresnelR, fresnelG, fresnelB, fresnelStrength]
+uniform vec4 uTypeNormalWind[17]; // [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
 uniform vec2 uEnvWind; // 环境风向量 (风力滑条×风向), 火焰顺风歪斜
 uniform vec3 uLtGlow;  // 闪电光晕色 (fl.html glowColor)
 uniform vec2 uScreenSize;
@@ -2920,7 +2932,8 @@ uniform float uTime;
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 uniform float uInsectDisplayMode; // 1=单粒子展示模式(头向上翅膀展平居中), 0=正式飞行(无影响)
 uniform vec4 uTypeVfx[17]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (含type16昆虫)
-uniform vec3 uLightDir;   // v40: 公共方向光照 (x=roll°, y=pitch°, z=strength)
+// per-type 光照参数 (替代全局uLightDir)
+uniform vec4 uTypeLight[17]; // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
 out float vBlink;
@@ -3655,12 +3668,13 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
  if((type==11u||type==12u) && sat>0.04) litUse=min(lit, 0.78);
  vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,litUse,sat)*(1.0+litUse*0.35),alpha);
 }
-// v40: 公共方向光照 — 从uLightDir(roll°,pitch°,strength)构建光源方向
+// v40: 公共方向光照 — 从per-type uTypeLight读取(roll°,pitch°,strength)
 // 默认(0,0,1)→ L=normalize(0.3,0.4,0.8) 保持原始look
 {
-    float rollRad  = radians(uLightDir.x);
-    float pitchRad = radians(uLightDir.y);
-    float lStr     = clamp(uLightDir.z, 0.0, 2.0);
+    vec4 lightParams = uTypeLight[min(type, 16u)];
+    float rollRad  = radians(lightParams.x);
+    float pitchRad = radians(lightParams.y);
+    float lStr     = clamp(lightParams.z, 0.0, 2.0);
     vec3 Lbase = vec3(0.3, 0.4, 0.8);
     float cr = cos(rollRad), sr = sin(rollRad);
     vec3 Lr = vec3(cr*Lbase.x - sr*Lbase.y, sr*Lbase.x + cr*Lbase.y, Lbase.z);
@@ -3731,6 +3745,10 @@ uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
 uniform float uTime;
 uniform vec4 uTypeVfx[17]; // 含type16昆虫
+// per-type 光照/菲涅耳/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
+uniform vec4 uTypeLight[17];      // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
+uniform vec4 uTypeFresnel[17];    // [fresnelR, fresnelG, fresnelB, fresnelStrength]
+uniform vec4 uTypeNormalWind[17]; // [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
 uniform vec2 uScreenSize;
 uniform vec4 uFresnel; // v37: 各向异性菲涅耳散射 (xyz=颜色, w=强度, 0=关)
 uniform int uUseNormalMap = 1; // 法线贴图开关: 1=开(默认), 0=关
@@ -4009,8 +4027,10 @@ float perlin3D(vec3 p){
 // 合理性: 双轴旋转覆盖完整球面方向; 与VS中vLight的光照计算保持一致
 // ============================================================================
 vec3 fsLightDir(){
-    float rr=radians(uLightDir.x);            // roll角度→弧度
-    float pr=radians(uLightDir.y);            // pitch角度→弧度
+    // per-type 光照: 从uTypeLight[vType]读取 (替代全局uLightDir)
+    vec4 lightParams = uTypeLight[min(vType, 16u)];
+    float rr=radians(lightParams.x);            // roll角度→弧度
+    float pr=radians(lightParams.y);            // pitch角度→弧度
     vec3 L0=vec3(0.3,0.4,0.8);                // 默认光向: 右上前方(朝相机略偏)
     float cr=cos(rr),sr=sin(rr);
     vec3 Lr=vec3(cr*L0.x-sr*L0.y,             // 绕Z旋转: X'=X cos - Y sin
@@ -4154,15 +4174,17 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
                   float roughness, float metallic, float specScale){
 
     // === 开关: UI关闭法线贴图时, 强制normalStrength=0 ===
-    // uNormalStrength: UI滑块控制法线贴图强度(0~1, 默认0.3)
-    if(uUseNormalMap == 0) normalStrength = 0.0;
-    else normalStrength = uNormalStrength;  // 用UI滑块的值覆盖调用方传入的值
+    // per-type: 从uTypeNormalWind[vType]读取
+    vec4 normalWind = uTypeNormalWind[min(vType, 16u)];
+    float useNormalMap = normalWind.x;   // 0 or 1
+    float normalStrengthUI = normalWind.y;
+    if(useNormalMap < 0.5) normalStrength = 0.0;
+    else normalStrength = normalStrengthUI;  // 用UI滑块的值覆盖调用方传入的值
 
     // === 光照参数 ===
-    // 需求来源: 风主要求"光照参数改变对效果有影响" → L和强度必须实际参与计算
-    // 数据来源: uLightDir(vec3 uniform), CPU从particle_ui.cpp的lightDirRoll_/Pitch_/Str_传入
-    vec3 L = fsLightDir();                             // 归一化光源方向(视图空间), 由fsLightDir()从UI角度重建
-    float lStr = clamp(uLightDir.z, 0.0, 2.0);        // 光照强度: uLightDir.z直接取值, 0=暗, 1=默认, 2=强光
+    vec4 lightParams = uTypeLight[min(vType, 16u)];
+    vec3 L = fsLightDir();                             // 归一化光源方向(视图空间), 由fsLightDir()从per-type角度重建
+    float lStr = clamp(lightParams.z, 0.0, 2.0);        // per-type 光照强度
     // === 全局环境光: 图片平均色 ===
     // 需求来源(消息#5536): 把全图整体平均颜色作为全局环境光
     // 数据来源: uEnvAmbient(vec3 uniform), CPU端在上传背景纹理时计算图片平均RGB
@@ -4171,7 +4193,7 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     float ambientStrength = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0)); // 环境光强度: lStr=0→8%, lStr≥1→30%
     // 环境光强度: uEnvAmbient(0~1) × ambientStrength(0.08~0.30) × uEnvAmbientCoef(0~1, 用户控制)
     // 用户系数uEnvAmbientCoef默认0.8, 范围0~1
-    vec3 ambientColor = uEnvAmbient * (ambientStrength + uEnvAmbientCoef * 1.0);
+    vec3 ambientColor = uEnvAmbient * (ambientStrength + lightParams.w * 1.0);
 
     // === 视线方向 V ===
     // 需求来源: BRDF计算需要视线方向 — 用于NdotV(掠射角), NdotH(高光), VdotH(菲涅耳)
@@ -4202,7 +4224,7 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     // 原理: 用Perlin噪声height field梯度扰动法线 → 微观凹凸 → 影响specular高光分布
     // 关键: 扰动后的N_spec只用于specular GGX计算; 菲涅耳用geoN(平滑)
     vec3 N_spec = N;  // 默认=几何法线
-    if(uUseNormalMap != 0 && normalStrength > 0.001){
+    if(useNormalMap != 0 && normalStrength > 0.001){
         // 预生成Perlin法线贴图查找: 替代3次perlin3D调用
         // 纹理256x256, 在UV空间tiling(normalFreq个周期/UV单位, 纹理每轴8个周期)
         // seed偏移在V方向(REPEAT wrap), 每个粒子seed不同→不同凹凸模式
@@ -4361,20 +4383,21 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     float viewMod = 0.4 + 0.6 * (1.0 - abs(signedNdotV));  // 正对=0.4, 掠射=1.0
     fresnelFactor *= viewMod;
 
-    // 色相偏移: 只在uFresnel.w>0时生效
+    // 色相偏移: 只在per-type fresnelStrength>0时生效
     // 关键: 用baseColor(原始颜色)提取HSV, 不用diffuse(光照后颜色)!
+    vec4 fresnelParam = uTypeFresnel[min(vType, 16u)];
     vec3 finalDiffuse = diffuse;
-    if(uFresnel.w > 0.001 && fresnelFactor > 0.001){
+    if(fresnelParam.w > 0.001 && fresnelFactor > 0.001){
         // 基于baseColor提取色相 — baseColor不受光照/能量守恒影响, HSV稳定
         vec3 baseHSV = rgb2hsv(baseColor);
-        vec3 fresnelHSV = rgb2hsv(uFresnel.xyz);
-        // 色相环形最短路径插值: 找到baseColor色相→uFresnel色相的最短旋转方向
+        vec3 fresnelHSV = rgb2hsv(fresnelParam.xyz);
+        // 色相环形最短路径插值: 找到baseColor色相→fresnelParam色相的最短旋转方向
         float hueDiff = fresnelHSV.x - baseHSV.x;
         if(hueDiff > 0.5) hueDiff -= 1.0;
         if(hueDiff < -0.5) hueDiff += 1.0;
         // blend: 0(正面)→1(掠射角), 平滑过渡
-        float blend = fresnelFactor * clamp(uFresnel.w, 0.0, 1.0);
-        // 偏移后的色相: 从baseColor色相→uFresnel色相
+        float blend = fresnelFactor * clamp(fresnelParam.w, 0.0, 1.0);
+        // 偏移后的色相: 从baseColor色相→fresnelParam色相
         float shiftedHue = fract(baseHSV.x + hueDiff * blend + 1.0);
         // 用baseColor的S和V(原始饱和度和明度)重建偏移后的颜色
         // — baseColor未受光照影响, S和V稳定, 不会像diffuse那样在掠射角变黑
@@ -5448,9 +5471,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
           //   原理: 用cos/sin正交分解为4个权重
           //     A=cos(pitch): 正→前亮, 负→逆光
           //     B=sin(pitch): 正→方向光, 负→全暗
-           float rollRad = uLightDir.x * 0.0174533;
-           float pitchRad = uLightDir.y * 0.0174533;
-           float lStr = clamp(uLightDir.z, 0.0, 2.0);
+           vec4 cloudLightParams = uTypeLight[min(vType, 16u)];
+           float rollRad = cloudLightParams.x * 0.0174533;
+           float pitchRad = cloudLightParams.y * 0.0174533;
+           float lStr = clamp(cloudLightParams.z, 0.0, 2.0);
            // vLocalPos: 云粒子在单位盒[-2,2]内的屏幕空间坐标 (X右Y上)
            // lp2: Y方向适当拉伸使光照效果更明显
            vec2 lp2 = vec2(vLocalPos.x, vLocalPos.y * 2.0);
@@ -5490,8 +5514,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
            vec3 dirLit = mix(shadowCol, lightColor, litW);
            dirLit = mix(dirLit, hiCol, hiW * 0.50);
            // ── 环境光: 全图亮度×环境光系数 ──
-           // uEnvAmbient = 图片平均色RGB, uEnvAmbientCoef = 用户控制系数(0~2)
-           vec3 ambientLit = lightColor * (0.45 + uEnvAmbient * 1.5 * uEnvAmbientCoef);
+           // per-type 环境光系数: 从cloudLightParams.w读取 (= uTypeLight[vType].w)
+           vec3 ambientLit = lightColor * (0.45 + uEnvAmbient * 1.5 * cloudLightParams.w);
            // ── 最终颜色: 方向光照 × lStr + 环境光 × (1-lStr) ──
            // lStr=0: 纯环境光(均匀照亮, 无方向差异)
            // lStr=1: 方向光照+50%环境光(立体感+底色)

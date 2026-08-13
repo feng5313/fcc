@@ -182,7 +182,7 @@ void AirWaveSystem::decodeThreadFunc(const std::string path) {
     m_decoding = true;
     pluginLog("[声浪] 开始分段解码: %s\n", path.c_str());
 
-    constexpr double SEGMENT_SEC = 10.0;
+    constexpr double SEGMENT_SEC = 30.0;  // 30秒/段: 减少段数, 降低mpv loadfile开销
     constexpr int SAMPLE_RATE = 44100;
 
     char tempDir[MAX_PATH];
@@ -808,11 +808,20 @@ void AirWaveSystem::uploadSegmentToGPU(const float* pcm, int64_t sampleCount, in
     if (!pcm || sampleCount <= 0) return;
 
     // 仅写入CPU镜像供 Goertzel；不再 UpdateSubresource
-    if ((int64_t)m_cpuPCM.size() >= offset + sampleCount) {
-        memcpy(m_cpuPCM.data() + offset, pcm, (size_t)sampleCount * sizeof(float));
+    // 截断到缓冲区大小: 段边界mpv可能多输出几个样本
+    int64_t bufSize = (int64_t)m_cpuPCM.size();
+    if (offset >= bufSize) return;  // offset完全超出缓冲范围
+
+    int64_t writable = sampleCount;
+    if (offset + writable > bufSize)
+        writable = bufSize - offset;  // 截断超出部分
+
+    if (writable > 0) {
+        memcpy(m_cpuPCM.data() + offset, pcm, (size_t)writable * sizeof(float));
     }
 
-    m_gpuUploadedSamples = std::max(m_gpuUploadedSamples, offset + sampleCount);
+    // m_gpuUploadedSamples 仅在数据实际写入时更新
+    m_gpuUploadedSamples = std::max(m_gpuUploadedSamples, offset + writable);
 #endif
 }
 
@@ -836,9 +845,10 @@ void AirWaveSystem::processPendingSegments() {
 
     for (auto& seg : segments) {
         uploadSegmentToGPU(seg.pcm.data(), (int64_t)seg.pcm.size(), seg.offsetSamples);
-        pluginLog("[声浪] 段写入CPU: %lld samples @ offset %lld (总 %lld/%lld)\n",
+        pluginLog("[声浪] 段写入CPU: %lld samples @ offset %lld (总 %lld/%lld, 时间=%.0fs)\n",
                   (long long)seg.pcm.size(), (long long)seg.offsetSamples,
-                  (long long)m_gpuUploadedSamples, (long long)m_pcmFrameCount);
+                  (long long)m_gpuUploadedSamples, (long long)m_pcmFrameCount,
+                  (double)seg.offsetSamples / (44100.0 * 2));
     }
 }
 
@@ -1027,13 +1037,20 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
 
 // ============================================================================
 // 声场模式: PCM 频段 onset detection
-// 对每个频段, 检测能量相对于上一帧的突变(derivative > threshold)
-// 当突变超过阈值时, 生成 SoundFieldEvent 并推入冲击队列
+// 对每个频段, 检测能量相对于历史均值的突变
 //
-// 定位算法:
-//   x = clamp((R - L) / (L + R + eps), -1, 1)   立体声平衡
-//   y = 将频段索引线性映射: band 0(最低频)→-1(底部), band 31(最高频)→+1(顶部)
-//   f = clamp(delta / (prevEnergy * sensitivity), 0, 1)  归一化力度
+// 定位算法 (标准):
+//   x = clamp((R - L) / (L + R + eps), -1, 1)   立体声左右定位
+//   y = 频段索引映射: band 0(最低频)→-1(底部), band 31(最高频)→+1(顶部)
+//   f = 该频段当前能量相对于历史均值的比值 (力度=音量能量, 自适应归一化)
+//
+// 力度计算 (参照 computeIntensity 的 ratio 方式):
+//   ratio = curEnergy / bandAvg (当前能量/历史均值)
+//   ratio=1 → 能量持平历史, force≈0
+//   ratio=2 → 明显增大, force≈0.33
+//   ratio=3 → 强烈, force≈0.67
+//   ratio≥4 → 爆发, force=1.0
+//   这与声浪系统computeIntensity使用完全相同的归一化方式, 保证数值范围一致
 // ============================================================================
 void AirWaveSystem::detectSoundFieldEvents(float dt) {
     if (!m_soundFieldEnabled) return;
@@ -1046,6 +1063,17 @@ void AirWaveSystem::detectSoundFieldEvents(float dt) {
     constexpr int WINDOW_SIZE = 4096;
     float norm = 1.0f / (WINDOW_SIZE * WINDOW_SIZE * 0.25f);
 
+    // 滑动平均更新系数: EMA α=0.05, 约20帧(~0.67s @30Hz分析率)收敛
+    // 与 computeIntensity 的 HISTORY_SIZE=256 滑动窗口类似的平滑度
+    constexpr float EMA_ALPHA = 0.05f;
+
+    // 第一遍: 更新各频段均值 + 检测触发, 收集候选事件
+    struct Candidate {
+        float x, y, force;
+        int bandIdx;
+    };
+    std::vector<Candidate> candidates;
+
     for (int b = 0; b < 32; b++) {
         // 归一化能量 (mono)
         float monoCur = (m_leftEnergy[b] + m_rightEnergy[b]) * 0.5f * norm;
@@ -1055,31 +1083,38 @@ void AirWaveSystem::detectSoundFieldEvents(float dt) {
         m_leftEnergyPrev[b] = m_leftEnergy[b];
         m_rightEnergyPrev[b] = m_rightEnergy[b];
 
+        // 更新滑动平均 (EMA)
+        if (m_bandAvg[b] < 1e-15f)
+            m_bandAvg[b] = monoCur;  // 首帧初始化
+        else
+            m_bandAvg[b] = m_bandAvg[b] * (1.0f - EMA_ALPHA) + monoCur * EMA_ALPHA;
+
         if (m_bandCooldown[b] > 0.0f) continue;
 
-        // 能量变化检测: 突变幅度 = max(0, cur - prev)
-        float delta = monoCur - monoPrev;
-        if (delta <= 0.0f) continue;  // 能量下降不触发
+        // onset检测: 当前能量 vs 历史均值 (与computeIntensity的ratio方式一致)
+        float ratio = (m_bandAvg[b] > 1e-15f)
+                      ? (monoCur / m_bandAvg[b]) : 0.0f;
 
-        // 灵敏度: 相对于背景能量基线
-        // 基线 = 历史平均能量 (使用一个自适应的滑动平均)
-        // 简化: 使用 prev 作为参考, ratio = delta / (prev + eps)
-        float ratio = delta / (monoPrev + 1e-10f);
-
-        // 触发阈值: 相对变化 > 0.3 (30%能量突变)
-        // 低频段需要更高阈值(bass更容易产生突变), 高频段较低
-        float threshold = 0.3f;
-        if (b < 12) threshold = 0.5f;        // bass频段: 更高阈值
-        else if (b < 23) threshold = 0.35f;  // mid频段: 中等
+        // 触发阈值: ratio需要超过1.0(高于平均)才有意义
+        // 参照 computeIntensity: beatThreshold=1.44, bassThreshold=2.5
+        float threshold = 1.5f;
+        if (b < 12) threshold = 2.0f;        // bass频段: 更高阈值 (bass能量波动大)
+        else if (b < 23) threshold = 1.6f;   // mid频段: 中等
 
         if (ratio < threshold) continue;
 
-        // 力度: 基于绝对能量大小和突变比例
-        // f = clamp(ratio / maxRatio, 0, 1) × 能量权重
-        float forceFromRatio = std::clamp(ratio / 2.0f, 0.0f, 1.0f);
-        float energyWeight = std::clamp(monoCur * 10.0f, 0.1f, 1.0f);
-        float force = forceFromRatio * energyWeight;
+        // 力度 = (ratio - 1) 映射到 0~1
+        // ratio=1.5→force=0.125, ratio=2→force=0.33, ratio=3→force=0.67, ratio=4→1.0
+        float force = std::clamp((ratio - 1.0f) / 3.0f, 0.0f, 1.0f);
         if (force < 0.05f) continue;
+
+        // 频段力度系数: 律动力度(beatMult)作用于中高频, 重低音力度(bassMult)作用于低频
+        float freqCoeff = 1.0f;
+        if (b < 12)
+            freqCoeff = m_bassMult / 100.0f;   // bass频段: 重低音力度系数
+        else
+            freqCoeff = m_beatMult / 50.0f;    // mid/treble频段: 律动力度系数
+        force = std::clamp(force * freqCoeff, 0.0f, 1.0f);
 
         // 立体声定位: x = (R - L) / (L + R)
         float sumLR = m_leftEnergy[b] + m_rightEnergy[b];
@@ -1088,20 +1123,83 @@ void AirWaveSystem::detectSoundFieldEvents(float dt) {
                   : 0.0f;
 
         // 频率定位: y = 线性映射 band index
-        // band 0 → -1 (最低频/底部), band 31 → +1 (最高频/顶部)
         float y = -1.0f + 2.0f * (float)b / 31.0f;
 
-        SoundFieldImpact impact;
-        impact.x = x;
-        impact.y = y;
-        impact.force = force * m_volume;
-        m_soundFieldImpacts.push_back(impact);
+        candidates.push_back({x, y, force, b});
+    }
 
-        // 冷却: 防止同一频段连续触发 (低频冷却更长)
-        float cd = (b < 12) ? 0.15f : 0.08f;
-        m_bandCooldown[b] = cd;
+
+    if (candidates.empty()) return;
+
+    // 第二遍: 合并相邻频段 (band index 差≤2 的合并为一个)
+    // 合并规则: 能量加权平均 x/y, 取最大 force
+    // 同时记录所有被合并的 bandIdx 用于冷却设置
+    std::vector<Candidate> merged;
+    std::vector<std::vector<int>> mergedBands; // 每个merged事件包含的band列表
+    std::vector<bool> used(candidates.size(), false);
+
+    for (size_t i = 0; i < candidates.size(); i++) {
+        if (used[i]) continue;
+        Candidate m = candidates[i];
+        used[i] = true;
+        float totalForce = m.force;
+        std::vector<int> bandList = {m.bandIdx};
+
+        // 合并的范围扩展: 使用当前已合并band的最大最小值来判断
+        int minBand = m.bandIdx;
+        int maxBand = m.bandIdx;
+
+        for (size_t j = i + 1; j < candidates.size(); j++) {
+            if (used[j]) continue;
+            int bj = candidates[j].bandIdx;
+            // 如果与当前合并组中任一band相差≤2, 则合并
+            bool adjacent = (bj >= minBand - 2 && bj <= maxBand + 2);
+            if (adjacent) {
+                float f = candidates[j].force;
+                m.x = (m.x * totalForce + candidates[j].x * f) / (totalForce + f);
+                m.y = (m.y * totalForce + candidates[j].y * f) / (totalForce + f);
+                m.force = std::max(m.force, f);
+                totalForce += f;
+                bandList.push_back(bj);
+                minBand = std::min(minBand, bj);
+                maxBand = std::max(maxBand, bj);
+                used[j] = true;
+            }
+        }
+        merged.push_back(m);
+        mergedBands.push_back(std::move(bandList));
+    }
+
+    // 第三遍: 按force排序, 只保留最强的几个 (防混乱)
+    // 合并索引和bandList同步排序
+    std::vector<int> order(merged.size());
+    for (size_t i = 0; i < merged.size(); i++) order[i] = (int)i;
+    std::sort(order.begin(), order.end(),
+              [&](int a, int b) { return merged[a].force > merged[b].force; });
+
+    constexpr int MAX_EVENTS_PER_FRAME = 6;
+    int count = std::min((int)merged.size(), MAX_EVENTS_PER_FRAME);
+
+    for (int i = 0; i < count; i++) {
+        int idx = order[i];
+        int centerBand = merged[idx].bandIdx;
+
+        // 对合并组中所有band设置冷却, 防止下一帧重复触发
+        float cd = 0.2f;
+        if (centerBand < 12) cd = 0.3f;
+        else if (centerBand < 23) cd = 0.22f;
+        for (int b : mergedBands[idx])
+            m_bandCooldown[b] = cd;
+
+        SoundFieldImpact impact;
+        impact.x = merged[idx].x;
+        impact.y = merged[idx].y;
+        impact.force = merged[idx].force * m_volume;
+        m_soundFieldImpacts.push_back(impact);
     }
 }
+
+
 
 // ============================================================================
 // 声场模式: MIDI 音符 onset detection

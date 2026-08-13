@@ -3008,44 +3008,9 @@ int main(int argc, char **argv) {
             // 注意: 不 break, 扫完全部 Ripple
           }
         }
-        // 面板滑条是编辑中的真值 (选中水波时覆盖 emitter 聚合 — 含半径/折射/强度/衰减/透视)
-        if (particles::g_particleUI) {
-          int st = particles::g_particleUI->selectedType();
-          if (st == (int)particles::ParticleType::Ripple ||
-              st == (int)particles::ParticleType::Splash) {
-            float a = 0.f, b = 0.f, c = 0.f, d = 0.f, e = 0.f, f = 0.f;
-            particles::g_particleUI->ripplePanelVfx(a, b, c, d, e, f);
-            rp.dropRadiusPx = 20.0f * (a / 0.50f);
-            rp.perturbance = 0.03f * (b / 0.50f);
-            rp.strengthScale = c / 0.30f;
-            // 水面远近(vfxA)作为全局缩放: vfxA<0.5时, 折射幅度和涟漪强度也按比例缩减
-            {
-                float vfxA_clamped = std::clamp(a, 0.0f, 1.5f);
-                float distScale = std::clamp(vfxA_clamped / 0.50f, 0.0f, 1.0f);
-                rp.perturbance *= distScale;
-                rp.strengthScale *= distScale;
-            }
-            {
-              float x = d;
-              if (x < 0.0f) x = 0.0f;
-              if (x > 1.5f) x = 1.5f;
-              if (x <= 0.60f) {
-                float t = x / 0.60f;
-                rp.damp = 1.0f + (0.995f - 1.0f) * t;
-              } else {
-                float t = (x - 0.60f) / (1.5f - 0.60f);
-                rp.damp = 0.995f + (0.92f - 0.995f) * t;
-              }
-            }
-            if (rp.dropRadiusPx < 0.0f) rp.dropRadiusPx = 0.0f;
-            if (rp.perturbance < 0.0f) rp.perturbance = 0.0f;
-            if (rp.strengthScale < 0.0f) rp.strengthScale = 0.0f;
-            if (rp.damp < 0.90f) rp.damp = 0.90f;
-            if (rp.damp > 1.0f) rp.damp = 1.0f;
-            rp.perspective = e;
-            rp.waveSpeed = (std::max)(0.01f, f);
-          }
-        }
+        // 注: 面板滑条值已在 particle_ui.cpp 的slider回调中实时写入emitter数据,
+        // 不再需要在渲染时用面板数据覆盖rp — emitter即真值
+
         if (rp.perspective < 0.0f) rp.perspective = 0.0f;
         if (rp.perspective > 1.0f) rp.perspective = 1.0f;
         // 屏幕 → 客户区 → DX backbuffer 像素 (与高度场顶左原点一致)
@@ -3089,9 +3054,11 @@ int main(int argc, char **argv) {
           particles::g_particleUI->rippleWindScale(rippleBreeze, rippleAirwave);
         }
         // 重低音爆发→声浪冲击: 从下往上延迟触发 (底部0ms→顶部360ms)
+        // 声场模式开启时关闭此效果, 只允许声场对水波冲击
         {
           static bool s_bassBurstFired = false; // 当前爆发窗口是否已触发
-          if (hasRippleEmitter && plugins().bassBurstRemain() > 0.0f) {
+          if (hasRippleEmitter && plugins().bassBurstRemain() > 0.0f &&
+              !g_config.airwaveSoundField) {
             if (!s_bassBurstFired) {
               s_bassBurstFired = true;
               // 声浪系数: airwaveScale/30000 → 0~2 强度倍率 (加倍)
@@ -3133,27 +3100,52 @@ int main(int argc, char **argv) {
           auto sfImpacts = plugins().consumeSoundFieldImpacts();
           if (!sfImpacts.empty()) {
             const float strScale = rp.strengthScale >= 0.0f ? rp.strengthScale : 0.0f;
+
+            // 水波边界: 根据水面线框mask或默认下半部分
+            // sx: -1(全左)~+1(全右), sy: -1(低频/底部)~+1(高频/顶部)
+            float boundUMin = 0.0f, boundUMax = 1.0f;
+            float boundVMin = 0.0f, boundVMax = 1.0f; // V空间: 0=顶部, 1=底部
+            bool hasWaterBounds = false;
+            if (fxcurvemask::active(fxcurvemask::Slot::Ripple)) {
+              hasWaterBounds = fxcurvemask::getBoundsUV(
+                  fxcurvemask::Slot::Ripple, boundUMin, boundVMin, boundUMax, boundVMax);
+            }
+            if (!hasWaterBounds) {
+              // 无水面线框: 默认图片下半部分
+              boundUMin = 0.0f;
+              boundUMax = 1.0f;
+              boundVMin = 0.5f; // 下半部分: V=0.5~1.0
+              boundVMax = 1.0f;
+            }
+
             for (const auto& [sx, sy, sforce] : sfImpacts) {
               // --- 水面冲击 ---
+              // force(=ratio归一化能量)范围0~1
               if (hasRippleEmitter) {
-                // x(-1~1)→u(0~1), y(-1~1)→v(1~0) (高频在上=v小)
-                float u = (sx + 1.0f) * 0.5f;
-                float v = (1.0f - sy) * 0.5f; // y=+1(顶部)→v=0, y=-1(底部)→v=1
+                // sx(-1~1) 映射到水面边界 [boundUMin, boundUMax]
+                // sy(-1~+1): -1=低频→水面底部(boundVMax), +1=高频→水面顶部(boundVMin)
+                float u = boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
+                float v = boundVMin + (1.0f - sy) * 0.5f * (boundVMax - boundVMin);
                 if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
-                  float rad = rp.dropRadiusPx * (0.5f + 0.5f * sforce) * 0.6f;
+                  // 半径: 能量越大, 水滴越大
+                  float rad = rp.dropRadiusPx * (0.5f + 0.5f * sforce);
                   if (rad < 0.05f) rad = 0.05f;
-                  float str = 0.14f * strScale * (0.3f + 0.7f * sforce) * g_config.airwaveVolume;
+                  // 强度: force映射到水波强度, 乘以声浪系数(per-emitter)
+                  float awScale = (rippleAirwave / 30000.0f) * 2.0f;
+                  if (awScale > 2.0f) awScale = 2.0f;
+                  float str = 0.15f * strScale * sforce * sforce * g_config.airwaveVolume * awScale;
                   if (str > 1e-6f) {
                     dx11ripples::injectDropAt(u, v, rad, str);
                   }
                 }
               }
-              // --- 柔体 poke ---
+              // --- 柔体 poke --- (不受水面边界限制, 用全图)
               {
                 float u = (sx + 1.0f) * 0.5f;
                 float vi = (1.0f - sy) * 0.5f;
-                float pokeStrength = sforce * 0.5f * g_config.airwaveVolume;
-                if (pokeStrength > 0.01f) {
+                // force已经是sqrt(energy), 线性映射
+                float pokeStrength = sforce * 1.5f * g_config.airwaveVolume;
+                if (pokeStrength > 0.005f) {
                   g_softbody.poke(u, vi, pokeStrength);
                 }
               }
@@ -3285,12 +3277,15 @@ int main(int argc, char **argv) {
             s_hailDropAccum = 0.0;
           }
         }
-        // 传入光照参数到水波渲染
+        // 传入光照参数到水波渲染: 从水波slot的设置读取(不依赖当前编辑slot)
         if (particles::g_particleUI) {
-          rp.lightRoll = particles::g_particleUI->getLightRoll();
-          rp.lightPitch = particles::g_particleUI->getLightPitch();
-          rp.lightStr = particles::g_particleUI->getLightStr();
-          rp.ambientCoef = particles::g_particleUI->getAmbientCoef();
+          float lr, lp, ls, la;
+          if (particles::g_particleUI->getRippleSlotLight(lr, lp, ls, la)) {
+            rp.lightRoll = lr;
+            rp.lightPitch = lp;
+            rp.lightStr = ls;
+            rp.ambientCoef = la;
+          }
         }
         if (particles::g_particleSystem) {
           // 全图平均亮度: envAmbient RGB → 灰度

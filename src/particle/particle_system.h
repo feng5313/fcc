@@ -260,6 +260,14 @@ struct EmitterConfig {
     // 法线贴图 (per-emitter)
     bool normalMapEnabled = true;
     float normalStrength = 0.3f;
+    // 方向光照 (per-emitter: 渲染时从emitter读取, 不再用全局值)
+    float lightDirRoll = 90.0f;   // 水平角度 (度, 0-360)
+    float lightDirPitch = 90.0f;  // 仰角度 (度, 0-360)
+    float lightDirStr = 1.0f;     // 强度: 0=纯环境光, 1=默认, 2=强
+    float envAmbientCoef = 1.0f;  // 环境光系数: 0~2, 默认1.0
+    // 外部风力叠加系数 (per-emitter: 微风/声浪对该emitter的影响倍率)
+    float breezeScale = 0.0f;     // 微风系数 (0=不受微风影响)
+    float airwaveScale = 0.0f;    // 声浪系数 (0=不受声浪影响)
 };
 
 // ============================================================================
@@ -453,6 +461,27 @@ public:
             typeVfx_[typeIdx][0] = a; typeVfx_[typeIdx][1] = b; typeVfx_[typeIdx][2] = c;
         }
     }
+    // auto-test专用: 覆盖per-type光照/菲涅耳/法线 (在injectSingleParticle之后、renderOnly之前)
+    void setTypeLightForTest(int typeIdx, float roll, float pitch, float str, float ambient) {
+        if (typeIdx >= 0 && typeIdx <= 16) {
+            typeLight_[typeIdx][0] = roll;
+            typeLight_[typeIdx][1] = pitch;
+            typeLight_[typeIdx][2] = str;
+            typeLight_[typeIdx][3] = ambient;
+        }
+    }
+    void setTypeFresnelForTest(int typeIdx, float r, float g, float b, float s) {
+        if (typeIdx >= 0 && typeIdx <= 16) {
+            typeFresnel_[typeIdx][0] = r; typeFresnel_[typeIdx][1] = g;
+            typeFresnel_[typeIdx][2] = b; typeFresnel_[typeIdx][3] = s;
+        }
+    }
+    void setTypeNormalForTest(int typeIdx, float useNormal, float strength) {
+        if (typeIdx >= 0 && typeIdx <= 16) {
+            typeNormalWind_[typeIdx][0] = useNormal;
+            typeNormalWind_[typeIdx][1] = strength;
+        }
+    }
     void setEnvTimeForTest(float t) { env_.time = t; }
     // 固定种子 (测试用): -1=随机(默认), >=0=固定种子
     void setTestSeed(int seed) { testSeed_ = seed; }
@@ -496,6 +525,14 @@ private:
 
     // 每类型特效参数 (由发射器上传, 渲染/物理着色器读取)
     float typeVfx_[17][4] = {};
+    // per-type 光照参数 (由发射器上传, 渲染着色器读取)
+    // 每个type一个entry: [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
+    float typeLight_[17][4] = {};
+    // per-type 菲涅耳/法线参数 (由发射器上传, 渲染着色器读取)
+    // [fresnelR, fresnelG, fresnelB, fresnelStrength]
+    float typeFresnel_[17][4] = {};
+    // per-type 法线贴图参数: [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
+    float typeNormalWind_[17][4] = {};
 
     // GPU资源 (后端特定实现)
     struct GPUResources;

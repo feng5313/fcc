@@ -803,6 +803,21 @@ void ParticleSystem::uploadEmitterData() {
             // 鐑熻姳: w 浠呬綔銆屽凡鍒濆鍖栥€嶅摠鍏? 瀵垮懡绯绘暟璧?typePhysics.w (0 鍚堟硶)
             if (ti == (int)ParticleType::Firework)
                 typeVfx_[ti][3] = 1.0f;
+            // per-type 光照参数 (per-emitter → per-type, 渲染时着色器按vType索引)
+            typeLight_[ti][0] = em.lightDirRoll;
+            typeLight_[ti][1] = em.lightDirPitch;
+            typeLight_[ti][2] = em.lightDirStr;
+            typeLight_[ti][3] = em.envAmbientCoef;
+            // per-type 菲涅耳参数
+            typeFresnel_[ti][0] = em.fresnelR;
+            typeFresnel_[ti][1] = em.fresnelG;
+            typeFresnel_[ti][2] = em.fresnelB;
+            typeFresnel_[ti][3] = em.fresnelStrength;
+            // per-type 法线贴图 + 风力系数
+            typeNormalWind_[ti][0] = em.normalMapEnabled ? 1.0f : 0.0f;
+            typeNormalWind_[ti][1] = em.normalStrength;
+            typeNormalWind_[ti][2] = em.breezeScale;
+            typeNormalWind_[ti][3] = em.airwaveScale;
         }
 
         // 鏂瑰悜褰掍竴鍖?
@@ -909,8 +924,9 @@ void ParticleSystem::update(float dt) {
         float typePhysics[17*4]; // per type: x=gravity, y=drag, z=windFactor, w=turbFactor
         float typeMass[20];      // per type mass, padded to vec4[5] for std140 alignment
         float typeBuoyancy[20];  // per type buoyancy, padded to vec4[5] for std140 alignment
-        float breezeWind[4];     // 寰/澹版氮椋庡姏 xyz + w=unused (涓庨潰鏉块鍒嗙)
-        float mouseInteract[4];  // xy=榧犳爣涓栫晫鍧愭爣, z=鍚稿紩寮哄害, w=鏁ｅ紑鍐查噺
+        float breezeWind[4];     // 微风/声浪风力基础方向 xyz (未乘系数; per-type系数在typeWindScale中)
+        float typeWindScale[9*4]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4
+        float mouseInteract[4];  // xy=鼠标世界坐标, z=吸引强度, w=散开冲量
     } envUBO;
 
     envUBO.windBase[0] = env_.windBaseX;
@@ -1039,11 +1055,20 @@ void ParticleSystem::update(float dt) {
             envUBO.typeBuoyancy[i] = typeVfx_[i][0];
     }
 
-    // 寰/澹版氮椋庡姏 (涓庨潰鏉块鍒嗙, GPU绔闆?浜戦浘绛夊厤鐤被鍨嬩笉鏂藉姞)
+    // 微风/声浪风力: 基础方向(未乘per-type系数), CS端按uTypeWindScale[type]放大
+    // CPU端env_.breezeWindX/Y已包含方向但未乘系数(updateAndRender中用单位系数计算)
     envUBO.breezeWind[0] = env_.breezeWindX;
     envUBO.breezeWind[1] = env_.breezeWindY;
     envUBO.breezeWind[2] = 0.0f;
-    envUBO.breezeWind[3] = 0.0f;
+    // per-type 风力系数: 2 types per vec4 [breeze0, airwave0, breeze1, airwave1]
+    memset(envUBO.typeWindScale, 0, sizeof(envUBO.typeWindScale));
+    for (int i = 0; i < 17; i++) {
+        int vecIdx = i / 2;     // 0..8 (9 vec4 slots)
+        int comp  = (i % 2) * 2; // 0 or 2
+        int flat  = vecIdx * 4 + comp;
+        envUBO.typeWindScale[flat]     = typeNormalWind_[i][2]; // breezeScale
+        envUBO.typeWindScale[flat + 1] = typeNormalWind_[i][3]; // airwaveScale
+    }
 
     // 鏄嗚櫕榧犳爣浜や簰
     envUBO.mouseInteract[0] = env_.mouseWorldX;
@@ -1942,6 +1967,13 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, insectDisplayMode_);
         loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeVfx_[0][0]);
+        // per-type 光照/菲涅耳/法线数组 (per-emitter → per-type)
+        loc = myGetUniformLocation(meshProgram_, "uTypeLight[0]");
+        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeLight_[0][0]);
+        loc = myGetUniformLocation(meshProgram_, "uTypeFresnel[0]");
+        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeFresnel_[0][0]);
+        loc = myGetUniformLocation(meshProgram_, "uTypeNormalWind[0]");
+        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
         {
             float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
             for (auto& em : emitters_) {
@@ -2060,6 +2092,13 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, viewAngle_);
         loc = myGetUniformLocation(gpu_->renderProgram, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeVfx_[0][0]);
+        // per-type 光照/菲涅耳/法线数组 (per-emitter → per-type)
+        loc = myGetUniformLocation(gpu_->renderProgram, "uTypeLight[0]");
+        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeLight_[0][0]);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uTypeFresnel[0]");
+        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeFresnel_[0][0]);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uTypeNormalWind[0]");
+        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
         loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
         if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX, env_.windBaseY + env_.breezeWindY);
         loc = myGetUniformLocation(gpu_->renderProgram, "uFireWindFactor");
@@ -2244,7 +2283,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     // 鍗曠矑瀛愭敞鍏ヨ矾寰? 浠?1 涓疄渚? 閬垮厤鎸夋弧姹犲疄渚嬪寲鎷栧灝 GPU
     renderInstanceCount_ = 1;
 
-    // 鏃犲彂灏勫櫒鏃朵粛缁欑壒鏁堥粯璁ゅ€? 閬垮厤 uTypeVfx 鍏?0
+    // 无发射器时仍给特效默认值, 避免 uTypeVfx/uTypeLight 全0
     for (int i = 0; i < (int)ParticleType::Count; i++) {
         if (typeVfx_[i][3] < 0.5f) {
             float a, b, c;
@@ -2254,6 +2293,13 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
                 typeVfx_[i][3] = getDefaultVfxD(ParticleType::Lightning);
             else
                 typeVfx_[i][3] = getDefaultParams((ParticleType)i).sizeBase;
+        }
+        // per-type 光照默认值 (无emitter时用全局值, 确保renderOnly不黑)
+        if (typeLight_[i][2] < 0.01f) {
+            typeLight_[i][0] = lightDirRoll_;
+            typeLight_[i][1] = lightDirPitch_;
+            typeLight_[i][2] = lightDirStr_;
+            typeLight_[i][3] = envAmbientCoef_;
         }
     }
 
@@ -2303,6 +2349,13 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, viewAngle_);
         loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeVfx_[0][0]);
+        // per-type 光照/菲涅耳/法线数组
+        loc = myGetUniformLocation(meshProgram_, "uTypeLight[0]");
+        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeLight_[0][0]);
+        loc = myGetUniformLocation(meshProgram_, "uTypeFresnel[0]");
+        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeFresnel_[0][0]);
+        loc = myGetUniformLocation(meshProgram_, "uTypeNormalWind[0]");
+        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
         {
             float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
             for (auto& em : emitters_) {
@@ -2415,6 +2468,13 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (loc >= 0) myUniform1f(loc, viewAngle_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uTypeVfx[0]");
     if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeVfx_[0][0]);
+    // per-type 光照/菲涅耳/法线数组
+    loc = myGetUniformLocation(gpu_->renderProgram, "uTypeLight[0]");
+    if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeLight_[0][0]);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uTypeFresnel[0]");
+    if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeFresnel_[0][0]);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uTypeNormalWind[0]");
+    if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
     loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
     if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX, env_.windBaseY + env_.breezeWindY);
     loc = myGetUniformLocation(gpu_->renderProgram, "uFireWindFactor");

@@ -365,6 +365,33 @@ int resolution(Slot slot) {
     return active(slot) ? s.res : 0;
 }
 
+// 获取mask的UV空间包围盒 (uMin, vMin, uMax, vMax)
+// 如果mask未激活或全空, 返回false
+// vMin=顶部(高频侧), vMax=底部(低频侧) — 与UV空间一致
+bool getBoundsUV(Slot slot, float& uMin, float& vMin, float& uMax, float& vMax) {
+    const SlotState& s = slotRef(slot);
+    if (!active(slot) || s.cpu.empty() || s.res < 1) return false;
+    int res = s.res;
+    int xMin = res, xMax = -1, yMin = res, yMax = -1;
+    for (int y = 0; y < res; y++) {
+        const uint8_t* row = &s.cpu[(size_t)y * (size_t)res];
+        for (int x = 0; x < res; x++) {
+            if (row[x] > 127) {
+                if (x < xMin) xMin = x;
+                if (x > xMax) xMax = x;
+                if (y < yMin) yMin = y;
+                if (y > yMax) yMax = y;
+            }
+        }
+    }
+    if (xMax < 0) return false; // 全空mask
+    uMin = (float)xMin / (float)(res - 1);
+    uMax = (float)xMax / (float)(res - 1);
+    vMin = (float)yMin / (float)(res - 1);
+    vMax = (float)yMax / (float)(res - 1);
+    return true;
+}
+
 void shutdown() {
     for (int i = 0; i < (int)Slot::Count; i++) {
         destroyTex(s_slots[i]);

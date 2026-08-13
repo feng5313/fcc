@@ -340,6 +340,9 @@ private:
     // 每频段声场事件冷却 (秒)
     float m_bandCooldown[32] = {};
 
+    // 每频段能量滑动平均 (用于onset检测基线 + force归一化)
+    float m_bandAvg[32] = {};
+
     // 声场采样时间累加器
     float m_sfAccumulator = 0.0f;
 };

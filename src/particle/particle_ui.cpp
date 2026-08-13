@@ -341,6 +341,48 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
 void ParticleUI::applyTypeDefaults(int typeIdx) {
   if (typeIdx == (int)ParticleType::Splash)
     typeIdx = (int)ParticleType::Ripple;
+
+  // 如果已存在该类型的slot配置, 切换到该slot并从其设置恢复面板参数
+  // (不重置不重建, 面板显示=slot中保存的实际值)
+  extern OverlayState g_overlay;
+  const std::string &imgPath = g_overlay.currentImage;
+  if (!imgPath.empty()) {
+    auto it = g_overlay.imageParticles.find(imgPath);
+    if (it != g_overlay.imageParticles.end()) {
+      auto &vec = it->second;
+      for (int si = 0; si < (int)vec.size(); si++) {
+        int st = vec[si].selectedType;
+        if (st == (int)ParticleType::Splash)
+          st = (int)ParticleType::Ripple;
+        if (st == typeIdx && vec[si].active) {
+          // 找到该类型的活跃slot: 切换到它
+          dbgPrint("[applyTypeDefaults] found existing slot %d type=%d active, switching (no reset)\n", si, typeIdx);
+          if (currentSlot_ >= 0 && currentSlot_ < (int)vec.size())
+            vec[currentSlot_] = getSettings();
+          syncCurrentSlotEmitters();
+          currentSlot_ = si;
+          setMembersFromSettings(vec[si]);
+          selectedType_ = typeIdx;
+          currentPreset_ = (vec[si].preset >= (int)PresetEffect::CustomPresetBase)
+                              ? vec[si].preset : -1;
+          active_ = vec[si].active;
+          if (si < (int)slotEmitterGroups_.size())
+            emitterIds_ = slotEmitterGroups_[si];
+          else
+            emitterIds_.clear();
+          return;
+        }
+      }
+    }
+  }
+
+  // 当前类型按钮被点击且已有活跃emitter: 不重置
+  if (selectedType_ == typeIdx && !emitterIds_.empty() && active_) {
+    dbgPrint("[applyTypeDefaults] same type %d already active, skip\n", typeIdx);
+    return;
+  }
+  dbgPrint("[applyTypeDefaults] full reset for type %d (selectedType_=%d emitterIds=%d active=%d)\n",
+           typeIdx, selectedType_, (int)emitterIds_.size(), active_);
   selectedType_ = typeIdx;
   if (g_particleTextures) {
     switch ((ParticleType)typeIdx) {
@@ -918,15 +960,11 @@ void ParticleUI::updateAndRender(float dt) {
     env.windBaseZ = 0.0f;
     env.windTurbulence = turbulence_;
 
-    // 微风+声浪(曲线通道)+声浪(布料通道) → 分离存储 (雨/云雾等类型不受影响):
+    // 微风+声浪(曲线通道)+声浪(布料通道) → 基础方向(未乘per-type系数)
+    // per-type系数在GPU CS端由uTypeWindScale[type]控制各emitter响应倍率
     // 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
-    // 系数: per-type breezeScale_/airwaveScale_, 由 applyTypeDefaults 设置默认值
-    float bs = breezeScale_;
-    float as = airwaveScale_;
-    float wx = getBreezeForceX() * bs + getDirectWindForceX() * as +
-               getClothWindForceX() * as;
-    float wy = getBreezeForceY() * bs + getDirectWindForceY() * as +
-               getClothWindForceY() * as;
+    float wx = getBreezeForceX() + getDirectWindForceX() + getClothWindForceX();
+    float wy = getBreezeForceY() + getDirectWindForceY() + getClothWindForceY();
     env.breezeWindX = wx;
     env.breezeWindY = -wy;
   }
@@ -1010,19 +1048,11 @@ void ParticleUI::updateAndRender(float dt) {
 
   g_particleSystem->update(dt);
 
-  // v46: 菲涅耳散射/法线贴图 — 每帧从面板值同步到所有emitter
-  // (per-emitter参数, 渲染时从emitter[0]读取uniform)
-  if (fresnelMode_ >= 1) {
-    g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
-  } else {
-    g_particleSystem->setFresnel(0, 0, 0, 0);
-  }
-  g_particleSystem->setNormalMapEnabled(normalMapEnabled_);
-  g_particleSystem->setNormalStrength(normalStrength_);
-  // v40: 公共方向光照 — 每帧同步到粒子系统
-  g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
-  // v50: 环境光系数 — 每帧同步
-  g_particleSystem->setEnvAmbientCoef(envAmbientCoef_);
+  // v46→v52: 菲涅耳/法线/光照/环境光/风力系数 — 全部per-emitter, 不再写全局
+  // 这些参数在createCustomEmitter时已写入emitter, 渲染时从uTypeLight/Fresnel/NormalWind数组读取
+  // 面板滑条拖动时通过 applyCustomParamsToEmitters 实时更新当前slot的emitter
+  // (不再需要每帧写入全局ParticleSystem)
+  
   // debug模式同步 (auto-test用)
   g_particleSystem->setDebugMode(testDebugMode_);
 
@@ -1045,6 +1075,28 @@ void ParticleUI::renderUI() {
   // ── 每次打开时重新定位: 对齐图片右边缘和底部 ──
   bool justOpened = !wasOpen_;
   wasOpen_ = true;
+
+  // 面板打开时: 从当前slot的已保存设置恢复面板成员变量
+  // 确保面板显示值 = 实际运行值, 避免旧面板状态覆盖emitter/environment
+  if (justOpened) {
+    extern OverlayState g_overlay;
+    auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
+    if (it != g_overlay.imageParticles.end() && !it->second.empty()) {
+      auto &vec = it->second;
+      int slot = currentSlot_;
+      if (slot < 0 || slot >= (int)vec.size())
+        slot = 0;
+      setMembersFromSettings(vec[slot]);
+      selectedType_ = (vec[slot].selectedType == (int)ParticleType::Splash)
+                          ? (int)ParticleType::Ripple
+                          : vec[slot].selectedType;
+      currentPreset_ = (vec[slot].preset >= (int)PresetEffect::CustomPresetBase)
+                          ? vec[slot].preset : -1;
+      active_ = vec[slot].active;
+      if (slot < (int)slotEmitterGroups_.size())
+        emitterIds_ = slotEmitterGroups_[slot];
+    }
+  }
 
   float realSW = g_viewer.screenW > 0 ? g_viewer.screenW : 1920.0f;
   float realSH = g_viewer.screenH > 0 ? g_viewer.screenH : 1080.0f;
@@ -1516,6 +1568,7 @@ void ParticleUI::renderUI() {
   ImGui::Separator();
   ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"粒子参数"));
   // (自定义参数永久开启, 不再有开关)
+  bool anyVfxChanged = false;
   {
     ImGui::BeginDisabled(isRipple);
     int prevTexIdx = paramTexIdx_;
@@ -1878,13 +1931,11 @@ void ParticleUI::renderUI() {
               (pt == ParticleType::Ripple || pt == ParticleType::Splash);
           float vfxAMax = isRipple ? 0.5f : 1.5f;
           const char *vfxAFmt = isRipple ? "%.2f" : "%.2f";
-          ImGui::SliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax,
-                             vfxAFmt);
-          ImGui::SliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f,
-                             "%.2f");
+          bool vfxAChanged = ImGui::SliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax, vfxAFmt);
+          bool vfxBChanged = ImGui::SliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
           float vfxCMax = isRipple ? 1.0f : 1.5f;
-          ImGui::SliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax,
-                             "%.2f");
+          bool vfxCChanged = ImGui::SliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.2f");
+          anyVfxChanged = vfxAChanged || vfxBChanged || vfxCChanged;
           // v40: 光照设置已移到公共区域（菲涅耳散射下方）
           if (pt == ParticleType::Firework) {
             if (fwMaxRandomKinds_ < 1)
@@ -1908,22 +1959,15 @@ void ParticleUI::renderUI() {
               ImGui::SetTooltip("%s", _(u8"烟花升空/爆炸/碎裂音效总音量"));
           }
           if (pt == ParticleType::Ripple) {
-            ImGui::SliderFloat(TI(u8"衰减速度", "##vfxD").c_str(), &vfxD_, 0.0f,
-                               1.5f, "%.2f");
+            if (ImGui::SliderFloat(TI(u8"衰减速度", "##vfxD").c_str(), &vfxD_, 0.0f, 1.5f, "%.2f")) anyVfxChanged = true;
             if (ImGui::IsItemHovered())
-              ImGui::SetTooltip("%s",
-                                 _(u8"越大消失越快; 0=永不衰减, 0.80=默认, 顶格≈1秒平复"));
-            ImGui::SliderFloat(TI(u8"透视效果", "##vfxE").c_str(), &vfxE_, 0.0f,
-                               1.0f, "%.2f");
+              ImGui::SetTooltip("%s", _(u8"越大消失越快; 0=永不衰减, 0.80=默认, 顶格≈1秒平复"));
+            if (ImGui::SliderFloat(TI(u8"透视效果", "##vfxE").c_str(), &vfxE_, 0.0f, 1.0f, "%.2f")) anyVfxChanged = true;
             if (ImGui::IsItemHovered())
-              ImGui::SetTooltip("%s",
-                                _(u8"0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 "
-                                  u8"(不限制区域/高度)"));
-            ImGui::SliderFloat(TI(u8"波纹速度", "##vfxF").c_str(), &vfxF_, 0.1f,
-                               3.0f, "%.2f");
+              ImGui::SetTooltip("%s", _(u8"0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"));
+            if (ImGui::SliderFloat(TI(u8"波纹速度", "##vfxF").c_str(), &vfxF_, 0.1f, 3.0f, "%.2f")) anyVfxChanged = true;
             if (ImGui::IsItemHovered())
-              ImGui::SetTooltip(
-                  "%s", _(u8"波纹传播速度倍率; 1=标准速度, 越大扩散越快"));
+              ImGui::SetTooltip("%s", _(u8"波纹传播速度倍率; 1=标准速度, 越大扩散越快"));
           }
           if (pt == ParticleType::Steam || pt == ParticleType::Smoke) {
             if (ImGui::IsItemHovered())
@@ -1932,38 +1976,40 @@ void ParticleUI::renderUI() {
                   _(u8"内部平流: 0=冻结, 0.5=缓滚, 1.5=翻涌 (非粒子闪现)"));
           }
         }
-        // 写入当前 slot 的 emitters
-        for (int id : emitterIds_) {
-          if (!g_particleSystem)
-            break;
-          if (id < 0 || id >= g_particleSystem->getEmitterCount())
-            continue;
-          EmitterConfig &em = g_particleSystem->getEmitter(id);
-          em.vfxA = vfxA_;
-          em.vfxB = vfxB_;
-          em.vfxC = vfxC_;
-          em.vfxD = vfxD_;
-          em.vfxE = vfxE_;
-          em.vfxF = vfxF_;
-          em.glowR = glowR_;
-          em.glowG = glowG_;
-          em.glowB = glowB_;
-          em.sfxVolume = fwSfxVolume_;
-          em.fwMaxRandomKinds = fwMaxRandomKinds_;
-        }
-        // 透视/半径/折射/强度/衰减: 同步到系统内全部水波 emitter
-        // (避免雨丝/冰雹读到其它 slot 旧默认值而无视当前水波滑条)
-        if (pt == ParticleType::Ripple && g_particleSystem) {
-          for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
-            EmitterConfig &em = g_particleSystem->getEmitter(i);
-            if (em.type == ParticleType::Ripple ||
-                em.type == ParticleType::Splash) {
-              em.vfxA = vfxA_;
-              em.vfxB = vfxB_;
-              em.vfxC = vfxC_;
-              em.vfxD = vfxD_;
-              em.vfxE = vfxE_;
-              em.vfxF = vfxF_;
+        // 仅在滑条实际被拖动时写入emitter (避免打开面板时覆盖emitter真实值)
+        if (anyVfxChanged) {
+          // 写入当前 slot 的 emitters
+          for (int id : emitterIds_) {
+            if (!g_particleSystem)
+              break;
+            if (id < 0 || id >= g_particleSystem->getEmitterCount())
+              continue;
+            EmitterConfig &em = g_particleSystem->getEmitter(id);
+            em.vfxA = vfxA_;
+            em.vfxB = vfxB_;
+            em.vfxC = vfxC_;
+            em.vfxD = vfxD_;
+            em.vfxE = vfxE_;
+            em.vfxF = vfxF_;
+            em.glowR = glowR_;
+            em.glowG = glowG_;
+            em.glowB = glowB_;
+            em.sfxVolume = fwSfxVolume_;
+            em.fwMaxRandomKinds = fwMaxRandomKinds_;
+          }
+          // 透视/半径/折射/强度/衰减: 同步到系统内全部水波 emitter
+          if (pt == ParticleType::Ripple && g_particleSystem) {
+            for (int i = 0; i < g_particleSystem->getEmitterCount(); i++) {
+              EmitterConfig &em = g_particleSystem->getEmitter(i);
+              if (em.type == ParticleType::Ripple ||
+                  em.type == ParticleType::Splash) {
+                em.vfxA = vfxA_;
+                em.vfxB = vfxB_;
+                em.vfxC = vfxC_;
+                em.vfxD = vfxD_;
+                em.vfxE = vfxE_;
+                em.vfxF = vfxF_;
+              }
             }
           }
         }
@@ -2149,19 +2195,13 @@ void ParticleUI::renderUI() {
                          &lightDirStr_, 0.0f, 2.0f, "%.2f");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", _(u8"0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"));
-      if (g_particleSystem) {
-        g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_,
-                                      lightDirStr_);
-      }
+      // per-emitter: 不再写全局, 实时更新在下方emitter循环中
       // v50: 环境光系数 (全图平均色环境光的强度倍率)
       ImGui::SliderFloat(TI(_(u8"环境光系数"), "##envAmbCoef").c_str(),
                          &envAmbientCoef_, 0.0f, 2.0f, "%.2f");
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip(
             "%s", _(u8"环境光=全图平均色×此系数, 0=暗, 0.8=默认, 1=亮"));
-      if (g_particleSystem) {
-        g_particleSystem->setEnvAmbientCoef(envAmbientCoef_);
-      }
     }
 
     if (!emitterIds_.empty() && g_particleSystem) {
@@ -2204,6 +2244,13 @@ void ParticleUI::renderUI() {
         em.fresnelStrength = (fresnelMode_ >= 1) ? fresnelStrength_ : 0.0f;
         em.normalMapEnabled = normalMapEnabled_;
         em.normalStrength = normalStrength_;
+        // per-emitter 光照/环境光/风力系数 (面板滑条实时写入当前slot的emitter)
+        em.lightDirRoll = lightDirRoll_;
+        em.lightDirPitch = lightDirPitch_;
+        em.lightDirStr = lightDirStr_;
+        em.envAmbientCoef = envAmbientCoef_;
+        em.breezeScale = breezeScale_;
+        em.airwaveScale = airwaveScale_;
         if ((ParticleType)selectedType_ == ParticleType::Fire) {
           float wf = std::clamp(paramWindFactor_, 0.0f, 1.0f);
           float sep = 4.0f * (1.0f + 2.0f * wf);
@@ -2971,6 +3018,13 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   e.fresnelStrength = (s.fresnelMode >= 1) ? s.fresnelStrength : 0.0f;
   e.normalMapEnabled = s.normalMapEnabled;
   e.normalStrength = s.normalStrength;
+  // 方向光照/环境光/风力叠加系数 (per-emitter, 从ParticleSettings写入)
+  e.lightDirRoll = s.lightDirRoll;
+  e.lightDirPitch = s.lightDirPitch;
+  e.lightDirStr = s.lightDirStr;
+  e.envAmbientCoef = s.envAmbientCoef;
+  e.breezeScale = s.breezeScale;
+  e.airwaveScale = s.airwaveScale;
   e.lifeOverride = s.paramLife;
   e.speedOverride = s.paramSpeed;
   e.massOverride = s.paramMass;
@@ -4237,7 +4291,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
   g_particleSystem->setWorleyCycleTex(g_particleTextures->getWorleyCycleTex());
   g_particleSystem->setPerlinNormalTex(g_particleTextures->getPerlinNormalTex());
 
-  // === 设置 test override 参数 (在渲染前) ===
+  // === 设置 test override 参数 (per-emitter, 不再写全局) ===
   if (testVfxA_ >= 0.0f || testVfxB_ >= 0.0f || testVfxC_ >= 0.0f) {
     float curA, curB, curC;
     getDefaultVfx((ParticleType)type, curA, curB, curC);
@@ -4246,22 +4300,15 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
                                         testVfxB_ >= 0.0f ? testVfxB_ : curB,
                                         testVfxC_ >= 0.0f ? testVfxC_ : curC);
   }
-  if (testLightRoll_ > -900.0f)
-    g_particleSystem->setLightDir(testLightRoll_, testLightPitch_, testLightStr_);
-  else
-    g_particleSystem->setLightDir(lightDirRoll_, lightDirPitch_, lightDirStr_);
+  // 光照/菲涅耳/法线参数: 写入test emitter的per-emitter字段 (renderOnly的uploadEmitterData会上传)
+  float tLightRoll = (testLightRoll_ > -900.0f) ? testLightRoll_ : lightDirRoll_;
+  float tLightPitch = (testLightRoll_ > -900.0f) ? testLightPitch_ : lightDirPitch_;
+  float tLightStr = (testLightRoll_ > -900.0f) ? testLightStr_ : lightDirStr_;
   if (testEnvTime_ >= 0.0f)
     g_particleSystem->setEnvTimeForTest(testEnvTime_);
-  {
-    if (testFresEn_)
-      g_particleSystem->setFresnel(testFresR_, testFresG_, testFresB_, testFresStr_);
-    else if (fresnelMode_ >= 1)
-      g_particleSystem->setFresnel(fresnelR_, fresnelG_, fresnelB_, fresnelStrength_);
-    else
-      g_particleSystem->setFresnel(0, 0, 0, 0);
-  }
-  g_particleSystem->setNormalMapEnabled(normalMapEnabled_);
-  g_particleSystem->setNormalStrength(normalStrength_);
+  float tFresR=0, tFresG=0, tFresB=0, tFresS=0;
+  if (testFresEn_) { tFresR=testFresR_; tFresG=testFresG_; tFresB=testFresB_; tFresS=testFresStr_; }
+  else if (fresnelMode_ >= 1) { tFresR=fresnelR_; tFresG=fresnelG_; tFresB=fresnelB_; tFresS=fresnelStrength_; }
   g_particleSystem->setDebugMode(testDebugMode_);
   g_particleSystem->setTestSeed(testSeed_);
 
@@ -4310,6 +4357,14 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     float defA, defB, defC;
     getDefaultVfx((ParticleType)type, defA, defB, defC);
     ec.vfxA = defA; ec.vfxB = defB; ec.vfxC = defC; ec.vfxD = 0.6f;
+    // per-emitter 光照/菲涅耳/法线参数 (test override)
+    ec.lightDirRoll = tLightRoll;
+    ec.lightDirPitch = tLightPitch;
+    ec.lightDirStr = tLightStr;
+    ec.envAmbientCoef = envAmbientCoef_;
+    ec.fresnelR = tFresR; ec.fresnelG = tFresG; ec.fresnelB = tFresB; ec.fresnelStrength = tFresS;
+    ec.normalMapEnabled = normalMapEnabled_;
+    ec.normalStrength = normalStrength_;
     g_particleSystem->addEmitter(ec);
 
     // 设置环境: 无风、大边界, 确保粒子不飞出画面
@@ -4381,7 +4436,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
   g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size, 0.0f,
                                          rollDeg, pitchDeg);
 
-  // === auto-test 参数 override (OpenGL 路径) ===
+  // === auto-test 参数 override (per-type, 不再写全局) ===
   if (testVfxA_ >= 0.0f || testVfxB_ >= 0.0f || testVfxC_ >= 0.0f) {
     float curA, curB, curC;
     getDefaultVfx((ParticleType)type, curA, curB, curC);
@@ -4390,9 +4445,18 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
                                         testVfxB_ >= 0.0f ? testVfxB_ : curB,
                                         testVfxC_ >= 0.0f ? testVfxC_ : curC);
   }
-  if (testLightRoll_ >= -360.0f && testLightRoll_ != -999.0f) {
-    g_particleSystem->setLightDir(testLightRoll_, testLightPitch_,
-                                  testLightStr_);
+  // per-type光照 (test override → typeLight_数组, renderOnly的shader从uTypeLight[type]读取)
+  {
+    float tLR = (testLightRoll_ >= -360.0f && testLightRoll_ != -999.0f) ? testLightRoll_ : lightDirRoll_;
+    float tLP = (testLightRoll_ >= -360.0f && testLightRoll_ != -999.0f) ? testLightPitch_ : lightDirPitch_;
+    float tLS = (testLightRoll_ >= -360.0f && testLightRoll_ != -999.0f) ? testLightStr_ : lightDirStr_;
+    g_particleSystem->setTypeLightForTest(type, tLR, tLP, tLS, envAmbientCoef_);
+    // per-type菲涅耳/法线
+    float fR = 0, fG = 0, fB = 0, fS = 0;
+    if (testFresEn_) { fR = testFresR_; fG = testFresG_; fB = testFresB_; fS = testFresStr_; }
+    else if (fresnelMode_ >= 1) { fR = fresnelR_; fG = fresnelG_; fB = fresnelB_; fS = fresnelStrength_; }
+    g_particleSystem->setTypeFresnelForTest(type, fR, fG, fB, fS);
+    g_particleSystem->setTypeNormalForTest(type, normalMapEnabled_ ? 1.0f : 0.0f, normalStrength_);
   }
   if (testEnvTime_ >= 0.0f) {
     g_particleSystem->setEnvTimeForTest(testEnvTime_);
@@ -4405,6 +4469,42 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
   myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
   return true;
 #endif
+}
+
+// 从水波slot读取参数, 不依赖当前编辑slot
+void ParticleUI::rippleWindScale(float &breeze, float &airwave) const {
+    extern OverlayState g_overlay;
+    auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
+    if (it != g_overlay.imageParticles.end()) {
+        for (const auto &s : it->second) {
+            int st = (s.selectedType == (int)ParticleType::Splash) ? (int)ParticleType::Ripple : s.selectedType;
+            if (st == (int)ParticleType::Ripple && s.active) {
+                breeze = s.breezeScale;
+                airwave = s.airwaveScale;
+                return;
+            }
+        }
+    }
+    breeze = breezeScale_;
+    airwave = airwaveScale_;
+}
+
+bool ParticleUI::getRippleSlotLight(float &roll, float &pitch, float &str, float &ambient) const {
+    extern OverlayState g_overlay;
+    auto it = g_overlay.imageParticles.find(g_overlay.currentImage);
+    if (it != g_overlay.imageParticles.end()) {
+        for (const auto &s : it->second) {
+            int st = (s.selectedType == (int)ParticleType::Splash) ? (int)ParticleType::Ripple : s.selectedType;
+            if (st == (int)ParticleType::Ripple && s.active) {
+                roll = s.lightDirRoll;
+                pitch = s.lightDirPitch;
+                str = s.lightDirStr;
+                ambient = s.envAmbientCoef;
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 } // namespace particles

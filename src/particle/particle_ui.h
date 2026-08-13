@@ -164,10 +164,11 @@ public:
     f = vfxF_;
   }
   /// 选中水波时面板上的微风系数/声浪系数 (控制微风/声浪触发水波概率)
-  void rippleWindScale(float &breeze, float &airwave) const {
-    breeze = breezeScale_;
-    airwave = airwaveScale_;
-  }
+  /// 从水波slot的ParticleSettings读取 (不依赖当前编辑slot)
+  void rippleWindScale(float &breeze, float &airwave) const;
+  /// 水波渲染参数: 从水波slot的ParticleSettings读取光照/环境系数
+  /// 找到该图片第一个水波类型slot, 返回其设置; 没有则返回false
+  bool getRippleSlotLight(float &roll, float &pitch, float &str, float &ambient) const;
   /// 风向时钟值 (0=随机, 3=右, 6=下, 9=左, 12=上)
   float rippleWindDir() const { return windDirection_; }
   /// 光照参数 (水波高光使用)

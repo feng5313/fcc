@@ -50,6 +50,11 @@ bool containsScreenPixel(Slot slot, float screenX, float screenY);
 const uint8_t* cpuData(Slot slot);
 int resolution(Slot slot);
 
+// 获取mask的UV空间包围盒 (uMin, vMin, uMax, vMax)
+// vMin=顶部, vMax=底部 — 与UV空间一致
+// 返回false: mask未激活或全空
+bool getBoundsUV(Slot slot, float& uMin, float& vMin, float& uMax, float& vMax);
+
 void shutdown();
 
 } // namespace fxcurvemask
