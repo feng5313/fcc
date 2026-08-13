@@ -26,6 +26,7 @@
 
 #ifdef _WIN32
 #include "screenshot_tool.h"
+#include <commdlg.h>
 #endif
 
 #include <algorithm>
@@ -1262,14 +1263,59 @@ void renderContextMenu() {
       return;
     } // end 精简菜单
 
-    // ---- 编辑图片（菜单顶部，仅静态图片） ----
+    // ---- 编辑图片 / 打开文件（菜单顶部，仅静态图片） ----
     if (!isVid && !g_viewer.isMusic && v.dimsLoaded) {
-      if (ImGui::MenuItem(_("编辑图片"), keybinds().shortcutForAction("edit_image").c_str())) {
-        extern bool g_pendingEnterEditor;
-        extern std::string g_pendingEditorPath;
-        g_pendingEnterEditor = true;
-        g_pendingEditorPath = v.images.source(v.images.currentIndex());
-        ImGui::CloseCurrentPopup();
+      if (g_viewer.embeddedDisplay) {
+        // 无参数启动模式：显示"打开..."替代"编辑图片"
+        if (ImGui::MenuItem(_("打开..."), nullptr)) {
+#ifdef _WIN32
+          // 在独立线程中弹出文件对话框，避免阻塞主渲染循环
+          std::thread([]() {
+            // 线程内需初始化 COM（GetOpenFileName 在某些情况下需要）
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            wchar_t szFile[MAX_PATH] = L"";
+            OPENFILENAMEW ofn = {};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = nullptr;
+            ofn.lpstrFile = szFile;
+            ofn.nMaxFile = MAX_PATH;
+            // 过滤器：图片+视频+音乐
+            ofn.lpstrFilter = L"媒体文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.m4v;*.mpg;*.mpeg;*.ts;*.m2ts;*.3gp;*.vob;*.ogv;*.mts;*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts;*.alac;*.caf;*.cue\0所有文件\0*.*\0";
+            ofn.nFilterIndex = 1;
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+            if (GetOpenFileNameW(&ofn)) {
+              // 获取文件的绝对路径（GetOpenFileNameW 默认返回绝对路径）
+              wchar_t absPath[MAX_PATH] = {};
+              GetFullPathNameW(szFile, MAX_PATH, absPath, nullptr);
+              // 获取当前 exe 路径
+              wchar_t exePath[MAX_PATH] = {};
+              GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+              // 启动新 fcc 进程，文件绝对路径作为参数
+              STARTUPINFOW si = {};
+              si.cb = sizeof(si);
+              PROCESS_INFORMATION pi = {};
+              std::wstring cmdLine = std::wstring(exePath) + L" \"" + absPath + L"\"";
+              if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE,
+                                 0, nullptr, nullptr, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                // 当前进程退出
+                g_viewer.shouldExit = true;
+              }
+            }
+            CoUninitialize();
+          }).detach();
+#endif
+          ImGui::CloseCurrentPopup();
+        }
+      } else {
+        if (ImGui::MenuItem(_("编辑图片"), keybinds().shortcutForAction("edit_image").c_str())) {
+          extern bool g_pendingEnterEditor;
+          extern std::string g_pendingEditorPath;
+          g_pendingEnterEditor = true;
+          g_pendingEditorPath = v.images.source(v.images.currentIndex());
+          ImGui::CloseCurrentPopup();
+        }
       }
       ImGui::Separator();
     }

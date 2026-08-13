@@ -81,6 +81,7 @@ void I18n::initDefaults() {
     t["粒子系统编辑"] = "特效编辑";
     t["退出粒子编辑"] = "退出特效编辑";
     t["编辑图片"] = "编辑图片";
+    t["打开..."] = "打开...";
     t["右键画线框"] = "右键画线框";
     t["已添加圆形"] = "已添加圆形";
     t["已添加椭圆"] = "已添加椭圆";
@@ -383,6 +384,7 @@ void I18n::initDefaults() {
     t["粒子系统编辑"] = "Effects";
     t["退出粒子编辑"] = "Exit Effects";
     t["编辑图片"] = "Edit Image";
+    t["打开..."] = "Open...";
     t["右键画线框"] = "Right-click to draw";
     t["已添加椭圆"] = "Ellipse added";
     t["视频截帧"] = "Video Frame Capture";
@@ -1373,6 +1375,7 @@ void I18n::initDefaults() {
     t["粒子系统编辑"] = "エフェクト編集";
     t["退出粒子编辑"] = "エフェクト編集終了";
     t["编辑图片"] = "画像編集";
+    t["打开..."] = "開く...";
     t["右键画线框"] = "右クリックで描画";
     t["已添加椭圆"] = "楕円を追加しました";
     t["视频截帧"] = "動画フレーム保存";
@@ -2387,6 +2390,7 @@ void I18n::initDefaults() {
     t["粒子系统编辑"] = "Édition effets";
     t["退出粒子编辑"] = "Quitter l'édition effets";
     t["编辑图片"] = "Éditer l'image";
+    t["打开..."] = "Ouvrir...";
     t["右键画线框"] = "Clic droit pour dessiner";
     t["已添加椭圆"] = "Ellipse ajoutée";
     t["视频截帧"] = "Capture d'image vidéo";
@@ -3409,6 +3413,7 @@ void I18n::initDefaults() {
     t["粒子系统编辑"] = "Effekt-Bearbeitung";
     t["退出粒子编辑"] = "Effekt-Bearbeitung beenden";
     t["编辑图片"] = "Bild bearbeiten";
+    t["打开..."] = "Öffnen...";
     t["右键画线框"] = "Rechtsklick zum Zeichnen";
     t["已添加椭圆"] = "Ellipse hinzugefügt";
     t["视频截帧"] = "Videobild speichern";
@@ -4429,6 +4434,7 @@ void I18n::initDefaults() {
     t["粒子系统编辑"] = "Edición de efectos";
     t["退出粒子编辑"] = "Salir edición de efectos";
     t["编辑图片"] = "Editar imagen";
+    t["打开..."] = "Abrir...";
     t["右键画线框"] = "Clic derecho para dibujar";
     t["已添加椭圆"] = "Elipse añadida";
     t["视频截帧"] = "Captura de fotograma";

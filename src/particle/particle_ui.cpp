@@ -852,7 +852,8 @@ void ParticleUI::updateAndRender(float dt) {
   }
   g_particleSystem->setWorleyCycleTex(g_particleTextures->getWorleyCycleTex());
   g_particleSystem->setPerlinNormalTex(g_particleTextures->getPerlinNormalTex());
-  g_particleSystem->setPixelCollisionEnabled(pixelCollision_);
+  // pixelCollision 现已改为 per-emitter 参数, 不再使用全局开关
+  // (碰撞纹理仍需上传, per-type 像素碰撞标志由 uploadEmitterData 自动收集)
 
   // 窗口边界 (CPU端获取)
 #ifdef _WIN32
@@ -3015,6 +3016,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   e.envAmbientCoef = s.envAmbientCoef;
   e.breezeScale = s.breezeScale;
   e.airwaveScale = s.airwaveScale;
+  e.pixelCollision = s.pixelCollision;
   e.lifeOverride = s.paramLife;
   e.speedOverride = s.paramSpeed;
   e.massOverride = s.paramMass;

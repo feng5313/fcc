@@ -236,6 +236,8 @@ struct EmitterConfig {
     // 外部风力叠加系数 (per-emitter: 微风/声浪对该emitter的影响倍率)
     float breezeScale = 0.0f;     // 微风系数 (0=不受微风影响)
     float airwaveScale = 0.0f;    // 声浪系数 (0=不受声浪影响)
+    // 像素碰撞 (per-emitter: 控制该emitter粒子是否与背景像素边界碰撞)
+    bool pixelCollision = false;
 };
 
 // ============================================================================
@@ -504,6 +506,9 @@ private:
     float typeFresnel_[17][4] = {};
     // per-type 法线贴图参数: [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
     float typeNormalWind_[17][4] = {};
+    // per-type 像素碰撞标志 (由发射器上传, CS物理着色器读取)
+    // 任一该类型emitter启用像素碰撞 → 该类型粒子执行像素碰撞
+    float typePixelCollision_[17] = {};
 
     // GPU资源 (后端特定实现)
     struct GPUResources;

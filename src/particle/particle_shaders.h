@@ -84,6 +84,9 @@ bool fwAllocChild(out uint ti){
 }
 uniform sampler2D uCollisionTex;
 uniform float uHasSceneBg; // 1=背景已上传, 可供暗部亮度采样
+// per-type 像素碰撞标志: 17 types packed in 5 vec4 (4 types each)
+// uTypePixelCollision[type/4][type%4]: 1.0=启用像素碰撞, 0.0=禁用
+uniform vec4 uTypePixelCollision[5];
 
 vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
 float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
@@ -1259,8 +1262,11 @@ void main(){
     // 真实照片多噪点: 1像素Sobel梯度太低无法区分噪声和轮廓
     // v5改进: 1) 多步长采样(3/6/12px)检测不同尺度边缘  2) alpha>0.1才检测(忽略透明区)
     // 3) 自适应: 同时检测亮度梯度和alpha边界(物体轮廓有alpha变化)
-    // 像素碰撞: 烟花禁碰 (否则升空/爆星被弹回并毁掉轨迹)
-    if(uCollision2.w > 0.5 && type!=13u) {
+    // 像素碰撞: 烟花(type=13)永远禁碰 (否则升空/爆星被弹回并毁掉轨迹)
+    // per-type 独立开关: uTypePixelCollision[type/4][type%4] > 0.5
+    int ti = int(min(type, 16u));
+    float pixelCollisionEnabled = uTypePixelCollision[ti/4][ti%4];
+    if(pixelCollisionEnabled > 0.5 && type!=13u) {
         vec2 screenUV = (pos.xy / vec2(uCollision.w, uCollision2.x)) + 0.5;
         screenUV.y = 1.0 - screenUV.y;
         if(screenUV.x>=0.02 && screenUV.x<=0.98 && screenUV.y>=0.02 && screenUV.y<=0.98) {

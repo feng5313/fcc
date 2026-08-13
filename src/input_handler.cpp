@@ -1337,7 +1337,8 @@ static void processKeyboard(double curTime) {
         if (editor::isEditorActive()) {
           // 编辑器已激活: Ctrl+E退出编辑器
           editor::requestExitEditor();
-        } else {
+        } else if (!v.embeddedDisplay) {
+          // 无参数启动(embeddedDisplay)时禁用编辑图片
           extern bool g_pendingEnterEditor;
           extern std::string g_pendingEditorPath;
           std::string src = v.images.source(v.images.currentIndex());

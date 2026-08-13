@@ -391,16 +391,14 @@ void OverlayState::setCurrentImage(const std::string &path) {
 
     // 全图气动(idleMult)自动默认逻辑:
     // 当前图片有柔体线框数据 + 无持久化声浪设置 → idleMult=0(关闭全图布料效果)
-    // 当前图片无线框 + 无持久化声浪设置 → idleMult=1.0(启用全图布料效果)
+    // 当前图片无线框 + 无持久化声浪设置 → idleMult=0(默认关闭, 避免图片模式下不必要的计算)
     // 用户可通过声浪面板修改idleMult为非0并持久化(此时airwaveActive=true)
     bool hasCurves = hasSoftbodyCurves(currentCurves());
     bool hasAirwaveOverride = (pit != imagePhysics.end() && pit->second.airwaveActive);
     if (hasAirwaveOverride) {
       // idleMult已在上面从per-image覆盖中设置
-    } else if (hasCurves) {
-      g_config.airwaveIdleMult = 0.0f;
     } else {
-      g_config.airwaveIdleMult = 1.0f;
+      g_config.airwaveIdleMult = 0.0f;
     }
 
     // 粒子设置: 自动加载该媒体绑定的粒子效果列表 (不自动打开面板)

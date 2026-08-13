@@ -2216,7 +2216,7 @@ static bool std_plugin_init(const FccHostApi* host) {
                 if (s_hostApi->ui_button("恢复默认")) {
                     // 全图气动: 有线框→0, 无线框→1 (与update逻辑一致)
                     bool hasCurves = s_hostApi->physics_has_curves ? s_hostApi->physics_has_curves() : false;
-                    float defIdle = hasCurves ? 0.0f : 1.0f;
+                    float defIdle = 0.0f;
                     const float defs[] = {1.0f, 0.16f, 0.4f, 2.0f, 50.0f, 100.0f, defIdle, 11.0f, 10.0f};
                     const char* keys[] = {"airwaveVolume","airwaveDuration","airwaveWavelength","airwaveFrequency","airwaveBeatMult","airwaveBassMult","airwaveIdleMult","airwaveDirection","airwaveAeroDirection"};
                     for (int i = 0; i < 9; i++)

@@ -713,6 +713,9 @@ void ParticleSystem::uploadEmitterData() {
     }
     bool initialFill = (uint32_t)stats_.activeParticles < (totalAliveLimit * 8 / 10);
 
+    // 重置 per-type 像素碰撞标志 (由 emitter 循环中按需置 1)
+    memset(typePixelCollision_, 0, sizeof(typePixelCollision_));
+
     for (auto& em : emitters_) {
         if (em.type >= ParticleType::Count) continue;
 
@@ -840,6 +843,8 @@ void ParticleSystem::uploadEmitterData() {
             typeNormalWind_[ti][1] = em.normalStrength;
             typeNormalWind_[ti][2] = em.breezeScale;
             typeNormalWind_[ti][3] = em.airwaveScale;
+            // per-type 像素碰撞: 任一该类型emitter启用 → 该类型粒子执行像素碰撞
+            if (em.pixelCollision) typePixelCollision_[ti] = 1.0f;
         }
 
         // 鏂瑰悜褰掍竴鍖?
@@ -966,7 +971,11 @@ void ParticleSystem::update(float dt) {
     // yz 澶嶇敤: 闆ㄥ瘑搴?vfxA) / 闆ㄤ笣绮楃粏(vfxB) 鈥?CS 姘磋姳鐢熸垚鐜囦笌姘存尝灏哄
     envUBO.collision2[1] = typeVfx_[7][0];
     envUBO.collision2[2] = typeVfx_[7][1];
-    envUBO.collision2[3] = (enablePixelCollision_ && collisionTexture_) ? 1.0f : 0.0f;
+    // uCollision2.w: 曾经的全局像素碰撞开关, 现已改为 per-type (uTypePixelCollision)
+    // 保留为"任一类型启用"标志, 仅供诊断/调试参考 (shader不再读取此值做碰撞判断)
+    bool anyPixelCollision = false;
+    for (int i = 0; i < 17; i++) { if (typePixelCollision_[i] > 0.5f) { anyPixelCollision = true; break; } }
+    envUBO.collision2[3] = (anyPixelCollision && collisionTexture_) ? 1.0f : 0.0f;
     // === 姣忕被鍨嬬墿鐞嗗弬鏁? 鐩存帴濉厖envUBO (淇CRITICAL: 涔嬪墠static鏁扮粍浠庢湭鎷疯礉鍒癳nvUBO!) ===
     // gravity = tp.gravity 脳 100 (m/s虏鈫抪x/s虏), 鎵€鏈夌被鍨嬬粺涓€9.8鈫?80
     // drag = 0 (搴熷純, shader浠巑ass璁＄畻: drag = AIR_CONST / max(|mass|, 0.3))
@@ -1086,6 +1095,20 @@ void ParticleSystem::update(float dt) {
             glBindTexture(GL_TEXTURE_2D, collisionTexture_);
             GLint colLoc = myGetUniformLocation(gpu_->physicsProgram, "uCollisionTex");
             if (colLoc >= 0) myUniform1i(colLoc, 4);
+        }
+
+        // per-type 像素碰撞标志 (替代全局 uCollision2.w)
+        {
+            GLint pcLoc = myGetUniformLocation(gpu_->physicsProgram, "uTypePixelCollision[0]");
+            if (pcLoc >= 0) {
+                // 打包为 5 个 vec4 (4 types per vec4)
+                float packed[5][4] = {};
+                for (int i = 0; i < 17; i++) {
+                    int row = i / 4, col = i % 4;
+                    if (row < 5) packed[row][col] = typePixelCollision_[i];
+                }
+                myUniform4fv(pcLoc, 5, &packed[0][0]);
+            }
         }
 
         int numGroups = (csRange + 63) / 64;
