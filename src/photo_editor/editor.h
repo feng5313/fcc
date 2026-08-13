@@ -339,6 +339,10 @@ void forceExitEditor();
 // 检查是否有未保存变更
 bool editorHasUnsavedChanges();
 
+// 导入图片文件作为图层（插入选中图层上方）
+// 支持动画格式（GIF/WebP/ANI），每帧作为独立图层
+bool editorImportLayers(const std::string& path);
+
 // 调光调色/滤镜 持久化到 .fcc.json
 // 保存当前编辑器的adjustData到图片目录的.fcc.json
 void editorSaveAdjustData();

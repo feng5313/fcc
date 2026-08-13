@@ -1631,9 +1631,6 @@ void AirWaveSystem::update(double playbackPos, float dt) {
             m_clothOverrideActive = needOverride;
         }
     }
-    // force disable: idleMult<=0时冻结全图布料粒子
-    if (host && host->physics_set_cloth_force_disable)
-        host->physics_set_cloth_force_disable(m_idleMult <= 0.0f);
 
     // ============================================================
     // 系统音频模式: 使用 WASAPI Loopback 实时捕获系统声音

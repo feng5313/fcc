@@ -1496,6 +1496,94 @@ bool editorHasUnsavedChanges() {
     return g_ctx.active && g_ctx.backupDirty;
 }
 
+// 导入图片文件作为图层（插入选中图层上方）
+// 支持动画格式（GIF/WebP/ANI），每帧作为独立图层
+bool editorImportLayers(const std::string& path) {
+    auto& ctx = g_ctx;
+    if (!ctx.active) return false;
+
+    std::string ext = path;
+    auto dotPos = ext.find_last_of('.');
+    if (dotPos != std::string::npos) {
+        ext = ext.substr(dotPos);
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+    }
+
+    // 图层名 = 文件名（无扩展名）
+    std::string layerName = _("图层");
+    {
+        auto slash = path.find_last_of("\\/");
+        std::string fn = (slash != std::string::npos) ? path.substr(slash+1) : path;
+        auto dot = fn.find_last_of('.');
+        if (dot != std::string::npos) fn = fn.substr(0, dot);
+        if (!fn.empty()) layerName = fn;
+    }
+
+    // 动画格式：每帧作为一个图层
+    bool isAnim = (ext == ".gif" || ext == ".webp" || ext == ".ani" || ext == ".ico" || ext == ".cur");
+    if (isAnim) {
+        std::vector<AnimFrameData> animFrames;
+        if (decodeAnimatedFrames(path, animFrames) && !animFrames.empty()) {
+            int insertBase = ctx.activeLayerIdx + 1;
+            if (insertBase > (int)ctx.layers.size()) insertBase = (int)ctx.layers.size();
+            bool singleFrame = (animFrames.size() == 1);
+            for (size_t i = 0; i < animFrames.size(); i++) {
+                auto& af = animFrames[i];
+                std::string name;
+                if (singleFrame) {
+                    name = layerName;
+                } else {
+                    char nm[64];
+                    snprintf(nm, sizeof(nm), "%s %s %zu", layerName.c_str(), _("帧"), i + 1);
+                    name = nm;
+                }
+                auto l = std::make_unique<Layer>(name, af.w, af.h);
+                for (int y = 0; y < af.h; y++) {
+                    const uint8_t* src = af.rgba.data() + (size_t)y * af.w * 4;
+                    uint8_t* dst = l->pixels.data() + (size_t)y * af.w * 4;
+                    memcpy(dst, src, (size_t)af.w * 4);
+                }
+                l->frameDelay = (float)af.delay;
+                l->isAnimationFrame = true;
+                l->texDirty = true;
+                ctx.layers.insert(ctx.layers.begin() + insertBase + (int)i, std::move(l));
+            }
+            ctx.activeLayerIdx = insertBase; // 选中第一个新插入的图层
+            ctx.markDirty();
+            notifyLayersChanged();
+            pushHistorySnapshot();
+            dbgPrint("[editor] import layers (animation): %s %zu frames\n", path.c_str(), animFrames.size());
+            return true;
+        }
+        dbgPrint("[editor] animation decode failed, fallback: %s\n", path.c_str());
+    }
+
+    // 普通图片格式
+    int maxDim = 4096;
+    PixelData pd = decodeFileDownsampled(path, maxDim);
+    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
+        dbgPrint("[editor] import decode failed: %s\n", path.c_str());
+        return false;
+    }
+    size_t expectedSize = (size_t)pd.w * pd.h * 4;
+    if (pd.pixels->size() < expectedSize) {
+        dbgPrint("[editor] import buffer mismatch: %s\n", path.c_str());
+        return false;
+    }
+    auto l = std::make_unique<Layer>(layerName, pd.w, pd.h);
+    memcpy(l->pixels.data(), pd.pixels->data(), expectedSize);
+    l->texDirty = true;
+    int insertIdx = ctx.activeLayerIdx + 1;
+    if (insertIdx > (int)ctx.layers.size()) insertIdx = (int)ctx.layers.size();
+    ctx.layers.insert(ctx.layers.begin() + insertIdx, std::move(l));
+    ctx.activeLayerIdx = insertIdx;
+    ctx.markDirty();
+    notifyLayersChanged();
+    pushHistorySnapshot();
+    dbgPrint("[editor] import layer: %s %dx%d\n", path.c_str(), pd.w, pd.h);
+    return true;
+}
+
 bool requestExitEditor() {
     if (editorHasUnsavedChanges()) {
         // 有未保存变更: 弹出保存确认对话框

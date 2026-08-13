@@ -970,10 +970,81 @@ void renderContextMenu() {
   if (ImGui::BeginPopup("##ContextMenu")) {
     s_contextMenuOpen = true;
 
+    // ---- "打开..." 菜单项：所有模式右键菜单顶部 ----
+    auto openFileMenuItem = []() {
+#ifdef _WIN32
+      if (ImGui::MenuItem(_("打开..."), nullptr)) {
+        std::thread([]() {
+          CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+          wchar_t szFile[MAX_PATH] = L"";
+          OPENFILENAMEW ofn = {};
+          ofn.lStructSize = sizeof(ofn);
+          ofn.hwndOwner = nullptr;
+          ofn.lpstrFile = szFile;
+          ofn.nMaxFile = MAX_PATH;
+          ofn.lpstrFilter = L"媒体文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.m4v;*.mpg;*.mpeg;*.ts;*.m2ts;*.3gp;*.vob;*.ogv;*.mts;*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts;*.alac;*.caf;*.cue\0所有文件\0*.*\0";
+          ofn.nFilterIndex = 1;
+          ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+          if (GetOpenFileNameW(&ofn)) {
+            wchar_t absPath[MAX_PATH] = {};
+            GetFullPathNameW(szFile, MAX_PATH, absPath, nullptr);
+            wchar_t exePath[MAX_PATH] = {};
+            GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+            STARTUPINFOW si = {};
+            si.cb = sizeof(si);
+            PROCESS_INFORMATION pi = {};
+            std::wstring cmdLine = std::wstring(exePath) + L" \"" + absPath + L"\"";
+            if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE,
+                               0, nullptr, nullptr, &si, &pi)) {
+              CloseHandle(pi.hThread);
+              CloseHandle(pi.hProcess);
+              g_viewer.shouldExit = true;
+            }
+          }
+          CoUninitialize();
+        }).detach();
+        ImGui::CloseCurrentPopup();
+      }
+#else
+      if (ImGui::MenuItem(_("打开..."), nullptr)) {
+        ImGui::CloseCurrentPopup();
+      }
+#endif
+    };
+
     // ========================================================================
     // 编辑器模式: 显示编辑器专属右键菜单
     // ========================================================================
     if (editor::isEditorActive()) {
+      // 编辑器模式右键菜单顶部也显示"打开..."
+      openFileMenuItem();
+      // "打开作为图层..."：选择图片文件插入为图层（支持动画多帧）
+      if (ImGui::MenuItem(_("打开为图层..."), nullptr)) {
+#ifdef _WIN32
+        std::thread([]() {
+          CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+          wchar_t szFile[MAX_PATH] = L"";
+          OPENFILENAMEW ofn = {};
+          ofn.lStructSize = sizeof(ofn);
+          ofn.hwndOwner = nullptr;
+          ofn.lpstrFile = szFile;
+          ofn.nMaxFile = MAX_PATH;
+          ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora\0所有文件\0*.*\0";
+          ofn.nFilterIndex = 1;
+          ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+          if (GetOpenFileNameW(&ofn)) {
+            int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
+            std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
+            if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
+            editor::editorImportLayers(utf8Path);
+          }
+          CoUninitialize();
+        }).detach();
+#endif
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::Separator();
+
       auto& ectx = editor::editorCtx();
 
       // 编辑器模式下右键点击贝塞尔控制点: 显示曲线操作菜单
@@ -1263,62 +1334,20 @@ void renderContextMenu() {
       return;
     } // end 精简菜单
 
-    // ---- 编辑图片 / 打开文件（菜单顶部，仅静态图片） ----
-    if (!isVid && !g_viewer.isMusic && v.dimsLoaded) {
-      if (g_viewer.embeddedDisplay) {
-        // 无参数启动模式：显示"打开..."替代"编辑图片"
-        if (ImGui::MenuItem(_("打开..."), nullptr)) {
-#ifdef _WIN32
-          // 在独立线程中弹出文件对话框，避免阻塞主渲染循环
-          std::thread([]() {
-            // 线程内需初始化 COM（GetOpenFileName 在某些情况下需要）
-            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-            wchar_t szFile[MAX_PATH] = L"";
-            OPENFILENAMEW ofn = {};
-            ofn.lStructSize = sizeof(ofn);
-            ofn.hwndOwner = nullptr;
-            ofn.lpstrFile = szFile;
-            ofn.nMaxFile = MAX_PATH;
-            // 过滤器：图片+视频+音乐
-            ofn.lpstrFilter = L"媒体文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.m4v;*.mpg;*.mpeg;*.ts;*.m2ts;*.3gp;*.vob;*.ogv;*.mts;*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts;*.alac;*.caf;*.cue\0所有文件\0*.*\0";
-            ofn.nFilterIndex = 1;
-            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-            if (GetOpenFileNameW(&ofn)) {
-              // 获取文件的绝对路径（GetOpenFileNameW 默认返回绝对路径）
-              wchar_t absPath[MAX_PATH] = {};
-              GetFullPathNameW(szFile, MAX_PATH, absPath, nullptr);
-              // 获取当前 exe 路径
-              wchar_t exePath[MAX_PATH] = {};
-              GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-              // 启动新 fcc 进程，文件绝对路径作为参数
-              STARTUPINFOW si = {};
-              si.cb = sizeof(si);
-              PROCESS_INFORMATION pi = {};
-              std::wstring cmdLine = std::wstring(exePath) + L" \"" + absPath + L"\"";
-              if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE,
-                                 0, nullptr, nullptr, &si, &pi)) {
-                CloseHandle(pi.hThread);
-                CloseHandle(pi.hProcess);
-                // 当前进程退出
-                g_viewer.shouldExit = true;
-              }
-            }
-            CoUninitialize();
-          }).detach();
-#endif
-          ImGui::CloseCurrentPopup();
-        }
-      } else {
-        if (ImGui::MenuItem(_("编辑图片"), keybinds().shortcutForAction("edit_image").c_str())) {
-          extern bool g_pendingEnterEditor;
-          extern std::string g_pendingEditorPath;
-          g_pendingEnterEditor = true;
-          g_pendingEditorPath = v.images.source(v.images.currentIndex());
-          ImGui::CloseCurrentPopup();
-        }
+    // ---- 打开文件 + 编辑图片（菜单顶部，所有模式） ----
+    // "打开..."始终显示
+    openFileMenuItem();
+    // "编辑图片"仅在静态图片模式（非embedded/非视频/非音乐）显示
+    if (!isVid && !g_viewer.isMusic && v.dimsLoaded && !g_viewer.embeddedDisplay) {
+      if (ImGui::MenuItem(_("编辑图片"), keybinds().shortcutForAction("edit_image").c_str())) {
+        extern bool g_pendingEnterEditor;
+        extern std::string g_pendingEditorPath;
+        g_pendingEnterEditor = true;
+        g_pendingEditorPath = v.images.source(v.images.currentIndex());
+        ImGui::CloseCurrentPopup();
       }
-      ImGui::Separator();
     }
+    ImGui::Separator();
 
     // ---- 导航 ----
     {

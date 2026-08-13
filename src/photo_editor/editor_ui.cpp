@@ -39,6 +39,7 @@ static ImTextureID toImTex(uint32_t h){return (ImTextureID)(intptr_t)h;}
 
 #ifdef _WIN32
 #include <windows.h>
+#include <commdlg.h>
 #endif
 #include <algorithm>
 #include <cmath>
@@ -2441,7 +2442,29 @@ static void renderRightPanel(){
     {
         float bw=28;
         ImGui::PushID("topOps");
-        if(iconBtn(EDI_AddLayer,_("添加图层"),bw)){ctx.addLayer(getToolLayerName());pushHistorySnapshot();s_autoMergeDirty=true;}
+        if(iconBtn(EDI_AddLayer,_("打开为图层..."),bw)){
+#ifdef _WIN32
+            std::thread([]() {
+                CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                wchar_t szFile[MAX_PATH] = L"";
+                OPENFILENAMEW ofn = {};
+                ofn.lStructSize = sizeof(ofn);
+                ofn.hwndOwner = nullptr;
+                ofn.lpstrFile = szFile;
+                ofn.nMaxFile = MAX_PATH;
+                ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora\0所有文件\0*.*\0";
+                ofn.nFilterIndex = 1;
+                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+                if (GetOpenFileNameW(&ofn)) {
+                    int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
+                    std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
+                    if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
+                    editorImportLayers(utf8Path);
+                }
+                CoUninitialize();
+            }).detach();
+#endif
+        }
         ImGui::SameLine(0,2);
         // 自动合并开启时禁用复制图层 (图标变灰, 不响应点击)
         ImU32 dupCol = s_autoMergeOn ? IM_COL32(80,80,80,150) : 0;
@@ -2501,8 +2524,17 @@ static void renderRightPanel(){
         bool rowActive=ImGui::IsItemActive();
         ImVec2 rowEnd=ImGui::GetItemRectMax();
 
+        // 提前计算可见性/锁定按钮区域，用于排除点击选中
+        float visBtnOffset2=(thumbSize-statusBtnSize)*0.5f;
+        ImVec2 _visTL={rowStart.x, rowStart.y+visBtnOffset2};
+        ImVec2 _visBR={rowStart.x+statusBtnSize, rowStart.y+visBtnOffset2+statusBtnSize};
+        ImVec2 _propTL={_visBR.x+2.f, _visTL.y};
+        ImVec2 _propBR={_propTL.x+statusBtnSize, _visBR.y};
+        bool _clickOnVisOrProp = rowClick && ImGui::GetIO().MousePos.x>=_visTL.x && ImGui::GetIO().MousePos.x<=_propBR.x
+                                 && ImGui::GetIO().MousePos.y>=_visTL.y && ImGui::GetIO().MousePos.y<=_visBR.y;
+
         // 点击选中 (原图图层i==0可选中, 棋盘格背景层不可选中)
-        if(rowClick){
+        if(rowClick && !_clickOnVisOrProp){
             bool ctrl=ImGui::GetIO().KeyCtrl;
             bool shift=ImGui::GetIO().KeyShift;
             if(ctrl){
@@ -2570,9 +2602,20 @@ static void renderRightPanel(){
         if(visHover)ImGui::SetTooltip("%s",layer->visible?_("可见"):_("隐藏"));
         // 可见性按钮点击 (检测在InvisibleButton的click中, 但位于可见性区域则切换可见性而非选中)
         if(rowClick&&visHover){
-            layer->visible=!layer->visible;ctx.markDirty();
+            // 多选时: 统一所有选中图层的可见性
+            auto sel = ctx.getSelectedIndices();
+            bool newVis = !layer->visible;
+            if (sel.size() > 1) {
+                for (int si : sel) {
+                    if (si >= 0 && si < (int)ctx.layers.size())
+                        ctx.layers[si]->visible = newVis;
+                }
+            } else {
+                layer->visible = newVis;
+            }
+            ctx.markDirty();
             // curve图层可见性切换: 重建overlay曲线列表 + 标记mask需要重建
-            if(layer->isCurveLayer){
+            {
                 // 重建overlay曲线: 仅包含可见curve图层的曲线
                 auto&editorCurves=g_overlay.currentCurves();
                 editorCurves.clear();
@@ -2611,7 +2654,17 @@ static void renderRightPanel(){
                 statusBtnSize*0.72f,propCol);
             if(propHover)ImGui::SetTooltip("%s",isLocked?_("锁定"):_("未锁定"));
             if(rowClick&&propHover){
-                layer->locked=!layer->locked;
+                // 多选时: 统一所有选中图层的锁定状态
+                bool newLocked = !layer->locked;
+                auto sel = ctx.getSelectedIndices();
+                if (sel.size() > 1) {
+                    for (int si : sel) {
+                        if (si >= 0 && si < (int)ctx.layers.size())
+                            ctx.layers[si]->locked = newLocked;
+                    }
+                } else {
+                    layer->locked = newLocked;
+                }
                 ctx.markDirty();
             }
         }
