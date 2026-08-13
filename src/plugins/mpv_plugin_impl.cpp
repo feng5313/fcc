@@ -1678,9 +1678,7 @@ bool vp_music_cover_save_embedded(const char* musicPath) {
                 }
             }
 
-            // Read .fcc.json overlay data for this key
-            // Use the host API to get the JSON (same mechanism as saveToMetadata)
-            // We read .fcc.json directly from disk
+            // Read overlay data for this key from .fcc_cache split file
             if (!overlayKey.empty()) {
                 // Extract dir and filename from overlayKey
                 std::string dir;
@@ -1688,54 +1686,33 @@ bool vp_music_cover_save_embedded(const char* musicPath) {
                 std::string fname = (slashPos != std::string::npos) ? overlayKey.substr(slashPos + 1) : overlayKey;
                 dir = (slashPos != std::string::npos) ? overlayKey.substr(0, slashPos) : "";
 
-                std::string jsonPath = dir.empty() ? ".fcc.json" : (dir + "/.fcc.json");
+                std::string cachePath = dir.empty()
+                    ? (".fcc_cache/" + fname + ".fcc.json")
+                    : (dir + "/.fcc_cache/" + fname + ".fcc.json");
 
+                // Read split file (entire file IS the image JSON object)
 #ifdef _WIN32
-                std::ifstream jf;
                 {
-                    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
+                    int wlen = MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, nullptr, 0);
                     if (wlen > 1) {
                         std::wstring wpath(wlen - 1, 0);
-                        MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-                        jf.open(wpath);
-                    }
-                }
-#else
-                std::ifstream jf(jsonPath);
-#endif
-                if (jf) {
-                    // Parse JSON using simple string matching (avoid nlohmann/json dependency in plugin)
-                    std::string content((std::istreambuf_iterator<char>(jf)),
-                                        std::istreambuf_iterator<char>());
-                    jf.close();
-                    // Find the image entry by filename
-                    // We need to extract the JSON object for this specific image
-                    // Simple approach: use nlohmann/json if available, otherwise manual parse
-                    // Since tag_writer.cpp already has nlohmann via curve.cpp pattern...
-                    // Actually the plugin DLL doesn't link nlohmann/json directly.
-                    // We'll do a simple manual extraction.
-                    // Look for "fname": { ... } in the images object
-                    std::string searchKey = "\"" + fname + "\":";
-                    size_t keyPos = content.find(searchKey);
-                    if (keyPos != std::string::npos) {
-                        // Find the opening brace after the key
-                        size_t bracePos = content.find('{', keyPos);
-                        if (bracePos != std::string::npos) {
-                            // Find matching closing brace
-                            int depth = 1;
-                            size_t i = bracePos + 1;
-                            while (i < content.size() && depth > 0) {
-                                if (content[i] == '{') depth++;
-                                else if (content[i] == '}') depth--;
-                                if (depth == 0) break;
-                                i++;
-                            }
-                            if (depth == 0 && i < content.size()) {
-                                coverMetaJson = content.substr(bracePos, i - bracePos + 1);
-                            }
+                        MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, wpath.data(), wlen);
+                        std::ifstream jf(wpath);
+                        if (jf) {
+                            coverMetaJson.assign((std::istreambuf_iterator<char>(jf)),
+                                                 std::istreambuf_iterator<char>());
                         }
                     }
                 }
+#else
+                {
+                    std::ifstream jf(cachePath);
+                    if (jf) {
+                        coverMetaJson.assign((std::istreambuf_iterator<char>(jf)),
+                                             std::istreambuf_iterator<char>());
+                    }
+                }
+#endif
             }
         }
 
@@ -1752,7 +1729,7 @@ bool vp_music_cover_save_embedded(const char* musicPath) {
                 finalCoverData.assign(coverRaw, coverRaw + coverSize);
             }
         } else {
-            pluginLog("[封面] 无.fcc.json数据，使用原始图片\n");
+            pluginLog("[封面] 无拆分文件数据，使用原始图片\n");
             finalCoverData.assign(coverRaw, coverRaw + coverSize);
         }
 

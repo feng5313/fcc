@@ -697,12 +697,73 @@ static std::string getFilename(const std::string &path) {
   return (pos != std::string::npos) ? path.substr(pos + 1) : path;
 }
 
-// 构造 fcc.json 路径（与图片同目录，不加点前缀避免Windows权限问题）
-static std::string getFccJsonPath(const std::string &imagePath) {
+// 构造新格式拆分路径: {dir}/.fcc_cache/{filename}.fcc.json
+static std::string getFccCacheJsonPath(const std::string &imagePath) {
   std::string dir = getDir(imagePath);
-  if (dir.empty())
-    return ".fcc.json";
-  return dir + "/" + ".fcc.json";
+  std::string fname = getFilename(imagePath);
+  std::string cacheDir = dir.empty() ? ".fcc_cache" : (dir + "/.fcc_cache");
+  return cacheDir + "/" + fname + ".fcc.json";
+}
+
+// 构造旧版 fcc.json 目录下的 .fcc_cache 路径（用于目录遍历）
+static std::string getFccCacheDir(const std::string &imagePath) {
+  std::string dir = getDir(imagePath);
+  return dir.empty() ? ".fcc_cache" : (dir + "/.fcc_cache");
+}
+
+// Windows UTF-8 路径辅助: 打开 ifstream
+static std::ifstream openUtf8Ifstream(const std::string &path) {
+#ifdef _WIN32
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+  if (wlen <= 1)
+    return std::ifstream();
+  std::wstring wpath(wlen - 1, 0);
+  MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+  return std::ifstream(wpath);
+#else
+  return std::ifstream(path);
+#endif
+}
+
+// Windows UTF-8 路径辅助: 打开 ofstream (先清除隐藏属性)
+static std::ofstream openUtf8Ofstream(const std::string &path) {
+#ifdef _WIN32
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+  if (wlen <= 1)
+    return std::ofstream();
+  std::wstring wpath(wlen - 1, 0);
+  MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+  SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_NORMAL);
+  return std::ofstream(wpath);
+#else
+  return std::ofstream(path);
+#endif
+}
+
+// fs::path → UTF-8 string
+static std::string pathToUtf8(const fs::path& p) {
+#ifdef _WIN32
+  std::wstring ws = p.wstring();
+  if (ws.empty()) return {};
+  int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+  if (len <= 0) return p.string();
+  std::string s(len - 1, 0);
+  WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
+  return s;
+#else
+  return p.string();
+#endif
+}
+
+// 设置文件隐藏属性 (Windows)
+static void setFileHidden(const std::string &path) {
+#ifdef _WIN32
+  SetFileAttributesW(fs::path(fs::u8path(path)).wstring().c_str(),
+                     FILE_ATTRIBUTE_HIDDEN);
+#else
+  std::error_code ec;
+  fs::permissions(fs::u8path(path), fs::perms::hidden, fs::perm_options::add, ec);
+#endif
 }
 
 // 获取当前 Unix 时间戳 (秒)
@@ -712,76 +773,34 @@ static int64_t getCurrentTimestamp() {
       .count();
 }
 
-// 从 .fcc.json 中读取指定图片的时间戳
+// 从拆分文件读取指定图片的时间戳
 // 无时间戳视为老数据 (ts=0)
 static int64_t getImageTimestampFromFccJson(const std::string &imagePath) {
-  std::string jsonPath = getFccJsonPath(imagePath);
-  std::string fname = getFilename(imagePath);
-#ifdef _WIN32
-  std::ifstream jf;
-  {
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-    if (wlen <= 1)
-      return 0;
-    std::wstring wpath(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-    jf.open(wpath);
-  }
-#else
-  std::ifstream jf(jsonPath);
-#endif
+  std::string cachePath = getFccCacheJsonPath(imagePath);
+  std::ifstream jf = openUtf8Ifstream(cachePath);
   if (!jf)
     return 0;
   json jroot;
-  try {
-    jf >> jroot;
-  } catch (...) {
-    return 0;
-  }
-  if (!jroot.is_object() || !jroot.contains("images") || !jroot["images"].is_object())
-    return 0;
-  auto it = jroot["images"].find(fname);
-  if (it == jroot["images"].end() || !it->is_object())
-    return 0;
-  if (it->contains("ts") && (*it)["ts"].is_number())
-    return (*it)["ts"].get<int64_t>();
-  return 0; // 无时间戳 → 老数据
+  try { jf >> jroot; } catch (...) { return 0; }
+  if (jroot.is_object() && jroot.contains("ts") && jroot["ts"].is_number())
+    return jroot["ts"].get<int64_t>();
+  return 0;
 }
 
-// .fcc.json 是否含该图的用户编辑线框/物理。
+// 拆分文件是否含该图的用户编辑线框/物理。
 // save() 只写 json、不改图片文件 → 若 json 有 curves/physics, 必须优先于
 // 可能过期的文件内嵌元数据 (否则水面 objectKind 等改动加载后丢失)。
 static bool fccJsonHasOverlayEdits(const std::string &imagePath) {
-  std::string jsonPath = getFccJsonPath(imagePath);
-  std::string fname = getFilename(imagePath);
-#ifdef _WIN32
-  std::ifstream jf;
-  {
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-    if (wlen <= 1)
-      return false;
-    std::wstring wpath(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-    jf.open(wpath);
-  }
-#else
-  std::ifstream jf(jsonPath);
-#endif
+  std::string cachePath = getFccCacheJsonPath(imagePath);
+  std::ifstream jf = openUtf8Ifstream(cachePath);
   if (!jf)
     return false;
   json jroot;
-  try {
-    jf >> jroot;
-  } catch (...) {
+  try { jf >> jroot; } catch (...) { return false; }
+  if (!jroot.is_object())
     return false;
-  }
-  if (!jroot.is_object() || !jroot.contains("images") || !jroot["images"].is_object())
-    return false;
-  auto it = jroot["images"].find(fname);
-  if (it == jroot["images"].end() || !it->is_object())
-    return false;
-  return it->contains("curves") || it->contains("physics") ||
-         it->contains("undo") || it->contains("redo");
+  return jroot.contains("curves") || jroot.contains("physics") ||
+         jroot.contains("undo") || jroot.contains("redo");
 }
 
 // 序列化曲线数组
@@ -859,448 +878,302 @@ historyToJsonObj(const std::vector<std::vector<BezierCurve>> &hist) {
   return arr;
 }
 
+// 辅助: 为单张图片构建 JSON 对象 (供 saveToJson 和 saveToMetadata 共用)
+// 返回的 json 包含 ts/rotation/curves/undo/redo/physics/airwave/music_cover_label/particles
+// includeUndoRedo=false 时排除 undo/redo (用于写入图片元数据)
+static json buildImageJsonObj(
+    const OverlayState *overlay, const std::string &imagePath,
+    int64_t ts, bool includeUndoRedo) {
+  const auto &imageCurves = overlay->imageCurves;
+  const auto &imagePhysics = overlay->imagePhysics;
+  const auto &musicCoverLabels = overlay->musicCoverLabels;
+  const auto &imageParticles = overlay->imageParticles;
+  const auto *rotations = overlay->rotations;
+  const auto &undoStack = overlay->undoStack;
+  const auto &redoStack = overlay->redoStack;
+
+  json imgObj = json::object();
+
+  imgObj["ts"] = ts;
+
+  // rotation
+  if (rotations) {
+    auto rit = rotations->find(imagePath);
+    if (rit != rotations->end())
+      imgObj["rotation"] = rit->second;
+  }
+
+  // curves
+  auto cit = imageCurves.find(imagePath);
+  if (cit != imageCurves.end() && !cit->second.empty())
+    imgObj["curves"] = curvesToJsonObj(cit->second);
+
+  // undo/redo (仅当前图片)
+  if (includeUndoRedo) {
+    if (!undoStack.empty())
+      imgObj["undo"] = historyToJsonObj(undoStack);
+    if (!redoStack.empty())
+      imgObj["redo"] = historyToJsonObj(redoStack);
+  }
+
+  // physics (本图物理参数)
+  auto pit = imagePhysics.find(imagePath);
+  if (pit != imagePhysics.end() && pit->second.active) {
+    const auto &ph = pit->second;
+    json p;
+    p["active"] = true;
+    p["sbScale"] = round6(ph.sbScale);
+    p["sbMass"] = round6(ph.sbMass);
+    p["sbDamping"] = round6(ph.sbDamping);
+    p["sbStiffness"] = round6(ph.sbStiffness);
+    p["sbSpringK"] = round6(ph.sbSpringK);
+    p["sbDomeHeight"] = round6(ph.sbDomeHeight);
+    p["sbInitialImpulse"] = round6(ph.sbInitialImpulse);
+    p["sbPokeStrength"] = round6(ph.sbPokeStrength);
+    p["sbDragInfluence"] = round6(ph.sbDragInfluence);
+    p["sbNestingMassMult"] = round6(ph.sbNestingMassMult);
+    p["sbMaxStretch"] = round6(ph.sbMaxStretch);
+    p["sbIterations"] = ph.sbIterations;
+    p["sbCollisionIterations"] = ph.sbCollisionIterations;
+    p["sbClothMeshDivisions"] = ph.sbClothMeshDivisions;
+    p["sbClothMass"] = round6(ph.sbClothMass);
+    p["sbClothDamping"] = round6(ph.sbClothDamping);
+    p["sbClothSpringK"] = round6(ph.sbClothSpringK);
+    p["sbClothStiffness"] = round6(ph.sbClothStiffness);
+    p["sbClothDragInfluence"] = round6(ph.sbClothDragInfluence);
+    p["sbClothInitialImpulse"] = round6(ph.sbClothInitialImpulse);
+    p["sbClothMaxStretch"] = round6(ph.sbClothMaxStretch);
+    p["windIntervalMin"] = round6(ph.windIntervalMin);
+    p["windIntervalMax"] = round6(ph.windIntervalMax);
+    p["windForceMin"] = round6(ph.windForceMin);
+    p["windForceMax"] = round6(ph.windForceMax);
+    p["windDuration"] = round6(ph.windDuration);
+    p["windDirection"] = round6(ph.windDirection);
+    p["windWavelength"] = round6(ph.windWavelength);
+    p["windFrequency"] = round6(ph.windFrequency);
+    p["airwaveActive"] = ph.airwaveActive;
+    p["airwaveVolume"] = round6(ph.airwaveVolume);
+    p["airwaveDuration"] = round6(ph.airwaveDuration);
+    p["airwaveWavelength"] = round6(ph.airwaveWavelength);
+    p["airwaveFrequency"] = round6(ph.airwaveFrequency);
+    p["airwaveBeatMult"] = round6(ph.airwaveBeatMult);
+    p["airwaveBassMult"] = round6(ph.airwaveBassMult);
+    p["airwaveIdleMult"] = round6(ph.airwaveIdleMult);
+    p["airwaveDirection"] = round6(ph.airwaveDirection);
+    p["airwaveAeroDirection"] = round6(ph.airwaveAeroDirection);
+    p["airwaveSoundField"] = ph.airwaveSoundField;
+    imgObj["physics"] = p;
+  }
+
+  // 声浪参数 (独立于physics, 即使physics.active=false也可有声浪设置)
+  if (pit != imagePhysics.end() && pit->second.airwaveActive) {
+    const auto &ph = pit->second;
+    json aw;
+    aw["airwaveVolume"] = round6(ph.airwaveVolume);
+    aw["airwaveDuration"] = round6(ph.airwaveDuration);
+    aw["airwaveWavelength"] = round6(ph.airwaveWavelength);
+    aw["airwaveFrequency"] = round6(ph.airwaveFrequency);
+    aw["airwaveBeatMult"] = round6(ph.airwaveBeatMult);
+    aw["airwaveBassMult"] = round6(ph.airwaveBassMult);
+    aw["airwaveIdleMult"] = round6(ph.airwaveIdleMult);
+    aw["airwaveDirection"] = round6(ph.airwaveDirection);
+    aw["airwaveAeroDirection"] = round6(ph.airwaveAeroDirection);
+    aw["airwaveSoundField"] = ph.airwaveSoundField;
+    imgObj["airwave"] = aw;
+  }
+
+  // music cover label
+  auto mit = musicCoverLabels.find(imagePath);
+  if (mit != musicCoverLabels.end() && !mit->second.empty())
+    imgObj["music_cover_label"] = mit->second;
+
+  // particle settings 列表
+  auto pit2 = imageParticles.find(imagePath);
+  if (pit2 != imageParticles.end() && !pit2->second.empty()) {
+    json pArr = json::array();
+    for (const auto &ps : pit2->second) {
+      json p;
+      p["active"] = ps.active;
+      p["preset"] = ps.preset;
+      p["count"] = ps.particleCount;
+      p["windStrength"] = round6(ps.windStrength);
+      p["windDirection"] = round6(ps.windDirection);
+      p["turbulence"] = round6(ps.turbulence);
+      p["scope"] = ps.scope;
+      p["selectedType"] = ps.selectedType;
+      p["paramTexIdx"] = ps.paramTexIdx;
+      p["paramMeshIdx"] = ps.paramMeshIdx;
+      p["paramGravity"] = 9.8f;
+      p["paramWindFactor"] = round6(ps.paramWindFactor);
+      p["paramSize"] = round6(ps.paramSize);
+      p["paramLife"] = round6(ps.paramLife);
+      p["paramEmitRate"] = round6(ps.paramEmitRate);
+      p["paramSpeed"] = round6(ps.paramSpeed);
+      p["paramHue"] = round6(ps.paramHue);
+      p["paramLightness"] = round6(ps.paramLightness);
+      p["paramSaturation"] = round6(ps.paramSaturation);
+      p["paramAlpha"] = ps.paramAlpha;
+      p["paramBounce"] = round6(ps.paramBounce);
+      p["paramMass"] = round6(ps.paramMass);
+      p["pixelCollision"] = ps.pixelCollision;
+      p["breezeScale"] = round6(ps.breezeScale);
+      p["airwaveScale"] = round6(ps.airwaveScale);
+      p["emitPositionMode"] = ps.emitPositionMode;
+      p["emitPosX"] = round6(ps.emitPosX);
+      p["emitPosY"] = round6(ps.emitPosY);
+      p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD); p["vfxE"] = round6(ps.vfxE); p["vfxF"] = round6(ps.vfxF);
+      p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
+      p["fwSfxVolume"] = round6(ps.fwSfxVolume);
+      p["fwMaxRandomKinds"] = ps.fwMaxRandomKinds;
+      p["viewAngle"] = round6(ps.viewAngle);
+      p["useCustomColor"] = ps.useCustomColor;
+      p["fresnelMode"] = ps.fresnelMode;
+      p["fresnelR"] = round6(ps.fresnelR); p["fresnelG"] = round6(ps.fresnelG); p["fresnelB"] = round6(ps.fresnelB);
+      p["fresnelStrength"] = round6(ps.fresnelStrength);
+      p["normalMapEnabled"] = ps.normalMapEnabled;
+      p["normalStrength"] = round6(ps.normalStrength);
+      p["lightDirRoll"] = round6(ps.lightDirRoll); p["lightDirPitch"] = round6(ps.lightDirPitch); p["lightDirStr"] = round6(ps.lightDirStr);
+      p["envAmbientCoef"] = round6(ps.envAmbientCoef);
+      pArr.push_back(p);
+    }
+    imgObj["particles"] = pArr;
+  }
+
+  return imgObj;
+}
+
+// 辅助: 从 .fcc_cache 拆分文件读取单张图片的 JSON 对象
+// 返回的 json 是图片级别的对象 (不含 images 包裹层)
+static json loadImageJsonObj(const std::string &imagePath) {
+  std::string cachePath = getFccCacheJsonPath(imagePath);
+  std::ifstream jf = openUtf8Ifstream(cachePath);
+  if (!jf)
+    return json::object();
+  try {
+    json j;
+    jf >> j;
+    if (j.is_object())
+      return j;
+  } catch (...) {}
+  return json::object();
+}
+
 void OverlayState::saveToJson(const std::string &imagePath) const {
   if (g_autoTest) return;  // auto-test: 跳过磁盘写入避免性能干扰
   if (imagePath.empty())
     return;
   FileWriteGuard writeGuard;
-  std::string jsonPath = getFccJsonPath(imagePath);
-  std::string dir = getDir(imagePath);
 
-  // 收集同目录下所有有数据的文件名
-  std::set<std::string> allFiles;
-  if (rotations) {
-    for (const auto &[p, _] : *rotations)
-      if (getDir(p) == dir)
-        allFiles.insert(getFilename(p));
-  }
-  for (const auto &[p, _] : imageCurves)
-    if (getDir(p) == dir)
-      allFiles.insert(getFilename(p));
-  for (const auto &[p, _] : imagePhysics)
-    if (getDir(p) == dir)
-      allFiles.insert(getFilename(p));
-  for (const auto &[p, _] : musicCoverLabels)
-    if (getDir(p) == dir)
-      allFiles.insert(getFilename(p));
-  for (const auto &[p, _] : imageParticles)
-    if (getDir(p) == dir)
-      allFiles.insert(getFilename(p));
+  std::string cachePath = getFccCacheJsonPath(imagePath);
+  std::string cacheDir = getFccCacheDir(imagePath);
 
-  // 读取现有 .fcc.json 中各图片的时间戳 (用于保留非当前图片的旧时间戳)
-  std::map<std::string, int64_t> existingTimestamps;
-  {
-#ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-    if (wlen > 1) {
-      std::wstring wpath(wlen - 1, 0);
-      MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-      std::ifstream oldJf(wpath);
-      if (oldJf) {
-        json oldRoot;
-        try { oldJf >> oldRoot; } catch(...) {}
-        if (oldRoot.is_object() && oldRoot.contains("images") && oldRoot["images"].is_object()) {
-          for (auto it = oldRoot["images"].begin(); it != oldRoot["images"].end(); ++it) {
-            if (it->is_object() && it->contains("ts") && (*it)["ts"].is_number())
-              existingTimestamps[it.key()] = (*it)["ts"].get<int64_t>();
-          }
-        }
-      }
-    }
-#else
-    std::ifstream oldJf(jsonPath);
-    if (oldJf) {
-      json oldRoot;
-      try { oldJf >> oldRoot; } catch(...) {}
-      if (oldRoot.is_object() && oldRoot.contains("images") && oldRoot["images"].is_object()) {
-        for (auto it = oldRoot["images"].begin(); it != oldRoot["images"].end(); ++it) {
-          if (it->is_object() && it->contains("ts") && (*it)["ts"].is_number())
-            existingTimestamps[it.key()] = (*it)["ts"].get<int64_t>();
-        }
-      }
-    }
-#endif
-  }
+  // 确保 .fcc_cache 目录存在
+  std::error_code ec;
+  fs::create_directories(fs::u8path(cacheDir), ec);
 
-  // 当前图片获得新时间戳, 其他图片保留旧时间戳
+  // 构建当前图片的 JSON 对象 (只写当前图片)
   int64_t nowTs = getCurrentTimestamp();
-  std::string currentFname = getFilename(imagePath);
+  json imgObj = buildImageJsonObj(this, imagePath, nowTs, true);
 
-  json root;
-  root["images"] = json::object();
-
-  for (const auto &fname : allFiles) {
-    std::string fullImgPath = dir + "/" + fname;
-
-    json imgObj = json::object();
-    bool hasData = false;
-
-    // 时间戳: 当前图片=now, 其他图片=保留旧值 (无旧值则=0即老数据)
-    if (fname == currentFname) {
-      imgObj["ts"] = nowTs;
-    } else {
-      auto tsIt = existingTimestamps.find(fname);
-      imgObj["ts"] = (tsIt != existingTimestamps.end()) ? tsIt->second : (int64_t)0;
-    }
-
-    // rotation
-    if (rotations) {
-      auto rit = rotations->find(fullImgPath);
-      if (rit != rotations->end()) {
-        imgObj["rotation"] = rit->second;
-        hasData = true;
-      }
-    }
-
-    // curves
-    auto cit = imageCurves.find(fullImgPath);
-    if (cit != imageCurves.end() && !cit->second.empty()) {
-      imgObj["curves"] = curvesToJsonObj(cit->second);
-      hasData = true;
-    }
-
-    // undo/redo (仅当前图片)
-    if (fullImgPath == imagePath) {
-      if (!undoStack.empty()) {
-        imgObj["undo"] = historyToJsonObj(undoStack);
-        hasData = true;
-      }
-      if (!redoStack.empty()) {
-        imgObj["redo"] = historyToJsonObj(redoStack);
-        hasData = true;
-      }
-    }
-
-    // physics (本图物理参数)
-    auto pit = imagePhysics.find(fullImgPath);
-    if (pit != imagePhysics.end() && pit->second.active) {
-      const auto &ph = pit->second;
-      json p;
-      p["active"] = true;
-      p["sbScale"] = round6(ph.sbScale);
-      p["sbMass"] = round6(ph.sbMass);
-      p["sbDamping"] = round6(ph.sbDamping);
-      p["sbStiffness"] = round6(ph.sbStiffness);
-      p["sbSpringK"] = round6(ph.sbSpringK);
-      p["sbDomeHeight"] = round6(ph.sbDomeHeight);
-      p["sbInitialImpulse"] = round6(ph.sbInitialImpulse);
-      p["sbPokeStrength"] = round6(ph.sbPokeStrength);
-      p["sbDragInfluence"] = round6(ph.sbDragInfluence);
-      p["sbNestingMassMult"] = round6(ph.sbNestingMassMult);
-      p["sbMaxStretch"] = round6(ph.sbMaxStretch);
-      p["sbIterations"] = ph.sbIterations;
-      p["sbCollisionIterations"] = ph.sbCollisionIterations;
-      p["sbClothMeshDivisions"] = ph.sbClothMeshDivisions;
-      p["sbClothMass"] = round6(ph.sbClothMass);
-      p["sbClothDamping"] = round6(ph.sbClothDamping);
-      p["sbClothSpringK"] = round6(ph.sbClothSpringK);
-      p["sbClothStiffness"] = round6(ph.sbClothStiffness);
-      p["sbClothDragInfluence"] = round6(ph.sbClothDragInfluence);
-      p["sbClothInitialImpulse"] = round6(ph.sbClothInitialImpulse);
-      p["sbClothMaxStretch"] = round6(ph.sbClothMaxStretch);
-      p["windIntervalMin"] = round6(ph.windIntervalMin);
-      p["windIntervalMax"] = round6(ph.windIntervalMax);
-      p["windForceMin"] = round6(ph.windForceMin);
-      p["windForceMax"] = round6(ph.windForceMax);
-      p["windDuration"] = round6(ph.windDuration);
-      p["windDirection"] = round6(ph.windDirection);
-      p["windWavelength"] = round6(ph.windWavelength);
-      p["windFrequency"] = round6(ph.windFrequency);
-      // 声浪参数 (嵌入physics对象内)
-      p["airwaveActive"] = ph.airwaveActive;
-      p["airwaveVolume"] = round6(ph.airwaveVolume);
-      p["airwaveDuration"] = round6(ph.airwaveDuration);
-      p["airwaveWavelength"] = round6(ph.airwaveWavelength);
-      p["airwaveFrequency"] = round6(ph.airwaveFrequency);
-      p["airwaveBeatMult"] = round6(ph.airwaveBeatMult);
-      p["airwaveBassMult"] = round6(ph.airwaveBassMult);
-      p["airwaveIdleMult"] = round6(ph.airwaveIdleMult);
-      p["airwaveDirection"] = round6(ph.airwaveDirection);
-      p["airwaveAeroDirection"] = round6(ph.airwaveAeroDirection);
-      p["airwaveSoundField"] = ph.airwaveSoundField;
-      imgObj["physics"] = p;
-      hasData = true;
-    }
-
-    // 声浪参数 (独立于physics, 即使physics.active=false也可有声浪设置)
-    // 注意: 只有当airwaveActive=true时才持久化
-    if (pit != imagePhysics.end() && pit->second.airwaveActive) {
-      const auto &ph = pit->second;
-      json aw;
-      aw["airwaveVolume"] = round6(ph.airwaveVolume);
-      aw["airwaveDuration"] = round6(ph.airwaveDuration);
-      aw["airwaveWavelength"] = round6(ph.airwaveWavelength);
-      aw["airwaveFrequency"] = round6(ph.airwaveFrequency);
-      aw["airwaveBeatMult"] = round6(ph.airwaveBeatMult);
-      aw["airwaveBassMult"] = round6(ph.airwaveBassMult);
-      aw["airwaveIdleMult"] = round6(ph.airwaveIdleMult);
-      aw["airwaveDirection"] = round6(ph.airwaveDirection);
-      aw["airwaveAeroDirection"] = round6(ph.airwaveAeroDirection);
-      aw["airwaveSoundField"] = ph.airwaveSoundField;
-      imgObj["airwave"] = aw;
-      hasData = true;
-    }
-
-    // music cover label (记住用户最后查看的封面)
-    auto mit = musicCoverLabels.find(fullImgPath);
-    if (mit != musicCoverLabels.end() && !mit->second.empty()) {
-      imgObj["music_cover_label"] = mit->second;
-      hasData = true;
-    }
-
-    // particle settings 列表 (支持多个粒子配置)
-    auto pit2 = imageParticles.find(fullImgPath);
-    if (pit2 != imageParticles.end() && !pit2->second.empty()) {
-      json pArr = json::array();
-      for (const auto &ps : pit2->second) {
-        json p;
-        p["active"] = ps.active;
-        p["preset"] = ps.preset;
-        p["count"] = ps.particleCount;
-        p["windStrength"] = round6(ps.windStrength);
-        p["windDirection"] = round6(ps.windDirection);
-        p["turbulence"] = round6(ps.turbulence);
-        p["scope"] = ps.scope;
-        p["selectedType"] = ps.selectedType;
-        p["paramTexIdx"] = ps.paramTexIdx;
-        p["paramMeshIdx"] = ps.paramMeshIdx;
-        p["paramGravity"] = 9.8f;
-        p["paramWindFactor"] = round6(ps.paramWindFactor);
-        p["paramSize"] = round6(ps.paramSize);
-        p["paramLife"] = round6(ps.paramLife);
-        p["paramEmitRate"] = round6(ps.paramEmitRate);
-        p["paramSpeed"] = round6(ps.paramSpeed);
-        p["paramHue"] = round6(ps.paramHue);
-        p["paramLightness"] = round6(ps.paramLightness);
-        p["paramSaturation"] = round6(ps.paramSaturation);
-        p["paramAlpha"] = ps.paramAlpha;
-        p["paramBounce"] = round6(ps.paramBounce);
-        p["paramMass"] = round6(ps.paramMass);
-        p["pixelCollision"] = ps.pixelCollision;
-        p["breezeScale"] = round6(ps.breezeScale);
-        p["airwaveScale"] = round6(ps.airwaveScale);
-        p["emitPositionMode"] = ps.emitPositionMode;
-        p["emitPosX"] = round6(ps.emitPosX);
-        p["emitPosY"] = round6(ps.emitPosY);
-        p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD); p["vfxE"] = round6(ps.vfxE); p["vfxF"] = round6(ps.vfxF);
-        p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
-        p["fwSfxVolume"] = round6(ps.fwSfxVolume);
-        p["fwMaxRandomKinds"] = ps.fwMaxRandomKinds;
-        p["viewAngle"] = round6(ps.viewAngle);
-        p["useCustomColor"] = ps.useCustomColor;
-        p["fresnelMode"] = ps.fresnelMode;
-        p["fresnelR"] = round6(ps.fresnelR); p["fresnelG"] = round6(ps.fresnelG); p["fresnelB"] = round6(ps.fresnelB);
-        p["fresnelStrength"] = round6(ps.fresnelStrength);
-        p["normalMapEnabled"] = ps.normalMapEnabled;
-        p["normalStrength"] = round6(ps.normalStrength);
-        p["lightDirRoll"] = round6(ps.lightDirRoll); p["lightDirPitch"] = round6(ps.lightDirPitch); p["lightDirStr"] = round6(ps.lightDirStr);
-        p["envAmbientCoef"] = round6(ps.envAmbientCoef);
-        pArr.push_back(p);
-      }
-      imgObj["particles"] = pArr;
-      hasData = true;
-    }
-
-    if (hasData)
-      root["images"][fname] = imgObj;
-  }
-
-  // 写文件 (使用 Windows wide string 处理中文路径)
-#ifdef _WIN32
-  {
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-    std::wstring wpath(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-    // 先清除隐藏属性，否则 ofstream 无法打开已有的 Hidden 文件
-    SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_NORMAL);
-    std::ofstream f(wpath);
-    if (!f) {
-      dbgPrint("[Overlay] saveToJson: FAILED to open %s (wide len=%d)\n", jsonPath.c_str(), wlen);
-      return;
-    }
-    f << root.dump(2);
-  }
-#else
-  std::ofstream f(jsonPath);
+  // 写文件
+  std::ofstream f = openUtf8Ofstream(cachePath);
   if (!f) {
-    dbgPrint("[Overlay] saveToJson: FAILED to open %s\n", jsonPath.c_str());
+    dbgPrint("[Overlay] saveToJson: FAILED to open %s\n", cachePath.c_str());
     return;
   }
-  f << root.dump(2);
-#endif
-  // 设置隐藏属性，避免在文件管理器中干扰用户
-#ifdef _WIN32
-  SetFileAttributesW(fs::path(fs::u8path(jsonPath)).wstring().c_str(),
-                     FILE_ATTRIBUTE_HIDDEN);
-#else
-  std::error_code ec;
-  fs::permissions(fs::u8path(jsonPath), fs::perms::hidden, fs::perm_options::add, ec);
-#endif
-  dbgPrint("[Overlay] saveToJson: wrote %s\n", jsonPath.c_str());
+  f << imgObj.dump(2);
+  f.close();
+
+  // 设置隐藏属性
+  setFileHidden(cachePath);
+  dbgPrint("[Overlay] saveToJson: wrote %s\n", cachePath.c_str());
 }
 
-void OverlayState::loadFromJson(const std::string &imagePath) {
-  if (imagePath.empty())
+// 辅助: 解析单个图片的 JSON 对象并填充到 OverlayState 成员中
+void OverlayState::parseImageJsonEntry(const std::string &dir,
+                                       const std::string &imagePath,
+                                       const std::string &fname,
+                                       const json &imgObj) {
+  if (!imgObj.is_object())
     return;
-  std::string jsonPath = getFccJsonPath(imagePath);
-  std::string dir = getDir(imagePath);
 
-  // 向后兼容：如果 .fcc.json 不存在，尝试读取旧版 .icc.json
-  auto tryOpenFile = [](const std::string &path) -> std::ifstream {
-#ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    std::wstring wpath(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    return std::ifstream(wpath);
-#else
-    return std::ifstream(path);
-#endif
-  };
+  std::string fullImgPath = dir + "/" + fname;
 
-  std::ifstream f = tryOpenFile(jsonPath);
-  bool isLegacy = false;
-  if (!f) {
-    // 尝试旧版 .icc.json
-    std::string legacyPath;
-    if (dir.empty())
-      legacyPath = ".icc.json";
-    else
-      legacyPath = dir + "/.icc.json";
-    f = tryOpenFile(legacyPath);
-    if (!f)
-      return;
-    isLegacy = true;
-    dbgPrint("[Overlay] 从旧版 %s 迁移数据\n", legacyPath.c_str());
+  // rotation
+  if (imgObj.contains("rotation") && rotations) {
+    (*rotations)[fullImgPath] = imgObj["rotation"].get<int>();
   }
 
-  json root;
-  try {
-    f >> root;
-  } catch (...) {
-    return;
+  // curves
+  if (imgObj.contains("curves")) {
+    auto curves = curvesFromJsonObj(imgObj["curves"]);
+    if (!curves.empty())
+      imageCurves[fullImgPath] = std::move(curves);
   }
-  if (!root.is_object() || !root.contains("images"))
-    return;
 
-  const auto &images = root["images"];
-  if (!images.is_object())
-    return;
-
-  for (auto it = images.begin(); it != images.end(); ++it) {
-    const std::string &fname = it.key();
-    const json &imgObj = it.value();
-    if (!imgObj.is_object())
-      continue;
-
-    std::string fullImgPath = dir + "/" + fname;
-
-    // rotation
-    if (imgObj.contains("rotation") && rotations) {
-      (*rotations)[fullImgPath] = imgObj["rotation"].get<int>();
-    }
-
-    // curves
-    if (imgObj.contains("curves")) {
-      auto curves = curvesFromJsonObj(imgObj["curves"]);
-      if (!curves.empty())
-        imageCurves[fullImgPath] = std::move(curves);
-    }
-
-    // undo/redo (仅当前图片)
-    if (fullImgPath == imagePath) {
-      if (imgObj.contains("undo")) {
-        const auto &undoArr = imgObj["undo"];
-        if (undoArr.is_array()) {
-          for (const auto &snap : undoArr)
-            undoStack.push_back(curvesFromJsonObj(snap));
-        }
-      }
-      if (imgObj.contains("redo")) {
-        const auto &redoArr = imgObj["redo"];
-        if (redoArr.is_array()) {
-          for (const auto &snap : redoArr)
-            redoStack.push_back(curvesFromJsonObj(snap));
-        }
+  // undo/redo (仅当前图片)
+  if (fullImgPath == imagePath) {
+    if (imgObj.contains("undo")) {
+      const auto &undoArr = imgObj["undo"];
+      if (undoArr.is_array()) {
+        for (const auto &snap : undoArr)
+          undoStack.push_back(curvesFromJsonObj(snap));
       }
     }
-
-    // physics (本图物理参数)
-    if (imgObj.contains("physics")) {
-      const auto &p = imgObj["physics"];
-      if (p.is_object()) {
-        PhysicsParams pp;
-        pp.active = p.value("active", false);
-        if (pp.active) {
-          ensurePhysicsDefaults();
-          pp = s_physicsDefaults; // 从默认值开始
-          pp.active = true;
-          auto getF = [&](const char *key, float def) -> float {
-            return p.contains(key) ? p[key].get<float>() : def;
-          };
-          auto getI = [&](const char *key, int def) -> int {
-            return p.contains(key) ? p[key].get<int>() : def;
-          };
-          pp.sbScale = getF("sbScale", pp.sbScale);
-          pp.sbMass = getF("sbMass", pp.sbMass);
-          pp.sbDamping = getF("sbDamping", pp.sbDamping);
-          pp.sbStiffness = getF("sbStiffness", pp.sbStiffness);
-          pp.sbSpringK = getF("sbSpringK", pp.sbSpringK);
-          pp.sbDomeHeight = getF("sbDomeHeight", pp.sbDomeHeight);
-          pp.sbInitialImpulse = getF("sbInitialImpulse", pp.sbInitialImpulse);
-          pp.sbPokeStrength = getF("sbPokeStrength", pp.sbPokeStrength);
-          pp.sbDragInfluence = getF("sbDragInfluence", pp.sbDragInfluence);
-          pp.sbNestingMassMult = getF("sbNestingMassMult", pp.sbNestingMassMult);
-          pp.sbMaxStretch = getF("sbMaxStretch", pp.sbMaxStretch);
-          pp.sbIterations = getI("sbIterations", pp.sbIterations);
-          pp.sbCollisionIterations = getI("sbCollisionIterations", pp.sbCollisionIterations);
-          pp.sbClothMeshDivisions = getI("sbClothMeshDivisions", pp.sbClothMeshDivisions);
-          pp.sbClothMass = getF("sbClothMass", pp.sbClothMass);
-          pp.sbClothDamping = getF("sbClothDamping", pp.sbClothDamping);
-          pp.sbClothSpringK = getF("sbClothSpringK", pp.sbClothSpringK);
-          pp.sbClothStiffness = getF("sbClothStiffness", pp.sbClothStiffness);
-          pp.sbClothDragInfluence = getF("sbClothDragInfluence", pp.sbClothDragInfluence);
-          pp.sbClothInitialImpulse = getF("sbClothInitialImpulse", pp.sbClothInitialImpulse);
-          pp.sbClothMaxStretch = getF("sbClothMaxStretch", pp.sbClothMaxStretch);
-          pp.windIntervalMin = getF("windIntervalMin", pp.windIntervalMin);
-          pp.windIntervalMax = getF("windIntervalMax", pp.windIntervalMax);
-          pp.windForceMin = getF("windForceMin", pp.windForceMin);
-          pp.windForceMax = getF("windForceMax", pp.windForceMax);
-          pp.windDuration = getF("windDuration", pp.windDuration);
-          pp.windDirection = getF("windDirection", pp.windDirection);
-          pp.windWavelength = getF("windWavelength", pp.windWavelength);
-          pp.windFrequency = getF("windFrequency", pp.windFrequency);
-          // 声浪 (physics对象内嵌的声浪参数, 向后兼容)
-          pp.airwaveVolume = getF("airwaveVolume", pp.airwaveVolume);
-          pp.airwaveDuration = getF("airwaveDuration", pp.airwaveDuration);
-          pp.airwaveWavelength = getF("airwaveWavelength", pp.airwaveWavelength);
-          pp.airwaveFrequency = getF("airwaveFrequency", pp.airwaveFrequency);
-          pp.airwaveBeatMult = getF("airwaveBeatMult", pp.airwaveBeatMult);
-          pp.airwaveBassMult = getF("airwaveBassMult", pp.airwaveBassMult);
-          pp.airwaveIdleMult = getF("airwaveIdleMult", pp.airwaveIdleMult);
-          pp.airwaveDirection = getF("airwaveDirection", pp.airwaveDirection);
-          pp.airwaveAeroDirection = getF("airwaveAeroDirection", pp.airwaveAeroDirection);
-          pp.airwaveSoundField = p.contains("airwaveSoundField") ? p["airwaveSoundField"].get<bool>() : pp.airwaveSoundField;
-          imagePhysics[fullImgPath] = pp;
-        }
+    if (imgObj.contains("redo")) {
+      const auto &redoArr = imgObj["redo"];
+      if (redoArr.is_array()) {
+        for (const auto &snap : redoArr)
+          redoStack.push_back(curvesFromJsonObj(snap));
       }
     }
+  }
 
-    // 声浪参数 (独立airwave节, 即使physics.active=false也可有声浪设置)
-    if (imgObj.contains("airwave")) {
-      const auto &aw = imgObj["airwave"];
-      if (aw.is_object()) {
-        // 获取或创建PhysicsParams条目 (用于存储声浪参数)
-        auto &pp = imagePhysics[fullImgPath];
-        if (!pp.active) {
-          // 如果没有physics条目, 从默认值初始化
-          ensurePhysicsDefaults();
-          pp = s_physicsDefaults;
-          pp.active = false; // 物理参数不激活, 只有声浪
-        }
-        pp.airwaveActive = true; // 标记有声浪per-image设置
+  // physics (本图物理参数)
+  if (imgObj.contains("physics")) {
+    const auto &p = imgObj["physics"];
+    if (p.is_object()) {
+      PhysicsParams pp;
+      pp.active = p.value("active", false);
+      if (pp.active) {
+        ensurePhysicsDefaults();
+        pp = s_physicsDefaults;
+        pp.active = true;
         auto getF = [&](const char *key, float def) -> float {
-          return aw.contains(key) ? aw[key].get<float>() : def;
+          return p.contains(key) ? p[key].get<float>() : def;
         };
+        auto getI = [&](const char *key, int def) -> int {
+          return p.contains(key) ? p[key].get<int>() : def;
+        };
+        pp.sbScale = getF("sbScale", pp.sbScale);
+        pp.sbMass = getF("sbMass", pp.sbMass);
+        pp.sbDamping = getF("sbDamping", pp.sbDamping);
+        pp.sbStiffness = getF("sbStiffness", pp.sbStiffness);
+        pp.sbSpringK = getF("sbSpringK", pp.sbSpringK);
+        pp.sbDomeHeight = getF("sbDomeHeight", pp.sbDomeHeight);
+        pp.sbInitialImpulse = getF("sbInitialImpulse", pp.sbInitialImpulse);
+        pp.sbPokeStrength = getF("sbPokeStrength", pp.sbPokeStrength);
+        pp.sbDragInfluence = getF("sbDragInfluence", pp.sbDragInfluence);
+        pp.sbNestingMassMult = getF("sbNestingMassMult", pp.sbNestingMassMult);
+        pp.sbMaxStretch = getF("sbMaxStretch", pp.sbMaxStretch);
+        pp.sbIterations = getI("sbIterations", pp.sbIterations);
+        pp.sbCollisionIterations = getI("sbCollisionIterations", pp.sbCollisionIterations);
+        pp.sbClothMeshDivisions = getI("sbClothMeshDivisions", pp.sbClothMeshDivisions);
+        pp.sbClothMass = getF("sbClothMass", pp.sbClothMass);
+        pp.sbClothDamping = getF("sbClothDamping", pp.sbClothDamping);
+        pp.sbClothSpringK = getF("sbClothSpringK", pp.sbClothSpringK);
+        pp.sbClothStiffness = getF("sbClothStiffness", pp.sbClothStiffness);
+        pp.sbClothDragInfluence = getF("sbClothDragInfluence", pp.sbClothDragInfluence);
+        pp.sbClothInitialImpulse = getF("sbClothInitialImpulse", pp.sbClothInitialImpulse);
+        pp.sbClothMaxStretch = getF("sbClothMaxStretch", pp.sbClothMaxStretch);
+        pp.windIntervalMin = getF("windIntervalMin", pp.windIntervalMin);
+        pp.windIntervalMax = getF("windIntervalMax", pp.windIntervalMax);
+        pp.windForceMin = getF("windForceMin", pp.windForceMin);
+        pp.windForceMax = getF("windForceMax", pp.windForceMax);
+        pp.windDuration = getF("windDuration", pp.windDuration);
+        pp.windDirection = getF("windDirection", pp.windDirection);
+        pp.windWavelength = getF("windWavelength", pp.windWavelength);
+        pp.windFrequency = getF("windFrequency", pp.windFrequency);
         pp.airwaveVolume = getF("airwaveVolume", pp.airwaveVolume);
         pp.airwaveDuration = getF("airwaveDuration", pp.airwaveDuration);
         pp.airwaveWavelength = getF("airwaveWavelength", pp.airwaveWavelength);
@@ -1310,68 +1183,98 @@ void OverlayState::loadFromJson(const std::string &imagePath) {
         pp.airwaveIdleMult = getF("airwaveIdleMult", pp.airwaveIdleMult);
         pp.airwaveDirection = getF("airwaveDirection", pp.airwaveDirection);
         pp.airwaveAeroDirection = getF("airwaveAeroDirection", pp.airwaveAeroDirection);
-        pp.airwaveSoundField = aw.value("airwaveSoundField", pp.airwaveSoundField);
+        pp.airwaveSoundField = p.contains("airwaveSoundField") ? p["airwaveSoundField"].get<bool>() : pp.airwaveSoundField;
+        imagePhysics[fullImgPath] = pp;
       }
-    }
-
-    // music cover label
-    if (imgObj.contains("music_cover_label")) {
-      musicCoverLabels[fullImgPath] = imgObj["music_cover_label"].get<std::string>();
-    }
-
-    // particle settings 列表 (支持多个粒子配置; 向后兼容旧的单 "particle" 对象)
-    {
-      std::vector<particles::ParticleSettings> vec;
-      if (imgObj.contains("particles") && imgObj["particles"].is_array()) {
-        for (const auto &pj : imgObj["particles"])
-          if (pj.is_object()) vec.push_back(parseParticleSettingsFromJson(pj));
-      } else if (imgObj.contains("particle") && imgObj["particle"].is_object()) {
-        // 向后兼容: 旧的单 particle 对象 → 包装为 vector[0]
-        vec.push_back(parseParticleSettingsFromJson(imgObj["particle"]));
-      }
-      if (!vec.empty())
-        imageParticles[fullImgPath] = std::move(vec);
     }
   }
 
-  // 如果从旧版 .icc.json 加载，将数据保存到新 .fcc.json（自动迁移）
-  if (isLegacy) {
-    saveToJson(imagePath);
-    dbgPrint("[Overlay] 已将旧版 .icc.json 数据迁移到 .fcc.json\n");
+  // 声浪参数 (独立airwave节, 即使physics.active=false也可有声浪设置)
+  if (imgObj.contains("airwave")) {
+    const auto &aw = imgObj["airwave"];
+    if (aw.is_object()) {
+      auto &pp = imagePhysics[fullImgPath];
+      if (!pp.active) {
+        ensurePhysicsDefaults();
+        pp = s_physicsDefaults;
+        pp.active = false;
+      }
+      pp.airwaveActive = true;
+      auto getF = [&](const char *key, float def) -> float {
+        return aw.contains(key) ? aw[key].get<float>() : def;
+      };
+      pp.airwaveVolume = getF("airwaveVolume", pp.airwaveVolume);
+      pp.airwaveDuration = getF("airwaveDuration", pp.airwaveDuration);
+      pp.airwaveWavelength = getF("airwaveWavelength", pp.airwaveWavelength);
+      pp.airwaveFrequency = getF("airwaveFrequency", pp.airwaveFrequency);
+      pp.airwaveBeatMult = getF("airwaveBeatMult", pp.airwaveBeatMult);
+      pp.airwaveBassMult = getF("airwaveBassMult", pp.airwaveBassMult);
+      pp.airwaveIdleMult = getF("airwaveIdleMult", pp.airwaveIdleMult);
+      pp.airwaveDirection = getF("airwaveDirection", pp.airwaveDirection);
+      pp.airwaveAeroDirection = getF("airwaveAeroDirection", pp.airwaveAeroDirection);
+      pp.airwaveSoundField = aw.value("airwaveSoundField", pp.airwaveSoundField);
+    }
+  }
+
+  // music cover label
+  if (imgObj.contains("music_cover_label")) {
+    musicCoverLabels[fullImgPath] = imgObj["music_cover_label"].get<std::string>();
+  }
+
+  // particle settings 列表 (支持多个粒子配置; 向后兼容旧的单 "particle" 对象)
+  {
+    std::vector<particles::ParticleSettings> vec;
+    if (imgObj.contains("particles") && imgObj["particles"].is_array()) {
+      for (const auto &pj : imgObj["particles"])
+        if (pj.is_object()) vec.push_back(parseParticleSettingsFromJson(pj));
+    } else if (imgObj.contains("particle") && imgObj["particle"].is_object()) {
+      vec.push_back(parseParticleSettingsFromJson(imgObj["particle"]));
+    }
+    if (!vec.empty())
+      imageParticles[fullImgPath] = std::move(vec);
   }
 }
 
-// 仅从 .fcc.json 加载当前图片的 undo/redo
+void OverlayState::loadFromJson(const std::string &imagePath) {
+  if (imagePath.empty())
+    return;
+  std::string dir = getDir(imagePath);
+  std::string cacheDir = getFccCacheDir(imagePath);
+
+  // 读取新格式拆分文件 (.fcc_cache/*.fcc.json)
+  std::error_code ec;
+  fs::path cachePath = fs::u8path(cacheDir);
+  if (!fs::exists(cachePath, ec) || !fs::is_directory(cachePath, ec))
+    return;
+
+  static const std::string SUFFIX = ".fcc.json";
+  for (auto &entry : fs::directory_iterator(cachePath, ec)) {
+    if (ec) break;
+    if (!entry.is_regular_file()) continue;
+    std::string fname = pathToUtf8(entry.path().filename());
+    if (fname.size() <= SUFFIX.size()) continue;
+    if (fname.compare(fname.size() - SUFFIX.size(), SUFFIX.size(), SUFFIX) != 0)
+      continue;
+    std::string origFname = fname.substr(0, fname.size() - SUFFIX.size());
+
+    std::ifstream jf = openUtf8Ifstream(pathToUtf8(entry.path()));
+    if (!jf) continue;
+    json imgObj;
+    try { jf >> imgObj; } catch (...) { continue; }
+    if (!imgObj.is_object()) continue;
+
+    parseImageJsonEntry(dir, imagePath, origFname, imgObj);
+  }
+}
+
+// 仅从 .fcc_cache 拆分文件加载当前图片的 undo/redo
 void OverlayState::loadUndoRedoFromJson(const std::string &imagePath) {
   if (imagePath.empty())
     return;
-  std::string jsonPath = getFccJsonPath(imagePath);
   std::string fname = getFilename(imagePath);
-  std::string dir = getDir(imagePath);
 
-#ifdef _WIN32
-  int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-  std::wstring wpath(wlen - 1, 0);
-  MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-  std::ifstream f(wpath);
-#else
-  std::ifstream f(jsonPath);
-#endif
-  if (!f)
-    return;
-
-  json root;
-  try {
-    f >> root;
-  } catch (...) {
-    return;
-  }
-  if (!root.is_object() || !root.contains("images"))
-    return;
-  const auto &images = root["images"];
-  if (!images.is_object() || !images.contains(fname))
-    return;
-  const auto &imgObj = images[fname];
+  // 使用统一辅助函数读取单张图片的 JSON 对象
+  json imgObj = loadImageJsonObj(imagePath);
   if (!imgObj.is_object())
     return;
 
@@ -1709,38 +1612,17 @@ bool OverlayState::saveToMetadata(const std::string &imagePath) const {
   if (!image_meta::supportsMetadata(imagePath))
     return false;
 
-  // 先保存到.fcc.json确保数据最新
+  // 先保存到 .fcc_cache 拆分文件确保数据最新
   saveToJson(imagePath);
 
-  // 读取.fcc.json, 提取当前图片数据(排除undo/redo), 写入元数据
-  std::string jsonPath = getFccJsonPath(imagePath);
-  json root;
-  try {
-    std::ifstream ifs(fs::u8path(jsonPath));
-    if (!ifs) {
-      dbgPrint("[元数据] saveToMetadata: 无法读取 %s\n", jsonPath.c_str());
-      return false;
-    }
-    ifs >> root;
-  } catch (...) {
-    dbgPrint("[元数据] saveToMetadata: JSON解析失败 %s\n", jsonPath.c_str());
-    return false;
-  }
-
-  if (!root.contains("images")) {
-    dbgPrint("[元数据] saveToMetadata: .fcc.json中无images字段\n");
-    return false;
-  }
-
-  // 查找当前图片的文件名
-  std::string fname = getFilename(imagePath);
-  if (!root["images"].contains(fname)) {
-    dbgPrint("[元数据] saveToMetadata: .fcc.json中无 %s 条目\n", fname.c_str());
+  // 读取当前图片数据 (排除undo/redo), 写入元数据
+  json imgObj = loadImageJsonObj(imagePath);
+  if (imgObj.empty()) {
+    dbgPrint("[元数据] saveToMetadata: 无 %s 的配置数据\n", imagePath.c_str());
     return false;
   }
 
   // 提取当前图片的数据, 排除undo/redo
-  json imgObj = root["images"][fname];
   imgObj.erase("undo");
   imgObj.erase("redo");
 
@@ -1785,41 +1667,19 @@ void OverlayState::load(const std::string &imagePath) {
     }
   }
 
-  // 1a. 内嵌封面: .fcc.json优先(用户编辑), 内嵌元数据回退(出厂默认)
+  // 1a. 内嵌封面: 拆分文件优先(用户编辑), 内嵌元数据回退(出厂默认)
   if (isEmbedded) {
-    // 先检查 .fcc.json 是否有当前图片的数据（用户编辑过的数据存这里）
+    // 先检查拆分文件是否有当前图片的数据（用户编辑过的数据存这里）
     bool hasJsonData = false;
     int64_t jsonTs = 0;
     {
-      std::string jsonPath = getFccJsonPath(imagePath);
-      std::string fname = getFilename(imagePath);
-#ifdef _WIN32
-      std::ifstream jf;
-      {
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-        std::wstring wpath(wlen - 1, 0);
-        MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-        jf.open(wpath);
-      }
-#else
-      std::ifstream jf(jsonPath);
-#endif
-      if (jf) {
-        json jroot;
-        try { jf >> jroot; } catch(...) {}
-        if (jroot.is_object() && jroot.contains("images") && jroot["images"].is_object()) {
-          // fname 形如 "Cover 1" 或 "#fcc.jpg"
-          // 只有当 .fcc.json 中实际包含线框相关数据时才认为"有用户编辑"
-          // music_cover_label 只是辅助信息，不应阻止从内嵌元数据读取出厂默认线框
-          auto it = jroot["images"].find(fname);
-          if (it != jroot["images"].end() && it->is_object()) {
-            hasJsonData = it->contains("curves") || it->contains("rotation") ||
-                          it->contains("physics") || it->contains("undo") ||
-                          it->contains("redo");
-            if (hasJsonData && (*it).contains("ts") && (*it)["ts"].is_number())
-              jsonTs = (*it)["ts"].get<int64_t>();
-          }
-        }
+      json imgObj = loadImageJsonObj(imagePath);
+      if (imgObj.is_object() && !imgObj.empty()) {
+        hasJsonData = imgObj.contains("curves") || imgObj.contains("rotation") ||
+                      imgObj.contains("physics") || imgObj.contains("undo") ||
+                      imgObj.contains("redo");
+        if (hasJsonData && imgObj.contains("ts") && imgObj["ts"].is_number())
+          jsonTs = imgObj["ts"].get<int64_t>();
       }
     }
 
@@ -1894,7 +1754,7 @@ void OverlayState::load(const std::string &imagePath) {
           if (!curves.empty()) {
             imageCurves[imagePath] = std::move(curves);
           }
-          // undo/redo 不从内嵌元数据加载, 而是从 .fcc.json 加载
+          // undo/redo 不从内嵌元数据加载, 而是从拆分文件加载
           loadUndoRedoFromJson(imagePath);
           if (loadedPhysics.active || loadedPhysics.airwaveActive)
             imagePhysics[imagePath] = loadedPhysics;
@@ -1907,14 +1767,14 @@ void OverlayState::load(const std::string &imagePath) {
         }
       }
     }
-    // 内嵌元数据也无数据 → 最后回退到 .fcc.json
+    // 内嵌元数据也无数据 → 最后回退到拆分文件
     loadFromJson(imagePath);
     return;
   }
 
   // 1b. 普通文件: 尝试从图片元数据读取 (curves/rotation/physics/particles)
-  //     undo/redo 不从元数据读取, 而是从 .fcc.json 读取
-  //     save() 只写 .fcc.json → 若 json 已有该图 curves/physics, 优先于
+  //     undo/redo 不从元数据读取, 而是从拆分文件读取
+  //     save() 只写拆分文件 → 若 json 已有该图 curves/physics, 优先于
   //     可能过期的文件内嵌元数据 (与内嵌封面路径一致)。
   //     时间戳比较: 新版本通过 ts 判断哪个数据源更新 (无 ts 视为老数据 ts=0)。
   bool jsonHasEdits = fccJsonHasOverlayEdits(imagePath);
@@ -1935,9 +1795,9 @@ void OverlayState::load(const std::string &imagePath) {
       metaTs = metaPeekRoot["ts"].get<int64_t>();
   }
 
-  // 时间戳比较: .fcc.json 更新或相等 → 使用 .fcc.json (保持向后兼容)
+  // 时间戳比较: 拆分文件更新或相等 → 使用拆分文件 (保持向后兼容)
   if (jsonHasEdits && jsonTs >= metaTs) {
-    dbgPrint("[元数据] '%s': 使用.fcc.json(优先于图片元数据, jsonTs=%lld metaTs=%lld)\n",
+    dbgPrint("[元数据] '%s': 使用拆分文件(优先于图片元数据, jsonTs=%lld metaTs=%lld)\n",
              getFilename(imagePath).c_str(), (long long)jsonTs, (long long)metaTs);
     loadFromJson(imagePath);
     return;
@@ -1992,37 +1852,21 @@ void OverlayState::load(const std::string &imagePath) {
             else if (loadedParticle.preset >= 0)
               imageParticles[imagePath] = {loadedParticle};
             loadUndoRedoFromJson(imagePath);
-            // .fcc.json中的particles设置优先(用户最新编辑) — 同时兼容新旧格式
+            // 拆分文件中的particles设置优先(用户最新编辑)
             {
-              std::string jsonPath = getFccJsonPath(imagePath);
-              std::string fname = getFilename(imagePath);
-#ifdef _WIN32
-              int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-              std::wstring wpath(wlen - 1, 0);
-              MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-              std::ifstream jf(wpath);
-#else
-              std::ifstream jf(jsonPath);
-#endif
-              if (jf) {
-                json jroot;
-                try { jf >> jroot; } catch(...) {}
-                if (jroot.is_object() && jroot.contains("images")) {
-                  auto it = jroot["images"].find(fname);
-                  if (it != jroot["images"].end() && it->is_object()) {
-                    // 新格式: "particles"数组 (支持多slot)
-                    if ((*it).contains("particles") && (*it)["particles"].is_array()) {
-                      std::vector<particles::ParticleSettings> vec;
-                      for (const auto &pj : (*it)["particles"])
-                        if (pj.is_object()) vec.push_back(parseParticleSettingsFromJson(pj));
-                      if (!vec.empty())
-                        imageParticles[imagePath] = std::move(vec);
-                    }
-                    // 旧格式: "particle"单对象 (向后兼容)
-                    else if ((*it).contains("particle") && (*it)["particle"].is_object()) {
-                      imageParticles[imagePath] = {parseParticleSettingsFromJson((*it)["particle"])};
-                    }
-                  }
+              json imgObj = loadImageJsonObj(imagePath);
+              if (imgObj.is_object() && !imgObj.empty()) {
+                // 新格式: "particles"数组 (支持多slot)
+                if (imgObj.contains("particles") && imgObj["particles"].is_array()) {
+                  std::vector<particles::ParticleSettings> vec;
+                  for (const auto &pj : imgObj["particles"])
+                    if (pj.is_object()) vec.push_back(parseParticleSettingsFromJson(pj));
+                  if (!vec.empty())
+                    imageParticles[imagePath] = std::move(vec);
+                }
+                // 旧格式: "particle"单对象 (向后兼容)
+                else if (imgObj.contains("particle") && imgObj["particle"].is_object()) {
+                  imageParticles[imagePath] = {parseParticleSettingsFromJson(imgObj["particle"])};
                 }
               }
             }
@@ -2032,26 +1876,26 @@ void OverlayState::load(const std::string &imagePath) {
             loadFromJson(imagePath);
           }
 
-          // 迁移: 如果元数据中有旧版 undo/redo, 转移到 .fcc.json
-          // (不修改图片文件，只将 undo/redo 持久化到 .fcc.json)
+          // 迁移: 如果元数据中有旧版 undo/redo, 转移到拆分文件
+          // (不修改图片文件，只将 undo/redo 持久化到拆分文件)
           if (!undoHist.empty() || !redoHist.empty()) {
-            dbgPrint("[元数据] 检测到旧版 undo/redo, 正在迁移到 .fcc.json\n");
-            // 如果 .fcc.json 没有数据, 使用元数据中的旧版 undo/redo
+            dbgPrint("[元数据] 检测到旧版 undo/redo, 正在迁移到拆分文件\n");
+            // 如果拆分文件没有数据, 使用元数据中的旧版 undo/redo
             if (undoStack.empty() && !undoHist.empty())
               undoStack = std::move(undoHist);
             if (redoStack.empty() && !redoHist.empty())
               redoStack = std::move(redoHist);
-            // 持久化 undo/redo 到 .fcc.json (不修改图片文件)
+            // 持久化 undo/redo 到拆分文件 (不修改图片文件)
             saveToJson(imagePath);
           }
 
           return;
         }
-        // 元数据无数据，继续尝试 .fcc.json
+        // 元数据无数据，继续尝试拆分文件
       }
     }
 
-  // 2. 回退到 .fcc.json
+  // 2. 回退到拆分文件
   loadFromJson(imagePath);
 }
 

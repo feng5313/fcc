@@ -2484,10 +2484,58 @@ static std::string getFilename(const std::string& path) {
     size_t pos = path.find_last_of("\\/");
     return (pos != std::string::npos) ? path.substr(pos + 1) : path;
 }
-static std::string getFccJsonPath(const std::string& imagePath) {
+// 新格式拆分路径: {dir}/.fcc_cache/{filename}.fcc.json
+static std::string getFccCacheJsonPath(const std::string& imagePath) {
     std::string dir = getDir(imagePath);
-    if (dir.empty()) return ".fcc.json";
-    return dir + "/" + ".fcc.json";
+    std::string fname = getFilename(imagePath);
+    std::string cacheDir = dir.empty() ? ".fcc_cache" : (dir + "/.fcc_cache");
+    return cacheDir + "/" + fname + ".fcc.json";
+}
+
+static std::string getFccCacheDir(const std::string& imagePath) {
+    std::string dir = getDir(imagePath);
+    return dir.empty() ? ".fcc_cache" : (dir + "/.fcc_cache");
+}
+
+// Windows UTF-8 路径辅助: 打开 ifstream
+static std::ifstream openUtf8Ifstream_ed(const std::string& path) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return std::ifstream();
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    return std::ifstream(wpath);
+#else
+    return std::ifstream(path);
+#endif
+}
+
+// Windows UTF-8 路径辅助: 打开 ofstream (先清除隐藏属性)
+static std::ofstream openUtf8Ofstream_ed(const std::string& path) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return std::ofstream();
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_NORMAL);
+    return std::ofstream(wpath);
+#else
+    return std::ofstream(path);
+#endif
+}
+
+// 设置文件隐藏属性 (Windows)
+static void setFileHidden_ed(const std::string& path) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen > 1) {
+        std::wstring wpath(wlen - 1, 0);
+        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+        SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_HIDDEN);
+    }
+#else
+    // no-op on non-Windows
+#endif
 }
 
 // 序列化adjustData到JSON对象
@@ -2562,145 +2610,97 @@ void editorSaveAdjustData() {
     auto& ctx = g_ctx;
     if (ctx.sourceImagePath.empty()) return;
 
-    std::string jsonPath = getFccJsonPath(ctx.sourceImagePath);
-    std::string fname = getFilename(ctx.sourceImagePath);
-    std::string dir = getDir(ctx.sourceImagePath);
+    std::string cachePath = getFccCacheJsonPath(ctx.sourceImagePath);
+    std::string cacheDir = getFccCacheDir(ctx.sourceImagePath);
 
-    // 读取现有json (保留其他图片的数据)
-    json root;
+    // 确保 .fcc_cache 目录存在
+    std::error_code ec;
+    fs::create_directories(fs::u8path(cacheDir), ec);
+
+    // 读取现有拆分文件 (可能含其他字段如 curves/physics)
+    json imgObj;
     {
-#ifdef _WIN32
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-        if (wlen > 1) {
-            std::wstring wpath(wlen - 1, 0);
-            MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-            SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_NORMAL);
-            std::ifstream jf(wpath);
-            if (jf) {
-                try { jf >> root; } catch (...) { root = json::object(); }
-            }
-        }
-#else
-        std::ifstream jf(jsonPath);
+        std::ifstream jf = openUtf8Ifstream_ed(cachePath);
         if (jf) {
-            try { jf >> root; } catch (...) { root = json::object(); }
+            try { jf >> imgObj; } catch (...) { imgObj = json::object(); }
         }
-#endif
     }
-    if (!root.is_object()) root = json::object();
-    if (!root.contains("images")) root["images"] = json::object();
+    if (!imgObj.is_object()) imgObj = json::object();
 
     if (ctx.adjustData.isDefault()) {
-        // 参数为默认值: 删除json中的adjust数据 (恢复按钮后清除之前保存的值)
-        if (root["images"].contains(fname) && root["images"][fname].contains("adjust")) {
-            root["images"][fname].erase("adjust");
-        }
+        // 参数为默认值: 删除adjust字段
+        if (imgObj.contains("adjust"))
+            imgObj.erase("adjust");
     } else {
-        root["images"][fname]["adjust"] = adjustDataToJson(ctx.adjustData);
+        imgObj["adjust"] = adjustDataToJson(ctx.adjustData);
     }
 
-#ifdef _WIN32
-    {
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-        if (wlen > 1) {
-            std::wstring wpath(wlen - 1, 0);
-            MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-            SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_NORMAL);
-            std::ofstream f(wpath);
-            if (f) f << root.dump(2);
-            SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_HIDDEN);
-        }
+    // 如果 imgObj 为空对象（所有字段都被删除），删除整个文件
+    if (imgObj.empty()) {
+        std::error_code rmEc;
+        fs::remove(fs::u8path(cachePath), rmEc);
+        dbgPrint("[editor] saveAdjustData: removed empty %s\n", cachePath.c_str());
+        return;
     }
-#else
-    std::ofstream f(jsonPath);
-    if (f) f << root.dump(2);
-#endif
-    dbgPrint("[editor] saveAdjustData: %s\n", jsonPath.c_str());
+
+    // 写文件
+    std::ofstream f = openUtf8Ofstream_ed(cachePath);
+    if (!f) {
+        dbgPrint("[editor] saveAdjustData: FAILED to open %s\n", cachePath.c_str());
+        return;
+    }
+    f << imgObj.dump(2);
+    f.close();
+    setFileHidden_ed(cachePath);
+    dbgPrint("[editor] saveAdjustData: %s\n", cachePath.c_str());
+}
+
+// 辅助: 从拆分文件读取单张图片的 adjust 字段
+static json loadImageAdjustJson(const std::string& imagePath) {
+    std::string cachePath = getFccCacheJsonPath(imagePath);
+    std::ifstream jf = openUtf8Ifstream_ed(cachePath);
+    if (!jf)
+        return json::object();
+    try {
+        json j;
+        jf >> j;
+        if (j.is_object() && j.contains("adjust"))
+            return j["adjust"];
+    } catch (...) {}
+    return json::object();
 }
 
 void editorLoadAdjustData() {
     auto& ctx = g_ctx;
     if (ctx.sourceImagePath.empty()) return;
 
-    std::string jsonPath = getFccJsonPath(ctx.sourceImagePath);
-    std::string fname = getFilename(ctx.sourceImagePath);
-
-#ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-    if (wlen <= 1) return;
-    std::wstring wpath(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-    std::ifstream jf(wpath);
-#else
-    std::ifstream jf(jsonPath);
-#endif
-    if (!jf) return;
-    json root;
-    try { jf >> root; } catch (...) { return; }
-    if (!root.is_object() || !root.contains("images")) return;
-    auto& images = root["images"];
-    if (!images.is_object() || !images.contains(fname)) return;
-    auto& imgObj = images[fname];
-    if (imgObj.contains("adjust")) {
-        ctx.adjustData = adjustDataFromJson(imgObj["adjust"]);
-        dbgPrint("[editor] loadAdjustData: loaded from %s\n", jsonPath.c_str());
+    json adjust = loadImageAdjustJson(ctx.sourceImagePath);
+    if (!adjust.empty()) {
+        ctx.adjustData = adjustDataFromJson(adjust);
+        dbgPrint("[editor] loadAdjustData: loaded for %s\n", ctx.sourceImagePath.c_str());
     }
 }
 
-// 看图模式: 从.fcc.json加载指定图片的调色参数 (GPU调色用)
+// 看图模式: 从拆分文件加载指定图片的调色参数 (GPU调色用)
 void editorLoadAdjustDataForPath(const std::string& imagePath, EditorAdjustData& out) {
     out = EditorAdjustData{}; // 默认值
     if (imagePath.empty()) return;
-    std::string jsonPath = getFccJsonPath(imagePath);
-    std::string fname = getFilename(imagePath);
-#ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-    if (wlen <= 1) return;
-    std::wstring wpath(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-    std::ifstream jf(wpath);
-#else
-    std::ifstream jf(jsonPath);
-#endif
-    if (!jf) return;
-    json root;
-    try { jf >> root; } catch (...) { return; }
-    if (!root.is_object() || !root.contains("images")) return;
-    auto& images = root["images"];
-    if (!images.is_object() || !images.contains(fname)) return;
-    auto& imgObj = images[fname];
-    if (imgObj.contains("adjust")) {
-        out = adjustDataFromJson(imgObj["adjust"]);
+
+    json adjust = loadImageAdjustJson(imagePath);
+    if (!adjust.empty()) {
+        out = adjustDataFromJson(adjust);
     }
 }
 
 // 看图模式: 应用调整数据到像素 (已废弃, 保留供兼容)
-// 从.fcc.json读取adjustData, 应用到给定的RGBA像素缓冲区
+// 从拆分文件读取adjustData, 应用到给定的RGBA像素缓冲区
 void editorApplyAdjustToPixels(const std::string& imagePath, std::vector<uint8_t>& pixels, int w, int h) {
     if (imagePath.empty() || w <= 0 || h <= 0) return;
 
-    std::string jsonPath = getFccJsonPath(imagePath);
-    std::string fname = getFilename(imagePath);
+    json adjust = loadImageAdjustJson(imagePath);
+    if (adjust.empty()) return;
 
-#ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-    if (wlen <= 1) return;
-    std::wstring wpath(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wpath.data(), wlen);
-    std::ifstream jf(wpath);
-#else
-    std::ifstream jf(jsonPath);
-#endif
-    if (!jf) return;
-    json root;
-    try { jf >> root; } catch (...) { return; }
-    if (!root.is_object() || !root.contains("images")) return;
-    auto& images = root["images"];
-    if (!images.is_object() || !images.contains(fname)) return;
-    auto& imgObj = images[fname];
-    if (!imgObj.contains("adjust")) return;
-
-    EditorAdjustData a = adjustDataFromJson(imgObj["adjust"]);
+    EditorAdjustData a = adjustDataFromJson(adjust);
     if (a.isDefault()) return;
 
     // 创建临时Layer, 应用所有调整

@@ -3,6 +3,7 @@
 #include "imgui.h"
 #include "object_kind.h"
 #include "particle/particle_ui.h"
+#include <nlohmann/json.hpp>
 #include <cmath>
 #include <string>
 #include <unordered_map>
@@ -297,11 +298,14 @@ struct OverlayState {
   // 将当前图片的 curves/physics/rotation 写入图片文件元数据
   // 返回 true=成功, false=格式不支持或写入失败
   bool saveToMetadata(const std::string &imagePath) const;
-  // 内部方法: .fcc.json 持久化
+  // 内部方法: .fcc_cache/<filename>.fcc.json 持久化
   void saveToJson(const std::string &imagePath) const;
   void loadFromJson(const std::string &imagePath);
-  // 仅从 .fcc.json 加载 undo/redo (用于元数据加载curves后补充undo/redo)
+  // 仅从拆分文件 加载 undo/redo (用于元数据加载curves后补充undo/redo)
   void loadUndoRedoFromJson(const std::string &imagePath);
+  // 解析单个图片的 JSON 对象 (供 loadFromJson 共用)
+  void parseImageJsonEntry(const std::string &dir, const std::string &imagePath,
+                           const std::string &fname, const nlohmann::json &imgObj);
 
   void resetInteraction() {
     isDrawing = false;

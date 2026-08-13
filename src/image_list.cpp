@@ -82,11 +82,13 @@ fs::path utf8ToPath(const std::string& utf8) {
 fs::path utf8ToPath(const std::string& utf8) { return fs::path(utf8); }
 #endif
 
-// Internal files created by fcc that should never appear in the image list.
-// Matches: .fcc_cover_* (video cover thumbnails), .fcc.json, .icc.json, fcc.jpg
+// Internal files/dirs created by fcc that should never appear in the image list.
+// Matches: .fcc_cover_* (video cover thumbnails), .fcc.json, .icc.json, fcc.jpg, .fcc_cache/
 static bool isInternalFccFile(const fs::path& p) {
     std::string name = pathToUtf8(p.filename());
     if (name.empty()) return false;
+    // .fcc_cache directory (split config files + cover thumbnails)
+    if (name == ".fcc_cache") return true;
     if (name.size() >= 5 && name[0] == '.' &&
         (name.rfind(".fcc_", 0) == 0 || name == ".fcc.json" || name == ".icc.json"))
         return true;
