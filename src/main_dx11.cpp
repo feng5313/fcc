@@ -3126,17 +3126,12 @@ int main(int argc, char **argv) {
               boundVMax = 1.0f;
             }
 
-            // 边缘安全: 对水面bounds做内缩, 避免声场定位在边缘时落点在mask外
-            // 内缩量 = bounds宽/高的5%, 保证即使sx=±1也落在bounds内部而非精确边缘
-            const float insetU = (boundUMax - boundUMin) * 0.05f;
-            const float insetV = (boundVMax - boundVMin) * 0.05f;
-            const float safeUMin = boundUMin + insetU;
-            const float safeUMax = boundUMax - insetU;
-            const float safeVMin = boundVMin + insetV;
-            const float safeVMax = boundVMax - insetV;
+            // 不使用内缩: 声场定位(含最边缘sx/sy=±1)必须映射到真实bounds
+            // 保持完整的水波显示与冲击触发范围 (bounds即mask包围盒, 边缘像素在mask内)
 
-            // mask内clamp: 若落点不在mask内, 沿bounds中心方向二分搜索最近有效点
+            // mask内clamp(兜底): 仅当落点不在mask内时, 沿bounds中心方向二分搜索最近有效点
             // 确保落点一定在水面可见区域, 否则render shader会用mask裁剪掉水波
+            // 正常落点(映射到bounds内)时直接返回原位置, 不缩小触发范围
             const float boundsCx = (boundUMin + boundUMax) * 0.5f;
             const float boundsCy = (boundVMin + boundVMax) * 0.5f;
             auto clampDropToMask = [&](float& u, float& v) -> bool {
@@ -3167,8 +3162,8 @@ int main(int argc, char **argv) {
               // force(=ratio归一化能量)范围0~1
               if (hasRippleEmitter) {
                 // sy(-1~+1): -1=低频→水面底部(boundVMax), +1=高频→水面顶部(boundVMin)
-                // 使用安全边界(内缩后)避免极端定位落在mask边缘外
-                float v = safeVMin + (1.0f - sy) * 0.5f * (safeVMax - safeVMin);
+                // 直接映射到真实bounds: 高频定位到水面顶部边缘, 低频定位到底部边缘
+                float v = boundVMin + (1.0f - sy) * 0.5f * (boundVMax - boundVMin);
 
                 // 半径: 能量越大, 水滴越大
                 float rad = rp.dropRadiusPx * (0.5f + 0.5f * sforce);
@@ -3186,9 +3181,9 @@ int main(int argc, char **argv) {
                 float bassSpread = std::max(0.0f, -sy); // 0~1, 越低越大
                 if (bassSpread > 0.5f && str > 1e-6f &&
                     v >= 0.0f && v <= 1.0f) {
-                  // 基础位置: 使用立体声识别结果 sx (安全边界内缩)
-                  float uBase = safeUMin + (sx + 1.0f) * 0.5f * (safeUMax - safeUMin);
-                  float uHalfRange = (safeUMax - safeUMin) * 0.5f;
+                  // 基础位置: 使用立体声识别结果 sx (映射到真实bounds, 保留边缘定位)
+                  float uBase = boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
+                  float uHalfRange = (boundUMax - boundUMin) * 0.5f;
                   // 频率越低偏移越大: 120Hz→0.5倍半宽, 30Hz→0.85倍半宽
                   // bassSpread范围 0.5~1.0, 映射到偏移 0.3~0.85
                   float t = (bassSpread - 0.5f) / 0.5f; // 0~1
@@ -3209,8 +3204,8 @@ int main(int argc, char **argv) {
                   }
                 } else {
                   // 中高频段: 使用原始立体声定位
-                  // sx(-1~1) 映射到水面安全边界 [safeUMin, safeUMax]
-                  float u = safeUMin + (sx + 1.0f) * 0.5f * (safeUMax - safeUMin);
+                  // sx(-1~1) 映射到水面真实边界 [boundUMin, boundUMax]
+                  float u = boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
                   float tu = u, tv = v;
                   if (clampDropToMask(tu, tv)) {
                     if (str > 1e-6f) {
