@@ -850,10 +850,16 @@ void warmUpForFirstFrame() {
         radiusPx = 5.0f; // 无 emitter 时保守小半径 → 预热到真实升档 res, 避免出图后重建
     if (radiusPx < 0.5f) radiusPx = 0.5f;
 
+    // 分辨率选择: 双准则取最大值
+    // 1) 涟漪采样质量: need = L*7/radiusPx (原始jquery.ripples启发式)
+    // 2) 像素密度: 每 texel ≤2px → 否则法线粗糙、折射呈块状
     float need = L * 7.0f / radiusPx;
+    float needPx = L / 2.0f;  // 像素密度准则: L/2
+    float needMax = (std::max)(need, needPx);
     int res = 256;
-    if (need >= 1500.0f) res = 1024;
-    else if (need >= 700.0f) res = 512;
+    if (needMax >= 1500.0f) res = 2048;       // 4K全屏: L≥3000→needPx≥1500
+    else if (needMax >= 800.0f) res = 1024;    // 2K/1440p: L≥1600
+    else if (needMax >= 400.0f) res = 512;
     ensureHeight((std::max)(64, res));
 
     // 全屏场景拷贝目标也要预先建好 (captureScene 首调同样会卡)
@@ -897,9 +903,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     float radiusPx = p.dropRadiusPx >= 0.0f ? p.dropRadiusPx : 20.0f;
     int res = p.resolution > 0 ? p.resolution : 256;
     if (res <= 256) {
+        // 双准则取最大值 (与 warmUpForFirstFrame 一致)
         float need = L * 7.0f / (std::max)(radiusPx, 0.5f);
-        if (need >= 1500.0f) res = 1024;
-        else if (need >= 700.0f) res = 512;
+        float needPx = L / 2.0f;
+        float needMax = (std::max)(need, needPx);
+        if (needMax >= 1500.0f) res = 2048;
+        else if (needMax >= 800.0f) res = 1024;
+        else if (needMax >= 400.0f) res = 512;
         else res = 256;
     }
     if (!ensureHeight((std::max)(64, res))) return;
