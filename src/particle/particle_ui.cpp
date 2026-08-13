@@ -338,10 +338,12 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
   }
 }
 
-void ParticleUI::applyTypeDefaults(int typeIdx) {
+void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
   if (typeIdx == (int)ParticleType::Splash)
     typeIdx = (int)ParticleType::Ripple;
 
+  // force=true时跳过所有早返回, 强制走全量重置 (用于"恢复默认"按钮)
+  if (!force) {
   // 如果已存在该类型的slot配置, 切换到该slot并从其设置恢复面板参数
   // (不重置不重建, 面板显示=slot中保存的实际值)
   extern OverlayState g_overlay;
@@ -355,8 +357,6 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
         if (st == (int)ParticleType::Splash)
           st = (int)ParticleType::Ripple;
         if (st == typeIdx && vec[si].active) {
-          // 找到该类型的活跃slot: 切换到它
-          dbgPrint("[applyTypeDefaults] found existing slot %d type=%d active, switching (no reset)\n", si, typeIdx);
           if (currentSlot_ >= 0 && currentSlot_ < (int)vec.size())
             vec[currentSlot_] = getSettings();
           syncCurrentSlotEmitters();
@@ -378,11 +378,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx) {
 
   // 当前类型按钮被点击且已有活跃emitter: 不重置
   if (selectedType_ == typeIdx && !emitterIds_.empty() && active_) {
-    dbgPrint("[applyTypeDefaults] same type %d already active, skip\n", typeIdx);
     return;
   }
-  dbgPrint("[applyTypeDefaults] full reset for type %d (selectedType_=%d emitterIds=%d active=%d)\n",
-           typeIdx, selectedType_, (int)emitterIds_.size(), active_);
+  } // end if (!force)
   selectedType_ = typeIdx;
   if (g_particleTextures) {
     switch ((ParticleType)typeIdx) {
@@ -1428,7 +1426,7 @@ void ParticleUI::renderUI() {
     // 保留当前粒子类型 + 程序化模型, 只恢复其它参数到该类型默认
     const int keepType = selectedType_;
     const int keepTex = paramTexIdx_;
-    applyTypeDefaults(keepType);
+    applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
     paramTexIdx_ = keepTex; // 禁止改回「随机」
     // 关闭自定义颜色开关, 恢复模型默认颜色
     useCustomColor_ = false;
@@ -1683,7 +1681,7 @@ void ParticleUI::renderUI() {
       if (paramTexIdx_ != prevTexIdx) {
         const int keepType = selectedType_;
         const int keepTex = paramTexIdx_;
-        applyTypeDefaults(keepType);
+        applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
         paramTexIdx_ = keepTex;
         useCustomColor_ = false;
         // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/菲涅耳)
@@ -1709,8 +1707,6 @@ void ParticleUI::renderUI() {
         pendingKillAll_ = true;
         rebuildCurrentSlotEmitter();
         currentPreset_ = -1;
-        dbgPrint("[texswitch] type=%d tex=%d fresnelMode=%d fresnelR=%.3f G=%.3f B=%.3f S=%.3f normalMap=%d normalStr=%.3f\n",
-                 keepType, keepTex, fresnelMode_, fresnelR_, fresnelG_, fresnelB_, fresnelStrength_, normalMapEnabled_, normalStrength_);
       }
     }
     // 重力=9.8统一常量, 不可调 — 物理行为由质量决定
@@ -2282,7 +2278,7 @@ void ParticleUI::renderUI() {
   ImGui::Separator();
   ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), _(u8"碰撞"));
   ImGui::BeginDisabled(isRipple);
-  ImGui::Checkbox(TI(u8"像素碰撞(反弹图像边界)", "##pcoll").c_str(),
+  ImGui::Checkbox(TI(u8"像素碰撞", "##pcoll").c_str(),
                   &pixelCollision_);
   ImGui::EndDisabled();
 
@@ -3205,19 +3201,6 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
   setMembersFromSettings(list[0]);
   setupEnvironment();
 
-  // 诊断日志: 打印每个slot的预设和关键参数 (前5次调用)
-  static int s_applyListCount = 0;
-  s_applyListCount++;
-  if (s_applyListCount <= 5) {
-    for (size_t si = 0; si < list.size() && si < 3; si++) {
-      dbgPrint("[applySettingsList] slot %zu: preset=%d active=%d type=%d "
-               "size=%.1f emitRate=%.1f hue=%.1f grav=%.1f count=%d\n",
-               si, list[si].preset, list[si].active, list[si].selectedType,
-               list[si].paramSize, list[si].paramEmitRate, list[si].paramHue,
-               list[si].paramGravity, list[si].particleCount);
-    }
-  }
-
   // 为每个active slot创建emitter
   slotEmitterGroups_.resize(list.size());
   for (int si = 0; si < (int)list.size(); si++) {
@@ -3251,44 +3234,6 @@ void ParticleUI::applySettingsList(const std::vector<ParticleSettings> &list) {
   else
     emitterIds_.clear();
 }
-
-namespace {
-
-ParticleSettings makeDefaultRippleSettings() {
-  ParticleSettings s;
-  s.active = true;
-  s.preset = -1;
-  s.selectedType = (int)ParticleType::Ripple;
-  TypeParams tp = getDefaultParams(ParticleType::Ripple);
-  s.paramGravity = 9.8f;
-  s.paramWindFactor = tp.windFactor;
-  s.paramSize = tp.sizeBase;
-  s.paramLife = tp.lifeBase;
-  s.paramSpeed = tp.speedBase;
-  s.paramBounce = (tp.bounceFactor > 0.01f) ? tp.bounceFactor : 0.3f;
-  s.paramMass = getDefaultMass(ParticleType::Ripple);
-  s.paramAlpha = 1.0f;
-  s.paramTexIdx = 0;
-  s.paramMeshIdx = 0;
-  s.particleCount = 1;
-  s.paramEmitRate = 12.0f;
-  s.emitPositionMode = 0;
-  s.emitPosX = 0.5f;
-  s.emitPosY = 0.5f;
-  s.windStrength = 0.5f;
-  s.windDirection = 3.0f;
-  s.turbulence = 1.0f;
-  s.scope = 1;
-  getDefaultVfx(ParticleType::Ripple, s.vfxA, s.vfxB, s.vfxC);
-  s.vfxD = getDefaultVfxD(ParticleType::Ripple);
-  s.vfxE = getDefaultVfxE(ParticleType::Ripple); // 透视默认 0.8
-  s.vfxF = getDefaultVfxF(ParticleType::Ripple); // 波纹速度默认 1.5
-  getParticleClassicColor(ParticleType::Ripple, s.paramHue, s.paramSaturation,
-                          s.paramLightness);
-  return s;
-}
-
-} // namespace
 
 void ParticleUI::ensureWaterRippleParticle() {
   if (!g_particleSystem)
@@ -3332,7 +3277,14 @@ void ParticleUI::ensureWaterRippleParticle() {
       ripple.paramEmitRate = 12.0f;
     vec[rippleIdx] = ripple;
   } else {
-    ripple = makeDefaultRippleSettings();
+    // 新建水波slot: 用 applyTypeDefaults 统一走默认值逻辑, 避免遗漏参数
+    applyTypeDefaults((int)ParticleType::Ripple, true);
+    selectedType_ = (int)ParticleType::Ripple;
+    active_ = true;
+    particleCount_ = 1;
+    paramEmitRate_ = 12.0f;
+    ripple = getSettings();
+    ripple.active = true;
     vec.push_back(ripple);
     rippleIdx = (int)vec.size() - 1;
   }
@@ -3370,9 +3322,6 @@ void ParticleUI::ensureWaterRippleParticle() {
   }
 
   lastAppliedSettings_ = vec;
-  // 不在此处 save: 热路径写盘会造成显示后卡顿; 配置已写入 imageParticles 内存
-  dbgPrint("[particle] auto-added water ripple slot=%d (perspective=%.2f)\n",
-           rippleIdx, ripple.vfxE);
 }
 
 void ParticleUI::clearWaterRippleParticles() {
@@ -3453,7 +3402,6 @@ void ParticleUI::clearWaterRippleParticles() {
   }
 
   g_overlay.save(path);
-  dbgPrint("[particle] cleared water ripple particles (no water curves)\n");
 }
 
 void shutdownParticleUI() {
@@ -3600,9 +3548,6 @@ void ParticleUI::syncViewerImageToScene() {
       float avgG = (float)(sumG / count) / 255.0f;
       float avgB = (float)(sumB / count) / 255.0f;
       g_particleSystem->setEnvAmbient(avgR, avgG, avgB);
-      dbgPrint(
-          "[envAmbient] image=%s avgRGB=(%.3f,%.3f,%.3f) from %lld samples\n",
-          g_viewer.currentSource.c_str(), avgR, avgG, avgB, (uint64_t)count);
     }
   }
   sceneImageSource_ = g_viewer.currentSource;
@@ -3687,58 +3632,6 @@ bool ParticleUI::renderToBoundFBO(int w, int h, float dt) {
 
   // 碰撞系统需要FBO名；interop路径由调用方 setCollisionFBO
   updateAndRender(dt);
-
-  // 诊断log — 仅debug模式下每60帧输出(避免glReadPixels GPU stall影响性能)
-  // auto-test模式即使debug=true也跳过(readback会stall GPU影响基准)
-  extern bool g_autoTest;
-  if (g_config.debug && !g_autoTest) {
-    static int s_rtbfFrame = 0;
-    s_rtbfFrame++;
-    if (s_rtbfFrame % 60 == 0) {
-      const SystemStats &stats = g_particleSystem->getStats();
-      dbgPrint("[rtbf_diag] frame=%d active=%d envAmbient=(%.3f,%.3f,%.3f) "
-               "light=(%.1f,%.1f,%.2f) fresnel=(%d,%.2f) normal=%.2f\n",
-               s_rtbfFrame, stats.activeParticles,
-               g_particleSystem->envAmbientR(), g_particleSystem->envAmbientG(),
-               g_particleSystem->envAmbientB(), lightDirRoll_, lightDirPitch_,
-               lightDirStr_, fresnelMode_, fresnelStrength_, normalStrength_);
-      {
-        int sx = std::max(0, (w - 1024) / 2);
-        int sy = std::max(0, (h - 1024) / 2);
-        int sw = std::min(1024, w);
-        int sh = std::min(1024, h);
-        int bufSize = sw * sh * 4;
-        std::vector<unsigned char> px(bufSize);
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(sx, sy, sw, sh, 0x1908, GL_UNSIGNED_BYTE, px.data());
-        int nonZero = 0;
-        int maxR = 0, maxG = 0, maxB = 0, maxA = 0;
-        uint64_t sumR = 0, sumG = 0, sumB = 0, sumA = 0;
-        for (int y = 0; y < sh; y += 4) {
-          for (int x = 0; x < sw; x += 4) {
-            int i = (y * sw + x) * 4;
-            int r = px[i], g = px[i + 1], b = px[i + 2], a = px[i + 3];
-            if (a > 10 || r > 10 || g > 10 || b > 10) {
-              nonZero++;
-              if (r > maxR) maxR = r;
-              if (g > maxG) maxG = g;
-              if (b > maxB) maxB = b;
-              if (a > maxA) maxA = a;
-              sumR += r; sumG += g; sumB += b; sumA += a;
-            }
-          }
-        }
-        int totalSampled = ((sh + 3) / 4) * ((sw + 3) / 4);
-        dbgPrint("[rtbf_luma] nonZero=%d/%d maxRGBA=(%d,%d,%d,%d) "
-                 "avgRGBA_ofNonZero=(%.1f,%.1f,%.1f,%.1f)\n",
-                 nonZero, totalSampled, maxR, maxG, maxB, maxA,
-                 nonZero > 0 ? (float)sumR / nonZero : 0,
-                 nonZero > 0 ? (float)sumG / nonZero : 0,
-                 nonZero > 0 ? (float)sumB / nonZero : 0,
-                 nonZero > 0 ? (float)sumA / nonZero : 0);
-      }
-    }
-  }
 
   int emitterCount = g_particleSystem->getEmitterCount();
   return emitterCount > 0;
@@ -4023,55 +3916,6 @@ bool ParticleUI::renderToPixels(unsigned char *pixelBuffer, int w, int h,
 
   pBindFBO(GL_FRAMEBUFFER, 0);
 
-  // 轻量诊断: 每120帧采样几个像素检查渲染输出
-  static int s_diagFrame = 0;
-  s_diagFrame++;
-  if (s_diagFrame % 30 == 0) {
-    const SystemStats &stats = g_particleSystem->getStats();
-    int nonZero = 0, maxR = 0, maxG = 0, maxB = 0, maxA = 0;
-    int sampled = 0;
-    for (int y = 0; y < h; y += 16) {
-      for (int x = 0; x < w; x += 16) {
-        int i = (y * w + x) * 4;
-        sampled++;
-        if (pixelBuffer[i + 3] > 0 || pixelBuffer[i] > 0 ||
-            pixelBuffer[i + 1] > 0 || pixelBuffer[i + 2] > 0) {
-          nonZero++;
-          if (pixelBuffer[i] > maxR)
-            maxR = pixelBuffer[i];
-          if (pixelBuffer[i + 1] > maxG)
-            maxG = pixelBuffer[i + 1];
-          if (pixelBuffer[i + 2] > maxB)
-            maxB = pixelBuffer[i + 2];
-          if (pixelBuffer[i + 3] > maxA)
-            maxA = pixelBuffer[i + 3];
-        }
-      }
-    }
-    dbgPrint("[particle_diag] frame=%d active=%d/%d emit=%d dt=%.4f "
-             "nonZero=%d/%d maxRGBA=(%d,%d,%d,%d)\n",
-             s_diagFrame, stats.activeParticles, stats.maxParticles,
-             stats.emitAccumulator, dt, nonZero, sampled, maxR, maxG, maxB,
-             maxA);
-    // v50: 环境光和光照参数诊断
-    dbgPrint("[particle_diag] envAmbient=(%.3f,%.3f,%.3f) "
-             "lightDir=(%.1f,%.1f,%.2f) fresnel=(%d,%.2f) normalStr=%.2f\n",
-             g_particleSystem->envAmbientR(), g_particleSystem->envAmbientG(),
-             g_particleSystem->envAmbientB(), lightDirRoll_, lightDirPitch_,
-             lightDirStr_, fresnelMode_, fresnelStrength_, normalStrength_);
-    // 读取第一个存活粒子的类型和颜色 (诊断用)
-    float pdata[24];
-    int pidx = g_particleSystem->readFirstAliveParticle(pdata, 500);
-    if (pidx >= 0) {
-      int ptype = (int)pdata[16];
-      float ptexIdx = pdata[17];
-      float phue = pdata[18];
-      float plit = pdata[19];
-      dbgPrint("[particle_diag] firstAlive[%d]: type=%d texIdx=%.0f hue=%.1f "
-               "lit=%.3f pos=(%.1f,%.1f)\n",
-               pidx, ptype, ptexIdx, phue, plit, pdata[0], pdata[1]);
-    }
-  }
 
   return true;
 #else

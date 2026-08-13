@@ -67,6 +67,27 @@ float fireWindFactorFromEmitters(const std::vector<EmitterConfig>& emitters) {
 }
 } // namespace
 
+// ============================================================================
+// EnvUBO — 环境参数 Uniform Buffer (std140, 与CS_Physics shader的Env block严格对齐)
+// 定义在文件作用域, 供 ensureUBO() 和 update() 共同使用
+// ============================================================================
+struct EnvUBO {
+    float windBase[4];         // uWindBase
+    float windParams[4];       // uWindParams
+    float ground[4];           // uGround
+    float boundsMin[4];        // uBoundsMin
+    float boundsMax[4];        // uBoundsMax
+    float frameParams[4];      // uFrameParams
+    float collision[4];        // uCollision
+    float collision2[4];       // uCollision2
+    float typePhysics[17*4];   // uTypePhysics[17] — per type: gravity, drag, windFactor, turbFactor
+    float typeMass[20];        // uTypeMass[5] — per type mass, padded to vec4[5]
+    float typeBuoyancy[20];    // uTypeBuoyancy[5] — per type buoyancy
+    float breezeWind[4];       // uBreezeWind — 微风/声浪风力基础方向 xyz
+    float typeWindScale[9*4];  // uTypeWindScale[9] — per-type [breezeScale, airwaveScale] packed 2 types per vec4
+    float mouseInteract[4];    // uMouse — xy=鼠标坐标, z=吸引强度, w=散开冲量
+};
+
 // 鎵嬪姩鍔犺浇鐨凣L4.3+鍑芥暟鎸囬拡
 typedef void (*PFN_DISPATCHCOMPUTE)(GLuint, GLuint, GLuint);
 typedef void (*PFN_MEMORYBARRIER)(GLbitfield);
@@ -482,7 +503,7 @@ void ParticleSystem::ensureUBO() {
     if (!envUBO_) {
         glGenBuffers(1, &envUBO_);
         glBindBuffer(GL_UNIFORM_BUFFER, envUBO_);
-        glBufferData(GL_UNIFORM_BUFFER, 592, nullptr, GL_DYNAMIC_DRAW); // 8*vec4 + 17*vec4 + vec4[5]*2 + vec4*2 = 592 bytes (17 types + uMouse)
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(EnvUBO) + 64, nullptr, GL_DYNAMIC_DRAW); // 动态大小: EnvUBO + 安全余量
         glBindBuffer(GL_UNIFORM_BUFFER, 0);
     }
     if (!emitUBO_) {
@@ -844,33 +865,6 @@ void ParticleSystem::uploadEmitterData() {
 
     stats_.emitAccumulator = (int)totalEmit;
 
-    // 璇婃柇: 鍓?0甯ц缁嗘墦鍗?+ 姣?20甯ф瑕?
-    static int s_uploadDiagFrame = 0;
-    static double s_lastDiagTime = 0;
-    s_uploadDiagFrame++;
-    extern bool g_autoTest;
-    bool verboseDiag = false;
-    if (!g_autoTest) verboseDiag = (s_uploadDiagFrame <= 20);
-    if (!g_autoTest && env_.time - s_lastDiagTime > 1.0) {
-        s_lastDiagTime = env_.time;
-        verboseDiag = true;
-    }
-    if (verboseDiag) {
-        int validCount = 0;
-        float firstEmitRate = 0, firstAccum = 0;
-        int firstType = -1;
-        float firstMaxP = 0;
-        for (auto& em : emitters_) {
-            if (em.type < ParticleType::Count) {
-                validCount++;
-                if (firstType < 0) { firstEmitRate = em.emitRate; firstAccum = em.emitAccumulator; firstType = (int)em.type; firstMaxP = (float)em.maxParticles; }
-            }
-        }
-        dbgPrint("[emit_diag] frame=%d t=%.1f emitters=%d/%d gpu=%d totalEmit=%d active=%d dt=%.4f first(type=%d rate=%.1f accum=%.3f maxP=%.0f)\n",
-                 s_uploadDiagFrame, env_.time, validCount, (int)emitters_.size(), (int)gpuEmitters.size(),
-                 (int)totalEmit, stats_.activeParticles, env_.deltaTime,
-                 firstType, firstEmitRate, firstAccum, firstMaxP);
-    }
 
     // 涓婁紶鍙戝皠鍣ㄦ暟鎹?(涓婇檺32涓? 涓庨鍒嗛厤缂撳啿鍖归厤)
     int emitCount = (int)gpuEmitters.size();
@@ -911,23 +905,7 @@ void ParticleSystem::update(float dt) {
     // ---- Pass 1: 鐗╃悊姝ヨ繘 ----
     glUseProgram(gpu_->physicsProgram);
 
-    // 鐜鍙傛暟甯冨眬 (std140, 8*vec4 + 17*vec4 + vec4[5]*2 + vec4*2 = 560 bytes)
-    struct EnvUBO {
-        float windBase[4];
-        float windParams[4];
-        float ground[4];
-        float boundsMin[4];
-        float boundsMax[4];
-        float frameParams[4];
-        float collision[4];
-        float collision2[4];
-        float typePhysics[17*4]; // per type: x=gravity, y=drag, z=windFactor, w=turbFactor
-        float typeMass[20];      // per type mass, padded to vec4[5] for std140 alignment
-        float typeBuoyancy[20];  // per type buoyancy, padded to vec4[5] for std140 alignment
-        float breezeWind[4];     // 微风/声浪风力基础方向 xyz (未乘系数; per-type系数在typeWindScale中)
-        float typeWindScale[9*4]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4
-        float mouseInteract[4];  // xy=鼠标世界坐标, z=吸引强度, w=散开冲量
-    } envUBO;
+    EnvUBO envUBO;
 
     envUBO.windBase[0] = env_.windBaseX;
     envUBO.windBase[1] = env_.windBaseY;
@@ -1116,12 +1094,6 @@ void ParticleSystem::update(float dt) {
         glUseProgram(gpu_->emitProgram);
 
         GLuint emitBlockIdx = myGetUniformBlockIndex(gpu_->emitProgram, "EmitUniform");
-        static int s_emitDiagCount = 0;
-        s_emitDiagCount++;
-        if (s_emitDiagCount <= 5) {
-            dbgPrint("[emit_pass] totalEmit=%d emitBlockIdx=%u INVALID=%u\n",
-                     (int)totalEmit, emitBlockIdx, GL_INVALID_INDEX);
-        }
         if (emitBlockIdx != GL_INVALID_INDEX) {
             struct EmitUBO {
                 uint32_t emitterCount, maxParticles, aliveLimit, timeSeed;
@@ -2147,16 +2119,6 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         myBindVertexArray(0);
     }
 
-    // 轻量诊断: 每120帧输出一次渲染状态
-    static int s_renderDiagCounter = 0;
-    s_renderDiagCounter++;
-    if (s_renderDiagCounter % 120 == 0) {
-        GLenum err = glGetError();
-        dbgPrint("[particle_render] tex=%d screen=%dx%d maxP=%d mask=0x%x atlas=%d glErr=0x%x\n",
-                 textureAtlas, screenW_, screenH_, maxParticles_, (unsigned)drawTypeMask_,
-                 atlasCount_, err);
-    }
-
     glDisable(GL_BLEND);
     glUseProgram(0);
 }
@@ -2432,21 +2394,15 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
                 myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 loc = myGetUniformLocation(meshProgram_, "uCurrentType");
                 myUniform1i(loc, curType);
-                dbgPrint("[renderOnly] mesh draw: curType=%d maxDraw=%d instances=%d screenW=%d screenH=%d\n",
-                         curType, maxDraw, renderInstanceCount_, screenW_, screenH_);
 
 
                 myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
-            } else {
-                dbgPrint("[renderOnly] mesh draw SKIPPED: maxDraw=0 curType=%d meshCounts[%d]=%d\n",
-                         curType, curType, meshCounts_[curType]);
             }
-        }
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         myBindVertexArray(0);
     }
     }
-
+    }
     // ===== Pass 2: Billboard娓叉煋 =====
     glUseProgram(gpu_->renderProgram);
     if (!gpu_->renderProgram) {

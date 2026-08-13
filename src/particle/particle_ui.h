@@ -487,7 +487,7 @@ private:
       const ParticleSettings &s); // 仅设置成员变量(不创建emitter)
   void applyCustomParamsToEmitters(
       const std::vector<int> &ids);    // 将自定义参数应用到指定emitter列表
-  void applyTypeDefaults(int typeIdx); // 切换类型: 全量重置参数+清场, 禁止串味
+  void applyTypeDefaults(int typeIdx, bool force = false); // 切换类型: 全量重置参数+清场, 禁止串味; force=true跳过早返回
   void applyFresnelDefaults(int typeIdx, int texIdx); // 菲涅耳/法线贴图默认值恢复 (切换模型/恢复默认共用)
 
 

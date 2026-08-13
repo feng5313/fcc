@@ -272,15 +272,19 @@ void main(){
     vec3 wn = vec3(perlin3D(wp), perlin3D(wp+vec3(100)), perlin3D(wp+vec3(200)));
     vec3 windForce = (uWindBase.xyz*100.0 + wn*uWindBase.w*50.0*turbFactor) * windFactor;
     // 微风/声浪风力: per-type系数(uTypeWindScale)控制各emitter的响应倍率
-    // 雨(7)和云雾(11)免疫 (烟花13/lightning9/fire10 已 windFactor=0)
-    if(type != 7u && type != 11u) {
+    // 所有粒子类型都受微风/声浪影响 (系数为0时自然不受力)
+    // 注意: 不乘windFactor — windFactor只控制基础Perlin风场;
+    //       微风/声浪系数本身就是per-type的独立控制, 不应被windFactor=0的类型(火/闪电/烟花)屏蔽
+    {
         // uTypeWindScale: 2 types per vec4, [breezeScale, airwaveScale, ...]
         uint pairIdx = (type % 2u) * 2u;
         float breezeScale = uTypeWindScale[type/2u][pairIdx];
         float airwaveScale = uTypeWindScale[type/2u][pairIdx + 1u];
-        // uBreezeWind是基础方向(未乘系数), 乘以per-type系数
-        // 系数范围~10000-20000, 与旧代码 getBreezeForceX()*breezeScale 量级一致
-        windForce += uBreezeWind.xyz * 100.0 * windFactor * (breezeScale + airwaveScale);
+        // 归一化到0~1 (面板范围: breeze 0~80000, airwave 0~30000)
+        float breezeNorm = breezeScale / 80000.0;
+        float airwaveNorm = airwaveScale / 30000.0;
+        // uBreezeWind是基础方向(已含forceFactor), 归一化系数控制per-type响应倍率
+        windForce += uBreezeWind.xyz * 100.0 * (breezeNorm + airwaveNorm);
     }
     accel += windForce * massInv;
 

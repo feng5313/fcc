@@ -128,52 +128,20 @@ inline float getDefaultVfxF(ParticleType t) {
 // ============================================================================
 /// 微风系数默认值 (控制微风触发水波的概率/风力叠加)
 inline float getDefaultBreeze(ParticleType t) {
-    switch (t) {
-    case ParticleType::Splash:
-    case ParticleType::Ripple:    return 20000.0f; // 水波: 微风触发涟漪
-    case ParticleType::Leaf:
-    case ParticleType::Petal:
-    case ParticleType::Dandelion:
-    case ParticleType::Paper:     return 20000.0f; // 轻飘类: 受微风影响明显
-    case ParticleType::Snow:      return 8000.0f;  // 雪花: 受微风影响中等
-    case ParticleType::Rain:      return 4000.0f;  // 雨: 微风影响较小
-    case ParticleType::Firefly:   return 5000.0f;  // 萤火虫: 轻微受风
-    case ParticleType::Spark:
-    case ParticleType::Fire:      return 3000.0f;  // 火星/火焰: 微风煽火
-    default:                      return 0.0f;     // 冰雹/闪电/烟/雾/烟花/昆虫: 不受微风
-    }
+    (void)t;
+    return 20000.0f; // 所有粒子统一: 受微风影响
 }
 
 /// 声浪系数默认值 (控制声浪触发水波/风力叠加)
 inline float getDefaultAirwave(ParticleType t) {
-    switch (t) {
-    case ParticleType::Splash:
-    case ParticleType::Ripple:    return 15000.0f; // 水波: 声浪触发涟漪
-    case ParticleType::Leaf:
-    case ParticleType::Petal:
-    case ParticleType::Dandelion:
-    case ParticleType::Paper:     return 10000.0f; // 轻飘类: 声浪可吹动
-    case ParticleType::Snow:      return 4000.0f;  // 雪花: 声浪影响中等
-    case ParticleType::Firefly:   return 3000.0f;  // 萤火虫: 轻微受声浪
-    default:                      return 0.0f;     // 雨/冰雹/闪电/火/烟/雾/烟花/昆虫: 不受声浪
-    }
+    (void)t;
+    return 15000.0f; // 所有粒子统一: 受声浪影响
 }
 
-/// 像素碰撞默认值 (反弹图像边界)
+/// 像素碰撞默认值
 inline bool getDefaultPixelCollision(ParticleType t) {
-    switch (t) {
-    case ParticleType::Leaf:
-    case ParticleType::Petal:
-    case ParticleType::Dandelion:
-    case ParticleType::Paper:
-    case ParticleType::Snow:
-    case ParticleType::Spark:
-    case ParticleType::Firefly:
-    case ParticleType::Insect:    return true; // 飘落类+昆虫: 碰撞反弹
-    case ParticleType::Rain:
-    case ParticleType::Hail:      return true; // 天气: 碰撞落地
-    default:                      return false; // 闪电/火/雾/烟/烟花/水波: 无碰撞
-    }
+    (void)t;
+    return false; // 所有粒子统一: 默认关闭像素碰撞
 }
 
 // ============================================================================
