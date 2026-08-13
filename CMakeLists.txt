@@ -263,6 +263,35 @@ if(EXISTS "${FCC_JPG_SRC}")
     )
 endif()
 
+# ---- Auto-generate build/fcc_metadata.h from res/.fcc_cache/fcc.jpg.fcc.json ----
+# 内嵌 fcc.jpg 元数据: 每次 .fcc.json 更新时自动重新生成 C 字符串头文件
+set(FCC_META_SRC "${CMAKE_CURRENT_SOURCE_DIR}/res/.fcc_cache/fcc.jpg.fcc.json")
+set(FCC_META_HDR "${CMAKE_CURRENT_BINARY_DIR}/fcc_metadata.h")
+if(EXISTS "${FCC_META_SRC}")
+    add_custom_command(
+        OUTPUT "${FCC_META_HDR}"
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_fcc_metadata.py" --output "${FCC_META_HDR}"
+        DEPENDS "${FCC_META_SRC}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Regenerating fcc_metadata.h from res/.fcc_cache/fcc.jpg.fcc.json"
+        VERBATIM
+    )
+    # configure阶段首次运行，确保 fcc_metadata.h 存在
+    execute_process(
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/res/gen_fcc_metadata.py" --output "${FCC_META_HDR}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        RESULT_VARIABLE FCC_META_GEN_RESULT
+    )
+    if(NOT FCC_META_GEN_RESULT EQUAL 0)
+        message(WARNING "Failed to generate build/fcc_metadata.h")
+    endif()
+    # build阶段：.fcc.json 变化时自动重新生成
+    add_custom_target(fcc_metadata_header ALL
+        DEPENDS "${FCC_META_HDR}"
+        SOURCES "${FCC_META_SRC}"
+    )
+endif()
+
 # ---- Auto-generate build/firework_mp3.h from res/sounds/firework/*.mp3 ----
 # 源文件必须在仓库中 (与 fcc.jpg 同理); 缺失则占位编译但烟花无声
 set(FW_MP3_DIR "${CMAKE_CURRENT_SOURCE_DIR}/res/sounds/firework")
@@ -445,9 +474,12 @@ if(WIN32)
     target_sources(fcc PRIVATE src/desktop_wallpaper.cpp src/screenshot_tool.cpp)
 endif()
 
-# 确保 fcc 编译前 fcc_jpg.h / firework_mp3.h 已重新生成
+# 确保 fcc 编译前 fcc_jpg.h / fcc_metadata.h / firework_mp3.h 已重新生成
 if(TARGET fcc_jpg_header)
     add_dependencies(fcc fcc_jpg_header)
+endif()
+if(TARGET fcc_metadata_header)
+    add_dependencies(fcc fcc_metadata_header)
 endif()
 if(TARGET firework_mp3_header)
     add_dependencies(fcc firework_mp3_header)

@@ -2340,6 +2340,7 @@ static const char* cb_get_config_dir() {
 
 // Embedded resources
 #include "fcc_jpg.h"
+#include "fcc_metadata.h"
 #include "firework_mp3.h"
 static const uint8_t* cb_get_embedded_resource(const char* name, int* out_size) {
     if (!name) { if (out_size) *out_size = 0; return nullptr; }
@@ -2365,6 +2366,9 @@ static const uint8_t* cb_get_embedded_resource(const char* name, int* out_size) 
 namespace fcc_embedded {
     const unsigned char* jpgData() { return fcc_jpg_data; }
     size_t jpgSize() { return fcc_jpg_size; }
+    // 内嵌 fcc.jpg 的 .fcc.json 元数据 (出厂默认线框/物理参数)
+    const char* metaData() { return fcc_metadata_json; }
+    size_t metaSize() { return fcc_metadata_json_size; }
 }
 
 // ---- v5: Keybind registration callbacks ----

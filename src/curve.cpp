@@ -28,6 +28,9 @@
 namespace fcc_embedded {
     const unsigned char* jpgData();
     size_t jpgSize();
+    // 内嵌 fcc.jpg 的 .fcc.json 元数据 (出厂默认线框/物理参数)
+    const char* metaData();
+    size_t metaSize();
 }
 
 // 访问当前音乐内嵌封面的原始编码数据 (由 plugin_host.cpp 提供)
@@ -1684,24 +1687,34 @@ void OverlayState::load(const std::string &imagePath) {
     }
 
     // 读取内嵌封面元数据及其时间戳
+    // 对于程序内置 fcc.jpg: 优先使用内置 .fcc.json 元数据 (比 JPEG APP段更准确)
+    // 对于其他封面(音乐内嵌): 从图片原始数据提取 APP 段元数据
     int64_t embeddedMetaTs = 0;
     std::string embeddedMeta;
     {
-      const uint8_t *data = nullptr;
-      size_t size = 0;
       if (embeddedLabel == "fcc.jpg") {
-        data = fcc_embedded::jpgData();
-        size = fcc_embedded::jpgSize();
-      } else {
-        music_cover_meta::getRawData(&data, &size);
-      }
-      if (data && size > 0) {
-        embeddedMeta = image_meta::readMetaFromMemory(data, size);
-        if (!embeddedMeta.empty()) {
+        // 使用内置 .fcc.json 元数据（由 build/fcc_metadata.h 编译进程序）
+        size_t metaSize = fcc_embedded::metaSize();
+        if (metaSize > 0) {
+          embeddedMeta.assign(fcc_embedded::metaData(), metaSize);
           json metaRoot;
           try { metaRoot = json::parse(embeddedMeta); } catch(...) {}
           if (metaRoot.is_object() && metaRoot.contains("ts") && metaRoot["ts"].is_number())
             embeddedMetaTs = metaRoot["ts"].get<int64_t>();
+        }
+      } else {
+        // 音乐内嵌封面: 从图片原始字节读取 JPEG APP段 / PNG tEXt 元数据
+        const uint8_t *data = nullptr;
+        size_t size = 0;
+        music_cover_meta::getRawData(&data, &size);
+        if (data && size > 0) {
+          embeddedMeta = image_meta::readMetaFromMemory(data, size);
+          if (!embeddedMeta.empty()) {
+            json metaRoot;
+            try { metaRoot = json::parse(embeddedMeta); } catch(...) {}
+            if (metaRoot.is_object() && metaRoot.contains("ts") && metaRoot["ts"].is_number())
+              embeddedMetaTs = metaRoot["ts"].get<int64_t>();
+          }
         }
       }
     }
