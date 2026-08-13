@@ -432,8 +432,9 @@ void AirWaveSystem::loadMusic(const std::string& path) {
     memset(m_leftEnergyPrev, 0, sizeof(m_leftEnergyPrev));
     memset(m_rightEnergyPrev, 0, sizeof(m_rightEnergyPrev));
     memset(m_bandCooldown, 0, sizeof(m_bandCooldown));
+    memset(m_bandAvg, 0, sizeof(m_bandAvg));
     m_sfAccumulator = 0;
-
+    m_sfWarmupFrames = 0;
     // 释放旧 GPU PCM 缓冲
     if (m_pcmSRV) { m_pcmSRV->Release(); m_pcmSRV = nullptr; }
     if (m_pcmBuffer) { m_pcmBuffer->Release(); m_pcmBuffer = nullptr; }
@@ -540,7 +541,9 @@ void AirWaveSystem::loadMidi(midi::MidiFile file) {
     memset(m_leftEnergyPrev, 0, sizeof(m_leftEnergyPrev));
     memset(m_rightEnergyPrev, 0, sizeof(m_rightEnergyPrev));
     memset(m_bandCooldown, 0, sizeof(m_bandCooldown));
+    memset(m_bandAvg, 0, sizeof(m_bandAvg));
     m_sfAccumulator = 0;
+    m_sfWarmupFrames = 0;
 
     // 释放旧 GPU PCM 缓冲 (MIDI模式不需要GPU PCM)
     if (m_pcmSRV) { m_pcmSRV->Release(); m_pcmSRV = nullptr; }
@@ -932,14 +935,14 @@ void AirWaveSystem::runAnalysisShader(double playbackPos) {
 // ============================================================================
 // runAnalysisCPU — CPU端Goertzel频谱分析
 // 彻底替代GPU CS+readback方案, 消除fps依赖
-// 算法与CS shader完全一致: 32频段Goertzel, 4096样本窗口, Hann窗
+// 算法: 32频段Goertzel, 16384样本窗口(分辨率2.69Hz, 支持5Hz超低音检测), Hann窗
 // 立体声: PCM为交错float32 (L,R,L,R,...)，每帧=2个采样
 // ============================================================================
 void AirWaveSystem::runAnalysisCPU(double playbackPos) {
     if (m_cpuPCM.empty()) return;
     if (m_gpuUploadedSamples <= 0) return;
 
-    constexpr int WINDOW_SIZE = 4096;
+    constexpr int WINDOW_SIZE = 16384;
     constexpr int CHANNELS = 2;
 
     // 播放位置→音频帧索引
@@ -952,7 +955,7 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
     int maxStart = totalFrames - WINDOW_SIZE;
     if (startFrame > maxStart) startFrame = maxStart;
     if (maxStart < 0) {
-        // PCM数据不足4096个音频帧
+        // PCM数据不足WINDOW_SIZE个音频帧
         m_analysis.bassEnergy = 0;
         m_analysis.midEnergy = 0;
         m_analysis.trebleEnergy = 0;
@@ -960,11 +963,11 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
         return;
     }
 
-    // 32个频段中心频率 (与CS shader一致)
+    // 32个频段中心频率 (覆盖5Hz~20000Hz, 低频更密集)
     static const float freqs[32] = {
-        30, 40, 50, 60, 70, 80, 100, 120, 150, 180, 220, 250,
-        300, 400, 500, 700, 1000, 1500, 2000, 2500, 3000, 3500, 4000,
-        5000, 6000, 8000, 10000, 12000, 14000, 16000, 18000, 20000
+        5, 8, 12, 16, 20, 25, 30, 40, 50, 60, 80, 100,
+        120, 160, 220, 300, 450, 650, 900, 1300, 1800, 2500, 3500,
+        5000, 6500, 8000, 10000, 13000, 16000, 18000, 19000, 20000
     };
 
     // Hann 窗预计算一次
@@ -978,7 +981,8 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
     }
 
     // 提取窗口: 声场模式需要L/R分离; 传统模式用mono=(L+R)/2
-    float winL[WINDOW_SIZE], winR[WINDOW_SIZE];
+    // 使用static避免栈溢出 (16384*4*2 = 128KB)
+    static float winL[WINDOW_SIZE], winR[WINDOW_SIZE];
     for (int i = 0; i < WINDOW_SIZE; i++) {
         int frameIdx = startFrame + i;
         int pcmIdx = frameIdx * CHANNELS;
@@ -993,8 +997,8 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
     // 对每个通道跑32频段Goertzel
     auto goertzelBands = [&](const float* win, float* bands) {
         for (int b = 0; b < 32; b++) {
-            int k = (int)(WINDOW_SIZE * freqs[b] / m_sampleRate);
-            if (k <= 0) { bands[b] = 0; continue; }
+            int k = (int)(WINDOW_SIZE * freqs[b] / m_sampleRate + 0.5f); // 四舍五入
+            if (k < 1) k = 1;  // 最低至少bin 1, 不跳过低频
             float omega = 2.0f * 3.14159265358979f * k / WINDOW_SIZE;
             float coeff = 2.0f * cosf(omega);
             float s1 = 0, s2 = 0;
@@ -1055,12 +1059,17 @@ void AirWaveSystem::runAnalysisCPU(double playbackPos) {
 void AirWaveSystem::detectSoundFieldEvents(float dt) {
     if (!m_soundFieldEnabled) return;
 
+    // 预热期: 前几帧用保守值初始化EMA基线, 不触发事件
+    // 保守初始化使预热结束后持续声音的ratio自然>1, 能正常触发onset
+    m_sfWarmupFrames++;
+    constexpr int SF_WARMUP_FRAMES = 3; // ~0.1s @30Hz, 仅需建立有效基线
+
     // 冷却递减
     for (int b = 0; b < 32; b++)
         m_bandCooldown[b] = std::max(m_bandCooldown[b] - dt, 0.0f);
 
     // 归一化系数 (与 runAnalysisCPU 一致)
-    constexpr int WINDOW_SIZE = 4096;
+    constexpr int WINDOW_SIZE = 16384;
     float norm = 1.0f / (WINDOW_SIZE * WINDOW_SIZE * 0.25f);
 
     // 滑动平均更新系数: EMA α=0.05, 约20帧(~0.67s @30Hz分析率)收敛
@@ -1084,10 +1093,19 @@ void AirWaveSystem::detectSoundFieldEvents(float dt) {
         m_rightEnergyPrev[b] = m_rightEnergy[b];
 
         // 更新滑动平均 (EMA)
+        // 预热期内用保守值初始化: 设为实测能量的50%, 这样预热结束后
+        // 持续声音的ratio = cur/avg = cur/(0.5*cur) = 2.0 > threshold, 能正常触发
         if (m_bandAvg[b] < 1e-15f)
-            m_bandAvg[b] = monoCur;  // 首帧初始化
+            m_bandAvg[b] = monoCur * 0.5f;  // 保守初始化: 实测能量的50%
         else
             m_bandAvg[b] = m_bandAvg[b] * (1.0f - EMA_ALPHA) + monoCur * EMA_ALPHA;
+
+        // 预热期: 仅积累EMA基线, 不触发事件
+        if (m_sfWarmupFrames <= SF_WARMUP_FRAMES) continue;
+
+        // 绝对能量门限: 静音/底噪不触发onset (防止开头虚假水波)
+        // 经验值: Goertzel归一化后, 可听声音能量通常 >1e-7
+        if (monoCur < 1e-7f) continue;
 
         if (m_bandCooldown[b] > 0.0f) continue;
 
@@ -1096,10 +1114,9 @@ void AirWaveSystem::detectSoundFieldEvents(float dt) {
                       ? (monoCur / m_bandAvg[b]) : 0.0f;
 
         // 触发阈值: ratio需要超过1.0(高于平均)才有意义
-        // 参照 computeIntensity: beatThreshold=1.44, bassThreshold=2.5
-        float threshold = 1.5f;
-        if (b < 12) threshold = 2.0f;        // bass频段: 更高阈值 (bass能量波动大)
-        else if (b < 23) threshold = 1.6f;   // mid频段: 中等
+        float threshold = 1.3f;
+        if (b < 12) threshold = 1.25f;       // bass频段: 能量持续性强, 波动小, 低阈值
+        else if (b < 23) threshold = 1.3f;   // mid频段: 中等
 
         if (ratio < threshold) continue;
 
@@ -1186,7 +1203,7 @@ void AirWaveSystem::detectSoundFieldEvents(float dt) {
 
         // 对合并组中所有band设置冷却, 防止下一帧重复触发
         float cd = 0.2f;
-        if (centerBand < 12) cd = 0.3f;
+        if (centerBand < 12) cd = 0.22f;
         else if (centerBand < 23) cd = 0.22f;
         for (int b : mergedBands[idx])
             m_bandCooldown[b] = cd;

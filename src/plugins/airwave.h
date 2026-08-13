@@ -345,6 +345,9 @@ private:
 
     // 声场采样时间累加器
     float m_sfAccumulator = 0.0f;
+
+    // 声场预热帧计数 (EMA基线收敛前不触发事件, 防止开头虚假水波)
+    int m_sfWarmupFrames = 0;
 };
 
 // 全局实例

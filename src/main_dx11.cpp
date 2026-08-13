@@ -3122,20 +3122,47 @@ int main(int argc, char **argv) {
               // --- 水面冲击 ---
               // force(=ratio归一化能量)范围0~1
               if (hasRippleEmitter) {
-                // sx(-1~1) 映射到水面边界 [boundUMin, boundUMax]
                 // sy(-1~+1): -1=低频→水面底部(boundVMax), +1=高频→水面顶部(boundVMin)
-                float u = boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
                 float v = boundVMin + (1.0f - sy) * 0.5f * (boundVMax - boundVMin);
-                if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
-                  // 半径: 能量越大, 水滴越大
-                  float rad = rp.dropRadiusPx * (0.5f + 0.5f * sforce);
-                  if (rad < 0.05f) rad = 0.05f;
-                  // 强度: force映射到水波强度, 乘以声浪系数(per-emitter)
-                  float awScale = (rippleAirwave / 30000.0f) * 2.0f;
-                  if (awScale > 2.0f) awScale = 2.0f;
-                  float str = 0.15f * strScale * sforce * sforce * g_config.airwaveVolume * awScale;
-                  if (str > 1e-6f) {
-                    dx11ripples::injectDropAt(u, v, rad, str);
+
+                // 半径: 能量越大, 水滴越大
+                float rad = rp.dropRadiusPx * (0.5f + 0.5f * sforce);
+                if (rad < 0.05f) rad = 0.05f;
+                // 强度: force映射到水波强度, 乘以声浪系数(per-emitter)
+                float awScale = (rippleAirwave / 30000.0f) * 2.0f;
+                if (awScale > 2.0f) awScale = 2.0f;
+                // 低音力度过渡: 从低音阈值(~250Hz, sy≈-0.1)开始系数1.0, 到最低频(sy=-1)系数2.0
+                // sy > -0.1 → 系数1.0; sy = -1 → 系数2.0; 中间线性过渡
+                float bassBoost = 1.0f + std::clamp((-sy - 0.1f) / 0.9f, 0.0f, 1.0f);
+                float str = 0.16f * strScale * sforce * bassBoost * g_config.airwaveVolume * awScale;
+
+                // 超低音特殊处理: 120Hz以下(band 0~7, bassSpread>0.5)
+                // 超低音难以区分左右, 在识别位置基础上叠加频率偏移, 对称触发2个水波
+                float bassSpread = std::max(0.0f, -sy); // 0~1, 越低越大
+                if (bassSpread > 0.5f && str > 1e-6f &&
+                    v >= 0.0f && v <= 1.0f) {
+                  // 基础位置: 使用立体声识别结果 sx
+                  float uBase = boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
+                  float uHalfRange = (boundUMax - boundUMin) * 0.5f;
+                  // 频率越低偏移越大: 120Hz→0.5倍半宽, 30Hz→0.85倍半宽
+                  // bassSpread范围 0.5~1.0, 映射到偏移 0.3~0.85
+                  float t = (bassSpread - 0.5f) / 0.5f; // 0~1
+                  float uOffset = (0.3f + 0.55f * t) * uHalfRange;
+                  float u1 = uBase - uOffset;
+                  float u2 = uBase + uOffset;
+                  // 每个落点力度减半(2个落点合计不变)
+                  float strHalf = str * 0.5f;
+                  if (u1 >= 0.0f && u1 <= 1.0f)
+                    dx11ripples::injectDropAt(u1, v, rad, strHalf);
+                  if (u2 >= 0.0f && u2 <= 1.0f)
+                    dx11ripples::injectDropAt(u2, v, rad, strHalf);
+                } else {
+                  // 高频段: 使用原始立体声定位
+                  // sx(-1~1) 映射到水面边界 [boundUMin, boundUMax]
+                  float u = boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
+                  if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
+                    if (str > 1e-6f)
+                      dx11ripples::injectDropAt(u, v, rad, str);
                   }
                 }
               }
