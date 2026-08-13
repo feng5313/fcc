@@ -830,7 +830,7 @@ void warmUpForFirstFrame() {
             if (e.type != particles::ParticleType::Ripple &&
                 e.type != particles::ParticleType::Splash)
                 continue;
-            float r = 20.0f * (e.vfxA / 0.50f);
+            float r = 6.8f * e.vfxA;
             if (!gotR || r < radiusPx) {
                 radiusPx = r;
                 gotR = true;
@@ -843,7 +843,7 @@ void warmUpForFirstFrame() {
             st == (int)particles::ParticleType::Splash) {
             float a = 0.f, b = 0.f, c = 0.f, d = 0.f, e = 0.f, f = 0.f;
             particles::g_particleUI->ripplePanelVfx(a, b, c, d, e, f);
-            radiusPx = 20.0f * (a / 0.50f);
+            radiusPx = 6.8f * a;
         }
     }
     if (!gotR)

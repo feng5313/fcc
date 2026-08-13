@@ -2972,14 +2972,15 @@ int main(int argc, char **argv) {
               continue;
             hasRippleEmitter = true;
             // vfxA=水面远近(dropRadiusPx=波纹视觉大小), vfxB=折射幅度(perturbance), vfxC=涟漪强度(strengthScale)
-            // vfxA=0代表水面无穷远→波纹小到不可见; vfxA=0.5保持当前效果; 中间线性过渡
-            rp.dropRadiusPx = 20.0f * (e.vfxA / 0.50f);
+            // vfxA=0代表水面无穷远→波纹小到不可见; vfxA范围0~1, 默认0.3
+            // 效果×0.34(减小66%): 原 20*(vfxA/0.5)=40*vfxA → 现 6.8*vfxA
+            rp.dropRadiusPx = 6.8f * e.vfxA;
             rp.perturbance = 0.03f * (e.vfxB / 0.50f);
             rp.strengthScale = e.vfxC / 0.30f;
-            // 水面远近(vfxA)作为全局缩放: vfxA<0.5时, 折射幅度和涟漪强度也按比例缩减
+            // 水面远近(vfxA)作为全局缩放: vfxA<1时, 折射幅度和涟漪强度也按比例缩减
             {
-                float vfxA_clamped = std::clamp(e.vfxA, 0.0f, 1.5f);
-                float distScale = std::clamp(vfxA_clamped / 0.50f, 0.0f, 1.0f); // 0=无穷远(不可见), 1=0.5(当前效果)
+                float vfxA_clamped = std::clamp(e.vfxA, 0.0f, 1.0f);
+                float distScale = std::clamp(vfxA_clamped, 0.0f, 1.0f); // 0=无穷远(不可见), 1=全尺寸
                 rp.perturbance *= distScale;
                 rp.strengthScale *= distScale;
             }
@@ -3005,7 +3006,7 @@ int main(int argc, char **argv) {
             // 透视: 取所有水波 emitter 的 max(vfxE); 再与面板滑条取 max
             // (旧逻辑 break 首个 emitter → 多 slot 时 UI 改了当前槽但渲染仍读到 vfxE=0)
             if (e.vfxE > rp.perspective) rp.perspective = e.vfxE;
-            if (e.vfxF > 0.01f) rp.waveSpeed = e.vfxF;
+            if (e.vfxF > 0.01f) rp.waveSpeed = e.vfxF * 5.0f;
             // 注意: 不 break, 扫完全部 Ripple
           }
         }
@@ -3260,6 +3261,7 @@ int main(int argc, char **argv) {
                (curTime - s_soundRippleLastT) < kSoundRippleSuppressSec);
           float rainRate = 0.0f;
           float hailRate = 0.0f;
+          float rainVfxCSum = 0.0f;  // 累加 Rain 的 vfxC(水花大小) 用于力度系数
           int rainN = 0, hailN = 0;
           if (rippleDriveOn && weatherMaskOn && !soundRippleSuppress &&
               particles::g_particleSystem) {
@@ -3275,12 +3277,20 @@ int main(int argc, char **argv) {
                 const float densN = dens / 1.5f; // 0..1
                 const float kOldFull = 0.7f + 0.8f * (1.5f / 0.85f);
                 rainRate += e.emitRate * densN * kOldFull * 5.0f;
+                rainVfxCSum += e.vfxC;
                 rainN++;
               } else if (e.type == particles::ParticleType::Hail) {
                 hailRate += e.emitRate * 0.35f;
                 hailN++;
               }
             }
+          }
+          // 雨丝水花大小(vfxC)直接作为水波力度系数
+          // vfxC=0 → 无水波; vfxC越大水波越强 (范围0~1.5)
+          float rainSplashCoef = 1.0f;
+          if (rainN > 0) {
+            rainSplashCoef = rainVfxCSum / (float)rainN;
+            if (rainSplashCoef < 0.0f) rainSplashCoef = 0.0f;
           }
           if (rainRate > 0.0f || hailRate > 0.0f) {
             double dtDrop = (s_weatherDropLastT > 0.0) ? (curTime - s_weatherDropLastT) : (1.0 / 60.0);
@@ -3290,7 +3300,7 @@ int main(int argc, char **argv) {
             if (rainN > 0 && rainRate > 0.0f) {
               if (rainRate > 60.0f) rainRate = 60.0f; // 限频: 每帧最多1个落点 (避免多水波叠加→棋盘纹)
               float rad = baseRad * kWeatherRadMul;
-              float str = kRainStr * baseStr;
+              float str = kRainStr * baseStr * rainSplashCoef;
               s_rainDropAccum += (double)rainRate * dtDrop;
               int n = (int)s_rainDropAccum;
               if (n > 1) n = 1;

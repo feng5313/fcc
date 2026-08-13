@@ -1920,7 +1920,7 @@ void ParticleUI::renderUI() {
           // 水波类型: 水面远近 0~0.5步进0.01, 涟漪强度 0~1步进0.02
           bool isRipple =
               (pt == ParticleType::Ripple || pt == ParticleType::Splash);
-          float vfxAMax = isRipple ? 0.5f : 1.5f;
+          float vfxAMax = isRipple ? 1.0f : 1.5f;
           const char *vfxAFmt = isRipple ? "%.2f" : "%.2f";
           bool vfxAChanged = ImGui::SliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax, vfxAFmt);
           bool vfxBChanged = ImGui::SliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
@@ -1956,7 +1956,7 @@ void ParticleUI::renderUI() {
             if (ImGui::SliderFloat(TI(u8"透视效果", "##vfxE").c_str(), &vfxE_, 0.0f, 1.0f, "%.2f")) anyVfxChanged = true;
             if (ImGui::IsItemHovered())
               ImGui::SetTooltip("%s", _(u8"0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"));
-            if (ImGui::SliderFloat(TI(u8"波纹速度", "##vfxF").c_str(), &vfxF_, 0.1f, 3.0f, "%.2f")) anyVfxChanged = true;
+            if (ImGui::SliderFloat(TI(u8"波纹速度", "##vfxF").c_str(), &vfxF_, 0.0f, 2.0f, "%.2f")) anyVfxChanged = true;
             if (ImGui::IsItemHovered())
               ImGui::SetTooltip("%s", _(u8"波纹传播速度倍率; 1=标准速度, 越大扩散越快"));
           }

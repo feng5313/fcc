@@ -57,7 +57,7 @@ struct ParticleSettings {
   float vfxC = 0.5f;
   float vfxD = 0.6f; // 水波: 衰减速度（选中水波时默认 0.90）
   float vfxE = 0.0f; // 水波透视(默认见 getDefaultVfxE=1); 闪电光晕色相(旧)
-  float vfxF = 0.0f; // 水波波纹速度(默认见 getDefaultVfxF=1.5)
+  float vfxF = 0.0f; // 水波波纹速度(默认见 getDefaultVfxF=1.0)
   float glowR = 0.2196f, glowG = 0.7412f,
         glowB = 0.9725f; // 闪电光晕 RGB #38bdf8
   // 烟花音效总音量 (0~1, 仅 Firework 使用)
@@ -369,7 +369,7 @@ private:
   float vfxC_ = 0.5f;
   float vfxD_ = 0.6f; // 水波衰减速度（选中水波时默认 0.90）
   float vfxE_ = 0.0f; // 水波透视 (选中水波时默认 1; 见 getDefaultVfxE)
-  float vfxF_ = 0.0f; // 水波波纹速度 (选中水波时默认 1.5; 见 getDefaultVfxF)
+  float vfxF_ = 0.0f; // 水波波纹速度 (选中水波时默认 1.0; 见 getDefaultVfxF)
   float glowR_ = 0.2196f, glowG_ = 0.7412f, glowB_ = 0.9725f; // 闪电光晕 RGB
   float fwSfxVolume_ = 1.0f;    // 烟花音效音量 0~1
   int fwMaxRandomKinds_ = 3;    // 随机模型同时种类 1~10
