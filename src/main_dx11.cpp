@@ -2964,6 +2964,7 @@ int main(int argc, char **argv) {
       // Full-image ripples: 内容可上屏且粒子异步收尾完成后才跑
       if (contentReady && s_partFinishStage >= 4 && dx11ripples::shouldRun()) {
         dx11ripples::Params rp;
+        rp.perspective = 0.0f; // 初始化为0, 由emitter vfxE取max覆盖 (默认值1.0会导致透视永远固定)
         bool hasRippleEmitter = false;
         if (particles::g_particleSystem) {
           for (int i = 0; i < particles::g_particleSystem->getEmitterCount(); i++) {
@@ -3125,6 +3126,40 @@ int main(int argc, char **argv) {
               boundVMax = 1.0f;
             }
 
+            // 边缘安全: 对水面bounds做内缩, 避免声场定位在边缘时落点在mask外
+            // 内缩量 = bounds宽/高的5%, 保证即使sx=±1也落在bounds内部而非精确边缘
+            const float insetU = (boundUMax - boundUMin) * 0.05f;
+            const float insetV = (boundVMax - boundVMin) * 0.05f;
+            const float safeUMin = boundUMin + insetU;
+            const float safeUMax = boundUMax - insetU;
+            const float safeVMin = boundVMin + insetV;
+            const float safeVMax = boundVMax - insetV;
+
+            // mask内clamp: 若落点不在mask内, 沿bounds中心方向二分搜索最近有效点
+            // 确保落点一定在水面可见区域, 否则render shader会用mask裁剪掉水波
+            const float boundsCx = (boundUMin + boundUMax) * 0.5f;
+            const float boundsCy = (boundVMin + boundVMax) * 0.5f;
+            auto clampDropToMask = [&](float& u, float& v) -> bool {
+              u = std::clamp(u, 0.0f, 1.0f);
+              v = std::clamp(v, 0.0f, 1.0f);
+              if (!fxcurvemask::active(fxcurvemask::Slot::Ripple)) return true;
+              if (fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v)) return true;
+              // 二分搜索: t=0为原落点(不在mask内), t=1为bounds中心(大概率在mask内)
+              float lo = 0.0f, hi = 1.0f;
+              for (int i = 0; i < 16; i++) {
+                float mid = (lo + hi) * 0.5f;
+                float tu = u + (boundsCx - u) * mid;
+                float tv = v + (boundsCy - v) * mid;
+                if (fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, tu, tv))
+                  hi = mid;
+                else
+                  lo = mid;
+              }
+              u = u + (boundsCx - u) * hi;
+              v = v + (boundsCy - v) * hi;
+              return fxcurvemask::containsUV(fxcurvemask::Slot::Ripple, u, v);
+            };
+
             bool sfAnyRippleHit = false; // 本帧声场是否有效触发了水波
             for (const auto& [sx, sy, sforce] : sfImpacts) {
               bool sfRippleHit = false; // 本轮声场是否有效触发了水波
@@ -3132,7 +3167,8 @@ int main(int argc, char **argv) {
               // force(=ratio归一化能量)范围0~1
               if (hasRippleEmitter) {
                 // sy(-1~+1): -1=低频→水面底部(boundVMax), +1=高频→水面顶部(boundVMin)
-                float v = boundVMin + (1.0f - sy) * 0.5f * (boundVMax - boundVMin);
+                // 使用安全边界(内缩后)避免极端定位落在mask边缘外
+                float v = safeVMin + (1.0f - sy) * 0.5f * (safeVMax - safeVMin);
 
                 // 半径: 能量越大, 水滴越大
                 float rad = rp.dropRadiusPx * (0.5f + 0.5f * sforce);
@@ -3150,9 +3186,9 @@ int main(int argc, char **argv) {
                 float bassSpread = std::max(0.0f, -sy); // 0~1, 越低越大
                 if (bassSpread > 0.5f && str > 1e-6f &&
                     v >= 0.0f && v <= 1.0f) {
-                  // 基础位置: 使用立体声识别结果 sx
-                  float uBase = boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
-                  float uHalfRange = (boundUMax - boundUMin) * 0.5f;
+                  // 基础位置: 使用立体声识别结果 sx (安全边界内缩)
+                  float uBase = safeUMin + (sx + 1.0f) * 0.5f * (safeUMax - safeUMin);
+                  float uHalfRange = (safeUMax - safeUMin) * 0.5f;
                   // 频率越低偏移越大: 120Hz→0.5倍半宽, 30Hz→0.85倍半宽
                   // bassSpread范围 0.5~1.0, 映射到偏移 0.3~0.85
                   float t = (bassSpread - 0.5f) / 0.5f; // 0~1
@@ -3161,21 +3197,24 @@ int main(int argc, char **argv) {
                   float u2 = uBase + uOffset;
                   // 每个落点力度减半(2个落点合计不变)
                   float strHalf = str * 0.5f;
-                  if (u1 >= 0.0f && u1 <= 1.0f) {
-                    dx11ripples::injectDropAt(u1, v, rad, strHalf);
+                  float tu1 = u1, tv1 = v;
+                  if (clampDropToMask(tu1, tv1)) {
+                    dx11ripples::injectDropAt(tu1, tv1, rad, strHalf);
                     sfRippleHit = true;
                   }
-                  if (u2 >= 0.0f && u2 <= 1.0f) {
-                    dx11ripples::injectDropAt(u2, v, rad, strHalf);
+                  float tu2 = u2, tv2 = v;
+                  if (clampDropToMask(tu2, tv2)) {
+                    dx11ripples::injectDropAt(tu2, tv2, rad, strHalf);
                     sfRippleHit = true;
                   }
                 } else {
-                  // 高频段: 使用原始立体声定位
-                  // sx(-1~1) 映射到水面边界 [boundUMin, boundUMax]
-                  float u = boundUMin + (sx + 1.0f) * 0.5f * (boundUMax - boundUMin);
-                  if (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) {
+                  // 中高频段: 使用原始立体声定位
+                  // sx(-1~1) 映射到水面安全边界 [safeUMin, safeUMax]
+                  float u = safeUMin + (sx + 1.0f) * 0.5f * (safeUMax - safeUMin);
+                  float tu = u, tv = v;
+                  if (clampDropToMask(tu, tv)) {
                     if (str > 1e-6f) {
-                      dx11ripples::injectDropAt(u, v, rad, str);
+                      dx11ripples::injectDropAt(tu, tv, rad, str);
                       sfRippleHit = true;
                     }
                   }

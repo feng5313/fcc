@@ -401,6 +401,7 @@ struct PendingDrop {
     float u, v, radiusPx, strength;
     int maskSlot; // (int)fxcurvemask::Slot; 采样时的 mask, 用于落点复核
     double triggerTime = 0.0; // 绝对时间戳: 到此时刻才触发 (0=立即)
+    bool skipPerspFade = false; // 声场模式: 跳过透视高度衰减
 };
 std::vector<PendingDrop> s_pendingDrops;
 
@@ -669,7 +670,8 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
 }
 
 void dropAtImageUV(float iu, float iv, float dw, float dh,
-                     float radiusPx, float strength, const char* kind) {
+                     float radiusPx, float strength, const char* kind,
+                     bool skipPerspFade) {
     if (dw < 1.0f || dh < 1.0f) return;
     if (iu < 0.0f || iu > 1.0f || iv < 0.0f || iv > 1.0f) return;
     const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
@@ -677,9 +679,10 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
 
     // 透视高度衰减: 触发点越高(顶部 v→0) 半径和强度越小
     // 系数 = 1 - (透视特效 * 高度), 高度 = 1 - v ∈ [0,1]
+    // 声场模式 (skipPerspFade) 跳过此衰减: 中高频定位在水面顶部不应被削弱
     const float p = (std::max)(0.0f, (std::min)(1.0f, s_perspective));
     const float height = 1.0f - iv;
-    float hCoef = 1.0f - p * height;
+    float hCoef = skipPerspFade ? 1.0f : (1.0f - p * height);
     if (hCoef < 0.1f) hCoef = 0.1f;  // 不完全归零: 避免视觉断层
     radiusPx *= hCoef;
     strength *= hCoef;
@@ -1021,7 +1024,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
                     !fxcurvemask::containsUV(slot, d.u, d.v))
                     continue;
             }
-            dropAtImageUV(d.u, d.v, xf.dw, xf.dh, d.radiusPx, d.strength, "bass");
+            dropAtImageUV(d.u, d.v, xf.dw, xf.dh, d.radiusPx, d.strength, "bass", d.skipPerspFade);
             d.triggerTime = -1.0; // 标记已处理
         }
         // 移除已处理的落点
@@ -1040,13 +1043,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             s_smV = mv;
             smU = mu;
             smV = mv;
-            dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 0.75f, clickStr, "click");
+            dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 0.75f, clickStr, "click", false);
             s_dropU = smU;
             s_dropV = smV;
         } else if (!buttonDown) {
             // 轨迹: 仅鼠标未按下时, 按距离间距触发
             if (s_dropU < 0.0f) {
-                dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move");
+                dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move", false);
                 s_dropU = smU;
                 s_dropV = smV;
             } else {
@@ -1056,7 +1059,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
                 float dv = smV - s_dropV;
                 float dist = std::sqrt(du * du + dv * dv);
                 if (dist >= dropSpacingUV) {
-                    dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move");
+                    dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move", false);
                     s_dropU = smU;
                     s_dropV = smV;
                 }
@@ -1141,7 +1144,8 @@ void injectDropAt(float u, float v, float radiusPx, float strength) {
     if (strength < 0.0f) strength = 0.0f;
     if (strength < 1e-6f) return;
     // maskSlot=-1 表示不做mask复核 (精确位置注入)
-    s_pendingDrops.push_back({u, v, radiusPx, strength, -1, 0.0});
+    // skipPerspFade=true: 声场模式跳过透视高度衰减, 中高频力度不被削弱
+    s_pendingDrops.push_back({u, v, radiusPx, strength, -1, 0.0, true});
 }
 
 void injectDelayedDrops(int count, float radiusPx, float strength,

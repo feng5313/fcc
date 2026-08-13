@@ -2646,7 +2646,7 @@
       "vfxA": 0.18,
       "vfxB": 0.5,
       "vfxC": 0.56,
-      "vfxD": 0.5,
+      "vfxD": 0.68,
       "vfxE": 0.8,
       "vfxF": 0.5,
       "viewAngle": 0.5,
@@ -2698,7 +2698,7 @@
     "windWavelength": 0.4
   },
   "rotation": 0,
-  "ts": 1786647713,
+  "ts": 1786656762,
   "undo": [
     [
       {
