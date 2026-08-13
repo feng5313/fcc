@@ -1233,6 +1233,41 @@ static void thumbWorker() {
 
         // 音乐文件: 封面提取（内嵌 → .fcc.json → fcc.jpg）
         if (ImageList::isMusicFile(utf8ToPath(item.path))) {
+            // ---- Disk cache: check .fcc_cache/<filename>.jpg first ----
+            std::string mDir = item.path;
+            size_t ms = mDir.find_last_of("/\\");
+            std::string mParentDir = (ms != std::string::npos) ? mDir.substr(0, ms) : ".";
+            std::string mFn = (ms != std::string::npos) ? mDir.substr(ms + 1) : mDir;
+            size_t mdot = mFn.rfind('.');
+            if (mdot != std::string::npos) mFn = mFn.substr(0, mdot);
+            for (auto& c : mFn)
+                if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+            std::string mCacheDir = mParentDir + "\\.fcc_cache";
+            std::string mCachePath = mCacheDir + "\\" + mFn + ".jpg";
+
+            bool cacheHit = false;
+            {
+                namespace fsf = std::filesystem;
+                auto musicFsPath = utf8ToPath(item.path);
+                auto mCacheFsPath = utf8ToPath(mCachePath);
+                std::error_code ec;
+                if (fsf::exists(mCacheFsPath, ec) && fsf::exists(musicFsPath, ec)) {
+                    auto musicTime = fsf::last_write_time(musicFsPath, ec);
+                    auto cacheTime = fsf::last_write_time(mCacheFsPath, ec);
+                    if (!ec && cacheTime >= musicTime) {
+                        PixelData cpd = decodeFileDownsampled(mCachePath, item.maxDim);
+                        if (cpd.pixels && cpd.w > 0 && cpd.h > 0) {
+                            size_t csz = (size_t)cpd.w * cpd.h * 4;
+                            std::vector<uint8_t> cbuf(cpd.pixels->data(), cpd.pixels->data() + csz);
+                            publishThumbReady(item.path, std::move(cbuf), cpd.w, cpd.h,
+                                              cpd.origW, cpd.origH, -1.0);
+                            cacheHit = true;
+                        }
+                    }
+                }
+            }
+            if (cacheHit) continue;
+
             bool ok = false;
             uint8_t* px = nullptr;
             int tw = 0, th = 0, ow = 0, oh = 0;
@@ -1248,6 +1283,30 @@ static void thumbWorker() {
             if (ok && px && tw > 0 && th > 0) {
                 std::vector<uint8_t> buf(px, px + (size_t)tw * th * 4);
                 free(px);
+                // Save to disk cache (.fcc_cache/<filename>.jpg)
+                {
+                    std::error_code ec;
+                    std::filesystem::create_directories(utf8ToPath(mCacheDir), ec);
+                    std::vector<uint8_t> jpgBuf;
+                    auto captureFn = [](void* ctx, void* data, int size) {
+                        auto* p = (std::vector<uint8_t>*)ctx;
+                        p->insert(p->end(), (uint8_t*)data, (uint8_t*)data + size);
+                    };
+                    stbi_write_jpg_to_func(captureFn, &jpgBuf, tw, th, 4, buf.data(), 90);
+                    if (!jpgBuf.empty()) {
+                        int wlen = MultiByteToWideChar(CP_UTF8, 0, mCachePath.c_str(), -1, nullptr, 0);
+                        std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
+                        if (wlen > 1)
+                            MultiByteToWideChar(CP_UTF8, 0, mCachePath.c_str(), -1, wPath.data(), wlen);
+                        HANDLE h = CreateFileW(wPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                        if (h != INVALID_HANDLE_VALUE) {
+                            DWORD wr = 0;
+                            WriteFile(h, jpgBuf.data(), (DWORD)jpgBuf.size(), &wr, nullptr);
+                            CloseHandle(h);
+                        }
+                    }
+                }
                 publishThumbReady(item.path, std::move(buf), tw, th, ow, oh, -1.0);
             } else {
                 if (px) free(px);

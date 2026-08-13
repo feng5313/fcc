@@ -1110,6 +1110,7 @@ bool ensureEditorInitialized() {
                     ctx.layers.clear();
                     ctx.sourceImagePath = path;
                     ctx.initCanvas(canvasW, canvasH);
+                    bool hasCroppedLayer = false; // 检测Krita等第三方格式(图层尺寸<画布)
                     // 按XML中的layer顺序加载各层
                     size_t searchPos = 0;
                     while (true) {
@@ -1165,6 +1166,8 @@ bool ensureEditorInitialized() {
                                     int lw = 0, lh = 0, lch = 0;
                                     unsigned char* rgba = stbi_load_from_memory(pngData.data(), (int)pngData.size(), &lw, &lh, &lch, 4);
                                     if (rgba && lw > 0 && lh > 0) {
+                                        // 检测Krita格式: PNG尺寸≠画布尺寸
+                                        if (lw != canvasW || lh != canvasH) hasCroppedLayer = true;
                                         // 检测PNG原始通道数: 灰度PNG(stbi_info comp<=2)需要特殊处理
                                         // 旧版ORA(commit 49914e04)将mask保存为灰度PNG, 灰度值=eraseMask
                                         // stbi_load(4通道)将灰度转为RGBA(G,G,G,255), alpha被强制为255
@@ -1196,10 +1199,24 @@ bool ensureEditorInitialized() {
                                             if (lw == canvasW && lh == canvasH) {
                                                 std::memcpy(l->pixels.data(), rgba, (size_t)lw*lh*4);
                                             } else {
+                                                // 图层尺寸≠画布尺寸(Krita等第三方工具):
+                                                // 将图层PNG像素放置到画布坐标(offX, offY)处
+                                                // 需正确处理负偏移和越界裁剪
                                                 l->pixels.assign((size_t)canvasW * canvasH * 4, 0);
-                                                for (int y = 0; y < std::min(lh, canvasH); y++)
-                                                    std::memcpy(l->pixels.data() + (size_t)(y + offY) * canvasW * 4 + (size_t)offX * 4,
-                                                                rgba + (size_t)y * lw * 4, (size_t)std::min(lw, canvasW - offX) * 4);
+                                                int dstX0 = std::max(0, offX);
+                                                int dstY0 = std::max(0, offY);
+                                                int dstX1 = std::min(canvasW, offX + lw);
+                                                int dstY1 = std::min(canvasH, offY + lh);
+                                                int srcX0 = std::max(0, -offX);
+                                                int srcY0 = std::max(0, -offY);
+                                                int copyW = dstX1 - dstX0;
+                                                int copyH = dstY1 - dstY0;
+                                                for (int y = 0; y < copyH; y++) {
+                                                    std::memcpy(
+                                                        l->pixels.data() + (size_t)(dstY0 + y) * canvasW * 4 + (size_t)dstX0 * 4,
+                                                        rgba + (size_t)(srcY0 + y) * lw * 4 + (size_t)srcX0 * 4,
+                                                        (size_t)copyW * 4);
+                                                }
                                             }
                                         }
                                         stbi_image_free(rgba);
@@ -1253,8 +1270,16 @@ bool ensureEditorInitialized() {
                                         l->opacity = opacity;
                                         l->visible = visible;
                                         l->locked = layerLocked;
-                                        l->offsetX = (float)offX;
-                                        l->offsetY = (float)offY;
+                                        // 偏移处理:
+                                        // - fcc格式(layer尺寸==画布尺寸): 像素直接memcpy, offX/offY是渲染偏移
+                                        // - Krita格式(layer尺寸<画布尺寸): 像素已放置到(offX,offY), 渲染偏移应为0
+                                        if (lw == canvasW && lh == canvasH) {
+                                            l->offsetX = (float)offX;
+                                            l->offsetY = (float)offY;
+                                        } else {
+                                            l->offsetX = 0;
+                                            l->offsetY = 0;
+                                        }
                                         l->texDirty = true;
                                         // 记录0号图层(第一个)是否有fcc_locked属性: 旧版ORA缺省时0号默认锁定
                                         if (ctx.layers.empty() && !hasLockAttr) firstLockAttrMissing = true;
@@ -1277,20 +1302,30 @@ bool ensureEditorInitialized() {
                             }
                         }
                     }
+                    // 检测是否为第三方工具(Krita等)保存的ORA:
+                    // Krita使用TOP-DOWN图层顺序(第一个=最顶层), 与OpenRaster规范相反(第一个=最底层)
+                    // fcc自身保存的ORA使用bottom-up顺序且每层尺寸=画布尺寸
+                    // 检测方法: 存在PNG尺寸≠画布尺寸的图层 = Krita格式, 需要反转图层顺序
+                    bool isKritaFormat = hasCroppedLayer;
+                    if (isKritaFormat && ctx.layers.size() > 1) {
+                        std::reverse(ctx.layers.begin(), ctx.layers.end());
+                        // Krita格式: 不要重命名/锁定0号图层(那是Krita的顶层,不是fcc原图)
+                    } else {
+                        // fcc格式: 0号原图图层命名=文件名(无扩展名)
+                        if (!ctx.layers.empty()) {
+                            std::string fn = path;
+                            auto slash = fn.find_last_of("\\/");
+                            if (slash != std::string::npos) fn = fn.substr(slash+1);
+                            auto dot = fn.find_last_of('.');
+                            if (dot != std::string::npos) fn = fn.substr(0, dot);
+                            if (!fn.empty()) ctx.layers[0]->name = fn;
+                        }
+                        // fcc格式: 0号原图默认锁定
+                        if (!ctx.layers.empty() && firstLockAttrMissing) ctx.layers[0]->locked = true;
+                    }
                     ctx.activeLayerIdx = (int)ctx.layers.size() > 1 ? 1 : 0;
                     ctx.compositeDirty = true;
-                    // 0号原图图层命名=文件名(无扩展名)
-                    if (!ctx.layers.empty()) {
-                        std::string fn = path;
-                        auto slash = fn.find_last_of("\\/");
-                        if (slash != std::string::npos) fn = fn.substr(slash+1);
-                        auto dot = fn.find_last_of('.');
-                        if (dot != std::string::npos) fn = fn.substr(0, dot);
-                        if (!fn.empty()) ctx.layers[0]->name = fn;
-                    }
-                    // 0号原图默认锁定 (新版ORA保存fcc_locked则尊重保存值; 旧版缺省时锁定)
-                    if (!ctx.layers.empty() && firstLockAttrMissing) ctx.layers[0]->locked = true;
-                    dbgPrint("[editor] loaded ora: %s %dx%d %zu layers\n", path.c_str(), canvasW, canvasH, ctx.layers.size());
+                    dbgPrint("[editor] loaded ora: %s %dx%d %zu layers (krita=%d)\n", path.c_str(), canvasW, canvasH, ctx.layers.size(), isKritaFormat ? 1 : 0);
                     notifyLayersChanged(); // 重建overlay曲线
                     clearHistory();
                     pushHistorySnapshot();

@@ -1114,9 +1114,17 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                 if (pos != std::string::npos) canvasH = std::atoi(stackXml.c_str() + pos + 3);
             }
             if (canvasW > 0 && canvasH > 0) {
-                // 单遍合成: 按图层顺序从下到上, 与editor.cpp compositeLayers语义一致
-                // normal图层alpha合成; mask图层擦除当前已合成内容(仅影响下方图层); curve图层跳过
-                std::vector<uint8_t> composited((size_t)canvasW * canvasH * 4, 0);
+                // 收集所有图层信息(第一遍), 用于检测图层顺序
+                struct OraLayerInfo {
+                    std::string src;
+                    int offX, offY;
+                    float opacity;
+                    bool visible;
+                    bool isMask;
+                    bool isCurve;
+                    int lw, lh; // PNG尺寸
+                };
+                std::vector<OraLayerInfo> oraLayers;
                 size_t searchPos = 0;
                 while (true) {
                     auto layerPos = stackXml.find("<layer", searchPos);
@@ -1125,32 +1133,60 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                     if (layerEnd == std::string::npos) break;
                     std::string layerTag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
                     searchPos = layerEnd + 2;
-                    bool isMask = (layerTag.find("fcc_type=\"mask\"") != std::string::npos);
-                    bool isCurve = (layerTag.find("fcc_type=\"curve\"") != std::string::npos);
-                    // curve图层的eraseMask仅用于编辑器选区, 不影响最终显示
-                    if (isCurve) continue;
+
+                    OraLayerInfo info;
+                    info.offX = 0; info.offY = 0;
+                    info.opacity = 1.f;
+                    info.visible = true;
+                    info.isMask = (layerTag.find("fcc_type=\"mask\"") != std::string::npos);
+                    info.isCurve = (layerTag.find("fcc_type=\"curve\"") != std::string::npos);
+                    info.lw = 0; info.lh = 0;
                     // 提取src
-                    std::string src;
                     auto srcPos = layerTag.find("src=\"");
                     if (srcPos != std::string::npos) {
                         auto srcEnd = layerTag.find('"', srcPos + 5);
-                        src = layerTag.substr(srcPos + 5, srcEnd - srcPos - 5);
+                        info.src = layerTag.substr(srcPos + 5, srcEnd - srcPos - 5);
                     }
                     // 提取opacity
-                    float opacity = 1.f;
                     auto opPos = layerTag.find("opacity=\"");
-                    if (opPos != std::string::npos) opacity = (float)std::atof(layerTag.c_str() + opPos + 9);
+                    if (opPos != std::string::npos) info.opacity = (float)std::atof(layerTag.c_str() + opPos + 9);
                     // 提取visibility
-                    bool visible = true;
-                    if (layerTag.find("visibility=\"hidden\"") != std::string::npos) visible = false;
+                    if (layerTag.find("visibility=\"hidden\"") != std::string::npos) info.visible = false;
                     // 提取x,y offset
-                    int offX = 0, offY = 0;
                     auto xPos = layerTag.find("x=\"");
-                    if (xPos != std::string::npos) offX = std::atoi(layerTag.c_str() + xPos + 3);
+                    if (xPos != std::string::npos) info.offX = std::atoi(layerTag.c_str() + xPos + 3);
                     auto yPos = layerTag.find("y=\"");
-                    if (yPos != std::string::npos) offY = std::atoi(layerTag.c_str() + yPos + 3);
-                    if (!visible || src.empty()) continue;
-                    int fi = zipFindFile(entries, src);
+                    if (yPos != std::string::npos) info.offY = std::atoi(layerTag.c_str() + yPos + 3);
+                    // 读取PNG尺寸(不解码像素)
+                    if (!info.src.empty()) {
+                        int fi2 = zipFindFile(entries, info.src);
+                        if (fi2 >= 0) {
+                            auto pngBuf2 = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[fi2]);
+                            if (!pngBuf2.empty())
+                                stbi_info_from_memory(pngBuf2.data(), (int)pngBuf2.size(), &info.lw, &info.lh, nullptr);
+                        }
+                    }
+                    oraLayers.push_back(std::move(info));
+                }
+                // 检测是否为第三方工具(Krita等)保存的ORA:
+                // Krita使用TOP-DOWN图层顺序(第一个=最顶层), 与OpenRaster规范相反(第一个=最底层)
+                // fcc自身保存的ORA使用bottom-up顺序且每层尺寸=画布尺寸
+                // 检测: 存在尺寸≠画布尺寸的图层 = Krita格式, 需要反转图层顺序
+                bool isKritaFormat = false;
+                for (auto& li : oraLayers) {
+                    if (li.lw > 0 && li.lh > 0 && (li.lw != canvasW || li.lh != canvasH)) {
+                        isKritaFormat = true; break;
+                    }
+                }
+                if (isKritaFormat)
+                    std::reverse(oraLayers.begin(), oraLayers.end());
+
+                // 单遍合成: 按图层顺序从下到上, 与editor.cpp compositeLayers语义一致
+                // normal图层alpha合成; mask图层擦除当前已合成内容(仅影响下方图层); curve图层跳过
+                std::vector<uint8_t> composited((size_t)canvasW * canvasH * 4, 0);
+                for (auto& info : oraLayers) {
+                    if (!info.visible || info.src.empty() || info.isCurve) continue;
+                    int fi = zipFindFile(entries, info.src);
                     if (fi < 0) continue;
                     auto pngBuf = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[fi]);
                     if (pngBuf.empty()) continue;
@@ -1164,18 +1200,18 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                     int infoW, infoH, infoComp;
                     stbi_info_from_memory(pngBuf.data(), (int)pngBuf.size(), &infoW, &infoH, &infoComp);
                     bool isGrayPNG = (infoComp <= 2);
-                    if (isMask) {
+                    if (info.isMask) {
                         // mask图层: 擦除当前已合成内容(仅影响下方图层)
                         // RGBA PNG: alpha通道=擦除强度
                         // 灰度PNG(旧版兼容): 灰度值(R通道)=擦除强度
                         int maskChan = isGrayPNG ? 0 : 3;
-                        for (int y = 0; y < lh && y + offY < canvasH; y++) {
-                            if (y + offY < 0) continue;
-                            for (int x = 0; x < lw && x + offX < canvasW; x++) {
-                                if (x + offX < 0) continue;
+                        for (int y = 0; y < lh && y + info.offY < canvasH; y++) {
+                            if (y + info.offY < 0) continue;
+                            for (int x = 0; x < lw && x + info.offX < canvasW; x++) {
+                                if (x + info.offX < 0) continue;
                                 int si = (y * lw + x) * 4;
-                                int di = ((y + offY) * canvasW + (x + offX)) * 4;
-                                float eraseStrength = (rgba[si+maskChan] / 255.f) * opacity;
+                                int di = ((y + info.offY) * canvasW + (x + info.offX)) * 4;
+                                float eraseStrength = (rgba[si+maskChan] / 255.f) * info.opacity;
                                 if (eraseStrength > 0.001f) {
                                     float factor = 1.f - eraseStrength;
                                     composited[di+0] = (uint8_t)std::clamp(composited[di+0]*factor, 0.f, 255.f);
@@ -1187,13 +1223,13 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                         }
                     } else {
                         // normal图层: 非预乘Alpha合成 (与editor.cpp compositeLayers一致)
-                        for (int y = 0; y < lh && y + offY < canvasH; y++) {
-                            if (y + offY < 0) continue;
-                            for (int x = 0; x < lw && x + offX < canvasW; x++) {
-                                if (x + offX < 0) continue;
+                        for (int y = 0; y < lh && y + info.offY < canvasH; y++) {
+                            if (y + info.offY < 0) continue;
+                            for (int x = 0; x < lw && x + info.offX < canvasW; x++) {
+                                if (x + info.offX < 0) continue;
                                 int si = (y * lw + x) * 4;
-                                int di = ((y + offY) * canvasW + (x + offX)) * 4;
-                                float sa = (rgba[si+3] / 255.f) * opacity;
+                                int di = ((y + info.offY) * canvasW + (x + info.offX)) * 4;
+                                float sa = (rgba[si+3] / 255.f) * info.opacity;
                                 if (sa <= 0.f) continue;
                                 float da = composited[di+3] / 255.f;
                                 float outA = sa + da * (1.f - sa);

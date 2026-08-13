@@ -1,12 +1,23 @@
-// zip_reader.h — 最小ZIP读取器 (仅STORED模式)
+// zip_reader.h — 最小ZIP读取器 (STORED + DEFLATE)
 // 用于OpenRaster(.ora)格式读取
-// fcc保存ora时使用STORED模式, 所以只需STORED读取即可
-// 第三方工具生成的DEFLATE压缩ora暂不支持
+// fcc自身保存ora时使用STORED模式, Krita等第三方工具使用DEFLATE压缩
+// DEFLATE解压使用stb_image内置的zlib解码器 (stbi_zlib_decode_noheader_malloc)
 #pragma once
 #include <cstdint>
 #include <cstring>
 #include <vector>
 #include <string>
+
+// 声明stb_image的zlib解码函数 (raw DEFLATE, 无zlib头)
+// 该函数在包含STB_IMAGE_IMPLEMENTATION的编译单元中定义
+#ifdef __cplusplus
+extern "C" {
+#endif
+char *stbi_zlib_decode_noheader_malloc(const char *buffer, int len, int *outlen);
+void  stbi_image_free(void *retval_from_stbi_load);
+#ifdef __cplusplus
+}
+#endif
 
 struct ZipFileEntry {
     std::string name;
@@ -76,7 +87,19 @@ inline std::vector<uint8_t> zipExtractFile(const uint8_t* data, size_t size, con
     if (entry.compressionMethod == 0) {
         return std::vector<uint8_t>(data + dataOffset, data + dataOffset + compSize);
     }
-    // DEFLATE: 暂不支持
+    // DEFLATE: 使用stb_image内置的zlib解码器解压raw deflate数据
+    if (entry.compressionMethod == 8) {
+        int outLen = 0;
+        char* decompressed = stbi_zlib_decode_noheader_malloc(
+            (const char*)(data + dataOffset), (int)compSize, &outLen);
+        if (!decompressed || outLen <= 0) {
+            if (decompressed) stbi_image_free(decompressed);
+            return {};
+        }
+        std::vector<uint8_t> result(decompressed, decompressed + outLen);
+        stbi_image_free(decompressed);
+        return result;
+    }
     return {};
 }
 
