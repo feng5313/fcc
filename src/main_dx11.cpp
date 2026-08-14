@@ -1944,32 +1944,34 @@ int main(int argc, char **argv) {
                 lastBright = bright;
             }
 
-            // 3. 光晕检测: 边缘区域(翅膀外)是否有溢出光
-            // 检查粒子bounding box外缘10px的亮度
+            // 3. 光晕检测: 外围暗像素环 (翅膀mesh的亮核心 + 向外淡出的光晕)
+            // 找所有非零像素bbox, 检查外圈是否有"暗但非零"的渐变像素(光晕特征)
             int glowPixels = 0;
-            // 先找bounding box
             int minX = testW, maxX = 0, minY = testH, maxY = 0;
+            // 亮核心: 亮度>40 (mesh翅膀), 暗光环: 亮度5~40 (光晕)
+            int coreCount = 0;
+            int haloCount = 0;
+            long long coreLum = 0, haloLum = 0;
             for (int y = 0; y < testH; y++) {
                 for (int x = 0; x < testW; x++) {
                     int idx = (y * testW + x) * 4;
-                    if (px[idx] > 5 || px[idx+1] > 5 || px[idx+2] > 5 || px[idx+3] > 5) {
+                    int lum = (px[idx] * 299 + px[idx+1] * 587 + px[idx+2] * 114) / 1000;
+                    if (lum > 5 || px[idx+3] > 5) {
                         if (x < minX) minX = x; if (x > maxX) maxX = x;
                         if (y < minY) minY = y; if (y > maxY) maxY = y;
                     }
+                    if (lum > 40) { coreCount++; coreLum += lum; }
+                    else if (lum > 5) { haloCount++; haloLum += lum; }
                 }
             }
-            // 检查bounding box边缘外扩10px范围是否有光晕
             int bbW = maxX - minX, bbH = maxY - minY;
-            if (bbW > 10 && bbH > 10) {
-                for (int y = std::max(0, minY - 10); y < std::min(testH, maxY + 10); y++) {
-                    for (int x = std::max(0, minX - 10); x < std::min(testW, maxX + 10); x++) {
-                        // 只看bounding box外的像素
-                        if (x >= minX && x <= maxX && y >= minY && y <= maxY) continue;
-                        int idx = (y * testW + x) * 4;
-                        int lum = (px[idx] * 299 + px[idx+1] * 587 + px[idx+2] * 114) / 1000;
-                        if (lum > 20) glowPixels++;
-                    }
-                }
+            // 光晕 = 暗光环像素数量 / 亮核心数量
+            if (coreCount > 0 && haloCount > 0) {
+                float haloRatio = (float)haloCount / coreCount;
+                glowPixels = haloCount;
+                dbgPrint("[auto-test] %s: core=%d halo=%d haloRatio=%.2f haloAvgLum=%d\n",
+                         t.name, coreCount, haloCount, haloRatio, haloCount ? (int)(haloLum/haloCount) : 0);
+                if (logf) fprintf(logf, "corePixels=%d haloPixels=%d haloRatio=%.2f\n", coreCount, haloCount, haloRatio);
             }
 
             dbgPrint("[auto-test] %s: nonZero=%d/%d (%.1f%%) avgRGBA=(%d,%d,%d,%d) maxRGB=(%d,%d,%d)\n",
@@ -1986,13 +1988,13 @@ int main(int argc, char **argv) {
                 fprintf(logf, "bbox: (%d,%d)-(%d,%d) size=%dx%d\n", minX, minY, maxX, maxY, bbW, bbH);
                 fprintf(logf, "stripeTransitions: %d (center row Y=%d)\n", stripeTransitions, centerY);
                 fprintf(logf, "stripeRunLen: max=%d min=%d\n", maxRunLen, minRunLen == 999 ? 0 : minRunLen);
-                fprintf(logf, "glowPixels (outside bbox): %d\n", glowPixels);
+                fprintf(logf, "glowPixels (halo): %d\n", glowPixels);
 
                 // 诊断
                 if (coverage < 0.5) fprintf(logf, "DIAG: very low coverage, particle may not be rendering\n");
                 if (stripeTransitions > 20) fprintf(logf, "DIAG: high stripe transitions (%d), possible stripe artifact\n", stripeTransitions);
-                if (glowPixels > 10) fprintf(logf, "DIAG: glow halo detected (%d pixels outside bbox)\n", glowPixels);
-                else fprintf(logf, "DIAG: NO glow halo detected\n");
+                if (glowPixels > 10) fprintf(logf, "DIAG: glow halo detected (%d halo pixels)\n", glowPixels);
+                else fprintf(logf, "DIAG: NO glow halo detected (haloPixels=%d)\n", glowPixels);
                 if (maxR > 200 || maxG > 200 || maxB > 200) fprintf(logf, "DIAG: HDR/bright pixels present\n");
             }
         }

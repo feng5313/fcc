@@ -1857,8 +1857,9 @@ void main(){
     if(type<=3u || (type>=7u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u || type==16u){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    // additive 仅火星/萤火虫; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
-    if(uSkipMeshTypes==2 && !(type==4u||type==5u||type==13u)){
+    // additive 仅火星/萤火虫/烟花/昆虫光晕; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
+    // 昆虫光晕(type=16, isv>=8): Pass 2b additive 渲染大光晕溢出
+    if(uSkipMeshTypes==2 && !(type==4u||type==5u||type==13u||type==16u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
     if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==13u||type==16u)){
@@ -1935,6 +1936,21 @@ void main(){
         rot.x += (uEnvWind.x / 16.0) * leanK * tipW;
         rot.y += (uEnvWind.y / 16.0) * leanK * tipW;
     }
+    // === 昆虫光晕 (type=16, isv>=8): Pass 2b additive 大光晕溢出 ===
+    // 用大尺寸柔和圆形渐变模拟发光溢出效果
+    float isInsectGlowHalo = 0.0;
+    if(type==16u && uSkipMeshTypes==2){
+        int isvH = clamp(int(texIdxF) - 148, 0, 9);
+        if(isvH >= 8){
+            isInsectGlowHalo = 1.0;
+            // 光晕 quad 尺寸: 昆虫 mesh 大小的 ~4倍, 营造大面积溢出
+            rot = vec2(off.x, off.y);
+            flipSY = 1.0;
+            rs *= 4.0;
+            // 标记: 通过 vFlipScale=2.0 表示"光晕模式" (正常翻转在1.0附近)
+            flipS = 2.0;
+        }
+    }
     vec2 po=rot*vec2(rs,rs*flipSY);
     vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);
     float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
@@ -1992,6 +2008,13 @@ void main(){
     vGlow=0.0;
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
     else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=1.0;
+    // 昆虫光晕: isv>=8 时vGlow=1.0 (uTypeVfx[16].y用户可调)
+    else if(type==16u){
+        int isvH = clamp(int(texIdxF) - 148, 0, 9);
+        float userGlow = clamp(uTypeVfx[16].y, 0.0, 1.5);
+        if(userGlow > 0.001) vGlow = userGlow;
+        else if(isvH >= 8) vGlow = 1.0;
+    }
     float blinkFreq = 0.0;
     if(type==4u) blinkFreq=3.0;
     else if(type==5u) blinkFreq=1.5;
@@ -2854,6 +2877,37 @@ void main(){
     if(vLifeRatio<=0.0) discard;
     float atmosW = atmosCoverage(vType);
     if(atmosW < 0.002) discard;
+
+    // === 昆虫光晕 (type=16, Pass 2b additive): 柔和圆形渐变溢出 ===
+    // vFlipScale==2.0 标记光晕模式 (正常昆虫mesh路径不使用billboard FS)
+    if(vType==16u && vFlipScale > 1.5){
+        int isvH = clamp(vTexIdx - 148, 0, 9);
+        if(isvH >= 8){
+            // 光晕色: 跟随昆虫自定义颜色, 保持饱和度
+            vec3 haloC = (length(vColor.rgb) > 0.01) ? vColor.rgb : vec3(0.6, 0.3, 0.9);
+            // 到quad中心的距离 (0=中心, 1=边缘)
+            vec2 dc = vUV * 2.0 - 1.0;
+            float dist = length(dc);
+            // 柔和圆形衰减: exp(-d²) 中心亮边缘淡出
+            float falloff = exp(-dist * dist * 2.5);
+            // 边缘柔化: 近边缘平滑到0
+            falloff *= smoothstep(1.0, 0.55, dist);
+            // 时间脉动 (光晕呼吸)
+            float pulse = 0.85 + 0.15 * sin(uTime * 2.0 + vSeed * 0.3);
+            // 程序化斑点调制: 非均匀发光 (不用worleyCycleSample, 该函数在billboard FS不可用)
+            float cycH = 0.5 + 0.5 * sin(dist * 18.0 - uTime * 2.0 + vSeed);
+            cycH *= 0.5 + 0.5 * sin(dist * 27.0 + uTime * 1.5 + vSeed * 1.7);
+            float modu = 0.75 + cycH * 0.35;
+            // 光晕强度: 用户发光强度vGlow驱动
+            float glowI = clamp(vGlow, 0.2, 1.5);
+            vec3 rgb = haloC * falloff * modu * pulse * glowI * 1.20;
+            float a = falloff * clamp(vGlow, 0.1, 1.0) * 0.55;
+            if(a < 0.004) discard;
+            // additive SRC_ALPHA,ONE
+            fragColor = vec4(rgb * a, a);
+            return;
+        }
+    }
 
     if(vType==13u){
         vec3 rgb; float a; renderFirework(rgb, a);
@@ -5863,9 +5917,9 @@ void main(){
             col *= (0.90 + edgeBoost * 0.50);
             // === HDR发光: 炫彩蝶是发光体, 不受PBR压暗 ===
             float glowStr = max(vGlow, 0.0);
-            // 流光发光层 (叠加, 不受限)
-            col += flowCol * pow(flow, 1.5) * 1.20 * glowStr;
-            // 整体亮度提升 — 确保PBR后仍可见
+            // 流光发光层 (乘法mix保持色相, 不冲白)
+            col = mix(col, col * 1.80, pow(flow, 1.5) * glowStr);
+            // 整体亮度提升 — 确保shading后仍可见
             col *= 1.50;
 
             // DEBUG: uDebugMode==10 直接输出PBR前颜色
@@ -5979,28 +6033,35 @@ void main(){
             col *= (1.0 + vGlow * 0.5); // 乘法提亮, 保持色相
         }
         // === 炫彩蝶/小精灵光晕 (在shading之后, 确保发光溢出) ===
+        // 关键: 光晕用乘法(modulate)保持色相, 不用加法(会冲白)
         if(isv >= 8 && vGlow > 0.01){
             float gs = max(vGlow, 0.0);
             float spanAll = abs(vUV.y - 0.5) * 2.0;
-            // 光晕色: 用户自定义颜色 (跟随昆虫颜色)
-            vec3 haloC = (length(vColor.rgb) > 0.01) ? normalize(vColor.rgb + 0.001) : normalize(col + 0.001);
-            // 整体发光基底 — 强
-            col += haloC * (1.20 + gs * 0.80);
-            // 翅尖+外缘光晕溢出
+            // 光晕色: 用户自定义颜色 (跟随昆虫颜色), 保持饱和度
+            vec3 haloC = (length(vColor.rgb) > 0.01) ? vColor.rgb : col;
+
+            // 整体发光提亮 (乘法保持色相)
+            col *= (1.0 + gs * 0.60);
+
+            // 翅尖+外缘光晕增强 (乘法)
             float eGlow = smoothstep(0.10, 1.0, wingU) * smoothstep(0.05, 1.0, spanAll);
-            col += haloC * eGlow * (1.50 + gs * 1.50);
-            // 外缘描边强光晕
+            col *= (1.0 + eGlow * gs * 0.80);
+
+            // 外缘描边光晕 (乘法)
             float rHalo = smoothstep(0.50, 1.0, spanAll) * smoothstep(0.05, 1.0, wingU);
-            col += haloC * rHalo * (1.50 + gs * 1.50);
-            // 翅尖脉冲闪烁
+            col *= (1.0 + rHalo * gs * 0.80);
+
+            // 翅尖脉冲闪烁 (加法, 但用haloC有色相, 幅度小)
             float tip = smoothstep(0.4, 1.0, wingU) * (0.5 + 0.5 * sin(uTime * 3.0 + vSeed * 0.5));
-            col += haloC * tip * (0.80 + gs * 0.80);
-            // 时间呼吸: 整体亮度随时间脉动
-            float pulse = 0.40 * sin(uTime * 2.0 + vSeed * 0.3);
-            col += haloC * max(pulse, 0.0);
-            // worley流光斑点: 让光晕有细胞纹理的明暗变化 (非均匀发光)
+            col += haloC * tip * gs * 0.30;
+
+            // 时间呼吸: 整体亮度随时间脉动 (乘法)
+            float pulse = 1.0 + 0.15 * sin(uTime * 2.0 + vSeed * 0.3);
+            col *= pulse;
+
+            // worley流光斑点: 非均匀发光 (乘法调制)
             float cycGlow = worleyCycleSample(vec2(wingU * 4.0 + uTime * 0.3, vUV.y * 4.0), uTime, 5.0, 1.2);
-            col += haloC * pow(cycGlow, 2.0) * (0.80 + gs * 0.80);
+            col *= (0.80 + pow(cycGlow, 1.5) * gs * 0.60);
         }
         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
         col = clamp(col, 0.0, 4.0);
