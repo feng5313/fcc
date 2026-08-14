@@ -5961,7 +5961,7 @@ void main(){
         else if(isv==5){ rough=0.22; metal=0.6; spec=0.6; nFreq=100.0; }
         else if(isv==6||isv==7){ rough=0.30; spec=0.5; nFreq=140.0; }
         else if(isv==4){ rough=0.45; spec=0.25; nFreq=110.0; }
-        else if(isv==8){ rough=0.15; metal=0.3; spec=0.8; nFreq=150.0; }
+        else if(isv==8){ rough=0.35; metal=0.0; spec=0.4; nFreq=80.0; }
         else if(isv==9){ rough=0.35; nFreq=150.0; }
         else if(vAtlasColor != 0) { nFreq=140.0; }
         else { spec=0.15; rough=0.55; nFreq=120.0; }
