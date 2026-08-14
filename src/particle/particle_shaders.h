@@ -1373,34 +1373,48 @@ void main(){
             return;
         }
     } else {
-        // === 虚幻昆虫散落发光粉末 ===
-        // variant >= 8 (炫彩蝶/小精灵) 飞行时定期散落发光粉末粒子
-        // 粉末为 type=4 (Spark) 走 billboard 发光渲染路径
+        // === 虚幻昆虫星尘粒子 ===
+        // variant >= 8 (炫彩蝶/小精灵) 飞行时持续散落星尘粒子
+        // 参考 fireworks crackle 粒子: 持续发射, 数量减半(~5/s), 闪烁, 颜色跟随昆虫自定义颜色
         if(type==16u && shapeParam >= 8.0){
-            // 每粒子约每0.1秒散落一粒粉末 (60fps下≈每6帧)
+            // ~8.5% per frame ≈ 5/s (相比原版~17%减半)
             float dustChance = fract(sin(seed * 0.017 + time * 9.7) * 43758.5453);
-            if(dustChance > 0.83){ // ~17% per frame ≈ 10/s
+            if(dustChance > 0.915){
                 uint dustSlot;
                 if(fwAllocChild(dustSlot)){
                     float insectHue = p.typeColor.z; // 昆虫色相
                     float ds = fract(sin(seed * 0.043 + time * 13.7) * 16384.0);
                     float ds2 = fract(sin(seed * 0.089 + time * 7.3) * 8192.0);
                     float ds3 = fract(sin(seed * 0.061 + time * 5.1) * 24634.1);
-                    // 粉末位置: 昆虫当前位置 + 小随机偏移
-                    vec3 dpos = pos + vec3((ds-0.5)*size*0.8, (ds2-0.5)*size*0.5, (ds3-0.5)*size*0.4);
-                    // 粉末速度: 继承昆虫部分速度 + 缓慢下落
-                    vec3 dvel = vel * 0.15 + vec3((ds-0.5)*8.0, -15.0 - ds2*10.0, (ds3-0.5)*4.0);
-                    float dLife = 0.6 + ds * 1.2; // 0.6~1.8s
-                    float dSize = 2.0 + ds2 * 4.0; // 2~6px
-                    // 粉末色相: 继承昆虫色相 + 随机偏移
-                    float dHue = (insectHue < 0.0) ? (200.0 + ds * 160.0) : (floor(insectHue) + (ds - 0.5) * 60.0);
+                    float ds4 = fract(sin(seed * 0.037 + time * 3.1) * 31415.9);
+                    // 星尘位置: 昆虫当前位置 + 随机偏移(翅膀范围内)
+                    vec3 dpos = pos + vec3((ds-0.5)*size*0.9, (ds2-0.5)*size*0.6, (ds3-0.5)*size*0.5);
+                    // 星尘速度: 继承昆虫速度 + 向四周飘散(参考crackle散布模式)
+                    vec3 dvel = vel * 0.10 + vec3(
+                        (ds-0.5)*15.0,    // 水平散布
+                        -8.0 - ds2*12.0,   // 缓慢下落
+                        (ds3-0.5)*8.0);    // 深度散布
+                    // 寿命: crackle风格(0.3~2.5s), 长寿命让星尘缓飘更久
+                    float dLife = 0.3 + ds * 2.2;
+                    // 大小: crackle风格, 大小随机(多数小而暗, 少数大而亮)
+                    float dSize = 1.5 + ds2 * ds2 * 7.0; // 1.5~8.5px, 多数偏小
+                    // 色相: 颜色跟随昆虫自定义颜色 + 小幅随机偏移
+                    float dHue = (insectHue < 0.0) ? (200.0 + ds * 160.0) : (floor(insectHue) + (ds - 0.5) * 30.0);
+                    // 亮度: 高饱和+高亮度, 让星尘像微型crackle火星
+                    float dLit = 0.70 + ds4 * 0.25;
+                    // sat override: 高饱和度
+                    float dSat = 0.90 + ds3 * 0.08;
+                    // hue编码: 整数部分=hue, 小数部分=saturation
+                    float hueCoded = floor(dHue) + dSat;
                     Particle dust;
                     dust.posSize = vec4(dpos, dSize);
                     dust.velLife = vec4(dvel, dLife);
                     dust.rotation = vec4(0.0, 0.0, dLife, 0.0);
-                    dust.angVel = vec4(0.0, seed + ds * 100.0, 0.0, 0.0);
-                    dust.typeColor = vec4(4.0, -1.0, dHue + 0.8, 0.9); // type=4 Spark, hue编码
-                    dust.extra = vec4(0.9, 0.0, 0.0, 0.0); // alpha=0.9
+                    dust.angVel = vec4(ds * 20.0, seed + ds * 100.0, 0.0, 0.0); // decay=ds*20 (crackle风格衰减)
+                    // type=4 Spark → 走 billboard 发光渲染路径, hue跟随昆虫
+                    dust.typeColor = vec4(4.0, -1.0, hueCoded + 0.9, dLit);
+                    // alpha随寿命渐隐 + crackle式高alpha
+                    dust.extra = vec4(0.85 + ds4 * 0.15, 0.0, 0.0, 0.0);
                     particles[dustSlot] = dust;
                 }
             }
@@ -5801,15 +5815,15 @@ void main(){
             col = morphoBase;
         }
         // ====================================================================
-        // 炫彩蝶(isv==8): 虚幻炫彩 — 流动彩虹+脉冲发光+自定义色相
+        // 炫彩蝶(isv==8): 细胞噪声光影变幻 (particle_worley.cache) + 光晕溢出
+        // 用 worleyCycleSample (uWorleyCycleTex) 替代 atlas slot 158 的 worley 流光,
+        // 获得更真实的细胞噪声动画效果
         // ====================================================================
         else if(isv == 8){
-            // 炫彩蝶: 紫色发光翅面 + worley流光UV动画 + 翅脉细节 + 边缘增亮50%
-            // v47fix: 纹理细节必须可见(非纯色面片) — 用纹理亮度调制明暗产生翅脉/鳞片
             vec3 texCol = tc.rgb;
             float lum = dot(texCol, vec3(0.299, 0.587, 0.114));
-            float texDetail = lum;  // 纹理明暗细节 0~1
-            // 用户自定义色相 (vColor 已含 hue/lit 转换)
+            float texDetail = lum;
+            // 用户自定义色相
             vec3 userCol = vColor.rgb;
             float userMax = max(userCol.r, max(userCol.g, userCol.b));
             float userMin = min(userCol.r, min(userCol.g, userCol.b));
@@ -5823,49 +5837,97 @@ void main(){
             }
             float span = abs(vUV.y - 0.5) * 2.0;
 
-            // === worley流光: 双层UV动画, 从atlas slot 158采样 ===
-            vec4 worleySlot = uAtlasUVs[158];
-            vec2 wuv1 = vec2(wingU * 3.0 + uTime * 0.15, vUV.y * 3.0 - uTime * 0.10);
-            vec2 auv1 = mix(worleySlot.xy, worleySlot.zw, fract(wuv1));
-            vec3 wn1 = texture(uTextureAtlas, auv1).rgb;
-            vec2 wuv2 = vec2(wingU * 5.0 - uTime * 0.12, vUV.y * 2.0 + uTime * 0.08);
-            vec2 auv2 = mix(worleySlot.xy, worleySlot.zw, fract(wuv2));
-            vec3 wn2 = texture(uTextureAtlas, auv2).rgb;
-            float flow1 = pow(1.0 - wn1.r, 1.5);
-            float flow2 = pow(1.0 - wn2.r, 1.5);
+            // === 细胞噪声光影变幻: worleyCycleSample (particle_worley.cache / uWorleyCycleTex) ===
+            // 双层细胞噪声: 密集层(细鳞片) + 稀疏层(大斑纹), 不同速度/周期
+            float w1 = worleyCycleSample(vec2(wingU * 4.0, vUV.y * 4.0), uTime, 8.0, 1.0);
+            float w2 = worleyCycleSample(vec2(wingU * 2.5 + 0.3, vUV.y * 2.0 + 0.1), uTime, 12.0, 0.7);
+            // F1→flow: 细胞中心亮, 边缘暗 (1-F1 模式: 边缘→1→亮)
+            float flow1 = pow(1.0 - w1, 1.5);
+            float flow2 = pow(1.0 - w2, 1.2);
+            // 多频段叠加: 密层提供细节纹理, 稀层提供大尺度流光
             float flow = clamp(flow1 * 0.6 + flow2 * 0.4, 0.0, 1.0);
-            flow *= (0.6 + wn1.g * 0.8);
+            // 次级细节: F2差值(F2-F1)模拟细胞边缘描边
+            float edge1 = 1.0 - smoothstep(0.0, 0.3, w1);
+            flow *= (0.55 + edge1 * 0.55);
 
-            // === 色相流动: 用户色相 + worley B通道驱动偏移 ===
-            float hueShift = wn1.b * 0.08 + sin(uTime * 0.4 + wingU * 6.28) * 0.04;
+            // === 色相流动: 用户色相 + 细胞相位驱动偏移 ===
+            float hueShift = w1 * 0.10 + sin(uTime * 0.4 + wingU * 6.28) * 0.04;
             float hue1 = mod(userH + hueShift + 1.0, 1.0);
             float hue2 = mod(userH - hueShift * 0.7 + 0.5, 1.0);
 
-            // 基色(谷底): 饱和紫色 (fshsl参数顺序=(h,亮度,饱和度), 亮度适中/饱和度高 → 不是淡白!)
+            // 基色(谷底): 饱和色 (暗部)
             vec3 baseCol = fshsl(hue1, 0.48 + texDetail * 0.12, 0.85);
-            // 流光色(峰): 高饱和亮色
+            // 流光色(峰): 高饱和亮色 (细胞中心)
             vec3 flowCol = fshsl(hue2, 0.60 + flow * 0.15, 0.92);
-            // 翅面 = lerp(紫底→流光斑) 而非 additive, 保持谷底有暗部
             col = mix(baseCol, flowCol, flow * 0.55);
 
-            // 翅根暗化: 根部0.30x → 翅尖1.0x, 径向亮度梯度
+            // 翅根暗化
             float rootDark = smoothstep(0.0, 0.25, wingU);
             col *= mix(0.30, 1.0, rootDark);
-
-            // 纹理细节叠加: 亮部提亮/暗部压暗 → 翅脉鳞片图案可见
+            // 纹理细节叠加
             col *= (0.82 + texDetail * 0.36);
-
-            // 边缘增亮50%: 翅尖+外缘显著增亮 (中心≈0.85x, 翅尖外缘≈1.35x)
+            // 边缘增亮
             float edgeBoost = smoothstep(0.25, 0.95, wingU) * (0.35 + span * 0.65);
             col *= (0.85 + edgeBoost * 0.65);
 
-            // HDR发光: 仅worley峰值处局部高光(少数像素突破1.0)
+            // === HDR发光 ===
             float glowStr = max(vGlow, 0.0);
             col += flowCol * pow(flow, 2.5) * 0.50 * glowStr;
 
-            // 翅尖+外缘炫光溢出(仅最边缘)
-            float edgeGlow = smoothstep(0.55, 1.0, wingU) * smoothstep(0.5, 1.0, span);
-            col += flowCol * edgeGlow * (0.20 + glowStr * 0.35);
+            // === 光晕 (发光溢出感): 翅面整体光晕 + 翅尖/外缘强光晕 ===
+            // 光晕色 = 流光色 (跟随用户色相/色相流动)
+            vec3 haloCol = flowCol;
+            // 整体微光晕: 所有像素叠加微弱发光溢出
+            col += haloCol * (0.06 + glowStr * 0.08);
+            // 翅尖+外缘强光晕: 沿翅膀边缘溢出
+            float edgeGlow = smoothstep(0.45, 1.0, wingU) * smoothstep(0.4, 1.0, span);
+            col += haloCol * edgeGlow * (0.25 + glowStr * 0.45);
+            // 外缘描边光晕: 翅膀最外缘的强发光线
+            float rimHalo = smoothstep(0.85, 1.0, span) * smoothstep(0.3, 1.0, wingU);
+            col += haloCol * rimHalo * (0.30 + glowStr * 0.50);
+        }
+        // ====================================================================
+        // 小精灵(isv==9): 柔光翅面 + 光晕发光溢出
+        // ====================================================================
+        else if(isv == 9){
+            vec3 texCol = tc.rgb;
+            float lum = dot(texCol, vec3(0.299, 0.587, 0.114));
+            float texDetail = lum;
+            float span9 = abs(vUV.y - 0.5) * 2.0;
+            float glowStr9 = max(vGlow, 0.0);
+
+            if(vAtlasColor != 0){
+                // 默认模式: 纹理直通 + 增强亮度
+                col = texCol;
+                col = mix(vec3(lum), col, 1.03);
+                col = (col - 0.5) * 1.02 + 0.5;
+                col = clamp(col, 0.0, 1.0);
+                float rootDark = smoothstep(0.0, 0.15, wingU);
+                col *= (0.75 + rootDark * 0.25);
+                float lit = mix(0.95, 1.05, (1.0 - span9) * (0.5 + wingU * 0.5));
+                col *= lit;
+            } else {
+                customTexLum = lum;
+                col = vColor.rgb;
+            }
+
+            // 纹理细节叠加
+            col *= (0.82 + texDetail * 0.36);
+
+            // === 光晕 (发光溢出感) ===
+            // 光晕色: 默认模式用翅面色调; 自定义颜色用用户色
+            vec3 haloCol9 = (vAtlasColor != 0) ? mix(col, vec3(1.0), 0.15) : vColor.rgb;
+            // 整体微光晕
+            col += haloCol9 * (0.08 + glowStr9 * 0.10);
+            // 翅尖+外缘光晕溢出
+            float edgeGlow9 = smoothstep(0.35, 1.0, wingU) * smoothstep(0.3, 1.0, span9);
+            col += haloCol9 * edgeGlow9 * (0.22 + glowStr9 * 0.40);
+            // 外缘描边强光晕
+            float rimHalo9 = smoothstep(0.80, 1.0, span9) * smoothstep(0.2, 1.0, wingU);
+            col += haloCol9 * rimHalo9 * (0.28 + glowStr9 * 0.45);
+            // 翅尖闪烁光点 (脉冲式)
+            float tipPulse = smoothstep(0.7, 1.0, wingU) * (0.5 + 0.5 * sin(uTime * 3.0 + vSeed * 0.5));
+            col += haloCol9 * tipPulse * (0.15 + glowStr9 * 0.25);
         }
         // ====================================================================
         // 其他昆虫: 原有逻辑 (贴图直通 或 自定义颜色)
@@ -5912,9 +5974,9 @@ void main(){
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
         // 自定义颜色模式: ue5ShadeMesh后再乘纹理亮度(翅脉/鳞片图案), ×2提亮
         if(vAtlasColor == 0) col *= customTexLum * 2.0;
-        // 发光: 只对非闪蝶(默认)/非炫彩蝶在此统一处理 (它们已各自处理发光)
+        // 发光: 只对非闪蝶(默认)/非炫彩蝶/非小精灵在此统一处理 (它们已各自处理发光)
         // 自定义颜色模式的闪蝶(isv==0, vAtlasColor==0)走通用路径, 允许发光
-        bool isSpecialGlow = (isv==8) || (isv==0 && vAtlasColor != 0);
+        bool isSpecialGlow = (isv==8) || (isv==9) || (isv==0 && vAtlasColor != 0);
         if(vGlow > 0.01 && !isSpecialGlow){
             col *= (1.0 + vGlow * 0.5); // 乘法提亮, 保持色相
         }
