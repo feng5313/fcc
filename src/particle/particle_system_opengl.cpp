@@ -716,6 +716,8 @@ void ParticleSystem::uploadEmitterData() {
 
     // 重置 per-type 像素碰撞标志 (由 emitter 循环中按需置 1)
     memset(typePixelCollision_, 0, sizeof(typePixelCollision_));
+    // 重置 per-type 星尘开关
+    memset(typeStardust_, 0, sizeof(typeStardust_));
 
     for (auto& em : emitters_) {
         if (em.type >= ParticleType::Count) continue;
@@ -846,6 +848,8 @@ void ParticleSystem::uploadEmitterData() {
             typeNormalWind_[ti][3] = em.airwaveScale;
             // per-type 像素碰撞: 任一该类型emitter启用 → 该类型粒子执行像素碰撞
             if (em.pixelCollision) typePixelCollision_[ti] = 1.0f;
+            // per-type 星尘开关: 任一该类型emitter启用 → 该类型昆虫散落星尘
+            if (em.stardustEnabled) typeStardust_[ti] = 1.0f;
         }
 
         // 鏂瑰悜褰掍竴鍖?
@@ -1040,8 +1044,11 @@ void ParticleSystem::update(float dt) {
         }
         envUBO.typeBuoyancy[i] = 0.0f;
         // 昆虫(16): 复用废弃的 buoyancy 槽位传递 vfxA (翅膀频率) 到 CS 物理
-        if (i == (int)ParticleType::Insect)
+        if (i == (int)ParticleType::Insect){
             envUBO.typeBuoyancy[i] = typeVfx_[i][0];
+            // 星尘开关: 存入 uTypeBuoyancy[4].y (typeBuoyancy[17], 仅昆虫用)
+            envUBO.typeBuoyancy[17] = typeStardust_[16];
+        }
     }
 
     // 微风风力: 仅breeze力, CS端按uTypeWindScale[type].breezeScale放大

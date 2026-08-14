@@ -1896,8 +1896,8 @@ int main(int argc, char **argv) {
         for (auto& t : tests) {
             std::fill(px.begin(), px.end(), 0);
             particles::g_particleUI->setTestDebugMode(t.debugMode);
-            // 完整渲染: 不关闭星尘和身体 (testFlags=0, 与正式渲染一致)
-            // 注: 如需调试仅翅膀, 设testFlags=3(bit0=关星尘, bit1=关身体)
+            // 完整渲染: 不关闭身体 (testFlags=0, 与正式渲染一致)
+            // 注: 如需调试仅翅膀, 设testFlags=2(bit1=关身体)
             particles::g_particleUI->setTestFlags(0);
             // 风主设置: lightDirRoll=90, lightDirPitch=90, lightDirStr=1.0, vfxB(glow)=1.0
             particles::g_particleUI->setTestLight(90.0f, 90.0f, 1.0f);

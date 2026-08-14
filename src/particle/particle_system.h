@@ -238,6 +238,8 @@ struct EmitterConfig {
     float airwaveScale = 0.0f;    // 声浪系数 (0=不受声浪影响)
     // 像素碰撞 (per-emitter: 控制该emitter粒子是否与背景像素边界碰撞)
     bool pixelCollision = false;
+    // 星尘开关 (per-emitter: 昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
+    bool stardustEnabled = false;
 };
 
 // ============================================================================
@@ -510,6 +512,8 @@ private:
     // per-type 像素碰撞标志 (由发射器上传, CS物理着色器读取)
     // 任一该类型emitter启用像素碰撞 → 该类型粒子执行像素碰撞
     float typePixelCollision_[17] = {};
+    // per-type 星尘开关 (由发射器上传, CS物理着色器读取)
+    float typeStardust_[17] = {};
 
     // GPU资源 (后端特定实现)
     struct GPUResources;

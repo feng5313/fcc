@@ -80,6 +80,8 @@ struct ParticleSettings {
   float lightDirPitch = 90.0f; // 仰角度 (度, 0-360; 0°=正面全亮, 90°=方向光, 180°=逆光, 270°=全暗)
   float lightDirStr = 1.0f;    // 强度: 0=纯环境光, 1=默认, 2=强
   float envAmbientCoef = 1.0f; // 环境光系数: 0~2, 默认1.0
+  // 星尘开关 (昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
+  bool stardustEnabled = false;
 };
 
 // 预设效果
@@ -382,6 +384,9 @@ private:
   float lightDirPitch_ = 80.0f; // 光照俯仰 (度, 0-360; 80=上午10点钟阳光)
   float lightDirStr_ = 1.0f;    // 光照强度: 0=关, 1=默认, 2=强
   float envAmbientCoef_ = 1.0f; // 环境光系数: 0~2, 默认1.0
+
+  // 星尘开关 (昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
+  bool stardustEnabled_ = false;
 
   // 昆虫鼠标交互
   float mouseAttract_ =

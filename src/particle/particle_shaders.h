@@ -60,7 +60,7 @@ layout(std140) uniform Env {
     vec4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
 };
 uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
-uniform int uTestFlags;        // auto-test调试标志: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
+uniform int uTestFlags;        // auto-test调试标志: bit1=关闭身体(仅翅膀)
 
 // 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
 // 1) freeList (陈旧活槽丢弃清堵, 不回滚 freeCount); 2) 覆盖 1.5<phase<2.9 拖尾/crackle。
@@ -1381,7 +1381,8 @@ void main(){
         // === 虚幻昆虫星尘粒子 ===
         // variant >= 8 (炫彩蝶/小精灵) 飞行时持续散落星尘粒子
         // 参考烟花crackle粒子, 持续少量发射(~10/s), 颜色跟随昆虫自定义颜色
-        if(type==16u && shapeParam >= 8.0 && (uTestFlags & 1) == 0){
+        // uTypeBuoyancy[4].y = 星尘开关 (1.0=开, 0.0=关)
+        if(type==16u && shapeParam >= 8.0 && uTypeBuoyancy[4].y > 0.5){
             float dustChance = fract(sin(seed * 0.017 + time * 9.7) * 43758.5453);
             if(dustChance > 0.83){ // ~17% per frame ≈ 10/s (v3: 密度加倍, 原0.915/8.5%)
                 atomicAdd(dbgDustTry, 1u);
@@ -1872,8 +1873,11 @@ void main(){
     float depthF=1.0+pos.z*0.001;
     float screenScale = uScreenSize.y / 1080.0;
     float rs=max(size,2.0)*depthF*screenScale;
-    // 星尘粒子(texIdx=42): 固定12x12像素 (rs=6, 风主指示)
-    if(type==4u && int(texIdxF)==42) rs = 6.0;
+    // 星尘粒子(texIdx=42): 随z变化大小 (近=9px, 远=5px)
+    if(type==4u && int(texIdxF)==42){
+        float zNorm = clamp(pos.z * 0.001 + 0.5, 0.0, 1.0);
+        rs = mix(2.5, 4.5, zNorm);
+    }
     // 火焰: 固定画布倍率; 风偏改 VS 顶点剪切 (禁放大空画布→竖直面片/裁切乱模)
     if(type==10u) rs *= 2.4;
     if(type==11u||type==12u) rs *= 2.35;
@@ -4231,9 +4235,11 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     // 原理: 环境光不再是无色灰色, 而是带有图片主色调的有色环境光
     //       昆虫颜色=baseColor×(环境光色 + 方向光照), 环境光色影响阴影区域的色调
     float ambientStrength = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0)); // 环境光强度: lStr=0→8%, lStr≥1→30%
-    // 环境光强度: uEnvAmbient(0~1) × ambientStrength(0.08~0.30) × uEnvAmbientCoef(0~1, 用户控制)
-    // 用户系数uEnvAmbientCoef默认0.8, 范围0~1
-    vec3 ambientColor = uEnvAmbient * (ambientStrength + lightParams.w * 1.0);
+    // 环境光强度: uEnvAmbient(0~1) × ambientStrength(0.08~0.30) × uEnvAmbientCoef(用户控制)
+    // 系数>1部分无视全图亮度(纯白基底): coef=2+全黑图 → 环境光整体≥1
+    float ambCoef = max(lightParams.w, 0.0);
+    vec3 ambientColor = uEnvAmbient * (ambientStrength + min(ambCoef, 1.0))
+                      + vec3(max(ambCoef - 1.0, 0.0));
 
     // === 视线方向 V ===
     // 需求来源: BRDF计算需要视线方向 — 用于NdotV(掠射角), NdotH(高光), VdotH(菲涅耳)
@@ -5553,9 +5559,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
            float hiW = pow(smoothstep(0.55, 1.0, brightness), 1.5);
            vec3 dirLit = mix(shadowCol, lightColor, litW);
            dirLit = mix(dirLit, hiCol, hiW * 0.50);
-           // ── 环境光: 全图亮度×环境光系数 ──
-           // per-type 环境光系数: 从cloudLightParams.w读取 (= uTypeLight[vType].w)
-           vec3 ambientLit = lightColor * (0.45 + uEnvAmbient * 1.5 * cloudLightParams.w);
+            // ── 环境光: 全图亮度×环境光系数 ──
+            // per-type 环境光系数: 从cloudLightParams.w读取 (= uTypeLight[vType].w)
+            // 系数>1部分无视全图亮度(纯白基底): coef=2+全黑图 → 环境光整体≥1
+            float ambCoefC = max(cloudLightParams.w, 0.0);
+            vec3 ambientLit = lightColor * (0.45 + uEnvAmbient * 1.5 * min(ambCoefC, 1.0)
+                                            + max(ambCoefC - 1.0, 0.0));
            // ── 最终颜色: 方向光照 × lStr + 环境光 × (1-lStr) ──
            // lStr=0: 纯环境光(均匀照亮, 无方向差异)
            // lStr=1: 方向光照+50%环境光(立体感+底色)
@@ -6022,9 +6031,12 @@ void main(){
             col *= pulse;
 
             // worley流光斑点: 非均匀发光 — GPU worley2D, 与主着色一致的动画速度
-            vec2 cycW = worley2D(vec2(wingU, vUV.y) * 5.0 + vec2(uTime * 2.0, -uTime * 1.2), 1.0);
-            float cycGlow = smoothstep(0.50, 0.02, cycW.x);
-            col *= (0.85 + pow(cycGlow, 1.5) * gs * 0.50);
+            // 仅炫彩蝶(isv==8): 小精灵(isv==9)已去除worley眩光
+            if(isv == 8){
+                vec2 cycW = worley2D(vec2(wingU, vUV.y) * 5.0 + vec2(uTime * 2.0, -uTime * 1.2), 1.0);
+                float cycGlow = smoothstep(0.50, 0.02, cycW.x);
+                col *= (0.85 + pow(cycGlow, 1.5) * gs * 0.50);
+            }
         }
         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
         // isv>=8: 不做等比归一化 — worley眩光需要HDR值保留明暗差异

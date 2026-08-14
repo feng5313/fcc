@@ -615,6 +615,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
     emitPositionMode_ = 0; // 全屏
     paramHue_ = -1.0f;     // 随机模型用贴图色
     mouseAttract_ = vfxC_; // 同步鼠标吸引默认值
+    stardustEnabled_ = false; // 星尘默认关
     break;
   default:
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
@@ -2075,6 +2076,7 @@ void ParticleUI::renderUI() {
                              ImVec2(ImGui::GetTextLineHeight() + 4,
                                     ImGui::GetTextLineHeight() + 4))) {
         showColorPopup_ = !showColorPopup_;
+        useCustomColor_ = true; // 点击调色板自动勾选自定义颜色开关
       }
       if (showColorPopup_) {
         ImGui::OpenPopup(u8"##colorpopup");
@@ -2107,6 +2109,13 @@ void ParticleUI::renderUI() {
         }
         ImGui::EndPopup();
       }
+    }
+    // 星尘开关: 仅炫彩蝶(isv=8)/小精灵(isv=9)变体显示, 放在颜色调色板按钮右边
+    // paramTexIdx_: 0=随机, N=N-1 → 炫彩蝶=9, 小精灵=10
+    if ((ParticleType)selectedType_ == ParticleType::Insect &&
+        (paramTexIdx_ == 9 || paramTexIdx_ == 10)) {
+      ImGui::SameLine();
+      ImGui::Checkbox(TI(u8"星尘", "##stardust").c_str(), &stardustEnabled_);
     }
     // v46: 菲涅耳散射 — 照自定义颜色模式做: checkbox+色块+强度, 只占一行
     {
@@ -2247,6 +2256,7 @@ void ParticleUI::renderUI() {
         em.envAmbientCoef = envAmbientCoef_;
         em.breezeScale = breezeScale_;
         em.airwaveScale = airwaveScale_;
+        em.stardustEnabled = stardustEnabled_;
         if ((ParticleType)selectedType_ == ParticleType::Fire) {
           float wf = std::clamp(paramWindFactor_, 0.0f, 1.0f);
           float sep = 4.0f * (1.0f + 2.0f * wf);
@@ -2620,6 +2630,7 @@ ParticleSettings ParticleUI::getSettings() const {
   s.lightDirPitch = lightDirPitch_;
   s.lightDirStr = lightDirStr_;
   s.envAmbientCoef = envAmbientCoef_;
+  s.stardustEnabled = stardustEnabled_;
   return s;
 }
 
@@ -2686,6 +2697,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   lightDirPitch_ = s.lightDirPitch;
   lightDirStr_ = s.lightDirStr;
   envAmbientCoef_ = s.envAmbientCoef;
+  stardustEnabled_ = s.stardustEnabled;
   if (s.selectedType == (int)ParticleType::Lightning && s.glowR == 0.2196f &&
       s.glowG == 0.7412f && s.glowB == 0.9725f && s.vfxE > 1.0f) {
     float gh = std::fmod(s.vfxE, 360.0f);
@@ -3022,6 +3034,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   e.breezeScale = s.breezeScale;
   e.airwaveScale = s.airwaveScale;
   e.pixelCollision = s.pixelCollision;
+  e.stardustEnabled = s.stardustEnabled;
   e.lifeOverride = s.paramLife;
   e.speedOverride = s.paramSpeed;
   e.massOverride = s.paramMass;
