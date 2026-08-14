@@ -1401,7 +1401,7 @@ void main(){
                     dust.velLife = vec4(dvel, dLife);
                     dust.rotation = vec4(0.0, 0.0, dLife, 0.0);
                     dust.angVel = vec4(0.0, seed + ds * 100.0, 0.0, 0.0);
-                    dust.typeColor = vec4(4.0, 42.0, dHue + 0.9, 0.9); // type=4 Spark, texIdx=42(spark纹理), hue编码
+                    dust.typeColor = vec4(4.0, 42.0, dHue + 0.85, 0.50); // type=4 Spark, texIdx=42, hue编码, lit=0.50(深色)
                     dust.extra = vec4(0.9, 0.0, 0.0, 0.0);
                     particles[dustSlot] = dust;
                 } else {
