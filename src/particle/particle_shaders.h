@@ -6067,13 +6067,8 @@ void main(){
             col *= (0.85 + pow(cycGlow, 1.5) * gs * 0.50);
         }
         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
-        // v4: 色相保持的HDR压缩 — B通道饱和会导致比例失衡偏青!
-        // 乘法增益保持色相比例, 但clamp会把B先截断→G/R相对变高→偏青
-        // 改为: 峰值>1.0时等比缩放(色相比例不变), 允许HDR溢出由blend自然处理
-        if(isv >= 8){
-            float colPeak = max(col.r, max(col.g, col.b));
-            if(colPeak > 1.0) col = col / colPeak;  // 等比归一化, 色相/饱和度完全保持
-        }
+        // isv>=8: 不做等比归一化 — worley眩光需要HDR值保留明暗差异
+        // 归一化会把增亮的眩光斑点压回1.0, 抹掉明暗对比
         col = clamp(col, 0.0, 4.0);
         // DEBUG: uDebugMode==13 直接输出col(不乘alpha)看真实颜色
         if(uDebugMode == 13){ fragColor = vec4(col, 1.0); return; }
