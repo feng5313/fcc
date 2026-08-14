@@ -5952,18 +5952,21 @@ void main(){
             float gs = max(vGlow, 0.0);
             float spanAll = abs(vUV.y - 0.5) * 2.0;
             // 光晕色: 用户自定义颜色 (跟随昆虫颜色)
-            vec3 haloC = (length(vColor.rgb) > 0.01) ? vColor.rgb : col;
-            // 整体微光晕
-            col += haloC * (0.15 + gs * 0.15);
-            // 翅尖+外缘光晕溢出
-            float eGlow = smoothstep(0.30, 1.0, wingU) * smoothstep(0.25, 1.0, spanAll);
-            col += haloC * eGlow * (0.40 + gs * 0.60);
+            vec3 haloC = (length(vColor.rgb) > 0.01) ? normalize(vColor.rgb + 0.001) : normalize(col + 0.001);
+            // 整体强光晕 — 确保可见
+            col += haloC * (0.30 + gs * 0.30);
+            // 翅尖+外缘光晕溢出 — 大范围
+            float eGlow = smoothstep(0.20, 1.0, wingU) * smoothstep(0.15, 1.0, spanAll);
+            col += haloC * eGlow * (0.60 + gs * 0.80);
             // 外缘描边强光晕
-            float rHalo = smoothstep(0.70, 1.0, spanAll) * smoothstep(0.15, 1.0, wingU);
-            col += haloC * rHalo * (0.45 + gs * 0.65);
+            float rHalo = smoothstep(0.60, 1.0, spanAll) * smoothstep(0.10, 1.0, wingU);
+            col += haloC * rHalo * (0.70 + gs * 0.80);
             // 翅尖脉冲闪烁
-            float tip = smoothstep(0.6, 1.0, wingU) * (0.5 + 0.5 * sin(uTime * 3.0 + vSeed * 0.5));
-            col += haloC * tip * (0.25 + gs * 0.35);
+            float tip = smoothstep(0.5, 1.0, wingU) * (0.5 + 0.5 * sin(uTime * 3.0 + vSeed * 0.5));
+            col += haloC * tip * (0.40 + gs * 0.50);
+            // 时间呼吸: 整体亮度随时间脉动
+            float pulse = 0.15 * sin(uTime * 2.0 + vSeed * 0.3);
+            col += haloC * max(pulse, 0.0);
         }
         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
         col = clamp(col, 0.0, 1.5);
