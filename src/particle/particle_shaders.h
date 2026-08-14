@@ -6060,9 +6060,9 @@ void main(){
             float pulse = 1.0 + 0.15 * sin(uTime * 2.0 + vSeed * 0.3);
             col *= pulse;
 
-            // worley流光斑点: 非均匀发光 (乘法调制) — GPU worley2D, 与主着色一致的动画速度
-            vec2 cycW = worley2D(vec2(wingU, vUV.y) * 4.0 + vec2(uTime * 0.50, -uTime * 0.30), 1.0);
-            float cycGlow = smoothstep(0.55, 0.05, cycW.x);
+            // worley流光斑点: 非均匀发光 — GPU worley2D, 与主着色一致的动画速度
+            vec2 cycW = worley2D(vec2(wingU, vUV.y) * 5.0 + vec2(uTime * 2.0, -uTime * 1.2), 1.0);
+            float cycGlow = smoothstep(0.50, 0.02, cycW.x);
             col *= (0.85 + pow(cycGlow, 1.5) * gs * 0.50);
         }
         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
