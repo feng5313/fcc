@@ -1889,9 +1889,10 @@ int main(int argc, char **argv) {
             particles::g_particleUI->setTestLight(90.0f, 90.0f, 1.0f);
             particles::g_particleUI->setTestVfx(6.0f, 1.0f, -0.2f);
             // 用test.png中风主设置的size=135.9渲染 (放大到200便于分析)
+            // warmup=60帧(1秒)确保粒子出生scale-up动画完成(0.66秒), 翅膀完全展开
             bool ok = particles::g_particleUI->renderSingleParticleToPixels(
                 px.data(), testW, testH, 16, t.texIdx, t.hue, t.lit, 200.0f,
-                0.0f, 0.0f, 5);
+                0.0f, 0.0f, 60);
 
             if (!ok) {
                 dbgPrint("[auto-test] %s: renderSingleParticleToPixels FAILED\n", t.name);

@@ -5983,32 +5983,30 @@ void main(){
         if(vGlow > 0.01 && !isSpecialGlow){
             col *= (1.0 + vGlow * 0.5); // 乘法提亮, 保持色相
         }
-        // === 炫彩蝶/小精灵光晕 (在shading之后, 确保发光溢出) ===
-        // 关键: 光晕用饱和彩色加法(haloC保持色相), 增加绝对亮度但不冲白
+        // === 炫彩蝶/小精灵光晕 (在shading之后) ===
+        // 关键: 用乘法提亮保持色相, 绝不加法推向白色
         if(isv >= 8 && vGlow > 0.01){
             float gs = max(vGlow, 0.0);
             float spanAll = abs(vUV.y - 0.5) * 2.0;
-            // 光晕色: 用户自定义颜色 (跟随昆虫颜色), 保持饱和度 — 不能用normalize(会冲白)
+            // 光晕色: 用户自定义颜色
             vec3 haloC = (length(vColor.rgb) > 0.01) ? vColor.rgb : col;
-            // 饱和彩色光晕: 提亮时保持色相 (彩色加法, 不是白色加法)
-            float satC = 1.0 + gs * 0.70;
 
-            // 整体发光基底 (彩色加法, 幅度小避免多只叠加过曝)
-            col += haloC * (gs * 0.30);
+            // 整体发光: 乘法提亮, 保持色相 (不推向白色)
+            col *= (1.0 + gs * 0.55);
 
-            // 翅尖+外缘光晕增强
+            // 翅尖+外缘: 混合halo色 (mix保持饱和度, 不用加法)
             float eGlow = smoothstep(0.10, 1.0, wingU) * smoothstep(0.05, 1.0, spanAll);
-            col += haloC * eGlow * gs * 0.35;
+            col = mix(col, haloC * 1.4, eGlow * gs * 0.35);
 
-            // 外缘描边光晕
+            // 外缘描边: 混合halo色
             float rHalo = smoothstep(0.50, 1.0, spanAll) * smoothstep(0.05, 1.0, wingU);
-            col += haloC * rHalo * gs * 0.35;
+            col = mix(col, haloC * 1.5, rHalo * gs * 0.35);
 
-            // 翅尖脉冲闪烁
+            // 翅尖脉冲: 乘法调制
             float tip = smoothstep(0.4, 1.0, wingU) * (0.5 + 0.5 * sin(uTime * 3.0 + vSeed * 0.5));
-            col += haloC * tip * gs * 0.25;
+            col *= (1.0 + tip * gs * 0.30);
 
-            // 时间呼吸: 整体亮度随时间脉动 (乘法)
+            // 时间呼吸: 乘法脉动
             float pulse = 1.0 + 0.15 * sin(uTime * 2.0 + vSeed * 0.3);
             col *= pulse;
 

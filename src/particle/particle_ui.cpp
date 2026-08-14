@@ -4250,6 +4250,18 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     static PFNglFinish pFinish = (PFNglFinish)glfwGetProcAddress("glFinish");
     if (pFinish) pFinish();
 
+    // DEBUG: 渲染后读取粒子状态 (位置/大小/生命)
+    {
+        float pd[24] = {0};
+        int pidx = g_particleSystem->readFirstAliveParticle(pd, 10000);
+        if (pidx >= 0) {
+            fprintf(stderr, "[auto-test-dbg] particle idx=%d pos=(%.1f,%.1f,%.1f) size=%.1f vel=(%.1f,%.1f,%.1f) life=%.2f rot=(%.2f,%.2f)\n",
+                    pidx, pd[0], pd[1], pd[2], pd[3], pd[4], pd[5], pd[6], pd[7], pd[8], pd[9]);
+        } else {
+            fprintf(stderr, "[auto-test-dbg] NO ALIVE PARTICLE after render!\n");
+        }
+    }
+
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
     pBindFBO(GL_FRAMEBUFFER, 0);
