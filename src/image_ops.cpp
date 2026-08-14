@@ -195,7 +195,6 @@ void processPendingDelete() {
         v.pendingVideoPath.clear();
     }
     v.videoPositions.erase(path);
-    v.videoPaused.erase(path);
 
     int newIdx = v.images.removeAt(idx);
     if (v.images.empty()) {
@@ -261,7 +260,6 @@ void showImage(int idx) {
     //       保存末尾位置会导致切回时立即 EOF 无法播放）
     if ((v.isVideo || v.isMusic) && media::available() && !v.currentSource.empty()) {
         // 异步预读尚未晋升时 player 仍是上一文件，禁止把旧状态写到新 currentSource
-        // （否则会把「暂停」误记到未播视频上，切回去就不自动播放）
         if (!v.pendingVideoInit) {
             bool isEof = media::eofReached();
             double dur = media::duration();
@@ -275,12 +273,6 @@ void showImage(int idx) {
                 dbgPrint("[显示图片] 文件已到末尾(eof=%d,pos=%.2f,dur=%.2f)，清除保存位置\n",
                          (int)isEof, pos, dur);
             }
-            if (media::firstFrameReady())
-                v.videoPaused[v.currentSource] = media::isPaused();
-            else
-                v.videoPaused.erase(v.currentSource);
-        } else {
-            v.videoPaused.erase(v.currentSource);
         }
         media::setPaused(true);
         dbgPrint("[显示图片] 已暂停视频音频 %s\n", v.currentSource.c_str());
@@ -402,16 +394,13 @@ void showImage(int idx) {
         if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
 
         double startTime = -1.0;
-        bool startPaused = false;
-        // 音乐模式：始终从头播放，不恢复上次位置
+        // 切换视频恒自动播放：不再记忆/恢复 per-文件暂停状态
         if (!isMusic) {
             auto it = v.videoPositions.find(newSource);
             if (it != v.videoPositions.end()) {
                 startTime = it->second;
                 dbgPrint("[显示图片] 续播 %s 从 %.2f\n", newSource.c_str(), startTime);
             }
-            auto pit = v.videoPaused.find(newSource);
-            if (pit != v.videoPaused.end()) startPaused = pit->second;
         }
 
         // 检查MPV插件是否已加载完成
@@ -426,7 +415,6 @@ void showImage(int idx) {
             v.pendingVideoInit = true;
             v.pendingVideoPath = newSource;
             v.pendingVideoStartTime = startTime;
-            v.pendingVideoStartPaused = startPaused;
             v.pendingVideoIsVideo = isVideo;
             v.pendingVideoIsGif = isGif;
             v.isVideo = isVideo;
@@ -471,8 +459,9 @@ void showImage(int idx) {
         }
 
         // UI 线程禁止 cold loadFile：Ready 则秒切，否则只排队异步预读
+        // 切换视频恒自动播放：startPaused 固定 false（不继承旧暂停态）
         double _tPromoteStart = platformGetTime();
-        bool promoted = media::tryPromote(newSource, startTime, startPaused);
+        bool promoted = media::tryPromote(newSource, startTime, /*startPaused=*/false);
         double _tPromoteEnd = platformGetTime();
         fprintf(stderr, "[showImage] tryPromote: %.1fms promoted=%d\n",
                 (_tPromoteEnd - _tPromoteStart) * 1000, (int)promoted);
@@ -482,7 +471,6 @@ void showImage(int idx) {
             v.pendingVideoInit = true;
             v.pendingVideoPath = newSource;
             v.pendingVideoStartTime = startTime;
-            v.pendingVideoStartPaused = startPaused;
             v.pendingVideoIsVideo = isVideo;
             v.pendingVideoIsGif = isGif;
             dbgPrint("[显示图片] 媒体异步预读中: %s\n", newSource.c_str());
@@ -1030,7 +1018,8 @@ void tryCompletePendingVideo() {
         syncMusicOverlayKey();
     }
 
-    if (!media::tryPromote(v.pendingVideoPath, v.pendingVideoStartTime, v.pendingVideoStartPaused))
+    // 切换视频恒自动播放：promote 成功后立即恢复播放（不继承旧暂停态）
+    if (!media::tryPromote(v.pendingVideoPath, v.pendingVideoStartTime, /*startPaused=*/false))
         return;
 
     dbgPrint("[视频] 异步预读完成并晋升: %s\n", v.pendingVideoPath.c_str());

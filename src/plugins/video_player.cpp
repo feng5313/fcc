@@ -882,8 +882,8 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
 
     if (!m_mpv) return false;
     m_frameW = 0; m_frameH = 0; m_position = 0; m_duration = 0;
-    // m_paused 记录目标状态（供 isPaused/续播），不要写成 true，否则快速切视频会把
-    // “加载中暂停”存进 videoPaused，下次进来就一直不播。
+    // m_paused 记录目标状态（供 isPaused 判断）；主程序切换视频时恒传
+    // startPaused=false（自动播放），per-文件暂停记忆机制已移除。
     m_paused = startPaused; m_pendingSeek = startTime; m_pendingPause = startPaused;
     m_hasVideo = false; m_hasAudio = false; m_speed = 1.0;
     m_eofReached = false;

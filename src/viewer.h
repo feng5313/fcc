@@ -160,7 +160,6 @@ struct ViewerState {
     bool pendingVideoInit = false;
     std::string pendingVideoPath;
     double pendingVideoStartTime = -1.0;
-    bool pendingVideoStartPaused = false;
     bool pendingVideoIsVideo = false;
     bool pendingVideoIsGif = false;
     int videoVolume = 50;
@@ -170,8 +169,6 @@ struct ViewerState {
     bool musicFullscreen = false;      // 音乐模式全屏标志（F键/菜单切换，双击不触发）
     // 按视频文件记住播放位置，切换时可续播
     std::unordered_map<std::string, double> videoPositions;
-    // 按视频文件记住暂停状态，切换时可恢复
-    std::unordered_map<std::string, bool> videoPaused;
     double lastClickTime = 0;           // 双击检测用
     float savedScale = 1.0f;            // 全屏恢复时保存的状态
     float savedOffsetX = 0;

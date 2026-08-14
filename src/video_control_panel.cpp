@@ -344,7 +344,6 @@ bool renderVideoControlPanel() {
             // 列表循环：清除当前文件的位置（末尾位置会导致切回时立即EOF）
             if(!v.currentSource.empty()){
                 v.videoPositions.erase(v.currentSource);
-                v.videoPaused.erase(v.currentSource);
             }
             // 找下一个视频文件（跳过图片）
             int n=(int)v.images.size();
@@ -367,7 +366,6 @@ bool renderVideoControlPanel() {
                     // 列表循环：清除目标文件的保存位置，从头播放
                     std::string targetPath = v.images.entry(nextVideoIdx).path.string();
                     v.videoPositions.erase(targetPath);
-                    v.videoPaused.erase(targetPath);
                     media::setLoop(false); // 防止 promote 时继承错误的 loop=true
                     showImage(nextVideoIdx);
                     s_loopApplied = false; // 强制下一帧重新 apply loop
