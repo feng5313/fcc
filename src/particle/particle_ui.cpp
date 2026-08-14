@@ -4151,6 +4151,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
   if (testFresEn_) { tFresR=testFresR_; tFresG=testFresG_; tFresB=testFresB_; tFresS=testFresStr_; }
   else if (fresnelMode_ >= 1) { tFresR=fresnelR_; tFresG=fresnelG_; tFresB=fresnelB_; tFresS=fresnelStrength_; }
   g_particleSystem->setDebugMode(testDebugMode_);
+  g_particleSystem->setTestFlags(testFlags_);
   g_particleSystem->setTestSeed(testSeed_);
 
   // === 渲染: emitter + update + render 完整物理管线 ===

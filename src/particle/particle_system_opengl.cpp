@@ -1118,6 +1118,8 @@ void ParticleSystem::update(float dt) {
         // (csRange/uFrameParams.y在昆虫场景下被缩小, 不能用于freeCount边界)
         GLint mpLoc = myGetUniformLocation(gpu_->physicsProgram, "uMaxParticlesPhys");
         if (mpLoc >= 0) myUniform1i(mpLoc, maxParticles_);
+        GLint tfLoc = myGetUniformLocation(gpu_->physicsProgram, "uTestFlags");
+        if (tfLoc >= 0) myUniform1i(tfLoc, testFlags_);
 
         myDispatchCompute(numGroups, 1, 1);
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
@@ -2531,6 +2533,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         }
         loc = myGetUniformLocation(meshProgram_, "uDebugMode");
         if (loc >= 0) myUniform1i(loc, debugMode_);
+        loc = myGetUniformLocation(meshProgram_, "uTestFlags");
+        if (loc >= 0) myUniform1i(loc, testFlags_);
         glActiveTexture(GL_TEXTURE0);
         myBindVertexArray(gpu_->dummyVAO);
         // 单draw-call: 合并所有mesh类型的渲染

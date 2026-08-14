@@ -427,6 +427,7 @@ public:
         for (auto& em : emitters_) em.normalStrength = s;
     }
     void setDebugMode(int m) { debugMode_ = m; }
+    void setTestFlags(int f) { testFlags_ = f; }
 
     // === auto-test 专用: 覆盖 typeVfx (在 injectSingleParticle 之后、renderOnly 之前调用) ===
     void setTypeVfxForTest(int typeIdx, float a, float b, float c) {
@@ -605,6 +606,7 @@ private:
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
     float envAmbientCoef_ = 0.8f;
     int debugMode_ = 0; // 0=正常, 1=diffuse, 2=specular, 3=normal_rgb, 4=fresnel
+    int testFlags_ = 0; // auto-test: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();

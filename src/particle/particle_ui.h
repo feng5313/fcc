@@ -271,6 +271,7 @@ public:
     testFresEn_ = true;
   }
   void setTestDebugMode(int m) { testDebugMode_ = m; }
+  void setTestFlags(int f) { testFlags_ = f; }
   void clearTestOverrides() {
     testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
     testLightRoll_ = -999.0f;
@@ -280,6 +281,7 @@ public:
     testSeed_ = -1;
     testFresEn_ = false;
     testDebugMode_ = 0;
+    testFlags_ = 0;
   }
   void setTestSeed(int seed) { testSeed_ = seed; }
 
@@ -405,6 +407,7 @@ private:
   bool testFresEn_ = false;
   float testFresR_ = 0, testFresG_ = 0, testFresB_ = 0, testFresStr_ = 0;
   int testDebugMode_ = 0;
+  int testFlags_ = 0; // auto-test: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
 
   // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
   bool pendingKillAll_ = false; // 需要killAllParticles

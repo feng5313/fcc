@@ -60,6 +60,7 @@ layout(std140) uniform Env {
     vec4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
 };
 uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
+uniform int uTestFlags;        // auto-test调试标志: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
 
 // 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
 // 1) freeList (陈旧活槽丢弃清堵, 不回滚 freeCount); 2) 覆盖 1.5<phase<2.9 拖尾/crackle。
@@ -1380,7 +1381,7 @@ void main(){
         // === 虚幻昆虫星尘粒子 ===
         // variant >= 8 (炫彩蝶/小精灵) 飞行时持续散落星尘粒子
         // 参考烟花crackle粒子, 持续少量发射(~10/s), 颜色跟随昆虫自定义颜色
-        if(type==16u && shapeParam >= 8.0){
+        if(type==16u && shapeParam >= 8.0 && (uTestFlags & 1) == 0){
             float dustChance = fract(sin(seed * 0.017 + time * 9.7) * 43758.5453);
             if(dustChance > 0.83){ // ~17% per frame ≈ 10/s
                 atomicAdd(dbgDustTry, 1u);
@@ -1857,9 +1858,9 @@ void main(){
     if(type<=3u || (type>=7u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u || type==16u){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    // additive 仅火星/萤火虫/烟花/昆虫光晕; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
-    // 昆虫光晕(type=16, isv>=8): Pass 2b additive 渲染大光晕溢出
-    if(uSkipMeshTypes==2 && !(type==4u||type==5u||type==13u||type==16u)){
+    // additive 仅火星/萤火虫; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
+    // 昆虫(type=16)走mesh路径, 不渲染billboard (含Pass 2b additive)
+    if(uSkipMeshTypes==2 && !(type==4u||type==5u||type==13u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
     if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==13u||type==16u)){
@@ -1936,21 +1937,6 @@ void main(){
         rot.x += (uEnvWind.x / 16.0) * leanK * tipW;
         rot.y += (uEnvWind.y / 16.0) * leanK * tipW;
     }
-    // === 昆虫光晕 (type=16, isv>=8): Pass 2b additive 大光晕溢出 ===
-    // 用大尺寸柔和圆形渐变模拟发光溢出效果
-    float isInsectGlowHalo = 0.0;
-    if(type==16u && uSkipMeshTypes==2){
-        int isvH = clamp(int(texIdxF) - 148, 0, 9);
-        if(isvH >= 8){
-            isInsectGlowHalo = 1.0;
-            // 光晕 quad 尺寸: 昆虫 mesh 大小的 ~4倍, 营造大面积溢出
-            rot = vec2(off.x, off.y);
-            flipSY = 1.0;
-            rs *= 4.0;
-            // 标记: 通过 vFlipScale=2.0 表示"光晕模式" (正常翻转在1.0附近)
-            flipS = 2.0;
-        }
-    }
     vec2 po=rot*vec2(rs,rs*flipSY);
     vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);
     float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
@@ -2008,13 +1994,6 @@ void main(){
     vGlow=0.0;
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
     else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=1.0;
-    // 昆虫光晕: isv>=8 时vGlow=1.0 (uTypeVfx[16].y用户可调)
-    else if(type==16u){
-        int isvH = clamp(int(texIdxF) - 148, 0, 9);
-        float userGlow = clamp(uTypeVfx[16].y, 0.0, 1.5);
-        if(userGlow > 0.001) vGlow = userGlow;
-        else if(isvH >= 8) vGlow = 1.0;
-    }
     float blinkFreq = 0.0;
     if(type==4u) blinkFreq=3.0;
     else if(type==5u) blinkFreq=1.5;
@@ -2878,36 +2857,6 @@ void main(){
     float atmosW = atmosCoverage(vType);
     if(atmosW < 0.002) discard;
 
-    // === 昆虫光晕 (type=16, Pass 2b additive): 柔和圆形渐变溢出 ===
-    // vFlipScale==2.0 标记光晕模式 (正常昆虫mesh路径不使用billboard FS)
-    if(vType==16u && vFlipScale > 1.5){
-        int isvH = clamp(vTexIdx - 148, 0, 9);
-        if(isvH >= 8){
-            // 光晕色: 跟随昆虫自定义颜色, 保持饱和度
-            vec3 haloC = (length(vColor.rgb) > 0.01) ? vColor.rgb : vec3(0.6, 0.3, 0.9);
-            // 到quad中心的距离 (0=中心, 1=边缘)
-            vec2 dc = vUV * 2.0 - 1.0;
-            float dist = length(dc);
-            // 柔和圆形衰减: exp(-d²) 中心亮边缘淡出
-            float falloff = exp(-dist * dist * 2.5);
-            // 边缘柔化: 近边缘平滑到0
-            falloff *= smoothstep(1.0, 0.55, dist);
-            // 时间脉动 (光晕呼吸)
-            float pulse = 0.85 + 0.15 * sin(uTime * 2.0 + vSeed * 0.3);
-            // 程序化斑点调制: 非均匀发光 (不用worleyCycleSample, 该函数在billboard FS不可用)
-            float cycH = 0.5 + 0.5 * sin(dist * 18.0 - uTime * 2.0 + vSeed);
-            cycH *= 0.5 + 0.5 * sin(dist * 27.0 + uTime * 1.5 + vSeed * 1.7);
-            float modu = 0.75 + cycH * 0.35;
-            // 光晕强度: 用户发光强度vGlow驱动
-            float glowI = clamp(vGlow, 0.2, 1.5);
-            vec3 rgb = haloC * falloff * modu * pulse * glowI * 1.20;
-            float a = falloff * clamp(vGlow, 0.1, 1.0) * 0.55;
-            if(a < 0.004) discard;
-            // additive SRC_ALPHA,ONE
-            fragColor = vec4(rgb * a, a);
-            return;
-        }
-    }
 
     if(vType==13u){
         vec3 rgb; float a; renderFirework(rgb, a);
@@ -3817,6 +3766,7 @@ uniform vec4 uFresnel; // v37: 各向异性菲涅耳散射 (xyz=颜色, w=强度
 uniform int uUseNormalMap = 1; // 法线贴图开关: 1=开(默认), 0=关
 uniform float uNormalStrength = 0.3; // 法线贴图强度: 0~1, 默认0.3
 uniform int uDebugMode = 0; // 0=正常, 1=只输出diffuse, 2=只输出specular, 3=只输出normal_rgb, 4=只输出fresnel
+uniform int uTestFlags = 0; // auto-test调试标志: bit1=关闭身体(仅翅膀)
 // 全局方向光照: x=roll角(0-360), y=pitch角(0-360), z=强度(0=无, 1=默认, 2=强)
 uniform vec3 uLightDir = vec3(0.0, 0.0, 1.0);
 uniform vec3 uEnvAmbient = vec3(0.15, 0.15, 0.15); // 全局环境光颜色(图片平均色)
@@ -5901,20 +5851,20 @@ void main(){
             float hue1 = mod(userH + hueShift + 1.0, 1.0);
             float hue2 = mod(userH - hueShift * 0.5 + 0.3, 1.0);
 
-            // 基色(谷底): 饱和色 — HDR范围, 不限于0~1
-            vec3 baseCol = fshsl(hue1, 0.70, 0.55);
-            // 流光色(峰): 高饱和亮色 — HDR
-            vec3 flowCol = fshsl(hue2, 0.85, 0.75);
+            // 基色(谷底): 高饱和亮色 — HDR范围, 不限于0~1
+            vec3 baseCol = fshsl(hue1, 0.80, 0.60);
+            // 流光色(峰): 超高饱和亮色 — HDR
+            vec3 flowCol = fshsl(hue2, 0.90, 0.80);
             col = mix(baseCol, flowCol, flow * 0.65);
 
             // 翅根暗化
             float rootDark = smoothstep(0.0, 0.25, wingU);
-            col *= mix(0.50, 1.2, rootDark);
+            col *= mix(0.60, 1.3, rootDark);
             // 纹理细节叠加 (翅脉/鳞片可见)
-            col *= (0.80 + texDetail * 0.40);
+            col *= (0.85 + texDetail * 0.35);
             // 边缘增亮
             float edgeBoost = smoothstep(0.25, 0.95, wingU) * (0.35 + span * 0.65);
-            col *= (0.90 + edgeBoost * 0.50);
+            col *= (0.95 + edgeBoost * 0.50);
             // === HDR发光: 炫彩蝶是发光体, 不受PBR压暗 ===
             float glowStr = max(vGlow, 0.0);
             // 流光发光层 (乘法mix保持色相, 不冲白)
@@ -6014,12 +5964,13 @@ void main(){
             float signedNdotV = dot(N, vec3(0.0, 0.0, 1.0));
             float fresnelRim = pow(1.0 - abs(signedNdotV), 2.0);
             col += col * fresnelRim * 0.30;
-            // 高光 (简化GGX)
+            // 高光 (简化GGX) — 用col有色高光, 避免无色高光冲白
             vec3 V = vec3(0.0, 0.0, 1.0);
             vec3 H = normalize(L + V);
             float NdotH = max(dot(N, H), 0.0);
-            float specGgx = pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.50;
-            col += vec3(specGgx);
+            // 有色高光: 高光颜色 = col(保持色相), 避免白色冲淡自定义色
+            float specGgx = pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.25;
+            col += col * specGgx;
         } else {
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
         }
@@ -6033,27 +5984,29 @@ void main(){
             col *= (1.0 + vGlow * 0.5); // 乘法提亮, 保持色相
         }
         // === 炫彩蝶/小精灵光晕 (在shading之后, 确保发光溢出) ===
-        // 关键: 光晕用乘法(modulate)保持色相, 不用加法(会冲白)
+        // 关键: 光晕用饱和彩色加法(haloC保持色相), 增加绝对亮度但不冲白
         if(isv >= 8 && vGlow > 0.01){
             float gs = max(vGlow, 0.0);
             float spanAll = abs(vUV.y - 0.5) * 2.0;
-            // 光晕色: 用户自定义颜色 (跟随昆虫颜色), 保持饱和度
+            // 光晕色: 用户自定义颜色 (跟随昆虫颜色), 保持饱和度 — 不能用normalize(会冲白)
             vec3 haloC = (length(vColor.rgb) > 0.01) ? vColor.rgb : col;
+            // 饱和彩色光晕: 提亮时保持色相 (彩色加法, 不是白色加法)
+            float satC = 1.0 + gs * 0.70;
 
-            // 整体发光提亮 (乘法保持色相)
-            col *= (1.0 + gs * 0.60);
+            // 整体发光基底 (彩色加法, 幅度小避免多只叠加过曝)
+            col += haloC * (gs * 0.30);
 
-            // 翅尖+外缘光晕增强 (乘法)
+            // 翅尖+外缘光晕增强
             float eGlow = smoothstep(0.10, 1.0, wingU) * smoothstep(0.05, 1.0, spanAll);
-            col *= (1.0 + eGlow * gs * 0.80);
+            col += haloC * eGlow * gs * 0.35;
 
-            // 外缘描边光晕 (乘法)
+            // 外缘描边光晕
             float rHalo = smoothstep(0.50, 1.0, spanAll) * smoothstep(0.05, 1.0, wingU);
-            col *= (1.0 + rHalo * gs * 0.80);
+            col += haloC * rHalo * gs * 0.35;
 
-            // 翅尖脉冲闪烁 (加法, 但用haloC有色相, 幅度小)
+            // 翅尖脉冲闪烁
             float tip = smoothstep(0.4, 1.0, wingU) * (0.5 + 0.5 * sin(uTime * 3.0 + vSeed * 0.5));
-            col += haloC * tip * gs * 0.30;
+            col += haloC * tip * gs * 0.25;
 
             // 时间呼吸: 整体亮度随时间脉动 (乘法)
             float pulse = 1.0 + 0.15 * sin(uTime * 2.0 + vSeed * 0.3);
@@ -6065,12 +6018,16 @@ void main(){
         }
         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
         col = clamp(col, 0.0, 4.0);
-        // DEBUG: uDebugMode==11 输出PBR+光晕后颜色, uDebugMode==12 输出仅PBR后(光晕前)
+        // DEBUG: uDebugMode==13 直接输出col(不乘alpha)看真实颜色
+        if(uDebugMode == 13){ fragColor = vec4(col, 1.0); return; }
+        // DEBUG: uDebugMode==12 输出PBR+光晕后颜色(光晕前)
         if(uDebugMode == 12 && isv == 8){ fragColor = vec4(col*a, a); return; }
         fragColor = vec4(col*a, a);
         return;
       } else if(utag >= 5.0) {
        // === 身体: 程序化着色 (深色+体节+毛绒+头胸腹区分+高光) ===
+       // auto-test: uTestFlags bit1=关闭身体, 只渲染翅膀便于调试
+       if((uTestFlags & 2) != 0){ discard; return; }
        float bodyPos = clamp(utag - 5.0, 0.0, 1.0); // 0=头部, 0.5=胸部, 1=尾端
        float bodyA = vColor.a * endFade * atmosW;
        if(bodyA < 0.005) discard;

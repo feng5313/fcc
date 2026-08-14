@@ -1873,14 +1873,22 @@ int main(int argc, char **argv) {
         dbgPrint("[auto-test] version=%s\n", ver);
 
         struct InsectTestSpec { const char* name; int isv; int texIdx; float hue; float lit; int debugMode; };
+        // hue=222.857 是test.png中风主设置的纯蓝色炫彩蝶
         InsectTestSpec tests[] = {
-            {"GlowWing_isv8", 8, 156, 280.0f, 0.60f, 0},   // 正常渲染
-            {"Pixie_isv9",    9, 157, 320.0f, 0.70f, 0},    // 正常渲染
+            {"GlowWing_isv8_blue", 8, 156, 222.857f, 0.50f, 0},   // 纯蓝色炫彩蝶 (风主设置)
+            {"GlowWing_raw",       8, 156, 222.857f, 0.50f, 13},  // 直接输出col(不乘alpha)
+            {"Pixie_isv9",         9, 157, 320.0f, 0.70f, 0},      // 小精灵
         };
 
         for (auto& t : tests) {
             std::fill(px.begin(), px.end(), 0);
             particles::g_particleUI->setTestDebugMode(t.debugMode);
+            // 关闭星尘(bit0)+关闭身体(bit1), 只渲染翅膀便于调试
+            particles::g_particleUI->setTestFlags(3);
+            // 风主设置: lightDirRoll=90, lightDirPitch=90, lightDirStr=1.0, vfxB(glow)=1.0
+            particles::g_particleUI->setTestLight(90.0f, 90.0f, 1.0f);
+            particles::g_particleUI->setTestVfx(6.0f, 1.0f, -0.2f);
+            // 用test.png中风主设置的size=135.9渲染 (放大到200便于分析)
             bool ok = particles::g_particleUI->renderSingleParticleToPixels(
                 px.data(), testW, testH, 16, t.texIdx, t.hue, t.lit, 200.0f,
                 0.0f, 0.0f, 5);
@@ -1889,6 +1897,24 @@ int main(int argc, char **argv) {
                 dbgPrint("[auto-test] %s: renderSingleParticleToPixels FAILED\n", t.name);
                 if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
                 continue;
+            }
+
+            // 读取粒子状态诊断
+            {
+                float pd[24] = {0};
+                int pidx = particles::g_particleSystem->readFirstAliveParticle(pd, 10000);
+                if (pidx >= 0) {
+                    // 布局: posSize(0-3), velLife(4-7), rotation(8-11), angVel(12-15), typeColor(16-19), extra(20-23)
+                    dbgPrint("[auto-test] %s: particle idx=%d pos=(%.1f,%.1f,%.1f) size=%.1f vel=(%.1f,%.1f,%.1f) life=%.2f\n",
+                             t.name, pidx, pd[0], pd[1], pd[2], pd[3], pd[4], pd[5], pd[6], pd[7]);
+                    dbgPrint("[auto-test] %s:   rot=(%.2f,%.2f,%.2f) typeColor=(%.1f,%.1f,%.1f,%.2f)\n",
+                             t.name, pd[8], pd[9], pd[10], pd[16], pd[17], pd[18], pd[19]);
+                    if (logf) fprintf(logf, "particle idx=%d pos=(%.1f,%.1f,%.1f) size=%.1f life=%.2f\n",
+                                      pidx, pd[0], pd[1], pd[2], pd[3], pd[7]);
+                } else {
+                    dbgPrint("[auto-test] %s: NO ALIVE PARTICLE!\n", t.name);
+                    if (logf) fprintf(logf, "NO ALIVE PARTICLE!\n");
+                }
             }
 
             // 保存PNG
@@ -1974,8 +2000,49 @@ int main(int argc, char **argv) {
                 if (logf) fprintf(logf, "corePixels=%d haloPixels=%d haloRatio=%.2f\n", coreCount, haloCount, haloRatio);
             }
 
+            // 4. 颜色验证: 渲染色相 vs 自定义色相
+            // 期望: hue=222.857(蓝色) → 渲染颜色应 B > G > R
+            // 提取非零像素的平均色相 (RGB→HSV简化)
+            float avgHueDeg = 0.0f;
+            if (nonZero > 0) {
+                // 从平均RGB计算色相
+                float rn = avgR / 255.0f, gn = avgG / 255.0f, bn = avgB / 255.0f;
+                float mx = std::max(rn, std::max(gn, bn));
+                float mn = std::min(rn, std::min(gn, bn));
+                float delta = mx - mn;
+                if (delta > 0.01f) {
+                    float hh = 0.0f;
+                    if (mx == rn) hh = 60.0f * (gn - bn) / delta;
+                    else if (mx == gn) hh = 60.0f * (2.0f + (bn - rn) / delta);
+                    else hh = 60.0f * (4.0f + (rn - gn) / delta);
+                    if (hh < 0.0f) hh += 360.0f;
+                    avgHueDeg = hh;
+                } else {
+                    avgHueDeg = -1.0f; // 灰色/白色 (RGB接近)
+                }
+            }
+
+            // 5. 中心区域采样 (最亮区域的颜色)
+            int centerR = 0, centerG = 0, centerB = 0, centerN = 0;
+            int bestLum = 0;
+            int bestR = 0, bestG = 0, bestB = 0;
+            for (int y = std::max(0, minY); y <= std::min(testH-1, maxY); y++) {
+                for (int x = std::max(0, minX); x <= std::min(testW-1, maxX); x++) {
+                    int idx = (y * testW + x) * 4;
+                    int r = px[idx], g = px[idx+1], b = px[idx+2];
+                    int lum = (r * 299 + g * 587 + b * 114) / 1000;
+                    if (lum > bestLum) { bestLum = lum; bestR = r; bestG = g; bestB = b; }
+                    if (lum > 30) { centerR += r; centerG += g; centerB += b; centerN++; }
+                }
+            }
+            int avgCR = centerN ? centerR/centerN : 0;
+            int avgCG = centerN ? centerG/centerN : 0;
+            int avgCB = centerN ? centerB/centerN : 0;
+
             dbgPrint("[auto-test] %s: nonZero=%d/%d (%.1f%%) avgRGBA=(%d,%d,%d,%d) maxRGB=(%d,%d,%d)\n",
                      t.name, nonZero, total, coverage, avgR, avgG, avgB, avgA, maxR, maxG, maxB);
+            dbgPrint("[auto-test] %s: hue=%.1fdeg avgCenterRGB=(%d,%d,%d) brightestRGB=(%d,%d,%d) lum=%d\n",
+                     t.name, avgHueDeg, avgCR, avgCG, avgCB, bestR, bestG, bestB, bestLum);
             dbgPrint("[auto-test] %s: stripeTransitions=%d maxRun=%d minRun=%d glowPixels=%d bbW=%d bbH=%d\n",
                      t.name, stripeTransitions, maxRunLen, minRunLen == 999 ? 0 : minRunLen, glowPixels, bbW, bbH);
 
@@ -1985,6 +2052,9 @@ int main(int argc, char **argv) {
                 fprintf(logf, "nonZero: %d/%d (%.1f%%)\n", nonZero, total, coverage);
                 fprintf(logf, "avgRGBA: (%d,%d,%d,%d)\n", avgR, avgG, avgB, avgA);
                 fprintf(logf, "maxRGB: (%d,%d,%d)\n", maxR, maxG, maxB);
+                fprintf(logf, "avgHueDeg: %.1f (期望色相来自自定义颜色)\n", avgHueDeg);
+                fprintf(logf, "avgCenterRGB: (%d,%d,%d)\n", avgCR, avgCG, avgCB);
+                fprintf(logf, "brightestRGB: (%d,%d,%d) lum=%d\n", bestR, bestG, bestB, bestLum);
                 fprintf(logf, "bbox: (%d,%d)-(%d,%d) size=%dx%d\n", minX, minY, maxX, maxY, bbW, bbH);
                 fprintf(logf, "stripeTransitions: %d (center row Y=%d)\n", stripeTransitions, centerY);
                 fprintf(logf, "stripeRunLen: max=%d min=%d\n", maxRunLen, minRunLen == 999 ? 0 : minRunLen);
@@ -1996,6 +2066,11 @@ int main(int argc, char **argv) {
                 if (glowPixels > 10) fprintf(logf, "DIAG: glow halo detected (%d halo pixels)\n", glowPixels);
                 else fprintf(logf, "DIAG: NO glow halo detected (haloPixels=%d)\n", glowPixels);
                 if (maxR > 200 || maxG > 200 || maxB > 200) fprintf(logf, "DIAG: HDR/bright pixels present\n");
+                // 颜色诊断: 期望hue=222.857(蓝色), 如果avgHueDeg=-1(灰色)说明颜色丢失
+                if (avgHueDeg < 0) fprintf(logf, "DIAG: COLOR LOST - avg color is gray/white (RGB接近), 自定义颜色未生效!\n");
+                else if (avgHueDeg < 0 || fabs(avgHueDeg - t.hue) > 60.0f)
+                    fprintf(logf, "DIAG: COLOR MISMATCH - rendered hue=%.0f, expected hue=%.0f (delta=%.0f deg)\n",
+                            avgHueDeg, t.hue, fabs(avgHueDeg - t.hue));
             }
         }
 
