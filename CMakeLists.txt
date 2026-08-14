@@ -468,6 +468,7 @@ add_executable(fcc WIN32
     src/photo_editor/editor_ui.cpp
     src/photo_editor/editor_test.cpp
     src/photo_editor/editor_real_test.cpp
+    src/color_popup.cpp
 )
 
 if(WIN32)

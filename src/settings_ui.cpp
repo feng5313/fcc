@@ -2,6 +2,7 @@
 // fcc Settings UI Implementation
 // ============================================================================
 #include "settings_ui.h"
+#include "color_popup.h"  // ColorPopupButton4
 #include "ui_theme.h"
 #include "file_association.h"
 #include "file_write_guard.h"
@@ -2029,30 +2030,24 @@ void renderSettingsWindow() {
   {
     POINT cp;
     if (GetCursorPos(&cp)) {
-      bool lmbDown =
-          (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON
-                                                            : VK_LBUTTON) &
-           0x8000) != 0;
-      // 使用VK_LBUTTON即可，swapbutton极少使用
-      lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+      bool lmbDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
       static bool s_lmbWasDown = false;
       if (lmbDown && !s_lmbWasDown && s_settingsWinValid) {
-        // 鼠标按下的位置不在设置窗口内 → 关闭
-        // 但只有点击在图片区域内时才关闭，点击图片外部区域不关闭
         float mx = (float)cp.x, my = (float)cp.y;
         bool inWindow = (mx >= s_settingsWinPos.x &&
                          mx <= s_settingsWinPos.x + s_settingsWinSize.x &&
                          my >= s_settingsWinPos.y &&
                          my <= s_settingsWinPos.y + s_settingsWinSize.y);
-        // 点击在ImGui弹窗（调色板/下拉菜单等）上时，不关闭设置窗口：
-        // 调色板等popup可能超出设置窗口边界，若按设置窗口rect判断会误关，
-        // 导致后续鼠标事件透穿到图片/桌面
+        // 点击在ImGui弹窗（调色板/下拉菜单等）上时，不关闭设置窗口
+        // 注意：NewFrame() 将所有窗口 Active=false，只有 Begin() 后才 Active=true
+        // popup 窗口在 renderSettingsWindow 开头还没被 BeginPopup() 调用，
+        // 因此必须用 WasActive（上一帧状态）而非 Active 判断
         bool inAnyPopup = false;
         {
           ImGuiContext& g = *GImGui;
           for (int pi = 0; pi < g.OpenPopupStack.Size; pi++) {
             ImGuiWindow* pw = g.OpenPopupStack[pi].Window;
-            if (!pw || !pw->Active || pw->Hidden) continue;
+            if (!pw || !pw->WasActive || pw->Hidden) continue;
             if (mx >= pw->Pos.x && mx <= pw->Pos.x + pw->Size.x &&
                 my >= pw->Pos.y && my <= pw->Pos.y + pw->Size.y) {
               inAnyPopup = true;
@@ -2063,7 +2058,7 @@ void renderSettingsWindow() {
         if (!inWindow && !inAnyPopup && g_viewer.isPointOnImage(mx, my)) {
           closeSettings();
           s_lmbWasDown = lmbDown;
-          return; // 窗口已关闭，不需要渲染
+          return;
         }
       }
       s_lmbWasDown = lmbDown;
@@ -2346,42 +2341,38 @@ void renderSettingsWindow() {
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("主题颜色"));
       {
-        // 自定义颜色编辑器：背景色 / 文字色 / 强调色 同一行
+        // 统一使用 ColorPopupButton4 (与粒子面板完全一致的 HSV色轮+AlphaBar)
         ImGui::Dummy(ImVec2(0, 2));
-        ImVec4 bgCol4(g_config.themeBgR/255.0f, g_config.themeBgG/255.0f, g_config.themeBgB/255.0f, 1.0f);
-        ImVec4 txtCol4(g_config.themeTextR/255.0f, g_config.themeTextG/255.0f, g_config.themeTextB/255.0f, 1.0f);
-        ImVec4 accCol4(g_config.themeAccentR/255.0f, g_config.themeAccentG/255.0f, g_config.themeAccentB/255.0f, 1.0f);
-        const float colW = contentW * 0.22f;
+        float bgCol[4] = {g_config.themeBgR/255.0f, g_config.themeBgG/255.0f, g_config.themeBgB/255.0f, 1.0f};
+        float txtCol[4] = {g_config.themeTextR/255.0f, g_config.themeTextG/255.0f, g_config.themeTextB/255.0f, 1.0f};
+        float accCol[4] = {g_config.themeAccentR/255.0f, g_config.themeAccentG/255.0f, g_config.themeAccentB/255.0f, 1.0f};
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(_("背景色"));
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(colW);
-        if (ImGui::ColorEdit3("##themeBg", (float*)&bgCol4, ImGuiColorEditFlags_NoInputs)) {
-          g_config.themeBgR = (int)(bgCol4.x * 255.0f + 0.5f);
-          g_config.themeBgG = (int)(bgCol4.y * 255.0f + 0.5f);
-          g_config.themeBgB = (int)(bgCol4.z * 255.0f + 0.5f);
+        if (ColorPopupButton4("##themeBg", bgCol)) {
+          g_config.themeBgR = (int)(bgCol[0] * 255.0f + 0.5f);
+          g_config.themeBgG = (int)(bgCol[1] * 255.0f + 0.5f);
+          g_config.themeBgB = (int)(bgCol[2] * 255.0f + 0.5f);
           s_configDirty = true;
         }
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(_("文字色"));
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(colW);
-        if (ImGui::ColorEdit3("##themeText", (float*)&txtCol4, ImGuiColorEditFlags_NoInputs)) {
-          g_config.themeTextR = (int)(txtCol4.x * 255.0f + 0.5f);
-          g_config.themeTextG = (int)(txtCol4.y * 255.0f + 0.5f);
-          g_config.themeTextB = (int)(txtCol4.z * 255.0f + 0.5f);
+        if (ColorPopupButton4("##themeText", txtCol)) {
+          g_config.themeTextR = (int)(txtCol[0] * 255.0f + 0.5f);
+          g_config.themeTextG = (int)(txtCol[1] * 255.0f + 0.5f);
+          g_config.themeTextB = (int)(txtCol[2] * 255.0f + 0.5f);
           s_configDirty = true;
         }
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(_("强调色"));
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(colW);
-        if (ImGui::ColorEdit3("##themeAccent", (float*)&accCol4, ImGuiColorEditFlags_NoInputs)) {
-          g_config.themeAccentR = (int)(accCol4.x * 255.0f + 0.5f);
-          g_config.themeAccentG = (int)(accCol4.y * 255.0f + 0.5f);
-          g_config.themeAccentB = (int)(accCol4.z * 255.0f + 0.5f);
+        if (ColorPopupButton4("##themeAccent", accCol)) {
+          g_config.themeAccentR = (int)(accCol[0] * 255.0f + 0.5f);
+          g_config.themeAccentG = (int)(accCol[1] * 255.0f + 0.5f);
+          g_config.themeAccentB = (int)(accCol[2] * 255.0f + 0.5f);
           s_configDirty = true;
         }
       }
@@ -2467,36 +2458,31 @@ void renderSettingsWindow() {
 
         // 歌词颜色 + 阴影颜色（同一行）
         {
-          ImGuiColorEditFlags flags = ImGuiColorEditFlags_NoAlpha |
-              ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel |
-              ImGuiColorEditFlags_NoTooltip;
-          // 两个色块统一边框：1像素宽，灰度50%
-          ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+          // 统一弹出调色板 (与粒子面板完全一致)
+          float lyrCol[4] = {
+              g_config.lyricsColorR / 255.0f,
+              g_config.lyricsColorG / 255.0f,
+              g_config.lyricsColorB / 255.0f, 1.0f};
+          float shCol[4] = {
+              g_config.lyricsShadowR / 255.0f,
+              g_config.lyricsShadowG / 255.0f,
+              g_config.lyricsShadowB / 255.0f, 1.0f};
           ImGui::AlignTextToFramePadding();
           ImGui::TextUnformatted(_("歌词颜色"));
           ImGui::SameLine();
-          ImVec4 curCol = ImVec4(
-              g_config.lyricsColorR / 255.0f,
-              g_config.lyricsColorG / 255.0f,
-              g_config.lyricsColorB / 255.0f, 1.0f);
-          if (ImGui::ColorEdit3("##lyrColor", (float*)&curCol, flags)) {
-            g_config.lyricsColorR = (int)(curCol.x * 255);
-            g_config.lyricsColorG = (int)(curCol.y * 255);
-            g_config.lyricsColorB = (int)(curCol.z * 255);
+          if (ColorPopupButton4("##lyrColor", lyrCol)) {
+            g_config.lyricsColorR = (int)(lyrCol[0] * 255);
+            g_config.lyricsColorG = (int)(lyrCol[1] * 255);
+            g_config.lyricsColorB = (int)(lyrCol[2] * 255);
             s_configDirty = true;
           }
           ImGui::SameLine();
-          ImVec4 shCol = ImVec4(
-              g_config.lyricsShadowR / 255.0f,
-              g_config.lyricsShadowG / 255.0f,
-              g_config.lyricsShadowB / 255.0f, 1.0f);
-          if (ImGui::ColorEdit3("##lyrShadow", (float*)&shCol, flags)) {
-            g_config.lyricsShadowR = (int)(shCol.x * 255);
-            g_config.lyricsShadowG = (int)(shCol.y * 255);
-            g_config.lyricsShadowB = (int)(shCol.z * 255);
+          if (ColorPopupButton4("##lyrShadow", shCol)) {
+            g_config.lyricsShadowR = (int)(shCol[0] * 255);
+            g_config.lyricsShadowG = (int)(shCol[1] * 255);
+            g_config.lyricsShadowB = (int)(shCol[2] * 255);
             s_configDirty = true;
           }
-          ImGui::PopStyleVar();
         }
 
         // ---- 声浪系统 ----
@@ -3663,8 +3649,22 @@ void renderPhysicsParamsWindow() {
         // 也要排除设置窗口和线框物理参数窗口（多个窗口可能同时打开）
         bool inSettings = isPointInSettingsWindow(mx, my);
         bool inCurvePhysics = isPointInCurvePhysicsWindow(mx, my);
+        // 点击在ImGui弹窗上时不关闭（WasActive: NewFrame后Active=false）
+        bool inAnyPopup = false;
+        {
+          ImGuiContext& g = *GImGui;
+          for (int pi = 0; pi < g.OpenPopupStack.Size; pi++) {
+            ImGuiWindow* pw = g.OpenPopupStack[pi].Window;
+            if (!pw || !pw->WasActive || pw->Hidden) continue;
+            if (mx >= pw->Pos.x && mx <= pw->Pos.x + pw->Size.x &&
+                my >= pw->Pos.y && my <= pw->Pos.y + pw->Size.y) {
+              inAnyPopup = true;
+              break;
+            }
+          }
+        }
         // 只有点击在图片区域内时才关闭，点击图片外部区域不关闭
-        if (!inWindow && !inSettings && !inCurvePhysics &&
+        if (!inWindow && !inSettings && !inCurvePhysics && !inAnyPopup &&
             g_viewer.isPointOnImage(mx, my)) {
           closePhysicsParams();
           s_ppLmbWasDown = lmbDown;
@@ -3919,7 +3919,21 @@ void renderCurvePhysicsWindow() {
              my <= s_curvePhysicsWinPos.y + s_curvePhysicsWinSize.y);
         bool inSettings = isPointInSettingsWindow(mx, my);
         bool inPhysics = isPointInPhysicsParamsWindow(mx, my);
-        if (!inWindow && !inSettings && !inPhysics &&
+        // 点击在ImGui弹窗上时不关闭（WasActive: NewFrame后Active=false）
+        bool inAnyPopup = false;
+        {
+          ImGuiContext& g = *GImGui;
+          for (int pi = 0; pi < g.OpenPopupStack.Size; pi++) {
+            ImGuiWindow* pw = g.OpenPopupStack[pi].Window;
+            if (!pw || !pw->WasActive || pw->Hidden) continue;
+            if (mx >= pw->Pos.x && mx <= pw->Pos.x + pw->Size.x &&
+                my >= pw->Pos.y && my <= pw->Pos.y + pw->Size.y) {
+              inAnyPopup = true;
+              break;
+            }
+          }
+        }
+        if (!inWindow && !inSettings && !inPhysics && !inAnyPopup &&
             g_viewer.isPointOnImage(mx, my)) {
           int ci = -1, ai = -1;
           bool onAnchor = false;

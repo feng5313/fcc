@@ -2,6 +2,7 @@
 // particle_ui.cpp — 粒子系统演示场景实现
 // ============================================================================
 #include "particle_ui.h"
+#include "color_popup.h"   // ColorPopupButton4
 #include "config.h"        // g_config
 #include "ui_theme.h"      // getAccentColor
 #include "curve.h"         // OverlayState / imageParticles
@@ -2030,6 +2031,7 @@ void ParticleUI::renderUI() {
     // v45: 颜色选择器仅在启用时显示 (无多余文字标签)
     if (colorEnabled) {
       ImGui::SameLine();
+      // HSL → RGB (供色块按钮显示)
       float h = fmodf(paramHue_, 360.0f) / 360.0f;
       float C =
           (1.0f - fabsf(2.0f * paramLightness_ - 1.0f)) * paramSaturation_;
@@ -2037,71 +2039,43 @@ void ParticleUI::renderUI() {
       float M = paramLightness_ - C * 0.5f;
       float col4[4];
       if (h < 1.0f / 6.0f) {
-        col4[0] = C + M;
-        col4[1] = X + M;
-        col4[2] = M;
+        col4[0] = C + M; col4[1] = X + M; col4[2] = M;
       } else if (h < 2.0f / 6.0f) {
-        col4[0] = X + M;
-        col4[1] = C + M;
-        col4[2] = M;
+        col4[0] = X + M; col4[1] = C + M; col4[2] = M;
       } else if (h < 3.0f / 6.0f) {
-        col4[0] = M;
-        col4[1] = C + M;
-        col4[2] = X + M;
+        col4[0] = M; col4[1] = C + M; col4[2] = X + M;
       } else if (h < 4.0f / 6.0f) {
-        col4[0] = M;
-        col4[1] = X + M;
-        col4[2] = C + M;
+        col4[0] = M; col4[1] = X + M; col4[2] = C + M;
       } else if (h < 5.0f / 6.0f) {
-        col4[0] = X + M;
-        col4[1] = M;
-        col4[2] = C + M;
+        col4[0] = X + M; col4[1] = M; col4[2] = C + M;
       } else {
-        col4[0] = C + M;
-        col4[1] = M;
-        col4[2] = X + M;
+        col4[0] = C + M; col4[1] = M; col4[2] = X + M;
       }
       col4[3] = paramAlpha_;
-      ImVec4 btnColor(col4[0], col4[1], col4[2], col4[3]);
       std::string btnId =
           std::string("##colbtn") + std::to_string((int)selectedType_);
-      if (ImGui::ColorButton(btnId.c_str(), btnColor,
-                             ImGuiColorEditFlags_AlphaPreview |
-                                 ImGuiColorEditFlags_NoTooltip,
-                             ImVec2(ImGui::GetTextLineHeight() + 4,
-                                    ImGui::GetTextLineHeight() + 4))) {
-        showColorPopup_ = !showColorPopup_;
-      }
-      if (showColorPopup_) {
-        ImGui::OpenPopup(u8"##colorpopup");
-        showColorPopup_ = false;
-      }
-      if (ImGui::BeginPopup(u8"##colorpopup")) {
-        if (ImGui::ColorPicker4(u8"##colorpicker", col4,
-                                ImGuiColorEditFlags_DisplayHSV |
-                                    ImGuiColorEditFlags_AlphaBar)) {
-          float r = col4[0], g = col4[1], b = col4[2];
-          float maxVal = fmaxf(r, fmaxf(g, b));
-          float minVal = fminf(r, fminf(g, b));
-          float newL = (maxVal + minVal) * 0.5f;
-          float newS = 0, newH = 0;
-          if (maxVal != minVal) {
-            float d = maxVal - minVal;
-            newS = newL > 0.5f ? d / (2.0f - maxVal - minVal)
-                               : d / (maxVal + minVal);
-            if (maxVal == r)
-              newH = fmodf((g - b) / d + (g < b ? 6.0f : 0.0f), 6.0f) * 60.0f;
-            else if (maxVal == g)
-              newH = ((b - r) / d + 2.0f) * 60.0f;
-            else
-              newH = ((r - g) / d + 4.0f) * 60.0f;
-          }
-          paramHue_ = newH;
-          paramSaturation_ = newS;
-          paramLightness_ = newL;
-          paramAlpha_ = col4[3];
+      if (ColorPopupButton4(btnId.c_str(), col4)) {
+        // RGB → HSL 回写 (粒子系统内部使用 HSL 存储颜色)
+        float r = col4[0], g = col4[1], b = col4[2];
+        float maxVal = fmaxf(r, fmaxf(g, b));
+        float minVal = fminf(r, fminf(g, b));
+        float newL = (maxVal + minVal) * 0.5f;
+        float newS = 0, newH = 0;
+        if (maxVal != minVal) {
+          float d = maxVal - minVal;
+          newS = newL > 0.5f ? d / (2.0f - maxVal - minVal)
+                             : d / (maxVal + minVal);
+          if (maxVal == r)
+            newH = fmodf((g - b) / d + (g < b ? 6.0f : 0.0f), 6.0f) * 60.0f;
+          else if (maxVal == g)
+            newH = ((b - r) / d + 2.0f) * 60.0f;
+          else
+            newH = ((r - g) / d + 4.0f) * 60.0f;
         }
-        ImGui::EndPopup();
+        paramHue_ = newH;
+        paramSaturation_ = newS;
+        paramLightness_ = newL;
+        paramAlpha_ = col4[3];
       }
     }
     // v46: 菲涅耳散射 — 照自定义颜色模式做: checkbox+色块+强度, 只占一行
@@ -2121,35 +2095,19 @@ void ParticleUI::renderUI() {
       }
       if (fresnelEnabled) {
         ImGui::SameLine();
-        // 色块按钮
-        float fcol[3] = {fresnelR_, fresnelG_, fresnelB_};
-        ImVec4 fbtnColor(fresnelR_, fresnelG_, fresnelB_, 1.0f);
+        // 色块按钮 + 弹出选择器 (统一调色板组件)
+        float fcol[4] = {fresnelR_, fresnelG_, fresnelB_, 1.0f};
         std::string fbtnId =
             std::string("##fresbtn") + std::to_string((int)selectedType_);
-        if (ImGui::ColorButton(fbtnId.c_str(), fbtnColor,
-                               ImGuiColorEditFlags_NoTooltip,
-                               ImVec2(ImGui::GetTextLineHeight() + 4,
-                                      ImGui::GetTextLineHeight() + 4))) {
-          showFresnelPopup_ = !showFresnelPopup_;
+        if (ColorPopupButton4(fbtnId.c_str(), fcol)) {
+          fresnelR_ = fcol[0];
+          fresnelG_ = fcol[1];
+          fresnelB_ = fcol[2];
         }
         ImGui::SameLine();
         ImGui::SetNextItemWidth(80);
         ImGui::SliderFloat(TI(u8"强度", "##fresStr").c_str(), &fresnelStrength_,
                            0.0f, 2.0f, "%.2f");
-        // 弹出色块选择器
-        if (showFresnelPopup_) {
-          ImGui::OpenPopup(u8"##fresnelpopup");
-          showFresnelPopup_ = false;
-        }
-        if (ImGui::BeginPopup(u8"##fresnelpopup")) {
-          if (ImGui::ColorPicker3(u8"##fresnelpicker", fcol,
-                                  ImGuiColorEditFlags_DisplayHSV)) {
-            fresnelR_ = fcol[0];
-            fresnelG_ = fcol[1];
-            fresnelB_ = fcol[2];
-          }
-          ImGui::EndPopup();
-        }
       }
     }
     // 法线贴图开关 (菲涅耳散射下方)

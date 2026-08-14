@@ -393,8 +393,6 @@ private:
   float fresnelStrength_ = 0.4f; // 散射强度 (0~2, 默认0.4)
   bool normalMapEnabled_ = true; // 法线贴图开关 (默认开)
   float normalStrength_ = 0.3f;  // 法线贴图强度 (0~1, 默认0.3)
-  bool showColorPopup_ = false;
-  bool showFresnelPopup_ = false; // v46: 菲涅耳色块弹出器
 
   // === auto-test 参数 override ===
   float testVfxA_ = -1.0f, testVfxB_ = -1.0f, testVfxC_ = -1.0f;

@@ -14,6 +14,7 @@
 #include "editor.h"
 #include "editor_paint.h"
 #include "editor_history.h"
+#include "../color_popup.h"   // ColorPopupExternal4
 #include "../viewer.h"
 #include "../config.h"
 #include "../i18n.h"
@@ -314,9 +315,6 @@ struct TextState{bool placing=true;}; // 默认就是放置模式
 static TextState s_text;
 static ClipboardData s_clip;
 bool s_showSaveDialog=false; // 退出时保存确认对话框 (extern in editor_ui.h)
-// 颜色选择器窗口状态
-static bool s_fgPickerOpen=false,s_bgPickerOpen=false;
-static ImVec2 s_fgPickerPos(0,0), s_bgPickerPos(0,0); // 按钮位置(选择器弹出处)
 
 // ── 面板吸附状态机 (完全照搬master粒子面板架构) ──
 // snap编码: 0=none, 1=panelLeft→imgRight, 2=panelRight→imgLeft, 3=panelLeft→imgLeft, 4=panelRight→imgRight
@@ -1928,22 +1926,38 @@ static void renderLeftPanel(){
         ImGui::PushID("##fgColorBlock");
         ImGui::InvisibleButton("##fgcb",ImVec2(cbSz,cbSz));
         if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("前景色"));
-        if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){s_fgPickerOpen=!s_fgPickerOpen;s_bgPickerOpen=false;s_fgPickerPos={fgMax.x,fgMin.y};}
+        bool fgClicked=ImGui::IsItemClicked(ImGuiMouseButton_Left);
         ImGui::PopID();
         // 背景色可点区域
         ImGui::SetCursorScreenPos(bgMin);
         ImGui::PushID("##bgColorBlock");
         ImGui::InvisibleButton("##bgcb",ImVec2(cbSz,cbSz));
         if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("背景色"));
-        if(ImGui::IsItemClicked(ImGuiMouseButton_Left)){s_bgPickerOpen=!s_bgPickerOpen;s_fgPickerOpen=false;s_bgPickerPos={bgMax.x,bgMin.y};}
+        bool bgClicked=ImGui::IsItemClicked(ImGuiMouseButton_Left);
         ImGui::PopID();
 
         // 移动光标到调色板下方
         ImGui::SetCursorScreenPos({gridStart.x,gridStart.y+paletteH+4.f});
-        // 颜色选择器窗口由renderEditorPanels单独渲染(最高z-order)
         ImGui::Separator();
-    }
 
+        // 统一弹出调色板 (前景/背景色)
+        {
+            float fgc[4]={ctx.brush.color[0]/255.f,ctx.brush.color[1]/255.f,ctx.brush.color[2]/255.f,ctx.brush.color[3]/255.f};
+            if(ColorPopupExternal4("##fgPicker",fgClicked,fgc,_("前景色"))){
+                ctx.brush.color[0]=(uint8_t)(fgc[0]*255);
+                ctx.brush.color[1]=(uint8_t)(fgc[1]*255);
+                ctx.brush.color[2]=(uint8_t)(fgc[2]*255);
+                ctx.brush.color[3]=(uint8_t)(fgc[3]*255);
+            }
+            float bgc[4]={ctx.gradient.c2[0]/255.f,ctx.gradient.c2[1]/255.f,ctx.gradient.c2[2]/255.f,ctx.gradient.c2[3]/255.f};
+            if(ColorPopupExternal4("##bgPicker",bgClicked,bgc,_("背景色"))){
+                ctx.gradient.c2[0]=(uint8_t)(bgc[0]*255);
+                ctx.gradient.c2[1]=(uint8_t)(bgc[1]*255);
+                ctx.gradient.c2[2]=(uint8_t)(bgc[2]*255);
+                ctx.gradient.c2[3]=(uint8_t)(bgc[3]*255);
+            }
+        }
+    }
     // 当前工具属性
     auto colorEdit=[&](const char*id,uint8_t c[4]){ImVec4 col(c[0]/255.f,c[1]/255.f,c[2]/255.f,c[3]/255.f);ImGui::ColorEdit4(id,(float*)&col);c[0]=(uint8_t)(col.x*255);c[1]=(uint8_t)(col.y*255);c[2]=(uint8_t)(col.z*255);c[3]=(uint8_t)(col.w*255);};
     switch(ctx.currentTool){
@@ -4384,64 +4398,6 @@ void renderEditorPanels(){
     renderRightPanel();
     // 面板交换检测
     checkPanelSwap();
-
-    // 颜色选择器 (独立顶层窗口, 不被图片遮挡, 从按钮附近弹出)
-    // 点击外部自动关闭 (跳过刚打开前几帧)
-    {
-        auto&ctx2=editorCtx();
-        static int s_pickerOpenFrames=0;
-        if(s_fgPickerOpen||s_bgPickerOpen) s_pickerOpenFrames++;
-        else s_pickerOpenFrames=0;
-        if(ImGui::IsMouseClicked(ImGuiMouseButton_Left)&&(s_fgPickerOpen||s_bgPickerOpen)&&s_pickerOpenFrames>2){
-            bool onPicker=false;
-            ImGuiContext*g=ImGui::GetCurrentContext();
-            for(ImGuiWindow*win:g->Windows){
-                if(win->WasActive&&win->Name&&strstr(win->Name,"选择器")){
-                    ImVec2 wMin=win->Pos, wMax={win->Pos.x+win->Size.x,win->Pos.y+win->Size.y};
-                    if(ImGui::GetIO().MousePos.x>=wMin.x&&ImGui::GetIO().MousePos.x<=wMax.x&&
-                       ImGui::GetIO().MousePos.y>=wMin.y&&ImGui::GetIO().MousePos.y<=wMax.y){
-                        onPicker=true;break;
-                    }
-                }
-            }
-            if(!onPicker){
-                auto inPanelRect=[&](PanelSnapState&s)->bool{return s.valid&&ImGui::GetIO().MousePos.x>=s.pos_x&&ImGui::GetIO().MousePos.x<=s.pos_x+s.w&&ImGui::GetIO().MousePos.y>=s.pos_y&&ImGui::GetIO().MousePos.y<=s.pos_y+s.h;};
-                if(inPanelRect(s_leftPanel)||inPanelRect(s_rightPanel))onPicker=true;
-            }
-            if(!onPicker){s_fgPickerOpen=false;s_bgPickerOpen=false;}
-        }
-        if(s_fgPickerOpen){
-            ImGui::SetNextWindowSize(ImVec2(280,340));
-            // 从按钮右侧弹出, 超出屏幕则从左侧
-            float px=s_fgPickerPos.x+30.f, py=s_fgPickerPos.y;
-            if(px+280>g_viewer.screenW)px=s_fgPickerPos.x-280-10.f;
-            if(py+340>g_viewer.screenH)py=g_viewer.screenH-340-4.f;
-            if(py<4.f)py=4.f;
-            ImGui::SetNextWindowPos(ImVec2(px,py));
-            if(ImGui::Begin(_("前景色选择器"),&s_fgPickerOpen,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoResize)){
-                ImGui::Text("%s",_("前景色"));ImGui::Separator();
-                ImVec4 fgc(ctx2.brush.color[0]/255.f,ctx2.brush.color[1]/255.f,ctx2.brush.color[2]/255.f,ctx2.brush.color[3]/255.f);
-                ImGui::ColorPicker4("##fgcp2",(float*)&fgc,ImGuiColorEditFlags_AlphaBar|ImGuiColorEditFlags_DisplayRGB);
-                ctx2.brush.color[0]=(uint8_t)(fgc.x*255);ctx2.brush.color[1]=(uint8_t)(fgc.y*255);ctx2.brush.color[2]=(uint8_t)(fgc.z*255);ctx2.brush.color[3]=(uint8_t)(fgc.w*255);
-            }
-            ImGui::End();
-        }
-        if(s_bgPickerOpen){
-            ImGui::SetNextWindowSize(ImVec2(280,340));
-            float px=s_bgPickerPos.x+30.f, py=s_bgPickerPos.y;
-            if(px+280>g_viewer.screenW)px=s_bgPickerPos.x-280-10.f;
-            if(py+340>g_viewer.screenH)py=g_viewer.screenH-340-4.f;
-            if(py<4.f)py=4.f;
-            ImGui::SetNextWindowPos(ImVec2(px,py));
-            if(ImGui::Begin(_("背景色选择器"),&s_bgPickerOpen,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoResize)){
-                ImGui::Text("%s",_("背景色"));ImGui::Separator();
-                ImVec4 bgc(ctx2.gradient.c2[0]/255.f,ctx2.gradient.c2[1]/255.f,ctx2.gradient.c2[2]/255.f,ctx2.gradient.c2[3]/255.f);
-                ImGui::ColorPicker4("##bgcp2",(float*)&bgc,ImGuiColorEditFlags_AlphaBar|ImGuiColorEditFlags_DisplayRGB);
-                ctx2.gradient.c2[0]=(uint8_t)(bgc.x*255);ctx2.gradient.c2[1]=(uint8_t)(bgc.y*255);ctx2.gradient.c2[2]=(uint8_t)(bgc.z*255);ctx2.gradient.c2[3]=(uint8_t)(bgc.w*255);
-            }
-            ImGui::End();
-        }
-    }
 
     // 退出保存确认对话框 — 独立居中窗口, 不依赖ImGui popup机制
     if(s_showSaveDialog){

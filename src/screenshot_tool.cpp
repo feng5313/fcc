@@ -8,6 +8,7 @@
 #define _WIN32_WINNT 0x0A00
 
 #include "screenshot_tool.h"
+#include "color_popup.h"   // ColorPopupButton4WithPresets
 #include "config.h"
 #include "log.h"
 #include "dx11_context.h"
@@ -1467,12 +1468,24 @@ static void renderScreenshotUI(double dt) {
                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBackground);
         if (editing) {
             ImVec4 curColorVec = ImGui::ColorConvertU32ToFloat4(g_ctx.currentColor);
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f);
-            if (ImGui::ColorButton(_("颜色"), curColorVec,
-                    ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoInputs, ImVec2(btnSz * 0.8f, btnSz * 0.8f))) {
-                ImGui::OpenPopup("##shot_palette");
+            // 统一弹出调色板: 与粒子面板完全一致的 HSV 色轮 + 预设色块
+            {
+                static const float s_presets[][4] = {
+                    {1.0f,0.314f,0.314f,1},{1.0f,0.549f,0.0f,1},{1.0f,0.843f,0.0f,1},
+                    {0.196f,0.784f,0.314f,1},{0.0f,0.784f,0.784f,1},{0.157f,0.510f,1.0f,1},
+                    {0.706f,0.314f,1.0f,1},{1.0f,0.412f,0.706f,1},{1.0f,1.0f,1.0f,1},
+                    {0.502f,0.502f,0.502f,1},{0.235f,0.235f,0.235f,1},{0.0f,0.0f,0.0f,1},
+                };
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f);
+                float col4[4] = {curColorVec.x, curColorVec.y, curColorVec.z, curColorVec.w};
+                if (ColorPopupButton4WithPresets("##shot_palette", col4,
+                        _("选择颜色"), s_presets, 12, 6)) {
+                    g_ctx.currentColor = ImGui::ColorConvertFloat4ToU32(
+                        ImVec4(col4[0], col4[1], col4[2], 1.0f));
+                }
+                ImGui::PopStyleVar();
             }
-            ImGui::PopStyleVar();
+            curColorVec = ImGui::ColorConvertU32ToFloat4(g_ctx.currentColor);
             ImGui::SameLine(0, sep * 3);
             struct ToolBtn { AnnoType type; const char* icon; const char* tip; };
             ToolBtn tools[] = {
@@ -1496,29 +1509,6 @@ static void renderScreenshotUI(double dt) {
             ImGui::SameLine();
             if (toolbarButton(_("完成"), nullptr, _("完成"), true, ACCENT_COL, ImVec2(btnSz, btnSz))) {
                 g_ctx.state = ScreenshotState::Selected;
-            }
-            if (ImGui::BeginPopup("##shot_palette")) {
-                ImGui::TextUnformatted(_("选择颜色"));
-                ImGui::ColorPicker4("##picker", (float*)&curColorVec,
-                    ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_DisplayRGB |
-                    ImGuiColorEditFlags_InputRGB | ImGuiColorEditFlags_PickerHueBar);
-                g_ctx.currentColor = ImGui::ColorConvertFloat4ToU32(curColorVec);
-                ImGui::Separator();
-                ImU32 presetColors[] = {
-                    IM_COL32(255,80,80,255), IM_COL32(255,140,0,255), IM_COL32(255,215,0,255),
-                    IM_COL32(50,200,80,255), IM_COL32(0,200,200,255), IM_COL32(40,130,255,255),
-                    IM_COL32(180,80,255,255), IM_COL32(255,105,180,255), IM_COL32(255,255,255,255),
-                    IM_COL32(128,128,128,255), IM_COL32(60,60,60,255), IM_COL32(0,0,0,255),
-                };
-                for (int i = 0; i < 12; i++) {
-                    ImGui::PushID(i);
-                    ImVec4 pc = ImGui::ColorConvertU32ToFloat4(presetColors[i]);
-                    if (ImGui::ColorButton("##preset", pc, ImGuiColorEditFlags_NoAlpha, ImVec2(24, 24)))
-                        g_ctx.currentColor = presetColors[i];
-                    ImGui::PopID();
-                    if ((i + 1) % 6 != 0) ImGui::SameLine();
-                }
-                ImGui::EndPopup();
             }
         } else {
             float btnW = btnSz * 1.3f;
