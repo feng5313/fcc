@@ -297,11 +297,11 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
     em.glowB = glowB_;
     em.sfxVolume = fwSfxVolume_;
     em.fwMaxRandomKinds = fwMaxRandomKinds_;
-    // 菲涅耳/法线贴图 (per-emitter)
-    em.fresnelR = (fresnelMode_ >= 1) ? fresnelR_ : 0.0f;
-    em.fresnelG = (fresnelMode_ >= 1) ? fresnelG_ : 0.0f;
-    em.fresnelB = (fresnelMode_ >= 1) ? fresnelB_ : 0.0f;
-    em.fresnelStrength = (fresnelMode_ >= 1) ? fresnelStrength_ : 0.0f;
+    // 各向异性/法线贴图 (per-emitter)
+    em.anisoR = (anisoMode_ >= 1) ? anisoR_ : 0.0f;
+    em.anisoG = (anisoMode_ >= 1) ? anisoG_ : 0.0f;
+    em.anisoB = (anisoMode_ >= 1) ? anisoB_ : 0.0f;
+    em.anisoStrength = (anisoMode_ >= 1) ? anisoStrength_ : 0.0f;
     em.normalMapEnabled = normalMapEnabled_;
     em.normalStrength = normalStrength_;
     if ((ParticleType)selectedType_ == ParticleType::Fire) {
@@ -629,8 +629,8 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
 
-  // v46: 菲涅耳散射/法线贴图默认值
-  applyFresnelDefaults(typeIdx, 0);
+  // v46: 各向异性/法线贴图默认值
+  applyAnisoDefaults(typeIdx, 0);
 
   currentPreset_ = -1;
   active_ = true;
@@ -638,33 +638,33 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
   rebuildCurrentSlotEmitter();
 }
 
-// 菲涅耳/法线贴图默认值恢复 (切换模型分类和恢复默认按钮共用)
-void ParticleUI::applyFresnelDefaults(int typeIdx, int texIdx) {
+// 各向异性/法线贴图默认值恢复 (切换模型分类和恢复默认按钮共用)
+void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
   ParticleType fpt = (ParticleType)typeIdx;
   // 昆虫指定变体: 从INI读取
   if (fpt == ParticleType::Insect && texIdx > 0) {
     auto& ic = InsectConfigManager::instance().get(texIdx - 1);
-    fresnelMode_ = ic.fresnelEnabled ? 1 : 0;
-    fresnelR_ = ic.fresnelR;
-    fresnelG_ = ic.fresnelG;
-    fresnelB_ = ic.fresnelB;
-    fresnelStrength_ = ic.fresnelStrength;
+    anisoMode_ = ic.anisoEnabled ? 1 : 0;
+    anisoR_ = ic.anisoR;
+    anisoG_ = ic.anisoG;
+    anisoB_ = ic.anisoB;
+    anisoStrength_ = ic.anisoStrength;
   } else if (fpt == ParticleType::Insect) {
     auto& ic = InsectConfigManager::instance().get(0);
-    fresnelMode_ = ic.fresnelEnabled ? 1 : 0;
-    fresnelR_ = ic.fresnelR;
-    fresnelG_ = ic.fresnelG;
-    fresnelB_ = ic.fresnelB;
-    fresnelStrength_ = ic.fresnelStrength;
+    anisoMode_ = ic.anisoEnabled ? 1 : 0;
+    anisoR_ = ic.anisoR;
+    anisoG_ = ic.anisoG;
+    anisoB_ = ic.anisoB;
+    anisoStrength_ = ic.anisoStrength;
   } else {
-    bool isFresnelType =
+    bool isAnisoType =
         (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
          fpt == ParticleType::Insect);
-    fresnelMode_ = isFresnelType ? 1 : 0;
-    fresnelR_ = 0.529f;
-    fresnelG_ = 0.808f;
-    fresnelB_ = 0.922f;
-    fresnelStrength_ = 0.4f;
+    anisoMode_ = isAnisoType ? 1 : 0;
+    anisoR_ = 0.529f;
+    anisoG_ = 0.808f;
+    anisoB_ = 0.922f;
+    anisoStrength_ = 0.4f;
   }
   // 法线贴图默认: 有纹理细节的类型=开; 其他=关
   normalMapEnabled_ =
@@ -1048,8 +1048,8 @@ void ParticleUI::updateAndRender(float dt) {
 
   g_particleSystem->update(dt);
 
-  // v46→v52: 菲涅耳/法线/光照/环境光/风力系数 — 全部per-emitter, 不再写全局
-  // 这些参数在createCustomEmitter时已写入emitter, 渲染时从uTypeLight/Fresnel/NormalWind数组读取
+  // v46→v52: 各向异性/法线/光照/环境光/风力系数 — 全部per-emitter, 不再写全局
+  // 这些参数在createCustomEmitter时已写入emitter, 渲染时从uTypeLight/Aniso/NormalWind数组读取
   // 面板滑条拖动时通过 applyCustomParamsToEmitters 实时更新当前slot的emitter
   // (不再需要每帧写入全局ParticleSystem)
   
@@ -1432,7 +1432,7 @@ void ParticleUI::renderUI() {
     paramTexIdx_ = keepTex; // 禁止改回「随机」
     // 关闭自定义颜色开关, 恢复模型默认颜色
     useCustomColor_ = false;
-    // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/菲涅耳)
+    // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
     if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
       int isv = paramTexIdx_ - 1;
       const auto& ic = InsectConfigManager::instance().get(isv);
@@ -1444,11 +1444,11 @@ void ParticleUI::renderUI() {
       vfxB_ = ic.glow;
       vfxC_ = ic.mouseAttract;
       mouseAttract_ = vfxC_;
-      fresnelMode_ = ic.fresnelEnabled ? 1 : 0;
-      fresnelR_ = ic.fresnelR;
-      fresnelG_ = ic.fresnelG;
-      fresnelB_ = ic.fresnelB;
-      fresnelStrength_ = ic.fresnelStrength;
+      anisoMode_ = ic.anisoEnabled ? 1 : 0;
+      anisoR_ = ic.anisoR;
+      anisoG_ = ic.anisoG;
+      anisoB_ = ic.anisoB;
+      anisoStrength_ = ic.anisoStrength;
       normalMapEnabled_ = true;
       normalStrength_ = 0.3f;
     }
@@ -1686,7 +1686,7 @@ void ParticleUI::renderUI() {
         applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
         paramTexIdx_ = keepTex;
         useCustomColor_ = false;
-        // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/菲涅耳)
+        // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
         if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
           int isv = paramTexIdx_ - 1;
           const auto& ic = InsectConfigManager::instance().get(isv);
@@ -1698,11 +1698,11 @@ void ParticleUI::renderUI() {
           vfxB_ = ic.glow;
           vfxC_ = ic.mouseAttract;
           mouseAttract_ = vfxC_;
-          fresnelMode_ = ic.fresnelEnabled ? 1 : 0;
-          fresnelR_ = ic.fresnelR;
-          fresnelG_ = ic.fresnelG;
-          fresnelB_ = ic.fresnelB;
-          fresnelStrength_ = ic.fresnelStrength;
+          anisoMode_ = ic.anisoEnabled ? 1 : 0;
+          anisoR_ = ic.anisoR;
+          anisoG_ = ic.anisoG;
+          anisoB_ = ic.anisoB;
+          anisoStrength_ = ic.anisoStrength;
           normalMapEnabled_ = true;
           normalStrength_ = 0.3f;
         }
@@ -1934,7 +1934,7 @@ void ParticleUI::renderUI() {
           float vfxCMax = isRipple ? 1.0f : 1.5f;
           bool vfxCChanged = ImGui::SliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.2f");
           anyVfxChanged = vfxAChanged || vfxBChanged || vfxCChanged;
-          // v40: 光照设置已移到公共区域（菲涅耳散射下方）
+          // v40: 光照设置已移到公共区域（各向异性下方）
           if (pt == ParticleType::Firework) {
             if (fwMaxRandomKinds_ < 1)
               fwMaxRandomKinds_ = 1;
@@ -2092,39 +2092,39 @@ void ParticleUI::renderUI() {
       ImGui::SameLine();
       ImGui::Checkbox(TI(u8"星尘", "##stardust").c_str(), &stardustEnabled_);
     }
-    // v46: 菲涅耳散射 — 照自定义颜色模式做: checkbox+色块+强度, 只占一行
+    // v46: 各向异性 — 照自定义颜色模式做: checkbox+色块+强度, 只占一行
     {
       ImGui::Separator();
-      bool fresnelEnabled = (fresnelMode_ >= 1);
-      ImGui::Checkbox(TI(u8"菲涅耳散射", "##fresnel").c_str(), &fresnelEnabled);
+      bool anisoEnabled = (anisoMode_ >= 1);
+      ImGui::Checkbox(TI(u8"各向异性", "##aniso").c_str(), &anisoEnabled);
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", _(u8"掠射角边缘散射光效. 关闭=无散射"));
-      if (fresnelEnabled && fresnelMode_ == 0) {
-        fresnelMode_ = 1;
-        fresnelR_ = 0.529f;
-        fresnelG_ = 0.808f;
-        fresnelB_ = 0.922f;
-      } else if (!fresnelEnabled) {
-        fresnelMode_ = 0;
+      if (anisoEnabled && anisoMode_ == 0) {
+        anisoMode_ = 1;
+        anisoR_ = 0.529f;
+        anisoG_ = 0.808f;
+        anisoB_ = 0.922f;
+      } else if (!anisoEnabled) {
+        anisoMode_ = 0;
       }
-      if (fresnelEnabled) {
+      if (anisoEnabled) {
         ImGui::SameLine();
         // 色块按钮 + 弹出选择器 (统一调色板组件)
-        float fcol[4] = {fresnelR_, fresnelG_, fresnelB_, 1.0f};
+        float fcol[4] = {anisoR_, anisoG_, anisoB_, 1.0f};
         std::string fbtnId =
-            std::string("##fresbtn") + std::to_string((int)selectedType_);
+            std::string("##anisobtn") + std::to_string((int)selectedType_);
         if (ColorPopupButton4(fbtnId.c_str(), fcol)) {
-          fresnelR_ = fcol[0];
-          fresnelG_ = fcol[1];
-          fresnelB_ = fcol[2];
+          anisoR_ = fcol[0];
+          anisoG_ = fcol[1];
+          anisoB_ = fcol[2];
         }
         ImGui::SameLine();
         ImGui::SetNextItemWidth(80);
-        ImGui::SliderFloat(TI(u8"强度", "##fresStr").c_str(), &fresnelStrength_,
+        ImGui::SliderFloat(TI(u8"强度", "##anisoStr").c_str(), &anisoStrength_,
                            0.0f, 2.0f, "%.2f");
       }
     }
-    // 法线贴图开关 (菲涅耳散射下方)
+    // 法线贴图开关 (各向异性下方)
     {
       ImGui::Checkbox(TI(u8"法线贴图", "##normalmap").c_str(),
                       &normalMapEnabled_);
@@ -2137,7 +2137,7 @@ void ParticleUI::renderUI() {
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip(
             "%s",
-            _(u8"程序化生成的法线贴图, 影响高光和菲涅耳散射的各向异性效果"));
+            _(u8"程序化生成的法线贴图, 影响高光和各向异性的方向性效果"));
     }
     ImGui::EndDisabled(); // 关闭 line 1519 的 BeginDisabled(isRipple)
 
@@ -2202,10 +2202,10 @@ void ParticleUI::renderUI() {
         em.glowB = glowB_;
         em.sfxVolume = fwSfxVolume_;
         em.fwMaxRandomKinds = fwMaxRandomKinds_;
-        em.fresnelR = (fresnelMode_ >= 1) ? fresnelR_ : 0.0f;
-        em.fresnelG = (fresnelMode_ >= 1) ? fresnelG_ : 0.0f;
-        em.fresnelB = (fresnelMode_ >= 1) ? fresnelB_ : 0.0f;
-        em.fresnelStrength = (fresnelMode_ >= 1) ? fresnelStrength_ : 0.0f;
+        em.anisoR = (anisoMode_ >= 1) ? anisoR_ : 0.0f;
+        em.anisoG = (anisoMode_ >= 1) ? anisoG_ : 0.0f;
+        em.anisoB = (anisoMode_ >= 1) ? anisoB_ : 0.0f;
+        em.anisoStrength = (anisoMode_ >= 1) ? anisoStrength_ : 0.0f;
         em.normalMapEnabled = normalMapEnabled_;
         em.normalStrength = normalStrength_;
         // per-emitter 光照/环境光/风力系数 (面板滑条实时写入当前slot的emitter)
@@ -2576,12 +2576,12 @@ ParticleSettings ParticleUI::getSettings() const {
   s.viewAngle = viewAngle_;
   // v38: 自定义颜色开关
   s.useCustomColor = useCustomColor_;
-  // v37: 菲涅耳散射
-  s.fresnelMode = fresnelMode_;
-  s.fresnelR = fresnelR_;
-  s.fresnelG = fresnelG_;
-  s.fresnelB = fresnelB_;
-  s.fresnelStrength = fresnelStrength_;
+  // v37: 各向异性
+  s.anisoMode = anisoMode_;
+  s.anisoR = anisoR_;
+  s.anisoG = anisoG_;
+  s.anisoB = anisoB_;
+  s.anisoStrength = anisoStrength_;
   s.normalMapEnabled = normalMapEnabled_;
   s.normalStrength = normalStrength_;
   // v40: 公共方向光照
@@ -2643,12 +2643,12 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   mouseAttract_ = vfxC_;
   // v38: 自定义颜色开关
   useCustomColor_ = s.useCustomColor;
-  // v37: 菲涅耳散射
-  fresnelMode_ = s.fresnelMode;
-  fresnelR_ = s.fresnelR;
-  fresnelG_ = s.fresnelG;
-  fresnelB_ = s.fresnelB;
-  fresnelStrength_ = s.fresnelStrength;
+  // v37: 各向异性
+  anisoMode_ = s.anisoMode;
+  anisoR_ = s.anisoR;
+  anisoG_ = s.anisoG;
+  anisoB_ = s.anisoB;
+  anisoStrength_ = s.anisoStrength;
   normalMapEnabled_ = s.normalMapEnabled;
   normalStrength_ = s.normalStrength;
   // v40: 公共方向光照
@@ -2978,11 +2978,11 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   e.glowB = s.glowB;
   e.sfxVolume = std::clamp(s.fwSfxVolume, 0.0f, 1.0f);
   e.fwMaxRandomKinds = std::clamp(s.fwMaxRandomKinds, 1, 10);
-  // 菲涅耳/法线贴图 (per-emitter)
-  e.fresnelR = (s.fresnelMode >= 1) ? s.fresnelR : 0.0f;
-  e.fresnelG = (s.fresnelMode >= 1) ? s.fresnelG : 0.0f;
-  e.fresnelB = (s.fresnelMode >= 1) ? s.fresnelB : 0.0f;
-  e.fresnelStrength = (s.fresnelMode >= 1) ? s.fresnelStrength : 0.0f;
+  // 各向异性/法线贴图 (per-emitter)
+  e.anisoR = (s.anisoMode >= 1) ? s.anisoR : 0.0f;
+  e.anisoG = (s.anisoMode >= 1) ? s.anisoG : 0.0f;
+  e.anisoB = (s.anisoMode >= 1) ? s.anisoB : 0.0f;
+  e.anisoStrength = (s.anisoMode >= 1) ? s.anisoStrength : 0.0f;
   e.normalMapEnabled = s.normalMapEnabled;
   e.normalStrength = s.normalStrength;
   // 方向光照/环境光/风力叠加系数 (per-emitter, 从ParticleSettings写入)
@@ -4117,15 +4117,15 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
                                         testVfxB_ >= 0.0f ? testVfxB_ : curB,
                                         testVfxC_ >= 0.0f ? testVfxC_ : curC);
   }
-  // 光照/菲涅耳/法线参数: 写入test emitter的per-emitter字段 (renderOnly的uploadEmitterData会上传)
+  // 光照/各向异性/法线参数: 写入test emitter的per-emitter字段 (renderOnly的uploadEmitterData会上传)
   float tLightRoll = (testLightRoll_ > -900.0f) ? testLightRoll_ : lightDirRoll_;
   float tLightPitch = (testLightRoll_ > -900.0f) ? testLightPitch_ : lightDirPitch_;
   float tLightStr = (testLightRoll_ > -900.0f) ? testLightStr_ : lightDirStr_;
   if (testEnvTime_ >= 0.0f)
     g_particleSystem->setEnvTimeForTest(testEnvTime_);
-  float tFresR=0, tFresG=0, tFresB=0, tFresS=0;
-  if (testFresEn_) { tFresR=testFresR_; tFresG=testFresG_; tFresB=testFresB_; tFresS=testFresStr_; }
-  else if (fresnelMode_ >= 1) { tFresR=fresnelR_; tFresG=fresnelG_; tFresB=fresnelB_; tFresS=fresnelStrength_; }
+  float tAnisoR=0, tAnisoG=0, tAnisoB=0, tAnisoS=0;
+  if (testAnisoEn_) { tAnisoR=testAnisoR_; tAnisoG=testAnisoG_; tAnisoB=testAnisoB_; tAnisoS=testAnisoStr_; }
+  else if (anisoMode_ >= 1) { tAnisoR=anisoR_; tAnisoG=anisoG_; tAnisoB=anisoB_; tAnisoS=anisoStrength_; }
   g_particleSystem->setDebugMode(testDebugMode_);
   g_particleSystem->setTestFlags(testFlags_);
   g_particleSystem->setTestSeed(testSeed_);
@@ -4175,12 +4175,12 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     float defA, defB, defC;
     getDefaultVfx((ParticleType)type, defA, defB, defC);
     ec.vfxA = defA; ec.vfxB = defB; ec.vfxC = defC; ec.vfxD = 0.6f;
-    // per-emitter 光照/菲涅耳/法线参数 (test override)
+    // per-emitter 光照/各向异性/法线参数 (test override)
     ec.lightDirRoll = tLightRoll;
     ec.lightDirPitch = tLightPitch;
     ec.lightDirStr = tLightStr;
     ec.envAmbientCoef = envAmbientCoef_;
-    ec.fresnelR = tFresR; ec.fresnelG = tFresG; ec.fresnelB = tFresB; ec.fresnelStrength = tFresS;
+    ec.anisoR = tAnisoR; ec.anisoG = tAnisoG; ec.anisoB = tAnisoB; ec.anisoStrength = tAnisoS;
     ec.normalMapEnabled = normalMapEnabled_;
     ec.normalStrength = normalStrength_;
     g_particleSystem->addEmitter(ec);
@@ -4282,11 +4282,11 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     float tLP = (testLightRoll_ >= -360.0f && testLightRoll_ != -999.0f) ? testLightPitch_ : lightDirPitch_;
     float tLS = (testLightRoll_ >= -360.0f && testLightRoll_ != -999.0f) ? testLightStr_ : lightDirStr_;
     g_particleSystem->setTypeLightForTest(type, tLR, tLP, tLS, envAmbientCoef_);
-    // per-type菲涅耳/法线
+    // per-type各向异性/法线
     float fR = 0, fG = 0, fB = 0, fS = 0;
-    if (testFresEn_) { fR = testFresR_; fG = testFresG_; fB = testFresB_; fS = testFresStr_; }
-    else if (fresnelMode_ >= 1) { fR = fresnelR_; fG = fresnelG_; fB = fresnelB_; fS = fresnelStrength_; }
-    g_particleSystem->setTypeFresnelForTest(type, fR, fG, fB, fS);
+    if (testAnisoEn_) { fR = testAnisoR_; fG = testAnisoG_; fB = testAnisoB_; fS = testAnisoStr_; }
+    else if (anisoMode_ >= 1) { fR = anisoR_; fG = anisoG_; fB = anisoB_; fS = anisoStrength_; }
+    g_particleSystem->setTypeAnisoForTest(type, fR, fG, fB, fS);
     g_particleSystem->setTypeNormalForTest(type, normalMapEnabled_ ? 1.0f : 0.0f, normalStrength_);
   }
   if (testEnvTime_ >= 0.0f) {

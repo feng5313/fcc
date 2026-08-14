@@ -836,11 +836,11 @@ void ParticleSystem::uploadEmitterData() {
             typeLight_[ti][1] = em.lightDirPitch;
             typeLight_[ti][2] = em.lightDirStr;
             typeLight_[ti][3] = em.envAmbientCoef;
-            // per-type 菲涅耳参数
-            typeFresnel_[ti][0] = em.fresnelR;
-            typeFresnel_[ti][1] = em.fresnelG;
-            typeFresnel_[ti][2] = em.fresnelB;
-            typeFresnel_[ti][3] = em.fresnelStrength;
+            // per-type 各向异性参数
+            typeAniso_[ti][0] = em.anisoR;
+            typeAniso_[ti][1] = em.anisoG;
+            typeAniso_[ti][2] = em.anisoB;
+            typeAniso_[ti][3] = em.anisoStrength;
             // per-type 法线贴图 + 风力系数
             typeNormalWind_[ti][0] = em.normalMapEnabled ? 1.0f : 0.0f;
             typeNormalWind_[ti][1] = em.normalStrength;
@@ -2109,11 +2109,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, insectDisplayMode_);
         loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeVfx_[0][0]);
-        // per-type 光照/菲涅耳/法线数组 (per-emitter → per-type)
+        // per-type 光照/各向异性/法线数组 (per-emitter → per-type)
         loc = myGetUniformLocation(meshProgram_, "uTypeLight[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeLight_[0][0]);
-        loc = myGetUniformLocation(meshProgram_, "uTypeFresnel[0]");
-        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeFresnel_[0][0]);
+        loc = myGetUniformLocation(meshProgram_, "uTypeAniso[0]");
+        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeAniso_[0][0]);
         loc = myGetUniformLocation(meshProgram_, "uTypeNormalWind[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
         {
@@ -2157,11 +2157,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
         loc = myGetUniformLocation(meshProgram_, "uPerlinNormalTex");
         if (loc >= 0) myUniform1i(loc, 4);
-        // v37: 菲涅耳散射参数 (从第一个emitter读取)
+        // v37: 各向异性参数 (从第一个emitter读取)
         {
           float fR=0, fG=0, fB=0, fS=0; bool nme=true; float nS=0.3f;
-          if (!emitters_.empty()) { const auto& e0=emitters_[0]; fR=e0.fresnelR; fG=e0.fresnelG; fB=e0.fresnelB; fS=e0.fresnelStrength; nme=e0.normalMapEnabled; nS=e0.normalStrength; }
-          loc = myGetUniformLocation(meshProgram_, "uFresnel");
+          if (!emitters_.empty()) { const auto& e0=emitters_[0]; fR=e0.anisoR; fG=e0.anisoG; fB=e0.anisoB; fS=e0.anisoStrength; nme=e0.normalMapEnabled; nS=e0.normalStrength; }
+          loc = myGetUniformLocation(meshProgram_, "uAniso");
           if (loc >= 0) { float fv[4]={fR,fG,fB,fS}; myUniform4fv(loc, 1, fv); }
           loc = myGetUniformLocation(meshProgram_, "uUseNormalMap");
           if (loc >= 0) myUniform1i(loc, nme ? 1 : 0);
@@ -2251,11 +2251,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, viewAngle_);
         loc = myGetUniformLocation(gpu_->renderProgram, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeVfx_[0][0]);
-        // per-type 光照/菲涅耳/法线数组 (per-emitter → per-type)
+        // per-type 光照/各向异性/法线数组 (per-emitter → per-type)
         loc = myGetUniformLocation(gpu_->renderProgram, "uTypeLight[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeLight_[0][0]);
-        loc = myGetUniformLocation(gpu_->renderProgram, "uTypeFresnel[0]");
-        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeFresnel_[0][0]);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uTypeAniso[0]");
+        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeAniso_[0][0]);
         loc = myGetUniformLocation(gpu_->renderProgram, "uTypeNormalWind[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
         loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
@@ -2498,11 +2498,11 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, viewAngle_);
         loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeVfx_[0][0]);
-        // per-type 光照/菲涅耳/法线数组
+        // per-type 光照/各向异性/法线数组
         loc = myGetUniformLocation(meshProgram_, "uTypeLight[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeLight_[0][0]);
-        loc = myGetUniformLocation(meshProgram_, "uTypeFresnel[0]");
-        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeFresnel_[0][0]);
+        loc = myGetUniformLocation(meshProgram_, "uTypeAniso[0]");
+        if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeAniso_[0][0]);
         loc = myGetUniformLocation(meshProgram_, "uTypeNormalWind[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
         {
@@ -2542,11 +2542,11 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1i(loc, 3);
         // Perlin法线贴图纹理 (TEXTURE4)
         glActiveTexture(GL_TEXTURE0 + 4);
-        // v37: 菲涅耳散射参数 (从第一个emitter读取)
+        // v37: 各向异性参数 (从第一个emitter读取)
         {
           float fR=0, fG=0, fB=0, fS=0; bool nme=true; float nS=0.3f;
-          if (!emitters_.empty()) { const auto& e0=emitters_[0]; fR=e0.fresnelR; fG=e0.fresnelG; fB=e0.fresnelB; fS=e0.fresnelStrength; nme=e0.normalMapEnabled; nS=e0.normalStrength; }
-          loc = myGetUniformLocation(meshProgram_, "uFresnel");
+          if (!emitters_.empty()) { const auto& e0=emitters_[0]; fR=e0.anisoR; fG=e0.anisoG; fB=e0.anisoB; fS=e0.anisoStrength; nme=e0.normalMapEnabled; nS=e0.normalStrength; }
+          loc = myGetUniformLocation(meshProgram_, "uAniso");
           if (loc >= 0) { float fv[4]={fR,fG,fB,fS}; myUniform4fv(loc, 1, fv); }
           loc = myGetUniformLocation(meshProgram_, "uUseNormalMap");
           if (loc >= 0) myUniform1i(loc, nme ? 1 : 0);
@@ -2626,11 +2626,11 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (loc >= 0) myUniform1f(loc, viewAngle_);
     loc = myGetUniformLocation(gpu_->renderProgram, "uTypeVfx[0]");
     if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeVfx_[0][0]);
-    // per-type 光照/菲涅耳/法线数组
+    // per-type 光照/各向异性/法线数组
     loc = myGetUniformLocation(gpu_->renderProgram, "uTypeLight[0]");
     if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeLight_[0][0]);
-    loc = myGetUniformLocation(gpu_->renderProgram, "uTypeFresnel[0]");
-    if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeFresnel_[0][0]);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uTypeAniso[0]");
+    if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeAniso_[0][0]);
     loc = myGetUniformLocation(gpu_->renderProgram, "uTypeNormalWind[0]");
     if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
     loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");

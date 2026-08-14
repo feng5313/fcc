@@ -7,7 +7,7 @@
 //   - 身体长度/粗细 (body_len / body_head_r / body_thorax_r / body_abdomen_r)
 //   - 触须长度/粗细 (ant_len / ant_r)
 //   - 默认颜色开关/颜色 (color_enabled / color_hue / color_sat / color_lit)
-//   - 默认菲涅耳散射开关/颜色/强度 (fresnel_enabled / fresnel_r,g,b / fresnel_strength)
+//   - 默认各向异性开关/颜色/强度 (aniso_enabled / aniso_r,g,b / aniso_strength)
 //   - 翅膀频率 (wing_freq)
 //   - 发光强度 (glow)
 //   - 鼠标吸引 (mouse_attract)
@@ -61,12 +61,12 @@ struct InsectConfig {
     float colorSat = 0.0f;
     float colorLit = 0.0f;
 
-    // --- 默认菲涅耳散射 ---
-    bool  fresnelEnabled = true;
-    float fresnelR = 0.529f;
-    float fresnelG = 0.808f;
-    float fresnelB = 0.922f;
-    float fresnelStrength = 0.4f;
+    // --- 默认各向异性 ---
+    bool  anisoEnabled = true;
+    float anisoR = 0.529f;
+    float anisoG = 0.808f;
+    float anisoB = 0.922f;
+    float anisoStrength = 0.4f;
 };
 
 // ============================================================================

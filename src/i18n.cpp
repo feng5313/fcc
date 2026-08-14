@@ -973,6 +973,10 @@ void I18n::initDefaults() {
     t["光照方向"] = "Light Direction";
     t["光照俯仰"] = "Light Pitch";
     t["光照强度"] = "Light Intensity";
+    t["各向异性"] = "Anisotropy";
+    t["掠射角边缘散射光效. 关闭=无散射"] = "Grazing-angle edge scattering. Off = no scattering";
+    t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
+        "Procedurally generated normal map, affects highlights and anisotropic directionality";
     t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "Horizontal light rotation 0-360°, controls highlight side";
     t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "Light pitch angle 0-360°, 0=top, 90=horizontal, 180=bottom";
     t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=no directional lighting, 1=default 3D, 2=strong highlights";
@@ -2037,6 +2041,10 @@ void I18n::initDefaults() {
     t["光照方向"] = "光照方向";
     t["光照俯仰"] = "光の仰角";
     t["光照强度"] = "光の強さ";
+    t["各向异性"] = "異方性";
+    t["掠射角边缘散射光效. 关闭=无散射"] = "浅い角度でのエッジ散乱. オフ=散乱なし";
+    t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
+        "手続き生成ノーマルマップ, ハイライトと異方性の方向性に影響";
     t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "水平回転 0-360°, ハイライト側を制御";
     t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "仰角 0-360°, 0=真上, 90=水平, 180=真下";
     t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=方向光オフ, 1=標準, 2=強いハイライト";
@@ -3066,6 +3074,10 @@ void I18n::initDefaults() {
     t["光照方向"] = "Direction lumière";
     t["光照俯仰"] = "Inclinaison lumière";
     t["光照强度"] = "Intensité lumière";
+    t["各向异性"] = "Anisotropie";
+    t["掠射角边缘散射光效. 关闭=无散射"] = "Diffusion au bord en incidence rasante. Désactivé = pas de diffusion";
+    t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
+        "Normal map procédurale, affecte les reflets et la directionnalité anisotrope";
     t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "Rotation horizontale 0-360°, côté du highlight";
     t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "Inclinaison 0-360°, 0=haut, 90=horizontal, 180=bas";
     t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=désactivé, 1=par défaut, 2=fort";
@@ -4096,6 +4108,10 @@ void I18n::initDefaults() {
     t["光照方向"] = "Lichtrichtung";
     t["光照俯仰"] = "Lichtneigung";
     t["光照强度"] = "Lichtintensität";
+    t["各向异性"] = "Anisotropie";
+    t["掠射角边缘散射光效. 关闭=无散射"] = "Streuende Lichtkanten bei streifendem Einfall. Aus = keine Streuung";
+    t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
+        "Prozedural erzeugte Normal Map, beeinflusst Glanzlichter und anisotrope Richtungsabhängigkeit";
     t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "Horizontale Rotation 0-360°, Highlight-Seite";
     t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "Neigung 0-360°, 0=oben, 90=horizontal, 180=unten";
     t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=aus, 1=Standard, 2=stark";
@@ -5126,6 +5142,10 @@ void I18n::initDefaults() {
     t["光照方向"] = "Dirección luz";
     t["光照俯仰"] = "Inclinación luz";
     t["光照强度"] = "Intensidad luz";
+    t["各向异性"] = "Anisotropía";
+    t["掠射角边缘散射光效. 关闭=无散射"] = "Dispersión de borde en ángulo rasante. Desactivado = sin dispersión";
+    t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
+        "Mapa normal procedimental, afecta reflejos y direccionalidad anisotrópica";
     t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "Rotación horizontal 0-360°, lado del highlight";
     t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "Inclinación 0-360°, 0=arriba, 90=horizontal, 180=abajo";
     t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=desactivado, 1=predeterminado, 2=fuerte";

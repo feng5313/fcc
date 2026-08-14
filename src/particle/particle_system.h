@@ -222,9 +222,9 @@ struct EmitterConfig {
     float sfxVolume = 1.0f;
     // 烟花随机模型: 同时存在的模型种类上限 (1~10)
     int fwMaxRandomKinds = 3;
-    // 菲涅耳散射 (per-emitter: xyz=颜色, w=强度, 0=关)
-    float fresnelR = 0.0f, fresnelG = 0.0f, fresnelB = 0.0f;
-    float fresnelStrength = 0.0f; // 0=关闭
+    // 各向异性 (per-emitter: xyz=颜色, w=强度, 0=关)
+    float anisoR = 0.0f, anisoG = 0.0f, anisoB = 0.0f;
+    float anisoStrength = 0.0f; // 0=关闭
     // 法线贴图 (per-emitter)
     bool normalMapEnabled = true;
     float normalStrength = 0.3f;
@@ -418,9 +418,9 @@ public:
     float envAmbientG() const { return envAmbientG_; }
     float envAmbientB() const { return envAmbientB_; }
 
-    // v37: 各向异性菲涅耳散射 (per-emitter, 写入所有emitter)
-    void setFresnel(float r, float g, float b, float strength) {
-        for (auto& em : emitters_) { em.fresnelR = r; em.fresnelG = g; em.fresnelB = b; em.fresnelStrength = strength; }
+    // v37: 各向异性 (per-emitter, 写入所有emitter)
+    void setAniso(float r, float g, float b, float strength) {
+        for (auto& em : emitters_) { em.anisoR = r; em.anisoG = g; em.anisoB = b; em.anisoStrength = strength; }
     }
     void setNormalMapEnabled(bool e) {
         for (auto& em : emitters_) em.normalMapEnabled = e;
@@ -437,7 +437,7 @@ public:
             typeVfx_[typeIdx][0] = a; typeVfx_[typeIdx][1] = b; typeVfx_[typeIdx][2] = c;
         }
     }
-    // auto-test专用: 覆盖per-type光照/菲涅耳/法线 (在injectSingleParticle之后、renderOnly之前)
+    // auto-test专用: 覆盖per-type光照/各向异性/法线 (在injectSingleParticle之后、renderOnly之前)
     void setTypeLightForTest(int typeIdx, float roll, float pitch, float str, float ambient) {
         if (typeIdx >= 0 && typeIdx <= 16) {
             typeLight_[typeIdx][0] = roll;
@@ -446,10 +446,10 @@ public:
             typeLight_[typeIdx][3] = ambient;
         }
     }
-    void setTypeFresnelForTest(int typeIdx, float r, float g, float b, float s) {
+    void setTypeAnisoForTest(int typeIdx, float r, float g, float b, float s) {
         if (typeIdx >= 0 && typeIdx <= 16) {
-            typeFresnel_[typeIdx][0] = r; typeFresnel_[typeIdx][1] = g;
-            typeFresnel_[typeIdx][2] = b; typeFresnel_[typeIdx][3] = s;
+            typeAniso_[typeIdx][0] = r; typeAniso_[typeIdx][1] = g;
+            typeAniso_[typeIdx][2] = b; typeAniso_[typeIdx][3] = s;
         }
     }
     void setTypeNormalForTest(int typeIdx, float useNormal, float strength) {
@@ -504,9 +504,9 @@ private:
     // per-type 光照参数 (由发射器上传, 渲染着色器读取)
     // 每个type一个entry: [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
     float typeLight_[17][4] = {};
-    // per-type 菲涅耳/法线参数 (由发射器上传, 渲染着色器读取)
-    // [fresnelR, fresnelG, fresnelB, fresnelStrength]
-    float typeFresnel_[17][4] = {};
+    // per-type 各向异性/法线参数 (由发射器上传, 渲染着色器读取)
+    // [anisoR, anisoG, anisoB, anisoStrength]
+    float typeAniso_[17][4] = {};
     // per-type 法线贴图参数: [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
     float typeNormalWind_[17][4] = {};
     // per-type 像素碰撞标志 (由发射器上传, CS物理着色器读取)
@@ -609,7 +609,7 @@ private:
     // v50: 全局环境光颜色(图片平均色) + 环境光系数
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
     float envAmbientCoef_ = 0.8f;
-    int debugMode_ = 0; // 0=正常, 1=diffuse, 2=specular, 3=normal_rgb, 4=fresnel
+    int debugMode_ = 0; // 0=正常, 1=diffuse, 2=specular, 3=normal_rgb, 4=aniso
     int testFlags_ = 0; // auto-test: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
 
     // 内部: 上传发射器数据到GPU

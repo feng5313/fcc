@@ -68,10 +68,10 @@ struct ParticleSettings {
   float viewAngle = 0.5f;
   // v38: 自定义颜色开关
   bool useCustomColor = false;
-  // v37: 菲涅耳散射
-  int fresnelMode = 0; // 0=关, 1=默认天蓝, 2=自定义
-  float fresnelR = 0.529f, fresnelG = 0.808f, fresnelB = 0.922f;
-  float fresnelStrength = 0.4f;
+  // v37: 各向异性
+  int anisoMode = 0; // 0=关, 1=默认天蓝, 2=自定义
+  float anisoR = 0.529f, anisoG = 0.808f, anisoB = 0.922f;
+  float anisoStrength = 0.4f;
   // 法线贴图开关 (默认开)
   bool normalMapEnabled = true;
   float normalStrength = 0.3f;
@@ -267,12 +267,12 @@ public:
     testLightStr_ = str;
   }
   void setTestTime(float t) { testEnvTime_ = t; }
-  void setTestFresnel(float r, float g, float b, float str) {
-    testFresR_ = r;
-    testFresG_ = g;
-    testFresB_ = b;
-    testFresStr_ = str;
-    testFresEn_ = true;
+  void setTestAniso(float r, float g, float b, float str) {
+    testAnisoR_ = r;
+    testAnisoG_ = g;
+    testAnisoB_ = b;
+    testAnisoStr_ = str;
+    testAnisoEn_ = true;
   }
   void setTestDebugMode(int m) { testDebugMode_ = m; }
   void setTestFlags(int f) { testFlags_ = f; }
@@ -283,7 +283,7 @@ public:
     testLightStr_ = -1.0f;
     testEnvTime_ = -1.0f;
     testSeed_ = -1;
-    testFresEn_ = false;
+    testAnisoEn_ = false;
     testDebugMode_ = 0;
     testFlags_ = 0;
   }
@@ -394,12 +394,12 @@ private:
   float scatterImpulse_ = 0.0f; // 散开冲量 (瞬时, CPU衰减)
   bool lmbWasDown_ = false;     // 左键上一帧状态 (rising edge检测)
 
-  // v46: 菲涅耳散射 — 0=关, 1=开(用fresnelR/G/B颜色+fresnelStrength强度)
-  int fresnelMode_ = 0;
-  float fresnelR_ = 0.529f; // 天蓝 #87CEEB
-  float fresnelG_ = 0.808f;
-  float fresnelB_ = 0.922f;
-  float fresnelStrength_ = 0.4f; // 散射强度 (0~2, 默认0.4)
+  // v46: 各向异性 — 0=关, 1=开(用anisoR/G/B颜色+anisoStrength强度)
+  int anisoMode_ = 0;
+  float anisoR_ = 0.529f; // 天蓝 #87CEEB
+  float anisoG_ = 0.808f;
+  float anisoB_ = 0.922f;
+  float anisoStrength_ = 0.4f; // 散射强度 (0~2, 默认0.4)
   bool normalMapEnabled_ = true; // 法线贴图开关 (默认开)
   float normalStrength_ = 0.3f;  // 法线贴图强度 (0~1, 默认0.3)
 
@@ -409,8 +409,8 @@ private:
         testLightStr_ = -1.0f;
   float testEnvTime_ = -1.0f;
   int testSeed_ = -1;
-  bool testFresEn_ = false;
-  float testFresR_ = 0, testFresG_ = 0, testFresB_ = 0, testFresStr_ = 0;
+  bool testAnisoEn_ = false;
+  float testAnisoR_ = 0, testAnisoG_ = 0, testAnisoB_ = 0, testAnisoStr_ = 0;
   int testDebugMode_ = 0;
   int testFlags_ = 0; // auto-test: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
 
@@ -496,7 +496,7 @@ private:
   void applyCustomParamsToEmitters(
       const std::vector<int> &ids);    // 将自定义参数应用到指定emitter列表
   void applyTypeDefaults(int typeIdx, bool force = false); // 切换类型: 全量重置参数+清场, 禁止串味; force=true跳过早返回
-  void applyFresnelDefaults(int typeIdx, int texIdx); // 菲涅耳/法线贴图默认值恢复 (切换模型/恢复默认共用)
+  void applyAnisoDefaults(int typeIdx, int texIdx); // 各向异性/法线贴图默认值恢复 (切换模型/恢复默认共用)
 
 
   // ImageArea 视图跟踪 (避免首帧/切图产生巨大 viewDelta)

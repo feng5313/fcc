@@ -2034,9 +2034,9 @@ uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
 uniform float uTime;
 uniform vec4 uTypeVfx[17]; // per-type A/B/C (含type16昆虫)
-// per-type 光照/菲涅耳/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
+// per-type 光照/各向异性/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
 uniform vec4 uTypeLight[17];      // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
-uniform vec4 uTypeFresnel[17];    // [fresnelR, fresnelG, fresnelB, fresnelStrength]
+uniform vec4 uTypeAniso[17];    // [anisoR, anisoG, anisoB, anisoStrength]
 uniform vec4 uTypeNormalWind[17]; // [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
 uniform vec2 uEnvWind; // 环境风向量 (风力滑条×风向), 火焰顺风歪斜
 uniform vec3 uLtGlow;  // 闪电光晕色 (fl.html glowColor)
@@ -2198,11 +2198,11 @@ void renderSplash(inout vec3 rgb, inout float alpha, float va, float vb, float v
     spokes *= fade * (0.7 + 1.1 * vb);
     float centerHole = smoothstep(0.08, 0.22 + 0.1*vc, rad);
     float aAcc = clamp((crown*1.4 + crownLift + spokes*1.9 + foam*0.8) * centerHole, 0.0, 1.0);
-    float fres = pow(clamp(1.0 - abs(p.y)*0.55, 0.0, 1.0), 3.5);
+    float aniso = pow(clamp(1.0 - abs(p.y)*0.55, 0.0, 1.0), 3.5);
     float rimEdge = exp(-pow(abs(rad - crownR)*22.0, 2.0)) * fade;
     // billboard 兜底: 深色玻璃体 + 极稀刀口 (禁止 tipHi 刷白面片)
-    float spec = (pow(tipHi, 4.5)*0.55 + pow(rimEdge, 5.0)*fres*0.8);
-    vec3 body = vec3(0.05,0.12,0.20)*(0.55+0.45*fres);
+    float spec = (pow(tipHi, 4.5)*0.55 + pow(rimEdge, 5.0)*aniso*0.8);
+    vec3 body = vec3(0.05,0.12,0.20)*(0.55+0.45*aniso);
     float bodyA = clamp(aAcc*0.28, 0.0, 0.42) * vColor.a * smoothstep(0.0, 0.05, vLifeRatio);
     float specA = clamp(spec, 0.0, 0.28) * vColor.a;
     float outA = clamp(bodyA + specA, 0.0, 0.55);
@@ -2234,9 +2234,9 @@ void renderRipple(inout vec3 rgb, inout float alpha, float va, float vb, float v
     float hollow = smoothstep(0.04, 0.18 + 0.1*t, rad);
     aAcc *= hollow;
     crest *= hollow;
-    float fres = pow(clamp(1.0 - abs(p.y)*0.4, 0.0, 1.0), 3.5);
-    float spec = pow(clamp(crest, 0.0, 1.0), 10.0) * fres * 1.2;
-    vec3 body = vec3(0.05,0.12,0.20)*(0.5+0.5*fres);
+    float aniso = pow(clamp(1.0 - abs(p.y)*0.4, 0.0, 1.0), 3.5);
+    float spec = pow(clamp(crest, 0.0, 1.0), 10.0) * aniso * 1.2;
+    vec3 body = vec3(0.05,0.12,0.20)*(0.5+0.5*aniso);
     float bodyA = clamp(aAcc*0.26, 0.0, 0.40) * vColor.a * smoothstep(0.0, 0.04, vLifeRatio);
     float specA = clamp(spec, 0.0, 0.28) * vColor.a;
     float outA = clamp(bodyA + specA, 0.0, 0.55);
@@ -3728,15 +3728,15 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
     float dirAmt = lStr * 0.70;
     vLight = ambient + max(0.0, dot(rn, L)) * dirAmt;
 }
-// vRim: 掠射角因子 — 供FS菲涅耳散射和复眼高光使用
-// 需求来源: 菲涅耳散射需要掠射角信息; 复眼需要边缘高光
+// vRim: 掠射角因子 — 供FS各向异性和复眼高光使用
+// 需求来源: 各向异性需要掠射角信息; 复眼需要边缘高光
 // 数据来源: rn(VS中已含flap+roll/pitch+camPitch旋转的法线), V=(0,0,1)(视线方向)
 // 原理: 法线正对相机(法线z≈1)→dot≈1→rim≈0(正面无散射);
 //       法线侧对相机(法线z≈0)→dot≈0→rim≈1(掠射角散射强)
 // 正确性: rn已含camPitch旋转 → 平视时翅法线≈(0,0,1)→rim≈0;
 //         俯视时camPitch把翅法线旋转→z减小→rim增大 → 掠射角散射增强 ✓
 vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),2.0);
-// v41: 菲涅耳改用屏幕空间面法线, 不再需要VS传法线
+// v41: 各向异性改用屏幕空间面法线, 不再需要VS传法线
 // vNormal = rn; // (removed)
  vGlow=0.0;
  if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
@@ -3783,20 +3783,20 @@ in float vAge;
 in float vInitLife;
 in vec2 vImpact;
 in float vImpactStr;
-// (v41: vNormal已移除, 菲涅耳用屏幕空间面法线)
+// (v41: vNormal已移除, 各向异性用屏幕空间面法线)
 uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
 uniform float uTime;
 uniform vec4 uTypeVfx[17]; // 含type16昆虫
-// per-type 光照/菲涅耳/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
+// per-type 光照/各向异性/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
 uniform vec4 uTypeLight[17];      // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
-uniform vec4 uTypeFresnel[17];    // [fresnelR, fresnelG, fresnelB, fresnelStrength]
+uniform vec4 uTypeAniso[17];    // [anisoR, anisoG, anisoB, anisoStrength]
 uniform vec4 uTypeNormalWind[17]; // [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
 uniform vec2 uScreenSize;
-uniform vec4 uFresnel; // v37: 各向异性菲涅耳散射 (xyz=颜色, w=强度, 0=关)
+uniform vec4 uAniso; // v37: 各向异性 (xyz=颜色, w=强度, 0=关)
 uniform int uUseNormalMap = 1; // 法线贴图开关: 1=开(默认), 0=关
 uniform float uNormalStrength = 0.3; // 法线贴图强度: 0~1, 默认0.3
-uniform int uDebugMode = 0; // 0=正常, 1=只输出diffuse, 2=只输出specular, 3=只输出normal_rgb, 4=只输出fresnel
+uniform int uDebugMode = 0; // 0=正常, 1=只输出diffuse, 2=只输出specular, 3=只输出normal_rgb, 4=只输出aniso
 uniform int uTestFlags = 0; // auto-test调试标志: bit1=关闭身体(仅翅膀)
 uniform int uHaloPass = 0; // 1=光晕溢出pass(放大mesh输出halo色), 0=正常翅膀
 // 全局方向光照: x=roll角(0-360), y=pitch角(0-360), z=强度(0=无, 1=默认, 2=强)
@@ -4065,7 +4065,7 @@ float perlin3D(vec3 p){
 // ============================================================================
 // fsLightDir: 从UI参数(roll°,pitch°,强度)重建归一化光源方向L
 // ============================================================================
-// 需求来源: 用户通过UI"光照方向"滑条实时调整光照角度, 验证normal map高光和菲涅耳效果
+// 需求来源: 用户通过UI"光照方向"滑条实时调整光照角度, 验证normal map高光和各向异性效果
 // 数据来源: uLightDir(vec3 uniform): x=roll°, y=pitch°, z=强度(0~2). CPU从lightDirRoll_/Pitch_/Str_传入
 // 原理: L0=(0.3,0.4,0.8)默认光 → 绕Z旋转(roll)改水平方位 → 绕X旋转(pitch)改俯仰 → 归一化
 // 合理性: 双轴旋转覆盖完整球面方向; 与VS中vLight的光照计算保持一致
@@ -4126,16 +4126,16 @@ float smithVis(float NdotV, float NdotL, float a2){
 }
 
 // ============================================================================
-// Schlick菲涅耳近似 F(V·H, F0) — 用于specular高光的反射率角度依赖
+// Schlick各向异性近似 F(V·H, F0) — 用于specular高光的反射率角度依赖
 // ============================================================================
-// 需求来源: PBR BRDF的菲涅耳项 — 所有材质在掠射角时反射率趋近100%(像镜子)
+// 需求来源: PBR BRDF的各向异性项 — 所有材质在掠射角时反射率趋近100%(像镜子)
 //           使高光在掠射角处自然增强, 正面保持低反射率
 // 数据来源: VH=dot(V,H)由ue5ShadeMesh计算: 视线与半程向量的夹角余弦
 //           F0由ue5ShadeMesh计算: mix(vec3(0.04), baseColor, metallic)
-// 原理: Schlick(1994)近似公式 F=F0+(1-F0)(1-VH)^5, 5次幂近似真实菲涅耳曲线
+// 原理: Schlick(1994)近似公式 F=F0+(1-F0)(1-VH)^5, 5次幂近似真实各向异性曲线
 //        VH=1(正面): F=F0(反射率最低); VH→0(掠射): F→1(全反射)
-// 意图: 此F用于specular高光( Cook-Torrance的一部分); 注意与菲涅耳散射fresnelGlow不同
-// 合理性: Schlick近似是图形学最广泛使用的菲涅耳近似, 误差<1%, UE5/Unity标准
+// 意图: 此F用于specular高光( Cook-Torrance的一部分); 注意与各向异性anisoGlow不同
+// 合理性: Schlick近似是图形学最广泛使用的各向异性近似, 误差<1%, UE5/Unity标准
 // ============================================================================
 vec3 schlickF(float VH, vec3 F0){
     return F0+(1.0-F0)*pow(1.0-VH, 5.0);    // F0: 正面反射率; (1-F0)×(1-VH)^5: 掠射角增量
@@ -4143,10 +4143,10 @@ vec3 schlickF(float VH, vec3 F0){
 
 // ============================================================================
 // ============================================================================
-// ue5ShadeMesh: 完整的逐像素UE5风格PBR着色 (Normal Map + GGX Specular + Fresnel)
+// ue5ShadeMesh: 完整的逐像素UE5风格PBR着色 (Normal Map + GGX Specular + Aniso)
 // ============================================================================
 // 需求来源:
-//   - 风主要求: normal map必须有可见的高光效果; 菲涅耳散射必须有各向异性;
+//   - 风主要求: normal map必须有可见的高光效果; 各向异性必须有各向异性;
 //     光照参数改变必须对效果有影响; normal map绝不能污染纹理颜色
 //   - 参考标准: UE5 ShadingModel(Default Lit)的Cook-Torrance PBR BRDF
 //
@@ -4161,20 +4161,20 @@ vec3 schlickF(float VH, vec3 F0){
 //   specScale    — 高光强度: 蝶类0.3-0.5, 自定义色0.15
 //   vNormalVS/vTangentVS/vBitangentVS — VS输出的视图空间法线/切线/副切线(含flap+camPitch)
 //   vRim — VS输出的掠射角因子(含flap+roll/pitch+camPitch旋转)
-//   uFresnel — CPU传入的菲涅耳散射颜色(xyz)+强度(w), 来自UI面板
+//   uAniso — CPU传入的各向异性颜色(xyz)+强度(w), 来自UI面板
 //   uLightDir — CPU传入的光照方向(roll°/pitch°/强度), 来自UI面板
 //   uUseNormalMap — CPU传入的法线贴图开关, 来自UI面板复选框
 //
-// 输出: 最终颜色 = 漫反射(diffuse) + 镜面反射(specular) + 菲涅耳散射(fresnel)
+// 输出: 最终颜色 = 漫反射(diffuse) + 镜面反射(specular) + 各向异性(aniso)
 //
 // 核心原则(不可违反!):
-//   1. 法线贴图(normal map)只影响光照计算(N→NdotL/NdotV/NdotH/Fresnel)
+//   1. 法线贴图(normal map)只影响光照计算(N→NdotL/NdotV/NdotH/Aniso)
 //      绝不直接修改baseColor! baseColor是纹理/程序化着色的结果, 法线贴图只做光照修饰!
 //   2. 法线扰动用Perlin噪声(C1连续)而非dFdx(离散跳变)→ 消除棋盘格纹路
-//   3. 菲涅耳散射 = 掠射角效应 + 各向异性方向调制 → 模拟鳞片角度依赖散射
+//   3. 各向异性 = 掠射角效应 + 各向异性方向调制 → 模拟鳞片角度依赖散射
 // ============================================================================
 // rgb2hsv / hsv2rgb — 色相空间转换
-// 需求来源: 菲涅耳散射需要色相偏移, 必须在HSV空间操作
+// 需求来源: 各向异性需要色相偏移, 必须在HSV空间操作
 // 原理: 标准RGB→HSV转换(6段线性模型), HSV→RGB逆变换
 // 正确性: 经典算法, 已验证对天蓝(0.529,0.808,0.922)→H≈0.547(197°)✓
 vec3 rgb2hsv(vec3 c){
@@ -4242,7 +4242,7 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
                       + vec3(max(ambCoef - 1.0, 0.0));
 
     // === 视线方向 V ===
-    // 需求来源: BRDF计算需要视线方向 — 用于NdotV(掠射角), NdotH(高光), VdotH(菲涅耳)
+    // 需求来源: BRDF计算需要视线方向 — 用于NdotV(掠射角), NdotH(高光), VdotH(各向异性)
     // 数据来源: 视图空间约定 — 相机在原点看-Z, mesh面向相机 → V恒为(0,0,1)
     // 合理性: 因为mesh顶点已经在VS中经过camPitch旋转投影到视图空间, FS中V=(0,0,1)正确
     vec3 V = vec3(0.0, 0.0, 1.0);
@@ -4260,15 +4260,15 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     //           vBitangentVS(=mesh Y轴=翅法线方向, 经旋转)
     // ========================================================================
     vec3 N = normalize(vNormalVS);          // 几何法线: mesh法线(0,1,0)经旋转, 平滑
-    vec3 geoN = N;                           // 几何法线(用于菲涅耳, 完全平滑无噪声)
+    vec3 geoN = N;                           // 几何法线(用于各向异性, 完全平滑无噪声)
     vec3 T = normalize(vTangentVS);          // 切线T: 翅长方向(mesh X轴经旋转)
     vec3 B = normalize(vBitangentVS);        // 副切线B: 翅法线方向(mesh Y轴经旋转)
 
     // === 程序化法线贴图: Perlin噪声生成微观凹凸细节(只用于高光!) ===
     // 需求来源: 风主要求 — 程序化法线贴图当然要根据噪声生成凹凸细节感!
-    //   但这只是凹凸细节, 菲涅耳散射不用法线贴图(避免棋盘纹)!
+    //   但这只是凹凸细节, 各向异性不用法线贴图(避免棋盘纹)!
     // 原理: 用Perlin噪声height field梯度扰动法线 → 微观凹凸 → 影响specular高光分布
-    // 关键: 扰动后的N_spec只用于specular GGX计算; 菲涅耳用geoN(平滑)
+    // 关键: 扰动后的N_spec只用于specular GGX计算; 各向异性用geoN(平滑)
     vec3 N_spec = N;  // 默认=几何法线
     if(useNormalMap != 0 && normalStrength > 0.001){
         // 预生成Perlin法线贴图查找: 替代3次perlin3D调用
@@ -4285,7 +4285,7 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     // === BRDF向量计算 ===
     // ========================================================================
     // 高光用N_spec(法线贴图扰动后的法线, 有微观凹凸细节)
-    // 漫反射和菲涅耳用N(几何法线, 平滑无噪声 → 无棋盘纹)
+    // 漫反射和各向异性用N(几何法线, 平滑无噪声 → 无棋盘纹)
     vec3 H = normalize(L + V);              // 半程向量: L和V的角平分线
 
     // 有符号NdotV: 判断当前看到正面(背部)还是反面(腹部)
@@ -4351,7 +4351,7 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     // 数据来源: F(上方Schlick计算)/metallic(调用方传入)/baseColor(纹理颜色, 不受法线贴图影响!)
     //           ambient(光照强度推导)/NdotL(法线贴图扰动的法线)/lStr(用户光照强度)
     // 原理: Lambert漫反射 × 能量守恒修正
-    //   - (1-F): 菲涅耳反射带走的光能量(高反射角→少漫反射)
+    //   - (1-F): 各向异性反射带走的光能量(高反射角→少漫反射)
     //   - (1-metallic): 金属没有漫反射(所有光要么反射要么吸收)
     // 意图: baseColor×光照 = 受normal map影响的漫反射(通过NdotL), 但baseColor本身不被修改!
     // 合理性: UE5 Default Lit的diffuse项标准实现
@@ -4362,9 +4362,9 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     //        只有方向光照(NdotL*lStr)受facingMul影响(正反面接收的方向光不同)
     vec3 diffuse = baseColor * (ambientColor + facingMul * kd * NdotL * lStr * 0.70);
     // ========================================================================
-    // === 菲涅耳散射 Fresnel Scattering — 与方向光照关联 ===
+    // === 各向异性 Aniso Scattering — 与方向光照关联 ===
     // ========================================================================
-    // 需求来源: 风主要求菲涅耳散射必须根据方向光照计算! 变色范围收窄!
+    // 需求来源: 风主要求各向异性必须根据方向光照计算! 变色范围收窄!
     //
     // 原理: 蝴蝶翅膀鳞片的structural color(结构色)是光学散射现象:
     //   - 光线以掠射角入射半透明薄膜时产生干涉散射
@@ -4373,16 +4373,16 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     //
     // 数据来源:
     //   geoN — 几何法线(平滑), L — 方向光照(来自uLightDir), V — 视线(0,0,1)
-    //   uFresnel — CPU传入的用户颜色(xyz)+强度(w)
+    //   uAniso — CPU传入的用户颜色(xyz)+强度(w)
     //   T/B — 切线/副切线, 用于各向异性方向调制
     // ========================================================================
 
     // ========================================================================
-    // === 菲涅耳散射 Fresnel Scattering — 掠射角色相偏移 ===
+    // === 各向异性 Aniso Scattering — 掠射角色相偏移 ===
     // ========================================================================
     // 需求来源: 风主要求 —
-    //   菲涅耳散射应该只改变色相! 不是叠加颜色!
-    //   菲涅耳散射完全平坦看不出法线贴图影响(用平滑geoN, 不用N_spec)
+    //   各向异性应该只改变色相! 不是叠加颜色!
+    //   各向异性完全平坦看不出法线贴图影响(用平滑geoN, 不用N_spec)
     //
     // 原理: 蝴蝶翅膀鳞片的结构色(structural color)是光学干涉散射:
     //   不同角度入射/反射的光路径长度不同 → 干涉颜色随角度变化(色相偏移)
@@ -4390,15 +4390,15 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     //
     // 数据来源:
     //   geoN — 几何法线(平滑), L — 方向光照(来自uLightDir), V — 视线(0,0,1)
-    //   uFresnel — CPU传入的用户颜色(xyz: 色相偏移目标色)+强度(w)
+    //   uAniso — CPU传入的用户颜色(xyz: 色相偏移目标色)+强度(w)
     //   baseColor — 纹理/程序化的原始颜色
     // ========================================================================
 
-    // === 菲涅耳色相偏移 ===
-    // 需求来源: 风主要求 — 菲涅耳散射只改变色相, 且改变的色相必须与设置的颜色(uFresnel.xyz)关联
+    // === 各向异性色相偏移 ===
+    // 需求来源: 风主要求 — 各向异性只改变色相, 且改变的色相必须与设置的颜色(uAniso.xyz)关联
     //
     // 根因修复: 之前用rgb2hsv(diffuse)提取色相, 但diffuse=baseColor*kd*(ambient+NdotL*lStr)*facingMul,
-    //   在掠射角处kd→0(菲涅耳反射带走能量)→diffuse→黑色→rgb2hsv(黑色)返回H=0(红色)!
+    //   在掠射角处kd→0(各向异性反射带走能量)→diffuse→黑色→rgb2hsv(黑色)返回H=0(红色)!
     //   这导致掠射角处色相瞬间变为红色, 与设置颜色毫无关联!
     // 修复: 用baseColor(原始纹理颜色, 未受光照修正)提取HSV色相, 绝不用diffuse!
     //
@@ -4410,11 +4410,11 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     // 需求: 光照旋转时, 至少50%角度内应有效果, 按照 弱-强-弱 线性过渡
     // 
     // 核心分析:
-    //   菲涅耳散射效果取决于两个角度的配合:
+    //   各向异性效果取决于两个角度的配合:
     //   1. 视线角 (geoN·V): 观察者与表面的夹角
     //   2. 光源角 (geoN·L): 光源与表面的夹角 — 用户旋转UI光照角度时此值变化
     //
-    //   旧代码 fresnelFactor=pow(1-|signedNdotV|,2) 完全不依赖L → 旋转光照角度时菲涅耳不变!
+    //   旧代码 anisoFactor=pow(1-|signedNdotV|,2) 完全不依赖L → 旋转光照角度时各向异性不变!
     //   旧代码 lightMod=1-|geoNdotL|*0.3 范围仅[0.7,1.0] → 几乎看不出光照角度影响
     //
     // 新方案: 以 geoNdotL (光源-法线夹角) 为主驱动变量做 弱-强-弱 窗
@@ -4424,31 +4424,31 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     float signedNdotV = dot(geoN, V);
     float geoNdotL = dot(geoN, L);
     // 主因子: 光源角度的弱-强-弱窗 (以侧光最强)
-    float fresnelFactor = 1.0 - geoNdotL * geoNdotL;
+    float anisoFactor = 1.0 - geoNdotL * geoNdotL;
     // 观察角度调制: 掠射角观察时散射增强 (但不为0时也有效果, 用线性而非平方)
     float viewMod = 0.4 + 0.6 * (1.0 - abs(signedNdotV));  // 正对=0.4, 掠射=1.0
-    fresnelFactor *= viewMod;
+    anisoFactor *= viewMod;
 
-    // 色相偏移: 只在per-type fresnelStrength>0时生效
+    // 色相偏移: 只在per-type anisoStrength>0时生效
     // 关键: 用baseColor(原始颜色)提取HSV, 不用diffuse(光照后颜色)!
-    vec4 fresnelParam = uTypeFresnel[min(vType, 16u)];
+    vec4 anisoParam = uTypeAniso[min(vType, 16u)];
     vec3 finalDiffuse = diffuse;
-    if(fresnelParam.w > 0.001 && fresnelFactor > 0.001){
+    if(anisoParam.w > 0.001 && anisoFactor > 0.001){
         // 基于baseColor提取色相 — baseColor不受光照/能量守恒影响, HSV稳定
         vec3 baseHSV = rgb2hsv(baseColor);
-        vec3 fresnelHSV = rgb2hsv(fresnelParam.xyz);
-        // 色相环形最短路径插值: 找到baseColor色相→fresnelParam色相的最短旋转方向
-        float hueDiff = fresnelHSV.x - baseHSV.x;
+        vec3 anisoHSV = rgb2hsv(anisoParam.xyz);
+        // 色相环形最短路径插值: 找到baseColor色相→anisoParam色相的最短旋转方向
+        float hueDiff = anisoHSV.x - baseHSV.x;
         if(hueDiff > 0.5) hueDiff -= 1.0;
         if(hueDiff < -0.5) hueDiff += 1.0;
         // blend: 0(正面)→1(掠射角), 平滑过渡
-        float blend = fresnelFactor * clamp(fresnelParam.w, 0.0, 1.0);
-        // 偏移后的色相: 从baseColor色相→fresnelParam色相
+        float blend = anisoFactor * clamp(anisoParam.w, 0.0, 1.0);
+        // 偏移后的色相: 从baseColor色相→anisoParam色相
         float shiftedHue = fract(baseHSV.x + hueDiff * blend + 1.0);
         // 用baseColor的S和V(原始饱和度和明度)重建偏移后的颜色
         // — baseColor未受光照影响, S和V稳定, 不会像diffuse那样在掠射角变黑
         vec3 shiftedColor = hsv2rgb(vec3(shiftedHue, baseHSV.y, baseHSV.z));
-        // 菲涅耳结构色是掠射角散射的"额外光":
+        // 各向异性结构色是掠射角散射的"额外光":
         //   正面(blend=0): 用原diffuse
         //   掠射角(blend=1): 用shiftedColor(色相偏移后的原始色)
         //   混合方式: linear interpolation — 掠射角处diffuse已经很暗(kd→0),
@@ -4788,8 +4788,8 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   shape*=mix(0.55, 1.0, volSoftBound(p));
   dens=clamp(shape, 0.0, 4.0)*0.42*rainAmp;
   float ndv=clamp(1.0-abs(p.z)*1.05,0.0,1.0);
-  float fres=pow(ndv, 4.0);
-  emitCol=applyUserColor(vec3(0.03,0.08,0.14)*(0.45+0.55*fres));
+  float aniso=pow(ndv, 4.0);
+  emitCol=applyUserColor(vec3(0.03,0.08,0.14)*(0.45+0.55*aniso));
   absorb=dens*0.36;
  } else if(type==15u || (type==7u && splash>=1.5)){
   // 水波: 雨落地相位与独立水波(type15)同 dens / 同 VFX — 形状禁止另改
@@ -4822,9 +4822,9 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   float n=volFbm2(volNoiseP(vec3(p.xy*2.0,p.z*1.6),vSeed,vec3(0.0),tSlow*0.1));
   shape*=0.72+0.28*n;
   dens=shape*0.48*rainAmp;
-  float fres=pow(clamp(1.0-abs(p.z)*1.2,0.0,1.0), 3.5);
+  float aniso=pow(clamp(1.0-abs(p.z)*1.2,0.0,1.0), 3.5);
   // 仅暗体密度; 白高光只在最终折射 pass (crest 只影响吸收厚薄)
-  emitCol=applyUserColor(vec3(0.03,0.08,0.13)*(0.45+0.55*fres));
+  emitCol=applyUserColor(vec3(0.03,0.08,0.13)*(0.45+0.55*aniso));
   absorb=dens*(0.28+0.10*clamp(crest,0.0,1.0));
  } else if(type==9u){
   // ========== 闪电种类 — 3D 动态体积电弧 (禁止固定折线棍) ==========
@@ -5454,8 +5454,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   float delta=clamp(abs(dot(c1-c0,vec3(0.299,0.587,0.114)))*1.2, 0.0, 1.0);
   vec3 refr=mix(c1, c1*(0.92+0.12*delta), 0.65);
   refr*=exp(-0.08*cover);
-  float fres=pow(clamp(1.0-abs(N.z),0.0,1.0), 2.4);
-  float crest=pow(smoothstep(0.02, 0.12, gLen), 6.0)*fres;
+  float aniso=pow(clamp(1.0-abs(N.z),0.0,1.0), 2.4);
+  float crest=pow(smoothstep(0.02, 0.12, gLen), 6.0)*aniso;
   if(vType==15u || (vType==7u && vSplash>=1.5))
    crest=max(crest, pow(abs(sin(rad*12.0 - vAge*5.0)), 10.0)*0.35*cover);
   float bodyA=clamp(cover*0.85, 0.0, 0.88);
@@ -5512,7 +5512,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
           // === pitch (仰角度): 光照模式, 4个关键角度间线性过渡 ===
           //   0°=正面光: 全亮(均匀照亮, 无方向差异)
           //   90°=侧光: roll控制方向(上方/侧面/下方等)
-          //   180°=逆光: 边缘亮(菲涅耳, 中心暗)
+          //   180°=逆光: 边缘亮(各向异性, 中心暗)
           //   270°=无光: 全暗
           //   原理: 用cos/sin正交分解为4个权重
           //     A=cos(pitch): 正→前亮, 负→逆光
@@ -5539,7 +5539,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
            float dirW   = max(0.0, pB);   // 方向光强度: 90°=1(roll控制)
            float rimW   = max(0.0, -pA);  // 逆光边缘强度: 180°=1(边缘亮)
            float darkW  = max(0.0, -pB);  // 全暗强度: 270°=1(全暗)
-           // ── 边缘亮度: 离中心越远越亮 (菲涅耳效应) ──
+           // ── 边缘亮度: 离中心越远越亮 (各向异性效应) ──
            float rimFactor = clamp(length(lp2) / 2.8, 0.0, 1.0);
            // ── 综合亮度 [0,1] ──
            // frontW: 全亮 → brightness贡献1.0
@@ -5861,17 +5861,17 @@ void main(){
         // DEBUG: uDebugMode==14 输出贴图alpha灰度 (验证翅膀形状是否来自贴图)
         if(uDebugMode == 14){ fragColor = vec4(vec3(tc.a), tc.a); return; }
         // ====================================================================
-        // 闪蝶(isv==0): 蓝色金属结构色 + 强绿色菲涅耳
+        // 闪蝶(isv==0): 蓝色金属结构色 + 强绿色各向异性
         // ====================================================================
         if(isv == 0 && vAtlasColor != 0){
             float lum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-            float fresnel = pow(abs(vUV.y - 0.5) * 2.0, 2.5);
+            float aniso = pow(abs(vUV.y - 0.5) * 2.0, 2.5);
             float centerHi = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 1.5);
             float tipGlow = smoothstep(0.3, 0.9, wingU);
-            // 默认模式: 蓝色金属结构色 + 绿色菲涅耳高光
+            // 默认模式: 蓝色金属结构色 + 绿色各向异性高光
             vec3 morphoBase = vec3(0.08, 0.32, 0.62) * (0.6 + lum * 0.8);
-            vec3 fresnelColor = vec3(0.10, 0.85, 0.45);
-            morphoBase += fresnelColor * fresnel * 0.7;
+            vec3 anisoColor = vec3(0.10, 0.85, 0.45);
+            morphoBase += anisoColor * aniso * 0.7;
             morphoBase += vec3(0.05, 0.15, 0.35) * centerHi * 0.5;
             morphoBase += vec3(0.02, 0.08, 0.15) * tipGlow * centerHi * 0.4;
             col = morphoBase;
@@ -5977,7 +5977,7 @@ void main(){
         // 自定义颜色模式: 翅膀用与身体一致的ue5ShadeMesh参数, 避免亮度过低
         // 炫彩蝶/小精灵(isv>=8)例外: 已各自设置了正确的材质参数
         if(vAtlasColor == 0 && isv < 8){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
-        // isv>=8: 回到ue5ShadeMesh (完整法线贴图+菲涅耳+PBR)
+        // isv>=8: 回到ue5ShadeMesh (完整法线贴图+各向异性+PBR)
         // worley眩光在shading之后用mix叠加
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
 
@@ -6205,8 +6205,8 @@ void main(){
   float NdV=clamp(vRim,0.0,1.0);
   float NdL=clamp(vLight,0.0,1.0);
   // 菲涅尔: 边缘透亮 (晶透)
-  float fres=pow(1.0-NdV, mix(1.8, 0.45, clarity/1.5));
-  float trans=mix(0.15, 0.72, clarity/1.5)*fres;
+  float aniso=pow(1.0-NdV, mix(1.8, 0.45, clarity/1.5));
+  float trans=mix(0.15, 0.72, clarity/1.5)*aniso;
   // 切面高光 (锐度)
   float spec=pow(NdL, mix(6.0, 64.0, facet/1.5))*(0.20+1.4*facet);
   float faceBand=abs(dot(normalize(vLocalPos+1e-4), vec3(0.577)));

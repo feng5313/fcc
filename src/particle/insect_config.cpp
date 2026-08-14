@@ -17,7 +17,7 @@ InsectConfigManager& InsectConfigManager::instance() {
 
 InsectConfigManager::InsectConfigManager() {
     // 硬编码默认值
-    // 结构体字段顺序: bodyLen, bodyHeadR, bodyThoraxR, bodyAbdomenR, bodyAbdomenFrontR, bodyAbdomenBackR, bodyAbdomenLen, bodyAspect, bodyCurve, eyeR, foreWingLen, foreWingWid, hindWingLen, hindWingWid, foreRootOff, hindRootOff, antLen, antR, sizeBase, wingFreq, glow, mouseAttract, colorEnabled, colorHue, colorSat, colorLit, fresnelEnabled, fresnelR, fresnelG, fresnelB, fresnelStrength
+    // 结构体字段顺序: bodyLen, bodyHeadR, bodyThoraxR, bodyAbdomenR, bodyAbdomenFrontR, bodyAbdomenBackR, bodyAbdomenLen, bodyAspect, bodyCurve, eyeR, foreWingLen, foreWingWid, hindWingLen, hindWingWid, foreRootOff, hindRootOff, antLen, antR, sizeBase, wingFreq, glow, mouseAttract, colorEnabled, colorHue, colorSat, colorLit, anisoEnabled, anisoR, anisoG, anisoB, anisoStrength
     const float S = 2.6316f;
     // variant 0: 闪蝶 (Morpho)
     configs_[0] = {0.11f*S,0.0186f*S,0.0254f*S,0.020f*S, 0.0f,0.0f, 0.0f, 0.8f, 0.2f, 0.0f,

@@ -671,12 +671,17 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.viewAngle     = pj.value("viewAngle", ps.viewAngle);
     // v38: 自定义颜色
     ps.useCustomColor = pj.value("useCustomColor", ps.useCustomColor);
-    // v37: 菲涅耳散射
-    ps.fresnelMode   = pj.value("fresnelMode", ps.fresnelMode);
-    ps.fresnelR      = pj.value("fresnelR", ps.fresnelR);
-    ps.fresnelG      = pj.value("fresnelG", ps.fresnelG);
-    ps.fresnelB      = pj.value("fresnelB", ps.fresnelB);
-    ps.fresnelStrength = pj.value("fresnelStrength", ps.fresnelStrength);
+    // v37: 各向异性 (旧存档key为fresnel*, 兼容读取)
+    ps.anisoMode   = pj.value("anisoMode",
+                     pj.value("fresnelMode", ps.anisoMode));
+    ps.anisoR      = pj.value("anisoR",
+                     pj.value("fresnelR", ps.anisoR));
+    ps.anisoG      = pj.value("anisoG",
+                     pj.value("fresnelG", ps.anisoG));
+    ps.anisoB      = pj.value("anisoB",
+                     pj.value("fresnelB", ps.anisoB));
+    ps.anisoStrength = pj.value("anisoStrength",
+                       pj.value("fresnelStrength", ps.anisoStrength));
     // 法线贴图
     ps.normalMapEnabled = pj.value("normalMapEnabled", ps.normalMapEnabled);
     ps.normalStrength = pj.value("normalStrength", ps.normalStrength);
@@ -1031,9 +1036,9 @@ static json buildImageJsonObj(
       p["fwMaxRandomKinds"] = ps.fwMaxRandomKinds;
       p["viewAngle"] = round6(ps.viewAngle);
       p["useCustomColor"] = ps.useCustomColor;
-      p["fresnelMode"] = ps.fresnelMode;
-      p["fresnelR"] = round6(ps.fresnelR); p["fresnelG"] = round6(ps.fresnelG); p["fresnelB"] = round6(ps.fresnelB);
-      p["fresnelStrength"] = round6(ps.fresnelStrength);
+      p["anisoMode"] = ps.anisoMode;
+      p["anisoR"] = round6(ps.anisoR); p["anisoG"] = round6(ps.anisoG); p["anisoB"] = round6(ps.anisoB);
+      p["anisoStrength"] = round6(ps.anisoStrength);
       p["normalMapEnabled"] = ps.normalMapEnabled;
       p["normalStrength"] = round6(ps.normalStrength);
       p["lightDirRoll"] = round6(ps.lightDirRoll); p["lightDirPitch"] = round6(ps.lightDirPitch); p["lightDirStr"] = round6(ps.lightDirStr);
@@ -1405,9 +1410,9 @@ static std::string serializeSingleImage(
       p["fwMaxRandomKinds"] = ps.fwMaxRandomKinds;
       p["viewAngle"] = round6(ps.viewAngle);
       p["useCustomColor"] = ps.useCustomColor;
-      p["fresnelMode"] = ps.fresnelMode;
-      p["fresnelR"] = round6(ps.fresnelR); p["fresnelG"] = round6(ps.fresnelG); p["fresnelB"] = round6(ps.fresnelB);
-      p["fresnelStrength"] = round6(ps.fresnelStrength);
+      p["anisoMode"] = ps.anisoMode;
+      p["anisoR"] = round6(ps.anisoR); p["anisoG"] = round6(ps.anisoG); p["anisoB"] = round6(ps.anisoB);
+      p["anisoStrength"] = round6(ps.anisoStrength);
       p["normalMapEnabled"] = ps.normalMapEnabled;
       p["normalStrength"] = round6(ps.normalStrength);
       p["lightDirRoll"] = round6(ps.lightDirRoll); p["lightDirPitch"] = round6(ps.lightDirPitch); p["lightDirStr"] = round6(ps.lightDirStr);
@@ -1449,9 +1454,9 @@ static std::string serializeSingleImage(
     p["fwMaxRandomKinds"] = particle->fwMaxRandomKinds;
     p["viewAngle"] = round6(particle->viewAngle);
     p["useCustomColor"] = particle->useCustomColor;
-    p["fresnelMode"] = particle->fresnelMode;
-    p["fresnelR"] = round6(particle->fresnelR); p["fresnelG"] = round6(particle->fresnelG); p["fresnelB"] = round6(particle->fresnelB);
-    p["fresnelStrength"] = round6(particle->fresnelStrength);
+    p["anisoMode"] = particle->anisoMode;
+    p["anisoR"] = round6(particle->anisoR); p["anisoG"] = round6(particle->anisoG); p["anisoB"] = round6(particle->anisoB);
+    p["anisoStrength"] = round6(particle->anisoStrength);
     p["normalMapEnabled"] = particle->normalMapEnabled;
     p["normalStrength"] = round6(particle->normalStrength);
     p["lightDirRoll"] = round6(particle->lightDirRoll); p["lightDirPitch"] = round6(particle->lightDirPitch); p["lightDirStr"] = round6(particle->lightDirStr);
