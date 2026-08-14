@@ -5972,18 +5972,27 @@ void main(){
         // isv>=8: ue5ShadeMesh (法线贴图+PBR), isv==8额外worley菲涅耳mask
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
 
-        // worley作为菲涅耳mask: 只做加法提亮(worMask>0处更亮, worMask=0处保持PBR不变)
-        // 不用mix(mix的worMask=0处暴露PBR暗色=黑斑)
+        // worley作为菲涅耳mask: 在ue5ShadeMesh之后叠加菲涅耳色相偏移
+        // ue5ShadeMesh内部菲涅耳散射已通过uTypeFresnel[16].w=0关闭(避免内部mix产生黑斑)
+        // worley控制菲涅耳效果的区域分布和流动
         if(isv == 8){
             vec2 wingPos = vec2(wingU, vUV.y) * 5.0;
             vec2 wor1 = worley2D(wingPos + vec2(uTime * 2.0, uTime * 1.2), 1.0);
             vec2 wor2 = worley2D(wingPos * 1.6 + vec2(-uTime * 1.5, uTime * 2.0) + 7.0, 1.0);
             float worMask = pow(smoothstep(0.50, 0.0, wor1.x), 2.0) * 0.6
                           + pow(smoothstep(0.50, 0.0, wor2.x), 2.0) * 0.4;
-            // 加法提亮: worMask=0时col完全不变(无黑斑), worMask>0时菲涅耳色增亮
+            // worley mask处做菲涅耳色相偏移 (HSV空间, 保持明度不暗)
             vec3 fresnelColor = uTypeFresnel[min(vType, 16u)].xyz;
             if(length(fresnelColor) < 0.01) fresnelColor = vColor.rgb;
-            col += fresnelColor * worMask * 0.40;
+            // 用HSV色相偏移: 从baseColor色相→fresnelColor色相, 保持S和V不变
+            vec3 baseHSV = rgb2hsv(col);
+            vec3 fresHSV = rgb2hsv(fresnelColor);
+            float hueDiff = fresHSV.x - baseHSV.x;
+            if(hueDiff > 0.5) hueDiff -= 1.0;
+            if(hueDiff < -0.5) hueDiff += 1.0;
+            float shiftedHue = fract(baseHSV.x + hueDiff * worMask * 0.6 + 1.0);
+            vec3 shiftedColor = hsv2rgb(vec3(shiftedHue, baseHSV.y, baseHSV.z));
+            col = mix(col, shiftedColor, worMask * 0.6);
             // 全局呼吸
             col *= (0.95 + 0.05 * sin(uTime * 3.0));
         }
