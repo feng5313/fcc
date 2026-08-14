@@ -1986,7 +1986,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 fopen_s(&f, logPath, "a");
             }
             if (f) {
-                fprintf(f, "=== FCC %s build=%s id=%s ===\n", FCC_VERSION_STR, FCC_BUILD_TYPE, FCC_BUILD_ID);
+                fprintf(f, "=== FCC %s build=%s ===\n", FCC_VERSION_STR, FCC_BUILD_TYPE);
                 const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 13);
                 bool needBB = (drawTypeMask_ & bbMask) != 0 || (drawTypeMask_ & (1u << 16)) != 0;
                 fprintf(f, "frame %d: drawTypeMask_=0x%08X renderInstanceCount_=%d needBillboard=%d\n",
