@@ -238,6 +238,8 @@ struct EmitterConfig {
     float airwaveScale = 0.0f;    // 声浪系数 (0=不受声浪影响)
     // 像素碰撞 (per-emitter: 控制该emitter粒子是否与背景像素边界碰撞)
     bool pixelCollision = false;
+    // 星尘开关 (per-emitter: 昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
+    bool stardustEnabled = false;
 };
 
 // ============================================================================
@@ -427,6 +429,7 @@ public:
         for (auto& em : emitters_) em.normalStrength = s;
     }
     void setDebugMode(int m) { debugMode_ = m; }
+    void setTestFlags(int f) { testFlags_ = f; }
 
     // === auto-test 专用: 覆盖 typeVfx (在 injectSingleParticle 之后、renderOnly 之前调用) ===
     void setTypeVfxForTest(int typeIdx, float a, float b, float c) {
@@ -509,6 +512,8 @@ private:
     // per-type 像素碰撞标志 (由发射器上传, CS物理着色器读取)
     // 任一该类型emitter启用像素碰撞 → 该类型粒子执行像素碰撞
     float typePixelCollision_[17] = {};
+    // per-type 星尘开关 (由发射器上传, CS物理着色器读取)
+    float typeStardust_[17] = {};
 
     // GPU资源 (后端特定实现)
     struct GPUResources;
@@ -605,6 +610,7 @@ private:
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;
     float envAmbientCoef_ = 0.8f;
     int debugMode_ = 0; // 0=正常, 1=diffuse, 2=specular, 3=normal_rgb, 4=fresnel
+    int testFlags_ = 0; // auto-test: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();

@@ -4,6 +4,3 @@
 
 const char g_fcc_version[]    = "@FCC_VERSION@";
 const char g_fcc_build_type[] = "@CMAKE_BUILD_TYPE@";
-
-// 唯一构建标识: git short hash + 构建时刻 (CMake configure 时生成, 全局一致)
-const char g_fcc_build_id[]   = "@FCC_GIT_HASH@ @FCC_BUILD_STAMP@";

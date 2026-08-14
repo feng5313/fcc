@@ -685,6 +685,7 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.lightDirPitch = pj.value("lightDirPitch", ps.lightDirPitch);
     ps.lightDirStr   = pj.value("lightDirStr", ps.lightDirStr);
     ps.envAmbientCoef = pj.value("envAmbientCoef", ps.envAmbientCoef);
+    ps.stardustEnabled = pj.value("stardustEnabled", ps.stardustEnabled);
     return ps;
 }
 
@@ -1037,6 +1038,7 @@ static json buildImageJsonObj(
       p["normalStrength"] = round6(ps.normalStrength);
       p["lightDirRoll"] = round6(ps.lightDirRoll); p["lightDirPitch"] = round6(ps.lightDirPitch); p["lightDirStr"] = round6(ps.lightDirStr);
       p["envAmbientCoef"] = round6(ps.envAmbientCoef);
+      p["stardustEnabled"] = ps.stardustEnabled;
       pArr.push_back(p);
     }
     imgObj["particles"] = pArr;
@@ -1410,6 +1412,7 @@ static std::string serializeSingleImage(
       p["normalStrength"] = round6(ps.normalStrength);
       p["lightDirRoll"] = round6(ps.lightDirRoll); p["lightDirPitch"] = round6(ps.lightDirPitch); p["lightDirStr"] = round6(ps.lightDirStr);
       p["envAmbientCoef"] = round6(ps.envAmbientCoef);
+      p["stardustEnabled"] = ps.stardustEnabled;
       parr.push_back(p);
     }
     obj["particles"] = parr;
@@ -1453,6 +1456,7 @@ static std::string serializeSingleImage(
     p["normalStrength"] = round6(particle->normalStrength);
     p["lightDirRoll"] = round6(particle->lightDirRoll); p["lightDirPitch"] = round6(particle->lightDirPitch); p["lightDirStr"] = round6(particle->lightDirStr);
     p["envAmbientCoef"] = round6(particle->envAmbientCoef);
+    p["stardustEnabled"] = particle->stardustEnabled;
     obj["particle"] = p;
   }
   // 注意: undo/redo 不写入图片元数据, 仅持久化到 .fcc.json

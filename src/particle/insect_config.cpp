@@ -77,7 +77,7 @@ InsectConfigManager::InsectConfigManager() {
     configs_[9] = {0.13f*S,0.0186f*S,0.0254f*S,0.020f*S, 0.0f,0.0f, 0.0f, 0.9f, 0.0f, 0.0f,
                    0.40f*S,0.28f*S, 0.28f*S,0.16f*S, 0.0f, -0.05f*S,
                    0.14f*S, 0.002f*S, 20.0f, 5.0f, 1.0f, -0.20f,
-                   false, 320.0f, 0.85f, 0.70f,
+                   true, 60.0f, 1.0f, 0.50f,
                    true, 0.529f, 0.808f, 0.922f, 0.4f};
 }
 

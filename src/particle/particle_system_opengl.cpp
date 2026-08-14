@@ -14,6 +14,7 @@
 #include "particle_textures.h"
 #include "firework_sfx.h"
 #include "log.h"
+#include "fcc_version.h"
 #include "gl_shader_cache.h"
 #include "../plugins/plugin_host.h"
 #include "../softbody_render.h" // getBreezeEmitMult
@@ -715,6 +716,8 @@ void ParticleSystem::uploadEmitterData() {
 
     // 重置 per-type 像素碰撞标志 (由 emitter 循环中按需置 1)
     memset(typePixelCollision_, 0, sizeof(typePixelCollision_));
+    // 重置 per-type 星尘开关
+    memset(typeStardust_, 0, sizeof(typeStardust_));
 
     for (auto& em : emitters_) {
         if (em.type >= ParticleType::Count) continue;
@@ -845,6 +848,8 @@ void ParticleSystem::uploadEmitterData() {
             typeNormalWind_[ti][3] = em.airwaveScale;
             // per-type 像素碰撞: 任一该类型emitter启用 → 该类型粒子执行像素碰撞
             if (em.pixelCollision) typePixelCollision_[ti] = 1.0f;
+            // per-type 星尘开关: 任一该类型emitter启用 → 该类型昆虫散落星尘
+            if (em.stardustEnabled) typeStardust_[ti] = 1.0f;
         }
 
         // 鏂瑰悜褰掍竴鍖?
@@ -1039,8 +1044,11 @@ void ParticleSystem::update(float dt) {
         }
         envUBO.typeBuoyancy[i] = 0.0f;
         // 昆虫(16): 复用废弃的 buoyancy 槽位传递 vfxA (翅膀频率) 到 CS 物理
-        if (i == (int)ParticleType::Insect)
+        if (i == (int)ParticleType::Insect){
             envUBO.typeBuoyancy[i] = typeVfx_[i][0];
+            // 星尘开关: 存入 uTypeBuoyancy[4].y (typeBuoyancy[17], 仅昆虫用)
+            envUBO.typeBuoyancy[17] = typeStardust_[16];
+        }
     }
 
     // 微风风力: 仅breeze力, CS端按uTypeWindScale[type].breezeScale放大
@@ -1112,6 +1120,14 @@ void ParticleSystem::update(float dt) {
         }
 
         int numGroups = (csRange + 63) / 64;
+
+        // 设置uMaxParticlesPhys — fwAllocChild需要粒子池真实大小做边界检查
+        // (csRange/uFrameParams.y在昆虫场景下被缩小, 不能用于freeCount边界)
+        GLint mpLoc = myGetUniformLocation(gpu_->physicsProgram, "uMaxParticlesPhys");
+        if (mpLoc >= 0) myUniform1i(mpLoc, maxParticles_);
+        GLint tfLoc = myGetUniformLocation(gpu_->physicsProgram, "uTestFlags");
+        if (tfLoc >= 0) myUniform1i(tfLoc, testFlags_);
+
         myDispatchCompute(numGroups, 1, 1);
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     }
@@ -1218,6 +1234,25 @@ void ParticleSystem::update(float dt) {
                     if (ti >= 0 && ti < (int)ParticleType::Count) s_stickyTypes |= (1u << ti);
                 }
                 if (stats_.activeParticles <= 0) s_stickyTypes = 0;
+
+                // DEBUG: 读取星尘计数器
+                {
+                    static int s_dustLog = 0;
+                    if (s_dustLog < 30) {
+                        s_dustLog++;
+                        uint32_t dustTry = (49 < 56) ? cntSnap[49] : 0;
+                        uint32_t dustOk = (50 < 56) ? cntSnap[50] : 0;
+                        uint32_t dustFail = (51 < 56) ? cntSnap[51] : 0;
+                        uint32_t fc = cntSnap[0];
+                        FILE* df = nullptr;
+                        fopen_s(&df, "particle_render_debug.log", "a");
+                        if (df) {
+                            fprintf(df, "DUST COUNTERS: try=%u ok=%u fail=%u freeCount=%u\n", dustTry, dustOk, dustFail, fc);
+                            fclose(df);
+                        }
+                    }
+                }
+
                 unsigned mortar = cntSnap[34], lightB = cntSnap[35], heavyB = cntSnap[36], crackle = cntSnap[37];
                 if (needSfx) fireworkSfxEnsureAsync(); // 鏈夌儫鑺卞彂灏勫櫒鍗抽鐑? 涓嶅繀绛夌涓€鍝?
                 if (mortar | lightB | heavyB | crackle) {
@@ -1260,11 +1295,40 @@ void ParticleSystem::update(float dt) {
         int alive = std::max(stats_.activeParticles, 0);
         // 基于发射器配置容量(emCap) + 少量余量, 避免GPU处理大量无效instance
         // 原emCap*2+256对少量粒子(如昆虫20)浪费巨大(512 instance × 6936索引)
-        int need = std::max(emCap, alive) + 16;
+        // 昆虫星尘子粒子由fwAllocChild在池中任意位置分配, 需要额外余量
+        bool hasInsect = false;
+        for (const auto& em : emitters_) {
+            if (em.type == ParticleType::Insect) { hasInsect = true; break; }
+        }
+        int extra = hasInsect ? 128 : 16; // 昆虫星尘需要更大余量
+        int need = std::max(emCap, alive) + extra;
         if (need < 32) need = 32;
         if (!sparseOk || need > maxParticles_)
             need = maxParticles_;
         renderInstanceCount_ = need;
+    }
+
+    // DEBUG: 输出update状态
+    {
+        static int s_updFrame = 0;
+        if (s_updFrame < 10) {
+            s_updFrame++;
+            FILE* f = nullptr;
+            fopen_s(&f, "particle_render_debug.log", "a");
+            if (!f) {
+                // 后备: 系统临时目录
+                char tmpPath[MAX_PATH];
+                GetTempPathA(MAX_PATH, tmpPath);
+                char logPath[MAX_PATH];
+                snprintf(logPath, MAX_PATH, "%sparticle_render_debug.log", tmpPath);
+                fopen_s(&f, logPath, "a");
+            }
+            if (f) {
+                fprintf(f, "update %d: drawTypeMask_=0x%08X activeParticles=%d renderInstanceCount_=%d maxParticles=%d\n",
+                        s_updFrame, drawTypeMask_, stats_.activeParticles, renderInstanceCount_, maxParticles_);
+                fclose(f);
+            }
+        }
     }
 
     glUseProgram(0);
@@ -1906,6 +1970,85 @@ void ParticleSystem::drawFullscreenRipples(bool testMode) {
 void ParticleSystem::render(uint32_t textureAtlas) {
     if (!initialized_ || !gpu_) return;
 
+    // DEBUG: 输出渲染状态到日志文件 (前30帧 或 有活跃粒子时每60帧记录一次)
+    {
+        static int s_logFrame = 0;
+        static int s_logSkip = 0;
+        static bool s_versionLogged = false;
+        bool shouldLog = false;
+        if (!s_versionLogged) shouldLog = true;
+        if (drawTypeMask_ != 0 && s_logFrame < 20) shouldLog = true;
+        if (drawTypeMask_ == 0 && s_logFrame < 3) shouldLog = true;
+        s_logSkip++;
+        if (drawTypeMask_ != 0 && s_logSkip >= 60) { s_logSkip = 0; shouldLog = true; }
+        if (shouldLog) {
+            s_logFrame++;
+            s_versionLogged = true;
+            FILE* f = nullptr;
+            fopen_s(&f, "particle_render_debug.log", "a");
+            if (!f) {
+                // 后备: 系统临时目录
+                char tmpPath[MAX_PATH];
+                GetTempPathA(MAX_PATH, tmpPath);
+                char logPath[MAX_PATH];
+                snprintf(logPath, MAX_PATH, "%sparticle_render_debug.log", tmpPath);
+                fopen_s(&f, logPath, "a");
+            }
+            if (f) {
+                fprintf(f, "=== FCC %s build=%s ===\n", FCC_VERSION_STR, FCC_BUILD_TYPE);
+                const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 13);
+                bool needBB = (drawTypeMask_ & bbMask) != 0 || (drawTypeMask_ & (1u << 16)) != 0;
+                fprintf(f, "frame %d: drawTypeMask_=0x%08X renderInstanceCount_=%d needBillboard=%d\n",
+                        s_logFrame, drawTypeMask_, renderInstanceCount_, needBB ? 1 : 0);
+                // 列出所有emitter信息
+                for (size_t i = 0; i < emitters_.size() && i < 8; i++) {
+                    const auto& em = emitters_[i];
+                    fprintf(f, "  emitter[%zu] type=%d emitRate=%.1f maxParticles=%d\n",
+                            i, (int)em.type, em.emitRate, em.maxParticles);
+                }
+                // type=16的vfxB (发光强度)
+                fprintf(f, "  typeVfx[16] = (%.2f, %.2f, %.2f, %.2f)\n",
+                        typeVfx_[16][0], typeVfx_[16][1], typeVfx_[16][2], typeVfx_[16][3]);
+
+                // 扫描粒子缓冲区，统计各type的存活粒子
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+                int scanCount = std::min(renderInstanceCount_, maxParticles_);
+                std::vector<float> pdata((size_t)scanCount * 24);
+                if (myGetBufferSubData)
+                    myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, pdata.size() * sizeof(float), pdata.data());
+                int typeCount[17] = {};
+                int insectVariant[10] = {};
+                int sparkWithTex42 = 0;
+                for (int i = 0; i < scanCount; i++) {
+                    float life = pdata[i * 24 + 7];
+                    if (life <= 0.0f) continue;
+                    int ptype = (int)pdata[i * 24 + 16];
+                    if (ptype >= 0 && ptype < 17) typeCount[ptype]++;
+                    if (ptype == 16) {
+                        int texIdx = (int)pdata[i * 24 + 17];
+                        int isv = texIdx - 148;
+                        if (isv >= 0 && isv < 10) insectVariant[isv]++;
+                    }
+                    if (ptype == 4) {
+                        int texIdx = (int)pdata[i * 24 + 17];
+                        float hue = pdata[i * 24 + 18];
+                        if (texIdx == 42) sparkWithTex42++;
+                        if (s_logFrame <= 3)
+                            fprintf(f, "  SPARK particle idx=%d texIdx=%d hue=%.1f life=%.2f size=%.1f\n",
+                                    i, texIdx, hue, life, pdata[i * 24 + 3]);
+                    }
+                }
+                fprintf(f, "  particle type counts: ");
+                for (int t = 0; t < 17; t++) if (typeCount[t] > 0) fprintf(f, "t%d=%d ", t, typeCount[t]);
+                fprintf(f, "\n  insect variants: ");
+                for (int v = 0; v < 10; v++) if (insectVariant[v] > 0) fprintf(f, "v%d=%d ", v, insectVariant[v]);
+                fprintf(f, "\n  spark tex42 count=%d\n", sparkWithTex42);
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+                fclose(f);
+            }
+        }
+    }
+
     // 确保compute shader写入对vertex shader可见
     myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
@@ -2025,6 +2168,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
           loc = myGetUniformLocation(meshProgram_, "uNormalStrength");
           if (loc >= 0) myUniform1f(loc, nS);
         }
+        // auto-test调试uniform (renderOnly也有, render路径补上)
+        loc = myGetUniformLocation(meshProgram_, "uDebugMode");
+        if (loc >= 0) myUniform1i(loc, debugMode_);
+        loc = myGetUniformLocation(meshProgram_, "uTestFlags");
+        if (loc >= 0) myUniform1i(loc, testFlags_);
         glActiveTexture(GL_TEXTURE0);
 
         myBindVertexArray(gpu_->dummyVAO);
@@ -2062,6 +2210,16 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 loc = myGetUniformLocation(meshProgram_, "uCurrentType");
                 myUniform1i(loc, -1);
 
+                // === 发光昆虫(isv>=8)光晕溢出: 先渲染放大halo mesh (over blend) ===
+                // uHaloPass=1: mesh顶点放大1.8x, FS输出halo色低alpha → 溢出到mesh外
+                // uHaloPass=0: 正常翅膀渲染
+                // 非additive: GL_ONE,GL_ONE_MINUS_SRC_ALPHA (premultiplied over)
+                loc = myGetUniformLocation(meshProgram_, "uHaloPass");
+                if (loc >= 0) {
+                    myUniform1i(loc, 1);
+                    myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
+                    myUniform1i(loc, 0);
+                }
                 myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
             }
         }
@@ -2071,7 +2229,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 
     // ===== Pass 2: Billboard (Snow/Spark/Firefly/Lightning/Fire/Firework) =====
     const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 13);
-    const bool needBillboard = (drawTypeMask_ & bbMask) != 0;
+    // 昆虫(type=16)的星尘粒子是type=4 Spark，由compute shader动态生成
+    // 当有昆虫emitter时，即使没有独立的Spark emitter，也需要渲染Pass 2的Spark粒子
+    const bool needBillboard = (drawTypeMask_ & bbMask) != 0 || (drawTypeMask_ & (1u << 16)) != 0;
     if (needBillboard && gpu_->renderProgram) {
         glUseProgram(gpu_->renderProgram);
         loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
@@ -2395,6 +2555,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         }
         loc = myGetUniformLocation(meshProgram_, "uDebugMode");
         if (loc >= 0) myUniform1i(loc, debugMode_);
+        loc = myGetUniformLocation(meshProgram_, "uTestFlags");
+        if (loc >= 0) myUniform1i(loc, testFlags_);
         glActiveTexture(GL_TEXTURE0);
         myBindVertexArray(gpu_->dummyVAO);
         // 单draw-call: 合并所有mesh类型的渲染
@@ -2422,7 +2584,20 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
                 loc = myGetUniformLocation(meshProgram_, "uCurrentType");
                 myUniform1i(loc, curType);
 
-
+                // === 发光昆虫(isv>=8)光晕溢出: 先渲染放大halo mesh (over blend) ===
+                // uHaloPass=1: mesh顶点放大1.6x, FS输出halo色低alpha → 溢出到mesh外
+                // uHaloPass=0: 正常翅膀渲染
+                // 非additive: 用GL_ONE,GL_ONE_MINUS_SRC_ALPHA (premultiplied over)
+                {
+                    loc = myGetUniformLocation(meshProgram_, "uHaloPass");
+                    dbgPrint("[particle_render] uHaloPass loc=%d maxDraw=%d renderInst=%d\n",
+                             loc, maxDraw, renderInstanceCount_);
+                    if (loc >= 0) {
+                        myUniform1i(loc, 1);
+                        myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
+                        myUniform1i(loc, 0);
+                    }
+                }
                 myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
             }
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

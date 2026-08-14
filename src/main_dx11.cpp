@@ -952,7 +952,7 @@ int main(int argc, char **argv) {
   dbgPrint("[fcc] 版本: %s 构建类型: %s 调试信息: %s 编译时间: %s %s\n",
            FCC_VERSION_STR, FCC_BUILD_TYPE, FCC_DEBUG_INFO, FCC_BUILD_DATE,
            FCC_BUILD_TIME);
-  dbgPrint("[fcc] 构建标识: %s\n", FCC_BUILD_ID);
+
   dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(), 0,
            pathArg.c_str());
   bool autoTest = ap.get<bool>("--auto-test");
@@ -1593,6 +1593,7 @@ int main(int argc, char **argv) {
   // 粒子: 仅异步 kick，绝不阻塞 Present / prepare
   {
     bool needParticles = openParticle;
+    if (autoTest) needParticles = true; // auto-test: 强制启动粒子系统
     if (!needParticles && g_viewer.dimsLoaded) {
       auto partIt = g_overlay.imageParticles.find(g_overlay.currentImage);
       needParticles = partIt != g_overlay.imageParticles.end() &&
@@ -1828,64 +1829,277 @@ int main(int argc, char **argv) {
     tMesh = tPart = tImGui = 0;
     tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
 
-    // ── auto-test: 不再拦截主渲染管线 — 让正常渲染流程执行, 在渲染后读取FB ──
-    // auto-test通过g_autoTest标志控制行为:
-    // 1. 看图模式: 验证图片正常渲染到FB
-    // 2. 切换到编辑器模式: 验证编辑器GPU渲染到FB
-    // auto-test状态机在渲染管线之前的阶段执行
-    static bool s_autoTestInited = false;
+    // ── auto-test: 昆虫粒子渲染验证 ──
+    // 等待粒子系统就绪后, 用 renderSingleParticleToPixels 渲染炫彩蝶/小精灵,
+    // 保存PNG, 分析像素数据(条纹/光晕/动画), 输出到auto_test_result.log
     static int s_autoTestFrame = 0;
-    static int s_autoTestPhase = 0; // 0=viewer warmup, 1=viewer capture, 2=enter editor warmup, 3=editor capture, 4=done
+    static int s_autoTestPhase = 0; // 0=等待粒子系统, 1=渲染+分析+退出
     static bool s_watchdogStarted = false;
+    s_autoTestFrame++;
     if (autoTest && !s_watchdogStarted) {
         s_watchdogStarted = true;
-        dbgPrint("[auto-test] FB render test, watchdog=30s\n");
+        dbgPrint("[auto-test] insect particle test, watchdog=10s\n");
         std::thread([]() {
-            std::this_thread::sleep_for(std::chrono::seconds(30));
-            dbgPrint("[auto-test] WATCHDOG: 30s timeout, force exit!\n");
+            std::this_thread::sleep_for(std::chrono::seconds(10));
+            dbgPrint("[auto-test] WATCHDOG: 10s timeout, force exit!\n");
             ExitProcess(1);
         }).detach();
     }
-    s_autoTestFrame++;
 
-    // auto-test状态机: 在渲染管线之前设置状态
-    if (autoTest) {
-        switch (s_autoTestPhase) {
-        case 0: // 看图模式预热
-            if (s_autoTestFrame == 3) {
-                dbgPrint("[auto-test] Phase 0: viewer warmup done (frame %d)\n", s_autoTestFrame);
-                s_autoTestPhase = 1;
-            }
-            break;
-        case 1: // 看图模式FB读取
-            dbgPrint("[auto-test] Phase 1: viewer FB capture\n");
-            s_autoTestPhase = 2;
-            break;
-        case 2: // 进入编辑器模式
-            if (s_autoTestFrame == 5 || s_autoTestFrame == 6) {
-                dbgPrint("[auto-test] Phase 2: entering editor mode\n");
-                // 进入编辑器
-                if (!editor::isEditorActive()) {
-                    extern bool g_pendingEnterEditor;
-                    extern std::string g_pendingEditorPath;
-                    g_pendingEnterEditor = true;
-                    g_pendingEditorPath = g_viewer.images.source(g_viewer.images.currentIndex());
-                }
-            }
-            if (s_autoTestFrame >= 8 && editor::isEditorActive()) {
-                s_autoTestPhase = 3;
-            }
-            break;
-        case 3: // 编辑器模式FB读取
-            dbgPrint("[auto-test] Phase 3: editor FB capture (frame %d, editorActive=%d)\n",
-                     s_autoTestFrame, editor::isEditorActive() ? 1 : 0);
-            s_autoTestPhase = 4;
-            break;
-        case 4: // 完成
-            break;
+    if (autoTest && s_autoTestPhase == 0) {
+        // 等待粒子系统完全就绪
+        if (s_particleInitDone && s_partFinishStage >= 4 && glParticleCtx && particles::g_particleUI) {
+            s_autoTestPhase = 1;
+            dbgPrint("[auto-test] particle system ready (frame %d), starting render\n", s_autoTestFrame);
         }
     }
 
+    if (autoTest && s_autoTestPhase == 1) {
+        s_autoTestPhase = 2; // 防止重入
+
+        glfwMakeContextCurrent(glParticleCtx);
+
+        const int testW = 512, testH = 512;
+        std::vector<unsigned char> px(testW * testH * 4, 0);
+
+        // 打开log文件
+        FILE* logf = nullptr;
+        fopen_s(&logf, "auto_test_result.log", "w");
+
+        // 版本号
+        const char* ver = FCC_VERSION_STR;
+        const char* btype = FCC_BUILD_TYPE;
+        if (logf) fprintf(logf, "=== FCC %s build=%s ===\n", ver, btype);
+        dbgPrint("[auto-test] version=%s\n", ver);
+
+        struct InsectTestSpec { const char* name; int isv; int texIdx; float hue; float lit; int debugMode; };
+        // 从test.png读取风主实际设置的粒子参数 (风主可能随时改颜色/设置)
+        float fileHue = 60.0f, fileLit = 0.50f; // 默认黄色
+        float fileSat = 1.0f;
+        if (particles::g_particleUI) {
+            auto s = particles::g_particleUI->getSettings();
+            fileHue = s.paramHue;
+            fileLit = s.paramLightness;
+            fileSat = s.paramSaturation;
+            dbgPrint("[auto-test] test.png params: type=%d texIdx=%d hue=%.1f sat=%.2f lit=%.2f size=%.1f vfxB=%.2f\n",
+                     s.selectedType, s.paramTexIdx, fileHue, fileSat, fileLit, s.paramSize, s.vfxB);
+            if (logf) fprintf(logf, "test.png params: type=%d texIdx=%d hue=%.1f sat=%.2f lit=%.2f size=%.1f\n",
+                              s.selectedType, s.paramTexIdx, fileHue, fileSat, fileLit, s.paramSize);
+        }
+        InsectTestSpec tests[] = {
+            {"GlowWing_isv8", 8, 156, fileHue, fileLit, 0},        // 炫彩蝶 (风主实际颜色)
+            {"GlowWing_raw",  8, 156, fileHue, fileLit, 13},        // 直接输出col(不乘alpha)
+            {"GlowWing_tca",  8, 156, fileHue, fileLit, 14},        // 输出贴图alpha形状
+            {"Pixie_isv9",    9, 157, 320.0f, 0.70f, 0},             // 小精灵
+        };
+
+        for (auto& t : tests) {
+            std::fill(px.begin(), px.end(), 0);
+            particles::g_particleUI->setTestDebugMode(t.debugMode);
+            // 完整渲染: 不关闭身体 (testFlags=0, 与正式渲染一致)
+            // 注: 如需调试仅翅膀, 设testFlags=2(bit1=关身体)
+            particles::g_particleUI->setTestFlags(0);
+            // 风主设置: lightDirRoll=90, lightDirPitch=90, lightDirStr=1.0, vfxB(glow)=1.0
+            particles::g_particleUI->setTestLight(90.0f, 90.0f, 1.0f);
+            particles::g_particleUI->setTestVfx(6.0f, 1.0f, -0.2f);
+            // 用test.png中风主设置的size=135.9渲染 (放大到200便于分析)
+            // warmup=60帧(1秒)确保粒子出生scale-up动画完成(0.66秒), 翅膀完全展开
+            bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+                px.data(), testW, testH, 16, t.texIdx, t.hue, t.lit, 200.0f,
+                0.0f, 0.0f, 60);
+
+            if (!ok) {
+                dbgPrint("[auto-test] %s: renderSingleParticleToPixels FAILED\n", t.name);
+                if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
+                continue;
+            }
+
+            // 读取粒子状态诊断
+            {
+                float pd[24] = {0};
+                int pidx = particles::g_particleSystem->readFirstAliveParticle(pd, 10000);
+                if (pidx >= 0) {
+                    // 布局: posSize(0-3), velLife(4-7), rotation(8-11), angVel(12-15), typeColor(16-19), extra(20-23)
+                    dbgPrint("[auto-test] %s: particle idx=%d pos=(%.1f,%.1f,%.1f) size=%.1f vel=(%.1f,%.1f,%.1f) life=%.2f\n",
+                             t.name, pidx, pd[0], pd[1], pd[2], pd[3], pd[4], pd[5], pd[6], pd[7]);
+                    dbgPrint("[auto-test] %s:   rot=(%.2f,%.2f,%.2f) typeColor=(%.1f,%.1f,%.1f,%.2f)\n",
+                             t.name, pd[8], pd[9], pd[10], pd[16], pd[17], pd[18], pd[19]);
+                    if (logf) fprintf(logf, "particle idx=%d pos=(%.1f,%.1f,%.1f) size=%.1f life=%.2f\n",
+                                      pidx, pd[0], pd[1], pd[2], pd[3], pd[7]);
+                } else {
+                    dbgPrint("[auto-test] %s: NO ALIVE PARTICLE!\n", t.name);
+                    if (logf) fprintf(logf, "NO ALIVE PARTICLE!\n");
+                }
+            }
+
+            // 保存PNG
+            char pngPath[256];
+            snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+            stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
+            dbgPrint("[auto-test] %s: saved %s\n", t.name, pngPath);
+
+            // 像素分析
+            // 1. 非零像素统计
+            int nonZero = 0;
+            long long sumR = 0, sumG = 0, sumB = 0, sumA = 0;
+            int maxR = 0, maxG = 0, maxB = 0;
+            for (int i = 0; i < testW * testH; i++) {
+                int r = px[i*4], g = px[i*4+1], b = px[i*4+2], a = px[i*4+3];
+                if (r > 5 || g > 5 || b > 5 || a > 5) {
+                    nonZero++;
+                    sumR += r; sumG += g; sumB += b; sumA += a;
+                    if (r > maxR) maxR = r;
+                    if (g > maxG) maxG = g;
+                    if (b > maxB) maxB = b;
+                }
+            }
+            int total = testW * testH;
+            double coverage = 100.0 * nonZero / total;
+            int avgR = nonZero ? (int)(sumR / nonZero) : 0;
+            int avgG = nonZero ? (int)(sumG / nonZero) : 0;
+            int avgB = nonZero ? (int)(sumB / nonZero) : 0;
+            int avgA = nonZero ? (int)(sumA / nonZero) : 0;
+
+            // 2. 条纹检测: 中心行 vs 邻近行的亮度变化频率
+            // 取中心区域水平方向的亮度剖面, 计算高低交替次数
+            int stripeTransitions = 0;
+            int centerY = testH / 2;
+            bool lastBright = false;
+            int stripeRunLen = 0;
+            int maxRunLen = 0;
+            int minRunLen = 999;
+            for (int x = 20; x < testW - 20; x++) {
+                int idx = (centerY * testW + x) * 4;
+                int lum = (px[idx] * 299 + px[idx+1] * 587 + px[idx+2] * 114) / 1000;
+                bool bright = lum > 80;
+                if (bright != lastBright && x > 21) {
+                    stripeTransitions++;
+                    if (stripeRunLen > 0) {
+                        if (stripeRunLen > maxRunLen) maxRunLen = stripeRunLen;
+                        if (stripeRunLen < minRunLen) minRunLen = stripeRunLen;
+                    }
+                    stripeRunLen = 1;
+                } else {
+                    stripeRunLen++;
+                }
+                lastBright = bright;
+            }
+
+            // 3. 光晕检测: 外围暗像素环 (翅膀mesh的亮核心 + 向外淡出的光晕)
+            // 找所有非零像素bbox, 检查外圈是否有"暗但非零"的渐变像素(光晕特征)
+            int glowPixels = 0;
+            int minX = testW, maxX = 0, minY = testH, maxY = 0;
+            // 亮核心: 亮度>40 (mesh翅膀), 暗光环: 亮度5~40 (光晕)
+            int coreCount = 0;
+            int haloCount = 0;
+            long long coreLum = 0, haloLum = 0;
+            for (int y = 0; y < testH; y++) {
+                for (int x = 0; x < testW; x++) {
+                    int idx = (y * testW + x) * 4;
+                    int lum = (px[idx] * 299 + px[idx+1] * 587 + px[idx+2] * 114) / 1000;
+                    if (lum > 5 || px[idx+3] > 5) {
+                        if (x < minX) minX = x; if (x > maxX) maxX = x;
+                        if (y < minY) minY = y; if (y > maxY) maxY = y;
+                    }
+                    if (lum > 40) { coreCount++; coreLum += lum; }
+                    else if (lum > 5) { haloCount++; haloLum += lum; }
+                }
+            }
+            int bbW = maxX - minX, bbH = maxY - minY;
+            // 光晕 = 暗光环像素数量 / 亮核心数量
+            if (coreCount > 0 && haloCount > 0) {
+                float haloRatio = (float)haloCount / coreCount;
+                glowPixels = haloCount;
+                dbgPrint("[auto-test] %s: core=%d halo=%d haloRatio=%.2f haloAvgLum=%d\n",
+                         t.name, coreCount, haloCount, haloRatio, haloCount ? (int)(haloLum/haloCount) : 0);
+                if (logf) fprintf(logf, "corePixels=%d haloPixels=%d haloRatio=%.2f\n", coreCount, haloCount, haloRatio);
+            }
+
+            // 4. 颜色验证: 渲染色相 vs 自定义色相
+            // 期望: hue=222.857(蓝色) → 渲染颜色应 B > G > R
+            // 提取非零像素的平均色相 (RGB→HSV简化)
+            float avgHueDeg = 0.0f;
+            if (nonZero > 0) {
+                // 从平均RGB计算色相
+                float rn = avgR / 255.0f, gn = avgG / 255.0f, bn = avgB / 255.0f;
+                float mx = std::max(rn, std::max(gn, bn));
+                float mn = std::min(rn, std::min(gn, bn));
+                float delta = mx - mn;
+                if (delta > 0.01f) {
+                    float hh = 0.0f;
+                    if (mx == rn) hh = 60.0f * (gn - bn) / delta;
+                    else if (mx == gn) hh = 60.0f * (2.0f + (bn - rn) / delta);
+                    else hh = 60.0f * (4.0f + (rn - gn) / delta);
+                    if (hh < 0.0f) hh += 360.0f;
+                    avgHueDeg = hh;
+                } else {
+                    avgHueDeg = -1.0f; // 灰色/白色 (RGB接近)
+                }
+            }
+
+            // 5. 中心区域采样 (最亮区域的颜色)
+            int centerR = 0, centerG = 0, centerB = 0, centerN = 0;
+            int bestLum = 0;
+            int bestR = 0, bestG = 0, bestB = 0;
+            for (int y = std::max(0, minY); y <= std::min(testH-1, maxY); y++) {
+                for (int x = std::max(0, minX); x <= std::min(testW-1, maxX); x++) {
+                    int idx = (y * testW + x) * 4;
+                    int r = px[idx], g = px[idx+1], b = px[idx+2];
+                    int lum = (r * 299 + g * 587 + b * 114) / 1000;
+                    if (lum > bestLum) { bestLum = lum; bestR = r; bestG = g; bestB = b; }
+                    if (lum > 30) { centerR += r; centerG += g; centerB += b; centerN++; }
+                }
+            }
+            int avgCR = centerN ? centerR/centerN : 0;
+            int avgCG = centerN ? centerG/centerN : 0;
+            int avgCB = centerN ? centerB/centerN : 0;
+
+            dbgPrint("[auto-test] %s: nonZero=%d/%d (%.1f%%) avgRGBA=(%d,%d,%d,%d) maxRGB=(%d,%d,%d)\n",
+                     t.name, nonZero, total, coverage, avgR, avgG, avgB, avgA, maxR, maxG, maxB);
+            dbgPrint("[auto-test] %s: hue=%.1fdeg avgCenterRGB=(%d,%d,%d) brightestRGB=(%d,%d,%d) lum=%d\n",
+                     t.name, avgHueDeg, avgCR, avgCG, avgCB, bestR, bestG, bestB, bestLum);
+            dbgPrint("[auto-test] %s: stripeTransitions=%d maxRun=%d minRun=%d glowPixels=%d bbW=%d bbH=%d\n",
+                     t.name, stripeTransitions, maxRunLen, minRunLen == 999 ? 0 : minRunLen, glowPixels, bbW, bbH);
+
+            if (logf) {
+                fprintf(logf, "\n--- %s ---\n", t.name);
+                fprintf(logf, "render: %s\n", ok ? "OK" : "FAILED");
+                fprintf(logf, "nonZero: %d/%d (%.1f%%)\n", nonZero, total, coverage);
+                fprintf(logf, "avgRGBA: (%d,%d,%d,%d)\n", avgR, avgG, avgB, avgA);
+                fprintf(logf, "maxRGB: (%d,%d,%d)\n", maxR, maxG, maxB);
+                fprintf(logf, "avgHueDeg: %.1f (期望色相来自自定义颜色)\n", avgHueDeg);
+                fprintf(logf, "avgCenterRGB: (%d,%d,%d)\n", avgCR, avgCG, avgCB);
+                fprintf(logf, "brightestRGB: (%d,%d,%d) lum=%d\n", bestR, bestG, bestB, bestLum);
+                fprintf(logf, "bbox: (%d,%d)-(%d,%d) size=%dx%d\n", minX, minY, maxX, maxY, bbW, bbH);
+                fprintf(logf, "stripeTransitions: %d (center row Y=%d)\n", stripeTransitions, centerY);
+                fprintf(logf, "stripeRunLen: max=%d min=%d\n", maxRunLen, minRunLen == 999 ? 0 : minRunLen);
+                fprintf(logf, "glowPixels (halo): %d\n", glowPixels);
+
+                // 诊断
+                if (coverage < 0.5) fprintf(logf, "DIAG: very low coverage, particle may not be rendering\n");
+                if (stripeTransitions > 20) fprintf(logf, "DIAG: high stripe transitions (%d), possible stripe artifact\n", stripeTransitions);
+                if (glowPixels > 10) fprintf(logf, "DIAG: glow halo detected (%d halo pixels)\n", glowPixels);
+                else fprintf(logf, "DIAG: NO glow halo detected (haloPixels=%d)\n", glowPixels);
+                if (maxR > 200 || maxG > 200 || maxB > 200) fprintf(logf, "DIAG: HDR/bright pixels present\n");
+                // 颜色诊断: 期望hue=222.857(蓝色), 如果avgHueDeg=-1(灰色)说明颜色丢失
+                if (avgHueDeg < 0) fprintf(logf, "DIAG: COLOR LOST - avg color is gray/white (RGB接近), 自定义颜色未生效!\n");
+                else if (avgHueDeg < 0 || fabs(avgHueDeg - t.hue) > 60.0f)
+                    fprintf(logf, "DIAG: COLOR MISMATCH - rendered hue=%.0f, expected hue=%.0f (delta=%.0f deg)\n",
+                            avgHueDeg, t.hue, fabs(avgHueDeg - t.hue));
+            }
+        }
+
+        // === Billboard worley 隔离测试: 静止quad直接跑worley2D ===
+        glfwMakeContextCurrent(glParticleCtx);
+        particles::g_particleUI->renderWorleyBillboardTest();
+
+        if (logf) {
+            fprintf(logf, "\n=== DONE ===\n");
+            fclose(logf);
+        }
+        dbgPrint("[auto-test] DONE\n");
+        fccForceExitNow(0, 200);
+    }
 
 
 
@@ -3640,58 +3854,6 @@ editorSkipRender:
       tImGui = _tAfterImGui - _tAfterPart;
       t3D = _tAfterImGui - t3DStart;
 
-      // auto-test FB回读 — 在Present之前读取backbuffer
-      if (autoTest && g_fboW > 0 && g_fboH > 0) {
-        static std::vector<uint8_t> s_atFb;
-        s_atFb.resize((size_t)g_fboW * g_fboH * 4);
-        dx11Readback(s_atFb.data(), g_fboW, g_fboH);
-
-        // 分析FB内容
-        int cx = g_fboW / 2, cy = g_fboH / 2;
-        long long sumR = 0, sumG = 0, sumB = 0;
-        int sampleCount = 0;
-        for (int dy = -50; dy <= 50; dy += 5) {
-            for (int dx = -50; dx <= 50; dx += 5) {
-                int px = cx + dx, py = cy + dy;
-                if (px < 0 || px >= g_fboW || py < 0 || py >= g_fboH) continue;
-                size_t idx = ((size_t)py * g_fboW + px) * 4;
-                // dx11Readback输出BGRA格式
-                sumB += s_atFb[idx]; sumG += s_atFb[idx+1]; sumR += s_atFb[idx+2];
-                sampleCount++;
-            }
-        }
-        int avgR = sampleCount ? (int)(sumR / sampleCount) : 0;
-        int avgG = sampleCount ? (int)(sumG / sampleCount) : 0;
-        int avgB = sampleCount ? (int)(sumB / sampleCount) : 0;
-
-        const char* phaseName = "unknown";
-        if (s_autoTestPhase == 1) phaseName = "viewer";
-        else if (s_autoTestPhase == 3) phaseName = "editor";
-
-        if (s_autoTestPhase == 1 || s_autoTestPhase == 3) {
-            dbgPrint("[auto-test] FB %s: avg(BGRA)=(%d,%d,%d) over %d samples\n",
-                     phaseName, avgB, avgG, avgR, sampleCount);
-            // 中心5x5像素dump
-            dbgPrint("[auto-test] Center 5x5 (BGRA):\n");
-            for (int dy = -2; dy <= 2; dy++) {
-                for (int dx = -2; dx <= 2; dx++) {
-                    int px = cx + dx, py = cy + dy;
-                    if (px < 0 || px >= g_fboW || py < 0 || py >= g_fboH) { dbgPrint("???????? "); continue; }
-                    size_t idx = ((size_t)py * g_fboW + px) * 4;
-                    dbgPrint("[%3d,%3d,%3d,%3d] ", s_atFb[idx], s_atFb[idx+1], s_atFb[idx+2], s_atFb[idx+3]);
-                }
-                dbgPrint("\n");
-            }
-            bool hasContent = (avgR > 10 || avgG > 10 || avgB > 10);
-            dbgPrint("[auto-test] %s FB: %s\n", phaseName, hasContent ? "HAS CONTENT" : "EMPTY");
-        }
-
-        // Phase 4: 测试完成退出
-        if (s_autoTestPhase == 4) {
-            dbgPrint("[auto-test] DONE\n");
-            fccForceExitNow(0, 500);
-        }
-      }
 
       // 测试回读 — 必须在 Present 之前读取 backbuffer
       if ((shotMode || testAll) && g_fboW > 0 && g_fboH > 0) {

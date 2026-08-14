@@ -48,18 +48,7 @@ else()
     set(FCC_VERSION "1.3.31")
     message(WARNING "VERSION 文件不存在，使用默认版本号 ${FCC_VERSION}")
 endif()
-# 注入 git short hash + 构建时刻 (即使 VERSION 未变也能区分每次构建)
-execute_process(
-    COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --short HEAD
-    OUTPUT_VARIABLE _git_hash OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET RESULT_VARIABLE _git_rc)
-if(NOT _git_rc EQUAL 0)
-    set(_git_hash "nogit")
-endif()
-string(TIMESTAMP _build_stamp "%Y-%m-%d %H:%M:%S")
-set(FCC_GIT_HASH "${_git_hash}")
-set(FCC_BUILD_STAMP "${_build_stamp}")
-message(STATUS "构建标识: ${FCC_VERSION} ${FCC_GIT_HASH} ${FCC_BUILD_STAMP}")
+
 # 生成版本信息源文件（仅此文件受版本变化影响，避免全量重编译）
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_version_gen.cpp.in"

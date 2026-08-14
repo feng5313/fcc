@@ -80,6 +80,8 @@ struct ParticleSettings {
   float lightDirPitch = 90.0f; // 仰角度 (度, 0-360; 0°=正面全亮, 90°=方向光, 180°=逆光, 270°=全暗)
   float lightDirStr = 1.0f;    // 强度: 0=纯环境光, 1=默认, 2=强
   float envAmbientCoef = 1.0f; // 环境光系数: 0~2, 默认1.0
+  // 星尘开关 (昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
+  bool stardustEnabled = false;
 };
 
 // 预设效果
@@ -250,6 +252,8 @@ public:
                                     int warmupFrames = 0);
   double lastSingleParticleGpuMs() const { return lastSingleParticleGpuMs_; }
 
+  // billboard worley 隔离测试: 静止2D quad直接跑worley2D着色
+  void renderWorleyBillboardTest();
   // === auto-test 参数override (在 renderSingleParticleToPixels 之前设置) ===
   // 设置后, inject 之后 renderOnly 之前会覆盖 typeVfx / lightDir / envTime
   void setTestVfx(float a, float b, float c) {
@@ -271,6 +275,7 @@ public:
     testFresEn_ = true;
   }
   void setTestDebugMode(int m) { testDebugMode_ = m; }
+  void setTestFlags(int f) { testFlags_ = f; }
   void clearTestOverrides() {
     testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
     testLightRoll_ = -999.0f;
@@ -280,6 +285,7 @@ public:
     testSeed_ = -1;
     testFresEn_ = false;
     testDebugMode_ = 0;
+    testFlags_ = 0;
   }
   void setTestSeed(int seed) { testSeed_ = seed; }
 
@@ -379,6 +385,9 @@ private:
   float lightDirStr_ = 1.0f;    // 光照强度: 0=关, 1=默认, 2=强
   float envAmbientCoef_ = 1.0f; // 环境光系数: 0~2, 默认1.0
 
+  // 星尘开关 (昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
+  bool stardustEnabled_ = false;
+
   // 昆虫鼠标交互
   float mouseAttract_ =
       -0.2f; // 吸引强度 -1~1 (负=驱散, 正=吸引; 默认-0.2=轻排斥)
@@ -403,6 +412,7 @@ private:
   bool testFresEn_ = false;
   float testFresR_ = 0, testFresG_ = 0, testFresB_ = 0, testFresStr_ = 0;
   int testDebugMode_ = 0;
+  int testFlags_ = 0; // auto-test: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
 
   // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
   bool pendingKillAll_ = false; // 需要killAllParticles
