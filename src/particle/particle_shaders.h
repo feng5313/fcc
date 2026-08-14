@@ -2900,7 +2900,9 @@ void main(){
         } else {
             // 自定义色: 形状=alpha, 颜色=用户色 (亮度随 alpha, 禁止满亮铺方块)
             col = tintCol();
-            col = mix(col, vec3(1.0), clamp(tc.a * 0.55, 0.0, 0.55)); // 芯冲白
+            // 降低冲白保持自定义颜色 (Spark纹理alpha高, 默认0.55冲白会把颜色冲成白色)
+            float coreWhite = clamp(tc.a * 0.30, 0.0, 0.30);
+            col = mix(col, vec3(1.0), coreWhite);
             col *= (0.75 + vBlink * 0.25);
             col += tintCol() * vGlow * 0.30;
         }
@@ -5813,7 +5815,6 @@ void main(){
             vec3 texCol = tc.rgb;
             float lum = dot(texCol, vec3(0.299, 0.587, 0.114));
             float texDetail = lum;
-            // 用户自定义色相
             vec3 userCol = vColor.rgb;
             float userMax = max(userCol.r, max(userCol.g, userCol.b));
             float userMin = min(userCol.r, min(userCol.g, userCol.b));
@@ -5827,48 +5828,40 @@ void main(){
             }
             float span = abs(vUV.y - 0.5) * 2.0;
 
-            // === 2D worley流光: 双层UV动画, 从atlas slot 158采样 (提供X+Y空间变化) ===
-            vec4 worleySlot = uAtlasUVs[158];
-            vec2 wuv1 = vec2(wingU * 3.0 + uTime * 0.15, vUV.y * 3.0 - uTime * 0.10);
-            vec2 auv1 = mix(worleySlot.xy, worleySlot.zw, fract(wuv1));
-            vec3 wn1 = texture(uTextureAtlas, auv1).rgb;
-            vec2 wuv2 = vec2(wingU * 5.0 - uTime * 0.12, vUV.y * 2.0 + uTime * 0.08);
-            vec2 auv2 = mix(worleySlot.xy, worleySlot.zw, fract(wuv2));
-            vec3 wn2 = texture(uTextureAtlas, auv2).rgb;
-            float flow1 = pow(1.0 - wn1.r, 1.5);
-            float flow2 = pow(1.0 - wn2.r, 1.5);
+            // === GPU程序化worley2D: 细胞噪声光影变幻 (无atlas条纹问题) ===
+            // 低密度(2.0)让细胞足够大, 时间动画通过UV偏移实现
+            vec2 wingPos = vec2(wingU, vUV.y) * 2.0;
+            vec2 wof1 = vec2(uTime * 0.08, uTime * 0.06);
+            vec2 wor1 = worley2D(wingPos + wof1, 1.0);
+            vec2 wor2 = worley2D(wingPos * 1.5 + vec2(uTime * 0.12, -uTime * 0.05), 1.0);
+            // F1: 最近特征点距离 (0=在特征点上=最亮, 1=远离=最暗)
+            float cellFlow = clamp(1.0 - wor1.x * 1.5, 0.0, 1.0);
+            float cellFlow2 = clamp(1.0 - wor2.x * 1.5, 0.0, 1.0);
+            float flow = cellFlow * 0.6 + cellFlow2 * 0.4;
 
-            // === 细胞噪声时间动画调制: worleyCycleSample (particle_worley.cache) ===
-            // 用循环worley做时间脉冲调制 (周期性明暗呼吸), 叠加到2D流光上
-            float cyc1 = worleyCycleSample(vec2(wingU * 3.0, uTime * 0.15), uTime, 6.0, 1.0);
-            float cyc2 = worleyCycleSample(vec2(vUV.y * 3.0, uTime * 0.10), uTime, 9.0, 0.8);
+            // === worleyCycleSample: 1D循环worley做时间呼吸调制 ===
+            float cyc = worleyCycleSample(vec2(wingU * 2.0 + 0.5, 0.5), uTime, 5.0, 1.0);
+            flow *= (0.60 + cyc * 0.50);
 
-            float flow = clamp(flow1 * 0.6 + flow2 * 0.4, 0.0, 1.0);
-            flow *= (0.6 + wn1.g * 0.8);
-            // 时间调制: 大幅度呼吸式明暗变化 (细胞噪声驱动的光影变幻)
-            float cycMod = 0.40 + cyc1 * 0.50 + cyc2 * 0.30;
-            flow *= cycMod;
-
-            // === 色相流动: 用户色相 + worley B通道驱动偏移 ===
-            float hueShift = wn1.b * 0.08 + sin(uTime * 0.4 + wingU * 6.28) * 0.04;
+            // === 色相流动: 用户色相 + worley距离驱动偏移 ===
+            float hueShift = (1.0 - wor1.x) * 0.15 + cyc * 0.10;
             float hue1 = mod(userH + hueShift + 1.0, 1.0);
-            float hue2 = mod(userH - hueShift * 0.7 + 0.5, 1.0);
+            float hue2 = mod(userH - hueShift * 0.5 + 0.3, 1.0);
 
             // 基色(谷底): 饱和色
-            vec3 baseCol = fshsl(hue1, 0.48 + texDetail * 0.12, 0.85);
+            vec3 baseCol = fshsl(hue1, 0.70, 0.50);
             // 流光色(峰): 高饱和亮色
-            vec3 flowCol = fshsl(hue2, 0.60 + flow * 0.15, 0.92);
-            col = mix(baseCol, flowCol, flow * 0.55);
+            vec3 flowCol = fshsl(hue2, 0.85, 0.70);
+            col = mix(baseCol, flowCol, flow * 0.65);
 
             // 翅根暗化
             float rootDark = smoothstep(0.0, 0.25, wingU);
-            col *= mix(0.30, 1.0, rootDark);
-            // 纹理细节叠加
-            col *= (0.82 + texDetail * 0.36);
+            col *= mix(0.35, 1.0, rootDark);
+            // 纹理细节叠加 (翅脉/鳞片可见)
+            col *= (0.75 + texDetail * 0.50);
             // 边缘增亮
             float edgeBoost = smoothstep(0.25, 0.95, wingU) * (0.35 + span * 0.65);
-            col *= (0.85 + edgeBoost * 0.65);
-
+            col *= (0.80 + edgeBoost * 0.60);
             // === HDR发光 (在ue5ShadeMesh之前, 作为基础亮度) ===
             float glowStr = max(vGlow, 0.0);
             col += flowCol * pow(flow, 1.8) * 0.80 * glowStr;
@@ -5945,11 +5938,13 @@ void main(){
         else if(vAtlasColor != 0) { nFreq=140.0; }
         else { spec=0.15; rough=0.55; nFreq=120.0; }
         // 自定义颜色模式: 翅膀用与身体一致的ue5ShadeMesh参数, 避免亮度过低
-        if(vAtlasColor == 0){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
+        // 炫彩蝶/小精灵(isv>=8)例外: 已各自设置了正确的材质参数
+        if(vAtlasColor == 0 && isv < 8){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
         // 闪蝶/炫彩蝶: ue5ShadeMesh自然提供光照调制(法线贴图+高光), 不需要额外的色相恢复
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
         // 自定义颜色模式: ue5ShadeMesh后再乘纹理亮度(翅脉/鳞片图案), ×2提亮
-        if(vAtlasColor == 0) col *= customTexLum * 2.0;
+        // 炫彩蝶/小精灵(isv>=8)例外: 颜色由worley流光计算, 不能被customTexLum覆盖
+        if(vAtlasColor == 0 && isv < 8) col *= customTexLum * 2.0;
         // 发光: 只对非闪蝶(默认)/非炫彩蝶/非小精灵在此统一处理 (它们已各自处理发光)
         // 自定义颜色模式的闪蝶(isv==0, vAtlasColor==0)走通用路径, 允许发光
         bool isSpecialGlow = (isv==8) || (isv==9) || (isv==0 && vAtlasColor != 0);
