@@ -3818,7 +3818,6 @@ vec2 worley2D(vec2 P, float jitter){
   d1.xz=(d1.x<d1.z)?d1.xz:d1.zx;
   d1.yz=min(d1.yz,d2.yz); d1.y=min(d1.y,d1.z); d1.y=min(d1.y,d2.x);
   return sqrt(d1.xy);
-  return sqrt(d1.xy);
 }
 
 // === Worley 3D noise (体积噪声: 烟雾/云层扰动) ===
@@ -5848,23 +5847,30 @@ void main(){
             float hue1 = mod(userH + hueShift + 1.0, 1.0);
             float hue2 = mod(userH - hueShift * 0.5 + 0.3, 1.0);
 
-            // 基色(谷底): 饱和色
-            vec3 baseCol = fshsl(hue1, 0.70, 0.50);
-            // 流光色(峰): 高饱和亮色
-            vec3 flowCol = fshsl(hue2, 0.85, 0.70);
+            // 基色(谷底): 饱和色 — HDR范围, 不限于0~1
+            vec3 baseCol = fshsl(hue1, 0.70, 0.55);
+            // 流光色(峰): 高饱和亮色 — HDR
+            vec3 flowCol = fshsl(hue2, 0.85, 0.75);
             col = mix(baseCol, flowCol, flow * 0.65);
 
             // 翅根暗化
             float rootDark = smoothstep(0.0, 0.25, wingU);
-            col *= mix(0.35, 1.0, rootDark);
+            col *= mix(0.50, 1.2, rootDark);
             // 纹理细节叠加 (翅脉/鳞片可见)
-            col *= (0.75 + texDetail * 0.50);
+            col *= (0.80 + texDetail * 0.40);
             // 边缘增亮
             float edgeBoost = smoothstep(0.25, 0.95, wingU) * (0.35 + span * 0.65);
-            col *= (0.80 + edgeBoost * 0.60);
-            // === HDR发光 (在ue5ShadeMesh之前, 作为基础亮度) ===
+            col *= (0.90 + edgeBoost * 0.50);
+            // === HDR发光: 炫彩蝶是发光体, 不受PBR压暗 ===
             float glowStr = max(vGlow, 0.0);
-            col += flowCol * pow(flow, 1.8) * 0.80 * glowStr;
+            // 流光发光层 (叠加, 不受限)
+            col += flowCol * pow(flow, 1.5) * 1.20 * glowStr;
+            // 整体亮度提升 — 确保PBR后仍可见
+            col *= 1.50;
+
+            // DEBUG: uDebugMode==10 直接输出PBR前颜色
+            // (kept for diagnostics)
+            if(uDebugMode == 10){ fragColor = vec4(col*a, a); return; }
 
             // === 光晕在ue5ShadeMesh之后统一处理 (见下方 specialGlowHalo) ===
         }
@@ -5940,8 +5946,29 @@ void main(){
         // 自定义颜色模式: 翅膀用与身体一致的ue5ShadeMesh参数, 避免亮度过低
         // 炫彩蝶/小精灵(isv>=8)例外: 已各自设置了正确的材质参数
         if(vAtlasColor == 0 && isv < 8){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
-        // 闪蝶/炫彩蝶: ue5ShadeMesh自然提供光照调制(法线贴图+高光), 不需要额外的色相恢复
+        // 炫彩蝶/小精灵(isv>=8)是发光体: PBR只保留菲涅耳+高光, 不压暗diffuse
+        if(isv >= 8){
+            // 手动简化shading: 保留颜色亮度 + 轻微菲涅耳 + 高光
+            vec3 N = normalize(vNormalVS);
+            vec3 L = fsLightDir();
+            vec4 lightParams = uTypeLight[min(vType, 16u)];
+            float lStr = clamp(lightParams.z, 0.0, 2.0);
+            // 轻微方向光照调制 (不压暗, 只增强)
+            float NdotL = max(dot(N, L) * 0.3 + 0.7, 0.5); // 0.5~1.0 range, never darkens
+            col *= NdotL;
+            // 菲涅耳色相偏移 (与ue5ShadeMesh相同逻辑, 但不压暗)
+            float signedNdotV = dot(N, vec3(0.0, 0.0, 1.0));
+            float fresnelRim = pow(1.0 - abs(signedNdotV), 2.0);
+            col += col * fresnelRim * 0.30;
+            // 高光 (简化GGX)
+            vec3 V = vec3(0.0, 0.0, 1.0);
+            vec3 H = normalize(L + V);
+            float NdotH = max(dot(N, H), 0.0);
+            float specGgx = pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.50;
+            col += vec3(specGgx);
+        } else {
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
+        }
         // 自定义颜色模式: ue5ShadeMesh后再乘纹理亮度(翅脉/鳞片图案), ×2提亮
         // 炫彩蝶/小精灵(isv>=8)例外: 颜色由worley流光计算, 不能被customTexLum覆盖
         if(vAtlasColor == 0 && isv < 8) col *= customTexLum * 2.0;
@@ -5951,32 +5978,34 @@ void main(){
         if(vGlow > 0.01 && !isSpecialGlow){
             col *= (1.0 + vGlow * 0.5); // 乘法提亮, 保持色相
         }
-        // === 炫彩蝶/小精灵光晕 (在ue5ShadeMesh之后, 确保发光溢出不被PBR压暗) ===
+        // === 炫彩蝶/小精灵光晕 (在shading之后, 确保发光溢出) ===
         if(isv >= 8 && vGlow > 0.01){
             float gs = max(vGlow, 0.0);
             float spanAll = abs(vUV.y - 0.5) * 2.0;
             // 光晕色: 用户自定义颜色 (跟随昆虫颜色)
             vec3 haloC = (length(vColor.rgb) > 0.01) ? normalize(vColor.rgb + 0.001) : normalize(col + 0.001);
-            // 整体强光晕 — 确保可见
-            col += haloC * (0.50 + gs * 0.40);
-            // 翅尖+外缘光晕溢出 — 大范围
+            // 整体发光基底 — 强
+            col += haloC * (1.20 + gs * 0.80);
+            // 翅尖+外缘光晕溢出
             float eGlow = smoothstep(0.10, 1.0, wingU) * smoothstep(0.05, 1.0, spanAll);
-            col += haloC * eGlow * (0.90 + gs * 1.00);
+            col += haloC * eGlow * (1.50 + gs * 1.50);
             // 外缘描边强光晕
             float rHalo = smoothstep(0.50, 1.0, spanAll) * smoothstep(0.05, 1.0, wingU);
-            col += haloC * rHalo * (1.00 + gs * 1.00);
+            col += haloC * rHalo * (1.50 + gs * 1.50);
             // 翅尖脉冲闪烁
             float tip = smoothstep(0.4, 1.0, wingU) * (0.5 + 0.5 * sin(uTime * 3.0 + vSeed * 0.5));
-            col += haloC * tip * (0.60 + gs * 0.60);
+            col += haloC * tip * (0.80 + gs * 0.80);
             // 时间呼吸: 整体亮度随时间脉动
-            float pulse = 0.25 * sin(uTime * 2.0 + vSeed * 0.3);
+            float pulse = 0.40 * sin(uTime * 2.0 + vSeed * 0.3);
             col += haloC * max(pulse, 0.0);
             // worley流光斑点: 让光晕有细胞纹理的明暗变化 (非均匀发光)
             float cycGlow = worleyCycleSample(vec2(wingU * 4.0 + uTime * 0.3, vUV.y * 4.0), uTime, 5.0, 1.2);
-            col += haloC * pow(cycGlow, 2.0) * (0.50 + gs * 0.50);
+            col += haloC * pow(cycGlow, 2.0) * (0.80 + gs * 0.80);
         }
         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
-        col = clamp(col, 0.0, 1.5);
+        col = clamp(col, 0.0, 4.0);
+        // DEBUG: uDebugMode==11 输出PBR+光晕后颜色, uDebugMode==12 输出仅PBR后(光晕前)
+        if(uDebugMode == 12 && isv == 8){ fragColor = vec4(col*a, a); return; }
         fragColor = vec4(col*a, a);
         return;
       } else if(utag >= 5.0) {
