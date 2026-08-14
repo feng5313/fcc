@@ -1873,18 +1873,32 @@ int main(int argc, char **argv) {
         dbgPrint("[auto-test] version=%s\n", ver);
 
         struct InsectTestSpec { const char* name; int isv; int texIdx; float hue; float lit; int debugMode; };
-        // hue=222.857 是test.png中风主设置的纯蓝色炫彩蝶
+        // 从test.png读取风主实际设置的粒子参数 (风主可能随时改颜色/设置)
+        float fileHue = 60.0f, fileLit = 0.50f; // 默认黄色
+        float fileSat = 1.0f;
+        if (particles::g_particleUI) {
+            auto s = particles::g_particleUI->getSettings();
+            fileHue = s.paramHue;
+            fileLit = s.paramLightness;
+            fileSat = s.paramSaturation;
+            dbgPrint("[auto-test] test.png params: type=%d texIdx=%d hue=%.1f sat=%.2f lit=%.2f size=%.1f vfxB=%.2f\n",
+                     s.selectedType, s.paramTexIdx, fileHue, fileSat, fileLit, s.paramSize, s.vfxB);
+            if (logf) fprintf(logf, "test.png params: type=%d texIdx=%d hue=%.1f sat=%.2f lit=%.2f size=%.1f\n",
+                              s.selectedType, s.paramTexIdx, fileHue, fileSat, fileLit, s.paramSize);
+        }
         InsectTestSpec tests[] = {
-            {"GlowWing_isv8_blue", 8, 156, 222.857f, 0.50f, 0},   // 纯蓝色炫彩蝶 (风主设置)
-            {"GlowWing_raw",       8, 156, 222.857f, 0.50f, 13},  // 直接输出col(不乘alpha)
-            {"Pixie_isv9",         9, 157, 320.0f, 0.70f, 0},      // 小精灵
+            {"GlowWing_isv8", 8, 156, fileHue, fileLit, 0},        // 炫彩蝶 (风主实际颜色)
+            {"GlowWing_raw",  8, 156, fileHue, fileLit, 13},        // 直接输出col(不乘alpha)
+            {"GlowWing_tca",  8, 156, fileHue, fileLit, 14},        // 输出贴图alpha形状
+            {"Pixie_isv9",    9, 157, 320.0f, 0.70f, 0},             // 小精灵
         };
 
         for (auto& t : tests) {
             std::fill(px.begin(), px.end(), 0);
             particles::g_particleUI->setTestDebugMode(t.debugMode);
-            // 关闭星尘(bit0)+关闭身体(bit1), 只渲染翅膀便于调试
-            particles::g_particleUI->setTestFlags(3);
+            // 完整渲染: 不关闭星尘和身体 (testFlags=0, 与正式渲染一致)
+            // 注: 如需调试仅翅膀, 设testFlags=3(bit0=关星尘, bit1=关身体)
+            particles::g_particleUI->setTestFlags(0);
             // 风主设置: lightDirRoll=90, lightDirPitch=90, lightDirStr=1.0, vfxB(glow)=1.0
             particles::g_particleUI->setTestLight(90.0f, 90.0f, 1.0f);
             particles::g_particleUI->setTestVfx(6.0f, 1.0f, -0.2f);

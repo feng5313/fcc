@@ -2161,6 +2161,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
           loc = myGetUniformLocation(meshProgram_, "uNormalStrength");
           if (loc >= 0) myUniform1f(loc, nS);
         }
+        // auto-test调试uniform (renderOnly也有, render路径补上)
+        loc = myGetUniformLocation(meshProgram_, "uDebugMode");
+        if (loc >= 0) myUniform1i(loc, debugMode_);
+        loc = myGetUniformLocation(meshProgram_, "uTestFlags");
+        if (loc >= 0) myUniform1i(loc, testFlags_);
         glActiveTexture(GL_TEXTURE0);
 
         myBindVertexArray(gpu_->dummyVAO);
@@ -2198,6 +2203,16 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 loc = myGetUniformLocation(meshProgram_, "uCurrentType");
                 myUniform1i(loc, -1);
 
+                // === 发光昆虫(isv>=8)光晕溢出: 先渲染放大halo mesh (over blend) ===
+                // uHaloPass=1: mesh顶点放大1.8x, FS输出halo色低alpha → 溢出到mesh外
+                // uHaloPass=0: 正常翅膀渲染
+                // 非additive: GL_ONE,GL_ONE_MINUS_SRC_ALPHA (premultiplied over)
+                loc = myGetUniformLocation(meshProgram_, "uHaloPass");
+                if (loc >= 0) {
+                    myUniform1i(loc, 1);
+                    myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
+                    myUniform1i(loc, 0);
+                }
                 myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
             }
         }
@@ -2562,7 +2577,20 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
                 loc = myGetUniformLocation(meshProgram_, "uCurrentType");
                 myUniform1i(loc, curType);
 
-
+                // === 发光昆虫(isv>=8)光晕溢出: 先渲染放大halo mesh (over blend) ===
+                // uHaloPass=1: mesh顶点放大1.6x, FS输出halo色低alpha → 溢出到mesh外
+                // uHaloPass=0: 正常翅膀渲染
+                // 非additive: 用GL_ONE,GL_ONE_MINUS_SRC_ALPHA (premultiplied over)
+                {
+                    loc = myGetUniformLocation(meshProgram_, "uHaloPass");
+                    dbgPrint("[particle_render] uHaloPass loc=%d maxDraw=%d renderInst=%d\n",
+                             loc, maxDraw, renderInstanceCount_);
+                    if (loc >= 0) {
+                        myUniform1i(loc, 1);
+                        myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
+                        myUniform1i(loc, 0);
+                    }
+                }
                 myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
             }
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

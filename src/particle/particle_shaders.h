@@ -1383,7 +1383,7 @@ void main(){
         // 参考烟花crackle粒子, 持续少量发射(~10/s), 颜色跟随昆虫自定义颜色
         if(type==16u && shapeParam >= 8.0 && (uTestFlags & 1) == 0){
             float dustChance = fract(sin(seed * 0.017 + time * 9.7) * 43758.5453);
-            if(dustChance > 0.83){ // ~17% per frame ≈ 10/s
+            if(dustChance > 0.83){ // ~17% per frame ≈ 10/s (v3: 密度加倍, 原0.915/8.5%)
                 atomicAdd(dbgDustTry, 1u);
                 uint dustSlot;
                 if(fwAllocChild(dustSlot)){
@@ -1394,15 +1394,18 @@ void main(){
                     float ds3 = fract(sin(seed * 0.061 + time * 5.1) * 24634.1);
                     vec3 dpos = pos + vec3((ds-0.5)*size*0.8, (ds2-0.5)*size*0.5, (ds3-0.5)*size*0.4);
                     vec3 dvel = vel * 0.15 + vec3((ds-0.5)*8.0, -15.0 - ds2*10.0, (ds3-0.5)*4.0);
-                    float dLife = 0.6 + ds * 1.2;
-                    float dSize = 4.0 + ds2 * 8.0; // 4~12px, 确保可见
-                    float dHue = (insectHue < 0.0) ? (200.0 + ds * 160.0) : (floor(insectHue) + (ds - 0.5) * 60.0);
+                    float dLife = (0.6 + ds * 1.2) * 0.333; // v3: 生命减为1/3
+                    // v2: 大小减为1/3 (风主: 4~12px太大)
+                    float dSize = (4.0 + ds2 * 8.0) * 0.333;
+                    // v2: 颜色完全跟随昆虫自定义色参数 (无随机偏移, 不再±30°/随机色相)
+                    // typeColor.z编码: 整数=hue, 小数=sat override → 直接复制昆虫的值
+                    float dHue = (insectHue < 0.0) ? 222.0 : insectHue;
                     Particle dust;
                     dust.posSize = vec4(dpos, dSize);
                     dust.velLife = vec4(dvel, dLife);
                     dust.rotation = vec4(0.0, 0.0, dLife, 0.0);
                     dust.angVel = vec4(0.0, seed + ds * 100.0, 0.0, 0.0);
-                    dust.typeColor = vec4(4.0, 42.0, dHue + 0.85, 0.50); // type=4 Spark, texIdx=42, hue编码, lit=0.50(深色)
+                    dust.typeColor = vec4(4.0, 42.0, dHue, 0.50); // type=4 Spark, texIdx=42, hue完全=昆虫
                     dust.extra = vec4(0.9, 0.0, 0.0, 0.0);
                     particles[dustSlot] = dust;
                 } else {
@@ -1869,6 +1872,8 @@ void main(){
     float depthF=1.0+pos.z*0.001;
     float screenScale = uScreenSize.y / 1080.0;
     float rs=max(size,2.0)*depthF*screenScale;
+    // 星尘粒子(texIdx=42): 固定12x12像素 (rs=6, 风主指示)
+    if(type==4u && int(texIdxF)==42) rs = 6.0;
     // 火焰: 固定画布倍率; 风偏改 VS 顶点剪切 (禁放大空画布→竖直面片/裁切乱模)
     if(type==10u) rs *= 2.4;
     if(type==11u||type==12u) rs *= 2.35;
@@ -2903,11 +2908,17 @@ void main(){
         } else {
             // 自定义色: 形状=alpha, 颜色=用户色 (亮度随 alpha, 禁止满亮铺方块)
             col = tintCol();
-            // 降低冲白保持自定义颜色 (Spark纹理alpha高, 默认0.55冲白会把颜色冲成白色)
-            float coreWhite = clamp(tc.a * 0.30, 0.0, 0.30);
-            col = mix(col, vec3(1.0), coreWhite);
-            col *= (0.75 + vBlink * 0.25);
-            col += tintCol() * vGlow * 0.30;
+            if(vTexIdx == 42){
+                // 星尘粒子: 颜色完全=昆虫自定义色, 不冲白不掺白 (风主指示)
+                col = tintCol();
+                col *= (0.85 + vBlink * 0.15);
+            } else {
+                // 降低冲白保持自定义颜色 (Spark纹理alpha高, 默认0.55冲白会把颜色冲成白色)
+                float coreWhite = clamp(tc.a * 0.30, 0.0, 0.30);
+                col = mix(col, vec3(1.0), coreWhite);
+                col *= (0.75 + vBlink * 0.25);
+                col += tintCol() * vGlow * 0.30;
+            }
         }
         // additive SRC_ALPHA,ONE: 直通色×形状alpha; 贴图边必须已归零
         fragColor=vec4(col * atmosW, a);
@@ -2943,6 +2954,7 @@ uniform int uCurrentType;
 uniform float uTime;
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 uniform float uInsectDisplayMode; // 1=单粒子展示模式(头向上翅膀展平居中), 0=正式飞行(无影响)
+uniform int uHaloPass; // 1=光晕溢出pass(mesh放大1.6x), 0=正常翅膀渲染
 uniform vec4 uTypeVfx[17]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (含type16昆虫)
 // per-type 光照参数 (替代全局uLightDir)
 uniform vec4 uTypeLight[17]; // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
@@ -3468,7 +3480,7 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         // 蝶/蜂/甲虫(isv!=6,7): 头部45°朝上偏置
         // 炫彩蝶展示模式: 头不抬起, 俯视正对(头向上翅膀展平)
         if(isv == 8 && uInsectDisplayMode > 0.5){
-            pitchH += 0.0;  // 展示: 头正对相机
+            pitchH = 0.0;  // 展示: 头正对相机 (强制0, 不随速度俯仰 — 翅膀展平)
         } else if(isv != 6 && isv != 7){
             pitchH += 0.7854;  // +45°: 头朝上
         }
@@ -3495,6 +3507,9 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         // 要头水平投影方向=normalize(fwd.x,fwd.z) → θ=atan(-fwd.x, -fwd.z)
         // 验证: 向右飞fwd=(1,0,0)→θ=atan(-1,0)=-π/2→头x'方向=+X ✓
         float yawH = atan(-fwd.x, -fwd.z);
+        if(isv == 8 && uInsectDisplayMode > 0.5){
+            yawH = 0.0;  // 展示: 头朝-Z(相机), 不随速度转向 — 翅膀左右对称展开
+        }
         float yca = cos(yawH), ysa = sin(yawH);
         // Ry(yawH): x'=x*cos+z*sin, z'=-x*sin+z*cos
         float rpx_y = rp.x*yca + rp.z*ysa;
@@ -3623,10 +3638,22 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     //   screenPos = worldPos.xy * persp: 透视投影后的屏幕坐标
     // 正确性: pos和rp均已含camPitch旋转 → worldPos在"相机对齐空间" → 透视投影正确
     if(!isVol){
+        // === 光晕溢出pass: isv>=8发光昆虫放大mesh (uHaloPass=1) ===
+        // mesh顶点向外扩展1.4倍, 产生mesh外光晕像素 (非additive, over blend)
+        // v3: 1.8→1.4 (风主: 溢出太多需减半)
+        vec3 rpHalo = rp;
+        if(uHaloPass == 1 && type == 16u){
+            int isvH = clamp(int(texIdxF) - 148, 0, 9);
+            if(isvH >= 8){
+                // 只放大翅膀(X/Y平面), 不放大Z避免前后穿透
+                rpHalo.xy *= 1.4;
+                rpHalo.z *= 0.9;
+            }
+        }
         // 世界空间顶点: 粒子位置 + mesh偏移 * size
-        vec3 worldPos = vec3(pos.x + rp.x * size * screenScale,
-                             pos.y + rp.y * size * screenScale,
-                             pos.z + rp.z * size * screenScale);
+        vec3 worldPos = vec3(pos.x + rpHalo.x * size * screenScale,
+                             pos.y + rpHalo.y * size * screenScale,
+                             pos.z + rpHalo.z * size * screenScale);
         float cameraDist = uScreenSize.y * 2.0;  // 相机距离(像素) — 较近以增强Z方向透视感
         float focalLen   = uScreenSize.y * 2.0;  // 焦距(像素)
         // 视图空间Z (正值=在相机前方, 负值=在相机后方应被裁剪)
@@ -3767,6 +3794,7 @@ uniform int uUseNormalMap = 1; // 法线贴图开关: 1=开(默认), 0=关
 uniform float uNormalStrength = 0.3; // 法线贴图强度: 0~1, 默认0.3
 uniform int uDebugMode = 0; // 0=正常, 1=只输出diffuse, 2=只输出specular, 3=只输出normal_rgb, 4=只输出fresnel
 uniform int uTestFlags = 0; // auto-test调试标志: bit1=关闭身体(仅翅膀)
+uniform int uHaloPass = 0; // 1=光晕溢出pass(放大mesh输出halo色), 0=正常翅膀
 // 全局方向光照: x=roll角(0-360), y=pitch角(0-360), z=强度(0=无, 1=默认, 2=强)
 uniform vec3 uLightDir = vec3(0.0, 0.0, 1.0);
 uniform vec3 uEnvAmbient = vec3(0.15, 0.15, 0.15); // 全局环境光颜色(图片平均色)
@@ -5639,6 +5667,33 @@ void main(){
     float utag = vUV.x;
     int isv = clamp(vTexIdx - 148, 0, 9);
 
+    // === 光晕溢出pass: isv>=8 输出halo色 (放大mesh已在VS处理) ===
+    if(uHaloPass == 1){
+        if(isv >= 8 && utag < 2.25){
+            float wingFu = fract(utag);
+            // halo色: 跟随昆虫自定义色 (保持饱和度)
+            vec3 haloC = (length(vColor.rgb) > 0.01) ? vColor.rgb : vec3(0.5, 0.3, 0.9);
+            // 到mesh边缘的衰减: mesh放大1.4x, 新边缘在UV中心距离dc≈1.4处
+            // 光晕从中心向四周柔和扩散到mesh外 (smoothstep上界必须≥放大倍数)
+            float dc = length(vec2(wingFu - 0.5, vUV.y - 0.5) * 2.0);
+            // 宽衰减曲线: 中心亮, 向边缘平滑淡出到mesh外 (覆盖放大后整个范围)
+            float haloF = exp(-dc * dc * 0.5) * smoothstep(1.6, 0.05, dc);
+            // 时间呼吸
+            haloF *= (0.75 + 0.25 * sin(uTime * 2.0 + vSeed * 0.3));
+            // 光晕亮度受vGlow控制
+            float gs = clamp(vGlow, 0.0, 1.5);
+            vec3 rgb = haloC * haloF * (0.55 + gs * 0.45);
+            // v3: alpha提高50% (风主: 透明度太低需提升)
+            float a = haloF * (0.25 + gs * 0.18) * 1.5;
+            if(a < 0.005) discard;
+            fragColor = vec4(rgb * a, a); // premultiplied over blend
+            return;
+        }
+        // 非发光昆虫或身体部分: halo pass跳过
+        discard;
+        return;
+    }
+
      if(utag < 2.25){
       // 甲虫后翅: 透明膜翅, 不采样鞘翅贴图
       bool isBeetleHind = (isv == 5 && utag >= 1.0);
@@ -5794,6 +5849,8 @@ void main(){
         } else {
         a = tc.a * vColor.a * endFade * atmosW;
         if(a < 0.005) discard;
+        // DEBUG: uDebugMode==14 输出贴图alpha灰度 (验证翅膀形状是否来自贴图)
+        if(uDebugMode == 14){ fragColor = vec4(vec3(tc.a), tc.a); return; }
         // ====================================================================
         // 闪蝶(isv==0): 蓝色金属结构色 + 强绿色菲涅耳
         // ====================================================================
@@ -5815,62 +5872,55 @@ void main(){
         // atlas slot 158 提供2D空间细胞纹理, worleyCycleSample 提供时间循环动画调制
         // ====================================================================
         else if(isv == 8){
-            vec3 texCol = tc.rgb;
-            float lum = dot(texCol, vec3(0.299, 0.587, 0.114));
-            float texDetail = lum;
+            // === 用户颜色: 精确提取色相/饱和度 (跟随自定义色, 不偏移) ===
             vec3 userCol = vColor.rgb;
             float userMax = max(userCol.r, max(userCol.g, userCol.b));
             float userMin = min(userCol.r, min(userCol.g, userCol.b));
             float userH = 0.0;
+            float userSat = 0.0;
             if(userMax - userMin > 0.001){
                 float d = userMax - userMin;
                 if(userMax == userCol.r) userH = mod((userCol.g-userCol.b)/d, 6.0);
                 else if(userMax == userCol.g) userH = (userCol.b-userCol.r)/d + 2.0;
                 else userH = (userCol.r-userCol.g)/d + 4.0;
                 userH /= 6.0;
+                userSat = d / max(userMax, 0.001);
             }
             float span = abs(vUV.y - 0.5) * 2.0;
 
-            // === GPU程序化worley2D: 细胞噪声光影变幻 (无atlas条纹问题) ===
-            // 低密度(2.0)让细胞足够大, 时间动画通过UV偏移实现
-            vec2 wingPos = vec2(wingU, vUV.y) * 2.0;
-            vec2 wof1 = vec2(uTime * 0.08, uTime * 0.06);
+            // === GPU程序化worley2D: 细胞噪声光影变幻 (时间动画通过UV偏移) ===
+            // 密度4.0: 每翅4x4细胞; 时间偏移加大→明显的细胞流光动画
+            vec2 wingPos = vec2(wingU, vUV.y) * 4.0;
+            vec2 wof1 = vec2(uTime * 0.30, uTime * 0.22);
             vec2 wor1 = worley2D(wingPos + wof1, 1.0);
-            vec2 wor2 = worley2D(wingPos * 1.5 + vec2(uTime * 0.12, -uTime * 0.05), 1.0);
-            // F1: 最近特征点距离 (0=在特征点上=最亮, 1=远离=最暗)
+            vec2 wor2 = worley2D(wingPos * 1.5 + vec2(uTime * 0.45, -uTime * 0.20), 1.0);
             float cellFlow = clamp(1.0 - wor1.x * 1.5, 0.0, 1.0);
             float cellFlow2 = clamp(1.0 - wor2.x * 1.5, 0.0, 1.0);
             float flow = cellFlow * 0.6 + cellFlow2 * 0.4;
 
-            // === worleyCycleSample: 1D循环worley做时间呼吸调制 ===
-            float cyc = worleyCycleSample(vec2(wingU * 2.0 + 0.5, 0.5), uTime, 5.0, 1.0);
-            flow *= (0.60 + cyc * 0.50);
+            // === worleyCycleSample: 1D循环worley做时间呼吸调制 (加快) ===
+            float cyc = worleyCycleSample(vec2(wingU * 2.0 + 0.5, 0.5), uTime, 4.0, 1.2);
+            flow *= (0.55 + cyc * 0.60);
 
-            // === 色相流动: 用户色相 + worley距离驱动偏移 ===
-            float hueShift = (1.0 - wor1.x) * 0.15 + cyc * 0.10;
-            float hue1 = mod(userH + hueShift + 1.0, 1.0);
-            float hue2 = mod(userH - hueShift * 0.5 + 0.3, 1.0);
+            // === 细胞光影: 乘法明暗调制 — 色相/饱和度完全不变, 只调明暗 ===
+            // 风主核心要求: 翅膀颜色必须=自定义颜色参数 (纯蓝不能被HSL调制偏青/偏白)
+            // 用户色 (25,84,230) × 明暗系数 → 亮暗变化但色相精确保持
+            // v5: 明暗对比增强(0.35~1.25), 细胞光影明显可见
+            float cellLight = 0.35 + flow * 0.90;  // 0.35~1.25 光影明暗
+            col = userCol * cellLight;
 
-            // 基色(谷底): 高饱和亮色 — HDR范围, 不限于0~1
-            vec3 baseCol = fshsl(hue1, 0.80, 0.60);
-            // 流光色(峰): 超高饱和亮色 — HDR
-            vec3 flowCol = fshsl(hue2, 0.90, 0.80);
-            col = mix(baseCol, flowCol, flow * 0.65);
-
-            // 翅根暗化
+            // 翅根暗化 (立体感)
             float rootDark = smoothstep(0.0, 0.25, wingU);
-            col *= mix(0.60, 1.3, rootDark);
-            // 纹理细节叠加 (翅脉/鳞片可见)
-            col *= (0.85 + texDetail * 0.35);
-            // 边缘增亮
+            col *= mix(0.72, 1.08, rootDark);
+            // 边缘增亮 (发光感)
             float edgeBoost = smoothstep(0.25, 0.95, wingU) * (0.35 + span * 0.65);
-            col *= (0.95 + edgeBoost * 0.50);
-            // === HDR发光: 炫彩蝶是发光体, 不受PBR压暗 ===
+            col *= (0.96 + edgeBoost * 0.22);
+            // 纹理细节 (贴图亮度轻微调制, 鳞片/翅脉可见 — 保持色相)
+            float texDetail = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+            col *= (0.92 + texDetail * 0.16);
+            // 适度发光: 不冲白 (乘法保持色相)
             float glowStr = max(vGlow, 0.0);
-            // 流光发光层 (乘法mix保持色相, 不冲白)
-            col = mix(col, col * 1.80, pow(flow, 1.5) * glowStr);
-            // 整体亮度提升 — 确保shading后仍可见
-            col *= 1.50;
+            col *= (1.0 + glowStr * 0.15);
 
             // DEBUG: uDebugMode==10 直接输出PBR前颜色
             // (kept for diagnostics)
@@ -5991,8 +6041,8 @@ void main(){
             // 光晕色: 用户自定义颜色
             vec3 haloC = (length(vColor.rgb) > 0.01) ? vColor.rgb : col;
 
-            // 整体发光: 乘法提亮, 保持色相 (不推向白色)
-            col *= (1.0 + gs * 0.55);
+            // 整体发光: 适度乘法提亮, 保持色相 (不推向白色/不偏青)
+            col *= (1.0 + gs * 0.18);
 
             // 翅尖+外缘: 混合halo色 (mix保持饱和度, 不用加法)
             float eGlow = smoothstep(0.10, 1.0, wingU) * smoothstep(0.05, 1.0, spanAll);
@@ -6015,6 +6065,13 @@ void main(){
             col *= (0.80 + pow(cycGlow, 1.5) * gs * 0.60);
         }
         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
+        // v4: 色相保持的HDR压缩 — B通道饱和会导致比例失衡偏青!
+        // 乘法增益保持色相比例, 但clamp会把B先截断→G/R相对变高→偏青
+        // 改为: 峰值>1.0时等比缩放(色相比例不变), 允许HDR溢出由blend自然处理
+        if(isv >= 8){
+            float colPeak = max(col.r, max(col.g, col.b));
+            if(colPeak > 1.0) col = col / colPeak;  // 等比归一化, 色相/饱和度完全保持
+        }
         col = clamp(col, 0.0, 4.0);
         // DEBUG: uDebugMode==13 直接输出col(不乘alpha)看真实颜色
         if(uDebugMode == 13){ fragColor = vec4(col, 1.0); return; }
