@@ -1260,7 +1260,13 @@ void ParticleSystem::update(float dt) {
         int alive = std::max(stats_.activeParticles, 0);
         // 基于发射器配置容量(emCap) + 少量余量, 避免GPU处理大量无效instance
         // 原emCap*2+256对少量粒子(如昆虫20)浪费巨大(512 instance × 6936索引)
-        int need = std::max(emCap, alive) + 16;
+        // 昆虫星尘子粒子由fwAllocChild在池中任意位置分配, 需要额外余量
+        bool hasInsect = false;
+        for (const auto& em : emitters_) {
+            if (em.type == ParticleType::Insect) { hasInsect = true; break; }
+        }
+        int extra = hasInsect ? 128 : 16; // 昆虫星尘需要更大余量
+        int need = std::max(emCap, alive) + extra;
         if (need < 32) need = 32;
         if (!sparseOk || need > maxParticles_)
             need = maxParticles_;
