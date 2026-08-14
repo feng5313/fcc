@@ -5888,23 +5888,24 @@ void main(){
             }
             float span = abs(vUV.y - 0.5) * 2.0;
 
-            // === 细胞噪声光影变幻: worley2D GPU程序化 ===
-            // 高对比度+强动画: 细胞之间有明显的明暗交替, UV快速流动
+            // === 细胞噪声眩光流动: worley2D GPU程序化 ===
+            // 亮翅面 + 眩光斑点流动 (不是黑斑!)
             vec2 wingPos = vec2(wingU, vUV.y) * 5.0;
-            // Layer1: UV快速平移 (速度2.0=每秒滑过2个细胞, 明显流动)
+            // Layer1: UV快速平移驱动眩光流动
             vec2 wor1 = worley2D(wingPos + vec2(uTime * 2.0, uTime * 1.2), 1.0);
-            float flow1 = smoothstep(0.50, 0.02, wor1.x);
-            // Layer2: 反向流动, 不同密度
+            // F1小(靠近特征点)=眩光中心, 用pow提亮
+            float glow1 = pow(smoothstep(0.50, 0.0, wor1.x), 1.5);
+            // Layer2: 不同密度+方向, 叠加层次感
             vec2 wor2 = worley2D(wingPos * 1.6 + vec2(-uTime * 1.5, uTime * 2.0) + 7.0, 1.0);
-            float flow2 = smoothstep(0.50, 0.02, wor2.x);
-            // 合成: flow∈[0,1], 高频闪烁
-            float flow = flow1 * 0.6 + flow2 * 0.4;
+            float glow2 = pow(smoothstep(0.50, 0.0, wor2.x), 1.5);
+            // 合成眩光强度
+            float glowFlow = glow1 * 0.6 + glow2 * 0.4;
 
-            // === 细胞光影: 高对比度乘法调制 ===
-            // cellLight范围0.55~1.35: 暗处较暗(55%), 亮处明显增亮(135%)
-            float cellLight = 0.55 + flow * 0.80;
-            // 时间脉冲: sin(uTime*3.0)叠加全局明暗呼吸 (明显可见)
-            cellLight *= (0.90 + 0.10 * sin(uTime * 3.0));
+            // === 翅面基础亮度高(1.0), 眩光叠加增亮(最高+0.6) ===
+            // 大部分翅面保持userCol亮度, 只有眩光斑点处明显增亮
+            float cellLight = 1.0 + glowFlow * 0.60;
+            // 全局呼吸脉冲
+            cellLight *= (0.95 + 0.05 * sin(uTime * 3.0));
             col = userCol * cellLight;
 
             // 翅根暗化 (立体感)
