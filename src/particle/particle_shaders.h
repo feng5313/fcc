@@ -1395,7 +1395,7 @@ void main(){
                     dust.velLife = vec4(dvel, dLife);
                     dust.rotation = vec4(0.0, 0.0, dLife, 0.0);
                     dust.angVel = vec4(0.0, seed + ds * 100.0, 0.0, 0.0);
-                    dust.typeColor = vec4(4.0, -1.0, dHue + 0.9, 0.9);
+                    dust.typeColor = vec4(4.0, 42.0, dHue + 0.9, 0.9); // type=4 Spark, texIdx=42(spark纹理), hue编码
                     dust.extra = vec4(0.9, 0.0, 0.0, 0.0);
                     particles[dustSlot] = dust;
                 }
@@ -5836,8 +5836,8 @@ void main(){
 
             float flow = clamp(flow1 * 0.6 + flow2 * 0.4, 0.0, 1.0);
             flow *= (0.6 + wn1.g * 0.8);
-            // 时间调制: 呼吸式明暗变化 (不改变空间图案, 只改变强度)
-            float cycMod = 0.70 + cyc1 * 0.20 + cyc2 * 0.15;
+            // 时间调制: 大幅度呼吸式明暗变化 (细胞噪声驱动的光影变幻)
+            float cycMod = 0.40 + cyc1 * 0.50 + cyc2 * 0.30;
             flow *= cycMod;
 
             // === 色相流动: 用户色相 + worley B通道驱动偏移 ===
@@ -5862,7 +5862,7 @@ void main(){
 
             // === HDR发光 (在ue5ShadeMesh之前, 作为基础亮度) ===
             float glowStr = max(vGlow, 0.0);
-            col += flowCol * pow(flow, 2.5) * 0.50 * glowStr;
+            col += flowCol * pow(flow, 1.8) * 0.80 * glowStr;
 
             // === 光晕在ue5ShadeMesh之后统一处理 (见下方 specialGlowHalo) ===
         }
@@ -5954,19 +5954,22 @@ void main(){
             // 光晕色: 用户自定义颜色 (跟随昆虫颜色)
             vec3 haloC = (length(vColor.rgb) > 0.01) ? normalize(vColor.rgb + 0.001) : normalize(col + 0.001);
             // 整体强光晕 — 确保可见
-            col += haloC * (0.30 + gs * 0.30);
+            col += haloC * (0.50 + gs * 0.40);
             // 翅尖+外缘光晕溢出 — 大范围
-            float eGlow = smoothstep(0.20, 1.0, wingU) * smoothstep(0.15, 1.0, spanAll);
-            col += haloC * eGlow * (0.60 + gs * 0.80);
+            float eGlow = smoothstep(0.10, 1.0, wingU) * smoothstep(0.05, 1.0, spanAll);
+            col += haloC * eGlow * (0.90 + gs * 1.00);
             // 外缘描边强光晕
-            float rHalo = smoothstep(0.60, 1.0, spanAll) * smoothstep(0.10, 1.0, wingU);
-            col += haloC * rHalo * (0.70 + gs * 0.80);
+            float rHalo = smoothstep(0.50, 1.0, spanAll) * smoothstep(0.05, 1.0, wingU);
+            col += haloC * rHalo * (1.00 + gs * 1.00);
             // 翅尖脉冲闪烁
-            float tip = smoothstep(0.5, 1.0, wingU) * (0.5 + 0.5 * sin(uTime * 3.0 + vSeed * 0.5));
-            col += haloC * tip * (0.40 + gs * 0.50);
+            float tip = smoothstep(0.4, 1.0, wingU) * (0.5 + 0.5 * sin(uTime * 3.0 + vSeed * 0.5));
+            col += haloC * tip * (0.60 + gs * 0.60);
             // 时间呼吸: 整体亮度随时间脉动
-            float pulse = 0.15 * sin(uTime * 2.0 + vSeed * 0.3);
+            float pulse = 0.25 * sin(uTime * 2.0 + vSeed * 0.3);
             col += haloC * max(pulse, 0.0);
+            // worley流光斑点: 让光晕有细胞纹理的明暗变化 (非均匀发光)
+            float cycGlow = worleyCycleSample(vec2(wingU * 4.0 + uTime * 0.3, vUV.y * 4.0), uTime, 5.0, 1.2);
+            col += haloC * pow(cycGlow, 2.0) * (0.50 + gs * 0.50);
         }
         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
         col = clamp(col, 0.0, 1.5);

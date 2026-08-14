@@ -2071,7 +2071,9 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 
     // ===== Pass 2: Billboard (Snow/Spark/Firefly/Lightning/Fire/Firework) =====
     const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 13);
-    const bool needBillboard = (drawTypeMask_ & bbMask) != 0;
+    // 昆虫(type=16)的星尘粒子是type=4 Spark，由compute shader动态生成
+    // 当有昆虫emitter时，即使没有独立的Spark emitter，也需要渲染Pass 2的Spark粒子
+    const bool needBillboard = (drawTypeMask_ & bbMask) != 0 || (drawTypeMask_ & (1u << 16)) != 0;
     if (needBillboard && gpu_->renderProgram) {
         glUseProgram(gpu_->renderProgram);
         loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
