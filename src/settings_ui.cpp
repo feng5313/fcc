@@ -108,6 +108,12 @@ bool isKeybindSettingsOpen() {
 static json configToJson() {
   // Sync runtime volume into config before serializing
   g_config.mediaVolume = g_viewer.videoVolume;
+
+  // 持久化fcc.json时，物理参数必须使用全局默认值(s_physicsDefaults)，
+  // 而非g_config的当前值(可能被per-image物理参数通过applyToConfig污染)。
+  // 否则切换图片后触发settingsSave()会把per-image的值写为全局默认。
+  const PhysicsParams &gp = getGlobalPhysicsDefaults();
+
   json j;
   // Display
   j["display"]["preload_count"] = g_config.preloadCount;
@@ -158,24 +164,25 @@ static json configToJson() {
   j["interaction"]["key_repeat_rate"] = g_config.keyRepeatRate;
   j["interaction"]["small_image_skip_ratio"] = g_config.smallImageSkipRatio;
   // Physics - softbody
+  // 注意: PhysicsParams管理的字段使用gp(全局默认值), 非PhysicsParams字段使用g_config
   j["softbody"]["enabled"] = g_config.sbEnabled;
   j["softbody"]["gravity"] = g_config.sbGravity;
   j["softbody"]["physics_fps"] = g_config.physicsFps;
-  j["softbody"]["scale"] = g_config.sbScale;
-  j["softbody"]["mass"] = g_config.sbMass;
+  j["softbody"]["scale"] = gp.sbScale;
+  j["softbody"]["mass"] = gp.sbMass;
   j["softbody"]["min_mass"] = g_config.sbMinMass;
   j["softbody"]["mesh_divisions"] = g_config.sbMeshDivisions;
-  j["softbody"]["iterations"] = g_config.sbIterations;
-  j["softbody"]["damping"] = g_config.sbDamping;
-  j["softbody"]["stiffness"] = g_config.sbStiffness;
-  j["softbody"]["spring_k"] = g_config.sbSpringK;
-  j["softbody"]["dome_height"] = g_config.sbDomeHeight;
-  j["softbody"]["collision_iterations"] = g_config.sbCollisionIterations;
-  j["softbody"]["initial_impulse"] = g_config.sbInitialImpulse;
-  j["softbody"]["poke_strength"] = g_config.sbPokeStrength;
-  j["softbody"]["drag_influence"] = g_config.sbDragInfluence;
-  j["softbody"]["nesting_mass_mult"] = g_config.sbNestingMassMult;
-  j["softbody"]["max_stretch"] = g_config.sbMaxStretch;
+  j["softbody"]["iterations"] = gp.sbIterations;
+  j["softbody"]["damping"] = gp.sbDamping;
+  j["softbody"]["stiffness"] = gp.sbStiffness;
+  j["softbody"]["spring_k"] = gp.sbSpringK;
+  j["softbody"]["dome_height"] = gp.sbDomeHeight;
+  j["softbody"]["collision_iterations"] = gp.sbCollisionIterations;
+  j["softbody"]["initial_impulse"] = gp.sbInitialImpulse;
+  j["softbody"]["poke_strength"] = gp.sbPokeStrength;
+  j["softbody"]["drag_influence"] = gp.sbDragInfluence;
+  j["softbody"]["nesting_mass_mult"] = gp.sbNestingMassMult;
+  j["softbody"]["max_stretch"] = gp.sbMaxStretch;
   j["softbody"]["rmb_impulse"] = g_config.sbRmbImpulse;
   j["softbody"]["rmb_impulse_radius"] = g_config.sbRmbImpulseRadius;
   j["softbody"]["rmb_drag_break"] = g_config.sbRmbDragBreak;
@@ -184,42 +191,42 @@ static json configToJson() {
   j["softbody"]["rmb_hold_duration"] = g_config.rmbHoldDuration;
   // Physics - cloth
   j["cloth"]["enabled"] = g_config.clothEnabled;
-  j["cloth"]["mesh_divisions"] = g_config.sbClothMeshDivisions;
-  j["cloth"]["mass"] = g_config.sbClothMass;
-  j["cloth"]["damping"] = g_config.sbClothDamping;
-  j["cloth"]["stiffness"] = g_config.sbClothStiffness;
-  j["cloth"]["spring_k"] = g_config.sbClothSpringK;
-  j["cloth"]["drag_influence"] = g_config.sbClothDragInfluence;
-  j["cloth"]["initial_impulse"] = g_config.sbClothInitialImpulse;
-  j["cloth"]["max_stretch"] = g_config.sbClothMaxStretch;
+  j["cloth"]["mesh_divisions"] = gp.sbClothMeshDivisions;
+  j["cloth"]["mass"] = gp.sbClothMass;
+  j["cloth"]["damping"] = gp.sbClothDamping;
+  j["cloth"]["stiffness"] = gp.sbClothStiffness;
+  j["cloth"]["spring_k"] = gp.sbClothSpringK;
+  j["cloth"]["drag_influence"] = gp.sbClothDragInfluence;
+  j["cloth"]["initial_impulse"] = gp.sbClothInitialImpulse;
+  j["cloth"]["max_stretch"] = gp.sbClothMaxStretch;
   j["cloth"]["rmb_drag_break"] = g_config.sbClothRmbDragBreak;
   j["cloth"]["rmb_drag_radius"] = g_config.sbClothRmbDragRadius;
   j["cloth"]["rmb_drag_strength"] = g_config.sbClothRmbDragStrength;
   j["cloth"]["rmb_impulse"] = g_config.sbClothRmbImpulse;
   j["cloth"]["rmb_impulse_radius"] = g_config.sbClothRmbImpulseRadius;
-  // Wind
+  // Wind (PhysicsParams管理的字段用gp, 开关用g_config)
   j["wind"]["enabled"] = g_config.windEnabled;
-  j["wind"]["interval_min"] = g_config.windIntervalMin;
-  j["wind"]["interval_max"] = g_config.windIntervalMax;
-  j["wind"]["force_min"] = g_config.windForceMin;
-  j["wind"]["force_max"] = g_config.windForceMax;
-  j["wind"]["duration"] = g_config.windDuration;
-  j["wind"]["direction"] = g_config.windDirection;
-  j["wind"]["wavelength"] = g_config.windWavelength;
-  j["wind"]["frequency"] = g_config.windFrequency;
-  // AirWave
+  j["wind"]["interval_min"] = gp.windIntervalMin;
+  j["wind"]["interval_max"] = gp.windIntervalMax;
+  j["wind"]["force_min"] = gp.windForceMin;
+  j["wind"]["force_max"] = gp.windForceMax;
+  j["wind"]["duration"] = gp.windDuration;
+  j["wind"]["direction"] = gp.windDirection;
+  j["wind"]["wavelength"] = gp.windWavelength;
+  j["wind"]["frequency"] = gp.windFrequency;
+  // AirWave (PhysicsParams管理的字段用gp, 开关/基础参数用g_config)
   j["airwave"]["version"] = 3;  // v3: 删除climax_mult, 新增base_force
   j["airwave"]["enabled"] = g_config.airwaveEnabled;
   j["airwave"]["base_force"] = g_config.airwaveBaseForce;
-  j["airwave"]["volume"] = g_config.airwaveVolume;
-  j["airwave"]["duration"] = g_config.airwaveDuration;
-  j["airwave"]["wavelength"] = g_config.airwaveWavelength;
-  j["airwave"]["frequency"] = g_config.airwaveFrequency;
-  j["airwave"]["beat_mult"] = g_config.airwaveBeatMult;
-  j["airwave"]["bass_mult"] = g_config.airwaveBassMult;
-  j["airwave"]["idle_mult"] = g_config.airwaveIdleMult;
-  j["airwave"]["direction"] = g_config.airwaveDirection;
-  j["airwave"]["aero_direction"] = g_config.airwaveAeroDirection;
+  j["airwave"]["volume"] = gp.airwaveVolume;
+  j["airwave"]["duration"] = gp.airwaveDuration;
+  j["airwave"]["wavelength"] = gp.airwaveWavelength;
+  j["airwave"]["frequency"] = gp.airwaveFrequency;
+  j["airwave"]["beat_mult"] = gp.airwaveBeatMult;
+  j["airwave"]["bass_mult"] = gp.airwaveBassMult;
+  j["airwave"]["idle_mult"] = gp.airwaveIdleMult;
+  j["airwave"]["direction"] = gp.airwaveDirection;
+  j["airwave"]["aero_direction"] = gp.airwaveAeroDirection;
   j["airwave"]["cloth_boost"] = g_config.airwaveClothBoost;
   // 粒子系统风力叠加系数
   j["particle"]["breeze_scale"] = g_config.particleBreezeScale;
@@ -696,6 +703,9 @@ void applyFpsMode(int mode) {
 void settingsSave() {
   if (s_jsonPath.empty())
     return;
+  // 持久化前先更新全局物理默认值快照(仅当前图片无专有参数时)，
+  // 确保configToJson()中使用gp读取的物理值是最新的全局默认值
+  updateGlobalPhysicsDefaults();
   FileWriteGuard writeGuard;
   try {
     // Sync particle custom presets to g_config before serializing
@@ -864,6 +874,8 @@ void settingsFlushPending() {
   if (s_jsonPath.empty())
     return;
   // 退出专用快写：不碰粒子 UI、不 pretty-print（dump(2) 大文件很慢）
+  // 同样需要先更新全局物理默认值(确保configToJson读取正确)
+  updateGlobalPhysicsDefaults();
   FileWriteGuard writeGuard;
   try {
     json cfg = configToJson();
@@ -3622,9 +3634,8 @@ const FccPluginApi* fcc_plugin_get_api(void);
   // Auto-save: any slider/checkbox change writes to fcc.json immediately
   if (s_configDirty) {
     s_configDirty = false;
+    // settingsSave()内部会先调用updateGlobalPhysicsDefaults()确保物理默认值最新
     settingsSave();
-    // 全局参数变化时更新物理参数默认值快照 (仅当前图片无专有参数时)
-    updateGlobalPhysicsDefaults();
   }
 }
 
