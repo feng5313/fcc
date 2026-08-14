@@ -5888,23 +5888,15 @@ void main(){
             }
             float span = abs(vUV.y - 0.5) * 2.0;
 
-            // === 细胞噪声眩光流动: worley2D GPU程序化 ===
-            // 亮翅面 + 眩光斑点流动 (不是黑斑!)
+            // === 细胞噪声光影变幻: worley2D GPU程序化 (纯乘法, 禁止加法) ===
             vec2 wingPos = vec2(wingU, vUV.y) * 5.0;
-            // Layer1: UV快速平移驱动眩光流动
             vec2 wor1 = worley2D(wingPos + vec2(uTime * 2.0, uTime * 1.2), 1.0);
-            // F1小(靠近特征点)=眩光中心, 用pow提亮
-            float glow1 = pow(smoothstep(0.50, 0.0, wor1.x), 1.5);
-            // Layer2: 不同密度+方向, 叠加层次感
             vec2 wor2 = worley2D(wingPos * 1.6 + vec2(-uTime * 1.5, uTime * 2.0) + 7.0, 1.0);
-            float glow2 = pow(smoothstep(0.50, 0.0, wor2.x), 1.5);
-            // 合成眩光强度
-            float glowFlow = glow1 * 0.6 + glow2 * 0.4;
-
-            // === 翅面基础亮度高(1.0), 眩光叠加增亮(最高+0.6) ===
-            // 大部分翅面保持userCol亮度, 只有眩光斑点处明显增亮
-            float cellLight = 1.0 + glowFlow * 0.60;
-            // 全局呼吸脉冲
+            // F1→亮度: F1小(近特征点)=亮, F1大(远离)=暗
+            // 范围0.70~1.15: 纯乘法明暗调制
+            float worFlow = smoothstep(0.50, 0.0, wor1.x) * 0.6 + smoothstep(0.50, 0.0, wor2.x) * 0.4;
+            float cellLight = 0.70 + worFlow * 0.45;  // 0.70~1.15
+            // 时间呼吸脉冲 (纯乘法)
             cellLight *= (0.95 + 0.05 * sin(uTime * 3.0));
             col = userCol * cellLight;
 
@@ -5999,7 +5991,7 @@ void main(){
         // 自定义颜色模式: 翅膀用与身体一致的ue5ShadeMesh参数, 避免亮度过低
         // 炫彩蝶/小精灵(isv>=8)例外: 已各自设置了正确的材质参数
         if(vAtlasColor == 0 && isv < 8){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
-        // 炫彩蝶/小精灵(isv>=8)是发光体: 跳过PBR压暗, 只做加法增亮
+        // 炫彩蝶/小精灵(isv>=8)是发光体: 纯乘法增亮, 不压暗worley
         if(isv >= 8){
             vec3 N = normalize(vNormalVS);
             vec3 L = fsLightDir();
@@ -6008,10 +6000,10 @@ void main(){
             float signedNdotV = dot(N, vec3(0.0, 0.0, 1.0));
             float fresnelRim = pow(1.0 - abs(signedNdotV), 2.0);
             float NdotH = max(dot(N, H), 0.0);
-            // 纯加法增亮: 绝不乘法压暗worley眩光
-            col += col * fresnelRim * 0.30;
-            col += col * pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.40;
-            col += col * fresnelRim * fresnelRim * 0.15;
+            // 纯乘法: 保证>=1.0, 绝不压暗
+            col *= (1.0 + fresnelRim * 0.25);
+            col *= (1.0 + pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.30);
+            col *= (1.0 + fresnelRim * fresnelRim * 0.12);
         } else {
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
         }
