@@ -5888,22 +5888,23 @@ void main(){
             }
             float span = abs(vUV.y - 0.5) * 2.0;
 
-            // === 细胞噪声光影变幻: worley2D GPU程序化 (正确2D空间+时间动画) ===
-            // v6: 修复worleyCycleSample只用x轴导致条纹的问题
-            // 使用GPU worley2D + 正确的值域映射 + UV时间偏移驱动动画
-            vec2 wingPos = vec2(wingU, vUV.y) * 3.0;
-            // 时间动画: UV整体平移→细胞流动 (速度0.15=缓慢流动)
-            vec2 wor1 = worley2D(wingPos + vec2(uTime * 0.15, uTime * 0.10), 1.0);
-            vec2 wor2 = worley2D(wingPos * 1.8 + vec2(uTime * 0.22, -uTime * 0.08) + 5.0, 1.0);
-            // F1距离映射: wor1.x∈[0,~0.7], 映射到[0,1]亮度
-            // smoothstep(maxDist, 0, F1): F1=0(特征点上)=1(最亮), F1=maxDist=0(最暗)
-            float flow1 = smoothstep(0.65, 0.0, wor1.x);
-            float flow2 = smoothstep(0.65, 0.0, wor2.x);
+            // === 细胞噪声光影变幻: worley2D GPU程序化 ===
+            // 高对比度+强动画: 细胞之间有明显的明暗交替, UV快速流动
+            vec2 wingPos = vec2(wingU, vUV.y) * 5.0;
+            // Layer1: UV快速平移 (速度2.0=每秒滑过2个细胞, 明显流动)
+            vec2 wor1 = worley2D(wingPos + vec2(uTime * 2.0, uTime * 1.2), 1.0);
+            float flow1 = smoothstep(0.50, 0.02, wor1.x);
+            // Layer2: 反向流动, 不同密度
+            vec2 wor2 = worley2D(wingPos * 1.6 + vec2(-uTime * 1.5, uTime * 2.0) + 7.0, 1.0);
+            float flow2 = smoothstep(0.50, 0.02, wor2.x);
+            // 合成: flow∈[0,1], 高频闪烁
             float flow = flow1 * 0.6 + flow2 * 0.4;
 
-            // === 细胞光影: 乘法明暗调制 — 色相/饱和度完全不变, 只调明暗 ===
-            // flow∈[0,1]: 0=暗, 1=亮. cellLight范围0.50~1.30保证最暗处也可见
-            float cellLight = 0.50 + flow * 0.80;  // 0.50~1.30 光影明暗
+            // === 细胞光影: 高对比度乘法调制 ===
+            // cellLight范围0.55~1.35: 暗处较暗(55%), 亮处明显增亮(135%)
+            float cellLight = 0.55 + flow * 0.80;
+            // 时间脉冲: sin(uTime*3.0)叠加全局明暗呼吸 (明显可见)
+            cellLight *= (0.90 + 0.10 * sin(uTime * 3.0));
             col = userCol * cellLight;
 
             // 翅根暗化 (立体感)
@@ -6059,10 +6060,10 @@ void main(){
             float pulse = 1.0 + 0.15 * sin(uTime * 2.0 + vSeed * 0.3);
             col *= pulse;
 
-            // worley流光斑点: 非均匀发光 (乘法调制) — GPU worley2D避免纹理条纹
-            vec2 cycW = worley2D(vec2(wingU, vUV.y) * 4.0 + vec2(uTime * 0.25, -uTime * 0.15), 1.0);
-            float cycGlow = smoothstep(0.6, 0.0, cycW.x);
-            col *= (0.80 + pow(cycGlow, 1.5) * gs * 0.60);
+            // worley流光斑点: 非均匀发光 (乘法调制) — GPU worley2D, 与主着色一致的动画速度
+            vec2 cycW = worley2D(vec2(wingU, vUV.y) * 4.0 + vec2(uTime * 0.50, -uTime * 0.30), 1.0);
+            float cycGlow = smoothstep(0.55, 0.05, cycW.x);
+            col *= (0.85 + pow(cycGlow, 1.5) * gs * 0.50);
         }
         if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
         // v4: 色相保持的HDR压缩 — B通道饱和会导致比例失衡偏青!

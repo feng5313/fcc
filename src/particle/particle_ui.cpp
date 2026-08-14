@@ -18,6 +18,10 @@
 #include "texture_cache.h"       // g_pixelCache
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
 #include <algorithm>
+
+// stbi_write_png for billboard test
+#define STB_IMAGE_WRITE_IMPLEMENTATION_ALREADY
+extern "C" int stbi_write_png(char const *filename, int w, int h, int comp, const void *data, int stride_in_bytes);
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <unordered_map>
@@ -4324,6 +4328,243 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
   myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
   return true;
 #endif
+}
+
+// ============================================================================
+// renderWorleyBillboardTest — 静止2D quad直接跑worley2D着色
+// 创建独立的GLSL程序, 渲染全屏quad, 用6个不同uTime值各保存一帧PNG
+// 完全排除粒子物理/3D变换, 纯验证worley2D的uTime动画
+// ============================================================================
+void ParticleUI::renderWorleyBillboardTest() {
+  if (!g_particleSystem) return;
+
+  // 获取GL函数指针
+  typedef unsigned int GLuint; typedef int GLint; typedef char GLchar;
+  typedef GLuint (*PFN_glCreateShader)(unsigned int);
+  typedef GLuint (*PFN_glCreateProgram)(void);
+  typedef void (*PFN_glShaderSource)(GLuint, int, const GLchar**, const int*);
+  typedef void (*PFN_glCompileShader)(GLuint);
+  typedef void (*PFN_glAttachShader)(GLuint, GLuint);
+  typedef void (*PFN_glLinkProgram)(GLuint);
+  typedef void (*PFN_glGetProgramiv)(GLuint, unsigned int, GLint*);
+  typedef void (*PFN_glGetShaderInfoLog)(GLuint, int, int*, char*);
+  typedef void (*PFN_glUseProgram)(GLuint);
+  typedef GLint (*PFN_glGetUniformLocation)(GLuint, const char*);
+  typedef void (*PFN_glUniform1f)(GLint, float);
+  typedef void (*PFN_glUniform3fv)(GLint, int, const float*);
+  typedef void (*PFN_glUniform2f)(GLint, float, float);
+  typedef void (*PFN_glClearColor)(float, float, float, float);
+  typedef void (*PFN_glClear)(unsigned int);
+  typedef void (*PFN_glDrawArrays)(unsigned int, int, int);
+  typedef void (*PFN_glViewport)(int, int, int, int);
+  typedef void (*PFN_glReadPixels)(int, int, int, int, unsigned int, unsigned int, void*);
+  typedef void (*PFN_glDeleteProgram)(GLuint);
+  typedef void (*PFN_glDeleteShader)(GLuint);
+
+  static PFN_glCreateShader pCreateShader = (PFN_glCreateShader)glfwGetProcAddress("glCreateShader");
+  static PFN_glCreateProgram pCreateProgram = (PFN_glCreateProgram)glfwGetProcAddress("glCreateProgram");
+  static PFN_glShaderSource pShaderSource = (PFN_glShaderSource)glfwGetProcAddress("glShaderSource");
+  static PFN_glCompileShader pCompileShader = (PFN_glCompileShader)glfwGetProcAddress("glCompileShader");
+  static PFN_glAttachShader pAttachShader = (PFN_glAttachShader)glfwGetProcAddress("glAttachShader");
+  static PFN_glLinkProgram pLinkProgram = (PFN_glLinkProgram)glfwGetProcAddress("glLinkProgram");
+  static PFN_glGetProgramiv pGetProgramiv = (PFN_glGetProgramiv)glfwGetProcAddress("glGetProgramiv");
+  static PFN_glGetShaderInfoLog pInfoLog = (PFN_glGetShaderInfoLog)glfwGetProcAddress("glGetShaderInfoLog");
+  static PFN_glUseProgram pUseProgram = (PFN_glUseProgram)glfwGetProcAddress("glUseProgram");
+  static PFN_glGetUniformLocation pGetULoc = (PFN_glGetUniformLocation)glfwGetProcAddress("glGetUniformLocation");
+  static PFN_glUniform1f pUniform1f = (PFN_glUniform1f)glfwGetProcAddress("glUniform1f");
+  static PFN_glUniform3fv pUniform3fv = (PFN_glUniform3fv)glfwGetProcAddress("glUniform3fv");
+  static PFN_glUniform2f pUniform2f = (PFN_glUniform2f)glfwGetProcAddress("glUniform2f");
+  static PFN_glClearColor pClearColor = (PFN_glClearColor)glfwGetProcAddress("glClearColor");
+  static PFN_glClear pClear = (PFN_glClear)glfwGetProcAddress("glClear");
+  static PFN_glDrawArrays pDrawArrays = (PFN_glDrawArrays)glfwGetProcAddress("glDrawArrays");
+  static PFN_glViewport pViewport = (PFN_glViewport)glfwGetProcAddress("glViewport");
+  static PFN_glReadPixels pReadPixels = (PFN_glReadPixels)glfwGetProcAddress("glReadPixels");
+  static PFN_glDeleteProgram pDelProg = (PFN_glDeleteProgram)glfwGetProcAddress("glDeleteProgram");
+  static PFN_glDeleteShader pDelShader = (PFN_glDeleteShader)glfwGetProcAddress("glDeleteShader");
+
+  if (!pCreateShader || !pCreateProgram || !pDrawArrays || !pReadPixels) {
+    fprintf(stderr, "[bb-test] GL functions not available\n");
+    return;
+  }
+
+  const char* vsSrc =
+    "#version 430\n"
+    "out vec2 vUV;\n"
+    "void main(){\n"
+    "  vec2 p[4]=vec2[4](vec2(-1,-1),vec2(1,-1),vec2(-1,1),vec2(1,1));\n"
+    "  vec2 u[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(0,1),vec2(1,1));\n"
+    "  vUV=u[gl_VertexID];\n"
+    "  gl_Position=vec4(p[gl_VertexID],0,1);\n"
+    "}\n";
+
+  const char* fsSrc =
+    "#version 430\n"
+    "in vec2 vUV;\n"
+    "out vec4 fragColor;\n"
+    "uniform float uTime;\n"
+    "uniform vec3 uColor;\n"
+    "uniform vec2 uScreen;\n"
+    // worley2D — 与particle_shaders.h完全一致的实现
+    "vec3 worleyPermute(vec3 x){ return mod((34.0*x+1.0)*x, 289.0); }\n"
+    "vec2 worley2D(vec2 P, float jitter){\n"
+    "  float K=0.142857142857, Ko=0.428571428571;\n"
+    "  vec2 Pi=mod(floor(P),289.0); vec2 Pf=fract(P);\n"
+    "  vec3 oi=vec3(-1.0,0.0,1.0); vec3 of=vec3(-0.5,0.5,1.5);\n"
+    "  vec3 px=worleyPermute(Pi.x+oi);\n"
+    "  vec3 p=worleyPermute(px.x+Pi.y+oi);\n"
+    "  vec3 ox=fract(p*K)-Ko; vec3 oy=mod(floor(p*K),7.0)*K-Ko;\n"
+    "  vec3 dx=Pf.x+0.5+jitter*ox; vec3 dy=Pf.y-of+jitter*oy;\n"
+    "  vec3 d1=dx*dx+dy*dy;\n"
+    "  p=worleyPermute(px.y+Pi.y+oi);\n"
+    "  ox=fract(p*K)-Ko; oy=mod(floor(p*K),7.0)*K-Ko;\n"
+    "  dx=Pf.x-0.5+jitter*ox; dy=Pf.y-of+jitter*oy;\n"
+    "  vec3 d2=dx*dx+dy*dy;\n"
+    "  p=worleyPermute(px.z+Pi.y+oi);\n"
+    "  ox=fract(p*K)-Ko; oy=mod(floor(p*K),7.0)*K-Ko;\n"
+    "  dx=Pf.x-1.5+jitter*ox; dy=Pf.y-of+jitter*oy;\n"
+    "  vec3 d3=dx*dx+dy*dy;\n"
+    "  vec3 d1a=min(d1,d2); d2=max(d1,d2);\n"
+    "  d2=min(d2,d3); d1=min(d1a,d2); d2=max(d1a,d2);\n"
+    "  d1.xy=(d1.x<d1.y)?d1.xy:d1.yx;\n"
+    "  d1.xz=(d1.x<d1.z)?d1.xz:d1.zx;\n"
+    "  d1.yz=min(d1.yz,d2.yz); d1.y=min(d1.y,d1.z); d1.y=min(d1.y,d2.x);\n"
+    "  return sqrt(d1.xy);\n"
+    "}\n"
+    "void main(){\n"
+    // 与isv==8翅膀着色完全一致的worley逻辑
+    "  vec2 wingPos=vUV*5.0;\n"
+    "  vec2 wor1=worley2D(wingPos+vec2(uTime*2.0,uTime*1.2),1.0);\n"
+    "  float flow1=smoothstep(0.50,0.02,wor1.x);\n"
+    "  vec2 wor2=worley2D(wingPos*1.6+vec2(-uTime*1.5,uTime*2.0)+7.0,1.0);\n"
+    "  float flow2=smoothstep(0.50,0.02,wor2.x);\n"
+    "  float flow=flow1*0.6+flow2*0.4;\n"
+    "  float cellLight=0.55+flow*0.80;\n"
+    "  cellLight*=0.90+0.10*sin(uTime*3.0);\n"
+    "  vec3 col=uColor*cellLight;\n"
+    // 右半边: 输出worley原始F1值(灰度)便于分析
+    "  if(vUV.x>0.5){\n"
+    "    float f1=wor1.x;\n"
+    "    col=vec3(f1, f1, f1);\n"
+    "  }\n"
+    "  fragColor=vec4(col,1.0);\n"
+    "}\n";
+
+  GLuint vs = pCreateShader(0x8B31); // GL_VERTEX_SHADER
+  GLuint fs = pCreateShader(0x8B30); // GL_FRAGMENT_SHADER
+  GLuint prog = pCreateProgram();
+
+  const char* src = vsSrc;
+  pShaderSource(vs, 1, &src, 0);
+  pCompileShader(vs);
+  src = (char*)fsSrc;
+  pShaderSource(fs, 1, &src, 0);
+  pCompileShader(fs);
+  pAttachShader(prog, vs);
+  pAttachShader(prog, fs);
+  pLinkProgram(prog);
+
+  GLint linkOk = 0;
+  pGetProgramiv(prog, 0x8B82 /*GL_LINK_STATUS*/, &linkOk);
+  if (!linkOk) {
+    char log[512] = {0};
+    pInfoLog(prog, 511, 0, log);
+    fprintf(stderr, "[bb-test] shader link FAILED: %s\n", log);
+    pDelShader(vs); pDelShader(fs);
+    return;
+  }
+
+  // 复用已有的FBO (auto-test中的s_fbo)
+  // 这里创建自己的FBO
+  #ifndef GL_FRAMEBUFFER
+  #define GL_FRAMEBUFFER 0x8D40
+  #endif
+  #ifndef GL_COLOR_ATTACHMENT0
+  #define GL_COLOR_ATTACHMENT0 0x8CE0
+  #endif
+  #ifndef GL_TEXTURE_2D
+  #define GL_TEXTURE_2D 0x0DE1
+  #endif
+  typedef void (*GLGenFramebuffersProc)(int, unsigned int*);
+  typedef void (*GLBindFramebufferProc)(unsigned int, unsigned int);
+  typedef void (*GLFramebufferTexture2DProc)(unsigned int, unsigned int, unsigned int, unsigned int, int);
+  typedef void (*GLGenTexturesProc)(int, unsigned int*);
+  typedef void (*GLBindTextureProc)(unsigned int, unsigned int);
+  typedef void (*GLTexImage2DProc)(unsigned int, int, int, int, int, int, unsigned int, unsigned int, const void*);
+  typedef void (*GLDeleteFramebuffersProc)(int, const unsigned int*);
+  typedef void (*GLDeleteTexturesProc)(int, const unsigned int*);
+  static GLGenFramebuffersProc pGenFBO = (GLGenFramebuffersProc)glfwGetProcAddress("glGenFramebuffers");
+  static GLBindFramebufferProc pBindFBO = (GLBindFramebufferProc)glfwGetProcAddress("glBindFramebuffer");
+  static GLFramebufferTexture2DProc pFBOTexture = (GLFramebufferTexture2DProc)glfwGetProcAddress("glFramebufferTexture2D");
+  static GLGenTexturesProc pGenTex = (GLGenTexturesProc)glfwGetProcAddress("glGenTextures");
+  static GLBindTextureProc pBindTex = (GLBindTextureProc)glfwGetProcAddress("glBindTexture");
+  static GLTexImage2DProc pTexImg2D = (GLTexImage2DProc)glfwGetProcAddress("glTexImage2D");
+  static GLDeleteFramebuffersProc pDelFBO = (GLDeleteFramebuffersProc)glfwGetProcAddress("glDeleteFramebuffers");
+  static GLDeleteTexturesProc pDelTex = (GLDeleteTexturesProc)glfwGetProcAddress("glDeleteTextures");
+
+  if (!pGenFBO || !pBindFBO || !pFBOTexture || !pGenTex || !pBindTex || !pTexImg2D) {
+    fprintf(stderr, "[bb-test] FBO functions not available\n");
+    pDelProg(prog); pDelShader(vs); pDelShader(fs);
+    return;
+  }
+
+  const int bbW = 256, bbH = 256;
+  unsigned int fbo = 0, tex = 0;
+  pGenFBO(1, &fbo);
+  pGenTex(1, &tex);
+  pBindTex(GL_TEXTURE_2D, tex);
+  pTexImg2D(GL_TEXTURE_2D, 0, 0x8058 /*GL_RGBA32F*/, bbW, bbH, 0, 0x1908 /*GL_RGBA*/, 0x1401 /*GL_UNSIGNED_BYTE*/, nullptr);
+  pBindFBO(GL_FRAMEBUFFER, fbo);
+  pFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+
+  // 需要绑定VAO才能drawArrays (和renderSingleParticleToPixels一样用dummyVAO)
+  typedef void (*PFN_glBindVertexArray)(unsigned int);
+  typedef void (*PFN_glGenVertexArrays)(int, unsigned int*);
+  static PFN_glBindVertexArray pBindVAO = (PFN_glBindVertexArray)glfwGetProcAddress("glBindVertexArray");
+  static PFN_glGenVertexArrays pGenVAO = (PFN_glGenVertexArrays)glfwGetProcAddress("glGenVertexArrays");
+  unsigned int bbVAO = 0;
+  if (pGenVAO) { pGenVAO(1, &bbVAO); }
+  if (pBindVAO && bbVAO) { pBindVAO(bbVAO); }
+
+  pViewport(0, 0, bbW, bbH);
+
+  GLint locTime = pGetULoc(prog, "uTime");
+  GLint locCol = pGetULoc(prog, "uColor");
+  GLint locScr = pGetULoc(prog, "uScreen");
+  float yellow[3] = {1.0f, 0.92f, 0.23f};
+
+  float testTimes[] = {0.0f, 0.5f, 1.0f, 2.0f, 5.0f, 10.0f};
+  int nTimes = 6;
+  std::vector<unsigned char> bbpx(bbW * bbH * 4, 0);
+
+  for (int ti = 0; ti < nTimes; ti++) {
+    pUseProgram(prog);
+    if (locTime >= 0) pUniform1f(locTime, testTimes[ti]);
+    if (locCol >= 0) pUniform3fv(locCol, 1, yellow);
+    if (locScr >= 0) pUniform2f(locScr, (float)bbW, (float)bbH);
+    pClearColor(0, 0, 0, 0);
+    pClear(0x4000 /*GL_COLOR_BUFFER_BIT*/);
+    pDrawArrays(0x0005 /*GL_TRIANGLE_STRIP*/, 0, 4);
+    pReadPixels(0, 0, bbW, bbH, 0x1908 /*GL_RGBA*/, 0x1401 /*GL_UNSIGNED_BYTE*/, bbpx.data());
+
+    // 输出5个采样点的像素值
+    int probes[5][2] = {{128,128}, {64,128}, {192,128}, {128,64}, {128,192}};
+    fprintf(stderr, "[bb-test] t=%.1f:", testTimes[ti]);
+    for (int pi = 0; pi < 5; pi++) {
+      int idx = (probes[pi][1] * bbW + probes[pi][0]) * 4;
+      fprintf(stderr, " p%d=(%d,%d,%d)", pi, bbpx[idx], bbpx[idx+1], bbpx[idx+2]);
+    }
+    fprintf(stderr, "\n");
+
+    char path[128];
+    snprintf(path, sizeof(path), "auto_test_bb_t%.1f.png", testTimes[ti]);
+    stbi_write_png(path, bbW, bbH, 4, bbpx.data(), bbW * 4);
+    fprintf(stderr, "[bb-test] saved %s\n", path);
+  }
+
+  pBindFBO(GL_FRAMEBUFFER, 0);
+  pDelTex(1, &tex);
+  pDelFBO(1, &fbo);
+  pDelProg(prog); pDelShader(vs); pDelShader(fs);
 }
 
 // 从水波slot读取参数, 不依赖当前编辑slot

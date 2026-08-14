@@ -250,6 +250,8 @@ public:
                                     int warmupFrames = 0);
   double lastSingleParticleGpuMs() const { return lastSingleParticleGpuMs_; }
 
+  // billboard worley 隔离测试: 静止2D quad直接跑worley2D着色
+  void renderWorleyBillboardTest();
   // === auto-test 参数override (在 renderSingleParticleToPixels 之前设置) ===
   // 设置后, inject 之后 renderOnly 之前会覆盖 typeVfx / lightDir / envTime
   void setTestVfx(float a, float b, float c) {

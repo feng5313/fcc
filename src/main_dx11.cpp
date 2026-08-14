@@ -2089,6 +2089,10 @@ int main(int argc, char **argv) {
             }
         }
 
+        // === Billboard worley 隔离测试: 静止quad直接跑worley2D ===
+        glfwMakeContextCurrent(glParticleCtx);
+        particles::g_particleUI->renderWorleyBillboardTest();
+
         if (logf) {
             fprintf(logf, "\n=== DONE ===\n");
             fclose(logf);
