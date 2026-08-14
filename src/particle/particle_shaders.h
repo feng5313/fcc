@@ -5969,22 +5969,29 @@ void main(){
         // 自定义颜色模式: 翅膀用与身体一致的ue5ShadeMesh参数, 避免亮度过低
         // 炫彩蝶/小精灵(isv>=8)例外: 已各自设置了正确的材质参数
         if(vAtlasColor == 0 && isv < 8){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
-        // isv>=8: ue5ShadeMesh (法线贴图+PBR), isv==8额外worley菲涅耳mask
-        col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
-
-        // worley作为菲涅耳mask: 在ue5ShadeMesh之后叠加菲涅耳色相偏移
-        // ue5ShadeMesh内部菲涅耳散射已通过uTypeFresnel[16].w=0关闭(避免内部mix产生黑斑)
-        // worley控制菲涅耳效果的区域分布和流动
+        // isv==8: 跳过ue5ShadeMesh(排查黑斑来源), 用简化着色
         if(isv == 8){
+            // 简化: 只保留菲涅耳+高光, 不做PBR diffuse(避免facingMul/kd压暗)
+            vec3 N = normalize(vNormalVS);
+            vec3 L = fsLightDir();
+            vec3 V = vec3(0.0, 0.0, 1.0);
+            vec3 H = normalize(L + V);
+            float NdotH = max(dot(N, H), 0.0);
+            float fresnelRim = pow(1.0 - abs(dot(N, V)), 2.0);
+            // 法线贴图高光 (用法线贴图扰动后的法线)
+            float specPow = pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.5;
+            // 不压暗diffuse: col保持基础色, 只做加法增亮
+            col *= (1.0 + fresnelRim * 0.20);  // 菲涅耳增亮
+            col += col * specPow;               // 高光增亮
+
+            // worley菲涅耳mask: HSV色相偏移, 保持明度不变
             vec2 wingPos = vec2(wingU, vUV.y) * 5.0;
             vec2 wor1 = worley2D(wingPos + vec2(uTime * 2.0, uTime * 1.2), 1.0);
             vec2 wor2 = worley2D(wingPos * 1.6 + vec2(-uTime * 1.5, uTime * 2.0) + 7.0, 1.0);
             float worMask = pow(smoothstep(0.50, 0.0, wor1.x), 2.0) * 0.6
                           + pow(smoothstep(0.50, 0.0, wor2.x), 2.0) * 0.4;
-            // worley mask处做菲涅耳色相偏移 (HSV空间, 保持明度不暗)
             vec3 fresnelColor = uTypeFresnel[min(vType, 16u)].xyz;
             if(length(fresnelColor) < 0.01) fresnelColor = vColor.rgb;
-            // 用HSV色相偏移: 从baseColor色相→fresnelColor色相, 保持S和V不变
             vec3 baseHSV = rgb2hsv(col);
             vec3 fresHSV = rgb2hsv(fresnelColor);
             float hueDiff = fresHSV.x - baseHSV.x;
@@ -5992,9 +5999,10 @@ void main(){
             if(hueDiff < -0.5) hueDiff += 1.0;
             float shiftedHue = fract(baseHSV.x + hueDiff * worMask * 0.6 + 1.0);
             vec3 shiftedColor = hsv2rgb(vec3(shiftedHue, baseHSV.y, baseHSV.z));
-            col = mix(col, shiftedColor, worMask * 0.6);
-            // 全局呼吸
+            col = mix(col, shiftedColor, worMask * 0.5);
             col *= (0.95 + 0.05 * sin(uTime * 3.0));
+        } else {
+        col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
         }
         // 自定义颜色模式: ue5ShadeMesh后再乘纹理亮度(翅脉/鳞片图案), ×2提亮
         // 炫彩蝶/小精灵(isv>=8)例外: 颜色由worley流光计算, 不能被customTexLum覆盖
