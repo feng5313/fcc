@@ -5999,29 +5999,19 @@ void main(){
         // 自定义颜色模式: 翅膀用与身体一致的ue5ShadeMesh参数, 避免亮度过低
         // 炫彩蝶/小精灵(isv>=8)例外: 已各自设置了正确的材质参数
         if(vAtlasColor == 0 && isv < 8){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
-        // 炫彩蝶/小精灵(isv>=8)是发光体: PBR只保留菲涅耳+高光, 不压暗diffuse
+        // 炫彩蝶/小精灵(isv>=8)是发光体: 跳过PBR压暗, 只做加法增亮
         if(isv >= 8){
-            // 手动简化shading: 保留颜色亮度 + 轻微菲涅耳 + 高光
             vec3 N = normalize(vNormalVS);
             vec3 L = fsLightDir();
-            vec4 lightParams = uTypeLight[min(vType, 16u)];
-            float lStr = clamp(lightParams.z, 0.0, 2.0);
-            // 轻微方向光照调制 (不压暗, 只增强)
-            float NdotL = max(dot(N, L) * 0.3 + 0.7, 0.5); // 0.5~1.0 range, never darkens
-            col *= NdotL;
-            // 菲涅耳色相偏移 (与ue5ShadeMesh相同逻辑, 但不压暗)
-            float signedNdotV = dot(N, vec3(0.0, 0.0, 1.0));
-            float fresnelRim = pow(1.0 - abs(signedNdotV), 2.0);
-            col += col * fresnelRim * 0.30;
-            // 高光 (简化GGX) — 有色高光保持色相, 增强可见性
             vec3 V = vec3(0.0, 0.0, 1.0);
             vec3 H = normalize(L + V);
+            float signedNdotV = dot(N, vec3(0.0, 0.0, 1.0));
+            float fresnelRim = pow(1.0 - abs(signedNdotV), 2.0);
             float NdotH = max(dot(N, H), 0.0);
-            // 有色高光: 高光颜色 = col(保持色相), 强度提升
-            float specGgx = pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.50;
-            col += col * specGgx;
-            // 额外菲涅耳高光: 掠射角更亮 (增加立体感)
-            col += col * fresnelRim * fresnelRim * 0.20;
+            // 纯加法增亮: 绝不乘法压暗worley眩光
+            col += col * fresnelRim * 0.30;
+            col += col * pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.40;
+            col += col * fresnelRim * fresnelRim * 0.15;
         } else {
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
         }
