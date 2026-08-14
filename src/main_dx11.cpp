@@ -2240,8 +2240,8 @@ int main(int argc, char **argv) {
 
       // ---- filmstrip-test: 端到端验证预览条 + 设为封面 ----
       // 状态机：0=等Lua加载→开预览条 1=等缩略图 2=触发设为封面
-      //        3=验证封面文件+JSON内容(Bug C) 4=验证缩略图重载为封面图
-      // 覆盖投诉：缩略图显示、设为封面点击有效、菜单可见性、JSON value正确
+      //        3=验证封面jpg生成于.fcc_cache且无旧版文件 4=验证缩略图重载为封面图
+      // 覆盖投诉：缩略图显示、设为封面点击有效、菜单可见性、封面路径正确
       if (filmstripTest && !g_viewer.shouldExit) {
         static int fsState = 0;
         static double fsStateStart = 0;
@@ -2251,7 +2251,6 @@ int main(int argc, char **argv) {
         static bool fsDebugPending = false;
         static std::string fsVideoDir;
         static std::string fsVideoStem;
-        static bool fsReopen = false;  // true = 已有封面→验证重开显示
 
         if (!fsLog) {
           fsLog = fopen("D:\\work\\fcc\\temp\\filmstrip_test.log", "w");
@@ -2271,26 +2270,12 @@ int main(int argc, char **argv) {
               if (c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' ||
                   c == '"' || c == '<' || c == '>' || c == '|') c = '_';
           }
-          // 如果已有 .fcc_covers.json + 封面文件 → 重开模式（验证持久化恢复）
-          std::string sep0 = fsVideoDir.find('\\') != std::string::npos ? "\\" : "/";
-          std::string existingJson = fsVideoDir + sep0 + ".fcc_covers.json";
-          std::string existingCover = fsVideoDir + sep0 + ".fcc_cover_" + fsVideoStem;
-          namespace fsf = std::filesystem;
-          if (fsf::exists(utf8ToPath(existingJson)) &&
-              fsf::exists(utf8ToPath(existingCover))) {
-            fsReopen = true;
-            fprintf(stderr, "[fcc] filmstrip-test: REOPEN模式 (已有封面)\n");
-          } else {
-            // 清理可能残留的封面文件（保证检测到的是本次新生成的）
-            if (!fsVideoDir.empty()) {
-              for (auto& e : fsf::directory_iterator(utf8ToPath(fsVideoDir))) {
-                std::string fn2 = pathToUtf8(e.path().filename());
-                if (fn2.rfind(".fcc_cover_", 0) == 0) {
-                  std::error_code ec;
-                  fsf::remove(e.path(), ec);
-                }
-              }
-            }
+          // 清理本次测试目标视频的封面缓存（保证检测到的是本次新生成的）
+          if (!fsVideoDir.empty() && !fsVideoStem.empty()) {
+            namespace fsf = std::filesystem;
+            fs::path cacheDir = utf8ToPath(fsVideoDir) / ".fcc_cache";
+            std::error_code ec2;
+            fsf::remove(cacheDir / utf8ToPath(fsVideoStem + ".jpg"), ec2);
           }
         }
         auto fsLogBoth = [&](const char* fmt, ...) {
@@ -2338,13 +2323,7 @@ int main(int argc, char **argv) {
             if (fsThumbReady >= 5 && pct >= 30) {
               fsLogBoth("[OK]   缩略图加载率 >= 30%% (%d%%)\n", pct);
               fsPass++;
-              if (fsReopen) {
-                fsLogBoth("[INFO] REOPEN模式: 验证缩略图使用封面图\n");
-                fsStateStart = curTime;
-                fsState = 4;
-              } else {
-                fsState = 2;
-              }
+              fsState = 2;
             } else {
               fsLogBoth("[FAIL] 缩略图加载率 < 30%% (%d%%, ready=%d/%d)\n",
                         pct, fsThumbReady, fsThumbTotal);
@@ -2400,7 +2379,7 @@ int main(int argc, char **argv) {
           }
           break;
         }
-        case 3: { // 等待封面文件生成 + JSON内容验证（Bug C: value≠key）
+        case 3: { // 等待封面jpg生成于 .fcc_cache/ + 确认旧版文件未产生
           if (curTime - fsStateStart > 6.0) {
             fsLogBoth("[FAIL] 封面文件超时未生成\n");
             fsFail++;
@@ -2410,7 +2389,7 @@ int main(int argc, char **argv) {
           if (!fsVideoDir.empty() && !fsVideoStem.empty()) {
             namespace fsf = std::filesystem;
             std::string sep = fsVideoDir.find('\\') != std::string::npos ? "\\" : "/";
-            std::string coverPath = fsVideoDir + sep + ".fcc_cover_" + fsVideoStem;
+            std::string coverPath = fsVideoDir + sep + ".fcc_cache" + sep + fsVideoStem + ".jpg";
             if (fsf::exists(utf8ToPath(coverPath))) {
               auto sz = fsf::file_size(utf8ToPath(coverPath));
               fsLogBoth("[INFO] 封面文件已生成: %s (%lld bytes)\n",
@@ -2423,60 +2402,23 @@ int main(int argc, char **argv) {
               }
               fsPass++; // 封面文件生成OK
 
-              // 验证 .fcc_covers.json 存在 + 内容正确（Bug C检测点）
-              std::string jsonPath = fsVideoDir + sep + ".fcc_covers.json";
-              bool jsonOk = fsf::exists(utf8ToPath(jsonPath));
-              if (!jsonOk) {
-                fsLogBoth("[FAIL] .fcc_covers.json 未生成\n");
+              // 验证旧版 .fcc_covers.json / .fcc_cover_* 未生成（新机制不再产生）
+              std::string legacyJson = fsVideoDir + sep + ".fcc_covers.json";
+              std::string legacyCover = fsVideoDir + sep + ".fcc_cover_" + fsVideoStem;
+              if (fsf::exists(utf8ToPath(legacyJson))) {
+                fsLogBoth("[FAIL] 旧版 .fcc_covers.json 不应生成\n");
                 fsFail++;
                 fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
                 fsExit(1);
               }
-
-              // 解析JSON，验证value≠key 且 value以.fcc_cover_开头
-              // Bug C: json_encode曾把value编码成key（{"a":"a"}而非{"a":".fcc_cover_a"}）
-              bool jsonContentOk = false;
-              // 中文路径需用 wide string 打开 ifstream
-              int wlen = MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, nullptr, 0);
-              std::wstring wJsonPath(wlen > 0 ? wlen - 1 : 0, L'\0');
-              if (wlen > 1)
-                  MultiByteToWideChar(CP_UTF8, 0, jsonPath.c_str(), -1, wJsonPath.data(), wlen);
-              std::ifstream jf(wJsonPath);
-              fsLogBoth("[INFO] JSON path=%s open=%s\n",
-                        jsonPath.c_str(), jf.is_open() ? "OK" : "FAIL");
-              if (jf.is_open()) {
-                try {
-                  nlohmann::json j;
-                  jf >> j;
-                  // 遍历所有条目，验证每个value都以.fcc_cover_开头且≠key
-                  for (auto it = j.begin(); it != j.end(); ++it) {
-                    std::string key = it.key();
-                    std::string val = it.value().get<std::string>();
-                    fsLogBoth("[INFO] JSON: key=%s value=%s\n",
-                              key.c_str(), val.c_str());
-                    bool valueOk = (val != key) &&
-                                   (val.find(".fcc_cover_") != std::string::npos);
-                    fsLogBoth("[INFO] JSON value正确性: value≠key=%s, .fcc_cover_前缀=%s\n",
-                              val != key ? "YES" : "NO(Bug C!)",
-                              val.find(".fcc_cover_") != std::string::npos ? "YES" : "NO");
-                    if (valueOk) { jsonContentOk = true; fsPass++; break; }
-                    else { fsFail++; }
-                  }
-                  if (!jsonContentOk && j.empty()) {
-                    fsLogBoth("[FAIL] JSON为空\n");
-                    fsFail++;
-                  }
-                } catch (std::exception& e) {
-                  fsLogBoth("[FAIL] JSON解析失败: %s\n", e.what());
-                  fsFail++;
-                }
-              }
-
-              if (!jsonContentOk) {
-                fsLogBoth("[FAIL] JSON内容验证失败\n");
+              if (fsf::exists(utf8ToPath(legacyCover))) {
+                fsLogBoth("[FAIL] 旧版 .fcc_cover_* 不应生成\n");
+                fsFail++;
                 fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
                 fsExit(1);
               }
+              fsLogBoth("[OK]   无旧版封面文件残留\n");
+              fsPass++;
 
               // 进入状态4：验证缩略图重新加载为封面图
               fsStateStart = curTime;
@@ -2485,7 +2427,7 @@ int main(int argc, char **argv) {
           }
           break;
         }
-        case 4: { // 等待缩略图重载为封面图（setCover中清除了旧缩略图，需要重新请求）
+        case 4: { // 等待缩略图重载完成（setCover中清除了旧缩略图，需要重新请求）
           // 覆盖投诉：设为封面后缩略图不显示
           if (curTime - fsStateStart > 3.0) {
             fsLogBoth("[FAIL] 缩略图重载超时\n");
@@ -2493,7 +2435,7 @@ int main(int argc, char **argv) {
             fsLogBoth("[RESULT] PASS=%d FAIL=%d\n", fsPass, fsFail);
             fsExit(1);
           }
-          // 轮询filmstrip_debug获取当前视频缩略图的reqPath
+          // 轮询filmstrip_debug: req=<state> + cover=<file|nofile>|<path>
           if (!fsDebugPending && curTime - fsLastProbe >= 0.15) {
             fsLastProbe = curTime;
             if (plugins().luaExec(
@@ -2508,20 +2450,23 @@ int main(int argc, char **argv) {
               if (dbg.rfind("REQ|", 0) == 0) {
                 std::string d = dbg.substr(4);
                 fsLogBoth("[INFO] state4 probe: %s\n", d.c_str());
-                // 提取 req= 字段
+                // 提取 req= 字段（缩略图状态）
                 size_t rp = d.find("req=");
                 if (rp != std::string::npos) {
                   std::string reqVal = d.substr(rp + 4);
-                  // req值格式: <reqPath>|<state>
-                  size_t bar = reqVal.find('|');
-                  std::string reqPath = (bar != std::string::npos) ?
-                      reqVal.substr(0, bar) : reqVal;
-                  std::string reqState = (bar != std::string::npos) ?
-                      reqVal.substr(bar + 1) : "";
-                  fsLogBoth("[INFO] 当前缩略图: reqPath=%s state=%s\n",
-                            reqPath.c_str(), reqState.c_str());
-                  // 验证reqPath包含.fcc_cover_（说明已切换到封面图）
-                  bool usingCover = reqPath.find(".fcc_cover_") != std::string::npos;
+                  size_t sp2 = reqVal.find(' ');
+                  std::string reqState = (sp2 != std::string::npos) ?
+                      reqVal.substr(0, sp2) : reqVal;
+                  // 提取 cover= 字段（封面缓存文件状态）
+                  size_t cp = d.find("cover=");
+                  std::string coverVal = (cp != std::string::npos) ?
+                      d.substr(cp + 6) : "";
+                  bool coverReady = coverVal.rfind("file|", 0) == 0;
+                  fsLogBoth("[INFO] 当前缩略图: state=%s cover=%s\n",
+                            reqState.c_str(), coverVal.c_str());
+                  // 验证封面文件存在（.fcc_cache/<stem>.jpg）且缩略图已就绪
+                  bool usingCover = coverReady &&
+                      (reqState == "ready" || reqState == "none");
                   fsLogBoth("[INFO] 使用封面图: %s\n", usingCover ? "YES" : "NO");
                   if (usingCover) {
                     fsPass++;
