@@ -5888,30 +5888,26 @@ void main(){
             }
             float span = abs(vUV.y - 0.5) * 2.0;
 
-            // === GPU程序化worley2D: 细胞噪声光影变幻 (时间动画通过UV偏移) ===
-            // 密度4.0: 每翅4x4细胞; 时间偏移加大→明显的细胞流光动画
-            vec2 wingPos = vec2(wingU, vUV.y) * 4.0;
-            vec2 wof1 = vec2(uTime * 0.30, uTime * 0.22);
-            vec2 wor1 = worley2D(wingPos + wof1, 1.0);
-            vec2 wor2 = worley2D(wingPos * 1.5 + vec2(uTime * 0.45, -uTime * 0.20), 1.0);
-            float cellFlow = clamp(1.0 - wor1.x * 1.5, 0.0, 1.0);
-            float cellFlow2 = clamp(1.0 - wor2.x * 1.5, 0.0, 1.0);
-            float flow = cellFlow * 0.6 + cellFlow2 * 0.4;
-
-            // === worleyCycleSample: 1D循环worley做时间呼吸调制 (加快) ===
-            float cyc = worleyCycleSample(vec2(wingU * 2.0 + 0.5, 0.5), uTime, 4.0, 1.2);
-            flow *= (0.55 + cyc * 0.60);
+            // === 细胞噪声光影变幻: 使用预生成worleyCycleSample纹理 (无条纹, 动画连续) ===
+            // worleyCycleSample: 128帧循环worley纹理, 时间驱动帧偏移→连续动画
+            // UV空间: 翅膀UV映射到worley纹理坐标, 密度通过UV缩放控制
+            float wcx1 = worleyCycleSample(vec2(wingU * 3.0, vUV.y * 3.0), uTime, 4.0, 1.0);
+            float wcx2 = worleyCycleSample(vec2(wingU * 5.0 + 0.5, vUV.y * 5.0 + 0.3), uTime, 4.0, 1.3);
+            // 双频叠加: 低频大细胞 + 高频小细胞
+            float flow = wcx1 * 0.65 + wcx2 * 0.35;
+            // 加大时间变化速度的二次调制
+            float wcx3 = worleyCycleSample(vec2(wingU * 2.0 + 0.5, 0.5), uTime, 3.0, 1.5);
+            flow *= (0.60 + wcx3 * 0.50);
 
             // === 细胞光影: 乘法明暗调制 — 色相/饱和度完全不变, 只调明暗 ===
             // 风主核心要求: 翅膀颜色必须=自定义颜色参数 (纯蓝不能被HSL调制偏青/偏白)
-            // 用户色 (25,84,230) × 明暗系数 → 亮暗变化但色相精确保持
-            // v5: 明暗对比增强(0.35~1.25), 细胞光影明显可见
-            float cellLight = 0.35 + flow * 0.90;  // 0.35~1.25 光影明暗
+            // flow∈[0,1]: 0=暗, 1=亮. cellLight范围0.50~1.30保证最暗处也可见
+            float cellLight = 0.50 + flow * 0.80;  // 0.50~1.30 光影明暗
             col = userCol * cellLight;
 
             // 翅根暗化 (立体感)
             float rootDark = smoothstep(0.0, 0.25, wingU);
-            col *= mix(0.72, 1.08, rootDark);
+            col *= mix(0.75, 1.10, rootDark);
             // 边缘增亮 (发光感)
             float edgeBoost = smoothstep(0.25, 0.95, wingU) * (0.35 + span * 0.65);
             col *= (0.96 + edgeBoost * 0.22);
@@ -6014,13 +6010,15 @@ void main(){
             float signedNdotV = dot(N, vec3(0.0, 0.0, 1.0));
             float fresnelRim = pow(1.0 - abs(signedNdotV), 2.0);
             col += col * fresnelRim * 0.30;
-            // 高光 (简化GGX) — 用col有色高光, 避免无色高光冲白
+            // 高光 (简化GGX) — 有色高光保持色相, 增强可见性
             vec3 V = vec3(0.0, 0.0, 1.0);
             vec3 H = normalize(L + V);
             float NdotH = max(dot(N, H), 0.0);
-            // 有色高光: 高光颜色 = col(保持色相), 避免白色冲淡自定义色
-            float specGgx = pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.25;
+            // 有色高光: 高光颜色 = col(保持色相), 强度提升
+            float specGgx = pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.50;
             col += col * specGgx;
+            // 额外菲涅耳高光: 掠射角更亮 (增加立体感)
+            col += col * fresnelRim * fresnelRim * 0.20;
         } else {
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
         }
