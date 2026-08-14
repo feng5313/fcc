@@ -5981,7 +5981,7 @@ void main(){
             // 法线贴图高光 (用法线贴图扰动后的法线)
             float specPow = pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.5;
             // 不压暗diffuse: col保持基础色, 只做加法增亮
-            col *= (1.0 + fresnelRim * 0.20);  // 菲涅耳增亮
+            col *= (1.0 + fresnelRim * 0.30);  // 菲涅耳增亮(加强)
             col += col * specPow;               // 高光增亮
 
             // worley菲涅耳mask: HSV色相偏移, 保持明度不变
@@ -5991,15 +5991,19 @@ void main(){
             float worMask = pow(smoothstep(0.50, 0.0, wor1.x), 2.0) * 0.6
                           + pow(smoothstep(0.50, 0.0, wor2.x), 2.0) * 0.4;
             vec3 fresnelColor = uTypeFresnel[min(vType, 16u)].xyz;
-            if(length(fresnelColor) < 0.01) fresnelColor = vColor.rgb;
+            if(length(fresnelColor) < 0.01){
+                // 无设置时用互补色(色相+180°): 保证worley色相偏移可见
+                vec3 cHSV = rgb2hsv(vColor.rgb);
+                fresnelColor = hsv2rgb(vec3(fract(cHSV.x + 0.5), cHSV.y, cHSV.z));
+            }
             vec3 baseHSV = rgb2hsv(col);
             vec3 fresHSV = rgb2hsv(fresnelColor);
             float hueDiff = fresHSV.x - baseHSV.x;
             if(hueDiff > 0.5) hueDiff -= 1.0;
             if(hueDiff < -0.5) hueDiff += 1.0;
-            float shiftedHue = fract(baseHSV.x + hueDiff * worMask * 0.6 + 1.0);
+            float shiftedHue = fract(baseHSV.x + hueDiff * worMask + 1.0);
             vec3 shiftedColor = hsv2rgb(vec3(shiftedHue, baseHSV.y, baseHSV.z));
-            col = mix(col, shiftedColor, worMask * 0.5);
+            col = mix(col, shiftedColor, worMask * 0.7);
             col *= (0.95 + 0.05 * sin(uTime * 3.0));
         } else {
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
