@@ -5888,33 +5888,10 @@ void main(){
             }
             float span = abs(vUV.y - 0.5) * 2.0;
 
-            // === 细胞噪声光影变幻: worley2D GPU程序化 (纯乘法, 禁止加法) ===
-            vec2 wingPos = vec2(wingU, vUV.y) * 5.0;
-            vec2 wor1 = worley2D(wingPos + vec2(uTime * 2.0, uTime * 1.2), 1.0);
-            vec2 wor2 = worley2D(wingPos * 1.6 + vec2(-uTime * 1.5, uTime * 2.0) + 7.0, 1.0);
-            // F1→亮度: F1小(近特征点)=亮, F1大(远离)=暗
-            // 范围0.70~1.15: 纯乘法明暗调制
-            float worFlow = smoothstep(0.50, 0.0, wor1.x) * 0.6 + smoothstep(0.50, 0.0, wor2.x) * 0.4;
-            float cellLight = 0.70 + worFlow * 0.45;  // 0.70~1.15
-            // 时间呼吸脉冲 (纯乘法)
-            cellLight *= (0.95 + 0.05 * sin(uTime * 3.0));
-            col = userCol * cellLight;
-
-            // 翅根暗化 (立体感)
-            float rootDark = smoothstep(0.0, 0.25, wingU);
-            col *= mix(0.75, 1.10, rootDark);
-            // 边缘增亮 (发光感)
-            float edgeBoost = smoothstep(0.25, 0.95, wingU) * (0.35 + span * 0.65);
-            col *= (0.96 + edgeBoost * 0.22);
-            // 纹理细节 (贴图亮度轻微调制, 鳞片/翅脉可见 — 保持色相)
-            float texDetail = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-            col *= (0.92 + texDetail * 0.16);
-            // 适度发光: 不冲白 (乘法保持色相)
-            float glowStr = max(vGlow, 0.0);
-            col *= (1.0 + glowStr * 0.15);
+            // === worley基础色: 直接用userCol, 不做乘法压暗 ===
+            col = userCol;
 
             // DEBUG: uDebugMode==10 直接输出PBR前颜色
-            // (kept for diagnostics)
             if(uDebugMode == 10){ fragColor = vec4(col*a, a); return; }
 
             // === 光晕在ue5ShadeMesh之后统一处理 (见下方 specialGlowHalo) ===
@@ -5991,21 +5968,22 @@ void main(){
         // 自定义颜色模式: 翅膀用与身体一致的ue5ShadeMesh参数, 避免亮度过低
         // 炫彩蝶/小精灵(isv>=8)例外: 已各自设置了正确的材质参数
         if(vAtlasColor == 0 && isv < 8){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
-        // 炫彩蝶/小精灵(isv>=8)是发光体: 纯乘法增亮, 不压暗worley
-        if(isv >= 8){
-            vec3 N = normalize(vNormalVS);
-            vec3 L = fsLightDir();
-            vec3 V = vec3(0.0, 0.0, 1.0);
-            vec3 H = normalize(L + V);
-            float signedNdotV = dot(N, vec3(0.0, 0.0, 1.0));
-            float fresnelRim = pow(1.0 - abs(signedNdotV), 2.0);
-            float NdotH = max(dot(N, H), 0.0);
-            // 纯乘法: 保证>=1.0, 绝不压暗
-            col *= (1.0 + fresnelRim * 0.25);
-            col *= (1.0 + pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.30);
-            col *= (1.0 + fresnelRim * fresnelRim * 0.12);
-        } else {
+        // isv>=8: 回到ue5ShadeMesh (完整法线贴图+菲涅耳+PBR)
+        // worley眩光在shading之后用mix叠加
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
+
+        // worley眩光流动: mix叠加在PBR着色之后
+        if(isv == 8){
+            vec2 wingPos = vec2(wingU, vUV.y) * 5.0;
+            vec2 wor1 = worley2D(wingPos + vec2(uTime * 2.0, uTime * 1.2), 1.0);
+            vec2 wor2 = worley2D(wingPos * 1.6 + vec2(-uTime * 1.5, uTime * 2.0) + 7.0, 1.0);
+            float worFlow = pow(smoothstep(0.50, 0.0, wor1.x), 1.5) * 0.6
+                          + pow(smoothstep(0.50, 0.0, wor2.x), 1.5) * 0.4;
+            // mix: 眩光处向更亮的vColor混合, 非眩光处保持PBR着色结果
+            vec3 glowCol = vColor.rgb * 1.5;  // 眩光色: 基础色提亮50%
+            col = mix(col, glowCol, worFlow * 0.6);
+            // 全局呼吸
+            col *= (0.95 + 0.05 * sin(uTime * 3.0));
         }
         // 自定义颜色模式: ue5ShadeMesh后再乘纹理亮度(翅脉/鳞片图案), ×2提亮
         // 炫彩蝶/小精灵(isv>=8)例外: 颜色由worley流光计算, 不能被customTexLum覆盖
