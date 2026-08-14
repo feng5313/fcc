@@ -5968,20 +5968,25 @@ void main(){
         // 自定义颜色模式: 翅膀用与身体一致的ue5ShadeMesh参数, 避免亮度过低
         // 炫彩蝶/小精灵(isv>=8)例外: 已各自设置了正确的材质参数
         if(vAtlasColor == 0 && isv < 8){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
-        // isv>=8: 回到ue5ShadeMesh (完整法线贴图+菲涅耳+PBR)
-        // worley眩光在shading之后用mix叠加
+        // isv>=8: ue5ShadeMesh (法线贴图+PBR), isv==8额外worley菲涅耳mask
         col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
 
-        // worley眩光流动: mix叠加在PBR着色之后
+        // worley作为菲涅耳mask: 细胞纹理处菲涅耳散射(色相偏移)更强
+        // worley流动 = 菲涅耳光影流动 (不是亮度黑斑)
         if(isv == 8){
             vec2 wingPos = vec2(wingU, vUV.y) * 5.0;
             vec2 wor1 = worley2D(wingPos + vec2(uTime * 2.0, uTime * 1.2), 1.0);
             vec2 wor2 = worley2D(wingPos * 1.6 + vec2(-uTime * 1.5, uTime * 2.0) + 7.0, 1.0);
-            float worFlow = pow(smoothstep(0.50, 0.0, wor1.x), 1.5) * 0.6
+            float worMask = pow(smoothstep(0.50, 0.0, wor1.x), 1.5) * 0.6
                           + pow(smoothstep(0.50, 0.0, wor2.x), 1.5) * 0.4;
-            // mix: 眩光处向更亮的vColor混合, 非眩光处保持PBR着色结果
-            vec3 glowCol = vColor.rgb * 1.5;  // 眩光色: 基础色提亮50%
-            col = mix(col, glowCol, worFlow * 0.6);
+            // 菲涅耳mask: worley控制色相偏移强度
+            // 用vColor.rgb和它的互补色做色相偏移混合 (模拟结构色)
+            vec3 fresnelColor = uTypeFresnel[min(vType, 16u)].xyz;
+            float fresnelStr = uTypeFresnel[min(vType, 16u)].w;
+            if(length(fresnelColor) < 0.01) fresnelColor = vColor.rgb; // 无设置时用自定义色
+            if(fresnelStr < 0.01) fresnelStr = 0.5; // 默认强度
+            // worley mask驱动菲涅耳色相偏移: 细胞中心偏移强, 边缘偏移弱
+            col = mix(col, fresnelColor * 1.2, worMask * fresnelStr * 0.5);
             // 全局呼吸
             col *= (0.95 + 0.05 * sin(uTime * 3.0));
         }
