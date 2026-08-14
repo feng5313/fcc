@@ -1154,9 +1154,9 @@ void renderContextMenu() {
             }
             ImGui::CloseCurrentPopup();
           }
-          if (ImGui::MenuItem(_("复制控制点"), scDupPt.c_str(), false, onCtrlPt)) {
+          if (ImGui::MenuItem(_("添加控制点"), scDupPt.c_str(), false, onCtrlPt)) {
             if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
-              v.showToast(_("控制点已复制")); v.needsUpdate = true;
+              v.showToast(_("控制点已添加")); v.needsUpdate = true;
             }
             ImGui::CloseCurrentPopup();
           }
@@ -1311,9 +1311,9 @@ void renderContextMenu() {
           std::string scDupPt = keybinds().shortcutForAction("duplicate_ctrl_point");
           if (scDupPt.empty())
             scDupPt = "Ctrl+Shift+D";
-          if (ImGui::MenuItem(_("复制控制点"), scDupPt.c_str(), false, onCtrlPt)) {
+          if (ImGui::MenuItem(_("添加控制点"), scDupPt.c_str(), false, onCtrlPt)) {
             if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
-              v.showToast(_("控制点已复制"));
+              v.showToast(_("控制点已添加"));
               v.needsUpdate = true;
             }
             ImGui::CloseCurrentPopup();
@@ -1772,9 +1772,9 @@ void renderContextMenu() {
           std::string scDupPt = keybinds().shortcutForAction("duplicate_ctrl_point");
           if (scDupPt.empty())
             scDupPt = "Ctrl+Shift+D";
-          if (ImGui::MenuItem(_("复制控制点"), scDupPt.c_str(), false, onCtrlPt)) {
+          if (ImGui::MenuItem(_("添加控制点"), scDupPt.c_str(), false, onCtrlPt)) {
             if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
-              v.showToast(_("控制点已复制"));
+              v.showToast(_("控制点已添加"));
               v.needsUpdate = true;
             }
             ImGui::CloseCurrentPopup();

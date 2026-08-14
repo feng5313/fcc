@@ -4080,13 +4080,13 @@ static void handleKeys(){
         // Ctrl+D: 悬停在控制点上时删除控制点，否则清除选区(editor_deselect)
         if(ImGui::IsKeyPressed(ImGuiKey_D)){
             if(io.KeyShift){
-                // Ctrl+Shift+D: 复制控制点
+                // Ctrl+Shift+D: 添加控制点
                 if(g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
                    g_overlay.hoverAnchorIdx >= 0 &&
                    g_overlay.hoverCurveIdx < (int)g_overlay.currentCurves().size()){
                     if(g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
                                                        g_overlay.hoverAnchorIdx)){
-                        g_viewer.showToast(_("控制点已复制"));
+                        g_viewer.showToast(_("控制点已添加"));
                         g_viewer.needsUpdate=true;
                         pushHistorySnapshot();
                     }

@@ -1319,13 +1319,13 @@ static void processKeyboard(double curTime) {
           }
         }
       } else if (action == "duplicate_ctrl_point") {
-        // Ctrl+Shift+D: 复制悬停的控制点(锚点)
+        // Ctrl+Shift+D: 添加控制点(复制悬停的锚点)
         if (editor::isEditorActive()) continue;
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
           if (g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
                                               g_overlay.hoverAnchorIdx)) {
-            v.showToast(_("控制点已复制"));
+            v.showToast(_("控制点已添加"));
             v.needsUpdate = true;
           }
         }

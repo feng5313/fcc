@@ -153,7 +153,7 @@ void KeyBindSystem::initDefaults() {
       {"redo", "重做操作", "编辑", false},
       {"delete_curve", "删除选中曲线", "编辑", false},
       {"delete_ctrl_point", "删除控制点(锚点)", "编辑", false},
-      {"duplicate_ctrl_point", "复制控制点(锚点)", "编辑", false},
+      {"duplicate_ctrl_point", "添加控制点(锚点)", "编辑", false},
       {"delete_all_curves", "删除所有曲线(仅右键菜单)", "编辑", true},
       {"edit_curve_physics", "鼠标在控制点上时开关局部物体参数", "编辑", false},
       {"open_image_physics", "打开/关闭全图物理参数", "编辑", false},

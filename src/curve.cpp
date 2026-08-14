@@ -494,7 +494,7 @@ bool OverlayState::duplicateControlPoint(int curveIdx, int anchorIdx) {
   auto &anchors = curves[curveIdx].anchors;
   if (anchorIdx < 0 || anchorIdx >= (int)anchors.size())
     return false;
-  // 矩形线框: 4角固定, 不可复制控制点 (复制会破坏矩形形状)
+  // 矩形线框: 4角固定, 不可添加控制点 (添加会破坏矩形形状)
   if (curves[curveIdx].isRect)
     return false;
   pushUndo();
