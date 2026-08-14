@@ -5888,8 +5888,9 @@ void main(){
             }
             float span = abs(vUV.y - 0.5) * 2.0;
 
-            // === worley基础色: 直接用userCol, 不做乘法压暗 ===
-            col = userCol;
+            // === 基础色: 自定义色 × 贴图纹理亮度 (保留翅脉/鳞片纹理细节) ===
+            float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+            col = userCol * (0.6 + texLum * 0.8);  // texLum≈0.5时col≈userCol
 
             // DEBUG: uDebugMode==10 直接输出PBR前颜色
             if(uDebugMode == 10){ fragColor = vec4(col*a, a); return; }
