@@ -42,6 +42,9 @@ layout(std430, binding = 1) coherent buffer FreeList { uint freeIndices[]; };
 layout(std430, binding = 2) coherent buffer Counters {
     uint freeCount; uint aliveCount; uint emitterAlive[32]; uint fwSfx[4]; uint fwRing;
     uint fwKindAlive[10]; // 烟花随机: 各模型变体(0..9)当前壳/占位场数
+    uint dbgDustTry;   // DEBUG: 星尘尝试次数
+    uint dbgDustOk;    // DEBUG: 星尘成功次数
+    uint dbgDustFail;  // DEBUG: 星尘fwAllocChild失败次数
 };
 
 layout(std140) uniform Env {
@@ -56,12 +59,13 @@ layout(std140) uniform Env {
     vec4 uTypeWindScale[9]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4 — 17 types need 9 vec4
     vec4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
 };
+uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
 
 // 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
 // 1) freeList (陈旧活槽丢弃清堵, 不回滚 freeCount); 2) 覆盖 1.5<phase<2.9 拖尾/crackle。
 // 禁抢壳弹/爆星/配额占位(phase≥3); 禁占已在 freeList 的死槽 (双重分配会瞬灭)。
 bool fwAllocChild(out uint ti){
-    uint maxP = uint(uFrameParams.y);
+    uint maxP = uint(uMaxParticlesPhys);  // 粒子池真实大小 (非csRange, 否则昆虫场景下csRange<<freeCount导致分配失败)
     for(int t = 0; t < 8; t++){
         uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
         if(pf == 0u || pf > maxP){ atomicAdd(freeCount, 1u); break; }
@@ -1379,8 +1383,10 @@ void main(){
         if(type==16u && shapeParam >= 8.0){
             float dustChance = fract(sin(seed * 0.017 + time * 9.7) * 43758.5453);
             if(dustChance > 0.83){ // ~17% per frame ≈ 10/s
+                atomicAdd(dbgDustTry, 1u);
                 uint dustSlot;
                 if(fwAllocChild(dustSlot)){
+                    atomicAdd(dbgDustOk, 1u);
                     float insectHue = p.typeColor.z;
                     float ds = fract(sin(seed * 0.043 + time * 13.7) * 16384.0);
                     float ds2 = fract(sin(seed * 0.089 + time * 7.3) * 8192.0);
@@ -1398,6 +1404,8 @@ void main(){
                     dust.typeColor = vec4(4.0, 42.0, dHue + 0.9, 0.9); // type=4 Spark, texIdx=42(spark纹理), hue编码
                     dust.extra = vec4(0.9, 0.0, 0.0, 0.0);
                     particles[dustSlot] = dust;
+                } else {
+                    atomicAdd(dbgDustFail, 1u);
                 }
             }
         }
@@ -1418,6 +1426,7 @@ layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
 layout(std430,binding=2) buffer Counters{
     uint freeCount;uint aliveCount;uint emitterAlive[32];uint fwSfx[4];uint fwRing;
     uint fwKindAlive[10];
+    uint dbgDustTry; uint dbgDustOk; uint dbgDustFail; // DEBUG: 与Physics CS一致
 };
 struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone;};
 layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed; float uElapsedTime;};

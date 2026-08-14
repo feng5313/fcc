@@ -14,6 +14,7 @@
 #include "particle_textures.h"
 #include "firework_sfx.h"
 #include "log.h"
+#include "fcc_version.h"
 #include "gl_shader_cache.h"
 #include "../plugins/plugin_host.h"
 #include "../softbody_render.h" // getBreezeEmitMult
@@ -1112,6 +1113,12 @@ void ParticleSystem::update(float dt) {
         }
 
         int numGroups = (csRange + 63) / 64;
+
+        // 设置uMaxParticlesPhys — fwAllocChild需要粒子池真实大小做边界检查
+        // (csRange/uFrameParams.y在昆虫场景下被缩小, 不能用于freeCount边界)
+        GLint mpLoc = myGetUniformLocation(gpu_->physicsProgram, "uMaxParticlesPhys");
+        if (mpLoc >= 0) myUniform1i(mpLoc, maxParticles_);
+
         myDispatchCompute(numGroups, 1, 1);
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     }
@@ -1218,6 +1225,25 @@ void ParticleSystem::update(float dt) {
                     if (ti >= 0 && ti < (int)ParticleType::Count) s_stickyTypes |= (1u << ti);
                 }
                 if (stats_.activeParticles <= 0) s_stickyTypes = 0;
+
+                // DEBUG: 读取星尘计数器
+                {
+                    static int s_dustLog = 0;
+                    if (s_dustLog < 30) {
+                        s_dustLog++;
+                        uint32_t dustTry = (49 < 56) ? cntSnap[49] : 0;
+                        uint32_t dustOk = (50 < 56) ? cntSnap[50] : 0;
+                        uint32_t dustFail = (51 < 56) ? cntSnap[51] : 0;
+                        uint32_t fc = cntSnap[0];
+                        FILE* df = nullptr;
+                        fopen_s(&df, "particle_render_debug.log", "a");
+                        if (df) {
+                            fprintf(df, "DUST COUNTERS: try=%u ok=%u fail=%u freeCount=%u\n", dustTry, dustOk, dustFail, fc);
+                            fclose(df);
+                        }
+                    }
+                }
+
                 unsigned mortar = cntSnap[34], lightB = cntSnap[35], heavyB = cntSnap[36], crackle = cntSnap[37];
                 if (needSfx) fireworkSfxEnsureAsync(); // 鏈夌儫鑺卞彂灏勫櫒鍗抽鐑? 涓嶅繀绛夌涓€鍝?
                 if (mortar | lightB | heavyB | crackle) {
@@ -1271,6 +1297,29 @@ void ParticleSystem::update(float dt) {
         if (!sparseOk || need > maxParticles_)
             need = maxParticles_;
         renderInstanceCount_ = need;
+    }
+
+    // DEBUG: 输出update状态
+    {
+        static int s_updFrame = 0;
+        if (s_updFrame < 10) {
+            s_updFrame++;
+            FILE* f = nullptr;
+            fopen_s(&f, "particle_render_debug.log", "a");
+            if (!f) {
+                // 后备: 系统临时目录
+                char tmpPath[MAX_PATH];
+                GetTempPathA(MAX_PATH, tmpPath);
+                char logPath[MAX_PATH];
+                snprintf(logPath, MAX_PATH, "%sparticle_render_debug.log", tmpPath);
+                fopen_s(&f, logPath, "a");
+            }
+            if (f) {
+                fprintf(f, "update %d: drawTypeMask_=0x%08X activeParticles=%d renderInstanceCount_=%d maxParticles=%d\n",
+                        s_updFrame, drawTypeMask_, stats_.activeParticles, renderInstanceCount_, maxParticles_);
+                fclose(f);
+            }
+        }
     }
 
     glUseProgram(0);
@@ -1911,6 +1960,85 @@ void ParticleSystem::drawFullscreenRipples(bool testMode) {
 
 void ParticleSystem::render(uint32_t textureAtlas) {
     if (!initialized_ || !gpu_) return;
+
+    // DEBUG: 输出渲染状态到日志文件 (前30帧 或 有活跃粒子时每60帧记录一次)
+    {
+        static int s_logFrame = 0;
+        static int s_logSkip = 0;
+        static bool s_versionLogged = false;
+        bool shouldLog = false;
+        if (!s_versionLogged) shouldLog = true;
+        if (drawTypeMask_ != 0 && s_logFrame < 20) shouldLog = true;
+        if (drawTypeMask_ == 0 && s_logFrame < 3) shouldLog = true;
+        s_logSkip++;
+        if (drawTypeMask_ != 0 && s_logSkip >= 60) { s_logSkip = 0; shouldLog = true; }
+        if (shouldLog) {
+            s_logFrame++;
+            s_versionLogged = true;
+            FILE* f = nullptr;
+            fopen_s(&f, "particle_render_debug.log", "a");
+            if (!f) {
+                // 后备: 系统临时目录
+                char tmpPath[MAX_PATH];
+                GetTempPathA(MAX_PATH, tmpPath);
+                char logPath[MAX_PATH];
+                snprintf(logPath, MAX_PATH, "%sparticle_render_debug.log", tmpPath);
+                fopen_s(&f, logPath, "a");
+            }
+            if (f) {
+                fprintf(f, "=== FCC %s build=%s id=%s ===\n", FCC_VERSION_STR, FCC_BUILD_TYPE, FCC_BUILD_ID);
+                const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 13);
+                bool needBB = (drawTypeMask_ & bbMask) != 0 || (drawTypeMask_ & (1u << 16)) != 0;
+                fprintf(f, "frame %d: drawTypeMask_=0x%08X renderInstanceCount_=%d needBillboard=%d\n",
+                        s_logFrame, drawTypeMask_, renderInstanceCount_, needBB ? 1 : 0);
+                // 列出所有emitter信息
+                for (size_t i = 0; i < emitters_.size() && i < 8; i++) {
+                    const auto& em = emitters_[i];
+                    fprintf(f, "  emitter[%zu] type=%d emitRate=%.1f maxParticles=%d\n",
+                            i, (int)em.type, em.emitRate, em.maxParticles);
+                }
+                // type=16的vfxB (发光强度)
+                fprintf(f, "  typeVfx[16] = (%.2f, %.2f, %.2f, %.2f)\n",
+                        typeVfx_[16][0], typeVfx_[16][1], typeVfx_[16][2], typeVfx_[16][3]);
+
+                // 扫描粒子缓冲区，统计各type的存活粒子
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+                int scanCount = std::min(renderInstanceCount_, maxParticles_);
+                std::vector<float> pdata((size_t)scanCount * 24);
+                if (myGetBufferSubData)
+                    myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, pdata.size() * sizeof(float), pdata.data());
+                int typeCount[17] = {};
+                int insectVariant[10] = {};
+                int sparkWithTex42 = 0;
+                for (int i = 0; i < scanCount; i++) {
+                    float life = pdata[i * 24 + 7];
+                    if (life <= 0.0f) continue;
+                    int ptype = (int)pdata[i * 24 + 16];
+                    if (ptype >= 0 && ptype < 17) typeCount[ptype]++;
+                    if (ptype == 16) {
+                        int texIdx = (int)pdata[i * 24 + 17];
+                        int isv = texIdx - 148;
+                        if (isv >= 0 && isv < 10) insectVariant[isv]++;
+                    }
+                    if (ptype == 4) {
+                        int texIdx = (int)pdata[i * 24 + 17];
+                        float hue = pdata[i * 24 + 18];
+                        if (texIdx == 42) sparkWithTex42++;
+                        if (s_logFrame <= 3)
+                            fprintf(f, "  SPARK particle idx=%d texIdx=%d hue=%.1f life=%.2f size=%.1f\n",
+                                    i, texIdx, hue, life, pdata[i * 24 + 3]);
+                    }
+                }
+                fprintf(f, "  particle type counts: ");
+                for (int t = 0; t < 17; t++) if (typeCount[t] > 0) fprintf(f, "t%d=%d ", t, typeCount[t]);
+                fprintf(f, "\n  insect variants: ");
+                for (int v = 0; v < 10; v++) if (insectVariant[v] > 0) fprintf(f, "v%d=%d ", v, insectVariant[v]);
+                fprintf(f, "\n  spark tex42 count=%d\n", sparkWithTex42);
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+                fclose(f);
+            }
+        }
+    }
 
     // 确保compute shader写入对vertex shader可见
     myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
