@@ -5888,9 +5888,8 @@ void main(){
             }
             float span = abs(vUV.y - 0.5) * 2.0;
 
-            // === 基础色: 自定义色 × 贴图纹理亮度 (保留翅脉/鳞片纹理细节) ===
-            float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
-            col = userCol * (0.6 + texLum * 0.8);  // texLum≈0.5时col≈userCol
+            // === worley基础色: 直接用userCol, 不做乘法压暗 ===
+            col = userCol;
 
             // DEBUG: uDebugMode==10 直接输出PBR前颜色
             if(uDebugMode == 10){ fragColor = vec4(col*a, a); return; }
@@ -5962,71 +5961,29 @@ void main(){
         else if(isv==5){ rough=0.22; metal=0.6; spec=0.6; nFreq=100.0; }
         else if(isv==6||isv==7){ rough=0.30; spec=0.5; nFreq=140.0; }
         else if(isv==4){ rough=0.45; spec=0.25; nFreq=110.0; }
-        else if(isv==8){ rough=0.35; metal=0.0; spec=0.4; nFreq=80.0; }
+        else if(isv==8){ rough=0.15; metal=0.3; spec=0.8; nFreq=150.0; }
         else if(isv==9){ rough=0.35; nFreq=150.0; }
         else if(vAtlasColor != 0) { nFreq=140.0; }
         else { spec=0.15; rough=0.55; nFreq=120.0; }
         // 自定义颜色模式: 翅膀用与身体一致的ue5ShadeMesh参数, 避免亮度过低
         // 炫彩蝶/小精灵(isv>=8)例外: 已各自设置了正确的材质参数
         if(vAtlasColor == 0 && isv < 8){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
-        // isv==8: 简化着色(避免PBR diffuse压暗黑斑) + 完整菲涅耳/worley/法线贴图
+        // isv>=8: 回到ue5ShadeMesh (完整法线贴图+菲涅耳+PBR)
+        // worley眩光在shading之后用mix叠加
+        col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
+
+        // worley眩光流动: mix叠加在PBR着色之后
         if(isv == 8){
-            vec3 N = normalize(vNormalVS);
-            vec3 L = fsLightDir();
-            vec3 V = vec3(0.0, 0.0, 1.0);
-            vec3 H = normalize(L + V);
-            vec3 T = normalize(vTangentVS);
-            vec3 B = normalize(vBitangentVS);
-
-            // === 法线贴图: 用Perlin纹理扰动法线(和ue5ShadeMesh一致) ===
-            vec3 N_spec = N;
-            if(nStr > 0.001){
-                float tileScale = nFreq / 8.0;
-                vec2 perlinUV = wingUV * tileScale + vec2(vSeed * 0.7, vSeed * 0.3);
-                vec3 ns = texture(uPerlinNormalTex, perlinUV).rgb;
-                float dhdx = ns.g * 4.0 - 2.0;
-                float dhdy = ns.b * 4.0 - 2.0;
-                N_spec = normalize(N + (T * dhdx + B * dhdy) * nStr * 0.8);
-            }
-
-            // === 菲涅耳: 用光源角驱动(俯视也有效果), 不只依赖N·V ===
-            // 参考ue5ShadeMesh: fresnelFactor = 1.0 - geoNdotL²(侧光最强)
-            float geoNdotL = dot(N, L);
-            float fresnelFactor = 1.0 - geoNdotL * geoNdotL;  // 0~1, 侧光最强
-            float viewMod = 0.4 + 0.6 * (1.0 - abs(dot(N, V))); // 俯视0.4, 掠射1.0
-            fresnelFactor *= viewMod;
-            // 菲涅耳增亮: 只增不减(保持色相, 加法)
-            col *= (1.0 + fresnelFactor * 0.35);
-
-            // === 高光: 用法线贴图扰动后的法线 ===
-            float NdotH = max(dot(N_spec, H), 0.0);
-            float specPow = pow(NdotH, 1.0 / max(rough * rough, 0.01)) * spec * 0.6;
-            col += col * specPow;
-
-            // === worley细胞光影: F1距离→细胞明暗(宽分布, 不是只在特征点) ===
-            // smoothstep(0.6, 0.0, F1): F1<0.6都有效, 覆盖大部分细胞区域
             vec2 wingPos = vec2(wingU, vUV.y) * 5.0;
             vec2 wor1 = worley2D(wingPos + vec2(uTime * 2.0, uTime * 1.2), 1.0);
             vec2 wor2 = worley2D(wingPos * 1.6 + vec2(-uTime * 1.5, uTime * 2.0) + 7.0, 1.0);
-            float worMask = smoothstep(0.60, 0.0, wor1.x) * 0.6
-                          + smoothstep(0.60, 0.0, wor2.x) * 0.4;
-            // worley色相偏移: 保持明度不变→无黑斑
-            vec3 fresnelColor = uTypeFresnel[min(vType, 16u)].xyz;
-            if(length(fresnelColor) < 0.01){
-                vec3 cHSV = rgb2hsv(vColor.rgb);
-                fresnelColor = hsv2rgb(vec3(fract(cHSV.x + 0.5), cHSV.y, cHSV.z));
-            }
-            vec3 baseHSV = rgb2hsv(col);
-            vec3 fresHSV = rgb2hsv(fresnelColor);
-            float hueDiff = fresHSV.x - baseHSV.x;
-            if(hueDiff > 0.5) hueDiff -= 1.0;
-            if(hueDiff < -0.5) hueDiff += 1.0;
-            float shiftedHue = fract(baseHSV.x + hueDiff * worMask + 1.0);
-            vec3 shiftedColor = hsv2rgb(vec3(shiftedHue, baseHSV.y, baseHSV.z));
-            col = mix(col, shiftedColor, worMask * 0.7);
+            float worFlow = pow(smoothstep(0.50, 0.0, wor1.x), 1.5) * 0.6
+                          + pow(smoothstep(0.50, 0.0, wor2.x), 1.5) * 0.4;
+            // mix: 眩光处向更亮的vColor混合, 非眩光处保持PBR着色结果
+            vec3 glowCol = vColor.rgb * 1.5;  // 眩光色: 基础色提亮50%
+            col = mix(col, glowCol, worFlow * 0.6);
+            // 全局呼吸
             col *= (0.95 + 0.05 * sin(uTime * 3.0));
-        } else {
-        col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
         }
         // 自定义颜色模式: ue5ShadeMesh后再乘纹理亮度(翅脉/鳞片图案), ×2提亮
         // 炫彩蝶/小精灵(isv>=8)例外: 颜色由worley流光计算, 不能被customTexLum覆盖
