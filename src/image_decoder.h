@@ -50,6 +50,12 @@ PixelData decodeFile(const std::string& path);
 /// 带可选最大尺寸限制的解码（对大图进行降采样）
 PixelData decodeFileDownsampled(const std::string& path, int maxDim);
 
+/// 从内存字节解码图像（线程安全，无 GL 调用）
+/// 优先级: FCP 容器 → libwebp → stb_image → WIC(系统编解码器)
+/// 支持: FCP, WebP, JPEG, PNG, BMP, GIF, PSD, TGA, HDR, PNM, TIFF/HEIF/ICO(系统)
+/// maxDim>0 时对结果做 box-filter 降采样（origW/origH 保留真实原始尺寸）
+PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim);
+
 /// 快速解码为屏幕尺寸缩略图（用于渐进式加载首屏预览）
 /// Windows 下 JPEG/PNG/WebP/TIFF/BMP 走 WIC IWICBitmapScaler；
 /// 其它格式 (SVG/ICO/PCX/GIF) 回退到 decodeFileDownsampled (box-filter maxDim)

@@ -55,50 +55,10 @@ static uint64_t nowMs() {
 }
 
 static MusicCover s_coverBrowser;
-static std::mutex s_coverMutex;  // 保护 s_coverBrowser 的 swap 操作
 static MusicLyrics s_lyrics;
+// (异步封面构建线程已移除: build 现为零解码同步构建(典型<50ms),
+//  切歌同帧完成 构建→恢复选择→一次性推送, 不再有异步中间态)
 
-// 异步封面构建：避免在主线程同步解码36张图片导致2秒卡顿
-// 持久化工作线程模型：vp_music_cover_build 只设路径并唤醒线程，绝不阻塞主线程
-struct CoverBuildState {
-    std::thread thread;
-    std::mutex reqMtx;                    // 保护 pendingPath / hasWork / shutdown
-    std::condition_variable cv;
-    std::string pendingPath;
-    bool hasWork = false;
-    bool shutdown = false;
-    std::atomic<bool> resultReady{false}; // 工作线程已构建完，结果待主线程swap
-    MusicCover builtResult;               // 工作线程构建结果
-};
-static CoverBuildState s_coverBuild;
-
-// 封面构建工作线程主循环
-static void coverBuildWorker() {
-    pluginLog("[封面] 异步构建线程启动\n");
-    while (true) {
-        std::string path;
-        {
-            std::unique_lock<std::mutex> lk(s_coverBuild.reqMtx);
-            s_coverBuild.cv.wait(lk, [] {
-                return s_coverBuild.hasWork || s_coverBuild.shutdown;
-            });
-            if (s_coverBuild.shutdown) break;
-            path = s_coverBuild.pendingPath;
-            s_coverBuild.hasWork = false;
-        }
-        uint64_t t0 = nowMs();
-        MusicCover local;
-        int cnt = local.build(path);
-        uint64_t t1 = nowMs();
-        pluginLog("[封面] 异步构建完成: %d 项, 耗时 %llu ms\n", cnt, (unsigned long long)(t1 - t0));
-        {
-            std::lock_guard<std::mutex> lk(s_coverMutex);
-            std::swap(s_coverBuild.builtResult, local);
-        }
-        s_coverBuild.resultReady.store(true);
-    }
-    pluginLog("[封面] 异步构建线程退出\n");
-}
 static VideoPluginHandle* s_activeHandle = nullptr;
 // 由 video_player.cpp 提供：关闭全局活跃MIDI设备
 void vp_forceCloseGlobalMidi();
@@ -1352,49 +1312,23 @@ void vp_set_equalizer(VideoPluginHandle* h, const float* freqs, const float* gai
 
 // ---- Music cover browsing ----
 
-// 检查并应用异步构建结果（在主线程的 std_plugin_update 中调用）
-static void pollCoverBuildResult() {
-    if (s_coverBuild.resultReady.load()) {
-        s_coverBuild.resultReady.store(false);
-        std::lock_guard<std::mutex> lk(s_coverMutex);
-        std::swap(s_coverBrowser, s_coverBuild.builtResult);
-        s_coverBuild.builtResult.reset();
-        pluginLog("[封面] 异步构建结果已应用: %zu 项\n", s_coverBrowser.count());
-    }
-}
+// (异步构建轮询已移除: 封面列表构建为同步零解码操作，无异步结果)
 
 int vp_music_cover_build(VideoPluginHandle* h, const char* musicPath) {
     if (!musicPath) return 0;
     try {
-        // 如果路径相同且已有结果，直接返回（避免重复构建）
+        // 相同路径且已有列表：直接返回（避免重复构建）
         if (s_coverBrowser.lastPath() == musicPath && s_coverBrowser.count() > 0)
             return s_coverBrowser.count();
 
-        // 首次构建（s_coverBrowser 为空）：同步执行，确保封面与控制面板同时显示。
-        // 后续构建（切歌，已有旧封面数据）：异步执行，避免主线程卡顿。
-        if (s_coverBrowser.count() == 0) {
-            uint64_t t0 = nowMs();
-            int cnt = s_coverBrowser.build(musicPath);
-            uint64_t t1 = nowMs();
-            pluginLog("[封面] 首次同步构建完成: %d 项, 耗时 %llu ms\n",
-                      cnt, (unsigned long long)(t1 - t0));
-            return cnt;
-        }
-
-        // 提交异步构建请求（非阻塞：只设置路径并唤醒工作线程）
-        {
-            std::lock_guard<std::mutex> lk(s_coverBuild.reqMtx);
-            s_coverBuild.pendingPath = musicPath;
-            s_coverBuild.hasWork = true;
-        }
-        s_coverBuild.cv.notify_one();
-
-        // 如果工作线程还没创建，启动它
-        if (!s_coverBuild.thread.joinable()) {
-            s_coverBuild.thread = std::thread(coverBuildWorker);
-        }
-
-        return s_coverBrowser.count();  // 返回当前数（构建中先用旧数据）
+        // 同步构建（零解码：提取内嵌字节+魔数校验+目录扫描，典型<50ms）。
+        // 切歌同帧完成 构建→恢复选择(.fcc.json>内嵌cover>fcc.jpg)→一次性推送。
+        uint64_t t0 = nowMs();
+        int cnt = s_coverBrowser.build(musicPath);
+        uint64_t t1 = nowMs();
+        pluginLog("[封面] 同步构建完成: %d 项, 耗时 %llu ms\n",
+                  cnt, (unsigned long long)(t1 - t0));
+        return cnt;
     }
     catch(...) { return 0; }
 }
@@ -1918,6 +1852,15 @@ static FccVideoPluginFuncs s_videoFuncs = {
 static bool std_plugin_init(const FccHostApi* host) {
     s_hostApi = host;
 
+    // 音乐封面图片解码完全由主体 API 提供
+    // （music_cover.cpp 已删除插件私有 stb/libwebp/WIC 解码栈）
+    if (host) {
+        MusicCoverHostDecoders decoders;
+        decoders.decodeMem = host->decode_image_memory;
+        decoders.decodeFile = host->decode_image_file;
+        setMusicCoverHostDecoders(decoders);
+    }
+
     // Restore persisted cover "none" mode
     if (host && host->config_get_bool)
         s_coverForceNone = host->config_get_bool("musicCoverForceNone");
@@ -2353,23 +2296,15 @@ static bool std_plugin_init(const FccHostApi* host) {
     return true;
 }
 static void std_plugin_shutdown() {
-    // 通知封面构建线程关闭
-    {
-        std::lock_guard<std::mutex> lk(s_coverBuild.reqMtx);
-        s_coverBuild.shutdown = true;
-    }
-    s_coverBuild.cv.notify_all();
-    if (s_coverBuild.thread.joinable())
-        s_coverBuild.thread.join();
-
+    // (封面异步构建线程已移除，无 join 工作)
     airwave::g_airwave.shutdown();
     s_hostApi = nullptr;
+    // 清空 host 解码注入
+    MusicCoverHostDecoders emptyDecoders;
+    setMusicCoverHostDecoders(emptyDecoders);
 }
 static void std_plugin_update(double curTime) {
     if (!s_hostApi) return;
-
-    // 检查异步封面构建是否完成，完成则swap到s_coverBrowser
-    pollCoverBuildResult();
 
     static int s_lastSentIdx = -2;
     static std::string s_lastMusicPath;
@@ -2480,7 +2415,17 @@ static void std_plugin_update(double curTime) {
                 const uint8_t* px = nullptr;
                 int w = 0, h = 0;
                 if (s_coverBrowser.getPixels(&px, &w, &h) && px && w > 0 && h > 0) {
-                    s_hostApi->set_display_override(px, w, h);
+                    // 推送首帧像素 + 封面源路径（一次性）。
+                    // 显示形式（静态/动画/透明）完全由主体决定:
+                    //   - EMBEDDED(音乐内嵌/fcc.jpg): 无源文件 → 主体按静态像素显示
+                    //   - DIRECTORY_FILE: 携带文件路径 → 主体自行判定是否动画接管播放
+                    const char* coverSrc = s_coverBrowser.isDirectoryFile()
+                                               ? s_coverBrowser.sourcePath().c_str()
+                                               : nullptr;
+                    if (s_hostApi->set_display_override_src)
+                        s_hostApi->set_display_override_src(px, w, h, coverSrc);
+                    else
+                        s_hostApi->set_display_override(px, w, h);
                     s_coverOverrideActive = true;
                     // 封面已由 display override 提供：关掉 mpv 视频轨，避免 album-art
                     // 解码 + SW 渲染与 DX11/粒子抢 GPU（图片模式无此开销 → 4000+fps）

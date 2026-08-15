@@ -386,8 +386,10 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return;
     if (!v.textureId) return;
 
-    // 音乐模式：shader强制不透明（忽略纹理alpha）
-    render::g_backend->setForceOpaque(v.isMusic);
+    // 音乐模式封面由主体解码管线提供（保留纹理alpha）：
+    // 透明PNG封面(bf1.png等)与看图模式一致 — 不再强制不透明。
+    // 仅当封面来自视频帧路径(mpv SW渲染, 无alpha概念)时保持不透明。
+    render::g_backend->setForceOpaque(false);
 
     render::TexHandle tex = (render::TexHandle)(intptr_t)v.textureId;
 
@@ -1492,12 +1494,10 @@ void renderFrame() {
 // 视频帧渲染（mpv → GL 纹理 via FBO）
 // ============================================================================
 
-// ── 音乐默认显示纹理 (嵌入式 fcc.jpg → 1280×720) ──
+// ── 音乐封面显示（fcc.jpg 兜底纹理已移除：封面完全由插件 display override 提供，
+//    fcc.jpg 作为封面列表项由插件管理，切歌期间保持旧封面直到新封面一次性推送）──
 #include "stb_image.h"
 
-static render::TexHandle s_musicDefaultTex = render::INVALID_TEX;
-static bool s_musicDefaultTried = false;
-int g_musicDefaultTexW = 0, g_musicDefaultTexH = 0;
 
 // 音乐模式：固定显示宽度，高度随封面宽高比变化
 // 切换封面时宽度不变，只调整高度
@@ -1526,32 +1526,6 @@ static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
     v.imageDownsampled = false;
 }
 
-static void ensureMusicDefaultTexture() {
-    if (s_musicDefaultTex != render::INVALID_TEX || s_musicDefaultTried) return;
-    s_musicDefaultTried = true;
-    if (!render::g_backend) return;
-
-    int w, h, ch;
-    stbi_uc* px = stbi_load_from_memory(fcc_jpg_data, fcc_jpg_size, &w, &h, &ch, 4);
-    if (!px) return;
-
-    // 纹理保持原始分辨率，letterbox通过UV映射在shader中处理
-    s_musicDefaultTex = render::g_backend->createTexture(px, w, h);
-    g_musicDefaultTexW = w; g_musicDefaultTexH = h;
-    stbi_image_free(px);
-    dbgPrint("[音乐] 默认显示纹理已创建 (fcc.jpg %dx%d)\n", w, h);
-}
-
-/// 设置音乐默认显示 (无封面时)
-static void setMusicDefaultDisplay(ViewerState& v) {
-    ensureMusicDefaultTexture();
-    if (s_musicDefaultTex == render::INVALID_TEX) return;
-
-    v.textureId = (ImTextureID)(uintptr_t)s_musicDefaultTex;
-    applyMusicCoverSize(v, g_musicDefaultTexW, g_musicDefaultTexH);
-    if (!v.dimsLoaded) { v.dimsLoaded = true; if (!v.isMusic) v.showInfoBar(); }
-    v.needsUpdate = true;
-}
 
 #ifdef FCC_USE_DX11
 // File-level music cover state (resettable by plugin via invalidateMusicCoverTexture)
@@ -1665,8 +1639,10 @@ void renderVideoFrame() {
         s_videoTex = render::INVALID_TEX;
         s_swW = 0; s_swH = 0;
         s_videoTexSource = v.currentSource;
-        // 清掉对旧纹理的引用，gate 会落回 hold/black
-        if (v.textureId)
+        // 音乐模式例外：封面显示由插件 display override 提供（主体持有独立纹理，
+        // 见 main_dx11 syncDisplayOverrideToViewer）。切歌时保持旧封面显示直到
+        // 新封面一次性推送到位 — 绝不显示中间态（黑底/fcc.jpg 兜底），避免闪烁。
+        if (v.textureId && !v.isMusic)
             v.textureId = (ImTextureID)0;
         // SW 缓存也作废：截帧/桌面背景不再返回邻居帧
         s_lastVideoSwPixels.clear();
@@ -1710,14 +1686,25 @@ void renderVideoFrame() {
                 render::g_backend->destroyTexture(s_videoTex);
             // 视频使用流式纹理(DYNAMIC usage, Map/DISCARD更新)；
             // 音乐封面使用普通纹理(仅渲染一次，静态)
-            if (v.isMusic)
+            if (v.isMusic) {
+                // mpv SW帧alpha通道无保证: 封面按真实alpha渲染(与看图模式一致,
+                // 透明PNG封面需透出窗口透明底), 故上传前归一化alpha=255,
+                // 避免mpv帧alpha未定义导致封面意外透明/消失
+                for (size_t i = 3; i < s_swPixels.size(); i += 4)
+                    s_swPixels[i] = 255;
                 s_videoTex = render::g_backend->createTexture(s_swPixels.data(), renderW, renderH);
-            else
+            } else {
                 s_videoTex = render::g_backend->createStreamingTexture(renderW, renderH);
+            }
             // 首帧上传像素数据
             if (!v.isMusic)
                 render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
             s_swW = renderW; s_swH = renderH;
+        } else if (v.isMusic) {
+            // mpv SW帧alpha归一化(见上), 同尺寸流式更新路径同样需要
+            for (size_t i = 3; i < s_swPixels.size(); i += 4)
+                s_swPixels[i] = 255;
+            render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
         } else {
             render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
         }
@@ -1745,12 +1732,11 @@ void renderVideoFrame() {
             // mpv暂停无新帧，但已有封面纹理：保持使用
             v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
             v.needsUpdate = true;
-        } else if (!s_musicHasCover && media::duration() > 0
-                   && (v.currentTime - s_musicLoadTime) > 2.0) {
-            // 宽限期2秒后仍无封面帧 → 显示内联 fcc.jpg
-            // mpv异步加载：duration先到，封面帧后到，需等待
-            setMusicDefaultDisplay(v);
         }
+        // 注意: 不再走 setMusicDefaultDisplay 兜底!
+        // 封面显示完全由插件 display override → syncDisplayOverrideToViewer 提供。
+        // 切歌期间保持旧封面（旧 override 纹理仍被持有），新封面一次性推送切换。
+        // fcc.jpg 已作为封面列表项由插件管理，无需主体另设兜底 → 消除中间态闪烁。
     }
 }
 #else
@@ -1921,9 +1907,8 @@ void renderVideoFrame() {
             if (s_musicHasCoverGL && s_videoTex != 0) {
                 v.textureId = (ImTextureID)(intptr_t)s_videoTex;
                 v.needsUpdate = true;
-            } else if (!s_musicHasCoverGL && media::duration() > 0) {
-                setMusicDefaultDisplay(v);
             }
+            // 与 DX11 路径一致: 封面由插件 override 提供, 不走 fcc.jpg 兜底
         }
     }
 

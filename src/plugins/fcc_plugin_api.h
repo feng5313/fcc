@@ -713,6 +713,29 @@ typedef struct FccHostApi {
     // reflects it after the editor exits. Main thread only. Returns true if added.
     bool (*add_file_to_list)(const char* utf8Path);
 
+    // ---- v24: Memory image decoding via host pipeline (append-only) ----
+    // Decode raw image bytes (JPEG/PNG/WebP/BMP/GIF/FCP/TIFF/HEIF etc.) to RGBA
+    // using the host's unified decoder (same pipeline as decode_image_file).
+    // Used for data with no file path (e.g. covers embedded in music tags).
+    // maxDim: maximum dimension (0 = no limit, downsample large images)
+    // outBuf: receives pointer to RGBA pixel data (caller must NOT free,
+    //         valid until next decode_image_memory call — copy immediately)
+    // outOrigW/outOrigH (nullable): original dimensions before downsampling.
+    // Thread-safe. Returns true on success.
+    bool (*decode_image_memory)(const uint8_t* data, int size, int maxDim,
+                                uint8_t** outBuf, int* outW, int* outH,
+                                int* outOrigW, int* outOrigH);
+
+    // ---- v25: Display override with source path (append-only) ----
+    // Same as set_display_override, plus declares the content's source file
+    // path (UTF-8, may be NULL for unknown). The HOST alone decides how to
+    // present the content from this push: e.g. if the source is an animated
+    // file (GIF/animated WebP), the host plays the animation itself and the
+    // pushed pixels serve only as the first-frame fallback. Plugins must NOT
+    // poll or query cover state per frame — display decisions are host-only.
+    bool (*set_display_override_src)(const uint8_t* rgba, int w, int h,
+                                     const char* sourcePath);
+
 } FccHostApi;
 
 // ============================================================================

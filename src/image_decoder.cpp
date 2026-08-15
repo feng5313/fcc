@@ -1018,6 +1018,85 @@ static PixelData applyMaxDim(PixelData pd, int maxDim) {
 }
 
 // ============================================================================
+// decodeMemory — 从内存字节解码（无文件路径；音乐内嵌封面等场景）
+// 优先级: FCP 容器 → libwebp → stb_image → WIC(系统编解码器)
+// 与 decodeImageData(插件旧私有实现) 的层级顺序保持一致，行为完全对齐：
+// stb 覆盖 JPEG/PNG/BMP/GIF/PSD/TGA/HDR/PNM/PIC；libwebp 覆盖 WebP（不依赖
+// 系统编解码器）；WIC 兜底 TIFF/HEIF/ICO 等系统编解码器格式。
+// ============================================================================
+PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
+    PixelData result;
+    if (!data || size == 0) return result;
+
+    // 1. FCP 容器 (fcc 多层格式, ZIP: mimetype=image/x-fcp) → 图层合成
+    {
+        fcp::FcpDocument doc;
+        if (fcp::parseFcp(data, size, doc)) {
+            std::vector<uint8_t> composited;
+            if (fcp::compositeFcp(doc, composited)) {
+                result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(composited));
+                result.w = doc.canvasW;
+                result.h = doc.canvasH;
+                result.origW = doc.canvasW;
+                result.origH = doc.canvasH;
+                return applyMaxDim(std::move(result), maxDim);
+            }
+        }
+    }
+
+    // 2. libwebp (WebP — 不依赖系统编解码器; 须在 stb 前探测,
+    //    stb 不支持 WebP 会直接失败, 但为避免误判先做显式 WebP 探测)
+    {
+        int w = 0, h = 0;
+        if (WebPGetInfo(data, size, &w, &h) && w > 0 && h > 0) {
+            uint8_t* px = WebPDecodeRGBA(data, size, &w, &h);
+            if (px) {
+                result.pixels = std::make_shared<std::vector<uint8_t>>(px, px + (size_t)w * h * 4);
+                WebPFree(px);
+                result.w = w;
+                result.h = h;
+                result.origW = w;
+                result.origH = h;
+                return applyMaxDim(std::move(result), maxDim);
+            }
+        }
+    }
+
+    // 3. stb_image (JPEG, PNG, BMP, GIF, PSD, TGA, HDR, PNM, PIC)
+    {
+        int w = 0, h = 0, ch = 0;
+        unsigned char* px = stbi_load_from_memory(data, (int)size, &w, &h, &ch, 4);
+        if (px) {
+            result.pixels = std::make_shared<std::vector<uint8_t>>(px, px + (size_t)w * h * 4);
+            stbi_image_free(px);
+            result.w = w;
+            result.h = h;
+            result.origW = w;
+            result.origH = h;
+            return applyMaxDim(std::move(result), maxDim);
+        }
+    }
+
+    // 4. WIC (TIFF, HEIF, ICO — 依赖系统编解码器)
+#ifdef _WIN32
+    {
+        std::vector<uint8_t> rgba;
+        int w = 0, h = 0;
+        if (decodeWICFromMemory(data, size, rgba, w, h)) {
+            result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(rgba));
+            result.w = w;
+            result.h = h;
+            result.origW = w;
+            result.origH = h;
+            return applyMaxDim(std::move(result), maxDim);
+        }
+    }
+#endif
+
+    return result;
+}
+
+// ============================================================================
 // decodeFileDownsampled — 带尺寸上限的解码
 // ============================================================================
 PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
