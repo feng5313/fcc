@@ -627,6 +627,9 @@ private:
 
     // 内部: 上传发射器数据到GPU
     void uploadEmitterData();
+    // 统一兜底: 未初始化的 typeVfx_[i] 槽位填权威默认值 (唯一默认值来源=getDefaultVfx*/getDefaultParams)
+    // 哨兵: typeVfx_[i][3]<0.5 = 未初始化 (Lightning槽存vfxD≥1, 其余存sizeBase>0.5)
+    void fillDefaultTypeVfx();
     // 全屏 FS 雨丝
     void ensureRainProgram();
     void drawFullscreenRain(bool testMode);

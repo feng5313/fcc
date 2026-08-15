@@ -721,6 +721,22 @@ bool ParticleSystem::shrinkCapacity(int targetParticles) {
     return true;
 }
 
+// 统一兜底: 未初始化的 typeVfx_[i] 槽位填权威默认值
+// 唯一默认值来源 = getDefaultVfx*/getDefaultParams (particle_system.h)
+// 之前 update()/renderOnly()/injectSingleParticle 三处各写一份且语义不一
+// (后者无条件覆盖, 会冲掉 auto-test 注入值) — 统一为"仅空槽填充"
+void ParticleSystem::fillDefaultTypeVfx() {
+    for (int i = 0; i < (int)ParticleType::Count; i++) {
+        if (typeVfx_[i][3] >= 0.5f) continue; // 已初始化
+        float a, b, c;
+        getDefaultVfx((ParticleType)i, a, b, c);
+        typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c;
+        typeVfx_[i][3] = (i == (int)ParticleType::Lightning)
+            ? getDefaultVfxD(ParticleType::Lightning)   // 闪电: w=递归深度
+            : getDefaultParams((ParticleType)i).sizeBase;
+    }
+}
+
 void ParticleSystem::uploadEmitterData() {
     if (!gpu_ || emitters_.empty()) return;
 
@@ -741,17 +757,6 @@ void ParticleSystem::uploadEmitterData() {
     float totalEmit = 0;
     const float emitBoost = particleEmitBoost(); // 寰1..16 / 浣庨煶6..32, 鍙栧ぇ
     const bool emitBoosting = emitBoost > 1.001f;
-    // 鍒濆濉厖妫€娴? 娲昏穬绮掑瓙鏁颁綆浜庢€荤洰鏍囩殑80%鏃? 鏂扮矑瀛愪娇鐢ㄩ殢鏈哄垵濮嬪鍛?
-    // 杩欐牱绗竴鎵圭矑瀛愬湪涓嶅悓鏃堕棿姝讳骸 鈫?杩炵画娴佸姩鏁堟灉, 鑰岄潪闆嗕腑娑岀幇鍚庨泦涓秷浜?
-    uint32_t totalAliveLimit = 0;
-    for (auto& em : emitters_) {
-        if (em.type >= ParticleType::Count) continue;
-        if (emitBoosting)
-            totalAliveLimit += (uint32_t)boostedMaxParticles(em, emitBoost, maxParticles_);
-        else
-            totalAliveLimit += (uint32_t)em.maxParticles;
-    }
-    bool initialFill = (uint32_t)stats_.activeParticles < (totalAliveLimit * 8 / 10);
 
     // 重置 per-type 像素碰撞标志 (由 emitter 循环中按需置 1)
     memset(typePixelCollision_, 0, sizeof(typePixelCollision_));
@@ -848,8 +853,7 @@ void ParticleSystem::uploadEmitterData() {
         g.emitParams[0] = (float)emitThisFrame;
         g.emitParams[1] = (em.speedOverride >= 0.0f) ? em.speedOverride : tp.speedBase;
         g.emitParams[2] = tp.speedVariance;
-        // 鐑熻姳绂佺敤 initialFill (瀵垮懡闅忔満浼氳澶氬３銆岀湅璧锋潵銆嶅悓鏃跺湪绌?
-        g.emitParams[3] = (initialFill && em.type != ParticleType::Firework) ? 1.0f : 0.0f;
+        // emitParams.w: 废弃 (原initialFill首批寿命截断标志 — 与后继粒子参数不一致的根因, 已移除)
 
         g.extraParams[0] = tp.rotationSpeed;
         g.extraParams[1] = tp.windFactor;
@@ -936,18 +940,7 @@ void ParticleSystem::update(float dt) {
     env_.time += dt;
 
     // 闆ㄨ惤鍦板鐢?type14/15 dens: 鏃犵嫭绔嬫按鑺?姘存尝鍙戝皠鍣ㄦ椂涔熻鏈夐粯璁?VFX
-    // typeVfx.w = sizeBase (鏈垵濮嬪寲鏃?<0.5)
-    for (int i = 0; i < (int)ParticleType::Count; i++) {
-        if (typeVfx_[i][3] < 0.5f) {
-            float a, b, c;
-            getDefaultVfx((ParticleType)i, a, b, c);
-            typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c;
-            if (i == (int)ParticleType::Lightning)
-                typeVfx_[i][3] = getDefaultVfxD(ParticleType::Lightning);
-            else
-                typeVfx_[i][3] = getDefaultParams((ParticleType)i).sizeBase;
-        }
-    }
+    fillDefaultTypeVfx(); // 统一兜底: 未初始化槽位填权威默认值 (getDefaultVfx/Params)
 
     ensureUBO();
     uploadEmitterData();
@@ -2343,8 +2336,7 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     // hue 缂栫爜灏忔暟閮ㄥ垎涓洪ケ鍜屽害 (涓庡彂灏勮矾寰勪竴鑷?
     // hue<0: 闅忔満妯″瀷鍝ㄥ叺 鈫?GPU 鐢ㄨ创鍥剧粡鍏歌壊
     float sat = 0.8f;
-    getDefaultVfx((ParticleType)type, typeVfx_[type][0], typeVfx_[type][1], typeVfx_[type][2]);
-    typeVfx_[type][3] = getDefaultParams((ParticleType)type).sizeBase;
+    fillDefaultTypeVfx(); // 统一兜底: 仅未初始化时填权威默认值 (禁无条件覆盖测试注入值)
     if (type == 6) sat = 0.00f;
     else if (type == 7) sat = 0.04f;
     else if (type == 9) sat = 0.10f;
@@ -2407,16 +2399,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
 
     // 无发射器时仍给特效默认值, 避免 uTypeVfx/uTypeLight 全0
+    fillDefaultTypeVfx();
     for (int i = 0; i < (int)ParticleType::Count; i++) {
-        if (typeVfx_[i][3] < 0.5f) {
-            float a, b, c;
-            getDefaultVfx((ParticleType)i, a, b, c);
-            typeVfx_[i][0] = a; typeVfx_[i][1] = b; typeVfx_[i][2] = c;
-            if (i == (int)ParticleType::Lightning)
-                typeVfx_[i][3] = getDefaultVfxD(ParticleType::Lightning);
-            else
-                typeVfx_[i][3] = getDefaultParams((ParticleType)i).sizeBase;
-        }
         // per-type 光照默认值 (无emitter时用全局值, 确保renderOnly不黑)
         if (typeLight_[i][2] < 0.01f) {
             typeLight_[i][0] = lightDirRoll_;

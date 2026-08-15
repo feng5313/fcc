@@ -4157,10 +4157,13 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       ec.colorHue = hue; ec.colorSaturation = 0.8f; ec.colorLightness = lit;
     }
     ec.colorAlpha = 1.0f;
-    // vfx参数 — 使用类型默认值
+    // vfx参数 — 使用类型默认值 (权威来源: getDefaultVfx*; 禁硬编码)
     float defA, defB, defC;
     getDefaultVfx((ParticleType)type, defA, defB, defC);
-    ec.vfxA = defA; ec.vfxB = defB; ec.vfxC = defC; ec.vfxD = 0.6f;
+    ec.vfxA = defA; ec.vfxB = defB; ec.vfxC = defC;
+    ec.vfxD = getDefaultVfxD((ParticleType)type);
+    ec.vfxE = getDefaultVfxE((ParticleType)type);
+    ec.vfxF = getDefaultVfxF((ParticleType)type);
     // per-emitter 光照/各向异性/法线参数 (test override)
     ec.lightDirRoll = tLightRoll;
     ec.lightDirPitch = tLightPitch;
