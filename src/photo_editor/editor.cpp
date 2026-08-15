@@ -1666,6 +1666,33 @@ bool editorSaveSucceeded() {
 }
 
 // ============================================================================
+// WebP保存模式: 0=自动 1=动画(图层作为帧) 2=合并(图层完全合并)
+// ============================================================================
+static int g_webpSaveMode = 0;
+void editorSetWebpSaveMode(int mode) { g_webpSaveMode = mode; }
+int editorGetWebpSaveMode() { return g_webpSaveMode; }
+
+// 保存对话框后处理: 无扩展名时按所选过滤器索引补默认扩展名
+std::string editorSaveDialogPostProcess(std::string path, int filterIndex,
+                                        const char* const* filterToExt) {
+    auto dot = path.find_last_of('.');
+    auto slash = path.find_last_of("/\\");
+    // 无扩展名: 不存在'.' 或 '.'在目录分隔符之前(如 "D:\a.b\file")
+    bool hasExt = (dot != std::string::npos) && (slash == std::string::npos || dot > slash);
+    if (!hasExt) {
+        if (filterToExt) {
+            for (int i = 0; filterToExt[i]; i++) {
+                if (i + 1 == filterIndex) {
+                    path += filterToExt[i];
+                    break;
+                }
+            }
+        }
+    }
+    return path;
+}
+
+// ============================================================================
 // FCP格式 (.fcp): 参照ora容器, 图层用webp压缩(q95带alpha), 嵌入.fcc.json元数据
 // ============================================================================
 // Layer* → FcpLayerInfo 快照（曲线锚点序列化与ORA一致）
@@ -2081,13 +2108,33 @@ bool editorSave(bool saveAs) {
         wchar_t szFile[MAX_PATH] = {};
         MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
         OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0OpenRaster(\u591a\u5c42)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0WebP\0*.webp\0ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0All\0*.*\0";
+        // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
+        // 索引: 1=FCP 2=ORA 3=WebP动画 4=WebP合并 5=PNG 6=JPEG 7=BMP 8=TGA 9=ICO 10=ANI 11=All
+        ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
+                          L"OpenRaster(\u591a\u5c42)\0*.ora\0"
+                          L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
+                          L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
+                          L"PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0BMP\0*.bmp\0TGA\0*.tga\0"
+                          L"ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0"
+                          L"All\0*.*\0";
         ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrDefExt = L"fcp"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
         if (!GetSaveFileNameW(&ofn)) return false;
         std::wstring ws(szFile);
         outPath.resize(WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr) - 1);
         WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, outPath.data(), (int)outPath.size()+1, nullptr, nullptr);
+        // 无扩展名: 按过滤器索引补默认扩展名 (索引3/4都=webp)
+        {
+            static const char* const kFilterExt[] = {
+                ".fcp", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
+                ".tga", ".ico", ".ani", nullptr
+            };
+            outPath = editorSaveDialogPostProcess(outPath, (int)ofn.nFilterIndex, kFilterExt);
+        }
+        // WebP模式由过滤器决定: 3=动画(图层为帧) 4=合并, 其它格式重置为自动
+        if (ofn.nFilterIndex == 3) g_webpSaveMode = 1;
+        else if (ofn.nFilterIndex == 4) g_webpSaveMode = 2;
+        else g_webpSaveMode = 0;
 #else
         outPath = ctx.sourceImagePath.empty() ? "edited.fcp" : ctx.sourceImagePath + "_edited.fcp";
 #endif
@@ -2115,13 +2162,17 @@ bool editorSave(bool saveAs) {
         return ok;
     }
 
-    // WebP格式 (多图层=动画, 单图层=静态)
+    // WebP格式: 按保存模式 — 动画(图层作为帧)/合并(完全合并)/自动(多普通层→动画)
     if (ext == "webp") {
-        int normalLayers = 0;
-        for (auto& l : ctx.layers) if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
         bool ok;
-        if (normalLayers > 1) ok = editorSaveWebP(outPath);
-        else ok = editorSaveStaticWebP(outPath, buf, ctx.canvasW, ctx.canvasH);
+        if (g_webpSaveMode == 2) {
+            ok = editorSaveStaticWebP(outPath, buf, ctx.canvasW, ctx.canvasH);
+        } else {
+            int normalLayers = 0;
+            for (auto& l : ctx.layers) if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
+            if (g_webpSaveMode == 1 || normalLayers > 1) ok = editorSaveWebP(outPath);
+            else ok = editorSaveStaticWebP(outPath, buf, ctx.canvasW, ctx.canvasH);
+        }
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
@@ -2144,6 +2195,7 @@ bool editorSave(bool saveAs) {
     if (ext == "png") rc = stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
     else if (ext == "jpg" || ext == "jpeg") rc = stbi_write_jpg(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), g_config.jpegQuality);
     else if (ext == "bmp") rc = stbi_write_bmp(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
+    else if (ext == "tga") rc = stbi_write_tga(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
     else { outPath += ".png"; rc = stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4); }
     if (rc) { ctx.backupDirty = false; ctx.compositeDirty = true; }
     return rc != 0;
@@ -2171,13 +2223,17 @@ bool editorSaveToPath(const std::string& path) {
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
-    // WebP格式 (多图层=动画, 单图层=静态)
+    // WebP格式: 按保存模式 — 动画(图层作为帧)/合并(完全合并)/自动(多普通层→动画)
     if (ext == "webp") {
-        int normalLayers = 0;
-        for (auto& l : ctx.layers) if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
         bool ok;
-        if (normalLayers > 1) ok = editorSaveWebP(path);
-        else ok = editorSaveStaticWebP(path, buf, ctx.canvasW, ctx.canvasH);
+        if (g_webpSaveMode == 2) {
+            ok = editorSaveStaticWebP(path, buf, ctx.canvasW, ctx.canvasH);
+        } else {
+            int normalLayers = 0;
+            for (auto& l : ctx.layers) if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
+            if (g_webpSaveMode == 1 || normalLayers > 1) ok = editorSaveWebP(path);
+            else ok = editorSaveStaticWebP(path, buf, ctx.canvasW, ctx.canvasH);
+        }
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
@@ -2197,6 +2253,7 @@ bool editorSaveToPath(const std::string& path) {
     if (ext == "png") rc = stbi_write_png(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
     else if (ext == "jpg" || ext == "jpeg") rc = stbi_write_jpg(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), g_config.jpegQuality);
     else if (ext == "bmp") rc = stbi_write_bmp(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
+    else if (ext == "tga") rc = stbi_write_tga(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
     else { std::string p2 = path + ".png"; rc = stbi_write_png(p2.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4); }
     if (rc) { ctx.backupDirty = false; ctx.compositeDirty = true; }
     return rc != 0;

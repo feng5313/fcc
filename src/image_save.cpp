@@ -259,8 +259,31 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
         return true;
     }
 
-    // FCP: fcc多层容器格式, 单帧=单层 (多层保存由编辑器完成)
+    // FCP: fcc多层容器格式
     if (fmt == Fmt::FCP) {
+        // 源为 ORA/FCP 多层文件 → 图层保留转码（不压扁多层结构:
+        // mask/curve/curve-text/offset/opacity/visibility/locked/curves全保留）
+        std::string srcExt = srcPathUtf8;
+        auto sdot = srcExt.find_last_of('.');
+        if (sdot != std::string::npos) {
+            srcExt = srcExt.substr(sdot);
+            std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
+        }
+        if (srcExt == ".ora" || srcExt == ".fcp") {
+            fcp::FcpDocument doc;
+            if (fcp::loadOraOrFcp(srcPathUtf8, doc) && doc.loaded && !doc.layers.empty()) {
+                std::string outUtf8 = pathToUtf8(fs::path(outPathW));
+                if (fcp::saveFcpFile(outUtf8, doc.canvasW, doc.canvasH, doc.layers,
+                                     doc.metadataJson)) {
+                    dbgPrint("[FCP转码] 图层保留转码成功: %zu层\n", doc.layers.size());
+                    return true;
+                }
+                dbgPrint("[FCP转码] 警告: 图层保留转码失败, 回退合并单层\n");
+            } else {
+                dbgPrint("[FCP转码] 警告: 多层源解析失败, 回退合并单层\n");
+            }
+        }
+        // 非多层源(或转码失败): 单帧=单层
         std::vector<fcp::FcpLayerInfo> layers(1);
         layers[0].name = "layer0";
         layers[0].fccType = "normal";

@@ -186,21 +186,28 @@ static bool hasAttr(const std::string& tag, const char* key) {
 }
 
 // ============================================================================
-// FCP 加载
+// FCP/ORA 加载（公共实现）
+// strictFcp=true  : 仅接受 mimetype=image/x-fcp（parseFcp）
+// strictFcp=false : 接受 image/x-fcp 或 image/openraster（parseOraOrFcp, 转码用）
 // ============================================================================
-bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
+static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outDoc,
+                             bool strictFcp) {
     outDoc = FcpDocument{};
     if (!data || size < 22) return false;
 
     auto entries = zipReadEntries(data, size);
     if (entries.empty()) return false;
 
-    // 校验 mimetype（严格校验 FCP 身份；ora 分支由调用方处理）
+    // 校验 mimetype（FCP身份 / ORA兼容身份）
     int mtIdx = zipFindFile(entries, "mimetype");
     if (mtIdx >= 0) {
         auto mt = zipExtractFile(data, size, entries[mtIdx]);
         std::string mtStr(mt.begin(), mt.end());
-        if (mtStr != kMimetype) return false;
+        if (strictFcp) {
+            if (mtStr != kMimetype) return false;
+        } else {
+            if (mtStr != kMimetype && mtStr != "image/openraster") return false;
+        }
     } else {
         return false;
     }
@@ -211,7 +218,7 @@ bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
     auto xmlBytes = zipExtractFile(data, size, entries[sIdx]);
     std::string stackXml(xmlBytes.begin(), xmlBytes.end());
 
-    // 画布尺寸
+    // 画布尺寸（边界限定: 防止 y=" 误匹配 opacity="..." 尾部）
     {
         auto pos = stackXml.find("w=\"");
         if (pos != std::string::npos) outDoc.canvasW = std::atoi(stackXml.c_str() + pos + 3);
@@ -220,18 +227,64 @@ bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
     }
     if (outDoc.canvasW <= 0 || outDoc.canvasH <= 0) return false;
 
-    // 图层清单（bottom-up 原样保留）
-    size_t searchPos = 0;
-    while (true) {
-        auto layerPos = stackXml.find("<layer", searchPos);
-        if (layerPos == std::string::npos) break;
-        auto layerEnd = stackXml.find("/>", layerPos);
-        if (layerEnd == std::string::npos) break;
-        std::string tag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
-        searchPos = layerEnd + 2;
+    // 第一遍: 收集图层标签 + 探测图像尺寸（不解码像素）
+    // 用于Krita兼容检测: 存在图层尺寸≠画布尺寸 → stack.xml是top-down顺序
+    // (Krita等第三方工具规范与OpenRaster相反), 需反转图层顺序
+    struct RawLayer {
+        std::string tag;
+        std::string src;
+        int lw = 0, lh = 0;
+    };
+    std::vector<RawLayer> rawLayers;
+    bool hasCroppedLayer = false;
+    {
+        size_t searchPos = 0;
+        while (true) {
+            auto layerPos = stackXml.find("<layer", searchPos);
+            if (layerPos == std::string::npos) break;
+            auto layerEnd = stackXml.find("/>", layerPos);
+            if (layerEnd == std::string::npos) break;
+            std::string tag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
+            searchPos = layerEnd + 2;
 
+            RawLayer rl;
+            rl.tag = std::move(tag);
+            rl.src = extractAttr(rl.tag, "src");
+            if (rl.src.empty()) continue;
+            int fi = zipFindFile(entries, rl.src);
+            if (fi < 0) continue;
+            auto imgBytes = zipExtractFile(data, size, entries[fi]);
+            if (imgBytes.empty()) continue;
+            // 探测尺寸（不解码像素）: WebP→WebPGetInfo, PNG→stbi_info
+            int pw = 0, ph = 0;
+            if (imgBytes.size() >= 12 && memcmp(imgBytes.data(), "RIFF", 4) == 0 &&
+                memcmp(imgBytes.data() + 8, "WEBP", 4) == 0) {
+                if (!WebPGetInfo(imgBytes.data(), imgBytes.size(), &pw, &ph)) {
+                    pw = ph = 0;
+                }
+            } else {
+                int iw = 0, ih = 0, ic = 0;
+                if (stbi_info_from_memory(imgBytes.data(), (int)imgBytes.size(), &iw, &ih, &ic)) {
+                    pw = iw; ph = ih;
+                }
+            }
+            rl.lw = pw; rl.lh = ph;
+            if (rl.lw > 0 && rl.lh > 0 &&
+                (rl.lw != outDoc.canvasW || rl.lh != outDoc.canvasH))
+                hasCroppedLayer = true;
+            rawLayers.push_back(std::move(rl));
+        }
+    }
+
+    // Krita兼容: top-down顺序反转 (与 editor.cpp/image_decoder.cpp ora加载一致)
+    if (hasCroppedLayer)
+        std::reverse(rawLayers.begin(), rawLayers.end());
+
+    // 第二遍: 解码图层像素
+    for (auto& rl : rawLayers) {
+        const std::string& tag = rl.tag;
         FcpLayerInfo info;
-        info.src = extractAttr(tag, "src");
+        info.src = rl.src;
         info.name = extractAttr(tag, "name");
         info.fccType = extractAttr(tag, "fcc_type");
         info.curves = extractAttr(tag, "fcc_curves");
@@ -247,9 +300,9 @@ bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
             if (!x.empty()) info.offX = std::atoi(x.c_str());
             if (!y.empty()) info.offY = std::atoi(y.c_str());
         }
-        if (info.src.empty()) continue;
+        info.canvasW = outDoc.canvasW;
+        info.canvasH = outDoc.canvasH;
 
-        // 提取图层图像数据
         int fi = zipFindFile(entries, info.src);
         if (fi < 0) continue;
         auto imgBytes = zipExtractFile(data, size, entries[fi]);
@@ -272,6 +325,39 @@ bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
         } else {
             info.rgba = std::move(rgba);
         }
+
+        // Krita兼容画布化: 图层尺寸≠画布 → 像素铺到全画布缓冲(透明填充),
+        // offX/offY归零 (与 editor.cpp 加载Krita ORA 的处理一致)
+        // 目的: 重新编码后所有图层尺寸==画布 → 读取方不会误判为Krita
+        // top-down顺序而错误反转图层顺序 (bottom-up规范)
+        if ((lw != outDoc.canvasW || lh != outDoc.canvasH)) {
+            int cw = outDoc.canvasW, ch = outDoc.canvasH;
+            if (isMaskOrCurve) {
+                std::vector<uint8_t> full((size_t)cw * ch, 0);
+                int dX0 = std::max(0, info.offX), dY0 = std::max(0, info.offY);
+                int dX1 = std::min(cw, info.offX + lw), dY1 = std::min(ch, info.offY + lh);
+                int sX0 = std::max(0, -info.offX), sY0 = std::max(0, -info.offY);
+                for (int y = dY0; y < dY1; y++) {
+                    const uint8_t* s = info.eraseMask.data() + (size_t)(sY0 + y - dY0) * lw + sX0;
+                    uint8_t* d = full.data() + (size_t)y * cw + dX0;
+                    memcpy(d, s, (size_t)(dX1 - dX0));
+                }
+                info.eraseMask = std::move(full);
+            } else {
+                std::vector<uint8_t> full((size_t)cw * ch * 4, 0);
+                int dX0 = std::max(0, info.offX), dY0 = std::max(0, info.offY);
+                int dX1 = std::min(cw, info.offX + lw), dY1 = std::min(ch, info.offY + lh);
+                int sX0 = std::max(0, -info.offX), sY0 = std::max(0, -info.offY);
+                for (int y = dY0; y < dY1; y++) {
+                    const uint8_t* s = info.rgba.data() + ((size_t)(sY0 + y - dY0) * lw + sX0) * 4;
+                    uint8_t* d = full.data() + ((size_t)y * cw + dX0) * 4;
+                    memcpy(d, s, (size_t)(dX1 - dX0) * 4);
+                }
+                info.rgba = std::move(full);
+            }
+            info.w = cw; info.h = ch;
+            info.offX = 0; info.offY = 0;
+        }
         outDoc.layers.push_back(std::move(info));
     }
 
@@ -283,42 +369,71 @@ bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
     }
 
     outDoc.loaded = !outDoc.layers.empty();
+    if (!outDoc.loaded) {
+        // 无图层条目时尝试 mergedimage.png 作为单层（第三方ORA容错）
+        int miIdx = zipFindFile(entries, "mergedimage.png");
+        if (miIdx >= 0) {
+            auto mb = zipExtractFile(data, size, entries[miIdx]);
+            int lw = 0, lh = 0, srcCh = 0;
+            std::vector<uint8_t> rgba;
+            if (decodeLayerRGBA(mb.data(), mb.size(), lw, lh, rgba, &srcCh) &&
+                lw > 0 && lh > 0) {
+                FcpLayerInfo info;
+                info.name = "mergedimage";
+                info.fccType = "normal";
+                info.w = lw; info.h = lh;
+                info.rgba = std::move(rgba);
+                info.canvasW = lw; info.canvasH = lh;
+                info.isGraySource = (srcCh > 0 && srcCh <= 2);
+                outDoc.layers.push_back(std::move(info));
+                if (outDoc.canvasW == lw && outDoc.canvasH == lh) outDoc.loaded = true;
+                // mergedimage尺寸=画布时才有效; 否则仍视为失败
+            }
+        }
+    }
     return outDoc.loaded;
 }
 
-bool loadFcp(const std::string& path, FcpDocument& outDoc) {
+bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
+    return parseLayeredImpl(data, size, outDoc, true);
+}
+
+bool parseOraOrFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
+    return parseLayeredImpl(data, size, outDoc, false);
+}
+
+// 公共: 读文件字节 (Windows宽字符路径 + UTF-8路径)
+static bool readFileBytesImpl(const std::string& path, std::vector<uint8_t>& bytes) {
 #ifdef _WIN32
-    std::vector<uint8_t> bytes;
-    {
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-        if (wlen <= 1) return false;
-        std::wstring wpath(wlen - 1, 0);
-        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-        FILE* f = _wfopen(wpath.c_str(), L"rb");
-        if (!f) return false;
-        fseek(f, 0, SEEK_END);
-        long sz = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        if (sz <= 0) { fclose(f); return false; }
-        bytes.resize((size_t)sz);
-        size_t rd = fread(bytes.data(), 1, bytes.size(), f);
-        fclose(f);
-        if (rd != bytes.size()) return false;
-    }
-    return parseFcp(bytes.data(), bytes.size(), outDoc);
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return false;
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    FILE* f = _wfopen(wpath.c_str(), L"rb");
 #else
     FILE* f = fopen(path.c_str(), "rb");
+#endif
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
     if (sz <= 0) { fclose(f); return false; }
-    std::vector<uint8_t> bytes((size_t)sz);
+    bytes.resize((size_t)sz);
     size_t rd = fread(bytes.data(), 1, bytes.size(), f);
     fclose(f);
-    if (rd != bytes.size()) return false;
+    return rd == bytes.size();
+}
+
+bool loadFcp(const std::string& path, FcpDocument& outDoc) {
+    std::vector<uint8_t> bytes;
+    if (!readFileBytesImpl(path, bytes)) return false;
     return parseFcp(bytes.data(), bytes.size(), outDoc);
-#endif
+}
+
+bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc) {
+    std::vector<uint8_t> bytes;
+    if (!readFileBytesImpl(path, bytes)) return false;
+    return parseOraOrFcp(bytes.data(), bytes.size(), outDoc);
 }
 
 // ============================================================================
@@ -457,7 +572,10 @@ bool buildFcpEntries(int canvasW, int canvasH,
             if (encoded.empty())
                 encoded = encodeWebpRGBA(pix, l.w, l.h, webpQuality); // 无损失败→有损回退
         }
-        if (encoded.empty()) continue;
+        if (encoded.empty()) {
+            dbgPrint("[fcp] 警告: 图层%zu \"%s\" 编码失败(webp), 已跳过!\n", i, l.name.c_str());
+            continue; // 编码失败丢弃该层(不再静默)
+        }
         std::string layerFile = "data/layer" + std::to_string(i) + ".webp";
         {
             FcpOutEntry e;

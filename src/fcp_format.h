@@ -59,11 +59,15 @@ struct FcpLayerInfo {
     bool visible = true;
     bool locked = false;
     int offX = 0, offY = 0;
+    // Krita兼容: 图层尺寸≠画布尺寸时, stack.xml中的x/y是图层在画布上的
+    // 放置坐标(像素已经位于图层缓冲区左上角), 不是渲染偏移; 重新编码时
+    // 保持x/y与图层尺寸不变即可无损转码
+    int canvasW = 0, canvasH = 0; // 图层来源画布尺寸(转码校验用, 0=未知)
+    bool isGraySource = false;    // 旧版ORA灰度mask兼容标记
     // 解码后填充:
     int w = 0, h = 0;                 // 图层像素尺寸（从图像数据探测）
     std::vector<uint8_t> rgba;        // 图层RGBA（普通层）
     std::vector<uint8_t> eraseMask;   // 擦除mask（mask/curve层）
-    bool isGraySource = false;        // 旧版灰度mask兼容标记
 };
 
 // ============================================================================
@@ -82,6 +86,16 @@ bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc);
 
 // 从文件解析 FCP
 bool loadFcp(const std::string& path, FcpDocument& outDoc);
+
+// ============================================================================
+// 解析 ORA 或 FCP（图层保留转码用: ora→fcp 不压扁多层结构）
+// - mimetype = image/x-fcp → FCP
+// - mimetype = image/openraster → ORA（图层可为 PNG, Krita 兼容:
+//   图层尺寸≠画布 → top-down 顺序, 自动反转为 bottom-up）
+// 返回 false = 不是有效 ORA/FCP 文件
+// ============================================================================
+bool parseOraOrFcp(const uint8_t* data, size_t size, FcpDocument& outDoc);
+bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc);
 
 // ============================================================================
 // FCP 合成（看图/缩略图/封面用）：所有可见图层 alpha 合成到画布

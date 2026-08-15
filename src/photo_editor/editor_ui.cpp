@@ -1643,13 +1643,31 @@ static void handleSaveAs(){
         wchar_t szFile[MAX_PATH] = {};
         MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
         OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = L"FCP(多层,高压缩)\0*.fcp\0OpenRaster(多层)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0WebP\0*.webp\0ICO(多分辨率)\0*.ico\0ANI(动画)\0*.ani\0All\0*.*\0";
+        // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
+        ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
+                          L"OpenRaster(\u591a\u5c42)\0*.ora\0"
+                          L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
+                          L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
+                          L"PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0BMP\0*.bmp\0TGA\0*.tga\0"
+                          L"ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0"
+                          L"All\0*.*\0";
         ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrDefExt = L"fcp"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
         if(!GetSaveFileNameW(&ofn)) return;
         std::wstring ws(szFile);
         s_saveAsPath.resize(WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,nullptr,0,nullptr,nullptr)-1);
         WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,s_saveAsPath.data(),(int)s_saveAsPath.size()+1,nullptr,nullptr);
+        // 无扩展名: 按过滤器索引补默认扩展名 (索引3/4都=webp)
+        {
+            static const char* const kFilterExt[] = {
+                ".fcp", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
+                ".tga", ".ico", ".ani", nullptr
+            };
+            s_saveAsPath = editorSaveDialogPostProcess(s_saveAsPath, (int)ofn.nFilterIndex, kFilterExt);
+        }
+        // WebP模式由过滤器决定: 3=动画(图层为帧) 4=合并
+        if(ofn.nFilterIndex == 3) editorSetWebpSaveMode(1);
+        else if(ofn.nFilterIndex == 4) editorSetWebpSaveMode(2);
         editorSaveToPathAsync(s_saveAsPath);
     }
 }
@@ -1669,13 +1687,32 @@ static void browseSaveAsPath(){
     wchar_t szFile[MAX_PATH] = {};
     MultiByteToWideChar(CP_UTF8,0,defName.c_str(),-1,szFile,MAX_PATH);
     OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-    ofn.lpstrFilter = L"FCP(多层,高压缩)\0*.fcp\0OpenRaster(多层)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0WebP\0*.webp\0ICO(多分辨率)\0*.ico\0ANI(动画)\0*.ani\0All\0*.*\0";
+    // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
+    ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
+                      L"OpenRaster(\u591a\u5c42)\0*.ora\0"
+                      L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
+                      L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
+                      L"PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0BMP\0*.bmp\0TGA\0*.tga\0"
+                      L"ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0"
+                      L"All\0*.*\0";
     ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrDefExt = L"fcp"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
     if(GetSaveFileNameW(&ofn)){
         std::wstring ws(szFile);
         s_saveAsPath.resize(WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,nullptr,0,nullptr,nullptr)-1);
         WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,s_saveAsPath.data(),(int)s_saveAsPath.size()+1,nullptr,nullptr);
+        // 无扩展名: 按过滤器索引补默认扩展名 (索引3/4都=webp)
+        {
+            static const char* const kFilterExt[] = {
+                ".fcp", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
+                ".tga", ".ico", ".ani", nullptr
+            };
+            s_saveAsPath = editorSaveDialogPostProcess(s_saveAsPath, (int)ofn.nFilterIndex, kFilterExt);
+        }
+        // WebP模式由过滤器决定: 3=动画(图层为帧) 4=合并
+        if(ofn.nFilterIndex == 3) editorSetWebpSaveMode(1);
+        else if(ofn.nFilterIndex == 4) editorSetWebpSaveMode(2);
+        else editorSetWebpSaveMode(0); // 其它格式重置为自动
     }
 }
 #else
@@ -1793,6 +1830,8 @@ static void renderLeftPanel(){
         inputW=std::max(inputW,40.f);
         ImGui::SetNextItemWidth(inputW);
         ImGui::InputText("##savepath", pathDisp, 256, ImGuiInputTextFlags_EnterReturnsTrue);
+        // 手动输入路径: 无法得知webp动画/合并意图 → 重置为自动模式
+        if(ImGui::IsItemDeactivatedAfterEdit()) editorSetWebpSaveMode(0);
         s_saveAsPath = pathDisp;
         ImGui::SameLine(0, gap);
         if(ImGui::Button(_("浏览"), {browseW, 0})){
