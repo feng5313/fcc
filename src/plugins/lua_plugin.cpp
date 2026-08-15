@@ -1945,6 +1945,11 @@ static int l_remove_file_from_list(lua_State* L) {
     lua_pushinteger(L, (lua_Integer)g_host->remove_file_from_list(luaL_checkstring(L, 1)));
     return 1;
 }
+static int l_add_file_to_list(lua_State* L) {
+    if (!g_host || !g_host->add_file_to_list) { lua_pushboolean(L, 0); return 1; }
+    lua_pushboolean(L, g_host->add_file_to_list(luaL_checkstring(L, 1)) ? 1 : 0);
+    return 1;
+}
 
 // ---- Lua module table ----
 static const luaL_Reg fcc_funcs[] = {
@@ -2053,6 +2058,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"get_language",l_get_language},
     {"add_translation",l_add_translation},
     {"remove_file_from_list",l_remove_file_from_list},
+    {"add_file_to_list",l_add_file_to_list},
     // menu item registration
     {"register_menu_item",l_register_menu_item},
     // keybind

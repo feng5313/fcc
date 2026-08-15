@@ -604,3 +604,31 @@ int ImageList::addPluginFiles(const fs::path& inputDir,
     }
     return added;
 }
+
+bool ImageList::addFile(const fs::path& p) {
+    if (p.empty()) return false;
+    std::error_code ec;
+    if (!fs::exists(p, ec) || ec) return false;
+    if (!isImageFile(p)) return false;       // 尊重 musicOnly/clothOnly/MPV 开关
+    if (isInternalFccFile(p)) return false;  // .fcc_cache 等内部文件不入列表
+    if (contains(p)) return false;           // 去重
+
+    ImageEntry e;
+    e.path = p;
+    entries.push_back(e);
+    sources.push_back(pathToUtf8(fs::absolute(p, ec)));
+
+    // 快速逻辑名重排立即生效；Explorer 精排后台异步对齐（同 addPluginFiles）
+    fs::path dir = p.parent_path();
+    std::vector<fs::path> paths;
+    paths.reserve(entries.size());
+    for (auto& en : entries) paths.push_back(en.path);
+    sortProvisionalFast(paths);
+    applyPaths(paths);
+    if (fs::is_directory(dir, ec))
+        startAsyncSortOnly(dir, std::move(paths));
+
+    dbgPrint("[ImageList] Added runtime file: %s (total %zu)\n",
+             pathToUtf8(p).c_str(), entries.size());
+    return true;
+}

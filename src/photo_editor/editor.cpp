@@ -191,6 +191,21 @@ namespace editor {
 static EditorContext g_ctx;
 static std::unordered_map<Layer*, std::string> g_layerNames;
 
+// fs::path → UTF-8（MSVC 下 path.string() 是 ACP，中文路径须走 wide 中转）
+static std::string editorPathToUtf8(const fs::path& p) {
+#ifdef _WIN32
+    std::wstring ws = p.wstring();
+    if (ws.empty()) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return p.string();
+    std::string s(len - 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
+    return s;
+#else
+    return p.string();
+#endif
+}
+
 EditorContext& editorCtx() { return g_ctx; }
 
 // 图层多选辅助函数
@@ -918,20 +933,54 @@ void editorAutoBackup() {
     if (now - ctx.lastBackupTime < 30.0) return; // 30秒间隔
     std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
     compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
-    char tmpDir[MAX_PATH];
-#ifdef _WIN32
-    GetTempPathA(MAX_PATH, tmpDir);
-#else
-    strcpy(tmpDir, "/tmp/");
-#endif
     std::string baseName = "untitled";
+    // 备份目录: 图片所在目录的 .fcc_cache/（与视频/音乐封面缓存同位，不污染图片目录）。
+    // 无源路径（新建画布）或取不到目录时回退系统 TEMP。
+    std::string backupDir;
     if (!ctx.sourceImagePath.empty()) {
         auto slash = ctx.sourceImagePath.find_last_of("\\/");
         baseName = (slash != std::string::npos) ? ctx.sourceImagePath.substr(slash+1) : ctx.sourceImagePath;
+        std::string parent = (slash != std::string::npos)
+            ? ctx.sourceImagePath.substr(0, slash) : std::string();
+        if (!parent.empty()) {
+            std::error_code ec;
+            fs::path cacheDir = utf8ToPath(parent) / ".fcc_cache";
+            std::filesystem::create_directories(cacheDir, ec);
+            if (!ec && fs::is_directory(cacheDir, ec))
+                backupDir = editorPathToUtf8(cacheDir);
+        }
     }
-    std::string backupPath = std::string(tmpDir) + "fcc_editor_backup/" + baseName + ".backup.png";
-    std::filesystem::create_directories(std::string(tmpDir) + "fcc_editor_backup");
+    if (backupDir.empty()) {
+        char tmpDir[MAX_PATH];
+#ifdef _WIN32
+        GetTempPathA(MAX_PATH, tmpDir);
+#else
+        strcpy(tmpDir, "/tmp/");
+#endif
+        std::string d = std::string(tmpDir) + "fcc_editor_backup";
+        std::error_code ec;
+        std::filesystem::create_directories(d, ec);
+        backupDir = d;
+    }
+    std::string backupPath = backupDir + "/" + baseName + ".backup.png";
+    // stbi_write_png 用 fopen(ACP)；中文/Unicode 路径经 _wfopen 中转（同 editorSave 系列做法）
+#ifdef _WIN32
+    {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, backupPath.c_str(), -1, nullptr, 0);
+        std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
+        if (wlen > 1)
+            MultiByteToWideChar(CP_UTF8, 0, backupPath.c_str(), -1, wPath.data(), wlen);
+        FILE* f = _wfopen(wPath.c_str(), L"wb");
+        if (f) {
+            stbi_write_png_to_func([](void* ctx2, void* data, int size) {
+                fwrite(data, 1, size, (FILE*)ctx2);
+            }, f, ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
+            fclose(f);
+        }
+    }
+#else
     stbi_write_png(backupPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
+#endif
     ctx.backupDirty = false;
     ctx.lastBackupTime = now;
     dbgPrint("[editor] auto-backup: %s\n", backupPath.c_str());
@@ -2142,8 +2191,19 @@ bool editorSave(bool saveAs) {
 #endif
     } else {
         outPath = ctx.sourceImagePath;
+        // 覆盖前快照原文件 → 图片目录的 .fcc_cache/（不污染图片目录；中文路径安全）
         std::error_code ec;
-        fs::copy_file(outPath, outPath + ".fcc_bak", fs::copy_options::overwrite_existing, ec);
+        auto slashPos = outPath.find_last_of("\\/");
+        std::string parent = (slashPos != std::string::npos) ? outPath.substr(0, slashPos) : std::string();
+        std::string fname = (slashPos != std::string::npos) ? outPath.substr(slashPos+1) : outPath;
+        if (!parent.empty()) {
+            fs::path bakDir = utf8ToPath(parent) / ".fcc_cache";
+            std::filesystem::create_directories(bakDir, ec);
+            if (!ec && fs::is_directory(bakDir, ec)) {
+                fs::copy_file(utf8ToPath(outPath), bakDir / utf8ToPath(fname + ".fcc_bak"),
+                              fs::copy_options::overwrite_existing, ec);
+            }
+        }
     }
 
     std::string ext;

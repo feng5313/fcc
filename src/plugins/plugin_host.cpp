@@ -1737,6 +1737,14 @@ static int cb_remove_file_from_list(const char* path) {
     return 0;
 }
 
+// v23: 运行期向文件列表添加单个媒体文件（编辑器「另存为」新文件 → 预览条）。
+// 与 cb_remove_file_from_list 同线程（主线程 Lua on_render 回调内）调用；
+// ImageList::addFile 内部完成校验/去重/逻辑重排，并保持当前项不变。
+static bool cb_add_file_to_list(const char* path) {
+    if (!path || !path[0]) return false;
+    return g_viewer.images.addFile(utf8ToPath(std::string(path)));
+}
+
 // ---- v3: plugin interop ----
 static const void* cb_find_plugin_funcs(int category) {
     auto* p = PluginHost::instance().findByCategory((FccPluginCategory)category);
@@ -2690,6 +2698,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->get_language = cb_get_language;
     m_hostApi->add_translation = cb_add_translation;
     m_hostApi->remove_file_from_list = cb_remove_file_from_list;
+    // v23 — runtime add file to image list (editor "Save As" → filmstrip)
+    m_hostApi->add_file_to_list = cb_add_file_to_list;
     m_hostApi->ui_push_font = cb_ui_push_font;
     m_hostApi->ui_pop_font = cb_ui_pop_font;
     // v16 — append-only (keep ABI of prior fields stable)
