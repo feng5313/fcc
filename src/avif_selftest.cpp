@@ -1,12 +1,23 @@
-// avif_selftest.inc — --avif-selftest 内嵌实现 (include 在 main_dx11.cpp 函数体内)
-// 测试项:
-//   1. 硬件检测报告 (MF AV1 MFT)
-//   2. 静态有损 q90 往返 (120x120 渐变, avgDiff 容差)
-//   3. 静态无损往返 (32x32, 逐字节一致)
-//   4. 动画序列 3帧 往返 (帧数/时长/内容)
-//   5. isAvifData/probeSize 探测
-// 输出: cliPrint + 退出码 (0=全部通过)
-{
+// ============================================================================
+// avif_selftest.cpp — AVIF 编解码自测 (纯 CPU)
+// 静态有损/无损、动画序列(跨帧)、探测、硬件检测报告
+// 由 main_dx11.cpp --avif-selftest 调用
+// ============================================================================
+#include "selftest_runner.h"
+#include "avif_codec.h"
+#include "image_save.h"   // cliPrint
+#include "log.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+int avifSelftestMain(const std::string& workDir) {
     using namespace avifc;
     int fails = 0;
     auto pass = [&](const char* name) { cliPrint("[avif-selftest] PASS: %s\n", name); };
@@ -14,6 +25,8 @@
         fails++;
         cliPrint("[avif-selftest] FAIL: %s — %s\n", name, why);
     };
+    std::string tmp = workDir.empty() ? ".peng_st_" : (workDir + "/.peng_st_");
+    auto tmpPath = [&](const char* suffix) { return tmp + suffix; };
 
     cliPrint("[avif-selftest] libavif %s\n", avifc::versionString());
     cliPrint("[avif-selftest] AV1 hw decode: %s, encode: %s (%s)\n",
@@ -124,7 +137,6 @@
                 fail("anim-frames", "frame count mismatch");
             } else {
                 bool durOk = std::abs(frames[1].durationSec - 0.2) < 0.03;
-                // 帧内容: 帧间只有 R 通道差异(跨帧压缩应保留)
                 bool contentOk = true;
                 for (int f = 0; f < N && contentOk; f++)
                     for (int i = 0; i < W * H * 4; i += 4)
@@ -155,5 +167,5 @@
     }
 
     cliPrint(fails == 0 ? "[avif-selftest] ALL PASS\n" : "[avif-selftest] %d FAILED\n", fails);
-    fccForceExitNow(fails == 0 ? 0 : 1);
+    return fails;
 }

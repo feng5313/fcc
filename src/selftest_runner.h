@@ -1,0 +1,14 @@
+#pragma once
+// ============================================================================
+// selftest_runner.h — CLI 自测入口 (纯 CPU, 无 UI/GPU 依赖)
+// 供 main_dx11.cpp --avif-selftest / --fcp-selftest 调用
+// ============================================================================
+#include <string>
+
+// AVIF 编解码自测: 静态有损/无损、动画序列(跨帧)、探测、硬件检测
+// 通过 cliPrint 输出; 返回失败数 (0=全通过)
+int avifSelftestMain(const std::string& workDir);
+
+// FCP 格式自测: 动画fcp往返 + 多层(>64有损q95 / ≤64无损精确)
+// 返回失败数 (0=全通过)
+int fcpSelftestMain(const std::string& workDir);

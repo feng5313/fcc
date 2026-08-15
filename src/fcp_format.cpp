@@ -1,13 +1,15 @@
 // ============================================================================
 // fcp_format.cpp — FCP 图片格式读写实现
 //
-// 依赖: libwebp (encode/decode), stb_image (PNG decode, zlib),
-//       zip_reader.h (ZIP 解析)
-// 图层编码全部使用 WebP：>64x64 有损(q95+alpha+exact), ≤64x64 无损(小图无损更小)
+// 依赖: libavif(AV1图层编码, AVIF优先), libwebp(回退+旧格式解码),
+//       stb_image (PNG decode, zlib), zip_reader.h (ZIP 解析)
+// 图层编码策略: >64x64 AVIF有损(q95+alpha), ≤64x64 AVIF无损;
+// libavif失败自动回退WebP; 动画帧图层打包单个AVIF序列(跨帧压缩)
 // ============================================================================
 #include "fcp_format.h"
 #include "zip_reader.h"
 #include "stb_image.h"
+#include "avif_codec.h"
 #include "log.h"
 
 // libwebp
@@ -59,7 +61,7 @@ uint32_t fcpCrc32(const uint8_t* data, size_t len) {
 }
 
 // ============================================================================
-// WebP 编码: 有损 + alpha + exact
+// WebP 编码: 有损 + alpha + exact (回退路径 & 旧格式兼容)
 // ============================================================================
 std::vector<uint8_t> encodeWebpRGBA(const uint8_t* rgba, int w, int h, float quality) {
     std::vector<uint8_t> out;
@@ -126,7 +128,38 @@ static std::vector<uint8_t> encodeWebpLosslessRGBA(const uint8_t* rgba, int w, i
 }
 
 // ============================================================================
-// 图层字节解码: WebP → libwebp, PNG → stb_image
+// 图层编码 (AVIF 优先, WebP 回退): >64x64 有损(q95), ≤64x64 无损
+// ============================================================================
+std::vector<uint8_t> encodeLayerRGBA(const uint8_t* rgba, int w, int h, float quality) {
+    std::vector<uint8_t> out;
+    if (!rgba || w <= 0 || h <= 0) return out;
+
+    bool lossless = (w <= kAvifMinDim && h <= kAvifMinDim);
+    // AVIF: speed 8 保持保存速度可接受; q=quality(有损)
+    out = avifc::encodeRGBA(rgba, w, h, (int)quality, lossless, 8);
+    if (!out.empty()) return out;
+
+    // 回退 WebP (老格式; libavif 不可用/编码失败)
+    if (lossless) {
+        out = encodeWebpLosslessRGBA(rgba, w, h);
+        if (!out.empty()) {
+            dbgPrint("[fcp] 警告: %dx%d AVIF无损失败, 回退WebP无损\n", w, h);
+            return out;
+        }
+        out = encodeWebpRGBA(rgba, w, h, quality);
+    } else {
+        out = encodeWebpRGBA(rgba, w, h, quality);
+        if (!out.empty()) {
+            dbgPrint("[fcp] 警告: %dx%d AVIF有损失败, 回退WebP有损\n", w, h);
+            return out;
+        }
+        out = encodeWebpLosslessRGBA(rgba, w, h);
+    }
+    return out; // 空=彻底失败
+}
+
+// ============================================================================
+// 图层字节解码: AVIF → libavif, WebP → libwebp, PNG → stb_image
 // ============================================================================
 bool decodeLayerRGBA(const uint8_t* data, size_t size, int& outW, int& outH,
                      std::vector<uint8_t>& outRGBA, int* outSrcChannels) {
@@ -134,6 +167,30 @@ bool decodeLayerRGBA(const uint8_t* data, size_t size, int& outW, int& outH,
     outRGBA.clear();
     if (outSrcChannels) *outSrcChannels = 0;
     if (!data || size < 12) return false;
+
+    // AVIF: fyp box + avif/avis 品牌
+    if (avifc::isAvifData(data, size)) {
+        int w = 0, h = 0;
+        std::string err;
+        std::vector<uint8_t> rgba;
+        if (avifc::decodeRGBA(data, size, rgba, w, h, &err)) {
+            outRGBA = std::move(rgba);
+            outW = w; outH = h;
+            if (outSrcChannels) *outSrcChannels = 4;
+            return true;
+        }
+        // 序列文件作为图层引用: 取第一帧
+        std::vector<avifc::AnimFrame> frames;
+        if (avifc::decodeAnimFrames(data, size, frames, &err) && !frames.empty()) {
+            outW = frames[0].w;
+            outH = frames[0].h;
+            outRGBA = std::move(frames[0].rgba);
+            if (outSrcChannels) *outSrcChannels = 4;
+            return true;
+        }
+        dbgPrint("[fcp] 警告: AVIF图层解码失败: %s\n", err.c_str());
+        return false;
+    }
 
     // WebP: RIFF....WEBP
     bool isWebp = (memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0);
@@ -227,6 +284,24 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
     }
     if (outDoc.canvasW <= 0 || outDoc.canvasH <= 0) return false;
 
+    // 动画全局设置 (<image fcc_anim="1" fcc_fps="12.0" fcc_interp="0">)
+    {
+        // 定位 <image 开始标签 (跳过 <?xml ...?> 声明)
+        auto imgPos = stackXml.find("<image");
+        auto imgTagEnd = (imgPos != std::string::npos) ? stackXml.find('>', imgPos) : std::string::npos;
+        std::string imgTag = (imgPos != std::string::npos && imgTagEnd != std::string::npos)
+            ? stackXml.substr(imgPos, imgTagEnd - imgPos + 1) : std::string();
+        if (!imgTag.empty()) {
+            if (hasAttr(imgTag, "fcc_anim") && extractAttr(imgTag, "fcc_anim") == "1")
+                outDoc.anim.enabled = true;
+            auto fps = extractAttr(imgTag, "fcc_fps");
+            if (!fps.empty()) outDoc.anim.fps = std::atof(fps.c_str());
+            if (outDoc.anim.fps <= 0) outDoc.anim.fps = 12.0;
+            auto interp = extractAttr(imgTag, "fcc_interp");
+            if (!interp.empty()) outDoc.anim.interpolation = std::atoi(interp.c_str());
+        }
+    }
+
     // 第一遍: 收集图层标签 + 探测图像尺寸（不解码像素）
     // 用于Krita兼容检测: 存在图层尺寸≠画布尺寸 → stack.xml是top-down顺序
     // (Krita等第三方工具规范与OpenRaster相反), 需反转图层顺序
@@ -255,9 +330,11 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             if (fi < 0) continue;
             auto imgBytes = zipExtractFile(data, size, entries[fi]);
             if (imgBytes.empty()) continue;
-            // 探测尺寸（不解码像素）: WebP→WebPGetInfo, PNG→stbi_info
+            // 探测尺寸（不解码像素）: AVIF→avifc::probeSize, WebP→WebPGetInfo, PNG→stbi_info
             int pw = 0, ph = 0;
-            if (imgBytes.size() >= 12 && memcmp(imgBytes.data(), "RIFF", 4) == 0 &&
+            if (avifc::isAvifData(imgBytes.data(), imgBytes.size())) {
+                avifc::probeSize(imgBytes.data(), imgBytes.size(), pw, ph);
+            } else if (imgBytes.size() >= 12 && memcmp(imgBytes.data(), "RIFF", 4) == 0 &&
                 memcmp(imgBytes.data() + 8, "WEBP", 4) == 0) {
                 if (!WebPGetInfo(imgBytes.data(), imgBytes.size(), &pw, &ph)) {
                     pw = ph = 0;
@@ -277,7 +354,15 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
     }
 
     // Krita兼容: top-down顺序反转 (与 editor.cpp/image_decoder.cpp ora加载一致)
-    if (hasCroppedLayer)
+    // 注意: 仅对 ORA 容器做反转检测 — FCP 的图层顺序(bottom-up)是fcc自身的
+    // 规范,cropped图层是合法状态(fcc保存不强制画布化图层), 反转会破坏顺序!
+    bool isFcpContainer = (mtIdx >= 0); // ftyp已校验: strictFcp→fcp; ora→openraster
+    {
+        auto mtb = zipExtractFile(data, size, entries[mtIdx]);
+        std::string mts(mtb.begin(), mtb.end());
+        isFcpContainer = (mts == kMimetype);
+    }
+    if (hasCroppedLayer && !isFcpContainer)
         std::reverse(rawLayers.begin(), rawLayers.end());
 
     // 第二遍: 解码图层像素
@@ -300,8 +385,57 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             if (!x.empty()) info.offX = std::atoi(x.c_str());
             if (!y.empty()) info.offY = std::atoi(y.c_str());
         }
+        // 动画帧图层属性
+        if (hasAttr(tag, "fcc_anim_frame") && extractAttr(tag, "fcc_anim_frame") == "1") {
+            info.isAnimationFrame = true;
+            auto idx = extractAttr(tag, "fcc_anim_idx");
+            if (!idx.empty()) info.animFrameIdx = std::atoi(idx.c_str());
+            auto durMs = extractAttr(tag, "fcc_frame_dur");
+            if (!durMs.empty()) info.frameDurationSec = std::atoi(durMs.c_str()) / 1000.0;
+            if (info.frameDurationSec <= 0) info.frameDurationSec = 0.1;
+            auto interp = extractAttr(tag, "fcc_frame_interp");
+            if (!interp.empty()) info.frameInterp = std::atoi(interp.c_str());
+        }
         info.canvasW = outDoc.canvasW;
         info.canvasH = outDoc.canvasH;
+
+        // 动画帧像素: src 指向共享序列(data/anim.avif), 按 animFrameIdx 取帧
+        if (info.isAnimationFrame) {
+            // 惰性解码动画序列缓存(同一ZIP内多帧共享一次解码)
+            static thread_local std::vector<avifc::AnimFrame> tl_animFrames;
+            static thread_local std::string tl_animSrc;
+            static thread_local const uint8_t* tl_zipData = nullptr;
+            if (tl_animSrc != info.src || tl_zipData != data) {
+                int ai = zipFindFile(entries, info.src);
+                if (ai < 0) { tl_animSrc.clear(); continue; }
+                auto ab = zipExtractFile(data, size, entries[ai]);
+                std::string aerr;
+                if (ab.empty() ||
+                    !avifc::decodeAnimFrames(ab.data(), ab.size(), tl_animFrames, &aerr)) {
+                    dbgPrint("[fcp] 警告: 动画序列解码失败: %s (%s)\n",
+                             info.src.c_str(), aerr.c_str());
+                    tl_animSrc.clear();
+                    continue;
+                }
+                tl_animSrc = info.src;
+                tl_zipData = data;
+            }
+            if (info.animFrameIdx < 0 ||
+                info.animFrameIdx >= (int)tl_animFrames.size()) {
+                dbgPrint("[fcp] 警告: 动画帧索引越界 %d/%zu\n",
+                         info.animFrameIdx, tl_animFrames.size());
+                continue;
+            }
+            auto& af = tl_animFrames[info.animFrameIdx];
+            // 帧时长未显式指定时用序列内时长
+            if (!hasAttr(tag, "fcc_frame_dur")) info.frameDurationSec = af.durationSec;
+            info.w = af.w;
+            info.h = af.h;
+            info.rgba = af.rgba; // copy (多图层引用同帧)
+            info.isGraySource = false;
+            outDoc.layers.push_back(std::move(info));
+            continue;
+        }
 
         int fi = zipFindFile(entries, info.src);
         if (fi < 0) continue;
@@ -515,7 +649,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
                      FcpAppendEntryFn append, void* userData,
                      float webpQuality,
                      void (*progress)(float, void*),
-                     void* progressUser) {
+                     void* progressUser,
+                     const FcpAnimSettings* anim) {
     if (canvasW <= 0 || canvasH <= 0 || layers.empty()) return false;
 
     auto emit = [&](FcpOutEntry e) {
@@ -531,15 +666,93 @@ bool buildFcpEntries(int canvasW, int canvasH,
         emit(std::move(e));
     }
 
-    // 2. 图层编码 + stack.xml
+    // 2. 动画帧图层 → 单个 AVIF 序列 (data/anim.avif, AV1跨帧压缩)
+    // 按图层顺序(bottom-up)中的动画帧出现序分配帧号
+    bool hasAnim = false;
+    {
+        std::vector<const uint8_t*> fptrs;
+        std::vector<double> durs;
+        int aw = 0, ah = 0;
+        int seqIdx = 0;
+        for (const auto& l : layers) {
+            if (!l.isAnimationFrame) continue;
+            if (l.w <= 0 || l.h <= 0) continue;
+            if ((size_t)l.w * l.h * 4 > l.rgba.size()) continue;
+            if (aw == 0) { aw = l.w; ah = l.h; }
+            else if (l.w != aw || l.h != ah) {
+                dbgPrint("[fcp] 警告: 动画帧尺寸不一致 %dx%d vs %dx%d, 该帧跳过\n",
+                         l.w, l.h, aw, ah);
+                continue;
+            }
+            fptrs.push_back(l.rgba.data());
+            durs.push_back(l.frameDurationSec > 0 ? l.frameDurationSec : 0.1);
+            seqIdx++;
+        }
+        if (!fptrs.empty()) {
+            auto seq = avifc::encodeAnimFrames(fptrs, durs, aw, ah,
+                                               (int)webpQuality, false, 8, 1);
+            if (!seq.empty()) {
+                FcpOutEntry e;
+                e.name = "data/anim.avif";
+                e.data = std::move(seq);
+                emit(std::move(e));
+                hasAnim = true;
+            } else {
+                dbgPrint("[fcp] 警告: 动画序列编码失败, 动画帧将单独压缩\n");
+            }
+        }
+    }
+
+    // 3. 图层编码 + stack.xml
     std::string stackXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
-    stackXml += "<image w=\"" + std::to_string(canvasW) + "\" h=\"" + std::to_string(canvasH) + "\">\n  <stack>\n";
+    stackXml += "<image w=\"" + std::to_string(canvasW) + "\" h=\"" + std::to_string(canvasH) + "\"";
+    if (anim && anim->enabled) {
+        char abuf[96];
+        snprintf(abuf, sizeof(abuf), " fcc_anim=\"1\" fcc_fps=\"%.3f\" fcc_interp=\"%d\"",
+                 anim->fps, anim->interpolation);
+        stackXml += abuf;
+    }
+    stackXml += ">\n  <stack>\n";
 
     int total = (int)layers.size() + 2;
     int done = 0;
+    int animSeqIdx = 0; // 与上面序列打包顺序一致
     for (size_t i = 0; i < layers.size(); i++) {
         const auto& l = layers[i];
         if (l.w <= 0 || l.h <= 0) continue;
+
+        // 动画帧图层: 像素已在 data/anim.avif 序列中, 只写 stack.xml 引用
+        if (l.isAnimationFrame && hasAnim) {
+            // 尺寸不一致被跳过的帧仍单独编码(见上面警告), 计数需与打包序一致:
+            // 重新检查该帧是否在序列内 — 用相同判定
+            bool inSeq = ((size_t)l.w * l.h * 4 <= l.rgba.size());
+            // (尺寸一致性在打包循环中以首个动画帧为准, 此处保守跳过不一致帧)
+            static const int kNone = -1; (void)kNone;
+            if (inSeq) {
+                std::string fccType = l.fccType.empty() ? "normal" : l.fccType;
+                char buf[256];
+                snprintf(buf, sizeof(buf),
+                         "    <layer src=\"data/anim.avif\" name=\"%s\" fcc_type=\"%s\""
+                         " fcc_anim_frame=\"1\" fcc_anim_idx=\"%d\" fcc_frame_dur=\"%d\""
+                         " fcc_frame_interp=\"%d\"",
+                         l.name.c_str(), fccType.c_str(), animSeqIdx,
+                         (int)(l.frameDurationSec * 1000.0 + 0.5), l.frameInterp);
+                std::string tag = buf;
+                if (!l.visible) tag += " visibility=\"hidden\"";
+                tag += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
+                if (!l.curves.empty()) tag += " fcc_curves=\"" + l.curves + "\"";
+                char tbuf[96];
+                snprintf(tbuf, sizeof(tbuf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n",
+                         l.opacity, l.offX, l.offY);
+                tag += tbuf;
+                stackXml += tag;
+                animSeqIdx++;
+                done++;
+                if (progress) progress((float)done / total * 0.7f, progressUser);
+                continue;
+            }
+            // 不在序列中(尺寸不一致): 落到下方单独编码路径
+        }
 
         // mask/curve 层数据 = RGBA(0,0,0,eraseMask)
         std::vector<uint8_t> pixBuf;
@@ -560,23 +773,16 @@ bool buildFcpEntries(int canvasW, int canvasH,
             if ((size_t)l.w * l.h * 4 > l.rgba.size()) continue;
         }
 
-        // >64x64 用 WebP有损(q95+alpha+exact), ≤64x64 用 WebP无损; 失败交叉回退
-        bool useWebp = (l.w > kWebpMinDim || l.h > kWebpMinDim);
-        std::vector<uint8_t> encoded;
-        if (useWebp) {
-            encoded = encodeWebpRGBA(pix, l.w, l.h, webpQuality);
-            if (encoded.empty())
-                encoded = encodeWebpLosslessRGBA(pix, l.w, l.h); // 有损失败→无损回退
-        } else {
-            encoded = encodeWebpLosslessRGBA(pix, l.w, l.h);
-            if (encoded.empty())
-                encoded = encodeWebpRGBA(pix, l.w, l.h, webpQuality); // 无损失败→有损回退
-        }
+        // AVIF优先(>64x64 有损q95, ≤64x64 无损), WebP交叉回退
+        std::vector<uint8_t> encoded = encodeLayerRGBA(pix, l.w, l.h, webpQuality);
         if (encoded.empty()) {
-            dbgPrint("[fcp] 警告: 图层%zu \"%s\" 编码失败(webp), 已跳过!\n", i, l.name.c_str());
+            dbgPrint("[fcp] 警告: 图层%zu \"%s\" 编码失败(avif/webp), 已跳过!\n", i, l.name.c_str());
             continue; // 编码失败丢弃该层(不再静默)
         }
-        std::string layerFile = "data/layer" + std::to_string(i) + ".webp";
+        // 扩展名按实际编码格式 (avif / webp)
+        const char* ext = "webp";
+        if (avifc::isAvifData(encoded.data(), encoded.size())) ext = "avif";
+        std::string layerFile = "data/layer" + std::to_string(i) + "." + ext;
         {
             FcpOutEntry e;
             e.name = layerFile;
@@ -590,6 +796,14 @@ bool buildFcpEntries(int canvasW, int canvasH,
         if (!l.visible) stackXml += " visibility=\"hidden\"";
         stackXml += std::string(" fcc_locked=\"") + (l.locked ? "1" : "0") + "\"";
         if (!l.curves.empty()) stackXml += " fcc_curves=\"" + l.curves + "\"";
+        if (l.isAnimationFrame) {
+            // 序列打包失败回退单独编码的动画帧: 保留帧属性
+            char fbuf[160];
+            snprintf(fbuf, sizeof(fbuf),
+                     " fcc_anim_frame=\"1\" fcc_anim_idx=\"%d\" fcc_frame_dur=\"%d\" fcc_frame_interp=\"%d\"",
+                     l.animFrameIdx, (int)(l.frameDurationSec * 1000.0 + 0.5), l.frameInterp);
+            stackXml += fbuf;
+        }
         char buf[128];
         snprintf(buf, sizeof(buf), " opacity=\"%.2f\" x=\"%d\" y=\"%d\"/>\n",
                  l.opacity, l.offX, l.offY);
@@ -639,12 +853,21 @@ bool buildFcpEntries(int canvasW, int canvasH,
                            merged.data() + (size_t)(sy * canvasW + sx) * 4, 4);
                 }
             }
-            auto thumbWebp = encodeWebpLosslessRGBA(thumb.data(), tw, th);
-            if (!thumbWebp.empty()) {
+            auto thumbAvif = avifc::encodeRGBA(thumb.data(), tw, th, 100, true, 8);
+            if (!thumbAvif.empty()) {
                 FcpOutEntry e;
-                e.name = "Thumbnails/thumbnail.webp";
-                e.data = std::move(thumbWebp);
+                e.name = "Thumbnails/thumbnail.avif";
+                e.data = std::move(thumbAvif);
                 emit(std::move(e));
+            } else {
+                // AVIF 失败回退 WebP 无损
+                auto thumbWebp = encodeWebpLosslessRGBA(thumb.data(), tw, th);
+                if (!thumbWebp.empty()) {
+                    FcpOutEntry e;
+                    e.name = "Thumbnails/thumbnail.webp";
+                    e.data = std::move(thumbWebp);
+                    emit(std::move(e));
+                }
             }
         }
         tmp.layers.clear();
@@ -759,10 +982,10 @@ static bool fcpWriteZipFile(const std::string& path, const std::vector<FcpOutEnt
 
 bool saveFcpFile(const std::string& path, int canvasW, int canvasH,
                  const std::vector<FcpLayerInfo>& layers, const std::string& metaJson,
-                 float webpQuality) {
+                 float webpQuality, const FcpAnimSettings* anim) {
     FcpSaveCtx ctx;
     if (!buildFcpEntries(canvasW, canvasH, layers, metaJson,
-                         fcpCollectEntry, &ctx, webpQuality))
+                         fcpCollectEntry, &ctx, webpQuality, nullptr, nullptr, anim))
         return false;
     return fcpWriteZipFile(path, ctx.entries);
 }

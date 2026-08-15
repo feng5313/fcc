@@ -15,6 +15,7 @@
 
 #include "file_association.h"
 #include "avif_codec.h"
+#include "selftest_runner.h"
 #include "gl_helpers.h" // g_pixelBuffer, g_fboW, g_fboH, ensureFBO, initFBOFuncs
 #include "i18n.h"
 #include "fcc_jpg.h"
@@ -1151,6 +1152,9 @@ int main(int argc, char **argv) {
   ap.add_argument("--avif-selftest")
       .flag()
       .help("AVIF 编解码自测（无 UI，纯 CPU 往返验证）");
+  ap.add_argument("--fcp-selftest")
+      .flag()
+      .help("FCP 格式自测（动画往返 + 多层有损/无损策略）");
   ap.add_argument("--quality")
       .help("JPEG/WebP 质量 (1-100)")
       .scan<'i', int>()
@@ -1204,7 +1208,14 @@ int main(int argc, char **argv) {
   // ---- AVIF 编解码自测：无 UI，纯 CPU 往返验证后退出 ----
   // 覆盖: 静态有损/无损、动画序列(跨帧)、探测、硬件检测报告
   if (ap.is_used("--avif-selftest")) {
-#include "avif_selftest.inc"
+    int fails = avifSelftestMain(pathToUtf8(fs::current_path()));
+    fccForceExitNow(fails == 0 ? 0 : 1);
+  }
+
+  // ---- FCP 格式自测：动画往返 + 多层有损/无损策略 ----
+  if (ap.is_used("--fcp-selftest")) {
+    int fails = fcpSelftestMain(pathToUtf8(fs::current_path()));
+    fccForceExitNow(fails == 0 ? 0 : 1);
   }
 
   // ---- 命令行转换模式：无 UI，直接转换后退出 ----

@@ -3,20 +3,24 @@
 // fcp_format.h — FCP 图片格式 (fcc Container Picture) 读写核心
 //
 // FCP = fcc 自研多层图片格式，参照 OpenRaster(.ora) 容器结构（ZIP），
-// 区别：图层像素全部用 libwebp 压缩（>64x64: 有损 quality=95 带alpha，exact=1
-// 保留完全透明像素的RGB；≤64x64: 无损）。支持元数据（metadata.json，
-// 可存储 .fcc.json 内容）。
+// 区别：图层像素全部用 libavif(AV1) 压缩（>64x64: 有损 quality=95 带alpha；
+// ≤64x64: 无损）。动画模式下所有动画帧图层打包进单个 AVIF 序列条目
+// (data/anim.avif, AV1 跨帧压缩)。兼容读取旧 WebP/PNG 图层。
+// 支持元数据（metadata.json，可存储 .fcc.json 内容）。
 //
 // ZIP 容器布局（STORED 模式，与 ora 写入器一致）:
 //   mimetype                 "image/x-fcp" (必须第一个)
-//   stack.xml                画布尺寸 + 图层清单（与 ora 同构，src 指向 webp）
-//   data/layerN.webp         图层像素（>64x64: 有损 q95+alpha+exact; ≤64x64: 无损）
+//   stack.xml                画布尺寸 + 图层清单（与 ora 同构，src 指向 avif/webp）
+//   data/layerN.avif         普通图层像素（>64x64: 有损 q95+alpha; ≤64x64: 无损）
+//   data/anim.avif           动画帧图层序列（AVIF sequence, 跨帧压缩, 可选）
 //   metadata.json            .fcc.json 元数据（可选）
-//   Thumbnails/thumbnail.webp  256px 合成缩略图（无损webp）
+//   Thumbnails/thumbnail.avif  256px 合成缩略图（无损AVIF）
 //
 // stack.xml 图层属性（与 ora 完全兼容，fcc 扩展属性原样保留）:
-//   <layer src="data/layer0.webp" name="..." fcc_type="normal|mask|curve|curve-text"
-//          visibility="hidden" fcc_locked="1" fcc_curves="..." opacity="1.0" x="0" y="0"/>
+//   <layer src="data/layer0.avif" name="..." fcc_type="normal|mask|curve|curve-text"
+//          visibility="hidden" fcc_locked="1" fcc_curves="..." opacity="1.0" x="0" y="0"
+//          fcc_anim_frame="1" fcc_anim_src="data/anim.avif" fcc_anim_idx="0"
+//          fcc_frame_dur="100" fcc_frame_interp="none"/>
 // ============================================================================
 #include <cstdint>
 #include <string>
@@ -24,20 +28,23 @@
 
 namespace fcp {
 
-// 默认 WebP 压缩质量（有损带 alpha）
+// 默认 AVIF 压缩质量（有损带 alpha）
 constexpr float kDefaultWebpQuality = 95.f;
-// 超过此分辨率(宽或高)的图层用有损 WebP(q95)，否则用无损 WebP
+// 兼容旧名（调用方仍传该参数, 语义映射到 AVIF quality）
+constexpr float kDefaultAvifQuality = 95.f;
+// 超过此分辨率(宽或高)的图层用有损 AVIF(q95)，否则用无损 AVIF
 constexpr int kWebpMinDim = 64;
+constexpr int kAvifMinDim = 64;
 // FCP mimetype
 constexpr const char* kMimetype = "image/x-fcp";
 
 // ============================================================================
-// WebP 编码（有损 + alpha，exact=1）
-// rgba: RGBA8 像素（stride = w*4）
-// 返回空 vector 表示失败
+// 图层压缩编码（AVIF 优先, WebP 回退）: RGBA → 图层字节
+// >64x64: AVIF 有损(q95); ≤64x64: AVIF 无损
+// libavif 不可用/编码失败时回退 WebP（老格式兼容）
 // ============================================================================
-std::vector<uint8_t> encodeWebpRGBA(const uint8_t* rgba, int w, int h,
-                                    float quality = kDefaultWebpQuality);
+std::vector<uint8_t> encodeLayerRGBA(const uint8_t* rgba, int w, int h,
+                                     float quality = kDefaultAvifQuality);
 
 // ============================================================================
 // 通用图层字节解码：根据字节头自动识别 WebP/PNG（返回 RGBA）
@@ -51,7 +58,7 @@ bool decodeLayerRGBA(const uint8_t* data, size_t size, int& outW, int& outH,
 // 图层数据（解码中间结构，编辑器加载用）
 // ============================================================================
 struct FcpLayerInfo {
-    std::string src;          // data/layerN.webp|png
+    std::string src;          // data/layerN.avif|webp|png 或动画帧内部引用
     std::string name;
     std::string fccType;      // normal|mask|curve|curve-text
     std::string curves;       // 序列化锚点（curve图层）
@@ -64,10 +71,24 @@ struct FcpLayerInfo {
     // 保持x/y与图层尺寸不变即可无损转码
     int canvasW = 0, canvasH = 0; // 图层来源画布尺寸(转码校验用, 0=未知)
     bool isGraySource = false;    // 旧版ORA灰度mask兼容标记
+    // ---- 动画帧属性 (fcp动画模式) ----
+    bool isAnimationFrame = false;  // 动画帧图层标记
+    int animFrameIdx = 0;           // 在动画序列中的帧序(0基)
+    double frameDurationSec = 0.1;  // 帧时长(秒)
+    int frameInterp = 0;            // 帧插值: 0=none 1=linear 2=fade
     // 解码后填充:
     int w = 0, h = 0;                 // 图层像素尺寸（从图像数据探测）
     std::vector<uint8_t> rgba;        // 图层RGBA（普通层）
     std::vector<uint8_t> eraseMask;   // 擦除mask（mask/curve层）
+};
+
+// ============================================================================
+// FCP 文档动画全局设置 (stack.xml <image> 属性)
+// ============================================================================
+struct FcpAnimSettings {
+    bool enabled = false;        // 动画模式
+    double fps = 12.0;           // 帧率
+    int interpolation = 0;       // 全局帧插值: 0=none 1=linear 2=fade
 };
 
 // ============================================================================
@@ -78,6 +99,7 @@ struct FcpDocument {
     int canvasW = 0, canvasH = 0;
     std::vector<FcpLayerInfo> layers;      // bottom-up 顺序（与fcc保存的ora一致）
     std::string metadataJson;              // metadata.json 内容（可空）
+    FcpAnimSettings anim;                  // 动画全局设置
     bool loaded = false;
 };
 
@@ -118,21 +140,24 @@ struct FcpOutEntry {
 using FcpAppendEntryFn = void(*)(FcpOutEntry entry, void* userData);
 
 // 生成所有 FCP ZIP 条目（不含写入磁盘），通过 append 回调按序输出
-// mimeType → data/*(webp) → stack.xml → metadata.json → Thumbnails/thumbnail.webp
+// mimeType → data/*(avif/webp/anim.avif) → stack.xml → metadata.json → Thumbnails/thumbnail.avif
+// 动画帧图层(isAnimationFrame=true)打包为单个 data/anim.avif 序列(跨帧压缩)
 bool buildFcpEntries(int canvasW, int canvasH,
                      const std::vector<FcpLayerInfo>& layers,
                      const std::string& metaJson,
                      FcpAppendEntryFn append, void* userData,
-                     float webpQuality = kDefaultWebpQuality,
+                     float webpQuality = kDefaultAvifQuality,
                      void (*progress)(float, void*) = nullptr,
-                     void* progressUser = nullptr);
+                     void* progressUser = nullptr,
+                     const FcpAnimSettings* anim = nullptr);
 
 // 单文件保存（异步保存线程内部使用；写文件由调用方完成也可以用这个便捷版）
 bool saveFcpFile(const std::string& path,
                  int canvasW, int canvasH,
                  const std::vector<FcpLayerInfo>& layers,
                  const std::string& metaJson,
-                 float webpQuality = kDefaultWebpQuality);
+                 float webpQuality = kDefaultAvifQuality,
+                 const FcpAnimSettings* anim = nullptr);
 
 // ============================================================================
 // 元数据: {dir}/.fcc_cache/{name}.fcc.json 内容读取（内嵌到 metadata.json 用）
