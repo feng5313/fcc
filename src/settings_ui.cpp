@@ -1037,7 +1037,7 @@ void renderContextMenu() {
           ofn.hwndOwner = nullptr;
           ofn.lpstrFile = szFile;
           ofn.nMaxFile = MAX_PATH;
-          ofn.lpstrFilter = L"媒体文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.m4v;*.mpg;*.mpeg;*.ts;*.m2ts;*.3gp;*.vob;*.ogv;*.mts;*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts;*.alac;*.caf;*.cue\0所有文件\0*.*\0";
+          ofn.lpstrFilter = L"媒体文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcp;*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.m4v;*.mpg;*.mpeg;*.ts;*.m2ts;*.3gp;*.vob;*.ogv;*.mts;*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts;*.alac;*.caf;*.cue\0所有文件\0*.*\0";
           ofn.nFilterIndex = 1;
           ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
           if (GetOpenFileNameW(&ofn)) {
@@ -1084,7 +1084,7 @@ void renderContextMenu() {
           ofn.hwndOwner = nullptr;
           ofn.lpstrFile = szFile;
           ofn.nMaxFile = MAX_PATH;
-          ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora\0所有文件\0*.*\0";
+          ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcp\0所有文件\0*.*\0";
           ofn.nFilterIndex = 1;
           ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
           if (GetOpenFileNameW(&ofn)) {

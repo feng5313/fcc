@@ -234,7 +234,7 @@ static void CleanOldShortcuts(){
 
 // === File association extension definitions ===
 struct ExtCat{const wchar_t* name;const char*const* exts;int count;};
-static const char* const kImgExts[]={"jpg","jpeg","png","gif","webp","bmp","tga","tif","tiff","ico","svg","pcx","cur","ani","xcur","ora"};
+static const char* const kImgExts[]={"jpg","jpeg","png","gif","webp","bmp","tga","tif","tiff","ico","svg","pcx","cur","ani","xcur","ora","fcp"};
 static const char* const kVidExts[]={"mp4","mkv","avi","mov","wmv","flv","webm","m4v","mpg","mpeg","ts","m2ts","3gp","vob","ogv","mts"};
 static const char* const kMusExts[]={"mp3","flac","wav","ogg","oga","m4a","aac","opus","wma","ape","mka","aiff","aif","amr","mid","midi","ac3","dts","alac","caf","cue"};
 static const int kNumImg=sizeof(kImgExts)/sizeof(kImgExts[0]);

@@ -24,6 +24,7 @@
 #include "stb_image.h"
 #include "stb_image_write.h"
 #include "zip_reader.h"
+#include "../fcp_format.h"
 #include "../settings_ui.h"
 #include "../texture_cache.h"
 #include "../softbody_render.h"
@@ -1119,7 +1120,7 @@ bool ensureEditorInitialized() {
             ext = ext.substr(dot);
             std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         }
-        if (ext == ".ora") {
+        if (ext == ".ora" || ext == ".fcp") {
             bool firstLockAttrMissing = false; // 旧版ORA缺省锁定属性时0号默认锁定
             auto fdata = readFileBytes(path);
             if (!fdata.empty()) {
@@ -1174,12 +1175,16 @@ bool ensureEditorInitialized() {
                         // 提取visibility
                         bool visible = true;
                         if (layerTag.find("visibility=\"hidden\"") != std::string::npos) visible = false;
-                        // 提取x,y offset
+                        // 提取x,y offset (边界限定: 防止 y=" 误匹配 opacity="..." 尾部)
                         int offX = 0, offY = 0;
-                        auto xPos = layerTag.find("x=\"");
-                        if (xPos != std::string::npos) offX = std::atoi(layerTag.c_str() + xPos + 3);
-                        auto yPos = layerTag.find("y=\"");
-                        if (yPos != std::string::npos) offY = std::atoi(layerTag.c_str() + yPos + 3);
+                        {
+                            auto xPos = layerTag.find(" x=\"");
+                            if (xPos == std::string::npos) xPos = layerTag.find("<x=\"");
+                            if (xPos != std::string::npos) offX = std::atoi(layerTag.c_str() + xPos + 4);
+                            auto yPos = layerTag.find(" y=\"");
+                            if (yPos == std::string::npos) yPos = layerTag.find("<y=\"");
+                            if (yPos != std::string::npos) offY = std::atoi(layerTag.c_str() + yPos + 4);
+                        }
                         // 提取fcc_type (mask/curve/curve-text/normal)
                         bool isMaskLayer = false, isCurveLayer = false;
                         bool isTextMask = false;
@@ -1190,24 +1195,23 @@ bool ensureEditorInitialized() {
                         bool layerLocked = false;
                         bool hasLockAttr = layerTag.find("fcc_locked=") != std::string::npos;
                         if (hasLockAttr && layerTag.find("fcc_locked=\"1\"") != std::string::npos) layerLocked = true;
-                        // 从ZIP提取PNG并解码
+                        // 从ZIP提取图像并解码（PNG→stb, WebP→libwebp: FCP图层数据）
                         if (!src.empty()) {
                             int fi = zipFindFile(entries, src);
                             if (fi >= 0) {
                                 auto pngData = zipExtractFile(fdata.data(), fdata.size(), entries[fi]);
                                 if (!pngData.empty()) {
-                                    int lw = 0, lh = 0, lch = 0;
-                                    unsigned char* rgba = stbi_load_from_memory(pngData.data(), (int)pngData.size(), &lw, &lh, &lch, 4);
+                                    int lw = 0, lh = 0;
+                                    std::vector<uint8_t> rgbaVec;
+                                    int srcComp = 0;
+                                    unsigned char* rgba = nullptr;
+                                    if (fcp::decodeLayerRGBA(pngData.data(), pngData.size(), lw, lh, rgbaVec, &srcComp))
+                                        rgba = rgbaVec.data();
                                     if (rgba && lw > 0 && lh > 0) {
-                                        // 检测Krita格式: PNG尺寸≠画布尺寸
+                                        // 检测Krita格式: 图层尺寸≠画布尺寸
                                         if (lw != canvasW || lh != canvasH) hasCroppedLayer = true;
-                                        // 检测PNG原始通道数: 灰度PNG(stbi_info comp<=2)需要特殊处理
-                                        // 旧版ORA(commit 49914e04)将mask保存为灰度PNG, 灰度值=eraseMask
-                                        // stbi_load(4通道)将灰度转为RGBA(G,G,G,255), alpha被强制为255
-                                        // 新版ORA保存为RGBA, alpha=eraseMask值
-                                        int infoW, infoH, infoComp;
-                                        stbi_info_from_memory(pngData.data(), (int)pngData.size(), &infoW, &infoH, &infoComp);
-                                        bool isGrayPNG = (infoComp <= 2);
+                                        // 灰度源(旧版ORA mask灰度PNG)检测: 原始通道数≤2
+                                        bool isGrayPNG = (srcComp > 0 && srcComp <= 2);
                                         auto l = std::make_unique<Layer>(lname, canvasW, canvasH);
                                         if (isMaskLayer || isCurveLayer) {
                                             // mask/curve图层: eraseMask从PNG提取
@@ -1252,7 +1256,6 @@ bool ensureEditorInitialized() {
                                                 }
                                             }
                                         }
-                                        stbi_image_free(rgba);
                                         // 恢复curve锚点
                                         if (isCurveLayer) {
                                             auto curvesAttr = layerTag.find("fcc_curves=\"");
@@ -1327,11 +1330,11 @@ bool ensureEditorInitialized() {
                         int miIdx = zipFindFile(entries, "mergedimage.png");
                         if (miIdx >= 0) {
                             auto pngData = zipExtractFile(fdata.data(), fdata.size(), entries[miIdx]);
-                            int lw = 0, lh = 0, lch = 0;
-                            unsigned char* rgba = stbi_load_from_memory(pngData.data(), (int)pngData.size(), &lw, &lh, &lch, 4);
-                            if (rgba) {
-                                ctx.loadFromRGBA(rgba, lw, lh, path);
-                                stbi_image_free(rgba);
+                            int lw = 0, lh = 0;
+                            std::vector<uint8_t> rgbaVec;
+                            if (fcp::decodeLayerRGBA(pngData.data(), pngData.size(), lw, lh, rgbaVec) &&
+                                lw > 0 && lh > 0) {
+                                ctx.loadFromRGBA(rgbaVec.data(), lw, lh, path);
                             }
                         }
                     }
@@ -1443,7 +1446,9 @@ bool ensureEditorInitialized() {
         }
     }
 
-    int maxDim = 2048;
+    // maxDim=0: 不降采样, 保持原始分辨率（编辑保存不允许改变分辨率）
+    // (8/15前曾是2048, 大图进编辑器被强制缩小导致保存后分辨率改变)
+    int maxDim = 0;
     PixelData pd = decodeFileDownsampled(path, maxDim);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         dbgPrint("[editor] decode failed: %s\n", path.c_str());
@@ -1591,8 +1596,8 @@ bool editorImportLayers(const std::string& path) {
         dbgPrint("[editor] animation decode failed, fallback: %s\n", path.c_str());
     }
 
-    // 普通图片格式
-    int maxDim = 4096;
+    // 普通图片格式: maxDim=0 不降采样（导入图层保持原始分辨率）
+    int maxDim = 0;
     PixelData pd = decodeFileDownsampled(path, maxDim);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         dbgPrint("[editor] import decode failed: %s\n", path.c_str());
@@ -1660,6 +1665,114 @@ bool editorIsSaving() {
 }
 bool editorSaveSucceeded() {
     return g_asyncSave.done.load() && g_asyncSave.success.load();
+}
+
+// ============================================================================
+// WebP保存模式: 0=自动 1=动画(图层作为帧) 2=合并(图层完全合并)
+// ============================================================================
+static int g_webpSaveMode = 0;
+void editorSetWebpSaveMode(int mode) { g_webpSaveMode = mode; }
+int editorGetWebpSaveMode() { return g_webpSaveMode; }
+
+// 保存对话框后处理: 无扩展名时按所选过滤器索引补默认扩展名
+std::string editorSaveDialogPostProcess(std::string path, int filterIndex,
+                                        const char* const* filterToExt) {
+    auto dot = path.find_last_of('.');
+    auto slash = path.find_last_of("/\\");
+    // 无扩展名: 不存在'.' 或 '.'在目录分隔符之前(如 "D:\a.b\file")
+    bool hasExt = (dot != std::string::npos) && (slash == std::string::npos || dot > slash);
+    if (!hasExt) {
+        if (filterToExt) {
+            for (int i = 0; filterToExt[i]; i++) {
+                if (i + 1 == filterIndex) {
+                    path += filterToExt[i];
+                    break;
+                }
+            }
+        }
+    }
+    return path;
+}
+
+// ============================================================================
+// FCP格式 (.fcp): 参照ora容器, 图层用webp压缩(q95带alpha), 嵌入.fcc.json元数据
+// ============================================================================
+// Layer* → FcpLayerInfo 快照（曲线锚点序列化与ORA一致）
+static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l) {
+    if (!l) return;
+    out.name = l->name;
+    out.opacity = l->opacity;
+    out.visible = l->visible;
+    out.locked = l->locked;
+    out.offX = (int)l->offsetX;
+    out.offY = (int)l->offsetY;
+    out.w = l->w;
+    out.h = l->h;
+    if (l->isMaskLayer) out.fccType = "mask";
+    else if (l->isCurveLayer && l->isTextMask) out.fccType = "curve-text";
+    else if (l->isCurveLayer) out.fccType = "curve";
+    else out.fccType = "normal";
+
+    bool isMaskOrCurve = (l->isMaskLayer || l->isCurveLayer) && l->hasEraseMask();
+    if (isMaskOrCurve) {
+        out.eraseMask = l->eraseMask;
+    } else {
+        if (l->pixels.size() >= (size_t)l->w * l->h * 4)
+            out.rgba = l->pixels;
+    }
+    // 曲线锚点序列化 (与ORA相同格式)
+    if (l->isCurveLayer && !l->curveAnchors.empty()) {
+        std::string cd;
+        for (size_t ci = 0; ci < l->curveAnchors.size(); ci++) {
+            bool isRect = (ci < l->curveIsRect.size()) ? l->curveIsRect[ci] : false;
+            bool isInverted = (ci < l->curveInverted.size()) ? l->curveInverted[ci] : false;
+            if (isRect) cd += "R:";
+            if (isInverted) cd += "I:";
+            for (size_t ai = 0; ai < l->curveAnchors[ci].size(); ai++) {
+                char cb[64];
+                snprintf(cb, sizeof(cb), "%s%.6f,%.6f", (ci > 0 || ai > 0) ? ";" : "",
+                         l->curveAnchors[ci][ai].x, l->curveAnchors[ci][ai].y);
+                cd += cb;
+            }
+            if (ci + 1 < l->curveAnchors.size()) cd += "|";
+        }
+        out.curves = cd;
+    }
+}
+
+// 收集FCP元数据: .fcc.json sidecar 内容（若存在）
+static std::string collectFcpMetadata() {
+    auto& ctx = g_ctx;
+    if (ctx.sourceImagePath.empty()) return "";
+    return fcp::readSidecarFccJson(ctx.sourceImagePath);
+}
+
+// FCP条目收集适配器: fcp::FcpOutEntry → editor::ZipEntry (复用writeZipFile)
+static void fcpEntryToZip(fcp::FcpOutEntry entry, void* userData) {
+    auto* entries = (std::vector<ZipEntry>*)userData;
+    ZipEntry e;
+    e.name = std::move(entry.name);
+    e.data = std::move(entry.data);
+    e.crc32_val = entry.crc32_val;
+    entries->push_back(std::move(e));
+}
+
+// 保存为FCP格式（同步版本, 与editorSaveOpenRaster对应）
+static bool editorSaveFcp(const std::string& path) {
+    auto& ctx = g_ctx;
+    if (ctx.canvasW <= 0) return false;
+    std::vector<fcp::FcpLayerInfo> fl;
+    fl.reserve(ctx.layers.size());
+    for (auto& l : ctx.layers) {
+        fcp::FcpLayerInfo info;
+        fillFcpLayerInfo(info, l.get());
+        fl.push_back(std::move(info));
+    }
+    std::string meta = collectFcpMetadata();
+    std::vector<ZipEntry> entries;
+    if (!fcp::buildFcpEntries(ctx.canvasW, ctx.canvasH, fl, meta, fcpEntryToZip, &entries))
+        return false;
+    return writeZipFile(path, entries);
 }
 
 // 保存为OpenRaster(.ora)多层格式
@@ -1984,7 +2097,7 @@ bool editorSave(bool saveAs) {
     std::string outPath;
     if (saveAs || ctx.sourceImagePath.empty()) {
 #ifdef _WIN32
-        // 默认文件名 = 原始文件名(去扩展名) + .ora
+        // 默认文件名 = 原始文件名(去扩展名) + .fcp
         std::string baseName;
         if (!ctx.sourceImagePath.empty()) {
             auto slashPos = ctx.sourceImagePath.find_last_of("/\\");
@@ -1993,19 +2106,39 @@ bool editorSave(bool saveAs) {
             if (dotPos != std::string::npos) baseName = baseName.substr(0, dotPos);
         }
         if (baseName.empty()) baseName = "image";
-        std::string defName = baseName + ".ora";
+        std::string defName = baseName + ".fcp";
         wchar_t szFile[MAX_PATH] = {};
         MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
         OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = L"OpenRaster(\u591a\u5c42)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0WebP\0*.webp\0ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0All\0*.*\0";
+        // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
+        // 索引: 1=FCP 2=ORA 3=WebP动画 4=WebP合并 5=PNG 6=JPEG 7=BMP 8=TGA 9=ICO 10=ANI 11=All
+        ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
+                          L"OpenRaster(\u591a\u5c42)\0*.ora\0"
+                          L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
+                          L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
+                          L"PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0BMP\0*.bmp\0TGA\0*.tga\0"
+                          L"ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0"
+                          L"All\0*.*\0";
         ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrDefExt = L"ora"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
         if (!GetSaveFileNameW(&ofn)) return false;
         std::wstring ws(szFile);
         outPath.resize(WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr) - 1);
         WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, outPath.data(), (int)outPath.size()+1, nullptr, nullptr);
+        // 无扩展名: 按过滤器索引补默认扩展名 (索引3/4都=webp)
+        {
+            static const char* const kFilterExt[] = {
+                ".fcp", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
+                ".tga", ".ico", ".ani", nullptr
+            };
+            outPath = editorSaveDialogPostProcess(outPath, (int)ofn.nFilterIndex, kFilterExt);
+        }
+        // WebP模式由过滤器决定: 3=动画(图层为帧) 4=合并, 其它格式重置为自动
+        if (ofn.nFilterIndex == 3) g_webpSaveMode = 1;
+        else if (ofn.nFilterIndex == 4) g_webpSaveMode = 2;
+        else g_webpSaveMode = 0;
 #else
-        outPath = ctx.sourceImagePath.empty() ? "edited.ora" : ctx.sourceImagePath + "_edited.ora";
+        outPath = ctx.sourceImagePath.empty() ? "edited.fcp" : ctx.sourceImagePath + "_edited.fcp";
 #endif
     } else {
         outPath = ctx.sourceImagePath;
@@ -2017,6 +2150,13 @@ bool editorSave(bool saveAs) {
     auto dot = outPath.find_last_of('.');
     if (dot != std::string::npos) { ext = outPath.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
 
+    // FCP多层格式 (webp压缩图层)
+    if (ext == "fcp") {
+        bool ok = editorSaveFcp(outPath);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
+
     // OpenRaster多层格式
     if (ext == "ora") {
         bool ok = editorSaveOpenRaster(outPath);
@@ -2024,13 +2164,17 @@ bool editorSave(bool saveAs) {
         return ok;
     }
 
-    // WebP格式 (多图层=动画, 单图层=静态)
+    // WebP格式: 按保存模式 — 动画(图层作为帧)/合并(完全合并)/自动(多普通层→动画)
     if (ext == "webp") {
-        int normalLayers = 0;
-        for (auto& l : ctx.layers) if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
         bool ok;
-        if (normalLayers > 1) ok = editorSaveWebP(outPath);
-        else ok = editorSaveStaticWebP(outPath, buf, ctx.canvasW, ctx.canvasH);
+        if (g_webpSaveMode == 2) {
+            ok = editorSaveStaticWebP(outPath, buf, ctx.canvasW, ctx.canvasH);
+        } else {
+            int normalLayers = 0;
+            for (auto& l : ctx.layers) if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
+            if (g_webpSaveMode == 1 || normalLayers > 1) ok = editorSaveWebP(outPath);
+            else ok = editorSaveStaticWebP(outPath, buf, ctx.canvasW, ctx.canvasH);
+        }
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
@@ -2053,6 +2197,7 @@ bool editorSave(bool saveAs) {
     if (ext == "png") rc = stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
     else if (ext == "jpg" || ext == "jpeg") rc = stbi_write_jpg(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), g_config.jpegQuality);
     else if (ext == "bmp") rc = stbi_write_bmp(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
+    else if (ext == "tga") rc = stbi_write_tga(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
     else { outPath += ".png"; rc = stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4); }
     if (rc) { ctx.backupDirty = false; ctx.compositeDirty = true; }
     return rc != 0;
@@ -2069,18 +2214,28 @@ bool editorSaveToPath(const std::string& path) {
     auto dot = path.find_last_of('.');
     if (dot != std::string::npos) { ext = path.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
 
+    // FCP多层格式
+    if (ext == "fcp") {
+        bool ok = editorSaveFcp(path);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
     if (ext == "ora") {
         bool ok = editorSaveOpenRaster(path);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
-    // WebP格式 (多图层=动画, 单图层=静态)
+    // WebP格式: 按保存模式 — 动画(图层作为帧)/合并(完全合并)/自动(多普通层→动画)
     if (ext == "webp") {
-        int normalLayers = 0;
-        for (auto& l : ctx.layers) if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
         bool ok;
-        if (normalLayers > 1) ok = editorSaveWebP(path);
-        else ok = editorSaveStaticWebP(path, buf, ctx.canvasW, ctx.canvasH);
+        if (g_webpSaveMode == 2) {
+            ok = editorSaveStaticWebP(path, buf, ctx.canvasW, ctx.canvasH);
+        } else {
+            int normalLayers = 0;
+            for (auto& l : ctx.layers) if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
+            if (g_webpSaveMode == 1 || normalLayers > 1) ok = editorSaveWebP(path);
+            else ok = editorSaveStaticWebP(path, buf, ctx.canvasW, ctx.canvasH);
+        }
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
@@ -2100,6 +2255,7 @@ bool editorSaveToPath(const std::string& path) {
     if (ext == "png") rc = stbi_write_png(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
     else if (ext == "jpg" || ext == "jpeg") rc = stbi_write_jpg(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), g_config.jpegQuality);
     else if (ext == "bmp") rc = stbi_write_bmp(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
+    else if (ext == "tga") rc = stbi_write_tga(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
     else { std::string p2 = path + ".png"; rc = stbi_write_png(p2.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4); }
     if (rc) { ctx.backupDirty = false; ctx.compositeDirty = true; }
     return rc != 0;
@@ -2127,13 +2283,49 @@ void editorSaveToPathAsync(const std::string& path) {
     auto dot = path.find_last_of('.');
     if (dot != std::string::npos) { ext = path.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
 
-    if (ext != "ora") {
-        // 非ORA格式: 同步保存(非ORA通常很快)
+    if (ext != "ora" && ext != "fcp") {
+        // 非ORA/FCP格式: 同步保存(通常很快)
         bool ok = editorSaveToPath(path);
         g_asyncSave.success.store(ok);
         g_asyncSave.progress.store(1.f);
         g_asyncSave.done.store(true);
         g_asyncSave.active.store(false);
+        return;
+    }
+
+    // === FCP格式: 主线程快照FcpLayerInfo+元数据, 工作线程webp/png压缩+ZIP写入 ===
+    if (ext == "fcp") {
+        std::vector<fcp::FcpLayerInfo> fl;
+        fl.reserve(ctx.layers.size());
+        for (auto& l : ctx.layers) {
+            if (!l) continue;
+            fcp::FcpLayerInfo info;
+            fillFcpLayerInfo(info, l.get());
+            fl.push_back(std::move(info));
+        }
+        std::string meta = collectFcpMetadata();
+        int snapW = ctx.canvasW, snapH = ctx.canvasH;
+        std::string threadPath = path;
+        g_asyncSave.thread = std::thread([threadPath, fl=std::move(fl), meta, snapW, snapH]() {
+            std::vector<ZipEntry>& entries = g_asyncSave.entries;
+            entries.clear();
+            struct Ctx {
+                std::vector<ZipEntry>* out;
+                std::atomic<float>* progress;
+            } c{&entries, &g_asyncSave.progress};
+            bool built = fcp::buildFcpEntries(snapW, snapH, fl, meta, fcpEntryToZip, &entries,
+                                              fcp::kDefaultWebpQuality,
+                                              [](float p, void* u) {
+                                                  auto* cc = (Ctx*)u;
+                                                  cc->progress->store(p);
+                                              }, &c);
+            bool ok = built && writeZipFile(threadPath, entries);
+            g_asyncSave.success.store(ok);
+            g_asyncSave.progress.store(1.f);
+            g_asyncSave.done.store(true);
+            g_asyncSave.active.store(false);
+            if (ok) { g_ctx.backupDirty = false; g_ctx.compositeDirty = true; }
+        });
         return;
     }
 
@@ -2659,8 +2851,26 @@ void editorSaveAdjustData() {
 static json loadImageAdjustJson(const std::string& imagePath) {
     std::string cachePath = getFccCacheJsonPath(imagePath);
     std::ifstream jf = openUtf8Ifstream_ed(cachePath);
-    if (!jf)
+    if (!jf) {
+        // FCP文件: sidecar不存在时从文件内嵌metadata.json恢复
+        std::string pext = imagePath;
+        auto pdot = pext.find_last_of('.');
+        if (pdot != std::string::npos) {
+            pext = pext.substr(pdot);
+            std::transform(pext.begin(), pext.end(), pext.begin(), ::tolower);
+        }
+        if (pext == ".fcp") {
+            fcp::FcpDocument doc;
+            if (fcp::loadFcp(imagePath, doc) && !doc.metadataJson.empty()) {
+                try {
+                    json j = json::parse(doc.metadataJson);
+                    if (j.is_object() && j.contains("adjust"))
+                        return j["adjust"];
+                } catch (...) {}
+            }
+        }
         return json::object();
+    }
     try {
         json j;
         jf >> j;

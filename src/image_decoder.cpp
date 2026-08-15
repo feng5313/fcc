@@ -6,6 +6,7 @@
 #include "log.h"
 #include "plugins/fcc_plugin_api.h"
 #include "texture_cache.h"  // getAvailableImageBudget / clampMaxDimByBudget
+#include "fcp_format.h"
 
 // libwebp — WebP 解码
 #include "webp/decode.h"
@@ -1074,10 +1075,26 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
     }
     // OpenRaster (.ora): ZIP包, 提取 mergedimage.png 解码
     // fcc自身保存的ora不含mergedimage.png(省空间), 需从stack.xml合成图层
-    if (ext == ".ora") {
+    if (ext == ".ora" || ext == ".fcp") {
         auto fdata_ora = readFileBytes(path);
         if (fdata_ora.empty()) return result;
+        // FCP 格式: mimetype=image/x-fcp, 图层为webp/png, 走专用合成器
+        if (ext == ".fcp") {
+            fcp::FcpDocument doc;
+            if (fcp::parseFcp(fdata_ora.data(), fdata_ora.size(), doc)) {
+                std::vector<uint8_t> composited;
+                if (fcp::compositeFcp(doc, composited)) {
+                    result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(composited));
+                    result.w = doc.canvasW; result.h = doc.canvasH;
+                    result.origW = doc.canvasW; result.origH = doc.canvasH;
+                    return applyMaxDim(std::move(result), maxDim);
+                }
+            }
+            // FCP 解析失败 → 继续走下方 ora 兼容路径(容错)
+            dbgPrint("[解码] fcp 专用解析失败, 回退 ora 兼容路径: %s\n", path.c_str());
+        }
         auto entries = zipReadEntries(fdata_ora.data(), fdata_ora.size());
+        // 注: FCP 走上方专用解析器, 不会到这; ora 无 mergedimage.png 时合成图层
         int idx = zipFindFile(entries, "mergedimage.png");
         if (idx < 0) { // 尝试带路径前缀
             for (size_t i = 0; i < entries.size(); i++) {
@@ -1153,10 +1170,15 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                     // 提取visibility
                     if (layerTag.find("visibility=\"hidden\"") != std::string::npos) info.visible = false;
                     // 提取x,y offset
-                    auto xPos = layerTag.find("x=\"");
-                    if (xPos != std::string::npos) info.offX = std::atoi(layerTag.c_str() + xPos + 3);
-                    auto yPos = layerTag.find("y=\"");
-                    if (yPos != std::string::npos) info.offY = std::atoi(layerTag.c_str() + yPos + 3);
+                    // 提取x,y offset (边界限定: 防止 y=" 误匹配 opacity="..." 尾部)
+                    {
+                        auto xPos = layerTag.find(" x=\"");
+                        if (xPos == std::string::npos) xPos = layerTag.find("<x=\"");
+                        if (xPos != std::string::npos) info.offX = std::atoi(layerTag.c_str() + xPos + 4);
+                        auto yPos = layerTag.find(" y=\"");
+                        if (yPos == std::string::npos) yPos = layerTag.find("<y=\"");
+                        if (yPos != std::string::npos) info.offY = std::atoi(layerTag.c_str() + yPos + 4);
+                    }
                     // 读取PNG尺寸(不解码像素)
                     if (!info.src.empty()) {
                         int fi2 = zipFindFile(entries, info.src);
@@ -1190,16 +1212,17 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                     if (fi < 0) continue;
                     auto pngBuf = zipExtractFile(fdata_ora.data(), fdata_ora.size(), entries[fi]);
                     if (pngBuf.empty()) continue;
-                    int lw = 0, lh = 0, lch = 0;
-                    unsigned char* rgba = stbi_load_from_memory(pngBuf.data(), (int)pngBuf.size(), &lw, &lh, &lch, 4);
-                    if (!rgba || lw <= 0 || lh <= 0) { if (rgba) stbi_image_free(rgba); continue; }
-                    // 检测PNG原始通道数: 灰度PNG(stbi_info comp<=2)需要特殊处理
-                    // 旧版ORA(commit 49914e04)将mask保存为灰度PNG, 灰度值=eraseMask
-                    // stbi_load(4通道)将灰度转为RGBA(G,G,G,255), alpha被强制为255
-                    // 新版ORA保存为RGBA, alpha=eraseMask值
-                    int infoW, infoH, infoComp;
-                    stbi_info_from_memory(pngBuf.data(), (int)pngBuf.size(), &infoW, &infoH, &infoComp);
-                    bool isGrayPNG = (infoComp <= 2);
+                    int lw = 0, lh = 0;
+                    std::vector<uint8_t> rgbaVec;
+                    // 统一解码: PNG→stb, WebP→libwebp (FCP图层数据可能是webp)
+                    int srcComp = 0;
+                    unsigned char* rgba = nullptr;
+                    if (fcp::decodeLayerRGBA(pngBuf.data(), pngBuf.size(), lw, lh, rgbaVec, &srcComp)) {
+                        rgba = rgbaVec.data();
+                    }
+                    if (!rgba || lw <= 0 || lh <= 0) continue;
+                    // 灰度源(旧版ORA mask)检测: srcComp<=2 由 decodeLayerRGBA 探测
+                    bool isGrayPNG = (srcComp > 0 && srcComp <= 2);
                     if (info.isMask) {
                         // mask图层: 擦除当前已合成内容(仅影响下方图层)
                         // RGBA PNG: alpha通道=擦除强度
@@ -1244,7 +1267,6 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                             }
                         }
                     }
-                    stbi_image_free(rgba);
                 }
                 result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(composited));
                 result.w = canvasW; result.h = canvasH;
@@ -1322,7 +1344,8 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
 #endif
 
     // 降采样：如果图像尺寸超过 maxDim，用 box-filter 缩小
-    if (rgbaData && (w > maxDim || h > maxDim)) {
+    // maxDim<=0 = 不降采样（保持原始分辨率，编辑器加载/保存不允许改变分辨率）
+    if (rgbaData && maxDim > 0 && (w > maxDim || h > maxDim)) {
         double scale = std::min((double)maxDim / w, (double)maxDim / h);
         int targetW = (int)(w * scale);
         int targetH = (int)(h * scale);
@@ -1431,7 +1454,7 @@ PixelData decodeFile(const std::string& path) {
         }
     }
     // OpenRaster (.ora): 与decodeFileDownsampled相同的合成逻辑
-    if (ext == ".ora") {
+    if (ext == ".ora" || ext == ".fcp") {
         PixelData r = decodeFileDownsampled(path, 0);
         if (r.pixels) return r;
     }

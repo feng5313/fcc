@@ -332,6 +332,15 @@ bool editorIsSaving();
 bool editorSaveSucceeded();
 void editorAutoBackup();
 
+// WebP保存模式: 0=自动(多普通层→动画,单层→合并) 1=动画(图层作为帧) 2=合并(图层完全合并)
+void editorSetWebpSaveMode(int mode);
+int editorGetWebpSaveMode();
+
+// 保存对话框后处理: 无扩展名时按所选过滤器索引补默认扩展名
+// filterToExt: 过滤器索引(1基)→扩展名映射表(以nullptr结尾), 返回处理后的路径
+std::string editorSaveDialogPostProcess(std::string path, int filterIndex,
+                                        const char* const* filterToExt);
+
 // 请求退出编辑器: 有未保存变更时返回false (UI层应弹出保存确认), 无变更直接退出返回true
 bool requestExitEditor();
 // 强制退出 (不检查变更)

@@ -7,6 +7,7 @@
 #include "editor.h"
 #include <vector>
 #include <string>
+#include <memory>
 
 namespace editor {
 
@@ -31,8 +32,11 @@ struct CurveSnap {
 struct Snapshot {
     struct LayerSnap {
         std::string name; int w=0,h=0;
-        std::vector<uint8_t> pixels;
-        std::vector<uint8_t> eraseMask;
+        // 像素/擦除mask: 快照间共享(shared_ptr) — pushSnapshot与当前快照逐层memcmp,
+        // 未修改的层直接共享上一快照的数据块(零拷贝零内存), 修改的层才深拷贝。
+        // (undo内存: N笔×修改层数据量, 而非N笔×全部图层)
+        std::shared_ptr<const std::vector<uint8_t>> pixels;
+        std::shared_ptr<const std::vector<uint8_t>> eraseMask;
         bool visible=true; float opacity=1.f; int blendMode=0;
         float offsetX=0,offsetY=0;
         float rotation=0;
@@ -56,9 +60,13 @@ struct Snapshot {
     CurveSnap overlayCurves;
     bool hasOverlayCurves=false;
 
+    // 内存估算: 共享数据块只在唯一持有时计入(近似实际占用)
     size_t memorySize() const {
         size_t t=sizeof(*this);
-        for(auto&l:layers){t+=l.pixels.size(); t+=l.eraseMask.size();}
+        for(auto&l:layers){
+            if(l.pixels&&l.pixels.use_count()==1) t+=l.pixels->size();
+            if(l.eraseMask&&l.eraseMask.use_count()==1) t+=l.eraseMask->size();
+        }
         t+=selectionMask.size();
         return t;
     }

@@ -56,14 +56,33 @@ static void restoreCurves(const CurveSnap& snap) {
 void HistoryManager::pushSnapshot(const EditorContext& ctx) {
     if (m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size()-1)
         m_snapshots.resize(m_currentIdx+1);
+
+    // 上一快照(用于COW共享): 图层未变化时直接共享其数据块, 零拷贝零内存
+    // (resize在先: 截断redo尾部后 m_currentIdx 即当前态)
+    const Snapshot* prev = (m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size())
+                               ? &m_snapshots[m_currentIdx] : nullptr;
+    size_t nPrev = prev ? prev->layers.size() : 0;
+
     Snapshot snap;
     snap.canvasW=ctx.canvasW; snap.canvasH=ctx.canvasH;
     snap.activeLayerIdx=ctx.activeLayerIdx;
-    for (auto& layer : ctx.layers) {
+    size_t nLayers = ctx.layers.size();
+    for (size_t i = 0; i < nLayers; i++) {
+        const Layer* layer = ctx.layers[i].get();
         Snapshot::LayerSnap ls;
         ls.name=layer->name; ls.w=layer->w; ls.h=layer->h;
-        ls.pixels=layer->pixels;
-        ls.eraseMask=layer->eraseMask;
+        // COW: 与上一快照同位置同名同尺寸且内容一致 → 共享数据块
+        const Snapshot::LayerSnap* pls = (i < nPrev) ? &prev->layers[i] : nullptr;
+        bool sameLayer = pls && pls->name == layer->name &&
+                         pls->w == layer->w && pls->h == layer->h;
+        if (sameLayer && pls->pixels && layer->pixels == *pls->pixels)
+            ls.pixels = pls->pixels; // vector==逐元素比较, 内容一致→共享
+        else
+            ls.pixels = std::make_shared<const std::vector<uint8_t>>(layer->pixels);
+        if (sameLayer && pls->eraseMask && layer->eraseMask == *pls->eraseMask)
+            ls.eraseMask = pls->eraseMask;
+        else if (!layer->eraseMask.empty())
+            ls.eraseMask = std::make_shared<const std::vector<uint8_t>>(layer->eraseMask);
         ls.visible=layer->visible; ls.opacity=layer->opacity;
         ls.blendMode=layer->blendMode;
         ls.offsetX=layer->offsetX; ls.offsetY=layer->offsetY;
@@ -103,7 +122,13 @@ static void restoreLayers(EditorContext& ctx, const Snapshot& snap) {
     ctx.layers.clear();
     for (auto& ls : snap.layers) {
         auto l=std::make_unique<Layer>(ls.name,ls.w,ls.h);
-        l->pixels=ls.pixels; l->eraseMask=ls.eraseMask;
+        // 共享数据块 → 拷贝回Layer的vector(undo/redo为低频操作, 单次拷贝可接受)
+        if (ls.pixels && ls.pixels->size() == l->pixels.size())
+            l->pixels = *ls.pixels;
+        if (ls.eraseMask && !ls.eraseMask->empty())
+            l->eraseMask = *ls.eraseMask;
+        else
+            l->eraseMask.clear();
         l->visible=ls.visible; l->opacity=ls.opacity;
         l->blendMode=ls.blendMode;
         l->offsetX=ls.offsetX; l->offsetY=ls.offsetY;
