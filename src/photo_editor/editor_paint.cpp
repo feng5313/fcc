@@ -38,7 +38,9 @@ void applyToSelection(Layer* l, const Selection* sel,
     int w=l->w, h=l->h;
     if (!sel||!sel->hasSelection()) {
         for (int y=0;y<h;y++){uint8_t*row=l->rowPtr(y);for(int x=0;x<w;x++)fn(x,y,row+x*4);}
-        l->texDirty=true; return;
+        l->texDirty=true;
+        l->markFullChange(); // undo增量: 全图滤镜
+        return;
     }
     int sw=std::min(sel->w,w), sh=std::min(sel->h,h);
     for (int y=0;y<sh;y++){
@@ -51,6 +53,7 @@ void applyToSelection(Layer* l, const Selection* sel,
         }
     }
     l->texDirty=true;
+    l->markFullChange(); // undo增量: 保守全图(选区可能任意形状)
 }
 
 static void rgbToHSL(int r,int g,int b,float&h,float&s,float&l){
@@ -135,10 +138,17 @@ void floodFill(Layer* l, int sx, int sy, const uint8_t fill[4],
     uint8_t seed[4]; getPixel(l,sx,sy,seed);
     int w=l->w,h=l->h,tol2=(int)(tol*tol*4);
     bool hasSel=sel&&sel->hasSelection();
+    // 实际填充包围盒统计(undo增量用)
+    int bMinX=INT_MAX,bMinY=INT_MAX,bMaxX=INT_MIN,bMaxY=INT_MIN;
+    auto markBBox=[&](int x,int y){
+        bMinX=std::min(bMinX,x); bMinY=std::min(bMinY,y);
+        bMaxX=std::max(bMaxX,x); bMaxY=std::max(bMaxY,y);
+    };
     auto match=[&](int x,int y){uint8_t p[4];getPixel(l,x,y,p);int dr=p[0]-seed[0],dg=p[1]-seed[1],db=p[2]-seed[2],da=p[3]-seed[3];return(dr*dr+dg*dg+db*db+da*da)<=tol2;};
     auto doFill=[&](int x,int y){
         float st=1.f; if(hasSel){st=sel->strengthAt(x,y);if(st<0.01f)return;}
         blendOver(l->rowPtr(y)+x*4, fill, st);
+        markBBox(x,y);
     };
     if (contig) {
         std::vector<uint8_t> vis((size_t)w*h,0);
@@ -160,6 +170,7 @@ void floodFill(Layer* l, int sx, int sy, const uint8_t fill[4],
     } else {
         for(int y=0;y<h;y++)for(int x=0;x<w;x++)if(match(x,y))doFill(x,y);
     }
+    if(bMinX<=bMaxX) l->markChangeRect(bMinX,bMinY,bMaxX,bMaxY); // 实际填充区域
     l->texDirty=true;
 }
 
@@ -187,6 +198,7 @@ void drawGradient(Layer* l, float x0,float y0,float x1,float y1,
             blendOver(row+x*4,col,st);
         }
     }
+    l->markFullChange(); // 渐变: 保守全图
     l->texDirty=true;
 }
 
@@ -264,7 +276,10 @@ void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
         if(lx<0||lx>=l->w||ly<0||ly>=l->h) continue;
         blendOver(l->rowPtr(ly)+lx*4,color,1.f);
     }
+    int dstX=(int)x,dstY=(int)y;
 #endif
+    // 文字: 局部区域(dstX,dstY)~(dstX+tw,dstY+th), clamp由markChangeRect处理
+    l->markChangeRect(dstX, dstY, dstX+tw-1, dstY+th-1);
     l->texDirty=true;
 }
 
@@ -319,13 +334,15 @@ void renderTextToMask(Layer* l, float x, float y, const std::string& text,
 #else
     // 非Win32: 简化矩形占位到eraseMask
     int tw=(int)(text.size()*fontSize*0.6f), th=(int)fontSize;
+    int dstX=(int)x,dstY=(int)y;
     for(int py=0;py<th;py++)for(int px=0;px<tw;px++){
-        int lx=(int)x+px,ly=(int)y+py;
+        int lx=dstX+px,ly=dstY+py;
         if(lx<0||lx>=l->w||ly<0||ly>=l->h) continue;
         size_t idx=(size_t)ly*l->w+lx;
         l->eraseMask[idx]=255;
     }
 #endif
+    l->markChangeRect(dstX, dstY, dstX+tw-1, dstY+th-1); // undo增量: 文字局部区域
     l->maskTexDirty=true;
     l->invalidateMaskDirtyRect();
 }
@@ -810,6 +827,16 @@ bool cutSelection(EditorContext& ctx, ClipboardData& out) {
                 mr[x]=(uint8_t)std::clamp(mr[x]+(int)(s*255),0,255);
             }
         }
+        // undo增量: 变化区=选区包围盒(保守)
+        int minX=ctx.selection.w,minY=ctx.selection.h,maxX=0,maxY=0;
+        bool any=false;
+        for(int y=0;y<ctx.selection.h;y++)for(int x=0;x<ctx.selection.w;x++)
+            if(ctx.selection.mask[(size_t)y*ctx.selection.w+x]>0){
+                if(!any){minX=maxX=x;minY=maxY=y;any=true;}
+                else{minX=std::min(minX,x);maxX=std::max(maxX,x);
+                     minY=std::min(minY,y);maxY=std::max(maxY,y);}
+            }
+        if(any) maskL->markChangeRect(minX,minY,maxX,maxY);
     }
     maskL->texDirty=true; maskL->maskTexDirty=true; maskL->invalidateMaskDirtyRect(); return true;
 }
@@ -819,6 +846,7 @@ void pasteSelection(EditorContext& ctx, const ClipboardData& clip) {
     auto* l=ctx.addLayer(_("粘贴"),clip.w,clip.h);
     std::memcpy(l->pixels.data(),clip.pixels.data(),clip.pixels.size());
     l->offsetX=clip.offsetX; l->offsetY=clip.offsetY; l->texDirty=true;
+    // 新粘贴层: 全内容(稀疏优化), 勿resetChangeRect
     // 保留线框(curve)图层, 不清除贝塞尔曲线
     ctx.selection.clear();
     ctx.currentTool=Tool::Move; pushHistorySnapshot();
@@ -856,6 +884,7 @@ void gaussianBlur(Layer* l, float radius, const Selection* sel) {
             float st=1.f; if(hasSel&&selRow)st=selRow[x]/255.f; uint8_t*o=dr+x*4;
             for(int c=0;c<4;c++)o[c]=(uint8_t)std::clamp(a[c]*st+o[c]*(1-st),0.f,255.f);}}
     l->texDirty=true;
+    l->markFullChange(); // undo增量: 全图模糊
 }
 void motionBlur(Layer* l, float radius, float angle, const Selection* sel) {
     if(radius<0.5f||!l) return;
@@ -867,6 +896,7 @@ void motionBlur(Layer* l, float radius, float angle, const Selection* sel) {
             float st=1.f;if(hasSel&&selRow)st=selRow[x]/255.f;uint8_t*o=l->pixels.data()+((size_t)y*w+x)*4;
             for(int c=0;c<4;c++){float v=a[c]/std::max(cnt,1);o[c]=(uint8_t)std::clamp(v*st+o[c]*(1-st),0.f,255.f);}}}
     l->texDirty=true;
+    l->markFullChange(); // undo增量: 全图模糊
 }
 static void convolve3x3(Layer* l, const float kern[9], const Selection* sel, bool bias128=false) {
     if (!l) return; int w=l->w,h=l->h; std::vector<uint8_t> src=l->pixels; bool hasSel=sel&&sel->hasSelection();
@@ -876,6 +906,7 @@ static void convolve3x3(Layer* l, const float kern[9], const Selection* sel, boo
             float st=1.f;if(hasSel&&selRow)st=selRow[x]/255.f;uint8_t*o=l->pixels.data()+((size_t)y*w+x)*4;
             for(int c=0;c<3;c++){float v=bias128?a[c]+128:a[c];o[c]=(uint8_t)std::clamp(v*st+o[c]*(1-st),0.f,255.f);}}}
     l->texDirty=true;
+    l->markFullChange(); // undo增量: 全图卷积
 }
 void sharpen(Layer* l, float amt, const Selection* sel) { if(!l||amt<=0)return; float k[9]={0,-amt,0,-amt,1+4*amt,-amt,0,-amt,0}; convolve3x3(l,k,sel); }
 void emboss(Layer* l, const Selection* sel) { float k[9]={-2,-1,0,-1,1,1,0,1,2}; convolve3x3(l,k,sel,true); }
@@ -893,6 +924,7 @@ void edgeDetect(Layer* l, const Selection* sel) {
             uint8_t*o=l->pixels.data()+((size_t)y*w+x)*4;
             for(int c=0;c<3;c++)o[c]=(uint8_t)std::clamp(mag*st+o[c]*(1-st),0.f,255.f);}}
     l->texDirty=true;
+    l->markFullChange(); // undo增量: 全图边缘检测
 }
 void invertColors(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int,int,uint8_t*p){p[0]=255-p[0];p[1]=255-p[1];p[2]=255-p[2];}); }
 void toGrayscale(Layer* l, const Selection* sel) { applyToSelection(l,sel,[](int,int,uint8_t*p){uint8_t g=(uint8_t)(0.299f*p[0]+0.587f*p[1]+0.114f*p[2]);p[0]=p[1]=p[2]=g;}); }

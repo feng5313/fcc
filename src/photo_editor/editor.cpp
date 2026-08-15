@@ -240,9 +240,21 @@ void releaseEditorMesh() {
 // ============================================================================
 // Layer 实现
 // ============================================================================
+// 全局唯一histId分配器: 0保留为无效值
+static uint32_t s_nextHistId = 1;
+uint32_t allocLayerHistId() { return s_nextHistId++; }
+
 Layer::Layer(const std::string& n, int width, int height)
     : name(n), w(width), h(height) {
     pixels.resize((size_t)w * h * 4, 0);
+    histId = allocLayerHistId();
+}
+
+Layer::~Layer() = default;
+
+void Layer::assignNewHistId() {
+    histId = allocLayerHistId();
+    resetChangeRect();
 }
 
 void Layer::uploadTexture() {
@@ -359,6 +371,10 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->texDirty = true; c->maskTexDirty = hasEraseMask();
     c->dirtyRectValid = false;
     c->maskDirtyRectValid = false;
+    // clone(复制图层)产生独立副本 → 分配新histId。
+    // (undo/redo不经clone; merge另有显式继承逻辑)
+    c->histId = allocLayerHistId();
+    c->resetChangeRect(); // 复制内容未变
     return c;
 }
 
@@ -616,6 +632,9 @@ static void mergeMaskLayers(Layer* dst, const Layer* src){
     int ox=(int)src->offsetX-(int)dst->offsetX, oy=(int)src->offsetY-(int)dst->offsetY;
     int sx=std::max(0,-ox), ex=std::min(src->w, dst->w-ox);
     int sy=std::max(0,-oy), ey=std::min(src->h, dst->h-oy);
+    // 精确变化区域 = 两个图层有效重叠区(src偏移映射到dst坐标)
+    int cx0 = std::max(0, sx+ox), cy0 = std::max(0, sy+oy);
+    int cx1 = std::min(dst->w-1, ex-1+ox), cy1 = std::min(dst->h-1, ey-1+oy);
     for(int y=sy;y<ey;y++){
         for(int x=sx;x<ex;x++){
             int di=(y+oy)*dst->w+(x+ox);
@@ -625,6 +644,8 @@ static void mergeMaskLayers(Layer* dst, const Layer* src){
               dst->eraseMask[di]=(uint8_t)(255-(255-a)*(255-b)/255); }
         }
     }
+    if(cx0<=cx1&&cy0<=cy1) dst->markChangeRect(cx0,cy0,cx1,cy1);
+    else dst->markFullChange();
     dst->texDirty=true;
     dst->maskTexDirty=true;
     dst->invalidateMaskDirtyRect(); // 全量修改: 强制下次全量上传
@@ -705,6 +726,20 @@ void EditorContext::mergeAllExceptBase() {
                 l=std::make_unique<Layer>(_("合并"),canvasW,canvasH);
                 std::memcpy(l->pixels.data(),buf.data(),buf.size());
                 l->texDirty=true;
+                // undo增量: 继承首个源层身份+变化区=参与合并层的并集
+                // (合成结果覆盖全画布, 但语义上"该逻辑层的变化"=新增内容的并集)
+                l->histId = pendingMerge[0]->histId;
+                bool any=false; int x0=INT_MAX,y0=INT_MAX,x1=INT_MIN,y1=INT_MIN;
+                for(auto&ml:pendingMerge){
+                    if(ml->changeRectValid){
+                        any=true;
+                        x0=std::min(x0,ml->changeMinX); y0=std::min(y0,ml->changeMinY);
+                        x1=std::max(x1,ml->changeMaxX); y1=std::max(y1,ml->changeMaxY);
+                    } else {
+                        any=true; x0=y0=0; x1=canvasW-1; y1=canvasH-1; break; // 有层未跟踪→保守全图
+                    }
+                }
+                if(any) l->markChangeRect(x0,y0,x1,y1);
             } else if(pendingType==1){
                 // mask图层: eraseMask并集合并
                 l=std::make_unique<Layer>(_("橡皮擦合并"),canvasW,canvasH);
@@ -714,6 +749,8 @@ void EditorContext::mergeAllExceptBase() {
                     mergeMaskLayers(l.get(),ml.get());
                 }
                 l->texDirty=true;
+                // undo增量: 继承首个源层身份+mergeMaskLayers已精确mark
+                l->histId = pendingMerge[0]->histId;
             }
             slots.push_back({pendingStartIdx, containsActive, std::move(l)});
         }
@@ -778,6 +815,7 @@ void EditorContext::mergeAllExceptBase() {
         mc->initEraseMask();
         for(auto*cl:normalCurves) mergeCurveLayers(mc.get(),cl);
         mc->texDirty=true; mc->maskTexDirty=true; mc->invalidateMaskDirtyRect();
+        mc->histId = normalCurves[0]->histId; // 继承首个curve层身份
         slots.push_back({normalMinIdx, activeInNormalCurves, std::move(mc)});
     } else if(normalCurves.size()==1){
         for(auto&l:layers){
@@ -798,6 +836,7 @@ void EditorContext::mergeAllExceptBase() {
         mc->initEraseMask();
         for(auto*cl:invertedCurves) mergeCurveLayers(mc.get(),cl);
         mc->texDirty=true; mc->maskTexDirty=true; mc->invalidateMaskDirtyRect();
+        mc->histId = invertedCurves[0]->histId; // 继承首个curve层身份
         slots.push_back({invertedMinIdx, activeInInvertedCurves, std::move(mc)});
     } else if(invertedCurves.size()==1){
         for(auto&l:layers){
@@ -879,6 +918,9 @@ void EditorContext::mergeDown(int idx) {
             for(bool r:top->curveIsRect)bot->curveIsRect.push_back(r);
             for(bool i:top->curveInverted)bot->curveInverted.push_back(i);
         }
+        // undo增量: 变化区域=top层内容在bot坐标中的覆盖范围(精确)
+        if (sx<=ex-1 && sy<=ey-1)
+            bot->markChangeRect(sx+ox, sy+oy, ex-1+ox, ey-1+oy);
     } else {
         // 普通图层合并: 像素blend
         for (int y = sy; y < ey; y++) {
@@ -887,6 +929,8 @@ void EditorContext::mergeDown(int idx) {
             for (int x = sx; x < ex; x++)
                 blendOver(dst + (x+ox)*4, src + x*4, top->opacity);
         }
+        if (sx<=ex-1 && sy<=ey-1)
+            bot->markChangeRect(sx+ox, sy+oy, ex-1+ox, ey-1+oy);
     }
     bot->texDirty = true;
     if (bot->isMaskLayer || bot->isCurveLayer) { bot->maskTexDirty = true; bot->invalidateMaskDirtyRect(); }

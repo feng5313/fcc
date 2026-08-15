@@ -152,6 +152,31 @@ static bool s_autoMergeDirty = false;
 static float s_remDist = 0.f; // 跨帧残留距离
 static float s_accumDabs = 0.f; // 喷枪/粉笔静止时基于时间的dab累积器
 
+// 当前笔画dab包围盒(undo增量+gpuPaintEnd区域回读用)
+// dab覆盖半径=2*radius(quad half-size=2*radius), 见render_backend_dx11 paintDabs
+static bool s_strokeBoundsValid = false;
+static float s_strokeMinX=0, s_strokeMinY=0, s_strokeMaxX=0, s_strokeMaxY=0;
+static float s_strokeRadius = 0.f; // 本笔画最大dab半径
+
+static void strokeBoundsBegin() {
+    s_strokeBoundsValid = false;
+    s_strokeRadius = 0.f;
+}
+static void strokeBoundsAdd(float x, float y, float radius) {
+    float cov = radius * 2.f; // quad覆盖半径=2*radius
+    if (!s_strokeBoundsValid) {
+        s_strokeMinX = x - cov; s_strokeMinY = y - cov;
+        s_strokeMaxX = x + cov; s_strokeMaxY = y + cov;
+        s_strokeBoundsValid = true;
+    } else {
+        s_strokeMinX = std::min(s_strokeMinX, x - cov);
+        s_strokeMinY = std::min(s_strokeMinY, y - cov);
+        s_strokeMaxX = std::max(s_strokeMaxX, x + cov);
+        s_strokeMaxY = std::max(s_strokeMaxY, y + cov);
+    }
+    s_strokeRadius = std::max(s_strokeRadius, radius);
+}
+
 // GPU选区纹理: 从EditorContext::selection上传到GPU, 供画笔shader裁剪
 static render::TexHandle s_selTex = render::INVALID_TEX;
 static int s_selTexW = 0, s_selTexH = 0;
@@ -285,25 +310,46 @@ static void gpuPaintSegment(Layer* l, float lx, float ly, float cx, float cy,
     else l->texDirty = false;
 }
 
-// GPU画笔: 笔画结束 — 回读GPU数据供撤销/保存 (仅鼠标释放时调用一次)
+// GPU画笔: 笔画结束 — 区域回读GPU数据供撤销/保存 (仅鼠标释放时调用一次)
+// 优化: 只回读dab包围盒区域而非全画布(readbackTexture支持区域)
 static void gpuPaintEnd(Layer* l, bool eraser) {
     if (!l || !render::g_backend || l->w <= 0 || l->h <= 0) return;
     bool isMask = l->isMaskLayer || l->isCurveLayer;
     render::TexHandle tex = isMask ? (render::TexHandle)l->maskTexHandle : (render::TexHandle)l->texHandle;
     if (!tex) return;
+    // 回读区域 = 本笔画dab包围盒(clamp到层边界); 无效则全量回退
+    int x0=0, y0=0, x1=l->w-1, y1=l->h-1;
+    if (s_strokeBoundsValid) {
+        int bx0=(int)std::floor(s_strokeMinX), by0=(int)std::floor(s_strokeMinY);
+        int bx1=(int)std::ceil(s_strokeMaxX), by1=(int)std::ceil(s_strokeMaxY);
+        bx0=std::max(0,std::min(bx0,l->w-1)); by0=std::max(0,std::min(by0,l->h-1));
+        bx1=std::max(0,std::min(bx1,l->w-1)); by1=std::max(0,std::min(by1,l->h-1));
+        if (bx0<=bx1 && by0<=by1) { x0=bx0; y0=by0; x1=bx1; y1=by1; }
+    }
+    int rw = x1-x0+1, rh = y1-y0+1;
     if (isMask) {
         static thread_local std::vector<uint8_t> tmp;
-        tmp.resize((size_t)l->w * l->h * 4);
-        render::g_backend->readbackTexture(tex, tmp.data(), 0, 0, l->w, l->h);
+        tmp.resize((size_t)rw * rh * 4);
+        render::g_backend->readbackTexture(tex, tmp.data(), x0, y0, rw, rh);
         if (l->eraseMask.size() != (size_t)l->w * l->h) l->initEraseMask();
-        for (size_t i = 0; i < (size_t)l->w * l->h; i++) {
-            l->eraseMask[i] = tmp[i * 4 + 3];
+        for (int y = 0; y < rh; y++) {
+            const uint8_t* src = tmp.data() + (size_t)y*rw*4 + 3;
+            uint8_t* dst = l->eraseMask.data() + (size_t)(y0+y)*l->w + x0;
+            for (int x = 0; x < rw; x++) dst[x] = src[x*4];
         }
         l->maskTexDirty = false;
+        l->markChangeRect(x0, y0, x1, y1); // undo增量: 笔画实际区域
         l->invalidateMaskDirtyRect();
     } else {
-        render::g_backend->readbackTexture(tex, l->pixels.data(), 0, 0, l->w, l->h);
+        static thread_local std::vector<uint8_t> tmp;
+        tmp.resize((size_t)rw * rh * 4);
+        render::g_backend->readbackTexture(tex, tmp.data(), x0, y0, rw, rh);
+        for (int y = 0; y < rh; y++) {
+            memcpy(l->pixels.data() + ((size_t)(y0+y)*l->w + x0)*4,
+                   tmp.data() + (size_t)y*rw*4, (size_t)rw*4);
+        }
         l->texDirty = false;
+        l->markChangeRect(x0, y0, x1, y1); // undo增量: 笔画实际区域
         l->invalidateDirtyRect();
     }
 }
@@ -1583,6 +1629,8 @@ static void renderInlinePanels(){
                     }
                 }
                 l->pixels=std::move(np);l->w=nw;l->h=nh;l->texDirty=true;l->releaseTexture();
+                // 画布尺寸变化: 层尺寸改变 → 新身份(全图变化), undo用全量路径
+                l->assignNewHistId();
             }
             ctx2.canvasW=nw;ctx2.canvasH=nh;ctx2.selection.reset(nw,nh);
             g_viewer.needsUpdate=true;
@@ -2403,6 +2451,7 @@ static void renderLeftPanel(){
                                 sl->maskTexDirty=true;sl->invalidateMaskDirtyRect();
                             }
                             sl->texDirty=true;
+                            sl->markFullChange(); // undo增量: 翻转全图
                         }
                     }
                     if(anyCurve) syncOverlayFromCurveLayers();
@@ -2433,6 +2482,7 @@ static void renderLeftPanel(){
                                 sl->maskTexDirty=true;sl->invalidateMaskDirtyRect();
                             }
                             sl->texDirty=true;
+                            sl->markFullChange(); // undo增量: 翻转全图
                         }
                     }
                     if(anyCurve) syncOverlayFromCurveLayers();
@@ -3467,6 +3517,7 @@ static void handleCanvasInteraction(){
                 }
                 cl->texDirty=true;
                 cl->maskTexDirty=true;  // GPU erase blend需要新mask纹理
+                cl->markFullChange(); // undo增量: mask全量重建
                 cl->invalidateMaskDirtyRect(); // 全量上传(非局部)
             }
 
@@ -3566,9 +3617,11 @@ static void handleCanvasInteraction(){
                 s_paint.gpuErase=eraser; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_remDist = 0.f;
                 s_accumDabs = 0.f;
+                strokeBoundsBegin();
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, cx, cy, cx, cy, radius, hardness, paintOpacity,
                                 eraser?ec:ctx.brush.color, eraser, 1.f, brushShape, selTex);
+                strokeBoundsAdd(cx, cy, radius);
             } else if(s_paint.gpuActive) {
                 Layer* el = s_paint.gpuLayer;
                 if(!el) el = eraser ? (useMask ? ensureMaskLayer() : ensureDirectEraseLayer()) : ensureEditLayer();
@@ -3576,6 +3629,8 @@ static void handleCanvasInteraction(){
                 gpuPaintSegment(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
                                 hardness, paintOpacity,
                                 eraser?ec:ctx.brush.color, eraser, 1.f, brushShape, selTex);
+                strokeBoundsAdd(s_paint.gpuLX, s_paint.gpuLY, radius);
+                strokeBoundsAdd(cx, cy, radius);
                 s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_paint.lx=cx; s_paint.ly=cy;
             }
@@ -3607,8 +3662,10 @@ static void handleCanvasInteraction(){
                 s_paint.gpuActive=true; s_paint.gpuLayer=el;
                 s_paint.gpuErase=true; s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_remDist = 0.f;
+                strokeBoundsBegin();
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, cx, cy, cx, cy, radius, hardness, paintOpacity, ec, true, 1.f, brushShape, selTex);
+                strokeBoundsAdd(cx, cy, radius);
             } else if(s_paint.gpuActive) {
                 Layer* el=s_paint.gpuLayer;
                 if(useMask){
@@ -3625,6 +3682,8 @@ static void handleCanvasInteraction(){
                 uint8_t ec[4]={0,0,0,0};
                 gpuPaintSegment(el, s_paint.gpuLX, s_paint.gpuLY, cx, cy, radius,
                                 hardness, paintOpacity, ec, true, 1.f, brushShape, selTex);
+                strokeBoundsAdd(s_paint.gpuLX, s_paint.gpuLY, radius);
+                strokeBoundsAdd(cx, cy, radius);
                 s_paint.gpuLX=cx; s_paint.gpuLY=cy;
                 s_paint.lx=cx; s_paint.ly=cy;
             }
@@ -4136,6 +4195,7 @@ void editorClearSelection(){
         if(lyr&&lyr->isCurveLayer){
             std::fill(lyr->eraseMask.begin(),lyr->eraseMask.end(),0);
             lyr->texDirty=true;
+            lyr->markFullChange(); // undo增量: mask全清
         }
     }
     ctx.markDirty();
@@ -4219,6 +4279,7 @@ static void handleKeys(){
                     auto* l=ctx2.addLayer(_("粘贴(剪贴板)"),clipW,clipH);
                     std::memcpy(l->pixels.data(),clipRgba.data(),clipRgba.size());
                     l->texDirty=true;
+                    // 新粘贴层: 全内容(稀疏优化), 勿resetChangeRect
                     ctx2.currentTool=Tool::Move;
                     pushHistorySnapshot();
                     s_autoMergeDirty=true;
@@ -4406,6 +4467,7 @@ void editorSyncGpuPixels(){
     if(tex==render::INVALID_TEX) return;
     // 从GPU回读调整后的像素到bg->pixels (供CPU compositeLayers使用)
     render::g_backend->readbackTexture(tex, bg->pixels.data(), 0, 0, bg->w, bg->h);
+    bg->markFullChange(); // undo增量: GPU调色全图回读
     s_adjGpuDirty = false;
 }
 

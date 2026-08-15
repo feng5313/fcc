@@ -88,6 +88,15 @@ struct Layer {
     // mask脏矩形: 标记eraseMask中已修改的区域, 避免全量mask纹理上传
     bool maskDirtyRectValid = false;
     int maskDirtyMinX = 0, maskDirtyMinY = 0, maskDirtyMaxX = 0, maskDirtyMaxY = 0;
+    // ── Undo/Redo增量快照支持 ──
+    // histId: 图层稳定身份标识(跨undo/redo/合并保持), 用于快照间对齐同一逻辑图层。
+    // 0=无效(未分配)。restore从快照重建时继承快照中的histId, 合并新层继承首个源层的histId。
+    uint32_t histId = 0;
+    // changeRect: 自上次pushSnapshot以来的像素+mask变化包围盒(保守上界)。
+    // pushSnapshot读取后调用resetChangeRect()清零。false=自上次快照以来无变化。
+    // 写入点规则: 所有直接修改pixels/eraseMask的代码必须markChangeRect(保守区域)
+    bool changeRectValid = false;
+    int changeMinX = 0, changeMinY = 0, changeMaxX = 0, changeMaxY = 0;
     bool visible = true;
     float opacity = 1.0f;
     int blendMode = BlendNormal;
@@ -114,6 +123,7 @@ struct Layer {
 
     Layer() = default;
     Layer(const std::string& n, int width, int height);
+    ~Layer();
 
     uint8_t* rowPtr(int y) { return y>=0&&y<h ? pixels.data()+(size_t)y*w*4 : nullptr; }
     const uint8_t* rowPtr(int y) const { return y>=0&&y<h ? pixels.data()+(size_t)y*w*4 : nullptr; }
@@ -159,10 +169,32 @@ struct Layer {
     }
     void invalidateMaskDirtyRect() { maskDirtyRectValid = false; }
 
+    // 标记变化区域(undo增量用): 扩展changeRect以包含给定区域(与画布同坐标系,自动clamp)
+    void markChangeRect(int x0, int y0, int x1, int y1) {
+        x0 = std::max(0, std::min(x0, w-1));
+        y0 = std::max(0, std::min(y0, h-1));
+        x1 = std::max(0, std::min(x1, w-1));
+        y1 = std::max(0, std::min(y1, h-1));
+        if (x0 > x1 || y0 > y1) return;
+        if (!changeRectValid) {
+            changeMinX = x0; changeMinY = y0; changeMaxX = x1; changeMaxY = y1;
+            changeRectValid = true;
+        } else {
+            changeMinX = std::min(changeMinX, x0);
+            changeMinY = std::min(changeMinY, y0);
+            changeMaxX = std::max(changeMaxX, x1);
+            changeMaxY = std::max(changeMaxY, y1);
+        }
+    }
+    void markFullChange() { if (w>0&&h>0) markChangeRect(0, 0, w-1, h-1); }
+    void resetChangeRect() { changeRectValid = false; }
+
     void uploadTexture();
     void uploadMaskTexture();
     void releaseTexture();
     std::unique_ptr<Layer> clone() const;
+    // 分配新的histId并重置changeRect (restore/导入后的新身份)
+    void assignNewHistId();
 };
 
 // ============================================================================
@@ -308,6 +340,9 @@ struct EditorContext {
 };
 
 EditorContext& editorCtx();
+
+// 分配全局唯一图层histId (editor.cpp实现)
+uint32_t allocLayerHistId();
 
 // ============================================================================
 // 生命周期

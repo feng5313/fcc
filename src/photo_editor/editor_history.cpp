@@ -1,5 +1,9 @@
 // ============================================================================
 // fcc Photo Editor — 统一 Undo/Redo History Implementation
+// 增量快照: 笔划级脏矩形补丁(只记录实际变化区域) + histId稳定层身份对齐
+//  - 同层(histId+尺寸一致)且标记了changeRect → 存区域补丁(prevIdx=基准)
+//  - 新层首推 → 空基准补丁(prevIdx=-1), 只存实际内容区域(稀疏)
+//  - 基准本身可能是补丁 → undo/redo时递归物化(链深阈值kMaxChain中断)
 // ============================================================================
 #include "editor_history.h"
 #include "../curve.h"
@@ -11,6 +15,11 @@ namespace editor {
 
 static std::unique_ptr<HistoryManager> g_history;
 static bool g_justRestored = false; // undo/redo恢复后置true, 供UI层读取
+
+// 补丁链最大深度: 超过后该层存全量锚(中断链条)。
+// 迭代物化下链深只影响undo的replay次数(每层=区域memcpy),
+// 32层×典型笔迹160KB≈5MB拷贝≈2ms无感; 换取全量锚间隔从9笔→33笔
+static const int kMaxChain = 32;
 
 // 从 OverlayState 提取曲线快照(含物体属性)
 static CurveSnap snapshotCurves() {
@@ -53,12 +62,26 @@ static void restoreCurves(const CurveSnap& snap) {
     }
 }
 
+// 继承基准层的完整数据表示: 全量锚→共享shared_ptr; 补丁→继承补丁链字段
+// (无变化层零拷贝零内存, 与基准表示完全一致)
+static void inheritBase(Snapshot::LayerSnap& ls, const Snapshot::LayerSnap& base) {
+    ls.pixels = base.pixels;
+    ls.eraseMask = base.eraseMask;
+    if (!base.fullValid) {
+        ls.fullValid = false;
+        ls.prevIdx = base.prevIdx;
+        ls.layerIdx = base.layerIdx;
+        ls.px0=base.px0; ls.py0=base.py0; ls.px1=base.px1; ls.py1=base.py1;
+        ls.pixelPatch=base.pixelPatch;
+        ls.maskPatch=base.maskPatch;
+        ls.chainDepth=base.chainDepth;
+    }
+}
+
 void HistoryManager::pushSnapshot(const EditorContext& ctx) {
     if (m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size()-1)
         m_snapshots.resize(m_currentIdx+1);
-
-    // 上一快照(用于COW共享): 图层未变化时直接共享其数据块, 零拷贝零内存
-    // (resize在先: 截断redo尾部后 m_currentIdx 即当前态)
+    // 上一快照(补丁基准): resize在先, 截断redo尾部后 m_currentIdx 即当前态
     const Snapshot* prev = (m_currentIdx >= 0 && m_currentIdx < (int)m_snapshots.size())
                                ? &m_snapshots[m_currentIdx] : nullptr;
     size_t nPrev = prev ? prev->layers.size() : 0;
@@ -71,18 +94,83 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         const Layer* layer = ctx.layers[i].get();
         Snapshot::LayerSnap ls;
         ls.name=layer->name; ls.w=layer->w; ls.h=layer->h;
-        // COW: 与上一快照同位置同名同尺寸且内容一致 → 共享数据块
+        ls.histId = layer->histId;
+        ls.fullValid = true; // 默认全量锚, 下方补丁判定可能改写
+
+        // 基准层: 同位置+同histId+同尺寸(名字改变不影响对齐)
         const Snapshot::LayerSnap* pls = (i < nPrev) ? &prev->layers[i] : nullptr;
-        bool sameLayer = pls && pls->name == layer->name &&
+        bool sameLayer = pls && pls->histId != 0 && pls->histId == layer->histId &&
                          pls->w == layer->w && pls->h == layer->h;
-        if (sameLayer && pls->pixels && layer->pixels == *pls->pixels)
-            ls.pixels = pls->pixels; // vector==逐元素比较, 内容一致→共享
-        else
-            ls.pixels = std::make_shared<const std::vector<uint8_t>>(layer->pixels);
-        if (sameLayer && pls->eraseMask && layer->eraseMask == *pls->eraseMask)
-            ls.eraseMask = pls->eraseMask;
-        else if (!layer->eraseMask.empty())
-            ls.eraseMask = std::make_shared<const std::vector<uint8_t>>(layer->eraseMask);
+
+        // 补丁区域(层坐标系, clamp后)
+        int x0=std::max(0,layer->changeMinX), y0=std::max(0,layer->changeMinY);
+        int x1=std::min(layer->w-1,layer->changeMaxX), y1=std::min(layer->h-1,layer->changeMaxY);
+        bool hasChange = layer->changeRectValid && x0<=x1 && y0<=y1;
+
+        // 补丁可行性: 有变化区域 且 链深未超限(同层) — 新层链深从1起
+        int baseDepth = sameLayer ? pls->chainDepth : 0;
+        bool patchOk = hasChange && baseDepth < kMaxChain;
+
+        if (patchOk) {
+            // ── 补丁路径: prevIdx=-1(空基准=新层) 或 m_currentIdx(同层基准) ──
+            int rw = x1-x0+1, rh = y1-y0+1;
+            bool isMaskType = layer->isMaskLayer || layer->isCurveLayer;
+            // 像素补丁: mask/curve层pixels恒为零, 跳过(物化时为全零)
+            if (!isMaskType && layer->pixels.size()==(size_t)layer->w*layer->h*4) {
+                std::vector<uint8_t> patch((size_t)rw*rh*4);
+                for (int y=0;y<rh;y++)
+                    memcpy(patch.data()+(size_t)y*rw*4,
+                           layer->pixels.data()+((size_t)(y0+y)*layer->w+x0)*4,
+                           (size_t)rw*4);
+                ls.pixels = std::make_shared<const std::vector<uint8_t>>(std::move(patch));
+                ls.pixelPatch = true;
+            }
+            // mask补丁(层有mask时)
+            if (!layer->eraseMask.empty() &&
+                layer->eraseMask.size()==(size_t)layer->w*layer->h) {
+                std::vector<uint8_t> mp((size_t)rw*rh);
+                for (int y=0;y<rh;y++)
+                    memcpy(mp.data()+(size_t)y*rw,
+                           layer->eraseMask.data()+(size_t)(y0+y)*layer->w+x0,
+                           (size_t)rw);
+                ls.eraseMask = std::make_shared<const std::vector<uint8_t>>(std::move(mp));
+                ls.maskPatch = true;
+            }
+            // 无任何有效补丁内容(如mask型层无mask变化) → 按无变化处理
+            if (ls.pixelPatch || ls.maskPatch) {
+                ls.fullValid = false;
+                ls.prevIdx = sameLayer ? m_currentIdx : -1;
+                ls.layerIdx = (int)i;
+                ls.px0=x0; ls.py0=y0; ls.px1=x1; ls.py1=y1;
+                ls.chainDepth = baseDepth + 1;
+            } else if (sameLayer) {
+                inheritBase(ls, *pls); // 无实际变化: 继承基准表示
+            } // else: 新层无内容 → 保持全量锚(null=全零)
+        } else if (sameLayer && !layer->changeRectValid) {
+            // ── 同层无变化: 继承基准表示(全量锚→共享; 补丁→继承链, 零拷贝) ──
+            inheritBase(ls, *pls);
+        } else {
+            // ── 全量锚: 首次快照/结构变化/链深超限/有变化但基准尺寸不符 ──
+            // 稀疏优化: 全零数据用null表示(restore/物化时以0填充)
+            // mask/curve型层的pixels恒为全零 → null
+            bool isMaskType = layer->isMaskLayer || layer->isCurveLayer;
+            if (!isMaskType) {
+                bool any=false;
+                for(size_t k=3;k<layer->pixels.size();k+=4){
+                    if(layer->pixels[k]>0){any=true;break;}
+                }
+                if (any)
+                    ls.pixels = std::make_shared<const std::vector<uint8_t>>(layer->pixels);
+            }
+            if (!layer->eraseMask.empty()) {
+                bool anyMask=false;
+                for(size_t k=0;k<layer->eraseMask.size();k++){
+                    if(layer->eraseMask[k]>0){anyMask=true;break;}
+                }
+                if (anyMask)
+                    ls.eraseMask = std::make_shared<const std::vector<uint8_t>>(layer->eraseMask);
+            }
+        }
         ls.visible=layer->visible; ls.opacity=layer->opacity;
         ls.blendMode=layer->blendMode;
         ls.offsetX=layer->offsetX; ls.offsetY=layer->offsetY;
@@ -110,25 +198,73 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
     snap.overlayCurves=snapshotCurves();
     snap.hasOverlayCurves=true;
 
+    // push完成: 消费掉所有层的changeRect(为下一笔准备)
+    // 注意ctx是const引用 → 用const_cast重置(Layer自身状态, 非Ctx数据)
+    for (auto& l : ctx.layers)
+        const_cast<Layer*>(l.get())->resetChangeRect();
+
     m_snapshots.push_back(std::move(snap));
     m_currentIdx=(int)m_snapshots.size()-1;
 }
 
-// 从快照恢复图层
-static void restoreLayers(EditorContext& ctx, const Snapshot& snap) {
+// 物化层全量数据: fullValid直接返回; 补丁→沿链迭代到锚+顺序replay
+// mask=false→RGBA像素; true→单字节mask。返回nullptr=全零层
+std::shared_ptr<const std::vector<uint8_t>>
+HistoryManager::materialize(int snapIdx, int layerIdx, bool mask) const {
+    if (snapIdx < 0 || snapIdx >= (int)m_snapshots.size()) return nullptr;
+    // 沿链收集补丁(直到全量锚/空基准), 后进先出replay
+    // 链深≤kMaxChain(32), 栈上小数组即可
+    const Snapshot::LayerSnap* chain[kMaxChain+2];
+    int n = 0;
+    int si = snapIdx, li = layerIdx;
+    while (true) {
+        const auto& ls = m_snapshots[si].layers[li];
+        if (ls.fullValid) break; // 全量锚: 链头
+        chain[n++] = &ls;
+        if (ls.prevIdx < 0) break; // 空基准(新层首推): 基准=全零
+        si = ls.prevIdx; li = ls.layerIdx;
+    }
+    const auto& head = m_snapshots[si].layers[li];
+    size_t fullSz = mask ? (size_t)head.w*head.h : (size_t)head.w*head.h*4;
+    std::vector<uint8_t> full;
+    // 锚数据(全量锚才可能有; 空基准/全零锚=null)
+    const auto* anchor = mask ? head.eraseMask.get() : head.pixels.get();
+    if (anchor && anchor->size() == fullSz)
+        full = *anchor;
+    else
+        full.assign(fullSz, 0);
+    // 顺序replay: 链尾(最早)→链头(最新)
+    for (int k = n-1; k >= 0; k--) {
+        const auto& ls = *chain[k];
+        const auto& patch = mask ? ls.eraseMask : ls.pixels;
+        if (!patch || patch->empty()) continue;
+        int rw = ls.px1-ls.px0+1, rh = ls.py1-ls.py0+1;
+        size_t bpp = mask ? 1 : 4;
+        if (patch->size() != (size_t)rw*rh*bpp) continue; // 异常数据跳过
+        for (int y=0;y<rh;y++)
+            memcpy(full.data()+((size_t)(ls.py0+y)*ls.w+ls.px0)*bpp,
+                   patch->data()+(size_t)y*rw*bpp, (size_t)rw*bpp);
+    }
+    return std::make_shared<const std::vector<uint8_t>>(std::move(full));
+}
+
+// 从快照恢复图层(undo/redo): 补丁层递归物化为全量
+void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
+    const Snapshot& snap = m_snapshots[snapIdx];
     ctx.canvasW=snap.canvasW; ctx.canvasH=snap.canvasH;
     ctx.activeLayerIdx=snap.activeLayerIdx;
     for (auto& l : ctx.layers) l->releaseTexture();
     ctx.layers.clear();
-    for (auto& ls : snap.layers) {
-        auto l=std::make_unique<Layer>(ls.name,ls.w,ls.h);
-        // 共享数据块 → 拷贝回Layer的vector(undo/redo为低频操作, 单次拷贝可接受)
-        if (ls.pixels && ls.pixels->size() == l->pixels.size())
-            l->pixels = *ls.pixels;
-        if (ls.eraseMask && !ls.eraseMask->empty())
-            l->eraseMask = *ls.eraseMask;
-        else
-            l->eraseMask.clear();
+    for (size_t i = 0; i < snap.layers.size(); i++) {
+        const auto& ls = snap.layers[i];
+        auto l = std::make_unique<Layer>(ls.name, ls.w, ls.h);
+        // 物化全量(补丁链递归replay; null=全零)
+        auto px = materialize(snapIdx, (int)i, false);
+        if (px && px->size() == l->pixels.size())
+            l->pixels = *px;
+        auto mk = materialize(snapIdx, (int)i, true);
+        if (mk && !mk->empty())
+            l->eraseMask = *mk;
         l->visible=ls.visible; l->opacity=ls.opacity;
         l->blendMode=ls.blendMode;
         l->offsetX=ls.offsetX; l->offsetY=ls.offsetY;
@@ -138,6 +274,8 @@ static void restoreLayers(EditorContext& ctx, const Snapshot& snap) {
         l->isCurveLayer=ls.isCurveLayer;
         l->isTextMask=ls.isTextMask;
         l->locked=ls.locked;
+        l->histId = ls.histId ? ls.histId : allocLayerHistId(); // 继承身份
+        l->resetChangeRect(); // 恢复后的层: 相对该快照无未记录变化
         for(const auto&curve:ls.curveAnchors){
             std::vector<Layer::CurvePt> anchors;
             for(const auto&a:curve)anchors.push_back({a.x,a.y});
@@ -152,6 +290,7 @@ static void restoreLayers(EditorContext& ctx, const Snapshot& snap) {
     if (snap.hasSelection) {
         ctx.selection.w=snap.selW; ctx.selection.h=snap.selH;
         ctx.selection.mask=snap.selectionMask; ctx.selection.isEmpty=false;
+        ++ctx.selection.version;
     } else ctx.selection.clear();
     ctx.markDirty();
 }
@@ -159,8 +298,8 @@ static void restoreLayers(EditorContext& ctx, const Snapshot& snap) {
 bool HistoryManager::undo(EditorContext& ctx) {
     if (!canUndo()) return false;
     m_currentIdx--;
+    restoreLayers(ctx, m_currentIdx);
     auto& snap = m_snapshots[m_currentIdx];
-    restoreLayers(ctx, snap);
     if(snap.hasOverlayCurves) restoreCurves(snap.overlayCurves);
     g_justRestored = true;
     return true;
@@ -169,8 +308,8 @@ bool HistoryManager::undo(EditorContext& ctx) {
 bool HistoryManager::redo(EditorContext& ctx) {
     if (!canRedo()) return false;
     m_currentIdx++;
+    restoreLayers(ctx, m_currentIdx);
     auto& snap = m_snapshots[m_currentIdx];
-    restoreLayers(ctx, snap);
     if(snap.hasOverlayCurves) restoreCurves(snap.overlayCurves);
     g_justRestored = true;
     return true;
