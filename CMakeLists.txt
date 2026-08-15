@@ -141,6 +141,62 @@ if(MSVC)
     set_target_properties(libwebpmux PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+# ---- libavif (via submodule) ----
+# AVIF/AV1 图片编解码核心；编码器/解码器使用本地 libaom
+# (3rd/libavif/ext/aom，由 LocalAom.cmake 经 FetchContent 构建为静态库)
+# 注意: BUILD_SHARED_LIBS 必须在 add_subdirectory 之前以普通变量设为 OFF，
+# 否则 libavif 的 option(BUILD_SHARED_LIBS ... ON) 会覆盖为 DLL 构建
+set(BUILD_SHARED_LIBS OFF)
+set(AVIF_CODEC_AOM "LOCAL" CACHE STRING "" FORCE)
+set(AVIF_CODEC_AOM_DECODE ON CACHE BOOL "" FORCE)
+set(AVIF_CODEC_AOM_ENCODE ON CACHE BOOL "" FORCE)
+set(AVIF_LIBYUV OFF CACHE STRING "" FORCE)
+set(AVIF_LIBSHARPYUV OFF CACHE STRING "" FORCE)
+set(AVIF_ZLIBPNG OFF CACHE STRING "" FORCE)
+set(AVIF_JPEG OFF CACHE STRING "" FORCE)
+set(AVIF_BUILD_APPS OFF CACHE BOOL "" FORCE)
+set(AVIF_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(AVIF_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+# CMake 4.x: aom 等旧版 cmake_minimum_required(<3.10) 兼容下限
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+add_subdirectory(3rd/libavif)
+# aom 的 add_compiler_flag_if_supported 以 CACHE FORCE 向全局
+# CMAKE_C/CXX_FLAGS_<CONFIG> 追加 -D_WIN32_WINNT=0x0601 等 token
+# （LocalAom.cmake 只恢复 CMAKE_C_FLAGS/CMAKE_CXX_FLAGS 基础变量，
+#  <CONFIG> 变体残留；且跨 configure 累积 append）。
+# _WIN32_WINNT=0x0601(Win7) 会让主工程 dcomp.h/xaudio2.h 编译失败。
+# → 此处从全局 flags 剔除 aom 注入的全部 token（幂等，多次 configure 安全）
+set(_AOM_INJECTED_TOKENS -D_WIN32_WINNT=0x0601 -D_CRT_SECURE_NO_WARNINGS /std:c11 /std:c++17 /W3 /wd4996 /MP)
+foreach(_fsv CMAKE_C_FLAGS CMAKE_CXX_FLAGS CMAKE_EXE_LINKER_FLAGS)
+    foreach(_fsc DEBUG RELEASE MINSIZEREL RELWITHDEBINFO)
+        separate_arguments(_fcc_tmp NATIVE_COMMAND "${${_fsv}_${_fsc}}")
+        list(REMOVE_ITEM _fcc_tmp ${_AOM_INJECTED_TOKENS})
+        list(REMOVE_DUPLICATES _fcc_tmp)
+        string(JOIN " " _fcc_joined ${_fcc_tmp})
+        set(${_fsv}_${_fsc} "${_fcc_joined}" CACHE STRING "" FORCE)
+        unset(_fcc_tmp)
+        unset(_fcc_joined)
+    endforeach()
+endforeach()
+unset(_AOM_INJECTED_TOKENS)
+# fcc 全局 add_compile_options(/utf-8 /W1 ...) 在 add_subdirectory 时已初始化进
+# libavif 目标属性（目录属性修改只影响之后创建的目标，对已有目标无效）：
+# - /utf-8 与 libavif 自带 /source-charset:utf-8 冲突 (cl D8016 硬错误)
+# - /W1 与 libavif avif_enable_warnings 的 /W4 叠加 (D9025 噪音)
+# → 直接从 avif_obj 目标 COMPILE_OPTIONS 移除（libavif 的 genex 项不受影响）
+get_target_property(_avif_obj_opts avif_obj COMPILE_OPTIONS)
+if(_avif_obj_opts)
+    list(REMOVE_ITEM _avif_obj_opts "/utf-8" "/W1")
+    set_target_properties(avif_obj PROPERTIES COMPILE_OPTIONS "${_avif_obj_opts}")
+endif()
+unset(_avif_obj_opts)
+unset(BUILD_SHARED_LIBS)
+unset(CMAKE_POLICY_VERSION_MINIMUM)
+if(MSVC)
+    # 强制 libavif(静态合并库) 使用与主项目一致的 MSVC 运行时 (/MT)
+    set_target_properties(avif_static PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
 # ---- AnimatedGIF (bitbank2, via submodule) ----
 # 纯 C++ GIF 解码库，支持逐帧动画播放
 add_library(animated_gif STATIC 3rd/AnimatedGIF/src/AnimatedGIF.cpp)
@@ -552,6 +608,8 @@ target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
 target_link_libraries(fcc PRIVATE animated_gif)
 # libwebp: WebP 解码/编码
 target_link_libraries(fcc PRIVATE webp webpdecoder webputils webpencode sharpyuv webpdemux libwebpmux)
+# libavif: AVIF 解码/编码 (avif_static = avif+aom 静态合并库)
+target_link_libraries(fcc PRIVATE avif_static)
 # 始终链接 GLFW — DX11 模式需要隐藏 OpenGL 上下文用于粒子系统渲染
 target_link_libraries(fcc PRIVATE glfw)
 

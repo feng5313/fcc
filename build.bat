@@ -29,7 +29,7 @@ if not defined VCINSTALLDIR (
 
 rem === Initialize git submodules ===
 echo === Initializing git submodules ===
-git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 2>nul
+git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 3rd/libavif 2>nul
 if errorlevel 1 (
     echo WARNING: git submodule update failed, checking if submodules exist...
     set "SUBMODULE_OK=1"
@@ -37,6 +37,8 @@ if errorlevel 1 (
     if not exist "3rd\imgui\imgui.h" set "SUBMODULE_OK=0"
     if not exist "3rd\json\include\nlohmann\json.hpp" set "SUBMODULE_OK=0"
     if not exist "3rd\freetype\include\freetype\freetype.h" set "SUBMODULE_OK=0"
+    if not exist "3rd\libavif\include\avif\avif.h" set "SUBMODULE_OK=0"
+    if not exist "3rd\libavif\ext\aom\CMakeLists.txt" set "SUBMODULE_OK=0"
     if "%SUBMODULE_OK%"=="0" (
         echo ERROR: Required submodules are missing
         exit /b 1
@@ -44,6 +46,19 @@ if errorlevel 1 (
     echo OK: submodules already present (worktree mode)
 ) else (
     echo OK: git submodules initialized
+)
+
+rem === Clone libaom for libavif (ext/aom, needed by AVIF_CODEC_AOM=LOCAL) ===
+if not exist "3rd\libavif\ext\aom\CMakeLists.txt" (
+    echo === Cloning libaom v3.14.1 for libavif ===
+    git clone -b v3.14.1 --depth 1 https://aomedia.googlesource.com/aom 3rd\libavif\ext\aom
+    if errorlevel 1 (
+        echo ERROR: Failed to clone libaom
+        exit /b 1
+    )
+    echo OK: libaom cloned
+) else (
+    echo OK: libaom already present
 )
 
 rem === Generate libmpv import library (mpv.lib from .def) ===
