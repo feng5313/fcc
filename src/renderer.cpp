@@ -939,10 +939,26 @@ void renderFrame() {
                                 if (SUCCEEDED(pFrame->GetMetadataQueryReader(&pReader)) && pReader) {
                                     PROPVARIANT pv;
                                     // 读取各 EXIF 字段
+                                    // AI生成图(ComfyUI等)会把整份工作流JSON写进Make/Model
+                                    // (如 workflow:{"id":... 7KB+), 当相机型号显示会刷屏 —
+                                    // 合法相机/镜头字段是短的可打印字符串, 过滤JSON/超长/非打印
                                     auto readStr = [&](const wchar_t* query, std::string& out) {
                                         PropVariantInit(&pv);
                                         if (SUCCEEDED(pReader->GetMetadataByName(query, &pv)) && pv.vt == VT_LPSTR) {
-                                            out = pv.pszVal ? pv.pszVal : "";
+                                            if (pv.pszVal) {
+                                                std::string s = pv.pszVal;
+                                                bool ok = s.size() <= 100; // 相机/镜头/时间字段不会超长
+                                                if (ok && (s.find('{') != std::string::npos ||
+                                                           s.rfind("workflow:", 0) == 0 ||
+                                                           s.rfind("prompt:", 0) == 0))
+                                                    ok = false;
+                                                if (ok) {
+                                                    for (unsigned char c : s) {
+                                                        if (c < 0x20 || c == 0x7F) { ok = false; break; }
+                                                    }
+                                                }
+                                                if (ok) out = s;
+                                            }
                                         }
                                         PropVariantClear(&pv);
                                     };
