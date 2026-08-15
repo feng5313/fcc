@@ -62,6 +62,11 @@ static std::vector<BezierCurve> s_editorCurves;
 static bool s_curveMaskDirty=true;
 // 曲线计数(跨帧状态): 文件作用域, 供enter/exit reset
 static int s_lastTotalCurves=0;
+// 待push曲线历史: overlay曲线被修改(控制点增删/移动/菜单操作)后置true,
+// 由per-frame curve-layer sync回写图层锚点+mask重建完成后统一push统一历史
+// (push时机必须在sync之后: 保证快照中overlayCurves与curveAnchors一致)
+// 拖拽进行中不push(条件挡住), 拖拽释放帧/下一帧消费
+static bool s_pendingCurveHistory=false;
 
 // 进入/退出编辑器曲线模式 (供editor.cpp调用)
 // 完全隔离编辑器曲线数据与看图模式overlay状态
@@ -77,6 +82,7 @@ void editorEnterCurveMode() {
     g_overlay.resetInteraction();
     s_curveMaskDirty = true;
     s_lastTotalCurves = 0;
+    s_pendingCurveHistory = false;
     clearHistory(); // 统一历史, 清空
 }
 void editorExitCurveMode() {
@@ -92,6 +98,7 @@ void editorExitCurveMode() {
     // 重置编辑器曲线同步的static状态
     s_curveMaskDirty = true;
     s_lastTotalCurves = 0;
+    s_pendingCurveHistory = false;
 }
 
 
@@ -3351,7 +3358,8 @@ static void handleCanvasInteraction(){
             ctx.multiSelectIndices.clear();
             // addLayer已设置activeLayerIdx为最后插入的图层
             // 曲线创建后: 自动合并只合并同类curve图层(无CPU像素合成开销)
-            pushHistorySnapshot();
+            // push延迟到本函数末尾mask重建后(pending机制), 保证快照中mask与锚点一致
+            s_pendingCurveHistory=true;
             s_autoMergeDirty=true;
             // 更新统计
             curveLayers.clear();
@@ -3398,7 +3406,8 @@ static void handleCanvasInteraction(){
                 if(cl->visible)visCurveTotal+=(int)cl->curveAnchors.size();
             }
             s_curveMaskDirty=true; // 曲线删除 → mask需要重建
-            pushHistorySnapshot(); // 记录删除后的状态到统一历史
+            // push延迟到本函数末尾mask重建后(pending机制), 保证快照一致
+            s_pendingCurveHistory=true;
         }
 
         // 每帧: 同步overlay曲线→curve图层锚点(检测用户拖拽编辑)
@@ -3545,6 +3554,17 @@ static void handleCanvasInteraction(){
             if(ctx.selection.hasSelection())ctx.selection.clear();
         }
         s_lastTotalCurves=visCurveTotal;
+
+        // ── 待push曲线历史消费 ──
+        // 控制点拖拽释放/菜单增删控制点/曲线增删/菜单曲线操作后:
+        // 此处锚点已回写图层、mask已重建, 数据完全一致 → push到统一历史
+        // (undo/redo同时恢复图层+overlay曲线)
+        // 拖拽进行中(还没释放)不push; 正在绘制新曲线不push(等finalize)
+        if(s_pendingCurveHistory&&!g_overlay.isDraggingPoint&&!g_overlay.isDraggingCurve&&!g_overlay.isDrawing){
+            s_pendingCurveHistory=false;
+            pushHistorySnapshot();
+            s_autoMergeDirty=true;
+        }
     }
 
     // Ctrl+右键 = 矩形选区 (编辑器自己的功能)
@@ -3577,7 +3597,9 @@ static void handleCanvasInteraction(){
             s_sel.sel=false;
             s_grad.drag=false;
             // 控制点拖拽结束: 记录到统一历史(同时快照图层+曲线)
-            pushHistorySnapshot();
+            // (per-frame sync在handleCanvasInteraction之后由renderRightPanel执行,
+            //  因此这里置pending, 由sync回写锚点后统一push, 保证快照一致)
+            s_pendingCurveHistory=true;
         }
         ctx.currentTool=actualTool;
         return;
@@ -4166,7 +4188,9 @@ bool editorDeleteHoverCtrlPoint(){
                                     g_overlay.hoverAnchorIdx)){
         g_viewer.showToast(_("控制点已删除"));
         g_viewer.needsUpdate=true;
-        pushHistorySnapshot();
+        // 置pending: 由per-frame curve-layer sync回写图层锚点后push统一历史
+        // (锚点数减少→sync检测changed→mask重建→push, undo一步回到删除前)
+        s_pendingCurveHistory=true;
         return true;
     }
     return false;
@@ -4178,11 +4202,18 @@ bool editorDuplicateHoverCtrlPoint(){
                                        g_overlay.hoverAnchorIdx)){
         g_viewer.showToast(_("控制点已添加"));
         g_viewer.needsUpdate=true;
-        pushHistorySnapshot();
+        // 置pending: sync回写新增锚点后push统一历史
+        s_pendingCurveHistory=true;
         return true;
     }
     return false;
 }
+// 曲线修改通知(编辑器模式): 外部(右键菜单等)修改overlay曲线后调用
+// 置pending, 由per-frame curve-layer sync回写图层锚点+mask重建后push统一历史
+void editorNotifyCurveModifiedForHistory(){
+    s_pendingCurveHistory=true;
+}
+
 // 清除选区(editor_deselect行为, 供keybind分发调用)
 void editorClearSelection(){
     auto&ctx=editorCtx();
@@ -4199,7 +4230,9 @@ void editorClearSelection(){
         }
     }
     ctx.markDirty();
-    pushHistorySnapshot();
+    // push延迟: overlay曲线清除后per-frame sync会删除对应curve图层,
+    // 完成后由pending机制统一push(避免图层锚点与曲线数不一致的中间态快照)
+    s_pendingCurveHistory=true;
 }
 
 static void handleKeys(){
@@ -4251,7 +4284,7 @@ static void handleKeys(){
 #endif
                 pushHistorySnapshot();
             }}
-            else if(g_overlay.visible){g_overlay.cutCurves();g_viewer.showToast(_("已剪切曲线"));g_viewer.needsUpdate=true;pushHistorySnapshot();}
+            else if(g_overlay.visible){g_overlay.cutCurves();g_viewer.showToast(_("已剪切曲线"));g_viewer.needsUpdate=true;s_pendingCurveHistory=true;}
         }
         if(ImGui::IsKeyPressed(ImGuiKey_V)){
             bool pastedInternal=false;
@@ -4266,7 +4299,7 @@ static void handleKeys(){
                 float rotRad=(float)v.rotation*3.14159265f/180.f;
                 float rx=mouseNorm.x*cosf(rotRad)+mouseNorm.y*sinf(rotRad);
                 float ry=-mouseNorm.x*sinf(rotRad)+mouseNorm.y*cosf(rotRad);
-                if(g_overlay.pasteCurves(ImVec2(rx,ry))){g_viewer.showToast(_("已粘贴曲线"));g_viewer.needsUpdate=true;pushHistorySnapshot();}
+                if(g_overlay.pasteCurves(ImVec2(rx,ry))){g_viewer.showToast(_("已粘贴曲线"));g_viewer.needsUpdate=true;s_pendingCurveHistory=true;}
                 pastedInternal=true;
             }
 #ifdef _WIN32

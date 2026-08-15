@@ -2989,6 +2989,12 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
     }
     if (g_overlay.isDraggingPoint || g_overlay.isDraggingCurve) {
+      // 编辑器模式: 控制点拖拽结束 → 置pending统一历史
+      // (editor_ui的per-frame curve-layer sync回写图层锚点+mask重建后push,
+      //  保证undo快照中overlayCurves与curveAnchors一致)
+      // 注: 不能在此直接pushHistorySnapshot — 此时图层锚点尚未同步, 快照会不一致
+      if (editor::isEditorActive())
+        editor::editorNotifyCurveModifiedForHistory();
       g_overlay.isDraggingPoint = false;
       g_overlay.isDraggingCurve = false;
       g_overlay.dragCurveIdx = -1;

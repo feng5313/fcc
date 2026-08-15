@@ -1111,6 +1111,7 @@ void renderContextMenu() {
         if (ImGui::MenuItem(_("反相"), scInvertCurve.c_str(), false, onCurve)) {
           g_overlay.currentCurves()[s_menuCurveIdx].inverted =
               !g_overlay.currentCurves()[s_menuCurveIdx].inverted;
+          editor::editorNotifyCurveModifiedForHistory();
           v.needsUpdate = true; ImGui::CloseCurrentPopup();
         }
         if (ImGui::MenuItem(_("反选"), nullptr, false, onCurve)) {
@@ -1121,6 +1122,7 @@ void renderContextMenu() {
           g_overlay.currentCurves()[s_menuCurveIdx].inverted = !curInverted;
           g_overlay.save(g_overlay.currentImage);
           g_overlay.resetInteraction();
+          editor::editorNotifyCurveModifiedForHistory();
           v.needsUpdate = true; ImGui::CloseCurrentPopup();
         }
         ImGui::Separator();
@@ -1133,14 +1135,21 @@ void renderContextMenu() {
           g_overlay.copyCurves(); v.showToast(_("已复制曲线")); ImGui::CloseCurrentPopup();
         }
         if (ImGui::MenuItem(_("剪切曲线"), scCut.c_str(), false, onCurve)) {
-          g_overlay.cutCurves(); v.showToast(_("已剪切曲线")); v.needsUpdate = true; ImGui::CloseCurrentPopup();
+          g_overlay.cutCurves(); v.showToast(_("已剪切曲线")); v.needsUpdate = true;
+          editor::editorNotifyCurveModifiedForHistory();
+          ImGui::CloseCurrentPopup();
         }
         if (ImGui::MenuItem(_("粘贴曲线"), scPaste.c_str(), false, hasClipboard)) {
-          if (g_overlay.pasteCurves(s_menuMouseNorm)) { v.showToast(_("已粘贴曲线")); v.needsUpdate = true; }
+          if (g_overlay.pasteCurves(s_menuMouseNorm)) {
+            v.showToast(_("已粘贴曲线")); v.needsUpdate = true;
+            editor::editorNotifyCurveModifiedForHistory();
+          }
           ImGui::CloseCurrentPopup();
         }
         if (ImGui::MenuItem(_("删除曲线"), scDelCurve.c_str(), false, onCurve)) {
-          g_overlay.deleteCurve(s_menuCurveIdx); v.showToast(_("曲线已删除")); v.needsUpdate = true; ImGui::CloseCurrentPopup();
+          g_overlay.deleteCurve(s_menuCurveIdx); v.showToast(_("曲线已删除")); v.needsUpdate = true;
+          editor::editorNotifyCurveModifiedForHistory();
+          ImGui::CloseCurrentPopup();
         }
         // 控制点操作 (需要锚点索引)
         {
@@ -1151,12 +1160,15 @@ void renderContextMenu() {
           if (ImGui::MenuItem(_("删除控制点"), scDelPt.c_str(), false, onCtrlPt)) {
             if (g_overlay.deleteControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
               v.showToast(_("控制点已删除")); v.needsUpdate = true;
+              // 编辑器模式: pending由per-frame curve-layer sync消费(统一历史)
+              editor::editorNotifyCurveModifiedForHistory();
             }
             ImGui::CloseCurrentPopup();
           }
           if (ImGui::MenuItem(_("添加控制点"), scDupPt.c_str(), false, onCtrlPt)) {
             if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
               v.showToast(_("控制点已添加")); v.needsUpdate = true;
+              editor::editorNotifyCurveModifiedForHistory();
             }
             ImGui::CloseCurrentPopup();
           }
@@ -1195,7 +1207,9 @@ void renderContextMenu() {
       // "删除全部线框"仅在控制点右键菜单中显示
       if (s_menuOnCtrlPt && g_overlay.visible) {
         if (ImGui::MenuItem(_("删除全部线框"), nullptr, false, !g_overlay.currentCurves().empty())) {
-          g_overlay.deleteCurrentCurves(); v.showToast(_("所有曲线已删除")); v.needsUpdate = true; ImGui::CloseCurrentPopup();
+          g_overlay.deleteCurrentCurves(); v.showToast(_("所有曲线已删除")); v.needsUpdate = true;
+          editor::editorNotifyCurveModifiedForHistory();
+          ImGui::CloseCurrentPopup();
         }
       }
       ImGui::Separator();
