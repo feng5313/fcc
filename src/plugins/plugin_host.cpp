@@ -770,6 +770,7 @@ static void cb_image_get_rect_lua(float* x, float* y, float* w, float* h) {
 
 // Include stb_image_write for encoding (implementation is in image_save.cpp)
 #include "stb_image_write.h"
+#include "../avif_codec.h"
 
 // stbi_write callback that writes directly to a FILE*
 static void stbiFileWriteCb(void* ctx, void* data, int size) {
@@ -1013,6 +1014,62 @@ static bool cb_create_dir(const char* path) {
 // Separate from main preloader to avoid polluting g_pixelCache with tiny thumbnails.
 // Uses its own thread + cache.
 #include "../image_decoder.h"  // decodeFileDownsampled
+
+// ---- 磁盘缩略图缓存编码/查找 (AVIF 优先, JPEG 兼容回退) ----
+// 音乐封面/视频预览条缓存统一走 AVIF: 同等质量体积更小, 且不依赖 stbi ANSI fopen
+// 失败时回退 JPEG 保证可用性
+static bool thumbCacheEncodeWrite(const std::string& cachePath, const uint8_t* rgba,
+                                  int w, int h) {
+    // 1) AVIF (q85, speed 8 高速)
+    auto bytes = avifc::encodeRGBA(rgba, w, h, 85, false, 8);
+    if (!bytes.empty()) {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, nullptr, 0);
+        std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
+        if (wlen > 1)
+            MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, wPath.data(), wlen);
+        HANDLE h = CreateFileW(wPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD wr = 0;
+            WriteFile(h, bytes.data(), (DWORD)bytes.size(), &wr, nullptr);
+            CloseHandle(h);
+            return true;
+        }
+    }
+    // 2) JPEG 回退
+    std::vector<uint8_t> jpgBuf;
+    auto captureFn = [](void* ctx, void* data, int size) {
+        auto* p = (std::vector<uint8_t>*)ctx;
+        p->insert(p->end(), (uint8_t*)data, (uint8_t*)data + size);
+    };
+    stbi_write_jpg_to_func(captureFn, &jpgBuf, w, h, 4, rgba, 90);
+    if (jpgBuf.empty()) return false;
+    {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, nullptr, 0);
+        std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
+        if (wlen > 1)
+            MultiByteToWideChar(CP_UTF8, 0, cachePath.c_str(), -1, wPath.data(), wlen);
+        HANDLE hJ = CreateFileW(wPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hJ == INVALID_HANDLE_VALUE) return false;
+        DWORD wr = 0;
+        WriteFile(hJ, jpgBuf.data(), (DWORD)jpgBuf.size(), &wr, nullptr);
+        CloseHandle(hJ);
+    }
+    return true;
+}
+
+// 查找磁盘缓存: <dir>\<fn>.avif 优先, 旧 <dir>\<fn>.jpg 兼容
+// 返回空串 = 无缓存
+static std::string thumbCacheFind(const std::string& cacheDir, const std::string& fn) {
+    namespace fsf = std::filesystem;
+    for (const char* ext : { ".avif", ".jpg" }) {
+        std::string p = cacheDir + "\\" + fn + ext;
+        std::error_code ec;
+        if (fsf::exists(utf8ToPath(p), ec)) return p;
+    }
+    return "";
+}
 
 struct ThumbEntry {
     std::vector<uint8_t> pixels;
@@ -1271,19 +1328,22 @@ static void thumbWorker() {
             for (auto& c : mFn)
                 if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
             std::string mCacheDir = mParentDir + "\\.fcc_cache";
-            std::string mCachePath = mCacheDir + "\\" + mFn + ".jpg";
+            std::string mCachePath = mCacheDir + "\\" + mFn + ".avif";
 
             bool cacheHit = false;
             {
                 namespace fsf = std::filesystem;
                 auto musicFsPath = utf8ToPath(item.path);
-                auto mCacheFsPath = utf8ToPath(mCachePath);
+                // .avif 优先, 旧 .jpg 缓存兼容
+                std::string found = thumbCacheFind(mCacheDir, mFn);
+                if (found.empty()) found = mCachePath;
+                auto mCacheFsPath = utf8ToPath(found);
                 std::error_code ec;
-                if (fsf::exists(mCacheFsPath, ec) && fsf::exists(musicFsPath, ec)) {
+                if (!found.empty() && fsf::exists(mCacheFsPath, ec) && fsf::exists(musicFsPath, ec)) {
                     auto musicTime = fsf::last_write_time(musicFsPath, ec);
                     auto cacheTime = fsf::last_write_time(mCacheFsPath, ec);
                     if (!ec && cacheTime >= musicTime) {
-                        PixelData cpd = decodeFileDownsampled(mCachePath, item.maxDim);
+                        PixelData cpd = decodeFileDownsampled(found, item.maxDim);
                         if (cpd.pixels && cpd.w > 0 && cpd.h > 0) {
                             size_t csz = (size_t)cpd.w * cpd.h * 4;
                             std::vector<uint8_t> cbuf(cpd.pixels->data(), cpd.pixels->data() + csz);
@@ -1311,29 +1371,11 @@ static void thumbWorker() {
             if (ok && px && tw > 0 && th > 0) {
                 std::vector<uint8_t> buf(px, px + (size_t)tw * th * 4);
                 free(px);
-                // Save to disk cache (.fcc_cache/<filename>.jpg)
+                // Save to disk cache (.fcc_cache/<filename>.avif; AVIF优先, JPEG回退)
                 {
                     std::error_code ec;
                     std::filesystem::create_directories(utf8ToPath(mCacheDir), ec);
-                    std::vector<uint8_t> jpgBuf;
-                    auto captureFn = [](void* ctx, void* data, int size) {
-                        auto* p = (std::vector<uint8_t>*)ctx;
-                        p->insert(p->end(), (uint8_t*)data, (uint8_t*)data + size);
-                    };
-                    stbi_write_jpg_to_func(captureFn, &jpgBuf, tw, th, 4, buf.data(), 90);
-                    if (!jpgBuf.empty()) {
-                        int wlen = MultiByteToWideChar(CP_UTF8, 0, mCachePath.c_str(), -1, nullptr, 0);
-                        std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
-                        if (wlen > 1)
-                            MultiByteToWideChar(CP_UTF8, 0, mCachePath.c_str(), -1, wPath.data(), wlen);
-                        HANDLE h = CreateFileW(wPath.c_str(), GENERIC_WRITE, 0, nullptr,
-                                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                        if (h != INVALID_HANDLE_VALUE) {
-                            DWORD wr = 0;
-                            WriteFile(h, jpgBuf.data(), (DWORD)jpgBuf.size(), &wr, nullptr);
-                            CloseHandle(h);
-                        }
-                    }
+                    thumbCacheEncodeWrite(mCachePath, buf.data(), tw, th);
                 }
                 publishThumbReady(item.path, std::move(buf), tw, th, ow, oh, -1.0);
             } else {
@@ -1357,19 +1399,22 @@ static void thumbWorker() {
                 for (auto& c : fn)
                     if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
                 std::string cacheDir = parentDir + "\\.fcc_cache";
-                std::string cachePath = cacheDir + "\\" + fn + ".jpg";
+                std::string cachePath = cacheDir + "\\" + fn + ".avif";
 
                 // Check if cache file exists and is recent enough (newer than video file)
+                // .avif 优先, 旧 .jpg 缓存兼容
                 namespace fsf = std::filesystem;
                 auto videoPath = utf8ToPath(item.path);
-                auto cacheFsPath = utf8ToPath(cachePath);
+                std::string found = thumbCacheFind(cacheDir, fn);
+                if (found.empty()) found = cachePath;
+                auto cacheFsPath = utf8ToPath(found);
                 std::error_code ec;
-                if (fsf::exists(cacheFsPath, ec) && fsf::exists(videoPath, ec)) {
+                if (!found.empty() && fsf::exists(cacheFsPath, ec) && fsf::exists(videoPath, ec)) {
                     auto videoTime = fsf::last_write_time(videoPath, ec);
                     auto cacheTime = fsf::last_write_time(cacheFsPath, ec);
                     if (!ec && cacheTime >= videoTime) {
                         // Load cached thumbnail
-                        PixelData cpd = decodeFileDownsampled(cachePath, item.maxDim);
+                        PixelData cpd = decodeFileDownsampled(found, item.maxDim);
                         if (cpd.pixels && cpd.w > 0 && cpd.h > 0) {
                             size_t sz = (size_t)cpd.w * cpd.h * 4;
                             std::vector<uint8_t> buf(cpd.pixels->data(), cpd.pixels->data() + sz);
@@ -1410,9 +1455,9 @@ static void thumbWorker() {
             if (ok && px && tw > 0 && th > 0) {
                 std::vector<uint8_t> buf(px, px + (size_t)tw * th * 4);
                 free(px);
-                // Save to disk cache (.fcc_cache/<filename>.jpg)
-                // stbi_write_jpg uses fopen (ANSI) → fails on Chinese paths.
-                // Encode to memory, then write via CreateFileW (UTF-16 path).
+                // Save to disk cache (.fcc_cache/<filename>.avif; AVIF优先, JPEG回退)
+                // Note: mpv renders top-to-bottom RGBA; encoders expect top-to-bottom too.
+                // Do NOT flip — flipping was causing upside-down cached thumbnails.
                 {
                     std::string vdir = item.path;
                     size_t sl = vdir.find_last_of("/\\");
@@ -1423,31 +1468,10 @@ static void thumbWorker() {
                     for (auto& c : vfn)
                         if (c==':'||c=='*'||c=='?'||c=='"'||c=='<'||c=='>'||c=='|') c='_';
                     std::string cDir = pDir + "\\.fcc_cache";
-                    std::string cPath = cDir + "\\" + vfn + ".jpg";
+                    std::string cPath = cDir + "\\" + vfn + ".avif";
                     std::error_code ec;
                     std::filesystem::create_directories(utf8ToPath(cDir), ec);
-                    // Encode RGBA→JPG in memory, then write via wide-char API
-                    // Note: mpv renders top-to-bottom RGBA; stbi_write_jpg expects top-to-bottom too.
-                    // Do NOT flip — flipping was causing upside-down cached thumbnails.
-                    std::vector<uint8_t> jpgBuf;
-                    auto captureFn = [](void* ctx, void* data, int size) {
-                        auto* p = (std::vector<uint8_t>*)ctx;
-                        p->insert(p->end(), (uint8_t*)data, (uint8_t*)data + size);
-                    };
-                    stbi_write_jpg_to_func(captureFn, &jpgBuf, tw, th, 4, buf.data(), 90);
-                    if (!jpgBuf.empty()) {
-                        int wlen = MultiByteToWideChar(CP_UTF8, 0, cPath.c_str(), -1, nullptr, 0);
-                        std::wstring wPath(wlen > 0 ? wlen - 1 : 0, L'\0');
-                        if (wlen > 1)
-                            MultiByteToWideChar(CP_UTF8, 0, cPath.c_str(), -1, wPath.data(), wlen);
-                        HANDLE h = CreateFileW(wPath.c_str(), GENERIC_WRITE, 0, nullptr,
-                                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                        if (h != INVALID_HANDLE_VALUE) {
-                            DWORD wr = 0;
-                            WriteFile(h, jpgBuf.data(), (DWORD)jpgBuf.size(), &wr, nullptr);
-                            CloseHandle(h);
-                        }
-                    }
+                    thumbCacheEncodeWrite(cPath, buf.data(), tw, th);
                 }
                 publishThumbReady(item.path, std::move(buf), tw, th, ow, oh, -1.0);
             } else {

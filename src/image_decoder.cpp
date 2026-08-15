@@ -7,6 +7,7 @@
 #include "plugins/fcc_plugin_api.h"
 #include "texture_cache.h"  // getAvailableImageBudget / clampMaxDimByBudget
 #include "fcp_format.h"
+#include "avif_codec.h"
 
 // libwebp — WebP 解码
 #include "webp/decode.h"
@@ -321,6 +322,35 @@ PixelData decodeICO(const std::string& path) {
 // ============================================================================
 // WebP 解码（libwebp）
 // ============================================================================
+// ============================================================================
+// AVIF 解码 (libavif + libaom; 硬件检测见 avif_codec)
+// ============================================================================
+static PixelData decodeAVIFFromMemory(const uint8_t* data, size_t size) {
+    PixelData result;
+    if (!avifc::isAvifData(data, size)) return result;
+    std::vector<uint8_t> rgba;
+    int w = 0, h = 0;
+    std::string err;
+    if (!avifc::decodeRGBA(data, size, rgba, w, h, &err)) {
+        // 单帧解码失败: 可能是序列(avis) → 取第一帧
+        std::vector<avifc::AnimFrame> frames;
+        if (avifc::decodeAnimFrames(data, size, frames, &err) && !frames.empty()) {
+            w = frames[0].w;
+            h = frames[0].h;
+            rgba = std::move(frames[0].rgba);
+        } else {
+            dbgPrint("[解码] AVIF: %s\n", err.c_str());
+            return result;
+        }
+    }
+    result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(rgba));
+    result.w = w;
+    result.h = h;
+    result.origW = w;
+    result.origH = h;
+    return result;
+}
+
 PixelData decodeWebP(const std::string& path) {
     PixelData result;
     auto fdata = readFileBytes(path);
@@ -1062,6 +1092,15 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
         }
     }
 
+    // 2.5 AVIF (libavif + libaom, 不依赖系统编解码器; ftyp+avif/avis 品牌)
+    {
+        PixelData r = decodeAVIFFromMemory(data, size);
+        if (r.pixels) {
+            dbgPrint("[解码] AVIF(memory): %dx%d\n", r.w, r.h);
+            return applyMaxDim(std::move(r), maxDim);
+        }
+    }
+
     // 3. stb_image (JPEG, PNG, BMP, GIF, PSD, TGA, HDR, PNM, PIC)
     {
         int w = 0, h = 0, ch = 0;
@@ -1149,6 +1188,15 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
     if (ext == ".webp") {
         PixelData r = decodeWebP(path);
         if (r.pixels) {
+            return applyMaxDim(std::move(r), maxDim);
+        }
+    }
+    // AVIF: libavif+libaom 解码（不依赖 WIC/系统 AV1 扩展）
+    if (ext == ".avif") {
+        auto fdata_avif = readFileBytes(path);
+        PixelData r = decodeAVIFFromMemory(fdata_avif.data(), fdata_avif.size());
+        if (r.pixels) {
+            dbgPrint("[解码] AVIF: %dx%d (%s)\n", r.w, r.h, path.c_str());
             return applyMaxDim(std::move(r), maxDim);
         }
     }
@@ -1532,6 +1580,12 @@ PixelData decodeFile(const std::string& path) {
             return r;
         }
     }
+    // AVIF: libavif+libaom 解码
+    if (ext == ".avif") {
+        auto fdata_avif = readFileBytes(path);
+        PixelData r = decodeAVIFFromMemory(fdata_avif.data(), fdata_avif.size());
+        if (r.pixels) return r;
+    }
     // OpenRaster (.ora): 与decodeFileDownsampled相同的合成逻辑
     if (ext == ".ora" || ext == ".fcp") {
         PixelData r = decodeFileDownsampled(path, 0);
@@ -1737,6 +1791,28 @@ bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& o
             outFrames.push_back(std::move(fd));
         }
         WebPDemuxDelete(demux);
+        return !outFrames.empty();
+    }
+
+    // --- Animated AVIF (avis) ---
+    if (ext == ".avif") {
+        auto fdata = readFileBytes(path);
+        if (fdata.empty()) return false;
+        if (!avifc::isAvifData(fdata.data(), fdata.size())) return false;
+        std::vector<avifc::AnimFrame> frames;
+        std::string err;
+        if (!avifc::decodeAnimFrames(fdata.data(), fdata.size(), frames, &err)) {
+            dbgPrint("[解码] AVIF动画失败: %s (%s)\n", err.c_str(), path.c_str());
+            return false;
+        }
+        for (auto& f : frames) {
+            AnimFrameData fd;
+            fd.w = f.w;
+            fd.h = f.h;
+            fd.delay = f.durationSec;
+            fd.rgba = std::move(f.rgba);
+            outFrames.push_back(std::move(fd));
+        }
         return !outFrames.empty();
     }
 

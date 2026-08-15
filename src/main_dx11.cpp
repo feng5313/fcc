@@ -14,6 +14,7 @@
 #include "viewer.h"
 
 #include "file_association.h"
+#include "avif_codec.h"
 #include "gl_helpers.h" // g_pixelBuffer, g_fboW, g_fboH, ensureFBO, initFBOFuncs
 #include "i18n.h"
 #include "fcc_jpg.h"
@@ -1147,6 +1148,9 @@ int main(int argc, char **argv) {
   // 格式转换模式
   ap.add_argument("--convert")
       .help("格式转换目标路径（无 UI，扩展名决定格式）");
+  ap.add_argument("--avif-selftest")
+      .flag()
+      .help("AVIF 编解码自测（无 UI，纯 CPU 往返验证）");
   ap.add_argument("--quality")
       .help("JPEG/WebP 质量 (1-100)")
       .scan<'i', int>()
@@ -1196,6 +1200,12 @@ int main(int argc, char **argv) {
   }
 
   // ---- 配置已由 settingsInit 从 fcc.json 加载 ----
+
+  // ---- AVIF 编解码自测：无 UI，纯 CPU 往返验证后退出 ----
+  // 覆盖: 静态有损/无损、动画序列(跨帧)、探测、硬件检测报告
+  if (ap.is_used("--avif-selftest")) {
+#include "avif_selftest.inc"
+  }
 
   // ---- 命令行转换模式：无 UI，直接转换后退出 ----
   if (ap.is_used("--convert")) {

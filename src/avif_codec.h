@@ -1,0 +1,83 @@
+#pragma once
+// ============================================================================
+// avif_codec.h — AVIF/AV1 编解码封装 (libavif + libaom 本地静态库)
+//
+// 功能:
+// - RGBA 静态图解码/编码 (quality 1-100; 100+losslessQP0 = 无损)
+// - AVIF 序列(动画)解码: 逐帧 RGBA + 帧时长
+// - AVIF 序列(动画)编码: 跨帧压缩 (AV1 inter-frame, keyframeInterval)
+// - AV1 硬件编解码自适应检测 (Windows: MF AV1 MFT / D3D11VA)
+//   libavif+libaom 为软件路径; 硬件路径用于 libavif 不可用/系统硬解更快场景
+// ============================================================================
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace avifc {
+
+// ============================================================================
+// 硬件能力检测 (惰性一次性检测, 线程安全)
+// ============================================================================
+enum class HwAvail { Unknown = 0, Yes, No };
+
+// 系统存在 AV1 硬件解码器 (D3D11VA/MF)
+HwAvail hwDecodeAvail();
+// 系统存在 AV1 硬件编码器 (MF: Intel/AMD/NVIDIA AV1 MFT)
+HwAvail hwEncodeAvail();
+// 最近一次硬件检测的描述 (诊断日志用)
+const char* hwDetectorName();
+// 强制重新检测 (仅测试用)
+void hwDetectRefresh();
+
+// ============================================================================
+// 探测: 字节是否为 AVIF/HEIF 容器 (ftyp box + avif/avis 品牌)
+// ============================================================================
+bool isAvifData(const uint8_t* data, size_t size);
+// 静态+序列通用探测: 返回 false 表示不是 AVIF
+bool probeSize(const uint8_t* data, size_t size, int& outW, int& outH, uint32_t* outFrameCount = nullptr);
+
+// ============================================================================
+// 静态图解码: AVIF → RGBA8
+// 返回 false = 失败 (err 填充诊断信息)
+// ============================================================================
+bool decodeRGBA(const uint8_t* data, size_t size,
+                std::vector<uint8_t>& outRGBA, int& outW, int& outH,
+                std::string* err = nullptr);
+
+// ============================================================================
+// 动画解码: AVIF 序列 → 所有帧 RGBA (按解码序, 已含 alpha 合成帧快照)
+// ============================================================================
+struct AnimFrame {
+    std::vector<uint8_t> rgba;
+    int w = 0, h = 0;
+    double durationSec = 0.1; // 本帧时长
+};
+bool decodeAnimFrames(const uint8_t* data, size_t size,
+                      std::vector<AnimFrame>& outFrames,
+                      std::string* err = nullptr);
+
+// ============================================================================
+// 静态图编码: RGBA8 → AVIF
+// quality: 1-100 (libavif quality); lossless=true 时 quality=100 且 QP=0
+// speed: 1-10 (10=最快; 默认 6 平衡)
+// ============================================================================
+std::vector<uint8_t> encodeRGBA(const uint8_t* rgba, int w, int h,
+                                int quality = 90, bool lossless = false,
+                                int speed = 6);
+
+// ============================================================================
+// 动画编码: 多帧 RGBA → AVIF 序列 (跨帧压缩)
+// frames/durations 帧数必须一致; durations 单位秒
+// quality/lossless/speed 同静态编码; keyframeInterval: 关键帧最大间隔
+// 返回空 vector = 失败
+// ============================================================================
+std::vector<uint8_t> encodeAnimFrames(const std::vector<const uint8_t*>& frames,
+                                      const std::vector<double>& durationsSec,
+                                      int w, int h,
+                                      int quality = 90, bool lossless = false,
+                                      int speed = 6, int keyframeInterval = 1);
+
+// libavif 版本串 (诊断/测试)
+const char* versionString();
+
+} // namespace avifc

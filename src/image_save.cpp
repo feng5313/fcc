@@ -31,6 +31,7 @@
 #include "webp/demux.h"
 #include "webp/mux.h"
 #include "fcp_format.h"
+#include "avif_codec.h"
 
 #include <filesystem>
 #include <algorithm>
@@ -139,7 +140,7 @@ void cliPrint(const char* fmt, ...) {
 // 输出格式枚举（仅 stb_image_write 支持的编码格式）
 // ============================================================================
 enum class Fmt {
-    PNG, JPEG, BMP, TGA, WebP, FCP,
+    PNG, JPEG, BMP, TGA, WebP, FCP, AVIF,
     CUR, ANI, XCUR,
     UNSUPPORTED,
 };
@@ -153,6 +154,7 @@ static Fmt fmtFromExt(const std::string& ext) {
     else if (e == ".bmp")                  return Fmt::BMP;
     else if (e == ".tga")                  return Fmt::TGA;
     else if (e == ".webp")                 return Fmt::WebP;
+    else if (e == ".avif")                 return Fmt::AVIF;
     else if (e == ".fcp")                  return Fmt::FCP;
     else if (e == ".cur")                  return Fmt::CUR;
     else if (e == ".ani")                  return Fmt::ANI;
@@ -194,7 +196,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
                      int w, int h, Fmt fmt, int jpegQ, std::string& errMsg,
                      const std::string& srcPathUtf8 = "") {
     if (fmt == Fmt::UNSUPPORTED) {
-        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/FCP/CUR/ANI/XCUR）";
+        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR）";
         return false;
     }
 
@@ -256,6 +258,24 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
         fwrite(webpOutput, 1, webpSize, f);
         fclose(f);
         WebPFree(webpOutput);
+        return true;
+    }
+
+    // AVIF 使用 libavif+libaom 编码 (quality 由 jpegQ 映射)
+    if (fmt == Fmt::AVIF) {
+        int quality = (jpegQ > 0) ? jpegQ : 90;
+        auto avifBytes = avifc::encodeRGBA(rgba, w, h, quality, false, 6);
+        if (avifBytes.empty()) {
+            errMsg = "libavif 编码失败";
+            return false;
+        }
+        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        if (!f) {
+            errMsg = "无法创建文件";
+            return false;
+        }
+        fwrite(avifBytes.data(), 1, avifBytes.size(), f);
+        fclose(f);
         return true;
     }
 
@@ -456,7 +476,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
 
     Fmt fmt = fmtFromExt(dstFs.extension().string());
     if (fmt == Fmt::UNSUPPORTED) {
-        cliPrint("错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/FCP/CUR/ANI/XCUR）: %s\n", dstPath.c_str());
+        cliPrint("错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR）: %s\n", dstPath.c_str());
         return false;
     }
     int q = (jpegQuality > 0) ? jpegQuality : g_config.jpegQuality;
@@ -623,6 +643,66 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
         // 非动画源 → 走下方静态单帧路径
     }
 
+    // AVIF 输出：动画源（GIF/ANI/动画WebP/动画AVIF）→ AVIF 序列(跨帧压缩)
+    if (fmt == Fmt::AVIF) {
+        std::string srcExt = srcFs.extension().string();
+        std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
+
+        bool isAnimSource = (srcExt == ".gif" || srcExt == ".ani");
+        if (!isAnimSource && (srcExt == ".webp" || srcExt == ".avif")) {
+            auto srcBytes = readFileBytes(srcPath);
+            if (!srcBytes.empty()) {
+                if (srcExt == ".webp") {
+                    WebPData wd; wd.bytes = srcBytes.data(); wd.size = srcBytes.size();
+                    WebPDemuxer* demux = WebPDemux(&wd);
+                    if (demux) {
+                        int fc = (int)WebPDemuxGetI(demux, WEBP_FF_FRAME_COUNT);
+                        if (fc > 1) isAnimSource = true;
+                        WebPDemuxDelete(demux);
+                    }
+                } else {
+                    uint32_t fc = 0;
+                    int pw = 0, ph = 0;
+                    if (avifc::probeSize(srcBytes.data(), srcBytes.size(), pw, ph, &fc) && fc > 1)
+                        isAnimSource = true;
+                }
+            }
+        }
+
+        if (isAnimSource) {
+            std::vector<AnimFrameData> frames;
+            if (decodeAnimatedFrames(srcPath, frames) && frames.size() > 1 &&
+                frames[0].w > 0 && frames[0].h > 0) {
+                cliPrint("  解码完成: %d帧 %dx%d\n", (int)frames.size(), frames[0].w, frames[0].h);
+                std::vector<const uint8_t*> fptrs;
+                std::vector<double> durs;
+                fptrs.reserve(frames.size());
+                durs.reserve(frames.size());
+                for (auto& f : frames) {
+                    fptrs.push_back(f.rgba.data());
+                    durs.push_back(f.delay > 0 ? f.delay : 0.1);
+                }
+                auto avifBytes = avifc::encodeAnimFrames(fptrs, durs, frames[0].w, frames[0].h,
+                                                         q, false, 6, 1);
+                if (avifBytes.empty()) {
+                    cliPrint("错误: AVIF 序列编码失败\n");
+                    return false;
+                }
+                std::wstring outPathW = dstFs.wstring();
+                FILE* f = _wfopen(outPathW.c_str(), L"wb");
+                if (!f) { cliPrint("错误: 无法创建文件\n"); return false; }
+                fwrite(avifBytes.data(), 1, avifBytes.size(), f);
+                fclose(f);
+                auto sz = fs::file_size(dstFs);
+                cliPrint("  编码完成: %s (%lld bytes, %d帧AVIF序列)\n", dstPath.c_str(), (long long)sz, (int)frames.size());
+                cliPrint("OK\n");
+                return true;
+            }
+            cliPrint("警告: 动画帧提取失败，回退到单帧\n");
+        }
+        // 非动画源 → 走下方静态单帧路径
+    }
+
     PixelData pd = decodeFile(srcPath);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         cliPrint("错误: 解码失败: %s (pixels=%p w=%d h=%d)\n",
@@ -671,6 +751,7 @@ bool showSaveAsDialog() {
         L"PNG \x56fe\x7247 (*.png)\0"          L"*.png\0"
         L"JPEG \x56fe\x7247 (*.jpg;*.jpeg)\0"   L"*.jpg;*.jpeg\0"
         L"WebP \x56fe\x7247 (*.webp)\0"         L"*.webp\0"
+        L"AVIF \x56fe\x7247 (*.avif)\0"         L"*.avif\0"
         L"FCP \x591a\x5c42 (*.fcp)\0"           L"*.fcp\0"
         L"BMP \x56fe\x7247 (*.bmp)\0"           L"*.bmp\0"
         L"TGA \x56fe\x7247 (*.tga)\0"           L"*.tga\0"
@@ -708,12 +789,13 @@ bool showSaveAsDialog() {
         case 1: fmt = Fmt::PNG;  break;
         case 2: fmt = Fmt::JPEG; break;
         case 3: fmt = Fmt::WebP; break;
-        case 4: fmt = Fmt::FCP;  break;
-        case 5: fmt = Fmt::BMP;  break;
-        case 6: fmt = Fmt::TGA;  break;
-        case 7: fmt = Fmt::CUR;  break;
-        case 8: fmt = Fmt::XCUR; break;
-        case 9: fmt = Fmt::ANI;  break;
+        case 4: fmt = Fmt::AVIF; break;
+        case 5: fmt = Fmt::FCP;  break;
+        case 6: fmt = Fmt::BMP;  break;
+        case 7: fmt = Fmt::TGA;  break;
+        case 8: fmt = Fmt::CUR;  break;
+        case 9: fmt = Fmt::XCUR; break;
+        case 10: fmt = Fmt::ANI; break;
         default: fmt = fmtFromExt(outPath.extension().string()); break;
     }
 
@@ -735,6 +817,25 @@ bool showSaveAsDialog() {
 
     // WebP 输出：如果是动画源（GIF/ANI），委托 convertImage 处理 Animated WebP
     if (fmt == Fmt::WebP) {
+        std::string srcExt = srcFs.extension().string();
+        std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
+        if (srcExt == ".gif" || srcExt == ".ani") {
+            std::string srcUtf8 = pathToUtf8(srcFs);
+            std::string dstUtf8 = pathToUtf8(outPath);
+            if (convertImage(srcUtf8, dstUtf8, g_config.jpegQuality)) {
+                std::string msg = "已保存: " + pathToUtf8(outPath.filename());
+                v.showToast(msg);
+                return true;
+            } else {
+                v.showToast(_("保存失败"));
+                DeleteFileW(outPathW.c_str());
+                return false;
+            }
+        }
+    }
+
+    // AVIF 输出：动画源（GIF/ANI）委托 convertImage 处理 AVIF 序列
+    if (fmt == Fmt::AVIF) {
         std::string srcExt = srcFs.extension().string();
         std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         if (srcExt == ".gif" || srcExt == ".ani") {
