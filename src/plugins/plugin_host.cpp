@@ -6,6 +6,7 @@
 #include "../platform_time.h"
 #include "../config.h"
 #include "../viewer.h"
+#include "../ui_theme.h"   // uiPx 面板自适应字号缩放
 #include "../gl_helpers.h"
 #include "../texture_cache.h"
 #include "../softbody.h"
@@ -593,6 +594,9 @@ static void cb_ui_push_font() {
     }
 }
 static void cb_ui_pop_font() { ImGui::PopFont(); }
+
+// v26: 面板尺寸自适应字号缩放 (逻辑px × uiFontSize/15, ≥1.0)
+static float cb_ui_px(float logicalPx) { return uiPx(logicalPx); }
 static bool cb_ui_button(const char* label) { return ImGui::Button(_(label)); }
 static void cb_ui_separator() { ImGui::Separator(); }
 static void cb_ui_progress(float frac) { ImGui::ProgressBar(frac); }
@@ -2779,6 +2783,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->decode_image_memory = cb_decode_image_memory;
     // v25 — display override with source path (host decides presentation)
     m_hostApi->set_display_override_src = cb_set_display_override_src;
+    // v26 — panel size scaling for adaptive font size
+    m_hostApi->ui_px = cb_ui_px;
 }
 
 // ============================================================================

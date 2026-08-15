@@ -736,6 +736,12 @@ typedef struct FccHostApi {
     bool (*set_display_override_src)(const uint8_t* rgba, int w, int h,
                                      const char* sourcePath);
 
+    // ---- v26: Panel size scaling for adaptive font size (append-only) ----
+    // Converts logical pixels (design size at base 15px font) to actual pixels,
+    // scaled by uiFontSize/15 (>= 1.0). Use for fixed-size plugin panels so
+    // content is not clipped when the user enlarges the UI font.
+    float (*ui_px)(float logicalPx);
+
 } FccHostApi;
 
 // ============================================================================

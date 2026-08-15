@@ -19,6 +19,7 @@
 #include "viewer.h"
 #include "settings_ui.h" // isCurvePhysicsOpen
 #include "i18n.h"
+#include "ui_theme.h"    // uiPx 面板自适应字号缩放
 
 #ifdef FCC_USE_DX11
 #include "softbody_gpu.h"
@@ -2104,8 +2105,10 @@ void drawPerfPanel() {
   ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
   // Fixed-ish panel size: plot fills THIS window, not the screen.
   // (AlwaysAutoResize + wide PlotLines previously inflated to near full-screen.)
-  ImGui::SetNextWindowSize(ImVec2(480, 0), ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(400, 160), ImVec2(720, FLT_MAX));
+  // 面板宽度自适应字号 (基准480/400/720 × uiPanelScale, 字体放大等比放大防裁切)
+  ImGui::SetNextWindowSize(ImVec2(uiPx(480), 0), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(uiPx(400), uiPx(160)),
+                                      ImVec2(uiPx(720), FLT_MAX));
   ImGui::SetNextWindowBgAlpha(0.88f);
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoCollapse;

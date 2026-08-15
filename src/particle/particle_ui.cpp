@@ -1147,12 +1147,14 @@ void ParticleUI::renderUI() {
     }
 
     // v52: 面板顶部与图片顶部对齐 (不再依赖面板高度估算)
+    // 面板宽度自适应字号: 基准340px × uiPanelScale (字体放大等比放大防裁切)
+    const float panelW0 = uiPx(340.0f);
     float panelX = imgR;
     float panelY = imgT; // 顶部对齐
-    clampPanelToScreen(panelX, panelY, 340.0f, 100.0f);
+    clampPanelToScreen(panelX, panelY, panelW0, 100.0f);
 
     ImGui::SetNextWindowPos(ImVec2(panelX, panelY), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(340, 600), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(panelW0, uiPx(600.0f)), ImGuiCond_FirstUseEver);
     // AlwaysAutoResize 需要 2~3 帧才能收敛到真实尺寸，设置持续修正帧数
     repositionFrames_ = 3;
     // 默认吸附: 面板左→图片右, 面板顶→图片顶
@@ -1160,7 +1162,8 @@ void ParticleUI::renderUI() {
     snapY_ = 3; // panelT→imgT
   }
   ImGui::SetNextWindowSizeConstraints(
-      ImVec2(300, 100), ImVec2(500, (std::min)(2000.0f, realSH - 16.0f)));
+      ImVec2(uiPx(300.0f), 100.0f),
+      ImVec2(uiPx(500.0f), (std::min)(uiPx(2000.0f), realSH - 16.0f)));
 
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
@@ -2101,7 +2104,7 @@ void ParticleUI::renderUI() {
           anisoB_ = fcol[2];
         }
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(80);
+        ImGui::SetNextItemWidth(uiPx(80));
         ImGui::SliderFloat(TI(u8"强度", "##anisoStr").c_str(), &anisoStrength_,
                            0.0f, 2.0f, "%.2f");
       }
@@ -2112,7 +2115,7 @@ void ParticleUI::renderUI() {
                       &normalMapEnabled_);
       if (normalMapEnabled_) {
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(80);
+        ImGui::SetNextItemWidth(uiPx(80));
         ImGui::SliderFloat(TI(u8"强度", "##normstr").c_str(), &normalStrength_,
                            0.0f, 1.0f, "%.2f");
       }

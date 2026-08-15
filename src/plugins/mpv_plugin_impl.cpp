@@ -2012,7 +2012,8 @@ static bool std_plugin_init(const FccHostApi* host) {
             s_prevImgH = imgH;
             bool imgScaleChanged = imgWChanged || imgHChanged;
 
-            const float PANEL_W = 280;
+            // 面板宽度自适应字号: 基准280px × uiPanelScale (字体放大等比放大防裁切)
+            const float PANEL_W = s_hostApi->ui_px ? s_hostApi->ui_px(280) : 280.0f;
             const float PANEL_MARGIN = 8;
 
             // 检查水平空间: 右侧 imgX+imgW ~ screenW, 左侧 0 ~ imgX
@@ -2030,7 +2031,7 @@ static bool std_plugin_init(const FccHostApi* host) {
             }
 
             // ── 预计算跟随位置 (在ui_begin之前, 用于消除首帧闪烁) ──
-            float initPanelW = 280;
+            float initPanelW = PANEL_W;
             float followX = imgX + imgW;
             float followY = imgY + imgH - desiredPanelH;
             if (followX + initPanelW > screenW) {
@@ -2044,9 +2045,9 @@ static bool std_plugin_init(const FccHostApi* host) {
             //          正常运行时用flag32让位置由后续逻辑管理
             bool panelOpen;
             if (justOpened) {
-                panelOpen = s_hostApi->ui_begin("声浪/声场设置##airwave", followX, followY, 280, desiredPanelH, 2);
+                panelOpen = s_hostApi->ui_begin("声浪/声场设置##airwave", followX, followY, PANEL_W, desiredPanelH, 2);
             } else {
-                panelOpen = s_hostApi->ui_begin("声浪/声场设置##airwave", 0, 0, 280, desiredPanelH, 2 | 32);
+                panelOpen = s_hostApi->ui_begin("声浪/声场设置##airwave", 0, 0, PANEL_W, desiredPanelH, 2 | 32);
             }
             if (!panelOpen) {
                 if (s_hostApi->config_set_bool)

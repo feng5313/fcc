@@ -26,6 +26,7 @@
 #include "../render_backend.h"
 #include "../keybind_system.h"
 #include "../image_ops.h"
+#include "../ui_theme.h"   // uiPx 面板自适应字号缩放
 #include "stb_image.h"
 
 #ifdef FCC_USE_DX11
@@ -1781,7 +1782,7 @@ static void browseSaveAsPath(){}
 static void renderLeftPanel(){
     auto&ctx=editorCtx();auto&v=g_viewer;
     float imgL,imgT,imgR,imgB;getImageRect(imgL,imgT,imgR,imgB);
-    float pw=300; // 固定宽度300像素
+    float pw=uiPx(300); // 宽度自适应字号: 基准300px × uiPanelScale (字体放大等比放大防裁切)
     // 根据isLeftSide决定吸附侧
     float defX;
     if(s_leftPanel.isLeftSide){
@@ -1791,13 +1792,13 @@ static void renderLeftPanel(){
     }
     float defY=imgT;
 
-    // 工具面板: 固定宽度300px, 高度自适应内容, 有标题栏可拖动
+    // 工具面板: 固定宽度(自适应字号), 高度自适应内容, 有标题栏可拖动
     // 照搬粒子面板: SizeConstraints限制宽度范围, 不用锁定回调
     if(!s_leftPanel.valid){
         ImGui::SetNextWindowPos(ImVec2(defX,defY),ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(pw,400),ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(pw,uiPx(400)),ImGuiCond_FirstUseEver);
     }
-    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,80),ImVec2(pw,g_viewer.screenH));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,uiPx(80)),ImVec2(pw,g_viewer.screenH));
     ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;
     char title[32];snprintf(title,sizeof(title),"%s##EdLeft",_("工具"));
     if(!ImGui::Begin(title,nullptr,wf)){s_leftPanel.valid=false;ImGui::End();return;}
@@ -2526,7 +2527,7 @@ static void renderLeftPanel(){
 static void renderRightPanel(){
     auto&ctx=editorCtx();auto&v=g_viewer;
     float imgL,imgT,imgR,imgB;getImageRect(imgL,imgT,imgR,imgB);
-    float pw=200; // 固定宽度200像素
+    float pw=uiPx(200); // 宽度自适应字号: 基准200px × uiPanelScale
     float defX;
     if(s_rightPanel.isLeftSide){
         defX=imgL-pw-4; if(defX<8)defX=8;
@@ -2535,13 +2536,13 @@ static void renderRightPanel(){
     }
     float defY=imgT;
 
-    // 图层面板: 固定宽度200px, 高度自适应内容, 有标题栏可拖动
+    // 图层面板: 固定宽度(自适应字号), 高度自适应内容, 有标题栏可拖动
     // 照搬粒子面板: SizeConstraints限制宽度范围, 不用锁定回调
     if(!s_rightPanel.valid){
         ImGui::SetNextWindowPos(ImVec2(defX,defY),ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(pw,400),ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(pw,uiPx(400)),ImGuiCond_FirstUseEver);
     }
-    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,80),ImVec2(pw,g_viewer.screenH));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(pw,uiPx(80)),ImVec2(pw,g_viewer.screenH));
     ImGuiWindowFlags wf=ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize;
     if(!ImGui::Begin(_("图层##EdRight"),nullptr,wf)){s_rightPanel.valid=false;ImGui::End();return;}
     updatePanelSnap("图层##EdRight",s_rightPanel,defX,defY);
@@ -2550,7 +2551,7 @@ static void renderRightPanel(){
 
     // 顶部: 添加/复制/合并/删除按钮行 + 棋盘格背景开关
     {
-        float bw=28;
+        float bw=uiPx(28);
         ImGui::PushID("topOps");
         if(iconBtn(EDI_AddLayer,_("打开为图层..."),bw)){
 #ifdef _WIN32
@@ -2616,8 +2617,8 @@ static void renderRightPanel(){
     }
     ImGui::Separator();
 
-    float thumbSize=36;
-    float statusBtnSize=24.f; // 所有按钮统一尺寸
+    float thumbSize=uiPx(36);
+    float statusBtnSize=uiPx(24); // 所有按钮统一尺寸(自适应字号)
     ImGuiWindow*lw=ImGui::GetCurrentWindow();
     static int s_dragLayerIdx=-1;
     for(int i=(int)ctx.layers.size()-1;i>=0;i--){

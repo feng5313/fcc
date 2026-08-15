@@ -144,6 +144,20 @@ void restoreDefaultUITheme() {
     }
 }
 
+// ============================================================================
+// 面板自适应缩放 — 字体放大时面板固定像素尺寸等比放大, 防止内容被裁切
+// 基准: 默认字号15px → 1.0
+// ============================================================================
+float uiPanelScale() {
+    float base = 15.0f;
+    int fs = g_config.uiFontSize > 0 ? g_config.uiFontSize : 15;
+    float s = (float)fs / base;
+    // 字号小于基准时不缩小面板(小字体不需要更小面板), 仅放大
+    return s > 1.0f ? s : 1.0f;
+}
+
+float uiPx(float logicalPx) { return logicalPx * uiPanelScale(); }
+
 // 判断当前主题配置是否为"默认主题"（黑底白字 + 默认亮蓝强调色）
 static bool isDefaultThemeConfig() {
     return g_config.themeBgR == 0 && g_config.themeBgG == 0 && g_config.themeBgB == 0 &&
