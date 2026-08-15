@@ -2,11 +2,11 @@
 // particle_system_opengl.cpp 鈥?绾疓PU绮掑瓙绯荤粺 OpenGL瀹炵幇
 //
 // 鎶€鏈鐐?
-//   1. SSBO瀛樺偍鎵€鏈夌矑瀛愭暟鎹?(浣嶇疆/閫熷害/瀵垮懡/绫诲瀷/棰滆壊)
-//   2. Compute Shader骞惰鐗╃悊: 閲嶅姏+椋庡満(Perlin)+闃诲姏+纰版挒
-//   3. 绌洪棽鍒楄〃绠＄悊绮掑瓙鍥炴敹 (atomicAdd)
-//   4. 瀹炰緥鍖栨覆鏌? 1涓猶uad per particle, billboard鏈濆悜鐩告満
-//   5. 绾圭悊鍥鹃泦閲囨牱
+//   1. SSBO存储所有粒子数据 (位置/速度/寿命/类型/颜色)
+//   2. Compute Shader并行物理: 重力+风场(Perlin)+阻力+碰撞
+//   3. 空闲列表管理粒子回收 (atomicAdd)
+//   4. 实例化渲染 1个Quad per particle, billboard朝向相机
+//   5. 纹理图集采样
 // ============================================================================
 #include "particle_system.h"
 #include "particle_shaders.h"
@@ -34,7 +34,7 @@
 #include <initializer_list>
 
 // GL 4.3+ 鍑芥暟鎸囬拡 (compute shader, SSBO)
-// imgui loader鍙彁渚涘熀鏈珿L鍑芥暟, compute shader鐩稿叧闇€鎵嬪姩鍔犺浇
+// imgui loader只提供基础GL函数, compute shader相关需手动加载
 namespace particles {
 
 namespace {
@@ -43,7 +43,7 @@ bool isWindEmitBoostType(ParticleType t) {
         || t == ParticleType::Dandelion || t == ParticleType::Paper
         || t == ParticleType::Spark;
 }
-// 浣庨煶鍐插嚮(6..32) 涓?寰(1..16) 鍙栬緝澶у€?
+// 低音冲击(6..32) 与 微风(1..16) 取较大值
 float particleEmitBoost() {
     float bass = plugins().bassBurstEmitMult();
     float breeze = getBreezeEmitMult();
@@ -115,6 +115,7 @@ typedef void (*PFN_UNIFORM4FV)(GLint, GLsizei, const GLfloat*);
 typedef void (*PFN_DEPTHMASK)(GLboolean);
 typedef void (*PFN_DEPTHFUNC)(GLenum);
 typedef GLint (*PFN_GETUNIFORMLOCATION)(GLuint, const GLchar*);
+typedef void (*PFN_CLEARBUFFERSUBDATA)(GLenum, GLenum, GLintptr, GLsizeiptr, GLenum, GLenum, const void*);
 
 static PFN_DISPATCHCOMPUTE    myDispatchCompute = nullptr;
 static PFN_MEMORYBARRIER      myMemoryBarrier = nullptr;
@@ -139,6 +140,7 @@ static PFN_DEPTHMASK       myDepthMask = nullptr;
 static PFN_DEPTHFUNC       myDepthFunc = nullptr;
 static PFN_GETUNIFORMLOCATION myGetUniformLocation = nullptr;
 static PFN_UNIFORM4FV       myUniform4fv = nullptr;
+static PFN_CLEARBUFFERSUBDATA myClearBufferSubData = nullptr;
 
 #ifndef GL_INTERLEAVED_ATTRIBS
 #define GL_INTERLEAVED_ATTRIBS 0x8C8C
@@ -232,6 +234,15 @@ static PFN_CHECKFRAMEBUFFERSTATUS myCheckFramebufferStatus = nullptr;
 #ifndef GL_RGBA32F
 #define GL_RGBA32F 0x8814
 #endif
+#ifndef GL_R32UI
+#define GL_R32UI 0x8236
+#endif
+#ifndef GL_RED_INTEGER
+#define GL_RED_INTEGER 0x8D94
+#endif
+#ifndef GL_UNSIGNED_INT
+#define GL_UNSIGNED_INT 0x1405
+#endif
 #ifndef GL_FRAMEBUFFER
 #define GL_FRAMEBUFFER 0x8D40
 #endif
@@ -279,6 +290,7 @@ static bool loadGLFuncs() {
     myUnmapBuffer = (PFN_UNMAPBUFFER)getGLFunc("glUnmapBuffer");
     myGetBufferSubData = (PFN_GETBUFFERSUBDATA)getGLFunc("glGetBufferSubData");
     myCopyBufferSubData = (PFN_COPYBUFFERSUBDATA)getGLFunc("glCopyBufferSubData");
+    myClearBufferSubData = (PFN_CLEARBUFFERSUBDATA)getGLFunc("glClearBufferSubData");
     myGetUniformBlockIndex = (PFN_GETUNIFORMBLOCKINDEX)getGLFunc("glGetUniformBlockIndex");
     myUniformBlockBinding = (PFN_UNIFORMBLOCKBINDING)getGLFunc("glUniformBlockBinding");
     myUniform2f = (PFN_UNIFORM2F)getGLFunc("glUniform2f");
@@ -316,8 +328,8 @@ static bool loadGLFuncs() {
 }
 
 // ============================================================================
-// 鐫€鑹插櫒缂栬瘧杈呭姪 (鍚庡: glShaderCache 涓嶆敮鎸佹椂鐢卞叾鍐呴儴鐙珛瀹炵幇绛変环閫昏緫)
-// 淇濈暀渚涜皟璇?澶栭儴娴嬭瘯绋嬪簭澶嶇敤, 榛樿璧?glShaderCache::buildProgram*
+// 着色器编译辅助 (后备: glShaderCache 不支持时由其内部独立实现等价逻辑)
+// 保留以便调试; 外部测试程序复用, 默认走 glShaderCache::buildProgram*
 // ============================================================================
 [[maybe_unused]] static GLuint compileShader(GLenum type, const char* src) {
     GLuint shader = glCreateShader(type);
@@ -329,7 +341,7 @@ static bool loadGLFuncs() {
         char log[4096];
         glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
         dbgPrint("[particles] Shader compile error:\n%s\n", log);
-        // 濮嬬粓钀界洏, 渚夸簬鎺掓煡銆岀矑瀛愰潰鏉挎墦涓嶅紑銆?debug 鍏虫椂 dbgPrint 鍙兘琚悶)
+// 始终落盘, 便于排查「粒子面板打不开」; debug 关时 dbgPrint 可能被吞)
         FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
         if (ef) {
             fprintf(ef, "\n---- type=0x%x ----\n%s\n", (unsigned)type, log);
@@ -367,7 +379,7 @@ static bool loadGLFuncs() {
 // GPU璧勬簮
 // ============================================================================
 struct ParticleSystem::GPUResources {
-    // 绮掑瓙鏁版嵁 SSBO (binding=0)
+    // 粒子数据 SSBO (binding=0)
     GLuint particleSSBO = 0;
     // 绌洪棽鍒楄〃 SSBO (binding=1)
     GLuint freeListSSBO = 0;
@@ -388,7 +400,7 @@ struct ParticleSystem::GPUResources {
 
     // 娓叉煋绋嬪簭
     GLuint renderProgram = 0;
-    // Quad VAO (绌篤AO, 椤剁偣鏁版嵁浠嶴SBO鐢熸垚)
+    // Quad VAO (空VAO, 顶点数据从SSBO生成)
     GLuint dummyVAO = 0;
 
     int maxParticles = 0;
@@ -399,7 +411,7 @@ struct ParticleSystem::GPUResources {
 // 绮掑瓙绯荤粺瀹炵幇
 // ============================================================================
 
-// 姣忕矑瀛?4瀛楄妭 (4*vec4)
+// 每粒子 96字节 (6*vec4)
 static constexpr int PARTICLE_SIZE = 96; // 6 * vec4 = 96 bytes (v3: +extra.alpha)
 
 ParticleSystem::~ParticleSystem() {
@@ -425,10 +437,10 @@ bool ParticleSystem::init(int maxParticles) {
     // ---- 鍒涘缓绌洪棽鍒楄〃SSBO ----
     glGenBuffers(1, &gpu_->freeListSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->freeListSSBO);
-    // 鍒濆绌洪棽鍒楄〃鍖呭惈鎵€鏈夌矑瀛愮储寮?
-    // 鍙嶅簭鍒濆鍖? freeIndices[0]=N-1, ..., freeIndices[N-1]=0
-    // emit浠庢爤鏈熬pop 鈫?绗竴涓垎閰嶇殑鏄痜reeIndices[N-1]=0 (绱㈠紩0)
-    // 杩欐牱娲昏穬绮掑瓙鑱氶泦鍦ㄤ綆绱㈠紩, 鎻愰珮閬嶅巻鏁堢巼(test_runner/render)
+// 初始空闲列表包含所有粒子索引
+// 逆序初始化: freeIndices[0]=N-1, ..., freeIndices[N-1]=0
+// emit从栈末尾pop → 第一个分配的是freeIndices[N-1]=0 (索引0)
+    // 这样活跃粒子聚集在低索引, 提高遍历效率(test_runner/render)
     std::vector<uint32_t> freeIndices(maxParticles);
     for (int i = 0; i < maxParticles; i++) freeIndices[i] = maxParticles - 1 - i;
     glBufferData(GL_SHADER_STORAGE_BUFFER, maxParticles * sizeof(uint32_t),
@@ -437,19 +449,19 @@ bool ParticleSystem::init(int maxParticles) {
 
     // ---- 鍒涘缓璁℃暟鍣⊿SBO ----
     // [0]=freeCount, [1]=aliveCount, [2..33]=emitterAlive[32], [34..37]=fwSfx[4],
-    // [38]=fwRing, [39..48]=fwKindAlive[10]  鈫?鍏?49 涓?uint
+// [38]=fwRing, [39..48]=fwKindAlive[10] → 共49个uint
     glGenBuffers(1, &gpu_->counterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
-    std::vector<uint32_t> counters(56, 0); // 56 鐣欎綑閲?(鍘嗗彶鍚洿澶氬瓧娈? 涓嶇缉浠ュ厤褰卞搷瀛愮粨鏋?
+std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩减免影响子程序)
     counters[0] = (uint32_t)maxParticles; // freeCount
     glBufferData(GL_SHADER_STORAGE_BUFFER, counters.size() * sizeof(uint32_t),
                  counters.data(), GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
-    // ---- 鍒涘缓鍙戝皠鍣⊿SBO ----
+    // ---- 创建发射器SSBO ----
     glGenBuffers(1, &gpu_->emitterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
-    // 棰勫垎閰嶆渶澶?2涓彂灏勫櫒 (姣忎釜128瀛楄妭)
+// 预分配最大32个发射器 (每个128字节)
     glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 128, nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
@@ -558,15 +570,15 @@ void ParticleSystem::setAtlasUVs(const float* uvs, int count) {
 void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     dbgPrint("[particles] setMeshData called: meshes=%p count=%d\n", (void*)meshes, count);
     if (!meshes || count <= 0) return;
-    // 灞曞钩鎵€鏈塵esh椤剁偣鍒颁竴涓ぇSSBO
-    // 姣忛《鐐? 2涓獀ec4 = [xyz, u] [v, nx, ny, nz]
+// 展平所有mesh顶点到一个大SSBO
+// 每顶点 2个vec4 = [xyz, u] [v, nx, ny, nz]
     struct GPUMeshVert { float x,y,z,u,v,nx,ny,nz; };
     std::vector<float> flatData;
     int totalVerts = 0;
 
     for (int i = 0; i < count && i < (int)ParticleType::Count; i++) {
         meshOffsets_[i] = totalVerts;
-        // 鎸夌储寮曞睍寮€涓篺lat non-indexed椤剁偣 (glDrawArraysInstanced闇€瑕?
+// 按索引展开为flat non-indexed顶点 (glDrawArraysInstanced需要)
         const auto& mesh = meshes[i];
         if (!mesh.indices.empty()) {
             meshCounts_[i] = (int)mesh.indices.size();
@@ -580,7 +592,7 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
                 }
             }
         } else {
-            // 鏃犵储寮? 鐩存帴鎸夐《鐐归『搴?
+// 无索引, 直接按顶点顺序
             meshCounts_[i] = (int)mesh.vertices.size();
             for (auto& v : mesh.vertices) {
                 flatData.push_back(v.x); flatData.push_back(v.y); flatData.push_back(v.z);
@@ -600,7 +612,7 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
                  flatData.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
-    // 鍒涘缓/鏇存柊meshInfo SSBO (17涓猧vec4, 瀵瑰簲ParticleType::Count)
+    // 创建/更新meshInfo SSBO (17个ivec4, 对应ParticleType::Count)
     if (!meshInfoSSBO_) glGenBuffers(1, &meshInfoSSBO_);
     int info[17*4] = {};
     for (int i = 0; i < (int)ParticleType::Count; i++) {
@@ -613,15 +625,15 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(info), info, GL_STATIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
-    // 缂栬瘧mesh娓叉煋鐫€鑹插櫒 (濡傛灉杩樻病缂栬瘧)
+// 编译mesh渲染着色器 (如果还没编译)
     if (!meshProgram_) {
         dbgPrint("[particles] compiling mesh shader...\n"); fflush(stderr);
         meshProgram_ = glShaderCache::buildProgramVSFS("particle_mesh", kVS_ParticleMesh, kFS_ParticleMesh);
         dbgPrint("[particles] mesh program: %d\n", (int)meshProgram_); fflush(stderr);
     }
     ensureRainProgram();
-    // 鍏ㄥ浘姘存尝: DX11 鍚庡鐞? 涓嶅湪姝ゅ垵濮嬪寲 GL 楂樺害鍦?
-    // 鎵撳嵃mesh鏁版嵁缁熻
+// 全图水波: DX11 后处理, 不在此初始化 GL 高度场
+// 打印mesh数据统计
     for (int i = 0; i < (int)ParticleType::Count; i++) {
         if (meshCounts_[i] > 0)
             dbgPrint("[particles] mesh[%d]: offset=%d count=%d\n", i, meshOffsets_[i], meshCounts_[i]);
@@ -643,7 +655,7 @@ int ParticleSystem::addEmitter(const EmitterConfig& config) {
 
 void ParticleSystem::removeEmitter(int id) {
     if (id >= 0 && id < (int)emitters_.size()) {
-        emitters_[id].type = ParticleType::Count; // 鏍囪涓烘棤鏁?
+emitters_[id].type = ParticleType::Count; // 标记为无效
         emitters_[id].emitRate = 0;
         emitterFreeList_.push_back(id);
     }
@@ -656,25 +668,35 @@ void ParticleSystem::clearEmitters() {
 
 void ParticleSystem::killAllParticles() {
     if (!gpu_) return;
-    // 閲嶅缓绌洪棽鍒楄〃: 鎵€鏈夌矑瀛愰兘鍙敤
+// 重建空闲列表: 所有粒子都可用
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->freeListSSBO);
-    // 鍙嶅簭鍒濆鍖? 涓巌nit()涓€鑷? 绗竴涓垎閰嶇殑鏄储寮?
+// 逆序初始化, 与init()一致; 第一个分配的是索引0
     std::vector<uint32_t> freeIndices(maxParticles_);
     for (int i = 0; i < maxParticles_; i++) freeIndices[i] = maxParticles_ - 1 - i;
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     maxParticles_ * sizeof(uint32_t), freeIndices.data());
 
-    // 閲嶇疆璁℃暟鍣? freeCount=maxParticles, 鍏朵綑娓呴浂
+// 重置计数器: freeCount=maxParticles, 其余清零
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
     std::vector<uint32_t> counters(56, 0);
     counters[0] = (uint32_t)maxParticles_;
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     counters.size() * sizeof(uint32_t), counters.data());
 
-    // 娓呴浂绮掑瓙鏁版嵁 (life=0 鈫?姝讳骸鐘舵€?
+// 清零粒子数据 (life=0 → 死亡状态)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
-    std::vector<uint8_t> zeroData((size_t)maxParticles_ * PARTICLE_SIZE, 0);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroData.size(), zeroData.data());
+    if (myClearBufferSubData) {
+        // GPU端清零: 避免 CPU 分配+memset+上传 96MB (切换类型/种类卡顿的根因)
+        // GL_R32UI(4字节) 清零值=0, 对所有浮点/整数字节布局等价于全零
+        static const uint32_t zero = 0;
+        myClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, 0,
+                             (GLsizeiptr)maxParticles_ * PARTICLE_SIZE,
+                             GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+    } else {
+        // 回退路径 (GL<4.3 或函数指针缺失)
+        std::vector<uint8_t> zeroData((size_t)maxParticles_ * PARTICLE_SIZE, 0);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroData.size(), zeroData.data());
+    }
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     stats_.activeParticles = 0;
@@ -692,13 +714,13 @@ void ParticleSystem::killAllParticles() {
 }
 
 int ParticleSystem::recommendedCapacity() const {
-    // 鎸夊彂灏勫櫒宄板€间及绠? 鐑熻姳鐖嗙偢瀛愮矑瀛愯繙澶т簬銆岀儫鑺变釜鏁般€嶉厤棰?
+// 按发射器峰值估算; 烟花爆炸子粒子远大于「烟花个数」配额
     long long need = 8192;
     for (const auto& em : emitters_) {
         if (em.type >= ParticleType::Count) continue;
         int n = std::max(em.maxParticles, 1);
         if (em.type == ParticleType::Firework) {
-            // 姣忓３: 鐖嗘槦+鎷栧熬楂樺嘲杩滃ぇ浜庡３閰嶉; 鎷夋弧鏃舵寜 ~2500/澹抽鐣?
+// 每壳: 爆星+拖尾高峰远大于壳配额; 拉满时按 ~2500/壳预留
             need = std::max(need, (long long)n * 2500LL);
         } else {
             need += (long long)n * 3LL;
@@ -711,7 +733,7 @@ int ParticleSystem::recommendedCapacity() const {
 }
 
 bool ParticleSystem::ensureCapacity(int minParticles) {
-    // 鍔ㄦ€佹墿瀹瑰凡绂佺敤: 淇濇寔 init 瀹归噺, 閬垮厤鎷夋弧鍚庡抚鐜囨棤娉曞洖鍗?
+// 动态扩容已禁用: 保持init容量, 避免拉满后帧环无法回收
     (void)minParticles;
     return initialized_ && gpu_ && maxParticles_ > 0;
 }
@@ -737,11 +759,12 @@ void ParticleSystem::fillDefaultTypeVfx() {
     }
 }
 
+
 void ParticleSystem::uploadEmitterData() {
     if (!gpu_ || emitters_.empty()) return;
 
-    // 鏋勫缓鍙戝皠鍣℅PU鏁版嵁 (姣忎釜鍙戝皠鍣?*vec4=128瀛楄妭)
-    // 缁撴瀯: posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone
+// 构建发射器GPU数据 (每个发射器 8*vec4=128字节)
+    // 结构: posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone
     struct EmitterGPUData {
         float posShape[4];     // xyz=center, w=shape
         float sizeDir[4];      // xyz=size, w=0
@@ -755,7 +778,7 @@ void ParticleSystem::uploadEmitterData() {
 
     std::vector<EmitterGPUData> gpuEmitters;
     float totalEmit = 0;
-    const float emitBoost = particleEmitBoost(); // 寰1..16 / 浣庨煶6..32, 鍙栧ぇ
+const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取大
     const bool emitBoosting = emitBoost > 1.001f;
 
     // 重置 per-type 像素碰撞标志 (由 emitter 循环中按需置 1)
@@ -768,7 +791,7 @@ void ParticleSystem::uploadEmitterData() {
 
         TypeParams tp = getDefaultParams(em.type);
 
-        // 瑕嗙洊鍙傛暟 (gravity涓嶅啀鍙痮verride 鈥?缁熶竴9.8甯搁噺)
+// 覆盖参数 (gravity不再受override → 统一9.8常量)
         if (em.windFactorOverride >= 0) tp.windFactor = em.windFactorOverride;
         if (em.sizeOverride >= 0) tp.sizeBase = em.sizeOverride;
         if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
@@ -783,13 +806,13 @@ void ParticleSystem::uploadEmitterData() {
         g.posShape[3] = (float)em.shape;
         g.sizeDir[0] = em.sizeX; g.sizeDir[1] = em.sizeY; g.sizeDir[2] = em.sizeZ;
         g.sizeDir[3] = em.colorAlpha; // alpha浼犻€掑埌Emit CS鐨剆izeDir.w
-        g.velParams[0] = (float)effMaxP; // 姣忓彂灏勫櫒娲昏穬涓婇檺 (Emit CS)
+        g.velParams[0] = (float)effMaxP; // 每发射器活跃上限 (Emit CS)
         g.typeParams[0] = (float)em.type;
-        // textureIndex: emitter涓瓨鍌ㄧ殑鏄浉瀵瑰彉浣撶储寮?0=绗竴绉? 1=绗簩绉?..)
-        // tp.textureIndex鏄绫诲瀷鐨刟tlas鍩哄湴鍧€(濡俆EX_PETAL_BASE=10)
-        // 缁濆妲戒綅 = 鍩哄湴鍧€ + 鐩稿绱㈠紩
+// textureIndex: emitter中存储的是相对变体索引(0=第一种, 1=第二种..)
+// tp.textureIndex是该类型的atlas基地址(如TEX_PETAL_BASE=10)
+// 绝对槽位 = 基地址 + 相对索引
         g.typeParams[1] = (float)(em.textureIndex >= 0 ? tp.textureIndex + em.textureIndex : tp.textureIndex);
-        // 姣忕绫诲瀷鐨勯粯璁ら鑹?(hue/sat/lightness) 鈥?鏍戝彾/鑺辩摚澶栬蛋缁忓吀鑹茶〃
+// 每种类型的默认颜色(hue/sat/lightness) → 树叶/花瓣外走经典色表
         float defHue = 90.0f, defSat = 0.5f, defLit = 0.5f;
         if (em.type == ParticleType::Leaf) {
             defHue = 90.0f; defSat = 0.70f; defLit = 0.45f;
@@ -805,7 +828,7 @@ void ParticleSystem::uploadEmitterData() {
         } else {
             float hue = em.colorHue >= 0 ? em.colorHue : defHue;
             float sat = em.colorSaturation >= 0 ? em.colorSaturation : defSat;
-            // 楗卞拰搴︾紪鐮佸埌hue鐨勫皬鏁伴儴鍒? typeColor.z = hue(int) + saturation(0-0.99)
+// 饱和度编码到hue的小数部分: typeColor.z = hue(int) + saturation(0-0.99)
             g.typeParams[2] = floorf(hue) + std::min(std::max(sat, 0.0f), 0.99f);
             g.typeParams[3] = em.colorLightness >= 0 ? em.colorLightness : defLit;
         }
@@ -815,12 +838,12 @@ void ParticleSystem::uploadEmitterData() {
         g.lifeParams[2] = tp.sizeBase;
         g.lifeParams[3] = tp.sizeVariance;
 
-        // 鏈抚鍙戝皠鏁伴噺 = emitRate * dt + 灏忔暟绱Н (闃叉浣庡彂灏勭巼涓㈠抚)
-        // 鍏ㄥ浘姘存尝/鏃ф按鑺? 涓嶅彂灏?GPU 绮掑瓙 (楂樺害鍦哄彟绠?; emitRate 浠呴┍鍔ㄨ惤鐐归鐜?
+// 本帧发射数量 = emitRate * dt + 小数累积 (防止低发射率丢帧)
+// 全图水波/旧水花 不发射GPU粒子 (高度场另算; emitRate仅驱动落点频率)
         const bool fullscreenWater = (em.type == ParticleType::Ripple || em.type == ParticleType::Splash);
         const bool isFirework = (em.type == ParticleType::Firework);
-        // 鐑熻姳: 鍒囧浘/鍗￠】鍚?dt 鍙揪 0.25s; 鑻ユ寜婊?dt脳鍙戝皠鐜囩疮绉啀浠?maxParticles 灏侀《,
-        // 棣栧抚浼氫竴娆℃墦鍑烘暣浠姐€岀儫鑺变釜鏁般€? 杩滆秴鍙戝皠鐜囪鎰?
+// 烟花: 切图/卡顿后dt可達0.25s; 若按满dt×发射率累积再以maxParticles封顶,
+// 首帧会一次性打出整份「烟花个数」。超远发射率观感差。
         float emitDt = env_.deltaTime;
         if (emitDt < 0.0f) emitDt = 0.0f;
         if (isFirework && emitDt > (1.0f / 30.0f))
@@ -830,19 +853,19 @@ void ParticleSystem::uploadEmitterData() {
         em.emitAccumulator -= (float)emitThisFrame;
         if (emitThisFrame < 0) { emitThisFrame = 0; em.emitAccumulator = 0.0f; }
         if (fullscreenWater) emitThisFrame = 0;
-        // 鐑熻姳: 寮逛綋鏁拌蛋浼氳瘽涓婇檺(涓?UI銆屽ぇ灏忋€嶆棤鍏?; 銆屽ぇ灏忋€?鐖嗘槦瀵垮懡绯绘暟鈫抰ypePhysics.w
+// 烟花: 弹体数走会话上限(与UI「大小」无关); 「大小」→爆星寿命系数→typePhysics.w
         if (isFirework) {
-            // 鍗曞抚鎸夊彂灏勭巼脳鏈抚 dt 灏侀《 (鑷冲皯 1), 绂佹鐢?maxParticles 褰撳崟甯т笂闄?
+// 单帧按发射率×本帧dt封顶(至少1), 禁止用maxParticles当作单帧上限
             int rateCap = (int)std::ceil((double)em.emitRate * (double)emitDt + 1e-9);
             if (rateCap < 1) rateCap = 1;
             emitThisFrame = std::min(emitThisFrame, rateCap);
             if (fwEmitSoftStart_)
                 emitThisFrame = std::min(emitThisFrame, 1);
             emitThisFrame = std::min(emitThisFrame, std::max(em.maxParticles, 1));
-            static float s_fwMaxSize = 160.0f; // 寮逛綋鏁颁細璇濅笂闄? 鍕夸粠杩囦綆璧风埇鍑哄姡璐ㄥご鍑犲彂
+static float s_fwMaxSize = 160.0f; // 弹体数会话上限; 勿从过低起步爬出劣质头几发
             float maxS = std::min(350.0f, s_fwMaxSize);
             g.lifeParams[2] = maxS;
-            // lifeParams.w: 闅忔満鍚屾椂绉嶇被涓婇檺 (鍘?sizeVariance 瀵圭儫鑺辨棤鐢?
+// lifeParams.w: 随机同时种类上限 (原sizeVariance对烟花无用)
             int maxKinds = em.fwMaxRandomKinds;
             if (maxKinds < 1) maxKinds = 1;
             if (maxKinds > 10) maxKinds = 10;
@@ -857,11 +880,11 @@ void ParticleSystem::uploadEmitterData() {
 
         g.extraParams[0] = tp.rotationSpeed;
         g.extraParams[1] = tp.windFactor;
-        g.extraParams[2] = (em.textureIndex >= 0) ? 1.0f : 0.0f; // 閿佸畾绾圭悊鍙樹綋鏍囧織
-        g.extraParams[3] = (float)tp.textureIndex; // 璇ョ被鍨嬬殑atlas鍩虹绱㈠紩(typeBase), 渚泂hader璁＄畻鍙樹綋
+        g.extraParams[2] = (em.textureIndex >= 0) ? 1.0f : 0.0f; // 锁定纹理变体标志
+g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(typeBase), 供shader计算变体
 
-        // 鐗规晥鍙傛暟 鈫?姣忕被鍨嬭〃 (娓叉煋/鐗╃悊璇诲彇)
-        // w = 瀹炴椂澶у皬 (渚涚儫/闆?VS 绔嬪埢鍝嶅簲銆屽ぇ灏忋€嶆粦鏉? 涓嶇瓑浜虹矑瀛愰噸鐢?
+// 特效参数 → 每类型表 (渲染/物理读取)
+// w = 实时大小 (供烟/雪VS立即响应「大小」滑条, 不等粒子重用)
         int ti = (int)em.type;
         if (ti >= 0 && ti < (int)ParticleType::Count) {
             typeVfx_[ti][0] = em.vfxA;
@@ -871,7 +894,7 @@ void ParticleSystem::uploadEmitterData() {
             // 闂數: w=閫掑綊娣卞害 (fl.html Detail); 澶у皬璧扮矑瀛?sizeOverride
             if (ti == (int)ParticleType::Lightning)
                 typeVfx_[ti][3] = em.vfxD;
-            // 鐑熻姳: w 浠呬綔銆屽凡鍒濆鍖栥€嶅摠鍏? 瀵垮懡绯绘暟璧?typePhysics.w (0 鍚堟硶)
+// 烟花: w仅作「已初始化」哨兵; 寿命系数走typePhysics.w (0合法)
             if (ti == (int)ParticleType::Firework)
                 typeVfx_[ti][3] = 1.0f;
             // per-type 光照参数 (per-emitter → per-type, 渲染时着色器按vType索引)
@@ -902,14 +925,14 @@ void ParticleSystem::uploadEmitterData() {
             g.dirCone[1] = em.dirY / dlen;
             g.dirCone[2] = em.dirZ / dlen;
         } else {
-            // 鏂瑰悜涓洪浂鏃? 鐞冨舰鎵╂暎 (濡傜儫鑺辩垎鐐?
+// 方向为零时 球形扩散 (如花瓣分点)
             // 浣跨敤(0,1,0)+澶oneAngle璁╃矑瀛愬悜鎵€鏈夋柟鍚戝彂灏?
             g.dirCone[0] = 0.0f;
             g.dirCone[1] = 1.0f;
             g.dirCone[2] = 0.0f;
         }
-        // coneAngle濮嬬粓涓婁紶 (涓嶅啀浠呴檺Cone shape)
-        // shape鎺у埗鍙戝皠浣嶇疆鍒嗗竷, coneAngle鎺у埗閫熷害鏂瑰悜鎵╂暎 鈥?涓よ€呯嫭绔?
+        // coneAngle始终上传 (不再仅限Cone shape)
+// shape控制发射位置分布, coneAngle控制速度方向扩散 → 两者独立
         g.dirCone[3] = em.coneAngle * 3.14159265f / 180.0f;
 
         gpuEmitters.push_back(g);
@@ -919,8 +942,7 @@ void ParticleSystem::uploadEmitterData() {
 
     stats_.emitAccumulator = (int)totalEmit;
 
-
-    // 涓婁紶鍙戝皠鍣ㄦ暟鎹?(涓婇檺32涓? 涓庨鍒嗛厤缂撳啿鍖归厤)
+    // 上传发射器数据 (上限32个, 与预分配缓冲区匹配)
     int emitCount = (int)gpuEmitters.size();
     if (emitCount > 32) emitCount = 32;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
@@ -933,13 +955,13 @@ void ParticleSystem::uploadEmitterData() {
 void ParticleSystem::update(float dt) {
     if (!initialized_ || !gpu_) return;
 
-    // 鍥哄畾瀹归噺: 绂佺敤杩愯鏃跺姩鎬佹墿/缂?(鍚﹀垯鎷夐珮鍚庢睜姘镐箙鍙樺ぇ, 甯х巼涓嶅洖鍗?
+// 固定容量: 禁用运行时动态扩/缩(否则拉高后池永久变大, 帧率不回降)
     // ensureCapacity(recommendedCapacity());
 
     env_.deltaTime = dt;
     env_.time += dt;
 
-    // 闆ㄨ惤鍦板鐢?type14/15 dens: 鏃犵嫭绔嬫按鑺?姘存尝鍙戝皠鍣ㄦ椂涔熻鏈夐粯璁?VFX
+// 雨落地复用type14/15 dens: 无独立水花/水波发射器时也要有默认VFX
     fillDefaultTypeVfx(); // 统一兜底: 未初始化槽位填权威默认值 (getDefaultVfx/Params)
 
     ensureUBO();
@@ -957,20 +979,20 @@ void ParticleSystem::update(float dt) {
     envUBO.windParams[0] = env_.windScale;
     envUBO.windParams[1] = env_.windTimeScale;
     envUBO.windParams[2] = env_.time;
-    envUBO.windParams[3] = env_.viewScale; // 鍥剧墖缂╂斁姣?鈫?CS 缁?pivot 鍙樻崲绮掑瓙
+envUBO.windParams[3] = env_.viewScale; // 图片缩放比 → CS 绕pivot变换粒子
     envUBO.ground[0] = env_.groundY;
     envUBO.ground[1] = env_.groundBounce;
-    // z=姘磋姳寮哄害(vfxC); w 浠嶄綔姘存尝鏃堕暱鍙傝€?
+// z=水花强度(vfxC); w仍作水波时长参考
     envUBO.ground[2] = typeVfx_[7][2];
     envUBO.ground[3] = typeVfx_[7][2];
     envUBO.boundsMin[0] = env_.boundMinX;
     envUBO.boundsMin[1] = env_.boundMinY;
     envUBO.boundsMin[2] = env_.boundMinZ;
-    envUBO.boundsMin[3] = env_.viewPivotX; // 缂╂斁鏋㈣酱 X
+    envUBO.boundsMin[3] = env_.viewPivotX; // 缩放枢轴 X
     envUBO.boundsMax[0] = env_.boundMaxX;
     envUBO.boundsMax[1] = env_.boundMaxY;
     envUBO.boundsMax[2] = env_.boundMaxZ;
-    envUBO.boundsMax[3] = env_.viewPivotY; // 缂╂斁鏋㈣酱 Y
+    envUBO.boundsMax[3] = env_.viewPivotY; // 缩放枢轴 Y
     // CS 处理范围: 与 renderInstanceCount_ 同理, 活跃粒子按需扩窗
     // fwAllocChild 环抢/候选均限制在 [0, csRange) 内 → 活粒子索引恒 < csRange,
     // 烟花不再需要满池 (旧"有烟花必须满池1M"导致昆虫mesh满实例化→GPU饱和2fps)
@@ -994,15 +1016,15 @@ void ParticleSystem::update(float dt) {
     csRangeFloor_ = csRange;
 
     envUBO.frameParams[0] = dt;
-    envUBO.frameParams[1] = (float)csRange; // CS鍙鐞哰0, csRange)鑼冨洿鐨勭矑瀛?
-    envUBO.frameParams[2] = env_.viewDeltaX; // 瑙嗗浘鍋忕Щ澧為噺X (鍥剧墖鎷栧姩)
+envUBO.frameParams[1] = (float)csRange; // CS只处理[0,csRange)范围的粒子
+    envUBO.frameParams[2] = env_.viewDeltaX; // 视图偏移增量X (图片拖动)
     envUBO.frameParams[3] = env_.viewDeltaY; // 瑙嗗浘鍋忕Щ澧為噺Y
     envUBO.collision[0] = 0.25f; // 澶氬昂搴obel姊害闃堝€?(v5: 澶氬昂搴?alpha, 闇€鏇撮珮闃堝€?
     envUBO.collision[1] = 0.3f;  // bounce factor
     envUBO.collision[2] = 0.7f;  // friction
     envUBO.collision[3] = (float)screenW_;
     envUBO.collision2[0] = (float)screenH_;
-    // yz 澶嶇敤: 闆ㄥ瘑搴?vfxA) / 闆ㄤ笣绮楃粏(vfxB) 鈥?CS 姘磋姳鐢熸垚鐜囦笌姘存尝灏哄
+// yz复用: 雨密度(vfxA) / 雨丝粗细(vfxB) → CS 水花生成环与水波尺寸
     envUBO.collision2[1] = typeVfx_[7][0];
     envUBO.collision2[2] = typeVfx_[7][1];
     // uCollision2.w: 曾经的全局像素碰撞开关, 现已改为 per-type (uTypePixelCollision)
@@ -1010,10 +1032,10 @@ void ParticleSystem::update(float dt) {
     bool anyPixelCollision = false;
     for (int i = 0; i < 17; i++) { if (typePixelCollision_[i] > 0.5f) { anyPixelCollision = true; break; } }
     envUBO.collision2[3] = (anyPixelCollision && collisionTexture_) ? 1.0f : 0.0f;
-    // === 姣忕被鍨嬬墿鐞嗗弬鏁? 鐩存帴濉厖envUBO (淇CRITICAL: 涔嬪墠static鏁扮粍浠庢湭鎷疯礉鍒癳nvUBO!) ===
-    // gravity = tp.gravity 脳 100 (m/s虏鈫抪x/s虏), 鎵€鏈夌被鍨嬬粺涓€9.8鈫?80
-    // drag = 0 (搴熷純, shader浠巑ass璁＄畻: drag = AIR_CONST / max(|mass|, 0.3))
-    // buoyancy = 0 (搴熷純, 鐢ㄨ礋璐ㄩ噺瀹炵幇娴姏涓婂崌)
+// === 每类型物理参数 → 直接填充envUBO (修复CRITICAL: 之前static数组从未拷贝到envUBO!) ===
+// gravity = tp.gravity × 100 (m/s²→px/s²), 所有类型统一9.8→980
+    // drag = 0 (废弃, shader从mass计算: drag = AIR_CONST / max(|mass|, 0.3))
+// buoyancy = 0 (废弃, 用负质量实现浮力上升)
     // 鏀堕泦emitter鐨刾er-type override (windFactor/mass)
     float overrideWind[17] = {};
     bool hasWindOverride[17] = {};
@@ -1030,10 +1052,10 @@ void ParticleSystem::update(float dt) {
         if (i < (int)ParticleType::Count) {
             TypeParams tp = getDefaultParams((ParticleType)i);
             envUBO.typePhysics[i*4+0] = tp.gravity * 100.0f;   // 9.8 m/s虏 鈫?980 px/s虏
-            envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 鍦伴潰/纰版挒鍙嶅脊 (鍐伴浌绛?
+envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰雹等)
             envUBO.typePhysics[i*4+2] = hasWindOverride[i] ? overrideWind[i] : tp.windFactor;
             envUBO.typePhysics[i*4+3] = tp.turbulenceFactor;
-            // 闆姳: bounce 妲戒綅绌洪棽 鈫?鍐欏叆缈绘粴 vfxC, 渚涚墿鐞?CS 椹卞姩鏃嬭浆
+// 雪花: bounce槽位空闲 → 写入翻滚vfxC, 供物理CS驱动旋转
             if (i == (int)ParticleType::Snow && typeVfx_[i][3] >= 0.5f)
                 envUBO.typePhysics[i*4+1] = typeVfx_[i][2];
             // 鐑熻姳: bounce鈫掓洺灏惧瘑搴? turb 妲解啋鐖嗘槦瀵垮懡绯绘暟(UI銆屽ぇ灏忋€?~3)
@@ -1046,8 +1068,8 @@ void ParticleSystem::update(float dt) {
                 }
                 envUBO.typePhysics[i*4+3] = std::clamp(lifeScale, 0.0f, 3.0f);
             }
-            // 闂數: 鍒嗗舰鍑犱綍鍏ㄥ湪 FS (vfxA绮楃粏/B鎶栧姩/C鍒嗘敮/D娣卞害), 鍕挎妸澶ф暟鍊煎杩?bounce/turb
-            // 鍐伴浌/闆? turb 妲戒綅 鈫?涓嬭惤閫熷害(px/s), 渚?CS 椹卞姩缁堢閫熷害 (閫熷害婊戞潯鐪熸鐢熸晥)
+// 闪电: 分形几何全在FS (vfxA粗细/B抖动/C分支/D深度), 勿把大数值塞进bounce/turb
+// 冰雹/雪 turb槽位 → 下落速度(px/s), 供CS驱动终端速度 (速度滑条真正生效)
             if ((i == (int)ParticleType::Hail || i == (int)ParticleType::Rain)) {
                 float fallSpd = tp.speedBase;
                 for (auto& em : emitters_) {
@@ -1098,16 +1120,16 @@ void ParticleSystem::update(float dt) {
         envUBO.typeWindScale[flat + 1] = typeNormalWind_[i][3]; // airwaveScale
     }
 
-    // 鏄嗚櫕榧犳爣浜や簰
+    // 昆虫鼠标交互
     envUBO.mouseInteract[0] = env_.mouseWorldX;
     envUBO.mouseInteract[1] = env_.mouseWorldY;
     envUBO.mouseInteract[2] = env_.mouseInside ? env_.attractStrength : 0.0f;
     envUBO.mouseInteract[3] = env_.scatterImpulse;
-    // 鏁ｅ紑鍐查噺琛板噺 (CPU绔瘡甯?.85)
+// 散开冲量衰减 (CPU端每帧×0.85)
     env_.scatterImpulse *= 0.92f;
     if (env_.scatterImpulse < 0.01f) env_.scatterImpulse = 0.0f;
 
-    // 鏇存柊棰勫垱寤篣BO (閬垮厤姣忓抚alloc/free)
+    // 更新预创建UBO (避免每帧alloc/free)
     glBindBuffer(GL_UNIFORM_BUFFER, envUBO_);
     glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(envUBO), &envUBO);
     glBindBuffer(GL_UNIFORM_BUFFER, 0);
@@ -1121,8 +1143,8 @@ void ParticleSystem::update(float dt) {
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
 
-        // 濮嬬粓缁戝畾鑳屾櫙鍥? 闆ㄩ厤濂楁按鑺辨殫閮ㄦ娴嬮渶瑕佷寒搴﹂噰鏍? 鍍忕礌纰版挒浠嶇敱 uCollision2.w 闂ㄦ帶
-        // hasSceneBg_: 浠?ImageArea/楠屾敹鍥惧疄闄呬笂浼犲悗涓?true (绌洪粦绾圭悊涓嶅緱褰撴殫閮?
+// 始终绑定背景图: 雨配套水花暗部检测需要亮度采样; 像素碰撞仍由uCollision2.w门控
+// hasSceneBg_: 从ImageArea/验收图实际上传后为true (纯黑纹理不得当暗部)
         {
             GLint hasLoc = myGetUniformLocation(gpu_->physicsProgram, "uHasSceneBg");
             if (hasLoc >= 0) myUniform1f(hasLoc, (collisionTexture_ && hasSceneBg_) ? 1.0f : 0.0f);
@@ -1161,7 +1183,7 @@ void ParticleSystem::update(float dt) {
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     }
 
-    // ---- Pass 2: 绮掑瓙鍙戝皠 ----
+    // ---- Pass 2: 粒子发射 ----
     if (totalEmit > 0) {
         glUseProgram(gpu_->emitProgram);
 
@@ -1176,7 +1198,7 @@ void ParticleSystem::update(float dt) {
                 if (em.type < ParticleType::Count) emitUBO.emitterCount++;
             emitUBO.maxParticles = (uint32_t)maxParticles_;
             // aliveLimit: 鎵€鏈夊彂灏勫櫒maxParticles鐨勬€诲拰(闄愬埗娲昏穬绮掑瓙鎬绘暟)
-            // 姣忎釜鍙戝皠鍣ㄧ殑maxParticles琛ㄧず"璇ュ彂灏勫櫒鏈熸湜鐨勭矑瀛愭暟"锛屽鍙戝皠鍣ㄥ満鏅€婚檺鍒?鍚勫彂灏勫櫒涔嬪拰
+// 每个发射器的maxParticles表示"该发射器期望的粒子数", 多发射器场景总限制=各发射器之和
             uint32_t aliveLimit = 0;
             const float emitBoostAlive = particleEmitBoost();
             const bool emitBoostingAlive = emitBoostAlive > 1.001f;
@@ -1188,8 +1210,8 @@ void ParticleSystem::update(float dt) {
                     aliveLimit += (uint32_t)em.maxParticles;
             }
             emitUBO.aliveLimit = aliveLimit;
-            // 鏃堕棿绉嶅瓙: 姣忓抚浣跨敤涓嶅悓鐨勭瀛愮‘淇滸PU鍙戝皠鐨勯殢鏈烘€?
-            // xorshift鍒濆鐘舵€佷笉鑳戒负0, 鐢ㄥ崟璋冮€掑鐨勫抚璁℃暟+rand缁勫悎纭繚闈為浂涓旀瘡娆′笉鍚?
+// 时间种子: 每帧使用不同的种子确保CPU发射的随机性
+// xorshift初始状态不能为0, 用单调递增的帧计数+rand组合确保非零且每次不同
             static uint32_t s_frameSeed = 0;
             s_frameSeed++;
             emitUBO.timeSeed = s_frameSeed * 2654435761u + (uint32_t)(rand() << 8) + 1u;
@@ -1217,22 +1239,22 @@ void ParticleSystem::update(float dt) {
         }
     }
 
-    // 娲昏穬绫诲瀷鎺╃爜: 鏈夊彂灏勫櫒鐨勭被鍨嬪繀鐢? 鍙︾敤 emitterAlive 绮樹綇浠嶅湪娑堜骸鐨勭矑瀛愮被鍨?
-    // 鏍瑰洜淇: 鏃ц矾寰勫 16 绉?mesh脳婊℃睜瀹炰緥鍖?(鍙跺瓙2880tris脳512) 鈫?4K 涓?FPS 浠庢暟鍗冩帀鍒颁釜浣嶆暟
+// 活跃类型掩码: 有发射器的类型必画; 另用emitterAlive粘住仍在消亡的粒子类型
+// 根因修复: 旧路径对16种mesh×满池实例化(叶子2880tris×512) → 4K下FPS从数千掉到个位数
     uint32_t typeMask = 0;
     for (size_t i = 0; i < emitters_.size() && i < 32; ++i) {
         const auto& em = emitters_[i];
         if (em.type >= ParticleType::Count) continue;
         int ti = (int)em.type;
         if (ti < 0 || ti >= (int)ParticleType::Count) continue;
-        // 鍙寜瀹為檯鍙戝皠鐜? 宸插彂鍑轰粛瀛樻椿鐨勯潬涓嬫柟 sticky (emitterAlive)
+// 只按实际发射率+已发出仍存活的靠下方sticky(emitterAlive)
         if (em.emitRate > 0.0f)
             typeMask |= (1u << ti);
     }
 
-    // 璇诲彇娲昏穬绮掑瓙璁℃暟 鈥?浠呬緵 UI 缁熻
-    // Map 浼氬己鍒?GPU 鍚屾, 绂佹鐑矾寰勯珮棰戣皟鐢?(鏀逛负绾?2Hz)
-    // 鐑熻姳闊虫晥璁℃暟鍣ㄩ渶鏇村嫟 (姣忓抚璇?fwSfx 骞舵竻闆?
+// 读取活跃粒子计数 — 仅供UI统计
+// Map会强制GPU同步, 禁止热路径高频调用(改为纯2Hz)
+// 烟花音效计数器需更勤(每帧读fwSfx并清零)
     {
         static int s_counterReadAge = 0;
         static uint32_t s_stickyTypes = 0;
@@ -1255,7 +1277,7 @@ void ParticleSystem::update(float dt) {
             {
                 int fc = (int)cntSnap[0];
                 stats_.activeParticles = (fc >= 0 && fc <= maxParticles_) ? (maxParticles_ - fc) : 0;
-                // 鍔ㄦ€佹墿/缂╁凡绂佺敤: 姹犲ぇ灏忎粎鐢?init() 鍐冲畾
+// 动态扩/缩已禁用: 池大小仅由init()决定
                 (void)fc;
                 s_stickyTypes = 0;
                 for (size_t i = 0; i < emitters_.size() && i < 32; ++i) {
@@ -1270,9 +1292,9 @@ void ParticleSystem::update(float dt) {
 
 
                 unsigned mortar = cntSnap[34], lightB = cntSnap[35], heavyB = cntSnap[36], crackle = cntSnap[37];
-                if (needSfx) fireworkSfxEnsureAsync(); // 鏈夌儫鑺卞彂灏勫櫒鍗抽鐑? 涓嶅繀绛夌涓€鍝?
+if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等第一响
                 if (mortar | lightB | heavyB | crackle) {
-                    // 澶?slot: 鍙栨椿璺冪儫鑺卞彂灏勫櫒鐨勬渶澶ч煶閲?
+// 大slot: 取活跃烟花发射器的最大音量
                     float vol = 1.0f;
                     bool gotVol = false;
                     for (size_t ei = 0; ei < emitters_.size(); ++ei) {
@@ -1364,7 +1386,7 @@ void ParticleSystem::queryRainDrawParams(float& intensity, float& fallSpeedPx, f
         fallSpeedPx = rainDef.speedBase;
         opacity = sticky ? 1.0f : 0.0f;
         windFactor = rainDef.windFactor;
-        // 鍏佽 0: 绂佹鐢?>0.01 鍥炶惤榛樿, 鍚﹀垯闈㈡澘鎷夊埌 0 浠嶅彲瑙?
+// 允许0: 禁止用>0.01回落默认, 否则面板拉到0仍可见
         if (typeVfx_[7][3] >= 0.5f) {
             density = typeVfx_[7][0];
             streak = typeVfx_[7][1];
@@ -1406,7 +1428,7 @@ void ParticleSystem::setGroundMask(const uint8_t* r8, int res,
         clearGroundMask();
         return;
     }
-    // 鍙樻崲姣忓抚鏇存柊; 鍍忕礌浠呭彉鍖栨椂鎷疯礉/鏍囪鑴?(閬垮厤鏄剧ず鍚庢瘡甯?GL 涓婁紶鍗￠】)
+// 变换每帧更新; 像素仅变化时拷贝/标记脏(避免显示后每帧GL上传卡顿)
     groundMaskCenterX_ = centerX;
     groundMaskCenterY_ = centerY;
     groundMaskDispW_ = dispW > 1.0f ? dispW : 1.0f;
@@ -1512,7 +1534,7 @@ void ParticleSystem::flushMaskTextures() {
                          GL_RED, GL_UNSIGNED_BYTE, groundMaskCpu_.data());
         } else {
             glBindTexture(GL_TEXTURE_2D, groundMaskTex_);
-            // res 鍙樺寲鏃堕噸寤?
+// res 变化时重建
             glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, groundMaskRes_, groundMaskRes_, 0,
                          GL_RED, GL_UNSIGNED_BYTE, groundMaskCpu_.data());
         }
@@ -1634,11 +1656,11 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     loc = myGetUniformLocation(rainProgram_, "uStreak");
     if (loc >= 0) myUniform1f(loc, streak);
     loc = myGetUniformLocation(rainProgram_, "uSplash");
-    // 鐩存帴鐢ㄥ彂灏勫櫒銆屾按鑺卞己搴︺€? 鍏佽 0; 绂佹鍥炶惤鍒?0.65
+// 直接用发射器「水花强度」; 允许0; 禁止回落到0.65
     if (loc >= 0) myUniform1f(loc, splash);
     loc = myGetUniformLocation(rainProgram_, "uTestMode");
     if (loc >= 0) myUniform1i(loc, testMode ? 1 : 0);
-    // 闈為殢鏈烘ā鍨? 闆ㄥ笜鐢ㄨ嚜瀹氫箟鑹?(鍙傝€冩爲鍙?
+// 非随机模型: 雨丝用自定义色(参考向量)
     {
         float rR = 0.72f, rG = 0.80f, rB = 0.90f;
         int useCustom = 0;
@@ -1648,7 +1670,7 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
             float hue = e.colorHue;
             float sat = e.colorSaturation >= 0.0f ? e.colorSaturation : 0.45f;
             float lit = e.colorLightness >= 0.0f ? e.colorLightness : 0.55f;
-            // 绠€鏄?HSL鈫扲GB (涓?shader hsl2rgb 涓€鑷? h鈭圼0,1], l,s)
+// 简易HSL→RGB (与shader hsl2rgb一致 h∈[0,1], l,s)
             float h = std::fmod(hue, 360.0f) / 360.0f;
             if (h < 0.0f) h += 1.0f;
             float C = (1.0f - std::fabs(2.0f * lit - 1.0f)) * sat;
@@ -1672,16 +1694,16 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
         loc = myGetUniformLocation(rainProgram_, "uUseCustomColor");
         if (loc >= 0) myUniform1i(loc, useCustom);
     }
-    // 鍦烘櫙鑳屾櫙 鈫?钀藉湴姘磋姳鐪熸姌灏?
+// 场景背景 → 落地水花真折射
     glActiveTexture(GL_TEXTURE0 + 1);
     if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
     else glBindTexture(GL_TEXTURE_2D, 0);
     loc = myGetUniformLocation(rainProgram_, "uSceneTex");
     if (loc >= 0) myUniform1i(loc, 1);
     loc = myGetUniformLocation(rainProgram_, "uHasScene");
-    // 浠呯湡瀹炰笂浼犵殑鍦烘櫙鍥惧惎鐢ㄦ殫閮ㄨ繃婊?(绌洪粦绾圭悊涓嶇畻)
+// 仅真实上传的场景图启用暗部过滤(纯黑纹理不算)
     if (loc >= 0) myUniform1i(loc, (collisionTexture_ && hasSceneBg_) ? 1 : 0);
-    // 鍦伴潰/atmos mask 绾圭悊椤诲湪绮掑瓙 GL 涓婁笅鏂囦笂浼犲悗鍐嶇粦瀹?
+// 地面/atmos mask纹理须在粒子GL上下文上传后再绑定
     flushMaskTextures();
     // 鍦伴潰 mask 鈫?钀藉湴姘磋姳/姘存尝钀界偣
     glActiveTexture(GL_TEXTURE0 + 2);
@@ -1697,7 +1719,7 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     if (loc >= 0) myUniform2f(loc, groundMaskDispW_, groundMaskDispH_);
     loc = myGetUniformLocation(rainProgram_, "uImgCosSin");
     if (loc >= 0) myUniform2f(loc, groundMaskCosR_, groundMaskSinR_);
-    // 姘撮潰 mask 鈫?鍋囨按鑺遍伩寮€ (DX 鐪熸按娉㈠尯鍩?
+// 水面mask → 假水花避让 (DX真水波区域)
     glActiveTexture(GL_TEXTURE0 + 4);
     if (waterMaskActive_ && waterMaskTex_) glBindTexture(GL_TEXTURE_2D, waterMaskTex_);
     else glBindTexture(GL_TEXTURE_2D, 0);
@@ -1741,13 +1763,13 @@ void ParticleSystem::destroyRippleSim() {
 }
 
 void ParticleSystem::ensureRippleSim() {
-    // 鐢熶骇鍏ㄥ浘姘存尝璧?DX11 dx11_ripples (鎵洸鍦烘櫙 RT), 涓嶅啀鍦ㄧ矑瀛?GL FBO 涓婅窇楂樺害鍦虹洊灞傘€?
-    // auto-test/renderOnly 鑻ヤ粛璋冪敤 drawFullscreenRipples, 浼氬洜鏈氨缁€岀洿鎺ヨ烦杩囥€?
+// 生产全图水波走DX11 dx11_ripples(扭曲场景RT), 不再在粒子GL FBO上跑高度场覆盖层。
+// auto-test/renderOnly若仍调用drawFullscreenRipples, 会因未就绪而直接跳过。
     rippleSimReady_ = false;
 }
 
 bool ParticleSystem::queryRippleActive() const {
-    // 浠呫€屾按娉€嶅彂灏勫櫒婵€娲绘椂鎵嶇敾 鈥?绂佹璇激鏌斾綋/鍏跺畠绮掑瓙
+// 仅「水波」发射器激活时才画 → 禁止误染萤火虫/其它粒子
     if ((drawTypeMask_ & (1u << 15)) != 0) return true;
     for (const auto& e : emitters_) {
         if (e.type == ParticleType::Ripple && e.emitRate > 0.0f)
@@ -1760,7 +1782,7 @@ void ParticleSystem::queryRippleDrawParams(float& dropRate, float& strength, flo
                                            float& radiusPx) const {
     // jquery.ripples DEFAULTS: dropRadius=20, perturbance=0.03
     // mousemove strength=0.01, mousedown=0.14
-    // UI: vfxA=姘撮潰杩滆繎, vfxB=鎶樺皠骞呭害, vfxC=娑熸吉寮哄害
+    // UI: vfxA=水面远近, vfxB=折射幅度, vfxC=涟漪强度
     float rateSum = 0.0f, aSum = 0.0f, bSum = 0.0f, cSum = 0.0f;
     int n = 0;
     for (const auto& e : emitters_) {
@@ -1787,10 +1809,10 @@ void ParticleSystem::queryRippleDrawParams(float& dropRate, float& strength, flo
     auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
     radiusPx = lerp(12.0f, 36.0f, a01);          // 榛樿 ~20
     perturbance = lerp(0.01f, 0.06f, b01);       // 榛樿 ~0.03
-    strength = lerp(0.5f, 2.0f, c01);            // 榧犳爣钀界偣寮哄害鍊嶇巼
+    strength = lerp(0.5f, 2.0f, c01);            // 鼠标落点强度倍率
 }
 
-// 蹇犲疄绉绘 Ripples.prototype.drop(x, y, radius, strength)
+// 忠实移植 Ripples.prototype.drop(x, y, radius, strength)
 void ParticleSystem::rippleDrop(float x, float y, float elW, float elH,
                                 float radiusPx, float strength) {
     if (!rippleSimReady_ || !gpu_ || !gpu_->dummyVAO) return;
@@ -1867,7 +1889,7 @@ void ParticleSystem::drawFullscreenRipples(bool testMode) {
     ensureRippleSim();
     if (!rippleSimReady_ || !gpu_ || !gpu_->dummyVAO) return;
 
-    // 鏃犲満鏅浘: 缁濅笉鐢?(閬垮厤榛戜笉閫忔槑鐩栦綇鏌斾綋/甯冩枡/鍏跺畠绮掑瓙)
+// 无场景图: 绝不用(避免黑不透明盖住萤火虫/布料/其它粒子)
     if (!testMode && !(collisionTexture_ && hasSceneBg_)) return;
 
     float elW = (float)screenW_, elH = (float)screenH_;
@@ -1909,7 +1931,7 @@ void ParticleSystem::drawFullscreenRipples(bool testMode) {
         rippleUpdateSim();
     }
 
-    // 鍥炲埌璋冪敤鏂?FBO/瑙嗗彛 (绮掑瓙 overlay), 鍐嶇敾鎶樺皠灞?
+// 回到调用方FBO/视口(粒子overlay), 再画折射层
     myBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
     glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
 
@@ -1945,7 +1967,7 @@ void ParticleSystem::drawFullscreenRipples(bool testMode) {
     myDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
     myBindVertexArray(0);
 
-    // 鎭㈠绾圭悊鍗曞厓, 閬垮厤姹℃煋鍚庣画 mesh/鏌斾綋鏃犲叧浣嗗悓 GL 涓婁笅鏂囩殑绮掑瓙 pass
+// 恢复纹理单元, 避免渲染后续mesh/萤火虫无关但同GL上下文的粒子pass
     glActiveTexture(GL_TEXTURE0 + 1);
     glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture((GLenum)prevActiveTex);
@@ -1998,7 +2020,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     // VS读取分类索引: mesh pass=6, billboard pass=8
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
-    // 鏇茬嚎 mask 绾圭悊蹇呴』鍦ㄦ湰 GL 涓婁笅鏂囦笂浼?
+// 曲线mask纹理必须在本GL上下文上传
     flushMaskTextures();
 
     // 璁剧疆娓叉煋鐘舵€?
@@ -2007,29 +2029,29 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_DEPTH_TEST);
     if (myDepthFunc) myDepthFunc(GL_LEQUAL);
-    if (myDepthMask) myDepthMask(GL_FALSE); // 閫忔槑绮掑瓙涓嶅啓娣卞害, 浠呮祴璇?
-    glDisable(GL_CULL_FACE); // 纭繚鍙岄潰娓叉煋
+if (myDepthMask) myDepthMask(GL_FALSE); // 透明粒子不写深度, 仅测试
+glDisable(GL_CULL_FACE); // 确保双面渲染
 
     GLint loc;
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, textureAtlas);
 
-    // ===== Pass 0: 鍏ㄥ睆绋嬪簭鍖栭洦涓?(闆?mesh, 鍚厤濂楁按鑺?姘存尝) =====
+// ===== Pass 0: 全屏程序化雨丝(零mesh, 含配套水花/水波) =====
     if ((drawTypeMask_ & (1u << 7)) != 0)
         drawFullscreenRain(false);
 
-    // ===== Pass 1: 3D Mesh娓叉煋 (鏈塵esh鏁版嵁鐨勭被鍨? =====
-    // 涓ユ牸妯″紡: Leaf/Petal/Dandelion/Paper 蹇呴』璧癿esh璺緞, 涓嶅厑璁竍illboard fallback
+// ===== Pass 1: 3D Mesh渲染 (有mesh数据的类型) =====
+// 严格模式: Leaf/Petal/Dandelion/Paper 必须走mesh路径, 不允许billboard fallback
     if (!meshProgram_ || !meshVertSSBO_ || meshTotalVerts_ <= 0) {
-        // mesh娓叉煋绠＄嚎鏈氨缁?鈥?杩欐槸涓ラ噸閿欒!
+// mesh渲染管线未就绪 → 这是严重错误!
         static int s_meshErrReported = 0;
         if (s_meshErrReported < 3) {
             s_meshErrReported++;
             dbgPrint("[particle_render] !!! MESH PIPELINE BROKEN: prog=%d ssbo=%d verts=%d 鈥?Leaf/Petal/Paper will be INVISIBLE!\n",
                      (int)meshProgram_, (int)meshVertSSBO_, meshTotalVerts_);
         }
-        // 涓嶅洖閫€鍒癰illboard 鈥?璁╅棶棰樻毚闇?
+// 不回退到billboard → 让问题暴露
     } else {
     glUseProgram(meshProgram_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, meshVertSSBO_);
@@ -2077,7 +2099,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (loc >= 0) myUniform3f(loc, envAmbientR_, envAmbientG_, envAmbientB_);
         loc = myGetUniformLocation(meshProgram_, "uEnvAmbientCoef");
         if (loc >= 0) myUniform1f(loc, envAmbientCoef_);
-        // 鍦烘櫙鑳屾櫙 鈫?姘磋姳/姘存尝灞忓箷绌洪棿鎶樺皠
+// 场景背景 → 水花/水波屏幕空间折射
         glActiveTexture(GL_TEXTURE0 + 1);
         if (collisionTexture_) glBindTexture(GL_TEXTURE_2D, collisionTexture_);
         else glBindTexture(GL_TEXTURE_2D, 0);
@@ -2120,7 +2142,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 
         myBindVertexArray(gpu_->dummyVAO);
         const uint32_t mask = drawTypeMask_;
-        // Pass 1a0: 鍐伴浌涓嶉€忔槑鍐欐繁搴?鈫?绔嬩綋閬尅 (鍫垫紡缂濊鎰?
+// Pass 1a0: 冰雹不透明写深度 → 立体遮挡(体积感观感
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         if (myDepthMask) myDepthMask(GL_TRUE);
         if (meshCounts_[8] > 0 && (mask & (1u << 8)) != 0) {
@@ -2217,7 +2239,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         loc = myGetUniformLocation(gpu_->renderProgram, "uEnvAmbientCoef");
         if (loc >= 0) myUniform1f(loc, envAmbientCoef_);
         {
-            // 闂數鍏夋檿: 鐩存帴鐢?emitter RGB (绂佽壊鐩稿線杩?
+// 闪电光晕: 直接用emitter RGB (禁色相往返)
             float gr = 0.2196f, gg = 0.7412f, gb = 0.9725f;
             for (auto& em : emitters_) {
                 if (em.type != ParticleType::Lightning) continue;
@@ -2243,7 +2265,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, lastBbAlive_);
         myBindVertexArray(0);
 
-        // Pass 2b: 鍙戝厜 billboard additive
+        // Pass 2b: 发光 billboard additive
         loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
         myUniform1i(loc, 2);
         myBlendFunc(GL_SRC_ALPHA, GL_ONE);
@@ -2259,7 +2281,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
 }
 
 // ============================================================================
-// 娴嬭瘯鎺ュ彛: 娉ㄥ叆鍗曠矑瀛?+ 浠呮覆鏌?
+// 测试接口: 注入单粒子+仅渲染
 // ============================================================================
 void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
                                           float lightness, float size, float posZ,
@@ -2274,11 +2296,11 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     //   typeColor  x=type, y=texIdx, z=hue, w=lightness
     //   extra      x=alpha, yzw=unused
     float particle[24] = {};
-    particle[0] = 0.0f;       // pos.x = 灞忓箷涓績
-    particle[1] = 0.0f;       // pos.y = 灞忓箷涓績
+particle[0] = 0.0f;       // pos.x = 屏幕中心
+particle[1] = 0.0f;       // pos.y = 屏幕中心
     particle[2] = posZ;       // pos.z
     particle[3] = size;       // size
-    // 浣撶Н鐗规晥娉ㄥ叆鎴愮啛鎬?(涓瀵垮懡), 閬垮厤鍑虹敓甯?姝讳骸甯х硦寮勯獙鏀朵笌瑙傛劅
+// 体积特效注入成熟态(中段寿命), 避免出生帧死亡帧糊弄验收与观感
     float initLife = 100.0f;
     float age01 = 0.0f;
     float velX = 0.0f, velY = 0.0f, velZ = 0.0f;
@@ -2298,12 +2320,12 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
     particle[9] = pitchDeg * 3.14159265f / 180.0f;  // pitch (弧度)
     particle[10] = initLife;
     particle[11] = 0.0f;      // rollVel = 0
-    // shapeParam: 鍙剁摚=aspect; 浣撶Н鎾炲嚮寮哄害; 鍏朵粬=flatness
+    // shapeParam: 叶瓣=aspect; 体积撞击强度; 其他=flatness
     float shapeParam = 0.0f;
     switch (type) {
-        case 0: { // Leaf: 鏍规嵁texIdx鏌spect ratio
+case 0: { // Leaf: 根据texIdx查aspect ratio
             float la[10]={0.35f,1.08f,0.40f,1.05f,1.28f,1.05f,1.14f,0.59f,0.55f,0.65f};
-            int vi = texIdx; // 0-9 瀵瑰簲10绉嶅彾瀛?
+int vi = texIdx; // 0-9 对应10种树叶
             shapeParam = (vi >= 0 && vi < 10) ? la[vi] : 0.55f;
             break;
         }
@@ -2330,11 +2352,11 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
         case 16: shapeParam = (float)std::max(0, texIdx - 148); break; // Insect: variant index (0~9)
     }
     particle[12] = 0.0f;      // pitchVel = 0
-    particle[13] = (testSeed_ >= 0) ? (float)testSeed_ : (float)(rand() % 100000); // seed 鈥?auto-test鍥哄畾/杩愯鏃堕殢鏈?
+particle[13] = (testSeed_ >= 0) ? (float)testSeed_ : (float)(rand() % 100000); // seed → auto-test固定/运行时随机
     particle[14] = shapeParam; // shapeParam (aspect/flatness)
     particle[15] = 0.0f;      // yawVel
-    // hue 缂栫爜灏忔暟閮ㄥ垎涓洪ケ鍜屽害 (涓庡彂灏勮矾寰勪竴鑷?
-    // hue<0: 闅忔満妯″瀷鍝ㄥ叺 鈫?GPU 鐢ㄨ创鍥剧粡鍏歌壊
+// hue编码小数部分为饱和度 (与发射路径一致)
+// hue<0: 随机模型哨兵 → GPU用贴图经典色
     float sat = 0.8f;
     fillDefaultTypeVfx(); // 统一兜底: 仅未初始化时填权威默认值 (禁无条件覆盖测试注入值)
     if (type == 6) sat = 0.00f;
@@ -2355,7 +2377,7 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
         particle[18] = floorf(hue) + std::min(sat, 0.99f);
         particle[19] = lightness;
     }
-    particle[20] = 1.0f;       // extra.x = alpha (榛樿涓嶉€忔槑)
+particle[20] = 1.0f;       // extra.x = alpha (默认不透明)
     particle[21] = 0.0f;
     particle[22] = 0.0f;
     // extra.w: 闆ㄧ浉浣?/ 鐙珛姘磋姳=1 / 鐙珛姘存尝=2
@@ -2365,9 +2387,16 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
 
     // 鍐欏叆绮掑瓙0, 鍏朵綑绮掑瓙淇濇寔life=0(姝讳骸)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
-    // 鍏堟竻闆舵暣涓猙uffer (纭繚鍙湁1涓椿璺冪矑瀛?
-    std::vector<uint8_t> zeroData((size_t)maxParticles_ * PARTICLE_SIZE, 0);
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroData.size(), zeroData.data());
+// 先清零整个buffer (确保只有1个活跃粒子)
+    if (myClearBufferSubData) {
+        static const uint32_t zero = 0;
+        myClearBufferSubData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, 0,
+                             (GLsizeiptr)maxParticles_ * PARTICLE_SIZE,
+                             GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
+    } else {
+        std::vector<uint8_t> zeroData((size_t)maxParticles_ * PARTICLE_SIZE, 0);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, zeroData.size(), zeroData.data());
+    }
     // 鍐欏叆绮掑瓙0
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, PARTICLE_SIZE, particle);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
@@ -2376,7 +2405,7 @@ void ParticleSystem::injectSingleParticle(int type, int texIdx, float hue,
 void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (!gpu_ || !initialized_) return;
 
-    // 鍗曠矑瀛愭敞鍏ヨ矾寰? 浠?1 涓疄渚? 閬垮厤鎸夋弧姹犲疄渚嬪寲鎷栧灝 GPU
+// 单粒子注入路径: 1个实例, 避免按满池实例化拖垮GPU
     // 单粒子注入路径: 1个实例 (索引0=注入槽), 用drawIndices直接模式等效
     renderInstanceCount_ = 1;
 
@@ -2634,7 +2663,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     else myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
     myBindVertexArray(0);
 
-    // Pass 2b: 鍙戝厜绫诲瀷 (additive blend)
+    // Pass 2b: 发光类型 (additive blend)
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
     myUniform1i(loc, 2);
     myBlendFunc(GL_SRC_ALPHA, GL_ONE);

@@ -3737,7 +3737,13 @@ float alpha=particleData[base+20];
 // hue<0: 随机模型 → 贴图经典色 (禁止 (-1,1,1) 伪青蓝)
 if(hue < 0.0){
 vAtlasColor=1;
-vColor=vec4(meshClassicRGB(type),alpha);
+// 风主钦定: 炫彩蝶(isv==8, vTexIdx==156)默认初始颜色 = 紫色 C834F5
+// (meshClassicRGB(16) 是通用昆虫蓝, 不适合炫彩蝶; 小精灵isv9默认走纹理黄色)
+if(type==16u && vTexIdx==156){
+    vColor=vec4(200.0/255.0, 52.0/255.0, 245.0/255.0, alpha);
+}else{
+    vColor=vec4(meshClassicRGB(type),alpha);
+}
 }else{
 vAtlasColor=0;
 // typeColor.z 编码: 整数部分=hue, 小数部分=saturation override
@@ -5927,6 +5933,8 @@ void main(){
         // atlas slot 158 提供2D空间细胞纹理, worleyCycleSample 提供时间循环动画调制
         // ====================================================================
         else if(isv == 8){
+            // 炫彩蝶默认颜色(紫色C834F5)已在 mesh VS 中写入 vColor(vTexIdx==156 且 hue<0),
+            // 此处 userCol 直接取 vColor, 后续 worley 眩光/光晕自动继承紫色
             // === 用户颜色: 精确提取色相/饱和度 (跟随自定义色, 不偏移) ===
             vec3 userCol = vColor.rgb;
             float userMax = max(userCol.r, max(userCol.g, userCol.b));
@@ -6138,9 +6146,17 @@ void main(){
           if(segStripe>0.7) bodyCol*=0.30;
           bodyCol*=0.80+furN1*0.15;
          } else if(isFantasy){
-          float hue=280.0+bodyPos*60.0+sin(uTime*3.0+vSeed*0.1)*20.0;
-          bodyCol=fshsl(hue/360.0,0.60,0.55);
-          bodyCol+=vec3(0.15,0.10,0.20)*vGlow;
+          // 风主钦定: 炫彩蝶(isv8)紫色C834F5(hue≈286), 小精灵(isv9)黄色FFDF07(hue≈52)
+          // 身体色相跟随各自翅膀初始颜色, 保持整体一致
+          if(isv == 9){
+           float hue=52.0+bodyPos*14.0+sin(uTime*3.0+vSeed*0.1)*6.0;
+           bodyCol=fshsl(hue/360.0,0.85,0.50);
+           bodyCol+=vec3(0.20,0.16,0.02)*vGlow;
+          } else {
+           float hue=280.0+bodyPos*60.0+sin(uTime*3.0+vSeed*0.1)*20.0;
+           bodyCol=fshsl(hue/360.0,0.60,0.55);
+           bodyCol+=vec3(0.15,0.10,0.20)*vGlow;
+          }
            } else {
               // 蝴蝶身体: 深棕色 (v21: 更暗更细, 减少视觉干扰)
               bodyCol = vec3(0.10, 0.07, 0.05);
@@ -6190,11 +6206,12 @@ void main(){
         else if(isBeetle) {
          float bh = 150.0 + vUV.y*45.0;
          legCol = fshsl(bh/360.0, 0.35, 0.35);
-        } else if(isDragon||isDamsel) legCol = vec3(0.15, 0.13, 0.10);
-        else if(isFantasy) {
-         float hue = 280.0 + sin(uTime*3.0)*20.0;
-         legCol = fshsl(hue/360.0, 0.5, 0.45);
-        } else legCol = vec3(0.15, 0.12, 0.08);
+         } else if(isDragon||isDamsel) legCol = vec3(0.15, 0.13, 0.10);
+         else if(isv == 9) legCol = fshsl(52.0/360.0, 0.80, 0.42); // 小精灵: 黄色FFDF07(腿)
+         else if(isFantasy) {
+          float hue = 280.0 + sin(uTime*3.0)*20.0;
+          legCol = fshsl(hue/360.0, 0.5, 0.45);
+         } else legCol = vec3(0.15, 0.12, 0.08);
         float seg = fract(vUV.y * 8.0);
         if(seg > 0.7) legCol *= 0.6;
         legCol *= (0.8 + vLight * 0.25);
@@ -6212,13 +6229,14 @@ void main(){
        vec3 antCol;
        if(vAtlasColor != 0) {
         bool isBee=(isv==4),isBeetle=(isv==5),isDragon=(isv==6),isDamsel=(isv==7),isFantasy=(isv>=8);
-        if(isBee) antCol = vec3(0.20, 0.15, 0.08);
-        else if(isBeetle) antCol = vec3(0.15, 0.12, 0.06);
-        else if(isDragon||isDamsel) antCol = vec3(0.10, 0.09, 0.07);
-        else if(isFantasy) {
-         float hue = 280.0 + sin(uTime*3.0)*20.0;
-         antCol = fshsl(hue/360.0, 0.5, 0.45);
-        } else antCol = vec3(0.12, 0.10, 0.07);
+         if(isBee) antCol = vec3(0.20, 0.15, 0.08);
+         else if(isBeetle) antCol = vec3(0.15, 0.12, 0.06);
+         else if(isDragon||isDamsel) antCol = vec3(0.10, 0.09, 0.07);
+         else if(isv == 9) antCol = fshsl(52.0/360.0, 0.80, 0.42); // 小精灵: 黄色FFDF07(触角)
+         else if(isFantasy) {
+          float hue = 280.0 + sin(uTime*3.0)*20.0;
+          antCol = fshsl(hue/360.0, 0.5, 0.45);
+         } else antCol = vec3(0.12, 0.10, 0.07);
         // 末端球杆 (凤蝶特征: 触角末端膨大)
         float antTip = smoothstep(0.6, 1.0, vUV.y);
         antCol = mix(antCol, vec3(0.30,0.22,0.16), antTip * 0.6);

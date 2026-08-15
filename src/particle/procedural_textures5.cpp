@@ -893,21 +893,24 @@ Texture generateInsectVariant(int variant, uint32_t seed) {
 
             } else if (variant == 9) { // ── 小精灵 v20: 瓣状翅+柔和光晕 (镜像对称) ──
                 float symUy = 0.5f + muy * 0.5f;
-                float hue = 310.0f + ux * 40.0f + npSym.r01(3, 3) * 15.0f;
+                // 风主钦定初始颜色: 黄色 FFDF07 = RGB(255,223,7) = HSV(52°,0.97,1.0)
+                // 色相锁定在金黄色, 仅保留轻微明度/饱和度抖动避免死板
+                float hue = 52.0f + npSym.r01(3, 3) * 12.0f;
                 float br, bg, bb;
-                hsv2rgb(hue, 0.68f, 0.65f, br, bg, bb);
+                hsv2rgb(hue, 0.95f, 0.92f + wingD * 0.08f, br, bg, bb);
                 r = br; g = bg; b = bb;
                 float sc = scaleTexture(ux, uy, npSym, 9);
                 r *= sc * 1.10f; g *= sc * 1.10f; b *= sc * 1.10f;
-                // 翅缘发光 (紫色+粉色)
+                // 翅缘发光 (金黄色, 保持色相不偏紫)
                 float edge = 1.0f - wingD;
-                r += edge * 0.38f; g += edge * 0.15f; b += edge * 0.48f;
-                // 柔和光斑
+                r += edge * 0.42f; g += edge * 0.34f; b += edge * 0.05f;
+                // 柔和光斑 (暖黄)
                 float glow = npSym.r02(6, 6);
-                r += glow * 0.18f; b += glow * 0.25f;
+                r += glow * 0.22f; g += glow * 0.18f; b += glow * 0.02f;
                 // 翅尖闪光 (仅在翅膀边缘附近, 避免矩形亮块)
-                if (ux > 0.4f && wingD < 0.5f) { r += 0.35f * (1.0f-wingD); g += 0.12f * (1.0f-wingD); b += 0.45f * (1.0f-wingD); }
-                a *= 0.55f;
+                if (ux > 0.4f && wingD < 0.5f) { r += 0.42f * (1.0f-wingD); g += 0.33f * (1.0f-wingD); b += 0.03f * (1.0f-wingD); }
+                // 风主反馈: 透明度太高 → alpha上限 0.55→0.85 (柔光翅但实体感)
+                a *= 0.85f;
             }
 
             // v21: 伪3D凹凸光照 — 模拟鳞片粉末的立体感

@@ -318,14 +318,27 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
     em.emitRate = paramEmitRate_;
     em.maxParticles = std::max(particleCount_ / nEm, 1);
     // 昆虫: INI中color_enabled=true的变体始终使用自定义颜色
+    // 强制色时若用户未开自定义色(useCustomColor_=false), 用变体INI经典色
+    // (paramHue_可能是旧档/其它类型残留的stale值, 禁止写入 — 与renderUI统一)
     bool forceCustomColor = false;
+    float fHue = 0.f, fSat = 0.f, fLit = 0.f;
     if ((ParticleType)selectedType_ == ParticleType::Insect && actualTexIdx >= 0) {
-      forceCustomColor = InsectConfigManager::instance().get(actualTexIdx).colorEnabled;
+      const auto& ic = InsectConfigManager::instance().get(actualTexIdx);
+      if (ic.colorEnabled) {
+        forceCustomColor = true;
+        if (!useCustomColor_) {
+          fHue = ic.colorHue; fSat = ic.colorSat; fLit = ic.colorLit;
+        }
+      }
     }
     if (actualTexIdx < 0 || (!useCustomColor_ && !forceCustomColor)) {
       em.colorHue = -1.0f;
       em.colorSaturation = -1.0f;
       em.colorLightness = -1.0f;
+    } else if (forceCustomColor && !useCustomColor_) {
+      em.colorHue = fHue;
+      em.colorSaturation = fSat;
+      em.colorLightness = fLit;
     } else {
       em.colorHue = paramHue_;
       em.colorSaturation = paramSaturation_;
@@ -649,6 +662,8 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     anisoG_ = ic.anisoG;
     anisoB_ = ic.anisoB;
     anisoStrength_ = ic.anisoStrength;
+    normalMapEnabled_ = ic.normalMapEnabled;
+    normalStrength_ = 0.3f;
   } else if (fpt == ParticleType::Insect) {
     auto& ic = InsectConfigManager::instance().get(0);
     anisoMode_ = ic.anisoEnabled ? 1 : 0;
@@ -656,22 +671,23 @@ void ParticleUI::applyAnisoDefaults(int typeIdx, int texIdx) {
     anisoG_ = ic.anisoG;
     anisoB_ = ic.anisoB;
     anisoStrength_ = ic.anisoStrength;
+    normalMapEnabled_ = ic.normalMapEnabled;
+    normalStrength_ = 0.3f;
   } else {
     bool isAnisoType =
-        (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
-         fpt == ParticleType::Insect);
+        (fpt == ParticleType::Leaf || fpt == ParticleType::Petal);
     anisoMode_ = isAnisoType ? 1 : 0;
     anisoR_ = 0.529f;
     anisoG_ = 0.808f;
     anisoB_ = 0.922f;
     anisoStrength_ = 0.4f;
+    // 法线贴图默认: 有纹理细节的类型=开; 其他=关
+    normalMapEnabled_ =
+        (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
+         fpt == ParticleType::Fire ||
+         fpt == ParticleType::Steam || fpt == ParticleType::Smoke);
+    normalStrength_ = 0.3f;
   }
-  // 法线贴图默认: 有纹理细节的类型=开; 其他=关
-  normalMapEnabled_ =
-      (fpt == ParticleType::Leaf || fpt == ParticleType::Petal ||
-       fpt == ParticleType::Insect || fpt == ParticleType::Fire ||
-       fpt == ParticleType::Steam || fpt == ParticleType::Smoke);
-  normalStrength_ = 0.3f;
 }
 
 // ============================================================================
@@ -1437,7 +1453,7 @@ void ParticleUI::renderUI() {
       anisoG_ = ic.anisoG;
       anisoB_ = ic.anisoB;
       anisoStrength_ = ic.anisoStrength;
-      normalMapEnabled_ = true;
+      normalMapEnabled_ = ic.normalMapEnabled;
       normalStrength_ = 0.3f;
     }
     // 全量同步面板参数到 emitter
@@ -1614,7 +1630,7 @@ void ParticleUI::renderUI() {
           anisoG_ = ic.anisoG;
           anisoB_ = ic.anisoB;
           anisoStrength_ = ic.anisoStrength;
-          normalMapEnabled_ = true;
+          normalMapEnabled_ = ic.normalMapEnabled;
           normalStrength_ = 0.3f;
         }
         pendingKillAll_ = true;
@@ -2122,10 +2138,30 @@ void ParticleUI::renderUI() {
         em.emitRate = paramEmitRate_;
         em.maxParticles = std::max(particleCount_ / nEm, 1);
         // v38: useCustomColor_关闭 或随机模型 → hue=-1 哨兵 → GPU用默认色
+        // 昆虫锁定变体 + INI colorEnabled=true: 强制自定义色;
+        // 此时若用户从未改色(useCustomColor_关闭, paramHue_为其它类型/旧档残留的stale值),
+        // 用该变体INI经典色, 禁止把stale色相写入发射器 (与创建路径/applyTypeDefaults统一)
+        bool insectForcedColor = false;
+        float insectH = 0.f, insectS = 0.f, insectL = 0.f;
+        if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
+          const auto& ic = InsectConfigManager::instance().get(paramTexIdx_ - 1);
+          if (ic.colorEnabled) {
+            insectForcedColor = true;
+            if (!useCustomColor_) {
+              insectH = ic.colorHue;
+              insectS = ic.colorSat;
+              insectL = ic.colorLit;
+            }
+          }
+        }
         if (!colorEnabled) {
           em.colorHue = -1.0f;
           em.colorSaturation = -1.0f;
           em.colorLightness = -1.0f;
+        } else if (insectForcedColor && !useCustomColor_) {
+          em.colorHue = insectH;
+          em.colorSaturation = insectS;
+          em.colorLightness = insectL;
         } else {
           em.colorHue = paramHue_;
           em.colorSaturation = paramSaturation_;
@@ -2946,10 +2982,27 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
   e.colorAlpha = s.paramAlpha;
   e.textureIndex = (s.paramTexIdx == 0) ? -1 : s.paramTexIdx - 1;
   // v41: 关闭自定义颜色或随机模型 → hue=-1 → 使用贴图自带颜色
-  if (e.textureIndex < 0 || !s.useCustomColor) {
+  // 昆虫锁定变体 + INI colorEnabled=true: 强制自定义色(变体经典色/用户色),
+  // 与 renderUI/applyCustomParamsToEmitters 面板路径统一 (单一来源语义)
+  bool insectForceColor = false;
+  float iHue = 0.f, iSat = 0.f, iLit = 0.f;
+  if (selType == 16 && e.textureIndex >= 0) {
+    const auto& ic = InsectConfigManager::instance().get(e.textureIndex);
+    if (ic.colorEnabled) {
+      insectForceColor = true;
+      if (!s.useCustomColor) {
+        iHue = ic.colorHue; iSat = ic.colorSat; iLit = ic.colorLit;
+      }
+    }
+  }
+  if (!insectForceColor && (e.textureIndex < 0 || !s.useCustomColor)) {
     e.colorHue = -1.0f;
     e.colorSaturation = -1.0f;
     e.colorLightness = -1.0f;
+  } else if (insectForceColor && !s.useCustomColor) {
+    e.colorHue = iHue;
+    e.colorSaturation = iSat;
+    e.colorLightness = iLit;
   }
   e.windFactorOverride = s.paramWindFactor;
   e.sizeOverride = s.paramSize;
@@ -3088,8 +3141,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       e.lifeOverride = std::clamp(e.lifeOverride, 10.0f, 120.0f);
       e.massOverride = 0.0f; // 悬浮 (gravity=0)
       e.dirY = 0.0f;         // 水平飞行
-      if (e.textureIndex < 0)
-        e.textureIndex = 0; // 默认第一个变体(闪蝶)
+      // textureIndex<0 保持随机模式: shader 按 extraParams.z=0 随机选择 0~9 变体
+      // (曾在此强制 textureIndex=0 → 随机模式退化为"只有闪蝶1种")
     } else {
       // 其他粒子: 发射率上限 100/秒
       e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);

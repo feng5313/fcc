@@ -1887,10 +1887,10 @@ int main(int argc, char **argv) {
                               s.selectedType, s.paramTexIdx, fileHue, fileSat, fileLit, s.paramSize);
         }
         InsectTestSpec tests[] = {
-            {"GlowWing_isv8", 8, 156, fileHue, fileLit, 0},        // 炫彩蝶 (风主实际颜色)
-            {"GlowWing_raw",  8, 156, fileHue, fileLit, 13},        // 直接输出col(不乘alpha)
-            {"GlowWing_tca",  8, 156, fileHue, fileLit, 14},        // 输出贴图alpha形状
-            {"Pixie_isv9",    9, 157, 320.0f, 0.70f, 0},             // 小精灵
+            {"GlowWing_isv8", 8, 156, -1.0f, 0.60f, 0},        // 炫彩蝶 默认色=紫色C834F5
+            {"GlowWing_raw",  8, 156, -1.0f, 0.60f, 13},        // 直接输出col(不乘alpha)
+            {"GlowWing_tca",  8, 156, -1.0f, 0.60f, 14},        // 输出贴图alpha形状
+            {"Pixie_isv9",    9, 157, -1.0f, 0.50f, 0},         // 小精灵 默认色=黄色FFDF07
         };
 
         for (auto& t : tests) {

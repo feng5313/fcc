@@ -67,6 +67,9 @@ struct InsectConfig {
     float anisoG = 0.808f;
     float anisoB = 0.922f;
     float anisoStrength = 0.4f;
+
+    // --- 默认法线贴图 ---
+    bool  normalMapEnabled = true;
 };
 
 // ============================================================================
