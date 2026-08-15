@@ -1344,7 +1344,8 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
 #endif
 
     // 降采样：如果图像尺寸超过 maxDim，用 box-filter 缩小
-    if (rgbaData && (w > maxDim || h > maxDim)) {
+    // maxDim<=0 = 不降采样（保持原始分辨率，编辑器加载/保存不允许改变分辨率）
+    if (rgbaData && maxDim > 0 && (w > maxDim || h > maxDim)) {
         double scale = std::min((double)maxDim / w, (double)maxDim / h);
         int targetW = (int)(w * scale);
         int targetH = (int)(h * scale);

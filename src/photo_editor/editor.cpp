@@ -1446,7 +1446,9 @@ bool ensureEditorInitialized() {
         }
     }
 
-    int maxDim = 2048;
+    // maxDim=0: 不降采样, 保持原始分辨率（编辑保存不允许改变分辨率）
+    // (8/15前曾是2048, 大图进编辑器被强制缩小导致保存后分辨率改变)
+    int maxDim = 0;
     PixelData pd = decodeFileDownsampled(path, maxDim);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         dbgPrint("[editor] decode failed: %s\n", path.c_str());
@@ -1594,8 +1596,8 @@ bool editorImportLayers(const std::string& path) {
         dbgPrint("[editor] animation decode failed, fallback: %s\n", path.c_str());
     }
 
-    // 普通图片格式
-    int maxDim = 4096;
+    // 普通图片格式: maxDim=0 不降采样（导入图层保持原始分辨率）
+    int maxDim = 0;
     PixelData pd = decodeFileDownsampled(path, maxDim);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         dbgPrint("[editor] import decode failed: %s\n", path.c_str());

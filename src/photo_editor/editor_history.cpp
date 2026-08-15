@@ -93,6 +93,18 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
 
     m_snapshots.push_back(std::move(snap));
     m_currentIdx=(int)m_snapshots.size()-1;
+
+    // 内存上限防护: 大图全分辨率编辑时快照很大(每快照=全部图层数字节),
+    // 超过2GB从最旧开始弹出(保留至少2个快照: 当前+可undo的上一状态)
+    constexpr size_t kMaxHistoryBytes = 2ull * 1024 * 1024 * 1024;
+    size_t total = 0;
+    for (auto& s : m_snapshots) total += s.memorySize();
+    while (m_snapshots.size() > 2 && total > kMaxHistoryBytes) {
+        size_t freed = m_snapshots.front().memorySize();
+        m_snapshots.erase(m_snapshots.begin());
+        m_currentIdx--;
+        total -= freed;
+    }
 }
 
 // 从快照恢复图层
