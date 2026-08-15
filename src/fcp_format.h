@@ -26,7 +26,7 @@ namespace fcp {
 
 // 默认 WebP 压缩质量（有损带 alpha）
 constexpr float kDefaultWebpQuality = 95.f;
-// 超过此分辨率的图层用 WebP，否则用 PNG
+// 超过此分辨率(宽或高)的图层用有损 WebP(q95)，否则用无损 WebP
 constexpr int kWebpMinDim = 64;
 // FCP mimetype
 constexpr const char* kMimetype = "image/x-fcp";
