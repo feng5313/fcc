@@ -34,10 +34,10 @@ struct FccConfig {
   // UI
   int infoBarDurationMs = 1000;   // 信息栏可见持续时间（毫秒）
   float zoomAnimDuration = 0.15f; // 平滑缩放动画时长（秒）
-  float toastDuration = 3.0f;     // Toast 显示时长（秒）
+  float toastDuration = 1.0f;     // Toast 显示时长（秒）
 
   // 窗口
-  bool alwaysOnTop = false;       // 窗口始终置顶
+  bool alwaysOnTop = false; // 窗口始终置顶
   // FPS 模式（可点击循环切换，持久化到 fcc.json）
   //   0 = 垂直同步 (vsync=true,  maxFps=200)  FPS绿色
   //   1 = 帧率上限180 (vsync=false, maxFps=180) FPS蓝色
@@ -170,9 +170,9 @@ struct FccConfig {
   int mediaVolume = 50;
 
   // 均衡器设置（持久化到 fcc.json）
-  float audioBalance = 0.0f;   // 声道平衡: -1.0=全左, 0.0=居中, +1.0=全右
+  float audioBalance = 0.0f; // 声道平衡: -1.0=全左, 0.0=居中, +1.0=全右
   // EQ 增益 (dB, -20~+20, 0=平坦), 对应 EQ_BAND_FREQS
-  float eqGains[EQ_BAND_COUNT] = {0,0,0,0,0,0,0,0,0,0};
+  float eqGains[EQ_BAND_COUNT] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
   // 速退模式
   float residentHoldDuration = 0.5f; // 速退模式左键长按触发时长(秒)
@@ -242,7 +242,8 @@ struct FccConfig {
   int themeTextR = 255; // 文字色 R (0-255)
   int themeTextG = 255; // 文字色 G
   int themeTextB = 255; // 文字色 B
-  int themeAccentR = 66;  // 强调色 R — 按钮/滑块/标签等控件色系 (默认亮蓝 #4296FA)
+  int themeAccentR =
+      66; // 强调色 R — 按钮/滑块/标签等控件色系 (默认亮蓝 #4296FA)
   int themeAccentG = 150; // 强调色 G
   int themeAccentB = 250; // 强调色 B
 
@@ -274,7 +275,7 @@ struct FccConfig {
   // 桌面背景（fcc 桌面模式：进程受保护，登录后自动恢复）
   bool desktopWallpaperEnabled = false;
   std::string desktopWallpaperPath; // 设为背景时的媒体路径
-  int desktopWallpaperMode = 0;     // 0=Fit(适应), 1=Stretch(拉伸), 2=Clone(克隆)
+  int desktopWallpaperMode = 0; // 0=Fit(适应), 1=Stretch(拉伸), 2=Clone(克隆)
   // Clone 模式下用户自定义的缩放/位移（进程重启后恢复）
   float desktopWallpaperScale = 1.0f;
   float desktopWallpaperOffsetX = 0.0f;
@@ -289,9 +290,10 @@ struct FccConfig {
   std::string desktopWallpaperPrevBg; // 桌面背景色 "R G B"（Fit 不满屏时用）
 
   // 截屏功能（全局热键触发，启动 fcc.exe --screenshot 子进程）
-  bool screenshotEnabled = true;       // 截屏功能总开关
-  int screenshotHotkeyVk = 0x58;       // 默认 'X' 键 (Ctrl+Alt+X)
-  int screenshotHotkeyMods = 0x03;     // Win32: MOD_ALT(0x01) | MOD_CONTROL(0x02) = 0x03 = Ctrl+Alt
+  bool screenshotEnabled = true; // 截屏功能总开关
+  int screenshotHotkeyVk = 0x58; // 默认 'X' 键 (Ctrl+Alt+X)
+  int screenshotHotkeyMods =
+      0x03; // Win32: MOD_ALT(0x01) | MOD_CONTROL(0x02) = 0x03 = Ctrl+Alt
   bool screenshotRegisterGlobal = true; // 是否注册全局热键（安装时可选）
 };
 
@@ -299,9 +301,7 @@ extern FccConfig g_config;
 
 // 均衡器标准十频段中心频率 (Hz)
 static const float EQ_BAND_FREQS[EQ_BAND_COUNT] = {
-    31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000
-};
+    31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
 // 均衡器频段显示标签
-static const char* EQ_BAND_LABELS[EQ_BAND_COUNT] = {
-    "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"
-};
+static const char *EQ_BAND_LABELS[EQ_BAND_COUNT] = {
+    "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"};
