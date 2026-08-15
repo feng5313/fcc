@@ -110,6 +110,7 @@ struct Layer {
     bool locked = false;           // 锁定(仅普通/mask图层): 不可合并/删除/橡皮穿透
     float frameDelay = 0.0f;       // 动画帧延迟(秒), >0表示此图层来自动画帧
     bool isAnimationFrame = false; // 动画帧图层: 标记来自动画文件, 禁止自动合并
+    int frameInterp = 0;           // 帧插值(动画模式): 0=none 1=linear 2=fade (与下一帧)
     // curve图层自有锚点(0-1归一化坐标), 不依赖overlay系统
     struct CurvePt{float x,y;};
     // 每个子vector = 一条独立贝塞尔曲线的锚点
@@ -302,6 +303,12 @@ struct EditorContext {
     // 调光调色/滤镜参数 (持久化)
     EditorAdjustData adjustData;
 
+    // ---- fcp 动画模式 ----
+    bool animMode = false;          // 动画模式: 图层面板开关, 保存时写 fcc_anim
+    double animFps = 12.0;          // 动画帧率
+    int animGlobalInterp = 0;       // 全局帧插值: 0=none 1=linear 2=fade
+    bool previewMode = false;       // 预览模式: 看图模式渲染fcp动画(保留编辑状态/面板)
+
     // 来源/备份
     std::string sourceImagePath;
     bool compositeDirty = true;
@@ -365,6 +372,8 @@ float editorGetSaveProgress();
 bool editorIsSaving();
 // 异步保存是否成功完成 (progress>=1.0且成功)
 bool editorSaveSucceeded();
+// 测试用: 异步保存并阻塞等待完成 (仅自测)
+bool editorSaveToPathForTest(const std::string& path);
 void editorAutoBackup();
 
 // WebP保存模式: 0=自动(多普通层→动画,单层→合并) 1=动画(图层作为帧) 2=合并(图层完全合并)
@@ -382,6 +391,16 @@ bool requestExitEditor();
 void forceExitEditor();
 // 检查是否有未保存变更
 bool editorHasUnsavedChanges();
+
+// 预览模式: 进入(从选中动画帧起播, 多选只播选中帧)
+void editorEnterPreviewMode();
+// 预览模式: 退出(恢复编辑渲染)
+void editorExitPreviewMode();
+bool editorIsPreviewMode();
+// 预览动画状态推进(主循环每帧调用; 返回true=帧变化需重绘)
+bool editorPreviewUpdate(double dt);
+// 预览模式点击图片(v键/点击退出)
+void editorPreviewHandleClick();
 
 // 导入图片文件作为图层（插入选中图层上方）
 // 支持动画格式（GIF/WebP/ANI），每帧作为独立图层

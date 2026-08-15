@@ -1513,6 +1513,13 @@ static void processKeyboard(double curTime) {
         if (editor::isEditorActive()) {
           editor::requestExitEditor();
         }
+      } else if (action == "editor_preview") {
+        // 编辑器预览模式切换: 看图模式语义预览fcp图片/动画 (v键)
+        if (editor::isEditorActive()) {
+          if (editor::editorIsPreviewMode()) editor::editorExitPreviewMode();
+          else editor::editorEnterPreviewMode();
+          g_viewer.needsUpdate = true;
+        }
       } else if (action == "editor_tool_brush" ||
                  action == "editor_tool_eraser" ||
                  action == "editor_tool_fill" ||

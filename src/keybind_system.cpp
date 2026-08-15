@@ -172,6 +172,7 @@ void KeyBindSystem::initDefaults() {
       {"editor_tool_magic", "魔术棒(编辑器)", "编辑", false},
       {"editor_tool_move", "移动(编辑器)", "编辑", false},
       {"editor_tool_hand", "平移(编辑器)", "编辑", false},
+      {"editor_preview", "预览模式(编辑器)", "编辑", false},
       {"editor_exit", "退出编辑器", "编辑", false},
 
       // Display
@@ -322,6 +323,8 @@ void KeyBindSystem::initDefaults() {
        "M"},
       {BindInputType::Keyboard, GLFW_KEY_H, BIND_MOD_NONE, "editor_tool_hand",
        "H"},
+      {BindInputType::Keyboard, GLFW_KEY_V, BIND_MOD_NONE, "editor_preview",
+       "V"},
 
       // Display
       {BindInputType::Keyboard, GLFW_KEY_B, BIND_MOD_NONE, "toggle_overlay",

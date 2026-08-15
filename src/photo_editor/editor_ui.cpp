@@ -846,6 +846,9 @@ enum EdIcon{EDI_Brush,EDI_Eraser,EDI_Fill,EDI_Gradient,EDI_Text,EDI_Picker,EDI_S
     EDI_Unlock,     // 解锁: 开口挂锁
     EDI_FlipH,      // 水平翻转: 左右箭头
     EDI_FlipV,      // 垂直翻转: 上下箭头
+    // 动画模式图标
+    EDI_AnimMode,   // 动画模式开关: 播放三角+胶片孔
+    EDI_AnimFrame,  // 动画帧标记: 胶片帧
 };
 static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     float cx=c.x,cy=c.y;
@@ -1027,6 +1030,35 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         float a=s*0.44f; // 原来0.55*0.8=0.44
         dl->AddLine({cx-a,cy-a},{cx+a,cy+a},col,s*0.1f);
         dl->AddLine({cx+a,cy-a},{cx-a,cy+a},col,s*0.1f);
+        break;}
+    case EDI_AnimMode:{ // 动画模式: 胶片边框(上下孔) + 播放三角
+        float a=s*0.5f;
+        // 胶片外框
+        dl->AddRect({cx-a,cy-a*0.8f},{cx+a,cy+a*0.8f},col,0,0,s*0.07f);
+        // 上/下胶片孔(3对)
+        float holeT=s*0.055f;
+        float holeY1=cy-a*0.55f, holeY2=cy+a*0.55f;
+        for(int i=-1;i<=1;i++){
+            float hx=cx+i*a*0.5f;
+            dl->AddRectFilled({hx-holeT,holeY1-holeT},{hx+holeT,holeY1+holeT},col);
+            dl->AddRectFilled({hx-holeT,holeY2-holeT},{hx+holeT,holeY2+holeT},col);
+        }
+        // 中央播放三角(向右)
+        float triW=a*0.36f, triH=a*0.4f;
+        dl->AddTriangleFilled({cx-triW*0.5f,cy-triH},{cx-triW*0.5f,cy+triH},{cx+triW,cy},col);
+        break;}
+    case EDI_AnimFrame:{ // 动画帧: 胶片帧(上下孔+中央画面矩形)
+        float a=s*0.5f;
+        dl->AddRect({cx-a,cy-a*0.8f},{cx+a,cy+a*0.8f},col,0,0,s*0.07f);
+        float holeT=s*0.05f;
+        float holeY1=cy-a*0.55f, holeY2=cy+a*0.55f;
+        for(int i=-1;i<=1;i++){
+            float hx=cx+i*a*0.6f;
+            dl->AddRectFilled({hx-holeT,holeY1-holeT},{hx+holeT,holeY1+holeT},col);
+            dl->AddRectFilled({hx-holeT,holeY2-holeT},{hx+holeT,holeY2+holeT},col);
+        }
+        // 中央画面(实心小矩形)
+        dl->AddRectFilled({cx-a*0.5f,cy-a*0.3f},{cx+a*0.5f,cy+a*0.3f},col);
         break;}
     case EDI_AddLayer:{ // 无边框十字，80%大小
         float a=s*0.44f; // 0.55*0.8
@@ -2514,6 +2546,76 @@ static void renderLeftPanel(){
     default:ImGui::Text("%s",_("无属性"));break;
     }
     ImGui::Separator();
+
+    // ── 动画设置 (动画模式时显示) ──
+    // 帧率/全局插值/选中(多选)动画帧图层的插值(与下一帧)/帧时长 + 预览切换
+    if(ctx.animMode){
+        if(ImGui::CollapsingHeader(_("动画设置"),ImGuiTreeNodeFlags_DefaultOpen)){
+            ImGui::Separator();
+            {
+                float fps=(float)ctx.animFps;
+                if(sliderRow("##animFps",&fps,1,60,_("帧率"))){
+                    ctx.animFps=std::clamp(fps,1.f,60.f);
+                    ctx.markDirty();
+                }
+            }
+            {
+                const char* items[]={_("无"),_("线性"),_("淡入")};
+                int idx=std::clamp(ctx.animGlobalInterp,0,2);
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-ImGui::CalcTextSize(_("全局插值")).x-ImGui::GetStyle().ItemSpacing.x);
+                if(ImGui::Combo(_("全局插值"),&idx,items,3)){
+                    ctx.animGlobalInterp=idx;
+                    ctx.markDirty();
+                }
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("所有帧的默认插值方式(帧自身可单独覆盖)"));
+            }
+            ImGui::Separator();
+            // 选中(多选)动画帧图层设置
+            auto sel=ctx.getSelectedIndices();
+            std::vector<Layer*> selAF;
+            for(int si:sel){
+                if(si>=0&&si<(int)ctx.layers.size()&&ctx.layers[si]&&ctx.layers[si]->isAnimationFrame)
+                    selAF.push_back(ctx.layers[si].get());
+            }
+            if(selAF.empty()){
+                ImGui::TextDisabled("%s",_("未选中动画帧图层"));
+            } else {
+                ImGui::Text("%s (%zu)",_("选中动画帧"),selAF.size());
+                // 插值(与下一帧): 多选统一为第一层的值并同步
+                {
+                    const char* items[]={_("无"),_("线性"),_("淡入")};
+                    int idx=std::clamp(selAF[0]->frameInterp,0,2);
+                    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x-ImGui::CalcTextSize(_("插值(下一帧)")).x-ImGui::GetStyle().ItemSpacing.x);
+                    if(ImGui::Combo(_("插值(下一帧)"),&idx,items,3)){
+                        for(auto* l:selAF) l->frameInterp=idx;
+                        ctx.markDirty();
+                    }
+                }
+                // 帧时长(秒): 多选统一
+                {
+                    float dur=selAF[0]->frameDelay>0?selAF[0]->frameDelay:0.1f;
+                    if(sliderRow("##animDur",&dur,0.01f,5.0f,_("帧时长(秒)"))){
+                        for(auto* l:selAF) l->frameDelay=dur;
+                        ctx.markDirty();
+                    }
+                }
+            }
+            ImGui::Separator();
+            // 预览模式切换 (v键等效): 进入看图模式语义预览fcp动画
+            {
+                float btnW=ImGui::GetContentRegionAvail().x;
+                bool inPreview=ctx.previewMode;
+                if(ImGui::Button(inPreview?_("退出预览 (V)"):_("预览 (V)"),{btnW,0})){
+                    if(inPreview) editorExitPreviewMode();
+                    else editorEnterPreviewMode();
+                }
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",
+                    _("预览模式: 看图模式显示fcp图片/动画\n动画帧不叠加, 从选中动画帧起播\n按V键或点击图片退出"));
+            }
+        }
+        ImGui::Separator();
+    }
+
     // 内联面板 (调光调色/滤镜/画布/AI) — 默认显示且折叠，嵌入工具面板
     renderInlinePanels();
     ImGui::End();
@@ -2557,20 +2659,40 @@ static void renderRightPanel(){
 #ifdef _WIN32
             std::thread([]() {
                 CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-                wchar_t szFile[MAX_PATH] = L"";
+                // 多选: OFN_ALLOWMULTISELECT, 缓冲区放大
+                wchar_t szFile[32768] = L"";
                 OPENFILENAMEW ofn = {};
                 ofn.lStructSize = sizeof(ofn);
                 ofn.hwndOwner = nullptr;
                 ofn.lpstrFile = szFile;
-                ofn.nMaxFile = MAX_PATH;
+                ofn.nMaxFile = 32768;
                 ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcp\0所有文件\0*.*\0";
                 ofn.nFilterIndex = 1;
-                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
                 if (GetOpenFileNameW(&ofn)) {
-                    int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
-                    std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
-                    if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
-                    editorImportLayers(utf8Path);
+                    // 解析多选缓冲: 目录\0文件1\0文件2...\0\0; 单选=完整路径\0
+                    std::vector<std::string> paths;
+                    std::wstring dir = szFile;
+                    const wchar_t* p = szFile + dir.size() + 1;
+                    if (*p == L'\0') {
+                        // 单选: szFile即完整路径
+                        int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
+                        std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
+                        if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
+                        paths.push_back(std::move(utf8Path));
+                    } else {
+                        while (*p) {
+                            std::wstring fn = p;
+                            std::wstring full = dir + L"\\" + fn;
+                            int len = WideCharToMultiByte(CP_UTF8, 0, full.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                            std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
+                            if (len > 1) WideCharToMultiByte(CP_UTF8, 0, full.c_str(), -1, utf8Path.data(), len, nullptr, nullptr);
+                            paths.push_back(std::move(utf8Path));
+                            p += fn.size() + 1;
+                        }
+                    }
+                    // 按选择顺序依次导入为图层
+                    for (auto& up : paths) editorImportLayers(up);
                 }
                 CoUninitialize();
             }).detach();
@@ -2596,6 +2718,12 @@ static void renderRightPanel(){
         }
         ImGui::SameLine(0,2);
         if(iconBtn(EDI_MergeDown,_("向下合并"),bw)){ctx.mergeDown(ctx.activeLayerIdx);pushHistorySnapshot();s_autoMergeDirty=true;}
+        ImGui::SameLine(0,2);
+        // 动画模式开关: 开启后图层可标记为动画帧(帧时长/插值), 保存时写入fcp动画属性
+        if(iconBtn(EDI_AnimMode,_("动画模式"),bw,ctx.animMode)){
+            ctx.animMode=!ctx.animMode;
+            if(!ctx.animMode) ctx.markDirty();
+        }
         ImGui::SameLine(0,2);
         // 删除图层: 锁定图层不可删除(原图默认锁定); 解锁后视为普通图层可删除
         Layer* delL=ctx.activeLayer();
@@ -2636,13 +2764,19 @@ static void renderRightPanel(){
         ImVec2 rowEnd=ImGui::GetItemRectMax();
 
         // 提前计算可见性/锁定按钮区域，用于排除点击选中
+        // 动画模式: 锁定右侧再预留一个动画帧开关占位
         float visBtnOffset2=(thumbSize-statusBtnSize)*0.5f;
         ImVec2 _visTL={rowStart.x, rowStart.y+visBtnOffset2};
         ImVec2 _visBR={rowStart.x+statusBtnSize, rowStart.y+visBtnOffset2+statusBtnSize};
         ImVec2 _propTL={_visBR.x+2.f, _visTL.y};
         ImVec2 _propBR={_propTL.x+statusBtnSize, _visBR.y};
-        bool _clickOnVisOrProp = rowClick && ImGui::GetIO().MousePos.x>=_visTL.x && ImGui::GetIO().MousePos.x<=_propBR.x
-                                 && ImGui::GetIO().MousePos.y>=_visTL.y && ImGui::GetIO().MousePos.y<=_visBR.y;
+        ImVec2 _afTL=_propBR, _afBR=_propBR; // 动画帧按钮区(空=非动画模式)
+        if(ctx.animMode){
+            _afTL={_propBR.x+2.f,_visTL.y};
+            _afBR={_afTL.x+statusBtnSize,_visBR.y};
+        }
+        bool _clickOnVisOrProp = rowClick && ImGui::GetIO().MousePos.x>=_visTL.x && ImGui::GetIO().MousePos.x<=_afBR.x
+                                 && ImGui::GetIO().MousePos.y>=_visTL.y && ImGui::GetIO().MousePos.y<=_afBR.y;
 
         // 点击选中 (原图图层i==0可选中, 棋盘格背景层不可选中)
         if(rowClick && !_clickOnVisOrProp){
@@ -2779,6 +2913,34 @@ static void renderRightPanel(){
                 ctx.markDirty();
             }
         }
+        // 动画帧开关 (动画模式): 缩略图左侧, 开启=当前图层为动画帧
+        // 多选时统一切换所有选中图层
+        if(ctx.animMode){
+            bool afHover = ImGui::IsMouseHoveringRect(_afTL,_afBR);
+            bool isAF=layer->isAnimationFrame;
+            ImU32 afCol = isAF ? IM_COL32(120,200,255,255) :
+                          (afHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+            if(afHover)wdl->AddRectFilled(_afTL,_afBR,IM_COL32(60,60,70,180),3.f);
+            if(isAF)wdl->AddRectFilled(_afTL,_afBR,IM_COL32(30,70,110,180),3.f);
+            drawIcon(wdl,EDI_AnimFrame,
+                {(_afTL.x+_afBR.x)*0.5f,(_afTL.y+_afBR.y)*0.5f},
+                statusBtnSize*0.72f,afCol);
+            if(afHover)ImGui::SetTooltip("%s",isAF?_("动画帧"):_("非动画帧"));
+            if(rowClick&&afHover){
+                bool newAF = !layer->isAnimationFrame;
+                auto sel = ctx.getSelectedIndices();
+                if (sel.size() > 1) {
+                    for (int si : sel) {
+                        if (si >= 0 && si < (int)ctx.layers.size())
+                            ctx.layers[si]->isAnimationFrame = newAF;
+                    }
+                } else {
+                    layer->isAnimationFrame = newAF;
+                }
+                ctx.markDirty();
+                pushHistorySnapshot();
+            }
+        }
         if(layer->texDirty)layer->uploadTexture();
         // mask/curve图层用mask纹理显示缩略图
         uint32_t thumbTex = layer->texHandle;
@@ -2807,6 +2969,7 @@ static void renderRightPanel(){
         // 缩略图位置: 跳过可见性按钮 + 属性按钮(所有图层含0号都预留, 否则缩略图会覆盖锁定图标)
         float thumbStartX = rowStart.x+statusBtnSize+2;
         thumbStartX += statusBtnSize+2; // 属性按钮占位
+        if(ctx.animMode) thumbStartX += statusBtnSize+2; // 动画帧按钮占位
         ImVec2 thumbTL={thumbStartX,rowStart.y};
         ImVec2 thumbBR={thumbTL.x+thumbSize,thumbTL.y+thumbSize};
         // 棋盘格透明背景 — 预渲染纹理替代逐格绘制
@@ -2846,7 +3009,7 @@ static void renderRightPanel(){
             wdl->AddText(nullptr,0,{textX,textY},isSel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255),nameBuf);
         }
         if(rowHover&&!visHover){
-            // 检查是否在属性按钮上(反选/锁定), 是则不显示行级tooltip
+            // 检查是否在属性按钮上(反选/锁定/动画帧), 是则不显示行级tooltip
             bool onPropBtn=false;
             {
                 float propBtnGap=2.f;
@@ -2854,6 +3017,7 @@ static void renderRightPanel(){
                 ImVec2 propBtnBR={propBtnTL.x+statusBtnSize, visBtnBR.y};
                 onPropBtn=ImGui::IsMouseHoveringRect(propBtnTL,propBtnBR);
             }
+            if(ctx.animMode && ImGui::IsMouseHoveringRect(_afTL,_afBR)) onPropBtn=true;
             if(!onPropBtn)
                 ImGui::SetTooltip("%s\n%s",nameBuf,_("点击设为编辑图层"));
         }
@@ -3089,6 +3253,19 @@ static void handleCanvasInteraction(){
     g_cursorState.active=false;
     auto&ctx=editorCtx();auto&v=g_viewer;
     if(!v.dimsLoaded||ctx.canvasW<=0)return;
+
+    // ── 预览模式: 看图模式语义, 禁用一切画布编辑交互 ──
+    // 点击图片区域(v键等效)退出预览
+    if(ctx.previewMode){
+        float mx0=ImGui::GetIO().MousePos.x,my0=ImGui::GetIO().MousePos.y;
+        bool onImg0=isMouseOnImage(mx0,my0);
+        if(onImg0&&ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
+            editorPreviewHandleClick();
+            return;
+        }
+        // 滚轮仍允许缩放(看图模式体验), 平移交给看图模式行为: 此处直接返回跳过编辑工具
+        return;
+    }
 
     float mx=ImGui::GetIO().MousePos.x,my=ImGui::GetIO().MousePos.y;
     bool onImage=isMouseOnImage(mx,my);

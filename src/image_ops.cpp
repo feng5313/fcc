@@ -287,12 +287,41 @@ void showImage(int idx) {
     bool isGif = false;
     bool isWebp = false;
     bool isCursor = false;
+    bool isFcp = false;
     {
         std::string ext = v.images.entry(idx).path.extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         isGif = (ext == ".gif");
         isWebp = (ext == ".webp");
         isCursor = (ext == ".cur" || ext == ".ani" || ext == ".xcur");
+        isFcp = (ext == ".fcp");
+    }
+
+    // FCP 动画 (fcc_anim=1) — 异步加载播放; 静态fcp走下方静态图片路径
+    // (静态fcp由 image_decoder 的 compositeFcp 路径合成显示)
+    if (isFcp && FcpAnimPlayer::isAnimatedFile(newSource)) {
+        if (media::available()) media::stop();
+        if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+        if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+        if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
+
+        v.pendingFcpLoad = true;
+        v.pendingFcpPath = newSource;
+        v.pendingGifLoad = false;
+        v.pendingWebpLoad = false;
+        v.fcpPlayer.loadAsync(newSource);
+
+        v.isVideo = false;
+        v.isAnimatedGif = false;
+        v.isMusic = false;
+        v.pendingVideoInit = false;
+        v.currentSource = newSource;
+        v.images.entry(idx).loadFailed = false;
+        v.videoFullscreen = false;
+        v.displayMode = 0;
+        v.needsUpdate = true;
+        dbgPrint("[显示图片] FCP 动画异步加载中: %s\n", newSource.c_str());
+        goto skipVideoInit;
     }
 
     // GIF 不再走 mpv 视频管线 — 使用内置 AnimatedGIF 播放器（异步加载）

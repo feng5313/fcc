@@ -399,8 +399,9 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         info.canvasW = outDoc.canvasW;
         info.canvasH = outDoc.canvasH;
 
-        // 动画帧像素: src 指向共享序列(data/anim.avif), 按 animFrameIdx 取帧
-        if (info.isAnimationFrame) {
+        // 动画帧像素: src 指向共享序列(data/anim.avif)时按 animFrameIdx 取帧;
+        // 单独编码回退的动画帧(src=data/layerN.avif)走下方普通图层解码路径
+        if (info.isAnimationFrame && info.src == kAnimSeqEntry) {
             // 惰性解码动画序列缓存(同一ZIP内多帧共享一次解码)
             static thread_local std::vector<avifc::AnimFrame> tl_animFrames;
             static thread_local std::string tl_animSrc;
@@ -580,10 +581,19 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA) {
     uint8_t* dst = outRGBA.data();
     int cw = doc.canvasW, chh = doc.canvasH;
 
+    // 静态合成语义(看图/缩略图): 动画帧图层只合成第一个(首帧),
+    // 后续帧跳过 — 否则所有帧叠加导致画面过曝/错乱。
+    // 动画播放由 FcpAnimPlayer 按"背景+单帧"逐帧合成。
+    bool animFrameSeen = false;
+
     for (const auto& layer : doc.layers) {
         if (!layer.visible || layer.opacity <= 0.f) continue;
         if (layer.fccType == "curve" || layer.fccType == "curve-text") continue;
         if (layer.w <= 0 || layer.h <= 0) continue;
+        if (layer.isAnimationFrame) {
+            if (animFrameSeen) continue; // 只合成首个动画帧
+            animFrameSeen = true;
+        }
 
         if (layer.fccType == "mask") {
             // 擦除已合成内容 (cx=x+ox 已由 sx/ex 裁剪保证在画布内)
@@ -668,12 +678,14 @@ bool buildFcpEntries(int canvasW, int canvasH,
 
     // 2. 动画帧图层 → 单个 AVIF 序列 (data/anim.avif, AV1跨帧压缩)
     // 按图层顺序(bottom-up)中的动画帧出现序分配帧号
+    // 仅动画模式(anim.enabled)时打包序列 — 非动画fcp(如展开GIF的静态编辑文件)
+    // 动画帧图层单独编码, 避免看图模式静态合成时叠加所有帧
     bool hasAnim = false;
-    {
+    int seqW = 0, seqH = 0; // 序列帧尺寸(与inSeq判定一致)
+    if (anim && anim->enabled) {
         std::vector<const uint8_t*> fptrs;
         std::vector<double> durs;
         int aw = 0, ah = 0;
-        int seqIdx = 0;
         for (const auto& l : layers) {
             if (!l.isAnimationFrame) continue;
             if (l.w <= 0 || l.h <= 0) continue;
@@ -686,17 +698,18 @@ bool buildFcpEntries(int canvasW, int canvasH,
             }
             fptrs.push_back(l.rgba.data());
             durs.push_back(l.frameDurationSec > 0 ? l.frameDurationSec : 0.1);
-            seqIdx++;
         }
         if (!fptrs.empty()) {
             auto seq = avifc::encodeAnimFrames(fptrs, durs, aw, ah,
                                                (int)webpQuality, false, 8, 1);
             if (!seq.empty()) {
                 FcpOutEntry e;
-                e.name = "data/anim.avif";
+                e.name = kAnimSeqEntry;
                 e.data = std::move(seq);
                 emit(std::move(e));
                 hasAnim = true;
+                seqW = aw;
+                seqH = ah;
             } else {
                 dbgPrint("[fcp] 警告: 动画序列编码失败, 动画帧将单独压缩\n");
             }
@@ -722,20 +735,18 @@ bool buildFcpEntries(int canvasW, int canvasH,
         if (l.w <= 0 || l.h <= 0) continue;
 
         // 动画帧图层: 像素已在 data/anim.avif 序列中, 只写 stack.xml 引用
+        // inSeq 判定与打包循环完全一致(尺寸==序列尺寸), 不在序列中的帧单独编码
         if (l.isAnimationFrame && hasAnim) {
-            // 尺寸不一致被跳过的帧仍单独编码(见上面警告), 计数需与打包序一致:
-            // 重新检查该帧是否在序列内 — 用相同判定
-            bool inSeq = ((size_t)l.w * l.h * 4 <= l.rgba.size());
-            // (尺寸一致性在打包循环中以首个动画帧为准, 此处保守跳过不一致帧)
-            static const int kNone = -1; (void)kNone;
+            bool inSeq = (seqW > 0 && l.w == seqW && l.h == seqH &&
+                          (size_t)l.w * l.h * 4 <= l.rgba.size());
             if (inSeq) {
                 std::string fccType = l.fccType.empty() ? "normal" : l.fccType;
                 char buf[256];
                 snprintf(buf, sizeof(buf),
-                         "    <layer src=\"data/anim.avif\" name=\"%s\" fcc_type=\"%s\""
+                         "    <layer src=\"%s\" name=\"%s\" fcc_type=\"%s\""
                          " fcc_anim_frame=\"1\" fcc_anim_idx=\"%d\" fcc_frame_dur=\"%d\""
                          " fcc_frame_interp=\"%d\"",
-                         l.name.c_str(), fccType.c_str(), animSeqIdx,
+                         kAnimSeqEntry, l.name.c_str(), fccType.c_str(), animSeqIdx,
                          (int)(l.frameDurationSec * 1000.0 + 0.5), l.frameInterp);
                 std::string tag = buf;
                 if (!l.visible) tag += " visibility=\"hidden\"";

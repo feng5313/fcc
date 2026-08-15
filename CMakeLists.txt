@@ -485,11 +485,13 @@ add_executable(fcc WIN32
     src/avif_codec.cpp
     src/avif_selftest.cpp
     src/fcp_selftest.cpp
+    src/fcp_anim_selftest.cpp
     src/image_save.cpp
     src/fcp_format.cpp
     src/texture_cache.cpp
     src/gif_player.cpp
     src/webp_player.cpp
+    src/fcp_anim_player.cpp
     src/cursor_format.cpp
     src/cursor_player.cpp
     src/preloader.cpp

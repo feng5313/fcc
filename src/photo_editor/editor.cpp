@@ -25,6 +25,8 @@
 #include "stb_image_write.h"
 #include "zip_reader.h"
 #include "../fcp_format.h"
+#include "../avif_codec.h"
+#include "../platform_time.h"
 #include "../settings_ui.h"
 #include "../texture_cache.h"
 #include "../softbody_render.h"
@@ -1237,6 +1239,27 @@ bool ensureEditorInitialized() {
                     ctx.layers.clear();
                     ctx.sourceImagePath = path;
                     ctx.initCanvas(canvasW, canvasH);
+                    // fcp动画模式全局属性 (<image fcc_anim/fcc_fps/fcc_interp>)
+                    ctx.animMode = false;
+                    ctx.animFps = 12.0;
+                    ctx.animGlobalInterp = 0;
+                    {
+                        auto imgPos0 = stackXml.find("<image");
+                        if (imgPos0 != std::string::npos) {
+                            std::string imgHead = stackXml.substr(imgPos0, 256);
+                            if (imgHead.find("fcc_anim=\"1\"") != std::string::npos) {
+                                ctx.animMode = true;
+                                auto fpsPos = imgHead.find("fcc_fps=\"");
+                                if (fpsPos != std::string::npos) {
+                                    double f = std::atof(imgHead.c_str() + fpsPos + 9);
+                                    if (f > 0) ctx.animFps = f;
+                                }
+                                auto interpPos0 = imgHead.find("fcc_interp=\"");
+                                if (interpPos0 != std::string::npos)
+                                    ctx.animGlobalInterp = std::atoi(imgHead.c_str() + interpPos0 + 12);
+                            }
+                        }
+                    }
                     bool hasCroppedLayer = false; // 检测Krita等第三方格式(图层尺寸<画布)
                     // 按XML中的layer顺序加载各层
                     size_t searchPos = 0;
@@ -1288,8 +1311,77 @@ bool ensureEditorInitialized() {
                         bool layerLocked = false;
                         bool hasLockAttr = layerTag.find("fcc_locked=") != std::string::npos;
                         if (hasLockAttr && layerTag.find("fcc_locked=\"1\"") != std::string::npos) layerLocked = true;
-                        // 从ZIP提取图像并解码（PNG→stb, WebP→libwebp: FCP图层数据）
+                        // 动画帧图层属性 (fcp动画模式)
+                        bool layerIsAnimFrame = layerTag.find("fcc_anim_frame=\"1\"") != std::string::npos;
+                        int layerAnimIdx = 0;
+                        double layerFrameDur = 0.1;
+                        int layerFrameInterp = 0;
+                        if (layerIsAnimFrame) {
+                            auto idxPos = layerTag.find("fcc_anim_idx=\"");
+                            if (idxPos != std::string::npos)
+                                layerAnimIdx = std::atoi(layerTag.c_str() + idxPos + 14);
+                            auto durPos = layerTag.find("fcc_frame_dur=\"");
+                            if (durPos != std::string::npos)
+                                layerFrameDur = std::atoi(layerTag.c_str() + durPos + 15) / 1000.0;
+                            if (layerFrameDur <= 0) layerFrameDur = 0.1;
+                            auto interpPos = layerTag.find("fcc_frame_interp=\"");
+                            if (interpPos != std::string::npos)
+                                layerFrameInterp = std::atoi(layerTag.c_str() + interpPos + 19);
+                        }
+                        // 从ZIP提取图像并解码（PNG→stb, WebP→libwebp, AVIF→libavif: FCP图层数据）
                         if (!src.empty()) {
+                            // 动画帧: src指向共享序列(data/anim.avif), 惰性解码一次按idx取帧
+                            // 缓存判别: 同一fdata缓冲=同一次加载(仿fcp_format.cpp tl_zipData)
+                            static thread_local std::vector<avifc::AnimFrame> tl_editorAnimFrames;
+                            static thread_local std::string tl_editorAnimSrc;
+                            static thread_local const uint8_t* tl_editorAnimZip = nullptr;
+                            if (layerIsAnimFrame) {
+                                if (tl_editorAnimSrc != src || tl_editorAnimZip != fdata.data()) {
+                                    int ai = zipFindFile(entries, src);
+                                    tl_editorAnimFrames.clear();
+                                    tl_editorAnimSrc.clear();
+                                    tl_editorAnimZip = nullptr;
+                                    if (ai >= 0) {
+                                        auto ab = zipExtractFile(fdata.data(), fdata.size(), entries[ai]);
+                                        std::string aerr;
+                                        if (!ab.empty() &&
+                                            avifc::decodeAnimFrames(ab.data(), ab.size(),
+                                                                    tl_editorAnimFrames, &aerr)) {
+                                            tl_editorAnimSrc = src;
+                                            tl_editorAnimZip = fdata.data();
+                                        } else {
+                                            dbgPrint("[editor] 动画序列解码失败: %s (%s)\n",
+                                                     src.c_str(), aerr.c_str());
+                                        }
+                                    }
+                                }
+                                if (!tl_editorAnimFrames.empty() &&
+                                    layerAnimIdx >= 0 &&
+                                    layerAnimIdx < (int)tl_editorAnimFrames.size()) {
+                                    auto& af = tl_editorAnimFrames[layerAnimIdx];
+                                    auto l = std::make_unique<Layer>(lname, canvasW, canvasH);
+                                    // 帧像素铺到画布(左上角对齐, 与动画展开加载一致)
+                                    int cw = canvasW, ch = canvasH;
+                                    int copyW = std::min(af.w, cw), copyH = std::min(af.h, ch);
+                                    for (int y = 0; y < copyH; y++) {
+                                        memcpy(l->pixels.data() + (size_t)y * cw * 4,
+                                               af.rgba.data() + (size_t)y * af.w * 4,
+                                               (size_t)copyW * 4);
+                                    }
+                                    l->isAnimationFrame = true;
+                                    l->frameDelay = (float)layerFrameDur;
+                                    l->frameInterp = layerFrameInterp;
+                                    l->opacity = opacity;
+                                    l->visible = visible;
+                                    l->locked = layerLocked;
+                                    l->texDirty = true;
+                                    if (ctx.layers.empty() && !hasLockAttr) firstLockAttrMissing = true;
+                                    ctx.layers.push_back(std::move(l));
+                                    searchPos = layerEnd + 2;
+                                    continue;
+                                }
+                                // 序列不可用: 回退单独编码路径(同src文件)
+                            }
                             int fi = zipFindFile(entries, src);
                             if (fi >= 0) {
                                 auto pngData = zipExtractFile(fdata.data(), fdata.size(), entries[fi]);
@@ -1399,6 +1491,12 @@ bool ensureEditorInitialized() {
                                         l->opacity = opacity;
                                         l->visible = visible;
                                         l->locked = layerLocked;
+                                        // 动画帧属性(单独编码回退路径)
+                                        if (layerIsAnimFrame) {
+                                            l->isAnimationFrame = true;
+                                            l->frameDelay = (float)layerFrameDur;
+                                            l->frameInterp = layerFrameInterp;
+                                        }
                                         // 偏移处理:
                                         // - fcc格式(layer尺寸==画布尺寸): 像素直接memcpy, offX/offY是渲染偏移
                                         // - Krita格式(layer尺寸<画布尺寸): 像素已放置到(offX,offY), 渲染偏移应为0
@@ -1456,6 +1554,9 @@ bool ensureEditorInitialized() {
                     ctx.compositeDirty = true;
                     dbgPrint("[editor] loaded ora: %s %dx%d %zu layers (krita=%d)\n", path.c_str(), canvasW, canvasH, ctx.layers.size(), isKritaFormat ? 1 : 0);
                     notifyLayersChanged(); // 重建overlay曲线
+                    ctx.previewMode = false; // 新图重置预览模式
+                    // 注: animMode/animFps/animGlobalInterp 已在分支开头按
+                    // stack.xml <image> 属性设置(此处不重置, 否则覆盖fcp动画模式)
                     clearHistory();
                     pushHistorySnapshot();
                     ctx.backupDirty = false; // 加载完成, 无未保存变更
@@ -1528,6 +1629,10 @@ bool ensureEditorInitialized() {
                 dbgPrint("[editor] loaded animation: %s %dx%d %zu frames → layers\n",
                          path.c_str(), maxW, maxH, animFrames.size());
                 notifyLayersChanged();
+                ctx.previewMode = false; // 新图重置预览模式
+                ctx.animMode = false;    // 动画帧图层保留(帧序/时长), 动画模式默认关
+                ctx.animFps = 12.0;
+                ctx.animGlobalInterp = 0;
                 clearHistory();
                 pushHistorySnapshot();
                 ctx.backupDirty = false;
@@ -1558,6 +1663,10 @@ bool ensureEditorInitialized() {
     dbgPrint("[editor] decoded: %s %dx%d\n", path.c_str(), pd.w, pd.h);
     ctx.loadFromRGBA(pd.pixels->data(), pd.w, pd.h, path);
     // 加载完成后push初始快照, 确保能undo到最初状态
+    ctx.previewMode = false;
+    ctx.animMode = false;
+    ctx.animFps = 12.0;
+    ctx.animGlobalInterp = 0;
     clearHistory();
     pushHistorySnapshot();
     ctx.backupDirty = false; // 加载完成, 无未保存变更
@@ -1567,10 +1676,14 @@ bool ensureEditorInitialized() {
 
 // 前向声明: 异步保存状态定义在后面
 static void waitForAsyncSave();
+// 前向声明: 预览模式资源清理(定义在renderEditorLayers前)
+static void cleanupPreviewResources();
 
 void exitEditor() {
     auto& ctx = g_ctx;
     waitForAsyncSave(); // 等待异步保存完成
+    ctx.previewMode = false; // 退出预览状态
+    cleanupPreviewResources(); // 释放预览播放器/纹理
     editorSaveAdjustData(); // 保存调光调色/滤镜参数到.fcc.json
     cleanupEditorUIResources(); // 释放选区GPU纹理等UI层资源
     for (auto& l : ctx.layers) l->releaseTexture();
@@ -1760,6 +1873,13 @@ bool editorSaveSucceeded() {
     return g_asyncSave.done.load() && g_asyncSave.success.load();
 }
 
+// 测试用: 异步保存并等待完成 (阻塞, 仅 --edit-fcp-test 自测使用)
+bool editorSaveToPathForTest(const std::string& path) {
+    editorSaveToPathAsync(path);
+    waitForAsyncSave();
+    return editorSaveSucceeded();
+}
+
 // ============================================================================
 // WebP保存模式: 0=自动 1=动画(图层作为帧) 2=合并(图层完全合并)
 // ============================================================================
@@ -1791,7 +1911,8 @@ std::string editorSaveDialogPostProcess(std::string path, int filterIndex,
 // FCP格式 (.fcp): 参照ora容器, 图层用webp压缩(q95带alpha), 嵌入.fcc.json元数据
 // ============================================================================
 // Layer* → FcpLayerInfo 快照（曲线锚点序列化与ORA一致）
-static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l) {
+// animSeqIdx: 动画帧图层在序列中的序号(-1=由调用方自己管理, 保留原值)
+static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = -1) {
     if (!l) return;
     out.name = l->name;
     out.opacity = l->opacity;
@@ -1801,6 +1922,11 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l) {
     out.offY = (int)l->offsetY;
     out.w = l->w;
     out.h = l->h;
+    // 动画帧属性 (动画模式)
+    out.isAnimationFrame = l->isAnimationFrame;
+    if (animSeqIdx >= 0) out.animFrameIdx = animSeqIdx; // 序内序号=图层顺序中动画帧出现序
+    out.frameDurationSec = l->frameDelay > 0 ? l->frameDelay : 0.1;
+    out.frameInterp = l->frameInterp;
     if (l->isMaskLayer) out.fccType = "mask";
     else if (l->isCurveLayer && l->isTextMask) out.fccType = "curve-text";
     else if (l->isCurveLayer) out.fccType = "curve";
@@ -1856,14 +1982,20 @@ static bool editorSaveFcp(const std::string& path) {
     if (ctx.canvasW <= 0) return false;
     std::vector<fcp::FcpLayerInfo> fl;
     fl.reserve(ctx.layers.size());
+    int animSeq = 0; // 动画帧序号(图层顺序中动画帧出现序, 与buildFcpEntries打包一致)
     for (auto& l : ctx.layers) {
         fcp::FcpLayerInfo info;
-        fillFcpLayerInfo(info, l.get());
+        fillFcpLayerInfo(info, l.get(), l && l->isAnimationFrame ? animSeq++ : -1);
         fl.push_back(std::move(info));
     }
     std::string meta = collectFcpMetadata();
+    fcp::FcpAnimSettings anim;
+    anim.enabled = ctx.animMode;
+    anim.fps = ctx.animFps > 0 ? ctx.animFps : 12.0;
+    anim.interpolation = ctx.animGlobalInterp;
     std::vector<ZipEntry> entries;
-    if (!fcp::buildFcpEntries(ctx.canvasW, ctx.canvasH, fl, meta, fcpEntryToZip, &entries))
+    if (!fcp::buildFcpEntries(ctx.canvasW, ctx.canvasH, fl, meta, fcpEntryToZip, &entries,
+                              fcp::kDefaultAvifQuality, nullptr, nullptr, &anim))
         return false;
     return writeZipFile(path, entries);
 }
@@ -2401,16 +2533,21 @@ void editorSaveToPathAsync(const std::string& path) {
     if (ext == "fcp") {
         std::vector<fcp::FcpLayerInfo> fl;
         fl.reserve(ctx.layers.size());
+        int animSeq = 0; // 动画帧序号(与buildFcpEntries打包顺序一致)
         for (auto& l : ctx.layers) {
             if (!l) continue;
             fcp::FcpLayerInfo info;
-            fillFcpLayerInfo(info, l.get());
+            fillFcpLayerInfo(info, l.get(), l->isAnimationFrame ? animSeq++ : -1);
             fl.push_back(std::move(info));
         }
         std::string meta = collectFcpMetadata();
         int snapW = ctx.canvasW, snapH = ctx.canvasH;
         std::string threadPath = path;
-        g_asyncSave.thread = std::thread([threadPath, fl=std::move(fl), meta, snapW, snapH]() {
+        fcp::FcpAnimSettings snapAnim;
+        snapAnim.enabled = ctx.animMode;
+        snapAnim.fps = ctx.animFps > 0 ? ctx.animFps : 12.0;
+        snapAnim.interpolation = ctx.animGlobalInterp;
+        g_asyncSave.thread = std::thread([threadPath, fl=std::move(fl), meta, snapW, snapH, snapAnim]() {
             std::vector<ZipEntry>& entries = g_asyncSave.entries;
             entries.clear();
             struct Ctx {
@@ -2418,11 +2555,11 @@ void editorSaveToPathAsync(const std::string& path) {
                 std::atomic<float>* progress;
             } c{&entries, &g_asyncSave.progress};
             bool built = fcp::buildFcpEntries(snapW, snapH, fl, meta, fcpEntryToZip, &entries,
-                                              fcp::kDefaultWebpQuality,
+                                              fcp::kDefaultAvifQuality,
                                               [](float p, void* u) {
                                                   auto* cc = (Ctx*)u;
                                                   cc->progress->store(p);
-                                              }, &c);
+                                              }, &c, &snapAnim);
             bool ok = built && writeZipFile(threadPath, entries);
             g_asyncSave.success.store(ok);
             g_asyncSave.progress.store(1.f);
@@ -2604,6 +2741,153 @@ bool editorCanGPURender() {
     return true;
 }
 
+// ============================================================================
+// 预览模式: 保留编辑状态/编辑面板, 用看图模式语义渲染fcp图片/动画
+// (动画帧不叠加; 动画从选中的动画帧起播, 多选只播选中帧; v键/点击图片退出)
+// ============================================================================
+#include "../fcp_anim_player.h"
+static FcpAnimPlayer s_previewPlayer;
+static uint32_t s_previewTex = 0;      // render::TexHandle, 0=未创建
+static int s_previewTexW = 0, s_previewTexH = 0;
+static double s_previewLastTime = 0.0;
+static std::vector<uint8_t> s_previewStaticBg; // 静态预览背景缓存(进入时重建)
+
+// 预览背景: 非动画帧可见图层合成(alpha over, 忽略curve层与旋转/缩放/偏移)
+// 预览帧源使用画布坐标系, 编辑器的图层offset/rotation是显示变换不改变像素
+static void buildPreviewBackground(std::vector<uint8_t>& bg) {
+    auto& ctx = g_ctx;
+    bg.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+    for (auto& l : ctx.layers) {
+        if (!l || !l->visible || l->opacity <= 0.f || l->isAnimationFrame) continue;
+        if (l->isCurveLayer || l->isMaskLayer) continue;
+        if (l->w <= 0 || l->h <= 0) continue;
+        if (l->pixels.size() < (size_t)l->w * l->h * 4) continue;
+        const uint8_t* src = l->pixels.data();
+        uint8_t* dst = bg.data();
+        int cw = ctx.canvasW, ch = ctx.canvasH;
+        for (int y = 0; y < l->h && y < ch; y++) {
+            for (int x = 0; x < l->w && x < cw; x++) {
+                const uint8_t* s = src + ((size_t)y * l->w + x) * 4;
+                uint8_t* d = dst + ((size_t)y * cw + x) * 4;
+                float sa = (s[3] / 255.f) * l->opacity;
+                if (sa <= 0.f) continue;
+                float da = d[3] / 255.f;
+                float outA = sa + da * (1.f - sa);
+                if (outA < 1e-6f) continue;
+                float inv = 1.f / outA;
+                for (int c = 0; c < 3; c++)
+                    d[c] = (uint8_t)std::clamp((s[c] / 255.f * sa + d[c] / 255.f * da * (1.f - sa)) * inv * 255.f, 0.f, 255.f);
+                d[3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
+            }
+        }
+    }
+}
+
+// 清理预览GPU资源 (退出预览/退出编辑器时)
+static void cleanupPreviewResources() {
+    if (s_previewTex && render::g_backend)
+        render::g_backend->destroyTexture((render::TexHandle)s_previewTex);
+    s_previewTex = 0;
+    s_previewTexW = s_previewTexH = 0;
+    s_previewStaticBg.clear(); // 静态背景缓存失效(下次进入重建)
+    s_previewPlayer.unload();
+}
+
+void editorEnterPreviewMode() {
+    auto& ctx = g_ctx;
+    if (!ctx.active || ctx.canvasW <= 0 || ctx.canvasH <= 0) return;
+    // 已在预览模式: 重新起播
+    if (ctx.previewMode) { s_previewPlayer.reset(); return; }
+
+    // 收集动画帧图层(图层顺序)与选中集
+    std::vector<FcpAnimPlayer::MemLayer> frames;
+    std::vector<int> animSeqOfIdx;      // 图层idx → 动画帧序号(-1=非动画帧)
+    animSeqOfIdx.assign(ctx.layers.size(), -1);
+    std::vector<uint8_t> bg;
+    bool anyAnim = false;
+    for (size_t i = 0; i < ctx.layers.size(); i++) {
+        auto& l = ctx.layers[i];
+        if (!l || !l->isAnimationFrame || !l->visible) continue;
+        if (l->w <= 0 || l->h <= 0 || l->pixels.size() < (size_t)l->w * l->h * 4) continue;
+        FcpAnimPlayer::MemLayer mf;
+        mf.rgba = l->pixels.data();
+        mf.durationSec = l->frameDelay > 0 ? l->frameDelay : 1.0 / (ctx.animFps > 0 ? ctx.animFps : 12.0);
+        mf.interp = l->frameInterp;
+        animSeqOfIdx[i] = (int)frames.size();
+        frames.push_back(mf);
+        anyAnim = true;
+    }
+    if (!anyAnim) {
+        // 无动画帧: 预览静态fcp图片(背景), 播放器留空
+        s_previewPlayer.unload();
+        if (s_previewTex && render::g_backend)
+            render::g_backend->destroyTexture((render::TexHandle)s_previewTex);
+        s_previewTex = 0; s_previewTexW = s_previewTexH = 0;
+        buildPreviewBackground(s_previewStaticBg); // 渲染时直接用
+        ctx.previewMode = true;
+        s_previewLastTime = platformGetTime();
+        dbgPrint("[editor] 预览模式(静态): 背景合成 %dx%d\n", ctx.canvasW, ctx.canvasH);
+        g_viewer.needsUpdate = true;
+        return;
+    }
+
+    s_previewStaticBg.clear();
+    buildPreviewBackground(bg);
+    if (!s_previewPlayer.loadFromSources(bg.data(), ctx.canvasW, ctx.canvasH, frames)) {
+        dbgPrint("[editor] 预览模式: 帧序列构建失败\n");
+        return;
+    }
+
+    // 起播策略: 选中图层中的动画帧; 多选→只播选中帧; 单选/无选中动画帧→从选中帧起播全部
+    auto sel = ctx.getSelectedIndices();
+    std::vector<int> selSeq; // 选中图层对应的动画帧序号
+    for (int idx : sel)
+        if (idx >= 0 && idx < (int)animSeqOfIdx.size() && animSeqOfIdx[idx] >= 0)
+            selSeq.push_back(animSeqOfIdx[idx]);
+    if (selSeq.size() > 1) {
+        std::sort(selSeq.begin(), selSeq.end());
+        selSeq.erase(std::unique(selSeq.begin(), selSeq.end()), selSeq.end());
+        s_previewPlayer.setPlaySubset(selSeq);
+        s_previewPlayer.startFromFrame(selSeq.front());
+        dbgPrint("[editor] 预览模式(子集播放): %zu帧中%d帧\n",
+                 (size_t)s_previewPlayer.getFrameCount(), (int)selSeq.size());
+    } else {
+        int start = selSeq.empty() ? 0 : selSeq.front();
+        s_previewPlayer.startFromFrame(start);
+        dbgPrint("[editor] 预览模式(全部播放): 从帧%d起\n", start);
+    }
+    ctx.previewMode = true;
+    s_previewLastTime = platformGetTime();
+    g_viewer.needsUpdate = true;
+}
+
+void editorExitPreviewMode() {
+    auto& ctx = g_ctx;
+    if (!ctx.previewMode) return;
+    ctx.previewMode = false;
+    cleanupPreviewResources();
+    g_viewer.needsUpdate = true;
+    dbgPrint("[editor] 退出预览模式\n");
+}
+
+bool editorIsPreviewMode() { return g_ctx.previewMode; }
+
+bool editorPreviewUpdate(double dtSeconds) {
+    auto& ctx = g_ctx;
+    if (!ctx.previewMode) return false;
+    (void)dtSeconds;
+    double now = platformGetTime();
+    double dt = now - s_previewLastTime;
+    s_previewLastTime = now;
+    if (!s_previewPlayer.isLoaded()) return false;
+    return s_previewPlayer.update(dt);
+}
+
+void editorPreviewHandleClick() {
+    editorExitPreviewMode();
+}
+
+
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     auto& ctx = g_ctx;
     if (!render::g_backend) return false;
@@ -2646,6 +2930,48 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
         if (l->texDirty) l->uploadTexture();
         // mask图层也需要确保mask纹理上传
         if (l->isMaskLayer && l->maskTexDirty && l->hasEraseMask()) l->uploadMaskTexture();
+    }
+
+    // 1.2 预览模式: 看图模式语义 — 动画帧不叠加, 动画播放预览纹理
+    // 渲染 单张预览帧纹理(画布大小, 已含背景) 按画布MVP到compositeTex
+    if (ctx.previewMode) {
+        const uint8_t* prgba = nullptr;
+        int pw = 0, ph = 0;
+        if (s_previewPlayer.isLoaded()) {
+            prgba = s_previewPlayer.getFrameRGBA();
+            pw = s_previewPlayer.getWidth();
+            ph = s_previewPlayer.getHeight();
+        } else {
+            // 静态预览: 从背景重建(非动画帧可见层) — 每次进入预览时重建
+            if (s_previewStaticBg.empty()) {
+                buildPreviewBackground(s_previewStaticBg);
+            }
+            if (!s_previewStaticBg.empty()) {
+                prgba = s_previewStaticBg.data();
+                pw = ctx.canvasW;
+                ph = ctx.canvasH;
+            }
+        }
+        if (!prgba || pw <= 0 || ph <= 0) return false;
+
+        // 创建/更新预览流式纹理
+        if (!s_previewTex || s_previewTexW != pw || s_previewTexH != ph) {
+            if (s_previewTex) render::g_backend->destroyTexture((render::TexHandle)s_previewTex);
+            s_previewTex = render::g_backend->createStreamingTexture(pw, ph);
+            s_previewTexW = pw;
+            s_previewTexH = ph;
+        }
+        if (!s_previewTex) return false;
+        render::g_backend->updateTextureData((render::TexHandle)s_previewTex, prgba, pw, ph);
+
+        if (!render::g_backend->beginPaintTarget(ctx.compositeTexHandle)) return false;
+        render::g_backend->clearCurrentTarget(0.f, 0.f, 0.f, 0.f);
+        render::Mat4 mvp;
+        buildImageMVP_FBO(mvp, (float)pw, (float)ph, edScale, (float)v.rotation,
+                          v.offsetX, v.offsetY, (float)fboW, (float)fboH, 0.0f);
+        render::g_backend->renderMesh(mesh, (render::TexHandle)s_previewTex, mvp, 1.f, 0, 0, 0);
+        render::g_backend->endPaintTarget();
+        return true;
     }
 
     // 1.5 切换渲染目标到中间合成纹理, 清除为透明

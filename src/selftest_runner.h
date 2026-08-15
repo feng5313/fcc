@@ -12,3 +12,7 @@ int avifSelftestMain(const std::string& workDir);
 // FCP 格式自测: 动画fcp往返 + 多层(>64有损q95 / ≤64无损精确)
 // 返回失败数 (0=全通过)
 int fcpSelftestMain(const std::string& workDir);
+
+// FCP 动画播放器自测: 帧序列/起播/子集/插值/内存帧源/静态判定
+// 返回失败数 (0=全通过)
+int fcpAnimSelftestMain(const std::string& workDir);

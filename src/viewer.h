@@ -10,6 +10,7 @@
 #include "gif_player.h"
 #include "webp_player.h"
 #include "cursor_player.h"
+#include "fcp_anim_player.h"
 
 enum class WheelMode { Zoom, Switch };
 
@@ -155,6 +156,12 @@ struct ViewerState {
     bool cursorFrameDirty = false;
     bool pendingCursorLoad = false;
     std::string pendingCursorPath;
+
+    // 内置 FCP 动画播放器 (.fcp 动画模式)
+    FcpAnimPlayer fcpPlayer;
+    bool fcpFrameDirty = false;
+    bool pendingFcpLoad = false;
+    std::string pendingFcpPath;
 
     // 延迟视频初始化（等待MPV插件异步加载完成）
     bool pendingVideoInit = false;

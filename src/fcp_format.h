@@ -37,6 +37,9 @@ constexpr int kWebpMinDim = 64;
 constexpr int kAvifMinDim = 64;
 // FCP mimetype
 constexpr const char* kMimetype = "image/x-fcp";
+// 动画帧共享序列条目名 (stack.xml src 指向它 = 序列帧引用;
+// 单独编码的动画帧 src 为 data/layerN.avif, 走普通图层解码)
+constexpr const char* kAnimSeqEntry = "data/anim.avif";
 
 // ============================================================================
 // 图层压缩编码（AVIF 优先, WebP 回退）: RGBA → 图层字节
