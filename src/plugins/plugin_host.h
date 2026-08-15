@@ -222,10 +222,15 @@ public:
 
     // ---- v4: Display override support ----
     bool setDisplayOverride(const uint8_t* rgba, int w, int h);
+    // v25: variant that also records the content's source file path (UTF-8).
+    // The host uses it to decide presentation (e.g. play animated files itself).
+    bool setDisplayOverrideSrc(const uint8_t* rgba, int w, int h, const char* sourcePath);
     void clearDisplayOverride();
     bool isDisplayOverridden() const { return m_displayOverrideActive; }
     const uint8_t* displayOverridePixels(int* w, int* h) const;
     uint64_t displayOverrideVersion() const { return m_displayOverrideVersion; }
+    // v25: source path pushed with the override pixels (empty if not provided)
+    const std::string& displayOverrideSource() const { return m_displayOverrideSource; }
     void setDisplayTextureHandle(unsigned int handle, int w, int h);
     void getDisplayTextureHandle(unsigned int* handle, int* w, int* h) const;
 
@@ -421,6 +426,7 @@ private:
     int m_displayOverrideW = 0;
     int m_displayOverrideH = 0;
     uint64_t m_displayOverrideVersion = 0;  // incremented on each set/clear
+    std::string m_displayOverrideSource;    // v25: source path pushed with pixels (may be empty)
     unsigned int m_displayTexHandle = 0;
     int m_displayTexW = 0;
     int m_displayTexH = 0;

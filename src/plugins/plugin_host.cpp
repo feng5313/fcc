@@ -810,6 +810,34 @@ static void cb_free_decoded_pixels(uint8_t* buf) {
     (void)buf;
 }
 
+// v24: Per-thread buffer for decode_image_memory (overwritten each call —
+// caller must copy immediately after the call returns).
+// thread_local: coverBuildWorker (plugin) and thumbWorker (host) call this
+// concurrently; per-thread buffers make cross-thread pointer races impossible.
+static thread_local std::vector<uint8_t> s_decodedMemPixels;
+
+static bool cb_decode_image_memory(const uint8_t* data, int size, int maxDim,
+                                   uint8_t** outBuf, int* outW, int* outH,
+                                   int* outOrigW, int* outOrigH) {
+    if (!data || size <= 0 || !outBuf || !outW || !outH) return false;
+    *outBuf = nullptr;
+    *outW = *outH = 0;
+    if (outOrigW) *outOrigW = 0;
+    if (outOrigH) *outOrigH = 0;
+
+    PixelData pd = decodeMemory(data, (size_t)size, maxDim);
+    if (!pd.pixels || pd.w <= 0 || pd.h <= 0) return false;
+
+    size_t sz = (size_t)pd.w * pd.h * 4;
+    s_decodedMemPixels.assign(pd.pixels->data(), pd.pixels->data() + sz);
+    *outBuf = s_decodedMemPixels.data();
+    *outW = pd.w;
+    *outH = pd.h;
+    if (outOrigW) *outOrigW = pd.origW > 0 ? pd.origW : pd.w;
+    if (outOrigH) *outOrigH = pd.origH > 0 ? pd.origH : pd.h;
+    return true;
+}
+
 static bool cb_save_image_file(const char* path, const uint8_t* rgba, int w, int h,
                                const char* format, int quality) {
     if (!path || !rgba || w <= 0 || h <= 0 || !format) return false;
@@ -1918,6 +1946,11 @@ static const char* cb_video_tracks_json() {
 static bool cb_set_display_override(const uint8_t* rgba, int w, int h) {
     return PluginHost::instance().setDisplayOverride(rgba, w, h);
 }
+// v25: push pixels + source path; host decides presentation (animation etc.)
+static bool cb_set_display_override_src(const uint8_t* rgba, int w, int h,
+                                        const char* sourcePath) {
+    return PluginHost::instance().setDisplayOverrideSrc(rgba, w, h, sourcePath);
+}
 static void cb_clear_display_override() {
     PluginHost::instance().clearDisplayOverride();
 }
@@ -2718,6 +2751,10 @@ void PluginHost::buildHostApi() {
     m_hostApi->soundfield_consume = cb_soundfield_consume;
     // v22 — copy file to clipboard (CF_HDROP)
     m_hostApi->clipboard_copy_file = cb_clipboard_copy_file;
+    // v24 — memory image decoding via host unified pipeline
+    m_hostApi->decode_image_memory = cb_decode_image_memory;
+    // v25 — display override with source path (host decides presentation)
+    m_hostApi->set_display_override_src = cb_set_display_override_src;
 }
 
 // ============================================================================
@@ -3417,11 +3454,17 @@ const char* PluginHost::getArgValue(const char* key) const {
 
 // ---- Display override support ----
 bool PluginHost::setDisplayOverride(const uint8_t* rgba, int w, int h) {
+    return setDisplayOverrideSrc(rgba, w, h, nullptr);
+}
+
+bool PluginHost::setDisplayOverrideSrc(const uint8_t* rgba, int w, int h,
+                                       const char* sourcePath) {
     if (!rgba || w <= 0 || h <= 0) return false;
     const size_t size = (size_t)w * (size_t)h * 4u;
     // 相同像素不递增 version：避免音乐封面重复 set → musicOvrChanged → 柔体连环 rebuild
     if (m_displayOverrideActive && w == m_displayOverrideW &&
         h == m_displayOverrideH && m_displayOverridePixels.size() == size &&
+        m_displayOverrideSource == (sourcePath ? sourcePath : "") &&
         memcmp(m_displayOverridePixels.data(), rgba, size) == 0) {
         return true;
     }
@@ -3429,6 +3472,7 @@ bool PluginHost::setDisplayOverride(const uint8_t* rgba, int w, int h) {
     memcpy(m_displayOverridePixels.data(), rgba, size);
     m_displayOverrideW = w;
     m_displayOverrideH = h;
+    m_displayOverrideSource = sourcePath ? sourcePath : "";
     m_displayOverrideActive = true;
     m_displayOverrideVersion++;
     g_viewer.needsUpdate = true;
@@ -3440,6 +3484,7 @@ void PluginHost::clearDisplayOverride() {
     m_displayOverridePixels.clear();
     m_displayOverrideW = 0;
     m_displayOverrideH = 0;
+    m_displayOverrideSource.clear();
     m_displayOverrideVersion++;
     g_viewer.needsUpdate = true;
 }

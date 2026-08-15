@@ -2,8 +2,6 @@
 // fcc MPV Plugin — 音乐封面图片提取与浏览 实现
 // ============================================================================
 #include "music_cover.h"
-#include "fcp_format.h"
-#include "zip_reader.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -11,11 +9,15 @@
 #include <fstream>
 #include <filesystem>
 
-// stb_image for decoding embedded picture data — plugin-local implementation
-// No STBI_ONLY_* defines: let stb handle all its supported formats (JPEG, PNG, BMP, GIF, PSD, HDR, TGA, PIC, PNM)
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_NO_STDIO
-#include "stb_image.h"
+// 图片解码完全由主体(host) API 提供:
+//   - 内嵌图片字节 → s_hostDecoders.decodeMem (host decode_image_memory)
+//   - 目录图片文件 → s_hostDecoders.decodeFile (host decode_image_file)
+// 插件不再包含 stb_image / libwebp / WIC 私有解码实现。
+static MusicCoverHostDecoders s_hostDecoders;
+
+void setMusicCoverHostDecoders(const MusicCoverHostDecoders& decoders) {
+    s_hostDecoders = decoders;
+}
 
 namespace fs = std::filesystem;
 
@@ -67,154 +69,55 @@ static std::vector<uint8_t> readFileAll(const std::string& path) {
 }
 
 // ============================================================================
-// WIC (Windows Imaging Component) 解码 — 从内存字节解码
-// 支持: TIFF, WebP (需系统编解码器), JPEG, PNG, BMP, GIF, ICO, HEIF 等
-// 这是 stb_image 不支持格式 (WebP/TIFF) 的主要回退方案
+// 统一图像解码器 — 完全由主体 API 实现
+// data/size: 原始图像字节 (JPEG, PNG, WebP, TIFF, BMP, GIF, FCP 等)
+// maxDim: 最大尺寸限制（0 = 不限制；>0 时主体做 box-filter 降采样）
+// 注意: host decode_image_memory 返回的缓冲为 thread_local 单缓冲，
+//       调用方必须立即拷贝（本函数内已通过 outRGBA 接管拷贝）。
+// outOrigW/outOrigH (可空): 降采样前的真实原始尺寸
 // ============================================================================
-#ifdef _WIN32
-#include <wincodec.h>
-#include <objbase.h>
-
-// COM 初始化辅助（每个线程需要独立的 COM 初始化）
-static bool ensureCOM() {
-    thread_local bool s_comInitialized = []() {
-        HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        return (hr == S_OK || hr == S_FALSE);
-    }();
-    return s_comInitialized;
-}
-
-// WIC 工厂：每个线程独立的 COM factory（WIC 对象不能跨线程使用）
-static IWICImagingFactory* getWICFactory() {
-    thread_local IWICImagingFactory* s_factory = []() -> IWICImagingFactory* {
-        if (!ensureCOM()) return nullptr;
-        IWICImagingFactory* factory = nullptr;
-        HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr,
-                                      CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
-        return SUCCEEDED(hr) ? factory : nullptr;
-    }();
-    return s_factory;
-}
-
-static bool decodeViaWIC(const uint8_t* data, size_t size,
-                         std::vector<uint8_t>& outRGBA, int& outW, int& outH) {
-    if (!ensureCOM()) return false;
-    IWICImagingFactory* factory = getWICFactory();
-    if (!factory) return false;
-
-    IWICStream* stream = nullptr;
-    HRESULT hr = factory->CreateStream(&stream);
-    if (FAILED(hr) || !stream) return false;
-
-    hr = stream->InitializeFromMemory(const_cast<BYTE*>(data), (DWORD)size);
-    if (FAILED(hr)) { stream->Release(); return false; }
-
-    IWICBitmapDecoder* pDecoder = nullptr;
-    hr = factory->CreateDecoderFromStream(stream, nullptr,
-          WICDecodeMetadataCacheOnDemand, &pDecoder);
-    if (FAILED(hr) || !pDecoder) { stream->Release(); return false; }
-
-    IWICBitmapFrameDecode* pFrame = nullptr;
-    hr = pDecoder->GetFrame(0, &pFrame);
-    if (FAILED(hr) || !pFrame) {
-        pDecoder->Release(); stream->Release();
+static bool decodeImageData(const uint8_t* data, size_t size,
+                            int maxDim,
+                            std::vector<uint8_t>& outRGBA, int& outW, int& outH,
+                            int* outOrigW = nullptr, int* outOrigH = nullptr) {
+    if (!s_hostDecoders.decodeMem) {
+        pluginLog("[MusicCover] host decode_image_memory 未注入，无法解码\n");
         return false;
     }
-
-    UINT w = 0, h = 0;
-    pFrame->GetSize(&w, &h);
-    if (w == 0 || h == 0 || w > 65535 || h > 65535) {
-        pFrame->Release(); pDecoder->Release();
-        stream->Release();
+    uint8_t* px = nullptr;
+    int w = 0, h = 0, origW = 0, origH = 0;
+    if (!s_hostDecoders.decodeMem(data, (int)size, maxDim, &px, &w, &h, &origW, &origH) ||
+        !px || w <= 0 || h <= 0) {
         return false;
     }
-
-    IWICFormatConverter* pConv = nullptr;
-    hr = factory->CreateFormatConverter(&pConv);
-    if (FAILED(hr) || !pConv) {
-        pFrame->Release(); pDecoder->Release();
-        stream->Release();
-        return false;
-    }
-
-    hr = pConv->Initialize(pFrame, GUID_WICPixelFormat32bppRGBA,
-                           WICBitmapDitherTypeNone, nullptr, 0.0,
-                           WICBitmapPaletteTypeCustom);
-    if (FAILED(hr)) {
-        pConv->Release(); pFrame->Release(); pDecoder->Release();
-        stream->Release();
-        return false;
-    }
-
-    outRGBA.resize((size_t)w * h * 4);
-    hr = pConv->CopyPixels(nullptr, w * 4, (UINT)outRGBA.size(), outRGBA.data());
-
-    pConv->Release(); pFrame->Release(); pDecoder->Release();
-    stream->Release();
-
-    if (FAILED(hr)) { outRGBA.clear(); return false; }
-
-    outW = (int)w;
-    outH = (int)h;
-    pluginLog("[MusicCover] WIC 解码成功: %dx%d\n", outW, outH);
+    size_t n = (size_t)w * h * 4;
+    outRGBA.assign(px, px + n);
+    outW = w;
+    outH = h;
+    if (outOrigW) *outOrigW = origW > 0 ? origW : w;
+    if (outOrigH) *outOrigH = origH > 0 ? origH : h;
     return true;
 }
-#endif // _WIN32
 
-// ============================================================================
-// 统一图像字节解码器: stb_image → libwebp → WIC
-// data/size: 原始图像字节 (JPEG, PNG, WebP, TIFF, BMP, GIF 等)
-// filePath: 保留参数以兼容调用方（现已不使用外部进程）
-// ============================================================================
-#include <webp/decode.h>
-
-static bool decodeImageData(const uint8_t* data, size_t size,
-                            const std::string& filePath,
-                            std::vector<uint8_t>& outRGBA, int& outW, int& outH) {
-    // 0. FCP 容器 (fcc 多层格式, ZIP: mimetype=image/x-fcp) → 图层合成
-    {
-        fcp::FcpDocument doc;
-        if (fcp::parseFcp(data, size, doc)) {
-            if (fcp::compositeFcp(doc, outRGBA)) {
-                outW = doc.canvasW; outH = doc.canvasH;
-                return true;
-            }
-        }
+// 目录图片文件解码 — host decode_image_file（同样为单缓冲，立即拷贝）
+static bool decodeImageFileViaHost(const std::string& path,
+                                   int maxDim,
+                                   std::vector<uint8_t>& outRGBA, int& outW, int& outH) {
+    if (!s_hostDecoders.decodeFile) {
+        pluginLog("[MusicCover] host decode_image_file 未注入，无法解码\n");
+        return false;
     }
-
-    // 1. stb_image (JPEG, PNG, BMP, GIF, PSD, TGA, HDR, PNM, PIC)
-    {
-        int w, h, ch;
-        unsigned char* px = stbi_load_from_memory(data, (int)size, &w, &h, &ch, 4);
-        if (px) {
-            outRGBA.assign(px, px + (size_t)w * h * 4);
-            outW = w; outH = h;
-            stbi_image_free(px);
-            return true;
-        }
+    uint8_t* px = nullptr;
+    int w = 0, h = 0;
+    if (!s_hostDecoders.decodeFile(path.c_str(), maxDim, &px, &w, &h) ||
+        !px || w <= 0 || h <= 0) {
+        return false;
     }
-
-    // 2. libwebp (WebP — 不依赖系统编解码器)
-    {
-        WebPBitstreamFeatures features;
-        if (WebPGetInfo(data, size, &features.width, &features.height) &&
-            features.width > 0 && features.height > 0) {
-            uint8_t* px = WebPDecodeRGBA(data, size, &outW, &outH);
-            if (px) {
-                outRGBA.assign(px, px + (size_t)outW * outH * 4);
-                WebPFree(px);
-                return true;
-            }
-        }
-    }
-
-    // 3. WIC (TIFF, HEIF, ICO — 依赖系统编解码器)
-#ifdef _WIN32
-    if (decodeViaWIC(data, size, outRGBA, outW, outH))
-        return true;
-#endif
-
-    return false;
+    size_t n = (size_t)w * h * 4;
+    outRGBA.assign(px, px + n);
+    outW = w;
+    outH = h;
+    return true;
 }
 
 // ============================================================================
@@ -561,6 +464,22 @@ const std::string& MusicCover::fingerprint() const {
     return m_fingerprint;
 }
 
+// 轻量图片魔数校验（不解码，仅识别已知格式头）
+// JPEG/PNG/GIF/BMP/WebP/TIFF/ICO — 与主体解码管线支持集对齐
+static bool hasImageMagic(const uint8_t* d, size_t n) {
+    if (n < 12) return false;
+    if (d[0]==0xFF && d[1]==0xD8 && d[2]==0xFF) return true;              // JPEG
+    if (d[0]==0x89 && d[1]=='P' && d[2]=='N' && d[3]=='G') return true;   // PNG
+    if (d[0]=='G' && d[1]=='I' && d[2]=='F') return true;                 // GIF
+    if (d[0]=='B' && d[1]=='M') return true;                              // BMP
+    if (memcmp(d, "RIFF", 4) == 0 && memcmp(d + 8, "WEBP", 4) == 0) return true; // WebP
+    if ((d[0]=='I' && d[1]=='I' && d[2]==0x2A) ||                         // TIFF
+        (d[0]=='M' && d[1]=='M' && d[2]==0x00)) return true;
+    if (d[0]==0x00 && d[1]==0x00 && d[2]==0x01 && d[3]==0x00) return true; // ICO
+    if (d[0]=='R' && d[1]=='I' && d[2]=='F' && d[3]=='F') return true;    // RIFF(ani)
+    return false;
+}
+
 void MusicCover::buildEmbedded(const std::string& musicPath) {
     auto data = readFileAll(musicPath);
     if (data.empty()) return;
@@ -598,20 +517,18 @@ void MusicCover::buildEmbedded(const std::string& musicPath) {
 
     int validCount = 0;
     for (size_t i = 0; i < pics.size(); i++) {
-        size_t rawSize = pics[i].size();
+        // 仅魔数校验（零解码成本）：解码延迟到实际选中该项时（主体管线）
+        if (!hasImageMagic(pics[i].data(), pics[i].size())) {
+            pluginLog("[音乐封面] 跳过魔数无效的内嵌图片 (%zu bytes, %s)\n",
+                      pics[i].size(), ext.c_str());
+            continue;
+        }
         Item item;
         item.source = Source::EMBEDDED;
         item.rawData = std::move(pics[i]);
         item.itemLabel = "Cover " + std::to_string(validCount + 1);
-        // 立即验证可解码性：跳过损坏/不支持格式的内嵌图片
-        // 避免后续 getPixels 失败导致 display override 永远不更新
-        if (ensureDecoded(item)) {
-            m_items.push_back(std::move(item));
-            validCount++;
-        } else {
-            pluginLog("[音乐封面] 跳过无法解码的内嵌图片 (%zu bytes, %s)\n",
-                      rawSize, ext.c_str());
-        }
+        m_items.push_back(std::move(item));
+        validCount++;
     }
     pluginLog("[音乐封面] 提取到 %zu 张内嵌图片 (%s)，有效 %d 张\n",
               pics.size(), ext.c_str(), validCount);
@@ -635,9 +552,13 @@ void MusicCover::buildDirectory(const std::string& musicPath) {
     fs::path dir = musicFile.parent_path();
     if (!fs::is_directory(dir)) return;
 
+    // 与主体 image_list.cpp imageExtensions 完全一致的格式清单:
+    // 目录封面支持主体支持的所有图片格式（解码由主体 decode_image_file 完成）
     static const char* imgExts[] = {
-        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff",
-        ".fcp", ".ora"
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tga", ".tif", ".tiff",
+        ".ico", ".svg", ".pcx",
+        ".cur", ".ani", ".xcur",
+        ".ora", ".fcp"
     };
 
     std::vector<fs::path> dirImages;
@@ -653,20 +574,16 @@ void MusicCover::buildDirectory(const std::string& musicPath) {
 
     int validCount = 0;
     for (const auto& imgPath : dirImages) {
+        // 零解码构建：仅登记路径，解码延迟到该项被选中显示时（host 管线）。
+        // 切歌绝不能预解码 40 张目录图（那是 5 秒卡顿的根源）。
         Item item;
         item.source = Source::DIRECTORY_FILE;
         item.filePath = pathToUtf8(imgPath);
         item.itemLabel = pathToUtf8(imgPath.filename());
-        // 立即预解码验证：避免后续 navigate/select 时在主线程惰性解码，
-        // 防止 WIC COM 创建阻塞主线程导致卡住。
-        if (ensureDecoded(item)) {
-            m_items.push_back(std::move(item));
-            validCount++;
-        } else {
-            pluginLog("[音乐封面] 跳过无法解码的目录图片: %s\n", item.filePath.c_str());
-        }
+        m_items.push_back(std::move(item));
+        validCount++;
     }
-    pluginLog("[音乐封面] 目录图片: %zu 张，有效 %d 张\n", dirImages.size(), validCount);
+    pluginLog("[音乐封面] 目录图片: %zu 张（零解码登记）\n", validCount);
 }
 
 int MusicCover::build(const std::string& musicPath) {
@@ -678,10 +595,10 @@ int MusicCover::build(const std::string& musicPath) {
     m_lastPath = musicPath;
     m_buildGen++;
 
-    // 1. Music's embedded images (提取后直接作为可显示封面，不依赖mpv渲染)
+    // 1. Music's embedded images (仅提取字节+魔数校验，零解码)
     buildEmbedded(musicPath);
 
-    // 2. Program's embedded fcc.jpg
+    // 2. Program's embedded fcc.jpg (零解码: 字节直接登记，选中时再解码)
     {
         const uint8_t* jpgData = nullptr;
         int jpgSize = 0;
@@ -690,14 +607,11 @@ int MusicCover::build(const std::string& musicPath) {
             item.source = Source::EMBEDDED;
             item.rawData.assign(jpgData, jpgData + jpgSize);
             item.itemLabel = "fcc.jpg";
-            // 立即预解码：避免首次导航到 fcc.jpg 时触发惰性解码阻塞主线程
-            if (ensureDecoded(item)) {
-                m_items.push_back(std::move(item));
-            }
+            m_items.push_back(std::move(item));
         }
     }
 
-    // 3. Directory images
+    // 3. Directory images (零解码登记)
     buildDirectory(musicPath);
 
     // 无任何封面时添加fcc.jpg作为兜底
@@ -709,9 +623,7 @@ int MusicCover::build(const std::string& musicPath) {
             item.source = Source::EMBEDDED;
             item.rawData.assign(jpgData, jpgData + jpgSize);
             item.itemLabel = "fcc.jpg";
-            if (ensureDecoded(item)) {
-                m_items.push_back(std::move(item));
-            }
+            m_items.push_back(std::move(item));  // 零解码登记，选中时再解码
         }
     }
 
@@ -801,10 +713,7 @@ bool MusicCover::loadExternalFile(const std::string& path) {
     item.filePath = path;
     size_t lastSlash = path.find_last_of("/\\");
     item.itemLabel = (lastSlash != std::string::npos) ? path.substr(lastSlash + 1) : path;
-    if (!ensureDecoded(item)) {
-        pluginLog("[音乐封面] 加载外部文件解码失败: %s\n", path.c_str());
-        return false;
-    }
+    // 零解码登记：选中即推送显示时才走 host 解码，失败则该项不显示
     m_items.push_back(std::move(item));
     m_idx = (int)m_items.size() - 1;
     updateFingerprint();
@@ -836,22 +745,38 @@ const std::string& MusicCover::sourcePath() const {
     return m_items[m_idx].filePath;
 }
 
+const void* MusicCover::itemRawAt(int idx, int* outSize) const {
+    if (outSize) *outSize = 0;
+    if (idx < 0 || idx >= (int)m_items.size()) return nullptr;
+    const auto& item = m_items[idx];
+    if (item.source != Source::EMBEDDED || item.rawData.empty()) return nullptr;
+    if (outSize) *outSize = (int)item.rawData.size();
+    return item.rawData.data();
+}
+
+const char* MusicCover::itemFilePathAt(int idx) const {
+    if (idx < 0 || idx >= (int)m_items.size()) return nullptr;
+    const auto& item = m_items[idx];
+    if (item.source != Source::DIRECTORY_FILE) return nullptr;
+    return item.filePath.c_str();
+}
+
 bool MusicCover::ensureDecoded(Item& item) {
     if (item.decoded) return item.decW > 0;
 
+    // 播放态封面: 不限制尺寸(主体 applyMaxDim 仅在 maxDim>0 时降采样)
+    // 完整分辨率像素供 display override 上传 GPU 纹理使用
     if (item.source == Source::DIRECTORY_FILE) {
-        auto fileData = readFileAll(item.filePath);
-        if (fileData.empty()) return false;
-        if (!decodeImageData(fileData.data(), fileData.size(), item.filePath,
-                             item.decodedRGBA, item.decW, item.decH)) {
-            pluginLog("[MusicCover] 解码失败(所有方式): %s\n", item.filePath.c_str());
+        if (!decodeImageFileViaHost(item.filePath, 0,
+                                    item.decodedRGBA, item.decW, item.decH)) {
+            pluginLog("[MusicCover] 解码失败(host): %s\n", item.filePath.c_str());
             return false;
         }
         item.decoded = true;
     } else if (item.source == Source::EMBEDDED) {
-        if (!decodeImageData(item.rawData.data(), item.rawData.size(), "",
+        if (!decodeImageData(item.rawData.data(), item.rawData.size(), 0,
                              item.decodedRGBA, item.decW, item.decH)) {
-            pluginLog("[MusicCover] decode FAILED: %s (%zu bytes)\n",
+            pluginLog("[MusicCover] decode FAILED(host): %s (%zu bytes)\n",
                       item.itemLabel.c_str(), item.rawData.size());
             return false;
         }
@@ -929,56 +854,45 @@ MusicCover::ThumbResult MusicCover::resolveThumbnail(const std::string& musicPat
     } else if (local.count() > 0) {
         pick = 0;
     }
-    if (pick < 0 || !local.select(pick)) return out;
+    int rawSize = 0;
 
-    const uint8_t* px = nullptr;
-    int w = 0, h = 0;
-    if (!local.getPixels(&px, &w, &h) || !px || w <= 0 || h <= 0) return out;
-
-    out.origW = w;
-    out.origH = h;
-
-    if (w > maxDim || h > maxDim) {
-        double scale = std::min((double)maxDim / w, (double)maxDim / h);
-        int tw = (int)(w * scale);
-        int th = (int)(h * scale);
-        if (tw < 1) tw = 1;
-        if (th < 1) th = 1;
-        out.rgba.resize((size_t)tw * th * 4);
-        for (int dy = 0; dy < th; dy++) {
-            int srcY0 = (int)((double)dy / scale);
-            int srcY1 = (int)((double)(dy + 1) / scale);
-            if (srcY1 > h) srcY1 = h;
-            if (srcY0 >= h) srcY0 = h - 1;
-            for (int dx = 0; dx < tw; dx++) {
-                int srcX0 = (int)((double)dx / scale);
-                int srcX1 = (int)((double)(dx + 1) / scale);
-                if (srcX1 > w) srcX1 = w;
-                if (srcX0 >= w) srcX0 = w - 1;
-                long long r = 0, g = 0, b = 0, a = 0;
-                int cnt = 0;
-                for (int sy = srcY0; sy < srcY1; sy++) {
-                    for (int sx = srcX0; sx < srcX1; sx++) {
-                        const uint8_t* p = px + ((size_t)sy * w + sx) * 4;
-                        r += p[0]; g += p[1]; b += p[2]; a += p[3];
-                        cnt++;
-                    }
-                }
-                if (cnt == 0) cnt = 1;
-                uint8_t* q = out.rgba.data() + ((size_t)dy * tw + dx) * 4;
-                q[0] = (uint8_t)(r / cnt);
-                q[1] = (uint8_t)(g / cnt);
-                q[2] = (uint8_t)(b / cnt);
-                q[3] = (uint8_t)(a / cnt);
+    // ── 解码：完全由主体 API 完成，maxDim 直接交给主体降采样 ──
+    // EMBEDDED → host decode_image_memory(maxDim)
+    // DIRECTORY_FILE → host decode_image_file(maxDim)
+    // (列表项零解码登记; 选中项按需解码。host 单缓冲返回降采样像素,
+    //  故本函数只解一次 — out.w/h 即缩略尺寸; origW/H 由 host 的
+    //  decode_image_memory outOrigW/H 或二次全尺寸探测提供)
+    auto decodeIdx = [&](int idx) -> bool {
+        const void* raw = local.itemRawAt(idx, &rawSize);
+        if (raw && rawSize > 0) {
+            if (decodeImageData((const uint8_t*)raw, (size_t)rawSize, maxDim,
+                                out.rgba, out.w, out.h, &out.origW, &out.origH)) {
+                return true;
+            }
+            return false;
+        }
+        const char* fpath = local.itemFilePathAt(idx);
+        if (fpath && fpath[0]) {
+            if (decodeImageFileViaHost(fpath, maxDim, out.rgba, out.w, out.h)) {
+                out.origW = out.w;  // decode_image_file 不返回 orig; 缩略场景足够
+                out.origH = out.h;
+                return true;
             }
         }
-        out.w = tw;
-        out.h = th;
-    } else {
-        out.rgba.assign(px, px + (size_t)w * h * 4);
-        out.w = w;
-        out.h = h;
+        return false;
+    };
+
+    if (pick < 0) return out;
+
+    if (!decodeIdx(pick)) {
+        // 主路径失败兜底：候选顺序 内嵌 → fcc.jpg
+        const int fallbacks[] = { firstEmbedded, fccIdx };
+        for (int fi : fallbacks) {
+            if (fi < 0 || fi == pick) continue;
+            if (decodeIdx(fi)) break;
+        }
     }
+
     out.ok = !out.rgba.empty();
     return out;
 }

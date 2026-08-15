@@ -3,6 +3,9 @@
 // fcc MPV Plugin — 音乐封面图片提取与浏览
 // 从音乐文件中提取内嵌图片(ID3v2/FLAC/MP4/Vorbis/APE)，
 // 扫描同目录图片文件，管理封面列表导航。
+// 图片解码/显示完全由主体(host)提供 API 实现：
+//   - 内嵌图片字节 → host decode_image_memory (统一解码管线)
+//   - 目录图片文件 → host decode_image_file
 // ============================================================================
 #include <string>
 #include <vector>
@@ -14,6 +17,21 @@ void pluginLog(const char* fmt, ...);
 // Get embedded fcc.jpg data from host (defined in mpv_plugin_impl.cpp)
 // Returns true if data available, fills outData/outSize
 bool getEmbeddedFccPng(const uint8_t** outData, int* outSize);
+
+// ---- Host-provided image decoders (injected by mpv_plugin_impl at init) ----
+// Both must be set before build()/resolveThumbnail() is used.
+// decodeMem: host decode_image_memory — decode raw image bytes to RGBA
+// decodeFile: host decode_image_file — decode an image file to RGBA
+struct MusicCoverHostDecoders {
+    bool (*decodeMem)(const uint8_t* data, int size, int maxDim,
+                      uint8_t** outBuf, int* outW, int* outH,
+                      int* outOrigW, int* outOrigH) = nullptr;
+    bool (*decodeFile)(const char* path, int maxDim,
+                       uint8_t** outBuf, int* outW, int* outH) = nullptr;
+};
+
+// Inject host decoder functions (called once from std_plugin_init)
+void setMusicCoverHostDecoders(const MusicCoverHostDecoders& decoders);
 
 class MusicCover {
 public:
@@ -71,6 +89,11 @@ public:
     /// 当前封面源文件路径（仅 DIRECTORY_FILE 有效，否则返回空）
     const std::string& sourcePath() const;
 
+    /// 访问指定索引项的原始数据/路径（供 resolveThumbnail 主体解码用）
+    /// 返回 nullptr 表示索引越界或非 EMBEDDED/DIRECTORY_FILE 项
+    const void* itemRawAt(int idx, int* outSize) const;
+    const char* itemFilePathAt(int idx) const;
+
     /// 获取当前封面的 RGBA 像素（已解码）
     /// 返回 false 表示当前为默认项（主程序自行渲染 mpv/fcc.jpg）
     /// 像素数据生命周期：在下一次 navigate/build/reset 之前有效
@@ -95,6 +118,7 @@ public:
 
     /// 为任意音乐文件解析缩略图封面（使用临时实例，不触碰播放态）。
     /// 优先级: 音乐内嵌 cover → .fcc.json 保存标签 → 程序内嵌 fcc.jpg
+    /// 缩略图解码降采样由主体 decode_image_memory(maxDim) 直接完成
     static ThumbResult resolveThumbnail(const std::string& musicPath,
                                         const std::string& savedLabel,
                                         int maxDim);

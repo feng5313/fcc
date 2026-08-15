@@ -53,6 +53,10 @@
 #pragma comment(lib, "dbghelp.lib")
 #endif
 
+#include "gif_player.h"
+#include "webp_player.h"
+#include "cursor_player.h"
+
 // DX11 纹理管理接口（定义在 render_backend_dx11.cpp 中）
 extern "C" void *dx11GetTextureSRV(uint32_t handle);
 extern "C" uint32_t dx11CreateTexture(const uint8_t *rgba, int w, int h);
@@ -147,6 +151,165 @@ extern "C" bool fccIsPointInteractive(int screenX, int screenY) {
     return PtInRegion(rgn, pt.x, pt.y) != FALSE;
 }
 
+// ============================================================================
+// 音乐封面动画接管状态机（主体全权决定显示形式）
+// 插件只推送 首帧像素 + 源路径（一次性, v25 set_display_override_src）。
+// 主体根据源路径自行判定:
+//   动画文件(.gif/.webp(anim)/.ani(anim)) → 主体 GifPlayer/WebpPlayer/CursorPlayer
+//   独立实例加载播放, 每帧 update → dx11UpdateTexture;
+//   其余格式 → 使用推送的首帧像素静态显示。
+// 插件零轮询、零每帧查询 — 显示内容与形式完全由主体决定。
+// ============================================================================
+static GifPlayer s_covGif;          // 音乐封面动画 GIF 播放器（独立于看图模式）
+static WebpPlayer s_covWebp;        // 音乐封面动画 WebP 播放器
+static CursorPlayer s_covCursor;    // 音乐封面动画光标播放器
+enum class CovAnim { None, Gif, Webp, Cursor };
+static CovAnim s_covAnim = CovAnim::None;      // 当前接管中的动画类型
+static std::string s_covAnimPath;              // 接管中的动画源路径
+static uint32_t s_covAnimTex = 0;              // 动画封面纹理
+static int s_covAnimW = 0, s_covAnimH = 0;
+static bool s_covAnimPending = false;          // 动画异步加载中
+
+// 判定封面源路径是否为动画文件（主体自己的格式知识，与插件无关）
+static CovAnim covAnimKindFor(const std::string& path) {
+    if (path.empty()) return CovAnim::None;
+    std::string ext = fs::path(path).extension().string();
+    for (auto& c : ext) c = (char)tolower((unsigned char)c);
+    if (ext == ".gif") return CovAnim::Gif;   // GIF 加载完成后按 isAnimated 再回退
+    if (ext == ".webp")
+        return WebpPlayer::isAnimatedFile(path) ? CovAnim::Webp : CovAnim::None;
+    if (ext == ".ani")
+        return CursorPlayer::isAnimatedFile(path) ? CovAnim::Cursor : CovAnim::None;
+    return CovAnim::None;
+}
+
+static void covAnimStop() {
+    if (s_covGif.isLoaded()) s_covGif.unload();
+    if (s_covWebp.isLoaded()) s_covWebp.unload();
+    if (s_covCursor.isLoaded()) s_covCursor.unload();
+    if (s_covAnimTex) {
+        dx11DestroyTexture(s_covAnimTex);
+        s_covAnimTex = 0;
+    }
+    s_covAnim = CovAnim::None;
+    s_covAnimPath.clear();
+    s_covAnimW = s_covAnimH = 0;
+    s_covAnimPending = false;
+}
+
+// 动画接管生效: 用播放器首帧创建纹理并同步 viewer 状态（等价 applyMusicCoverSize）
+static void covAnimAdoptFrame(const uint8_t* rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return;
+    if (s_covAnimTex) dx11DestroyTexture(s_covAnimTex);
+    s_covAnimTex = dx11CreateTexture(rgba, w, h);
+    s_covAnimW = w;
+    s_covAnimH = h;
+    g_viewer.textureId = (ImTextureID)(intptr_t)s_covAnimTex;
+    // 与 applyMusicCoverSize / syncDisplayOverrideToViewer 相同的尺寸语义
+    if (g_viewer.isMusic) {
+        if (g_viewer.baseW < 1.0f) {
+            float maxW = g_viewer.musicFullscreen
+                             ? (float)g_viewer.screenW
+                             : (float)g_viewer.screenW * 0.95f;
+            g_viewer.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+        }
+        float newBaseH = g_viewer.baseW * (float)h / (float)w;
+        if (g_viewer.baseH > 0 && std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
+            float dY = -(newBaseH - g_viewer.baseH) * g_viewer.scale * 0.5f;
+            g_viewer.offsetY += dY;
+            g_viewer.targetOffsetY = g_viewer.offsetY;
+            resetClothDragTracking();
+        }
+        g_viewer.baseH = newBaseH;
+    }
+    g_viewer.currentTexW = w;
+    g_viewer.currentTexH = h;
+    g_viewer.currentNaturalW = w;
+    g_viewer.currentNaturalH = h;
+    g_viewer.imageDownsampled = false;
+    g_viewer.dimsLoaded = true;
+    g_viewer.needsUpdate = true;
+}
+
+// 每帧驱动: 异步加载完成检查 + 动画帧推进（由 syncDisplayOverrideToViewer 调用）
+static void covAnimUpdate(double dt) {
+    if (s_covAnimPending) {
+        bool loading = false, loaded = false;
+        const uint8_t* rgba = nullptr;
+        int w = 0, h = 0;
+        bool animated = false;
+        switch (s_covAnim) {
+        case CovAnim::Gif:
+            loading = s_covGif.isLoading();
+            if (!loading && s_covGif.isLoaded()) {
+                loaded = true;
+                animated = s_covGif.isAnimated();
+                rgba = s_covGif.getFrameRGBA();
+                w = s_covGif.getWidth(); h = s_covGif.getHeight();
+            }
+            break;
+        case CovAnim::Webp:
+            loading = s_covWebp.isLoading();
+            if (!loading && s_covWebp.isLoaded()) {
+                loaded = true;
+                animated = s_covWebp.isAnimated();
+                rgba = s_covWebp.getFrameRGBA();
+                w = s_covWebp.getWidth(); h = s_covWebp.getHeight();
+            }
+            break;
+        case CovAnim::Cursor:
+            loading = s_covCursor.isLoading();
+            if (!loading && s_covCursor.isLoaded()) {
+                loaded = true;
+                animated = s_covCursor.isAnimated();
+                rgba = s_covCursor.getFrameRGBA();
+                w = s_covCursor.getWidth(); h = s_covCursor.getHeight();
+            }
+            break;
+        default: break;
+        }
+        if (loading) return;
+        s_covAnimPending = false;
+        if (loaded && animated && rgba && w > 0 && h > 0) {
+            covAnimAdoptFrame(rgba, w, h);
+            dbgPrint("[音乐封面] 动画接管: %s (%dx%d)\n", s_covAnimPath.c_str(), w, h);
+        } else {
+            // 静态 GIF 或加载失败 → 回退: 保持插件推送的首帧静态像素显示
+            dbgPrint("[音乐封面] 动画接管取消(静态/失败): %s\n", s_covAnimPath.c_str());
+            covAnimStop();
+        }
+        return;
+    }
+    // 动画帧推进
+    if (s_covAnim == CovAnim::None || !s_covAnimTex) return;
+    if (dt <= 0 || dt >= 1.0) return;
+    const uint8_t* rgba = nullptr;
+    int w = 0, h = 0;
+    bool changed = false;
+    switch (s_covAnim) {
+    case CovAnim::Gif:
+        changed = s_covGif.isLoaded() && s_covGif.update(dt);
+        rgba = s_covGif.getFrameRGBA();
+        w = s_covGif.getWidth(); h = s_covGif.getHeight();
+        break;
+    case CovAnim::Webp:
+        changed = s_covWebp.isLoaded() && s_covWebp.update(dt);
+        rgba = s_covWebp.getFrameRGBA();
+        w = s_covWebp.getWidth(); h = s_covWebp.getHeight();
+        break;
+    case CovAnim::Cursor:
+        changed = s_covCursor.isLoaded() && s_covCursor.update(dt);
+        rgba = s_covCursor.getFrameRGBA();
+        w = s_covCursor.getWidth(); h = s_covCursor.getHeight();
+        break;
+    default: return;
+    }
+    if (changed && rgba && w > 0 && h > 0) {
+        dx11UpdateTexture(s_covAnimTex, rgba, w, h);
+        g_viewer.needsUpdate = true;
+    }
+}
+
 // 将插件 display override (音乐封面等) 同步为 g_viewer.textureId。
 // 必须在 updateSoftBody 之前调用，否则 clothActive 会因 textureId==0 清空柔体。
 // 在 renderVideoFrame 之后再调一次，抢回被视频路径改写的 textureId。
@@ -154,6 +317,7 @@ static void syncDisplayOverrideToViewer() {
   static uint64_t s_lastOvrVer = 0;
   static uint32_t s_ovrTexId = 0;
   static int s_ovrTexW = 0, s_ovrTexH = 0;
+  static double s_lastSyncTime = 0.0;
 
   bool displayOverridden = plugins().isDisplayOverridden();
   if (displayOverridden) {
@@ -162,6 +326,22 @@ static void syncDisplayOverrideToViewer() {
     const uint8_t *ovPixels = plugins().displayOverridePixels(&ovW, &ovH);
     if (ovPixels && ovW > 0 && ovH > 0) {
       if (curVer != s_lastOvrVer) {
+        // ── 新封面推送: 主体判定显示形式（一次性, 非每帧查询）──
+        covAnimStop();
+        const std::string& src = plugins().displayOverrideSource();
+        CovAnim kind = covAnimKindFor(src);
+        if (kind != CovAnim::None) {
+          s_covAnim = kind;
+          s_covAnimPath = src;
+          s_covAnimPending = true;
+          switch (kind) {
+          case CovAnim::Gif: s_covGif.loadAsync(src); break;
+          case CovAnim::Webp: s_covWebp.loadAsync(src); break;
+          case CovAnim::Cursor: s_covCursor.loadAsync(src); break;
+          default: break;
+          }
+          dbgPrint("[音乐封面] 动画封面源: %s → 主体接管播放\n", src.c_str());
+        }
         int oldTexW = g_viewer.currentTexW;
         int oldTexH = g_viewer.currentTexH;
         uint32_t newTexId = dx11CreateTexture(ovPixels, ovW, ovH);
@@ -182,7 +362,41 @@ static void syncDisplayOverrideToViewer() {
           }
         }
       }
-      if (s_ovrTexId) {
+      // ── 每帧: 动画推进（动画接管时纹理由状态机持有; 未接管时用静态首帧纹理）──
+      double now = platformGetTime();
+      double dt = s_lastSyncTime > 0.0 ? (now - s_lastSyncTime) : 0.0;
+      s_lastSyncTime = now;
+      covAnimUpdate(dt);
+
+      if (s_covAnimTex) {
+        // 动画已接管: textureId 指向动画纹理（每帧 dx11UpdateTexture 刷新内容）
+        g_viewer.textureId = (ImTextureID)(intptr_t)s_covAnimTex;
+        g_viewer.imageDownsampled = false;
+        if (g_viewer.isMusic) {
+          if (g_viewer.baseW < 1.0f) {
+            float maxW = g_viewer.musicFullscreen
+                             ? (float)g_viewer.screenW
+                             : (float)g_viewer.screenW * 0.95f;
+            g_viewer.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+          }
+          float newBaseH =
+              g_viewer.baseW * (float)s_covAnimH / (float)s_covAnimW;
+          if (g_viewer.baseH > 0 &&
+              std::abs(newBaseH - g_viewer.baseH) > 0.01f) {
+            float dY = -(newBaseH - g_viewer.baseH) * g_viewer.scale * 0.5f;
+            g_viewer.offsetY += dY;
+            g_viewer.targetOffsetY = g_viewer.offsetY;
+            resetClothDragTracking();
+          }
+          g_viewer.baseH = newBaseH;
+        }
+        g_viewer.currentTexW = s_covAnimW;
+        g_viewer.currentTexH = s_covAnimH;
+        g_viewer.currentNaturalW = s_covAnimW;
+        g_viewer.currentNaturalH = s_covAnimH;
+        g_viewer.dimsLoaded = true;
+      } else if (s_ovrTexId) {
+        // 静态封面: 插件推送的首帧纹理
         g_viewer.textureId = (ImTextureID)(intptr_t)s_ovrTexId;
         g_viewer.imageDownsampled = false;
         if (g_viewer.isMusic) {
@@ -210,12 +424,13 @@ static void syncDisplayOverrideToViewer() {
         g_viewer.dimsLoaded = true;
       }
     }
-  } else if (s_ovrTexId) {
+  } else if (s_ovrTexId || s_covAnimTex) {
     dx11DestroyTexture(s_ovrTexId);
     s_ovrTexId = 0;
     s_ovrTexW = 0;
     s_ovrTexH = 0;
     s_lastOvrVer = 0;
+    covAnimStop();
     g_viewer.needsUpdate = true;
   }
 }
