@@ -1228,6 +1228,39 @@ bool desktopWallpaperDisable() {
   return true;
 }
 
+/// 卸载器专用：无窗口恢复系统壁纸 + 清理自启/PID/配置。
+/// 与 desktopWallpaperDisable 的差异：不弹 Toast、不操作窗口（headless CLI 环境无 UI）。
+bool desktopWallpaperDisableForUninstall() {
+  if (!s_active) {
+    // 若桌面模式进程还活着（非本进程），先终止，避免残留 WorkerW 子窗口
+    DWORD myPid = GetCurrentProcessId();
+    DWORD other = readDesktopPid();
+    if (other && other != myPid) {
+      HANDLE hProc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, other);
+      if (hProc) {
+        TerminateProcess(hProc, 0);
+        WaitForSingleObject(hProc, 2000);
+        CloseHandle(hProc);
+        dbgPrint("[desktop] killed desktop PID=%lu for uninstall\n", other);
+      }
+    }
+  }
+  s_active = false;
+  s_currentMode = DesktopWallpaperFitMode::Fit;
+  clearDesktopPid();
+  // 先恢复系统壁纸再清缓存（避免灰屏），随后清开机自启 + 复位配置（fcc.json 将随用户数据保留）
+  restorePreviousWallpaper();
+  setAutorun(false);
+  persistConfig(false, {});
+  // 清理 fcc 生成的壁纸缓存文件（原用户壁纸备份已在 restore 中归还/清理）
+  std::error_code ec;
+  fs::remove(fs::path(utf8ToWide(wallpaperCachePath())), ec);
+  fs::remove(fs::path(utf8ToWide(wallpaperCacheDir() + "\\desktop_wallpaper_embedded.jpg")), ec);
+  refreshDesktopAfterWallpaperChange();
+  dbgPrint("[desktop] disabled for uninstall\n");
+  return true;
+}
+
 /// 是否可取消（本进程桌面模式，或配置/PID 表明桌面背景已启用）
 bool desktopWallpaperCanCancel() {
   if (s_active || g_config.desktopWallpaperEnabled)

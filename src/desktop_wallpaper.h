@@ -33,6 +33,10 @@ bool desktopWallpaperEnable(DesktopWallpaperFitMode mode = DesktopWallpaperFitMo
 /// 可从任意 fcc 进程调用（会终止桌面模式进程）。
 bool desktopWallpaperDisable();
 
+/// 卸载器专用：无窗口恢复原系统壁纸、移除开机自启、清 PID 标记并复位配置。
+/// 供 CLI `--desktop-wallpaper-off` 在卸载前 headless 调用（不弹 Toast、不动窗口）。
+bool desktopWallpaperDisableForUninstall();
+
 /// 当前是否处于可取消状态（本进程桌面模式 / 配置已启用 / 桌面进程仍在）
 bool desktopWallpaperCanCancel();
 
