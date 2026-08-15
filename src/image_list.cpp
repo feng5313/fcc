@@ -103,7 +103,7 @@ static const char* imageExtensions[] = {
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tga", ".tif", ".tiff",
     ".ico", ".svg", ".pcx",
     ".cur", ".ani", ".xcur",
-    ".ora"
+    ".ora", ".fcp"
 };
 
 static const char* videoExtensions[] = {

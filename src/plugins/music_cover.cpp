@@ -2,6 +2,8 @@
 // fcc MPV Plugin — 音乐封面图片提取与浏览 实现
 // ============================================================================
 #include "music_cover.h"
+#include "fcp_format.h"
+#include "zip_reader.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -167,8 +169,19 @@ static bool decodeViaWIC(const uint8_t* data, size_t size,
 #include <webp/decode.h>
 
 static bool decodeImageData(const uint8_t* data, size_t size,
-                            const std::string& /*filePath*/,
+                            const std::string& filePath,
                             std::vector<uint8_t>& outRGBA, int& outW, int& outH) {
+    // 0. FCP 容器 (fcc 多层格式, ZIP: mimetype=image/x-fcp) → 图层合成
+    {
+        fcp::FcpDocument doc;
+        if (fcp::parseFcp(data, size, doc)) {
+            if (fcp::compositeFcp(doc, outRGBA)) {
+                outW = doc.canvasW; outH = doc.canvasH;
+                return true;
+            }
+        }
+    }
+
     // 1. stb_image (JPEG, PNG, BMP, GIF, PSD, TGA, HDR, PNM, PIC)
     {
         int w, h, ch;
@@ -623,7 +636,8 @@ void MusicCover::buildDirectory(const std::string& musicPath) {
     if (!fs::is_directory(dir)) return;
 
     static const char* imgExts[] = {
-        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff"
+        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff",
+        ".fcp", ".ora"
     };
 
     std::vector<fs::path> dirImages;

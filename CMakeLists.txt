@@ -427,6 +427,7 @@ endif()
 add_executable(fcc WIN32
     src/image_decoder.cpp
     src/image_save.cpp
+    src/fcp_format.cpp
     src/texture_cache.cpp
     src/gif_player.cpp
     src/webp_player.cpp

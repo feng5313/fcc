@@ -13,6 +13,7 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/video_player.cpp
     src/plugins/mpv_plugin_impl.cpp
     src/plugins/music_cover.cpp
+    src/fcp_format.cpp
     src/plugins/music_lyrics.cpp
     src/plugins/airwave.cpp
     src/plugins/system_audio_capture.cpp
@@ -24,6 +25,9 @@ set(MPV_PLUGIN_SOURCES
 )
 add_library(fcc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})
 target_include_directories(fcc_mpv_plugin PRIVATE src 3rd 3rd/mpv/include)
+# fcp_format.cpp 需要 libwebp 编码（FCP格式音乐封面解码）
+# webp 完整库已包含解码；勿再链接 webpdecoder 系列（同符号 LNK2005 重复定义）
+target_link_libraries(fcc_mpv_plugin PRIVATE webp webputils webpencode sharpyuv)
 set_target_properties(fcc_mpv_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
 if(MSVC)
@@ -82,7 +86,8 @@ endif()
 
 if(WIN32)
     target_link_libraries(fcc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32 windowscodecs ole32 winmm)
-    target_link_libraries(fcc_mpv_plugin PRIVATE webpdecoder webpdspdecode webputilsdecode sharpyuv)
+    # libwebp: webp 完整库(encode+decode), fcp_format 需要;
+    # 勿链接 webpdecoder/webpdspdecode/webputilsdecode — 与 webp 同符号重复(LNK2005)
     if(NOT FCC_USE_DX11)
         find_package(OpenGL REQUIRED)
         if(OPENGL_FOUND)

@@ -30,6 +30,7 @@
 #include "webp/encode.h"
 #include "webp/demux.h"
 #include "webp/mux.h"
+#include "fcp_format.h"
 
 #include <filesystem>
 #include <algorithm>
@@ -138,7 +139,7 @@ void cliPrint(const char* fmt, ...) {
 // 输出格式枚举（仅 stb_image_write 支持的编码格式）
 // ============================================================================
 enum class Fmt {
-    PNG, JPEG, BMP, TGA, WebP,
+    PNG, JPEG, BMP, TGA, WebP, FCP,
     CUR, ANI, XCUR,
     UNSUPPORTED,
 };
@@ -152,6 +153,7 @@ static Fmt fmtFromExt(const std::string& ext) {
     else if (e == ".bmp")                  return Fmt::BMP;
     else if (e == ".tga")                  return Fmt::TGA;
     else if (e == ".webp")                 return Fmt::WebP;
+    else if (e == ".fcp")                  return Fmt::FCP;
     else if (e == ".cur")                  return Fmt::CUR;
     else if (e == ".ani")                  return Fmt::ANI;
     else if (e == ".xcur")                 return Fmt::XCUR;
@@ -186,11 +188,13 @@ static void stbiWriteCallback(void* context, void* data, int size) {
 // ============================================================================
 // 核心编码函数（共享：GUI + CLI）
 // 成功返回 true，失败返回 false（errMsg 填充错误信息）
+// srcPathUtf8: 源图路径（FCP 嵌入 sidecar 元数据用，可空）
 // ============================================================================
 static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
-                     int w, int h, Fmt fmt, int jpegQ, std::string& errMsg) {
+                     int w, int h, Fmt fmt, int jpegQ, std::string& errMsg,
+                     const std::string& srcPathUtf8 = "") {
     if (fmt == Fmt::UNSUPPORTED) {
-        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/CUR/ANI/XCUR）";
+        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/FCP/CUR/ANI/XCUR）";
         return false;
     }
 
@@ -252,6 +256,23 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
         fwrite(webpOutput, 1, webpSize, f);
         fclose(f);
         WebPFree(webpOutput);
+        return true;
+    }
+
+    // FCP: fcc多层容器格式, 单帧=单层 (多层保存由编辑器完成)
+    if (fmt == Fmt::FCP) {
+        std::vector<fcp::FcpLayerInfo> layers(1);
+        layers[0].name = "layer0";
+        layers[0].fccType = "normal";
+        layers[0].w = w;
+        layers[0].h = h;
+        layers[0].rgba.assign(rgba, rgba + (size_t)w * h * 4);
+        // 嵌入源图sidecar元数据(若存在)
+        std::string meta = fcp::readSidecarFccJson(srcPathUtf8);
+        if (!fcp::saveFcpFile(pathToUtf8(fs::path(outPathW)), w, h, layers, meta)) {
+            errMsg = "FCP 编码失败";
+            return false;
+        }
         return true;
     }
 
@@ -412,7 +433,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
 
     Fmt fmt = fmtFromExt(dstFs.extension().string());
     if (fmt == Fmt::UNSUPPORTED) {
-        cliPrint("错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/CUR/ANI/XCUR）: %s\n", dstPath.c_str());
+        cliPrint("错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/FCP/CUR/ANI/XCUR）: %s\n", dstPath.c_str());
         return false;
     }
     int q = (jpegQuality > 0) ? jpegQuality : g_config.jpegQuality;
@@ -590,7 +611,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
 
     std::wstring outPathW = dstFs.wstring();
     std::string errMsg;
-    if (!doEncode(outPathW, pd.pixels->data(), pd.w, pd.h, fmt, q, errMsg)) {
+    if (!doEncode(outPathW, pd.pixels->data(), pd.w, pd.h, fmt, q, errMsg, srcPath)) {
         cliPrint("错误: %s: %s\n", errMsg.c_str(), dstPath.c_str());
         return false;
     }
@@ -627,6 +648,7 @@ bool showSaveAsDialog() {
         L"PNG \x56fe\x7247 (*.png)\0"          L"*.png\0"
         L"JPEG \x56fe\x7247 (*.jpg;*.jpeg)\0"   L"*.jpg;*.jpeg\0"
         L"WebP \x56fe\x7247 (*.webp)\0"         L"*.webp\0"
+        L"FCP \x591a\x5c42 (*.fcp)\0"           L"*.fcp\0"
         L"BMP \x56fe\x7247 (*.bmp)\0"           L"*.bmp\0"
         L"TGA \x56fe\x7247 (*.tga)\0"           L"*.tga\0"
         L"CUR \x5149\x6807 (*.cur)\0"           L"*.cur\0"
@@ -663,11 +685,12 @@ bool showSaveAsDialog() {
         case 1: fmt = Fmt::PNG;  break;
         case 2: fmt = Fmt::JPEG; break;
         case 3: fmt = Fmt::WebP; break;
-        case 4: fmt = Fmt::BMP;  break;
-        case 5: fmt = Fmt::TGA;  break;
-        case 6: fmt = Fmt::CUR;  break;
-        case 7: fmt = Fmt::XCUR; break;
-        case 8: fmt = Fmt::ANI;  break;
+        case 4: fmt = Fmt::FCP;  break;
+        case 5: fmt = Fmt::BMP;  break;
+        case 6: fmt = Fmt::TGA;  break;
+        case 7: fmt = Fmt::CUR;  break;
+        case 8: fmt = Fmt::XCUR; break;
+        case 9: fmt = Fmt::ANI;  break;
         default: fmt = fmtFromExt(outPath.extension().string()); break;
     }
 
@@ -714,7 +737,7 @@ bool showSaveAsDialog() {
 
     // ---- 编码 ----
     std::string errMsg;
-    if (!doEncode(outPathW, pd.pixels->data(), pd.w, pd.h, fmt, g_config.jpegQuality, errMsg)) {
+    if (!doEncode(outPathW, pd.pixels->data(), pd.w, pd.h, fmt, g_config.jpegQuality, errMsg, srcPath)) {
         DeleteFileW(outPathW.c_str());
         v.showToast(std::string(_("保存失败: ")) + errMsg);
         dbgPrint("[另存为] %s: %s\n", errMsg.c_str(), srcPath.c_str());
