@@ -566,13 +566,33 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     break;
   }
   case GLFW_KEY_D:
-    // D键: 仅删除悬停的单条曲线, 不再删除全部线框(全部删除由右键菜单操作)
-    if (g_overlay.hoverCurveIdx >= 0) {
-      g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
-      g_overlay.hoverCurveIdx = -1;
-      g_overlay.hoverAnchorIdx = -1;
-      v.showToast(_("曲线已删除"));
-      v.needsUpdate = true;
+    // 与keybind默认一致: Shift+D=删除悬停曲线, 裸D=删除悬停控制点
+    if (shift) {
+      if (g_overlay.hoverCurveIdx >= 0) {
+        g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
+        g_overlay.hoverCurveIdx = -1;
+        g_overlay.hoverAnchorIdx = -1;
+        v.showToast(_("曲线已删除"));
+        v.needsUpdate = true;
+      }
+    } else if (!ctrl && !alt && g_overlay.visible &&
+               g_overlay.hoverCurveIdx >= 0 && g_overlay.hoverAnchorIdx >= 0) {
+      if (g_overlay.deleteControlPoint(g_overlay.hoverCurveIdx,
+                                       g_overlay.hoverAnchorIdx)) {
+        v.showToast(_("控制点已删除"));
+        v.needsUpdate = true;
+      }
+    }
+    break;
+  case GLFW_KEY_A:
+    // A: 添加控制点(复制悬停锚点, 与keybind默认一致)
+    if (!ctrl && !shift && !alt && g_overlay.visible &&
+        g_overlay.hoverCurveIdx >= 0 && g_overlay.hoverAnchorIdx >= 0) {
+      if (g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
+                                          g_overlay.hoverAnchorIdx)) {
+        v.showToast(_("控制点已添加"));
+        v.needsUpdate = true;
+      }
     }
     break;
   case GLFW_KEY_SPACE:
@@ -1138,6 +1158,23 @@ static void processKeyboard(double curTime) {
     if (!pressed)
       continue; // 只处理边缘触发
 
+    // 文本输入焦点中(如重命名/搜索框/编辑器文字工具): 跳过字符类按键
+    // 避免打字误触发单字母快捷键(如 D=删除控制点, A=添加控制点)
+    // 非字符键(F1/Esc/方向键等)不受影响, 保留其原有行为
+    if (ImGui::GetIO().WantTextInput) {
+      bool isCharKey =
+          (glfwKey >= GLFW_KEY_A && glfwKey <= GLFW_KEY_Z) ||
+          (glfwKey >= GLFW_KEY_0 && glfwKey <= GLFW_KEY_9) ||
+          glfwKey == GLFW_KEY_SPACE || glfwKey == GLFW_KEY_APOSTROPHE ||
+          glfwKey == GLFW_KEY_COMMA || glfwKey == GLFW_KEY_MINUS ||
+          glfwKey == GLFW_KEY_PERIOD || glfwKey == GLFW_KEY_SLASH ||
+          glfwKey == GLFW_KEY_SEMICOLON || glfwKey == GLFW_KEY_EQUAL ||
+          glfwKey == GLFW_KEY_LEFT_BRACKET || glfwKey == GLFW_KEY_RIGHT_BRACKET ||
+          glfwKey == GLFW_KEY_BACKSLASH || glfwKey == GLFW_KEY_GRAVE_ACCENT;
+      if (isCharKey)
+        continue;
+    }
+
     // 查找此按键+modifier对应的所有action（允许一个按键触发多个操作）
     auto actions =
         keybinds().findActions(BindInputType::Keyboard, glfwKey, mods);
@@ -1280,7 +1317,7 @@ static void processKeyboard(double curTime) {
       } else if (action == "toggle_fullscreen") {
         toggleFullscreen(v);
       } else if (action == "delete_curve") {
-        // D键: 仅删除悬停的单条曲线, 不再删除全部线框(全部删除由右键菜单操作)
+        // Shift+D: 仅删除悬停的单条曲线, 不再删除全部线框(全部删除由右键菜单操作)
         if (g_overlay.hoverCurveIdx >= 0) {
           g_overlay.deleteCurve(g_overlay.hoverCurveIdx);
           g_overlay.hoverCurveIdx = -1;
@@ -1307,9 +1344,12 @@ static void processKeyboard(double curTime) {
         // 删除全部线框已移至右键菜单, 禁止按键触发
         continue;
       } else if (action == "delete_ctrl_point") {
-        // Ctrl+D: 删除悬停的控制点(锚点)
-        // 编辑器模式下由handleKeys统一处理(editor_deselect)
-        if (editor::isEditorActive()) continue;
+        // 删除悬停的控制点(锚点), 默认D键(键鼠设置可自定义)
+        if (editor::isEditorActive()) {
+          // 编辑器模式: 统一入口(含toast+历史快照)
+          editor::editorDeleteHoverCtrlPoint();
+          continue;
+        }
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
           if (g_overlay.deleteControlPoint(g_overlay.hoverCurveIdx,
@@ -1319,8 +1359,12 @@ static void processKeyboard(double curTime) {
           }
         }
       } else if (action == "duplicate_ctrl_point") {
-        // Ctrl+Shift+D: 添加控制点(复制悬停的锚点)
-        if (editor::isEditorActive()) continue;
+        // 添加控制点(复制悬停的锚点), 默认A键(键鼠设置可自定义)
+        if (editor::isEditorActive()) {
+          // 编辑器模式: 统一入口(含toast+历史快照)
+          editor::editorDuplicateHoverCtrlPoint();
+          continue;
+        }
         if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
             g_overlay.hoverAnchorIdx >= 0) {
           if (g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
@@ -1451,8 +1495,10 @@ static void processKeyboard(double curTime) {
         // 编辑器模式: 由handleKeys统一处理
         if (editor::isEditorActive()) continue;
       } else if (action == "editor_deselect") {
-        // 编辑器模式: 由handleKeys统一处理
-        if (editor::isEditorActive()) continue;
+        // 编辑器模式: 清除选区(统一入口, 默认Ctrl+D可自定义)
+        if (editor::isEditorActive()) {
+          editor::editorClearSelection();
+        }
       } else if (action == "editor_delete_sel") {
         // 编辑器模式: Del键删除选区像素
         if (editor::isEditorActive()) {

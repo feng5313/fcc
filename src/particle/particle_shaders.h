@@ -65,18 +65,21 @@ uniform int uTestFlags;        // auto-test调试标志: bit1=关闭身体(仅�
 // 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
 // 1) freeList (陈旧活槽丢弃清堵, 不回滚 freeCount); 2) 覆盖 1.5<phase<2.9 拖尾/crackle。
 // 禁抢壳弹/爆星/配额占位(phase≥3); 禁占已在 freeList 的死槽 (双重分配会瞬灭)。
+// 环抢范围=span(=物理CS扫描窗口): 保证活粒子索引恒<span → 渲染/物理无需满池实例化
+// (满池1M实例×昆虫mesh数千顶点会GPU饱和; 见 csRange 计算)
 bool fwAllocChild(out uint ti){
-    uint maxP = uint(uMaxParticlesPhys);  // 粒子池真实大小 (非csRange, 否则昆虫场景下csRange<<freeCount导致分配失败)
+    uint maxP = uint(uMaxParticlesPhys);
+    uint span = max(uint(uFrameParams.y), 512u); // 物理CS窗口=本帧csRange
     for(int t = 0; t < 8; t++){
         uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
         if(pf == 0u || pf > maxP){ atomicAdd(freeCount, 1u); break; }
         uint cand = freeIndices[pf - 1u];
-        if(cand < maxP && particles[cand].velLife.w <= 0.0){ ti = cand; return true; }
+        if(cand < span && particles[cand].velLife.w <= 0.0){ ti = cand; return true; }
         // 陈旧条目: 已消耗, 不 restore (清堵)
     }
     uint base = atomicAdd(fwRing, 1u);
     for(int k = 0; k < 64; k++){
-        uint cand = (base + uint(k) * 40503u + base * 2654435761u) % maxP;
+        uint cand = (base + uint(k) * 40503u + base * 2654435761u) % span;
         float lf = particles[cand].velLife.w;
         if(lf <= 0.0) continue;
         // 仅抢拖尾/crackle; 绝抢 phase≥3 配额占位 (否则 emitterAlive 泄漏→停发)
@@ -1439,17 +1442,19 @@ layout(std430,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
 uint rngState;
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
 float rnd(){return float(xs())/4294967296.0;}
+uniform int uPhysRange; // 物理CS扫描窗口 (=csRange): 环抢范围, 保证活粒子索引恒<窗口
 bool fwAllocChild(out uint ti){
+    uint span = max(uint(uPhysRange), 512u);
     for(int t=0;t<8;t++){
         uint pf=atomicAdd(freeCount,0xFFFFFFFFu);
         if(pf==0u||pf>uMaxParticles){atomicAdd(freeCount,1u);break;}
         uint cand=freeIndices[pf-1u];
-        if(cand<uMaxParticles&&particles[cand].velLife.w<=0.0){ti=cand;return true;}
+        if(cand<span&&particles[cand].velLife.w<=0.0){ti=cand;return true;}
         // 陈旧条目丢弃, 不 restore
     }
     uint base=atomicAdd(fwRing,1u);
     for(int k=0;k<64;k++){
-        uint cand=(base+uint(k)*40503u+base*2654435761u)%uMaxParticles;
+        uint cand=(base+uint(k)*40503u+base*2654435761u)%span;
         float lf=particles[cand].velLife.w;
         if(lf<=0.0)continue;
         // 仅抢普通拖尾 (phase 1.5~2.4); 绝不抢 crackle (phase≥2.5) 让其完整活到 life 终结,
@@ -1461,6 +1466,7 @@ bool fwAllocChild(out uint ti){
     }
     return false;
 }
+// spanE: 主粒子/子粒子共用的窗口限制 (与fwAllocChild同一不变量)
 void main(){
     uint ei=gl_GlobalInvocationID.x; uint acc=0; int em=-1; uint li=0;
     for(uint i=0;i<uEmitterCount;i++){uint c=uint(emitters[i].emitParams.x);if(ei<acc+c){em=int(i);li=ei-acc;break;}acc+=c;}
@@ -1474,6 +1480,9 @@ void main(){
         if(prevAlive>=emMax){atomicAdd(emitterAlive[em],0xFFFFFFFFu);return;}
     }
     uint pi=0xFFFFFFFFu;
+    // 主粒子也限制在物理CS窗口内 (与fwAllocChild同一不变量: 活粒子索引恒<窗口)
+    // freeList 逆序初始化 → 窗口内死槽天然被优先弹出, 仅陈旧高索引条目被跳过
+    uint spanE = max(uint(uPhysRange), 512u);
     for(int t=0;t<8;t++){
         uint prevFree=atomicAdd(freeCount,0xFFFFFFFFu);
         if(prevFree==0u||prevFree>uMaxParticles){
@@ -1481,7 +1490,7 @@ void main(){
             break;
         }
         uint cand=freeIndices[prevFree-1u];
-        if(cand<uMaxParticles && particles[cand].velLife.w<=0.0){ pi=cand; break; }
+        if(cand<spanE && particles[cand].velLife.w<=0.0){ pi=cand; break; }
         // 陈旧活槽: 丢弃不清 count, 继续找下一个
     }
     if(pi>=uMaxParticles){
@@ -1787,9 +1796,48 @@ void main(){
 
 )GLSL";
 
+// === Compute Shader: 活粒子压缩分类 (GPU-driven 渲染前置pass) ===
+// 扫描 [0, uScanRange) 窗口, life>0 的粒子按渲染pass分类压缩到双索引列表:
+//   meshIdx(binding=6): t0,1,2,3,8,11,12,16 → 合并mesh pass (VS按type选mesh范围)
+//   bbIdx  (binding=8): t4,5,6,9,10,13     → billboard pass
+//   t7雨/t14水花/t15水波走独立fullscreen pass, 不入列表 (零实例开销)
+// 计数: meshAlive[0]/bbAlive[1]/hailAlive[2], CPU帧首回读→下帧各pass实例数。
+// 分类的必要性: 烟花(t13)爆发2万+活粒子时, 若mesh pass仍按总活数实例化,
+// 2880顶点×6.4万实例=1.8亿VS顶点(halo再×2) → 30fps。分流后mesh pass实例数
+// 与烟花无关, FPS稳定。
+static const char *kCS_Compact = R"GLSL(#version 430 core
+layout(local_size_x = 64) in;
+struct Particle { vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor; vec4 extra; };
+layout(std430, binding=0) readonly buffer ParticleBuffer { Particle particles[]; };
+layout(std430, binding=6) buffer MeshDrawIndices { uint meshIdx[]; };
+layout(std430, binding=8) buffer BbDrawIndices { uint bbIdx[]; };
+layout(std430, binding=7) buffer AliveCounter {
+    uint meshAlive;   // [0] 合并mesh pass实例数 (t0,1,2,3,11,12,16)
+    uint bbAlive;     // [1] billboard pass实例数 (t4,5,6,9,10,13)
+    uint hailAlive;   // [2] 冰雹写深度pass实例数 (t8, 同时计入meshAlive)
+};
+uniform int uScanRange;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= uint(uScanRange)) return;
+    float life = particles[idx].velLife.w;
+    if (life <= 0.0) return;
+    uint t = uint(particles[idx].typeColor.x);
+    if (t==0u||t==1u||t==2u||t==3u||t==8u||t==11u||t==12u||t==16u) {
+        uint slot = atomicAdd(meshAlive, 1u);
+        meshIdx[slot] = idx;
+        if (t == 8u) atomicAdd(hailAlive, 1u);
+    } else if (t==4u||t==5u||t==6u||t==9u||t==10u||t==13u) {
+        uint slot = atomicAdd(bbAlive, 1u);
+        bbIdx[slot] = idx;
+    }
+}
+)GLSL";
+
 // === 渲染VS: 3D billboard + 翻转效果 ===
 static const char *kVS_Particle = R"GLSL(#version 430 core
 layout(std430, binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
+layout(std430, binding=8) readonly buffer BbDrawIndices { uint bbIdx[]; };
 vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
 vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
 uniform vec2 uScreenSize;
@@ -1826,7 +1874,9 @@ vec3 typeClassicRGB(uint type){
     return vec3(1.0);
 }
 void main(){
-    int pi=gl_InstanceID, vi=gl_VertexID;
+    // GPU-driven: 实例→压缩后的活粒子索引 (compact CS 每帧生成)
+    int vi=gl_VertexID;
+    int pi=int(bbIdx[gl_InstanceID]);
     int base=pi*24;
     vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
     // 视角: 绕 X 旋转 Y/Z — 俯视把高度压进景深, 仰视抬升画面高度感
@@ -2951,6 +3001,7 @@ void main(){
 // ============================================================================
 static const char *kVS_ParticleMesh = R"GLSL(#version 430 core
 layout(std430,binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
+layout(std430,binding=6) readonly buffer MeshDrawIndices { uint meshIdx[]; };
 layout(std430,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
 layout(std430,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[17];};
 uniform vec2 uScreenSize;
@@ -3003,7 +3054,8 @@ if(type==14u)return vec3(0.22,0.42,0.58);
 vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
 float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
 void main(){
-int pi=gl_InstanceID;
+// GPU-driven: 实例→压缩后的活粒子索引 (compact CS 每帧生成)
+int pi=int(meshIdx[gl_InstanceID]);
 int base=pi*24;
 float typeF=particleData[base+16];
 float life=particleData[base+7];
@@ -3711,7 +3763,7 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
  if((type==11u||type==12u) && sat>0.04) litUse=min(lit, 0.78);
  vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,litUse,sat)*(1.0+litUse*0.35),alpha);
 }
-// v40: 公共方向光照 — 从per-type uTypeLight读取(roll°,pitch°,strength)
+// v40: 方向光照 — 从per-type uTypeLight读取(roll°,pitch°,strength)
 // 默认(0,0,1)→ L=normalize(0.3,0.4,0.8) 保持原始look
 {
     vec4 lightParams = uTypeLight[min(type, 16u)];

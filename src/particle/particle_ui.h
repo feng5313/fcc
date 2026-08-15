@@ -75,9 +75,9 @@ struct ParticleSettings {
   // 法线贴图开关 (默认开)
   bool normalMapEnabled = true;
   float normalStrength = 0.3f;
-  // v40: 公共方向光照
+  // v40: 方向光照 (per-emitter)
   float lightDirRoll = 90.0f;  // 水平角度 (度, 0-360; 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮)
-  float lightDirPitch = 90.0f; // 仰角度 (度, 0-360; 0°=正面全亮, 90°=方向光, 180°=逆光, 270°=全暗)
+  float lightDirPitch = 0.0f; // 仰角度 (度, 0-360; 0°=正面全亮, 90°=方向光, 180°=逆光, 270°=全暗)
   float lightDirStr = 1.0f;    // 强度: 0=纯环境光, 1=默认, 2=强
   float envAmbientCoef = 1.0f; // 环境光系数: 0~2, 默认1.0
   // 星尘开关 (昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
@@ -380,8 +380,8 @@ private:
   float fwSfxVolume_ = 1.0f;    // 烟花音效音量 0~1
   int fwMaxRandomKinds_ = 3;    // 随机模型同时种类 1~10
   float viewAngle_ = 0.5f;      // 0=俯视 … 0.5=平视 … 1=仰视
-  float lightDirRoll_ = 80.0f;  // 光照方向旋转 (度, 0-360; 80=上午10点钟阳光)
-  float lightDirPitch_ = 80.0f; // 光照俯仰 (度, 0-360; 80=上午10点钟阳光)
+  float lightDirRoll_ = 90.0f;  // 光照方向旋转 (度, 0-360)
+  float lightDirPitch_ = 0.0f; // 光照俯仰 (度, 0-360; 0=正面全亮, 默认0)
   float lightDirStr_ = 1.0f;    // 光照强度: 0=关, 1=默认, 2=强
   float envAmbientCoef_ = 1.0f; // 环境光系数: 0~2, 默认1.0
 

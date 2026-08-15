@@ -44,6 +44,11 @@ bool editorPasteSelection();  // 粘贴选区像素
 void editorDeleteSelection(); // 删除选区像素(Del键功能)
 bool editorHasClipboardData(); // 是否有剪贴板数据
 
+// 控制点/选区操作 (供keybind系统调用, 支持键鼠设置UI自定义键位)
+bool editorDeleteHoverCtrlPoint();   // 删除悬停控制点(D键, 可自定义)
+bool editorDuplicateHoverCtrlPoint(); // 添加控制点(A键, 可自定义)
+void editorClearSelection();         // 清除选区(Ctrl+D, 可自定义)
+
 // Auto-test API
 void runEditorAutoTest();
 bool editorTestDone();

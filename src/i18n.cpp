@@ -616,7 +616,7 @@ void I18n::initDefaults() {
     t["粘贴曲线"] = "Paste curve";
     t["撤销操作"] = "Undo";
     t["重做操作"] = "Redo";
-    t["删除选中曲线"] = "Delete selected curve (D)";
+    t["删除选中曲线"] = "Delete selected curve (Shift+D)";
     t["删除曲线"] = "Delete Curve";
     t["删除控制点"] = "Delete control point";
     t["添加控制点"] = "Add control point";
@@ -972,6 +972,8 @@ void I18n::initDefaults() {
     t["变化速度"] = "Change Speed";
     t["光照方向"] = "Light Direction";
     t["光照俯仰"] = "Light Pitch";
+    t["光照水平角度"] = "Light Roll";
+    t["光照俯仰角度"] = "Light Pitch°";
     t["光照强度"] = "Light Intensity";
     t["各向异性"] = "Anisotropy";
     t["掠射角边缘散射光效. 关闭=无散射"] = "Grazing-angle edge scattering. Off = no scattering";
@@ -2040,6 +2042,8 @@ void I18n::initDefaults() {
     t["变化速度"] = "変化速度";
     t["光照方向"] = "光照方向";
     t["光照俯仰"] = "光の仰角";
+    t["光照水平角度"] = "光の水平角";
+    t["光照俯仰角度"] = "光の仰角";
     t["光照强度"] = "光の強さ";
     t["各向异性"] = "異方性";
     t["掠射角边缘散射光效. 关闭=无散射"] = "浅い角度でのエッジ散乱. オフ=散乱なし";
@@ -2720,7 +2724,7 @@ void I18n::initDefaults() {
     t["删除所有曲线"] = "Suppr. toutes courbes";
     t["鼠标在控制点上时开关局部物体参数"] = "Basculer paramètres objet local (sur point de contrôle)";
     t["打开/关闭全图物理参数"] = "Ouvrir/fermer paramètres physiques globaux";
-    t["删除选中曲线"] = "Suppr. courbe (D)";
+    t["删除选中曲线"] = "Suppr. courbe (Shift+D)";
     t["删除曲线"] = "Supprimer courbe";
     t["删除控制点"] = "Supprimer point de contrôle";
     t["添加控制点"] = "Ajouter point de contrôle";
@@ -3073,6 +3077,8 @@ void I18n::initDefaults() {
     t["变化速度"] = "Vitesse de changement";
     t["光照方向"] = "Direction lumière";
     t["光照俯仰"] = "Inclinaison lumière";
+    t["光照水平角度"] = "Azimut lumière";
+    t["光照俯仰角度"] = "Inclinaison lumière";
     t["光照强度"] = "Intensité lumière";
     t["各向异性"] = "Anisotropie";
     t["掠射角边缘散射光效. 关闭=无散射"] = "Diffusion au bord en incidence rasante. Désactivé = pas de diffusion";
@@ -3754,7 +3760,7 @@ void I18n::initDefaults() {
     t["删除所有曲线"] = "Alle Kurven loesch.";
     t["鼠标在控制点上时开关局部物体参数"] = "Lokale Objektparameter umschalten (auf Kontrollpunkt)";
     t["打开/关闭全图物理参数"] = "Globale Physikparameter öffnen/schließen";
-    t["删除选中曲线"] = "Kurve loesch. (D)";
+    t["删除选中曲线"] = "Kurve loesch. (Shift+D)";
     t["删除曲线"] = "Kurve löschen";
     t["删除控制点"] = "Kontrollpunkt löschen";
     t["添加控制点"] = "Kontrollpunkt hinzufügen";
@@ -4107,6 +4113,8 @@ void I18n::initDefaults() {
     t["变化速度"] = "Änderungsgeschwindigkeit";
     t["光照方向"] = "Lichtrichtung";
     t["光照俯仰"] = "Lichtneigung";
+    t["光照水平角度"] = "Licht-Rollwinkel";
+    t["光照俯仰角度"] = "Lichtneigung";
     t["光照强度"] = "Lichtintensität";
     t["各向异性"] = "Anisotropie";
     t["掠射角边缘散射光效. 关闭=无散射"] = "Streuende Lichtkanten bei streifendem Einfall. Aus = keine Streuung";
@@ -4788,7 +4796,7 @@ void I18n::initDefaults() {
     t["删除所有曲线"] = "Eliminar todas curvas";
     t["鼠标在控制点上时开关局部物体参数"] = "Alternar parámetros de objeto local (sobre punto de control)";
     t["打开/关闭全图物理参数"] = "Abrir/cerrar parámetros físicos globales";
-    t["删除选中曲线"] = "Eliminar curva (D)";
+    t["删除选中曲线"] = "Eliminar curva (Shift+D)";
     t["删除曲线"] = "Eliminar curva";
     t["删除控制点"] = "Eliminar punto de control";
     t["添加控制点"] = "Añadir punto de control";
@@ -5141,6 +5149,8 @@ void I18n::initDefaults() {
     t["变化速度"] = "Vel. de cambio";
     t["光照方向"] = "Dirección luz";
     t["光照俯仰"] = "Inclinación luz";
+    t["光照水平角度"] = "Azimut luz";
+    t["光照俯仰角度"] = "Inclinación luz";
     t["光照强度"] = "Intensidad luz";
     t["各向异性"] = "Anisotropía";
     t["掠射角边缘散射光效. 关闭=无散射"] = "Dispersión de borde en ángulo rasante. Desactivado = sin dispersión";

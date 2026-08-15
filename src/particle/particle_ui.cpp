@@ -481,10 +481,10 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
     glowB_ = 0.9725f; // #38bdf8
   }
 
-  // 全局共享参数默认值 (恢复默认时也走这条路径)
+  // 面板公共默认值 (恢复默认时也走这条路径; 所有参数最终per-emitter写入)
   viewAngle_ = 0.5f;     // 平视
   lightDirRoll_ = 90.0f; // 默认: 上方亮 (太阳从上方照射)
-  lightDirPitch_ = 90.0f; // 默认: 方向光模式 (有立体感)
+  lightDirPitch_ = 0.0f; // 默认: 正面全亮 (v52: 所有粒子类型默认0)
   lightDirStr_ = 1.0f;
   mouseAttract_ = -0.2f; // 轻排斥
 
@@ -1116,9 +1116,9 @@ void ParticleUI::renderUI() {
   };
 
   if (justOpened) {
-    // 计算图片在屏幕上的右边缘和底部
+    // 计算图片在屏幕上的右边缘和顶部
     float imgR = realSW * 0.5f + 50; // 默认位置（图片未加载时）
-    float imgBottom = realSH - 50;
+    float imgT = 8.0f;
     if (g_viewer.dimsLoaded) {
       float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
       float cy = g_viewer.screenH * 0.5f + g_viewer.offsetY;
@@ -1127,25 +1127,21 @@ void ParticleUI::renderUI() {
       if (g_viewer.isRotated90())
         std::swap(halfW, halfH); // 旋转90/270度时宽高互换
       imgR = cx + halfW;         // 面板左边缘 = 紧贴图片右边缘
-      imgBottom = cy + halfH;    // 图片底部
+      imgT = cy - halfH;         // 图片顶部
     }
 
-    // 估算面板高度（上次关闭前记录的高度，或默认600）
-    // 注意: panelRectValid_在关闭时已重置为false，但 panelBottom_/panelTop_
-    // 仍保留上次值
-    float estPanelH =
-        (panelBottom_ > panelTop_) ? (panelBottom_ - panelTop_) : 600.0f;
+    // v52: 面板顶部与图片顶部对齐 (不再依赖面板高度估算)
     float panelX = imgR;
-    float panelY = imgBottom - estPanelH; // 底部对齐
-    clampPanelToScreen(panelX, panelY, 340.0f, estPanelH);
+    float panelY = imgT; // 顶部对齐
+    clampPanelToScreen(panelX, panelY, 340.0f, 100.0f);
 
     ImGui::SetNextWindowPos(ImVec2(panelX, panelY), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(340, estPanelH), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(340, 600), ImGuiCond_FirstUseEver);
     // AlwaysAutoResize 需要 2~3 帧才能收敛到真实尺寸，设置持续修正帧数
     repositionFrames_ = 3;
-    // 默认吸附: 面板左→图片右, 面板底→图片底
+    // 默认吸附: 面板左→图片右, 面板顶→图片顶
     snapX_ = 1; // panelL→imgR
-    snapY_ = 4; // panelB→imgB
+    snapY_ = 3; // panelT→imgT
   }
   ImGui::SetNextWindowSizeConstraints(
       ImVec2(300, 100), ImVec2(500, (std::min)(2000.0f, realSH - 16.0f)));
@@ -1159,9 +1155,9 @@ void ParticleUI::renderUI() {
     return;
   }
 
-  // 打开后前N帧: 用实际窗口高度精确调整底部对齐
+  // 打开后前N帧: 用实际窗口尺寸精确调整对齐
   // (AlwaysAutoResize模式下，窗口真实尺寸需要数帧才收敛，持续修正确保最终精确对齐)
-  // 之后: 检测高度变化(展开/折叠自定义参数), 保持底部固定向上增长
+  // v52: 顶部锚定 — 顶部对齐图片顶部, 高度向下自然增长
   if (repositionFrames_ > 0 && g_viewer.dimsLoaded) {
     ImVec2 winSize = ImGui::GetWindowSize();
     float cx = g_viewer.screenW * 0.5f + g_viewer.offsetX;
@@ -1171,10 +1167,10 @@ void ParticleUI::renderUI() {
     if (g_viewer.isRotated90())
       std::swap(halfW, halfH);
     float imgR = cx + halfW; // 紧贴图片右边缘
-    float imgBottom = cy + halfH;
+    float imgT = cy - halfH; // 图片顶部
 
     float panelX = imgR;
-    float panelY = imgBottom - winSize.y; // 真正的底部对齐
+    float panelY = imgT; // 真正的顶部对齐
     clampPanelToScreen(panelX, panelY, winSize.x, winSize.y);
     ImGui::SetWindowPos(ImVec2(panelX, panelY));
     repositionFrames_--;
@@ -1182,19 +1178,11 @@ void ParticleUI::renderUI() {
     lastWinH_ = winSize.y;
     lastWinBottom_ = panelY + winSize.y;
   } else if (lastWinH_ > 0 && !snapX_ && !snapY_) {
-    // 检测高度变化(展开/折叠自定义参数等): 保持底部固定, 向上/向下调整
-    // 注意: 吸附状态下由末尾的跟随逻辑处理高度变化, 此处跳过
+    // 检测高度变化(展开/折叠类别): 顶部锚定, 无需重定位
+    // 注意: 吸附状态下由末尾的跟随逻辑处理位置, 此处跳过
     ImVec2 curPos = ImGui::GetWindowPos();
     ImVec2 curSize = ImGui::GetWindowSize();
-    if (fabs(curSize.y - lastWinH_) > 0.5f) {
-      float newY = lastWinBottom_ - curSize.y;
-      float newX = curPos.x;
-      clampPanelToScreen(newX, newY, curSize.x, curSize.y);
-      ImGui::SetWindowPos(ImVec2(newX, newY));
-      lastWinBottom_ = newY + curSize.y;
-    } else {
-      lastWinBottom_ = curPos.y + curSize.y;
-    }
+    lastWinBottom_ = curPos.y + curSize.y;
     lastWinH_ = curSize.y;
   }
 
@@ -1485,85 +1473,8 @@ void ParticleUI::renderUI() {
       ImGui::PopStyleColor();
   }
 
-  ImGui::Separator();
   const bool isRipple = ((ParticleType)selectedType_ == ParticleType::Ripple);
-  ImGui::TextColored(getAccentColor(), _(u8"环境参数"));
-  ImGui::BeginDisabled(isRipple);
-  ImGui::SliderFloat(TI(u8"风力", "##wind").c_str(), &windStrength_, 0.0f,
-                     30.0f, "%.1f");
-  {
-    int windClock = (int)windDirection_;
-    const char *dirNames[] = {_(u8"随机"), u8"1",  u8"2",  u8"3→", u8"4",
-                              u8"5",       u8"6↓", u8"7",  u8"8",  u8"9←",
-                              u8"10",      u8"11", u8"12↑"};
-    ImGui::SliderInt(TI(u8"风向(点)", "##dir").c_str(), &windClock, 0, 12,
-                     dirNames[windClock > 12 ? 0 : windClock]);
-    windDirection_ = (float)windClock;
-  }
-  ImGui::SliderFloat(TI(u8"湍流", "##turb").c_str(), &turbulence_, 0.0f, 2.0f,
-                     "%.2f");
-  ImGui::SliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_,
-                     0.0f, 1.0f, "%.2f");
-  {
-    // 烟花: 并发「一场烟花」(升空壳+爆花占位) 数; 非爆星/曳尾粒子总数
-    const bool isFw = ((ParticleType)selectedType_ == ParticleType::Firework);
-    const char *countLabel = isFw ? u8"烟花个数" : u8"最大粒子数";
-    int countMax = isFw ? 120 : 300;
-    if (isFw && particleCount_ > countMax)
-      particleCount_ = countMax;
-    if (ImGui::SliderInt(TI(countLabel, "##count").c_str(), &particleCount_, 1,
-                         countMax)) {
-      // 原地更新已有emitter的maxParticles, 不重建emitter
-      // 重建会丢失per-emitter状态并触发initialFill爆发
-      if (!emitterIds_.empty() && g_particleSystem) {
-        int nEm = (int)emitterIds_.size();
-        for (int id : emitterIds_) {
-          EmitterConfig &em = g_particleSystem->getEmitter(id);
-          em.maxParticles = std::max(particleCount_ / nEm, 1);
-        }
-      }
-    }
-    if (isFw && ImGui::IsItemHovered())
-      ImGui::SetTooltip(
-          "%s", _(u8"同时存在的烟花场数(升空至爆花消散); 爆星/曳尾不另占名额"));
-  }
-  ImGui::EndDisabled();
-
-  ImGui::Separator();
-  // === 粒子发射位置 ===
-  ImGui::TextColored(getAccentColor(), _(u8"发射位置"));
-  ImGui::BeginDisabled(isRipple);
-  {
-    const char *posModeNames[] = {_(u8"全图"), _(u8"顶部"), _(u8"底部"),
-                                  _(u8"逆风侧"), _(u8"固定位置")};
-    int prevMode = emitPositionMode_;
-    ImGui::SliderInt(
-        TI(u8"位置模式", "##emitpos").c_str(), &emitPositionMode_, 0, 4,
-        posModeNames[emitPositionMode_ > 4 ? 0 : emitPositionMode_]);
-    if (emitPositionMode_ == 4) {
-      // 固定位置: 显示X/Y滑条
-      bool posXChanged = ImGui::SliderFloat(TI(u8"位置X", "##emitpx").c_str(),
-                                            &emitPosX_, 0.0f, 1.0f, "%.2f");
-      bool posYChanged = ImGui::SliderFloat(TI(u8"位置Y", "##emitpy").c_str(),
-                                            &emitPosY_, 0.0f, 1.0f, "%.2f");
-      // 滑条值变化时, 原地更新emitter位置 (与createCustomEmitter中case
-      // 4公式一致) 不重建emitter以避免粒子重置;
-      // scopeW_/scopeH_/scopeOffX_/scopeOffY_已由setupEnvironment设置
-      if ((posXChanged || posYChanged) && !emitterIds_.empty() &&
-          g_particleSystem) {
-        for (int id : emitterIds_) {
-          EmitterConfig &em = g_particleSystem->getEmitter(id);
-          em.posX = scopeOffX_ + (emitPosX_ - 0.5f) * scopeW_;
-          em.posY = scopeOffY_ + (0.5f - emitPosY_) * scopeH_;
-        }
-      }
-    }
-    if (prevMode != emitPositionMode_) {
-      pendingKillAll_ = true; // 清掉旧位置粒子, 让新位置立即生效
-      rebuildCurrentSlotEmitter();
-    }
-  }
-  ImGui::EndDisabled();
+  // v52: 环境参数折叠类别整体移至面板底部 (见下方「碰撞」原位置)
 
   ImGui::Separator();
   ImGui::TextColored(getAccentColor(), _(u8"粒子参数"));
@@ -1755,6 +1666,37 @@ void ParticleUI::renderUI() {
     }
     ImGui::SliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f,
                        30.0f, "%.1f");
+    // === 粒子发射位置 (v52: 原独立类别去除, 参数移到发射率上方) ===
+    {
+      const char *posModeNames[] = {_(u8"全图"), _(u8"顶部"), _(u8"底部"),
+                                    _(u8"逆风侧"), _(u8"固定位置")};
+      int prevMode = emitPositionMode_;
+      ImGui::SliderInt(
+          TI(u8"发射位置", "##emitpos").c_str(), &emitPositionMode_, 0, 4,
+          posModeNames[emitPositionMode_ > 4 ? 0 : emitPositionMode_]);
+      if (emitPositionMode_ == 4) {
+        // 固定位置: 显示X/Y滑条
+        bool posXChanged = ImGui::SliderFloat(TI(u8"位置X", "##emitpx").c_str(),
+                                              &emitPosX_, 0.0f, 1.0f, "%.2f");
+        bool posYChanged = ImGui::SliderFloat(TI(u8"位置Y", "##emitpy").c_str(),
+                                              &emitPosY_, 0.0f, 1.0f, "%.2f");
+        // 滑条值变化时, 原地更新emitter位置 (与createCustomEmitter中case
+        // 4公式一致) 不重建emitter以避免粒子重置;
+        // scopeW_/scopeH_/scopeOffX_/scopeOffY_已由setupEnvironment设置
+        if ((posXChanged || posYChanged) && !emitterIds_.empty() &&
+            g_particleSystem) {
+          for (int id : emitterIds_) {
+            EmitterConfig &em = g_particleSystem->getEmitter(id);
+            em.posX = scopeOffX_ + (emitPosX_ - 0.5f) * scopeW_;
+            em.posY = scopeOffY_ + (0.5f - emitPosY_) * scopeH_;
+          }
+        }
+      }
+      if (prevMode != emitPositionMode_) {
+        pendingKillAll_ = true; // 清掉旧位置粒子, 让新位置立即生效
+        rebuildCurrentSlotEmitter();
+      }
+    }
     {
       const bool isFwEmit =
           ((ParticleType)selectedType_ == ParticleType::Firework);
@@ -1772,6 +1714,30 @@ void ParticleUI::renderUI() {
     if (isRipple && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
       ImGui::SetTooltip("%s",
                         _(u8"全图水波不发射粒子; 在图上移动/点击产生水波"));
+    // === 最大粒子数 (v52: 从环境参数类别移到发射率下方) ===
+    {
+      // 烟花: 并发「一场烟花」(升空壳+爆花占位) 数; 非爆星/曳尾粒子总数
+      const bool isFw = ((ParticleType)selectedType_ == ParticleType::Firework);
+      const char *countLabel = isFw ? u8"烟花个数" : u8"最大粒子数";
+      int countMax = isFw ? 120 : 300;
+      if (isFw && particleCount_ > countMax)
+        particleCount_ = countMax;
+      if (ImGui::SliderInt(TI(countLabel, "##count").c_str(), &particleCount_, 1,
+                           countMax)) {
+        // 原地更新已有emitter的maxParticles, 不重建emitter
+        // 重建会丢失per-emitter状态并触发initialFill爆发
+        if (!emitterIds_.empty() && g_particleSystem) {
+          int nEm = (int)emitterIds_.size();
+          for (int id : emitterIds_) {
+            EmitterConfig &em = g_particleSystem->getEmitter(id);
+            em.maxParticles = std::max(particleCount_ / nEm, 1);
+          }
+        }
+      }
+      if (isFw && ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "%s", _(u8"同时存在的烟花场数(升空至爆花消散); 爆星/曳尾不另占名额"));
+    }
     if ((ParticleType)selectedType_ == ParticleType::Rain) {
       // 全屏雨: 下落速度与粒子 speedBase 同单位 (px/s; 1m=100px → 500≈5m/s)
       ImGui::SliderFloat(TI(u8"下落速度(px/s)", "##fallspd").c_str(),
@@ -1934,7 +1900,7 @@ void ParticleUI::renderUI() {
           float vfxCMax = isRipple ? 1.0f : 1.5f;
           bool vfxCChanged = ImGui::SliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.2f");
           anyVfxChanged = vfxAChanged || vfxBChanged || vfxCChanged;
-          // v40: 光照设置已移到公共区域（各向异性下方）
+          // v52: 光照设置在面板底部「环境参数」折叠类别
           if (pt == ParticleType::Firework) {
             if (fwMaxRandomKinds_ < 1)
               fwMaxRandomKinds_ = 1;
@@ -2139,34 +2105,10 @@ void ParticleUI::renderUI() {
             "%s",
             _(u8"程序化生成的法线贴图, 影响高光和各向异性的方向性效果"));
     }
-    ImGui::EndDisabled(); // 关闭 line 1519 的 BeginDisabled(isRipple)
+    ImGui::EndDisabled(); // 关闭 粒子参数区 的 BeginDisabled(isRipple)
 
-    // v40: 公共方向光照 — 所有粒子类型共享
-    {
-      ImGui::Separator();
-      ImGui::TextColored(getAccentColor(), "%s", _(u8"方向光照"));
-      ImGui::SliderFloat(TI(_(u8"水平角度"), "##lightRoll").c_str(),
-                         &lightDirRoll_, 0.0f, 360.0f, "%.0f°");
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _(u8"光源水平旋转 0-360°: 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮"));
-      ImGui::SliderFloat(TI(_(u8"俯仰角度"), "##lightPitch").c_str(),
-                         &lightDirPitch_, 0.0f, 360.0f, "%.0f°");
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(
-            "%s",
-            _(u8"光照模式 0-360°: 0°=正面全亮, 90°=上方亮(方向光), 180°=逆光边缘亮, 270°=全暗"));
-      ImGui::SliderFloat(TI(_(u8"光照强度"), "##lightStr").c_str(),
-                         &lightDirStr_, 0.0f, 2.0f, "%.2f");
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _(u8"0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"));
-      // per-emitter: 不再写全局, 实时更新在下方emitter循环中
-      // v50: 环境光系数 (全图平均色环境光的强度倍率)
-      ImGui::SliderFloat(TI(_(u8"环境光系数"), "##envAmbCoef").c_str(),
-                         &envAmbientCoef_, 0.0f, 2.0f, "%.2f");
-      if (ImGui::IsItemHovered())
-        ImGui::SetTooltip(
-            "%s", _(u8"环境光=全图平均色×此系数, 0=暗, 0.8=默认, 1=亮"));
-    }
+    // v52: 方向光照/环境光/外部风力叠加/像素碰撞 已并入面板底部「环境参数」折叠类别
+    // per-emitter 实时写入仍在下方emitter循环中
 
     if (!emitterIds_.empty() && g_particleSystem) {
       int nEm = (int)emitterIds_.size();
@@ -2235,8 +2177,52 @@ void ParticleUI::renderUI() {
     }
   }
 
+  // v52: 环境参数折叠类别位于面板底部 (默认折叠)
+  // 内含: 风力/风向/湍流/视角 + 方向光照4参数 + 微风/声浪系数 + 像素碰撞
   ImGui::Separator();
-  ImGui::TextColored(getAccentColor(), _(u8"外部风力叠加"));
+  if (ImGui::CollapsingHeader(TI(u8"环境参数", "###envparams").c_str())) {
+  ImGui::BeginDisabled(isRipple);
+  ImGui::SliderFloat(TI(u8"风力", "##wind").c_str(), &windStrength_, 0.0f,
+                     30.0f, "%.1f");
+  {
+    int windClock = (int)windDirection_;
+    const char *dirNames[] = {_(u8"随机"), u8"1",  u8"2",  u8"3→", u8"4",
+                              u8"5",       u8"6↓", u8"7",  u8"8",  u8"9←",
+                              u8"10",      u8"11", u8"12↑"};
+    ImGui::SliderInt(TI(u8"风向(点)", "##dir").c_str(), &windClock, 0, 12,
+                     dirNames[windClock > 12 ? 0 : windClock]);
+    windDirection_ = (float)windClock;
+  }
+  ImGui::SliderFloat(TI(u8"湍流", "##turb").c_str(), &turbulence_, 0.0f, 2.0f,
+                     "%.2f");
+  ImGui::SliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_,
+                     0.0f, 1.0f, "%.2f");
+  ImGui::EndDisabled();
+
+  // v40/v52: 方向光照 — per-emitter 参数, 随当前slot设置/写入, 并入环境参数类别
+  ImGui::SliderFloat(TI(_(u8"光照水平角度"), "##lightRoll").c_str(),
+                     &lightDirRoll_, 0.0f, 360.0f, "%.0f°");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", _(u8"光源水平旋转 0-360°: 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮"));
+  ImGui::SliderFloat(TI(_(u8"光照俯仰角度"), "##lightPitch").c_str(),
+                     &lightDirPitch_, 0.0f, 360.0f, "%.0f°");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip(
+        "%s",
+        _(u8"光照模式 0-360°: 0°=正面全亮, 90°=上方亮(方向光), 180°=逆光边缘亮, 270°=全暗"));
+  ImGui::SliderFloat(TI(_(u8"光照强度"), "##lightStr").c_str(),
+                     &lightDirStr_, 0.0f, 2.0f, "%.2f");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", _(u8"0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"));
+  // per-emitter: 不再写全局, 实时更新在下方emitter循环中
+  // v50: 环境光系数 (全图平均色环境光的强度倍率)
+  ImGui::SliderFloat(TI(_(u8"环境光系数"), "##envAmbCoef").c_str(),
+                     &envAmbientCoef_, 0.0f, 2.0f, "%.2f");
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip(
+        "%s", _(u8"环境光=全图平均色×此系数, 0=暗, 0.8=默认, 1=亮"));
+
+  // v52: 外部风力叠加系数并入环境参数类别 (原独立类别去除)
   // per-type 独立参数: 微风/声浪系数由 applyTypeDefaults() 设置默认值
   // 用户可通过滑条调节, 切换类型/恢复默认时重置为该类型的默认值
   ImGui::SliderFloat(TI(u8"微风系数", "##breeze").c_str(), &breezeScale_, 0.0f,
@@ -2244,12 +2230,12 @@ void ParticleUI::renderUI() {
   ImGui::SliderFloat(TI(u8"声浪系数", "##airwave").c_str(), &airwaveScale_,
                      0.0f, 30000.0f, "%.0f");
 
-  ImGui::Separator();
-  ImGui::TextColored(getAccentColor(), _(u8"碰撞"));
+  // v52: 像素碰撞并入环境参数类别 (原「碰撞」类别去除)
   ImGui::BeginDisabled(isRipple);
   ImGui::Checkbox(TI(u8"像素碰撞", "##pcoll").c_str(),
                   &pixelCollision_);
   ImGui::EndDisabled();
+  } // 环境参数折叠类别 (默认折叠)
 
   ImGui::Separator();
   // 自动持久化: 用户修改任何参数时, 自动保存到当前媒体的.fcc.json
@@ -2584,7 +2570,7 @@ ParticleSettings ParticleUI::getSettings() const {
   s.anisoStrength = anisoStrength_;
   s.normalMapEnabled = normalMapEnabled_;
   s.normalStrength = normalStrength_;
-  // v40: 公共方向光照
+  // v40: 方向光照 (per-emitter)
   s.lightDirRoll = lightDirRoll_;
   s.lightDirPitch = lightDirPitch_;
   s.lightDirStr = lightDirStr_;
@@ -2651,7 +2637,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   anisoStrength_ = s.anisoStrength;
   normalMapEnabled_ = s.normalMapEnabled;
   normalStrength_ = s.normalStrength;
-  // v40: 公共方向光照
+  // v40: 方向光照 (per-emitter)
   lightDirRoll_ = s.lightDirRoll;
   lightDirPitch_ = s.lightDirPitch;
   lightDirStr_ = s.lightDirStr;

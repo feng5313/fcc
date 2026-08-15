@@ -172,6 +172,9 @@ static PFN_CHECKFRAMEBUFFERSTATUS myCheckFramebufferStatus = nullptr;
 #ifndef GL_SHADER_STORAGE_BARRIER_BIT
 #define GL_SHADER_STORAGE_BARRIER_BIT 0x2000
 #endif
+#ifndef GL_COMMAND_BARRIER_BIT
+#define GL_COMMAND_BARRIER_BIT 0x0040
+#endif
 #ifndef GL_UNIFORM_BARRIER_BIT
 #define GL_UNIFORM_BARRIER_BIT 0x0004
 #endif
@@ -256,7 +259,6 @@ static PFN_CHECKFRAMEBUFFERSTATUS myCheckFramebufferStatus = nullptr;
 
 typedef void (*PFN_COPYBUFFERSUBDATA)(GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr);
 static PFN_COPYBUFFERSUBDATA myCopyBufferSubData = nullptr;
-
 static bool glFuncsLoaded = false;
 
 static void* getGLFunc(const char* name) {
@@ -371,8 +373,14 @@ struct ParticleSystem::GPUResources {
     GLuint freeListSSBO = 0;
     // 璁℃暟鍣?SSBO (binding=2): [freeCount, aliveCount, ...]
     GLuint counterSSBO = 0;
-    // 鍙戝皠鍣ㄦ暟鎹?SSBO (binding=3)
+    // 収灏鍣ㄦ暟鎹?SSBO (binding=3)
     GLuint emitterSSBO = 0;
+
+    // GPU-driven compact 渲染: 活粒子索引分类压缩 (mesh/billboard双列表)
+    GLuint compactProgram = 0;        // CS: 扫描窗口→双索引列表+分类计数(下帧回读)
+    GLuint meshIndexSSBO = 0;   // binding=6: mesh pass 活粒子索引 (t0,1,2,3,8,11,12,16)
+    GLuint bbIndexSSBO = 0;     // binding=8: billboard pass 活粒子索引 (t4,5,6,9,10,13)
+    GLuint counterAliveSSBO = 0; // binding=7: [meshAlive, bbAlive, hailAlive] (帧首回读)
 
     // Compute shaders
     GLuint physicsProgram = 0;
@@ -452,6 +460,27 @@ bool ParticleSystem::init(int maxParticles) {
     gpu_->emitProgram = glShaderCache::buildProgramCS("particle_emit", kCS_Emit);
     if (!gpu_->emitProgram) { shutdown(); return false; }
 
+    // ---- GPU-driven compact CS + 资源 ----
+    gpu_->compactProgram = glShaderCache::buildProgramCS("particle_compact", kCS_Compact);
+    if (!gpu_->compactProgram) { shutdown(); return false; }
+    // drawIndices: 双列表各=窗口最大值(maxParticles, 安全侧)
+    glGenBuffers(1, &gpu_->meshIndexSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->meshIndexSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (size_t)maxParticles * sizeof(uint32_t),
+                 nullptr, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    glGenBuffers(1, &gpu_->bbIndexSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->bbIndexSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (size_t)maxParticles * sizeof(uint32_t),
+                 nullptr, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    // 分类活数计数SSBO (binding=7): [meshAlive, bbAlive, hailAlive], render()帧首回读
+    glGenBuffers(1, &gpu_->counterAliveSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterAliveSSBO);
+    uint32_t initAlive[16] = {}; // 全零
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initAlive), initAlive, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
     // ---- 缂栬瘧娓叉煋鐫€鑹插櫒 ----
     gpu_->renderProgram = glShaderCache::buildProgramVSFS("particle_render", kVS_Particle, kFS_Particle);
     if (!gpu_->renderProgram) { shutdown(); return false; }
@@ -479,6 +508,10 @@ void ParticleSystem::shutdown() {
         if (gpu_->freeListSSBO) glDeleteBuffers(1, &gpu_->freeListSSBO);
         if (gpu_->counterSSBO) glDeleteBuffers(1, &gpu_->counterSSBO);
         if (gpu_->emitterSSBO) glDeleteBuffers(1, &gpu_->emitterSSBO);
+        if (gpu_->meshIndexSSBO) glDeleteBuffers(1, &gpu_->meshIndexSSBO);
+        if (gpu_->bbIndexSSBO) glDeleteBuffers(1, &gpu_->bbIndexSSBO);
+        if (gpu_->counterAliveSSBO) glDeleteBuffers(1, &gpu_->counterAliveSSBO);
+        if (gpu_->compactProgram) glDeleteProgram(gpu_->compactProgram);
         if (gpu_->physicsProgram) glDeleteProgram(gpu_->physicsProgram);
         if (gpu_->emitProgram) glDeleteProgram(gpu_->emitProgram);
         if (gpu_->renderProgram) glDeleteProgram(gpu_->renderProgram);
@@ -650,6 +683,12 @@ void ParticleSystem::killAllParticles() {
     for (auto& em : emitters_)
         em.emitAccumulator = 0.0f;
     fwEmitSoftStart_ = true;
+    // 全池清零后无任何活粒子 → 窗口下限同步归零, 恢复按需扩窗
+    csRangeFloor_ = 0;
+    // 渲染实例数同步归零 (否则下帧仍按旧值 draw 死槽)
+    lastMeshAlive_ = 0;
+    lastBbAlive_ = 0;
+    lastHailAlive_ = 0;
 }
 
 int ParticleSystem::recommendedCapacity() const {
@@ -939,12 +978,11 @@ void ParticleSystem::update(float dt) {
     envUBO.boundsMax[1] = env_.boundMaxY;
     envUBO.boundsMax[2] = env_.boundMaxZ;
     envUBO.boundsMax[3] = env_.viewPivotY; // 缂╂斁鏋㈣酱 Y
-    // CS 澶勭悊鑼冨洿: 涓?renderInstanceCount_ 鍚岀悊
-    // 鏃犵儫鑺辨椂娲昏穬绮掑瓙鍦ㄤ綆绱㈠紩锛屾寜鍙戝皠鍣ㄥ閲忚鍓彲閬垮厤姣忓抚鎵弧姹?1M
-    // 鏈夌儫鑺辨椂鐜舰鎶㈡Ы浼氬啓楂樼储寮?鈫?蹇呴』婊℃睜 (鍚﹀垯 freeList 鍥炴敹浼氳 csRange 鎴柇)
+    // CS 处理范围: 与 renderInstanceCount_ 同理, 活跃粒子按需扩窗
+    // fwAllocChild 环抢/候选均限制在 [0, csRange) 内 → 活粒子索引恒 < csRange,
+    // 烟花不再需要满池 (旧"有烟花必须满池1M"导致昆虫mesh满实例化→GPU饱和2fps)
     int totalEmit = stats_.emitAccumulator;
     int emCap = 0;
-    bool sparseOk = true;
     const float emitBoostCs = particleEmitBoost();
     const bool emitBoostingCs = emitBoostCs > 1.001f;
     for (const auto& em : emitters_) {
@@ -953,16 +991,14 @@ void ParticleSystem::update(float dt) {
             emCap += boostedMaxParticles(em, emitBoostCs, maxParticles_);
         else
             emCap += std::max(em.maxParticles, 0);
-        if (em.type == ParticleType::Firework && em.emitRate > 0.0f)
-            sparseOk = false;
     }
     int alive = std::max(stats_.activeParticles, 0);
-    int csRange = maxParticles_;
-    if (sparseOk) {
-        csRange = std::max(emCap, alive) * 2 + 256;
-        if (csRange < 512) csRange = 512;
-        if (csRange > maxParticles_) csRange = maxParticles_;
-    }
+    // 窗口单调不减 (csRangeFloor_): 防止 alive 读数回退时窗外活粒子漏扫描; killAll 重置
+    int csRange = std::max(emCap, alive) * 2 + 512;
+    if (csRange < 512) csRange = 512;
+    if (csRange > maxParticles_) csRange = maxParticles_;
+    if (csRange < csRangeFloor_) csRange = csRangeFloor_;
+    csRangeFloor_ = csRange;
 
     envUBO.frameParams[0] = dt;
     envUBO.frameParams[1] = (float)csRange; // CS鍙鐞哰0, csRange)鑼冨洿鐨勭矑瀛?
@@ -1178,6 +1214,10 @@ void ParticleSystem::update(float dt) {
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
 
+            // 环抢范围=物理CS窗口: 保证fwAllocChild分配的索引恒<csRange
+            GLint prLoc = myGetUniformLocation(gpu_->emitProgram, "uPhysRange");
+            if (prLoc >= 0) myUniform1i(prLoc, csRange);
+
             int emitGroups = (totalEmit + 63) / 64;
             myDispatchCompute(emitGroups, 1, 1);
             myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -1235,23 +1275,6 @@ void ParticleSystem::update(float dt) {
                 }
                 if (stats_.activeParticles <= 0) s_stickyTypes = 0;
 
-                // DEBUG: 读取星尘计数器
-                {
-                    static int s_dustLog = 0;
-                    if (s_dustLog < 30) {
-                        s_dustLog++;
-                        uint32_t dustTry = (49 < 56) ? cntSnap[49] : 0;
-                        uint32_t dustOk = (50 < 56) ? cntSnap[50] : 0;
-                        uint32_t dustFail = (51 < 56) ? cntSnap[51] : 0;
-                        uint32_t fc = cntSnap[0];
-                        FILE* df = nullptr;
-                        fopen_s(&df, "particle_render_debug.log", "a");
-                        if (df) {
-                            fprintf(df, "DUST COUNTERS: try=%u ok=%u fail=%u freeCount=%u\n", dustTry, dustOk, dustFail, fc);
-                            fclose(df);
-                        }
-                    }
-                }
 
                 unsigned mortar = cntSnap[34], lightB = cntSnap[35], heavyB = cntSnap[36], crackle = cntSnap[37];
                 if (needSfx) fireworkSfxEnsureAsync(); // 鏈夌儫鑺卞彂灏勫櫒鍗抽鐑? 涓嶅繀绛夌涓€鍝?
@@ -1280,55 +1303,24 @@ void ParticleSystem::update(float dt) {
         typeMask |= s_stickyTypes;
     }
     drawTypeMask_ = typeMask ? typeMask : 0u;
-    // 涓庝笂鏂?CS csRange 鍚屼竴濂椾笂鐣?(鏃犵儫鑺辨椂浣庣储寮曞瘑闆?
+    // 渲染实例数 ≥ 本帧物理CS窗口 (csRangeFloor_): fwAllocChild分配限制在窗口内,
+    // 活粒子索引恒 < csRange → 烟花/昆虫星尘不再触发满池1M实例化 (2fps根因)
     {
-        int emCap = 0;
-        bool sparseOk = true;
-        for (const auto& em : emitters_) {
-            if (em.type >= ParticleType::Count) continue;
-            emCap += std::max(em.maxParticles, 0);
-            if (em.type == ParticleType::Firework && em.emitRate > 0.0f)
-                sparseOk = false;
-        }
-        if ((typeMask & (1u << 13)) != 0)
-            sparseOk = false;
         int alive = std::max(stats_.activeParticles, 0);
         // 基于发射器配置容量(emCap) + 少量余量, 避免GPU处理大量无效instance
         // 原emCap*2+256对少量粒子(如昆虫20)浪费巨大(512 instance × 6936索引)
-        // 昆虫星尘子粒子由fwAllocChild在池中任意位置分配, 需要额外余量
-        bool hasInsect = false;
+        int emCap = 0;
         for (const auto& em : emitters_) {
-            if (em.type == ParticleType::Insect) { hasInsect = true; break; }
+            if (em.type >= ParticleType::Count) continue;
+            emCap += std::max(em.maxParticles, 0);
         }
-        int extra = hasInsect ? 128 : 16; // 昆虫星尘需要更大余量
+        // 昆虫星尘/烟花爆星子粒子窗口由 csRangeFloor_ 保证覆盖
+        int extra = 64;
         int need = std::max(emCap, alive) + extra;
         if (need < 32) need = 32;
-        if (!sparseOk || need > maxParticles_)
-            need = maxParticles_;
+        if (need < csRangeFloor_) need = csRangeFloor_;
+        if (need > maxParticles_) need = maxParticles_;
         renderInstanceCount_ = need;
-    }
-
-    // DEBUG: 输出update状态
-    {
-        static int s_updFrame = 0;
-        if (s_updFrame < 10) {
-            s_updFrame++;
-            FILE* f = nullptr;
-            fopen_s(&f, "particle_render_debug.log", "a");
-            if (!f) {
-                // 后备: 系统临时目录
-                char tmpPath[MAX_PATH];
-                GetTempPathA(MAX_PATH, tmpPath);
-                char logPath[MAX_PATH];
-                snprintf(logPath, MAX_PATH, "%sparticle_render_debug.log", tmpPath);
-                fopen_s(&f, logPath, "a");
-            }
-            if (f) {
-                fprintf(f, "update %d: drawTypeMask_=0x%08X activeParticles=%d renderInstanceCount_=%d maxParticles=%d\n",
-                        s_updFrame, drawTypeMask_, stats_.activeParticles, renderInstanceCount_, maxParticles_);
-                fclose(f);
-            }
-        }
     }
 
     glUseProgram(0);
@@ -1970,91 +1962,49 @@ void ParticleSystem::drawFullscreenRipples(bool testMode) {
 void ParticleSystem::render(uint32_t textureAtlas) {
     if (!initialized_ || !gpu_) return;
 
-    // DEBUG: 输出渲染状态到日志文件 (前30帧 或 有活跃粒子时每60帧记录一次)
-    {
-        static int s_logFrame = 0;
-        static int s_logSkip = 0;
-        static bool s_versionLogged = false;
-        bool shouldLog = false;
-        if (!s_versionLogged) shouldLog = true;
-        if (drawTypeMask_ != 0 && s_logFrame < 20) shouldLog = true;
-        if (drawTypeMask_ == 0 && s_logFrame < 3) shouldLog = true;
-        s_logSkip++;
-        if (drawTypeMask_ != 0 && s_logSkip >= 60) { s_logSkip = 0; shouldLog = true; }
-        if (shouldLog) {
-            s_logFrame++;
-            s_versionLogged = true;
-            FILE* f = nullptr;
-            fopen_s(&f, "particle_render_debug.log", "a");
-            if (!f) {
-                // 后备: 系统临时目录
-                char tmpPath[MAX_PATH];
-                GetTempPathA(MAX_PATH, tmpPath);
-                char logPath[MAX_PATH];
-                snprintf(logPath, MAX_PATH, "%sparticle_render_debug.log", tmpPath);
-                fopen_s(&f, logPath, "a");
-            }
-            if (f) {
-                fprintf(f, "=== FCC %s build=%s ===\n", FCC_VERSION_STR, FCC_BUILD_TYPE);
-                const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 13);
-                bool needBB = (drawTypeMask_ & bbMask) != 0 || (drawTypeMask_ & (1u << 16)) != 0;
-                fprintf(f, "frame %d: drawTypeMask_=0x%08X renderInstanceCount_=%d needBillboard=%d\n",
-                        s_logFrame, drawTypeMask_, renderInstanceCount_, needBB ? 1 : 0);
-                // 列出所有emitter信息
-                for (size_t i = 0; i < emitters_.size() && i < 8; i++) {
-                    const auto& em = emitters_[i];
-                    fprintf(f, "  emitter[%zu] type=%d emitRate=%.1f maxParticles=%d\n",
-                            i, (int)em.type, em.emitRate, em.maxParticles);
-                }
-                // type=16的vfxB (发光强度)
-                fprintf(f, "  typeVfx[16] = (%.2f, %.2f, %.2f, %.2f)\n",
-                        typeVfx_[16][0], typeVfx_[16][1], typeVfx_[16][2], typeVfx_[16][3]);
-
-                // 扫描粒子缓冲区，统计各type的存活粒子
-                glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
-                int scanCount = std::min(renderInstanceCount_, maxParticles_);
-                std::vector<float> pdata((size_t)scanCount * 24);
-                if (myGetBufferSubData)
-                    myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, pdata.size() * sizeof(float), pdata.data());
-                int typeCount[17] = {};
-                int insectVariant[10] = {};
-                int sparkWithTex42 = 0;
-                for (int i = 0; i < scanCount; i++) {
-                    float life = pdata[i * 24 + 7];
-                    if (life <= 0.0f) continue;
-                    int ptype = (int)pdata[i * 24 + 16];
-                    if (ptype >= 0 && ptype < 17) typeCount[ptype]++;
-                    if (ptype == 16) {
-                        int texIdx = (int)pdata[i * 24 + 17];
-                        int isv = texIdx - 148;
-                        if (isv >= 0 && isv < 10) insectVariant[isv]++;
-                    }
-                    if (ptype == 4) {
-                        int texIdx = (int)pdata[i * 24 + 17];
-                        float hue = pdata[i * 24 + 18];
-                        if (texIdx == 42) sparkWithTex42++;
-                        if (s_logFrame <= 3)
-                            fprintf(f, "  SPARK particle idx=%d texIdx=%d hue=%.1f life=%.2f size=%.1f\n",
-                                    i, texIdx, hue, life, pdata[i * 24 + 3]);
-                    }
-                }
-                fprintf(f, "  particle type counts: ");
-                for (int t = 0; t < 17; t++) if (typeCount[t] > 0) fprintf(f, "t%d=%d ", t, typeCount[t]);
-                fprintf(f, "\n  insect variants: ");
-                for (int v = 0; v < 10; v++) if (insectVariant[v] > 0) fprintf(f, "v%d=%d ", v, insectVariant[v]);
-                fprintf(f, "\n  spark tex42 count=%d\n", sparkWithTex42);
-                glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-                fclose(f);
-            }
-        }
-    }
-
     // 确保compute shader写入对vertex shader可见
     myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    // ===== GPU-driven compact: 压缩活粒子索引 → drawIndices =====
+    // 渲染实例数=上一帧分类活数 (本帧帧首回读), draw 走普通 instanced:
+    // indirect draw (glDrawArraysIndirect) 在本机 NVIDIA 驱动上静默失效
+    // (GPU CS 写入 + renderOnly CPU 直写两条路径均 0 像素), 改用已被雨/水波
+    // 验证可见的 instanced draw。GPU 负载与 indirect 完全相同: 实例数=活粒子数
+    // 零死槽, 死粒子由 VS life<=0 cull; 爆发帧 1 帧滞后(下帧补上)。
+    {
+        // 1) 回读上一帧分类活粒子数 → 本帧各pass实例数
+        //    (此处上一帧 compact 早已完成; update() 内已有回读同步点, 零额外同步)
+        uint32_t prevAlive[3] = {};
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterAliveSSBO);
+        if (myGetBufferSubData)
+            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(prevAlive), prevAlive);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        lastMeshAlive_ = (prevAlive[0] <= (uint32_t)maxParticles_) ? (int)prevAlive[0] : 0;
+        lastBbAlive_   = (prevAlive[1] <= (uint32_t)maxParticles_) ? (int)prevAlive[1] : 0;
+        lastHailAlive_ = (prevAlive[2] <= (uint32_t)maxParticles_) ? (int)prevAlive[2] : 0;
 
-    // 纭繚compute shader鍐欏叆瀵箆ertex shader鍙
-    myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        // 2) CPU清零计数 (跨组可见最稳)
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterAliveSSBO);
+        uint32_t zeros[16] = {}; // ≥shader block 64B
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(zeros), zeros);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
+        // 3) compact: 窗口扫描→分类压缩索引+计数 (计数供下帧回读)
+        glUseProgram(gpu_->compactProgram);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, gpu_->counterAliveSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
+        GLint crLoc = myGetUniformLocation(gpu_->compactProgram, "uScanRange");
+        if (crLoc >= 0) myUniform1i(crLoc, renderInstanceCount_);
+        int compactGroups = (renderInstanceCount_ + 63) / 64;
+        myDispatchCompute(compactGroups, 1, 1);
+        myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        glUseProgram(0);
+
+    }
+    // VS读取分类索引: mesh pass=6, billboard pass=8
+    myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
+    myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
     // 鏇茬嚎 mask 绾圭悊蹇呴』鍦ㄦ湰 GL 涓婁笅鏂囦笂浼?
     flushMaskTextures();
 
@@ -2183,7 +2133,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (meshCounts_[8] > 0 && (mask & (1u << 8)) != 0) {
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, 8);
-            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[8], renderInstanceCount_);
+            // GPU-driven: 冰雹写深度实例数=lastHailAlive_ (compact分类索引+VS cull)
+            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[8], lastHailAlive_);
         }
         if (myDepthMask) myDepthMask(GL_FALSE);
         // Pass 1a: 单draw-call渲染所有mesh类型 (shader中按粒子type自动选择mesh范围)
@@ -2217,10 +2168,11 @@ void ParticleSystem::render(uint32_t textureAtlas) {
                 loc = myGetUniformLocation(meshProgram_, "uHaloPass");
                 if (loc >= 0) {
                     myUniform1i(loc, 1);
-                    myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
+                    // GPU-driven: 实例数=lastMeshAlive_ (compact分类索引+VS cull)
+                    myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, lastMeshAlive_);
                     myUniform1i(loc, 0);
                 }
-                myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
+                myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, lastMeshAlive_);
             }
         }
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -2294,7 +2246,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         // Pass 2a: 闈炲彂鍏?billboard
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         myBindVertexArray(gpu_->dummyVAO);
-        myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
+        // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
+        myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, lastBbAlive_);
         myBindVertexArray(0);
 
         // Pass 2b: 鍙戝厜 billboard additive
@@ -2302,12 +2255,14 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         myUniform1i(loc, 2);
         myBlendFunc(GL_SRC_ALPHA, GL_ONE);
         myBindVertexArray(gpu_->dummyVAO);
-        myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
+        // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
+        myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, lastBbAlive_);
         myBindVertexArray(0);
     }
 
     glDisable(GL_BLEND);
     glUseProgram(0);
+
 }
 
 // ============================================================================
@@ -2430,7 +2385,26 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (!gpu_ || !initialized_) return;
 
     // 鍗曠矑瀛愭敞鍏ヨ矾寰? 浠?1 涓疄渚? 閬垮厤鎸夋弧姹犲疄渚嬪寲鎷栧灝 GPU
+    // 单粒子注入路径: 1个实例 (索引0=注入槽), 用drawIndices直接模式等效
     renderInstanceCount_ = 1;
+
+    // 单粒子注入路径: 1个实例 (注入槽0), 普通 instanced draw
+    // (indirect draw 在本机 NVIDIA 驱动静默失效, 见 render() compact 块注释)
+    renderInstanceCount_ = 1;
+    lastMeshAlive_ = 1; lastBbAlive_ = 1; lastHailAlive_ = (lastInjectType_ == 8) ? 1 : 0;
+    {
+        // 注入槽0 → 双索引列表头 (mesh+bb都写, VS按uCurrentType/type自身cull)
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->meshIndexSSBO);
+        uint32_t di = 0;
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(di), &di);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->bbIndexSSBO);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(di), &di);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
+    // VS读取分类索引: mesh pass=6, billboard pass=8
+    myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
+    myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
 
     // 无发射器时仍给特效默认值, 避免 uTypeVfx/uTypeLight 全0
     for (int i = 0; i < (int)ParticleType::Count; i++) {
@@ -2590,8 +2564,6 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
                 // 非additive: 用GL_ONE,GL_ONE_MINUS_SRC_ALPHA (premultiplied over)
                 {
                     loc = myGetUniformLocation(meshProgram_, "uHaloPass");
-                    dbgPrint("[particle_render] uHaloPass loc=%d maxDraw=%d renderInst=%d\n",
-                             loc, maxDraw, renderInstanceCount_);
                     if (loc >= 0) {
                         myUniform1i(loc, 1);
                         myDrawArraysInstanced(GL_TRIANGLES, 0, maxDraw, renderInstanceCount_);
@@ -2674,7 +2646,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     myUniform1i(loc, 1);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     myBindVertexArray(gpu_->dummyVAO);
-    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
+    if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, 1);
+    else myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
     myBindVertexArray(0);
 
     // Pass 2b: 鍙戝厜绫诲瀷 (additive blend)
@@ -2682,7 +2655,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     myUniform1i(loc, 2);
     myBlendFunc(GL_SRC_ALPHA, GL_ONE);
     myBindVertexArray(gpu_->dummyVAO);
-    myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
+    if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, 1);
+    else myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
     myBindVertexArray(0);
 
     glDisable(GL_BLEND);

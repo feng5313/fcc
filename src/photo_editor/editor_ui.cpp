@@ -4052,10 +4052,61 @@ static bool pasteFromSystemClipboard(std::vector<uint8_t>& outRgba, int& outW, i
 
 // ============================================================================
 // 键盘快捷键 — 工具切换/退出由keybind系统(input_handler)处理
-// 这里只处理编辑器内部数据操作(Ctrl+Z/Y/A/D/C/X/V), 因为需要访问编辑器私有状态
+// 控制点操作(D删点/A加点)也通过keybind系统查询绑定 → 支持键鼠设置UI自定义
+// 这里只处理需要访问编辑器私有状态的内部操作(Ctrl+Z/Y/A/C/X/V, 清除选区)
 // ============================================================================
+// 检查悬停控制点有效性 (编辑器模式, 供keybind分发调用)
+static bool editorHoverCtrlPtValid(){
+    return g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+           g_overlay.hoverAnchorIdx >= 0 &&
+           g_overlay.hoverCurveIdx < (int)g_overlay.currentCurves().size();
+}
+// D键(可自定义): 删除悬停控制点
+bool editorDeleteHoverCtrlPoint(){
+    if(!editorHoverCtrlPtValid())return false;
+    if(g_overlay.deleteControlPoint(g_overlay.hoverCurveIdx,
+                                    g_overlay.hoverAnchorIdx)){
+        g_viewer.showToast(_("控制点已删除"));
+        g_viewer.needsUpdate=true;
+        pushHistorySnapshot();
+        return true;
+    }
+    return false;
+}
+// A键(可自定义): 添加控制点(复制悬停锚点)
+bool editorDuplicateHoverCtrlPoint(){
+    if(!editorHoverCtrlPtValid())return false;
+    if(g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
+                                       g_overlay.hoverAnchorIdx)){
+        g_viewer.showToast(_("控制点已添加"));
+        g_viewer.needsUpdate=true;
+        pushHistorySnapshot();
+        return true;
+    }
+    return false;
+}
+// 清除选区(editor_deselect行为, 供keybind分发调用)
+void editorClearSelection(){
+    auto&ctx=editorCtx();
+    ctx.selection.clear();
+    if(g_overlay.activeCurveOverride){
+        g_overlay.activeCurveOverride->clear();
+        g_overlay.resetInteraction();
+    }
+    for(auto&lyr:ctx.layers){
+        if(lyr&&lyr->isCurveLayer){
+            std::fill(lyr->eraseMask.begin(),lyr->eraseMask.end(),0);
+            lyr->texDirty=true;
+        }
+    }
+    ctx.markDirty();
+    pushHistorySnapshot();
+}
+
 static void handleKeys(){
     auto&ctx=editorCtx();ImGuiIO&io=ImGui::GetIO();
+    // 文本输入焦点中(文件名输入框/文字工具): 跳过字符键, 防打字误触发快捷键
+    if(io.WantTextInput)return;
     if(io.KeyCtrl){
         // 统一Undo/Redo: undoHistory()/redoHistory()同时恢复图层和曲线
         // edScale方案: 渲染端自动修正baseW/canvasW差异, 无需手动同步baseW
@@ -4077,47 +4128,8 @@ static void handleKeys(){
             // overlay→layer同步由per-frame sync自动处理(创建curve图层+pushHistorySnapshot)
         }
         // Del键删除选区像素现由keybind系统统一处理(editor_delete_sel)
-        // Ctrl+D: 悬停在控制点上时删除控制点，否则清除选区(editor_deselect)
-        if(ImGui::IsKeyPressed(ImGuiKey_D)){
-            if(io.KeyShift){
-                // Ctrl+Shift+D: 添加控制点
-                if(g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
-                   g_overlay.hoverAnchorIdx >= 0 &&
-                   g_overlay.hoverCurveIdx < (int)g_overlay.currentCurves().size()){
-                    if(g_overlay.duplicateControlPoint(g_overlay.hoverCurveIdx,
-                                                       g_overlay.hoverAnchorIdx)){
-                        g_viewer.showToast(_("控制点已添加"));
-                        g_viewer.needsUpdate=true;
-                        pushHistorySnapshot();
-                    }
-                }
-            } else if(g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
-                      g_overlay.hoverAnchorIdx >= 0 &&
-                      g_overlay.hoverCurveIdx < (int)g_overlay.currentCurves().size()){
-                // Ctrl+D on control point: 删除控制点
-                if(g_overlay.deleteControlPoint(g_overlay.hoverCurveIdx,
-                                                 g_overlay.hoverAnchorIdx)){
-                    g_viewer.showToast(_("控制点已删除"));
-                    g_viewer.needsUpdate=true;
-                    pushHistorySnapshot();
-                }
-            } else {
-                // Ctrl+D not on control point: 清除选区(原editor_deselect行为)
-                ctx.selection.clear();
-                if(g_overlay.activeCurveOverride){
-                    g_overlay.activeCurveOverride->clear();
-                    g_overlay.resetInteraction();
-                }
-                for(auto&lyr:ctx.layers){
-                    if(lyr&&lyr->isCurveLayer){
-                        std::fill(lyr->eraseMask.begin(),lyr->eraseMask.end(),0);
-                        lyr->texDirty=true;
-                    }
-                }
-                ctx.markDirty();
-                pushHistorySnapshot();
-            }
-        }
+        // Ctrl+D清除选区也由keybind系统统一分发(editor_deselect →
+        // editorClearSelection), 支持键鼠设置UI自定义
         // Ctrl+C/X/V: 有选区时操作选区, 无选区时操作曲线
         if(ImGui::IsKeyPressed(ImGuiKey_C)){
             if(ctx.selection.hasSelection()) {
@@ -4178,6 +4190,9 @@ static void handleKeys(){
         }
         if(ImGui::IsKeyPressed(ImGuiKey_I)&&io.KeyShift)invertSelection(ctx.selection);
     }
+    // 控制点操作(D删点/A加点)已由keybind系统(input_handler)统一分发,
+    // 调用本文件的editorDeleteHoverCtrlPoint/editorDuplicateHoverCtrlPoint,
+    // 支持键鼠设置UI自定义键位
 }
 
 // 棋盘格背景由renderer.cpp在GPU层渲染, 此处无需额外绘制

@@ -279,7 +279,7 @@ void KeyBindSystem::initDefaults() {
        "Ctrl+V"},
       {BindInputType::Keyboard, GLFW_KEY_Z, BIND_MOD_CTRL, "undo", "Ctrl+Z"},
       {BindInputType::Keyboard, GLFW_KEY_Y, BIND_MOD_CTRL, "redo", "Ctrl+Y"},
-      {BindInputType::Keyboard, GLFW_KEY_D, BIND_MOD_NONE, "delete_curve", "D"},
+      {BindInputType::Keyboard, GLFW_KEY_D, BIND_MOD_SHIFT, "delete_curve", "Shift+D"},
       // Shift+D删除全部线框已移除, 改由右键菜单"删除全部线框"操作
       {BindInputType::Keyboard, GLFW_KEY_E, BIND_MOD_NONE, "edit_curve_physics",
        "E"},
@@ -293,10 +293,10 @@ void KeyBindSystem::initDefaults() {
        "Ctrl+A"},
       {BindInputType::Keyboard, GLFW_KEY_D, BIND_MOD_CTRL, "editor_deselect",
        "Ctrl+D"},
-      {BindInputType::Keyboard, GLFW_KEY_D, BIND_MOD_CTRL, "delete_ctrl_point",
-       "Ctrl+D"},
-      {BindInputType::Keyboard, GLFW_KEY_D, BIND_MOD_CTRL | BIND_MOD_SHIFT,
-       "duplicate_ctrl_point", "Ctrl+Shift+D"},
+      {BindInputType::Keyboard, GLFW_KEY_D, BIND_MOD_NONE, "delete_ctrl_point",
+       "D"},
+      {BindInputType::Keyboard, GLFW_KEY_A, BIND_MOD_NONE,
+       "duplicate_ctrl_point", "A"},
       {BindInputType::Keyboard, GLFW_KEY_DELETE, BIND_MOD_NONE, "editor_delete_sel",
        "Del"},
       {BindInputType::Keyboard, GLFW_KEY_I, BIND_MOD_CTRL | BIND_MOD_SHIFT, "editor_invert_sel",
@@ -432,6 +432,61 @@ void KeyBindSystem::loadFromJson(const std::string &jsonPath) {
       // Step 3: Add all user-loaded bindings
       for (auto &b : loaded) {
         merged.push_back(b);
+      }
+
+      // Step 4: One-time migration for changed default keybindings
+      // 旧默认组合(2026-08前): delete_curve=D, delete_ctrl_point=Ctrl+D,
+      // duplicate_ctrl_point=Ctrl+Shift+D
+      // 新默认组合: delete_curve=Shift+D, delete_ctrl_point=D,
+      // duplicate_ctrl_point=A
+      // 若用户JSON中这三个action仍是旧默认组合(未自定义过), 整组迁移到新默认
+      // 任一被自定义则视为用户有意修改, 保持用户配置不动
+      {
+        auto findLoaded = [&](const std::string &action) -> const KeyBinding * {
+          for (auto &b : merged) {
+            if (b.action == action && b.inputType == BindInputType::Keyboard)
+              return &b;
+          }
+          return nullptr;
+        };
+        // 便捷构造: 键盘绑定
+        auto kb = [](int key, int mods, const char *action,
+                     const char *desc) -> KeyBinding {
+          return {BindInputType::Keyboard, key, mods, action, desc};
+        };
+        const KeyBinding *oldDelCurve = findLoaded("delete_curve");
+        const KeyBinding *oldDelPt = findLoaded("delete_ctrl_point");
+        const KeyBinding *oldDupPt = findLoaded("duplicate_ctrl_point");
+        bool delCurveOldDefault = oldDelCurve && oldDelCurve->key == GLFW_KEY_D &&
+                                  oldDelCurve->modifiers == BIND_MOD_NONE;
+        bool delPtOldDefault = oldDelPt && oldDelPt->key == GLFW_KEY_D &&
+                               oldDelPt->modifiers == BIND_MOD_CTRL;
+        bool dupPtOldDefault = oldDupPt && oldDupPt->key == GLFW_KEY_D &&
+                               oldDupPt->modifiers ==
+                                   (BIND_MOD_CTRL | BIND_MOD_SHIFT);
+        if (delCurveOldDefault && delPtOldDefault && dupPtOldDefault) {
+          // 移除三个旧默认绑定
+          merged.erase(std::remove_if(merged.begin(), merged.end(),
+                                      [](const KeyBinding &b) {
+                                        return b.inputType ==
+                                                   BindInputType::Keyboard &&
+                                               (b.action == "delete_curve" ||
+                                                b.action ==
+                                                    "delete_ctrl_point" ||
+                                                b.action ==
+                                                    "duplicate_ctrl_point");
+                                      }),
+                       merged.end());
+          // 加入新默认绑定
+          merged.push_back(
+              kb(GLFW_KEY_D, BIND_MOD_SHIFT, "delete_curve", "Shift+D"));
+          merged.push_back(
+              kb(GLFW_KEY_D, BIND_MOD_NONE, "delete_ctrl_point", "D"));
+          merged.push_back(
+              kb(GLFW_KEY_A, BIND_MOD_NONE, "duplicate_ctrl_point", "A"));
+          dbgPrint("[键鼠] 已迁移旧默认键位: 删除线框D→Shift+D, "
+                   "删除控制点Ctrl+D→D, 添加控制点Ctrl+Shift+D→A\n");
+        }
       }
 
       m_bindings = merged;

@@ -1283,7 +1283,7 @@ void renderContextMenu() {
       {
         std::string sc = keybinds().shortcutForAction("delete_curve");
         if (sc.empty())
-          sc = "D";
+          sc = "Shift+D";
         if (ImGui::MenuItem(_("删除曲线"), sc.c_str(), false, onCurve)) {
           g_overlay.deleteCurve(s_menuCurveIdx);
           v.showToast(_("曲线已删除"));
@@ -1298,7 +1298,7 @@ void renderContextMenu() {
         {
           std::string scDelPt = keybinds().shortcutForAction("delete_ctrl_point");
           if (scDelPt.empty())
-            scDelPt = "Ctrl+D";
+            scDelPt = "D";
           if (ImGui::MenuItem(_("删除控制点"), scDelPt.c_str(), false, onCtrlPt)) {
             if (g_overlay.deleteControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
               v.showToast(_("控制点已删除"));
@@ -1310,7 +1310,7 @@ void renderContextMenu() {
         {
           std::string scDupPt = keybinds().shortcutForAction("duplicate_ctrl_point");
           if (scDupPt.empty())
-            scDupPt = "Ctrl+Shift+D";
+            scDupPt = "A";
           if (ImGui::MenuItem(_("添加控制点"), scDupPt.c_str(), false, onCtrlPt)) {
             if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
               v.showToast(_("控制点已添加"));
@@ -1744,7 +1744,7 @@ void renderContextMenu() {
       {
         std::string sc = keybinds().shortcutForAction("delete_curve");
         if (sc.empty())
-          sc = "D";
+          sc = "Shift+D";
         if (ImGui::MenuItem(_("删除曲线"), sc.c_str(), false, onCurve)) {
           g_overlay.deleteCurve(s_menuCurveIdx);
           v.showToast(_("曲线已删除"));
@@ -1759,7 +1759,7 @@ void renderContextMenu() {
         {
           std::string scDelPt = keybinds().shortcutForAction("delete_ctrl_point");
           if (scDelPt.empty())
-            scDelPt = "Ctrl+D";
+            scDelPt = "D";
           if (ImGui::MenuItem(_("删除控制点"), scDelPt.c_str(), false, onCtrlPt)) {
             if (g_overlay.deleteControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
               v.showToast(_("控制点已删除"));
@@ -1771,7 +1771,7 @@ void renderContextMenu() {
         {
           std::string scDupPt = keybinds().shortcutForAction("duplicate_ctrl_point");
           if (scDupPt.empty())
-            scDupPt = "Ctrl+Shift+D";
+            scDupPt = "A";
           if (ImGui::MenuItem(_("添加控制点"), scDupPt.c_str(), false, onCtrlPt)) {
             if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
               v.showToast(_("控制点已添加"));

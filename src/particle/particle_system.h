@@ -230,7 +230,7 @@ struct EmitterConfig {
     float normalStrength = 0.3f;
     // 方向光照 (per-emitter: 渲染时从emitter读取, 不再用全局值)
     float lightDirRoll = 90.0f;   // 水平角度 (度, 0-360)
-    float lightDirPitch = 90.0f;  // 仰角度 (度, 0-360)
+    float lightDirPitch = 0.0f;   // 仰角度 (度, 0-360; 0=正面全亮, 默认0)
     float lightDirStr = 1.0f;     // 强度: 0=纯环境光, 1=默认, 2=强
     float envAmbientCoef = 1.0f;  // 环境光系数: 0~2, 默认1.0
     // 外部风力叠加系数 (per-emitter: 微风/声浪对该emitter的影响倍率)
@@ -522,6 +522,19 @@ private:
     int maxParticles_ = 0;
     // 烟花: killAll/切图后首帧禁止按大 dt 一次打光整份壳配额
     bool fwEmitSoftStart_ = false;
+    // 物理CS扫描窗口下限 (单调不减, killAll时重置):
+    // fwAllocChild 环抢限制在窗口内 → 活粒子索引恒 < 窗口;
+    // 渲染实例数 ≥ 本帧窗口, 替代旧"有烟花必须满池"逻辑 (满池1M×mesh实例化→2fps)
+    int csRangeFloor_ = 0;
+    // 上一帧 compact 的分类活粒子数 (帧首从 counterSSBO 回读, 紧随 update 的回读同步点):
+    // 本帧各 pass instanced draw 的实例数 — 与烟花等无关的分类计数:
+    //   mesh pass: 叶/瓣/雪壳外的mesh类+冰雹+烟/雾/昆虫 (烟花爆发不影响)
+    //   bb pass: 火星/萤火虫/雪花/闪电/火焰/烟花
+    //   hail pass: 冰雹写深度 (同时计入mesh, 单独计数避免mesh pass写深时多画)
+    // GPU负载与 indirect draw 完全相同(零死槽), 爆发帧1帧滞后(下帧补上)
+    int lastMeshAlive_ = 0;
+    int lastBbAlive_ = 0;
+    int lastHailAlive_ = 0;
 
     // 碰撞系统
     uint32_t collisionTexture_ = 0;
