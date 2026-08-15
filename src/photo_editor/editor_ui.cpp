@@ -1639,13 +1639,13 @@ static void handleSaveAs(){
             if(dotPos!=std::string::npos) baseName = baseName.substr(0,dotPos);
         }
         if(baseName.empty()) baseName = "image";
-        std::string defName = baseName + ".ora";
+        std::string defName = baseName + ".fcp";
         wchar_t szFile[MAX_PATH] = {};
         MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
         OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-        ofn.lpstrFilter = L"OpenRaster(多层)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0WebP\0*.webp\0ICO(多分辨率)\0*.ico\0ANI(动画)\0*.ani\0All\0*.*\0";
+        ofn.lpstrFilter = L"FCP(多层,高压缩)\0*.fcp\0OpenRaster(多层)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0WebP\0*.webp\0ICO(多分辨率)\0*.ico\0ANI(动画)\0*.ani\0All\0*.*\0";
         ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrDefExt = L"ora"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        ofn.lpstrDefExt = L"fcp"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
         if(!GetSaveFileNameW(&ofn)) return;
         std::wstring ws(szFile);
         s_saveAsPath.resize(WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,nullptr,0,nullptr,nullptr)-1);
@@ -1665,13 +1665,13 @@ static void browseSaveAsPath(){
         if(dotPos!=std::string::npos) baseName = baseName.substr(0,dotPos);
     }
     if(baseName.empty()) baseName = "image";
-    std::string defName = baseName + ".ora";
+    std::string defName = baseName + ".fcp";
     wchar_t szFile[MAX_PATH] = {};
     MultiByteToWideChar(CP_UTF8,0,defName.c_str(),-1,szFile,MAX_PATH);
     OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-    ofn.lpstrFilter = L"OpenRaster(多层)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0WebP\0*.webp\0ICO(多分辨率)\0*.ico\0ANI(动画)\0*.ani\0All\0*.*\0";
+    ofn.lpstrFilter = L"FCP(多层,高压缩)\0*.fcp\0OpenRaster(多层)\0*.ora\0PNG\0*.png\0JPEG\0*.jpg\0BMP\0*.bmp\0WebP\0*.webp\0ICO(多分辨率)\0*.ico\0ANI(动画)\0*.ani\0All\0*.*\0";
     ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrDefExt = L"ora"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    ofn.lpstrDefExt = L"fcp"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
     if(GetSaveFileNameW(&ofn)){
         std::wstring ws(szFile);
         s_saveAsPath.resize(WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,nullptr,0,nullptr,nullptr)-1);
@@ -2466,7 +2466,7 @@ static void renderRightPanel(){
                 ofn.hwndOwner = nullptr;
                 ofn.lpstrFile = szFile;
                 ofn.nMaxFile = MAX_PATH;
-                ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora\0所有文件\0*.*\0";
+                ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcp\0所有文件\0*.*\0";
                 ofn.nFilterIndex = 1;
                 ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
                 if (GetOpenFileNameW(&ofn)) {

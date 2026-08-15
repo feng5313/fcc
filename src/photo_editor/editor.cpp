@@ -2068,7 +2068,7 @@ bool editorSave(bool saveAs) {
     std::string outPath;
     if (saveAs || ctx.sourceImagePath.empty()) {
 #ifdef _WIN32
-        // 默认文件名 = 原始文件名(去扩展名) + .ora
+        // 默认文件名 = 原始文件名(去扩展名) + .fcp
         std::string baseName;
         if (!ctx.sourceImagePath.empty()) {
             auto slashPos = ctx.sourceImagePath.find_last_of("/\\");
@@ -2089,7 +2089,7 @@ bool editorSave(bool saveAs) {
         outPath.resize(WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr) - 1);
         WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, outPath.data(), (int)outPath.size()+1, nullptr, nullptr);
 #else
-        outPath = ctx.sourceImagePath.empty() ? "edited.ora" : ctx.sourceImagePath + "_edited.ora";
+        outPath = ctx.sourceImagePath.empty() ? "edited.fcp" : ctx.sourceImagePath + "_edited.fcp";
 #endif
     } else {
         outPath = ctx.sourceImagePath;
