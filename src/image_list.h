@@ -102,6 +102,13 @@ public:
     /// 检查是否已包含某个路径（去重用）
     bool contains(const fs::path& p) const;
 
+    /// 运行期添加单个媒体文件到列表（如编辑器「另存为」产出的新文件）。
+    /// 按 isImageFile 当前模式校验（尊重 musicOnly / clothOnly / MPV 开关），
+    /// 去重后追加并按 Explorer 逻辑序重排（快速 provisional 排序立即生效，
+    /// 与 addPluginFiles 相同的 startAsyncSortOnly 后台精排）。必须主线程调用。
+    /// @return true 表示新条目已加入
+    bool addFile(const fs::path& p);
+
 private:
     void cancelAsyncList();
     /// 后台：枚举 dir 内媒体 + Explorer/逻辑排序

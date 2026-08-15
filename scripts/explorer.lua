@@ -274,6 +274,45 @@ local VIDEO_EXTS = {
     [".mpg"]=true, [".mpeg"]=true, [".ts"]=true, [".3gp"]=true,
 }
 
+-- Media extensions the C++ list may hold (imageExtensions + video + music).
+-- Lua-side coarse filter: C++ addFile re-validates per current list mode
+-- (musicOnly / clothOnly / MPV availability). Keep in sync with image_list.cpp.
+local MEDIA_EXTS = {
+    -- images
+    [".jpg"]=true, [".jpeg"]=true, [".png"]=true, [".gif"]=true,
+    [".webp"]=true, [".bmp"]=true, [".tga"]=true, [".tif"]=true,
+    [".tiff"]=true, [".ico"]=true, [".svg"]=true, [".pcx"]=true,
+    [".cur"]=true, [".ani"]=true, [".xcur"]=true, [".ora"]=true,
+    [".fcp"]=true,
+    -- videos
+    [".mp4"]=true, [".mkv"]=true, [".avi"]=true, [".mov"]=true,
+    [".wmv"]=true, [".flv"]=true, [".webm"]=true, [".m4v"]=true,
+    [".mpg"]=true, [".mpeg"]=true, [".ts"]=true, [".m2ts"]=true,
+    [".3gp"]=true, [".vob"]=true, [".ogv"]=true, [".mts"]=true,
+    -- music
+    [".mp3"]=true, [".flac"]=true, [".wav"]=true, [".ogg"]=true,
+    [".oga"]=true, [".m4a"]=true, [".aac"]=true, [".opus"]=true,
+    [".wma"]=true, [".ape"]=true, [".mka"]=true, [".aiff"]=true,
+    [".aif"]=true, [".amr"]=true, [".mid"]=true, [".midi"]=true,
+    [".ac3"]=true, [".dts"]=true, [".alac"]=true, [".caf"]=true,
+    [".cue"]=true,
+}
+
+local function isMediaPath(path)
+    local ext = path:match("%.([^.]+)$")
+    if not ext then return false end
+    return MEDIA_EXTS["." .. ext:lower()] == true
+end
+
+-- Path normalization for equality (lowercase + forward slashes, no trailing).
+-- C++ normPathKey uses weakly_canonical + backslash; Lua only needs a stable
+-- in-memory key against ImageList sources built by this same helper.
+local function normKey(path)
+    local s = path:gsub("\\", "/"):lower()
+    if #s > 1 and s:sub(-1) == "/" then s = s:sub(1, -2) end
+    return s
+end
+
 local function isVideoPath(path)
     local ext = path:match("%.([^.]+)$")
     if not ext then return false end
@@ -372,6 +411,102 @@ local followCurrent = true   -- ←/→/Del 后跟焦；用户滚轮后取消
 local suppressEdgeUntil = 0  -- 跟焦后短暂禁止边缘滚动，避免立刻把中心顶偏
 local m_wasVisible = false
 local lastScreenWidth = 0  -- track screen resize to trigger recenter
+
+-- ── Editor session reconciliation ───────────────────────────────────────────
+-- 编辑器退出后，将其存盘产物补进预览条列表（目录对账模式）：
+--   1. 进入编辑器时对编辑源目录做基线快照 {name → size}
+--   2. 退出时重列目录并对账：
+--      • 新文件（不在基线）且不在列表 → fcc.add_file_to_list（C++ 再校验+重排）
+--      • size 变化（覆盖已有文件 / 原位保存）→ 失效其缩略图 → 重新解码新内容
+--   3. 好处：无需编辑器侧信号，外部工具存的新文件同样被收进来
+local edSessionActive = false
+local edSourcePath = nil
+local edBaseline = nil   -- dir snapshot at editor entry: { [name] = size }
+local edAddedCount = 0   -- last reconciliation: files added (debug)
+
+local function isFccInternalName(name)
+    local lower = name:lower()
+    if lower == "fcc.jpg" or lower == ".fcc.json" or lower == ".icc.json" then
+        return true
+    end
+    return lower:match("^%.fcc_") ~= nil  -- .fcc_cache/.fcc_cover_*/.fcc_bak...
+end
+
+-- Snapshot directory listing into { [name] = size } (media files only)
+local function snapshotDir(dir)
+    local snap = {}
+    local json, cnt = fcc.list_files(dir, "*")
+    if not json or not cnt or cnt <= 0 then return snap end
+    local ok, items = pcall(fcc.json_decode, json)
+    if not ok or type(items) ~= "table" then return snap end
+    for _, it in ipairs(items) do
+        local name = it and it.name
+        if name and type(name) == "string" and name ~= "" and not it.isDir
+           and isMediaPath(name) and not isFccInternalName(name) then
+            snap[name] = it.size or 0
+        end
+    end
+    return snap
+end
+
+local function reconcileDirAfterEditor()
+    edAddedCount = 0
+    if not edSourcePath or edSourcePath == "" or not edBaseline then return end
+    local dir = getDir(edSourcePath)
+    if dir == "" then return end
+
+    -- Current list membership (normalized keys) for O(1) lookup
+    local known = {}
+    local n = fcc.get_file_count()
+    for i = 0, n - 1 do
+        local p = fcc.get_file_path(i)
+        if p and p ~= "" then known[normKey(p)] = true end
+    end
+
+    local now = snapshotDir(dir)
+    local sep = dir:match("\\") and "\\" or "/"
+    local added = 0
+    local refreshed = 0
+    for name, size in pairs(now) do
+        local baseSize = edBaseline[name]
+        if baseSize == nil then
+            -- New file since editor entry → add to list if not listed yet
+            if fcc.add_file_to_list then
+                local full = dir .. sep .. name
+                if not known[normKey(full)] then
+                    if fcc.add_file_to_list(full) then
+                        added = added + 1
+                        known[normKey(full)] = true
+                    end
+                end
+            end
+        elseif baseSize ~= size then
+            -- Overwritten in place (or original source saved by editor):
+            -- invalidate GPU thumb + host cache → re-decode on next request
+            local full = dir .. sep .. name
+            if M.thumbs[full] then
+                freeThumbEntry(full, true)
+                for i = #M.thumbOrder, 1, -1 do
+                    if M.thumbOrder[i] == full then
+                        table.remove(M.thumbOrder, i)
+                    end
+                end
+                refreshed = refreshed + 1
+            end
+        end
+    end
+    edAddedCount = added
+
+    if added > 0 then
+        -- fileCount 变化会经 fileChanged 跟焦重新居中；此处再强制一次，防止
+        -- added 条目恰好插在当前项之前导致 curIdx 与 lastFileIdx 双双位移而未触发
+        lastFileIdx = -1
+        log("editorReconcile: added " .. added .. " refreshed " .. refreshed
+            .. " file(s) in " .. dir)
+    elseif refreshed > 0 then
+        log("editorReconcile: refreshed " .. refreshed .. " thumb(s) in " .. dir)
+    end
+end
 
 -- ── Utilities ───────────────────────────────────────────────────────────────
 local function tr(key)  return fcc.tr(key) end
@@ -967,7 +1102,31 @@ local function renderUI()
     end
 
     -- 编辑模式: 暂停预览条渲染（但不改变 visible 状态，退出编辑后自动恢复）
+    -- 会话跟踪：进入时对编辑源目录做基线快照；退出时对账，把编辑器存盘的
+    -- 新文件补进列表、并刷新被覆盖文件的缩略图
     local editorActive = fcc.config_get("__editor_active", "bool")
+    if editorActive and not edSessionActive then
+        edSessionActive = true
+        edSourcePath = fcc.viewer_get_current_source and
+                       fcc.viewer_get_current_source() or nil
+        edAddedCount = 0
+        edBaseline = nil
+        if edSourcePath and edSourcePath ~= "" then
+            local dir = getDir(edSourcePath)
+            if dir ~= "" then
+                edBaseline = snapshotDir(dir)
+                local nBase = 0
+                for _ in pairs(edBaseline) do nBase = nBase + 1 end
+                log("editor session start: " .. edSourcePath
+                    .. " (baseline " .. nBase .. " media entries)")
+            end
+        end
+    elseif not editorActive and edSessionActive then
+        edSessionActive = false
+        reconcileDirAfterEditor()
+        edSourcePath = nil
+        edBaseline = nil
+    end
     if editorActive then
         if m_wasVisible then
             m_wasVisible = false
@@ -1144,10 +1303,11 @@ M._debug = function()
         if cp then coverInfo = (fcc.file_exists(cp) and "file" or "nofile") .. "|" .. cp end
     end
     return string.format(
-        "visible=%s fileCount=%d curIdx=%d scroll=%.0f/%.0f cOff=%.0f/%.0f thumbs=%d/%d thumbSize=%d hovered=%d edgeSpeed=%.0f req=%s cover=%s",
+        "visible=%s fileCount=%d curIdx=%d scroll=%.0f/%.0f cOff=%.0f/%.0f thumbs=%d/%d thumbSize=%d hovered=%d edgeSpeed=%.0f req=%s cover=%s edited=%s/added=%d",
         tostring(M.visible), fcc.get_file_count(), fcc.get_current_file_index(),
         M.scrollOffset, M.scrollTarget, M_contentOffset, M_contentOffsetTarget,
-        nr, nt, THUMB(), M.hoveredIdx, M.edgeScrollSpeed, curInfo, coverInfo)
+        nr, nt, THUMB(), M.hoveredIdx, M.edgeScrollSpeed, curInfo, coverInfo,
+        tostring(edSessionActive), edAddedCount)
 end
 filmstrip_debug = M._debug
 

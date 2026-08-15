@@ -706,6 +706,13 @@ typedef struct FccHostApi {
     // or in text editors (as path text). Returns true on success.
     bool (*clipboard_copy_file)(const char* utf8Path);
 
+    // ---- v23: Runtime add of a single media file to the image list (append-only) ----
+    // Appends the file (if valid per current list mode and not already present),
+    // re-sorts logically (Explorer natural order), and keeps the current item.
+    // Use case: photo editor "Save As" produced a new file; the filmstrip then
+    // reflects it after the editor exits. Main thread only. Returns true if added.
+    bool (*add_file_to_list)(const char* utf8Path);
+
 } FccHostApi;
 
 // ============================================================================
