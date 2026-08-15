@@ -2515,7 +2515,7 @@
       "lightDirStr": 1.0,
       "normalMapEnabled": false,
       "normalStrength": 0.3,
-      "paramAlpha": 0.820105791091919,
+      "paramAlpha": 1.0,
       "paramBounce": 0.3,
       "paramEmitRate": 6.0,
       "paramGravity": 9.800000190734863,
@@ -2620,8 +2620,8 @@
       "glowB": 0.9725,
       "glowG": 0.7412,
       "glowR": 0.2196,
-      "lightDirPitch": 26.0,
-      "lightDirRoll": 26.0,
+      "lightDirPitch": 15.0,
+      "lightDirRoll": 41.0,
       "lightDirStr": 1.0,
       "normalMapEnabled": false,
       "normalStrength": 0.3,
@@ -2648,8 +2648,8 @@
       "useCustomColor": false,
       "vfxA": 0.18,
       "vfxB": 1.0,
-      "vfxC": 0.81,
-      "vfxD": 0.58,
+      "vfxC": 0.7,
+      "vfxD": 0.66,
       "vfxE": 0.8,
       "vfxF": 0.76,
       "viewAngle": 0.5,
@@ -2701,5 +2701,5 @@
     "windWavelength": 0.4
   },
   "rotation": 0,
-  "ts": 1786774659
+  "ts": 1786776066
 }
