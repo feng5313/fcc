@@ -740,6 +740,7 @@ public:
         s->Release();
         return 1;
         } // retry循环
+        return 0; // retry耗尽(流变更协商超过4次) — 视为无输出
     }
 
     void close() {
