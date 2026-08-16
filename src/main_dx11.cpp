@@ -782,6 +782,7 @@ int main(int argc, char **argv) {
           "  --shader_cache           生成着色器缓存到 exe 旁 .cache\\shader_cache 目录\n"
           "  --associate_file_types[=ext1,ext2,...]  关联媒体文件类型并退出（无参数=全部）\n"
           "  --unassociate_file_types 取消所有媒体文件类型关联并退出\n"
+          "  --desktop-wallpaper-off  关闭桌面背景模式并恢复原系统壁纸后退出（卸载器用）\n"
           "  --shot <输出.png>       截图模式\n"
           "  --screenshot           屏幕截屏模式（全局热键触发）\n"
           "  --auto-test             自动化测试（昆虫粒子渲染验证）\n"
@@ -1051,6 +1052,35 @@ int main(int argc, char **argv) {
     cliPrint("文件类型关联已取消\n");
     fccForceExitNow(0);
   }
+
+#ifdef _WIN32
+  // 卸载时使用: 恢复原系统壁纸并关闭桌面背景模式（卸载器调用，无 UI）
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--desktop-wallpaper-off") != 0)
+      continue;
+    // 先加载配置（desktopWallpaperDisableForUninstall 依赖 fcc.json 中的 prev_* 字段）
+    {
+      wchar_t exePathBufW[MAX_PATH];
+      if (GetModuleFileNameW(nullptr, exePathBufW, MAX_PATH) > 0) {
+        fs::path exeDirW(exePathBufW);
+        exeDirW = exeDirW.parent_path();
+        std::wstring ws = exeDirW.wstring();
+        int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0,
+                                      nullptr, nullptr);
+        if (len > 0) {
+          std::string exeDir(len - 1, '\0');
+          WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, exeDir.data(), len,
+                              nullptr, nullptr);
+          settingsInit(exeDir);
+        }
+      }
+    }
+    cliPrint("关闭桌面背景模式...\n");
+    desktopWallpaperDisableForUninstall();
+    cliPrint("桌面背景模式已关闭\n");
+    fccForceExitNow(0);
+  }
+#endif
 
   // 粒子 OpenGL 着色器冒烟测试（无窗口业务逻辑）
   for (int i = 1; i < argc; i++) {
