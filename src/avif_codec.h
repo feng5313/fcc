@@ -71,6 +71,26 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
                              std::string* err = nullptr);
 
 // ============================================================================
+// #7314: 流式动画解码器 — 解码器实例驻留, 逐帧取像(渐进播放管线用)
+// 硬解可用走MF AV1 MFT驻留(逐样本喂), 否则libavif逐帧NextImage
+// 每帧返回立即交付, 不等全序列解码完 → 动画即刻开播
+// ============================================================================
+class AnimFrameStream {
+public:
+    AnimFrameStream();
+    ~AnimFrameStream();
+    // 打开字节流(解析容器); 返回false=失败
+    bool open(const uint8_t* data, size_t size, std::string* err = nullptr);
+    // 顺序取下一帧; false=结束或失败(不再可用)
+    bool next(AnimFrame& out);
+    // 总帧数(open后可知; 0=未知)
+    int frameCount() const;
+private:
+    struct Impl;
+    Impl* m_impl = nullptr;
+};
+
+// ============================================================================
 // 序列解码缓存(跨模块共享, fcp动画秒开): 定义在fcp_anim_player.cpp
 // 同一条目数据(zip缓冲内指针+大小+哈希判别)只解码一次
 // ============================================================================

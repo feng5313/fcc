@@ -296,7 +296,8 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
     if (hwDecodeAvail() == HwAvail::Yes) { // Unknown(预热中)=直接软解不阻塞
         std::vector<avifhw::HwFrame> hwf;
         std::string herr;
-        if (avifhw::hwDecodeAv1Frames(data, size, hwf, &herr) && !hwf.empty()) {
+        // #7314: maxFrames透传硬解器 — 阶段1只解首帧(旧版解完28帧才截断)
+        if (avifhw::hwDecodeAv1Frames(data, size, hwf, &herr, maxFrames) && !hwf.empty()) {
             int n = (maxFrames > 0) ? std::min((int)hwf.size(), maxFrames)
                                     : (int)hwf.size();
             for (int i = 0; i < n; i++) {
@@ -485,5 +486,128 @@ const char* versionString() {
     static const char* v = avifVersion();
     return v;
 }
+
+// ============================================================================
+// #7314: AnimFrameStream — 流式逐帧解码(渐进播放管线)
+// ============================================================================
+struct AnimFrameStream::Impl {
+    // 软解: libavif解码器驻留
+    avifDecoder* dec = nullptr;
+    // 硬解: MF AV1 MFT驻留 + 样本序列
+#ifdef _WIN32
+    bool useHw = false;
+    bool hwInited = false;
+    std::vector<std::pair<const uint8_t*, size_t>> frameSrcs; // 指向外部数据
+    std::vector<double> frameDurs;
+    size_t hwNext = 0;
+    // Impl不拥有解码器实例的RAII复杂度 — 直接内嵌指针由open/析构管理
+    void* hwDec = nullptr;      // MfAv1Decoder(前向隐藏)
+    void* hwAlphaDec = nullptr; // MfAv1Decoder(alpha)
+    int hwW = 0, hwH = 0;
+    bool hwHasAlpha = false;
+    std::vector<std::pair<const uint8_t*, size_t>> alphaSrcs;
+#endif
+    int count = 0;
+    int delivered = 0;
+    const uint8_t* data = nullptr; // 外部数据引用(生命周期由调用方保证)
+    size_t size = 0;
+};
+
+AnimFrameStream::AnimFrameStream() = default;
+AnimFrameStream::~AnimFrameStream() {
+    if (m_impl) {
+        if (m_impl->dec) avifDecoderDestroy(m_impl->dec);
+#ifdef _WIN32
+        // MfAv1Decoder析构(hidden类型, 调用释放函数)
+        if (m_impl->hwDec) avifhw::releaseStreamDecoder(m_impl->hwDec);
+        if (m_impl->hwAlphaDec) avifhw::releaseStreamDecoder(m_impl->hwAlphaDec);
+#endif
+        delete m_impl;
+    }
+}
+
+bool AnimFrameStream::open(const uint8_t* data, size_t size, std::string* err) {
+    if (!data || size < 12) { if (err) *err = "empty"; return false; }
+    if (!isAvifData(data, size)) { if (err) *err = "not avif"; return false; }
+    delete m_impl;
+    m_impl = new Impl();
+    m_impl->data = data;
+    m_impl->size = size;
+
+    // 帧数探测(轻量parse)
+    int w = 0, h = 0;
+    uint32_t fc = 0;
+    if (probeSize(data, size, w, h, &fc))
+        m_impl->count = (int)fc;
+
+    // 硬解路径: MF MFT驻留式流(硬解可用时)
+#ifdef _WIN32
+    if (hwDecodeAvail() == HwAvail::Yes && fc > 1) {
+        if (avifhw::streamDecoderOpen(data, size, m_impl->hwDec, m_impl->hwW,
+                                      m_impl->hwH, m_impl->frameDurs,
+                                      m_impl->frameSrcs, m_impl->alphaSrcs,
+                                      m_impl->hwHasAlpha, m_impl->hwAlphaDec)) {
+            m_impl->useHw = true;
+            m_impl->hwInited = true;
+            if (m_impl->count <= 0) m_impl->count = (int)m_impl->frameSrcs.size();
+            return true;
+        }
+        // 硬解流打开失败 → 回退软解
+        if (m_impl->hwDec) { avifhw::releaseStreamDecoder(m_impl->hwDec); m_impl->hwDec = nullptr; }
+    }
+#endif
+
+    // 软解路径
+    avifDecoder* dec = avifDecoderCreate();
+    if (!dec) { if (err) *err = "create failed"; return false; }
+    dec->maxThreads = decodeThreadCount();
+    avifResult r = avifDecoderSetIOMemory(dec, data, size);
+    if (r == AVIF_RESULT_OK) r = avifDecoderParse(dec);
+    if (r != AVIF_RESULT_OK) {
+        if (err) *err = std::string("parse: ") + avifResultToString(r);
+        avifDecoderDestroy(dec);
+        return false;
+    }
+    if (m_impl->count <= 0) m_impl->count = (int)dec->imageCount;
+    m_impl->dec = dec;
+    return true;
+}
+
+bool AnimFrameStream::next(AnimFrame& out) {
+    if (!m_impl) return false;
+#ifdef _WIN32
+    if (m_impl->useHw) {
+        return avifhw::streamDecoderNext(m_impl->hwDec, m_impl->hwAlphaDec,
+                                         m_impl->hwW, m_impl->hwH,
+                                         m_impl->frameDurs, m_impl->frameSrcs,
+                                         m_impl->alphaSrcs, m_impl->hwHasAlpha,
+                                         m_impl->hwNext, out.rgba, out.w, out.h,
+                                         out.durationSec);
+    }
+#endif
+    avifDecoder* dec = m_impl->dec;
+    if (!dec) return false;
+    avifResult r = avifDecoderNextImage(dec);
+    if (r != AVIF_RESULT_OK) return false;
+    avifImage* image = dec->image;
+    avifRGBImage rgb;
+    avifRGBImageSetDefaults(&rgb, image);
+    rgb.format = AVIF_RGB_FORMAT_RGBA;
+    rgb.chromaUpsampling = AVIF_CHROMA_UPSAMPLING_AUTOMATIC;
+    rgb.maxThreads = dec->maxThreads;
+    if (avifRGBImageAllocatePixels(&rgb) != AVIF_RESULT_OK) return false;
+    bool ok = avifImageYUVToRGB(image, &rgb) == AVIF_RESULT_OK;
+    if (ok) {
+        out.rgba.assign(rgb.pixels, rgb.pixels + (size_t)rgb.width * rgb.height * 4);
+        out.w = (int)rgb.width;
+        out.h = (int)rgb.height;
+        out.durationSec = dec->imageTiming.duration > 0 ? dec->imageTiming.duration : 0.1;
+        m_impl->delivered++;
+    }
+    avifRGBImageFreePixels(&rgb);
+    return ok;
+}
+
+int AnimFrameStream::frameCount() const { return m_impl ? m_impl->count : 0; }
 
 } // namespace avifc

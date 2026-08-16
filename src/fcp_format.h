@@ -177,6 +177,23 @@ std::string readSidecarFccJson(const std::string& imagePath);
 // 返回空串 = 无metadata或非fcp
 std::string loadFcpMetadata(const std::string& path);
 
+// ============================================================================
+// #7314: 动画帧元数据(纯stack.xml文本解析, 零像素解码) — 渐进播放管线用
+// onlyFirstAnimFrame的loadFcp只保留首帧层, 其余帧的dur/interp拿不到;
+// 本接口解析全部动画帧层的 src/时长/插值/透明度
+// ============================================================================
+struct FcpFrameMeta {
+    std::string src;       // data/anim.avif 或独立layer文件
+    double durSec = 0.1;
+    int interp = 0;
+    float opacity = 1.f;
+    int frameIdx = 0;      // fcc_anim_idx(序列内序号)
+};
+// 返回false=非fcp/无动画帧; outSeqEntry=序列条目名(空=全独立文件)
+bool loadFcpFrameMetas(const std::string& path,
+                       std::vector<FcpFrameMeta>& outMetas,
+                       std::string& outSeqEntry);
+
 // ZIP CRC32（与 editor.cpp computeCRC32 相同算法，供外部写ZIP复用）
 uint32_t fcpCrc32(const uint8_t* data, size_t len);
 

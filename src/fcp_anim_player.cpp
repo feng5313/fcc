@@ -466,10 +466,11 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
 #endif
         if (st->abort.load()) return;
         fcp::FcpDocument doc;
-        if (!fcp::loadFcp(st->path, doc) || !doc.loaded) { st->done.store(true); return; }
+        // #7314: 背景层单独加载(onlyFirst=true不触发动画序列全解码)
+        // 背景合成(非动画帧可见图层)
+        if (!fcp::loadFcp(st->path, doc, true) || !doc.loaded) { st->done.store(true); return; }
         if (st->abort.load()) { st->done.store(true); return; }
 
-        // 背景合成(非动画帧可见图层)
         std::vector<const fcp::FcpLayerInfo*> bgLayers;
         for (auto& l : doc.layers)
             if (!l.isAnimationFrame) bgLayers.push_back(&l);
@@ -482,22 +483,34 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         std::vector<uint8_t> bg;
         bool hasBg = fcp::compositeFcp(bgDoc, bg) && !bg.empty();
 
-        size_t n = (size_t)st->canvasW * st->canvasH * 4;
-        for (auto& l : doc.layers) {
-            if (st->abort.load()) { st->done.store(true); return; }
-            if (!l.isAnimationFrame) continue;
-            if (l.w <= 0 || l.h <= 0 || l.rgba.empty()) continue;
-            // 帧合成(bg+帧层over → 画布快照) — 与Impl::compositeFrame同算法
+        // #7315核心修复: 帧元数据用纯stack.xml文本解析(零像素解码, ~ms级);
+        // 旧版从doc.layers收集但onlyFirst=true只保留首帧层→只compose 1帧!
+        std::vector<fcp::FcpFrameMeta> frameMetas;
+        std::string seqEntry;
+        fcp::loadFcpFrameMetas(st->path, frameMetas, seqEntry);
+        // 按时间序号排序(保证播放顺序正确, 不依赖stack.xml文档序)
+        std::stable_sort(frameMetas.begin(), frameMetas.end(),
+                         [](const fcp::FcpFrameMeta& a, const fcp::FcpFrameMeta& b) {
+                             return a.frameIdx < b.frameIdx; });
+        if (frameMetas.empty()) { st->done.store(true); return; }
+        dbgPrint("[FcpAnimPlayer] 阶段2启动: %s (%zu帧元数据%s)\n",
+                 st->path.c_str(), frameMetas.size(),
+                 seqEntry.empty() ? ", 独立文件" : ", 序列条目");
+
+        // 帧合成lambda(bg+帧 over → 画布快照)
+        auto composeFrame = [&](const uint8_t* fr, int fw, int fh,
+                                double dur, int interp, float opacity) {
+            size_t n = (size_t)st->canvasW * st->canvasH * 4;
             std::vector<uint8_t> snap(n);
             if (hasBg) memcpy(snap.data(), bg.data(), n);
-            int ex = std::min(l.w, st->canvasW), ey = std::min(l.h, st->canvasH);
+            int ex = std::min(fw, st->canvasW), ey = std::min(fh, st->canvasH);
             for (int y = 0; y < ey; y++) {
-                const uint8_t* srow = l.rgba.data() + (size_t)y * l.w * 4;
+                const uint8_t* srow = fr + (size_t)y * fw * 4;
                 uint8_t* drow = snap.data() + (size_t)y * st->canvasW * 4;
                 for (int x = 0; x < ex; x++) {
                     const uint8_t* s = srow + (size_t)x * 4;
                     uint8_t* d = drow + (size_t)x * 4;
-                    float sa = (s[3] / 255.f) * l.opacity;
+                    float sa = (s[3] / 255.f) * opacity;
                     if (sa <= 0.f) continue;
                     float da = d[3] / 255.f;
                     float outA = sa + da * (1.f - sa);
@@ -510,20 +523,111 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                 }
             }
             st->framesRgba.insert(st->framesRgba.end(), snap.begin(), snap.end());
-            st->durations.push_back(l.frameDurationSec > 0 ? l.frameDurationSec
-                                                           : 1.0 / st->globalFps);
-            st->interps.push_back(l.frameInterp);
+            st->durations.push_back(dur);
+            st->interps.push_back(interp);
             st->frameCount++;
             // #7285增量交付: 跳过首帧(阶段1已有), 其余帧即时发布供播放
             if (st->frameCount > 1) {
                 Impl::Frame pf;
-                pf.rgba = snap; // 深拷贝(snap本体归档到framesRgba, 增量槽独立)
+                pf.rgba = std::move(snap); // snap归档到framesRgba, 增量槽接管
                 pf.durationSec = st->durations.back();
                 pf.interp = st->interps.back();
                 std::lock_guard<std::mutex> lk(st->incMtx);
                 st->pendingFrames.push_back(std::move(pf));
             }
-        }
+        };
+
+        // ── 序列条目(data/anim.avif): 流式逐帧交付(#7314/#7315核心修复) ──
+        // 缓存命中→即时全帧推送; 未命中→AnimFrameStream软解驻留逐帧NextImage,
+        // 每帧解码完即compose+push pendingFrames → 主线程poll即时吸收 → 播放秒开!
+        if (!seqEntry.empty()) {
+            auto bytes = readFileBytes(st->path);
+            bool deliveredAny = false;
+            if (!bytes.empty()) {
+                auto entries = zipReadEntries(bytes.data(), bytes.size());
+                int ai = zipFindFile(entries, seqEntry);
+                if (ai >= 0) {
+                    auto ab = zipExtractFile(bytes.data(), bytes.size(), entries[ai]);
+                    if (!ab.empty()) {
+                        // 路径A: 序列解码缓存命中(编辑器/上次看图已解→秒级全帧推送)
+                        std::vector<avifc::AnimFrame> cachedSeq;
+                        if (avifc::seqDecodeCached(ab.data(), ab.size(), cachedSeq)) {
+                            dbgPrint("[FcpAnimPlayer] 序列缓存命中: %zu帧\n", cachedSeq.size());
+                            for (size_t mi = 0; mi < cachedSeq.size() && mi < frameMetas.size(); mi++) {
+                                if (st->abort.load()) break;
+                                composeFrame(cachedSeq[mi].rgba.data(), cachedSeq[mi].w, cachedSeq[mi].h,
+                                             frameMetas[mi].durSec > 0 ? frameMetas[mi].durSec : cachedSeq[mi].durationSec,
+                                             frameMetas[mi].interp, frameMetas[mi].opacity);
+                            }
+                            deliveredAny = true;
+                        } else if (avifc::hwDecodeAvail() != avifc::HwAvail::Yes) {
+                            // 路径B: AnimFrameStream软解驻留逐帧交付(播放即刻开始)
+                            // ⚠️仅软解可用时走此路径 — dav1d MFT硬解流式DRAIN终结会话不可行
+                            avifc::AnimFrameStream stream;
+                            std::string serr;
+                            size_t mi = 0;
+                            if (stream.open(ab.data(), ab.size(), &serr)) {
+                                avifc::AnimFrame af;
+                                while (!st->abort.load() && stream.next(af)) {
+                                    double dur = (mi < frameMetas.size() && frameMetas[mi].durSec > 0) ?
+                                                 frameMetas[mi].durSec : af.durationSec;
+                                    int interp = mi < frameMetas.size() ? frameMetas[mi].interp : 0;
+                                    float opac   = mi < frameMetas.size() ? frameMetas[mi].opacity : 1.f;
+                                    composeFrame(af.rgba.data(), af.w, af.h, dur, interp, opac);
+                                    mi++;
+                                }
+                                deliveredAny = (mi > 0);
+                                dbgPrint("[FcpAnimPlayer] 流式交付: %zu/%zu帧\n", mi, frameMetas.size());
+
+                                // 写序列缓存(下次秒开) — 收集已解帧到缓存不可行(stream不保留), 
+                                // 改由编辑器加载路径负责写缓存(已有逻辑)
+
+                            } 
+                        } 
+                        // 路径C通用回退: HW可用时直接走此(批量hw解码DRAIN正确); 
+                        // SW流式失败/未走流式时也走此 — 保证全帧交付
+                        if (!deliveredAny && !st->abort.load()) { 
+                            std::vector<avifc::AnimFrame> batchSeq; std::string aerr; 
+                            if (avifc::decodeAnimFrames(ab.data(), ab.size(), batchSeq, &aerr)) { 
+                                avifc::seqCachePut(ab.data(), ab.size(), batchSeq); 
+                                dbgPrint("[FcpAnimPlayer] 批量解码: %zu帧\n", batchSeq.size()); 
+                                for (size_t bi = 0; bi < batchSeq.size() && bi < frameMetas.size(); bi++) { 
+                                    if (st->abort.load()) break; 
+                                    composeFrame(batchSeq[bi].rgba.data(), batchSeq[bi].w, batchSeq[bi].h, 
+                                                 frameMetas[bi].durSec > 0 ? frameMetas[bi].durSec : batchSeq[bi].durationSec, 
+                                                 frameMetas[bi].interp, frameMetas[bi].opacity); 
+                                } 
+                                deliveredAny = true; 
+                            } else { 
+                                dbgPrint("[FcpAnimPlayer] 批量解码失败(%s)\n", aerr.c_str()); 
+                            } 
+                        }
+                    } 
+                } 
+            } 
+            if (deliveredAny || st->abort.load()) { st->done.store(true); return; } 
+        } 
+
+        // ── 独立文件动画帧层 / 序列路径失败回退 ── 
+        if (!st->abort.load()) { 
+            auto bytes = readFileBytes(st->path); 
+            if (!bytes.empty()) { 
+                auto entries = zipReadEntries(bytes.data(), bytes.size()); 
+                for (auto& fm : frameMetas) { 
+                    if (st->abort.load()) break; 
+                    if (fm.src.empty() || fm.src == fcp::kAnimSeqEntry) continue; // 序列引用已在上面处理 
+                    int li = zipFindFile(entries, fm.src); 
+                    if (li < 0) continue; 
+                    auto lb = zipExtractFile(bytes.data(), bytes.size(), entries[li]); 
+                    int lw=0,lh=0,lch=0; std::vector<uint8_t> lrgba; 
+                    if (!lb.empty() && fcp::decodeLayerRGBA(lb.data(), lb.size(), lw, lh, lrgba, &lch)) { 
+                        double dur = fm.durSec > 0 ? fm.durSec : 1.0/st->globalFps; 
+                        composeFrame(lrgba.data(), lw, lh, dur, fm.interp, fm.opacity); 
+                    } else { dbgPrint("[FcpAnimPlayer] 独立帧层解码失败: %s\n", fm.src.c_str()); } 
+                } 
+            } else { dbgPrint("[FcpAnimPlayer] 独立帧层路径: readFileBytes失败\n"); } 
+        } else { dbgPrint("[FcpAnimPlayer] abort during indep-frame path\n"); } 
+
         st->done.store(true);
     }).detach();
     return true;

@@ -173,11 +173,12 @@ bool decodeLayerRGBA(const uint8_t* data, size_t size, int& outW, int& outH,
     // AVIF: fyp box + avif/avis 品牌
     if (avifc::isAvifData(data, size)) {
 #ifdef _WIN32
-        // #7294: AV1硬件解码加速fcp大图層加载 — decodeRGBA纯软解(libaom)
+        // #7294/#7314: AV1硬件解码加速fcp大图层加载 — decodeRGBA纯软解(libaom)
         // 1800x2400 q95静态AVIF软解秒级; 硬解可用时大图层走MF AV1 MFT
+        // (静态层只取1帧, maxFrames=1避免多帧序列全解)
         if (avifc::hwDecodeAvail() == avifc::HwAvail::Yes && size > 64 * 1024) {
             std::vector<avifhw::HwFrame> hwf;
-            if (avifhw::hwDecodeAv1Frames(data, size, hwf) && !hwf.empty()) {
+            if (avifhw::hwDecodeAv1Frames(data, size, hwf, nullptr, 1) && !hwf.empty()) {
                 outRGBA = std::move(hwf[0].rgba);
                 outW = hwf[0].w;
                 outH = hwf[0].h;
@@ -1078,6 +1079,62 @@ std::string loadFcpMetadata(const std::string& path) {
     if (miIdx < 0) return "";
     auto mb = zipExtractFile(bytes.data(), bytes.size(), entries[miIdx]);
     return std::string(mb.begin(), mb.end());
+}
+
+// ============================================================================
+// #7314: 动画帧元数据(纯stack.xml文本解析, 零像素解码)
+// ============================================================================
+bool loadFcpFrameMetas(const std::string& path,
+                       std::vector<FcpFrameMeta>& outMetas,
+                       std::string& outSeqEntry) {
+    outMetas.clear();
+    outSeqEntry.clear();
+    std::vector<uint8_t> bytes;
+    if (!readFileBytesImpl(path, bytes) || bytes.empty()) return false;
+    auto entries = zipReadEntries(bytes.data(), bytes.size());
+    int mtIdx = zipFindFile(entries, "mimetype");
+    if (mtIdx < 0) return false;
+    auto mtb = zipExtractFile(bytes.data(), bytes.size(), entries[mtIdx]);
+    std::string mt(mtb.begin(), mtb.end());
+    if (mt != kMimetype) return false;
+    int sIdx = zipFindFile(entries, "stack.xml");
+    if (sIdx < 0) return false;
+    auto xb = zipExtractFile(bytes.data(), bytes.size(), entries[sIdx]);
+    std::string stackXml(xb.begin(), xb.end());
+
+    // 逐<layer .../>标签解析动画帧属性(与parseLayeredImpl相同的文本扫描)
+    size_t searchPos = 0;
+    while (true) {
+        auto layerPos = stackXml.find("<layer", searchPos);
+        if (layerPos == std::string::npos) break;
+        auto layerEnd = stackXml.find("/>", layerPos);
+        if (layerEnd == std::string::npos) break;
+        std::string tag = stackXml.substr(layerPos, layerEnd - layerPos + 2);
+        searchPos = layerEnd + 2;
+        if (tag.find("fcc_anim_frame=\"1\"") == std::string::npos) continue;
+        FcpFrameMeta fm;
+        auto getAttr = [&](const char* key) -> std::string {
+            std::string pat = std::string(key) + "=\"";
+            auto p = tag.find(pat);
+            if (p == std::string::npos) return "";
+            auto e = tag.find('"', p + pat.size());
+            if (e == std::string::npos) return "";
+            return tag.substr(p + pat.size(), e - p - pat.size());
+        };
+        fm.src = getAttr("src");
+        auto dur = getAttr("fcc_frame_dur");
+        if (!dur.empty()) fm.durSec = std::atoi(dur.c_str()) / 1000.0;
+        if (fm.durSec <= 0) fm.durSec = 0.1;
+        auto interp = getAttr("fcc_frame_interp");
+        if (!interp.empty()) fm.interp = std::atoi(interp.c_str());
+        auto op = getAttr("opacity");
+        if (!op.empty()) fm.opacity = (float)std::atof(op.c_str());
+        auto idx = getAttr("fcc_anim_idx");
+        if (!idx.empty()) fm.frameIdx = std::atoi(idx.c_str());
+        if (fm.src == kAnimSeqEntry && outSeqEntry.empty()) outSeqEntry = fm.src;
+        outMetas.push_back(std::move(fm));
+    }
+    return !outMetas.empty();
 }
 
 // ============================================================================

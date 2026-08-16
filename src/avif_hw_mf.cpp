@@ -762,6 +762,12 @@ public:
     void flush() {
         if (mft_) mft_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
     }
+    // #7314: dav1d Store扩展MFT特性 — 只在DRAIN后吐帧(循环drain恒0);
+    // DRAIN会终结流会话, 吐帧后需重新NOTIFY_BEGIN_STREAMING继续解码.
+    // drainOne: "喂1帧→DRAIN→drain→重启流" 取得该帧输出
+    void restartStreaming() {
+        if (mft_) mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+    }
 };
 
 // ============================================================================
@@ -812,7 +818,7 @@ static void nv12ToRgba(const NV12View& nv, std::vector<uint8_t>& rgba, bool alph
 // ============================================================================
 bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                        std::vector<HwFrame>& outFrames,
-                       std::string* err) {
+                       std::string* err, int maxFrames) {
     outFrames.clear();
     static std::once_flag mfInit;
     std::call_once(mfInit, []() { MFStartup(MF_VERSION, MFSTARTUP_LITE); });
@@ -852,6 +858,12 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
     if (frameSrcs.empty()) {
         if (err) *err = "无主码流项";
         return false;
+    }
+    // #7314: maxFrames截断 — 阶段1只需首帧(渐进秒开), 截断帧源避免全解28帧
+    // (调用方maxFrames>0时只喂前N帧, 解码器无需见到后续样本)
+    if (maxFrames > 0 && frameSrcs.size() > (size_t)maxFrames) {
+        frameSrcs.resize((size_t)maxFrames);
+        frameDurs.resize(std::min(frameDurs.size(), (size_t)maxFrames));
     }
     // configOBUs: track的stsd av1C优先(meta iprp av1C次之)
     std::vector<uint8_t> cfg = demux.mainTrack.valid && !demux.mainTrack.configOBUs.empty()
@@ -1690,6 +1702,133 @@ bool hwEncodeAv1Frames(const std::vector<const uint8_t*>& frames,
     dbgPrint("[avif-hw] 硬编完成: %dx%d %zu帧 %zu字节 (MF AV1)\n",
              w, h, frames.size(), outAvif.size());
     return true;
+}
+
+// ============================================================================
+// #7314: 流式硬解器 — MFT实例驻留逐帧解码(渐进播放管线)
+// ============================================================================
+bool streamDecoderOpen(const uint8_t* data, size_t size,
+                       void*& decOut, int& hwW, int& hwH,
+                       std::vector<double>& durs,
+                       std::vector<std::pair<const uint8_t*, size_t>>& srcs,
+                       std::vector<std::pair<const uint8_t*, size_t>>& alphaSrcs,
+                       bool& hasAlpha, void*& alphaDec) {
+    decOut = nullptr;
+    alphaDec = nullptr;
+    static std::once_flag mfInit;
+    std::call_once(mfInit, []() { MFStartup(MF_VERSION, MFSTARTUP_LITE); });
+
+    AvifDemux demux;
+    if (!demuxAvif(data, size, demux) || demux.width <= 0 || demux.height <= 0)
+        return false;
+
+    srcs.clear();
+    durs.clear();
+    alphaSrcs.clear();
+    if (demux.fromTrack) {
+        for (auto& s : demux.mainTrack.samples) {
+            if (s.second == 0 || s.first + s.second > size) continue;
+            srcs.push_back({ data + s.first, (size_t)s.second });
+        }
+        durs = demux.mainTrack.durationsSec;
+        if (demux.alphaTrack.valid) {
+            for (auto& s : demux.alphaTrack.samples) {
+                if (s.second == 0 || s.first + s.second > size) continue;
+                alphaSrcs.push_back({ data + s.first, (size_t)s.second });
+            }
+        }
+    } else {
+        std::vector<const AvifItem*> mainItems, alphaItems;
+        for (auto& it : demux.items)
+            (it.isAlpha ? alphaItems : mainItems).push_back(&it);
+        auto byId = [](const AvifItem* a, const AvifItem* b) { return a->itemId < b->itemId; };
+        std::sort(mainItems.begin(), mainItems.end(), byId);
+        std::sort(alphaItems.begin(), alphaItems.end(), byId);
+        for (auto* it : mainItems) {
+            if (it->length == 0 || it->offset + it->length > size) continue;
+            srcs.push_back({ data + it->offset, (size_t)it->length });
+        }
+        for (auto* it : alphaItems) {
+            if (it->length == 0 || it->offset + it->length > size) continue;
+            alphaSrcs.push_back({ data + it->offset, (size_t)it->length });
+        }
+    }
+    if (srcs.empty()) return false;
+
+    std::vector<uint8_t> cfg = demux.mainTrack.valid && !demux.mainTrack.configOBUs.empty()
+                                   ? demux.mainTrack.configOBUs : demux.configOBUs;
+    MfAv1Decoder* dec = new MfAv1Decoder();
+    if (!dec->init(demux.width, demux.height, false, cfg.empty() ? nullptr : &cfg)) {
+        delete dec;
+        return false;
+    }
+    decOut = dec;
+    hwW = demux.width;
+    hwH = demux.height;
+    hasAlpha = false;
+    if (!alphaSrcs.empty()) {
+        MfAv1Decoder* adec = new MfAv1Decoder();
+        if (adec->init(demux.width, demux.height, true,
+                       cfg.empty() ? nullptr : &cfg)) {
+            alphaDec = adec;
+            hasAlpha = true;
+        } else {
+            delete adec;
+        }
+    }
+    return true;
+}
+
+bool streamDecoderNext(void* dec, void* alphaDec, int w, int h,
+                       const std::vector<double>& durs,
+                       const std::vector<std::pair<const uint8_t*, size_t>>& srcs,
+                       const std::vector<std::pair<const uint8_t*, size_t>>& alphaSrcs,
+                       bool hasAlpha, size_t& nextIdx,
+                       std::vector<uint8_t>& outRgba, int& outW, int& outH,
+                       double& outDur) {
+    // AV1重排+dav1d MFT特性: 只在DRAIN后吐帧. 策略(帧同步模式):
+    // 喂当前帧 → DRAIN → drain取1帧 → NOTIFY_BEGIN_STREAMING重启流 → 下一帧
+    // (DRAIN语义=吐出全部已缓冲帧; 每帧DRAIN等效于关闭重排窗口=逐帧输出)
+    MfAv1Decoder* d = (MfAv1Decoder*)dec;
+    if (!d || nextIdx >= srcs.size()) return false;
+    if (!d->feed(srcs[nextIdx].first, srcs[nextIdx].second)) {
+        dbgPrint("[avif-hw][stream] feed失败 idx=%zu\n", nextIdx);
+        return false;
+    }
+    NV12View nv, nvA;
+    d->flush();                 // DRAIN: 驱动dav1d输出当前已喂帧
+    int got = d->drain(nv);
+    d->restartStreaming();      // 重启流会话(继续接受后续样本)
+    if (got != 1) {
+        dbgPrint("[avif-hw][stream] drain无输出 idx=%zu got=%d\n", nextIdx, got);
+        return false;
+    }
+    nv12ToRgba(nv, outRgba);
+    // alpha流: 同模式(喂→DRAIN→drain→重启)
+    if (hasAlpha && alphaDec && nextIdx < alphaSrcs.size()) {
+        MfAv1Decoder* ad = (MfAv1Decoder*)alphaDec;
+        if (ad->feed(alphaSrcs[nextIdx].first, alphaSrcs[nextIdx].second)) {
+            NV12View nvA2;
+            ad->flush();
+            if (ad->drain(nvA2) == 1) {
+                for (int y = 0; y < h; y++) {
+                    const uint8_t* yrow = nvA2.y.data() + (size_t)y * nvA2.stride;
+                    uint8_t* drow = outRgba.data() + (size_t)y * w * 4;
+                    for (int x = 0; x < w; x++) drow[x * 4 + 3] = yrow[x];
+                }
+            }
+            ad->restartStreaming();
+        }
+    }
+    outW = w;
+    outH = h;
+    outDur = (nextIdx < durs.size() && durs[nextIdx] > 0) ? durs[nextIdx] : 0.1;
+    nextIdx++;
+    return true;
+}
+
+void releaseStreamDecoder(void* dec) {
+    delete (MfAv1Decoder*)dec;
 }
 
 } // namespace avifhw

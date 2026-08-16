@@ -23,10 +23,35 @@ struct NV12View {
 };
 
 // AVIF字节 → RGBA帧序列(硬解; 失败返回false, 调用方回退libaom软解)
+// maxFrames: >0=只解前N帧(渐进首帧秒开); 0=全部
 // err: 诊断信息(可选)
 bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                        std::vector<HwFrame>& outFrames,
-                       std::string* err = nullptr);
+                       std::string* err = nullptr, int maxFrames = 0);
+
+// ============================================================================
+// #7314: 流式硬解器 — MFT解码器实例驻留, 逐帧feed/drain(渐进播放管线)
+// (hwDecodeAv1Frames每调用一次都重init MFT~百ms, 28帧×init浪费秒级)
+// ============================================================================
+// 打开流: demux+init MFT+记录样本源(指向data, 调用方保证生命周期)
+// decOut/hwW/hwH/durs/srcs/alphaSrcs/hasAlpha/alphaDec 均为出参/状态槽,
+// 由调用方保存并在 streamDecoderNext 传入; 返回false=硬解不可用(回退软解)
+bool streamDecoderOpen(const uint8_t* data, size_t size,
+                       void*& decOut, int& hwW, int& hwH,
+                       std::vector<double>& durs,
+                       std::vector<std::pair<const uint8_t*, size_t>>& srcs,
+                       std::vector<std::pair<const uint8_t*, size_t>>& alphaSrcs,
+                       bool& hasAlpha, void*& alphaDec);
+// 取下一帧: false=结束/失败
+bool streamDecoderNext(void* dec, void* alphaDec, int w, int h,
+                       const std::vector<double>& durs,
+                       const std::vector<std::pair<const uint8_t*, size_t>>& srcs,
+                       const std::vector<std::pair<const uint8_t*, size_t>>& alphaSrcs,
+                       bool hasAlpha, size_t& nextIdx,
+                       std::vector<uint8_t>& outRgba, int& outW, int& outH,
+                       double& outDur);
+// 释放解码器实例
+void releaseStreamDecoder(void* dec);
 
 // ============================================================================
 // AV1 硬件编码 (MF AV1 Encoder MFT, 如NVIDIA AV1 Encoder)
