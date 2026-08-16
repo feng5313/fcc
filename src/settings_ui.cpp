@@ -1199,8 +1199,11 @@ void renderContextMenu() {
         ImGui::Separator();
       }
 
-      if (ImGui::MenuItem(_("保存"), keybinds().shortcutForAction("save_to_metadata").c_str())) editor::editorSave(false);
-      if (ImGui::MenuItem(_("另存为..."), keybinds().shortcutForAction("save_image").c_str())) editor::editorSave(true);
+      // 统一保存(#7270): 保存=源路径填入工具面板输入框+异步保存; 另存为=走工具面板保存按钮
+      if (ImGui::MenuItem(_("保存"), keybinds().shortcutForAction("save_to_metadata").c_str()))
+        editor::editorUnifiedSave(ectx.sourceImagePath);
+      if (ImGui::MenuItem(_("另存为..."), keybinds().shortcutForAction("save_image").c_str()))
+        editor::editorUnifiedSave(std::string());
       ImGui::Separator();
       if (ImGui::MenuItem(_("撤销"), keybinds().shortcutForAction("undo").c_str(), nullptr, editor::canUndo())) editor::undoHistory();
       if (ImGui::MenuItem(_("重做"), keybinds().shortcutForAction("redo").c_str(), nullptr, editor::canRedo())) editor::redoHistory();

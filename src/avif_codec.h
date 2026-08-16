@@ -57,6 +57,15 @@ bool decodeAnimFrames(const uint8_t* data, size_t size,
                       std::string* err = nullptr);
 
 // ============================================================================
+// 序列解码缓存(跨模块共享, fcp动画秒开): 定义在fcp_anim_player.cpp
+// 同一条目数据(zip缓冲内指针+大小+哈希判别)只解码一次
+// ============================================================================
+bool seqDecodeCached(const uint8_t* data, size_t size,
+                     std::vector<AnimFrame>& out);
+void seqCachePut(const uint8_t* data, size_t size,
+                 const std::vector<AnimFrame>& frames);
+
+// ============================================================================
 // 静态图编码: RGBA8 → AVIF
 // quality: 1-100 (libavif quality); lossless=true 时 quality=100 且 QP=0
 // speed: 1-10 (10=最快; 默认 6 平衡)

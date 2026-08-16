@@ -369,6 +369,11 @@ struct TextState{bool placing=true;}; // 默认就是放置模式
 static TextState s_text;
 static ClipboardData s_clip;
 bool s_showSaveDialog=false; // 退出时保存确认对话框 (extern in editor_ui.h)
+// #7276 退出保存状态机: 0=未激活(对话框正常显示) 1=保存中(等异步完成)
+// 保存完成→exitEditor; 保存中按"取消"=取消退出(不取消保存)留在编辑模式
+static int s_exitSaveState = 0;
+static bool s_saveFailToast = false;      // 保存失败提示(退出流程中)
+static float s_saveFailToastTimer = 0.f;
 
 // ── 面板吸附状态机 (完全照搬master粒子面板架构) ──
 // snap编码: 0=none, 1=panelLeft→imgRight, 2=panelRight→imgLeft, 3=panelLeft→imgLeft, 4=panelRight→imgRight
@@ -1733,6 +1738,7 @@ static void handleSaveAs(){
         OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
         // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
         ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
+                          L"AVIF(\u9ad8\u538b\u7f29)\0*.avif\0"
                           L"OpenRaster(\u591a\u5c42)\0*.ora\0"
                           L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
                           L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
@@ -1745,17 +1751,17 @@ static void handleSaveAs(){
         std::wstring ws(szFile);
         s_saveAsPath.resize(WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,nullptr,0,nullptr,nullptr)-1);
         WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,s_saveAsPath.data(),(int)s_saveAsPath.size()+1,nullptr,nullptr);
-        // 无扩展名: 按过滤器索引补默认扩展名 (索引3/4都=webp)
+        // 无扩展名: 按过滤器索引补默认扩展名 (索引1=FCP 2=AVIF 3=ORA 4/5=webp)
         {
             static const char* const kFilterExt[] = {
-                ".fcp", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
+                ".fcp", ".avif", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
                 ".tga", ".ico", ".ani", nullptr
             };
             s_saveAsPath = editorSaveDialogPostProcess(s_saveAsPath, (int)ofn.nFilterIndex, kFilterExt);
         }
-        // WebP模式由过滤器决定: 3=动画(图层为帧) 4=合并
-        if(ofn.nFilterIndex == 3) editorSetWebpSaveMode(1);
-        else if(ofn.nFilterIndex == 4) editorSetWebpSaveMode(2);
+        // WebP模式由过滤器决定: 4=动画(图层为帧) 5=合并
+        if(ofn.nFilterIndex == 4) editorSetWebpSaveMode(1);
+        else if(ofn.nFilterIndex == 5) editorSetWebpSaveMode(2);
         editorSaveToPathAsync(s_saveAsPath);
     }
 }
@@ -1777,6 +1783,7 @@ static void browseSaveAsPath(){
     OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
     // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
     ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
+                          L"AVIF(\u9ad8\u538b\u7f29)\0*.avif\0"
                       L"OpenRaster(\u591a\u5c42)\0*.ora\0"
                       L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
                       L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
@@ -1789,17 +1796,17 @@ static void browseSaveAsPath(){
         std::wstring ws(szFile);
         s_saveAsPath.resize(WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,nullptr,0,nullptr,nullptr)-1);
         WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,s_saveAsPath.data(),(int)s_saveAsPath.size()+1,nullptr,nullptr);
-        // 无扩展名: 按过滤器索引补默认扩展名 (索引3/4都=webp)
+        // 无扩展名: 按过滤器索引补默认扩展名 (索引1=FCP 2=AVIF 3=ORA 4/5=webp)
         {
             static const char* const kFilterExt[] = {
-                ".fcp", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
+                ".fcp", ".avif", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
                 ".tga", ".ico", ".ani", nullptr
             };
             s_saveAsPath = editorSaveDialogPostProcess(s_saveAsPath, (int)ofn.nFilterIndex, kFilterExt);
         }
-        // WebP模式由过滤器决定: 3=动画(图层为帧) 4=合并
-        if(ofn.nFilterIndex == 3) editorSetWebpSaveMode(1);
-        else if(ofn.nFilterIndex == 4) editorSetWebpSaveMode(2);
+        // WebP模式由过滤器决定: 4=动画(图层为帧) 5=合并
+        if(ofn.nFilterIndex == 4) editorSetWebpSaveMode(1);
+        else if(ofn.nFilterIndex == 5) editorSetWebpSaveMode(2);
         else editorSetWebpSaveMode(0); // 其它格式重置为自动
     }
 }
@@ -1807,6 +1814,19 @@ static void browseSaveAsPath(){
 static void handleSaveAs(){ editorSave(true); }
 static void browseSaveAsPath(){}
 #endif
+
+// 统一保存入口(#7270): 右键菜单"保存"/快捷键/面板按钮 全部经此
+// - path非空: 填入工具面板保存路径输入框并异步保存(带进度动画)
+// - path为空: 走工具面板保存按钮逻辑(有路径直接存, 无路径先浏览)
+void editorUnifiedSave(const std::string& path){
+    if(!path.empty()){
+        s_saveAsPath = path;          // 自动填写工具面板的保存路径输入框
+        editorSetWebpSaveMode(0);     // 路径决定格式, 无法预知webp意图→自动
+        editorSaveToPathAsync(s_saveAsPath);
+    } else {
+        handleSaveAs();               // 工具面板保存按钮同款逻辑(含浏览)
+    }
+}
 
 // ============================================================================
 // 左面板: 编辑工具+属性 (吸附图片左边缘)
@@ -1904,7 +1924,8 @@ static void renderLeftPanel(){
             s_rightClickTool=rmbEnums[rmbIdx];
         }
     }
-    // 另存为路径 + 浏览按钮 + 另存为图标按钮 — 整行自适应宽度
+    // 保存路径 + 浏览按钮 + 保存按钮 — 整行自适应宽度
+    // (#7270 统一保存入口: 所有保存/另存为都经此按钮, 异步带进度动画)
     {
         ImGui::Separator();
         char pathDisp[256];
@@ -1955,7 +1976,7 @@ static void renderLeftPanel(){
                 float clearX = mn.x + (mx.x-mn.x)*saveProgress;
                 if(clearX < mx.x) dl->AddRectFilled({clearX,mn.y},mx,IM_COL32(0,0,0,128),0);
             }
-            if(hov)ImGui::SetTooltip("%s",_("另存为"));
+            if(hov)ImGui::SetTooltip("%s",_("保存"));
             if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !saving) handleSaveAs();
             ImGui::PopID();
         }
@@ -4754,8 +4775,9 @@ void renderEditorPanels(){
         if(py>maxY)py=maxY;
         ImGui::SetNextWindowPos(ImVec2(px,py),ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(dlgW,0),ImGuiCond_Always); // 高度0=自适应内容
-        if(ImGui::Begin(_("保存确认##EdSaveDlg"),&s_showSaveDialog,
+        if(ImGui::Begin(_("保存确认##EdSaveDlg"),nullptr,
             ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
+            bool saving = (s_exitSaveState == 1);
             ImGui::Text("%s",_("是否保存对图片的修改？"));
             ImGui::Separator();
             ImGui::Spacing();
@@ -4764,14 +4786,27 @@ void renderEditorPanels(){
                 ImGui::TextWrapped("%s",srcPath.c_str());
                 ImGui::Spacing();
             }
+            // #7276 保存中: 窗口内提示"正在保存"+进度条, 按钮只剩"取消"(取消退出, 不取消保存)
+            if(saving){
+                float prog=editorGetSaveProgress();
+                ImGui::Text("%s (%d%%)",_("正在保存..."),(int)(prog*100.f));
+                ImGui::ProgressBar(prog,ImVec2(-1.f,0));
+                ImGui::Spacing();
+                float bw=100;
+                ImGui::SetCursorPosX((dlgW-bw)*0.5f);
+                if(ImGui::Button(_("取消"),ImVec2(bw,0))){
+                    s_exitSaveState=0;      // 取消退出(保存继续后台进行), 留在编辑模式
+                    s_showSaveDialog=false;
+                }
+                ImGui::Spacing();
+            } else {
             // 按钮行 (内容末尾=窗口底部)
             float bw=100, totalW=bw*3+20;
             ImGui::SetCursorPosX((dlgW-totalW)*0.5f);
             if(ImGui::Button(_("保存"),ImVec2(bw,0))){
-                editorSave(false);
-                editorCtx().backupDirty=false;
-                s_showSaveDialog=false;
-                exitEditor();
+                // #7276 统一走工具面板"保存"异步流程: 填路径+异步保存(带进度动画)
+                s_exitSaveState=1; // 进入等待保存完成状态
+                editorUnifiedSave(srcPath);
             }
             ImGui::SameLine(0,10);
             if(ImGui::Button(_("不保存"),ImVec2(bw,0))){
@@ -4783,8 +4818,41 @@ void renderEditorPanels(){
                 s_showSaveDialog=false;
             }
             ImGui::Spacing();
+            }
         }
         ImGui::End();
+        // #7276 等待异步保存完成→自动退出编辑器 (每帧轮询)
+        if(s_exitSaveState==1){
+            if(!editorIsSaving()){
+                s_exitSaveState=0;
+                if(editorSaveSucceeded()){
+                    s_showSaveDialog=false;
+                    exitEditor(); // 保存成功, 退出编辑模式
+                } else {
+                    // 保存失败: 留在编辑模式(不丢未保存修改), 对话框回到初始三按钮态
+                    s_saveFailToast=true;
+                }
+            }
+        }
+    }
+
+    // #7276 退出保存失败提示 (独立小窗口, 5秒自动消失)
+    if(s_saveFailToast){
+        s_saveFailToastTimer+=ImGui::GetIO().DeltaTime;
+        if(s_saveFailToastTimer>5.f){ s_saveFailToast=false; s_saveFailToastTimer=0.f; }
+        else {
+            const char* msg=_("保存失败, 已保留编辑模式");
+            float tw=ImGui::CalcTextSize(msg).x;
+            float w=tw+ImGui::GetStyle().WindowPadding.x*2.f;
+            ImGui::SetNextWindowPos(ImVec2((g_viewer.screenW-w)*0.5f,g_viewer.screenH*0.18f),ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(w,0));
+            if(ImGui::Begin("##EdSaveFailToast",nullptr,
+                ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoSavedSettings|
+                ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoBackground)){
+                ImGui::TextColored(ImVec4(1.f,0.6f,0.4f,1.f),"%s",msg);
+            }
+            ImGui::End();
+        }
     }
 
     // 预设画笔悬浮独立预览框 — 使用ForegroundDrawList保证始终在最上层

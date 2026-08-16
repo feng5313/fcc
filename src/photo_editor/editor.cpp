@@ -1344,14 +1344,23 @@ bool ensureEditorInitialized() {
                                     if (ai >= 0) {
                                         auto ab = zipExtractFile(fdata.data(), fdata.size(), entries[ai]);
                                         std::string aerr;
-                                        if (!ab.empty() &&
-                                            avifc::decodeAnimFrames(ab.data(), ab.size(),
-                                                                    tl_editorAnimFrames, &aerr)) {
-                                            tl_editorAnimSrc = src;
-                                            tl_editorAnimZip = fdata.data();
-                                        } else {
-                                            dbgPrint("[editor] 动画序列解码失败: %s (%s)\n",
-                                                     src.c_str(), aerr.c_str());
+                                        if (!ab.empty()) {
+                                            // 序列解码缓存: 编辑/看图切换秒开(同一条目只软解一次)
+                                            if (!avifc::seqDecodeCached(ab.data(), ab.size(),
+                                                                        tl_editorAnimFrames)) {
+                                                if (avifc::decodeAnimFrames(ab.data(), ab.size(),
+                                                                            tl_editorAnimFrames, &aerr)) {
+                                                    avifc::seqCachePut(ab.data(), ab.size(),
+                                                                       tl_editorAnimFrames);
+                                                } else {
+                                                    dbgPrint("[editor] 动画序列解码失败: %s (%s)\n",
+                                                             src.c_str(), aerr.c_str());
+                                                }
+                                            }
+                                            if (!tl_editorAnimFrames.empty()) {
+                                                tl_editorAnimSrc = src;
+                                                tl_editorAnimZip = fdata.data();
+                                            }
                                         }
                                     }
                                 }
@@ -1630,7 +1639,8 @@ bool ensureEditorInitialized() {
                          path.c_str(), maxW, maxH, animFrames.size());
                 notifyLayersChanged();
                 ctx.previewMode = false; // 新图重置预览模式
-                ctx.animMode = false;    // 动画帧图层保留(帧序/时长), 动画模式默认关
+                // 多帧动画: 自动开启动画模式(帧图层已标记isAnimationFrame)
+                ctx.animMode = (animFrames.size() > 1);
                 ctx.animFps = 12.0;
                 ctx.animGlobalInterp = 0;
                 clearHistory();
@@ -1790,13 +1800,21 @@ bool editorImportLayers(const std::string& path) {
                 l->frameDelay = (float)af.delay;
                 l->isAnimationFrame = true;
                 l->texDirty = true;
+                // 多帧动画导入: 首帧可见, 其余隐藏(编辑器叠加显示语义; 播放时全部参与)
+                if (i > 0) l->visible = false;
                 ctx.layers.insert(ctx.layers.begin() + insertBase + (int)i, std::move(l));
             }
             ctx.activeLayerIdx = insertBase; // 选中第一个新插入的图层
+            // 多帧动画导入 → 自动开启动画模式(帧已标记isAnimationFrame)
+            if (animFrames.size() > 1) {
+                ctx.animMode = true;
+                if (ctx.animFps <= 0) ctx.animFps = 12.0;
+            }
             ctx.markDirty();
             notifyLayersChanged();
             pushHistorySnapshot();
-            dbgPrint("[editor] import layers (animation): %s %zu frames\n", path.c_str(), animFrames.size());
+            dbgPrint("[editor] import layers (animation): %s %zu frames (animMode=on)\n",
+                     path.c_str(), animFrames.size());
             return true;
         }
         dbgPrint("[editor] animation decode failed, fallback: %s\n", path.c_str());
@@ -2338,6 +2356,7 @@ bool editorSave(bool saveAs) {
         // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
         // 索引: 1=FCP 2=ORA 3=WebP动画 4=WebP合并 5=PNG 6=JPEG 7=BMP 8=TGA 9=ICO 10=ANI 11=All
         ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
+                          L"AVIF(\u9ad8\u538b\u7f29)\0*.avif\0"
                           L"OpenRaster(\u591a\u5c42)\0*.ora\0"
                           L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
                           L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
@@ -2350,17 +2369,17 @@ bool editorSave(bool saveAs) {
         std::wstring ws(szFile);
         outPath.resize(WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr) - 1);
         WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, outPath.data(), (int)outPath.size()+1, nullptr, nullptr);
-        // 无扩展名: 按过滤器索引补默认扩展名 (索引3/4都=webp)
+        // 无扩展名: 按过滤器索引补默认扩展名 (索引1=FCP 2=AVIF 3=ORA 4/5=webp)
         {
             static const char* const kFilterExt[] = {
-                ".fcp", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
+                ".fcp", ".avif", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
                 ".tga", ".ico", ".ani", nullptr
             };
             outPath = editorSaveDialogPostProcess(outPath, (int)ofn.nFilterIndex, kFilterExt);
         }
-        // WebP模式由过滤器决定: 3=动画(图层为帧) 4=合并, 其它格式重置为自动
-        if (ofn.nFilterIndex == 3) g_webpSaveMode = 1;
-        else if (ofn.nFilterIndex == 4) g_webpSaveMode = 2;
+        // WebP模式由过滤器决定: 4=动画(图层为帧) 5=合并, 其它格式重置为自动
+        if (ofn.nFilterIndex == 4) g_webpSaveMode = 1;
+        else if (ofn.nFilterIndex == 5) g_webpSaveMode = 2;
         else g_webpSaveMode = 0;
 #else
         outPath = ctx.sourceImagePath.empty() ? "edited.fcp" : ctx.sourceImagePath + "_edited.fcp";
@@ -2385,6 +2404,29 @@ bool editorSave(bool saveAs) {
     std::string ext;
     auto dot = outPath.find_last_of('.');
     if (dot != std::string::npos) { ext = outPath.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
+
+    // AVIF静态格式 (avifc编码, 质量沿用jpegQuality映射)
+    if (ext == "avif") {
+        int q = g_config.jpegQuality > 0 ? g_config.jpegQuality : 90;
+        auto avifBytes = avifc::encodeRGBA(buf.data(), ctx.canvasW, ctx.canvasH, q, false, 6);
+        bool ok = false;
+        if (!avifBytes.empty()) {
+#ifdef _WIN32
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, outPath.c_str(), -1, nullptr, 0);
+            std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
+            MultiByteToWideChar(CP_UTF8, 0, outPath.c_str(), -1, wpath.data(), wlen);
+            FILE* f = _wfopen(wpath.c_str(), L"wb");
+#else
+            FILE* f = fopen(outPath.c_str(), "wb");
+#endif
+            if (f) {
+                ok = (fwrite(avifBytes.data(), 1, avifBytes.size(), f) == avifBytes.size());
+                fclose(f);
+            }
+        }
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
 
     // FCP多层格式 (webp压缩图层)
     if (ext == "fcp") {
@@ -2449,6 +2491,29 @@ bool editorSaveToPath(const std::string& path) {
     std::string ext;
     auto dot = path.find_last_of('.');
     if (dot != std::string::npos) { ext = path.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
+
+    // AVIF静态格式 (统一保存入口路径, editorSave的avif分支同款)
+    if (ext == "avif") {
+        int q = g_config.jpegQuality > 0 ? g_config.jpegQuality : 90;
+        auto avifBytes = avifc::encodeRGBA(buf.data(), ctx.canvasW, ctx.canvasH, q, false, 6);
+        bool ok = false;
+        if (!avifBytes.empty()) {
+#ifdef _WIN32
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+            std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
+            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+            FILE* f = _wfopen(wpath.c_str(), L"wb");
+#else
+            FILE* f = fopen(path.c_str(), "wb");
+#endif
+            if (f) {
+                ok = (fwrite(avifBytes.data(), 1, avifBytes.size(), f) == avifBytes.size());
+                fclose(f);
+            }
+        }
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
 
     // FCP多层格式
     if (ext == "fcp") {
@@ -2800,6 +2865,8 @@ void editorEnterPreviewMode() {
     if (ctx.previewMode) { s_previewPlayer.reset(); return; }
 
     // 收集动画帧图层(图层顺序)与选中集
+    // 注: 不看图层visible — 动画导入的帧图层通常只留1帧可见,
+    // visible是"编辑器叠加显示"语义; 预览/播放语义=所有动画帧都参与
     std::vector<FcpAnimPlayer::MemLayer> frames;
     std::vector<int> animSeqOfIdx;      // 图层idx → 动画帧序号(-1=非动画帧)
     animSeqOfIdx.assign(ctx.layers.size(), -1);
@@ -2807,7 +2874,7 @@ void editorEnterPreviewMode() {
     bool anyAnim = false;
     for (size_t i = 0; i < ctx.layers.size(); i++) {
         auto& l = ctx.layers[i];
-        if (!l || !l->isAnimationFrame || !l->visible) continue;
+        if (!l || !l->isAnimationFrame) continue;
         if (l->w <= 0 || l->h <= 0 || l->pixels.size() < (size_t)l->w * l->h * 4) continue;
         FcpAnimPlayer::MemLayer mf;
         mf.rgba = l->pixels.data();

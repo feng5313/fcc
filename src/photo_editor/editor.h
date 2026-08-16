@@ -380,6 +380,11 @@ void editorAutoBackup();
 void editorSetWebpSaveMode(int mode);
 int editorGetWebpSaveMode();
 
+// 统一保存入口(#7270): 所有保存/另存为(右键菜单/快捷键/面板按钮)都经此
+// - 有路径: 填入工具面板保存路径输入框并异步保存(进度动画)
+// - 无路径: 打开浏览对话框选择(结果同样填入输入框)
+void editorUnifiedSave(const std::string& path);
+
 // 保存对话框后处理: 无扩展名时按所选过滤器索引补默认扩展名
 // filterToExt: 过滤器索引(1基)→扩展名映射表(以nullptr结尾), 返回处理后的路径
 std::string editorSaveDialogPostProcess(std::string path, int filterIndex,

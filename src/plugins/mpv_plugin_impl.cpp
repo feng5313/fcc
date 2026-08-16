@@ -2012,9 +2012,27 @@ static bool std_plugin_init(const FccHostApi* host) {
             s_prevImgH = imgH;
             bool imgScaleChanged = imgWChanged || imgHChanged;
 
-            // 面板宽度自适应字号: 基准280px × uiPanelScale (字体放大等比放大防裁切)
-            const float PANEL_W = s_hostApi->ui_px ? s_hostApi->ui_px(280) : 280.0f;
+            // ── 面板宽度自适应字号: 基准280px × uiPanelScale (字体放大等比放大防裁切) ──
+            // 控件行(声浪|声场|恢复默认)需额外宽度: 实测文本宽度+间隙, 取两者最大
+            const float PANEL_W_BASE = s_hostApi->ui_px ? s_hostApi->ui_px(280) : 280.0f;
+            float PANEL_W = PANEL_W_BASE;
+            if (s_hostApi->ui_calc_text_size) {
+                float wSw = 0, wSf = 0, wRb = 0, hTmp = 0;
+                s_hostApi->ui_calc_text_size("声浪", &wSw, &hTmp);
+                s_hostApi->ui_calc_text_size("声场", &wSf, &hTmp);
+                s_hostApi->ui_calc_text_size("恢复默认", &wRb, &hTmp);
+                // checkbox=文本+勾选框(约2×字号高)+帧边距; button=文本+FramePadding×2;
+                // 3控件并排 + 2×ItemSpacing 间隙 + 窗口边距
+                float fontH = hTmp > 0 ? hTmp : 15.0f;
+                float framePad = fontH * 0.6f; // 估: checkbox/button 水平内边距
+                float itemGap = fontH * 0.5f;  // 估: ItemSpacing
+                float rowW = (wSw + fontH * 1.8f) + (wSf + fontH * 1.8f) +
+                             (wRb + framePad * 2) + itemGap * 2 + fontH * 1.2f;
+                if (rowW > PANEL_W) PANEL_W = rowW;
+            }
             const float PANEL_MARGIN = 8;
+            // 自动关闭高度阈值也随字号缩放 (字体大时同样内容更高)
+            const float PANEL_CLOSE_HEIGHT = s_hostApi->ui_px ? s_hostApi->ui_px(200) : 200.0f;
 
             // 检查水平空间: 右侧 imgX+imgW ~ screenW, 左侧 0 ~ imgX
             float rightSpace = screenW - (imgX + imgW);
@@ -2023,7 +2041,6 @@ static bool std_plugin_init(const FccHostApi* host) {
                                   (leftSpace >= PANEL_W + PANEL_MARGIN);
 
             // 高度太小 或 水平空间不够 → 自动关闭 (仅在图片缩放变化时)
-            const float PANEL_CLOSE_HEIGHT = 200.0f;
             if (imgScaleChanged && (imgH < PANEL_CLOSE_HEIGHT || !horizontalFits)) {
                 if (s_hostApi->config_set_bool)
                     s_hostApi->config_set_bool("airwavePanelOpen", false);
@@ -2216,11 +2233,14 @@ static bool std_plugin_init(const FccHostApi* host) {
                     if (s_hostApi->ui_get_content_region_avail) {
                         float availW, availH;
                         s_hostApi->ui_get_content_region_avail(&availW, &availH);
-                        float reservedBottom = 30.0f; // 律动/重低音指示器
+                        // 底部指示器高度随字号缩放
+                        float reservedBottom = s_hostApi->ui_px ? s_hostApi->ui_px(30) : 30.0f;
                         float usableH = availH - reservedBottom;
                         plotH = usableH / 3.0f;
-                        if (plotH > 120.0f) plotH = 120.0f;
-                        if (plotH >= 8.0f) showCurves = true;
+                        float plotMaxH = s_hostApi->ui_px ? s_hostApi->ui_px(120) : 120.0f;
+                        float plotMinH = s_hostApi->ui_px ? s_hostApi->ui_px(8) : 8.0f;
+                        if (plotH > plotMaxH) plotH = plotMaxH;
+                        if (plotH >= plotMinH) showCurves = true;
                     }
 
                     if (showCurves && s_hostApi->ui_plot_lines_sized) {

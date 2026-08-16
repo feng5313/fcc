@@ -399,10 +399,9 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         info.canvasW = outDoc.canvasW;
         info.canvasH = outDoc.canvasH;
 
-        // 动画帧像素: src 指向共享序列(data/anim.avif)时按 animFrameIdx 取帧;
-        // 单独编码回退的动画帧(src=data/layerN.avif)走下方普通图层解码路径
         if (info.isAnimationFrame && info.src == kAnimSeqEntry) {
             // 惰性解码动画序列缓存(同一ZIP内多帧共享一次解码)
+            // 序列解码缓存: 同一条目数据只软解一次(编辑/看图切换秒开)
             static thread_local std::vector<avifc::AnimFrame> tl_animFrames;
             static thread_local std::string tl_animSrc;
             static thread_local const uint8_t* tl_zipData = nullptr;
@@ -410,16 +409,23 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
                 int ai = zipFindFile(entries, info.src);
                 if (ai < 0) { tl_animSrc.clear(); continue; }
                 auto ab = zipExtractFile(data, size, entries[ai]);
-                std::string aerr;
-                if (ab.empty() ||
-                    !avifc::decodeAnimFrames(ab.data(), ab.size(), tl_animFrames, &aerr)) {
-                    dbgPrint("[fcp] 警告: 动画序列解码失败: %s (%s)\n",
-                             info.src.c_str(), aerr.c_str());
-                    tl_animSrc.clear();
-                    continue;
+                if (ab.empty()) continue;
+                if (avifc::seqDecodeCached(ab.data(), ab.size(), tl_animFrames)) {
+                    tl_animSrc = info.src;
+                    tl_zipData = data;
+                } else {
+                    std::string aerr;
+                    if (avifc::decodeAnimFrames(ab.data(), ab.size(), tl_animFrames, &aerr)) {
+                        avifc::seqCachePut(ab.data(), ab.size(), tl_animFrames);
+                        tl_animSrc = info.src;
+                        tl_zipData = data;
+                    } else {
+                        dbgPrint("[fcp] 警告: 动画序列解码失败: %s (%s)\n",
+                                 info.src.c_str(), aerr.c_str());
+                        tl_animSrc.clear();
+                        continue;
+                    }
                 }
-                tl_animSrc = info.src;
-                tl_zipData = data;
             }
             if (info.animFrameIdx < 0 ||
                 info.animFrameIdx >= (int)tl_animFrames.size()) {
@@ -700,8 +706,10 @@ bool buildFcpEntries(int canvasW, int canvasH,
             durs.push_back(l.frameDurationSec > 0 ? l.frameDurationSec : 0.1);
         }
         if (!fptrs.empty()) {
+            // keyframeInterval=0: libavif自动GOP(真视频压缩模式, 帧间预测编码)
+            // =1会强制全关键帧(无跨帧压缩, 体积大)
             auto seq = avifc::encodeAnimFrames(fptrs, durs, aw, ah,
-                                               (int)webpQuality, false, 8, 1);
+                                               (int)webpQuality, false, 8, 0);
             if (!seq.empty()) {
                 FcpOutEntry e;
                 e.name = kAnimSeqEntry;

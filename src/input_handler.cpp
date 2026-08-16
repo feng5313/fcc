@@ -1392,9 +1392,9 @@ static void processKeyboard(double curTime) {
           }
         }
       } else if (action == "save_image") {
-        // 编辑器模式: Ctrl+S = 另存为
+        // 编辑器模式: Ctrl+S = 保存(统一入口: 工具面板保存按钮逻辑)
         if (editor::isEditorActive()) {
-          editor::editorSave(true);
+          editor::editorUnifiedSave(std::string());
         } else {
           std::string src = v.images.source(v.images.currentIndex());
           if (!src.empty() && !v.isVideo && !v.isAnimatedGif && !v.isMusic) {
@@ -1404,9 +1404,9 @@ static void processKeyboard(double curTime) {
           }
         }
       } else if (action == "save_to_metadata") {
-        // 编辑器模式: Ctrl+Shift+S = 保存(覆盖原图)
+        // 编辑器模式: Ctrl+Shift+S = 保存到源路径(填入工具面板输入框+异步保存)
         if (editor::isEditorActive()) {
-          editor::editorSave(false);
+          editor::editorUnifiedSave(editor::editorCtx().sourceImagePath);
         } else {
           if (saveCurrentToFileMetadata()) {
             v.showToast(_("已保存到文件元数据"));

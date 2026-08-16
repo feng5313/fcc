@@ -2,6 +2,7 @@
 // fcp_anim_player.cpp — FCP 动画播放器实现
 // ============================================================================
 #include "fcp_anim_player.h"
+#include "avif_codec.h"    // avifc::AnimFrame / decodeAnimFrames
 #include "fcp_format.h"
 #include "image_decoder.h"  // readFileBytes
 #include "log.h"
@@ -11,6 +12,19 @@
 #include <cmath>
 #include <cstring>
 #include <future>
+#include <mutex>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
 
 struct FcpAnimPlayer::Impl {
     // 帧序列 (按播放顺序)
@@ -72,6 +86,173 @@ FcpAnimPlayer::FcpAnimPlayer() : m_impl(new Impl) {}
 FcpAnimPlayer::~FcpAnimPlayer() { unload(); }
 void FcpAnimPlayer::ImplDeleter::operator()(Impl* p) { delete p; }
 
+// ============================================================================
+// AVIF序列条目解码缓存(编辑器/fcp_format共用): 内存字节 → AnimFrame[]
+// 同一fcp文件内 data/anim.avif 被编辑器加载(fcc_anim_idx逐帧)与播放器反复解码,
+// 判据 = 大小+内容抽样哈希(条目字节以值存储, 无悬空指针风险)
+// ============================================================================
+struct SeqDecodeEntry {
+    std::vector<uint8_t> bytes;      // 条目字节拷贝
+    uint32_t hash = 0;
+    size_t size = 0;
+    std::vector<avifc::AnimFrame> frames;
+    uint64_t lastAccess = 0;
+};
+static std::mutex g_seqMtx;
+static std::vector<SeqDecodeEntry> g_seqCache;
+static constexpr size_t kSeqCacheMax = 6;
+static uint64_t g_animCacheClock = 0; // LRU时钟(seq缓存+播放缓存共用)
+static uint32_t seqHash(const uint8_t* d, size_t n) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i += 97) { // 抽样哈希(大条目快速)
+        h = (h ^ d[i]) * 16777619u;
+        h ^= (uint32_t)(i & 0xff);
+    }
+    if (n > 0) h = (h ^ d[n - 1]) * 16777619u;
+    return h;
+}
+
+// avifc::AnimFrame 序列解码缓存(命中返回true; out为拷贝)
+// miss时调用方自行 decodeAnimFrames 后调 seqCachePut
+namespace avifc {
+bool seqDecodeCached(const uint8_t* data, size_t size,
+                     std::vector<AnimFrame>& out) {
+    if (!data || size == 0) return false;
+    uint32_t h = seqHash(data, size);
+    std::lock_guard<std::mutex> lk(g_seqMtx);
+    for (auto& e : g_seqCache) {
+        if (e.size == size && e.hash == h &&
+            memcmp(e.bytes.data(), data, size) == 0) {
+            e.lastAccess = ++g_animCacheClock;
+            out = e.frames;
+            return true;
+        }
+    }
+    return false;
+}
+void seqCachePut(const uint8_t* data, size_t size,
+                 const std::vector<AnimFrame>& frames) {
+    if (!data || size == 0 || frames.empty()) return;
+    uint32_t h = seqHash(data, size);
+    std::lock_guard<std::mutex> lk(g_seqMtx);
+    for (auto& e : g_seqCache) {
+        if (e.size == size && e.hash == h &&
+            memcmp(e.bytes.data(), data, size) == 0) {
+            e.frames = frames;
+            e.lastAccess = ++g_animCacheClock;
+            return;
+        }
+    }
+    while (g_seqCache.size() >= kSeqCacheMax) {
+        size_t oldest = 0;
+        for (size_t i = 1; i < g_seqCache.size(); i++)
+            if (g_seqCache[i].lastAccess < g_seqCache[oldest].lastAccess) oldest = i;
+        g_seqCache.erase(g_seqCache.begin() + oldest);
+    }
+    SeqDecodeEntry e;
+    e.bytes.assign(data, data + size);
+    e.size = size;
+    e.hash = h;
+    e.frames = frames;
+    e.lastAccess = ++g_animCacheClock;
+    g_seqCache.push_back(std::move(e));
+}
+} // namespace avifc
+// ============================================================================
+// 全局播放缓存: 路径+mtime → 帧序列快照 (看图/编辑器切换秒开)
+// fcp动画AVIF序列软解全帧耗时(27帧960x720≈秒级), 切图/编辑切换需秒开
+// LRU: 最多4个文件, 按最后访问淘汰
+// ============================================================================
+struct FcpAnimCacheFrame {
+    std::vector<uint8_t> rgba;   // 画布快照帧(已含背景合成)
+    double durationSec = 0.1;
+    int interp = 0;
+};
+struct FcpAnimCacheEntry {
+    std::string path;
+    uint64_t mtimeMs = 0;      // 文件修改时间(失效判据)
+    uint64_t lastAccess = 0;   // LRU
+    std::vector<FcpAnimCacheFrame> frames;
+    int canvasW = 0, canvasH = 0;
+    double globalFps = 12.0;
+};
+static std::mutex g_animCacheMtx;
+static std::vector<FcpAnimCacheEntry> g_animCache;
+static constexpr size_t kAnimCacheMax = 4;
+
+static uint64_t fcpFileMtime(const std::string& path) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return 0;
+    std::wstring wpath(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    if (!GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fa)) return 0;
+    ULARGE_INTEGER ul;
+    ul.LowPart = fa.ftLastWriteTime.dwLowDateTime;
+    ul.HighPart = fa.ftLastWriteTime.dwHighDateTime;
+    return (uint64_t)(ul.QuadPart / 10000ULL); // 100ns→ms
+#else
+    struct stat st = {};
+    if (stat(path.c_str(), &st) != 0) return 0;
+    return (uint64_t)st.st_mtime * 1000ULL;
+#endif
+}
+
+// 查缓存命中(深拷贝帧, 每播放器独立播放状态)
+static bool fcpAnimCacheGet(std::vector<FcpAnimCacheFrame>& outFrames,
+                            int& outW, int& outH, double& outFps,
+                            const std::string& path) {
+    uint64_t mt = fcpFileMtime(path);
+    if (mt == 0) return false;
+    std::lock_guard<std::mutex> lk(g_animCacheMtx);
+    for (auto& e : g_animCache) {
+        if (e.path == path && e.mtimeMs == mt) {
+            e.lastAccess = ++g_animCacheClock;
+            outFrames = e.frames;
+            outW = e.canvasW;
+            outH = e.canvasH;
+            outFps = e.globalFps;
+            return !outFrames.empty();
+        }
+    }
+    return false;
+}
+
+static void fcpAnimCachePut(const std::string& path,
+                            std::vector<FcpAnimCacheFrame>&& frames,
+                            int canvasW, int canvasH, double fps) {
+    if (frames.empty()) return;
+    std::lock_guard<std::mutex> lk(g_animCacheMtx);
+    for (auto& e : g_animCache) {
+        if (e.path == path) { // 同路径覆盖
+            e.mtimeMs = fcpFileMtime(path);
+            e.lastAccess = ++g_animCacheClock;
+            e.frames = std::move(frames);
+            e.canvasW = canvasW;
+            e.canvasH = canvasH;
+            e.globalFps = fps;
+            return;
+        }
+    }
+    // LRU淘汰
+    while (g_animCache.size() >= kAnimCacheMax) {
+        size_t oldest = 0;
+        for (size_t i = 1; i < g_animCache.size(); i++)
+            if (g_animCache[i].lastAccess < g_animCache[oldest].lastAccess) oldest = i;
+        g_animCache.erase(g_animCache.begin() + oldest);
+    }
+    FcpAnimCacheEntry e;
+    e.path = path;
+    e.mtimeMs = fcpFileMtime(path);
+    e.lastAccess = ++g_animCacheClock;
+    e.frames = std::move(frames);
+    e.canvasW = canvasW;
+    e.canvasH = canvasH;
+    e.globalFps = fps;
+    g_animCache.push_back(std::move(e));
+}
+
 // 帧层 over 背景 (与 load() 内联逻辑一致)
 void FcpAnimPlayer::Impl::compositeFrame(std::vector<uint8_t>& out,
                                          const uint8_t* bg, int bgW, int bgH,
@@ -109,6 +290,25 @@ bool FcpAnimPlayer::load(const std::string& path) {
 // 内部加载实现 (不调 unload, 由 load/loadAsync 负责前置清理 — 避免future自等待死锁)
 bool FcpAnimPlayer::loadImpl(const std::string& path) {
     auto& im = *m_impl;
+
+    // 全局LRU缓存命中: 免重复解码(27帧AVIF软解秒级, 切图/编辑切换需秒开)
+    {
+        std::vector<FcpAnimCacheFrame> cached;
+        if (fcpAnimCacheGet(cached, im.canvasW, im.canvasH, im.globalFps, path)) {
+            im.frames.resize(cached.size());
+            for (size_t i = 0; i < cached.size(); i++) {
+                im.frames[i].rgba = std::move(cached[i].rgba);
+                im.frames[i].durationSec = cached[i].durationSec;
+                im.frames[i].interp = cached[i].interp;
+            }
+            im.loaded = true;
+            im.curFrame = 0;
+            im.timeInFrame = 0;
+            dbgPrint("[FcpAnimPlayer] 缓存命中: %s %dx%d %zu帧\n",
+                     path.c_str(), im.canvasW, im.canvasH, im.frames.size());
+            return true;
+        }
+    }
 
     fcp::FcpDocument doc;
     if (!fcp::loadFcp(path, doc) || !doc.loaded) {
@@ -158,6 +358,20 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     im.loaded = true;
     im.curFrame = 0;
     im.timeInFrame = 0;
+    // 解码成功 → 写入全局缓存(下次秒开)
+    {
+        std::vector<FcpAnimCacheFrame> cacheFrames;
+        cacheFrames.reserve(im.frames.size());
+        for (auto& f : im.frames) {
+            FcpAnimCacheFrame cf;
+            cf.rgba = f.rgba; // 深拷贝(播放器与缓存独立)
+            cf.durationSec = f.durationSec;
+            cf.interp = f.interp;
+            cacheFrames.push_back(std::move(cf));
+        }
+        fcpAnimCachePut(path, std::move(cacheFrames),
+                        im.canvasW, im.canvasH, im.globalFps);
+    }
     dbgPrint("[FcpAnimPlayer] 加载: %s %dx%d %zu帧 fps=%.2f\n",
              path.c_str(), im.canvasW, im.canvasH, im.frames.size(), im.globalFps);
     return true;

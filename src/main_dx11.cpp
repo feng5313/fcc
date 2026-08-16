@@ -166,7 +166,8 @@ extern "C" bool fccIsPointInteractive(int screenX, int screenY) {
 static GifPlayer s_covGif;          // 音乐封面动画 GIF 播放器（独立于看图模式）
 static WebpPlayer s_covWebp;        // 音乐封面动画 WebP 播放器
 static CursorPlayer s_covCursor;    // 音乐封面动画光标播放器
-enum class CovAnim { None, Gif, Webp, Cursor };
+static FcpAnimPlayer s_covFcp;      // 音乐封面动画 FCP 播放器 (.fcp 动画)
+enum class CovAnim { None, Gif, Webp, Cursor, Fcp };
 static CovAnim s_covAnim = CovAnim::None;      // 当前接管中的动画类型
 static std::string s_covAnimPath;              // 接管中的动画源路径
 static uint32_t s_covAnimTex = 0;              // 动画封面纹理
@@ -183,6 +184,8 @@ static CovAnim covAnimKindFor(const std::string& path) {
         return WebpPlayer::isAnimatedFile(path) ? CovAnim::Webp : CovAnim::None;
     if (ext == ".ani")
         return CursorPlayer::isAnimatedFile(path) ? CovAnim::Cursor : CovAnim::None;
+    if (ext == ".fcp")
+        return FcpAnimPlayer::isAnimatedFile(path) ? CovAnim::Fcp : CovAnim::None;
     return CovAnim::None;
 }
 
@@ -190,6 +193,7 @@ static void covAnimStop() {
     if (s_covGif.isLoaded()) s_covGif.unload();
     if (s_covWebp.isLoaded()) s_covWebp.unload();
     if (s_covCursor.isLoaded()) s_covCursor.unload();
+    if (s_covFcp.isLoaded()) s_covFcp.unload();
     if (s_covAnimTex) {
         dx11DestroyTexture(s_covAnimTex);
         s_covAnimTex = 0;
@@ -269,6 +273,15 @@ static void covAnimUpdate(double dt) {
                 w = s_covCursor.getWidth(); h = s_covCursor.getHeight();
             }
             break;
+        case CovAnim::Fcp:
+            loading = s_covFcp.isLoading();
+            if (!loading && s_covFcp.isLoaded()) {
+                loaded = true;
+                animated = s_covFcp.isAnimated();
+                rgba = s_covFcp.getFrameRGBA();
+                w = s_covFcp.getWidth(); h = s_covFcp.getHeight();
+            }
+            break;
         default: break;
         }
         if (loading) return;
@@ -304,6 +317,11 @@ static void covAnimUpdate(double dt) {
         changed = s_covCursor.isLoaded() && s_covCursor.update(dt);
         rgba = s_covCursor.getFrameRGBA();
         w = s_covCursor.getWidth(); h = s_covCursor.getHeight();
+        break;
+    case CovAnim::Fcp:
+        changed = s_covFcp.isLoaded() && s_covFcp.update(dt);
+        rgba = s_covFcp.getFrameRGBA();
+        w = s_covFcp.getWidth(); h = s_covFcp.getHeight();
         break;
     default: return;
     }
@@ -341,6 +359,7 @@ static void syncDisplayOverrideToViewer() {
           case CovAnim::Gif: s_covGif.loadAsync(src); break;
           case CovAnim::Webp: s_covWebp.loadAsync(src); break;
           case CovAnim::Cursor: s_covCursor.loadAsync(src); break;
+          case CovAnim::Fcp: s_covFcp.loadAsync(src); break;
           default: break;
           }
           dbgPrint("[音乐封面] 动画封面源: %s → 主体接管播放\n", src.c_str());
@@ -4127,6 +4146,7 @@ int main(int argc, char **argv) {
         static int eftWait = 0;
         static double eftT0 = 0;
         static std::string eftSavePath;
+        static int eftFrameCount = 0; // 实际动画帧数(兼容任意fcp测试文件)
         auto& ec = editor::editorCtx();
         auto eftFail = [&](const char* why) {
           dbgPrint("[edit-fcp-test] FAIL: %s\n", why);
@@ -4138,8 +4158,10 @@ int main(int argc, char **argv) {
         } else if (eftPhase == 1) {
           if (curTime - eftT0 > 5.0) eftFail("FCP动画加载超时");
           if (g_viewer.fcpPlayer.isLoaded() && g_viewer.dimsLoaded) {
-            if (g_viewer.fcpPlayer.getFrameCount() != 3) eftFail("看图帧数≠3");
-            dbgPrint("[edit-fcp-test] PASS: viewer FCP anim loaded (3帧)\n");
+            eftFrameCount = g_viewer.fcpPlayer.getFrameCount();
+            if (eftFrameCount < 1) eftFail("看图帧数<1");
+            dbgPrint("[edit-fcp-test] PASS: viewer FCP anim loaded (%d帧)\n",
+                     eftFrameCount);
             // 进编辑器
             g_pendingEnterEditor = true;
             g_pendingEditorPath = g_viewer.currentSource;
@@ -4151,12 +4173,13 @@ int main(int argc, char **argv) {
             int nAF = 0;
             for (auto& l : ec.layers) if (l && l->isAnimationFrame) nAF++;
             if (!ec.animMode) eftFail("编辑器animMode未开启");
-            if (nAF != 3) eftFail("编辑器动画帧层数≠3");
+            if (nAF != eftFrameCount) eftFail("编辑器动画帧层数≠看图帧数");
             if (ec.animFps < 11.9 || ec.animFps > 12.1) eftFail("fps≠12");
-            dbgPrint("[edit-fcp-test] PASS: editor loaded (animMode=1, 3帧层, fps=%.1f)\n",
-                     ec.animFps);
+            dbgPrint("[edit-fcp-test] PASS: editor loaded (animMode=1, %d帧层, fps=%.1f)\n",
+                     nAF, ec.animFps);
             // 选中帧1(动画帧序1=图层idx2) → 预览应从帧1起播
-            ec.activeLayerIdx = 2;
+            int selIdx = std::min(2, (int)ec.layers.size() - 1);
+            ec.activeLayerIdx = selIdx;
             editor::editorEnterPreviewMode();
             if (!editor::editorIsPreviewMode()) eftFail("预览模式进入失败");
             eftPhase = 3; eftWait = 0;
@@ -4199,15 +4222,15 @@ int main(int argc, char **argv) {
                 if (std::abs(l.frameDurationSec - 0.25) > 0.005) durOk = false;
                 if (l.frameInterp != 2) interpOk = false;
               }
-            if (nAF != 3) eftFail("重载动画帧层≠3");
+            if (nAF != eftFrameCount) eftFail("重载动画帧层数不符");
             if (!durOk) eftFail("帧时长往返≠0.25");
             if (!interpOk) eftFail("帧插值往返≠2");
             dbgPrint("[edit-fcp-test] PASS: save/reload roundtrip (fps=24, dur=0.25, interp=2)\n");
             // 播放器重载验证新时长生效
             FcpAnimPlayer rp;
             if (!rp.load(eftSavePath)) eftFail("播放器重载失败");
-            if (rp.getFrameCount() != 3) eftFail("播放器重载帧数≠3");
-            dbgPrint("[edit-fcp-test] PASS: player reload (3帧)\n");
+            if (rp.getFrameCount() != eftFrameCount) eftFail("播放器重载帧数不符");
+            dbgPrint("[edit-fcp-test] PASS: player reload (%d帧)\n", eftFrameCount);
             std::remove(eftSavePath.c_str());
             dbgPrint("[edit-fcp-test] ALL PASS\n");
             fccForceExitNow(0, 200);
