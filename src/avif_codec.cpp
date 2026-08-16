@@ -5,6 +5,7 @@
 // 硬件检测: Windows Media Foundation AV1 MFT 枚举 + DXVA/D3D11 模式查询
 // ============================================================================
 #include "avif_codec.h"
+#include "avif_hw_mf.h"   // #7268: AV1硬件解码管线(MF MFT)
 #include "avif/avif.h"
 #include "log.h"
 
@@ -253,10 +254,34 @@ bool decodeAnimFrames(const uint8_t* data, size_t size,
 }
 
 // 限定帧数解码: 只解前 maxFrames 帧(渐进式秒开: 首帧秒显+后台续解)
+// #7268/#7285: AV1硬件解码自适应 — hwDecodeAvail()==Yes时优先MF AV1 MFT硬解,
+// 失败自动回退libaom软解(日志标注路径)
 bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
                              std::vector<AnimFrame>& outFrames, std::string* err) {
     outFrames.clear();
     if (!data || size == 0) { if (err) *err = "empty input"; return false; }
+
+#ifdef _WIN32
+    if (hwDecodeAvail() == HwAvail::Yes) {
+        std::vector<avifhw::HwFrame> hwf;
+        std::string herr;
+        if (avifhw::hwDecodeAv1Frames(data, size, hwf, &herr) && !hwf.empty()) {
+            int n = (maxFrames > 0) ? std::min((int)hwf.size(), maxFrames)
+                                    : (int)hwf.size();
+            for (int i = 0; i < n; i++) {
+                AnimFrame f;
+                f.rgba = std::move(hwf[i].rgba);
+                f.w = hwf[i].w;
+                f.h = hwf[i].h;
+                f.durationSec = 0.1; // 帧时长由fcp层stack.xml指定(硬解路径统一默认)
+                outFrames.push_back(std::move(f));
+            }
+            dbgPrint("[avif] 动画解码: 硬件(MF AV1) %d帧\n", n);
+            return true;
+        }
+        dbgPrint("[avif] 硬解失败回退软解: %s\n", herr.c_str());
+    }
+#endif
 
     avifDecoder* dec = avifDecoderCreate();
     if (!dec) { if (err) *err = "avifDecoderCreate failed"; return false; }
@@ -375,6 +400,20 @@ std::vector<uint8_t> encodeAnimFrames(const std::vector<const uint8_t*>& frames,
     std::vector<uint8_t> out;
     if (frames.empty() || frames.size() != durationsSec.size() || w <= 0 || h <= 0)
         return out;
+
+#ifdef _WIN32
+    // #7268/#7285: AV1硬件编码自适应 — 硬编MFT优先(NVIDIA/Intel/AMD AV1 Encoder)
+    // 无损模式不用硬编(硬编为有损NV12); 失败自动回退软编
+    if (!lossless && hwEncodeAvail() == HwAvail::Yes) {
+        std::vector<uint8_t> hwOut;
+        std::string herr;
+        if (avifhw::hwEncodeAv1Frames(frames, durationsSec, w, h, quality, hwOut, &herr)) {
+            dbgPrint("[avif] 动画编码: 硬件(MF AV1) %zu字节\n", hwOut.size());
+            return hwOut;
+        }
+        dbgPrint("[avif] 硬编失败回退软编: %s\n", herr.c_str());
+    }
+#endif
 
     avifEncoder* enc = avifEncoderCreate();
     if (!enc) return out;

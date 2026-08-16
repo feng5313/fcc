@@ -483,6 +483,7 @@ endif()
 add_executable(fcc WIN32
     src/image_decoder.cpp
     src/avif_codec.cpp
+    src/avif_hw_mf.cpp
     src/avif_selftest.cpp
     src/fcp_selftest.cpp
     src/fcp_anim_selftest.cpp
