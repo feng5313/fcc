@@ -31,6 +31,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+// #7294: AV1硬件解码fcp图层加速(MF AV1 MFT, 失败回退软解)
+#include "avif_hw_mf.h"
 #endif
 
 namespace fs = std::filesystem;
@@ -170,6 +172,21 @@ bool decodeLayerRGBA(const uint8_t* data, size_t size, int& outW, int& outH,
 
     // AVIF: fyp box + avif/avis 品牌
     if (avifc::isAvifData(data, size)) {
+#ifdef _WIN32
+        // #7294: AV1硬件解码加速fcp大图層加载 — decodeRGBA纯软解(libaom)
+        // 1800x2400 q95静态AVIF软解秒级; 硬解可用时大图层走MF AV1 MFT
+        if (avifc::hwDecodeAvail() == avifc::HwAvail::Yes && size > 64 * 1024) {
+            std::vector<avifhw::HwFrame> hwf;
+            if (avifhw::hwDecodeAv1Frames(data, size, hwf) && !hwf.empty()) {
+                outRGBA = std::move(hwf[0].rgba);
+                outW = hwf[0].w;
+                outH = hwf[0].h;
+                if (outSrcChannels) *outSrcChannels = 4;
+                return true;
+            }
+            // 硬解失败静默回退软解(常见: alpha辅轨/多item布局差异)
+        }
+#endif
         int w = 0, h = 0;
         std::string err;
         std::vector<uint8_t> rgba;
@@ -366,6 +383,7 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         std::reverse(rawLayers.begin(), rawLayers.end());
 
     // 第二遍: 解码图层像素
+    int animFrameSeen = 0; // #7294: onlyFirstAnimFrame时独立文件动画帧计数
     for (auto& rl : rawLayers) {
         const std::string& tag = rl.tag;
         FcpLayerInfo info;
@@ -451,6 +469,13 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             outDoc.layers.push_back(std::move(info));
             continue;
         }
+
+        // #7294: onlyFirstAnimFrame(阶段1秒开路径)时独立文件动画帧只解第1个,
+        // 其余跳过(层信息不完整但阶段1只需首帧合成显示; 阶段2全解)
+        // — 修复28层1800x2400独立AVIF全量软解4.3s卡UI
+        if (onlyFirstAnimFrame && info.isAnimationFrame && animFrameSeen > 0)
+            continue;
+        if (info.isAnimationFrame) animFrameSeen++;
 
         int fi = zipFindFile(entries, info.src);
         if (fi < 0) continue;
@@ -698,13 +723,18 @@ bool buildFcpEntries(int canvasW, int canvasH,
     // 动画帧图层单独编码, 避免看图模式静态合成时叠加所有帧
     bool hasAnim = false;
     int seqW = 0, seqH = 0; // 序列帧尺寸(与inSeq判定一致)
+    // #7294: 记录每层是否已打包进序列 — inSeq判定不能再用 l.w==seqW
+    // (画布化staging快照的层原始尺寸≠画布, 旧判定false→28层重复独立编码:
+    //  体积翻倍+跨帧压缩失效+加载端阶段1全量软解秒级卡顿)
+    std::vector<bool> packedInSeq(layers.size(), false);
     if (anim && anim->enabled) {
         std::vector<const uint8_t*> fptrs;
         std::vector<double> durs;
         // #7287: 帧层尺寸≠画布(GIF多分辨率帧导入) → 画布化快照(透明填充,
         // offX/offY左上角放置), 序列帧统一为画布尺寸 — 与播放/预览语义一致
         std::vector<std::vector<uint8_t>> staging;
-        for (const auto& l : layers) {
+        for (size_t pi = 0; pi < layers.size(); pi++) {
+            const auto& l = layers[pi];
             if (!l.isAnimationFrame) continue;
             if (l.w <= 0 || l.h <= 0) continue;
             if ((size_t)l.w * l.h * 4 > l.rgba.size()) continue;
@@ -725,6 +755,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 staging.push_back(std::move(snap)); // 保持所有权到编码完成
             }
             durs.push_back(l.frameDurationSec > 0 ? l.frameDurationSec : 0.1);
+            packedInSeq[pi] = true; // #7294: 记录已打包(与stack.xml引用顺序一致)
         }
         if (!fptrs.empty()) {
             // keyframeInterval=0: libavif自动GOP(真视频压缩模式, 帧间预测编码)
@@ -764,10 +795,10 @@ bool buildFcpEntries(int canvasW, int canvasH,
         if (l.w <= 0 || l.h <= 0) continue;
 
         // 动画帧图层: 像素已在 data/anim.avif 序列中, 只写 stack.xml 引用
-        // inSeq 判定与打包循环完全一致(尺寸==序列尺寸), 不在序列中的帧单独编码
+        // #7294: inSeq判定=打包循环记录的packedInSeq(旧尺寸判定对画布化
+        // staging层必然false→重复独立编码); 不在序列中的帧单独编码
         if (l.isAnimationFrame && hasAnim) {
-            bool inSeq = (seqW > 0 && l.w == seqW && l.h == seqH &&
-                          (size_t)l.w * l.h * 4 <= l.rgba.size());
+            bool inSeq = i < packedInSeq.size() && packedInSeq[i];
             if (inSeq) {
                 std::string fccType = l.fccType.empty() ? "normal" : l.fccType;
                 char buf[256];

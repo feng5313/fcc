@@ -226,6 +226,9 @@ int fcpSelftestMain(const std::string& workDir) {
                 int nAF = 0;
                 for (auto& l : doc.layers) if (l.isAnimationFrame) nAF++;
                 bool ok = (nAF == N) && doc.anim.enabled;
+                // #7294: 所有动画帧层src必须指向序列条目(跨帧压缩/无冗余独立编码)
+                for (auto& l : doc.layers)
+                    if (l.isAnimationFrame && l.src != kAnimSeqEntry) ok = false;
                 // 帧0中心像素应保留特征色(f*70+20)
                 if (ok) {
                     auto& f0 = doc.layers[0];
@@ -235,7 +238,7 @@ int fcpSelftestMain(const std::string& workDir) {
                     } else ok = false;
                 }
                 if (ok) pass("multires anim frames (画布化序列保存+往返)");
-                else fail("multires-verify", "帧层数/属性不符");
+                else fail("multires-verify", "帧层数/属性/src序列引用不符");
             }
         }
         remove(p.c_str());
