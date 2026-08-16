@@ -9,10 +9,13 @@
 #include "zip_reader.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <future>
+#include <memory>
 #include <mutex>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -38,13 +41,21 @@ struct FcpAnimPlayer::Impl {
     double globalFps = 12.0;
     bool loaded = false;
 
-    // 渐进加载(#7272): 首帧已显示, 后台线程补解剩余帧
-    bool progressive = false;
-    std::future<bool> progFuture;
-    std::mutex progMtx; // 保护frames替换期间的读取
-    std::string progPath;      // (诊断)
-    std::vector<uint8_t> progBg; // (保留所有权, 阶段2自行重合成)
-    bool progHasBg = false;
+    // 渐进加载(#7272/#7286): 首帧已显示, 后台线程补解剩余帧
+    // 独立状态块+detach线程: 纯计算不碰this, 结果由主线程poll应用
+    // → unload()/析构零阻塞(wait), 切图立即中止旧图喂帧(修复交错闪烁)
+    struct ProgState {
+        std::string path;
+        int canvasW = 0, canvasH = 0;
+        double globalFps = 12.0;
+        std::vector<uint8_t> framesRgba; // 平铺: frameCount * canvasW*canvasH*4
+        int frameCount = 0;
+        std::vector<double> durations;
+        std::vector<int> interps;
+        std::atomic<bool> done{false};
+        std::atomic<bool> abort{false};  // 切图/unload置位, 线程尽早退出
+    };
+    std::shared_ptr<ProgState> prog;  // null=非渐进
 
     // 异步加载状态
     std::atomic<bool> loading{false};
@@ -61,6 +72,9 @@ struct FcpAnimPlayer::Impl {
 
     int frameCount() const { return subset.empty() ? (int)frames.size() : (int)subset.size(); }
     int mapIdx(int i) const { return subset.empty() ? i : subset[i]; }
+
+    // 主线程poll渐进结果: done→应用全帧替换+写缓存 (实现在文件后部, 依赖缓存put)
+    void pollProgressive();
 
     // 帧合成: 背景canvasRGBA + 帧层over (帧层位于画布坐标0,0, 尺寸可小于画布)
     void compositeFrame(std::vector<uint8_t>& out,
@@ -261,6 +275,37 @@ static void fcpAnimCachePut(const std::string& path,
     g_animCache.push_back(std::move(e));
 }
 
+// 主线程poll渐进结果(#7272/#7286): done→应用全帧替换+写缓存
+void FcpAnimPlayer::Impl::pollProgressive() {
+    if (!prog || !prog->done.load()) return;
+    if (prog->frameCount > 0) {
+        size_t n = (size_t)prog->canvasW * prog->canvasH * 4;
+        frames.resize(prog->frameCount);
+        for (int i = 0; i < prog->frameCount; i++) {
+            frames[i].rgba.assign(prog->framesRgba.data() + (size_t)i * n,
+                                  prog->framesRgba.data() + (size_t)(i + 1) * n);
+            frames[i].durationSec = prog->durations[i];
+            frames[i].interp = prog->interps[i];
+        }
+        if (curFrame >= (int)frames.size()) curFrame = 0;
+        // 写全局缓存(下次秒开)
+        std::vector<FcpAnimCacheFrame> cacheFrames;
+        cacheFrames.reserve(frames.size());
+        for (auto& f : frames) {
+            FcpAnimCacheFrame cf;
+            cf.rgba = f.rgba;
+            cf.durationSec = f.durationSec;
+            cf.interp = f.interp;
+            cacheFrames.push_back(std::move(cf));
+        }
+        fcpAnimCachePut(prog->path, std::move(cacheFrames),
+                        prog->canvasW, prog->canvasH, prog->globalFps);
+        dbgPrint("[FcpAnimPlayer] 渐进加载完成: %s %d帧 (已写缓存)\n",
+                 prog->path.c_str(), prog->frameCount);
+    }
+    prog.reset(); // 渐进结束
+}
+
 // 帧层 over 背景 (与 load() 内联逻辑一致)
 void FcpAnimPlayer::Impl::compositeFrame(std::vector<uint8_t>& out,
                                          const uint8_t* bg, int bgW, int bgH,
@@ -293,10 +338,11 @@ void FcpAnimPlayer::Impl::compositeFrame(std::vector<uint8_t>& out,
 bool FcpAnimPlayer::load(const std::string& path) {
     unload();
     bool ok = loadImpl(path);
-    // 同步load语义: 等渐进解码完成(loadImpl内部已是首帧就绪态)
+    // 同步load语义: 等渐进解码完成(阻塞轮询poll; 测试/编辑器路径)
     auto& im = *m_impl;
-    if (ok && im.progFuture.valid()) {
-        im.progFuture.get();
+    while (ok && im.prog) {
+        im.pollProgressive();
+        if (im.prog) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return ok && im.loaded;
 }
@@ -320,7 +366,6 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                 im.frames[i].interp = cached[i].interp;
             }
             im.loaded = true;
-            im.progressive = false;
             im.curFrame = 0;
             im.timeInFrame = 0;
             dbgPrint("[FcpAnimPlayer] 缓存命中: %s %dx%d %zu帧\n",
@@ -377,24 +422,26 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         return false;
     }
     im.loaded = true;
-    im.progressive = true; // 首帧就绪, 后台续解中
     im.curFrame = 0;
     im.timeInFrame = 0;
-    im.progPath = path;
-    im.progBg = std::move(bg);
-    im.progHasBg = hasBg;
     dbgPrint("[FcpAnimPlayer] 渐进加载: 首帧就绪 %s %dx%d fps=%.2f (后台续解中)\n",
              path.c_str(), im.canvasW, im.canvasH, im.globalFps);
 
-    // ── 阶段2: 后台全帧解码 → 替换+写缓存 ──
-    std::string bgSave; // 背景数据所有权转移(避免悬空)
-    im.progFuture = std::async(std::launch::async, [this, path]() -> bool {
+    // ── 阶段2: 后台全帧解码(纯计算, 不碰this) → 主线程poll应用 ──
+    // detach线程持有ProgState共享块: unload()/析构abort+零等待, 修复切图交错闪烁(#7286)
+    im.prog = std::make_shared<Impl::ProgState>();
+    im.prog->path = path;
+    im.prog->canvasW = im.canvasW;
+    im.prog->canvasH = im.canvasH;
+    im.prog->globalFps = im.globalFps;
+    auto st = im.prog;
+    std::thread([st]() {
+        if (st->abort.load()) return;
         fcp::FcpDocument doc;
-        if (!fcp::loadFcp(path, doc) || !doc.loaded) return false;
+        if (!fcp::loadFcp(st->path, doc) || !doc.loaded) { st->done.store(true); return; }
+        if (st->abort.load()) { st->done.store(true); return; }
 
-        auto& im2 = *m_impl;
-        // 全帧解码缓存命中(其他播放器可能已解码过同文件)
-        // 组装帧序列(与阶段1同构)
+        // 背景合成(非动画帧可见图层)
         std::vector<const fcp::FcpLayerInfo*> bgLayers;
         for (auto& l : doc.layers)
             if (!l.isAnimationFrame) bgLayers.push_back(&l);
@@ -405,46 +452,43 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         bgDoc.layers.reserve(bgLayers.size());
         for (auto* l : bgLayers) bgDoc.layers.push_back(*l);
         std::vector<uint8_t> bg;
-        bool hasBg2 = fcp::compositeFcp(bgDoc, bg) && !bg.empty();
+        bool hasBg = fcp::compositeFcp(bgDoc, bg) && !bg.empty();
 
-        std::vector<Impl::Frame> full;
+        size_t n = (size_t)st->canvasW * st->canvasH * 4;
         for (auto& l : doc.layers) {
+            if (st->abort.load()) { st->done.store(true); return; }
             if (!l.isAnimationFrame) continue;
             if (l.w <= 0 || l.h <= 0 || l.rgba.empty()) continue;
-            Impl::Frame f;
-            f.durationSec = l.frameDurationSec > 0 ? l.frameDurationSec : 1.0 / im2.globalFps;
-            f.interp = l.frameInterp;
-            im2.compositeFrame(f.rgba, hasBg2 ? bg.data() : nullptr,
-                               im2.canvasW, im2.canvasH,
-                               l.rgba.data(), l.w, l.h, l.opacity);
-            full.push_back(std::move(f));
+            // 帧合成(bg+帧层over → 画布快照) — 与Impl::compositeFrame同算法
+            std::vector<uint8_t> snap(n);
+            if (hasBg) memcpy(snap.data(), bg.data(), n);
+            int ex = std::min(l.w, st->canvasW), ey = std::min(l.h, st->canvasH);
+            for (int y = 0; y < ey; y++) {
+                const uint8_t* srow = l.rgba.data() + (size_t)y * l.w * 4;
+                uint8_t* drow = snap.data() + (size_t)y * st->canvasW * 4;
+                for (int x = 0; x < ex; x++) {
+                    const uint8_t* s = srow + (size_t)x * 4;
+                    uint8_t* d = drow + (size_t)x * 4;
+                    float sa = (s[3] / 255.f) * l.opacity;
+                    if (sa <= 0.f) continue;
+                    float da = d[3] / 255.f;
+                    float outA = sa + da * (1.f - sa);
+                    if (outA < 1e-6f) continue;
+                    float inv = 1.f / outA;
+                    for (int c = 0; c < 3; c++)
+                        d[c] = (uint8_t)std::clamp((s[c] / 255.f * sa +
+                             d[c] / 255.f * da * (1.f - sa)) * inv * 255.f, 0.f, 255.f);
+                    d[3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
+                }
+            }
+            st->framesRgba.insert(st->framesRgba.end(), snap.begin(), snap.end());
+            st->durations.push_back(l.frameDurationSec > 0 ? l.frameDurationSec
+                                                           : 1.0 / st->globalFps);
+            st->interps.push_back(l.frameInterp);
+            st->frameCount++;
         }
-        if (full.empty()) return false;
-
-        // 替换帧序列(保持播放位置在有效范围)
-        std::lock_guard<std::mutex> lk(im2.progMtx);
-        int wasFrame = im2.curFrame;
-        im2.frames = std::move(full);
-        if (wasFrame >= (int)im2.frames.size()) im2.curFrame = 0;
-        im2.progressive = false;
-
-        // 写全局缓存(下次秒开)
-        std::vector<FcpAnimCacheFrame> cacheFrames;
-        cacheFrames.reserve(im2.frames.size());
-        for (auto& f : im2.frames) {
-            FcpAnimCacheFrame cf;
-            cf.rgba = f.rgba;
-            cf.durationSec = f.durationSec;
-            cf.interp = f.interp;
-            cacheFrames.push_back(std::move(cf));
-        }
-        fcpAnimCachePut(path, std::move(cacheFrames),
-                        im2.canvasW, im2.canvasH, im2.globalFps);
-        dbgPrint("[FcpAnimPlayer] 渐进加载完成: %s %zu帧 (已写缓存)\n",
-                 path.c_str(), im2.frames.size());
-        return true;
-    });
-    (void)bgSave;
+        st->done.store(true);
+    }).detach();
     return true;
 }
 
@@ -461,7 +505,10 @@ bool FcpAnimPlayer::loadAsync(const std::string& path) {
     return true;
 }
 
-bool FcpAnimPlayer::isLoading() const { return m_impl->loading.load(); }
+bool FcpAnimPlayer::isLoading() const {
+    // loadAsync阶段1 或 渐进阶段2仍在跑(#7286: 切图时消费方据此等待/防误判)
+    return m_impl->loading.load() || (m_impl->prog && !m_impl->prog->done.load());
+}
 
 bool FcpAnimPlayer::loadFromSources(const uint8_t* bg, int canvasW, int canvasH,
                                     const std::vector<MemLayer>& frames) {
@@ -490,18 +537,18 @@ void FcpAnimPlayer::unload() {
     auto& im = *m_impl;
     // 异步加载中: 等待future结束再清理 (析构时get)
     if (im.loadFuture.valid()) im.loadFuture.get();
-    // 渐进解码后台线程中: 等待结束再清理(线程内访问im成员)
-    if (im.progFuture.valid()) im.progFuture.get();
+    // 渐进后台线程: abort置位+释放状态块(detach线程零等待, 切图秒切#7286)
+    if (im.prog) {
+        im.prog->abort.store(true);
+        im.prog.reset();
+    }
     im.frames.clear();
     im.subset.clear();
     im.interpBuf.clear();
     im.canvasW = im.canvasH = 0;
     im.loaded = false;
-    im.progressive = false;
     im.curFrame = 0;
     im.timeInFrame = 0;
-    im.progBg.clear();
-    im.progPath.clear();
 }
 
 bool FcpAnimPlayer::isAnimatedFile(const std::string& path) {
@@ -528,7 +575,10 @@ bool FcpAnimPlayer::isAnimatedFile(const std::string& path) {
 bool FcpAnimPlayer::isLoaded() const { return m_impl->loaded; }
 bool FcpAnimPlayer::isAnimated() const { return m_impl->loaded && m_impl->frameCount() > 0; }
 int FcpAnimPlayer::getFrameCount() const { return m_impl->frameCount(); }
-bool FcpAnimPlayer::isProgressiveLoading() const { return m_impl->progressive; }
+bool FcpAnimPlayer::isProgressiveLoading() const { return (bool)m_impl->prog; }
+
+// 主线程每帧调用: 应用渐进解码结果(全帧替换+写缓存)
+void FcpAnimPlayer::pollProgressive() { m_impl->pollProgressive(); }
 
 void FcpAnimPlayer::setPlaySubset(const std::vector<int>& frameIndices) {
     auto& im = *m_impl;
@@ -563,12 +613,8 @@ bool FcpAnimPlayer::update(double dtSeconds) {
     auto& im = *m_impl;
     if (!im.loaded || im.frameCount() <= 0) return false;
     if (dtSeconds <= 0 || dtSeconds >= 1.0) return false;
-    // 渐进解码期间: frames可能被后台线程替换, 加锁读取; 只有1帧时不动
-    if (im.progressive) {
-        std::lock_guard<std::mutex> lk(im.progMtx);
-        if (im.frames.size() <= 1) return false;
-        // 帧数已>1(阶段2替换完) → progressive已被置false, 走正常路径
-    }
+    // 渐进期间: 只有首帧就绪, 不推进(pollProgressive在主循环应用全帧后自然接管)
+    if (im.prog && im.frames.size() <= 1) return false;
 
     int prevFrame = im.curFrame;
     double prevT = im.timeInFrame;
@@ -598,11 +644,6 @@ bool FcpAnimPlayer::update(double dtSeconds) {
 const uint8_t* FcpAnimPlayer::getFrameRGBA() const {
     auto& im = *m_impl;
     if (!im.loaded || im.frames.empty()) return nullptr;
-    // 渐进期间帧序列由后台替换: 快照当前帧指针拷贝(帧数据immutable, 替换=vector重绑)
-    if (im.progressive) {
-        std::lock_guard<std::mutex> lk(im.progMtx);
-        return im.frames[im.mapIdx(im.curFrame)].rgba.data();
-    }
     if (im.interpActive) {
         double dur = im.frames[im.mapIdx(im.curFrame)].durationSec;
         double t = std::clamp((im.timeInFrame / dur - 0.7) / 0.3, 0.0, 1.0);

@@ -7,6 +7,7 @@
 #include "plugins/fcc_plugin_api.h"
 #include "texture_cache.h"  // getAvailableImageBudget / clampMaxDimByBudget
 #include "fcp_format.h"
+#include "fcp_anim_player.h"  // #7287: fcp动画帧解码(导入图层全帧)
 #include "avif_codec.h"
 
 // libwebp — WebP 解码
@@ -1813,6 +1814,29 @@ bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& o
             fd.h = f.h;
             fd.delay = f.durationSec;
             fd.rgba = std::move(f.rgba);
+            outFrames.push_back(std::move(fd));
+        }
+        return !outFrames.empty();
+    }
+
+    // --- FCP动画 (#7287导入ani.fcp为图层需全帧): FcpAnimPlayer全帧合成 ---
+    if (ext == ".fcp") {
+        if (!FcpAnimPlayer::isAnimatedFile(path)) return false;
+        FcpAnimPlayer player;
+        if (!player.load(path)) return false; // 同步load=等渐进全帧
+        int n = player.getFrameCount();
+        if (n <= 0) return false;
+        int cw = player.getWidth(), ch = player.getHeight();
+        for (int i = 0; i < n; i++) {
+            player.startFromFrame(i);
+            const uint8_t* rgba = player.getFrameRGBA();
+            if (!rgba) continue;
+            AnimFrameData fd;
+            fd.w = cw; fd.h = ch;
+            // 帧时长: startFromFrame后无法逐帧查询, 按全局fps近似
+            // (编辑器保存时用户可再调整; 播放语义一致)
+            fd.delay = 1.0 / 12.0;
+            fd.rgba.assign(rgba, rgba + (size_t)cw * ch * 4);
             outFrames.push_back(std::move(fd));
         }
         return !outFrames.empty();

@@ -698,24 +698,35 @@ bool buildFcpEntries(int canvasW, int canvasH,
     if (anim && anim->enabled) {
         std::vector<const uint8_t*> fptrs;
         std::vector<double> durs;
-        int aw = 0, ah = 0;
+        // #7287: 帧层尺寸≠画布(GIF多分辨率帧导入) → 画布化快照(透明填充,
+        // offX/offY左上角放置), 序列帧统一为画布尺寸 — 与播放/预览语义一致
+        std::vector<std::vector<uint8_t>> staging;
         for (const auto& l : layers) {
             if (!l.isAnimationFrame) continue;
             if (l.w <= 0 || l.h <= 0) continue;
             if ((size_t)l.w * l.h * 4 > l.rgba.size()) continue;
-            if (aw == 0) { aw = l.w; ah = l.h; }
-            else if (l.w != aw || l.h != ah) {
-                dbgPrint("[fcp] 警告: 动画帧尺寸不一致 %dx%d vs %dx%d, 该帧跳过\n",
-                         l.w, l.h, aw, ah);
-                continue;
+            if (l.w == canvasW && l.h == canvasH && l.offX == 0 && l.offY == 0) {
+                fptrs.push_back(l.rgba.data()); // 常见快路径
+            } else {
+                std::vector<uint8_t> snap((size_t)canvasW * canvasH * 4, 0);
+                int dX0 = std::max(0, l.offX), dY0 = std::max(0, l.offY);
+                int dX1 = std::min(canvasW, l.offX + l.w);
+                int dY1 = std::min(canvasH, l.offY + l.h);
+                for (int y = dY0; y < dY1; y++) {
+                    const uint8_t* s = l.rgba.data() +
+                        ((size_t)(y - l.offY) * l.w + (size_t)dX0) * 4;
+                    uint8_t* d = snap.data() + ((size_t)y * canvasW + (size_t)dX0) * 4;
+                    memcpy(d, s, (size_t)(dX1 - dX0) * 4);
+                }
+                fptrs.push_back(snap.data());
+                staging.push_back(std::move(snap)); // 保持所有权到编码完成
             }
-            fptrs.push_back(l.rgba.data());
             durs.push_back(l.frameDurationSec > 0 ? l.frameDurationSec : 0.1);
         }
         if (!fptrs.empty()) {
             // keyframeInterval=0: libavif自动GOP(真视频压缩模式, 帧间预测编码)
             // =1会强制全关键帧(无跨帧压缩, 体积大)
-            auto seq = avifc::encodeAnimFrames(fptrs, durs, aw, ah,
+            auto seq = avifc::encodeAnimFrames(fptrs, durs, canvasW, canvasH,
                                                (int)webpQuality, false, 8, 0);
             if (!seq.empty()) {
                 FcpOutEntry e;
@@ -723,8 +734,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
                 e.data = std::move(seq);
                 emit(std::move(e));
                 hasAnim = true;
-                seqW = aw;
-                seqH = ah;
+                seqW = canvasW;
+                seqH = canvasH;
             } else {
                 dbgPrint("[fcp] 警告: 动画序列编码失败, 动画帧将单独压缩\n");
             }

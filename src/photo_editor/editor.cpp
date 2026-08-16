@@ -1585,7 +1585,8 @@ bool ensureEditorInitialized() {
             ext = ext.substr(dotPos);
             std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         }
-        bool isAnim = (ext == ".gif" || ext == ".webp" || ext == ".ani" || ext == ".ico" || ext == ".cur");
+        bool isAnim = (ext == ".gif" || ext == ".webp" || ext == ".ani" || ext == ".ico" ||
+                       ext == ".cur" || ext == ".fcp");
         if (isAnim) {
             std::vector<AnimFrameData> animFrames;
             if (decodeAnimatedFrames(path, animFrames) && !animFrames.empty()) {
@@ -2867,6 +2868,8 @@ void editorEnterPreviewMode() {
     // 收集动画帧图层(图层顺序)与选中集
     // 注: 不看图层visible — 动画导入的帧图层通常只留1帧可见,
     // visible是"编辑器叠加显示"语义; 预览/播放语义=所有动画帧都参与
+    // #7287: 帧层分辨率/偏移可能与画布不同 → 先画布化快照(offX/offY放置)
+    std::vector<std::vector<uint8_t>> frameStaging; // 画布化帧缓冲(保持所有权)
     std::vector<FcpAnimPlayer::MemLayer> frames;
     std::vector<int> animSeqOfIdx;      // 图层idx → 动画帧序号(-1=非动画帧)
     animSeqOfIdx.assign(ctx.layers.size(), -1);
@@ -2876,10 +2879,49 @@ void editorEnterPreviewMode() {
         auto& l = ctx.layers[i];
         if (!l || !l->isAnimationFrame) continue;
         if (l->w <= 0 || l->h <= 0 || l->pixels.size() < (size_t)l->w * l->h * 4) continue;
+        // 画布化: 图层像素 → 画布大小快照(透明填充, 按offX/offY/缩放放置)
+        std::vector<uint8_t> snap((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+        {
+            // 目标区域(图层变换后的画布范围, 与渲染变换一致: 中心缩放旋转)
+            float sc = l->scaleX;
+            bool hasRot = std::abs(l->rotation) > 0.01f;
+            if (std::abs(l->scaleY - l->scaleX) > 0.01f) sc = (l->scaleX + l->scaleY) * 0.5f;
+            if (!hasRot && std::abs(sc - 1.0f) < 0.01f) {
+                // 常见快路径: 无变换 → offX/offY 左上角放置
+                int dX0 = std::max(0, (int)l->offsetX), dY0 = std::max(0, (int)l->offsetY);
+                int dX1 = std::min(ctx.canvasW, (int)l->offsetX + l->w);
+                int dY1 = std::min(ctx.canvasH, (int)l->offsetY + l->h);
+                for (int y = dY0; y < dY1; y++) {
+                    const uint8_t* s = l->pixels.data() + (size_t)(y - (int)l->offsetY) * l->w * 4 + (size_t)dX0 * 4;
+                    uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4 + (size_t)dX0 * 4;
+                    memcpy(d, s, (size_t)(dX1 - dX0) * 4);
+                }
+            } else {
+                // 变换帧: 逆映射采样(最近邻, 中心锚点)
+                float cxL = l->offsetX + l->w * 0.5f, cyL = l->offsetY + l->h * 0.5f;
+                float cosR = std::cos(l->rotation * 3.14159265f / 180.f);
+                float sinR = std::sin(l->rotation * 3.14159265f / 180.f);
+                float inv = 1.0f / (std::abs(sc) < 1e-4f ? 1e-4f : sc);
+                for (int y = 0; y < ctx.canvasH; y++) {
+                    uint8_t* d = snap.data() + (size_t)y * ctx.canvasW * 4;
+                    for (int x = 0; x < ctx.canvasW; x++) {
+                        float dx = x - cxL, dy = y - cyL;
+                        // 逆旋转+逆缩放
+                        float lx = (dx * cosR + dy * sinR) * inv + l->w * 0.5f;
+                        float ly = (-dx * sinR + dy * cosR) * inv + l->h * 0.5f;
+                        int sx = (int)(lx + 0.5f), sy = (int)(ly + 0.5f);
+                        if (sx < 0 || sy < 0 || sx >= l->w || sy >= l->h) continue;
+                        const uint8_t* s = l->pixels.data() + ((size_t)sy * l->w + sx) * 4;
+                        d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
+                    }
+                }
+            }
+        }
         FcpAnimPlayer::MemLayer mf;
-        mf.rgba = l->pixels.data();
+        mf.rgba = snap.data();
         mf.durationSec = l->frameDelay > 0 ? l->frameDelay : 1.0 / (ctx.animFps > 0 ? ctx.animFps : 12.0);
         mf.interp = l->frameInterp;
+        frameStaging.push_back(std::move(snap)); // 保持所有权, loadFromSources内部拷贝
         animSeqOfIdx[i] = (int)frames.size();
         frames.push_back(mf);
         anyAnim = true;

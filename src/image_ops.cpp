@@ -297,6 +297,16 @@ void showImage(int idx) {
         isFcp = (ext == ".fcp");
     }
 
+    // #7286修复: 切图时立即停掉fcp动画(含渐进后台线程abort)——否则旧动画
+    // 帧继续update喂到新图纹理(交错闪烁)/pendingFcpLoad延迟建纹理覆盖新图
+    if (!(isFcp && FcpAnimPlayer::isAnimatedFile(newSource))) {
+        if (v.fcpPlayer.isLoaded() || v.pendingFcpLoad) {
+            v.fcpPlayer.unload();
+            v.pendingFcpLoad = false;
+            v.pendingFcpPath.clear();
+        }
+    }
+
     // FCP 动画 (fcc_anim=1) — 异步加载播放; 静态fcp走下方静态图片路径
     // (静态fcp由 image_decoder 的 compositeFcp 路径合成显示)
     if (isFcp && FcpAnimPlayer::isAnimatedFile(newSource)) {

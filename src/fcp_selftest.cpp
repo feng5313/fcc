@@ -5,6 +5,7 @@
 // ============================================================================
 #include "selftest_runner.h"
 #include "fcp_format.h"
+#include "image_decoder.h"  // AnimFrameData/decodeAnimatedFrames (#7287用例4)
 #include "image_save.h"   // cliPrint
 #include "log.h"
 
@@ -179,6 +180,109 @@ int fcpSelftestMain(const std::string& workDir) {
                 if (avg > 4.0) fail("multi-big", "lossy q95 avgDiff too high");
                 else if (!exact) fail("multi-small", "small layer NOT lossless");
                 else pass("multi-layer fcp (q95 lossy + <=64 lossless exact)");
+            }
+        }
+        remove(p.c_str());
+    }
+
+    // ---- 3. #7287: 多分辨率动画帧层保存(GIF帧≠画布) → 序列画布化往返 ----
+    {
+        const int W = 96, H = 80, N = 3;
+        std::vector<FcpLayerInfo> layers(N);
+        // 帧0: 画布尺寸; 帧1: 60x40(不同分辨率, offX=8/offY=6); 帧2: 70x50 offX=-4
+        int fws[N] = {W, 60, 70}, fhs[N] = {H, 40, 50};
+        int fox[N] = {0, 8, -4}, foy[N] = {0, 6, 3};
+        for (int f = 0; f < N; f++) {
+            auto& l = layers[f];
+            l.name = "gframe" + std::to_string(f);
+            l.fccType = "normal";
+            l.w = fws[f]; l.h = fhs[f];
+            l.offX = fox[f]; l.offY = foy[f];
+            l.rgba.resize((size_t)fws[f] * fhs[f] * 4);
+            for (int y = 0; y < fhs[f]; y++)
+                for (int x = 0; x < fws[f]; x++) {
+                    size_t i = ((size_t)y * fws[f] + x) * 4;
+                    l.rgba[i + 0] = (uint8_t)(f * 70 + 20);
+                    l.rgba[i + 1] = (uint8_t)((x * 3) % 256);
+                    l.rgba[i + 2] = (uint8_t)((y * 3) % 256);
+                    l.rgba[i + 3] = 255;
+                }
+            l.isAnimationFrame = true;
+            l.animFrameIdx = f;
+            l.frameDurationSec = 0.1;
+            l.frameInterp = 0;
+        }
+        FcpAnimSettings anim;
+        anim.enabled = true;
+        anim.fps = 12.0;
+        std::string p = tmpPath("multires.fcp");
+        if (!saveFcpFile(p, W, H, layers, "", 95.f, &anim)) {
+            fail("multires-save", "saveFcpFile false (帧尺寸≠画布被拒)");
+        } else {
+            FcpDocument doc;
+            if (!loadFcp(p, doc)) {
+                fail("multires-load", "loadFcp false");
+            } else {
+                int nAF = 0;
+                for (auto& l : doc.layers) if (l.isAnimationFrame) nAF++;
+                bool ok = (nAF == N) && doc.anim.enabled;
+                // 帧0中心像素应保留特征色(f*70+20)
+                if (ok) {
+                    auto& f0 = doc.layers[0];
+                    if (f0.rgba.size() >= (size_t)W * H * 4) {
+                        // 合成语义: 帧快照=画布化(与FcpAnimPlayer一致); 这里只验证层数/属性
+                        ok = (f0.w == W && f0.h == H);
+                    } else ok = false;
+                }
+                if (ok) pass("multires anim frames (画布化序列保存+往返)");
+                else fail("multires-verify", "帧层数/属性不符");
+            }
+        }
+        remove(p.c_str());
+    }
+
+    // ---- 4. #7287: decodeAnimatedFrames 支持 .fcp (导入ani.fcp为图层全帧) ----
+    {
+        // 先造一个3帧动画fcp
+        const int W = 64, H = 64, N = 3;
+        std::vector<FcpLayerInfo> layers(N);
+        for (int f = 0; f < N; f++) {
+            auto& l = layers[f];
+            l.name = "fr" + std::to_string(f);
+            l.fccType = "normal";
+            l.w = W; l.h = H;
+            l.rgba.assign((size_t)W * H * 4, 0);
+            for (size_t i = 0; i < (size_t)W * H; i++) {
+                l.rgba[i * 4 + 0] = (uint8_t)(f * 80);
+                l.rgba[i * 4 + 3] = 255;
+            }
+            l.isAnimationFrame = true;
+            l.animFrameIdx = f;
+            l.frameDurationSec = 0.1;
+        }
+        FcpAnimSettings anim;
+        anim.enabled = true;
+        anim.fps = 12.0;
+        std::string p = tmpPath("imp.fcp");
+        if (!saveFcpFile(p, W, H, layers, "", 95.f, &anim)) {
+            fail("impfcp-save", "造测试fcp失败");
+        } else {
+            std::vector<AnimFrameData> frames;
+            extern bool decodeAnimatedFrames(const std::string& path,
+                                             std::vector<AnimFrameData>& outFrames);
+            if (!decodeAnimatedFrames(p, frames) || frames.size() != N) {
+                fail("impfcp-decode", "decodeAnimatedFrames(.fcp)帧数≠3");
+            } else {
+                bool ok = frames[0].w == W && frames[0].h == H;
+                // 帧内容: f*80 红通道(有损q95容差)
+                for (int f = 0; ok && f < N; f++) {
+                    double sum = 0;
+                    for (int i = 0; i < W * H * 4; i += 4)
+                        sum += std::abs((int)frames[f].rgba[i] - f * 80);
+                    if (sum / (W * H) > 6.0) ok = false;
+                }
+                if (ok) pass("decodeAnimatedFrames(.fcp) 全帧导入");
+                else fail("impfcp-content", "帧内容不符");
             }
         }
         remove(p.c_str());

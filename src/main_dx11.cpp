@@ -3081,6 +3081,8 @@ int main(int argc, char **argv) {
       // FCP 动画帧更新 (编辑器激活时暂停 — 编辑器接管渲染)
       if (g_viewer.fcpPlayer.isLoaded() && g_viewer.fcpPlayer.isAnimated() &&
           !editor::isEditorActive()) {
+        // 渐进解码结果应用(#7272/#7286): 全帧就绪时替换+写缓存(主线程安全)
+        g_viewer.fcpPlayer.pollProgressive();
         double dt = curTime - g_viewer.currentTime;
         if (dt > 0 && dt < 1.0) {
           if (g_viewer.fcpPlayer.update(dt)) {

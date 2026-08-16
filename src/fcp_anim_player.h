@@ -44,6 +44,8 @@ public:
     int getFrameCount() const;
     /// 渐进加载(#7272): 首帧已就绪(可显示)但后台仍在补解剩余帧
     bool isProgressiveLoading() const;
+    /// 渐进结果应用(主线程每帧调用; 全帧就绪时替换帧序列+写缓存)
+    void pollProgressive();
 
     /// 推进动画; 返回true=当前帧变化(需重传纹理)
     bool update(double dtSeconds);

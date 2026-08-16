@@ -67,7 +67,7 @@ std::vector<unsigned char> readFileBytes(const std::string& path);
 
 // ============================================================================
 // 动画帧解码 — 用于编辑模式将所有帧展开为图层
-// 支持格式: GIF, WebP(动画), ANI, ICO(多分辨率)
+// 支持格式: GIF, WebP(动画), ANI, ICO(多分辨率), FCP(动画)
 // ============================================================================
 struct AnimFrameData {
     std::vector<uint8_t> rgba;   // RGBA像素
