@@ -982,25 +982,35 @@ bool FcpAnimPlayer::update(double dtSeconds) {
     bool prevInterp = im.interpActive;
     im.absTime += dtSeconds;
 
-    // #7314/#7321播放铁律: 帧序严格+时长精确+未解码完整不循环不慢放!
-    // 渐进期(absTime未启动): 全帧就绪前播放头停在0(显示首帧画面);
-    // 全就绪→absTime启动→按原始时间轴全速循环(绝不因解码慢而放慢/跳帧)
-    if (im.prog && !im.playStarted) {
+    // #7314播放铁律: 帧序严格+时长精确+未解码完整不循环!
+    // 边解码边播放(长动画不能等全帧就绪 — 万帧动画等几小时不可行):
+    // 播放头按原始时间轴推进; 解码跟不上时钳制在就绪前沿(画面冻结在前沿帧
+    // 等待, 新帧就绪立即继续) — 不跳帧/不倒退/不慢放/不循环未完整段
+    if (im.prog && im.subset.empty()) {
         int n = (int)im.frames.size();
-        bool allReady = n > 0;
-        for (int i = 0; i < n; i++)
-            if (!im.frames[i].ready || im.frames[i].rgba.empty()) { allReady = false; break; }
-        if (!allReady) {
-            // 等待解码: 播放头保持0(首帧画面), 不消耗dt
-            im.curFrame = 0;
-            im.curDisplay = 0;
-            im.timeInFrame = 0;
-            im.interpActive = false;
-            return false;
+        int front = 0; // 就绪前沿=最大连续就绪帧序(帧序严格的等待点)
+        for (int i = 0; i < n; i++) {
+            if (im.frames[i].ready && !im.frames[i].rgba.empty()) front = i;
+            else break;
         }
-        im.playStarted = true; // 全就绪→正式开播(下一帧update起全速推进)
-        dbgPrint("[FcpAnimPlayer] 全帧就绪→开播 %d帧\n", n);
+        bool allReady = (front == n - 1);
+        if (!allReady) {
+            // 未全部就绪: 播放头只允许[0, frontEnd](第一循环内, 不回绕!)
+            double frontEnd = im.prefix[front + 1];
+            if (im.absTime >= frontEnd) {
+                im.absTime = frontEnd - 1e-9; // 钳制在前沿帧末尾(等待解码)
+                im.curFrame = front;
+                im.timeInFrame = im.prefix[front + 1] - im.prefix[front];
+                im.curDisplay = front;
+                im.interpActive = false;
+                return false; // 画面冻结在前沿帧, 无变化
+            }
+        } else if (!im.playStarted) {
+            im.playStarted = true; // 全就绪→可自由循环
+        }
     }
+    // 渐进期全就绪前的回绕保护: 未playStarted时absTime不应超totalDur
+    // (上方钳制已保证; playStarted后mod totalDur正常循环)
 
     // 绝对时间→时间轴定位(#7314: 节奏由加载即固定的时间轴决定, 与解码进度无关)
     double tIn;
