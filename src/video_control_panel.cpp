@@ -384,10 +384,12 @@ bool renderVideoControlPanel() {
     }
 
     // 计算面板位置（视频底部）
-    float dispW=v.baseW*v.scale, dispH=v.baseH*v.scale;
-    float imgCX=v.screenW*0.5f+v.offsetX, imgCY=v.screenH*0.5f+v.offsetY;
-    float panelX=imgCX-dispW*0.5f, panelW=dispW;
-    float panelY=imgCY+dispH*0.5f;
+    // 任意角度旋转（含非90°微调、旋转动画中）下视频实际显示为旋转矩形，
+    // 用其屏幕 AABB 定位：面板贴 AABB 底部、宽度=AABB 宽度（与实际显示宽度一致）
+    float aabbX, aabbY, aabbW, aabbH;
+    v.displayQuadAABB(aabbX, aabbY, aabbW, aabbH);
+    float panelX=aabbX, panelW=aabbW;
+    float panelY=aabbY+aabbH;
     float panelH=(float)dpii(g_config.videoPanelHeight);
 
     if(panelY+panelH>v.screenH) panelY=v.screenH-panelH;

@@ -298,6 +298,28 @@ struct ViewerState {
         if (outW <= 0 || outH <= 0) { outX=0; outY=0; outW=(int)screenW; outH=(int)screenH; }
     }
 
+    // 任意角度旋转下图像的屏幕轴对齐包围盒（AABB）
+    // 渲染管线对 quad 先缩放后旋转（buildImageMVP_FBO：T*R*S），
+    // 旋转矩形四角 = 中心 ± (±halfW,±halfH) 旋转 rotation 后的坐标，
+    // AABB 即四角点的 min/max。支持非90°任意角度（微调旋转/旋转动画中）。
+    void displayQuadAABB(float& outX, float& outY, float& outW, float& outH) const {
+        float cx = screenW * 0.5f + offsetX;
+        float cy = screenH * 0.5f + offsetY;
+        float hw = baseW * scale * 0.5f;
+        float hh = baseH * scale * 0.5f;
+        if (baseW <= 0 || baseH <= 0) { outX = 0; outY = 0; outW = 0; outH = 0; return; }
+        // 等效角度归一化到 (-180, 180]（cos/sin 周期性，直接用原始弧度亦可）
+        float rad = (float)normRotation() * 3.14159265358979f / 180.0f;
+        float c = std::cos(rad), s = std::sin(rad);
+        // 旋转后的半宽/半高（旋转矩形 AABB 公式）
+        float ehw = std::abs(c) * hw + std::abs(s) * hh;
+        float ehh = std::abs(s) * hw + std::abs(c) * hh;
+        outX = cx - ehw;
+        outY = cy - ehh;
+        outW = ehw * 2.0f;
+        outH = ehh * 2.0f;
+    }
+
     void showToast(const std::string& text) {
         toastText = text;
         toastHideTime = currentTime + g_config.toastDuration;

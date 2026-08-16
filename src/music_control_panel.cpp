@@ -666,13 +666,12 @@ bool renderMusicControlPanel() {
 
     // 计算面板位置（紧贴3D渲染的图片底部）
     // 3D渲染中心 = (screenW/2 + offsetX, screenH/2 + offsetY)
-    // 图片底部 = center_y + baseH*scale/2
-    float dispW=v.baseW*v.scale;
-    float imgBottomY = v.screenH * 0.5f + v.offsetY + v.baseH * v.scale * 0.5f;
-    float imgCX=v.screenW*0.5f+v.offsetX;
-    // 面板宽度 = min(图片显示宽度, 屏幕宽度)，不设下限
-    float panelX=imgCX-dispW*0.5f, panelW=std::min(dispW,(float)v.screenW);
-    float panelY=imgBottomY;
+    // 任意角度旋转（含非90°微调、旋转动画中）下封面实际显示为旋转矩形，
+    // 用其屏幕 AABB 定位：面板贴 AABB 底部、宽度=min(AABB宽, 屏幕宽)
+    float aabbX, aabbY, aabbW, aabbH;
+    v.displayQuadAABB(aabbX, aabbY, aabbW, aabbH);
+    float panelX=aabbX, panelW=std::min(aabbW,(float)v.screenW);
+    float panelY=aabbY+aabbH;
     float panelH=(float)dpii(g_config.videoPanelHeight);
 
     if(panelY+panelH>v.screenH) panelY=v.screenH-panelH;
@@ -2145,9 +2144,12 @@ void renderMusicLyrics() {
 
     // ── 位置计算（与 renderMusicControlPanel 完全一致）──
     // 图片底部 = 面板顶部。封面尺寸未就绪时贴屏幕底，避免出现在正中。
+    // 任意角度旋转下用旋转矩形的屏幕 AABB 底部（与控制面板一致）
     float imgBottomY;
     if (v.baseH > 0.0f) {
-        imgBottomY = v.screenH * 0.5f + v.offsetY + v.baseH * v.scale * 0.5f;
+        float aabbX2, aabbY2, aabbW2, aabbH2;
+        v.displayQuadAABB(aabbX2, aabbY2, aabbW2, aabbH2);
+        imgBottomY = aabbY2 + aabbH2;
     } else {
         imgBottomY = v.screenH;
     }
