@@ -2380,6 +2380,16 @@ void VideoPlayer::midiThreadFunc() {
             if (m_midiPauseReq.load()) {
                 m_midiPaused = true;
                 m_midiPausePos = m_midiResultPos.load();
+                // 暂停时必须显式静音设备：midiOut 是纯消息驱动模型，
+                // 合成器(GS Wavetable)收到 NoteOn 后会持续发音，只有
+                // NoteOff/CC120/CC123/midiOutReset 能停声。若只冻结时间轴，
+                // 挂起的音符（含踏板延音）会一直响 → “暂停后残留声音”。
+                // （seek 的 epoch 路径与 close 路径均发送 CC120，此处补齐）
+                for (int ch = 0; ch < 16; ch++) {
+                    midiOutShortMsg(hMidi, (0xB0 | ch) | (120 << 8)); // CC120 All Sound Off(立即停振荡器)
+                    midiOutShortMsg(hMidi, (0xB0 | ch) | (123 << 8)); // CC123 All Notes Off
+                    midiOutShortMsg(hMidi, (0xB0 | ch) | (64 << 8));  // CC64 Sustain Off(松延音踏板)
+                }
                 std::unique_lock<std::mutex> lk(m_midiMutex);
                 m_midiCv.wait(lk, [this] {
                     return !m_midiPauseReq.load() || !m_midiThreadRun || !m_midiPlaying.load();
@@ -2448,6 +2458,15 @@ void VideoPlayer::midiThreadFunc() {
         if (m_midiEpoch.load() != myEpoch) {
             pluginLog("[MIDI] epoch变化, 重启播放\n");
             continue; // 回到外循环，重新读取 m_midiPlayIdx/m_midiSeekOffset/m_midiEpoch
+        }
+
+        // 播放循环结束（EOF/停止/暂停退出后不再播放）：显式静音设备，
+        // 防止文件末尾悬挂音符/延音踏板导致“结束后残留声音一直响”
+        // （与暂停路径相同的静音处理，hMidi 在 close 等待 m_midiStopped 后才失效）
+        for (int ch = 0; ch < 16; ch++) {
+            midiOutShortMsg(hMidi, (0xB0 | ch) | (120 << 8)); // CC120 All Sound Off
+            midiOutShortMsg(hMidi, (0xB0 | ch) | (123 << 8)); // CC123 All Notes Off
+            midiOutShortMsg(hMidi, (0xB0 | ch) | (64 << 8));  // CC64 Sustain Off
         }
 
         m_midiPlaying.store(false);
