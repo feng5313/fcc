@@ -3118,8 +3118,14 @@ bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
 
         // 构建图层专用MVP: 使用图层实际尺寸(l->w, l->h), 而非画布尺寸
         // 这样不同尺寸的图层(如粘贴的剪贴板图像)不会被拉伸到画布大小
-        float screenOffX = v.offsetX + l->offsetX * edScale;
-        float screenOffY = v.offsetY + l->offsetY * edScale;
+        // #7287-2: 图层offset是画布像素坐标(左上角锚定, 与保存/预览/合成
+        // 语义一致) — buildImageMVP_FBO把quad中心放屏幕中心+off, 需补
+        // (图层左上角 - 画布左上角)的画布锚定修正, 否则offset=0的小图层
+        // 显示在画布中央而预览/保存按左上角放置 → 位置不一致
+        float canvasAnchorX = (l->offsetX + l->w * 0.5f - ctx.canvasW * 0.5f) * edScale;
+        float canvasAnchorY = (l->offsetY + l->h * 0.5f - ctx.canvasH * 0.5f) * edScale;
+        float screenOffX = v.offsetX + canvasAnchorX;
+        float screenOffY = v.offsetY + canvasAnchorY;
 
         // 图层有旋转/缩放时: 需要组合变换
         bool hasLayerRot = std::abs(l->rotation) > 0.01f;
