@@ -61,6 +61,10 @@ if not exist "3rd\libavif\ext\aom\CMakeLists.txt" (
     echo OK: libaom already present
 )
 
+rem === libaom one-time prebuild (consumed via IMPORTED lib by libavif) ===
+call scripts\prebuild_aom.bat
+if errorlevel 1 exit /b 1
+
 rem === Generate libmpv import library (mpv.lib from .def) ===
 if not exist "3rd\mpv\lib\mpv.lib" (
     if exist "3rd\mpv\lib\libmpv-2.def" (
@@ -111,21 +115,30 @@ if errorlevel 1 (
 )
 copy ..\res\fcc.ico .\ >nul 2>&1
 
-rem Determine if reconfigure is needed: not configured / build type mismatch / install mode
+rem Determine if reconfigure is needed: not configured / build type or installer
+rem flag mismatch with cache. install 模式不再无条件强制 reconfigure（避免每次
+rem install 都重 configure 导致第三方库重编），仅当缓存里的 FCC_BUILD_INSTALLER
+rem 与本次需求不一致时才 reconfigure。
 set "NEED_CONFIGURE=0"
 if not exist CMakeCache.txt set "NEED_CONFIGURE=1"
 if exist CMakeCache.txt (
     findstr /c:"CMAKE_BUILD_TYPE:STRING=%BUILD_CONFIG%" CMakeCache.txt >nul 2>&1
     if errorlevel 1 set "NEED_CONFIGURE=1"
 )
-if "%BUILD_INSTALLER%"=="1" set "NEED_CONFIGURE=1"
+if "%BUILD_INSTALLER%"=="1" (
+    findstr /c:"FCC_BUILD_INSTALLER:BOOL=ON" CMakeCache.txt >nul 2>&1
+    if errorlevel 1 set "NEED_CONFIGURE=1"
+) else (
+    findstr /c:"FCC_BUILD_INSTALLER:BOOL=OFF" CMakeCache.txt >nul 2>&1
+    if errorlevel 1 set "NEED_CONFIGURE=1"
+)
 
 if "%NEED_CONFIGURE%"=="1" (
     echo === CMake configure - MSVC / DX11 - %BUILD_CONFIG% ===
     if "%BUILD_INSTALLER%"=="1" (
         cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=ON
     ) else (
-        cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%
+        cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=OFF
     )
     if errorlevel 1 (
         echo CMAKE CONFIGURE FAILED

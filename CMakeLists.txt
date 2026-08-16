@@ -157,9 +157,115 @@ set(AVIF_JPEG OFF CACHE STRING "" FORCE)
 set(AVIF_BUILD_APPS OFF CACHE BOOL "" FORCE)
 set(AVIF_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(AVIF_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+
+# ============================================================================
+# libaom 预构建（FCC_AOM_PREBUILT，默认 ON）
+# ----------------------------------------------------------------------------
+# 目的: libaom (~330 obj) 只编译一次，缓存在 3rd/libavif/ext/aom/build.libavif/，
+#   libavif 的 LocalAom.cmake 检测到 aom.lib 后走 IMPORTED 分支，主构建树不再
+#   包含 aom 的 330 个源文件 → 日常迭代 / 重 configure / build.bat install 时
+#   第三方库零重编。
+#
+# 机制:
+#   - build.bat 负责一次性 bootstrap（可见输出、流式日志）:
+#       缺 build.libavif/aom.lib 时在 build.libavif/build 子树里 configure+build
+#   - 本文件创建 ExternalProject_Add(libaom_prebuilt) 管理该子树:
+#       构建时 cmake --build --config $<CONFIG> --target aom 增量补建当前配置
+#       （配置切换只编译缺失配置的 obj，其余配置 obj 原样保留），
+#       deploy 步骤 copy_if_different 同步 aom.lib（内容不变不触碰 mtime）。
+#   - aom.lib 缺失（用户绕过 build.bat 直接 cmake）: 打印 WARNING 回退
+#     LocalAom.cmake 的 FetchContent 内嵌构建（慢但正确，下次 build.bat 自愈）。
+#
+# 预构建子树 cmake 缓存与主树隔离（独立 CMakeCache.txt），aom 的全局
+# CACHE FORCE 副作用不再污染主树 → 原 token 剔除块退化为防御性 no-op。
+# ============================================================================
+option(FCC_AOM_PREBUILT "Prebuild libaom once into ext/aom/build.libavif and consume via IMPORTED lib" ON)
+
+if(FCC_AOM_PREBUILT)
+    set(AOM_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/libavif/ext/aom")
+    set(AOM_PREBUILT_DIR "${AOM_SRC_DIR}/build.libavif")   # LocalAom.cmake 检测 aom.lib 的固定路径
+    set(AOM_SUBBUILD_DIR "${AOM_PREBUILT_DIR}/build")      # aom 独立构建树（缓存隔离）
+    set(AOM_LIB "${AOM_PREBUILT_DIR}/aom.lib")
+
+    if(NOT EXISTS "${AOM_SRC_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "libaom source not found at ${AOM_SRC_DIR} (build.bat 会自动 clone)")
+    endif()
+
+    # libaom 预构建选项（与原 FetchContent 内嵌路径一致；值不得含分号）。
+    # build.bat 的 bootstrap 块维护同一份参数；不一致时 ExternalProject 的
+    # configure 会以此处为准 FORCE 覆盖子树缓存并触发一次 aom 全量重编后自愈。
+    set(FCC_AOM_CACHE_ARGS
+        -DCONFIG_AV1_DECODER:BOOL=1
+        -DCONFIG_AV1_ENCODER:BOOL=1
+        -DCONFIG_PIC:BOOL=1
+        -DCONFIG_WEBM_IO:BOOL=0
+        -DCONFIG_LIBYUV:BOOL=1
+        -DENABLE_DOCS:BOOL=0
+        -DENABLE_EXAMPLES:BOOL=0
+        -DENABLE_TESTS:BOOL=0
+        -DENABLE_TESTDATA:BOOL=0
+        -DENABLE_TOOLS:BOOL=0
+    )
+    if(MSVC)
+        list(APPEND FCC_AOM_CACHE_ARGS -DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded)
+    endif()
+
+    if(EXISTS "${AOM_LIB}")
+        # aom.pc（LocalAom.cmake IMPORTED 分支用 pkg_check_modules 读取；剔除 aom
+        # 本体后取依赖库，MSVC 下 aom 无外部依赖 → 最小 pc 即可）
+        file(WRITE "${AOM_PREBUILT_DIR}/aom.pc"
+"prefix=${AOM_PREBUILT_DIR}
+exec_prefix=\${prefix}
+libdir=\${prefix}
+includedir=${AOM_SRC_DIR}
+
+Name: aom
+Description: Alliance for Open Media AV1 codec (fcc prebuilt)
+Version: 3.14.1
+Requires:
+Libs: -L\${libdir} -laom
+Libs.private:
+Cflags: -I\${includedir}
+")
+        include(ExternalProject)
+        ExternalProject_Add(libaom_prebuilt
+            SOURCE_DIR "${AOM_SRC_DIR}"
+            BINARY_DIR "${AOM_SUBBUILD_DIR}"
+            STAMP_DIR   "${AOM_PREBUILT_DIR}/stamp"
+            EXCLUDE_FROM_ALL
+            DOWNLOAD_COMMAND ""
+            UPDATE_COMMAND ""
+            INSTALL_COMMAND ""
+            CMAKE_CACHE_ARGS ${FCC_AOM_CACHE_ARGS}
+            BUILD_COMMAND "${CMAKE_COMMAND}" --build . --config $<CONFIG> --target aom -- /m
+            BUILD_ALWAYS TRUE
+        )
+        # deploy: 把当前配置的 aom.lib 同步到 build.libavif/aom.lib。
+        # copy_if_different 内容不变时不触碰 mtime → 主构建树零重编；
+        # ALWAYS=TRUE + BUILD_ALWAYS 使配置切换时新配置的库被同步过来。
+        ExternalProject_Add_Step(libaom_prebuilt deploy
+            BYPRODUCTS "${AOM_LIB}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "<BINARY_DIR>/$<CONFIG>/aom.lib" "${AOM_LIB}"
+            DEPENDEES build
+            ALWAYS TRUE
+        )
+        message(STATUS "libaom: prebuilt lib (${AOM_LIB})")
+    else()
+        message(WARNING
+            "FCC_AOM_PREBUILT=ON 但 ${AOM_LIB} 不存在。\n"
+            "  请先运行一次 build.bat 完成 libaom 一次性预构建（~2-4 分钟）。\n"
+            "  本次 configure 将回退到 FetchContent 内嵌构建（慢，下次自动切换为预构建）。")
+    endif()
+endif()
+
 # CMake 4.x: aom 等旧版 cmake_minimum_required(<3.10) 兼容下限
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 add_subdirectory(3rd/libavif)
+if(FCC_AOM_PREBUILT AND TARGET avif_static AND TARGET libaom_prebuilt)
+    # aom 库由 avif_static(lib.exe 合并) 消费；deploy 必须先于合并
+    add_dependencies(avif_static libaom_prebuilt)
+endif()
 # aom 的 add_compiler_flag_if_supported 以 CACHE FORCE 向全局
 # CMAKE_C/CXX_FLAGS_<CONFIG> 追加 -D_WIN32_WINNT=0x0601 等 token
 # （LocalAom.cmake 只恢复 CMAKE_C_FLAGS/CMAKE_CXX_FLAGS 基础变量，
