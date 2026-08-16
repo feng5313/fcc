@@ -1637,6 +1637,21 @@ static void processKeyboard(double curTime) {
         v.imageRotations[normSrc] = rotVal;
         g_overlay.save(g_overlay.currentImage);
         v.showInfoBar();
+      } else if (action == "rotate_cw_1") {
+        if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
+        rotateBy(1);
+        int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+        std::string rotKey = v.isMusic
+                                 ? g_overlay.currentImage
+                                 : v.images.source(v.images.currentIndex());
+        v.imageRotations[rotKey] = rotVal;
+        std::string normSrc = rotKey;
+        for (auto &c : normSrc)
+          if (c == '\\')
+            c = '/';
+        v.imageRotations[normSrc] = rotVal;
+        g_overlay.save(g_overlay.currentImage);
+        v.showInfoBar();
       } else if (action == "volume_up") {
         if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
           int nv = std::min(100, v.videoVolume + 5);
@@ -1708,7 +1723,8 @@ static void processKeyboard(double curTime) {
              action == "nudge_up" || action == "nudge_down" ||
              action == "video_seek_back" || action == "video_seek_fwd" ||
              action == "video_speed_up" || action == "video_speed_dn" ||
-             action == "rotate_cw_fine" || action == "rotate_ccw_fine";
+             action == "rotate_cw_fine" || action == "rotate_ccw_fine" ||
+             action == "rotate_cw_1";
       // 注意: 插件动作(toggle类)默认不可repeat — 避免Enter键疯狂抖动
       // first/last 到端即止，不参与长按重复
     };
@@ -1869,6 +1885,21 @@ static void processKeyboard(double curTime) {
             } else if (action == "rotate_ccw_fine") {
               if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
               rotateBy(-10);
+              int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+              std::string rotKey =
+                  v.isMusic ? g_overlay.currentImage
+                            : v.images.source(v.images.currentIndex());
+              v.imageRotations[rotKey] = rotVal;
+              std::string normSrc = rotKey;
+              for (auto &c : normSrc)
+                if (c == '\\')
+                  c = '/';
+              v.imageRotations[normSrc] = rotVal;
+              g_overlay.save(g_overlay.currentImage);
+              v.showInfoBar();
+            } else if (action == "rotate_cw_1") {
+              if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
+              rotateBy(1);
               int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
               std::string rotKey =
                   v.isMusic ? g_overlay.currentImage

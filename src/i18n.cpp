@@ -363,6 +363,7 @@ void I18n::initDefaults() {
     t["平移/旋转/缩放(M)"] = "Transform(M)";
     t["顺时针旋转90°"] = "Rotate CW 90°";
     t["逆时针旋转90°"] = "Rotate CCW 90°";
+    t["顺时针旋转1°"] = "Rotate CW 1°";
     t["放大"] = "Zoom In";
     t["缩小"] = "Zoom Out";
     t["切换全屏"] = "Toggle Fullscreen";
@@ -607,6 +608,7 @@ void I18n::initDefaults() {
     t["逆时针旋转90度"] = "Rotate 90° counter-clockwise";
     t["顺时针微调10度"] = "Rotate +10° fine";
     t["逆时针微调10度"] = "Rotate -10° fine";
+    t["顺时针旋转1度"] = "Rotate +1°";
     t["顺时针旋转90度-Ctrl方向键右"] = "Rotate 90° clockwise";
     t["逆时针旋转90度-Ctrl方向键左"] = "Rotate 90° counter-clockwise";
     t["另存为/格式转换"] = "Save as / convert format";
@@ -1368,6 +1370,7 @@ void I18n::initDefaults() {
     t["平移/旋转/缩放(M)"] = "Transform(M)";
     t["顺时针旋转90°"] = "時計回り90°";
     t["逆时针旋转90°"] = "反時計回り90°";
+    t["顺时针旋转1°"] = "時計回り1°";
     t["放大"] = "拡大";
     t["缩小"] = "縮小";
     t["切换全屏"] = "フルスクリーン切替";
@@ -1658,6 +1661,7 @@ void I18n::initDefaults() {
     t["重做操作"] = "やり直し";
     t["重置"] = "リセット";
     t["顺时针微调10度"] = "時計微調10°";
+    t["顺时针旋转1度"] = "時計回り1度";
     t["顺时针旋转90度-Ctrl方向键右"] = "時計90°";
     t["顺时针旋转90度"] = "時計90°";
     t["撤销操作"] = "元に戻す";
@@ -2397,6 +2401,7 @@ void I18n::initDefaults() {
     t["平移/旋转/缩放(M)"] = "Transform(M)";
     t["顺时针旋转90°"] = "Rotation horaire 90°";
     t["逆时针旋转90°"] = "Rotation anti-horaire 90°";
+    t["顺时针旋转1°"] = "Rotation horaire 1°";
     t["放大"] = "Agrandir";
     t["缩小"] = "Réduire";
     t["切换全屏"] = "Plein écran";
@@ -2675,6 +2680,7 @@ void I18n::initDefaults() {
     t["歌词颜色"] = "Couleur paroles";
     t["阴影颜色"] = "Couleur ombre";
     t["顺时针微调10度"] = "Affiner hor. 10°";
+    t["顺时针旋转1度"] = "Rot. hor. 1°";
     t["顺时针旋转90度-Ctrl方向键右"] = "Rot. hor. 90°";
     t["顺时针旋转90度"] = "Rot. hor. 90° (R)";
     t["鼠标"] = "Souris";
@@ -3434,6 +3440,7 @@ void I18n::initDefaults() {
     t["平移/旋转/缩放(M)"] = "Transform(M)";
     t["顺时针旋转90°"] = "Im Uhrzeigersinn 90°";
     t["逆时针旋转90°"] = "Gegen Uhrzeiger 90°";
+    t["顺时针旋转1°"] = "Im Uhrzeigersinn 1°";
     t["放大"] = "Vergrößern";
     t["缩小"] = "Verkleinern";
     t["切换全屏"] = "Vollbild umschalten";
@@ -3711,6 +3718,7 @@ void I18n::initDefaults() {
     t["歌词颜色"] = "Liedtext Farbe";
     t["阴影颜色"] = "Schatten Farbe";
     t["顺时针微调10度"] = "UZ fein 10°";
+    t["顺时针旋转1度"] = "UZ 1°";
     t["顺时针旋转90度-Ctrl方向键右"] = "UZ 90°";
     t["顺时针旋转90度"] = "UZ 90° (R)";
     t["鼠标"] = "Maus";
@@ -4469,6 +4477,7 @@ void I18n::initDefaults() {
     t["平移/旋转/缩放(M)"] = "Transform(M)";
     t["顺时针旋转90°"] = "Rotar horario 90°";
     t["逆时针旋转90°"] = "Rotar antihorario 90°";
+    t["顺时针旋转1°"] = "Rotar horario 1°";
     t["放大"] = "Ampliar";
     t["缩小"] = "Reducir";
     t["切换全屏"] = "Pantalla completa";
@@ -4747,6 +4756,7 @@ void I18n::initDefaults() {
     t["歌词颜色"] = "Color letras";
     t["阴影颜色"] = "Color sombra";
     t["顺时针微调10度"] = "Hor. fino 10°";
+    t["顺时针旋转1度"] = "Rot. hor. 1°";
     t["顺时针旋转90度-Ctrl方向键右"] = "Rot. hor. 90°";
     t["顺时针旋转90度"] = "Rot. hor. 90° (R)";
     t["鼠标"] = "Raton";

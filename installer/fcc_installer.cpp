@@ -96,8 +96,8 @@ static const EF G_F[] = {
     {L"FILE_mpv_plugin",L"plugins\\fcc_mpv_plugin.dll"},
     {L"FILE_libmpv",L"plugins\\libmpv-2.dll"},
     {L"FILE_lua_plugin",L"plugins\\fcc_lua_plugin.dll"},
-    {L"FILE_explorer_lua",L"scripts\\explorer.lua"},
-    {L"FILE_lrc_lua",L"scripts\\lrc.lua"},
+    {L"FILE_explorer_lua",L"lua\\explorer.lua"},
+    {L"FILE_lrc_lua",L"lua\\lrc.lua"},
 };
 static const int G_FC = 8;
 static const wchar_t* UNK = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\fcc";

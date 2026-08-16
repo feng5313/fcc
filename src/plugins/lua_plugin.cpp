@@ -4,7 +4,7 @@
 // Features:
 // 1. Embeds LuaJIT 2.1 interpreter
 // 2. Creates 'fcc' Lua module wrapping all FccHostApi callbacks
-// 3. Auto-loads scripts from <exe_dir>/scripts/*.lua
+// 3. Auto-loads scripts from <exe_dir>/lua/*.lua
 // 4. Supports event callbacks: on_update(time), on_image_loaded(source, w, h)
 // 5. HTTP functions: http_get, http_post (via WinINet)
 // 6. Category: FCC_CAT_PYTHON (reuse same category for scripting bridge)
@@ -2072,7 +2072,7 @@ static int luaopen_fcc(lua_State* L) {
 }
 
 // ============================================================================
-// Auto-load scripts from scripts/ directory
+// Auto-load scripts from lua/ directory
 // ============================================================================
 static void loadAutoScripts() {
     if (!g_host) return;
@@ -2103,7 +2103,7 @@ static void loadAutoScripts() {
     }
 
     if (!usedList) {
-        fs::path scriptsDir = exeDirPath / "scripts";
+        fs::path scriptsDir = exeDirPath / "lua";
         if (fs::exists(scriptsDir)) {
             for (auto& entry : fs::directory_iterator(scriptsDir)) {
                 if (entry.path().extension() == ".lua") {

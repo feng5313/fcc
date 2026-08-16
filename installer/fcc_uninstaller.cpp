@@ -41,7 +41,7 @@ static const wchar_t* CFGK=L"Software\\fcc";
 static const wchar_t* kInstallFiles[]={
     L"fcc.exe",L"fcc.ico",L"uninstall.exe",
     L"plugins\\fcc_mpv_plugin.dll",L"plugins\\libmpv-2.dll",L"plugins\\fcc_lua_plugin.dll",
-    L"scripts\\explorer.lua",L"scripts\\lrc.lua",
+    L"lua\\explorer.lua",L"lua\\lrc.lua",
 };
 
 // === Path helpers ===
@@ -133,11 +133,11 @@ static bool IsDirEmpty(const std::wstring&d){
     return empty;
 }
 
-// Remove leftover install subdirectories (plugins/scripts) only when empty,
+// Remove leftover install subdirectories (plugins/lua) only when empty,
 // then the install root itself only when empty.
 // (.cache/.wallpaper are handled by RmDirR in DoUninstall when appropriate)
 static void RemoveEmptyDirs(const std::wstring&dir){
-    static const wchar_t* subdirs[]={L"plugins",L"scripts"};
+    static const wchar_t* subdirs[]={L"plugins",L"lua"};
     for(const wchar_t* s:subdirs){
         std::wstring d=dir+L"\\"+s;
         if(GetFileAttributesW(d.c_str())!=INVALID_FILE_ATTRIBUTES&&(GetFileAttributesW(d.c_str())&FILE_ATTRIBUTE_DIRECTORY)

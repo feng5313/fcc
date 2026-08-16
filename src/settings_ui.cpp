@@ -1478,11 +1478,22 @@ void renderContextMenu() {
         }
       }
       {
-        std::string sc = keybinds().shortcutForAction("rotate_left");
+        std::string sc = keybinds().shortcutForAction("rotate_cw_1");
         if (sc.empty())
           sc = "Shift+R";
-        if (ImGui::MenuItem(_("逆时针旋转90°"), sc.c_str())) {
-          rotateBy90(-90.0f);
+        if (ImGui::MenuItem(_("顺时针旋转1°"), sc.c_str())) {
+          rotateBy(1.0f);
+          int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+          std::string rotKey = v.isMusic
+                                   ? g_overlay.currentImage
+                                   : v.images.source(v.images.currentIndex());
+          v.imageRotations[rotKey] = rotVal;
+          std::string normSrc = rotKey;
+          for (auto &c : normSrc)
+            if (c == '\\')
+              c = '/';
+          v.imageRotations[normSrc] = rotVal;
+          g_overlay.save(g_overlay.currentImage);
           ImGui::CloseCurrentPopup();
         }
       }

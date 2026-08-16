@@ -118,7 +118,7 @@
       <Directory Id='LocalAppDataFolder'>
         <Directory Id='INSTALLDIR' Name='fcc'>
           <Directory Id='PluginsDir' Name='plugins' />
-          <Directory Id='ScriptsDir' Name='scripts' />
+          <Directory Id='ScriptsDir' Name='lua' />
           <Directory Id='CacheDir' Name='.cache'>
             <Directory Id='ShaderCacheDir' Name='shader_cache' />
           </Directory>
@@ -193,15 +193,15 @@
       </Component>
     </DirectoryRef>
 
-    <!-- Scripts -->
+    <!-- Lua scripts (lua/ directory) -->
     <DirectoryRef Id='ScriptsDir'>
       <Component Id='explorer_lua' Guid='*' Win64='yes'>
         <File Id='explorer_lua_file' Name='explorer.lua' DiskId='1'
-              Source='@MSI_STAGING_DIR@\scripts\explorer.lua' KeyPath='yes' />
+              Source='@MSI_STAGING_DIR@\lua\explorer.lua' KeyPath='yes' />
       </Component>
       <Component Id='lrc_lua' Guid='*' Win64='yes'>
         <File Id='lrc_lua_file' Name='lrc.lua' DiskId='1'
-              Source='@MSI_STAGING_DIR@\scripts\lrc.lua' KeyPath='yes' />
+              Source='@MSI_STAGING_DIR@\lua\lrc.lua' KeyPath='yes' />
         <RemoveFolder Id='RemoveScriptsDir' On='uninstall' />
       </Component>
     </DirectoryRef>

@@ -300,15 +300,15 @@ if(EXISTS "${LUAJIT_LIB}")
         RUNTIME_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR}
         LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})
 
-    # Copy Lua scripts to scripts/ directory
-    file(GLOB LUA_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*.lua")
+    # Copy Lua scripts to lua/ directory
+    file(GLOB LUA_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/lua/*.lua")
     if(LUA_SCRIPTS)
         add_custom_command(TARGET fcc_lua_plugin POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/scripts")
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fcc>/lua")
         foreach(SCRIPT ${LUA_SCRIPTS})
             add_custom_command(TARGET fcc_lua_plugin POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${SCRIPT}" "$<TARGET_FILE_DIR:fcc>/scripts/")
+                "${SCRIPT}" "$<TARGET_FILE_DIR:fcc>/lua/")
         endforeach()
     endif()
 
