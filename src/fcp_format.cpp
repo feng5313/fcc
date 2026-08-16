@@ -248,7 +248,7 @@ static bool hasAttr(const std::string& tag, const char* key) {
 // strictFcp=false : 接受 image/x-fcp 或 image/openraster（parseOraOrFcp, 转码用）
 // ============================================================================
 static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outDoc,
-                             bool strictFcp) {
+                             bool strictFcp, bool onlyFirstAnimFrame = false) {
     outDoc = FcpDocument{};
     if (!data || size < 22) return false;
 
@@ -415,8 +415,13 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
                     tl_zipData = data;
                 } else {
                     std::string aerr;
-                    if (avifc::decodeAnimFrames(ab.data(), ab.size(), tl_animFrames, &aerr)) {
-                        avifc::seqCachePut(ab.data(), ab.size(), tl_animFrames);
+                    // onlyFirstAnimFrame: 只解首帧(静态合成/缩略图秒开);
+                    // 播放器渐进解码路径会补全并写缓存
+                    int maxFrames = onlyFirstAnimFrame ? 1 : 0;
+                    if (avifc::decodeAnimFramesLimited(ab.data(), ab.size(), maxFrames,
+                                                       tl_animFrames, &aerr)) {
+                        if (maxFrames <= 0)
+                            avifc::seqCachePut(ab.data(), ab.size(), tl_animFrames);
                         tl_animSrc = info.src;
                         tl_zipData = data;
                     } else {
@@ -535,8 +540,9 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
     return outDoc.loaded;
 }
 
-bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
-    return parseLayeredImpl(data, size, outDoc, true);
+bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
+              bool onlyFirstAnimFrame) {
+    return parseLayeredImpl(data, size, outDoc, true, onlyFirstAnimFrame);
 }
 
 bool parseOraOrFcp(const uint8_t* data, size_t size, FcpDocument& outDoc) {
@@ -565,10 +571,11 @@ static bool readFileBytesImpl(const std::string& path, std::vector<uint8_t>& byt
     return rd == bytes.size();
 }
 
-bool loadFcp(const std::string& path, FcpDocument& outDoc) {
+bool loadFcp(const std::string& path, FcpDocument& outDoc,
+             bool onlyFirstAnimFrame) {
     std::vector<uint8_t> bytes;
     if (!readFileBytesImpl(path, bytes)) return false;
-    return parseFcp(bytes.data(), bytes.size(), outDoc);
+    return parseFcp(bytes.data(), bytes.size(), outDoc, onlyFirstAnimFrame);
 }
 
 bool loadOraOrFcp(const std::string& path, FcpDocument& outDoc) {

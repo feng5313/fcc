@@ -249,6 +249,12 @@ bool decodeRGBA(const uint8_t* data, size_t size,
 // ============================================================================
 bool decodeAnimFrames(const uint8_t* data, size_t size,
                       std::vector<AnimFrame>& outFrames, std::string* err) {
+    return decodeAnimFramesLimited(data, size, 0, outFrames, err);
+}
+
+// 限定帧数解码: 只解前 maxFrames 帧(渐进式秒开: 首帧秒显+后台续解)
+bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
+                             std::vector<AnimFrame>& outFrames, std::string* err) {
     outFrames.clear();
     if (!data || size == 0) { if (err) *err = "empty input"; return false; }
 
@@ -261,9 +267,6 @@ bool decodeAnimFrames(const uint8_t* data, size_t size,
         if (err) *err = std::string("parse: ") + avifResultToString(r);
         avifDecoderDestroy(dec);
         return false;
-    }
-    if (dec->imageCount < 2) {
-        // 单帧: 仍按单帧动画返回
     }
 
     int n = 0;
@@ -285,6 +288,8 @@ bool decodeAnimFrames(const uint8_t* data, size_t size,
             n++;
         }
         avifRGBImageFreePixels(&rgb);
+        // 达到限定帧数即停(渐进式: 剩余帧由后台继续)
+        if (maxFrames > 0 && n >= maxFrames) break;
         if (n >= 4096) break; // 防御: 异常大序列
     }
     avifDecoderDestroy(dec);

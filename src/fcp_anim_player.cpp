@@ -38,6 +38,14 @@ struct FcpAnimPlayer::Impl {
     double globalFps = 12.0;
     bool loaded = false;
 
+    // 渐进加载(#7272): 首帧已显示, 后台线程补解剩余帧
+    bool progressive = false;
+    std::future<bool> progFuture;
+    std::mutex progMtx; // 保护frames替换期间的读取
+    std::string progPath;      // (诊断)
+    std::vector<uint8_t> progBg; // (保留所有权, 阶段2自行重合成)
+    bool progHasBg = false;
+
     // 异步加载状态
     std::atomic<bool> loading{false};
     std::future<bool> loadFuture;
@@ -284,10 +292,20 @@ void FcpAnimPlayer::Impl::compositeFrame(std::vector<uint8_t>& out,
 
 bool FcpAnimPlayer::load(const std::string& path) {
     unload();
-    return loadImpl(path);
+    bool ok = loadImpl(path);
+    // 同步load语义: 等渐进解码完成(loadImpl内部已是首帧就绪态)
+    auto& im = *m_impl;
+    if (ok && im.progFuture.valid()) {
+        im.progFuture.get();
+    }
+    return ok && im.loaded;
 }
 
 // 内部加载实现 (不调 unload, 由 load/loadAsync 负责前置清理 — 避免future自等待死锁)
+// 渐进式加载(#7272不论动画多长都秒开):
+//   阶段1: parseFcp(onlyFirstAnimFrame=true) 只解首帧 → 立即loaded可显示
+//   阶段2: 后台继续全帧解码(parseFcp(false)) → 替换帧序列+写缓存
+//   update()在渐进期间只循环已就绪帧(不到1帧时长则停走), 全解完无缝接管
 bool FcpAnimPlayer::loadImpl(const std::string& path) {
     auto& im = *m_impl;
 
@@ -302,6 +320,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                 im.frames[i].interp = cached[i].interp;
             }
             im.loaded = true;
+            im.progressive = false;
             im.curFrame = 0;
             im.timeInFrame = 0;
             dbgPrint("[FcpAnimPlayer] 缓存命中: %s %dx%d %zu帧\n",
@@ -310,36 +329,38 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         }
     }
 
-    fcp::FcpDocument doc;
-    if (!fcp::loadFcp(path, doc) || !doc.loaded) {
+    // ── 阶段1: 首帧快路径(秒显) ──
+    fcp::FcpDocument firstDoc;
+    if (!fcp::loadFcp(path, firstDoc, true) || !firstDoc.loaded) {
         dbgPrint("[FcpAnimPlayer] 非fcp文件: %s\n", path.c_str());
         return false;
     }
-    if (!doc.anim.enabled) {
+    if (!firstDoc.anim.enabled) {
         dbgPrint("[FcpAnimPlayer] 非动画fcp: %s\n", path.c_str());
         return false;
     }
-    im.canvasW = doc.canvasW;
-    im.canvasH = doc.canvasH;
-    im.globalFps = doc.anim.fps > 0 ? doc.anim.fps : 12.0;
+    im.canvasW = firstDoc.canvasW;
+    im.canvasH = firstDoc.canvasH;
+    im.globalFps = firstDoc.anim.fps > 0 ? firstDoc.anim.fps : 12.0;
 
-    // 收集动画帧图层 (bottom-up顺序 = 播放顺序), 非动画帧跳过
-    // 帧画面 = 该帧图层与所有"非动画帧"可见图层(背景)的合成
-    // (简化语义: fcp动画的帧图层通常占满画布; 背景层(如0号原图)合成在下)
-    std::vector<const fcp::FcpLayerInfo*> bgLayers;
-    for (auto& l : doc.layers)
-        if (!l.isAnimationFrame) bgLayers.push_back(&l);
-
-    fcp::FcpDocument bgDoc;
-    bgDoc.loaded = true;
-    bgDoc.canvasW = doc.canvasW;
-    bgDoc.canvasH = doc.canvasH;
-    bgDoc.layers.reserve(bgLayers.size());
-    for (auto* l : bgLayers) bgDoc.layers.push_back(*l);
+    // 背景合成 (非动画帧可见图层)
     std::vector<uint8_t> bg;
-    bool hasBg = fcp::compositeFcp(bgDoc, bg) && !bg.empty();
+    bool hasBg = false;
+    {
+        std::vector<const fcp::FcpLayerInfo*> bgLayers;
+        for (auto& l : firstDoc.layers)
+            if (!l.isAnimationFrame) bgLayers.push_back(&l);
+        fcp::FcpDocument bgDoc;
+        bgDoc.loaded = true;
+        bgDoc.canvasW = firstDoc.canvasW;
+        bgDoc.canvasH = firstDoc.canvasH;
+        bgDoc.layers.reserve(bgLayers.size());
+        for (auto* l : bgLayers) bgDoc.layers.push_back(*l);
+        hasBg = fcp::compositeFcp(bgDoc, bg) && !bg.empty();
+    }
 
-    for (auto& l : doc.layers) {
+    // 收集首帧(阶段1只解了首帧动画图层)
+    for (auto& l : firstDoc.layers) {
         if (!l.isAnimationFrame) continue;
         if (l.w <= 0 || l.h <= 0 || l.rgba.empty()) continue;
         Impl::Frame f;
@@ -356,24 +377,74 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         return false;
     }
     im.loaded = true;
+    im.progressive = true; // 首帧就绪, 后台续解中
     im.curFrame = 0;
     im.timeInFrame = 0;
-    // 解码成功 → 写入全局缓存(下次秒开)
-    {
+    im.progPath = path;
+    im.progBg = std::move(bg);
+    im.progHasBg = hasBg;
+    dbgPrint("[FcpAnimPlayer] 渐进加载: 首帧就绪 %s %dx%d fps=%.2f (后台续解中)\n",
+             path.c_str(), im.canvasW, im.canvasH, im.globalFps);
+
+    // ── 阶段2: 后台全帧解码 → 替换+写缓存 ──
+    std::string bgSave; // 背景数据所有权转移(避免悬空)
+    im.progFuture = std::async(std::launch::async, [this, path]() -> bool {
+        fcp::FcpDocument doc;
+        if (!fcp::loadFcp(path, doc) || !doc.loaded) return false;
+
+        auto& im2 = *m_impl;
+        // 全帧解码缓存命中(其他播放器可能已解码过同文件)
+        // 组装帧序列(与阶段1同构)
+        std::vector<const fcp::FcpLayerInfo*> bgLayers;
+        for (auto& l : doc.layers)
+            if (!l.isAnimationFrame) bgLayers.push_back(&l);
+        fcp::FcpDocument bgDoc;
+        bgDoc.loaded = true;
+        bgDoc.canvasW = doc.canvasW;
+        bgDoc.canvasH = doc.canvasH;
+        bgDoc.layers.reserve(bgLayers.size());
+        for (auto* l : bgLayers) bgDoc.layers.push_back(*l);
+        std::vector<uint8_t> bg;
+        bool hasBg2 = fcp::compositeFcp(bgDoc, bg) && !bg.empty();
+
+        std::vector<Impl::Frame> full;
+        for (auto& l : doc.layers) {
+            if (!l.isAnimationFrame) continue;
+            if (l.w <= 0 || l.h <= 0 || l.rgba.empty()) continue;
+            Impl::Frame f;
+            f.durationSec = l.frameDurationSec > 0 ? l.frameDurationSec : 1.0 / im2.globalFps;
+            f.interp = l.frameInterp;
+            im2.compositeFrame(f.rgba, hasBg2 ? bg.data() : nullptr,
+                               im2.canvasW, im2.canvasH,
+                               l.rgba.data(), l.w, l.h, l.opacity);
+            full.push_back(std::move(f));
+        }
+        if (full.empty()) return false;
+
+        // 替换帧序列(保持播放位置在有效范围)
+        std::lock_guard<std::mutex> lk(im2.progMtx);
+        int wasFrame = im2.curFrame;
+        im2.frames = std::move(full);
+        if (wasFrame >= (int)im2.frames.size()) im2.curFrame = 0;
+        im2.progressive = false;
+
+        // 写全局缓存(下次秒开)
         std::vector<FcpAnimCacheFrame> cacheFrames;
-        cacheFrames.reserve(im.frames.size());
-        for (auto& f : im.frames) {
+        cacheFrames.reserve(im2.frames.size());
+        for (auto& f : im2.frames) {
             FcpAnimCacheFrame cf;
-            cf.rgba = f.rgba; // 深拷贝(播放器与缓存独立)
+            cf.rgba = f.rgba;
             cf.durationSec = f.durationSec;
             cf.interp = f.interp;
             cacheFrames.push_back(std::move(cf));
         }
         fcpAnimCachePut(path, std::move(cacheFrames),
-                        im.canvasW, im.canvasH, im.globalFps);
-    }
-    dbgPrint("[FcpAnimPlayer] 加载: %s %dx%d %zu帧 fps=%.2f\n",
-             path.c_str(), im.canvasW, im.canvasH, im.frames.size(), im.globalFps);
+                        im2.canvasW, im2.canvasH, im2.globalFps);
+        dbgPrint("[FcpAnimPlayer] 渐进加载完成: %s %zu帧 (已写缓存)\n",
+                 path.c_str(), im2.frames.size());
+        return true;
+    });
+    (void)bgSave;
     return true;
 }
 
@@ -419,13 +490,18 @@ void FcpAnimPlayer::unload() {
     auto& im = *m_impl;
     // 异步加载中: 等待future结束再清理 (析构时get)
     if (im.loadFuture.valid()) im.loadFuture.get();
+    // 渐进解码后台线程中: 等待结束再清理(线程内访问im成员)
+    if (im.progFuture.valid()) im.progFuture.get();
     im.frames.clear();
     im.subset.clear();
     im.interpBuf.clear();
     im.canvasW = im.canvasH = 0;
     im.loaded = false;
+    im.progressive = false;
     im.curFrame = 0;
     im.timeInFrame = 0;
+    im.progBg.clear();
+    im.progPath.clear();
 }
 
 bool FcpAnimPlayer::isAnimatedFile(const std::string& path) {
@@ -452,6 +528,7 @@ bool FcpAnimPlayer::isAnimatedFile(const std::string& path) {
 bool FcpAnimPlayer::isLoaded() const { return m_impl->loaded; }
 bool FcpAnimPlayer::isAnimated() const { return m_impl->loaded && m_impl->frameCount() > 0; }
 int FcpAnimPlayer::getFrameCount() const { return m_impl->frameCount(); }
+bool FcpAnimPlayer::isProgressiveLoading() const { return m_impl->progressive; }
 
 void FcpAnimPlayer::setPlaySubset(const std::vector<int>& frameIndices) {
     auto& im = *m_impl;
@@ -486,6 +563,12 @@ bool FcpAnimPlayer::update(double dtSeconds) {
     auto& im = *m_impl;
     if (!im.loaded || im.frameCount() <= 0) return false;
     if (dtSeconds <= 0 || dtSeconds >= 1.0) return false;
+    // 渐进解码期间: frames可能被后台线程替换, 加锁读取; 只有1帧时不动
+    if (im.progressive) {
+        std::lock_guard<std::mutex> lk(im.progMtx);
+        if (im.frames.size() <= 1) return false;
+        // 帧数已>1(阶段2替换完) → progressive已被置false, 走正常路径
+    }
 
     int prevFrame = im.curFrame;
     double prevT = im.timeInFrame;
@@ -515,6 +598,11 @@ bool FcpAnimPlayer::update(double dtSeconds) {
 const uint8_t* FcpAnimPlayer::getFrameRGBA() const {
     auto& im = *m_impl;
     if (!im.loaded || im.frames.empty()) return nullptr;
+    // 渐进期间帧序列由后台替换: 快照当前帧指针拷贝(帧数据immutable, 替换=vector重绑)
+    if (im.progressive) {
+        std::lock_guard<std::mutex> lk(im.progMtx);
+        return im.frames[im.mapIdx(im.curFrame)].rgba.data();
+    }
     if (im.interpActive) {
         double dur = im.frames[im.mapIdx(im.curFrame)].durationSec;
         double t = std::clamp((im.timeInFrame / dur - 0.7) / 0.3, 0.0, 1.0);

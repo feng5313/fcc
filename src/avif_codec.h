@@ -56,6 +56,12 @@ bool decodeAnimFrames(const uint8_t* data, size_t size,
                       std::vector<AnimFrame>& outFrames,
                       std::string* err = nullptr);
 
+// 限定帧数解码(#7272渐进式秒开): 只解码前 maxFrames 帧
+// (maxFrames<=0 或超过实际帧数 = 全部解码, 等价 decodeAnimFrames)
+bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
+                             std::vector<AnimFrame>& outFrames,
+                             std::string* err = nullptr);
+
 // ============================================================================
 // 序列解码缓存(跨模块共享, fcp动画秒开): 定义在fcp_anim_player.cpp
 // 同一条目数据(zip缓冲内指针+大小+哈希判别)只解码一次

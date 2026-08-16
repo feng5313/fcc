@@ -1059,9 +1059,10 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
     if (!data || size == 0) return result;
 
     // 1. FCP 容器 (fcc 多层格式, ZIP: mimetype=image/x-fcp) → 图层合成
+    // (#7272秒开: 静态显示只需首帧, 动画播放由FcpAnimPlayer渐进解码全帧)
     {
         fcp::FcpDocument doc;
-        if (fcp::parseFcp(data, size, doc)) {
+        if (fcp::parseFcp(data, size, doc, true)) {
             std::vector<uint8_t> composited;
             if (fcp::compositeFcp(doc, composited)) {
                 result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(composited));
@@ -1206,9 +1207,10 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
         auto fdata_ora = readFileBytes(path);
         if (fdata_ora.empty()) return result;
         // FCP 格式: mimetype=image/x-fcp, 图层为webp/png, 走专用合成器
+        // (#7272秒开: 静态显示只需首帧, 动画播放由FcpAnimPlayer渐进解码全帧)
         if (ext == ".fcp") {
             fcp::FcpDocument doc;
-            if (fcp::parseFcp(fdata_ora.data(), fdata_ora.size(), doc)) {
+            if (fcp::parseFcp(fdata_ora.data(), fdata_ora.size(), doc, true)) {
                 std::vector<uint8_t> composited;
                 if (fcp::compositeFcp(doc, composited)) {
                     result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(composited));

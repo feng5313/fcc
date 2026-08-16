@@ -165,6 +165,8 @@ extern "C" bool fccIsPointInteractive(int screenX, int screenY) {
 // ============================================================================
 static GifPlayer s_covGif;          // 音乐封面动画 GIF 播放器（独立于看图模式）
 static WebpPlayer s_covWebp;        // 音乐封面动画 WebP 播放器
+// #7272秒开验收: fcp动画首帧显示耗时计时起点(image_ops.cpp showImage设置)
+double g_fcpAnimOpenT0 = 0.0;
 static CursorPlayer s_covCursor;    // 音乐封面动画光标播放器
 static FcpAnimPlayer s_covFcp;      // 音乐封面动画 FCP 播放器 (.fcp 动画)
 enum class CovAnim { None, Gif, Webp, Cursor, Fcp };
@@ -3050,6 +3052,16 @@ int main(int argc, char **argv) {
                   g_viewer.imageDownsampled = false;
                   g_viewer.fcpFrameDirty = false;
                   g_viewer.needsUpdate = true;
+                  // 渐进加载耗时打点(#7272秒开验收): 首帧显示时刻
+                  static double s_fcpFirstShowT = -1;
+                  if (s_fcpFirstShowT < 0) {
+                      extern double g_fcpAnimOpenT0;
+                      if (g_fcpAnimOpenT0 > 0)
+                          dbgPrint("[性能] fcp动画首帧显示: %.0fms (渐进=%s)\n",
+                                   (curTime - g_fcpAnimOpenT0) * 1000.0,
+                                   g_viewer.fcpPlayer.isProgressiveLoading() ? "是" : "否(缓存)");
+                      s_fcpFirstShowT = curTime;
+                  }
                   dbgPrint("[显示图片] FCP 动画异步加载完成: %dx%d %d帧\n", fpW, fpH,
                            g_viewer.fcpPlayer.getFrameCount());
               }
@@ -4157,7 +4169,9 @@ int main(int argc, char **argv) {
           eftPhase = 1;
         } else if (eftPhase == 1) {
           if (curTime - eftT0 > 5.0) eftFail("FCP动画加载超时");
-          if (g_viewer.fcpPlayer.isLoaded() && g_viewer.dimsLoaded) {
+          // 渐进加载(#7272): 首帧秒显, 等后台全帧补解完成再断言帧数
+          if (g_viewer.fcpPlayer.isLoaded() && g_viewer.dimsLoaded &&
+              !g_viewer.fcpPlayer.isProgressiveLoading()) {
             eftFrameCount = g_viewer.fcpPlayer.getFrameCount();
             if (eftFrameCount < 1) eftFail("看图帧数<1");
             dbgPrint("[edit-fcp-test] PASS: viewer FCP anim loaded (%d帧)\n",

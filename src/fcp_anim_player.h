@@ -42,6 +42,8 @@ public:
     bool isLoaded() const;
     bool isAnimated() const;
     int getFrameCount() const;
+    /// 渐进加载(#7272): 首帧已就绪(可显示)但后台仍在补解剩余帧
+    bool isProgressiveLoading() const;
 
     /// 推进动画; 返回true=当前帧变化(需重传纹理)
     bool update(double dtSeconds);

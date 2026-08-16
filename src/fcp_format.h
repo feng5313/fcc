@@ -107,10 +107,14 @@ struct FcpDocument {
 };
 
 // 从内存解析 FCP
-bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc);
+// onlyFirstAnimFrame: true = 动画序列只解码首帧(静态合成/缩略图秒开路径;
+//   播放器渐进解码路径传 false 全解)。默认 false = 全部帧
+bool parseFcp(const uint8_t* data, size_t size, FcpDocument& outDoc,
+              bool onlyFirstAnimFrame = false);
 
-// 从文件解析 FCP
-bool loadFcp(const std::string& path, FcpDocument& outDoc);
+// 从文件解析 FCP (onlyFirstAnimFrame 语义同 parseFcp)
+bool loadFcp(const std::string& path, FcpDocument& outDoc,
+             bool onlyFirstAnimFrame = false);
 
 // ============================================================================
 // 解析 ORA 或 FCP（图层保留转码用: ora→fcp 不压扁多层结构）

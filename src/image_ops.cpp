@@ -306,6 +306,9 @@ void showImage(int idx) {
         if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
 
         v.pendingFcpLoad = true;
+        // #7272秒开验收: fcp动画首帧显示耗时计时起点
+        extern double g_fcpAnimOpenT0;
+        g_fcpAnimOpenT0 = platformGetTime();
         v.pendingFcpPath = newSource;
         v.pendingGifLoad = false;
         v.pendingWebpLoad = false;
