@@ -783,25 +783,53 @@ public:
 static void nv12ToRgba(const NV12View& nv, std::vector<uint8_t>& rgba, bool alphaFromY = false) {
     int w = nv.w, h = nv.h;
     rgba.resize((size_t)w * h * 4);
-    for (int y = 0; y < h; y++) {
-        const uint8_t* yrow = nv.y.data() + (size_t)y * nv.stride;
-        uint8_t* drow = rgba.data() + (size_t)y * w * 4;
-        for (int x = 0; x < w; x++) {
-            int Y = yrow[x];
-            int U = nv.uv[(size_t)(y / 2) * nv.stride + (x / 2) * 2 + 0];
-            int V = nv.uv[(size_t)(y / 2) * nv.stride + (x / 2) * 2 + 1];
-            // full range + BT.601
-            double yd = Y / 255.0;
-            double ud = (U - 128) / 255.0;
-            double vd = (V - 128) / 255.0;
-            double r = yd + 1.402 * vd;
-            double g = yd - 0.344136 * ud - 0.714136 * vd;
-            double b = yd + 1.772 * ud;
-            drow[x * 4 + 0] = (uint8_t)std::clamp((int)(r * 255 + 0.5), 0, 255);
-            drow[x * 4 + 1] = (uint8_t)std::clamp((int)(g * 255 + 0.5), 0, 255);
-            drow[x * 4 + 2] = (uint8_t)std::clamp((int)(b * 255 + 0.5), 0, 255);
-            drow[x * 4 + 3] = 255;
+    // #7321性能优化: 256条目查表(Y基+U/V增量)+行级多线程(2K帧288ms→~20ms)
+    // R = Y + 1.402*(V-128); G = Y - 0.344136*(U-128) - 0.714136*(V-128); B = Y + 1.772*(U-128)
+    struct Nv12Lut {
+        // r/b表: 单一色度源增量; g表: U和V各建(索引相同数组复用两段语义)
+        short rFromV[256], gFromU[256], gFromV[256], bFromU[256];
+        Nv12Lut() {
+            for (int u = 0; u < 256; u++)
+                gFromU[u] = (short)(-0.344136 * (u - 128) + ((u >= 128) ? 0.5 : -0.5)),
+                bFromU[u] = (short)(1.772 * (u - 128) + ((u >= 128) ? 0.5 : -0.5));
+            for (int v = 0; v < 256; v++)
+                rFromV[v] = (short)(1.402 * (v - 128) + ((v >= 128) ? 0.5 : -0.5)),
+                gFromV[v] = (short)(-0.714136 * (v - 128) + ((v >= 128) ? 0.5 : -0.5));
         }
+    };
+    static Nv12Lut lut; // 线程安全(C++11 magic static, 一次初始化)
+    int nThreads = std::max(1u, std::thread::hardware_concurrency() / 2);
+    if (h < 256) nThreads = 1; // 小图不值得开线程
+    auto convertRows = [&](int yBegin, int yEnd) {
+        for (int y = yBegin; y < yEnd; y++) {
+            const uint8_t* yrow = nv.y.data() + (size_t)y * nv.stride;
+            const uint8_t* uvrow = nv.uv.data() + (size_t)(y / 2) * nv.stride;
+            uint8_t* drow = rgba.data() + (size_t)y * w * 4;
+            for (int x = 0; x < w; x++) {
+                int Y = yrow[x];
+                int U = uvrow[(x / 2) * 2 + 0];
+                int V = uvrow[(x / 2) * 2 + 1];
+                int r = Y + lut.rFromV[V];
+                int g = Y + lut.gFromU[U] + lut.gFromV[V];
+                int b = Y + lut.bFromU[U];
+                drow[x * 4 + 0] = (uint8_t)std::clamp(r, 0, 255);
+                drow[x * 4 + 1] = (uint8_t)std::clamp(g, 0, 255);
+                drow[x * 4 + 2] = (uint8_t)std::clamp(b, 0, 255);
+                drow[x * 4 + 3] = 255;
+            }
+        }
+    };
+    if (nThreads <= 1) {
+        convertRows(0, h);
+    } else {
+        std::vector<std::thread> pool;
+        int chunk = (h + nThreads - 1) / nThreads;
+        for (int t = 0; t < nThreads; t++) {
+            int y0 = t * chunk, y1 = std::min(h, (t + 1) * chunk);
+            if (y0 >= y1) break;
+            pool.emplace_back(convertRows, y0, y1);
+        }
+        for (auto& th : pool) th.join();
     }
     if (alphaFromY) {
         // alpha码流输出也是NV12(Y=alpha), UV无意义 → 取Y
@@ -812,6 +840,7 @@ static void nv12ToRgba(const NV12View& nv, std::vector<uint8_t>& rgba, bool alph
         }
     }
 }
+
 
 // ============================================================================
 // 对外: 硬件解码 AVIF → RGBA帧序列
@@ -909,13 +938,22 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
     }
 
     NV12View nv, nvA;
+    // #7321性能打点: 细分feed/drain/nv12ToRgba/回调compose耗时(定位大头)
+    double tFeed = 0, tDrain = 0, tRgba = 0, tCb = 0;
+    auto dbgNow = []() {
+        return std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
     for (size_t fi = 0; fi < frameSrcs.size(); fi++) {
         auto* src = &frameSrcs[fi];
+        double t0 = dbgNow();
         if (!mainDec.feed(src->first, src->second)) {
             if (err) *err = "喂主帧" + std::to_string(fi) + "失败";
             return false;
         }
+        double t1 = dbgNow();
         int got = mainDec.drain(nv);
+        double t2 = dbgNow();
         if (got < 0) {
             if (err) *err = "主帧" + std::to_string(fi) + "解码失败";
             return false;
@@ -923,6 +961,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
         if (got == 1) {
             HwFrame hf;
             nv12ToRgba(nv, hf.rgba);
+            double t3 = dbgNow();
             // alpha
             if (hasAlpha && fi < alphaSrcs.size()) {
                 if (alphaDec.feed(alphaSrcs[fi].first, alphaSrcs[fi].second)) {
@@ -946,8 +985,13 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                 dbgPrint("[avif-hw] 回调中止解码(%zu帧)\n", outFrames.size());
                 return !outFrames.empty();
             }
+            double t4 = dbgNow();
+            tFeed += t1 - t0; tDrain += t2 - t1;
+            tRgba += t3 - t2; tCb += t4 - t3;
         }
     }
+    dbgPrint("[avif-hw][perf] %zux%zu帧: feed=%.0fms drain=%.0fms nv12→rgba=%.0fms 回调=%.0fms\n",
+             frameSrcs.size(), outFrames.size(), tFeed, tDrain, tRgba, tCb);
     // flush尾部(DRAIN+drain循环 — 不发DRAIN时MFT内部缓冲帧不吐出)
     // #7314: flush产出帧继续走onFrame回调(MFT重排导致主循环只产出部分帧,
     // 剩余在DRAIN后吐出 — 渐进管线需全部帧回调交付)

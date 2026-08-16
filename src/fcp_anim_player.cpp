@@ -74,6 +74,7 @@ struct FcpAnimPlayer::Impl {
 
     // 播放状态(绝对时间轴)
     double absTime = 0.0;       // 播放头时间(s); t = absTime mod totalDur
+    bool playStarted = false;   // #7321: 渐进期全帧就绪前不开播(首帧画面等待)
     int curFrame = 0;           // 时间轴当前帧序(由absTime定位, 与就绪无关)
     int curDisplay = 0;         // 实际显示帧序(=最近就绪前驱; 全就绪时=curFrame)
     double timeInFrame = 0.0;   // 当前帧内时间(显示/插值用)
@@ -620,32 +621,50 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         };
 
         // 帧合成: bg+帧层over → 画布快照
+        // #7321: 行级多线程(2K帧alpha-over 421ms→~60ms, 16核/2=8线程)
         auto composeFrame = [&](const uint8_t* fr, int fw, int fh,
                                 float opacity) -> std::vector<uint8_t> {
             size_t n = (size_t)st->canvasW * st->canvasH * 4;
             std::vector<uint8_t> snap(n);
             if (hasBg) memcpy(snap.data(), bg.data(), n);
             int ex = std::min(fw, st->canvasW), ey = std::min(fh, st->canvasH);
-            for (int y = 0; y < ey; y++) {
-                const uint8_t* srow = fr + (size_t)y * fw * 4;
-                uint8_t* drow = snap.data() + (size_t)y * st->canvasW * 4;
-                for (int x = 0; x < ex; x++) {
-                    const uint8_t* s = srow + (size_t)x * 4;
-                    uint8_t* d = drow + (size_t)x * 4;
-                    float sa = (s[3] / 255.f) * opacity;
-                    if (sa <= 0.f) continue;
-                    float da = d[3] / 255.f;
-                    float outA = sa + da * (1.f - sa);
-                    if (outA < 1e-6f) continue;
-                    float inv = 1.f / outA;
-                    for (int c = 0; c < 3; c++)
-                        d[c] = (uint8_t)std::clamp((s[c] / 255.f * sa +
-                             d[c] / 255.f * da * (1.f - sa)) * inv * 255.f, 0.f, 255.f);
-                    d[3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
+            auto blendRows = [&](int yBegin, int yEnd) {
+                for (int y = yBegin; y < yEnd; y++) {
+                    const uint8_t* srow = fr + (size_t)y * fw * 4;
+                    uint8_t* drow = snap.data() + (size_t)y * st->canvasW * 4;
+                    for (int x = 0; x < ex; x++) {
+                        const uint8_t* s = srow + (size_t)x * 4;
+                        uint8_t* d = drow + (size_t)x * 4;
+                        float sa = (s[3] / 255.f) * opacity;
+                        if (sa <= 0.f) continue;
+                        float da = d[3] / 255.f;
+                        float outA = sa + da * (1.f - sa);
+                        if (outA < 1e-6f) continue;
+                        float inv = 1.f / outA;
+                        for (int c = 0; c < 3; c++)
+                            d[c] = (uint8_t)std::clamp((s[c] / 255.f * sa +
+                                 d[c] / 255.f * da * (1.f - sa)) * inv * 255.f, 0.f, 255.f);
+                        d[3] = (uint8_t)std::clamp(outA * 255.f, 0.f, 255.f);
+                    }
                 }
+            };
+            int nThreads = std::max(1u, std::thread::hardware_concurrency() / 2);
+            if (ey < 512) nThreads = 1; // 小图不值得开线程
+            if (nThreads <= 1) {
+                blendRows(0, ey);
+            } else {
+                std::vector<std::thread> pool;
+                int chunk = (ey + nThreads - 1) / nThreads;
+                for (int t = 0; t < nThreads; t++) {
+                    int y0 = t * chunk, y1 = std::min(ey, (t + 1) * chunk);
+                    if (y0 >= y1) break;
+                    pool.emplace_back(blendRows, y0, y1);
+                }
+                for (auto& th : pool) th.join();
             }
             return snap;
         };
+
 
         // ── 序列条目(data/anim.avif): 按时间轴序解码交付 ──
         if (!seqEntryCopy.empty()) {
@@ -963,32 +982,24 @@ bool FcpAnimPlayer::update(double dtSeconds) {
     bool prevInterp = im.interpActive;
     im.absTime += dtSeconds;
 
-    // #7314渐进播放铁律: 帧序严格+时长精确+未解码完整不循环!
-    // 播放头钳制在就绪前沿: absTime超过前沿帧末尾时冻结等待(画面停在前沿帧),
-    // 新帧就绪后继续推进 — 帧序永不跳变, 循环只在全部就绪后发生
-    if (im.prog && im.subset.empty()) {
+    // #7314/#7321播放铁律: 帧序严格+时长精确+未解码完整不循环不慢放!
+    // 渐进期(absTime未启动): 全帧就绪前播放头停在0(显示首帧画面);
+    // 全就绪→absTime启动→按原始时间轴全速循环(绝不因解码慢而放慢/跳帧)
+    if (im.prog && !im.playStarted) {
         int n = (int)im.frames.size();
-        int front = 0; // 就绪前沿=最大连续就绪帧序
-        for (int i = 0; i < n; i++) {
-            if (im.frames[i].ready && !im.frames[i].rgba.empty()) front = i;
-            else break;
+        bool allReady = n > 0;
+        for (int i = 0; i < n; i++)
+            if (!im.frames[i].ready || im.frames[i].rgba.empty()) { allReady = false; break; }
+        if (!allReady) {
+            // 等待解码: 播放头保持0(首帧画面), 不消耗dt
+            im.curFrame = 0;
+            im.curDisplay = 0;
+            im.timeInFrame = 0;
+            im.interpActive = false;
+            return false;
         }
-        if (front + 1 < n) { // 未全部就绪(前沿后还有帧)
-            double frontEnd = im.prefix[front + 1]; // 前沿帧结束时刻
-            // 播放头只允许在[0, frontEnd]内(不循环! 等待解码)
-            double total = im.totalDur;
-            double tt = std::fmod(std::max(0.0, im.absTime), total);
-            if (tt >= frontEnd) {
-                // 冻结在前沿帧末尾(时间停住, 画面=前沿帧)
-                im.absTime = frontEnd - 1e-9;
-                // 定位到前沿帧
-                im.curFrame = front;
-                im.timeInFrame = im.prefix[front + 1] - im.prefix[front];
-                im.curDisplay = front;
-                im.interpActive = false;
-                return false; // 等待解码, 无变化
-            }
-        }
+        im.playStarted = true; // 全就绪→正式开播(下一帧update起全速推进)
+        dbgPrint("[FcpAnimPlayer] 全帧就绪→开播 %d帧\n", n);
     }
 
     // 绝对时间→时间轴定位(#7314: 节奏由加载即固定的时间轴决定, 与解码进度无关)
