@@ -27,6 +27,8 @@
 #include "../keybind_system.h"
 #include "../image_ops.h"
 #include "../ui_theme.h"   // uiPx 面板自适应字号缩放
+#include "../avif_codec.h" // #7291 AV1扩展检测(hwAv1ExtMissing)
+#include "../log.h"        // dbgPrint
 #include "stb_image.h"
 
 #ifdef FCC_USE_DX11
@@ -374,6 +376,101 @@ bool s_showSaveDialog=false; // 退出时保存确认对话框 (extern in editor
 static int s_exitSaveState = 0;
 static bool s_saveFailToast = false;      // 保存失败提示(退出流程中)
 static float s_saveFailToastTimer = 0.f;
+
+// ── #7291 AV1扩展安装提示窗口(保存fcp时检测触发) ──
+static bool s_av1ExtPromptOpen = false;
+static bool s_av1ExtInstalling = false;   // winget安装中
+static float s_av1ExtInstallTimer = 0.f;  // 安装等待计时(到时提示重启生效)
+static bool s_av1ExtInstallDone = false;  // 安装命令已返回
+// 触发: 保存fcp成功后检测"硬件支持但扩展未装"且未"不再提示"
+static void checkAv1ExtPromptAfterFcpSave() {
+    if (s_av1ExtPromptOpen || g_config.av1ExtPromptDismissed) return;
+    if (avifc::hwAv1ExtMissing()) {
+        s_av1ExtPromptOpen = true;
+        dbgPrint("[editor] AV1扩展提示: GPU有AV1能力但AV1 Video Extension未装"
+                 "(硬解未激活), 建议安装\n");
+    }
+}
+// "帮我安装": winget静默安装微软AV1 Video Extension(Store包9MVZQVXJBQ9V)
+static void av1ExtStartInstall() {
+    if (s_av1ExtInstalling) return;
+    s_av1ExtInstalling = true;
+    s_av1ExtInstallDone = false;
+    s_av1ExtInstallTimer = 0.f;
+    std::thread([] {
+        // 换出msstore源一次(冷缓存慢), 然后安装 — 全静默
+        int rc = system("winget install --id 9MVZQVXJBQ9V --source msstore "
+                        "--accept-package-agreements --accept-source-agreements "
+                        "--silent > NUL 2>&1");
+        dbgPrint("[editor] AV1扩展安装命令返回: %d\n", rc);
+        s_av1ExtInstallDone = true;
+    }).detach();
+}
+// 提示窗口渲染(编辑器UI末尾调用)
+static void renderAv1ExtPrompt() {
+    if (!s_av1ExtPromptOpen) return;
+    auto& v = g_viewer;
+    // 安装完成计时: 完成后等2s让用户看到结果, 自动关窗
+    if (s_av1ExtInstalling && s_av1ExtInstallDone) {
+        s_av1ExtInstallTimer += ImGui::GetIO().DeltaTime;
+        if (s_av1ExtInstallTimer > 2.f) {
+            s_av1ExtPromptOpen = false;
+            s_av1ExtInstalling = false;
+            g_viewer.showToast(_("AV1扩展安装完成, 重启软件后硬解生效"));
+        }
+    }
+    float winW = 440.f, winH = 210.f;
+    ImGui::SetNextWindowPos(ImVec2(v.screenW * 0.5f - winW * 0.5f,
+                                   v.screenH * 0.5f - winH * 0.5f),
+                            ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Appearing);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize;
+    std::string title = _("安装AV1扩展") + std::string("###Av1ExtPrompt");
+    if (!ImGui::Begin(title.c_str(), &s_av1ExtPromptOpen, flags))
+        { ImGui::End(); return; }
+    ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
+    if (s_av1ExtInstalling) {
+        ImGui::TextUnformatted(s_av1ExtInstallDone
+            ? _("安装命令已执行, 窗口即将自动关闭…")
+            : _("正在通过 winget 安装 AV1 Video Extension…(约10-60秒)"));
+    } else {
+        ImGui::TextUnformatted(
+            _("检测到显卡具备AV1硬件加速能力, 但系统未安装"
+              "\"AV1 Video Extension\"组件, AVIF图片/fcp动画的硬件加速解码"
+              "尚未激活(当前为软件解码, 动画加载较慢)。\n"
+              "安装此微软官方免费组件后即可自动启用硬解, 大幅提速。"));
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 8));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0, 8));
+    float btnH = 32.f;
+    float contentW = ImGui::GetContentRegionAvail().x;
+    float gap = ImGui::GetStyle().ItemSpacing.x;
+    float btnW = (contentW - gap * 2.f) / 3.f;
+    if (!s_av1ExtInstalling) {
+        if (ImGui::Button(_("帮我安装"), ImVec2(btnW, btnH))) {
+            g_config.av1ExtPromptDismissed = true; // 安装过就不再提示
+            settingsSave();
+            av1ExtStartInstall();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(_("暂不安装"), ImVec2(btnW, btnH))) {
+            s_av1ExtPromptOpen = false; // 下次保存fcp再提示
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(_("不再提示"), ImVec2(btnW, btnH))) {
+            g_config.av1ExtPromptDismissed = true;
+            settingsSave();
+            s_av1ExtPromptOpen = false;
+        }
+    } else {
+        // 安装中: 只留关闭按钮
+        if (ImGui::Button(_("关闭"), ImVec2(contentW, btnH)))
+            s_av1ExtPromptOpen = false;
+    }
+    ImGui::End();
+}
 
 // ── 面板吸附状态机 (完全照搬master粒子面板架构) ──
 // snap编码: 0=none, 1=panelLeft→imgRight, 2=panelRight→imgLeft, 3=panelLeft→imgLeft, 4=panelRight→imgRight
@@ -1955,7 +2052,12 @@ static void renderLeftPanel(){
             if(!saving && saveProgress >= 1.f) {
                 if(!s_saveDoneNotified) {
                     s_saveDoneNotified = true;
-                    if(editorSaveSucceeded()) g_viewer.showToast(_("保存完成"));
+                    if(editorSaveSucceeded()) {
+                        g_viewer.showToast(_("保存完成"));
+                        // #7291: fcp保存成功后检测AV1扩展缺失提示
+                        if (editorLastSaveWasFcp())
+                            checkAv1ExtPromptAfterFcpSave();
+                    }
                     else g_viewer.showToast(_("保存失败"));
                 }
             } else { s_saveDoneNotified = false; }
@@ -4880,6 +4982,9 @@ void renderEditorPanels(){
         }
         fg->AddRect(pmin,pmax,IM_COL32(100,100,110,200),3.f,0,1.f);
     }
+
+    // #7291 AV1扩展安装提示窗口(保存fcp检测触发, 最后渲染保证最上层)
+    renderAv1ExtPrompt();
 
     s_frameBuilt=true;
 }

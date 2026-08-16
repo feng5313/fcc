@@ -144,6 +144,15 @@ struct AvifItem {
     uint64_t offset = 0, length = 0; // iloc绝对偏移(相对文件头)
 };
 
+struct TrackSamples {
+    bool valid = false;
+    bool isAlpha = false;
+    std::vector<uint8_t> configOBUs;   // stsd av01→av1C
+    std::vector<std::pair<uint64_t, uint64_t>> samples; // (offset,len)
+    std::vector<double> durationsSec;
+    std::vector<uint32_t> rawSttsDelta; // 逐样本stts delta(未换算)
+};
+
 struct AvifDemux {
     int width = 0, height = 0;
     std::vector<AvifItem> items;          // 主码流项(按ID)
@@ -151,7 +160,177 @@ struct AvifDemux {
     std::map<uint32_t, uint32_t> alphaOf; // 主项ID → alpha项ID (auxl引用)
     std::vector<uint64_t> frameDurations; // per主项时长(秒, moov stts; 静态=空)
     bool hasMoov = false;
+    std::vector<uint8_t> configOBUs;      // av1C配置OBUs(序列头) — #7291:
+    // AVIF标准seq header在av1C属性盒内而非mdat项数据, MFT需经
+    // MF_MT_MPEG_SEQUENCE_HEADER或首帧前置获得, 否则不解码(无输出帧)
+    bool fromTrack = false;               // 帧来自moov track(动画AVIF) —
+    // libavif动画(avis)的meta只有首帧item, 全部帧在moov trak样本里
+    TrackSamples mainTrack;               // 主轨样本(动画时优先于meta items)
+    TrackSamples alphaTrack;              // alpha轨样本
+    uint32_t mainTimescale = 1000;
 };
+
+static bool parseStbl(const uint8_t* data, size_t size, bmff::Box stbl,
+                      TrackSamples& tr) {
+    std::vector<uint32_t> sampleSizes;
+    std::vector<uint64_t> chunkOffs;
+    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> stsc; // (first_chunk, spc, sdi)
+    std::vector<uint32_t> stts;                                  // 逐样本delta
+    bool haveStsz = false, haveStco = false;
+
+    bmff::forEachBox(data, size, stbl.payload, stbl.end, [&](bmff::Box b) {
+        if (b.type == bmff::fourcc("stsd")) {
+            // fullbox + entry_count(4) + av01 SampleEntry → 内含av1C
+            uint64_t p = bmff::skipFullBox(b.payload) + 4;
+            bmff::forEachBox(data, size, p, b.end, [&](bmff::Box sd) {
+                if (sd.type == bmff::fourcc("av01")) {
+                    // SampleEntry内子box: 遍历找av1C(在VisualSampleEntry固定
+                    // 头78字节后 — 直接子box遍历更稳: 先跳过样本项头)
+                    uint64_t sp = sd.payload + 78; // 6+2+16+2+2+50(保留区)
+                    bmff::forEachBox(data, size, sp, sd.end, [&](bmff::Box cc) {
+                        if (cc.type == bmff::fourcc("av1C") && cc.end - cc.payload > 4)
+                            tr.configOBUs.assign(data + cc.payload + 4, data + cc.end);
+                        return true;
+                    });
+                }
+                return true;
+            });
+        } else if (b.type == bmff::fourcc("stts")) {
+            // 布局: [vf(4)][entry_count(4)][entries 8字节×N]
+            uint64_t p = bmff::skipFullBox(b.payload);
+            uint32_t cnt = bmff::rdU32(data + p); p += 4;
+            for (uint32_t i = 0; i < cnt && p + 8 <= b.end; i++, p += 8) {
+                uint32_t c = bmff::rdU32(data + p), d = bmff::rdU32(data + p + 4);
+                for (uint32_t k = 0; k < c; k++) stts.push_back(d); // 逐样本展开
+            }
+            tr.rawSttsDelta = stts;
+        } else if (b.type == bmff::fourcc("stsc")) {
+            // 布局: [vf(4)][entry_count(4)][entries 12字节×N]
+            uint64_t p = bmff::skipFullBox(b.payload);
+            uint32_t cnt = bmff::rdU32(data + p); p += 4;
+            for (uint32_t i = 0; i < cnt && p + 12 <= b.end; i++, p += 12)
+                stsc.push_back({ bmff::rdU32(data + p), bmff::rdU32(data + p + 4),
+                                 bmff::rdU32(data + p + 8) });
+        } else if (b.type == bmff::fourcc("stsz")) {
+            uint64_t p = bmff::skipFullBox(b.payload);
+            uint32_t ssz = bmff::rdU32(data + p); p += 4;
+            uint32_t cnt = bmff::rdU32(data + p); p += 4;
+            if (ssz != 0) sampleSizes.assign(cnt, ssz);
+            else
+                for (uint32_t i = 0; i < cnt && p + 4 <= b.end; i++, p += 4)
+                    sampleSizes.push_back(bmff::rdU32(data + p));
+            haveStsz = !sampleSizes.empty();
+        } else if (b.type == bmff::fourcc("stco") || b.type == bmff::fourcc("co64")) {
+            // 布局: [vf(4)][entry_count(4)][offsets 4/8字节×N]
+            bool is64 = b.type == bmff::fourcc("co64");
+            uint64_t p = bmff::skipFullBox(b.payload);
+            uint32_t cnt = bmff::rdU32(data + p); p += 4;
+            for (uint32_t i = 0; i < cnt; i++) {
+                if (!is64) {
+                    if (p + 4 > b.end) break;
+                    chunkOffs.push_back(bmff::rdU32(data + p)); p += 4;
+                } else {
+                    if (p + 8 > b.end) break;
+                    chunkOffs.push_back(bmff::rdU64(data + p)); p += 8;
+                }
+            }
+            haveStco = !chunkOffs.empty();
+        }
+        return true;
+    });
+    if (!haveStsz || !haveStco || stsc.empty()) return false;
+
+    // stsc展开: 每chunk样本数
+    uint32_t total = (uint32_t)sampleSizes.size();
+    uint32_t sampleIdx = 0;
+    for (size_t ci = 0; ci < chunkOffs.size() && sampleIdx < total; ci++) {
+        // 找覆盖chunk ci+1的stsc条目(末条到结尾)
+        uint32_t useSpc = std::get<1>(stsc.back());
+        for (size_t s = 0; s < stsc.size(); s++) {
+            uint32_t firstChunk = std::get<0>(stsc[s]);
+            uint32_t nextFirst = (s + 1 < stsc.size()) ? std::get<0>(stsc[s + 1])
+                                                       : 0xFFFFFFFFu;
+            if (ci + 1 >= firstChunk && ci + 1 < nextFirst) {
+                useSpc = std::get<1>(stsc[s]);
+                break;
+            }
+        }
+        uint64_t off = chunkOffs[ci];
+        for (uint32_t k = 0; k < useSpc && sampleIdx < total; k++) {
+            tr.samples.push_back({off, sampleSizes[sampleIdx]});
+            off += sampleSizes[sampleIdx];
+            sampleIdx++;
+        }
+    }
+    // 逐样本时长(秒): timescale由parseMoov的mdhd提供, parseStbl阶段先存raw delta
+    tr.durationsSec.assign(tr.samples.size(), 0.0);
+    tr.valid = !tr.samples.empty();
+    return tr.valid;
+}
+
+// 解析moov: 提取主轨+alpha轨样本
+static void parseMoov(const uint8_t* data, size_t size, bmff::Box moov,
+                      AvifDemux& out) {
+    bmff::forEachBox(data, size, moov.payload, moov.end, [&](bmff::Box trak) {
+        if (trak.type != bmff::fourcc("trak")) return true;
+        bool isAlpha = false;
+        uint32_t timescale = 1000;
+        bmff::forEachBox(data, size, trak.payload, trak.end, [&](bmff::Box t) {
+            if (t.type == bmff::fourcc("tref")) {
+                bmff::forEachBox(data, size, t.payload, t.end, [&](bmff::Box r) {
+                    if (r.type == bmff::fourcc("auxl")) isAlpha = true;
+                    return true;
+                });
+            } else if (t.type == bmff::fourcc("mdia")) {
+                bmff::forEachBox(data, size, t.payload, t.end, [&](bmff::Box m) {
+                    if (m.type == bmff::fourcc("mdhd")) {
+                        uint64_t p = bmff::skipFullBox(m.payload);
+                        uint8_t ver = data[m.payload];
+                        if (ver == 0 && m.end - p >= 16)
+                            timescale = bmff::rdU32(data + p + 8);
+                        else if (ver == 1 && m.end - p >= 28)
+                            timescale = bmff::rdU32(data + p + 16);
+                    }
+                    return true;
+                });
+            }
+            return true;
+        });
+        TrackSamples tr;
+        bool got = false;
+        bmff::forEachBox(data, size, trak.payload, trak.end, [&](bmff::Box t) {
+            if (t.type == bmff::fourcc("mdia")) {
+                bmff::forEachBox(data, size, t.payload, t.end, [&](bmff::Box m) {
+                    if (m.type == bmff::fourcc("minf")) {
+                        bmff::forEachBox(data, size, m.payload, m.end, [&](bmff::Box s) {
+                            if (s.type == bmff::fourcc("stbl")) {
+                                if (parseStbl(data, size, s, tr)) got = true;
+                            }
+                            return true;
+                        });
+                    }
+                    return true;
+                });
+            }
+            return true;
+        });
+        if (!got) return true;
+        tr.isAlpha = isAlpha;
+        // 逐样本时长换算: rawSttsDelta(mdhd timescale单位) → 秒
+        if (timescale > 0) {
+            tr.durationsSec.resize(tr.rawSttsDelta.size());
+            for (size_t i = 0; i < tr.rawSttsDelta.size(); i++)
+                tr.durationsSec[i] = (double)tr.rawSttsDelta[i] / (double)timescale;
+        }
+        if (isAlpha) {
+            out.alphaTrack = tr;
+        } else if (!out.mainTrack.valid) {
+            out.mainTrack = tr;
+            out.mainTimescale = timescale;
+        }
+        return true;
+    });
+}
 
 // 解析 meta box (含 hdlr/pitm/iinf/infe/iref/iloc)
 static bool parseMeta(const uint8_t* data, size_t size, bmff::Box meta, AvifDemux& out) {
@@ -162,6 +341,10 @@ static bool parseMeta(const uint8_t* data, size_t size, bmff::Box meta, AvifDemu
     std::map<uint32_t, uint32_t> auxRef;   // aux项ID → 主项ID
 
     bool stop = false;
+    // iprp>ipco>ispe(按属性序) 与 ipma(项ID→属性序): 标准AVIF尺寸来源
+    std::map<uint32_t, std::pair<int, int>> iprpIspe; // 属性序 → (w,h)
+    std::map<uint32_t, std::vector<uint32_t>> iprpProps; // 项ID → 属性序列表
+    std::map<uint32_t, std::vector<uint8_t>> iprpAv1C;  // 属性序 → av1C配置OBUs
     bmff::forEachBox(data, size, off, meta.end, [&](bmff::Box b) {
         if (b.type == bmff::fourcc("pitm")) {
             if (b.end - b.payload >= 6)
@@ -234,17 +417,106 @@ static bool parseMeta(const uint8_t* data, size_t size, bmff::Box meta, AvifDemu
                 iloc[id] = {totOff, totLen};
             }
         } else if (b.type == bmff::fourcc("ispe")) {
-            // fullbox + width(4) + height(4)
+            // (容错)meta直接子级的ispe — 标准路径在iprp>ipco内
             uint64_t p = bmff::skipFullBox(b.payload);
             if (b.end - p >= 8) {
                 out.width = (int)bmff::rdU32(data + p);
                 out.height = (int)bmff::rdU32(data + p + 4);
             }
+        } else if (b.type == bmff::fourcc("iprp")) {
+            // 标准路径(#7291修复): ispe嵌套于 iprp>ipco, 顶层遍历看不到
+            // (libavif输出即此结构 — 硬解激活后尺寸解析缺失的根因);
+            // ipma: 项ID→属性序关联(ver0=16bit ID, flags&1=16bit属性序)
+            bmff::forEachBox(data, size, b.payload, b.end, [&](bmff::Box c1) {
+                if (c1.type == bmff::fourcc("ipco")) {
+                    uint32_t idx = 0;
+                    bmff::forEachBox(data, size, c1.payload, c1.end, [&](bmff::Box pr) {
+                        ++idx;
+                        if (pr.type == bmff::fourcc("ispe")) {
+                            uint64_t p = bmff::skipFullBox(pr.payload);
+                            if (pr.end - p >= 8)
+                                iprpIspe[idx] = { (int)bmff::rdU32(data + p),
+                                                  (int)bmff::rdU32(data + p + 4) };
+                        } else if (pr.type == bmff::fourcc("av1C")) {
+                            // av1C: marker/ver(1+1) + seq_profile..(3) + configOBUs
+                            // 配置OBUs自第5字节起(通常=sequence_header OBU)
+                            if (pr.end - pr.payload >= 5) {
+                                iprpAv1C[idx].assign(data + pr.payload + 4,
+                                                     data + pr.end);
+                            }
+                        }
+                        return true;
+                    });
+                } else if (c1.type == bmff::fourcc("ipma")) {
+                    uint8_t ver = data[c1.payload];
+                    uint32_t fl = ((uint32_t)data[c1.payload + 1] << 16) |
+                                  ((uint32_t)data[c1.payload + 2] << 8) |
+                                  (uint32_t)data[c1.payload + 3];
+                    uint64_t p = bmff::skipFullBox(c1.payload);
+                    if (c1.end - p >= 4) {
+                        uint32_t entries = bmff::rdU32(data + p); p += 4;
+                        for (uint32_t e = 0; e < entries && p < c1.end; e++) {
+                            uint32_t id;
+                            if (ver == 1) {
+                                if (c1.end - p < 4) break;
+                                id = bmff::rdU32(data + p); p += 4;
+                            } else {
+                                if (c1.end - p < 2) break;
+                                id = bmff::rdU16(data + p); p += 2;
+                            }
+                            if (c1.end - p < 1) break;
+                            uint8_t cnt = data[p++];
+                            for (uint8_t a = 0; a < cnt && p < c1.end; a++) {
+                                uint32_t pidx;
+                                if (fl & 1) {
+                                    if (c1.end - p < 2) { p = c1.end; break; }
+                                    pidx = bmff::rdU16(data + p) & 0x7FFF; p += 2;
+                                } else {
+                                    pidx = data[p++] & 0x7F;
+                                }
+                                iprpProps[id].push_back(pidx);
+                            }
+                        }
+                    }
+                }
+                return true;
+            });
         }
         (void)stop;
         return true;
     });
     (void)primaryId;
+
+    // 主项尺寸: 标准路径=iprp>ipco>ispe经ipma关联到主项 — 比顶层ispe容错
+    // 路径优先(#7291修复: libavif输出的ispe都在ipco内)
+    if (!iprpProps.empty()) {
+        uint32_t pid = primaryId;
+        if (pid == 0 && !out.items.empty()) {
+            // pitm缺失时取最小主项ID
+            pid = out.items.front().itemId;
+            for (auto& it2 : out.items)
+                if (it2.itemId < pid) pid = it2.itemId;
+        }
+        auto pit = iprpProps.find(pid);
+        if (pit != iprpProps.end()) {
+            for (uint32_t pi : pit->second) {
+                auto si = iprpIspe.find(pi);
+                if (si != iprpIspe.end() && si->second.first > 0) {
+                    out.width = si->second.first;
+                    out.height = si->second.second;
+                    break;
+                }
+            }
+            // 主项的av1C配置OBUs(序列头) — MFT解码必需(#7291)
+            for (uint32_t pi : pit->second) {
+                auto ci = iprpAv1C.find(pi);
+                if (ci != iprpAv1C.end() && !ci->second.empty()) {
+                    out.configOBUs = ci->second;
+                    break;
+                }
+            }
+        }
+    }
 
     // 组装: alpha项(auxRef的from) → 主项
     for (auto& [aid, mid] : auxRef) out.alphaOf[mid] = aid;
@@ -275,12 +547,15 @@ static bool demuxAvif(const uint8_t* data, size_t size, AvifDemux& out) {
             metaOk = parseMeta(data, size, top, out);
         } else if (top.type == bmff::fourcc("moov")) {
             out.hasMoov = true;
-            // 动画时长(stts)暂不解析 — 硬解路径帧时长回退libavif timing
-            // (avifc::decodeAnimFramesLimited的durationSec处理)
+            // 动画AVIF: 帧全在moov trak样本里(meta只有首帧item) — #7291
+            parseMoov(data, size, top, out);
         }
         off = top.end;
     }
-    return metaOk;
+    // 有有效主轨样本则动画模式(帧源优先用track)
+    if (out.mainTrack.valid && out.mainTrack.samples.size() > 1)
+        out.fromTrack = true;
+    return metaOk || out.mainTrack.valid;
 }
 
 // ============================================================================
@@ -290,7 +565,8 @@ class MfAv1Decoder {
 public:
     ~MfAv1Decoder() { close(); }
 
-    bool init(int w, int h, bool mono /*alpha用灰度*/) {
+    bool init(int w, int h, bool mono /*alpha用灰度*/,
+              const std::vector<uint8_t>* configOBUs = nullptr) {
         w_ = w; h_ = h;
         GUID av1In = { 0x31305641, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
         MFT_REGISTER_TYPE_INFO inInfo = {};
@@ -301,8 +577,10 @@ public:
         outInfo.guidSubtype = MFVideoFormat_NV12;
         IMFActivate** acts = nullptr;
         UINT32 n = 0;
-        // 仅硬件(自研管线目的: 硬解; 失败回退libaom软解由调用方处理)
-        const UINT32 flags = 0x0004 /*MFT_ENUM_FLAG_HARDWARE*/;
+        // 同步MFT only(0x1)+FIELDOFUSE(0x8: Store扩展dav1d注册类别)+
+        // HARDWARE(0x4: GPU驱动MFT) — #7291: 不含FIELDOFUSE时装了
+        // AV1 Video Extension也枚举不到; 异步MFT需事件驱动, 不适用解码会话
+        const UINT32 flags = 0x0001 | 0x0008 | 0x0004;
         if (FAILED(MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, flags, &inInfo, &outInfo, &acts, &n)) ||
             !acts || n == 0) {
             if (acts) CoTaskMemFree(acts);
@@ -314,10 +592,17 @@ public:
         if (FAILED(hr) || !mft_) return false;
 
         // 设置输入类型: MFVideoFormat_AV1
+        // #7291: AVIF的序列头在av1C属性盒(不在mdat项数据内), 经
+        // MF_MT_MPEG_SEQUENCE_HEADER提供给MFT(缺失时dav1d不解码=无输出帧)
         IMFMediaType* inType = nullptr;
         if (FAILED(MFCreateMediaType(&inType))) return false;
         inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
         inType->SetGUID(MF_MT_SUBTYPE, av1In);
+        if (configOBUs && !configOBUs->empty()) {
+            inType->SetBlob(MF_MT_MPEG_SEQUENCE_HEADER,
+                            configOBUs->data(), (UINT32)configOBUs->size());
+            cfg_ = *configOBUs; // 首帧前置双保险
+        }
         hr = mft_->SetInputType(0, inType, 0);
         inType->Release();
         if (FAILED(hr)) return false;
@@ -340,6 +625,22 @@ public:
 
     // 喂一帧AV1样本(可能含多个OBU, 一帧的完整码流单元)
     bool feed(const uint8_t* obu, size_t len) {
+        // 首帧前置configOBUs(序列头) — 部分MFT只认MF_MT_MPEG_SEQUENCE_HEADER
+        // 属性不够(样本内也要), 无序列头时拒绝解码; 已含序列头(首个mdat项自
+        // 带)则不重复(重复无害但浪费)
+        if (!fedOnce_ && !cfg_.empty()) {
+            std::vector<uint8_t> withCfg;
+            withCfg.reserve(cfg_.size() + len);
+            withCfg.insert(withCfg.end(), cfg_.begin(), cfg_.end());
+            withCfg.insert(withCfg.end(), obu, obu + len);
+            fedOnce_ = true;
+            return feedRaw(withCfg.data(), withCfg.size());
+        }
+        fedOnce_ = true;
+        return feedRaw(obu, len);
+    }
+
+    bool feedRaw(const uint8_t* obu, size_t len) {
         IMFSample* s = nullptr;
         if (FAILED(MFCreateSample(&s))) return false;
         IMFMediaBuffer* buf = nullptr;
@@ -357,6 +658,9 @@ public:
         buf->SetCurrentLength((DWORD)len);
         s->AddBuffer(buf);
         buf->Release();
+        // 时间戳/时长(MFT内部重排管理需要; 单位100ns)
+        s->SetSampleTime(nextTime_);
+        nextTime_ += 333333;
         HRESULT hr = mft_->ProcessInput(0, s, 0);
         s->Release();
         return SUCCEEDED(hr);
@@ -364,12 +668,47 @@ public:
 
     // 取输出(NV12); 返回0=需要更多输入, 1=得到帧, -1=失败
     int drain(NV12View& out) {
+        for (int retry = 0; retry < 4; retry++) { // 流变更后重试
         MFT_OUTPUT_DATA_BUFFER od = {};
         od.dwStreamID = 0;
         DWORD status = 0;
         HRESULT hr = mft_->ProcessOutput(0, 1, &od, &status);
         if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) return 0;
-        if (FAILED(hr)) return -1;
+        if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
+            if (od.pSample) od.pSample->Release();
+            // 首帧后流格式协商(dav1d/硬件解码器标准行为):
+            // 重新SetOutputType(NV12+尺寸)后继续取输出
+            IMFMediaType* mt = nullptr;
+            if (SUCCEEDED(mft_->GetOutputCurrentType(0, &mt)) && mt) {
+                GUID sub = {};
+                mt->GetGUID(MF_MT_SUBTYPE, &sub);
+                UINT32 cw = 0, ch = 0;
+                MFGetAttributeSize(mt, MF_MT_FRAME_SIZE, &cw, &ch);
+                mt->Release();
+                w_ = (int)cw > 0 ? (int)cw : w_;
+                h_ = (int)ch > 0 ? (int)ch : h_;
+                if (cw > 0 && ch > 0) dbgPrint("[avif-hw][dec] 流变更: %ux%u\n", cw, ch);
+            }
+            IMFMediaType* outType = nullptr;
+            if (SUCCEEDED(MFCreateMediaType(&outType)) && outType) {
+                outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+                MFSetAttributeSize(outType, MF_MT_FRAME_SIZE, (UINT32)w_, (UINT32)h_);
+                HRESULT hr2 = mft_->SetOutputType(0, outType, 0);
+                outType->Release();
+                if (FAILED(hr2)) {
+                    dbgPrint("[avif-hw][dec] 流变更SetOutputType失败: 0x%08lX\n",
+                             (unsigned long)hr2);
+                    return -1;
+                }
+                continue; // 重新ProcessOutput
+            }
+            return -1;
+        }
+        if (FAILED(hr)) {
+            dbgPrint("[avif-hw][dec] ProcessOutput失败: 0x%08lX\n", (unsigned long)hr);
+            return -1;
+        }
         IMFSample* s = od.pSample;
         if (!s) return 0;
         DWORD nbuf = 0;
@@ -400,6 +739,7 @@ public:
         b->Release();
         s->Release();
         return 1;
+        } // retry循环
     }
 
     void close() {
@@ -413,6 +753,15 @@ public:
 private:
     IMFTransform* mft_ = nullptr;
     int w_ = 0, h_ = 0;
+    std::vector<uint8_t> cfg_; // av1C配置OBUs(序列头)
+    bool fedOnce_ = false;
+    LONGLONG nextTime_ = 0;    // 样本时间戳(100ns单位, 递增)
+
+public:
+    // flush: 发DRAIN让MFT吐出内部缓冲的重排帧(不发则尾帧滞留=无输出)
+    void flush() {
+        if (mft_) mft_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+    }
 };
 
 // ============================================================================
@@ -423,7 +772,8 @@ private:
 // libavif写的第一项通常含sequence_header+frame — 直接逐项feed即可
 // ============================================================================
 
-// NV12 → RGBA (BT.709 limited range, AVIF默认)
+// NV12 → RGBA (BT.601 FULL range — 与软编rgbaToAvifImage一致:
+// AVIF_MATRIX_COEFFICIENTS_BT601 + AVIF_RANGE_FULL; MFT输出NV12按输入CICP)
 static void nv12ToRgba(const NV12View& nv, std::vector<uint8_t>& rgba, bool alphaFromY = false) {
     int w = nv.w, h = nv.h;
     rgba.resize((size_t)w * h * 4);
@@ -434,14 +784,13 @@ static void nv12ToRgba(const NV12View& nv, std::vector<uint8_t>& rgba, bool alph
             int Y = yrow[x];
             int U = nv.uv[(size_t)(y / 2) * nv.stride + (x / 2) * 2 + 0];
             int V = nv.uv[(size_t)(y / 2) * nv.stride + (x / 2) * 2 + 1];
-            // limited → full
-            double yd = (Y - 16) / 219.0;
-            double ud = (U - 128) / 224.0;
-            double vd = (V - 128) / 224.0;
-            // BT.709
-            double r = yd + 1.5748 * vd;
-            double g = yd - 0.1873 * vd - 0.4681 * ud;
-            double b = yd + 1.8556 * ud;
+            // full range + BT.601
+            double yd = Y / 255.0;
+            double ud = (U - 128) / 255.0;
+            double vd = (V - 128) / 255.0;
+            double r = yd + 1.402 * vd;
+            double g = yd - 0.344136 * ud - 0.714136 * vd;
+            double b = yd + 1.772 * ud;
             drow[x * 4 + 0] = (uint8_t)std::clamp((int)(r * 255 + 0.5), 0, 255);
             drow[x * 4 + 1] = (uint8_t)std::clamp((int)(g * 255 + 0.5), 0, 255);
             drow[x * 4 + 2] = (uint8_t)std::clamp((int)(b * 255 + 0.5), 0, 255);
@@ -478,40 +827,77 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
         return false;
     }
 
-    // 主码流项(非alpha), 排序按itemId(与libavif写入序一致)
-    std::vector<const AvifItem*> mainItems;
-    for (auto& it : demux.items)
-        if (!it.isAlpha) mainItems.push_back(&it);
-    std::sort(mainItems.begin(), mainItems.end(),
-              [](const AvifItem* a, const AvifItem* b) { return a->itemId < b->itemId; });
-    if (mainItems.empty()) {
+    // 帧源(#7291): 动画AVIF(avis)=moov主轨样本; 静态=meta iloc项
+    // (libavif动画的meta只有首帧item, 全帧在moov trak → 之前硬解只解1帧
+    // 甚至无输出的根因)
+    std::vector<std::pair<const uint8_t*, size_t>> frameSrcs;
+    std::vector<double> frameDurs;
+    if (demux.fromTrack) {
+        for (auto& s : demux.mainTrack.samples) {
+            if (s.second == 0 || s.first + s.second > size) continue;
+            frameSrcs.push_back({ data + s.first, (size_t)s.second });
+        }
+        frameDurs = demux.mainTrack.durationsSec;
+    } else {
+        std::vector<const AvifItem*> mainItems;
+        for (auto& it : demux.items)
+            if (!it.isAlpha) mainItems.push_back(&it);
+        std::sort(mainItems.begin(), mainItems.end(),
+                  [](const AvifItem* a, const AvifItem* b) { return a->itemId < b->itemId; });
+        for (auto* it2 : mainItems) {
+            if (it2->length == 0 || it2->offset + it2->length > size) continue;
+            frameSrcs.push_back({ data + it2->offset, (size_t)it2->length });
+        }
+    }
+    if (frameSrcs.empty()) {
         if (err) *err = "无主码流项";
         return false;
     }
+    // configOBUs: track的stsd av1C优先(meta iprp av1C次之)
+    std::vector<uint8_t> cfg = demux.mainTrack.valid && !demux.mainTrack.configOBUs.empty()
+                                   ? demux.mainTrack.configOBUs
+                                   : demux.configOBUs;
 
     MfAv1Decoder mainDec;
-    if (!mainDec.init(demux.width, demux.height, false)) {
+    if (!mainDec.init(demux.width, demux.height, false, cfg.empty() ? nullptr : &cfg)) {
         if (err) *err = "AV1硬件解码器init失败";
         return false;
     }
 
-    // alpha解码器(如有)
-    bool hasAlpha = !demux.alphaOf.empty();
+    // alpha解码器(如有): track模式=alpha轨样本; 静态=meta alpha项
     MfAv1Decoder alphaDec;
-    std::vector<const AvifItem*> alphaItems;
-    if (hasAlpha) {
+    std::vector<std::pair<const uint8_t*, size_t>> alphaSrcs;
+    bool hasAlpha = false;
+    if (demux.fromTrack) {
+        if (demux.alphaTrack.valid) {
+            for (auto& s : demux.alphaTrack.samples) {
+                if (s.second == 0 || s.first + s.second > size) continue;
+                alphaSrcs.push_back({ data + s.first, (size_t)s.second });
+            }
+            hasAlpha = !alphaSrcs.empty() &&
+                       alphaDec.init(demux.width, demux.height, true,
+                                     demux.alphaTrack.configOBUs.empty()
+                                         ? nullptr : &demux.alphaTrack.configOBUs);
+        }
+    } else if (!demux.alphaOf.empty()) {
+        std::vector<const AvifItem*> alphaItems;
         for (auto& it : demux.items)
             if (it.isAlpha) alphaItems.push_back(&it);
         std::sort(alphaItems.begin(), alphaItems.end(),
                   [](const AvifItem* a, const AvifItem* b) { return a->itemId < b->itemId; });
-        hasAlpha = alphaDec.init(demux.width, demux.height, true);
+        for (auto* it3 : alphaItems) {
+            if (it3->length == 0 || it3->offset + it3->length > size) continue;
+            alphaSrcs.push_back({ data + it3->offset, (size_t)it3->length });
+        }
+        hasAlpha = !alphaSrcs.empty() &&
+                   alphaDec.init(demux.width, demux.height, true,
+                                 cfg.empty() ? nullptr : &cfg);
     }
 
     NV12View nv, nvA;
-    for (size_t fi = 0; fi < mainItems.size(); fi++) {
-        auto* item = mainItems[fi];
-        if (item->length == 0 || item->offset + item->length > size) continue;
-        if (!mainDec.feed(data + item->offset, (size_t)item->length)) {
+    for (size_t fi = 0; fi < frameSrcs.size(); fi++) {
+        auto* src = &frameSrcs[fi];
+        if (!mainDec.feed(src->first, src->second)) {
             if (err) *err = "喂主帧" + std::to_string(fi) + "失败";
             return false;
         }
@@ -524,10 +910,8 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             HwFrame hf;
             nv12ToRgba(nv, hf.rgba);
             // alpha
-            if (hasAlpha && fi < alphaItems.size()) {
-                auto* ai = alphaItems[fi];
-                if (ai->length > 0 && ai->offset + ai->length <= size &&
-                    alphaDec.feed(data + ai->offset, (size_t)ai->length)) {
+            if (hasAlpha && fi < alphaSrcs.size()) {
+                if (alphaDec.feed(alphaSrcs[fi].first, alphaSrcs[fi].second)) {
                     if (alphaDec.drain(nvA) == 1) {
                         // Y→A
                         for (int y = 0; y < demux.height; y++) {
@@ -540,10 +924,12 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             }
             hf.w = demux.width;
             hf.h = demux.height;
+            if (fi < frameDurs.size()) hf.durationSec = frameDurs[fi];
             outFrames.push_back(std::move(hf));
         }
     }
-    // flush尾部
+    // flush尾部(DRAIN+drain循环 — 不发DRAIN时MFT内部缓冲帧不吐出)
+    mainDec.flush();
     while (true) {
         int got = mainDec.drain(nv);
         if (got != 1) break;
@@ -557,8 +943,12 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
         if (err) *err = "无输出帧";
         return false;
     }
-    dbgPrint("[avif-hw] 硬解完成: %zdx%d? %dx%d %zu帧\n",
-             (size_t)0, 0, demux.width, demux.height, outFrames.size());
+    // 帧时长对位: 输出帧序=样本序(重排只影响产出时刻), flush前产出帧也可能
+    // 滞后于输入序 — 按输出序统一对位frameDurs(超出部分保持0由调用方默认)
+    for (size_t i = 0; i < outFrames.size(); i++)
+        if (i < frameDurs.size()) outFrames[i].durationSec = frameDurs[i];
+    dbgPrint("[avif-hw] 硬解完成: %dx%d %zu帧\n",
+             demux.width, demux.height, outFrames.size());
     return true;
 }
 

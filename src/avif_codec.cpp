@@ -50,7 +50,10 @@ struct HwState {
 };
 static HwState s_hw;
 
-// MFTEnumEx 按输入 subtype 枚举硬件 AV1 解码器
+// MFTEnumEx 按输入 subtype 枚举 AV1 解码器
+// flags: 硬件MFT(GPU驱动, 0x4)+Store扩展(微软AV1 Video Extension的dav1d
+// 解码器注册为FIELDOFUSE类别, 0x8!)+同步/异步 — 不含FIELDOFUSE时装了
+// 扩展也枚举不到(#7291硬解检测漏报根因)
 static bool detectMfDecoder() {
     // MFVideoFormat_AV1 = 'AV01' 四字符码 (不存在系统头常量则手工构造)
     // GUID: 00000000-0000-0010-8000-00AA00389B71 前缀 + FourCC AV01
@@ -60,9 +63,10 @@ static bool detectMfDecoder() {
     inInfo.guidSubtype = av1Subtype;
     IMFActivate** activates = nullptr;
     UINT32 count = 0;
-    // MFT_ENUM_FLAG_HARDWARE = 4, MFT_ENUM_FLAG_SYNCMFT=1, ALL=0x3F... 仅硬件
-    constexpr UINT32 kMftEnumHardware = 0x00000004;
-    HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, kMftEnumHardware,
+    // MFT_ENUM_FLAG_SYNCMFT=1 | FIELDOFUSE=8 | HARDWARE=4 (同步MFT only —
+    // dav1d/硬件解码MFT均为同步; 异步MFT需事件驱动流程, 枚举到也不兼容)
+    constexpr UINT32 kMftEnumDec = 0x0001 | 0x0008 | 0x0004;
+    HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, kMftEnumDec,
                            &inInfo, nullptr, &activates, &count);
     bool found = SUCCEEDED(hr) && count > 0;
     if (found) {
@@ -144,6 +148,20 @@ HwAvail hwEncodeAvail() { return (HwAvail)s_hw.encodeState.load(); }
 const char* hwDetectorName() { detectHwOnce(); return s_hw.detector; }
 void hwDetectRefresh() {
     detectHwImpl();
+}
+
+// #7291: GPU具备AV1硬件能力(硬件编码MFT存在)但解码MFT缺失(扩展未装)
+// → 提示用户安装AV1 Video Extension后可激活硬解
+bool hwAv1ExtMissing() {
+    // 两态都已就绪(非Unknown)才可判定; 编码MFT是硬件类别枚举(GPU驱动注册),
+    // 不依赖扩展 — 编码YES+解码No = 典型"扩展未装"组合
+    int dec = s_hw.decodeState.load();
+    int enc = s_hw.encodeState.load();
+    if (dec == (int)HwAvail::Unknown || enc == (int)HwAvail::Unknown)
+        detectHwOnce(); // 需要判定时同步检测一次(保存场景非首帧关键路径)
+    dec = s_hw.decodeState.load();
+    enc = s_hw.encodeState.load();
+    return enc == (int)HwAvail::Yes && dec == (int)HwAvail::No;
 }
 
 #else // !_WIN32
@@ -277,7 +295,7 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
                 f.rgba = std::move(hwf[i].rgba);
                 f.w = hwf[i].w;
                 f.h = hwf[i].h;
-                f.durationSec = 0.1; // 帧时长由fcp层stack.xml指定(硬解路径统一默认)
+                f.durationSec = hwf[i].durationSec > 0 ? hwf[i].durationSec : 0.1;
                 outFrames.push_back(std::move(f));
             }
             dbgPrint("[avif] 动画解码: 硬件(MF AV1) %d帧\n", n);

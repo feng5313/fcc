@@ -1891,6 +1891,22 @@ bool editorIsSaving() {
 bool editorSaveSucceeded() {
     return g_asyncSave.done.load() && g_asyncSave.success.load();
 }
+// #7291: 最近一次异步保存的目标路径(供保存完成后判定格式, 如fcp)
+std::string editorLastSavePath() {
+    std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
+    return g_asyncSave.savePath;
+}
+// #7291: 最近一次保存是否为fcp格式(按目标路径扩展名)
+bool editorLastSaveWasFcp() {
+    std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
+    auto& p = g_asyncSave.savePath;
+    if (p.size() < 4) return false;
+    char e0 = (char)tolower((unsigned char)p[p.size() - 4]);
+    char e1 = (char)tolower((unsigned char)p[p.size() - 3]);
+    char e2 = (char)tolower((unsigned char)p[p.size() - 2]);
+    char e3 = (char)tolower((unsigned char)p[p.size() - 1]);
+    return e0 == '.' && e1 == 'f' && e2 == 'c' && e3 == 'p';
+}
 
 // 测试用: 异步保存并等待完成 (阻塞, 仅 --edit-fcp-test 自测使用)
 bool editorSaveToPathForTest(const std::string& path) {

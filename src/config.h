@@ -272,6 +272,10 @@ struct FccConfig {
   // 首次启动关联提示（"不再提示"标志，持久化到 fcc.json）
   bool assocPromptDismissed = false;
 
+  // #7291 AV1扩展安装提示（编辑器保存fcp时检测"硬件支持但AV1 Video
+  // Extension未装"提示安装；"不再提示"标志持久化）
+  bool av1ExtPromptDismissed = false;
+
   // 桌面背景（fcc 桌面模式：进程受保护，登录后自动恢复）
   bool desktopWallpaperEnabled = false;
   std::string desktopWallpaperPath; // 设为背景时的媒体路径

@@ -13,6 +13,7 @@ namespace avifhw {
 struct HwFrame {
     std::vector<uint8_t> rgba; // 已含alpha
     int w = 0, h = 0;
+    double durationSec = 0.0;  // 帧时长(动画moov stts; 0=未知由调用方默认)
 };
 
 struct NV12View {

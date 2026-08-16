@@ -372,6 +372,9 @@ float editorGetSaveProgress();
 bool editorIsSaving();
 // 异步保存是否成功完成 (progress>=1.0且成功)
 bool editorSaveSucceeded();
+// #7291: 最近一次异步保存的目标路径/是否fcp格式(保存完成后UI判定用)
+std::string editorLastSavePath();
+bool editorLastSaveWasFcp();
 // 测试用: 异步保存并阻塞等待完成 (仅自测)
 bool editorSaveToPathForTest(const std::string& path);
 void editorAutoBackup();

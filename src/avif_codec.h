@@ -32,6 +32,11 @@ void hwDetectRefresh();
 // 启动早期调用一次, 检测就绪前 hwDecode/hwEncodeAvail()=Unknown(调用方按无硬解处理)
 void hwDetectPrewarmAsync();
 
+// #7291: "AV1硬件能力具备但AV1 Video Extension未装"检测(保存fcp提示安装用)
+// true = GPU有AV1硬件能力(检测到AV1硬件编码MFT)但无可用AV1解码MFT(扩展未装)
+// → 安装扩展后可激活硬解; false = 不需要提示(已装/无硬件能力/检测未就绪)
+bool hwAv1ExtMissing();
+
 // ============================================================================
 // 探测: 字节是否为 AVIF/HEIF 容器 (ftyp box + avif/avis 品牌)
 // ============================================================================

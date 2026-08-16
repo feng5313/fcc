@@ -276,6 +276,8 @@ static json configToJson() {
   j["association"]["associate_music"] = g_config.associateMusic;
   j["association"]["auto_associate"] = g_config.autoAssociate;
   j["association"]["prompt_dismissed"] = g_config.assocPromptDismissed;
+  // #7291 AV1扩展安装提示"不再提示"标志
+  j["av1"]["ext_prompt_dismissed"] = g_config.av1ExtPromptDismissed;
   // Startup behavior
   j["startup"]["wait_physics_ready"] = g_config.waitPhysicsReady;
   // Desktop wallpaper
@@ -588,6 +590,8 @@ static void jsonToConfig(const json &j) {
       get("association", "auto_associate", g_config.autoAssociate);
   g_config.assocPromptDismissed =
       get("association", "prompt_dismissed", g_config.assocPromptDismissed);
+  g_config.av1ExtPromptDismissed =
+      get("av1", "ext_prompt_dismissed", g_config.av1ExtPromptDismissed);
   g_config.waitPhysicsReady =
       get("startup", "wait_physics_ready", g_config.waitPhysicsReady);
   g_config.desktopWallpaperEnabled =
