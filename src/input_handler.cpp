@@ -1724,6 +1724,7 @@ static void processKeyboard(double curTime) {
              action == "video_seek_back" || action == "video_seek_fwd" ||
              action == "video_speed_up" || action == "video_speed_dn" ||
              action == "rotate_cw_fine" || action == "rotate_ccw_fine" ||
+             action == "rotate_right" || action == "rotate_left" ||
              action == "rotate_cw_1";
       // 注意: 插件动作(toggle类)默认不可repeat — 避免Enter键疯狂抖动
       // first/last 到端即止，不参与长按重复
@@ -1782,9 +1783,16 @@ static void processKeyboard(double curTime) {
         st.holdStart = curTime;
         st.lastRepeat = curTime;
       } else if (down && st.wasDown) {
-        // 长按repeat
+        // 长按repeat。旋转类action使用专属速率：
+        //   90°步进(R/Ctrl+→/Ctrl+←) 2次/秒，1°步进(Shift+R) 30次/秒，
+        //   10°微调沿用全局 keyRepeatRate
+        float rate = g_config.keyRepeatRate;
+        for (auto &a : repActions) {
+          if (a == "rotate_right" || a == "rotate_left") { rate = 2.0f; break; }
+          if (a == "rotate_cw_1") { rate = 30.0f; break; }
+        }
         if (curTime - st.holdStart >= g_config.keyHoldDelay &&
-            curTime - st.lastRepeat >= 1.0 / g_config.keyRepeatRate) {
+            curTime - st.lastRepeat >= 1.0 / rate) {
           // 执行所有匹配的repeatable action
           for (auto &action : repActions) {
             // 编辑器模式：暂停按键切图
@@ -1900,6 +1908,37 @@ static void processKeyboard(double curTime) {
             } else if (action == "rotate_cw_1") {
               if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
               rotateBy(1);
+              int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+              std::string rotKey =
+                  v.isMusic ? g_overlay.currentImage
+                            : v.images.source(v.images.currentIndex());
+              v.imageRotations[rotKey] = rotVal;
+              std::string normSrc = rotKey;
+              for (auto &c : normSrc)
+                if (c == '\\')
+                  c = '/';
+              v.imageRotations[normSrc] = rotVal;
+              g_overlay.save(g_overlay.currentImage);
+              v.showInfoBar();
+            } else if (action == "rotate_right") {
+              // 长按R：每秒2次连续旋转90°（与单次触发同一动画管线）
+              if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
+              rotateBy90(90.0f);
+              int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
+              std::string rotKey =
+                  v.isMusic ? g_overlay.currentImage
+                            : v.images.source(v.images.currentIndex());
+              v.imageRotations[rotKey] = rotVal;
+              std::string normSrc = rotKey;
+              for (auto &c : normSrc)
+                if (c == '\\')
+                  c = '/';
+              v.imageRotations[normSrc] = rotVal;
+              g_overlay.save(g_overlay.currentImage);
+              v.showInfoBar();
+            } else if (action == "rotate_left") {
+              if (editor::isEditorActive()) continue; // 编辑模式暂停旋转
+              rotateBy90(-90.0f);
               int rotVal = ((int)std::round(v.rotAnimTarget) % 360 + 360) % 360;
               std::string rotKey =
                   v.isMusic ? g_overlay.currentImage
