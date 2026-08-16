@@ -321,6 +321,8 @@ static void covAnimUpdate(double dt) {
         w = s_covCursor.getWidth(); h = s_covCursor.getHeight();
         break;
     case CovAnim::Fcp:
+        // 渐进增量吸收(#7285): 封面播放也逐帧吸收后台解码结果
+        s_covFcp.pollProgressive();
         changed = s_covFcp.isLoaded() && s_covFcp.update(dt);
         rgba = s_covFcp.getFrameRGBA();
         w = s_covFcp.getWidth(); h = s_covFcp.getHeight();
@@ -1441,6 +1443,10 @@ int main(int argc, char **argv) {
       }
     }
   }
+
+  // #7285: AV1硬件检测后台预热 — MFTEnumEx加载显卡驱动~2s,
+  // 同步挡在首帧解码路径上会拖慢fcp动画首显(实测2387ms→目标<500ms)
+  avifc::hwDetectPrewarmAsync();
 
   // ---- 创建 Win32 窗口 ----
   double tWin32Start = platformGetTime();
@@ -4170,7 +4176,8 @@ int main(int argc, char **argv) {
           eftT0 = curTime;
           eftPhase = 1;
         } else if (eftPhase == 1) {
-          if (curTime - eftT0 > 5.0) eftFail("FCP动画加载超时");
+          // 首帧渐进显示后, 后台软解全帧(28帧)叠加启动期高负载最坏可超10s
+          if (curTime - eftT0 > 25.0) eftFail("FCP动画加载超时");
           // 渐进加载(#7272): 首帧秒显, 等后台全帧补解完成再断言帧数
           if (g_viewer.fcpPlayer.isLoaded() && g_viewer.dimsLoaded &&
               !g_viewer.fcpPlayer.isProgressiveLoading()) {

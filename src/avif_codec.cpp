@@ -45,6 +45,8 @@ struct HwState {
     std::atomic<int> encodeState{ (int)HwAvail::Unknown };
     char detector[128] = "";
     std::once_flag once;
+    std::once_flag bgOnce;   // #7285: 后台预热检测(MFTEnumEx加载驱动耗时~2s,
+                             // 不能挡在首帧解码关键路径上)
 };
 static HwState s_hw;
 
@@ -111,35 +113,37 @@ static bool detectMfEncoder() {
     return found;
 }
 
-static void detectHwOnce() {
-    std::call_once(s_hw.once, [] {
-        s_hw.detector[0] = 0;
-        bool mfReady = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
-        bool dec = mfReady && detectMfDecoder();
-        bool enc = mfReady && detectMfEncoder();
-        if (mfReady) MFShutdown();
-        s_hw.decodeState.store((int)(dec ? HwAvail::Yes : HwAvail::No));
-        s_hw.encodeState.store((int)(enc ? HwAvail::Yes : HwAvail::No));
-        dbgPrint("[avif] AV1硬件检测: decode=%s encode=%s (%s)\n",
-                 dec ? "YES" : "no", enc ? "YES" : "no",
-                 s_hw.detector[0] ? s_hw.detector : "none");
-    });
-}
-
-HwAvail hwDecodeAvail() { detectHwOnce(); return (HwAvail)s_hw.decodeState.load(); }
-HwAvail hwEncodeAvail() { detectHwOnce(); return (HwAvail)s_hw.encodeState.load(); }
-const char* hwDetectorName() { detectHwOnce(); return s_hw.detector; }
-void hwDetectRefresh() {
-    s_hw.decodeState.store((int)HwAvail::Unknown);
-    s_hw.encodeState.store((int)HwAvail::Unknown);
-    // once_flag 不可重置 — 刷新通过进程内标记重跑（简单做法: 全新状态对象）
-    // 实际实现: 直接重新检测并覆盖
+static void detectHwImpl() {
+    s_hw.detector[0] = 0;
     bool mfReady = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
     bool dec = mfReady && detectMfDecoder();
     bool enc = mfReady && detectMfEncoder();
     if (mfReady) MFShutdown();
     s_hw.decodeState.store((int)(dec ? HwAvail::Yes : HwAvail::No));
     s_hw.encodeState.store((int)(enc ? HwAvail::Yes : HwAvail::No));
+    dbgPrint("[avif] AV1硬件检测: decode=%s encode=%s (%s)\n",
+             dec ? "YES" : "no", enc ? "YES" : "no",
+             s_hw.detector[0] ? s_hw.detector : "none");
+}
+
+static void detectHwOnce() {
+    std::call_once(s_hw.once, detectHwImpl);
+}
+
+// #7285: 后台线程预热检测 — MFTEnumEx加载显卡驱动耗时~2s,
+// 同步挡在首帧解码路径上会拖慢fcp动画秒开; 启动后异步跑, 就绪前
+// 调用方按Unknown处理(直接走软解, 不等待)
+void hwDetectPrewarmAsync() {
+    std::call_once(s_hw.bgOnce, [] {
+        std::thread([] { detectHwImpl(); }).detach();
+    });
+}
+
+HwAvail hwDecodeAvail() { return (HwAvail)s_hw.decodeState.load(); } // Unknown=未就绪(不阻塞)
+HwAvail hwEncodeAvail() { return (HwAvail)s_hw.encodeState.load(); }
+const char* hwDetectorName() { detectHwOnce(); return s_hw.detector; }
+void hwDetectRefresh() {
+    detectHwImpl();
 }
 
 #else // !_WIN32
@@ -262,7 +266,7 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
     if (!data || size == 0) { if (err) *err = "empty input"; return false; }
 
 #ifdef _WIN32
-    if (hwDecodeAvail() == HwAvail::Yes) {
+    if (hwDecodeAvail() == HwAvail::Yes) { // Unknown(预热中)=直接软解不阻塞
         std::vector<avifhw::HwFrame> hwf;
         std::string herr;
         if (avifhw::hwDecodeAv1Frames(data, size, hwf, &herr) && !hwf.empty()) {
@@ -403,7 +407,7 @@ std::vector<uint8_t> encodeAnimFrames(const std::vector<const uint8_t*>& frames,
 
 #ifdef _WIN32
     // #7268/#7285: AV1硬件编码自适应 — 硬编MFT优先(NVIDIA/Intel/AMD AV1 Encoder)
-    // 无损模式不用硬编(硬编为有损NV12); 失败自动回退软编
+    // 无损模式不用硬编(硬编为有损NV12); Unknown(预热中)跳过不阻塞; 失败回退软编
     if (!lossless && hwEncodeAvail() == HwAvail::Yes) {
         std::vector<uint8_t> hwOut;
         std::string herr;

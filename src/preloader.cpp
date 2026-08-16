@@ -4,6 +4,7 @@
 #include "preloader.h"
 #include "image_decoder.h"
 #include "image_list.h"
+#include "fcp_anim_player.h" // #7285: 动画fcp跳过预加载(播放器自管渐进解码)
 #include "texture_cache.h"
 #include "gl_helpers.h"
 #include "viewer.h"
@@ -38,6 +39,14 @@ static void preloaderWorker() {
 
         // 跳过视频文件 — 预加载器只处理图片
         if (ImageList::isVideoFile(utf8ToPath(path))) continue;
+        // 跳过动画fcp(#7272/#7285): 播放器loadAsync自己做渐进解码;
+        // 预加载的静态首帧解码会与播放器抢CPU/IO, 拖慢首帧显示
+        {
+            auto dot = path.find_last_of('.');
+            std::string ext = (dot != std::string::npos) ? path.substr(dot) : "";
+            for (auto& c : ext) c = (char)tolower((unsigned char)c);
+            if (ext == ".fcp" && FcpAnimPlayer::isAnimatedFile(path)) continue;
+        }
 
         // 如果已缓存则跳过
         {

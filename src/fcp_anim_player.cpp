@@ -6,6 +6,7 @@
 #include "fcp_format.h"
 #include "image_decoder.h"  // readFileBytes
 #include "log.h"
+#include "platform_time.h"  // #7285: 阶段耗时打点
 #include "zip_reader.h"
 
 #include <algorithm>
@@ -44,6 +45,8 @@ struct FcpAnimPlayer::Impl {
     // 渐进加载(#7272/#7286): 首帧已显示, 后台线程补解剩余帧
     // 独立状态块+detach线程: 纯计算不碰this, 结果由主线程poll应用
     // → unload()/析构零阻塞(wait), 切图立即中止旧图喂帧(修复交错闪烁)
+    // #7285: 逐帧增量交付 — 每帧解码完成即发布(pendingFrames+mtx),
+    // 主线程poll增量吸收→渐进期间update循环已就绪帧(无静止期)
     struct ProgState {
         std::string path;
         int canvasW = 0, canvasH = 0;
@@ -52,6 +55,9 @@ struct FcpAnimPlayer::Impl {
         int frameCount = 0;
         std::vector<double> durations;
         std::vector<int> interps;
+        // 增量交付槽: 后台线程push, 主线程swap吸收
+        std::mutex incMtx;
+        std::vector<Frame> pendingFrames; // Impl::Frame定义在前, 可用
         std::atomic<bool> done{false};
         std::atomic<bool> abort{false};  // 切图/unload置位, 线程尽早退出
     };
@@ -275,17 +281,32 @@ static void fcpAnimCachePut(const std::string& path,
     g_animCache.push_back(std::move(e));
 }
 
-// 主线程poll渐进结果(#7272/#7286): done→应用全帧替换+写缓存
+// 主线程poll渐进结果(#7272/#7286/#7285):
+// 增量模式 — 每帧吸收pendingFrames(播放无静止期); done时收尾+写缓存
 void FcpAnimPlayer::Impl::pollProgressive() {
-    if (!prog || !prog->done.load()) return;
+    if (!prog) return;
+    // ① 增量吸收: 后台已完成的帧即时入列(播放循环逐步展开)
+    {
+        std::vector<Frame> inc;
+        {
+            std::lock_guard<std::mutex> lk(prog->incMtx);
+            inc.swap(prog->pendingFrames);
+        }
+        for (auto& f : inc) frames.push_back(std::move(f));
+    }
+    // ② 全部完成: 收尾(校验总数一致)+写缓存+释放渐进状态
+    if (!prog->done.load()) return;
     if (prog->frameCount > 0) {
-        size_t n = (size_t)prog->canvasW * prog->canvasH * 4;
-        frames.resize(prog->frameCount);
-        for (int i = 0; i < prog->frameCount; i++) {
-            frames[i].rgba.assign(prog->framesRgba.data() + (size_t)i * n,
-                                  prog->framesRgba.data() + (size_t)(i + 1) * n);
-            frames[i].durationSec = prog->durations[i];
-            frames[i].interp = prog->interps[i];
+        // 增量吸收后 frames 应含全部帧(首帧+增量); 不一致则以归档数据重建
+        if ((int)frames.size() != prog->frameCount) {
+            size_t n = (size_t)prog->canvasW * prog->canvasH * 4;
+            frames.resize(prog->frameCount);
+            for (int i = 0; i < prog->frameCount; i++) {
+                frames[i].rgba.assign(prog->framesRgba.data() + (size_t)i * n,
+                                      prog->framesRgba.data() + (size_t)(i + 1) * n);
+                frames[i].durationSec = prog->durations[i];
+                frames[i].interp = prog->interps[i];
+            }
         }
         if (curFrame >= (int)frames.size()) curFrame = 0;
         // 写全局缓存(下次秒开)
@@ -375,6 +396,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     }
 
     // ── 阶段1: 首帧快路径(秒显) ──
+    double t1 = platformGetTime();
     fcp::FcpDocument firstDoc;
     if (!fcp::loadFcp(path, firstDoc, true) || !firstDoc.loaded) {
         dbgPrint("[FcpAnimPlayer] 非fcp文件: %s\n", path.c_str());
@@ -384,6 +406,8 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         dbgPrint("[FcpAnimPlayer] 非动画fcp: %s\n", path.c_str());
         return false;
     }
+    dbgPrint("[FcpAnimPlayer] 阶段1-loadFcp(首帧): %.0fms\n",
+             (platformGetTime() - t1) * 1000.0);
     im.canvasW = firstDoc.canvasW;
     im.canvasH = firstDoc.canvasH;
     im.globalFps = firstDoc.anim.fps > 0 ? firstDoc.anim.fps : 12.0;
@@ -486,6 +510,15 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                                                            : 1.0 / st->globalFps);
             st->interps.push_back(l.frameInterp);
             st->frameCount++;
+            // #7285增量交付: 跳过首帧(阶段1已有), 其余帧即时发布供播放
+            if (st->frameCount > 1) {
+                Impl::Frame pf;
+                pf.rgba = snap; // 深拷贝(snap本体归档到framesRgba, 增量槽独立)
+                pf.durationSec = st->durations.back();
+                pf.interp = st->interps.back();
+                std::lock_guard<std::mutex> lk(st->incMtx);
+                st->pendingFrames.push_back(std::move(pf));
+            }
         }
         st->done.store(true);
     }).detach();
@@ -495,19 +528,24 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
 bool FcpAnimPlayer::loadAsync(const std::string& path) {
     auto& im = *m_impl;
     unload(); // 主线程卸载旧状态(等待并重置旧future, 此时尚未启动新任务)
-    im.loading.store(true);
-    im.loadFuture = std::async(std::launch::async, [this, path]() -> bool {
-        // 后台线程直接loadImpl(不调load→unload, 避免等待自身future死锁)
-        bool ok = this->loadImpl(path);
-        m_impl->loading.store(false);
-        return ok;
-    });
+    // #7285: 阶段1(首帧, ~200ms)主线程同步执行 — 启动风暴期后台线程
+    // 排队2s+才是首帧慢的真因; 同步跑完立即isLoaded显示, 全帧仍后台渐进
+    bool ok = loadImpl(path);
+    if (!ok) {
+        im.loading.store(false);
+        return false;
+    }
+    // loadImpl已含渐进阶段2(detach线程); loading只覆盖阶段1(已完成)
+    im.loading.store(false);
     return true;
 }
 
 bool FcpAnimPlayer::isLoading() const {
-    // loadAsync阶段1 或 渐进阶段2仍在跑(#7286: 切图时消费方据此等待/防误判)
-    return m_impl->loading.load() || (m_impl->prog && !m_impl->prog->done.load());
+    // loadAsync阶段1(首帧)已改为主线程同步执行, 返回即完成 → 恒false.
+    // 渐进后台解码不算loading: 首帧已可显示(#7285), 消费端按isLoaded()建纹理,
+    // 后续帧由pollProgressive()增量吸收(update循环已就绪帧, 播放无静止期).
+    // 若含渐进期会导致消费端等全帧解码完才建纹理 — 首帧显示被推迟数秒.
+    return m_impl->loading.load();
 }
 
 bool FcpAnimPlayer::loadFromSources(const uint8_t* bg, int canvasW, int canvasH,
@@ -613,7 +651,8 @@ bool FcpAnimPlayer::update(double dtSeconds) {
     auto& im = *m_impl;
     if (!im.loaded || im.frameCount() <= 0) return false;
     if (dtSeconds <= 0 || dtSeconds >= 1.0) return false;
-    // 渐进期间: 只有首帧就绪, 不推进(pollProgressive在主循环应用全帧后自然接管)
+    // 渐进期间: 增量帧已吸收(frames逐步增长) → 循环已就绪帧(#7285无静止期);
+    // 只有首帧时不动(1帧循环无意义)
     if (im.prog && im.frames.size() <= 1) return false;
 
     int prevFrame = im.curFrame;

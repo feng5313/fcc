@@ -28,6 +28,9 @@ HwAvail hwEncodeAvail();
 const char* hwDetectorName();
 // 强制重新检测 (仅测试用)
 void hwDetectRefresh();
+// #7285: 后台预热硬件检测 — MFTEnumEx加载驱动耗时~2s, 不能挡首帧解码;
+// 启动早期调用一次, 检测就绪前 hwDecode/hwEncodeAvail()=Unknown(调用方按无硬解处理)
+void hwDetectPrewarmAsync();
 
 // ============================================================================
 // 探测: 字节是否为 AVIF/HEIF 容器 (ftyp box + avif/avis 品牌)

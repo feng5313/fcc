@@ -416,7 +416,8 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
                 } else {
                     std::string aerr;
                     // onlyFirstAnimFrame: 只解首帧(静态合成/缩略图秒开);
-                    // 播放器渐进解码路径会补全并写缓存
+                    // ⚠️不写序列缓存(只有1帧会污染缓存导致后续越界) —
+                    // 全帧由播放器渐进解码路径写入
                     int maxFrames = onlyFirstAnimFrame ? 1 : 0;
                     if (avifc::decodeAnimFramesLimited(ab.data(), ab.size(), maxFrames,
                                                        tl_animFrames, &aerr)) {
@@ -434,8 +435,10 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
             }
             if (info.animFrameIdx < 0 ||
                 info.animFrameIdx >= (int)tl_animFrames.size()) {
-                dbgPrint("[fcp] 警告: 动画帧索引越界 %d/%zu\n",
-                         info.animFrameIdx, tl_animFrames.size());
+                // onlyFirstAnimFrame模式: 首帧之外的图层跳过是预期行为(不刷日志)
+                if (!onlyFirstAnimFrame)
+                    dbgPrint("[fcp] 警告: 动画帧索引越界 %d/%zu\n",
+                             info.animFrameIdx, tl_animFrames.size());
                 continue;
             }
             auto& af = tl_animFrames[info.animFrameIdx];
