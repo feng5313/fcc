@@ -25,9 +25,13 @@ struct NV12View {
 // AVIF字节 → RGBA帧序列(硬解; 失败返回false, 调用方回退libaom软解)
 // maxFrames: >0=只解前N帧(渐进首帧秒开); 0=全部
 // err: 诊断信息(可选)
+// onFrame: 逐帧回调(可选; 每帧硬解完成即回调, 渐进播放管线即时交付).
+//   回调返回false=中止解码(调用方abort场景); 帧rgba所有权归outFrames
 bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                        std::vector<HwFrame>& outFrames,
-                       std::string* err = nullptr, int maxFrames = 0);
+                       std::string* err = nullptr, int maxFrames = 0,
+                       bool (*onFrame)(int idx, const HwFrame&, void*) = nullptr,
+                       void* userData = nullptr);
 
 // ============================================================================
 // #7314: 流式硬解器 — MFT解码器实例驻留, 逐帧feed/drain(渐进播放管线)

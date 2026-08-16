@@ -66,9 +66,13 @@ bool decodeAnimFrames(const uint8_t* data, size_t size,
 
 // 限定帧数解码(#7272渐进式秒开): 只解码前 maxFrames 帧
 // (maxFrames<=0 或超过实际帧数 = 全部解码, 等价 decodeAnimFrames)
+// onFrame: 逐帧回调(可选; 硬解路径每帧完成即回调, 渐进播放即时交付;
+//   回调返回false=中止解码)
 bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
                              std::vector<AnimFrame>& outFrames,
-                             std::string* err = nullptr);
+                             std::string* err = nullptr,
+                             bool (*onFrame)(int, const AnimFrame&, void*) = nullptr,
+                             void* userData = nullptr);
 
 // ============================================================================
 // #7314: 流式动画解码器 — 解码器实例驻留, 逐帧取像(渐进播放管线用)
@@ -80,7 +84,10 @@ public:
     AnimFrameStream();
     ~AnimFrameStream();
     // 打开字节流(解析容器); 返回false=失败
-    bool open(const uint8_t* data, size_t size, std::string* err = nullptr);
+    // forceSoftware: true=强制libavif软解驻留(渐进播放管线用; MF MFT硬解
+    // 流式受dav1d DRAIN限制不可逐帧驻留, 由调用方按场景选择)
+    bool open(const uint8_t* data, size_t size, std::string* err = nullptr,
+              bool forceSoftware = false);
     // 顺序取下一帧; false=结束或失败(不再可用)
     bool next(AnimFrame& out);
     // 总帧数(open后可知; 0=未知)

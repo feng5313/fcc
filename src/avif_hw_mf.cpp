@@ -818,7 +818,9 @@ static void nv12ToRgba(const NV12View& nv, std::vector<uint8_t>& rgba, bool alph
 // ============================================================================
 bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                        std::vector<HwFrame>& outFrames,
-                       std::string* err, int maxFrames) {
+                       std::string* err, int maxFrames,
+                       bool (*onFrame)(int, const HwFrame&, void*),
+                       void* userData) {
     outFrames.clear();
     static std::once_flag mfInit;
     std::call_once(mfInit, []() { MFStartup(MF_VERSION, MFSTARTUP_LITE); });
@@ -938,9 +940,17 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             hf.h = demux.height;
             if (fi < frameDurs.size()) hf.durationSec = frameDurs[fi];
             outFrames.push_back(std::move(hf));
+            // 逐帧回调(#7314渐进): 每帧硬解完成即交付播放器(不等全序列)
+            if (onFrame && !onFrame((int)outFrames.size() - 1,
+                                    outFrames.back(), userData)) {
+                dbgPrint("[avif-hw] 回调中止解码(%zu帧)\n", outFrames.size());
+                return !outFrames.empty();
+            }
         }
     }
     // flush尾部(DRAIN+drain循环 — 不发DRAIN时MFT内部缓冲帧不吐出)
+    // #7314: flush产出帧继续走onFrame回调(MFT重排导致主循环只产出部分帧,
+    // 剩余在DRAIN后吐出 — 渐进管线需全部帧回调交付)
     mainDec.flush();
     while (true) {
         int got = mainDec.drain(nv);
@@ -950,6 +960,11 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
         hf.w = demux.width;
         hf.h = demux.height;
         outFrames.push_back(std::move(hf));
+        if (onFrame && !onFrame((int)outFrames.size() - 1,
+                                outFrames.back(), userData)) {
+            dbgPrint("[avif-hw] 回调中止(flush段, 共%zu帧)\n", outFrames.size());
+            break;
+        }
     }
     if (outFrames.empty()) {
         if (err) *err = "无输出帧";

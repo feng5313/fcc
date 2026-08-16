@@ -288,7 +288,9 @@ bool decodeAnimFrames(const uint8_t* data, size_t size,
 // #7268/#7285: AV1硬件解码自适应 — hwDecodeAvail()==Yes时优先MF AV1 MFT硬解,
 // 失败自动回退libaom软解(日志标注路径)
 bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
-                             std::vector<AnimFrame>& outFrames, std::string* err) {
+                             std::vector<AnimFrame>& outFrames, std::string* err,
+                             bool (*onFrame)(int, const AnimFrame&, void*),
+                             void* userData) {
     outFrames.clear();
     if (!data || size == 0) { if (err) *err = "empty input"; return false; }
 
@@ -297,7 +299,22 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
         std::vector<avifhw::HwFrame> hwf;
         std::string herr;
         // #7314: maxFrames透传硬解器 — 阶段1只解首帧(旧版解完28帧才截断)
-        if (avifhw::hwDecodeAv1Frames(data, size, hwf, &herr, maxFrames) && !hwf.empty()) {
+        // onFrame桥接: 硬解逐帧回调→上层AnimFrame回调(渐进播放管线即时交付)
+        struct HwCb { bool (*fn)(int, const AnimFrame&, void*); void* ud; };
+        HwCb cb{ onFrame, userData };
+        bool (*hwBridge)(int, const avifhw::HwFrame&, void*) = nullptr;
+        if (onFrame) {
+            hwBridge = [](int idx, const avifhw::HwFrame& hf, void* p) -> bool {
+                auto* c = (HwCb*)p;
+                AnimFrame af;
+                af.rgba = hf.rgba; // 拷贝(outFrames持有原件)
+                af.w = hf.w; af.h = hf.h;
+                af.durationSec = hf.durationSec > 0 ? hf.durationSec : 0.1;
+                return c->fn(idx, af, c->ud);
+            };
+        }
+        if (avifhw::hwDecodeAv1Frames(data, size, hwf, &herr, maxFrames, hwBridge, &cb) &&
+            !hwf.empty()) {
             int n = (maxFrames > 0) ? std::min((int)hwf.size(), maxFrames)
                                     : (int)hwf.size();
             for (int i = 0; i < n; i++) {
@@ -526,7 +543,8 @@ AnimFrameStream::~AnimFrameStream() {
     }
 }
 
-bool AnimFrameStream::open(const uint8_t* data, size_t size, std::string* err) {
+bool AnimFrameStream::open(const uint8_t* data, size_t size, std::string* err,
+                           bool forceSoftware) {
     if (!data || size < 12) { if (err) *err = "empty"; return false; }
     if (!isAvifData(data, size)) { if (err) *err = "not avif"; return false; }
     delete m_impl;
@@ -540,9 +558,9 @@ bool AnimFrameStream::open(const uint8_t* data, size_t size, std::string* err) {
     if (probeSize(data, size, w, h, &fc))
         m_impl->count = (int)fc;
 
-    // 硬解路径: MF MFT驻留式流(硬解可用时)
+    // 硬解路径: MF MFT驻留式流(硬解可用且未强制软解时)
 #ifdef _WIN32
-    if (hwDecodeAvail() == HwAvail::Yes && fc > 1) {
+    if (!forceSoftware && hwDecodeAvail() == HwAvail::Yes && fc > 1) {
         if (avifhw::streamDecoderOpen(data, size, m_impl->hwDec, m_impl->hwW,
                                       m_impl->hwH, m_impl->frameDurs,
                                       m_impl->frameSrcs, m_impl->alphaSrcs,

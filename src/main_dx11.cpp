@@ -1151,7 +1151,8 @@ int main(int argc, char **argv) {
       .default_value(std::string{});
 
   ap.add_argument("--auto-test").flag().help("自动化测试");
-  ap.add_argument("--auto-test-timeout").help("auto-test超时秒数(默认1)").default_value(std::string("1")).action([](const std::string& v) { return v; });
+  // #7319: watchdog默认5s(自动测试必须5秒内退出); --auto-test-timeout N 可覆盖
+  ap.add_argument("--auto-test-timeout").help("auto-test watchdog秒数(默认5)").default_value(std::string("5"));
   ap.add_argument("--filmstrip-test").flag().help("预览条端到端测试(打开预览条+设为封面)");
   ap.add_argument("--test-all").flag().help("全量测试");
   ap.add_argument("--test-drag").flag().help("拖拽测试");
@@ -2121,10 +2122,17 @@ int main(int argc, char **argv) {
     s_autoTestFrame++;
     if (autoTest && !s_watchdogStarted) {
         s_watchdogStarted = true;
-        dbgPrint("[auto-test] insect particle test, watchdog=10s\n");
-        std::thread([]() {
-            std::this_thread::sleep_for(std::chrono::seconds(10));
-            dbgPrint("[auto-test] WATCHDOG: 10s timeout, force exit!\n");
+        // #7319: 自动测试必须5秒内退出(默认5s; --auto-test-timeout可覆盖)
+        int wdSec = 5;
+        try {
+            auto v = ap.get<std::string>("--auto-test-timeout");
+            int s = std::atoi(v.c_str());
+            if (s > 0) wdSec = s;
+        } catch (...) {}
+        dbgPrint("[auto-test] insect particle test, watchdog=%ds\n", wdSec);
+        std::thread([wdSec]() {
+            std::this_thread::sleep_for(std::chrono::seconds(wdSec));
+            dbgPrint("[auto-test] WATCHDOG: %ds timeout, force exit!\n", wdSec);
             ExitProcess(1);
         }).detach();
     }
@@ -4254,6 +4262,24 @@ int main(int argc, char **argv) {
               eftFail("fps≠源文件fps"); // #7294: 任意源fps一致往返
             dbgPrint("[edit-fcp-test] PASS: editor loaded (animMode=1, %d帧层, fps=%.1f)\n",
                      nAF, ec.animFps);
+            // ── #7318: 导入fcp为图层应导入全部图层(loadFcp展开层结构) ──
+            {
+              int before = (int)ec.layers.size();
+              if (!editor::editorImportLayers(g_viewer.currentSource))
+                eftFail("导入fcp图层失败");
+              int after = (int)ec.layers.size();
+              if (after - before != eftFrameCount)
+                eftFail("导入层数≠源fcp层数(只导1帧?)");
+              int nAF2 = 0;
+              for (int i = before; i < after; i++)
+                if (ec.layers[i] && ec.layers[i]->isAnimationFrame) nAF2++;
+              if (nAF2 != eftFrameCount) eftFail("导入层动画帧标记数不符");
+              dbgPrint("[edit-fcp-test] PASS: import fcp as layers (%d层全导入)\n",
+                       after - before);
+              // 删除导入层恢复原状态(后续roundtrip断言基于原始层集)
+              ec.layers.resize(before);
+              ec.activeLayerIdx = std::min(ec.activeLayerIdx, before - 1);
+            }
             // 选中帧1(动画帧序1=图层idx2) → 预览应从帧1起播
             int selIdx = std::min(2, (int)ec.layers.size() - 1);
             ec.activeLayerIdx = selIdx;

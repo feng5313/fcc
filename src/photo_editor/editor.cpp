@@ -1774,6 +1774,83 @@ bool editorImportLayers(const std::string& path) {
         if (!fn.empty()) layerName = fn;
     }
 
+    // ── fcp文件: 导入其全部图层(保留图层结构; 动画序列帧已由loadFcp逐帧展开) ──
+    // #7318: 导入ani.fcp只1帧的根因 — fcp走普通图片路径只解静态合成;
+    // 正确语义 = stack.xml全部图层(普通/mask/curve/动画帧层)按序导入
+    if (ext == ".fcp") {
+        fcp::FcpDocument doc;
+        if (fcp::loadFcp(path, doc) && doc.loaded && !doc.layers.empty()) {
+            int insertBase = ctx.activeLayerIdx + 1;
+            if (insertBase > (int)ctx.layers.size()) insertBase = (int)ctx.layers.size();
+            bool anyAnim = false;
+            int inserted = 0;
+            for (auto& fl : doc.layers) {
+                bool hasPix = (fl.w > 0 && fl.h > 0 &&
+                               fl.rgba.size() >= (size_t)fl.w * fl.h * 4);
+                bool hasMask = (fl.w > 0 && fl.h > 0 &&
+                                fl.eraseMask.size() >= (size_t)fl.w * fl.h);
+                if (!hasPix && !hasMask) continue;
+                auto l = std::make_unique<Layer>(
+                    fl.name.empty() ? layerName : fl.name, ctx.canvasW, ctx.canvasH);
+                bool isMaskOrCurve = (fl.fccType == "mask" || fl.fccType == "curve" ||
+                                      fl.fccType == "curve-text");
+                // 图层像素铺到当前画布坐标(offX,offY), 出界裁剪(#7287画布化语义)
+                int dX0 = std::max(0, fl.offX), dY0 = std::max(0, fl.offY);
+                int dX1 = std::min(ctx.canvasW, fl.offX + fl.w);
+                int dY1 = std::min(ctx.canvasH, fl.offY + fl.h);
+                if (isMaskOrCurve && hasMask) {
+                    l->isMaskLayer = (fl.fccType == "mask");
+                    l->isCurveLayer = (fl.fccType == "curve" ||
+                                       fl.fccType == "curve-text");
+                    l->isTextMask = (fl.fccType == "curve-text");
+                    l->initEraseMask();
+                    for (int y = dY0; y < dY1; y++)
+                        for (int x = dX0; x < dX1; x++) {
+                            int sIdx = (y - fl.offY) * fl.w + (x - fl.offX);
+                            int dIdx = y * ctx.canvasW + x;
+                            l->eraseMask[dIdx] = fl.eraseMask[sIdx];
+                        }
+                    l->maskTexDirty = true;
+                    l->invalidateMaskDirtyRect();
+                } else if (hasPix) {
+                    for (int y = dY0; y < dY1; y++) {
+                        memcpy(l->pixels.data() + (size_t)y * ctx.canvasW * 4 + (size_t)dX0 * 4,
+                               fl.rgba.data() + ((size_t)(y - fl.offY) * fl.w + (size_t)dX0) * 4,
+                               (size_t)(dX1 - dX0) * 4);
+                    }
+                    l->texDirty = true;
+                }
+                // 保留fcp原始图层属性(可见性/锁定/透明度/动画帧属性)
+                l->opacity = fl.opacity;
+                l->visible = fl.visible;
+                l->locked = fl.locked;
+                if (fl.isAnimationFrame) {
+                    l->isAnimationFrame = true;
+                    l->frameDelay = (float)(fl.frameDurationSec > 0 ? fl.frameDurationSec : 0.1);
+                    l->frameInterp = fl.frameInterp;
+                    anyAnim = true;
+                }
+                ctx.layers.insert(ctx.layers.begin() + insertBase + inserted, std::move(l));
+                inserted++;
+            }
+            if (inserted > 0) {
+                ctx.activeLayerIdx = insertBase; // 选中首个导入图层
+                if (anyAnim && !ctx.animMode) {
+                    ctx.animMode = true; // 含动画帧层 → 开启动画模式
+                    if (doc.anim.fps > 0) ctx.animFps = doc.anim.fps;
+                }
+                ctx.markDirty();
+                notifyLayersChanged();
+                pushHistorySnapshot();
+                dbgPrint("[editor] import fcp layers: %s %d层 (anim=%d fps=%.1f)\n",
+                         path.c_str(), inserted, anyAnim ? 1 : 0, ctx.animFps);
+                return true;
+            }
+        }
+        dbgPrint("[editor] import fcp layers failed: %s\n", path.c_str());
+        return false;
+    }
+
     // 动画格式：每帧作为一个图层
     bool isAnim = (ext == ".gif" || ext == ".webp" || ext == ".ani" || ext == ".ico" || ext == ".cur");
     if (isAnim) {
