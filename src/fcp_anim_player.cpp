@@ -6,6 +6,7 @@
 #include "fcp_format.h"
 #include "image_decoder.h"  // readFileBytes
 #include "log.h"
+#include "mmap_file.h"     // #7323: MappedFile 20G大文件零拷贝
 #include "platform_time.h"  // #7285: 阶段耗时打点
 #include "zip_reader.h"
 
@@ -55,6 +56,10 @@ struct FcpAnimPlayer::Impl {
         int canvasW = 0, canvasH = 0;
         double globalFps = 12.0;
         int totalN = 0;             // 时间轴帧数(metas)
+        // #7323: 大文件(20G)内存映射 — 零拷贝零读入, 条目按窗口按需解码
+        // 生命周期: 后台线程持引用解码, unload时abort后释放(视图指针失效
+        // 前线程必已退出 — abort检查点在每个feed回调)
+        std::shared_ptr<MappedFile> mapped; // null=文件打开失败
         // 增量交付槽: 后台线程push(带帧序号), 主线程swap吸收
         std::mutex incMtx;
         struct Pending { int idx; Frame frame; };
@@ -586,6 +591,8 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     auto bgCopy = std::make_shared<std::vector<uint8_t>>(std::move(bg));
     bool hasBgCopy = hasBg;
     std::string seqEntryCopy = seqEntry;
+    // #7323: 大文件内存映射(20G零拷贝) — 后台线程解码期间持有
+    // 失败(占用/权限)则线程内回退readFileBytes
     std::thread([st, metasCopy, bgCopy, hasBgCopy, seqEntryCopy]() {
         // #7310: 后台渐进解码降优先级 — 满核解码会饿死主线程驱动调用
 #ifdef _WIN32
@@ -596,6 +603,25 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
         const std::vector<uint8_t>& bg = *bgCopy;
         const bool hasBg = hasBgCopy;
         if (st->abort.load()) { st->done.store(true); return; }
+
+        // ── #7323 数据源: mmap零拷贝优先, readFileBytes回退 ──
+        MappedFile mapped;
+        std::vector<uint8_t> fileBytes; // 回退路径持有
+        const uint8_t* zipData = nullptr;
+        size_t zipSize = 0;
+        if (mapped.open(st->path) && mapped.ok() && mapped.size() > 0) {
+            zipData = mapped.data();
+            zipSize = mapped.size();
+            dbgPrint("[FcpAnimPlayer] mmap数据源: %.1fMB %s\n",
+                     zipSize / 1048576.0, st->path.c_str());
+        } else {
+            fileBytes = readFileBytes(st->path); // 大文件会慢/OOM, 兜底
+            zipData = fileBytes.data();
+            zipSize = fileBytes.size();
+        }
+        if (!zipData || zipSize == 0) { st->done.store(true); return; }
+        auto entries = zipReadEntries(zipData, zipSize);
+        if (entries.empty()) { st->done.store(true); return; }
         dbgPrint("[FcpAnimPlayer] 阶段2启动: %s (%d帧%s)\n",
                  st->path.c_str(), N,
                  seqEntryCopy.empty() ? ", 独立文件" : ", 序列条目");
@@ -667,18 +693,40 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
 
 
         // ── 序列条目(data/anim.avif): 按时间轴序解码交付 ──
+        // #7323: 数据源=mmap视图(zipData/zipSize, 20G零拷贝); STORED条目
+        // 数据即文件内偏移, 直接以(pointer,len)喂解码器(避免整条目拷贝)
         if (!seqEntryCopy.empty()) {
-            auto bytes = readFileBytes(st->path);
             bool deliveredAny = false;
-            if (!bytes.empty()) {
-                auto entries = zipReadEntries(bytes.data(), bytes.size());
-                int ai = zipFindFile(entries, seqEntryCopy);
-                if (ai >= 0) {
-                    auto ab = zipExtractFile(bytes.data(), bytes.size(), entries[ai]);
-                    if (!ab.empty()) {
+            int ai = zipFindFile(entries, seqEntryCopy);
+            if (ai >= 0) {
+                // STORED条目零拷贝视图(计算数据偏移, 不拷贝字节)
+                const ZipFileEntry& ae = entries[ai];
+                size_t lho = ae.localHeaderOffset;
+                const uint8_t* ab = nullptr;
+                size_t abSize = 0;
+                if (lho + 30 <= zipSize &&
+                    zipData[lho] == 0x50 && zipData[lho+1] == 0x4b &&
+                    zipData[lho+2] == 0x03 && zipData[lho+3] == 0x04 &&
+                    ae.compressionMethod == 0) {
+                    auto rd16 = [](const uint8_t* p) -> uint16_t {
+                        return (uint16_t)(p[0] | (p[1] << 8));
+                    };
+                    size_t off = lho + 30 + rd16(zipData + lho + 26) + rd16(zipData + lho + 28);
+                    if (off + ae.compressedSize <= zipSize) {
+                        ab = zipData + off;
+                        abSize = ae.compressedSize;
+                    }
+                }
+                std::vector<uint8_t> abCopy; // DEFLATE回退(解压需拷贝)
+                if (!ab && ae.compressionMethod == 8) {
+                    abCopy = zipExtractFile(zipData, zipSize, ae);
+                    ab = abCopy.data();
+                    abSize = abCopy.size();
+                }
+                if (ab && abSize > 0) {
                         // 路径A: 序列解码缓存命中(编辑器/上次看图已解→秒级全帧推送)
                         std::vector<avifc::AnimFrame> cachedSeq;
-                        if (avifc::seqDecodeCached(ab.data(), ab.size(), cachedSeq)) {
+                        if (avifc::seqDecodeCached(ab, abSize, cachedSeq)) {
                             dbgPrint("[FcpAnimPlayer] 序列缓存命中: %zu帧\n", cachedSeq.size());
                             // 容器时长上报(回填provisional)
                             {
@@ -729,9 +777,9 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                             std::vector<avifc::AnimFrame> batchSeq;
                             std::string aerr;
                             bool ok = avifc::decodeAnimFramesLimited(
-                                ab.data(), ab.size(), 0, batchSeq, &aerr, cb, bridge);
+                                ab, abSize, 0, batchSeq, &aerr, cb, bridge);
                             if (ok && !batchSeq.empty()) {
-                                avifc::seqCachePut(ab.data(), ab.size(), batchSeq);
+                                avifc::seqCachePut(ab, abSize, batchSeq);
                                 reportDurs(durs);
                                 deliveredAny = true;
                                 dbgPrint("[FcpAnimPlayer] HW逐帧交付: %zu帧\n",
@@ -747,7 +795,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                             std::string serr;
                             int mi = 0;
                             std::vector<double> durs;
-                            if (stream.open(ab.data(), ab.size(), &serr, true)) {
+                            if (stream.open(ab, abSize, &serr, true)) {
                                 avifc::AnimFrame af;
                                 while (!st->abort.load() && stream.next(af)) {
                                     if (mi >= N) break;
@@ -769,8 +817,8 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                         // 路径D终极回退: 批量解码后一次性交付(保证全帧)
                         if (!deliveredAny && !st->abort.load()) {
                             std::vector<avifc::AnimFrame> batchSeq; std::string aerr;
-                            if (avifc::decodeAnimFrames(ab.data(), ab.size(), batchSeq, &aerr)) {
-                                avifc::seqCachePut(ab.data(), ab.size(), batchSeq);
+                            if (avifc::decodeAnimFrames(ab, abSize, batchSeq, &aerr)) {
+                                avifc::seqCachePut(ab, abSize, batchSeq);
                                 dbgPrint("[FcpAnimPlayer] 批量解码: %zu帧\n", batchSeq.size());
                                 {
                                     std::vector<double> durs(batchSeq.size());
@@ -792,33 +840,33 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                             } else {
                                 dbgPrint("[FcpAnimPlayer] 批量解码失败(%s)\n", aerr.c_str());
                             }
-                        }
-                    }
-                }
-            }
+                        } // 路径D结束
+                    } // if(ab && abSize>0)
+                } // if(ai>=0)
             if (deliveredAny || st->abort.load()) { st->done.store(true); return; }
-        }
+        } // if(seqEntry)
+
+
+
+
 
         // ── 独立文件动画帧层 / 序列路径失败回退 ──
+        // #7323: 复用mmap数据源(zipData/zipSize)
         if (!st->abort.load()) {
-            auto bytes = readFileBytes(st->path);
-            if (!bytes.empty()) {
-                auto entries = zipReadEntries(bytes.data(), bytes.size());
-                for (int mi = 0; mi < N && mi < (int)frameMetas.size(); mi++) {
-                    if (st->abort.load()) break;
-                    const auto& fm = frameMetas[mi];
-                    if (fm.src.empty() || fm.src == fcp::kAnimSeqEntry) continue;
-                    int li = zipFindFile(entries, fm.src);
-                    if (li < 0) continue;
-                    auto lb = zipExtractFile(bytes.data(), bytes.size(), entries[li]);
-                    int lw = 0, lh = 0, lch = 0;
-                    std::vector<uint8_t> lrgba;
-                    if (!lb.empty() && fcp::decodeLayerRGBA(lb.data(), lb.size(), lw, lh, lrgba, &lch)) {
-                        deliver(mi, composeFrame(lrgba.data(), lw, lh, fm.opacity),
-                                -1.0 /*独立文件无容器时长*/, fm.interp);
-                    } else {
-                        dbgPrint("[FcpAnimPlayer] 独立帧层解码失败: %s\n", fm.src.c_str());
-                    }
+            for (int mi = 0; mi < N && mi < (int)frameMetas.size(); mi++) {
+                if (st->abort.load()) break;
+                const auto& fm = frameMetas[mi];
+                if (fm.src.empty() || fm.src == fcp::kAnimSeqEntry) continue;
+                int li = zipFindFile(entries, fm.src);
+                if (li < 0) continue;
+                auto lb = zipExtractFile(zipData, zipSize, entries[li]);
+                int lw = 0, lh = 0, lch = 0;
+                std::vector<uint8_t> lrgba;
+                if (!lb.empty() && fcp::decodeLayerRGBA(lb.data(), lb.size(), lw, lh, lrgba, &lch)) {
+                    deliver(mi, composeFrame(lrgba.data(), lw, lh, fm.opacity),
+                            -1.0 /*独立文件无容器时长*/, fm.interp);
+                } else {
+                    dbgPrint("[FcpAnimPlayer] 独立帧层解码失败: %s\n", fm.src.c_str());
                 }
             }
         }
@@ -827,6 +875,7 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     }).detach();
     return true;
 }
+
 
 bool FcpAnimPlayer::loadAsync(const std::string& path) {
     auto& im = *m_impl;

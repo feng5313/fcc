@@ -11,6 +11,7 @@
 #include "stb_image.h"
 #include "avif_codec.h"
 #include "log.h"
+#include "mmap_file.h"  // #7323: MappedFile 20G大文件零拷贝
 
 // libwebp
 #include "webp/encode.h"
@@ -1089,17 +1090,28 @@ bool loadFcpFrameMetas(const std::string& path,
                        std::string& outSeqEntry) {
     outMetas.clear();
     outSeqEntry.clear();
-    std::vector<uint8_t> bytes;
-    if (!readFileBytesImpl(path, bytes) || bytes.empty()) return false;
-    auto entries = zipReadEntries(bytes.data(), bytes.size());
+    // #7323: mmap优先(20G大文件零读入), 失败回退readFileBytes
+    MappedFile mapped;
+    std::vector<uint8_t> fileBytes;
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    if (mapped.open(path) && mapped.ok() && mapped.size() > 0) {
+        data = mapped.data();
+        size = mapped.size();
+    } else {
+        if (!readFileBytesImpl(path, fileBytes) || fileBytes.empty()) return false;
+        data = fileBytes.data();
+        size = fileBytes.size();
+    }
+    auto entries = zipReadEntries(data, size);
     int mtIdx = zipFindFile(entries, "mimetype");
     if (mtIdx < 0) return false;
-    auto mtb = zipExtractFile(bytes.data(), bytes.size(), entries[mtIdx]);
+    auto mtb = zipExtractFile(data, size, entries[mtIdx]);
     std::string mt(mtb.begin(), mtb.end());
     if (mt != kMimetype) return false;
     int sIdx = zipFindFile(entries, "stack.xml");
     if (sIdx < 0) return false;
-    auto xb = zipExtractFile(bytes.data(), bytes.size(), entries[sIdx]);
+    auto xb = zipExtractFile(data, size, entries[sIdx]);
     std::string stackXml(xb.begin(), xb.end());
 
     // 逐<layer .../>标签解析动画帧属性(与parseLayeredImpl相同的文本扫描)
