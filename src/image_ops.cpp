@@ -606,6 +606,25 @@ void showImage(int idx) {
             if (tex.downsampled && (tex.origW > tex.w || tex.origH > tex.h)) {
                 enqueueHiResUpgrade(newSource);
             }
+            // #7293: 死小图检测(同步路径) — 合法解码但≤8x8 ≈不可见;
+            // 标记loadFailed+沿导航方向自动前进(与主循环pending路径同策略)
+            if (tex.origW > 0 && tex.origH > 0 &&
+                tex.origW <= 8 && tex.origH <= 8) {
+                v.images.entry(idx).loadFailed = true;
+                dbgPrint("[显示图片] 死小图(%dx%d)标记loadFailed: %s\n",
+                         tex.origW, tex.origH, newSource.c_str());
+                static int s_hop = 0;
+                static double s_hopLastT = -100.0;
+                if (v.currentTime - s_hopLastT > 3.0) s_hop = 0;
+                s_hopLastT = v.currentTime;
+                if (s_hop < 3) {
+                    s_hop++;
+                    dbgPrint("[显示图片] 死小图自动前进(dir=%d, hop=%d)\n",
+                             s_lastNavDir, s_hop);
+                    showImageSkipSmall(s_lastNavDir);
+                    return;
+                }
+            }
         } else {
             // cache miss: 异步入队 quick 解码, 期间保留旧画面（不卡主线程）
             // 物理引擎继续基于旧图 step, 出图瞬间 accumulator 不会累积大 dt → 冲击完整
@@ -692,6 +711,9 @@ void showImageSkipSmall(int direction) {
     int nextIdx = ((g_viewer.images.currentIndex() + direction) % n + n) % n;
     showImage(nextIdx);
 }
+
+// #7293: 主循环死小图自动前进用 — 读取最近一次导航方向
+int imageOpsLastNavDir() { return s_lastNavDir; }
 
 void showImageFirst() {
     if (g_viewer.images.empty()) return;

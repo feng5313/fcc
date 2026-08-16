@@ -81,6 +81,8 @@ GLTexture loadTextureSync(const std::string& path, int quickMaxDim = 0);
 /// 解码完成后写入 g_pixelCache 并标记 g_pendingQuickDecode；
 /// 主循环 pollQuickDecode() 检查并切图
 void enqueueQuickDecode(const std::string& path, int maxDim);
+/// #7293: 查询某路径是否在quick解码中(在飞=等待; 不在飞+超时=解码失败)
+bool quickDecodeInFlight(const std::string& path);
 /// 主循环每帧调用：检查 quick 解码是否就绪，完成则切图并触发物理 rebuild
 /// 返回 true 表示本帧切了图
 bool pollQuickDecode();

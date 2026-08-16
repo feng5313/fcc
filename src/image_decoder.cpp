@@ -1220,8 +1220,11 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
                     return applyMaxDim(std::move(result), maxDim);
                 }
             }
-            // FCP 解析失败 → 继续走下方 ora 兼容路径(容错)
-            dbgPrint("[解码] fcp 专用解析失败, 回退 ora 兼容路径: %s\n", path.c_str());
+            // #7293: fcp是fcc自有格式, 专用解析失败=文件损坏(如层数据无效),
+            // 直接失败(loadFailed跳过) — 不走下方ora兼容容错:
+            // 宽松ora合成器会产出1x1空画布"成功"→用户看到"切换不显示"
+            dbgPrint("[解码] fcp文件损坏, 解码失败: %s\n", path.c_str());
+            return result;
         }
         auto entries = zipReadEntries(fdata_ora.data(), fdata_ora.size());
         // 注: FCP 走上方专用解析器, 不会到这; ora 无 mergedimage.png 时合成图层

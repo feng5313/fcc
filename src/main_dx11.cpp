@@ -2774,6 +2774,27 @@ int main(int argc, char **argv) {
       // pending handler 直接更新纹理+尺寸，不重调 showImage（会命中 early-return）。
       if (!g_viewer.pendingImagePath.empty()) {
         double _tPendingStart = platformGetTime();
+        // #7293: quickDecode失败不写g_pixelCache(损坏文件/解码失败)时
+        // loadTexture永远miss→pendingImagePath永挂→画面冻结旧图("再切一次
+        // 才显示"). 超时2s后同步解码兜底: 成功→显示; 失败→标记loadFailed
+        // (跳过后续预读)并清pending, 不再永久占住切图管线
+        if (curTime - g_viewer.pendingImageStartTime > 2.0 &&
+            !quickDecodeInFlight(g_viewer.pendingImagePath)) {
+          dbgPrint("[异步] 挂起加载超时2s, 同步兜底解码: %s\n",
+                   g_viewer.pendingImagePath.c_str());
+          GLTexture tex2 = loadTextureSync(g_viewer.pendingImagePath, 0);
+          if (tex2.id) {
+            // 兜底成功: 写入像素缓存(已被loadTextureSync写入)后走下方统一路径
+          } else {
+            dbgPrint("[异步] 兜底解码也失败, 标记loadFailed: %s\n",
+                     g_viewer.pendingImagePath.c_str());
+            g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+            g_viewer.pendingImagePath.clear();
+            // 保留旧纹理显示(画面不闪黑), 状态已标记失败
+            tPending = platformGetTime() - _tPendingStart;
+            goto pendingImageDone;
+          }
+        }
         double _tLoadStart = platformGetTime();
         GLTexture tex = loadTexture(g_viewer.pendingImagePath);
         // 内嵌图片：缓存 miss 时从内存同步解码（后备保障）
@@ -2796,6 +2817,30 @@ int main(int argc, char **argv) {
           g_viewer.currentTexW = tex.w;
           g_viewer.currentTexH = tex.h;
           g_viewer.imageDownsampled = tex.downsampled;
+          // #7293: 死小图检测 — 合法解码但≤8x8(如1x1占位webp层的fcp),
+          // 全屏显示≈不可见 = 用户看到的"切换不显示, 再切才显示".
+          // 标记loadFailed(nextIndex跳过)+沿导航方向自动前进;
+          // 3秒窗口内最多连锁3次(防病态目录连续死小图导致失控)
+          if (tex.origW > 0 && tex.origH > 0 &&
+              tex.origW <= 8 && tex.origH <= 8) {
+            static int s_deadImgHop = 0;
+            static double s_deadHopLastT = -100.0;
+            if (g_viewer.currentTime - s_deadHopLastT > 3.0) s_deadImgHop = 0;
+            s_deadHopLastT = g_viewer.currentTime;
+            g_viewer.images.entry(idx).loadFailed = true;
+            dbgPrint("[异步] 死小图(%dx%d)标记loadFailed: %s\n",
+                     tex.origW, tex.origH, g_viewer.currentSource.c_str());
+            if (s_deadImgHop < 3) {
+              s_deadImgHop++;
+              extern void showImageSkipSmall(int direction);
+              extern int imageOpsLastNavDir();
+              int dir = imageOpsLastNavDir();
+              dbgPrint("[异步] 死小图自动前进(dir=%d, hop=%d)\n", dir, s_deadImgHop);
+              showImageSkipSmall(dir);
+              tPending = platformGetTime() - _tPendingStart;
+              goto pendingImageDone;
+            }
+          }
           // 异步 quick 出图完成: 记录时刻, 让 pollHiResUpgrade 判断是否紧随 quick
           markQuickShowTime(g_viewer.currentTime);
           // 如果当前是降采样过的屏幕缩略图, 后台排队全分辨率升级
@@ -2830,6 +2875,7 @@ int main(int argc, char **argv) {
         }
         tPending = platformGetTime() - _tPendingStart;
       }
+      pendingImageDone:;
 
       // 渐进式加载：检查后台全分辨率解码是否完成，完成则替换当前纹理
       // （不会触发布料物理 rebuild，已通过 suppressTextureRebuildFrames 抑制）
@@ -4167,6 +4213,7 @@ int main(int argc, char **argv) {
         static double eftT0 = 0;
         static std::string eftSavePath;
         static int eftFrameCount = 0; // 实际动画帧数(兼容任意fcp测试文件)
+        static double eftSrcFps = 12.0; // #7294: 源文件实际fps(往返一致性断言用)
         auto& ec = editor::editorCtx();
         auto eftFail = [&](const char* why) {
           dbgPrint("[edit-fcp-test] FAIL: %s\n", why);
@@ -4183,6 +4230,12 @@ int main(int argc, char **argv) {
               !g_viewer.fcpPlayer.isProgressiveLoading()) {
             eftFrameCount = g_viewer.fcpPlayer.getFrameCount();
             if (eftFrameCount < 1) eftFail("看图帧数<1");
+            // 记录源fps(任意合法值; phase2断言编辑器读入一致)
+            {
+              fcp::FcpDocument d0;
+              if (fcp::loadFcp(g_viewer.currentSource, d0, true) && d0.anim.enabled)
+                eftSrcFps = d0.anim.fps > 0 ? d0.anim.fps : 12.0;
+            }
             dbgPrint("[edit-fcp-test] PASS: viewer FCP anim loaded (%d帧)\n",
                      eftFrameCount);
             // 进编辑器
@@ -4197,7 +4250,8 @@ int main(int argc, char **argv) {
             for (auto& l : ec.layers) if (l && l->isAnimationFrame) nAF++;
             if (!ec.animMode) eftFail("编辑器animMode未开启");
             if (nAF != eftFrameCount) eftFail("编辑器动画帧层数≠看图帧数");
-            if (ec.animFps < 11.9 || ec.animFps > 12.1) eftFail("fps≠12");
+            if (std::abs(ec.animFps - eftSrcFps) > 0.05)
+              eftFail("fps≠源文件fps"); // #7294: 任意源fps一致往返
             dbgPrint("[edit-fcp-test] PASS: editor loaded (animMode=1, %d帧层, fps=%.1f)\n",
                      nAF, ec.animFps);
             // 选中帧1(动画帧序1=图层idx2) → 预览应从帧1起播

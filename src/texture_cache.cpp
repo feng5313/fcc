@@ -521,6 +521,12 @@ bool pollQuickDecode() {
     return false;
 }
 
+// #7293: 查询quick解码是否在飞(主循环超时判定用: 在飞=正常等待, 不在飞=已失败)
+bool quickDecodeInFlight(const std::string& path) {
+    std::lock_guard<std::mutex> lk(g_quickInFlightMutex);
+    return g_quickInFlight.count(path) > 0;
+}
+
 void enqueueHiResUpgrade(const std::string& path) {
     if (path.empty()) return;
     // 内嵌图片不需要升级
