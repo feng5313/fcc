@@ -971,6 +971,9 @@ void smoothRotateTo(float newRot) {
 
 void rotateBy90(float delta) {
     auto& v = g_viewer;
+    // 长按repeat(2次/秒)连发时：先把未完成的动画快进到目标再snap
+    // （rotateBy90 的目标恒为90°整数倍，快进后snap基准不变）
+    if (v.rotAnimating) v.rotation = v.rotAnimTarget;
     float snapped = std::round(v.rotation / 90.0f) * 90.0f;
     v.rotAnimStartRot = snapped;
     v.rotAnimTarget = snapped + delta;
@@ -981,6 +984,9 @@ void rotateBy90(float delta) {
 
 void rotateBy(float delta) {
     auto& v = g_viewer;
+    // 快速连发（长按repeat 30次/秒）时：先快进到上一动画目标再叠加，
+    // 否则动画反复从当前角度重启，慢速段永远走不完 → 视觉上不转
+    if (v.rotAnimating) v.rotation = v.rotAnimTarget;
     v.rotAnimStartRot = v.rotation;
     v.rotAnimTarget = v.rotation + delta;
     v.rotAnimStartTime = getTimeNow();
