@@ -460,6 +460,10 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
     im.prog->globalFps = im.globalFps;
     auto st = im.prog;
     std::thread([st]() {
+        // #7310: 后台渐进解码降优先级 — 满核解码会饿死主线程驱动调用
+#ifdef _WIN32
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
         if (st->abort.load()) return;
         fcp::FcpDocument doc;
         if (!fcp::loadFcp(st->path, doc) || !doc.loaded) { st->done.store(true); return; }

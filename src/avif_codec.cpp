@@ -35,6 +35,15 @@
 
 namespace avifc {
 
+// #7310: 解码线程数 — hardware_concurrency含SMT(EPYC 48逻辑核),
+// libaom每tile一线程满核解码会饿死主线程D3D11渲染(首帧卡4.4s实测).
+// 取物理核一半(下限4): 单帧解码并行度足够, 给主线程/驱动留充足调度空间
+static int decodeThreadCount() {
+    unsigned hw = std::thread::hardware_concurrency();
+    int n = (int)(hw / 2);
+    return std::max(4, n);
+}
+
 // ============================================================================
 // 硬件检测 (Windows Media Foundation)
 // ============================================================================
@@ -206,7 +215,7 @@ bool probeSize(const uint8_t* data, size_t size, int& outW, int& outH, uint32_t*
     if (!isAvifData(data, size)) return false;
     avifDecoder* dec = avifDecoderCreate();
     if (!dec) return false;
-    dec->maxThreads = (int)std::max(1u, std::thread::hardware_concurrency());
+    dec->maxThreads = decodeThreadCount();
     avifResult r = avifDecoderSetIOMemory(dec, data, size);
     if (r == AVIF_RESULT_OK) r = avifDecoderParse(dec);
     bool ok = false;
@@ -232,7 +241,7 @@ bool decodeRGBA(const uint8_t* data, size_t size,
 
     avifDecoder* dec = avifDecoderCreate();
     if (!dec) { if (err) *err = "avifDecoderCreate failed"; return false; }
-    dec->maxThreads = (int)std::max(1u, std::thread::hardware_concurrency());
+    dec->maxThreads = decodeThreadCount();
 
     avifImage* image = avifImageCreateEmpty();
     avifResult r = avifDecoderReadMemory(dec, image, data, size);
@@ -307,7 +316,7 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
 
     avifDecoder* dec = avifDecoderCreate();
     if (!dec) { if (err) *err = "avifDecoderCreate failed"; return false; }
-    dec->maxThreads = (int)std::max(1u, std::thread::hardware_concurrency());
+    dec->maxThreads = decodeThreadCount();
     avifResult r = avifDecoderSetIOMemory(dec, data, size);
     if (r == AVIF_RESULT_OK) r = avifDecoderParse(dec);
     if (r != AVIF_RESULT_OK) {

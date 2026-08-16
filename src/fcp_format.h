@@ -172,6 +172,11 @@ bool saveFcpFile(const std::string& path,
 // ============================================================================
 std::string readSidecarFccJson(const std::string& imagePath);
 
+// #7310: 轻量读FCP内嵌metadata.json — 只解ZIP条目, 不解码图层像素
+// (loadFcp会全量解码28层AVIF秒级; 调色JSON恢复等元数据场景专用)
+// 返回空串 = 无metadata或非fcp
+std::string loadFcpMetadata(const std::string& path);
+
 // ZIP CRC32（与 editor.cpp computeCRC32 相同算法，供外部写ZIP复用）
 uint32_t fcpCrc32(const uint8_t* data, size_t len);
 

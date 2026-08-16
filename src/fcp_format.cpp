@@ -1062,6 +1062,25 @@ bool saveFcpFile(const std::string& path, int canvasW, int canvasH,
 }
 
 // ============================================================================
+// #7310: 轻量读FCP内嵌metadata.json — 只读ZIP条目, 不解码任何图层像素
+// (loadFcp全文档解码28层AVIF需秒级; 调色JSON恢复场景被卡4s的根因)
+// ============================================================================
+std::string loadFcpMetadata(const std::string& path) {
+    std::vector<uint8_t> bytes;
+    if (!readFileBytesImpl(path, bytes) || bytes.empty()) return "";
+    auto entries = zipReadEntries(bytes.data(), bytes.size());
+    int mtIdx = zipFindFile(entries, "mimetype");
+    if (mtIdx < 0) return "";
+    auto mtb = zipExtractFile(bytes.data(), bytes.size(), entries[mtIdx]);
+    std::string mt(mtb.begin(), mtb.end());
+    if (mt != kMimetype) return "";
+    int miIdx = zipFindFile(entries, "metadata.json");
+    if (miIdx < 0) return "";
+    auto mb = zipExtractFile(bytes.data(), bytes.size(), entries[miIdx]);
+    return std::string(mb.begin(), mb.end());
+}
+
+// ============================================================================
 // 元数据 sidecar 读取: {dir}/.fcc_cache/{name}.fcc.json
 // ============================================================================
 std::string readSidecarFccJson(const std::string& imagePath) {

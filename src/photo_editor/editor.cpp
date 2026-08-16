@@ -3421,14 +3421,17 @@ static json loadImageAdjustJson(const std::string& imagePath) {
             std::transform(pext.begin(), pext.end(), pext.begin(), ::tolower);
         }
         if (pext == ".fcp") {
-            fcp::FcpDocument doc;
-            if (fcp::loadFcp(imagePath, doc) && !doc.metadataJson.empty()) {
+            // #7310: 轻量读内嵌metadata.json — loadFcp会全量解码28层AVIF
+            // 秒级阻塞主线程渲染(00010.fcp首帧卡4s根因)
+            std::string meta = fcp::loadFcpMetadata(imagePath);
+            if (!meta.empty()) {
                 try {
-                    json j = json::parse(doc.metadataJson);
+                    json j = json::parse(meta);
                     if (j.is_object() && j.contains("adjust"))
                         return j["adjust"];
                 } catch (...) {}
             }
+            return json::object();
         }
         return json::object();
     }
