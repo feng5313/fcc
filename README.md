@@ -1,0 +1,224 @@
+# fcc 🐣
+
+> **fcc —— 极简而强大的多媒体查看器 / 图片浏览器**（Windows 为主）
+>
+> 一个把「看图」做到极致的桌面应用：无边框透明窗口、GPU 粒子与软体物理、照片编辑器、视频/音乐播放，全部封装进一个可单文件分发的 `fcc.exe`。
+
+- **语言 / 标准**：C++17
+- **构建系统**：CMake ≥ 3.15（主编译器 MSVC，兼容 MinGW/GCC）
+- **许可证**：MIT（Copyright © 2024–2026 fcc）
+- **版本号**：由 `VERSION` 文件驱动，每次构建自动递增（`major.minor.build`，build 达 99 归 1 并 minor+1）
+
+---
+
+## ✨ 功能特性
+
+### 图像查看
+- **无边框透明窗口**：Windows 下使用 `UpdateLayeredWindow`（DX11 模式走 DirectComposition），逐像素 Alpha，图片悬浮于桌面之上。
+- **高性能查看**：后台异步解码、预加载（默认 20 张）、GPU 纹理缓存、大图自动降采样、平滑缩放/平移/旋转动画。
+- **超分辨率放大**：EDSR（ONNX，x4）分块推理 + LRU 缓存，放大时自动触发。
+- **交互**：滚轮缩放 / Ctrl+滚轮切图 / Shift+滚轮音量 / Alt+滚轮视频拖动；双击三态切换（当前尺寸 / 全屏 / 原始尺寸）。
+
+### 物理与特效（GPU Compute Shader）
+- **软体物理（PBD）**：全图布料 + 线框局部柔体两套独立参数；支持戳刺、拖拽、右键冲量、布料间碰撞。
+- **微风（Wind）**：随机方向/频率的持续力场，模拟微风拂面。
+- **声浪（AirWave）**：WASAPI Loopback 实时捕获系统音频，驱动布料与粒子律动，支持空间声场冲击。
+- **粒子系统**：纯 GPU Compute Shader + 程序化贴图（Perlin/Worley 噪声），内置昆虫（蝶/蜂/甲虫/蜻蜓等，含翅膀扇动、banking、俯视/平视/仰视视角）、烟花、星尘等类型，鼠标可吸引/驱散。
+- **着色**：UE5 风格 PBR（GGX 高光、菲涅耳、各向异性、程序化法线贴图）。
+
+### 照片编辑器
+- **图层模型**：普通层 / 橡皮擦 mask / 曲线 / 曲线文字；支持可见性、锁定、不透明度。
+- **工具**：画笔、橡皮擦、填充、渐变、吸管、魔棒、移动、抓手；控制点增删移纳入 Undo/Redo。
+- **撤销/重做**：笔划级脏矩形增量 + COW 共享快照（未修改图层零拷贝）。
+- **FCP 格式**：fcc 自研多层格式 `.fcp`（参照 OpenRaster `.ora` 容器结构，图层用 libwebp 压缩），可无损转码 `.ora ↔ .fcp`，另存为全格式。
+
+### 媒体播放（mpv 插件）
+- **视频**：播放控制、字幕、音轨/字幕轨切换、倍速、循环、逐帧、视频截帧保存。
+- **音乐**：封面解码显示、LRC 歌词、10 段 ISO 均衡器、声道平衡；MIDI 解析。
+
+### 系统集成
+- **桌面壁纸模式**：进程受保护，注销后自动恢复；Fit/Stretch/Clone 三种铺贴。
+- **截屏工具**：全局热键（默认 `Ctrl+Alt+X`）触发子进程截屏。
+- **文件关联**：图片/视频/音乐类型注册与补全（HKCU，免管理员）。
+- **单实例**：重复启动时聚焦已有实例并传递文件。
+- **多语言 i18n**：`zh_CN` `en_US` `ja_JP` `fr_FR` `de_DE` `es_ES`。
+
+---
+
+## 🎨 渲染与图形管线
+
+```
+入口 main.cpp / main_dx11.cpp
+   └─ FBO 离屏渲染 → UpdateLayeredWindow / DirectComposition 呈现
+        ├─ ImGui (FreeType)          UI / 右键菜单 / 设置窗
+        ├─ renderer.cpp              图像纹理上传 + FBO 合成
+        ├─ softbody(_gpu).cpp        PBD 软体物理 (CPU/GPU)
+        ├─ particle_system*.cpp      GPU Compute Shader 粒子
+        └─ render_backend_{opengl,dx11}.cpp   双渲染后端抽象
+```
+
+- **双渲染后端**：默认 `OpenGL + GLFW + UpdateLayeredWindow`；`FCC_USE_DX11=ON` 时切换为 `DX11 + DirectComposition`（粒子仍用隐藏的 OpenGL 上下文渲染）。
+- **Shader Cache**：构建后自动运行 `--gen-shader-cache`，预编译 shader/atlas/worley/perlin/mesh 到 `.cache/`，避免首帧卡顿。
+
+---
+
+## 🧩 架构与目录结构
+
+```
+fcc/
+├─ CMakeLists.txt            # 顶层构建脚本（版本自增 + 资源生成 + DX11/GLFW 后端切换）
+├─ VERSION                   # major.minor.build，构建时自动递增
+├─ build.bat                 # Release|RelWithDebInfo|Debug|install
+├─ build_dbg.bat             # Debug(RelWithDebInfo) 快速构建
+├─ src/                      # 主程序源码
+│   ├─ main.cpp              # GLFW/OpenGL 入口
+│   ├─ main_dx11.cpp         # DX11/DirectComposition 入口
+│   ├─ renderer.cpp          # FBO 渲染管线
+│   ├─ softbody*.cpp         # PBD 软体物理
+│   ├─ curve.cpp             # 贝塞尔曲线覆盖层
+│   ├─ image_*.cpp           # 解码/保存/元数据/列表
+│   ├─ fcp_format.cpp        # .fcp/.ora 多层容器读写
+│   ├─ config.cpp            # fcc.json 配置
+│   ├─ settings_ui.cpp       # 右键菜单 + 设置窗
+│   ├─ keybind_system.cpp    # 可重绑定键鼠系统
+│   ├─ i18n.cpp              # 多语言
+│   ├─ desktop_wallpaper.cpp # 桌面壁纸模式 (Win)
+│   ├─ screenshot_tool.cpp   # 全局热键截屏 (Win)
+│   ├─ particle/             # GPU 粒子系统 + 程序化贴图
+│   ├─ photo_editor/         # 照片编辑器 (editor/paint/history/ui)
+│   └─ plugins/              # 插件宿主 + mpv/OpenCV/Lua/Python/AirWave/MIDI...
+├─ scripts/                  # LuaJIT 脚本: explorer.lua(浏览器) lrc.lua(歌词)
+├─ res/                      # fcc.jpg(内嵌图) fcc.ico sounds/firework/*.mp3 textures/*.png gen_*.py
+├─ installer/                # WiX(.wxs) + C++ installer/uninstaller EXE
+├─ docs/                     # coordinates.md(粒子坐标系推导)
+└─ 3rd/                      # git submodule: glfw imgui json luajit freetype AnimatedGIF libwebp mpv
+                             # + header-only: stb_image stb_image_write nanosvg argparse zip_reader
+```
+
+---
+
+## 📦 支持的媒体格式
+
+| 类别 | 格式 | 解码来源 |
+|------|------|----------|
+| 静态图像 | `.jpg .jpeg .png .bmp .tga .tif .tiff .ico .svg .pcx .webp` | stb_image / libwebp / nanosvg |
+| 动画 | `.gif` · 动画 `.webp` · `.cur .ani .xcur` | AnimatedGIF(bitbank2) / libwebp / 内置光标解码 |
+| 多层 | `.ora .fcp` | OpenRaster / fcc FCP（WebP） |
+| 视频 | `.mp4 .mkv .avi .mov .wmv .flv .webm .m4v .mpg .mpeg .ts .m2ts .3gp .vob .ogv .mts` | mpv 插件 |
+| 音频 | `.mp3 .flac .wav .ogg .oga .m4a .aac .opus .wma .ape .mka .aiff .aif .amr .mid .midi .ac3 .dts .alac .caf .cue` | mpv 插件 |
+
+---
+
+## 🛠️ 构建
+
+### 前置条件（Windows）
+- **Visual Studio**（build.bat/build_dbg.bat 默认调用 VS Community x64 `vcvarsall.bat x64`）+ C++ 工作负载
+- **CMake ≥ 3.15**、**Git**（含 submodule）、**Python3**（生成内嵌资源头文件）
+- DX11 后端需 DirectX SDK / Windows SDK 头文件
+
+> `build.bat` 会自动完成：初始化 git submodule → 由 `.def` 生成 `mpv.lib` → 编译 LuaJIT → CMake configure → `cmake --build -- /m` → 生成 shader cache。子模块缺失时会检查关键头文件并给出明确报错。
+
+### 一键构建脚本
+```bat
+build.bat                :: RelWithDebInfo（默认，优化+PDB）
+build.bat Release        :: Release（无 PDB）
+build.bat Debug          :: Debug
+build.bat install        :: Release + 打包独立安装器 EXE + 静默安装到 %LOCALAPPDATA%\fcc
+build_dbg.bat            :: RelWithDebInfo（独立 build_dbg\ 目录）
+```
+
+### CMake Options
+| Option | Default | 说明 |
+|--------|---------|------|
+| `FCC_USE_DX11` | `OFF` | DX11 + DirectComposition 后端（仅 Windows）。build.bat/installer 默认 `ON` |
+| `FCC_BUILD_INSTALLER` | `OFF` | 额外构建独立安装器 EXE（内嵌所有文件为 RCDATA） |
+
+### 手动 CMake（等价于 build.bat）
+```bash
+cmake -S . -B build -G "<你的 VS Generator>" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build --config RelWithDebInfo -- /m
+
+# OpenGL/GLFW 后端（跨平台脚手架，MinGW/GCC）：去掉 -DFCC_USE_DX11=ON（默认 OFF）即可
+```
+
+> **资源自动嵌入**：configure/build 阶段由 `res/gen_*.py`（Python3）生成 `fcc_jpg.h`、`fcc_metadata.h`、`firework_mp3.h`、`insect_wing_data.h`。缺失 mp3/PNG 源文件时会生成占位头保证可编译（对应功能静音/无贴图）。
+
+---
+
+## ⌨️ 命令行参数
+
+用法：`fcc <图片路径|目录> [选项]`，或 `fcc python <command>`（Python 脚本 / pip 管理）。无参数则显示内嵌 `fcc.jpg`。运行 `fcc --help` / `-h` 查看完整帮助。
+
+| 参数 | 说明 |
+|------|------|
+| `--convert <输出路径>` | 无 UI 格式转换（扩展名决定目标格式） |
+| `--quality <N>` | JPEG/WebP 质量 1–100（默认 95） |
+| `--gen-shader-cache [目录]` | 预编译本机 HLSL 缓存后退出（安装/构建用） |
+| `--gen-gl-shader-cache [目录]` | 预编译 GL 粒子 shader 缓存后退出 |
+| `--shader_cache` | 生成着色器缓存到 exe 旁 `.cache\shader_cache`（`--gen-shader-cache` 无参别名） |
+| `--associate_file_types[=ext1,ext2,...]` | 关联媒体文件类型并退出（无参数=全部） |
+| `--unassociate_file_types` | 取消所有媒体文件类型关联并退出 |
+| `--desktop-wallpaper-off` | 关闭桌面背景模式并恢复原系统壁纸后退出（卸载器用） |
+| `--shot <输出.png>` / `--screenshot` | 截图模式 / 屏幕截屏（全局热键触发子进程） |
+| `--auto-test` / `--test-all` | 自动化测试（昆虫粒子渲染验证）/ 全量测试 |
+| `--log-positions` / `--no-exit` | 记录物理位置日志 / 鼠标移出窗口不退出 |
+| `--cpu` / `--always-clothes` | 强制 CPU 柔体 / 仅静止图+强制全图布料（调试用） |
+
+> OpenGL/GLFW 后端入口（`main.cpp`）另支持：`--debug`（调试日志）、`--test-drag`、`--desktop-wallpaper`（桌面壁纸模式启动）。DX11 后端为默认构建目标。
+
+---
+
+## ⌨️ 默认快捷键（可在 F1「键鼠设置」中重绑定）
+
+| 功能 | 快捷键 |
+|------|--------|
+| 上一张 / 下一张 | `←` / `→` · `Ctrl+滚轮上/下` |
+| 首张 / 末张 · 翻页 | `Home` / `End` · `PgUp` / `PgDn` |
+| 放大 / 缩小 | `↑` / `↓` · `滚轮上/下` |
+| 微移画面 | `Alt+方向键` |
+| 旋转右 / 左 · 微调旋转 | `R` / `Shift+R` · `Ctrl+Alt+←→` · `Ctrl+←→` |
+| 保存图像 / 存入元数据 | `Ctrl+S` / `Ctrl+Shift+S` |
+| Undo / Redo / 删除曲线 | `Ctrl+Z` / `Ctrl+Y` / `Shift+D` |
+| 曲线 复制 / 剪切 / 粘贴 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` |
+| 删除当前文件 | `Del` |
+| 线框物理参数 / 整图物理参数 | `E` / `T` |
+| 打开照片编辑器 | `Ctrl+E` |
+| 叠加层 / 微风 / 全屏 / 暂停 | `B` / `W` / `F` / `Space` |
+| 粒子面板 / 性能面板 / 截屏 | `P` / `Ctrl+P` / `F11` |
+| 驻留模式(速退) / 退出 | `S` / `Q` / `Esc` |
+| 整条线框拖拽 / 柔体冲量 / 拖拽粒子 | `Alt+左键拖` / `Shift+右键` / `右键拖` |
+| 倍速 / 快进快退 / 视频拖动 | `Shift+↑↓` / `Shift+←→` / `Alt+滚轮上/下` |
+| **固定键**：设置窗 / 键鼠设置窗（不可重绑定） | `F10` / `F1` |
+
+---
+
+## 🔌 插件系统
+
+基于稳定 C ABI（见 `src/plugins/fcc_plugin_api.h`，当前 API v5+）。插件导出单一入口 `fcc_plugin_get_api()`，宿主注入 `FccHostApi*`；主程序**不直接链接 libmpv**，运行时按类别加载 DLL。
+
+**插件类别**：video / image_processing(SR) / ui / input / softbody / renderer / python / file_format / audio / physics / custom。宿主提供配置读写、视图控制、纹理/FBO、UI(ImGui)、输入注入、文件系统、剪贴板、i18n、缩略图管线等回调。
+
+**内置插件**：
+- **mpv** —— 视频/音频播放核心 (`fcc_mpv_plugin.dll`)。
+- **OpenCV SR** —— EDSR ONNX 超分（可选外部 DLL）。
+- **Lua (LuaJIT)** —— `scripts/explorer.lua`(文件浏览器)、`scripts/lrc.lua`(歌词)。
+- **Python** —— Python bridge。
+- **AirWave** —— WASAPI Loopback → MIDI/音频驱动物理。
+
+---
+
+## ⚙️ 配置与数据文件
+
+| 文件/目录 | 位置 | 说明 |
+|-----------|------|------|
+| `fcc.json` | exe 同目录 | 全局设置持久化（缩放/FPS模式/主题/EQ/键位/粒子预设等） |
+| `<图片目录>/.fcc_cache/` | 媒体所在目录 | per-file `.fcc.json`(曲线/物理/旋转/音量)、视频封面缓存、缩略图缓存 |
+| `<exe>/.cache/shader_cache/` | exe 同目录 | GPU shader/atlas/worley/perlin/mesh 预编译缓存 |
+
+> i18n key = UI key text；翻译缺失时回退到中文原文。粒子自定义预设以 JSON 字符串存于 `fcc.json.particleCustomPresets`。
+
+---
+
+## 📄 License
+
+MIT License. See [installer/License.rtf](installer/License.rtf). Copyright © 2024–2026 fcc.
