@@ -2553,6 +2553,22 @@ static void renderLeftPanel(){
                                 g_viewer.images.addFile(fs::u8path(savedPath)); // 去重+排序(不在列表才加)
                                 dbgPrint("[editor] #7425 另存新路径, 当前文件切换: %s\n", savedPath.c_str());
                             }
+                            // #7431v: 看图模式当前文件同步切换到新路径 —
+                            // 列表索引+currentSource(视频/音乐面板文件名显示源)指向新文件,
+                            // V键预览面板文件名/退出编辑看图/切换上下张 都以新文件为基准
+                            {
+                                int newIdx = -1;
+                                int nImg = (int)g_viewer.images.size();
+                                for (int i = 0; i < nImg; i++) {
+                                    if (g_viewer.images.source(i) == savedPath) { newIdx = i; break; }
+                                }
+                                if (newIdx >= 0) {
+                                    g_viewer.images.setCurrentIndex(newIdx);
+                                    g_viewer.currentSource = savedPath;
+                                    dbgPrint("[editor] #7431v 看图模式当前文件: %s (idx=%d)\n",
+                                             savedPath.c_str(), newIdx);
+                                }
+                            }
                             // 工具面板路径同步为已保存路径(下次"保存"直写同一路径)
                             s_saveAsPath = savedPath;
                         }
