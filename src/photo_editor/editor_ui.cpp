@@ -2219,6 +2219,19 @@ static void panelLockWidthCb(ImGuiSizeCallbackData*data){
 
 // 另存为逻辑: 有路径直接保存, 无路径先浏览
 #ifdef _WIN32
+// #7425: 另存对话框默认目录=原文件目录(无原文件则不指定, 系统默认)
+static std::wstring editorSaveInitialDir(){
+    auto& ctx = editorCtx();
+    if (ctx.sourceImagePath.empty()) return std::wstring();
+    auto slashPos = ctx.sourceImagePath.find_last_of("/\\");
+    std::string dir = (slashPos != std::string::npos) ? ctx.sourceImagePath.substr(0, slashPos) : "";
+    if (dir.empty()) return std::wstring();
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return std::wstring();
+    std::wstring wdir(wlen - 1, 0);
+    MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, wdir.data(), wlen);
+    return wdir;
+}
 static void handleSaveAs(){
     if(!s_saveAsPath.empty()){
         // 有路径: 异步保存
@@ -2238,6 +2251,12 @@ static void handleSaveAs(){
         wchar_t szFile[MAX_PATH] = {};
         MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
         OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
+        // #7425: 默认目录=原文件目录
+        {
+            static std::wstring s_initDir;   // static: lpstrInitialDir需持续有效到对话框关闭
+            s_initDir = editorSaveInitialDir();
+            if (!s_initDir.empty()) ofn.lpstrInitialDir = s_initDir.c_str();
+        }
         // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
         ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
                           L"AVIF(\u9ad8\u538b\u7f29)\0*.avif\0"
@@ -2283,6 +2302,12 @@ static void browseSaveAsPath(){
     wchar_t szFile[MAX_PATH] = {};
     MultiByteToWideChar(CP_UTF8,0,defName.c_str(),-1,szFile,MAX_PATH);
     OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
+    // #7425: 默认目录=原文件目录
+    {
+        static std::wstring s_initDir2;
+        s_initDir2 = editorSaveInitialDir();
+        if (!s_initDir2.empty()) ofn.lpstrInitialDir = s_initDir2.c_str();
+    }
     // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
     ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
                           L"AVIF(\u9ad8\u538b\u7f29)\0*.avif\0"
@@ -2321,8 +2346,32 @@ static void browseSaveAsPath(){}
 // - path非空: 填入工具面板保存路径输入框并异步保存(带进度动画)
 // - path为空: 走工具面板保存按钮逻辑(有路径直接存, 无路径先浏览)
 void editorUnifiedSave(const std::string& path){
+    auto& ctx = editorCtx();
+    // #7426: 源格式不支持编码(如tiff/psd) → 实际保存路径≠原路径:
+    // 面板路径框应填实际保存路径(原路径改.fcp扩展), 而不是原文件路径
+    auto resolveActualSavePath = [](const std::string& p, EditorContext& c) -> std::string {
+        if (p.empty() || c.sourceImagePath.empty()) return p;
+        std::string srcExt;
+        auto sd = c.sourceImagePath.find_last_of('.');
+        if (sd != std::string::npos) {
+            srcExt = c.sourceImagePath.substr(sd + 1);
+            std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
+        }
+        static const char* const kEnc[] = {
+            "fcp", "ora", "avif", "webp", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
+        };
+        bool enc = false;
+        for (const char* e : kEnc) if (srcExt == e) { enc = true; break; }
+        if (enc) return p;
+        // 不可编码: 目标扩展改.fcp(editorSaveToPath/editorSave兜底同款语义)
+        auto dot = p.find_last_of('.');
+        // 仅当p就是源路径(用户"保存"语义)才改扩展; 显式指定的其他路径(已带扩展)不动
+        if (dot != std::string::npos && p == c.sourceImagePath)
+            return p.substr(0, dot) + ".fcp";
+        return p;
+    };
     if(!path.empty()){
-        s_saveAsPath = path;          // 自动填写工具面板的保存路径输入框
+        s_saveAsPath = resolveActualSavePath(path, ctx); // 自动填写工具面板的保存路径输入框(实际保存路径)
         editorSetWebpSaveMode(0);     // 路径决定格式, 无法预知webp意图→自动
         editorSaveToPathAsync(s_saveAsPath);
     } else {
@@ -2463,7 +2512,20 @@ static void renderLeftPanel(){
                         if (editorLastSaveWasFcp())
                             checkAv1ExtPromptAfterFcpSave();
                         // #7407: 本会话保存成功→刷新目标文件基线(自保存的mtime变化不算"文件被改变")
-                        refreshTargetBaseline(editorLastSavePath());
+                        std::string savedPath = editorLastSavePath();
+                        refreshTargetBaseline(savedPath);
+                        // #7425: 另存为不同路径 → 当前文件以新路径为准:
+                        // sourceImagePath切换 + 新文件加入图片列表(退出编辑看图模式显示新路径文件)
+                        if (!savedPath.empty()) {
+                            auto& ctx2 = editorCtx();
+                            if (!ctx2.sourceImagePath.empty() && savedPath != ctx2.sourceImagePath) {
+                                ctx2.sourceImagePath = savedPath;
+                                g_viewer.images.addFile(fs::u8path(savedPath)); // 去重+排序(不在列表才加)
+                                dbgPrint("[editor] #7425 另存新路径, 当前文件切换: %s\n", savedPath.c_str());
+                            }
+                            // 工具面板路径同步为已保存路径(下次"保存"直写同一路径)
+                            s_saveAsPath = savedPath;
+                        }
                     }
                     else g_viewer.showToast(_("保存失败"));
                 }

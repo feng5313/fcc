@@ -1764,7 +1764,16 @@ void exitEditor() {
         float exitBaseH = g_viewer.baseH;
         // 保留旧纹理句柄避免黑屏, showImage内部会替换为新纹理
         g_viewer.currentSource.clear();
-        showImage(g_viewer.images.currentIndex());
+        // #7425: 退出编辑显示最新路径文件 — sourceImagePath可能已因"另存为"切换,
+        // 在图片列表中定位该路径(找不到则保持当前索引, addFile已保证在列表内)
+        {
+            int n = (int)g_viewer.images.size();
+            int targetIdx = g_viewer.images.currentIndex();
+            for (int i = 0; i < n; i++) {
+                if (g_viewer.images.source(i) == ctx.sourceImagePath) { targetIdx = i; break; }
+            }
+            showImage(targetIdx);
+        }
         // 直接同步软体纹理跟踪, 不依赖物理step运行
         // 编辑器退出后第一帧物理可能因accumulator不足而跳过(s_physicsAccumulator≈0),
         // 导致checkSoftBodyRebuild不执行, s_lastTextureId不同步,
@@ -2488,6 +2497,23 @@ bool editorSave(bool saveAs) {
     std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
     compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
 
+    // #7425: "保存"(非另存)时源格式不支持编码(tiff/psd/heic等) → 强制弹另存对话框默认fcp
+    // (不能覆盖写原格式 — 编码器缺失会损坏源文件)
+    if (!saveAs && !ctx.sourceImagePath.empty()) {
+        std::string srcExt;
+        auto sd = ctx.sourceImagePath.find_last_of('.');
+        if (sd != std::string::npos) {
+            srcExt = ctx.sourceImagePath.substr(sd + 1);
+            std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
+        }
+        static const char* const kEncodable[] = {
+            "fcp", "ora", "avif", "webp", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
+        };
+        bool encodable = false;
+        for (const char* e : kEncodable) if (srcExt == e) { encodable = true; break; }
+        if (!encodable) saveAs = true;
+    }
+
     std::string outPath;
     if (saveAs || ctx.sourceImagePath.empty()) {
 #ifdef _WIN32
@@ -2504,6 +2530,20 @@ bool editorSave(bool saveAs) {
         wchar_t szFile[MAX_PATH] = {};
         MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
         OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
+        // #7425: 默认目录=原文件目录
+        if (!ctx.sourceImagePath.empty()) {
+            auto slashPos0 = ctx.sourceImagePath.find_last_of("/\\");
+            std::string dir0 = (slashPos0 != std::string::npos) ? ctx.sourceImagePath.substr(0, slashPos0) : "";
+            if (!dir0.empty()) {
+                static std::wstring s_initDir;   // static: 对话框关闭前需持续有效
+                int wl = MultiByteToWideChar(CP_UTF8, 0, dir0.c_str(), -1, nullptr, 0);
+                if (wl > 1) {
+                    s_initDir.assign(wl - 1, 0);
+                    MultiByteToWideChar(CP_UTF8, 0, dir0.c_str(), -1, s_initDir.data(), wl);
+                    ofn.lpstrInitialDir = s_initDir.c_str();
+                }
+            }
+        }
         // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
         // 索引: 1=FCP 2=ORA 3=WebP动画 4=WebP合并 5=PNG 6=JPEG 7=BMP 8=TGA 9=ICO 10=ANI 11=All
         ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
@@ -2627,7 +2667,13 @@ bool editorSave(bool saveAs) {
     else if (ext == "jpg" || ext == "jpeg") rc = stbi_write_jpg(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), g_config.jpegQuality);
     else if (ext == "bmp") rc = stbi_write_bmp(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
     else if (ext == "tga") rc = stbi_write_tga(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
-    else { outPath += ".png"; rc = stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4); }
+    else {
+        // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcp(多层无损结构)
+        outPath += ".fcp";
+        bool ok = editorSaveFcp(outPath);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
     if (rc) { ctx.backupDirty = false; ctx.compositeDirty = true; }
     return rc != 0;
 }
@@ -2708,7 +2754,13 @@ bool editorSaveToPath(const std::string& path) {
     else if (ext == "jpg" || ext == "jpeg") rc = stbi_write_jpg(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), g_config.jpegQuality);
     else if (ext == "bmp") rc = stbi_write_bmp(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
     else if (ext == "tga") rc = stbi_write_tga(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
-    else { std::string p2 = path + ".png"; rc = stbi_write_png(p2.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4); }
+    else {
+        // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcp(多层无损结构)
+        std::string p2 = path + ".fcp";
+        bool ok = editorSaveFcp(p2);
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
     if (rc) { ctx.backupDirty = false; ctx.compositeDirty = true; }
     return rc != 0;
 }

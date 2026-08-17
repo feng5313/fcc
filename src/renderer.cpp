@@ -813,7 +813,13 @@ void renderFrame() {
         float rem = (float)(v.infoBarHideTime - v.currentTime);
         if (rem < 0.3f) alpha = std::max(0.0f, rem / 0.3f);
         int idx = v.images.currentIndex();
-        std::string fn = pathFilenameToUtf8(v.images.entry(idx).path);
+        // #7426: 编辑器模式文件名以编辑上下文为准 — 另存新路径后sourceImagePath
+        // 已切换为实际保存路径(信息栏实时更新), 列表索引可能仍指旧文件
+        std::string fn;
+        if (editor::isEditorActive() && !editor::editorCtx().sourceImagePath.empty())
+            fn = pathFilenameToUtf8(fs::path(editor::editorCtx().sourceImagePath));
+        else
+            fn = pathFilenameToUtf8(v.images.entry(idx).path);
         char info[512];
         const char* typeTag = "";
         char volStr[32] = "";
