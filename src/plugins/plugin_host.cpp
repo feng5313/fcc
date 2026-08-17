@@ -1109,9 +1109,17 @@ static std::atomic<uint64_t> s_thumbSeq{0};
 static std::vector<std::thread> s_thumbThreads;  // thread pool for parallel decode
 // 线程池：12个线程覆盖视频抽帧（先第一帧快路径）
 static const int THUMB_THREAD_COUNT = 12;
-// 视频缩略图最大并发：mpv用SW渲染+1解码线程，轻量级。
+// 视频缩略图最大并发：mpv用SW渲染+3解码线程，轻量级。
 // 12个并发配合先取第一帧策略。
 static const int VIDEO_THUMB_MAX_CONCURRENT = 12;
+// 主视频正在播放时，大幅降低并发抽帧数，避免SW解码线程与主播放器争抢CPU
+// 导致播放越来越卡。暂停/无视频时恢复全速。
+static const int VIDEO_THUMB_MAX_CONCURRENT_PLAYING = 2;
+static int effectiveVideoThumbMaxConcurrent() {
+    if (media::available() && !media::isPaused())
+        return VIDEO_THUMB_MAX_CONCURRENT_PLAYING;
+    return VIDEO_THUMB_MAX_CONCURRENT;
+}
 static const size_t THUMB_QUEUE_CAP = 512;
 static const size_t THUMB_CACHE_MAX_ENTRIES = 512;
 static const size_t THUMB_CACHE_MAX_BYTES = (size_t)96 * 1024 * 1024; // 未 poll 的 RGBA
@@ -1171,7 +1179,9 @@ static void publishThumbReady(const std::string& path, std::vector<uint8_t>&& px
     e.ready = true;
     e.readySeq = s_thumbReadySeq.fetch_add(1);
     s_thumbTotalReady.fetch_add(1);
-    { std::lock_guard<std::mutex> lk2(s_completedMu); s_completedOrder.push_back(path); }
+    { std::lock_guard<std::mutex> lk2(s_completedMu);
+        s_completedOrder.push_back(path);
+        if (s_completedOrder.size() > 256) s_completedOrder.erase(s_completedOrder.begin(), s_completedOrder.begin() + 128); }
     trimThumbCacheLocked();
 }
 
@@ -1241,12 +1251,14 @@ static void trimThumbQueueLocked() {
     }
 }
 
-static void enqueueThumbReq(const std::string& spath, int maxDim, int priority) {
+/// Returns true if a NEW item was enqueued (caller should notify workers).
+/// Returns false if the path was already queued (only priority/dim updated).
+static bool enqueueThumbReq(const std::string& spath, int maxDim, int priority) {
     for (auto& q : s_thumbQueue) {
         if (q.path == spath) {
             if (priority > q.priority) q.priority = priority;
             if (maxDim > q.maxDim) q.maxDim = maxDim;
-            return;
+            return false;  // already queued, no need to wake workers
         }
     }
     ThumbReq req;
@@ -1256,6 +1268,7 @@ static void enqueueThumbReq(const std::string& spath, int maxDim, int priority) 
     req.seq = s_thumbSeq.fetch_add(1);
     s_thumbQueue.push_back(std::move(req));
     trimThumbQueueLocked();
+    return true;  // new item added, workers should be notified
 }
 
 // Forward decl — defined with music overlay helpers below
@@ -1431,7 +1444,7 @@ static void thumbWorker() {
             }
 
             int prev = s_videoThumbInFlight.fetch_add(1);
-            if (prev >= VIDEO_THUMB_MAX_CONCURRENT) {
+            if (prev >= effectiveVideoThumbMaxConcurrent()) {
                 s_videoThumbInFlight.fetch_sub(1);
                 {
                     std::lock_guard<std::mutex> lk(s_thumbMutex);
@@ -1519,12 +1532,14 @@ static void cb_request_thumbnail_pri(const char* path, int maxDim, int priority)
             if (it->second.failed) s_thumbCache.erase(it);
         }
     }
+    bool newlyEnqueued = false;
     {
         std::lock_guard<std::mutex> lk(s_thumbQueueMutex);
-        enqueueThumbReq(spath, maxDim, priority);
+        newlyEnqueued = enqueueThumbReq(spath, maxDim, priority);
     }
     ensureThumbThread();
-    s_thumbCV.notify_all();
+    // 仅在新条目入队时唤醒worker，避免每帧重复notify_all惊群效应
+    if (newlyEnqueued) s_thumbCV.notify_all();
 }
 static void cb_request_thumbnail(const char* path, int maxDim) {
     cb_request_thumbnail_pri(path, maxDim, 0);

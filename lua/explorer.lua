@@ -515,13 +515,21 @@ local function tr(key)  return fcc.tr(key) end
 -- Host pops highest priority first. priority ≈ 1e6 - distPx (center of strip wins).
 -- Videos with a cover are served directly by the host's .fcc_cache disk cache
 -- (cover jpg newer than video → cache hit), so no Lua-side redirection is needed.
+-- 节流：已 requested 状态的项每 0.3s 才重新 request 一次（仅提升优先级），
+-- 避免每帧对每个 pending 项都走 mutex+notify_all 路径。
+local REQ_THROTTLE_SEC = 0.3
+
 local function requestThumb(path, priority)
     priority = priority or 0
     local t = M.thumbs[path]
     if t then
         if t.state == "ready" and t.texId > 0 then return end
         if t.state == "requested" then
+            -- 节流：距上次 request 不足 0.3s 且优先级未显著提升时跳过
+            local now = fcc.ui_get_time()
+            if (now - (t.reqTime or 0)) < REQ_THROTTLE_SEC then return end
             fcc.request_thumbnail(path, THUMB_REQ, priority)
+            t.reqTime = now
             return
         end
         -- Failed entries: retry after 30s cooldown (was: never retried)
@@ -703,26 +711,23 @@ local function renderFilmstrip()
     local dt      = M.lastTime > 0 and math.min(0.05, now - M.lastTime) or 0.016
     M.lastTime = now
 
-    -- Prefetch visible ±8（竖屏缩略图窄，同屏条目多，带宽略加大）
-    local contentW = winW - 2 * BAR_PAD
-    do
-        local estCw = thumbSz + THUMB_GAP
-        local viewCenterX = M.scrollOffset - M_contentOffset + contentW * 0.5
-        local estFirst = math.max(0, math.floor(M.scrollOffset / estCw) - 8)
-        local estLast  = math.min(fileCount - 1, math.ceil((M.scrollOffset + winW) / estCw) + 8)
-        local pri = requestThumbsCenterFirst(estFirst, estLast, fileCount, nil, nil, viewCenterX)
-        pollThumbs(pri)
-    end
-
+    -- 注意：不再在 buildLayout 之前做预估 prefetch（旧版每帧调两次 requestThumbsCenterFirst，
+    -- 导致 ~100 次 mutex+notify_all/帧，严重拖慢视频播放）。统一在布局构建后精确请求一次。
     local layoutX, layoutW, totalW, layoutFp = buildLayout(fileCount, thumbSz)
     contentW = winW - 2 * BAR_PAD
     local minOff, maxOff = scrollRange(fileCount, layoutX, layoutW, contentW)
 
     -- 跟焦：当前项变化，或跟焦中布局宽高比变了（缩略图陆续到位）都要重新居中并立刻对齐。
     -- 边缘滚动会在 centerOn 之后把 target 顶飞 → 「跳到奇怪位置」；跟焦后短暂禁用。
+    -- 视频播放中：layoutChanged（缩略图陆续到位改变宽高比）不触发 re-center，
+    -- 否则形成反馈循环：新缩略图→fingerprint变→re-center→scroll偏移→新项入可见区→更多请求→CPU更忙→更卡。
     local curPath = fcc.get_file_path(curIdx) or ""
     local fileChanged = curIdx ~= lastFileIdx or curPath ~= lastFilePath or fileCount ~= lastFileCount
     local layoutChanged = layoutFp ~= lastLayoutFp
+    -- 当前文件是视频且正在播放时，抑制 layoutChanged 触发的 re-center（仅 fileChanged 才跟焦）
+    if layoutChanged and isVideoPath(curPath) and fcc.video_is_paused and not fcc.video_is_paused() then
+        layoutChanged = false
+    end
     if fileChanged then
         followCurrent = true
         lastFileIdx = curIdx
