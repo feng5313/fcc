@@ -41,6 +41,8 @@ struct GifPlayer::Impl {
     std::future<bool> loadFuture;
     std::atomic<bool> loading{false};
     std::string loadingPath;
+    // #1550: 非阻塞中止 — 主线程置位, loadImpl 解码循环检查点退出
+    std::atomic<bool> abortReq{false};
 
     int curFrame = 0;
     double timeAccumMs = 0;
@@ -121,7 +123,16 @@ GifPlayer::GifPlayer() : m_impl(std::make_unique<Impl>()) {}
 GifPlayer::~GifPlayer() { unload(); }
 
 bool GifPlayer::loadAsync(const std::string& path) {
-    unload();  // 主线程卸载旧状态（安全，future 此时已 get/reset）
+    // 上一加载仍在飞: 非阻塞中止(工作线程在检查点退出, 未来得及发布的
+    // 结果被丢弃 — loadingPath 比对兜底), 不阻塞主线程
+    if (m_impl->loadFuture.valid())
+        m_impl->abortReq.store(true, std::memory_order_relaxed);
+    if (m_impl->loadFuture.valid()) m_impl->loadFuture.wait(); // abort后工作线程ms级退出
+    m_impl->loadFuture = {};
+    m_impl->abortReq.store(false, std::memory_order_relaxed);
+    m_impl->loaded = false;      // 新加载开始: 旧帧立即失效
+    m_impl->frames.clear();
+    m_impl->frameDelays.clear();
     m_impl->loading.store(true);
     m_impl->loadingPath = path;
 
@@ -130,6 +141,15 @@ bool GifPlayer::loadAsync(const std::string& path) {
         return this->loadImpl(path);
     });
     return true;
+}
+
+void GifPlayer::abortLoad() {
+    if (m_impl->loadFuture.valid()) {
+        // 在飞: 置中止标志立即返回; 工作线程在下一检查点退出并自清理状态
+        m_impl->abortReq.store(true, std::memory_order_relaxed);
+        return;
+    }
+    unload();
 }
 
 bool GifPlayer::isLoading() const {
@@ -143,9 +163,19 @@ bool GifPlayer::load(const std::string& path) {
 
 bool GifPlayer::loadImpl(const std::string& path) {
     // 注意：不调用 unload()！由调用者（load/loadAsync）负责。
+    // #1550: 自清理协议 — 返回前(任何路径)必须清 loading; 失败时清空数据,
+    // 保证 abort/失败后 isLoaded()==false 且无残留半解码状态。
+    auto cleanup = [this]() {
+        m_impl->loading.store(false);
+        m_impl->frames.clear();
+        m_impl->frameDelays.clear();
+        m_impl->fileData.clear();
+        m_impl->rgba.clear();
+        m_impl->loaded = false;
+    };
 
     auto bytes = readFileBytes(path);
-    if (bytes.empty()) return false;
+    if (bytes.empty()) { cleanup(); return false; }
     m_impl->fileData = std::move(bytes);
 
     m_impl->gif.begin(GIF_PALETTE_RGB888);
@@ -157,7 +187,7 @@ bool GifPlayer::loadImpl(const std::string& path) {
     if (rc == 0) {
         dbgPrint("[GIFPlayer] 打开失败: %s (error=%d)\n", path.c_str(),
                  m_impl->gif.getLastError());
-        m_impl->fileData.clear();
+        cleanup();
         return false;
     }
 
@@ -166,7 +196,7 @@ bool GifPlayer::loadImpl(const std::string& path) {
     if (m_impl->canvasW <= 0 || m_impl->canvasH <= 0 ||
         m_impl->canvasW > 8192 || m_impl->canvasH > 8192) {
         m_impl->gif.close();
-        m_impl->fileData.clear();
+        cleanup();
         return false;
     }
 
@@ -194,6 +224,13 @@ bool GifPlayer::loadImpl(const std::string& path) {
 
     int decodeCount = 0;
     for (int i = 0; i < maxFrames * 2 + 10; i++) {  // 多迭代一些以防帧数估计不准
+        // #1550: 中止检查点 — 每帧解码前检查, 切走时ms级退出
+        if (m_impl->abortReq.load(std::memory_order_relaxed)) {
+            m_impl->gif.close();
+            dbgPrint("[GIFPlayer] 加载已中止: %s\n", path.c_str());
+            cleanup();
+            return false;
+        }
         m_impl->doDisposal();
 
         int delay = 0;
@@ -229,8 +266,7 @@ bool GifPlayer::loadImpl(const std::string& path) {
         rc = m_impl->gif.playFrame(false, &delay, m_impl.get());
         if (rc < 0) {
             m_impl->gif.close();
-            m_impl->fileData.clear();
-            m_impl->rgba.clear();
+            cleanup();
             return false;
         }
         m_impl->frames.push_back(m_impl->rgba);
@@ -256,11 +292,13 @@ bool GifPlayer::loadImpl(const std::string& path) {
 }
 
 void GifPlayer::unload() {
-    // 等待异步加载完成
+    // 等待异步加载完成（abortLoad 可先非阻塞置位中止，ms级退出）
     if (m_impl->loadFuture.valid()) {
+        m_impl->abortReq.store(true, std::memory_order_relaxed);
         m_impl->loadFuture.wait();
     }
     m_impl->loadFuture = {};
+    m_impl->abortReq.store(false, std::memory_order_relaxed);
     m_impl->loading.store(false);
     m_impl->loaded = false;
     m_impl->frames.clear();

@@ -8,6 +8,7 @@
 #include "curve.h"
 #include "log.h"
 #include "gl_helpers.h"
+#include "texture_cache.h"  // destroyAnimOwnedTexture (#1550 动画纹理所有权)
 
 #include "plugins/plugin_host.h"
 #include "media_api.h"
@@ -1545,6 +1546,12 @@ static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
 // File-level music cover state (resettable by plugin via invalidateMusicCoverTexture)
 static bool s_musicHasCover = false;
 
+// #1550: 视频显示纹理状态（从 renderVideoFrame 函数内 static 外移，
+// 供 releaseVideoDisplayTexture 释放）
+static render::TexHandle s_videoTexFile = render::INVALID_TEX;
+static int s_swWFile = 0, s_swHFile = 0;
+static std::string s_videoTexSourceFile;
+
 // 最近一次成功的视频 SW 帧（截帧 / 桌面背景用；不依赖未消费新帧）
 static std::vector<uint8_t> s_lastVideoSwPixels;
 static int s_lastVideoSwW = 0;
@@ -1623,11 +1630,12 @@ void renderVideoFrame() {
 
     // 软件渲染缓冲区
     static std::vector<uint8_t> s_swPixels;
-    static render::TexHandle s_videoTex = render::INVALID_TEX;
-    static int s_swW = 0, s_swH = 0;
-    // 纹理所属片源路径：切视频时作废旧纹理，避免主线程在新首帧就绪前
-    // blit 上一活跃/邻居预读槽残留的 RGBA（hold 画面由 dx11HoldFrameBlit 提供）
-    static std::string s_videoTexSource;
+    // #1550: 视频纹理状态外移到文件级 s_videoTexFile/s_swWFile/s_swHFile/
+    // s_videoTexSourceFile（releaseVideoDisplayTexture 需访问），函数内引用别名
+    render::TexHandle& s_videoTex = s_videoTexFile;
+    int& s_swW = s_swWFile;
+    int& s_swH = s_swHFile;
+    std::string& s_videoTexSource = s_videoTexSourceFile;
 
     // 音乐模式特殊处理：封面帧只渲染一次，之后不再覆盖
     static std::string s_musicCoverSource;
@@ -1653,6 +1661,12 @@ void renderVideoFrame() {
         s_videoTex = render::INVALID_TEX;
         s_swW = 0; s_swH = 0;
         s_videoTexSource = v.currentSource;
+        // #1550: 切到视频时，上一动画的独占纹理销毁（防泄漏/防旧动画帧残留）；
+        // 视频纹理随后由 renderVideoFrame 自管（非 anim-owned）
+        if (v.textureId && v.textureIsAnimOwned) {
+            destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
+            v.textureIsAnimOwned = false;
+        }
         // 音乐模式例外：封面显示由插件 display override 提供（主体持有独立纹理，
         // 见 main_dx11 syncDisplayOverrideToViewer）。切歌时保持旧封面显示直到
         // 新封面一次性推送到位 — 绝不显示中间态（黑底/fcc.jpg 兜底），避免闪烁。
@@ -1736,6 +1750,7 @@ void renderVideoFrame() {
             }
         }
         v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
+        v.textureIsAnimOwned = false;  // #1550: 视频帧纹理归renderVideoFrame所有
         if (!v.dimsLoaded) {
             v.dimsLoaded = true;
             if (!v.isMusic) v.showInfoBar();
@@ -1745,6 +1760,7 @@ void renderVideoFrame() {
         if (s_musicHasCover && s_videoTex != render::INVALID_TEX) {
             // mpv暂停无新帧，但已有封面纹理：保持使用
             v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
+            v.textureIsAnimOwned = false;  // #1550
             v.needsUpdate = true;
         }
         // 注意: 不再走 setMusicDefaultDisplay 兜底!
@@ -1753,12 +1769,34 @@ void renderVideoFrame() {
         // fcc.jpg 已作为封面列表项由插件管理，无需主体另设兜底 → 消除中间态闪烁。
     }
 }
+
+// #1550: 释放视频显示纹理（DX11 实现）— 切离视频时由 showImage 调用
+void releaseVideoDisplayTexture() {
+    if (s_videoTexFile != render::INVALID_TEX && render::g_backend)
+        render::g_backend->destroyTexture(s_videoTexFile);
+    s_videoTexFile = render::INVALID_TEX;
+    s_swWFile = 0; s_swHFile = 0;
+    // 清 source 标记：切回视频时走"片源变更"路径重建流式纹理
+    // （否则 s_videoTexSource==currentSource 会让 renderVideoFrame 复用
+    //   已销毁/被动画覆盖的死纹理 → 无画面）
+    s_videoTexSourceFile.clear();
+    s_lastVideoSwPixels.clear();
+    s_lastVideoSwW = 0;
+    s_lastVideoSwH = 0;
+    s_lastVideoSwPath.clear();
+}
 #else
 // OpenGL 路径也提供同名 API（从 FBO 回读）
 static std::vector<uint8_t> s_lastVideoSwPixelsGL;
 static int s_lastVideoSwWGL = 0;
 static int s_lastVideoSwHGL = 0;
 static std::string s_lastVideoSwPathGL;
+// #1550: 视频纹理状态（从 renderVideoFrame 函数内 static 外移，供
+// releaseVideoDisplayTexture 释放）
+static unsigned int s_videoTexGL = 0;
+static unsigned int s_videoFboGL = 0;
+static int s_videoWGL = 0, s_videoHGL = 0;
+static std::string s_videoTexSourceGLFile;
 
 bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH) {
     if (s_lastVideoSwPathGL.empty() || s_lastVideoSwPathGL != g_viewer.currentSource)
@@ -1821,13 +1859,14 @@ void renderVideoFrame() {
     prevBlend = glIsEnabled(GL_BLEND);
     prevScissor = glIsEnabled(GL_SCISSOR_TEST);
 
-    static unsigned int s_videoTex = 0;
-    static unsigned int s_videoFbo = 0;
-    static int s_videoW = 0, s_videoH = 0;
-    // 纹理所属片源路径：切视频时作废旧 GL 纹理/FBO，避免主线程在新首帧就绪前
-    // blit 上一活跃/邻居预读槽残留的 RGBA。GL 路径无 dx11HoldFrameBlit，
-    // 由上层 clear/hold 兜底（绝不可继续显示旧纹理）。
-    static std::string s_videoTexSourceGL;
+    // #1550: 视频纹理状态（原函数内 static 已外移到文件级
+    // s_videoTexGL/s_videoFboGL/s_videoWGL/s_videoHGL/s_videoTexSourceGLFile，
+    // 供 releaseVideoDisplayTexture 释放）；此处引用别名保持下文代码不变
+    unsigned int& s_videoTex = s_videoTexGL;
+    unsigned int& s_videoFbo = s_videoFboGL;
+    int& s_videoW = s_videoWGL;
+    int& s_videoH = s_videoHGL;
+    std::string& s_videoTexSourceGL = s_videoTexSourceGLFile;
 
     if (s_videoTexSourceGL != v.currentSource) {
         if (s_videoTex) glDeleteTextures(1, &s_videoTex);
@@ -1836,6 +1875,11 @@ void renderVideoFrame() {
         s_videoFbo = 0;
         s_videoW = 0; s_videoH = 0;
         s_videoTexSourceGL = v.currentSource;
+        // #1550: 切到视频时销毁上一动画独占纹理（防泄漏）
+        if (v.textureId && v.textureIsAnimOwned) {
+            destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
+            v.textureIsAnimOwned = false;
+        }
         if (v.textureId)
             v.textureId = (ImTextureID)0;
         // SW 缓存也作废：截帧/桌面背景不再返回邻居帧
@@ -1909,6 +1953,7 @@ void renderVideoFrame() {
             }
         }
         v.textureId = (ImTextureID)(intptr_t)s_videoTex;
+        v.textureIsAnimOwned = false;  // #1550: 视频帧纹理归renderVideoFrame所有
         if (!v.dimsLoaded) {
             v.dimsLoaded = true;
             if (!v.isMusic) v.showInfoBar();
@@ -1920,6 +1965,7 @@ void renderVideoFrame() {
         if (v.isMusic) {
             if (s_musicHasCoverGL && s_videoTex != 0) {
                 v.textureId = (ImTextureID)(intptr_t)s_videoTex;
+                v.textureIsAnimOwned = false;  // #1550
                 v.needsUpdate = true;
             }
             // 与 DX11 路径一致: 封面由插件 override 提供, 不走 fcc.jpg 兜底
@@ -1932,5 +1978,19 @@ void renderVideoFrame() {
     glBlendFuncSeparate(prevBlendSrcRGB, prevBlendDstRGB, prevBlendSrcA, prevBlendDstA);
     if (prevBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
     if (prevScissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+}
+
+// #1550: 释放视频显示纹理（GL 实现）— 切离视频时由 showImage 调用
+void releaseVideoDisplayTexture() {
+    if (s_videoTex) glDeleteTextures(1, &s_videoTex);
+    if (s_videoFbo) myGlDeleteFramebuffers(1, &s_videoFbo);
+    s_videoTex = 0;
+    s_videoFbo = 0;
+    s_videoW = 0; s_videoH = 0;
+    s_videoTexSourceGL.clear();
+    s_lastVideoSwPixelsGL.clear();
+    s_lastVideoSwWGL = 0;
+    s_lastVideoSwHGL = 0;
+    s_lastVideoSwPathGL.clear();
 }
 #endif // FCC_USE_DX11

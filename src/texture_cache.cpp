@@ -167,6 +167,11 @@ static void gpuDestroyTexture(unsigned int id) {
 #endif
 }
 
+// #1550: 销毁动画播放器创建的 viewer 独占纹理（双后端安全）
+void destroyAnimOwnedTexture(unsigned int texId) {
+    gpuDestroyTexture(texId);
+}
+
 // ============================================================================
 // LRU 驱逐
 // ============================================================================
@@ -592,6 +597,10 @@ void pollHiResUpgrade() {
     // 同尺寸/更小：无需替换（可能是并发导致的旧数据）
     if (pd.w <= g_viewer.currentTexW && pd.h <= g_viewer.currentTexH) return;
 
+    // #1550: 动画独占纹理不参与 hi-res 升级（动画不走 pixelCache；
+    // 若此时刻恰为动画纹理，销毁会令播放器纹理悬空 — 跳过）
+    if (g_viewer.textureIsAnimOwned) return;
+
     // 销毁旧预览纹理
     if (g_viewer.textureId) {
         unsigned int oldId = (unsigned int)(intptr_t)g_viewer.textureId;
@@ -603,6 +612,7 @@ void pollHiResUpgrade() {
 
     // 同步 viewer 状态
     g_viewer.textureId = (ImTextureID)(intptr_t)newTex.id;
+    g_viewer.textureIsAnimOwned = false;
     g_viewer.currentTexW = newTex.w;
     g_viewer.currentTexH = newTex.h;
     g_viewer.imageDownsampled = newTex.downsampled;

@@ -100,6 +100,11 @@ struct ViewerState {
     // 用于纹理的图像源
     std::string currentSource;
     ImTextureID textureId = 0;
+    // textureId 归属动画播放器（GIF/WebP/Cursor/FCP handler 创建的 viewer 独占纹理）。
+    // 销毁/替换时必须走 dx11DestroyTexture/glDeleteTextures；
+    // false = 纹理归 g_textureCache / renderVideoFrame(s_videoTex) 所有，
+    // 动画 handler 禁止直接销毁（否则误杀缓存/视频流式纹理 → 切回后无画面）
+    bool textureIsAnimOwned = false;
 
     // 尺寸已加载标志
     bool dimsLoaded = false;

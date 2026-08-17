@@ -1,7 +1,8 @@
 #pragma once
 // ============================================================================
-// fcc — 字体注册表
-// 后台异步枚举系统字体，主线程增量加载到ImGui
+// fcc — 字体注册表（懒加载模式）
+// 后台异步枚举系统字体（仅查询名称+路径），按需加载字形到ImGui
+// 字体仅在用户实际选用时才调用 AddFontFromFileTTF（ensureFontLoaded）
 // 所有字体都用 Bitmap|LightHinting flags：
 // 有内嵌位图strike的字号（如SimSun 12/14/16px）→ FreeType自动用位图（像素点对点，无AA）
 // 无匹配strike的字号 → TrueType轮廓渲染+AA
@@ -20,7 +21,7 @@ struct FontFamily {
     ImFont*     font = nullptr;
 };
 
-// 已加载到ImGui的字体注册表
+// 系统字体注册表（font==nullptr 表示尚未加载字形，调用 ensureFontLoaded 按需加载）
 extern std::vector<FontFamily> g_fontFamilies;
 
 // 获取当前歌词使用的字体（根据 g_config.lyricsFontFamily）
@@ -36,13 +37,19 @@ extern float g_lyricsDisplayX1, g_lyricsDisplayX2;
 
 // ── 异步字体扫描 ──
 
-/// 启动后台线程枚举系统字体
+/// 启动后台线程枚举系统字体（仅查询名称和路径，不加载字形）
 void startFontScan();
 
-/// 每帧调用：检查后台扫描结果，增量加载新字体到ImGui
-/// 返回 true 如果有新字体被加载（需要重建atlas）
-/// maxPerFrame: 每次调用最多加载的字体数量（0=不限），避免单帧加载过多字体导致卡顿
+/// 每帧调用：将后台扫描结果（字体名称+路径）移入 g_fontFamilies（font=nullptr）
+/// 返回 true 如果有新字体条目加入列表（UI下拉框需要刷新）
+/// maxPerFrame: 每次调用最多移入的条目数（0=不限）
 bool pollFontLoading(int maxPerFrame = 0);
+
+/// 按需加载指定名称的字体到ImGui（懒加载）
+/// 如果字体已在g_fontFamilies中且font!=nullptr，直接返回
+/// 如果font==nullptr，调用AddFontFromFileTTF加载后返回ImFont*
+/// 如果找不到该字体或加载失败，返回nullptr
+ImFont* ensureFontLoaded(const std::string& name);
 
 /// 后台扫描是否已完成
 bool fontScanComplete();

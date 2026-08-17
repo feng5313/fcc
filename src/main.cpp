@@ -544,7 +544,12 @@ int main(int argc, char **argv) {
         g_viewer.images.entry(idx).loadFailed = false;
         g_viewer.calcBaseSize(tex.origW, tex.origH);
         g_viewer.dimsLoaded = true;
+        // #1550: 静态纹理接管 — 旧动画独占纹理销毁(防泄漏), 新纹理归textureCache
+        if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
+            destroyAnimOwnedTexture((unsigned int)(intptr_t)g_viewer.textureId);
+        }
         g_viewer.textureId = (ImTextureID)(intptr_t)tex.id;
+        g_viewer.textureIsAnimOwned = false;
         g_viewer.currentTexW = tex.w;
         g_viewer.currentTexH = tex.h;
         g_viewer.imageDownsampled = tex.downsampled;

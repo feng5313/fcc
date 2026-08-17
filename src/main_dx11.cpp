@@ -2851,7 +2851,13 @@ int main(int argc, char **argv) {
           g_viewer.images.setDimensions(idx, tex.origW, tex.origH);
           g_viewer.calcBaseSize(tex.origW, tex.origH);
           g_viewer.dimsLoaded = true;
+          // #1550: 静态纹理接管 — 旧动画独占纹理销毁(防泄漏/防旧帧残留),
+          // 新纹理归 textureCache 所有, anim-owned 标志清除
+          if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
+              destroyAnimOwnedTexture((unsigned int)(intptr_t)g_viewer.textureId);
+          }
           g_viewer.textureId = (ImTextureID)(intptr_t)tex.id;
+          g_viewer.textureIsAnimOwned = false;
           g_viewer.currentTexW = tex.w;
           g_viewer.currentTexH = tex.h;
           g_viewer.imageDownsampled = tex.downsampled;
@@ -2926,17 +2932,25 @@ int main(int argc, char **argv) {
       // GIF 异步加载完成检查
       if (g_viewer.pendingGifLoad && !g_viewer.gifPlayer.isLoading()) {
           g_viewer.pendingGifLoad = false;
-          if (g_viewer.gifPlayer.isLoaded()) {
+          // #1550: 迟到结果防御 — 加载期间已切到别的文件，丢弃
+          if (g_viewer.pendingGifPath != g_viewer.currentSource) {
+              dbgPrint("[显示图片] GIF 迟到结果丢弃: pending=%s cur=%s\n",
+                       g_viewer.pendingGifPath.c_str(),
+                       g_viewer.currentSource.c_str());
+              g_viewer.pendingGifPath.clear();
+          } else if (g_viewer.gifPlayer.isLoaded()) {
               const uint8_t* rgba = g_viewer.gifPlayer.getFrameRGBA();
               int gifW = g_viewer.gifPlayer.getWidth();
               int gifH = g_viewer.gifPlayer.getHeight();
               if (rgba && gifW > 0 && gifH > 0) {
-                  if (g_viewer.textureId) {
+                  // #1550: 只销毁动画独占纹理；绝不碰 textureCache/视频流式纹理
+                  if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
                       dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
                   }
                   unsigned int tex = dx11CreateTexture(rgba, gifW, gifH);
                   int idx = g_viewer.images.currentIndex();
                   g_viewer.textureId = (ImTextureID)(intptr_t)tex;
+                  g_viewer.textureIsAnimOwned = true;
                   g_viewer.currentTexW = gifW;
                   g_viewer.currentTexH = gifH;
                   g_viewer.images.setDimensions(idx, gifW, gifH);
@@ -2957,18 +2971,26 @@ int main(int argc, char **argv) {
       // WebP 异步加载完成检查
       if (g_viewer.pendingWebpLoad && !g_viewer.webpPlayer.isLoading()) {
           g_viewer.pendingWebpLoad = false;
-          if (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated()) {
+          // #1550: 迟到结果防御 — 加载期间已切到别的文件，丢弃
+          if (g_viewer.pendingWebpPath != g_viewer.currentSource) {
+              dbgPrint("[显示图片] WebP 迟到结果丢弃: pending=%s cur=%s\n",
+                       g_viewer.pendingWebpPath.c_str(),
+                       g_viewer.currentSource.c_str());
+              g_viewer.pendingWebpPath.clear();
+          } else if (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated()) {
               // 动画 WebP — 创建纹理开始播放
               const uint8_t* rgba = g_viewer.webpPlayer.getFrameRGBA();
               int wpW = g_viewer.webpPlayer.getWidth();
               int wpH = g_viewer.webpPlayer.getHeight();
               if (rgba && wpW > 0 && wpH > 0) {
-                  if (g_viewer.textureId) {
+                  // #1550: 只销毁动画独占纹理
+                  if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
                       dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
                   }
                   unsigned int tex = dx11CreateTexture(rgba, wpW, wpH);
                   int idx = g_viewer.images.currentIndex();
                   g_viewer.textureId = (ImTextureID)(intptr_t)tex;
+                  g_viewer.textureIsAnimOwned = true;
                   g_viewer.currentTexW = wpW;
                   g_viewer.currentTexH = wpH;
                   g_viewer.images.setDimensions(idx, wpW, wpH);
@@ -2995,7 +3017,11 @@ int main(int argc, char **argv) {
       }
 
       // GIF 动画帧更新：基于 dt 推进动画，帧变化时重新上传纹理
-      if (g_viewer.gifPlayer.isLoaded() && g_viewer.gifPlayer.isAnimated()) {
+      // #1550: 必须确保 textureId 是本播放器的独占纹理 — 视频接管后
+      // textureId 指向 renderVideoFrame 的流式纹理，此处 dx11UpdateTexture
+      // 尺寸不匹配会走重建路径偷换视频纹理 → 串帧/闪烁
+      if (g_viewer.gifPlayer.isLoaded() && g_viewer.gifPlayer.isAnimated() &&
+          g_viewer.textureIsAnimOwned && g_viewer.textureId) {
         double dt = curTime - g_viewer.currentTime;
         if (dt > 0 && dt < 1.0) {
           if (g_viewer.gifPlayer.update(dt)) {
@@ -3017,8 +3043,9 @@ int main(int argc, char **argv) {
         }
       }
 
-      // Animated WebP 帧更新
-      if (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated()) {
+      // Animated WebP 帧更新 (#1550: 同GIF, 需anim-owned保护)
+      if (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated() &&
+          g_viewer.textureIsAnimOwned && g_viewer.textureId) {
         double dt = curTime - g_viewer.currentTime;
         if (dt > 0 && dt < 1.0) {
           if (g_viewer.webpPlayer.update(dt)) {
@@ -3042,12 +3069,19 @@ int main(int argc, char **argv) {
       // Cursor 异步加载完成检查
       if (g_viewer.pendingCursorLoad && !g_viewer.cursorPlayer.isLoading()) {
           g_viewer.pendingCursorLoad = false;
-          if (g_viewer.cursorPlayer.isLoaded()) {
+          // #1550: 迟到结果防御 — 加载期间已切到别的文件，丢弃
+          if (g_viewer.pendingCursorPath != g_viewer.currentSource) {
+              dbgPrint("[显示图片] Cursor 迟到结果丢弃: pending=%s cur=%s\n",
+                       g_viewer.pendingCursorPath.c_str(),
+                       g_viewer.currentSource.c_str());
+              g_viewer.pendingCursorPath.clear();
+          } else if (g_viewer.cursorPlayer.isLoaded()) {
               const uint8_t* rgba = g_viewer.cursorPlayer.getFrameRGBA();
               int cW = g_viewer.cursorPlayer.getWidth();
               int cH = g_viewer.cursorPlayer.getHeight();
               if (rgba && cW > 0 && cH > 0) {
-                  if (g_viewer.textureId) {
+                  // #1550: 只销毁动画独占纹理
+                  if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
 #ifdef FCC_USE_DX11
                       dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
 #else
@@ -3067,6 +3101,7 @@ int main(int argc, char **argv) {
 #endif
                   int idx = g_viewer.images.currentIndex();
                   g_viewer.textureId = (ImTextureID)(intptr_t)tex;
+                  g_viewer.textureIsAnimOwned = true;
                   g_viewer.currentTexW = cW;
                   g_viewer.currentTexH = cH;
                   g_viewer.images.setDimensions(idx, cW, cH);
@@ -3084,8 +3119,9 @@ int main(int argc, char **argv) {
           }
       }
 
-      // Animated Cursor 帧更新
-      if (g_viewer.cursorPlayer.isLoaded() && g_viewer.cursorPlayer.isAnimated()) {
+      // Animated Cursor 帧更新 (#1550: 需anim-owned保护)
+      if (g_viewer.cursorPlayer.isLoaded() && g_viewer.cursorPlayer.isAnimated() &&
+          g_viewer.textureIsAnimOwned && g_viewer.textureId) {
         double dt = curTime - g_viewer.currentTime;
         if (dt > 0 && dt < 1.0) {
           if (g_viewer.cursorPlayer.update(dt)) {
@@ -3109,12 +3145,21 @@ int main(int argc, char **argv) {
       // FCP 动画异步加载完成检查
       if (g_viewer.pendingFcpLoad && !g_viewer.fcpPlayer.isLoading()) {
           g_viewer.pendingFcpLoad = false;
-          if (g_viewer.fcpPlayer.isLoaded() && g_viewer.fcpPlayer.isAnimated()) {
+          // #1550: 迟到结果防御 — 加载期间已切到别的文件，丢弃
+          // (含渐进后台线程仍在跑的场景 — isLoaded 会是 false，安全丢弃)
+          if (!g_viewer.pendingFcpPath.empty() &&
+              g_viewer.pendingFcpPath != g_viewer.currentSource) {
+              dbgPrint("[显示图片] FCP 迟到结果丢弃: pending=%s cur=%s\n",
+                       g_viewer.pendingFcpPath.c_str(),
+                       g_viewer.currentSource.c_str());
+              g_viewer.pendingFcpPath.clear();
+          } else if (g_viewer.fcpPlayer.isLoaded() && g_viewer.fcpPlayer.isAnimated()) {
               const uint8_t* rgba = g_viewer.fcpPlayer.getFrameRGBA();
               int fpW = g_viewer.fcpPlayer.getWidth();
               int fpH = g_viewer.fcpPlayer.getHeight();
               if (rgba && fpW > 0 && fpH > 0) {
-                  if (g_viewer.textureId) {
+                  // #1550: 只销毁动画独占纹理
+                  if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
 #ifdef FCC_USE_DX11
                       dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
 #else
@@ -3134,6 +3179,7 @@ int main(int argc, char **argv) {
 #endif
                   int idx = g_viewer.images.currentIndex();
                   g_viewer.textureId = (ImTextureID)(intptr_t)tex;
+                  g_viewer.textureIsAnimOwned = true;
                   g_viewer.currentTexW = fpW;
                   g_viewer.currentTexH = fpH;
                   g_viewer.images.setDimensions(idx, fpW, fpH);
@@ -3169,8 +3215,10 @@ int main(int argc, char **argv) {
       }
 
       // FCP 动画帧更新 (编辑器激活时暂停 — 编辑器接管渲染)
+      // #1550: 需anim-owned保护(视频接管后禁止偷换视频纹理)
       if (g_viewer.fcpPlayer.isLoaded() && g_viewer.fcpPlayer.isAnimated() &&
-          !editor::isEditorActive()) {
+          !editor::isEditorActive() &&
+          g_viewer.textureIsAnimOwned && g_viewer.textureId) {
         // 渐进解码结果应用(#7272/#7286): 全帧就绪时替换+写缓存(主线程安全)
         g_viewer.fcpPlayer.pollProgressive();
         double dt = curTime - g_viewer.currentTime;
@@ -3202,12 +3250,11 @@ int main(int argc, char **argv) {
         }
       }
 
-      // 增量加载后台扫描到的系统字体
-      // 前10帧跳过字体加载：让首图+物理先稳定
-      // 之后每帧最多5个字体（分摊到~28帧），避免atlas重建卡顿
+      // 将后台扫描到的系统字体注册到选择列表（懒加载模式，不加载字形）
+      // 前10帧跳过：让首图+物理先稳定
       static int s_frameCountForFont = 0;
-      if (s_frameCountForFont >= 10 && pollFontLoading(5)) {
-          // 新字体加载成功，强制刷新
+      if (s_frameCountForFont >= 10 && pollFontLoading(0)) {
+          // 新字体条目注册完成，强制刷新UI（下拉框显示新字体）
           g_viewer.needsUpdate = true;
       }
       s_frameCountForFont++;

@@ -1,6 +1,6 @@
 // ============================================================================
-// fcc — 字体注册表实现
-// 后台异步枚举系统字体，主线程增量加载到ImGui
+// fcc — 字体注册表实现（懒加载模式）
+// 后台异步枚举系统字体（仅查询），用户选用时按需加载字形到ImGui
 // ============================================================================
 #include "font_registry.h"
 #include "config.h"
@@ -37,29 +37,57 @@ static std::vector<PendingFont> s_pendingFonts;
 static std::atomic<bool> s_scanDone{false};
 static std::atomic<bool> s_scanStarted{false};
 
+ImFont* ensureFontLoaded(const std::string& name) {
+    for (auto& ff : g_fontFamilies) {
+        if (ff.name == name) {
+            if (ff.font) return ff.font; // 已加载，直接返回
+            // 懒加载：按需调用 AddFontFromFileTTF
+            if (ff.filePath.empty()) return nullptr;
+#ifdef _WIN32
+            wchar_t wpath[MAX_PATH];
+            MultiByteToWideChar(CP_UTF8, 0, ff.filePath.c_str(), -1, wpath, MAX_PATH);
+            if (GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES) return nullptr;
+#endif
+            ImFontConfig cfg;
+            cfg.OversampleH = 1;
+            cfg.OversampleV = 1;
+            cfg.FontNo = ff.fontNo;
+            cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
+                                  ImGuiFreeTypeLoaderFlags_LightHinting;
+
+            ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(
+                ff.filePath.c_str(), 0.0f, &cfg,
+                ImGui::GetIO().Fonts->GetGlyphRangesChineseSimplifiedCommon());
+
+            if (font) {
+                ff.font = font;
+                dbgPrint("[字体] 懒加载: %s (%s)\n", ff.name.c_str(), ff.filePath.c_str());
+                return font;
+            }
+            return nullptr; // 加载失败
+        }
+    }
+    return nullptr; // 未找到该字体
+}
+
 ImFont* getLyricsFont() {
     if (!g_config.lyricsFontName.empty()) {
-        for (auto& ff : g_fontFamilies)
-            if (ff.name == g_config.lyricsFontName) {
-                // 缺失字体自动替补：不含CJK字形的字体回退到默认
-                if (ff.font && ff.font->IsGlyphInFont(0x4E2D)) // '中'
-                    return ff.font;
-                return nullptr;
-            }
+        ImFont* font = ensureFontLoaded(g_config.lyricsFontName);
+        // 缺失字体自动替补：不含CJK字形的字体回退到默认
+        if (font && font->IsGlyphInFont(0x4E2D)) // '中'
+            return font;
     }
     return nullptr;
 }
 
 ImFont* getUIFont() {
     if (!g_config.uiFontName.empty()) {
-        for (auto& ff : g_fontFamilies)
-            if (ff.name == g_config.uiFontName) {
-                // 缺失字体自动替补：检查是否包含基本CJK字形
-                // 不含CJK字形的字体自动回退到默认字体（保证界面文字可读）
-                if (ff.font && ff.font->IsGlyphInFont(0x4E2D)) // '中'
-                    return ff.font;
-                return nullptr; // 自动回退到默认字体
-            }
+        ImFont* font = ensureFontLoaded(g_config.uiFontName);
+        // 缺失字体自动替补：检查是否包含基本CJK字形
+        // 不含CJK字形的字体自动回退到默认字体（保证界面文字可读）
+        if (font && font->IsGlyphInFont(0x4E2D)) // '中'
+            return font;
+        return nullptr; // 自动回退到默认字体
     }
     return nullptr;
 }
@@ -93,11 +121,15 @@ void loadDefaultFont() {
             cfg.FontNo = fe.fontNo;
             cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
                                   ImGuiFreeTypeLoaderFlags_LightHinting;
-            io.Fonts->AddFontFromFileTTF(
+            ImFont* font = io.Fonts->AddFontFromFileTTF(
                 utf8Path, 0.0f, &cfg,
                 io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-            fontLoaded = true;
-            break;
+            if (font) {
+                // 注册到 g_fontFamilies，避免后续 ensureFontLoaded 重复加载同一文件
+                g_fontFamilies.push_back({fe.name, utf8Path, fe.fontNo, false, font});
+                fontLoaded = true;
+                break;
+            }
         }
     }
     if (!fontLoaded)
@@ -334,58 +366,31 @@ bool pollFontLoading(int maxPerFrame) {
     }
     if (pending.empty()) return false;
 
-    // 增量加载字体到 ImGui
-    ImGuiIO& io = ImGui::GetIO();
+    // 仅填充字体列表（名称+路径），不加载字形（懒加载模式）
     bool added = false;
-    std::set<std::string> loadedKeys;
+    std::set<std::string> seenPaths; // 按文件路径去重（同一TTC多个faceName）
 
     for (auto& pf : pending) {
         if (pf.filePath.empty()) continue; // 没找到文件路径
 
-        // 去重
+        // 去重：同一文件同一fontNo只注册一次
         std::string key = pf.filePath + ":" + std::to_string(pf.fontNo);
-        if (loadedKeys.count(key)) continue;
-        loadedKeys.insert(key);
+        if (seenPaths.count(key)) continue;
+        seenPaths.insert(key);
 
-        ImFontConfig cfg;
-        cfg.OversampleH = 1;
-        cfg.OversampleV = 1;
-        cfg.FontNo = pf.fontNo;
-
-        // 与Windows系统行为一致：始终允许FreeType使用内嵌位图strikes
-        // Bitmap flag → 不设FT_LOAD_NO_BITMAP → FreeType自动在有匹配strike的字号使用位图（像素点对点）
-        //               同时设 FT_SIZE_REQUEST_TYPE_NOMINAL → 位图strike正确匹配
-        // LightHinting → 无位图strike的字号用轮廓渲染+AA，质量好
-        // 不设Monochrome → 轮廓glyph用FT_RENDER_MODE_NORMAL（有AA），位图strike本身已是栅格化无需AA
-        cfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_Bitmap |
-                              ImGuiFreeTypeLoaderFlags_LightHinting;
-
-        // 确认文件存在
-#ifdef _WIN32
-        wchar_t wpath[MAX_PATH];
-        MultiByteToWideChar(CP_UTF8, 0, pf.filePath.c_str(), -1, wpath, MAX_PATH);
-        if (GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES) continue;
-#endif
-
-        ImFont* font = io.Fonts->AddFontFromFileTTF(
-            pf.filePath.c_str(), 0.0f, &cfg,
-            io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-
-        if (font) {
-            g_fontFamilies.push_back({pf.name, pf.filePath, pf.fontNo, pf.hasBitmap, font});
-            added = true;
-            dbgPrint("[字体] 加载: %s (%s) bitmap=%d\n",
-                     pf.name.c_str(), pf.filePath.c_str(), (int)pf.hasBitmap);
+        // 检查是否已存在（避免重复添加）
+        bool exists = false;
+        for (auto& ff : g_fontFamilies) {
+            if (ff.filePath == pf.filePath && ff.fontNo == pf.fontNo) { exists = true; break; }
         }
+        if (exists) continue;
+
+        g_fontFamilies.push_back({pf.name, pf.filePath, pf.fontNo, pf.hasBitmap, nullptr});
+        added = true;
     }
 
     if (added) {
-        // 新版 imgui (1.92+) 有 RendererHasTextures 机制: AddFont 后 atlas 自动
-        // 标记 WantCreate/WantUpdates, 由 RenderDrawData 内部 ImGui_ImplDX11_UpdateTexture
-        // 重建. 不应再手动调 ImGui_ImplDX11_InvalidateDeviceObjects() ——
-        // 老式手动失效会反复释放 VS/PS/VB/IB/CB/Sampler, 触发
-        // ImGui_ImplDX11_SetupRenderState 中 device_ctx->Map(pVertexConstantBuffer)
-        // 的 ACCESS_VIOLATION (D3DKMTOpenResource faultAddr=0xC9).
+        dbgPrint("[字体] 注册: %d 个新字体到选择列表\n", (int)pending.size());
     }
 
     return added;

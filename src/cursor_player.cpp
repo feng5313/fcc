@@ -24,6 +24,8 @@ struct CursorPlayer::Impl {
 
     std::future<bool> loadFuture;
     std::atomic<bool> loading{false};
+    // #1550: 非阻塞中止
+    std::atomic<bool> abortReq{false};
 
     double timeAccum = 0;
 
@@ -47,12 +49,29 @@ CursorPlayer::~CursorPlayer() {
 }
 
 bool CursorPlayer::loadAsync(const std::string& path) {
-    unload();
+    // #1550: 上一加载在飞: 非阻塞中止
+    if (m_impl->loadFuture.valid()) {
+        m_impl->abortReq.store(true, std::memory_order_relaxed);
+        m_impl->loadFuture.wait();
+    }
+    m_impl->loadFuture = {};
+    m_impl->abortReq.store(false, std::memory_order_relaxed);
+    m_impl->loaded = false;
+    m_impl->frames.clear();
+    m_impl->rgba.clear();
     m_impl->loading.store(true);
     m_impl->loadFuture = std::async(std::launch::async, [this, path]() -> bool {
         return this->loadImpl(path);
     });
     return true;
+}
+
+void CursorPlayer::abortLoad() {
+    if (m_impl->loadFuture.valid()) {
+        m_impl->abortReq.store(true, std::memory_order_relaxed);
+        return;
+    }
+    unload();
 }
 
 bool CursorPlayer::isLoading() const {
@@ -72,9 +91,21 @@ bool CursorPlayer::load(const std::string& path) {
 }
 
 bool CursorPlayer::loadImpl(const std::string& path) {
+    // #1550: 自清理协议 — 失败清数据+loading; 中止检查点
+    auto cleanup = [this]() {
+        m_impl->loading.store(false);
+        m_impl->frames.clear();
+        m_impl->rgba.clear();
+        m_impl->loaded = false;
+    };
+    if (m_impl->abortReq.load(std::memory_order_relaxed)) {
+        cleanup();
+        return false;
+    }
     auto bytes = readFileBytes(path);
     if (bytes.empty()) {
         dbgPrint("[CursorPlayer] 无法读取文件: %s\n", path.c_str());
+        cleanup();
         return false;
     }
 
@@ -85,32 +116,38 @@ bool CursorPlayer::loadImpl(const std::string& path) {
     if (cursor::isANI(data, size)) {
         if (!cursor::decodeANI(data, size, m_impl->frames)) {
             dbgPrint("[CursorPlayer] ANI 解码失败: %s\n", path.c_str());
-            m_impl->loading.store(false);
+            cleanup();
             return false;
         }
     } else if (cursor::isCUR(data, size)) {
         // 静态 CUR — 单帧
         if (!cursor::decodeCUR(data, size, m_impl->frames)) {
             dbgPrint("[CursorPlayer] CUR 解码失败: %s\n", path.c_str());
-            m_impl->loading.store(false);
+            cleanup();
             return false;
         }
     } else if (cursor::isXCursor(data, size)) {
         if (!cursor::decodeXCursor(data, size, m_impl->frames)) {
             dbgPrint("[CursorPlayer] XCursor 解码失败: %s\n", path.c_str());
-            m_impl->loading.store(false);
+            cleanup();
             return false;
         }
     } else {
         dbgPrint("[CursorPlayer] 无法识别的光标格式: %s\n", path.c_str());
-        m_impl->loading.store(false);
+        cleanup();
+        return false;
+    }
+
+    // #1550: 解码后再次检查中止（decodeANI 可能较慢）
+    if (m_impl->abortReq.load(std::memory_order_relaxed)) {
+        cleanup();
         return false;
     }
 
     m_impl->frameCount = (int)m_impl->frames.size();
     if (m_impl->frameCount == 0) {
         dbgPrint("[CursorPlayer] 无帧: %s\n", path.c_str());
-        m_impl->loading.store(false);
+        cleanup();
         return false;
     }
 
@@ -118,7 +155,7 @@ bool CursorPlayer::loadImpl(const std::string& path) {
     m_impl->renderFrameToRGBA(0);
     if (m_impl->rgba.empty()) {
         dbgPrint("[CursorPlayer] 首帧渲染失败: %s\n", path.c_str());
-        m_impl->loading.store(false);
+        cleanup();
         return false;
     }
 
@@ -135,9 +172,11 @@ bool CursorPlayer::loadImpl(const std::string& path) {
 
 void CursorPlayer::unload() {
     if (m_impl->loadFuture.valid()) {
+        m_impl->abortReq.store(true, std::memory_order_relaxed);
         m_impl->loadFuture.wait();
     }
     m_impl->loadFuture = {};
+    m_impl->abortReq.store(false, std::memory_order_relaxed);
     m_impl->loading.store(false);
     m_impl->loaded = false;
     m_impl->firstFrameReady = false;

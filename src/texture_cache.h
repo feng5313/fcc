@@ -68,6 +68,13 @@ void evictPixelCache(const std::string& protectCurrent, const std::string& prote
 /// 用于编辑器退出后强制重新加载图片（应用最新调色参数）
 void invalidateTexture(const std::string& path);
 
+/// #1550: 销毁动画播放器（GIF/WebP/Cursor/FCP）创建的 viewer 独占纹理。
+/// 双后端安全：DX11 走 dx11DestroyTexture，GL 走 glDeleteTextures。
+/// 仅用于 g_viewer.textureIsAnimOwned==true 的纹理（绝不可销毁
+/// g_textureCache 缓存纹理 / renderVideoFrame 流式纹理 — 那会导致
+/// 缓存悬空 → 切回图片黑图 / 视频纹理表被 erase → 切回视频无画面）。
+void destroyAnimOwnedTexture(unsigned int texId);
+
 // ---- 纹理加载（仅主线程 — GL 调用）----
 /// 尝试缓存 → 像素缓存 → 上传到 GL
 GLTexture loadTexture(const std::string& path);
@@ -79,7 +86,7 @@ GLTexture loadTextureSync(const std::string& path, int quickMaxDim = 0);
 // ---- 渐进式加载：异步 quick 解码管线 ----
 /// 异步解码屏幕尺寸缩略图（避免阻塞主线程，特别是大图解码数百 ms 时）
 /// 解码完成后写入 g_pixelCache 并标记 g_pendingQuickDecode；
-/// 主循环 pollQuickDecode() 检查并切图
+/// 主循环 pollQuickDecode() 检测并切图
 void enqueueQuickDecode(const std::string& path, int maxDim);
 /// #7293: 查询某路径是否在quick解码中(在飞=等待; 不在飞+超时=解码失败)
 bool quickDecodeInFlight(const std::string& path);

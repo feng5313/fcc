@@ -31,6 +31,8 @@ struct WebpPlayer::Impl {
     // 异步加载状态
     std::future<bool> loadFuture;
     std::atomic<bool> loading{false};
+    // #1550: 非阻塞中止
+    std::atomic<bool> abortReq{false};
 
     int curFrameNum = 0;             // 当前已解码的帧号 (1-based)
     int frameDelayMs = 0;
@@ -151,7 +153,16 @@ WebpPlayer::~WebpPlayer() {
 }
 
 bool WebpPlayer::loadAsync(const std::string& path) {
-    unload();  // 主线程卸载旧状态（安全）
+    // #1550: 上一加载在飞: 非阻塞中止(工作线程检查点退出, ms级)
+    if (m_impl->loadFuture.valid()) {
+        m_impl->abortReq.store(true, std::memory_order_relaxed);
+        m_impl->loadFuture.wait();
+    }
+    m_impl->loadFuture = {};
+    m_impl->abortReq.store(false, std::memory_order_relaxed);
+    m_impl->loaded = false;
+    m_impl->rgba.clear();
+    m_impl->frameRgba.clear();
     m_impl->loading.store(true);
     m_impl->loadFuture = std::async(std::launch::async, [this, path]() -> bool {
         return this->loadImpl(path);
@@ -193,11 +204,34 @@ bool WebpPlayer::load(const std::string& path) {
 }
 
 bool WebpPlayer::loadImpl(const std::string& path) {
-    // 不调用 unload()，由调用者负责
+    // 注意：不调用 unload()，由调用者负责
+    // #1550: 自清理协议 — 返回前(任何路径)清 loading; 失败清数据
+    auto cleanup = [this]() {
+        m_impl->loading.store(false);
+        if (m_impl->hasIterator) {
+            WebPDemuxReleaseIterator(&m_impl->iter);
+            m_impl->hasIterator = false;
+        }
+        if (m_impl->demux) {
+            WebPDemuxDelete(m_impl->demux);
+            m_impl->demux = nullptr;
+        }
+        m_impl->loaded = false;
+        m_impl->firstFrameReady = false;
+        m_impl->fileData.clear();
+        m_impl->rgba.clear();
+        m_impl->frameRgba.clear();
+    };
 
+    // #1550: 中止检查点（进入即查）
+    if (m_impl->abortReq.load(std::memory_order_relaxed)) {
+        cleanup();
+        return false;
+    }
     auto bytes = readFileBytes(path);
     if (bytes.empty()) {
         dbgPrint("[WebpPlayer] 无法读取文件: %s\n", path.c_str());
+        cleanup();
         return false;
     }
     m_impl->fileData = std::move(bytes);
@@ -209,7 +243,7 @@ bool WebpPlayer::loadImpl(const std::string& path) {
     m_impl->demux = WebPDemux(&wd);
     if (!m_impl->demux) {
         dbgPrint("[WebpPlayer] WebPDemux 失败: %s\n", path.c_str());
-        m_impl->fileData.clear();
+        cleanup();
         return false;
     }
 
@@ -221,9 +255,7 @@ bool WebpPlayer::loadImpl(const std::string& path) {
         m_impl->canvasW > 8192 || m_impl->canvasH > 8192) {
         dbgPrint("[WebpPlayer] 非法画布尺寸 %dx%d: %s\n",
                  m_impl->canvasW, m_impl->canvasH, path.c_str());
-        WebPDemuxDelete(m_impl->demux);
-        m_impl->demux = nullptr;
-        m_impl->fileData.clear();
+        cleanup();
         return false;
     }
 
@@ -232,14 +264,7 @@ bool WebpPlayer::loadImpl(const std::string& path) {
     // 解码第一帧
     if (!m_impl->decodeFrame(1)) {
         dbgPrint("[WebpPlayer] 首帧解码失败: %s\n", path.c_str());
-        if (m_impl->hasIterator) {
-            WebPDemuxReleaseIterator(&m_impl->iter);
-            m_impl->hasIterator = false;
-        }
-        WebPDemuxDelete(m_impl->demux);
-        m_impl->demux = nullptr;
-        m_impl->fileData.clear();
-        m_impl->rgba.clear();
+        cleanup();
         return false;
     }
     m_impl->hasIterator = true;
@@ -256,11 +281,13 @@ bool WebpPlayer::loadImpl(const std::string& path) {
 }
 
 void WebpPlayer::unload() {
-    // 等待异步加载完成
+    // 等待异步加载完成（abortLoad 可先非阻塞置位中止）
     if (m_impl->loadFuture.valid()) {
+        m_impl->abortReq.store(true, std::memory_order_relaxed);
         m_impl->loadFuture.wait();
     }
     m_impl->loadFuture = {};
+    m_impl->abortReq.store(false, std::memory_order_relaxed);
     m_impl->loading.store(false);
     if (m_impl->hasIterator) {
         WebPDemuxReleaseIterator(&m_impl->iter);
@@ -282,6 +309,15 @@ void WebpPlayer::unload() {
     m_impl->frameDelayMs = 0;
     m_impl->curFrameNum = 0;
     m_impl->hasPrev = false;
+}
+
+void WebpPlayer::abortLoad() {
+    if (m_impl->loadFuture.valid()) {
+        // 在飞: 置中止标志立即返回; 工作线程在检查点退出并自清理
+        m_impl->abortReq.store(true, std::memory_order_relaxed);
+        return;
+    }
+    unload();
 }
 
 bool WebpPlayer::update(double dtSeconds) {

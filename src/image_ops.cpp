@@ -12,6 +12,7 @@
 #include "media_api.h"
 #include "image_list.h"
 #include "cursor_player.h"
+#include "renderer.h"   // releaseVideoDisplayTexture (#1550)
 #include "log.h"
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
@@ -221,6 +222,35 @@ void showImage(int idx) {
     // 删除后 removeAt 常使「下标不变、路径已变」；必须比路径，否则会跳过加载 → 仍握已删文件崩溃
     if (idx == v.images.currentIndex() && v.textureId && v.dimsLoaded &&
         v.currentSource == v.images.source(idx)) {
+        // #1550: 同一动画文件切回但播放器已 unload（如切走时被卸载）→
+        // 纹理虽在但动画已死（update循环 isLoaded==false 不再推进）→ 冻结帧。
+        // 重置 pending 让主循环 handler 重建纹理+重新激活播放。
+        if (v.textureIsAnimOwned &&
+            !v.gifPlayer.isLoaded() && !v.webpPlayer.isLoaded() &&
+            !v.cursorPlayer.isLoaded() && !v.fcpPlayer.isLoaded()) {
+            std::string ext = v.images.entry(idx).path.extension().string();
+            std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+            if (ext == ".gif" && !v.pendingGifLoad) {
+                v.pendingGifLoad = true;
+                v.pendingGifPath = v.currentSource;
+                v.gifPlayer.loadAsync(v.currentSource);
+            } else if (ext == ".webp" && !v.pendingWebpLoad &&
+                       WebpPlayer::isAnimatedFile(v.currentSource)) {
+                v.pendingWebpLoad = true;
+                v.pendingWebpPath = v.currentSource;
+                v.webpPlayer.loadAsync(v.currentSource);
+            } else if (ext == ".fcp" && !v.pendingFcpLoad &&
+                       FcpAnimPlayer::isAnimatedFile(v.currentSource)) {
+                v.pendingFcpLoad = true;
+                v.pendingFcpPath = v.currentSource;
+                v.fcpPlayer.loadAsync(v.currentSource);
+            } else if ((ext == ".ani") && !v.pendingCursorLoad &&
+                       CursorPlayer::isAnimatedFile(v.currentSource)) {
+                v.pendingCursorLoad = true;
+                v.pendingCursorPath = v.currentSource;
+                v.cursorPlayer.loadAsync(v.currentSource);
+            }
+        }
         if (v.fixedRotation >= 0) v.rotation = v.fixedRotation;
         else { auto it = v.imageRotations.find(v.images.source(idx)); v.rotation = (it != v.imageRotations.end()) ? it->second : 0; }
         v.rotAnimating = false;
@@ -297,23 +327,91 @@ void showImage(int idx) {
         isFcp = (ext == ".fcp");
     }
 
-    // #7286修复: 切图时立即停掉fcp动画(含渐进后台线程abort)——否则旧动画
-    // 帧继续update喂到新图纹理(交错闪烁)/pendingFcpLoad延迟建纹理覆盖新图
-    if (!(isFcp && FcpAnimPlayer::isAnimatedFile(newSource))) {
+    // ── #1550 统一作废过期 pending + 释放动画独占纹理 ──
+    // 任何离开旧内容的切换都必须：
+    //   1) 清掉所有 pendingXxxLoad（异步加载结果只属于旧文件；迟到的结果
+    //      会建动画纹理覆盖新内容 / 误标 loadFailed 让 nextIndex 跳过新图）
+    //   2) abortLoad 动画播放器（非阻塞：在飞异步解码→置中止标志立即返回，
+    //      工作线程在检查点自清理；已加载→等同 unload。主线程绝不
+    //      future.wait 卡住 — 否则切换卡顿+mpv音频撕裂破音）
+    //   3) textureId 若是动画 handler 创建的独占纹理，销毁之（防泄漏 +
+    //      防旧动画纹理继续显示在新内容之下）
+    // 各目标分支随后按需重设自己的 pending。
+    bool newIsFcpAnim = isFcp && FcpAnimPlayer::isAnimatedFile(newSource);
+    bool newIsWebpAnim = isWebp && WebpPlayer::isAnimatedFile(newSource);
+    bool newIsCursorAnim = false;
+    if (isCursor) {
+        std::string ext2 = v.images.entry(idx).path.extension().string();
+        std::transform(ext2.begin(), ext2.end(), ext2.begin(), ::tolower);
+        newIsCursorAnim = (ext2 == ".ani") && CursorPlayer::isAnimatedFile(newSource);
+    }
+    bool gotoAnim = newIsFcpAnim || isGif || newIsWebpAnim || newIsCursorAnim;
+
+    // ── #1550: 离开视频时释放视频显示纹理 ──
+    // 旧内容是视频(isVideo)且新目标非视频/音乐 → renderVideoFrame 不再运行，
+    // s_videoTex 若不释放: 1)被动画纹理覆盖后泄漏 2)切回视频时
+    // s_videoTexSource 未变走"同源"路径复用死纹理 → 无画面(主bug)。
+    // 同时视频帧缓存的纹理句柄已在 renderVideoFrame 内部管理，此处接管前释放。
+    {
+        bool leavingVideo = (v.isVideo || v.isMusic) && !(isVideo || isMusic);
+        if (leavingVideo && v.textureId && !v.textureIsAnimOwned) {
+            // textureId 指向 renderVideoFrame 的流式纹理: 释放并清引用。
+            // (动画独占纹理由下方 gotoAnim 块处理; 音乐封面 override 纹理
+            //  由 syncDisplayOverrideToViewer 自管, 不在此碰)
+            releaseVideoDisplayTexture();
+            v.textureId = (ImTextureID)0;
+        }
+    }
+
+    // 即将进入动画模式：由该分支自管 pending/播放器，这里只清其它三种
+    if (!newIsFcpAnim) {
         if (v.fcpPlayer.isLoaded() || v.pendingFcpLoad) {
-            v.fcpPlayer.unload();
+            v.fcpPlayer.unload();   // fcp: unload已非阻塞(abort+detach渐进线程)
             v.pendingFcpLoad = false;
             v.pendingFcpPath.clear();
         }
     }
+    if (!isGif) {
+        if (v.gifPlayer.isLoaded() || v.pendingGifLoad) {
+            v.gifPlayer.abortLoad();
+            v.pendingGifLoad = false;
+            v.pendingGifPath.clear();
+        }
+    }
+    if (!newIsWebpAnim) {
+        if (v.webpPlayer.isLoaded() || v.pendingWebpLoad) {
+            v.webpPlayer.abortLoad();
+            v.pendingWebpLoad = false;
+            v.pendingWebpPath.clear();
+        }
+    }
+    if (!newIsCursorAnim) {
+        if (v.cursorPlayer.isLoaded() || v.pendingCursorLoad) {
+            v.cursorPlayer.abortLoad();
+            v.pendingCursorLoad = false;
+            v.pendingCursorPath.clear();
+        }
+    }
+    // 动画独占纹理只在离开动画时销毁（gotoAnim 时新动画 handler 自己处理）
+    if (!gotoAnim && v.textureId && v.textureIsAnimOwned) {
+        destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
+        v.textureId = (ImTextureID)0;
+        v.textureIsAnimOwned = false;
+    }
 
     // FCP 动画 (fcc_anim=1) — 异步加载播放; 静态fcp走下方静态图片路径
     // (静态fcp由 image_decoder 的 compositeFcp 路径合成显示)
-    if (isFcp && FcpAnimPlayer::isAnimatedFile(newSource)) {
+    if (newIsFcpAnim) {
         if (media::available()) media::stop();
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
         if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
+        // #1550: 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
+        if (v.textureId && v.textureIsAnimOwned) {
+            destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
+            v.textureId = (ImTextureID)0;
+            v.textureIsAnimOwned = false;
+        }
 
         v.pendingFcpLoad = true;
         // #7272秒开验收: fcp动画首帧显示耗时计时起点
@@ -343,6 +441,12 @@ void showImage(int idx) {
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
         if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
+        // #1550: 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
+        if (v.textureId && v.textureIsAnimOwned) {
+            destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
+            v.textureId = (ImTextureID)0;
+            v.textureIsAnimOwned = false;
+        }
 
         // 异步加载 GIF（后台线程预解码所有帧）
         v.pendingGifLoad = true;
@@ -365,13 +469,17 @@ void showImage(int idx) {
 
     // Animated WebP — 仅动画 WebP 走异步加载；静态 WebP 直接走静态图片路径
     if (isWebp) {
-        // 快速检测是否为动画 WebP（只读文件头，不完整解码）
-        bool isAnimated = WebpPlayer::isAnimatedFile(newSource);
-        if (isAnimated) {
+        if (newIsWebpAnim) {
             if (media::available()) media::stop();
             if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
             if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
             if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
+            // #1550: 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
+            if (v.textureId && v.textureIsAnimOwned) {
+                destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
+                v.textureId = (ImTextureID)0;
+                v.textureIsAnimOwned = false;
+            }
 
             // 异步加载 WebP（后台线程解码）
             v.pendingWebpLoad = true;
@@ -397,15 +505,18 @@ void showImage(int idx) {
 
     // Cursor (.ani/.cur/.xcur) — ANI 动画走异步加载；.cur/.xcur 静态走静态路径
     if (isCursor) {
-        std::string ext2 = v.images.entry(idx).path.extension().string();
-        std::transform(ext2.begin(), ext2.end(), ext2.begin(), ::tolower);
-        bool isAni = (ext2 == ".ani");
-        // .ani 也可能是单帧（非动画），需要检测
-        if (isAni && CursorPlayer::isAnimatedFile(newSource)) {
+        // .ani 也可能是单帧（非动画），newIsCursorAnim 已检测
+        if (newIsCursorAnim) {
             if (media::available()) media::stop();
             if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
             if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
             if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
+            // #1550: 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
+            if (v.textureId && v.textureIsAnimOwned) {
+                destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
+                v.textureId = (ImTextureID)0;
+                v.textureIsAnimOwned = false;
+            }
 
             v.pendingCursorLoad = true;
             v.pendingCursorPath = newSource;
@@ -596,7 +707,13 @@ void showImage(int idx) {
             v.images.entry(idx).loadFailed = false;
             v.calcBaseSize(tex.origW, tex.origH);
             v.dimsLoaded = true;
+            // #1550: 静态纹理接管 — 旧动画独占纹理销毁(统一块已处理离开动画场景,
+            // 此处为到达此路径的防御), 新纹理归 textureCache
+            if (v.textureId && v.textureIsAnimOwned) {
+                destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
+            }
             v.textureId = (ImTextureID)(intptr_t)tex.id;
+            v.textureIsAnimOwned = false;
             v.currentTexW = tex.w;
             v.currentTexH = tex.h;
             v.imageDownsampled = tex.downsampled;
@@ -628,6 +745,13 @@ void showImage(int idx) {
         } else {
             // cache miss: 异步入队 quick 解码, 期间保留旧画面（不卡主线程）
             // 物理引擎继续基于旧图 step, 出图瞬间 accumulator 不会累积大 dt → 冲击完整
+            // #1550: 立即清媒体标志 — currentSource 已切但纹理未就绪期间，
+            // 残留的 isVideo/isMusic 会让 renderVideoFrame 继续跑旧视频管线
+            // （把旧视频纹理/尺寸覆盖到新图片上）；pendingImagePath 冻结物理。
+            v.isVideo = false;
+            v.isAnimatedGif = false;
+            v.isMusic = false;
+            v.pendingVideoInit = false;
             v.pendingImagePath = newSource;
             v.pendingImageStartTime = v.currentTime;
             v.images.entry(idx).loadFailed = false;

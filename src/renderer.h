@@ -49,6 +49,11 @@ extern InfoBarClickRect g_infoBarFpsBtn;         // FPS 文字（可点击切换
 /// 渲染视频帧到 GL 纹理（管理暂存/显示纹理交换）
 void renderVideoFrame();
 
+/// #1550: 释放 renderVideoFrame 持有的视频显示纹理（切离视频到动画/图片时
+/// 由 showImage 调用）。否则视频纹理被动画纹理覆盖引用后永久泄漏，
+/// 且切回视频时 s_videoTexSource 未变导致复用死纹理（无画面）。
+void releaseVideoDisplayTexture();
+
 /// 获取最近一次成功解码的视频/GIF SW 帧（RGBA），用于截帧/桌面背景。
 /// 不依赖 renderToSW 的“未消费新帧”语义，暂停时也可取到最后一帧。
 bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH);

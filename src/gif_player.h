@@ -30,6 +30,11 @@ public:
 
     void unload();
 
+    /// #1550 非阻塞取消：在飞异步加载→置中止标志(工作线程在下一检查点退出,
+    /// 毫秒级)立即返回, 绝不 future.wait() 卡主线程; 已加载→等同 unload。
+    /// 切换离开动画时用; 状态清理由工作线程退出时/下次 loadAsync 完成。
+    void abortLoad();
+
     /// 是否正在加载中
     bool isLoading() const;
 

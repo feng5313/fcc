@@ -22,6 +22,8 @@ public:
     bool load(const std::string& path);
     bool loadImpl(const std::string& path);
     void unload();
+    /// #1550 非阻塞取消在飞加载（同 GifPlayer::abortLoad）
+    void abortLoad();
 
     /// 快速检查文件是否为动画光标（只读文件头，不完整解码）
     static bool isAnimatedFile(const std::string& path);

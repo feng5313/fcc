@@ -951,12 +951,11 @@ static void drawAnnotation(ImDrawList* dl, const Annotation& a) {
                         a.color, 0, 0, a.lineWidth);
             break;
         case AnnoType::Text: {
-            // Find font by name in g_fontFamilies, fallback to default
+            // 按需加载字体（懒加载），fallback to default
             ImFont* font = ImGui::GetFont();
             if (!a.fontFamily.empty()) {
-                for (auto& ff : g_fontFamilies) {
-                    if (ff.name == a.fontFamily && ff.font) { font = ff.font; break; }
-                }
+                ImFont* f = ensureFontLoaded(a.fontFamily);
+                if (f) font = f;
             }
             dl->AddText(font, a.fontSize, ImVec2(a.x1, a.y1), a.color, a.text.c_str());
             break;
@@ -2744,8 +2743,8 @@ int runScreenshotMode() {
             ImGui::PushFont(nullptr, uiSize);
         }
         handleScreenshotInput();
-        // Poll async font loading (populates g_fontFamilies for font combo)
-        pollFontLoading(2);
+        // Poll async font scan results (populates g_fontFamilies for font combo, lazy loading)
+        pollFontLoading(0);
         renderScreenshotUI(dt);
         ImGui::PopFont();
         ImGui::Render();
