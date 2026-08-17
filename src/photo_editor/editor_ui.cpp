@@ -1533,6 +1533,8 @@ static bool repeatButton(const char* label, const ImVec2& size){
 
 static bool sliderRow(const char*id,float*v,float mn,float mx,const char* label){
     float lblW=s_sliderLabelW>0?s_sliderLabelW:(ImGui::CalcTextSize(label).x+ImGui::GetStyle().ItemSpacing.x+8.f);
+    float prev=*v;   // #7431: 记录初值, 返回值=值是否真实变化(原无条件return true是笔误,
+                     // 导致动画设置帧率/帧时长滑条每帧markDirty, 保存后立刻退误弹保存确认)
     ImGui::PushID(id);
     float btnW=ImGui::GetFrameHeight()*0.7f;
     float step=(mx-mn)*0.001f;
@@ -1545,10 +1547,11 @@ static bool sliderRow(const char*id,float*v,float mn,float mx,const char* label)
     ImGui::SameLine();
     ImGui::Text("%s",label);
     ImGui::PopID();
-    return true;
+    return std::abs(*v-prev)>0.0001f;
 }
 static bool sliderIntRow(const char*id,int*v,int mn,int mx,const char* label){
     float lblW=s_sliderLabelW>0?s_sliderLabelW:(ImGui::CalcTextSize(label).x+ImGui::GetStyle().ItemSpacing.x+8.f);
+    int prev=*v;   // #7431: 同sliderRow, 返回真实变化
     ImGui::PushID(id);
     float btnW=ImGui::GetFrameHeight()*0.7f;
     int step=std::max(1,(int)((mx-mn)*0.001f+0.5f));
@@ -1561,7 +1564,7 @@ static bool sliderIntRow(const char*id,int*v,int mn,int mx,const char* label){
     ImGui::SameLine();
     ImGui::Text("%s",label);
     ImGui::PopID();
-    return true;
+    return *v!=prev;
 }
 // 返回true表示值被改变
 static bool sliderFloatStepped(const char* id,float*v,float mn,float mx,const char* fmt=nullptr){
