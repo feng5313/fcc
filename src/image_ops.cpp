@@ -130,11 +130,15 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
                                     !fmetas.empty();
     }
     // 零像素解码读取元数据条目(先查有无audio, mpv未就绪也可先判定)
+    // #7418: 动画fcp不自动播文件级audio — 帧级audio由播放器帧切换触发
+    // (imageOpsPlayFrameAudio), 文件级也播会和帧音频双轨冲突; 但fcpAudioAnimMode
+    // 已置位(面板分发依赖), 视频面板对帧音频管线照常可控
     std::vector<fcp::FcpMetadataItem> items;
     if (!fcp::loadFcpMetadataItems(fcpPath, items)) return false;
     const fcp::FcpMetadataItem* audio = nullptr;
     for (auto& it : items) if (it.isAudio()) { audio = &it; break; }
     if (!audio || audio->data.empty()) return false;
+    if (g_viewer.fcpAudioAnimMode) return false;   // 动画fcp: 帧音频路径接管
 
     if (!plugins().mpvAvailable()) {
         // mpv仍在异步加载(首图秒开时常见) → 挂起待重试(不阻塞不放弃)
@@ -250,6 +254,7 @@ bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio) {
     media::setLoop(false);   // 帧音频不循环: 帧时长结束由下一帧条目接替
     g_viewer.fcpAudioActive = true;
     g_viewer.fcpAudioPausedByUser = false;
+    g_viewer.fcpAudioAnimMode = true;   // #7418: 帧音频=动画fcp → 视频面板控制
     dbgPrint("[fcp音频] 帧音频播放: %s (%zu字节)\n",
              audio.name.c_str(), audio.data.size());
     return true;
