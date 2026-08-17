@@ -2162,8 +2162,9 @@ static bool editorSaveFcp(const std::string& path) {
     anim.interpolation = ctx.animGlobalInterp;
     std::vector<ZipEntry> entries;
     if (!fcp::buildFcpEntries(ctx.canvasW, ctx.canvasH, fl, meta, fcpEntryToZip, &entries,
-                              fcp::kDefaultAvifQuality, nullptr, nullptr, &anim,
-                              ctx.metadataItems))   // #7407: 用户元数据条目(文本/二进制/音频)
+                              ctx.globalQuality, nullptr, nullptr, &anim,
+                              ctx.metadataItems,   // #7407: 用户元数据条目(文本/二进制/音频)
+                              ctx.frameQuality))   // #7424: 动画帧序列质量
         return false;
     return writeZipFile(path, entries);
 }
@@ -2762,9 +2763,12 @@ void editorSaveToPathAsync(const std::string& path) {
         snapAnim.enabled = ctx.animMode;
         snapAnim.fps = ctx.animFps > 0 ? ctx.animFps : 12.0;
         snapAnim.interpolation = ctx.animGlobalInterp;
+        float snapGlobalQ = ctx.globalQuality;    // #7424: 全局/帧压缩质量
+        float snapFrameQ = ctx.frameQuality;
         std::vector<fcp::FcpMetadataItem> snapMetaItems = ctx.metadataItems; // #7407: 主线程快照(工作线程只读)
         g_asyncSave.thread = std::thread([threadPath, fl=std::move(fl), meta, snapW, snapH, snapAnim,
-                                          snapMetaItems=std::move(snapMetaItems)]() {
+                                          snapMetaItems=std::move(snapMetaItems),
+                                          snapGlobalQ, snapFrameQ]() {
             std::vector<ZipEntry>& entries = g_asyncSave.entries;
             entries.clear();
             struct Ctx {
@@ -2772,11 +2776,11 @@ void editorSaveToPathAsync(const std::string& path) {
                 std::atomic<float>* progress;
             } c{&entries, &g_asyncSave.progress};
             bool built = fcp::buildFcpEntries(snapW, snapH, fl, meta, fcpEntryToZip, &entries,
-                                              fcp::kDefaultAvifQuality,
+                                              snapGlobalQ,
                                               [](float p, void* u) {
                                                   auto* cc = (Ctx*)u;
                                                   cc->progress->store(p);
-                                              }, &c, &snapAnim, snapMetaItems);
+                                              }, &c, &snapAnim, snapMetaItems, snapFrameQ);
             bool ok = built && writeZipFile(threadPath, entries);
             g_asyncSave.success.store(ok);
             g_asyncSave.progress.store(1.f);

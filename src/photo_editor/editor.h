@@ -319,6 +319,9 @@ struct EditorContext {
     bool animMode = false;          // 动画模式: 图层面板开关, 保存时写 fcc_anim
     double animFps = 12.0;          // 动画帧率
     int animGlobalInterp = 0;       // 全局帧插值: 0=none 1=linear 2=fade
+    // #7424: fcp压缩质量(1-100, 默认95)
+    float globalQuality = 95.f;     // 全局图层压缩质量(avif/webp)
+    float frameQuality = 95.f;      // 动画帧序列压缩质量(anim.avif)
     bool previewMode = false;       // 预览模式: 看图模式渲染fcp动画(保留编辑状态/面板)
 
     // ---- #7407: 用户元数据条目(文本/二进制/音频) ----

@@ -183,6 +183,7 @@ using FcpAppendEntryFn = void(*)(FcpOutEntry entry, void* userData);
 // mimeType → data/*(avif/webp/anim.avif) → stack.xml → metadata.json →
 //   metadata/manifest.json + metadata/data/N (#7407用户元数据) → Thumbnails/thumbnail.avif
 // 动画帧图层(isAnimationFrame=true)打包为单个 data/anim.avif 序列(跨帧压缩)
+// webpQuality=全局图层压缩质量; frameQuality=动画帧序列压缩质量(负值=跟随webpQuality)
 bool buildFcpEntries(int canvasW, int canvasH,
                       const std::vector<FcpLayerInfo>& layers,
                       const std::string& metaJson,
@@ -191,16 +192,19 @@ bool buildFcpEntries(int canvasW, int canvasH,
                       void (*progress)(float, void*) = nullptr,
                       void* progressUser = nullptr,
                       const FcpAnimSettings* anim = nullptr,
-                      const std::vector<FcpMetadataItem>& metaItems = {});
+                      const std::vector<FcpMetadataItem>& metaItems = {},
+                      float frameQuality = -1.f);
 
 // 单文件保存（异步保存线程内部使用；写文件由调用方完成也可以用这个便捷版）
+// webpQuality=全局图层压缩质量; frameQuality=动画帧序列压缩质量(负值=跟随webpQuality)
 bool saveFcpFile(const std::string& path,
                   int canvasW, int canvasH,
                   const std::vector<FcpLayerInfo>& layers,
                   const std::string& metaJson,
                   float webpQuality = kDefaultAvifQuality,
                   const FcpAnimSettings* anim = nullptr,
-                  const std::vector<FcpMetadataItem>& metaItems = {});
+                  const std::vector<FcpMetadataItem>& metaItems = {},
+                  float frameQuality = -1.f);
 
 // ============================================================================
 // 元数据: {dir}/.fcc_cache/{name}.fcc.json 内容读取（内嵌到 metadata.json 用）

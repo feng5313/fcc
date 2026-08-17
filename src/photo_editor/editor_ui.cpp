@@ -3099,6 +3099,19 @@ static void renderLeftPanel(){
                 }
                 if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("所有帧的默认插值方式(帧自身可单独覆盖)"));
             }
+            // #7424: fcp压缩质量设置(保存fcp时生效; 1-100)
+            {
+                float gq = ctx.globalQuality;
+                if(sliderRow("##fcpGQ",&gq,1.f,100.f,_("全局压缩质量"))){
+                    ctx.globalQuality = gq;
+                }
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("保存fcp时普通图层(avif/webp)压缩质量\n100=最高质量最大体积"));
+                float fq = ctx.frameQuality;
+                if(sliderRow("##fcpFQ",&fq,1.f,100.f,_("帧压缩质量"))){
+                    ctx.frameQuality = fq;
+                }
+                if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积"));
+            }
             ImGui::Separator();
             // 选中(多选)动画帧图层设置
             auto sel=ctx.getSelectedIndices();

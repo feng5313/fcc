@@ -817,7 +817,8 @@ bool buildFcpEntries(int canvasW, int canvasH,
                       void (*progress)(float, void*),
                       void* progressUser,
                       const FcpAnimSettings* anim,
-                      const std::vector<FcpMetadataItem>& metaItems) {
+                      const std::vector<FcpMetadataItem>& metaItems,
+                      float frameQuality) {
     if (canvasW <= 0 || canvasH <= 0 || layers.empty()) return false;
 
     auto emit = [&](FcpOutEntry e) {
@@ -876,8 +877,10 @@ bool buildFcpEntries(int canvasW, int canvasH,
         if (!fptrs.empty()) {
             // keyframeInterval=0: libavif自动GOP(真视频压缩模式, 帧间预测编码)
             // =1会强制全关键帧(无跨帧压缩, 体积大)
+            // #7424: frameQuality=动画帧序列专属质量(负值=跟随webpQuality)
+            float fq = frameQuality > 0 ? frameQuality : webpQuality;
             auto seq = avifc::encodeAnimFrames(fptrs, durs, canvasW, canvasH,
-                                               (int)webpQuality, false, 8, 0);
+                                               (int)fq, false, 8, 0);
             if (!seq.empty()) {
                 FcpOutEntry e;
                 e.name = kAnimSeqEntry;
@@ -1203,11 +1206,11 @@ static bool fcpWriteZipFile(const std::string& path, const std::vector<FcpOutEnt
 bool saveFcpFile(const std::string& path, int canvasW, int canvasH,
                   const std::vector<FcpLayerInfo>& layers, const std::string& metaJson,
                   float webpQuality, const FcpAnimSettings* anim,
-                  const std::vector<FcpMetadataItem>& metaItems) {
+                  const std::vector<FcpMetadataItem>& metaItems, float frameQuality) {
     FcpSaveCtx ctx;
     if (!buildFcpEntries(canvasW, canvasH, layers, metaJson,
                           fcpCollectEntry, &ctx, webpQuality, nullptr, nullptr, anim,
-                          metaItems))
+                          metaItems, frameQuality))
         return false;
     return fcpWriteZipFile(path, ctx.entries);
 }
