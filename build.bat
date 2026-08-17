@@ -22,6 +22,15 @@ if /I "%~1"=="install" (
     set "BUILD_CONFIG=%~1"
 )
 
+rem === Determine build output directory ===
+rem Release / install use the default "build" directory; all other configs use
+rem "build_<config>" (e.g. RelWithDebInfo -> build_RelWithDebInfo, Debug -> build_Debug)
+if /I "%BUILD_CONFIG%"=="Release" (
+    set "BUILD_DIR=build"
+) else (
+    set "BUILD_DIR=build_%BUILD_CONFIG%"
+)
+
 rem === Setup MSVC environment ===
 if not defined VCINSTALLDIR (
     call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvarsall.bat" x64
@@ -107,10 +116,10 @@ if not exist "3rd\luajit\src\lua51.lib" (
 rem === CMake configure -- only on first run or when config changes ===
 rem VS generator incremental build (ZERO_CHECK) auto-detects CMakeLists/cache changes and reruns configure
 rem No need to full configure every build -- avoids re-running libwebp SIMD flag tests
-if not exist build mkdir build
-pushd build
+if not exist "%BUILD_DIR%" mkdir "%BUILD_DIR%"
+pushd "%BUILD_DIR%"
 if errorlevel 1 (
-    echo ERROR: Failed to enter build directory
+    echo ERROR: Failed to enter build directory %BUILD_DIR%
     exit /b 1
 )
 copy ..\res\fcc.ico .\ >nul 2>&1
