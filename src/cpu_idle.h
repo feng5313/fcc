@@ -90,9 +90,16 @@ inline int thumbPoolCapacity() {
 
 /// 视频预读池总槽数（含当前播放实例）：随当前空闲核变化，禁止写死常数。
 /// = max(2, 一半空闲核)，且不超过全空闲峰值（thumbPoolCapacity）。
+/// 硬上限 4：焦点集合只有 current±1 —— 1 活跃 + 2 邻居 + 1 冗余已足够。
+/// 必须加硬上限：多核机器（如 64 线程 EPYC）「一半空闲核」可达 31+，
+/// 而降级槽（Ready）不参与步骤1复用、只在满容量时才被覆盖 →
+/// 每切一个视频就新建一个 mpv 实例（~150 线程 + NVDEC 会话 + VRAM 解码面），
+/// 连续播放 20 个视频 = 21 个实例 ≈ 3400 线程，显存/WDDM 被拖垮 → 播放越来越卡。
 inline int videoPrefetchPoolCapacity() {
     int n = parallelBudgetFromIdleCores();
     if (n < 2) n = 2; // 至少当前 + 一个邻居
+    constexpr int kHardCap = 4; // 1 active + ±1 neighbors + 1 spare
+    if (n > kHardCap) n = kHardCap;
     const int peak = thumbPoolCapacity();
     if (n > peak) n = peak;
     return n;

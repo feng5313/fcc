@@ -473,6 +473,12 @@ void VideoPlayer::setStandbyMode(bool standby, bool adjustDemuxer) {
     }
 }
 
+void VideoPlayer::enableHardwareDecode() {
+    if (!m_mpv || !m_useDx11) return; // GL 后端 init 时已 auto-safe，无需切换
+    // 运行时属性：软解→硬解在下一个关键帧生效，不中断播放
+    mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
+}
+
 bool VideoPlayer::init(bool useDx11, bool standby) {
     if (m_mpv) return true;
     m_useDx11 = useDx11;
@@ -486,7 +492,14 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     mpv_set_option_string(m_mpv, "vo", "libmpv");
     if (useDx11) {
         // DX11 backend: SW rendering, use hardware decoding with copy-back
-        mpv_set_option_string(m_mpv, "hwdec", "auto-copy");
+        if (standby) {
+            // 预读槽禁用硬解：首帧 SW 解码足够快，且零 NVDEC 会话 / 零 VRAM
+            // 解码面占用。多个待命实例持 hwdec=auto-copy 会与主播放器争抢
+            // 有限 NVDEC 会话并累积 VRAM 面（显存紧张时引发 WDDM 逐出抖动）。
+            mpv_set_option_string(m_mpv, "hwdec", "no");
+        } else {
+            mpv_set_option_string(m_mpv, "hwdec", "auto-copy");
+        }
         mpv_set_option_string(m_mpv, "vd-lavc-threads", standby ? "2" : "4");
     } else {
         // OpenGL backend: hardware decoding via GL interop

@@ -77,6 +77,9 @@ public:
     /// adjustDemuxer=false：仅改线程优先级（一般应同时缩 demux，避免多槽堆内存）。
     void setStandbyMode(bool standby, bool adjustDemuxer = true);
     bool standbyMode() const { return m_standby; }
+    /// 播放槽切回硬件解码（standby 创建时 hwdec=no；晋升后调用，运行时属性，
+    /// 下一帧起生效。软→硬切换由 mpv 内部在下个关键帧完成，无黑屏）。
+    void enableHardwareDecode();
 
     /// 估算本实例占用（不调用 mpv API，避免与渲染线程死锁）
     size_t estimateMemoryBytes() const;

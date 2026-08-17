@@ -473,6 +473,8 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
 
     to->setStandbyMode(false, true);
     to->setDemuxerProfile(true);
+    // 晋升为播放槽：从 standby 的 hwdec=no 切回硬解（运行时属性，下一帧起生效）
+    to->enableHardwareDecode();
     // 串帧防御：promote 秒切回曾降级的槽时，该实例在待命期间其 mpv 内部状态
     // 可能已被别的文件污染（keep-on 继续解码、迟到的 loadfile 事件、teardown
     // reconfig 等）。先停掉它的渲染线程（幂等：已停则空操作），持 mpvGate 主动
@@ -497,8 +499,11 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
         if (!from->currentPath().empty())
             h->slots[demotedIdx].path = from->currentPath();
         // from 的渲染线程在 437 行已被 pause；若它仍是有画面的当前文件，拉回来
-        if (!from->currentPath().empty())
+        if (!from->currentPath().empty()) {
+            from->setStandbyMode(false, true); // 恢复播放级 demux 配置（468 行曾降为 standby）
+            from->setOutputMuted(false);
             from->resumeRenderThread();
+        }
         return false;
     }
     // 降级过的槽渲染线程可能已 pause；晋升时确保拉起（已是 Ready 但曾被 demote 过）。
@@ -528,6 +533,15 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
             if (!to->currentPath().empty())
                 h->slots[newToIdx].path = to->currentPath();
         }
+        // from 若仍在播放（fromIdx>=0 且非空路径）：恢复播放级 demux 配置 + 拉起渲染线程
+        if (fromIdx >= 0 && !from->currentPath().empty()) {
+            h->activeIdx = fromIdx;
+            h->syncPlayerPtr();
+            s_activeHandle = h;
+            from->setStandbyMode(false, true);
+            from->setOutputMuted(false);
+            from->resumeRenderThread();
+        }
         return false;
     }
     if (h->slots[newToIdx].vp == to) {
@@ -536,12 +550,21 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
         s_activeHandle = h;
     }
 
-    if (from->currentPath().empty()) {
-        h->slots[fromIdx].path.clear();
-        h->slots[fromIdx].state = SlotState::Idle;
-    } else {
-        h->slots[fromIdx].path = from->currentPath();
-        h->slots[fromIdx].state = SlotState::Ready;
+    // 降级槽立即释放资源（stop 而非留 Ready）：prefetch 马上会以 standby 模式
+    // 重新加载新 current 的 ±1 邻居（若旧 active 恰好仍是邻居会立即重载回来）。
+    // 留 Ready 的问题：连续切换视频时降级实例持有 demux 缓存/句柄/解码面，
+    // 旧逻辑只在池满时才覆盖它 → 实例越积越多（线程/NVDEC/VRAM 累积）。
+    // 停止后槽标 Idle，步骤1（复用 Idle 槽）优先复用它 → 池规模稳定。
+    if (!from->currentPath().empty()) {
+        lk.unlock();
+        try { from->stop(); } catch (...) {}
+        lk.lock();
+    }
+    const int fromIdx2 = findSlotIndexByVp(h, from);
+    if (fromIdx2 >= 0 && h->slots[fromIdx2].vp == from) {
+        h->slots[fromIdx2].path.clear();
+        h->slots[fromIdx2].state = SlotState::Idle;
+        h->slots[fromIdx2].loadId++; // 作废遗留回调
     }
     h->slots[newToIdx].path = to->currentPath();
     h->slots[newToIdx].state = SlotState::Idle;
