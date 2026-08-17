@@ -310,16 +310,21 @@ static void toggleFS(){
 
 bool renderVideoControlPanel() {
     auto& v=g_viewer;
-    bool isMedia=(v.isVideo||v.isAnimatedGif)&&media::available();
+    // #7416: 动画fcp内嵌音频(fcpAudioActive+fcpAudioAnimMode)→视频面板控制
+    // (媒体管线播的是fcp音频临时文件, 暂停/进度/音量/倍速均有效; 视频结束跳转不适用)
+    bool fcpAudioCtx = v.fcpAudioActive && v.fcpAudioAnimMode;
+    bool isMedia=((v.isVideo||v.isAnimatedGif)&&!v.isMusic&&media::available())
+                 ||(fcpAudioCtx&&media::available());
     if(!isMedia){s_alpha=0;s_loopApplied=false;s_popupRectValid=false;return false;}
     // 注：s_anyPopupPrev 不在这里重置，因为需要保证 Begin/End 执行来关闭弹出框
     // 重置弹出框跟踪（在渲染过程中重新设置）
     s_popupRectValid = false;
 
     // 文件切换时重新应用循环模式
+    // #7416: fcp音频保持循环(setLoop(true)已由播放处置位, 面板循环模式不覆盖)
     static std::string s_lastAppliedSource;
     std::string curSource = v.currentSource;
-    if(!s_loopApplied || s_lastAppliedSource != curSource){
+    if((!s_loopApplied || s_lastAppliedSource != curSource) && !fcpAudioCtx){
         media::setLoop(s_loopMode==1);
         media::setAudioBalance(g_config.audioBalance);
         media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
@@ -329,8 +334,9 @@ bool renderVideoControlPanel() {
 
     // 列表循环模式：视频结束时自动跳到下一个视频（跳过图片）
     // stop/删文件后 currentSource 已空或未加载：勿按残留 eof 同步 showImage
+    // #7416: fcp动画音频(图片语义, 音频循环)不参与视频列表跳转
     static double s_lastSkipTime = -10.0;
-    if(s_loopMode==2 && !v.currentSource.empty() && media::firstFrameReady()){
+    if(s_loopMode==2 && !fcpAudioCtx && !v.currentSource.empty() && media::firstFrameReady()){
         double dur=media::duration();
         double pos=media::position();
         bool eof = media::eofReached();
@@ -373,8 +379,8 @@ bool renderVideoControlPanel() {
             }
         }
     }
-    // 不循环模式：视频结束时暂停在最后一帧
-    if(s_loopMode==0 && !v.currentSource.empty() && media::firstFrameReady()){
+    // 不循环模式：视频结束时暂停在最后一帧(fcp音频循环播不适用—#7416)
+    if(s_loopMode==0 && !fcpAudioCtx && !v.currentSource.empty() && media::firstFrameReady()){
         double dur=media::duration();
         double pos=media::position();
         bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1);

@@ -1429,12 +1429,19 @@ void renderFrame() {
     // 视频控制面板（独立窗口，在##fcc End之后创建，确保z-order在##fcc之上）
     // 桌面壁纸模式：隐藏所有面板/信息栏
     if (!desktopWallpaperIsActive()) {
-      if (g_viewer.isMusic) {
+      // #7416: fcp音频控制面板分发 —
+      //   动画fcp(含帧动画)→视频面板控制(暂停/进度/音量等);
+      //   非动画fcp但含音频元数据→音乐面板控制(音乐语义: 循环/选曲列表不适用但播放控制一致)
+      //   fcpAudioActive由tryAutoPlayFcpAudio置位(有audio条目才会播), 优先于常规判定
+      bool fcpVideoPanel = g_viewer.fcpAudioActive && g_viewer.fcpAudioAnimMode;
+      bool fcpMusicPanel = g_viewer.fcpAudioActive && !g_viewer.fcpAudioAnimMode;
+      if (g_viewer.isMusic || fcpMusicPanel) {
           renderMusicLyrics();
           renderMusicControlPanel();
       }
-      else
+      else if (!fcpVideoPanel)
           renderVideoControlPanel();
+      // 动画fcp音频(视频面板)在renderVideoControlPanel内部fcpAudioActive分支处理
       // #7412: fcp动画帧歌词 — 看图模式(fcpPlayer)或编辑器预览模式(查询editor)
       {
           std::string lyrics;

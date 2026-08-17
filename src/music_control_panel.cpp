@@ -571,7 +571,10 @@ static void cueSkipTrack(int direction) {
 
 bool renderMusicControlPanel() {
     auto& v=g_viewer;
-    bool isMedia=v.isMusic&&media::available();
+    // #7416: 非动画fcp内嵌音频(fcpAudioActive+!fcpAudioAnimMode)→音乐面板控制
+    bool fcpAudioCtx = v.fcpAudioActive && !v.fcpAudioAnimMode;
+    bool isMedia=(v.isMusic&&media::available())
+                 ||(fcpAudioCtx&&media::available());
     if(!isMedia){s_alpha=0;s_loopApplied=false;s_listPopupOpen=false;s_popupRectValid=false;return false;}
 
     // 重置弹出框跟踪（在渲染过程中重新设置）
@@ -586,8 +589,9 @@ bool renderMusicControlPanel() {
     double cueTrackDur = (cueActive && cueCurT >= 0) ? (cueTrackEnd(cueCurT) - cueTrackStart) : 0;
 
     // 文件切换时重新应用循环模式（showImage 中 setLoop(false) 重置了 m_loop）
+    // #7416: fcp音频保持循环(setLoop(true)已由播放处置位, 面板循环模式不覆盖)
     static std::string s_lastAppliedSource;
-    if(!s_loopApplied || s_lastAppliedSource != curSource){
+    if((!s_loopApplied || s_lastAppliedSource != curSource) && !fcpAudioCtx){
         media::setLoop(s_loopMode==1);
         media::setAudioBalance(g_config.audioBalance);
         media::setEqualizer(EQ_BAND_FREQS, g_config.eqGains, EQ_BAND_COUNT);
@@ -597,10 +601,11 @@ bool renderMusicControlPanel() {
 
     // 列表循环模式：音乐结束时自动跳到下一首
     // 使用 eof-reached 属性（可靠检测 keep-open 暂停的 EOF），辅以位置检测
+    // #7416: fcp非动画音频(图片语义)不参与列表循环跳转 — 图片常驻, 音频循环播
     static double s_lastSkipTime = -10.0;
     static double s_lastStatusLog = -10.0;
     static double s_lastCueTrackJump = -10.0;
-    if(s_loopMode==2){
+    if(s_loopMode==2 && !fcpAudioCtx){
         double dur=media::duration();
         double pos=media::position();
         bool eof = media::eofReached();
@@ -643,8 +648,8 @@ bool renderMusicControlPanel() {
             s_loopApplied = false; // 强制下一帧重新 apply loop（确保新文件 loop-file=no）
         }
     }
-    // 不循环模式：结束时暂停
-    if(s_loopMode==0){
+    // 不循环模式：结束时暂停(fcp音频循环播不适用—#7416图片语义)
+    if(s_loopMode==0 && !fcpAudioCtx){
         double dur=media::duration();
         double pos=media::position();
         bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1 && !media::isPaused());
@@ -2276,7 +2281,7 @@ void renderMusicLyrics() {
 // ============================================================================
 // #7412: fcp动画帧歌词渲染 — 帧text元数据显示为歌词(直到下一帧文本代替)
 // 看图模式(fcpPlayer)与编辑器预览模式(s_previewPlayer经editor查询)共用
-// 样式复用音乐歌词配置(字体/颜色/阴影), 位置=图片底部下方居中
+// 样式复用音乐歌词配置(字体/颜色/阴影), 位置=图片底部内部居中(#7415: 原为图片下方)
 // ============================================================================
 static std::string s_fcpLyricsCache;   // 上帧歌词(变化时触发重绘)
 
@@ -2291,14 +2296,16 @@ void renderFcpFrameLyrics(const std::string& lyrics) {
         v.needsUpdate = true;   // 歌词变化触发重绘
     }
 
-    // 位置: 图片底部下方10px, 水平跟随图片中心
-    float imgBottomY;
+    // 位置: 图片底部内部(底边留8px内边距), 水平跟随图片中心 (#7415)
+    float imgBottomY, imgTopY;
     if (v.baseH > 0.0f) {
         float aabbX, aabbY, aabbW, aabbH;
         v.displayQuadAABB(aabbX, aabbY, aabbW, aabbH);
         imgBottomY = aabbY + aabbH;
+        imgTopY = aabbY;
     } else {
         imgBottomY = v.screenH;
+        imgTopY = 0;
     }
     float imgCX = v.screenW * 0.5f + v.offsetX;
 
@@ -2311,7 +2318,7 @@ void renderFcpFrameLyrics(const std::string& lyrics) {
     ImGui::PushFont(lyricsFont, fontSize);
     ImFont* font = ImGui::GetFont();
 
-    // 多行支持: 帧文本按\n分行, 从底部向上排列(最多8行防溢出)
+    // 多行支持: 帧文本按\n分行, 最后一行底边贴图片底部内边距, 整体向上排(最多8行防溢出)
     std::vector<std::string> lines;
     {
         size_t start = 0;
@@ -2325,7 +2332,11 @@ void renderFcpFrameLyrics(const std::string& lyrics) {
         while (!lines.empty() && lines.back().empty()) lines.pop_back(); // 去尾部空行
     }
     float lineH = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, "Ay").y;
-    float textBottomY = imgBottomY + dpi(10.0f) + (float)lines.size() * lineH;
+    // 底边=图片底部内缩8px; 行数多超出图片顶部时整体下移到图片顶部(保内容完整)
+    float textBottomY = imgBottomY - dpi(8.0f);
+    float textTopY = textBottomY - (float)lines.size() * lineH;
+    if (textTopY < imgTopY + dpi(4.0f)) textTopY = imgTopY + dpi(4.0f);
+    textBottomY = textTopY + (float)lines.size() * lineH;
     if (textBottomY > v.screenH - 4) textBottomY = v.screenH - 4;   // 屏幕下边clamp
 
     for (int li = (int)lines.size() - 1; li >= 0; li--) {

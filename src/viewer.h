@@ -173,6 +173,9 @@ struct ViewerState {
     bool fcpAudioActive = false;
     bool fcpAudioPausedByUser = false;  // 用户主动暂停过(切图回来不自动恢复播)
     std::string fcpAudioPendingPath;    // mpv插件未就绪时的待播放路径(每帧重试)
+    // #7416: fcp音频控制面板模式 — true=动画fcp(视频面板控制), false=非动画fcp(音乐面板控制)
+    // 由tryAutoPlayFcpAudio按fcp动画状态置位; 面板显示判定用
+    bool fcpAudioAnimMode = false;
 
     // 延迟视频初始化（等待MPV插件异步加载完成）
     bool pendingVideoInit = false;

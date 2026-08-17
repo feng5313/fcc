@@ -113,6 +113,7 @@ bool imageOpsToggleFcpAudioPause() {
 // 尝试自动播放fcp内嵌音频元数据(看图模式/预览模式显示fcp后调用)
 // mpv插件异步加载中 → 挂到fcpAudioPendingPath由主循环每帧重试(imageOpsPollFcpAudio)
 // 返回true=已触发播放或已挂起待重试
+// #7416: 按fcp动画状态置fcpAudioAnimMode — 动画→视频面板控制, 非动画→音乐面板控制
 static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
     if (fcpPath.empty()) return false;
     std::string ext = fcpPath;
@@ -121,6 +122,13 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
     ext = ext.substr(dot);
     for (auto& c : ext) c = (char)tolower((unsigned char)c);
     if (ext != ".fcp") return false;
+    // #7416: 判定fcp动画模式(动画帧元数据纯文本解析, 零像素解码; 有动画帧=动画fcp)
+    {
+        std::vector<fcp::FcpFrameMeta> fmetas;
+        std::string seqEntry;
+        g_viewer.fcpAudioAnimMode = fcp::loadFcpFrameMetas(fcpPath, fmetas, seqEntry) &&
+                                    !fmetas.empty();
+    }
     // 零像素解码读取元数据条目(先查有无audio, mpv未就绪也可先判定)
     std::vector<fcp::FcpMetadataItem> items;
     if (!fcp::loadFcpMetadataItems(fcpPath, items)) return false;

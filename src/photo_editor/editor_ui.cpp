@@ -1652,47 +1652,62 @@ struct MetaEditState {
     std::string textBuf;      // 文本编辑缓冲(应用前与item.data分离)
     bool textLoaded = false;  // textBuf已从item载入
 };
-// 元数据列表UI状态(文件级/帧级各一份): 添加行输入 + 条目编辑态
+// 元数据列表UI状态(文件级/帧级各一份): 条目编辑态+分类折叠态
 struct MetaListUiState {
-    int newType = 0;                        // 0=文本 1=二进制 2=音频
-    char newName[128] = "";
     std::vector<MetaEditState> editStates;  // 条目展开编辑状态(按条目下标)
     Layer* ownerLayer = nullptr;            // 帧级面板: 当前编辑图层(切换时重置编辑态)
+    // #7415: "文本"/"文件"两个可折叠分类的展开态(添加时自动展开相应类别)
+    bool textOpen = true;
+    bool fileOpen = true;
+    int nextAutoName = 1;                   // 自动名计数(文本N)
 };
 static MetaListUiState s_fileMetaUi;    // 文件级"元数据"类别(renderInlinePanels)
 static MetaListUiState s_frameMetaUi;   // 帧级"元数据项目"(动画设置类别内, #7412)
-// 前向声明: 元数据列表通用渲染(定义在renderInlinePanels之后, 两面板共用)
+// 前向声明: 元数据列表通用渲染+单条目渲染(定义在renderInlinePanels之后, 两面板共用)
 static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>& items,
                                     MetaListUiState& ui, Layer* ownerLayer);
+static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>& items,
+                           MetaListUiState& ui, size_t mi);
 static MetaEditState& getMetaEditStateIn(std::vector<MetaEditState>& st, size_t idx) {
     if (st.size() < idx + 1) st.resize(idx + 1);
     return st[idx];
 }
 
-// 浏览文件并导入为元数据条目(二进制/音频); type="binary"|"audio"
+// 浏览文件并导入为元数据条目; #7415: 自动识别音频格式(扩展名)标记为audio,否则binary
 // nameHint: 新条目名称提示(空则用文件名)
 // targetLayer: #7412 帧级导入目标图层(nullptr=文件级ctx.metadataItems)
 // #7407 元数据导入任务(工作线程生产, 主线程renderEditorPanels消费)
-struct MetaImportJob { std::string type, name; std::vector<uint8_t> bytes; Layer* target = nullptr; };
+struct MetaImportJob { std::string type, name, ext; std::vector<uint8_t> bytes; Layer* target = nullptr; };
 static std::mutex s_metaImportMtx;
 static std::vector<MetaImportJob> s_metaImportQueue;
 
-static void browseAndImportMetadataFile(EditorContext& ctx, const char* type, const char* nameHint,
+// #7415: 按扩展名识别音频格式(对话框过滤表同源)
+static bool metaExtIsAudio(const std::string& ext) {
+    static const char* kAudioExts[] = {
+        "mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "opus", "wma", "ape",
+        "mka", "aiff", "aif", "amr", "mid", "midi", "ac3", "dts", "alac", "caf", "cue"
+    };
+    std::string e = ext;
+    for (auto& c : e) c = (char)tolower((unsigned char)c);
+    if (!e.empty() && e[0] == '.') e = e.substr(1);
+    for (const char* a : kAudioExts) if (e == a) return true;
+    return false;
+}
+
+static void browseAndImportMetadataFile(EditorContext& ctx, const char* nameHint,
                                          Layer* targetLayer = nullptr) {
     (void)ctx;   // 状态更新延后到主线程drain
 #ifdef _WIN32
     // COM对话框需STA线程: 与"打开为图层"一致, 用独立线程
-    std::thread([typeStr = std::string(type), nameStr = std::string(nameHint ? nameHint : ""),
-                 targetLayer]() {
+    // #7415: 无类型参数 — 全部文件可选, 导入后按扩展名自动识别音频
+    std::thread([nameStr = std::string(nameHint ? nameHint : ""), targetLayer]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         wchar_t szFile[MAX_PATH] = L"";
         OPENFILENAMEW ofn = {};
         ofn.lStructSize = sizeof(ofn);
         ofn.lpstrFile = szFile;
         ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrFilter = (typeStr == "audio")
-            ? L"音频文件\0*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts;*.alac;*.caf;*.cue\0所有文件\0*.*\0"
-            : L"所有文件\0*.*\0";
+        ofn.lpstrFilter = L"所有文件\0*.*\0";
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
         if (GetOpenFileNameW(&ofn)) {
             // UTF-16 → UTF-8
@@ -1711,18 +1726,17 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* type, co
             bool ok = (f.good() || f.eof()) && !bytes.empty();
             f.close();
             if (!ok) return;
-            // 名称: 提示名 > 文件名(无扩展名)
+            // 名称: 提示名 > 文件名(无扩展名); 扩展名单独携带(#7415音频识别)
             MetaImportJob job;
-            job.type = typeStr;
-            job.name = nameStr;
-            if (job.name.empty()) {
-                std::string fn = utf8Path;
-                auto slash = fn.find_last_of("\\/");
-                if (slash != std::string::npos) fn = fn.substr(slash + 1);
-                auto dot = fn.find_last_of('.');
-                if (dot != std::string::npos) fn = fn.substr(0, dot);
-                job.name = fn;
+            std::string fn = utf8Path;
+            auto slash = fn.find_last_of("\\/");
+            if (slash != std::string::npos) fn = fn.substr(slash + 1);
+            auto dot = fn.find_last_of('.');
+            if (dot != std::string::npos) {
+                job.ext = fn.substr(dot + 1);
+                fn = fn.substr(0, dot);
             }
+            job.name = nameStr.empty() ? fn : nameStr;
             job.bytes = std::move(bytes);
             job.target = targetLayer;
             // 队列交付主线程(EditorContext可能正被渲染遍历, 跨线程写不安全)
@@ -1750,7 +1764,8 @@ static void drainMetadataImportQueue() {
     for (auto& j : jobs) {
         fcp::FcpMetadataItem it;
         it.name = std::move(j.name);
-        it.type = j.type == "audio" ? "audio" : "binary";
+        // #7415: 扩展名自动识别音频格式(无类型选择UI)
+        it.type = metaExtIsAudio(j.ext) ? "audio" : "binary";
         it.data = std::move(j.bytes);
         // #7412: 帧级导入(target图层存活校验 — 图层可能在导入期间被删除/合并)
         if (j.target) {
@@ -1760,6 +1775,8 @@ static void drainMetadataImportQueue() {
             if (alive) {
                 j.target->frameMetadata.push_back(std::move(it));
                 ctx.metadataDirty = true;
+                s_fileMetaUi.fileOpen = true;    // #7415: 展开文件类别(文件/帧级面板共用倾向)
+                s_frameMetaUi.fileOpen = true;
                 g_viewer.showToast(_("帧元数据已导入"));
             } else {
                 g_viewer.showToast(_("帧元数据导入失败: 图层已删除"));
@@ -1768,6 +1785,7 @@ static void drainMetadataImportQueue() {
         }
         ctx.metadataItems.push_back(std::move(it));
         ctx.metadataDirty = true;
+        s_fileMetaUi.fileOpen = true;            // #7415: 添加时展开文件类别
         g_viewer.showToast(_("元数据已导入"));
     }
 }
@@ -2021,6 +2039,102 @@ static void renderInlinePanels(){
 // ownerLayer: 帧级目标图层(nullptr=文件级); 所有修改置ctx.metadataDirty
 // 注: 条目容器变化(增删)时编辑态下标错位 — 下帧重绘自愈
 // ============================================================================
+// ============================================================================
+// #7415: 元数据单条目渲染 — renderMetadataItemsList的两个分类内调用
+// 每条目 = [▼/▶] [删除](右对齐) / 名称(可改) / 大小
+// 展开: 文本=多行编辑(自动应用) / 二进制=导出+hex预览 / 音频=导出
+// 返回false=条目已删除(调用方break, 下帧重绘)
+// ============================================================================
+static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>& items,
+                           MetaListUiState& ui, size_t mi) {
+    auto& item = items[mi];
+    ImGui::PushID((int)mi);
+
+    // ── 第一行: [▼/▶展开钮] [删除](右对齐) ──
+    bool& headerOpen = getMetaEditStateIn(ui.editStates, mi).open;
+    {
+        if(ImGui::SmallButton(headerOpen ? "▼" : "▶")) headerOpen = !headerOpen;
+        // 删除按钮右对齐(独立按钮, 不与其它控件重叠)
+        float delBtnW = ImGui::CalcTextSize(_("删除")).x + ImGui::GetStyle().FramePadding.x * 2 + 6;
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - delBtnW);
+        if(ImGui::SmallButton(_("删除"))){
+            items.erase(items.begin() + mi);
+            ctx.metadataDirty = true;
+            ImGui::PopID();
+            return false; // vector已变, 调用方退出本轮(下一帧重绘)
+        }
+    }
+    // ── 第二行: 名称编辑(占满宽度) ──
+    {
+        char nameBuf[256];
+        strncpy(nameBuf, item.name.c_str(), 255); nameBuf[255] = 0;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        if(ImGui::InputTextWithHint("##mname", _("名称"), nameBuf, sizeof(nameBuf))){
+            item.name = nameBuf;
+            ctx.metadataDirty = true;
+        }
+    }
+    // ── 第三行: 大小显示 ──
+    {
+        char szBuf[64];
+        double sz = (double)item.data.size();
+        const char* unit = "B";
+        if(sz > 1024*1024){ sz /= 1024*1024; unit = "MB"; }
+        else if(sz > 1024){ sz /= 1024; unit = "KB"; }
+        snprintf(szBuf, sizeof(szBuf), "%.1f %s", sz, unit);
+        ImGui::TextDisabled("%s: %s", _("大小"), szBuf);
+    }
+
+    // ── 展开区: 编辑内容 ──
+    if(headerOpen){
+        ImGui::Indent(8.f);
+        if(item.isText()){
+            // #7412: 文本输入自动应用(无"应用文本"按钮) — 编辑即写回条目
+            // 缓冲策略: mes.textBuf持有编辑态(首次展开载入), 每帧InputText
+            // 直接操作条目data(IsItemEdited才写, 避免每帧无谓赋值)
+            MetaEditState& mes = getMetaEditStateIn(ui.editStates, mi);
+            if(!mes.textLoaded){
+                size_t n = std::min<size_t>(item.data.size(), 65536);
+                mes.textBuf.assign((const char*)item.data.data(), n);
+                mes.textLoaded = true;
+            }
+            static char s_textEdit[65536 + 1]; // 单条目编辑缓冲(顺序渲染互不冲突)
+            {
+                size_t n = std::min<size_t>(mes.textBuf.size(), 65536);
+                memcpy(s_textEdit, mes.textBuf.data(), n);
+                s_textEdit[n] = 0;
+            }
+            if(ImGui::InputTextMultiline("##mtext", s_textEdit, sizeof(s_textEdit),
+                                          ImVec2(-1, ImGui::GetTextLineHeight() * 6))){
+                mes.textBuf = s_textEdit;          // 回写编辑态
+                item.data.assign(mes.textBuf.begin(), mes.textBuf.end()); // 自动应用
+                ctx.metadataDirty = true;
+            }
+        } else {
+            // 二进制/音频: 只能导出+替换文件(不能直接编辑字节)
+            if(ImGui::SmallButton(_("导出到文件..."))){
+                exportMetadataItemToFile(item);
+            }
+            if(item.isBinary()){
+                // 二进制: 前64字节十六进制预览
+                ImGui::Spacing();
+                size_t previewN = std::min<size_t>(item.data.size(), 64);
+                for(size_t b = 0; b < previewN; b += 16){
+                    char line[80]; int off = 0;
+                    for(size_t k = 0; k < 16 && b + k < previewN; k++)
+                        off += snprintf(line + off, sizeof(line) - off, "%02X ", item.data[b + k]);
+                    ImGui::TextUnformatted(line);
+                }
+                if(item.data.size() > 64) ImGui::TextDisabled("...");
+            }
+        }
+        ImGui::Unindent(8.f);
+    }
+    ImGui::Separator();
+    ImGui::PopID();
+    return true;
+}
+
 static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>& items,
                                     MetaListUiState& ui, Layer* ownerLayer) {
     // 帧级: 切换目标图层时重置编辑态(同名下标错位防脏写文本)
@@ -2030,139 +2144,78 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     }
     ImGui::PushID(ownerLayer ? "frameMeta" : "fileMeta"); // 面板内控件ID隔离
 
-
-        // 添加行: 类型选择 + 名称输入 + [添加文本/导入文件] [全部折叠]
-        {
-            const char* types[] = {_("文本"), _("二进制"), _("音频")};
-            float labelW = ImGui::CalcTextSize(_("类型")).x + ImGui::GetStyle().ItemSpacing.x;
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - labelW);
-            ImGui::Combo(_("类型"), &ui.newType, types, 3);
-        }
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-        ImGui::InputTextWithHint("##metaname", _("名称"), ui.newName, sizeof(ui.newName));
+    // #7415: 添加行 = [添加文本] [导入文件] 两按钮(无类型下拉/名称输入)
+    // 添加文本: 自动名"文本N", 名称自动复制到文本内容
+    // 导入文件: 扩展名自动识别音频(audio)/其他(binary), 名称=文件名
+    {
         float btnW2 = (ImGui::GetContentRegionAvail().x - 4) * 0.5f;
-        if(ui.newType == 0){
-            // 文本: 直接添加空文本条目(随后在列表中编辑)
-            if(ImGui::Button(_("添加文本"), ImVec2(btnW2, 0))){
-                fcp::FcpMetadataItem it;
-                it.name = ui.newName[0] ? ui.newName : _("文本");
-                it.type = "text";
-                items.push_back(std::move(it));
-                ctx.metadataDirty = true;
-                ui.newName[0] = 0;
-            }
-        } else {
-            // 二进制/音频: 浏览文件导入字节(#7412: ownerLayer非空→导入到帧级)
-            if(ImGui::Button(ui.newType == 2 ? _("导入音频文件") : _("导入二进制文件"), ImVec2(btnW2, 0))){
-                browseAndImportMetadataFile(ctx, ui.newType == 2 ? "audio" : "binary", ui.newName, ownerLayer);
-            }
+        if(ImGui::Button(_("添加文本"), ImVec2(btnW2, 0))){
+            fcp::FcpMetadataItem it;
+            char autoName[64];
+            snprintf(autoName, sizeof(autoName), "%s%d", _("文本"), ui.nextAutoName++);
+            it.name = autoName;
+            it.type = "text";
+            // #7415: 名称自动复制到文本内容(随后可直接编辑)
+            it.data.assign(it.name.begin(), it.name.end());
+            items.push_back(std::move(it));
+            // 展开新条目编辑+文本类别
+            getMetaEditStateIn(ui.editStates, items.size() - 1).open = true;
+            ui.textOpen = true;
+            ctx.metadataDirty = true;
         }
         ImGui::SameLine(0, 4);
-        if(ImGui::Button(_("全部折叠"), ImVec2(btnW2, 0))){
-            for(auto& st : ui.editStates) st.open = false;
+        if(ImGui::Button(_("导入文件"), ImVec2(btnW2, 0))){
+            // #7412: ownerLayer非空→导入到帧级; 完成时drain展开文件类别
+            browseAndImportMetadataFile(ctx, "", ownerLayer);
         }
-        ImGui::Spacing();
-        ImGui::Separator();
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
 
-        // 列表: 每条目 = [▼/▶类型按钮] [删除](右对齐) / 名称(可改) / 大小
-        //        展开: 文本=多行编辑(自动应用) / 二进制=导出+hex预览 / 音频=导出
-        // #7412修复: 独立行布局 — 类型按钮/名称/删除各自独立不重叠
-        if(items.empty()){
-            ImGui::TextDisabled("%s",_("暂无元数据"));
-        }
+    // #7415: 条目分"文本"/"文件"两个可折叠分类
+    int nText = 0, nFile = 0;
+    for (auto& it : items) { if (it.isText()) nText++; else nFile++; }
+
+    // ── 分类头: [▼文本 (N)] ──
+    {
+        char head[64];
+        snprintf(head, sizeof(head), "%s 文本 (%d)", ui.textOpen ? "▼" : "▶", nText);
+        if (ImGui::SmallButton(head)) ui.textOpen = !ui.textOpen;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("文本条目(可编辑内容)"));
+    }
+    if (ui.textOpen) {
+        ImGui::Indent(6.f);
+        bool anyText = false;
         for(size_t mi = 0; mi < items.size(); mi++){
-            auto& item = items[mi];
-            ImGui::PushID((int)mi);
-
-            // ── 第一行: [▼/▶类型按钮] [删除](右对齐) ──
-            bool& headerOpen = getMetaEditStateIn(ui.editStates, mi).open;
-            {
-                const char* typeLabel = item.isAudio() ? _("音频") :
-                                        (item.isBinary() ? _("二进制") : _("文本"));
-                char headBtn[48];
-                snprintf(headBtn, sizeof(headBtn), "%s %s##h", headerOpen ? "▼" : "▶", typeLabel);
-                if(ImGui::SmallButton(headBtn)) headerOpen = !headerOpen;
-                // 删除按钮右对齐(独立按钮, 不与其它控件重叠)
-                float delBtnW = ImGui::CalcTextSize(_("删除")).x + ImGui::GetStyle().FramePadding.x * 2 + 6;
-                ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - delBtnW);
-                if(ImGui::SmallButton(_("删除"))){
-                    items.erase(items.begin() + mi);
-                    ctx.metadataDirty = true;
-                    ImGui::PopID();
-                    break; // vector已变, 退出本轮循环(下一帧重绘)
-                }
-            }
-            // ── 第二行: 名称编辑(占满宽度) ──
-            {
-                char nameBuf[256];
-                strncpy(nameBuf, item.name.c_str(), 255); nameBuf[255] = 0;
-                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-                if(ImGui::InputTextWithHint("##mname", _("名称"), nameBuf, sizeof(nameBuf))){
-                    item.name = nameBuf;
-                    ctx.metadataDirty = true;
-                }
-            }
-            // ── 第三行: 大小显示 ──
-            {
-                char szBuf[64];
-                double sz = (double)item.data.size();
-                const char* unit = "B";
-                if(sz > 1024*1024){ sz /= 1024*1024; unit = "MB"; }
-                else if(sz > 1024){ sz /= 1024; unit = "KB"; }
-                snprintf(szBuf, sizeof(szBuf), "%.1f %s", sz, unit);
-                ImGui::TextDisabled("%s: %s", _("大小"), szBuf);
-            }
-
-            // ── 展开区: 编辑内容 ──
-            if(headerOpen){
-                ImGui::Indent(8.f);
-                if(item.isText()){
-                    // #7412: 文本输入自动应用(无"应用文本"按钮) — 编辑即写回条目
-                    // 缓冲策略: mes.textBuf持有编辑态(首次展开载入), 每帧InputText
-                    // 直接操作条目data(IsItemEdited才写, 避免每帧无谓赋值)
-                    MetaEditState& mes = getMetaEditStateIn(ui.editStates, mi);
-                    if(!mes.textLoaded){
-                        size_t n = std::min<size_t>(item.data.size(), 65536);
-                        mes.textBuf.assign((const char*)item.data.data(), n);
-                        mes.textLoaded = true;
-                    }
-                    static char s_textEdit[65536 + 1]; // 单条目编辑缓冲(顺序渲染互不冲突)
-                    {
-                        size_t n = std::min<size_t>(mes.textBuf.size(), 65536);
-                        memcpy(s_textEdit, mes.textBuf.data(), n);
-                        s_textEdit[n] = 0;
-                    }
-                    if(ImGui::InputTextMultiline("##mtext", s_textEdit, sizeof(s_textEdit),
-                                                  ImVec2(-1, ImGui::GetTextLineHeight() * 6))){
-                        mes.textBuf = s_textEdit;          // 回写编辑态
-                        item.data.assign(mes.textBuf.begin(), mes.textBuf.end()); // 自动应用
-                        ctx.metadataDirty = true;
-                    }
-                } else {
-                    // 二进制/音频: 只能导出+替换文件(不能直接编辑字节)
-                    if(ImGui::SmallButton(_("导出到文件..."))){
-                        exportMetadataItemToFile(item);
-                    }
-                    if(item.isBinary()){
-                        // 二进制: 前64字节十六进制预览
-                        ImGui::Spacing();
-                        size_t previewN = std::min<size_t>(item.data.size(), 64);
-                        for(size_t b = 0; b < previewN; b += 16){
-                            char line[80]; int off = 0;
-                            for(size_t k = 0; k < 16 && b + k < previewN; k++)
-                                off += snprintf(line + off, sizeof(line) - off, "%02X ", item.data[b + k]);
-                            ImGui::TextUnformatted(line);
-                        }
-                        if(item.data.size() > 64) ImGui::TextDisabled("...");
-                    }
-                }
-                ImGui::Unindent(8.f);
-            }
-            ImGui::Separator();
-            ImGui::PopID();
+            if(!items[mi].isText()) continue;
+            anyText = true;
+            renderMetaItem(ctx, items, ui, mi);
         }
+        if(!anyText) ImGui::TextDisabled("%s",_("无文本条目"));
+        ImGui::Unindent(6.f);
+    }
+
+    // ── 分类头: [▼文件 (N)] ──
+    {
+        char head[64];
+        snprintf(head, sizeof(head), "%s 文件 (%d)", ui.fileOpen ? "▼" : "▶", nFile);
+        if (ImGui::SmallButton(head)) ui.fileOpen = !ui.fileOpen;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", _("音频/二进制文件条目(可导出)"));
+    }
+    if (ui.fileOpen) {
+        ImGui::Indent(6.f);
+        bool anyFile = false;
+        for(size_t mi = 0; mi < items.size(); mi++){
+            if(items[mi].isText()) continue;
+            anyFile = true;
+            renderMetaItem(ctx, items, ui, mi);
+        }
+        if(!anyFile) ImGui::TextDisabled("%s",_("无文件条目"));
+        ImGui::Unindent(6.f);
+    }
     ImGui::PopID();
 }
+
 
 
 
