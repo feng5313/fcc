@@ -748,7 +748,7 @@ bool renderVideoControlPanel() {
         {4, spdBtnW, 1, true},                    // Speed
         {5, timeW, 2, true},                      // Time (gap before + gap after)
         {6, btnS*4, 4, true},                     // RW+FB+FD+FF (4 buttons)
-        {7, btnS*2, 2, !fcpAudioCtx},            // Prev+Next (#7418: fcp音频上下文禁用切换文件)
+        {7, btnS*2, 2, !editor::isEditorActive()},   // Prev+Next (#7423: 看图模式动画开启切换; 编辑器预览禁用)
         {8, btnS, 1, true},                       // Loop
         {10, pbS, 1, true},                       // Mute
         {9, volW, 1, true},                       // Volume
@@ -1184,8 +1184,9 @@ bool renderVideoControlPanel() {
      curX+=pbS+gap;
     }
 
-    // 电源按钮（红色字体，右对齐，点击退出）#7418: fcp音频上下文禁用退出
-    if(!fcpAudioCtx){
+    // 电源按钮（红色字体，右对齐，点击退出）
+    // #7418: 编辑器预览模式禁用退出; #7423: 看图模式所有动画(fcp含音频)开启
+    if(!editor::isEditorActive()){
         float powerX = panelX + panelW - 8.0f - powerBtnW;
         ImGui::SetCursorScreenPos({powerX, btnY});
         ImGuiWindow* w = ImGui::GetCurrentWindow();

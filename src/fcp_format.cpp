@@ -1231,6 +1231,74 @@ std::string loadFcpMetadata(const std::string& path) {
     return std::string(mb.begin(), mb.end());
 }
 
+// #7407: 替换FCP内嵌metadata.json并重写文件 — 零像素解码, 其余条目原样保留
+// (看图模式"保存到文件元数据": 曲线/物理参数烘焙进fcp; STORED重写全部条目)
+bool writeFcpMetadata(const std::string& path, const std::string& metaJson) {
+    if (metaJson.empty()) return false;
+    // 读原文件全部条目(mmap大文件零拷贝)
+    MappedFile mapped;
+    std::vector<uint8_t> fileBytes;
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    if (mapped.open(path) && mapped.ok() && mapped.size() > 0) {
+        data = mapped.data(); size = mapped.size();
+    } else {
+        if (!readFileBytesImpl(path, fileBytes) || fileBytes.empty()) return false;
+        data = fileBytes.data(); size = fileBytes.size();
+    }
+    auto entries = zipReadEntries(data, size);
+    int mtIdx = zipFindFile(entries, "mimetype");
+    if (mtIdx < 0) return false;
+    auto mtb = zipExtractFile(data, size, entries[mtIdx]);
+    std::string mt(mtb.begin(), mtb.end());
+    if (mt != kMimetype) return false;
+
+    // 收集全部条目(解压后的原始字节), 替换/插入 metadata.json
+    FcpSaveCtx ctx;
+    bool metaWritten = false;
+    for (auto& e : entries) {
+        if (e.name == "metadata.json") {
+            FcpOutEntry ne;
+            ne.name = e.name;
+            ne.data.assign(metaJson.begin(), metaJson.end());
+            ne.crc32_val = fcpCrc32(ne.data.data(), ne.data.size());
+            ctx.entries.push_back(std::move(ne));
+            metaWritten = true;
+            continue;
+        }
+        auto eb = zipExtractFile(data, size, e);
+        if (eb.empty() && e.uncompressedSize > 0) return false;   // 条目损坏: 不破坏原文件
+        FcpOutEntry ne;
+        ne.name = e.name;
+        ne.data = std::move(eb);
+        ne.crc32_val = e.crc32_val;
+        ctx.entries.push_back(std::move(ne));
+    }
+    if (!metaWritten) {
+        FcpOutEntry ne;
+        ne.name = "metadata.json";
+        ne.data.assign(metaJson.begin(), metaJson.end());
+        ne.crc32_val = fcpCrc32(ne.data.data(), ne.data.size());
+        ctx.entries.push_back(std::move(ne));
+    }
+    // 先写临时文件再原子替换(防写失败破坏原文件)
+    std::string tmpPath = path + ".tmpmeta";
+    if (!fcpWriteZipFile(tmpPath, ctx.entries)) return false;
+    std::error_code ec;
+    fs::rename(fs::u8path(tmpPath), fs::u8path(path), ec);
+    if (ec) {
+        // Windows下rename到已存在目标可能失败: 先删目标
+        fs::remove(fs::u8path(path), ec);
+        ec.clear();
+        fs::rename(fs::u8path(tmpPath), fs::u8path(path), ec);
+        if (ec) {
+            fs::remove(fs::u8path(tmpPath), ec);
+            return false;
+        }
+    }
+    return true;
+}
+
 // ============================================================================
 // #7407: 轻量读FCP全部用户元数据条目(零像素解码) — 看图/预览音频自动播放判定用
 // 只读 mimetype + metadata/manifest.json + metadata/data/N, 不解码任何图层像素

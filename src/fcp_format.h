@@ -213,6 +213,11 @@ std::string readSidecarFccJson(const std::string& imagePath);
 // 返回空串 = 无metadata或非fcp
 std::string loadFcpMetadata(const std::string& path);
 
+// #7407: 替换FCP内嵌metadata.json并重写文件(零像素解码, 其余条目原样保留)
+// 用于看图模式"保存到文件元数据"(曲线/物理参数烘焙进fcp)
+// 返回 false = 非fcp/读失败/写失败
+bool writeFcpMetadata(const std::string& path, const std::string& metaJson);
+
 // #7407: 轻量读FCP全部用户元数据条目(零像素解码) — 看图/预览音频自动播放判定用
 // 只读 metadata/manifest.json + metadata/data/N, 不解码任何图层像素
 // 返回 false=非fcp/无manifest; outItems填充文本/二进制/音频条目(含data字节)

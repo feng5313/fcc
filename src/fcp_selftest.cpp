@@ -404,6 +404,56 @@ int fcpSelftestMain(const std::string& workDir) {
         remove(p.c_str());
     }
 
+    // ---- 6.5 #7407: writeFcpMetadata替换内嵌metadata.json(其余条目原样保留) ----
+    {
+        const int W = 16, H = 16;
+        std::vector<FcpLayerInfo> layers(1);
+        layers[0].name = "solo";
+        layers[0].fccType = "normal";
+        layers[0].w = W; layers[0].h = H;
+        layers[0].rgba.assign((size_t)W * H * 4, 0xff);
+        std::vector<FcpMetadataItem> metas;
+        {
+            FcpMetadataItem t;
+            t.name = "keepme";
+            t.type = "text";
+            std::string s = "元数据条目应保留";
+            t.data.assign(s.begin(), s.end());
+            metas.push_back(std::move(t));
+        }
+        std::string p = tmpPath("writemeta.fcp");
+        std::string meta1 = "{\"ts\":100,\"rotation\":90}";
+        if (!saveFcpFile(p, W, H, layers, meta1, 95.f, nullptr, metas)) {
+            fail("writemeta-save", "saveFcpFile false");
+        } else {
+            // 写入新metadata.json(模拟看图模式烘焙曲线/物理参数)
+            std::string meta2 = "{\"ts\":200,\"curves\":[[1,2]],\"physics\":{\"active\":true}}";
+            if (!writeFcpMetadata(p, meta2)) {
+                fail("writemeta-write", "writeFcpMetadata false");
+            } else {
+                // 轻量读回: metadata.json=新内容
+                std::string back = loadFcpMetadata(p);
+                // 条目保留: light loader仍可读
+                std::vector<FcpMetadataItem> items2;
+                bool itemsOk = loadFcpMetadataItems(p, items2) && items2.size() == 1 &&
+                               items2[0].name == "keepme" && items2[0].isText();
+                // 全量加载: 图层完好+metadataJson正确
+                FcpDocument doc;
+                bool fullOk = loadFcp(p, doc) && doc.layers.size() == 1 &&
+                              doc.layers[0].w == W && doc.metadataJson == meta2;
+                if (back == meta2 && itemsOk && fullOk)
+                    pass("writeFcpMetadata (replace metadata.json, entries preserved)");
+                else {
+                    char why[128];
+                    snprintf(why, sizeof(why), "back=%zu chars itemsOk=%d fullOk=%d",
+                             back.size(), (int)itemsOk, (int)fullOk);
+                    fail("writemeta-verify", why);
+                }
+            }
+        }
+        remove(p.c_str());
+    }
+
     // ---- 7. #7412: 帧级元数据往返(动画帧图层frameMetadata → manifest frame字段 → 分发回图层) ----
     {
         const int W = 48, H = 48, N = 3;

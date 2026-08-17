@@ -5,6 +5,7 @@
 #include "input_handler.h"
 #include "log.h"
 #include "viewer.h"
+#include "fcp_format.h"   // #7407: loadFcpMetadata(fcp内嵌.fcc.json元数据读取)
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1620,6 +1621,27 @@ bool OverlayState::saveToMetadata(const std::string &imagePath) const {
   if (isEmbeddedKey)
     return false;
 
+  // #7407: .fcp文件 — 写内嵌metadata.json(编辑器保存时同源; 曲线/物理烘焙进fcp)
+  {
+    std::string ext = imagePath;
+    auto dotPos = ext.find_last_of('.');
+    if (dotPos != std::string::npos) {
+      ext = ext.substr(dotPos);
+      for (auto &c : ext) c = (char)tolower((unsigned char)c);
+      if (ext == ".fcp") {
+        saveToJson(imagePath);   // 先落sidecar确保数据最新
+        json imgObj = loadImageJsonObj(imagePath);
+        if (imgObj.empty()) return false;
+        imgObj.erase("undo");
+        imgObj.erase("redo");
+        bool ok = fcp::writeFcpMetadata(imagePath, imgObj.dump());
+        dbgPrint("[元数据] saveToMetadata(fcp) %s: %s (JSON长度=%zu)\n",
+                 ok ? "成功" : "失败", imagePath.c_str(), imgObj.dump().size());
+        return ok;
+      }
+    }
+  }
+
   // 检查格式是否支持
   if (!image_meta::supportsMetadata(imagePath))
     return false;
@@ -1803,9 +1825,20 @@ void OverlayState::load(const std::string &imagePath) {
   int64_t jsonTs = jsonHasEdits ? getImageTimestampFromFccJson(imagePath) : 0;
 
   // 先读取文件元数据 (一次读取, 同时用于时间戳比较和数据解析)
+  // #7407: .fcp文件读内嵌metadata.json(编辑器保存时自动嵌入的.fcc.json数据)
   std::string meta;
   if (image_meta::supportsMetadata(imagePath))
     meta = image_meta::readMeta(imagePath);
+  else {
+    std::string ext = imagePath;
+    auto dotPos = ext.find_last_of('.');
+    if (dotPos != std::string::npos) {
+      ext = ext.substr(dotPos);
+      for (auto &c : ext) c = (char)tolower((unsigned char)c);
+      if (ext == ".fcp")
+        meta = fcp::loadFcpMetadata(imagePath);   // ZIP轻量读(零像素解码)
+    }
+  }
 
   // 从元数据中提取时间戳
   int64_t metaTs = 0;
