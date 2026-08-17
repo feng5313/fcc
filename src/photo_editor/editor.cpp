@@ -595,6 +595,16 @@ void compositeLayers(const std::vector<std::unique_ptr<Layer>>& layers,
 // ============================================================================
 // EditorContext 方法
 // ============================================================================
+// #7431诊断: markDirty统一入口(宏展开自动携带调用方file:function)
+void EditorContext::markDirtyFrom(const char* site) {
+    compositeDirty = true;
+    if (!backupDirty) {
+        backupDirty = true;
+        ++dirtyCount;
+        dbgPrint("[editor#7431] markDirty置脏 #%llu by %s\n", dirtyCount, site);
+    }
+}
+
 Layer* EditorContext::activeLayer() {
     if (activeLayerIdx < 0 || activeLayerIdx >= (int)layers.size()) return nullptr;
     return layers[activeLayerIdx].get();
@@ -2039,9 +2049,10 @@ bool requestExitEditor() {
     bool changed = editorTargetFileChanged();
     if (unsaved || changed) {
         dbgPrint("[editor#7431] 弹保存确认: unsaved=%d changed=%d backupDirty=%d metadataDirty=%d "
-                 "saving=%d saveDone=%d saveOk=%d src=%s panel=%s\n",
+                 "saving=%d saveDone=%d saveOk=%d dirtyCnt=%llu src=%s panel=%s\n",
                  (int)unsaved, (int)changed, (int)g_ctx.backupDirty, (int)g_ctx.metadataDirty,
                  (int)editorIsSaving(), (int)g_asyncSave.done.load(), (int)g_asyncSave.success.load(),
+                 g_ctx.dirtyCount,
                  g_ctx.sourceImagePath.c_str(), editorPanelSavePath().c_str());
         // 有未保存变更: 弹出保存确认对话框
         s_showSaveDialog = true;

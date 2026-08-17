@@ -20,6 +20,9 @@
 #include "../render_backend.h"
 #include "../fcp_format.h"   // #7407: FcpMetadataItem 元数据条目类型(轻量header)
 
+// #7431诊断: 日志输出(log.h同款声明, header内轻量引用)
+void dbgPrint(const char* fmt, ...);
+
 // #7420: 全局前向声明(视频面板/输入控制引用预览播放器; 定义在fcp_anim_player.h)
 class FcpAnimPlayer;
 
@@ -357,7 +360,11 @@ struct EditorContext {
     // 合并除原图(0号层)外的所有可见图层为一个新图层
     void mergeAllExceptBase();
 
-    void markDirty() { compositeDirty = true; backupDirty = true; }
+    // #7431诊断: backupDirty置真计数(运行时追踪谁在保存后又置脏)
+    // markDirty经宏展开→自动携带调用方file:function(实现于editor.cpp)
+    unsigned long long dirtyCount = 0;
+    void markDirtyFrom(const char* site);
+#define markDirty() markDirtyFrom(__FILE__ ":" __FUNCTION__)
     void initCanvas(int w, int h);
     void loadFromRGBA(const uint8_t* rgba, int w, int h, const std::string& path);
 
