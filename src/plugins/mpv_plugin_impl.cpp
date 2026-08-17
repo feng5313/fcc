@@ -473,8 +473,6 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
 
     to->setStandbyMode(false, true);
     to->setDemuxerProfile(true);
-    // 晋升为播放槽：从 standby 的 hwdec=no 切回硬解（运行时属性，下一帧起生效）
-    to->enableHardwareDecode();
     // 串帧防御：promote 秒切回曾降级的槽时，该实例在待命期间其 mpv 内部状态
     // 可能已被别的文件污染（keep-on 继续解码、迟到的 loadfile 事件、teardown
     // reconfig 等）。先停掉它的渲染线程（幂等：已停则空操作），持 mpvGate 主动
@@ -482,6 +480,12 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
     // 不一致 → 拒绝本次 promote（返回 false），让上层改走 cold loadFile 重新加载，
     // 确保屏幕上显示的永远是「实例内部确实正在播放的那个文件」。
     to->pauseRenderThread();
+    // 晋升为播放槽：从 standby 的 hwdec=no 切回硬解。
+    // 必须在 pauseRenderThread（join 渲染线程）之后调用：渲染线程活时主线程
+    // 直接 mpv_set_property 与其 mpv_render_context_render 并发竞争 mpv 内部
+    // 状态/锁——hwdec 切换触发 decoder reinit，reinit 事件打进正在渲染的线程，
+    // 中间态渲染出 vo 残留的其他文件旧帧 → 概率性串帧。
+    to->enableHardwareDecode();
     if (to->isMidiMode())
         pluginLog("[视频] promote MIDI槽: path=%s paused=%d\n",
                   to->currentPath().c_str(), (int)to->m_midiPaused);
