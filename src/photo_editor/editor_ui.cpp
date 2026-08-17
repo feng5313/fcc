@@ -430,6 +430,14 @@ void editorRequestBaselineRefresh(const std::string& path) {
     refreshTargetBaseline(path);
 }
 
+// #7431: 异步保存进行中请求退出 → 进入"正在保存"等待对话框(s_exitSaveState=1)
+// 由requestExitEditor在editorIsSaving()时调用, 复用退出保存状态机:
+// 进度条+取消按钮, 保存成功自动exitEditor/失败留在编辑模式(不丢未保存修改)
+void editorBeginExitWaitSave() {
+    s_showSaveDialog = true;   // 显示对话框(等待态只渲染进度+取消)
+    s_exitSaveState = 1;       // 进入"等待保存完成"状态
+}
+
 bool editorTargetFileChanged() {
     if (!s_targetBaseline.valid) return false;     // 无基线(未加载完成)=不拦截
     // #7407: 检测路径以工具面板路径为准, 为空则默认原始文件路径

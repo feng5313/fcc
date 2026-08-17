@@ -1979,25 +1979,8 @@ bool editorImportLayers(const std::string& path) {
     return true;
 }
 
-bool requestExitEditor() {
-    // #7407: 退出检测条件(任一满足即弹保存确认):
-    //  1) 画布/图层有未保存变更(backupDirty) 或 元数据有未保存变更(metadataDirty)
-    //  2) 目标文件(面板路径空则原始路径)在编辑期间被外部改变/删除(内容与基线不一致)
-    if (editorHasUnsavedChanges() || editorTargetFileChanged()) {
-        // 有未保存变更: 弹出保存确认对话框
-        s_showSaveDialog = true;
-        return true;
-    }
-    // 无变更: 直接退出, 不提示
-    exitEditor();
-    return true;
-}
-
-bool isEditorActive() { return g_ctx.active; }
-bool editorConsumesInput() { return g_ctx.active; }
-
 // ============================================================================
-// 异步ORA保存: 后台线程压缩+写文件, 进度0.0~1.0
+// 异步保存状态(原定义在requestExitEditor之后, #7431诊断日志需引用 → 前移)
 // ============================================================================
 struct AsyncSaveState {
     std::thread thread;
@@ -2036,6 +2019,40 @@ std::string editorLastSavePath() {
 unsigned long long editorSaveSuccessCount() {
     return g_asyncSave.successCount.load();
 }
+
+bool requestExitEditor() {
+    // #7431: 异步保存进行中(如Ctrl+S保存fcp需webp压缩, 秒级)请求退出:
+    // backupDirty尚未清(工作线程保存成功时才清) → 不可误判"有未保存变更"弹三按钮确认。
+    // 进入"正在保存"等待对话框(进度+取消), 保存成功自动退出/失败留在编辑模式。
+    if (editorIsSaving()) {
+        dbgPrint("[editor] #7431 保存进行中请求退出 → 等待保存完成(进度对话框)\n");
+        editorBeginExitWaitSave();
+        return true;
+    }
+    // #7407: 退出检测条件(任一满足即弹保存确认):
+    //  1) 画布/图层有未保存变更(backupDirty) 或 元数据有未保存变更(metadataDirty)
+    //  2) 目标文件(面板路径空则原始路径)在编辑期间被外部改变/删除(内容与基线不一致)
+    // #7431诊断: 弹窗前打印触发条件明细
+    bool unsaved = editorHasUnsavedChanges();
+    bool changed = editorTargetFileChanged();
+    if (unsaved || changed) {
+        dbgPrint("[editor#7431] 弹保存确认: unsaved=%d changed=%d backupDirty=%d metadataDirty=%d "
+                 "saving=%d saveDone=%d saveOk=%d src=%s panel=%s\n",
+                 (int)unsaved, (int)changed, (int)g_ctx.backupDirty, (int)g_ctx.metadataDirty,
+                 (int)editorIsSaving(), (int)g_asyncSave.done.load(), (int)g_asyncSave.success.load(),
+                 g_ctx.sourceImagePath.c_str(), editorPanelSavePath().c_str());
+        // 有未保存变更: 弹出保存确认对话框
+        s_showSaveDialog = true;
+        return true;
+    }
+    // 无变更: 直接退出, 不提示
+    exitEditor();
+    return true;
+}
+
+bool isEditorActive() { return g_ctx.active; }
+bool editorConsumesInput() { return g_ctx.active; }
+
 // #7291: 最近一次保存是否为fcp格式(按目标路径扩展名)
 bool editorLastSaveWasFcp() {
     std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
@@ -2840,16 +2857,17 @@ void editorSaveToPathAsync(const std::string& path) {
                                                   cc->progress->store(p);
                                               }, &c, &snapAnim, snapMetaItems, snapFrameQ);
             bool ok = built && writeZipFile(threadPath, entries);
+            if (ok) {
+                // #7431: 先清脏标志(在done置位前, 主线程见done=true时状态已一致)
+                g_ctx.backupDirty = false;
+                g_ctx.compositeDirty = true;
+                g_ctx.metadataDirty = false; // #7407: 元数据已随文件持久化
+            }
             g_asyncSave.success.store(ok);
             if (ok) g_asyncSave.successCount.fetch_add(1);   // #7429
             g_asyncSave.progress.store(1.f);
             g_asyncSave.done.store(true);
             g_asyncSave.active.store(false);
-            if (ok) {
-                g_ctx.backupDirty = false;
-                g_ctx.compositeDirty = true;
-                g_ctx.metadataDirty = false; // #7407: 元数据已随文件持久化
-            }
         });
         return;
     }
@@ -2996,12 +3014,12 @@ void editorSaveToPathAsync(const std::string& path) {
 
         // ZIP写入
         bool ok = writeZipFile(threadPath, entries);
+        if (ok) { g_ctx.backupDirty = false; g_ctx.compositeDirty = true; } // #7431: done前置位
         g_asyncSave.success.store(ok);
         if (ok) g_asyncSave.successCount.fetch_add(1);   // #7429
         g_asyncSave.progress.store(1.f);
         g_asyncSave.done.store(true);
         g_asyncSave.active.store(false);
-        if (ok) { g_ctx.backupDirty = false; g_ctx.compositeDirty = true; }
     });
 }
 // 替代CPU compositeLayers + 单次renderMesh
