@@ -103,6 +103,29 @@ static void stopFcpAudioPlayback() {
 // 公共导出: image_ops.h
 void imageOpsStopFcpAudio() { stopFcpAudioPlayback(); }
 
+// #7422: 空格键暂停/恢复内置动画(GIF/WebP/ANI看图模式; 无媒体管线)
+// 返回true=已处理(调用方不再触发视频togglePause)
+bool imageOpsToggleAnimPause() {
+    auto& v = g_viewer;
+    if (editor::isEditorActive()) return false;   // 编辑器预览fcp走fcpAudio路径
+    if (v.gifPlayer.isLoaded() && v.gifPlayer.isAnimated()) {
+        v.gifPlayer.setPaused(!v.gifPlayer.isPaused());
+        v.needsUpdate = true;
+        return true;
+    }
+    if (v.webpPlayer.isLoaded() && v.webpPlayer.isAnimated()) {
+        v.webpPlayer.setPaused(!v.webpPlayer.isPaused());
+        v.needsUpdate = true;
+        return true;
+    }
+    if (v.cursorPlayer.isLoaded() && v.cursorPlayer.isAnimated()) {
+        v.cursorPlayer.setPaused(!v.cursorPlayer.isPaused());
+        v.needsUpdate = true;
+        return true;
+    }
+    return false;
+}
+
 // 公共导出: 空格键暂停/恢复fcp音频(返回true=已处理, 调用方不再触发视频togglePause)
 // #7420: 动画fcp — 空格同时暂停/恢复动画(fcpPlayer看图模式或编辑器预览播放器)
 bool imageOpsToggleFcpAudioPause() {

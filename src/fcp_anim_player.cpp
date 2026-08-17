@@ -1233,6 +1233,7 @@ const uint8_t* FcpAnimPlayer::getFrameRGBA() const {
 
 int FcpAnimPlayer::getWidth() const { return m_impl->canvasW; }
 int FcpAnimPlayer::getHeight() const { return m_impl->canvasH; }
+int FcpAnimPlayer::currentFrame() const { return m_impl->curDisplay; }
 
 void FcpAnimPlayer::reset() {
     auto& im = *m_impl;

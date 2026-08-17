@@ -75,6 +75,8 @@ public:
     void seek(double tSeconds);
     /// 相对当前帧步进(dir=±1; 帧边界对齐)
     void stepFrame(int dir);
+    /// #7422: 当前显示帧序(主循环帧跟踪, 面板seek/stepFrame暂停态触发纹理重传)
+    int currentFrame() const;
 
     const uint8_t* getFrameRGBA() const;
     int getWidth() const;   // 画布宽

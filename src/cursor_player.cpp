@@ -28,6 +28,21 @@ struct CursorPlayer::Impl {
     std::atomic<bool> abortReq{false};
 
     double timeAccum = 0;
+    // #7422: 播放控制
+    bool ctlPaused = false;
+    double ctlSpeed = 1.0;
+    bool ctlLoop = true;
+
+    // #7422: 帧k起点时刻(秒)
+    double frameStartSec(int k) const {
+        double t = 0;
+        for (int i = 0; i < k && i < (int)frames.size(); i++) {
+            double d = frames[i].delay;
+            t += (d > 0 ? d : 0.1);
+        }
+        return t;
+    }
+    double totalDurSec() const { return frameStartSec((int)frames.size()); }
 
     void renderFrameToRGBA(int idx) {
         if (idx < 0 || idx >= (int)frames.size()) return;
@@ -163,6 +178,10 @@ bool CursorPlayer::loadImpl(const std::string& path) {
     m_impl->timeAccum = 0;
     m_impl->firstFrameReady = true;
     m_impl->loaded = true;
+    // #7422: 新加载重置播放控制
+    m_impl->ctlPaused = false;
+    m_impl->ctlSpeed = 1.0;
+    m_impl->ctlLoop = true;
 
     dbgPrint("[CursorPlayer] 加载成功: %s %dx%d %d帧\n",
              path.c_str(), m_impl->frameW, m_impl->frameH, m_impl->frameCount);
@@ -184,6 +203,10 @@ void CursorPlayer::unload() {
     m_impl->rgba.clear();
     m_impl->frameW = 0;
     m_impl->frameH = 0;
+    // #7422: 卸载重置播放控制
+    m_impl->ctlPaused = false;
+    m_impl->ctlSpeed = 1.0;
+    m_impl->ctlLoop = true;
     m_impl->frameCount = 0;
     m_impl->curFrame = 0;
     m_impl->timeAccum = 0;
@@ -191,8 +214,10 @@ void CursorPlayer::unload() {
 
 bool CursorPlayer::update(double dtSeconds) {
     if (!m_impl->loaded || m_impl->frameCount <= 1) return false;
+    // #7422: 暂停不推进
+    if (m_impl->ctlPaused) return false;
 
-    m_impl->timeAccum += dtSeconds;
+    m_impl->timeAccum += dtSeconds * m_impl->ctlSpeed;
     double delay = m_impl->frames[m_impl->curFrame].delay;
     if (delay <= 0) delay = 0.1; // 默认 100ms
 
@@ -206,7 +231,13 @@ bool CursorPlayer::update(double dtSeconds) {
 
     int next = m_impl->curFrame + 1;
     if (next >= m_impl->frameCount) {
-        next = 0;
+        if (m_impl->ctlLoop) {
+            next = 0;
+        } else {
+            // #7422: 非循环末尾 — 停在末帧并暂停
+            m_impl->ctlPaused = true;
+            return false;
+        }
     }
 
     m_impl->renderFrameToRGBA(next);
@@ -234,3 +265,68 @@ void CursorPlayer::reset() {
     m_impl->curFrame = 0;
     m_impl->timeAccum = 0;
 }
+
+// ============================================================================
+// #7422: 播放控制(看图模式视频面板接管)
+// ============================================================================
+void CursorPlayer::setPaused(bool p) { m_impl->ctlPaused = p; }
+bool CursorPlayer::isPaused() const { return m_impl->ctlPaused; }
+void CursorPlayer::setSpeed(double s) {
+    if (s < 0.25) s = 0.25;
+    if (s > 4.0) s = 4.0;
+    m_impl->ctlSpeed = s;
+}
+double CursorPlayer::getSpeed() const { return m_impl->ctlSpeed; }
+void CursorPlayer::setLoop(bool on) { m_impl->ctlLoop = on; }
+bool CursorPlayer::isLooped() const { return m_impl->ctlLoop; }
+double CursorPlayer::duration() const {
+    if (!m_impl->loaded) return 0;
+    return m_impl->totalDurSec();
+}
+double CursorPlayer::position() const {
+    if (!m_impl->loaded || m_impl->frameCount <= 0) return 0;
+    return m_impl->frameStartSec(m_impl->curFrame) + m_impl->timeAccum;
+}
+void CursorPlayer::seek(double tSeconds) {
+    if (!m_impl->loaded || m_impl->frameCount <= 0) return;
+    double total = m_impl->totalDurSec();
+    if (total <= 0) return;
+    double t = tSeconds;
+    if (m_impl->ctlLoop) {
+        if (t < 0) t += total * std::ceil(-t / total);
+        t = std::fmod(t, total);
+    } else {
+        t = std::clamp(t, 0.0, total - 1e-4);
+    }
+    int k = 0;
+    for (int i = 0; i < m_impl->frameCount; i++) {
+        if (m_impl->frameStartSec(i) <= t) k = i;
+        else break;
+    }
+    m_impl->renderFrameToRGBA(k);
+    m_impl->curFrame = k;
+    m_impl->timeAccum = t - m_impl->frameStartSec(k);
+}
+void CursorPlayer::stepFrame(int dir) {
+    if (!m_impl->loaded || m_impl->frameCount <= 0) return;
+    if (dir > 0) {
+        int next = m_impl->curFrame + 1;
+        if (next >= m_impl->frameCount) {
+            if (m_impl->ctlLoop) next = 0;
+            else next = m_impl->frameCount - 1;
+        }
+        m_impl->renderFrameToRGBA(next);
+        m_impl->curFrame = next;
+        m_impl->timeAccum = 0;
+    } else {
+        if (m_impl->timeAccum > 0.03 || m_impl->curFrame <= 0) {
+            m_impl->timeAccum = 0;
+        } else {
+            m_impl->curFrame--;
+            m_impl->renderFrameToRGBA(m_impl->curFrame);
+            m_impl->timeAccum = 0;
+        }
+    }
+}
+int CursorPlayer::currentFrame() const { return m_impl ? m_impl->curFrame : 0; }
+int CursorPlayer::totalFrames() const { return m_impl ? m_impl->frameCount : 0; }

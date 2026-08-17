@@ -39,6 +39,22 @@ public:
     bool isLoaded() const;
     void reset();
 
+    // ------------------------------------------------------------------
+    // #7422: 播放控制(看图模式视频面板接管)
+    // ------------------------------------------------------------------
+    void setPaused(bool p);
+    bool isPaused() const;
+    void setSpeed(double s);          // 0.25~4.0
+    double getSpeed() const;
+    void setLoop(bool on);
+    bool isLooped() const;
+    double duration() const;          // 总时长(秒)
+    double position() const;          // 当前位置(秒)
+    void seek(double tSeconds);
+    void stepFrame(int dir);
+    int currentFrame() const;         // 当前帧序(0基)
+    int totalFrames() const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;

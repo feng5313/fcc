@@ -598,6 +598,8 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
   case GLFW_KEY_SPACE:
     // #7407: fcp音频元数据播放中 → 空格暂停/恢复音频(优先于视频togglePause)
     if (imageOpsToggleFcpAudioPause()) break;
+    // #7422: 内置动画(GIF/WebP/ANI) → 空格暂停/恢复动画
+    if (imageOpsToggleAnimPause()) break;
     if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
       media::togglePause();
     }
@@ -1249,6 +1251,8 @@ static void processKeyboard(double curTime) {
         // #7407: fcp音频元数据播放中 → 空格暂停/恢复音频(优先于视频togglePause)
         if (imageOpsToggleFcpAudioPause()) {
           // 已处理
+        } else if (imageOpsToggleAnimPause()) {
+          // #7422: 内置动画(GIF/WebP/ANI) 已处理
         } else if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available())
           media::togglePause();
       } else if (action == "screenshot") {
@@ -2303,7 +2307,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   bool ctrlDown = inputKeyDown(VK_CONTROL);
   // 视频控制面板区域不算"离开图片"（防止面板上移动鼠标导致退出）
   // 计算视频显示底部位置，面板在视频底部下方
-  bool isVideoMedia = (v.isVideo || v.isAnimatedGif || v.isMusic);
+  // #7422: fcp动画音频/所有内置动画(GIF/WebP/ANI/FCP)上下文同样适用
+  bool isVideoMedia = (v.isVideo || v.isAnimatedGif || v.isMusic) ||
+                      v.fcpAudioActive ||
+                      (v.fcpPlayer.isLoaded() && v.fcpPlayer.isAnimated()) ||
+                      (v.gifPlayer.isLoaded() && v.gifPlayer.isAnimated()) ||
+                      (v.webpPlayer.isLoaded() && v.webpPlayer.isAnimated()) ||
+                      (v.cursorPlayer.isLoaded() && v.cursorPlayer.isAnimated());
   bool mouseInPanel = false;
   if (isVideoMedia && v.dimsLoaded && v.baseW > 0) {
     float dispW = v.baseW * v.scale;

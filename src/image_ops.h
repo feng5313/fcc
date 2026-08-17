@@ -66,3 +66,5 @@ bool imageOpsToggleFcpAudioPause();
 void imageOpsPollFcpAudio();
 /// #7412: 播放动画帧级音频条目(帧切换换曲; 不循环, 下一帧条目接替)
 bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio);
+/// #7422: 空格键暂停/恢复内置动画(GIF/WebP/ANI看图模式; 返回true=已处理)
+bool imageOpsToggleAnimPause();

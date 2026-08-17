@@ -3024,11 +3024,20 @@ int main(int argc, char **argv) {
       // #1550: 必须确保 textureId 是本播放器的独占纹理 — 视频接管后
       // textureId 指向 renderVideoFrame 的流式纹理，此处 dx11UpdateTexture
       // 尺寸不匹配会走重建路径偷换视频纹理 → 串帧/闪烁
+      // #7422: 帧序跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
       if (g_viewer.gifPlayer.isLoaded() && g_viewer.gifPlayer.isAnimated() &&
           g_viewer.textureIsAnimOwned && g_viewer.textureId) {
+        static int s_lastGifFrame = -1;
+        bool frameChanged = false;
         double dt = curTime - g_viewer.currentTime;
         if (dt > 0 && dt < 1.0) {
-          if (g_viewer.gifPlayer.update(dt)) {
+          if (g_viewer.gifPlayer.update(dt)) frameChanged = true;
+        }
+        if (g_viewer.gifPlayer.currentFrame() != s_lastGifFrame) {
+            s_lastGifFrame = g_viewer.gifPlayer.currentFrame();
+            frameChanged = true;
+        }
+        if (frameChanged) {
             // 帧已变化：更新 GPU 纹理内容（不重建 mesh/物理）
             const uint8_t* rgba = g_viewer.gifPlayer.getFrameRGBA();
             int gifW = g_viewer.gifPlayer.getWidth();
@@ -3043,16 +3052,24 @@ int main(int argc, char **argv) {
 #endif
               g_viewer.needsUpdate = true;
             }
-          }
         }
       }
 
       // Animated WebP 帧更新 (#1550: 同GIF, 需anim-owned保护)
+      // #7422: 帧序跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
       if (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated() &&
           g_viewer.textureIsAnimOwned && g_viewer.textureId) {
+        static int s_lastWebpFrame = -1;
+        bool frameChanged = false;
         double dt = curTime - g_viewer.currentTime;
         if (dt > 0 && dt < 1.0) {
-          if (g_viewer.webpPlayer.update(dt)) {
+          if (g_viewer.webpPlayer.update(dt)) frameChanged = true;
+        }
+        if (g_viewer.webpPlayer.currentFrame() != s_lastWebpFrame) {
+            s_lastWebpFrame = g_viewer.webpPlayer.currentFrame();
+            frameChanged = true;
+        }
+        if (frameChanged) {
             const uint8_t* rgba = g_viewer.webpPlayer.getFrameRGBA();
             int wpW = g_viewer.webpPlayer.getWidth();
             int wpH = g_viewer.webpPlayer.getHeight();
@@ -3066,7 +3083,6 @@ int main(int argc, char **argv) {
 #endif
               g_viewer.needsUpdate = true;
             }
-          }
         }
       }
 
@@ -3124,11 +3140,20 @@ int main(int argc, char **argv) {
       }
 
       // Animated Cursor 帧更新 (#1550: 需anim-owned保护)
+      // #7422: 帧序跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
       if (g_viewer.cursorPlayer.isLoaded() && g_viewer.cursorPlayer.isAnimated() &&
           g_viewer.textureIsAnimOwned && g_viewer.textureId) {
+        static int s_lastCurFrame = -1;
+        bool frameChanged = false;
         double dt = curTime - g_viewer.currentTime;
         if (dt > 0 && dt < 1.0) {
-          if (g_viewer.cursorPlayer.update(dt)) {
+          if (g_viewer.cursorPlayer.update(dt)) frameChanged = true;
+        }
+        if (g_viewer.cursorPlayer.currentFrame() != s_lastCurFrame) {
+            s_lastCurFrame = g_viewer.cursorPlayer.currentFrame();
+            frameChanged = true;
+        }
+        if (frameChanged) {
             const uint8_t* rgba = g_viewer.cursorPlayer.getFrameRGBA();
             int cW = g_viewer.cursorPlayer.getWidth();
             int cH = g_viewer.cursorPlayer.getHeight();
@@ -3142,7 +3167,6 @@ int main(int argc, char **argv) {
 #endif
               g_viewer.needsUpdate = true;
             }
-          }
         }
       }
 
@@ -3222,14 +3246,23 @@ int main(int argc, char **argv) {
 
       // FCP 动画帧更新 (编辑器激活时暂停 — 编辑器接管渲染)
       // #1550: 需anim-owned保护(视频接管后禁止偷换视频纹理)
+      // #7422: 显示帧跟踪 — 面板seek/stepFrame(暂停态)也触发纹理重传
       if (g_viewer.fcpPlayer.isLoaded() && g_viewer.fcpPlayer.isAnimated() &&
           !editor::isEditorActive() &&
           g_viewer.textureIsAnimOwned && g_viewer.textureId) {
         // 渐进解码结果应用(#7272/#7286): 全帧就绪时替换+写缓存(主线程安全)
         g_viewer.fcpPlayer.pollProgressive();
+        static int s_lastFcpFrame = -1;
+        bool frameChanged = false;
         double dt = curTime - g_viewer.currentTime;
         if (dt > 0 && dt < 1.0) {
-          if (g_viewer.fcpPlayer.update(dt)) {
+          if (g_viewer.fcpPlayer.update(dt)) frameChanged = true;
+        }
+        if (g_viewer.fcpPlayer.currentFrame() != s_lastFcpFrame) {
+            s_lastFcpFrame = g_viewer.fcpPlayer.currentFrame();
+            frameChanged = true;
+        }
+        if (frameChanged) {
             const uint8_t* rgba = g_viewer.fcpPlayer.getFrameRGBA();
             int fpW = g_viewer.fcpPlayer.getWidth();
             int fpH = g_viewer.fcpPlayer.getHeight();
@@ -3243,7 +3276,6 @@ int main(int argc, char **argv) {
 #endif
               g_viewer.needsUpdate = true;
             }
-          }
         }
         // #7412: 帧级元数据消费 — 帧切换音频换曲(update内置帧检测置入pending)
         if (g_viewer.fcpPlayer.hasFrameMetadata()) {

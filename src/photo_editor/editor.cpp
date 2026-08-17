@@ -2968,6 +2968,8 @@ bool editorCanGPURender() {
 // ============================================================================
 #include "../fcp_anim_player.h"
 static FcpAnimPlayer s_previewPlayer;
+// #7422: 预览显示帧跟踪(面板seek/stepFrame暂停态触发重绘; 进入预览时重置)
+static int s_previewLastFrame = -1;
 static uint32_t s_previewTex = 0;      // render::TexHandle, 0=未创建
 static int s_previewTexW = 0, s_previewTexH = 0;
 static double s_previewLastTime = 0.0;
@@ -3138,6 +3140,7 @@ void editorEnterPreviewMode() {
     }
     ctx.previewMode = true;
     s_previewLastTime = platformGetTime();
+    s_previewLastFrame = -1;   // #7422: 帧跟踪重置(进入预览首帧必刷新)
     g_viewer.needsUpdate = true;
     // #7407: 预览模式音频元数据自动播放(fcp源文件有audio条目时)
     imageOpsTryAutoPlayFcpAudio(ctx.sourceImagePath);
@@ -3164,7 +3167,14 @@ bool editorPreviewUpdate(double dtSeconds) {
     double dt = now - s_previewLastTime;
     s_previewLastTime = now;
     if (!s_previewPlayer.isLoaded()) return false;
-    return s_previewPlayer.update(dt);
+    // #7422: 帧跟踪 — 面板seek/stepFrame(暂停态)也触发重绘(纹理更新在renderEditorLayers)
+    bool changed = s_previewPlayer.update(dt);
+    int curF = s_previewPlayer.currentFrame();
+    if (curF != s_previewLastFrame) {
+        s_previewLastFrame = curF;
+        changed = true;
+    }
+    return changed;
 }
 
 void editorPreviewHandleClick() {

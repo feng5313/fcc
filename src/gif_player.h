@@ -41,6 +41,22 @@ public:
     /// 每帧调用：根据时间推进动画
     bool update(double dtSeconds);
 
+    // ------------------------------------------------------------------
+    // #7422: 播放控制(看图模式视频面板接管)
+    // ------------------------------------------------------------------
+    void setPaused(bool p);
+    bool isPaused() const;
+    void setSpeed(double s);          // 0.25~4.0
+    double getSpeed() const;
+    void setLoop(bool on);            // false=播到末帧暂停
+    bool isLooped() const;
+    double duration() const;          // 总时长(秒)
+    double position() const;          // 当前位置(秒)
+    void seek(double tSeconds);       // 定位(秒)
+    void stepFrame(int dir);          // ±1帧(帧边界对齐)
+    int currentFrame() const;         // 当前帧序(0基)
+    int totalFrames() const;          // 总帧数
+
     const uint8_t* getFrameRGBA() const;
     int getWidth() const;
     int getHeight() const;

@@ -1436,16 +1436,19 @@ void renderFrame() {
       //   非动画fcp但含音频元数据→音乐面板控制(音乐语义: 播放控制一致)
       //   fcpAudioActive由tryAutoPlayFcpAudio置位(有audio条目才会播), 优先于常规判定
       bool fcpMusicPanel = g_viewer.fcpAudioActive && !g_viewer.fcpAudioAnimMode;
-      bool fcpAnimPanel = false;   // #7420: fcp动画上下文(看图/预览)
+      // #7422: 内置动画上下文(看图所有动画格式GIF/WebP/ANI/FCP + 预览模式)→视频面板
+      bool animPanel = false;
       if (!fcpMusicPanel) {
           if (editor::isEditorActive())
-              fcpAnimPanel = (editor::editorPreviewPlayer() != nullptr);
+              animPanel = (editor::editorPreviewPlayer() != nullptr);
           else
-              fcpAnimPanel = g_viewer.fcpPlayer.isLoaded() &&
-                             g_viewer.fcpPlayer.isAnimated();
+              animPanel = (g_viewer.fcpPlayer.isLoaded() && g_viewer.fcpPlayer.isAnimated()) ||
+                          (g_viewer.gifPlayer.isLoaded() && g_viewer.gifPlayer.isAnimated()) ||
+                          (g_viewer.webpPlayer.isLoaded() && g_viewer.webpPlayer.isAnimated()) ||
+                          (g_viewer.cursorPlayer.isLoaded() && g_viewer.cursorPlayer.isAnimated());
       }
-      if (fcpAnimPanel) {
-          renderVideoControlPanel();  // #7420: 动画fcp → 视频面板控制动画+内嵌音频
+      if (animPanel) {
+          renderVideoControlPanel();  // #7420/#7422: 内置动画 → 视频面板控制
       } else if (g_viewer.isMusic || fcpMusicPanel) {
           renderMusicLyrics();
           renderMusicControlPanel();

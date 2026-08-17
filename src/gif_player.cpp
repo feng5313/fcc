@@ -46,6 +46,21 @@ struct GifPlayer::Impl {
 
     int curFrame = 0;
     double timeAccumMs = 0;
+    // #7422: 播放控制
+    bool ctlPaused = false;
+    double ctlSpeed = 1.0;
+    bool ctlLoop = true;
+
+    // #7422: 帧k起点时刻(ms); k<0或超界返回边界值
+    double frameStartMs(int k) const {
+        double t = 0;
+        for (int i = 0; i < k && i < frameCount; i++) {
+            int d = frameDelays[i];
+            t += (d > 0 ? d : 100);
+        }
+        return t;
+    }
+    double totalDurMs() const { return frameStartMs(frameCount); }
 
     // === 以下用于 load() 期间的逐帧解码 ===
     AnimatedGIF gif;
@@ -288,6 +303,10 @@ bool GifPlayer::loadImpl(const std::string& path) {
              path.c_str(), m_impl->canvasW, m_impl->canvasH,
              m_impl->frameCount, m_impl->frameDelays[0]);
     m_impl->loading.store(false);
+    // #7422: 新加载重置播放控制
+    m_impl->ctlPaused = false;
+    m_impl->ctlSpeed = 1.0;
+    m_impl->ctlLoop = true;
     return true;
 }
 
@@ -308,15 +327,21 @@ void GifPlayer::unload() {
     m_impl->frameCount = 0;
     m_impl->curFrame = 0;
     m_impl->timeAccumMs = 0;
+    // #7422: 卸载重置播放控制
+    m_impl->ctlPaused = false;
+    m_impl->ctlSpeed = 1.0;
+    m_impl->ctlLoop = true;
 }
 
 bool GifPlayer::update(double dtSeconds) {
     if (!m_impl->loaded || m_impl->frameCount <= 1) return false;
+    // #7422: 暂停不推进
+    if (m_impl->ctlPaused) return false;
+    m_impl->timeAccumMs += dtSeconds * 1000.0 * m_impl->ctlSpeed;
 
     int delay = m_impl->frameDelays[m_impl->curFrame];
     if (delay <= 0) delay = 100;
 
-    m_impl->timeAccumMs += dtSeconds * 1000.0;
     if (m_impl->timeAccumMs < delay) return false;
 
     if (m_impl->timeAccumMs > delay * 10) {
@@ -326,7 +351,14 @@ bool GifPlayer::update(double dtSeconds) {
 
     m_impl->curFrame++;
     if (m_impl->curFrame >= m_impl->frameCount) {
-        m_impl->curFrame = 0;
+        if (m_impl->ctlLoop) {
+            m_impl->curFrame = 0;
+        } else {
+            // #7422: 非循环末尾 — 停在末帧并暂停
+            m_impl->curFrame = m_impl->frameCount - 1;
+            m_impl->ctlPaused = true;
+            return true;   // 末帧刷新一次
+        }
     }
     return true;
 }
@@ -346,6 +378,71 @@ void GifPlayer::reset() {
     m_impl->curFrame = 0;
     m_impl->timeAccumMs = 0;
 }
+
+// ============================================================================
+// #7422: 播放控制(看图模式视频面板接管)
+// ============================================================================
+void GifPlayer::setPaused(bool p) { m_impl->ctlPaused = p; }
+bool GifPlayer::isPaused() const { return m_impl->ctlPaused; }
+void GifPlayer::setSpeed(double s) {
+    if (s < 0.25) s = 0.25;
+    if (s > 4.0) s = 4.0;
+    m_impl->ctlSpeed = s;
+}
+double GifPlayer::getSpeed() const { return m_impl->ctlSpeed; }
+void GifPlayer::setLoop(bool on) { m_impl->ctlLoop = on; }
+bool GifPlayer::isLooped() const { return m_impl->ctlLoop; }
+double GifPlayer::duration() const {
+    if (!m_impl->loaded) return 0;
+    return m_impl->totalDurMs() / 1000.0;
+}
+double GifPlayer::position() const {
+    if (!m_impl->loaded || m_impl->frameCount <= 0) return 0;
+    return (m_impl->frameStartMs(m_impl->curFrame) + m_impl->timeAccumMs) / 1000.0;
+}
+void GifPlayer::seek(double tSeconds) {
+    if (!m_impl->loaded || m_impl->frameCount <= 0) return;
+    double total = m_impl->totalDurMs();
+    if (total <= 0) return;
+    double t = tSeconds * 1000.0;
+    if (m_impl->ctlLoop) {
+        if (t < 0) t += total * std::ceil(-t / total);
+        t = std::fmod(t, total);
+    } else {
+        t = std::clamp(t, 0.0, total - 1.0);
+    }
+    // 定位帧: 最后一个 frameStartMs(k) <= t
+    int k = 0;
+    for (int i = 0; i < m_impl->frameCount; i++) {
+        if (m_impl->frameStartMs(i) <= t) k = i;
+        else break;
+    }
+    m_impl->curFrame = k;
+    m_impl->timeAccumMs = t - m_impl->frameStartMs(k);
+}
+void GifPlayer::stepFrame(int dir) {
+    if (!m_impl->loaded || m_impl->frameCount <= 0) return;
+    if (dir > 0) {
+        int next = m_impl->curFrame + 1;
+        if (next >= m_impl->frameCount) {
+            if (m_impl->ctlLoop) next = 0;
+            else next = m_impl->frameCount - 1;
+        }
+        m_impl->curFrame = next;
+        m_impl->timeAccumMs = 0;
+    } else {
+        if (m_impl->timeAccumMs > 30.0) {
+            m_impl->timeAccumMs = 0;   // 帧内过半回本帧起点
+        } else if (m_impl->curFrame > 0) {
+            m_impl->curFrame--;
+            m_impl->timeAccumMs = 0;
+        } else {
+            m_impl->timeAccumMs = 0;   // 首帧开头
+        }
+    }
+}
+int GifPlayer::currentFrame() const { return m_impl ? m_impl->curFrame : 0; }
+int GifPlayer::totalFrames() const { return m_impl ? m_impl->frameCount : 0; }
 
 int GifPlayer::getAllFrames(std::vector<const uint8_t*>& outFrames,
                             std::vector<int>& outDelays) const {

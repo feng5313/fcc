@@ -37,6 +37,10 @@ struct WebpPlayer::Impl {
     int curFrameNum = 0;             // 当前已解码的帧号 (1-based)
     int frameDelayMs = 0;
     double timeAccumMs = 0;
+    // #7422: 播放控制
+    bool ctlPaused = false;
+    double ctlSpeed = 1.0;
+    bool ctlLoop = true;
 
     int prevX = 0, prevY = 0, prevW = 0, prevH = 0;
     int prevDispose = 0;
@@ -272,6 +276,10 @@ bool WebpPlayer::loadImpl(const std::string& path) {
     m_impl->firstFrameReady = true;
     m_impl->loaded = true;
     m_impl->timeAccumMs = 0;
+    // #7422: 新加载重置播放控制
+    m_impl->ctlPaused = false;
+    m_impl->ctlSpeed = 1.0;
+    m_impl->ctlLoop = true;
 
     dbgPrint("[WebpPlayer] 加载成功: %s %dx%d %d帧 delay=%dms\n",
              path.c_str(), m_impl->canvasW, m_impl->canvasH,
@@ -309,6 +317,10 @@ void WebpPlayer::unload() {
     m_impl->frameDelayMs = 0;
     m_impl->curFrameNum = 0;
     m_impl->hasPrev = false;
+    // #7422: 卸载重置播放控制
+    m_impl->ctlPaused = false;
+    m_impl->ctlSpeed = 1.0;
+    m_impl->ctlLoop = true;
 }
 
 void WebpPlayer::abortLoad() {
@@ -322,8 +334,10 @@ void WebpPlayer::abortLoad() {
 
 bool WebpPlayer::update(double dtSeconds) {
     if (!m_impl->loaded || m_impl->frameCount <= 1) return false;
+    // #7422: 暂停不推进
+    if (m_impl->ctlPaused) return false;
 
-    m_impl->timeAccumMs += dtSeconds * 1000.0;
+    m_impl->timeAccumMs += dtSeconds * 1000.0 * m_impl->ctlSpeed;
     if (m_impl->timeAccumMs < m_impl->frameDelayMs) return false;
 
     if (m_impl->timeAccumMs > m_impl->frameDelayMs * 10) {
@@ -333,10 +347,16 @@ bool WebpPlayer::update(double dtSeconds) {
 
     int nextFrame = m_impl->curFrameNum + 1;
     if (nextFrame > m_impl->frameCount) {
-        // 循环：重置画布并从头开始
-        std::fill(m_impl->rgba.begin(), m_impl->rgba.end(), 0);
-        m_impl->hasPrev = false;
-        nextFrame = 1;
+        if (m_impl->ctlLoop) {
+            // 循环：重置画布并从头开始
+            std::fill(m_impl->rgba.begin(), m_impl->rgba.end(), 0);
+            m_impl->hasPrev = false;
+            nextFrame = 1;
+        } else {
+            // #7422: 非循环末尾 — 停在末帧并暂停
+            m_impl->ctlPaused = true;
+            return false;
+        }
     }
 
     if (!m_impl->decodeFrame(nextFrame)) {
@@ -367,3 +387,79 @@ void WebpPlayer::reset() {
     m_impl->decodeFrame(1);
     m_impl->timeAccumMs = 0;
 }
+
+// ============================================================================
+// #7422: 播放控制(看图模式视频面板接管) — 帧时长统一(frameDelayMs)
+// ============================================================================
+void WebpPlayer::setPaused(bool p) { m_impl->ctlPaused = p; }
+bool WebpPlayer::isPaused() const { return m_impl->ctlPaused; }
+void WebpPlayer::setSpeed(double s) {
+    if (s < 0.25) s = 0.25;
+    if (s > 4.0) s = 4.0;
+    m_impl->ctlSpeed = s;
+}
+double WebpPlayer::getSpeed() const { return m_impl->ctlSpeed; }
+void WebpPlayer::setLoop(bool on) { m_impl->ctlLoop = on; }
+bool WebpPlayer::isLooped() const { return m_impl->ctlLoop; }
+double WebpPlayer::duration() const {
+    if (!m_impl->loaded || m_impl->frameCount <= 0) return 0;
+    return (double)m_impl->frameCount * m_impl->frameDelayMs / 1000.0;
+}
+double WebpPlayer::position() const {
+    if (!m_impl->loaded || m_impl->frameCount <= 0) return 0;
+    // curFrameNum 1-based → 0基帧序
+    return ((m_impl->curFrameNum - 1) * m_impl->frameDelayMs + m_impl->timeAccumMs) / 1000.0;
+}
+void WebpPlayer::seek(double tSeconds) {
+    if (!m_impl->loaded || m_impl->frameCount <= 0) return;
+    double total = duration() * 1000.0;
+    if (total <= 0) return;
+    double t = tSeconds * 1000.0;
+    if (m_impl->ctlLoop) {
+        if (t < 0) t += total * std::ceil(-t / total);
+        t = std::fmod(t, total);
+    } else {
+        t = std::clamp(t, 0.0, total - 1.0);
+    }
+    int frame = (int)(t / m_impl->frameDelayMs) + 1;   // 1-based
+    if (frame < 1) frame = 1;
+    if (frame > m_impl->frameCount) frame = m_impl->frameCount;
+    if (frame == 1) {
+        // 回到开头需重置画布(帧叠加语义)
+        std::fill(m_impl->rgba.begin(), m_impl->rgba.end(), 0);
+        m_impl->hasPrev = false;
+    }
+    if (m_impl->decodeFrame(frame)) {
+        m_impl->curFrameNum = frame;
+        m_impl->timeAccumMs = t - (frame - 1) * m_impl->frameDelayMs;
+    }
+}
+void WebpPlayer::stepFrame(int dir) {
+    if (!m_impl->loaded || m_impl->frameCount <= 0) return;
+    if (dir > 0) {
+        int next = m_impl->curFrameNum + 1;
+        if (next > m_impl->frameCount) {
+            if (m_impl->ctlLoop) {
+                std::fill(m_impl->rgba.begin(), m_impl->rgba.end(), 0);
+                m_impl->hasPrev = false;
+                next = 1;
+            } else next = m_impl->frameCount;
+        }
+        if (m_impl->decodeFrame(next)) m_impl->curFrameNum = next;
+        m_impl->timeAccumMs = 0;
+    } else {
+        if (m_impl->timeAccumMs > 30.0 || m_impl->curFrameNum <= 1) {
+            m_impl->timeAccumMs = 0;
+        } else {
+            int prev = m_impl->curFrameNum - 1;
+            if (prev == 1) {
+                std::fill(m_impl->rgba.begin(), m_impl->rgba.end(), 0);
+                m_impl->hasPrev = false;
+            }
+            if (m_impl->decodeFrame(prev)) m_impl->curFrameNum = prev;
+            m_impl->timeAccumMs = 0;
+        }
+    }
+}
+int WebpPlayer::currentFrame() const { return m_impl ? (m_impl->curFrameNum - 1) : 0; }
+int WebpPlayer::totalFrames() const { return m_impl ? m_impl->frameCount : 0; }
