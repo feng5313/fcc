@@ -14,6 +14,8 @@
 #include "log.h"
 #include "i18n.h"
 #include "fcc_version.h"
+#include "photo_editor/editor.h"   // #7420: editorPreviewPlayer(预览模式动画控制)
+#include "fcp_anim_player.h"       // #7420: fcp动画播放控制
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -313,8 +315,18 @@ bool renderVideoControlPanel() {
     // #7416: 动画fcp内嵌音频(fcpAudioActive+fcpAudioAnimMode)→视频面板控制
     // (媒体管线播的是fcp音频临时文件, 暂停/进度/音量/倍速均有效; 视频结束跳转不适用)
     bool fcpAudioCtx = v.fcpAudioActive && v.fcpAudioAnimMode;
+    // #7420: fcp动画上下文 — 看图模式(fcpPlayer)或编辑器预览模式(previewPlayer)
+    // 播放fcp动画时, 面板接管"动画+内嵌音频"双控(播放/seek/倍率/循环/帧步进)
+    // (fcpPlayer在切图/失败路径及时unload, isLoaded即当前fcp动画有效)
+    FcpAnimPlayer* fcpAnim =
+        editor::isEditorActive()
+            ? editor::editorPreviewPlayer()
+            : ((v.fcpPlayer.isLoaded() && v.fcpPlayer.isAnimated())
+                   ? &v.fcpPlayer : nullptr);
+    bool fcpAnimCtx = (fcpAnim != nullptr);
     bool isMedia=((v.isVideo||v.isAnimatedGif)&&!v.isMusic&&media::available())
-                 ||(fcpAudioCtx&&media::available());
+                 ||(fcpAudioCtx&&media::available())
+                 ||(fcpAnimCtx);   // #7420: 动画本身可被面板控制(音频可选)
     if(!isMedia){s_alpha=0;s_loopApplied=false;s_popupRectValid=false;return false;}
     // 注：s_anyPopupPrev 不在这里重置，因为需要保证 Begin/End 执行来关闭弹出框
     // 重置弹出框跟踪（在渲染过程中重新设置）
@@ -335,8 +347,9 @@ bool renderVideoControlPanel() {
     // 列表循环模式：视频结束时自动跳到下一个视频（跳过图片）
     // stop/删文件后 currentSource 已空或未加载：勿按残留 eof 同步 showImage
     // #7416: fcp动画音频(图片语义, 音频循环)不参与视频列表跳转
+    // #7420: fcp动画上下文同样不参与(动画自带循环控制)
     static double s_lastSkipTime = -10.0;
-    if(s_loopMode==2 && !fcpAudioCtx && !v.currentSource.empty() && media::firstFrameReady()){
+    if(s_loopMode==2 && !fcpAudioCtx && !fcpAnimCtx && !v.currentSource.empty() && media::firstFrameReady()){
         double dur=media::duration();
         double pos=media::position();
         bool eof = media::eofReached();
@@ -380,7 +393,7 @@ bool renderVideoControlPanel() {
         }
     }
     // 不循环模式：视频结束时暂停在最后一帧(fcp音频循环播不适用—#7416)
-    if(s_loopMode==0 && !fcpAudioCtx && !v.currentSource.empty() && media::firstFrameReady()){
+    if(s_loopMode==0 && !fcpAudioCtx && !fcpAnimCtx && !v.currentSource.empty() && media::firstFrameReady()){
         double dur=media::duration();
         double pos=media::position();
         bool atEnd = media::eofReached() || (dur>0 && pos>=dur-0.1);
@@ -481,12 +494,14 @@ bool renderVideoControlPanel() {
     dl->AddLine({panelX,panelY},{panelX+panelW,panelY},IM_COL32(80,80,90,(int)(120*alpha)),1.0f);
 
     // ── 进度条 ──
+    // #7420: fcp动画上下文 — 进度/seek走动画时间轴(音频无独立进度可对齐,
+    // 帧音频由动画帧切换驱动; 文件级循环音频与动画独立循环)
     float progY=panelY+3, progH=3, progPad=8;
     float progW=panelW-progPad*2;
 
     // 修复闪烁：seek后保持显示seekTarget直到position()追上
-    double dur=media::duration();
-    double realPos=media::position();
+    double dur= fcpAnimCtx ? fcpAnim->duration() : media::duration();
+    double realPos= fcpAnimCtx ? fcpAnim->position() : media::position();
     double curPos;
     if(s_seeking){
         curPos=s_seekTarget;
@@ -506,7 +521,8 @@ bool renderVideoControlPanel() {
         s_seeking=true; s_seekTarget=seekVal; setPanelResident(v);
     }
     if(s_seeking&&!ImGui::IsMouseDown(ImGuiMouseButton_Left)){
-        media::seek(s_seekTarget);
+        if(fcpAnimCtx) fcpAnim->seek(s_seekTarget);   // #7420: 动画时间轴seek
+        else media::seek(s_seekTarget);
         s_seeking=false;
         s_seekHoldFrames=10;
         v.needsUpdate=true;
@@ -525,7 +541,8 @@ bool renderVideoControlPanel() {
     float fontVer  = std::max(8.0f, std::round(fontBase * 0.857f));
 
     float gap=2;
-    bool paused=media::isPaused();
+    // #7420: fcp动画上下文 — 暂停态取动画(音频跟随动画暂停)
+    bool paused= fcpAnimCtx ? fcpAnim->isPaused() : media::isPaused();
 
     // ── 应用名+版本号（面板左侧，参照信息栏样式）──
     std::string langCode = I18n::instance().currentLanguageCode();
@@ -614,7 +631,7 @@ bool renderVideoControlPanel() {
         {4, spdBtnW, 1, true},                    // Speed
         {5, timeW, 2, true},                      // Time (gap before + gap after)
         {6, btnS*4, 4, true},                     // RW+FB+FD+FF (4 buttons)
-        {7, btnS*2, 2, true},                     // Prev+Next
+        {7, btnS*2, 2, !fcpAudioCtx},            // Prev+Next (#7418: fcp音频上下文禁用切换文件)
         {8, btnS, 1, true},                       // Loop
         {10, pbS, 1, true},                       // Mute
         {9, volW, 1, true},                       // Volume
@@ -708,18 +725,35 @@ bool renderVideoControlPanel() {
 
     if(showPrevNext) DO_BTN("##vp",IC_Prev,showImageSkipSmall(-1))
     if(showRwFf) {
-        DO_BTN("##vr",IC_RW,media::seekRelative(-5.0))
-        DO_BTN("##vfb",IC_FB,media::frameStep(false))
+        DO_BTN("##vr",IC_RW, fcpAnimCtx ? fcpAnim->stepFrame(-1) : media::seekRelative(-5.0))
+        DO_BTN("##vfb",IC_FB, fcpAnimCtx ? fcpAnim->stepFrame(-1) : media::frameStep(false))
     }
-    // 播放/暂停
+    // 播放/暂停 (#7420: fcp动画上下文 — 动画+音频同步切换)
     if(showPlay) {
     ImGui::SetCursorScreenPos({curX,btnY});
-     if(iconBtn("##vpl",paused?IC_Play:IC_Pause,{pbS,pbS},a,paused)){media::togglePause();v.needsUpdate=true;setPanelResident(v);}
+     bool playPressed=false;
+     if(iconBtn("##vpl",paused?IC_Play:IC_Pause,{pbS,pbS},a,paused)) playPressed=true;
+     if(playPressed){
+         if(fcpAnimCtx){
+             bool newPaused = !fcpAnim->isPaused();
+             fcpAnim->setPaused(newPaused);
+             // 非循环末尾自动暂停后恢复: 回到时间轴头部重播
+             if(!newPaused && !fcpAnim->isLooped() &&
+                fcpAnim->position() >= fcpAnim->duration() - 0.02)
+                 fcpAnim->seek(0.0);
+             // 音频同步(fcpAudioActive时媒体管线在播fcp音频)
+             if(v.fcpAudioActive && media::available()) media::setPaused(newPaused);
+             v.fcpAudioPausedByUser = newPaused;
+         } else {
+             media::togglePause();
+         }
+         v.needsUpdate=true;setPanelResident(v);
+     }
      curX+=pbS+gap;
     }
     if(showRwFf) {
-        DO_BTN("##vfd",IC_FD,media::frameStep(true))
-        DO_BTN("##vff",IC_FF,media::seekRelative(5.0))
+        DO_BTN("##vfd",IC_FD, fcpAnimCtx ? fcpAnim->stepFrame(1) : media::frameStep(true))
+        DO_BTN("##vff",IC_FF, fcpAnimCtx ? fcpAnim->stepFrame(1) : media::seekRelative(5.0))
     }
     if(showPrevNext) DO_BTN("##vn",IC_Next,showImageSkipSmall(1))
 
@@ -734,7 +768,7 @@ bool renderVideoControlPanel() {
     if(showSpeed)
     {static const double sp[]={0.25,0.5,0.75,1.0,1.25,1.5,2.0,3.0,4.0};
      static const char* sl[]={"0.25x","0.50x","0.75x","1.00x","1.25x","1.50x","2.00x","3.00x","4.00x"};
-     double cur=media::speed(); int si=3;
+     double cur= fcpAnimCtx ? fcpAnim->getSpeed() : media::speed(); int si=3;
      for(int i=0;i<9;i++)if(std::abs(cur-sp[i])<0.01){si=i;break;}
      ImVec2 ssz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,sl[si]);
      ImGuiID sgid=ImGui::GetID("##vspd");
@@ -768,7 +802,14 @@ bool renderVideoControlPanel() {
                   ImVec2 itsz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,sl[i]);
                   ImU32 icol=(i==si)?IM_COL32(255,255,255,a):IM_COL32(190,190,200,a);
                   idl->AddText(font,fs2spd,{ibb.Min.x+(spdBtnW-itsz.x)*0.5f,ibb.Min.y+itemH*0.5f-itsz.y*0.5f},icol,sl[i]);
-                  if(iclicked){media::setSpeed(sp[i]);v.needsUpdate=true;ImGui::CloseCurrentPopup();setPanelResident(v);}
+                  if(iclicked){
+                   // #7420: fcp动画上下文 — 动画+音频同步倍速
+                   if(fcpAnimCtx){
+                       fcpAnim->setSpeed(sp[i]);
+                       if(v.fcpAudioActive && media::available()) media::setSpeed(sp[i]);
+                   } else media::setSpeed(sp[i]);
+                   v.needsUpdate=true;ImGui::CloseCurrentPopup();setPanelResident(v);
+               }
               }
           }
           ImGui::EndPopup();
@@ -777,12 +818,34 @@ bool renderVideoControlPanel() {
      curX+=spdBtnW+gap;}
 
     // ── 循环按钮 ──
+    // #7420: fcp动画上下文 — 两态(循环开/关); 关=播到时间轴末尾暂停
     if(showLoop) {
-     IC loopIc=(s_loopMode==0)?IC_LoopNone:(s_loopMode==1)?IC_LoopFile:IC_LoopList;
+     IC loopIc;
+     int loopState;
+     if(fcpAnimCtx){
+         bool on = fcpAnim->isLooped();
+         loopState = on ? 1 : 0;
+     } else loopState = s_loopMode;
+     loopIc = (loopState==0)?IC_LoopNone:(loopState==1)?IC_LoopFile:IC_LoopList;
      ImGui::SetCursorScreenPos({curX,btnY});
-     if(iconBtn("##vlp",loopIc,{btnS,btnS},a,(s_loopMode>0))){
-         s_loopMode=(s_loopMode+1)%3;
-         media::setLoop(s_loopMode==1);
+     if(iconBtn("##vlp",loopIc,{btnS,btnS},a,(loopState>0))){
+         if(fcpAnimCtx){
+             bool on = !fcpAnim->isLooped();
+             fcpAnim->setLoop(on);
+             if(on){
+                 // 恢复循环时若停在末尾(非循环播完暂停): 回到头部继续播
+                 if(fcpAnim->isPaused() &&
+                    fcpAnim->position() >= fcpAnim->duration() - 0.02){
+                     fcpAnim->seek(0.0);
+                     fcpAnim->setPaused(false);
+                     if(v.fcpAudioActive && media::available()) media::setPaused(false);
+                     v.fcpAudioPausedByUser = false;
+                 }
+             }
+         } else {
+             s_loopMode=(s_loopMode+1)%3;
+             media::setLoop(s_loopMode==1);
+         }
          v.needsUpdate=true;setPanelResident(v);
      }
      curX+=btnS+gap;
@@ -1004,8 +1067,8 @@ bool renderVideoControlPanel() {
      curX+=pbS+gap;
     }
 
-    // 电源按钮（红色字体，右对齐，点击退出）
-    {
+    // 电源按钮（红色字体，右对齐，点击退出）#7418: fcp音频上下文禁用退出
+    if(!fcpAudioCtx){
         float powerX = panelX + panelW - 8.0f - powerBtnW;
         ImGui::SetCursorScreenPos({powerX, btnY});
         ImGuiWindow* w = ImGui::GetCurrentWindow();

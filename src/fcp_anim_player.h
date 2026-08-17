@@ -55,6 +55,27 @@ public:
     /// 从指定帧序开始播放 (0基; 用于预览模式从选中帧起播)
     void startFromFrame(int frameIdx);
 
+    // ------------------------------------------------------------------
+    // #7420: 播放控制(视频面板接管动画+内嵌音频)
+    // ------------------------------------------------------------------
+    /// 暂停/恢复 (update不推进时间; 面板/空格键调用)
+    void setPaused(bool p);
+    bool isPaused() const;
+    /// 倍速 (update时间按倍率推进; 面板倍率选择)
+    void setSpeed(double s);
+    double getSpeed() const;
+    /// 循环开关 (关=播到时间轴末尾暂停)
+    void setLoop(bool on);
+    bool isLooped() const;
+    /// 时间轴总时长(秒; subset非空时为子集时长)
+    double duration() const;
+    /// 当前播放头位置(秒, 时间轴内取模)
+    double position() const;
+    /// 绝对时间定位(秒; 触发目标帧元数据: 音频换曲+歌词更新)
+    void seek(double tSeconds);
+    /// 相对当前帧步进(dir=±1; 帧边界对齐)
+    void stepFrame(int dir);
+
     const uint8_t* getFrameRGBA() const;
     int getWidth() const;   // 画布宽
     int getHeight() const;  // 画布高

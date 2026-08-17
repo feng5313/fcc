@@ -19,6 +19,7 @@
 #include "i18n.h"
 #include "photo_editor/editor.h"
 #include "fcp_format.h"   // #7407: loadFcpMetadataItems 音频元数据自动播放
+#include "fcp_anim_player.h"  // #7420: fcp动画播放控制(空格同步暂停动画+音频)
 
 #ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
@@ -103,10 +104,36 @@ static void stopFcpAudioPlayback() {
 void imageOpsStopFcpAudio() { stopFcpAudioPlayback(); }
 
 // 公共导出: 空格键暂停/恢复fcp音频(返回true=已处理, 调用方不再触发视频togglePause)
+// #7420: 动画fcp — 空格同时暂停/恢复动画(fcpPlayer看图模式或编辑器预览播放器)
 bool imageOpsToggleFcpAudioPause() {
-    if (!g_viewer.fcpAudioActive || !media::available()) return false;
+    if (!g_viewer.fcpAudioActive || !media::available()) {
+        // 无音频但有动画: 空格仍可暂停/恢复动画(#7420动画优先于视频语义)
+        if (g_viewer.fcpAudioAnimMode) {
+            FcpAnimPlayer* anim = editor::isEditorActive()
+                ? editor::editorPreviewPlayer()
+                : ((g_viewer.fcpPlayer.isLoaded() && g_viewer.fcpPlayer.isAnimated())
+                    ? &g_viewer.fcpPlayer : nullptr);
+            if (anim) {
+                anim->setPaused(!anim->isPaused());
+                g_viewer.needsUpdate = true;
+                return true;
+            }
+        }
+        return false;
+    }
     media::togglePause();
     g_viewer.fcpAudioPausedByUser = media::isPaused();
+    if (g_viewer.fcpAudioAnimMode) {
+        // 动画fcp: 动画同步暂停/恢复(与音频一致)
+        FcpAnimPlayer* anim = editor::isEditorActive()
+            ? editor::editorPreviewPlayer()
+            : ((g_viewer.fcpPlayer.isLoaded() && g_viewer.fcpPlayer.isAnimated())
+                ? &g_viewer.fcpPlayer : nullptr);
+        if (anim) {
+            anim->setPaused(media::isPaused());
+            g_viewer.needsUpdate = true;
+        }
+    }
     return true;
 }
 

@@ -3185,6 +3185,12 @@ void editorPreviewPollFrameAudio() {
         imageOpsPlayFrameAudio(audio);
 }
 
+// #7420: 预览模式播放器访问(视频面板控制动画+内嵌音频)
+FcpAnimPlayer* editorPreviewPlayer() {
+    if (!g_ctx.previewMode) return nullptr;
+    return s_previewPlayer.isLoaded() ? &s_previewPlayer : nullptr;
+}
+
 
 bool renderEditorLayers(int winX, int winY, int fboW, int fboH) {
     auto& ctx = g_ctx;

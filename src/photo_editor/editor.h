@@ -20,6 +20,9 @@
 #include "../render_backend.h"
 #include "../fcp_format.h"   // #7407: FcpMetadataItem 元数据条目类型(轻量header)
 
+// #7420: 全局前向声明(视频面板/输入控制引用预览播放器; 定义在fcp_anim_player.h)
+class FcpAnimPlayer;
+
 namespace editor {
 
 // ============================================================================
@@ -435,6 +438,8 @@ void editorPreviewHandleClick();
 std::string editorPreviewLyrics();
 // #7412: 预览模式帧音频消费(帧切换换曲; 主循环调用)
 void editorPreviewPollFrameAudio();
+// #7420: 预览模式播放器访问(视频面板控制动画+内嵌音频; 空预览/未加载=返回nullptr)
+FcpAnimPlayer* editorPreviewPlayer();
 
 // 导入图片文件作为图层（插入选中图层上方）
 // 支持动画格式（GIF/WebP/ANI），每帧作为独立图层

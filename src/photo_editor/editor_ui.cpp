@@ -1726,7 +1726,7 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* nameHint
             bool ok = (f.good() || f.eof()) && !bytes.empty();
             f.close();
             if (!ok) return;
-            // 名称: 提示名 > 文件名(无扩展名); 扩展名单独携带(#7415音频识别)
+            // 名称: 提示名 > 完整文件名(含扩展名); 扩展名单独携带(#7415音频识别)
             MetaImportJob job;
             std::string fn = utf8Path;
             auto slash = fn.find_last_of("\\/");
@@ -1734,7 +1734,7 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* nameHint
             auto dot = fn.find_last_of('.');
             if (dot != std::string::npos) {
                 job.ext = fn.substr(dot + 1);
-                fn = fn.substr(0, dot);
+                // #7418+: 名称保留扩展名(不再截断)
             }
             job.name = nameStr.empty() ? fn : nameStr;
             job.bytes = std::move(bytes);
@@ -2046,7 +2046,8 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
     auto& item = items[mi];
     ImGui::PushID((int)mi);
 
-    // ── 名称行: [名称输入] [删除](右对齐) ──
+    // ── 名称行: [名称输入框(自适应宽,可修改)] [删除](右对齐容器右缘) ──
+    // #7418+: 文件条目名称恢复输入框形式(带扩展名,可修改); 宽度自适应容器
     {
         float delBtnW = ImGui::CalcTextSize(_("删除")).x + ImGui::GetStyle().FramePadding.x * 2 + 6;
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - delBtnW - 4);
@@ -2056,10 +2057,14 @@ static bool renderMetaItem(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>
             item.name = nameBuf;
             ctx.metadataDirty = true;
         }
-        // #7418: 文件条目不可编辑内容 → 右键名称区导出
+        // 文件条目: 右键名称区导出到文件
         if(!item.isText() && ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
             exportMetadataItemToFile(item);
-        ImGui::SameLine(0, 4);
+        // #7418+: 删除按钮右对齐容器右缘(名称占剩余宽度)
+        ImGui::SameLine(0, 0);
+        float remainW = ImGui::GetContentRegionAvail().x;
+        if (remainW > delBtnW)
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + remainW - delBtnW);
         if(ImGui::SmallButton(_("删除"))){
             items.erase(items.begin() + mi);
             ctx.metadataDirty = true;
@@ -2139,11 +2144,12 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
     int nText = 0, nFile = 0;
     for (auto& it : items) { if (it.isText()) nText++; else nFile++; }
 
-    // ── <折叠箭头>文本 (N) ──
+    // ── 文本分类头(#7418: 与"美颜"等一致的CollapsingHeader形式, 折叠箭头+文本(N)) ──
     {
+        ImGuiTreeNodeFlags tf = ui.textOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
         char head[64];
-        snprintf(head, sizeof(head), "%s %s (%d)", ui.textOpen ? "\u25bc" : "\u25b6", _("文本"), nText);
-        if (ImGui::SmallButton(head)) ui.textOpen = !ui.textOpen;
+        snprintf(head, sizeof(head), "%s (%d)", _("文本"), nText);
+        ui.textOpen = ImGui::CollapsingHeader(head, tf);
     }
     if (ui.textOpen) {
         ImGui::Indent(6.f);
@@ -2157,11 +2163,12 @@ static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMeta
         ImGui::Unindent(6.f);
     }
 
-    // ── <折叠箭头>文件 (N) ──
+    // ── 文件分类头(#7418: 与"美颜"等一致的CollapsingHeader形式, 折叠箭头+文件(N)) ──
     {
+        ImGuiTreeNodeFlags tf = ui.fileOpen ? ImGuiTreeNodeFlags_DefaultOpen : 0;
         char head[64];
-        snprintf(head, sizeof(head), "%s %s (%d)", ui.fileOpen ? "\u25bc" : "\u25b6", _("文件"), nFile);
-        if (ImGui::SmallButton(head)) ui.fileOpen = !ui.fileOpen;
+        snprintf(head, sizeof(head), "%s (%d)", _("文件"), nFile);
+        ui.fileOpen = ImGui::CollapsingHeader(head, tf);
     }
     if (ui.fileOpen) {
         ImGui::Indent(6.f);
@@ -3103,7 +3110,12 @@ static void renderLeftPanel(){
             if(selAF.empty()){
                 ImGui::TextDisabled("%s",_("未选中动画帧图层"));
             } else {
-                ImGui::Text("%s (%zu)",_("选中动画帧"),selAF.size());
+                // #7418: "选中动画帧(n)"改为"已选n个动画帧"
+                {
+                    char selInfo[96];
+                    snprintf(selInfo, sizeof(selInfo), _("已选%zu个动画帧"), selAF.size());
+                    ImGui::TextUnformatted(selInfo);
+                }
                 // 插值(与下一帧): 多选统一为第一层的值并同步
                 {
                     const char* items[]={_("无"),_("线性"),_("淡入")};
@@ -3122,15 +3134,18 @@ static void renderLeftPanel(){
                         ctx.markDirty();
                     }
                 }
-                // ── #7412: 元数据项目 — 选中动画帧图层的帧级元数据 ──
+                // ── #7412: 元数据 — 选中动画帧图层的帧级元数据 ──
                 // 编辑目标=selAF[0](与插值/时长一致的多选基准层);
                 // 保存时随图层frameMetadata写入manifest(frame=animFrameIdx)
                 // 播放时: audio条目换曲 / text条目显示为歌词(直到下一帧文本代替)
+                // #7418+: 与全局"元数据"一致的全宽度CollapsingHeader
+                // PushID隔离: 与renderInlinePanels全局"元数据"头同窗口, 防ImGui ID冲突
                 ImGui::Separator();
-                if(ImGui::TreeNode(_("元数据项目"))){
+                ImGui::PushID("frameMetaHeader");
+                if(ImGui::CollapsingHeader(_("元数据"))){
                     renderMetadataItemsList(ctx, selAF[0]->frameMetadata, s_frameMetaUi, selAF[0]);
-                    ImGui::TreePop();
                 }
+                ImGui::PopID();
             }
             ImGui::Separator();
             // 预览模式切换 (v键等效): 进入看图模式语义预览fcp动画

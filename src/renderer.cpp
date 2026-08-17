@@ -19,6 +19,7 @@
 #include "fcc_jpg.h"
 #include "fcc_version.h"
 #include "image_decoder.h"
+#include "image_ops.h"    // imageOpsStopFcpAudio (#7418 进编辑模式停止fcp音频)
 
 // 粒子系统
 #include "particle/particle_ui.h"
@@ -1429,17 +1430,28 @@ void renderFrame() {
     // 视频控制面板（独立窗口，在##fcc End之后创建，确保z-order在##fcc之上）
     // 桌面壁纸模式：隐藏所有面板/信息栏
     if (!desktopWallpaperIsActive()) {
-      // #7416: fcp音频控制面板分发 —
-      //   动画fcp(含帧动画)→视频面板控制(暂停/进度/音量等);
-      //   非动画fcp但含音频元数据→音乐面板控制(音乐语义: 循环/选曲列表不适用但播放控制一致)
+      // #7416/#7420: fcp音频/动画控制面板分发 —
+      //   动画fcp(含帧动画, 有无音频均可)→视频面板控制(接管动画+内嵌音频:
+      //     播放/seek/倍率/循环/帧步进; fcpAnimCtx在面板内部判定);
+      //   非动画fcp但含音频元数据→音乐面板控制(音乐语义: 播放控制一致)
       //   fcpAudioActive由tryAutoPlayFcpAudio置位(有audio条目才会播), 优先于常规判定
       bool fcpMusicPanel = g_viewer.fcpAudioActive && !g_viewer.fcpAudioAnimMode;
-      if (g_viewer.isMusic || fcpMusicPanel) {
+      bool fcpAnimPanel = false;   // #7420: fcp动画上下文(看图/预览)
+      if (!fcpMusicPanel) {
+          if (editor::isEditorActive())
+              fcpAnimPanel = (editor::editorPreviewPlayer() != nullptr);
+          else
+              fcpAnimPanel = g_viewer.fcpPlayer.isLoaded() &&
+                             g_viewer.fcpPlayer.isAnimated();
+      }
+      if (fcpAnimPanel) {
+          renderVideoControlPanel();  // #7420: 动画fcp → 视频面板控制动画+内嵌音频
+      } else if (g_viewer.isMusic || fcpMusicPanel) {
           renderMusicLyrics();
           renderMusicControlPanel();
       }
       else
-          renderVideoControlPanel();  // 内部isMedia含动画fcp音频分支(fcpAudioCtx)
+          renderVideoControlPanel();  // 内部isMedia含fcp音频分支(fcpAudioCtx)
       // #7412: fcp动画帧歌词 — 看图模式(fcpPlayer)或编辑器预览模式(查询editor)
       {
           std::string lyrics;
@@ -1474,6 +1486,7 @@ void renderFrame() {
             g_pendingEnterEditor = false;
             std::string path = g_pendingEditorPath;
             g_pendingEditorPath.clear();
+            imageOpsStopFcpAudio();   // #7418: 进编辑模式停止fcp音频(看图模式音频不带入编辑)
             editor::enterEditor(path);
         }
         if (editor::isEditorActive()) {

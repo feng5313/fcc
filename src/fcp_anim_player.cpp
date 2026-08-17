@@ -86,6 +86,10 @@ struct FcpAnimPlayer::Impl {
     std::vector<int> subset;    // 播放子集(时间轴索引, 空=全部)
     std::vector<double> subsetPrefix; // 子集时间轴前缀(subset非空时有效)
     double subsetTotalDur = 0.0;
+    // #7420: 播放控制(视频面板接管动画+内嵌音频)
+    bool ctlPaused = false;     // 暂停(update不推进)
+    double ctlSpeed = 1.0;      // 倍率(update按倍率推进)
+    bool ctlLoop = true;        // 循环(默认循环, fcp图片语义)
 
     // 插值输出缓冲
     std::vector<uint8_t> interpBuf;
@@ -973,6 +977,10 @@ bool FcpAnimPlayer::loadFromSources(const uint8_t* bg, int canvasW, int canvasH,
     im.curDisplay = 0;
     im.absTime = 0.0;
     im.timeInFrame = 0;
+    // #7420: 新加载重置播放控制(暂停解除/1x/循环)
+    im.ctlPaused = false;
+    im.ctlSpeed = 1.0;
+    im.ctlLoop = true;
     return true;
 }
 
@@ -998,6 +1006,10 @@ void FcpAnimPlayer::unload() {
     im.curFrame = 0;
     im.curDisplay = 0;
     im.absTime = 0.0;
+    // #7420: 卸载重置播放控制
+    im.ctlPaused = false;
+    im.ctlSpeed = 1.0;
+    im.ctlLoop = true;
     im.timeInFrame = 0;
 }
 
@@ -1097,6 +1109,10 @@ bool FcpAnimPlayer::update(double dtSeconds) {
     auto& im = *m_impl;
     if (!im.loaded || im.frameCount() <= 0) return false;
     if (dtSeconds <= 0 || dtSeconds >= 1.0) return false;
+    // #7420: 暂停时不推进(画面/歌词/帧音频保持)
+    if (im.ctlPaused) return false;
+    // #7420: 倍率推进(0.25x~4x)
+    dtSeconds *= im.ctlSpeed;
     // 渐进且首帧未就绪: 无画面可播
     if (im.prog && (im.frames.empty() || !im.frames[0].ready)) return false;
 
@@ -1133,6 +1149,17 @@ bool FcpAnimPlayer::update(double dtSeconds) {
     }
     // 渐进期全就绪前的回绕保护: 未playStarted时absTime不应超totalDur
     // (上方钳制已保证; playStarted后mod totalDur正常循环)
+
+    // #7420: 非循环模式 — 播放到时间轴末尾时钳制+自动暂停(末帧静止)
+    if (!im.ctlLoop) {
+        // 当前时间轴(全轴/subset)总长; locateFromAbs内部按对应时间轴取模,
+        // 此处统一钳制在总长末尾并自动暂停(面板播放键恢复)
+        double total = im.subset.empty() ? im.totalDur : im.subsetTotalDur;
+        if (im.absTime >= total) {
+            im.absTime = total - 1e-9;
+            im.ctlPaused = true;   // 末尾自动暂停(面板播放键恢复)
+        }
+    }
 
     // 绝对时间→时间轴定位(#7314: 节奏由加载即固定的时间轴决定, 与解码进度无关)
     double tIn;
@@ -1215,4 +1242,83 @@ void FcpAnimPlayer::reset() {
     im.curDisplay = 0;
     im.timeInFrame = 0;
     im.interpActive = false;
+}
+
+// ============================================================================
+// #7420: 播放控制(视频面板接管动画+内嵌音频) — 暂停/倍速/循环/seek/步帧
+// ============================================================================
+void FcpAnimPlayer::setPaused(bool p) { m_impl->ctlPaused = p; }
+bool FcpAnimPlayer::isPaused() const { return m_impl->ctlPaused; }
+void FcpAnimPlayer::setSpeed(double s) {
+    if (s < 0.25) s = 0.25;
+    if (s > 4.0) s = 4.0;
+    m_impl->ctlSpeed = s;
+}
+double FcpAnimPlayer::getSpeed() const { return m_impl->ctlSpeed; }
+void FcpAnimPlayer::setLoop(bool on) { m_impl->ctlLoop = on; }
+bool FcpAnimPlayer::isLooped() const { return m_impl->ctlLoop; }
+double FcpAnimPlayer::duration() const {
+    auto& im = *m_impl;
+    return im.subset.empty() ? im.totalDur : im.subsetTotalDur;
+}
+double FcpAnimPlayer::position() const {
+    auto& im = *m_impl;
+    double total = im.subset.empty() ? im.totalDur : im.subsetTotalDur;
+    if (total <= 0) return 0;
+    return std::fmod(std::max(0.0, im.absTime), total);
+}
+void FcpAnimPlayer::seek(double tSeconds) {
+    auto& im = *m_impl;
+    if (!im.loaded || im.frameCount() <= 0) return;
+    double total = im.subset.empty() ? im.totalDur : im.subsetTotalDur;
+    if (total <= 0) return;
+    // 循环: 任意目标取模; 非循环: 钳制[0, total)
+    double t = tSeconds;
+    if (im.ctlLoop) t = std::fmod(std::max(0.0, t), total);
+    else t = std::clamp(t, 0.0, total - 1e-9);
+    im.absTime = t;
+    im.timeInFrame = 0;
+    // 立即定位显示帧(未就绪→最近就绪前驱, 与startFromFrame一致)
+    double tIn;
+    int k = im.locateFromAbs(im.absTime, tIn);
+    int prevFrame = im.curFrame;
+    im.curFrame = k;
+    im.timeInFrame = tIn;
+    int disp = im.mapIdx(k);
+    while (disp > 0 && !(im.frames[disp].ready && !im.frames[disp].rgba.empty()))
+        disp--;
+    im.curDisplay = disp;
+    im.interpActive = false;
+    // #7420: seek触发目标帧元数据(音频换曲+歌词更新 — 跳到带audio帧要换曲)
+    if (k != prevFrame && !im.frameMetas.empty()) {
+        if (auto* a = im.frameMetaAt(k, "audio")) {
+            if (im.lastAudioFramePlayed != k) {
+                im.lastAudioFramePlayed = k;
+                im.pendingFrameAudio = *a;
+                im.hasPendingFrameAudio = true;
+            }
+        }
+        if (auto* t2 = im.frameMetaAt(k, "text"))
+            im.currentLyrics = t2->text();
+    }
+}
+void FcpAnimPlayer::stepFrame(int dir) {
+    auto& im = *m_impl;
+    if (!im.loaded || im.frameCount() <= 0) return;
+    // 定位到目标帧起始时刻(下一帧=当前帧起点+当前帧时长; 上一帧=当前帧起点-1e-9)
+    double tIn;
+    int k = im.locateFromAbs(im.absTime, tIn);
+    const std::vector<double>& pf = im.subset.empty() ? im.prefix : im.subsetPrefix;
+    double target;
+    if (dir > 0) {
+        double curDur = (pf[k + 1] - pf[k]);
+        target = pf[k] + curDur;        // 下一帧起点(取模由seek处理)
+    } else {
+        if (tIn > 0.05) target = pf[k]; // 帧内过了些时间→回本帧起点
+        else if (k > 0) target = pf[k - 1]; // 帧开头→上一帧起点
+        else target = 0;                // 首帧开头→保持
+        if (target < 0) target = 0;
+    }
+    // 非循环向后步进超末帧: seek内部钳制; 循环: 取模回绕
+    seek(target);
 }

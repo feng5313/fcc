@@ -849,17 +849,17 @@ bool renderMusicControlPanel() {
     struct Elem { float prio; float baseW; int gapCount; bool show; };
     Elem elems[] = {
         {3, btnS*2, 2, true},          // RW+FF
-        {4, btnS*2, 2, true},          // Prev+Next
+        {4, btnS*2, 2, !fcpAudioCtx},  // Prev+Next (#7418: fcp音频上下文禁用切换音乐)
         {1, spdBtnW, 1, true},         // Speed
         {2, timeW, 2, true},           // Time
         {5, btnS, 1, true},            // Loop
-        {6, pbS, 1, true},             // Cover
+        {6, pbS, 1, !fcpAudioCtx},    // Cover (#7418: fcp音频上下文禁用封面切换)
         {6.5f, pbS, 1, true},          // Lyrics (在声浪左侧)
         {7, pbS, 1, true},             // AirWave (在歌词右侧)
         {8, volW, 1, true},            // Volume
         {0.5f, pbS, 1, true},          // EQ (隐藏优先级最高=最先隐藏, 在静音左侧)
         {9, pbS, 1, true},             // Mute
-        {10, pbS+8.0f, 1, true},       // List (+8 extra spacing)
+        {10, pbS+8.0f, 1, !fcpAudioCtx},// List (#7418: fcp音频上下文禁用音乐列表切换)
         {11, appVerTotalW, 0, true},   // App name+version
         {12, pbS, 1, true},            // Play/Pause (最后隐藏)
     };
@@ -1152,8 +1152,8 @@ bool renderMusicControlPanel() {
      curX+=pbS+gap;
     }
 
-    // 电源按钮（红色字体，右对齐，点击退出）
-    {
+    // 电源按钮（红色字体，右对齐，点击退出）#7418: fcp音频上下文禁用退出
+    if(!fcpAudioCtx){
         float powerX = panelX + panelW - 8.0f - powerBtnW;
         ImGui::SetCursorScreenPos({powerX, btnY});
         ImGuiWindow* w = ImGui::GetCurrentWindow();
