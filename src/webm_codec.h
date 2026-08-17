@@ -1,0 +1,80 @@
+#pragma once
+// ============================================================================
+// webm_codec.h — WebM(AV1) 编解码封装 (libwebm + libaom + MF AV1硬编)
+//
+// 功能:
+// - RGBA 帧序列 → WebM 容器 (AV1 码流; 硬编优先 MF AV1 Encoder MFT,
+//   回退 libaom 软编 — 符号来自 avif_static 合并库, 零新增依赖)
+// - WebM(AV1) → RGBA 帧序列解码 (mkvparser demux + libaom 软解)
+// - WebM 容器探测 (EBML 头 + DocType=webm)
+//
+// 容器规格: WebM (EBML DocType "webm"), V_AV1 track:
+// - CodecPrivate = AV1 sequence header OBU (Matroska AV1 mapping 必需)
+// - Colour 标签: BT.709 matrix/primaries/transfer + limited/full range
+// - 逐帧 BlockDuration (SimpleBlock→BlockGroup 变长帧时长)
+// ============================================================================
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace webmc {
+
+// ============================================================================
+// 探测: 字节是否为 WebM 容器 (EBML 头 + DocType "webm"/"matroska")
+// ============================================================================
+bool isWebMData(const uint8_t* data, size_t size);
+
+// 探测容器内视频轨尺寸/帧数 (轻量parse; 返回false=非webm/无视频轨)
+bool probeSize(const uint8_t* data, size_t size, int& outW, int& outH,
+               uint32_t* outFrameCount = nullptr);
+
+// ============================================================================
+// 动画编码: 多帧 RGBA → WebM(AV1)
+// frames/durations 帧数必须一致; durations 单位秒 (>0)
+// quality: 1-100 (映射到码率; 与 avifc::encodeAnimFrames 同启发式)
+// 返回 false = 编码失败 (err 填充诊断)
+// 路径: hwEncodeAvail()==Yes → MF AV1硬编(NV12) → 失败回退 libaom 软编
+// ============================================================================
+bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
+                            const std::vector<double>& durationsSec,
+                            int w, int h, int quality,
+                            std::vector<uint8_t>& out, std::string* err = nullptr);
+
+// 单帧(静态图) → WebM: 1帧AV1视频
+bool encodeStaticToWebM(const uint8_t* rgba, int w, int h, int quality,
+                        std::vector<uint8_t>& out, std::string* err = nullptr);
+
+// ============================================================================
+// 低层: 已编码 AV1 OBU temporal unit 序列 → WebM 容器 (muxer)
+// TU = 一个 temporal unit (可含 seq header/frame/tile group OBU)
+// fullRange: 色彩范围标签 (软编full-range YUV=true, 硬编NV12 limited=false)
+// ============================================================================
+struct Av1TempUnit {
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    bool isKey = false;
+    double durationSec = 0.1;
+};
+
+bool muxAv1ObusToWebM(const std::vector<Av1TempUnit>& tus,
+                      int w, int h, bool fullRange,
+                      std::vector<uint8_t>& out, std::string* err = nullptr);
+
+// ============================================================================
+// 解码: WebM(AV1) → RGBA 帧序列 (mkvparser + libaom 软解)
+// ============================================================================
+struct WebMFrame {
+    std::vector<uint8_t> rgba;   // 合成RGBA帧
+    double durationSec = 0.1;    // 本帧时长(秒)
+    int w = 0, h = 0;            // 帧尺寸(=视频轨尺寸)
+};
+
+bool decodeWebMFrames(const uint8_t* data, size_t size,
+                      std::vector<WebMFrame>& outFrames,
+                      std::string* err = nullptr);
+
+// 最近一次编码使用的后端描述 (诊断日志/自测: "hw-mf-av1" / "aom-sw")
+const char* lastEncoderName();
+
+} // namespace webmc

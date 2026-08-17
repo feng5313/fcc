@@ -2281,11 +2281,13 @@ static void handleSaveAs(){
             if (!s_initDir.empty()) ofn.lpstrInitialDir = s_initDir.c_str();
         }
         // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
+        // 索引: 1=FCP 2=AVIF 3=ORA 4=WebP动画 5=WebP合并 6=WebM 7=PNG 8=JPEG 9=BMP 10=TGA 11=ICO 12=ANI 13=All
         ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
                           L"AVIF(\u9ad8\u538b\u7f29)\0*.avif\0"
                           L"OpenRaster(\u591a\u5c42)\0*.ora\0"
                           L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
                           L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
+                          L"WebM\u89c6\u9891(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webm\0"
                           L"PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0BMP\0*.bmp\0TGA\0*.tga\0"
                           L"ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0"
                           L"All\0*.*\0";
@@ -2295,10 +2297,10 @@ static void handleSaveAs(){
         std::wstring ws(szFile);
         s_saveAsPath.resize(WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,nullptr,0,nullptr,nullptr)-1);
         WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,s_saveAsPath.data(),(int)s_saveAsPath.size()+1,nullptr,nullptr);
-        // 无扩展名: 按过滤器索引补默认扩展名 (索引1=FCP 2=AVIF 3=ORA 4/5=webp)
+        // 无扩展名: 按过滤器索引补默认扩展名 (索引1=FCP 2=AVIF 3=ORA 4/5=webp 6=webm)
         {
             static const char* const kFilterExt[] = {
-                ".fcp", ".avif", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
+                ".fcp", ".avif", ".ora", ".webp", ".webp", ".webm", ".png", ".jpg", ".bmp",
                 ".tga", ".ico", ".ani", nullptr
             };
             s_saveAsPath = editorSaveDialogPostProcess(s_saveAsPath, (int)ofn.nFilterIndex, kFilterExt);
@@ -2332,11 +2334,13 @@ static void browseSaveAsPath(){
         if (!s_initDir2.empty()) ofn.lpstrInitialDir = s_initDir2.c_str();
     }
     // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
+    // 索引: 1=FCP 2=AVIF 3=ORA 4=WebP动画 5=WebP合并 6=WebM 7=PNG 8=JPEG 9=BMP 10=TGA 11=ICO 12=ANI 13=All
     ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
                           L"AVIF(\u9ad8\u538b\u7f29)\0*.avif\0"
                       L"OpenRaster(\u591a\u5c42)\0*.ora\0"
                       L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
                       L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
+                      L"WebM\u89c6\u9891(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webm\0"
                       L"PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0BMP\0*.bmp\0TGA\0*.tga\0"
                       L"ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0"
                       L"All\0*.*\0";
@@ -2346,10 +2350,10 @@ static void browseSaveAsPath(){
         std::wstring ws(szFile);
         s_saveAsPath.resize(WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,nullptr,0,nullptr,nullptr)-1);
         WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,s_saveAsPath.data(),(int)s_saveAsPath.size()+1,nullptr,nullptr);
-        // 无扩展名: 按过滤器索引补默认扩展名 (索引1=FCP 2=AVIF 3=ORA 4/5=webp)
+        // 无扩展名: 按过滤器索引补默认扩展名 (索引1=FCP 2=AVIF 3=ORA 4/5=webp 6=webm)
         {
             static const char* const kFilterExt[] = {
-                ".fcp", ".avif", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
+                ".fcp", ".avif", ".ora", ".webp", ".webp", ".webm", ".png", ".jpg", ".bmp",
                 ".tga", ".ico", ".ani", nullptr
             };
             s_saveAsPath = editorSaveDialogPostProcess(s_saveAsPath, (int)ofn.nFilterIndex, kFilterExt);

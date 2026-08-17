@@ -1213,6 +1213,9 @@ int main(int argc, char **argv) {
   ap.add_argument("--fcp-anim-selftest")
       .flag()
       .help("FCP 动画播放器自测（帧序列/起播/子集/插值/内存帧源）");
+  ap.add_argument("--webm-selftest")
+      .flag()
+      .help("WebM(AV1) 编解码自测（编码往返/探测/变长帧时长）");
   ap.add_argument("--edit-fcp-test")
       .flag()
       .help("编辑器fcp动画模式端到端自测（加载/动画模式/预览/保存往返）");
@@ -1282,6 +1285,12 @@ int main(int argc, char **argv) {
   // ---- FCP 动画播放器自测：帧序列/起播/子集/插值/内存帧源 ----
   if (ap.is_used("--fcp-anim-selftest")) {
     int fails = fcpAnimSelftestMain(pathToUtf8(fs::current_path()));
+    fccForceExitNow(fails == 0 ? 0 : 1);
+  }
+
+  // ---- WebM(AV1) 编解码自测：编码往返(硬编优先)/探测/变长帧时长 ----
+  if (ap.is_used("--webm-selftest")) {
+    int fails = webmSelftestMain(pathToUtf8(fs::current_path()));
     fccForceExitNow(fails == 0 ? 0 : 1);
   }
 

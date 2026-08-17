@@ -9,6 +9,7 @@
 #include "fcp_format.h"
 #include "fcp_anim_player.h"  // #7287: fcp动画帧解码(导入图层全帧)
 #include "avif_codec.h"
+#include "webm_codec.h"  // #1561: WebM(AV1) 首帧解码
 
 // libwebp — WebP 解码
 #include "webp/decode.h"
@@ -349,6 +350,35 @@ static PixelData decodeAVIFFromMemory(const uint8_t* data, size_t size) {
     result.h = h;
     result.origW = w;
     result.origH = h;
+    return result;
+}
+
+// ============================================================================
+// WebM(AV1) 首帧解码 (#1561: mkvparser + libaom → 静态显示)
+// ============================================================================
+static PixelData decodeWebMFirstFrameFromMemory(const uint8_t* data, size_t size) {
+    PixelData result;
+    if (!webmc::isWebMData(data, size)) return result;
+    std::vector<webmc::WebMFrame> frames;
+    std::string err;
+    if (!webmc::decodeWebMFrames(data, size, frames, &err) || frames.empty()) {
+        dbgPrint("[解码] WebM: %s\n", err.c_str());
+        return result;
+    }
+    int w = 0, h = 0;
+    webmc::probeSize(data, size, w, h);
+    if (w <= 0 || h <= 0) w = h = 0;
+    result.pixels = std::make_shared<std::vector<uint8_t>>(std::move(frames[0].rgba));
+    result.w = w > 0 ? w : 0;
+    result.h = h > 0 ? h : 0;
+    // probe失败时从像素量推尺寸
+    if (result.w <= 0 && result.pixels && result.pixels->size() >= 4) {
+        dbgPrint("[解码] WebM: probeSize失败但已有首帧\n");
+        result.w = result.h = 0;
+    }
+    if (result.w <= 0) { result.pixels.reset(); return result; }
+    result.origW = result.w;
+    result.origH = result.h;
     return result;
 }
 
@@ -1103,6 +1133,15 @@ PixelData decodeMemory(const uint8_t* data, size_t size, int maxDim) {
         }
     }
 
+    // 2.6 WebM(AV1) (#1561: mkvparser+libaom 首帧 → 静态显示; 动画由mpv)
+    {
+        PixelData r = decodeWebMFirstFrameFromMemory(data, size);
+        if (r.pixels) {
+            dbgPrint("[解码] WebM(memory): %dx%d\n", r.w, r.h);
+            return applyMaxDim(std::move(r), maxDim);
+        }
+    }
+
     // 3. stb_image (JPEG, PNG, BMP, GIF, PSD, TGA, HDR, PNM, PIC)
     {
         int w = 0, h = 0, ch = 0;
@@ -1809,6 +1848,28 @@ bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& o
         std::string err;
         if (!avifc::decodeAnimFrames(fdata.data(), fdata.size(), frames, &err)) {
             dbgPrint("[解码] AVIF动画失败: %s (%s)\n", err.c_str(), path.c_str());
+            return false;
+        }
+        for (auto& f : frames) {
+            AnimFrameData fd;
+            fd.w = f.w;
+            fd.h = f.h;
+            fd.delay = f.durationSec;
+            fd.rgba = std::move(f.rgba);
+            outFrames.push_back(std::move(fd));
+        }
+        return !outFrames.empty();
+    }
+
+    // --- WebM(AV1) (#1561: mkvparser+libaom 全帧解码) ---
+    if (ext == ".webm") {
+        auto fdata = readFileBytes(path);
+        if (fdata.empty()) return false;
+        if (!webmc::isWebMData(fdata.data(), fdata.size())) return false;
+        std::vector<webmc::WebMFrame> frames;
+        std::string err;
+        if (!webmc::decodeWebMFrames(fdata.data(), fdata.size(), frames, &err)) {
+            dbgPrint("[解码] WebM动画失败: %s (%s)\n", err.c_str(), path.c_str());
             return false;
         }
         for (auto& f : frames) {

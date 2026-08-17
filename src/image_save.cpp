@@ -32,6 +32,7 @@
 #include "webp/mux.h"
 #include "fcp_format.h"
 #include "avif_codec.h"
+#include "webm_codec.h"
 
 #include <filesystem>
 #include <algorithm>
@@ -140,7 +141,7 @@ void cliPrint(const char* fmt, ...) {
 // 输出格式枚举（仅 stb_image_write 支持的编码格式）
 // ============================================================================
 enum class Fmt {
-    PNG, JPEG, BMP, TGA, WebP, FCP, AVIF,
+    PNG, JPEG, BMP, TGA, WebP, FCP, AVIF, WebM,
     CUR, ANI, XCUR,
     UNSUPPORTED,
 };
@@ -155,6 +156,7 @@ static Fmt fmtFromExt(const std::string& ext) {
     else if (e == ".tga")                  return Fmt::TGA;
     else if (e == ".webp")                 return Fmt::WebP;
     else if (e == ".avif")                 return Fmt::AVIF;
+    else if (e == ".webm")                 return Fmt::WebM;
     else if (e == ".fcp")                  return Fmt::FCP;
     else if (e == ".cur")                  return Fmt::CUR;
     else if (e == ".ani")                  return Fmt::ANI;
@@ -196,7 +198,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
                      int w, int h, Fmt fmt, int jpegQ, std::string& errMsg,
                      const std::string& srcPathUtf8 = "") {
     if (fmt == Fmt::UNSUPPORTED) {
-        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR）";
+        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/WebM/FCP/CUR/ANI/XCUR）";
         return false;
     }
 
@@ -704,6 +706,54 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
         // 非动画源 → 走下方静态单帧路径
     }
 
+    // WebM 输出: 动画源(GIF/ANI/动画WebP/动画AVIF/FCP动画) → WebM(AV1);
+    // 静态源 → 单帧 WebM
+    if (fmt == Fmt::WebM) {
+        std::vector<AnimFrameData> frames;
+        bool haveAnim = decodeAnimatedFrames(srcPath, frames) && frames.size() >= 1 &&
+                        frames[0].w > 0 && frames[0].h > 0;
+        if (!haveAnim) {
+            // 静态源: 单帧
+            PixelData pd = decodeFile(srcPath);
+            if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
+                cliPrint("错误: 解码失败: %s\n", srcPath.c_str());
+                return false;
+            }
+            AnimFrameData fd;
+            fd.w = pd.w;
+            fd.h = pd.h;
+            fd.delay = 0.04;
+            fd.rgba.assign(pd.pixels->begin(), pd.pixels->end());
+            frames.push_back(std::move(fd));
+        }
+        cliPrint("  解码完成: %d帧 %dx%d\n", (int)frames.size(), frames[0].w, frames[0].h);
+        std::vector<const uint8_t*> fptrs;
+        std::vector<double> durs;
+        fptrs.reserve(frames.size());
+        durs.reserve(frames.size());
+        for (auto& f : frames) {
+            fptrs.push_back(f.rgba.data());
+            durs.push_back(f.delay > 0 ? f.delay : 0.1);
+        }
+        std::vector<uint8_t> webmBytes;
+        std::string werr;
+        if (!webmc::encodeAnimFramesToWebM(fptrs, durs, frames[0].w, frames[0].h,
+                                           q, webmBytes, &werr)) {
+            cliPrint("错误: WebM 编码失败: %s\n", werr.c_str());
+            return false;
+        }
+        std::wstring outPathW = dstFs.wstring();
+        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        if (!f) { cliPrint("错误: 无法创建文件\n"); return false; }
+        fwrite(webmBytes.data(), 1, webmBytes.size(), f);
+        fclose(f);
+        auto sz = fs::file_size(dstFs);
+        cliPrint("  编码完成: %s (%lld bytes, %d帧, %s)\n", dstPath.c_str(),
+                 (long long)sz, (int)frames.size(), webmc::lastEncoderName());
+        cliPrint("OK\n");
+        return true;
+    }
+
     PixelData pd = decodeFile(srcPath);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         cliPrint("错误: 解码失败: %s (pixels=%p w=%d h=%d)\n",
@@ -753,6 +803,7 @@ bool showSaveAsDialog() {
         L"JPEG \x56fe\x7247 (*.jpg;*.jpeg)\0"   L"*.jpg;*.jpeg\0"
         L"WebP \x56fe\x7247 (*.webp)\0"         L"*.webp\0"
         L"AVIF \x56fe\x7247 (*.avif)\0"         L"*.avif\0"
+        L"WebM \x89c6\x9891 (*.webm)\0"         L"*.webm\0"
         L"FCP \x591a\x5c42 (*.fcp)\0"           L"*.fcp\0"
         L"BMP \x56fe\x7247 (*.bmp)\0"           L"*.bmp\0"
         L"TGA \x56fe\x7247 (*.tga)\0"           L"*.tga\0"
@@ -785,22 +836,39 @@ bool showSaveAsDialog() {
     std::wstring outPathW = outPath.wstring();
 
     // 确定格式：优先 nFilterIndex，回退看扩展名
+    // 索引: 1=PNG 2=JPEG 3=WebP 4=AVIF 5=WebM 6=FCP 7=BMP 8=TGA 9=CUR 10=XCUR 11=ANI
     Fmt fmt = Fmt::PNG;
     switch (ofn.nFilterIndex) {
         case 1: fmt = Fmt::PNG;  break;
         case 2: fmt = Fmt::JPEG; break;
         case 3: fmt = Fmt::WebP; break;
         case 4: fmt = Fmt::AVIF; break;
-        case 5: fmt = Fmt::FCP;  break;
-        case 6: fmt = Fmt::BMP;  break;
-        case 7: fmt = Fmt::TGA;  break;
-        case 8: fmt = Fmt::CUR;  break;
-        case 9: fmt = Fmt::XCUR; break;
-        case 10: fmt = Fmt::ANI; break;
+        case 5: fmt = Fmt::WebM; break;
+        case 6: fmt = Fmt::FCP;  break;
+        case 7: fmt = Fmt::BMP;  break;
+        case 8: fmt = Fmt::TGA;  break;
+        case 9: fmt = Fmt::CUR;  break;
+        case 10: fmt = Fmt::XCUR; break;
+        case 11: fmt = Fmt::ANI; break;
         default: fmt = fmtFromExt(outPath.extension().string()); break;
     }
 
     // ---- 解码原始图片 ----
+    // WebM 输出: 委托 convertImage (动画源多帧/静态源单帧 统一处理)
+    if (fmt == Fmt::WebM) {
+        std::string srcUtf8 = pathToUtf8(srcFs);
+        std::string dstUtf8 = pathToUtf8(outPath);
+        if (convertImage(srcUtf8, dstUtf8, g_config.jpegQuality)) {
+            std::string msg = "已保存: " + pathToUtf8(outPath.filename());
+            v.showToast(msg);
+            return true;
+        } else {
+            v.showToast(_("保存失败"));
+            DeleteFileW(outPathW.c_str());
+            return false;
+        }
+    }
+
     // ANI 输出需要多帧，直接用 convertImage 逻辑
     if (fmt == Fmt::ANI) {
         std::string srcUtf8 = pathToUtf8(srcFs);

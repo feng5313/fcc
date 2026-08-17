@@ -320,6 +320,27 @@ if(MSVC)
         "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/animated_gif_msvc_compat.h")
 endif()
 
+# ---- libwebm (via submodule) ----
+# WebM(Matroska) 容器 muxer/demuxer (mkvmuxer/mkvparser), C++11 纯标准库。
+# 上游 CMakeLists 会构建 sample 工具/装全局编译选项(gnu++11/宏) — 这里
+# 直接把所需源文件编进主工程(与 animated_gif 同策略), 零全局副作用:
+#   mkvmuxer.cc/mkvmuxerutil.cc/mkvwriter.cc   → WebM 封装(AV1 track)
+#   mkvparser.cc/mkvreader.cc                  → WebM 解封装(回读/探测)
+#   common/webmids.h(头文件依赖)
+# libaom(aom_codec_av1_cx/dx) 符号经 avif_static 静态合并库链接, 无需显式声明
+add_library(libwebm STATIC
+    3rd/libwebm/mkvmuxer/mkvmuxer.cc
+    3rd/libwebm/mkvmuxer/mkvmuxerutil.cc
+    3rd/libwebm/mkvmuxer/mkvwriter.cc
+    3rd/libwebm/mkvparser/mkvparser.cc
+    3rd/libwebm/mkvparser/mkvreader.cc
+)
+target_include_directories(libwebm PUBLIC 3rd/libwebm)
+if(MSVC)
+    target_compile_options(libwebm PRIVATE /utf-8 /W1)
+    set_target_properties(libwebm PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
 # ---- 渲染后端选择 ----
 option(FCC_USE_DX11 "使用 DX11 + DirectComposition 后端（仅 Windows）" OFF)
 
@@ -591,6 +612,8 @@ add_executable(fcc WIN32
     src/avif_codec.cpp
     src/avif_hw_mf.cpp
     src/avif_selftest.cpp
+    src/webm_codec.cpp
+    src/webm_selftest.cpp
     src/fcp_selftest.cpp
     src/fcp_anim_selftest.cpp
     src/image_save.cpp
@@ -722,6 +745,13 @@ target_link_libraries(fcc PRIVATE animated_gif)
 target_link_libraries(fcc PRIVATE webp webpdecoder webputils webpencode sharpyuv webpdemux libwebpmux)
 # libavif: AVIF 解码/编码 (avif_static = avif+aom 静态合并库)
 target_link_libraries(fcc PRIVATE avif_static)
+# libwebm: WebM(Matroska) 容器 muxer/demuxer
+target_link_libraries(fcc PRIVATE libwebm)
+# libaom 公共头 (webm_codec.cpp 软编/软编直用 aom_codec_av1_cx/dx):
+# 源码树 include=3rd/libavif/ext/aom, 配置头aom_config.h在构建树
+# (预构建模式=ext/aom/build.libavif/build/config; FetchContent=build/_deps/libaom-build/config)
+get_target_property(_fcc_aom_inc aom INTERFACE_INCLUDE_DIRECTORIES)
+target_include_directories(fcc PRIVATE ${_fcc_aom_inc})
 # 始终链接 GLFW — DX11 模式需要隐藏 OpenGL 上下文用于粒子系统渲染
 target_link_libraries(fcc PRIVATE glfw)
 

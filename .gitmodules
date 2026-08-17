@@ -22,3 +22,6 @@
 [submodule "3rd/libavif"]
 	path = 3rd/libavif
 	url = https://github.com/AOMediaCodec/libavif.git
+[submodule "3rd/libwebm"]
+	path = 3rd/libwebm
+	url = https://chromium.googlesource.com/webm/libwebm

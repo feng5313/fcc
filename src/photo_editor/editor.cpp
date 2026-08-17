@@ -39,6 +39,8 @@
 // WebP animated encoding
 #include "webp/encode.h"
 #include "webp/mux.h"
+// WebM(AV1) video encoding
+#include "../webm_codec.h"
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -2434,6 +2436,64 @@ static bool editorSaveANI(const std::string& path) {
     return wroteOk;
 }
 
+// 保存为 WebM (AV1视频, 图层作为帧; 硬编优先回退软编)
+static bool editorSaveWebM(const std::string& path) {
+    auto& ctx = g_ctx;
+    std::vector<std::vector<uint8_t>> framePixels;
+    std::vector<int> frameW, frameH;
+    std::vector<float> frameDelays;
+    collectLayersAsFrames(framePixels, frameW, frameH, frameDelays);
+    if (framePixels.empty()) return false;
+
+    int canvasW = ctx.canvasW;
+    int canvasH = ctx.canvasH;
+
+    // 画布化staging(帧尺寸≠画布 → 左上角对齐透明填充) — 与editorSaveWebP一致
+    std::vector<std::vector<uint8_t>> staging;
+    std::vector<const uint8_t*> fptrs;
+    std::vector<double> durs;
+    fptrs.reserve(framePixels.size());
+    durs.reserve(framePixels.size());
+    for (size_t i = 0; i < framePixels.size(); i++) {
+        if (frameW[i] == canvasW && frameH[i] == canvasH) {
+            fptrs.push_back(framePixels[i].data());
+        } else {
+            std::vector<uint8_t> snap((size_t)canvasW * canvasH * 4, 0);
+            for (int y = 0; y < std::min(frameH[i], canvasH); y++) {
+                memcpy(snap.data() + (size_t)y * canvasW * 4,
+                       framePixels[i].data() + (size_t)y * frameW[i] * 4,
+                       (size_t)std::min(frameW[i], canvasW) * 4);
+            }
+            fptrs.push_back(snap.data());
+            staging.push_back(std::move(snap));
+        }
+        durs.push_back(frameDelays[i] > 0 ? frameDelays[i] : 0.1);
+    }
+
+    int q = g_config.jpegQuality > 0 ? g_config.jpegQuality : 90;
+    std::vector<uint8_t> webmBytes;
+    std::string err;
+    if (!webmc::encodeAnimFramesToWebM(fptrs, durs, canvasW, canvasH, q, webmBytes, &err)) {
+        dbgPrint("[editor] WebM保存失败: %s\n", err.c_str());
+        return false;
+    }
+
+    bool wroteOk = false;
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
+    FILE* f = _wfopen(wpath.c_str(), L"wb");
+#else
+    FILE* f = fopen(path.c_str(), "wb");
+#endif
+    if (f) {
+        wroteOk = (fwrite(webmBytes.data(), 1, webmBytes.size(), f) == webmBytes.size());
+        fclose(f);
+    }
+    return wroteOk;
+}
+
 // 保存为多分辨率 ICO
 // 校验: 图层必须包含至少一个合规分辨率(16/24/32/48/64/128/256, 正方形)
 // 不合规的图层被忽略
@@ -2529,7 +2589,7 @@ bool editorSave(bool saveAs) {
             std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         }
         static const char* const kEncodable[] = {
-            "fcp", "ora", "avif", "webp", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
+            "fcp", "ora", "avif", "webp", "webm", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
         };
         bool encodable = false;
         for (const char* e : kEncodable) if (srcExt == e) { encodable = true; break; }
@@ -2567,12 +2627,13 @@ bool editorSave(bool saveAs) {
             }
         }
         // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
-        // 索引: 1=FCP 2=ORA 3=WebP动画 4=WebP合并 5=PNG 6=JPEG 7=BMP 8=TGA 9=ICO 10=ANI 11=All
+        // 索引: 1=FCP 2=AVIF 3=ORA 4=WebP动画 5=WebP合并 6=WebM 7=PNG 8=JPEG 9=BMP 10=TGA 11=ICO 12=ANI 13=All
         ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
                           L"AVIF(\u9ad8\u538b\u7f29)\0*.avif\0"
                           L"OpenRaster(\u591a\u5c42)\0*.ora\0"
                           L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
                           L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
+                          L"WebM\u89c6\u9891(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webm\0"
                           L"PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0BMP\0*.bmp\0TGA\0*.tga\0"
                           L"ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0"
                           L"All\0*.*\0";
@@ -2582,10 +2643,10 @@ bool editorSave(bool saveAs) {
         std::wstring ws(szFile);
         outPath.resize(WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr) - 1);
         WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, outPath.data(), (int)outPath.size()+1, nullptr, nullptr);
-        // 无扩展名: 按过滤器索引补默认扩展名 (索引1=FCP 2=AVIF 3=ORA 4/5=webp)
+        // 无扩展名: 按过滤器索引补默认扩展名 (索引1=FCP 2=AVIF 3=ORA 4/5=webp 6=webm)
         {
             static const char* const kFilterExt[] = {
-                ".fcp", ".avif", ".ora", ".webp", ".webp", ".png", ".jpg", ".bmp",
+                ".fcp", ".avif", ".ora", ".webp", ".webp", ".webm", ".png", ".jpg", ".bmp",
                 ".tga", ".ico", ".ani", nullptr
             };
             outPath = editorSaveDialogPostProcess(outPath, (int)ofn.nFilterIndex, kFilterExt);
@@ -2666,6 +2727,13 @@ bool editorSave(bool saveAs) {
             if (g_webpSaveMode == 1 || normalLayers > 1) ok = editorSaveWebP(outPath);
             else ok = editorSaveStaticWebP(outPath, buf, ctx.canvasW, ctx.canvasH);
         }
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
+
+    // WebM格式 (AV1视频, 图层作为帧)
+    if (ext == "webm") {
+        bool ok = editorSaveWebM(outPath);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
@@ -2756,6 +2824,12 @@ bool editorSaveToPath(const std::string& path) {
             if (g_webpSaveMode == 1 || normalLayers > 1) ok = editorSaveWebP(path);
             else ok = editorSaveStaticWebP(path, buf, ctx.canvasW, ctx.canvasH);
         }
+        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+        return ok;
+    }
+    // WebM格式 (AV1视频, 图层作为帧)
+    if (ext == "webm") {
+        bool ok = editorSaveWebM(path);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }

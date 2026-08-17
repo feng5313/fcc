@@ -63,9 +63,23 @@ void releaseStreamDecoder(void* dec);
 // quality: 1-100(映射到 MFT 码率控制); 失败返回false(调用方回退软编)
 // ============================================================================
 bool hwEncodeAv1Frames(const std::vector<const uint8_t*>& frames,
-                        const std::vector<double>& durationsSec,
-                        int w, int h, int quality,
-                        std::vector<uint8_t>& outAvif,
-                        std::string* err = nullptr);
+                         const std::vector<double>& durationsSec,
+                         int w, int h, int quality,
+                         std::vector<uint8_t>& outAvif,
+                         std::string* err = nullptr);
+
+// ============================================================================
+// #1561: AV1 硬件编码 — OBU temporal unit 输出 (WebM 容器复用)
+// 输出逐帧 AV1 temporal unit + keyframe 标志(MFT样本 MFSampleExtension_CleanPoint)
+// 帧 i ↔ 输出[i] 一一对应; 返回false=硬编不可用(调用方回退软编)
+// ============================================================================
+struct Av1ObuFrame {
+    std::vector<uint8_t> data;  // AV1 temporal unit (OBU序列)
+    bool isKey = false;
+};
+bool hwEncodeAv1ToObu(const std::vector<const uint8_t*>& frames,
+                      int w, int h, int quality,
+                      std::vector<Av1ObuFrame>& outObus,
+                      std::string* err = nullptr);
 
 } // namespace avifhw

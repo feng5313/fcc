@@ -1217,7 +1217,9 @@ public:
 
     // 取编码输出; 0=需更多输入, 1=得到样本, -1=失败
     // (同步MFT: ProcessOutput直取; 异步MFT: METransformHaveOutput事件后同调)
-    int drain(std::vector<uint8_t>& obu) {
+    // outKey: 样本 MFSampleExtension_CleanPoint 属性(关键帧标志; 可null)
+    int drain(std::vector<uint8_t>& obu, bool* outKey = nullptr) {
+        if (outKey) *outKey = false;
         if (async_) {
             // 等HaveOutput事件(短超时) — BeginGetEvent已在init,
             // 这里事件由s_eventsCb派发; 简化: GetEvent轮询
@@ -1244,6 +1246,14 @@ public:
         }
         IMFSample* s = od.pSample;
         if (!s) return 0;
+        if (outKey) {
+            // MFSampleExtension_CleanPoint{9d0d5d60-9500-4a11-a1cd-5CEE14ffe8d6}
+            static const GUID kCleanPointGuid =
+                { 0x9d0d5d60, 0x9500, 0x4a11, { 0xa1, 0xcd, 0x5c, 0xee, 0x14, 0xff, 0xe8, 0xd6 } };
+            UINT32 cp = 0;
+            if (SUCCEEDED(s->GetUINT32(kCleanPointGuid, &cp)))
+                *outKey = (cp != 0);
+        }
         DWORD total = 0;
         s->GetTotalLength(&total);
         obu.clear();
@@ -1700,18 +1710,14 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
 }
 
 // ============================================================================
-// 对外: 硬件编码 RGBA帧序列 → AVIF
+// #1561: 硬编公共帧驱动 — RGBA序列 → AV1 OBU temporal units
+// (NV12转换 + MFT喂帧/drain + keyframe采样; 供 AVIF muxer 与 WebM muxer 复用)
 // ============================================================================
-bool hwEncodeAv1Frames(const std::vector<const uint8_t*>& frames,
-                        const std::vector<double>& durationsSec,
-                        int w, int h, int quality,
-                        std::vector<uint8_t>& outAvif,
-                        std::string* err) {
-    outAvif.clear();
-    if (frames.empty() || frames.size() != durationsSec.size() || w <= 0 || h <= 0) {
-        if (err) *err = "参数无效";
-        return false;
-    }
+static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
+                                   int w, int h, int quality,
+                                   std::vector<Av1ObuFrame>& outObus,
+                                   std::string* err) {
+    outObus.clear();
     static std::once_flag mfInitEnc;
     std::call_once(mfInitEnc, []() { MFStartup(MF_VERSION, MFSTARTUP_LITE); });
 
@@ -1726,7 +1732,6 @@ bool hwEncodeAv1Frames(const std::vector<const uint8_t*>& frames,
         return false;
     }
 
-    std::vector<std::vector<uint8_t>> obuFrames;
     std::vector<uint8_t> nv12;
     for (size_t f = 0; f < frames.size(); f++) {
         rgbaToNv12(frames[f], w, h, nv12);
@@ -1737,30 +1742,72 @@ bool hwEncodeAv1Frames(const std::vector<const uint8_t*>& frames,
         // 边喂边取(防MFT内部队列溢出)
         std::vector<uint8_t> obu;
         while (true) {
-            int got = enc.drain(obu);
+            bool key = false;
+            int got = enc.drain(obu, &key);
             if (got != 1) break;
-            obuFrames.push_back(std::move(obu));
+            outObus.push_back({std::move(obu), key});
             obu.clear();
         }
     }
     enc.finish();
     std::vector<uint8_t> obu;
     while (true) {
-        int got = enc.drain(obu);
+        bool key = false;
+        int got = enc.drain(obu, &key);
         if (got != 1) break;
-        obuFrames.push_back(std::move(obu));
+        outObus.push_back({std::move(obu), key});
         obu.clear();
     }
-    if (obuFrames.empty()) {
+    if (outObus.empty()) {
         if (err) *err = "无编码输出";
         return false;
     }
+    return true;
+}
+
+// ============================================================================
+// 对外: 硬件编码 RGBA帧序列 → AVIF
+// ============================================================================
+bool hwEncodeAv1Frames(const std::vector<const uint8_t*>& frames,
+                         const std::vector<double>& durationsSec,
+                         int w, int h, int quality,
+                         std::vector<uint8_t>& outAvif,
+                         std::string* err) {
+    outAvif.clear();
+    if (frames.empty() || frames.size() != durationsSec.size() || w <= 0 || h <= 0) {
+        if (err) *err = "参数无效";
+        return false;
+    }
+    std::vector<Av1ObuFrame> obus;
+    if (!hwEncodeAv1ObuInternal(frames, w, h, quality, obus, err)) return false;
+
+    // OBU帧 → AVIF容器
+    std::vector<std::vector<uint8_t>> obuFrames;
+    obuFrames.reserve(obus.size());
+    for (auto& o : obus) obuFrames.push_back(std::move(o.data));
     if (!muxAvif(obuFrames, w, h, durationsSec, outAvif)) {
         if (err) *err = "AVIF mux失败";
         return false;
     }
     dbgPrint("[avif-hw] 硬编完成: %dx%d %zu帧 %zu字节 (MF AV1)\n",
              w, h, frames.size(), outAvif.size());
+    return true;
+}
+
+// ============================================================================
+// #1561: 对外: 硬件编码 RGBA帧序列 → AV1 OBU temporal units (WebM复用)
+// ============================================================================
+bool hwEncodeAv1ToObu(const std::vector<const uint8_t*>& frames,
+                      int w, int h, int quality,
+                      std::vector<Av1ObuFrame>& outObus,
+                      std::string* err) {
+    outObus.clear();
+    if (frames.empty() || w <= 0 || h <= 0) {
+        if (err) *err = "参数无效";
+        return false;
+    }
+    if (!hwEncodeAv1ObuInternal(frames, w, h, quality, outObus, err)) return false;
+    dbgPrint("[avif-hw] 硬编OBU输出: %dx%d %zu帧 (MF AV1)\n", w, h, outObus.size());
     return true;
 }
 

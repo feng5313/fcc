@@ -16,3 +16,7 @@ int fcpSelftestMain(const std::string& workDir);
 // FCP 动画播放器自测: 帧序列/起播/子集/插值/内存帧源/静态判定
 // 返回失败数 (0=全通过)
 int fcpAnimSelftestMain(const std::string& workDir);
+
+// WebM(AV1) 编解码自测: 编码往返(硬编优先回退软编)/探测/变长帧时长
+// 返回失败数 (0=全通过)
+int webmSelftestMain(const std::string& workDir);

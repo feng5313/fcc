@@ -38,7 +38,7 @@ if not defined VCINSTALLDIR (
 
 rem === Initialize git submodules ===
 echo === Initializing git submodules ===
-git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 3rd/libavif 2>nul
+git submodule update --init 3rd/glfw 3rd/imgui 3rd/json 3rd/luajit 3rd/freetype 3rd/AnimatedGIF 3rd/libwebp 3rd/libavif 3rd/libwebm 2>nul
 if errorlevel 1 (
     echo WARNING: git submodule update failed, checking if submodules exist...
     set "SUBMODULE_OK=1"
@@ -48,6 +48,7 @@ if errorlevel 1 (
     if not exist "3rd\freetype\include\freetype\freetype.h" set "SUBMODULE_OK=0"
     if not exist "3rd\libavif\include\avif\avif.h" set "SUBMODULE_OK=0"
     if not exist "3rd\libavif\ext\aom\CMakeLists.txt" set "SUBMODULE_OK=0"
+    if not exist "3rd\libwebm\mkvmuxer\mkvmuxer.cc" set "SUBMODULE_OK=0"
     if "%SUBMODULE_OK%"=="0" (
         echo ERROR: Required submodules are missing
         exit /b 1
