@@ -453,7 +453,18 @@ std::vector<uint8_t> encodeAnimFrames(const std::vector<const uint8_t*>& frames,
 #ifdef _WIN32
     // #7268/#7285: AV1硬件编码自适应 — 硬编MFT优先(NVIDIA/Intel/AMD AV1 Encoder)
     // 无损模式不用硬编(硬编为有损NV12); Unknown(预热中)跳过不阻塞; 失败回退软编
-    if (!lossless && hwEncodeAvail() == HwAvail::Yes) {
+    // #7431alpha: 硬编路径NV12无alpha通道(muxAvif无alpha辅助项) —
+    // 帧含透明像素(任一alpha<255)时跳过硬编走软编, 否则透明通道丢失
+    // (wagtail.ani光标动画保存fcp透明背景变黑即此因)
+    bool hasAlpha = false;
+    for (const uint8_t* f : frames) {
+        const uint8_t* a = f + 3;
+        for (size_t i = 0; i < (size_t)w * h; i++, a += 4) {
+            if (a[0] != 255) { hasAlpha = true; break; }
+        }
+        if (hasAlpha) break;
+    }
+    if (!lossless && !hasAlpha && hwEncodeAvail() == HwAvail::Yes) {
         std::vector<uint8_t> hwOut;
         std::string herr;
         if (avifhw::hwEncodeAv1Frames(frames, durationsSec, w, h, quality, hwOut, &herr)) {
