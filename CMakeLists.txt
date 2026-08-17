@@ -765,6 +765,17 @@ if(WIN32)
 endif()
 
 # ============================================================================
+# fcc_cli: 命令行代理（CONSOLE 子系统）
+#   与 fcc.exe 同目录，将命令行参数传递给 fcc.exe，
+#   通过管道捕获 stdout/stderr 并转发到控制台。
+# ============================================================================
+add_executable(fcc_cli src/fcc_cli.cpp)
+if(MSVC)
+    set_target_properties(fcc_cli PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    target_compile_options(fcc_cli PRIVATE /utf-8 /W1 /O2)
+endif()
+
+# ============================================================================
 # Plugin DLLs (fcc_mpv_plugin.dll)
 # Main exe does NOT link libmpv directly — it loads the plugin at runtime.
 # ============================================================================
@@ -810,6 +821,7 @@ if(FCC_BUILD_INSTALLER)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/plugins"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/lua"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_mpv_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv/dll/libmpv-2.dll" "${INSTALLER_STAGING_DIR}/plugins/libmpv-2.dll"
@@ -817,7 +829,7 @@ if(FCC_BUILD_INSTALLER)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua" "${INSTALLER_STAGING_DIR}/lua/explorer.lua"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc.lua" "${INSTALLER_STAGING_DIR}/lua/lrc.lua"
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
-        DEPENDS fcc fcc_mpv_plugin fcc_lua_plugin
+        DEPENDS fcc fcc_cli fcc_mpv_plugin fcc_lua_plugin
         COMMENT "Collecting files for installer staging"
         VERBATIM
     )
@@ -826,6 +838,7 @@ if(FCC_BUILD_INSTALLER)
     set(INSTALLER_RC "${CMAKE_CURRENT_BINARY_DIR}/fcc_installer_resources.rc")
     file(WRITE "${INSTALLER_RC}"
         "FILE_fcc_exe RCDATA \"${INSTALLER_STAGING_DIR}/fcc.exe\"\n"
+        "FILE_fcc_cli RCDATA \"${INSTALLER_STAGING_DIR}/fcc_cli.exe\"\n"
         "FILE_fcc_ico RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico\"\n"
         "FILE_fcc_jpg RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.jpg\"\n"
         "FILE_uninstaller RCDATA \"${CMAKE_CURRENT_BINARY_DIR}/fcc_uninstaller.exe\"\n"

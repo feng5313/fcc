@@ -91,7 +91,8 @@ static const wchar_t* LICENSE_TEXT=
 // === Embedded files (RCDATA resources, see CMakeLists.txt) ===
 struct EF { const wchar_t* rn; const wchar_t* tp; };
 static const EF G_F[] = {
-    {L"FILE_fcc_exe",L"fcc.exe"},{L"FILE_fcc_ico",L"fcc.ico"},
+    {L"FILE_fcc_exe",L"fcc.exe"},{L"FILE_fcc_cli",L"fcc_cli.exe"},
+    {L"FILE_fcc_ico",L"fcc.ico"},
     {L"FILE_uninstaller",L"uninstall.exe"},
     {L"FILE_mpv_plugin",L"plugins\\fcc_mpv_plugin.dll"},
     {L"FILE_libmpv",L"plugins\\libmpv-2.dll"},
@@ -99,7 +100,7 @@ static const EF G_F[] = {
     {L"FILE_explorer_lua",L"lua\\explorer.lua"},
     {L"FILE_lrc_lua",L"lua\\lrc.lua"},
 };
-static const int G_FC = 8;
+static const int G_FC = 9;
 static const wchar_t* UNK = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\fcc";
 
 // === Path helpers ===
