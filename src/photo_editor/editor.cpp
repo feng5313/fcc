@@ -1206,6 +1206,10 @@ bool ensureEditorInitialized() {
     if (ctx.pendingImagePath.empty()) return true;
     std::string path = ctx.pendingImagePath;
     ctx.pendingImagePath.clear();
+    // #7407: 新文件加载前清除上一文件的元数据条目(各加载路径按需重新导入)
+    ctx.metadataItems.clear();
+    ctx.metadataDirty = false;
+
 
     // 检测.ora格式: 从ZIP中解析stack.xml + 各层PNG
     {
@@ -1569,6 +1573,14 @@ bool ensureEditorInitialized() {
                     clearHistory();
                     pushHistorySnapshot();
                     ctx.backupDirty = false; // 加载完成, 无未保存变更
+                    // #7407: 导入fcp用户元数据条目(文本/二进制/音频); 零像素解码轻量读取
+                    // ora/普通图无manifest → loadFcpMetadataItems返回false, metadataItems保持空(向后兼容)
+                    ctx.metadataItems.clear();
+                    ctx.metadataDirty = false;
+                    if (fcp::loadFcpMetadataItems(path, ctx.metadataItems) && !ctx.metadataItems.empty()) {
+                        dbgPrint("[editor] loaded fcp metadata: %s %zu items\n", path.c_str(), ctx.metadataItems.size());
+                    }
+
                     editorLoadAdjustData(); // 从.fcc.json加载调光调色/滤镜参数
                     return true;
                 }
@@ -1695,6 +1707,7 @@ void exitEditor() {
     waitForAsyncSave(); // 等待异步保存完成
     ctx.previewMode = false; // 退出预览状态
     cleanupPreviewResources(); // 释放预览播放器/纹理
+    imageOpsStopFcpAudio(); // #7407: 停止fcp音频播放+清理临时文件
     editorSaveAdjustData(); // 保存调光调色/滤镜参数到.fcc.json
     cleanupEditorUIResources(); // 释放选区GPU纹理等UI层资源
     for (auto& l : ctx.layers) l->releaseTexture();
@@ -1748,7 +1761,7 @@ void forceExitEditor() {
 }
 
 bool editorHasUnsavedChanges() {
-    return g_ctx.active && g_ctx.backupDirty;
+    return g_ctx.active && (g_ctx.backupDirty || g_ctx.metadataDirty); // #7407: 元数据变更也算未保存
 }
 
 // 导入图片文件作为图层（插入选中图层上方）
@@ -1925,7 +1938,10 @@ bool editorImportLayers(const std::string& path) {
 }
 
 bool requestExitEditor() {
-    if (editorHasUnsavedChanges()) {
+    // #7407: 退出检测条件(任一满足即弹保存确认):
+    //  1) 画布/图层有未保存变更(backupDirty) 或 元数据有未保存变更(metadataDirty)
+    //  2) 目标文件(面板路径空则原始路径)在编辑期间被外部改变/删除(内容与基线不一致)
+    if (editorHasUnsavedChanges() || editorTargetFileChanged()) {
         // 有未保存变更: 弹出保存确认对话框
         s_showSaveDialog = true;
         return true;
@@ -2072,9 +2088,12 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
 }
 
 // 收集FCP元数据: .fcc.json sidecar 内容（若存在）
+// #7407: fcp保存时.fcc.json数据自动嵌入文件元数据(metadata.json条目) —
+// 先刷新sidecar(含最新adjustData等)再读取, 保证嵌入的是当前会话最新数据
 static std::string collectFcpMetadata() {
     auto& ctx = g_ctx;
     if (ctx.sourceImagePath.empty()) return "";
+    editorSaveAdjustData(); // 调光调色等最新参数先落sidecar
     return fcp::readSidecarFccJson(ctx.sourceImagePath);
 }
 
@@ -2107,7 +2126,8 @@ static bool editorSaveFcp(const std::string& path) {
     anim.interpolation = ctx.animGlobalInterp;
     std::vector<ZipEntry> entries;
     if (!fcp::buildFcpEntries(ctx.canvasW, ctx.canvasH, fl, meta, fcpEntryToZip, &entries,
-                              fcp::kDefaultAvifQuality, nullptr, nullptr, &anim))
+                              fcp::kDefaultAvifQuality, nullptr, nullptr, &anim,
+                              ctx.metadataItems))   // #7407: 用户元数据条目(文本/二进制/音频)
         return false;
     return writeZipFile(path, entries);
 }
@@ -2706,7 +2726,9 @@ void editorSaveToPathAsync(const std::string& path) {
         snapAnim.enabled = ctx.animMode;
         snapAnim.fps = ctx.animFps > 0 ? ctx.animFps : 12.0;
         snapAnim.interpolation = ctx.animGlobalInterp;
-        g_asyncSave.thread = std::thread([threadPath, fl=std::move(fl), meta, snapW, snapH, snapAnim]() {
+        std::vector<fcp::FcpMetadataItem> snapMetaItems = ctx.metadataItems; // #7407: 主线程快照(工作线程只读)
+        g_asyncSave.thread = std::thread([threadPath, fl=std::move(fl), meta, snapW, snapH, snapAnim,
+                                          snapMetaItems=std::move(snapMetaItems)]() {
             std::vector<ZipEntry>& entries = g_asyncSave.entries;
             entries.clear();
             struct Ctx {
@@ -2718,13 +2740,17 @@ void editorSaveToPathAsync(const std::string& path) {
                                               [](float p, void* u) {
                                                   auto* cc = (Ctx*)u;
                                                   cc->progress->store(p);
-                                              }, &c, &snapAnim);
+                                              }, &c, &snapAnim, snapMetaItems);
             bool ok = built && writeZipFile(threadPath, entries);
             g_asyncSave.success.store(ok);
             g_asyncSave.progress.store(1.f);
             g_asyncSave.done.store(true);
             g_asyncSave.active.store(false);
-            if (ok) { g_ctx.backupDirty = false; g_ctx.compositeDirty = true; }
+            if (ok) {
+                g_ctx.backupDirty = false;
+                g_ctx.compositeDirty = true;
+                g_ctx.metadataDirty = false; // #7407: 元数据已随文件持久化
+            }
         });
         return;
     }
@@ -3030,6 +3056,9 @@ void editorEnterPreviewMode() {
         s_previewLastTime = platformGetTime();
         dbgPrint("[editor] 预览模式(静态): 背景合成 %dx%d\n", ctx.canvasW, ctx.canvasH);
         g_viewer.needsUpdate = true;
+        // #7407: 预览模式音频元数据自动播放(源文件fcp有audio条目时)
+        // (内存帧场景无文件路径, 源路径非fcp时tryAutoPlay内部静默跳过)
+        imageOpsTryAutoPlayFcpAudio(ctx.sourceImagePath);
         return;
     }
 
@@ -3061,6 +3090,8 @@ void editorEnterPreviewMode() {
     ctx.previewMode = true;
     s_previewLastTime = platformGetTime();
     g_viewer.needsUpdate = true;
+    // #7407: 预览模式音频元数据自动播放(fcp源文件有audio条目时)
+    imageOpsTryAutoPlayFcpAudio(ctx.sourceImagePath);
 }
 
 void editorExitPreviewMode() {
@@ -3068,6 +3099,8 @@ void editorExitPreviewMode() {
     if (!ctx.previewMode) return;
     ctx.previewMode = false;
     cleanupPreviewResources();
+    // #7407: 退出预览停止音频播放+清理临时文件
+    imageOpsStopFcpAudio();
     g_viewer.needsUpdate = true;
     dbgPrint("[editor] 退出预览模式\n");
 }

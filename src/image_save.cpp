@@ -293,8 +293,9 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
             fcp::FcpDocument doc;
             if (fcp::loadOraOrFcp(srcPathUtf8, doc) && doc.loaded && !doc.layers.empty()) {
                 std::string outUtf8 = pathToUtf8(fs::path(outPathW));
+                // #7407: 元数据条目(文本/二进制/音频)随图层一并保留转码
                 if (fcp::saveFcpFile(outUtf8, doc.canvasW, doc.canvasH, doc.layers,
-                                     doc.metadataJson)) {
+                                     doc.metadataJson, 95.f, nullptr, doc.metadataItems)) {
                     dbgPrint("[FCP转码] 图层保留转码成功: %zu层\n", doc.layers.size());
                     return true;
                 }

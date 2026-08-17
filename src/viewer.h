@@ -168,6 +168,12 @@ struct ViewerState {
     bool pendingFcpLoad = false;
     std::string pendingFcpPath;
 
+    // #7407: fcp音频元数据播放状态(看图模式/编辑器预览模式自动播放)
+    // fcpAudioActive=当前有fcp内嵌音频在媒体管线播放(空格键暂停/恢复)
+    bool fcpAudioActive = false;
+    bool fcpAudioPausedByUser = false;  // 用户主动暂停过(切图回来不自动恢复播)
+    std::string fcpAudioPendingPath;    // mpv插件未就绪时的待播放路径(每帧重试)
+
     // 延迟视频初始化（等待MPV插件异步加载完成）
     bool pendingVideoInit = false;
     std::string pendingVideoPath;

@@ -18,6 +18,7 @@
 #include "plugins/plugin_host.h"
 #include "i18n.h"
 #include "photo_editor/editor.h"
+#include "fcp_format.h"   // #7407: loadFcpMetadataItems 音频元数据自动播放
 
 #ifdef FCC_USE_DX11
 extern "C" uint32_t dx11CreateTexture(const uint8_t* rgba, int w, int h);
@@ -40,6 +41,7 @@ extern "C" void dx11DestroyTexture(uint32_t);
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>    // #7407: fcp音频临时文件写入
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -55,6 +57,146 @@ static int s_lastNavDir = 1;
 static bool isMediaPath(const fs::path& p) {
     if (ImageList::isVideoFile(p) || ImageList::isMusicFile(p)) return true;
     return false;
+}
+
+// ============================================================================
+// #7407: fcp音频元数据自动播放 — 看图模式/编辑器预览模式共用
+// 流程: loadFcpMetadataItems(零像素解码) → 首个audio条目字节 →
+//       提取到临时文件(扩展名按条目名推断, mpv按内容识别亦可) → media播放
+// ============================================================================
+static std::string s_fcpAudioTmpPath;   // 当前fcp音频临时文件(切换时清理)
+
+// 音频条目名→临时文件扩展名(未知给.mp3, mpv按内容嗅探不依赖扩展名)
+static std::string fcpAudioTempExt(const std::string& name) {
+    static const char* kAudioExts[] = {
+        ".mp3", ".flac", ".wav", ".ogg", ".oga", ".m4a", ".aac", ".opus",
+        ".wma", ".ape", ".mka", ".aiff", ".aif", ".amr", ".mid", ".midi",
+        ".ac3", ".dts", ".alac", ".caf", ".cue"
+    };
+    auto dot = name.find_last_of('.');
+    if (dot != std::string::npos) {
+        std::string ext = name.substr(dot);
+        for (auto& c : ext) c = (char)tolower((unsigned char)c);
+        for (const char* e : kAudioExts)
+            if (ext == e) return ext;
+    }
+    return ".mp3";   // mpv内容嗅探兜底
+}
+
+// 停止fcp音频并清理临时文件(切图/退出预览时调用)
+static void stopFcpAudioPlayback() {
+    if (g_viewer.fcpAudioActive && media::available()) {
+        media::stop();
+        dbgPrint("[fcp音频] 已停止\n");
+    }
+    g_viewer.fcpAudioActive = false;
+    g_viewer.fcpAudioPausedByUser = false;
+    g_viewer.fcpAudioPendingPath.clear();   // 挂起重试一并取消
+    if (!s_fcpAudioTmpPath.empty()) {
+        std::error_code ec;
+        fs::remove(fs::u8path(s_fcpAudioTmpPath), ec);
+        s_fcpAudioTmpPath.clear();
+    }
+}
+
+// 公共导出: image_ops.h
+void imageOpsStopFcpAudio() { stopFcpAudioPlayback(); }
+
+// 公共导出: 空格键暂停/恢复fcp音频(返回true=已处理, 调用方不再触发视频togglePause)
+bool imageOpsToggleFcpAudioPause() {
+    if (!g_viewer.fcpAudioActive || !media::available()) return false;
+    media::togglePause();
+    g_viewer.fcpAudioPausedByUser = media::isPaused();
+    return true;
+}
+
+// 尝试自动播放fcp内嵌音频元数据(看图模式/预览模式显示fcp后调用)
+// mpv插件异步加载中 → 挂到fcpAudioPendingPath由主循环每帧重试(imageOpsPollFcpAudio)
+// 返回true=已触发播放或已挂起待重试
+static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
+    if (fcpPath.empty()) return false;
+    std::string ext = fcpPath;
+    auto dot = ext.find_last_of('.');
+    if (dot == std::string::npos) return false;
+    ext = ext.substr(dot);
+    for (auto& c : ext) c = (char)tolower((unsigned char)c);
+    if (ext != ".fcp") return false;
+    // 零像素解码读取元数据条目(先查有无audio, mpv未就绪也可先判定)
+    std::vector<fcp::FcpMetadataItem> items;
+    if (!fcp::loadFcpMetadataItems(fcpPath, items)) return false;
+    const fcp::FcpMetadataItem* audio = nullptr;
+    for (auto& it : items) if (it.isAudio()) { audio = &it; break; }
+    if (!audio || audio->data.empty()) return false;
+
+    if (!plugins().mpvAvailable()) {
+        // mpv仍在异步加载(首图秒开时常见) → 挂起待重试(不阻塞不放弃)
+        if (plugins().mpvFailed()) return false;     // 确认加载失败: 放弃
+        g_viewer.fcpAudioPendingPath = fcpPath;      // 就绪后由poll重试
+        dbgPrint("[fcp音频] mpv加载中, 自动播放挂起: %s\n", fcpPath.c_str());
+        return true;
+    }
+
+    // 提取到临时文件(%TEMP%\fcc_fcp_audio_时间戳.ext)
+    // mpv load_file需要真实路径; 音频字节写入临时文件后播放
+    stopFcpAudioPlayback();  // 清理上一个
+    const char* tmpDir = getenv("TEMP");
+    if (!tmpDir || !*tmpDir) tmpDir = ".";
+    s_fcpAudioTmpPath = std::string(tmpDir) + "/fcc_fcp_audio_" +
+                        std::to_string((long long)platformGetTime() * 1000) +
+                        fcpAudioTempExt(audio->name);
+    {
+        std::ofstream f(fs::u8path(s_fcpAudioTmpPath), std::ios::binary | std::ios::trunc);
+        if (!f) { s_fcpAudioTmpPath.clear(); return false; }
+        f.write((const char*)audio->data.data(), audio->data.size());
+        f.flush();
+        if (!f.good()) {
+            f.close();
+            std::error_code ec;
+            fs::remove(fs::u8path(s_fcpAudioTmpPath), ec);
+            s_fcpAudioTmpPath.clear();
+            return false;
+        }
+    }
+
+    // 初始化媒体管线(与视频/音乐播放共用; 已初始化则跳过)
+    if (!g_viewer.mediaInitialized) {
+#ifdef FCC_USE_DX11
+        if (!media::init(true)) return false;
+#else
+        if (!media::init(false)) return false;
+#endif
+        media::setVolume(g_viewer.videoVolume);
+        g_viewer.mediaInitialized = true;
+    }
+    // 播放(自动播放, 循环: fcp是图片, 音频循环播与图片常驻语义一致)
+    if (!media::loadFile(s_fcpAudioTmpPath, 0.0, false)) {
+        std::error_code ec;
+        fs::remove(fs::u8path(s_fcpAudioTmpPath), ec);
+        s_fcpAudioTmpPath.clear();
+        return false;
+    }
+    media::setLoop(true);
+    g_viewer.fcpAudioActive = true;       // 看图模式空格键可暂停/恢复
+    g_viewer.fcpAudioPausedByUser = false;
+    dbgPrint("[fcp音频] 自动播放: %s (%zu字节)\n",
+             audio->name.c_str(), audio->data.size());
+    return true;
+}
+
+// 主循环每帧调用: mpv就绪后重试挂起的fcp音频自动播放
+void imageOpsPollFcpAudio() {
+    if (g_viewer.fcpAudioPendingPath.empty()) return;
+    if (!plugins().mpvAvailable()) return;   // 还没就绪
+    std::string path = g_viewer.fcpAudioPendingPath;
+    g_viewer.fcpAudioPendingPath.clear();
+    // 挂起期间用户可能已切到别的文件 → 只对当前源重试
+    if (path == g_viewer.currentSource || editor::editorIsPreviewMode())
+        tryAutoPlayFcpAudio(path);
+}
+
+// 公共导出: image_ops.h
+bool imageOpsTryAutoPlayFcpAudio(const std::string& fcpPath) {
+    return tryAutoPlayFcpAudio(fcpPath);
 }
 
 static void prefetchNeighborMedia(int preferDir) {
@@ -403,6 +545,8 @@ void showImage(int idx) {
     // (静态fcp由 image_decoder 的 compositeFcp 路径合成显示)
     if (newIsFcpAnim) {
         if (media::available()) media::stop();
+        // #7407: 停止上一个fcp音频(动画加载完成后若本文件有音频条目会重新触发)
+        stopFcpAudioPlayback();
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
         if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
@@ -438,6 +582,7 @@ void showImage(int idx) {
     // GIF 不再走 mpv 视频管线 — 使用内置 AnimatedGIF 播放器（异步加载）
     if (isGif) {
         if (media::available()) media::stop();
+        stopFcpAudioPlayback(); // #7407: 清理fcp音频临时文件
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
         if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
@@ -471,6 +616,7 @@ void showImage(int idx) {
     if (isWebp) {
         if (newIsWebpAnim) {
             if (media::available()) media::stop();
+            stopFcpAudioPlayback(); // #7407: 清理fcp音频临时文件
             if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
             if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
             if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
@@ -508,6 +654,7 @@ void showImage(int idx) {
         // .ani 也可能是单帧（非动画），newIsCursorAnim 已检测
         if (newIsCursorAnim) {
             if (media::available()) media::stop();
+            stopFcpAudioPlayback(); // #7407: 清理fcp音频临时文件
             if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
             if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
             if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
@@ -541,6 +688,8 @@ void showImage(int idx) {
     }
 
     if (isVideo || isMusic) {
+        // #7407: 停止fcp音频+清理临时文件(媒体管线即将被视频/音乐接管)
+        stopFcpAudioPlayback();
         // 切换前卸载 GIF/WebP/Cursor 动画播放器（如果之前在播）
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
@@ -670,6 +819,8 @@ void showImage(int idx) {
         // 切到静止图：先释放 keep-open 文件与 AO（仅 pause 会留下音频设备），
         // 避免再切回视频时 loadFile 解暂停 / AO 重配产生噪音
         if (media::available()) media::stop();
+        // #7407: 停止上一个fcp音频(含临时文件清理)
+        stopFcpAudioPlayback();
         // 卸载 GIF/WebP/Cursor 动画播放器（如果之前在播）
         if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
         if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
@@ -723,6 +874,9 @@ void showImage(int idx) {
             if (tex.downsampled && (tex.origW > tex.w || tex.origH > tex.h)) {
                 enqueueHiResUpgrade(newSource);
             }
+            // #7407: fcp静态图有音频元数据 → 自动播放(缓存命中路径)
+            // (fcp动画走上方FcpAnimPlayer路径, 音频在异步加载完成处触发)
+            if (isFcp) tryAutoPlayFcpAudio(newSource);
             // #7293: 死小图检测(同步路径) — 合法解码但≤8x8 ≈不可见;
             // 标记loadFailed+沿导航方向自动前进(与主循环pending路径同策略)
             if (tex.origW > 0 && tex.origH > 0 &&

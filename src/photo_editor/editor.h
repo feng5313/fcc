@@ -18,6 +18,7 @@
 #include <functional>
 #include <set>
 #include "../render_backend.h"
+#include "../fcp_format.h"   // #7407: FcpMetadataItem 元数据条目类型(轻量header)
 
 namespace editor {
 
@@ -309,6 +310,12 @@ struct EditorContext {
     int animGlobalInterp = 0;       // 全局帧插值: 0=none 1=linear 2=fade
     bool previewMode = false;       // 预览模式: 看图模式渲染fcp动画(保留编辑状态/面板)
 
+    // ---- #7407: 用户元数据条目(文本/二进制/音频) ----
+    // 编辑时增删改, 保存fcp时写入metadata/manifest.json+data文件; 打开fcp时导入
+    std::vector<fcp::FcpMetadataItem> metadataItems;
+    bool metadataDirty = false;     // 元数据有未保存变更(退出编辑检测用)
+
+
     // 来源/备份
     std::string sourceImagePath;
     bool compositeDirty = true;
@@ -399,6 +406,13 @@ bool requestExitEditor();
 void forceExitEditor();
 // 检查是否有未保存变更
 bool editorHasUnsavedChanges();
+
+// #7407: 工具面板保存路径访问 (editor_ui.cpp 实现, editor.cpp exitEditor用)
+// 返回工具面板当前保存路径; 为空时调用方应回退到sourceImagePath
+std::string editorPanelSavePath();
+// #7407: 退出时检测目标文件是否被外部/本会话修改过 (路径=面板路径,空则原始路径)
+// 返回true=目标文件在编辑期间发生变化(mtime/大小/不存在), 应提示保存
+bool editorTargetFileChanged();
 
 // 预览模式: 进入(从选中动画帧起播, 多选只播选中帧)
 void editorEnterPreviewMode();

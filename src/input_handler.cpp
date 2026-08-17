@@ -596,6 +596,8 @@ static void keyCallback(GLFWwindow *window, int key, int scancode, int action,
     }
     break;
   case GLFW_KEY_SPACE:
+    // #7407: fcp音频元数据播放中 → 空格暂停/恢复音频(优先于视频togglePause)
+    if (imageOpsToggleFcpAudioPause()) break;
     if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available()) {
       media::togglePause();
     }
@@ -1244,7 +1246,10 @@ static void processKeyboard(double curTime) {
         continue;
       }
       if (action == "toggle_pause") {
-        if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available())
+        // #7407: fcp音频元数据播放中 → 空格暂停/恢复音频(优先于视频togglePause)
+        if (imageOpsToggleFcpAudioPause()) {
+          // 已处理
+        } else if ((v.isVideo || v.isAnimatedGif || v.isMusic) && media::available())
           media::togglePause();
       } else if (action == "screenshot") {
         // 视频截帧（仅视频/GIF有效，看图时无效）

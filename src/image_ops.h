@@ -2,6 +2,7 @@
 // ============================================================================
 // fcc — 图像显示操作：导航、缩放、旋转
 // ============================================================================
+#include <string>
 
 /// 显示指定索引的图像（处理视频、静态图、异步加载、预加载触发）
 void showImage(int idx);
@@ -49,3 +50,16 @@ void breakDisplayMode();
 void smoothRotateTo(float newRot);
 void rotateBy90(float delta);
 void rotateBy(float delta);  // 任意角度旋转（不做90度snap）
+
+// ============================================================================
+// #7407: fcp音频元数据自动播放
+// ============================================================================
+/// 尝试自动播放.fcp内嵌音频元数据(看图模式/编辑器预览模式显示fcp后调用)
+/// fcp无音频条目/非fcp/无mpv插件时静默返回false
+bool imageOpsTryAutoPlayFcpAudio(const std::string& fcpPath);
+/// 停止fcp音频播放并清理临时文件(切图/退出预览/退出程序时调用)
+void imageOpsStopFcpAudio();
+/// fcp音频播放中→空格键暂停/恢复(返回true=已处理)
+bool imageOpsToggleFcpAudioPause();
+/// 主循环每帧调用: mpv插件就绪后重试挂起的fcp音频自动播放
+void imageOpsPollFcpAudio();

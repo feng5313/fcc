@@ -49,6 +49,10 @@ static ImTextureID toImTex(uint32_t h){return (ImTextureID)(intptr_t)h;}
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>    // #7407: 元数据导入/导出文件读写
+#include <chrono>     // #7407: 目标文件基线mtime
+#include <thread>     // #7407: 文件对话框独立线程
+#include <mutex>      // #7407: 元数据导入队列
 namespace fs=std::filesystem;
 
 namespace editor {
@@ -376,6 +380,62 @@ bool s_showSaveDialog=false; // 退出时保存确认对话框 (extern in editor
 static int s_exitSaveState = 0;
 static bool s_saveFailToast = false;      // 保存失败提示(退出流程中)
 static float s_saveFailToastTimer = 0.f;
+
+// ============================================================================
+// #7407: 工具面板保存路径访问 + 退出时目标文件变化检测
+// ============================================================================
+std::string editorPanelSavePath() {
+    return s_saveAsPath;   // 工具面板当前保存路径(空=未设置, 调用方回退sourceImagePath)
+}
+
+// 目标文件基线状态(进入编辑器/保存成功后记录, 退出时比对)
+struct TargetFileBaseline {
+    bool valid = false;
+    bool existed = false;
+    uintmax_t size = 0;
+    int64_t mtimeMs = 0;
+};
+static TargetFileBaseline s_targetBaseline;
+
+// 读取文件状态(存在性/大小/mtime毫秒); 返回false=文件不存在或不可访问
+static bool readTargetFileState(const std::string& path, uintmax_t& outSize, int64_t& outMtimeMs) {
+    std::error_code ec;
+    fs::path fp = fs::u8path(path);
+    if (!fs::exists(fp, ec) || ec) return false;
+    auto st = fs::status(fp, ec);
+    if (ec || st.type() != fs::file_type::regular) return false;
+    auto lm = fs::last_write_time(fp, ec);
+    if (ec) return false;
+    // mtime仅用于比对变化, 无需换算Unix epoch — file_clock原始计数即可
+    outMtimeMs = lm.time_since_epoch().count();
+    outSize = fs::file_size(fp, ec);
+    if (ec) return false;
+    return true;
+}
+
+// 刷新基线(enterEditor加载完成/每次保存成功后调用)
+static void refreshTargetBaseline(const std::string& path) {
+    s_targetBaseline = TargetFileBaseline{};
+    if (path.empty()) return;
+    uintmax_t sz = 0; int64_t mt = 0;
+    s_targetBaseline.existed = readTargetFileState(path, sz, mt);
+    s_targetBaseline.size = sz;
+    s_targetBaseline.mtimeMs = mt;
+    s_targetBaseline.valid = true;
+}
+
+bool editorTargetFileChanged() {
+    if (!s_targetBaseline.valid) return false;     // 无基线(未加载完成)=不拦截
+    // #7407: 检测路径以工具面板路径为准, 为空则默认原始文件路径
+    std::string target = editorPanelSavePath();
+    if (target.empty()) target = editorCtx().sourceImagePath;
+    if (target.empty()) return false;
+    uintmax_t sz = 0; int64_t mt = 0;
+    bool exists = readTargetFileState(target, sz, mt);
+    if (!s_targetBaseline.existed) return exists;  // 基线不存在→现在存在=被外部创建
+    if (!exists) return true;                      // 基线存在→现在不存在=被外部删除
+    return sz != s_targetBaseline.size || mt != s_targetBaseline.mtimeMs; // 大小/mtime变化
+}
 
 // ── #7291 AV1扩展安装提示窗口(保存fcp时检测触发) ──
 static bool s_av1ExtPromptOpen = false;
@@ -1584,6 +1644,141 @@ static render::TexHandle s_adjTempTexA = render::INVALID_TEX;
 static render::TexHandle s_adjTempTexB = render::INVALID_TEX;
 static bool s_adjGpuDirty = false; // GPU纹理已修改, bg->pixels需要回读同步
 
+// ============================================================================
+// #7407: 元数据条目编辑辅助 (导入/导出/编辑缓冲)
+// ============================================================================
+struct MetaEditState {
+    bool open = false;        // 条目展开编辑中
+    std::string textBuf;      // 文本编辑缓冲(应用前与item.data分离)
+    bool textLoaded = false;  // textBuf已从item载入
+};
+static std::vector<MetaEditState> s_metaEditState;
+static MetaEditState& getMetaEditState(size_t idx) {
+    if (s_metaEditState.size() < idx + 1) s_metaEditState.resize(idx + 1);
+    return s_metaEditState[idx];
+}
+
+// 浏览文件并导入为元数据条目(二进制/音频); type="binary"|"audio"
+// nameHint: 新条目名称提示(空则用文件名)
+// #7407 元数据导入任务(工作线程生产, 主线程renderEditorPanels消费)
+struct MetaImportJob { std::string type, name; std::vector<uint8_t> bytes; };
+static std::mutex s_metaImportMtx;
+static std::vector<MetaImportJob> s_metaImportQueue;
+
+static void browseAndImportMetadataFile(EditorContext& ctx, const char* type, const char* nameHint) {
+    (void)ctx;   // 状态更新延后到主线程drain
+#ifdef _WIN32
+    // COM对话框需STA线程: 与"打开为图层"一致, 用独立线程
+    std::thread([typeStr = std::string(type), nameStr = std::string(nameHint ? nameHint : "")]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        wchar_t szFile[MAX_PATH] = L"";
+        OPENFILENAMEW ofn = {};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFile = szFile;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrFilter = (typeStr == "audio")
+            ? L"音频文件\0*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts;*.alac;*.caf;*.cue\0所有文件\0*.*\0"
+            : L"所有文件\0*.*\0";
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        if (GetOpenFileNameW(&ofn)) {
+            // UTF-16 → UTF-8
+            int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
+            std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
+            if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
+            CoUninitialize();
+            // 读文件字节(不限长度)
+            std::ifstream f(fs::u8path(utf8Path), std::ios::binary);
+            if (!f) return;
+            f.seekg(0, std::ios::end);
+            size_t sz = (size_t)f.tellg();
+            f.seekg(0);
+            std::vector<uint8_t> bytes(sz);
+            f.read((char*)bytes.data(), sz);
+            bool ok = (f.good() || f.eof()) && !bytes.empty();
+            f.close();
+            if (!ok) return;
+            // 名称: 提示名 > 文件名(无扩展名)
+            MetaImportJob job;
+            job.type = typeStr;
+            job.name = nameStr;
+            if (job.name.empty()) {
+                std::string fn = utf8Path;
+                auto slash = fn.find_last_of("\\/");
+                if (slash != std::string::npos) fn = fn.substr(slash + 1);
+                auto dot = fn.find_last_of('.');
+                if (dot != std::string::npos) fn = fn.substr(0, dot);
+                job.name = fn;
+            }
+            job.bytes = std::move(bytes);
+            // 队列交付主线程(EditorContext可能正被渲染遍历, 跨线程写不安全)
+            {
+                std::lock_guard<std::mutex> lk(s_metaImportMtx);
+                s_metaImportQueue.push_back(std::move(job));
+            }
+        } else {
+            CoUninitialize();
+        }
+    }).detach();
+#endif
+}
+
+// 主线程消费元数据导入队列(renderEditorPanels每帧调用)
+static void drainMetadataImportQueue() {
+    if (s_metaImportQueue.empty()) return;
+    std::vector<MetaImportJob> jobs;
+    {
+        std::lock_guard<std::mutex> lk(s_metaImportMtx);
+        jobs = std::move(s_metaImportQueue);
+        s_metaImportQueue.clear();
+    }
+    auto& ctx = editorCtx();
+    for (auto& j : jobs) {
+        fcp::FcpMetadataItem it;
+        it.name = std::move(j.name);
+        it.type = j.type == "audio" ? "audio" : "binary";
+        it.data = std::move(j.bytes);
+        ctx.metadataItems.push_back(std::move(it));
+        ctx.metadataDirty = true;
+        g_viewer.showToast(_("元数据已导入"));
+    }
+}
+
+// 导出元数据条目到文件(二进制/音频)
+static void exportMetadataItemToFile(const fcp::FcpMetadataItem& item) {
+#ifdef _WIN32
+    // 音频条目按其名称补常用音频扩展名过滤器; 二进制为任意文件
+    std::thread([name = item.name, type = item.type, bytes = item.data]() {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        wchar_t szFile[MAX_PATH] = L"";
+        // 默认文件名=条目名(音频补.mp3)
+        std::string defName = name;
+        if (type == "audio" && defName.find('.') == std::string::npos) defName += ".mp3";
+        MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
+        OPENFILENAMEW ofn = {};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrFile = szFile;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrFilter = (type == "audio")
+            ? L"音频文件\0*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts;*.alac;*.caf;*.cue\0所有文件\0*.*\0"
+            : L"所有文件\0*.*\0";
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        if (GetSaveFileNameW(&ofn)) {
+            int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
+            std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
+            if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
+            std::ofstream f(fs::u8path(utf8Path), std::ios::binary | std::ios::trunc);
+            if (f) {
+                f.write((const char*)bytes.data(), bytes.size());
+                f.flush();
+            }
+        }
+        CoUninitialize();
+    }).detach();
+#else
+    (void)item;
+#endif
+}
+
 static void renderInlinePanels(){
     auto&ctx=editorCtx();
 
@@ -1777,6 +1972,144 @@ static void renderInlinePanels(){
             ctx2.canvasW=nw;ctx2.canvasH=nh;ctx2.selection.reset(nw,nh);
             g_viewer.needsUpdate=true;
             pushHistorySnapshot();
+        }
+    }
+    // ── #7407: 元数据类别 — 添加/编辑/删除元数据条目(文本/二进制/音频) ──
+    if(ImGui::CollapsingHeader(_("元数据"))){
+        auto& mc = ctx;
+        // 说明文字
+        ImGui::TextDisabled("%s",_("不限个数不限长度;保存fcp时写入文件"));
+        ImGui::Spacing();
+
+        // 添加行: 类型选择 + 名称输入 + [添加文本] [导入文件]
+        static int s_metaNewType = 0; // 0=文本 1=二进制 2=音频
+        {
+            const char* types[] = {_("文本"), _("二进制"), _("音频")};
+            float labelW = ImGui::CalcTextSize(_("类型")).x + ImGui::GetStyle().ItemSpacing.x;
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - labelW);
+            ImGui::Combo(_("类型"), &s_metaNewType, types, 3);
+        }
+        static char s_metaNewName[128] = "";
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        ImGui::InputTextWithHint("##metaname", _("名称"), s_metaNewName, sizeof(s_metaNewName));
+        float btnW2 = (ImGui::GetContentRegionAvail().x - 4) * 0.5f;
+        if(s_metaNewType == 0){
+            // 文本: 直接添加空文本条目(随后在列表中编辑)
+            if(ImGui::Button(_("添加文本"), ImVec2(btnW2, 0))){
+                fcp::FcpMetadataItem it;
+                it.name = s_metaNewName[0] ? s_metaNewName : _("文本");
+                it.type = "text";
+                mc.metadataItems.push_back(std::move(it));
+                mc.metadataDirty = true;
+                s_metaNewName[0] = 0;
+            }
+        } else {
+            // 二进制/音频: 浏览文件导入字节
+            if(ImGui::Button(s_metaNewType == 2 ? _("导入音频文件") : _("导入二进制文件"), ImVec2(btnW2, 0))){
+                browseAndImportMetadataFile(mc, s_metaNewType == 2 ? "audio" : "binary", s_metaNewName);
+            }
+        }
+        ImGui::SameLine(0, 4);
+        // 每条元数据默认展开编辑
+        if(ImGui::Button(_("全部折叠"), ImVec2(btnW2, 0))){
+            for(auto& st : s_metaEditState) st.open = false;
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+
+        // 列表: 每条目 = [类型徽标] 名称(可改) 大小 | [删除]
+        //        展开: 文本=多行编辑 / 二进制=导出按钮+十六进制预览 / 音频=导出按钮
+        if(mc.metadataItems.empty()){
+            ImGui::TextDisabled("%s",_("暂无元数据"));
+        }
+        for(size_t mi = 0; mi < mc.metadataItems.size(); mi++){
+            auto& item = mc.metadataItems[mi];
+            ImGui::PushID((int)mi);
+
+            // ── 标题行: 类型徽标+名称+大小+删除 ──
+            bool& headerOpen = getMetaEditState(mi).open;
+            {
+                const char* typeLabel = item.isAudio() ? _("音频") :
+                                        (item.isBinary() ? _("二进制") : _("文本"));
+                ImGui::Selectable(typeLabel, &headerOpen);
+                ImGui::SameLine();
+            }
+            {
+                // 名称编辑(InputText, 无标签占满剩余宽度减删除按钮)
+                float delBtnW = ImGui::CalcTextSize(_("删除")).x + ImGui::GetStyle().FramePadding.x * 2;
+                char nameBuf[256];
+                strncpy(nameBuf, item.name.c_str(), 255); nameBuf[255] = 0;
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - delBtnW - 4);
+                if(ImGui::InputText("##mname", nameBuf, sizeof(nameBuf))){
+                    item.name = nameBuf;
+                    mc.metadataDirty = true;
+                }
+                ImGui::SameLine(0, 4);
+                if(ImGui::SmallButton(_("删除"))){
+                    mc.metadataItems.erase(mc.metadataItems.begin() + mi);
+                    mc.metadataDirty = true;
+                    ImGui::PopID();
+                    break; // vector已变, 退出本轮循环(下一帧重绘)
+                }
+            }
+            // 大小显示
+            {
+                char szBuf[64];
+                double sz = (double)item.data.size();
+                const char* unit = "B";
+                if(sz > 1024*1024){ sz /= 1024*1024; unit = "MB"; }
+                else if(sz > 1024){ sz /= 1024; unit = "KB"; }
+                snprintf(szBuf, sizeof(szBuf), "%.1f %s", sz, unit);
+                ImGui::TextDisabled("%s: %s", _("大小"), szBuf);
+            }
+
+            // ── 展开区: 编辑内容 ──
+            if(headerOpen){
+                ImGui::Indent(8.f);
+                if(item.isText()){
+                    // 文本: 多行编辑缓冲(与条目分离的编辑态, 按"应用文本"写回)
+                    // ImGui无std::string重载 → 用静态char缓冲(每条目独立, 64KB上限防UI卡顿)
+                    MetaEditState& mes = getMetaEditState(mi);
+                    if(!mes.textLoaded){
+                        size_t n = std::min<size_t>(item.data.size(), 65536);
+                        mes.textBuf.assign((const char*)item.data.data(), n);
+                        mes.textLoaded = true;
+                    }
+                    static char s_textEdit[65536 + 1]; // 单条目编辑缓冲(同步写回mes.textBuf)
+                    {
+                        size_t n = std::min<size_t>(mes.textBuf.size(), 65536);
+                        memcpy(s_textEdit, mes.textBuf.data(), n);
+                        s_textEdit[n] = 0;
+                    }
+                    ImGui::InputTextMultiline("##mtext", s_textEdit, sizeof(s_textEdit),
+                                              ImVec2(-1, ImGui::GetTextLineHeight() * 6));
+                    mes.textBuf = s_textEdit;   // 每帧回写缓冲(保持编辑态)
+                    if(ImGui::SmallButton(_("应用文本"))){
+                        item.data.assign(mes.textBuf.begin(), mes.textBuf.end());
+                        mc.metadataDirty = true;
+                    }
+                } else {
+                    // 二进制/音频: 只能导出+替换文件(不能直接编辑字节)
+                    if(ImGui::SmallButton(_("导出到文件..."))){
+                        exportMetadataItemToFile(item);
+                    }
+                    if(item.isBinary()){
+                        // 二进制: 前64字节十六进制预览
+                        ImGui::Spacing();
+                        size_t previewN = std::min<size_t>(item.data.size(), 64);
+                        for(size_t b = 0; b < previewN; b += 16){
+                            char line[80]; int off = 0;
+                            for(size_t k = 0; k < 16 && b + k < previewN; k++)
+                                off += snprintf(line + off, sizeof(line) - off, "%02X ", item.data[b + k]);
+                            ImGui::TextUnformatted(line);
+                        }
+                        if(item.data.size() > 64) ImGui::TextDisabled("...");
+                    }
+                }
+                ImGui::Unindent(8.f);
+            }
+            ImGui::Separator();
+            ImGui::PopID();
         }
     }
     // AI编辑功能未实现, 不显示
@@ -2057,6 +2390,8 @@ static void renderLeftPanel(){
                         // #7291: fcp保存成功后检测AV1扩展缺失提示
                         if (editorLastSaveWasFcp())
                             checkAv1ExtPromptAfterFcpSave();
+                        // #7407: 本会话保存成功→刷新目标文件基线(自保存的mtime变化不算"文件被改变")
+                        refreshTargetBaseline(editorLastSavePath());
                     }
                     else g_viewer.showToast(_("保存失败"));
                 }
@@ -4834,6 +5169,18 @@ void cleanupEditorUIResources(){
 void renderEditorPanels(){
     if(!isEditorActive())return;
     if(!ensureEditorInitialized())return;
+    {
+        // #7407: 消费元数据导入队列(工作线程对话框完成后的字节落地)
+        drainMetadataImportQueue();
+        // #7407: 加载完成→刷新目标文件基线(检测路径=面板路径空则原始路径)
+        static std::string s_baselinePath;
+        auto& c = editorCtx();
+        std::string target = s_saveAsPath.empty() ? c.sourceImagePath : s_saveAsPath;
+        if (target != s_baselinePath) {          // 新文件进入编辑器(路径变化)时记录基线
+            s_baselinePath = target;
+            refreshTargetBaseline(target);
+        }
+    }
     auto&ctx=editorCtx();
     if(ctx.canvasW<=0||ctx.layers.empty())return;
     handleKeys();
@@ -4852,7 +5199,10 @@ void renderEditorPanels(){
     // 退出保存确认对话框 — 独立居中窗口, 不依赖ImGui popup机制
     if(s_showSaveDialog){
         auto& ctx=editorCtx();
-        const std::string& srcPath=ctx.sourceImagePath;
+        // #7407: 保存目标路径以工具面板路径为准, 为空则默认原始文件路径
+        // (用户在工具面板输入/浏览过另存路径时, 退出保存应写到该路径)
+        std::string exitSavePath = s_saveAsPath.empty() ? ctx.sourceImagePath : s_saveAsPath;
+        const std::string& srcPath=exitSavePath;
         // 自适应宽度: 取 提示文本/原图路径/按钮行 中最宽, 限制不超过屏幕
         float padX=ImGui::GetStyle().WindowPadding.x*2.f;
         float textW=ImGui::CalcTextSize(_("是否保存对图片的修改？")).x;
@@ -4907,8 +5257,9 @@ void renderEditorPanels(){
             ImGui::SetCursorPosX((dlgW-totalW)*0.5f);
             if(ImGui::Button(_("保存"),ImVec2(bw,0))){
                 // #7276 统一走工具面板"保存"异步流程: 填路径+异步保存(带进度动画)
+                // #7407: 保存到工具面板路径(空则原始路径), 与显示的路径一致
                 s_exitSaveState=1; // 进入等待保存完成状态
-                editorUnifiedSave(srcPath);
+                editorUnifiedSave(exitSavePath);
             }
             ImGui::SameLine(0,10);
             if(ImGui::Button(_("不保存"),ImVec2(bw,0))){

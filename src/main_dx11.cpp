@@ -2494,6 +2494,8 @@ int main(int argc, char **argv) {
 
       // 延迟视频初始化（等待MPV插件异步加载完成）
       tryCompletePendingVideo();
+      // #7407: mpv就绪后重试挂起的fcp音频自动播放(首图秒开时序)
+      imageOpsPollFcpAudio();
 
       // MPV加载状态检测：MPV失败时自动取消视频/音乐关联
       static int s_mpvAssocState = 0; // 0=未检测, 1=可用, 2=失败
@@ -2887,6 +2889,8 @@ int main(int argc, char **argv) {
           }
           // 异步 quick 出图完成: 记录时刻, 让 pollHiResUpgrade 判断是否紧随 quick
           markQuickShowTime(g_viewer.currentTime);
+          // #7407: fcp静态图有音频元数据 → 自动播放(异步解码完成路径)
+          imageOpsTryAutoPlayFcpAudio(g_viewer.currentSource);
           // 如果当前是降采样过的屏幕缩略图, 后台排队全分辨率升级
           if (tex.downsampled &&
               (tex.origW > tex.w || tex.origH > tex.h)) {
@@ -3200,6 +3204,8 @@ int main(int argc, char **argv) {
                   }
                   dbgPrint("[显示图片] FCP 动画异步加载完成: %dx%d %d帧\n", fpW, fpH,
                            g_viewer.fcpPlayer.getFrameCount());
+                  // #7407: fcp动画有音频元数据 → 自动播放(动画帧就绪后)
+                  imageOpsTryAutoPlayFcpAudio(g_viewer.currentSource);
               }
           } else {
               dbgPrint("[显示图片] FCP 动画加载失败/非动画, 走静态路径: %s\n",

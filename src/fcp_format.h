@@ -95,15 +95,43 @@ struct FcpAnimSettings {
 };
 
 // ============================================================================
+// FCP 元数据条目 (#7407): 不限个数不限长度, 支持文本/二进制/音频文件
+// type: "text"=UTF-8文本, "binary"=原始二进制, "audio"=音频文件(看图/预览自动播放)
+// data: 原始字节 (text类型存UTF-8字节)
+// ZIP容器布局: metadata/manifest.json(清单) + metadata/data/N(数据文件)
+// ============================================================================
+struct FcpMetadataItem {
+    std::string name;                 // 显示名/键名(用户可见)
+    std::string type;                 // text | binary | audio
+    std::vector<uint8_t> data;        // 内容字节(不限长度)
+
+    bool isText() const { return type == "text"; }
+    bool isBinary() const { return type == "binary"; }
+    bool isAudio() const { return type == "audio"; }
+
+    std::string text() const { return std::string((const char*)data.data(), data.size()); }
+
+    // manifest.json 序列化 (name/type/file/size) — file由调用方分配序号后填入
+    static void serializeManifest(const std::vector<FcpMetadataItem>& items, std::string& outJson);
+};
+
+// ============================================================================
 // FCP 文件加载（主线程或后台线程皆可调用，纯CPU无GPU依赖）
 // 返回 false = 不是有效 FCP 文件
 // ============================================================================
 struct FcpDocument {
     int canvasW = 0, canvasH = 0;
     std::vector<FcpLayerInfo> layers;      // bottom-up 顺序（与fcc保存的ora一致）
-    std::string metadataJson;              // metadata.json 内容（可空）
+    std::string metadataJson;              // metadata.json 内容（可空, .fcc.json sidecar）
+    std::vector<FcpMetadataItem> metadataItems; // #7407: 用户元数据条目(文本/二进制/音频)
     FcpAnimSettings anim;                  // 动画全局设置
     bool loaded = false;
+
+    // #7407: 是否存在音频元数据条目(看图/预览自动播放判定用)
+    bool hasAudioMetadata() const {
+        for (const auto& it : metadataItems) if (it.isAudio()) return true;
+        return false;
+    }
 };
 
 // 从内存解析 FCP
@@ -147,24 +175,27 @@ struct FcpOutEntry {
 using FcpAppendEntryFn = void(*)(FcpOutEntry entry, void* userData);
 
 // 生成所有 FCP ZIP 条目（不含写入磁盘），通过 append 回调按序输出
-// mimeType → data/*(avif/webp/anim.avif) → stack.xml → metadata.json → Thumbnails/thumbnail.avif
+// mimeType → data/*(avif/webp/anim.avif) → stack.xml → metadata.json →
+//   metadata/manifest.json + metadata/data/N (#7407用户元数据) → Thumbnails/thumbnail.avif
 // 动画帧图层(isAnimationFrame=true)打包为单个 data/anim.avif 序列(跨帧压缩)
 bool buildFcpEntries(int canvasW, int canvasH,
-                     const std::vector<FcpLayerInfo>& layers,
-                     const std::string& metaJson,
-                     FcpAppendEntryFn append, void* userData,
-                     float webpQuality = kDefaultAvifQuality,
-                     void (*progress)(float, void*) = nullptr,
-                     void* progressUser = nullptr,
-                     const FcpAnimSettings* anim = nullptr);
+                      const std::vector<FcpLayerInfo>& layers,
+                      const std::string& metaJson,
+                      FcpAppendEntryFn append, void* userData,
+                      float webpQuality = kDefaultAvifQuality,
+                      void (*progress)(float, void*) = nullptr,
+                      void* progressUser = nullptr,
+                      const FcpAnimSettings* anim = nullptr,
+                      const std::vector<FcpMetadataItem>& metaItems = {});
 
 // 单文件保存（异步保存线程内部使用；写文件由调用方完成也可以用这个便捷版）
 bool saveFcpFile(const std::string& path,
-                 int canvasW, int canvasH,
-                 const std::vector<FcpLayerInfo>& layers,
-                 const std::string& metaJson,
-                 float webpQuality = kDefaultAvifQuality,
-                 const FcpAnimSettings* anim = nullptr);
+                  int canvasW, int canvasH,
+                  const std::vector<FcpLayerInfo>& layers,
+                  const std::string& metaJson,
+                  float webpQuality = kDefaultAvifQuality,
+                  const FcpAnimSettings* anim = nullptr,
+                  const std::vector<FcpMetadataItem>& metaItems = {});
 
 // ============================================================================
 // 元数据: {dir}/.fcc_cache/{name}.fcc.json 内容读取（内嵌到 metadata.json 用）
@@ -176,6 +207,11 @@ std::string readSidecarFccJson(const std::string& imagePath);
 // (loadFcp会全量解码28层AVIF秒级; 调色JSON恢复等元数据场景专用)
 // 返回空串 = 无metadata或非fcp
 std::string loadFcpMetadata(const std::string& path);
+
+// #7407: 轻量读FCP全部用户元数据条目(零像素解码) — 看图/预览音频自动播放判定用
+// 只读 metadata/manifest.json + metadata/data/N, 不解码任何图层像素
+// 返回 false=非fcp/无manifest; outItems填充文本/二进制/音频条目(含data字节)
+bool loadFcpMetadataItems(const std::string& path, std::vector<FcpMetadataItem>& outItems);
 
 // ============================================================================
 // #7314: 动画帧元数据(纯stack.xml文本解析, 零像素解码) — 渐进播放管线用

@@ -12,6 +12,7 @@
 #include "avif_codec.h"
 #include "log.h"
 #include "mmap_file.h"  // #7323: MappedFile 20G大文件零拷贝
+#include <nlohmann/json.hpp>  // #7407: 元数据 manifest.json 序列化/解析
 
 // libwebp
 #include "webp/encode.h"
@@ -62,6 +63,60 @@ uint32_t fcpCrc32(const uint8_t* data, size_t len) {
         crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
     return crc ^ 0xFFFFFFFF;
 }
+
+// ============================================================================
+// #7407: 用户元数据 manifest 序列化/解析 (metadata/manifest.json + metadata/data/N)
+// manifest格式: {"version":1,"items":[{"name":"...","type":"text|binary|audio",
+//              "file":"data/N","size":N}, ...]}  — file相对metadata/目录, 不限个数不限长度
+// ============================================================================
+void FcpMetadataItem::serializeManifest(const std::vector<FcpMetadataItem>& items, std::string& outJson) {
+    nlohmann::json root;
+    root["version"] = 1;
+    nlohmann::json arr = nlohmann::json::array();
+    for (size_t i = 0; i < items.size(); i++) {
+        const auto& it = items[i];
+        nlohmann::json e;
+        e["name"] = it.name;
+        e["type"] = it.type.empty() ? "text" : it.type;
+        e["file"] = "data/" + std::to_string(i);   // 相对metadata/目录, 序号=条目索引(与buildFcpEntries写data文件一致)
+        e["size"] = it.data.size();                // 记录大小(校验/展示用)
+        arr.push_back(std::move(e));
+    }
+    root["items"] = std::move(arr);
+    outJson = root.dump();
+}
+
+// 从ZIP条目解析元数据条目(零像素解码): 读manifest + 各data文件 → items
+// 返回true=成功解析(可能0条目), false=非fcp/无manifest/解析失败
+static bool parseMetadataItemsFromZip(const uint8_t* data, size_t size,
+                                       const std::vector<ZipFileEntry>& entries,
+                                       std::vector<FcpMetadataItem>& outItems) {
+    outItems.clear();
+    int miIdx = zipFindFile(entries, "metadata/manifest.json");
+    if (miIdx < 0) return false;                       // 无manifest = 无用户元数据(旧fcp兼容)
+    auto mb = zipExtractFile(data, size, entries[miIdx]);
+    if (mb.empty()) return false;                      // manifest为空视为无(容错)
+    nlohmann::json root;
+    try { root = nlohmann::json::parse(mb.begin(), mb.end()); } catch (...) { return false; }
+    if (!root.is_object() || !root.contains("items") || !root["items"].is_array()) return false;
+    const auto& arr = root["items"];
+    for (const auto& e : arr) {
+        if (!e.is_object()) continue;
+        FcpMetadataItem it;
+        it.name = e.value("name", "");
+        it.type = e.value("type", "text");             // 缺省按文本处理(容错)
+        std::string file = e.value("file", "");       // 相对metadata/目录的路径(如data/0)
+        if (file.empty()) continue;                    // 无数据文件引用则跳过该条目(容错)
+        std::string zipName = "metadata/" + file;     // 完整ZIP条目名(metadata/data/N)
+        int di = zipFindFile(entries, zipName);       // 精确匹配数据文件条目名(zipFindFile==比较)
+        if (di < 0) continue;                          // data文件缺失跳过该条目(容错不整体失败)
+        auto db = zipExtractFile(data, size, entries[di]); // STORED/DEFLATE均可(zipExtractFile统一处理)
+        it.data = std::move(db);                       // 不限长度(受ZIP单条目4GB上限约束)
+        outItems.push_back(std::move(it));             // 保持manifest顺序(与编辑器添加顺序一致)
+    }
+    return true;                                        // 成功解析(items可能为空=显式无元数据)
+}
+
 
 // ============================================================================
 // WebP 编码: 有损 + alpha + exact (回退路径 & 旧格式兼容)
@@ -544,6 +599,11 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         outDoc.metadataJson.assign(mb.begin(), mb.end());
     }
 
+    // #7407: 用户元数据条目(可选, 零像素解码): metadata/manifest.json + metadata/data/N
+    // 支持不限个数不限长度的文本/二进制/音频条目; 旧fcp无manifest时保持空(向后兼容)
+    parseMetadataItemsFromZip(data, size, entries, outDoc.metadataItems);
+
+
     outDoc.loaded = !outDoc.layers.empty();
     if (!outDoc.loaded) {
         // 无图层条目时尝试 mergedimage.png 作为单层（第三方ORA容错）
@@ -697,13 +757,14 @@ bool compositeFcp(const FcpDocument& doc, std::vector<uint8_t>& outRGBA) {
 // FCP 条目构建（保存）
 // ============================================================================
 bool buildFcpEntries(int canvasW, int canvasH,
-                     const std::vector<FcpLayerInfo>& layers,
-                     const std::string& metaJson,
-                     FcpAppendEntryFn append, void* userData,
-                     float webpQuality,
-                     void (*progress)(float, void*),
-                     void* progressUser,
-                     const FcpAnimSettings* anim) {
+                      const std::vector<FcpLayerInfo>& layers,
+                      const std::string& metaJson,
+                      FcpAppendEntryFn append, void* userData,
+                      float webpQuality,
+                      void (*progress)(float, void*),
+                      void* progressUser,
+                      const FcpAnimSettings* anim,
+                      const std::vector<FcpMetadataItem>& metaItems) {
     if (canvasW <= 0 || canvasH <= 0 || layers.empty()) return false;
 
     auto emit = [&](FcpOutEntry e) {
@@ -902,6 +963,26 @@ bool buildFcpEntries(int canvasW, int canvasH,
         emit(std::move(e));
     }
 
+    // 3.5 #7407: 用户元数据条目 (metadata/manifest.json + metadata/data/N)
+    // 不限个数不限长度, 支持文本/二进制/音频; 无条目时不写manifest(保持旧fcp结构)
+    if (!metaItems.empty()) {
+        std::string manifestJson;
+        FcpMetadataItem::serializeManifest(metaItems, manifestJson);
+        {
+            FcpOutEntry e;
+            e.name = "metadata/manifest.json";   // 清单: name/type/file/size
+            e.data.assign(manifestJson.begin(), manifestJson.end());
+            emit(std::move(e));
+        }
+        for (size_t mi = 0; mi < metaItems.size(); mi++) {
+            FcpOutEntry e;
+            e.name = "metadata/data/" + std::to_string(mi);  // 与manifest的file字段(data/N)对应
+            e.data = metaItems[mi].data;                      // 深拷贝原始字节(不限长度)
+            emit(std::move(e));
+        }
+    }
+
+
     // 4. 缩略图：合成所有层 → 256px WebP(无损, 独立于图层编码策略)
     {
         FcpDocument tmp;
@@ -1054,11 +1135,13 @@ static bool fcpWriteZipFile(const std::string& path, const std::vector<FcpOutEnt
 }
 
 bool saveFcpFile(const std::string& path, int canvasW, int canvasH,
-                 const std::vector<FcpLayerInfo>& layers, const std::string& metaJson,
-                 float webpQuality, const FcpAnimSettings* anim) {
+                  const std::vector<FcpLayerInfo>& layers, const std::string& metaJson,
+                  float webpQuality, const FcpAnimSettings* anim,
+                  const std::vector<FcpMetadataItem>& metaItems) {
     FcpSaveCtx ctx;
     if (!buildFcpEntries(canvasW, canvasH, layers, metaJson,
-                         fcpCollectEntry, &ctx, webpQuality, nullptr, nullptr, anim))
+                          fcpCollectEntry, &ctx, webpQuality, nullptr, nullptr, anim,
+                          metaItems))
         return false;
     return fcpWriteZipFile(path, ctx.entries);
 }
@@ -1081,6 +1164,24 @@ std::string loadFcpMetadata(const std::string& path) {
     auto mb = zipExtractFile(bytes.data(), bytes.size(), entries[miIdx]);
     return std::string(mb.begin(), mb.end());
 }
+
+// ============================================================================
+// #7407: 轻量读FCP全部用户元数据条目(零像素解码) — 看图/预览音频自动播放判定用
+// 只读 mimetype + metadata/manifest.json + metadata/data/N, 不解码任何图层像素
+// ============================================================================
+bool loadFcpMetadataItems(const std::string& path, std::vector<FcpMetadataItem>& outItems) {
+    outItems.clear();
+    std::vector<uint8_t> bytes;
+    if (!readFileBytesImpl(path, bytes) || bytes.empty()) return false;
+    auto entries = zipReadEntries(bytes.data(), bytes.size());
+    int mtIdx = zipFindFile(entries, "mimetype");
+    if (mtIdx < 0) return false;                                  // 非ZIP/无mimetype
+    auto mtb = zipExtractFile(bytes.data(), bytes.size(), entries[mtIdx]);
+    std::string mt(mtb.begin(), mtb.end());
+    if (mt != kMimetype) return false;                             // 非fcp容器(image/x-fcp)
+    return parseMetadataItemsFromZip(bytes.data(), bytes.size(), entries, outItems); // true=解析成功(可能0条目)
+}
+
 
 // ============================================================================
 // #7314: 动画帧元数据(纯stack.xml文本解析, 零像素解码)

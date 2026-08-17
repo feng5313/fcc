@@ -291,6 +291,119 @@ int fcpSelftestMain(const std::string& workDir) {
         remove(p.c_str());
     }
 
+    // ---- 5. #7407: 用户元数据条目(文本/二进制/音频, 不限个数不限长度)往返 ----
+    {
+        const int W = 32, H = 32;
+        std::vector<FcpLayerInfo> layers(1);
+        layers[0].name = "bg";
+        layers[0].fccType = "normal";
+        layers[0].w = W; layers[0].h = H;
+        layers[0].rgba.assign((size_t)W * H * 4, 0);
+        for (size_t i = 0; i < (size_t)W * H; i++) {
+            layers[0].rgba[i * 4 + 0] = 200;
+            layers[0].rgba[i * 4 + 3] = 255;
+        }
+        // 元数据: 1文本 + 1二进制(含0x00/0xFF全谱) + 1音频(伪mp3字节) + 1长文本(256KB)
+        std::vector<FcpMetadataItem> metas;
+        {
+            FcpMetadataItem t;
+            t.name = "desc";
+            t.type = "text";
+            std::string s = "fcc fcp 元数据测试 #7407 — unicode ☀☽";
+            t.data.assign(s.begin(), s.end());
+            metas.push_back(std::move(t));
+        }
+        {
+            FcpMetadataItem b;
+            b.name = "blob";
+            b.type = "binary";
+            b.data.resize(4096);
+            for (size_t i = 0; i < b.data.size(); i++)
+                b.data[i] = (uint8_t)(i * 7 + (i / 251));
+            metas.push_back(std::move(b));
+        }
+        {
+            FcpMetadataItem a;
+            a.name = "bgm.mp3";
+            a.type = "audio";
+            a.data.resize(1024);
+            for (size_t i = 0; i < a.data.size(); i++)
+                a.data[i] = (uint8_t)((i * 31) ^ (i >> 3));
+            metas.push_back(std::move(a));
+        }
+        {
+            FcpMetadataItem lt;
+            lt.name = "longtext";
+            lt.type = "text";
+            lt.data.resize(256 * 1024);   // 256KB 长文本
+            for (size_t i = 0; i < lt.data.size(); i++)
+                lt.data[i] = (uint8_t)('a' + (i % 26));
+            metas.push_back(std::move(lt));
+        }
+        std::string p = tmpPath("meta.fcp");
+        if (!saveFcpFile(p, W, H, layers, "{\"ts\":123}", 95.f, nullptr, metas)) {
+            fail("meta-save", "saveFcpFile(带元数据) false");
+        } else {
+            FcpDocument doc;
+            if (!loadFcp(p, doc)) {
+                fail("meta-load", "loadFcp false");
+            } else if (!doc.hasAudioMetadata()) {
+                fail("meta-audio", "hasAudioMetadata()==false (音频条目丢失)");
+            } else if (doc.metadataJson != "{\"ts\":123}") {
+                fail("meta-fccjson", "metadata.json(.fcc.json)内容不符");
+            } else {
+                bool ok = (doc.metadataItems.size() == metas.size());
+                for (size_t i = 0; ok && i < metas.size(); i++) {
+                    auto& got = doc.metadataItems[i];
+                    if (got.name != metas[i].name || got.type != metas[i].type ||
+                        got.data != metas[i].data) {
+                        cliPrint("[fcp-selftest] meta diag[%zu]: name=%s/%s type=%s/%s size=%zu/%zu\n",
+                                 i, got.name.c_str(), metas[i].name.c_str(),
+                                 got.type.c_str(), metas[i].type.c_str(),
+                                 got.data.size(), metas[i].data.size());
+                        ok = false;
+                    }
+                }
+                if (ok) {
+                    // 轻量读取接口(零像素解码)与全量加载一致性
+                    std::vector<FcpMetadataItem> items2;
+                    if (loadFcpMetadataItems(p, items2) && items2.size() == metas.size()) {
+                        for (size_t i = 0; ok && i < items2.size(); i++)
+                            if (items2[i].name != metas[i].name || items2[i].type != metas[i].type ||
+                                items2[i].data != metas[i].data) ok = false;
+                    } else ok = false;
+                }
+                if (ok) pass("metadata items (text/binary/audio/256KB + light loader)");
+                else fail("meta-verify", "元数据条目name/type/data不一致");
+            }
+        }
+        remove(p.c_str());
+    }
+
+    // ---- 6. #7407: 无元数据fcp向后兼容(旧文件无manifest → 空items不报错) ----
+    {
+        const int W = 16, H = 16;
+        std::vector<FcpLayerInfo> layers(1);
+        layers[0].name = "solo";
+        layers[0].fccType = "normal";
+        layers[0].w = W; layers[0].h = H;
+        layers[0].rgba.assign((size_t)W * H * 4, 0xff);
+        std::string p = tmpPath("nometa.fcp");
+        if (!saveFcpFile(p, W, H, layers, "", 95.f)) {
+            fail("nometa-save", "saveFcpFile false");
+        } else {
+            FcpDocument doc;
+            std::vector<FcpMetadataItem> items;
+            bool loaded = loadFcp(p, doc);
+            bool lightNoItems = !loadFcpMetadataItems(p, items); // 无manifest→false
+            if (loaded && doc.metadataItems.empty() && lightNoItems && items.empty())
+                pass("no-metadata backward compat (empty items, light=false)");
+            else
+                fail("nometa-verify", "无元数据fcp应加载成功且items为空");
+        }
+        remove(p.c_str());
+    }
+
     cliPrint(fails == 0 ? "[fcp-selftest] ALL PASS\n" : "[fcp-selftest] %d FAILED\n", fails);
     return fails;
 }
