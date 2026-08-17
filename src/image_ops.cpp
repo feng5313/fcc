@@ -199,6 +199,54 @@ bool imageOpsTryAutoPlayFcpAudio(const std::string& fcpPath) {
     return tryAutoPlayFcpAudio(fcpPath);
 }
 
+// #7412: 播放帧级音频条目(动画帧切换时的换曲) — 字节→临时文件→media播放
+// 与文件级tryAutoPlayFcpAudio的差异: 不再读fcp(条目已由播放器从时间轴取出),
+// 循环关闭(帧音频按帧时长播, 下一帧再触发新曲)
+bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio) {
+    if (!audio.isAudio() || audio.data.empty()) return false;
+    if (!plugins().mpvAvailable()) return false;
+    if (!g_viewer.mediaInitialized) {
+#ifdef FCC_USE_DX11
+        if (!media::init(true)) return false;
+#else
+        if (!media::init(false)) return false;
+#endif
+        media::setVolume(g_viewer.videoVolume);
+        g_viewer.mediaInitialized = true;
+    }
+    stopFcpAudioPlayback();
+    const char* tmpDir = getenv("TEMP");
+    if (!tmpDir || !*tmpDir) tmpDir = ".";
+    s_fcpAudioTmpPath = std::string(tmpDir) + "/fcc_fcp_audio_" +
+                        std::to_string((long long)platformGetTime() * 1000) +
+                        fcpAudioTempExt(audio.name);
+    {
+        std::ofstream f(fs::u8path(s_fcpAudioTmpPath), std::ios::binary | std::ios::trunc);
+        if (!f) { s_fcpAudioTmpPath.clear(); return false; }
+        f.write((const char*)audio.data.data(), audio.data.size());
+        f.flush();
+        if (!f.good()) {
+            f.close();
+            std::error_code ec;
+            fs::remove(fs::u8path(s_fcpAudioTmpPath), ec);
+            s_fcpAudioTmpPath.clear();
+            return false;
+        }
+    }
+    if (!media::loadFile(s_fcpAudioTmpPath, 0.0, false)) {
+        std::error_code ec;
+        fs::remove(fs::u8path(s_fcpAudioTmpPath), ec);
+        s_fcpAudioTmpPath.clear();
+        return false;
+    }
+    media::setLoop(false);   // 帧音频不循环: 帧时长结束由下一帧条目接替
+    g_viewer.fcpAudioActive = true;
+    g_viewer.fcpAudioPausedByUser = false;
+    dbgPrint("[fcp音频] 帧音频播放: %s (%zu字节)\n",
+             audio.name.c_str(), audio.data.size());
+    return true;
+}
+
 static void prefetchNeighborMedia(int preferDir) {
     auto& v = g_viewer;
     if (!v.mediaInitialized || !media::available() || v.images.empty()) return;

@@ -19,6 +19,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "fcp_format.h"   // #7412: 帧级元数据条目(FcpMetadataItem)
 
 class FcpAnimPlayer {
 public:
@@ -57,6 +58,20 @@ public:
     const uint8_t* getFrameRGBA() const;
     int getWidth() const;   // 画布宽
     int getHeight() const;  // 画布高
+
+    // ------------------------------------------------------------------
+    // #7412: 帧级元数据(播放到该帧时audio播/text歌词)
+    // ------------------------------------------------------------------
+    /// 取走待播放的帧音频条目(update在帧切换时置入; 主循环消费后clear)
+    /// 返回true=有条目待播(outAudio填充条目副本)
+    bool takeFrameAudio(fcp::FcpMetadataItem& outAudio);
+    /// 当前歌词文本(帧text条目, 保持到下一帧文本代替; 空=无歌词)
+    /// 主循环每帧读取用于渲染
+    std::string frameLyrics() const;
+    /// 是否存在帧级元数据(音频或文本) — 无则主循环跳过消费逻辑
+    bool hasFrameMetadata() const;
+    /// #7412: 预览模式从编辑器图层直接注入帧元数据(loadFromSources配套)
+    void setFrameMetas(std::vector<std::vector<fcp::FcpMetadataItem>> metas);
 
     /// 仅播放指定帧子集 (空=全部帧; 预览模式多选只播选中帧)
     void setPlaySubset(const std::vector<int>& frameIndices);

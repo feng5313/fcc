@@ -1645,31 +1645,45 @@ static render::TexHandle s_adjTempTexB = render::INVALID_TEX;
 static bool s_adjGpuDirty = false; // GPU纹理已修改, bg->pixels需要回读同步
 
 // ============================================================================
-// #7407: 元数据条目编辑辅助 (导入/导出/编辑缓冲)
+// #7407/#7412: 元数据条目编辑辅助 (导入/导出/编辑缓冲)
 // ============================================================================
 struct MetaEditState {
     bool open = false;        // 条目展开编辑中
     std::string textBuf;      // 文本编辑缓冲(应用前与item.data分离)
     bool textLoaded = false;  // textBuf已从item载入
 };
-static std::vector<MetaEditState> s_metaEditState;
-static MetaEditState& getMetaEditState(size_t idx) {
-    if (s_metaEditState.size() < idx + 1) s_metaEditState.resize(idx + 1);
-    return s_metaEditState[idx];
+// 元数据列表UI状态(文件级/帧级各一份): 添加行输入 + 条目编辑态
+struct MetaListUiState {
+    int newType = 0;                        // 0=文本 1=二进制 2=音频
+    char newName[128] = "";
+    std::vector<MetaEditState> editStates;  // 条目展开编辑状态(按条目下标)
+    Layer* ownerLayer = nullptr;            // 帧级面板: 当前编辑图层(切换时重置编辑态)
+};
+static MetaListUiState s_fileMetaUi;    // 文件级"元数据"类别(renderInlinePanels)
+static MetaListUiState s_frameMetaUi;   // 帧级"元数据项目"(动画设置类别内, #7412)
+// 前向声明: 元数据列表通用渲染(定义在renderInlinePanels之后, 两面板共用)
+static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>& items,
+                                    MetaListUiState& ui, Layer* ownerLayer);
+static MetaEditState& getMetaEditStateIn(std::vector<MetaEditState>& st, size_t idx) {
+    if (st.size() < idx + 1) st.resize(idx + 1);
+    return st[idx];
 }
 
 // 浏览文件并导入为元数据条目(二进制/音频); type="binary"|"audio"
 // nameHint: 新条目名称提示(空则用文件名)
+// targetLayer: #7412 帧级导入目标图层(nullptr=文件级ctx.metadataItems)
 // #7407 元数据导入任务(工作线程生产, 主线程renderEditorPanels消费)
-struct MetaImportJob { std::string type, name; std::vector<uint8_t> bytes; };
+struct MetaImportJob { std::string type, name; std::vector<uint8_t> bytes; Layer* target = nullptr; };
 static std::mutex s_metaImportMtx;
 static std::vector<MetaImportJob> s_metaImportQueue;
 
-static void browseAndImportMetadataFile(EditorContext& ctx, const char* type, const char* nameHint) {
+static void browseAndImportMetadataFile(EditorContext& ctx, const char* type, const char* nameHint,
+                                         Layer* targetLayer = nullptr) {
     (void)ctx;   // 状态更新延后到主线程drain
 #ifdef _WIN32
     // COM对话框需STA线程: 与"打开为图层"一致, 用独立线程
-    std::thread([typeStr = std::string(type), nameStr = std::string(nameHint ? nameHint : "")]() {
+    std::thread([typeStr = std::string(type), nameStr = std::string(nameHint ? nameHint : ""),
+                 targetLayer]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         wchar_t szFile[MAX_PATH] = L"";
         OPENFILENAMEW ofn = {};
@@ -1710,6 +1724,7 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* type, co
                 job.name = fn;
             }
             job.bytes = std::move(bytes);
+            job.target = targetLayer;
             // 队列交付主线程(EditorContext可能正被渲染遍历, 跨线程写不安全)
             {
                 std::lock_guard<std::mutex> lk(s_metaImportMtx);
@@ -1737,6 +1752,20 @@ static void drainMetadataImportQueue() {
         it.name = std::move(j.name);
         it.type = j.type == "audio" ? "audio" : "binary";
         it.data = std::move(j.bytes);
+        // #7412: 帧级导入(target图层存活校验 — 图层可能在导入期间被删除/合并)
+        if (j.target) {
+            bool alive = false;
+            for (auto& l : ctx.layers)
+                if (l.get() == j.target) { alive = true; break; }
+            if (alive) {
+                j.target->frameMetadata.push_back(std::move(it));
+                ctx.metadataDirty = true;
+                g_viewer.showToast(_("帧元数据已导入"));
+            } else {
+                g_viewer.showToast(_("帧元数据导入失败: 图层已删除"));
+            }
+            continue;
+        }
         ctx.metadataItems.push_back(std::move(it));
         ctx.metadataDirty = true;
         g_viewer.showToast(_("元数据已导入"));
@@ -1974,85 +2003,106 @@ static void renderInlinePanels(){
             pushHistorySnapshot();
         }
     }
-    // ── #7407: 元数据类别 — 添加/编辑/删除元数据条目(文本/二进制/音频) ──
+    // ── #7407: 元数据类别(文件级) — 添加/编辑/删除元数据条目(文本/二进制/音频) ──
     if(ImGui::CollapsingHeader(_("元数据"))){
-        auto& mc = ctx;
         // 说明文字
         ImGui::TextDisabled("%s",_("不限个数不限长度;保存fcp时写入文件"));
         ImGui::Spacing();
+        renderMetadataItemsList(ctx, ctx.metadataItems, s_fileMetaUi, nullptr);
+    }
+    // AI编辑功能未实现, 不显示
+}
 
-        // 添加行: 类型选择 + 名称输入 + [添加文本] [导入文件]
-        static int s_metaNewType = 0; // 0=文本 1=二进制 2=音频
+// ============================================================================
+// #7407/#7412: 元数据列表通用渲染 — 文件级面板(renderInlinePanels)与
+// 帧级面板(renderToolPanel动画设置内"元数据项目")共用
+// items: 条目容器(ctx.metadataItems或layer->frameMetadata)
+// ui: 该面板的UI状态(添加行输入+条目编辑态, 文件级/帧级各一份)
+// ownerLayer: 帧级目标图层(nullptr=文件级); 所有修改置ctx.metadataDirty
+// 注: 条目容器变化(增删)时编辑态下标错位 — 下帧重绘自愈
+// ============================================================================
+static void renderMetadataItemsList(EditorContext& ctx, std::vector<fcp::FcpMetadataItem>& items,
+                                    MetaListUiState& ui, Layer* ownerLayer) {
+    // 帧级: 切换目标图层时重置编辑态(同名下标错位防脏写文本)
+    if (ui.ownerLayer != ownerLayer) {
+        ui.ownerLayer = ownerLayer;
+        ui.editStates.clear();
+    }
+    ImGui::PushID(ownerLayer ? "frameMeta" : "fileMeta"); // 面板内控件ID隔离
+
+
+        // 添加行: 类型选择 + 名称输入 + [添加文本/导入文件] [全部折叠]
         {
             const char* types[] = {_("文本"), _("二进制"), _("音频")};
             float labelW = ImGui::CalcTextSize(_("类型")).x + ImGui::GetStyle().ItemSpacing.x;
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - labelW);
-            ImGui::Combo(_("类型"), &s_metaNewType, types, 3);
+            ImGui::Combo(_("类型"), &ui.newType, types, 3);
         }
-        static char s_metaNewName[128] = "";
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-        ImGui::InputTextWithHint("##metaname", _("名称"), s_metaNewName, sizeof(s_metaNewName));
+        ImGui::InputTextWithHint("##metaname", _("名称"), ui.newName, sizeof(ui.newName));
         float btnW2 = (ImGui::GetContentRegionAvail().x - 4) * 0.5f;
-        if(s_metaNewType == 0){
+        if(ui.newType == 0){
             // 文本: 直接添加空文本条目(随后在列表中编辑)
             if(ImGui::Button(_("添加文本"), ImVec2(btnW2, 0))){
                 fcp::FcpMetadataItem it;
-                it.name = s_metaNewName[0] ? s_metaNewName : _("文本");
+                it.name = ui.newName[0] ? ui.newName : _("文本");
                 it.type = "text";
-                mc.metadataItems.push_back(std::move(it));
-                mc.metadataDirty = true;
-                s_metaNewName[0] = 0;
+                items.push_back(std::move(it));
+                ctx.metadataDirty = true;
+                ui.newName[0] = 0;
             }
         } else {
-            // 二进制/音频: 浏览文件导入字节
-            if(ImGui::Button(s_metaNewType == 2 ? _("导入音频文件") : _("导入二进制文件"), ImVec2(btnW2, 0))){
-                browseAndImportMetadataFile(mc, s_metaNewType == 2 ? "audio" : "binary", s_metaNewName);
+            // 二进制/音频: 浏览文件导入字节(#7412: ownerLayer非空→导入到帧级)
+            if(ImGui::Button(ui.newType == 2 ? _("导入音频文件") : _("导入二进制文件"), ImVec2(btnW2, 0))){
+                browseAndImportMetadataFile(ctx, ui.newType == 2 ? "audio" : "binary", ui.newName, ownerLayer);
             }
         }
         ImGui::SameLine(0, 4);
-        // 每条元数据默认展开编辑
         if(ImGui::Button(_("全部折叠"), ImVec2(btnW2, 0))){
-            for(auto& st : s_metaEditState) st.open = false;
+            for(auto& st : ui.editStates) st.open = false;
         }
         ImGui::Spacing();
         ImGui::Separator();
 
-        // 列表: 每条目 = [类型徽标] 名称(可改) 大小 | [删除]
-        //        展开: 文本=多行编辑 / 二进制=导出按钮+十六进制预览 / 音频=导出按钮
-        if(mc.metadataItems.empty()){
+        // 列表: 每条目 = [▼/▶类型按钮] [删除](右对齐) / 名称(可改) / 大小
+        //        展开: 文本=多行编辑(自动应用) / 二进制=导出+hex预览 / 音频=导出
+        // #7412修复: 独立行布局 — 类型按钮/名称/删除各自独立不重叠
+        if(items.empty()){
             ImGui::TextDisabled("%s",_("暂无元数据"));
         }
-        for(size_t mi = 0; mi < mc.metadataItems.size(); mi++){
-            auto& item = mc.metadataItems[mi];
+        for(size_t mi = 0; mi < items.size(); mi++){
+            auto& item = items[mi];
             ImGui::PushID((int)mi);
 
-            // ── 标题行: 类型徽标+名称+大小+删除 ──
-            bool& headerOpen = getMetaEditState(mi).open;
+            // ── 第一行: [▼/▶类型按钮] [删除](右对齐) ──
+            bool& headerOpen = getMetaEditStateIn(ui.editStates, mi).open;
             {
                 const char* typeLabel = item.isAudio() ? _("音频") :
                                         (item.isBinary() ? _("二进制") : _("文本"));
-                ImGui::Selectable(typeLabel, &headerOpen);
-                ImGui::SameLine();
-            }
-            {
-                // 名称编辑(InputText, 无标签占满剩余宽度减删除按钮)
-                float delBtnW = ImGui::CalcTextSize(_("删除")).x + ImGui::GetStyle().FramePadding.x * 2;
-                char nameBuf[256];
-                strncpy(nameBuf, item.name.c_str(), 255); nameBuf[255] = 0;
-                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - delBtnW - 4);
-                if(ImGui::InputText("##mname", nameBuf, sizeof(nameBuf))){
-                    item.name = nameBuf;
-                    mc.metadataDirty = true;
-                }
-                ImGui::SameLine(0, 4);
+                char headBtn[48];
+                snprintf(headBtn, sizeof(headBtn), "%s %s##h", headerOpen ? "▼" : "▶", typeLabel);
+                if(ImGui::SmallButton(headBtn)) headerOpen = !headerOpen;
+                // 删除按钮右对齐(独立按钮, 不与其它控件重叠)
+                float delBtnW = ImGui::CalcTextSize(_("删除")).x + ImGui::GetStyle().FramePadding.x * 2 + 6;
+                ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - delBtnW);
                 if(ImGui::SmallButton(_("删除"))){
-                    mc.metadataItems.erase(mc.metadataItems.begin() + mi);
-                    mc.metadataDirty = true;
+                    items.erase(items.begin() + mi);
+                    ctx.metadataDirty = true;
                     ImGui::PopID();
                     break; // vector已变, 退出本轮循环(下一帧重绘)
                 }
             }
-            // 大小显示
+            // ── 第二行: 名称编辑(占满宽度) ──
+            {
+                char nameBuf[256];
+                strncpy(nameBuf, item.name.c_str(), 255); nameBuf[255] = 0;
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+                if(ImGui::InputTextWithHint("##mname", _("名称"), nameBuf, sizeof(nameBuf))){
+                    item.name = nameBuf;
+                    ctx.metadataDirty = true;
+                }
+            }
+            // ── 第三行: 大小显示 ──
             {
                 char szBuf[64];
                 double sz = (double)item.data.size();
@@ -2067,26 +2117,26 @@ static void renderInlinePanels(){
             if(headerOpen){
                 ImGui::Indent(8.f);
                 if(item.isText()){
-                    // 文本: 多行编辑缓冲(与条目分离的编辑态, 按"应用文本"写回)
-                    // ImGui无std::string重载 → 用静态char缓冲(每条目独立, 64KB上限防UI卡顿)
-                    MetaEditState& mes = getMetaEditState(mi);
+                    // #7412: 文本输入自动应用(无"应用文本"按钮) — 编辑即写回条目
+                    // 缓冲策略: mes.textBuf持有编辑态(首次展开载入), 每帧InputText
+                    // 直接操作条目data(IsItemEdited才写, 避免每帧无谓赋值)
+                    MetaEditState& mes = getMetaEditStateIn(ui.editStates, mi);
                     if(!mes.textLoaded){
                         size_t n = std::min<size_t>(item.data.size(), 65536);
                         mes.textBuf.assign((const char*)item.data.data(), n);
                         mes.textLoaded = true;
                     }
-                    static char s_textEdit[65536 + 1]; // 单条目编辑缓冲(同步写回mes.textBuf)
+                    static char s_textEdit[65536 + 1]; // 单条目编辑缓冲(顺序渲染互不冲突)
                     {
                         size_t n = std::min<size_t>(mes.textBuf.size(), 65536);
                         memcpy(s_textEdit, mes.textBuf.data(), n);
                         s_textEdit[n] = 0;
                     }
-                    ImGui::InputTextMultiline("##mtext", s_textEdit, sizeof(s_textEdit),
-                                              ImVec2(-1, ImGui::GetTextLineHeight() * 6));
-                    mes.textBuf = s_textEdit;   // 每帧回写缓冲(保持编辑态)
-                    if(ImGui::SmallButton(_("应用文本"))){
-                        item.data.assign(mes.textBuf.begin(), mes.textBuf.end());
-                        mc.metadataDirty = true;
+                    if(ImGui::InputTextMultiline("##mtext", s_textEdit, sizeof(s_textEdit),
+                                                  ImVec2(-1, ImGui::GetTextLineHeight() * 6))){
+                        mes.textBuf = s_textEdit;          // 回写编辑态
+                        item.data.assign(mes.textBuf.begin(), mes.textBuf.end()); // 自动应用
+                        ctx.metadataDirty = true;
                     }
                 } else {
                     // 二进制/音频: 只能导出+替换文件(不能直接编辑字节)
@@ -2111,9 +2161,10 @@ static void renderInlinePanels(){
             ImGui::Separator();
             ImGui::PopID();
         }
-    }
-    // AI编辑功能未实现, 不显示
+    ImGui::PopID();
 }
+
+
 
 // ============================================================================
 // 坐标转换: 屏幕→画布 (基于g_viewer图片变换)
@@ -3056,6 +3107,17 @@ static void renderLeftPanel(){
                         for(auto* l:selAF) l->frameDelay=dur;
                         ctx.markDirty();
                     }
+                }
+                // ── #7412: 元数据项目 — 选中动画帧图层的帧级元数据 ──
+                // 编辑目标=selAF[0](与插值/时长一致的多选基准层);
+                // 保存时随图层frameMetadata写入manifest(frame=animFrameIdx)
+                // 播放时: audio条目换曲 / text条目显示为歌词(直到下一帧文本代替)
+                ImGui::Separator();
+                if(ImGui::TreeNode(_("元数据项目"))){
+                    ImGui::TextDisabled("%s",_("帧专属;播放到此帧时音频播/文本作歌词"));
+                    ImGui::Spacing();
+                    renderMetadataItemsList(ctx, selAF[0]->frameMetadata, s_frameMetaUi, selAF[0]);
+                    ImGui::TreePop();
                 }
             }
             ImGui::Separator();

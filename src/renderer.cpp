@@ -1435,6 +1435,18 @@ void renderFrame() {
       }
       else
           renderVideoControlPanel();
+      // #7412: fcp动画帧歌词 — 看图模式(fcpPlayer)或编辑器预览模式(查询editor)
+      {
+          std::string lyrics;
+          if (!editor::isEditorActive()) {
+              if (g_viewer.fcpPlayer.isLoaded() && g_viewer.fcpPlayer.isAnimated())
+                  lyrics = g_viewer.fcpPlayer.frameLyrics();
+          } else if (editor::editorIsPreviewMode()) {
+              lyrics = editor::editorPreviewLyrics();
+          }
+          if (!lyrics.empty()) renderFcpFrameLyrics(lyrics);
+          else renderFcpFrameLyrics("");   // 空调用清缓存(退出动画时移除歌词)
+      }
     }
 
     // 设置窗口 / 关联提示 / 物理参数窗口（桌面壁纸模式不显示）

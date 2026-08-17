@@ -404,6 +404,119 @@ int fcpSelftestMain(const std::string& workDir) {
         remove(p.c_str());
     }
 
+    // ---- 7. #7412: 帧级元数据往返(动画帧图层frameMetadata → manifest frame字段 → 分发回图层) ----
+    {
+        const int W = 48, H = 48, N = 3;
+        std::vector<FcpLayerInfo> layers(N);
+        for (int f = 0; f < N; f++) {
+            auto& l = layers[f];
+            l.name = "frame" + std::to_string(f);
+            l.fccType = "normal";
+            l.w = W; l.h = H;
+            l.rgba.assign((size_t)W * H * 4, 0);
+            for (size_t i = 0; i < (size_t)W * H; i++) l.rgba[i * 4 + 3] = 255;
+            l.isAnimationFrame = true;
+            l.animFrameIdx = f;
+            l.frameDurationSec = 0.1;
+        }
+        // 帧0: 文本(歌词) + 音频; 帧2: 文本(下一句歌词)
+        {
+            FcpMetadataItem t;
+            t.name = "lyric";
+            t.type = "text";
+            std::string s = "第一句歌词 #7412";
+            t.data.assign(s.begin(), s.end());
+            layers[0].frameMetadata.push_back(std::move(t));
+            FcpMetadataItem a;
+            a.name = "se.mp3";
+            a.type = "audio";
+            a.data.resize(512);
+            for (size_t i = 0; i < a.data.size(); i++) a.data[i] = (uint8_t)(i * 13);
+            layers[0].frameMetadata.push_back(std::move(a));
+        }
+        {
+            FcpMetadataItem t;
+            t.name = "lyric2";
+            t.type = "text";
+            std::string s = "第二句歌词\n多行";
+            t.data.assign(s.begin(), s.end());
+            layers[2].frameMetadata.push_back(std::move(t));
+        }
+        // 文件级条目(混合: 文件级与帧级共存于manifest)
+        std::vector<FcpMetadataItem> fileMetas;
+        {
+            FcpMetadataItem t;
+            t.name = "filedesc";
+            t.type = "text";
+            std::string s = "文件级条目";
+            t.data.assign(s.begin(), s.end());
+            fileMetas.push_back(std::move(t));
+        }
+        FcpAnimSettings anim;
+        anim.enabled = true;
+        std::string p = tmpPath("framemeta.fcp");
+        if (!saveFcpFile(p, W, H, layers, "", 95.f, &anim, fileMetas)) {
+            fail("framemeta-save", "saveFcpFile(带帧级元数据) false");
+        } else {
+            FcpDocument doc;
+            if (!loadFcp(p, doc)) {
+                fail("framemeta-load", "loadFcp false");
+            } else {
+                // 校验1: 帧级条目分发到对应动画帧图层frameMetadata
+                bool ok = doc.layers.size() == N;
+                if (ok && (doc.layers[0].frameMetadata.size() != 2 ||
+                           doc.layers[0].frameMetadata[0].name != "lyric" ||
+                           doc.layers[0].frameMetadata[0].type != "text" ||
+                           doc.layers[0].frameMetadata[0].text() != "第一句歌词 #7412" ||
+                           doc.layers[0].frameMetadata[1].name != "se.mp3" ||
+                           doc.layers[0].frameMetadata[1].type != "audio" ||
+                           doc.layers[0].frameMetadata[1].data.size() != 512)) {
+                    cliPrint("[fcp-selftest] framemeta diag L0: %zu items\n",
+                             doc.layers[0].frameMetadata.size());
+                    ok = false;
+                }
+                if (ok && (doc.layers[1].frameMetadata.size() != 0)) ok = false;
+                if (ok && (doc.layers[2].frameMetadata.size() != 1 ||
+                           doc.layers[2].frameMetadata[0].text() != "第二句歌词\n多行")) {
+                    cliPrint("[fcp-selftest] framemeta diag L2: %zu items\n",
+                             doc.layers[2].frameMetadata.size());
+                    ok = false;
+                }
+                // 校验2: 文件级条目留doc.metadataItems
+                if (ok && (doc.metadataItems.size() != 1 ||
+                           doc.metadataItems[0].name != "filedesc")) {
+                    cliPrint("[fcp-selftest] framemeta diag file: %zu items\n",
+                             doc.metadataItems.size());
+                    ok = false;
+                }
+                // 校验3: 轻量读取(零像素解码)按frame字段返回原始顺序
+                if (ok) {
+                    std::vector<FcpMetadataItem> items;
+                    if (loadFcpMetadataItems(p, items)) {
+                        // 顺序: 文件级(0) + 帧0文本(1) + 帧0音频(2) + 帧2文本(3)
+                        bool lok = (items.size() == 4);
+                        if (lok) {
+                            lok = items[0].frame == -1 && items[0].name == "filedesc" &&
+                                  items[1].frame == 0 && items[1].name == "lyric" &&
+                                  items[2].frame == 0 && items[2].name == "se.mp3" &&
+                                  items[3].frame == 2 && items[3].name == "lyric2";
+                        }
+                        if (!lok) {
+                            cliPrint("[fcp-selftest] framemeta diag light: %zu items\n",
+                                     items.size());
+                            ok = false;
+                        }
+                    } else {
+                        ok = false;
+                    }
+                }
+                if (ok) pass("frame metadata roundtrip (layer frameMetadata + manifest frame)");
+                else fail("framemeta-verify", "帧级元数据分发/往返不一致");
+            }
+        }
+        remove(p.c_str());
+    }
+
     cliPrint(fails == 0 ? "[fcp-selftest] ALL PASS\n" : "[fcp-selftest] %d FAILED\n", fails);
     return fails;
 }

@@ -3245,6 +3245,12 @@ int main(int argc, char **argv) {
             }
           }
         }
+        // #7412: 帧级元数据消费 — 帧切换音频换曲(update内置帧检测置入pending)
+        if (g_viewer.fcpPlayer.hasFrameMetadata()) {
+          fcp::FcpMetadataItem frameAudio;
+          if (g_viewer.fcpPlayer.takeFrameAudio(frameAudio))
+            imageOpsPlayFrameAudio(frameAudio);
+        }
       }
 
       // 编辑器预览模式动画推进 (帧变化触发重绘, 纹理更新在renderEditorLayers)
@@ -3254,6 +3260,8 @@ int main(int argc, char **argv) {
           if (editor::editorPreviewUpdate(dtEd))
             g_viewer.needsUpdate = true;
         }
+        // #7412: 预览模式帧音频消费(帧切换换曲)
+        editor::editorPreviewPollFrameAudio();
       }
 
       // 将后台扫描到的系统字体注册到选择列表（懒加载模式，不加载字形）
@@ -4305,6 +4313,7 @@ int main(int argc, char **argv) {
         static std::string eftSavePath;
         static int eftFrameCount = 0; // 实际动画帧数(兼容任意fcp测试文件)
         static double eftSrcFps = 12.0; // #7294: 源文件实际fps(往返一致性断言用)
+        static int eftFrameMetaItems = 0; // #7412: 帧级元数据条目数(保存往返断言)
         auto& ec = editor::editorCtx();
         auto eftFail = [&](const char* why) {
           dbgPrint("[edit-fcp-test] FAIL: %s\n", why);
@@ -4343,10 +4352,19 @@ int main(int argc, char **argv) {
             if (nAF != eftFrameCount) eftFail("编辑器动画帧层数≠看图帧数");
             if (std::abs(ec.animFps - eftSrcFps) > 0.05)
               eftFail("fps≠源文件fps"); // #7294: 任意源fps一致往返
-            dbgPrint("[edit-fcp-test] PASS: editor loaded (animMode=1, %d帧层, fps=%.1f)\n",
-                     nAF, ec.animFps);
+            // #7412: 记录帧级元数据条目总数(加载分发应与manifest帧级条目一致)
+            eftFrameMetaItems = 0;
+            for (auto& l : ec.layers)
+              for (auto& fm : l->frameMetadata) eftFrameMetaItems++;
+            dbgPrint("[edit-fcp-test] PASS: editor loaded (animMode=1, %d帧层, fps=%.1f, %d帧元数据)\n",
+                     nAF, ec.animFps, eftFrameMetaItems);
             // ── #7318: 导入fcp为图层应导入全部图层(loadFcp展开层结构) ──
             {
+              // 导入前记录原图层指针身份(恢复用 — import插入位置=activeLayerIdx+1
+              // 可能在中间, resize(before)会误删原始层; 按身份剔除才正确 #7412测试暴露)
+              std::vector<editor::Layer*> origLayers;
+              origLayers.reserve(ec.layers.size());
+              for (auto& l : ec.layers) origLayers.push_back(l.get());
               int before = (int)ec.layers.size();
               if (!editor::editorImportLayers(g_viewer.currentSource))
                 eftFail("导入fcp图层失败");
@@ -4359,9 +4377,20 @@ int main(int argc, char **argv) {
               if (nAF2 != eftFrameCount) eftFail("导入层动画帧标记数不符");
               dbgPrint("[edit-fcp-test] PASS: import fcp as layers (%d层全导入)\n",
                        after - before);
-              // 删除导入层恢复原状态(后续roundtrip断言基于原始层集)
-              ec.layers.resize(before);
-              ec.activeLayerIdx = std::min(ec.activeLayerIdx, before - 1);
+              // 按身份剔除导入层(恢复原始层集与顺序)
+              {
+                std::vector<std::unique_ptr<editor::Layer>> restored;
+                restored.reserve(origLayers.size());
+                for (auto& l : ec.layers) {
+                  bool isOrig = false;
+                  for (editor::Layer* p : origLayers)
+                    if (p == l.get()) { isOrig = true; break; }
+                  if (isOrig) restored.push_back(std::move(l));
+                }
+                ec.layers = std::move(restored);
+                if ((int)ec.layers.size() != before) eftFail("恢复原始层集失败");
+                ec.activeLayerIdx = std::min(ec.activeLayerIdx, before - 1);
+              }
             }
             // 选中帧1(动画帧序1=图层idx2) → 预览应从帧1起播
             int selIdx = std::min(2, (int)ec.layers.size() - 1);
@@ -4402,16 +4431,20 @@ int main(int argc, char **argv) {
             if (std::abs(doc.anim.fps - 24.0) > 0.01) eftFail("fps往返≠24");
             int nAF = 0;
             bool durOk = true, interpOk = true;
+            int metaCnt = 0; // #7412: 帧级元数据往返计数
             for (auto& l : doc.layers)
               if (l.isAnimationFrame) {
                 nAF++;
                 if (std::abs(l.frameDurationSec - 0.25) > 0.005) durOk = false;
                 if (l.frameInterp != 2) interpOk = false;
+                metaCnt += (int)l.frameMetadata.size();
               }
             if (nAF != eftFrameCount) eftFail("重载动画帧层数不符");
             if (!durOk) eftFail("帧时长往返≠0.25");
             if (!interpOk) eftFail("帧插值往返≠2");
-            dbgPrint("[edit-fcp-test] PASS: save/reload roundtrip (fps=24, dur=0.25, interp=2)\n");
+            if (metaCnt != eftFrameMetaItems) eftFail("帧级元数据往返数不符(加载丢/保存丢)");
+            dbgPrint("[edit-fcp-test] PASS: save/reload roundtrip (fps=24, dur=0.25, interp=2, frameMeta=%d)\n",
+                     metaCnt);
             // 播放器重载验证新时长生效
             FcpAnimPlayer rp;
             if (!rp.load(eftSavePath)) eftFail("播放器重载失败");

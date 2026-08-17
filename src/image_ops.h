@@ -3,6 +3,7 @@
 // fcc — 图像显示操作：导航、缩放、旋转
 // ============================================================================
 #include <string>
+#include "fcp_format.h"   // #7412: FcpMetadataItem(帧音频条目)
 
 /// 显示指定索引的图像（处理视频、静态图、异步加载、预加载触发）
 void showImage(int idx);
@@ -63,3 +64,5 @@ void imageOpsStopFcpAudio();
 bool imageOpsToggleFcpAudioPause();
 /// 主循环每帧调用: mpv插件就绪后重试挂起的fcp音频自动播放
 void imageOpsPollFcpAudio();
+/// #7412: 播放动画帧级音频条目(帧切换换曲; 不循环, 下一帧条目接替)
+bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio);

@@ -42,6 +42,30 @@ constexpr const char* kMimetype = "image/x-fcp";
 constexpr const char* kAnimSeqEntry = "data/anim.avif";
 
 // ============================================================================
+// FCP 元数据条目 (#7407): 不限个数不限长度, 支持文本/二进制/音频文件
+// type: "text"=UTF-8文本, "binary"=原始二进制, "audio"=音频文件(看图/预览自动播放)
+// data: 原始字节 (text类型存UTF-8字节)
+// ZIP容器布局: metadata/manifest.json(清单) + metadata/data/N(数据文件, 全部STORED不压缩)
+// frame: -1=文件级条目; >=0=动画帧专属条目(#7412, 播放到该帧时audio播放/text显示为歌词)
+// ============================================================================
+struct FcpMetadataItem {
+    std::string name;                 // 显示名/键名(用户可见)
+    std::string type;                 // text | binary | audio
+    std::vector<uint8_t> data;        // 内容字节(不限长度)
+    int frame = -1;                   // #7412: 所属动画帧序号(fcc_anim_idx); -1=文件级
+
+    bool isText() const { return type == "text"; }
+    bool isBinary() const { return type == "binary"; }
+    bool isAudio() const { return type == "audio"; }
+    bool isFrameLevel() const { return frame >= 0; }
+
+    std::string text() const { return std::string((const char*)data.data(), data.size()); }
+
+    // manifest.json 序列化 (name/type/file/size[/frame]) — file由调用方分配序号后填入
+    static void serializeManifest(const std::vector<FcpMetadataItem>& items, std::string& outJson);
+};
+
+// ============================================================================
 // 图层压缩编码（AVIF 优先, WebP 回退）: RGBA → 图层字节
 // >64x64: AVIF 有损(q95); ≤64x64: AVIF 无损
 // libavif 不可用/编码失败时回退 WebP（老格式兼容）
@@ -79,6 +103,8 @@ struct FcpLayerInfo {
     int animFrameIdx = 0;           // 在动画序列中的帧序(0基)
     double frameDurationSec = 0.1;  // 帧时长(秒)
     int frameInterp = 0;            // 帧插值: 0=none 1=linear 2=fade
+    // #7412: 帧专属元数据条目(编辑器动画帧图层携带; 保存时合入manifest frame字段)
+    std::vector<FcpMetadataItem> frameMetadata;
     // 解码后填充:
     int w = 0, h = 0;                 // 图层像素尺寸（从图像数据探测）
     std::vector<uint8_t> rgba;        // 图层RGBA（普通层）
@@ -92,27 +118,6 @@ struct FcpAnimSettings {
     bool enabled = false;        // 动画模式
     double fps = 12.0;           // 帧率
     int interpolation = 0;       // 全局帧插值: 0=none 1=linear 2=fade
-};
-
-// ============================================================================
-// FCP 元数据条目 (#7407): 不限个数不限长度, 支持文本/二进制/音频文件
-// type: "text"=UTF-8文本, "binary"=原始二进制, "audio"=音频文件(看图/预览自动播放)
-// data: 原始字节 (text类型存UTF-8字节)
-// ZIP容器布局: metadata/manifest.json(清单) + metadata/data/N(数据文件)
-// ============================================================================
-struct FcpMetadataItem {
-    std::string name;                 // 显示名/键名(用户可见)
-    std::string type;                 // text | binary | audio
-    std::vector<uint8_t> data;        // 内容字节(不限长度)
-
-    bool isText() const { return type == "text"; }
-    bool isBinary() const { return type == "binary"; }
-    bool isAudio() const { return type == "audio"; }
-
-    std::string text() const { return std::string((const char*)data.data(), data.size()); }
-
-    // manifest.json 序列化 (name/type/file/size) — file由调用方分配序号后填入
-    static void serializeManifest(const std::vector<FcpMetadataItem>& items, std::string& outJson);
 };
 
 // ============================================================================

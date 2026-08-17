@@ -63,6 +63,11 @@ struct Snapshot {
         bool isCurveLayer=false;
         bool isTextMask=false;
         bool locked=false; // 锁定状态(原图默认锁定, 解锁后视为普通图层)
+        // #7412: 动画帧属性+帧级元数据(undo/redo保留; 既有缺陷: 此前undo丢动画帧标记)
+        bool isAnimationFrame=false;
+        float frameDelay=0.f;
+        int frameInterp=0;
+        std::vector<fcp::FcpMetadataItem> frameMetadata;
         // curve图层锚点: 每个子vector = 一条独立曲线
         std::vector<std::vector<CurveSnap::Anchor>> curveAnchors;
         // 每条曲线是否为矩形线框(与curveAnchors一一对应)

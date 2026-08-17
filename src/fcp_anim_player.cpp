@@ -91,6 +91,22 @@ struct FcpAnimPlayer::Impl {
     std::vector<uint8_t> interpBuf;
     bool interpActive = false;
 
+    // #7412: 帧级元数据(frameIdx → 条目列表; 播放到该帧时audio播/text歌词)
+    // loadImpl阶段1读取(manifest零像素解码), 独立于像素渐进
+    std::vector<std::vector<fcp::FcpMetadataItem>> frameMetas; // 下标=时间轴帧序
+    int lastAudioFramePlayed = -1;   // 已触发音频的帧(防重复; 切帧时换曲)
+    std::string currentLyrics;       // 当前歌词文本(帧text条目; 空=无)
+    fcp::FcpMetadataItem pendingFrameAudio;  // 待主循环播放的帧音频(update置入)
+    bool hasPendingFrameAudio = false;
+
+    // #7412: 取指定时间轴帧的帧级条目中第一个指定类型条目; 无→nullptr
+    const fcp::FcpMetadataItem* frameMetaAt(int frameIdx, const char* type) const {
+        if (frameIdx < 0 || frameIdx >= (int)frameMetas.size()) return nullptr;
+        for (auto& m : frameMetas[frameIdx])
+            if (m.type == type) return &m;
+        return nullptr;
+    }
+
     int frameCount() const {
         return subset.empty() ? (int)frames.size() : (int)subset.size();
     }
@@ -482,6 +498,20 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
             im.curDisplay = 0;
             im.absTime = 0.0;
             im.timeInFrame = 0;
+            // #7412: 缓存只存像素, 帧级元数据轻量重读(零像素解码)
+            im.frameMetas.assign(im.frames.size(), {});
+            {
+                std::vector<fcp::FcpMetadataItem> items;
+                if (fcp::loadFcpMetadataItems(path, items)) {
+                    for (auto& it : items) {
+                        if (it.frame < 0) continue;
+                        if (it.frame >= (int)im.frameMetas.size()) continue;
+                        im.frameMetas[it.frame].push_back(std::move(it));
+                    }
+                }
+            }
+            im.lastAudioFramePlayed = -1;
+            im.currentLyrics.clear();
             dbgPrint("[FcpAnimPlayer] 缓存命中: %s %dx%d %zu帧\n",
                      path.c_str(), im.canvasW, im.canvasH, im.frames.size());
             return true;
@@ -531,6 +561,25 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
             im.timelineProvisional = true; // 待容器时长回填
         }
     }
+
+    // #7412: 帧级元数据收集(loadFcpMetadataItems已分发: 首帧层→layers[].frameMetadata,
+    // 其余帧层(onlyFirst模式被跳过)→metadataItems带frame标记) → 按时间轴序合并到im.frameMetas
+    // 播放时: 帧audio条目换播, 帧text条目更新歌词(直到下一帧文本代替)
+    im.frameMetas.assign(N, {});
+    for (auto& l : firstDoc.layers) {
+        if (!l.isAnimationFrame) continue;
+        int tl = l.animFrameIdx;   // 时间轴序(与metas的frameIdx一致)
+        if (tl < 0 || tl >= N) continue;   // 坏数据容错: 越界丢弃
+        for (auto& fm : l.frameMetadata)
+            im.frameMetas[tl].push_back(std::move(fm));
+    }
+    for (auto& it : firstDoc.metadataItems) {
+        if (it.frame < 0) continue;                 // 文件级: 不参与帧触发
+        if (it.frame >= N) continue;                // 越界容错
+        im.frameMetas[it.frame].push_back(std::move(it));
+    }
+    im.lastAudioFramePlayed = -1;
+    im.currentLyrics.clear();
 
     // 背景合成 (非动画帧可见图层)
     std::vector<uint8_t> bg;
@@ -992,6 +1041,30 @@ void FcpAnimPlayer::setPlaySubset(const std::vector<int>& frameIndices) {
     im.timeInFrame = 0;
 }
 
+// #7412: 帧级元数据访问接口 — 主循环消费(音频播放/歌词渲染)
+bool FcpAnimPlayer::takeFrameAudio(fcp::FcpMetadataItem& outAudio) {
+    auto& im = *m_impl;
+    if (!im.hasPendingFrameAudio) return false;
+    outAudio = im.pendingFrameAudio;
+    im.hasPendingFrameAudio = false;
+    return true;
+}
+std::string FcpAnimPlayer::frameLyrics() const {
+    return m_impl->currentLyrics;
+}
+bool FcpAnimPlayer::hasFrameMetadata() const {
+    auto& im = *m_impl;
+    if (im.hasPendingFrameAudio) return true;
+    for (auto& v : im.frameMetas) if (!v.empty()) return true;
+    return false;
+}
+void FcpAnimPlayer::setFrameMetas(std::vector<std::vector<fcp::FcpMetadataItem>> metas) {
+    auto& im = *m_impl;
+    im.frameMetas = std::move(metas);
+    im.lastAudioFramePlayed = -1;
+    im.currentLyrics.clear();
+    im.hasPendingFrameAudio = false;
+}
 void FcpAnimPlayer::startFromFrame(int frameIdx) {
     auto& im = *m_impl;
     if (!im.loaded) return;
@@ -1064,6 +1137,7 @@ bool FcpAnimPlayer::update(double dtSeconds) {
     // 绝对时间→时间轴定位(#7314: 节奏由加载即固定的时间轴决定, 与解码进度无关)
     double tIn;
     int k = im.locateFromAbs(im.absTime, tIn);
+    int prevFrame = im.curFrame;
     im.curFrame = k;
     im.timeInFrame = tIn;
 
@@ -1072,6 +1146,23 @@ bool FcpAnimPlayer::update(double dtSeconds) {
     while (disp > 0 && !(im.frames[disp].ready && !im.frames[disp].rgba.empty()))
         disp--;
     im.curDisplay = disp;
+
+    // #7412: 帧级元数据触发(时间轴帧k进入即触发, 与显示就绪无关 —
+    // 音频/歌词按时间轴节奏走, 不等像素解码):
+    //   audio条目: 换播该帧音频(经curFrameAudio由主循环media播放)
+    //   text条目: 更新歌词(保持到下一帧文本代替; 无text帧不改词)
+    if (k != prevFrame && !im.frameMetas.empty()) {
+        if (auto* a = im.frameMetaAt(k, "audio")) {
+            if (im.lastAudioFramePlayed != k) {
+                im.lastAudioFramePlayed = k;
+                im.pendingFrameAudio = *a;      // 主循环取走(media::loadFile临时文件)
+                im.hasPendingFrameAudio = true;
+            }
+        }
+        if (auto* t = im.frameMetaAt(k, "text")) {
+            im.currentLyrics = t->text();       // 新文本代替旧词
+        }
+    }
 
     // 插值: 当前帧后30%窗口与下一帧混合(仅当两帧都就绪, 避免与未就绪帧跳变)
     im.interpActive = false;

@@ -382,6 +382,8 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->isTextMask = isTextMask;
     c->frameDelay = frameDelay;
     c->isAnimationFrame = isAnimationFrame;
+    c->frameInterp = frameInterp;
+    c->frameMetadata = frameMetadata;   // #7412: 复制图层携带帧级元数据
     c->curveAnchors = curveAnchors;
     c->curveIsRect = curveIsRect;
     c->curveInverted = curveInverted;
@@ -1265,6 +1267,8 @@ bool ensureEditorInitialized() {
                         }
                     }
                     bool hasCroppedLayer = false; // 检测Krita等第三方格式(图层尺寸<画布)
+                    // #7412: 动画帧序(fcc_anim_idx)→图层指针映射(帧级元数据分发用)
+                    std::vector<Layer*> animIdxLayer;
                     // 按XML中的layer顺序加载各层
                     size_t searchPos = 0;
                     while (true) {
@@ -1388,6 +1392,9 @@ bool ensureEditorInitialized() {
                                     l->visible = visible;
                                     l->locked = layerLocked;
                                     l->texDirty = true;
+                                    // #7412: 记录帧序→图层(帧级元数据分发用)
+                                    while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
+                                    animIdxLayer[layerAnimIdx] = l.get();
                                     if (ctx.layers.empty() && !hasLockAttr) firstLockAttrMissing = true;
                                     ctx.layers.push_back(std::move(l));
                                     searchPos = layerEnd + 2;
@@ -1509,6 +1516,9 @@ bool ensureEditorInitialized() {
                                             l->isAnimationFrame = true;
                                             l->frameDelay = (float)layerFrameDur;
                                             l->frameInterp = layerFrameInterp;
+                                            // #7412: 记录帧序→图层(帧级元数据分发用)
+                                            while ((int)animIdxLayer.size() <= layerAnimIdx) animIdxLayer.push_back(nullptr);
+                                            animIdxLayer[layerAnimIdx] = l.get();
                                         }
                                         // 偏移处理:
                                         // - fcc格式(layer尺寸==画布尺寸): 像素直接memcpy, offX/offY是渲染偏移
@@ -1575,10 +1585,30 @@ bool ensureEditorInitialized() {
                     ctx.backupDirty = false; // 加载完成, 无未保存变更
                     // #7407: 导入fcp用户元数据条目(文本/二进制/音频); 零像素解码轻量读取
                     // ora/普通图无manifest → loadFcpMetadataItems返回false, metadataItems保持空(向后兼容)
+                    // #7412: 帧级条目(frame>=0)按fcc_anim_idx分发到动画帧图层frameMetadata;
+                    // 文件级条目(frame<0)留ctx.metadataItems(工具面板"元数据"类别编辑)
                     ctx.metadataItems.clear();
                     ctx.metadataDirty = false;
-                    if (fcp::loadFcpMetadataItems(path, ctx.metadataItems) && !ctx.metadataItems.empty()) {
-                        dbgPrint("[editor] loaded fcp metadata: %s %zu items\n", path.c_str(), ctx.metadataItems.size());
+                    {
+                        std::vector<fcp::FcpMetadataItem> loadedItems;
+                        if (fcp::loadFcpMetadataItems(path, loadedItems) && !loadedItems.empty()) {
+                            std::vector<fcp::FcpMetadataItem> fileLevel;
+                            fileLevel.reserve(loadedItems.size());
+                            int frameItems = 0;
+                            for (auto& it : loadedItems) {
+                                if (it.frame < 0) { fileLevel.push_back(std::move(it)); continue; }
+                                Layer* tl = (it.frame < (int)animIdxLayer.size()) ? animIdxLayer[it.frame] : nullptr;
+                                if (tl) {
+                                    tl->frameMetadata.push_back(std::move(it));
+                                    frameItems++;
+                                } else {
+                                    fileLevel.push_back(std::move(it)); // 目标帧层缺失: 留文件级(不丢数据)
+                                }
+                            }
+                            ctx.metadataItems = std::move(fileLevel);
+                            dbgPrint("[editor] loaded fcp metadata: %s %zu file items, %d frame items\n",
+                                     path.c_str(), ctx.metadataItems.size(), frameItems);
+                        }
                     }
 
                     editorLoadAdjustData(); // 从.fcc.json加载调光调色/滤镜参数
@@ -1841,6 +1871,9 @@ bool editorImportLayers(const std::string& path) {
                     l->isAnimationFrame = true;
                     l->frameDelay = (float)(fl.frameDurationSec > 0 ? fl.frameDurationSec : 0.1);
                     l->frameInterp = fl.frameInterp;
+                    // #7412: 导入帧级元数据条目(loadFcp已按fcc_anim_idx分发到层)
+                    if (!fl.frameMetadata.empty())
+                        l->frameMetadata = fl.frameMetadata;
                     anyAnim = true;
                 }
                 ctx.layers.insert(ctx.layers.begin() + insertBase + inserted, std::move(l));
@@ -2055,6 +2088,9 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
     if (animSeqIdx >= 0) out.animFrameIdx = animSeqIdx; // 序内序号=图层顺序中动画帧出现序
     out.frameDurationSec = l->frameDelay > 0 ? l->frameDelay : 0.1;
     out.frameInterp = l->frameInterp;
+    // #7412: 帧级元数据条目(动画帧图层专属; buildFcpEntries按animFrameIdx写manifest frame字段)
+    if (l->isAnimationFrame && !l->frameMetadata.empty())
+        out.frameMetadata = l->frameMetadata;
     if (l->isMaskLayer) out.fccType = "mask";
     else if (l->isCurveLayer && l->isTextMask) out.fccType = "curve-text";
     else if (l->isCurveLayer) out.fccType = "curve";
@@ -3068,6 +3104,19 @@ void editorEnterPreviewMode() {
         dbgPrint("[editor] 预览模式: 帧序列构建失败\n");
         return;
     }
+    // #7412: 注入帧级元数据(动画帧图层的frameMetadata按时间轴序)
+    // 播放时: 帧audio条目换播(imageOpsPlayFrameAudio), 帧text条目歌词
+    {
+        std::vector<std::vector<fcp::FcpMetadataItem>> previewMetas(frames.size());
+        for (size_t i = 0; i < ctx.layers.size(); i++) {
+            if (animSeqOfIdx[i] < 0 || animSeqOfIdx[i] >= (int)previewMetas.size()) continue;
+            auto& l = ctx.layers[i];
+            if (!l || l->frameMetadata.empty()) continue;
+            for (auto& fm : l->frameMetadata)
+                previewMetas[animSeqOfIdx[i]].push_back(fm);
+        }
+        s_previewPlayer.setFrameMetas(std::move(previewMetas));
+    }
 
     // 起播策略: 选中图层中的动画帧; 多选→只播选中帧; 单选/无选中动画帧→从选中帧起播全部
     auto sel = ctx.getSelectedIndices();
@@ -3120,6 +3169,20 @@ bool editorPreviewUpdate(double dtSeconds) {
 
 void editorPreviewHandleClick() {
     editorExitPreviewMode();
+}
+
+// #7412: 预览模式当前帧歌词(帧text元数据; 保持到下一帧文本代替)
+std::string editorPreviewLyrics() {
+    if (!g_ctx.previewMode) return "";
+    return s_previewPlayer.frameLyrics();
+}
+
+// #7412: 预览模式帧音频消费(帧切换换曲; 主循环每帧调用)
+void editorPreviewPollFrameAudio() {
+    if (!g_ctx.previewMode) return;
+    fcp::FcpMetadataItem audio;
+    if (s_previewPlayer.takeFrameAudio(audio))
+        imageOpsPlayFrameAudio(audio);
 }
 
 

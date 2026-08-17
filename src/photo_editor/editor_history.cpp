@@ -180,6 +180,11 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.isCurveLayer=layer->isCurveLayer;
         ls.isTextMask=layer->isTextMask;
         ls.locked=layer->locked;
+        // #7412: 动画帧属性+帧级元数据
+        ls.isAnimationFrame=layer->isAnimationFrame;
+        ls.frameDelay=layer->frameDelay;
+        ls.frameInterp=layer->frameInterp;
+        ls.frameMetadata=layer->frameMetadata;
         for(const auto&curve:layer->curveAnchors){
             std::vector<CurveSnap::Anchor> anchors;
             for(const auto&a:curve)anchors.push_back({a.x,a.y});
@@ -274,6 +279,11 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->isCurveLayer=ls.isCurveLayer;
         l->isTextMask=ls.isTextMask;
         l->locked=ls.locked;
+        // #7412: 动画帧属性+帧级元数据
+        l->isAnimationFrame=ls.isAnimationFrame;
+        l->frameDelay=ls.frameDelay;
+        l->frameInterp=ls.frameInterp;
+        l->frameMetadata=ls.frameMetadata;
         l->histId = ls.histId ? ls.histId : allocLayerHistId(); // 继承身份
         l->resetChangeRect(); // 恢复后的层: 相对该快照无未记录变化
         for(const auto&curve:ls.curveAnchors){

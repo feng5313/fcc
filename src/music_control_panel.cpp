@@ -2272,3 +2272,76 @@ void renderMusicLyrics() {
     v.needsUpdate = true;
 }
 
+
+// ============================================================================
+// #7412: fcp动画帧歌词渲染 — 帧text元数据显示为歌词(直到下一帧文本代替)
+// 看图模式(fcpPlayer)与编辑器预览模式(s_previewPlayer经editor查询)共用
+// 样式复用音乐歌词配置(字体/颜色/阴影), 位置=图片底部下方居中
+// ============================================================================
+static std::string s_fcpLyricsCache;   // 上帧歌词(变化时触发重绘)
+
+void renderFcpFrameLyrics(const std::string& lyrics) {
+    auto& v = g_viewer;
+    if (lyrics.empty()) {
+        if (!s_fcpLyricsCache.empty()) { s_fcpLyricsCache.clear(); v.needsUpdate = true; }
+        return;
+    }
+    if (lyrics != s_fcpLyricsCache) {
+        s_fcpLyricsCache = lyrics;
+        v.needsUpdate = true;   // 歌词变化触发重绘
+    }
+
+    // 位置: 图片底部下方10px, 水平跟随图片中心
+    float imgBottomY;
+    if (v.baseH > 0.0f) {
+        float aabbX, aabbY, aabbW, aabbH;
+        v.displayQuadAABB(aabbX, aabbY, aabbW, aabbH);
+        imgBottomY = aabbY + aabbH;
+    } else {
+        imgBottomY = v.screenH;
+    }
+    float imgCX = v.screenW * 0.5f + v.offsetX;
+
+    const float fontSize = dpi((float)g_config.lyricsFontSize);
+    ImU32 mainCol = IM_COL32(g_config.lyricsColorR, g_config.lyricsColorG, g_config.lyricsColorB, 255);
+    ImU32 shadowCol = IM_COL32(g_config.lyricsShadowR, g_config.lyricsShadowG, g_config.lyricsShadowB, 220);
+
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImFont* lyricsFont = getLyricsFont();
+    ImGui::PushFont(lyricsFont, fontSize);
+    ImFont* font = ImGui::GetFont();
+
+    // 多行支持: 帧文本按\n分行, 从底部向上排列(最多8行防溢出)
+    std::vector<std::string> lines;
+    {
+        size_t start = 0;
+        while (true) {
+            auto nl = lyrics.find('\n', start);
+            if (nl == std::string::npos) { lines.push_back(lyrics.substr(start)); break; }
+            lines.push_back(lyrics.substr(start, nl - start));
+            start = nl + 1;
+        }
+        if (lines.size() > 8) lines.resize(8);
+        while (!lines.empty() && lines.back().empty()) lines.pop_back(); // 去尾部空行
+    }
+    float lineH = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, "Ay").y;
+    float textBottomY = imgBottomY + dpi(10.0f) + (float)lines.size() * lineH;
+    if (textBottomY > v.screenH - 4) textBottomY = v.screenH - 4;   // 屏幕下边clamp
+
+    for (int li = (int)lines.size() - 1; li >= 0; li--) {
+        const std::string& line = lines[li];
+        if (line.empty()) continue;
+        float y = textBottomY - (float)(lines.size() - li) * lineH;
+        ImVec2 ts = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, line.c_str());
+        float x = imgCX - ts.x * 0.5f;
+        // 阴影(5x5圆环)
+        for (int dx = -2; dx <= 2; dx++)
+            for (int dy = -2; dy <= 2; dy++) {
+                if (dx == 0 && dy == 0) continue;
+                dl->AddText(font, fontSize, {x + (float)dx, y + (float)dy}, shadowCol, line.c_str());
+            }
+        dl->AddText(font, fontSize, {x, y}, mainCol, line.c_str());
+    }
+    ImGui::PopFont();
+}
+

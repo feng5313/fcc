@@ -65,9 +65,12 @@ uint32_t fcpCrc32(const uint8_t* data, size_t len) {
 }
 
 // ============================================================================
-// #7407: 用户元数据 manifest 序列化/解析 (metadata/manifest.json + metadata/data/N)
+// #7407/#7412: 用户元数据 manifest 序列化/解析 (metadata/manifest.json + metadata/data/N)
 // manifest格式: {"version":1,"items":[{"name":"...","type":"text|binary|audio",
-//              "file":"data/N","size":N}, ...]}  — file相对metadata/目录, 不限个数不限长度
+//              "file":"data/N","size":N[,"frame":N]}, ...]}
+//   file相对metadata/目录, 不限个数不限长度
+//   frame(#7412): 缺省/-1=文件级; >=0=动画帧专属(帧序=fcc_anim_idx)
+// 注: 所有条目ZIP STORED写入(fcpWriteZipFile固定STORED, 元数据不压缩)
 // ============================================================================
 void FcpMetadataItem::serializeManifest(const std::vector<FcpMetadataItem>& items, std::string& outJson) {
     nlohmann::json root;
@@ -80,6 +83,7 @@ void FcpMetadataItem::serializeManifest(const std::vector<FcpMetadataItem>& item
         e["type"] = it.type.empty() ? "text" : it.type;
         e["file"] = "data/" + std::to_string(i);   // 相对metadata/目录, 序号=条目索引(与buildFcpEntries写data文件一致)
         e["size"] = it.data.size();                // 记录大小(校验/展示用)
+        if (it.frame >= 0) e["frame"] = it.frame;  // #7412: 帧级条目标记(缺省=文件级)
         arr.push_back(std::move(e));
     }
     root["items"] = std::move(arr);
@@ -112,6 +116,7 @@ static bool parseMetadataItemsFromZip(const uint8_t* data, size_t size,
         if (di < 0) continue;                          // data文件缺失跳过该条目(容错不整体失败)
         auto db = zipExtractFile(data, size, entries[di]); // STORED/DEFLATE均可(zipExtractFile统一处理)
         it.data = std::move(db);                       // 不限长度(受ZIP单条目4GB上限约束)
+        it.frame = e.value("frame", -1);               // #7412: 帧级归属(缺省-1=文件级)
         outItems.push_back(std::move(it));             // 保持manifest顺序(与编辑器添加顺序一致)
     }
     return true;                                        // 成功解析(items可能为空=显式无元数据)
@@ -599,9 +604,57 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         outDoc.metadataJson.assign(mb.begin(), mb.end());
     }
 
-    // #7407: 用户元数据条目(可选, 零像素解码): metadata/manifest.json + metadata/data/N
+    // #7407/#7412: 用户元数据条目(可选, 零像素解码): metadata/manifest.json + metadata/data/N
     // 支持不限个数不限长度的文本/二进制/音频条目; 旧fcp无manifest时保持空(向后兼容)
     parseMetadataItemsFromZip(data, size, entries, outDoc.metadataItems);
+    // #7412: 帧级条目(frame>=0)分发到对应动画帧图层(播放时audio播/text歌词)
+    // 分发按stack.xml的fcc_anim_idx建帧序→图层映射 — 与像素是否解码无关
+    // (onlyFirstAnimFrame模式下非首帧层被跳过,但其元数据仍要可到达:
+    //  匹配不到已解码层时暂存outDoc.frameMetaByIdx, 播放器时间轴直接取用)
+    if (!outDoc.metadataItems.empty()) {
+        // stack.xml帧序→(图层在outDoc.layers中的下标); 逐<layer>扫描(纯文本)
+        // bottom-up文档序与fcc_anim_idx(打包时=出现序)一致
+        std::vector<int> idxToLayer;  // idxToLayer[animIdx]=layers下标(-1=该帧层未被解码)
+        {
+            int animSeen = 0;
+            for (const auto& rl : rawLayers) {
+                if (!rl.tag.empty() &&
+                    rl.tag.find("fcc_anim_frame=\"1\"") != std::string::npos) {
+                    auto idxStr = extractAttr(rl.tag, "fcc_anim_idx");
+                    int ai = idxStr.empty() ? animSeen : std::atoi(idxStr.c_str());
+                    while ((int)idxToLayer.size() <= ai) idxToLayer.push_back(-1);
+                    idxToLayer[ai] = -2; // 占位: 待第二遍解码后回填实际下标
+                    animSeen++;
+                }
+            }
+        }
+        // 回填: 遍历已解码图层按animFrameIdx对应(解码层保留原始idx)
+        {
+            std::vector<int> filled(idxToLayer.size(), -1);
+            for (size_t li = 0; li < outDoc.layers.size(); li++) {
+                const auto& l = outDoc.layers[li];
+                if (!l.isAnimationFrame) continue;
+                int ai = l.animFrameIdx;
+                if (ai >= 0 && ai < (int)filled.size()) filled[ai] = (int)li;
+            }
+            for (size_t k = 0; k < idxToLayer.size(); k++)
+                if (idxToLayer[k] == -2) idxToLayer[k] = filled[k];
+        }
+        std::vector<FcpMetadataItem> fileLevel;
+        fileLevel.reserve(outDoc.metadataItems.size());
+        for (auto& it : outDoc.metadataItems) {
+            if (it.frame < 0) { fileLevel.push_back(std::move(it)); continue; }
+            int li = (it.frame < (int)idxToLayer.size()) ? idxToLayer[it.frame] : -1;
+            if (li >= 0) {
+                outDoc.layers[li].frameMetadata.push_back(std::move(it));
+            } else {
+                // 该帧层未被解码(onlyFirst模式): 存回fileLevel保留frame标记,
+                // 播放器(loadImpl)用firstDoc全层元数据路径读取
+                fileLevel.push_back(std::move(it));
+            }
+        }
+        outDoc.metadataItems = std::move(fileLevel);   // metadataItems留文件级+未匹配帧级
+    }
 
 
     outDoc.loaded = !outDoc.layers.empty();
@@ -963,22 +1016,35 @@ bool buildFcpEntries(int canvasW, int canvasH,
         emit(std::move(e));
     }
 
-    // 3.5 #7407: 用户元数据条目 (metadata/manifest.json + metadata/data/N)
-    // 不限个数不限长度, 支持文本/二进制/音频; 无条目时不写manifest(保持旧fcp结构)
-    if (!metaItems.empty()) {
-        std::string manifestJson;
-        FcpMetadataItem::serializeManifest(metaItems, manifestJson);
-        {
-            FcpOutEntry e;
-            e.name = "metadata/manifest.json";   // 清单: name/type/file/size
-            e.data.assign(manifestJson.begin(), manifestJson.end());
-            emit(std::move(e));
+    // 3.5 #7407/#7412: 用户元数据条目 (metadata/manifest.json + metadata/data/N)
+    // 不限个数不限长度, 支持文本/二进制/音频; 全部STORED不压缩
+    // #7412: 动画帧图层的frameMetadata合入(帧级条目: frame字段=animFrameIdx)
+    {
+        std::vector<FcpMetadataItem> allItems = metaItems;   // 文件级条目(frame=-1)
+        for (const auto& l : layers) {
+            if (!l.isAnimationFrame) continue;
+            for (const auto& fm : l.frameMetadata) {
+                if (fm.data.empty() && fm.type != "text") continue;
+                FcpMetadataItem copy = fm;
+                copy.frame = l.animFrameIdx;                 // 归属帧序(fcc_anim_idx)
+                allItems.push_back(std::move(copy));
+            }
         }
-        for (size_t mi = 0; mi < metaItems.size(); mi++) {
-            FcpOutEntry e;
-            e.name = "metadata/data/" + std::to_string(mi);  // 与manifest的file字段(data/N)对应
-            e.data = metaItems[mi].data;                      // 深拷贝原始字节(不限长度)
-            emit(std::move(e));
+        if (!allItems.empty()) {
+            std::string manifestJson;
+            FcpMetadataItem::serializeManifest(allItems, manifestJson);
+            {
+                FcpOutEntry e;
+                e.name = "metadata/manifest.json";   // 清单: name/type/file/size[/frame]
+                e.data.assign(manifestJson.begin(), manifestJson.end());
+                emit(std::move(e));
+            }
+            for (size_t mi = 0; mi < allItems.size(); mi++) {
+                FcpOutEntry e;
+                e.name = "metadata/data/" + std::to_string(mi);  // 与manifest的file字段(data/N)对应
+                e.data = allItems[mi].data;                      // 深拷贝原始字节(不限长度, STORED不压缩)
+                emit(std::move(e));
+            }
         }
     }
 
