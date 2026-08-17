@@ -1,6 +1,7 @@
 # Build directory
 build/
 build_*/
+build_out*.txt
 
 .peng
 temp/
