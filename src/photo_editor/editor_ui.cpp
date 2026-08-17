@@ -424,12 +424,27 @@ static void refreshTargetBaseline(const std::string& path) {
     s_targetBaseline.valid = true;
 }
 
+// #7429: 公共导出 — 保存成功后外部(editor.cpp)请求基线刷新
+// (退出检测在editor.cpp, 保存成功瞬间即刷基线, 不依赖UI通知帧时序)
+void editorRequestBaselineRefresh(const std::string& path) {
+    refreshTargetBaseline(path);
+}
+
 bool editorTargetFileChanged() {
     if (!s_targetBaseline.valid) return false;     // 无基线(未加载完成)=不拦截
     // #7407: 检测路径以工具面板路径为准, 为空则默认原始文件路径
     std::string target = editorPanelSavePath();
     if (target.empty()) target = editorCtx().sourceImagePath;
     if (target.empty()) return false;
+    // #7429: 保存成功后立刻退出(通知帧未跑) — 基线仍指向旧状态会被误判"外部改变";
+    // 检测到新成功保存(successCount变化)→当场刷新基线→视为一致
+    static unsigned long long s_lastSeenSaveCount = 0;
+    unsigned long long saveCnt = editorSaveSuccessCount();
+    if (saveCnt != s_lastSeenSaveCount) {
+        s_lastSeenSaveCount = saveCnt;
+        refreshTargetBaseline(target);
+        return false;
+    }
     uintmax_t sz = 0; int64_t mt = 0;
     bool exists = readTargetFileState(target, sz, mt);
     if (!s_targetBaseline.existed) return exists;  // 基线不存在→现在存在=被外部创建

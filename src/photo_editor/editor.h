@@ -396,6 +396,8 @@ bool editorSaveSucceeded();
 // #7291: 最近一次异步保存的目标路径/是否fcp格式(保存完成后UI判定用)
 std::string editorLastSavePath();
 bool editorLastSaveWasFcp();
+// #7429: 成功保存累计次数(退出检测解耦UI通知时序)
+unsigned long long editorSaveSuccessCount();
 // 测试用: 异步保存并阻塞等待完成 (仅自测)
 bool editorSaveToPathForTest(const std::string& path);
 void editorAutoBackup();

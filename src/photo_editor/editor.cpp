@@ -2005,6 +2005,7 @@ struct AsyncSaveState {
     std::atomic<bool> active{false};
     std::atomic<bool> done{false};
     std::atomic<bool> success{false};
+    std::atomic<unsigned long long> successCount{0};  // #7429: 成功保存累计(基线刷新时序解耦)
     std::mutex mtx;
     std::vector<ZipEntry> entries;
     std::string savePath;
@@ -2030,6 +2031,10 @@ bool editorSaveSucceeded() {
 std::string editorLastSavePath() {
     std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
     return g_asyncSave.savePath;
+}
+// #7429: 成功保存累计次数(退出检测解耦UI通知时序: 新成功保存→基线当场刷新)
+unsigned long long editorSaveSuccessCount() {
+    return g_asyncSave.successCount.load();
 }
 // #7291: 最近一次保存是否为fcp格式(按目标路径扩展名)
 bool editorLastSaveWasFcp() {
@@ -2791,6 +2796,7 @@ void editorSaveToPathAsync(const std::string& path) {
         // 非ORA/FCP格式: 同步保存(通常很快)
         bool ok = editorSaveToPath(path);
         g_asyncSave.success.store(ok);
+        if (ok) g_asyncSave.successCount.fetch_add(1);   // #7429
         g_asyncSave.progress.store(1.f);
         g_asyncSave.done.store(true);
         g_asyncSave.active.store(false);
@@ -2835,6 +2841,7 @@ void editorSaveToPathAsync(const std::string& path) {
                                               }, &c, &snapAnim, snapMetaItems, snapFrameQ);
             bool ok = built && writeZipFile(threadPath, entries);
             g_asyncSave.success.store(ok);
+            if (ok) g_asyncSave.successCount.fetch_add(1);   // #7429
             g_asyncSave.progress.store(1.f);
             g_asyncSave.done.store(true);
             g_asyncSave.active.store(false);
@@ -2990,6 +2997,7 @@ void editorSaveToPathAsync(const std::string& path) {
         // ZIP写入
         bool ok = writeZipFile(threadPath, entries);
         g_asyncSave.success.store(ok);
+        if (ok) g_asyncSave.successCount.fetch_add(1);   // #7429
         g_asyncSave.progress.store(1.f);
         g_asyncSave.done.store(true);
         g_asyncSave.active.store(false);
