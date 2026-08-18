@@ -371,6 +371,11 @@ static void syncDisplayOverrideToViewer() {
         int oldTexW = g_viewer.currentTexW;
         int oldTexH = g_viewer.currentTexH;
         uint32_t newTexId = dx11CreateTexture(ovPixels, ovW, ovH);
+        // #7433: 纹理创建失败时不更新版本号，下帧自动重试（避免封面永久不显示）
+        if (newTexId == 0 && kind == CovAnim::None) {
+            dbgPrint("[音乐封面] 纹理创建失败(%dx%d)，下帧重试\n", ovW, ovH);
+            return;
+        }
         uint32_t oldTexId = s_ovrTexId;
         s_ovrTexId = newTexId;
         s_ovrTexW = ovW;
@@ -572,6 +577,13 @@ static std::string pathToUtf8(const fs::path& p) {
 
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
+
+  // #7433: 设置 C locale 为 UTF-8，防止 fs::path::string() 等 codecvt 操作
+  // 对中文路径抛 "No mapping for the Unicode character" 异常（每帧卡死UI）
+  // MSVC 扩展: ".UTF-8" = C locale + code page 65001 (UTF-8)
+#ifdef _WIN32
+  setlocale(LC_ALL, ".UTF-8");
+#endif
 
   // Windows 高 DPI：须在任何窗口创建 / GetSystemMetrics 之前启用
 #ifdef _WIN32
@@ -1227,6 +1239,10 @@ int main(int argc, char **argv) {
       .help("强制开启调试日志")
       .default_value(false)
       .implicit_value(true);
+  ap.add_argument("--exit-sec")
+      .help("N秒后自动退出（调试用）")
+      .scan<'i', int>()
+      .default_value(0);
 
   try {
     ap.parse_args(argc, argv);
@@ -1249,6 +1265,7 @@ int main(int argc, char **argv) {
   bool testDragMode = ap.get<bool>("--test-drag");
   bool logPositions = ap.get<bool>("--log-positions");
   bool noExit = ap.get<bool>("--no-exit");
+  int exitSec = ap.get<int>("--exit-sec");
   bool shotMode = ap.is_used("--shot");
   std::string shotOut =
       ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
@@ -2136,8 +2153,19 @@ int main(int argc, char **argv) {
     throw std::runtime_error(name);
   });
 
+  // --exit-sec: N秒后自动退出（调试用）
+  static double s_exitSecStart = 0;
   while (running) {
     double frameStart = platformGetTime();
+    if (exitSec > 0) {
+      if (s_exitSecStart == 0) s_exitSecStart = frameStart;
+      if (frameStart - s_exitSecStart >= (double)exitSec) {
+        dbgPrint("[fcc] --exit-sec %d 到期, 自动退出\n", exitSec);
+        g_viewer.shouldExit = true;
+        running = false;
+        break;
+      }
+    }
     // 卡顿诊断：相邻帧间隔 >30ms 即打印（不受异常 short-circuit 影响）
     {
       static double s_lastFrameStart = 0;
@@ -2567,9 +2595,24 @@ int main(int argc, char **argv) {
 
       // 插件 update 回调
       double _tPlugStart = platformGetTime();
-      g_curStageStr = "plugin";
-      plugins().update(curTime);
+      g_curStageStr = "plugin.update";
+      // #7433诊断: plugin阶段分段捕获, 精确定位异常源
+      {
+        static int s_pluginErrPrinted = 0; // 只打印前5次(避免刷屏)
+        try {
+          plugins().update(curTime);
+        } catch (const std::exception& e) {
+          if (s_pluginErrPrinted < 5) {
+            s_pluginErrPrinted++;
+            dbgPrint("[fcc#7433] plugin.update异常#%d: %s\n", s_pluginErrPrinted, e.what());
+          }
+          throw; // 继续抛给外层统一处理
+        }
+      }
       tPlugin = platformGetTime() - _tPlugStart;
+
+      // #7433: plugin阶段后续子段诊断标记
+      g_curStageStr = "plugin.post";
 
       // ---- filmstrip-test: 端到端验证预览条 + 设为封面 ----
       // 状态机：0=等Lua加载→开预览条 1=等缩略图 2=触发设为封面
@@ -3494,6 +3537,8 @@ int main(int argc, char **argv) {
       // 跳过的帧复用上一帧 DrawData 做 Present。
       clearPerfPanelDrawMs();
       static bool s_imguiEverBuilt = false;
+      // #7433: 分段诊断标记
+      g_curStageStr = "plugin.render";
       // 编辑器激活时：仍然走正常renderFrame()（编辑器面板在renderFrame内渲染）
       if (editor::isEditorActive() || !s_imguiEverBuilt || shouldRebuildImGui(curTime)) {
         renderFrame();
@@ -3513,6 +3558,8 @@ int main(int argc, char **argv) {
         dbgPrint("[POS] %.2f %.2f %.4f\n", cx, cy, platformGetTime());
       }
 
+      // #7433: 分段诊断标记
+      g_curStageStr = "plugin.syncCover";
       // 物理前同步封面 textureId（音乐 display override）
       syncDisplayOverrideToViewer();
 

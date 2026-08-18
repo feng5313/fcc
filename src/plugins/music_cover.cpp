@@ -764,17 +764,20 @@ const char* MusicCover::itemFilePathAt(int idx) const {
 bool MusicCover::ensureDecoded(Item& item) {
     if (item.decoded) return item.decW > 0;
 
-    // 播放态封面: 不限制尺寸(主体 applyMaxDim 仅在 maxDim>0 时降采样)
-    // 完整分辨率像素供 display override 上传 GPU 纹理使用
+    // #7433: 限制封面解码最大尺寸，避免大图(如8K webp)全分辨率解码
+    // 导致主线程长时间阻塞(UI卡死)及GPU纹理创建失败(封面不显示)。
+    // 4096px 覆盖所有屏幕显示需求(4K屏=3840px)，同时限制内存峰值(≤64MB RGBA)。
+    static const int kCoverMaxDim = 4096;
+
     if (item.source == Source::DIRECTORY_FILE) {
-        if (!decodeImageFileViaHost(item.filePath, 0,
+        if (!decodeImageFileViaHost(item.filePath, kCoverMaxDim,
                                     item.decodedRGBA, item.decW, item.decH)) {
             pluginLog("[MusicCover] 解码失败(host): %s\n", item.filePath.c_str());
             return false;
         }
         item.decoded = true;
     } else if (item.source == Source::EMBEDDED) {
-        if (!decodeImageData(item.rawData.data(), item.rawData.size(), 0,
+        if (!decodeImageData(item.rawData.data(), item.rawData.size(), kCoverMaxDim,
                              item.decodedRGBA, item.decW, item.decH)) {
             pluginLog("[MusicCover] decode FAILED(host): %s (%zu bytes)\n",
                       item.itemLabel.c_str(), item.rawData.size());

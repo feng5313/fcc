@@ -790,6 +790,18 @@ static bool cb_decode_image_file(const char* path, int maxDim,
                                  uint8_t** outBuf, int* outW, int* outH) {
     if (!path || !outBuf || !outW || !outH) return false;
     std::string spath(path);
+    // #7433: 文件大小保护 — 防止异常大文件耗尽内存导致UI卡死
+    {
+        fs::path fp = utf8ToPath(spath);
+        if (fs::is_regular_file(fp)) {
+            auto sz = fs::file_size(fp);
+            if (sz > 100 * 1024 * 1024) { // 100MB 上限
+                fprintf(stderr, "[decode_image_file] 文件过大(%zuMB)，拒绝解码: %s\n",
+                        (size_t)sz / (1024*1024), path);
+                return false;
+            }
+        }
+    }
 
     PixelData pd;
     {
@@ -3155,7 +3167,17 @@ void PluginHost::update(double curTime) {
 
     for (auto& p : m_plugins) {
         if (p.initialized && p.api && p.api->update) {
-            p.api->update(curTime);
+            // #7433: 逐插件 try/catch 定位每帧编码异常源（支持各种编码的系统）
+            try {
+                p.api->update(curTime);
+            } catch (const std::exception& e) {
+                fprintf(stderr, "[PluginHost] 插件'%s' update异常: %s\n",
+                        p.name.c_str(), e.what());
+                throw;
+            } catch (...) {
+                fprintf(stderr, "[PluginHost] 插件'%s' update未知异常\n", p.name.c_str());
+                throw;
+            }
         }
     }
 }

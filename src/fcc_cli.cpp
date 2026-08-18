@@ -1,6 +1,9 @@
 // fcc_cli.cpp - 命令行代理：将参数传递给 fcc.exe，通过管道捕获其 stdout/stderr 并输出到控制台
 // 编译为 CONSOLE 子系统（与 fcc.exe 的 WIN32 子系统不同），以便在终端中显示输出。
 //
+// ⚠️ 注意：fcc_cli 只是代理，非必要不要修改！原则上应该直接修改 fcc.exe (main_dx11.cpp)。
+//    命令行参数（如 --exit-sec）应加在 fcc.exe 中，fcc_cli 会原样透传所有参数。
+//
 // 编码策略：
 //   fcc.exe 的 cliPrint() 在 stdout 为管道时，主动将 UTF-8 转为系统 ACP 再写入。
 //   因此管道中传输的是 ACP 编码字节（中文系统=GBK/CP936，日文=Shift-JIS/CP932 等）。
