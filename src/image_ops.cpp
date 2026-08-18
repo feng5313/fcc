@@ -172,13 +172,10 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
     ext = ext.substr(dot);
     for (auto& c : ext) c = (char)tolower((unsigned char)c);
     if (ext != ".fcp") return false;
-    // #7416: 判定fcp动画模式(动画帧元数据纯文本解析, 零像素解码; 有动画帧=动画fcp)
-    {
-        std::vector<fcp::FcpFrameMeta> fmetas;
-        std::string seqEntry;
-        g_viewer.fcpAudioAnimMode = fcp::loadFcpFrameMetas(fcpPath, fmetas, seqEntry) &&
-                                    !fmetas.empty();
-    }
+    // #7416: 判定fcp动画模式 — 必须与isAnimatedFile一致(检查<image fcc_anim="1">)
+    // 仅检查layer级fcc_anim_frame不够: 单帧静态图也可能带该属性(如bf.fcp),
+    // 导致fcpAudioAnimMode误置true→文件级audio被跳过且帧音频永不触发(播放器未启动)
+    g_viewer.fcpAudioAnimMode = FcpAnimPlayer::isAnimatedFile(fcpPath);
     // 零像素解码读取元数据条目(先查有无audio, mpv未就绪也可先判定)
     // #7418: 动画fcp不自动播文件级audio — 帧级audio由播放器帧切换触发
     // (imageOpsPlayFrameAudio), 文件级也播会和帧音频双轨冲突; 但fcpAudioAnimMode

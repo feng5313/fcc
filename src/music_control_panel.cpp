@@ -849,12 +849,12 @@ bool renderMusicControlPanel() {
     struct Elem { float prio; float baseW; int gapCount; bool show; };
     Elem elems[] = {
         {3, btnS*2, 2, true},          // RW+FF
-        {4, btnS*2, 2, !fcpAudioCtx},  // Prev+Next (#7418: fcp音频上下文禁用切换音乐)
+        {4, btnS*2, 2, true},          // Prev+Next (#7442: 看图模式启用切换图片)
         {1, spdBtnW, 1, true},         // Speed
         {2, timeW, 2, true},           // Time
         {5, btnS, 1, true},            // Loop
-        {6, pbS, 1, !fcpAudioCtx},    // Cover (#7418: fcp音频上下文禁用封面切换)
-        {6.5f, pbS, 1, true},          // Lyrics (在声浪左侧)
+        {6, pbS, 1, !fcpAudioCtx},     // Cover (#7448: 非动画fcp音频上下文禁用封面)
+        {6.5f, pbS, 1, !fcpAudioCtx}, // Lyrics (#7448: 非动画fcp音频上下文禁用歌词)
         {7, pbS, 1, true},             // AirWave (在歌词右侧)
         {8, volW, 1, true},            // Volume
         {0.5f, pbS, 1, true},          // EQ (隐藏优先级最高=最先隐藏, 在静音左侧)
@@ -952,7 +952,8 @@ bool renderMusicControlPanel() {
         if(iconBtn(nm,icon,{btnS,btnS},a)){act;v.needsUpdate=true;setPanelResident(v);} curX+=btnS+gap; }
 
     if(showPrevNext) DO_BTN("##mp",IC_Prev,{
-        if(cueActive){
+        if(fcpAudioCtx) showImageSkipSmall(-1);
+        else if(cueActive){
             double trackRel = media::position() - cueTrackStart;
             if(trackRel < 3.0 && cueCurT > 0)
                 cueSkipTrack(-1);     // 前3秒 → 跳前一首曲目
@@ -969,7 +970,8 @@ bool renderMusicControlPanel() {
     }
     if(showRwFf) DO_BTN("##mf",IC_FF,media::seekRelative(5.0))
     if(showPrevNext) DO_BTN("##mn",IC_Next,{
-        if(cueActive) cueSkipTrack(1);
+        if(fcpAudioCtx) showImageSkipSmall(1);
+        else if(cueActive) cueSkipTrack(1);
         else skipMusic(1);
     })
 
@@ -1152,8 +1154,8 @@ bool renderMusicControlPanel() {
      curX+=pbS+gap;
     }
 
-    // 电源按钮（红色字体，右对齐，点击退出）#7418: fcp音频上下文禁用退出
-    if(!fcpAudioCtx){
+    // 电源按钮（红色字体，右对齐，点击退出）#7442: 看图模式启用退出
+    {
         float powerX = panelX + panelW - 8.0f - powerBtnW;
         ImGui::SetCursorScreenPos({powerX, btnY});
         ImGuiWindow* w = ImGui::GetCurrentWindow();
