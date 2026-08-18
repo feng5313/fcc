@@ -49,7 +49,11 @@ static void saveBMP(const char* path, const uint8_t* rgba, int w, int h) {
 static int s_shotWaitFrames = 0;
 bool runShotMode(const std::string& shotOut) {
     if (!g_viewer.dimsLoaded || !g_pixelBuffer) return false;
-    int maxWait = (g_viewer.isVideo || g_viewer.isAnimatedGif) ? 30 : 0;
+    // MPV视频(isVideo/isAnimatedGif) 或 内置动画播放器(GIF/WebP/FCP/Cursor/WebM,
+    // textureIsAnimOwned=true) 都需等待足够帧数: 让首帧就绪 + 底部控制面板 alpha
+    // 淡入完成(spd=8, ~130帧@150fps 达 alpha≈1), 否则截图时面板尚未显示。
+    bool isAnim = g_viewer.isVideo || g_viewer.isAnimatedGif || g_viewer.textureIsAnimOwned;
+    int maxWait = isAnim ? 90 : 0;
     if (s_shotWaitFrames < maxWait) { s_shotWaitFrames++; return false; }
     int w = g_fboW, h = g_fboH;
     std::string outFile = shotOut.empty() ? testOutDir() + "\\fcc_shot.bmp" : shotOut;

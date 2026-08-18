@@ -29,6 +29,10 @@ bool isWebMData(const uint8_t* data, size_t size);
 bool probeSize(const uint8_t* data, size_t size, int& outW, int& outH,
                uint32_t* outFrameCount = nullptr);
 
+// 探测容器是否含音频轨 (mkvparser遍历Tracks查kAudio; 非webm返回false)
+// 用于智能路由: 有音轨→MPV完整音视频, 无音轨→内置看图播放器
+bool hasAudioTrack(const uint8_t* data, size_t size);
+
 // ============================================================================
 // 动画编码: 多帧 RGBA → WebM(AV1)
 // frames/durations 帧数必须一致; durations 单位秒 (>0)

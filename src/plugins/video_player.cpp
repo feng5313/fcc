@@ -1155,6 +1155,14 @@ bool VideoPlayer::renderToFBO(unsigned int fbo, int w, int h) {
         mpv_render_context_render(m_mpvGl, renderParams);
         rendered = true; m_firstFrameReady = true;
         m_fileChanged = false;
+    } else {
+        // #1561诊断: 渲染条件不满足 — 定期输出卡点状态
+        static int s_diagCnt = 0;
+        if ((s_diagCnt++ % 120) == 0) {
+            pluginLog("[诊断] renderToFBO未渲染: flags=%llu loaded=%d reconfig=%d %dx%d path=%s\n",
+                      (unsigned long long)flags, (int)m_fileLoaded, (int)m_videoReconfigured,
+                      m_frameW, m_frameH, m_currentPath.c_str());
+        }
     }
     mpv_render_context_report_swap(m_mpvGl);
     m_needRender.store(false);

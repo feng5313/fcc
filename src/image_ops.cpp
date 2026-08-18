@@ -480,7 +480,8 @@ void showImage(int idx) {
         // 重置 pending 让主循环 handler 重建纹理+重新激活播放。
         if (v.textureIsAnimOwned &&
             !v.gifPlayer.isLoaded() && !v.webpPlayer.isLoaded() &&
-            !v.cursorPlayer.isLoaded() && !v.fcpPlayer.isLoaded()) {
+            !v.cursorPlayer.isLoaded() && !v.fcpPlayer.isLoaded() &&
+            !v.webmPlayer.isLoaded()) {
             std::string ext = v.images.entry(idx).path.extension().string();
             std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
             if (ext == ".gif" && !v.pendingGifLoad) {
@@ -502,6 +503,11 @@ void showImage(int idx) {
                 v.pendingCursorLoad = true;
                 v.pendingCursorPath = v.currentSource;
                 v.cursorPlayer.loadAsync(v.currentSource);
+            } else if (ext == ".webm" && !v.pendingWebmLoad &&
+                       WebmPlayer::isAv1WebMNoAudio(v.currentSource)) {
+                v.pendingWebmLoad = true;
+                v.pendingWebmPath = v.currentSource;
+                v.webmPlayer.loadAsync(v.currentSource);
             }
         }
         if (v.fixedRotation >= 0) v.rotation = v.fixedRotation;
@@ -571,6 +577,7 @@ void showImage(int idx) {
     bool isWebp = false;
     bool isCursor = false;
     bool isFcp = false;
+    bool isWebm = false;
     {
         std::string ext = v.images.entry(idx).path.extension().string();
         std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
@@ -578,6 +585,7 @@ void showImage(int idx) {
         isWebp = (ext == ".webp");
         isCursor = (ext == ".cur" || ext == ".ani" || ext == ".xcur");
         isFcp = (ext == ".fcp");
+        isWebm = (ext == ".webm");
     }
 
     // ── #1550 统一作废过期 pending + 释放动画独占纹理 ──
@@ -598,7 +606,10 @@ void showImage(int idx) {
         std::transform(ext2.begin(), ext2.end(), ext2.begin(), ::tolower);
         newIsCursorAnim = (ext2 == ".ani") && CursorPlayer::isAnimatedFile(newSource);
     }
-    bool gotoAnim = newIsFcpAnim || isGif || newIsWebpAnim || newIsCursorAnim;
+    // WebM智能路由(方案B): AV1且无音轨→内置看图播放器(保留布料/粒子);
+    // AV1有音轨 或 非AV1(VP8/VP9) → 回退MPV视频路径(完整音视频)
+    bool newIsWebmAnim = isWebm && WebmPlayer::isAv1WebMNoAudio(newSource);
+    bool gotoAnim = newIsFcpAnim || isGif || newIsWebpAnim || newIsCursorAnim || newIsWebmAnim;
 
     // ── #1550: 离开视频时释放视频显示纹理 ──
     // 旧内容是视频(isVideo)且新目标非视频/音乐 → renderVideoFrame 不再运行，
@@ -643,6 +654,13 @@ void showImage(int idx) {
             v.cursorPlayer.abortLoad();
             v.pendingCursorLoad = false;
             v.pendingCursorPath.clear();
+        }
+    }
+    if (!newIsWebmAnim) {
+        if (v.webmPlayer.isLoaded() || v.pendingWebmLoad) {
+            v.webmPlayer.abortLoad();
+            v.pendingWebmLoad = false;
+            v.pendingWebmPath.clear();
         }
     }
     // 动画独占纹理只在离开动画时销毁（gotoAnim 时新动画 handler 自己处理）
@@ -796,6 +814,40 @@ void showImage(int idx) {
         }
         // .cur / .xcur / 单帧 .ani — 走静态图片路径（decodeCursor 首帧）
         dbgPrint("[显示图片] 静态 Cursor: %s（走静态图片路径）\n", newSource.c_str());
+    }
+
+    // WebM智能路由(方案B): AV1且无音轨 → 内置解码器异步加载(看图模式,保留布料/粒子);
+    // AV1有音轨 或 非AV1(VP8/VP9) → newIsWebmAnim=false, 落入下方 isVideo 走 MPV(完整音视频)
+    if (isWebm && newIsWebmAnim) {
+        if (media::available()) media::stop();
+        stopFcpAudioPlayback();
+        if (v.gifPlayer.isLoaded()) v.gifPlayer.unload();
+        if (v.webpPlayer.isLoaded()) v.webpPlayer.unload();
+        if (v.cursorPlayer.isLoaded()) v.cursorPlayer.unload();
+        // #1550: 上一个动画的独占纹理销毁（防泄漏/防旧帧残留）
+        if (v.textureId && v.textureIsAnimOwned) {
+            destroyAnimOwnedTexture((unsigned int)(intptr_t)v.textureId);
+            v.textureId = (ImTextureID)0;
+            v.textureIsAnimOwned = false;
+        }
+
+        v.pendingWebmLoad = true;
+        v.pendingWebmPath = newSource;
+        v.pendingGifLoad = false;
+        v.pendingWebpLoad = false;
+        v.webmPlayer.loadAsync(newSource);
+
+        v.isVideo = false;
+        v.isAnimatedGif = false;
+        v.isMusic = false;
+        v.pendingVideoInit = false;
+        v.currentSource = newSource;
+        v.images.entry(idx).loadFailed = false;
+        v.videoFullscreen = false;
+        v.displayMode = 0;
+        v.needsUpdate = true;
+        dbgPrint("[显示图片] WebM(AV1) 异步加载中: %s\n", newSource.c_str());
+        goto skipVideoInit;
     }
 
     if (isVideo || isMusic) {

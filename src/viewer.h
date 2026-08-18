@@ -11,6 +11,7 @@
 #include "webp_player.h"
 #include "cursor_player.h"
 #include "fcp_anim_player.h"
+#include "webm_player.h"
 
 enum class WheelMode { Zoom, Switch };
 
@@ -167,6 +168,12 @@ struct ViewerState {
     bool fcpFrameDirty = false;
     bool pendingFcpLoad = false;
     std::string pendingFcpPath;
+
+    // 内置 WebM(AV1) 动画播放器 (.webm AV1)
+    WebmPlayer webmPlayer;
+    bool webmFrameDirty = false;
+    bool pendingWebmLoad = false;
+    std::string pendingWebmPath;
 
     // #7407: fcp音频元数据播放状态(看图模式/编辑器预览模式自动播放)
     // fcpAudioActive=当前有fcp内嵌音频在媒体管线播放(空格键暂停/恢复)

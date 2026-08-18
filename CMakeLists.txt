@@ -624,6 +624,7 @@ add_executable(fcc WIN32
     src/fcp_anim_player.cpp
     src/cursor_format.cpp
     src/cursor_player.cpp
+    src/webm_player.cpp
     src/preloader.cpp
     src/image_ops.cpp
     src/renderer.cpp

@@ -1960,7 +1960,8 @@ int main(int argc, char **argv) {
   if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty() &&
       !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic &&
       !g_viewer.pendingGifLoad && !g_viewer.pendingWebpLoad &&
-      !g_viewer.pendingCursorLoad && !g_viewer.pendingFcpLoad) {
+      !g_viewer.pendingCursorLoad && !g_viewer.pendingFcpLoad &&
+      !g_viewer.pendingWebmLoad) {
     dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
     stopPreloader();
     fccForceExitNow(1);
@@ -3291,6 +3292,78 @@ int main(int argc, char **argv) {
           fcp::FcpMetadataItem frameAudio;
           if (g_viewer.fcpPlayer.takeFrameAudio(frameAudio))
             imageOpsPlayFrameAudio(frameAudio);
+        }
+      }
+
+      // WebM(AV1) 异步加载完成检查
+      if (g_viewer.pendingWebmLoad && !g_viewer.webmPlayer.isLoading()) {
+          g_viewer.pendingWebmLoad = false;
+          // #1550: 迟到结果防御 — 加载期间已切到别的文件，丢弃
+          if (g_viewer.pendingWebmPath != g_viewer.currentSource) {
+              dbgPrint("[显示图片] WebM 迟到结果丢弃: pending=%s cur=%s\n",
+                       g_viewer.pendingWebmPath.c_str(),
+                       g_viewer.currentSource.c_str());
+              g_viewer.pendingWebmPath.clear();
+          } else if (g_viewer.webmPlayer.isLoaded()) {
+              const uint8_t* rgba = g_viewer.webmPlayer.getFrameRGBA();
+              int wmW = g_viewer.webmPlayer.getWidth();
+              int wmH = g_viewer.webmPlayer.getHeight();
+              if (rgba && wmW > 0 && wmH > 0) {
+                  // #1550: 只销毁动画独占纹理
+                  if (g_viewer.textureId && g_viewer.textureIsAnimOwned) {
+                      dx11DestroyTexture((unsigned int)(intptr_t)g_viewer.textureId);
+                  }
+                  unsigned int tex = dx11CreateTexture(rgba, wmW, wmH);
+                  int idx = g_viewer.images.currentIndex();
+                  g_viewer.textureId = (ImTextureID)(intptr_t)tex;
+                  g_viewer.textureIsAnimOwned = true;
+                  g_viewer.currentTexW = wmW;
+                  g_viewer.currentTexH = wmH;
+                  g_viewer.images.setDimensions(idx, wmW, wmH);
+                  g_viewer.calcBaseSize(wmW, wmH);
+                  g_viewer.dimsLoaded = true;
+                  g_viewer.imageDownsampled = false;
+                  g_viewer.webmFrameDirty = false;
+                  g_viewer.needsUpdate = true;
+                  dbgPrint("[显示图片] WebM(AV1) 异步加载完成: %dx%d %d帧\n", wmW, wmH,
+                           g_viewer.webmPlayer.totalFrames());
+              } else {
+                  dbgPrint("[显示图片] WebM 异步加载失败(无有效帧)\n");
+                  g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+              }
+          } else {
+              dbgPrint("[显示图片] WebM 异步加载失败\n");
+              g_viewer.images.entry(g_viewer.images.currentIndex()).loadFailed = true;
+          }
+      }
+
+      // WebM(AV1) 动画帧更新 (#1550: 需anim-owned保护)
+      if (g_viewer.webmPlayer.isLoaded() && g_viewer.webmPlayer.isAnimated() &&
+          g_viewer.textureIsAnimOwned && g_viewer.textureId) {
+        static int s_lastWebmFrame = -1;
+        bool frameChanged = false;
+        double dt = curTime - g_viewer.currentTime;
+        if (dt > 0 && dt < 1.0) {
+          if (g_viewer.webmPlayer.update(dt)) frameChanged = true;
+        }
+        if (g_viewer.webmPlayer.currentFrame() != s_lastWebmFrame) {
+            s_lastWebmFrame = g_viewer.webmPlayer.currentFrame();
+            frameChanged = true;
+        }
+        if (frameChanged) {
+            const uint8_t* rgba = g_viewer.webmPlayer.getFrameRGBA();
+            int wmW = g_viewer.webmPlayer.getWidth();
+            int wmH = g_viewer.webmPlayer.getHeight();
+            if (rgba && wmW > 0 && wmH > 0) {
+#ifdef FCC_USE_DX11
+              dx11UpdateTexture((unsigned int)(intptr_t)g_viewer.textureId, rgba, wmW, wmH);
+#else
+              glBindTexture(GL_TEXTURE_2D, (unsigned int)(intptr_t)g_viewer.textureId);
+              glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, wmW, wmH, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+              glBindTexture(GL_TEXTURE_2D, 0);
+#endif
+              g_viewer.needsUpdate = true;
+            }
         }
       }
 

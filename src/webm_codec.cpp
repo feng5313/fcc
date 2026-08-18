@@ -202,6 +202,31 @@ bool probeSize(const uint8_t* data, size_t size, int& outW, int& outH,
 }
 
 // ============================================================================
+// 探测音频轨: mkvparser遍历Tracks查kAudio (智能路由用)
+// ============================================================================
+bool hasAudioTrack(const uint8_t* data, size_t size) {
+    if (!data || size < 12) return false;
+    WebMMemReader reader(data, size);
+    long long pos = 0;
+    mkvparser::EBMLHeader ebml;
+    if (ebml.Parse(&reader, pos) != 0) return false;
+    mkvparser::Segment* segRaw = nullptr;
+    if (mkvparser::Segment::CreateInstance(&reader, pos, segRaw) != 0 || !segRaw)
+        return false;
+    std::unique_ptr<mkvparser::Segment> seg(segRaw);
+    if (seg->Load() < 0) return false;
+    const mkvparser::Tracks* tracks = seg->GetTracks();
+    if (!tracks) return false;
+    for (unsigned long i = 0; i < tracks->GetTracksCount(); i++) {
+        const mkvparser::Track* t = tracks->GetTrackByIndex(i);
+        if (t && t->GetType() == mkvparser::Track::kAudio)
+            return true;
+    }
+    return false;
+}
+
+
+// ============================================================================
 // 软编: libaom AV1 — RGBA →(BT.709 full-range I420)→ temporal unit 序列
 // ============================================================================
 static bool swEncodeAv1(const std::vector<const uint8_t*>& frames,
