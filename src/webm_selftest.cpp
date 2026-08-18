@@ -436,6 +436,53 @@ int webmSelftestMain(const std::string& workDir) {
             }
         }
 
+        // 5e. #7490 muxer循环复用展开: 3帧0.2s(0.6s)循环展开到1.0s → 5帧
+        {
+            const int W = 64, H = 48, N = 3;
+            std::vector<std::vector<uint8_t>> frames(N);
+            std::vector<const uint8_t*> fptrs;
+            std::vector<double> durs(N, 0.2);
+            for (int i = 0; i < N; i++) {
+                frames[i].assign((size_t)W * H * 4, 255);
+                for (int y = 0; y < H; y++)
+                    for (int x = 0; x < W; x++) {
+                        size_t o = ((size_t)y * W + x) * 4;
+                        frames[i][o + 0] = (uint8_t)((x * 4 + i * 80) % 256);
+                        frames[i][o + 1] = (uint8_t)((y * 5) % 256);
+                        frames[i][o + 2] = (uint8_t)((i * 80) % 256);
+                        frames[i][o + 3] = 255;
+                    }
+                fptrs.push_back(frames[i].data());
+            }
+            // 音轨: 1.0s静音Opus包(50包) — 只为定义总长
+            std::vector<int16_t> sil(48000 * 2, 0);
+            uint16_t preSkip = 0;
+            std::vector<std::vector<uint8_t>> pkts;
+            std::string aerr;
+            if (audioc::encodePcmToOpus(sil.data(), 48000, 96000, pkts, &preSkip,
+                                        &aerr)) {
+                webmc::WebMAudioPackets audio;
+                audio.packets = pkts;
+                audio.opusHead = audioc::buildOpusHead(preSkip);
+                webmc::WebMEncodeLoop loop;
+                loop.totalDurationSec = 1.0;
+                std::vector<uint8_t> out;
+                std::string err;
+                if (!webmc::encodeAnimFramesToWebM(fptrs, durs, W, H, 80, out, &err,
+                                                    &audio, &loop)) {
+                    fail("mux-loop", err.c_str());
+                } else {
+                    int pw = 0, ph = 0;
+                    uint32_t fc = 0;
+                    webmc::probeSize(out.data(), out.size(), pw, ph, &fc);
+                    if (pw == W && ph == H && fc == 5)
+                        pass("muxer循环复用展开(3帧0.6s→1.0s=5帧, 只编码3帧)");
+                    else
+                        fail("mux-loop", "帧数应5(复用展开)");
+                }
+            }
+        }
+
         // 5d. 编辑器端到端循环: 文件级'*'音频 → 保存webm帧序列循环扩展
         {
             auto& ec = editor::editorCtx();

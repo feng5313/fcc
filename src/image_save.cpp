@@ -756,6 +756,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
                     // 帧级条目=帧起始触发(循环时每周期重触发); 文件级=时间轴0起播
                     webmc::WebMAudioPackets audioTrack;
                     double audioTotalSec = 0.0;
+                    double animEndSec = 0.0;
                     {
                         std::vector<audioc::AudioTrig> trigs;
                         double acc = 0.0;
@@ -771,7 +772,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
                             }
                             acc += l->frameDurationSec > 0 ? l->frameDurationSec : 0.1;
                         }
-                        double animEndSec = acc;
+                        animEndSec = acc;
                         for (auto& mi : doc.metadataItems) {
                             if (!mi.isAudio() || mi.data.empty() || mi.frame >= 0)
                                 continue;
@@ -799,36 +800,25 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
                                          audioTotalSec > animEndSec + 1e-9
                                              ? "动画循环" : "音轨截断");
                         }
-
-                        // #7490 循环模式: 视频帧序列循环扩展对齐音轨总长
-                        if (!audioTrack.packets.empty() &&
-                            audioTotalSec > animEndSec + 1e-9) {
-                            std::vector<const uint8_t*> loopFptrs;
-                            std::vector<double> loopDurs;
-                            double lacc = 0.0;
-                            size_t i = 0;
-                            while (lacc < audioTotalSec - 1e-9 &&
-                                   loopFptrs.size() < 100000) {
-                                double d = durs[i % durs.size()];
-                                if (lacc + d > audioTotalSec) d = audioTotalSec - lacc;
-                                if (d <= 1e-9) break;
-                                loopFptrs.push_back(fptrs[i % fptrs.size()]);
-                                loopDurs.push_back(d);
-                                lacc += d;
-                                i++;
-                            }
-                            cliPrint("  循环: 动画%.2fs × N → 视频%zu帧 %.2fs (对齐音轨)\n",
-                                     animEndSec, loopFptrs.size(), lacc);
-                            fptrs = std::move(loopFptrs);
-                            durs = std::move(loopDurs);
-                        }
                     }
-                    webmc::WebMAudioPackets* audio =
-                        audioTrack.packets.empty() ? nullptr : &audioTrack;
+
+                    // #7490 循环模式: muxer周期复用展开(只编码基础帧序列)
+                    webmc::WebMEncodeLoop loopParam;
+                    const webmc::WebMEncodeLoop* loop = nullptr;
+                    if (!audioTrack.packets.empty() &&
+                        audioTotalSec > animEndSec + 1e-9) {
+                        loopParam.totalDurationSec = audioTotalSec;
+                        loop = &loopParam;
+                        cliPrint("  循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n",
+                                 animEndSec, audioTotalSec);
+                    }
                     std::vector<uint8_t> webmBytes;
                     std::string werr;
-                    if (!webmc::encodeAnimFramesToWebM(fptrs, durs, cw, ch, q, webmBytes,
-                                                        &werr, audio)) {
+                    if (!webmc::encodeAnimFramesToWebM(fptrs, durs, cw, ch, q,
+                                                        webmBytes, &werr,
+                                                        audioTrack.packets.empty()
+                                                            ? nullptr : &audioTrack,
+                                                        loop)) {
                         cliPrint("错误: WebM 编码失败: %s\n", werr.c_str());
                         return false;
                     }
@@ -840,7 +830,8 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
                     auto sz = fs::file_size(dstFs);
                     cliPrint("  编码完成: %s (%lld bytes, %d帧%s, %s)\n", dstPath.c_str(),
                              (long long)sz, (int)frames.size(),
-                             audio ? "+Opus音轨" : "", webmc::lastEncoderName());
+                             audioTrack.packets.empty() ? "" : "+Opus音轨",
+                             webmc::lastEncoderName());
                     cliPrint("OK\n");
                     return true;
                 }

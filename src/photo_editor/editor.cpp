@@ -2595,32 +2595,22 @@ static bool editorSaveWebM(const std::string& path) {
     // 无有效音频包(如触发点全在时间轴外) → 退化为纯视频
     if (wantAudio && audioTrack.packets.empty()) wantAudio = false;
 
-    // #7490 循环模式: 音轨总长>动画时长('*'文件级音频) → 视频帧序列循环
-    // 扩展到音轨总长(帧指针周期复用, 尾帧时长截齐总长)
+    // #7490 循环模式: 音轨总长>动画时长('*'文件级音频) → muxer周期复用展开
+    // (只编码基础帧序列, 编码量N倍降 — 437周期28帧循环26分钟→秒级)
+    webmc::WebMEncodeLoop loopParam;
+    const webmc::WebMEncodeLoop* loop = nullptr;
     if (wantAudio && audioTotalSec > timelineEnd + 1e-9) {
-        std::vector<const uint8_t*> loopFptrs;
-        std::vector<double> loopDurs;
-        double acc = 0.0;
-        size_t i = 0;
-        while (acc < audioTotalSec - 1e-9 && loopFptrs.size() < 100000) {
-            double d = durs[i % durs.size()];
-            if (acc + d > audioTotalSec) d = audioTotalSec - acc; // 尾帧截齐
-            if (d <= 1e-9) break;
-            loopFptrs.push_back(fptrs[i % fptrs.size()]);
-            loopDurs.push_back(d);
-            acc += d;
-            i++;
-        }
-        dbgPrint("[editor] WebM循环: 动画%.2fs × N → 视频%zu帧 %.2fs (对齐音轨)\n",
-                 timelineEnd, loopFptrs.size(), acc);
-        fptrs = std::move(loopFptrs);
-        durs = std::move(loopDurs);
+        loopParam.totalDurationSec = audioTotalSec;
+        loop = &loopParam;
+        dbgPrint("[editor] WebM循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n",
+                 timelineEnd, audioTotalSec);
     }
 
     std::vector<uint8_t> webmBytes;
     std::string err;
     if (!webmc::encodeAnimFramesToWebM(fptrs, durs, canvasW, canvasH, q, webmBytes,
-                                       &err, wantAudio ? &audioTrack : nullptr)) {
+                                       &err, wantAudio ? &audioTrack : nullptr,
+                                       loop)) {
         dbgPrint("[editor] WebM保存失败: %s\n", err.c_str());
         return false;
     }

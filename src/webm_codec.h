@@ -44,10 +44,20 @@ struct WebMAudioPackets {
 };
 
 // ============================================================================
+// #7490: 循环展开 — 编码器只编码基础帧序列(1个周期), muxer按周期复用已编码
+// TU展开时间轴到 totalDurationSec (尾帧截齐); 437周期只编码28帧(26分钟→秒级)
+// ============================================================================
+struct WebMEncodeLoop {
+    double totalDurationSec = 0.0; // 展开总时长(秒); 0/≤基础时长=不循环
+};
+
+// ============================================================================
 // 动画编码: 多帧 RGBA → WebM(AV1)
 // frames/durations 帧数必须一致; durations 单位秒 (>0)
 // quality: 1-100 (映射到码率; 与 avifc::encodeAnimFrames 同启发式)
 // audio: 可选 Opus 音轨 (#1567); 非 null 时编码失败返回 false(不静默丢音轨)
+// loop: 可选循环展开 (#7490); 非 null 且 totalDurationSec>基础时长时生效:
+//       只编码基础帧序列, muxer复用TU周期展开(视觉等价, 编码量N倍降)
 // 返回 false = 编码失败 (err 填充诊断)
 // 路径: hwEncodeAvail()==Yes → MF AV1硬编(NV12) → 失败回退 libaom 软编
 // ============================================================================
@@ -55,7 +65,8 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
                             const std::vector<double>& durationsSec,
                             int w, int h, int quality,
                             std::vector<uint8_t>& out, std::string* err = nullptr,
-                            const WebMAudioPackets* audio = nullptr);
+                            const WebMAudioPackets* audio = nullptr,
+                            const WebMEncodeLoop* loop = nullptr);
 
 // 单帧(静态图) → WebM: 1帧AV1视频
 bool encodeStaticToWebM(const uint8_t* rgba, int w, int h, int quality,
