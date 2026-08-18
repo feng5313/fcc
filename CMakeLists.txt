@@ -341,6 +341,27 @@ if(MSVC)
     set_target_properties(libwebm PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+# ---- libopus (#1567: WebM A_OPUS 音轨编码) ----
+# 由 build.bat 克隆到 3rd/opus (v1.5.2); 缺失时降级: 不定义 FCC_HAS_OPUS,
+# webm 音轨编码接口返回失败(编译照常通过)。
+set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_DOCS OFF CACHE BOOL "" FORCE)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rd/opus/CMakeLists.txt")
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.16)
+    add_subdirectory(3rd/opus)
+    unset(CMAKE_POLICY_VERSION_MINIMUM)
+    if(MSVC)
+        # OPUS_STATIC_RUNTIME=ON → MultiThreaded(/MT) 与主工程一致
+        set_target_properties(opus PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    endif()
+    message(STATUS "libopus: WebM A_OPUS 音轨编码已启用")
+else()
+    message(WARNING "3rd/opus 不存在 — WebM 音轨编码降级(运行 build.bat 自动克隆 libopus)")
+endif()
+
 # ---- 渲染后端选择 ----
 option(FCC_USE_DX11 "使用 DX11 + DirectComposition 后端（仅 Windows）" OFF)
 
@@ -614,6 +635,7 @@ add_executable(fcc WIN32
     src/avif_selftest.cpp
     src/webm_codec.cpp
     src/webm_selftest.cpp
+    src/audio_codec.cpp
     src/fcp_selftest.cpp
     src/fcp_anim_selftest.cpp
     src/image_save.cpp
@@ -748,6 +770,11 @@ target_link_libraries(fcc PRIVATE webp webpdecoder webputils webpencode sharpyuv
 target_link_libraries(fcc PRIVATE avif_static)
 # libwebm: WebM(Matroska) 容器 muxer/demuxer
 target_link_libraries(fcc PRIVATE libwebm)
+# libopus: WebM A_OPUS 音轨编码 (#1567; 存在时定义 FCC_HAS_OPUS)
+if(TARGET opus)
+    target_link_libraries(fcc PRIVATE opus)
+    target_compile_definitions(fcc PRIVATE FCC_HAS_OPUS)
+endif()
 # libaom 公共头 (webm_codec.cpp 软编/软编直用 aom_codec_av1_cx/dx):
 # 源码树 include=3rd/libavif/ext/aom, 配置头aom_config.h在构建树
 # (预构建模式=ext/aom/build.libavif/build/config; FetchContent=build/_deps/libaom-build/config)

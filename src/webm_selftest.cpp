@@ -5,8 +5,10 @@
 // ============================================================================
 #include "selftest_runner.h"
 #include "webm_codec.h"
+#include "audio_codec.h"    // #1567: Opus 音轨自测
 #include "image_save.h"   // cliPrint
 #include "log.h"
+#include "photo_editor/editor.h"  // #1567: 编辑器保存WebM端到端
 
 #include <cmath>
 #include <cstdio>
@@ -139,6 +141,186 @@ int webmSelftestMain(const std::string& workDir) {
             if (pw == W && ph == H && fc == 1) pass("static encode+probe");
             else fail("static-probe", "尺寸/帧数不符");
         }
+    }
+
+    // ---- 3. 音轨编码 (#1567): 440Hz正弦1s → Opus → 双轨mux → hasAudioTrack ----
+    {
+        // 生成 1s 440Hz 正弦 48k stereo 16bit PCM
+        const int SR = 48000, DUR_N = 48000;
+        std::vector<int16_t> pcm((size_t)DUR_N * 2);
+        for (int i = 0; i < DUR_N; i++) {
+            int16_t v = (int16_t)(std::sin(2.0 * 3.14159265358979 * 440.0 * i / SR) * 12000);
+            pcm[(size_t)i * 2] = v;
+            pcm[(size_t)i * 2 + 1] = v;
+        }
+        uint16_t preSkip = 0;
+        std::vector<std::vector<uint8_t>> packets;
+        std::string aerr;
+        if (!audioc::encodePcmToOpus(pcm.data(), DUR_N, 96000, packets, &preSkip, &aerr)) {
+            cliPrint("[webm-selftest] 音轨编码不可用: %s (跳过)\n", aerr.c_str());
+        } else if (packets.size() != 50 /* 1s / 20ms */) {
+            fail("opus-packet-count", "包数不符(应50)");
+        } else {
+            // 视频轨: 10帧x0.1s = 1s (与音频等长)
+            const int W = 96, H = 64, N = 10;
+            std::vector<std::vector<uint8_t>> frames(N);
+            std::vector<const uint8_t*> fptrs;
+            std::vector<double> durs(N, 0.1);
+            for (int i = 0; i < N; i++) {
+                frames[i].assign((size_t)W * H * 4, 255);
+                for (int y = 0; y < H; y++)
+                    for (int x = 0; x < W; x++) {
+                        size_t o = ((size_t)y * W + x) * 4;
+                        frames[i][o + 0] = (uint8_t)((x * 2 + i * 20) % 256);
+                        frames[i][o + 1] = (uint8_t)((y * 4) % 256);
+                        frames[i][o + 2] = (uint8_t)((i * 25) % 256);
+                        frames[i][o + 3] = 255;
+                    }
+                fptrs.push_back(frames[i].data());
+            }
+            webmc::WebMAudioPackets audio;
+            audio.packets = packets;
+            audio.opusHead = audioc::buildOpusHead(preSkip);
+            audio.startOffsetSec = 0.0;
+            std::vector<uint8_t> out;
+            std::string err;
+            if (!webmc::encodeAnimFramesToWebM(fptrs, durs, W, H, 85, out, &err, &audio)) {
+                fail("av-mux", err.c_str());
+            } else if (!webmc::hasAudioTrack(out.data(), out.size())) {
+                fail("av-mux-audiotrack", "hasAudioTrack false");
+            } else {
+                pass("AV双轨mux + audio track");
+                // 视频轨仍可正常解码
+                std::vector<webmc::WebMFrame> dec;
+                if (!webmc::decodeWebMFrames(out.data(), out.size(), dec, &err) ||
+                    dec.size() != N)
+                    fail("av-decode-video", "视频轨解码异常");
+                else
+                    pass("AV双轨视频解码");
+                // 写文件(ffprobe人工验证)
+                std::string p = tmpPath("webm_av.webm");
+                FILE* f =
+#ifdef _WIN32
+                    _wfopen(utf8ToWideStatic(p).c_str(), L"wb");
+#else
+                    fopen(p.c_str(), "wb");
+#endif
+                if (f) { fwrite(out.data(), 1, out.size(), f); fclose(f); }
+            }
+        }
+    }
+
+    // ---- 4. 编辑器端到端 (#1567): 动画模式+帧级音频元数据 → 保存webm → 音轨 ----
+    // 链路: editorCtx(animMode+3帧层+frameMetadata audio) → editorSaveToPath(.webm)
+    //       → buildWebMAudioTrack(MF解码WAV→mix→Opus) → 双轨mux → hasAudioTrack
+    {
+        auto& ec = editor::editorCtx();
+        const int W = 96, H = 64, N = 3;
+        // 注意: 不用initCanvas(依赖ImGui IO, selftest无UI上下文) — 手工设置画布字段
+
+        // 构造动画文档: 3帧 0.2s/帧 (总0.6s)
+        ec.layers.clear();
+        ec.sourceImagePath = "";
+        ec.canvasW = W; ec.canvasH = H;   // 画布尺寸直设(绕过initCanvas的ImGui依赖)
+        ec.viewScale = 1.f; ec.viewOffsetX = ec.viewOffsetY = 0;
+        ec.animMode = true;
+        ec.animFps = 5.0; // 1/0.2
+        ec.globalQuality = 80.f; // #1567: 验证动画全局压缩质量传递
+        for (int f = 0; f < N; f++) {
+            auto l = std::make_unique<editor::Layer>("帧", W, H);
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++) {
+                    size_t o = ((size_t)y * W + x) * 4;
+                    l->pixels[o + 0] = (uint8_t)((x * 2 + f * 60) % 256);
+                    l->pixels[o + 1] = (uint8_t)((y * 4) % 256);
+                    l->pixels[o + 2] = (uint8_t)((f * 80) % 256);
+                    l->pixels[o + 3] = 255;
+                }
+            l->isAnimationFrame = true;
+            l->frameDelay = 0.2f;
+            // 帧0: 内嵌WAV(0.4s 660Hz正弦 → 48k stereo PCM16 + 44字节头)
+            if (f == 0) {
+                const int SR = 48000;
+                const int NS = SR * 2 / 5; // 0.4s
+                std::vector<uint8_t> wav;
+                auto pushU16 = [&](uint16_t v) {
+                    wav.push_back(v & 0xFF); wav.push_back(v >> 8);
+                };
+                auto pushU32 = [&](uint32_t v) {
+                    for (int i = 0; i < 4; i++) wav.push_back((v >> (i * 8)) & 0xFF);
+                };
+                const char hdr[36] = {'R','I','F','F',0,0,0,0,'W','A','V','E',
+                                      'f','m','t',' ',16,0,0,0,1,0,2,0,
+                                      (char)(SR&0xFF),(char)((SR>>8)&0xFF),0,0,
+                                      (SR*4)&0xFF,((SR*4)>>8)&0xFF,0,0,
+                                      4,0,16,0};
+                wav.insert(wav.end(), hdr, hdr + 36);
+                uint32_t dataSize = NS * 4;
+                wav.push_back('d'); wav.push_back('a'); wav.push_back('t'); wav.push_back('a');
+                pushU32(dataSize);
+                for (int i = 0; i < NS; i++) {
+                    int16_t s = (int16_t)(std::sin(2.0 * 3.14159265 * 660.0 * i / SR) * 9000);
+                    pushU16((uint16_t)s);
+                    pushU16((uint16_t)s);
+                }
+                // 修正RIFF长度
+                uint32_t riffLen = (uint32_t)(wav.size() - 8);
+                for (int i = 0; i < 4; i++) wav[4 + i] = (riffLen >> (i * 8)) & 0xFF;
+
+                fcp::FcpMetadataItem a;
+                a.name = "tone.wav";
+                a.type = "audio";
+                a.data = std::move(wav);
+                a.frame = f;
+                l->frameMetadata.push_back(std::move(a));
+            }
+            ec.layers.push_back(std::move(l));
+        }
+        ec.activeLayerIdx = 0;
+
+        std::string p = tmpPath("editor_av.webm");
+        bool ok = editor::editorSaveToPath(p);
+        if (!ok) {
+            fail("editor-webm-save", "editorSaveToPath(.webm) false");
+        } else {
+            // 读回验证
+            std::vector<uint8_t> bytes;
+            {
+                FILE* f =
+#ifdef _WIN32
+                    _wfopen(utf8ToWideStatic(p).c_str(), L"rb");
+#else
+                    fopen(p.c_str(), "rb");
+#endif
+                if (f) {
+                    fseek(f, 0, SEEK_END);
+                    long sz = ftell(f);
+                    fseek(f, 0, SEEK_SET);
+                    bytes.resize((size_t)sz);
+                    if (sz > 0 && fread(bytes.data(), 1, (size_t)sz, f) != (size_t)sz)
+                        bytes.clear();
+                    fclose(f);
+                }
+            }
+            if (bytes.empty()) {
+                fail("editor-webm-read", "保存文件读取失败");
+            } else if (!webmc::hasAudioTrack(bytes.data(), bytes.size())) {
+                fail("editor-webm-audio", "hasAudioTrack false (帧级音频未进webm)");
+            } else {
+                int pw = 0, ph = 0;
+                uint32_t fc = 0;
+                webmc::probeSize(bytes.data(), bytes.size(), pw, ph, &fc);
+                if (pw == W && ph == H && fc == N)
+                    pass("editor WebM端到端(帧级音频→A_OPUS音轨)");
+                else
+                    fail("editor-webm-probe", "视频轨尺寸/帧数不符");
+            }
+        }
+        // 清理编辑器状态(测试文档不留残留)
+        ec.layers.clear();
+        ec.animMode = false;
+        ec.canvasW = ec.canvasH = 0;
+        std::remove(p.c_str());
     }
 
     cliPrint("[webm-selftest] %s (fails=%d)\n", fails == 0 ? "ALL PASS" : "HAS FAILURES", fails);

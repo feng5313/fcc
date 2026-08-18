@@ -375,16 +375,17 @@ struct WebMMemWriter : public mkvmuxer::IMkvWriter {
 };
 
 // ============================================================================
-// muxer: AV1 OBU temporal units → WebM 容器
-// - EBML DocType=webm, V_AV1 视频轨
-// - CodecPrivate = AV1 sequence header OBU (Matroska AV1 mapping 必需)
+// muxer: AV1 OBU temporal units (+可选 Opus 音轨) → WebM 容器
+// - EBML DocType=webm, V_AV1 视频轨; audioOpus 非空时追加 A_OPUS 音轨
+// - CodecPrivate: 视频=AV1 sequence header OBU; 音频=OpusHead(19B)
 // - Colour: BT.709 + range(limited/full)
-// - 逐帧 BlockDuration (变长帧时长)
+// - 逐帧 BlockDuration (变长帧时长); 音视频时间戳归并写cluster
 // - Cues(关键帧索引) + Finalize 回填 duration
 // ============================================================================
-bool muxAv1ObusToWebM(const std::vector<Av1TempUnit>& tus,
-                      int w, int h, bool fullRange,
-                      std::vector<uint8_t>& out, std::string* err) {
+static bool muxInternal(const std::vector<Av1TempUnit>& tus,
+                        int w, int h, bool fullRange,
+                        const WebMAudioPackets* audioOpus,
+                        std::vector<uint8_t>& out, std::string* err) {
     out.clear();
     if (tus.empty() || w <= 0 || h <= 0) {
         if (err) *err = "mux参数无效";
@@ -444,21 +445,86 @@ bool muxAv1ObusToWebM(const std::vector<Av1TempUnit>& tus,
         return false;
     }
 
-    // 逐帧写入: 累计时间戳(ns) + BlockDuration
-    uint64_t tsNs = 0;
+    // ---- #1567: A_OPUS 音轨 ----
+    uint64_t atrack = 0;
+    if (audioOpus && !audioOpus->packets.empty()) {
+        if (audioOpus->opusHead.size() != 19) {
+            if (err) *err = "音频轨 CodecPrivate(OpusHead) 无效";
+            return false;
+        }
+        atrack = seg.AddAudioTrack(48000, 2, 0);
+        if (!atrack) {
+            if (err) *err = "AddAudioTrack 失败";
+            return false;
+        }
+        mkvmuxer::AudioTrack* at =
+            static_cast<mkvmuxer::AudioTrack*>(seg.GetTrackByNumber(atrack));
+        if (!at) {
+            if (err) *err = "GetTrackByNumber(audio) 失败";
+            return false;
+        }
+        at->set_codec_id(mkvmuxer::Tracks::kOpusCodecId); // A_OPUS
+        if (!at->SetCodecPrivate(audioOpus->opusHead.data(),
+                                 (uint64_t)audioOpus->opusHead.size())) {
+            if (err) *err = "SetCodecPrivate(OpusHead) 失败";
+            return false;
+        }
+        at->set_bit_depth(0); // Opus 无固定位深(浮点MDCT), 0=不定
+        // Matroska Opus 映射(规范): CodecDelay=PreSkip, SeekPreRoll=80ms
+        uint16_t preSkip = audioOpus->opusHead[10] |
+                           ((uint16_t)audioOpus->opusHead[11] << 8);
+        at->set_codec_delay((uint64_t)preSkip * 1000000000ULL / 48000ULL);
+        at->set_seek_pre_roll(80000000ULL);
+    }
+
+    // ---- 帧写入: 视频/音频时间戳归并(mkv要求cluster内block按时间升序) ----
+    struct Pending {
+        uint64_t ts;           // 绝对时间戳(ns)
+        uint64_t track;
+        bool isKey;
+        const uint8_t* data;
+        size_t size;
+        uint64_t dur;          // BlockDuration(ns); 音频包不用(等时长由下一包隐含)
+        bool hasDur;
+    };
+    std::vector<Pending> pend;
+    pend.reserve(tus.size() + (audioOpus ? audioOpus->packets.size() : 0));
+
+    // 视频: 累计时间戳
+    {
+        uint64_t tsNs = 0;
+        for (const auto& tu : tus) {
+            if (!tu.data || tu.size == 0) continue;
+            double dur = tu.durationSec > 0 ? tu.durationSec : 0.1;
+            uint64_t dns = (uint64_t)(dur * 1e9 + 0.5);
+            pend.push_back({tsNs, track, tu.isKey, tu.data, tu.size, dns, true});
+            tsNs += dns;
+        }
+    }
+    // 音频: 20ms/包, startOffset 起累计
+    if (audioOpus && atrack) {
+        double off = audioOpus->startOffsetSec > 0 ? audioOpus->startOffsetSec : 0.0;
+        uint64_t tsNs = (uint64_t)(off * 1e9 + 0.5);
+        constexpr uint64_t kPktDur = 20000000ULL; // 20ms
+        for (const auto& pkt : audioOpus->packets) {
+            if (pkt.empty()) { tsNs += kPktDur; continue; }
+            pend.push_back({tsNs, atrack, false, pkt.data(), pkt.size(), 0, false});
+            tsNs += kPktDur;
+        }
+    }
+    std::stable_sort(pend.begin(), pend.end(),
+                     [](const Pending& a, const Pending& b) { return a.ts < b.ts; });
+
     bool anyOk = false;
-    for (const auto& tu : tus) {
-        if (!tu.data || tu.size == 0) continue;
+    for (const auto& p : pend) {
         mkvmuxer::Frame frame;
-        if (!frame.Init(tu.data, (uint64_t)tu.size)) continue;
-        frame.set_track_number(track);
-        frame.set_timestamp(tsNs);
-        frame.set_is_key(tu.isKey);
-        double dur = tu.durationSec > 0 ? tu.durationSec : 0.1;
-        frame.set_duration((uint64_t)(dur * 1e9 + 0.5));
+        if (!frame.Init(p.data, (uint64_t)p.size)) continue;
+        frame.set_track_number(p.track);
+        frame.set_timestamp(p.ts);
+        frame.set_is_key(p.isKey);
+        if (p.hasDur) frame.set_duration(p.dur);
         if (!seg.AddGenericFrame(&frame)) continue;
         anyOk = true;
-        tsNs += (uint64_t)(dur * 1e9 + 0.5);
     }
     if (!anyOk) {
         if (err) *err = "所有帧写入失败";
@@ -471,14 +537,34 @@ bool muxAv1ObusToWebM(const std::vector<Av1TempUnit>& tus,
     return true;
 }
 
+bool muxAv1ObusToWebM(const std::vector<Av1TempUnit>& tus,
+                      int w, int h, bool fullRange,
+                      std::vector<uint8_t>& out, std::string* err) {
+    return muxInternal(tus, w, h, fullRange, nullptr, out, err);
+}
+
+// #1567: 视频+Opus音轨双轨 mux
+bool muxAv1OpusToWebM(const std::vector<Av1TempUnit>& tus,
+                      int w, int h, bool fullRange,
+                      const WebMAudioPackets& audio,
+                      std::vector<uint8_t>& out, std::string* err) {
+    if (audio.packets.empty() || audio.opusHead.size() != 19) {
+        if (err) *err = "音轨数据无效(空包/OpusHead缺失)";
+        return false;
+    }
+    return muxInternal(tus, w, h, fullRange, &audio, out, err);
+}
+
 // ============================================================================
-// 编码入口: RGBA帧序列 → WebM(AV1)
+// 编码入口: RGBA帧序列 → WebM(AV1) [+可选 Opus 音轨 #1567]
 // 硬编(MF AV1, NV12 limited)优先 → 软编(libaom, I420 full)回退
+// audio 非空: 双轨mux(muxAv1OpusToWebM); 失败即返回false(不静默丢音轨)
 // ============================================================================
 bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
                             const std::vector<double>& durationsSec,
                             int w, int h, int quality,
-                            std::vector<uint8_t>& out, std::string* err) {
+                            std::vector<uint8_t>& out, std::string* err,
+                            const WebMAudioPackets* audio) {
     out.clear();
     if (frames.empty() || frames.size() != durationsSec.size() || w <= 0 || h <= 0) {
         if (err) *err = "参数无效";
@@ -506,9 +592,13 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
             }
             fullRange = false; // NV12 BT.709 limited (rgbaToNv12)
             s_lastEncoder = "hw-mf-av1";
-            if (!tus.empty() && muxAv1ObusToWebM(tus, w, h, fullRange, out, err)) {
-                dbgPrint("[webm] 硬编完成: %dx%d %zu帧 %zu字节 (MF AV1)\n",
-                         w, h, hwFrames.size(), out.size());
+            bool muxOk = audio
+                ? muxAv1OpusToWebM(tus, w, h, fullRange, *audio, out, err)
+                : muxAv1ObusToWebM(tus, w, h, fullRange, out, err);
+            if (muxOk) {
+                dbgPrint("[webm] 硬编完成: %dx%d %zu帧 %zu字节 (MF AV1%s)\n",
+                         w, h, hwFrames.size(), out.size(),
+                         audio ? " + Opus音轨" : "");
                 return true;
             }
             dbgPrint("[webm] 硬编mux失败回退软编: %s\n", err ? err->c_str() : "?");
@@ -538,11 +628,15 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
         tu.durationSec = durationsSec.size() > i ? durationsSec[i] : 0.1;
         tus.push_back(tu);
     }
-    if (!muxAv1ObusToWebM(tus, w, h, true /*full*/, out, err)) {
+    bool muxOk = audio
+        ? muxAv1OpusToWebM(tus, w, h, true /*full*/, *audio, out, err)
+        : muxAv1ObusToWebM(tus, w, h, true /*full*/, out, err);
+    if (!muxOk) {
         return false;
     }
-    dbgPrint("[webm] 软编完成: %dx%d %zu帧 %zu字节 (libaom)\n",
-             w, h, obuStorage.size(), out.size());
+    dbgPrint("[webm] 软编完成: %dx%d %zu帧 %zu字节 (libaom%s)\n",
+             w, h, obuStorage.size(), out.size(),
+             audio ? " + Opus音轨" : "");
     return true;
 }
 

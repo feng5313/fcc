@@ -44,6 +44,9 @@ ehthumbs.db
 *.dmp
 *.crash
 
+# libopus clone (WebM A_OPUS audio track, cloned by build.bat)
+3rd/opus/
+
 # Editor temporary files
 *~
 .*.swp
