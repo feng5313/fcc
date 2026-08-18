@@ -43,6 +43,35 @@ bool encodePcmToOpus(const int16_t* pcm, size_t frameCount, int bitrateBps,
 // inputSampleRate=48000; preSkip 来自 encoder delay (通常 312 @ 48k)
 std::vector<uint8_t> buildOpusHead(uint16_t preSkip);
 
+// ============================================================================
+// #7490: WebM 音轨时间轴混音器 — 统一"循环动画/截断音轨"语义
+//
+// AudioTrig: 一条音频触发(已解码的条目字节+触发时刻)
+//   - frameLevel=true: 帧级条目 — 循环模式下每个动画周期重新触发
+//   - loopDefining=true: 条目名以'*'开头的文件级条目 — 定义总时长(循环动画)
+//
+// 时长规则 (#7490):
+//   存在loopDefining条目 → 以音轨时长为准, 动画帧序列循环(周期=动画总长),
+//     帧级条目每周期重触发, 文件级条目仅首周期触发一次
+//   否则 → 以动画时长为准, 全部音频在动画末尾截断
+// ============================================================================
+struct AudioTrig {
+    double startSec = 0.0;      // 首次触发时刻
+    std::vector<uint8_t> data;  // 音频文件字节(解码用)
+    std::string name;           // 原文件名(临时文件扩展名提示)
+    bool frameLevel = false;    // 帧级条目(循环时每周期重触发)
+    bool loopDefining = false;  // '*'前缀文件级条目(定义总时长=循环动画)
+    // 内部解码缓存(mixAudioToOpusTrack就地填充; 调用方勿动)
+    std::vector<int16_t> pcm48k;
+};
+
+// outPackets/outOpusHead 填充; 失败返回 false (err 填充诊断)
+// animEndSec: 动画时长(秒, 一个循环周期)
+bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
+                         std::vector<std::vector<uint8_t>>& outPackets,
+                         std::vector<uint8_t>& outOpusHead,
+                         double& outTotalSec, std::string* err = nullptr);
+
 // Opus 包时长(秒) — 20ms 固定
 constexpr double kOpusPacketDurSec = 0.020;
 

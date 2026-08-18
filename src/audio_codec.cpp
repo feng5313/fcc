@@ -7,6 +7,7 @@
 // ============================================================================
 #include "audio_codec.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "log.h"
@@ -421,6 +422,128 @@ std::vector<uint8_t> buildOpusHead(uint16_t preSkip) {
     head[16] = 0; head[17] = 0;           // OutputGain = 0
     head[18] = 0;                         // MappingFamily = 0 (stereo)
     return head;
+}
+
+// ============================================================================
+// #7490: WebM 音轨时间轴混音器 — 循环动画('*'文件级音频) / 截断音轨(默认)
+// ============================================================================
+bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
+                         std::vector<std::vector<uint8_t>>& outPackets,
+                         std::vector<uint8_t>& outOpusHead,
+                         double& outTotalSec, std::string* err) {
+    outPackets.clear();
+    outOpusHead.clear();
+    outTotalSec = 0.0;
+    auto setError = [&](const std::string& msg) {
+        if (err) *err = msg;
+        return false;
+    };
+
+    // 有效条目过滤(空数据剔除)
+    std::vector<AudioTrig*> live;
+    for (auto& t : trigs)
+        if (!t.data.empty() && t.startSec >= 0.0) live.push_back(&t);
+    if (live.empty() || animEndSec <= 0.0) {
+        outTotalSec = 0.0;
+        return true; // 无有效音频 → 无音轨(调用方降级纯视频)
+    }
+
+    constexpr int kSR = 48000, kCh = 2;
+
+    // 解码全部条目 → 48k stereo PCM (解码结果就地缓存回 trig, 同条目只解一次)
+    struct Clip {
+        std::vector<int16_t>* pcm = nullptr;
+        double startSec = 0.0;
+        AudioTrig* trig = nullptr;
+    };
+    std::vector<Clip> clips;
+    clips.reserve(live.size());
+    for (auto* t : live) {
+        if (t->pcm48k.empty()) {
+            std::string derr;
+            if (!decodeAudioToStereo48k(t->data.data(), t->data.size(), t->pcm48k,
+                                        &derr, t->name.c_str())) {
+                return setError("音频元数据解码失败[" + t->name + "]: " + derr);
+            }
+            if (t->pcm48k.empty()) {
+                return setError("音频元数据解码为空[" + t->name + "]");
+            }
+        }
+        Clip c;
+        c.pcm = &t->pcm48k;
+        c.startSec = t->startSec;
+        c.trig = t;
+        clips.push_back(c);
+    }
+    auto clipDurSec = [&](const Clip& c) {
+        return (double)(c.pcm->size() / kCh) / kSR;
+    };
+
+    // ---- 时长规则 (#7490) ----
+    bool anyLoop = false;
+    for (auto* t : live)
+        if (t->loopDefining) { anyLoop = true; break; }
+
+    double totalSec;
+    if (anyLoop) {
+        // 循环模式: 以音轨时长为准('*'条目结束时刻), 动画按周期循环
+        totalSec = animEndSec;
+        for (auto& c : clips) {
+            if (!c.trig->loopDefining) continue;
+            double e = c.startSec + clipDurSec(c);
+            if (e > totalSec) totalSec = e;
+        }
+    } else {
+        // 截断模式: 以动画时长为准
+        totalSec = animEndSec;
+    }
+    if (totalSec <= 0.0) {
+        outTotalSec = 0.0;
+        return true;
+    }
+
+    size_t totalFrames = (size_t)(totalSec * kSR + 0.5);
+    if (totalFrames == 0) {
+        outTotalSec = 0.0;
+        return true;
+    }
+
+    // ---- 混音 ----
+    // 截断模式: 每条clip只触发一次, 溢出部分丢弃(截断)
+    // 循环模式: 帧级条目每周期重触发(startSec+K*animEnd); 文件级条目仅首周期
+    std::vector<int32_t> mix(totalFrames * kCh, 0);
+    auto addClip = [&](const std::vector<int16_t>& pcm, double startSec) {
+        size_t sf = (size_t)(startSec * kSR + 0.5);
+        if (sf >= totalFrames) return;
+        size_t n = std::min(pcm.size() / kCh, totalFrames - sf);
+        for (size_t i = 0; i < n * kCh; i++)
+            mix[sf * kCh + i] += pcm[i];
+    };
+    for (auto& c : clips) {
+        addClip(*c.pcm, c.startSec);
+        if (anyLoop && c.trig->frameLevel) {
+            // 帧级条目周期重触发, 直到总长末尾
+            for (double s = c.startSec + animEndSec; s < totalSec; s += animEndSec)
+                addClip(*c.pcm, s);
+        }
+    }
+    // clamp → int16
+    std::vector<int16_t> pcm16(totalFrames * kCh);
+    for (size_t i = 0; i < pcm16.size(); i++) {
+        int32_t v = mix[i];
+        pcm16[i] = (int16_t)std::clamp(v, -32768, 32767);
+    }
+
+    // Opus 编码 (96kbps stereo; Opus有损但透明级)
+    uint16_t preSkip = 0;
+    std::string eerr;
+    if (!encodePcmToOpus(pcm16.data(), totalFrames, 96000, outPackets, &preSkip,
+                         &eerr)) {
+        return setError("Opus编码失败: " + eerr);
+    }
+    outOpusHead = buildOpusHead(preSkip);
+    outTotalSec = totalSec;
+    return true;
 }
 
 } // namespace audioc

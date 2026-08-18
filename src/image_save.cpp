@@ -750,74 +750,77 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
                     cliPrint("  FCP解码完成: %d帧 %dx%d (fps=%.2f)\n",
                              (int)frames.size(), cw, ch, doc.anim.fps);
 
-                    // 音频元数据 → Opus音轨 (#1567)
-                    // - 帧级条目: 帧起始触发(#7418语义, 与编辑器保存一致)
-                    // - 文件级条目: 转换场景=文件主音轨 → 时间轴0起播
-                    //   (编辑器动画播放不播文件级音频, 但转换到通用视频格式时
-                    //    用户意图明确: 音乐必须进入webm, 不静默丢弃)
+                    // 音频元数据 → Opus音轨 (#1567/#7490)
+                    // 时长规则: 文件级条目名以'*'开头→以音轨时长为准循环动画;
+                    //           否则以动画时长为准截断音轨
+                    // 帧级条目=帧起始触发(循环时每周期重触发); 文件级=时间轴0起播
                     webmc::WebMAudioPackets audioTrack;
+                    double audioTotalSec = 0.0;
                     {
-                        struct Trig { double startSec; const fcp::FcpMetadataItem* item; };
-                        std::vector<Trig> trigs;
+                        std::vector<audioc::AudioTrig> trigs;
                         double acc = 0.0;
                         for (auto* l : frames) {
-                            for (auto& fm : l->frameMetadata)
-                                if (fm.isAudio() && !fm.data.empty())
-                                    trigs.push_back({acc, &fm});
+                            for (auto& fm : l->frameMetadata) {
+                                if (!fm.isAudio() || fm.data.empty()) continue;
+                                audioc::AudioTrig t;
+                                t.startSec = acc;
+                                t.data = fm.data;
+                                t.name = fm.name;
+                                t.frameLevel = true;
+                                trigs.push_back(std::move(t));
+                            }
                             acc += l->frameDurationSec > 0 ? l->frameDurationSec : 0.1;
                         }
-                        for (auto& mi : doc.metadataItems)
-                            if (mi.isAudio() && !mi.data.empty() && mi.frame < 0)
-                                trigs.push_back({0.0, &mi});
+                        double animEndSec = acc;
+                        for (auto& mi : doc.metadataItems) {
+                            if (!mi.isAudio() || mi.data.empty() || mi.frame >= 0)
+                                continue;
+                            audioc::AudioTrig t;
+                            t.startSec = 0.0;
+                            t.data = mi.data;
+                            t.name = mi.name;
+                            t.frameLevel = false;
+                            t.loopDefining = !mi.name.empty() && mi.name[0] == '*';
+                            trigs.push_back(std::move(t));
+                        }
                         if (!trigs.empty()) {
-                            constexpr int kSR = 48000, kCh = 2;
-                            struct Dec { std::vector<int16_t> pcm; double startSec; };
-                            std::vector<Dec> decs;
-                            decs.reserve(trigs.size());
-                            for (auto& t : trigs) {
-                                Dec d;
-                                std::string derr;
-                                if (!audioc::decodeAudioToStereo48k(t.item->data.data(),
-                                                                     t.item->data.size(),
-                                                                     d.pcm, &derr,
-                                                                     t.item->name.c_str())) {
-                                    cliPrint("错误: 音频元数据解码失败[%s]: %s\n",
-                                             t.item->name.c_str(), derr.c_str());
-                                    return false;
-                                }
-                                d.startSec = t.startSec;
-                                decs.push_back(std::move(d));
+                            std::string merr;
+                            if (!audioc::mixAudioToOpusTrack(trigs, animEndSec,
+                                                             audioTrack.packets,
+                                                             audioTrack.opusHead,
+                                                             audioTotalSec, &merr)) {
+                                cliPrint("错误: %s\n", merr.c_str());
+                                return false;
                             }
-                            double mixEnd = acc;
-                            for (auto& d : decs) {
-                                double e = d.startSec + (double)(d.pcm.size() / kCh) / kSR;
-                                if (e > mixEnd) mixEnd = e;
+                            if (!audioTrack.packets.empty())
+                                cliPrint("  音轨: %zu条音频 → %zu Opus包 (%.2fs, %s)\n",
+                                         trigs.size(), audioTrack.packets.size(),
+                                         audioTotalSec,
+                                         audioTotalSec > animEndSec + 1e-9
+                                             ? "动画循环" : "音轨截断");
+                        }
+
+                        // #7490 循环模式: 视频帧序列循环扩展对齐音轨总长
+                        if (!audioTrack.packets.empty() &&
+                            audioTotalSec > animEndSec + 1e-9) {
+                            std::vector<const uint8_t*> loopFptrs;
+                            std::vector<double> loopDurs;
+                            double lacc = 0.0;
+                            size_t i = 0;
+                            while (lacc < audioTotalSec - 1e-9 &&
+                                   loopFptrs.size() < 100000) {
+                                double d = durs[i % durs.size()];
+                                if (lacc + d > audioTotalSec) d = audioTotalSec - lacc;
+                                if (d <= 1e-9) break;
+                                loopFptrs.push_back(fptrs[i % fptrs.size()]);
+                                loopDurs.push_back(d);
+                                lacc += d;
+                                i++;
                             }
-                            size_t totalFrames = (size_t)(mixEnd * kSR + 0.5);
-                            if (totalFrames > 0) {
-                                std::vector<int32_t> mix(totalFrames * kCh, 0);
-                                for (auto& d : decs) {
-                                    size_t sf = (size_t)(d.startSec * kSR + 0.5);
-                                    if (sf >= totalFrames) continue;
-                                    size_t n = std::min(d.pcm.size() / kCh, totalFrames - sf);
-                                    for (size_t i = 0; i < n * kCh; i++)
-                                        mix[sf * kCh + i] += d.pcm[i];
-                                }
-                                std::vector<int16_t> pcm16(totalFrames * kCh);
-                                for (size_t i = 0; i < pcm16.size(); i++)
-                                    pcm16[i] = (int16_t)std::clamp(mix[i], -32768, 32767);
-                                uint16_t preSkip = 0;
-                                std::string eerr;
-                                if (!audioc::encodePcmToOpus(pcm16.data(), totalFrames, 96000,
-                                                              audioTrack.packets, &preSkip,
-                                                              &eerr)) {
-                                    cliPrint("错误: Opus编码失败: %s\n", eerr.c_str());
-                                    return false;
-                                }
-                                audioTrack.opusHead = audioc::buildOpusHead(preSkip);
-                                cliPrint("  音轨: %zu条音频 → %zu Opus包 (%.2fs)\n",
-                                         trigs.size(), audioTrack.packets.size(), mixEnd);
-                            }
+                            cliPrint("  循环: 动画%.2fs × N → 视频%zu帧 %.2fs (对齐音轨)\n",
+                                     animEndSec, loopFptrs.size(), lacc);
+                            fptrs = std::move(loopFptrs);
+                            durs = std::move(loopDurs);
                         }
                     }
                     webmc::WebMAudioPackets* audio =

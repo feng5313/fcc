@@ -323,6 +323,198 @@ int webmSelftestMain(const std::string& workDir) {
         std::remove(p.c_str());
     }
 
+    // ---- 5. #7490 时长规则: 混音器循环/截断语义 ----
+    // 内嵌WAV构造: 1.0s 440Hz正弦(>动画0.6s) 验证两种模式
+    {
+        auto makeWav = [](double durSec, int hz, int amp) {
+            const int SR = 48000;
+            const int NS = (int)(SR * durSec);
+            std::vector<uint8_t> wav;
+            auto pushU16 = [&](uint16_t v) {
+                wav.push_back(v & 0xFF); wav.push_back(v >> 8);
+            };
+            auto pushU32 = [&](uint32_t v) {
+                for (int i = 0; i < 4; i++) wav.push_back((v >> (i * 8)) & 0xFF);
+            };
+            const char hdr[36] = {'R','I','F','F',0,0,0,0,'W','A','V','E',
+                                  'f','m','t',' ',16,0,0,0,1,0,2,0,
+                                  (char)(SR&0xFF),(char)((SR>>8)&0xFF),0,0,
+                                  (char)((SR*4)&0xFF),(char)(((SR*4)>>8)&0xFF),0,0,
+                                  4,0,16,0};
+            wav.insert(wav.end(), hdr, hdr + 36);
+            wav.push_back('d'); wav.push_back('a'); wav.push_back('t'); wav.push_back('a');
+            pushU32((uint32_t)(NS * 4));
+            for (int i = 0; i < NS; i++) {
+                int16_t s = (int16_t)(std::sin(2.0 * 3.14159265 * hz * i / SR) * amp);
+                pushU16((uint16_t)s);
+                pushU16((uint16_t)s);
+            }
+            uint32_t riffLen = (uint32_t)(wav.size() - 8);
+            for (int i = 0; i < 4; i++) wav[4 + i] = (riffLen >> (i * 8)) & 0xFF;
+            return wav;
+        };
+
+        // 5a. 截断模式(默认): '*'前缀无 → 总长=动画0.6s, 音频1.0s截断
+        {
+            std::vector<audioc::AudioTrig> trigs;
+            audioc::AudioTrig t;
+            t.startSec = 0.0;
+            t.data = makeWav(1.0, 440, 9000);
+            t.name = "music.wav";
+            t.frameLevel = false;
+            t.loopDefining = false;
+            trigs.push_back(std::move(t));
+            std::vector<std::vector<uint8_t>> pkts;
+            std::vector<uint8_t> head;
+            double totalSec = 0;
+            std::string merr;
+            if (!audioc::mixAudioToOpusTrack(trigs, 0.6, pkts, head, totalSec, &merr)) {
+                fail("mix-truncate", merr.c_str());
+            } else if (std::fabs(totalSec - 0.6) > 0.01) {
+                fail("mix-truncate", "总长应=动画0.6s(截断)");
+            } else if (pkts.size() != 30 /*0.6s/20ms*/) {
+                fail("mix-truncate", "Opus包数应30");
+            } else {
+                pass("混音器截断模式(音频1.0s→0.6s截断)");
+            }
+        }
+
+        // 5b. 循环模式('*'前缀): 总长=音轨1.0s, 动画0.6s循环
+        {
+            std::vector<audioc::AudioTrig> trigs;
+            audioc::AudioTrig t;
+            t.startSec = 0.0;
+            t.data = makeWav(1.0, 440, 9000);
+            t.name = "*music.wav";
+            t.frameLevel = false;
+            t.loopDefining = true;
+            trigs.push_back(std::move(t));
+            std::vector<std::vector<uint8_t>> pkts;
+            std::vector<uint8_t> head;
+            double totalSec = 0;
+            std::string merr;
+            if (!audioc::mixAudioToOpusTrack(trigs, 0.6, pkts, head, totalSec, &merr)) {
+                fail("mix-loop", merr.c_str());
+            } else if (std::fabs(totalSec - 1.0) > 0.01) {
+                fail("mix-loop", "总长应=音轨1.0s(循环)");
+            } else if (pkts.size() != 50 /*1.0s/20ms*/) {
+                fail("mix-loop", "Opus包数应50");
+            } else {
+                pass("混音器循环模式('*'音轨1.0s为准)");
+            }
+        }
+
+        // 5c. 循环模式+帧级条目: 帧级0.3s触发 → 第2周期0.9s重触发, 总长1.0s内
+        {
+            std::vector<audioc::AudioTrig> trigs;
+            audioc::AudioTrig tf;
+            tf.startSec = 0.3;
+            tf.data = makeWav(0.2, 660, 9000);
+            tf.name = "fx.wav";
+            tf.frameLevel = true;
+            tf.loopDefining = false;
+            trigs.push_back(std::move(tf));
+            audioc::AudioTrig tm;
+            tm.startSec = 0.0;
+            tm.data = makeWav(1.0, 440, 6000);
+            tm.name = "*music.wav";
+            tm.frameLevel = false;
+            tm.loopDefining = true;
+            trigs.push_back(std::move(tm));
+            std::vector<std::vector<uint8_t>> pkts;
+            std::vector<uint8_t> head;
+            double totalSec = 0;
+            std::string merr;
+            if (!audioc::mixAudioToOpusTrack(trigs, 0.6, pkts, head, totalSec, &merr)) {
+                fail("mix-loop-frame", merr.c_str());
+            } else if (std::fabs(totalSec - 1.0) > 0.01) {
+                fail("mix-loop-frame", "总长应=音轨1.0s");
+            } else if (pkts.size() != 50) {
+                fail("mix-loop-frame", "Opus包数应50");
+            } else {
+                pass("混音器循环+帧级重触发");
+            }
+        }
+
+        // 5d. 编辑器端到端循环: 文件级'*'音频 → 保存webm帧序列循环扩展
+        {
+            auto& ec = editor::editorCtx();
+            const int W = 64, H = 48, N = 3;
+            ec.layers.clear();
+            ec.sourceImagePath = "";
+            ec.canvasW = W; ec.canvasH = H;
+            ec.viewScale = 1.f; ec.viewOffsetX = ec.viewOffsetY = 0;
+            ec.animMode = true;
+            ec.animFps = 5.0;
+            ec.globalQuality = 75.f;
+            ec.metadataItems.clear();
+            for (int f = 0; f < N; f++) {
+                auto l = std::make_unique<editor::Layer>("帧", W, H);
+                for (int y = 0; y < H; y++)
+                    for (int x = 0; x < W; x++) {
+                        size_t o = ((size_t)y * W + x) * 4;
+                        l->pixels[o + 0] = (uint8_t)((x * 4 + f * 80) % 256);
+                        l->pixels[o + 1] = (uint8_t)((y * 5) % 256);
+                        l->pixels[o + 2] = (uint8_t)((f * 80) % 256);
+                        l->pixels[o + 3] = 255;
+                    }
+                l->isAnimationFrame = true;
+                l->frameDelay = 0.2f;
+                ec.layers.push_back(std::move(l));
+            }
+            ec.activeLayerIdx = 0;
+            // 文件级'*'音频(1.0s) → 循环: 动画0.6s → 总1.0s
+            fcp::FcpMetadataItem a;
+            a.name = "*tone.wav";
+            a.type = "audio";
+            a.data = makeWav(1.0, 440, 9000);
+            a.frame = -1;
+            ec.metadataItems.push_back(std::move(a));
+
+            std::string p = tmpPath("editor_loop.webm");
+            bool ok = editor::editorSaveToPath(p);
+            if (!ok) {
+                fail("editor-webm-loop", "editorSaveToPath(.webm) false");
+            } else {
+                std::vector<uint8_t> bytes;
+                FILE* f =
+#ifdef _WIN32
+                    _wfopen(utf8ToWideStatic(p).c_str(), L"rb");
+#else
+                    fopen(p.c_str(), "rb");
+#endif
+                if (f) {
+                    fseek(f, 0, SEEK_END);
+                    long sz = ftell(f);
+                    fseek(f, 0, SEEK_SET);
+                    bytes.resize((size_t)sz);
+                    if (sz > 0 && fread(bytes.data(), 1, (size_t)sz, f) != (size_t)sz)
+                        bytes.clear();
+                    fclose(f);
+                }
+                if (bytes.empty()) {
+                    fail("editor-webm-loop", "读取失败");
+                } else if (!webmc::hasAudioTrack(bytes.data(), bytes.size())) {
+                    fail("editor-webm-loop", "hasAudioTrack false");
+                } else {
+                    int pw = 0, ph = 0;
+                    uint32_t fc = 0;
+                    webmc::probeSize(bytes.data(), bytes.size(), pw, ph, &fc);
+                    // 0.6s动画(3帧0.2s)循环到1.0s → 5帧(0.2×5=1.0)
+                    if (pw == W && ph == H && fc == 5)
+                        pass("editor WebM循环('*'音频→帧序列循环5帧)");
+                    else
+                        fail("editor-webm-loop", "帧数应5(循环扩展)");
+                }
+            }
+            ec.layers.clear();
+            ec.animMode = false;
+            ec.metadataItems.clear();
+            ec.canvasW = ec.canvasH = 0;
+            std::remove(p.c_str());
+        }
+    }
+
     cliPrint("[webm-selftest] %s (fails=%d)\n", fails == 0 ? "ALL PASS" : "HAS FAILURES", fails);
     return fails;
 }
