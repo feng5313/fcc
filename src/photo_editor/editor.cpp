@@ -2503,7 +2503,7 @@ static bool buildWebMAudioTrack(const std::vector<double>& frameStarts,
         DecodedAudio d;
         std::string derr;
         if (!audioc::decodeAudioToStereo48k(t.item->data.data(), t.item->data.size(),
-                                             d.pcm, &derr)) {
+                                             d.pcm, &derr, t.item->name.c_str())) {
             err = std::string("音频元数据解码失败[") + t.item->name + "]: " + derr;
             return false;
         }

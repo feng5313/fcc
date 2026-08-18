@@ -124,6 +124,8 @@ private:
 };
 
 // MF 单次初始化(懒加载, 进程级一次)
+// 注: MFSTARTUP_LITE 不启动 MF 工作队列, SourceReader 内部依赖之会失败
+// (firework_sfx 同用 NORMAL 模式, 已验证) — 必须 MFStartup(MF_VERSION)=NORMAL
 static bool ensureMfStarted(std::string& err) {
     static LONG s_mfState = 0; // 0=未启动 2=OK 3=失败
     static std::string s_mfErr;
@@ -132,10 +134,12 @@ static bool ensureMfStarted(std::string& err) {
         err = s_mfErr;
         return false;
     }
-    HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_LITE);
+    HRESULT hr = MFStartup(MF_VERSION); // MFSTARTUP_NORMAL: 含工作队列
     if (FAILED(hr)) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "MFStartup 失败 hr=0x%08lX", (unsigned long)hr);
         s_mfState = 3;
-        s_mfErr = "MFStartup 失败";
+        s_mfErr = buf;
         err = s_mfErr;
         return false;
     }
@@ -144,83 +148,192 @@ static bool ensureMfStarted(std::string& err) {
 }
 
 bool decodeAudioToStereo48k(const uint8_t* data, size_t size,
-                            std::vector<int16_t>& outPcm, std::string* err) {
+                            std::vector<int16_t>& outPcm, std::string* err,
+                            const char* nameHint) {
     outPcm.clear();
-    auto setError = [&](const char* msg) {
+    auto setError = [&](const std::string& msg) {
         if (err) *err = msg;
         return false;
+    };
+    auto hresultStr = [](HRESULT hr) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "hr=0x%08lX", (unsigned long)hr);
+        return std::string(buf);
     };
     if (!data || size < 64) return setError("音频数据无效");
 
     {
         std::string mfErr;
-        if (!ensureMfStarted(mfErr)) return setError(mfErr.c_str());
+        if (!ensureMfStarted(mfErr)) return setError(mfErr);
     }
 
     using Microsoft::WRL::ComPtr;
     // COM: SourceReader 需要初始化过 COM 的线程; 已初始化(任意模式)则复用
-    HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    // (firework_sfx 用 MULTITHREADED, 已验证)
+    HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     bool needCoUninit = SUCCEEDED(hrCo);
 
-    ComPtr<IMFByteStream> stream(new MemByteStream(data, size));
-    ComPtr<IMFSourceReader> reader;
-    HRESULT hr = MFCreateSourceReaderFromByteStream(stream.Get(), nullptr, &reader);
-    bool ok = false;
-    if (FAILED(hr) || !reader) {
-        setError("无法创建 SourceReader (格式不支持?)");
-    } else {
+    auto readAllPcm = [&](IMFSourceReader* reader, std::string& rerr) {
+        for (;;) {
+            DWORD streamIdx = 0, flags = 0;
+            LONGLONG ts = 0;
+            ComPtr<IMFSample> sample;
+            HRESULT hr = reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0,
+                                            &streamIdx, &flags, &ts, &sample);
+            if (FAILED(hr)) {
+                rerr = "ReadSample 失败 " + hresultStr(hr);
+                return false;
+            }
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return true;
+            if (!sample) continue;
+            ComPtr<IMFMediaBuffer> buffer;
+            if (FAILED(sample->ConvertToContiguousBuffer(&buffer)) || !buffer)
+                continue;
+            BYTE* ptr = nullptr;
+            DWORD maxLen = 0, curLen = 0;
+            if (FAILED(buffer->Lock(&ptr, &maxLen, &curLen)) || !ptr || curLen == 0) {
+                if (ptr) buffer->Unlock();
+                continue;
+            }
+            size_t old = outPcm.size();
+            outPcm.resize(old + curLen / 2);
+            memcpy(outPcm.data() + old, ptr, curLen);
+            buffer->Unlock();
+        }
+    };
+
+    auto decodeViaReader = [&](IMFSourceReader* reader, std::string& rerr) {
         // 目标格式: PCM 16bit / 48kHz / 立体声
         ComPtr<IMFMediaType> outType;
-        hr = MFCreateMediaType(&outType);
+        HRESULT hr = MFCreateMediaType(&outType);
         if (FAILED(hr)) {
-            setError("MFCreateMediaType 失败");
-        } else {
-            outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-            outType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
-            outType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-            outType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
-            outType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2);
-            hr = reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM,
-                                             nullptr, outType.Get());
-            if (FAILED(hr)) {
-                setError("音频流转码为 48k/2ch/16bit 失败");
-            } else {
-                for (;;) {
-                    DWORD streamIdx = 0, flags = 0;
-                    LONGLONG ts = 0;
-                    ComPtr<IMFSample> sample;
-                    hr = reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0,
-                                            &streamIdx, &flags, &ts, &sample);
-                    if (FAILED(hr)) break;
-                    if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
-                    if (!sample) continue;
-                    ComPtr<IMFMediaBuffer> buffer;
-                    if (FAILED(sample->ConvertToContiguousBuffer(&buffer)) || !buffer)
-                        continue;
-                    BYTE* ptr = nullptr;
-                    DWORD maxLen = 0, curLen = 0;
-                    if (FAILED(buffer->Lock(&ptr, &maxLen, &curLen)) || !ptr || curLen == 0) {
-                        if (ptr) buffer->Unlock();
-                        continue;
-                    }
-                    size_t old = outPcm.size();
-                    outPcm.resize(old + curLen / 2);
-                    memcpy(outPcm.data() + old, ptr, curLen);
-                    buffer->Unlock();
-                }
-                ok = !outPcm.empty();
-                if (!ok) setError("解码结果为空");
+            rerr = "MFCreateMediaType 失败 " + hresultStr(hr);
+            return false;
+        }
+        outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+        outType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+        outType->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+        outType->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000);
+        outType->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2);
+        hr = reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+                                         nullptr, outType.Get());
+        if (FAILED(hr)) {
+            rerr = "音频流转码为 48k/2ch/16bit 失败 " + hresultStr(hr);
+            return false;
+        }
+        // 校验实际格式(通道/采样率按需回退处理)
+        ComPtr<IMFMediaType> actual;
+        if (SUCCEEDED(reader->GetCurrentMediaType(
+                (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, &actual)) && actual) {
+            UINT32 ch = 0, sr = 0;
+            actual->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &ch);
+            actual->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sr);
+            if (ch != 2 || sr != 48000) {
+                rerr = "SourceReader 未提供 48k/2ch 输出 (实际 " +
+                       std::to_string(sr) + "Hz/" + std::to_string(ch) + "ch)";
+                return false;
             }
         }
+        return readAllPcm(reader, rerr);
+    };
+
+    // ---- 路径1: 内存 ByteStream (零临时文件) ----
+    bool ok = false;
+    std::string lastErr;
+    {
+        ComPtr<IMFByteStream> stream(new MemByteStream(data, size));
+        ComPtr<IMFSourceReader> reader;
+        HRESULT hr = MFCreateSourceReaderFromByteStream(stream.Get(), nullptr, &reader);
+        if (SUCCEEDED(hr) && reader) {
+            ok = decodeViaReader(reader.Get(), lastErr);
+            if (ok && outPcm.empty()) {
+                ok = false;
+                lastErr = "解码结果为空";
+            }
+        } else {
+            lastErr = "MFCreateSourceReaderFromByteStream 失败 " + hresultStr(hr);
+        }
     }
-    reader.Reset();
-    stream.Reset();
-    if (needCoUninit) CoUninitialize();
-    return ok;
+
+    // ---- 路径2(回退): 临时文件 + 扩展名探测 (firework_sfx 已验证模式) ----
+    // SourceReader 按扩展名/content-type 选 byte-stream handler; 内存流无文件名,
+    // 某些 handler(WAV/mp3 部分 SKU)注册为仅 URL 源 — 回退保证兼容
+    if (!ok) {
+        char tempDir[MAX_PATH + 1] = {};
+        char tempPath[MAX_PATH + 1] = {};
+        if (GetTempPathA(MAX_PATH, tempDir) != 0 &&
+            GetTempFileNameA(tempDir, "fca", 0, tempPath) != 0) {
+            // 扩展名: 优先 nameHint(元数据原名), 无提示时魔数嗅探, 默认 .wav
+            // (MF 按扩展名选 byte-stream handler; 错误扩展名直接解析失败)
+            const char* ext = ".wav";
+            {
+                const char* hintExt = nullptr;
+                if (nameHint && *nameHint) {
+                    const char* dot = strrchr(nameHint, '.');
+                    if (dot && dot[1]) hintExt = dot + 1;
+                }
+                auto hasExt = [&](const char* want) {
+                    return hintExt && _stricmp(hintExt, want) == 0;
+                };
+                if (hasExt("mp3") || (size > 3 && data[0] == 'I' && data[1] == 'D' &&
+                                      data[2] == '3')) {
+                    ext = ".mp3";
+                } else if (hasExt("m4a") || hasExt("mp4") || hasExt("aac") ||
+                           (size > 11 && data[4] == 'f' && data[5] == 't' &&
+                            data[6] == 'y' && data[7] == 'p')) {
+                    ext = ".m4a";
+                } else if (hasExt("flac") || (size > 4 && data[0] == 'f' &&
+                                              data[1] == 'L' && data[2] == 'a' &&
+                                              data[3] == 'C')) {
+                    ext = ".flac";
+                } else if (hasExt("ogg") || hasExt("oga") || hasExt("opus") ||
+                           (size > 4 && data[0] == 'O' && data[1] == 'g' &&
+                            data[2] == 'g' && data[3] == 'S')) {
+                    ext = ".ogg";
+                } else if (hintExt) {
+                    ext = ""; // 未知类型: 无扩展名(MF 全 handler 探测)
+                }
+            }
+            std::string auPath = std::string(tempPath) + ext;
+            DeleteFileA(tempPath);
+            HANDLE h = CreateFileA(auPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                DWORD wr = 0;
+                BOOL wok = WriteFile(h, data, (DWORD)size, &wr, nullptr);
+                CloseHandle(h);
+                if (wok && wr == size) {
+                    wchar_t wpath[MAX_PATH + 8] = {};
+                    MultiByteToWideChar(CP_ACP, 0, auPath.c_str(), -1, wpath, MAX_PATH + 7);
+                    ComPtr<IMFSourceReader> reader;
+                    HRESULT hr = MFCreateSourceReaderFromURL(wpath, nullptr, &reader);
+                    if (SUCCEEDED(hr) && reader) {
+                        std::string ferr;
+                        ok = decodeViaReader(reader.Get(), ferr);
+                        if (ok && outPcm.empty()) {
+                            ok = false;
+                            ferr = "解码结果为空";
+                        }
+                        if (!ok) lastErr = ferr; // 临时文件路径也失败→保留其诊断
+                    } else {
+                        lastErr = "MFCreateSourceReaderFromURL 失败 " + hresultStr(hr);
+                    }
+                } else {
+                    lastErr = "临时文件写入失败";
+                }
+                DeleteFileA(auPath.c_str());
+            }
+        }
+        if (ok) dbgPrint("[audio_codec] 内存流失败, 临时文件路径成功\n");
+    }
+
+    if (!ok) return setError(lastErr);
+    return true;
 }
 #else // !_WIN32
 bool decodeAudioToStereo48k(const uint8_t*, size_t,
-                            std::vector<int16_t>&, std::string* err) {
+                            std::vector<int16_t>&, std::string* err,
+                            const char*) {
     if (err) *err = "仅 Windows(Media Foundation) 支持音频解码";
     return false;
 }

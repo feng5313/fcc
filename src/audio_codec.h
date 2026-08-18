@@ -20,9 +20,11 @@ namespace audioc {
 // ============================================================================
 // 音频解码: 音频文件字节 → 48kHz/2ch/16bit 交错 PCM
 // 失败返回 false (err 填充诊断)。仅 Windows(Media Foundation); 其他平台恒 false
+// nameHint: 元数据原文件名(可空) — 回退临时文件路径按扩展名选 MF handler
 // ============================================================================
 bool decodeAudioToStereo48k(const uint8_t* data, size_t size,
-                            std::vector<int16_t>& outPcm, std::string* err = nullptr);
+                            std::vector<int16_t>& outPcm, std::string* err = nullptr,
+                            const char* nameHint = nullptr);
 
 // ============================================================================
 // Opus 编码: 48kHz/2ch/16bit PCM → Opus 包序列

@@ -252,7 +252,7 @@ int webmSelftestMain(const std::string& workDir) {
                 const char hdr[36] = {'R','I','F','F',0,0,0,0,'W','A','V','E',
                                       'f','m','t',' ',16,0,0,0,1,0,2,0,
                                       (char)(SR&0xFF),(char)((SR>>8)&0xFF),0,0,
-                                      (SR*4)&0xFF,((SR*4)>>8)&0xFF,0,0,
+                                      (char)((SR*4)&0xFF),(char)(((SR*4)>>8)&0xFF),0,0,
                                       4,0,16,0};
                 wav.insert(wav.end(), hdr, hdr + 36);
                 uint32_t dataSize = NS * 4;

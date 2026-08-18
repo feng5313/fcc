@@ -33,6 +33,7 @@
 #include "fcp_format.h"
 #include "avif_codec.h"
 #include "webm_codec.h"
+#include "audio_codec.h"  // #1567: FCP音频元数据→Opus音轨
 
 #include <filesystem>
 #include <algorithm>
@@ -709,6 +710,141 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
     // WebM 输出: 动画源(GIF/ANI/动画WebP/动画AVIF/FCP动画) → WebM(AV1);
     // 静态源 → 单帧 WebM
     if (fmt == Fmt::WebM) {
+        // ---- #1567: FCP动画源 → 全保真转换(loadFcp: 真实帧时长+帧级音频音轨) ----
+        {
+            std::string se = srcFs.extension().string();
+            std::transform(se.begin(), se.end(), se.begin(), ::tolower);
+            if (se == ".fcp") {
+                fcp::FcpDocument doc;
+                if (fcp::loadFcp(srcPath, doc) && doc.anim.enabled && !doc.layers.empty()) {
+                    // 动画帧层(按stack.xml顺序=播放顺序); 帧像素铺画布(左上对齐)
+                    std::vector<const fcp::FcpLayerInfo*> frames;
+                    for (auto& l : doc.layers)
+                        if (l.isAnimationFrame && l.w > 0 && l.h > 0)
+                            frames.push_back(&l);
+                    if (frames.empty()) {
+                        cliPrint("错误: FCP动画无有效帧层: %s\n", srcPath.c_str());
+                        return false;
+                    }
+                    const int cw = doc.canvasW, ch = doc.canvasH;
+                    std::vector<std::vector<uint8_t>> staging; // 画布化staging帧
+                    std::vector<const uint8_t*> fptrs;
+                    std::vector<double> durs;
+                    fptrs.reserve(frames.size());
+                    durs.reserve(frames.size());
+                    for (auto* l : frames) {
+                        if (l->w == cw && l->h == ch) {
+                            fptrs.push_back(l->rgba.data());
+                        } else {
+                            std::vector<uint8_t> snap((size_t)cw * ch * 4, 0);
+                            int copyW = std::min(l->w, cw), copyH = std::min(l->h, ch);
+                            for (int y = 0; y < copyH; y++)
+                                memcpy(snap.data() + (size_t)y * cw * 4,
+                                       l->rgba.data() + (size_t)y * l->w * 4,
+                                       (size_t)copyW * 4);
+                            fptrs.push_back(snap.data());
+                            staging.push_back(std::move(snap));
+                        }
+                        durs.push_back(l->frameDurationSec > 0 ? l->frameDurationSec : 0.1);
+                    }
+                    cliPrint("  FCP解码完成: %d帧 %dx%d (fps=%.2f)\n",
+                             (int)frames.size(), cw, ch, doc.anim.fps);
+
+                    // 音频元数据 → Opus音轨 (#1567)
+                    // - 帧级条目: 帧起始触发(#7418语义, 与编辑器保存一致)
+                    // - 文件级条目: 转换场景=文件主音轨 → 时间轴0起播
+                    //   (编辑器动画播放不播文件级音频, 但转换到通用视频格式时
+                    //    用户意图明确: 音乐必须进入webm, 不静默丢弃)
+                    webmc::WebMAudioPackets audioTrack;
+                    {
+                        struct Trig { double startSec; const fcp::FcpMetadataItem* item; };
+                        std::vector<Trig> trigs;
+                        double acc = 0.0;
+                        for (auto* l : frames) {
+                            for (auto& fm : l->frameMetadata)
+                                if (fm.isAudio() && !fm.data.empty())
+                                    trigs.push_back({acc, &fm});
+                            acc += l->frameDurationSec > 0 ? l->frameDurationSec : 0.1;
+                        }
+                        for (auto& mi : doc.metadataItems)
+                            if (mi.isAudio() && !mi.data.empty() && mi.frame < 0)
+                                trigs.push_back({0.0, &mi});
+                        if (!trigs.empty()) {
+                            constexpr int kSR = 48000, kCh = 2;
+                            struct Dec { std::vector<int16_t> pcm; double startSec; };
+                            std::vector<Dec> decs;
+                            decs.reserve(trigs.size());
+                            for (auto& t : trigs) {
+                                Dec d;
+                                std::string derr;
+                                if (!audioc::decodeAudioToStereo48k(t.item->data.data(),
+                                                                     t.item->data.size(),
+                                                                     d.pcm, &derr,
+                                                                     t.item->name.c_str())) {
+                                    cliPrint("错误: 音频元数据解码失败[%s]: %s\n",
+                                             t.item->name.c_str(), derr.c_str());
+                                    return false;
+                                }
+                                d.startSec = t.startSec;
+                                decs.push_back(std::move(d));
+                            }
+                            double mixEnd = acc;
+                            for (auto& d : decs) {
+                                double e = d.startSec + (double)(d.pcm.size() / kCh) / kSR;
+                                if (e > mixEnd) mixEnd = e;
+                            }
+                            size_t totalFrames = (size_t)(mixEnd * kSR + 0.5);
+                            if (totalFrames > 0) {
+                                std::vector<int32_t> mix(totalFrames * kCh, 0);
+                                for (auto& d : decs) {
+                                    size_t sf = (size_t)(d.startSec * kSR + 0.5);
+                                    if (sf >= totalFrames) continue;
+                                    size_t n = std::min(d.pcm.size() / kCh, totalFrames - sf);
+                                    for (size_t i = 0; i < n * kCh; i++)
+                                        mix[sf * kCh + i] += d.pcm[i];
+                                }
+                                std::vector<int16_t> pcm16(totalFrames * kCh);
+                                for (size_t i = 0; i < pcm16.size(); i++)
+                                    pcm16[i] = (int16_t)std::clamp(mix[i], -32768, 32767);
+                                uint16_t preSkip = 0;
+                                std::string eerr;
+                                if (!audioc::encodePcmToOpus(pcm16.data(), totalFrames, 96000,
+                                                              audioTrack.packets, &preSkip,
+                                                              &eerr)) {
+                                    cliPrint("错误: Opus编码失败: %s\n", eerr.c_str());
+                                    return false;
+                                }
+                                audioTrack.opusHead = audioc::buildOpusHead(preSkip);
+                                cliPrint("  音轨: %zu条音频 → %zu Opus包 (%.2fs)\n",
+                                         trigs.size(), audioTrack.packets.size(), mixEnd);
+                            }
+                        }
+                    }
+                    webmc::WebMAudioPackets* audio =
+                        audioTrack.packets.empty() ? nullptr : &audioTrack;
+                    std::vector<uint8_t> webmBytes;
+                    std::string werr;
+                    if (!webmc::encodeAnimFramesToWebM(fptrs, durs, cw, ch, q, webmBytes,
+                                                        &werr, audio)) {
+                        cliPrint("错误: WebM 编码失败: %s\n", werr.c_str());
+                        return false;
+                    }
+                    std::wstring outPathW = dstFs.wstring();
+                    FILE* f = _wfopen(outPathW.c_str(), L"wb");
+                    if (!f) { cliPrint("错误: 无法创建文件\n"); return false; }
+                    fwrite(webmBytes.data(), 1, webmBytes.size(), f);
+                    fclose(f);
+                    auto sz = fs::file_size(dstFs);
+                    cliPrint("  编码完成: %s (%lld bytes, %d帧%s, %s)\n", dstPath.c_str(),
+                             (long long)sz, (int)frames.size(),
+                             audio ? "+Opus音轨" : "", webmc::lastEncoderName());
+                    cliPrint("OK\n");
+                    return true;
+                }
+                cliPrint("警告: FCP解析失败或非动画, 回退通用路径\n");
+            }
+        }
+
         std::vector<AnimFrameData> frames;
         bool haveAnim = decodeAnimatedFrames(srcPath, frames) && frames.size() >= 1 &&
                         frames[0].w > 0 && frames[0].h > 0;
