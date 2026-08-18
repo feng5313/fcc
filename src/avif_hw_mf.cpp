@@ -939,6 +939,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
     }
 
     NV12View nv, nvA;
+    size_t alphaFed = 0; // #7431修: alpha已feed样本数(主循环+flush段共享推进)
     // #7321性能打点: 细分feed/drain/nv12ToRgba/回调compose耗时(定位大头)
     double tFeed = 0, tDrain = 0, tRgba = 0, tCb = 0;
     auto dbgNow = []() {
@@ -963,9 +964,12 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             HwFrame hf;
             nv12ToRgba(nv, hf.rgba);
             double t3 = dbgNow();
-            // alpha
-            if (hasAlpha && fi < alphaSrcs.size()) {
-                if (alphaDec.feed(alphaSrcs[fi].first, alphaSrcs[fi].second)) {
+            // alpha(#7431修): 产出序配对 — 循环feed alpha样本直到drain出当前帧的alpha
+            // (即时型MFT每feed1帧drain1帧; alpha MFT浅缓冲时继续feed下一样本推进)
+            if (hasAlpha) {
+                while (alphaFed < alphaSrcs.size()) {
+                    if (!alphaDec.feed(alphaSrcs[alphaFed].first, alphaSrcs[alphaFed].second)) break;
+                    alphaFed++;
                     if (alphaDec.drain(nvA) == 1) {
                         // Y→A
                         for (int y = 0; y < demux.height; y++) {
@@ -973,6 +977,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                             uint8_t* drow = hf.rgba.data() + (size_t)y * demux.width * 4;
                             for (int x = 0; x < demux.width; x++) drow[x * 4 + 3] = yrow[x];
                         }
+                        break;
                     }
                 }
             }
@@ -996,19 +1001,52 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
     // flush尾部(DRAIN+drain循环 — 不发DRAIN时MFT内部缓冲帧不吐出)
     // #7314: flush产出帧继续走onFrame回调(MFT重排导致主循环只产出部分帧,
     // 剩余在DRAIN后吐出 — 渐进管线需全部帧回调交付)
+    // #7431修: NVIDIA AV1 MFT是深度缓冲型(主循环feed全部样本0输出, 全帧在flush吐出)
+    // — flush段原实现只drain主帧, alpha样本从未feed/drain → 透明通道全丢!
+    // 正确做法: flush段主帧先暂存, 完整解alpha流(feed剩余样本+flush+drain全部),
+    // 按产出序回填alpha后再统一回调交付(缓冲型MFT下渐进本就退化为集中交付, 无损失)
     mainDec.flush();
+    std::vector<HwFrame> tailFrames; // flush段主帧暂存(带alpha后统一交付)
     while (true) {
-        int got = mainDec.drain(nv);
-        if (got != 1) break;
+        int got2 = mainDec.drain(nv);
+        if (got2 != 1) break;
         HwFrame hf;
         nv12ToRgba(nv, hf.rgba);
         hf.w = demux.width;
         hf.h = demux.height;
-        outFrames.push_back(std::move(hf));
-        if (onFrame && !onFrame((int)outFrames.size() - 1,
-                                outFrames.back(), userData)) {
-            dbgPrint("[avif-hw] 回调中止(flush段, 共%zu帧)\n", outFrames.size());
-            break;
+        tailFrames.push_back(std::move(hf));
+    }
+    if (!tailFrames.empty()) {
+        if (hasAlpha) {
+            // alpha第二遍: feed全部剩余样本(drain即时输出即回填)→flush→drain尾帧
+            size_t alphaGot = 0; // 已回填到tailFrames的alpha帧数
+            auto writeA = [&](HwFrame& hf) {
+                for (int y = 0; y < demux.height; y++) {
+                    const uint8_t* yrow = nvA.y.data() + (size_t)y * nvA.stride;
+                    uint8_t* drow = hf.rgba.data() + (size_t)y * demux.width * 4;
+                    for (int x = 0; x < demux.width; x++) drow[x * 4 + 3] = yrow[x];
+                }
+            };
+            while (alphaFed < alphaSrcs.size()) {
+                if (!alphaDec.feed(alphaSrcs[alphaFed].first, alphaSrcs[alphaFed].second)) break;
+                alphaFed++;
+                if (alphaDec.drain(nvA) == 1) {
+                    if (alphaGot < tailFrames.size()) writeA(tailFrames[alphaGot++]);
+                }
+            }
+            alphaDec.flush();
+            while (alphaDec.drain(nvA) == 1) {
+                if (alphaGot < tailFrames.size()) writeA(tailFrames[alphaGot++]);
+                else break;
+            }
+        }
+        for (auto& hf : tailFrames) {
+            outFrames.push_back(std::move(hf));
+            if (onFrame && !onFrame((int)outFrames.size() - 1,
+                                    outFrames.back(), userData)) {
+                dbgPrint("[avif-hw] 回调中止(flush段, 共%zu帧)\n", outFrames.size());
+                break;
+            }
         }
     }
     if (outFrames.empty()) {
