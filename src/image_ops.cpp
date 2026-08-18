@@ -185,7 +185,15 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
     const fcp::FcpMetadataItem* audio = nullptr;
     for (auto& it : items) if (it.isAudio()) { audio = &it; break; }
     if (!audio || audio->data.empty()) return false;
-    if (g_viewer.fcpAudioAnimMode) return false;   // 动画fcp: 帧音频路径接管
+    if (g_viewer.fcpAudioAnimMode) {
+        // #fix7477: 仅当存在帧级audio时才跳过文件级audio(避免双轨冲突);
+        // 纯文件级音频的动画fcp(无帧级audio)仍需播放背景音轨
+        bool hasFrameAudio = false;
+        for (auto& it : items) {
+            if (it.isFrameLevel() && it.isAudio()) { hasFrameAudio = true; break; }
+        }
+        if (hasFrameAudio) return false;   // 有帧级音频 → 帧切换路径接管,跳过文件级
+    }
 
     if (!plugins().mpvAvailable()) {
         // mpv仍在异步加载(首图秒开时常见) → 挂起待重试(不阻塞不放弃)

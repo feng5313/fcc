@@ -568,6 +568,7 @@ public:
     bool init(int w, int h, bool mono /*alpha用灰度*/,
               const std::vector<uint8_t>* configOBUs = nullptr) {
         w_ = w; h_ = h;
+        mono_ = mono; // [TMPFIX1569] 调试标记
         GUID av1In = { 0x31305641, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
         MFT_REGISTER_TYPE_INFO inInfo = {};
         inInfo.guidMajorType = MFMediaType_Video;
@@ -684,6 +685,13 @@ public:
                 mt->GetGUID(MF_MT_SUBTYPE, &sub);
                 UINT32 cw = 0, ch = 0;
                 MFGetAttributeSize(mt, MF_MT_FRAME_SIZE, &cw, &ch);
+                // [TMPFIX1569] 调试: 流变更时打印实际协商子类型
+                {
+                    WCHAR gname[64] = {};
+                    StringFromGUID2(sub, gname, 64);
+                    dbgPrint("[avif-hw][dec][probe] 流变更sub=%ls %ux%u mono=%d\n",
+                             gname, cw, ch, (int)mono_);
+                }
                 mt->Release();
                 w_ = (int)cw > 0 ? (int)cw : w_;
                 h_ = (int)ch > 0 ? (int)ch : h_;
@@ -757,6 +765,7 @@ private:
     std::vector<uint8_t> cfg_; // av1C配置OBUs(序列头)
     bool fedOnce_ = false;
     LONGLONG nextTime_ = 0;    // 样本时间戳(100ns单位, 递增)
+    bool mono_ = false;        // [TMPFIX1569] 调试: alpha单色流实例标记
 
 public:
     // flush: 发DRAIN让MFT吐出内部缓冲的重排帧(不发则尾帧滞留=无输出)
@@ -902,6 +911,19 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
                                    ? demux.mainTrack.configOBUs
                                    : demux.configOBUs;
 
+    // [TMPFIX1569] 实验开关(环境变量):
+    //   FCC_ALPHA_SOLO=1  — 先关主解码器再init alpha(判并发实例冲突)
+    //   FCC_ALPHA_OFF=1   — 禁用alpha解码(判solo模式下主流程耗时)
+    //   FCC_ALPHA_DELAY=1 — 延迟init alpha到主循环feed之后(判初始化顺序)
+    static int expMode = []() {
+        char buf[8] = {};
+        if (GetEnvironmentVariableA("FCC_ALPHA_SOLO", buf, 8) && buf[0] == '1') return 1;
+        if (GetEnvironmentVariableA("FCC_ALPHA_OFF", buf, 8) && buf[0] == '1') return 2;
+        if (GetEnvironmentVariableA("FCC_ALPHA_DELAY", buf, 8) && buf[0] == '1') return 3;
+        return 0;
+    }();
+    if (expMode == 2) dbgPrint("[avif-hw][exp] ALPHA_OFF模式\n");
+
     MfAv1Decoder mainDec;
     if (!mainDec.init(demux.width, demux.height, false, cfg.empty() ? nullptr : &cfg)) {
         if (err) *err = "AV1硬件解码器init失败";
@@ -912,16 +934,27 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
     MfAv1Decoder alphaDec;
     std::vector<std::pair<const uint8_t*, size_t>> alphaSrcs;
     bool hasAlpha = false;
-    if (demux.fromTrack) {
+    bool alphaInitLater = (expMode == 3); // DELAY模式: 主循环feed后再init
+    auto tryInitAlpha = [&]() -> bool {
+        if (!alphaSrcs.empty() && !hasAlpha)
+            hasAlpha = alphaDec.init(demux.width, demux.height, true,
+                                     demux.alphaTrack.configOBUs.empty()
+                                         ? nullptr : &demux.alphaTrack.configOBUs);
+        return hasAlpha;
+    };
+    if (expMode == 2) {
+        // ALPHA_OFF: 不初始化alpha
+    } else if (demux.fromTrack) {
         if (demux.alphaTrack.valid) {
             for (auto& s : demux.alphaTrack.samples) {
                 if (s.second == 0 || s.first + s.second > size) continue;
                 alphaSrcs.push_back({ data + s.first, (size_t)s.second });
             }
-            hasAlpha = !alphaSrcs.empty() &&
-                       alphaDec.init(demux.width, demux.height, true,
-                                     demux.alphaTrack.configOBUs.empty()
-                                         ? nullptr : &demux.alphaTrack.configOBUs);
+            if (!alphaInitLater)
+                hasAlpha = !alphaSrcs.empty() &&
+                           alphaDec.init(demux.width, demux.height, true,
+                                         demux.alphaTrack.configOBUs.empty()
+                                             ? nullptr : &demux.alphaTrack.configOBUs);
         }
     } else if (!demux.alphaOf.empty()) {
         std::vector<const AvifItem*> alphaItems;
@@ -933,13 +966,36 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             if (it3->length == 0 || it3->offset + it3->length > size) continue;
             alphaSrcs.push_back({ data + it3->offset, (size_t)it3->length });
         }
-        hasAlpha = !alphaSrcs.empty() &&
-                   alphaDec.init(demux.width, demux.height, true,
-                                 cfg.empty() ? nullptr : &cfg);
+        if (!alphaInitLater)
+            hasAlpha = !alphaSrcs.empty() &&
+                       alphaDec.init(demux.width, demux.height, true,
+                                     cfg.empty() ? nullptr : &cfg);
+    }
+
+    // [TMPFIX1569] SOLO模式: 关闭主解码器实例(消除并发), 独立完整解码alpha流
+    // 逐帧报告feed/drain结果 → 判"单色流NV12协商"还是"并发实例冲突"根因
+    if (expMode == 1) {
+        dbgPrint("[avif-hw][solo] === SOLO模式: 关主实例后独立解alpha %zu样本 ===\n",
+                 alphaSrcs.size());
+        mainDec.close(); // 释放主MFT实例(若已init)
+        if (!hasAlpha) { // 未init则补init(用track的configOBUs)
+            if (demux.fromTrack && demux.alphaTrack.valid && !alphaSrcs.empty()) {
+                hasAlpha = alphaDec.init(demux.width, demux.height, true,
+                                         demux.alphaTrack.configOBUs.empty() ? nullptr : &demux.alphaTrack.configOBUs);
+            } else if (!demux.fromTrack && !alphaSrcs.empty()) {
+                hasAlpha = alphaDec.init(demux.width, demux.height, true, cfg.empty() ? nullptr : &cfg);
+            }
+        }
+        dbgPrint("[avif-hw][solo] alpha init=%d\n", (int)hasAlpha);
+        auto sNow = []() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+        NV12View soloNv; double tS0 = sNow(); int failCnt = 0; int frameCnt = 0; for (size_t i = 0; i < alphaSrcs.size(); i++) { double ta=sNow(); bool fedOk = alphaDec.feed(alphaSrcs[i].first, alphaSrcs[i].second); double tb=sNow(); int g = alphaDec.drain(soloNv); double tc=sNow(); if (g==1) frameCnt++; else if (g<0) failCnt++; dbgPrint("[avif-hw][solo] %zu/%zu feed=%d %.1fms drain=%d %.1fms\n", i+1,alphaSrcs.size(),(int)fedOk,tb-ta,g,tc-tb); } dbgPrint("[avif-hw][solo] === DONE total=%.0fms frames=%d fails=%d ===\n", sNow()-tS0,frameCnt,failCnt); return false; // SOLO模式仅诊断不产出帧
+
     }
 
     NV12View nv, nvA;
     size_t alphaFed = 0; // #7431修: alpha已feed样本数(主循环+flush段共享推进)
+    bool alphaBroken = false; // #7477修: alpha解码全局熔断(连续失败则放弃全部后续尝试)
+    int globalAlphaFailCount = 0; // #7477修: 全局alpha drain失败计数(跨帧累计)
     // #7321性能打点: 细分feed/drain/nv12ToRgba/回调compose耗时(定位大头)
     double tFeed = 0, tDrain = 0, tRgba = 0, tCb = 0;
     auto dbgNow = []() {
@@ -953,6 +1009,8 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             if (err) *err = "喂主帧" + std::to_string(fi) + "失败";
             return false;
         }
+        // [TMPFIX1569] DELAY模式: 主循环首帧feed后init alpha(判初始化顺序影响)
+        if (alphaInitLater && fi == 0) tryInitAlpha();
         double t1 = dbgNow();
         int got = mainDec.drain(nv);
         double t2 = dbgNow();
@@ -965,22 +1023,18 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
             nv12ToRgba(nv, hf.rgba);
             double t3 = dbgNow();
             // alpha(#7431修): 产出序配对 — 循环feed alpha样本直到drain出当前帧的alpha
-            // (即时型MFT每feed1帧drain1帧; alpha MFT浅缓冲时继续feed下一样本推进)
-            if (hasAlpha) {
+            // #7477修: 全局熔断 — HW MFT对某些mono/灰度AVIF流无法解码(E_POINTER/SAMPLEALLOCATOR_EMPTY),
+            //          drain持续返回-1时每帧重试导致~90s卡死。改为跨帧累计失败>=3次即永久放弃alpha。
+            if (hasAlpha && !alphaBroken) {
                 while (alphaFed < alphaSrcs.size()) {
                     if (!alphaDec.feed(alphaSrcs[alphaFed].first, alphaSrcs[alphaFed].second)) break;
                     alphaFed++;
-                    if (alphaDec.drain(nvA) == 1) {
-                        // Y→A
-                        for (int y = 0; y < demux.height; y++) {
-                            const uint8_t* yrow = nvA.y.data() + (size_t)y * nvA.stride;
-                            uint8_t* drow = hf.rgba.data() + (size_t)y * demux.width * 4;
-                            for (int x = 0; x < demux.width; x++) drow[x * 4 + 3] = yrow[x];
-                        }
-                        break;
-                    }
-                }
-            }
+                    int g = alphaDec.drain(nvA);
+                    if (g == 1) { // Y→A合成到当前帧RGBA的A通道(重置全局计数) globalAlphaFailCount=0; 
+                        for (int y = 0; y < demux.height; y++) { const uint8_t* yrow = nvA.y.data() + (size_t)y * nvA.stride; uint8_t* drow = hf.rgba.data() + (size_t)y * demux.width * 4; for (int x = 0; x < demux.width; x++) drow[x * 4 + 3] = yrow[x]; } globalAlphaFailCount = 0; break; 
+                    } if(g <0){ globalAlphaFailCount++; if(globalAlphaFailCount>=3){ alphaBroken=true; dbgPrint("[avif-hw][fix7477] alpha HW解码连续失败%d次→全局熔断(跳过剩余%zu个alpha样本)\n", globalAlphaFailCount, alphaSrcs.size()-alphaFed); break;} continue;} 
+                } 
+            } else if(hasAlpha && fi==0){ dbgPrint("[avif-hw][fix7477] alpha已熔断,跳过本帧及后续所有帧的HW-alpha配对\n");} 
             hf.w = demux.width;
             hf.h = demux.height;
             if (fi < frameDurs.size()) hf.durationSec = frameDurs[fi];
@@ -1016,30 +1070,27 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
         hf.h = demux.height;
         tailFrames.push_back(std::move(hf));
     }
-    if (!tailFrames.empty()) {
-        if (hasAlpha) {
-            // alpha第二遍: feed全部剩余样本(drain即时输出即回填)→flush→drain尾帧
-            size_t alphaGot = 0; // 已回填到tailFrames的alpha帧数
-            auto writeA = [&](HwFrame& hf) {
-                for (int y = 0; y < demux.height; y++) {
-                    const uint8_t* yrow = nvA.y.data() + (size_t)y * nvA.stride;
-                    uint8_t* drow = hf.rgba.data() + (size_t)y * demux.width * 4;
-                    for (int x = 0; x < demux.width; x++) drow[x * 4 + 3] = yrow[x];
-                }
-            };
-            while (alphaFed < alphaSrcs.size()) {
-                if (!alphaDec.feed(alphaSrcs[alphaFed].first, alphaSrcs[alphaFed].second)) break;
-                alphaFed++;
-                if (alphaDec.drain(nvA) == 1) {
-                    if (alphaGot < tailFrames.size()) writeA(tailFrames[alphaGot++]);
-                }
-            }
-            alphaDec.flush();
-            while (alphaDec.drain(nvA) == 1) {
-                if (alphaGot < tailFrames.size()) writeA(tailFrames[alphaGot++]);
-                else break;
-            }
-        }
+    if (!tailFrames.empty()) { 
+        // #7477修: flush段也受全局熔断保护 — alphaBroken时跳过整个flush-alpha段 
+        if (hasAlpha && !alphaBroken) { 
+            // alpha第二遍: feed全部剩余样本(drain即时输出即回填)→flush→drain尾帧 
+            size_t alphaGot = 0; // 已回填到tailFrames的alpha帧数 
+            auto writeA = [&](HwFrame& hf) { 
+                for (int y = 0; y < demux.height; y++) { 
+                    const uint8_t* yrow = nvA.y.data() + (size_t)y * nvA.stride; 
+                    uint8_t* drow = hf.rgba.data() + (size_t)y * demux.width * 4; 
+                    for (int x = 0; x < demux.width; x++) drow[x * 4 + 3] = yrow[x]; 
+                } 
+            }; 
+            while (alphaFed < alphaSrcs.size()) { 
+                if (!alphaDec.feed(alphaSrcs[alphaFed].first, alphaSrcs[alphaFed].second)) break; 
+                alphaFed++; 
+                int g2 = alphaDec.drain(nvA); // #7477修: drain失败立即退出(不再逐样本空转) 
+                if (g2 == 1) { if(alphaGot < tailFrames.size()) writeA(tailFrames[alphaGot++]); } else if(g2 <0){ dbgPrint("[avif-hw][fix7477] flush段alpha drain失败,停止\n"); break;} 
+            } 
+            alphaDec.flush(); // 通知MFT吐出内部缓冲帧(必须!) 
+            while (true) { int g3 = alphaDec.drain(nvA); if (g3 == 1) { if(alphaGot < tailFrames.size()) writeA(tailFrames[alphaGot++]); else break; } else break; } // #7477修: drain!=1即退出(含-1失败和0无输出) 
+        } else if (hasAlpha && alphaBroken) { dbgPrint("[avif-hw][fix7477] flush段: alpha已熔断,跳过\n"); }
         for (auto& hf : tailFrames) {
             outFrames.push_back(std::move(hf));
             if (onFrame && !onFrame((int)outFrames.size() - 1,
