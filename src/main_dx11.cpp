@@ -1326,6 +1326,9 @@ int main(int argc, char **argv) {
       printf("错误: --convert 需要指定源图片路径\n");
       fccForceExitNow(1);
     }
+    // CLI路径不经过GUI启动序列 — 硬件检测从未运行(hwEncodeAvail()=Unknown
+    // → AVIF/WebM永远走软编)。转换前同步检测一次(耗时~2s, CLI无首显延迟约束)
+    avifc::hwDetectRefresh();
     bool ok = convertImage(pathArg, dstPath, quality);
     fccForceExitNow(ok ? 0 : 1);
   }

@@ -128,15 +128,22 @@ static bool detectMfEncoder() {
 
 static void detectHwImpl() {
     s_hw.detector[0] = 0;
-    bool mfReady = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
+    // COM套间: MFT的COM环境在ActivateObject时绑定 — 未初始化COM的线程上
+    // 激活异步MFT会导致事件派发线程模型损坏(NeedInput事件不来)。
+    // CLI --convert路径本函数可能是进程内首个COM使用者 → 强制MTA
+    // (RPC_E_CHANGED_MODE=GUI线程已STA, 属正常, MTA组件仍可用)
+    HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    bool needUninit = SUCCEEDED(hrCo);
+    bool mfReady = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_FULL));
     bool dec = mfReady && detectMfDecoder();
     bool enc = mfReady && detectMfEncoder();
-    if (mfReady) MFShutdown();
+    // 注意: 不MFShutdown — 编码管线后续复用平台(Shutdown会杀事件工作线程)
     s_hw.decodeState.store((int)(dec ? HwAvail::Yes : HwAvail::No));
     s_hw.encodeState.store((int)(enc ? HwAvail::Yes : HwAvail::No));
     dbgPrint("[avif] AV1硬件检测: decode=%s encode=%s (%s)\n",
              dec ? "YES" : "no", enc ? "YES" : "no",
              s_hw.detector[0] ? s_hw.detector : "none");
+    (void)needUninit; // 保持COM初始化(MTA引用计数, 进程生命周期内有效)
 }
 
 static void detectHwOnce() {
@@ -338,7 +345,8 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
     avifResult r = avifDecoderSetIOMemory(dec, data, size);
     if (r == AVIF_RESULT_OK) r = avifDecoderParse(dec);
     if (r != AVIF_RESULT_OK) {
-        if (err) *err = std::string("parse: ") + avifResultToString(r);
+        if (err) *err = std::string("parse: ") + avifResultToString(r) +
+                        " | diag: " + dec->diag.error;
         avifDecoderDestroy(dec);
         return false;
     }
