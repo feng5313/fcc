@@ -45,7 +45,7 @@ static void preloaderWorker() {
             auto dot = path.find_last_of('.');
             std::string ext = (dot != std::string::npos) ? path.substr(dot) : "";
             for (auto& c : ext) c = (char)tolower((unsigned char)c);
-            if (ext == ".fcp" && FcpAnimPlayer::isAnimatedFile(path)) continue;
+            if (ext == ".fcc" && FcpAnimPlayer::isAnimatedFile(path)) continue;
         }
 
         // 如果已缓存则跳过

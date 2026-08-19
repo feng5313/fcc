@@ -1235,7 +1235,7 @@ bool ensureEditorInitialized() {
             ext = ext.substr(dot);
             std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         }
-        if (ext == ".ora" || ext == ".fcp") {
+        if (ext == ".ora" || ext == ".fcc") {
             bool firstLockAttrMissing = false; // 旧版ORA缺省锁定属性时0号默认锁定
             auto fdata = readFileBytes(path);
             if (!fdata.empty()) {
@@ -1350,7 +1350,7 @@ bool ensureEditorInitialized() {
                             if (interpPos != std::string::npos)
                                 layerFrameInterp = std::atoi(layerTag.c_str() + interpPos + 19);
                         }
-                        // 从ZIP提取图像并解码（PNG→stb, WebP→libwebp, AVIF→libavif: FCP图层数据）
+                        // 从ZIP提取图像并解码（PNG→stb, WebP→libwebp, AVIF→libavif: FCC图层数据）
                         if (!src.empty()) {
                             // 动画帧: src指向共享序列(data/anim.avif), 惰性解码一次按idx取帧
                             // 缓存判别: 同一fdata缓冲=同一次加载(仿fcp_format.cpp tl_zipData)
@@ -1642,7 +1642,7 @@ bool ensureEditorInitialized() {
             std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
         }
         bool isAnim = (ext == ".gif" || ext == ".webp" || ext == ".ani" || ext == ".ico" ||
-                       ext == ".cur" || ext == ".fcp");
+                       ext == ".cur" || ext == ".fcc");
         if (isAnim) {
             std::vector<AnimFrameData> animFrames;
             if (decodeAnimatedFrames(path, animFrames) && !animFrames.empty()) {
@@ -1840,10 +1840,10 @@ bool editorImportLayers(const std::string& path) {
         if (!fn.empty()) layerName = fn;
     }
 
-    // ── fcp文件: 导入其全部图层(保留图层结构; 动画序列帧已由loadFcp逐帧展开) ──
-    // #7318: 导入ani.fcp只1帧的根因 — fcp走普通图片路径只解静态合成;
+    // ── fcc文件: 导入其全部图层(保留图层结构; 动画序列帧已由loadFcp逐帧展开) ──
+    // #7318: 导入ani.fcc只1帧的根因 — fcc走普通图片路径只解静态合成;
     // 正确语义 = stack.xml全部图层(普通/mask/curve/动画帧层)按序导入
-    if (ext == ".fcp") {
+    if (ext == ".fcc") {
         fcp::FcpDocument doc;
         if (fcp::loadFcp(path, doc) && doc.loaded && !doc.layers.empty()) {
             int insertBase = ctx.activeLayerIdx + 1;
@@ -2068,7 +2068,7 @@ bool requestExitEditor() {
 bool isEditorActive() { return g_ctx.active; }
 bool editorConsumesInput() { return g_ctx.active; }
 
-// #7291: 最近一次保存是否为fcp格式(按目标路径扩展名)
+// #7291: 最近一次保存是否为fcc格式(按目标路径扩展名)
 bool editorLastSaveWasFcp() {
     std::lock_guard<std::mutex> lk(g_asyncSave.mtx);
     auto& p = g_asyncSave.savePath;
@@ -2077,7 +2077,7 @@ bool editorLastSaveWasFcp() {
     char e1 = (char)tolower((unsigned char)p[p.size() - 3]);
     char e2 = (char)tolower((unsigned char)p[p.size() - 2]);
     char e3 = (char)tolower((unsigned char)p[p.size() - 1]);
-    return e0 == '.' && e1 == 'f' && e2 == 'c' && e3 == 'p';
+    return e0 == '.' && e1 == 'f' && e2 == 'c' && e3 == 'c';
 }
 
 // 测试用: 异步保存并等待完成 (阻塞, 仅 --edit-fcp-test 自测使用)
@@ -2094,28 +2094,10 @@ static int g_webpSaveMode = 0;
 void editorSetWebpSaveMode(int mode) { g_webpSaveMode = mode; }
 int editorGetWebpSaveMode() { return g_webpSaveMode; }
 
-// 保存对话框后处理: 无扩展名时按所选过滤器索引补默认扩展名
-std::string editorSaveDialogPostProcess(std::string path, int filterIndex,
-                                        const char* const* filterToExt) {
-    auto dot = path.find_last_of('.');
-    auto slash = path.find_last_of("/\\");
-    // 无扩展名: 不存在'.' 或 '.'在目录分隔符之前(如 "D:\a.b\file")
-    bool hasExt = (dot != std::string::npos) && (slash == std::string::npos || dot > slash);
-    if (!hasExt) {
-        if (filterToExt) {
-            for (int i = 0; filterToExt[i]; i++) {
-                if (i + 1 == filterIndex) {
-                    path += filterToExt[i];
-                    break;
-                }
-            }
-        }
-    }
-    return path;
-}
+
 
 // ============================================================================
-// FCP格式 (.fcp): 参照ora容器, 图层用webp压缩(q95带alpha), 嵌入.fcc.json元数据
+// FCC格式 (.fcc): 参照ora容器, 图层用webp压缩(q95带alpha), 嵌入.fcc.json元数据
 // ============================================================================
 // Layer* → FcpLayerInfo 快照（曲线锚点序列化与ORA一致）
 // animSeqIdx: 动画帧图层在序列中的序号(-1=由调用方自己管理, 保留原值)
@@ -2169,7 +2151,7 @@ static void fillFcpLayerInfo(fcp::FcpLayerInfo& out, Layer* l, int animSeqIdx = 
     }
 }
 
-// 收集FCP元数据: .fcc.json sidecar 内容（若存在）
+// 收集FCC元数据: .fcc.json sidecar 内容（若存在）
 // #7407: fcp保存时.fcc.json数据自动嵌入文件元数据(metadata.json条目) —
 // 先刷新sidecar(含最新adjustData等)再读取, 保证嵌入的是当前会话最新数据
 static std::string collectFcpMetadata() {
@@ -2179,7 +2161,7 @@ static std::string collectFcpMetadata() {
     return fcp::readSidecarFccJson(ctx.sourceImagePath);
 }
 
-// FCP条目收集适配器: fcp::FcpOutEntry → editor::ZipEntry (复用writeZipFile)
+// FCC条目收集适配器: fcp::FcpOutEntry → editor::ZipEntry (复用writeZipFile)
 static void fcpEntryToZip(fcp::FcpOutEntry entry, void* userData) {
     auto* entries = (std::vector<ZipEntry>*)userData;
     ZipEntry e;
@@ -2189,7 +2171,7 @@ static void fcpEntryToZip(fcp::FcpOutEntry entry, void* userData) {
     entries->push_back(std::move(e));
 }
 
-// 保存为FCP格式（同步版本, 与editorSaveOpenRaster对应）
+// 保存为FCC格式（同步版本, 与editorSaveOpenRaster对应）
 static bool editorSaveFcp(const std::string& path) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0) return false;
@@ -2726,7 +2708,7 @@ bool editorSave(bool saveAs) {
             std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         }
         static const char* const kEncodable[] = {
-            "fcp", "ora", "avif", "webp", "webm", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
+            "fcc", "ora", "avif", "webp", "webm", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
         };
         bool encodable = false;
         for (const char* e : kEncodable) if (srcExt == e) { encodable = true; break; }
@@ -2736,64 +2718,32 @@ bool editorSave(bool saveAs) {
     std::string outPath;
     if (saveAs || ctx.sourceImagePath.empty()) {
 #ifdef _WIN32
-        // 默认文件名 = 原始文件名(去扩展名) + .fcp
+        // #1580: Vista+ IFileSaveDialog — 默认文件名不带扩展名(按类型自动补),
+        // 输入扩展名时自动切换类型, 拒绝未知扩展名
         std::string baseName;
+        std::string initDir;
         if (!ctx.sourceImagePath.empty()) {
             auto slashPos = ctx.sourceImagePath.find_last_of("/\\");
             baseName = (slashPos != std::string::npos) ? ctx.sourceImagePath.substr(slashPos+1) : ctx.sourceImagePath;
             auto dotPos = baseName.find_last_of('.');
             if (dotPos != std::string::npos) baseName = baseName.substr(0, dotPos);
+            // #7425: 默认目录=原文件目录
+            initDir = (slashPos != std::string::npos) ? ctx.sourceImagePath.substr(0, slashPos) : "";
         }
         if (baseName.empty()) baseName = "image";
-        std::string defName = baseName + ".fcp";
-        wchar_t szFile[MAX_PATH] = {};
-        MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
-        OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-        // #7425: 默认目录=原文件目录
-        if (!ctx.sourceImagePath.empty()) {
-            auto slashPos0 = ctx.sourceImagePath.find_last_of("/\\");
-            std::string dir0 = (slashPos0 != std::string::npos) ? ctx.sourceImagePath.substr(0, slashPos0) : "";
-            if (!dir0.empty()) {
-                static std::wstring s_initDir;   // static: 对话框关闭前需持续有效
-                int wl = MultiByteToWideChar(CP_UTF8, 0, dir0.c_str(), -1, nullptr, 0);
-                if (wl > 1) {
-                    s_initDir.assign(wl - 1, 0);
-                    MultiByteToWideChar(CP_UTF8, 0, dir0.c_str(), -1, s_initDir.data(), wl);
-                    ofn.lpstrInitialDir = s_initDir.c_str();
-                }
-            }
+        int filterIndex = 0;
+        auto r = editorSaveDialog(baseName, initDir, outPath, filterIndex);
+        if (r == SaveDialogResult::UnsupportedExt) {
+            g_viewer.showToast(_("不支持的扩展名: ") + outPath);
+            return false;
         }
-        // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
-        // 索引: 1=FCP 2=AVIF 3=ORA 4=WebP动画 5=WebP合并 6=WebM 7=PNG 8=JPEG 9=BMP 10=TGA 11=ICO 12=ANI 13=All
-        ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
-                          L"AVIF(\u9ad8\u538b\u7f29)\0*.avif\0"
-                          L"OpenRaster(\u591a\u5c42)\0*.ora\0"
-                          L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
-                          L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
-                          L"WebM\u89c6\u9891(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webm\0"
-                          L"PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0BMP\0*.bmp\0TGA\0*.tga\0"
-                          L"ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0"
-                          L"All\0*.*\0";
-        ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
-        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-        if (!GetSaveFileNameW(&ofn)) return false;
-        std::wstring ws(szFile);
-        outPath.resize(WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr) - 1);
-        WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, outPath.data(), (int)outPath.size()+1, nullptr, nullptr);
-        // 无扩展名: 按过滤器索引补默认扩展名 (索引1=FCP 2=AVIF 3=ORA 4/5=webp 6=webm)
-        {
-            static const char* const kFilterExt[] = {
-                ".fcp", ".avif", ".ora", ".webp", ".webp", ".webm", ".png", ".jpg", ".bmp",
-                ".tga", ".ico", ".ani", nullptr
-            };
-            outPath = editorSaveDialogPostProcess(outPath, (int)ofn.nFilterIndex, kFilterExt);
-        }
-        // WebP模式由过滤器决定: 4=动画(图层为帧) 5=合并, 其它格式重置为自动
-        if (ofn.nFilterIndex == 4) g_webpSaveMode = 1;
-        else if (ofn.nFilterIndex == 5) g_webpSaveMode = 2;
+        if (r != SaveDialogResult::Ok) return false;
+        // WebP模式由类型决定: 4=动画(图层为帧) 5=合并, 其它格式重置为自动
+        if (filterIndex == 4) g_webpSaveMode = 1;
+        else if (filterIndex == 5) g_webpSaveMode = 2;
         else g_webpSaveMode = 0;
 #else
-        outPath = ctx.sourceImagePath.empty() ? "edited.fcp" : ctx.sourceImagePath + "_edited.fcp";
+        outPath = ctx.sourceImagePath.empty() ? "edited.fcc" : ctx.sourceImagePath + "_edited.fcc";
 #endif
     } else {
         outPath = ctx.sourceImagePath;
@@ -2839,8 +2789,8 @@ bool editorSave(bool saveAs) {
         return ok;
     }
 
-    // FCP多层格式 (webp压缩图层)
-    if (ext == "fcp") {
+    // FCC多层格式 (webp压缩图层)
+    if (ext == "fcc") {
         bool ok = editorSaveFcp(outPath);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
@@ -2895,8 +2845,8 @@ bool editorSave(bool saveAs) {
     else if (ext == "bmp") rc = stbi_write_bmp(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
     else if (ext == "tga") rc = stbi_write_tga(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
     else {
-        // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcp(多层无损结构)
-        outPath += ".fcp";
+        // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
+        outPath += ".fcc";
         bool ok = editorSaveFcp(outPath);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
@@ -2939,8 +2889,8 @@ bool editorSaveToPath(const std::string& path) {
         return ok;
     }
 
-    // FCP多层格式
-    if (ext == "fcp") {
+    // FCC多层格式
+    if (ext == "fcc") {
         bool ok = editorSaveFcp(path);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
@@ -2988,8 +2938,8 @@ bool editorSaveToPath(const std::string& path) {
     else if (ext == "bmp") rc = stbi_write_bmp(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
     else if (ext == "tga") rc = stbi_write_tga(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
     else {
-        // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcp(多层无损结构)
-        std::string p2 = path + ".fcp";
+        // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
+        std::string p2 = path + ".fcc";
         bool ok = editorSaveFcp(p2);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
@@ -3020,8 +2970,8 @@ void editorSaveToPathAsync(const std::string& path) {
     auto dot = path.find_last_of('.');
     if (dot != std::string::npos) { ext = path.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
 
-    if (ext != "ora" && ext != "fcp") {
-        // 非ORA/FCP格式: 同步保存(通常很快)
+    if (ext != "ora" && ext != "fcc") {
+        // 非ORA/FCC格式: 同步保存(通常很快)
         bool ok = editorSaveToPath(path);
         g_asyncSave.success.store(ok);
         if (ok) g_asyncSave.successCount.fetch_add(1);   // #7429
@@ -3031,8 +2981,8 @@ void editorSaveToPathAsync(const std::string& path) {
         return;
     }
 
-    // === FCP格式: 主线程快照FcpLayerInfo+元数据, 工作线程webp/png压缩+ZIP写入 ===
-    if (ext == "fcp") {
+    // === FCC格式: 主线程快照FcpLayerInfo+元数据, 工作线程webp/png压缩+ZIP写入 ===
+    if (ext == "fcc") {
         std::vector<fcp::FcpLayerInfo> fl;
         fl.reserve(ctx.layers.size());
         int animSeq = 0; // 动画帧序号(与buildFcpEntries打包顺序一致)
@@ -3895,16 +3845,16 @@ static json loadImageAdjustJson(const std::string& imagePath) {
     std::string cachePath = getFccCacheJsonPath(imagePath);
     std::ifstream jf = openUtf8Ifstream_ed(cachePath);
     if (!jf) {
-        // FCP文件: sidecar不存在时从文件内嵌metadata.json恢复
+        // FCC文件: sidecar不存在时从文件内嵌metadata.json恢复
         std::string pext = imagePath;
         auto pdot = pext.find_last_of('.');
         if (pdot != std::string::npos) {
             pext = pext.substr(pdot);
             std::transform(pext.begin(), pext.end(), pext.begin(), ::tolower);
         }
-        if (pext == ".fcp") {
+        if (pext == ".fcc") {
             // #7310: 轻量读内嵌metadata.json — loadFcp会全量解码28层AVIF
-            // 秒级阻塞主线程渲染(00010.fcp首帧卡4s根因)
+            // 秒级阻塞主线程渲染(00010.fcc首帧卡4s根因)
             std::string meta = fcp::loadFcpMetadata(imagePath);
             if (!meta.empty()) {
                 try {

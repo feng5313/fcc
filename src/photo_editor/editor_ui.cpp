@@ -2246,17 +2246,13 @@ static void panelLockWidthCb(ImGuiSizeCallbackData*data){
 // 另存为逻辑: 有路径直接保存, 无路径先浏览
 #ifdef _WIN32
 // #7425: 另存对话框默认目录=原文件目录(无原文件则不指定, 系统默认)
-static std::wstring editorSaveInitialDir(){
+// 返回UTF-8路径(editorSaveDialog内部自行转宽字符)
+static std::string editorSaveInitialDirUtf8(){
     auto& ctx = editorCtx();
-    if (ctx.sourceImagePath.empty()) return std::wstring();
+    if (ctx.sourceImagePath.empty()) return std::string();
     auto slashPos = ctx.sourceImagePath.find_last_of("/\\");
     std::string dir = (slashPos != std::string::npos) ? ctx.sourceImagePath.substr(0, slashPos) : "";
-    if (dir.empty()) return std::wstring();
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0);
-    if (wlen <= 1) return std::wstring();
-    std::wstring wdir(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, wdir.data(), wlen);
-    return wdir;
+    return dir;
 }
 static void handleSaveAs(){
     if(!s_saveAsPath.empty()){
@@ -2264,6 +2260,7 @@ static void handleSaveAs(){
         editorSaveToPathAsync(s_saveAsPath);
     } else {
         // 无路径: 先浏览
+        // #1580: Vista+ IFileSaveDialog — 默认文件名不带扩展名, 输入扩展名自动切类型
         std::string baseName;
         auto& ctx = editorCtx();
         if(!ctx.sourceImagePath.empty()){
@@ -2273,44 +2270,19 @@ static void handleSaveAs(){
             if(dotPos!=std::string::npos) baseName = baseName.substr(0,dotPos);
         }
         if(baseName.empty()) baseName = "image";
-        std::string defName = baseName + ".fcp";
-        wchar_t szFile[MAX_PATH] = {};
-        MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
-        OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-        // #7425: 默认目录=原文件目录
-        {
-            static std::wstring s_initDir;   // static: lpstrInitialDir需持续有效到对话框关闭
-            s_initDir = editorSaveInitialDir();
-            if (!s_initDir.empty()) ofn.lpstrInitialDir = s_initDir.c_str();
+        std::string outPath;
+        int filterIndex = 0;
+        auto r = editorSaveDialog(baseName, editorSaveInitialDirUtf8(), outPath, filterIndex);
+        if (r == SaveDialogResult::UnsupportedExt) {
+            g_viewer.showToast(_("不支持的扩展名: ") + outPath);
+            return;
         }
-        // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
-        // 索引: 1=FCP 2=AVIF 3=ORA 4=WebP动画 5=WebP合并 6=WebM 7=PNG 8=JPEG 9=BMP 10=TGA 11=ICO 12=ANI 13=All
-        ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
-                          L"AVIF(\u9ad8\u538b\u7f29)\0*.avif\0"
-                          L"OpenRaster(\u591a\u5c42)\0*.ora\0"
-                          L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
-                          L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
-                          L"WebM\u89c6\u9891(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webm\0"
-                          L"PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0BMP\0*.bmp\0TGA\0*.tga\0"
-                          L"ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0"
-                          L"All\0*.*\0";
-        ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
-        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-        if(!GetSaveFileNameW(&ofn)) return;
-        std::wstring ws(szFile);
-        s_saveAsPath.resize(WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,nullptr,0,nullptr,nullptr)-1);
-        WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,s_saveAsPath.data(),(int)s_saveAsPath.size()+1,nullptr,nullptr);
-        // 无扩展名: 按过滤器索引补默认扩展名 (索引1=FCP 2=AVIF 3=ORA 4/5=webp 6=webm)
-        {
-            static const char* const kFilterExt[] = {
-                ".fcp", ".avif", ".ora", ".webp", ".webp", ".webm", ".png", ".jpg", ".bmp",
-                ".tga", ".ico", ".ani", nullptr
-            };
-            s_saveAsPath = editorSaveDialogPostProcess(s_saveAsPath, (int)ofn.nFilterIndex, kFilterExt);
-        }
-        // WebP模式由过滤器决定: 4=动画(图层为帧) 5=合并
-        if(ofn.nFilterIndex == 4) editorSetWebpSaveMode(1);
-        else if(ofn.nFilterIndex == 5) editorSetWebpSaveMode(2);
+        if (r != SaveDialogResult::Ok) return;
+        s_saveAsPath = outPath;
+        // WebP模式由类型决定: 4=动画(图层为帧) 5=合并
+        if(filterIndex == 4) editorSetWebpSaveMode(1);
+        else if(filterIndex == 5) editorSetWebpSaveMode(2);
+        else editorSetWebpSaveMode(0);
         editorSaveToPathAsync(s_saveAsPath);
     }
 }
@@ -2326,46 +2298,20 @@ static void browseSaveAsPath(){
         if(dotPos!=std::string::npos) baseName = baseName.substr(0,dotPos);
     }
     if(baseName.empty()) baseName = "image";
-    std::string defName = baseName + ".fcp";
-    wchar_t szFile[MAX_PATH] = {};
-    MultiByteToWideChar(CP_UTF8,0,defName.c_str(),-1,szFile,MAX_PATH);
-    OPENFILENAMEW ofn = {}; ofn.lStructSize = sizeof(ofn);
-    // #7425: 默认目录=原文件目录
-    {
-        static std::wstring s_initDir2;
-        s_initDir2 = editorSaveInitialDir();
-        if (!s_initDir2.empty()) ofn.lpstrInitialDir = s_initDir2.c_str();
+    // #1580: Vista+ IFileSaveDialog — 默认文件名不带扩展名, 输入扩展名自动切类型
+    std::string outPath;
+    int filterIndex = 0;
+    auto r = editorSaveDialog(baseName, editorSaveInitialDirUtf8(), outPath, filterIndex);
+    if (r == SaveDialogResult::UnsupportedExt) {
+        g_viewer.showToast(_("不支持的扩展名: ") + outPath);
+        return;
     }
-    // 全格式过滤器: WebP区分动画(图层作为帧)/合并(图层完全合并)
-    // 索引: 1=FCP 2=AVIF 3=ORA 4=WebP动画 5=WebP合并 6=WebM 7=PNG 8=JPEG 9=BMP 10=TGA 11=ICO 12=ANI 13=All
-    ofn.lpstrFilter = L"FCP(\u591a\u5c42,\u9ad8\u538b\u7f29)\0*.fcp\0"
-                          L"AVIF(\u9ad8\u538b\u7f29)\0*.avif\0"
-                      L"OpenRaster(\u591a\u5c42)\0*.ora\0"
-                      L"WebP\u52a8\u753b(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webp\0"
-                      L"WebP(\u5408\u5e76\u56fe\u5c42)\0*.webp\0"
-                      L"WebM\u89c6\u9891(\u56fe\u5c42\u4f5c\u4e3a\u5e27)\0*.webm\0"
-                      L"PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0BMP\0*.bmp\0TGA\0*.tga\0"
-                      L"ICO(\u591a\u5206\u8fa8\u7387)\0*.ico\0ANI(\u52a8\u753b)\0*.ani\0"
-                      L"All\0*.*\0";
-    ofn.lpstrFile = szFile; ofn.nMaxFile = MAX_PATH;
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-    if(GetSaveFileNameW(&ofn)){
-        std::wstring ws(szFile);
-        s_saveAsPath.resize(WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,nullptr,0,nullptr,nullptr)-1);
-        WideCharToMultiByte(CP_UTF8,0,ws.c_str(),-1,s_saveAsPath.data(),(int)s_saveAsPath.size()+1,nullptr,nullptr);
-        // 无扩展名: 按过滤器索引补默认扩展名 (索引1=FCP 2=AVIF 3=ORA 4/5=webp 6=webm)
-        {
-            static const char* const kFilterExt[] = {
-                ".fcp", ".avif", ".ora", ".webp", ".webp", ".webm", ".png", ".jpg", ".bmp",
-                ".tga", ".ico", ".ani", nullptr
-            };
-            s_saveAsPath = editorSaveDialogPostProcess(s_saveAsPath, (int)ofn.nFilterIndex, kFilterExt);
-        }
-        // WebP模式由过滤器决定: 4=动画(图层为帧) 5=合并
-        if(ofn.nFilterIndex == 4) editorSetWebpSaveMode(1);
-        else if(ofn.nFilterIndex == 5) editorSetWebpSaveMode(2);
-        else editorSetWebpSaveMode(0); // 其它格式重置为自动
-    }
+    if (r != SaveDialogResult::Ok) return;
+    s_saveAsPath = outPath;
+    // WebP模式由类型决定: 4=动画(图层为帧) 5=合并
+    if(filterIndex == 4) editorSetWebpSaveMode(1);
+    else if(filterIndex == 5) editorSetWebpSaveMode(2);
+    else editorSetWebpSaveMode(0); // 其它格式重置为自动
 }
 #else
 static void handleSaveAs(){ editorSave(true); }
@@ -2378,7 +2324,7 @@ static void browseSaveAsPath(){}
 void editorUnifiedSave(const std::string& path){
     auto& ctx = editorCtx();
     // #7426: 源格式不支持编码(如tiff/psd) → 实际保存路径≠原路径:
-    // 面板路径框应填实际保存路径(原路径改.fcp扩展), 而不是原文件路径
+    // 面板路径框应填实际保存路径(原路径改.fcc扩展), 而不是原文件路径
     auto resolveActualSavePath = [](const std::string& p, EditorContext& c) -> std::string {
         if (p.empty() || c.sourceImagePath.empty()) return p;
         std::string srcExt;
@@ -2388,16 +2334,16 @@ void editorUnifiedSave(const std::string& path){
             std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         }
         static const char* const kEnc[] = {
-            "fcp", "ora", "avif", "webp", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
+            "fcc", "ora", "avif", "webp", "png", "jpg", "jpeg", "bmp", "tga", "ico", "ani"
         };
         bool enc = false;
         for (const char* e : kEnc) if (srcExt == e) { enc = true; break; }
         if (enc) return p;
-        // 不可编码: 目标扩展改.fcp(editorSaveToPath/editorSave兜底同款语义)
+        // 不可编码: 目标扩展改.fcc(editorSaveToPath/editorSave兜底同款语义)
         auto dot = p.find_last_of('.');
         // 仅当p就是源路径(用户"保存"语义)才改扩展; 显式指定的其他路径(已带扩展)不动
         if (dot != std::string::npos && p == c.sourceImagePath)
-            return p.substr(0, dot) + ".fcp";
+            return p.substr(0, dot) + ".fcc";
         return p;
     };
     if(!path.empty()){
@@ -3334,7 +3280,7 @@ static void renderRightPanel(){
                 ofn.hwndOwner = nullptr;
                 ofn.lpstrFile = szFile;
                 ofn.nMaxFile = 32768;
-                ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcp\0所有文件\0*.*\0";
+                ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc\0所有文件\0*.*\0";
                 ofn.nFilterIndex = 1;
                 ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
                 if (GetOpenFileNameW(&ofn)) {

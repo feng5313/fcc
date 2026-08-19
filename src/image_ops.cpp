@@ -171,9 +171,9 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
     if (dot == std::string::npos) return false;
     ext = ext.substr(dot);
     for (auto& c : ext) c = (char)tolower((unsigned char)c);
-    if (ext != ".fcp") return false;
+    if (ext != ".fcc") return false;
     // #7416: 判定fcp动画模式 — 必须与isAnimatedFile一致(检查<image fcc_anim="1">)
-    // 仅检查layer级fcc_anim_frame不够: 单帧静态图也可能带该属性(如bf.fcp),
+    // 仅检查layer级fcc_anim_frame不够: 单帧静态图也可能带该属性(如bf.fcc),
     // 导致fcpAudioAnimMode误置true→文件级audio被跳过且帧音频永不触发(播放器未启动)
     g_viewer.fcpAudioAnimMode = FcpAnimPlayer::isAnimatedFile(fcpPath);
     // 零像素解码读取元数据条目(先查有无audio, mpv未就绪也可先判定)
@@ -498,7 +498,7 @@ void showImage(int idx) {
                 v.pendingWebpLoad = true;
                 v.pendingWebpPath = v.currentSource;
                 v.webpPlayer.loadAsync(v.currentSource);
-            } else if (ext == ".fcp" && !v.pendingFcpLoad &&
+            } else if (ext == ".fcc" && !v.pendingFcpLoad &&
                        FcpAnimPlayer::isAnimatedFile(v.currentSource)) {
                 v.pendingFcpLoad = true;
                 v.pendingFcpPath = v.currentSource;
@@ -589,7 +589,7 @@ void showImage(int idx) {
         isGif = (ext == ".gif");
         isWebp = (ext == ".webp");
         isCursor = (ext == ".cur" || ext == ".ani" || ext == ".xcur");
-        isFcp = (ext == ".fcp");
+        isFcp = (ext == ".fcc");
         isWebm = (ext == ".webm");
     }
 

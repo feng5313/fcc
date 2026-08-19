@@ -30,7 +30,7 @@
 - **图层模型**：普通层 / 橡皮擦 mask / 曲线 / 曲线文字；支持可见性、锁定、不透明度。
 - **工具**：画笔、橡皮擦、填充、渐变、吸管、魔棒、移动、抓手；控制点增删移纳入 Undo/Redo。
 - **撤销/重做**：笔划级脏矩形增量 + COW 共享快照（未修改图层零拷贝）。
-- **FCP 格式**：fcc 自研多层格式 `.fcp`（参照 OpenRaster `.ora` 容器结构，图层用 AVIF/WebP 压缩），可无损转码 `.ora ↔ .fcp`，另存为全格式。
+- **FCC 格式**：fcc 自研多层格式 `.fcc`（参照 OpenRaster `.ora` 容器结构，图层用 AVIF/WebP 压缩），可无损转码 `.ora ↔ .fcc`，另存为全格式。
 - **元数据**（#7407）：编辑器工具面板"元数据"类别，添加/编辑/删除不限个数不限长度的文本/二进制/音频条目，保存时随 fcp 写入（`metadata/manifest.json` + `metadata/data/N`）；`.fcc.json` 数据自动内嵌到文件元数据；含音频条目的 fcp 在看图/预览模式自动循环播放，空格键暂停/恢复；退出编辑时以工具面板路径（空则原始路径）检测文件是否被外部改变。
 
 ### 媒体播放（mpv 插件）
@@ -78,7 +78,7 @@ fcc/
 │   ├─ softbody*.cpp         # PBD 软体物理
 │   ├─ curve.cpp             # 贝塞尔曲线覆盖层
 │   ├─ image_*.cpp           # 解码/保存/元数据/列表
-│   ├─ fcp_format.cpp        # .fcp/.ora 多层容器读写
+│   ├─ fcp_format.cpp        # .fcc/.ora 多层容器读写
 │   ├─ config.cpp            # fcc.json 配置
 │   ├─ settings_ui.cpp       # 右键菜单 + 设置窗
 │   ├─ keybind_system.cpp    # 可重绑定键鼠系统
@@ -104,7 +104,7 @@ fcc/
 |------|------|----------|
 | 静态图像 | `.jpg .jpeg .png .bmp .tga .tif .tiff .ico .svg .pcx .webp` | stb_image / libwebp / nanosvg |
 | 动画 | `.gif` · 动画 `.webp` · `.cur .ani .xcur` | AnimatedGIF(bitbank2) / libwebp / 内置光标解码 |
-| 多层 | `.ora .fcp` | OpenRaster / fcc FCP（WebP） |
+| 多层 | `.ora .fcc` | OpenRaster / fcc FCP（WebP） |
 | 视频 | `.mp4 .mkv .avi .mov .wmv .flv .webm .m4v .mpg .mpeg .ts .m2ts .3gp .vob .ogv .mts` | mpv 插件 |
 | 音频 | `.mp3 .flac .wav .ogg .oga .m4a .aac .opus .wma .ape .mka .aiff .aif .amr .mid .midi .ac3 .dts .alac .caf .cue` | mpv 插件 |
 

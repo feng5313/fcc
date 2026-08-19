@@ -168,7 +168,7 @@ static WebpPlayer s_covWebp;        // 音乐封面动画 WebP 播放器
 // #7272秒开验收: fcp动画首帧显示耗时计时起点(image_ops.cpp showImage设置)
 double g_fcpAnimOpenT0 = 0.0;
 static CursorPlayer s_covCursor;    // 音乐封面动画光标播放器
-static FcpAnimPlayer s_covFcp;      // 音乐封面动画 FCP 播放器 (.fcp 动画)
+static FcpAnimPlayer s_covFcp;      // 音乐封面动画 FCP 播放器 (.fcc 动画)
 enum class CovAnim { None, Gif, Webp, Cursor, Fcp };
 static CovAnim s_covAnim = CovAnim::None;      // 当前接管中的动画类型
 static std::string s_covAnimPath;              // 接管中的动画源路径
@@ -186,7 +186,7 @@ static CovAnim covAnimKindFor(const std::string& path) {
         return WebpPlayer::isAnimatedFile(path) ? CovAnim::Webp : CovAnim::None;
     if (ext == ".ani")
         return CursorPlayer::isAnimatedFile(path) ? CovAnim::Cursor : CovAnim::None;
-    if (ext == ".fcp")
+    if (ext == ".fcc")
         return FcpAnimPlayer::isAnimatedFile(path) ? CovAnim::Fcp : CovAnim::None;
     return CovAnim::None;
 }
@@ -1314,7 +1314,7 @@ int main(int argc, char **argv) {
   // ---- 编辑器fcp动画模式端到端自测: 需要GUI(渲染管线), 主循环驱动 ----
   bool editFcpTest = ap.is_used("--edit-fcp-test");
   if (editFcpTest && pathArg.empty()) {
-    cliPrint("错误: --edit-fcp-test 需要指定 .fcp 动画文件\n");
+    cliPrint("错误: --edit-fcp-test 需要指定 .fcc 动画文件\n");
     fccForceExitNow(1);
   }
 
@@ -4638,7 +4638,7 @@ int main(int argc, char **argv) {
             for (auto& l : ec.layers)
               if (l && l->isAnimationFrame) { l->frameDelay = 0.25f; l->frameInterp = 2; }
             ec.animFps = 24.0;
-            std::string savePath = ".peng_edit_roundtrip.fcp";
+            std::string savePath = ".peng_edit_roundtrip.fcc";
             {
               // 异步保存并阻塞等待完成(测试专用导出)
               if (!editor::editorSaveToPathForTest(savePath)) eftFail("测试保存失败");

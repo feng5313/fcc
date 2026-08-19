@@ -400,7 +400,7 @@ float editorGetSaveProgress();
 bool editorIsSaving();
 // 异步保存是否成功完成 (progress>=1.0且成功)
 bool editorSaveSucceeded();
-// #7291: 最近一次异步保存的目标路径/是否fcp格式(保存完成后UI判定用)
+// #7291: 最近一次异步保存的目标路径/是否fcc格式(保存完成后UI判定用)
 std::string editorLastSavePath();
 bool editorLastSaveWasFcp();
 // #7429: 成功保存累计次数(退出检测解耦UI通知时序)
@@ -418,10 +418,16 @@ int editorGetWebpSaveMode();
 // - 无路径: 打开浏览对话框选择(结果同样填入输入框)
 void editorUnifiedSave(const std::string& path);
 
-// 保存对话框后处理: 无扩展名时按所选过滤器索引补默认扩展名
-// filterToExt: 过滤器索引(1基)→扩展名映射表(以nullptr结尾), 返回处理后的路径
-std::string editorSaveDialogPostProcess(std::string path, int filterIndex,
-                                        const char* const* filterToExt);
+// #1580: 编辑器保存对话框(Vista+ IFileSaveDialog, editor_save_dialog.cpp)
+// 默认文件名不带扩展名(按类型自动补); 用户输入扩展名时实时切换文件类型;
+// 未知扩展名/无扩展名(All类型) → UnsupportedExt(不支持未知扩展名, 由调用方提示)
+enum class SaveDialogResult { Ok, Cancelled, UnsupportedExt };
+SaveDialogResult editorSaveDialog(const std::string& defaultNameNoExt,
+                                  const std::string& initialDir,
+                                  std::string& outPath, int& outFilterIndex);
+// 类型索引(1基): 1=FCC多层 2=AVIF 3=ORA 4=WebP动画 5=WebP合并 6=WebM
+//               7=PNG 8=JPEG 9=BMP 10=TGA 11=ICO 12=ANI 13=All
+
 
 // 请求退出编辑器: 有未保存变更时返回false (UI层应弹出保存确认), 无变更直接退出返回true
 bool requestExitEditor();
