@@ -475,6 +475,15 @@ void VideoPlayer::setStandbyMode(bool standby, bool adjustDemuxer) {
 
 void VideoPlayer::enableHardwareDecode() {
     if (!m_mpv || !m_useDx11) return; // GL 后端 init 时已 auto-safe，无需切换
+    // #7531: AV1保持软解dav1d — auto-copy会选av1-d3d11va-copy(DXVA AV1),
+    // 本机RTX 4090D实测该路径晋升后渲染停摆(首帧后无帧, PotPlayer的
+    // dav1d正常); dav1d多线程软解1073fps远超50fps播放需求
+    const char* vcodec = mpv_get_property_string(m_mpv, "video-codec");
+    if (vcodec && strstr(vcodec, "av1")) {
+        mpv_free((void*)vcodec);
+        return; // 保持当前软解
+    }
+    if (vcodec) mpv_free((void*)vcodec);
     // 运行时属性：软解→硬解在下一个关键帧生效，不中断播放
     mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
 }
@@ -498,7 +507,10 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
             // 有限 NVDEC 会话并累积 VRAM 面（显存紧张时引发 WDDM 逐出抖动）。
             mpv_set_option_string(m_mpv, "hwdec", "no");
         } else {
+            // #7531: auto-copy对AV1会选av1-d3d11va-copy(DXVA AV1), 本机实测
+            // 该路径渲染停摆 — hwdec-codec排除av1保持dav1d软解(1073fps足够)
             mpv_set_option_string(m_mpv, "hwdec", "auto-copy");
+            mpv_set_option_string(m_mpv, "hwdec-codec", "no,av1");
         }
         mpv_set_option_string(m_mpv, "vd-lavc-threads", standby ? "2" : "4");
     } else {
@@ -515,6 +527,11 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     mpv_set_option_string(m_mpv, "input-vo-keyboard", "no");
     mpv_set_option_string(m_mpv, "config", "no");
     mpv_set_option_string(m_mpv, "load-scripts", "no");
+    if (const char* dbg = getenv("FCC_MPV_MSG")) {
+        // 诊断: FCC_MPV_MSG=vd=v,demux=v 终端打印解码/demux日志
+        mpv_set_option_string(m_mpv, "terminal", "yes");
+        mpv_set_option_string(m_mpv, "msg-level", dbg);
+    }
     mpv_set_option_string(m_mpv, "keep-open", "yes");
     mpv_set_option_string(m_mpv, "video-sync", "audio");
     mpv_set_option_string(m_mpv, "audio-pitch-correction", "yes");

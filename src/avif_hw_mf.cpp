@@ -1130,6 +1130,15 @@ public:
 
     bool isAsync() const { return async_; }
 
+    // GOP帧间隔(0=编码器默认; >0=每N帧一个keyframe — 循环展开seek点)
+    void setGopFrames(int g) { gopFrames_ = g > 0 ? g : 0; }
+
+    // 质量模式(按内容复杂度分配比特; 循环内容P帧自然小) + 质量等级0-100
+    void setQualityMode(int level) {
+        qualityMode_ = true;
+        qualityLevel_ = std::clamp(level, 1, 100);
+    }
+
     bool init(int w, int h, uint64_t bitrate) {
         w_ = w; h_ = h;
         GUID av1Out = { 0x31305641, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
@@ -1183,16 +1192,34 @@ public:
             // 等不到→盲喂NOTACCEPTING)。事件统一由feedNV12/drain的GetEvent轮询取。
         }
 
-        // ICodecAPI: 码率控制
+        // ICodecAPI: 码率控制 + GOP(循环展开的周期seek点)
+        // qualityMode=true: eAVEncCommonRateControlMode_Quality — 编码器按
+        // 内容复杂度分配比特(重复内容P帧自然趋0), 而CBR强制每帧填满目标
+        // 码率(循环展开12243帧×23Mbps=1.2GB灾难 #7527)
         ICodecAPI* codec = nullptr;
         if (SUCCEEDED(mft_->QueryInterface(IID_PPV_ARGS(&codec))) && codec) {
             VARIANT v;
             VariantInit(&v);
             v.vt = VT_UI4;
-            v.uintVal = (ULONG)std::min<uint64_t>(bitrate, 0xFFFFFFFFull);
-            hr = codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
-            v.uintVal = eAVEncCommonRateControlMode_CBR;
-            codec->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+            if (qualityMode_) {
+                v.uintVal = eAVEncCommonRateControlMode_Quality;
+                codec->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+                v.uintVal = (ULONG)qualityLevel_;
+                codec->SetValue(&CODECAPI_AVEncCommonQuality, &v);
+            } else {
+                v.uintVal = (ULONG)std::min<uint64_t>(bitrate, 0xFFFFFFFFull);
+                hr = codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
+                v.uintVal = eAVEncCommonRateControlMode_CBR;
+                codec->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+            }
+            // GOP与码控模式正交: 质量/CBR模式都需设置(循环展开GOP=周期帧数,
+            // 保证每周期首帧keyframe=seek点; 缺省GOP(30)与周期28不同步时,
+            // 容器key标志与内容GOP错位→mpv报incorrect keyframe flag警告)
+            if (gopFrames_ > 0) {
+                v.uintVal = (ULONG)gopFrames_;
+                if (FAILED(codec->SetValue(&CODECAPI_AVEncMPVGOPSize, &v)))
+                    dbgPrint("[avif-hw][enc] GOP设置失败(默认GOP)\n");
+            }
             VariantClear(&v);
             codec->Release();
         }
@@ -1359,6 +1386,8 @@ public:
         if (!s) return 0;
         if (outKey) {
             // MFSampleExtension_CleanPoint{9d0d5d60-9500-4a11-a1cd-5CEE14ffe8d6}
+            // 注意: NVIDIA AV1 MFT实测不设置此属性(MF_E_ATTRIBUTENOTFOUND) —
+            // 关键帧判定必须以OBU内容为准(webm_codec obu::isKeyframeTU, #7533)
             static const GUID kCleanPointGuid =
                 { 0x9d0d5d60, 0x9500, 0x4a11, { 0xa1, 0xcd, 0x5c, 0xee, 0x14, 0xff, 0xe8, 0xd6 } };
             UINT32 cp = 0;
@@ -1408,6 +1437,9 @@ private:
     IMFDXGIDeviceManager* dxgiMgr_ = nullptr;
     UINT resetToken_ = 0;
     bool async_ = false;
+    int gopFrames_ = 0;
+    bool qualityMode_ = false;
+    int qualityLevel_ = 80;
     int w_ = 0, h_ = 0;
 
     bool attachD3DDevice() {
@@ -1830,7 +1862,8 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
 static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
                                    int w, int h, int quality,
                                    std::vector<Av1ObuFrame>& outObus,
-                                   std::string* err) {
+                                   std::string* err, int gopFrames = 0,
+                                   bool qualityMode = false, int qLevel = 80) {
     outObus.clear();
     static std::once_flag mfInitEnc;
     // 初始化纪律(缺一不可, 每项都实测踩过):
@@ -1847,6 +1880,8 @@ static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
     if (bitrate < 100000) bitrate = 100000;
 
     MfAv1Encoder enc;
+    enc.setGopFrames(gopFrames);
+    if (qualityMode) enc.setQualityMode(qLevel);
     if (!enc.init(w, h, bitrate)) {
         if (err) *err = "AV1硬件编码器init失败";
         return false;
@@ -1949,6 +1984,10 @@ static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
     }
     dbgPrint("[avif-hw][enc] 事件泵: fed=%zu encoded=%zu 耗时%lums\n",
              fed, encoded, GetTickCount() - t0);
+    { size_t kcnt = 0; for (auto& o : outObus) if (o.isKey) kcnt++;
+      // CleanPoint计数仅参考(可能恒0); muxer侧以OBU内容判定为准
+      dbgPrint("[avif-hw][enc] CleanPoint标志: %zu/%zu (NVIDIA MFT不设此属性为正常)\n",
+               kcnt, outObus.size()); }
     if (outObus.empty()) {
         if (err) *err = "无编码输出";
         return false;
@@ -1991,14 +2030,24 @@ bool hwEncodeAv1Frames(const std::vector<const uint8_t*>& frames,
 bool hwEncodeAv1ToObu(const std::vector<const uint8_t*>& frames,
                       int w, int h, int quality,
                       std::vector<Av1ObuFrame>& outObus,
-                      std::string* err) {
+                      std::string* err, int gopFrames) {
     outObus.clear();
     if (frames.empty() || w <= 0 || h <= 0) {
         if (err) *err = "参数无效";
         return false;
     }
-    if (!hwEncodeAv1ObuInternal(frames, w, h, quality, outObus, err)) return false;
-    dbgPrint("[avif-hw] 硬编OBU输出: %dx%d %zu帧 (MF AV1)\n", w, h, outObus.size());
+    // gopFrames>0=循环展开场景: 质量模式(内容自适应, P帧残差自然小)
+    // 质量映射: 循环展开体积主体=万级P帧, level直传90实测P帧8KB(120MB);
+    // 映射到驱动level上限(经验40-60区间体积/质量平衡)后实测再定
+    // 循环展开质量level映射: 体积主体=万级P帧(运动差分), level曲线实测
+    // q90→120MB(90) / 62MB(55) / 42MB(35) / 30MB(15) / 25MB(5) — 高位陡峭
+    // 低位平台(P帧≈1.6KB运动信息下限)。取线性中庸: q90→27(≈28MB)
+    int level = gopFrames > 0 ? std::clamp(quality / 4 + 5, 5, 35) : quality;
+    if (!hwEncodeAv1ObuInternal(frames, w, h, quality, outObus, err, gopFrames,
+                                gopFrames > 0, level))
+        return false;
+    dbgPrint("[avif-hw] 硬编OBU输出: %dx%d %zu帧 (MF AV1%s)\n", w, h,
+             outObus.size(), gopFrames > 0 ? " 质量模式" : "");
     return true;
 }
 
