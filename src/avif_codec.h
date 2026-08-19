@@ -41,6 +41,9 @@ bool hwAv1ExtMissing();
 // 探测: 字节是否为 AVIF/HEIF 容器 (ftyp box + avif/avis 品牌)
 // ============================================================================
 bool isAvifData(const uint8_t* data, size_t size);
+// #1586: 检测AVIF/HEIF容器是否含alpha辅助项("alph"4CC标识)
+// 用于硬解前判别: MF AV1 MFT无alpha通道, 含alpha必须走软解
+bool avifHasAlphaTag(const uint8_t* data, size_t size);
 // 静态+序列通用探测: 返回 false 表示不是 AVIF
 bool probeSize(const uint8_t* data, size_t size, int& outW, int& outH, uint32_t* outFrameCount = nullptr);
 

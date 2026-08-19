@@ -237,7 +237,9 @@ bool decodeLayerRGBA(const uint8_t* data, size_t size, int& outW, int& outH,
         // #7294/#7314: AV1硬件解码加速fcp大图层加载 — decodeRGBA纯软解(libaom)
         // 1800x2400 q95静态AVIF软解秒级; 硬解可用时大图层走MF AV1 MFT
         // (静态层只取1帧, maxFrames=1避免多帧序列全解)
-        if (avifc::hwDecodeAvail() == avifc::HwAvail::Yes && size > 64 * 1024) {
+        // #1586: 含alpha的图层跳过硬解(MF AV1 NV12无alpha通道, 透明会变不透明)
+        if (avifc::hwDecodeAvail() == avifc::HwAvail::Yes && size > 64 * 1024 &&
+            !avifc::avifHasAlphaTag(data, size)) {
             std::vector<avifhw::HwFrame> hwf;
             if (avifhw::hwDecodeAv1Frames(data, size, hwf, nullptr, 1) && !hwf.empty()) {
                 outRGBA = std::move(hwf[0].rgba);

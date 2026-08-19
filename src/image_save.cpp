@@ -1344,6 +1344,59 @@ bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
         return true;
     }
 
+    // FCP 输出: 动画源(GIF/ANI/动画WebP/动画AVIF/WebM/FCP动画) → FCP动画帧层
+    // #1586: wagtail.webp→fcc丢失透明通道+动画 — FCP输出需处理动画源多帧
+    if (fmt == Fmt::FCP) {
+        std::vector<AnimFrameData> frames;
+        if (decodeAnimatedFrames(srcPath, frames) && frames.size() > 1 &&
+            frames[0].w > 0 && frames[0].h > 0) {
+            std::vector<fcp::FcpLayerInfo> layers;
+            std::vector<std::vector<uint8_t>> staging; // 变换帧持有内存
+            int outW = frames[0].w, outH = frames[0].h;
+            double totalDur = 0;
+            for (size_t fi = 0; fi < frames.size(); fi++) {
+                std::vector<uint8_t> tf;
+                int ow = 0, oh = 0;
+                if (!applyTransform(frames[fi].rgba.data(), frames[fi].w, frames[fi].h, tf, ow, oh)) return false;
+                fcp::FcpLayerInfo layer;
+                layer.name = "frame" + std::to_string(fi);
+                layer.fccType = "normal";
+                if (!tf.empty()) {
+                    outW = ow; outH = oh;
+                    staging.push_back(std::move(tf));
+                    layer.w = ow; layer.h = oh;
+                    layer.rgba = staging.back(); // copy into layer (staging keeps alive until saveFcpFile)
+                } else {
+                    layer.w = frames[fi].w; layer.h = frames[fi].h;
+                    layer.rgba = std::move(frames[fi].rgba); // move original frame data into layer
+                }
+                layer.isAnimationFrame = true;
+                layer.animFrameIdx = (int)fi;
+                layer.frameDurationSec = frames[fi].delay > 0 ? frames[fi].delay : 0.1;
+                totalDur += layer.frameDurationSec;
+                layers.push_back(std::move(layer));
+            }
+
+            fcp::FcpAnimSettings anim;
+            anim.enabled = true;
+            anim.fps = totalDur > 0 ? (double)layers.size() / totalDur : 12.0;
+
+            cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)layers.size(), outW, outH);
+
+            std::string meta = fcp::readSidecarFccJson(srcPath);
+            std::string dstUtf8 = pathToUtf8(dstFs);
+            if (!fcp::saveFcpFile(dstUtf8, outW, outH, layers, meta, 95.f, &anim)) {
+                cliPrint(_("错误: FCP动画编码失败\n"));
+                return false;
+            }
+            auto sz = fs::file_size(dstFs);
+            cliPrint(_("  编码完成: %s (%lld bytes, %d帧FCP动画)\n"), dstPath.c_str(), (long long)sz, (int)layers.size());
+            cliPrint("OK\n");
+            return true;
+        }
+        // 非动画源 → 走下方静态单帧路径(doEncode内FCP分支处理多层转码/单层)
+    }
+
     // 静态单帧路径：解码 → 变换 → doEncode
     PixelData pd = decodeFile(srcPath);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
@@ -1526,6 +1579,22 @@ bool showSaveAsDialog() {
                 DeleteFileW(outPathW.c_str());
                 return false;
             }
+        }
+    }
+
+    // #1586: FCP 输出 — 委托 convertImage 统一处理(动画源多帧→FCP动画帧层;
+    // 静态源→doEncode内FCP分支: ORA/FCP多层转码/普通单层)
+    if (fmt == Fmt::FCP) {
+        std::string srcUtf8 = pathToUtf8(srcFs);
+        std::string dstUtf8 = pathToUtf8(outPath);
+        if (convertImage(srcUtf8, dstUtf8, g_config.jpegQuality)) {
+            std::string msg = "已保存: " + pathToUtf8(outPath.filename());
+            v.showToast(msg);
+            return true;
+        } else {
+            v.showToast(_("保存失败"));
+            DeleteFileW(outPathW.c_str());
+            return false;
         }
     }
 

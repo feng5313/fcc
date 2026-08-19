@@ -302,7 +302,9 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
     if (!data || size == 0) { if (err) *err = "empty input"; return false; }
 
 #ifdef _WIN32
-    if (hwDecodeAvail() == HwAvail::Yes) { // Unknown(预热中)=直接软解不阻塞
+    // #1586: 含alpha的AVIF序列跳过硬解 — MF AV1 MFT输出NV12无alpha通道,
+    // 硬解后全像素alpha=255(透明通道丢失)。"alph"标识检测(编码端已按需写入)。
+    if (hwDecodeAvail() == HwAvail::Yes && !avifHasAlphaTag(data, size)) { // Unknown(预热中)=直接软解不阻塞
         std::vector<avifhw::HwFrame> hwf;
         std::string herr;
         // #7314: maxFrames透传硬解器 — 阶段1只解首帧(旧版解完28帧才截断)
@@ -366,8 +368,14 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
             f.w = (int)rgb.width;
             f.h = (int)rgb.height;
             f.durationSec = dec->imageTiming.duration > 0 ? dec->imageTiming.duration : 0.1;
+            // #1586: 软解路径逐帧回调(与硬解hwBridge语义一致) —
+            // 含alpha序列强制走软解后, FcpAnimPlayer渐进播放依赖onFrame逐帧deliver,
+            // 缺失回调会导致只收到首帧(阶段1), 后续帧无法播放(能读取但不播放)!
+            bool cont = true;
+            if (onFrame) cont = onFrame(n, f, userData);
             outFrames.push_back(std::move(f));
             n++;
+            if (!cont) break; // 回调返回false=中止解码
         }
         avifRGBImageFreePixels(&rgb);
         // 达到限定帧数即停(渐进式: 剩余帧由后台继续)
@@ -385,7 +393,17 @@ bool decodeAnimFramesLimited(const uint8_t* data, size_t size, int maxFrames,
 // ============================================================================
 // 编码公共: RGBA → avifImage (YUV444 保留色彩; lossless 用 YCGCo? aom 推荐恒等/444)
 // ============================================================================
-static avifImage* rgbaToAvifImage(const uint8_t* rgba, int w, int h, bool lossless) {
+// #1586: 检测RGBA输入是否含非不透明像素(任一alpha<255)
+static bool rgbaHasAlpha(const uint8_t* rgba, int w, int h) {
+    const uint8_t* a = rgba + 3; // first pixel's alpha byte
+    for (size_t i = 0; i < (size_t)w * h; i++, a += 4) {
+        if (a[0] != 255) return true;
+    }
+    return false;
+}
+
+static avifImage* rgbaToAvifImage(const uint8_t* rgba, int w, int h, bool lossless,
+                                   bool forceAlpha = false) {
     // 有损: YUV420 (10bit 提升带内质量); 无损: YUV444 8bit + IDENTITY matrix
     avifImage* image = avifImageCreate((uint32_t)w, (uint32_t)h, 8,
                                        lossless ? AVIF_PIXEL_FORMAT_YUV444 : AVIF_PIXEL_FORMAT_YUV420);
@@ -396,7 +414,15 @@ static avifImage* rgbaToAvifImage(const uint8_t* rgba, int w, int h, bool lossle
         image->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT601;
         image->yuvRange = AVIF_RANGE_FULL;
     }
-    if (avifImageAllocatePlanes(image, AVIF_PLANES_YUV | AVIF_PLANES_A) != AVIF_RESULT_OK) {
+
+    // #1586: 仅当输入含透明/半透明像素(或forceAlpha)时分配alpha平面 —
+    // 全不透明时省略alpha项: 解码端默认alpha=255(HEIF规范), 
+    // 且使文件不含"alph"标识 → 硬解路径可安全使用(MF AV1 NV12无alpha通道)
+    // forceAlpha: 动画序列中任一帧有alpha时全部帧强制分配(保证序列一致性)
+    uint32_t planes = AVIF_PLANES_YUV;
+    if (forceAlpha || rgbaHasAlpha(rgba, w, h)) planes |= AVIF_PLANES_A;
+
+    if (avifImageAllocatePlanes(image, planes) != AVIF_RESULT_OK) {
         avifImageDestroy(image);
         return nullptr;
     }
@@ -411,6 +437,18 @@ static avifImage* rgbaToAvifImage(const uint8_t* rgba, int w, int h, bool lossle
         return nullptr;
     }
     return image;
+}
+
+// #1586: HEIF/AVIF容器alpha辅助项检测 — ipco auxC属性"alph"4CC(ISO 14496-12 §8.10.7)
+// MF AV1 MFT硬解输出NV12无alpha通道, 含alpha的序列必须走libavif软解保留透明通道。
+// libavif编码含alpha平面时必写"alph"标识; 无alpha平面时不写 → 可靠判别。
+bool avifHasAlphaTag(const uint8_t* data, size_t size) {
+    if (!data || size < 8) return false;
+    for (size_t i = 0; i + 4 <= size; i++) {
+        if (data[i] == 'a' && data[i+1] == 'l' && data[i+2] == 'p' && data[i+3] == 'h')
+            return true;
+    }
+    return false;
 }
 
 static void setupEncoderQuality(avifEncoder* enc, int quality, bool lossless) {
@@ -458,21 +496,23 @@ std::vector<uint8_t> encodeAnimFrames(const std::vector<const uint8_t*>& frames,
     if (frames.empty() || frames.size() != durationsSec.size() || w <= 0 || h <= 0)
         return out;
 
+    // #1586: 序列级alpha检测 — 任一帧含透明则全部帧强制分配alpha平面(序列一致性)
+    bool seqHasAlpha = false;
+    for (const uint8_t* f : frames) {
+        const uint8_t* a = f + 3;
+        for (size_t i = 0; i < (size_t)w * h; i++, a += 4) {
+            if (a[0] != 255) { seqHasAlpha = true; break; }
+        }
+        if (seqHasAlpha) break;
+    }
+
 #ifdef _WIN32
     // #7268/#7285: AV1硬件编码自适应 — 硬编MFT优先(NVIDIA/Intel/AMD AV1 Encoder)
     // 无损模式不用硬编(硬编为有损NV12); Unknown(预热中)跳过不阻塞; 失败回退软编
     // #7431alpha: 硬编路径NV12无alpha通道(muxAvif无alpha辅助项) —
     // 帧含透明像素(任一alpha<255)时跳过硬编走软编, 否则透明通道丢失
     // (wagtail.ani光标动画保存fcp透明背景变黑即此因)
-    bool hasAlpha = false;
-    for (const uint8_t* f : frames) {
-        const uint8_t* a = f + 3;
-        for (size_t i = 0; i < (size_t)w * h; i++, a += 4) {
-            if (a[0] != 255) { hasAlpha = true; break; }
-        }
-        if (hasAlpha) break;
-    }
-    if (!lossless && !hasAlpha && hwEncodeAvail() == HwAvail::Yes) {
+    if (!lossless && !seqHasAlpha && hwEncodeAvail() == HwAvail::Yes) {
         std::vector<uint8_t> hwOut;
         std::string herr;
         if (avifhw::hwEncodeAv1Frames(frames, durationsSec, w, h, quality, hwOut, &herr)) {
@@ -493,7 +533,8 @@ std::vector<uint8_t> encodeAnimFrames(const std::vector<const uint8_t*>& frames,
 
     bool fail = false;
     for (size_t i = 0; i < frames.size() && !fail; i++) {
-        avifImage* image = rgbaToAvifImage(frames[i], w, h, lossless);
+        // #1586: 序列一致性 — 任一帧有alpha则全部帧强制分配alpha平面
+        avifImage* image = rgbaToAvifImage(frames[i], w, h, lossless, seqHasAlpha);
         if (!image) { fail = true; break; }
         uint64_t dur = (uint64_t)std::max(1.0, durationsSec[i] * 1000.0 + 0.5);
         // 序列编码: 全部帧用 AVIF_ADD_IMAGE_FLAG_NONE
@@ -578,8 +619,10 @@ bool AnimFrameStream::open(const uint8_t* data, size_t size, std::string* err,
         m_impl->count = (int)fc;
 
     // 硬解路径: MF MFT驻留式流(硬解可用且未强制软解时)
+    // #1586: 含alpha的序列跳过硬解(MF AV1 MFT NV12输出无alpha通道)
 #ifdef _WIN32
-    if (!forceSoftware && hwDecodeAvail() == HwAvail::Yes && fc > 1) {
+    if (!forceSoftware && hwDecodeAvail() == HwAvail::Yes && fc > 1 &&
+        !avifHasAlphaTag(data, size)) {
         if (avifhw::streamDecoderOpen(data, size, m_impl->hwDec, m_impl->hwW,
                                       m_impl->hwH, m_impl->frameDurs,
                                       m_impl->frameSrcs, m_impl->alphaSrcs,
