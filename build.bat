@@ -71,6 +71,21 @@ if not exist "3rd\libavif\ext\aom\CMakeLists.txt" (
     echo OK: libaom already present
 )
 
+rem === Clone libopus for WebM audio track (A_OPUS, #1567) ===
+rem 克隆失败不阻断构建: CMake 检测不到 3rd/opus 时降级(音轨编码不可用)
+if not exist "3rd\opus\CMakeLists.txt" (
+    echo === Cloning libopus v1.5.2 for WebM audio track ===
+    git clone -b v1.5.2 --depth 1 https://github.com/xiph/opus.git 3rd\opus
+    if errorlevel 1 (
+        echo WARNING: Failed to clone libopus, WebM audio track will be disabled
+        rmdir /s /q 3rd\opus 2>nul
+    ) else (
+        echo OK: libopus cloned
+    )
+) else (
+    echo OK: libopus already present
+)
+
 rem === libaom one-time prebuild (consumed via IMPORTED lib by libavif) ===
 call scripts\prebuild_aom.bat
 if errorlevel 1 exit /b 1

@@ -33,6 +33,7 @@
 #include "fcp_format.h"
 #include "avif_codec.h"
 #include "webm_codec.h"
+#include "audio_codec.h"  // #1567: FCP音频元数据→Opus音轨
 
 #include <filesystem>
 #include <algorithm>
@@ -709,6 +710,135 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
     // WebM 输出: 动画源(GIF/ANI/动画WebP/动画AVIF/FCP动画) → WebM(AV1);
     // 静态源 → 单帧 WebM
     if (fmt == Fmt::WebM) {
+        // ---- #1567: FCP动画源 → 全保真转换(loadFcp: 真实帧时长+帧级音频音轨) ----
+        {
+            std::string se = srcFs.extension().string();
+            std::transform(se.begin(), se.end(), se.begin(), ::tolower);
+            if (se == ".fcp") {
+                fcp::FcpDocument doc;
+                if (fcp::loadFcp(srcPath, doc) && doc.anim.enabled && !doc.layers.empty()) {
+                    // 动画帧层(按stack.xml顺序=播放顺序); 帧像素铺画布(左上对齐)
+                    std::vector<const fcp::FcpLayerInfo*> frames;
+                    for (auto& l : doc.layers)
+                        if (l.isAnimationFrame && l.w > 0 && l.h > 0)
+                            frames.push_back(&l);
+                    if (frames.empty()) {
+                        cliPrint("错误: FCP动画无有效帧层: %s\n", srcPath.c_str());
+                        return false;
+                    }
+                    const int cw = doc.canvasW, ch = doc.canvasH;
+                    std::vector<std::vector<uint8_t>> staging; // 画布化staging帧
+                    std::vector<const uint8_t*> fptrs;
+                    std::vector<double> durs;
+                    fptrs.reserve(frames.size());
+                    durs.reserve(frames.size());
+                    for (auto* l : frames) {
+                        if (l->w == cw && l->h == ch) {
+                            fptrs.push_back(l->rgba.data());
+                        } else {
+                            std::vector<uint8_t> snap((size_t)cw * ch * 4, 0);
+                            int copyW = std::min(l->w, cw), copyH = std::min(l->h, ch);
+                            for (int y = 0; y < copyH; y++)
+                                memcpy(snap.data() + (size_t)y * cw * 4,
+                                       l->rgba.data() + (size_t)y * l->w * 4,
+                                       (size_t)copyW * 4);
+                            fptrs.push_back(snap.data());
+                            staging.push_back(std::move(snap));
+                        }
+                        durs.push_back(l->frameDurationSec > 0 ? l->frameDurationSec : 0.1);
+                    }
+                    cliPrint("  FCP解码完成: %d帧 %dx%d (fps=%.2f)\n",
+                             (int)frames.size(), cw, ch, doc.anim.fps);
+
+                    // 音频元数据 → Opus音轨 (#1567/#7490)
+                    // 时长规则: 文件级条目名以'*'开头→以音轨时长为准循环动画;
+                    //           否则以动画时长为准截断音轨
+                    // 帧级条目=帧起始触发(循环时每周期重触发); 文件级=时间轴0起播
+                    webmc::WebMAudioPackets audioTrack;
+                    double audioTotalSec = 0.0;
+                    double animEndSec = 0.0;
+                    {
+                        std::vector<audioc::AudioTrig> trigs;
+                        double acc = 0.0;
+                        for (auto* l : frames) {
+                            for (auto& fm : l->frameMetadata) {
+                                if (!fm.isAudio() || fm.data.empty()) continue;
+                                audioc::AudioTrig t;
+                                t.startSec = acc;
+                                t.data = fm.data;
+                                t.name = fm.name;
+                                t.frameLevel = true;
+                                trigs.push_back(std::move(t));
+                            }
+                            acc += l->frameDurationSec > 0 ? l->frameDurationSec : 0.1;
+                        }
+                        animEndSec = acc;
+                        for (auto& mi : doc.metadataItems) {
+                            if (!mi.isAudio() || mi.data.empty() || mi.frame >= 0)
+                                continue;
+                            audioc::AudioTrig t;
+                            t.startSec = 0.0;
+                            t.data = mi.data;
+                            t.name = mi.name;
+                            t.frameLevel = false;
+                            t.loopDefining = !mi.name.empty() && mi.name[0] == '*';
+                            trigs.push_back(std::move(t));
+                        }
+                        if (!trigs.empty()) {
+                            std::string merr;
+                            if (!audioc::mixAudioToOpusTrack(trigs, animEndSec,
+                                                             audioTrack.packets,
+                                                             audioTrack.opusHead,
+                                                             audioTotalSec, &merr)) {
+                                cliPrint("错误: %s\n", merr.c_str());
+                                return false;
+                            }
+                            if (!audioTrack.packets.empty())
+                                cliPrint("  音轨: %zu条音频 → %zu Opus包 (%.2fs, %s)\n",
+                                         trigs.size(), audioTrack.packets.size(),
+                                         audioTotalSec,
+                                         audioTotalSec > animEndSec + 1e-9
+                                             ? "动画循环" : "音轨截断");
+                        }
+                    }
+
+                    // #7490 循环模式: muxer周期复用展开(只编码基础帧序列)
+                    webmc::WebMEncodeLoop loopParam;
+                    const webmc::WebMEncodeLoop* loop = nullptr;
+                    if (!audioTrack.packets.empty() &&
+                        audioTotalSec > animEndSec + 1e-9) {
+                        loopParam.totalDurationSec = audioTotalSec;
+                        loop = &loopParam;
+                        cliPrint("  循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n",
+                                 animEndSec, audioTotalSec);
+                    }
+                    std::vector<uint8_t> webmBytes;
+                    std::string werr;
+                    if (!webmc::encodeAnimFramesToWebM(fptrs, durs, cw, ch, q,
+                                                        webmBytes, &werr,
+                                                        audioTrack.packets.empty()
+                                                            ? nullptr : &audioTrack,
+                                                        loop)) {
+                        cliPrint("错误: WebM 编码失败: %s\n", werr.c_str());
+                        return false;
+                    }
+                    std::wstring outPathW = dstFs.wstring();
+                    FILE* f = _wfopen(outPathW.c_str(), L"wb");
+                    if (!f) { cliPrint("错误: 无法创建文件\n"); return false; }
+                    fwrite(webmBytes.data(), 1, webmBytes.size(), f);
+                    fclose(f);
+                    auto sz = fs::file_size(dstFs);
+                    cliPrint("  编码完成: %s (%lld bytes, %d帧%s, %s)\n", dstPath.c_str(),
+                             (long long)sz, (int)frames.size(),
+                             audioTrack.packets.empty() ? "" : "+Opus音轨",
+                             webmc::lastEncoderName());
+                    cliPrint("OK\n");
+                    return true;
+                }
+                cliPrint("警告: FCP解析失败或非动画, 回退通用路径\n");
+            }
+        }
+
         std::vector<AnimFrameData> frames;
         bool haveAnim = decodeAnimatedFrames(srcPath, frames) && frames.size() >= 1 &&
                         frames[0].w > 0 && frames[0].h > 0;

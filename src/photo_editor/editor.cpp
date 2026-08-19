@@ -41,6 +41,8 @@
 #include "webp/mux.h"
 // WebM(AV1) video encoding
 #include "../webm_codec.h"
+// #1567: WebM 音轨(音频解码+Opus编码)
+#include "../audio_codec.h"
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -2447,7 +2449,74 @@ static bool editorSaveANI(const std::string& path) {
     return wroteOk;
 }
 
-// 保存为 WebM (AV1视频, 图层作为帧; 硬编优先回退软编)
+// ============================================================================
+// #1567/#7490: WebM 音轨构建 — 音频元数据 → Opus 包序列
+// 时长规则 (#7490):
+//   - 全局(文件级)音频条目名以'*'开头 → 以音轨时长为准, 动画循环
+//   - 否则 → 以动画时长为准, 音轨截断
+// 条目语义: 帧级条目=帧起始时刻触发(循环时每周期重触发);
+//           文件级条目=时间轴0起播(循环时仅首周期)
+// 解码/编码失败返回false(保存失败,不静默丢音频)
+// outAudioTotalSec: 音轨总时长(秒) — 循环模式下>动画时长(调用方循环扩展视频帧)
+// ============================================================================
+static bool buildWebMAudioTrack(const std::vector<double>& frameStarts,
+                                double timelineEndSec,
+                                webmc::WebMAudioPackets& outAudio,
+                                double& outAudioTotalSec,
+                                std::string& err) {
+    outAudio.packets.clear();
+    outAudio.opusHead.clear();
+    outAudio.startOffsetSec = 0.0;
+    outAudioTotalSec = 0.0;
+
+    // 收集触发点 — 帧序对齐 frameStarts
+    std::vector<audioc::AudioTrig> trigs;
+    {
+        auto& ctx = g_ctx;
+        if (!ctx.animMode) return true;
+        int frameIdx = 0;
+        for (auto& l : ctx.layers) {
+            if (!l || l->isMaskLayer || l->isCurveLayer) continue; // 与帧收集一致
+            double st = frameIdx < (int)frameStarts.size()
+                            ? frameStarts[frameIdx] : 0.0;
+            frameIdx++;
+            for (auto& fm : l->frameMetadata) {
+                if (!fm.isAudio() || fm.data.empty()) continue;
+                audioc::AudioTrig t;
+                t.startSec = st;
+                t.data = fm.data;
+                t.name = fm.name;
+                t.frameLevel = true; // 帧级: 循环时每周期重触发
+                trigs.push_back(std::move(t));
+            }
+        }
+        // 文件级条目: 时间轴0起播; 名以'*'开头=定义总时长(循环动画)
+        for (auto& mi : ctx.metadataItems) {
+            if (!mi.isAudio() || mi.data.empty()) continue;
+            audioc::AudioTrig t;
+            t.startSec = 0.0;
+            t.data = mi.data;
+            t.name = mi.name;
+            t.frameLevel = false;
+            t.loopDefining = !mi.name.empty() && mi.name[0] == '*';
+            trigs.push_back(std::move(t));
+        }
+    }
+
+    double totalSec = 0.0;
+    if (!audioc::mixAudioToOpusTrack(trigs, timelineEndSec, outAudio.packets,
+                                     outAudio.opusHead, totalSec, &err))
+        return false;
+    outAudioTotalSec = totalSec;
+    if (!outAudio.packets.empty()) {
+        dbgPrint("[editor] WebM音轨: %zu条音频 → %zu Opus包 (%.2fs, %s)\n",
+                 trigs.size(), outAudio.packets.size(), totalSec,
+                 totalSec > timelineEndSec + 1e-9 ? "动画循环" : "音轨截断");
+    }
+    return true;
+}
+
+// 保存为 WebM (AV1视频+可选Opus音轨, 图层作为帧; 硬编优先回退软编)
 static bool editorSaveWebM(const std::string& path) {
     auto& ctx = g_ctx;
     std::vector<std::vector<uint8_t>> framePixels;
@@ -2481,10 +2550,67 @@ static bool editorSaveWebM(const std::string& path) {
         durs.push_back(frameDelays[i] > 0 ? frameDelays[i] : 0.1);
     }
 
-    int q = g_config.jpegQuality > 0 ? g_config.jpegQuality : 90;
+    // #1567: 压缩质量 = 动画设置"全局压缩质量"(1-100, 默认95)
+    int q = (int)(ctx.globalQuality > 0 ? ctx.globalQuality : 95.f);
+
+    // #1567/#7490: 元数据含音频 → Opus 音轨; 时长规则见 buildWebMAudioTrack
+    // (时间轴起点与帧收集/编码顺序一致: collectLayersAsFrames顺序 = 图层顺序)
+    std::vector<double> frameStarts(durs.size());
+    {
+        double acc = 0.0;
+        for (size_t i = 0; i < durs.size(); i++) {
+            frameStarts[i] = acc;
+            acc += durs[i];
+        }
+    }
+    double timelineEnd = 0.0;
+    for (double d : durs) timelineEnd += d;
+
+    webmc::WebMAudioPackets audioTrack;
+    bool wantAudio = false;
+    double audioTotalSec = 0.0;
+    {
+        auto hasAnyAudio = [&]() {
+            if (!ctx.animMode) return false;
+            for (auto& l : ctx.layers) {
+                if (!l || l->isMaskLayer || l->isCurveLayer) continue;
+                if (!l->frameMetadata.empty())
+                    for (auto& fm : l->frameMetadata)
+                        if (fm.isAudio() && !fm.data.empty()) return true;
+            }
+            for (auto& mi : ctx.metadataItems) // #7490: 文件级音频也进音轨
+                if (mi.isAudio() && !mi.data.empty()) return true;
+            return false;
+        };
+        if (hasAnyAudio()) {
+            wantAudio = true;
+            std::string aerr;
+            if (!buildWebMAudioTrack(frameStarts, timelineEnd, audioTrack,
+                                     audioTotalSec, aerr)) {
+                dbgPrint("[editor] WebM保存失败(音轨): %s\n", aerr.c_str());
+                return false;
+            }
+        }
+    }
+    // 无有效音频包(如触发点全在时间轴外) → 退化为纯视频
+    if (wantAudio && audioTrack.packets.empty()) wantAudio = false;
+
+    // #7490 循环模式: 音轨总长>动画时长('*'文件级音频) → muxer周期复用展开
+    // (只编码基础帧序列, 编码量N倍降 — 437周期28帧循环26分钟→秒级)
+    webmc::WebMEncodeLoop loopParam;
+    const webmc::WebMEncodeLoop* loop = nullptr;
+    if (wantAudio && audioTotalSec > timelineEnd + 1e-9) {
+        loopParam.totalDurationSec = audioTotalSec;
+        loop = &loopParam;
+        dbgPrint("[editor] WebM循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n",
+                 timelineEnd, audioTotalSec);
+    }
+
     std::vector<uint8_t> webmBytes;
     std::string err;
-    if (!webmc::encodeAnimFramesToWebM(fptrs, durs, canvasW, canvasH, q, webmBytes, &err)) {
+    if (!webmc::encodeAnimFramesToWebM(fptrs, durs, canvasW, canvasH, q, webmBytes,
+                                       &err, wantAudio ? &audioTrack : nullptr,
+                                       loop)) {
         dbgPrint("[editor] WebM保存失败: %s\n", err.c_str());
         return false;
     }

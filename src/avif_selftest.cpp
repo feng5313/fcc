@@ -271,16 +271,22 @@ int avifSelftestMain(const std::string& workDir) {
                              frames.size(), N);
                     fail("hw-encode-frames", "往返帧数不符");
                 } else {
-                    // 内容近似(硬编有损+NV12 4:2:0)
-                    bool contentOk = true;
-                    for (int f = 0; f < N && contentOk; f++)
+                    // 内容近似(硬编有损+NV12 4:2:0): 平均差度量(同第5节标准)。
+                    // 注: 测试图案(x*3)%256在x=85/171处锯齿wrap, 420色度2x2
+                    // 平均对该跳变固有失真(~60/像素), 逐像素阈值会误报 —
+                    // 平均差对色彩矩阵错配(典型>15)仍敏感, 对wrap鲁棒
+                    double worstAvg = 0;
+                    for (int f = 0; f < N; f++) {
+                        double sum = 0;
                         for (int i = 0; i < W * H * 4; i += 4)
-                            if (std::abs((int)frames[f].rgba[i] - (int)imgs[f][i]) > 20) {
-                                contentOk = false; break;
-                            }
-                    cliPrint("[avif-selftest] hw-enc: %zu字节 → 软解%d帧 content=%s\n",
-                             hwOut.size(), (int)frames.size(), contentOk ? "ok" : "drift");
-                    if (!contentOk) fail("hw-encode-content", "硬编往返像素漂移>20");
+                            sum += std::abs((int)frames[f].rgba[i] - (int)imgs[f][i]) +
+                                   std::abs((int)frames[f].rgba[i + 1] - (int)imgs[f][i + 1]);
+                        worstAvg = std::max(worstAvg, sum / ((double)W * H * 2));
+                    }
+                    bool contentOk = worstAvg < 12.0;
+                    cliPrint("[avif-selftest] hw-enc: %zu字节 → 软解%d帧 avgDiff=%.2f\n",
+                             hwOut.size(), (int)frames.size(), worstAvg);
+                    if (!contentOk) fail("hw-encode-content", "硬编往返平均漂移>=12");
                     else pass("AV1硬件编码管线 (MF MFT + 自研AVIF muxer)");
                 }
             }

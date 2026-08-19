@@ -32,8 +32,8 @@
 
 #include <algorithm>
 #include <cstring>
-#include <map>
 #include <mutex>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -400,8 +400,10 @@ static bool parseMeta(const uint8_t* data, size_t size, bmff::Box meta, AvifDemu
             for (int it = 0; it < itemCount && p < b.end; it++) {
                 if (b.end - p < 2) break;
                 uint16_t id = bmff::rdU16(data + p); p += 2;
-                p += 2; // construction_method(ver>=1才有2字节, ver0无 — libavif用ver0/1都有; 简化跳过按ver)
-                if (ver == 0) { /* ver0: 无construction_method */ }
+                // construction_method: ver1/2才有(2字节), ver0无 —
+                // 旧版无条件跳2字节, ver0(libavif产物)时吃掉data_reference_index
+                // 低位导致后续全错位(#bug7修复)
+                if (ver >= 1) p += 2; // construction_method(忽略, 0=file偏移)
                 if (b.end - p < 4) break;
                 uint16_t dataRefIdx = bmff::rdU16(data + p); p += 2; (void)dataRefIdx;
                 uint64_t baseOff = readField(baseOffsetSize, p);
@@ -1126,6 +1128,17 @@ class MfAv1Encoder {
 public:
     ~MfAv1Encoder() { close(); }
 
+    bool isAsync() const { return async_; }
+
+    // GOP帧间隔(0=编码器默认; >0=每N帧一个keyframe — 循环展开seek点)
+    void setGopFrames(int g) { gopFrames_ = g > 0 ? g : 0; }
+
+    // 质量模式(按内容复杂度分配比特; 循环内容P帧自然小) + 质量等级0-100
+    void setQualityMode(int level) {
+        qualityMode_ = true;
+        qualityLevel_ = std::clamp(level, 1, 100);
+    }
+
     bool init(int w, int h, uint64_t bitrate) {
         w_ = w; h_ = h;
         GUID av1Out = { 0x31305641, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
@@ -1163,8 +1176,10 @@ public:
             attrs->Release();
         }
 
-        // D3D设备注入 — 必须在类型协商之前(硬件MFT的可用类型依赖设备)
-        attachD3DDevice();
+        // D3D设备注入: 编码路径不注入 — NVIDIA AV1 Encoder MFT注入D3D后进入
+        // DXGI模式(ProcessInput要求D3D纹理样本, 系统内存buffer被拒0xC00D36B5
+        // 且NeedInput事件不产生); 系统内存模式全链路实测正常(v9诊断), 软件NV12
+        // 直喂更简单高效。解码路径的D3D注入在各自MFT类内独立处理, 不受影响。
 
         // 事件生成器(异步MFT必需)
         if (async_) {
@@ -1172,20 +1187,39 @@ public:
                 dbgPrint("[avif-hw][enc] IMFMediaEventGenerator不可用\n");
                 return false;
             }
-            // 不用回调(空Invoke); 事件由drain内GetEvent轮询消费 — 传空状态
-            events_->BeginGetEvent(&s_eventsCb, nullptr);
+            // 不注册BeginGetEvent回调! 异步MFT事件一次派发只走一个消费者:
+            // 注册回调后事件被Invoke消费, GetEvent轮询永远取不到(实测NeedInput
+            // 等不到→盲喂NOTACCEPTING)。事件统一由feedNV12/drain的GetEvent轮询取。
         }
 
-        // ICodecAPI: 码率控制
+        // ICodecAPI: 码率控制 + GOP(循环展开的周期seek点)
+        // qualityMode=true: eAVEncCommonRateControlMode_Quality — 编码器按
+        // 内容复杂度分配比特(重复内容P帧自然趋0), 而CBR强制每帧填满目标
+        // 码率(循环展开12243帧×23Mbps=1.2GB灾难 #7527)
         ICodecAPI* codec = nullptr;
         if (SUCCEEDED(mft_->QueryInterface(IID_PPV_ARGS(&codec))) && codec) {
             VARIANT v;
             VariantInit(&v);
             v.vt = VT_UI4;
-            v.uintVal = (ULONG)std::min<uint64_t>(bitrate, 0xFFFFFFFFull);
-            hr = codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
-            v.uintVal = eAVEncCommonRateControlMode_CBR;
-            codec->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+            if (qualityMode_) {
+                v.uintVal = eAVEncCommonRateControlMode_Quality;
+                codec->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+                v.uintVal = (ULONG)qualityLevel_;
+                codec->SetValue(&CODECAPI_AVEncCommonQuality, &v);
+            } else {
+                v.uintVal = (ULONG)std::min<uint64_t>(bitrate, 0xFFFFFFFFull);
+                hr = codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
+                v.uintVal = eAVEncCommonRateControlMode_CBR;
+                codec->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
+            }
+            // GOP与码控模式正交: 质量/CBR模式都需设置(循环展开GOP=周期帧数,
+            // 保证每周期首帧keyframe=seek点; 缺省GOP(30)与周期28不同步时,
+            // 容器key标志与内容GOP错位→mpv报incorrect keyframe flag警告)
+            if (gopFrames_ > 0) {
+                v.uintVal = (ULONG)gopFrames_;
+                if (FAILED(codec->SetValue(&CODECAPI_AVEncMPVGOPSize, &v)))
+                    dbgPrint("[avif-hw][enc] GOP设置失败(默认GOP)\n");
+            }
             VariantClear(&v);
             codec->Release();
         }
@@ -1207,6 +1241,15 @@ public:
                             outType = nullptr;
                         } else {
                             MFSetAttributeSize(outType, MF_MT_FRAME_SIZE, (UINT32)w, (UINT32)h);
+                            // NVIDIA AV1异步MFT返回裸类型(仅subtype): 编码器必需属性缺失会被拒
+                            // (实测: 只补尺寸→SetOutputType 0xC00D36B4 MF_E_INVALIDMEDIATYPE;
+                            //  补帧率后协商通过, 端到端编码正常 — 缺省属性由MFT自行容忍/覆盖)
+                            MFSetAttributeRatio(outType, MF_MT_FRAME_RATE, 30, 1);
+                            outType->SetUINT32(
+                                MF_MT_AVG_BITRATE,
+                                (UINT32)std::min<uint64_t>(bitrate, 0xFFFFFFFFull));
+                            outType->SetUINT32(MF_MT_INTERLACE_MODE,
+                                               (UINT32)MFVideoInterlace_Progressive);
                         }
                     }
                     t->Release();
@@ -1234,6 +1277,7 @@ public:
             dbgPrint("[avif-hw][enc] SetOutputType最终失败: 0x%08lX\n", (unsigned long)hr);
             return false;
         }
+        dbgPrint("[avif-hw][enc] SetOutputType OK\n");
 
         IMFMediaType* inType = nullptr;
         {
@@ -1270,14 +1314,18 @@ public:
             dbgPrint("[avif-hw][enc] SetInputType最终失败: 0x%08lX\n", (unsigned long)hr);
             return false;
         }
+        dbgPrint("[avif-hw][enc] SetInputType OK (类型协商完成)\n");
 
         mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
         mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
         return true;
     }
 
-    // NV12帧输入(紧凑stride=w)
-    bool feedNV12(const uint8_t* nv12, size_t len) {
+    // NV12帧样本注入(紧凑stride=w; 不含事件等待)
+    // 事件门控由hwEncodeAv1ObuInternal统一事件泵处理: 异步MFT必须先
+    // 收到METransformNeedInput才接受ProcessInput(盲喂返回
+    // MF_E_NOTACCEPTING 0xC00D36B5 — NVIDIA AV1 Encoder MFT实测)
+    bool submitNV12(const uint8_t* nv12, size_t len) {
         IMFSample* s = nullptr;
         if (FAILED(MFCreateSample(&s))) return false;
         IMFMediaBuffer* b = nullptr;
@@ -1304,26 +1352,27 @@ public:
         return true;
     }
 
+    // 取下一个MFT事件: 1=有事件, 0=无事件, -1=失败 (非阻塞)
+    // 事件由统一事件泵(hwEncodeAv1ObuInternal)单点消费 — 决不丢弃
+    // NeedInput(历史bug6: feed/drain分离各取所需, drain丢NeedInput后
+    // 下一帧feed永远等不到→丢失唤醒死锁)
+    int nextEvent(MediaEventType& type) {
+        type = {};
+        if (!async_) return 0;
+        IMFMediaEvent* ev = nullptr;
+        HRESULT hr = events_->GetEvent(0 /*非阻塞*/, &ev);
+        if (hr == MF_E_NO_EVENTS_AVAILABLE) return 0;
+        if (FAILED(hr)) return -1;
+        ev->GetType(&type);
+        ev->Release();
+        return 1;
+    }
+
     // 取编码输出; 0=需更多输入, 1=得到样本, -1=失败
-    // (同步MFT: ProcessOutput直取; 异步MFT: METransformHaveOutput事件后同调)
+    // (同步MFT: ProcessOutput直取; 异步MFT: 事件泵收到HaveOutput后调用)
     // outKey: 样本 MFSampleExtension_CleanPoint 属性(关键帧标志; 可null)
     int drain(std::vector<uint8_t>& obu, bool* outKey = nullptr) {
         if (outKey) *outKey = false;
-        if (async_) {
-            // 等HaveOutput事件(短超时) — BeginGetEvent已在init,
-            // 这里事件由s_eventsCb派发; 简化: GetEvent轮询
-            IMFMediaEvent* ev = nullptr;
-            HRESULT hr = events_->GetEvent(0 /*非阻塞*/ , &ev);
-            if (hr == MF_E_NO_EVENTS_AVAILABLE) return 0;
-            if (FAILED(hr)) return -1;
-            MediaEventType type = 0;
-            ev->GetType(&type);
-            ev->Release();
-            if (type != METransformHaveOutput) {
-                // NeedInput/其它: 需要更多输入驱动
-                return (type == METransformNeedInput) ? 0 : 0;
-            }
-        }
         MFT_OUTPUT_DATA_BUFFER od = {};
         od.dwStreamID = 0;
         DWORD status = 0;
@@ -1337,6 +1386,8 @@ public:
         if (!s) return 0;
         if (outKey) {
             // MFSampleExtension_CleanPoint{9d0d5d60-9500-4a11-a1cd-5CEE14ffe8d6}
+            // 注意: NVIDIA AV1 MFT实测不设置此属性(MF_E_ATTRIBUTENOTFOUND) —
+            // 关键帧判定必须以OBU内容为准(webm_codec obu::isKeyframeTU, #7533)
             static const GUID kCleanPointGuid =
                 { 0x9d0d5d60, 0x9500, 0x4a11, { 0xa1, 0xcd, 0x5c, 0xee, 0x14, 0xff, 0xe8, 0xd6 } };
             UINT32 cp = 0;
@@ -1386,26 +1437,10 @@ private:
     IMFDXGIDeviceManager* dxgiMgr_ = nullptr;
     UINT resetToken_ = 0;
     bool async_ = false;
+    int gopFrames_ = 0;
+    bool qualityMode_ = false;
+    int qualityLevel_ = 80;
     int w_ = 0, h_ = 0;
-
-    // 事件回调(空实现 — 事件用GetEvent轮询消费, 回调只防"未设置"错误)
-    struct EventCb : public IMFAsyncCallback {
-        MfAv1Encoder* self = nullptr;
-        STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
-            if (riid == IID_IUnknown || riid == IID_IMFAsyncCallback) {
-                *ppv = static_cast<IMFAsyncCallback*>(this);
-                AddRef();
-                return S_OK;
-            }
-            *ppv = nullptr;
-            return E_NOINTERFACE;
-        }
-        STDMETHODIMP_(ULONG) AddRef() override { return 1; }
-        STDMETHODIMP_(ULONG) Release() override { return 1; }
-        STDMETHODIMP GetParameters(DWORD*, DWORD*) override { return E_NOTIMPL; }
-        STDMETHODIMP Invoke(IMFAsyncResult*) override { return S_OK; }
-    };
-    static EventCb s_eventsCb;
 
     bool attachD3DDevice() {
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -1428,8 +1463,6 @@ private:
     }
 };
 
-MfAv1Encoder::EventCb MfAv1Encoder::s_eventsCb;
-
 // RGBA → NV12(BT.709 limited, 紧凑stride=w)
 static void rgbaToNv12(const uint8_t* rgba, int w, int h, std::vector<uint8_t>& nv12) {
     nv12.assign((size_t)w * h * 3 / 2, 0);
@@ -1440,7 +1473,9 @@ static void rgbaToNv12(const uint8_t* rgba, int w, int h, std::vector<uint8_t>& 
         uint8_t* yrow = yp + (size_t)y * w;
         for (int x = 0; x < w; x++) {
             double rr = r[x * 4] / 255.0, gg = r[x * 4 + 1] / 255.0, bb = r[x * 4 + 2] / 255.0;
-            double Y = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
+            // BT.601 limited — 对齐解码侧生态(libavif无colr默认601还原 +
+            // fcc硬解nv12ToRgba同601), BT.709曾致avgDiff≈17系统性色偏
+            double Y = 0.299 * rr + 0.587 * gg + 0.114 * bb;
             yrow[x] = (uint8_t)std::clamp((int)(Y * 219 + 16 + 0.5), 0, 255);
         }
     }
@@ -1455,9 +1490,9 @@ static void rgbaToNv12(const uint8_t* rgba, int w, int h, std::vector<uint8_t>& 
                     rr += r[0]; gg += r[1]; bb += r[2];
                 }
             rr /= (255.0 * 4); gg /= (255.0 * 4); bb /= (255.0 * 4);
-            double U = -0.2126 / 1.8556 * rr - 0.7152 / 1.8556 * gg + 0.5 * bb;
-            double V = 0.5 * rr - 0.7152 / 1.5748 * gg - 0.0722 / 1.5748 * bb;
-            // 严格BT.709: U = -0.1146R-0.3854G+0.5B, V = 0.5R-0.4542G-0.0458B
+            // BT.601 limited: U = -0.147R-0.289G+0.436B, V = 0.615R-0.515G-0.1B
+            double U = -0.147 * rr - 0.289 * gg + 0.436 * bb;
+            double V = 0.615 * rr - 0.515 * gg - 0.100 * bb;
             uvrow[x * 2 + 0] = (uint8_t)std::clamp((int)(U * 224 + 128 + 0.5), 0, 255);
             uvrow[x * 2 + 1] = (uint8_t)std::clamp((int)(V * 224 + 128 + 0.5), 0, 255);
         }
@@ -1501,37 +1536,59 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
     if (obuFrames.empty() || w <= 0 || h <= 0) return false;
     const bool anim = obuFrames.size() > 1;
 
-    // 1. ftyp
+    // 标准布局(libavif字节级实证, temp/hex2.py分析probe_libavif.avif):
+    // ftyp + meta[FullBox: hdlr/pitm/iloc/iinf(1项: 动画仅首帧)/iprp(ipco{
+    // ispe,pixi,av1C,colr}+ipma)] + [moov(动画: 全帧track)] + mdat
+    // 修复历史bug7: 自研容器9处违规致libavif "BMFF parsing failed"
+    // (硬编首次激活暴露的死路径 — 此前init永远失败走不到muxer)
+    // 1. ftyp: major=avif/avis + minor=0 + compat=[mif1,miaf,MA1A/MA1B]
     {
         std::vector<uint8_t> pl;
-        const char* brands[] = { anim ? "avis" : "avif", "mif1", "miaf",
-                                 anim ? "MA1B" : "MA1A" };
-        for (auto* br : brands) pl.insert(pl.end(), br, br + 4);
+        pl.insert(pl.end(), anim ? "avis" : "avif", (anim ? "avis" : "avif") + 4);
+        wrU32(pl, 0); // minor_version=0(旧版把"mif1"当minor写入=垃圾)
+        const char* compat[] = { "mif1", "miaf", anim ? "MA1B" : "MA1A" };
+        for (auto* br : compat) pl.insert(pl.end(), br, br + 4);
         wrBox(out, "ftyp", pl);
     }
 
-    // 2. 计算mdat偏移(先占位, iloc需绝对偏移):
-    //    文件布局: ftyp + meta + [moov(动画)] + mdat
-    //    meta内容依赖mdat偏移(iloc), mdat偏移依赖meta大小 → 两遍法:
-    //    先以offset=0生成meta测尺寸, 再回填真实偏移重生成
+    // 2. meta: FullBox(ver0), 子级顺序 hdlr(首!)→pitm→iloc→iinf→iprp
     auto buildMeta = [&](uint64_t mdatOff, std::vector<uint8_t>& metaOut) {
         metaOut.clear();
-        // hdlr(pict)
+        // hdlr(pict): vf + predefined(4)=0 + handler='pict' + reserved(12) + name串"\0"
         {
-            std::vector<uint8_t> pl(24, 0);
-            pl[8] = 'p'; pl[9] = 'i'; pl[10] = 'c'; pl[11] = 't';
+            std::vector<uint8_t> pl(21, 0);
+            pl[4] = 'p'; pl[5] = 'i'; pl[6] = 'c'; pl[7] = 't';
             wrFullBox(metaOut, "hdlr", 0, 0, pl);
         }
-        // pitm: 主项=1
+        // pitm(ver0): 主项=1
         {
             std::vector<uint8_t> pl;
             wrU16(pl, 1);
             wrFullBox(metaOut, "pitm", 0, 0, pl);
         }
-        // iinf: 项数 + infe(ver2)条目
+        // iloc(ver0, offset/length=4字节, base=0): 动画仅首帧item(帧全在moov)
         {
+            const size_t nItems = anim ? 1 : obuFrames.size();
+            std::vector<uint8_t> pl;
+            pl.push_back((4 << 4) | 4); // offset_size=4, length_size=4
+            pl.push_back(0);            // base_offset_size=0, index_size=0
+            wrU16(pl, (uint16_t)nItems);
+            uint64_t acc = 0;
+            for (size_t f = 0; f < nItems; f++) {
+                wrU16(pl, (uint16_t)(f + 1)); // item_ID
+                wrU16(pl, 0);                 // data_reference_index
+                wrU16(pl, 1);                 // extent_count
+                wrU32(pl, (uint32_t)(mdatOff + acc));
+                wrU32(pl, (uint32_t)obuFrames[f].size());
+                acc += obuFrames[f].size();
+            }
+            wrFullBox(metaOut, "iloc", 0, 0, pl);
+        }
+        // iinf(ver0): entry_count(2) + infe(ver2)
+        {
+            const size_t nItems = anim ? 1 : obuFrames.size();
             std::vector<uint8_t> infeList;
-            for (uint16_t id = 1; id <= (uint16_t)obuFrames.size(); id++) {
+            for (uint16_t id = 1; id <= (uint16_t)nItems; id++) {
                 std::vector<uint8_t> pl;
                 wrU16(pl, id);
                 wrU16(pl, 0); // protection_index
@@ -1540,51 +1597,55 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
                 wrFullBox(infeList, "infe", 2, 0, pl);
             }
             std::vector<uint8_t> iinfPl;
-            wrU16(iinfPl, (uint16_t)obuFrames.size());
+            wrU16(iinfPl, (uint16_t)nItems);
             iinfPl.insert(iinfPl.end(), infeList.begin(), infeList.end());
             wrFullBox(metaOut, "iinf", 0, 0, iinfPl);
         }
-        // iprp: ipco{ispe} + ipma(所有项→property#1)
+        // iprp: ipco{ispe#1,pixi#2,av1C#3,colr#4} + ipma(ver0: 4关联)
         {
             std::vector<uint8_t> ipco;
-            {
+            { // #1 ispe: vf + w + h
                 std::vector<uint8_t> pl;
                 wrU32(pl, (uint32_t)w);
                 wrU32(pl, (uint32_t)h);
                 wrFullBox(ipco, "ispe", 0, 0, pl);
             }
+            { // #2 pixi: vf + channels=3 + depth[8,8,8]
+                std::vector<uint8_t> pl;
+                pl.push_back(3);
+                pl.push_back(8); pl.push_back(8); pl.push_back(8);
+                wrFullBox(ipco, "pixi", 0, 0, pl);
+            }
+            { // #3 av1C(普通box!): marker/ver=0x81 + profile/level + 标志 + 保留
+                // byte1: seqProfile(3)=0 + seqLevelIdx0(5)=0
+                // byte2: seqTier0(1)0 highBitdepth(1)0 twelveBit(1)0
+                //        monochrome(1)0 cssX(1)1 cssY(1)1 = 0b0000_1100(NV12 4:2:0)
+                // byte3: csp(2)0 + reserved(3) + ipd_present(1)0 + reserved(4)
+                std::vector<uint8_t> pl = { 0x81, 0x00, 0x0C, 0x00 };
+                wrBox(ipco, "av1C", pl);
+            }
+            { // #4 colr(nclx, 普通box!): BT.601 primaries=6, transfer=13(sRGB),
+                //   matrix=6(BT.601), full_range=0(limited) — 与rgbaToNv12的
+                //   BT.601 limited量化一致(硬解nv12ToRgba同601)
+                std::vector<uint8_t> pl = { 'n', 'c', 'l', 'x' };
+                wrU16(pl, 6); wrU16(pl, 13); wrU16(pl, 6);
+                pl.push_back(0x00); // full_range_flag=0(limited)
+                wrBox(ipco, "colr", pl);
+            }
             std::vector<uint8_t> iprpPl;
             wrBox(iprpPl, "ipco", ipco);
-            // ipma(ver0 flags0): entry_count=项数, 每项{id(1或2字节), assoc_count, [essential,prop_idx]}
-            {
+            { // ipma(ver0 flags0): item1 → 4属性(ispe essential, pixi/av1C/colr)
                 std::vector<uint8_t> ipmaPl;
-                wrU32(ipmaPl, (uint32_t)obuFrames.size());
-                for (uint16_t id = 1; id <= (uint16_t)obuFrames.size(); id++) {
-                    ipmaPl.push_back((uint8_t)(id >> 8)); // ver0=16bit id
-                    ipmaPl.push_back((uint8_t)id);
-                    ipmaPl.push_back(1); // assoc_count
-                    ipmaPl.push_back(0x81); // essential=1(高bit), prop#1
-                }
+                wrU32(ipmaPl, 1);
+                ipmaPl.push_back(0); ipmaPl.push_back(1); // item_ID=1(16bit)
+                ipmaPl.push_back(4);                      // association_count
+                ipmaPl.push_back(0x81);                   // essential + ispe#1
+                ipmaPl.push_back(0x02);                   // pixi#2
+                ipmaPl.push_back(0x03);                   // av1C#3
+                ipmaPl.push_back(0x04);                   // colr#4
                 wrFullBox(iprpPl, "ipma", 0, 0, ipmaPl);
             }
             wrBox(metaOut, "iprp", iprpPl);
-        }
-        // iloc(ver0): 每项一个extent(offset=mdatOff+累计, length)
-        {
-            std::vector<uint8_t> pl;
-            pl.push_back((4 << 4) | 4); // offset_size=4, length_size=4
-            pl.push_back(0);            // base_offset_size=0, index_size=0
-            wrU16(pl, (uint16_t)obuFrames.size());
-            uint64_t acc = 0;
-            for (size_t f = 0; f < obuFrames.size(); f++) {
-                wrU16(pl, (uint16_t)(f + 1)); // item_ID
-                wrU16(pl, 0);                 // data_reference_index
-                wrU16(pl, 1);                 // extent_count
-                wrU32(pl, (uint32_t)(mdatOff + acc)); // extent_offset
-                wrU32(pl, (uint32_t)obuFrames[f].size());
-                acc += obuFrames[f].size();
-            }
-            wrFullBox(metaOut, "iloc", 0, 0, pl);
         }
     };
 
@@ -1593,14 +1654,12 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
     buildMeta(0, metaTmp);
     uint64_t moovSize = 0;
     std::vector<uint8_t> moovBox;
-    if (anim) {
-        // 动画: libavif读动画依赖meta项序列(多item即多帧)+每项时长?
-        // 实际libavif动画解析走moov track(必需!) — 硬编动画需要完整moov:
-        // mvhd+trak(tkhd/mdia(mdhd/hdlr(vide)/minf(vmhd/dinf(stbl(stsd(av01)/stts/stsc/stsz/stco)))))
-        // stco chunk偏移也依赖mdat位置 → 同样两遍
-        // (为保持工程节奏: 硬编动画的moov在此实现)
-        auto buildMoov = [&](uint64_t mdatOff, std::vector<uint8_t>& moovOut) {
-            moovOut.clear();
+    // 动画: 帧全在moov track(meta仅首帧item — libavif动画布局):
+    // moov(mvhd+trak(tkhd/mdia(mdhd/hdlr(vide)/minf(vmhd+dinf(dref)+stbl(
+    //       stsd(av01+av1C+colr)/stts/stsc/stsz/stco)))))
+    // stco chunk偏移依赖mdat位置 → 两遍法(定长u32偏移, 大小恒定)
+    auto buildMoov = [&](uint64_t mdatOff, std::vector<uint8_t>& moovOut) {
+        if (!anim) { moovOut.clear(); return; }
             uint32_t timescale = 1000; // ms
             uint64_t totalDur = 0;
             std::vector<uint32_t> durMs(obuFrames.size());
@@ -1610,115 +1669,120 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
                 durMs[f] = (uint32_t)(d * timescale + 0.5);
                 totalDur += durMs[f];
             }
-            // mvhd(ver0)
+            auto putU32 = [](std::vector<uint8_t>& pl, size_t off, uint32_t v) {
+                pl[off] = (uint8_t)(v >> 24); pl[off + 1] = (uint8_t)(v >> 16);
+                pl[off + 2] = (uint8_t)(v >> 8); pl[off + 3] = (uint8_t)v;
+            };
+            auto putU16 = [](std::vector<uint8_t>& pl, size_t off, uint16_t v) {
+                pl[off] = (uint8_t)(v >> 8); pl[off + 1] = (uint8_t)v;
+            };
+            // mvhd(ver0): creation(4)mod(4)timescale(4)duration(4)rate(4)volume(2)
+            //            reserved(2)reserved(8)matrix(36)predefined(24)nextTrackID(4)
             {
                 std::vector<uint8_t> pl(100, 0);
-                // creation/mod(8字节0) rate(4) volume(2) reserved(10) matrix(36)
-                uint32_t p = 0;
-                p = 8 + 4 + 4 + 2 + 2 + 4 + 4 + 4 + 4 + 4; // 到matrix前(粗略)
-                // 简化: 直接在固定偏移写关键字段
-                auto putU32 = [&](size_t off, uint32_t v) {
-                    pl[off] = (uint8_t)(v >> 24); pl[off + 1] = (uint8_t)(v >> 16);
-                    pl[off + 2] = (uint8_t)(v >> 8); pl[off + 3] = (uint8_t)v;
-                };
-                auto putU16 = [&](size_t off, uint16_t v) {
-                    pl[off] = (uint8_t)(v >> 8); pl[off + 1] = (uint8_t)v;
-                };
-                putU32(12, timescale);   // timescale
-                putU32(16, (uint32_t)totalDur); // duration
-                putU32(20, 0x00010000); // rate 1.0
-                putU16(24, 0x0100);     // volume 1.0
-                putU32(32 + 0, 0x00010000); // matrix identity (36字节, 9个u32)
-                for (int i = 0; i < 9; i++) {
-                    if (i == 0 || i == 4 || i == 8) putU32(32 + i * 4, 0x00010000);
-                }
-                putU32(32 + 36, 3); // next_track_ID
+                putU32(pl, 0, 0); putU32(pl, 4, 0);         // creation/modification
+                putU32(pl, 8, timescale);                    // timescale
+                putU32(pl, 12, (uint32_t)totalDur);          // duration
+                putU32(pl, 16, 0x00010000);                  // rate 1.0
+                putU16(pl, 20, 0x0100);                      // volume 1.0
+                putU16(pl, 22, 0);                           // reserved
+                // 24..31: reserved(8字节0)
+                putU32(pl, 32, 0x00010000);                  // matrix[0]@32
+                putU32(pl, 48, 0x00010000);                  // matrix[4]@32+16
+                putU32(pl, 64, 0x40000000);                  // matrix[8]@32+32
+                // 68..91: pre_defined(24字节0)
+                putU32(pl, 92, 2);                           // next_track_ID
                 wrFullBox(moovOut, "mvhd", 0, 0, pl);
             }
-            // trak
+            // trak: tkhd + mdia(mdhd + hdlr(vide) + minf(vmhd + dinf(dref) + stbl))
             {
                 std::vector<uint8_t> trak;
-                // tkhd(ver0 flags=3 enabled|in movie)
+                // tkhd(ver0 flags=3): creation(4)mod(4)trackID(4)reserved(4)duration(4)
+                //   reserved(8)layer(2)altGroup(2)volume(2)reserved(2)matrix(36)
+                //   width(16.16)height(16.16) → width@72, height@76
                 {
-                    std::vector<uint8_t> pl(84, 0);
-                    auto putU32 = [&](size_t off, uint32_t v) {
-                        pl[off] = (uint8_t)(v >> 24); pl[off + 1] = (uint8_t)(v >> 16);
-                        pl[off + 2] = (uint8_t)(v >> 8); pl[off + 3] = (uint8_t)v;
-                    };
-                    putU32(16, (uint32_t)totalDur);
-                    putU32(20, 0x00010000); // volume/rate区
-                    // matrix identity @偏移20之后36字节: 基准偏移在ver0是:
-                    // creation(4)+mod(4)+trackID(4)+reserved(4)+duration(4) = 20
-                    for (int i = 0; i < 9; i++)
-                        if (i == 0 || i == 4 || i == 8) putU32(20 + 4 + i * 4, 0x00010000);
-                    putU32(20 + 4 + 36, (uint32_t)w << 16); // width 16.16
-                    putU32(20 + 4 + 36 + 4, (uint32_t)h << 16);
+                    std::vector<uint8_t> pl(80, 0);
+                    putU32(pl, 8, 1);                        // track_ID=1
+                    putU32(pl, 16, (uint32_t)totalDur);      // duration
+                    putU32(pl, 36, 0x00010000);              // matrix[0]@36
+                    putU32(pl, 52, 0x00010000);              // matrix[4]@36+16
+                    putU32(pl, 68, 0x40000000);              // matrix[8]@36+32
+                    putU32(pl, 72, (uint32_t)w << 16);       // width 16.16
+                    putU32(pl, 76, (uint32_t)h << 16);       // height 16.16
                     wrFullBox(trak, "tkhd", 0, 3, pl);
                 }
                 // mdia
                 {
                     std::vector<uint8_t> mdia;
-                    // mdhd(ver0): timescale+duration
+                    // mdhd(ver0): creation(4)mod(4)timescale(4)duration(4)
+                    //            language(2)@16 predefined(2)@18
                     {
-                        std::vector<uint8_t> pl(24, 0);
-                        pl[12] = (uint8_t)(timescale >> 24); pl[13] = (uint8_t)(timescale >> 16);
-                        pl[14] = (uint8_t)(timescale >> 8); pl[15] = (uint8_t)timescale;
-                        pl[16] = (uint8_t)(totalDur >> 24); pl[17] = (uint8_t)(totalDur >> 16);
-                        pl[18] = (uint8_t)(totalDur >> 8); pl[19] = (uint8_t)totalDur;
-                        pl[20] = 0x55; pl[21] = 0xC4; // language "und"
+                        std::vector<uint8_t> pl(20, 0);
+                        putU32(pl, 8, timescale);
+                        putU32(pl, 12, (uint32_t)totalDur);
+                        putU16(pl, 16, 0x55C4); // language "und"
                         wrFullBox(mdia, "mdhd", 0, 0, pl);
                     }
-                    // hdlr(vide)
+                    // hdlr(vide): vf+predefined(4)=0+'vide'+reserved(12)+name"\0"
                     {
-                        std::vector<uint8_t> pl(24, 0);
-                        pl[8] = 'v'; pl[9] = 'i'; pl[10] = 'd'; pl[11] = 'e';
+                        std::vector<uint8_t> pl(21, 0);
+                        pl[4] = 'v'; pl[5] = 'i'; pl[6] = 'd'; pl[7] = 'e';
                         wrFullBox(mdia, "hdlr", 0, 0, pl);
                     }
-                    // minf
+                    // minf: vmhd + dinf(dref(url)) + stbl
                     {
                         std::vector<uint8_t> minf;
+                        // vmhd(ver0 flags=1): graphicsmode(2)+opcolor(6)
                         {
-                            std::vector<uint8_t> pl(12, 0);
-                            pl[0] = 0; pl[1] = 1; // graphicsmode=copy
+                            std::vector<uint8_t> pl(8, 0);
+                            pl[0] = 0; pl[1] = 0; // graphicsmode=copy
                             wrFullBox(minf, "vmhd", 0, 1, pl);
                         }
+                        // dinf: dref(ver0) entry_count=1 + url(ver0 flags=1 自包含)
                         {
-                            std::vector<uint8_t> pl(4, 0);
-                            wrBox(minf, "dinf", pl);
-                            // dref省略(空) — libavif容错
+                            std::vector<uint8_t> urlPl; // 空: flags=1表示自包含
+                            std::vector<uint8_t> drefPl;
+                            wrU32(drefPl, 1); // entry_count
+                            wrFullBox(drefPl, "url ", 0, 1, urlPl);
+                            std::vector<uint8_t> dinfPl;
+                            wrBox(dinfPl, "dref", drefPl);
+                            wrBox(minf, "dinf", dinfPl);
                         }
-                        // stbl
+                        // stbl: stsd(av01 entry 78B + av1C + colr) + stts + stsc + stsz + stco
                         {
                             std::vector<uint8_t> stbl;
-                            // stsd: 1个av01 SampleEntry
+                            // stsd(ver0): entry_count=1 + av01 VisualSampleEntry(78B)
                             {
-                                std::vector<uint8_t> av01;
-                                // SampleEntry: reserved(6)+data_ref_idx(2)
-                                av01.insert(av01.end(), 6, 0);
-                                av01.push_back(0); av01.push_back(1);
-                                // VisualSampleEntry: reserved(16)+width(2)+height(2)
-                                av01.insert(av01.end(), 16, 0);
-                                av01.push_back((uint8_t)(w >> 8)); av01.push_back((uint8_t)w);
-                                av01.push_back((uint8_t)(h >> 8)); av01.push_back((uint8_t)h);
-                                av01.insert(av01.end(), 50, 0); // reserved+frame_count(1)+compressorname
-                                av01[av01.size() - 46 + 32] = 1; // frame_count=1(偏移修正近似)
-                                // av01总保留区必须精确 — VisualSampleEntry:
-                                // pre_defined(2)+reserved(2)+pre_defined(12)+depth(2)+pre_defined(-1)(2)
-                                // 重造: 简化追加标准字段
-                                // (上面50字节已含compressor等; 补depth)
-                                av01.push_back(0); av01.push_back(24); // depth
-                                av01.push_back(0xFF); av01.push_back(0xFF); // pre_defined -1
-                                // av01 box payload: av1C(配置OBUs=首帧前的seq header?) — MFT输出
-                                // 每样本含完整帧(含seq header重复或首样本有) — av1C留空(部分解码器接受)
+                                std::vector<uint8_t> av01(78, 0);
+                                // SampleEntry: [0..5]reserved [6..7]data_ref_idx=1
+                                av01[6] = 0; av01[7] = 1;
+                                // VisualSampleEntry: [8..23]pre_defined/reserved
+                                //   [24..25]width [26..27]height
+                                //   [28..35]horiz/vertresolution [36..39]reserved
+                                //   [40]frame_count [42..73]compressorname(32)
+                                //   [74..75]depth [76..77]pre_defined=-1
+                                putU16(av01, 24, (uint16_t)w);
+                                putU16(av01, 26, (uint16_t)h);
+                                putU32(av01, 28, 0x00480000); // horizresolution 72dpi
+                                putU32(av01, 32, 0x00480000); // vertresolution
+                                av01[40] = 1;                  // frame_count
+                                putU16(av01, 74, 24);          // depth
+                                putU16(av01, 76, 0xFFFF);      // pre_defined -1
+                                // 子box(普通box!): av1C(4B配置) + colr(nclx)
+                                wrBox(av01, "av1C",
+                                      std::vector<uint8_t>{0x81, 0x00, 0x0C, 0x00});
+                                std::vector<uint8_t> colrPl = {'n','c','l','x'};
+                                wrU16(colrPl, 6); wrU16(colrPl, 13); wrU16(colrPl, 6);
+                                colrPl.push_back(0x00); // limited(BT.601对齐NV12转换)
+                                wrBox(av01, "colr", colrPl);
                                 std::vector<uint8_t> stsdPl;
                                 wrU32(stsdPl, 1); // entry_count
                                 wrBox(stsdPl, "av01", av01);
                                 wrFullBox(stbl, "stsd", 0, 0, stsdPl);
                             }
-                            // stts
+                            // stts(ver0): 合并相同时长段
                             {
                                 std::vector<uint8_t> pl;
-                                // 合并相同时长段
                                 std::vector<std::pair<uint32_t, uint32_t>> runs;
                                 for (auto d : durMs) {
                                     if (!runs.empty() && runs.back().second == d)
@@ -1729,22 +1793,22 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
                                 for (auto& r : runs) { wrU32(pl, r.first); wrU32(pl, r.second); }
                                 wrFullBox(stbl, "stts", 0, 0, pl);
                             }
-                            // stsc: 1 chunk含全部样本
+                            // stsc(ver0): 1 chunk含全部样本
                             {
                                 std::vector<uint8_t> pl;
                                 wrU32(pl, 1);
                                 wrU32(pl, 1); wrU32(pl, (uint32_t)obuFrames.size()); wrU32(pl, 1);
                                 wrFullBox(stbl, "stsc", 0, 0, pl);
                             }
-                            // stsz
+                            // stsz(ver0): sample_size=0(可变) + 逐样本大小
                             {
                                 std::vector<uint8_t> pl;
-                                wrU32(pl, 0); // sample_size=0(可变)
+                                wrU32(pl, 0);
                                 wrU32(pl, (uint32_t)obuFrames.size());
                                 for (auto& f : obuFrames) wrU32(pl, (uint32_t)f.size());
                                 wrFullBox(stbl, "stsz", 0, 0, pl);
                             }
-                            // stco
+                            // stco(ver0): 1 chunk=mdat起始
                             {
                                 std::vector<uint8_t> pl;
                                 wrU32(pl, 1);
@@ -1760,33 +1824,26 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
                 wrBox(moovOut, "trak", trak);
             }
         };
-        // moov两遍
-        buildMoov(0, moovBox);
-        moovSize = moovBox.size() + 8;
-        // 用真实偏移重建(在meta之后)
-        uint64_t mdatOff2 = out.size() + metaTmp.size() + 8 /*meta头*/ + moovSize + 8 /*mdat头*/;
-        buildMeta(mdatOff2, metaTmp);
-        buildMoov(mdatOff2, moovBox);
-    }
+    // moov两遍: 先以offset=0测尺寸, 再以真实偏移重建(定长u32, 大小恒定)
+    buildMoov(0, moovBox);
+    moovSize = moovBox.size() + 8;
+    uint64_t mdatOff2 = out.size() + metaTmp.size() + 8 + 4 /*meta头+fullbox*/ + moovSize + 8 /*mdat头*/;
+    buildMeta(mdatOff2, metaTmp);
 
-    // 组装: ftyp + meta + [moov] + mdat
-    uint64_t mdatOff = out.size() + metaTmp.size() + 8 + moovSize + 8;
+    // 组装: ftyp + meta(FullBox) + [moov] + mdat
+    // (meta是FullBox — 旧版用普通box导致libavif读子box时偏移错4字节)
+    uint64_t mdatOff = out.size() + metaTmp.size() + 4 + 8 + moovSize + 8;
+    std::vector<uint8_t> moovFinal;
+    // 用最终mdatOff重建stco偏移正确的moov
+    buildMoov(mdatOff, moovFinal);
     std::vector<uint8_t> metaFinal;
     buildMeta(mdatOff, metaFinal);
-    if (anim) {
-        std::vector<uint8_t> moovFinal;
-        // moov重建用最终mdatOff
-        // (上面闭包已用mdatOff2构建过; mdatOff==mdatOff2因为meta大小不变)
-        moovFinal = moovBox;
-        // 写入
-    }
-    wrBox(out, "meta", metaFinal);
-    if (anim && moovBox.size()) {
-        out.insert(out.end(), moovBox.begin(), moovBox.end());
+    wrFullBox(out, "meta", 0, 0, metaFinal);
+    if (anim && moovFinal.size()) {
+        wrBox(out, "moov", moovFinal);
     }
     // mdat
     {
-        std::vector<uint8_t> mdatPl;
         size_t total = 0;
         for (auto& f : obuFrames) total += f.size();
         wrU32(out, (uint32_t)(8 + total));
@@ -1805,10 +1862,17 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
 static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
                                    int w, int h, int quality,
                                    std::vector<Av1ObuFrame>& outObus,
-                                   std::string* err) {
+                                   std::string* err, int gopFrames = 0,
+                                   bool qualityMode = false, int qLevel = 80) {
     outObus.clear();
     static std::once_flag mfInitEnc;
-    std::call_once(mfInitEnc, []() { MFStartup(MF_VERSION, MFSTARTUP_LITE); });
+    // 初始化纪律(缺一不可, 每项都实测踩过):
+    // 1. COM=MTA(未初始化COM的线程激活异步MFT→事件派发损坏, NeedInput不来)
+    // 2. MFSTARTUP_FULL(LITE模式无事件工作线程, 异步MFT事件永远不到)
+    std::call_once(mfInitEnc, []() {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        MFStartup(MF_VERSION, MFSTARTUP_FULL);
+    });
 
     // 质量→比特率(启发式: q50≈0.5bpp, q90≈1.5bpp, q100≈4bpp; NV12 12bit/px)
     double bpp = 0.15 + (std::clamp(quality, 1, 100) / 100.0) * 3.0;
@@ -1816,37 +1880,114 @@ static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
     if (bitrate < 100000) bitrate = 100000;
 
     MfAv1Encoder enc;
+    enc.setGopFrames(gopFrames);
+    if (qualityMode) enc.setQualityMode(qLevel);
     if (!enc.init(w, h, bitrate)) {
         if (err) *err = "AV1硬件编码器init失败";
         return false;
     }
 
+    // ── 统一事件泵编码循环(镜像mftdiag10成功配方) ──
+    // 单点消费全部MFT事件, 决不丢弃NeedInput: 异步MFT每个NeedInput事件
+    // 只派发一次, feed/drain分离设计会"丢唤醒"→死锁(历史bug6)。
+    // 循环: NeedInput→喂下一帧(喂完发DRAIN) / HaveOutput→取输出 /
+    //       DrainComplete→结束 / 同步MFT→无事件直接逐帧喂+取。
+    // 超时兜底: 总超时(帧数×3s+10s) + 空闲超时15s(防驱动级死锁)。
+    const size_t total = frames.size();
+    const DWORD t0 = GetTickCount();
+    const DWORD totalTimeout = (DWORD)total * 3000 + 10000;
+    DWORD lastProgress = t0;
+    size_t fed = 0, encoded = 0;
     std::vector<uint8_t> nv12;
-    for (size_t f = 0; f < frames.size(); f++) {
-        rgbaToNv12(frames[f], w, h, nv12);
-        if (!enc.feedNV12(nv12.data(), nv12.size())) {
-            if (err) *err = "喂帧" + std::to_string(f) + "失败";
-            return false;
-        }
-        // 边喂边取(防MFT内部队列溢出)
-        std::vector<uint8_t> obu;
-        while (true) {
+    if (!enc.isAsync()) {
+        // 同步MFT: 直喂直取(无事件)
+        for (size_t f = 0; f < total; f++) {
+            rgbaToNv12(frames[f], w, h, nv12);
+            if (!enc.submitNV12(nv12.data(), nv12.size())) {
+                if (err) *err = "喂帧" + std::to_string(f) + "失败";
+                return false;
+            }
+            fed++;
+            std::vector<uint8_t> obu;
             bool key = false;
-            int got = enc.drain(obu, &key);
-            if (got != 1) break;
+            while (enc.drain(obu, &key) == 1) {
+                outObus.push_back({std::move(obu), key});
+                encoded++;
+                obu.clear();
+            }
+        }
+        enc.finish();
+        std::vector<uint8_t> obu;
+        bool key = false;
+        while (enc.drain(obu, &key) == 1) {
+            outObus.push_back({std::move(obu), key});
+            encoded++;
+            obu.clear();
+        }
+    } else {
+        while (true) {
+            DWORD now = GetTickCount();
+            if (now - t0 > totalTimeout) {
+                dbgPrint("[avif-hw][enc] 总超时%lums (fed=%zu encoded=%zu)\n",
+                         now - t0, fed, encoded);
+                if (err) *err = "编码总超时";
+                return false;
+            }
+            if (now - lastProgress > 15000) {
+                dbgPrint("[avif-hw][enc] 空闲超时15s (fed=%zu encoded=%zu)\n",
+                         fed, encoded);
+                if (err) *err = "编码空闲超时";
+                return false;
+            }
+            MediaEventType type = {};
+            int gotEv = enc.nextEvent(type);
+            if (gotEv < 0) {
+                if (err) *err = "GetEvent失败";
+                return false;
+            }
+            if (gotEv == 0) { Sleep(1); continue; }
+            lastProgress = GetTickCount();
+            if (type == METransformNeedInput && fed < total) {
+                rgbaToNv12(frames[fed], w, h, nv12);
+                if (!enc.submitNV12(nv12.data(), nv12.size())) {
+                    if (err) *err = "喂帧" + std::to_string(fed) + "失败";
+                    return false;
+                }
+                fed++;
+                if (fed == total)
+                    enc.finish(); // COMMAND_DRAIN: 请求吐出尾部帧
+            } else if (type == METransformHaveOutput) {
+                std::vector<uint8_t> obu;
+                bool key = false;
+                int got = enc.drain(obu, &key);
+                if (got == 1) {
+                    outObus.push_back({std::move(obu), key});
+                    encoded++;
+                } else if (got < 0) {
+                    if (err) *err = "ProcessOutput失败";
+                    return false;
+                }
+                // got==0: 流变更等, 忽略等下一事件
+            } else if (type == METransformDrainComplete) {
+                break; // 全部输出已取完
+            }
+            // 其它事件(METransformMarker等): 忽略
+        }
+        // 尾部清扫: DrainComplete后仍可能有残留HaveOutput(防御; 正常
+        // DrainComplete即代表流干涸, 此处只是双保险)
+        std::vector<uint8_t> obu;
+        bool key = false;
+        while (enc.drain(obu, &key) == 1) {
             outObus.push_back({std::move(obu), key});
             obu.clear();
         }
     }
-    enc.finish();
-    std::vector<uint8_t> obu;
-    while (true) {
-        bool key = false;
-        int got = enc.drain(obu, &key);
-        if (got != 1) break;
-        outObus.push_back({std::move(obu), key});
-        obu.clear();
-    }
+    dbgPrint("[avif-hw][enc] 事件泵: fed=%zu encoded=%zu 耗时%lums\n",
+             fed, encoded, GetTickCount() - t0);
+    { size_t kcnt = 0; for (auto& o : outObus) if (o.isKey) kcnt++;
+      // CleanPoint计数仅参考(可能恒0); muxer侧以OBU内容判定为准
+      dbgPrint("[avif-hw][enc] CleanPoint标志: %zu/%zu (NVIDIA MFT不设此属性为正常)\n",
+               kcnt, outObus.size()); }
     if (outObus.empty()) {
         if (err) *err = "无编码输出";
         return false;
@@ -1889,14 +2030,24 @@ bool hwEncodeAv1Frames(const std::vector<const uint8_t*>& frames,
 bool hwEncodeAv1ToObu(const std::vector<const uint8_t*>& frames,
                       int w, int h, int quality,
                       std::vector<Av1ObuFrame>& outObus,
-                      std::string* err) {
+                      std::string* err, int gopFrames) {
     outObus.clear();
     if (frames.empty() || w <= 0 || h <= 0) {
         if (err) *err = "参数无效";
         return false;
     }
-    if (!hwEncodeAv1ObuInternal(frames, w, h, quality, outObus, err)) return false;
-    dbgPrint("[avif-hw] 硬编OBU输出: %dx%d %zu帧 (MF AV1)\n", w, h, outObus.size());
+    // gopFrames>0=循环展开场景: 质量模式(内容自适应, P帧残差自然小)
+    // 质量映射: 循环展开体积主体=万级P帧, level直传90实测P帧8KB(120MB);
+    // 映射到驱动level上限(经验40-60区间体积/质量平衡)后实测再定
+    // 循环展开质量level映射: 体积主体=万级P帧(运动差分), level曲线实测
+    // q90→120MB(90) / 62MB(55) / 42MB(35) / 30MB(15) / 25MB(5) — 高位陡峭
+    // 低位平台(P帧≈1.6KB运动信息下限)。取线性中庸: q90→27(≈28MB)
+    int level = gopFrames > 0 ? std::clamp(quality / 4 + 5, 5, 35) : quality;
+    if (!hwEncodeAv1ObuInternal(frames, w, h, quality, outObus, err, gopFrames,
+                                gopFrames > 0, level))
+        return false;
+    dbgPrint("[avif-hw] 硬编OBU输出: %dx%d %zu帧 (MF AV1%s)\n", w, h,
+             outObus.size(), gopFrames > 0 ? " 质量模式" : "");
     return true;
 }
 
