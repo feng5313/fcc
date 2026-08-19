@@ -639,6 +639,7 @@ add_executable(fcc WIN32
     src/fcp_selftest.cpp
     src/fcp_anim_selftest.cpp
     src/image_save.cpp
+    src/image_transform.cpp
     src/fcp_format.cpp
     src/texture_cache.cpp
     src/gif_player.cpp

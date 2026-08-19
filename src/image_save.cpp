@@ -5,6 +5,7 @@
 #include "image_save.h"
 #include "viewer.h"
 #include "image_decoder.h"
+#include "image_transform.h"
 #include "config.h"
 #include "file_write_guard.h"
 #include "i18n.h"
@@ -143,7 +144,7 @@ void cliPrint(const char* fmt, ...) {
 // ============================================================================
 enum class Fmt {
     PNG, JPEG, BMP, TGA, WebP, FCP, AVIF, WebM,
-    CUR, ANI, XCUR,
+    CUR, ANI, XCUR, GIF, ICO,
     UNSUPPORTED,
 };
 
@@ -162,8 +163,13 @@ static Fmt fmtFromExt(const std::string& ext) {
     else if (e == ".cur")                  return Fmt::CUR;
     else if (e == ".ani")                  return Fmt::ANI;
     else if (e == ".xcur")                 return Fmt::XCUR;
+    else if (e == ".gif")                  return Fmt::GIF;
+    else if (e == ".ico")                  return Fmt::ICO;
     return Fmt::UNSUPPORTED;
 }
+
+// 可编码格式清单（错误提示/帮助用）
+static const char* kEncodableFormats = "PNG/JPEG/BMP/TGA/WebP/AVIF/WebM/FCC/CUR/ANI/XCUR/GIF/ICO";
 
 // ============================================================================
 // fs::path → UTF-8 string (Windows: .string() returns ACP, not UTF-8)
@@ -195,12 +201,86 @@ static void stbiWriteCallback(void* context, void* data, int size) {
 // 成功返回 true，失败返回 false（errMsg 填充错误信息）
 // srcPathUtf8: 源图路径（FCP 嵌入 sidecar 元数据用，可空）
 // ============================================================================
+
+// gifenc 命名空间(定义在下方)前向声明 — doEncode 需调用 encodeGIF
+namespace gifenc {
+std::vector<uint8_t> encodeGIF(const std::vector<std::vector<uint8_t>>& frames,
+                               const std::vector<int>& delaysMs, int w, int h);
+}
+
 static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
                      int w, int h, Fmt fmt, int jpegQ, std::string& errMsg,
-                     const std::string& srcPathUtf8 = "") {
+                     const std::string& srcPathUtf8 = "",
+                     bool allowLayerTranscode = true) {
     if (fmt == Fmt::UNSUPPORTED) {
-        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/WebM/FCP/CUR/ANI/XCUR）";
+        errMsg = "不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/WebM/FCC/CUR/ANI/XCUR/GIF/ICO）";
         return false;
+    }
+
+    // ICO 输出 (cursor::encodeICO, 单帧)
+    // encodeICO 仅接受合规正方尺寸(16/24/32/48/64/128/256):
+    // 非合规输入 → 等比缩放到最接近的合规尺寸再居中放到正方形画布(透明填充)
+    if (fmt == Fmt::ICO) {
+        static const int kIcoSizes[] = {16, 24, 32, 48, 64, 128, 256};
+        int inW = w, inH = h;
+        const uint8_t* srcPx = rgba;
+        std::vector<uint8_t> scaled;
+        bool squareValid = false;
+        if (inW == inH) {
+            for (int s : kIcoSizes)
+                if (inW == s) { squareValid = true; break; }
+        }
+        if (!squareValid) {
+            // 目标尺寸: 包含整个图的最小合规正方形(等比缩放, 长边=合规尺寸)
+            int longSide = std::max(inW, inH);
+            int target = 256;
+            for (int s : kIcoSizes) {
+                if (s >= longSide) { target = s; break; }
+            }
+            // 等比缩放 → 长边=target, 短边按比例(ico条目需正方形, 居中+透明填充)
+            double scale = (double)target / longSide;
+            int sw = std::max(1, (int)(inW * scale + 0.5));
+            int sh = std::max(1, (int)(inH * scale + 0.5));
+            auto scaledBuf = resizeRGBA(rgba, inW, inH, sw, sh);
+            if (scaledBuf.empty()) { errMsg = "ICO 编码失败"; return false; }
+            scaled.assign((size_t)target * target * 4, 0);
+            int offX = (target - sw) / 2, offY = (target - sh) / 2;
+            for (int y = 0; y < sh; y++)
+                memcpy(scaled.data() + ((size_t)(offY + y) * target + offX) * 4,
+                       scaledBuf.data() + (size_t)y * sw * 4, (size_t)sw * 4);
+            srcPx = scaled.data();
+            inW = inH = target;
+        }
+        cursor::CursorFrame frame;
+        cursor::CursorImage img;
+        img.rgba.assign(srcPx, srcPx + (size_t)inW * inH * 4);
+        img.width = inW;
+        img.height = inH;
+        img.hotX = 0;
+        img.hotY = 0;
+        img.nominal = inW;
+        frame.images.push_back(std::move(img));
+        auto out = cursor::encodeICO(frame);
+        if (out.empty()) { errMsg = "ICO 编码失败"; return false; }
+        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        if (!f) { errMsg = "无法创建文件"; return false; }
+        fwrite(out.data(), 1, out.size(), f);
+        fclose(f);
+        return true;
+    }
+
+    // GIF 输出 (gifenc 自研编码器, 单帧)
+    if (fmt == Fmt::GIF) {
+        std::vector<std::vector<uint8_t>> frames;
+        frames.emplace_back(rgba, rgba + (size_t)w * h * 4);
+        std::vector<int> delays;
+        auto out = gifenc::encodeGIF(frames, delays, w, h);
+        if (out.empty()) { errMsg = "GIF 编码失败"; return false; }
+        FILE* f = _wfopen(outPathW.c_str(), L"wb");
+        if (!f) { errMsg = "无法创建文件"; return false; }
+        fwrite(out.data(), 1, out.size(), f);
+        fclose(f);
+        return true;
     }
 
     // Cursor 格式编码 (CUR/ANI/XCUR)
@@ -292,7 +372,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
             srcExt = srcExt.substr(sdot);
             std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         }
-        if (srcExt == ".ora" || srcExt == ".fcc") {
+        if ((srcExt == ".ora" || srcExt == ".fcc") && allowLayerTranscode) {
             fcp::FcpDocument doc;
             if (fcp::loadOraOrFcp(srcPathUtf8, doc) && doc.loaded && !doc.layers.empty()) {
                 std::string outUtf8 = pathToUtf8(fs::path(outPathW));
@@ -349,6 +429,380 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
     if (!ok) errMsg = "stb_image_write 编码失败";
     return ok;
 }
+
+// ============================================================================
+// GIF89a 编码器（自研，无外部依赖）
+// - 中值切割量化 → 最长256色调色板（局部调色板逐帧）
+// - Bayer 4x4 抖动扩散量化误差（视觉质量接近 libwebp 无损转GIF）
+// - 多帧: Graphic Control Extension(透明+延迟) + NETSCAPE2.0 无限循环
+// - LZW 变长码压缩（GIF标准 12bit max code）
+// ============================================================================
+#include <map>
+
+namespace gifenc {
+
+struct ByteWriter {
+    std::vector<uint8_t> buf;
+    void u8(uint8_t v) { buf.push_back(v); }
+    void u16le(uint16_t v) { buf.push_back((uint8_t)(v & 0xFF)); buf.push_back((uint8_t)(v >> 8)); }
+    void bytes(const void* p, size_t n) {
+        const uint8_t* b = (const uint8_t*)p;
+        buf.insert(buf.end(), b, b + n);
+    }
+};
+
+// ---- 中值切割量化: 像素(RGB) → ≤256色调色板 ----
+static void medianCutPalette(const std::vector<uint8_t>& rgb /*w*h*3*/,
+                             std::vector<uint8_t>& palette /*≤256*3*/) {
+    struct Box {
+        int begin = 0, end = 0;          // [begin,end) 索引范围
+        int channel = 0;                 // 分割通道
+    };
+    // 索引数组: rgb中像素序号
+    size_t pxCount = rgb.size() / 3;
+    std::vector<int> indices(pxCount);
+    for (size_t i = 0; i < pxCount; i++) indices[i] = (int)i;
+
+    auto channelRange = [&](int begin, int end, int c, int& lo, int& hi) {
+        lo = 255; hi = 0;
+        for (int i = begin; i < end; i++) {
+            int v = rgb[(size_t)indices[i] * 3 + c];
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+        }
+    };
+
+    std::vector<Box> boxes;
+    Box b0; b0.begin = 0; b0.end = (int)pxCount;
+    // 初始通道=最大范围
+    {
+        int bestC = 0; long bestSpan = -1;
+        for (int c = 0; c < 3; c++) {
+            int lo, hi; channelRange(b0.begin, b0.end, c, lo, hi);
+            if ((long)hi - lo > bestSpan) { bestSpan = hi - lo; bestC = c; }
+        }
+        b0.channel = bestC;
+    }
+    boxes.push_back(b0);
+
+    // 持续分割直到256盒或无法再分
+    while (boxes.size() < 256) {
+        // 找可分(含≥2像素)且范围最大的盒
+        int bestBox = -1; long bestSpan = 0; int bestC = 0;
+        for (size_t bi = 0; bi < boxes.size(); bi++) {
+            Box& bx = boxes[bi];
+            if (bx.end - bx.begin < 2) continue;
+            int lo, hi; channelRange(bx.begin, bx.end, bx.channel, lo, hi);
+            long span = (long)hi - lo;
+            if (span > bestSpan) { bestSpan = span; bestBox = (int)bi; bestC = bx.channel; }
+        }
+        if (bestBox < 0 || bestSpan == 0) break;
+        Box& bx = boxes[bestBox];
+        // 按bestC通道值排序盒内索引（稳定排序足够）
+        int begin = bx.begin, end = bx.end, c = bestC;
+        std::sort(indices.begin() + begin, indices.begin() + end,
+                  [&](int a, int b2) {
+                      return rgb[(size_t)a * 3 + c] < rgb[(size_t)b2 * 3 + c];
+                  });
+        // 中位数分割
+        int mid = begin + (end - begin) / 2;
+        Box left, right;
+        left.begin = begin; left.end = mid;
+        right.begin = mid; right.end = end;
+        for (Box* nb : { &left, &right }) {
+            int bc = 0; long bs = -1;
+            for (int cc = 0; cc < 3; cc++) {
+                int lo, hi; channelRange(nb->begin, nb->end, cc, lo, hi);
+                if ((long)hi - lo > bs) { bs = hi - lo; bc = cc; }
+            }
+            nb->channel = bc;
+        }
+        boxes[bestBox] = left;
+        boxes.push_back(right);
+    }
+
+    // 每盒取均值 → 调色板
+    palette.clear();
+    palette.reserve(boxes.size() * 3);
+    for (auto& bx : boxes) {
+        long r = 0, g = 0, bl = 0;
+        int n = bx.end - bx.begin;
+        if (n <= 0) n = 1;
+        for (int i = bx.begin; i < bx.end; i++) {
+            r += rgb[(size_t)indices[i] * 3 + 0];
+            g += rgb[(size_t)indices[i] * 3 + 1];
+            bl += rgb[(size_t)indices[i] * 3 + 2];
+        }
+        palette.push_back((uint8_t)(r / n));
+        palette.push_back((uint8_t)(g / n));
+        palette.push_back((uint8_t)(bl / n));
+    }
+}
+
+// ---- 调色板查找（带Bayer 4x4抖动偏移） ----
+static int nearestColor(const std::vector<uint8_t>& pal,
+                        int r, int g, int b) {
+    int best = 0;
+    long bestD = 0x7FFFFFFF;
+    size_t n = pal.size() / 3;
+    for (size_t i = 0; i < n; i++) {
+        long dr = (long)r - pal[i * 3 + 0];
+        long dg = (long)g - pal[i * 3 + 1];
+        long db = (long)b - pal[i * 3 + 2];
+        long d = dr * dr + dg * dg + db * db;
+        if (d < bestD) { bestD = d; best = (int)i; }
+    }
+    return best;
+}
+
+static const int kBayer4[4][4] = {
+    { 0,  8,  2, 10 },
+    { 12, 4, 14,  6 },
+    { 3, 11,  1,  9 },
+    { 15, 7, 13,  5 },
+};
+
+// ---- GIF LZW 编码（max_code=12bit, 变长码, clear/end码） ----
+static void lzwEncode(const std::vector<uint8_t>& indices, int paletteBits,
+                      std::vector<uint8_t>& out) {
+    int clearCode = 1 << paletteBits;
+    int endCode = clearCode + 1;
+    // 字典: key = (prefix_code << 8) | next_pixel → code
+    // 用 unordered_map 足够（帧级规模 ≤ 数百万像素，编码为CPU瓶颈可接受）
+    std::map<std::pair<int, int>, int> dict;
+    auto resetDict = [&](int& codeSize, int& nextCode) {
+        dict.clear();
+        for (int i = 0; i < clearCode; i++)
+            dict[{ -1, i }] = i;  // 单像素串
+        codeSize = paletteBits + 1;
+        nextCode = endCode + 1;
+    };
+
+    struct BitWriter {
+        std::vector<uint8_t>& out;
+        uint32_t acc = 0;
+        int nBits = 0;
+        BitWriter(std::vector<uint8_t>& o) : out(o) {}
+        void put(int code, int size) {
+            acc |= (uint32_t)code << nBits;
+            nBits += size;
+            while (nBits >= 8) {
+                out.push_back((uint8_t)(acc & 0xFF));
+                acc >>= 8;
+                nBits -= 8;
+            }
+        }
+        void flush() {
+            if (nBits > 0) {
+                out.push_back((uint8_t)(acc & 0xFF));
+                acc = 0; nBits = 0;
+            }
+        }
+    } bw(out);
+
+    if (indices.empty()) { bw.put(endCode, paletteBits + 1); bw.flush(); return; }
+
+    int codeSize = 0, nextCode = 0;
+    resetDict(codeSize, nextCode);
+    bw.put(clearCode, codeSize);
+
+    int cur = indices[0];
+    for (size_t i = 1; i < indices.size(); i++) {
+        int k = indices[i];
+        auto it = dict.find({ cur, k });
+        if (it != dict.end()) {
+            cur = it->second;
+        } else {
+            bw.put(cur, codeSize);
+            // 扩码
+            if (nextCode == (1 << codeSize)) {
+                if (codeSize < 12) codeSize++;
+            }
+            if (nextCode >= 4096) {
+                bw.put(clearCode, codeSize);
+                resetDict(codeSize, nextCode);
+            } else {
+                dict[{ cur, k }] = nextCode++;
+            }
+            cur = k;
+        }
+        // 扩码时机: nextCode超过当前码长可表示范围时（输出下一码前）
+        if (nextCode == (1 << codeSize) + 1) {
+            // 已越过: 下一码需 codeSize+1 位
+        }
+    }
+    bw.put(cur, codeSize);
+    bw.put(endCode, codeSize);
+    bw.flush();
+}
+
+// 帧像素量化（Bayer抖动）→ 索引
+// palCache: 调色板专属最近色缓存(32768项, -1未填), 由调用方按调色板生命周期持有
+static void quantizeFrame(const uint8_t* rgba, int w, int h,
+                          const std::vector<uint8_t>& pal,
+                          uint8_t transparentIdx, bool hasTransparent,
+                          std::vector<uint8_t>& indices,
+                          std::vector<int16_t>& palCache) {
+    indices.resize((size_t)w * h);
+    palCache.assign(32 * 32 * 32, -1);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            size_t off = (size_t)y * w + x;
+            const uint8_t* p = rgba + off * 4;
+            if (hasTransparent && p[3] < 128) {
+                indices[off] = transparentIdx;
+                continue;
+            }
+            int d = kBayer4[y & 3][x & 3] - 8; // -8..7
+            int r = std::clamp(p[0] + d, 0, 255) >> 3;
+            int g = std::clamp(p[1] + d, 0, 255) >> 3;
+            int b = std::clamp(p[2] + d, 0, 255) >> 3;
+            int16_t& slot = palCache[(size_t)(r << 10) | (g << 5) | b];
+            if (slot < 0) {
+                int rr = std::clamp(p[0] + d, 0, 255);
+                int gg = std::clamp(p[1] + d, 0, 255);
+                int bb = std::clamp(p[2] + d, 0, 255);
+                slot = (int16_t)nearestColor(pal, rr, gg, bb);
+            }
+            indices[off] = (uint8_t)slot;
+        }
+    }
+}
+
+// ---- GIF 帧 → GIF89a 字节 ----
+/// 单帧/多帧 RGBA → GIF89a 字节
+/// frames: 每帧 w*h*4；delaysMs: 帧延迟(仅多帧有意义)
+static std::vector<uint8_t> encodeGIF(
+        const std::vector<std::vector<uint8_t>>& frames,
+        const std::vector<int>& delaysMs, int w, int h) {
+    if (frames.empty() || w <= 0 || h <= 0) return {};
+
+    // ---- 全动画统一量化: 收集全部帧像素 → 单一全局调色板 ----
+    // (避免逐帧局部调色板带来的色彩跳变; ≤256色)
+    std::vector<uint8_t> rgbAll;
+    bool anyTransparent = false;
+    size_t totalPx = (size_t)w * h * frames.size();
+    if (totalPx > 4'000'000) {
+        // 巨量像素: 均匀抽样 ≤1.3M 像素量化（质量几乎无损，内存可控）
+        size_t step = totalPx / 1'300'000 + 1;
+        size_t cnt = 0;
+        rgbAll.reserve((totalPx / step + 1) * 3);
+        for (auto& fr : frames) {
+            for (size_t i = 0; i < (size_t)w * h; i += step) {
+                const uint8_t* p = fr.data() + i * 4;
+                if (p[3] < 128) { anyTransparent = true; continue; }
+                rgbAll.push_back(p[0]); rgbAll.push_back(p[1]); rgbAll.push_back(p[2]);
+                if (++cnt >= 1'300'000) break;
+            }
+        }
+    } else {
+        rgbAll.reserve(totalPx * 3);
+        for (auto& fr : frames) {
+            for (size_t i = 0; i < (size_t)w * h; i++) {
+                const uint8_t* p = fr.data() + i * 4;
+                if (p[3] < 128) { anyTransparent = true; continue; }
+                rgbAll.push_back(p[0]); rgbAll.push_back(p[1]); rgbAll.push_back(p[2]);
+            }
+        }
+    }
+    std::vector<uint8_t> pal;
+    if (!rgbAll.empty())
+        medianCutPalette(rgbAll, pal);
+    if (pal.size() < 3) {
+        pal = { 0, 0, 0, 255, 255, 255 };
+    }
+
+    // 透明槽: 保留调色板末位(或追加)为透明索引
+    uint8_t transparentIdx = 0;
+    bool hasTransparent = anyTransparent;
+    if (hasTransparent) {
+        size_t n = pal.size() / 3;
+        if (n < 256) {
+            pal.push_back(0); pal.push_back(0); pal.push_back(0);
+            transparentIdx = (uint8_t)(pal.size() / 3 - 1);
+        } else {
+            transparentIdx = (uint8_t)(n - 1); // 复用末位
+        }
+    }
+
+    // 调色板尺寸 → 2^n
+    size_t nColors = pal.size() / 3;
+    int paletteBits = 1;
+    while ((1 << paletteBits) < (int)nColors) paletteBits++;
+    if (paletteBits < 1) paletteBits = 1;
+    if (paletteBits > 8) paletteBits = 8;
+
+    ByteWriter wOut;
+    // Header
+    wOut.bytes("GIF89a", 6);
+    // Logical Screen Descriptor (全局调色板标志=1, 尺寸=paletteBits)
+    wOut.u16le((uint16_t)w);
+    wOut.u16le((uint16_t)h);
+    wOut.u8((uint8_t)(0x80 | ((paletteBits - 1) << 4) | (paletteBits - 1)));
+    wOut.u8(0);  // 背景色索引(0)
+    wOut.u8(0);  // 像素纵横比
+    // Global Color Table
+    int gctSize = 1 << paletteBits;
+    for (int i = 0; i < gctSize; i++) {
+        if ((size_t)i < nColors) {
+            wOut.u8(pal[i * 3 + 0]); wOut.u8(pal[i * 3 + 1]); wOut.u8(pal[i * 3 + 2]);
+        } else {
+            wOut.u8(0); wOut.u8(0); wOut.u8(0);
+        }
+    }
+
+    bool multi = frames.size() > 1;
+    // NETSCAPE 循环扩展(仅多帧)
+    if (multi) {
+        wOut.u8(0x21); wOut.u8(0xFF);
+        wOut.u8(11); wOut.bytes("NETSCAPE2.0", 11);
+        wOut.u8(3); wOut.u8(1);
+        wOut.u16le(0); // 0 = 无限循环
+        wOut.u8(0);
+    }
+
+    std::vector<int16_t> palCache; // 单一全局调色板 → 帧间复用最近色缓存
+    for (size_t fi = 0; fi < frames.size(); fi++) {
+        // Graphic Control Extension
+        wOut.u8(0x21); wOut.u8(0xF9);
+        wOut.u8(4);
+        // flags: disposal=1(不处置), 透明标志, 延迟
+        uint8_t gceFlags = 0x04; // disposal=1
+        if (hasTransparent) gceFlags |= 0x01;
+        wOut.u8(gceFlags);
+        int delay = (multi && delaysMs.size() > fi && delaysMs[fi] > 0) ? delaysMs[fi] : 100;
+        wOut.u16le((uint16_t)(delay / 10)); // 1/100秒
+        wOut.u8(transparentIdx);
+        wOut.u8(0);
+
+        // Image Descriptor
+        wOut.u8(0x2C);
+        wOut.u16le(0); wOut.u16le(0);
+        wOut.u16le((uint16_t)w); wOut.u16le((uint16_t)h);
+        wOut.u8(0); // 无局部调色板/无交错
+
+        // 像素数据: LZW min code size 字节 + 压缩子块链
+        std::vector<uint8_t> indices;
+        quantizeFrame(frames[fi].data(), w, h, pal, transparentIdx,
+                      hasTransparent, indices, palCache);
+        std::vector<uint8_t> lzw;
+        lzwEncode(indices, paletteBits, lzw);
+        wOut.u8((uint8_t)paletteBits); // LZW minimum code size
+        size_t pos = 0;
+        while (pos < lzw.size()) {
+            size_t n2 = std::min<size_t>(255, lzw.size() - pos);
+            wOut.u8((uint8_t)n2);
+            wOut.bytes(lzw.data() + pos, n2);
+            pos += n2;
+        }
+        wOut.u8(0);
+    }
+
+    wOut.u8(0x3B); // Trailer
+    return std::move(wOut.buf);
+}
+
+} // namespace gifenc
 
 // ============================================================================
 // 动画帧收集器：从动画源（GIF/ANI）读取所有 RGBA 帧 + 延迟
@@ -467,9 +921,13 @@ static bool encodeAnimatedWebP(const std::wstring& outPathW,
 
 
 // ============================================================================
-// convertImage — 命令行无 UI 转换
+// convertImageEx — 命令行无 UI 转换（可带逐帧像素变换）
+// frameTransform: 可选帧变换（resize/rotate）；输入帧 RGBA+w/h，输出变换后
+// 像素与新尺寸。静态源与动画源每帧都会经过该变换。
+// 帧尺寸不一致时由变换保证一致（同一源尺寸→同一目标尺寸）。
 // ============================================================================
-bool convertImage(const std::string& srcPath, const std::string& dstPath, int jpegQuality) {
+bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
+                    int jpegQuality, const FrameTransformFn& frameTransform) {
     fs::path srcFs = utf8ToPath(srcPath);
     fs::path dstFs = utf8ToPath(dstPath);
 
@@ -480,110 +938,64 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
 
     Fmt fmt = fmtFromExt(dstFs.extension().string());
     if (fmt == Fmt::UNSUPPORTED) {
-        cliPrint(_("错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR）: %s\n"), dstPath.c_str());
+        cliPrint(_("错误: 不支持编码此格式（仅 %s）: %s\n"), kEncodableFormats, dstPath.c_str());
         return false;
     }
     int q = (jpegQuality > 0) ? jpegQuality : g_config.jpegQuality;
 
     cliPrint(_("转换: %s → %s\n"), srcPath.c_str(), dstPath.c_str());
 
-    // ANI 输出：需要从动画源（ANI/WebP）读取所有帧
+    // 逐帧变换便捷包装: 成功时写入 out 像素+尺寸；失败打印错误并返回 false
+    auto applyTransform = [&](const uint8_t* rgba, int w, int h,
+                              std::vector<uint8_t>& out, int& outW, int& outH) -> bool {
+        if (!frameTransform) {
+            // 恒等（直接引用输入，不拷贝）
+            outW = w; outH = h;
+            return true; // out 由调用方处理（保持空=未变换）
+        }
+        if (!frameTransform(rgba, w, h, out, outW, outH)) {
+            cliPrint(_("错误: 帧变换失败\n"));
+            return false;
+        }
+        return true;
+    };
+
+
+    // ANI 输出：从任意源读取帧（动画源全帧/静态源单帧）
     if (fmt == Fmt::ANI) {
         std::vector<cursor::CursorFrame> frames;
-
-        // 源是 ANI 文件
-        auto srcBytes = readFileBytes(srcPath);
-        if (!srcBytes.empty() && cursor::isANI(srcBytes.data(), srcBytes.size())) {
-            cursor::decodeANI(srcBytes.data(), srcBytes.size(), frames);
-        }
-        // 源是 Animated WebP — 用 WebPDemux 逐帧解码
-        else if (!srcBytes.empty()) {
-            // 尝试作为 WebP 动画
-            WebPData wd;
-            wd.bytes = srcBytes.data();
-            wd.size = srcBytes.size();
-            WebPDemuxer* demux = WebPDemux(&wd);
-            if (demux) {
-                int canvasW = (int)WebPDemuxGetI(demux, WEBP_FF_CANVAS_WIDTH);
-                int canvasH = (int)WebPDemuxGetI(demux, WEBP_FF_CANVAS_HEIGHT);
-                int frameCount = (int)WebPDemuxGetI(demux, WEBP_FF_FRAME_COUNT);
-                if (frameCount > 0 && canvasW > 0 && canvasH > 0) {
-                    std::vector<uint8_t> canvas((size_t)canvasW * canvasH * 4, 0);
-                    WebPIterator iter;
-                    if (WebPDemuxGetFrame(demux, 1, &iter)) {
-                        do {
-                            int fw = iter.width, fh = iter.height;
-                            std::vector<uint8_t> frameRgba((size_t)fw * fh * 4);
-                            uint8_t* decoded = WebPDecodeRGBAInto(
-                                iter.fragment.bytes, iter.fragment.size,
-                                frameRgba.data(), (int)frameRgba.size(), fw * 4);
-                            if (decoded) {
-                                // Composite onto canvas (simple replace blend)
-                                int xOff = iter.x_offset, yOff = iter.y_offset;
-                                for (int y = 0; y < fh && yOff + y < canvasH; y++) {
-                                    for (int x = 0; x < fw && xOff + x < canvasW; x++) {
-                                        size_t srcOff = ((size_t)y * fw + x) * 4;
-                                        size_t dstOff = ((size_t)(yOff + y) * canvasW + (xOff + x)) * 4;
-                                        memcpy(&canvas[dstOff], &frameRgba[srcOff], 4);
-                                    }
-                                }
-                                cursor::CursorFrame cf;
-                                cursor::CursorImage ci;
-                                ci.rgba = canvas;
-                                ci.width = canvasW;
-                                ci.height = canvasH;
-                                ci.hotX = canvasW / 2;
-                                ci.hotY = canvasH / 2;
-                                ci.nominal = canvasW;
-                                cf.images.push_back(ci);
-                                cf.delay = (iter.duration > 0) ? iter.duration / 1000.0 : 0.1;
-                                frames.push_back(cf);
-                            }
-                        } while (WebPDemuxNextFrame(&iter));
-                        WebPDemuxReleaseIterator(&iter);
-                    }
-                }
-                WebPDemuxDelete(demux);
-            }
-        }
-
-        // 源是 GIF 动画 — 用 GifPlayer 逐帧解码
-        if (frames.empty()) {
-            AnimFrameSet anim;
-            if (extractAnimFrames(srcPath, anim) && !anim.frames.empty()) {
-                for (size_t i = 0; i < anim.frames.size(); i++) {
-                    cursor::CursorFrame cf;
-                    cursor::CursorImage ci;
-                    ci.rgba = anim.frames[i];
-                    ci.width = anim.w;
-                    ci.height = anim.h;
-                    ci.hotX = anim.w / 2;
-                    ci.hotY = anim.h / 2;
-                    ci.nominal = anim.w;
-                    cf.images.push_back(ci);
-                    cf.delay = (anim.delaysMs.size() > i ? anim.delaysMs[i] : 100) / 1000.0;
-                    frames.push_back(cf);
-                }
-            }
-        }
-
-        if (frames.empty()) {
-            // 单帧源 → 单帧 ANI
+        std::vector<AnimFrameData> srcFrames;
+        bool haveAnim = decodeAnimatedFrames(srcPath, srcFrames) && !srcFrames.empty() &&
+                        srcFrames[0].w > 0 && srcFrames[0].h > 0;
+        if (!haveAnim) {
+            // 静态源: 单帧
             PixelData pd = decodeFile(srcPath);
             if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
                 cliPrint(_("错误: 解码失败: %s\n"), srcPath.c_str());
                 return false;
             }
+            AnimFrameData fd;
+            fd.w = pd.w;
+            fd.h = pd.h;
+            fd.delay = 0.1;
+            fd.rgba.assign(pd.pixels->begin(), pd.pixels->end());
+            srcFrames.push_back(std::move(fd));
+        }
+        for (auto& sf : srcFrames) {
+            std::vector<uint8_t> tf;
+            int ow = 0, oh = 0;
+            if (!applyTransform(sf.rgba.data(), sf.w, sf.h, tf, ow, oh)) return false;
+            const uint8_t* px = tf.empty() ? sf.rgba.data() : tf.data();
             cursor::CursorFrame cf;
             cursor::CursorImage ci;
-            ci.rgba.assign(pd.pixels->begin(), pd.pixels->end());
-            ci.width = pd.w;
-            ci.height = pd.h;
-            ci.hotX = pd.w / 2;
-            ci.hotY = pd.h / 2;
-            ci.nominal = pd.w;
+            ci.rgba.assign(px, px + (size_t)ow * oh * 4);
+            ci.width = ow;
+            ci.height = oh;
+            ci.hotX = ow / 2;
+            ci.hotY = oh / 2;
+            ci.nominal = ow;
             cf.images.push_back(std::move(ci));
-            cf.delay = 0.1;
+            cf.delay = sf.delay > 0 ? sf.delay : 0.1;
             frames.push_back(std::move(cf));
         }
 
@@ -606,105 +1018,124 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
         return true;
     }
 
-    // WebP 输出：检查源是否为动画（GIF/ANI），如果是则编码为 Animated WebP
+    // WebP 输出：动画源 → Animated WebP（decodeAnimatedFrames 统一入口）
     if (fmt == Fmt::WebP) {
-        std::string srcExt = srcFs.extension().string();
-        std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
-
-        bool isAnimSource = (srcExt == ".gif" || srcExt == ".ani");
-        // 也检查 Animated WebP 源
-        if (!isAnimSource && srcExt == ".webp") {
-            auto srcBytes = readFileBytes(srcPath);
-            if (!srcBytes.empty()) {
-                WebPData wd; wd.bytes = srcBytes.data(); wd.size = srcBytes.size();
-                WebPDemuxer* demux = WebPDemux(&wd);
-                if (demux) {
-                    int fc = (int)WebPDemuxGetI(demux, WEBP_FF_FRAME_COUNT);
-                    if (fc > 1) isAnimSource = true;
-                    WebPDemuxDelete(demux);
-                }
-            }
-        }
-
-        if (isAnimSource) {
+        std::vector<AnimFrameData> frames;
+        if (decodeAnimatedFrames(srcPath, frames) && frames.size() > 1 &&
+            frames[0].w > 0 && frames[0].h > 0) {
             AnimFrameSet anim;
-            if (!extractAnimFrames(srcPath, anim)) {
-                cliPrint(_("警告: 动画帧提取失败，回退到单帧\n"));
-            } else {
-                cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)anim.frames.size(), anim.w, anim.h);
-                std::wstring outPathW = dstFs.wstring();
-                std::string errMsg;
-                if (!encodeAnimatedWebP(outPathW, anim, q, errMsg)) {
-                    cliPrint(_("错误: Animated WebP 编码失败: %s\n"), errMsg.c_str());
-                    return false;
+            anim.w = frames[0].w;
+            anim.h = frames[0].h;
+            for (auto& f : frames) {
+                std::vector<uint8_t> tf;
+                int ow = 0, oh = 0;
+                if (!applyTransform(f.rgba.data(), f.w, f.h, tf, ow, oh)) return false;
+                if (!tf.empty()) {
+                    anim.w = ow; anim.h = oh;
+                    anim.frames.push_back(std::move(tf));
+                } else {
+                    anim.frames.push_back(std::move(f.rgba));
                 }
-                auto sz = fs::file_size(dstFs);
-                cliPrint(_("  编码完成: %s (%lld bytes, %d帧动画)\n"), dstPath.c_str(), (long long)sz, (int)anim.frames.size());
-                cliPrint("OK\n");
-                return true;
+                anim.delaysMs.push_back((int)((f.delay > 0 ? f.delay : 0.1) * 1000 + 0.5));
             }
+            cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)anim.frames.size(), anim.w, anim.h);
+            std::wstring outPathW = dstFs.wstring();
+            std::string errMsg;
+            if (!encodeAnimatedWebP(outPathW, anim, q, errMsg)) {
+                cliPrint(_("错误: Animated WebP 编码失败: %s\n"), errMsg.c_str());
+                return false;
+            }
+            auto sz = fs::file_size(dstFs);
+            cliPrint(_("  编码完成: %s (%lld bytes, %d帧动画)\n"), dstPath.c_str(), (long long)sz, (int)anim.frames.size());
+            cliPrint("OK\n");
+            return true;
         }
         // 非动画源 → 走下方静态单帧路径
     }
 
-    // AVIF 输出：动画源（GIF/ANI/动画WebP/动画AVIF）→ AVIF 序列(跨帧压缩)
+    // AVIF 输出：动画源（任意动画格式）→ AVIF 序列(跨帧压缩)
     if (fmt == Fmt::AVIF) {
-        std::string srcExt = srcFs.extension().string();
-        std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
-
-        bool isAnimSource = (srcExt == ".gif" || srcExt == ".ani");
-        if (!isAnimSource && (srcExt == ".webp" || srcExt == ".avif")) {
-            auto srcBytes = readFileBytes(srcPath);
-            if (!srcBytes.empty()) {
-                if (srcExt == ".webp") {
-                    WebPData wd; wd.bytes = srcBytes.data(); wd.size = srcBytes.size();
-                    WebPDemuxer* demux = WebPDemux(&wd);
-                    if (demux) {
-                        int fc = (int)WebPDemuxGetI(demux, WEBP_FF_FRAME_COUNT);
-                        if (fc > 1) isAnimSource = true;
-                        WebPDemuxDelete(demux);
-                    }
+        std::vector<AnimFrameData> frames;
+        if (decodeAnimatedFrames(srcPath, frames) && frames.size() > 1 &&
+            frames[0].w > 0 && frames[0].h > 0) {
+            std::vector<const uint8_t*> fptrs;
+            std::vector<double> durs;
+            std::vector<std::vector<uint8_t>> staging; // 变换帧持有内存
+            int outW = frames[0].w, outH = frames[0].h;
+            fptrs.reserve(frames.size());
+            durs.reserve(frames.size());
+            for (auto& f : frames) {
+                std::vector<uint8_t> tf;
+                int ow = 0, oh = 0;
+                if (!applyTransform(f.rgba.data(), f.w, f.h, tf, ow, oh)) return false;
+                if (!tf.empty()) {
+                    outW = ow; outH = oh;
+                    staging.push_back(std::move(tf));
+                    fptrs.push_back(staging.back().data());
                 } else {
-                    uint32_t fc = 0;
-                    int pw = 0, ph = 0;
-                    if (avifc::probeSize(srcBytes.data(), srcBytes.size(), pw, ph, &fc) && fc > 1)
-                        isAnimSource = true;
-                }
-            }
-        }
-
-        if (isAnimSource) {
-            std::vector<AnimFrameData> frames;
-            if (decodeAnimatedFrames(srcPath, frames) && frames.size() > 1 &&
-                frames[0].w > 0 && frames[0].h > 0) {
-                cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)frames.size(), frames[0].w, frames[0].h);
-                std::vector<const uint8_t*> fptrs;
-                std::vector<double> durs;
-                fptrs.reserve(frames.size());
-                durs.reserve(frames.size());
-                for (auto& f : frames) {
                     fptrs.push_back(f.rgba.data());
-                    durs.push_back(f.delay > 0 ? f.delay : 0.1);
                 }
-                auto avifBytes = avifc::encodeAnimFrames(fptrs, durs, frames[0].w, frames[0].h,
-                                                         q, false, 6, 1);
-                if (avifBytes.empty()) {
-                    cliPrint(_("错误: AVIF 序列编码失败\n"));
-                    return false;
-                }
-                std::wstring outPathW = dstFs.wstring();
-                FILE* f = _wfopen(outPathW.c_str(), L"wb");
-                if (!f) { cliPrint(_("错误: 无法创建文件\n")); return false; }
-                fwrite(avifBytes.data(), 1, avifBytes.size(), f);
-                fclose(f);
-                auto sz = fs::file_size(dstFs);
-                cliPrint(_("  编码完成: %s (%lld bytes, %d帧AVIF序列)\n"), dstPath.c_str(), (long long)sz, (int)frames.size());
-                cliPrint("OK\n");
-                return true;
+                durs.push_back(f.delay > 0 ? f.delay : 0.1);
             }
-            cliPrint(_("警告: 动画帧提取失败，回退到单帧\n"));
+            cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)frames.size(), outW, outH);
+            auto avifBytes = avifc::encodeAnimFrames(fptrs, durs, outW, outH,
+                                                     q, false, 6, 1);
+            if (avifBytes.empty()) {
+                cliPrint(_("错误: AVIF 序列编码失败\n"));
+                return false;
+            }
+            std::wstring outPathW = dstFs.wstring();
+            FILE* f = _wfopen(outPathW.c_str(), L"wb");
+            if (!f) { cliPrint(_("错误: 无法创建文件\n")); return false; }
+            fwrite(avifBytes.data(), 1, avifBytes.size(), f);
+            fclose(f);
+            auto sz = fs::file_size(dstFs);
+            cliPrint(_("  编码完成: %s (%lld bytes, %d帧AVIF序列)\n"), dstPath.c_str(), (long long)sz, (int)frames.size());
+            cliPrint("OK\n");
+            return true;
         }
         // 非动画源 → 走下方静态单帧路径
+    }
+
+    // GIF 输出：动画源 → 多帧 GIF89a（统一调色板+Bayer抖动+循环）
+    if (fmt == Fmt::GIF) {
+        std::vector<AnimFrameData> frames;
+        if (decodeAnimatedFrames(srcPath, frames) && frames.size() > 1 &&
+            frames[0].w > 0 && frames[0].h > 0) {
+            std::vector<std::vector<uint8_t>> px;
+            std::vector<int> delaysMs;
+            px.reserve(frames.size());
+            delaysMs.reserve(frames.size());
+            int outW = frames[0].w, outH = frames[0].h;
+            for (auto& f : frames) {
+                std::vector<uint8_t> tf;
+                int ow = 0, oh = 0;
+                if (!applyTransform(f.rgba.data(), f.w, f.h, tf, ow, oh)) return false;
+                if (!tf.empty()) {
+                    outW = ow; outH = oh;
+                    px.push_back(std::move(tf));
+                } else {
+                    px.push_back(std::move(f.rgba));
+                }
+                delaysMs.push_back((int)((f.delay > 0 ? f.delay : 0.1) * 1000 + 0.5));
+            }
+            cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)frames.size(), outW, outH);
+            auto gifBytes = gifenc::encodeGIF(px, delaysMs, outW, outH);
+            if (gifBytes.empty()) {
+                cliPrint(_("错误: GIF 编码失败\n"));
+                return false;
+            }
+            std::wstring outPathW = dstFs.wstring();
+            FILE* f = _wfopen(outPathW.c_str(), L"wb");
+            if (!f) { cliPrint(_("错误: 无法创建文件\n")); return false; }
+            fwrite(gifBytes.data(), 1, gifBytes.size(), f);
+            fclose(f);
+            auto sz = fs::file_size(dstFs);
+            cliPrint(_("  编码完成: %s (%lld bytes, %d帧GIF动画)\n"), dstPath.c_str(), (long long)sz, (int)frames.size());
+            cliPrint("OK\n");
+            return true;
+        }
+        // 非动画源 → 走下方静态单帧路径（doEncode 单帧 GIF）
     }
 
     // WebM 输出: 动画源(GIF/ANI/动画WebP/动画AVIF/FCP动画) → WebM(AV1);
@@ -726,24 +1157,42 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
                         cliPrint(_("错误: FCP动画无有效帧层: %s\n"), srcPath.c_str());
                         return false;
                     }
-                    const int cw = doc.canvasW, ch = doc.canvasH;
+                    int cw = doc.canvasW, ch = doc.canvasH;
                     std::vector<std::vector<uint8_t>> staging; // 画布化staging帧
                     std::vector<const uint8_t*> fptrs;
                     std::vector<double> durs;
                     fptrs.reserve(frames.size());
                     durs.reserve(frames.size());
                     for (auto* l : frames) {
+                        // 先铺画布(左上对齐)再变换
+                        std::vector<uint8_t> frameCanvas;
+                        const uint8_t* src = nullptr;
+                        int sw = 0, sh = 0;
                         if (l->w == cw && l->h == ch) {
-                            fptrs.push_back(l->rgba.data());
+                            src = l->rgba.data();
+                            sw = cw; sh = ch;
                         } else {
-                            std::vector<uint8_t> snap((size_t)cw * ch * 4, 0);
+                            frameCanvas.assign((size_t)cw * ch * 4, 0);
                             int copyW = std::min(l->w, cw), copyH = std::min(l->h, ch);
                             for (int y = 0; y < copyH; y++)
-                                memcpy(snap.data() + (size_t)y * cw * 4,
+                                memcpy(frameCanvas.data() + (size_t)y * cw * 4,
                                        l->rgba.data() + (size_t)y * l->w * 4,
                                        (size_t)copyW * 4);
-                            fptrs.push_back(snap.data());
-                            staging.push_back(std::move(snap));
+                            src = frameCanvas.data();
+                            sw = cw; sh = ch;
+                        }
+                        std::vector<uint8_t> tf;
+                        int ow = 0, oh = 0;
+                        if (!applyTransform(src, sw, sh, tf, ow, oh)) return false;
+                        if (!tf.empty()) {
+                            cw = ow; ch = oh;
+                            staging.push_back(std::move(tf));
+                            fptrs.push_back(staging.back().data());
+                        } else if (src == frameCanvas.data()) {
+                            staging.push_back(std::move(frameCanvas));
+                            fptrs.push_back(staging.back().data());
+                        } else {
+                            fptrs.push_back(src);
                         }
                         durs.push_back(l->frameDurationSec > 0 ? l->frameDurationSec : 0.1);
                     }
@@ -856,18 +1305,29 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
             fd.rgba.assign(pd.pixels->begin(), pd.pixels->end());
             frames.push_back(std::move(fd));
         }
-        cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)frames.size(), frames[0].w, frames[0].h);
         std::vector<const uint8_t*> fptrs;
         std::vector<double> durs;
+        std::vector<std::vector<uint8_t>> staging; // 变换帧持有内存
+        int outW = frames[0].w, outH = frames[0].h;
         fptrs.reserve(frames.size());
         durs.reserve(frames.size());
         for (auto& f : frames) {
-            fptrs.push_back(f.rgba.data());
+            std::vector<uint8_t> tf;
+            int ow = 0, oh = 0;
+            if (!applyTransform(f.rgba.data(), f.w, f.h, tf, ow, oh)) return false;
+            if (!tf.empty()) {
+                outW = ow; outH = oh;
+                staging.push_back(std::move(tf));
+                fptrs.push_back(staging.back().data());
+            } else {
+                fptrs.push_back(f.rgba.data());
+            }
             durs.push_back(f.delay > 0 ? f.delay : 0.1);
         }
+        cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)frames.size(), outW, outH);
         std::vector<uint8_t> webmBytes;
         std::string werr;
-        if (!webmc::encodeAnimFramesToWebM(fptrs, durs, frames[0].w, frames[0].h,
+        if (!webmc::encodeAnimFramesToWebM(fptrs, durs, outW, outH,
                                            q, webmBytes, &werr)) {
             cliPrint(_("错误: WebM 编码失败: %s\n"), werr.c_str());
             return false;
@@ -884,6 +1344,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
         return true;
     }
 
+    // 静态单帧路径：解码 → 变换 → doEncode
     PixelData pd = decodeFile(srcPath);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
         cliPrint(_("错误: 解码失败: %s (pixels=%p w=%d h=%d)\n"),
@@ -891,11 +1352,22 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
         return false;
     }
 
-    cliPrint(_("  解码完成: %dx%d\n"), pd.w, pd.h);
+    // FCP 静态源(非动画): 保持多层结构转码需在变换前的原始尺寸下进行，
+    // 带帧变换时多层转码无意义(尺寸变化) → 静态FCP输出+变换 = 合成单层
+    std::vector<uint8_t> tf;
+    int ow = 0, oh = 0;
+    if (!applyTransform(pd.pixels->data(), pd.w, pd.h, tf, ow, oh)) return false;
+    const uint8_t* px = tf.empty() ? pd.pixels->data() : tf.data();
+
+    if (!tf.empty())
+        cliPrint(_("  解码完成: %dx%d → %dx%d\n"), pd.w, pd.h, ow, oh);
+    else
+        cliPrint(_("  解码完成: %dx%d\n"), pd.w, pd.h);
 
     std::wstring outPathW = dstFs.wstring();
     std::string errMsg;
-    if (!doEncode(outPathW, pd.pixels->data(), pd.w, pd.h, fmt, q, errMsg, srcPath)) {
+    if (!doEncode(outPathW, px, ow > 0 ? ow : pd.w, oh > 0 ? oh : pd.h, fmt, q,
+                  errMsg, srcPath, !frameTransform)) {
         cliPrint(_("错误: %s: %s\n"), errMsg.c_str(), dstPath.c_str());
         return false;
     }
@@ -905,6 +1377,11 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
     cliPrint(_("  编码完成: %s (%lld bytes)\n"), dstPath.c_str(), (long long)sz);
     cliPrint("OK\n");
     return true;
+}
+
+// convertImage — 兼容包装（无帧变换，GUI/旧调用路径）
+bool convertImage(const std::string& srcPath, const std::string& dstPath, int jpegQuality) {
+    return convertImageEx(srcPath, dstPath, jpegQuality, nullptr);
 }
 
 // ============================================================================

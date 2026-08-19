@@ -189,6 +189,9 @@ void I18n::initDefaults() {
         "fcc %s (%s) — 极简图片浏览工具\n\n"
         "用法:\n"
         "  fcc <图片路径|目录> [选项]\n"
+        "  fcc convert <输入> <输出> [--quality N]   格式转换(扩展名决定格式,支持动画)\n"
+        "  fcc resize <输入> <输出> <WxH|N%%|Wx|xH>   缩放(WxH=精确尺寸 N%%=等比 Wx/xH=单边)\n"
+        "  fcc rotate <输入> <输出> <角度> [--bg #RRGGBB]  旋转(90整数倍无损/任意角度)\n"
         "  fcc python <command>     Python脚本/pip管理\n\n"
         "选项:\n"
         "  --convert <输出路径>    格式转换（无UI），扩展名决定格式\n"
@@ -208,7 +211,8 @@ void I18n::initDefaults() {
         "  --cpu                   强制 CPU 柔体 (不限帧; 左上角显示证据)\n"
         "  --always-clothes        仅静止图+强制全图布料; 布料未就绪绝不显示平面图\n"
         "  -h, --help              显示帮助\n\n"
-        "支持格式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n";
+        "支持格式: PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n"
+        "转换目标: PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
   }
 
   // Helper macro for concise translation tables
@@ -1292,6 +1296,9 @@ void I18n::initDefaults() {
         "fcc %s (%s) — lightweight image viewer\n\n"
         "Usage:\n"
         "  fcc <image path|directory> [options]\n"
+        "  fcc convert <in> <out> [--quality N]   Convert format (extension picks format, animations supported)\n"
+        "  fcc resize <in> <out> <WxH|N%%|Wx|xH>   Resize (WxH=exact N%%=percent Wx/xH=one side)\n"
+        "  fcc rotate <in> <out> <deg> [--bg #RRGGBB]  Rotate (multiples of 90 lossless / arbitrary angle)\n"
         "  fcc python <command>     Python scripts / pip management\n\n"
         "Options:\n"
         "  --convert <output path>  Format conversion (no UI), extension picks format\n"
@@ -1311,7 +1318,31 @@ void I18n::initDefaults() {
         "  --cpu                    Force CPU soft body (no FPS cap; evidence shown top-left)\n"
         "  --always-clothes         Still images only + forced full-image cloth; never show flat image until cloth is ready\n"
         "  -h, --help               Show help\n\n"
-        "Supported formats: PNG JPEG WebP BMP TIFF GIF TGA PCX\n";
+        "Supported formats: PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n"
+        "Conversion targets: PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
+    // --- CLI convert/resize/rotate subcommands (#1582) ---
+    t["错误: 源文件不存在: %s\n"] = "Error: source file not found: %s\n";
+    t["错误: 不支持编码此格式（仅 %s）: %s\n"] = "Error: unsupported output format (only %s): %s\n";
+    t["转换: %s → %s\n"] = "Converting: %s → %s\n";
+    t["错误: 帧变换失败\n"] = "Error: frame transform failed\n";
+    t["  解码完成: %d帧 %dx%d\n"] = "  Decoded: %d frames %dx%d\n";
+    t["  解码完成: %dx%d → %dx%d\n"] = "  Decoded: %dx%d → %dx%d\n";
+    t["  解码完成: %dx%d\n"] = "  Decoded: %dx%d\n";
+    t["  编码完成: %s (%lld bytes, %d帧GIF动画)\n"] = "  Encoded: %s (%lld bytes, %d-frame GIF animation)\n";
+    t["错误: 解码失败: %s\n"] = "Error: decode failed: %s\n";
+    t["错误: 无法创建文件\n"] = "Error: cannot create file\n";
+    t["用法: fcc convert <输入> <输出> [--quality N]\n"] = "Usage: fcc convert <input> <output> [--quality N]\n";
+    t["用法: fcc resize <输入> <输出> <WxH|N%%|Wx|xH>\n"] = "Usage: fcc resize <input> <output> <WxH|N%%|Wx|xH>\n";
+    t["用法: fcc rotate <输入> <输出> <角度> [--bg #RRGGBB]\n"] = "Usage: fcc rotate <input> <output> <degrees> [--bg #RRGGBB]\n";
+    t["错误: 参数不足\n"] = "Error: missing arguments\n";
+    t["错误: --quality 取值范围 1-100\n"] = "Error: --quality must be 1-100\n";
+    t["错误: 缺少尺寸参数\n"] = "Error: missing size argument\n";
+    t["错误: 无效尺寸规格: %s\n"] = "Error: invalid size spec: %s\n";
+    t["缩放: %s\n"] = "Resize: %s\n";
+    t["错误: 无效角度: %s\n"] = "Error: invalid angle: %s\n";
+    t["错误: 无效颜色(需 #RRGGBB): %s\n"] = "Error: invalid color (need #RRGGBB): %s\n";
+    t["错误: 旋转角度不能为0\n"] = "Error: rotation angle cannot be 0\n";
+    t["旋转: %.2f° (背景 #%02X%02X%02X)\n"] = "Rotate: %.2f° (background #%02X%02X%02X)\n";
     t["声浪/声场设置"] = "Airwave / Sound Field Settings";
     t["错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n"] =
         "Error: cannot load d3dcompiler (d3dcompiler_47.dll required)\n";
@@ -2580,7 +2611,30 @@ void I18n::initDefaults() {
 
     // --- CLI output (非log命令行输出) ---
     t["CLI_HELP"] =
-        "fcc %s (%s) — 軽量画像ビューア\n" "\n" "使い方:\n" "  fcc <画像パス|ディレクトリ> [オプション]\n" "  fcc python <command>     Pythonスクリプト/pip管理\n" "\n" "オプション:\n" "  --convert <出力パス>    フォーマット変換（UIなし、拡張子で形式決定）\n" "  --quality <N>           JPEG/WebP品質 1-100（デフォルト95）\n" "  --gen-shader-cache [dir] ネイティブHLSLキャッシュ事前コンパイル（インストール/ビルド用）\n" "  --gen-gl-shader-cache [dir] GLパーティクルシェーダーキャッシュ事前コンパイル（インストール/ビルド用）\n" "  --shader_cache           exe横の.cache\\shader_cacheにキャッシュ生成\n" "  --associate_file_types[=ext1,ext2,...]  メディアファイル関連付けして終了（引数なし=全部）\n" "  --unassociate_file_types すべてのメディア関連付けを解除して終了\n" "  --desktop-wallpaper-off  デスクトップ背景モード終了し元の壁紙に戻して終了（アンインストーラ用）\n" "  --shot <出力.png>       スクリーンショットモード\n" "  --screenshot            画面キャプチャモード（グローバルホットキー）\n" "  --auto-test             自動テスト（昆虫パーティクル描画検証）\n" "  --test-all              全テスト\n" "  --log-positions         位置を記録\n" "  --no-exit               自動終了しない\n" "  --cpu                   CPUソフトボディ強制 (FPS無制限; 証拠は左上に表示)\n" "  --always-clothes        静止画のみ+全面布料強制; 布料準備完了まで平面表示なし\n" "  -h, --help              ヘルプ表示\n" "\n" "対応形式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n";
+        "fcc %s (%s) — 軽量画像ビューア\n" "\n" "使い方:\n" "  fcc <画像パス|ディレクトリ> [オプション]\n" "  fcc convert <入力> <出力> [--quality N]   フォーマット変換（拡張子で形式決定、アニメ対応）\n" "  fcc resize <入力> <出力> <WxH|N%%|Wx|xH>   リサイズ（WxH=寸法 N%%=倍率 Wx/xH=片側）\n" "  fcc rotate <入力> <出力> <角度> [--bg #RRGGBB]  回転（90°倍はロスレス / 任意角度）\n" "  fcc python <command>     Pythonスクリプト/pip管理\n" "\n" "オプション:\n" "  --convert <出力パス>    フォーマット変換（UIなし、拡張子で形式決定）\n" "  --quality <N>           JPEG/WebP品質 1-100（デフォルト95）\n" "  --gen-shader-cache [dir] ネイティブHLSLキャッシュ事前コンパイル（インストール/ビルド用）\n" "  --gen-gl-shader-cache [dir] GLパーティクルシェーダーキャッシュ事前コンパイル（インストール/ビルド用）\n" "  --shader_cache           exe横の.cache\\shader_cacheにキャッシュ生成\n" "  --associate_file_types[=ext1,ext2,...]  メディアファイル関連付けして終了（引数なし=全部）\n" "  --unassociate_file_types すべてのメディア関連付けを解除して終了\n" "  --desktop-wallpaper-off  デスクトップ背景モード終了し元の壁紙に戻して終了（アンインストーラ用）\n" "  --shot <出力.png>       スクリーンショットモード\n" "  --screenshot            画面キャプチャモード（グローバルホットキー）\n" "  --auto-test             自動テスト（昆虫パーティクル描画検証）\n" "  --test-all              全テスト\n" "  --log-positions         位置を記録\n" "  --no-exit               自動終了しない\n" "  --cpu                   CPUソフトボディ強制 (FPS無制限; 証拠は左上に表示)\n" "  --always-clothes        静止画のみ+全面布料強制; 布料準備完了まで平面表示なし\n" "  -h, --help              ヘルプ表示\n" "\n" "対応形式: PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n" "変換先: PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
+    // --- CLI convert/resize/rotate subcommands (#1582) ---
+    t["错误: 源文件不存在: %s\n"] = "エラー: ソースファイルが存在しません: %s\n";
+    t["错误: 不支持编码此格式（仅 %s）: %s\n"] = "エラー: この形式はエンコード未対応（%s のみ）: %s\n";
+    t["转换: %s → %s\n"] = "変換: %s → %s\n";
+    t["错误: 帧变换失败\n"] = "エラー: フレーム変換に失敗\n";
+    t["  解码完成: %d帧 %dx%d\n"] = "  デコード完了: %dフレーム %dx%d\n";
+    t["  解码完成: %dx%d → %dx%d\n"] = "  デコード完了: %dx%d → %dx%d\n";
+    t["  解码完成: %dx%d\n"] = "  デコード完了: %dx%d\n";
+    t["  编码完成: %s (%lld bytes, %d帧GIF动画)\n"] = "  エンコード完了: %s (%lld bytes, %dフレームGIFアニメ)\n";
+    t["错误: 解码失败: %s\n"] = "エラー: デコード失敗: %s\n";
+    t["错误: 无法创建文件\n"] = "エラー: ファイルを作成できません\n";
+    t["用法: fcc convert <输入> <输出> [--quality N]\n"] = "使い方: fcc convert <入力> <出力> [--quality N]\n";
+    t["用法: fcc resize <输入> <输出> <WxH|N%%|Wx|xH>\n"] = "使い方: fcc resize <入力> <出力> <WxH|N%%|Wx|xH>\n";
+    t["用法: fcc rotate <输入> <输出> <角度> [--bg #RRGGBB]\n"] = "使い方: fcc rotate <入力> <出力> <角度> [--bg #RRGGBB]\n";
+    t["错误: 参数不足\n"] = "エラー: 引数が不足しています\n";
+    t["错误: --quality 取值范围 1-100\n"] = "エラー: --quality は1-100の範囲で指定\n";
+    t["错误: 缺少尺寸参数\n"] = "エラー: サイズ引数がありません\n";
+    t["错误: 无效尺寸规格: %s\n"] = "エラー: 無効なサイズ指定: %s\n";
+    t["缩放: %s\n"] = "リサイズ: %s\n";
+    t["错误: 无效角度: %s\n"] = "エラー: 無効な角度: %s\n";
+    t["错误: 无效颜色(需 #RRGGBB): %s\n"] = "エラー: 無効な色（#RRGGBB が必要）: %s\n";
+    t["错误: 旋转角度不能为0\n"] = "エラー: 回転角度は0にできません\n";
+    t["旋转: %.2f° (背景 #%02X%02X%02X)\n"] = "回転: %.2f° (背景 #%02X%02X%02X)\n";
     t["声浪/声场设置"] = "音波/音場設定";
     t["错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n"] = "エラー: d3dcompilerをロードできません（d3dcompiler_47.dllが必要）\n";
     t["生成 shader cache → %s\n"] = "シェーダーキャッシュ生成 → %s\n";
@@ -3819,7 +3873,30 @@ void I18n::initDefaults() {
 
     // --- CLI output (非log命令行输出) ---
     t["CLI_HELP"] =
-        "fcc %s (%s) — visionneuse d'images légère\n" "\n" "Utilisation :\n" "  fcc <chemin image|répertoire> [options]\n" "  fcc python <command>     Scripts Python / gestion pip\n" "\n" "Options :\n" "  --convert <sortie>      Conversion de format (sans UI), l'extension détermine le format\n" "  --quality <N>           Qualité JPEG/WebP 1-100 (défaut 95)\n" "  --gen-shader-cache [dir] Précompiler le cache HLSL natif (pour installation/build)\n" "  --gen-gl-shader-cache [dir] Précompiler le cache GL des shaders de particules (pour installation/build)\n" "  --shader_cache           Générer le cache dans .cache\\shader_cache à côté de l'exe\n" "  --associate_file_types[=ext1,ext2,...]  Associer les types de fichiers média puis quitter (sans argument = tous)\n" "  --unassociate_file_types Retirer toutes les associations de fichiers média puis quitter\n" "  --desktop-wallpaper-off  Désactiver le mode fond d'écran et restaurer le fond système, puis quitter (désinstalleur)\n" "  --shot <sortie.png>      Mode capture d'écran\n" "  --screenshot             Mode capture d'écran (raccourci global)\n" "  --auto-test              Test automatisé (rendu de particules d'insectes)\n" "  --test-all               Suite de tests complète\n" "  --log-positions          Journaliser les positions\n" "  --no-exit                Ne pas quitter automatiquement\n" "  --cpu                    Forcer le soft body CPU (sans limite FPS ; preuve en haut à gauche)\n" "  --always-clothes         Images fixes uniquement + tissu plein écran forcé ; jamais d'image plate avant que le tissu soit prêt\n" "  -h, --help               Afficher l'aide\n" "\n" "Formats pris en charge : PNG JPEG WebP BMP TIFF GIF TGA PCX\n";
+        "fcc %s (%s) — visionneuse d'images légère\n" "\n" "Utilisation :\n" "  fcc <chemin image|répertoire> [options]\n" "  fcc convert <entrée> <sortie> [--quality N]   Convertir le format (l'extension détermine le format, animations prises en charge)\n" "  fcc resize <entrée> <sortie> <WxH|N%%|Wx|xH>   Redimensionner (WxH=taille exacte N%%=pourcentage Wx/xH=un côté)\n" "  fcc rotate <entrée> <sortie> <angle> [--bg #RRGGBB]  Rotation (multiples de 90 sans perte / angle arbitraire)\n" "  fcc python <command>     Scripts Python / gestion pip\n" "\n" "Options :\n" "  --convert <sortie>      Conversion de format (sans UI), l'extension détermine le format\n" "  --quality <N>           Qualité JPEG/WebP 1-100 (défaut 95)\n" "  --gen-shader-cache [dir] Précompiler le cache HLSL natif (pour installation/build)\n" "  --gen-gl-shader-cache [dir] Précompiler le cache GL des shaders de particules (pour installation/build)\n" "  --shader_cache           Générer le cache dans .cache\\shader_cache à côté de l'exe\n" "  --associate_file_types[=ext1,ext2,...]  Associer les types de fichiers média puis quitter (sans argument = tous)\n" "  --unassociate_file_types Retirer toutes les associations de fichiers média puis quitter\n" "  --desktop-wallpaper-off  Désactiver le mode fond d'écran et restaurer le fond système, puis quitter (désinstalleur)\n" "  --shot <sortie.png>      Mode capture d'écran\n" "  --screenshot             Mode capture d'écran (raccourci global)\n" "  --auto-test              Test automatisé (rendu de particules d'insectes)\n" "  --test-all               Suite de tests complète\n" "  --log-positions          Journaliser les positions\n" "  --no-exit                Ne pas quitter automatiquement\n" "  --cpu                    Forcer le soft body CPU (sans limite FPS ; preuve en haut à gauche)\n" "  --always-clothes         Images fixes uniquement + tissu plein écran forcé ; jamais d'image plate avant que le tissu soit prêt\n" "  -h, --help               Afficher l'aide\n" "\n" "Formats pris en charge : PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n" "Cibles de conversion : PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
+    // --- CLI convert/resize/rotate subcommands (#1582) ---
+    t["错误: 源文件不存在: %s\n"] = "Erreur : le fichier source n'existe pas : %s\n";
+    t["错误: 不支持编码此格式（仅 %s）: %s\n"] = "Erreur : format de sortie non pris en charge (uniquement %s) : %s\n";
+    t["转换: %s → %s\n"] = "Conversion : %s → %s\n";
+    t["错误: 帧变换失败\n"] = "Erreur : échec de la transformation de l'image\n";
+    t["  解码完成: %d帧 %dx%d\n"] = "  Décodé : %d images %dx%d\n";
+    t["  解码完成: %dx%d → %dx%d\n"] = "  Décodé : %dx%d → %dx%d\n";
+    t["  解码完成: %dx%d\n"] = "  Décodé : %dx%d\n";
+    t["  编码完成: %s (%lld bytes, %d帧GIF动画)\n"] = "  Encodé : %s (%lld octets, animation GIF de %d images)\n";
+    t["错误: 解码失败: %s\n"] = "Erreur : échec du décodage : %s\n";
+    t["错误: 无法创建文件\n"] = "Erreur : impossible de créer le fichier\n";
+    t["用法: fcc convert <输入> <输出> [--quality N]\n"] = "Usage : fcc convert <entrée> <sortie> [--quality N]\n";
+    t["用法: fcc resize <输入> <输出> <WxH|N%%|Wx|xH>\n"] = "Usage : fcc resize <entrée> <sortie> <WxH|N%%|Wx|xH>\n";
+    t["用法: fcc rotate <输入> <输出> <角度> [--bg #RRGGBB]\n"] = "Usage : fcc rotate <entrée> <sortie> <degrés> [--bg #RRGGBB]\n";
+    t["错误: 参数不足\n"] = "Erreur : arguments insuffisants\n";
+    t["错误: --quality 取值范围 1-100\n"] = "Erreur : --quality doit être entre 1 et 100\n";
+    t["错误: 缺少尺寸参数\n"] = "Erreur : argument de taille manquant\n";
+    t["错误: 无效尺寸规格: %s\n"] = "Erreur : spécification de taille invalide : %s\n";
+    t["缩放: %s\n"] = "Redimensionnement : %s\n";
+    t["错误: 无效角度: %s\n"] = "Erreur : angle invalide : %s\n";
+    t["错误: 无效颜色(需 #RRGGBB): %s\n"] = "Erreur : couleur invalide (#RRGGBB requis) : %s\n";
+    t["错误: 旋转角度不能为0\n"] = "Erreur : l'angle de rotation ne peut pas être 0\n";
+    t["旋转: %.2f° (背景 #%02X%02X%02X)\n"] = "Rotation : %.2f° (fond #%02X%02X%02X)\n";
     t["声浪/声场设置"] = "Réglages onde sonore / champ sonore";
     t["错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n"] = "Erreur : impossible de charger d3dcompiler (d3dcompiler_47.dll requis)\n";
     t["生成 shader cache → %s\n"] = "Génération du cache shader → %s\n";
@@ -5060,7 +5137,30 @@ void I18n::initDefaults() {
 
     // --- CLI output (非log命令行输出) ---
     t["CLI_HELP"] =
-        "fcc %s (%s) — schlanker Bildbetrachter\n" "\n" "Verwendung:\n" "  fcc <Bildpfad|Verzeichnis> [Optionen]\n" "  fcc python <command>     Python-Skripte / pip-Verwaltung\n" "\n" "Optionen:\n" "  --convert <Ausgabepfad>  Formatkonvertierung (ohne UI), Erweiterung bestimmt das Format\n" "  --quality <N>            JPEG/WebP-Qualität 1-100 (Standard 95)\n" "  --gen-shader-cache [dir] Nativen HLSL-Cache vorkompilieren (für Installation/Build)\n" "  --gen-gl-shader-cache [dir] GL-Partikel-Shader-Cache vorkompilieren (für Installation/Build)\n" "  --shader_cache           Shader-Cache in .cache\\shader_cache neben der exe erstellen\n" "  --associate_file_types[=ext1,ext2,...]  Mediendateitypen zuordnen und beenden (ohne Argument = alle)\n" "  --unassociate_file_types Alle Mediendateizuordnungen entfernen und beenden\n" "  --desktop-wallpaper-off  Desktop-Hintergrundmodus deaktivieren und Systemhintergrund wiederherstellen, dann beenden (Deinstaller)\n" "  --shot <Ausgabe.png>     Screenshot-Modus\n" "  --screenshot             Bildschirmaufnahmemodus (globaler Hotkey)\n" "  --auto-test              Automatisierter Test (Insekten-Partikel-Rendering)\n" "  --test-all               Vollständige Testsuite\n" "  --log-positions          Positionen protokollieren\n" "  --no-exit                Nicht automatisch beenden\n" "  --cpu                    CPU-Softbody erzwingen (ohne FPS-Limit; Nachweis oben links)\n" "  --always-clothes         Nur Standbilder + erzwungener Vollbild-Stoff; nie flaches Bild zeigen, bevor Stoff bereit ist\n" "  -h, --help               Hilfe anzeigen\n" "\n" "Unterstützte Formate: PNG JPEG WebP BMP TIFF GIF TGA PCX\n";
+        "fcc %s (%s) — schlanker Bildbetrachter\n" "\n" "Verwendung:\n" "  fcc <Bildpfad|Verzeichnis> [Optionen]\n" "  fcc convert <Eingabe> <Ausgabe> [--quality N]   Format konvertieren (Erweiterung bestimmt Format, Animationen unterstützt)\n" "  fcc resize <Eingabe> <Ausgabe> <WxH|N%%|Wx|xH>   Größe ändern (WxH=exakt N%%=Prozent Wx/xH=eine Seite)\n" "  fcc rotate <Eingabe> <Ausgabe> <Grad> [--bg #RRGGBB]  Drehen (Vielfache von 90 verlustfrei / beliebiger Winkel)\n" "  fcc python <command>     Python-Skripte / pip-Verwaltung\n" "\n" "Optionen:\n" "  --convert <Ausgabepfad>  Formatkonvertierung (ohne UI), Erweiterung bestimmt das Format\n" "  --quality <N>            JPEG/WebP-Qualität 1-100 (Standard 95)\n" "  --gen-shader-cache [dir] Nativen HLSL-Cache vorkompilieren (für Installation/Build)\n" "  --gen-gl-shader-cache [dir] GL-Partikel-Shader-Cache vorkompilieren (für Installation/Build)\n" "  --shader_cache           Shader-Cache in .cache\\shader_cache neben der exe erstellen\n" "  --associate_file_types[=ext1,ext2,...]  Mediendateitypen zuordnen und beenden (ohne Argument = alle)\n" "  --unassociate_file_types Alle Mediendateizuordnungen entfernen und beenden\n" "  --desktop-wallpaper-off  Desktop-Hintergrundmodus deaktivieren und Systemhintergrund wiederherstellen, dann beenden (Deinstaller)\n" "  --shot <Ausgabe.png>     Screenshot-Modus\n" "  --screenshot             Bildschirmaufnahmemodus (globaler Hotkey)\n" "  --auto-test              Automatisierter Test (Insekten-Partikel-Rendering)\n" "  --test-all               Vollständige Testsuite\n" "  --log-positions          Positionen protokollieren\n" "  --no-exit                Nicht automatisch beenden\n" "  --cpu                    CPU-Softbody erzwingen (ohne FPS-Limit; Nachweis oben links)\n" "  --always-clothes         Nur Standbilder + erzwungener Vollbild-Stoff; nie flaches Bild zeigen, bevor Stoff bereit ist\n" "  -h, --help               Hilfe anzeigen\n" "\n" "Unterstützte Formate: PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n" "Konvertierungsziele: PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
+    // --- CLI convert/resize/rotate subcommands (#1582) ---
+    t["错误: 源文件不存在: %s\n"] = "Fehler: Quelldatei nicht gefunden: %s\n";
+    t["错误: 不支持编码此格式（仅 %s）: %s\n"] = "Fehler: Ausgabeformat nicht unterstützt (nur %s): %s\n";
+    t["转换: %s → %s\n"] = "Konvertiere: %s → %s\n";
+    t["错误: 帧变换失败\n"] = "Fehler: Bildtransformation fehlgeschlagen\n";
+    t["  解码完成: %d帧 %dx%d\n"] = "  Dekodiert: %d Bilder %dx%d\n";
+    t["  解码完成: %dx%d → %dx%d\n"] = "  Dekodiert: %dx%d → %dx%d\n";
+    t["  解码完成: %dx%d\n"] = "  Dekodiert: %dx%d\n";
+    t["  编码完成: %s (%lld bytes, %d帧GIF动画)\n"] = "  Kodiert: %s (%lld Bytes, %d-Bilder-GIF-Animation)\n";
+    t["错误: 解码失败: %s\n"] = "Fehler: Dekodieren fehlgeschlagen: %s\n";
+    t["错误: 无法创建文件\n"] = "Fehler: Datei kann nicht erstellt werden\n";
+    t["用法: fcc convert <输入> <输出> [--quality N]\n"] = "Verwendung: fcc convert <Eingabe> <Ausgabe> [--quality N]\n";
+    t["用法: fcc resize <输入> <输出> <WxH|N%%|Wx|xH>\n"] = "Verwendung: fcc resize <Eingabe> <Ausgabe> <WxH|N%%|Wx|xH>\n";
+    t["用法: fcc rotate <输入> <输出> <角度> [--bg #RRGGBB]\n"] = "Verwendung: fcc rotate <Eingabe> <Ausgabe> <Grad> [--bg #RRGGBB]\n";
+    t["错误: 参数不足\n"] = "Fehler: unzureichende Argumente\n";
+    t["错误: --quality 取值范围 1-100\n"] = "Fehler: --quality muss zwischen 1 und 100 liegen\n";
+    t["错误: 缺少尺寸参数\n"] = "Fehler: Größenargument fehlt\n";
+    t["错误: 无效尺寸规格: %s\n"] = "Fehler: ungültige Größenangabe: %s\n";
+    t["缩放: %s\n"] = "Größe ändern: %s\n";
+    t["错误: 无效角度: %s\n"] = "Fehler: ungültiger Winkel: %s\n";
+    t["错误: 无效颜色(需 #RRGGBB): %s\n"] = "Fehler: ungültige Farbe (#RRGGBB erforderlich): %s\n";
+    t["错误: 旋转角度不能为0\n"] = "Fehler: Rotationswinkel darf nicht 0 sein\n";
+    t["旋转: %.2f° (背景 #%02X%02X%02X)\n"] = "Drehen: %.2f° (Hintergrund #%02X%02X%02X)\n";
     t["声浪/声场设置"] = "Schallwellen-/Schallfeld-Einstellungen";
     t["错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n"] = "Fehler: d3dcompiler konnte nicht geladen werden (d3dcompiler_47.dll erforderlich)\n";
     t["生成 shader cache → %s\n"] = "Shader-Cache wird erstellt → %s\n";
@@ -6300,7 +6400,30 @@ void I18n::initDefaults() {
 
     // --- CLI output (非log命令行输出) ---
     t["CLI_HELP"] =
-        "fcc %s (%s) — visor de imágenes ligero\n" "\n" "Uso:\n" "  fcc <ruta de imagen|directorio> [opciones]\n" "  fcc python <command>     Scripts Python / gestión de pip\n" "\n" "Opciones:\n" "  --convert <salida>       Conversión de formato (sin UI), la extensión decide el formato\n" "  --quality <N>            Calidad JPEG/WebP 1-100 (por defecto 95)\n" "  --gen-shader-cache [dir] Precompilar caché HLSL nativa (para instalación/build)\n" "  --gen-gl-shader-cache [dir] Precompilar caché GL de shaders de partículas (para instalación/build)\n" "  --shader_cache           Generar caché en .cache\\shader_cache junto al exe\n" "  --associate_file_types[=ext1,ext2,...]  Asociar tipos de archivo multimedia y salir (sin argumento = todos)\n" "  --unassociate_file_types Quitar todas las asociaciones de archivos multimedia y salir\n" "  --desktop-wallpaper-off  Desactivar modo fondo de escritorio y restaurar el fondo del sistema, luego salir (desinstalador)\n" "  --shot <salida.png>      Modo captura\n" "  --screenshot             Modo captura de pantalla (atajo global)\n" "  --auto-test              Prueba automatizada (render de partículas de insectos)\n" "  --test-all               Suite completa de pruebas\n" "  --log-positions          Registrar posiciones\n" "  --no-exit                No salir automáticamente\n" "  --cpu                    Forzar soft body por CPU (sin límite de FPS; evidencia arriba a la izquierda)\n" "  --always-clothes         Solo imágenes fijas + tela de imagen completa forzada; nunca mostrar imagen plana hasta que la tela esté lista\n" "  -h, --help               Mostrar ayuda\n" "\n" "Formatos admitidos: PNG JPEG WebP BMP TIFF GIF TGA PCX\n";
+        "fcc %s (%s) — visor de imágenes ligero\n" "\n" "Uso:\n" "  fcc <ruta de imagen|directorio> [opciones]\n" "  fcc convert <entrada> <salida> [--quality N]   Convertir formato (la extensión decide el formato, animaciones admitidas)\n" "  fcc resize <entrada> <salida> <WxH|N%%|Wx|xH>   Redimensionar (WxH=tamaño exacto N%%=porcentaje Wx/xH=un lado)\n" "  fcc rotate <entrada> <salida> <ángulo> [--bg #RRGGBB]  Rotar (múltiplos de 90 sin pérdida / ángulo arbitrario)\n" "  fcc python <command>     Scripts Python / gestión de pip\n" "\n" "Opciones:\n" "  --convert <salida>       Conversión de formato (sin UI), la extensión decide el formato\n" "  --quality <N>            Calidad JPEG/WebP 1-100 (por defecto 95)\n" "  --gen-shader-cache [dir] Precompilar caché HLSL nativa (para instalación/build)\n" "  --gen-gl-shader-cache [dir] Precompilar caché GL de shaders de partículas (para instalación/build)\n" "  --shader_cache           Generar caché en .cache\\shader_cache junto al exe\n" "  --associate_file_types[=ext1,ext2,...]  Asociar tipos de archivo multimedia y salir (sin argumento = todos)\n" "  --unassociate_file_types Quitar todas las asociaciones de archivos multimedia y salir\n" "  --desktop-wallpaper-off  Desactivar modo fondo de escritorio y restaurar el fondo del sistema, luego salir (desinstalador)\n" "  --shot <salida.png>      Modo captura\n" "  --screenshot             Modo captura de pantalla (atajo global)\n" "  --auto-test              Prueba automatizada (render de partículas de insectos)\n" "  --test-all               Suite completa de pruebas\n" "  --log-positions          Registrar posiciones\n" "  --no-exit                No salir automáticamente\n" "  --cpu                    Forzar soft body por CPU (sin límite de FPS; evidencia arriba a la izquierda)\n" "  --always-clothes         Solo imágenes fijas + tela de imagen completa forzada; nunca mostrar imagen plana hasta que la tela esté lista\n" "  -h, --help               Mostrar ayuda\n" "\n" "Formatos admitidos: PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n" "Destinos de conversión: PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
+    // --- CLI convert/resize/rotate subcommands (#1582) ---
+    t["错误: 源文件不存在: %s\n"] = "Error: el archivo de origen no existe: %s\n";
+    t["错误: 不支持编码此格式（仅 %s）: %s\n"] = "Error: formato de salida no admitido (solo %s): %s\n";
+    t["转换: %s → %s\n"] = "Convirtiendo: %s → %s\n";
+    t["错误: 帧变换失败\n"] = "Error: falló la transformación del fotograma\n";
+    t["  解码完成: %d帧 %dx%d\n"] = "  Decodificado: %d fotogramas %dx%d\n";
+    t["  解码完成: %dx%d → %dx%d\n"] = "  Decodificado: %dx%d → %dx%d\n";
+    t["  解码完成: %dx%d\n"] = "  Decodificado: %dx%d\n";
+    t["  编码完成: %s (%lld bytes, %d帧GIF动画)\n"] = "  Codificado: %s (%lld bytes, animación GIF de %d fotogramas)\n";
+    t["错误: 解码失败: %s\n"] = "Error: fallo al decodificar: %s\n";
+    t["错误: 无法创建文件\n"] = "Error: no se puede crear el archivo\n";
+    t["用法: fcc convert <输入> <输出> [--quality N]\n"] = "Uso: fcc convert <entrada> <salida> [--quality N]\n";
+    t["用法: fcc resize <输入> <输出> <WxH|N%%|Wx|xH>\n"] = "Uso: fcc resize <entrada> <salida> <WxH|N%%|Wx|xH>\n";
+    t["用法: fcc rotate <输入> <输出> <角度> [--bg #RRGGBB]\n"] = "Uso: fcc rotate <entrada> <salida> <grados> [--bg #RRGGBB]\n";
+    t["错误: 参数不足\n"] = "Error: faltan argumentos\n";
+    t["错误: --quality 取值范围 1-100\n"] = "Error: --quality debe estar entre 1 y 100\n";
+    t["错误: 缺少尺寸参数\n"] = "Error: falta el argumento de tamaño\n";
+    t["错误: 无效尺寸规格: %s\n"] = "Error: especificación de tamaño no válida: %s\n";
+    t["缩放: %s\n"] = "Redimensionar: %s\n";
+    t["错误: 无效角度: %s\n"] = "Error: ángulo no válido: %s\n";
+    t["错误: 无效颜色(需 #RRGGBB): %s\n"] = "Error: color no válido (se necesita #RRGGBB): %s\n";
+    t["错误: 旋转角度不能为0\n"] = "Error: el ángulo de rotación no puede ser 0\n";
+    t["旋转: %.2f° (背景 #%02X%02X%02X)\n"] = "Rotar: %.2f° (fondo #%02X%02X%02X)\n";
     t["声浪/声场设置"] = "Ajustes de onda sonora / campo sonoro";
     t["错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n"] = "Error: no se pudo cargar d3dcompiler (se requiere d3dcompiler_47.dll)\n";
     t["生成 shader cache → %s\n"] = "Generando caché de shaders → %s\n";

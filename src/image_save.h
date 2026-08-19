@@ -2,21 +2,32 @@
 // ============================================================================
 // fcc — 图片另存为（格式转换）
 // Ctrl+S 弹出 Win32 Save As 对话框，选择目标格式，
-// 解码原图→ stb_image_write 编码（PNG/JPEG/BMP/TGA）→ 替换后缀保存。
-// WebP/GIF/TIFF/PCX 仅支持解码，不支持另存为这些格式。
-// 命令行 --convert 模式无 UI 直接转换。
+// 解码原图→ 编码（PNG/JPEG/BMP/TGA/WebP/AVIF/WebM/GIF/FCP/光标格式）→ 替换后缀保存。
+// 命令行 --convert / convert 子命令无 UI 直接转换（支持动画源→动画目标）。
 // ============================================================================
+#include <functional>
 #include <string>
 
 /// 弹出"另存为"对话框，选择目标图片格式并保存（GUI 模式）。
 /// 返回 true 表示保存成功。
 bool showSaveAsDialog();
 
+/// 帧变换回调（CLI resize/rotate 用）:
+/// 输入帧 RGBA+尺寸 → 输出变换后像素与新尺寸（输出像素必须 w*h*4 RGBA）
+/// 返回 false = 变换失败
+using FrameTransformFn = std::function<bool(const uint8_t* rgba, int w, int h,
+                                            std::vector<uint8_t>& out, int& outW, int& outH)>;
+
 /// 命令行格式转换（无 UI）。
-/// srcPath: 源图片路径
+/// srcPath: 源图片路径（静态/动画均支持）
 /// dstPath: 目标图片路径（扩展名决定格式）
 /// jpegQuality: JPEG 质量（1-100，0=用 ini 默认值）
+/// frameTransform: 可选逐帧变换（resize/rotate），空=纯转换
 /// 返回 true 表示成功，错误信息已输出到 stdout。
+bool convertImageEx(const std::string& srcPath, const std::string& dstPath,
+                    int jpegQuality, const FrameTransformFn& frameTransform);
+
+/// convertImage 兼容包装（无帧变换）
 bool convertImage(const std::string& srcPath, const std::string& dstPath, int jpegQuality);
 
 /// CLI 输出函数（-mwindows 下绕过 printf 直接 WriteFile 到控制台）
@@ -27,3 +38,4 @@ void setCliOutput(void* handle);
 
 /// 写原始字节到控制台（供插件API使用，与cliPrint共用同一fd）
 int consoleWrite(const char* data, int len);
+

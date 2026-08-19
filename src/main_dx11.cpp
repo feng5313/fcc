@@ -22,6 +22,7 @@
 #include "fcc_version.h"
 #include "image_ops.h"
 #include "image_save.h"
+#include "image_transform.h"
 #include "input_handler.h"
 #include "input_events.h"
 #include "keybind_system.h"
@@ -575,6 +576,205 @@ static std::string pathToUtf8(const fs::path& p) {
 #endif
 }
 
+// ============================================================================
+// 内建 CLI 子命令: convert / resize / rotate
+// fcc convert <in> <out> [--quality N]
+// fcc resize  <in> <out> <WxH|N%|Wx|xH>
+// fcc rotate  <in> <out> <deg> [--bg #RRGGBB]
+// (.fcc = FCC多层动画格式)
+// 返回进程退出码（0=成功）
+// ============================================================================
+static int runBuiltinSubcommand(int argc, char** argv) {
+  const char* cmd = argv[1];
+
+  auto usage = [&]() {
+    if (!strcmp(cmd, "convert")) {
+      cliPrint(_("用法: fcc convert <输入> <输出> [--quality N]\n"));
+    } else if (!strcmp(cmd, "resize")) {
+      cliPrint(_("用法: fcc resize <输入> <输出> <WxH|N%%|Wx|xH>\n"));
+    } else {
+      cliPrint(_("用法: fcc rotate <输入> <输出> <角度> [--bg #RRGGBB]\n"));
+    }
+  };
+
+  if (argc < 4) {
+    cliPrint(_("错误: 参数不足\n"));
+    usage();
+    return 1;
+  }
+  std::string src = argv[2];
+  std::string dst = argv[3];
+
+  // 公共选项解析: --quality N
+  int quality = 0;
+  for (int i = 4; i < argc - 1; i++) {
+    if (!strcmp(argv[i], "--quality")) {
+      quality = std::atoi(argv[i + 1]);
+      if (quality < 1 || quality > 100) {
+        cliPrint(_("错误: --quality 取值范围 1-100\n"));
+        return 1;
+      }
+      i++;
+    }
+  }
+
+  // ---- convert: 纯格式转换 ----
+  if (!strcmp(cmd, "convert")) {
+    // CLI路径不经过GUI启动序列 — 硬件检测从未运行(hwEncodeAvail()=Unknown
+    // → AVIF/WebM永远走软编)。转换前同步检测一次(耗时~2s, CLI无首显延迟约束)
+    avifc::hwDetectRefresh();
+    bool ok = convertImageEx(src, dst, quality, nullptr);
+    return ok ? 0 : 1;
+  }
+
+  // ---- resize: 解析尺寸规格 ----
+  if (!strcmp(cmd, "resize")) {
+    if (argc < 5) {
+      cliPrint(_("错误: 缺少尺寸参数\n"));
+      usage();
+      return 1;
+    }
+    std::string spec = argv[4];
+
+    // 逐帧变换lambda: 由首帧源尺寸计算目标, 后续帧缓存复用
+    // (动画源所有帧尺寸一致, 变换确定)
+    int cachedW = 0, cachedH = 0, cachedSrcW = 0, cachedSrcH = 0;
+    bool cacheValid = false;
+    FrameTransformFn tf = [&](const uint8_t* rgba, int w, int h,
+                              std::vector<uint8_t>& out, int& outW, int& outH) -> bool {
+      if (cacheValid && w == cachedSrcW && h == cachedSrcH) {
+        outW = cachedW; outH = cachedH;
+      } else {
+        // 解析规格:
+        //   N%     → 等比缩放N%
+        //   WxH    → 精确尺寸
+        //   Wx     → 宽=W, 高按比
+        //   xH     → 高=H, 宽按比
+        int tw = -1, th = -1;
+        double pct = -1.0;
+        bool okSpec = false;
+        if (!spec.empty() && spec.back() == '%') {
+          pct = std::atof(spec.c_str());
+          if (pct > 0) okSpec = true;
+        } else {
+          const char* s = spec.c_str();
+          char* endp = nullptr;
+          long v = std::strtol(s, &endp, 10);
+          if (endp != s && *endp == 'x' && endp[1] == '\0' && v > 0) {
+            tw = (int)v; okSpec = true;           // Wx
+          } else if (endp != s && *endp == '\0' && v > 0) {
+            // 纯数字不允许(歧义), 走默认失败
+            okSpec = false;
+          } else if (s[0] == 'x' && s[1] != '\0') {
+            long h2 = std::strtol(s + 1, &endp, 10);
+            if (endp && *endp == '\0' && h2 > 0) {
+              th = (int)h2; okSpec = true;         // xH
+            }
+          } else {
+            // WxH
+            long w2 = std::strtol(s, &endp, 10);
+            if (endp && *endp == 'x' && endp[1] != '\0') {
+              char* endp2 = nullptr;
+              long h3 = std::strtol(endp + 1, &endp2, 10);
+              if (endp2 && *endp2 == '\0' && w2 > 0 && h3 > 0) {
+                tw = (int)w2; th = (int)h3; okSpec = true;
+              }
+            }
+          }
+        }
+        if (!okSpec) {
+          cliPrint(_("错误: 无效尺寸规格: %s\n"), spec.c_str());
+          return false;
+        }
+        if (pct > 0) {
+          outW = (int)(w * pct / 100.0 + 0.5);
+          outH = (int)(h * pct / 100.0 + 0.5);
+        } else if (tw > 0 && th > 0) {
+          outW = tw; outH = th;
+        } else if (tw > 0) {
+          outW = tw;
+          outH = (int)((double)h * tw / w + 0.5);
+        } else {
+          outH = th;
+          outW = (int)((double)w * th / h + 0.5);
+        }
+        if (outW < 1) outW = 1;
+        if (outH < 1) outH = 1;
+        cachedW = outW; cachedH = outH;
+        cachedSrcW = w; cachedSrcH = h;
+        cacheValid = true;
+      }
+      if (outW == w && outH == h) return true; // 恒等
+      out = resizeRGBA(rgba, w, h, outW, outH);
+      return !out.empty();
+    };
+
+    cliPrint(_("缩放: %s\n"), spec.c_str());
+    avifc::hwDetectRefresh();
+    bool ok = convertImageEx(src, dst, quality, tf);
+    return ok ? 0 : 1;
+  }
+
+  // ---- rotate: 解析角度与背景色 ----
+  {
+    double deg = 0.0;
+    char* endp = nullptr;
+    deg = std::strtod(argv[4], &endp);
+    if (endp == argv[4] || *endp != '\0') {
+      cliPrint(_("错误: 无效角度: %s\n"), argv[4]);
+      usage();
+      return 1;
+    }
+    uint8_t bg[3] = { 0, 0, 0 };
+    for (int i = 5; i < argc - 1; i++) {
+      if (!strcmp(argv[i], "--bg")) {
+        std::string c = argv[i + 1];
+        if (c.size() == 7 && c[0] == '#') {
+          unsigned v = 0;
+          if (sscanf(c.c_str(), "#%06x", &v) == 1) {
+            bg[0] = (uint8_t)((v >> 16) & 0xFF);
+            bg[1] = (uint8_t)((v >> 8) & 0xFF);
+            bg[2] = (uint8_t)(v & 0xFF);
+          }
+        }
+        if (c.size() != 7 || c[0] != '#') {
+          cliPrint(_("错误: 无效颜色(需 #RRGGBB): %s\n"), c.c_str());
+          return 1;
+        }
+        i++;
+      }
+    }
+
+    // 角度规范化
+    double norm = std::fmod(deg, 360.0);
+    if (norm < 0) norm += 360.0;
+    if (norm == 0.0) {
+      cliPrint(_("错误: 旋转角度不能为0\n"));
+      return 1;
+    }
+
+    FrameTransformFn tf = [&](const uint8_t* rgba, int w, int h,
+                              std::vector<uint8_t>& out, int& outW, int& outH) -> bool {
+      // 90整数倍 → 无损重排; 任意角度 → 双线性+画布扩大
+      double quarter = norm / 90.0;
+      if (std::fabs(quarter - std::round(quarter)) < 1e-9) {
+        int q = (int)std::lround(quarter) % 4;
+        out = rotateRGBAQuarters(rgba, w, h, q);
+        outW = (q == 1 || q == 3) ? h : w;
+        outH = (q == 1 || q == 3) ? w : h;
+      } else {
+        out = rotateRGBAAny(rgba, w, h, norm, bg, outW, outH);
+      }
+      return !out.empty();
+    };
+
+    cliPrint(_("旋转: %.2f° (背景 #%02X%02X%02X)\n"), norm, bg[0], bg[1], bg[2]);
+    avifc::hwDetectRefresh();
+    bool ok = convertImageEx(src, dst, quality, tf);
+    return ok ? 0 : 1;
+  }
+}
+
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
 
@@ -751,8 +951,8 @@ int main(int argc, char **argv) {
         isCli = true;
       }
     }
-    // Plugin subcommand mode: ONLY exact known plugin names trigger CLI console.
-    // A picture path like "d:\img.png" must NOT trigger this.
+    // CLI子命令模式: fcc convert/resize/rotate ... (argv[1]为内建子命令词,
+    // 无路径分隔符/点 → 与下方插件子命令判定同一规则)
     if (argc >= 2 && argv[1][0] != '-' && !strchr(argv[1], '\\') &&
         !strchr(argv[1], '/') && !strchr(argv[1], '.')) {
       isCli = true;
@@ -1165,6 +1365,21 @@ int main(int argc, char **argv) {
   argv = argvPtrs.data();
   argc = realArgc;
 #endif
+
+  // ---- 内建 CLI 子命令分发: convert / resize / rotate ----
+  // 语法: fcc convert <in> <out> [--quality N]
+  //       fcc resize <in> <out> <WxH|N%|Wx|xH>
+  //       fcc rotate <in> <out> <deg> [--bg #RRGGBB]
+  // 位置: 在插件子命令(python等)之前 — 内建词优先; 插件扫描开销也省了
+  if (argc >= 2 && argv[1][0] != '-' && !strchr(argv[1], '\\') &&
+      !strchr(argv[1], '/') && !strchr(argv[1], '.')) {
+    std::string sub = argv[1];
+    bool isBuiltin = (sub == "convert" || sub == "resize" || sub == "rotate");
+    if (isBuiltin) {
+      int rc = runBuiltinSubcommand(argc, argv);
+      fccForceExitNow(rc);
+    }
+  }
 
   // ---- Plugin subcommand dispatch ----
   // e.g. "fcc python pip install numpy" → python plugin handles it
