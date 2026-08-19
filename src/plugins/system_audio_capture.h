@@ -22,6 +22,7 @@
 #include <mutex>
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 // 日志
 extern void pluginLog(const char* fmt, ...);
@@ -65,6 +66,18 @@ private:
     // 将 WASAPI 捕获的数据格式转换并写入环形缓冲
     void writeToRingBuffer(const float* interleaved, int sampleCount);
 
+#ifdef _WIN32
+    // ---- WASAPI 设备管理 (仅 Windows) ----
+    // 打开当前默认渲染端点并启动 Loopback 捕获 (内部先释放旧资源, 幂等可重入)
+    // 成功返回 true 并更新 m_pDevice/m_pAudioClient/m_pCaptureClient/m_sampleRate/
+    // m_nativeChannels/m_isFloat; 失败返回 false (成员保持为 nullptr)
+    bool openLoopback(void* enumerator);
+    // 释放当前持有的 WASAPI COM 资源 (幂等, 可重复调用)
+    void releaseWASAPI();
+    // 查询当前默认渲染端点的 InterfaceId; 失败返回空串 (调用方据此跳过本轮检测)
+    std::wstring getDefaultEndpointId(void* enumerator);
+#endif
+
     // 环形缓冲 (交错 float32: L,R,L,R,...)
     // 容量: ~2秒数据 @48000Hz 立体声 = 48000*2*2 = 192000 floats
     static constexpr int RING_CAPACITY = 192000;
@@ -81,6 +94,7 @@ private:
     // 设备格式
     int m_sampleRate = 48000;
     int m_nativeChannels = 2;
+    bool m_isFloat = false;        // 设备混音格式是否为 float32 (由 openLoopback 设置)
 
     // WASAPI 内部状态 (void* 避免 expose COM 接口)
     void* m_pDevice = nullptr;       // IMMDevice*
