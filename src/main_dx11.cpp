@@ -671,6 +671,11 @@ int main(int argc, char **argv) {
   };
   AddVectoredExceptionHandler(1, (PVECTORED_EXCEPTION_HANDLER)s_vehHandler);
 
+  // CLI i18n: 尽早初始化I18n(系统UI语言检测+自定义翻译加载),
+  // 随后若 fcc.json 中保存了用户语言则覆盖 → 所有CLI输出遵循用户选择。
+  // GUI模式稍后 settingsInit/I18n::init 会再次设置, 互不影响。
+  I18n::instance().init();
+
   // 尽早加载配置，读取 debug 开关决定是否启用日志
   // 配置由 settingsInit 从 fcc.json 加载，debug 开关需尽早读取
   // --debug 命令行可强制开启（无需改 fcc.json）
@@ -691,6 +696,10 @@ int main(int argc, char **argv) {
           ifs >> j;
           if (j.contains("debug") && j["debug"].is_boolean())
             g_config.debug = j["debug"].get<bool>();
+          // CLI i18n: 提前读取用户在设置中保存的语言, 使所有CLI命令输出
+          // (--help/--convert/--associate等)遵循用户选择而非仅系统语言
+          if (j.contains("language") && j["language"].is_string())
+            I18n::instance().setLanguage(j["language"].get<std::string>());
         }
       } catch (...) {}
     }
@@ -781,31 +790,8 @@ int main(int argc, char **argv) {
   // 手动拦截 -h/--help
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-      cliPrint(
-          "fcc %s (%s) — 极简图片浏览工具\n\n"
-          "用法:\n"
-          "  fcc <图片路径|目录> [选项]\n"
-          "  fcc python <command>     Python脚本/pip管理\n\n"
-          "选项:\n"
-          "  --convert <输出路径>    格式转换（无UI），扩展名决定格式\n"
-          "  --quality <N>           JPEG/WebP 质量 1-100（默认95）\n"
-          "  --gen-shader-cache [目录] 预编译本机 HLSL 缓存（安装/构建用）\n"
-          "  --gen-gl-shader-cache [目录] 预编译 GL 粒子 shader 缓存（安装/构建用）\n"
-          "  --shader_cache           生成着色器缓存到 exe 旁 .cache\\shader_cache 目录\n"
-          "  --associate_file_types[=ext1,ext2,...]  关联媒体文件类型并退出（无参数=全部）\n"
-          "  --unassociate_file_types 取消所有媒体文件类型关联并退出\n"
-          "  --desktop-wallpaper-off  关闭桌面背景模式并恢复原系统壁纸后退出（卸载器用）\n"
-          "  --shot <输出.png>       截图模式\n"
-          "  --screenshot           屏幕截屏模式（全局热键触发）\n"
-          "  --auto-test             自动化测试（昆虫粒子渲染验证）\n"
-          "  --test-all              全量测试\n"
-          "  --log-positions         记录位置\n"
-          "  --no-exit               不自动退出\n"
-          "  --cpu                   强制 CPU 柔体 (不限帧; 左上角显示证据)\n"
-          "  --always-clothes        仅静止图+强制全图布料; 布料未就绪绝不显示平面图\n"
-          "  -h, --help              显示帮助\n\n"
-          "支持格式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n",
-          FCC_VERSION_STR, FCC_BUILD_TYPE);
+      // CLI帮助文本整体作为一个i18n键("CLI_HELP"), 各语言版本含%s占位符(版本/构建类型)
+      cliPrint(_("CLI_HELP"), FCC_VERSION_STR, FCC_BUILD_TYPE);
       fccForceExitNow(0);
     }
   }
@@ -830,11 +816,11 @@ int main(int argc, char **argv) {
       dx11SetShaderCacheWriteDir(outDir);
 
     if (!dx11EnsureShaderCompiler()) {
-      cliPrint("错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n");
+      cliPrint(_("错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n"));
       fccForceExitNow(1);
     }
 
-    cliPrint("生成 shader cache → %s\n",
+    cliPrint(_("生成 shader cache → %s\n"),
              outDir && outDir[0] ? outDir : "exe旁 .cache\\shader_cache");
     double t0 = platformGetTime();
     int nRender = dx11PrecompileRenderShaders();
@@ -843,13 +829,13 @@ int main(int argc, char **argv) {
     double ms = (platformGetTime() - t0) * 1000.0;
     const int expect = 7 + 6 + 4; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4)
     int got = nRender + nSoft + nRipple;
-    cliPrint("完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n",
+    cliPrint(_("完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n"),
              nRender, nSoft, nRipple, got, expect, ms);
 
     // GL 端 shader cache (粒子系统): 建隐藏 GL context + 跑一次 init/render,
     // 所有粒子 shader 走 glShaderCache::buildProgram* 写盘到 <outDir>/gl/
     if (outDir && outDir[0]) {
-      cliPrint("生成 GL shader cache (粒子系统) → %s\\gl\\\n", outDir);
+      cliPrint(_("生成 GL shader cache (粒子系统) → %s\\gl\\\n"), outDir);
       double tg0 = platformGetTime();
       if (glfwInit()) {
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -875,7 +861,7 @@ int main(int argc, char **argv) {
               }
               // mesh shader 由 addMeshEmitter 触发; 这里显式调一次 ensure
               particles::g_particleSystem->ensureRainShader();
-              cliPrint("GL shader cache 完成: hits=%d misses=%d (%.0f ms)\n",
+              cliPrint(_("GL shader cache 完成: hits=%d misses=%d (%.0f ms)\n"),
                        glShaderCache::hitCount(), glShaderCache::missCount(),
                        (platformGetTime() - tg0) * 1000.0);
               // 生成所有纹理+mesh cache (预生成, 避免运行时逐个生成)
@@ -892,23 +878,23 @@ int main(int argc, char **argv) {
                   // Atlas cache
                   std::string atlasPath = cacheDir + "\\particle_atlas.cache";
                   if (particles::saveAtlasCache(atlasPath.c_str()))
-                    cliPrint("Atlas cache 已保存 → %s\n", atlasPath.c_str());
+                    cliPrint(_("Atlas cache 已保存 → %s\n"), atlasPath.c_str());
                   // Worley cache
                   std::string worleyPath = cacheDir + "\\particle_worley.cache";
                   if (particles::g_particleTextures->saveWorleyCache(worleyPath.c_str()))
-                    cliPrint("Worley cache 已保存 → %s\n", worleyPath.c_str());
+                    cliPrint(_("Worley cache 已保存 → %s\n"), worleyPath.c_str());
                   // Perlin cache
                   std::string perlinPath = cacheDir + "\\particle_perlin.cache";
                   if (particles::g_particleTextures->savePerlinCache(perlinPath.c_str()))
-                    cliPrint("Perlin cache 已保存 → %s\n", perlinPath.c_str());
+                    cliPrint(_("Perlin cache 已保存 → %s\n"), perlinPath.c_str());
                   // Mesh cache
                   std::string meshPath = cacheDir + "\\particle_mesh.cache";
                   if (particles::saveParticleMeshCache(meshPath.c_str()))
-                    cliPrint("Mesh cache 已保存 → %s\n", meshPath.c_str());
+                    cliPrint(_("Mesh cache 已保存 → %s\n"), meshPath.c_str());
                 }
               }
             } else {
-              cliPrint("GL shader cache WARNING: 粒子系统初始化失败\n");
+              cliPrint(_("GL shader cache WARNING: 粒子系统初始化失败\n"));
             }
             if (particles::g_particleUI) {
               particles::g_particleUI->shutdown();
@@ -916,12 +902,12 @@ int main(int argc, char **argv) {
               particles::g_particleUI = nullptr;
             }
           } else {
-            cliPrint("GL shader cache WARNING: imgl3wInit 失败\n");
+            cliPrint(_("GL shader cache WARNING: imgl3wInit 失败\n"));
           }
           glfwMakeContextCurrent(nullptr);
           glfwDestroyWindow(gw);
         } else {
-          cliPrint("GL shader cache WARNING: 无法创建 GL 4.3 上下文\n");
+          cliPrint(_("GL shader cache WARNING: 无法创建 GL 4.3 上下文\n"));
         }
         glfwTerminate();
       }
@@ -942,12 +928,12 @@ int main(int argc, char **argv) {
     if (!outDir && dx11GetBundledShaderCacheDir(bundled, sizeof(bundled)))
       outDir = bundled;
     if (!outDir || !outDir[0]) {
-      cliPrint("错误: 未指定输出目录, 也无法确定默认 shader_cache 目录\n");
+      cliPrint(_("错误: 未指定输出目录, 也无法确定默认 shader_cache 目录\n"));
       fccForceExitNow(1);
     }
-    cliPrint("生成 GL shader cache (粒子系统) → %s\\gl\\\n", outDir);
+    cliPrint(_("生成 GL shader cache (粒子系统) → %s\\gl\\\n"), outDir);
     if (!glfwInit()) {
-      cliPrint("错误: glfwInit 失败\n");
+      cliPrint(_("错误: glfwInit 失败\n"));
       fccForceExitNow(1);
     }
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -955,10 +941,10 @@ int main(int argc, char **argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     GLFWwindow* gw = glfwCreateWindow(16, 16, "particle_gl_cache", nullptr, nullptr);
-    if (!gw) { cliPrint("错误: 无法创建 GL 4.3 上下文\n"); glfwTerminate(); fccForceExitNow(2); }
+    if (!gw) { cliPrint(_("错误: 无法创建 GL 4.3 上下文\n")); glfwTerminate(); fccForceExitNow(2); }
     glfwMakeContextCurrent(gw);
     if (imgl3wInit() != 0) {
-      cliPrint("错误: imgl3wInit 失败\n");
+      cliPrint(_("错误: imgl3wInit 失败\n"));
       glfwDestroyWindow(gw); glfwTerminate(); fccForceExitNow(3);
     }
     std::string glDir = std::string(outDir) + "\\gl";
@@ -973,7 +959,7 @@ int main(int argc, char **argv) {
             particles::g_particleTextures ? particles::g_particleTextures->getTextureHandle() : 0);
       }
       particles::g_particleSystem->ensureRainShader();
-      cliPrint("GL shader cache 完成: hits=%d misses=%d\n",
+      cliPrint(_("GL shader cache 完成: hits=%d misses=%d\n"),
                glShaderCache::hitCount(), glShaderCache::missCount());
       // 生成所有纹理+mesh cache
       if (particles::g_particleTextures) {
@@ -1021,7 +1007,7 @@ int main(int argc, char **argv) {
     // 检查是否有 =ext1,ext2,... 参数
     const char* eq = strchr(argv[i], '=');
     std::string exePath = getFccExePath();
-    cliPrint("注册文件类型关联...\n");
+    cliPrint(_("注册文件类型关联...\n"));
     if (eq) {
       // 选择性注册：解析逗号分隔的扩展名列表
       std::string extList(eq + 1);
@@ -1046,7 +1032,7 @@ int main(int argc, char **argv) {
       for (const auto& ext : getMusicExts())
         registerOneExtension(exePath, ext);
     }
-    cliPrint("文件类型关联完成\n");
+    cliPrint(_("文件类型关联完成\n"));
     fccForceExitNow(0);
   }
 
@@ -1054,14 +1040,14 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--unassociate_file_types") != 0)
       continue;
-    cliPrint("取消文件类型关联...\n");
+    cliPrint(_("取消文件类型关联...\n"));
     for (const auto& ext : getImageExts())
       unregisterOneExtension(ext);
     for (const auto& ext : getVideoExts())
       unregisterOneExtension(ext);
     for (const auto& ext : getMusicExts())
       unregisterOneExtension(ext);
-    cliPrint("文件类型关联已取消\n");
+    cliPrint(_("文件类型关联已取消\n"));
     fccForceExitNow(0);
   }
 
@@ -1087,9 +1073,9 @@ int main(int argc, char **argv) {
         }
       }
     }
-    cliPrint("关闭桌面背景模式...\n");
+    cliPrint(_("关闭桌面背景模式...\n"));
     desktopWallpaperDisableForUninstall();
-    cliPrint("桌面背景模式已关闭\n");
+    cliPrint(_("桌面背景模式已关闭\n"));
     fccForceExitNow(0);
   }
 #endif
@@ -1100,7 +1086,7 @@ int main(int argc, char **argv) {
       continue;
     DeleteFileA("C:\\Tools\\fcc\\particle_shader_error.txt");
     if (!glfwInit()) {
-      cliPrint("错误: glfwInit 失败\n");
+      cliPrint(_("错误: glfwInit 失败\n"));
       fccForceExitNow(1);
     }
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -1109,18 +1095,18 @@ int main(int argc, char **argv) {
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     GLFWwindow* w = glfwCreateWindow(16, 16, "particle_gl_test", nullptr, nullptr);
     if (!w) {
-      cliPrint("错误: 无法创建 GL 4.3 上下文\n");
+      cliPrint(_("错误: 无法创建 GL 4.3 上下文\n"));
       fccForceExitNow(2);
     }
     glfwMakeContextCurrent(w);
     if (imgl3wInit() != 0) {
-      cliPrint("错误: imgl3wInit 失败\n");
+      cliPrint(_("错误: imgl3wInit 失败\n"));
       fccForceExitNow(3);
     }
     bool ok = particles::initParticleUI(1280, 720);
-    cliPrint("粒子系统初始化: %s\n", ok ? "OK" : "FAIL");
+    cliPrint(_("粒子系统初始化: %s\n"), ok ? "OK" : "FAIL");
     if (!ok)
-      cliPrint("详见 C:\\Tools\\fcc\\particle_shader_error.txt\n");
+      cliPrint(_("详见 C:\\Tools\\fcc\\particle_shader_error.txt\n"));
     // 烟花冒烟: 发射器 + 数帧 update (含 SFX 回调路径)
     if (ok && particles::g_particleSystem) {
       particles::EmitterConfig e;
@@ -1140,7 +1126,7 @@ int main(int argc, char **argv) {
         particles::g_particleSystem->render(0);
       }
       if (id >= 0) particles::g_particleSystem->removeEmitter(id);
-      cliPrint("烟花 90 帧 update/render: OK\n");
+      cliPrint(_("烟花 90 帧 update/render: OK\n"));
     }
     if (particles::g_particleUI) {
       particles::g_particleUI->shutdown();
@@ -1247,7 +1233,7 @@ int main(int argc, char **argv) {
   try {
     ap.parse_args(argc, argv);
   } catch (const std::exception &e) {
-    cliPrint("错误: %s\n", e.what());
+    cliPrint(_("错误: %s\n"), e.what());
     fccForceExitNow(1);
   }
 
@@ -1314,7 +1300,7 @@ int main(int argc, char **argv) {
   // ---- 编辑器fcp动画模式端到端自测: 需要GUI(渲染管线), 主循环驱动 ----
   bool editFcpTest = ap.is_used("--edit-fcp-test");
   if (editFcpTest && pathArg.empty()) {
-    cliPrint("错误: --edit-fcp-test 需要指定 .fcp 动画文件\n");
+    cliPrint(_("错误: --edit-fcp-test 需要指定 .fcp 动画文件\n"));
     fccForceExitNow(1);
   }
 
@@ -1323,7 +1309,7 @@ int main(int argc, char **argv) {
     std::string dstPath = ap.get<std::string>("--convert");
     int quality = ap.get<int>("--quality");
     if (pathArg.empty()) {
-      printf("错误: --convert 需要指定源图片路径\n");
+      cliPrint(_("错误: --convert 需要指定源图片路径\n"));
       fccForceExitNow(1);
     }
     // CLI路径不经过GUI启动序列 — 硬件检测从未运行(hwEncodeAvail()=Unknown
@@ -1397,7 +1383,7 @@ int main(int argc, char **argv) {
   // 音乐文件：仅当命令行参数是音乐文件时才加入列表
   bool inputIsMusic = ImageList::isMusicFile(utf8ToPath(pathArg));
   if (alwaysClothesCli && inputIsMusic) {
-    cliPrint("错误: --always-clothes 不支持音乐文件: %s\n", pathArg.c_str());
+    cliPrint(_("错误: --always-clothes 不支持音乐文件: %s\n"), pathArg.c_str());
     fccForceExitNow(1);
   }
   ImageList::setIncludeMusic(mpvPluginAvailable && inputIsMusic &&
@@ -1408,7 +1394,7 @@ int main(int argc, char **argv) {
                           !alwaysClothesCli);
 
   if (alwaysClothesCli && ImageList::isVideoFile(utf8ToPath(pathArg))) {
-    cliPrint("错误: --always-clothes 不支持视频文件: %s\n", pathArg.c_str());
+    cliPrint(_("错误: --always-clothes 不支持视频文件: %s\n"), pathArg.c_str());
     fccForceExitNow(1);
   }
   {
@@ -1416,7 +1402,7 @@ int main(int argc, char **argv) {
     for (char& c : ext)
       c = (char)tolower((unsigned char)c);
     if (alwaysClothesCli && ext == ".gif") {
-      cliPrint("错误: --always-clothes 不支持动图 GIF: %s\n", pathArg.c_str());
+      cliPrint(_("错误: --always-clothes 不支持动图 GIF: %s\n"), pathArg.c_str());
       fccForceExitNow(1);
     }
   }
@@ -1424,8 +1410,8 @@ int main(int argc, char **argv) {
   // 如果输入是媒体文件但MPV不可用，直接退出
   if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
                               inputIsMusic)) {
-    cliPrint("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"
-             "请在设置中启用MPV插件后重启程序。\n",
+    cliPrint(_("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"
+              "请在设置中启用MPV插件后重启程序。\n"),
              pathArg.c_str());
     fccForceExitNow(1);
   }
@@ -1461,11 +1447,11 @@ int main(int argc, char **argv) {
     // 如果输入是视频文件且MPV不可用，给出明确提示
     else if (!mpvPluginAvailable && (ImageList::isVideoFile(utf8ToPath(pathArg)) ||
                                 ImageList::isMusicFile(utf8ToPath(pathArg))))
-      cliPrint("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n",
+      cliPrint(_("MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"),
                pathArg.c_str());
     else if (alwaysClothesCli)
-      cliPrint("错误: --always-clothes 未找到可做全图布料的静止图 "
-               "(已排除视频/音乐/GIF): %s\n",
+      cliPrint(_("错误: --always-clothes 未找到可做全图布料的静止图 "
+                "(已排除视频/音乐/GIF): %s\n"),
                pathArg.c_str());
     else {
       dbgPrint("未找到图片\n");
@@ -1928,7 +1914,7 @@ int main(int argc, char **argv) {
   const bool canPrepPhys = g_viewer.dimsLoaded &&
       !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic;
   if (alwaysClothes() && !canPrepPhys) {
-    cliPrint("错误: --always-clothes 当前项无法做全图布料\n");
+    cliPrint(_("错误: --always-clothes 当前项无法做全图布料\n"));
     stopPreloader();
     fccForceExitNow(1);
   }

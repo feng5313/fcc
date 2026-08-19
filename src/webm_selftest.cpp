@@ -62,7 +62,7 @@ int webmSelftestMain(const std::string& workDir) {
         } else if (!webmc::isWebMData(out.data(), out.size())) {
             fail("anim-probe", "isWebMData false");
         } else {
-            cliPrint("[webm-selftest] 编码: %zu字节 (%s)\n", out.size(),
+            cliPrint(_("[webm-selftest] 编码: %zu字节 (%s)\n"), out.size(),
                      webmc::lastEncoderName());
             // 探测尺寸/帧数
             int pw = 0, ph = 0;
@@ -70,9 +70,9 @@ int webmSelftestMain(const std::string& workDir) {
             if (!webmc::probeSize(out.data(), out.size(), pw, ph, &fc))
                 fail("anim-probe-size", "probeSize false");
             else if (pw != W || ph != H)
-                fail("anim-probe-size", "尺寸不符");
+                fail("anim-probe-size", _("尺寸不符"));
             else if (fc != N)
-                fail("anim-probe-count", "帧数不符");
+                fail("anim-probe-count", _("帧数不符"));
             else
                 pass("probe size/count");
 
@@ -91,13 +91,13 @@ int webmSelftestMain(const std::string& workDir) {
             if (!webmc::decodeWebMFrames(out.data(), out.size(), dec, &err)) {
                 fail("anim-decode", err.c_str());
             } else if (dec.size() != N) {
-                fail("anim-decode", "解码帧数不符");
+                fail("anim-decode", _("解码帧数不符"));
             } else {
                 // 帧时长还原(BlockDuration往返)
                 bool durOk = true;
                 for (int i = 0; i < N; i++)
                     if (fabs(dec[i].durationSec - durs[i]) > 0.01) durOk = false;
-                if (!durOk) fail("anim-duration", "帧时长不符");
+                if (!durOk) fail("anim-duration", _("帧时长不符"));
                 else pass("duration roundtrip");
                 // 首帧质量(RGB梯度 → avg diff 容忍YUV420色度损失)
                 double sum = 0;
@@ -112,7 +112,7 @@ int webmSelftestMain(const std::string& workDir) {
                         }
                     }
                 double avg = sum / ((double)W * H * 3);
-                cliPrint("[webm-selftest] 首帧: avgDiff=%.2f maxDiff=%d\n", avg, maxd);
+                cliPrint(_("[webm-selftest] 首帧: avgDiff=%.2f maxDiff=%d\n"), avg, maxd);
                 if (avg > 16.0) fail("anim-quality", "avgDiff too high");
                 else pass("anim roundtrip quality");
             }
@@ -139,7 +139,7 @@ int webmSelftestMain(const std::string& workDir) {
             uint32_t fc = 0;
             webmc::probeSize(out.data(), out.size(), pw, ph, &fc);
             if (pw == W && ph == H && fc == 1) pass("static encode+probe");
-            else fail("static-probe", "尺寸/帧数不符");
+            else fail("static-probe", _("尺寸/帧数不符"));
         }
     }
 
@@ -157,9 +157,9 @@ int webmSelftestMain(const std::string& workDir) {
         std::vector<std::vector<uint8_t>> packets;
         std::string aerr;
         if (!audioc::encodePcmToOpus(pcm.data(), DUR_N, 96000, packets, &preSkip, &aerr)) {
-            cliPrint("[webm-selftest] 音轨编码不可用: %s (跳过)\n", aerr.c_str());
+            cliPrint(_("[webm-selftest] 音轨编码不可用: %s (跳过)\n"), aerr.c_str());
         } else if (packets.size() != 50 /* 1s / 20ms */) {
-            fail("opus-packet-count", "包数不符(应50)");
+            fail("opus-packet-count", _("包数不符(应50)"));
         } else {
             // 视频轨: 10帧x0.1s = 1s (与音频等长)
             const int W = 96, H = 64, N = 10;
@@ -189,14 +189,14 @@ int webmSelftestMain(const std::string& workDir) {
             } else if (!webmc::hasAudioTrack(out.data(), out.size())) {
                 fail("av-mux-audiotrack", "hasAudioTrack false");
             } else {
-                pass("AV双轨mux + audio track");
+                pass(_("AV双轨mux + audio track"));
                 // 视频轨仍可正常解码
                 std::vector<webmc::WebMFrame> dec;
                 if (!webmc::decodeWebMFrames(out.data(), out.size(), dec, &err) ||
                     dec.size() != N)
-                    fail("av-decode-video", "视频轨解码异常");
+                    fail("av-decode-video", _("视频轨解码异常"));
                 else
-                    pass("AV双轨视频解码");
+                    pass(_("AV双轨视频解码"));
                 // 写文件(ffprobe人工验证)
                 std::string p = tmpPath("webm_av.webm");
                 FILE* f =
@@ -303,17 +303,17 @@ int webmSelftestMain(const std::string& workDir) {
                 }
             }
             if (bytes.empty()) {
-                fail("editor-webm-read", "保存文件读取失败");
+                fail("editor-webm-read", _("保存文件读取失败"));
             } else if (!webmc::hasAudioTrack(bytes.data(), bytes.size())) {
-                fail("editor-webm-audio", "hasAudioTrack false (帧级音频未进webm)");
+                fail("editor-webm-audio", _("hasAudioTrack false (帧级音频未进webm)"));
             } else {
                 int pw = 0, ph = 0;
                 uint32_t fc = 0;
                 webmc::probeSize(bytes.data(), bytes.size(), pw, ph, &fc);
                 if (pw == W && ph == H && fc == N)
-                    pass("editor WebM端到端(帧级音频→A_OPUS音轨)");
+                    pass(_("editor WebM端到端(帧级音频→A_OPUS音轨)"));
                 else
-                    fail("editor-webm-probe", "视频轨尺寸/帧数不符");
+                    fail("editor-webm-probe", _("视频轨尺寸/帧数不符"));
             }
         }
         // 清理编辑器状态(测试文档不留残留)
@@ -371,11 +371,11 @@ int webmSelftestMain(const std::string& workDir) {
             if (!audioc::mixAudioToOpusTrack(trigs, 0.6, pkts, head, totalSec, &merr)) {
                 fail("mix-truncate", merr.c_str());
             } else if (std::fabs(totalSec - 0.6) > 0.01) {
-                fail("mix-truncate", "总长应=动画0.6s(截断)");
+                fail("mix-truncate", _("总长应=动画0.6s(截断)"));
             } else if (pkts.size() != 30 /*0.6s/20ms*/) {
-                fail("mix-truncate", "Opus包数应30");
+                fail("mix-truncate", _("Opus包数应30"));
             } else {
-                pass("混音器截断模式(音频1.0s→0.6s截断)");
+                pass(_("混音器截断模式(音频1.0s→0.6s截断)"));
             }
         }
 
@@ -396,11 +396,11 @@ int webmSelftestMain(const std::string& workDir) {
             if (!audioc::mixAudioToOpusTrack(trigs, 0.6, pkts, head, totalSec, &merr)) {
                 fail("mix-loop", merr.c_str());
             } else if (std::fabs(totalSec - 1.0) > 0.01) {
-                fail("mix-loop", "总长应=音轨1.0s(循环)");
+                fail("mix-loop", _("总长应=音轨1.0s(循环)"));
             } else if (pkts.size() != 50 /*1.0s/20ms*/) {
-                fail("mix-loop", "Opus包数应50");
+                fail("mix-loop", _("Opus包数应50"));
             } else {
-                pass("混音器循环模式('*'音轨1.0s为准)");
+                pass(_("混音器循环模式('*'音轨1.0s为准)"));
             }
         }
 
@@ -428,11 +428,11 @@ int webmSelftestMain(const std::string& workDir) {
             if (!audioc::mixAudioToOpusTrack(trigs, 0.6, pkts, head, totalSec, &merr)) {
                 fail("mix-loop-frame", merr.c_str());
             } else if (std::fabs(totalSec - 1.0) > 0.01) {
-                fail("mix-loop-frame", "总长应=音轨1.0s");
+                fail("mix-loop-frame", _("总长应=音轨1.0s"));
             } else if (pkts.size() != 50) {
-                fail("mix-loop-frame", "Opus包数应50");
+                fail("mix-loop-frame", _("Opus包数应50"));
             } else {
-                pass("混音器循环+帧级重触发");
+                pass(_("混音器循环+帧级重触发"));
             }
         }
 
@@ -476,9 +476,9 @@ int webmSelftestMain(const std::string& workDir) {
                     uint32_t fc = 0;
                     webmc::probeSize(out.data(), out.size(), pw, ph, &fc);
                     if (pw == W && ph == H && fc == 5)
-                        pass("muxer循环复用展开(3帧0.6s→1.0s=5帧, 只编码3帧)");
+                        pass(_("muxer循环复用展开(3帧0.6s→1.0s=5帧, 只编码3帧)"));
                     else
-                        fail("mux-loop", "帧数应5(复用展开)");
+                        fail("mux-loop", _("帧数应5(复用展开)"));
                 }
             }
         }
@@ -540,7 +540,7 @@ int webmSelftestMain(const std::string& workDir) {
                     fclose(f);
                 }
                 if (bytes.empty()) {
-                    fail("editor-webm-loop", "读取失败");
+                    fail("editor-webm-loop", _("读取失败"));
                 } else if (!webmc::hasAudioTrack(bytes.data(), bytes.size())) {
                     fail("editor-webm-loop", "hasAudioTrack false");
                 } else {
@@ -549,9 +549,9 @@ int webmSelftestMain(const std::string& workDir) {
                     webmc::probeSize(bytes.data(), bytes.size(), pw, ph, &fc);
                     // 0.6s动画(3帧0.2s)循环到1.0s → 5帧(0.2×5=1.0)
                     if (pw == W && ph == H && fc == 5)
-                        pass("editor WebM循环('*'音频→帧序列循环5帧)");
+                        pass(_("editor WebM循环('*'音频→帧序列循环5帧)"));
                     else
-                        fail("editor-webm-loop", "帧数应5(循环扩展)");
+                        fail("editor-webm-loop", _("帧数应5(循环扩展)"));
                 }
             }
             ec.layers.clear();

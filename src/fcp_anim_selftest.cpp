@@ -76,7 +76,7 @@ int fcpAnimSelftestMain(const std::string& workDir) {
         return fails;
     }
     if (!FcpAnimPlayer::isAnimatedFile(p)) {
-        fail("isAnimatedFile(anim)", "应判定为动画");
+        fail("isAnimatedFile(anim)", _("应判定为动画"));
     } else {
         pass("isAnimatedFile(anim)");
     }
@@ -88,10 +88,10 @@ int fcpAnimSelftestMain(const std::string& workDir) {
             fail("player-load", "load false");
         } else if (player.getFrameCount() != N) {
             char why[64];
-            snprintf(why, sizeof(why), "帧数%d≠%d", player.getFrameCount(), N);
+            snprintf(why, sizeof(why), _("帧数%d≠%d"), player.getFrameCount(), N);
             fail("player-framecount", why);
         } else if (player.getWidth() != W || player.getHeight() != H) {
-            fail("player-size", "画布尺寸错误");
+            fail("player-size", _("画布尺寸错误"));
         } else {
             // 首帧内容: 帧层不透明覆盖背景 → R=80, G=x, B=y
             const uint8_t* rgba = player.getFrameRGBA();
@@ -102,7 +102,7 @@ int fcpAnimSelftestMain(const std::string& workDir) {
                       std::abs((int)rgba[i + 2] - py) <= 6;
             if (!ok) {
                 char why[96];
-                snprintf(why, sizeof(why), "首帧像素(%d,%d,%d)≠帧0", rgba[i], rgba[i + 1], rgba[i + 2]);
+                snprintf(why, sizeof(why), _("首帧像素(%d,%d,%d)≠帧0"), rgba[i], rgba[i + 1], rgba[i + 2]);
                 fail("player-frame0-content", why);
             } else {
                 pass("player load/framecount/size/content");
@@ -119,7 +119,7 @@ int fcpAnimSelftestMain(const std::string& workDir) {
         size_t i = ((size_t)(H / 2) * W + W / 2) * 4;
         if (std::abs((int)rgba[i + 0] - (80 + 2 * 50)) > 6) {
             char why[96];
-            snprintf(why, sizeof(why), "起播帧R=%d≠帧2(%d)", rgba[i], 80 + 2 * 50);
+            snprintf(why, sizeof(why), _("起播帧R=%d≠帧2(%d)"), rgba[i], 80 + 2 * 50);
             fail("startFromFrame", why);
         } else {
             pass("startFromFrame");
@@ -131,7 +131,7 @@ int fcpAnimSelftestMain(const std::string& workDir) {
         i = ((size_t)(H / 2) * W + W / 2) * 4;
         if (std::abs((int)rgba[i + 0] - (80 + 50)) > 6) {
             char why[96];
-            snprintf(why, sizeof(why), "0.12s后R=%d应≈帧1(%d)", rgba[i], 80 + 50);
+            snprintf(why, sizeof(why), _("0.12s后R=%d应≈帧1(%d)"), rgba[i], 80 + 50);
             fail("frame-duration", why);
         } else {
             pass("frame duration advance");
@@ -145,7 +145,7 @@ int fcpAnimSelftestMain(const std::string& workDir) {
         player.setPlaySubset({0, 2});
         if (player.getFrameCount() != 2) {
             char why[64];
-            snprintf(why, sizeof(why), "子集帧数%d≠2", player.getFrameCount());
+            snprintf(why, sizeof(why), _("子集帧数%d≠2"), player.getFrameCount());
             fail("subset-count", why);
         } else {
             // 帧0(dur0.1)→帧2; 0.15s后应在帧2
@@ -155,14 +155,14 @@ int fcpAnimSelftestMain(const std::string& workDir) {
             size_t i = ((size_t)(H / 2) * W + W / 2) * 4;
             if (std::abs((int)rgba[i + 0] - (80 + 2 * 50)) > 6) {
                 char why[96];
-                snprintf(why, sizeof(why), "子集0.15s后R=%d应≈帧2(%d)", rgba[i], 80 + 2 * 50);
+                snprintf(why, sizeof(why), _("子集0.15s后R=%d应≈帧2(%d)"), rgba[i], 80 + 2 * 50);
                 fail("subset-advance", why);
             } else {
                 // 帧2 dur=0.1 → 再0.12s循环回帧0
                 player.update(0.12);
                 rgba = player.getFrameRGBA();
                 if (std::abs((int)rgba[i + 0] - 80) > 6) {
-                    fail("subset-loop", "子集循环未回帧0");
+                    fail("subset-loop", _("子集循环未回帧0"));
                 } else {
                     pass("play subset (advance+loop)");
                 }
@@ -185,7 +185,7 @@ int fcpAnimSelftestMain(const std::string& workDir) {
         double expect = r1 + (r2 - r1) * 0.833;
         if (std::abs((int)rgba[i + 0] - expect) > 8) {
             char why[96];
-            snprintf(why, sizeof(why), "插值R=%d 期望≈%.1f", rgba[i], expect);
+            snprintf(why, sizeof(why), _("插值R=%d 期望≈%.1f"), rgba[i], expect);
             fail("interp-linear", why);
         } else {
             pass("frame interpolation (linear blend)");
@@ -217,7 +217,7 @@ int fcpAnimSelftestMain(const std::string& workDir) {
             int expectR = (int)(255 * (128 / 255.0) + 10 * (1 - 128 / 255.0));
             if (std::abs((int)rgba[i + 0] - expectR) > 3) {
                 char why[96];
-                snprintf(why, sizeof(why), "合成R=%d 期望≈%d", rgba[i], expectR);
+                snprintf(why, sizeof(why), _("合成R=%d 期望≈%d"), rgba[i], expectR);
                 fail("memsrc-blend", why);
             } else {
                 pass("loadFromSources blend");
@@ -230,9 +230,9 @@ int fcpAnimSelftestMain(const std::string& workDir) {
         std::string p2 = tmpPath("static.fcp");
         // anim=nullptr → 序列不打包, 动画帧层单独编码
         if (!saveFcpFile(p2, W, H, layers, "", 95.f, nullptr)) {
-            fail("static-save", "saveFcpFile(无anim) false");
+            fail("static-save", _("saveFcpFile(无anim) false"));
         } else if (FcpAnimPlayer::isAnimatedFile(p2)) {
-            fail("isAnimatedFile(static)", "非动画fcp误判为动画");
+            fail("isAnimatedFile(static)", _("非动画fcp误判为动画"));
         } else {
             FcpDocument doc;
             if (!loadFcp(p2, doc)) {
@@ -246,7 +246,7 @@ int fcpAnimSelftestMain(const std::string& workDir) {
                     if (l.src.find("anim.avif") != std::string::npos) ok = false;
                 }
                 if (!ok) {
-                    fail("static-attr", "动画帧层属性/单独编码错误");
+                    fail("static-attr", _("动画帧层属性/单独编码错误"));
                 } else {
                     // 静态合成: 只含背景+首个动画帧(frame0), 不叠加frame1/2
                     std::vector<uint8_t> comp;
@@ -258,7 +258,7 @@ int fcpAnimSelftestMain(const std::string& workDir) {
                         int wantR = 80 + 0 * 50;
                         if (std::abs((int)comp[i + 0] - wantR) > 8) {
                             char why[96];
-                            snprintf(why, sizeof(why), "静态合成R=%d应≈首帧(%d)", comp[i], wantR);
+                            snprintf(why, sizeof(why), _("静态合成R=%d应≈首帧(%d)"), comp[i], wantR);
                             fail("static-comp-content", why);
                         } else {
                             pass("non-anim save (per-frame encode + no stacking)");

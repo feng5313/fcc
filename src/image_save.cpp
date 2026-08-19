@@ -474,18 +474,18 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
     fs::path dstFs = utf8ToPath(dstPath);
 
     if (!fs::exists(srcFs)) {
-        cliPrint("错误: 源文件不存在: %s\n", srcPath.c_str());
+        cliPrint(_("错误: 源文件不存在: %s\n"), srcPath.c_str());
         return false;
     }
 
     Fmt fmt = fmtFromExt(dstFs.extension().string());
     if (fmt == Fmt::UNSUPPORTED) {
-        cliPrint("错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR）: %s\n", dstPath.c_str());
+        cliPrint(_("错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR）: %s\n"), dstPath.c_str());
         return false;
     }
     int q = (jpegQuality > 0) ? jpegQuality : g_config.jpegQuality;
 
-    cliPrint("转换: %s → %s\n", srcPath.c_str(), dstPath.c_str());
+    cliPrint(_("转换: %s → %s\n"), srcPath.c_str(), dstPath.c_str());
 
     // ANI 输出：需要从动画源（ANI/WebP）读取所有帧
     if (fmt == Fmt::ANI) {
@@ -571,7 +571,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
             // 单帧源 → 单帧 ANI
             PixelData pd = decodeFile(srcPath);
             if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
-                cliPrint("错误: 解码失败: %s\n", srcPath.c_str());
+                cliPrint(_("错误: 解码失败: %s\n"), srcPath.c_str());
                 return false;
             }
             cursor::CursorFrame cf;
@@ -587,21 +587,21 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
             frames.push_back(std::move(cf));
         }
 
-        cliPrint("  解码完成: %d帧 %dx%d\n", (int)frames.size(),
+        cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)frames.size(),
                  frames[0].images[0].width, frames[0].images[0].height);
 
         auto out = cursor::encodeANI(frames);
         if (out.empty()) {
-            cliPrint("错误: ANI 编码失败\n");
+            cliPrint(_("错误: ANI 编码失败\n"));
             return false;
         }
         std::wstring outPathW = dstFs.wstring();
         FILE* f = _wfopen(outPathW.c_str(), L"wb");
-        if (!f) { cliPrint("错误: 无法创建文件\n"); return false; }
+        if (!f) { cliPrint(_("错误: 无法创建文件\n")); return false; }
         fwrite(out.data(), 1, out.size(), f);
         fclose(f);
         auto sz = fs::file_size(dstFs);
-        cliPrint("  编码完成: %s (%lld bytes, %d帧)\n", dstPath.c_str(), (long long)sz, (int)frames.size());
+        cliPrint(_("  编码完成: %s (%lld bytes, %d帧)\n"), dstPath.c_str(), (long long)sz, (int)frames.size());
         cliPrint("OK\n");
         return true;
     }
@@ -629,17 +629,17 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
         if (isAnimSource) {
             AnimFrameSet anim;
             if (!extractAnimFrames(srcPath, anim)) {
-                cliPrint("警告: 动画帧提取失败，回退到单帧\n");
+                cliPrint(_("警告: 动画帧提取失败，回退到单帧\n"));
             } else {
-                cliPrint("  解码完成: %d帧 %dx%d\n", (int)anim.frames.size(), anim.w, anim.h);
+                cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)anim.frames.size(), anim.w, anim.h);
                 std::wstring outPathW = dstFs.wstring();
                 std::string errMsg;
                 if (!encodeAnimatedWebP(outPathW, anim, q, errMsg)) {
-                    cliPrint("错误: Animated WebP 编码失败: %s\n", errMsg.c_str());
+                    cliPrint(_("错误: Animated WebP 编码失败: %s\n"), errMsg.c_str());
                     return false;
                 }
                 auto sz = fs::file_size(dstFs);
-                cliPrint("  编码完成: %s (%lld bytes, %d帧动画)\n", dstPath.c_str(), (long long)sz, (int)anim.frames.size());
+                cliPrint(_("  编码完成: %s (%lld bytes, %d帧动画)\n"), dstPath.c_str(), (long long)sz, (int)anim.frames.size());
                 cliPrint("OK\n");
                 return true;
             }
@@ -677,7 +677,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
             std::vector<AnimFrameData> frames;
             if (decodeAnimatedFrames(srcPath, frames) && frames.size() > 1 &&
                 frames[0].w > 0 && frames[0].h > 0) {
-                cliPrint("  解码完成: %d帧 %dx%d\n", (int)frames.size(), frames[0].w, frames[0].h);
+                cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)frames.size(), frames[0].w, frames[0].h);
                 std::vector<const uint8_t*> fptrs;
                 std::vector<double> durs;
                 fptrs.reserve(frames.size());
@@ -689,20 +689,20 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
                 auto avifBytes = avifc::encodeAnimFrames(fptrs, durs, frames[0].w, frames[0].h,
                                                          q, false, 6, 1);
                 if (avifBytes.empty()) {
-                    cliPrint("错误: AVIF 序列编码失败\n");
+                    cliPrint(_("错误: AVIF 序列编码失败\n"));
                     return false;
                 }
                 std::wstring outPathW = dstFs.wstring();
                 FILE* f = _wfopen(outPathW.c_str(), L"wb");
-                if (!f) { cliPrint("错误: 无法创建文件\n"); return false; }
+                if (!f) { cliPrint(_("错误: 无法创建文件\n")); return false; }
                 fwrite(avifBytes.data(), 1, avifBytes.size(), f);
                 fclose(f);
                 auto sz = fs::file_size(dstFs);
-                cliPrint("  编码完成: %s (%lld bytes, %d帧AVIF序列)\n", dstPath.c_str(), (long long)sz, (int)frames.size());
+                cliPrint(_("  编码完成: %s (%lld bytes, %d帧AVIF序列)\n"), dstPath.c_str(), (long long)sz, (int)frames.size());
                 cliPrint("OK\n");
                 return true;
             }
-            cliPrint("警告: 动画帧提取失败，回退到单帧\n");
+            cliPrint(_("警告: 动画帧提取失败，回退到单帧\n"));
         }
         // 非动画源 → 走下方静态单帧路径
     }
@@ -723,7 +723,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
                         if (l.isAnimationFrame && l.w > 0 && l.h > 0)
                             frames.push_back(&l);
                     if (frames.empty()) {
-                        cliPrint("错误: FCP动画无有效帧层: %s\n", srcPath.c_str());
+                        cliPrint(_("错误: FCP动画无有效帧层: %s\n"), srcPath.c_str());
                         return false;
                     }
                     const int cw = doc.canvasW, ch = doc.canvasH;
@@ -747,7 +747,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
                         }
                         durs.push_back(l->frameDurationSec > 0 ? l->frameDurationSec : 0.1);
                     }
-                    cliPrint("  FCP解码完成: %d帧 %dx%d (fps=%.2f)\n",
+                    cliPrint(_("  FCP解码完成: %d帧 %dx%d (fps=%.2f)\n"),
                              (int)frames.size(), cw, ch, doc.anim.fps);
 
                     // 音频元数据 → Opus音轨 (#1567/#7490)
@@ -790,15 +790,15 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
                                                              audioTrack.packets,
                                                              audioTrack.opusHead,
                                                              audioTotalSec, &merr)) {
-                                cliPrint("错误: %s\n", merr.c_str());
+                                cliPrint(_("错误: %s\n"), merr.c_str());
                                 return false;
                             }
                             if (!audioTrack.packets.empty())
-                                cliPrint("  音轨: %zu条音频 → %zu Opus包 (%.2fs, %s)\n",
+                                cliPrint(_("  音轨: %zu条音频 → %zu Opus包 (%.2fs, %s)\n"),
                                          trigs.size(), audioTrack.packets.size(),
                                          audioTotalSec,
                                          audioTotalSec > animEndSec + 1e-9
-                                             ? "动画循环" : "音轨截断");
+                                             ? _("动画循环") : _("音轨截断"));
                         }
                     }
 
@@ -809,7 +809,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
                         audioTotalSec > animEndSec + 1e-9) {
                         loopParam.totalDurationSec = audioTotalSec;
                         loop = &loopParam;
-                        cliPrint("  循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n",
+                        cliPrint(_("  循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n"),
                                  animEndSec, audioTotalSec);
                     }
                     std::vector<uint8_t> webmBytes;
@@ -819,23 +819,23 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
                                                         audioTrack.packets.empty()
                                                             ? nullptr : &audioTrack,
                                                         loop)) {
-                        cliPrint("错误: WebM 编码失败: %s\n", werr.c_str());
+                        cliPrint(_("错误: WebM 编码失败: %s\n"), werr.c_str());
                         return false;
                     }
                     std::wstring outPathW = dstFs.wstring();
                     FILE* f = _wfopen(outPathW.c_str(), L"wb");
-                    if (!f) { cliPrint("错误: 无法创建文件\n"); return false; }
+                    if (!f) { cliPrint(_("错误: 无法创建文件\n")); return false; }
                     fwrite(webmBytes.data(), 1, webmBytes.size(), f);
                     fclose(f);
                     auto sz = fs::file_size(dstFs);
-                    cliPrint("  编码完成: %s (%lld bytes, %d帧%s, %s)\n", dstPath.c_str(),
+                    cliPrint(_("  编码完成: %s (%lld bytes, %d帧%s, %s)\n"), dstPath.c_str(),
                              (long long)sz, (int)frames.size(),
-                             audioTrack.packets.empty() ? "" : "+Opus音轨",
+                             audioTrack.packets.empty() ? "" : _("+Opus音轨"),
                              webmc::lastEncoderName());
                     cliPrint("OK\n");
                     return true;
                 }
-                cliPrint("警告: FCP解析失败或非动画, 回退通用路径\n");
+                cliPrint(_("警告: FCP解析失败或非动画, 回退通用路径\n"));
             }
         }
 
@@ -846,7 +846,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
             // 静态源: 单帧
             PixelData pd = decodeFile(srcPath);
             if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
-                cliPrint("错误: 解码失败: %s\n", srcPath.c_str());
+                cliPrint(_("错误: 解码失败: %s\n"), srcPath.c_str());
                 return false;
             }
             AnimFrameData fd;
@@ -856,7 +856,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
             fd.rgba.assign(pd.pixels->begin(), pd.pixels->end());
             frames.push_back(std::move(fd));
         }
-        cliPrint("  解码完成: %d帧 %dx%d\n", (int)frames.size(), frames[0].w, frames[0].h);
+        cliPrint(_("  解码完成: %d帧 %dx%d\n"), (int)frames.size(), frames[0].w, frames[0].h);
         std::vector<const uint8_t*> fptrs;
         std::vector<double> durs;
         fptrs.reserve(frames.size());
@@ -869,16 +869,16 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
         std::string werr;
         if (!webmc::encodeAnimFramesToWebM(fptrs, durs, frames[0].w, frames[0].h,
                                            q, webmBytes, &werr)) {
-            cliPrint("错误: WebM 编码失败: %s\n", werr.c_str());
+            cliPrint(_("错误: WebM 编码失败: %s\n"), werr.c_str());
             return false;
         }
         std::wstring outPathW = dstFs.wstring();
         FILE* f = _wfopen(outPathW.c_str(), L"wb");
-        if (!f) { cliPrint("错误: 无法创建文件\n"); return false; }
+        if (!f) { cliPrint(_("错误: 无法创建文件\n")); return false; }
         fwrite(webmBytes.data(), 1, webmBytes.size(), f);
         fclose(f);
         auto sz = fs::file_size(dstFs);
-        cliPrint("  编码完成: %s (%lld bytes, %d帧, %s)\n", dstPath.c_str(),
+        cliPrint(_("  编码完成: %s (%lld bytes, %d帧, %s)\n"), dstPath.c_str(),
                  (long long)sz, (int)frames.size(), webmc::lastEncoderName());
         cliPrint("OK\n");
         return true;
@@ -886,23 +886,23 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
 
     PixelData pd = decodeFile(srcPath);
     if (!pd.pixels || pd.w <= 0 || pd.h <= 0) {
-        cliPrint("错误: 解码失败: %s (pixels=%p w=%d h=%d)\n",
+        cliPrint(_("错误: 解码失败: %s (pixels=%p w=%d h=%d)\n"),
                  srcPath.c_str(), pd.pixels.get(), pd.w, pd.h);
         return false;
     }
 
-    cliPrint("  解码完成: %dx%d\n", pd.w, pd.h);
+    cliPrint(_("  解码完成: %dx%d\n"), pd.w, pd.h);
 
     std::wstring outPathW = dstFs.wstring();
     std::string errMsg;
     if (!doEncode(outPathW, pd.pixels->data(), pd.w, pd.h, fmt, q, errMsg, srcPath)) {
-        cliPrint("错误: %s: %s\n", errMsg.c_str(), dstPath.c_str());
+        cliPrint(_("错误: %s: %s\n"), errMsg.c_str(), dstPath.c_str());
         return false;
     }
 
     // 输出文件大小
     auto sz = fs::file_size(dstFs);
-    cliPrint("  编码完成: %s (%lld bytes)\n", dstPath.c_str(), (long long)sz);
+    cliPrint(_("  编码完成: %s (%lld bytes)\n"), dstPath.c_str(), (long long)sz);
     cliPrint("OK\n");
     return true;
 }

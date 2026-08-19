@@ -2055,6 +2055,21 @@ static bool std_plugin_init(const FccHostApi* host) {
                 float itemGap = fontH * 0.5f;  // 估: ItemSpacing
                 float rowW = (wSw + fontH * 1.8f) + (wSf + fontH * 1.8f) +
                              (wRb + framePad * 2) + itemGap * 2 + fontH * 1.2f;
+                // 滑条行宽度: 滑条label渲染在滑框右侧, 需 = 最长label + 最小滑框 + 边距。
+                // 各语言label长度差异大(如 全图气动→Full-image air drive/Luftantriebsrichtung),
+                // 必须实测翻译后文本(ui_calc_text_size已做i18n)才能自适应。
+                float maxSliderLabelW = 0;
+                for (const char* lbl : {"力度系数", "力度方向", "持续时间", "波纹波长",
+                                        "波纹频率", "律动力度", "重低音力度", "全图气动",
+                                        "气动方向"}) {
+                    float wLbl = 0, hLbl = 0;
+                    s_hostApi->ui_calc_text_size(lbl, &wLbl, &hLbl);
+                    if (wLbl > maxSliderLabelW) maxSliderLabelW = wLbl;
+                }
+                float minSliderFrame = s_hostApi->ui_px ? s_hostApi->ui_px(110) : 110.0f;
+                float sliderRowW = maxSliderLabelW + itemGap + minSliderFrame +
+                                   framePad * 2 + fontH * 1.2f;
+                if (sliderRowW > rowW) rowW = sliderRowW;
                 if (rowW > PANEL_W) PANEL_W = rowW;
             }
             const float PANEL_MARGIN = 8;

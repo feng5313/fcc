@@ -748,9 +748,12 @@ static void cb_draw_rect_screen(float x, float y, float w, float h,
 }
 
 static float cb_calc_text_width(const char* text, float size) {
+    // 与所有兄弟UI函数(cb_ui_button/checkbox/slider/text)保持一致: 先做i18n翻译再测量。
+    // 否则插件按中文key宽度布局、却渲染翻译后(如英文更宽)的文本 → 英文溢出。
+    // _(text)对非key的动态文本原样返回, 无副作用。
     ImGui::PushFont(nullptr, size);
     ImFont* font = ImGui::GetFont();
-    float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
+    float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, _(text)).x;
     ImGui::PopFont();
     return w;
 }
@@ -1685,7 +1688,10 @@ static void cb_ui_get_cursor_pos(float* x, float* y) {
     if (x) *x = p.x; if (y) *y = p.y;
 }
 static void cb_ui_calc_text_size(const char* text, float* outW, float* outH) {
-    ImVec2 s = ImGui::CalcTextSize(text);
+    // 与所有兄弟UI函数(cb_ui_button/checkbox/slider/text)保持一致: 先做i18n翻译再测量。
+    // 声浪/声场面板按此API计算宽度, 若不翻译则按中文key宽度布局、却渲染翻译后(英文更宽)的文本 → 英文溢出。
+    // _(text)对非key的动态文本原样返回, 无副作用。
+    ImVec2 s = ImGui::CalcTextSize(_(text));
     if (outW) *outW = s.x; if (outH) *outH = s.y;
 }
 static void cb_ui_set_scroll_here_y(float centerRatio) { ImGui::SetScrollHereY(centerRatio); }

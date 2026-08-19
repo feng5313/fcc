@@ -187,9 +187,9 @@ int avifSelftestMain(const std::string& workDir) {
         for (auto& im : imgs) ptrs.push_back(im.data());
         auto enc = avifc::encodeAnimFrames(ptrs, durs, W, H, 90, false, 8, 0);
         if (enc.empty()) {
-            fail("hw-encode-prep", "动画序列编码失败");
+            fail("hw-encode-prep", _("动画序列编码失败"));
         } else if (hwDecodeAvail() != HwAvail::Yes) {
-            cliPrint("[avif-selftest] hw-decode不可用, 跳过硬解用例(检测=%s)\n",
+            cliPrint(_("[avif-selftest] hw-decode不可用, 跳过硬解用例(检测=%s)\n"),
                      hwDetectorName());
             pass("hw pipeline (skipped: no hardware)");
         } else {
@@ -199,8 +199,8 @@ int avifSelftestMain(const std::string& workDir) {
             if (!avifhw::hwDecodeAv1Frames(enc.data(), enc.size(), hwf, &herr)) {
                 fail("hw-pipeline", herr.c_str());
             } else if (hwf.size() != N) {
-                cliPrint("[avif-selftest] hw: %zu帧(期望%d)\n", hwf.size(), N);
-                fail("hw-frames", "硬解帧数不符");
+                cliPrint(_("[avif-selftest] hw: %zu帧(期望%d)\n"), hwf.size(), N);
+                fail("hw-frames", _("硬解帧数不符"));
             } else {
                 // 硬解输出 vs 软解(libavif+aom)一致性: 平均差<10
                 std::vector<avifc::AnimFrame> soft;
@@ -217,10 +217,10 @@ int avifSelftestMain(const std::string& workDir) {
                     worstAvg = std::max(worstAvg, avg);
                     if (avg > 12.0) contentOk = false;
                 }
-                cliPrint("[avif-selftest] hw-decode: %zu帧, avgDiff(硬解vs原图)=%.2f, soft=%s\n",
+                cliPrint(_("[avif-selftest] hw-decode: %zu帧, avgDiff(硬解vs原图)=%.2f, soft=%s\n"),
                          hwf.size(), worstAvg, softOk ? "ok" : serr.c_str());
-                if (!contentOk) fail("hw-content", "硬解像素漂移过大");
-                else pass("AV1硬件解码管线 (MF AV1 MFT)");
+                if (!contentOk) fail("hw-content", _("硬解像素漂移过大"));
+                else pass(_("AV1硬件解码管线 (MF AV1 MFT)"));
             }
         }
     }
@@ -245,7 +245,7 @@ int avifSelftestMain(const std::string& workDir) {
         std::vector<double> durs = {0.1, 0.15, 0.1};
         for (auto& im : imgs) ptrs.push_back(im.data());
         if (hwEncodeAvail() != HwAvail::Yes) {
-            cliPrint("[avif-selftest] hw-encode不可用, 跳过硬编用例\n");
+            cliPrint(_("[avif-selftest] hw-encode不可用, 跳过硬编用例\n"));
             pass("hw encode pipeline (skipped: no hardware)");
         } else {
             std::vector<uint8_t> hwOut;
@@ -253,23 +253,23 @@ int avifSelftestMain(const std::string& workDir) {
             if (!avifhw::hwEncodeAv1Frames(ptrs, durs, W, H, 90, hwOut, &herr)) {
                 // MFT枚举到但初始化失败(如缺AV1 Video Extension系统组件) =
                 // 环境限制而非代码缺陷: 自适应回退软编已由其它用例覆盖
-                cliPrint("[avif-selftest] hw-enc init不可用(%s), 软编回退路径生效\n",
+                cliPrint(_("[avif-selftest] hw-enc init不可用(%s), 软编回退路径生效\n"),
                          herr.c_str());
-                pass("hw encode pipeline (环境无AV1 MFT能力, 已回退软编)");
+                pass(_("hw encode pipeline (环境无AV1 MFT能力, 已回退软编)"));
             } else if (!isAvifData(hwOut.data(), hwOut.size())) {
-                fail("hw-encode-container", "自研muxer输出非AVIF(ftyp校验失败)");
+                fail("hw-encode-container", _("自研muxer输出非AVIF(ftyp校验失败)"));
             } else {
                 // libavif软解自研muxer的容器(往返验证容器合规性)
                 std::vector<AnimFrame> frames;
                 std::string derr;
                 if (!decodeAnimFrames(hwOut.data(), hwOut.size(), frames, &derr)) {
-                    cliPrint("[avif-selftest] hw-enc容器: %zu字节, 软解失败: %s\n",
+                    cliPrint(_("[avif-selftest] hw-enc容器: %zu字节, 软解失败: %s\n"),
                              hwOut.size(), derr.c_str());
-                    fail("hw-encode-roundtrip", "libavif无法解码自研muxer容器");
+                    fail("hw-encode-roundtrip", _("libavif无法解码自研muxer容器"));
                 } else if (frames.size() != N) {
-                    cliPrint("[avif-selftest] hw-enc: 软解%zu帧(期望%d)\n",
+                    cliPrint(_("[avif-selftest] hw-enc: 软解%zu帧(期望%d)\n"),
                              frames.size(), N);
-                    fail("hw-encode-frames", "往返帧数不符");
+                    fail("hw-encode-frames", _("往返帧数不符"));
                 } else {
                     // 内容近似(硬编有损+NV12 4:2:0): 平均差度量(同第5节标准)。
                     // 注: 测试图案(x*3)%256在x=85/171处锯齿wrap, 420色度2x2
@@ -284,10 +284,10 @@ int avifSelftestMain(const std::string& workDir) {
                         worstAvg = std::max(worstAvg, sum / ((double)W * H * 2));
                     }
                     bool contentOk = worstAvg < 12.0;
-                    cliPrint("[avif-selftest] hw-enc: %zu字节 → 软解%d帧 avgDiff=%.2f\n",
+                    cliPrint(_("[avif-selftest] hw-enc: %zu字节 → 软解%d帧 avgDiff=%.2f\n"),
                              hwOut.size(), (int)frames.size(), worstAvg);
-                    if (!contentOk) fail("hw-encode-content", "硬编往返平均漂移>=12");
-                    else pass("AV1硬件编码管线 (MF MFT + 自研AVIF muxer)");
+                    if (!contentOk) fail("hw-encode-content", _("硬编往返平均漂移>=12"));
+                    else pass(_("AV1硬件编码管线 (MF MFT + 自研AVIF muxer)"));
                 }
             }
         }

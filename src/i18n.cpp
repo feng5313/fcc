@@ -184,6 +184,31 @@ void I18n::initDefaults() {
     t["无歌词"] = "无歌词";
     t["下载歌词"] = "下载歌词";
     t["保存为内嵌歌词"] = "保存为内嵌歌词";
+    // CLI帮助(键"CLI_HELP"为非中文, zh需显式映射; 各CLI输出键=中文原文, 恒等回退无需列出)
+    t["CLI_HELP"] =
+        "fcc %s (%s) — 极简图片浏览工具\n\n"
+        "用法:\n"
+        "  fcc <图片路径|目录> [选项]\n"
+        "  fcc python <command>     Python脚本/pip管理\n\n"
+        "选项:\n"
+        "  --convert <输出路径>    格式转换（无UI），扩展名决定格式\n"
+        "  --quality <N>           JPEG/WebP 质量 1-100（默认95）\n"
+        "  --gen-shader-cache [目录] 预编译本机 HLSL 缓存（安装/构建用）\n"
+        "  --gen-gl-shader-cache [目录] 预编译 GL 粒子 shader 缓存（安装/构建用）\n"
+        "  --shader_cache           生成着色器缓存到 exe 旁 .cache\\shader_cache 目录\n"
+        "  --associate_file_types[=ext1,ext2,...]  关联媒体文件类型并退出（无参数=全部）\n"
+        "  --unassociate_file_types 取消所有媒体文件类型关联并退出\n"
+        "  --desktop-wallpaper-off  关闭桌面背景模式并恢复原系统壁纸后退出（卸载器用）\n"
+        "  --shot <输出.png>       截图模式\n"
+        "  --screenshot           屏幕截屏模式（全局热键触发）\n"
+        "  --auto-test             自动化测试（昆虫粒子渲染验证）\n"
+        "  --test-all              全量测试\n"
+        "  --log-positions         记录位置\n"
+        "  --no-exit               不自动退出\n"
+        "  --cpu                   强制 CPU 柔体 (不限帧; 左上角显示证据)\n"
+        "  --always-clothes        仅静止图+强制全图布料; 布料未就绪绝不显示平面图\n"
+        "  -h, --help              显示帮助\n\n"
+        "支持格式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n";
   }
 
   // Helper macro for concise translation tables
@@ -1257,9 +1282,213 @@ void I18n::initDefaults() {
 
     // --- Phase 2b: additional UI keys ---
     t["声浪"] = "Airwave";
+    t["声场"] = "Sound Field";
     t["径向"] = "Radial";
     t["线性"] = "Linear";
     t["角度"] = "Angle";
+
+    // --- CLI output (非log命令行输出) ---
+    t["CLI_HELP"] =
+        "fcc %s (%s) — lightweight image viewer\n\n"
+        "Usage:\n"
+        "  fcc <image path|directory> [options]\n"
+        "  fcc python <command>     Python scripts / pip management\n\n"
+        "Options:\n"
+        "  --convert <output path>  Format conversion (no UI), extension picks format\n"
+        "  --quality <N>            JPEG/WebP quality 1-100 (default 95)\n"
+        "  --gen-shader-cache [dir] Precompile native HLSL cache (for install/build)\n"
+        "  --gen-gl-shader-cache [dir] Precompile GL particle shader cache (for install/build)\n"
+        "  --shader_cache           Build shader cache into .cache\\shader_cache next to exe\n"
+        "  --associate_file_types[=ext1,ext2,...]  Associate media file types and exit (no arg = all)\n"
+        "  --unassociate_file_types Remove all media file associations and exit\n"
+        "  --desktop-wallpaper-off  Disable desktop wallpaper mode and restore system wallpaper, then exit (for uninstaller)\n"
+        "  --shot <output.png>      Screenshot mode\n"
+        "  --screenshot             Screen capture mode (global hotkey)\n"
+        "  --auto-test              Automated test (insect particle rendering)\n"
+        "  --test-all               Full test suite\n"
+        "  --log-positions          Log positions\n"
+        "  --no-exit                Do not exit automatically\n"
+        "  --cpu                    Force CPU soft body (no FPS cap; evidence shown top-left)\n"
+        "  --always-clothes         Still images only + forced full-image cloth; never show flat image until cloth is ready\n"
+        "  -h, --help               Show help\n\n"
+        "Supported formats: PNG JPEG WebP BMP TIFF GIF TGA PCX\n";
+    t["声浪/声场设置"] = "Airwave / Sound Field Settings";
+    t["错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n"] =
+        "Error: cannot load d3dcompiler (d3dcompiler_47.dll required)\n";
+    t["生成 shader cache → %s\n"] = "Building shader cache → %s\n";
+    t["完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n"] =
+        "Done: render %d, softbody %d, ripples %d  (total %d/%d, %.0f ms)\n";
+    t["生成 GL shader cache (粒子系统) → %s\\gl\\\n"] =
+        "Building GL shader cache (particles) → %s\\gl\\\n";
+    t["GL shader cache 完成: hits=%d misses=%d (%.0f ms)\n"] =
+        "GL shader cache done: hits=%d misses=%d (%.0f ms)\n";
+    t["GL shader cache 完成: hits=%d misses=%d\n"] =
+        "GL shader cache done: hits=%d misses=%d\n";
+    t["Atlas cache 已保存 → %s\n"] = "Atlas cache saved → %s\n";
+    t["Worley cache 已保存 → %s\n"] = "Worley cache saved → %s\n";
+    t["Perlin cache 已保存 → %s\n"] = "Perlin cache saved → %s\n";
+    t["Mesh cache 已保存 → %s\n"] = "Mesh cache saved → %s\n";
+    t["GL shader cache WARNING: 粒子系统初始化失败\n"] =
+        "GL shader cache WARNING: particle system init failed\n";
+    t["GL shader cache WARNING: imgl3wInit 失败\n"] =
+        "GL shader cache WARNING: imgl3wInit failed\n";
+    t["GL shader cache WARNING: 无法创建 GL 4.3 上下文\n"] =
+        "GL shader cache WARNING: cannot create GL 4.3 context\n";
+    t["错误: 未指定输出目录, 也无法确定默认 shader_cache 目录\n"] =
+        "Error: no output directory specified, and default shader_cache dir unavailable\n";
+    t["错误: glfwInit 失败\n"] = "Error: glfwInit failed\n";
+    t["错误: 无法创建 GL 4.3 上下文\n"] = "Error: cannot create GL 4.3 context\n";
+    t["错误: imgl3wInit 失败\n"] = "Error: imgl3wInit failed\n";
+    t["注册文件类型关联...\n"] = "Registering file type associations...\n";
+    t["文件类型关联完成\n"] = "File type associations registered\n";
+    t["取消文件类型关联...\n"] = "Removing file type associations...\n";
+    t["文件类型关联已取消\n"] = "File type associations removed\n";
+    t["关闭桌面背景模式...\n"] = "Disabling desktop wallpaper mode...\n";
+    t["桌面背景模式已关闭\n"] = "Desktop wallpaper mode disabled\n";
+    t["粒子系统初始化: %s\n"] = "Particle system init: %s\n";
+    t["详见 C:\\Tools\\fcc\\particle_shader_error.txt\n"] =
+        "See C:\\Tools\\fcc\\particle_shader_error.txt for details\n";
+    t["烟花 90 帧 update/render: OK\n"] = "Fireworks 90 frames update/render: OK\n";
+    t["错误: %s\n"] = "Error: %s\n";
+    t["错误: --edit-fcp-test 需要指定 .fcp 动画文件\n"] =
+        "Error: --edit-fcp-test requires a .fcp animation file\n";
+    t["错误: --convert 需要指定源图片路径\n"] =
+        "Error: --convert requires a source image path\n";
+    t["错误: --always-clothes 不支持音乐文件: %s\n"] =
+        "Error: --always-clothes does not support music files: %s\n";
+    t["错误: --always-clothes 不支持视频文件: %s\n"] =
+        "Error: --always-clothes does not support video files: %s\n";
+    t["错误: --always-clothes 不支持动图 GIF: %s\n"] =
+        "Error: --always-clothes does not support animated GIF: %s\n";
+    t["MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"
+      "请在设置中启用MPV插件后重启程序。\n"] =
+        "MPV plugin unavailable (fcc_mpv_plugin.dll), cannot play media: %s\n"
+        "Enable the MPV plugin in settings and restart.\n";
+    t["MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"] =
+        "MPV plugin unavailable (fcc_mpv_plugin.dll), cannot play media: %s\n";
+    t["错误: --always-clothes 未找到可做全图布料的静止图 "
+      "(已排除视频/音乐/GIF): %s\n"] =
+        "Error: --always-clothes found no still image eligible for full-image "
+        "cloth (video/music/GIF excluded): %s\n";
+    t["错误: --always-clothes 当前项无法做全图布料\n"] =
+        "Error: --always-clothes: current item not eligible for full-image cloth\n";
+    t["错误: 源文件不存在: %s\n"] = "Error: source file does not exist: %s\n";
+    t["错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR）: %s\n"] =
+        "Error: unsupported output format (only PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR): %s\n";
+    t["转换: %s → %s\n"] = "Converting: %s → %s\n";
+    t["错误: 解码失败: %s\n"] = "Error: decode failed: %s\n";
+    t["  解码完成: %d帧 %dx%d\n"] = "  Decoded: %d frames %dx%d\n";
+    t["错误: ANI 编码失败\n"] = "Error: ANI encode failed\n";
+    t["错误: 无法创建文件\n"] = "Error: cannot create file\n";
+    t["  编码完成: %s (%lld bytes, %d帧)\n"] = "  Encoded: %s (%lld bytes, %d frames)\n";
+    t["警告: 动画帧提取失败，回退到单帧\n"] =
+        "Warning: animation frame extraction failed, falling back to single frame\n";
+    t["错误: Animated WebP 编码失败: %s\n"] = "Error: Animated WebP encode failed: %s\n";
+    t["  编码完成: %s (%lld bytes, %d帧动画)\n"] =
+        "  Encoded: %s (%lld bytes, %d-frame animation)\n";
+    t["  编码完成: %s (%lld bytes, %d帧AVIF序列)\n"] =
+        "  Encoded: %s (%lld bytes, %d-frame AVIF sequence)\n";
+    t["错误: AVIF 序列编码失败\n"] = "Error: AVIF sequence encode failed\n";
+    t["错误: FCP动画无有效帧层: %s\n"] =
+        "Error: FCP animation has no valid frame layers: %s\n";
+    t["  FCP解码完成: %d帧 %dx%d (fps=%.2f)\n"] =
+        "  FCP decoded: %d frames %dx%d (fps=%.2f)\n";
+    t["  音轨: %zu条音频 → %zu Opus包 (%.2fs, %s)\n"] =
+        "  Audio: %zu clips → %zu Opus packets (%.2fs, %s)\n";
+    t["动画循环"] = "animation looped";
+    t["音轨截断"] = "audio truncated";
+    t["  循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n"] =
+        "  Loop: %.2fs animation tiled → %.2fs (aligned to audio)\n";
+    t["错误: WebM 编码失败: %s\n"] = "Error: WebM encode failed: %s\n";
+    t["警告: FCP解析失败或非动画, 回退通用路径\n"] =
+        "Warning: FCP parse failed or not animated, falling back to generic path\n";
+    t["  编码完成: %s (%lld bytes, %d帧%s, %s)\n"] =
+        "  Encoded: %s (%lld bytes, %d frames%s, %s)\n";
+    t["+Opus音轨"] = "+Opus audio";
+    t["  编码完成: %s (%lld bytes, %d帧, %s)\n"] = "  Encoded: %s (%lld bytes, %d frames, %s)\n";
+    t["错误: 解码失败: %s (pixels=%p w=%d h=%d)\n"] =
+        "Error: decode failed: %s (pixels=%p w=%d h=%d)\n";
+    t["  解码完成: %dx%d\n"] = "  Decoded: %dx%d\n";
+    t["错误: %s: %s\n"] = "Error: %s: %s\n";
+    t["  编码完成: %s (%lld bytes)\n"] = "  Encoded: %s (%lld bytes)\n";
+
+    // --- CLI self-test output (自测输出) ---
+    t["0.12s后R=%d应≈帧1(%d)"] = "R=%d after 0.12s should ≈ frame1(%d)";
+    t["AV1硬件编码管线 (MF MFT + 自研AVIF muxer)"] = "AV1 hardware encode pipeline (MF MFT + custom AVIF muxer)";
+    t["AV1硬件解码管线 (MF AV1 MFT)"] = "AV1 hardware decode pipeline (MF AV1 MFT)";
+    t["AV双轨mux + audio track"] = "AV dual-track mux + audio track";
+    t["AV双轨视频解码"] = "AV dual-track video decode";
+    t["Opus包数应30"] = "Opus packet count should be 30";
+    t["Opus包数应50"] = "Opus packet count should be 50";
+    t["[avif-selftest] hw-decode: %zu帧, avgDiff(硬解vs原图)=%.2f, soft=%s\n"] = "[avif-selftest] hw-decode: %zu frames, avgDiff(hw vs original)=%.2f, soft=%s\n";
+    t["[avif-selftest] hw-decode不可用, 跳过硬解用例(检测=%s)\n"] = "[avif-selftest] hw-decode unavailable, skipping hw test (detected=%s)\n";
+    t["[avif-selftest] hw-enc init不可用(%s), 软编回退路径生效\n"] = "[avif-selftest] hw-enc init unavailable (%s), software encode fallback active\n";
+    t["[avif-selftest] hw-enc: %zu字节 → 软解%d帧 avgDiff=%.2f\n"] = "[avif-selftest] hw-enc: %zu bytes → soft-decoded %d frames avgDiff=%.2f\n";
+    t["[avif-selftest] hw-enc: 软解%zu帧(期望%d)\n"] = "[avif-selftest] hw-enc: soft-decoded %zu frames (expected %d)\n";
+    t["[avif-selftest] hw-encode不可用, 跳过硬编用例\n"] = "[avif-selftest] hw-encode unavailable, skipping hw encode test\n";
+    t["[avif-selftest] hw-enc容器: %zu字节, 软解失败: %s\n"] = "[avif-selftest] hw-enc container: %zu bytes, soft decode failed: %s\n";
+    t["[avif-selftest] hw: %zu帧(期望%d)\n"] = "[avif-selftest] hw: %zu frames (expected %d)\n";
+    t["[webm-selftest] 编码: %zu字节 (%s)\n"] = "[webm-selftest] encoded: %zu bytes (%s)\n";
+    t["[webm-selftest] 音轨编码不可用: %s (跳过)\n"] = "[webm-selftest] audio track encoding unavailable: %s (skipped)\n";
+    t["[webm-selftest] 首帧: avgDiff=%.2f maxDiff=%d\n"] = "[webm-selftest] first frame: avgDiff=%.2f maxDiff=%d\n";
+    t["decodeAnimatedFrames(.fcp) 全帧导入"] = "decodeAnimatedFrames(.fcp) all frames imported";
+    t["decodeAnimatedFrames(.fcp)帧数≠3"] = "decodeAnimatedFrames(.fcp) frame count ≠ 3";
+    t["editor WebM循环('*'音频→帧序列循环5帧)"] = "editor WebM loop ('*' audio → frame sequence loops to 5 frames)";
+    t["editor WebM端到端(帧级音频→A_OPUS音轨)"] = "editor WebM end-to-end (frame audio → A_OPUS track)";
+    t["hasAudioMetadata()==false (音频条目丢失)"] = "hasAudioMetadata()==false (audio entry lost)";
+    t["hasAudioTrack false (帧级音频未进webm)"] = "hasAudioTrack false (frame audio not in webm)";
+    t["hw encode pipeline (环境无AV1 MFT能力, 已回退软编)"] = "hw encode pipeline (no AV1 MFT capability, fell back to software)";
+    t["libavif无法解码自研muxer容器"] = "libavif cannot decode custom muxer container";
+    t["metadata.json(.fcc.json)内容不符"] = "metadata.json(.fcc.json) content mismatch";
+    t["multires anim frames (画布化序列保存+往返)"] = "multires anim frames (canvas-serialized save + roundtrip)";
+    t["muxer循环复用展开(3帧0.6s→1.0s=5帧, 只编码3帧)"] = "muxer loop tiling (3 frames 0.6s→1.0s=5 frames, only 3 encoded)";
+    t["saveFcpFile false (帧尺寸≠画布被拒)"] = "saveFcpFile false (frame size ≠ canvas rejected)";
+    t["saveFcpFile(带元数据) false"] = "saveFcpFile(with metadata) false";
+    t["saveFcpFile(带帧级元数据) false"] = "saveFcpFile(with frame metadata) false";
+    t["saveFcpFile(无anim) false"] = "saveFcpFile(no anim) false";
+    t["保存文件读取失败"] = "saved file read failed";
+    t["元数据条目name/type/data不一致"] = "metadata entry name/type/data mismatch";
+    t["动画帧层属性/单独编码错误"] = "anim frame layer attributes / standalone encode error";
+    t["动画序列编码失败"] = "animation sequence encode failed";
+    t["包数不符(应50)"] = "packet count mismatch (should be 50)";
+    t["合成R=%d 期望≈%d"] = "composite R=%d expected ≈%d";
+    t["子集0.15s后R=%d应≈帧2(%d)"] = "subset R=%d after 0.15s should ≈ frame2(%d)";
+    t["子集帧数%d≠2"] = "subset frame count %d ≠ 2";
+    t["子集循环未回帧0"] = "subset loop did not return to frame 0";
+    t["尺寸/帧数不符"] = "size/frame count mismatch";
+    t["尺寸不符"] = "size mismatch";
+    t["帧内容不符"] = "frame content mismatch";
+    t["帧层数/属性/src序列引用不符"] = "frame layer count/attributes/src sequence refs mismatch";
+    t["帧数%d≠%d"] = "frame count %d ≠ %d";
+    t["帧数不符"] = "frame count mismatch";
+    t["帧数应5(复用展开)"] = "frame count should be 5 (loop tiling)";
+    t["帧数应5(循环扩展)"] = "frame count should be 5 (loop extension)";
+    t["帧时长不符"] = "frame duration mismatch";
+    t["帧级元数据分发/往返不一致"] = "frame metadata distribution/roundtrip inconsistent";
+    t["应判定为动画"] = "should be detected as animated";
+    t["往返帧数不符"] = "roundtrip frame count mismatch";
+    t["总长应=动画0.6s(截断)"] = "total length should = animation 0.6s (truncated)";
+    t["总长应=音轨1.0s"] = "total length should = audio 1.0s";
+    t["总长应=音轨1.0s(循环)"] = "total length should = audio 1.0s (loop)";
+    t["插值R=%d 期望≈%.1f"] = "interpolated R=%d expected ≈%.1f";
+    t["无元数据fcp应加载成功且items为空"] = "fcp without metadata should load with empty items";
+    t["混音器循环+帧级重触发"] = "mixer loop + frame-level retrigger";
+    t["混音器循环模式('*'音轨1.0s为准)"] = "mixer loop mode ('*' audio 1.0s as reference)";
+    t["混音器截断模式(音频1.0s→0.6s截断)"] = "mixer truncate mode (audio 1.0s→0.6s truncated)";
+    t["画布尺寸错误"] = "canvas size wrong";
+    t["硬编往返平均漂移>=12"] = "hw encode roundtrip average drift >= 12";
+    t["硬解像素漂移过大"] = "hw decode pixel drift too large";
+    t["硬解帧数不符"] = "hw decode frame count mismatch";
+    t["自研muxer输出非AVIF(ftyp校验失败)"] = "custom muxer output is not AVIF (ftyp check failed)";
+    t["视频轨尺寸/帧数不符"] = "video track size/frame count mismatch";
+    t["视频轨解码异常"] = "video track decode error";
+    t["解码帧数不符"] = "decoded frame count mismatch";
+    t["读取失败"] = "read failed";
+    t["起播帧R=%d≠帧2(%d)"] = "start frame R=%d ≠ frame2(%d)";
+    t["造测试fcp失败"] = "failed to create test fcp";
+    t["静态合成R=%d应≈首帧(%d)"] = "static composite R=%d should ≈ first frame(%d)";
+    t["非动画fcp误判为动画"] = "non-animated fcp wrongly detected as animated";
+    t["首帧像素(%d,%d,%d)≠帧0"] = "first frame pixel (%d,%d,%d) ≠ frame0";
   }
 
   // ---- 日本語 (ja_JP) ----
@@ -2290,9 +2519,157 @@ void I18n::initDefaults() {
 
     // --- Phase 2b: additional UI keys ---
     t["声浪"] = "音波";
+    t["声场"] = "音場";
     t["径向"] = "放射";
     t["线性"] = "線形";
     t["角度"] = "角度";
+
+    // --- CLI output (非log命令行输出) ---
+    t["CLI_HELP"] =
+        "fcc %s (%s) — 軽量画像ビューア\n" "\n" "使い方:\n" "  fcc <画像パス|ディレクトリ> [オプション]\n" "  fcc python <command>     Pythonスクリプト/pip管理\n" "\n" "オプション:\n" "  --convert <出力パス>    フォーマット変換（UIなし、拡張子で形式決定）\n" "  --quality <N>           JPEG/WebP品質 1-100（デフォルト95）\n" "  --gen-shader-cache [dir] ネイティブHLSLキャッシュ事前コンパイル（インストール/ビルド用）\n" "  --gen-gl-shader-cache [dir] GLパーティクルシェーダーキャッシュ事前コンパイル（インストール/ビルド用）\n" "  --shader_cache           exe横の.cache\\shader_cacheにキャッシュ生成\n" "  --associate_file_types[=ext1,ext2,...]  メディアファイル関連付けして終了（引数なし=全部）\n" "  --unassociate_file_types すべてのメディア関連付けを解除して終了\n" "  --desktop-wallpaper-off  デスクトップ背景モード終了し元の壁紙に戻して終了（アンインストーラ用）\n" "  --shot <出力.png>       スクリーンショットモード\n" "  --screenshot            画面キャプチャモード（グローバルホットキー）\n" "  --auto-test             自動テスト（昆虫パーティクル描画検証）\n" "  --test-all              全テスト\n" "  --log-positions         位置を記録\n" "  --no-exit               自動終了しない\n" "  --cpu                   CPUソフトボディ強制 (FPS無制限; 証拠は左上に表示)\n" "  --always-clothes        静止画のみ+全面布料強制; 布料準備完了まで平面表示なし\n" "  -h, --help              ヘルプ表示\n" "\n" "対応形式: PNG JPEG WebP BMP TIFF GIF TGA PCX\n";
+    t["声浪/声场设置"] = "音波/音場設定";
+    t["错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n"] = "エラー: d3dcompilerをロードできません（d3dcompiler_47.dllが必要）\n";
+    t["生成 shader cache → %s\n"] = "シェーダーキャッシュ生成 → %s\n";
+    t["完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n"] = "完了: render %d, softbody %d, ripples %d  (合計 %d/%d, %.0f ms)\n";
+    t["生成 GL shader cache (粒子系统) → %s\\gl\\\n"] = "GLシェーダーキャッシュ生成 (パーティクル) → %s\\gl\\\n";
+    t["GL shader cache 完成: hits=%d misses=%d (%.0f ms)\n"] = "GLシェーダーキャッシュ完了: hits=%d misses=%d (%.0f ms)\n";
+    t["GL shader cache 完成: hits=%d misses=%d\n"] = "GLシェーダーキャッシュ完了: hits=%d misses=%d\n";
+    t["Atlas cache 已保存 → %s\n"] = "Atlasキャッシュ保存済 → %s\n";
+    t["Worley cache 已保存 → %s\n"] = "Worleyキャッシュ保存済 → %s\n";
+    t["Perlin cache 已保存 → %s\n"] = "Perlinキャッシュ保存済 → %s\n";
+    t["Mesh cache 已保存 → %s\n"] = "メッシュキャッシュ保存済 → %s\n";
+    t["GL shader cache WARNING: 粒子系统初始化失败\n"] = "GLシェーダーキャッシュ警告: パーティクルシステム初期化失敗\n";
+    t["GL shader cache WARNING: imgl3wInit 失败\n"] = "GLシェーダーキャッシュ警告: imgl3wInit失敗\n";
+    t["GL shader cache WARNING: 无法创建 GL 4.3 上下文\n"] = "GLシェーダーキャッシュ警告: GL 4.3コンテキスト作成できず\n";
+    t["错误: 未指定输出目录, 也无法确定默认 shader_cache 目录\n"] = "エラー: 出力ディレクトリ未指定、既定shader_cacheディレクトリも特定不可\n";
+    t["错误: glfwInit 失败\n"] = "エラー: glfwInit失敗\n";
+    t["错误: 无法创建 GL 4.3 上下文\n"] = "エラー: GL 4.3コンテキスト作成できず\n";
+    t["错误: imgl3wInit 失败\n"] = "エラー: imgl3wInit失敗\n";
+    t["注册文件类型关联...\n"] = "ファイル形式関連付けを登録中...\n";
+    t["文件类型关联完成\n"] = "ファイル形式関連付け完了\n";
+    t["取消文件类型关联...\n"] = "ファイル形式関連付けを解除中...\n";
+    t["文件类型关联已取消\n"] = "ファイル形式関連付けを解除しました\n";
+    t["关闭桌面背景模式...\n"] = "デスクトップ背景モードを終了中...\n";
+    t["桌面背景模式已关闭\n"] = "デスクトップ背景モードを終了しました\n";
+    t["粒子系统初始化: %s\n"] = "パーティクルシステム初期化: %s\n";
+    t["详见 C:\\Tools\\fcc\\particle_shader_error.txt\n"] = "詳細は C:\\Tools\\fcc\\particle_shader_error.txt\n";
+    t["烟花 90 帧 update/render: OK\n"] = "花火90フレーム update/render: OK\n";
+    t["错误: %s\n"] = "エラー: %s\n";
+    t["错误: --edit-fcp-test 需要指定 .fcp 动画文件\n"] = "エラー: --edit-fcp-test には.fcpアニメーションファイルの指定が必要\n";
+    t["错误: --convert 需要指定源图片路径\n"] = "エラー: --convert には変換元画像パスの指定が必要\n";
+    t["错误: --always-clothes 不支持音乐文件: %s\n"] = "エラー: --always-clothes 音楽ファイルは未対応: %s\n";
+    t["错误: --always-clothes 不支持视频文件: %s\n"] = "エラー: --always-clothes 動画ファイルは未対応: %s\n";
+    t["错误: --always-clothes 不支持动图 GIF: %s\n"] = "エラー: --always-clothes GIFアニメは未対応: %s\n";
+    t["MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n请在设置中启用MPV插件后重启程序。\n"] = "MPVプラグイン利用不可 (fcc_mpv_plugin.dll)、メディア再生不可: %s\n設定でMPVプラグインを有効化して再起動してください。\n";
+    t["MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"] = "MPVプラグイン利用不可 (fcc_mpv_plugin.dll)、メディア再生不可: %s\n";
+    t["错误: --always-clothes 未找到可做全图布料的静止图 (已排除视频/音乐/GIF): %s\n"] = "エラー: --always-clothes 全面布料可能な静止画が見つかりません (動画/音楽/GIF除外): %s\n";
+    t["错误: --always-clothes 当前项无法做全图布料\n"] = "エラー: --always-clothes 現在の項目は全面布料不可\n";
+    t["错误: 源文件不存在: %s\n"] = "エラー: ソースファイルが存在しません: %s\n";
+    t["错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR）: %s\n"] = "エラー: この形式はエンコード未対応（PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCURのみ）: %s\n";
+    t["转换: %s → %s\n"] = "変換: %s → %s\n";
+    t["错误: 解码失败: %s\n"] = "エラー: デコード失敗: %s\n";
+    t["  解码完成: %d帧 %dx%d\n"] = "  デコード完了: %dフレーム %dx%d\n";
+    t["错误: ANI 编码失败\n"] = "エラー: ANIエンコード失敗\n";
+    t["错误: 无法创建文件\n"] = "エラー: ファイル作成不可\n";
+    t["  编码完成: %s (%lld bytes, %d帧)\n"] = "  エンコード完了: %s (%lld bytes, %dフレーム)\n";
+    t["警告: 动画帧提取失败，回退到单帧\n"] = "警告: アニメーションフレーム抽出失敗、単一フレームにフォールバック\n";
+    t["错误: Animated WebP 编码失败: %s\n"] = "エラー: Animated WebPエンコード失敗: %s\n";
+    t["  编码完成: %s (%lld bytes, %d帧动画)\n"] = "  エンコード完了: %s (%lld bytes, %dフレームアニメ)\n";
+    t["  编码完成: %s (%lld bytes, %d帧AVIF序列)\n"] = "  エンコード完了: %s (%lld bytes, %dフレームAVIFシーケンス)\n";
+    t["错误: AVIF 序列编码失败\n"] = "エラー: AVIFシーケンスエンコード失敗\n";
+    t["错误: FCP动画无有效帧层: %s\n"] = "エラー: FCPアニメに有効なフレームレイヤーなし: %s\n";
+    t["  FCP解码完成: %d帧 %dx%d (fps=%.2f)\n"] = "  FCPデコード完了: %dフレーム %dx%d (fps=%.2f)\n";
+    t["  音轨: %zu条音频 → %zu Opus包 (%.2fs, %s)\n"] = "  音声: %zu個 → %zu Opusパケット (%.2fs, %s)\n";
+    t["动画循环"] = "アニメループ";
+    t["音轨截断"] = "音声切り詰め";
+    t["  循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n"] = "  ループ: %.2fsアニメを繰り返し展開 → %.2fs (音声に合わせ)\n";
+    t["错误: WebM 编码失败: %s\n"] = "エラー: WebMエンコード失敗: %s\n";
+    t["警告: FCP解析失败或非动画, 回退通用路径\n"] = "警告: FCP解析失敗または非アニメ、汎用パスにフォールバック\n";
+    t["  编码完成: %s (%lld bytes, %d帧%s, %s)\n"] = "  エンコード完了: %s (%lld bytes, %dフレーム%s, %s)\n";
+    t["+Opus音轨"] = "+Opus音声";
+    t["  编码完成: %s (%lld bytes, %d帧, %s)\n"] = "  エンコード完了: %s (%lld bytes, %dフレーム, %s)\n";
+    t["错误: 解码失败: %s (pixels=%p w=%d h=%d)\n"] = "エラー: デコード失敗: %s (pixels=%p w=%d h=%d)\n";
+    t["  解码完成: %dx%d\n"] = "  デコード完了: %dx%d\n";
+    t["错误: %s: %s\n"] = "エラー: %s: %s\n";
+    t["  编码完成: %s (%lld bytes)\n"] = "  エンコード完了: %s (%lld bytes)\n";
+
+    // --- CLI self-test output (自测输出) ---
+    t["0.12s后R=%d应≈帧1(%d)"] = "0.12s後R=%dはフレーム1(%d)≈であるべき";
+    t["AV1硬件编码管线 (MF MFT + 自研AVIF muxer)"] = "AV1ハードウェアエンコードパイプライン (MF MFT + 自作AVIF muxer)";
+    t["AV1硬件解码管线 (MF AV1 MFT)"] = "AV1ハードウェアデコードパイプライン (MF AV1 MFT)";
+    t["AV双轨mux + audio track"] = "AVデュアルトラックmux + 音声トラック";
+    t["AV双轨视频解码"] = "AVデュアルトラック動画デコード";
+    t["Opus包数应30"] = "Opusパケット数は30であるべき";
+    t["Opus包数应50"] = "Opusパケット数は50であるべき";
+    t["[avif-selftest] hw-decode: %zu帧, avgDiff(硬解vs原图)=%.2f, soft=%s\n"] = "[avif-selftest] hw-decode: %zuフレーム, avgDiff(HW vs 元画像)=%.2f, soft=%s\n";
+    t["[avif-selftest] hw-decode不可用, 跳过硬解用例(检测=%s)\n"] = "[avif-selftest] hw-decode利用不可, HWテストをスキップ(検出=%s)\n";
+    t["[avif-selftest] hw-enc init不可用(%s), 软编回退路径生效\n"] = "[avif-selftest] hw-enc init利用不可(%s), ソフトエンコードフォールバック有効\n";
+    t["[avif-selftest] hw-enc: %zu字节 → 软解%d帧 avgDiff=%.2f\n"] = "[avif-selftest] hw-enc: %zuバイト → ソフトデコード%dフレーム avgDiff=%.2f\n";
+    t["[avif-selftest] hw-enc: 软解%zu帧(期望%d)\n"] = "[avif-selftest] hw-enc: ソフトデコード%zuフレーム(期待%d)\n";
+    t["[avif-selftest] hw-encode不可用, 跳过硬编用例\n"] = "[avif-selftest] hw-encode利用不可, HWエンコードテストをスキップ\n";
+    t["[avif-selftest] hw-enc容器: %zu字节, 软解失败: %s\n"] = "[avif-selftest] hw-encコンテナ: %zuバイト, ソフトデコード失敗: %s\n";
+    t["[avif-selftest] hw: %zu帧(期望%d)\n"] = "[avif-selftest] hw: %zuフレーム(期待%d)\n";
+    t["[webm-selftest] 编码: %zu字节 (%s)\n"] = "[webm-selftest] エンコード: %zuバイト (%s)\n";
+    t["[webm-selftest] 音轨编码不可用: %s (跳过)\n"] = "[webm-selftest] 音声トラックエンコード利用不可: %s (スキップ)\n";
+    t["[webm-selftest] 首帧: avgDiff=%.2f maxDiff=%d\n"] = "[webm-selftest] 先頭フレーム: avgDiff=%.2f maxDiff=%d\n";
+    t["decodeAnimatedFrames(.fcp) 全帧导入"] = "decodeAnimatedFrames(.fcp) 全フレーム取り込み";
+    t["decodeAnimatedFrames(.fcp)帧数≠3"] = "decodeAnimatedFrames(.fcp) フレーム数≠3";
+    t["editor WebM循环('*'音频→帧序列循环5帧)"] = "editor WebMループ('*'音声→フレーム列を5フレームにループ)";
+    t["editor WebM端到端(帧级音频→A_OPUS音轨)"] = "editor WebMエンドツーエンド(フレーム音声→A_OPUSトラック)";
+    t["hasAudioMetadata()==false (音频条目丢失)"] = "hasAudioMetadata()==false (音声エントリ消失)";
+    t["hasAudioTrack false (帧级音频未进webm)"] = "hasAudioTrack false (フレーム音声がwebmに入っていない)";
+    t["hw encode pipeline (环境无AV1 MFT能力, 已回退软编)"] = "hw encode pipeline (AV1 MFT能力なし, ソフトにフォールバック)";
+    t["libavif无法解码自研muxer容器"] = "libavifが自作muxerコンテナをデコードできない";
+    t["metadata.json(.fcc.json)内容不符"] = "metadata.json(.fcc.json)内容不一致";
+    t["multires anim frames (画布化序列保存+往返)"] = "multires anim frames (キャンバス化シーケンス保存+往復)";
+    t["muxer循环复用展开(3帧0.6s→1.0s=5帧, 只编码3帧)"] = "muxerループ再利用展開(3フレーム0.6s→1.0s=5フレーム, 3フレームのみエンコード)";
+    t["saveFcpFile false (帧尺寸≠画布被拒)"] = "saveFcpFile false (フレームサイズ≠キャンバスで拒否)";
+    t["saveFcpFile(带元数据) false"] = "saveFcpFile(メタデータ付き) false";
+    t["saveFcpFile(带帧级元数据) false"] = "saveFcpFile(フレーム級メタデータ付き) false";
+    t["saveFcpFile(无anim) false"] = "saveFcpFile(animなし) false";
+    t["保存文件读取失败"] = "保存ファイル読み込み失敗";
+    t["元数据条目name/type/data不一致"] = "メタデータエントリname/type/data不一致";
+    t["动画帧层属性/单独编码错误"] = "アニメフレームレイヤー属性/単独エンコードエラー";
+    t["动画序列编码失败"] = "アニメーションシーケンスエンコード失敗";
+    t["包数不符(应50)"] = "パケット数不一致(50であるべき)";
+    t["合成R=%d 期望≈%d"] = "合成R=%d 期待≈%d";
+    t["子集0.15s后R=%d应≈帧2(%d)"] = "サブセット0.15s後R=%dはフレーム2(%d)≈であるべき";
+    t["子集帧数%d≠2"] = "サブセットフレーム数%d≠2";
+    t["子集循环未回帧0"] = "サブセットループがフレーム0に戻らない";
+    t["尺寸/帧数不符"] = "サイズ/フレーム数不一致";
+    t["尺寸不符"] = "サイズ不一致";
+    t["帧内容不符"] = "フレーム内容不一致";
+    t["帧层数/属性/src序列引用不符"] = "フレームレイヤー数/属性/srcシーケンス参照不一致";
+    t["帧数%d≠%d"] = "フレーム数%d≠%d";
+    t["帧数不符"] = "フレーム数不一致";
+    t["帧数应5(复用展开)"] = "フレーム数は5であるべき(再利用展開)";
+    t["帧数应5(循环扩展)"] = "フレーム数は5であるべき(ループ拡張)";
+    t["帧时长不符"] = "フレーム長不一致";
+    t["帧级元数据分发/往返不一致"] = "フレーム級メタデータ分配/往復不一致";
+    t["应判定为动画"] = "アニメーションと判定されるべき";
+    t["往返帧数不符"] = "往復フレーム数不一致";
+    t["总长应=动画0.6s(截断)"] = "総長はアニメ0.6sであるべき(切り詰め)";
+    t["总长应=音轨1.0s"] = "総長は音声1.0sであるべき";
+    t["总长应=音轨1.0s(循环)"] = "総長は音声1.0sであるべき(ループ)";
+    t["插值R=%d 期望≈%.1f"] = "補間R=%d 期待≈%.1f";
+    t["无元数据fcp应加载成功且items为空"] = "メタデータなしfcpはロード成功かつitems空であるべき";
+    t["混音器循环+帧级重触发"] = "ミキサーループ+フレーム級再トリガー";
+    t["混音器循环模式('*'音轨1.0s为准)"] = "ミキサーループモード('*'音声1.0s基準)";
+    t["混音器截断模式(音频1.0s→0.6s截断)"] = "ミキサー切り詰めモード(音声1.0s→0.6sに切り詰め)";
+    t["画布尺寸错误"] = "キャンバスサイズ誤り";
+    t["硬编往返平均漂移>=12"] = "HWエンコード往復平均ドリフト>=12";
+    t["硬解像素漂移过大"] = "HWデコードのピクセルドリフト過大";
+    t["硬解帧数不符"] = "HWデコードフレーム数不一致";
+    t["自研muxer输出非AVIF(ftyp校验失败)"] = "自作muxer出力がAVIFでない(ftyp検証失敗)";
+    t["视频轨尺寸/帧数不符"] = "動画トラックサイズ/フレーム数不一致";
+    t["视频轨解码异常"] = "動画トラックデコード異常";
+    t["解码帧数不符"] = "デコードフレーム数不一致";
+    t["读取失败"] = "読み込み失敗";
+    t["起播帧R=%d≠帧2(%d)"] = "開始フレームR=%d≠フレーム2(%d)";
+    t["造测试fcp失败"] = "テストfcp作成失敗";
+    t["静态合成R=%d应≈首帧(%d)"] = "静的合成R=%dは先頭フレーム(%d)≈であるべき";
+    t["非动画fcp误判为动画"] = "非アニメfcpをアニメと誤判定";
+    t["首帧像素(%d,%d,%d)≠帧0"] = "先頭フレームピクセル(%d,%d,%d)≠フレーム0";
   }
   {
     LanguageData &ld = m_languages["fr_FR"];
@@ -3327,9 +3704,157 @@ void I18n::initDefaults() {
 
     // --- Phase 2b: additional UI keys ---
     t["声浪"] = "Ondes";
+    t["声场"] = "Champ sonore";
     t["径向"] = "Radial";
     t["线性"] = "Linéaire";
     t["角度"] = "Angle";
+
+    // --- CLI output (非log命令行输出) ---
+    t["CLI_HELP"] =
+        "fcc %s (%s) — visionneuse d'images légère\n" "\n" "Utilisation :\n" "  fcc <chemin image|répertoire> [options]\n" "  fcc python <command>     Scripts Python / gestion pip\n" "\n" "Options :\n" "  --convert <sortie>      Conversion de format (sans UI), l'extension détermine le format\n" "  --quality <N>           Qualité JPEG/WebP 1-100 (défaut 95)\n" "  --gen-shader-cache [dir] Précompiler le cache HLSL natif (pour installation/build)\n" "  --gen-gl-shader-cache [dir] Précompiler le cache GL des shaders de particules (pour installation/build)\n" "  --shader_cache           Générer le cache dans .cache\\shader_cache à côté de l'exe\n" "  --associate_file_types[=ext1,ext2,...]  Associer les types de fichiers média puis quitter (sans argument = tous)\n" "  --unassociate_file_types Retirer toutes les associations de fichiers média puis quitter\n" "  --desktop-wallpaper-off  Désactiver le mode fond d'écran et restaurer le fond système, puis quitter (désinstalleur)\n" "  --shot <sortie.png>      Mode capture d'écran\n" "  --screenshot             Mode capture d'écran (raccourci global)\n" "  --auto-test              Test automatisé (rendu de particules d'insectes)\n" "  --test-all               Suite de tests complète\n" "  --log-positions          Journaliser les positions\n" "  --no-exit                Ne pas quitter automatiquement\n" "  --cpu                    Forcer le soft body CPU (sans limite FPS ; preuve en haut à gauche)\n" "  --always-clothes         Images fixes uniquement + tissu plein écran forcé ; jamais d'image plate avant que le tissu soit prêt\n" "  -h, --help               Afficher l'aide\n" "\n" "Formats pris en charge : PNG JPEG WebP BMP TIFF GIF TGA PCX\n";
+    t["声浪/声场设置"] = "Réglages onde sonore / champ sonore";
+    t["错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n"] = "Erreur : impossible de charger d3dcompiler (d3dcompiler_47.dll requis)\n";
+    t["生成 shader cache → %s\n"] = "Génération du cache shader → %s\n";
+    t["完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n"] = "Terminé : render %d, softbody %d, ripples %d  (total %d/%d, %.0f ms)\n";
+    t["生成 GL shader cache (粒子系统) → %s\\gl\\\n"] = "Génération du cache GL shader (particules) → %s\\gl\\\n";
+    t["GL shader cache 完成: hits=%d misses=%d (%.0f ms)\n"] = "Cache GL shader terminé : hits=%d misses=%d (%.0f ms)\n";
+    t["GL shader cache 完成: hits=%d misses=%d\n"] = "Cache GL shader terminé : hits=%d misses=%d\n";
+    t["Atlas cache 已保存 → %s\n"] = "Cache Atlas enregistré → %s\n";
+    t["Worley cache 已保存 → %s\n"] = "Cache Worley enregistré → %s\n";
+    t["Perlin cache 已保存 → %s\n"] = "Cache Perlin enregistré → %s\n";
+    t["Mesh cache 已保存 → %s\n"] = "Cache Mesh enregistré → %s\n";
+    t["GL shader cache WARNING: 粒子系统初始化失败\n"] = "Cache GL shader ATTENTION : échec d'initialisation des particules\n";
+    t["GL shader cache WARNING: imgl3wInit 失败\n"] = "Cache GL shader ATTENTION : échec imgl3wInit\n";
+    t["GL shader cache WARNING: 无法创建 GL 4.3 上下文\n"] = "Cache GL shader ATTENTION : impossible de créer le contexte GL 4.3\n";
+    t["错误: 未指定输出目录, 也无法确定默认 shader_cache 目录\n"] = "Erreur : aucun répertoire de sortie spécifié, répertoire shader_cache par défaut introuvable\n";
+    t["错误: glfwInit 失败\n"] = "Erreur : échec glfwInit\n";
+    t["错误: 无法创建 GL 4.3 上下文\n"] = "Erreur : impossible de créer le contexte GL 4.3\n";
+    t["错误: imgl3wInit 失败\n"] = "Erreur : échec imgl3wInit\n";
+    t["注册文件类型关联...\n"] = "Enregistrement des associations de fichiers...\n";
+    t["文件类型关联完成\n"] = "Associations de fichiers enregistrées\n";
+    t["取消文件类型关联...\n"] = "Suppression des associations de fichiers...\n";
+    t["文件类型关联已取消\n"] = "Associations de fichiers supprimées\n";
+    t["关闭桌面背景模式...\n"] = "Désactivation du mode fond d'écran...\n";
+    t["桌面背景模式已关闭\n"] = "Mode fond d'écran désactivé\n";
+    t["粒子系统初始化: %s\n"] = "Initialisation particules : %s\n";
+    t["详见 C:\\Tools\\fcc\\particle_shader_error.txt\n"] = "Voir C:\\Tools\\fcc\\particle_shader_error.txt\n";
+    t["烟花 90 帧 update/render: OK\n"] = "Feux d'artifice 90 images update/render : OK\n";
+    t["错误: %s\n"] = "Erreur : %s\n";
+    t["错误: --edit-fcp-test 需要指定 .fcp 动画文件\n"] = "Erreur : --edit-fcp-test requiert un fichier animation .fcp\n";
+    t["错误: --convert 需要指定源图片路径\n"] = "Erreur : --convert requiert un chemin d'image source\n";
+    t["错误: --always-clothes 不支持音乐文件: %s\n"] = "Erreur : --always-clothes ne prend pas en charge les fichiers musicaux : %s\n";
+    t["错误: --always-clothes 不支持视频文件: %s\n"] = "Erreur : --always-clothes ne prend pas en charge les fichiers vidéo : %s\n";
+    t["错误: --always-clothes 不支持动图 GIF: %s\n"] = "Erreur : --always-clothes ne prend pas en charge les GIF animés : %s\n";
+    t["MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n请在设置中启用MPV插件后重启程序。\n"] = "Plugin MPV indisponible (fcc_mpv_plugin.dll), lecture impossible : %s\nActivez le plugin MPV dans les paramètres puis redémarrez.\n";
+    t["MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"] = "Plugin MPV indisponible (fcc_mpv_plugin.dll), lecture impossible : %s\n";
+    t["错误: --always-clothes 未找到可做全图布料的静止图 (已排除视频/音乐/GIF): %s\n"] = "Erreur : --always-clothes : aucune image fixe éligible pour le tissu plein écran (vidéo/musique/GIF exclus) : %s\n";
+    t["错误: --always-clothes 当前项无法做全图布料\n"] = "Erreur : --always-clothes : l'élément actuel n'est pas éligible pour le tissu plein écran\n";
+    t["错误: 源文件不存在: %s\n"] = "Erreur : le fichier source n'existe pas : %s\n";
+    t["错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR）: %s\n"] = "Erreur : format de sortie non pris en charge (uniquement PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR) : %s\n";
+    t["转换: %s → %s\n"] = "Conversion : %s → %s\n";
+    t["错误: 解码失败: %s\n"] = "Erreur : échec du décodage : %s\n";
+    t["  解码完成: %d帧 %dx%d\n"] = "  Décodé : %d images %dx%d\n";
+    t["错误: ANI 编码失败\n"] = "Erreur : échec d'encodage ANI\n";
+    t["错误: 无法创建文件\n"] = "Erreur : impossible de créer le fichier\n";
+    t["  编码完成: %s (%lld bytes, %d帧)\n"] = "  Encodé : %s (%lld octets, %d images)\n";
+    t["警告: 动画帧提取失败，回退到单帧\n"] = "Attention : échec d'extraction des images animées, retour à une seule image\n";
+    t["错误: Animated WebP 编码失败: %s\n"] = "Erreur : échec d'encodage WebP animé : %s\n";
+    t["  编码完成: %s (%lld bytes, %d帧动画)\n"] = "  Encodé : %s (%lld octets, animation %d images)\n";
+    t["  编码完成: %s (%lld bytes, %d帧AVIF序列)\n"] = "  Encodé : %s (%lld octets, séquence AVIF %d images)\n";
+    t["错误: AVIF 序列编码失败\n"] = "Erreur : échec d'encodage de séquence AVIF\n";
+    t["错误: FCP动画无有效帧层: %s\n"] = "Erreur : l'animation FCP n'a aucune couche d'images valide : %s\n";
+    t["  FCP解码完成: %d帧 %dx%d (fps=%.2f)\n"] = "  FCP décodé : %d images %dx%d (fps=%.2f)\n";
+    t["  音轨: %zu条音频 → %zu Opus包 (%.2fs, %s)\n"] = "  Audio : %zu clips → %zu paquets Opus (%.2fs, %s)\n";
+    t["动画循环"] = "animation bouclée";
+    t["音轨截断"] = "audio tronqué";
+    t["  循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n"] = "  Boucle : animation %.2fs répliquée → %.2fs (alignée sur l'audio)\n";
+    t["错误: WebM 编码失败: %s\n"] = "Erreur : échec d'encodage WebM : %s\n";
+    t["警告: FCP解析失败或非动画, 回退通用路径\n"] = "Attention : échec d'analyse FCP ou non animé, retour au chemin générique\n";
+    t["  编码完成: %s (%lld bytes, %d帧%s, %s)\n"] = "  Encodé : %s (%lld octets, %d images%s, %s)\n";
+    t["+Opus音轨"] = "+audio Opus";
+    t["  编码完成: %s (%lld bytes, %d帧, %s)\n"] = "  Encodé : %s (%lld octets, %d images, %s)\n";
+    t["错误: 解码失败: %s (pixels=%p w=%d h=%d)\n"] = "Erreur : échec du décodage : %s (pixels=%p w=%d h=%d)\n";
+    t["  解码完成: %dx%d\n"] = "  Décodé : %dx%d\n";
+    t["错误: %s: %s\n"] = "Erreur : %s : %s\n";
+    t["  编码完成: %s (%lld bytes)\n"] = "  Encodé : %s (%lld octets)\n";
+
+    // --- CLI self-test output (自测输出) ---
+    t["0.12s后R=%d应≈帧1(%d)"] = "R=%d après 0.12s devrait ≈ image1(%d)";
+    t["AV1硬件编码管线 (MF MFT + 自研AVIF muxer)"] = "Pipeline d'encodage matériel AV1 (MF MFT + muxer AVIF maison)";
+    t["AV1硬件解码管线 (MF AV1 MFT)"] = "Pipeline de décodage matériel AV1 (MF AV1 MFT)";
+    t["AV双轨mux + audio track"] = "Mux AV double piste + piste audio";
+    t["AV双轨视频解码"] = "Décodage vidéo AV double piste";
+    t["Opus包数应30"] = "Le nombre de paquets Opus devrait être 30";
+    t["Opus包数应50"] = "Le nombre de paquets Opus devrait être 50";
+    t["[avif-selftest] hw-decode: %zu帧, avgDiff(硬解vs原图)=%.2f, soft=%s\n"] = "[avif-selftest] hw-decode : %zu images, avgDiff(matériel vs original)=%.2f, soft=%s\n";
+    t["[avif-selftest] hw-decode不可用, 跳过硬解用例(检测=%s)\n"] = "[avif-selftest] hw-decode indisponible, test matériel ignoré (détecté=%s)\n";
+    t["[avif-selftest] hw-enc init不可用(%s), 软编回退路径生效\n"] = "[avif-selftest] init hw-enc indisponible (%s), repli sur encodage logiciel\n";
+    t["[avif-selftest] hw-enc: %zu字节 → 软解%d帧 avgDiff=%.2f\n"] = "[avif-selftest] hw-enc : %zu octets → %d images décodées logiciel avgDiff=%.2f\n";
+    t["[avif-selftest] hw-enc: 软解%zu帧(期望%d)\n"] = "[avif-selftest] hw-enc : %zu images décodées logiciel (attendu %d)\n";
+    t["[avif-selftest] hw-encode不可用, 跳过硬编用例\n"] = "[avif-selftest] hw-encode indisponible, test d'encodage matériel ignoré\n";
+    t["[avif-selftest] hw-enc容器: %zu字节, 软解失败: %s\n"] = "[avif-selftest] conteneur hw-enc : %zu octets, échec décodage logiciel : %s\n";
+    t["[avif-selftest] hw: %zu帧(期望%d)\n"] = "[avif-selftest] hw : %zu images (attendu %d)\n";
+    t["[webm-selftest] 编码: %zu字节 (%s)\n"] = "[webm-selftest] encodé : %zu octets (%s)\n";
+    t["[webm-selftest] 音轨编码不可用: %s (跳过)\n"] = "[webm-selftest] encodage piste audio indisponible : %s (ignoré)\n";
+    t["[webm-selftest] 首帧: avgDiff=%.2f maxDiff=%d\n"] = "[webm-selftest] première image : avgDiff=%.2f maxDiff=%d\n";
+    t["decodeAnimatedFrames(.fcp) 全帧导入"] = "decodeAnimatedFrames(.fcp) toutes images importées";
+    t["decodeAnimatedFrames(.fcp)帧数≠3"] = "decodeAnimatedFrames(.fcp) nombre d'images ≠ 3";
+    t["editor WebM循环('*'音频→帧序列循环5帧)"] = "editor WebM boucle (audio '*' → séquence d'images bouclée à 5)";
+    t["editor WebM端到端(帧级音频→A_OPUS音轨)"] = "editor WebM bout en bout (audio par image → piste A_OPUS)";
+    t["hasAudioMetadata()==false (音频条目丢失)"] = "hasAudioMetadata()==false (entrée audio perdue)";
+    t["hasAudioTrack false (帧级音频未进webm)"] = "hasAudioTrack false (audio par image absent du webm)";
+    t["hw encode pipeline (环境无AV1 MFT能力, 已回退软编)"] = "pipeline d'encodage matériel (pas de capacité AV1 MFT, repli logiciel)";
+    t["libavif无法解码自研muxer容器"] = "libavif ne peut pas décoder le conteneur du muxer maison";
+    t["metadata.json(.fcc.json)内容不符"] = "metadata.json(.fcc.json) contenu non conforme";
+    t["multires anim frames (画布化序列保存+往返)"] = "images anim multirésolution (sérialisation canevas + aller-retour)";
+    t["muxer循环复用展开(3帧0.6s→1.0s=5帧, 只编码3帧)"] = "muxer boucle par réplication (3 images 0.6s→1.0s=5, seules 3 encodées)";
+    t["saveFcpFile false (帧尺寸≠画布被拒)"] = "saveFcpFile false (taille image ≠ canevas rejeté)";
+    t["saveFcpFile(带元数据) false"] = "saveFcpFile(avec métadonnées) false";
+    t["saveFcpFile(带帧级元数据) false"] = "saveFcpFile(avec métadonnées d'image) false";
+    t["saveFcpFile(无anim) false"] = "saveFcpFile(sans anim) false";
+    t["保存文件读取失败"] = "échec de lecture du fichier enregistré";
+    t["元数据条目name/type/data不一致"] = "entrées de métadonnées name/type/data non conformes";
+    t["动画帧层属性/单独编码错误"] = "erreur attributs de couche d'image animée / encodage autonome";
+    t["动画序列编码失败"] = "échec d'encodage de la séquence animée";
+    t["包数不符(应50)"] = "nombre de paquets non conforme (devrait être 50)";
+    t["合成R=%d 期望≈%d"] = "composé R=%d attendu ≈%d";
+    t["子集0.15s后R=%d应≈帧2(%d)"] = "sous-ensemble R=%d après 0.15s devrait ≈ image2(%d)";
+    t["子集帧数%d≠2"] = "nombre d'images du sous-ensemble %d ≠ 2";
+    t["子集循环未回帧0"] = "la boucle du sous-ensemble n'est pas revenue à l'image 0";
+    t["尺寸/帧数不符"] = "taille/nombre d'images non conformes";
+    t["尺寸不符"] = "taille non conforme";
+    t["帧内容不符"] = "contenu d'image non conforme";
+    t["帧层数/属性/src序列引用不符"] = "nombre de couches/attributs/réfs séquence src non conformes";
+    t["帧数%d≠%d"] = "nombre d'images %d ≠ %d";
+    t["帧数不符"] = "nombre d'images non conforme";
+    t["帧数应5(复用展开)"] = "nombre d'images devrait être 5 (réplication boucle)";
+    t["帧数应5(循环扩展)"] = "nombre d'images devrait être 5 (extension boucle)";
+    t["帧时长不符"] = "durée d'image non conforme";
+    t["帧级元数据分发/往返不一致"] = "distribution/aller-retour des métadonnées d'image incohérent";
+    t["应判定为动画"] = "devrait être détecté comme animé";
+    t["往返帧数不符"] = "nombre d'images de l'aller-retour non conforme";
+    t["总长应=动画0.6s(截断)"] = "longueur totale devrait = animation 0.6s (tronquée)";
+    t["总长应=音轨1.0s"] = "longueur totale devrait = audio 1.0s";
+    t["总长应=音轨1.0s(循环)"] = "longueur totale devrait = audio 1.0s (boucle)";
+    t["插值R=%d 期望≈%.1f"] = "interpolé R=%d attendu ≈%.1f";
+    t["无元数据fcp应加载成功且items为空"] = "fcp sans métadonnées devrait se charger avec items vide";
+    t["混音器循环+帧级重触发"] = "boucle du mixeur + re-déclenchement par image";
+    t["混音器循环模式('*'音轨1.0s为准)"] = "mode boucle du mixeur (audio '*' 1.0s comme référence)";
+    t["混音器截断模式(音频1.0s→0.6s截断)"] = "mode troncature du mixeur (audio 1.0s→0.6s tronqué)";
+    t["画布尺寸错误"] = "taille de canevas erronée";
+    t["硬编往返平均漂移>=12"] = "dérive moyenne de l'aller-retour matériel >= 12";
+    t["硬解像素漂移过大"] = "dérive de pixels du décodage matériel trop grande";
+    t["硬解帧数不符"] = "nombre d'images du décodage matériel non conforme";
+    t["自研muxer输出非AVIF(ftyp校验失败)"] = "la sortie du muxer maison n'est pas AVIF (échec vérif ftyp)";
+    t["视频轨尺寸/帧数不符"] = "taille/nombre d'images de la piste vidéo non conformes";
+    t["视频轨解码异常"] = "erreur de décodage de la piste vidéo";
+    t["解码帧数不符"] = "nombre d'images décodées non conforme";
+    t["读取失败"] = "échec de lecture";
+    t["起播帧R=%d≠帧2(%d)"] = "image de départ R=%d ≠ image2(%d)";
+    t["造测试fcp失败"] = "échec de création du fcp de test";
+    t["静态合成R=%d应≈首帧(%d)"] = "composé statique R=%d devrait ≈ première image(%d)";
+    t["非动画fcp误判为动画"] = "fcp non animé détecté à tort comme animé";
+    t["首帧像素(%d,%d,%d)≠帧0"] = "pixel de première image (%d,%d,%d) ≠ image0";
   }
 
   // ---- Deutsch (de_DE) ----
@@ -4366,9 +4891,157 @@ void I18n::initDefaults() {
 
     // --- Phase 2b: additional UI keys ---
     t["声浪"] = "Airwave";
+    t["声场"] = "Schallfeld";
     t["径向"] = "Radial";
     t["线性"] = "Linear";
     t["角度"] = "Winkel";
+
+    // --- CLI output (非log命令行输出) ---
+    t["CLI_HELP"] =
+        "fcc %s (%s) — schlanker Bildbetrachter\n" "\n" "Verwendung:\n" "  fcc <Bildpfad|Verzeichnis> [Optionen]\n" "  fcc python <command>     Python-Skripte / pip-Verwaltung\n" "\n" "Optionen:\n" "  --convert <Ausgabepfad>  Formatkonvertierung (ohne UI), Erweiterung bestimmt das Format\n" "  --quality <N>            JPEG/WebP-Qualität 1-100 (Standard 95)\n" "  --gen-shader-cache [dir] Nativen HLSL-Cache vorkompilieren (für Installation/Build)\n" "  --gen-gl-shader-cache [dir] GL-Partikel-Shader-Cache vorkompilieren (für Installation/Build)\n" "  --shader_cache           Shader-Cache in .cache\\shader_cache neben der exe erstellen\n" "  --associate_file_types[=ext1,ext2,...]  Mediendateitypen zuordnen und beenden (ohne Argument = alle)\n" "  --unassociate_file_types Alle Mediendateizuordnungen entfernen und beenden\n" "  --desktop-wallpaper-off  Desktop-Hintergrundmodus deaktivieren und Systemhintergrund wiederherstellen, dann beenden (Deinstaller)\n" "  --shot <Ausgabe.png>     Screenshot-Modus\n" "  --screenshot             Bildschirmaufnahmemodus (globaler Hotkey)\n" "  --auto-test              Automatisierter Test (Insekten-Partikel-Rendering)\n" "  --test-all               Vollständige Testsuite\n" "  --log-positions          Positionen protokollieren\n" "  --no-exit                Nicht automatisch beenden\n" "  --cpu                    CPU-Softbody erzwingen (ohne FPS-Limit; Nachweis oben links)\n" "  --always-clothes         Nur Standbilder + erzwungener Vollbild-Stoff; nie flaches Bild zeigen, bevor Stoff bereit ist\n" "  -h, --help               Hilfe anzeigen\n" "\n" "Unterstützte Formate: PNG JPEG WebP BMP TIFF GIF TGA PCX\n";
+    t["声浪/声场设置"] = "Schallwellen-/Schallfeld-Einstellungen";
+    t["错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n"] = "Fehler: d3dcompiler konnte nicht geladen werden (d3dcompiler_47.dll erforderlich)\n";
+    t["生成 shader cache → %s\n"] = "Shader-Cache wird erstellt → %s\n";
+    t["完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n"] = "Fertig: render %d, softbody %d, ripples %d  (gesamt %d/%d, %.0f ms)\n";
+    t["生成 GL shader cache (粒子系统) → %s\\gl\\\n"] = "GL-Shader-Cache wird erstellt (Partikel) → %s\\gl\\\n";
+    t["GL shader cache 完成: hits=%d misses=%d (%.0f ms)\n"] = "GL-Shader-Cache fertig: hits=%d misses=%d (%.0f ms)\n";
+    t["GL shader cache 完成: hits=%d misses=%d\n"] = "GL-Shader-Cache fertig: hits=%d misses=%d\n";
+    t["Atlas cache 已保存 → %s\n"] = "Atlas-Cache gespeichert → %s\n";
+    t["Worley cache 已保存 → %s\n"] = "Worley-Cache gespeichert → %s\n";
+    t["Perlin cache 已保存 → %s\n"] = "Perlin-Cache gespeichert → %s\n";
+    t["Mesh cache 已保存 → %s\n"] = "Mesh-Cache gespeichert → %s\n";
+    t["GL shader cache WARNING: 粒子系统初始化失败\n"] = "GL-Shader-Cache WARNUNG: Partikelsystem-Initialisierung fehlgeschlagen\n";
+    t["GL shader cache WARNING: imgl3wInit 失败\n"] = "GL-Shader-Cache WARNUNG: imgl3wInit fehlgeschlagen\n";
+    t["GL shader cache WARNING: 无法创建 GL 4.3 上下文\n"] = "GL-Shader-Cache WARNUNG: GL-4.3-Kontext konnte nicht erstellt werden\n";
+    t["错误: 未指定输出目录, 也无法确定默认 shader_cache 目录\n"] = "Fehler: kein Ausgabeverzeichnis angegeben, Standard-shader_cache-Verzeichnis nicht ermittelbar\n";
+    t["错误: glfwInit 失败\n"] = "Fehler: glfwInit fehlgeschlagen\n";
+    t["错误: 无法创建 GL 4.3 上下文\n"] = "Fehler: GL-4.3-Kontext konnte nicht erstellt werden\n";
+    t["错误: imgl3wInit 失败\n"] = "Fehler: imgl3wInit fehlgeschlagen\n";
+    t["注册文件类型关联...\n"] = "Dateizuordnungen werden registriert...\n";
+    t["文件类型关联完成\n"] = "Dateizuordnungen registriert\n";
+    t["取消文件类型关联...\n"] = "Dateizuordnungen werden entfernt...\n";
+    t["文件类型关联已取消\n"] = "Dateizuordnungen entfernt\n";
+    t["关闭桌面背景模式...\n"] = "Desktop-Hintergrundmodus wird deaktiviert...\n";
+    t["桌面背景模式已关闭\n"] = "Desktop-Hintergrundmodus deaktiviert\n";
+    t["粒子系统初始化: %s\n"] = "Partikelsystem-Initialisierung: %s\n";
+    t["详见 C:\\Tools\\fcc\\particle_shader_error.txt\n"] = "Siehe C:\\Tools\\fcc\\particle_shader_error.txt\n";
+    t["烟花 90 帧 update/render: OK\n"] = "Feuerwerk 90 Bilder update/render: OK\n";
+    t["错误: %s\n"] = "Fehler: %s\n";
+    t["错误: --edit-fcp-test 需要指定 .fcp 动画文件\n"] = "Fehler: --edit-fcp-test erfordert eine .fcp-Animationsdatei\n";
+    t["错误: --convert 需要指定源图片路径\n"] = "Fehler: --convert erfordert einen Quellbildpfad\n";
+    t["错误: --always-clothes 不支持音乐文件: %s\n"] = "Fehler: --always-clothes unterstützt keine Musikdateien: %s\n";
+    t["错误: --always-clothes 不支持视频文件: %s\n"] = "Fehler: --always-clothes unterstützt keine Videodateien: %s\n";
+    t["错误: --always-clothes 不支持动图 GIF: %s\n"] = "Fehler: --always-clothes unterstützt keine animierten GIFs: %s\n";
+    t["MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n请在设置中启用MPV插件后重启程序。\n"] = "MPV-Plugin nicht verfügbar (fcc_mpv_plugin.dll), Medienwiedergabe nicht möglich: %s\nAktivieren Sie das MPV-Plugin in den Einstellungen und starten Sie neu.\n";
+    t["MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"] = "MPV-Plugin nicht verfügbar (fcc_mpv_plugin.dll), Medienwiedergabe nicht möglich: %s\n";
+    t["错误: --always-clothes 未找到可做全图布料的静止图 (已排除视频/音乐/GIF): %s\n"] = "Fehler: --always-clothes fand kein für Vollbild-Stoff geeignetes Standbild (Video/Musik/GIF ausgeschlossen): %s\n";
+    t["错误: --always-clothes 当前项无法做全图布料\n"] = "Fehler: --always-clothes: aktuelles Element nicht für Vollbild-Stoff geeignet\n";
+    t["错误: 源文件不存在: %s\n"] = "Fehler: Quelldatei existiert nicht: %s\n";
+    t["错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR）: %s\n"] = "Fehler: Ausgabeformat nicht unterstützt (nur PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR): %s\n";
+    t["转换: %s → %s\n"] = "Konvertierung: %s → %s\n";
+    t["错误: 解码失败: %s\n"] = "Fehler: Dekodieren fehlgeschlagen: %s\n";
+    t["  解码完成: %d帧 %dx%d\n"] = "  Dekodiert: %d Bilder %dx%d\n";
+    t["错误: ANI 编码失败\n"] = "Fehler: ANI-Kodierung fehlgeschlagen\n";
+    t["错误: 无法创建文件\n"] = "Fehler: Datei konnte nicht erstellt werden\n";
+    t["  编码完成: %s (%lld bytes, %d帧)\n"] = "  Kodiert: %s (%lld Bytes, %d Bilder)\n";
+    t["警告: 动画帧提取失败，回退到单帧\n"] = "Warnung: Extraktion der Animationsbilder fehlgeschlagen, Rückfall auf Einzelbild\n";
+    t["错误: Animated WebP 编码失败: %s\n"] = "Fehler: Animated-WebP-Kodierung fehlgeschlagen: %s\n";
+    t["  编码完成: %s (%lld bytes, %d帧动画)\n"] = "  Kodiert: %s (%lld Bytes, %d-Bilder-Animation)\n";
+    t["  编码完成: %s (%lld bytes, %d帧AVIF序列)\n"] = "  Kodiert: %s (%lld Bytes, %d-Bilder-AVIF-Sequenz)\n";
+    t["错误: AVIF 序列编码失败\n"] = "Fehler: AVIF-Sequenzkodierung fehlgeschlagen\n";
+    t["错误: FCP动画无有效帧层: %s\n"] = "Fehler: FCP-Animation hat keine gültigen Bildebenen: %s\n";
+    t["  FCP解码完成: %d帧 %dx%d (fps=%.2f)\n"] = "  FCP dekodiert: %d Bilder %dx%d (fps=%.2f)\n";
+    t["  音轨: %zu条音频 → %zu Opus包 (%.2fs, %s)\n"] = "  Audio: %zu Clips → %zu Opus-Pakete (%.2fs, %s)\n";
+    t["动画循环"] = "Animation geloopt";
+    t["音轨截断"] = "Audio abgeschnitten";
+    t["  循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n"] = "  Schleife: %.2fs Animation wiederholt → %.2fs (an Audio angepasst)\n";
+    t["错误: WebM 编码失败: %s\n"] = "Fehler: WebM-Kodierung fehlgeschlagen: %s\n";
+    t["警告: FCP解析失败或非动画, 回退通用路径\n"] = "Warnung: FCP-Analyse fehlgeschlagen oder nicht animiert, Rückfall auf generischen Pfad\n";
+    t["  编码完成: %s (%lld bytes, %d帧%s, %s)\n"] = "  Kodiert: %s (%lld Bytes, %d Bilder%s, %s)\n";
+    t["+Opus音轨"] = "+Opus-Audio";
+    t["  编码完成: %s (%lld bytes, %d帧, %s)\n"] = "  Kodiert: %s (%lld Bytes, %d Bilder, %s)\n";
+    t["错误: 解码失败: %s (pixels=%p w=%d h=%d)\n"] = "Fehler: Dekodieren fehlgeschlagen: %s (pixels=%p w=%d h=%d)\n";
+    t["  解码完成: %dx%d\n"] = "  Dekodiert: %dx%d\n";
+    t["错误: %s: %s\n"] = "Fehler: %s: %s\n";
+    t["  编码完成: %s (%lld bytes)\n"] = "  Kodiert: %s (%lld Bytes)\n";
+
+    // --- CLI self-test output (自测输出) ---
+    t["0.12s后R=%d应≈帧1(%d)"] = "R=%d nach 0,12s sollte ≈ Bild1(%d) sein";
+    t["AV1硬件编码管线 (MF MFT + 自研AVIF muxer)"] = "AV1-Hardware-Encodier-Pipeline (MF MFT + eigener AVIF-Muxer)";
+    t["AV1硬件解码管线 (MF AV1 MFT)"] = "AV1-Hardware-Dekodier-Pipeline (MF AV1 MFT)";
+    t["AV双轨mux + audio track"] = "AV-Dual-Track-Mux + Audiospur";
+    t["AV双轨视频解码"] = "AV-Dual-Track-Videodekodierung";
+    t["Opus包数应30"] = "Opus-Paketanzahl sollte 30 sein";
+    t["Opus包数应50"] = "Opus-Paketanzahl sollte 50 sein";
+    t["[avif-selftest] hw-decode: %zu帧, avgDiff(硬解vs原图)=%.2f, soft=%s\n"] = "[avif-selftest] hw-decode: %zu Bilder, avgDiff(HW vs Original)=%.2f, soft=%s\n";
+    t["[avif-selftest] hw-decode不可用, 跳过硬解用例(检测=%s)\n"] = "[avif-selftest] hw-decode nicht verfügbar, HW-Test übersprungen (erkannt=%s)\n";
+    t["[avif-selftest] hw-enc init不可用(%s), 软编回退路径生效\n"] = "[avif-selftest] hw-enc-Init nicht verfügbar (%s), Software-Encoder-Rückfall aktiv\n";
+    t["[avif-selftest] hw-enc: %zu字节 → 软解%d帧 avgDiff=%.2f\n"] = "[avif-selftest] hw-enc: %zu Bytes → Software-dekodiert %d Bilder avgDiff=%.2f\n";
+    t["[avif-selftest] hw-enc: 软解%zu帧(期望%d)\n"] = "[avif-selftest] hw-enc: Software-dekodiert %zu Bilder (erwartet %d)\n";
+    t["[avif-selftest] hw-encode不可用, 跳过硬编用例\n"] = "[avif-selftest] hw-encode nicht verfügbar, HW-Encode-Test übersprungen\n";
+    t["[avif-selftest] hw-enc容器: %zu字节, 软解失败: %s\n"] = "[avif-selftest] hw-enc-Container: %zu Bytes, Software-Dekodierung fehlgeschlagen: %s\n";
+    t["[avif-selftest] hw: %zu帧(期望%d)\n"] = "[avif-selftest] hw: %zu Bilder (erwartet %d)\n";
+    t["[webm-selftest] 编码: %zu字节 (%s)\n"] = "[webm-selftest] kodiert: %zu Bytes (%s)\n";
+    t["[webm-selftest] 音轨编码不可用: %s (跳过)\n"] = "[webm-selftest] Audiospur-Kodierung nicht verfügbar: %s (übersprungen)\n";
+    t["[webm-selftest] 首帧: avgDiff=%.2f maxDiff=%d\n"] = "[webm-selftest] erstes Bild: avgDiff=%.2f maxDiff=%d\n";
+    t["decodeAnimatedFrames(.fcp) 全帧导入"] = "decodeAnimatedFrames(.fcp) alle Bilder importiert";
+    t["decodeAnimatedFrames(.fcp)帧数≠3"] = "decodeAnimatedFrames(.fcp) Bildanzahl ≠ 3";
+    t["editor WebM循环('*'音频→帧序列循环5帧)"] = "Editor WebM-Schleife ('*'-Audio → Bildfolge zu 5 Bildern geloopt)";
+    t["editor WebM端到端(帧级音频→A_OPUS音轨)"] = "Editor WebM Ende-zu-Ende (Bild-Audio → A_OPUS-Spur)";
+    t["hasAudioMetadata()==false (音频条目丢失)"] = "hasAudioMetadata()==false (Audioeintrag verloren)";
+    t["hasAudioTrack false (帧级音频未进webm)"] = "hasAudioTrack false (Bild-Audio nicht im WebM)";
+    t["hw encode pipeline (环境无AV1 MFT能力, 已回退软编)"] = "HW-Encode-Pipeline (keine AV1-MFT-Fähigkeit, Software-Rückfall)";
+    t["libavif无法解码自研muxer容器"] = "libavif kann den eigenen Muxer-Container nicht dekodieren";
+    t["metadata.json(.fcc.json)内容不符"] = "metadata.json(.fcc.json) Inhalt stimmt nicht überein";
+    t["multires anim frames (画布化序列保存+往返)"] = "multires anim frames (Canvas-serialisierte Speicherung + Roundtrip)";
+    t["muxer循环复用展开(3帧0.6s→1.0s=5帧, 只编码3帧)"] = "Muxer-Schleifen-Replikation (3 Bilder 0,6s→1,0s=5, nur 3 kodiert)";
+    t["saveFcpFile false (帧尺寸≠画布被拒)"] = "saveFcpFile false (Bildgröße ≠ Canvas abgelehnt)";
+    t["saveFcpFile(带元数据) false"] = "saveFcpFile(mit Metadaten) false";
+    t["saveFcpFile(带帧级元数据) false"] = "saveFcpFile(mit Bild-Metadaten) false";
+    t["saveFcpFile(无anim) false"] = "saveFcpFile(ohne anim) false";
+    t["保存文件读取失败"] = "Lesen der gespeicherten Datei fehlgeschlagen";
+    t["元数据条目name/type/data不一致"] = "Metadateneintrag Name/Typ/Daten stimmen nicht überein";
+    t["动画帧层属性/单独编码错误"] = "Fehler bei Animations-Bildebenen-Attributen / Einzelkodierung";
+    t["动画序列编码失败"] = "Animationssequenz-Kodierung fehlgeschlagen";
+    t["包数不符(应50)"] = "Paketanzahl falsch (sollte 50 sein)";
+    t["合成R=%d 期望≈%d"] = "Komposit R=%d erwartet ≈%d";
+    t["子集0.15s后R=%d应≈帧2(%d)"] = "Subset R=%d nach 0,15s sollte ≈ Bild2(%d) sein";
+    t["子集帧数%d≠2"] = "Subset-Bildanzahl %d ≠ 2";
+    t["子集循环未回帧0"] = "Subset-Schleife kehrte nicht zu Bild 0 zurück";
+    t["尺寸/帧数不符"] = "Größe/Bildanzahl stimmt nicht überein";
+    t["尺寸不符"] = "Größe stimmt nicht überein";
+    t["帧内容不符"] = "Bildinhalt stimmt nicht überein";
+    t["帧层数/属性/src序列引用不符"] = "Bildebenen-Anzahl/Attribute/src-Sequenz-Referenzen falsch";
+    t["帧数%d≠%d"] = "Bildanzahl %d ≠ %d";
+    t["帧数不符"] = "Bildanzahl stimmt nicht überein";
+    t["帧数应5(复用展开)"] = "Bildanzahl sollte 5 sein (Schleifen-Replikation)";
+    t["帧数应5(循环扩展)"] = "Bildanzahl sollte 5 sein (Schleifen-Erweiterung)";
+    t["帧时长不符"] = "Bilddauer stimmt nicht überein";
+    t["帧级元数据分发/往返不一致"] = "Bild-Metadaten-Verteilung/Roundtrip inkonsistent";
+    t["应判定为动画"] = "sollte als animiert erkannt werden";
+    t["往返帧数不符"] = "Roundtrip-Bildanzahl stimmt nicht überein";
+    t["总长应=动画0.6s(截断)"] = "Gesamtlänge sollte = Animation 0,6s sein (abgeschnitten)";
+    t["总长应=音轨1.0s"] = "Gesamtlänge sollte = Audio 1,0s sein";
+    t["总长应=音轨1.0s(循环)"] = "Gesamtlänge sollte = Audio 1,0s sein (Schleife)";
+    t["插值R=%d 期望≈%.1f"] = "interpoliert R=%d erwartet ≈%.1f";
+    t["无元数据fcp应加载成功且items为空"] = "fcp ohne Metadaten sollte mit leeren items laden";
+    t["混音器循环+帧级重触发"] = "Mixer-Schleife + Bild-Level-Neuauslösung";
+    t["混音器循环模式('*'音轨1.0s为准)"] = "Mixer-Schleifenmodus ('*'-Audio 1,0s als Referenz)";
+    t["混音器截断模式(音频1.0s→0.6s截断)"] = "Mixer-Abschneidemodus (Audio 1,0s→0,6s abgeschnitten)";
+    t["画布尺寸错误"] = "Canvas-Größe falsch";
+    t["硬编往返平均漂移>=12"] = "HW-Encode-Roundtrip-Durchschnittsdrift >= 12";
+    t["硬解像素漂移过大"] = "Pixel-Drift der HW-Dekodierung zu groß";
+    t["硬解帧数不符"] = "HW-Dekodier-Bildanzahl stimmt nicht überein";
+    t["自研muxer输出非AVIF(ftyp校验失败)"] = "eigene Muxer-Ausgabe ist kein AVIF (ftyp-Prüfung fehlgeschlagen)";
+    t["视频轨尺寸/帧数不符"] = "Videospur-Größe/Bildanzahl stimmt nicht überein";
+    t["视频轨解码异常"] = "Videospur-Dekodierfehler";
+    t["解码帧数不符"] = "dekodierte Bildanzahl stimmt nicht überein";
+    t["读取失败"] = "Lesen fehlgeschlagen";
+    t["起播帧R=%d≠帧2(%d)"] = "Startbild R=%d ≠ Bild2(%d)";
+    t["造测试fcp失败"] = "Test-fcp konnte nicht erstellt werden";
+    t["静态合成R=%d应≈首帧(%d)"] = "statisches Komposit R=%d sollte ≈ erstes Bild(%d) sein";
+    t["非动画fcp误判为动画"] = "nicht-animiertes fcp fälschlich als animiert erkannt";
+    t["首帧像素(%d,%d,%d)≠帧0"] = "Pixel des ersten Bildes (%d,%d,%d) ≠ Bild0";
   }
 
   // ---- Español (es_ES) ----
@@ -5404,9 +6077,157 @@ void I18n::initDefaults() {
 
     // --- Phase 2b: additional UI keys ---
     t["声浪"] = "Onda";
+    t["声场"] = "Campo sonoro";
     t["径向"] = "Radial";
     t["线性"] = "Lineal";
     t["角度"] = "Ángulo";
+
+    // --- CLI output (非log命令行输出) ---
+    t["CLI_HELP"] =
+        "fcc %s (%s) — visor de imágenes ligero\n" "\n" "Uso:\n" "  fcc <ruta de imagen|directorio> [opciones]\n" "  fcc python <command>     Scripts Python / gestión de pip\n" "\n" "Opciones:\n" "  --convert <salida>       Conversión de formato (sin UI), la extensión decide el formato\n" "  --quality <N>            Calidad JPEG/WebP 1-100 (por defecto 95)\n" "  --gen-shader-cache [dir] Precompilar caché HLSL nativa (para instalación/build)\n" "  --gen-gl-shader-cache [dir] Precompilar caché GL de shaders de partículas (para instalación/build)\n" "  --shader_cache           Generar caché en .cache\\shader_cache junto al exe\n" "  --associate_file_types[=ext1,ext2,...]  Asociar tipos de archivo multimedia y salir (sin argumento = todos)\n" "  --unassociate_file_types Quitar todas las asociaciones de archivos multimedia y salir\n" "  --desktop-wallpaper-off  Desactivar modo fondo de escritorio y restaurar el fondo del sistema, luego salir (desinstalador)\n" "  --shot <salida.png>      Modo captura\n" "  --screenshot             Modo captura de pantalla (atajo global)\n" "  --auto-test              Prueba automatizada (render de partículas de insectos)\n" "  --test-all               Suite completa de pruebas\n" "  --log-positions          Registrar posiciones\n" "  --no-exit                No salir automáticamente\n" "  --cpu                    Forzar soft body por CPU (sin límite de FPS; evidencia arriba a la izquierda)\n" "  --always-clothes         Solo imágenes fijas + tela de imagen completa forzada; nunca mostrar imagen plana hasta que la tela esté lista\n" "  -h, --help               Mostrar ayuda\n" "\n" "Formatos admitidos: PNG JPEG WebP BMP TIFF GIF TGA PCX\n";
+    t["声浪/声场设置"] = "Ajustes de onda sonora / campo sonoro";
+    t["错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n"] = "Error: no se pudo cargar d3dcompiler (se requiere d3dcompiler_47.dll)\n";
+    t["生成 shader cache → %s\n"] = "Generando caché de shaders → %s\n";
+    t["完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n"] = "Hecho: render %d, softbody %d, ripples %d  (total %d/%d, %.0f ms)\n";
+    t["生成 GL shader cache (粒子系统) → %s\\gl\\\n"] = "Generando caché GL de shaders (partículas) → %s\\gl\\\n";
+    t["GL shader cache 完成: hits=%d misses=%d (%.0f ms)\n"] = "Caché GL de shaders lista: hits=%d misses=%d (%.0f ms)\n";
+    t["GL shader cache 完成: hits=%d misses=%d\n"] = "Caché GL de shaders lista: hits=%d misses=%d\n";
+    t["Atlas cache 已保存 → %s\n"] = "Caché Atlas guardada → %s\n";
+    t["Worley cache 已保存 → %s\n"] = "Caché Worley guardada → %s\n";
+    t["Perlin cache 已保存 → %s\n"] = "Caché Perlin guardada → %s\n";
+    t["Mesh cache 已保存 → %s\n"] = "Caché Mesh guardada → %s\n";
+    t["GL shader cache WARNING: 粒子系统初始化失败\n"] = "Caché GL de shaders AVISO: fallo al inicializar partículas\n";
+    t["GL shader cache WARNING: imgl3wInit 失败\n"] = "Caché GL de shaders AVISO: fallo imgl3wInit\n";
+    t["GL shader cache WARNING: 无法创建 GL 4.3 上下文\n"] = "Caché GL de shaders AVISO: no se pudo crear el contexto GL 4.3\n";
+    t["错误: 未指定输出目录, 也无法确定默认 shader_cache 目录\n"] = "Error: no se especificó directorio de salida, directorio shader_cache predeterminado no disponible\n";
+    t["错误: glfwInit 失败\n"] = "Error: fallo glfwInit\n";
+    t["错误: 无法创建 GL 4.3 上下文\n"] = "Error: no se pudo crear el contexto GL 4.3\n";
+    t["错误: imgl3wInit 失败\n"] = "Error: fallo imgl3wInit\n";
+    t["注册文件类型关联...\n"] = "Registrando asociaciones de archivos...\n";
+    t["文件类型关联完成\n"] = "Asociaciones de archivos registradas\n";
+    t["取消文件类型关联...\n"] = "Quitando asociaciones de archivos...\n";
+    t["文件类型关联已取消\n"] = "Asociaciones de archivos quitadas\n";
+    t["关闭桌面背景模式...\n"] = "Desactivando modo fondo de escritorio...\n";
+    t["桌面背景模式已关闭\n"] = "Modo fondo de escritorio desactivado\n";
+    t["粒子系统初始化: %s\n"] = "Inicialización de partículas: %s\n";
+    t["详见 C:\\Tools\\fcc\\particle_shader_error.txt\n"] = "Ver C:\\Tools\\fcc\\particle_shader_error.txt\n";
+    t["烟花 90 帧 update/render: OK\n"] = "Fuegos artificiales 90 fotogramas update/render: OK\n";
+    t["错误: %s\n"] = "Error: %s\n";
+    t["错误: --edit-fcp-test 需要指定 .fcp 动画文件\n"] = "Error: --edit-fcp-test requiere un archivo de animación .fcp\n";
+    t["错误: --convert 需要指定源图片路径\n"] = "Error: --convert requiere una ruta de imagen de origen\n";
+    t["错误: --always-clothes 不支持音乐文件: %s\n"] = "Error: --always-clothes no admite archivos de música: %s\n";
+    t["错误: --always-clothes 不支持视频文件: %s\n"] = "Error: --always-clothes no admite archivos de vídeo: %s\n";
+    t["错误: --always-clothes 不支持动图 GIF: %s\n"] = "Error: --always-clothes no admite GIF animados: %s\n";
+    t["MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n请在设置中启用MPV插件后重启程序。\n"] = "Plugin MPV no disponible (fcc_mpv_plugin.dll), no se pueden reproducir medios: %s\nActive el plugin MPV en los ajustes y reinicie.\n";
+    t["MPV插件不可用 (fcc_mpv_plugin.dll)，无法播放媒体: %s\n"] = "Plugin MPV no disponible (fcc_mpv_plugin.dll), no se pueden reproducir medios: %s\n";
+    t["错误: --always-clothes 未找到可做全图布料的静止图 (已排除视频/音乐/GIF): %s\n"] = "Error: --always-clothes no encontró imagen fija apta para tela de imagen completa (vídeo/música/GIF excluidos): %s\n";
+    t["错误: --always-clothes 当前项无法做全图布料\n"] = "Error: --always-clothes: el elemento actual no es apto para tela de imagen completa\n";
+    t["错误: 源文件不存在: %s\n"] = "Error: el archivo de origen no existe: %s\n";
+    t["错误: 不支持编码此格式（仅 PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR）: %s\n"] = "Error: formato de salida no admitido (solo PNG/JPEG/BMP/TGA/WebP/AVIF/FCP/CUR/ANI/XCUR): %s\n";
+    t["转换: %s → %s\n"] = "Convirtiendo: %s → %s\n";
+    t["错误: 解码失败: %s\n"] = "Error: fallo al decodificar: %s\n";
+    t["  解码完成: %d帧 %dx%d\n"] = "  Decodificado: %d fotogramas %dx%d\n";
+    t["错误: ANI 编码失败\n"] = "Error: fallo de codificación ANI\n";
+    t["错误: 无法创建文件\n"] = "Error: no se pudo crear el archivo\n";
+    t["  编码完成: %s (%lld bytes, %d帧)\n"] = "  Codificado: %s (%lld bytes, %d fotogramas)\n";
+    t["警告: 动画帧提取失败，回退到单帧\n"] = "Aviso: fallo al extraer fotogramas animados, se usa un solo fotograma\n";
+    t["错误: Animated WebP 编码失败: %s\n"] = "Error: fallo de codificación WebP animado: %s\n";
+    t["  编码完成: %s (%lld bytes, %d帧动画)\n"] = "  Codificado: %s (%lld bytes, animación de %d fotogramas)\n";
+    t["  编码完成: %s (%lld bytes, %d帧AVIF序列)\n"] = "  Codificado: %s (%lld bytes, secuencia AVIF de %d fotogramas)\n";
+    t["错误: AVIF 序列编码失败\n"] = "Error: fallo de codificación de secuencia AVIF\n";
+    t["错误: FCP动画无有效帧层: %s\n"] = "Error: la animación FCP no tiene capas de fotogramas válidas: %s\n";
+    t["  FCP解码完成: %d帧 %dx%d (fps=%.2f)\n"] = "  FCP decodificado: %d fotogramas %dx%d (fps=%.2f)\n";
+    t["  音轨: %zu条音频 → %zu Opus包 (%.2fs, %s)\n"] = "  Audio: %zu clips → %zu paquetes Opus (%.2fs, %s)\n";
+    t["动画循环"] = "animación en bucle";
+    t["音轨截断"] = "audio truncado";
+    t["  循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n"] = "  Bucle: animación %.2fs repetida → %.2fs (alineada al audio)\n";
+    t["错误: WebM 编码失败: %s\n"] = "Error: fallo de codificación WebM: %s\n";
+    t["警告: FCP解析失败或非动画, 回退通用路径\n"] = "Aviso: fallo al analizar FCP o no animado, se usa la ruta genérica\n";
+    t["  编码完成: %s (%lld bytes, %d帧%s, %s)\n"] = "  Codificado: %s (%lld bytes, %d fotogramas%s, %s)\n";
+    t["+Opus音轨"] = "+audio Opus";
+    t["  编码完成: %s (%lld bytes, %d帧, %s)\n"] = "  Codificado: %s (%lld bytes, %d fotogramas, %s)\n";
+    t["错误: 解码失败: %s (pixels=%p w=%d h=%d)\n"] = "Error: fallo al decodificar: %s (pixels=%p w=%d h=%d)\n";
+    t["  解码完成: %dx%d\n"] = "  Decodificado: %dx%d\n";
+    t["错误: %s: %s\n"] = "Error: %s: %s\n";
+    t["  编码完成: %s (%lld bytes)\n"] = "  Codificado: %s (%lld bytes)\n";
+
+    // --- CLI self-test output (自测输出) ---
+    t["0.12s后R=%d应≈帧1(%d)"] = "R=%d tras 0.12s debería ≈ fotograma1(%d)";
+    t["AV1硬件编码管线 (MF MFT + 自研AVIF muxer)"] = "Pipeline de codificación HW AV1 (MF MFT + muxer AVIF propio)";
+    t["AV1硬件解码管线 (MF AV1 MFT)"] = "Pipeline de decodificación HW AV1 (MF AV1 MFT)";
+    t["AV双轨mux + audio track"] = "Mux AV doble pista + pista de audio";
+    t["AV双轨视频解码"] = "Decodificación de vídeo AV doble pista";
+    t["Opus包数应30"] = "El número de paquetes Opus debería ser 30";
+    t["Opus包数应50"] = "El número de paquetes Opus debería ser 50";
+    t["[avif-selftest] hw-decode: %zu帧, avgDiff(硬解vs原图)=%.2f, soft=%s\n"] = "[avif-selftest] hw-decode: %zu fotogramas, avgDiff(HW vs original)=%.2f, soft=%s\n";
+    t["[avif-selftest] hw-decode不可用, 跳过硬解用例(检测=%s)\n"] = "[avif-selftest] hw-decode no disponible, prueba HW omitida (detectado=%s)\n";
+    t["[avif-selftest] hw-enc init不可用(%s), 软编回退路径生效\n"] = "[avif-selftest] init hw-enc no disponible (%s), repliegue a codificación por software\n";
+    t["[avif-selftest] hw-enc: %zu字节 → 软解%d帧 avgDiff=%.2f\n"] = "[avif-selftest] hw-enc: %zu bytes → %d fotogramas decodificados por software avgDiff=%.2f\n";
+    t["[avif-selftest] hw-enc: 软解%zu帧(期望%d)\n"] = "[avif-selftest] hw-enc: %zu fotogramas decodificados por software (esperado %d)\n";
+    t["[avif-selftest] hw-encode不可用, 跳过硬编用例\n"] = "[avif-selftest] hw-encode no disponible, prueba de codificación HW omitida\n";
+    t["[avif-selftest] hw-enc容器: %zu字节, 软解失败: %s\n"] = "[avif-selftest] contenedor hw-enc: %zu bytes, fallo de decodificación por software: %s\n";
+    t["[avif-selftest] hw: %zu帧(期望%d)\n"] = "[avif-selftest] hw: %zu fotogramas (esperado %d)\n";
+    t["[webm-selftest] 编码: %zu字节 (%s)\n"] = "[webm-selftest] codificado: %zu bytes (%s)\n";
+    t["[webm-selftest] 音轨编码不可用: %s (跳过)\n"] = "[webm-selftest] codificación de pista de audio no disponible: %s (omitida)\n";
+    t["[webm-selftest] 首帧: avgDiff=%.2f maxDiff=%d\n"] = "[webm-selftest] primer fotograma: avgDiff=%.2f maxDiff=%d\n";
+    t["decodeAnimatedFrames(.fcp) 全帧导入"] = "decodeAnimatedFrames(.fcp) todos los fotogramas importados";
+    t["decodeAnimatedFrames(.fcp)帧数≠3"] = "decodeAnimatedFrames(.fcp) número de fotogramas ≠ 3";
+    t["editor WebM循环('*'音频→帧序列循环5帧)"] = "editor WebM bucle (audio '*' → secuencia en bucle de 5 fotogramas)";
+    t["editor WebM端到端(帧级音频→A_OPUS音轨)"] = "editor WebM extremo a extremo (audio por fotograma → pista A_OPUS)";
+    t["hasAudioMetadata()==false (音频条目丢失)"] = "hasAudioMetadata()==false (entrada de audio perdida)";
+    t["hasAudioTrack false (帧级音频未进webm)"] = "hasAudioTrack false (audio por fotograma no está en el webm)";
+    t["hw encode pipeline (环境无AV1 MFT能力, 已回退软编)"] = "pipeline de codificación HW (sin capacidad AV1 MFT, repliegue a software)";
+    t["libavif无法解码自研muxer容器"] = "libavif no puede decodificar el contenedor del muxer propio";
+    t["metadata.json(.fcc.json)内容不符"] = "metadata.json(.fcc.json) contenido no coincide";
+    t["multires anim frames (画布化序列保存+往返)"] = "fotogramas anim multirresolución (guardado serializado a lienzo + ida y vuelta)";
+    t["muxer循环复用展开(3帧0.6s→1.0s=5帧, 只编码3帧)"] = "muxer replicación en bucle (3 fotogramas 0.6s→1.0s=5, solo 3 codificados)";
+    t["saveFcpFile false (帧尺寸≠画布被拒)"] = "saveFcpFile false (tamaño de fotograma ≠ lienzo rechazado)";
+    t["saveFcpFile(带元数据) false"] = "saveFcpFile(con metadatos) false";
+    t["saveFcpFile(带帧级元数据) false"] = "saveFcpFile(con metadatos de fotograma) false";
+    t["saveFcpFile(无anim) false"] = "saveFcpFile(sin anim) false";
+    t["保存文件读取失败"] = "fallo al leer el archivo guardado";
+    t["元数据条目name/type/data不一致"] = "entrada de metadatos name/type/data no coincide";
+    t["动画帧层属性/单独编码错误"] = "error de atributos de capa de fotograma animado / codificación independiente";
+    t["动画序列编码失败"] = "fallo al codificar la secuencia animada";
+    t["包数不符(应50)"] = "número de paquetes incorrecto (debería ser 50)";
+    t["合成R=%d 期望≈%d"] = "compuesto R=%d esperado ≈%d";
+    t["子集0.15s后R=%d应≈帧2(%d)"] = "subconjunto R=%d tras 0.15s debería ≈ fotograma2(%d)";
+    t["子集帧数%d≠2"] = "número de fotogramas del subconjunto %d ≠ 2";
+    t["子集循环未回帧0"] = "el bucle del subconjunto no volvió al fotograma 0";
+    t["尺寸/帧数不符"] = "tamaño/número de fotogramas no coincide";
+    t["尺寸不符"] = "el tamaño no coincide";
+    t["帧内容不符"] = "contenido del fotograma no coincide";
+    t["帧层数/属性/src序列引用不符"] = "número de capas/atributos/refs de secuencia src no coinciden";
+    t["帧数%d≠%d"] = "número de fotogramas %d ≠ %d";
+    t["帧数不符"] = "número de fotogramas no coincide";
+    t["帧数应5(复用展开)"] = "número de fotogramas debería ser 5 (replicación en bucle)";
+    t["帧数应5(循环扩展)"] = "número de fotogramas debería ser 5 (extensión en bucle)";
+    t["帧时长不符"] = "duración de fotograma no coincide";
+    t["帧级元数据分发/往返不一致"] = "distribución/ida y vuelta de metadatos de fotograma inconsistente";
+    t["应判定为动画"] = "debería detectarse como animado";
+    t["往返帧数不符"] = "número de fotogramas de ida y vuelta no coincide";
+    t["总长应=动画0.6s(截断)"] = "longitud total debería = animación 0.6s (truncada)";
+    t["总长应=音轨1.0s"] = "longitud total debería = audio 1.0s";
+    t["总长应=音轨1.0s(循环)"] = "longitud total debería = audio 1.0s (bucle)";
+    t["插值R=%d 期望≈%.1f"] = "interpolado R=%d esperado ≈%.1f";
+    t["无元数据fcp应加载成功且items为空"] = "fcp sin metadatos debería cargarse con items vacío";
+    t["混音器循环+帧级重触发"] = "bucle del mezclador + redisparo por fotograma";
+    t["混音器循环模式('*'音轨1.0s为准)"] = "modo bucle del mezclador (audio '*' 1.0s como referencia)";
+    t["混音器截断模式(音频1.0s→0.6s截断)"] = "modo truncado del mezclador (audio 1.0s→0.6s truncado)";
+    t["画布尺寸错误"] = "tamaño de lienzo incorrecto";
+    t["硬编往返平均漂移>=12"] = "deriva media de ida y vuelta por HW >= 12";
+    t["硬解像素漂移过大"] = "deriva de píxeles de la decodificación HW demasiado grande";
+    t["硬解帧数不符"] = "número de fotogramas de decodificación HW no coincide";
+    t["自研muxer输出非AVIF(ftyp校验失败)"] = "la salida del muxer propio no es AVIF (verificación ftyp falló)";
+    t["视频轨尺寸/帧数不符"] = "tamaño/número de fotogramas de la pista de vídeo no coincide";
+    t["视频轨解码异常"] = "error de decodificación de la pista de vídeo";
+    t["解码帧数不符"] = "número de fotogramas decodificados no coincide";
+    t["读取失败"] = "fallo de lectura";
+    t["起播帧R=%d≠帧2(%d)"] = "fotograma inicial R=%d ≠ fotograma2(%d)";
+    t["造测试fcp失败"] = "fallo al crear el fcp de prueba";
+    t["静态合成R=%d应≈首帧(%d)"] = "compuesto estático R=%d debería ≈ primer fotograma(%d)";
+    t["非动画fcp误判为动画"] = "fcp no animado detectado erróneamente como animado";
+    t["首帧像素(%d,%d,%d)≠帧0"] = "píxel del primer fotograma (%d,%d,%d) ≠ fotograma0";
   }
 
 

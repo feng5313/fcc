@@ -217,7 +217,7 @@ int fcpSelftestMain(const std::string& workDir) {
         anim.fps = 12.0;
         std::string p = tmpPath("multires.fcp");
         if (!saveFcpFile(p, W, H, layers, "", 95.f, &anim)) {
-            fail("multires-save", "saveFcpFile false (帧尺寸≠画布被拒)");
+            fail("multires-save", _("saveFcpFile false (帧尺寸≠画布被拒)"));
         } else {
             FcpDocument doc;
             if (!loadFcp(p, doc)) {
@@ -237,8 +237,8 @@ int fcpSelftestMain(const std::string& workDir) {
                         ok = (f0.w == W && f0.h == H);
                     } else ok = false;
                 }
-                if (ok) pass("multires anim frames (画布化序列保存+往返)");
-                else fail("multires-verify", "帧层数/属性/src序列引用不符");
+                if (ok) pass(_("multires anim frames (画布化序列保存+往返)"));
+                else fail("multires-verify", _("帧层数/属性/src序列引用不符"));
             }
         }
         remove(p.c_str());
@@ -268,13 +268,13 @@ int fcpSelftestMain(const std::string& workDir) {
         anim.fps = 12.0;
         std::string p = tmpPath("imp.fcp");
         if (!saveFcpFile(p, W, H, layers, "", 95.f, &anim)) {
-            fail("impfcp-save", "造测试fcp失败");
+            fail("impfcp-save", _("造测试fcp失败"));
         } else {
             std::vector<AnimFrameData> frames;
             extern bool decodeAnimatedFrames(const std::string& path,
                                              std::vector<AnimFrameData>& outFrames);
             if (!decodeAnimatedFrames(p, frames) || frames.size() != N) {
-                fail("impfcp-decode", "decodeAnimatedFrames(.fcp)帧数≠3");
+                fail("impfcp-decode", _("decodeAnimatedFrames(.fcp)帧数≠3"));
             } else {
                 bool ok = frames[0].w == W && frames[0].h == H;
                 // 帧内容: f*80 红通道(有损q95容差)
@@ -284,8 +284,8 @@ int fcpSelftestMain(const std::string& workDir) {
                         sum += std::abs((int)frames[f].rgba[i] - f * 80);
                     if (sum / (W * H) > 6.0) ok = false;
                 }
-                if (ok) pass("decodeAnimatedFrames(.fcp) 全帧导入");
-                else fail("impfcp-content", "帧内容不符");
+                if (ok) pass(_("decodeAnimatedFrames(.fcp) 全帧导入"));
+                else fail("impfcp-content", _("帧内容不符"));
             }
         }
         remove(p.c_str());
@@ -342,15 +342,15 @@ int fcpSelftestMain(const std::string& workDir) {
         }
         std::string p = tmpPath("meta.fcp");
         if (!saveFcpFile(p, W, H, layers, "{\"ts\":123}", 95.f, nullptr, metas)) {
-            fail("meta-save", "saveFcpFile(带元数据) false");
+            fail("meta-save", _("saveFcpFile(带元数据) false"));
         } else {
             FcpDocument doc;
             if (!loadFcp(p, doc)) {
                 fail("meta-load", "loadFcp false");
             } else if (!doc.hasAudioMetadata()) {
-                fail("meta-audio", "hasAudioMetadata()==false (音频条目丢失)");
+                fail("meta-audio", _("hasAudioMetadata()==false (音频条目丢失)"));
             } else if (doc.metadataJson != "{\"ts\":123}") {
-                fail("meta-fccjson", "metadata.json(.fcc.json)内容不符");
+                fail("meta-fccjson", _("metadata.json(.fcc.json)内容不符"));
             } else {
                 bool ok = (doc.metadataItems.size() == metas.size());
                 for (size_t i = 0; ok && i < metas.size(); i++) {
@@ -374,7 +374,7 @@ int fcpSelftestMain(const std::string& workDir) {
                     } else ok = false;
                 }
                 if (ok) pass("metadata items (text/binary/audio/256KB + light loader)");
-                else fail("meta-verify", "元数据条目name/type/data不一致");
+                else fail("meta-verify", _("元数据条目name/type/data不一致"));
             }
         }
         remove(p.c_str());
@@ -399,7 +399,7 @@ int fcpSelftestMain(const std::string& workDir) {
             if (loaded && doc.metadataItems.empty() && lightNoItems && items.empty())
                 pass("no-metadata backward compat (empty items, light=false)");
             else
-                fail("nometa-verify", "无元数据fcp应加载成功且items为空");
+                fail("nometa-verify", _("无元数据fcp应加载成功且items为空"));
         }
         remove(p.c_str());
     }
@@ -506,7 +506,7 @@ int fcpSelftestMain(const std::string& workDir) {
         anim.enabled = true;
         std::string p = tmpPath("framemeta.fcp");
         if (!saveFcpFile(p, W, H, layers, "", 95.f, &anim, fileMetas)) {
-            fail("framemeta-save", "saveFcpFile(带帧级元数据) false");
+            fail("framemeta-save", _("saveFcpFile(带帧级元数据) false"));
         } else {
             FcpDocument doc;
             if (!loadFcp(p, doc)) {
@@ -561,7 +561,7 @@ int fcpSelftestMain(const std::string& workDir) {
                     }
                 }
                 if (ok) pass("frame metadata roundtrip (layer frameMetadata + manifest frame)");
-                else fail("framemeta-verify", "帧级元数据分发/往返不一致");
+                else fail("framemeta-verify", _("帧级元数据分发/往返不一致"));
             }
         }
         remove(p.c_str());
