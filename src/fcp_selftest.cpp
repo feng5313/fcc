@@ -57,7 +57,7 @@ int fcpSelftestMain(const std::string& workDir) {
         anim.fps = 12.0;
         anim.interpolation = 1;
 
-        std::string p = tmpPath("anim.fcp");
+        std::string p = tmpPath("anim.fcc");
         if (!saveFcpFile(p, W, H, layers, "", 95.f, &anim)) {
             fail("anim-save", "saveFcpFile false");
         } else {
@@ -133,7 +133,7 @@ int fcpSelftestMain(const std::string& workDir) {
                 layers[1].rgba[i + 2] = (uint8_t)((x ^ y) * 5);
                 layers[1].rgba[i + 3] = 255;
             }
-        std::string p = tmpPath("multi.fcp");
+        std::string p = tmpPath("multi.fcc");
         if (!saveFcpFile(p, W, H, layers, "", 95.f)) {
             fail("multi-save", "saveFcpFile false");
         } else {
@@ -215,7 +215,7 @@ int fcpSelftestMain(const std::string& workDir) {
         FcpAnimSettings anim;
         anim.enabled = true;
         anim.fps = 12.0;
-        std::string p = tmpPath("multires.fcp");
+        std::string p = tmpPath("multires.fcc");
         if (!saveFcpFile(p, W, H, layers, "", 95.f, &anim)) {
             fail("multires-save", _("saveFcpFile false (帧尺寸≠画布被拒)"));
         } else {
@@ -244,7 +244,7 @@ int fcpSelftestMain(const std::string& workDir) {
         remove(p.c_str());
     }
 
-    // ---- 4. #7287: decodeAnimatedFrames 支持 .fcp (导入ani.fcp为图层全帧) ----
+    // ---- 4. #7287: decodeAnimatedFrames 支持 .fcc (导入ani.fcc为图层全帧) ----
     {
         // 先造一个3帧动画fcp
         const int W = 64, H = 64, N = 3;
@@ -266,7 +266,7 @@ int fcpSelftestMain(const std::string& workDir) {
         FcpAnimSettings anim;
         anim.enabled = true;
         anim.fps = 12.0;
-        std::string p = tmpPath("imp.fcp");
+        std::string p = tmpPath("imp.fcc");
         if (!saveFcpFile(p, W, H, layers, "", 95.f, &anim)) {
             fail("impfcp-save", _("造测试fcp失败"));
         } else {
@@ -274,7 +274,7 @@ int fcpSelftestMain(const std::string& workDir) {
             extern bool decodeAnimatedFrames(const std::string& path,
                                              std::vector<AnimFrameData>& outFrames);
             if (!decodeAnimatedFrames(p, frames) || frames.size() != N) {
-                fail("impfcp-decode", _("decodeAnimatedFrames(.fcp)帧数≠3"));
+                fail("impfcp-decode", _("decodeAnimatedFrames(.fcc)帧数≠3"));
             } else {
                 bool ok = frames[0].w == W && frames[0].h == H;
                 // 帧内容: f*80 红通道(有损q95容差)
@@ -284,7 +284,7 @@ int fcpSelftestMain(const std::string& workDir) {
                         sum += std::abs((int)frames[f].rgba[i] - f * 80);
                     if (sum / (W * H) > 6.0) ok = false;
                 }
-                if (ok) pass(_("decodeAnimatedFrames(.fcp) 全帧导入"));
+                if (ok) pass(_("decodeAnimatedFrames(.fcc) 全帧导入"));
                 else fail("impfcp-content", _("帧内容不符"));
             }
         }
@@ -340,7 +340,7 @@ int fcpSelftestMain(const std::string& workDir) {
                 lt.data[i] = (uint8_t)('a' + (i % 26));
             metas.push_back(std::move(lt));
         }
-        std::string p = tmpPath("meta.fcp");
+        std::string p = tmpPath("meta.fcc");
         if (!saveFcpFile(p, W, H, layers, "{\"ts\":123}", 95.f, nullptr, metas)) {
             fail("meta-save", _("saveFcpFile(带元数据) false"));
         } else {
@@ -388,7 +388,7 @@ int fcpSelftestMain(const std::string& workDir) {
         layers[0].fccType = "normal";
         layers[0].w = W; layers[0].h = H;
         layers[0].rgba.assign((size_t)W * H * 4, 0xff);
-        std::string p = tmpPath("nometa.fcp");
+        std::string p = tmpPath("nometa.fcc");
         if (!saveFcpFile(p, W, H, layers, "", 95.f)) {
             fail("nometa-save", "saveFcpFile false");
         } else {
@@ -421,7 +421,7 @@ int fcpSelftestMain(const std::string& workDir) {
             t.data.assign(s.begin(), s.end());
             metas.push_back(std::move(t));
         }
-        std::string p = tmpPath("writemeta.fcp");
+        std::string p = tmpPath("writemeta.fcc");
         std::string meta1 = "{\"ts\":100,\"rotation\":90}";
         if (!saveFcpFile(p, W, H, layers, meta1, 95.f, nullptr, metas)) {
             fail("writemeta-save", "saveFcpFile false");
@@ -504,7 +504,7 @@ int fcpSelftestMain(const std::string& workDir) {
         }
         FcpAnimSettings anim;
         anim.enabled = true;
-        std::string p = tmpPath("framemeta.fcp");
+        std::string p = tmpPath("framemeta.fcc");
         if (!saveFcpFile(p, W, H, layers, "", 95.f, &anim, fileMetas)) {
             fail("framemeta-save", _("saveFcpFile(带帧级元数据) false"));
         } else {

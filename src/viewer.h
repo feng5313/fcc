@@ -163,7 +163,7 @@ struct ViewerState {
     bool pendingCursorLoad = false;
     std::string pendingCursorPath;
 
-    // 内置 FCP 动画播放器 (.fcp 动画模式)
+    // 内置 FCP 动画播放器 (.fcc 动画模式)
     FcpAnimPlayer fcpPlayer;
     bool fcpFrameDirty = false;
     bool pendingFcpLoad = false;

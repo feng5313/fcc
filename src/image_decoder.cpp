@@ -1243,12 +1243,12 @@ PixelData decodeFileDownsampled(const std::string& path, int maxDim) {
     }
     // OpenRaster (.ora): ZIP包, 提取 mergedimage.png 解码
     // fcc自身保存的ora不含mergedimage.png(省空间), 需从stack.xml合成图层
-    if (ext == ".ora" || ext == ".fcp") {
+    if (ext == ".ora" || ext == ".fcc") {
         auto fdata_ora = readFileBytes(path);
         if (fdata_ora.empty()) return result;
         // FCP 格式: mimetype=image/x-fcp, 图层为webp/png, 走专用合成器
         // (#7272秒开: 静态显示只需首帧, 动画播放由FcpAnimPlayer渐进解码全帧)
-        if (ext == ".fcp") {
+        if (ext == ".fcc") {
             fcp::FcpDocument doc;
             if (fcp::parseFcp(fdata_ora.data(), fdata_ora.size(), doc, true)) {
                 std::vector<uint8_t> composited;
@@ -1632,7 +1632,7 @@ PixelData decodeFile(const std::string& path) {
         if (r.pixels) return r;
     }
     // OpenRaster (.ora): 与decodeFileDownsampled相同的合成逻辑
-    if (ext == ".ora" || ext == ".fcp") {
+    if (ext == ".ora" || ext == ".fcc") {
         PixelData r = decodeFileDownsampled(path, 0);
         if (r.pixels) return r;
     }
@@ -1883,8 +1883,8 @@ bool decodeAnimatedFrames(const std::string& path, std::vector<AnimFrameData>& o
         return !outFrames.empty();
     }
 
-    // --- FCP动画 (#7287导入ani.fcp为图层需全帧): FcpAnimPlayer全帧合成 ---
-    if (ext == ".fcp") {
+    // --- FCP动画 (#7287导入ani.fcc为图层需全帧): FcpAnimPlayer全帧合成 ---
+    if (ext == ".fcc") {
         if (!FcpAnimPlayer::isAnimatedFile(path)) return false;
         FcpAnimPlayer player;
         if (!player.load(path)) return false; // 同步load=等渐进全帧

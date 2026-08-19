@@ -1019,7 +1019,7 @@ bool FcpAnimPlayer::isAnimatedFile(const std::string& path) {
     if (dot == std::string::npos) return false;
     std::string ext = path.substr(dot);
     for (auto& c : ext) c = (char)tolower((unsigned char)c);
-    if (ext != ".fcp") return false;
+    if (ext != ".fcc") return false;
     // 读stack.xml检查 fcc_anim (不解码像素)
     auto bytes = readFileBytes(path);
     if (bytes.empty()) return false;

@@ -283,7 +283,7 @@ local MEDIA_EXTS = {
     [".webp"]=true, [".bmp"]=true, [".tga"]=true, [".tif"]=true,
     [".tiff"]=true, [".ico"]=true, [".svg"]=true, [".pcx"]=true,
     [".cur"]=true, [".ani"]=true, [".xcur"]=true, [".ora"]=true,
-    [".fcp"]=true, [".avif"]=true, [".heic"]=true, [".heif"]=true,
+    [".fcc"]=true, [".avif"]=true, [".heic"]=true, [".heif"]=true,
     -- videos
     [".mp4"]=true, [".mkv"]=true, [".avi"]=true, [".mov"]=true,
     [".wmv"]=true, [".flv"]=true, [".webm"]=true, [".m4v"]=true,

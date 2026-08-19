@@ -558,7 +558,7 @@ void MusicCover::buildDirectory(const std::string& musicPath) {
         ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tga", ".tif", ".tiff",
         ".ico", ".svg", ".pcx",
         ".cur", ".ani", ".xcur",
-        ".ora", ".fcp"
+        ".ora", ".fcc"
     };
 
     std::vector<fs::path> dirImages;

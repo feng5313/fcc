@@ -669,6 +669,7 @@ add_executable(fcc WIN32
     src/photo_editor/editor.cpp
     src/photo_editor/editor_paint.cpp
     src/photo_editor/editor_history.cpp
+    src/photo_editor/editor_save_dialog.cpp
     src/photo_editor/editor_ui.cpp
     src/photo_editor/editor_test.cpp
     src/photo_editor/editor_real_test.cpp

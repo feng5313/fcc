@@ -1350,8 +1350,8 @@ void I18n::initDefaults() {
         "See C:\\Tools\\fcc\\particle_shader_error.txt for details\n";
     t["烟花 90 帧 update/render: OK\n"] = "Fireworks 90 frames update/render: OK\n";
     t["错误: %s\n"] = "Error: %s\n";
-    t["错误: --edit-fcp-test 需要指定 .fcp 动画文件\n"] =
-        "Error: --edit-fcp-test requires a .fcp animation file\n";
+    t["错误: --edit-fcp-test 需要指定 .fcc 动画文件\n"] =
+        "Error: --edit-fcp-test requires a .fcc animation file\n";
     t["错误: --convert 需要指定源图片路径\n"] =
         "Error: --convert requires a source image path\n";
     t["错误: --always-clothes 不支持音乐文件: %s\n"] =
@@ -1431,8 +1431,8 @@ void I18n::initDefaults() {
     t["[webm-selftest] 编码: %zu字节 (%s)\n"] = "[webm-selftest] encoded: %zu bytes (%s)\n";
     t["[webm-selftest] 音轨编码不可用: %s (跳过)\n"] = "[webm-selftest] audio track encoding unavailable: %s (skipped)\n";
     t["[webm-selftest] 首帧: avgDiff=%.2f maxDiff=%d\n"] = "[webm-selftest] first frame: avgDiff=%.2f maxDiff=%d\n";
-    t["decodeAnimatedFrames(.fcp) 全帧导入"] = "decodeAnimatedFrames(.fcp) all frames imported";
-    t["decodeAnimatedFrames(.fcp)帧数≠3"] = "decodeAnimatedFrames(.fcp) frame count ≠ 3";
+    t["decodeAnimatedFrames(.fcc) 全帧导入"] = "decodeAnimatedFrames(.fcc) all frames imported";
+    t["decodeAnimatedFrames(.fcc)帧数≠3"] = "decodeAnimatedFrames(.fcc) frame count ≠ 3";
     t["editor WebM循环('*'音频→帧序列循环5帧)"] = "editor WebM loop ('*' audio → frame sequence loops to 5 frames)";
     t["editor WebM端到端(帧级音频→A_OPUS音轨)"] = "editor WebM end-to-end (frame audio → A_OPUS track)";
     t["hasAudioMetadata()==false (音频条目丢失)"] = "hasAudioMetadata()==false (audio entry lost)";
@@ -2555,7 +2555,7 @@ void I18n::initDefaults() {
     t["详见 C:\\Tools\\fcc\\particle_shader_error.txt\n"] = "詳細は C:\\Tools\\fcc\\particle_shader_error.txt\n";
     t["烟花 90 帧 update/render: OK\n"] = "花火90フレーム update/render: OK\n";
     t["错误: %s\n"] = "エラー: %s\n";
-    t["错误: --edit-fcp-test 需要指定 .fcp 动画文件\n"] = "エラー: --edit-fcp-test には.fcpアニメーションファイルの指定が必要\n";
+    t["错误: --edit-fcp-test 需要指定 .fcc 动画文件\n"] = "エラー: --edit-fcp-test には.fccアニメーションファイルの指定が必要\n";
     t["错误: --convert 需要指定源图片路径\n"] = "エラー: --convert には変換元画像パスの指定が必要\n";
     t["错误: --always-clothes 不支持音乐文件: %s\n"] = "エラー: --always-clothes 音楽ファイルは未対応: %s\n";
     t["错误: --always-clothes 不支持视频文件: %s\n"] = "エラー: --always-clothes 動画ファイルは未対応: %s\n";
@@ -2612,8 +2612,8 @@ void I18n::initDefaults() {
     t["[webm-selftest] 编码: %zu字节 (%s)\n"] = "[webm-selftest] エンコード: %zuバイト (%s)\n";
     t["[webm-selftest] 音轨编码不可用: %s (跳过)\n"] = "[webm-selftest] 音声トラックエンコード利用不可: %s (スキップ)\n";
     t["[webm-selftest] 首帧: avgDiff=%.2f maxDiff=%d\n"] = "[webm-selftest] 先頭フレーム: avgDiff=%.2f maxDiff=%d\n";
-    t["decodeAnimatedFrames(.fcp) 全帧导入"] = "decodeAnimatedFrames(.fcp) 全フレーム取り込み";
-    t["decodeAnimatedFrames(.fcp)帧数≠3"] = "decodeAnimatedFrames(.fcp) フレーム数≠3";
+    t["decodeAnimatedFrames(.fcc) 全帧导入"] = "decodeAnimatedFrames(.fcc) 全フレーム取り込み";
+    t["decodeAnimatedFrames(.fcc)帧数≠3"] = "decodeAnimatedFrames(.fcc) フレーム数≠3";
     t["editor WebM循环('*'音频→帧序列循环5帧)"] = "editor WebMループ('*'音声→フレーム列を5フレームにループ)";
     t["editor WebM端到端(帧级音频→A_OPUS音轨)"] = "editor WebMエンドツーエンド(フレーム音声→A_OPUSトラック)";
     t["hasAudioMetadata()==false (音频条目丢失)"] = "hasAudioMetadata()==false (音声エントリ消失)";
@@ -3740,7 +3740,7 @@ void I18n::initDefaults() {
     t["详见 C:\\Tools\\fcc\\particle_shader_error.txt\n"] = "Voir C:\\Tools\\fcc\\particle_shader_error.txt\n";
     t["烟花 90 帧 update/render: OK\n"] = "Feux d'artifice 90 images update/render : OK\n";
     t["错误: %s\n"] = "Erreur : %s\n";
-    t["错误: --edit-fcp-test 需要指定 .fcp 动画文件\n"] = "Erreur : --edit-fcp-test requiert un fichier animation .fcp\n";
+    t["错误: --edit-fcp-test 需要指定 .fcc 动画文件\n"] = "Erreur : --edit-fcp-test requiert un fichier animation .fcc\n";
     t["错误: --convert 需要指定源图片路径\n"] = "Erreur : --convert requiert un chemin d'image source\n";
     t["错误: --always-clothes 不支持音乐文件: %s\n"] = "Erreur : --always-clothes ne prend pas en charge les fichiers musicaux : %s\n";
     t["错误: --always-clothes 不支持视频文件: %s\n"] = "Erreur : --always-clothes ne prend pas en charge les fichiers vidéo : %s\n";
@@ -3797,8 +3797,8 @@ void I18n::initDefaults() {
     t["[webm-selftest] 编码: %zu字节 (%s)\n"] = "[webm-selftest] encodé : %zu octets (%s)\n";
     t["[webm-selftest] 音轨编码不可用: %s (跳过)\n"] = "[webm-selftest] encodage piste audio indisponible : %s (ignoré)\n";
     t["[webm-selftest] 首帧: avgDiff=%.2f maxDiff=%d\n"] = "[webm-selftest] première image : avgDiff=%.2f maxDiff=%d\n";
-    t["decodeAnimatedFrames(.fcp) 全帧导入"] = "decodeAnimatedFrames(.fcp) toutes images importées";
-    t["decodeAnimatedFrames(.fcp)帧数≠3"] = "decodeAnimatedFrames(.fcp) nombre d'images ≠ 3";
+    t["decodeAnimatedFrames(.fcc) 全帧导入"] = "decodeAnimatedFrames(.fcc) toutes images importées";
+    t["decodeAnimatedFrames(.fcc)帧数≠3"] = "decodeAnimatedFrames(.fcc) nombre d'images ≠ 3";
     t["editor WebM循环('*'音频→帧序列循环5帧)"] = "editor WebM boucle (audio '*' → séquence d'images bouclée à 5)";
     t["editor WebM端到端(帧级音频→A_OPUS音轨)"] = "editor WebM bout en bout (audio par image → piste A_OPUS)";
     t["hasAudioMetadata()==false (音频条目丢失)"] = "hasAudioMetadata()==false (entrée audio perdue)";
@@ -4927,7 +4927,7 @@ void I18n::initDefaults() {
     t["详见 C:\\Tools\\fcc\\particle_shader_error.txt\n"] = "Siehe C:\\Tools\\fcc\\particle_shader_error.txt\n";
     t["烟花 90 帧 update/render: OK\n"] = "Feuerwerk 90 Bilder update/render: OK\n";
     t["错误: %s\n"] = "Fehler: %s\n";
-    t["错误: --edit-fcp-test 需要指定 .fcp 动画文件\n"] = "Fehler: --edit-fcp-test erfordert eine .fcp-Animationsdatei\n";
+    t["错误: --edit-fcp-test 需要指定 .fcc 动画文件\n"] = "Fehler: --edit-fcp-test erfordert eine .fcc-Animationsdatei\n";
     t["错误: --convert 需要指定源图片路径\n"] = "Fehler: --convert erfordert einen Quellbildpfad\n";
     t["错误: --always-clothes 不支持音乐文件: %s\n"] = "Fehler: --always-clothes unterstützt keine Musikdateien: %s\n";
     t["错误: --always-clothes 不支持视频文件: %s\n"] = "Fehler: --always-clothes unterstützt keine Videodateien: %s\n";
@@ -4984,8 +4984,8 @@ void I18n::initDefaults() {
     t["[webm-selftest] 编码: %zu字节 (%s)\n"] = "[webm-selftest] kodiert: %zu Bytes (%s)\n";
     t["[webm-selftest] 音轨编码不可用: %s (跳过)\n"] = "[webm-selftest] Audiospur-Kodierung nicht verfügbar: %s (übersprungen)\n";
     t["[webm-selftest] 首帧: avgDiff=%.2f maxDiff=%d\n"] = "[webm-selftest] erstes Bild: avgDiff=%.2f maxDiff=%d\n";
-    t["decodeAnimatedFrames(.fcp) 全帧导入"] = "decodeAnimatedFrames(.fcp) alle Bilder importiert";
-    t["decodeAnimatedFrames(.fcp)帧数≠3"] = "decodeAnimatedFrames(.fcp) Bildanzahl ≠ 3";
+    t["decodeAnimatedFrames(.fcc) 全帧导入"] = "decodeAnimatedFrames(.fcc) alle Bilder importiert";
+    t["decodeAnimatedFrames(.fcc)帧数≠3"] = "decodeAnimatedFrames(.fcc) Bildanzahl ≠ 3";
     t["editor WebM循环('*'音频→帧序列循环5帧)"] = "Editor WebM-Schleife ('*'-Audio → Bildfolge zu 5 Bildern geloopt)";
     t["editor WebM端到端(帧级音频→A_OPUS音轨)"] = "Editor WebM Ende-zu-Ende (Bild-Audio → A_OPUS-Spur)";
     t["hasAudioMetadata()==false (音频条目丢失)"] = "hasAudioMetadata()==false (Audioeintrag verloren)";
@@ -6113,7 +6113,7 @@ void I18n::initDefaults() {
     t["详见 C:\\Tools\\fcc\\particle_shader_error.txt\n"] = "Ver C:\\Tools\\fcc\\particle_shader_error.txt\n";
     t["烟花 90 帧 update/render: OK\n"] = "Fuegos artificiales 90 fotogramas update/render: OK\n";
     t["错误: %s\n"] = "Error: %s\n";
-    t["错误: --edit-fcp-test 需要指定 .fcp 动画文件\n"] = "Error: --edit-fcp-test requiere un archivo de animación .fcp\n";
+    t["错误: --edit-fcp-test 需要指定 .fcc 动画文件\n"] = "Error: --edit-fcp-test requiere un archivo de animación .fcc\n";
     t["错误: --convert 需要指定源图片路径\n"] = "Error: --convert requiere una ruta de imagen de origen\n";
     t["错误: --always-clothes 不支持音乐文件: %s\n"] = "Error: --always-clothes no admite archivos de música: %s\n";
     t["错误: --always-clothes 不支持视频文件: %s\n"] = "Error: --always-clothes no admite archivos de vídeo: %s\n";
@@ -6170,8 +6170,8 @@ void I18n::initDefaults() {
     t["[webm-selftest] 编码: %zu字节 (%s)\n"] = "[webm-selftest] codificado: %zu bytes (%s)\n";
     t["[webm-selftest] 音轨编码不可用: %s (跳过)\n"] = "[webm-selftest] codificación de pista de audio no disponible: %s (omitida)\n";
     t["[webm-selftest] 首帧: avgDiff=%.2f maxDiff=%d\n"] = "[webm-selftest] primer fotograma: avgDiff=%.2f maxDiff=%d\n";
-    t["decodeAnimatedFrames(.fcp) 全帧导入"] = "decodeAnimatedFrames(.fcp) todos los fotogramas importados";
-    t["decodeAnimatedFrames(.fcp)帧数≠3"] = "decodeAnimatedFrames(.fcp) número de fotogramas ≠ 3";
+    t["decodeAnimatedFrames(.fcc) 全帧导入"] = "decodeAnimatedFrames(.fcc) todos los fotogramas importados";
+    t["decodeAnimatedFrames(.fcc)帧数≠3"] = "decodeAnimatedFrames(.fcc) número de fotogramas ≠ 3";
     t["editor WebM循环('*'音频→帧序列循环5帧)"] = "editor WebM bucle (audio '*' → secuencia en bucle de 5 fotogramas)";
     t["editor WebM端到端(帧级音频→A_OPUS音轨)"] = "editor WebM extremo a extremo (audio por fotograma → pista A_OPUS)";
     t["hasAudioMetadata()==false (音频条目丢失)"] = "hasAudioMetadata()==false (entrada de audio perdida)";

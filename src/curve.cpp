@@ -1621,14 +1621,14 @@ bool OverlayState::saveToMetadata(const std::string &imagePath) const {
   if (isEmbeddedKey)
     return false;
 
-  // #7407: .fcp文件 — 写内嵌metadata.json(编辑器保存时同源; 曲线/物理烘焙进fcp)
+  // #7407: .fcc文件 — 写内嵌metadata.json(编辑器保存时同源; 曲线/物理烘焙进fcc)
   {
     std::string ext = imagePath;
     auto dotPos = ext.find_last_of('.');
     if (dotPos != std::string::npos) {
       ext = ext.substr(dotPos);
       for (auto &c : ext) c = (char)tolower((unsigned char)c);
-      if (ext == ".fcp") {
+      if (ext == ".fcc") {
         saveToJson(imagePath);   // 先落sidecar确保数据最新
         json imgObj = loadImageJsonObj(imagePath);
         if (imgObj.empty()) return false;
@@ -1825,7 +1825,7 @@ void OverlayState::load(const std::string &imagePath) {
   int64_t jsonTs = jsonHasEdits ? getImageTimestampFromFccJson(imagePath) : 0;
 
   // 先读取文件元数据 (一次读取, 同时用于时间戳比较和数据解析)
-  // #7407: .fcp文件读内嵌metadata.json(编辑器保存时自动嵌入的.fcc.json数据)
+  // #7407: .fcc文件读内嵌metadata.json(编辑器保存时自动嵌入的.fcc.json数据)
   std::string meta;
   if (image_meta::supportsMetadata(imagePath))
     meta = image_meta::readMeta(imagePath);
@@ -1835,7 +1835,7 @@ void OverlayState::load(const std::string &imagePath) {
     if (dotPos != std::string::npos) {
       ext = ext.substr(dotPos);
       for (auto &c : ext) c = (char)tolower((unsigned char)c);
-      if (ext == ".fcp")
+      if (ext == ".fcc")
         meta = fcp::loadFcpMetadata(imagePath);   // ZIP轻量读(零像素解码)
     }
   }

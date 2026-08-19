@@ -158,7 +158,7 @@ static Fmt fmtFromExt(const std::string& ext) {
     else if (e == ".webp")                 return Fmt::WebP;
     else if (e == ".avif")                 return Fmt::AVIF;
     else if (e == ".webm")                 return Fmt::WebM;
-    else if (e == ".fcp")                  return Fmt::FCP;
+    else if (e == ".fcc")                  return Fmt::FCP;
     else if (e == ".cur")                  return Fmt::CUR;
     else if (e == ".ani")                  return Fmt::ANI;
     else if (e == ".xcur")                 return Fmt::XCUR;
@@ -292,7 +292,7 @@ static bool doEncode(const std::wstring& outPathW, const uint8_t* rgba,
             srcExt = srcExt.substr(sdot);
             std::transform(srcExt.begin(), srcExt.end(), srcExt.begin(), ::tolower);
         }
-        if (srcExt == ".ora" || srcExt == ".fcp") {
+        if (srcExt == ".ora" || srcExt == ".fcc") {
             fcp::FcpDocument doc;
             if (fcp::loadOraOrFcp(srcPathUtf8, doc) && doc.loaded && !doc.layers.empty()) {
                 std::string outUtf8 = pathToUtf8(fs::path(outPathW));
@@ -714,7 +714,7 @@ bool convertImage(const std::string& srcPath, const std::string& dstPath, int jp
         {
             std::string se = srcFs.extension().string();
             std::transform(se.begin(), se.end(), se.begin(), ::tolower);
-            if (se == ".fcp") {
+            if (se == ".fcc") {
                 fcp::FcpDocument doc;
                 if (fcp::loadFcp(srcPath, doc) && doc.anim.enabled && !doc.layers.empty()) {
                     // 动画帧层(按stack.xml顺序=播放顺序); 帧像素铺画布(左上对齐)
@@ -934,7 +934,7 @@ bool showSaveAsDialog() {
         L"WebP \x56fe\x7247 (*.webp)\0"         L"*.webp\0"
         L"AVIF \x56fe\x7247 (*.avif)\0"         L"*.avif\0"
         L"WebM \x89c6\x9891 (*.webm)\0"         L"*.webm\0"
-        L"FCP \x591a\x5c42 (*.fcp)\0"           L"*.fcp\0"
+        L"FCC \x591a\x5c42 (*.fcc)\0"           L"*.fcc\0"
         L"BMP \x56fe\x7247 (*.bmp)\0"           L"*.bmp\0"
         L"TGA \x56fe\x7247 (*.tga)\0"           L"*.tga\0"
         L"CUR \x5149\x6807 (*.cur)\0"           L"*.cur\0"

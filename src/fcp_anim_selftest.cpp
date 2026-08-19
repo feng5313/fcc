@@ -70,7 +70,7 @@ int fcpAnimSelftestMain(const std::string& workDir) {
     anim.interpolation = 1;
 
     // ---- 1. 保存 + isAnimatedFile 判定 ----
-    std::string p = tmpPath("anim.fcp");
+    std::string p = tmpPath("anim.fcc");
     if (!saveFcpFile(p, W, H, layers, "", 95.f, &anim)) {
         fail("anim-save", "saveFcpFile false");
         return fails;
@@ -227,7 +227,7 @@ int fcpAnimSelftestMain(const std::string& workDir) {
 
     // ---- 7. 非动画模式保存: 动画帧层单独编码 + 静态合成不叠帧 ----
     {
-        std::string p2 = tmpPath("static.fcp");
+        std::string p2 = tmpPath("static.fcc");
         // anim=nullptr → 序列不打包, 动画帧层单独编码
         if (!saveFcpFile(p2, W, H, layers, "", 95.f, nullptr)) {
             fail("static-save", _("saveFcpFile(无anim) false"));
@@ -272,7 +272,7 @@ int fcpAnimSelftestMain(const std::string& workDir) {
     // 清理临时文件 (FCC_ST_KEEP=1 保留供看图模式端到端验证)
     if (!getenv("FCC_ST_KEEP")) {
         std::remove(p.c_str());
-        std::remove(tmpPath("static.fcp").c_str());
+        std::remove(tmpPath("static.fcc").c_str());
     }
 
     if (fails == 0)
