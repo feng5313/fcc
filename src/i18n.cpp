@@ -801,10 +801,6 @@ void I18n::initDefaults() {
     t["随机"] = "Random";
     t["变体1"] = "V1"; t["变体2"] = "V2"; t["变体3"] = "V3"; t["变体4"] = "V4"; t["变体5"] = "V5";
     t["变体6"] = "V6"; t["变体7"] = "V7"; t["变体8"] = "V8"; t["变体9"] = "V9"; t["变体10"] = "V10";
-    t["方块(Box)"] = "Box";
-    t["球体(Sphere)"] = "Sphere";
-    t["圆盘(Disk)"] = "Disk";
-    t["锥体(Cone)"] = "Cone";
     t["发射形状"] = "Shape";
     t["重力"] = "Gravity";
     t["质量"] = "Mass";
@@ -819,9 +815,7 @@ void I18n::initDefaults() {
     t["微风系数"] = "Breeze";
     t["声浪系数"] = "Airwave";
     t["碰撞"] = "Collision";
-    t["像素碰撞(反弹图像边界)"] = "Pixel Collision";
-    t["活跃粒子: %d / %d"] = "Active: %d / %d";
-    t["发射累积: %d"] = "Emit Acc: %d";
+    t["像素碰撞"] = "Pixel Collision";
     t["未命名"] = "Untitled";
     t["未知预设"] = "Unknown Preset";
     t["未知"] = "Unknown";
@@ -834,23 +828,15 @@ void I18n::initDefaults() {
     t["云雾"] = "Cloud"; t["蒸汽/云雾"] = "Cloud";
     t["烟雾"] = "Smoke"; t["烟花"] = "Firework";
     t["水花"] = "Splash"; t["水波"] = "Ripple";
-    t[" 忽略"] = " (ignored)";
-    t["飞溅力度"] = "Splash Force";
-    t["飞沫密度"] = "Droplet Density";
-    t["溅射范围"] = "Splash Radius";
-    t["环数量"] = "Ring Count";
-    t["清晰度"] = "Sharpness";
-    t["扩散速度"] = "Spread Speed";
+    t["昆虫"] = "Insect";
+    t["标准"] = "Standard";
     // VFX panel labels
     t["特效参数"] = "VFX Params";
     t["雨痕长度"] = "Streak Length";
     t["水花强度"] = "Splash";
-    t["水波范围"] = "Ripple";
     t["蓬松度"] = "Fluffiness";
     t["闪光"] = "Sparkle";
     t["翻滚"] = "Tumble";
-    t["电弧长度"] = "Bolt Length";
-    t["曲折度"] = "Jaggedness";
     t["分叉"] = "Branching";
     t["火焰强度"] = "Fire Intensity";
     t["湍流"] = "Turbulence";
@@ -859,6 +845,8 @@ void I18n::initDefaults() {
     t["柔软度"] = "Softness";
     t["升腾"] = "Rise";
     t["烟雾密度"] = "Smoke Density";
+    t["升腾速度"] = "Rise Speed";
+    t["扩散速度"] = "Spread Speed";
     t["暗度"] = "Darkness";
     t["扩散"] = "Spread";
     t["强度"] = "Intensity";
@@ -907,16 +895,28 @@ void I18n::initDefaults() {
     t["乌云02"] = "DarkCloud02";
     t["雾气01"] = "Mist01";
     t["雾气02"] = "Mist02";
-    t["黑烟01"] = "BlackSmoke01";
-    t["黑烟02"] = "BlackSmoke02";
-    t["灰烟01"] = "GreySmoke01";
-    t["灰烟02"] = "GreySmoke02";
-    t["白烟01"] = "WhiteSmoke01";
-    t["白烟02"] = "WhiteSmoke02";
-    t["油烟"] = "OilSmoke";
-    t["焦烟"] = "BurnSmoke";
-    t["毒烟"] = "ToxicSmoke";
-    t["火山烟"] = "VolcanoSmoke";
+    // 烟雾变体 (v58: 升腾系 3水蒸气/3热雾/4烟)
+    t["沸腾水汽"] = "BoilingVapor";
+    t["温泉水汽"] = "SpringSteam";
+    t["蒸汽熨斗"] = "IronJet";
+    t["桑拿热雾"] = "SaunaHaze";
+    t["温泉热雾"] = "SpringHaze";
+    t["火山酸雾"] = "VolcanicFume";
+    t["炊烟袅袅"] = "ChimneySmoke";
+    t["浓密黑烟"] = "ThickBlack";
+    t["香炉青烟"] = "IncenseWisp";
+    t["蜡烛余烟"] = "CandleWisp";
+    // 昆虫变体
+    t["闪蝶"] = "Morpho";
+    t["凤蝶"] = "Swallowtail";
+    t["粉蝶"] = "Cabbage";
+    t["斑蝶"] = "Monarch";
+    t["蜜蜂"] = "Honeybee";
+    t["甲虫"] = "Beetle";
+    t["蜻蜓"] = "Dragonfly";
+    t["豆娘"] = "Damselfly";
+    t["炫彩蝶"] = "GlowWing";
+    t["小精灵"] = "Pixie";
     t["圆砾"] = "Round";
     t["扁盘"] = "Disk";
     t["六棱"] = "Hex";
@@ -986,7 +986,6 @@ void I18n::initDefaults() {
     t["Glow Color — 电弧光晕色; 主颜色用下方色相 (Core Color)"] =
         "Glow Color — arc glow; use Hue below for core color";
     t["主颜色"] = "Core Color";
-    t["主体颜色"] = "Main Color";
     t["密度"] = "Density";
     t["雨丝粗细"] = "Streak Width";
     t["水花大小"] = "Splash Size";
@@ -1001,24 +1000,44 @@ void I18n::initDefaults() {
     t["余烬闪烁"] = "Ember Sparkle";
     t["体积"] = "Volume";
     t["变化速度"] = "Change Speed";
-    t["光照方向"] = "Light Direction";
-    t["光照俯仰"] = "Light Pitch";
     t["光照水平角度"] = "Light Roll";
     t["光照俯仰角度"] = "Light Pitch°";
     t["光照强度"] = "Light Intensity";
+    t["环境光系数"] = "Ambient Coef";
+    t["环境光=全图平均色×此系数, 0=暗, 0.8=默认, 1=亮"] =
+        "Ambient = image average color × this coefficient; 0=dark, 0.8=default, 1=bright";
+    t["光源水平旋转 0-360°: 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮"] =
+        "Horizontal light rotation 0-360°: 0°=left lit, 90°=top lit, 180°=right lit, 270°=bottom lit";
+    t["光照模式 0-360°: 0°=正面全亮, 90°=上方亮(方向光), 180°=逆光边缘亮, 270°=全暗"] =
+        "Lighting mode 0-360°: 0°=front fully lit, 90°=top lit (directional), 180°=backlit edges, 270°=dark";
+    t["0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"] =
+        "0=ambient only, 1=default (directional + ambient), 2=strong directional contrast";
+    t["自定义颜色"] = "Custom Color";
+    t["关闭时使用粒子默认颜色. 随机模型时颜色始终忽略"] =
+        "Off = particle default colors. Always ignored in Random model";
+    t["法线贴图"] = "Normal Map";
+    t["星尘"] = "Stardust";
     t["各向异性"] = "Anisotropy";
     t["掠射角边缘散射光效. 关闭=无散射"] = "Grazing-angle edge scattering. Off = no scattering";
+    t["翅膀频率"] = "Wing Freq";
+    t["发光强度"] = "Glow";
+    t["鼠标吸引"] = "Mouse Attract";
+    t["翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"] =
+        "Wing beat frequency (Hz). Butterfly/Fairy default 3, Beetle 20, Bee 30";
+    t["昆虫自发光强度. 虚幻种类默认1.0, 其他种类默认0(设置后生效)"] =
+        "Insect emissive intensity. Unreal-species default 1.0, others default 0 (takes effect once set)";
+    t["正值吸引(昆虫绕鼠标飞行), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"] =
+        "Positive attracts (insects orbit the cursor), negative repels. Absolute value = influence radius (× image half-width)";
     t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
         "Procedurally generated normal map, affects highlights and anisotropic directionality";
-    t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "Horizontal light rotation 0-360°, controls highlight side";
-    t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "Light pitch angle 0-360°, 0=top, 90=horizontal, 180=bottom";
-    t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=no directional lighting, 1=default 3D, 2=strong highlights";
     t["随机同时种类"] = "Max Random Types";
     t["随机模型时, 画面上同时存在的烟花种类上限"] =
         "Max concurrent firework types when model is Random";
     t["衰减速度"] = "Decay Speed";
-    t["越大消失越快; 0.90=默认, 顶格≈1秒平复"] =
-        "Higher = fades faster; 0.90=default, max ≈1s settle";
+    t["越大消失越快; 0=永不衰减, 0.80=默认, 顶格≈1秒平复"] =
+        "Higher = fades faster; 0=never fades, 0.80=default, max ≈1s settle";
+    t["升腾速度: 烟柱上升快慢(0~10, 默认2); 扩散速度: 烟团放大快慢"] =
+        "Rise speed: how fast the smoke column rises (0-10, default 2); Spread speed: how fast the puff grows";
     t["透视效果"] = "Perspective";
     t["0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"] =
         "0=top-down circles; 1=full-image perspective, ripples squashed 8×1 (no area/height limit)";
@@ -2167,8 +2186,6 @@ void I18n::initDefaults() {
     t["变体7"] = "バリアント7"; t["变体8"] = "バリアント8"; t["变体9"] = "バリアント9";
     t["变体10"] = "バリアント10";
     t["模型分类"] = "モデル分類";
-    t["方块(Box)"] = "ボックス(Box)"; t["球体(Sphere)"] = "スフィア(Sphere)";
-    t["圆盘(Disk)"] = "ディスク(Disk)"; t["锥体(Cone)"] = "コーン(Cone)";
     t["发射形状"] = "発生シェイプ";
     t["质量"] = "質量";
     t["风感度"] = "風感度";
@@ -2182,9 +2199,7 @@ void I18n::initDefaults() {
     t["微风系数"] = "微風係数";
     t["声浪系数"] = "音響係数";
     t["碰撞"] = "衝突";
-    t["像素碰撞(反弹图像边界)"] = "ピクセル衝突(画像境界で反射)";
-    t["活跃粒子: %d / %d"] = "アクティブ: %d / %d";
-    t["发射累积: %d"] = "発生累積: %d";
+    t["像素碰撞"] = "ピクセル衝突";
     t["落叶"] = "落ち葉"; t["花瓣"] = "花びら"; t["蒲公英"] = "タンポポ";
     t["纸片"] = "紙切れ"; t["火星"] = "火花"; t["萤火虫"] = "蛍";
     t["雪花"] = "雪の結晶"; t["雨"] = "雨"; t["冰雹"] = "雹";
@@ -2192,23 +2207,15 @@ void I18n::initDefaults() {
     t["云雾"] = "雲霧"; t["蒸汽/云雾"] = "雲霧";
     t["烟雾"] = "煙"; t["烟花"] = "花火";
     t["水花"] = "水しぶき"; t["水波"] = "波紋";
-    t[" 忽略"] = " 無視";
-    t["飞溅力度"] = "飛沫の強さ";
-    t["飞沫密度"] = "飛沫密度";
-    t["溅射范围"] = "飛沫範囲";
-    t["环数量"] = "輪の数";
-    t["清晰度"] = "鮮明度";
-    t["扩散速度"] = "拡散速度";
+    t["昆虫"] = "昆虫";
+    t["标准"] = "標準";
     // VFX panel labels
     t["特效参数"] = "エフェクト";
     t["雨痕长度"] = "雨筋の長さ";
     t["水花强度"] = "水しぶき";
-    t["水波范围"] = "波紋";
     t["蓬松度"] = "ふわふわ";
     t["闪光"] = "きらめき";
     t["翻滚"] = "回転";
-    t["电弧长度"] = "稲妻の長さ";
-    t["曲折度"] = "ギザギザ";
     t["分叉"] = "分岐";
     t["火焰强度"] = "炎の強さ";
     t["热度"] = "熱さ";
@@ -2216,6 +2223,8 @@ void I18n::initDefaults() {
     t["柔软度"] = "柔らかさ";
     t["升腾"] = "上昇";
     t["烟雾密度"] = "煙の密度";
+    t["升腾速度"] = "上昇速度";
+    t["扩散速度"] = "拡散速度";
     t["暗度"] = "暗さ";
     t["扩散"] = "拡散";
     t["强度"] = "強度";
@@ -2264,16 +2273,28 @@ void I18n::initDefaults() {
     t["乌云02"] = "DarkCloud02";
     t["雾气01"] = "Mist01";
     t["雾气02"] = "Mist02";
-    t["黑烟01"] = "BlackSmoke01";
-    t["黑烟02"] = "BlackSmoke02";
-    t["灰烟01"] = "GreySmoke01";
-    t["灰烟02"] = "GreySmoke02";
-    t["白烟01"] = "WhiteSmoke01";
-    t["白烟02"] = "WhiteSmoke02";
-    t["油烟"] = "OilSmoke";
-    t["焦烟"] = "BurnSmoke";
-    t["毒烟"] = "ToxicSmoke";
-    t["火山烟"] = "VolcanoSmoke";
+    // 烟雾変体 (v58: 上昇系 3水蒸気/3熱霧/4煙)
+    t["沸腾水汽"] = "沸騰水蒸気";
+    t["温泉水汽"] = "温泉水蒸気";
+    t["蒸汽熨斗"] = "スチームアイロン";
+    t["桑拿热雾"] = "サウナ熱霧";
+    t["温泉热雾"] = "温泉熱霧";
+    t["火山酸雾"] = "火山酸霧";
+    t["炊烟袅袅"] = "炊煙";
+    t["浓密黑烟"] = "黒煙";
+    t["香炉青烟"] = "香炉の煙";
+    t["蜡烛余烟"] = "蝋燭の残り煙";
+    // 昆虫変体
+    t["闪蝶"] = "モルフォ";
+    t["凤蝶"] = "アゲハチョウ";
+    t["粉蝶"] = "モンシロチョウ";
+    t["斑蝶"] = "オオカバマダラ";
+    t["蜜蜂"] = "ミツバチ";
+    t["甲虫"] = "甲虫";
+    t["蜻蜓"] = "トンボ";
+    t["豆娘"] = "イトトンボ";
+    t["炫彩蝶"] = "グローウィング";
+    t["小精灵"] = "ピクシー";
     t["圆砾"] = "Round";
     t["扁盘"] = "Disk";
     t["六棱"] = "Hex";
@@ -2343,7 +2364,6 @@ void I18n::initDefaults() {
     t["Glow Color — 电弧光晕色; 主颜色用下方色相 (Core Color)"] =
         "Glow Color — 電弧のグロー; コア色は下の色相";
     t["主颜色"] = "メイン色";
-    t["主体颜色"] = "本体色";
     t["密度"] = "密度";
     t["雨丝粗细"] = "雨筋の太さ";
     t["水花大小"] = "水しぶきサイズ";
@@ -2358,24 +2378,44 @@ void I18n::initDefaults() {
     t["余烬闪烁"] = "残火のきらめき";
     t["体积"] = "ボリューム";
     t["变化速度"] = "変化速度";
-    t["光照方向"] = "光照方向";
-    t["光照俯仰"] = "光の仰角";
     t["光照水平角度"] = "光の水平角";
     t["光照俯仰角度"] = "光の仰角";
     t["光照强度"] = "光の強さ";
+    t["环境光系数"] = "環境光係数";
+    t["环境光=全图平均色×此系数, 0=暗, 0.8=默认, 1=亮"] =
+        "環境光=画像平均色×この係数; 0=暗い, 0.8=既定, 1=明るい";
+    t["光源水平旋转 0-360°: 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮"] =
+        "光の水平回転 0-360°: 0°=左明, 90°=上明, 180°=右明, 270°=下明";
+    t["光照模式 0-360°: 0°=正面全亮, 90°=上方亮(方向光), 180°=逆光边缘亮, 270°=全暗"] =
+        "光照モード 0-360°: 0°=正面全面明, 90°=上方明(方向光), 180°=逆光エッジ明, 270°=全暗";
+    t["0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"] =
+        "0=環境光のみ, 1=既定(方向光+環境光), 2=強い方向光コントラスト";
+    t["自定义颜色"] = "カスタム色";
+    t["关闭时使用粒子默认颜色. 随机模型时颜色始终忽略"] =
+        "オフ=パーティクル既定色. ランダムモデルでは常に無視";
+    t["法线贴图"] = "ノーマルマップ";
+    t["星尘"] = "星屑";
     t["各向异性"] = "異方性";
     t["掠射角边缘散射光效. 关闭=无散射"] = "浅い角度でのエッジ散乱. オフ=散乱なし";
+    t["翅膀频率"] = "羽ばたき頻度";
+    t["发光强度"] = "発光強度";
+    t["鼠标吸引"] = "マウス引力";
+    t["翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"] =
+        "羽ばたき周波数(Hz). チョウ/フェアリー既定3, 甲虫20, ミツバチ30";
+    t["昆虫自发光强度. 虚幻种类默认1.0, 其他种类默认0(设置后生效)"] =
+        "昆虫の自己発光強度. アンリアル種は既定1.0, 他種は既定0（設定後有効）";
+    t["正值吸引(昆虫绕鼠标飞行), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"] =
+        "正=吸引（昆虫がマウスの周りを飛ぶ）, 負=散らす. 絶対値=影響半径（画像半幅の倍数）";
     t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
         "手続き生成ノーマルマップ, ハイライトと異方性の方向性に影響";
-    t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "水平回転 0-360°, ハイライト側を制御";
-    t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "仰角 0-360°, 0=真上, 90=水平, 180=真下";
-    t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=方向光オフ, 1=標準, 2=強いハイライト";
     t["随机同时种类"] = "ランダム同時種類";
     t["随机模型时, 画面上同时存在的烟花种类上限"] =
         "ランダムモデル時に同時表示できる花火種類の上限";
     t["衰减速度"] = "減衰速度";
-    t["越大消失越快; 0.90=默认, 顶格≈1秒平复"] =
-        "大きいほど早く消える; 0.90=既定, 最大≈1秒で収束";
+    t["越大消失越快; 0=永不衰减, 0.80=默认, 顶格≈1秒平复"] =
+        "大きいほど早く消える; 0=減衰なし, 0.80=既定, 最大≈1秒で収束";
+    t["升腾速度: 烟柱上升快慢(0~10, 默认2); 扩散速度: 烟团放大快慢"] =
+        "上昇速度: 煙柱の上昇の速さ(0〜10, 既定2); 拡散速度: 煙団の拡大の速さ";
     t["透视效果"] = "透視効果";
     t["0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"] =
         "0=俯瞰の円波; 1=全画面透視、波を8×1に圧縮（領域・高さ制限なし）";
@@ -3429,8 +3469,6 @@ void I18n::initDefaults() {
     t["变体7"] = "Variante7"; t["变体8"] = "Variante8"; t["变体9"] = "Variante9";
     t["变体10"] = "Variante10";
     t["模型分类"] = "Classe de modèle";
-    t["方块(Box)"] = "Boîte(Box)"; t["球体(Sphere)"] = "Sphère(Sphere)";
-    t["圆盘(Disk)"] = "Disque(Disk)"; t["锥体(Cone)"] = "Cône(Cone)";
     t["发射形状"] = "Forme d'émission";
     t["质量"] = "Masse";
     t["风感度"] = "Sensibilité au vent";
@@ -3444,9 +3482,7 @@ void I18n::initDefaults() {
     t["微风系数"] = "Coefficient de brise";
     t["声浪系数"] = "Coefficient d'onde sonore";
     t["碰撞"] = "Collision";
-    t["像素碰撞(反弹图像边界)"] = "Collision par pixel (rebond sur les bords d'image)";
-    t["活跃粒子: %d / %d"] = "Particules actives: %d / %d";
-    t["发射累积: %d"] = "Émission cumulée: %d";
+    t["像素碰撞"] = "Collision par pixel";
     t["落叶"] = "Feuille"; t["花瓣"] = "Pétale"; t["蒲公英"] = "Pissenlit";
     t["纸片"] = "Papier"; t["火星"] = "Étincelle"; t["萤火虫"] = "Luciole";
     t["雪花"] = "Flocon"; t["雨"] = "Pluie"; t["冰雹"] = "Grêle";
@@ -3454,23 +3490,15 @@ void I18n::initDefaults() {
     t["云雾"] = "Nuage"; t["蒸汽/云雾"] = "Nuage";
     t["烟雾"] = "Fumée"; t["烟花"] = "Feu d'artifice";
     t["水花"] = "Éclaboussure"; t["水波"] = "Ondulation";
-    t[" 忽略"] = " (ignoré)";
-    t["飞溅力度"] = "Force d'éclaboussure";
-    t["飞沫密度"] = "Densité de gouttes";
-    t["溅射范围"] = "Rayon d'éclaboussure";
-    t["环数量"] = "Nombre d'anneaux";
-    t["清晰度"] = "Netteté";
-    t["扩散速度"] = "Vitesse d'expansion";
+    t["昆虫"] = "Insecte";
+    t["标准"] = "Standard";
     // VFX panel labels
     t["特效参数"] = "Paramètres FX";
     t["雨痕长度"] = "Longueur traînée";
     t["水花强度"] = "Éclaboussure";
-    t["水波范围"] = "Ondulation";
     t["蓬松度"] = "Moelleux";
     t["闪光"] = "Éclat";
     t["翻滚"] = "Tumbling";
-    t["电弧长度"] = "Longueur éclair";
-    t["曲折度"] = "Dentelure";
     t["分叉"] = "Branches";
     t["火焰强度"] = "Intensité feu";
     t["热度"] = "Chaleur";
@@ -3478,6 +3506,8 @@ void I18n::initDefaults() {
     t["柔软度"] = "Douceur";
     t["升腾"] = "Ascension";
     t["烟雾密度"] = "Densité fumée";
+    t["升腾速度"] = "Vitesse d'ascension";
+    t["扩散速度"] = "Vitesse d'expansion";
     t["暗度"] = "Obscurité";
     t["扩散"] = "Dispersion";
     t["强度"] = "Intensité";
@@ -3526,16 +3556,28 @@ void I18n::initDefaults() {
     t["乌云02"] = "DarkCloud02";
     t["雾气01"] = "Mist01";
     t["雾气02"] = "Mist02";
-    t["黑烟01"] = "BlackSmoke01";
-    t["黑烟02"] = "BlackSmoke02";
-    t["灰烟01"] = "GreySmoke01";
-    t["灰烟02"] = "GreySmoke02";
-    t["白烟01"] = "WhiteSmoke01";
-    t["白烟02"] = "WhiteSmoke02";
-    t["油烟"] = "OilSmoke";
-    t["焦烟"] = "BurnSmoke";
-    t["毒烟"] = "ToxicSmoke";
-    t["火山烟"] = "VolcanoSmoke";
+    // Variantes fumée (v58)
+    t["沸腾水汽"] = "Vapeur bouillante";
+    t["温泉水汽"] = "Vapeur thermale";
+    t["蒸汽熨斗"] = "Fer à vapeur";
+    t["桑拿热雾"] = "Brume de sauna";
+    t["温泉热雾"] = "Brume thermale";
+    t["火山酸雾"] = "Fumée volcanique";
+    t["炊烟袅袅"] = "Fumée de cheminée";
+    t["浓密黑烟"] = "Fumée noire";
+    t["香炉青烟"] = "Fumée d'encens";
+    t["蜡烛余烟"] = "Fumée de bougie";
+    // Variantes insectes
+    t["闪蝶"] = "Morpho";
+    t["凤蝶"] = "Papilion";
+    t["粉蝶"] = "Piéride";
+    t["斑蝶"] = "Monarque";
+    t["蜜蜂"] = "Abeille";
+    t["甲虫"] = "Scarabée";
+    t["蜻蜓"] = "Libellule";
+    t["豆娘"] = "Demoiselle";
+    t["炫彩蝶"] = "Aile lumineuse";
+    t["小精灵"] = "Pixie";
     t["圆砾"] = "Round";
     t["扁盘"] = "Disk";
     t["六棱"] = "Hex";
@@ -3605,7 +3647,6 @@ void I18n::initDefaults() {
     t["Glow Color — 电弧光晕色; 主颜色用下方色相 (Core Color)"] =
         "Glow Color — lueur d'arc; teinte du cœur via Hue ci-dessous";
     t["主颜色"] = "Couleur principale";
-    t["主体颜色"] = "Couleur du corps";
     t["密度"] = "Densité";
     t["雨丝粗细"] = "Épaisseur des filets";
     t["水花大小"] = "Taille d'éclaboussure";
@@ -3620,24 +3661,44 @@ void I18n::initDefaults() {
     t["余烬闪烁"] = "Scintillement de braise";
     t["体积"] = "Volume";
     t["变化速度"] = "Vitesse de changement";
-    t["光照方向"] = "Direction lumière";
-    t["光照俯仰"] = "Inclinaison lumière";
     t["光照水平角度"] = "Azimut lumière";
     t["光照俯仰角度"] = "Inclinaison lumière";
     t["光照强度"] = "Intensité lumière";
+    t["环境光系数"] = "Coef. ambiance";
+    t["环境光=全图平均色×此系数, 0=暗, 0.8=默认, 1=亮"] =
+        "Ambiance = couleur moyenne de l'image × ce coefficient; 0=sombre, 0.8=défaut, 1=clair";
+    t["光源水平旋转 0-360°: 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮"] =
+        "Rotation lumière 0-360°: 0°=gauche éclairé, 90°=haut, 180°=droite, 270°=bas";
+    t["光照模式 0-360°: 0°=正面全亮, 90°=上方亮(方向光), 180°=逆光边缘亮, 270°=全暗"] =
+        "Mode d'éclairage 0-360°: 0°=face entièrement éclairée, 90°=haut (directionnel), 180°=bords en contre-jour, 270°=sombre";
+    t["0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"] =
+        "0=ambiance seule, 1=défaut (directionnel + ambiance), 2=fort contraste directionnel";
+    t["自定义颜色"] = "Couleur personnalisée";
+    t["关闭时使用粒子默认颜色. 随机模型时颜色始终忽略"] =
+        "Désactivé = couleurs par défaut. Toujours ignoré en mode Aléatoire";
+    t["法线贴图"] = "Normal map";
+    t["星尘"] = "Poussière d'étoiles";
     t["各向异性"] = "Anisotropie";
     t["掠射角边缘散射光效. 关闭=无散射"] = "Diffusion au bord en incidence rasante. Désactivé = pas de diffusion";
+    t["翅膀频率"] = "Fréq. battement";
+    t["发光强度"] = "Lueur";
+    t["鼠标吸引"] = "Attraction souris";
+    t["翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"] =
+        "Fréquence de battement (Hz). Papillon/Fée défaut 3, Scarabée 20, Abeille 30";
+    t["昆虫自发光强度. 虚幻种类默认1.0, 其他种类默认0(设置后生效)"] =
+        "Intensité émissive de l'insecte. Espèces Unreal défaut 1.0, autres défaut 0 (actif une fois réglé)";
+    t["正值吸引(昆虫绕鼠标飞行), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"] =
+        "Positif attire (les insectes tournent autour du curseur), négatif disperse. Valeur absolue = rayon d'influence (× demi-largeur d'image)";
     t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
         "Normal map procédurale, affecte les reflets et la directionnalité anisotrope";
-    t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "Rotation horizontale 0-360°, côté du highlight";
-    t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "Inclinaison 0-360°, 0=haut, 90=horizontal, 180=bas";
-    t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=désactivé, 1=par défaut, 2=fort";
     t["随机同时种类"] = "Types aléatoires max";
     t["随机模型时, 画面上同时存在的烟花种类上限"] =
         "Nb. max de types de feux simultanés en mode Aléatoire";
     t["衰减速度"] = "Vitesse d'atténuation";
-    t["越大消失越快; 0.90=默认, 顶格≈1秒平复"] =
-        "Plus haut = disparaît plus vite; 0.90=défaut, max ≈1s";
+    t["越大消失越快; 0=永不衰减, 0.80=默认, 顶格≈1秒平复"] =
+        "Plus haut = disparaît plus vite; 0=jamais, 0.80=défaut, max ≈1s";
+    t["升腾速度: 烟柱上升快慢(0~10, 默认2); 扩散速度: 烟团放大快慢"] =
+        "Ascension: vitesse de montée du panache (0-10, défaut 2); Dispersion: vitesse de grossissement du nuage";
     t["透视效果"] = "Perspective";
     t["0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"] =
         "0=cercles vue dessus; 1=perspective plein écran, ondulations 8×1 (sans limite de zone/hauteur)";
@@ -4692,8 +4753,6 @@ void I18n::initDefaults() {
     t["变体7"] = "Variante7"; t["变体8"] = "Variante8"; t["变体9"] = "Variante9";
     t["变体10"] = "Variante10";
     t["模型分类"] = "Modellklasse";
-    t["方块(Box)"] = "Würfel(Box)"; t["球体(Sphere)"] = "Kugel(Sphere)";
-    t["圆盘(Disk)"] = "Scheibe(Disk)"; t["锥体(Cone)"] = "Kegel(Cone)";
     t["发射形状"] = "Emissionsform";
     t["质量"] = "Masse";
     t["风感度"] = "Windempfindlichkeit";
@@ -4707,9 +4766,7 @@ void I18n::initDefaults() {
     t["微风系数"] = "Brisen-Koeffizient";
     t["声浪系数"] = "Schallwellen-Koeffizient";
     t["碰撞"] = "Kollision";
-    t["像素碰撞(反弹图像边界)"] = "Pixel-Kollision (Abprallen an Bildgrenzen)";
-    t["活跃粒子: %d / %d"] = "Aktive Partikel: %d / %d";
-    t["发射累积: %d"] = "Emission kumuliert: %d";
+    t["像素碰撞"] = "Pixel-Kollision";
     t["落叶"] = "Blatt"; t["花瓣"] = "Blütenblatt"; t["蒲公英"] = "Löwenzahn";
     t["纸片"] = "Papier"; t["火星"] = "Funke"; t["萤火虫"] = "Glühwürmchen";
     t["雪花"] = "Schneeflocke"; t["雨"] = "Regen"; t["冰雹"] = "Hagel";
@@ -4717,23 +4774,15 @@ void I18n::initDefaults() {
     t["云雾"] = "Wolke"; t["蒸汽/云雾"] = "Wolke";
     t["烟雾"] = "Rauch"; t["烟花"] = "Feuerwerk";
     t["水花"] = "Spritzer"; t["水波"] = "Welle";
-    t[" 忽略"] = " (ignoriert)";
-    t["飞溅力度"] = "Spritzkraft";
-    t["飞沫密度"] = "Tropfendichte";
-    t["溅射范围"] = "Spritzradius";
-    t["环数量"] = "Ringanzahl";
-    t["清晰度"] = "Schärfe";
-    t["扩散速度"] = "Ausbreitungsgeschwindigkeit";
+    t["昆虫"] = "Insekt";
+    t["标准"] = "Standard";
     // VFX panel labels
     t["特效参数"] = "VFX-Parameter";
     t["雨痕长度"] = "Streifenlänge";
     t["水花强度"] = "Spritzer";
-    t["水波范围"] = "Welle";
     t["蓬松度"] = "Flauschigkeit";
     t["闪光"] = "Glitzern";
     t["翻滚"] = "Taumeln";
-    t["电弧长度"] = "Blitzlänge";
-    t["曲折度"] = "Zacken";
     t["分叉"] = "Verzweigung";
     t["火焰强度"] = "Feuerstärke";
     t["热度"] = "Hitze";
@@ -4741,6 +4790,8 @@ void I18n::initDefaults() {
     t["柔软度"] = "Weichheit";
     t["升腾"] = "Aufstieg";
     t["烟雾密度"] = "Rauchdichte";
+    t["升腾速度"] = "Aufstiegsgeschwindigkeit";
+    t["扩散速度"] = "Ausbreitungsgeschwindigkeit";
     t["暗度"] = "Dunkelheit";
     t["扩散"] = "Ausbreitung";
     t["强度"] = "Intensität";
@@ -4789,16 +4840,28 @@ void I18n::initDefaults() {
     t["乌云02"] = "DarkCloud02";
     t["雾气01"] = "Mist01";
     t["雾气02"] = "Mist02";
-    t["黑烟01"] = "BlackSmoke01";
-    t["黑烟02"] = "BlackSmoke02";
-    t["灰烟01"] = "GreySmoke01";
-    t["灰烟02"] = "GreySmoke02";
-    t["白烟01"] = "WhiteSmoke01";
-    t["白烟02"] = "WhiteSmoke02";
-    t["油烟"] = "OilSmoke";
-    t["焦烟"] = "BurnSmoke";
-    t["毒烟"] = "ToxicSmoke";
-    t["火山烟"] = "VolcanoSmoke";
+    // Rauch-Varianten (v58)
+    t["沸腾水汽"] = "Siedender Dampf";
+    t["温泉水汽"] = "Thermdampf";
+    t["蒸汽熨斗"] = "Dampfbügeleisen";
+    t["桑拿热雾"] = "Saunanebel";
+    t["温泉热雾"] = "Thermalnebel";
+    t["火山酸雾"] = "Vulkanschwaden";
+    t["炊烟袅袅"] = "Kaminrauch";
+    t["浓密黑烟"] = "Dichter Rauch";
+    t["香炉青烟"] = "Weihrauchfaden";
+    t["蜡烛余烟"] = "Kerzenrauch";
+    // Insekten-Varianten
+    t["闪蝶"] = "Morpho";
+    t["凤蝶"] = "Schwalbenschwanz";
+    t["粉蝶"] = "Kohlweißling";
+    t["斑蝶"] = "Monarch";
+    t["蜜蜂"] = "Honigbiene";
+    t["甲虫"] = "Käfer";
+    t["蜻蜓"] = "Libelle";
+    t["豆娘"] = "Kleinlibelle";
+    t["炫彩蝶"] = "Leuchtfalter";
+    t["小精灵"] = "Pixie";
     t["圆砾"] = "Round";
     t["扁盘"] = "Disk";
     t["六棱"] = "Hex";
@@ -4868,7 +4931,6 @@ void I18n::initDefaults() {
     t["Glow Color — 电弧光晕色; 主颜色用下方色相 (Core Color)"] =
         "Glow Color — Bogenglow; Kernfarbe über Hue darunter";
     t["主颜色"] = "Hauptfarbe";
-    t["主体颜色"] = "Körperfarbe";
     t["密度"] = "Dichte";
     t["雨丝粗细"] = "Streifenbreite";
     t["水花大小"] = "Spritzergröße";
@@ -4883,24 +4945,44 @@ void I18n::initDefaults() {
     t["余烬闪烁"] = "Glut-Funkeln";
     t["体积"] = "Volumen";
     t["变化速度"] = "Änderungsgeschwindigkeit";
-    t["光照方向"] = "Lichtrichtung";
-    t["光照俯仰"] = "Lichtneigung";
     t["光照水平角度"] = "Licht-Rollwinkel";
     t["光照俯仰角度"] = "Lichtneigung";
     t["光照强度"] = "Lichtintensität";
+    t["环境光系数"] = "Umgebungslicht-Koeff.";
+    t["环境光=全图平均色×此系数, 0=暗, 0.8=默认, 1=亮"] =
+        "Umgebungslicht = Bild-Durchschnittsfarbe × dieser Koeffizient; 0=dunkel, 0.8=Standard, 1=hell";
+    t["光源水平旋转 0-360°: 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮"] =
+        "Horizontale Lichtdrehung 0-360°: 0°=links hell, 90°=oben, 180°=rechts, 270°=unten";
+    t["光照模式 0-360°: 0°=正面全亮, 90°=上方亮(方向光), 180°=逆光边缘亮, 270°=全暗"] =
+        "Beleuchtungsmodus 0-360°: 0°=Front voll beleuchtet, 90°=oben (gerichtet), 180°=Gegenlicht-Kanten, 270°=dunkel";
+    t["0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"] =
+        "0=nur Umgebungslicht, 1=Standard (gerichtet + Umgebung), 2=starker Richtungskontrast";
+    t["自定义颜色"] = "Benutzerdefinierte Farbe";
+    t["关闭时使用粒子默认颜色. 随机模型时颜色始终忽略"] =
+        "Aus = Partikel-Standardfarben. Im Zufallsmodus immer ignoriert";
+    t["法线贴图"] = "Normal Map";
+    t["星尘"] = "Sternenstaub";
     t["各向异性"] = "Anisotropie";
     t["掠射角边缘散射光效. 关闭=无散射"] = "Streuende Lichtkanten bei streifendem Einfall. Aus = keine Streuung";
+    t["翅膀频率"] = "Flügelfrequenz";
+    t["发光强度"] = "Leuchtstärke";
+    t["鼠标吸引"] = "Mausanziehung";
+    t["翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"] =
+        "Flügelschlagfrequenz (Hz). Schmetterling/Elfen Standard 3, Käfer 20, Biene 30";
+    t["昆虫自发光强度. 虚幻种类默认1.0, 其他种类默认0(设置后生效)"] =
+        "Eigenleuchtdichte des Insekts. Unreal-Arten Standard 1.0, andere Standard 0 (wirkt nach Einstellung)";
+    t["正值吸引(昆虫绕鼠标飞行), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"] =
+        "Positiv zieht an (Insekten kreisen um den Cursor), negativ vertreibt. Absolutwert = Einflussradius (× halbe Bildbreite)";
     t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
         "Prozedural erzeugte Normal Map, beeinflusst Glanzlichter und anisotrope Richtungsabhängigkeit";
-    t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "Horizontale Rotation 0-360°, Highlight-Seite";
-    t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "Neigung 0-360°, 0=oben, 90=horizontal, 180=unten";
-    t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=aus, 1=Standard, 2=stark";
     t["随机同时种类"] = "Max. Zufallstypen";
     t["随机模型时, 画面上同时存在的烟花种类上限"] =
         "Max. gleichzeitige Feuerwerk-Typen im Zufallsmodus";
     t["衰减速度"] = "Abklinggeschwindigkeit";
-    t["越大消失越快; 0.90=默认, 顶格≈1秒平复"] =
-        "Höher = schneller weg; 0.90=Standard, Max ≈1s";
+    t["越大消失越快; 0=永不衰减, 0.80=默认, 顶格≈1秒平复"] =
+        "Höher = schneller weg; 0=nie, 0.80=Standard, Max ≈1s";
+    t["升腾速度: 烟柱上升快慢(0~10, 默认2); 扩散速度: 烟团放大快慢"] =
+        "Aufstieg: wie schnell die Rauchsäule steigt (0-10, Standard 2); Ausbreitung: wie schnell die Rauchwolke wächst";
     t["透视效果"] = "Perspektive";
     t["0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"] =
         "0=Kreise von oben; 1=Vollbild-Perspektive, Wellen 8×1 (ohne Bereichs-/Höhenlimit)";
@@ -5955,8 +6037,6 @@ void I18n::initDefaults() {
     t["变体7"] = "Variante7"; t["变体8"] = "Variante8"; t["变体9"] = "Variante9";
     t["变体10"] = "Variante10";
     t["模型分类"] = "Clase de modelo";
-    t["方块(Box)"] = "Caja(Box)"; t["球体(Sphere)"] = "Esfera(Sphere)";
-    t["圆盘(Disk)"] = "Disco(Disk)"; t["锥体(Cone)"] = "Cono(Cone)";
     t["发射形状"] = "Forma de emisión";
     t["质量"] = "Masa";
     t["风感度"] = "Sensibilidad al viento";
@@ -5970,9 +6050,7 @@ void I18n::initDefaults() {
     t["微风系数"] = "Coeficiente de brisa";
     t["声浪系数"] = "Coeficiente de onda sonora";
     t["碰撞"] = "Colisión";
-    t["像素碰撞(反弹图像边界)"] = "Colisión por píxel (rebote en bordes de imagen)";
-    t["活跃粒子: %d / %d"] = "Partículas activas: %d / %d";
-    t["发射累积: %d"] = "Emisión acumulada: %d";
+    t["像素碰撞"] = "Colisión por píxel";
     t["落叶"] = "Hoja"; t["花瓣"] = "Pétalo"; t["蒲公英"] = "Diente de león";
     t["纸片"] = "Papel"; t["火星"] = "Chispa"; t["萤火虫"] = "Luciérnaga";
     t["雪花"] = "Copo"; t["雨"] = "Lluvia"; t["冰雹"] = "Granizo";
@@ -5980,23 +6058,15 @@ void I18n::initDefaults() {
     t["云雾"] = "Nube"; t["蒸汽/云雾"] = "Nube";
     t["烟雾"] = "Humo"; t["烟花"] = "Fuegos artificiales";
     t["水花"] = "Salpicadura"; t["水波"] = "Onda";
-    t[" 忽略"] = " (ignorado)";
-    t["飞溅力度"] = "Fuerza de salpicadura";
-    t["飞沫密度"] = "Densidad de gotas";
-    t["溅射范围"] = "Radio de salpicadura";
-    t["环数量"] = "Número de anillos";
-    t["清晰度"] = "Nitidez";
-    t["扩散速度"] = "Velocidad de expansión";
+    t["昆虫"] = "Insecto";
+    t["标准"] = "Estándar";
     // VFX panel labels
     t["特效参数"] = "Parámetros VFX";
     t["雨痕长度"] = "Longitud racha";
     t["水花强度"] = "Salpicadura";
-    t["水波范围"] = "Onda";
     t["蓬松度"] = "Esponjosidad";
     t["闪光"] = "Destello";
     t["翻滚"] = "Giro";
-    t["电弧长度"] = "Longitud rayo";
-    t["曲折度"] = "Zigzag";
     t["分叉"] = "Ramificación";
     t["火焰强度"] = "Intensidad fuego";
     t["热度"] = "Calor";
@@ -6004,6 +6074,8 @@ void I18n::initDefaults() {
     t["柔软度"] = "Suavidad";
     t["升腾"] = "Ascenso";
     t["烟雾密度"] = "Densidad humo";
+    t["升腾速度"] = "Vel. de ascenso";
+    t["扩散速度"] = "Velocidad de expansión";
     t["暗度"] = "Oscuridad";
     t["扩散"] = "Dispersión";
     t["强度"] = "Intensidad";
@@ -6052,16 +6124,28 @@ void I18n::initDefaults() {
     t["乌云02"] = "DarkCloud02";
     t["雾气01"] = "Mist01";
     t["雾气02"] = "Mist02";
-    t["黑烟01"] = "BlackSmoke01";
-    t["黑烟02"] = "BlackSmoke02";
-    t["灰烟01"] = "GreySmoke01";
-    t["灰烟02"] = "GreySmoke02";
-    t["白烟01"] = "WhiteSmoke01";
-    t["白烟02"] = "WhiteSmoke02";
-    t["油烟"] = "OilSmoke";
-    t["焦烟"] = "BurnSmoke";
-    t["毒烟"] = "ToxicSmoke";
-    t["火山烟"] = "VolcanoSmoke";
+    // Variantes de humo (v58)
+    t["沸腾水汽"] = "Vapor hirviente";
+    t["温泉水汽"] = "Vapor termal";
+    t["蒸汽熨斗"] = "Plancha de vapor";
+    t["桑拿热雾"] = "Bruma de sauna";
+    t["温泉热雾"] = "Bruma termal";
+    t["火山酸雾"] = "Vaho volcánico";
+    t["炊烟袅袅"] = "Humo de chimenea";
+    t["浓密黑烟"] = "Humo negro";
+    t["香炉青烟"] = "Humo de incienso";
+    t["蜡烛余烟"] = "Humo de vela";
+    // Variantes de insectos
+    t["闪蝶"] = "Morpho";
+    t["凤蝶"] = "Papilio";
+    t["粉蝶"] = "Pieris";
+    t["斑蝶"] = "Monarca";
+    t["蜜蜂"] = "Abeja";
+    t["甲虫"] = "Escarabajo";
+    t["蜻蜓"] = "Libélula";
+    t["豆娘"] = "Caballito del diablo";
+    t["炫彩蝶"] = "Mariposa brillante";
+    t["小精灵"] = "Pixie";
     t["圆砾"] = "Round";
     t["扁盘"] = "Disk";
     t["六棱"] = "Hex";
@@ -6131,7 +6215,6 @@ void I18n::initDefaults() {
     t["Glow Color — 电弧光晕色; 主颜色用下方色相 (Core Color)"] =
         "Glow Color — brillo del arco; color del núcleo con Hue abajo";
     t["主颜色"] = "Color principal";
-    t["主体颜色"] = "Color del cuerpo";
     t["密度"] = "Densidad";
     t["雨丝粗细"] = "Grosor de racha";
     t["水花大小"] = "Tamaño de salpicadura";
@@ -6146,24 +6229,44 @@ void I18n::initDefaults() {
     t["余烬闪烁"] = "Destello de brasas";
     t["体积"] = "Volumen";
     t["变化速度"] = "Vel. de cambio";
-    t["光照方向"] = "Dirección luz";
-    t["光照俯仰"] = "Inclinación luz";
     t["光照水平角度"] = "Azimut luz";
     t["光照俯仰角度"] = "Inclinación luz";
     t["光照强度"] = "Intensidad luz";
+    t["环境光系数"] = "Coef. ambiente";
+    t["环境光=全图平均色×此系数, 0=暗, 0.8=默认, 1=亮"] =
+        "Ambiente = color medio de la imagen × este coeficiente; 0=oscuro, 0.8=defecto, 1=claro";
+    t["光源水平旋转 0-360°: 0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮"] =
+        "Rotación de luz 0-360°: 0°=izquierda iluminada, 90°=arriba, 180°=derecha, 270°=abajo";
+    t["光照模式 0-360°: 0°=正面全亮, 90°=上方亮(方向光), 180°=逆光边缘亮, 270°=全暗"] =
+        "Modo de iluminación 0-360°: 0°=frente totalmente iluminado, 90°=arriba (direccional), 180°=bordes a contraluz, 270°=oscuro";
+    t["0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"] =
+        "0=solo ambiente, 1=defecto (direccional + ambiente), 2=fuerte contraste direccional";
+    t["自定义颜色"] = "Color personalizado";
+    t["关闭时使用粒子默认颜色. 随机模型时颜色始终忽略"] =
+        "Desactivado = colores por defecto. Siempre ignorado en modo Aleatorio";
+    t["法线贴图"] = "Mapa normal";
+    t["星尘"] = "Polvo de estrellas";
     t["各向异性"] = "Anisotropía";
     t["掠射角边缘散射光效. 关闭=无散射"] = "Dispersión de borde en ángulo rasante. Desactivado = sin dispersión";
+    t["翅膀频率"] = "Freq. aleteo";
+    t["发光强度"] = "Brillo";
+    t["鼠标吸引"] = "Atracción ratón";
+    t["翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"] =
+        "Frecuencia de aleteo (Hz). Mariposa/Hada defecto 3, Escarabajo 20, Abeja 30";
+    t["昆虫自发光强度. 虚幻种类默认1.0, 其他种类默认0(设置后生效)"] =
+        "Intensidad emisiva del insecto. Especies Unreal defecto 1.0, otras defecto 0 (surte efecto al ajustar)";
+    t["正值吸引(昆虫绕鼠标飞行), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"] =
+        "Positivo atrae (los insectos orbitan el cursor), negativo dispersa. Valor absoluto = radio de influencia (× mitad de la anchura de imagen)";
     t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
         "Mapa normal procedimental, afecta reflejos y direccionalidad anisotrópica";
-    t["光源水平旋转角度 0-360°, 控制高光出现在云的哪一侧"] = "Rotación horizontal 0-360°, lado del highlight";
-    t["光源俯仰角度 0-360°, 0=正上方, 90=水平, 180=正下方"] = "Inclinación 0-360°, 0=arriba, 90=horizontal, 180=abajo";
-    t["0=关闭方向光照(纯白), 1=默认立体感, 2=强高光阴影"] = "0=desactivado, 1=predeterminado, 2=fuerte";
     t["随机同时种类"] = "Tipos aleatorios máx.";
     t["随机模型时, 画面上同时存在的烟花种类上限"] =
         "Máx. tipos de fuegos simultáneos en modo Aleatorio";
     t["衰减速度"] = "Vel. de atenuación";
-    t["越大消失越快; 0.90=默认, 顶格≈1秒平复"] =
-        "Mayor = desaparece antes; 0.90=defecto, máx ≈1s";
+    t["越大消失越快; 0=永不衰减, 0.80=默认, 顶格≈1秒平复"] =
+        "Mayor = desaparece antes; 0=nunca, 0.80=defecto, máx ≈1s";
+    t["升腾速度: 烟柱上升快慢(0~10, 默认2); 扩散速度: 烟团放大快慢"] =
+        "Ascenso: rapidez de subida de la columna de humo (0-10, defecto 2); Dispersión: rapidez de crecimiento del penacho";
     t["透视效果"] = "Perspectiva";
     t["0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"] =
         "0=círculos cenitales; 1=perspectiva a pantalla completa, ondas 8×1 (sin límite de zona/altura)";

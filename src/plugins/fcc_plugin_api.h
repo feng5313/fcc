@@ -742,6 +742,13 @@ typedef struct FccHostApi {
     // content is not clipped when the user enlarges the UI font.
     float (*ui_px)(float logicalPx);
 
+    // ---- v27: Per-item width control (append-only) ----
+    // Set the width of the NEXT submitted item (slider/checkbox frame/input etc.),
+    // equivalent to ImGui::SetNextItemWidth(). Essential for adaptive panels:
+    // long translated labels (e.g. English/German) shrink the interactive frame
+    // instead of overflowing the panel. Consumed by the next item submission.
+    void (*ui_set_next_item_width)(float itemWidth);
+
 } FccHostApi;
 
 // ============================================================================

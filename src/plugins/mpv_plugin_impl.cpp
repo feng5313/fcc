@@ -2015,6 +2015,20 @@ static bool std_plugin_init(const FccHostApi* host) {
                 s_lastSetY = -1e9f;
             }
 
+            // ── 语言切换检测: 窗口标题翻译变化 → 重置跟随状态, 面板回到图片右侧 ──
+            // (host的ui_begin已用###稳定窗口ID, 不会重建窗口; 此处为双保险:
+            //  切语言瞬间若面板恰被拖离过, 也立即恢复跟随而非停在旧位置)
+            if (s_hostApi->get_language) {
+                static std::string s_lastLang;
+                const char* curLang = s_hostApi->get_language();
+                if (curLang && (!s_lastLang.empty() && s_lastLang != curLang)) {
+                    s_userDragged = false;      // 恢复跟随模式
+                    s_lastSetX = -1e9f;         // 清除基准 → 本帧直接吸附到图片右侧
+                    s_lastSetY = -1e9f;
+                }
+                if (curLang) s_lastLang = curLang;
+            }
+
             float imgX = 20, imgY = 100, imgW = 300, imgH = 400;
             if (s_hostApi->image_get_rect)
                 s_hostApi->image_get_rect(&imgX, &imgY, &imgW, &imgH);
@@ -2039,38 +2053,56 @@ static bool std_plugin_init(const FccHostApi* host) {
             s_prevImgH = imgH;
             bool imgScaleChanged = imgWChanged || imgHChanged;
 
-            // ── 面板宽度自适应字号: 基准280px × uiPanelScale (字体放大等比放大防裁切) ──
-            // 控件行(声浪|声场|恢复默认)需额外宽度: 实测文本宽度+间隙, 取两者最大
+            // ── 面板宽度自适应(语言+字号): 全部按"实测翻译后文本宽度"计算, 任何语言不溢出 ──
+            // ui_calc_text_size已含i18n翻译, 且全局PushFont覆盖插件绘制 → 测量=实际渲染宽度。
+            // ImGui默认样式与字号等比(DPI的ScaleAllSizes线性缩放, 比例恒定):
+            //   WindowPadding.x=0.62H FramePadding.x=0.31H ItemSpacing.x=0.62H
+            //   ItemInnerSpacing.x=0.31H 滚动条≈1.2H
             const float PANEL_W_BASE = s_hostApi->ui_px ? s_hostApi->ui_px(280) : 280.0f;
             float PANEL_W = PANEL_W_BASE;
+            float maxSliderLabelW = 0;   // 本帧最长滑条label宽(翻译后), 供滑框宽度自适应
+            float itemGap = 9.0f;        // 滑框-label间距兜底(ItemInnerSpacing.x估算)
             if (s_hostApi->ui_calc_text_size) {
+                // 控件行: [声浪checkbox] [声场checkbox] [恢复默认button] 并排
                 float wSw = 0, wSf = 0, wRb = 0, hTmp = 0;
                 s_hostApi->ui_calc_text_size("声浪", &wSw, &hTmp);
                 s_hostApi->ui_calc_text_size("声场", &wSf, &hTmp);
                 s_hostApi->ui_calc_text_size("恢复默认", &wRb, &hTmp);
-                // checkbox=文本+勾选框(约2×字号高)+帧边距; button=文本+FramePadding×2;
-                // 3控件并排 + 2×ItemSpacing 间隙 + 窗口边距
+                // 底部指示器行: [律动] gap [重低音] 并排文本(法语Explosion de basses很长)
+                float wBt = 0, wBs = 0, hTmp2 = 0;
+                s_hostApi->ui_calc_text_size("律动", &wBt, &hTmp2);
+                s_hostApi->ui_calc_text_size("重低音", &wBs, &hTmp2);
                 float fontH = hTmp > 0 ? hTmp : 15.0f;
-                float framePad = fontH * 0.6f; // 估: checkbox/button 水平内边距
-                float itemGap = fontH * 0.5f;  // 估: ItemSpacing
-                float rowW = (wSw + fontH * 1.8f) + (wSf + fontH * 1.8f) +
-                             (wRb + framePad * 2) + itemGap * 2 + fontH * 1.2f;
-                // 滑条行宽度: 滑条label渲染在滑框右侧, 需 = 最长label + 最小滑框 + 边距。
-                // 各语言label长度差异大(如 全图气动→Full-image air drive/Luftantriebsrichtung),
-                // 必须实测翻译后文本(ui_calc_text_size已做i18n)才能自适应。
-                float maxSliderLabelW = 0;
+                float framePad = fontH * 0.31f;
+                float itemSp = fontH * 0.62f;      // ItemSpacing.x (控件之间)
+                float innerGap = fontH * 0.31f;    // ItemInnerSpacing.x (滑框/图框与label之间)
+                float winPadX = fontH * 0.62f;     // WindowPadding.x
+                float scrollReserve = fontH * 1.2f; // 垂直滚动条占用的内容区宽度
+                float cbBox = fontH * 1.5f;  // checkbox勾选框边长(FrameHeight近似)
+                float rowW = (cbBox + innerGap + wSw) + (cbBox + innerGap + wSf) +
+                             (wRb + framePad * 2) + itemSp * 2 + winPadX * 2 +
+                             scrollReserve + 4.0f;
+                float indicRowW = wBt + wBs + itemSp + winPadX * 2 + scrollReserve + 4.0f;
+                if (indicRowW > rowW) rowW = indicRowW;
+                // 滑条行/曲线图行: [框] innerGap [label] — label渲染在框右侧(滑条与PlotEx同构,
+                // imgui_widgets.cpp:8923 total_bb含ItemInnerSpacing.x+label宽), 取最长翻译label。
+                // 各语言label长度差异大(如 全图气动→Full-image air drive/Schallwellenkraft)
                 for (const char* lbl : {"力度系数", "力度方向", "持续时间", "波纹波长",
                                         "波纹频率", "律动力度", "重低音力度", "全图气动",
-                                        "气动方向"}) {
+                                        "气动方向", "声浪力度", "低音能量", "综合强度"}) {
                     float wLbl = 0, hLbl = 0;
                     s_hostApi->ui_calc_text_size(lbl, &wLbl, &hLbl);
                     if (wLbl > maxSliderLabelW) maxSliderLabelW = wLbl;
                 }
-                float minSliderFrame = s_hostApi->ui_px ? s_hostApi->ui_px(110) : 110.0f;
-                float sliderRowW = maxSliderLabelW + itemGap + minSliderFrame +
-                                   framePad * 2 + fontH * 1.2f;
+                float minSliderFrame = s_hostApi->ui_px ? s_hostApi->ui_px(90) : 90.0f;
+                // 滚动条必须计入: 窗口未禁用滚动条, 忽略时大字号下PANEL_W偏小,
+                // sliderFrameW触及下限后 label仍会伸进滚动条区域被裁。
+                float sliderRowW = maxSliderLabelW + innerGap + minSliderFrame +
+                                   winPadX * 2 + scrollReserve + 4.0f;
                 if (sliderRowW > rowW) rowW = sliderRowW;
                 if (rowW > PANEL_W) PANEL_W = rowW;
+                // 滑框宽度计算用innerGap: label紧贴滑框(ItemInnerSpacing.x), 非ItemSpacing.x
+                itemGap = innerGap;
             }
             const float PANEL_MARGIN = 8;
             // 自动关闭高度阈值也随字号缩放 (字体大时同样内容更高)
@@ -2115,11 +2147,15 @@ static bool std_plugin_init(const FccHostApi* host) {
             }
 
             // 面板宽高
+            // panelW优先用读回的实际宽度(用户resize后保留), 但跟随模式每帧
+            // 用ui_set_window_size刷新为本帧PANEL_W(见下方), 读回值仅滞后一帧
             float panelW = initPanelW, panelH = desiredPanelH;
-            if (s_hostApi->ui_get_window_size) {
+            if (!s_userDragged) {
+                panelW = PANEL_W;  // 跟随模式: 用本帧自适应宽度, 语言切换即时生效
+            } else if (s_hostApi->ui_get_window_size) {
                 float pw, ph;
                 s_hostApi->ui_get_window_size(&pw, &ph);
-                if (pw > 50) panelW = pw;
+                if (pw > 50) panelW = pw;  // 自由模式: 保留用户实际宽度
             }
 
             // 重新计算跟随位置 (用实际面板宽度, 因为窗口可能比初始280宽)
@@ -2165,9 +2201,13 @@ static bool std_plugin_init(const FccHostApi* host) {
                 }
             }
 
-            // ── 面板高度跟随图片高度 (仅跟随模式) ──
+            // ── 面板尺寸跟随 (仅跟随模式) ──
+            // 宽度用本帧自适应目标PANEL_W(非读回的陈旧值): 语言/字号切换时
+            // PANEL_W即时变化, 窗口宽度随之更新 → 长翻译label不再溢出。
+            // (ui_begin传的PANEL_W仅Appearing生效, 运行期必须此处主动刷新)
+            // 高度跟随图片显示高度。用户拖走面板(自由模式)后不再覆盖, 可自由放置。
             if (!s_userDragged && s_hostApi->ui_set_window_size) {
-                s_hostApi->ui_set_window_size(panelW, desiredPanelH);
+                s_hostApi->ui_set_window_size(PANEL_W, desiredPanelH);
             }
             // 获取实际面板高度 (用于后续布局)
             if (s_hostApi->ui_get_window_size) {
@@ -2212,28 +2252,52 @@ static bool std_plugin_init(const FccHostApi* host) {
 
                 s_hostApi->ui_separator();
 
+                // ── 滑条宽度自适应(防文本溢出的根本手段) ──
+                // ImGui滑条布局: [滑框(width)] gap(label宽) [label渲染在框右侧]
+                // 默认滑框宽=窗口×0.65, 长翻译label(英/德语)叠加后超出内容区 → 文本溢出窗口被裁。
+                // 显式指定: 滑框宽 = 内容区宽 - 本帧最长label宽 - 间隙 → 任何语言下
+                // "滑框+最长label"恰好填满内容区, 文本永不溢出(短label行滑框偏宽, 视觉对齐)。
+                float sliderFrameW = 0;
+                if (s_hostApi->ui_set_next_item_width && s_hostApi->ui_get_content_region_avail) {
+                    float availW = 0, availH = 0;
+                    s_hostApi->ui_get_content_region_avail(&availW, &availH);
+                    float minFrame = s_hostApi->ui_px ? s_hostApi->ui_px(60) : 60.0f;
+                    sliderFrameW = availW - maxSliderLabelW - itemGap;
+                    if (sliderFrameW < minFrame) sliderFrameW = minFrame;
+                }
+
                 // 声浪总体参数
                     float awVol = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveVolume") : 1.0f;
+                    if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
+                        s_hostApi->ui_set_next_item_width(sliderFrameW);
                     if (s_hostApi->ui_slider_float("力度系数", &awVol, 0, 2)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveVolume", awVol);
                         airwave::g_airwave.setVolume(awVol);
                     }
                     float awDir = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveDirection") : 11.0f;
+                    if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
+                        s_hostApi->ui_set_next_item_width(sliderFrameW);
                     if (s_hostApi->ui_slider_float("力度方向", &awDir, 0, 12)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDirection", awDir);
                         airwave::g_airwave.setDirection(awDir);
                     }
                     float awDur = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveDuration") : 0.16f;
+                    if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
+                        s_hostApi->ui_set_next_item_width(sliderFrameW);
                     if (s_hostApi->ui_slider_float("持续时间", &awDur, 0, 0.5f)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDuration", awDur);
                         airwave::g_airwave.setDuration(awDur);
                     }
                     float awWL = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveWavelength") : 0.4f;
+                    if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
+                        s_hostApi->ui_set_next_item_width(sliderFrameW);
                     if (s_hostApi->ui_slider_float("波纹波长", &awWL, 0.01f, 2.0f)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveWavelength", awWL);
                         airwave::g_airwave.setWavelength(awWL);
                     }
                     float awFreq = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveFrequency") : 2.0f;
+                    if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
+                        s_hostApi->ui_set_next_item_width(sliderFrameW);
                     if (s_hostApi->ui_slider_float("波纹频率", &awFreq, 0, 10)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveFrequency", awFreq);
                         airwave::g_airwave.setFrequency(awFreq);
@@ -2243,20 +2307,28 @@ static bool std_plugin_init(const FccHostApi* host) {
 
                     // 力度倍率设置
                     float beatMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveBeatMult") : 50.0f;
+                    if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
+                        s_hostApi->ui_set_next_item_width(sliderFrameW);
                     if (s_hostApi->ui_slider_float("律动力度", &beatMult, 0, 100)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveBeatMult", beatMult);
                     }
                     float bassMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveBassMult") : 100.0f;
+                    if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
+                        s_hostApi->ui_set_next_item_width(sliderFrameW);
                     if (s_hostApi->ui_slider_float("重低音力度", &bassMult, 0, 200)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveBassMult", bassMult);
                     }
                     // 全图气动: 始终可调, 有线框默认0但允许用户手动改
                     float idleMult = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveIdleMult") : 1.0f;
+                    if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
+                        s_hostApi->ui_set_next_item_width(sliderFrameW);
                     if (s_hostApi->ui_slider_float("全图气动", &idleMult, 0, 2)) {
                         if (s_hostApi->config_set_float)
                             s_hostApi->config_set_float("airwaveIdleMult", idleMult);
                     }
                     float awAeroDir = s_hostApi->config_get_float ? s_hostApi->config_get_float("airwaveAeroDirection") : 10.0f;
+                    if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
+                        s_hostApi->ui_set_next_item_width(sliderFrameW);
                     if (s_hostApi->ui_slider_float("气动方向", &awAeroDir, 0, 12)) {
                         if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveAeroDirection", awAeroDir);
                         airwave::g_airwave.setAeroDirection(awAeroDir);
@@ -2287,6 +2359,10 @@ static bool std_plugin_init(const FccHostApi* host) {
 
                     if (showCurves && s_hostApi->ui_plot_lines_sized) {
                         // 顺序: 声浪力度(上) → 低音能量(中) → 综合强度(下)
+                        // 图框宽度自适应: PlotEx与滑条同构(label渲染在图框右侧,
+                        // imgui_widgets.cpp:8923), 用与滑框相同的自适应宽度防翻译溢出。
+                        if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
+                            s_hostApi->ui_set_next_item_width(sliderFrameW);
 
                         // 声浪力度: 自动scale
                         float maxForce = 0;
@@ -2296,6 +2372,8 @@ static bool std_plugin_init(const FccHostApi* host) {
                         s_hostApi->ui_plot_lines_sized("声浪力度", airwave::g_airwave.getForceHistory(),
                                                  histCount, 0.0f, maxForce * 1.2f, nullptr, histOff, plotH);
 
+                        if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
+                            s_hostApi->ui_set_next_item_width(sliderFrameW);
                         // 低音能量: scale自动找最大值
                         float maxBass = 0;
                         for (int i = 0; i < histCount; i++)
@@ -2304,6 +2382,8 @@ static bool std_plugin_init(const FccHostApi* host) {
                         s_hostApi->ui_plot_lines_sized("低音能量", airwave::g_airwave.getBassHistory(),
                                                  histCount, 0.0f, maxBass * 1.2f, nullptr, histOff, plotH);
 
+                        if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
+                            s_hostApi->ui_set_next_item_width(sliderFrameW);
                         s_hostApi->ui_plot_lines_sized("综合强度", airwave::g_airwave.getIntensityHistory(),
                                                  histCount, 0.0f, 1.0f, nullptr, histOff, plotH);
                     } else if (showCurves && s_hostApi->ui_plot_lines) {

@@ -544,13 +544,17 @@ static bool cb_ui_begin(const char* title, float x, float y, float w, float h, i
         // 下次插件再次调用ui_begin(如J键)时, 此处重置为true → 面板重新显示.
         it->second = true;
         // Translate display part before ##, keep ##ID part for window identity
+        // ID稳定性: 使用"###"三井号 — ImGui只对###之后的部分做ID hash(imgui.cpp ImHashStr),
+        // 语言切换时翻译后的显示标题变化但窗口ID不变 → 不会重置位置/视为新窗口。
+        // (旧"##"两井号: ID hash包含翻译后全名, 切语言→新窗口→位置跳变)
         std::string titleStr(title);
         std::string translated = title;
         size_t pos = titleStr.find("##");
         if (pos != std::string::npos) {
             std::string displayPart(title, pos); // (s, count): 前 pos 字节
             std::string idPart(title + pos);     // 从 ## 开始到结尾
-            translated = std::string(_(displayPart.c_str())) + idPart;
+            // "##id" → "###id": ###后内容参与hash(与旧##的hash值不同, 首次运行视为新窗口, 无害)
+            translated = std::string(_(displayPart.c_str())) + "#" + idPart;
         } else {
             translated = _(title);
         }
@@ -563,6 +567,7 @@ static bool cb_ui_begin(const char* title, float x, float y, float w, float h, i
         return ret;
     }
     // Translate display part before ##, keep ##ID part for window identity
+    // 同上: "###"确保语言切换时窗口ID稳定
     {
         std::string titleStr(title);
         std::string translated = _(title);
@@ -570,7 +575,7 @@ static bool cb_ui_begin(const char* title, float x, float y, float w, float h, i
         if (pos != std::string::npos) {
             std::string displayPart(title, 0, pos);
             std::string idPart(title + pos);
-            translated = std::string(_(displayPart.c_str())) + idPart;
+            translated = std::string(_(displayPart.c_str())) + "#" + idPart;
         }
         return ImGui::Begin(translated.c_str(), nullptr, decodeWinFlags(flags));
     }
@@ -597,6 +602,11 @@ static void cb_ui_pop_font() { ImGui::PopFont(); }
 
 // v26: 面板尺寸自适应字号缩放 (逻辑px × uiFontSize/15, ≥1.0)
 static float cb_ui_px(float logicalPx) { return uiPx(logicalPx); }
+// v27: 设置下一个提交控件(滑条/输入框等)的宽度。用于插件面板自适应:
+// 长翻译文本(英/德语)时收窄交互框而不是让文本溢出面板。
+static void cb_ui_set_next_item_width(float itemWidth) {
+    ImGui::SetNextItemWidth(itemWidth);
+}
 static bool cb_ui_button(const char* label) { return ImGui::Button(_(label)); }
 static void cb_ui_separator() { ImGui::Separator(); }
 static void cb_ui_progress(float frac) { ImGui::ProgressBar(frac); }
@@ -2818,6 +2828,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->set_display_override_src = cb_set_display_override_src;
     // v26 — panel size scaling for adaptive font size
     m_hostApi->ui_px = cb_ui_px;
+    // v27 — per-item width control for adaptive plugin panels
+    m_hostApi->ui_set_next_item_width = cb_ui_set_next_item_width;
 }
 
 // ============================================================================
