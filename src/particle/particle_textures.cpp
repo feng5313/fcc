@@ -77,11 +77,12 @@ const VariantName g_steamNames[10] = {
     {u8"雾气01","Mist01"}, {u8"雾气02","Mist02"}
 };
 const VariantName g_smokeNames[10] = {
-    {u8"黑烟01","BlackSmoke01"}, {u8"黑烟02","BlackSmoke02"},
-    {u8"灰烟01","GreySmoke01"}, {u8"灰烟02","GreySmoke02"},
-    {u8"白烟01","WhiteSmoke01"}, {u8"白烟02","WhiteSmoke02"},
-    {u8"油烟","OilSmoke"}, {u8"焦烟","BurnSmoke"},
-    {u8"毒烟","ToxicSmoke"}, {u8"火山烟","VolcanoSmoke"}
+    // v58: 烟雾=升腾系 3水蒸气/3热雾/4烟, 参考云雾水蒸气噪声模型
+    {u8"沸腾水汽","BoilingVapor"}, {u8"温泉水汽","SpringSteam"},
+    {u8"蒸汽熨斗","IronJet"}, {u8"桑拿热雾","SaunaHaze"},
+    {u8"温泉热雾","SpringHaze"}, {u8"火山酸雾","VolcanicFume"},
+    {u8"炊烟袅袅","ChimneySmoke"}, {u8"浓密黑烟","ThickBlack"},
+    {u8"香炉青烟","IncenseWisp"}, {u8"蜡烛余烟","CandleWisp"}
 };
 const VariantName g_hailNames[10] = {
     {u8"圆砾","Round"}, {u8"扁盘","Disk"}, {u8"六棱","Hex"},
@@ -251,17 +252,19 @@ void getSteamClassicColor(int variantIndex, float& hue, float& sat, float& lit) 
 }
 
 void getSmokeClassicColor(int variantIndex, float& hue, float& sat, float& lit) {
+    // v58: 升腾烟系经典色 — 取色器初值 (随机模型时GPU用固有色, 见 FS type12)
+    // 3水蒸气(0-2) 3热雾(3-5) 4烟(6-9)
     switch (std::clamp(variantIndex, 0, 9)) {
-    case 0: hue=25.f;  sat=0.10f; lit=0.12f; break; // 黑烟01
-    case 1: hue=20.f;  sat=0.08f; lit=0.08f; break; // 黑烟02 更浓
-    case 2: hue=0.f;   sat=0.02f; lit=0.42f; break; // 灰烟01
-    case 3: hue=210.f; sat=0.06f; lit=0.38f; break; // 灰烟02 冷灰
-    case 4: hue=40.f;  sat=0.04f; lit=0.78f; break; // 白烟01
-    case 5: hue=0.f;   sat=0.02f; lit=0.85f; break; // 白烟02 更淡
-    case 6: hue=30.f;  sat=0.45f; lit=0.28f; break; // 油烟 褐
-    case 7: hue=22.f;  sat=0.55f; lit=0.32f; break; // 焦烟 橙棕
-    case 8: hue=100.f; sat=0.55f; lit=0.35f; break; // 毒烟 绿
-    default:hue=15.f;  sat=0.40f; lit=0.22f; break; // 火山烟
+    case 0: hue=210.f; sat=0.04f; lit=0.96f; break; // 沸腾水汽 亮白
+    case 1: hue=205.f; sat=0.03f; lit=0.94f; break; // 温泉水汽 柔白
+    case 2: hue=200.f; sat=0.02f; lit=0.97f; break; // 蒸汽熨斗 纯白
+    case 3: hue=195.f; sat=0.04f; lit=0.95f; break; // 桑拿热雾 白浊
+    case 4: hue=200.f; sat=0.03f; lit=0.93f; break; // 温泉热雾 淡白
+    case 5: hue=75.f;  sat=0.28f; lit=0.62f; break; // 火山酸雾 黄绿
+    case 6: hue=30.f;  sat=0.10f; lit=0.74f; break; // 炊烟袅袅 暖灰白
+    case 7: hue=20.f;  sat=0.08f; lit=0.13f; break; // 浓密黑烟 炭黑
+    case 8: hue=160.f; sat=0.08f; lit=0.62f; break; // 香炉青烟 青灰
+    default:hue=220.f; sat=0.04f; lit=0.76f; break; // 蜡烛余烟 冷灰白
     }
 }
 
@@ -802,8 +805,7 @@ void ParticleTextureManager::generateAll() {
     for(int i=0;i<10;i++){ ptex::FireParams fp; fp.width=128; fp.height=128; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f; textures[TEX_FIRE_BASE+i]=ptex::generateFire(fp); }
     // === 10种蒸汽/云雾模型 (TEX_STEAM_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_STEAM_BASE+i]=ptex::generateSteamVariant(i, baseSeed);
-    // === 10种烟雾 (TEX_SMOKE_BASE) ===
-    for(int i=0;i<10;i++) textures[TEX_SMOKE_BASE+i]=ptex::generateSmokeVariant(i,baseSeed);
+    // v57: 烟雾=纯体积渲染(升腾烟柱), 无2D贴图 — 旧 generateSmokeVariant 已删除
     // === 10种烟花 (TEX_FW_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_FW_BASE+i]=ptex::generateFireworkVariant(i,baseSeed);
     // === 静态效果贴图 (142..147) — 128x128 (风主指示) ===

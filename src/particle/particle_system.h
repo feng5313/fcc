@@ -84,7 +84,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     case ParticleType::Firework:  a=0.85f; b=0.70f; c=0.65f; break; // 爆点亮度/曳尾/余烬闪烁
     case ParticleType::Firefly:   a=2.00f; b=0.60f; c=0.50f; break; // 飞行速度: 1=原速, 2=默认(×2), 范围0~10
     case ParticleType::Steam:     a=0.80f; b=0.85f; c=0.40f; break; // 密度/柔软/变化 — 变化默认缓滚
-    case ParticleType::Smoke:     a=0.80f; b=0.65f; c=0.40f; break; // 密度/暗度/变化
+    case ParticleType::Smoke:     a=0.80f; b=0.50f; c=2.00f; break; // 密度/扩散速度/升腾速度(0~10,默认2) (v58升腾烟系)
     case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
     case ParticleType::Ripple:    a=0.30f; b=0.50f; c=0.30f; break; // 水面远近(0~1)/折射幅度/涟漪强度 (衰减见 vfxD)
     case ParticleType::Insect:    a=6.0f;  b=0.0f;  c=-0.20f; break; // 翅膀频率(Hz)/发光强度(玄幻变体在切换时设1.0)/鼠标吸引

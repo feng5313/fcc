@@ -433,6 +433,9 @@ void main(){
     // 烟花走 fireworks-master 物理 (下方专用块), 跳过统一积分
     if(type!=13u){
         vel += accel*dt;
+        // v60: 云雾(11)/烟雾(12)风场/湍流/微风/声浪全部正常作用(统一积分);
+        //      失控漂移的根治在下方type块: vel.x有界clamp(平流封顶), 而非禁风力。
+        if(type==11u || type==12u){ vel.x = clamp(vel.x, -90.0, 90.0); }
         // 冰雹/雨: 强力对齐到目标下落速度 (滑条即时可见, 非只改初速)
         if((type==7u || type==8u) && fallTargetPx > 1.0){
             float vyT = -fallTargetPx * (0.92 + 0.16*seedA);
@@ -763,16 +766,56 @@ void main(){
     if((type==10u || type==11u || type==12u) && life > 0.0 && initLife > 1e-4){
         float age = clamp(1.0 - life/initLife, 0.0, 1.0);
         float rise = max(vel.y, 0.0);
-        // 烟/雾尺寸膨胀交给 FS lifeGate/grow; 物理侧只轻微胀
-        float expandRate = (type==10u) ? 0.35 : 0.025; // 烟/雾几乎不胀, 形态靠噪声
-        float sizeMax = (type==10u) ? 160.0 : ((type==11u||type==12u) ? 1000.0 : 56.0);
-        size = min(size * (1.0 + dt * expandRate * (0.15 + 0.4*age)), sizeMax);
-        if(type==11u || type==12u){
-            vel.x *= max(0.0, 1.0 - 2.5*dt);
+        if(type==12u){
+            // === v58 升腾烟系物理: 3水蒸气/3热雾/4烟 ===
+            // uTypeBuoyancy[3].x=「升腾速度」vfxC(0~10), .y=「扩散速度」vfxB(0~3) (CPU ensureUBO传入)
+            float riseCtrl = clamp(uTypeBuoyancy[3].x, 0.0, 10.0);
+            float growCtrl = clamp(uTypeBuoyancy[3].y, 0.0, 3.0);
+            float svS = clamp(p.typeColor.y - 122.0, 0.0, 9.0); // 烟模型variant(TEX_SMOKE_BASE=122)
+            // per-variant 基准升速(px/s): 水蒸气快升, 热雾缓涌, 烟居中
+            float vBase = 62.0;
+            if(svS < 0.5)       vBase = 88.0; // 沸腾水汽
+            else if(svS < 1.5)  vBase = 62.0; // 温泉水汽
+            else if(svS < 2.5)  vBase = 96.0; // 蒸汽熨斗
+            else if(svS < 3.5)  vBase = 34.0; // 桑拿热雾
+            else if(svS < 4.5)  vBase = 28.0; // 温泉热雾
+            else if(svS < 5.5)  vBase = 24.0; // 火山酸雾
+            else if(svS < 6.5)  vBase = 58.0; // 炊烟袅袅
+            else if(svS < 7.5)  vBase = 42.0; // 浓密黑烟
+            else if(svS < 8.5)  vBase = 66.0; // 香炉青烟
+            else                vBase = 30.0; // 蜡烛余烟
+            // 升腾滑条映射: 0→0×, 2.0(默认)→1×, 10→4.6× (幂曲线, 低段细腻)
+            // riseMul = (x/2.0)^1.35, x=2→1.0, x=10→4.6
+            float riseMul = pow(max(riseCtrl,0.0) / 2.0, 1.35);
+            // 上升包络: 年轻直冲, 高空升速衰减(烟团摊开变慢)
+            float vProf = mix(1.0, 0.45, smoothstep(0.35, 0.95, age));
+            // 一阶惯性趋近目标升速 (时间常数≈0.8s, 拖动滑条平滑变速不跳变)
+            vel.y += (vBase * riseMul * vProf - vel.y) * min(dt * 1.25, 1.0);
+            vel.y = clamp(vel.y, 0.0, 400.0);
+            // v60横向: 风场/微风/声浪/湍流正常作用(积分点已加速); 此处叠加零均值perlin蛇形
+            // (真实烟柱S形升腾, 每帧随机方向不累积净漂移), 最终平流有界clamp→风可见但绝失控速飞移
+            vel.x += perlin3D(vec3(seed*0.037, time*0.6, 7.7)) * 26.0 * dt;
+            vel.x = clamp(vel.x, -85.0, 85.0);
             vel.z = 0.0;
-            vel.y = clamp(vel.y, 0.8, 6.0); // 缓升, 禁止快冲造成「变化太快」假象
+            // 扩散生长: 滑条 0→5%/s, 3→130%/s; 随年龄加速 (烟囱口窄, 高处摊开)
+            float growRate = mix(0.05, 1.30, growCtrl / 3.0) * (0.45 + 0.55*age);
+            size = min(size * (1.0 + dt * growRate), 1000.0);
+            shapeParam = clamp(age + rise*0.001, 0.0, 1.5);
+        } else {
+            // 烟/雾尺寸膨胀交给 FS lifeGate/grow; 物理侧只轻微胀
+            float expandRate = (type==10u) ? 0.35 : 0.025; // 云雾几乎不胀, 形态靠噪声
+            float sizeMax = (type==10u) ? 160.0 : 1000.0;
+            size = min(size * (1.0 + dt * expandRate * (0.15 + 0.4*age)), sizeMax);
+            if(type==11u){
+                // v60横向: 风场/微风/声浪/湍流正常作用(积分点已加速); 叠加gentle零均值perlin微摆,
+                // 平流有界clamp(慢云被风吹缓移可见, 但绝不会快速飞移)
+                vel.x += perlin3D(vec3(seed*0.023 + 40.0, time*0.35, 3.3)) * 9.0 * dt;
+                vel.x = clamp(vel.x, -60.0, 60.0);
+                vel.z = 0.0;
+                vel.y = clamp(vel.y, 0.8, 6.0); // 缓升, 禁止快冲造成「变化太快」假象
+            }
+            shapeParam = clamp(age + rise*0.001, 0.0, 1.5);
         }
-        shapeParam = clamp(age + rise*0.001, 0.0, 1.5);
         if(type==10u){
             // 质量0不上升; 禁风场平移 (歪斜在 FS 体积内做); 分离靠发射域
             vel.x *= max(0.0, 1.0 - 3.5*dt);
@@ -1672,12 +1715,17 @@ void main(){
         else if(pt==10u) psize = clamp(psize, 60.0, 220.0);
         else if(pt==11u || pt==12u){
             // 语义: paramSize = 云絮团块半宽(像素)
-            // VS: sp2 = pos.xy + rp.xy * size, 其中 rp.xy ∈ [-1,1] (ext=2.0 使 mpos.x ∈ [-1,1])
-            // → 粒子全宽 = 2 * psize, 全高 = psize * ext_y/ext_x = psize * 0.25
-            // paramSize=1000 → psize=1000 → 全宽2000×全高500 ✓
-            float D=max(e.lifeParams.z, 0.0);
-            psize=D;
-            psize=clamp(psize, 0.0, 1500.0);
+            // v58烟雾: 发射时随机30%~100%体量(此后CS按年龄扩散生长, VS不重算)
+            // 云雾(11): VS 每帧用 uTypeVfx[11].w 重算(保留原逻辑)
+            if(pt==12u){
+                float D=max(e.lifeParams.z, 0.0);
+                psize = mix(D*0.30, D, rnd());
+                psize = clamp(psize, 4.0, 1500.0);
+            } else {
+                float D=max(e.lifeParams.z, 0.0);
+                psize=D;
+                psize=clamp(psize, 0.0, 1500.0);
+            }
          }
          else if(pt==14u) psize = clamp(psize, 36.0, 88.0);
         else if(pt==15u) psize = clamp(psize, 42.0, 100.0);
@@ -1686,10 +1734,38 @@ void main(){
         if(pt==10u) life = min(life, 1.8);
         if(pt==11u || pt==12u) life = clamp(life, 2.0, 30.0); // 与UI寿命上限一致; 生消按比例25%/25%
         if(pt==7u) life = min(life, 2.8);
-        // 烟/雾: 几乎不横向乱晃; 蒸汽快升细丝, 白云慢漂大团
+        // v57 烟雾(升腾系)与云雾分流: 烟=明确上升初速 + per-variant 体量/寿命
         if(pt==11u || pt==12u){
             vel.x *= 0.15; vel.z = 0.0;
-            vel.y = max(abs(vel.y), 6.0) * 0.35;
+            // v60: 云雾(11)/烟雾(12)发射时分配【不重叠】的z带→相对深度顺序恒定→交叠区over混合顺序稳定→消除两者间z-fighting闪烁。
+            //      默认平视(viewAngle≈0.5,pitchCam≈0)时渲染深度∝pos.z且z大=远:
+            //      烟雾(前景/更近)=更负z带[-8,-4.5]; 云雾(背景/更远)=较浅z带[-4,-0.5]; 中间[-4.5,-4]留空隔离带。
+            if(pt==12u){
+                pos.z = -(4.5 + rnd() * 3.5);   // 烟雾前景带 [-8,-4.5]
+            } else {
+                pos.z = -(0.5 + rnd() * 3.5);   // 云雾背景带 [-4,-0.5]
+            }
+            if(pt==12u){
+                // 升腾烟系: 初速取发射速度向上 (speedBase=1, UI「速度」可调);
+                // 后续每帧由物理CS按「升腾速度」滑条目标趋近, 这里只管起步
+                vel.y = abs(vel.y);
+                uint sv=min(variant, 9u);
+                if(sv<=2u){                // 水蒸气(0-2): 大团蓬松
+                    psize *= mix(0.85, 1.20, rnd());
+                    life = clamp(life*0.95, 2.0, 30.0);
+                } else if(sv<=5u){         // 热雾(3-5): 宽展薄纱
+                    psize *= mix(1.05, 1.35, rnd());
+                    life = clamp(life*1.15, 2.0, 30.0);
+                } else if(sv==6u || sv==8u || sv==9u){ // 炊烟/青烟/蜡烛: 细瘦
+                    psize *= mix(0.42, 0.68, rnd());
+                    life = clamp(life*0.90, 2.0, 30.0);
+                } else {                   // 黑烟(7): 粗大浓重
+                    psize *= mix(1.00, 1.40, rnd());
+                    life = clamp(life*1.20, 2.0, 30.0);
+                }
+            } else {
+                vel.y = max(abs(vel.y), 6.0) * 0.35;
+            }
             if(pt==11u){
                 uint sv=min(variant, 9u);
                 if(sv<=1u){ // 水蒸气: 更快上升、略瘦
@@ -1805,6 +1881,7 @@ struct Particle { vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 t
 layout(std430, binding=0) readonly buffer ParticleBuffer { Particle particles[]; };
 layout(std430, binding=6) buffer MeshDrawIndices { uint meshIdx[]; };
 layout(std430, binding=8) buffer BbDrawIndices { uint bbIdx[]; };
+layout(std430, binding=9) buffer HailDrawIndices { uint hailIdx[]; }; // v58: t8专属(排序后meshIdx顺序≠分类顺序, 冰雹深度pass需专属列表)
 layout(std430, binding=7) buffer AliveCounter {
     uint meshAlive;   // [0] 合并mesh pass实例数 (t0,1,2,3,11,12,16)
     uint bbAlive;     // [1] billboard pass实例数 (t4,5,6,9,10,13)
@@ -1820,10 +1897,105 @@ void main() {
     if (t==0u||t==1u||t==2u||t==3u||t==8u||t==11u||t==12u||t==16u) {
         uint slot = atomicAdd(meshAlive, 1u);
         meshIdx[slot] = idx;
-        if (t == 8u) atomicAdd(hailAlive, 1u);
+        if (t == 8u) {
+            uint hslot = atomicAdd(hailAlive, 1u);
+            hailIdx[hslot] = idx;
+        }
     } else if (t==4u||t==5u||t==6u||t==9u||t==10u||t==13u) {
         uint slot = atomicAdd(bbAlive, 1u);
         bbIdx[slot] = idx;
+    }
+}
+)GLSL";
+
+// === v58b: 索引列表哨兵填充 CS — 排序前置pass ===
+// 物理把 [meshAlive(本帧GPU活数), uPadded) 槽写入 0xffffffff 哨兵(key=+inf)。
+// 必须物理填: bitonic网络含降序中间run, +inf哨兵会暂时上浮进有效区; 若只在
+// 读侧虚拟化, swap会把有效条目挤入stale区永久丢失 → 粒子"消失又闪现"。
+// 物理填+纯排序: 条目只在数组内重排, 最终升序把哨兵沉到尾部, 零丢失。
+static const char *kCS_FillSentinel = R"GLSL(#version 430 core
+layout(local_size_x = 256) in;
+layout(std430, binding=6) buffer MeshDrawIndices { uint meshIdx[]; };
+layout(std430, binding=8) buffer BbDrawIndices { uint bbIdx[]; };
+layout(std430, binding=7) readonly buffer AliveCounter { uint meshAlive; uint bbAlive; uint hailAlive; };
+uniform int uPadded;   // 2的幂排序范围
+uniform int uMode;     // 0=填meshIdx, 1=填bbIdx
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(uPadded)) return;
+    if (uMode == 0) {
+        if (i >= meshAlive) meshIdx[i] = 0xffffffffu;
+    } else {
+        if (i >= bbAlive) bbIdx[i] = 0xffffffffu;
+    }
+}
+)GLSL";
+
+// === v58b: mesh pass 深度排序 (bitonic) — 透明粒子绘制顺序稳定, 消除交叠闪烁 ===
+// 键 = -pos.z → 升序 = z降序 = 远(z大)在前 → 实例0先画远处, over混合正确
+// (引擎深度: z大=远; 透明over要求远先画近后画)
+// 前置: kCS_FillSentinel 已把 [meshAlive, uPadded) 物理填哨兵 → 本CS纯排序,
+// 有效条目永不出数组(中间降序run里哨兵上浮无害, 最终升序必沉尾), VS过滤哨兵
+static const char *kCS_MeshSort = R"GLSL(#version 430 core
+layout(local_size_x = 256) in;
+struct Particle { vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor; vec4 extra; };
+layout(std430, binding=0) readonly buffer ParticleBuffer { Particle particles[]; };
+layout(std430, binding=6) buffer MeshDrawIndices { uint meshIdx[]; };
+uniform int uCount;      // 排序范围 (2的幂, 含哨兵)
+uniform int uStage;      // bitonic 阶段 k (外层)
+uniform int uPass;       // bitonic 子步 j (内层)
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(uCount)) return;
+    uint k = uint(uStage);
+    uint j = uint(uPass);
+    uint l = i ^ j;
+    if (l <= i) return;
+    bool ascending = (i & k) == 0u;
+    uint ai = meshIdx[i];
+    uint al = meshIdx[l];
+    float ka = (ai == 0xffffffffu) ? 1e30 : -particles[ai].posSize.z;  // 负z升序=z降序=远→近
+    float kl = (al == 0xffffffffu) ? 1e30 : -particles[al].posSize.z;
+    if ((ka > kl) == ascending) {
+        meshIdx[i] = al;
+        meshIdx[l] = ai;
+    }
+}
+)GLSL";
+
+// === v58b: billboard pass 深度排序 (bitonic) — 纯排序(哨兵由fill CS物理填) ===
+// 键 = 渲染深度: billboard VS 先把 pos 绕X旋转(视角俯仰) → z2 = y*sa + z*ca,
+// NDC深度用 z2 → 排序键必须同键; 取-z2升序 = z2降序 = 远→近(over正确)
+static const char *kCS_BbSort = R"GLSL(#version 430 core
+layout(local_size_x = 256) in;
+struct Particle { vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor; vec4 extra; };
+layout(std430, binding=0) readonly buffer ParticleBuffer { Particle particles[]; };
+layout(std430, binding=8) buffer BbDrawIndices { uint bbIdx[]; };
+uniform int uCount;
+uniform int uStage;
+uniform int uPass;
+uniform float uViewAngle; // 与 billboard VS 相同的视角俯仰
+float bbDepth(uint ai) {
+    vec3 p = particles[ai].posSize.xyz;
+    float t = clamp(uViewAngle, 0.0, 1.0);
+    float pitchCam = (t < 0.5) ? mix(1.10, 0.0, t*2.0) : mix(0.0, -0.50, (t-0.5)*2.0);
+    return -(p.y * sin(pitchCam) + p.z * cos(pitchCam));  // 负z2升序=z2降序=远→近
+}
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(uCount)) return;
+    uint k = uint(uStage);
+    uint j = uint(uPass);
+    uint l = i ^ j;
+    if (l <= i) return;
+    bool ascending = (i & k) == 0u;
+    uint ai = bbIdx[i];
+    uint al = bbIdx[l];
+    float ka = (ai == 0xffffffffu) ? 1e30 : bbDepth(ai);
+    float kl = (al == 0xffffffffu) ? 1e30 : bbDepth(al);
+    if ((ka > kl) == ascending) {
+        bbIdx[i] = al;
+        bbIdx[l] = ai;
     }
 }
 )GLSL";
@@ -1871,6 +2043,10 @@ void main(){
     // GPU-driven: 实例→压缩后的活粒子索引 (compact CS 每帧生成)
     int vi=gl_VertexID;
     int pi=int(bbIdx[gl_InstanceID]);
+    // v58: bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
+    if(pi==int(0xffffffff)){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vType=99u;vAtlasColor=0;vBillRs=1.0;return;
+    }
     int base=pi*24;
     vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
     // 视角: 绕 X 旋转 Y/Z — 俯视把高度压进景深, 仰视抬升画面高度感
@@ -2708,9 +2884,9 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
     if(vFlipScale<0.0) p.x = -p.x;
     if(vType==10u){ renderFire(rgb, alpha); return; }
 
-    // 蒸汽/烟雾体积域
+    // 蒸汽体积域 (v58: type12烟雾不走billboard, 无需分支)
     vec3 scale = (vType==10u) ? vec3(1.55, 0.78, 1.55) :
-                 (vType==11u) ? vec3(1.05, 0.85, 1.05) : vec3(1.15, 0.88, 1.15);
+                 vec3(1.05, 0.85, 1.05);
     if(vType==10u){
         int fsv=clamp(vTexIdx-102,0,9);
         if(fsv==1||fsv==8) scale=vec3(2.10,0.70,2.10);
@@ -2819,21 +2995,12 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
             emit = albedo * dens * 1.35;
             absorb = dens * mix(0.40, 0.90, uTypeVfx[11].y);
         } else {
-            // 烟: +浓度/对比, 保持暗
-            float smD = 1.3 + 2.7 * uTypeVfx[12].x;
-            float smDark = uTypeVfx[12].y;
-            float eCtrl = clamp(uTypeVfx[12].z, 0.0, 1.0);
-            float eRate = eCtrl * eCtrl * 0.02;
-            vec3 np = vec3(pos.x*1.85, pos.y*1.35 - tAnim*0.38*eRate, pos.z*1.85) + seedOff*0.05;
-            np = domainWarp(np, 0.5*max(eRate*20.0, 0.05));
-            float n = fbm3(np)*0.5+0.5;
-            float n2 = perlin3D(np*2.5+11.0)*0.5+0.5;
-            dens = shell * pow(smoothstep(0.10, 0.70, n), 0.95) * (0.5+0.5*n2) * smD * 1.6;
-            vec3 dark = mix(vec3(0.28,0.26,0.24), vec3(0.08,0.07,0.06), smDark);
-            albedo = applyUserColor(dark);
-            emit = albedo * dens * 1.2;
-            absorb = dens * (2.4 + 1.6 * smDark);
+            // v58: 烟雾(type12)不走billboard路径(VS已剔除) — 此分支不可达, 保留壳防语法错误
+            dens = 0.0;
+            emit = vec3(0.0);
+            absorb = 0.0;
         }
+
 
         float shadow = 1.0;
         if(dens > 0.002){
@@ -2852,12 +3019,12 @@ void volumetricRaymarch(inout vec3 rgb, inout float alpha){
                 vec3 snp = domainWarp(vec3(lp.x*2.1, lp.y*1.5 - tAnim*1.7*shE, lp.z*2.1)+seedOff*0.04, 0.35);
                 float sn = fbm3(snp)*0.5+0.5;
                 float sd = shShell * smoothstep(0.18, 0.74, sn);
-                shadow *= exp(-sd * lStep * (vType==12u ? 3.8 : (vType==10u ? 1.7 : 2.2)));
+                shadow *= exp(-sd * lStep * (vType==10u ? 1.7 : 2.2));
             }
         }
 
-        float phase = (vType==11u) ? 0.95 : ((vType==10u) ? 0.5 : 0.7);
-        float ambient = (vType==12u) ? 0.08 : 0.22;
+        float phase = (vType==11u || vType==12u) ? 0.95 : ((vType==10u) ? 0.5 : 0.7);
+        float ambient = (vType!=10u) ? 0.22 : 0.22;
         if(vType!=10u){
             emit = albedo * dens * (ambient + shadow * phase);
         } else {
@@ -3050,6 +3217,10 @@ float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return 
 void main(){
 // GPU-driven: 实例→压缩后的活粒子索引 (compact CS 每帧生成)
 int pi=int(meshIdx[gl_InstanceID]);
+// v58: bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
+if(pi==int(0xffffffff)){
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;
+}
 int base=pi*24;
 float typeF=particleData[base+16];
 float life=particleData[base+7];
@@ -3106,10 +3277,15 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     uint type=uint(typeF);
     // 烟/雾: w=随机上限; 每粒子用 seed 映射到 [30%,100%], 滑条立刻生效
     if(type==11u || type==12u){
-        float szHi=max(uTypeVfx[type].w, 0.0);
-        float tSz=fract(seed*0.01713+seed*0.00137);
-        size=mix(szHi*0.30, szHi, tSz);
-        size=clamp(size, 0.0, 1000.0);
+        if(type==12u){
+            // v58烟雾: size=CS物理累积值(含按年龄扩散生长); VS只做临终微胀
+            // (禁用 szHi 重算覆盖 — 那会丢弃「扩散速度」按存续时间的生长)
+        } else {
+            float szHi=max(uTypeVfx[type].w, 0.0);
+            float tSz=fract(seed*0.01713+seed*0.00137);
+            size=mix(szHi*0.30, szHi, tSz);
+            size=clamp(size, 0.0, 1000.0);
+        }
         // 临终微胀: 消散时略散开, 配合 alpha 缓出, 避免「啪」灭
         // 与寿命后25%淡出对齐的微胀
         float fadeOut=smoothstep(0.0, 0.25, vLifeRatio);
@@ -3427,22 +3603,33 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
             ext = vec3(fat*(1.0+0.12*ageLoc+turb), tall*(1.05+0.30*rise), fat*(1.0+0.12*ageLoc+turb));
             pitch = 0.0; roll = 0.0;
         } else if(type==11u || type==12u){
-            // 云雾/烟雾: 扁盒包围盒, raymarch空间球形
-            // 棉花白云(sv5): 宽厚比≈1.1:1, 凝实有体积
-            // 水汽白云(sv4): 中等扁平(extY=0.8)
-            // 其他蒸汽/烟雾: 扁平(extY=0.5), 宽XZ薄Y → 屏幕投影宽矮云团
+            // v??云雾/烟雾分流包围盒: typeSteam(蒸汽/云雾)=扁盒横向铺展(保留原逻辑); typeSmoke(升腾烟)=竖直高盒烟柱(新)
             int cloudSV = int(clamp(texIdxF - (type==11u ? 112.0 : 122.0), 0.0, 9.0));
-             if(type==11u && cloudSV==5){
-                 ext = vec3(1.60, 0.40, 1.60);  // 棉花白云: 宽厚比4:1
-            } else if(type==11u && cloudSV==4){
-                ext = vec3(2.00, 0.50, 2.00);  // 水汽白云: 宽厚比4:1
+            if(type==12u){
+                // v58 升腾烟系: 方形bbox(XZ=Y等宽, 非竖直拉高); 宽窄按variant
+                // 3水蒸气(0-2) 3热雾(3-5) 4烟(6-9)
+                float smkFat = 1.0;
+                if(cloudSV==0)      smkFat = 1.10; // 沸腾水汽: 大团
+                else if(cloudSV==1) smkFat = 1.05; // 温泉水汽: 中大团
+                else if(cloudSV==2) smkFat = 0.72; // 蒸汽熨斗: 细束
+                else if(cloudSV==3) smkFat = 1.15; // 桑拿热雾: 宽团
+                else if(cloudSV==4) smkFat = 1.35; // 温泉热雾: 最宽薄展
+                else if(cloudSV==5) smkFat = 1.15; // 火山酸雾: 宽团
+                else if(cloudSV==6) smkFat = 0.66; // 炊烟袅袅: 细瘦
+                else if(cloudSV==7) smkFat = 1.10; // 浓密黑烟: 粗浓
+                else if(cloudSV==8) smkFat = 0.60; // 香炉青烟: 更细
+                else                smkFat = 0.44; // 蜡烛余烟: 最细
+                ext = vec3(smkFat, 1.0, smkFat); // 方形bbox: X=Y=Z等比例(雾/烟横向铺展)
             } else {
-                ext = vec3(2.00, 0.50, 2.00);  // 蒸汽/烟雾/雾气: 扁平, 宽厚比4:1
+                // typeSteam(蒸汽/云雾): 保留原扁盒逻辑(横向铺展)
+                if(cloudSV==5) ext = vec3(1.60, 0.40, 1.60);   // 棉花白云: 宽厚比4:1
+                else if(cloudSV==4) ext = vec3(2.00, 0.50, 2.00); // 水汽白云: 宽厚比4:1
+                else ext = vec3(2.00, 0.50, 2.00);              // 蒸汽/雾气: 扁平, 宽厚比4:1
             }
             volExtX = ext.x;
             pitch = 0.0; roll = 0.0;
         } else if(type==6u){
-            ext = vec3(1.15, 1.05, 1.15); // 加大雪晶包围盒, 避免裁切
+            ext = vec3(1.15, 1.05, 1.15); // snow enlarged AABB avoid clipping
         } else {
             float squash = clamp(impactStr*0.12, 0.0, 0.25);
             ext = vec3(0.85+squash, 0.85-squash*0.35, 0.85+squash);
@@ -3632,11 +3819,16 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     }
     if(type==9u) sizeMul = 1.35;
     if(type==10u) sizeMul = 1.55;
-    if(type==11u || type==12u){
-        // 云雾/烟雾: 补偿 volCloudCore 可见半径 (~0.58) 和 ext.x
+    if(type==11u){
+        // 云雾: 补偿 volCloudCore 可见半径 (~0.58) 和 ext.x
         // 目标: 可见云宽 = 2 * paramSize
         // 可见全宽 ≈ 0.58 * volExtX * size = 2 * paramSize → sizeMul = 2/(0.58*volExtX)
         sizeMul = 2.0 / (0.58 * volExtX);
+    }
+    if(type==12u){
+        // v58烟雾: 统一按云雾基准补偿(ext=1.0), per-variant宽窄由volCloudCore scl控制
+        // (旧公式ext=0.44时sizeMul=7.85→粒子3447px巨淡不可见; ext=1.35时反而小)
+        sizeMul = 2.0 / 0.58;
     }
     if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
     if(type==15u) sizeMul = 1.2;
@@ -4572,10 +4764,11 @@ float volSoftEllipsoid(vec3 p, vec3 scale){
  return 1.0 - smoothstep(0.12, 0.82, r);
 }
 // 球形包络: fallK 越大越收成小团、边越硬
-float volSoftEllipsoidCloud(vec3 p, vec3 scale, float fallK){
- float r2=dot(p*scale, p*scale);
- return exp(-r2*fallK);
-}
+// v58b: volCloudCore内已改用warped r直接计算exp(-r²fallK), 此函数无调用者, 保留注释存档
+// float volSoftEllipsoidCloud(vec3 p, vec3 scale, float fallK){
+//  float r2=dot(p*scale, p*scale);
+//  return exp(-r2*fallK);
+// }
 float volFbm3(vec3 p){
  float n=perlin3D(p)*0.5+0.5;
  n=0.50*n + 0.28*(perlin3D(p*2.07+3.1)*0.5+0.5)
@@ -4604,22 +4797,39 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
  float softEff=clamp(softN+(edgeWiden-1.0)*0.08, 0.0, 1.0);
  // 用近球形度量, 避免 scl 把某一轴拉到盒壁
  float r=length(p*scl);
- // rKill 二级 early-out: r 已超过 rHi 最大值(0.76), dens 必为 0
- if(r > 0.78){ nOut=0.0; return 0.0; }
- // 最软也要 fallK≥3.2 / rHi≤0.78, 否则填满盒子 → 左右竖切边
- float fallK=mix(9.0, 3.4, softEff);
- if(style==1) fallK=mix(8.2, 3.8, softEff);
- if(style==0) fallK=mix(8.5, 3.6, softEff);
-  if(style==4) fallK=mix(10.5, 6.0, softEff);   // 棉花白云: 适度 fallK → 边缘清晰但体积充实
- float rLo=mix(0.26, 0.42, softEff);
- float rHi=mix(0.58, 0.76, softEff);
- if(style==1){ rLo=mix(0.22, 0.38, softEff); rHi=mix(0.52, 0.72, softEff); }
-  if(style==4){ rLo=mix(0.30, 0.38, softEff); rHi=mix(0.60, 0.74, softEff); } // 棉花: 宽体积+锐过渡(比style1略窄)
+ // v58b洋葱纹根治: style5烟雾scl等轴 → r纯径向 → raymarch定步长采样陡峭径向
+ // exp(-r²fallK)时产生同心环带混叠(=洋葱层次感); 云雾靠扁scl各向异性+更低fallK掩盖
+ // 修法: 位置低频perlin扰动半径 r'=r*(1+0.38*wn(p)) — 沿任何射线wn都在变化,
+ // r'非单调 → 径向环带彻底破碎; wn频率≈整粒尺度(凹坑不是麻点), seed隔离粒子
+ // (方向基warp不可用: 过中心射线dir恒定→中心区仍纯径向)
+  if(style==5){
+   // v59洋葱纹根治: 旧低频warp(频率1.15)在单粒内近似常数 → r'仍近单调径向 → 同心环带残留(所有烟雾洋葱感明显)。
+   // 提高频率至中频(3.2)+高频(6.5)双八度叠加: r'沿任意射线快速非单调变化, 彻底破碎径向环带。
+   // perlin均值≈0 → 平均倍率≈1.0, 不改变整体覆盖/密度(仅局部破碎), 避免引入稀疏/闪烁。
+   // 频率3.2/6.5匹配raymarch步长(~直径2单位/STEPS≈0.14步)的混叠尺度, 有效打散环带。
+   float wn  = perlin3D(p*scl*3.2 + vec3(seed*0.013, seed*0.007, seed*0.017));
+   float wn2 = perlin3D(p*scl*6.5 + vec3(seed*0.029, seed*0.023, seed*0.041));
+   r *= 1.0 + wn*0.24 + wn2*0.14;
+   if(r > 0.84){ nOut=0.0; return 0.0; }
+  } else if(r > 0.78){ nOut=0.0; return 0.0; }  // rKill 二级 early-out (非style5路径不变)
+  // 最软也要 fallK≥3.2 / rHi≤0.78, 否则填满盒子 → 左右竖切边
+  float fallK=mix(9.0, 3.4, softEff);
+  if(style==1) fallK=mix(8.2, 3.8, softEff);
+  if(style==0) fallK=mix(8.5, 3.6, softEff);
+   if(style==4) fallK=mix(10.5, 6.0, softEff);   // 棉花白云: 适度 fallK → 边缘清晰但体积充实
+   if(style==5) fallK=mix(9.5, 5.5, softEff);   // v58b烟雾: 降fallK壳层更厚更柔, 配合warp压制残余环带
+  float rLo=mix(0.26, 0.42, softEff);
+  float rHi=mix(0.58, 0.76, softEff);
+  if(style==1){ rLo=mix(0.22, 0.38, softEff); rHi=mix(0.52, 0.72, softEff); }
+   if(style==4){ rLo=mix(0.30, 0.38, softEff); rHi=mix(0.60, 0.74, softEff); } // 棉花: 宽体积+锐过渡(比style1略窄)
+    if(style==5){ rLo=mix(0.26, 0.36, softEff); rHi=mix(0.58, 0.74, softEff); } // v59: 高频warp把边缘样本外推→放宽rHi补偿, 保持覆盖稳定不引入稀疏闪烁
   float rKill=1.0-smoothstep(rLo, rHi, r);
   rKill=pow(rKill, (style==4)?1.15:1.0);  // 棉花: 轻微锐化外缘
  // 额外保险: 靠近盒壁强制灭 dens
  float boxKill=1.0-smoothstep(0.72, 0.88, boxR0);
- float env=volSoftEllipsoidCloud(p, scl, fallK)*rKill*boxKill;
+ // v58b: 直接用(warped)r计算 — 与volSoftEllipsoidCloud(p,scl,fallK)=exp(-r²fallK)数学等价
+ // style5的r已含噪声warp → env等值面非球面, 同心壳破碎
+ float env=exp(-r*r*fallK)*rKill*boxKill;
  float t=(eRate<=1e-5)?0.0:(uTime*eRate);
  float freq=(style==0)?2.00:((style==1)?1.50:((style==2)?1.55:((style==4)?1.25:1.35)));
  vec3 q=p*scl*freq + vec3(seed*0.011, seed*0.006, seed*0.015);
@@ -4674,20 +4884,34 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
    float baseFluff = mix(0.15, 0.90, smoothstep(0.25, 0.75, fluff));
    body = baseFluff * cloudCarve + lumpBoost * 0.30;
    body = clamp(body, 0.0, 1.35);
-  } else if(style==2){
-  // 雾气: 薄纱仍可见
-  body=mix(0.14, 1.00, n)*mix(0.28, 1.0, n2)*mix(0.50, 1.0, n3);
- } else {
-  // 毒气等
-  float carve=smoothstep(0.20, 0.68, n2);
-  body=mix(0.16, 1.20, n)*mix(0.30, 1.0, carve)*mix(0.50, 1.0, n3);
+   } else if(style==2){
+    // 雾气: 薄纱仍可见
+    body=mix(0.14, 1.00, n)*mix(0.28, 1.0, n2)*mix(0.50, 1.0, n3);
+   } else if(style==5){
+    // v58烟雾: 大尺度噪声雕块(参照棉花白云style4) — 团块聚合无洋葱壳
+    // 与style4区别: 无lumpBoost尖峰, 雕谷更深(smoothstep 0.12起), 保持烟的连续丝缕
+    vec3 cp1 = q*0.45 + vec3(0.0);
+    vec3 cp2 = q*0.55 + vec3(5.1, -3.3, 1.4);
+    float g1 = perlin3D(cp1)*0.5+0.5;
+    float g2 = perlin3D(cp2)*0.5+0.5;
+    float carve1 = smoothstep(0.12, 0.60, g1);
+    float carve2 = smoothstep(0.16, 0.64, g2);
+    float cloudCarve = max(carve1, carve2*0.85);
+    float fluff = n*0.40 + n2*0.35 + n3*0.25;
+    float baseFluff = mix(0.20, 1.00, smoothstep(0.22, 0.72, fluff));
+    body = baseFluff * cloudCarve;
+    body = clamp(body, 0.0, 1.30);
+   } else {
+   // 毒气等
+   float carve=smoothstep(0.20, 0.68, n2);
+   body=mix(0.16, 1.20, n)*mix(0.30, 1.0, carve)*mix(0.50, 1.0, n3);
+  }
+  body*=mix(1.0, mix(0.45, 1.0, n2), clamp(wispy,0.0,1.0)*0.55);
+  body=clamp(body, 0.0, 1.30);
+  // 移除 max(densAmt, 0.25) 下限 — 否则体积参数(densMul)无法将密度降到0
+  // 其他style的densMul均>1.0, 移除下限不影响它们
+  return env*body*densAmt;
  }
- body*=mix(1.0, mix(0.45, 1.0, n2), clamp(wispy,0.0,1.0)*0.55);
- body=clamp(body, 0.0, 1.30);
- // 移除 max(densAmt, 0.25) 下限 — 否则体积参数(densMul)无法将密度降到0
- // 其他style的densMul均>1.0, 移除下限不影响它们
- return env*body*densAmt;
-}
 // 雪花SDF辅助 (10种风格共用)
 float snowFold60(float ang){
  float a=mod(ang,6.2831853); if(a<0.0)a+=6.2831853;
@@ -5187,42 +5411,64 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
    // sDens(密度滑条)只影响最终alpha透明度, 不碰 absorb/raymarch深度
    // absorb固定 → 云团形状/大小完全不变; sDens只控制整体稀薄/浓密
    absorb=dens*absMul;
- } else if(type==12u){
-  // 烟雾: dens 管透明与结构; 固有色恒定亮度, 暗度滑条只定固有色
-  int sv=clamp(vTexIdx-122, 0, 9);
-  float smD=clamp(uTypeVfx[12].x,0.0,1.5);
-  float smDark=clamp(uTypeVfx[12].y,0.0,1.5)/1.5;
-  float eCtrl=clamp(uTypeVfx[12].z,0.0,1.5);
-  float eRate=(eCtrl<0.01)?0.0:(eCtrl*eCtrl*0.35);
-  float sSoft=0.90;
-  float densMul=1.0, absBase=0.70;
-  vec3 scl=vec3(1.0);
-  vec3 lightSm=vec3(0.55,0.52,0.48), darkSm=vec3(0.04,0.035,0.03);
-  if(sv==0){ densMul=1.15; absBase=0.90; lightSm=vec3(0.28,0.26,0.24); darkSm=vec3(0.02,0.018,0.015); }
-  else if(sv==1){ densMul=1.30; absBase=1.05; lightSm=vec3(0.20,0.18,0.16); darkSm=vec3(0.01,0.01,0.008); }
-  else if(sv==2){ densMul=1.00; absBase=0.65; lightSm=vec3(0.58); darkSm=vec3(0.14); }
-  else if(sv==3){ densMul=0.95; absBase=0.60; scl=vec3(0.88,1.06,0.88); lightSm=vec3(0.52,0.54,0.58); darkSm=vec3(0.12,0.13,0.16); }
-  else if(sv==4){ densMul=0.78; absBase=0.40; lightSm=vec3(0.90,0.90,0.88); darkSm=vec3(0.42); }
-  else if(sv==5){ densMul=0.60; absBase=0.32; scl=vec3(0.82,1.10,0.82); lightSm=vec3(0.94); darkSm=vec3(0.52); }
-  else if(sv==6){ densMul=1.12; absBase=0.80; lightSm=vec3(0.48,0.34,0.16); darkSm=vec3(0.08,0.05,0.02); }
-  else if(sv==7){ densMul=1.20; absBase=0.78; lightSm=vec3(0.58,0.34,0.12); darkSm=vec3(0.10,0.04,0.02); }
-  else if(sv==8){ densMul=1.00; absBase=0.72; lightSm=vec3(0.42,0.64,0.24); darkSm=vec3(0.08,0.16,0.04); }
-  else { densMul=1.25; absBase=0.95; lightSm=vec3(0.42,0.24,0.14); darkSm=vec3(0.06,0.03,0.02); }
-  float n=0.0;
-  // 烟雾: 改用 style 1 (云絮状) 替代 style 3 (毒气状), 消除洋葱层次感
-  // 洋葱层来源: style3 dens 高频起伏 + 高absorb → raymarch每步transm衰减不均 → 同心壳层
-  // style1 的 fluff 调制更柔和 (smoothstep 0.28-0.68), dens 起伏平缓, 无壳层
-   dens=volCloudCore(p, scl, densMul*1.15, sSoft, eRate, vSeed+3.0, 1.15, 0.50, 1, n)*lifeGate;
-  dens=clamp(dens, 0.0, 1.45);
-  float darkW=smDark;
-  if(sv==4||sv==5) darkW*=0.40;
-  // 固有色由暗度滑条决定, 不随边缘 n 变黑
-  vec3 albedo=mix(lightSm, darkSm, darkW);
-  if(sv==7) albedo=mix(albedo, vec3(0.70,0.28,0.06), 0.08);
-  if(sv==9) albedo=mix(albedo, vec3(0.55,0.18,0.05), 0.10);
-  emitCol=applyUserColor(albedo);
-  // absorb 降一档: 高absorb叠加style3高频dens造成洋葱壳层; style1柔和后配中低absorb更通透
-  absorb=dens*(absBase*0.65+0.22*darkW);
+   } else if(type==12u){
+   // === v58 升腾烟系(mesh体积): 完全参照云雾type11 volCloudCore ===
+   // 唯一区别: scl改方形bbox(等轴); eRate由「升腾速度」vfxC(0~10)驱动上升平流
+   // 3水蒸气(sv0-2) / 3热雾(sv3-5) / 4烟(sv6-9)
+   int sv=clamp(vTexIdx-122, 0, 9);
+   float sDens=clamp(uTypeVfx[12].x,0.0,1.5);
+   float sSoft=clamp(uTypeVfx[12].y,0.0,1.5);
+   // 升腾速度(vfxC 0~10)映射云雾eRate: 0=冻结, 2.0(默认)=缓升, 10=急涌
+   float eCtrl=clamp(uTypeVfx[12].z,0.0,10.0);
+   float eRate=(eCtrl<0.01)?0.0:(eCtrl*eCtrl*0.05);
+   float densMul=1.0, absMul=0.55;
+   float edgeW=1.0, wispy=0.45;
+   int style=0;
+   vec3 scl=vec3(1.0);       // 方形bbox: 等轴 (云雾是扁盒scl.y<1)
+   vec3 albedo=vec3(1.0);
+    bool brightCloud=true;
+    if(sv==0){        // 沸腾水汽: 大团翻滚
+     densMul=1.30; absMul=0.72; edgeW=0.95; wispy=0.60; style=5;
+     scl=vec3(1.10,1.10,1.10);
+    } else if(sv==1){ // 温泉水汽: 柔和半透
+     densMul=1.35; absMul=0.74; edgeW=1.05; wispy=0.55; style=5;
+     scl=vec3(1.06,1.06,1.06);
+    } else if(sv==2){ // 蒸汽熨斗: 细束
+     densMul=1.10; absMul=0.50; edgeW=1.0; wispy=0.60; style=5;
+     scl=vec3(0.72,0.72,0.72);
+    } else if(sv==3){ // 桑拿热雾: 白浊浓密
+     densMul=1.25; absMul=1.00; edgeW=0.95; wispy=0.60; style=5;
+     scl=vec3(1.05,1.05,1.05);
+    } else if(sv==4){ // 温泉热雾: 宽展薄层
+     densMul=1.25; absMul=1.00; edgeW=0.95; wispy=0.60; style=5;
+     scl=vec3(1.35,1.35,1.35);
+    } else if(sv==5){ // 火山酸雾: 黄绿浓密
+     densMul=1.40; absMul=0.75; brightCloud=false; albedo=vec3(0.55,0.85,0.20);
+     edgeW=1.10; wispy=0.40; style=5;
+     scl=vec3(1.05,1.05,1.05);
+    } else if(sv==6){ // 炊烟袅袅: 细瘦暖灰
+     densMul=1.20; absMul=0.50; edgeW=1.0; wispy=0.55; style=5;
+     scl=vec3(0.66,0.66,0.66); brightCloud=false; albedo=vec3(0.75,0.73,0.70);
+    } else if(sv==7){ // 浓密黑烟: 粗浓炭黑 (乌云style3同构: 高absorb显暗)
+     densMul=1.40; absMul=1.10; brightCloud=false; albedo=vec3(0.13,0.12,0.11);
+     edgeW=1.10; wispy=0.30; style=5;
+     scl=vec3(1.10,1.10,1.10);
+    } else if(sv==8){ // 香炉青烟: 细瘦青灰
+     densMul=1.15; absMul=0.50; edgeW=1.0; wispy=0.55; style=5;
+     scl=vec3(0.60,0.60,0.60); brightCloud=false; albedo=vec3(0.62,0.68,0.64);
+    } else {          // 蜡烛余烟: 极细丝缕
+     densMul=1.00; absMul=0.42; edgeW=1.0; wispy=0.60; style=5;
+     scl=vec3(0.44,0.44,0.44); brightCloud=false; albedo=vec3(0.72,0.71,0.70);
+    }
+    float n=0.0;
+    dens=volCloudCore(p, scl, densMul, sSoft, eRate, vSeed, edgeW, wispy, style, n)*lifeGate;
+   dens=clamp(dens, 0.0, 1.35);
+   if(brightCloud){
+    emitCol=applyUserColor(vec3(1.0));
+   } else {
+    emitCol=applyUserColor(albedo);
+   }
+   absorb=dens*absMul;
 
  } else if(type==6u){
   // 雪花: 10种风格 + 特效三轴强驱动
@@ -5381,7 +5627,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  if(vType==7u && vSplash<0.5) STEPS=7;
  else if(vType==9u) STEPS=20; // 电弧防断线
  else if(vType==10u) STEPS=16;
- else if(vType==11u||vType==12u) STEPS=12;
+  else if(vType==11u) STEPS=12;
+  else if(vType==12u) STEPS=14; // 升腾烟柱细长, 需更多步防断柱
  else if(vType==15u || (vType==7u && vSplash>=1.5)) STEPS=18;
  else if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)) STEPS=14;
  float stepLen=path/float(STEPS);
@@ -5398,7 +5645,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   else if(svG>=8) emitGain=1.35*2.0; // 雾气
   else emitGain=1.45*3.0; // 水蒸气
  }
- if(vType==12u) emitGain=1.45;
+   if(vType==12u){
+    int svG=clamp(vTexIdx-122, 0, 9);
+    if(svG<=2) emitGain=2.9;              // 水蒸气(0-2): 明亮通透
+    else if(svG<=4) emitGain=2.5;         // 热雾(3-4): 柔白明亮
+    else if(svG==5) emitGain=2.0;         // 火山酸雾: 浓重偏暗
+    else if(svG==7) emitGain=2.0;         // 浓密黑烟: 低albedo靠高absorb显暗
+    else emitGain=1.9;                    // 炊烟/青烟/蜡烛: 中等通透
+   }
  if(vType==9u) emitGain=3.2;
  if(vType==10u) emitGain=2.2;
  if(vType==6u) emitGain=3.6+1.4*clamp(uTypeVfx[6].y,0.0,1.5); // 闪光→更亮
@@ -5637,28 +5891,55 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float aGate=(sv>=8)?0.12:0.08;
     alpha=smoothstep(aGate, 0.42, cover)*((sv>=8)?0.55:0.68);
     rgb=albedo;
+     } else {
+      // 毒气/乌云: 参照白云消除洋葱颜色层次 — rgb 取固有色, alpha 随密度
+      // v58修复: 随机模型用 per-variant 色 (乌云深灰/毒气色), 不再强制白色
+      vec3 albedo;
+      if(vAtlasColor!=0){
+       if(sv==2)      albedo=vec3(0.55,0.85,0.20); // 毒气01
+       else if(sv==3) albedo=vec3(0.55,0.30,0.75); // 毒气02
+       else if(sv==6) albedo=vec3(0.28,0.30,0.34); // 乌云01
+       else if(sv==7) albedo=vec3(0.18,0.20,0.24); // 乌云02
+       else           albedo=vec3(1.0);
+      } else {
+       albedo=applyUserColor(vec3(1.0));
+      }
+      float cover=clamp(alpha, 0.0, 1.0);
+      float aBoost=(sv==2||sv==3)?1.45:1.25;
+      alpha=clamp(smoothstep(0.08, 0.52, cover)*aBoost, 0.0, 0.92);
+      rgb=albedo;
+     }
+   } else {
+    // === v58 烟雾后处理: 完全照抄云雾水蒸气(sv0/1)路径 ===
+    // rgb=固有色(亮), alpha=smoothstep(密度门) — 无0.52压暗/cap黑帽
+    // 固有色: 随机模型(vAtlasColor)用 per-variant 色(黑烟炭黑/酸雾黄绿),
+    //         自定义色走 applyUserColor → vColor (与 volDensity 的 emitCol 同源)
+    int sv=clamp(vTexIdx-122, 0, 9);
+    vec3 albedo;
+    if(vAtlasColor!=0){
+     // 随机模型: per-variant 固有色表 (与 volDensity emitCol 同值)
+     if(sv==5)       albedo=vec3(0.55,0.85,0.20); // 火山酸雾
+     else if(sv==6)  albedo=vec3(0.75,0.73,0.70); // 炊烟袅袅
+     else if(sv==7)  albedo=vec3(0.13,0.12,0.11); // 浓密黑烟
+     else if(sv==8)  albedo=vec3(0.62,0.68,0.64); // 香炉青烟
+     else if(sv==9)  albedo=vec3(0.72,0.71,0.70); // 蜡烛余烟
+     else            albedo=vec3(1.0);            // 水蒸气/热雾: 白
     } else {
-     // 毒气/乌云: 参照白云消除洋葱颜色层次 — rgb 取固有色, alpha 随密度
-     vec3 albedo=applyUserColor(vec3(1.0));
-     float cover=clamp(alpha, 0.0, 1.0);
-     float aBoost=(sv==2||sv==3)?1.45:1.25;
-     alpha=clamp(smoothstep(0.08, 0.52, cover)*aBoost, 0.0, 0.92);
-     rgb=albedo;
+     albedo=applyUserColor(vec3(1.0));
     }
-  } else {
-   int sv=clamp(vTexIdx-122, 0, 9);
-   float cap=0.42;
-   if(sv==4 || sv==5) cap=0.82;
-   else if(sv==2 || sv==3) cap=0.55;
-   else if(sv==8) cap=0.58;
-   else if(sv==6 || sv==7 || sv==9) cap=0.48;
-   else cap=0.32;
-   rgb*=(sv==4 || sv==5) ? 0.72 : 0.52;
-   float mx=max(rgb.r,max(rgb.g,rgb.b));
-   if(mx>cap) rgb*=cap/mx;
-   alpha=clamp(alpha*1.35, 0.0, 0.95);
+    if(sv<=2){
+     // 水蒸气(sv0-2): 云雾水蒸气同款 — energy+cover双门
+     float energy=clamp(dot(accum, vec3(0.333))*lifeFade, 0.0, 2.0);
+     float cover=clamp(max(alpha*1.05, energy*0.45), 0.0, 1.0);
+     alpha=smoothstep(0.08, 0.42, cover)*0.68;
+    } else {
+     // 热雾(sv3-5)/烟(sv6-9): 云雾乌云/毒气同款 — 陡门消洋葱纹
+     float cover=clamp(alpha, 0.0, 1.0);
+     alpha=clamp(smoothstep(0.08, 0.52, cover)*1.25, 0.0, 0.92);
+    }
+    rgb=albedo;
+   }
   }
- }
  // 云雾/烟雾: 密度滑条统一影响alpha透明度(低=稀薄, 高=浓密), 不碰rgb亮度
  // 放在所有变体后处理之后, 确保不被覆盖
  if(vType==11u||vType==12u){

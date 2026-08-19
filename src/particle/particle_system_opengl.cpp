@@ -390,8 +390,12 @@ struct ParticleSystem::GPUResources {
 
     // GPU-driven compact 渲染: 活粒子索引分类压缩 (mesh/billboard双列表)
     GLuint compactProgram = 0;        // CS: 扫描窗口→双索引列表+分类计数(下帧回读)
+    GLuint sortProgram = 0;           // CS: v58b meshIdx bitonic深度排序 (纯排序)
+    GLuint bbSortProgram = 0;         // CS: v58b bbIdx bitonic深度排序 (键含视角俯仰旋转)
+    GLuint fillSentinelProgram = 0;   // CS: v58b 排序前物理填0xffffffff哨兵 (防条目丢失)
     GLuint meshIndexSSBO = 0;   // binding=6: mesh pass 活粒子索引 (t0,1,2,3,8,11,12,16)
     GLuint bbIndexSSBO = 0;     // binding=8: billboard pass 活粒子索引 (t4,5,6,9,10,13)
+    GLuint hailIndexSSBO = 0;   // binding=9: v58 冰雹专属索引 (排序后meshIdx顺序≠分类顺序)
     GLuint counterAliveSSBO = 0; // binding=7: [meshAlive, bbAlive, hailAlive] (帧首回读)
 
     // Compute shaders
@@ -475,6 +479,12 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     // ---- GPU-driven compact CS + 资源 ----
     gpu_->compactProgram = glShaderCache::buildProgramCS("particle_compact", kCS_Compact);
     if (!gpu_->compactProgram) { shutdown(); return false; }
+    // v58: mesh pass 深度排序 CS (bitonic, 消除透明交叠闪烁)
+    gpu_->sortProgram = glShaderCache::buildProgramCS("particle_meshsort", kCS_MeshSort);
+    if (!gpu_->sortProgram) { shutdown(); return false; }
+    // v58: billboard pass 深度排序 CS (雪花/火焰/烟花等交叠闪烁同理)
+    gpu_->bbSortProgram = glShaderCache::buildProgramCS("particle_bbsort", kCS_BbSort);
+    if (!gpu_->bbSortProgram) { shutdown(); return false; }
     // drawIndices: 双列表各=窗口最大值(maxParticles, 安全侧)
     glGenBuffers(1, &gpu_->meshIndexSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->meshIndexSSBO);
@@ -483,6 +493,12 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     glGenBuffers(1, &gpu_->bbIndexSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->bbIndexSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (size_t)maxParticles * sizeof(uint32_t),
+                 nullptr, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    // v58: 冰雹专属索引列表 (排序后 meshIdx 前 N 槽不再保证是冰雹)
+    glGenBuffers(1, &gpu_->hailIndexSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->hailIndexSSBO);
     glBufferData(GL_SHADER_STORAGE_BUFFER, (size_t)maxParticles * sizeof(uint32_t),
                  nullptr, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
@@ -522,8 +538,11 @@ void ParticleSystem::shutdown() {
         if (gpu_->emitterSSBO) glDeleteBuffers(1, &gpu_->emitterSSBO);
         if (gpu_->meshIndexSSBO) glDeleteBuffers(1, &gpu_->meshIndexSSBO);
         if (gpu_->bbIndexSSBO) glDeleteBuffers(1, &gpu_->bbIndexSSBO);
+        if (gpu_->hailIndexSSBO) glDeleteBuffers(1, &gpu_->hailIndexSSBO);
         if (gpu_->counterAliveSSBO) glDeleteBuffers(1, &gpu_->counterAliveSSBO);
         if (gpu_->compactProgram) glDeleteProgram(gpu_->compactProgram);
+        if (gpu_->sortProgram) glDeleteProgram(gpu_->sortProgram);
+        if (gpu_->bbSortProgram) glDeleteProgram(gpu_->bbSortProgram);
         if (gpu_->physicsProgram) glDeleteProgram(gpu_->physicsProgram);
         if (gpu_->emitProgram) glDeleteProgram(gpu_->emitProgram);
         if (gpu_->renderProgram) glDeleteProgram(gpu_->renderProgram);
@@ -1101,6 +1120,14 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             envUBO.typeBuoyancy[17] = typeStardust_[16];
         }
     }
+    // v58烟雾(升腾系): 传「升腾速度」vfxC→typeBuoyancy[12]=uTypeBuoyancy[3].x,「扩散速度」vfxB→typeBuoyancy[13]=uTypeBuoyancy[3].y
+    // 放循环外: typeBuoyancy[13]会被 i==13 迭代清零, 若循环内设置会被覆盖
+    {
+        int smokeI = (int)ParticleType::Smoke;
+        envUBO.typeBuoyancy[smokeI]   = std::clamp(typeVfx_[smokeI][2], 0.0f, 10.0f); // vfxC升腾速度(0~10)
+        envUBO.typeBuoyancy[smokeI+1] = std::clamp(typeVfx_[smokeI][1], 0.0f, 3.0f); // vfxB扩散速度
+    }
+
 
     // 微风风力: 仅breeze力, CS端按uTypeWindScale[type].breezeScale放大
     envUBO.breezeWind[0] = env_.breezeWindX;
@@ -1986,29 +2013,23 @@ void ParticleSystem::render(uint32_t textureAtlas) {
     // 验证可见的 instanced draw。GPU 负载与 indirect 完全相同: 实例数=活粒子数
     // 零死槽, 死粒子由 VS life<=0 cull; 爆发帧 1 帧滞后(下帧补上)。
     {
-        // 1) 回读上一帧分类活粒子数 → 本帧各pass实例数
-        //    (此处上一帧 compact 早已完成; update() 内已有回读同步点, 零额外同步)
-        uint32_t prevAlive[3] = {};
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterAliveSSBO);
-        if (myGetBufferSubData)
-            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(prevAlive), prevAlive);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        lastMeshAlive_ = (prevAlive[0] <= (uint32_t)maxParticles_) ? (int)prevAlive[0] : 0;
-        lastBbAlive_   = (prevAlive[1] <= (uint32_t)maxParticles_) ? (int)prevAlive[1] : 0;
-        lastHailAlive_ = (prevAlive[2] <= (uint32_t)maxParticles_) ? (int)prevAlive[2] : 0;
-
-        // 2) CPU清零计数 (跨组可见最稳)
+        // === v59闪烁根治: 本帧compact后回读本帧真实分类活数 ===
+        // 旧逻辑用"上一帧回读值"作本帧draw实例数/排序范围基址 → 本帧有效条目数(meshAlive_current)
+        // 与draw/排序范围基址(上帧值)跨帧错位；当count越过上帧pow2边界时[padded..]槽未排序未填哨兵→读到stale→"消失又闪现"。
+        // 新逻辑：先清零→compact→回读本帧计数写入last*_，使 fill起点(counter.meshAlive本帧)/padded基址(last*_本帧)/draw实例数(last*_本帧)/有效条目(meshIdx[0..meshAlive_current))四者同帧严格一致，彻底消除跨帧错位。代价：每帧多一次小回读同步(已有同类回读模式)。
+        // A) CPU清零计数(必须在compact atomicAdd前清零，令其从0起累加本帧计数)
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterAliveSSBO);
         uint32_t zeros[16] = {}; // ≥shader block 64B
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(zeros), zeros);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
-        // 3) compact: 窗口扫描→分类压缩索引+计数 (计数供下帧回读)
+        // B) compact: 窗口扫描→分类压缩索引+计数(写入counterAliveSSBO供本帧回读)
         glUseProgram(gpu_->compactProgram);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, gpu_->counterAliveSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, gpu_->hailIndexSSBO);
         GLint crLoc = myGetUniformLocation(gpu_->compactProgram, "uScanRange");
         if (crLoc >= 0) myUniform1i(crLoc, renderInstanceCount_);
         int compactGroups = (renderInstanceCount_ + 63) / 64;
@@ -2016,6 +2037,102 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
         glUseProgram(0);
 
+        // C) 回读本帧真实分类活数 → last*_ (=本帧count)，供fill/padded/draw同帧一致使用
+        uint32_t curAlive[3] = {};
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterAliveSSBO);
+        if (myGetBufferSubData)
+            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(curAlive), curAlive);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        lastMeshAlive_ = (curAlive[0] <= (uint32_t)maxParticles_) ? (int)curAlive[0] : 0;
+        lastBbAlive_   = (curAlive[1] <= (uint32_t)maxParticles_) ? (int)curAlive[1] : 0;
+        lastHailAlive_ = (curAlive[2] <= (uint32_t)maxParticles_) ? (int)curAlive[2] : 0;
+
+        // 3b) v58b: meshIdx 深度排序 (bitonic) — 消除透明粒子交叠闪烁
+        //   根因: compact 用 atomicAdd 并行 append → meshIdx 顺序每帧随机
+        //   → 交叠透明 over 混合顺序跳变 → 闪烁。
+        //   正确流程(教训: 读侧虚拟化哨兵会因bitonic降序run把有效条目挤出
+        //   有效区永久丢失→粒子"消失又闪现"): ①fill CS物理填哨兵 ②纯排序
+        //   条目只在数组内重排, 最终升序哨兵沉尾, 零丢失。
+        //   键=-z升序=z降序=远(z大)先画, over混合正确。
+        //   排序范围=nextPow2(max(lastMeshAlive_, 本帧实例数上限…))覆盖VS读取
+        //   的全部槽位 [0, lastMeshAlive_), 哨兵槽VS端过滤。
+        if (gpu_->sortProgram && gpu_->fillSentinelProgram && lastMeshAlive_ > 1) {
+            int nReal = lastMeshAlive_;
+            int padded = 1;
+            while (padded < nReal) padded <<= 1;      // 补到2的幂
+            // ① fill: [meshAlive(本帧GPU活数), padded) 物理写哨兵
+            glUseProgram(gpu_->fillSentinelProgram);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, gpu_->counterAliveSSBO);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
+            GLint fpLoc = myGetUniformLocation(gpu_->fillSentinelProgram, "uPadded");
+            GLint fmLoc = myGetUniformLocation(gpu_->fillSentinelProgram, "uMode");
+            if (fpLoc >= 0) myUniform1i(fpLoc, padded);
+            if (fmLoc >= 0) myUniform1i(fmLoc, 0);
+            int fillGroups = (padded + 255) / 256;
+            myDispatchCompute(fillGroups, 1, 1);
+            myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+            glUseProgram(0);
+            // ② 纯 bitonic 排序全范围
+            glUseProgram(gpu_->sortProgram);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
+            GLint scLoc = myGetUniformLocation(gpu_->sortProgram, "uCount");
+            GLint stLoc = myGetUniformLocation(gpu_->sortProgram, "uStage");
+            GLint spLoc = myGetUniformLocation(gpu_->sortProgram, "uPass");
+            if (scLoc >= 0) myUniform1i(scLoc, padded);
+            int sortGroups = (padded + 255) / 256;
+            for (int k = 2; k <= padded; k <<= 1) {
+                for (int j = k >> 1; j > 0; j >>= 1) {
+                    if (stLoc >= 0) myUniform1i(stLoc, k);
+                    if (spLoc >= 0) myUniform1i(spLoc, j);
+                    myDispatchCompute(sortGroups, 1, 1);
+                    myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+                }
+            }
+            glUseProgram(0);
+        }
+
+        // 3c) v58b: bbIdx 深度排序 (bitonic) — 雪花/火焰/烟花/萤火虫交叠闪烁同理
+        //   键 = 视角俯仰旋转后 -z2 升序 = z2降序 = 远→近 (与绘制深度同键)
+        if (gpu_->bbSortProgram && gpu_->fillSentinelProgram && lastBbAlive_ > 1) {
+            int nReal = lastBbAlive_;
+            int padded = 1;
+            while (padded < nReal) padded <<= 1;
+            // ① fill: [bbAlive, padded) 物理写哨兵
+            glUseProgram(gpu_->fillSentinelProgram);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, gpu_->counterAliveSSBO);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
+            GLint fpLoc = myGetUniformLocation(gpu_->fillSentinelProgram, "uPadded");
+            GLint fmLoc = myGetUniformLocation(gpu_->fillSentinelProgram, "uMode");
+            if (fpLoc >= 0) myUniform1i(fpLoc, padded);
+            if (fmLoc >= 0) myUniform1i(fmLoc, 1);
+            int fillGroups = (padded + 255) / 256;
+            myDispatchCompute(fillGroups, 1, 1);
+            myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+            glUseProgram(0);
+            // ② 纯 bitonic 排序全范围
+            glUseProgram(gpu_->bbSortProgram);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
+            GLint scLoc = myGetUniformLocation(gpu_->bbSortProgram, "uCount");
+            GLint stLoc = myGetUniformLocation(gpu_->bbSortProgram, "uStage");
+            GLint spLoc = myGetUniformLocation(gpu_->bbSortProgram, "uPass");
+            GLint vaLoc = myGetUniformLocation(gpu_->bbSortProgram, "uViewAngle");
+            if (scLoc >= 0) myUniform1i(scLoc, padded);
+            if (vaLoc >= 0) myUniform1f(vaLoc, viewAngle_);
+            int sortGroups = (padded + 255) / 256;
+            for (int k = 2; k <= padded; k <<= 1) {
+                for (int j = k >> 1; j > 0; j >>= 1) {
+                    if (stLoc >= 0) myUniform1i(stLoc, k);
+                    if (spLoc >= 0) myUniform1i(spLoc, j);
+                    myDispatchCompute(sortGroups, 1, 1);
+                    myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+                }
+            }
+            glUseProgram(0);
+        }
     }
     // VS读取分类索引: mesh pass=6, billboard pass=8
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
@@ -2146,14 +2263,18 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         if (myDepthMask) myDepthMask(GL_TRUE);
         if (meshCounts_[8] > 0 && (mask & (1u << 8)) != 0) {
+            // v58: meshIdx已按深度bitonic排序, 前lastHailAlive_槽不再保证是冰雹
+            // → 临时把冰雹专属列表hailIdx(binding=9)绑到binding=6供VS读取, 画完恢复
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->hailIndexSSBO);
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, 8);
             // GPU-driven: 冰雹写深度实例数=lastHailAlive_ (compact分类索引+VS cull)
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[8], lastHailAlive_);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
         }
         if (myDepthMask) myDepthMask(GL_FALSE);
         // Pass 1a: 单draw-call渲染所有mesh类型 (shader中按粒子type自动选择mesh范围)
-        // 合并前: 每种type一个draw call (最多9个), 合并后: 1个draw call
+        // 合并前: 每种type一个draw call (最多9个), 合并后: 1个 draw call
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         // v35b: 透明面Z-sort — 关闭深度写入(避免透明面闪烁)
         // 昆虫翅膀绘制顺序由mesh顶点顺序保证: 后翅先画→前翅后画→前翅覆盖

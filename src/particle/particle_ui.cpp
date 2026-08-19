@@ -602,10 +602,13 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
                             paramLightness_);
     break;
   case ParticleType::Smoke:
-    particleCount_ = 14;
-    paramEmitRate_ = 10.0f;
-    paramSize_ = 300.0f;
-    emitPositionMode_ = 2; // 底部
+    particleCount_ = 8;      // v58: 默认最大粒子数8
+    paramEmitRate_ = 1.0f;   // v58: 发射速率默认1
+    paramSize_ = 300.0f;     // v58: 恢复300
+    paramSpeed_ = 1.0f;      // v58: 发射速度默认1
+    emitPositionMode_ = 4;   // 固定位置 (v58: 烟雾默认固定位置升腾)
+    emitPosX_ = 0.50f;
+    emitPosY_ = 0.80f;       // 底部中间偏上 (出烟口)
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
@@ -1719,16 +1722,26 @@ void ParticleUI::renderUI() {
     {
       const bool isFwEmit =
           ((ParticleType)selectedType_ == ParticleType::Firework);
+      const bool isSmokeEmit =
+          ((ParticleType)selectedType_ == ParticleType::Smoke);
       float emitMin = 1.0f, emitMax = isFwEmit ? 30.0f : 100.0f;
-      if (paramEmitRate_ > emitMax)
-        paramEmitRate_ = emitMax;
-      if (paramEmitRate_ < emitMin)
-        paramEmitRate_ = emitMin;
-      // 步进 1: 用整型滑条
-      int emitI = (int)lroundf(paramEmitRate_);
-      ImGui::SliderInt(TI(u8"发射率(/秒)", "##emit").c_str(), &emitI,
-                       (int)emitMin, (int)emitMax);
-      paramEmitRate_ = (float)emitI;
+      if (!isSmokeEmit) {
+        if (paramEmitRate_ > emitMax)
+          paramEmitRate_ = emitMax;
+        if (paramEmitRate_ < emitMin)
+          paramEmitRate_ = emitMin;
+      }
+      // v58烟雾: 浮点发射率 0~50 步进0.1 (默认1); 其他类型整型
+      if (isSmokeEmit) {
+        ImGui::SliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_,
+                           0.0f, 50.0f, "%.1f");
+      } else {
+        // 步进 1: 用整型滑条
+        int emitI = (int)lroundf(paramEmitRate_);
+        ImGui::SliderInt(TI(u8"发射率(/秒)", "##emit").c_str(), &emitI,
+                         (int)emitMin, (int)emitMax);
+        paramEmitRate_ = (float)emitI;
+      }
     }
     if (isRipple && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
       ImGui::SetTooltip("%s",
@@ -1903,8 +1916,8 @@ void ParticleUI::renderUI() {
             break;
           case ParticleType::Smoke:
             la = u8"烟雾密度";
-            lb = u8"暗度";
-            lc = u8"变化速度";
+            lb = u8"扩散速度";   // vfxB → uTypeBuoyancy[3].y → CS growCtrl(烟团放大快慢)
+            lc = u8"升腾速度";   // vfxC → uTypeBuoyancy[3].x → CS riseCtrl(烟柱上升快慢)
             break;
           default:
             break;
@@ -1916,7 +1929,7 @@ void ParticleUI::renderUI() {
           const char *vfxAFmt = isRipple ? "%.2f" : "%.2f";
           bool vfxAChanged = ImGui::SliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax, vfxAFmt);
           bool vfxBChanged = ImGui::SliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
-          float vfxCMax = isRipple ? 1.0f : 1.5f;
+          float vfxCMax = (pt == ParticleType::Smoke) ? 10.0f : (isRipple ? 1.0f : 1.5f); // v58: 烟雾升腾速度0~10
           bool vfxCChanged = ImGui::SliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.2f");
           anyVfxChanged = vfxAChanged || vfxBChanged || vfxCChanged;
           // v52: 光照设置在面板底部「环境参数」折叠类别
@@ -1952,11 +1965,16 @@ void ParticleUI::renderUI() {
             if (ImGui::IsItemHovered())
               ImGui::SetTooltip("%s", _(u8"波纹传播速度倍率; 1=标准速度, 越大扩散越快"));
           }
-          if (pt == ParticleType::Steam || pt == ParticleType::Smoke) {
+          if (pt == ParticleType::Steam) {
             if (ImGui::IsItemHovered())
               ImGui::SetTooltip(
                   "%s",
                   _(u8"内部平流: 0=冻结, 0.5=缓滚, 1.5=翻涌 (非粒子闪现)"));
+          } else if (pt == ParticleType::Smoke) {
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip(
+                  "%s",
+                  _(u8"升腾速度: 烟柱上升快慢(0~10, 默认2); 扩散速度: 烟团放大快慢"));
           }
         }
         // 仅在滑条实际被拖动时写入emitter (避免打开面板时覆盖emitter真实值)
@@ -2826,6 +2844,12 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.sizeX = sep;
       e.sizeY = sep;
       e.sizeZ = 24.0f;
+    } else if (st == (int)ParticleType::Smoke) {
+      // v58: 烟雾固定位置 — 随机范围=粒子大小的25% (粒子从近似同一点升起)
+      float spread = s.paramSize * 0.25f;
+      e.sizeX = spread;
+      e.sizeY = spread;
+      e.sizeZ = spread;
     } else if (st == (int)ParticleType::Lightning ||
                st == (int)ParticleType::Firework) {
       e.sizeX = 4.0f;
@@ -4204,6 +4228,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     ec.speedOverride = 0.0f;
     ec.massOverride = 0.0f;   // 漂浮: 无重力下落
     ec.lifeOverride = 60.0f;  // 长寿命: warmup期间不死亡
+    // v58烟雾: 长寿命生消淡入太慢(25%寿命), 单粒子测试用短寿命(8s×25%=2s淡入)
+    if (type == 12) ec.lifeOverride = 8.0f;
     ec.textureIndex = texIdx;
     ec.sizeOverride = size;
     // 颜色

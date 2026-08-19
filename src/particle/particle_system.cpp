@@ -204,13 +204,14 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_STEAM_BASE;
             break;
         case ParticleType::Smoke:
+            // v58 升腾烟系: 从底部升起的长寿命烟团; 上升由 CS 目标升速驱动
             p.windFactor = 0.35f;
-            p.sizeBase = 300.0f; // 大小=随机上限; 实际粒径∈[30%,100%]
+            p.sizeBase = 300.0f; // v58: 恢复300
             p.sizeVariance = 0.0f;
-            p.lifeBase = 7.0f;
-            p.lifeVariance = 1.5f;
-            p.speedBase = 3.0f;
-            p.speedVariance = 1.2f;
+            p.lifeBase = 8.0f;   // 长寿命: 慢升腾+扩散全程可见
+            p.lifeVariance = 2.0f;
+            p.speedBase = 1.0f;  // v58: 发射速度默认1; 升速由「升腾速度」滑条控制
+            p.speedVariance = 0.5f;
             p.rotationSpeed = 0.0f;
             p.turbulenceFactor = 0.12f;
             p.textureIndex = TEX_SMOKE_BASE;
@@ -275,7 +276,7 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::Lightning: return 1.0f;
         case ParticleType::Fire:      return 0.0f;   // 质量0: 升腾靠体积特效, 粒子不默认上升
         case ParticleType::Steam:     return 0.0f;   // 质量0: 缓升靠初速度+FS
-        case ParticleType::Smoke:     return 0.0f;   // 质量0: 缓升靠初速度+FS
+        case ParticleType::Smoke:     return 0.0f;   // 质量0: 升腾靠CS目标升速(vfxC)
         case ParticleType::Firework:  return 5.0f;   // 用户指定默认质量5
         case ParticleType::Splash:    return 0.0f;   // 贴地飞溅
         case ParticleType::Ripple:    return 0.0f;   // 贴地涟漪

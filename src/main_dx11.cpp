@@ -1471,13 +1471,17 @@ int main(int argc, char **argv) {
   }
   dbgPrint("[fcc] 输入=%s 索引=%d 来源=%s\n", pathArg.c_str(),
            g_viewer.images.currentIndex(),
-           g_viewer.images.source(g_viewer.images.currentIndex()).c_str());
+           g_viewer.images.empty()
+               ? "(auto-test内置数据)"
+               : g_viewer.images.source(g_viewer.images.currentIndex()).c_str());
   dbgPrint("[启动] 首图就绪: %.0fms (列表后台扫描中, 当前 %zu 项)\n",
            (tDirEnd - tDirStart) * 1000, g_viewer.images.size());
 
   g_overlay.rotations = &g_viewer.imageRotations;
   g_overlay.setCurrentImage(
-      g_viewer.images.source(g_viewer.images.currentIndex()));
+      g_viewer.images.empty()
+          ? std::string()
+          : g_viewer.images.source(g_viewer.images.currentIndex()));
 
   // ---- 获取屏幕尺寸 ----
   int fbW = GetSystemMetrics(SM_CXSCREEN);
@@ -1511,12 +1515,17 @@ int main(int argc, char **argv) {
   // D3D11设备已在main入口处异步创建，此处无需重复调用
   // 并行启动: 预加载器 + 后台解码首图（与窗口创建+DX11同时进行）
   startPreloader();
+  // auto-test无图片时跳过首图解码 (空列表访问会崩溃)
   std::string firstImageSource =
-      g_viewer.images.source(g_viewer.images.currentIndex());
-  bool firstIsVideo = ImageList::isVideoFile(
-      g_viewer.images.entry(g_viewer.images.currentIndex()).path);
-  bool firstIsMusic = ImageList::isMusicFile(
-      g_viewer.images.entry(g_viewer.images.currentIndex()).path);
+      g_viewer.images.empty()
+          ? std::string()
+          : g_viewer.images.source(g_viewer.images.currentIndex());
+  bool firstIsVideo =
+      !g_viewer.images.empty() &&
+      ImageList::isVideoFile(g_viewer.images.entry(g_viewer.images.currentIndex()).path);
+  bool firstIsMusic =
+      !g_viewer.images.empty() &&
+      ImageList::isMusicFile(g_viewer.images.entry(g_viewer.images.currentIndex()).path);
   if (!firstIsVideo && !firstIsMusic && !firstImageSource.empty()) {
     enqueuePreload(firstImageSource);
   }
@@ -2451,6 +2460,58 @@ int main(int argc, char **argv) {
         // === Billboard worley 隔离测试: 静止quad直接跑worley2D ===
         glfwMakeContextCurrent(glParticleCtx);
         particles::g_particleUI->renderWorleyBillboardTest();
+
+        // === v58 烟雾变体渲染测试: 10变体各渲一张 ===
+        {
+            struct SmokeSpec { const char* name; int sv; };
+            SmokeSpec smokes[] = {
+                {"steam_sv0_ref", -112},     // 参照: 云雾水蒸气01 (type11 sv0)
+                {"smoke_sv0_BoilingVapor", 0}, {"smoke_sv1_SpringSteam", 1},
+                {"smoke_sv2_IronJet", 2},      {"smoke_sv3_SaunaHaze", 3},
+                {"smoke_sv4_SpringHaze", 4},   {"smoke_sv5_VolcanicFume", 5},
+                {"smoke_sv6_ChimneySmoke", 6}, {"smoke_sv7_ThickBlack", 7},
+                {"smoke_sv8_IncenseWisp", 8},  {"smoke_sv9_CandleWisp", 9},
+            };
+            for (auto& t : smokes) {
+                bool isSteam = t.sv < 0;
+                int svAbs = isSteam ? (t.sv + 112) : t.sv;
+                int ptype = isSteam ? 11 : 12;
+                std::fill(px.begin(), px.end(), 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestFlags(0);
+                particles::g_particleUI->setTestVfx(0.80f, 0.50f, 0.30f);
+                // vfxA=密度0.8, vfxB=柔软0.5, vfxC=升腾0.3(缓升: 噪声流动可见丝缕)
+                float hue = -1.0f, sat = -1.0f, lit = -1.0f;
+                if (isSteam) particles::getSteamClassicColor(svAbs, hue, sat, lit);
+                else particles::getSmokeClassicColor(svAbs, hue, sat, lit);
+                bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+                    px.data(), testW, testH, ptype, svAbs, hue, lit,
+                    220.0f, 0.0f, 0.0f, 180); // warmup 3s: 短寿命8s的25%=2s淡入完成后
+                if (!ok) {
+                    dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
+                    continue;
+                }
+                // 统计非零像素 + 均值
+                int nonZero = 0;
+                long long sumR = 0, sumG = 0, sumB = 0;
+                for (int i = 0; i < testW * testH; i++) {
+                    int r = px[i*4], g = px[i*4+1], b = px[i*4+2], a = px[i*4+3];
+                    if (r > 5 || g > 5 || b > 5 || a > 5) {
+                        nonZero++; sumR += r; sumG += g; sumB += b;
+                    }
+                }
+                double coverage = 100.0 * nonZero / (testW * testH);
+                int avgR = nonZero ? (int)(sumR / nonZero) : 0;
+                int avgG = nonZero ? (int)(sumG / nonZero) : 0;
+                int avgB = nonZero ? (int)(sumB / nonZero) : 0;
+                char pngPath[128];
+                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
+                dbgPrint("[auto-test] %s: coverage=%.1f%% avgRGB=(%d,%d,%d) saved %s\n",
+                         t.name, coverage, avgR, avgG, avgB, pngPath);
+            }
+        }
 
         if (logf) {
             fprintf(logf, "\n=== DONE ===\n");

@@ -518,51 +518,9 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
     return t;
 }
 // ============================================================================
-Texture generateSmokeVariant(int variant, uint32_t seed) {
-    // 烟雾=有机团状云: 多层FBM噪声形成不规则blob, 不是柱状/梯形
-    int sz=256; Texture t=makeTex(sz,sz);
-    PerlinNoise2D perlin(seed+variant*31);
-    PerlinNoise2D perlin2(seed+variant*31+100);
-    PerlinNoise2D perlin3(seed+variant*31+200);
-    float cx=sz*0.5f, cy=sz*0.5f;
-
-    // 10模型预览色 (与 g_smokeNames / FS dens 一致)
-    float R=0.4f,G=0.4f,B=0.4f, densityScale=1.0f;
-    float blobSize=0.35f;
-    switch(variant){
-        case 0: R=0.14f;G=0.12f;B=0.10f; densityScale=1.25f; blobSize=0.38f; break; // 黑烟01
-        case 1: R=0.10f;G=0.08f;B=0.07f; densityScale=1.45f; blobSize=0.40f; break; // 黑烟02
-        case 2: R=0.48f;G=0.48f;B=0.48f; densityScale=0.95f; blobSize=0.36f; break; // 灰烟01
-        case 3: R=0.42f;G=0.45f;B=0.50f; densityScale=0.90f; blobSize=0.38f; break; // 灰烟02
-        case 4: R=0.82f;G=0.82f;B=0.80f; densityScale=0.70f; blobSize=0.42f; break; // 白烟01
-        case 5: R=0.90f;G=0.90f;B=0.92f; densityScale=0.50f; blobSize=0.46f; break; // 白烟02
-        case 6: R=0.40f;G=0.28f;B=0.12f; densityScale=1.25f; blobSize=0.37f; break; // 油烟
-        case 7: R=0.50f;G=0.28f;B=0.10f; densityScale=1.20f; blobSize=0.39f; break; // 焦烟
-        case 8: R=0.35f;G=0.58f;B=0.20f; densityScale=0.95f; blobSize=0.38f; break; // 毒烟
-        case 9: R=0.32f;G=0.18f;B=0.10f; densityScale=1.30f; blobSize=0.41f; break; // 火山烟
-    }
-
-    for(int y=0;y<sz;y++)for(int x=0;x<sz;x++){
-        float nx=(x-cx)/(sz*0.5f), ny=(y-cy)/(sz*0.5f);
-        float r=sqrtf(nx*nx+ny*ny);
-        // 有机blob形状: 用噪声扰动圆形边缘
-        float edgeWarp = fbm2D(perlin, nx*2.5f, ny*2.5f, 4)*0.22f;
-        float blob = blobSize + edgeWarp - r;
-        float aa = clamp01(blob*3.5f);
-        if(aa<0.01f) continue;
-        // 烟雾内部密度: 多层湍流
-        float turb1 = turbulence2D(perlin2, nx*4.0f, ny*4.0f, 5);
-        float turb2 = turbulence2D(perlin3, nx*8.0f, ny*8.0f, 3);
-        float density = aa * (0.35f + turb1*0.45f + turb2*0.20f) * densityScale;
-        density = clamp01(density);
-        uint8_t*p=&t.data[(y*sz+x)*4];
-        p[0]=(uint8_t)(R*255*density*1.2f+20);
-        p[1]=(uint8_t)(G*255*density*1.2f+20);
-        p[2]=(uint8_t)(B*255*density*1.2f+20);
-        p[3]=(uint8_t)(255*density);
-    }
-    return t;
-}
+// v57: generateSmokeVariant 已删除 — 烟雾改为纯体积升腾渲染 (见 particle_shaders.h
+// volDensity type12 分支), 不再使用任何 2D blob 贴图 (旧贴图与云雾重复)。
+// ============================================================================
 
 // ============================================================================
 // 萤火虫变体 — 完整重写
