@@ -1342,6 +1342,7 @@ void I18n::initDefaults() {
     t["注册文件类型关联...\n"] = "Registering file type associations...\n";
     t["文件类型关联完成\n"] = "File type associations registered\n";
     t["取消文件类型关联...\n"] = "Removing file type associations...\n";
+    t["不支持的扩展名: "] = "Unsupported extension: ";
     t["文件类型关联已取消\n"] = "File type associations removed\n";
     t["关闭桌面背景模式...\n"] = "Disabling desktop wallpaper mode...\n";
     t["桌面背景模式已关闭\n"] = "Desktop wallpaper mode disabled\n";
@@ -2548,6 +2549,7 @@ void I18n::initDefaults() {
     t["注册文件类型关联...\n"] = "ファイル形式関連付けを登録中...\n";
     t["文件类型关联完成\n"] = "ファイル形式関連付け完了\n";
     t["取消文件类型关联...\n"] = "ファイル形式関連付けを解除中...\n";
+    t["不支持的扩展名: "] = "サポートされていない拡張子: ";
     t["文件类型关联已取消\n"] = "ファイル形式関連付けを解除しました\n";
     t["关闭桌面背景模式...\n"] = "デスクトップ背景モードを終了中...\n";
     t["桌面背景模式已关闭\n"] = "デスクトップ背景モードを終了しました\n";
@@ -3733,6 +3735,7 @@ void I18n::initDefaults() {
     t["注册文件类型关联...\n"] = "Enregistrement des associations de fichiers...\n";
     t["文件类型关联完成\n"] = "Associations de fichiers enregistrées\n";
     t["取消文件类型关联...\n"] = "Suppression des associations de fichiers...\n";
+    t["不支持的扩展名: "] = "Extension non prise en charge : ";
     t["文件类型关联已取消\n"] = "Associations de fichiers supprimées\n";
     t["关闭桌面背景模式...\n"] = "Désactivation du mode fond d'écran...\n";
     t["桌面背景模式已关闭\n"] = "Mode fond d'écran désactivé\n";
@@ -4920,6 +4923,7 @@ void I18n::initDefaults() {
     t["注册文件类型关联...\n"] = "Dateizuordnungen werden registriert...\n";
     t["文件类型关联完成\n"] = "Dateizuordnungen registriert\n";
     t["取消文件类型关联...\n"] = "Dateizuordnungen werden entfernt...\n";
+    t["不支持的扩展名: "] = "Nicht unterstützte Erweiterung: ";
     t["文件类型关联已取消\n"] = "Dateizuordnungen entfernt\n";
     t["关闭桌面背景模式...\n"] = "Desktop-Hintergrundmodus wird deaktiviert...\n";
     t["桌面背景模式已关闭\n"] = "Desktop-Hintergrundmodus deaktiviert\n";
@@ -6106,6 +6110,7 @@ void I18n::initDefaults() {
     t["注册文件类型关联...\n"] = "Registrando asociaciones de archivos...\n";
     t["文件类型关联完成\n"] = "Asociaciones de archivos registradas\n";
     t["取消文件类型关联...\n"] = "Quitando asociaciones de archivos...\n";
+    t["不支持的扩展名: "] = "Extensión no admitida: ";
     t["文件类型关联已取消\n"] = "Asociaciones de archivos quitadas\n";
     t["关闭桌面背景模式...\n"] = "Desactivando modo fondo de escritorio...\n";
     t["桌面背景模式已关闭\n"] = "Modo fondo de escritorio desactivado\n";
