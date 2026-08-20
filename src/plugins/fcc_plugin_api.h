@@ -742,6 +742,11 @@ typedef struct FccHostApi {
     // content is not clipped when the user enlarges the UI font.
     float (*ui_px)(float logicalPx);
 
+    // ---- v28: Mouse button state for plugin UI (append-only) ----
+    // True while the given mouse button is held (ImGuiIO.MouseDown).
+    // button: 0=Left, 1=Right, 2=Middle.
+    bool (*ui_mouse_down)(int button);
+
     // ---- v27: Per-item width control (append-only) ----
     // Set the width of the NEXT submitted item (slider/checkbox frame/input etc.),
     // equivalent to ImGui::SetNextItemWidth(). Essential for adaptive panels:

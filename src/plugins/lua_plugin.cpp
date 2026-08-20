@@ -1924,6 +1924,13 @@ static int l_ui_key_ctrl(lua_State* L) {
     lua_pushboolean(L, down ? 1 : 0);
     return 1;
 }
+static int l_ui_mouse_down(lua_State* L) {
+    int button = (int)luaL_optinteger(L, 1, 0);
+    bool down = false;
+    if (g_host && g_host->ui_mouse_down) down = g_host->ui_mouse_down(button);
+    lua_pushboolean(L, down ? 1 : 0);
+    return 1;
+}
 static int l_get_language(lua_State* L) {
     if (g_host && g_host->get_language) {
         const char* r = g_host->get_language();
@@ -2054,6 +2061,7 @@ static const luaL_Reg fcc_funcs[] = {
     {"tr",l_tr},
     {"ui_get_mouse_pos",l_ui_get_mouse_pos},
     {"ui_get_mouse_wheel",l_ui_get_mouse_wheel},
+    {"ui_mouse_down",l_ui_mouse_down},
     {"ui_key_ctrl",l_ui_key_ctrl},
     {"get_language",l_get_language},
     {"add_translation",l_add_translation},

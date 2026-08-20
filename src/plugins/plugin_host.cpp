@@ -1804,6 +1804,10 @@ static float cb_ui_get_mouse_wheel() {
 static bool cb_ui_key_ctrl() {
     return ImGui::GetIO().KeyCtrl;
 }
+static bool cb_ui_mouse_down(int button) {
+    if (button < 0 || button > 4) return false;
+    return ImGui::GetIO().MouseDown[button];
+}
 static const char* cb_get_language() {
     return I18n::instance().currentLanguageCode().c_str();
 }
@@ -2836,6 +2840,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_px = cb_ui_px;
     // v27 — per-item width control for adaptive plugin panels
     m_hostApi->ui_set_next_item_width = cb_ui_set_next_item_width;
+    // v28 — mouse button state (filmstrip touch-style drag scrolling)
+    m_hostApi->ui_mouse_down = cb_ui_mouse_down;
 }
 
 // ============================================================================

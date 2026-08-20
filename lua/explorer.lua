@@ -1,5 +1,5 @@
 -- ===========================================================================
--- explorer.lua v10 — Picasa-style Bottom Filmstrip for fcc
+-- explorer.lua v11 — Picasa-style Bottom Filmstrip for fcc
 --
 -- Key design:
 --   • Background: soft top fade → 50% opaque (shadow-like), see-through to image
@@ -11,6 +11,9 @@
 --   • Center-on-current: snapNext prevents open-jump; smoothApproach handles rest
 --   • Short-list centering via animated M_contentOffset (no jump on transitions)
 --   • Delete: recycle bin + remove from list + auto-advance + toast notification
+--   • Touch-style drag scroll: hold LMB on strip and slide — finger-follow while
+--     held (with rubber-band overscroll resistance), inertial fling on release
+--     (sampled velocity, exponential decay, hard stop at bounds), like mobile apps
 --   • Video cover = .fcc_cache/<stem>.jpg (host thumbnail disk cache file);
 --     "Set as Cover" overwrites it in place — no JSON mapping, no extra files
 -- ===========================================================================
@@ -154,6 +157,19 @@ local SCROLL_REF      = 200    -- reference scroll speed (px/s)
 local EDGE_MIN_SPEED  = SCROLL_REF * 0.2   -- 40 px/s at zone start (20% of ref)
 local EDGE_MAX_SPEED  = SCROLL_REF * 30    -- 6000 px/s at screen edge (30x ref)
 
+-- ── Touch-style drag scroll (mobile finger-slide feel) ──────────────────────
+-- Hold LMB anywhere on the strip and slide: content sticks to the finger
+-- (offset += -deltaX). On release, the velocity measured over the last
+-- ~90ms keeps it moving with exponential friction until it hard-stops at
+-- the content bounds — the classic mobile carousel feel.
+local DRAG_SLOP_PX    = 6.0   -- movement threshold before a press becomes a drag
+local DRAG_RB_RANGE   = 120.0 -- rubber-band resistance span (px)
+local VEL_WIN_SEC     = 0.09  -- velocity sample window (s) — iOS-style
+local FLING_MIN_VEL   = 40.0  -- below this px/s, no fling (drop dead)
+local FLING_RATE      = 2.6   -- velocity decay rate 1/s (total run ≈ v0/2.6 px)
+local FLING_EPS_VEL   = 6.0   -- considered stopped below this px/s
+local FLING_MAX_VEL   = 9000.0
+
 -- ── i18n: register translations at load time ────────────────────────────────
 -- Keys are Chinese (serves as fallback). Values are per-language.
 local function regI18n()
@@ -258,6 +274,31 @@ M.ctxAction     = nil
 M.pendingNav    = nil
 M.pendingDelete = nil   -- deferred: recycle + remove from list after ui_end
 M.snapNext      = false -- snap scroll to target on next renderFilmstrip (prevents open-jump)
+
+-- Touch-drag state (LMB slide with inertia; see constants above)
+local drag = {
+    active      = false,  -- LMB held and (possibly) dragging on the strip
+    pressed     = false,  -- raw LMB down seen this session
+    startX      = 0,      -- press position (screen px)
+    startScroll = 0,      -- scrollTarget at press
+    lastX       = 0,      -- previous sample position
+    lastT       = 0,      -- previous sample time
+    rbAmount    = 0,      -- current rubber-band offset (px, signed)
+    justDragged = false,  -- released this frame after an actual drag (eat click)
+    hist        = {},     -- position/time samples for release velocity
+}
+local flingVel = 0  -- inertial velocity (px/s, + = scroll right) while flinging
+local rbEase   = false -- rubber-band snap-back in progress (offset out of bounds)
+
+local function resetDragScroll()
+    drag.pressed     = false
+    drag.active      = false
+    drag.justDragged = false
+    drag.rbAmount    = 0
+    drag.hist        = {}
+    flingVel         = 0
+    rbEase           = false
+end
 
 -- ── Video cover management ───────────────────────────────────────────────────
 -- A video's cover IS its .fcc_cache/<video-stem>.jpg — the very same file
@@ -703,7 +744,10 @@ end
 -- ── Render filmstrip ────────────────────────────────────────────────────────
 local function renderFilmstrip()
     local fileCount = fcc.get_file_count()
-    if fileCount <= 0 then return end
+    if fileCount <= 0 then
+        resetDragScroll()  -- list emptied mid-drag → drop stale gesture state
+        return
+    end
 
     local curIdx  = fcc.get_current_file_index()
     local thumbSz = THUMB()
@@ -741,10 +785,19 @@ local function renderFilmstrip()
         M.scrollOffset = M.scrollTarget
         M_contentOffset = M_contentOffsetTarget
         suppressEdgeUntil = now + 0.4
+        flingVel = 0          -- programmatic re-center ends any fling
+        rbEase   = false
+        -- NOTE: an ACTIVE finger-drag intentionally wins over this re-center —
+        -- block 1d below re-writes target/offset from the finger baseline the
+        -- very same frame, so mid-drag file changes never yank the content.
     end
 
-    M.scrollTarget = clampScroll(M.scrollTarget, minOff, maxOff)
-    M.scrollOffset = clampScroll(M.scrollOffset, minOff, maxOff)
+    -- NOTE: clamp is skipped while drag-scroll holds the strip out of bounds
+    -- (rubber-band) — see 1d. rbEase lets the post-release snap-back ease in.
+    if not drag.active and not rbEase then
+        M.scrollTarget = clampScroll(M.scrollTarget, minOff, maxOff)
+        M.scrollOffset = clampScroll(M.scrollOffset, minOff, maxOff)
+    end
 
     -- 1b. Snap to target on first frame after open (prevents jump from stale position)
     if M.snapNext then
@@ -756,22 +809,155 @@ local function renderFilmstrip()
     -- 1c. Wheel → scroll strip; Ctrl+Wheel → zoom only (no scroll / no edge-scroll).
     local ctrlHeld = fcc.ui_key_ctrl and fcc.ui_key_ctrl() or false
     local wheelStep = thumbSz + THUMB_GAP
-    if fcc.ui_is_window_hovered() then
+    if fcc.ui_is_window_hovered() and not drag.active then
         local wheel = fcc.ui_get_mouse_wheel and fcc.ui_get_mouse_wheel() or 0
         if wheel ~= 0 then
             if ctrlHeld then
                 M.pendingZoom = M.pendingZoom + ((wheel > 0) and 1 or -1)
             else
                 followCurrent = false -- 用户主动滚条，停止强制居中
+                flingVel = 0          -- wheel interrupts any running fling
+                rbEase   = false
                 M.scrollTarget = clampScroll(M.scrollTarget - wheel * wheelStep * 3, minOff, maxOff)
+                M.scrollOffset = M.scrollTarget
             end
         end
     end
 
-    -- 2. Progressive edge scroll (off while Ctrl held / 刚跟焦后)
-    if M.edgeScrollSpeed ~= 0 and not ctrlHeld and now >= suppressEdgeUntil then
+    -- 1d. Touch-style drag scroll (mobile finger-slide feel)
+    -- LMB press on strip → track movement; past DRAG_SLOP_PX the content sticks
+    -- to the finger (with rubber-band resistance past bounds). Release with
+    -- velocity → inertial fling (step 2b). Clicks (no drag) pass through.
+    do
+        local lmb = fcc.ui_mouse_down and fcc.ui_mouse_down(0) or false
+        local winHovered = fcc.ui_is_window_hovered()
+        local mouseX = fcc.ui_get_mouse_pos()
+        if not drag.pressed and lmb and winHovered and not ctrlHeld then
+            -- Press began on the strip this frame. Grabbing mid-fling or
+            -- mid-rubber-band is allowed and feels responsive.
+            drag.pressed     = true
+            drag.active      = false
+            drag.startX      = mouseX
+            drag.startScroll = M.scrollTarget
+            drag.lastX       = mouseX
+            drag.lastT       = now
+            drag.rbAmount    = 0
+            drag.justDragged = false
+            flingVel         = 0  -- a new press kills any running fling
+            rbEase           = false
+        end
+
+        if drag.pressed then
+            if not lmb then
+                -- Release
+                drag.pressed = false
+                if drag.active then
+                    drag.justDragged = true  -- eat the click that ends this drag
+                    if drag.rbAmount ~= 0 then
+                        -- Overscrolled at release: target snaps to the bound;
+                        -- smoothApproach (step 3) eases offset home while the
+                        -- clamp guard above stays open (rbEase).
+                        M.scrollTarget = clampScroll(M.scrollTarget, minOff, maxOff)
+                        flingVel = 0
+                        rbEase   = true
+                    else
+                        -- Velocity over the trailing VEL_WIN_SEC sample window.
+                        -- A finger that stopped >window before release flings
+                        -- nothing (finger-hold stiction, like mobile lists).
+                        local h = drag.hist
+                        local n = #h
+                        if now - drag.lastT > VEL_WIN_SEC then
+                            flingVel = 0
+                        elseif n >= 2 and (h[n].t - h[1].t) > 0.008 then
+                            -- finger right (x↑) → content right (offset↓) → v<0
+                            flingVel = -(h[n].x - h[1].x) / (h[n].t - h[1].t)
+                        else
+                            flingVel = 0
+                        end
+                        if math.abs(flingVel) < FLING_MIN_VEL then flingVel = 0
+                        else flingVel = math.max(-FLING_MAX_VEL, math.min(FLING_MAX_VEL, flingVel))
+                        end
+                    end
+                end
+                drag.active  = false
+                drag.rbAmount = 0
+            else
+                local totalDx = mouseX - drag.startX
+
+                if not drag.active then
+                    if math.abs(totalDx) > DRAG_SLOP_PX then
+                        drag.active = true
+                        followCurrent = false  -- user takes over; stop forced centering
+                        -- Rebase at activation from the VISUAL offset: grabbing
+                        -- mid-spring-back must continue from what's on screen,
+                        -- not from target — and pre-slop micro-moves neither
+                        -- jump the content nor pollute the velocity window
+                        drag.startX      = mouseX
+                        drag.startScroll = M.scrollOffset
+                        drag.lastX       = mouseX
+                        drag.lastT       = now
+                        drag.hist        = {}
+                        flingVel         = 0
+                        rbEase           = false
+                    end
+                end
+
+                if drag.active then
+                    -- Push sample into the ring (kept small: ≤ ~16 @60fps/90ms)
+                    drag.hist[#drag.hist + 1] = { x = mouseX, t = now }
+                    while #drag.hist > 1 and now - drag.hist[1].t > VEL_WIN_SEC do
+                        table.remove(drag.hist, 1)
+                    end
+
+                    local raw = drag.startScroll - (mouseX - drag.startX)
+                    local clamped = clampScroll(raw, minOff, maxOff)
+                    local over = raw - clamped
+                    if over ~= 0 then
+                        -- Rubber-band: resisted stretch past bounds (iOS style)
+                        local sign = over > 0 and 1 or -1
+                        local stretch = DRAG_RB_RANGE
+                            * (1.0 - math.exp(-math.abs(over) / DRAG_RB_RANGE))
+                        drag.rbAmount = sign * stretch
+                        M.scrollTarget = clamped + drag.rbAmount
+                    else
+                        drag.rbAmount = 0
+                        M.scrollTarget = raw
+                    end
+                    M.scrollOffset = M.scrollTarget  -- finger-follow: no easing lag
+                end
+
+                drag.lastX = mouseX
+                drag.lastT = now
+            end
+        end
+        -- rbEase closes once both target and offset are back in bounds
+        if rbEase and math.abs(M.scrollTarget - clampScroll(M.scrollTarget, minOff, maxOff)) < 0.5
+           and math.abs(M.scrollOffset - clampScroll(M.scrollOffset, minOff, maxOff)) < 0.5 then
+            rbEase = false
+        end
+    end
+
+    -- 2. Progressive edge scroll (off while Ctrl held / 刚跟焦后 / 拖动中 / 惯性中)
+    if M.edgeScrollSpeed ~= 0 and not ctrlHeld and now >= suppressEdgeUntil
+       and not drag.active and flingVel == 0 then
         followCurrent = false
         M.scrollTarget = clampScroll(M.scrollTarget + M.edgeScrollSpeed * dt, minOff, maxOff)
+    end
+
+    -- 2b. Inertial fling after drag release (mobile momentum scrolling)
+    if not drag.pressed and flingVel ~= 0 and not rbEase then
+        followCurrent = false
+        M.scrollTarget = M.scrollTarget + flingVel * dt
+        flingVel = flingVel * math.exp(-FLING_RATE * dt)
+        -- Hit a bound → hard stop (mobile lists stop dead at the end, no bounce)
+        if M.scrollTarget <= minOff then
+            M.scrollTarget = minOff
+            flingVel = 0
+        elseif M.scrollTarget >= maxOff then
+            M.scrollTarget = maxOff
+            flingVel = 0
+        end
+        if math.abs(flingVel) < FLING_EPS_VEL then flingVel = 0 end
     end
 
     -- 3. Frame-rate-independent smooth scroll.
@@ -868,7 +1054,11 @@ local function renderFilmstrip()
         end
 
         if clicked or dClicked then
-            M.pendingNav = { idx = i, fileCount = fileCount }
+            -- A just-finished drag is not a click — eat the trailing click
+            -- (mobile apps never activate items when a gesture ends on them)
+            if not drag.justDragged then
+                M.pendingNav = { idx = i, fileCount = fileCount }
+            end
         end
     end
 
@@ -894,10 +1084,13 @@ local function renderFilmstrip()
     if hoverIdx >= firstVisible and hoverIdx <= lastVisible and hoverIdx ~= curIdx then
         drawThumb(hoverIdx, hoverScaleDraw)
     end
+    -- Drag-release frame is over: subsequent clicks are genuine again
+    drag.justDragged = false
 
     -- 11. Progressive edge scroll (any multi-item strip can overscroll to center ends)
+    --      Disabled while LMB drag-scroll is engaged — finger wins.
     M.edgeScrollSpeed = 0
-    if fcc.ui_is_window_hovered() and maxOff > minOff then
+    if fcc.ui_is_window_hovered() and maxOff > minOff and not drag.pressed then
         local edgeW = math.floor(winW * EDGE_ZONE_FRAC)
         local mouseX = fcc.ui_get_mouse_pos()
         local localX = mouseX - winX
@@ -999,6 +1192,7 @@ local function renderUI()
             fcc.set_fullscreen_ui(false)
             m_wasVisible = false
             clearAllThumbs()
+            resetDragScroll()
         end
     end
 
@@ -1009,6 +1203,7 @@ local function renderUI()
             fcc.set_fullscreen_ui(false)
             m_wasVisible = false
             clearAllThumbs()
+            resetDragScroll()   -- drop any mid-flight fling / rubber-band state
         end
     end
 
@@ -1022,6 +1217,8 @@ local function renderUI()
             local ratio = newSz / oldSz
             M.scrollTarget = M.scrollTarget * ratio
             M.scrollOffset = M.scrollOffset * ratio
+            flingVel = flingVel * ratio
+            rbEase = false
             lastFileIdx = -1  -- re-clamp / re-center with new layout next frame
         end
     end
@@ -1316,4 +1513,4 @@ M._debug = function()
 end
 filmstrip_debug = M._debug
 
-log("Filmstrip v9 loaded. Enter=toggle Esc=close Wheel=scroll Ctrl+Wheel/↑↓=zoom Click=navigate Right-click=menu")
+log("Filmstrip v11 loaded. Enter=toggle Esc=close Wheel/Drag=scroll (drag has inertia) Ctrl+Wheel/↑↓=zoom Click=navigate Right-click=menu")
