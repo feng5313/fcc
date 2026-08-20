@@ -944,6 +944,15 @@ static void cleanupShapeIconCache() {
 // ============================================================================
 // 矢量图标
 // ============================================================================
+// #1615: 图标按钮主题色 — 复用媒体面板(#1612)的 mp 系列主题派生色,
+// 默认主题返回编辑器原硬编码色(外观零变化), 自定义主题由 bg/text/accent 派生
+static ImU32 eIc(int a){return mpIcon(a);}          // 图标默认 (原 200,200,210)
+static ImU32 eIcHi(int a){return mpTextHi(a);}      // 图标高亮/选中 (原 255,255,255)
+static ImU32 eIcDim(int a){return mpTextDim2(a);}   // 图标禁用/弱化 (原 120,120,130)
+static ImU32 eHov(int a){return mpHov(a);}          // 悬停底 (原 60,60,70,180/200)
+static ImU32 eSel(int a){return mpSelBg(a);}        // 选中底 (原 80,140,220)
+static ImU32 eInfoBlue(int a){return mpInfoBlue(a);}// 动画帧状态 (原 120,200,255)
+static ImU32 eLockYellow(int a){return mpEqNeg(a);} // 锁定状态黄 (原 255,200,80)
 // 笔刷形状图标绘制: shape 0=圆形 1=斜条 2=喷枪 3=粉笔
 static void drawBrushShapeIcon(ImDrawList*dl,const ImVec2&c,float s,int shape,ImU32 col){
     float cx=c.x,cy=c.y,halfS=s*0.5f;
@@ -1162,8 +1171,8 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddTriangleFilled({cx2-ahR,cy2-gap-1.f}, {cx2+ahR,cy2-gap-1.f}, {cx2,cy2-gap-halfHR}, col);
         // 下箭头(尖端朝下/向外)
         dl->AddTriangleFilled({cx2-ah,cy2+gap}, {cx2+ah,cy2+gap}, {cx2,cy2+gap+halfH}, col);
-        // 底部灰色横线 (代表图层底), 66%灰色
-        ImU32 grayCol=IM_COL32(168,168,168,255);
+        // 底部辅助横线 (代表图层底) — #1615: 主题派生
+        ImU32 grayCol=mpIconAux(255);
         float lineLen=s*0.5f;
         float lineT=s*0.08f+1.f;
         float botY=cy+s*0.55f;
@@ -1188,9 +1197,9 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     // 图层操作图标
     case EDI_LayerUp:{float a=s*0.45f;dl->AddLine({cx,cy-a},{cx,cy+a},col,s*0.12f);dl->AddLine({cx,cy-a},{cx-a*0.6f,cy+a*0.2f},col,s*0.12f);dl->AddLine({cx,cy-a},{cx+a*0.6f,cy+a*0.2f},col,s*0.12f);break;}
     case EDI_LayerDown:{float a=s*0.45f;dl->AddLine({cx,cy+a},{cx,cy-a},col,s*0.12f);dl->AddLine({cx,cy+a},{cx-a*0.6f,cy-a*0.2f},col,s*0.12f);dl->AddLine({cx,cy+a},{cx+a*0.6f,cy-a*0.2f},col,s*0.12f);break;}
-    case EDI_MergeDown:{ // 向下合并: 上灰横线 + 中间下箭头 + 下白横线
+    case EDI_MergeDown:{ // 向下合并: 上暗横线 + 中间下箭头 + 下白横线
         float a=s*0.5f;
-        ImU32 grayCol=IM_COL32(100,100,110,255); // 灰色
+        ImU32 grayCol=mpIconAuxDim(255); // 暗辅助线 — #1615: 主题派生
         ImU32 whiteCol=col; // 白色(使用传入色)
         float lineLen=a*0.7f;
         float lineT=s*0.08f;
@@ -1250,10 +1259,10 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         dl->AddLine({cx,cy-a},{cx,cy+a},col,s*0.12f);
         dl->AddLine({cx-a,cy},{cx+a,cy},col,s*0.12f);
         break;}
-    case EDI_Duplicate:{float a=s*0.5f;dl->AddRect({cx-a*0.5f,cy-a*0.8f},{cx+a,cy+a*0.8f},IM_COL32(120,120,130,200),0,0,s*0.05f);dl->AddRectFilled({cx-a,cy-a*0.4f},{cx+a*0.5f,cy+a},col);break;}
-    case EDI_MergeAll:{ // 自动合并: 上半3条横线(66%灰色)代表图层 + 下半大写字母A(All/合并)
+    case EDI_Duplicate:{float a=s*0.5f;dl->AddRect({cx-a*0.5f,cy-a*0.8f},{cx+a,cy+a*0.8f},mpTextDim2(200),0,0,s*0.05f);dl->AddRectFilled({cx-a,cy-a*0.4f},{cx+a*0.5f,cy+a},col);break;} // 虚影 #1615 主题派生
+    case EDI_MergeAll:{ // 自动合并: 上半3条横线(辅助色)代表图层 + 下半大写字母A(All/合并)
         float a=s*0.5f;
-        ImU32 grayCol=IM_COL32(168,168,168,255); // 66%灰色 (255*0.66≈168)
+        ImU32 grayCol=mpIconAux(255); // 辅助线 — #1615: 主题派生
         // 上半: 3条横线 (66%灰色)
         float lineLen=a*0.7f;
         float gap=a*0.28f;
@@ -1298,7 +1307,7 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
         break;}
     case EDI_Hidden:{ // 眼睛划线
         float ew=s*0.55f,eh=s*0.35f;
-        ImU32 dimCol=IM_COL32(120,120,130,200);
+        ImU32 dimCol=mpTextDim2(200); // 暗弧线 — #1615: 主题派生
         // 上弧线
         dl->PathClear();
         for(int i=0;i<=12;i++){float t=(float)i/12,ang=t*3.14159265f;dl->PathLineTo({cx-ew+2*ew*t,cy-eh*sinf(ang)});}
@@ -1313,8 +1322,8 @@ static void drawIcon(ImDrawList*dl,EdIcon ic,const ImVec2&c,float s,ImU32 col){
     case EDI_Edit:{float a=s*0.55f;dl->AddLine({cx-a*0.6f,cy+a*0.6f},{cx+a*0.4f,cy-a*0.4f},col,s*0.11f);dl->AddTriangleFilled({cx+a*0.4f,cy-a*0.4f},{cx+a*0.7f,cy-a*0.1f},{cx+a*0.1f,cy+a*0.7f},col);break;}
     case EDI_FgColor:case EDI_BgColor:{
         float a=s*0.42f;
-        // 加亮灰色边框 (alpha=0.5 → 128)
-        dl->AddRect({cx-a,cy-a},{cx+a,cy+a},IM_COL32(180,180,190,128),0,0,s*0.06f);
+        // 加亮边框 — #1615: 主题派生 (alpha=0.5 → 128)
+        dl->AddRect({cx-a,cy-a},{cx+a,cy+a},mpIconHi(128),0,0,s*0.06f);
         break;}
     case EDI_Adjust:{ // 三条滑块线 (调光调色)
         for(int i=0;i<3;i++){
@@ -1621,10 +1630,10 @@ static bool toolBtn(Tool tool,EdIcon icon,const char* tip,float btnSz=30.f,bool 
     ImDrawList*dl=w->DrawList;
     if(disabled){
         dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(40,40,45,150),4.f);
-        drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,IM_COL32(90,90,95,180));
-    } else if(sel)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(80,140,220,220),4.f);
-    else if(hov)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(60,60,70,200),4.f);
-    if(!disabled)drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,sel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+        drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,eIcDim(180));
+    } else if(sel)dl->AddRectFilled(bb.Min,bb.Max,eSel(220),4.f);
+    else if(hov)dl->AddRectFilled(bb.Min,bb.Max,eHov(200),4.f);
+    if(!disabled)drawIcon(dl,icon,bb.GetCenter(),btnSz*0.5f,sel?eIcHi(255):eIc(255));
     if(hov)ImGui::SetTooltip("%s",tip);
     // 右键: 设置右键功能 (不切换工具)
     if(rclk){s_rightClickTool=tool;}
@@ -1644,9 +1653,9 @@ static bool iconBtn(EdIcon icon,const char* tip,float size=24.f,bool active=fals
     bool lclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     bool rclk=hov&&ImGui::IsMouseClicked(ImGuiMouseButton_Right);
     ImDrawList*dl=w->DrawList;
-    if(active)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(80,140,220,200),3.f);
-    else if(hov)dl->AddRectFilled(bb.Min,bb.Max,IM_COL32(60,60,70,180),3.f);
-    ImU32 col=customCol?customCol:(active?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+    if(active)dl->AddRectFilled(bb.Min,bb.Max,eSel(200),3.f);
+    else if(hov)dl->AddRectFilled(bb.Min,bb.Max,eHov(180),3.f);
+    ImU32 col=customCol?customCol:(active?eIcHi(255):eIc(255));
     drawIcon(dl,icon,bb.GetCenter(),size*0.72f,col);
     if(hov)ImGui::SetTooltip("%s",tip);
     // 右键不触发点击
@@ -2551,10 +2560,10 @@ static void renderLeftPanel(){
             ImDrawList*dl=ImGui::GetWindowDrawList();
             bool hov=ImGui::IsItemHovered();
             // 背景
-            dl->AddRectFilled(mn,mx,hov?IM_COL32(80,80,90,220):IM_COL32(60,60,70,200),4.f);
+            dl->AddRectFilled(mn,mx,hov?mpBtnHovered(220):eHov(200),4.f);
             // 图标
             ImVec2 center={(mn.x+mx.x)*0.5f,(mn.y+mx.y)*0.5f};
-            ImU32 iconCol = saving ? IM_COL32(120,120,130,255) : (hov?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+            ImU32 iconCol = saving ? eIcDim(255) : (hov?eIcHi(255):eIc(255));
             drawIcon(dl,EDI_SaveAs,center,saveIconW*0.7f,iconCol);
             // 保存进度遮罩
             if(saving){
@@ -2732,10 +2741,10 @@ static void renderLeftPanel(){
                 ImVec2 mn=ImGui::GetItemRectMin(),mx=ImGui::GetItemRectMax();
                 bool hov=ImGui::IsItemHovered();
                 // 与toolBtn相同的背景风格
-                if(sel)dl->AddRectFilled(mn,mx,IM_COL32(80,140,220,220),4.f);
-                else if(hov)dl->AddRectFilled(mn,mx,IM_COL32(60,60,70,200),4.f);
+                if(sel)dl->AddRectFilled(mn,mx,eSel(220),4.f);
+                else if(hov)dl->AddRectFilled(mn,mx,eHov(200),4.f);
                 ImVec2 center={(mn.x+mx.x)*0.5f,(mn.y+mx.y)*0.5f};
-                drawBrushShapeIcon(dl,center,btnSz*0.7f,i,sel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
+                drawBrushShapeIcon(dl,center,btnSz*0.7f,i,sel?eIcHi(255):eIc(255));
                 if(hov)ImGui::SetTooltip("%s",shapeNames[i]);
                 if(ImGui::IsItemClicked())*pShape=(BrushShape)i;
                 ImGui::PopID();
@@ -3347,7 +3356,7 @@ static void renderRightPanel(){
         }
         ImGui::SameLine(0,2);
         // 自动合并开启时禁用复制图层 (图标变灰, 不响应点击)
-        ImU32 dupCol = s_autoMergeOn ? IM_COL32(80,80,80,150) : 0;
+        ImU32 dupCol = s_autoMergeOn ? eIcDim(150) : 0;
         if(iconBtn(EDI_Duplicate,_("复制图层"),bw,false,dupCol)){
             if(!s_autoMergeOn){ctx.duplicateLayer(ctx.activeLayerIdx);pushHistorySnapshot();s_autoMergeDirty=true;}
         }
@@ -3488,8 +3497,8 @@ static void renderRightPanel(){
                        && ImGui::GetIO().MousePos.y>=visBtnTL.y && ImGui::GetIO().MousePos.y<=visBtnBR.y;
         // 绘制可见性图标
         EdIcon visIcon=layer->visible?EDI_Visible:EDI_Hidden;
-        ImU32 visCol=visHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255);
-        if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,IM_COL32(60,60,70,180),3.f);
+        ImU32 visCol=visHover?eIcHi(255):eIc(255);
+        if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,eHov(180),3.f);
         drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
         if(visHover)ImGui::SetTooltip("%s",layer->visible?_("可见"):_("隐藏"));
         // 可见性按钮点击 (检测在InvisibleButton的click中, 但位于可见性区域则切换可见性而非选中)
@@ -3537,10 +3546,10 @@ static void renderRightPanel(){
             bool propHover = ImGui::IsMouseHoveringRect(propBtnTL,propBtnBR);
             // 锁定按钮 (所有图层统一)
             bool isLocked=layer->locked;
-            ImU32 propCol = isLocked ? IM_COL32(255,200,80,255) :
-                            (propHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
-            if(propHover)wdl->AddRectFilled(propBtnTL,propBtnBR,IM_COL32(60,60,70,180),3.f);
-            if(isLocked)wdl->AddRectFilled(propBtnTL,propBtnBR,IM_COL32(100,80,30,180),3.f);
+            ImU32 propCol = isLocked ? eLockYellow(255) :
+                            (propHover?eIcHi(255):eIc(255));
+            if(propHover)wdl->AddRectFilled(propBtnTL,propBtnBR,eHov(180),3.f);
+            if(isLocked)wdl->AddRectFilled(propBtnTL,propBtnBR,mpFrameBg(180),3.f);
             drawIcon(wdl,isLocked?EDI_Lock:EDI_Unlock,
                 {(propBtnTL.x+propBtnBR.x)*0.5f,(propBtnTL.y+propBtnBR.y)*0.5f},
                 statusBtnSize*0.72f,propCol);
@@ -3565,10 +3574,10 @@ static void renderRightPanel(){
         if(ctx.animMode){
             bool afHover = ImGui::IsMouseHoveringRect(_afTL,_afBR);
             bool isAF=layer->isAnimationFrame;
-            ImU32 afCol = isAF ? IM_COL32(120,200,255,255) :
-                          (afHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255));
-            if(afHover)wdl->AddRectFilled(_afTL,_afBR,IM_COL32(60,60,70,180),3.f);
-            if(isAF)wdl->AddRectFilled(_afTL,_afBR,IM_COL32(30,70,110,180),3.f);
+            ImU32 afCol = isAF ? eInfoBlue(255) :
+                          (afHover?eIcHi(255):eIc(255));
+            if(afHover)wdl->AddRectFilled(_afTL,_afBR,eHov(180),3.f);
+            if(isAF)wdl->AddRectFilled(_afTL,_afBR,eSel(180),3.f);
             drawIcon(wdl,EDI_AnimFrame,
                 {(_afTL.x+_afBR.x)*0.5f,(_afTL.y+_afBR.y)*0.5f},
                 statusBtnSize*0.72f,afCol);
@@ -3650,10 +3659,10 @@ static void renderRightPanel(){
         ImVec2 textSize=ImGui::CalcTextSize(nameBuf);
         float maxTextW=rowStart.x+contentW-textX;
         if(textSize.x>maxTextW){
-            // 截断显示
-            wdl->AddText(nullptr,0,{textX,textY},isSel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255),nameBuf);
+            // 截断显示 — #1615: 图层名文字主题派生
+            wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
         } else {
-            wdl->AddText(nullptr,0,{textX,textY},isSel?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255),nameBuf);
+            wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
         }
         if(rowHover&&!visHover){
             // 检查是否在属性按钮上(反选/锁定/动画帧), 是则不显示行级tooltip
@@ -3695,8 +3704,8 @@ static void renderRightPanel(){
         ImGui::SetCursorScreenPos(rowStart);
         ImGui::Dummy(ImVec2(contentW,rowH));
         EdIcon visIcon=ctx.showCheckerBg?EDI_Visible:EDI_Hidden;
-        ImU32 visCol=visHover?IM_COL32(255,255,255,255):IM_COL32(200,200,210,255);
-        if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,IM_COL32(60,60,70,180),3.f);
+        ImU32 visCol=visHover?eIcHi(255):eIc(255);
+        if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,eHov(180),3.f);
         drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
         if(visClick){ctx.showCheckerBg=!ctx.showCheckerBg;ctx.markDirty();}
         if(visHover)ImGui::SetTooltip("%s",ctx.showCheckerBg?_("可见"):_("隐藏"));
@@ -3720,7 +3729,7 @@ static void renderRightPanel(){
         // 名称
         float textX=thumbBR.x+4;
         float textY=rowStart.y+(thumbSize-ImGui::GetTextLineHeight())*0.5f;
-        wdl->AddText(nullptr,0,{textX,textY},IM_COL32(200,200,210,255),_("背景"));
+        wdl->AddText(nullptr,0,{textX,textY},mpText(255),_("背景")); // #1615: 主题派生
         if(visHover)ImGui::SetTooltip("%s",ctx.showCheckerBg?_("可见"):_("隐藏"));
         ImGui::Dummy(ImVec2(0,0));
     }

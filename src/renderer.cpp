@@ -431,6 +431,14 @@ unsigned int mpIconHi(int a) {
     if (isDefaultThemeConfig()) return mpCol(180, 180, 190, a);
     return mpMixU32(mpThemeBg(), mpThemeText(), 0.80f, a);
 }
+unsigned int mpIconAux(int a) {  // #1615: 编辑器图标内辅助线(图层横线等)
+    if (isDefaultThemeConfig()) return mpCol(168, 168, 168, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.62f, a);
+}
+unsigned int mpIconAuxDim(int a) {  // #1615: 编辑器图标内暗辅助线(合并顶线)
+    if (isDefaultThemeConfig()) return mpCol(100, 100, 110, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.40f, a);
+}
 unsigned int mpHov(int a) {
     if (isDefaultThemeConfig()) return mpCol(255, 255, 255, a * 40 / 255);
     // 亮背景用暗高亮，暗背景用亮高亮（文字色即合适的"反色"基准）
