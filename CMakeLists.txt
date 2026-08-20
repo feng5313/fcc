@@ -802,7 +802,7 @@ endif()
 # Windows 系统库
 # ============================================================================
 if(WIN32)
-    target_link_libraries(fcc PRIVATE gdi32 user32 psapi comdlg32 windowscodecs ole32)
+    target_link_libraries(fcc PRIVATE gdi32 user32 psapi comdlg32 windowscodecs ole32 winmm)
     
     if(NOT MSVC)
         target_link_libraries(fcc PRIVATE dbghelp)

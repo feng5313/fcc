@@ -55,7 +55,9 @@
 #include "platform_win32.h"
 #include "desktop_wallpaper.h"
 #include <windowsx.h>
+#include <mmsystem.h> // timeBeginPeriod/timeEndPeriod (#1602)
 #pragma comment(lib, "dbghelp.lib")
+#pragma comment(lib, "winmm.lib")
 #endif
 
 #include "gif_player.h"
@@ -164,6 +166,82 @@ double platformGetTime() {
   QueryPerformanceCounter(&now);
   return (double)(now.QuadPart - start.QuadPart) / (double)freq.QuadPart;
 }
+
+#ifdef _WIN32
+// ============================================================================
+// #1602: 高精度等待到绝对时刻 deadline（platformGetTime 时基）
+// 帧率限制专用。传统 sleep_for 粒度粗（定时器节拍+调度延迟，实测超调 ~1.2ms），
+// 导致 fpsMode=1 (180fps, 5.56ms 帧间隔) 实际只能跑 ~150fps。
+//
+// 策略（业界标准，Chrome/游戏引擎帧率器同款）：
+//   1. Win10 1803+ 可等待定时器带 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 标志
+//      → WaitableTimer 睡眠精度可达亚毫秒，不受系统定时器节拍影响；
+//   2. 分块等待循环：每次只睡「剩余时间 - 保险余量」，醒来重查，自然收敛；
+//      定时器不可用/超调时余量逐块减半，最多几轮循环后进入末段；
+//   3. 末段（剩余 < 0.3ms）QPC 自旋 + YieldProcessor（pause 指令降压）精补。
+// sleep 阶段线程真正休眠（节能），自旋只承担最后 <0.3ms。
+// ============================================================================
+static void hpWaitUntil(double deadline) {
+  double remain = deadline - platformGetTime();
+  if (remain <= 0)
+    return;
+
+  // 进程级单例高精度可等待定时器（主线程独占使用）
+  static HANDLE s_timer = []() -> HANDLE {
+    // Win10 1803+：HIGH_RESOLUTION 标志的定时器睡眠可达亚毫秒精度
+    HANDLE h = CreateWaitableTimerExW(nullptr, nullptr,
+                                      CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                      TIMER_MODIFY_STATE | SYNCHRONIZE);
+    if (!h) // 旧系统回退普通定时器（分块循环仍能收敛，只是粗些）
+      h = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    return h;
+  }();
+
+  // 保险余量：吸收单次等待的超调。首块 0.6ms；高精度定时器下实际
+  // 超调远小于此，循环会立即用自旋收尾；普通定时器下则逐块减半收敛。
+  double guardMs = 0.6;
+  while (true) {
+    double now = platformGetTime();
+    remain = deadline - now;
+    if (remain <= 0)
+      break;
+    if (remain < 0.3e-3) {
+      // 末段自旋精补（<0.3ms）：QPC 高精度轮询 + pause 降压
+      while (platformGetTime() < deadline)
+        YieldProcessor();
+      break;
+    }
+    if (s_timer) {
+      double sleepSec = remain - guardMs * 1e-3;
+      if (sleepSec > 0) {
+        LARGE_INTEGER due;
+        due.QuadPart = (LONGLONG)(sleepSec * -1e7); // 负值=相对时间, 100ns 单位
+        if (SetWaitableTimer(s_timer, &due, 0, nullptr, nullptr, FALSE)) {
+          if (WaitForSingleObject(s_timer, INFINITE) == WAIT_OBJECT_0) {
+            // 醒来后重新测量剩余（高精度定时器超调极小；普通定时器
+            // 可能超调 guardMs 以上 → 下一轮 guardMs 减半再试）
+          }
+        }
+        // SetWaitableTimer/WaitFor 失败：放弃定时器路径，直接自旋
+        if (remain > 0.3e-3) {
+          // 仍早于末段阈值 → 缩小余量重试（防定时器失效死循环）
+          guardMs *= 0.5;
+          if (guardMs < 0.05) {
+            while (platformGetTime() < deadline)
+              YieldProcessor();
+            break;
+          }
+        }
+        continue;
+      }
+    }
+    // 无定时器/等待段不足余量：自旋收尾
+    while (platformGetTime() < deadline)
+      YieldProcessor();
+    break;
+  }
+}
+#endif // _WIN32
 
 // 全局函数: 供input_handler调用 — 判断屏幕坐标是否在交互区域内
 extern "C" bool fccIsPointInteractive(int screenX, int screenY) {
@@ -813,6 +891,16 @@ int main(int argc, char **argv) {
   // MSVC 扩展: ".UTF-8" = C locale + code page 65001 (UTF-8)
 #ifdef _WIN32
   setlocale(LC_ALL, ".UTF-8");
+#endif
+
+#ifdef _WIN32
+  // #1602: 请求 1ms 系统定时器分辨率。
+  // 帧率上限(fpsMode=1, 180fps)依赖 sleep_for 粗等待 + QPC 自旋精补；
+  // 不提高定时器分辨率时 sleep 粒度默认 15.6ms（即便其他进程请求过 1ms，
+  // 也仅是全局共享值），粗等待阶段会过长 → 自旋阶段不足/失衡。
+  // timeBeginPeriod 与 timeEndPeriod 必须配对；进程终止时系统自动回收，
+  // fccForceExitNow(TerminateProcess) 路径无需显式恢复。
+  timeBeginPeriod(1);
 #endif
 
   // Windows 高 DPI：须在任何窗口创建 / GetSystemMetrics 之前启用
@@ -5099,13 +5187,13 @@ editorSkipRender:
         }
 #endif
         if (!autoTest && !testAll && fpsCap > 0 && fpsCap < 200) {
+          // #1602: 修复 FPS 上限不达标（180 只跑到 ~150）
+          // 原因: sleep_for 粒度粗 + 调度延迟（实测每帧多睡 ~1.2ms），
+          //       5.56ms 帧间隔被吃成 ~6.8ms → ~150fps。
+          // 方案: 高精度可等待定时器（Win10 1803+ HIGH_RESOLUTION, 亚毫秒级）
+          //       分块等待循环收敛 + 末段 QPC 自旋精补，见 hpWaitUntil()。
           double targetFrameTime = 1.0 / (double)fpsCap;
-          double elapsed = platformGetTime() - frameStart;
-          if (elapsed < targetFrameTime) {
-            double sleepSec = targetFrameTime - elapsed;
-            std::this_thread::sleep_for(
-                std::chrono::microseconds((long long)(sleepSec * 1e6)));
-          }
+          hpWaitUntil(frameStart + targetFrameTime);
         }
       }
 
