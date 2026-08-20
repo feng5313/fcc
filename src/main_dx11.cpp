@@ -1029,12 +1029,16 @@ int main(int argc, char **argv) {
       dx11SetShaderCacheWriteDir(outDir);
 
     if (!dx11EnsureShaderCompiler()) {
-      cliPrint(_("错误: 无法加载 d3dcompiler（需 d3dcompiler_47.dll）\n"));
+      // ASCII-only CLI diagnostics (#1595): these messages flow through
+      // MSBuild POST_BUILD pipes where the decoding code page is not
+      // controllable — localized text renders as mojibake (same policy as
+      // VSLANG=1033 / ASCII-only COMMENT in CMakeLists).
+      cliPrint("Error: cannot load d3dcompiler (d3dcompiler_47.dll required)\n");
       fccForceExitNow(1);
     }
 
-    cliPrint(_("生成 shader cache → %s\n"),
-             outDir && outDir[0] ? outDir : "exe旁 .cache\\shader_cache");
+    cliPrint("Building shader cache -> %s\n",
+             outDir && outDir[0] ? outDir : ".cache\\shader_cache (next to exe)");
     double t0 = platformGetTime();
     int nRender = dx11PrecompileRenderShaders();
     int nSoft = sbgpu::precompileShaders();
@@ -1042,13 +1046,13 @@ int main(int argc, char **argv) {
     double ms = (platformGetTime() - t0) * 1000.0;
     const int expect = 7 + 6 + 4; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4)
     int got = nRender + nSoft + nRipple;
-    cliPrint(_("完成: render %d, softbody %d, ripples %d  (合计 %d/%d, %.0f ms)\n"),
+    cliPrint("Done: render %d, softbody %d, ripples %d  (total %d/%d, %.0f ms)\n",
              nRender, nSoft, nRipple, got, expect, ms);
 
     // GL 端 shader cache (粒子系统): 建隐藏 GL context + 跑一次 init/render,
     // 所有粒子 shader 走 glShaderCache::buildProgram* 写盘到 <outDir>/gl/
     if (outDir && outDir[0]) {
-      cliPrint(_("生成 GL shader cache (粒子系统) → %s\\gl\\\n"), outDir);
+      cliPrint("Building GL shader cache (particles) -> %s\\gl\\\n", outDir);
       double tg0 = platformGetTime();
       if (glfwInit()) {
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -1074,7 +1078,7 @@ int main(int argc, char **argv) {
               }
               // mesh shader 由 addMeshEmitter 触发; 这里显式调一次 ensure
               particles::g_particleSystem->ensureRainShader();
-              cliPrint(_("GL shader cache 完成: hits=%d misses=%d (%.0f ms)\n"),
+              cliPrint("GL shader cache done: hits=%d misses=%d (%.0f ms)\n",
                        glShaderCache::hitCount(), glShaderCache::missCount(),
                        (platformGetTime() - tg0) * 1000.0);
               // 生成所有纹理+mesh cache (预生成, 避免运行时逐个生成)
@@ -1091,23 +1095,23 @@ int main(int argc, char **argv) {
                   // Atlas cache
                   std::string atlasPath = cacheDir + "\\particle_atlas.cache";
                   if (particles::saveAtlasCache(atlasPath.c_str()))
-                    cliPrint(_("Atlas cache 已保存 → %s\n"), atlasPath.c_str());
+                    cliPrint("Atlas cache saved -> %s\n", atlasPath.c_str());
                   // Worley cache
                   std::string worleyPath = cacheDir + "\\particle_worley.cache";
                   if (particles::g_particleTextures->saveWorleyCache(worleyPath.c_str()))
-                    cliPrint(_("Worley cache 已保存 → %s\n"), worleyPath.c_str());
+                    cliPrint("Worley cache saved -> %s\n", worleyPath.c_str());
                   // Perlin cache
                   std::string perlinPath = cacheDir + "\\particle_perlin.cache";
                   if (particles::g_particleTextures->savePerlinCache(perlinPath.c_str()))
-                    cliPrint(_("Perlin cache 已保存 → %s\n"), perlinPath.c_str());
+                    cliPrint("Perlin cache saved -> %s\n", perlinPath.c_str());
                   // Mesh cache
                   std::string meshPath = cacheDir + "\\particle_mesh.cache";
                   if (particles::saveParticleMeshCache(meshPath.c_str()))
-                    cliPrint(_("Mesh cache 已保存 → %s\n"), meshPath.c_str());
+                    cliPrint("Mesh cache saved -> %s\n", meshPath.c_str());
                 }
               }
             } else {
-              cliPrint(_("GL shader cache WARNING: 粒子系统初始化失败\n"));
+              cliPrint("GL shader cache WARNING: particle system init failed\n");
             }
             if (particles::g_particleUI) {
               particles::g_particleUI->shutdown();
@@ -1115,12 +1119,12 @@ int main(int argc, char **argv) {
               particles::g_particleUI = nullptr;
             }
           } else {
-            cliPrint(_("GL shader cache WARNING: imgl3wInit 失败\n"));
+            cliPrint("GL shader cache WARNING: imgl3wInit failed\n");
           }
           glfwMakeContextCurrent(nullptr);
           glfwDestroyWindow(gw);
         } else {
-          cliPrint(_("GL shader cache WARNING: 无法创建 GL 4.3 上下文\n"));
+          cliPrint("GL shader cache WARNING: cannot create GL 4.3 context\n");
         }
         glfwTerminate();
       }
@@ -1141,12 +1145,12 @@ int main(int argc, char **argv) {
     if (!outDir && dx11GetBundledShaderCacheDir(bundled, sizeof(bundled)))
       outDir = bundled;
     if (!outDir || !outDir[0]) {
-      cliPrint(_("错误: 未指定输出目录, 也无法确定默认 shader_cache 目录\n"));
+      cliPrint("Error: no output dir specified and default shader_cache dir unavailable\n");
       fccForceExitNow(1);
     }
-    cliPrint(_("生成 GL shader cache (粒子系统) → %s\\gl\\\n"), outDir);
+    cliPrint("Building GL shader cache (particles) -> %s\\gl\\\n", outDir);
     if (!glfwInit()) {
-      cliPrint(_("错误: glfwInit 失败\n"));
+      cliPrint("Error: glfwInit failed\n");
       fccForceExitNow(1);
     }
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -1154,10 +1158,10 @@ int main(int argc, char **argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     GLFWwindow* gw = glfwCreateWindow(16, 16, "particle_gl_cache", nullptr, nullptr);
-    if (!gw) { cliPrint(_("错误: 无法创建 GL 4.3 上下文\n")); glfwTerminate(); fccForceExitNow(2); }
+    if (!gw) { cliPrint("Error: cannot create GL 4.3 context\n"); glfwTerminate(); fccForceExitNow(2); }
     glfwMakeContextCurrent(gw);
     if (imgl3wInit() != 0) {
-      cliPrint(_("错误: imgl3wInit 失败\n"));
+      cliPrint("Error: imgl3wInit failed\n");
       glfwDestroyWindow(gw); glfwTerminate(); fccForceExitNow(3);
     }
     std::string glDir = std::string(outDir) + "\\gl";
@@ -1172,7 +1176,7 @@ int main(int argc, char **argv) {
             particles::g_particleTextures ? particles::g_particleTextures->getTextureHandle() : 0);
       }
       particles::g_particleSystem->ensureRainShader();
-      cliPrint(_("GL shader cache 完成: hits=%d misses=%d\n"),
+      cliPrint("GL shader cache done: hits=%d misses=%d\n",
                glShaderCache::hitCount(), glShaderCache::missCount());
       // 生成所有纹理+mesh cache
       if (particles::g_particleTextures) {
@@ -1185,19 +1189,19 @@ int main(int argc, char **argv) {
           // Atlas
           std::string p = cacheDir + "\\particle_atlas.cache";
           if (particles::saveAtlasCache(p.c_str()))
-            cliPrint("Atlas cache → %s\n", p.c_str());
+            cliPrint("Atlas cache saved -> %s\n", p.c_str());
           // Worley
           p = cacheDir + "\\particle_worley.cache";
           if (particles::g_particleTextures->saveWorleyCache(p.c_str()))
-            cliPrint("Worley cache → %s\n", p.c_str());
+            cliPrint("Worley cache saved -> %s\n", p.c_str());
           // Perlin
           p = cacheDir + "\\particle_perlin.cache";
           if (particles::g_particleTextures->savePerlinCache(p.c_str()))
-            cliPrint("Perlin cache → %s\n", p.c_str());
+            cliPrint("Perlin cache saved -> %s\n", p.c_str());
           // Mesh
           p = cacheDir + "\\particle_mesh.cache";
           if (particles::saveParticleMeshCache(p.c_str()))
-            cliPrint("Mesh cache → %s\n", p.c_str());
+            cliPrint("Mesh cache saved -> %s\n", p.c_str());
         }
       }
     }

@@ -82,13 +82,39 @@ static std::string utf8ToAcp(const char* utf8, int len) {
 // 统一 UTF-8 后 fcc_cli 端用 CP_UTF8 解码 + WriteConsoleW 显示，任何控制台
 // 代码页下中文均正确；管道/文件重定向则保持 UTF-8 字节（行业事实标准）。
 // 保留 utf8ToAcp 供 dbgPrint（Visual Studio 输出窗等 ACP 消费者）使用。
+// #1595: 真实控制台（含 AttachConsole 路径与 cmd 直接启动 GUI 的情形）用
+// WriteConsoleW 直写 Unicode——不依赖控制台代码页（chcp 936/65001 均正确）；
+// 管道/重定向路径不变（UTF-8 原始字节，fcc_cli 用 CP_UTF8 解码）。
+static bool cliWriteConsoleW(HANDLE h, const char* buf, int n) {
+    DWORD mode = 0;
+    if (!h || h == INVALID_HANDLE_VALUE || !GetConsoleMode(h, &mode))
+        return false; // not a real console
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, buf, n, nullptr, 0);
+    if (wlen <= 0)
+        return false;
+    std::wstring w(wlen, 0);
+    MultiByteToWideChar(CP_UTF8, 0, buf, n, w.data(), wlen);
+    DWORD written = 0;
+    WriteConsoleW(h, w.data(), wlen, &written, nullptr);
+    return true;
+}
+
 static void cliWriteUtf8(const char* buf, int n) {
     if (s_cliFd >= 0) {
-        // AttachConsole 路径：直接写 UTF-8（控制台已 chcp 65001）
+        // AttachConsole 路径: fd 绑定的是 CONOUT$ 控制台句柄。
+        // _write 走 CRT 的控制台翻译，其编码取决于当前控制台代码页
+        // （GBK 下 UTF-8 中文必乱码）→ WriteConsoleW 直写 Unicode。
+        HANDLE h = (HANDLE)_get_osfhandle(s_cliFd);
+        if (cliWriteConsoleW(h, buf, n))
+            return;
+        // 非 CONOUT$（意外重定向）：保持旧行为写 UTF-8 字节
         _write(s_cliFd, buf, (unsigned)n);
         return;
     }
-    // 管道/磁盘/控制台：统一写 UTF-8 字节
+    // GUI 程序从 cmd 直接启动：stdout 即控制台句柄 → WriteConsoleW
+    if (cliWriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), buf, n))
+        return;
+    // 管道/磁盘：统一写 UTF-8 字节（#1591 管道协议）
     fwrite(buf, 1, (size_t)n, stdout);
     fflush(stdout);
 }
@@ -104,13 +130,15 @@ void cliPrint(const char* fmt, ...) {
 }
 
 // Called by plugins (via API) to write to console — bypasses ALL CRT entirely.
-// Writes UTF-8 bytes to the console handle: if the console CP is 65001
-// (fcc build.bat / CLI mode set it), WriteFile renders Chinese correctly;
-// fcc_cli proxies decode us as UTF-8 (#1591 unified pipe protocol).
+// #1595: on a real console handle use WriteConsoleW (Unicode direct write,
+// renders correctly under ANY console code page); pipes/redirects keep
+// receiving UTF-8 bytes (fcc_cli decodes them as UTF-8, #1591).
 int consoleWrite(const char* data, int len) {
 #ifdef _WIN32
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
     if (h && h != INVALID_HANDLE_VALUE) {
+        if (cliWriteConsoleW(h, data, len))
+            return len;
         DWORD written = 0;
         WriteFile(h, data, (DWORD)len, &written, NULL);
         return (int)written;
@@ -119,10 +147,10 @@ int consoleWrite(const char* data, int len) {
                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                               OPEN_EXISTING, 0, nullptr);
     if (hCon && hCon != INVALID_HANDLE_VALUE) {
-        DWORD written = 0;
-        WriteFile(hCon, data, (DWORD)len, &written, NULL);
+        bool ok = cliWriteConsoleW(hCon, data, len);
         CloseHandle(hCon);
-        return (int)written;
+        if (ok)
+            return len;
     }
 #endif
     fwrite(data, 1, (size_t)len, stdout);
