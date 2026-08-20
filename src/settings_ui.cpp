@@ -3650,7 +3650,7 @@ const FccPluginApi* fcc_plugin_get_api(void);
       ImGui::TextColored(getAccentColor(), _("版权声明"));
       ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
       ImGui::TextUnformatted(
-          _("版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"));
+          _("版权所有 © 2024-2026 风吹吹 (Fan See See)。保留所有权利。"));
       ImGui::TextUnformatted(
           _("本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
             "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"));
@@ -4276,11 +4276,11 @@ void renderAssocPrompt() {
   s_assocPromptSize = ImGui::GetWindowSize();
   s_assocPromptValid = true;
 
-  // 提示文字（非中文用"Flow See See"代替"风吹吹"）
+  // 提示文字（非中文用"Fan See See"代替"风吹吹"）
   ImGui::Dummy(ImVec2(0, 4));
   {
     std::string langCode = I18n::instance().currentLanguageCode();
-    const char* appName = (langCode == "zh_CN") ? "风吹吹" : "Flow See See";
+    const char* appName = (langCode == "zh_CN") ? "风吹吹" : "Fan See See";
     std::string msg = std::string(appName) +
         _("(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
           "本软件需关联相关文件格式才能发挥最大作用，"

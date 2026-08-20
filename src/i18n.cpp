@@ -107,8 +107,8 @@ void I18n::initDefaults() {
         "多语言界面（中/英/日/法/德/西）";
     t["插件系统，纯DLL第三方扩展"] = "插件系统，纯DLL第三方扩展";
     t["文件关联，支持图片和视频格式"] = "文件关联，支持图片和视频格式";
-    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
-        "版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。";
+    t["版权所有 © 2024-2026 风吹吹 (Fan See See)。保留所有权利。"] =
+        "版权所有 © 2024-2026 风吹吹 (Fan See See)。保留所有权利。";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
@@ -580,7 +580,7 @@ void I18n::initDefaults() {
     t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
       "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "Flow See See is a high-performance image viewer featuring soft body physics, "
+        "Fan See See is a high-performance image viewer featuring soft body physics, "
         "cloth simulation, wind effects, and video playback. Built on ImGui "
         "and DirectX 11 for a smooth interactive experience.";
     t["高性能图片浏览，后台预加载"] =
@@ -599,8 +599,8 @@ void I18n::initDefaults() {
         "Plugin system with pure DLL third-party extensions";
     t["文件关联，支持图片和视频格式"] =
         "File association for image and video formats";
-    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
-        "Copyright © 2024-2026 Flow See See. All rights reserved.";
+    t["版权所有 © 2024-2026 风吹吹 (Fan See See)。保留所有权利。"] =
+        "Copyright © 2024-2026 Fan See See. All rights reserved.";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "This software uses the following open-source libraries: ImGui, GLFW, "
@@ -735,7 +735,7 @@ void I18n::initDefaults() {
       "D:删除  Esc:退出"] =
         "Wheel:Zoom  L/R:Navigate  RMB:Draw  LMB:Drag  S:Resident  R:Rotate  "
         "B:Toggle  D:Delete  Esc:Exit";
-    t["风吹吹 v1.0"] = "Flow See See v1.0";
+    t["风吹吹 v1.0"] = "Fan See See v1.0";
     t["音量: %d%%"] = "Vol: %d%%";
     t["字幕: 关闭"] = "Sub: Off";
     t["字幕: 未知"] = "Sub: Unknown";
@@ -758,7 +758,7 @@ void I18n::initDefaults() {
     t["多声道 5.1"] = "Multich 5.1";
     t["立体声 2.0"] = "Stereo 2.0";
     // 音乐封面选择
-    t["风吹吹"] = "Flow See See";
+    t["风吹吹"] = "Fan See See";
     t["内嵌"] = "Embedded";
     t["外部"] = "External";
     t["加载..."] = "Load...";
@@ -1445,7 +1445,7 @@ void I18n::initDefaults() {
     t["退出预览 (V)"] = "Salir de vista previa (V)";
     t["预览 (V)"] = "Vista previa (V)";
     t["预览模式: 看图模式显示fcp图片/动画\n动画帧不叠加, 从选中动画帧起播\n按V键或点击图片退出"] = "Modo vista previa: muestra imágenes/animaciones fcp en el visor\nLos fotogramas no se apilan; la reproducción empieza en el fotograma seleccionado\nPulsa V o haz clic en la imagen para salir";
-    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] = "FengChuiChui es un visor de imágenes de alto rendimiento con física de tela, simulación de tela en toda la imagen, efectos de brisa, reproducción de vídeo y otras funciones avanzadas. Basado en ImGui y DirectX 11 para una experiencia fluida.";
+    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] = "Fan See See es un visor de imágenes de alto rendimiento con física de tela, simulación de tela en toda la imagen, efectos de brisa, reproducción de vídeo y otras funciones avanzadas. Basado en ImGui y DirectX 11 para una experiencia fluida.";
     t["不支持的扩展名: "] = "Unsupported extension: ";
     t["文件类型关联已取消\n"] = "File type associations removed\n";
     t["关闭桌面背景模式...\n"] = "Disabling desktop wallpaper mode...\n";
@@ -1951,7 +1951,7 @@ void I18n::initDefaults() {
     t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
       "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "Flow See Seeは高性能画像ビューアーで、ソフトボディ物理、クロスシミュレーション"
+        "Fan See Seeは高性能画像ビューアーで、ソフトボディ物理、クロスシミュレーション"
         "、風効果、動画再生などの高度な機能を備えています。ImGuiとDirectX "
         "11に基づき、スムーズな操作性を提供します。";
     t["高性能图片浏览，后台预加载"] =
@@ -1969,8 +1969,8 @@ void I18n::initDefaults() {
     t["插件系统，纯DLL第三方扩展"] =
         "プラグインシステム、純DLLサードパーティ拡張";
     t["文件关联，支持图片和视频格式"] = "ファイル関連付け、画像・動画形式対応";
-    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
-        "Copyright © 2024-2026 Flow See See. All rights reserved.";
+    t["版权所有 © 2024-2026 风吹吹 (Fan See See)。保留所有权利。"] =
+        "Copyright © 2024-2026 Fan See See. All rights reserved.";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "本ソフトウェアは以下のオープンソースライブラリを使用しています：ImGui"
@@ -2053,7 +2053,7 @@ void I18n::initDefaults() {
     t["滚轮:缩放  左右:导航  右键:画曲线  左键:控制点  S:速退  R:旋转  B:显隐  "
       "D:删除  Esc:退出"] = "ホイール:ズーム  ←→:ナビ  右:曲線  左:ドラッグ  "
                             "S:常駐  R:回転  B:表示  D:削除  Esc:終了";
-    t["风吹吹 v1.0"] = "Flow See See v1.0";
+    t["风吹吹 v1.0"] = "Fan See See v1.0";
     t["音量: %d%%"] = "音量: %d%%";
     t["字幕: 关闭"] = "字幕: オフ";
     t["字幕: 未知"] = "字幕: 不明";
@@ -2077,7 +2077,7 @@ void I18n::initDefaults() {
     t["立体声 2.0"] = "ステレオ 2.0";
     t["立体声 2.0"] = "ステレオ 2.0";
     // 音乐封面选择
-    t["风吹吹"] = "Flow See See";
+    t["风吹吹"] = "Fan See See";
     t["内嵌"] = "埋め込み";
     t["外部"] = "外部";
     t["加载..."] = "読み込み...";
@@ -2750,7 +2750,7 @@ void I18n::initDefaults() {
     t["退出预览 (V)"] = "Vorschau verlassen (V)";
     t["预览 (V)"] = "Vorschau (V)";
     t["预览模式: 看图模式显示fcp图片/动画\n动画帧不叠加, 从选中动画帧起播\n按V键或点击图片退出"] = "Vorschaumodus: zeigt fcp-Bilder/Animationen im Betrachtermodus\nBilder werden nicht gestapelt; Wiedergabe ab dem gewählten Bild\nMit V oder Klick auf das Bild beenden";
-    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] = "FengChuiChui ist ein leistungsstarker Bildbetrachter mit Stoffphysik, Ganzbild-Stoffsimulation, Brise-Effekten, Videowiedergabe und weiteren fortgeschrittenen Funktionen. Basiert auf ImGui und DirectX 11 für ein flüssiges Erlebnis.";
+    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] = "Fan See See ist ein leistungsstarker Bildbetrachter mit Stoffphysik, Ganzbild-Stoffsimulation, Brise-Effekten, Videowiedergabe und weiteren fortgeschrittenen Funktionen. Basiert auf ImGui und DirectX 11 für ein flüssiges Erlebnis.";
     t["不支持的扩展名: "] = "サポートされていない拡張子: ";
     t["文件类型关联已取消\n"] = "ファイル形式関連付けを解除しました\n";
     t["关闭桌面背景模式...\n"] = "デスクトップ背景モードを終了中...\n";
@@ -3191,7 +3191,7 @@ void I18n::initDefaults() {
     t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
       "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "Flow See See est une visionneuse d'images haute performance avec physique de "
+        "Fan See See est une visionneuse d'images haute performance avec physique de "
         "corps mou, simulation de tissu, effets de vent et lecture vidéo. Basé "
         "sur ImGui et DirectX 11 pour une expérience interactive fluide.";
     t["高性能图片浏览，后台预加载"] =
@@ -3210,8 +3210,8 @@ void I18n::initDefaults() {
         "Système de plugins, extensions DLL pures tierces";
     t["文件关联，支持图片和视频格式"] =
         "Association de fichiers, formats image et vidéo";
-    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
-        "Copyright © 2024-2026 Flow See See. Tous droits réservés.";
+    t["版权所有 © 2024-2026 风吹吹 (Fan See See)。保留所有权利。"] =
+        "Copyright © 2024-2026 Fan See See. Tous droits réservés.";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "Ce logiciel utilise les bibliothèques open-source suivantes : ImGui, "
@@ -3336,7 +3336,7 @@ void I18n::initDefaults() {
       "D:删除  Esc:退出"] =
         "Molette:Zoom  ←→:Navig  D:Courbe  G:Glisser  S:Résident  R:Rotation  "
         "B:Afficher  D:Suppr  Esc:Quitter";
-    t["风吹吹 v1.0"] = "Flow See See v1.0";
+    t["风吹吹 v1.0"] = "Fan See See v1.0";
     t["音量: %d%%"] = "Vol: %d%%";
     t["字幕: 关闭"] = "Sous-titres: Désactivés";
     t["字幕: 未知"] = "Sous-titres: Inconnu";
@@ -3360,7 +3360,7 @@ void I18n::initDefaults() {
     t["立体声 2.0"] = "Stéréo 2.0";
     t["立体声 2.0"] = "Stéréo 2.0";
     // 音乐封面选择
-    t["风吹吹"] = "Flow See See";
+    t["风吹吹"] = "Fan See See";
     t["内嵌"] = "Intégré";
     t["外部"] = "Externe";
     t["加载..."] = "Charger...";
@@ -4034,7 +4034,7 @@ void I18n::initDefaults() {
     t["退出预览 (V)"] = "Quitter l'aperçu (V)";
     t["预览 (V)"] = "Aperçu (V)";
     t["预览模式: 看图模式显示fcp图片/动画\n动画帧不叠加, 从选中动画帧起播\n按V键或点击图片退出"] = "Mode aperçu : affiche les images/animations fcp en mode visionneuse\nPas d'empilement des images ; lecture depuis l'image sélectionnée\nQuitter avec V ou un clic sur l'image";
-    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] = "FengChuiChui est une visionneuse d'images haute performance prenant en charge la physique du tissu, la simulation du tissu sur toute l'image, les effets de brise, la lecture vidéo et d'autres fonctions avancées. Basée sur ImGui et DirectX 11 pour une expérience fluide.";
+    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] = "Fan See See est une visionneuse d'images haute performance prenant en charge la physique du tissu, la simulation du tissu sur toute l'image, les effets de brise, la lecture vidéo et d'autres fonctions avancées. Basée sur ImGui et DirectX 11 pour une expérience fluide.";
     t["不支持的扩展名: "] = "Extension non prise en charge : ";
     t["文件类型关联已取消\n"] = "Associations de fichiers supprimées\n";
     t["关闭桌面背景模式...\n"] = "Désactivation du mode fond d'écran...\n";
@@ -4476,7 +4476,7 @@ void I18n::initDefaults() {
     t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
       "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "Flow See See ist ein hochleistungs Bildbetrachter mit Weichkörperphysik, "
+        "Fan See See ist ein hochleistungs Bildbetrachter mit Weichkörperphysik, "
         "Stoffsimulation, Windeffekten und Videowiedergabe. Basiert auf ImGui "
         "und DirectX 11 für ein flüssiges interaktives Erlebnis.";
     t["高性能图片浏览，后台预加载"] =
@@ -4495,8 +4495,8 @@ void I18n::initDefaults() {
         "Plugin-System, reine DLL-Erweiterungen von Drittanbietern";
     t["文件关联，支持图片和视频格式"] =
         "Dateizuordnung, Bild- und Videoformate";
-    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
-        "Copyright © 2024-2026 Flow See See. Alle Rechte vorbehalten.";
+    t["版权所有 © 2024-2026 风吹吹 (Fan See See)。保留所有权利。"] =
+        "Copyright © 2024-2026 Fan See See. Alle Rechte vorbehalten.";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "Diese Software verwendet folgende Open-Source-Bibliotheken: ImGui, "
@@ -4621,7 +4621,7 @@ void I18n::initDefaults() {
       "D:删除  Esc:退出"] =
         "Rad:Zoom  ←→:Navig  RMT:Kurve  LMT:Ziehen  S:Verweilen  R:Rotieren  "
         "B:Anzeigen  D:Löschen  Esc:Ende";
-    t["风吹吹 v1.0"] = "Flow See See v1.0";
+    t["风吹吹 v1.0"] = "Fan See See v1.0";
     t["音量: %d%%"] = "Lautst: %d%%";
     t["字幕: 关闭"] = "Untertitel: Aus";
     t["字幕: 未知"] = "Untertitel: Unbekannt";
@@ -4645,7 +4645,7 @@ void I18n::initDefaults() {
     t["立体声 2.0"] = "Stereo 2.0";
     t["立体声 2.0"] = "Stereo 2.0";
     // 音乐封面选择
-    t["风吹吹"] = "Flow See See";
+    t["风吹吹"] = "Fan See See";
     t["内嵌"] = "Eingebettet";
     t["外部"] = "Extern";
     t["加载..."] = "Laden...";
@@ -5760,7 +5760,7 @@ void I18n::initDefaults() {
     t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频"
       "播放"
       "等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] =
-        "Flow See See es un visor de imágenes de alto rendimiento con física de cuerpo "
+        "Fan See See es un visor de imágenes de alto rendimiento con física de cuerpo "
         "blando, simulación de tela, efectos de viento y reproducción de "
         "vídeo. Basado en ImGui y DirectX 11 para una experiencia interactiva "
         "fluida.";
@@ -5780,8 +5780,8 @@ void I18n::initDefaults() {
         "Sistema de plugins, extensiones DLL puras de terceros";
     t["文件关联，支持图片和视频格式"] =
         "Asociación de archivos, formatos de imagen y vídeo";
-    t["版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"] =
-        "Copyright © 2024-2026 Flow See See. Todos los derechos reservados.";
+    t["版权所有 © 2024-2026 风吹吹 (Fan See See)。保留所有权利。"] =
+        "Copyright © 2024-2026 Fan See See. Todos los derechos reservados.";
     t["本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
       "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"] =
         "Este software usa las siguientes bibliotecas de código abierto: "
@@ -5906,7 +5906,7 @@ void I18n::initDefaults() {
       "D:删除  Esc:退出"] =
         "Rueda:Zoom  ←→:Naveg  Der:Curva  Izq:Arrastrar  S:Residente  R:Rotar  "
         "B:Mostrar  D:Borrar  Esc:Salir";
-    t["风吹吹 v1.0"] = "Flow See See v1.0";
+    t["风吹吹 v1.0"] = "Fan See See v1.0";
     t["音量: %d%%"] = "Vol: %d%%";
     t["字幕: 关闭"] = "Subtítulos: No";
     t["字幕: 未知"] = "Subtítulos: Desconocido";
@@ -5930,7 +5930,7 @@ void I18n::initDefaults() {
     t["立体声 2.0"] = "Estéreo 2.0";
     t["立体声 2.0"] = "Estéreo 2.0";
     // 音乐封面选择
-    t["风吹吹"] = "Flow See See";
+    t["风吹吹"] = "Fan See See";
     t["内嵌"] = "Integrado";
     t["外部"] = "Externo";
     t["加载..."] = "Cargar...";
@@ -6605,7 +6605,7 @@ void I18n::initDefaults() {
     t["退出预览 (V)"] = "Exit preview (V)";
     t["预览 (V)"] = "Preview (V)";
     t["预览模式: 看图模式显示fcp图片/动画\n动画帧不叠加, 从选中动画帧起播\n按V键或点击图片退出"] = "Preview mode: shows fcp images/animations in viewer mode\nAnimation frames are not stacked; playback starts from the selected frame\nPress V or click the image to exit";
-    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] = "FengChuiChui is a high-performance image viewer supporting cloth physics, full-image cloth simulation, breeze effects, video playback and other advanced features. Built on ImGui and DirectX 11 for a smooth interactive experience.";
+    t["风吹吹是一款高性能图片查看器，支持布料物理、全图布料模拟、微风效果、视频播放等高级功能。基于ImGui和DirectX 11渲染，提供流畅的交互体验。"] = "Fan See See is a high-performance image viewer supporting cloth physics, full-image cloth simulation, breeze effects, video playback and other advanced features. Built on ImGui and DirectX 11 for a smooth interactive experience.";
     t["不支持的扩展名: "] = "Extensión no admitida: ";
     t["文件类型关联已取消\n"] = "Asociaciones de archivos quitadas\n";
     t["关闭桌面背景模式...\n"] = "Desactivando modo fondo de escritorio...\n";

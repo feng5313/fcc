@@ -24,7 +24,7 @@
 
 // === Localization ===
 static bool IsZh(){return PRIMARYLANGID(GetUserDefaultUILanguage())==LANG_CHINESE;}
-static const wchar_t* AppName(){return IsZh()?L"\u98ce\u5439\u5439":L"Flow See See";}
+static const wchar_t* AppName(){return IsZh()?L"\u98ce\u5439\u5439":L"Fan See See";}
 struct L10n{const wchar_t* zh;const wchar_t* en;};
 static const wchar_t* L(const L10n&s){return IsZh()?s.zh:s.en;}
 static const L10n
@@ -238,7 +238,7 @@ static bool DoUninstall(){
     KillFcc(); // unassociate may briefly spawn fcc.exe
     // 2. Delete shortcuts (current name + legacy names incl. initial-version "fcc",
     //    both locales, plus legacy versioned "Name 1.2.3.lnk")
-    static const wchar_t* names[]={L"\u98ce\u5439\u5439",L"Flow See See",L"fcc"};
+    static const wchar_t* names[]={L"\u98ce\u5439\u5439",L"Fan See See",L"fcc"};
     std::wstring sm=StartMenuDir(),desk=DesktopDir();
     for(int i=0;i<3;i++){
         DeleteFileW((desk+L"\\"+names[i]+L".lnk").c_str());

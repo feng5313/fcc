@@ -56,6 +56,14 @@ configure_file(
     @ONLY
 )
 
+# VS_VERSION_INFO FILEVERSION 格式 (major,minor,build,0) — 供主程序 rc 与安装器 rc 使用
+string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$" _rcv "${FCC_VERSION}")
+if(_rcv)
+    set(FCC_VERSION_RC "${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},0")
+else()
+    set(FCC_VERSION_RC "1,0,0,0")
+endif()
+
 # Default / requested build type
 # 注意: Visual Studio 多配置生成器下真正参与编译的是 --config；
 # 但仍写入 CACHE，避免残留的 RelWithDebInfo 误导日志/单配置生成器。
@@ -927,17 +935,25 @@ if(FCC_BUILD_INSTALLER)
     add_custom_target(installer
         DEPENDS "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
 
-        # 0a. Compile icon .rc → .res (shared by installer and uninstaller)
-        COMMAND rc.exe /nologo /I "${CMAKE_CURRENT_SOURCE_DIR}"
-            /fo "${CMAKE_CURRENT_BINARY_DIR}/fcc_app_icon.res"
-            "${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc_app_icon.rc"
+        # 0a. Generate version+icon .rc from templates (installer / uninstaller
+        #     variants differ in FileDescription / OriginalFilename)
+        COMMAND ${CMAKE_COMMAND}
+            -DFCC_APP_ICON_SRC=${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc_app_icon.rc.in
+            -DFCC_SETUP_RC=${CMAKE_CURRENT_BINARY_DIR}/fcc_setup_icon.rc
+            -DFCC_UNINST_RC=${CMAKE_CURRENT_BINARY_DIR}/fcc_uninst_icon.rc
+            -DFCC_VERSION=${FCC_VERSION}
+            -DFCC_VERSION_RC=${FCC_VERSION_RC}
+            -DFCC_SRC_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+            -DFCC_RC=${CMAKE_RC_COMPILER}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/installer/gen_icon_rc.cmake
 
-        # 0b. Build minimal uninstaller (~100KB, icon embedded, no file resources)
+
+        # 0b. Build minimal uninstaller (~100KB, icon+version embedded, no file resources)
         COMMAND "${CMAKE_C_COMPILER}"
             /nologo /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /D_UNICODE /DUNICODE
             /DFCC_APP_VERSION=L\"${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}\"
             "${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc_uninstaller.cpp"
-            "${CMAKE_CURRENT_BINARY_DIR}/fcc_app_icon.res"
+            "${CMAKE_CURRENT_BINARY_DIR}/fcc_uninst_icon.res"
             /link /out:"${CMAKE_CURRENT_BINARY_DIR}/fcc_uninstaller.exe"
             /SUBSYSTEM:WINDOWS
             user32.lib shell32.lib ole32.lib advapi32.lib
@@ -951,7 +967,7 @@ if(FCC_BUILD_INSTALLER)
             /DFCC_APP_VERSION=L\"${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}\"
             "${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc_installer.cpp"
             "${CMAKE_CURRENT_BINARY_DIR}/fcc_installer_resources.res"
-            "${CMAKE_CURRENT_BINARY_DIR}/fcc_app_icon.res"
+            "${CMAKE_CURRENT_BINARY_DIR}/fcc_setup_icon.res"
             /link /out:"${INSTALLER_OUTPUT_FILE}"
             /SUBSYSTEM:WINDOWS
             user32.lib gdi32.lib shell32.lib ole32.lib advapi32.lib shlwapi.lib

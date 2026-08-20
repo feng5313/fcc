@@ -1,6 +1,6 @@
 // fcc Installer — Standalone EXE. No MSI/Windows Installer dependency.
 // Install to %LOCALAPPDATA%\fcc, perUser, with uninstall support.
-// Localized: Chinese locale → "风吹吹" + Chinese UI, otherwise "Flow See See" + English UI.
+// Localized: Chinese locale → "风吹吹" + Chinese UI, otherwise "Fan See See" + English UI.
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
@@ -32,7 +32,7 @@ struct L10n{
 // Helper: pick the right string
 static const wchar_t* L(const L10n&s){return IsZh()?s.zh:s.en;}
 // Application name
-static const wchar_t* AppName(){return IsZh()?L"\u98ce\u5439\u5439":L"Flow See See";}
+static const wchar_t* AppName(){return IsZh()?L"\u98ce\u5439\u5439":L"Fan See See";}
 // All strings defined once
 static const L10n
     S_BtnPrev   ={L"< \u4e0a\u4e00\u6b65(&B)",                 L"< &Back"},
@@ -68,24 +68,105 @@ static const L10n
     S_KillAsk   ={L"\u68c0\u6d4b\u5230 fcc.exe \u6b63\u5728\u8fd0\u884c\u3002\u8986\u76d6\u5b89\u88c5\u9700\u8981\u5148\u5173\u95ed\u8be5\u7a0b\u5e8f\u3002\n\n\u662f\u5426\u7ed3\u675f\u8fdb\u7a0b\u5e76\u7ee7\u7eed\u5b89\u88c5\uff1f",
                    L"fcc.exe is currently running. Overwrite install requires closing it first.\n\nEnd the process and continue installation?"};
 
-// License text (always bilingual — both Chinese and English included)
+// License text (PolyForm Noncommercial 1.0.0 — noncommercial use free,
+// commercial use requires a paid commercial license. Bilingual zh+en.)
+// Full legal text: https://polyformproject.org/licenses/noncommercial/1.0.0
 static const wchar_t* LICENSE_TEXT=
-    L"MIT License\r\n\r\n"
-    L"Copyright (c) 2024-2026 Flow See See / \u98ce\u5439\u5439\r\n\r\n"
-    L"Permission is hereby granted, free of charge, to any person obtaining a copy "
-    L"of this software and associated documentation files (the \"Software\"), to deal "
-    L"in the Software without restriction, including without limitation the rights "
-    L"to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies "
-    L"of the Software, and to permit persons to whom the Software is furnished to do so, "
-    L"subject to the following conditions:\r\n\r\n"
-    L"The above copyright notice and this permission notice shall be included in all "
-    L"copies or substantial portions of the Software.\r\n\r\n"
-    L"THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND.\r\n\r\n"
+    L"Fan See See (fcc / \u98ce\u5439\u5439)\r\n"
+    L"Copyright (c) 2024-2026 Feng\r\n\r\n"
+    L"Licenses under the PolyForm Noncommercial License 1.0.0 (PolyForm-NC).\r\n"
+    L"Noncommercial use is free forever, including use, modification and\r\n"
+    L"redistribution. Commercial use requires a separate commercial license.\r\n"
+    L"Full terms: https://polyformproject.org/licenses/noncommercial/1.0.0\r\n\r\n"
+    L"# PolyForm Noncommercial License 1.0.0\r\n\r\n"
+    L"## Acceptance\r\n"
+    L"In order to get any license under these terms, you must agree to them\r\n"
+    L"as both strict obligations and conditions to all your licenses.\r\n\r\n"
+    L"## Copyright License\r\n"
+    L"The licensor grants you a copyright license for the software to do\r\n"
+    L"everything you might do with the software that would otherwise infringe\r\n"
+    L"the licensor's copyright in it for any permitted purpose. However, you\r\n"
+    L"may only distribute the software according to Distribution License and\r\n"
+    L"make changes or new works based on the software according to Changes\r\n"
+    L"and New Works License.\r\n\r\n"
+    L"## Distribution License\r\n"
+    L"The licensor grants you an additional copyright license to distribute\r\n"
+    L"copies of the software. Your license to distribute covers distributing\r\n"
+    L"the software with changes and new works permitted by Changes and New\r\n"
+    L"Works License.\r\n\r\n"
+    L"## Notices\r\n"
+    L"You must ensure that anyone who gets a copy of any part of the software\r\n"
+    L"from you also gets a copy of these terms or the URL for them above, as\r\n"
+    L"well as copies of any plain-text lines beginning with `Required Notice:`\r\n"
+    L"that the licensor provided with the software.\r\n\r\n"
+    L"## Changes and New Works License\r\n"
+    L"The licensor grants you an additional copyright license to make changes\r\n"
+    L"or new works based on the software for any permitted purpose.\r\n\r\n"
+    L"## Patent License\r\n"
+    L"The licensor grants you a patent license for the software that covers\r\n"
+    L"patent claims the licensor can license, or becomes able to license,\r\n"
+    L"that you would infringe by using the software.\r\n\r\n"
+    L"## Noncommercial Purposes\r\n"
+    L"Any noncommercial purpose is a permitted purpose.\r\n\r\n"
+    L"## Personal Uses\r\n"
+    L"Personal use for research, experiment, and testing for the benefit of\r\n"
+    L"public knowledge, personal study, private entertainment, hobby projects,\r\n"
+    L"amateur pursuits, or religious observance, without any anticipated\r\n"
+    L"commercial application, is use for a permitted purpose.\r\n\r\n"
+    L"## Noncommercial Organizations\r\n"
+    L"Use by any charitable organization, educational institution, public\r\n"
+    L"research organization, public safety or health organization,\r\n"
+    L"environmental protection organization, or government institution is\r\n"
+    L"use for a permitted purpose regardless of the source of funding or\r\n"
+    L"obligations resulting from the funding.\r\n\r\n"
+    L"## Fair Use\r\n"
+    L"You may have \"fair use\" rights for the software under the law. These\r\n"
+    L"terms do not limit them.\r\n\r\n"
+    L"## No Other Rights\r\n"
+    L"These terms do not allow you to sublicense or transfer any of your\r\n"
+    L"licenses to anyone else, or prevent the licensor from granting licenses\r\n"
+    L"to anyone else. These terms do not imply any other licenses.\r\n\r\n"
+    L"## Patent Defense\r\n"
+    L"If you make any written claim that the software infringes or contributes\r\n"
+    L"to infringement of any patent, your patent license for the software\r\n"
+    L"granted under these terms ends immediately. If your company makes such a\r\n"
+    L"claim, your patent license ends immediately for work on behalf of your\r\n"
+    L"company.\r\n\r\n"
+    L"## Violations\r\n"
+    L"The first time you are notified in writing that you have violated any of\r\n"
+    L"these terms, or done anything with the software not covered by your\r\n"
+    L"licenses, your licenses can nonetheless continue if you come into full\r\n"
+    L"compliance with these terms, and take practical steps to correct past\r\n"
+    L"violations, within 32 days of receiving notice. Otherwise, all your\r\n"
+    L"licenses end immediately.\r\n\r\n"
+    L"## No Liability\r\n"
+    L"***As far as the law allows, the software comes as is, without any\r\n"
+    L"warranty or condition, and the licensor will not be liable to you for\r\n"
+    L"any damages arising out of these terms or the use or nature of the\r\n"
+    L"software, under any kind of legal claim.***\r\n\r\n"
+    L"## Definitions\r\n"
+    L"The licensor is the individual or entity offering these terms, and the\r\n"
+    L"software is the software the licensor makes available under these terms.\r\n"
+    L"You refers to the individual or entity agreeing to these terms. Your\r\n"
+    L"company is any legal entity, sole proprietorship, or other kind of\r\n"
+    L"organization that you work for, plus all organizations that have control\r\n"
+    L"over, are under the control of, or are under common control with that\r\n"
+    L"organization. Control means ownership of substantially all the assets of\r\n"
+    L"an entity, or the power to direct its management and policies by vote,\r\n"
+    L"contract, or otherwise. Control can be direct or indirect. Your licenses\r\n"
+    L"are all the licenses granted to you for the software under these terms.\r\n"
+    L"Use means anything you do with the software requiring one of your\r\n"
+    L"licenses.\r\n\r\n"
     L"========================================\r\n\r\n"
-    L"MIT \u5f00\u6e90\u534f\u8bae\r\n\r\n"
-    L"\u7248\u6743\u6240\u6709 (c) 2024-2026 \u98ce\u5439\u5439 (Flow See See)\r\n\r\n"
-    L"\u514d\u8d39\u6388\u4e88\u4efb\u4f55\u4eba\u83b7\u53d6\u672c\u8f6f\u4ef6\u526f\u672c\u5e76\u81ea\u7531\u5904\u7406\uff0c"
-    L"\u4ec5\u9700\u4fdd\u7559\u7248\u6743\u58f0\u660e\u3002\r\n"
+    L"\u98ce\u5439\u5439 (Fan See See / fcc)\r\n"
+    L"\u7248\u6743\u6240\u6709 (c) 2024-2026 Feng\r\n\r\n"
+    L"\u672c\u8f6f\u4ef6\u4f9d\u636e PolyForm Noncommercial 1.0.0 \u534f\u8bae\u6388\u6743\uff1a\r\n"
+    L"\u975e\u5546\u4e1a\u7528\u9014\uff08\u4e2a\u4eba\u5b66\u4e60/\u7231\u597d/\u79d1\u7814/\u6559\u80b2/\u6148\u5584/\u516c\u5171\u673a\u6784\uff09"
+    L"\u6c38\u4e45\u514d\u8d39\uff0c\u5305\u62ec\u4f7f\u7528\u3001\u4fee\u6539\u548c\u518d\u5206\u53d1\u7684\u6743\u5229\uff1b\r\n"
+    L"\u5546\u4e1a\u7528\u9014\uff08\u4f9b\u516c\u53f8\u4f7f\u7528\u6216\u4ee5\u8425\u5229\u4e3a\u76ee\u7684\u7684\u4f7f\u7528\uff09"
+    L"\u9700\u53e6\u884c\u8d2d\u4e70\u5546\u4e1a\u6388\u6743\u3002\r\n"
+    L"\u5b8c\u6574\u6761\u6b3e\uff1ahttps://polyformproject.org/licenses/noncommercial/1.0.0\r\n"
+    L"\u8be5\u4e2d\u6587\u6982\u8ff0\u4ec5\u4e3a\u4fbf\u5229\u9605\u8bfb\uff0c\u5177\u6709\u6cd5\u5f8b\u6548\u529b\u7684\u6761\u6b3e\u4ee5\u4e0a\u65b9\u82f1\u6587\u539f\u6587\u4e3a\u51c6\u3002\r\n"
     L"\u672c\u8f6f\u4ef6\u6309\u201c\u539f\u6837\u201d\u63d0\u4f9b\uff0c\u4e0d\u63d0\u4f9b\u4efb\u4f55\u4fdd\u8bc1\u3002";
 
 // === Embedded files (RCDATA resources, see CMakeLists.txt) ===
@@ -249,7 +330,7 @@ static void DelLnksByPrefix(const std::wstring&dir,const wchar_t*prefix){
     do{DeleteFileW((dir+L"\\"+fd.cFileName).c_str());}while(FindNextFileW(h,&fd));
     FindClose(h);}
 static void CleanOldShortcuts(){
-    static const wchar_t* names[]={L"\u98ce\u5439\u5439",L"Flow See See"};
+    static const wchar_t* names[]={L"\u98ce\u5439\u5439",L"Fan See See"};
     std::wstring desk=DesktopDir(),sm=StartMenuDir();
     for(int i=0;i<2;i++){
         DeleteFileW((desk+L"\\"+names[i]+L".lnk").c_str());
@@ -368,7 +449,7 @@ static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
     RegSetValueExW(k,L"UninstallString",0,REG_SZ,(BYTE*)un.c_str(),(DWORD)((un.size()+1)*2));
     RegSetValueExW(k,L"InstallLocation",0,REG_SZ,(BYTE*)dir.c_str(),(DWORD)((dir.size()+1)*2));
     RegSetValueExW(k,L"DisplayIcon",0,REG_SZ,(BYTE*)di.c_str(),(DWORD)((di.size()+1)*2));
-    RegSetValueExW(k,L"Publisher",0,REG_SZ,(BYTE*)L"fcc",8);
+    RegSetValueExW(k,L"Publisher",0,REG_SZ,(BYTE*)L"Feng",10);
     DWORD one=1;RegSetValueExW(k,L"NoModify",0,REG_DWORD,(BYTE*)&one,4);RegSetValueExW(k,L"NoRepair",0,REG_DWORD,(BYTE*)&one,4);
     RegCloseKey(k);return true;}
 
