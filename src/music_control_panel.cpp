@@ -20,6 +20,7 @@
 #include "font_registry.h"
 #include "text_encoding.h"   // #1603: CUE/LRC 编码自动检测（系统ANSI+UTF-8）
 #include "plugins/plugin_host.h"
+#include "ui_theme.h"   // #1612: 媒体面板主题色
 
 #ifdef _WIN32
 #include <commdlg.h>
@@ -130,10 +131,10 @@ static void fmtTime(double sec, char* buf, int sz) {
     }
 }
 
-static ImU32 cIc(int a){return IM_COL32(210,210,215,a);}
-static ImU32 cIcHi(int a){return IM_COL32(180,180,190,a);}
-static ImU32 cHov(int a){return IM_COL32(255,255,255,a*40/255);}
-static ImU32 cAct(int a){return IM_COL32(255,255,255,a*70/255);}
+static ImU32 cIc(int a){return mpIcon(a);}
+static ImU32 cIcHi(int a){return mpIconHi(a);}
+static ImU32 cHov(int a){return mpHov(a);}
+static ImU32 cAct(int a){return mpAct(a);}
 
 enum IC{IC_Play,IC_Pause,IC_Prev,IC_Next,IC_RW,IC_FF,
         IC_LoopNone,IC_LoopFile,IC_LoopList,IC_Volume,IC_Mute,IC_List,
@@ -347,12 +348,12 @@ static bool seekBar(const char* id, ImVec2 sz, double pos, double dur, int a, do
     ImGui::ButtonBehavior(bb,gid,&hov,&held);
     ImDrawList* dl=w->DrawList;
     float ratio=(dur>0)?(float)(pos/dur):0; ratio=std::clamp(ratio,0.0f,1.0f);
-    dl->AddRectFilled({p.x,p.y},{p.x+sz.x,p.y+sz.y},IM_COL32(60,60,70,a),sz.y*0.5f);
-    if(ratio>0) dl->AddRectFilled({p.x,p.y},{p.x+sz.x*ratio,p.y+sz.y},IM_COL32(180,180,190,a),sz.y*0.5f);
+    dl->AddRectFilled({p.x,p.y},{p.x+sz.x,p.y+sz.y},mpTrack(a),sz.y*0.5f);
+    if(ratio>0) dl->AddRectFilled({p.x,p.y},{p.x+sz.x*ratio,p.y+sz.y},mpTrackFill(a),sz.y*0.5f);
     if(hov){float mx=ImGui::GetIO().MousePos.x;float hr=std::clamp((mx-p.x)/sz.x,0.0f,1.0f);
-        dl->AddRectFilled({p.x+sz.x*hr-1,p.y-3},{p.x+sz.x*hr+1,p.y+sz.y+3},IM_COL32(255,255,255,a*60/255));}
+        dl->AddRectFilled({p.x+sz.x*hr-1,p.y-3},{p.x+sz.x*hr+1,p.y+sz.y+3},mpTextHi(a*60/255));}
     float kx=p.x+sz.x*ratio,kr=(hov||held)?sz.y*1.8f:sz.y*1.3f;
-    dl->AddCircleFilled({kx,p.y+sz.y*0.5f},kr,IM_COL32(230,230,235,a));
+    dl->AddCircleFilled({kx,p.y+sz.y*0.5f},kr,mpKnob(a));
     if(hov&&held&&dur>0&&outSeek){
         float mx=ImGui::GetIO().MousePos.x;
         *outSeek=std::clamp((mx-p.x)/sz.x,0.0f,1.0f)*dur;
@@ -375,11 +376,11 @@ static bool volTri(const char* id, ImVec2 sz, int vol, int a, int* outVol) {
     ImDrawList* dl=w->DrawList;
     float ratio=vol/100.0f;
     float topY=p.y+5, btm=p.y+sz.y-4;
-    dl->AddTriangleFilled({p.x+1,btm},{p.x+sz.x-1,topY},{p.x+sz.x-1,btm},IM_COL32(60,60,70,a));
+    dl->AddTriangleFilled({p.x+1,btm},{p.x+sz.x-1,topY},{p.x+sz.x-1,btm},mpTrack(a));
     float fx=p.x+1+(sz.x-2)*ratio;
     float fillTopY=btm-(btm-topY)*ratio;
     if(ratio>0.01f)
-        dl->AddTriangleFilled({p.x+1,btm},{fx,fillTopY},{fx,btm},IM_COL32(180,180,190,a));
+        dl->AddTriangleFilled({p.x+1,btm},{fx,fillTopY},{fx,btm},mpTrackFill(a));
     if(held){
         float mx=ImGui::GetIO().MousePos.x;
         float nr=std::clamp((mx-p.x-1)/(sz.x-2),0.0f,1.0f);
@@ -736,8 +737,8 @@ bool renderMusicControlPanel() {
     ImDrawList* dl=ImGui::GetWindowDrawList();
 
     // 背景
-    dl->AddRectFilled({panelX,panelY},{panelX+panelW,panelY+panelH},IM_COL32(10,10,15,(int)(220*alpha)));
-    dl->AddLine({panelX,panelY},{panelX+panelW,panelY},IM_COL32(80,80,90,(int)(120*alpha)),1.0f);
+    dl->AddRectFilled({panelX,panelY},{panelX+panelW,panelY+panelH},mpPanelBg((int)(220*alpha)));
+    dl->AddLine({panelX,panelY},{panelX+panelW,panelY},mpBorder((int)(120*alpha)),1.0f);
 
     // ── 进度条 ──
     float progY=panelY+3, progH=3, progPad=8;
@@ -932,7 +933,7 @@ bool renderMusicControlPanel() {
         ImGui::PopFont();
         ImGui::PushFont(nullptr, fontVer);
         float appVerH = ImGui::CalcTextSize(appVer).y;
-        dl->AddText(ImGui::GetFont(), fontVer, {appX + appNameW + appGap, appY - appVerH * 0.5f}, IM_COL32(128, 128, 128, a), appVer);
+        dl->AddText(ImGui::GetFont(), fontVer, {appX + appNameW + appGap, appY - appVerH * 0.5f}, mpTextDim2(a), appVer);
         ImGui::PopFont();
     }
 
@@ -966,7 +967,7 @@ bool renderMusicControlPanel() {
     // ── 时间 ──
     if(showTime) {
      curX+=gap;
-     dl->AddText(font,fs,{curX,btnY+btnS*0.5f-ts.y*0.5f},IM_COL32(190,190,200,a),tf);
+     dl->AddText(font,fs,{curX,btnY+btnS*0.5f-ts.y*0.5f},mpText(a),tf);
      curX+=timeW+gap;
     }
 
@@ -985,14 +986,14 @@ bool renderMusicControlPanel() {
          ImU32 sbg=spressed?cAct(a):(shov?cHov(a):0);
          if(sbg) dl->AddRectFilled(sbb.Min,sbb.Max,sbg,3.0f);
          dl->AddText(font,fs2spd,{curX+(spdBtnW-ssz.x)*0.5f,btnY+btnS*0.5f-ssz.y*0.5f},
-                     IM_COL32(190,190,200,a), sl[si]);
+                     mpText(a), sl[si]);
          if(spressed) ImGui::OpenPopup("##mspdpop");
      }
      {float itemH=btnS; float popH=itemH*9;
       ImGui::SetNextWindowPos({curX, btnY-popH}); ImGui::SetNextWindowSize({spdBtnW, popH});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0}); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0); ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
-      ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
+      ImGui::PushStyleColor(ImGuiCol_PopupBg,mpPanelBg((int)(220*alpha)));
       if(ImGui::BeginPopup("##mspdpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
           {ImRect pr=ImGui::GetCurrentWindow()->Rect();
            s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
@@ -1007,7 +1008,7 @@ bool renderMusicControlPanel() {
                   ImDrawList* idl=ImGui::GetWindowDrawList();
                   if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg);
                   ImVec2 itsz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,sl[i]);
-                  ImU32 icol=isCur?IM_COL32(255,255,255,a):IM_COL32(190,190,200,a);
+                  ImU32 icol=isCur?mpTextHi(a):mpText(a);
                   idl->AddText(font,fs2spd,{ibb.Min.x+(spdBtnW-itsz.x)*0.5f,ibb.Min.y+itemH*0.5f-itsz.y*0.5f},icol,sl[i]);
                   if(iclicked){media::setSpeed(sp[i]);v.needsUpdate=true;ImGui::CloseCurrentPopup();setPanelResident(v);}
               }
@@ -1064,7 +1065,7 @@ bool renderMusicControlPanel() {
          snprintf(disp,sizeof(disp),"%.*s...",cutBytes,fname);
      }
      ImVec2 dsz=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,disp);
-     dl->AddText(fnFont, fontVer, {curX+fnamePad,btnY+btnS*0.5f-dsz.y*0.5f}, IM_COL32(190,190,200,a), disp);
+     dl->AddText(fnFont, fontVer, {curX+fnamePad,btnY+btnS*0.5f-dsz.y*0.5f}, mpText(a), disp);
      ImGui::PopFont();
      curX+=fnameTotalW;
     }
@@ -1186,8 +1187,8 @@ bool renderMusicControlPanel() {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4, 6});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8);
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(18, 18, 24, 245));
-        ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(60, 60, 75, 120));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, mpPopupBgSolid(245));
+        ImGui::PushStyleColor(ImGuiCol_Border, mpPopupBorder(120));
         if(ImGui::BeginPopup("##meqpop", ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
               ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar)) {
             {ImRect pr = ImGui::GetCurrentWindow()->Rect();
@@ -1198,7 +1199,7 @@ bool renderMusicControlPanel() {
             float padX = 12.0f;
 
             // ── 标题 ──
-            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(180, 180, 195, 255));
+            ImGui::PushStyleColor(ImGuiCol_Text, mpTitle(255));
             ImGui::TextUnformatted(_("均衡器"));
             ImGui::PopStyleColor();
             ImGui::Separator();
@@ -1212,16 +1213,16 @@ bool renderMusicControlPanel() {
                 // "左" 标签
                 ImGui::SetCursorPosX(padX);
                 ImGui::AlignTextToFramePadding();
-                ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(160, 190, 255, 220));
+                ImGui::PushStyleColor(ImGuiCol_Text, mpInfoBlue(220));
                 ImGui::TextUnformatted(_("左"));
                 ImGui::PopStyleColor();
                 // 滑块
                 ImGui::SameLine();
-                ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(35, 35, 45, 200));
-                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(50, 50, 65, 220));
-                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(60, 60, 80, 240));
-                ImGui::PushStyleColor(ImGuiCol_SliderGrab, IM_COL32(100, 160, 220, 230));
-                ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, IM_COL32(130, 180, 240, 255));
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, mpFrameBg(200));
+                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, mpFrameBgHovered(220));
+                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, mpFrameBgActive(240));
+                ImGui::PushStyleColor(ImGuiCol_SliderGrab, mpGrab(230));
+                ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, mpGrabActive(255));
                 ImGui::SetNextItemWidth(sliderW);
                 // 拖动中仅更新 UI 显示值（避免每次重建 af 滤镜链导致爆音），
                 // 鼠标释放(IsItemDeactivatedAfterEdit)时才应用一次
@@ -1239,7 +1240,7 @@ bool renderMusicControlPanel() {
                 // "右" 标签
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();
-                ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 170, 160, 220));
+                ImGui::PushStyleColor(ImGuiCol_Text, mpInfoRed(220));
                 ImGui::TextUnformatted(_("右"));
                 ImGui::PopStyleColor();
             }
@@ -1261,10 +1262,10 @@ bool renderMusicControlPanel() {
                 float midY = sliderRowScreenY + sliderH * 0.5f;
                 float lineX0 = innerLeft + startX - 4.0f;
                 float lineX1 = lineX0 + totalSliderW + 8.0f;
-                dl->AddLine({lineX0, midY}, {lineX1, midY}, IM_COL32(80, 80, 100, 60), 1.0f);
+                dl->AddLine({lineX0, midY}, {lineX1, midY}, mpSeparator(60), 1.0f);
                 // ±10dB 辅助线
                 for (float off : {0.25f, 0.75f}) {
-                    dl->AddLine({lineX0, sliderRowScreenY + sliderH * off}, {lineX1, sliderRowScreenY + sliderH * off}, IM_COL32(60, 60, 75, 40), 1.0f);
+                    dl->AddLine({lineX0, sliderRowScreenY + sliderH * off}, {lineX1, sliderRowScreenY + sliderH * off}, mpSeparator(40), 1.0f);
                 }
 
                 // 第一行：10个垂直滑块
@@ -1275,16 +1276,16 @@ bool renderMusicControlPanel() {
                     int gainInt = (int)std::round(g_config.eqGains[i]);
                     gainInt = std::clamp(gainInt, -20, 20);
                     ImGui::SetCursorPos({startX + i * (sliderW + gap), sliderRowY});
-                    ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(35, 35, 45, 200));
-                    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(50, 50, 65, 220));
-                    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(60, 60, 80, 240));
+                    ImGui::PushStyleColor(ImGuiCol_FrameBg, mpFrameBg(200));
+                    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, mpFrameBgHovered(220));
+                    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, mpFrameBgActive(240));
                     // 正值=绿色, 负值=橙色, 零=灰色
-                    ImU32 grabCol = gainInt > 0 ? IM_COL32(100, 200, 120, 230) :
-                                   gainInt < 0 ? IM_COL32(220, 160, 80, 230) :
-                                                 IM_COL32(120, 120, 140, 180);
-                    ImU32 grabActiveCol = gainInt > 0 ? IM_COL32(130, 230, 150, 255) :
-                                         gainInt < 0 ? IM_COL32(240, 180, 100, 255) :
-                                                       IM_COL32(140, 140, 160, 200);
+                    ImU32 grabCol = gainInt > 0 ? mpEqPos(230) :
+                                   gainInt < 0 ? mpEqNeg(230) :
+                                                 mpTextDim2(180);
+                    ImU32 grabActiveCol = gainInt > 0 ? mpEqPosHi(255) :
+                                         gainInt < 0 ? mpEqNegHi(255) :
+                                                       mpTextDim2(200);
                     ImGui::PushStyleColor(ImGuiCol_SliderGrab, grabCol);
                     ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, grabActiveCol);
                     char sliderId[8]; snprintf(sliderId, sizeof(sliderId), "##eq%d", i);
@@ -1311,9 +1312,9 @@ bool renderMusicControlPanel() {
                     char valStr[8]; snprintf(valStr, sizeof(valStr), "%+d", gi);
                     ImVec2 valSz = ImGui::CalcTextSize(valStr);
                     ImGui::SetCursorPos({startX + i * (sliderW + gap) + (sliderW - valSz.x) * 0.5f, valueY});
-                    ImU32 valCol = gi > 0 ? IM_COL32(100, 200, 120, 200) :
-                                   gi < 0 ? IM_COL32(220, 160, 80, 200) :
-                                            IM_COL32(120, 120, 130, 150);
+                    ImU32 valCol = gi > 0 ? mpEqPos(200) :
+                                   gi < 0 ? mpEqNeg(200) :
+                                            mpTextDim2(150);
                     ImGui::TextColored(ImVec4((float)((valCol>>0)&0xFF)/255.0f, (float)((valCol>>8)&0xFF)/255.0f,
                                               (float)((valCol>>16)&0xFF)/255.0f, (float)((valCol>>24)&0xFF)/255.0f), "%s", valStr);
                     if (i < EQ_BAND_COUNT - 1) ImGui::SameLine();
@@ -1340,10 +1341,10 @@ bool renderMusicControlPanel() {
                 ImGui::Spacing();
                 float btnW = 90.0f;
                 ImGui::SetCursorPosX((eqPopW - btnW) * 0.5f);
-                ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(50, 50, 65, 200));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(70, 70, 90, 230));
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(90, 90, 110, 255));
-                ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(200, 200, 210, 220));
+                ImGui::PushStyleColor(ImGuiCol_Button, mpBtn(200));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mpBtnHovered(230));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, mpBtnActive(255));
+                ImGui::PushStyleColor(ImGuiCol_Text, mpTextBtn(220));
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4);
                 if (ImGui::Button(_("重置"), {btnW, 0})) {
                     for (int i = 0; i < EQ_BAND_COUNT; i++) g_config.eqGains[i] = 0.0f;
@@ -1385,7 +1386,7 @@ bool renderMusicControlPanel() {
           ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
           ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
           ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,4);
-          ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(15,15,20,235));
+          ImGui::PushStyleColor(ImGuiCol_PopupBg,mpPopupBg(235));
           if(ImGui::BeginPopup("##mlistpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
                 ImGuiWindowFlags_NoMove)){
               {ImRect pr=ImGui::GetCurrentWindow()->Rect();
@@ -1418,21 +1419,21 @@ bool renderMusicControlPanel() {
                           bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
                           ImDrawList* idl=ImGui::GetWindowDrawList();
                           ImU32 ibg;
-                          if(isCur) ibg=IM_COL32(40,60,100,200);
+                          if(isCur) ibg=mpSelBg(200);
                           else if(iclicked) ibg=cAct(255);
                           else if(ihov) ibg=cHov(255);
                           else ibg=0;
                           if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
                           float iconX = ibb.Min.x + 6;
                           float iconCY = ibb.Min.y + itemH * 0.5f;
-                          ImU32 iconCol = isCur ? IM_COL32(80,220,80,255) : IM_COL32(160,160,170,255);
+                          ImU32 iconCol = isCur ? mpSelFg(255) : mpTextDim(255);
                           if(isPlaying){
                               idl->AddRectFilled({iconX,iconCY-5},{iconX+3,iconCY+5},iconCol);
                               idl->AddRectFilled({iconX+5,iconCY-5},{iconX+8,iconCY+5},iconCol);
                           } else if(isCur){
                               idl->AddTriangleFilled({iconX,iconCY-5},{iconX,iconCY+5},{iconX+7,iconCY},iconCol);
                           } else {
-                              idl->AddCircleFilled({iconX+3,iconCY},2,IM_COL32(120,120,130,200));
+                              idl->AddCircleFilled({iconX+3,iconCY},2,mpTextDim2(200));
                           }
                           ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,label);
                           float maxTxtW = popW - 30;
@@ -1459,7 +1460,7 @@ bool renderMusicControlPanel() {
                               }
                               snprintf(dispLabel,sizeof(dispLabel),"%.*s...",cutBytes,label);
                           }
-                          ImU32 txtCol = isCur ? IM_COL32(80,220,80,255) : IM_COL32(190,190,200,255);
+                          ImU32 txtCol = isCur ? mpSelFg(255) : mpText(255);
                           idl->AddText(pfont,pfs,{iconX+16,iconCY-tsz.y*0.5f},txtCol,dispLabel);
                           if(iclicked){
                               media::seek(track.startTime);
@@ -1489,21 +1490,21 @@ bool renderMusicControlPanel() {
                           bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
                           ImDrawList* idl=ImGui::GetWindowDrawList();
                           ImU32 ibg;
-                          if(isCur) ibg=IM_COL32(40,60,100,200);
+                          if(isCur) ibg=mpSelBg(200);
                           else if(iclicked) ibg=cAct(255);
                           else if(ihov) ibg=cHov(255);
                           else ibg=0;
                           if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
                           float iconX = ibb.Min.x + 6;
                           float iconCY = ibb.Min.y + itemH * 0.5f;
-                          ImU32 iconCol = isCur ? IM_COL32(80,220,80,255) : IM_COL32(160,160,170,255);
+                          ImU32 iconCol = isCur ? mpSelFg(255) : mpTextDim(255);
                           if(isPlaying){
                               idl->AddRectFilled({iconX,iconCY-5},{iconX+3,iconCY+5},iconCol);
                               idl->AddRectFilled({iconX+5,iconCY-5},{iconX+8,iconCY+5},iconCol);
                           } else if(isCur){
                               idl->AddTriangleFilled({iconX,iconCY-5},{iconX,iconCY+5},{iconX+7,iconCY},iconCol);
                           } else {
-                              idl->AddCircleFilled({iconX+3,iconCY},2,IM_COL32(120,120,130,200));
+                              idl->AddCircleFilled({iconX+3,iconCY},2,mpTextDim2(200));
                           }
                           ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,label);
                           float maxTxtW = popW - 30;
@@ -1530,7 +1531,7 @@ bool renderMusicControlPanel() {
                               }
                               snprintf(dispLabel,sizeof(dispLabel),"%.*s...",cutBytes,label);
                           }
-                          ImU32 txtCol = isCur ? IM_COL32(80,220,80,255) : IM_COL32(190,190,200,255);
+                          ImU32 txtCol = isCur ? mpSelFg(255) : mpText(255);
                           idl->AddText(pfont,pfs,{iconX+16,iconCY-tsz.y*0.5f},txtCol,dispLabel);
                           if(iclicked){
                               showImage(mi);
@@ -1565,7 +1566,7 @@ bool renderMusicControlPanel() {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,4);
-        ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(15,15,20,235));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg,mpPopupBg(235));
         if(ImGui::BeginPopup("##mlyrpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
               ImGuiWindowFlags_NoMove)){
             {ImRect pr=ImGui::GetCurrentWindow()->Rect();
@@ -1586,7 +1587,7 @@ bool renderMusicControlPanel() {
                     ImU32 ibg=iclicked?cAct(255):(ihov?cHov(255):0);
                     if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
                     ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,dlLabel);
-                    ImU32 icol = IM_COL32(100,200,255,255);
+                    ImU32 icol = mpInfoBlue(255);
                     idl->AddText(pfont,pfs,{ibb.Min.x+10,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},icol,dlLabel);
                     if(iclicked){
                         ImGui::CloseCurrentPopup();
@@ -1609,7 +1610,7 @@ bool renderMusicControlPanel() {
                     ImU32 sbg=sclicked?cAct(255):(shov?cHov(255):0);
                     if(sbg) sdl->AddRectFilled(sbb.Min,sbb.Max,sbg,2.0f);
                     ImVec2 stsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,svLabel);
-                    ImU32 scol=IM_COL32(100,220,150,255);
+                    ImU32 scol=mpInfoGreen(255);
                     sdl->AddText(pfont,pfs,{sbb.Min.x+10,sbb.Min.y+itemH*0.5f-stsz.y*0.5f},scol,svLabel);
                     if(sclicked){
                         ImGui::CloseCurrentPopup();
@@ -1623,7 +1624,7 @@ bool renderMusicControlPanel() {
             {
                 ImVec2 sp=ImGui::GetCursorScreenPos();
                 ImDrawList* idl=ImGui::GetWindowDrawList();
-                idl->AddLine({sp.x,sp.y},{sp.x+popW-8,sp.y},IM_COL32(60,60,70,200),1.0f);
+                idl->AddLine({sp.x,sp.y},{sp.x+popW-8,sp.y},mpSeparator(200),1.0f);
                 ImGui::ItemSize({popW-8,2},0);
             }
 
@@ -1640,7 +1641,7 @@ bool renderMusicControlPanel() {
                         bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
                         ImDrawList* idl=ImGui::GetWindowDrawList();
                         ImU32 ibg;
-                        if(isCur) ibg=IM_COL32(40,60,100,200);
+                        if(isCur) ibg=mpSelBg(200);
                         else if(iclicked) ibg=cAct(255);
                         else if(ihov) ibg=cHov(255);
                         else ibg=0;
@@ -1648,10 +1649,10 @@ bool renderMusicControlPanel() {
                         // 选中标记
                         if(isCur){
                             float dotX=ibb.Min.x+6, dotY=ibb.Min.y+itemH*0.5f;
-                            idl->AddCircleFilled({dotX,dotY},3,IM_COL32(80,220,80,255),6);
+                            idl->AddCircleFilled({dotX,dotY},3,mpSelFg(255),6);
                         }
                         ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,lbl.c_str());
-                        ImU32 icol=isCur?IM_COL32(80,220,80,255):IM_COL32(190,190,200,255);
+                        ImU32 icol=isCur?mpSelFg(255):mpText(255);
                         idl->AddText(pfont,pfs,{ibb.Min.x+16,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},icol,lbl.c_str());
                         if(iclicked){
                             media::musicLyricsSelectSource(si);
@@ -1732,7 +1733,7 @@ bool renderMusicControlPanel() {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,4);
-        ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(15,15,20,235));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg,mpPopupBg(235));
         if(ImGui::BeginPopup("##mcoverpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|
               ImGuiWindowFlags_NoMove)){
             {ImRect pr=ImGui::GetCurrentWindow()->Rect();
@@ -1752,14 +1753,14 @@ bool renderMusicControlPanel() {
                     bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
                     ImDrawList* idl=ImGui::GetWindowDrawList();
                     ImU32 ibg;
-                    if(isCur) ibg=IM_COL32(40,60,100,200);
+                    if(isCur) ibg=mpSelBg(200);
                     else if(iclicked) ibg=cAct(255);
                     else if(ihov) ibg=cHov(255);
                     else ibg=0;
                     if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
                     if(isCur){
                         float dotX=ibb.Min.x+6, dotY=ibb.Min.y+itemH*0.5f;
-                        idl->AddCircleFilled({dotX,dotY},3,IM_COL32(80,220,80,255),6);
+                        idl->AddCircleFilled({dotX,dotY},3,mpSelFg(255),6);
                     }
                     // 文件名截断
                     const char* lbl=ci.label.c_str();
@@ -1780,7 +1781,7 @@ bool renderMusicControlPanel() {
                         }
                         snprintf(dispLabel,sizeof(dispLabel),"%.*s...",cutBytes,lbl);
                     }
-                    ImU32 txtCol=isCur?IM_COL32(80,220,80,255):IM_COL32(190,190,200,255);
+                    ImU32 txtCol=isCur?mpSelFg(255):mpText(255);
                     idl->AddText(pfont,pfs,{ibb.Min.x+16,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},txtCol,dispLabel);
                     if(iclicked) clicked=true;
                 }
@@ -1801,7 +1802,7 @@ bool renderMusicControlPanel() {
                     if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
                     ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,loadLabel);
                     idl->AddText(pfont,pfs,{ibb.Min.x+(popW-8-tsz.x)*0.5f,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},
-                                 IM_COL32(100,200,255,255),loadLabel);
+                                 mpInfoBlue(255),loadLabel);
                     if(iclicked){
                         media::musicCoverSetNoneMode(false);
                         ImGui::CloseCurrentPopup();
@@ -1826,7 +1827,7 @@ bool renderMusicControlPanel() {
                     if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
                     ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,saveLabel);
                     idl->AddText(pfont,pfs,{ibb.Min.x+(popW-8-tsz.x)*0.5f,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},
-                                 IM_COL32(100,220,150,255),saveLabel);
+                                 mpInfoGreen(255),saveLabel);
                     if(iclicked){
                         ImGui::CloseCurrentPopup();
                         setPanelResident(v);
@@ -1839,7 +1840,7 @@ bool renderMusicControlPanel() {
             {
                 ImVec2 sp=ImGui::GetCursorScreenPos();
                 ImDrawList* idl=ImGui::GetWindowDrawList();
-                idl->AddLine({sp.x,sp.y},{sp.x+popW-8,sp.y},IM_COL32(60,60,70,200),1.0f);
+                idl->AddLine({sp.x,sp.y},{sp.x+popW-8,sp.y},mpSeparator(200),1.0f);
                 ImGui::ItemSize({popW-8,2},0);
             }
 
@@ -1859,17 +1860,17 @@ bool renderMusicControlPanel() {
                     bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
                     ImDrawList* idl=ImGui::GetWindowDrawList();
                     ImU32 ibg;
-                    if(isCur) ibg=IM_COL32(40,60,100,200);
+                    if(isCur) ibg=mpSelBg(200);
                     else if(iclicked) ibg=cAct(255);
                     else if(ihov) ibg=cHov(255);
                     else ibg=0;
                     if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
                     if(isCur){
                         float dotX=ibb.Min.x+6, dotY=ibb.Min.y+itemH*0.5f;
-                        idl->AddCircleFilled({dotX,dotY},3,IM_COL32(80,220,80,255),6);
+                        idl->AddCircleFilled({dotX,dotY},3,mpSelFg(255),6);
                     }
                     ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,noneLabel);
-                    ImU32 txtCol=isCur?IM_COL32(80,220,80,255):IM_COL32(190,190,200,255);
+                    ImU32 txtCol=isCur?mpSelFg(255):mpText(255);
                     idl->AddText(pfont,pfs,{ibb.Min.x+16,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},txtCol,noneLabel);
                     if(iclicked){
                         // 启用 none 模式：切歌时始终保持 fcc.jpg

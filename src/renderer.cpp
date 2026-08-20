@@ -16,6 +16,7 @@
 #include "music_control_panel.h"
 #include "settings_ui.h"
 #include "i18n.h"
+#include "ui_theme.h"
 #include "fcc_jpg.h"
 #include "fcc_version.h"
 #include "image_decoder.h"
@@ -347,6 +348,205 @@ ImVec4 getAccentColor() {
         return ImVec4(0.26f, 0.59f, 0.98f, 1.0f);   // 默认亮蓝
     return ImVec4(g_config.themeAccentR / 255.0f, g_config.themeAccentG / 255.0f,
                   g_config.themeAccentB / 255.0f, 1.0f);
+}
+
+// ============================================================================
+// 媒体面板主题色 #1612 — 音乐/视频控制面板的主题派生颜色
+// 默认主题 → 返回面板原始硬编码颜色（外观零变化）
+// 自定义主题 → 由 themeBg/themeText/themeAccent 派生，保留原 alpha
+// ============================================================================
+static unsigned int mpMixU32(unsigned int a, unsigned int b, float t, int alpha) {
+    // 线性插值 RGB，alpha 独立保留
+    int ar = (int)((a      ) & 0xFF), ag = (int)((a >>  8) & 0xFF), ab = (int)((a >> 16) & 0xFF);
+    int br = (int)((b      ) & 0xFF), bg = (int)((b >>  8) & 0xFF), bb = (int)((b >> 16) & 0xFF);
+    int r = ar + (int)((br - ar) * t);
+    int g = ag + (int)((bg - ag) * t);
+    int bl = ab + (int)((bb - ab) * t);
+    return ((unsigned int)alpha << 24) | ((unsigned int)bl << 16) | ((unsigned int)g << 8) | (unsigned int)r;
+}
+static unsigned int mpCol(int r, int g, int b, int a) {
+    return ((unsigned int)a << 24) | ((unsigned int)b << 16) | ((unsigned int)g << 8) | (unsigned int)r;
+}
+// 用户主题基色（0-255）
+static unsigned int mpThemeBg()  { return mpCol(g_config.themeBgR, g_config.themeBgG, g_config.themeBgB, 255); }
+static unsigned int mpThemeText(){ return mpCol(g_config.themeTextR, g_config.themeTextG, g_config.themeTextB, 255); }
+static unsigned int mpThemeAcc() { return mpCol(g_config.themeAccentR, g_config.themeAccentG, g_config.themeAccentB, 255); }
+
+// ---- 背景 ----
+unsigned int mpPanelBg(int a) {
+    if (isDefaultThemeConfig()) return mpCol(10, 10, 15, a);
+    return mpMixU32(mpThemeBg(), mpCol(255, 255, 255, 255), 0.04f, a);
+}
+unsigned int mpPopupBg(int a) {
+    if (isDefaultThemeConfig()) return mpCol(15, 15, 20, a);
+    return mpMixU32(mpThemeBg(), mpCol(255, 255, 255, 255), 0.06f, a);
+}
+unsigned int mpPopupBgSolid(int a) {
+    if (isDefaultThemeConfig()) return mpCol(18, 18, 24, a);
+    return mpMixU32(mpThemeBg(), mpCol(255, 255, 255, 255), 0.07f, a);
+}
+
+// ---- 边框/分隔线 ----
+unsigned int mpBorder(int a) {
+    if (isDefaultThemeConfig()) return mpCol(80, 80, 90, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.35f, a);
+}
+unsigned int mpSeparator(int a) {
+    if (isDefaultThemeConfig()) return mpCol(60, 60, 70, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.25f, a);
+}
+unsigned int mpPopupBorder(int a) {
+    if (isDefaultThemeConfig()) return mpCol(60, 60, 75, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.35f, a);
+}
+
+// ---- 文字 ----
+unsigned int mpText(int a) {
+    if (isDefaultThemeConfig()) return mpCol(190, 190, 200, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.85f, a);
+}
+unsigned int mpTextHi(int a) {
+    if (isDefaultThemeConfig()) return mpCol(255, 255, 255, a);
+    return mpCol(g_config.themeTextR, g_config.themeTextG, g_config.themeTextB, a);
+}
+unsigned int mpTextDim(int a) {
+    if (isDefaultThemeConfig()) return mpCol(160, 160, 170, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.70f, a);
+}
+unsigned int mpTextDim2(int a) {
+    if (isDefaultThemeConfig()) return mpCol(120, 120, 130, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.50f, a);
+}
+unsigned int mpTitle(int a) {
+    if (isDefaultThemeConfig()) return mpCol(180, 180, 195, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.85f, a);
+}
+
+// ---- 图标与交互高亮 ----
+unsigned int mpIcon(int a) {
+    if (isDefaultThemeConfig()) return mpCol(210, 210, 215, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.92f, a);
+}
+unsigned int mpIconHi(int a) {
+    if (isDefaultThemeConfig()) return mpCol(180, 180, 190, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.80f, a);
+}
+unsigned int mpHov(int a) {
+    if (isDefaultThemeConfig()) return mpCol(255, 255, 255, a * 40 / 255);
+    // 亮背景用暗高亮，暗背景用亮高亮（文字色即合适的"反色"基准）
+    unsigned int hov = mpMixU32(mpThemeBg(), mpThemeText(), 0.16f, 255);
+    int ar = (int)((hov) & 0xFF), ag = (int)((hov >> 8) & 0xFF), ab = (int)((hov >> 16) & 0xFF);
+    return mpCol(ar, ag, ab, a * 40 / 255);
+}
+unsigned int mpAct(int a) {
+    if (isDefaultThemeConfig()) return mpCol(255, 255, 255, a * 70 / 255);
+    unsigned int act = mpMixU32(mpThemeBg(), mpThemeText(), 0.28f, 255);
+    int ar = (int)((act) & 0xFF), ag = (int)((act >> 8) & 0xFF), ab = (int)((act >> 16) & 0xFF);
+    return mpCol(ar, ag, ab, a * 70 / 255);
+}
+
+// ---- 选中项 ----
+unsigned int mpSelBg(int a) {
+    if (isDefaultThemeConfig()) return mpCol(40, 60, 100, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.35f, a);
+}
+unsigned int mpSelFg(int a) {
+    if (isDefaultThemeConfig()) return mpCol(80, 220, 80, a);
+    return mpCol(g_config.themeAccentR, g_config.themeAccentG, g_config.themeAccentB, a);
+}
+
+// ---- 进度条/音量 ----
+unsigned int mpTrack(int a) {
+    if (isDefaultThemeConfig()) return mpCol(60, 60, 70, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.25f, a);
+}
+unsigned int mpTrackFill(int a) {
+    if (isDefaultThemeConfig()) return mpCol(180, 180, 190, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.75f, a);
+}
+unsigned int mpKnob(int a) {
+    if (isDefaultThemeConfig()) return mpCol(230, 230, 235, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.94f, a);
+}
+
+// ---- 均衡器滑块/按钮 ----
+unsigned int mpFrameBg(int a) {
+    if (isDefaultThemeConfig()) return mpCol(35, 35, 45, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.12f, a);
+}
+unsigned int mpFrameBgHovered(int a) {
+    if (isDefaultThemeConfig()) return mpCol(50, 50, 65, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.22f, a);
+}
+unsigned int mpFrameBgActive(int a) {
+    if (isDefaultThemeConfig()) return mpCol(60, 60, 80, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.30f, a);
+}
+unsigned int mpBtn(int a) {
+    if (isDefaultThemeConfig()) return mpCol(50, 50, 65, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.22f, a);
+}
+unsigned int mpBtnHovered(int a) {
+    if (isDefaultThemeConfig()) return mpCol(70, 70, 90, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.38f, a);
+}
+unsigned int mpBtnActive(int a) {
+    if (isDefaultThemeConfig()) return mpCol(90, 90, 110, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.50f, a);
+}
+unsigned int mpGrab(int a) {
+    if (isDefaultThemeConfig()) return mpCol(100, 160, 220, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.80f, a);
+}
+unsigned int mpGrabActive(int a) {
+    if (isDefaultThemeConfig()) return mpCol(130, 180, 240, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.90f, a);
+}
+unsigned int mpTextBtn(int a) {
+    if (isDefaultThemeConfig()) return mpCol(200, 200, 210, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.90f, a);
+}
+
+// ---- 功能语义色（蓝/绿信息色，随主题文字亮度自适应保证可见）----
+static float mpLum(unsigned int c) {
+    float r = (float)((c) & 0xFF) / 255.0f, g = (float)((c >> 8) & 0xFF) / 255.0f, b = (float)((c >> 16) & 0xFF) / 255.0f;
+    return 0.299f * r + 0.587f * g + 0.114f * b;
+}
+static unsigned int mpLumAdapt(unsigned int c, int a) {
+    // 与文字色亮度太接近时向文字反方向偏移，保证可辨识
+    unsigned int tx = mpThemeText();
+    if (std::abs(mpLum(c) - mpLum(tx)) > 0.18f) return ((unsigned int)a << 24) | (c & 0xFFFFFF);
+    unsigned int adj = mpLum(tx) < 0.5f ? mpMixU32(c, mpCol(255, 255, 255, 255), 0.35f, 255)
+                                        : mpMixU32(c, mpCol(0, 0, 0, 255), 0.40f, 255);
+    return ((unsigned int)a << 24) | (adj & 0xFFFFFF);
+}
+unsigned int mpInfoBlue(int a) {
+    if (isDefaultThemeConfig()) return mpCol(100, 200, 255, a);
+    return mpLumAdapt(mpCol(90, 170, 255, 255), a);
+}
+unsigned int mpInfoGreen(int a) {
+    if (isDefaultThemeConfig()) return mpCol(100, 220, 150, a);
+    return mpLumAdapt(mpCol(90, 200, 140, 255), a);
+}
+unsigned int mpInfoRed(int a) {
+    if (isDefaultThemeConfig()) return mpCol(255, 170, 160, a);
+    return mpLumAdapt(mpCol(235, 120, 105, 255), a);
+}
+unsigned int mpEqPos(int a) {
+    if (isDefaultThemeConfig()) return mpCol(100, 200, 120, a);
+    return mpLumAdapt(mpCol(95, 195, 115, 255), a);
+}
+unsigned int mpEqPosHi(int a) {
+    if (isDefaultThemeConfig()) return mpCol(130, 230, 150, a);
+    return mpLumAdapt(mpCol(125, 225, 145, 255), a);
+}
+unsigned int mpEqNeg(int a) {
+    if (isDefaultThemeConfig()) return mpCol(220, 160, 80, a);
+    return mpLumAdapt(mpCol(230, 160, 70, 255), a);
+}
+unsigned int mpEqNegHi(int a) {
+    if (isDefaultThemeConfig()) return mpCol(240, 180, 100, a);
+    return mpLumAdapt(mpCol(245, 185, 95, 255), a);
 }
 
 // ============================================================================

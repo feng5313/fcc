@@ -20,6 +20,7 @@
 #include "webp_player.h"           // #7422: WebP动画播放控制
 #include "cursor_player.h"         // #7422: ANI动画播放控制
 #include "webm_player.h"           // #1561: WebM(AV1)动画播放控制
+#include "ui_theme.h"             // #1612: 媒体面板主题色
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -177,10 +178,10 @@ static void fmtTime(double sec, char* buf, int sz) {
     snprintf(buf, sz, "%d:%02d", (int)(sec/60), (int)sec%60);
 }
 
-static ImU32 cIc(int a){return IM_COL32(210,210,215,a);}
-static ImU32 cIcHi(int a){return IM_COL32(180,180,190,a);}
-static ImU32 cHov(int a){return IM_COL32(255,255,255,a*40/255);}
-static ImU32 cAct(int a){return IM_COL32(255,255,255,a*70/255);}
+static ImU32 cIc(int a){return mpIcon(a);}
+static ImU32 cIcHi(int a){return mpIconHi(a);}
+static ImU32 cHov(int a){return mpHov(a);}
+static ImU32 cAct(int a){return mpAct(a);}
 
 enum IC{IC_Play,IC_Pause,IC_Prev,IC_Next,IC_RW,IC_FF,IC_FB,IC_FD,
         IC_LoopNone,IC_LoopFile,IC_LoopList,IC_FS,IC_Volume,IC_Mute,IC_EQ};
@@ -346,12 +347,12 @@ static bool seekBar(const char* id, ImVec2 sz, double pos, double dur, int a, do
     ImGui::ButtonBehavior(bb,gid,&hov,&held);
     ImDrawList* dl=w->DrawList;
     float ratio=(dur>0)?(float)(pos/dur):0; ratio=std::clamp(ratio,0.0f,1.0f);
-    dl->AddRectFilled({p.x,p.y},{p.x+sz.x,p.y+sz.y},IM_COL32(60,60,70,a),sz.y*0.5f);
-    if(ratio>0) dl->AddRectFilled({p.x,p.y},{p.x+sz.x*ratio,p.y+sz.y},IM_COL32(180,180,190,a),sz.y*0.5f);
+    dl->AddRectFilled({p.x,p.y},{p.x+sz.x,p.y+sz.y},mpTrack(a),sz.y*0.5f);
+    if(ratio>0) dl->AddRectFilled({p.x,p.y},{p.x+sz.x*ratio,p.y+sz.y},mpTrackFill(a),sz.y*0.5f);
     if(hov){float mx=ImGui::GetIO().MousePos.x;float hr=std::clamp((mx-p.x)/sz.x,0.0f,1.0f);
-        dl->AddRectFilled({p.x+sz.x*hr-1,p.y-3},{p.x+sz.x*hr+1,p.y+sz.y+3},IM_COL32(255,255,255,a*60/255));}
+        dl->AddRectFilled({p.x+sz.x*hr-1,p.y-3},{p.x+sz.x*hr+1,p.y+sz.y+3},mpTextHi(a*60/255));}
     float kx=p.x+sz.x*ratio,kr=(hov||held)?sz.y*1.8f:sz.y*1.3f;
-    dl->AddCircleFilled({kx,p.y+sz.y*0.5f},kr,IM_COL32(230,230,235,a));
+    dl->AddCircleFilled({kx,p.y+sz.y*0.5f},kr,mpKnob(a));
     if(hov&&held&&dur>0&&outSeek){
         float mx=ImGui::GetIO().MousePos.x;
         *outSeek=std::clamp((mx-p.x)/sz.x,0.0f,1.0f)*dur;
@@ -376,12 +377,12 @@ static bool volTri(const char* id, ImVec2 sz, int vol, int a, int* outVol) {
     float topY=p.y+5;  // 上减3像素
     float btm=p.y+sz.y-4;  // 下减3像素
     // 背景
-    dl->AddTriangleFilled({p.x+1,btm},{p.x+sz.x-1,topY},{p.x+sz.x-1,btm},IM_COL32(60,60,70,a));
+    dl->AddTriangleFilled({p.x+1,btm},{p.x+sz.x-1,topY},{p.x+sz.x-1,btm},mpTrack(a));
     // 填充
     float fx=p.x+1+(sz.x-2)*ratio;
     float fillTopY=btm-(btm-topY)*ratio;
     if(ratio>0.01f)
-        dl->AddTriangleFilled({p.x+1,btm},{fx,fillTopY},{fx,btm},IM_COL32(180,180,190,a));
+        dl->AddTriangleFilled({p.x+1,btm},{fx,fillTopY},{fx,btm},mpTrackFill(a));
     // 只在鼠标按住(held)时才调节
     if(held){
         float mx=ImGui::GetIO().MousePos.x;
@@ -621,8 +622,8 @@ bool renderVideoControlPanel() {
     ImDrawList* dl=ImGui::GetWindowDrawList();
 
     // 背景
-    dl->AddRectFilled({panelX,panelY},{panelX+panelW,panelY+panelH},IM_COL32(10,10,15,(int)(220*alpha)));
-    dl->AddLine({panelX,panelY},{panelX+panelW,panelY},IM_COL32(80,80,90,(int)(120*alpha)),1.0f);
+    dl->AddRectFilled({panelX,panelY},{panelX+panelW,panelY+panelH},mpPanelBg((int)(220*alpha)));
+    dl->AddLine({panelX,panelY},{panelX+panelW,panelY},mpBorder((int)(120*alpha)),1.0f);
 
     // ── 进度条 ──
     // #7420: fcp动画上下文 — 进度/seek走动画时间轴(音频无独立进度可对齐,
@@ -847,7 +848,7 @@ bool renderVideoControlPanel() {
         ImGui::PopFont();
         ImGui::PushFont(nullptr, fontVer);
         float appVerH = ImGui::CalcTextSize(appVer).y;
-        dl->AddText(ImGui::GetFont(), fontVer, {appX+appNameW+appGap, appY-appVerH*0.5f}, IM_COL32(128,128,128,a), appVer);
+        dl->AddText(ImGui::GetFont(), fontVer, {appX+appNameW+appGap, appY-appVerH*0.5f}, mpTextDim2(a), appVer);
         ImGui::PopFont();
     }
 
@@ -891,7 +892,7 @@ bool renderVideoControlPanel() {
     // ── 时间 ──
     if(showTime) {
      curX+=gap;
-     dl->AddText(font,fs,{curX,btnY+btnS*0.5f-ts.y*0.5f},IM_COL32(190,190,200,a),tf);
+     dl->AddText(font,fs,{curX,btnY+btnS*0.5f-ts.y*0.5f},mpText(a),tf);
      curX+=timeW+gap;
     }
 
@@ -910,14 +911,14 @@ bool renderVideoControlPanel() {
          ImU32 sbg=spressed?cAct(a):(shov?cHov(a):0);
          if(sbg) dl->AddRectFilled(sbb.Min,sbb.Max,sbg,3.0f);
          dl->AddText(font,fs2spd,{curX+(spdBtnW-ssz.x)*0.5f,btnY+btnS*0.5f-ssz.y*0.5f},
-                     IM_COL32(190,190,200,a), sl[si]);
+                     mpText(a), sl[si]);
          if(spressed) ImGui::OpenPopup("##vspdpop");
      }
      {float itemH=btnS; float popH=itemH*9;
       ImGui::SetNextWindowPos({curX,btnY-popH}); ImGui::SetNextWindowSize({spdBtnW,popH});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0}); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0); ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
-      ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
+      ImGui::PushStyleColor(ImGuiCol_PopupBg,mpPanelBg((int)(220*alpha)));
       if(ImGui::BeginPopup("##vspdpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
           {ImRect pr=ImGui::GetCurrentWindow()->Rect();
            s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
@@ -931,7 +932,7 @@ bool renderVideoControlPanel() {
                   ImDrawList* idl=ImGui::GetWindowDrawList();
                   if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg);
                   ImVec2 itsz=font->CalcTextSizeA(fs2spd,FLT_MAX,0.0f,sl[i]);
-                  ImU32 icol=(i==si)?IM_COL32(255,255,255,a):IM_COL32(190,190,200,a);
+                  ImU32 icol=(i==si)?mpTextHi(a):mpText(a);
                   idl->AddText(font,fs2spd,{ibb.Min.x+(spdBtnW-itsz.x)*0.5f,ibb.Min.y+itemH*0.5f-itsz.y*0.5f},icol,sl[i]);
                   if(iclicked){
                    // #7420/#7422: 动画上下文 — 动画+音频同步倍速
@@ -983,7 +984,7 @@ bool renderVideoControlPanel() {
     }
 
     // ── 文件名 ──
-    ImU32 txtCol=IM_COL32(160,160,170,a);
+    ImU32 txtCol=mpTextDim(a);
     if(showFname) {
      ImGui::PushFont(nullptr, fontBase);
      ImFont* fnFont=ImGui::GetFont();
@@ -1010,7 +1011,7 @@ bool renderVideoControlPanel() {
          snprintf(disp,sizeof(disp),"%.*s...",cutBytes,fname);
      }
      ImVec2 dsz=fnFont->CalcTextSizeA(fontVer,FLT_MAX,0.0f,disp);
-     dl->AddText(fnFont, fontVer, {curX+fnamePad,btnY+btnS*0.5f-dsz.y*0.5f}, IM_COL32(190,190,200,a), disp);
+     dl->AddText(fnFont, fontVer, {curX+fnamePad,btnY+btnS*0.5f-dsz.y*0.5f}, mpText(a), disp);
      ImGui::PopFont();
      curX+=fnameTotalW;
     }
@@ -1033,7 +1034,7 @@ bool renderVideoControlPanel() {
       ImGui::SetNextWindowPos({curX,btnY-popH2}); ImGui::SetNextWindowSize({popW2,popH2});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0}); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0); ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
-      ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
+      ImGui::PushStyleColor(ImGuiCol_PopupBg,mpPanelBg((int)(220*alpha)));
       if(ImGui::BeginPopup("##vsubpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
           {ImRect pr=ImGui::GetCurrentWindow()->Rect();
            s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
@@ -1047,7 +1048,7 @@ bool renderVideoControlPanel() {
                const char* offTxt=_("关闭字幕");
                ImVec2 o2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,offTxt);
                i2dl->AddText(font,fs2,{ib2.Min.x+(popW2-o2s.x)*0.5f,ib2.Min.y+itemH2*0.5f-o2s.y*0.5f},
-                   curSid<=0?IM_COL32(255,255,255,a):txtCol,offTxt);
+                   curSid<=0?mpTextHi(a):txtCol,offTxt);
                if(c2){media::setSid(0);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
            }}
           for(auto& t: tracks){ if(strcmp(t.type,"sub")!=0) continue;
@@ -1065,7 +1066,7 @@ bool renderVideoControlPanel() {
                   else snprintf(label,sizeof(label),"#%d",t.id);
                   ImVec2 l2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,label);
                   i2dl->AddText(font,fs2,{ib2.Min.x+5,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
-                      t.selected?IM_COL32(255,255,255,a):txtCol,label);
+                      t.selected?mpTextHi(a):txtCol,label);
                   if(c2){media::setSid(t.id);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
               }
           }
@@ -1093,7 +1094,7 @@ bool renderVideoControlPanel() {
       ImGui::SetNextWindowPos({curX,btnY-popH2}); ImGui::SetNextWindowSize({140,popH2});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0}); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0); ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
-      ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
+      ImGui::PushStyleColor(ImGuiCol_PopupBg,mpPanelBg((int)(220*alpha)));
       if(ImGui::BeginPopup("##vaidpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
           {ImRect pr=ImGui::GetCurrentWindow()->Rect();
            s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
@@ -1111,7 +1112,7 @@ bool renderVideoControlPanel() {
                   else snprintf(label,sizeof(label),"#%d",t.id);
                   ImVec2 l2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,label);
                   i2dl->AddText(font,fs2,{ib2.Min.x+5,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
-                      t.selected?IM_COL32(255,255,255,a):txtCol,label);
+                      t.selected?mpTextHi(a):txtCol,label);
                   if(c2){media::setAid(t.id);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
               }
           }
@@ -1139,7 +1140,7 @@ bool renderVideoControlPanel() {
       ImGui::SetNextWindowPos({curX,btnY-popH2}); ImGui::SetNextWindowSize({80,popH2});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0}); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
       ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0); ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0);
-      ImGui::PushStyleColor(ImGuiCol_PopupBg,IM_COL32(10,10,15,(int)(220*alpha)));
+      ImGui::PushStyleColor(ImGuiCol_PopupBg,mpPanelBg((int)(220*alpha)));
       if(ImGui::BeginPopup("##vchpop",ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar)){
           {ImRect pr=ImGui::GetCurrentWindow()->Rect();
            s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
@@ -1156,7 +1157,7 @@ bool renderVideoControlPanel() {
                   bool isCur=(curChMode==chModes[i]);
                   ImVec2 l2s=font->CalcTextSizeA(fs2,FLT_MAX,0.0f,chLabels[i]);
                   i2dl->AddText(font,fs2,{ib2.Min.x+(80-l2s.x)*0.5f,ib2.Min.y+itemH2*0.5f-l2s.y*0.5f},
-                      isCur?IM_COL32(255,255,255,a):txtCol,chLabels[i]);
+                      isCur?mpTextHi(a):txtCol,chLabels[i]);
                   if(c2){media::setAudioChannels(chModes[i]);v.needsUpdate=true;ImGui::CloseCurrentPopup();}
               }
           }
@@ -1246,8 +1247,8 @@ bool renderVideoControlPanel() {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {4, 6});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8);
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(18, 18, 24, 245));
-        ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(60, 60, 75, 120));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, mpPopupBgSolid(245));
+        ImGui::PushStyleColor(ImGuiCol_Border, mpPopupBorder(120));
         if(ImGui::BeginPopup("##veqpop", ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
               ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar)) {
             {ImRect pr = ImGui::GetCurrentWindow()->Rect();
@@ -1258,7 +1259,7 @@ bool renderVideoControlPanel() {
             float padX = 12.0f;
 
             // ── 标题 ──
-            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(180, 180, 195, 255));
+            ImGui::PushStyleColor(ImGuiCol_Text, mpTitle(255));
             ImGui::TextUnformatted(_("均衡器"));
             ImGui::PopStyleColor();
             ImGui::Separator();
@@ -1271,16 +1272,16 @@ bool renderVideoControlPanel() {
                 // "左" 标签
                 ImGui::SetCursorPosX(padX);
                 ImGui::AlignTextToFramePadding();
-                ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(160, 190, 255, 220));
+                ImGui::PushStyleColor(ImGuiCol_Text, mpInfoBlue(220));
                 ImGui::TextUnformatted(_("左"));
                 ImGui::PopStyleColor();
                 // 滑块
                 ImGui::SameLine();
-                ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(35, 35, 45, 200));
-                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(50, 50, 65, 220));
-                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(60, 60, 80, 240));
-                ImGui::PushStyleColor(ImGuiCol_SliderGrab, IM_COL32(100, 160, 220, 230));
-                ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, IM_COL32(130, 180, 240, 255));
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, mpFrameBg(200));
+                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, mpFrameBgHovered(220));
+                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, mpFrameBgActive(240));
+                ImGui::PushStyleColor(ImGuiCol_SliderGrab, mpGrab(230));
+                ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, mpGrabActive(255));
                 ImGui::SetNextItemWidth(sliderW);
                 // 拖动中仅更新 UI 显示值（避免每次重建 af 滤镜链导致爆音），
                 // 鼠标释放(IsItemDeactivatedAfterEdit)时才应用一次
@@ -1298,7 +1299,7 @@ bool renderVideoControlPanel() {
                 // "右" 标签
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();
-                ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 170, 160, 220));
+                ImGui::PushStyleColor(ImGuiCol_Text, mpInfoRed(220));
                 ImGui::TextUnformatted(_("右"));
                 ImGui::PopStyleColor();
             }
@@ -1320,9 +1321,9 @@ bool renderVideoControlPanel() {
                 float midY = sliderRowScreenY + sliderH * 0.5f;
                 float lineX0 = innerLeft + startX - 4.0f;
                 float lineX1 = lineX0 + totalSliderW + 8.0f;
-                dl->AddLine({lineX0, midY}, {lineX1, midY}, IM_COL32(80, 80, 100, 60), 1.0f);
+                dl->AddLine({lineX0, midY}, {lineX1, midY}, mpSeparator(60), 1.0f);
                 for (float off : {0.25f, 0.75f}) {
-                    dl->AddLine({lineX0, sliderRowScreenY + sliderH * off}, {lineX1, sliderRowScreenY + sliderH * off}, IM_COL32(60, 60, 75, 40), 1.0f);
+                    dl->AddLine({lineX0, sliderRowScreenY + sliderH * off}, {lineX1, sliderRowScreenY + sliderH * off}, mpSeparator(40), 1.0f);
                 }
 
                 // 拖动中仅更新 UI 显示值（避免每次重建 af 滤镜链导致爆音），
@@ -1332,15 +1333,15 @@ bool renderVideoControlPanel() {
                     int gainInt = (int)std::round(g_config.eqGains[i]);
                     gainInt = std::clamp(gainInt, -20, 20);
                     ImGui::SetCursorPos({startX + i * (sliderW + gap), sliderRowY});
-                    ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(35, 35, 45, 200));
-                    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(50, 50, 65, 220));
-                    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(60, 60, 80, 240));
-                    ImU32 grabCol = gainInt > 0 ? IM_COL32(100, 200, 120, 230) :
-                                   gainInt < 0 ? IM_COL32(220, 160, 80, 230) :
-                                                 IM_COL32(120, 120, 140, 180);
-                    ImU32 grabActiveCol = gainInt > 0 ? IM_COL32(130, 230, 150, 255) :
-                                         gainInt < 0 ? IM_COL32(240, 180, 100, 255) :
-                                                       IM_COL32(140, 140, 160, 200);
+                    ImGui::PushStyleColor(ImGuiCol_FrameBg, mpFrameBg(200));
+                    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, mpFrameBgHovered(220));
+                    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, mpFrameBgActive(240));
+                    ImU32 grabCol = gainInt > 0 ? mpEqPos(230) :
+                                   gainInt < 0 ? mpEqNeg(230) :
+                                                 mpTextDim2(180);
+                    ImU32 grabActiveCol = gainInt > 0 ? mpEqPosHi(255) :
+                                         gainInt < 0 ? mpEqNegHi(255) :
+                                                       mpTextDim2(200);
                     ImGui::PushStyleColor(ImGuiCol_SliderGrab, grabCol);
                     ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, grabActiveCol);
                     char sliderId[8]; snprintf(sliderId, sizeof(sliderId), "##vq%d", i);
@@ -1367,9 +1368,9 @@ bool renderVideoControlPanel() {
                     char valStr[8]; snprintf(valStr, sizeof(valStr), "%+d", gi);
                     ImVec2 valSz = ImGui::CalcTextSize(valStr);
                     ImGui::SetCursorPos({startX + i * (sliderW + gap) + (sliderW - valSz.x) * 0.5f, valueY});
-                    ImU32 valCol = gi > 0 ? IM_COL32(100, 200, 120, 200) :
-                                   gi < 0 ? IM_COL32(220, 160, 80, 200) :
-                                            IM_COL32(120, 120, 130, 150);
+                    ImU32 valCol = gi > 0 ? mpEqPos(200) :
+                                   gi < 0 ? mpEqNeg(200) :
+                                            mpTextDim2(150);
                     ImGui::TextColored(ImVec4((float)((valCol>>0)&0xFF)/255.0f, (float)((valCol>>8)&0xFF)/255.0f,
                                               (float)((valCol>>16)&0xFF)/255.0f, (float)((valCol>>24)&0xFF)/255.0f), "%s", valStr);
                     if (i < EQ_BAND_COUNT - 1) ImGui::SameLine();
@@ -1396,10 +1397,10 @@ bool renderVideoControlPanel() {
                 ImGui::Spacing();
                 float btnW = 90.0f;
                 ImGui::SetCursorPosX((eqPopW - btnW) * 0.5f);
-                ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(50, 50, 65, 200));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(70, 70, 90, 230));
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(90, 90, 110, 255));
-                ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(200, 200, 210, 220));
+                ImGui::PushStyleColor(ImGuiCol_Button, mpBtn(200));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mpBtnHovered(230));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, mpBtnActive(255));
+                ImGui::PushStyleColor(ImGuiCol_Text, mpTextBtn(220));
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4);
                 if (ImGui::Button(_("重置"), {btnW, 0})) {
                     for (int i = 0; i < EQ_BAND_COUNT; i++) g_config.eqGains[i] = 0.0f;
