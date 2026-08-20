@@ -81,6 +81,8 @@ struct Av1ObuFrame {
 bool hwEncodeAv1ToObu(const std::vector<const uint8_t*>& frames,
                       int w, int h, int quality,
                       std::vector<Av1ObuFrame>& outObus,
-                      std::string* err = nullptr, int gopFrames = 0);
+                      std::string* err = nullptr, int gopFrames = 0,
+                      void (*progress)(float, void*) = nullptr,
+                      void* progressUser = nullptr);
 
 } // namespace avifhw

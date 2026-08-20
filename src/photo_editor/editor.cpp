@@ -2307,72 +2307,20 @@ static void collectLayersAsFrames(std::vector<std::vector<uint8_t>>& framePixels
     }
 }
 
-// 保存为 Animated WebP (每层一帧)
-static bool editorSaveWebP(const std::string& path) {
-    auto& ctx = g_ctx;
-    std::vector<std::vector<uint8_t>> framePixels;
-    std::vector<int> frameW, frameH;
-    std::vector<float> frameDelays;
-    collectLayersAsFrames(framePixels, frameW, frameH, frameDelays);
-    if (framePixels.empty()) return false;
+// ============================================================================
+// #1601: 通用格式异步保存 — 主线程快照(EditorSavePlan) + 工作线程纯数据编码
+// 覆盖: avif/webp动画/webp静态/webm/ani/ico/png/jpg/jpeg/bmp/tga
+// (FCC/ORA分支在editorSaveToPathAsync内各自专用快照, 保持不变)
+// 所有执行器只访问Plan数据, 不触碰g_ctx/GPU/ImGui → 可在工作线程安全执行
+// ============================================================================
 
-    int canvasW = ctx.canvasW;
-    int canvasH = ctx.canvasH;
+// 前向声明(定义在本文件下方)
+static bool editorSaveStaticWebP(const std::string& path,
+                                 const std::vector<uint8_t>& rgba, int w, int h);
 
-    WebPAnimEncoderOptions encOptions;
-    if (!WebPAnimEncoderOptionsInit(&encOptions)) return false;
-    encOptions.minimize_size = 1; // 尽量减小文件
-
-    WebPAnimEncoder* enc = WebPAnimEncoderNew(canvasW, canvasH, &encOptions);
-    if (!enc) return false;
-
-    int timestampMs = 0;
-    for (size_t i = 0; i < framePixels.size(); i++) {
-        // 如果帧尺寸与画布不同, 放到画布上(左上角对齐, 其余透明)
-        std::vector<uint8_t> canvasBuf;
-        const uint8_t* frameData;
-        if (frameW[i] == canvasW && frameH[i] == canvasH) {
-            frameData = framePixels[i].data();
-        } else {
-            canvasBuf.assign((size_t)canvasW * canvasH * 4, 0);
-            for (int y = 0; y < std::min(frameH[i], canvasH); y++) {
-                memcpy(canvasBuf.data() + (size_t)y * canvasW * 4,
-                       framePixels[i].data() + (size_t)y * frameW[i] * 4,
-                       (size_t)std::min(frameW[i], canvasW) * 4);
-            }
-            frameData = canvasBuf.data();
-        }
-
-        WebPConfig config;
-        WebPConfigInit(&config);
-        config.lossless = 1; // 无损模式保留alpha
-        config.quality = 90;
-
-        WebPPicture pic;
-        WebPPictureInit(&pic);
-        pic.use_argb = 1;
-        pic.width = canvasW;
-        pic.height = canvasH;
-        if (!WebPPictureAlloc(&pic)) break;
-        WebPPictureImportRGBA(&pic, frameData, canvasW * 4);
-
-        WebPAnimEncoderAdd(enc, &pic, timestampMs, &config);
-        WebPPictureFree(&pic);
-        timestampMs += (int)(frameDelays[i] * 1000 + 0.5);
-    }
-    // 添加结束帧
-    WebPAnimEncoderAdd(enc, nullptr, timestampMs, nullptr);
-
-    // 获取编码数据
-    WebPData webpData;
-    WebPDataInit(&webpData);
-    bool ok = WebPAnimEncoderAssemble(enc, &webpData);
-    WebPAnimEncoderDelete(enc);
-
-    if (!ok || webpData.size == 0) return false;
-
-    // 写文件
-    bool wroteOk = false;
+// Unicode安全写文件(_wfopen)
+static bool editorWriteBytes(const std::string& path, const void* data, size_t size) {
+    if (!data || size == 0) return false;
 #ifdef _WIN32
     int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
     std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
@@ -2381,291 +2329,343 @@ static bool editorSaveWebP(const std::string& path) {
 #else
     FILE* f = fopen(path.c_str(), "wb");
 #endif
-    if (f) {
-        wroteOk = (fwrite(webpData.bytes, 1, webpData.size, f) == webpData.size);
-        fclose(f);
-    }
-    WebPDataClear(&webpData);
-    return wroteOk;
+    if (!f) return false;
+    bool ok = fwrite(data, 1, size, f) == size;
+    fclose(f);
+    return ok;
 }
 
-// 保存为 ANI (每层一帧)
-static bool editorSaveANI(const std::string& path) {
-    auto& ctx = g_ctx;
-    std::vector<std::vector<uint8_t>> framePixels;
-    std::vector<int> frameW, frameH;
-    std::vector<float> frameDelays;
-    collectLayersAsFrames(framePixels, frameW, frameH, frameDelays);
-    if (framePixels.empty()) return false;
-
-    std::vector<cursor::CursorFrame> cframes;
-    for (size_t i = 0; i < framePixels.size(); i++) {
-        cursor::CursorFrame cf;
-        cursor::CursorImage img;
-        img.rgba = framePixels[i];
-        img.width = frameW[i];
-        img.height = frameH[i];
-        img.hotX = 0;
-        img.hotY = 0;
-        cf.images.push_back(std::move(img));
-        cf.delay = frameDelays[i];
-        cframes.push_back(std::move(cf));
-    }
-
-    auto aniData = cursor::encodeANI(cframes);
-    if (aniData.empty()) return false;
-
-    bool wroteOk = false;
-#ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
-    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    FILE* f = _wfopen(wpath.c_str(), L"wb");
-#else
-    FILE* f = fopen(path.c_str(), "wb");
-#endif
-    if (f) {
-        wroteOk = (fwrite(aniData.data(), 1, aniData.size(), f) == aniData.size());
-        fclose(f);
-    }
-    return wroteOk;
-}
-
-// ============================================================================
-// #1567/#7490: WebM 音轨构建 — 音频元数据 → Opus 包序列
-// 时长规则 (#7490):
-//   - 全局(文件级)音频条目名以'*'开头 → 以音轨时长为准, 动画循环
-//   - 否则 → 以动画时长为准, 音轨截断
-// 条目语义: 帧级条目=帧起始时刻触发(循环时每周期重触发);
-//           文件级条目=时间轴0起播(循环时仅首周期)
-// 解码/编码失败返回false(保存失败,不静默丢音频)
-// outAudioTotalSec: 音轨总时长(秒) — 循环模式下>动画时长(调用方循环扩展视频帧)
-// ============================================================================
-static bool buildWebMAudioTrack(const std::vector<double>& frameStarts,
-                                double timelineEndSec,
-                                webmc::WebMAudioPackets& outAudio,
-                                double& outAudioTotalSec,
-                                std::string& err) {
-    outAudio.packets.clear();
-    outAudio.opusHead.clear();
-    outAudio.startOffsetSec = 0.0;
-    outAudioTotalSec = 0.0;
-
-    // 收集触发点 — 帧序对齐 frameStarts
+// #1567/#7490: WebM音频触发点收集(主线程, 从g_ctx快照; 帧序对齐frameStarts)
+// - 帧级条目=帧起始时刻触发(循环时每周期重触发)
+// - 文件级条目=时间轴0起播; 名以'*'开头=定义总时长(循环动画)
+static std::vector<audioc::AudioTrig> collectWebMAudioTrigs(
+        const std::vector<double>& frameStarts) {
     std::vector<audioc::AudioTrig> trigs;
-    {
-        auto& ctx = g_ctx;
-        if (!ctx.animMode) return true;
-        int frameIdx = 0;
-        for (auto& l : ctx.layers) {
-            if (!l || l->isMaskLayer || l->isCurveLayer) continue; // 与帧收集一致
-            double st = frameIdx < (int)frameStarts.size()
-                            ? frameStarts[frameIdx] : 0.0;
-            frameIdx++;
-            for (auto& fm : l->frameMetadata) {
-                if (!fm.isAudio() || fm.data.empty()) continue;
-                audioc::AudioTrig t;
-                t.startSec = st;
-                t.data = fm.data;
-                t.name = fm.name;
-                t.frameLevel = true; // 帧级: 循环时每周期重触发
-                trigs.push_back(std::move(t));
-            }
-        }
-        // 文件级条目: 时间轴0起播; 名以'*'开头=定义总时长(循环动画)
-        for (auto& mi : ctx.metadataItems) {
-            if (!mi.isAudio() || mi.data.empty()) continue;
+    auto& ctx = g_ctx;
+    if (!ctx.animMode) return trigs;
+    int frameIdx = 0;
+    for (auto& l : ctx.layers) {
+        if (!l || l->isMaskLayer || l->isCurveLayer) continue; // 与帧收集一致
+        double st = frameIdx < (int)frameStarts.size() ? frameStarts[frameIdx] : 0.0;
+        frameIdx++;
+        for (auto& fm : l->frameMetadata) {
+            if (!fm.isAudio() || fm.data.empty()) continue;
             audioc::AudioTrig t;
-            t.startSec = 0.0;
-            t.data = mi.data;
-            t.name = mi.name;
-            t.frameLevel = false;
-            t.loopDefining = !mi.name.empty() && mi.name[0] == '*';
+            t.startSec = st;
+            t.data = fm.data;
+            t.name = fm.name;
+            t.frameLevel = true; // 帧级: 循环时每周期重触发
             trigs.push_back(std::move(t));
         }
     }
-
-    double totalSec = 0.0;
-    if (!audioc::mixAudioToOpusTrack(trigs, timelineEndSec, outAudio.packets,
-                                     outAudio.opusHead, totalSec, &err))
-        return false;
-    outAudioTotalSec = totalSec;
-    if (!outAudio.packets.empty()) {
-        dbgPrint("[editor] WebM音轨: %zu条音频 → %zu Opus包 (%.2fs, %s)\n",
-                 trigs.size(), outAudio.packets.size(), totalSec,
-                 totalSec > timelineEndSec + 1e-9 ? "动画循环" : "音轨截断");
+    // 文件级条目: 时间轴0起播; 名以'*'开头=定义总时长(循环动画)
+    for (auto& mi : ctx.metadataItems) {
+        if (!mi.isAudio() || mi.data.empty()) continue;
+        audioc::AudioTrig t;
+        t.startSec = 0.0;
+        t.data = mi.data;
+        t.name = mi.name;
+        t.frameLevel = false;
+        t.loopDefining = !mi.name.empty() && mi.name[0] == '*';
+        trigs.push_back(std::move(t));
     }
-    return true;
+    return trigs;
 }
 
-// 保存为 WebM (AV1视频+可选Opus音轨, 图层作为帧; 硬编优先回退软编)
-static bool editorSaveWebM(const std::string& path) {
-    auto& ctx = g_ctx;
-    std::vector<std::vector<uint8_t>> framePixels;
+// 保存计划快照: 主线程构建(深拷贝像素/收集设置), 之后主线程可自由编辑
+struct EditorSavePlan {
+    enum Kind { Static = 0, AVIF, AnimWebP, WebM, ANI, ICO, Stbi } kind = Stbi;
+    std::string path;
+    std::string ext;            // 小写扩展名(Stbi分发用)
+    int canvasW = 0, canvasH = 0;
+    // 静态合成(Static/AVIF/Stbi): 主线程compositeLayers(GPU回读须主线程)
+    std::vector<uint8_t> composite;
+    // 帧序列(AnimWebP/WebM/ANI/ICO): 各层原始像素(未画布化, 深拷贝)
+    std::vector<std::vector<uint8_t>> frames;
     std::vector<int> frameW, frameH;
     std::vector<float> frameDelays;
-    collectLayersAsFrames(framePixels, frameW, frameH, frameDelays);
-    if (framePixels.empty()) return false;
+    // 参数快照
+    int jpegQuality = 90;
+    float globalQuality = 95.f;
+    // WebM音轨触发点(主线程收集; 工作线程mixAudioToOpusTrack)
+    std::vector<audioc::AudioTrig> audioTrigs;
+};
 
-    int canvasW = ctx.canvasW;
-    int canvasH = ctx.canvasH;
+// 主线程: 构建保存计划
+static EditorSavePlan buildEditorSavePlan(const std::string& path, const std::string& ext) {
+    auto& ctx = g_ctx;
+    EditorSavePlan p;
+    p.path = path;
+    p.ext = ext;
+    p.canvasW = ctx.canvasW;
+    p.canvasH = ctx.canvasH;
+    p.jpegQuality = g_config.jpegQuality;
+    p.globalQuality = ctx.globalQuality > 0 ? ctx.globalQuality : 95.f;
 
-    // 画布化staging(帧尺寸≠画布 → 左上角对齐透明填充) — 与editorSaveWebP一致
-    std::vector<std::vector<uint8_t>> staging;
-    std::vector<const uint8_t*> fptrs;
-    std::vector<double> durs;
-    fptrs.reserve(framePixels.size());
-    durs.reserve(framePixels.size());
-    for (size_t i = 0; i < framePixels.size(); i++) {
-        if (frameW[i] == canvasW && frameH[i] == canvasH) {
-            fptrs.push_back(framePixels[i].data());
+    if (ext == "avif") p.kind = EditorSavePlan::AVIF;
+    else if (ext == "webp") {
+        // 保存模式: 2=合并(静态) 1=动画(图层为帧) 0=自动(多普通层→动画)
+        int normalLayers = 0;
+        for (auto& l : ctx.layers)
+            if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
+        if (g_webpSaveMode == 2) p.kind = EditorSavePlan::Static;
+        else if (g_webpSaveMode == 1 || normalLayers > 1) p.kind = EditorSavePlan::AnimWebP;
+        else p.kind = EditorSavePlan::Static;
+    }
+    else if (ext == "webm") p.kind = EditorSavePlan::WebM;
+    else if (ext == "ani") p.kind = EditorSavePlan::ANI;
+    else if (ext == "ico") p.kind = EditorSavePlan::ICO;
+    else p.kind = EditorSavePlan::Stbi; // png/jpg/jpeg/bmp/tga
+
+    if (p.kind == EditorSavePlan::Static || p.kind == EditorSavePlan::AVIF ||
+        p.kind == EditorSavePlan::Stbi) {
+        p.composite.assign((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
+        compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, p.composite.data());
+    } else {
+        collectLayersAsFrames(p.frames, p.frameW, p.frameH, p.frameDelays);
+        if (p.kind == EditorSavePlan::WebM) {
+            // 帧起始时间轴(与帧收集顺序一致) → 音频触发点快照
+            std::vector<double> frameStarts(p.frames.size(), 0.0);
+            double acc = 0.0;
+            for (size_t i = 0; i < p.frames.size(); i++) {
+                frameStarts[i] = acc;
+                acc += p.frameDelays[i] > 0 ? p.frameDelays[i] : 0.1;
+            }
+            p.audioTrigs = collectWebMAudioTrigs(frameStarts);
+        }
+    }
+    return p;
+}
+
+// 画布化staging(帧尺寸≠画布 → 左上角对齐透明填充) — webp/webm共用
+// (staging持有堆缓冲, vector扩容搬运vector对象但不动堆缓冲本体, fptrs保持有效)
+static void stageFramesToCanvas(const EditorSavePlan& p,
+                                std::vector<const uint8_t*>& fptrs,
+                                std::vector<double>& durs,
+                                std::vector<std::vector<uint8_t>>& staging) {
+    fptrs.reserve(p.frames.size());
+    durs.reserve(p.frames.size());
+    for (size_t i = 0; i < p.frames.size(); i++) {
+        if (p.frameW[i] == p.canvasW && p.frameH[i] == p.canvasH) {
+            fptrs.push_back(p.frames[i].data());
         } else {
-            std::vector<uint8_t> snap((size_t)canvasW * canvasH * 4, 0);
-            for (int y = 0; y < std::min(frameH[i], canvasH); y++) {
-                memcpy(snap.data() + (size_t)y * canvasW * 4,
-                       framePixels[i].data() + (size_t)y * frameW[i] * 4,
-                       (size_t)std::min(frameW[i], canvasW) * 4);
+            std::vector<uint8_t> snap((size_t)p.canvasW * p.canvasH * 4, 0);
+            for (int y = 0; y < std::min(p.frameH[i], p.canvasH); y++) {
+                memcpy(snap.data() + (size_t)y * p.canvasW * 4,
+                       p.frames[i].data() + (size_t)y * p.frameW[i] * 4,
+                       (size_t)std::min(p.frameW[i], p.canvasW) * 4);
             }
             fptrs.push_back(snap.data());
             staging.push_back(std::move(snap));
         }
-        durs.push_back(frameDelays[i] > 0 ? frameDelays[i] : 0.1);
+        durs.push_back(p.frameDelays[i] > 0 ? p.frameDelays[i] : 0.1);
     }
+}
 
-    // #1567: 压缩质量 = 动画设置"全局压缩质量"(1-100, 默认95)
-    int q = (int)(ctx.globalQuality > 0 ? ctx.globalQuality : 95.f);
+// 执行保存计划(纯数据, 可在任意线程调用; progress可选 0~1)
+static bool editorSaveExecPlan(EditorSavePlan plan,
+                               void (*progress)(float, void*) = nullptr,
+                               void* progressUser = nullptr) {
+    auto report = [&](float f) { if (progress) progress(f, progressUser); };
+    report(0.02f);
+    const std::string& path = plan.path;
+    const int W = plan.canvasW, H = plan.canvasH;
 
-    // #1567/#7490: 元数据含音频 → Opus 音轨; 时长规则见 buildWebMAudioTrack
-    // (时间轴起点与帧收集/编码顺序一致: collectLayersAsFrames顺序 = 图层顺序)
-    std::vector<double> frameStarts(durs.size());
-    {
-        double acc = 0.0;
-        for (size_t i = 0; i < durs.size(); i++) {
-            frameStarts[i] = acc;
-            acc += durs[i];
+    switch (plan.kind) {
+    case EditorSavePlan::Static:
+        // WebP合并(静态): 无损保留alpha
+        report(0.1f);
+        {
+            bool ok = editorSaveStaticWebP(path, plan.composite, W, H);
+            report(0.98f);
+            return ok;
         }
+    case EditorSavePlan::AVIF: {
+        int q = plan.jpegQuality > 0 ? plan.jpegQuality : 90;
+        report(0.1f);
+        auto bytes = avifc::encodeRGBA(plan.composite.data(), W, H, q, false, 6);
+        if (bytes.empty()) return false;
+        report(0.9f);
+        bool ok = editorWriteBytes(path, bytes.data(), bytes.size());
+        report(0.98f);
+        return ok;
     }
-    double timelineEnd = 0.0;
-    for (double d : durs) timelineEnd += d;
+    case EditorSavePlan::AnimWebP: {
+        if (plan.frames.empty()) return false;
+        std::vector<const uint8_t*> fptrs;
+        std::vector<double> durs;
+        std::vector<std::vector<uint8_t>> staging;
+        stageFramesToCanvas(plan, fptrs, durs, staging);
+        report(0.08f);
 
-    webmc::WebMAudioPackets audioTrack;
-    bool wantAudio = false;
-    double audioTotalSec = 0.0;
-    {
-        auto hasAnyAudio = [&]() {
-            if (!ctx.animMode) return false;
-            for (auto& l : ctx.layers) {
-                if (!l || l->isMaskLayer || l->isCurveLayer) continue;
-                if (!l->frameMetadata.empty())
-                    for (auto& fm : l->frameMetadata)
-                        if (fm.isAudio() && !fm.data.empty()) return true;
-            }
-            for (auto& mi : ctx.metadataItems) // #7490: 文件级音频也进音轨
-                if (mi.isAudio() && !mi.data.empty()) return true;
-            return false;
-        };
-        if (hasAnyAudio()) {
-            wantAudio = true;
+        WebPAnimEncoderOptions encOptions;
+        if (!WebPAnimEncoderOptionsInit(&encOptions)) return false;
+        encOptions.minimize_size = 1; // 尽量减小文件
+        WebPAnimEncoder* enc = WebPAnimEncoderNew(W, H, &encOptions);
+        if (!enc) return false;
+
+        int timestampMs = 0;
+        for (size_t i = 0; i < fptrs.size(); i++) {
+            WebPConfig config;
+            WebPConfigInit(&config);
+            config.lossless = 1; // 无损模式保留alpha
+            config.quality = 90;
+            WebPPicture pic;
+            WebPPictureInit(&pic);
+            pic.use_argb = 1;
+            pic.width = W;
+            pic.height = H;
+            if (!WebPPictureAlloc(&pic)) break;
+            WebPPictureImportRGBA(&pic, fptrs[i], W * 4);
+            WebPAnimEncoderAdd(enc, &pic, timestampMs, &config);
+            WebPPictureFree(&pic);
+            timestampMs += (int)(durs[i] * 1000 + 0.5);
+            report(0.08f + 0.8f * (float)(i + 1) / (float)fptrs.size());
+        }
+        WebPAnimEncoderAdd(enc, nullptr, timestampMs, nullptr); // 结束帧
+
+        WebPData webpData;
+        WebPDataInit(&webpData);
+        bool ok = WebPAnimEncoderAssemble(enc, &webpData);
+        WebPAnimEncoderDelete(enc);
+        if (!ok || webpData.size == 0) { WebPDataClear(&webpData); return false; }
+        report(0.95f);
+        ok = editorWriteBytes(path, webpData.bytes, webpData.size);
+        WebPDataClear(&webpData);
+        report(0.98f);
+        return ok;
+    }
+    case EditorSavePlan::WebM: {
+        if (plan.frames.empty()) return false;
+        std::vector<const uint8_t*> fptrs;
+        std::vector<double> durs;
+        std::vector<std::vector<uint8_t>> staging;
+        stageFramesToCanvas(plan, fptrs, durs, staging);
+        report(0.05f);
+
+        // 时间轴(与帧收集/编码顺序一致)
+        double timelineEnd = 0.0;
+        for (double d : durs) timelineEnd += d;
+
+        // 音轨: 触发点已在主线程快照; 此处解码+混音+Opus编码(纯CPU, 任意线程)
+        webmc::WebMAudioPackets audioTrack;
+        bool wantAudio = false;
+        double audioTotalSec = 0.0;
+        if (!plan.audioTrigs.empty()) {
             std::string aerr;
-            if (!buildWebMAudioTrack(frameStarts, timelineEnd, audioTrack,
-                                     audioTotalSec, aerr)) {
+            double totalSec = 0.0;
+            if (!audioc::mixAudioToOpusTrack(plan.audioTrigs, timelineEnd,
+                                             audioTrack.packets, audioTrack.opusHead,
+                                             totalSec, &aerr)) {
                 dbgPrint("[editor] WebM保存失败(音轨): %s\n", aerr.c_str());
                 return false;
             }
+            audioTotalSec = totalSec;
+            if (!audioTrack.packets.empty()) {
+                wantAudio = true;
+                dbgPrint("[editor] WebM音轨: %zu条音频 → %zu Opus包 (%.2fs, %s)\n",
+                         plan.audioTrigs.size(), audioTrack.packets.size(), totalSec,
+                         totalSec > timelineEnd + 1e-9 ? "动画循环" : "音轨截断");
+            }
         }
-    }
-    // 无有效音频包(如触发点全在时间轴外) → 退化为纯视频
-    if (wantAudio && audioTrack.packets.empty()) wantAudio = false;
+        // 无有效音频包(如触发点全在时间轴外) → 退化为纯视频
 
-    // #7490 循环模式: 音轨总长>动画时长('*'文件级音频) → muxer周期复用展开
-    // (只编码基础帧序列, 编码量N倍降 — 437周期28帧循环26分钟→秒级)
-    webmc::WebMEncodeLoop loopParam;
-    const webmc::WebMEncodeLoop* loop = nullptr;
-    if (wantAudio && audioTotalSec > timelineEnd + 1e-9) {
-        loopParam.totalDurationSec = audioTotalSec;
-        loop = &loopParam;
-        dbgPrint("[editor] WebM循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n",
-                 timelineEnd, audioTotalSec);
-    }
-
-    std::vector<uint8_t> webmBytes;
-    std::string err;
-    if (!webmc::encodeAnimFramesToWebM(fptrs, durs, canvasW, canvasH, q, webmBytes,
-                                       &err, wantAudio ? &audioTrack : nullptr,
-                                       loop)) {
-        dbgPrint("[editor] WebM保存失败: %s\n", err.c_str());
-        return false;
-    }
-
-    bool wroteOk = false;
-#ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
-    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    FILE* f = _wfopen(wpath.c_str(), L"wb");
-#else
-    FILE* f = fopen(path.c_str(), "wb");
-#endif
-    if (f) {
-        wroteOk = (fwrite(webmBytes.data(), 1, webmBytes.size(), f) == webmBytes.size());
-        fclose(f);
-    }
-    return wroteOk;
-}
-
-// 保存为多分辨率 ICO
-// 校验: 图层必须包含至少一个合规分辨率(16/24/32/48/64/128/256, 正方形)
-// 不合规的图层被忽略
-static bool editorSaveICO(const std::string& path) {
-    auto& ctx = g_ctx;
-    // 合规尺寸
-    static const int validSizes[] = {16, 24, 32, 48, 64, 128, 256};
-    const int numValidSizes = (int)(sizeof(validSizes) / sizeof(validSizes[0]));
-
-    cursor::CursorFrame cf;
-    int validCount = 0;
-    for (auto& l : ctx.layers) {
-        if (!l || l->isMaskLayer || l->isCurveLayer) continue;
-        // 检查是否为合规正方形尺寸
-        if (l->w != l->h) continue;
-        bool valid = false;
-        for (int i = 0; i < numValidSizes; i++) {
-            if (l->w == validSizes[i]) { valid = true; break; }
+        // #7490 循环模式: 音轨总长>动画时长('*'文件级音频) → 编码器周期复用展开
+        // (只编码基础帧序列, 编码量N倍降; 时间轴起点与帧收集/编码顺序一致)
+        webmc::WebMEncodeLoop loopParam;
+        const webmc::WebMEncodeLoop* loop = nullptr;
+        if (wantAudio && audioTotalSec > timelineEnd + 1e-9) {
+            loopParam.totalDurationSec = audioTotalSec;
+            loop = &loopParam;
+            dbgPrint("[editor] WebM循环: 动画%.2fs 周期复用展开 → %.2fs (对齐音轨)\n",
+                     timelineEnd, audioTotalSec);
         }
-        if (!valid) continue;
-        cursor::CursorImage img;
-        img.rgba = l->pixels;
-        img.width = l->w;
-        img.height = l->h;
-        cf.images.push_back(std::move(img));
-        validCount++;
-    }
+        report(0.06f);
 
-    if (validCount == 0) {
-        dbgPrint("[editor] ICO保存失败: 没有合规分辨率图层(需要16/24/32/48/64/128/256像素正方形)\n");
-        return false;
+        std::vector<uint8_t> webmBytes;
+        std::string err;
+        if (!webmc::encodeAnimFramesToWebM(fptrs, durs, W, H,
+                                           (int)plan.globalQuality, webmBytes, &err,
+                                           wantAudio ? &audioTrack : nullptr, loop,
+                                           progress, progressUser)) {
+            dbgPrint("[editor] WebM保存失败: %s\n", err.c_str());
+            return false;
+        }
+        report(0.97f);
+        bool ok = editorWriteBytes(path, webmBytes.data(), webmBytes.size());
+        report(0.99f);
+        return ok;
     }
-
-    auto icoData = cursor::encodeICO(cf);
-    if (icoData.empty()) {
-        dbgPrint("[editor] ICO编码失败\n");
-        return false;
+    case EditorSavePlan::ANI: {
+        if (plan.frames.empty()) return false;
+        std::vector<cursor::CursorFrame> cframes;
+        cframes.reserve(plan.frames.size());
+        for (size_t i = 0; i < plan.frames.size(); i++) {
+            cursor::CursorFrame cf;
+            cursor::CursorImage img;
+            img.rgba = std::move(plan.frames[i]); // 帧数据移入(一次性消费)
+            img.width = plan.frameW[i];
+            img.height = plan.frameH[i];
+            img.hotX = 0;
+            img.hotY = 0;
+            cf.images.push_back(std::move(img));
+            cf.delay = plan.frameDelays[i] > 0 ? plan.frameDelays[i] : 0.1f;
+            cframes.push_back(std::move(cf));
+            report(0.1f + 0.7f * (float)(i + 1) / (float)plan.frames.size());
+        }
+        auto aniData = cursor::encodeANI(cframes);
+        if (aniData.empty()) return false;
+        report(0.9f);
+        bool ok = editorWriteBytes(path, aniData.data(), aniData.size());
+        report(0.98f);
+        return ok;
     }
-
-    bool wroteOk = false;
-#ifdef _WIN32
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
-    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-    FILE* f = _wfopen(wpath.c_str(), L"wb");
-#else
-    FILE* f = fopen(path.c_str(), "wb");
-#endif
-    if (f) {
-        wroteOk = (fwrite(icoData.data(), 1, icoData.size(), f) == icoData.size());
-        fclose(f);
+    case EditorSavePlan::ICO: {
+        // 合规尺寸: 16/24/32/48/64/128/256 正方形, 不合规图层忽略
+        static const int validSizes[] = {16, 24, 32, 48, 64, 128, 256};
+        const int numValidSizes = (int)(sizeof(validSizes) / sizeof(validSizes[0]));
+        cursor::CursorFrame cf;
+        int validCount = 0;
+        for (size_t i = 0; i < plan.frames.size(); i++) {
+            if (plan.frameW[i] != plan.frameH[i]) continue;
+            bool valid = false;
+            for (int k = 0; k < numValidSizes; k++)
+                if (plan.frameW[i] == validSizes[k]) { valid = true; break; }
+            if (!valid) continue;
+            cursor::CursorImage img;
+            img.rgba = std::move(plan.frames[i]);
+            img.width = plan.frameW[i];
+            img.height = plan.frameH[i];
+            cf.images.push_back(std::move(img));
+            validCount++;
+        }
+        if (validCount == 0) {
+            dbgPrint("[editor] ICO保存失败: 没有合规分辨率图层(需要16/24/32/48/64/128/256像素正方形)\n");
+            return false;
+        }
+        auto icoData = cursor::encodeICO(cf);
+        if (icoData.empty()) {
+            dbgPrint("[editor] ICO编码失败\n");
+            return false;
+        }
+        report(0.9f);
+        bool ok = editorWriteBytes(path, icoData.data(), icoData.size());
+        report(0.98f);
+        return ok;
     }
-    return wroteOk;
+    case EditorSavePlan::Stbi:
+    default: {
+        int rc = 0;
+        if (plan.ext == "png") rc = stbi_write_png(path.c_str(), W, H, 4, plan.composite.data(), W * 4);
+        else if (plan.ext == "jpg" || plan.ext == "jpeg") rc = stbi_write_jpg(path.c_str(), W, H, 4, plan.composite.data(), plan.jpegQuality);
+        else if (plan.ext == "bmp") rc = stbi_write_bmp(path.c_str(), W, H, 4, plan.composite.data());
+        else if (plan.ext == "tga") rc = stbi_write_tga(path.c_str(), W, H, 4, plan.composite.data());
+        else return false;
+        report(0.98f);
+        return rc != 0;
+    }
+    }
+    return false;
 }
 
 // 保存为静态 WebP (单帧)
@@ -2695,8 +2695,6 @@ static bool editorSaveStaticWebP(const std::string& path,
 bool editorSave(bool saveAs) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0) return false;
-    std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
-    compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
 
     // #7425: "保存"(非另存)时源格式不支持编码(tiff/psd/heic等) → 强制弹另存对话框默认fcp
     // (不能覆盖写原格式 — 编码器缺失会损坏源文件)
@@ -2766,36 +2764,12 @@ bool editorSave(bool saveAs) {
     auto dot = outPath.find_last_of('.');
     if (dot != std::string::npos) { ext = outPath.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
 
-    // AVIF静态格式 (avifc编码, 质量沿用jpegQuality映射)
-    if (ext == "avif") {
-        int q = g_config.jpegQuality > 0 ? g_config.jpegQuality : 90;
-        auto avifBytes = avifc::encodeRGBA(buf.data(), ctx.canvasW, ctx.canvasH, q, false, 6);
-        bool ok = false;
-        if (!avifBytes.empty()) {
-#ifdef _WIN32
-            int wlen = MultiByteToWideChar(CP_UTF8, 0, outPath.c_str(), -1, nullptr, 0);
-            std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
-            MultiByteToWideChar(CP_UTF8, 0, outPath.c_str(), -1, wpath.data(), wlen);
-            FILE* f = _wfopen(wpath.c_str(), L"wb");
-#else
-            FILE* f = fopen(outPath.c_str(), "wb");
-#endif
-            if (f) {
-                ok = (fwrite(avifBytes.data(), 1, avifBytes.size(), f) == avifBytes.size());
-                fclose(f);
-            }
-        }
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
-        return ok;
-    }
-
-    // FCC多层格式 (webp压缩图层)
+    // FCC多层格式 (AVIF压缩图层)
     if (ext == "fcc") {
         bool ok = editorSaveFcp(outPath);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
-
     // OpenRaster多层格式
     if (ext == "ora") {
         bool ok = editorSaveOpenRaster(outPath);
@@ -2803,93 +2777,36 @@ bool editorSave(bool saveAs) {
         return ok;
     }
 
-    // WebP格式: 按保存模式 — 动画(图层作为帧)/合并(完全合并)/自动(多普通层→动画)
-    if (ext == "webp") {
-        bool ok;
-        if (g_webpSaveMode == 2) {
-            ok = editorSaveStaticWebP(outPath, buf, ctx.canvasW, ctx.canvasH);
-        } else {
-            int normalLayers = 0;
-            for (auto& l : ctx.layers) if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
-            if (g_webpSaveMode == 1 || normalLayers > 1) ok = editorSaveWebP(outPath);
-            else ok = editorSaveStaticWebP(outPath, buf, ctx.canvasW, ctx.canvasH);
-        }
+    // AVIF/webp/webm/ani/ico/png/jpg/bmp/tga (avifc编码, 质量沿用jpegQuality映射)
+    // — 通用Plan执行器
+    if (ext == "avif" || ext == "webp" || ext == "webm" || ext == "ani" ||
+        ext == "ico" || ext == "png" || ext == "jpg" || ext == "jpeg" ||
+        ext == "bmp" || ext == "tga") {
+        // #1601: 与editorSaveToPath共享快照+执行单一代码路径
+        EditorSavePlan plan = buildEditorSavePlan(outPath, ext);
+        bool ok = editorSaveExecPlan(std::move(plan));
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
 
-    // WebM格式 (AV1视频, 图层作为帧)
-    if (ext == "webm") {
-        bool ok = editorSaveWebM(outPath);
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
-        return ok;
-    }
-
-    // ANI格式 (每层一帧)
-    if (ext == "ani") {
-        bool ok = editorSaveANI(outPath);
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
-        return ok;
-    }
-
-    // ICO格式 (多分辨率)
-    if (ext == "ico") {
-        bool ok = editorSaveICO(outPath);
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
-        return ok;
-    }
-
-    int rc = 0;
-    if (ext == "png") rc = stbi_write_png(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
-    else if (ext == "jpg" || ext == "jpeg") rc = stbi_write_jpg(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), g_config.jpegQuality);
-    else if (ext == "bmp") rc = stbi_write_bmp(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
-    else if (ext == "tga") rc = stbi_write_tga(outPath.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
-    else {
-        // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
-        outPath += ".fcc";
-        bool ok = editorSaveFcp(outPath);
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
-        return ok;
-    }
-    if (rc) { ctx.backupDirty = false; ctx.compositeDirty = true; }
-    return rc != 0;
+    // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
+    outPath += ".fcc";
+    bool ok = editorSaveFcp(outPath);
+    if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+    return ok;
 }
 
-// 保存到指定路径(不弹对话框)
+// 保存到指定路径(不弹对话框) — #1601: 通用格式统一走快照执行器
+// (同步语义, 供自测/外部直接调用; UI路径全部走editorSaveToPathAsync异步)
 bool editorSaveToPath(const std::string& path) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0 || path.empty()) return false;
-    std::vector<uint8_t> buf((size_t)ctx.canvasW * ctx.canvasH * 4, 0);
-    compositeLayers(ctx.layers, ctx.canvasW, ctx.canvasH, buf.data());
 
     std::string ext;
     auto dot = path.find_last_of('.');
     if (dot != std::string::npos) { ext = path.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
 
-    // AVIF静态格式 (统一保存入口路径, editorSave的avif分支同款)
-    if (ext == "avif") {
-        int q = g_config.jpegQuality > 0 ? g_config.jpegQuality : 90;
-        auto avifBytes = avifc::encodeRGBA(buf.data(), ctx.canvasW, ctx.canvasH, q, false, 6);
-        bool ok = false;
-        if (!avifBytes.empty()) {
-#ifdef _WIN32
-            int wlen = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-            std::wstring wpath(wlen > 0 ? wlen - 1 : 0, 0);
-            MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wlen);
-            FILE* f = _wfopen(wpath.c_str(), L"wb");
-#else
-            FILE* f = fopen(path.c_str(), "wb");
-#endif
-            if (f) {
-                ok = (fwrite(avifBytes.data(), 1, avifBytes.size(), f) == avifBytes.size());
-                fclose(f);
-            }
-        }
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
-        return ok;
-    }
-
-    // FCC多层格式
+    // FCC/ORA: 专用多层快照保存器(同步实现, 内部自快照后编码)
     if (ext == "fcc") {
         bool ok = editorSaveFcp(path);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
@@ -2900,62 +2817,48 @@ bool editorSaveToPath(const std::string& path) {
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
-    // WebP格式: 按保存模式 — 动画(图层作为帧)/合并(完全合并)/自动(多普通层→动画)
-    if (ext == "webp") {
-        bool ok;
-        if (g_webpSaveMode == 2) {
-            ok = editorSaveStaticWebP(path, buf, ctx.canvasW, ctx.canvasH);
-        } else {
-            int normalLayers = 0;
-            for (auto& l : ctx.layers) if (l && !l->isMaskLayer && !l->isCurveLayer) normalLayers++;
-            if (g_webpSaveMode == 1 || normalLayers > 1) ok = editorSaveWebP(path);
-            else ok = editorSaveStaticWebP(path, buf, ctx.canvasW, ctx.canvasH);
-        }
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
-        return ok;
-    }
-    // WebM格式 (AV1视频, 图层作为帧)
-    if (ext == "webm") {
-        bool ok = editorSaveWebM(path);
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
-        return ok;
-    }
-    // ANI格式 (每层一帧)
-    if (ext == "ani") {
-        bool ok = editorSaveANI(path);
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
-        return ok;
-    }
-    // ICO格式 (多分辨率)
-    if (ext == "ico") {
-        bool ok = editorSaveICO(path);
-        if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
-        return ok;
-    }
-    int rc = 0;
-    if (ext == "png") rc = stbi_write_png(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), ctx.canvasW * 4);
-    else if (ext == "jpg" || ext == "jpeg") rc = stbi_write_jpg(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data(), g_config.jpegQuality);
-    else if (ext == "bmp") rc = stbi_write_bmp(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
-    else if (ext == "tga") rc = stbi_write_tga(path.c_str(), ctx.canvasW, ctx.canvasH, 4, buf.data());
-    else {
+    if (ext != "avif" && ext != "webp" && ext != "webm" && ext != "ani" &&
+        ext != "ico" && ext != "png" && ext != "jpg" && ext != "jpeg" &&
+        ext != "bmp" && ext != "tga") {
         // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
         std::string p2 = path + ".fcc";
         bool ok = editorSaveFcp(p2);
         if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
         return ok;
     }
-    if (rc) { ctx.backupDirty = false; ctx.compositeDirty = true; }
-    return rc != 0;
+    // 通用格式: 主线程快照 + 同步执行(单一执行代码路径, 与异步共享)
+    EditorSavePlan plan = buildEditorSavePlan(path, ext);
+    bool ok = editorSaveExecPlan(std::move(plan));
+    if (ok) { ctx.backupDirty = false; ctx.compositeDirty = true; }
+    return ok;
 }
 
-// 异步保存: 主线程快照+预压缩各层PNG, 工作线程写ZIP文件
+// 异步保存: 主线程快照, 工作线程编码+写文件 (#1601: 所有格式全部异步)
+// #7647: 保存进行中再请求 → 忽略(不排队不等待, UI按钮已禁用, 此为快捷键/菜单兜底)
 void editorSaveToPathAsync(const std::string& path) {
     auto& ctx = g_ctx;
     if (ctx.canvasW <= 0 || path.empty()) return;
-    // 如果已有保存在进行中, 等待完成
+    if (editorIsSaving()) {
+        dbgPrint("[editor] #7647 保存进行中, 忽略新保存请求: %s\n", path.c_str());
+        return;
+    }
+    // 上一轮已完成线程回收(joinable但done)
     if (g_asyncSave.thread.joinable()) { g_asyncSave.thread.join(); }
 
-    // 重置状态
+    std::string ext;
+    auto dot = path.find_last_of('.');
+    if (dot != std::string::npos) { ext = path.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
+
+    // #7425: 不支持编码的格式(或无扩展名) → 默认保存为fcc(多层无损结构)
+    if (ext != "ora" && ext != "fcc" &&
+        ext != "avif" && ext != "webp" && ext != "webm" && ext != "ani" &&
+        ext != "ico" && ext != "png" && ext != "jpg" && ext != "jpeg" &&
+        ext != "bmp" && ext != "tga") {
+        editorSaveToPathAsync(path + ".fcc"); // 重入: 保存未启动, 安全
+        return;
+    }
+
+    // 重置状态(格式确定后, savePath含可能的.fcc兜底修正)
     g_asyncSave.progress.store(0.f);
     g_asyncSave.active.store(true);
     g_asyncSave.done.store(false);
@@ -2966,18 +2869,34 @@ void editorSaveToPathAsync(const std::string& path) {
         g_asyncSave.savePath = path;
     }
 
-    std::string ext;
-    auto dot = path.find_last_of('.');
-    if (dot != std::string::npos) { ext = path.substr(dot+1); std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower); }
-
+    // 通用格式(avif/webp/webm/ani/ico/png/jpg/jpeg/bmp/tga):
+    // 主线程快照Plan(GPU合成/像素深拷贝须主线程) → 工作线程纯数据编码
     if (ext != "ora" && ext != "fcc") {
-        // 非ORA/FCC格式: 同步保存(通常很快)
-        bool ok = editorSaveToPath(path);
-        g_asyncSave.success.store(ok);
-        if (ok) g_asyncSave.successCount.fetch_add(1);   // #7429
-        g_asyncSave.progress.store(1.f);
-        g_asyncSave.done.store(true);
-        g_asyncSave.active.store(false);
+        // 主线程构建快照(compositeLayers含GPU回读, 须主线程)
+        EditorSavePlan plan = buildEditorSavePlan(path, ext);
+        g_asyncSave.thread = std::thread([plan=std::move(plan)]() mutable {
+            // COM/MTA: WebM硬编(MF AV1 MFT)与音频解码(MF)在工作线程需要COM;
+            // 已初始化(RPC_E_CHANGED_MODE)时跳过配对Uninitialize
+#ifdef _WIN32
+            HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            bool comUninit = SUCCEEDED(hrCom);
+#endif
+            bool ok = editorSaveExecPlan(std::move(plan),
+                [](float p, void*) { g_asyncSave.progress.store(p); }, nullptr);
+#ifdef _WIN32
+            if (comUninit) CoUninitialize();
+#endif
+            if (ok) {
+                // #7431: 先清脏标志(在done置位前, 主线程见done=true时状态已一致)
+                g_ctx.backupDirty = false;
+                g_ctx.compositeDirty = true;
+            }
+            g_asyncSave.success.store(ok);
+            if (ok) g_asyncSave.successCount.fetch_add(1);   // #7429
+            g_asyncSave.progress.store(1.f);
+            g_asyncSave.done.store(true);
+            g_asyncSave.active.store(false);
+        });
         return;
     }
 

@@ -2539,7 +2539,10 @@ static void renderLeftPanel(){
                 float clearX = mn.x + (mx.x-mn.x)*saveProgress;
                 if(clearX < mx.x) dl->AddRectFilled({clearX,mn.y},mx,IM_COL32(0,0,0,128),0);
             }
-            if(hov)ImGui::SetTooltip("%s",_("保存"));
+            // #7647: 保存中按钮禁用 — 点击无响应, 只显示进度遮罩+百分比
+            if(hov) ImGui::SetTooltip("%s", saving
+                ? (std::string(_("正在保存")) + " " + std::to_string((int)(saveProgress*100.f)) + "%").c_str()
+                : _("保存"));
             if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !saving) handleSaveAs();
             ImGui::PopID();
         }

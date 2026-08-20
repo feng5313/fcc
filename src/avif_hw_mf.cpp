@@ -1860,10 +1860,12 @@ static bool muxAvif(const std::vector<std::vector<uint8_t>>& obuFrames,
 // (NV12转换 + MFT喂帧/drain + keyframe采样; 供 AVIF muxer 与 WebM muxer 复用)
 // ============================================================================
 static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
-                                   int w, int h, int quality,
-                                   std::vector<Av1ObuFrame>& outObus,
-                                   std::string* err, int gopFrames = 0,
-                                   bool qualityMode = false, int qLevel = 80) {
+                                    int w, int h, int quality,
+                                    std::vector<Av1ObuFrame>& outObus,
+                                    std::string* err, int gopFrames = 0,
+                                    bool qualityMode = false, int qLevel = 80,
+                                    void (*progress)(float, void*) = nullptr,
+                                    void* progressUser = nullptr) {
     outObus.clear();
     static std::once_flag mfInitEnc;
     // 初始化纪律(缺一不可, 每项都实测踩过):
@@ -1899,6 +1901,10 @@ static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
     DWORD lastProgress = t0;
     size_t fed = 0, encoded = 0;
     std::vector<uint8_t> nv12;
+    // 逐帧进度回调(喂帧推进比例; fed/total)
+    auto reportProgress = [&]() {
+        if (progress && total > 0) progress((float)(double)fed / (double)total, progressUser);
+    };
     if (!enc.isAsync()) {
         // 同步MFT: 直喂直取(无事件)
         for (size_t f = 0; f < total; f++) {
@@ -1908,6 +1914,7 @@ static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
                 return false;
             }
             fed++;
+            reportProgress();
             std::vector<uint8_t> obu;
             bool key = false;
             while (enc.drain(obu, &key) == 1) {
@@ -1954,6 +1961,7 @@ static bool hwEncodeAv1ObuInternal(const std::vector<const uint8_t*>& frames,
                     return false;
                 }
                 fed++;
+                reportProgress();
                 if (fed == total)
                     enc.finish(); // COMMAND_DRAIN: 请求吐出尾部帧
             } else if (type == METransformHaveOutput) {
@@ -2030,7 +2038,9 @@ bool hwEncodeAv1Frames(const std::vector<const uint8_t*>& frames,
 bool hwEncodeAv1ToObu(const std::vector<const uint8_t*>& frames,
                       int w, int h, int quality,
                       std::vector<Av1ObuFrame>& outObus,
-                      std::string* err, int gopFrames) {
+                      std::string* err, int gopFrames,
+                      void (*progress)(float, void*),
+                      void* progressUser) {
     outObus.clear();
     if (frames.empty() || w <= 0 || h <= 0) {
         if (err) *err = "参数无效";
@@ -2044,7 +2054,7 @@ bool hwEncodeAv1ToObu(const std::vector<const uint8_t*>& frames,
     // 低位平台(P帧≈1.6KB运动信息下限)。取线性中庸: q90→27(≈28MB)
     int level = gopFrames > 0 ? std::clamp(quality / 4 + 5, 5, 35) : quality;
     if (!hwEncodeAv1ObuInternal(frames, w, h, quality, outObus, err, gopFrames,
-                                gopFrames > 0, level))
+                                gopFrames > 0, level, progress, progressUser))
         return false;
     dbgPrint("[avif-hw] 硬编OBU输出: %dx%d %zu帧 (MF AV1%s)\n", w, h,
              outObus.size(), gopFrames > 0 ? " 质量模式" : "");

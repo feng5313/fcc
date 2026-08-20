@@ -58,6 +58,7 @@ struct WebMEncodeLoop {
 // audio: 可选 Opus 音轨 (#1567); 非 null 时编码失败返回 false(不静默丢音轨)
 // loop: 可选循环展开 (#7490); 非 null 且 totalDurationSec>基础时长时生效:
 //       只编码基础帧序列, muxer复用TU周期展开(视觉等价, 编码量N倍降)
+// progress: 可选进度回调(0~1, 编码阶段映射到[0,0.9], mux由本函数补0.95)
 // 返回 false = 编码失败 (err 填充诊断)
 // 路径: hwEncodeAvail()==Yes → MF AV1硬编(NV12) → 失败回退 libaom 软编
 // ============================================================================
@@ -66,7 +67,9 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
                             int w, int h, int quality,
                             std::vector<uint8_t>& out, std::string* err = nullptr,
                             const WebMAudioPackets* audio = nullptr,
-                            const WebMEncodeLoop* loop = nullptr);
+                            const WebMEncodeLoop* loop = nullptr,
+                            void (*progress)(float, void*) = nullptr,
+                            void* progressUser = nullptr);
 
 // 单帧(静态图) → WebM: 1帧AV1视频
 bool encodeStaticToWebM(const uint8_t* rgba, int w, int h, int quality,

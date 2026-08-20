@@ -239,7 +239,9 @@ bool hasAudioTrack(const uint8_t* data, size_t size) {
 static bool swEncodeAv1(const std::vector<const uint8_t*>& frames,
                         int w, int h, int quality,
                         std::vector<std::vector<uint8_t>>& obuTUs,
-                        std::string& err, int gopFrames = 0) {
+                        std::string& err, int gopFrames = 0,
+                        void (*progress)(float, void*) = nullptr,
+                        void* progressUser = nullptr) {
     obuTUs.clear();
     aom_codec_iface_t* iface = aom_codec_av1_cx();
     if (!iface) { err = "aom_codec_av1_cx 不可用"; return false; }
@@ -343,6 +345,7 @@ static bool swEncodeAv1(const std::vector<const uint8_t*>& frames,
                   aom_codec_error(&codec);
             return false;
         }
+        if (progress) progress((float)(double)(i + 1) / (double)frames.size(), progressUser);
         aom_codec_iter_t iter = nullptr;
         while (const aom_codec_cx_pkt_t* p = aom_codec_get_cx_data(&codec, &iter)) {
             if (p->kind == AOM_CODEC_CX_FRAME_PKT && p->data.frame.sz > 0)
@@ -604,12 +607,16 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
                             int w, int h, int quality,
                             std::vector<uint8_t>& out, std::string* err,
                             const WebMAudioPackets* audio,
-                            const WebMEncodeLoop* loop) {
+                            const WebMEncodeLoop* loop,
+                            void (*progress)(float, void*),
+                            void* progressUser) {
     out.clear();
     if (frames.empty() || frames.size() != durationsSec.size() || w <= 0 || h <= 0) {
         if (err) *err = "参数无效";
         return false;
     }
+    // 进度语义: 编码阶段[0,0.9] + mux 0.95 + 完成1.0(由调用方置位)
+    auto report = [&](float p) { if (progress) progress(p, progressUser); };
     double baseDur = 0.0;
     for (double d : durationsSec) baseDur += (d > 0 ? d : 0.1);
     bool looping = loop && loop->totalDurationSec > baseDur + 1e-9;
@@ -669,8 +676,15 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
     if (avifc::hwEncodeAvail() == avifc::HwAvail::Yes) {
         std::vector<avifhw::Av1ObuFrame> hwFrames;
         std::string herr;
+        // 硬编进度映射到[0.02,0.88](编码主体)
+        struct HwProg { void (*cb)(float, void*); void* user; } hp{progress, progressUser};
         if (avifhw::hwEncodeAv1ToObu(encFrames, w, h, quality, hwFrames, &herr,
-                                     gopFrames)) {
+                                     gopFrames,
+                                     [](float p, void* u) {
+                                         auto* h = (HwProg*)u;
+                                         if (h->cb) h->cb(0.02f + p * 0.86f, h->user);
+                                     },
+                                     &hp)) {
             // MF编码器逐帧一一对应(喂N帧出N个TU) — 时序按输入帧号
             tus.reserve(hwFrames.size());
             for (size_t i = 0; i < hwFrames.size(); i++) {
@@ -691,6 +705,7 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
               dbgPrint("[webm] 硬编关键帧(OBU判定): %zu/%zu\n", kcnt, tus.size()); }
             fullRange = false; // NV12 BT.709 limited (rgbaToNv12)
             s_lastEncoder = "hw-mf-av1";
+            report(0.95f); // mux前
             bool muxOk = muxInternal(tus, w, h, fullRange, audio, 0.0, out, err);
             if (muxOk) {
                 dbgPrint("[webm] 硬编完成: %dx%d %zu帧 %zu字节 (MF AV1%s%s)\n",
@@ -712,7 +727,15 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
     std::vector<std::vector<uint8_t>> obuStorage;
     {
         std::string serr;
-        if (!swEncodeAv1(encFrames, w, h, quality, obuStorage, serr, gopFrames)) {
+        // 软编进度映射到[0.02,0.88](编码主体); 硬编失败回退时进度会回跳(可接受,
+        // 硬编失败通常发生在首帧前)
+        auto swProg = std::make_pair(progress, progressUser);
+        if (!swEncodeAv1(encFrames, w, h, quality, obuStorage, serr, gopFrames,
+                         [](float p, void* u) {
+                             auto* pp = (std::pair<void(*)(float, void*), void*>*)u;
+                             if (pp->first) pp->first(0.02f + p * 0.86f, pp->second);
+                         },
+                         (void*)&swProg)) {
             if (err) *err = "软编失败: " + serr;
             return false;
         }
@@ -728,6 +751,7 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
         tu.durationSec = encDurs.size() > i ? encDurs[i] : 0.1;
         tus.push_back(tu);
     }
+    report(0.95f); // mux前
     bool muxOk = muxInternal(tus, w, h, true /*full*/, audio, 0.0, out, err);
     if (!muxOk) {
         return false;
