@@ -63,6 +63,7 @@ struct Snapshot {
         bool isCurveLayer=false;
         bool isTextMask=false;
         bool locked=false; // 锁定状态(原图默认锁定, 解锁后视为普通图层)
+        bool isImported=false; // #1617: 导入文件图层(自动合并豁免)
         // #7412: 动画帧属性+帧级元数据(undo/redo保留; 既有缺陷: 此前undo丢动画帧标记)
         bool isAnimationFrame=false;
         float frameDelay=0.f;

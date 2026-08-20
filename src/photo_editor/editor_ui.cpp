@@ -3274,6 +3274,128 @@ static void renderLeftPanel(){
 // 布局: [可见性图标] [编辑图标] [缩略图] [名称/编辑按钮(矢量图标)]
 // 选中图层: 加亮边框, 缩略图右侧显示编辑按钮(上移/下移/合并/删除 — 全矢量图标)
 // ============================================================================
+// ── 图层列表触摸式滚动手势 (#1617/#7693 同款移动平台体验) ──
+// 图层多到出滚动条时: 按住左键上下拖 = 跟手滚动(带惯性)。
+// 与行拖拽重排序的冲突用移动范式解决 —— 长按 300ms "armed"(行高亮)后才
+// 允许拖拽重排序; 列表不可滚动时保持旧手感(立即可拖拽重排序)。
+// 行点击(选中/可见性/锁定/动画帧)延迟到释放帧执行, 被滚动手势吞掉 ——
+// 滚动列表绝不误改 activeLayer/可见性。
+struct LstSample { float y; double t; };
+struct LayerListGesture {
+    bool    pressed=false;   // raw LMB down latched from a row
+    bool    active=false;    // slop passed (vertical dominant) → scroll gesture
+    float   pressX=0, pressY=0;
+    double  pressT=0;        // arm timing base
+    float   pressScroll=0;   // Scroll.y at press
+    bool    suppressClick=false; // gesture ended → eat this release's click
+    // deferred click captured at press (executed on release if not gestured)
+    int     clickRow=-1;
+    int     clickKind=0;     // 0=select 1=vis 2=lock 3=animframe
+    bool    clickCtrl=false, clickShift=false;
+    std::vector<LstSample> hist; // velocity samples
+};
+static LayerListGesture s_lst;
+static float  s_lstFlingVel = 0.f;   // px/s while flinging (+ = down)
+static double s_lstLastTime = 0.0;   // dt base for fling integration
+static bool   s_lstRowArmed=false;   // long-press armed → row DnD allowed
+// tunables (mirror explorer.lua)
+static constexpr float  kLstSlopPx   = 6.f;
+static constexpr float  kLstVelWin   = 0.09f;  // velocity sample window (s)
+static constexpr float  kLstFlingMin = 40.f;   // px/s, below = no fling
+static constexpr float  kLstFlingRate= 2.6f;   // 1/s exp decay
+static constexpr float  kLstFlingEps = 6.f;    // px/s, considered stopped
+static constexpr float  kLstFlingMax = 9000.f;
+static constexpr double kLstArmDelay = 0.30;   // long-press to arm reordering
+
+static void lstResetGesture(){
+    s_lst=LayerListGesture{};
+    s_lstRowArmed=false;
+    s_lstFlingVel=0.f;
+}
+
+// Per-frame gesture pump. Runs once per list render, BEFORE the row loop.
+// Returns the scroll-gesture-active flag; rows use lstRowDndAllowed().
+static void lstGesturePump(ImGuiWindow* win, double now){
+    ImGuiIO& io=ImGui::GetIO();
+    const bool scrollable = win && win->ScrollMax.y > 0.5f;
+
+    // ── release ──
+    if(s_lst.pressed && !io.MouseDown[0]){
+        s_lst.pressed=false;
+        if(s_lst.active){
+            s_lst.suppressClick=true;  // eat the deferred click
+            // velocity over trailing window (stiction: paused >window = no fling)
+            // finger down (y↑) → content follows down → Scroll.y decreases → v<0
+            float v=0.f;
+            if(now-s_lst.hist.back().t<=kLstVelWin && s_lst.hist.size()>=2){
+                auto&h=s_lst.hist; size_t n=h.size();
+                if(h[n-1].t-h[0].t>0.008)
+                    v=-(h[n-1].y-h[0].y)/float(h[n-1].t-h[0].t);
+            }
+            s_lstFlingVel=std::clamp(v,-kLstFlingMax,kLstFlingMax);
+            if(fabsf(s_lstFlingVel)<kLstFlingMin)s_lstFlingVel=0.f;
+        }
+        s_lst.active=false;
+        s_lst.hist.clear();
+        s_lstRowArmed=false;
+    }
+
+    if(s_lst.pressed && scrollable){
+        // Active ImGui drag-reorder owns the pointer — never fight it with scroll
+        if(ImGui::IsDragDropActive()){
+            s_lst.pressed=false;
+            s_lst.active=false;
+            s_lst.hist.clear();
+            s_lstRowArmed=false;
+            s_lst.clickRow=-1;
+        } else {
+        float dx=io.MousePos.x-s_lst.pressX;
+        float dy=io.MousePos.y-s_lst.pressY;
+        if(!s_lst.active){
+            if(fabsf(dy)>kLstSlopPx && fabsf(dy)>=fabsf(dx)){
+                // vertical dominant → scroll gesture wins (cancels arm)
+                s_lst.active=true;
+                s_lst.hist.clear();
+                s_lst.pressX=io.MousePos.x; s_lst.pressY=io.MousePos.y;
+                s_lst.pressScroll=win->Scroll.y;
+                s_lstRowArmed=false;
+            } else if(!s_lstRowArmed
+                      && fabsf(dx)<=kLstSlopPx && fabsf(dy)<=kLstSlopPx
+                      && now-s_lst.pressT>=kLstArmDelay){
+                s_lstRowArmed=true; // long-press armed → DnD allowed
+            }
+        }
+        // ── gesture follow: content sticks to finger ──
+        if(s_lst.active){
+            float target=s_lst.pressScroll-(io.MousePos.y-s_lst.pressY);
+            target=std::clamp(target,0.f,win->ScrollMax.y);
+            ImGui::SetScrollY(win,target);
+            s_lst.hist.push_back({io.MousePos.y,now});
+            while(s_lst.hist.size()>2 && now-s_lst.hist.front().t>kLstVelWin)
+                s_lst.hist.erase(s_lst.hist.begin());
+        }
+        }
+    }
+
+    // ── fling integration (frame-rate independent) ──
+    if(!s_lst.pressed && s_lstFlingVel!=0.f && win){
+        double dt=s_lstLastTime>0.0?std::min(0.05,now-s_lstLastTime):0.016;
+        float target=win->Scroll.y+s_lstFlingVel*(float)dt;
+        if(target<=0.f){target=0.f;s_lstFlingVel=0.f;}          // hard stop
+        else if(target>=win->ScrollMax.y){target=win->ScrollMax.y;s_lstFlingVel=0.f;}
+        else s_lstFlingVel*=expf(-kLstFlingRate*(float)dt);
+        if(fabsf(s_lstFlingVel)<kLstFlingEps)s_lstFlingVel=0.f;
+        ImGui::SetScrollY(win,target);
+    }
+    s_lstLastTime=now;
+
+    if(io.MouseWheel!=0.f)s_lstFlingVel=0.f; // wheel kills fling
+}
+// May the pressed row start drag-reorder now? (legacy: yes when not scrollable)
+static bool lstRowDndAllowed(bool scrollable){
+    return !scrollable || s_lstRowArmed;
+}
+
 static void renderRightPanel(){
     auto&ctx=editorCtx();auto&v=g_viewer;
     float imgL,imgT,imgR,imgB;getImageRect(imgL,imgT,imgR,imgB);
@@ -3404,6 +3526,82 @@ static void renderRightPanel(){
     float thumbSize=uiPx(36);
     float statusBtnSize=uiPx(24); // 所有按钮统一尺寸(自适应字号)
     ImGuiWindow*lw=ImGui::GetCurrentWindow();
+    // ── 触摸式滚动手势泵 (#1617): 拖动跟手+惯性; 长按armed才可拖拽重排序 ──
+    lstGesturePump(lw,ImGui::GetTime());
+    const bool lstScrollable=lw->ScrollMax.y>0.5f;
+    // 手势释放帧: 执行延迟的行点击(选中/可见性/锁定/动画帧)
+    if(!s_lst.pressed&&s_lst.clickRow>=0){
+        if(s_lst.suppressClick){
+            // 手势刚结束 → 吞掉这次点击
+        } else {
+            int ci=s_lst.clickRow;
+            if(ci>=0&&ci<(int)ctx.layers.size()){
+                Layer*cl=ctx.layers[ci].get();
+                switch(s_lst.clickKind){
+                case 1:{ // 可见性
+                    auto sel=ctx.getSelectedIndices();
+                    bool newVis=!cl->visible;
+                    if(sel.size()>1){for(int si:sel)if(si>=0&&si<(int)ctx.layers.size())ctx.layers[si]->visible=newVis;}
+                    else cl->visible=newVis;
+                    ctx.markDirty();
+                    // curve图层可见性切换: 重建overlay曲线列表 + 标记mask需要重建
+                    {
+                        auto&editorCurves=g_overlay.currentCurves();
+                        editorCurves.clear();
+                        for(auto&lyr:ctx.layers){
+                            if(!lyr||!lyr->isCurveLayer||!lyr->visible)continue;
+                            for(size_t cIdx=0;cIdx<lyr->curveAnchors.size();cIdx++){
+                                const auto&curvePts=lyr->curveAnchors[cIdx];
+                                if(curvePts.size()<3)continue;
+                                BezierCurve bc;
+                                for(const auto&pt:curvePts)bc.anchors.push_back({pt.x,pt.y});
+                                bc.inverted=(cIdx<lyr->curveInverted.size())?lyr->curveInverted[cIdx]:false;
+                                editorCurves.push_back(std::move(bc));
+                            }
+                        }
+                        g_overlay.resetInteraction();
+                        s_curveMaskDirty=true;
+                    }
+                    break;}
+                case 2:{ // 锁定
+                    bool newLocked=!cl->locked;
+                    auto sel=ctx.getSelectedIndices();
+                    if(sel.size()>1){for(int si:sel)if(si>=0&&si<(int)ctx.layers.size())ctx.layers[si]->locked=newLocked;}
+                    else cl->locked=newLocked;
+                    ctx.markDirty();
+                    break;}
+                case 3:{ // 动画帧
+                    bool newAF=!cl->isAnimationFrame;
+                    auto sel=ctx.getSelectedIndices();
+                    if(sel.size()>1){for(int si:sel)if(si>=0&&si<(int)ctx.layers.size())ctx.layers[si]->isAnimationFrame=newAF;}
+                    else cl->isAnimationFrame=newAF;
+                    ctx.markDirty();
+                    pushHistorySnapshot();
+                    break;}
+                default:{ // 选中
+                    int i=ci;
+                    if(s_lst.clickCtrl){
+                        if(ctx.multiSelectIndices.empty())ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
+                        if(ctx.multiSelectIndices.count(i))ctx.multiSelectIndices.erase(i);
+                        else ctx.multiSelectIndices.insert(i);
+                        ctx.activeLayerIdx=i;
+                    } else if(s_lst.clickShift){
+                        int lo=std::min(ctx.activeLayerIdx,i),hi=std::max(ctx.activeLayerIdx,i);
+                        if(ctx.multiSelectIndices.empty())ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
+                        for(int k=lo;k<=hi;k++)ctx.multiSelectIndices.insert(k);
+                    } else {
+                        ctx.multiSelectIndices.clear();
+                        ctx.activeLayerIdx=i;
+                    }
+                    break;}
+                }
+            }
+        }
+        s_lst.clickRow=-1;
+        s_lst.clickKind=0;
+        s_lst.clickCtrl=s_lst.clickShift=false;
+        s_lst.suppressClick=false;
+    }
     static int s_dragLayerIdx=-1;
     for(int i=(int)ctx.layers.size()-1;i>=0;i--){
         auto&layer=ctx.layers[i];ImGui::PushID(i);
@@ -3415,8 +3613,9 @@ static void renderRightPanel(){
         // 先放一个整行InvisibleButton用于点击/拖拽
         ImGui::InvisibleButton("##row",ImVec2(contentW,rowH));
         bool rowHover=ImGui::IsItemHovered();
-        bool rowClick=ImGui::IsItemClicked();
         bool rowActive=ImGui::IsItemActive();
+        bool rowClicked=ImGui::IsItemClicked();       // press frame
+        bool rowReleased=ImGui::IsMouseReleased(0)&&rowHover; // release over row
         ImVec2 rowEnd=ImGui::GetItemRectMax();
 
         // 提前计算可见性/锁定按钮区域，用于排除点击选中
@@ -3431,41 +3630,41 @@ static void renderRightPanel(){
             _afTL={_propBR.x+2.f,_visTL.y};
             _afBR={_afTL.x+statusBtnSize,_visBR.y};
         }
-        bool _clickOnVisOrProp = rowClick && ImGui::GetIO().MousePos.x>=_visTL.x && ImGui::GetIO().MousePos.x<=_afBR.x
-                                 && ImGui::GetIO().MousePos.y>=_visTL.y && ImGui::GetIO().MousePos.y<=_afBR.y;
+        const ImVec2& mp=ImGui::GetIO().MousePos;
+        bool _onVisBtn = mp.x>=_visTL.x&&mp.x<=_visBR.x&&mp.y>=_visTL.y&&mp.y<=_visBR.y;
+        bool _onPropBtn= mp.x>=_propTL.x&&mp.x<=_propBR.x&&mp.y>=_propTL.y&&mp.y<=_propBR.y;
+        bool _onAfBtn  = ctx.animMode&&mp.x>=_afTL.x&&mp.x<=_afBR.x&&mp.y>=_afTL.y&&mp.y<=_afBR.y;
 
-        // 点击选中 (原图图层i==0可选中, 棋盘格背景层不可选中)
-        if(rowClick && !_clickOnVisOrProp){
-            bool ctrl=ImGui::GetIO().KeyCtrl;
-            bool shift=ImGui::GetIO().KeyShift;
-            if(ctrl){
-                // Ctrl: 切换当前图层的多选状态
-                if(ctx.multiSelectIndices.empty()){
-                    // 从单选进入多选: 先加入当前active
-                    ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
-                }
-                if(ctx.multiSelectIndices.count(i))
-                    ctx.multiSelectIndices.erase(i);
-                else
-                    ctx.multiSelectIndices.insert(i);
-                ctx.activeLayerIdx=i;
-            } else if(shift){
-                // Shift: 范围选择 (从activeLayerIdx到i)
-                int lo=std::min(ctx.activeLayerIdx,i);
-                int hi=std::max(ctx.activeLayerIdx,i);
-                if(ctx.multiSelectIndices.empty())
-                    ctx.multiSelectIndices.insert(ctx.activeLayerIdx);
-                for(int k=lo;k<=hi;k++) ctx.multiSelectIndices.insert(k);
-            } else {
-                // 普通点击: 清除多选, 单选
-                ctx.multiSelectIndices.clear();
-                ctx.activeLayerIdx=i;
-            }
+        // ── #1617 触摸手势: 按下即锁存手势状态(拖动=滚动, 长按=可重排序) ──
+        if(rowClicked && !s_lst.pressed){
+            s_lst.pressed=true;
+            s_lst.active=false;
+            s_lst.pressX=mp.x; s_lst.pressY=mp.y;
+            s_lst.pressT=ImGui::GetTime();
+            s_lst.pressScroll=lw->Scroll.y;
+            s_lst.hist.clear();
+            s_lstRowArmed=false;
+            s_lstFlingVel=0.f; // new press kills fling
         }
+        // 点击延迟到释放执行(滚动手势会吞掉) — 记录意图
+        if(rowClicked && s_lst.clickRow<0){
+            s_lst.clickRow=i;
+            s_lst.clickKind=0;
+            if(_onVisBtn)       s_lst.clickKind=1;
+            else if(_onPropBtn) s_lst.clickKind=2;
+            else if(_onAfBtn)   s_lst.clickKind=3;
+            s_lst.clickCtrl=ImGui::GetIO().KeyCtrl;
+            s_lst.clickShift=ImGui::GetIO().KeyShift;
+        }
+        // release 判定: 按下时的行释放时仍悬停 → 释放帧由上方统一执行/吞掉
+        (void)rowReleased;
 
-        // 拖拽重排序
-        if(ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)){
+        // 拖拽重排序 — #1617: 列表可滚动时需长按 armed 才允许拖起(与滚动手势区分)
+        if(lstRowDndAllowed(lstScrollable) &&
+           ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)){
             s_dragLayerIdx=i;
+            // 拖拽开始 → 取消延迟点击(否则松手后会误选旧行)
+            s_lst.clickRow=-1;
             int payload=i;
             ImGui::SetDragDropPayload("LAYER_REORDER",&payload,sizeof(int));
             ImGui::Text("%s",layer->name.c_str());
@@ -3488,6 +3687,13 @@ static void renderRightPanel(){
             wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
                 IM_COL32(60,60,70,120),3.f,0,1.f);
         }
+        // #1617: 长按armed的行(可拖拽重排序)蓝色呼吸高亮提示
+        if(s_lstRowArmed&&s_lst.pressed&&s_lst.pressX>=rowStart.x&&s_lst.pressX<=rowStart.x+contentW
+           &&s_lst.pressY>=rowStart.y&&s_lst.pressY<=rowStart.y+rowH){
+            float pulse=0.5f+0.5f*sinf((float)ImGui::GetTime()*6.f);
+            wdl->AddRect(rowStart-ImVec2(2,1),{rowStart.x+contentW+2,rowStart.y+rowH+1},
+                IM_COL32(80,150,255,(int)(120+100*pulse)),3.f,0,2.f);
+        }
 
         // 可见性按钮 (检测鼠标是否在可见性按钮区域, 不触发选中)
         float visBtnOffset=(thumbSize-statusBtnSize)*0.5f;
@@ -3501,40 +3707,7 @@ static void renderRightPanel(){
         if(visHover)wdl->AddRectFilled(visBtnTL,visBtnBR,eHov(180),3.f);
         drawIcon(wdl,visIcon,{(visBtnTL.x+visBtnBR.x)*0.5f,(visBtnTL.y+visBtnBR.y)*0.5f},statusBtnSize*0.72f,visCol);
         if(visHover)ImGui::SetTooltip("%s",layer->visible?_("可见"):_("隐藏"));
-        // 可见性按钮点击 (检测在InvisibleButton的click中, 但位于可见性区域则切换可见性而非选中)
-        if(rowClick&&visHover){
-            // 多选时: 统一所有选中图层的可见性
-            auto sel = ctx.getSelectedIndices();
-            bool newVis = !layer->visible;
-            if (sel.size() > 1) {
-                for (int si : sel) {
-                    if (si >= 0 && si < (int)ctx.layers.size())
-                        ctx.layers[si]->visible = newVis;
-                }
-            } else {
-                layer->visible = newVis;
-            }
-            ctx.markDirty();
-            // curve图层可见性切换: 重建overlay曲线列表 + 标记mask需要重建
-            {
-                // 重建overlay曲线: 仅包含可见curve图层的曲线
-                auto&editorCurves=g_overlay.currentCurves();
-                editorCurves.clear();
-                for(auto&lyr:ctx.layers){
-                    if(!lyr||!lyr->isCurveLayer||!lyr->visible)continue;
-                    for(size_t ci=0;ci<lyr->curveAnchors.size();ci++){
-                        const auto&curvePts=lyr->curveAnchors[ci];
-                        if(curvePts.size()<3)continue;
-                        BezierCurve bc;
-                        for(const auto&pt:curvePts)bc.anchors.push_back({pt.x,pt.y});
-                        bc.inverted=(ci<lyr->curveInverted.size())?lyr->curveInverted[ci]:false;
-                        editorCurves.push_back(std::move(bc));
-                    }
-                }
-                g_overlay.resetInteraction();
-                s_curveMaskDirty=true;
-            }
-        }
+        // 可见性点击已由 #1617 延迟点击机制统一处理 (见 release 分发, kind=1)
 
         // 属性按钮: 可见性右侧第二个按钮
         // 所有图层 → 锁定(lock)
@@ -3554,20 +3727,7 @@ static void renderRightPanel(){
                 {(propBtnTL.x+propBtnBR.x)*0.5f,(propBtnTL.y+propBtnBR.y)*0.5f},
                 statusBtnSize*0.72f,propCol);
             if(propHover)ImGui::SetTooltip("%s",isLocked?_("锁定"):_("未锁定"));
-            if(rowClick&&propHover){
-                // 多选时: 统一所有选中图层的锁定状态
-                bool newLocked = !layer->locked;
-                auto sel = ctx.getSelectedIndices();
-                if (sel.size() > 1) {
-                    for (int si : sel) {
-                        if (si >= 0 && si < (int)ctx.layers.size())
-                            ctx.layers[si]->locked = newLocked;
-                    }
-                } else {
-                    layer->locked = newLocked;
-                }
-                ctx.markDirty();
-            }
+            // 锁定点击已由 #1617 延迟点击机制统一处理 (见 release 分发, kind=2)
         }
         // 动画帧开关 (动画模式): 缩略图左侧, 开启=当前图层为动画帧
         // 多选时统一切换所有选中图层
@@ -3582,20 +3742,7 @@ static void renderRightPanel(){
                 {(_afTL.x+_afBR.x)*0.5f,(_afTL.y+_afBR.y)*0.5f},
                 statusBtnSize*0.72f,afCol);
             if(afHover)ImGui::SetTooltip("%s",isAF?_("动画帧"):_("非动画帧"));
-            if(rowClick&&afHover){
-                bool newAF = !layer->isAnimationFrame;
-                auto sel = ctx.getSelectedIndices();
-                if (sel.size() > 1) {
-                    for (int si : sel) {
-                        if (si >= 0 && si < (int)ctx.layers.size())
-                            ctx.layers[si]->isAnimationFrame = newAF;
-                    }
-                } else {
-                    layer->isAnimationFrame = newAF;
-                }
-                ctx.markDirty();
-                pushHistorySnapshot();
-            }
+            // 动画帧点击已由 #1617 延迟点击机制统一处理 (见 release 分发, kind=3)
         }
         if(layer->texDirty)layer->uploadTexture();
         // mask/curve图层用mask纹理显示缩略图
@@ -3664,7 +3811,7 @@ static void renderRightPanel(){
         } else {
             wdl->AddText(nullptr,0,{textX,textY},isSel?mpTextHi(255):mpText(255),nameBuf);
         }
-        if(rowHover&&!visHover){
+        if(rowHover&&!visHover&&!(s_lst.pressed&&s_lst.active)){
             // 检查是否在属性按钮上(反选/锁定/动画帧), 是则不显示行级tooltip
             bool onPropBtn=false;
             {
@@ -3675,7 +3822,8 @@ static void renderRightPanel(){
             }
             if(ctx.animMode && ImGui::IsMouseHoveringRect(_afTL,_afBR)) onPropBtn=true;
             if(!onPropBtn)
-                ImGui::SetTooltip("%s\n%s",nameBuf,_("点击设为编辑图层"));
+                ImGui::SetTooltip("%s\n%s",nameBuf,
+                    s_lstRowArmed?_("松开取消 / 拖动重排序"):_("点击设为编辑图层"));
         }
 
         // 推进光标到下一行
@@ -5339,6 +5487,7 @@ void editorSyncGpuPixels(){
 }
 
 void cleanupEditorUIResources(){
+    lstResetGesture(); // drop stale layer-list gesture/fling state (#1617)
     if (s_selTex != render::INVALID_TEX && render::g_backend) {
         render::g_backend->destroyTexture(s_selTex);
         s_selTex = render::INVALID_TEX;

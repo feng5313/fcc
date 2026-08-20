@@ -180,6 +180,7 @@ void HistoryManager::pushSnapshot(const EditorContext& ctx) {
         ls.isCurveLayer=layer->isCurveLayer;
         ls.isTextMask=layer->isTextMask;
         ls.locked=layer->locked;
+        ls.isImported=layer->isImported; // #1617
         // #7412: 动画帧属性+帧级元数据
         ls.isAnimationFrame=layer->isAnimationFrame;
         ls.frameDelay=layer->frameDelay;
@@ -279,6 +280,7 @@ void HistoryManager::restoreLayers(EditorContext& ctx, int snapIdx) {
         l->isCurveLayer=ls.isCurveLayer;
         l->isTextMask=ls.isTextMask;
         l->locked=ls.locked;
+        l->isImported=ls.isImported; // #1617
         // #7412: 动画帧属性+帧级元数据
         l->isAnimationFrame=ls.isAnimationFrame;
         l->frameDelay=ls.frameDelay;

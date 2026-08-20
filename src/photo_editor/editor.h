@@ -118,6 +118,10 @@ struct Layer {
     float frameDelay = 0.0f;       // 动画帧延迟(秒), >0表示此图层来自动画帧
     bool isAnimationFrame = false; // 动画帧图层: 标记来自动画文件, 禁止自动合并
     int frameInterp = 0;           // 帧插值(动画模式): 0=none 1=linear 2=fade (与下一帧)
+    // #1617: 导入图层标记 — "打开为图层..."导入的文件图层(图片/fcc/动画帧),
+    // 自动合并(mergeAllExceptBase)豁免: 用户导入的图层结构必须原样保留,
+    // 不参与普通层连续合并/curve跨层合并。手动"向下合并"不受影响。
+    bool isImported = false;
     // #7412: 动画帧图层独立元数据条目(文本/二进制/音频)
     // 播放到该帧时: audio条目播放、text条目显示为歌词(直到下一帧文本代替)
     std::vector<fcp::FcpMetadataItem> frameMetadata;

@@ -388,6 +388,7 @@ std::unique_ptr<Layer> Layer::clone() const {
     c->isAnimationFrame = isAnimationFrame;
     c->frameInterp = frameInterp;
     c->frameMetadata = frameMetadata;   // #7412: 复制图层携带帧级元数据
+    c->isImported = isImported;         // #1617: 复制保留导入标记
     c->curveAnchors = curveAnchors;
     c->curveIsRect = curveIsRect;
     c->curveInverted = curveInverted;
@@ -738,9 +739,11 @@ void EditorContext::mergeAllExceptBase() {
     int pendingStartIdx=0; // 当前组第一个图层的原始索引(排序键)
 
     // 收集所有curve图层(带原始索引)用于跨图层合并
+    // #1617: 导入的curve图层同样豁免 — 保持导入时的独立结构
     std::vector<std::pair<int,Layer*>> allCurves;
     for(size_t i=startIdx;i<layers.size();i++){
-        if(layers[i]&&layers[i]->isCurveLayer&&layers[i]->visible&&!layers[i]->locked) allCurves.emplace_back((int)i,layers[i].get());
+        if(layers[i]&&layers[i]->isCurveLayer&&layers[i]->visible&&!layers[i]->locked
+           &&!layers[i]->isImported) allCurves.emplace_back((int)i,layers[i].get());
     }
 
     auto flushMerge=[&](){
@@ -806,9 +809,15 @@ void EditorContext::mergeAllExceptBase() {
             flushMerge();
             bool wasActive=(layers[i].get()==activePtr);
             slots.push_back({(int)i, wasActive, std::move(layers[i])});
+        } else if(layers[i]->isImported){
+            // #1617: 导入的文件图层(图片/fcc/动画): 不参与自动合并, 独立保留
+            // (用户导入的图层结构必须原样保留; 手动"向下合并"不受影响)
+            flushMerge();
+            bool wasActive=(layers[i].get()==activePtr);
+            slots.push_back({(int)i, wasActive, std::move(layers[i])});
         } else if(t==2){
             // curve图层: 跳过(后面统一合并), 不打断pending合并
-            continue;
+            // (#1617: 导入curve层已被上方isImported分支拦截+allCurves排除)
         } else if(layers[i]->isAnimationFrame){
             // 动画帧图层: 不参与合并, 独立保留(保持每帧独立)
             flushMerge();
@@ -852,7 +861,8 @@ void EditorContext::mergeAllExceptBase() {
         slots.push_back({normalMinIdx, activeInNormalCurves, std::move(mc)});
     } else if(normalCurves.size()==1){
         for(auto&l:layers){
-            if(l&&l->isCurveLayer&&l->visible&&!l->locked&&!l->inverted){
+            // #1617: isImported过滤必须一致 — 导入curve层已在主循环独立保留(move后为空)
+            if(l&&l->isCurveLayer&&l->visible&&!l->locked&&!l->inverted&&!l->isImported){
                 bool wasActive=(l.get()==activePtr);
                 slots.push_back({normalMinIdx, wasActive, std::move(l)});
                 break;
@@ -873,7 +883,8 @@ void EditorContext::mergeAllExceptBase() {
         slots.push_back({invertedMinIdx, activeInInvertedCurves, std::move(mc)});
     } else if(invertedCurves.size()==1){
         for(auto&l:layers){
-            if(l&&l->isCurveLayer&&l->visible&&!l->locked&&l->inverted){
+            // #1617: isImported过滤必须一致 — 导入curve层已在主循环独立保留(move后为空)
+            if(l&&l->isCurveLayer&&l->visible&&!l->locked&&l->inverted&&!l->isImported){
                 bool wasActive=(l.get()==activePtr);
                 slots.push_back({invertedMinIdx, wasActive, std::move(l)});
                 break;
@@ -1890,6 +1901,7 @@ bool editorImportLayers(const std::string& path) {
                 l->opacity = fl.opacity;
                 l->visible = fl.visible;
                 l->locked = fl.locked;
+                l->isImported = true; // #1617: 导入层豁免自动合并
                 if (fl.isAnimationFrame) {
                     l->isAnimationFrame = true;
                     l->frameDelay = (float)(fl.frameDurationSec > 0 ? fl.frameDurationSec : 0.1);
@@ -1947,6 +1959,7 @@ bool editorImportLayers(const std::string& path) {
                 l->frameDelay = (float)af.delay;
                 l->isAnimationFrame = true;
                 l->texDirty = true;
+                l->isImported = true; // #1617: 导入层豁免自动合并
                 // 多帧动画导入: 首帧可见, 其余隐藏(编辑器叠加显示语义; 播放时全部参与)
                 if (i > 0) l->visible = false;
                 ctx.layers.insert(ctx.layers.begin() + insertBase + (int)i, std::move(l));
@@ -1982,6 +1995,7 @@ bool editorImportLayers(const std::string& path) {
     auto l = std::make_unique<Layer>(layerName, pd.w, pd.h);
     memcpy(l->pixels.data(), pd.pixels->data(), expectedSize);
     l->texDirty = true;
+    l->isImported = true; // #1617: 导入层豁免自动合并
     int insertIdx = ctx.activeLayerIdx + 1;
     if (insertIdx > (int)ctx.layers.size()) insertIdx = (int)ctx.layers.size();
     ctx.layers.insert(ctx.layers.begin() + insertIdx, std::move(l));

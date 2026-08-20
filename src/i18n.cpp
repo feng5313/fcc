@@ -1235,6 +1235,7 @@ void I18n::initDefaults() {
     t["渐变(G)"] = "Gradient (G)";
     t["滤镜"] = "Filters";
     t["点击设为编辑图层"] = "Click to set as edit layer";
+    t["松开取消 / 拖动重排序"] = "Release to cancel / drag to reorder";
     t["画布"] = "Canvas";
     t["画布设置"] = "Canvas Settings";
     t["画笔(B)"] = "Brush (B)";
@@ -2566,6 +2567,7 @@ void I18n::initDefaults() {
     t["渐变(G)"] = "グラデーション(G)";
     t["滤镜"] = "フィルター";
     t["点击设为编辑图层"] = "クリックで編集レイヤーに設定";
+    t["松开取消 / 拖动重排序"] = "離す=取消 / ドラッグ=並べ替え";
     t["画布"] = "キャンバス";
     t["画布设置"] = "キャンバス設定";
     t["画笔"] = "ブラシ";
@@ -3850,6 +3852,7 @@ void I18n::initDefaults() {
     t["渐变(G)"] = "Dégradé (G)";
     t["滤镜"] = "Filtres";
     t["点击设为编辑图层"] = "Clic pour définir calque actif";
+    t["松开取消 / 拖动重排序"] = "Relâcher = annuler / glisser = réordonner";
     t["画布"] = "Canevas";
     t["画布设置"] = "Paramètres du canevas";
     t["画笔"] = "Pinceau";
@@ -5135,6 +5138,7 @@ void I18n::initDefaults() {
     t["渐变(G)"] = "Verlauf (G)";
     t["滤镜"] = "Filter";
     t["点击设为编辑图层"] = "Klick = aktive Ebene";
+    t["松开取消 / 拖动重排序"] = "Loslassen = Abbrechen / Ziehen = sortieren";
     t["画布"] = "Leinwand";
     t["画布设置"] = "Leinwandeinstellungen";
     t["画笔"] = "Pinsel";
@@ -6420,6 +6424,7 @@ void I18n::initDefaults() {
     t["渐变(G)"] = "Degradado (G)";
     t["滤镜"] = "Filtros";
     t["点击设为编辑图层"] = "Clic para capa activa";
+    t["松开取消 / 拖动重排序"] = "Soltar = cancelar / arrastrar = reordenar";
     t["画布"] = "Lienzo";
     t["画布设置"] = "Ajustes de lienzo";
     t["画笔"] = "Pincel";
