@@ -5,9 +5,11 @@
 #include "noise_engine.h"
 #include "insect_config.h"
 #include "log.h"
+#include "platform_time.h" // platformGetTime (#1599 worker计时)
 
 #include <cstdlib>
 #include <string>
+#include <chrono>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -572,6 +574,11 @@ void ParticleTextureManager::startWorker() {
     dbgPrint("[ptex] async worker thread started\n");
 }
 
+// 负数哨兵slot: perlin独立纹理复用worker队列 (#1599 防首次cache缺失卡主线程)
+static constexpr int kSlotPerlinTex = -2;
+// 前向声明 (定义在 Perlin cache 段)
+static bool saveTextureCacheFile(const char* path, const ptex::Texture& tex);
+
 void ParticleTextureManager::workerLoop() {
     while (true) {
         int slot;
@@ -582,6 +589,39 @@ void ParticleTextureManager::workerLoop() {
             if (pendingSlots_.empty()) continue;
             slot = pendingSlots_.front();
             pendingSlots_.pop();
+        }
+        if (slot == kSlotPerlinTex) {
+            // 后台生成perlin CPU像素 (CPU-only, 线程安全), 并尝试写cache自愈
+            double t0 = platformGetTime();
+            ptex::Texture tex = ptex::generatePerlinNormalCPU();
+            bool selfHeal = false;
+            if (tex.valid()) {
+                // 自愈: cache缺失才写盘 (与--gen-shader-cache产物同格式)
+                char exePath[MAX_PATH];
+                if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+                    char* slash = strrchr(exePath, '\\');
+                    if (slash) {
+                        *slash = '\0';
+                        std::string cacheDir = std::string(exePath) + "\\.cache";
+                        CreateDirectoryA(cacheDir.c_str(), nullptr);
+                        std::string p = cacheDir + "\\particle_perlin.cache";
+                        DWORD attr = GetFileAttributesA(p.c_str());
+                        if (attr == INVALID_FILE_ATTRIBUTES) {
+                            selfHeal = saveTextureCacheFile(p.c_str(), tex);
+                        }
+                    }
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lk(asyncMutex_);
+                perlinPending_ = std::move(tex);
+                perlinState_ = 2; // CPU就绪, 等主线程GL上传
+                if (selfHeal) perlinSaved_ = true;
+            }
+            dbgPrint("[ptex] Perlin法线贴图后台生成完成 (%.0fms%s)\n",
+                     (platformGetTime() - t0) * 1000.0,
+                     selfHeal ? ", cache已自愈写盘" : "");
+            continue;
         }
         // 后台线程执行CPU密集的纹理生成 (无GL调用, 线程安全)
         ptex::Texture tex;
@@ -647,6 +687,9 @@ void ParticleTextureManager::ensureSlotsSync(int baseSlot, int count) {
 // flushPendingUploads — 拾取worker完成的纹理 + 批量上传GPU (必须在GL上下文中调用)
 // ============================================================================
 void ParticleTextureManager::flushPendingUploads() {
+    // 0. #1599/#7658: 拾取后台生成的perlin独立纹理并上传GPU (主线程GL上下文)
+    uploadPendingIndependents();
+
     // 1. 拾取worker线程完成的纹理, 拷贝到atlas CPU缓冲
     {
         std::vector<std::pair<int, ptex::Texture>> completed;
@@ -1041,54 +1084,22 @@ bool saveAtlasCache(const char* path) {
 }
 
 // ============================================================================
-// Worley循环纹理Cache — 256x32768 RGBA = 32MB, CPU生成耗秒级
+// 独立纹理Cache文件写入 — worker线程自愈写盘 (perlin)
 // 文件格式: [magic(4)] [version(4)] [w(4)] [h(4)] [RGBA data]
 // ============================================================================
-static const uint32_t WORLEY_CACHE_MAGIC = 0x46435752; // "FCWR"
-static const uint32_t WORLEY_CACHE_VERSION = 1;
 
-bool ParticleTextureManager::saveWorleyCache(const char* path) {
-    // 先确保worley数据已生成
-    ensureWorleyCycleTex();
-    // 从GPU回读不方便, 直接重新生成CPU数据用于cache
-    ptex::Texture tex = ptex::generateWorleyCycle(256, 256*128, 42, 10.0f, 1.0f);
+// #1599: worker线程内写cache文件 (与savePerlinCache格式完全一致, magic=FCPL)。调用者保证tex尺寸正确。
+static bool saveTextureCacheFile(const char* path, const ptex::Texture& tex) {
+    if (!tex.valid()) return false;
     FILE* fp = fopen(path, "wb");
-    if (!fp) { dbgPrint("[ptex] saveWorleyCache: 无法创建 %s\n", path); return false; }
-    uint32_t w = 256, h = 256*128;
-    fwrite(&WORLEY_CACHE_MAGIC, 4, 1, fp);
-    fwrite(&WORLEY_CACHE_VERSION, 4, 1, fp);
-    fwrite(&w, 4, 1, fp);
-    fwrite(&h, 4, 1, fp);
-    size_t dataSize = (size_t)w * h * 4;
-    fwrite(tex.data.data(), 1, dataSize, fp);
-    fclose(fp);
-    dbgPrint("[ptex] Worley cache已保存: %s (%dx%d, %.1fMB)\n", path, w, h, dataSize/1048576.0);
-    return true;
-}
-
-bool ParticleTextureManager::loadWorleyCache(const char* path) {
-    FILE* fp = fopen(path, "rb");
     if (!fp) return false;
-    uint32_t magic=0, version=0, w=0, h=0;
-    if (fread(&magic,4,1,fp)!=1 || magic != WORLEY_CACHE_MAGIC) { fclose(fp); return false; }
-    if (fread(&version,4,1,fp)!=1 || version != WORLEY_CACHE_VERSION) { fclose(fp); return false; }
-    if (fread(&w,4,1,fp)!=1 || fread(&h,4,1,fp)!=1) { fclose(fp); return false; }
-    if (w != 256 || h != 256u*128) { fclose(fp); return false; }
-    size_t dataSize = (size_t)w * h * 4;
-    std::vector<uint8_t> data(dataSize);
-    if (fread(data.data(), 1, dataSize, fp) != dataSize) { fclose(fp); return false; }
+    uint32_t magic = 0x4643504C /*"FCPL"*/;
+    uint32_t version = 1, w = (uint32_t)tex.width, h = (uint32_t)tex.height;
+    bool ok = fwrite(&magic, 4, 1, fp) == 1 && fwrite(&version, 4, 1, fp) == 1 &&
+              fwrite(&w, 4, 1, fp) == 1 && fwrite(&h, 4, 1, fp) == 1 &&
+              fwrite(tex.data.data(), 1, tex.data.size(), fp) == tex.data.size();
     fclose(fp);
-    // 直接上传到GPU
-    glGenTextures(1, &worleyCycleTex_);
-    glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.data());
-    glBindTexture(GL_TEXTURE_2D, 0);
-    dbgPrint("[ptex] Worley cache已加载: %s (%dx%d, %.1fMB)\n", path, w, h, dataSize/1048576.0);
-    return true;
+    return ok;
 }
 
 // ============================================================================
@@ -1155,8 +1166,7 @@ bool ParticleTextureManager::loadPerlinCache(const char* path) {
 }
 
 void ParticleTextureManager::generateAllTexCaches() {
-    // 触发worley+perlin生成 (GPU纹理)
-    ensureWorleyCycleTex();
+    // 触发perlin生成 (GPU纹理) (#7658删除worley后仅perlin)
     ensurePerlinNormalTex();
 }
 
@@ -1165,39 +1175,10 @@ bool saveAllTextureCaches(const char* dir) {
     if (!g_particleTextures) return false;
     bool ok = true;
     std::string atlasPath = std::string(dir) + "\\particle_atlas.cache";
-    std::string worleyPath = std::string(dir) + "\\particle_worley.cache";
     std::string perlinPath = std::string(dir) + "\\particle_perlin.cache";
     ok &= g_particleTextures->saveAtlasCache(atlasPath.c_str());
-    ok &= g_particleTextures->saveWorleyCache(worleyPath.c_str());
     ok &= g_particleTextures->savePerlinCache(perlinPath.c_str());
     return ok;
-}
-
-void ParticleTextureManager::ensureWorleyCycleTex() {
-    if (worleyCycleTex_) return;
-    // 尝试从 exe\.cache 目录加载cache
-    char exePath[MAX_PATH];
-    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
-        char* slash = strrchr(exePath, '\\');
-        if (slash) {
-            *slash = '\0';
-            std::string cacheDir = std::string(exePath) + "\\.cache";
-            CreateDirectoryA(cacheDir.c_str(), nullptr);
-            std::string cachePath = cacheDir + "\\particle_worley.cache";
-            if (loadWorleyCache(cachePath.c_str())) return;
-        }
-    }
-    // cache不存在, 实时生成
-    ptex::Texture tex = ptex::generateWorleyCycle(256, 256*128, 42, 10.0f, 1.0f);
-    glGenTextures(1, &worleyCycleTex_);
-    glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, 256, 256*128, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.data.data());
-    glBindTexture(GL_TEXTURE_2D, 0);
-    dbgPrint("[ptex] Worley循环纹理已生成: 256x%d (128帧), tex=%u\n", 256*128, worleyCycleTex_);
 }
 
 void ParticleTextureManager::ensurePerlinNormalTex() {
@@ -1214,54 +1195,76 @@ void ParticleTextureManager::ensurePerlinNormalTex() {
             if (loadPerlinCache(cachePath.c_str())) return;
         }
     }
-    // cache不存在, 实时生成
-    // 预生成256x256 Perlin法线贴图: RGBA = (height, dhdx, dhdy, 1)
-    // shader中一次texture()采样替代3次perlin3D调用
-    // 纹理在UV空间以8个周期/轴tiling(GL_REPEAT), shader按 normalFreq/8 缩放
-    const int W = 256, H = 256;
-    ptex::Texture tex;
-    tex.width = W; tex.height = H;
-    tex.data.resize((size_t)W * H * 4, 0);
-    ptex::PerlinNoise2D perlin(42);
-    // 生成height field: 8个周期/轴, 使用fbm(4 octave)模拟perlin3D的细节
-    std::vector<float> height(W * H);
-    const float freq = 8.0f;
-    for (int y = 0; y < H; y++) {
-        for (int x = 0; x < W; x++) {
-            float fx = (float)x / W * freq;
-            float fy = (float)y / H * freq;
-            height[y * W + x] = ptex::fbm2D(perlin, fx, fy, 4);
-        }
-    }
-    // 计算梯度: 在noise-space中eps = 1/freq = 1/8个周期
-    // dh = (h_neighbor - h) / eps_noise, 其中eps_noise = 1/8 (一个周期距离)
-    // 相邻像素距离 = 1/W个UV, = 1/(W*freq)个noise unit
-    // dh/dx_noise ≈ (h[x+1] - h[x]) * W * freq (差分→导数)
-    const float gradScale = (float)W / freq;  // = 256/8 = 32
-    for (int y = 0; y < H; y++) {
-        for (int x = 0; x < W; x++) {
-            float h = height[y * W + x];
-            float hx = height[y * W + ((x + 1) % W)];
-            float hy = height[((y + 1) % H) * W + x];
-            float dhdx = (hx - h) * gradScale;
-            float dhdy = (hy - h) * gradScale;
-            uint8_t* p = tex.pixel(x, y);
-            p[0] = (uint8_t)(std::clamp(h * 0.5f + 0.5f, 0.0f, 1.0f) * 255);
-            // 梯度范围约[-4,4], 用/4编码到[0,1]
-            p[1] = (uint8_t)(std::clamp(dhdx * 0.25f + 0.5f, 0.0f, 1.0f) * 255);
-            p[2] = (uint8_t)(std::clamp(dhdy * 0.25f + 0.5f, 0.0f, 1.0f) * 255);
-            p[3] = 255;
-        }
-    }
+    // cache不存在, 实时生成 (同步路径: auto-test/CLI cache生成使用)
+    ptex::Texture tex = ptex::generatePerlinNormalCPU();
+    if (!tex.valid()) return;
     glGenTextures(1, &perlinNormalTex_);
     glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.data.data());
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tex.width, tex.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.data.data());
     glBindTexture(GL_TEXTURE_2D, 0);
-    dbgPrint("[ptex] Perlin法线贴图已生成: %dx%d, tex=%u\n", W, H, perlinNormalTex_);
+    dbgPrint("[ptex] Perlin法线贴图已生成: %dx%d, tex=%u\n", tex.width, tex.height, perlinNormalTex_);
+}
+
+// ============================================================================
+// #7658/#1599: Perlin独立纹理异步请求路径 — 防首次cache缺失时主线程卡~2s
+// 状态机: 0未请求 → 1后台生成中 → 2 CPU数据就绪(待GL上传) → 3 GPU就绪
+// ============================================================================
+static std::string texCacheDirOf() {
+    char exePath[MAX_PATH];
+    if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+        char* slash = strrchr(exePath, '\\');
+        if (slash) {
+            *slash = '\0';
+            return std::string(exePath) + "\\.cache";
+        }
+    }
+    return std::string();
+}
+
+void ParticleTextureManager::requestPerlinNormalTexAsync() {
+    if (perlinState_ == 3 || perlinNormalTex_) { perlinState_ = 3; return; }
+    if (perlinState_ == 1 || perlinState_ == 2) return;
+    std::string dir = texCacheDirOf();
+    if (!dir.empty()) {
+        CreateDirectoryA(dir.c_str(), nullptr);
+        if (loadPerlinCache((dir + "\\particle_perlin.cache").c_str())) {
+            perlinState_ = 3;
+            return;
+        }
+    }
+    if (!workerStarted_) startWorker();
+    {
+        std::lock_guard<std::mutex> lk(asyncMutex_);
+        pendingSlots_.push(kSlotPerlinTex);
+        perlinState_ = 1;
+    }
+    asyncCV_.notify_one();
+    dbgPrint("[ptex] Perlin cache缺失 → 后台生成中 (不阻塞主线程)\n");
+}
+
+// flushPendingUploads 开头调用: 拾取状态2的perlin并GL上传 (主线程GL上下文) (#7658删除worley后仅perlin)
+void ParticleTextureManager::uploadPendingIndependents() {
+    ptex::Texture ptexData; int pst = 0;   // 局部变量改名ptexData避免与namespace ptex混淆(原局部名ptex_)
+    {
+        std::lock_guard<std::mutex> lk(asyncMutex_);
+        pst = perlinState_;
+        if (pst == 2) { ptexData = std::move(perlinPending_); perlinPending_ = ptex::Texture(); perlinState_ = 3; }
+    }
+    if (ptexData.valid() && !perlinNormalTex_) {
+        glGenTextures(1,&perlinNormalTex_);
+        glBindTexture(GL_TEXTURE_2D,perlinNormalTex_);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,ptexData.width,ptexData.height,0,GL_RGBA,GL_UNSIGNED_BYTE,ptexData.data.data());
+        glBindTexture(GL_TEXTURE_2D,0);
+        dbgPrint("[ptex] Perlin法线贴图后台就绪并上传GPU: %dx%d, tex=%u\n", ptexData.width, ptexData.height, perlinNormalTex_);
+    }
 }
 
 bool initParticleTextures() {

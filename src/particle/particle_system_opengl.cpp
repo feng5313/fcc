@@ -2233,11 +2233,6 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         loc = myGetUniformLocation(meshProgram_, "uImgRect");
         if (loc >= 0) myUniform4fv(loc, 1, imgRectFbo_);
         bindAtmosMaskUniforms(meshProgram_, 2);
-        // 独立Worley循环纹理 (TEXTURE3)
-        glActiveTexture(GL_TEXTURE0 + 3);
-        glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
-        loc = myGetUniformLocation(meshProgram_, "uWorleyCycleTex");
-        if (loc >= 0) myUniform1i(loc, 3);
         // Perlin法线贴图纹理 (TEXTURE4)
         glActiveTexture(GL_TEXTURE0 + 4);
         glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
@@ -2375,12 +2370,6 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
             if (loc >= 0) myUniform3f(loc, gr, gg, gb);
         }
         bindAtmosMaskUniforms(gpu_->renderProgram, 2);
-        glActiveTexture(GL_TEXTURE0);
-        // 独立Worley循环纹理 (TEXTURE3)
-        glActiveTexture(GL_TEXTURE0 + 3);
-        glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
-        loc = myGetUniformLocation(gpu_->renderProgram, "uWorleyCycleTex");
-        if (loc >= 0) myUniform1i(loc, 3);
         glActiveTexture(GL_TEXTURE0);
 
         // Pass 2a: 闈炲彂鍏?billboard
@@ -2647,11 +2636,6 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         loc = myGetUniformLocation(meshProgram_, "uImgRect");
         if (loc >= 0) myUniform4fv(loc, 1, imgRectFbo_);
         bindAtmosMaskUniforms(meshProgram_, 2);
-        // 独立Worley循环纹理 (TEXTURE3)
-        glActiveTexture(GL_TEXTURE0 + 3);
-        glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
-        loc = myGetUniformLocation(meshProgram_, "uWorleyCycleTex");
-        if (loc >= 0) myUniform1i(loc, 3);
         // Perlin法线贴图纹理 (TEXTURE4)
         glActiveTexture(GL_TEXTURE0 + 4);
         // v37: 各向异性参数 (从第一个emitter读取)
@@ -2767,11 +2751,6 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     }
     bindAtmosMaskUniforms(gpu_->renderProgram, 2);
     glActiveTexture(GL_TEXTURE0);
-    // 独立Worley循环纹理 (TEXTURE3)
-    glActiveTexture(GL_TEXTURE0 + 3);
-    glBindTexture(GL_TEXTURE_2D, worleyCycleTex_);
-    loc = myGetUniformLocation(gpu_->renderProgram, "uWorleyCycleTex");
-    if (loc >= 0) myUniform1i(loc, 3);
     // Perlin法线贴图纹理 (TEXTURE4)
     glActiveTexture(GL_TEXTURE0 + 4);
     glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);

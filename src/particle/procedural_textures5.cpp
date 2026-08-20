@@ -970,4 +970,43 @@ Texture generateWorleyFlow(int width, int height) {
     return t;
 }
 
+// ============================================================================
+// generatePerlinNormalCPU — 256x256 Perlin法线贴图 CPU生成 (#1599)
+// 数据与 ensurePerlinNormalTex/savePerlinCache 完全一致:
+//   RGBA = (height, dhdx, dhdy, 1), 8周期/轴tiling, fbm(4 octave)
+// ============================================================================
+Texture generatePerlinNormalCPU() {
+    const int W = 256, H = 256;
+    Texture tex = makeTex(W, H);
+    PerlinNoise2D perlin(42);
+    // 生成height field: 8个周期/轴, 使用fbm(4 octave)模拟perlin3D的细节
+    std::vector<float> height((size_t)W * H);
+    const float freq = 8.0f;
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            float fx = (float)x / W * freq;
+            float fy = (float)y / H * freq;
+            height[(size_t)y * W + x] = fbm2D(perlin, fx, fy, 4);
+        }
+    }
+    // 梯度: dh/dx_noise ≈ (h[x+1] - h[x]) * W * freq (差分→导数)
+    const float gradScale = (float)W / freq; // = 32
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            float h = height[(size_t)y * W + x];
+            float hx = height[(size_t)y * W + ((x + 1) % W)];
+            float hy = height[(size_t)((y + 1) % H) * W + x];
+            float dhdx = (hx - h) * gradScale;
+            float dhdy = (hy - h) * gradScale;
+            // 梯度范围约[-4,4], 用/4编码到[0,1]
+            setPx(tex, x, y,
+                  clampf(h * 0.5f + 0.5f, 0.0f, 1.0f),
+                  clampf(dhdx * 0.25f + 0.5f, 0.0f, 1.0f),
+                  clampf(dhdy * 0.25f + 0.5f, 0.0f, 1.0f),
+                  1.0f);
+        }
+    }
+    return tex;
+}
+
 } // namespace ptex

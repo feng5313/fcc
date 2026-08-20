@@ -659,6 +659,7 @@ add_executable(fcc WIN32
     src/renderer.cpp
     src/input_handler.cpp
     src/input_events.cpp
+    src/mouse_sampler.cpp
     src/curve.cpp
     src/softbody.cpp
     src/softbody_render.cpp
@@ -708,7 +709,7 @@ if(MSVC)
 endif()
 
 # ============================================================================
-# POST_BUILD: 自动生成所有cache (shader + atlas + worley + perlin + mesh)
+# POST_BUILD: 自动生成所有cache (shader + atlas + perlin + mesh) (#7658删除worley)
 # 每次编译后先删除 .cache 目录, 再运行 --gen-shader-cache 彻底重建
 # ============================================================================
 if(FCC_USE_DX11 AND WIN32)
@@ -718,7 +719,7 @@ if(FCC_USE_DX11 AND WIN32)
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
         # ASCII-only comment (#1591): MSBuild pipes child stdout as raw bytes;
         # localized text breaks when the console code page is not UTF-8.
-        COMMENT "Rebuild .cache (shader/atlas/worley/perlin/mesh)..."
+        COMMENT "Rebuild .cache (shader/atlas/perlin/mesh)..."
         VERBATIM
     )
 endif()

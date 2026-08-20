@@ -75,6 +75,10 @@ struct FccConfig {
       0.001f;             // 力度系数: 力/冲量/阻尼参数 * forceFactor = 实际值
   float sbGravity = 9.8f; // 重力加速度(m/s²): 固定9.8
   int physicsFps = 90;    // 物理引擎固定迭代帧率(与显示帧率无关)
+  // #7641: 鼠标位置「读取+更新到GPU」的统一固定频率(默认90Hz, 设置窗口可配置)。
+  // 由 mousesample 固定步长累加器驱动, 帧率无关。与 physicsFps 完全独立(不耦合),
+  // 即便默认同为90Hz也是两个独立旋钮: 鼠标更新节奏 ≠ 物理迭代节奏。
+  int mouseFps = 90;
   float sbScale = 0.27f;  // 物理缩放: 1 NDC = 此值米
   float sbMass = 16.0f;   // 布料总质量(kg): 单质点质量 = |sbMass| / physDiv²
                           // 负值=浮力效果(重力反转, 粒子向上飘浮)

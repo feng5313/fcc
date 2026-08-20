@@ -25,6 +25,7 @@
 #include "gl_helpers.h"
 #include "image_ops.h"
 #include "input_handler.h"
+#include "mouse_sampler.h"  // #7641 统一鼠标位置采样/平滑（固定频率, 帧率无关）
 #include "log.h"
 #include "preloader.h"
 #include "renderer.h"
@@ -501,6 +502,7 @@ int main(int argc, char **argv) {
 
 #ifdef _WIN32
     processWin32Input(curTime);
+    mousesample::update(curTime); // #7641 统一鼠标采样/平滑(固定频率,帧率无关,与物理帧率无关)
     // maybeDebugCvTest(curTime, debugMode);
     runAutoTest(curTime);
 

@@ -348,8 +348,6 @@ public:
 
     // 碰撞/场景折射纹理
     void setCollisionTexture(uint32_t tex) { collisionTexture_ = tex; }
-    // 独立Worley循环纹理 (TEXTURE3)
-    void setWorleyCycleTex(uint32_t tex) { worleyCycleTex_ = tex; }
     // Perlin法线贴图纹理 (TEXTURE4)
     void setPerlinNormalTex(uint32_t tex) { perlinNormalTex_ = tex; }
     void setPixelCollisionEnabled(bool en) { enablePixelCollision_ = en; }
@@ -538,7 +536,6 @@ private:
 
     // 碰撞系统
     uint32_t collisionTexture_ = 0;
-    uint32_t worleyCycleTex_ = 0;  // 独立Worley循环纹理 (TEXTURE3)
     uint32_t perlinNormalTex_ = 0; // Perkin法线贴图纹理 (TEXTURE4)
     bool enablePixelCollision_ = false;
     int winX_ = 0, winY_ = 0, winW_ = 0, winH_ = 0;

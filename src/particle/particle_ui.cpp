@@ -18,6 +18,7 @@
 #include "softbody_render.h"     // getBreezeForceX/Y, getDirectWindForceX/Y
 #include "texture_cache.h"       // g_pixelCache
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
+#include "mouse_sampler.h"       // #7641 统一鼠标源(固定频率平滑,帧率无关)
 #include <algorithm>
 
 // stbi_write_png for billboard test
@@ -450,8 +451,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
       break;
     case ParticleType::Insect:
       g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
-      g_particleTextures->ensureWorleyCycleTex();
-      g_particleTextures->ensurePerlinNormalTex();
+      // #1599/#7658: perlin改为异步请求 — cache缺失时后台worker生成(不卡主线程~2s),
+      // 就绪前 getPerlinNormalTex()=0, shader采样得0, flush时自动上传GPU+cache自愈 (#7658删除worley)
+      g_particleTextures->requestPerlinNormalTexAsync();
       break;
     default:
       break;
@@ -876,7 +878,6 @@ void ParticleUI::updateAndRender(float dt) {
     g_particleSystem->setCollisionTexture(
         g_collisionSystem->getCollisionTexture());
   }
-  g_particleSystem->setWorleyCycleTex(g_particleTextures->getWorleyCycleTex());
   g_particleSystem->setPerlinNormalTex(g_particleTextures->getPerlinNormalTex());
   // pixelCollision 现已改为 per-emitter 参数, 不再使用全局开关
   // (碰撞纹理仍需上传, per-type 像素碰撞标志由 uploadEmitterData 自动收集)
@@ -1004,8 +1005,10 @@ void ParticleUI::updateAndRender(float dt) {
   // 逆变换(假设鼠标在焦点平面z2=0):
   //   worldY = screenY*ca, worldZ = -screenY*sa
   {
-    float mx = (float)g_viewer.lastMouseX;
-    float my = (float)g_viewer.lastMouseY;
+    // #7641: 统一鼠标源(固定频率平滑,帧率无关,与物理帧率无关); valid=false时回退原始缓存值防非DX路径回归
+    const auto& msmp = mousesample::get();
+    float mx = msmp.valid ? msmp.smX : (float)g_viewer.lastMouseX;
+    float my = msmp.valid ? msmp.smY : (float)g_viewer.lastMouseY;
     // 1) 使用scope rect计算图片中心 (屏幕坐标)
     float sLeft, sTop, sRight, sBottom;
     getScopeRect(sLeft, sTop, sRight, sBottom);
@@ -1024,8 +1027,9 @@ void ParticleUI::updateAndRender(float dt) {
     // 吸引强度 — 鼠标必须在图片范围内才生效
     float effectiveAttract = env.mouseInside ? mouseAttract_ : 0.0f;
     // 鼠标左键状态 — 鼠标在图片范围内才响应点击/长按
-    bool lmbDown =
-        env.mouseInside && ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+    // #7641: 统一按钮读取(替代 GetAsyncKeyState); valid=false时回退异步按键查询防非DX路径回归
+    bool lmbDown = env.mouseInside && (msmp.valid ? msmp.leftDown
+                                                  : ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0));
     // cooldown计时器(左键散开后10秒内不被吸引)
     static float attractCooldown_ = 0.0f;
     static float lmbHoldTime_ = 0.0f;
@@ -2983,8 +2987,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       break;
     case ParticleType::Insect:
       g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
-      g_particleTextures->ensureWorleyCycleTex();
-      g_particleTextures->ensurePerlinNormalTex();
+      // #1599/#7658: 异步请求perlin (防首次cache缺失卡3秒, 见applyTypeDefaults同款注释)
+      g_particleTextures->requestPerlinNormalTexAsync();
       break;
     }
   }
@@ -4039,7 +4043,6 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
   case 16:
     g_particleTextures->ensureSlotsSync(TEX_INSECT_BASE, TEX_INSECT_COUNT);
     g_particleTextures->ensureSlotsSync(TEX_WORLEY_FLOW, 1);
-    g_particleTextures->ensureWorleyCycleTex();
     break;
   }
   g_particleTextures->flushPendingUploads();
@@ -4170,8 +4173,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     sceneImageSource_.clear();
   }
 
-  // 确保worley循环纹理已传递给粒子系统
-  g_particleSystem->setWorleyCycleTex(g_particleTextures->getWorleyCycleTex());
+  // 确保perlin法线贴图已传递给粒子系统 (#7658删除worley)
   g_particleSystem->setPerlinNormalTex(g_particleTextures->getPerlinNormalTex());
 
   // === 设置 test override 参数 (per-emitter, 不再写全局) ===

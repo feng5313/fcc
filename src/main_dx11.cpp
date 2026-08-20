@@ -25,6 +25,7 @@
 #include "image_transform.h"
 #include "input_handler.h"
 #include "input_events.h"
+#include "mouse_sampler.h"  // #7641 统一鼠标位置采样/平滑（固定频率, 帧率无关）
 #include "keybind_system.h"
 #include "log.h"
 #include "platform_time.h"
@@ -1115,11 +1116,7 @@ int main(int argc, char **argv) {
                   std::string atlasPath = cacheDir + "\\particle_atlas.cache";
                   if (particles::saveAtlasCache(atlasPath.c_str()))
                     cliPrint("Atlas cache saved -> %s\n", atlasPath.c_str());
-                  // Worley cache
-                  std::string worleyPath = cacheDir + "\\particle_worley.cache";
-                  if (particles::g_particleTextures->saveWorleyCache(worleyPath.c_str()))
-                    cliPrint("Worley cache saved -> %s\n", worleyPath.c_str());
-                  // Perlin cache
+                  // Perlin cache (#7658删除worley后不再生成)
                   std::string perlinPath = cacheDir + "\\particle_perlin.cache";
                   if (particles::g_particleTextures->savePerlinCache(perlinPath.c_str()))
                     cliPrint("Perlin cache saved -> %s\n", perlinPath.c_str());
@@ -1209,11 +1206,7 @@ int main(int argc, char **argv) {
           std::string p = cacheDir + "\\particle_atlas.cache";
           if (particles::saveAtlasCache(p.c_str()))
             cliPrint("Atlas cache saved -> %s\n", p.c_str());
-          // Worley
-          p = cacheDir + "\\particle_worley.cache";
-          if (particles::g_particleTextures->saveWorleyCache(p.c_str()))
-            cliPrint("Worley cache saved -> %s\n", p.c_str());
-          // Perlin
+          // Perlin (#7658删除worley后不再生成)
           p = cacheDir + "\\particle_perlin.cache";
           if (particles::g_particleTextures->savePerlinCache(p.c_str()))
             cliPrint("Perlin cache saved -> %s\n", p.c_str());
@@ -2805,6 +2798,9 @@ int main(int argc, char **argv) {
     if (!autoTest) processWin32Input(curTime, &inputBreak);
     tInput = inputBreak.kbMouseSec;
     tCursor = inputBreak.cursorSec;
+    // #7641: 统一鼠标采样/平滑 — 固定频率(mouseFps,默认90Hz,与物理帧率无关)帧率无关推进。
+    // 须在 trackCursor(写入 lastMouseX/Y)之后、各 GPU 消费方(水波/粒子)之前调用。
+    mousesample::update(curTime);
     // Esc/菜单退出：绝不能再跑本帧物理/视频/Present（可卡数秒）
     if (g_viewer.shouldExit)
       fccForceExitNow(0, 200);
@@ -4190,8 +4186,9 @@ int main(int argc, char **argv) {
         // 屏幕 → 客户区 → DX backbuffer 像素 (与高度场顶左原点一致)
         float mx = 0.0f, my = 0.0f;
         {
-          POINT pt;
-          if (GetCursorPos(&pt) && g_hwnd && ScreenToClient(g_hwnd, &pt)) {
+          const auto& ms = mousesample::get(); // #7641 统一鼠标源(固定频率平滑,帧率无关),不再各自 GetCursorPos
+          POINT pt{ (LONG)ms.smX, (LONG)ms.smY }; // smX/smY 为屏幕坐标(像素,原点左上)
+          if (g_hwnd && ScreenToClient(g_hwnd, &pt)) {
             RECT rc = {};
             GetClientRect(g_hwnd, &rc);
             float cw = (float)(rc.right - rc.left);
@@ -4203,8 +4200,8 @@ int main(int argc, char **argv) {
           } else {
             float sx = (float)(g_viewer.screenW > 0 ? g_viewer.screenW : g_dx11.width);
             float sy = (float)(g_viewer.screenH > 0 ? g_viewer.screenH : g_dx11.height);
-            mx = (float)g_viewer.lastMouseX * (float)g_dx11.width / sx;
-            my = (float)g_viewer.lastMouseY * (float)g_dx11.height / sy;
+            mx = ms.smX * (float)g_dx11.width / sx;
+            my = ms.smY * (float)g_dx11.height / sy;
           }
         }
         // 鼠标轨迹水波: 只要有水波粒子在跑就启用 (与面板当前选中类型无关)
@@ -4219,7 +4216,7 @@ int main(int argc, char **argv) {
             inside = fxcurvemask::containsScreenPixel(
                 fxcurvemask::Slot::Ripple, mx, my);
           }
-          down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+          down = mousesample::get().leftDown; // #7641 统一按钮读取(替代 GetAsyncKeyState)
         }
         // 声浪系数控制 bassBurst 触发水波的概率; 微风系数控制微风触发水波的概率
         // per-type 独立参数: 由 applyTypeDefaults() 设置默认值, 不再回退全局 g_config

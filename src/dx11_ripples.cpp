@@ -394,9 +394,7 @@ bool s_inited = false;
 int s_shaderGen = 0;
 static constexpr int kShaderGen = 32;
 
-// 轨迹平滑 / 落点 — 图片 UV 空间
-float s_smU = -1, s_smV = -1;
-bool s_smValid = false;
+// 落点基准 — 图片 UV 空间 (#7641: 轨迹平滑/跳变检测已移至 mousesample 统一处理)
 float s_dropU = -1, s_dropV = -1;
 
 struct PendingDrop {
@@ -983,33 +981,12 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     }
     if (frameDt > 0.25) frameDt = 0.25;
 
+    // #7641: 鼠标位置已由 mousesample 统一固定频率平滑(帧率无关,以水波为基准),
+    // mu/mv 直接可用,不再在此内部重复平滑/跳变检测(消除重复代码)。
     float smU = mu, smV = mv;
     if (!onImage) {
-        s_smValid = false;
         s_dropU = s_dropV = -1.0f;
         s_prevX = s_prevY = -1.0f;
-    } else {
-        if (!s_smValid) {
-            s_smU = mu;
-            s_smV = mv;
-            s_smValid = true;
-        } else {
-            float jump = std::sqrt((mu - s_smU) * (mu - s_smU) +
-                                   (mv - s_smV) * (mv - s_smV)) * L;
-            if (jump > 120.0f) {
-                s_smU = mu;
-                s_smV = mv;
-            } else {
-                const float tau = 0.018f;
-                float a = 1.0f - std::exp((float)(-frameDt / tau));
-                if (a < 0.12f) a = 0.12f;
-                if (a > 0.85f) a = 0.85f;
-                s_smU += (mu - s_smU) * a;
-                s_smV += (mv - s_smV) * a;
-            }
-        }
-        smU = s_smU;
-        smV = s_smV;
     }
 
     // 待处理落点 (声浪/雨丝/冰雹): 只处理 triggerTime<=now 的落点
@@ -1040,9 +1017,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // 点击水波和轨迹水波完全独立: 按住鼠标不产生轨迹水波
     if (onImage && allowNewDrops) {
         if (buttonDown && !s_prevDown) {
-            // 点击: 上升沿触发单个水波
-            s_smU = mu;
-            s_smV = mv;
+            // 点击: 上升沿触发单个水波 (smU/smV 已是 mousesample 平滑值, 直接用)
             smU = mu;
             smV = mv;
             dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 0.75f, clickStr, "click", false);
@@ -1236,8 +1211,6 @@ void shutdown() {
     s_shaderGen = 0;
     s_prevX = s_prevY = -1;
     s_prevDown = false;
-    s_smValid = false;
-    s_smU = s_smV = -1;
     s_dropU = s_dropV = -1;
     s_pendingDrops.clear();
     s_simAccum = 0.0;

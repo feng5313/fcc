@@ -42,63 +42,6 @@ Texture generatePerlin(int w, int h, uint32_t seed, float scale, int octaves) {
 }
 
 // ============================================================================
-// 预生成循环Worley噪声纹理 (128x16384): 128帧循环F1场
-//   每帧128x128, 128帧无缝循环动画
-//   每帧相位 = frame/128, 沿圆形轨迹偏移+双线性混合保证无缝循环
-//   FS采样: y轴 fract(time/period) → 自动在128帧间连续循环
-// ============================================================================
-Texture generateWorleyCycle(int w, int h, uint32_t seed,
-                            float density, float jitter) {
-    Texture t = makeTex(w, h);
-    const int frames = h / w;  // 128帧 (h=16384, w=128 → 128)
-    const int frameH = w;      // 每帧高度=128
-
-    for (int y = 0; y < h; y++) {
-        int frame = y / frameH;
-        float phase = (float)frame / frames;  // 0~1 循环相位
-        // 帧间双线性混合: 取相邻两帧相位
-        float phN = frames;  // 帧数
-        float ph4 = phase * 4.0f;  // 4段混合
-        int seg0 = ((int)floorf(ph4)) % 4;
-        int seg1 = (seg0 + 1) % 4;
-        float tMix = ph4 - floorf(ph4);
-        float sm = tMix * tMix * (3.0f - 2.0f * tMix);
-        // 4个基准相位点
-        float basePhases[4] = {0.0f, 0.25f, 0.5f, 0.75f};
-        float p0 = basePhases[seg0];
-        float p1 = basePhases[seg1];
-
-        float fy = (float)(y % frameH) / frameH;
-        for (int x = 0; x < w; x++) {
-            float fx = (float)x / w;
-            // 两相位点的F1值 (使用环形voronoi保证平铺连续)
-            auto worleyAt = [&](float ph) {
-                float a = ph * 6.28318f;
-                float ox = cosf(a) * 0.35f + ph * 0.30f;
-                float oy = sinf(a) * 0.35f + ph * 0.18f;
-                // 坐标映射到gridN×gridN环形空间, density=gridN保证整数单元
-                float gx = (fx + ox) * density;
-                float gy = (fy + oy) * density;
-                int gridN = (int)density;
-                // 环绕到[0,gridN)范围
-                gx = fmodf(gx, (float)gridN); if (gx < 0) gx += gridN;
-                gy = fmodf(gy, (float)gridN); if (gy < 0) gy += gridN;
-                VoronoiResult vr = voronoi2DTiled(gx, gy, gridN, seed, 1.0f);
-                return vr.f1;
-            };
-            float v0 = worleyAt(p0);
-            float v1 = worleyAt(p1);
-            float v = lerp(v0, v1, sm);
-            float norm = clamp01(v / 0.75f);
-            uint8_t* p = t.pixel(x, y);
-            p[0] = p[1] = p[2] = (uint8_t)(norm * 255);
-            p[3] = 255;
-        }
-    }
-    return t;
-}
-
-// ============================================================================
 // 叶形SDF (Signed Distance Field) — 返回正值=内部, 负值=外部
 // 归一化坐标 nx,ny ∈ [-1,1], y正方向=叶尖方向
 // ============================================================================

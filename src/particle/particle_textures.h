@@ -114,12 +114,10 @@ public:
     void flushPendingUploads();
 
     uint32_t getTextureHandle() const { return atlasTexture_; }
-    // 独立Worley循环纹理 (128x16384, 128帧×128px)
-    uint32_t getWorleyCycleTex() const { return worleyCycleTex_; }
-    void ensureWorleyCycleTex();
     // Perlin法线贴图纹理 (256x256, RGB=height/dhdx/dhdy)
     uint32_t getPerlinNormalTex() const { return perlinNormalTex_; }
     void ensurePerlinNormalTex();
+    void requestPerlinNormalTexAsync();
     const ptex::AtlasEntry& getAtlasEntry(int slot) const {
         return atlas_.entries[slot];
     }
@@ -130,13 +128,10 @@ public:
     // Atlas纹理cache
     bool saveAtlasCache(const char* path);
     bool loadAtlasCache(const char* path);
-    // Worley循环纹理cache (256x32768 RGBA = 32MB)
-    bool saveWorleyCache(const char* path);
-    bool loadWorleyCache(const char* path);
     // Perlin法线贴图cache (256x256 RGBA)
     bool savePerlinCache(const char* path);
     bool loadPerlinCache(const char* path);
-    // 生成所有cache(包括worley/perlin), 供 --gen-shader-cache 调用
+    // 生成所有cache(包括perlin), 供 --gen-shader-cache 调用
     void generateAllTexCaches();
 
     // 测试接口: 读取atlas中指定slot的像素数据(RGBA)
@@ -148,7 +143,6 @@ private:
     ptex::TextureAtlas atlas_;
     std::vector<float> atlasUVData_;
     uint32_t atlasTexture_ = 0;
-    uint32_t worleyCycleTex_ = 0;  // 独立Worley循环纹理 (128x16384)
     uint32_t perlinNormalTex_ = 0; // Perlin法线贴图纹理 (256x256)
     bool initialized_ = false;
     bool layoutReady_ = false;       // atlas布局是否已计算
@@ -167,8 +161,15 @@ private:
     std::atomic<bool> shutdownFlag_{false};
     bool workerStarted_ = false;
 
+    // === Perlin 独立纹理异步生成 (#1599: 防首次cache缺失卡主线程) ===
+    // 状态: 0=未请求 1=后台生成中 2=CPU数据就绪(待GL上传) 3=已就绪(GPU)
+    int perlinState_ = 0;
+    ptex::Texture perlinPending_;   // worker产出的CPU像素 (等主线程GL上传)
+    bool perlinSaved_ = false;      // 本次会话是否已把perlin cache写盘(自愈)
+
     void startWorker();
     void workerLoop();
+    void uploadPendingIndependents(); // #1599: 主线程GL上下文拾取/上传perlin
 
     void computeLayout();            // 只计算atlas布局(UV坐标), 不生成像素
     void generateSlotPixels(int slot, ptex::Texture& out); // 生成单个slot的像素
@@ -181,7 +182,7 @@ extern ParticleTextureManager* g_particleTextures;
 bool initParticleTextures();
 void shutdownParticleTextures();
 bool saveAtlasCache(const char* path);
-// 生成所有纹理cache (atlas+worley+perlin), 供 --gen-shader-cache 调用
+// 生成所有纹理cache (atlas+perlin, #7658已删除worley), 供 --gen-shader-cache 调用
 bool saveAllTextureCaches(const char* dir);
 
 } // namespace particles

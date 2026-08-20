@@ -220,11 +220,6 @@ struct PaperParams {
 Texture generatePerlin(int w, int h, uint32_t seed = 1,
                        float scale = 4.0f, int octaves = 5);
 
-// 预生成循环Worley噪声纹理 (256x512): 上半=F1场, 下半=F2场
-// 每帧256x256, 2帧循环动画 (帧间相位偏移保证无缝循环)
-Texture generateWorleyCycle(int w, int h, uint32_t seed = 1,
-                            float density = 8.0f, float jitter = 1.0f);
-
 Texture generateLeaf(const LeafParams& p);
 Texture generatePetal(const PetalParams& p);
 Texture generatePaper(const PaperParams& p);
@@ -256,6 +251,10 @@ Texture generateInsectVariant(int variant, uint32_t seed);
 // Worley流光噪音纹理 (128x128, RGBA, R=F1 G=F2 B=edge A=1)
 // 用于炫彩蝶流光UV动画, 打包进atlas
 Texture generateWorleyFlow(int width, int height);
+
+// Perlin法线贴图CPU生成 (256x256, RGBA = height/dhdx/dhdy/1, 8周期tiling)
+// 与 savePerlinCache/ensurePerlinNormalTex 数据完全一致 (#1599 异步路径共用)
+Texture generatePerlinNormalCPU();
 
 // ============================================================================
 // 纹理图集 (Atlas) — 将多个贴图打包到一个大贴图中

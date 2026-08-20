@@ -4058,7 +4058,6 @@ uniform int uMaskUvLocal;
 uniform vec2 uAtmosCenter;
 uniform vec2 uAtmosDisp;
 uniform vec2 uAtmosCosSin;
-uniform sampler2D uWorleyCycleTex; // 独立Worley循环纹理 (128x16384, 128帧)
 uniform sampler2D uPerlinNormalTex; // 预生成Perlin法线贴图 (256x256, RGBA: R=height, G=dhdx, B=dhdy)
 out vec4 fragColor;
 vec3 fshsl(float h,float l,float s){
@@ -4211,18 +4210,6 @@ float worleyFBM(vec2 uv, float density, int octaves){
   return sum / norm;
 }
 
-
-// === 预生成循环Worley采样 (独立纹理128x16384, 128帧×128px) ===
-// 零实时worley开销, 仅一次纹理采样
-// uv: 采样坐标, time: 时间(秒), period: 循环周期(秒)
-// 返回 F1 值 (0~1, 已归一化)
-float worleyCycleSample(vec2 uv, float time, float period, float speed){
-  float phase = fract(time / max(period, 0.001) * speed);
-  // 纹理: 128宽 x 16384高 (128帧竖直排列, 每帧128px)
-  // y_uv: 0~1 循环 (GPU GL_REPEAT + 线性滤波自动插值帧间)
-  vec2 suv = vec2(uv.x, phase);
-  return texture(uWorleyCycleTex, suv).r;
-}
 
 // === 参数化连续Worley: jitter可控, 连续变化 ===
 // density: 细胞密度, jitter: 特征点抖动(0=规则网格, 1=完全随机)
@@ -6210,8 +6197,8 @@ void main(){
             col = morphoBase;
         }
         // ====================================================================
-        // 炫彩蝶(isv==8): 2D worley流光 + 细胞噪声时间动画 + 光晕溢出
-        // atlas slot 158 提供2D空间细胞纹理, worleyCycleSample 提供时间循环动画调制
+        // 炫彩蝶(isv==8): 用户色基础 + 光晕溢出 (specialGlowHalo)
+        // #7658: 原"2D worley流光+时间循环动画"从未实现(worleyCycleSample零调用), 已删除死代码
         // ====================================================================
         else if(isv == 8){
             // 炫彩蝶默认颜色(紫色C834F5)已在 mesh VS 中写入 vColor(vTexIdx==156 且 hue<0),

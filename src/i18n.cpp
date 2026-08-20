@@ -466,6 +466,7 @@ void I18n::initDefaults() {
     t["布料开关"] = "Local Physics";
     t["重力加速度"] = "Gravity";
     t["物理帧率"] = "Physics FPS";
+    t["鼠标更新频率"] = "Mouse Update FPS";
     t["物理缩放"] = "Physics scale";
     t["布料质量"] = "Soft body mass";
     t["布料网格"] = "Soft body mesh";
@@ -1784,6 +1785,7 @@ void I18n::initDefaults() {
     t["布料开关"] = "ローカル物理";
     t["重力加速度"] = "重力";
     t["物理帧率"] = "物理FPS";
+    t["鼠标更新频率"] = "マウス更新FPS";
     t["物理缩放"] = "物理スケール";
     t["布料质量"] = "ソフト質量";
     t["布料网格"] = "ソフトメッシュ";
@@ -3069,6 +3071,7 @@ void I18n::initDefaults() {
     t["布料开关"] = "Physique locale";
     t["重力加速度"] = "Gravité";
     t["物理帧率"] = "FPS physique";
+    t["鼠标更新频率"] = "FPS souris";
     t["物理缩放"] = "Échelle physique";
     t["布料质量"] = "Masse corps mou";
     t["布料网格"] = "Maillage corps mou";
@@ -4354,6 +4357,7 @@ void I18n::initDefaults() {
     t["布料开关"] = "Lokale Physik";
     t["重力加速度"] = "Schwerkraft";
     t["物理帧率"] = "Physik FPS";
+    t["鼠标更新频率"] = "Maus-FPS";
     t["物理缩放"] = "Physik-Skala";
     t["布料质量"] = "Weichkörpermasse";
     t["布料网格"] = "Weichkörper-Netz";
@@ -5637,6 +5641,7 @@ void I18n::initDefaults() {
     t["布料开关"] = "Física local";
     t["重力加速度"] = "Gravedad";
     t["物理帧率"] = "FPS física";
+    t["鼠标更新频率"] = "FPS ratón";
     t["物理缩放"] = "Escala física";
     t["布料质量"] = "Masa cuerpo blando";
     t["布料网格"] = "Malla cuerpo blando";

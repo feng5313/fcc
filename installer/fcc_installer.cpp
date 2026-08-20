@@ -112,14 +112,17 @@ static void RmDirR(const std::wstring&d){std::wstring pat=d+L"\\*";WIN32_FIND_DA
 // CreateProcessW — returns the real process handle so WaitForSingleObject works correctly.
 // (ShellExecuteExW may return an intermediate shell-launcher handle on modern Windows,
 //  causing WaitForSingleObject to return before fcc.exe actually exits.)
-static bool RunCmd(const std::wstring&exe,const std::wstring&params){
+// Returns the child process exit code; -1 on create failure; -2 on wait timeout.
+static int RunCmd(const std::wstring&exe,const std::wstring&params){
     std::wstring exeDir=exe.substr(0,exe.find_last_of(L'\\'));
     std::wstring cmd=L"\""+exe+L"\" "+params;
     STARTUPINFOW si{};si.cb=sizeof(si);si.dwFlags=STARTF_USESHOWWINDOW;si.wShowWindow=SW_HIDE;
     PROCESS_INFORMATION pi{};
-    if(!CreateProcessW(nullptr,&cmd[0],nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,exeDir.c_str(),&si,&pi))return false;
-    WaitForSingleObject(pi.hProcess,120000);
-    CloseHandle(pi.hProcess);CloseHandle(pi.hThread);return true;}
+    if(!CreateProcessW(nullptr,&cmd[0],nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,exeDir.c_str(),&si,&pi))return -1;
+    DWORD wr=WaitForSingleObject(pi.hProcess,180000);
+    int rc=-2;
+    if(wr==WAIT_OBJECT_0){DWORD code=0;GetExitCodeProcess(pi.hProcess,&code);rc=(int)code;}
+    CloseHandle(pi.hProcess);CloseHandle(pi.hThread);return rc;}
 static bool MkLnk(const std::wstring&tgt,const std::wstring&lnk,const std::wstring&ico){IShellLinkW*sl=0;IPersistFile*pf=0;bool ok=false;CoInitialize(0);if(SUCCEEDED(CoCreateInstance(CLSID_ShellLink,0,CLSCTX_INPROC_SERVER,IID_IShellLinkW,(void**)&sl))){sl->SetPath(tgt.c_str());std::wstring wd=tgt.substr(0,tgt.find_last_of(L'\\'));sl->SetWorkingDirectory(wd.c_str());if(!ico.empty())sl->SetIconLocation(ico.c_str(),0);if(SUCCEEDED(sl->QueryInterface(IID_IPersistFile,(void**)&pf))){if(SUCCEEDED(pf->Save(lnk.c_str(),TRUE)))ok=true;pf->Release();}sl->Release();}CoUninitialize();return ok;}
 static bool IsFccRunning(){
     DWORD myPid=GetCurrentProcessId();
@@ -131,8 +134,17 @@ static bool IsFccRunning(){
         while(Process32NextW(snap,&pe));
     }
     CloseHandle(snap);return found;}
-static void KillFcc(){
+// 定向杀: 只终止运行于安装目标目录的 fcc.exe (按完整路径匹配, 忽略大小写)。
+// 其他目录的 fcc.exe (例如构建目录、开发实例、别的用户安装) 一律不动。
+static void KillFccInDir(const std::wstring&dir){
     DWORD myPid=GetCurrentProcessId();
+    std::wstring want=dir;{
+        // 归一化: 去尾部反斜杠 + 小写
+        while(!want.empty()&&want.back()==L'\\')want.pop_back();
+        for(auto&c:want)if(c>=L'A'&&c<=L'Z')c=(wchar_t)(c-L'A'+L'a');
+    }
+    if(want.empty())return;
+    bool killed=false;
     for(int attempt=0;attempt<3;attempt++){
         HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
         if(snap==INVALID_HANDLE_VALUE)return;
@@ -140,15 +152,30 @@ static void KillFcc(){
         if(Process32FirstW(snap,&pe)){
             do{
                 if(_wcsicmp(pe.szExeFile,L"fcc.exe")!=0||pe.th32ProcessID==myPid)continue;
-                found=true;
-                HANDLE h=OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE,FALSE,pe.th32ProcessID);
-                if(h){TerminateProcess(h,0);WaitForSingleObject(h,3000);CloseHandle(h);}
+                // 取进程可执行文件完整路径
+                HANDLE h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_TERMINATE|SYNCHRONIZE,FALSE,pe.th32ProcessID);
+                if(!h)continue;
+                wchar_t path[MAX_PATH]{};DWORD sz=MAX_PATH;
+                std::wstring exePath;
+                if(QueryFullProcessImageNameW(h,0,path,&sz)){
+                    exePath=path;
+                    // 去文件名 → 只留目录
+                    size_t p=exePath.find_last_of(L'\\');
+                    if(p!=std::wstring::npos)exePath.resize(p);
+                    for(auto&c:exePath)if(c>=L'A'&&c<=L'Z')c=(wchar_t)(c-L'A'+L'a');
+                }
+                if(exePath==want){
+                    found=true;
+                    TerminateProcess(h,0);WaitForSingleObject(h,3000);killed=true;
+                }
+                CloseHandle(h);
             }while(Process32NextW(snap,&pe));
         }
         CloseHandle(snap);
         if(!found)return;
         Sleep(400);
     }
+    (void)killed;
 }
 
 // 覆盖安装前：检测是否启用了桌面背景模式（杀进程后需恢复）
@@ -279,11 +306,39 @@ static bool Extract(HMODULE hM,const EF&ef,const std::wstring&dst){HRSRC hr=Find
 
 // === Install/Uninstall ===
 struct IOpts{bool sc,as,dk,hk;};
+// 校验 cache 生成产物: 3个 particle_*.cache (#7658已删除worley, 不再有particle_worley.cache)
+// + shader_cache 目录下至少一个 .bin
+static bool ShaderCacheComplete(const std::wstring&dir){
+    static const wchar_t* kParts[]={L"particle_atlas.cache",L"particle_perlin.cache",
+                                    L"particle_mesh.cache"};
+    for(const wchar_t* p:kParts){
+        std::wstring f=dir+L"\\.cache\\"+p;
+        DWORD a=GetFileAttributesW(f.c_str());
+        if(a==INVALID_FILE_ATTRIBUTES||(a&FILE_ATTRIBUTE_DIRECTORY))return false;
+    }
+    WIN32_FIND_DATAW fd;std::wstring pat=dir+L"\\.cache\\shader_cache\\*.bin";
+    HANDLE h=FindFirstFileW(pat.c_str(),&fd);
+    if(h==INVALID_HANDLE_VALUE)return false;
+    FindClose(h);return true;
+}
 static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
     if(!MkDirR(dir))return false;
+    // 1) 先定向杀掉安装目标目录的 fcc.exe (只按完整路径匹配, 不杀其他路径实例)
+    //    防止旧进程占用 fcc.exe/占住 .cache 导致覆盖失败或 cache 生成被吞
+    KillFccInDir(dir);
     for(int i=0;i<G_FC;i++)if(!Extract(hM,G_F[i],dir))return false;
     std::wstring exe=dir+L"\\fcc.exe";
-    if(o.sc){RmDirR(dir+L"\\.cache");MkDirR(dir+L"\\.cache\\shader_cache");RunCmd(exe,L"--gen-shader-cache \""+dir+L"\\.cache\\shader_cache\"");}
+    if(o.sc){
+        // 2) 删除老 cache → 3) 生成新 cache; 校验产物, 失败重试1次
+        //    (旧版 RunCmd 不查退出码, gen 偶发失败会被静默吞掉 → 运行时首次水波卡3秒)
+        for(int attempt=0;attempt<2;attempt++){
+            RmDirR(dir+L"\\.cache");MkDirR(dir+L"\\.cache\\shader_cache");
+            int rc=RunCmd(exe,L"--gen-shader-cache \""+dir+L"\\.cache\\shader_cache\"");
+            if(rc==0&&ShaderCacheComplete(dir))break;
+            // 重试前确保目录存在 (失败也保证空 shader_cache, 运行时可自编译)
+            MkDirR(dir+L"\\.cache\\shader_cache");
+        }
+    }
     if(o.as){
         // 根据用户选择的扩展名列表进行关联
         std::wstring extList=BuildSelectedExtsList();
@@ -468,7 +523,7 @@ static LRESULT CALLBACK WndProc(HWND hW,UINT msg,WPARAM wp,LPARAM lp){
                     }
                     // 杀进程前再确认一次（运行中的桌面模式）
                     if(!restoreDesktop)restoreDesktop=ShouldRestoreDesktopWallpaper(instDir);
-                    KillFcc();
+                    KillFccInDir(instDir); // 只杀安装目标目录的实例 (DoInstall 内还会再杀一次兜底)
                 }
                 bool ok=DoInstall(UI.hM,instDir,UI.opts);
                 if(ok&&restoreDesktop)RestartDesktopWallpaper(instDir);
@@ -594,7 +649,7 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
             IOpts o{true,true,true,true}; // shader cache + file assoc + desktop shortcut + screenshot hotkey
             std::wstring instDir=AppDataDir();
             bool restoreDesktop=ShouldRestoreDesktopWallpaper(instDir);
-            if(IsFccRunning())KillFcc(); // silent: force-kill without prompt
+            // silent: 不再全局杀 fcc.exe; DoInstall 内部会定向杀安装目标目录的实例
             bool ok=DoInstall(hI,instDir,o);
             if(ok&&restoreDesktop)RestartDesktopWallpaper(instDir);
             return ok?0:1;

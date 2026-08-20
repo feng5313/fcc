@@ -164,6 +164,8 @@ static json configToJson() {
   j["interaction"]["key_hold_delay"] = g_config.keyHoldDelay;
   j["interaction"]["key_repeat_rate"] = g_config.keyRepeatRate;
   j["interaction"]["small_image_skip_ratio"] = g_config.smallImageSkipRatio;
+  // #7641: 鼠标位置读取+更新到GPU的统一固定频率(与物理帧率无关)
+  j["interaction"]["mouse_update_fps"] = g_config.mouseFps;
   // Physics - softbody
   // 注意: PhysicsParams管理的字段使用gp(全局默认值), 非PhysicsParams字段使用g_config
   j["softbody"]["enabled"] = g_config.sbEnabled;
@@ -394,6 +396,10 @@ static void jsonToConfig(const json &j) {
       get("interaction", "key_repeat_rate", g_config.keyRepeatRate);
   g_config.smallImageSkipRatio = get("interaction", "small_image_skip_ratio",
                                      g_config.smallImageSkipRatio);
+  // #7641: 鼠标更新频率(与物理帧率无关); 越界钳制到合法范围[30,240]防异常值
+  g_config.mouseFps = get("interaction", "mouse_update_fps", g_config.mouseFps);
+  if (g_config.mouseFps < 30) g_config.mouseFps = 30;
+  if (g_config.mouseFps > 240) g_config.mouseFps = 240;
   // Physics
   g_config.sbEnabled = get("softbody", "enabled", g_config.sbEnabled);
   g_config.sbGravity = get("softbody", "gravity", g_config.sbGravity);
@@ -2299,6 +2305,9 @@ void renderSettingsWindow() {
           g_config.defaultResidentMode = d.defaultResidentMode;
           g_config.waitPhysicsReady = d.waitPhysicsReady;
           applyFpsMode(d.fpsMode);
+          // #7641/#7650: 物理帧率/鼠标更新频率随FPS模式组显示于常规标签页, 默认重置一并纳入此处
+          g_config.physicsFps = d.physicsFps;
+          g_config.mouseFps = d.mouseFps;
           g_config.cursorHideDelay = d.cursorHideDelay;
           g_config.uiFontName = d.uiFontName;
           g_config.uiFontSize = d.uiFontSize;
@@ -2343,6 +2352,9 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
       }
+      // #7641/#7650: 物理帧率与鼠标更新频率(帧率无关)从物理标签页移至此处FPS模式下方显示
+      configSliderInt(_("物理帧率"), &g_config.physicsFps, 30, 150);
+      configSliderInt(_("鼠标更新频率"), &g_config.mouseFps, 30, 240);
       configSliderFloat(_("鼠标隐藏延迟(秒,最大=不隐藏)"), &g_config.cursorHideDelay, 0.0f,
                         10.0f, "%.1f");
 
@@ -2675,8 +2687,8 @@ void renderSettingsWindow() {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##cloth"))) {
           FccConfig d{};
+          // #7650: physicsFps已移至常规-FPS模式组(由恢复默认##display重置), 布料重置不再包含
           g_config.sbEnabled = d.sbEnabled; g_config.sbGravity = d.sbGravity;
-          g_config.physicsFps = d.physicsFps;
           g_config.sbMass = d.sbMass; g_config.sbMinMass = d.sbMinMass;
           g_config.sbMeshDivisions = d.sbMeshDivisions; g_config.sbIterations = d.sbIterations;
           g_config.sbDamping = d.sbDamping; g_config.sbStiffness = d.sbStiffness;
@@ -2688,7 +2700,6 @@ void renderSettingsWindow() {
       configCheckbox(_("布料开关"), &g_config.sbEnabled);
       configSliderFloat(_("重力加速度"), &g_config.sbGravity, 0.0f, 19.6f,
                         "%.1f");
-      configSliderInt(_("物理帧率"), &g_config.physicsFps, 30, 150);
 
       configSliderFloat(_("布料质量"), &g_config.sbMass, -120.0f, 120.0f, "%.0f");
       configSliderInt(_("布料网格"), &g_config.sbMeshDivisions, 0, 512);

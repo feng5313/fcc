@@ -10,10 +10,10 @@ rem Set console code page to UTF-8 for correct Chinese output (CMake/fcc)
 chcp 65001 >nul
 
 rem Usage: build.bat [Release|RelWithDebInfo|Debug|install]
-rem Default: RelWithDebInfo (optimized build with PDB for profiling)
+rem Default: Release (optimized production build)
 rem install: Release build + installer EXE + silent install to %%LOCALAPPDATA%%\fcc
 
-set "BUILD_CONFIG=RelWithDebInfo"
+set "BUILD_CONFIG=Release"
 set "BUILD_INSTALLER=0"
 
 if /I "%~1"=="install" (
