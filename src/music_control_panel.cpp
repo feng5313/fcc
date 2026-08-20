@@ -1936,12 +1936,21 @@ bool renderMusicControlPanel() {
             L"Images\0*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp;*.tif;*.tiff\0"
             L"All Files\0*.*\0";
         wchar_t szFile[MAX_PATH] = L"";
+        // #7649: 初始目录=当前查看/编辑图片目录
+        std::string initDir = fileDialogInitialDir();
+        std::wstring initDirW;
+        if (!initDir.empty()) {
+            int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
+            if (wl > 1) { initDirW.resize(wl - 1);
+                MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
+        }
         OPENFILENAMEW ofn = {};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = g_hwnd;
         ofn.lpstrFile = szFile;
         ofn.nMaxFile = MAX_PATH;
         ofn.lpstrFilter = filterW;
+        ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
         ofn.nFilterIndex = 1;
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
         if(GetOpenFileNameW(&ofn)){

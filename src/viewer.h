@@ -367,3 +367,9 @@ struct ViewerState {
 };
 
 extern ViewerState g_viewer;
+
+// #7649: 文件对话框初始目录 — 当前查看/编辑图片所在目录
+// 编辑模式优先编辑对象路径(editorCtx().sourceImagePath), 否则看图当前图片。
+// 返回UTF-8目录路径(带尾分隔符去除; 空=未知→对话框用系统默认)。
+// 对话框常在独立线程打开, 调用方应在主线程先取得快照(本函数读全局状态)。
+std::string fileDialogInitialDir();

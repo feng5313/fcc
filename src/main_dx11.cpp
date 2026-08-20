@@ -119,6 +119,25 @@ namespace fs = std::filesystem;
 // 全局查看器状态
 ViewerState g_viewer;
 
+// #7649: 文件对话框初始目录 — 当前查看/编辑图片所在目录(主线程调用)
+// 编辑模式优先编辑对象路径, 否则看图当前图片; 取目录部分
+std::string fileDialogInitialDir() {
+    std::string path;
+    if (editor::isEditorActive()) {
+        path = editor::editorCtx().sourceImagePath;
+    }
+    if (path.empty() && !g_viewer.images.empty()) {
+        int idx = g_viewer.images.currentIndex();
+        if (idx >= 0 && idx < (int)g_viewer.images.size())
+            path = g_viewer.images.source(idx);
+    }
+    if (path.empty()) path = g_viewer.currentSource;
+    if (path.empty()) return {};
+    auto pos = path.find_last_of("\\/");
+    if (pos == std::string::npos) return {};
+    return path.substr(0, pos);
+}
+
 // 字体注册表全局变量（定义在font_registry.cpp中）
 // g_fontFamilies, g_lyricsDisplayHeight, getLyricsFont 均在 font_registry.cpp
 

@@ -2729,6 +2729,7 @@ bool editorSave(bool saveAs) {
             initDir = (slashPos != std::string::npos) ? ctx.sourceImagePath.substr(0, slashPos) : "";
         }
         if (baseName.empty()) baseName = "image";
+        if (initDir.empty()) initDir = fileDialogInitialDir(); // #7649: 无编辑对象回退当前查看图片目录
         int filterIndex = 0;
         auto r = editorSaveDialog(baseName, initDir, outPath, filterIndex);
         if (r == SaveDialogResult::UnsupportedExt) {

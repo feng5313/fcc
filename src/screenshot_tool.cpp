@@ -10,6 +10,7 @@
 #include "screenshot_tool.h"
 #include "color_popup.h"   // ColorPopupButton4WithPresets
 #include "config.h"
+#include "viewer.h"        // #7649: fileDialogInitialDir
 #include "log.h"
 #include "dx11_context.h"
 #include "render_backend.h"
@@ -1524,12 +1525,21 @@ static void renderScreenshotUI(double dt) {
                 struct tm lt; localtime_s(&lt, &t2);
                 swprintf_s(filename, L"fcc_screenshot_%04d%02d%02d_%02d%02d%02d.png",
                            lt.tm_year+1900, lt.tm_mon+1, lt.tm_mday, lt.tm_hour, lt.tm_min, lt.tm_sec);
+                // #7649: 初始目录=当前查看/编辑图片目录
+                std::string initDir = fileDialogInitialDir();
+                std::wstring initDirW;
+                if (!initDir.empty()) {
+                    int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
+                    if (wl > 1) { initDirW.resize(wl - 1);
+                        MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
+                }
                 OPENFILENAMEW ofn = {};
                 ofn.lStructSize = sizeof(ofn);
                 ofn.hwndOwner = g_ctx.hwnd;
                 ofn.lpstrFilter = L"PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg\0\0";
                 ofn.lpstrFile = filename;
                 ofn.nMaxFile = MAX_PATH;
+                ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
                 ofn.lpstrDefExt = L"png";
                 ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
                 if (GetSaveFileNameW(&ofn)) {

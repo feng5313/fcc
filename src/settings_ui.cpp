@@ -1033,14 +1033,22 @@ void renderContextMenu() {
     auto openFileMenuItem = []() {
 #ifdef _WIN32
       if (ImGui::MenuItem(_("打开..."), nullptr)) {
-        std::thread([]() {
+        std::string initDir = fileDialogInitialDir(); // #7649: 当前图片目录(主线程快照)
+        std::thread([initDir]() {
           CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
           wchar_t szFile[MAX_PATH] = L"";
+          std::wstring initDirW;
+          if (!initDir.empty()) {
+              int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
+              if (wl > 1) { initDirW.resize(wl - 1);
+                  MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
+          }
           OPENFILENAMEW ofn = {};
           ofn.lStructSize = sizeof(ofn);
           ofn.hwndOwner = nullptr;
           ofn.lpstrFile = szFile;
           ofn.nMaxFile = MAX_PATH;
+          ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
           ofn.lpstrFilter = L"媒体文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc;*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.flv;*.webm;*.m4v;*.mpg;*.mpeg;*.ts;*.m2ts;*.3gp;*.vob;*.ogv;*.mts;*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts;*.alac;*.caf;*.cue\0所有文件\0*.*\0";
           ofn.nFilterIndex = 1;
           ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -1080,14 +1088,22 @@ void renderContextMenu() {
       // "打开作为图层..."：选择图片文件插入为图层（支持动画多帧）
       if (ImGui::MenuItem(_("打开为图层..."), nullptr)) {
 #ifdef _WIN32
-        std::thread([]() {
+        std::string initDir = fileDialogInitialDir(); // #7649: 当前图片目录(主线程快照)
+        std::thread([initDir]() {
           CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
           wchar_t szFile[MAX_PATH] = L"";
+          std::wstring initDirW;
+          if (!initDir.empty()) {
+              int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
+              if (wl > 1) { initDirW.resize(wl - 1);
+                  MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
+          }
           OPENFILENAMEW ofn = {};
           ofn.lStructSize = sizeof(ofn);
           ofn.hwndOwner = nullptr;
           ofn.lpstrFile = szFile;
           ofn.nMaxFile = MAX_PATH;
+          ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
           ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc\0所有文件\0*.*\0";
           ofn.nFilterIndex = 1;
           ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;

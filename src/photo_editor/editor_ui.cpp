@@ -1726,13 +1726,22 @@ static void browseAndImportMetadataFile(EditorContext& ctx, const char* nameHint
 #ifdef _WIN32
     // COM对话框需STA线程: 与"打开为图层"一致, 用独立线程
     // #7415: 无类型参数 — 全部文件可选, 导入后按扩展名自动识别音频
-    std::thread([nameStr = std::string(nameHint ? nameHint : ""), targetLayer]() {
+    // #7649: 初始目录=当前查看/编辑图片目录(主线程快照)
+    std::string initDir = fileDialogInitialDir();
+    std::thread([nameStr = std::string(nameHint ? nameHint : ""), targetLayer, initDir]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         wchar_t szFile[MAX_PATH] = L"";
+        std::wstring initDirW;
+        if (!initDir.empty()) {
+            int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
+            if (wl > 1) { initDirW.resize(wl - 1);
+                MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
+        }
         OPENFILENAMEW ofn = {};
         ofn.lStructSize = sizeof(ofn);
         ofn.lpstrFile = szFile;
         ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
         ofn.lpstrFilter = L"所有文件\0*.*\0";
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
         if (GetOpenFileNameW(&ofn)) {
@@ -1820,17 +1829,26 @@ static void drainMetadataImportQueue() {
 static void exportMetadataItemToFile(const fcp::FcpMetadataItem& item) {
 #ifdef _WIN32
     // 音频条目按其名称补常用音频扩展名过滤器; 二进制为任意文件
-    std::thread([name = item.name, type = item.type, bytes = item.data]() {
+    // #7649: 初始目录=当前查看/编辑图片目录(主线程快照)
+    std::string initDir = fileDialogInitialDir();
+    std::thread([name = item.name, type = item.type, bytes = item.data, initDir]() {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         wchar_t szFile[MAX_PATH] = L"";
         // 默认文件名=条目名(音频补.mp3)
         std::string defName = name;
         if (type == "audio" && defName.find('.') == std::string::npos) defName += ".mp3";
         MultiByteToWideChar(CP_UTF8, 0, defName.c_str(), -1, szFile, MAX_PATH);
+        std::wstring initDirW;
+        if (!initDir.empty()) {
+            int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
+            if (wl > 1) { initDirW.resize(wl - 1);
+                MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
+        }
         OPENFILENAMEW ofn = {};
         ofn.lStructSize = sizeof(ofn);
         ofn.lpstrFile = szFile;
         ofn.nMaxFile = MAX_PATH;
+        ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
         ofn.lpstrFilter = (type == "audio")
             ? L"音频文件\0*.mp3;*.flac;*.wav;*.ogg;*.oga;*.m4a;*.aac;*.opus;*.wma;*.ape;*.mka;*.aiff;*.aif;*.amr;*.mid;*.midi;*.ac3;*.dts;*.alac;*.caf;*.cue\0所有文件\0*.*\0"
             : L"所有文件\0*.*\0";
@@ -2246,13 +2264,17 @@ static void panelLockWidthCb(ImGuiSizeCallbackData*data){
 // 另存为逻辑: 有路径直接保存, 无路径先浏览
 #ifdef _WIN32
 // #7425: 另存对话框默认目录=原文件目录(无原文件则不指定, 系统默认)
+// #7649: 无编辑对象(新建画布)时回退当前查看图片目录
 // 返回UTF-8路径(editorSaveDialog内部自行转宽字符)
 static std::string editorSaveInitialDirUtf8(){
     auto& ctx = editorCtx();
-    if (ctx.sourceImagePath.empty()) return std::string();
-    auto slashPos = ctx.sourceImagePath.find_last_of("/\\");
-    std::string dir = (slashPos != std::string::npos) ? ctx.sourceImagePath.substr(0, slashPos) : "";
-    return dir;
+    if (!ctx.sourceImagePath.empty()) {
+        auto slashPos = ctx.sourceImagePath.find_last_of("/\\");
+        std::string dir = (slashPos != std::string::npos) ? ctx.sourceImagePath.substr(0, slashPos) : "";
+        return dir;
+    }
+    // 新建画布无编辑对象: 回退当前查看图片目录(#7649)
+    return fileDialogInitialDir();
 }
 static void handleSaveAs(){
     if(!s_saveAsPath.empty()){
@@ -3274,15 +3296,23 @@ static void renderRightPanel(){
         ImGui::PushID("topOps");
         if(iconBtn(EDI_AddLayer,_("打开为图层..."),bw)){
 #ifdef _WIN32
-            std::thread([]() {
+            std::string initDir = fileDialogInitialDir(); // #7649: 当前图片目录(主线程快照)
+            std::thread([initDir]() {
                 CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
                 // 多选: OFN_ALLOWMULTISELECT, 缓冲区放大
                 wchar_t szFile[32768] = L"";
+                std::wstring initDirW;
+                if (!initDir.empty()) {
+                    int wl = MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, nullptr, 0);
+                    if (wl > 1) { initDirW.resize(wl - 1);
+                        MultiByteToWideChar(CP_UTF8, 0, initDir.c_str(), -1, initDirW.data(), wl); }
+                }
                 OPENFILENAMEW ofn = {};
                 ofn.lStructSize = sizeof(ofn);
                 ofn.hwndOwner = nullptr;
                 ofn.lpstrFile = szFile;
                 ofn.nMaxFile = 32768;
+                ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
                 ofn.lpstrFilter = L"图片文件\0*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.tga;*.tif;*.tiff;*.ico;*.svg;*.pcx;*.cur;*.ani;*.xcur;*.ora;*.fcc\0所有文件\0*.*\0";
                 ofn.nFilterIndex = 1;
                 ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;

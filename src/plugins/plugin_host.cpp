@@ -2237,6 +2237,8 @@ static const char* cb_file_save_dialog(const char* filter, const char* defaultNa
     // Use Wide (Unicode) API to correctly handle non-ASCII file names
     std::wstring filterW = utf8MultiToWide(filter ? filter : "All Files\0*.*\0");
     std::wstring defaultNameW = utf8ToWide(defaultName);
+    // #7649: 初始目录=当前查看/编辑图片目录
+    std::wstring initDirW = utf8ToWide(fileDialogInitialDir().c_str());
 
     wchar_t szFile[MAX_PATH] = L"";
     if (!defaultNameW.empty())
@@ -2248,6 +2250,7 @@ static const char* cb_file_save_dialog(const char* filter, const char* defaultNa
     ofn.lpstrFile      = szFile;
     ofn.nMaxFile       = MAX_PATH;
     ofn.lpstrFilter    = filterW.c_str();
+    ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
     ofn.nFilterIndex   = 1;
     ofn.Flags          = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
     if (GetSaveFileNameW(&ofn)) {
@@ -2261,6 +2264,8 @@ static const char* cb_file_open_dialog(const char* filter) {
 #ifdef _WIN32
     // Use Wide (Unicode) API to correctly handle non-ASCII file names
     std::wstring filterW = utf8MultiToWide(filter ? filter : "All Files\0*.*\0");
+    // #7649: 初始目录=当前查看/编辑图片目录
+    std::wstring initDirW = utf8ToWide(fileDialogInitialDir().c_str());
 
     wchar_t szFile[MAX_PATH] = L"";
 
@@ -2270,6 +2275,7 @@ static const char* cb_file_open_dialog(const char* filter) {
     ofn.lpstrFile      = szFile;
     ofn.nMaxFile       = MAX_PATH;
     ofn.lpstrFilter    = filterW.c_str();
+    ofn.lpstrInitialDir = initDirW.empty() ? nullptr : initDirW.c_str();
     ofn.nFilterIndex   = 1;
     ofn.Flags          = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
     if (GetOpenFileNameW(&ofn)) {
