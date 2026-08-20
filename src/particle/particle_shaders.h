@@ -1934,6 +1934,11 @@ void main() {
 // === v58b: mesh pass 深度排序 (bitonic) — 透明粒子绘制顺序稳定, 消除交叠闪烁 ===
 // 键 = -pos.z → 升序 = z降序 = 远(z大)在前 → 实例0先画远处, over混合正确
 // (引擎深度: z大=远; 透明over要求远先画近后画)
+// #1618: 云雾(t11)排序键全局垫底 — 云雾粒子巨大(size可达~1000px)且与烟雾(t12)
+// 发射域 z 完全重叠(posZ=0,sizeZ=200), bitonic按z交错 → 云雾随机后画大面
+// 积覆盖烟雾(遮挡跳变)。给t11键加 -1e6 偏置(远超任何|z|≈几千的发射域):
+// 云雾永远最先绘制(垫底), 被烟雾及其他mesh类粒子正确覆盖; 渲染几何不变
+// (不移动世界z, 体积粒子perspFactor=1/(1+z*0.0005)移动z会改变大小)。
 // 前置: kCS_FillSentinel 已把 [meshAlive, uPadded) 物理填哨兵 → 本CS纯排序,
 // 有效条目永不出数组(中间降序run里哨兵上浮无害, 最终升序必沉尾), VS过滤哨兵
 static const char *kCS_MeshSort = R"GLSL(#version 430 core
@@ -1954,8 +1959,11 @@ void main() {
     bool ascending = (i & k) == 0u;
     uint ai = meshIdx[i];
     uint al = meshIdx[l];
-    float ka = (ai == 0xffffffffu) ? 1e30 : -particles[ai].posSize.z;  // 负z升序=z降序=远→近
-    float kl = (al == 0xffffffffu) ? 1e30 : -particles[al].posSize.z;
+    // #1618: t11云雾键=-z-1e6 恒小于其他类型 → 云雾沉到列表最前(最先绘制,在最底层)
+    float ka = (ai == 0xffffffffu) ? 1e30
+             : -particles[ai].posSize.z - ((uint(particles[ai].typeColor.x)==11u) ? 1e6 : 0.0);
+    float kl = (al == 0xffffffffu) ? 1e30
+             : -particles[al].posSize.z - ((uint(particles[al].typeColor.x)==11u) ? 1e6 : 0.0);
     if ((ka > kl) == ascending) {
         meshIdx[i] = al;
         meshIdx[l] = ai;
