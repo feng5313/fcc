@@ -1,10 +1,12 @@
 // ============================================================================
 // fcc MPV Plugin — 音乐歌词加载与同步显示
 // 支持内嵌歌词(mpv metadata)和外部LRC文件，多源切换
+// 编码检测(#1603): 统一使用共享模块 text_encoding（系统ANSI代码页 + UTF-8 自动识别）
 // ============================================================================
 #include "music_lyrics.h"
 #include "video_player.h"
 #include "../log.h"
+#include "text_encoding.h"   // textDetectToUTF8 / textUtf8ToWide
 
 #include <cstdio>
 #include <cstring>
@@ -19,188 +21,13 @@
 #include <windows.h>
 #endif
 
-// ── 辅助：检测字符串是否为合法 UTF-8 ──
-static bool isValidUTF8(const std::string& s) {
-    size_t i = 0;
-    while (i < s.size()) {
-        unsigned char c = (unsigned char)s[i];
-        if (c <= 0x7F) {
-            // ASCII
-            i++;
-        } else if ((c & 0xE0) == 0xC0) {
-            // 2-byte: 110xxxxx 10xxxxxx
-            if (i + 1 >= s.size()) return false;
-            unsigned char c2 = (unsigned char)s[i + 1];
-            if ((c2 & 0xC0) != 0x80) return false;
-            // 拒绝 overlong: 编码值必须 >= 0x80
-            if (c <= 0xC1) return false;
-            i += 2;
-        } else if ((c & 0xF0) == 0xE0) {
-            // 3-byte: 1110xxxx 10xxxxxx 10xxxxxx
-            if (i + 2 >= s.size()) return false;
-            unsigned char c2 = (unsigned char)s[i + 1];
-            unsigned char c3 = (unsigned char)s[i + 2];
-            if ((c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80) return false;
-            // 拒绝 overlong 和 UTF-16 代理对 (U+D800–U+DFFF)
-            unsigned cp = ((c & 0x0F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F);
-            if (cp < 0x800) return false;
-            if (cp >= 0xD800 && cp <= 0xDFFF) return false;
-            i += 3;
-        } else if ((c & 0xF8) == 0xF0) {
-            // 4-byte: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
-            if (i + 3 >= s.size()) return false;
-            unsigned char c2 = (unsigned char)s[i + 1];
-            unsigned char c3 = (unsigned char)s[i + 2];
-            unsigned char c4 = (unsigned char)s[i + 3];
-            if ((c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80 || (c4 & 0xC0) != 0x80) return false;
-            // 拒绝 overlong 和 > U+10FFFF
-            unsigned cp = ((c & 0x07) << 18) | ((c2 & 0x3F) << 12) |
-                          ((c3 & 0x3F) << 6) | (c4 & 0x3F);
-            if (cp < 0x10000) return false;
-            if (cp > 0x10FFFF) return false;
-            i += 4;
-        } else {
-            // 非法 UTF-8 起始字节 (0x80-0xBF 孤立延续字节, 或 0xF8+)
-            return false;
-        }
-    }
-    return true;
-}
+// 旧本地实现 (isValidUTF8/isValidGBK/gbkToUTF8/utf16ToUTF8/utf8ToWide/
+// detectAndConvertToUTF8) 已迁移至共享模块 src/text_encoding.cpp
+// utf8ToWide → 共享模块 textUtf8ToWide；utf16ToUTF8 → textWideToUtf8
 
-// ── 辅助：检测字节序列是否为合法 GBK ──
-// GBK 编码规则: 单字节 0x00-0x7F (ASCII), 双字节 首字节 0x81-0xFE 次字节 0x40-0xFE (不含0x7F)
-static bool isValidGBK(const std::string& s) {
-    size_t i = 0;
-    int multiByteCount = 0;
-    while (i < s.size()) {
-        unsigned char c = (unsigned char)s[i];
-        if (c <= 0x7F) {
-            // ASCII
-            i++;
-        } else if (c >= 0x81 && c <= 0xFE) {
-            // 双字节首字节
-            if (i + 1 >= s.size()) return false;
-            unsigned char c2 = (unsigned char)s[i + 1];
-            if (c2 < 0x40 || c2 > 0xFE || c2 == 0x7F) return false;
-            i += 2;
-            multiByteCount++;
-        } else {
-            // 非法字节
-            return false;
-        }
-    }
-    // 至少包含一个多字节字符才有意义做 GBK 转换
-    return multiByteCount > 0;
-}
-
-#ifdef _WIN32
-// ── 辅助：GBK(CP936) → UTF-8 转换 (Win32 API) ──
-static std::string gbkToUTF8(const std::string& gbk) {
-    if (gbk.empty()) return gbk;
-    // GBK → UTF-16
-    int wlen = MultiByteToWideChar(936, MB_ERR_INVALID_CHARS,
-                                   gbk.data(), (int)gbk.size(),
-                                   nullptr, 0);
-    if (wlen <= 0) return "";  // 转换失败
-    std::wstring wstr(wlen, L'\0');
-    MultiByteToWideChar(936, MB_ERR_INVALID_CHARS,
-                        gbk.data(), (int)gbk.size(),
-                        &wstr[0], wlen);
-    // UTF-16 → UTF-8
-    int ulen = WideCharToMultiByte(CP_UTF8, 0,
-                                   wstr.data(), (int)wstr.size(),
-                                   nullptr, 0, nullptr, nullptr);
-    if (ulen <= 0) return "";
-    std::string utf8(ulen, '\0');
-    WideCharToMultiByte(CP_UTF8, 0,
-                        wstr.data(), (int)wstr.size(),
-                        &utf8[0], ulen, nullptr, nullptr);
-    return utf8;
-}
-
-// ── 辅助：UTF-16 → UTF-8 转换 (Win32 API) ──
-static std::string utf16ToUTF8(const wchar_t* ws, size_t len) {
-    if (!ws || len == 0) return "";
-    int ulen = WideCharToMultiByte(CP_UTF8, 0,
-                                   ws, (int)len,
-                                   nullptr, 0, nullptr, nullptr);
-    if (ulen <= 0) return "";
-    std::string utf8(ulen, '\0');
-    WideCharToMultiByte(CP_UTF8, 0,
-                        ws, (int)len,
-                        &utf8[0], ulen, nullptr, nullptr);
-    return utf8;
-}
-
-// ── 辅助：UTF-8 → UTF-16(wstring) 转换 (Win32 API) ──
-// 用于将 UTF-8 文件路径转换为 CreateFileW 所需的宽字符路径
-static std::wstring utf8ToWide(const char* utf8, int len = -1) {
-    if (!utf8 || (len < 0 && utf8[0] == '\0')) return L"";
-    if (len < 0) len = (int)strlen(utf8);
-    if (len == 0) return L"";
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, len, nullptr, 0);
-    if (wlen <= 0) return L"";
-    std::wstring wstr(wlen, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8, len, &wstr[0], wlen);
-    return wstr;
-}
-#endif
-
-// ── 辅助：自动检测编码并转换为 UTF-8 ──
-// 检测顺序: BOM → UTF-8 验证 → GBK 转换 → 原始回退
+// ── 辅助：自动检测编码并转换为 UTF-8（#1603: 委托共享模块，系统ANSI代码页+UTF-8）──
 static std::string detectAndConvertToUTF8(const std::string& raw) {
-    if (raw.empty()) return raw;
-
-    // 1. 检测 UTF-8 BOM
-    if (raw.size() >= 3 &&
-        (unsigned char)raw[0] == 0xEF &&
-        (unsigned char)raw[1] == 0xBB &&
-        (unsigned char)raw[2] == 0xBF) {
-        return raw.substr(3);
-    }
-
-#ifdef _WIN32
-    // 2. 检测 UTF-16 LE BOM
-    if (raw.size() >= 2 &&
-        (unsigned char)raw[0] == 0xFF &&
-        (unsigned char)raw[1] == 0xFE) {
-        const wchar_t* ws = (const wchar_t*)(raw.data() + 2);
-        size_t wlen = (raw.size() - 2) / sizeof(wchar_t);
-        return utf16ToUTF8(ws, wlen);
-    }
-    // 3. 检测 UTF-16 BE BOM
-    if (raw.size() >= 2 &&
-        (unsigned char)raw[0] == 0xFE &&
-        (unsigned char)raw[1] == 0xFF) {
-        // UTF-16 BE: 需逐字节交换后转换
-        size_t wlen = (raw.size() - 2) / 2;
-        std::wstring swapped;
-        swapped.reserve(wlen);
-        for (size_t i = 2; i + 1 < raw.size(); i += 2) {
-            wchar_t ch = ((unsigned char)raw[i] << 8) | (unsigned char)raw[i + 1];
-            swapped.push_back(ch);
-        }
-        return utf16ToUTF8(swapped.data(), swapped.size());
-    }
-#endif
-
-    // 4. 验证是否为合法 UTF-8（无需转换）
-    if (isValidUTF8(raw)) {
-        return raw;
-    }
-
-#ifdef _WIN32
-    // 5. 尝试 GBK 解码
-    if (isValidGBK(raw)) {
-        std::string converted = gbkToUTF8(raw);
-        if (!converted.empty()) {
-            return converted;
-        }
-    }
-#endif
-
-    // 6. 全部失败：原样返回（best effort）
-    return raw;
+    return textDetectToUTF8(raw);
 }
 
 // ── 辅助：UTF-8安全的字符串trim ──
@@ -289,34 +116,9 @@ bool MusicLyrics::detectLRCFile(const std::string& musicPath) {
     const char* exts[] = {".lrc", ".LRC", ".Lrc"};
     for (int i = 0; i < 3; i++) {
         std::string lrcPath = basePath + exts[i];
-#ifdef _WIN32
-        // 使用 CreateFileW + UTF-8→UTF-16 路径转换，正确处理非 ASCII 路径（如中文目录/文件名）
-        std::wstring wlrcPath = utf8ToWide(lrcPath.c_str(), (int)lrcPath.size());
-        HANDLE h = CreateFileW(wlrcPath.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL,
-                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (h == INVALID_HANDLE_VALUE) continue;
-        DWORD sz = GetFileSize(h, NULL);
-        if (sz == INVALID_FILE_SIZE || sz == 0) { CloseHandle(h); continue; }
+        // 读取 LRC 文件（宽字符路径 + 编码自动检测: BOM/UTF-8/系统ANSI → UTF-8）
         std::string content;
-        content.resize(sz);
-        DWORD read_ = 0;
-        ReadFile(h, &content[0], sz, &read_, NULL);
-        CloseHandle(h);
-#else
-        FILE* f = fopen(lrcPath.c_str(), "rb");
-        if (!f) continue;
-        fseek(f, 0, SEEK_END);
-        long sz = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        if (sz <= 0) { fclose(f); continue; }
-        std::string content;
-        content.resize(sz);
-        size_t read_ = fread(&content[0], 1, sz, f);
-        content.resize(read_);
-        fclose(f);
-#endif
-        // 自动检测编码并转换为 UTF-8（支持 UTF-8/UTF-16/GBK）
-        content = detectAndConvertToUTF8(content);
+        if (!textReadFileAuto(lrcPath, content) || content.empty()) continue;
 
         Source src;
         src.label = "LRC";

@@ -1547,6 +1547,9 @@ int main(int argc, char **argv) {
   ap.add_argument("--webm-selftest")
       .flag()
       .help("WebM(AV1) 编解码自测（编码往返/探测/变长帧时长）");
+  ap.add_argument("--encoding-selftest")
+      .flag()
+      .help("文本编码自动检测自测（BOM/UTF-8/系统ANSI，CUE/LRC乱码，#1603）");
   ap.add_argument("--edit-fcp-test")
       .flag()
       .help("编辑器fcp动画模式端到端自测（加载/动画模式/预览/保存往返）");
@@ -1631,6 +1634,12 @@ int main(int argc, char **argv) {
   // ---- WebM(AV1) 编解码自测：编码往返(硬编优先)/探测/变长帧时长 ----
   if (ap.is_used("--webm-selftest")) {
     int fails = webmSelftestMain(pathToUtf8(fs::current_path()));
+    fccForceExitNow(fails == 0 ? 0 : 1);
+  }
+
+  // ---- 文本编码自动检测自测 (#1603): CUE/LRC 乱码修复验证 ----
+  if (ap.is_used("--encoding-selftest")) {
+    int fails = encodingSelftestMain(pathToUtf8(fs::current_path()));
     fccForceExitNow(fails == 0 ? 0 : 1);
   }
 

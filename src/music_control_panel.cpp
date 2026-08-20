@@ -18,6 +18,7 @@
 #include "keybind_system.h"
 #include "fcc_version.h"
 #include "font_registry.h"
+#include "text_encoding.h"   // #1603: CUE/LRC 编码自动检测（系统ANSI+UTF-8）
 #include "plugins/plugin_host.h"
 
 #ifdef _WIN32
@@ -438,26 +439,13 @@ static bool isCueFile(const char* path) {
 }
 
 // 解析 CUE 文本文件（纯文本，不依赖 mpv/libmpv）
+// #1603: 编码自动检测 — BOM(UTF-8/UTF-16) / 严格UTF-8验证 / 系统ANSI代码页(GetACP)
 static void parseCueFile(const std::string& cuePath) {
     s_cueParsedPath = cuePath;
     s_cueTracks.clear();
-    std::ifstream f;
-#ifdef _WIN32
-    {
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, cuePath.c_str(), -1, nullptr, 0);
-        std::wstring wp(wlen > 0 ? wlen - 1 : 0, 0);
-        if (wlen > 1) MultiByteToWideChar(CP_UTF8, 0, cuePath.c_str(), -1, wp.data(), wlen);
-        f.open(wp);
-    }
-#else
-    f.open(cuePath);
-#endif
-    if (!f) return;
-    std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    f.close();
-    const char* p = content.c_str();
-    // 跳过 UTF-8 BOM
-    if ((unsigned char)p[0]==0xEF && (unsigned char)p[1]==0xBB && (unsigned char)p[2]==0xBF) p += 3;
+    std::string content;
+    if (!textReadFileAuto(cuePath, content)) return;
+    const char* p = content.c_str();  // textReadFileAuto 已去 BOM 并转 UTF-8
     CueTrack cur;
     bool inTrack = false;
     const char* line = p;
@@ -2040,31 +2028,9 @@ bool renderMusicControlPanel() {
             } else {
                 lrcPath = curPath + ".lrc";
             }
-            // 读取 .lrc 文件 (Windows: UTF-8→UTF-16 宽字符路径以支持中文)
+            // 读取 .lrc 文件（宽字符路径 + 编码自动检测，#1603）
             std::string lrcContent;
-            bool lrcLoaded = false;
-#ifdef _WIN32
-            int wlen = MultiByteToWideChar(CP_UTF8, 0, lrcPath.c_str(), -1, nullptr, 0);
-            if(wlen > 0){
-                std::wstring wlrcPath(wlen, 0);
-                MultiByteToWideChar(CP_UTF8, 0, lrcPath.c_str(), -1, &wlrcPath[0], wlen);
-                std::ifstream lrcFile(wlrcPath.c_str(), std::ios::binary);
-                if(lrcFile.is_open()){
-                    lrcContent.assign((std::istreambuf_iterator<char>(lrcFile)),
-                                      std::istreambuf_iterator<char>());
-                    lrcFile.close();
-                    lrcLoaded = true;
-                }
-            }
-#else
-            std::ifstream lrcFile(lrcPath, std::ios::binary);
-            if(lrcFile.is_open()){
-                lrcContent.assign((std::istreambuf_iterator<char>(lrcFile)),
-                                  std::istreambuf_iterator<char>());
-                lrcFile.close();
-                lrcLoaded = true;
-            }
-#endif
+            bool lrcLoaded = textReadFileAuto(lrcPath, lrcContent);
             if(lrcLoaded && !lrcContent.empty()){
                 v.showToast(_("正在保存歌词..."));
                 // 在后台线程保存（文件IO可能较慢）

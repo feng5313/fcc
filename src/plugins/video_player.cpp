@@ -6,6 +6,7 @@
 #include "midi_parser.h"
 #include "../log.h"
 #include "../cpu_idle.h"
+#include "../text_encoding.h"  // #1603: textSystemACP
 
 // DLL 内日志 (直接写 stderr, 不受主程序 g_debugEnabled 影响)
 extern void pluginLog(const char* fmt, ...);
@@ -562,9 +563,13 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     mpv_set_option_string(m_mpv, "audio-wait-open", "1");
     // AO 初始化失败时落到 null（而非无 AO），便于检测并在设备恢复后 ao-reload
     mpv_set_option_string(m_mpv, "audio-fallback-to-null", "yes");
-    // 字幕编码自动检测：auto(uchardet) → utf8 → gbk 回退链
-    // 确保非 UTF-8 的中文字幕文件（GBK/GB2312）能正确解码
-    mpv_set_option_string(m_mpv, "sub-codepage", "auto:utf8:gbk");
+    // 字幕编码自动检测（#1603: i18n）: auto(uchardet) → utf8 → 系统ANSI代码页回退
+    // 确保非 UTF-8 的字幕文件（系统编码，如中文GB2312/Big5/日文SJIS）能正确解码
+    {
+        char cpOpt[48];
+        snprintf(cpOpt, sizeof(cpOpt), "auto:utf8:%d", textSystemACP());
+        mpv_set_option_string(m_mpv, "sub-codepage", cpOpt);
+    }
     if (standby) {
         // 预读槽保持静音，晋升为播放槽后再恢复音量
         mpv_set_option_string(m_mpv, "volume", "0");

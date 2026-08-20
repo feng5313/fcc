@@ -668,6 +668,8 @@ add_executable(fcc WIN32
     src/image_list.cpp
     src/video_control_panel.cpp
     src/music_control_panel.cpp
+    src/text_encoding.cpp       # #1603: 文本编码自动检测（CUE/LRC）
+    src/encoding_selftest.cpp   # #1603: --encoding-selftest 自测
     src/plugins/plugin_host.cpp
     src/i18n.cpp
     src/settings_ui.cpp

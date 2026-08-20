@@ -21,3 +21,7 @@ int fcpAnimSelftestMain(const std::string& workDir);
 // WebM(AV1) 编解码自测: 编码往返(硬编优先回退软编)/探测/变长帧时长
 // 返回失败数 (0=全通过)
 int webmSelftestMain(const std::string& workDir);
+
+// 文本编码自动检测自测 (#1603): BOM/UTF-8验证/系统ANSI转换/DBCS校验/清洗/磁盘往返
+// 返回失败数 (0=全通过)
+int encodingSelftestMain(const std::string& workDir);

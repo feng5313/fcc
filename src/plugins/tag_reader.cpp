@@ -27,6 +27,7 @@
 
 // #1591: log 输出默认关闭 — 统一走 dbgPrint（受 --debug/--log/--test-all/--auto-test 控制）
 #include "../log.h"
+#include "../text_encoding.h"  // #1603: textTryACP（ID3 encoding=0 系统编码识别）
 #define TAG_LOG(fmt, ...) dbgPrint("[TagReader] " fmt "\n", ##__VA_ARGS__)
 
 // ---------------------------------------------------------------------------
@@ -107,6 +108,22 @@ static std::string decodeID3Text(const uint8_t* data, size_t len, uint8_t encodi
     }
 
     if (encoding == 0) {
+        // 规范说是 ISO-8859-1，但中文工具普遍把系统编码(GBK/Big5/SJIS)字节塞进
+        // encoding=0 帧。先尝试系统 ANSI 代码页（DBCS 结构校验保证只有真正的
+        // 双字节序列才命中，纯 Latin-1 文本不受影响），失败再按 Latin-1 (#1603)。
+#ifdef _WIN32
+        {
+            // 仅当存在 >= 0x80 的字节才有歧义，全 ASCII 直接返回
+            bool hasHigh = false;
+            for (size_t i = 0; i < len; i++)
+                if (data[i] >= 0x80) { hasHigh = true; break; }
+            if (hasHigh) {
+                std::string raw((const char*)data, len);
+                std::string acp = textTryACP(raw);
+                if (!acp.empty()) return acp;
+            }
+        }
+#endif
         // ISO-8859-1 → convert to UTF-8
         std::string result;
         result.reserve(len * 2);

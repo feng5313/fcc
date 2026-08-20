@@ -21,6 +21,7 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/midi_parser.cpp
     src/image_meta.cpp
     src/log.cpp
+    src/text_encoding.cpp   # #1603: LRC/内嵌歌词编码自动检测（系统ANSI+UTF-8）
 )
 add_library(fcc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})
 target_include_directories(fcc_mpv_plugin PRIVATE src 3rd 3rd/mpv/include)
