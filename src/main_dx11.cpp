@@ -4102,7 +4102,19 @@ int main(int argc, char **argv) {
       }
 
       // Full-image ripples: 内容可上屏且粒子异步收尾完成后才跑
-      if (contentReady && s_partFinishStage >= 4 && dx11ripples::shouldRun()) {
+      // #7633 编辑器激活时暂停水波(与物理/柔体/粒子一致):
+      //   - 进入编辑瞬间清除高度场, 避免退出时残留波纹
+      //   - 编辑期间持续排空声场冲击队列(airwave仍可能运行), 避免退出时集中爆发
+      static bool s_ripplePrevEditorActive = false;
+      const bool rippleEditorActive = editor::isEditorActive();
+      if (rippleEditorActive) {
+        if (!s_ripplePrevEditorActive)
+          dx11ripples::clearHeightField();   // 进入编辑模式瞬间: 立即清除水波高度场
+        plugins().consumeSoundFieldImpacts(); // 编辑期间持续排空(丢弃), 防退出爆发
+      }
+      s_ripplePrevEditorActive = rippleEditorActive;
+      if (contentReady && s_partFinishStage >= 4 && !rippleEditorActive &&
+          dx11ripples::shouldRun()) {
         dx11ripples::Params rp;
         rp.perspective = 0.0f; // 初始化为0, 由emitter vfxE取max覆盖 (默认值1.0会导致透视永远固定)
         bool hasRippleEmitter = false;

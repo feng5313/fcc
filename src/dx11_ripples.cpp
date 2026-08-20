@@ -1217,6 +1217,18 @@ void requestSoftReset(float durationSec, float decayVfxD) {
              durationSec, decayVfxD, damp, s_softResetDeadline);
 }
 
+void clearHeightField() {
+    if (!g_dx11.context) return;
+    // 清零双高度场 RTV (ping-pong 两块都要清, 否则读/写块残留)
+    float clear[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 2; i++) {
+        if (s_heightRtv[i]) g_dx11.context->ClearRenderTargetView(s_heightRtv[i], clear);
+    }
+    // 清空待处理落点 + 取消进行中的软重置 (已整体清零, 无需再走衰减)
+    s_pendingDrops.clear();
+    s_softResetActive = false;
+}
+
 void shutdown() {
     destroyHeight();
     destroyScene();

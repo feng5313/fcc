@@ -67,6 +67,11 @@ void injectDelayedDrops(int count, float radiusPx, float strength,
 /// \param decayVfxD    衰减速度（vfxD 空间: 0=不衰减, 0.6=标准0.995, 1.5=最大0.92）
 void requestSoftReset(float durationSec, float decayVfxD);
 
+/// 立即清除水波高度场与待处理落点(用于进入图片编辑模式等场景):
+/// 清零双高度场 RTV + 清空 pendingDrops + 取消进行中的软重置,
+/// 使退出编辑模式时不残留波纹。需在 DX context 可用时调用(渲染循环内)。
+void clearHeightField();
+
 void shutdown();
 
 } // namespace dx11ripples
