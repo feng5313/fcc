@@ -24,3 +24,62 @@ float uiPanelScale();
 
 // 逻辑像素(基准15px字号下的设计尺寸) → 实际像素
 float uiPx(float logicalPx);
+
+// ============================================================================
+// 媒体面板主题色（音乐/视频控制面板）#1612
+// 默认主题 → 返回面板原始硬编码颜色（外观零变化）
+// 自定义主题 → 由 themeBg/themeText/themeAccent 派生（保持 alpha 语义）
+// 实现在 renderer.cpp
+// ============================================================================
+
+// 面板/弹窗背景
+unsigned int mpPanelBg(int a);      // 主面板背景 (10,10,15)
+unsigned int mpPopupBg(int a);      // 小弹窗背景 (15,15,20)
+unsigned int mpPopupBgSolid(int a); // 均衡器实底弹窗 (18,18,24)
+
+// 边框/分隔线
+unsigned int mpBorder(int a);       // 顶边高亮线 (80,80,90)
+unsigned int mpSeparator(int a);    // 分隔线 (60,60,70)
+unsigned int mpPopupBorder(int a);  // 弹窗边框 (60,60,75)
+
+// 文字
+unsigned int mpText(int a);         // 普通文字 (190,190,200)
+unsigned int mpTextHi(int a);       // 当前项文字 (255,255,255)
+unsigned int mpTextDim(int a);      // 弱文字 (160,160,170)
+unsigned int mpTextDim2(int a);     // 次弱文字/未选中图标 (120,120,130)
+unsigned int mpTitle(int a);        // 弹窗标题 (180,180,195)
+
+// 图标与交互高亮
+unsigned int mpIcon(int a);         // 图标 (210,210,215)
+unsigned int mpIconHi(int a);       // 高亮图标 (180,180,190)
+unsigned int mpHov(int a);          // 悬停底 (白 40/255 透明度)
+unsigned int mpAct(int a);          // 按下底 (白 70/255 透明度)
+
+// 选中项（列表当前曲目等）
+unsigned int mpSelBg(int a);        // 选中底 (40,60,100)
+unsigned int mpSelFg(int a);        // 选中前景 (80,220,80)
+
+// 进度条/音量三角
+unsigned int mpTrack(int a);        // 槽 (60,60,70)
+unsigned int mpTrackFill(int a);    // 填充 (180,180,190)
+unsigned int mpKnob(int a);         // 手柄 (230,230,235)
+
+// 均衡器滑块/按钮（ImGui 样式）
+unsigned int mpFrameBg(int a);      // (35,35,45)
+unsigned int mpFrameBgHovered(int a); // (50,50,65)
+unsigned int mpFrameBgActive(int a);  // (60,60,80)
+unsigned int mpBtn(int a);          // (50,50,65)
+unsigned int mpBtnHovered(int a);   // (70,70,90)
+unsigned int mpBtnActive(int a);    // (90,90,110)
+unsigned int mpGrab(int a);         // 滑块手柄 (100,160,220)
+unsigned int mpGrabActive(int a);   // (130,180,240)
+unsigned int mpTextBtn(int a);      // 按钮文字 (200,200,210)
+
+// 功能语义色（非主题派生，仅换算 helper：蓝/绿/红/橙信息色随文字亮度自适应）
+unsigned int mpInfoBlue(int a);     // 下载歌词/加载 (100,200,255)
+unsigned int mpInfoGreen(int a);    // 保存 (100,220,150)
+unsigned int mpInfoRed(int a);      // 右声道标签 (255,170,160)
+unsigned int mpEqPos(int a);        // EQ 正增益 (100,200,120)
+unsigned int mpEqPosHi(int a);      // EQ 正增益激活 (130,230,150)
+unsigned int mpEqNeg(int a);        // EQ 负增益 (220,160,80)
+unsigned int mpEqNegHi(int a);      // EQ 负增益激活 (240,180,100)
