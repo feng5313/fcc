@@ -77,7 +77,7 @@ static bool isZhUi() {
 }
 
 static std::wstring getLocalizedAppName() {
-    return isZhUi() ? L"\u98ce\u5439\u5439" : L"Flow See See";
+    return isZhUi() ? L"\u98ce\u5439\u5439" : L"Fan See See";
 }
 
 // Explorer「类型」列显示名：按后缀区分（不可用应用名，否则全部显示为「风吹吹」）
@@ -189,10 +189,10 @@ static bool cleanupLegacyFriendlyAppNameMuiCache() {
         if (type != REG_SZ) continue;
 
         const wchar_t* val = reinterpret_cast<const wchar_t*>(valueData);
-        // 始终清理已废弃的 "Flow See See - Image Viewer"
-        bool obsolete = (_wcsicmp(val, L"Flow See See - Image Viewer") == 0);
-        // 中文 UI 上英文 "Flow See See" 也是残余
-        if (!obsolete && isZhUi() && _wcsicmp(val, L"Flow See See") == 0)
+        // 始终清理已废弃的 "Fan See See - Image Viewer"
+        bool obsolete = (_wcsicmp(val, L"Fan See See - Image Viewer") == 0);
+        // 中文 UI 上英文 "Fan See See" 也是残余
+        if (!obsolete && isZhUi() && _wcsicmp(val, L"Fan See See") == 0)
             obsolete = true;
         if (obsolete)
             toDelete.push_back(valueName);

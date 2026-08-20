@@ -7,8 +7,8 @@
 IDI_ICON1 ICON "@FCC_ICO_FULL_PATH@"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,0,0,0
-PRODUCTVERSION  1,0,0,0
+FILEVERSION     @FCC_VERSION_RC@
+PRODUCTVERSION  @FCC_VERSION_RC@
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          VOS_NT_WINDOWS32
@@ -20,23 +20,27 @@ BEGIN
         BLOCK "040904E4"
         BEGIN
             VALUE "CompanyName",      "Feng\0"
-            VALUE "FileDescription",  "Flow See See\0"
-            VALUE "FileVersion",      "1.0.0.0\0"
+            VALUE "FileDescription",  "Fan See See - multimedia viewer\0"
+            VALUE "FileVersion",      "@FCC_VERSION@\0"
             VALUE "InternalName",     "fcc\0"
+            VALUE "LegalCopyright",   "Copyright (C) 2024-2026 Feng. PolyForm Noncommercial 1.0.0 - noncommercial use free, commercial use requires a commercial license.\0"
+            VALUE "LegalTrademarks",  "Fan See See, fcc\0"
             VALUE "OriginalFilename", "fcc.exe\0"
-            VALUE "ProductName",      "Flow See See\0"
-            VALUE "ProductVersion",   "1.0.0.0\0"
+            VALUE "ProductName",      "Fan See See\0"
+            VALUE "ProductVersion",   "@FCC_VERSION@\0"
         END
         // Chinese (Simplified, PRC) — Unicode; shell/Task Manager pick this on zh UI
         BLOCK "080404B0"
         BEGIN
             VALUE "CompanyName",      "Feng\0"
             VALUE "FileDescription",  "风吹吹\0"
-            VALUE "FileVersion",      "1.0.0.0\0"
+            VALUE "FileVersion",      "@FCC_VERSION@\0"
             VALUE "InternalName",     "fcc\0"
+            VALUE "LegalCopyright",   "版权所有 (C) 2024-2026 Feng。非商业用途免费，商业用途需购买商业授权。\0"
+            VALUE "LegalTrademarks",  "风吹吹, fcc\0"
             VALUE "OriginalFilename", "fcc.exe\0"
             VALUE "ProductName",      "风吹吹\0"
-            VALUE "ProductVersion",   "1.0.0.0\0"
+            VALUE "ProductVersion",   "@FCC_VERSION@\0"
         END
     END
     BLOCK "VarFileInfo"

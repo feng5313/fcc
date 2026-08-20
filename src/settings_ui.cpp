@@ -304,12 +304,15 @@ static json configToJson() {
   j["theme"]["bg_r"] = g_config.themeBgR;
   j["theme"]["bg_g"] = g_config.themeBgG;
   j["theme"]["bg_b"] = g_config.themeBgB;
+  j["theme"]["bg_a"] = g_config.themeBgA;
   j["theme"]["text_r"] = g_config.themeTextR;
   j["theme"]["text_g"] = g_config.themeTextG;
   j["theme"]["text_b"] = g_config.themeTextB;
+  j["theme"]["text_a"] = g_config.themeTextA;
   j["theme"]["accent_r"] = g_config.themeAccentR;
   j["theme"]["accent_g"] = g_config.themeAccentG;
   j["theme"]["accent_b"] = g_config.themeAccentB;
+  j["theme"]["accent_a"] = g_config.themeAccentA;
   return j;
 }
 
@@ -639,12 +642,15 @@ static void jsonToConfig(const json &j) {
   g_config.themeBgR = get("theme", "bg_r", g_config.themeBgR);
   g_config.themeBgG = get("theme", "bg_g", g_config.themeBgG);
   g_config.themeBgB = get("theme", "bg_b", g_config.themeBgB);
+  g_config.themeBgA = get("theme", "bg_a", g_config.themeBgA);
   g_config.themeTextR = get("theme", "text_r", g_config.themeTextR);
   g_config.themeTextG = get("theme", "text_g", g_config.themeTextG);
   g_config.themeTextB = get("theme", "text_b", g_config.themeTextB);
+  g_config.themeTextA = get("theme", "text_a", g_config.themeTextA);
   g_config.themeAccentR = get("theme", "accent_r", g_config.themeAccentR);
   g_config.themeAccentG = get("theme", "accent_g", g_config.themeAccentG);
   g_config.themeAccentB = get("theme", "accent_b", g_config.themeAccentB);
+  g_config.themeAccentA = get("theme", "accent_a", g_config.themeAccentA);
   // Sync persisted volume to runtime
   g_viewer.videoVolume = g_config.mediaVolume;
 }
@@ -2320,12 +2326,15 @@ void renderSettingsWindow() {
           g_config.themeBgR = d.themeBgR;
           g_config.themeBgG = d.themeBgG;
           g_config.themeBgB = d.themeBgB;
+          g_config.themeBgA = d.themeBgA;
           g_config.themeTextR = d.themeTextR;
           g_config.themeTextG = d.themeTextG;
           g_config.themeTextB = d.themeTextB;
+          g_config.themeTextA = d.themeTextA;
           g_config.themeAccentR = d.themeAccentR;
           g_config.themeAccentG = d.themeAccentG;
           g_config.themeAccentB = d.themeAccentB;
+          g_config.themeAccentA = d.themeAccentA;
           s_configDirty = true; g_viewer.needsUpdate = true;
         }
       }
@@ -2403,9 +2412,9 @@ void renderSettingsWindow() {
       {
         // 统一使用 ColorPopupButton4 (与粒子面板完全一致的 HSV色轮+AlphaBar)
         ImGui::Dummy(ImVec2(0, 2));
-        float bgCol[4] = {g_config.themeBgR/255.0f, g_config.themeBgG/255.0f, g_config.themeBgB/255.0f, 1.0f};
-        float txtCol[4] = {g_config.themeTextR/255.0f, g_config.themeTextG/255.0f, g_config.themeTextB/255.0f, 1.0f};
-        float accCol[4] = {g_config.themeAccentR/255.0f, g_config.themeAccentG/255.0f, g_config.themeAccentB/255.0f, 1.0f};
+        float bgCol[4] = {g_config.themeBgR/255.0f, g_config.themeBgG/255.0f, g_config.themeBgB/255.0f, g_config.themeBgA/255.0f};
+        float txtCol[4] = {g_config.themeTextR/255.0f, g_config.themeTextG/255.0f, g_config.themeTextB/255.0f, g_config.themeTextA/255.0f};
+        float accCol[4] = {g_config.themeAccentR/255.0f, g_config.themeAccentG/255.0f, g_config.themeAccentB/255.0f, g_config.themeAccentA/255.0f};
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(_("背景色"));
         ImGui::SameLine();
@@ -2413,6 +2422,7 @@ void renderSettingsWindow() {
           g_config.themeBgR = (int)(bgCol[0] * 255.0f + 0.5f);
           g_config.themeBgG = (int)(bgCol[1] * 255.0f + 0.5f);
           g_config.themeBgB = (int)(bgCol[2] * 255.0f + 0.5f);
+          g_config.themeBgA = (int)(bgCol[3] * 255.0f + 0.5f);
           s_configDirty = true;
         }
         ImGui::SameLine();
@@ -2423,6 +2433,7 @@ void renderSettingsWindow() {
           g_config.themeTextR = (int)(txtCol[0] * 255.0f + 0.5f);
           g_config.themeTextG = (int)(txtCol[1] * 255.0f + 0.5f);
           g_config.themeTextB = (int)(txtCol[2] * 255.0f + 0.5f);
+          g_config.themeTextA = (int)(txtCol[3] * 255.0f + 0.5f);
           s_configDirty = true;
         }
         ImGui::SameLine();
@@ -2433,6 +2444,7 @@ void renderSettingsWindow() {
           g_config.themeAccentR = (int)(accCol[0] * 255.0f + 0.5f);
           g_config.themeAccentG = (int)(accCol[1] * 255.0f + 0.5f);
           g_config.themeAccentB = (int)(accCol[2] * 255.0f + 0.5f);
+          g_config.themeAccentA = (int)(accCol[3] * 255.0f + 0.5f);
           s_configDirty = true;
         }
       }
@@ -3650,7 +3662,7 @@ const FccPluginApi* fcc_plugin_get_api(void);
       ImGui::TextColored(getAccentColor(), _("版权声明"));
       ImGui::PushTextWrapPos(ImGui::GetWindowContentRegionMax().x);
       ImGui::TextUnformatted(
-          _("版权所有 © 2024-2026 风吹吹 (Flow See See)。保留所有权利。"));
+          _("版权所有 © 2024-2026 风吹吹 (Fan See See)。保留所有权利。"));
       ImGui::TextUnformatted(
           _("本软件使用以下开源库：ImGui、GLFW、FreeType、nlohmann/"
             "json、mpv（LGPLv2.1+）。感谢开源社区的贡献。"));
@@ -4276,11 +4288,11 @@ void renderAssocPrompt() {
   s_assocPromptSize = ImGui::GetWindowSize();
   s_assocPromptValid = true;
 
-  // 提示文字（非中文用"Flow See See"代替"风吹吹"）
+  // 提示文字（非中文用"Fan See See"代替"风吹吹"）
   ImGui::Dummy(ImVec2(0, 4));
   {
     std::string langCode = I18n::instance().currentLanguageCode();
-    const char* appName = (langCode == "zh_CN") ? "风吹吹" : "Flow See See";
+    const char* appName = (langCode == "zh_CN") ? "风吹吹" : "Fan See See";
     std::string msg = std::string(appName) +
         _("(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
           "本软件需关联相关文件格式才能发挥最大作用，"

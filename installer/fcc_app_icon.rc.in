@@ -1,0 +1,53 @@
+// Version + icon resource shared by installer and uninstaller EXEs.
+// Generated from installer/fcc_app_icon.rc.in by installer/gen_icon_rc.cmake.
+// NOTE: no <windows.h> include — the cmake -P generator runs rc.exe without
+// the VS INCLUDE env, so the handful of needed constants are defined here.
+#pragma code_page(65001)
+
+// constants normally provided by windows.h
+#define VS_VERSION_INFO                 1
+#define VOS_NT_WINDOWS32                0x00040004L
+#define VFT_APP                         0x00000001L
+
+APPICON ICON "@FCC_SRC_ROOT@/res/fcc.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     @FCC_VERSION_RC@
+PRODUCTVERSION  @FCC_VERSION_RC@
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x0L
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        // English (United States) — code page 1252
+        BLOCK "040904E4"
+        BEGIN
+            VALUE "CompanyName",      "Feng\0"
+            VALUE "FileDescription",  "Fan See See Setup\0"
+            VALUE "FileVersion",      "@FCC_VERSION@\0"
+            VALUE "InternalName",     "fcc-setup\0"
+            VALUE "LegalCopyright",   "Copyright (C) 2024-2026 Feng. PolyForm Noncommercial 1.0.0 - noncommercial use free, commercial use requires a commercial license.\0"
+            VALUE "OriginalFilename", "fcc-setup-@FCC_VERSION@-x64.exe\0"
+            VALUE "ProductName",      "Fan See See\0"
+            VALUE "ProductVersion",   "@FCC_VERSION@\0"
+        END
+        // Chinese (Simplified, PRC) — Unicode
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName",      "Feng\0"
+            VALUE "FileDescription",  "风吹吹安装程序\0"
+            VALUE "FileVersion",      "@FCC_VERSION@\0"
+            VALUE "InternalName",     "fcc-setup\0"
+            VALUE "LegalCopyright",   "版权所有 (C) 2024-2026 Feng。非商业用途免费，商业用途需购买商业授权。\0"
+            VALUE "OriginalFilename", "fcc-setup-@FCC_VERSION@-x64.exe\0"
+            VALUE "ProductName",      "风吹吹\0"
+            VALUE "ProductVersion",   "@FCC_VERSION@\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200, 0x409, 1252
+    END
+END

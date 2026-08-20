@@ -1,13 +1,52 @@
-# fcc 🐣
+<div align="center">
 
-> **fcc —— 极简而强大的多媒体查看器 / 图片浏览器**（Windows 为主）
->
-> 一个把「看图」做到极致的桌面应用：无边框透明窗口、GPU 粒子与软体物理、照片编辑器、视频/音乐播放，全部封装进一个可单文件分发的 `fcc.exe`。
+# Fan See See (fcc) 🐣
 
-- **语言 / 标准**：C++17
-- **构建系统**：CMake ≥ 3.15（主编译器 MSVC，兼容 MinGW/GCC）
-- **许可证**：MIT（Copyright © 2024–2026 fcc）
-- **版本号**：由 `VERSION` 文件驱动，每次构建自动递增（`major.minor.build`，build 达 99 归 1 并 minor+1）
+**风吹吹 —— 极简而强大的多媒体查看器 / 图片浏览器**（Windows 为主）
+
+一个把「看图」做到极致的桌面应用：无边框透明窗口、GPU 粒子与软体物理、
+照片编辑器、视频/音乐播放，全部封装进一个可单文件分发的 `fcc.exe`。
+
+[![License: PolyForm-NC 1.0.0](https://img.shields.io/badge/License-PolyForm--NC%201.0.0-blue.svg)](./LICENSE)
+[![Language: C++17](https://img.shields.io/badge/C%2B%2B-17-00599C.svg)](https://isocpp.org/)
+[![Build: CMake](https://img.shields.io/badge/Build-CMake%20%E2%89%A5%203.15-064F8C.svg)](https://cmake.org/)
+[![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](https://github.com/nicengi/fcc)
+[![Version](https://img.shields.io/badge/Version-1.x-green.svg)](./VERSION)
+
+**📖 [功能特性](#-功能特性) · 🛠️ [快速开始](#-快速开始) · 🧩 [插件系统](#-插件系统) · ⚖️ [许可与商业授权](#-许可与商业授权)**
+
+</div>
+
+---
+
+## ⚖️ 许可与商业授权
+
+**本软件对非商业用途永久免费，商业使用需购买商业授权。**
+
+| 用途 | 是否免费 |
+|---|---|
+| 个人学习 / 爱好 / 娱乐 / 科研 / 教育 / 慈善 / 公共机构 | ✅ 免费（含修改与再分发权利） |
+| 公司使用 / 商业目的 / 以营利为目的的任何使用 | ❌ 需购买 [商业授权](#商业授权) |
+
+- **非商业许可**：[PolyForm Noncommercial License 1.0.0](./LICENSE)（SPDX: `PolyForm-Noncommercial-1.0.0`）
+  —— 允许任何人出于非商业目的自由使用、学习、修改源码并再分发（须附本许可条款与版权声明）。
+- **商业授权**：如需在公司环境或商业产品/服务中使用、集成或再分发本软件，
+  请联系版权所有者获取商业授权（授权方式、价格与条款协商确定）：
+  ** Feng **。
+- 第三方组件许可见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
+
+<details>
+<summary>📖 中文用户快速理解许可边界（点击展开）</summary>
+
+**免费（无需授权）**：个人在个人电脑上查看图片、视频、音乐；个人爱好项目；
+学生与教师的教学；科研机构研究；慈善组织与政府机构内部使用；
+出于学习目的修改源码并按本许可分享。
+
+**需要商业授权**：公司内部日常办公使用；将本软件集成进商业产品或服务；
+用本软件直接或间接创造收入（如付费图片服务、广告展示、商业修图业务）；
+在公司设备上安装使用。
+
+</details>
 
 ---
 
@@ -46,6 +85,66 @@
 
 ---
 
+## 🛠️ 快速开始
+
+### 安装（最终用户）
+
+1. 从 [Releases](https://github.com/nicengi/fcc/releases) 下载 `fcc-setup-<version>-x64.exe`。
+2. 运行安装器：无需管理员权限，安装到 `%LOCALAPPDATA%\fcc`，
+   可选文件关联、桌面快捷方式、截屏热键与着色器缓存预热。
+3. 安装完成后双击任意图片即可体验。
+
+> 静默安装：`fcc-setup-<version>-x64.exe /S`
+>
+> 卸载：设置 → 应用 → "风吹吹 / Fan See See"，个人设置与用户文件将被保留。
+
+**个人与非商业用途可免费安装使用本软件；商业用途请先取得[商业授权](#-许可与商业授权)。**
+
+### 从源码构建（开发者）
+
+<details>
+<summary>🔧 展开构建指南</summary>
+
+#### 前置条件（Windows）
+- **Visual Studio**（build.bat/build_dbg.bat 默认调用 VS Community x64 `vcvarsall.bat x64`）+ C++ 工作负载
+- **CMake ≥ 3.15**、**Git**（含 submodule）、**Python3**（生成内嵌资源头文件）
+- DX11 后端需 DirectX SDK / Windows SDK 头文件
+
+> `build.bat` 会自动完成：初始化 git submodule → 由 `.def` 生成 `mpv.lib` → 编译 LuaJIT → CMake configure → `cmake --build -- /m` → 生成 shader cache。子模块缺失时会检查关键头文件并给出明确报错。
+
+#### 一键构建脚本
+```bat
+build.bat                :: RelWithDebInfo（默认，优化+PDB）
+build.bat Release        :: Release（无 PDB）
+build.bat Debug          :: Debug
+build.bat install        :: Release + 打包独立安装器 EXE + 静默安装到 %LOCALAPPDATA%\fcc
+build_dbg.bat            :: RelWithDebInfo（独立 build_dbg\ 目录）
+```
+
+#### CMake Options
+| Option | Default | 说明 |
+|--------|---------|------|
+| `FCC_USE_DX11` | `OFF` | DX11 + DirectComposition 后端（仅 Windows）。build.bat/installer 默认 `ON` |
+| `FCC_BUILD_INSTALLER` | `OFF` | 额外构建独立安装器 EXE（内嵌所有文件为 RCDATA） |
+| `FCC_AOM_PREBUILT` | `ON` | libaom 一次性预构建缓存，日常构建零重编第三方 |
+
+#### 手动 CMake（等价于 build.bat）
+```bash
+cmake -S . -B build -G "<你的 VS Generator>" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build --config RelWithDebInfo -- /m
+
+# OpenGL/GLFW 后端（跨平台脚手架，MinGW/GCC）：去掉 -DFCC_USE_DX11=ON（默认 OFF）即可
+```
+
+> **资源自动嵌入**：configure/build 阶段由 `res/gen_*.py`（Python3）生成 `fcc_jpg.h`、`fcc_metadata.h`、`firework_mp3.h`、`insect_wing_data.h`。缺失 mp3/PNG 源文件时会生成占位头保证可编译（对应功能静音/无贴图）。
+
+</details>
+
+> ⚠️ 构建与修改源码本身不受限制，但你依据本仓库构建、修改后的程序仍按
+> [PolyForm-NC 1.0.0](./LICENSE) 授权——商业使用同样需要商业授权。
+
+---
+
 ## 🎨 渲染与图形管线
 
 ```
@@ -69,6 +168,8 @@
 fcc/
 ├─ CMakeLists.txt            # 顶层构建脚本（版本自增 + 资源生成 + DX11/GLFW 后端切换）
 ├─ VERSION                   # major.minor.build，构建时自动递增
+├─ LICENSE                   # PolyForm Noncommercial 1.0.0（非商业免费，商业需授权）
+├─ THIRD_PARTY_LICENSES.md   # 第三方组件许可汇总
 ├─ build.bat                 # Release|RelWithDebInfo|Debug|install
 ├─ build_dbg.bat             # Debug(RelWithDebInfo) 快速构建
 ├─ src/                      # 主程序源码
@@ -90,9 +191,9 @@ fcc/
 │   └─ plugins/              # 插件宿主 + mpv/OpenCV/Lua/Python/AirWave/MIDI...
 ├─ lua/                      # LuaJIT 脚本: explorer.lua(浏览器) lrc.lua(歌词)
 ├─ res/                      # fcc.jpg(内嵌图) fcc.ico sounds/firework/*.mp3 textures/*.png gen_*.py
-├─ installer/                # WiX(.wxs) + C++ installer/uninstaller EXE
+├─ installer/                # 安装器/卸载器 C++ 源码 + WiX(.wxs) MSI 方案 + License.rtf
 ├─ docs/                     # coordinates.md(粒子坐标系推导)
-└─ 3rd/                      # git submodule: glfw imgui json luajit freetype AnimatedGIF libwebp mpv
+└─ 3rd/                      # git submodule: glfw imgui json luajit freetype AnimatedGIF libwebp libavif libwebm mpv
                              # + header-only: stb_image stb_image_write nanosvg argparse zip_reader
 ```
 
@@ -107,42 +208,6 @@ fcc/
 | 多层 | `.ora .fcc` | OpenRaster / fcc FCP（WebP） |
 | 视频 | `.mp4 .mkv .avi .mov .wmv .flv .webm .m4v .mpg .mpeg .ts .m2ts .3gp .vob .ogv .mts` | mpv 插件 |
 | 音频 | `.mp3 .flac .wav .ogg .oga .m4a .aac .opus .wma .ape .mka .aiff .aif .amr .mid .midi .ac3 .dts .alac .caf .cue` | mpv 插件 |
-
----
-
-## 🛠️ 构建
-
-### 前置条件（Windows）
-- **Visual Studio**（build.bat/build_dbg.bat 默认调用 VS Community x64 `vcvarsall.bat x64`）+ C++ 工作负载
-- **CMake ≥ 3.15**、**Git**（含 submodule）、**Python3**（生成内嵌资源头文件）
-- DX11 后端需 DirectX SDK / Windows SDK 头文件
-
-> `build.bat` 会自动完成：初始化 git submodule → 由 `.def` 生成 `mpv.lib` → 编译 LuaJIT → CMake configure → `cmake --build -- /m` → 生成 shader cache。子模块缺失时会检查关键头文件并给出明确报错。
-
-### 一键构建脚本
-```bat
-build.bat                :: RelWithDebInfo（默认，优化+PDB）
-build.bat Release        :: Release（无 PDB）
-build.bat Debug          :: Debug
-build.bat install        :: Release + 打包独立安装器 EXE + 静默安装到 %LOCALAPPDATA%\fcc
-build_dbg.bat            :: RelWithDebInfo（独立 build_dbg\ 目录）
-```
-
-### CMake Options
-| Option | Default | 说明 |
-|--------|---------|------|
-| `FCC_USE_DX11` | `OFF` | DX11 + DirectComposition 后端（仅 Windows）。build.bat/installer 默认 `ON` |
-| `FCC_BUILD_INSTALLER` | `OFF` | 额外构建独立安装器 EXE（内嵌所有文件为 RCDATA） |
-
-### 手动 CMake（等价于 build.bat）
-```bash
-cmake -S . -B build -G "<你的 VS Generator>" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build --config RelWithDebInfo -- /m
-
-# OpenGL/GLFW 后端（跨平台脚手架，MinGW/GCC）：去掉 -DFCC_USE_DX11=ON（默认 OFF）即可
-```
-
-> **资源自动嵌入**：configure/build 阶段由 `res/gen_*.py`（Python3）生成 `fcc_jpg.h`、`fcc_metadata.h`、`firework_mp3.h`、`insect_wing_data.h`。缺失 mp3/PNG 源文件时会生成占位头保证可编译（对应功能静音/无贴图）。
 
 ---
 
@@ -166,6 +231,8 @@ cmake --build build --config RelWithDebInfo -- /m
 | `--cpu` / `--always-clothes` | 强制 CPU 柔体 / 仅静止图+强制全图布料（调试用） |
 
 > OpenGL/GLFW 后端入口（`main.cpp`）另支持：`--debug`（调试日志）、`--test-drag`、`--desktop-wallpaper`（桌面壁纸模式启动）。DX11 后端为默认构建目标。
+>
+> 子命令：`fcc convert <in> <out> [--quality N]` · `fcc resize <in> <out> <WxH\|N%\|Wx\|xH>` · `fcc rotate <in> <out> <angle> [--bg #RRGGBB]`
 
 ---
 
@@ -220,6 +287,27 @@ cmake --build build --config RelWithDebInfo -- /m
 
 ---
 
+## 🗺️ Roadmap
+
+- [ ] GPU 加速照片编辑器笔刷
+- [ ] AVIF 序列 / APNG 原生支持
+- [ ] 更多 i18n 语言（欢迎 PR）
+- [ ] 跨平台（Linux/macOS）GLFW 后端完善
+
+---
+
+## 🤝 贡献
+
+欢迎通过 Issue / Pull Request 参与贡献！提交 PR 即表示你同意将贡献内容
+按 [PolyForm Noncommercial 1.0.0](./LICENSE) 与商业双许可授权给本项目
+（不改名、不附加额外条款）。详细信息见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
+
+---
+
 ## 📄 License
 
-MIT License. See [installer/License.rtf](installer/License.rtf). Copyright © 2024–2026 fcc.
+Copyright © 2024–2026 Feng — **Fan See See (fcc / 风吹吹)**
+
+- **非商业用途**：[PolyForm Noncommercial License 1.0.0](./LICENSE) —— 免费使用、修改、再分发
+- **商业用途**：需购买商业授权 ——  Feng
+- 第三方组件：[THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)

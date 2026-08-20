@@ -240,16 +240,20 @@ struct FccConfig {
   std::string particleCustomPresets;
 
   // UI 主题（默认黑底白字 + 蓝色系强调）
+  // #1616: 新增 Alpha 透明通道（0=全透明, 255=不透明），设置窗口可自选且生效
   int themeBgR = 0;     // 背景色 R (0-255)
   int themeBgG = 0;     // 背景色 G
   int themeBgB = 0;     // 背景色 B
+  int themeBgA = 255;   // 背景色透明度 A (0-255)
   int themeTextR = 255; // 文字色 R (0-255)
   int themeTextG = 255; // 文字色 G
   int themeTextB = 255; // 文字色 B
+  int themeTextA = 255; // 文字色透明度 A (0-255)
   int themeAccentR =
       66; // 强调色 R — 按钮/滑块/标签等控件色系 (默认亮蓝 #4296FA)
   int themeAccentG = 150; // 强调色 G
   int themeAccentB = 250; // 强调色 B
+  int themeAccentA = 255; // 强调色透明度 A (0-255)
 
   // 调试日志（#1591: 默认关闭。仅 --debug/--log/--test-all/--auto-test 开启；
   // fcc.json 的 debug 字段不再控制日志输出）

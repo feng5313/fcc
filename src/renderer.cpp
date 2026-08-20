@@ -161,11 +161,14 @@ float uiPanelScale() {
 
 float uiPx(float logicalPx) { return logicalPx * uiPanelScale(); }
 
-// 判断当前主题配置是否为"默认主题"（黑底白字 + 默认亮蓝强调色）
+// 判断当前主题配置是否为"默认主题"（黑底白字 + 默认亮蓝强调色，全部不透明）
 static bool isDefaultThemeConfig() {
     return g_config.themeBgR == 0 && g_config.themeBgG == 0 && g_config.themeBgB == 0 &&
+           g_config.themeBgA == 255 &&
            g_config.themeTextR == 255 && g_config.themeTextG == 255 && g_config.themeTextB == 255 &&
-           g_config.themeAccentR == 66 && g_config.themeAccentG == 150 && g_config.themeAccentB == 250;
+           g_config.themeTextA == 255 &&
+           g_config.themeAccentR == 66 && g_config.themeAccentG == 150 && g_config.themeAccentB == 250 &&
+           g_config.themeAccentA == 255;
 }
 
 // 颜色亮度（0-1）
@@ -175,18 +178,19 @@ static float colorLum(const ImVec4& c) {
 
 static void applyUITheme() {
     // 只在主题色变化时重新设置（避免每帧重复计算所有颜色）
-    static int s_lastBgR = -1, s_lastBgG = -1, s_lastBgB = -1;
-    static int s_lastTxR = -1, s_lastTxG = -1, s_lastTxB = -1;
-    static int s_lastAcR = -1, s_lastAcG = -1, s_lastAcB = -1;
+    static int s_lastBgR = -1, s_lastBgG = -1, s_lastBgB = -1, s_lastBgA = -1;
+    static int s_lastTxR = -1, s_lastTxG = -1, s_lastTxB = -1, s_lastTxA = -1;
+    static int s_lastAcR = -1, s_lastAcG = -1, s_lastAcB = -1, s_lastAcA = -1;
     if (s_lastBgR == g_config.themeBgR && s_lastBgG == g_config.themeBgG &&
-        s_lastBgB == g_config.themeBgB && s_lastTxR == g_config.themeTextR &&
-        s_lastTxG == g_config.themeTextG && s_lastTxB == g_config.themeTextB &&
+        s_lastBgB == g_config.themeBgB && s_lastBgA == g_config.themeBgA &&
+        s_lastTxR == g_config.themeTextR && s_lastTxG == g_config.themeTextG &&
+        s_lastTxB == g_config.themeTextB && s_lastTxA == g_config.themeTextA &&
         s_lastAcR == g_config.themeAccentR && s_lastAcG == g_config.themeAccentG &&
-        s_lastAcB == g_config.themeAccentB)
+        s_lastAcB == g_config.themeAccentB && s_lastAcA == g_config.themeAccentA)
         return;
-    s_lastBgR = g_config.themeBgR; s_lastBgG = g_config.themeBgG; s_lastBgB = g_config.themeBgB;
-    s_lastTxR = g_config.themeTextR; s_lastTxG = g_config.themeTextG; s_lastTxB = g_config.themeTextB;
-    s_lastAcR = g_config.themeAccentR; s_lastAcG = g_config.themeAccentG; s_lastAcB = g_config.themeAccentB;
+    s_lastBgR = g_config.themeBgR; s_lastBgG = g_config.themeBgG; s_lastBgB = g_config.themeBgB; s_lastBgA = g_config.themeBgA;
+    s_lastTxR = g_config.themeTextR; s_lastTxG = g_config.themeTextG; s_lastTxB = g_config.themeTextB; s_lastTxA = g_config.themeTextA;
+    s_lastAcR = g_config.themeAccentR; s_lastAcG = g_config.themeAccentG; s_lastAcB = g_config.themeAccentB; s_lastAcA = g_config.themeAccentA;
 
     // 默认主题（黑底白字）→ 恢复修改前的 ImGui 默认样式
     if (isDefaultThemeConfig()) {
@@ -199,8 +203,13 @@ static void applyUITheme() {
     if (!s_defaultThemeSaved)
         saveDefaultUITheme();
 
-    ImVec4 bg(g_config.themeBgR / 255.0f, g_config.themeBgG / 255.0f, g_config.themeBgB / 255.0f, 1.0f);
-    ImVec4 text(g_config.themeTextR / 255.0f, g_config.themeTextG / 255.0f, g_config.themeTextB / 255.0f, 1.0f);
+    ImVec4 bg(g_config.themeBgR / 255.0f, g_config.themeBgG / 255.0f, g_config.themeBgB / 255.0f, g_config.themeBgA / 255.0f);
+    ImVec4 text(g_config.themeTextR / 255.0f, g_config.themeTextG / 255.0f, g_config.themeTextB / 255.0f, g_config.themeTextA / 255.0f);
+    // #1616: 用户自选的 Alpha 透明通道（0-1）。自定义主题下所有派生颜色保留
+    // 原 Dark 主题的 alpha 层次，再乘以用户为该色系选择的透明度。
+    const float bgAlpha = g_config.themeBgA / 255.0f;
+    const float txAlpha = g_config.themeTextA / 255.0f;
+    const float acAlpha = g_config.themeAccentA / 255.0f;
     const float bgLum = colorLum(bg);
     const float txLum = colorLum(text);
 
@@ -220,10 +229,14 @@ static void applyUITheme() {
     const ImVec4 bgOff(bg.x - darkBg.x, bg.y - darkBg.y, bg.z - darkBg.z, 0.0f);
     const ImVec4 txOff(text.x - darkText.x, text.y - darkText.y, text.z - darkText.z, 0.0f);
 
-    // 对 Dark 主题颜色施加偏移（保留原 alpha）
-    auto shiftBy = [&](ImGuiCol col, const ImVec4& off, float f = 1.0f) {
+    // 对 Dark 主题颜色施加偏移（保留原 alpha 层次，再乘用户主题透明度 aMul）
+    auto shiftBy = [&](ImGuiCol col, const ImVec4& off, float f = 1.0f, float aMul = 1.0f) {
         const ImVec4& c = s_defaultThemeColors[col];
-        return clampV(ImVec4(c.x + off.x * f, c.y + off.y * f, c.z + off.z * f, c.w));
+        return clampV(ImVec4(c.x + off.x * f, c.y + off.y * f, c.z + off.z * f, c.w * aMul));
+    };
+    // #1616: 透明度缩放 — 派生色保留自身 alpha 语义，乘用户自选的主题透明度
+    auto withA = [](const ImVec4& c, float mul) {
+        return ImVec4(c.x, c.y, c.z, c.w * mul);
     };
 
     // 用户选择的强调色（按钮/滑块/标签等控件色系）
@@ -269,70 +282,70 @@ static void applyUITheme() {
 
     ImVec4* colors = ImGui::GetStyle().Colors;
 
-    // ---- 文字类（跟随文字色偏移） ----
+    // ---- 文字类（跟随文字色偏移 + 文字透明度） ----
     colors[ImGuiCol_Text] = text;
-    colors[ImGuiCol_TextDisabled] = shiftBy(ImGuiCol_TextDisabled, txOff, 0.8f);
+    colors[ImGuiCol_TextDisabled] = shiftBy(ImGuiCol_TextDisabled, txOff, 0.8f, txAlpha);
     colors[ImGuiCol_InputTextCursor] = text;
-    colors[ImGuiCol_PlotLines] = shiftBy(ImGuiCol_PlotLines, txOff, 0.7f);
-    colors[ImGuiCol_PlotLinesHovered] = grabCol;
-    colors[ImGuiCol_PlotHistogram] = shiftBy(ImGuiCol_PlotHistogram, txOff, 0.6f);
-    colors[ImGuiCol_PlotHistogramHovered] = grabCol;
-    colors[ImGuiCol_TextLink] = grabCol;
-    colors[ImGuiCol_TextSelectedBg] = shiftBy(ImGuiCol_TextSelectedBg, bgOff, 0.5f);
-    colors[ImGuiCol_TreeLines] = shiftBy(ImGuiCol_TreeLines, bgOff, 0.6f);
+    colors[ImGuiCol_PlotLines] = shiftBy(ImGuiCol_PlotLines, txOff, 0.7f, txAlpha);
+    colors[ImGuiCol_PlotLinesHovered] = withA(grabCol, acAlpha);
+    colors[ImGuiCol_PlotHistogram] = shiftBy(ImGuiCol_PlotHistogram, txOff, 0.6f, txAlpha);
+    colors[ImGuiCol_PlotHistogramHovered] = withA(grabCol, acAlpha);
+    colors[ImGuiCol_TextLink] = withA(grabCol, acAlpha);
+    colors[ImGuiCol_TextSelectedBg] = shiftBy(ImGuiCol_TextSelectedBg, bgOff, 0.5f, bgAlpha);
+    colors[ImGuiCol_TreeLines] = shiftBy(ImGuiCol_TreeLines, bgOff, 0.6f, bgAlpha);
 
-    // ---- 背景类：窗口/标题栏/弹窗跟随用户背景色；控件背景用强调色层次 ----
-    colors[ImGuiCol_WindowBg] = shiftBy(ImGuiCol_WindowBg, bgOff);
+    // ---- 背景类：窗口/标题栏/弹窗跟随用户背景色+背景透明度；控件背景用强调色层次 ----
+    colors[ImGuiCol_WindowBg] = shiftBy(ImGuiCol_WindowBg, bgOff, 1.0f, bgAlpha);
     colors[ImGuiCol_ChildBg] = s_defaultThemeColors[ImGuiCol_ChildBg];
-    colors[ImGuiCol_PopupBg] = shiftBy(ImGuiCol_PopupBg, bgOff);
-    colors[ImGuiCol_FrameBg] = frameBg;                    // 输入框/滑块背景（最淡）
-    colors[ImGuiCol_FrameBgHovered] = accentSoft;
-    colors[ImGuiCol_FrameBgActive] = accentMid;
-    colors[ImGuiCol_TitleBg] = shiftBy(ImGuiCol_TitleBg, bgOff);
-    colors[ImGuiCol_TitleBgActive] = accentDark;           // 激活标题栏（暗）
-    colors[ImGuiCol_TitleBgCollapsed] = shiftBy(ImGuiCol_TitleBgCollapsed, bgOff);
-    colors[ImGuiCol_MenuBarBg] = shiftBy(ImGuiCol_MenuBarBg, bgOff);
-    colors[ImGuiCol_ScrollbarBg] = mix(bg, accent, 0.08f);
-    colors[ImGuiCol_TableHeaderBg] = accentSoft;
+    colors[ImGuiCol_PopupBg] = shiftBy(ImGuiCol_PopupBg, bgOff, 1.0f, bgAlpha);
+    colors[ImGuiCol_FrameBg] = withA(frameBg, acAlpha);    // 输入框/滑块背景（最淡）
+    colors[ImGuiCol_FrameBgHovered] = withA(accentSoft, acAlpha);
+    colors[ImGuiCol_FrameBgActive] = withA(accentMid, acAlpha);
+    colors[ImGuiCol_TitleBg] = shiftBy(ImGuiCol_TitleBg, bgOff, 1.0f, bgAlpha);
+    colors[ImGuiCol_TitleBgActive] = withA(accentDark, acAlpha); // 激活标题栏（暗）
+    colors[ImGuiCol_TitleBgCollapsed] = shiftBy(ImGuiCol_TitleBgCollapsed, bgOff, 1.0f, bgAlpha);
+    colors[ImGuiCol_MenuBarBg] = shiftBy(ImGuiCol_MenuBarBg, bgOff, 1.0f, bgAlpha);
+    colors[ImGuiCol_ScrollbarBg] = withA(mix(bg, accent, 0.08f), bgAlpha);
+    colors[ImGuiCol_TableHeaderBg] = withA(accentSoft, acAlpha);
     colors[ImGuiCol_TableRowBg] = s_defaultThemeColors[ImGuiCol_TableRowBg];
-    colors[ImGuiCol_TableRowBgAlt] = mix(bg, accent, 0.05f);
-    colors[ImGuiCol_TableBorderStrong] = mix(bg, accent, 0.35f);
-    colors[ImGuiCol_TableBorderLight] = mix(bg, accent, 0.20f);
+    colors[ImGuiCol_TableRowBgAlt] = withA(mix(bg, accent, 0.05f), bgAlpha);
+    colors[ImGuiCol_TableBorderStrong] = withA(mix(bg, accent, 0.35f), acAlpha);
+    colors[ImGuiCol_TableBorderLight] = withA(mix(bg, accent, 0.20f), acAlpha);
     colors[ImGuiCol_DragDropTargetBg] = s_defaultThemeColors[ImGuiCol_DragDropTargetBg];
 
-    // ---- 边框/分隔线/滚动条（强调色层次） ----
-    colors[ImGuiCol_Border] = mix(bg, accent, 0.35f);
+    // ---- 边框/分隔线/滚动条（强调色层次 + 强调透明度） ----
+    colors[ImGuiCol_Border] = withA(mix(bg, accent, 0.35f), acAlpha);
     colors[ImGuiCol_BorderShadow] = s_defaultThemeColors[ImGuiCol_BorderShadow];
-    colors[ImGuiCol_Separator] = mix(bg, accent, 0.30f);
-    colors[ImGuiCol_SeparatorHovered] = accentLight;
-    colors[ImGuiCol_SeparatorActive] = accentMid;
-    colors[ImGuiCol_ResizeGrip] = accentFaint;
-    colors[ImGuiCol_ResizeGripHovered] = accentMid;
-    colors[ImGuiCol_ResizeGripActive] = accentLight;
-    colors[ImGuiCol_ScrollbarGrab] = accentSoft;
-    colors[ImGuiCol_ScrollbarGrabHovered] = accentMid;
-    colors[ImGuiCol_ScrollbarGrabActive] = accentLight;
+    colors[ImGuiCol_Separator] = withA(mix(bg, accent, 0.30f), acAlpha);
+    colors[ImGuiCol_SeparatorHovered] = withA(accentLight, acAlpha);
+    colors[ImGuiCol_SeparatorActive] = withA(accentMid, acAlpha);
+    colors[ImGuiCol_ResizeGrip] = withA(accentFaint, acAlpha);
+    colors[ImGuiCol_ResizeGripHovered] = withA(accentMid, acAlpha);
+    colors[ImGuiCol_ResizeGripActive] = withA(accentLight, acAlpha);
+    colors[ImGuiCol_ScrollbarGrab] = withA(accentSoft, acAlpha);
+    colors[ImGuiCol_ScrollbarGrabHovered] = withA(accentMid, acAlpha);
+    colors[ImGuiCol_ScrollbarGrabActive] = withA(accentLight, acAlpha);
 
-    // ---- 强调类（层次分明：勾选/手柄亮、按钮中、按下暗、标题深） ----
-    colors[ImGuiCol_CheckMark] = grabCol;                  // 勾选框（亮）
-    colors[ImGuiCol_CheckboxSelectedBg] = accentSoft;
-    colors[ImGuiCol_SliderGrab] = grabCol;                 // 滑块手柄（亮）
-    colors[ImGuiCol_SliderGrabActive] = clampV(mix(grabCol, text, 0.3f));
-    colors[ImGuiCol_Button] = accentSoft;                  // 按钮默认（浅）
-    colors[ImGuiCol_ButtonHovered] = accentLight;          // 悬停（亮）
-    colors[ImGuiCol_ButtonActive] = accentDark;            // 按下（暗）
-    colors[ImGuiCol_Header] = accentFaint;                 // 列表项/可折叠头（最淡）
-    colors[ImGuiCol_HeaderHovered] = accentSoft;
-    colors[ImGuiCol_HeaderActive] = accentMid;
-    colors[ImGuiCol_Tab] = accentFaint;                    // Tab 未选中（最淡）
-    colors[ImGuiCol_TabHovered] = accentSoft;
-    colors[ImGuiCol_TabSelected] = accentMid;              // Tab 选中（基准）
-    colors[ImGuiCol_TabSelectedOverline] = grabCol;
-    colors[ImGuiCol_TabDimmed] = mix(bg, accent, 0.10f);
-    colors[ImGuiCol_TabDimmedSelected] = accentFaint;
+    // ---- 强调类（层次分明：勾选/手柄亮、按钮中、按下暗、标题深；强调透明度） ----
+    colors[ImGuiCol_CheckMark] = withA(grabCol, acAlpha);  // 勾选框（亮）
+    colors[ImGuiCol_CheckboxSelectedBg] = withA(accentSoft, acAlpha);
+    colors[ImGuiCol_SliderGrab] = withA(grabCol, acAlpha); // 滑块手柄（亮）
+    colors[ImGuiCol_SliderGrabActive] = withA(clampV(mix(grabCol, text, 0.3f)), acAlpha);
+    colors[ImGuiCol_Button] = withA(accentSoft, acAlpha);  // 按钮默认（浅）
+    colors[ImGuiCol_ButtonHovered] = withA(accentLight, acAlpha); // 悬停（亮）
+    colors[ImGuiCol_ButtonActive] = withA(accentDark, acAlpha); // 按下（暗）
+    colors[ImGuiCol_Header] = withA(accentFaint, acAlpha); // 列表项/可折叠头（最淡）
+    colors[ImGuiCol_HeaderHovered] = withA(accentSoft, acAlpha);
+    colors[ImGuiCol_HeaderActive] = withA(accentMid, acAlpha);
+    colors[ImGuiCol_Tab] = withA(accentFaint, acAlpha);    // Tab 未选中（最淡）
+    colors[ImGuiCol_TabHovered] = withA(accentSoft, acAlpha);
+    colors[ImGuiCol_TabSelected] = withA(accentMid, acAlpha); // Tab 选中（基准）
+    colors[ImGuiCol_TabSelectedOverline] = withA(grabCol, acAlpha);
+    colors[ImGuiCol_TabDimmed] = withA(mix(bg, accent, 0.10f), acAlpha);
+    colors[ImGuiCol_TabDimmedSelected] = withA(accentFaint, acAlpha);
     colors[ImGuiCol_TabDimmedSelectedOverline] = s_defaultThemeColors[ImGuiCol_TabDimmedSelectedOverline];
-    colors[ImGuiCol_DragDropTarget] = clampV(mix(accentLight, ImVec4(1, 1, 1, 1), 0.3f));
-    colors[ImGuiCol_NavCursor] = grabCol;
+    colors[ImGuiCol_DragDropTarget] = withA(clampV(mix(accentLight, ImVec4(1, 1, 1, 1), 0.3f)), acAlpha);
+    colors[ImGuiCol_NavCursor] = withA(grabCol, acAlpha);
     colors[ImGuiCol_NavWindowingHighlight] = ImVec4(1, 1, 1, 0.7f);
     colors[ImGuiCol_NavWindowingDimBg] = ImVec4(0, 0, 0, 0.5f);
     colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.5f);
@@ -347,7 +360,7 @@ ImVec4 getAccentColor() {
     if (isDefaultThemeConfig())
         return ImVec4(0.26f, 0.59f, 0.98f, 1.0f);   // 默认亮蓝
     return ImVec4(g_config.themeAccentR / 255.0f, g_config.themeAccentG / 255.0f,
-                  g_config.themeAccentB / 255.0f, 1.0f);
+                  g_config.themeAccentB / 255.0f, g_config.themeAccentA / 255.0f);
 }
 
 // ============================================================================
@@ -371,140 +384,150 @@ static unsigned int mpCol(int r, int g, int b, int a) {
 static unsigned int mpThemeBg()  { return mpCol(g_config.themeBgR, g_config.themeBgG, g_config.themeBgB, 255); }
 static unsigned int mpThemeText(){ return mpCol(g_config.themeTextR, g_config.themeTextG, g_config.themeTextB, 255); }
 static unsigned int mpThemeAcc() { return mpCol(g_config.themeAccentR, g_config.themeAccentG, g_config.themeAccentB, 255); }
+// #1616: 面板调用方 alpha（面板自身半透明语义）× 用户主题透明度（0-255）
+static int mpScaleA(int a, int themeA) { return a * themeA / 255; }
 
-// ---- 背景 ----
+// ---- 背景（背景系透明度） ----
 unsigned int mpPanelBg(int a) {
     if (isDefaultThemeConfig()) return mpCol(10, 10, 15, a);
-    return mpMixU32(mpThemeBg(), mpCol(255, 255, 255, 255), 0.04f, a);
+    return mpMixU32(mpThemeBg(), mpCol(255, 255, 255, 255), 0.04f, mpScaleA(a, g_config.themeBgA));
 }
 unsigned int mpPopupBg(int a) {
     if (isDefaultThemeConfig()) return mpCol(15, 15, 20, a);
-    return mpMixU32(mpThemeBg(), mpCol(255, 255, 255, 255), 0.06f, a);
+    return mpMixU32(mpThemeBg(), mpCol(255, 255, 255, 255), 0.06f, mpScaleA(a, g_config.themeBgA));
 }
 unsigned int mpPopupBgSolid(int a) {
     if (isDefaultThemeConfig()) return mpCol(18, 18, 24, a);
-    return mpMixU32(mpThemeBg(), mpCol(255, 255, 255, 255), 0.07f, a);
+    return mpMixU32(mpThemeBg(), mpCol(255, 255, 255, 255), 0.07f, mpScaleA(a, g_config.themeBgA));
 }
 
-// ---- 边框/分隔线 ----
+// ---- 边框/分隔线（文字系透明度） ----
 unsigned int mpBorder(int a) {
     if (isDefaultThemeConfig()) return mpCol(80, 80, 90, a);
-    return mpMixU32(mpThemeBg(), mpThemeText(), 0.35f, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.35f, mpScaleA(a, g_config.themeTextA));
 }
 unsigned int mpSeparator(int a) {
     if (isDefaultThemeConfig()) return mpCol(60, 60, 70, a);
-    return mpMixU32(mpThemeBg(), mpThemeText(), 0.25f, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.25f, mpScaleA(a, g_config.themeTextA));
 }
 unsigned int mpPopupBorder(int a) {
     if (isDefaultThemeConfig()) return mpCol(60, 60, 75, a);
-    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.35f, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.35f, mpScaleA(a, g_config.themeAccentA));
 }
 
-// ---- 文字 ----
+// ---- 文字（文字系透明度） ----
 unsigned int mpText(int a) {
     if (isDefaultThemeConfig()) return mpCol(190, 190, 200, a);
-    return mpMixU32(mpThemeBg(), mpThemeText(), 0.85f, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.85f, mpScaleA(a, g_config.themeTextA));
 }
 unsigned int mpTextHi(int a) {
     if (isDefaultThemeConfig()) return mpCol(255, 255, 255, a);
-    return mpCol(g_config.themeTextR, g_config.themeTextG, g_config.themeTextB, a);
+    return mpCol(g_config.themeTextR, g_config.themeTextG, g_config.themeTextB, mpScaleA(a, g_config.themeTextA));
 }
 unsigned int mpTextDim(int a) {
     if (isDefaultThemeConfig()) return mpCol(160, 160, 170, a);
-    return mpMixU32(mpThemeBg(), mpThemeText(), 0.70f, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.70f, mpScaleA(a, g_config.themeTextA));
 }
 unsigned int mpTextDim2(int a) {
     if (isDefaultThemeConfig()) return mpCol(120, 120, 130, a);
-    return mpMixU32(mpThemeBg(), mpThemeText(), 0.50f, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.50f, mpScaleA(a, g_config.themeTextA));
 }
 unsigned int mpTitle(int a) {
     if (isDefaultThemeConfig()) return mpCol(180, 180, 195, a);
-    return mpMixU32(mpThemeBg(), mpThemeText(), 0.85f, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.85f, mpScaleA(a, g_config.themeTextA));
 }
 
-// ---- 图标与交互高亮 ----
+// ---- 图标与交互高亮（文字系透明度） ----
 unsigned int mpIcon(int a) {
     if (isDefaultThemeConfig()) return mpCol(210, 210, 215, a);
-    return mpMixU32(mpThemeBg(), mpThemeText(), 0.92f, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.92f, mpScaleA(a, g_config.themeTextA));
 }
 unsigned int mpIconHi(int a) {
     if (isDefaultThemeConfig()) return mpCol(180, 180, 190, a);
-    return mpMixU32(mpThemeBg(), mpThemeText(), 0.80f, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.80f, mpScaleA(a, g_config.themeTextA));
+}
+unsigned int mpIconAux(int a) {  // #1615: 编辑器图标内辅助线(图层横线等)
+    if (isDefaultThemeConfig()) return mpCol(168, 168, 168, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.62f, mpScaleA(a, g_config.themeTextA));
+}
+unsigned int mpIconAuxDim(int a) {  // #1615: 编辑器图标内暗辅助线(合并顶线)
+    if (isDefaultThemeConfig()) return mpCol(100, 100, 110, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.40f, mpScaleA(a, g_config.themeTextA));
 }
 unsigned int mpHov(int a) {
     if (isDefaultThemeConfig()) return mpCol(255, 255, 255, a * 40 / 255);
     // 亮背景用暗高亮，暗背景用亮高亮（文字色即合适的"反色"基准）
     unsigned int hov = mpMixU32(mpThemeBg(), mpThemeText(), 0.16f, 255);
     int ar = (int)((hov) & 0xFF), ag = (int)((hov >> 8) & 0xFF), ab = (int)((hov >> 16) & 0xFF);
-    return mpCol(ar, ag, ab, a * 40 / 255);
+    return mpCol(ar, ag, ab, mpScaleA(a * 40 / 255, g_config.themeTextA));
 }
 unsigned int mpAct(int a) {
     if (isDefaultThemeConfig()) return mpCol(255, 255, 255, a * 70 / 255);
     unsigned int act = mpMixU32(mpThemeBg(), mpThemeText(), 0.28f, 255);
     int ar = (int)((act) & 0xFF), ag = (int)((act >> 8) & 0xFF), ab = (int)((act >> 16) & 0xFF);
-    return mpCol(ar, ag, ab, a * 70 / 255);
+    return mpCol(ar, ag, ab, mpScaleA(a * 70 / 255, g_config.themeTextA));
 }
 
-// ---- 选中项 ----
+// ---- 选中项（强调系透明度） ----
 unsigned int mpSelBg(int a) {
     if (isDefaultThemeConfig()) return mpCol(40, 60, 100, a);
-    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.35f, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.35f, mpScaleA(a, g_config.themeAccentA));
 }
 unsigned int mpSelFg(int a) {
     if (isDefaultThemeConfig()) return mpCol(80, 220, 80, a);
-    return mpCol(g_config.themeAccentR, g_config.themeAccentG, g_config.themeAccentB, a);
+    return mpCol(g_config.themeAccentR, g_config.themeAccentG, g_config.themeAccentB, mpScaleA(a, g_config.themeAccentA));
 }
 
 // ---- 进度条/音量 ----
 unsigned int mpTrack(int a) {
     if (isDefaultThemeConfig()) return mpCol(60, 60, 70, a);
-    return mpMixU32(mpThemeBg(), mpThemeText(), 0.25f, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.25f, mpScaleA(a, g_config.themeTextA));
 }
 unsigned int mpTrackFill(int a) {
     if (isDefaultThemeConfig()) return mpCol(180, 180, 190, a);
-    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.75f, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.75f, mpScaleA(a, g_config.themeAccentA));
 }
 unsigned int mpKnob(int a) {
     if (isDefaultThemeConfig()) return mpCol(230, 230, 235, a);
-    return mpMixU32(mpThemeBg(), mpThemeText(), 0.94f, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.94f, mpScaleA(a, g_config.themeTextA));
 }
 
-// ---- 均衡器滑块/按钮 ----
+// ---- 均衡器滑块/按钮（强调系透明度） ----
 unsigned int mpFrameBg(int a) {
     if (isDefaultThemeConfig()) return mpCol(35, 35, 45, a);
-    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.12f, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.12f, mpScaleA(a, g_config.themeAccentA));
 }
 unsigned int mpFrameBgHovered(int a) {
     if (isDefaultThemeConfig()) return mpCol(50, 50, 65, a);
-    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.22f, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.22f, mpScaleA(a, g_config.themeAccentA));
 }
 unsigned int mpFrameBgActive(int a) {
     if (isDefaultThemeConfig()) return mpCol(60, 60, 80, a);
-    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.30f, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.30f, mpScaleA(a, g_config.themeAccentA));
 }
 unsigned int mpBtn(int a) {
     if (isDefaultThemeConfig()) return mpCol(50, 50, 65, a);
-    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.22f, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.22f, mpScaleA(a, g_config.themeAccentA));
 }
 unsigned int mpBtnHovered(int a) {
     if (isDefaultThemeConfig()) return mpCol(70, 70, 90, a);
-    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.38f, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.38f, mpScaleA(a, g_config.themeAccentA));
 }
 unsigned int mpBtnActive(int a) {
     if (isDefaultThemeConfig()) return mpCol(90, 90, 110, a);
-    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.50f, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.50f, mpScaleA(a, g_config.themeAccentA));
 }
 unsigned int mpGrab(int a) {
     if (isDefaultThemeConfig()) return mpCol(100, 160, 220, a);
-    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.80f, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.80f, mpScaleA(a, g_config.themeAccentA));
 }
 unsigned int mpGrabActive(int a) {
     if (isDefaultThemeConfig()) return mpCol(130, 180, 240, a);
-    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.90f, a);
+    return mpMixU32(mpThemeBg(), mpThemeAcc(), 0.90f, mpScaleA(a, g_config.themeAccentA));
 }
 unsigned int mpTextBtn(int a) {
     if (isDefaultThemeConfig()) return mpCol(200, 200, 210, a);
-    return mpMixU32(mpThemeBg(), mpThemeText(), 0.90f, a);
+    return mpMixU32(mpThemeBg(), mpThemeText(), 0.90f, mpScaleA(a, g_config.themeTextA));
 }
 
 // ---- 功能语义色（蓝/绿信息色，随主题文字亮度自适应保证可见）----
@@ -515,10 +538,10 @@ static float mpLum(unsigned int c) {
 static unsigned int mpLumAdapt(unsigned int c, int a) {
     // 与文字色亮度太接近时向文字反方向偏移，保证可辨识
     unsigned int tx = mpThemeText();
-    if (std::abs(mpLum(c) - mpLum(tx)) > 0.18f) return ((unsigned int)a << 24) | (c & 0xFFFFFF);
+    if (std::abs(mpLum(c) - mpLum(tx)) > 0.18f) return ((unsigned int)mpScaleA(a, g_config.themeTextA) << 24) | (c & 0xFFFFFF);
     unsigned int adj = mpLum(tx) < 0.5f ? mpMixU32(c, mpCol(255, 255, 255, 255), 0.35f, 255)
                                         : mpMixU32(c, mpCol(0, 0, 0, 255), 0.40f, 255);
-    return ((unsigned int)a << 24) | (adj & 0xFFFFFF);
+    return ((unsigned int)mpScaleA(a, g_config.themeTextA) << 24) | (adj & 0xFFFFFF);
 }
 unsigned int mpInfoBlue(int a) {
     if (isDefaultThemeConfig()) return mpCol(100, 200, 255, a);

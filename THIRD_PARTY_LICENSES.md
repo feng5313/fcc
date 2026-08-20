@@ -1,0 +1,36 @@
+# Third-Party Licenses / 第三方许可
+
+Fan See See (fcc) bundles or links the following third-party components.
+Their licenses permit both noncommercial and commercial redistribution;
+each component remains licensed under its own terms, which are reproduced
+in the `LICENSE*` / `COPYING*` file inside its source directory (`3rd/`).
+
+Fan See See (fcc) 捆绑或链接以下第三方组件。这些组件的许可均允许非商业与商业
+再分发；各组件仍按其自身条款授权，原文见其源码目录（`3rd/`）内的
+`LICENSE*` / `COPYING*` 文件。
+
+| Component | Directory | License | Notes |
+|---|---|---|---|
+| [GLFW](https://www.glfw.org) | `3rd/glfw` | zlib/libpng | Window/context creation |
+| [Dear ImGui](https://github.com/ocornut/imgui) | `3rd/imgui` | MIT | UI framework |
+| [nlohmann/json](https://github.com/nlohmann/json) | `3rd/json` | MIT | JSON parsing |
+| [LuaJIT](https://github.com/LuaJIT/LuaJIT) | `3rd/luajit` | MIT | Scripting engine |
+| [FreeType](https://freetype.org) | `3rd/freetype` | FreeType License (BSD-style) | Font rasterization |
+| [AnimatedGIF](https://github.com/bitbank2/AnimatedGIF) | `3rd/AnimatedGIF` | Apache-2.0 | GIF animation decoding |
+| [libwebp](https://chromium.googlesource.com/webm/libwebp) | `3rd/libwebp` | BSD-3-Clause | WebP codec |
+| [libavif](https://github.com/AOMediaCodec/libavif) | `3rd/libavif` | BSD-2-Clause | AVIF container |
+| [libaom](https://aomedia.googlesource.com/aom) | `3rd/libavif/ext/aom` | BSD-2-Clause + patent grant | AV1 codec |
+| [libwebm](https://chromium.googlesource.com/webm/libwebm) | `3rd/libwebm` | BSD-3-Clause | WebM container |
+| [mpv / libmpv](https://mpv.io) | `3rd/mpv` (binary) | LGPL-2.1-or-later (GPL-2.0-or-later build options) | Video/audio playback engine. Distributed as a separate `libmpv-2.dll`, loaded at runtime by the mpv plugin (`plugins/fcc_mpv_plugin.dll`); the main application does not link against it. |
+| [stb](https://github.com/nothings/stb) | header-only, vendored in `src/` | MIT / Public Domain | `stb_image`, `stb_image_write`, etc. |
+| [backward-cpp](https://github.com/bombela/backward-cpp) | `src/backward.hpp` | MIT | Stack traces |
+| [nanosvg](https://github.com/memononen/nanosvg) | header-only, vendored | zlib/libpng | SVG parsing |
+| [argparse](https://github.com/p-ranav/argparse) | header-only, vendored | MIT | CLI parsing |
+| ONNX Runtime (EDSR super-resolution, optional) | external plugin DLL | MIT | Loaded only if present |
+| OpenCV (plugin, optional) | external plugin DLL | Apache-2.0 | Loaded only if present |
+| [Python](https://www.python.org) (embedded bridge, optional) | external | PSF License | Loaded only if present |
+
+Trademark notice: third-party names and logos are the property of their
+respective owners and are used here for identification only.
+
+商标说明：第三方名称与标识为各自所有者的财产，此处仅用于标识目的。
