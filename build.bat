@@ -1,6 +1,11 @@
 @echo off
 cd /d "%~dp0"
 
+rem Force MSVC toolchain (MSBuild/cl) to output English messages.
+rem Localized messages are UTF-8 encoded and render as mojibake under cmd code
+rem page conversion; English (VSLANG=1033) is ASCII-safe in any code page.
+set VSLANG=1033
+
 rem Set console code page to UTF-8 for correct Chinese output (CMake/fcc)
 chcp 65001 >nul
 
@@ -72,7 +77,8 @@ if not exist "3rd\libavif\ext\aom\CMakeLists.txt" (
 )
 
 rem === Clone libopus for WebM audio track (A_OPUS, #1567) ===
-rem 克隆失败不阻断构建: CMake 检测不到 3rd/opus 时降级(音轨编码不可用)
+rem Clone failure is NOT fatal: CMake degrades when 3rd/opus is missing
+rem (audio track encoding unavailable)
 if not exist "3rd\opus\CMakeLists.txt" (
     echo === Cloning libopus v1.5.2 for WebM audio track ===
     git clone -b v1.5.2 --depth 1 https://github.com/xiph/opus.git 3rd\opus
@@ -141,9 +147,9 @@ if errorlevel 1 (
 copy ..\res\fcc.ico .\ >nul 2>&1
 
 rem Determine if reconfigure is needed: not configured / build type or installer
-rem flag mismatch with cache. install 模式不再无条件强制 reconfigure（避免每次
-rem install 都重 configure 导致第三方库重编），仅当缓存里的 FCC_BUILD_INSTALLER
-rem 与本次需求不一致时才 reconfigure。
+rem flag mismatch with cache. install mode no longer unconditionally forces
+rem reconfigure (avoids rebuilding 3rd-party libs on every install); reconfigure
+rem happens only when cached FCC_BUILD_INSTALLER differs from this request.
 set "NEED_CONFIGURE=0"
 if not exist CMakeCache.txt set "NEED_CONFIGURE=1"
 if exist CMakeCache.txt (
@@ -175,7 +181,8 @@ if "%NEED_CONFIGURE%"=="1" (
 )
 
 echo === Build (%BUILD_CONFIG%, parallel) ===
-cmake --build . --config %BUILD_CONFIG% -- /m
+rem /nologo: suppress MSBuild banner (localized text breaks when piped, #1591)
+cmake --build . --config %BUILD_CONFIG% -- /nologo /m
 if errorlevel 1 (
     echo BUILD FAILED
     popd
@@ -191,7 +198,7 @@ if "%BUILD_INSTALLER%"=="1" (
     echo OK: old setup EXE and manifest cleaned
     echo.
     echo === Build installer EXE ===
-    cmake --build . --config %BUILD_CONFIG% --target installer
+    cmake --build . --config %BUILD_CONFIG% --target installer -- /nologo /m
     if errorlevel 1 (
         echo ERROR: installer build failed
         popd

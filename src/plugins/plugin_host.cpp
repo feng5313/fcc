@@ -809,8 +809,8 @@ static bool cb_decode_image_file(const char* path, int maxDim,
         if (fs::is_regular_file(fp)) {
             auto sz = fs::file_size(fp);
             if (sz > 100 * 1024 * 1024) { // 100MB 上限
-                fprintf(stderr, "[decode_image_file] 文件过大(%zuMB)，拒绝解码: %s\n",
-                        (size_t)sz / (1024*1024), path);
+                dbgPrint("[decode_image_file] 文件过大(%zuMB)，拒绝解码: %s\n",
+                         (size_t)sz / (1024*1024), path);
                 return false;
             }
         }
@@ -3189,11 +3189,11 @@ void PluginHost::update(double curTime) {
             try {
                 p.api->update(curTime);
             } catch (const std::exception& e) {
-                fprintf(stderr, "[PluginHost] 插件'%s' update异常: %s\n",
-                        p.name.c_str(), e.what());
+                dbgPrint("[PluginHost] 插件'%s' update异常: %s\n",
+                         p.name.c_str(), e.what());
                 throw;
             } catch (...) {
-                fprintf(stderr, "[PluginHost] 插件'%s' update未知异常\n", p.name.c_str());
+                dbgPrint("[PluginHost] 插件'%s' update未知异常\n", p.name.c_str());
                 throw;
             }
         }

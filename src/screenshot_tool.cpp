@@ -62,6 +62,9 @@
 // 热键 ID
 #define FCC_SCREENSHOT_HOTKEY_ID 0xFCC1
 
+// main_dx11.cpp 提供（#1591: 截屏模式查询命令行日志开关 --debug/--log 等）
+void getAppArgs(int* outArgc, char*** outArgv);
+
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
 // DX11 纹理管理接口（定义在 render_backend_dx11.cpp 中）
@@ -2497,8 +2500,19 @@ bool handleScreenshotHotkey(WPARAM wParam, LPARAM lParam) {
 int runScreenshotMode() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    // 截屏模式独立日志
-    setDebugEnabled(true, "D:/work/fcc/.peng/shot");
+    // 截屏模式独立日志（#1591: 仅命令行带日志开关时启用）
+    {
+        int argc = 0; char** argv = nullptr;
+        getAppArgs(&argc, &argv);
+        bool logOn = false;
+        for (int i = 1; i < argc; i++) {
+            if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--log") ||
+                !strcmp(argv[i], "--test-all") || !strcmp(argv[i], "--auto-test")) {
+                logOn = true; break;
+            }
+        }
+        setDebugEnabled(logOn, "D:/work/fcc/.peng/shot");
+    }
     dbgPrint("[screenshot] === 截屏模式启动 ===\n");
 
     // 加载用户配置（fcc.json）以获取字体设置等

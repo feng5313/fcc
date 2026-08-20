@@ -76,11 +76,21 @@ static std::string utf8ToAcp(const char* utf8, int len) {
     return a;
 }
 
-// stdout 是管道/磁盘（如 MSBuild POST_BUILD）时需转 GBK；是控制台时直接 UTF-8
-static bool shouldUseAcp() {
-    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (!h || h == INVALID_HANDLE_VALUE) return false;
-    return GetFileType(h) != FILE_TYPE_CHAR;
+// #1591: fcc.exe 与 fcc_cli.exe 之间的管道协议统一为 UTF-8。
+// 历史上管道走 ACP(GBK)，但 MSVC 工具链/子进程（MSBuild ExternalProject 等）
+// 向同一管道注入 UTF-8 字节，GBK/UTF-8 混流无法同时正确解码 → 乱码。
+// 统一 UTF-8 后 fcc_cli 端用 CP_UTF8 解码 + WriteConsoleW 显示，任何控制台
+// 代码页下中文均正确；管道/文件重定向则保持 UTF-8 字节（行业事实标准）。
+// 保留 utf8ToAcp 供 dbgPrint（Visual Studio 输出窗等 ACP 消费者）使用。
+static void cliWriteUtf8(const char* buf, int n) {
+    if (s_cliFd >= 0) {
+        // AttachConsole 路径：直接写 UTF-8（控制台已 chcp 65001）
+        _write(s_cliFd, buf, (unsigned)n);
+        return;
+    }
+    // 管道/磁盘/控制台：统一写 UTF-8 字节
+    fwrite(buf, 1, (size_t)n, stdout);
+    fflush(stdout);
 }
 
 void cliPrint(const char* fmt, ...) {
@@ -90,24 +100,13 @@ void cliPrint(const char* fmt, ...) {
     int n = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
     if (n <= 0) return;
-    if (s_cliFd >= 0) {
-        // AttachConsole 路径：直接写 UTF-8（控制台已 chcp 65001）
-        _write(s_cliFd, buf, (unsigned)n);
-    } else if (shouldUseAcp()) {
-        // 管道/磁盘（MSBuild POST_BUILD）：转 GBK
-        std::string acp = utf8ToAcp(buf, n);
-        fwrite(acp.data(), 1, acp.size(), stdout);
-        fflush(stdout);
-    } else {
-        // 真实控制台（chcp 65001）：直接 UTF-8
-        fwrite(buf, 1, (size_t)n, stdout);
-        fflush(stdout);
-    }
+    cliWriteUtf8(buf, n);
 }
 
 // Called by plugins (via API) to write to console — bypasses ALL CRT entirely.
-// Uses WriteFile with the Windows console handle directly, same as _write does
-// internally. This is CRT-agnostic: works regardless of which CRT the caller uses.
+// Writes UTF-8 bytes to the console handle: if the console CP is 65001
+// (fcc build.bat / CLI mode set it), WriteFile renders Chinese correctly;
+// fcc_cli proxies decode us as UTF-8 (#1591 unified pipe protocol).
 int consoleWrite(const char* data, int len) {
 #ifdef _WIN32
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);

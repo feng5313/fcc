@@ -228,6 +228,12 @@ Libs.private:
 Cflags: -I\${includedir}
 ")
         include(ExternalProject)
+        # #1591: BUILD_ALWAYS FALSE — aom.lib 部署后内层 MSBuild 不再每次启动
+        #   （此前每次构建都嵌套跑一次 aom MSBuild：中文横幅/MSB8028 经多层管道
+        #   转码必乱码，且拖慢日常构建）。构建命令同时加 /nologo（无横幅）与
+        #   /p:TrackFileAccess=false（不写 .tlog，从根上消除 MSB8028 误报源）。
+        #   配置切换时 deploy 步骤的 copy_if_different 会更新 aom.lib → stamp 失效
+        #   → 内层自动增量补建缺失配置，行为保持自愈。
         ExternalProject_Add(libaom_prebuilt
             SOURCE_DIR "${AOM_SRC_DIR}"
             BINARY_DIR "${AOM_SUBBUILD_DIR}"
@@ -237,8 +243,8 @@ Cflags: -I\${includedir}
             UPDATE_COMMAND ""
             INSTALL_COMMAND ""
             CMAKE_CACHE_ARGS ${FCC_AOM_CACHE_ARGS}
-            BUILD_COMMAND "${CMAKE_COMMAND}" --build . --config $<CONFIG> --target aom -- /m
-            BUILD_ALWAYS TRUE
+            BUILD_COMMAND "${CMAKE_COMMAND}" --build . --config $<CONFIG> --target aom -- /nologo /m /p:TrackFileAccess=false
+            BUILD_ALWAYS FALSE
         )
         # deploy: 把当前配置的 aom.lib 同步到 build.libavif/aom.lib。
         # copy_if_different 内容不变时不触碰 mtime → 主构建树零重编；
@@ -710,7 +716,9 @@ if(FCC_USE_DX11 AND WIN32)
         COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:fcc>/.cache"
         COMMAND "$<TARGET_FILE:fcc>" --gen-shader-cache "$<TARGET_FILE_DIR:fcc>/.cache/shader_cache"
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
-        COMMENT "删除并重建 .cache (shader/atlas/worley/perlin/mesh)..."
+        # ASCII-only comment (#1591): MSBuild pipes child stdout as raw bytes;
+        # localized text breaks when the console code page is not UTF-8.
+        COMMENT "Rebuild .cache (shader/atlas/worley/perlin/mesh)..."
         VERBATIM
     )
 endif()

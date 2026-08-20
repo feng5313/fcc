@@ -7,6 +7,7 @@
 // ============================================================================
 
 #include "render_backend.h"
+#include "log.h"
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -126,8 +127,8 @@ public:
       return false;
     // mesh 由调用方通过 createMesh() 按需创建，不在 init 中预建
     if (cfg.debug)
-      fprintf(stderr, "[后端] init: %dx%d 网格划分=%d\n", cfg.screenW,
-              cfg.screenH, cfg.meshDivisions);
+      dbgPrint("[后端] init: %dx%d 网格划分=%d\n", cfg.screenW,
+               cfg.screenH, cfg.meshDivisions);
     return true;
   }
 
@@ -521,7 +522,7 @@ private:
     if (!ok) {
       char log[1024];
       glGetShaderInfoLog(s, sizeof(log), nullptr, log);
-      fprintf(stderr, "着色器错误: %s\n", log);
+      dbgPrint("着色器错误: %s\n", log);
     }
     return s;
   }
@@ -538,7 +539,7 @@ private:
     if (!ok) {
       char log[1024];
       glGetProgramInfoLog(m_program, sizeof(log), nullptr, log);
-      fprintf(stderr, "链接错误: %s\n", log);
+      dbgPrint("链接错误: %s\n", log);
       return false;
     }
     glDeleteShader(vs);

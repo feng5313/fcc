@@ -1,4 +1,6 @@
 @echo off
+rem Force MSVC toolchain (MSBuild/cl) English output (VSLANG=1033, ASCII-safe)
+set VSLANG=1033
 rem ============================================================================
 rem libaom one-time prebuild (shared by build.bat / build_dbg.bat)
 rem Builds aom ONCE into 3rd\libavif\ext\aom\build.libavif\aom.lib; libavif then
@@ -47,7 +49,8 @@ if errorlevel 1 (
     echo ERROR: Failed to enter libaom build directory
     exit /b 1
 )
-cmake --build . --config Release --target aom -- /m
+rem /nologo: suppress MSBuild banner (localized text breaks when piped, #1591)
+cmake --build . --config Release --target aom -- /nologo /m
 if errorlevel 1 (
     echo ERROR: libaom prebuilt build failed
     popd

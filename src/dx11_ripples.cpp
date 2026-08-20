@@ -41,12 +41,14 @@ extern ViewerState g_viewer;
 namespace dx11ripples {
 namespace {
 
-// 始终写 %TEMP%\fcc_ripple_trace.txt (不依赖 --debug), 用于对照鼠标 vs 落点
+// #1591: %TEMP%\fcc_ripple_trace.txt 仅在日志开启时写（--debug/--log/--test-all/--auto-test），
+// 用于对照鼠标 vs 落点。默认不创建任何文件。
 FILE* diagFile() {
     static FILE* f = nullptr;
     static bool tried = false;
     if (tried) return f;
     tried = true;
+    if (!logDebugEnabled()) return nullptr; // 默认关闭: 不写任何诊断文件
     char tmp[MAX_PATH] = {};
     DWORD n = GetTempPathA(sizeof(tmp), tmp);
     if (n == 0 || n >= sizeof(tmp)) return nullptr;

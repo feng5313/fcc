@@ -27,7 +27,9 @@
 #endif
 
 // Log via printf (this is compiled into the plugin DLL)
-#define TAG_LOG(fmt, ...) fprintf(stderr, "[TagWriter] " fmt "\n", ##__VA_ARGS__)
+// #1591: log 输出默认关闭 — 统一走 dbgPrint（受 --debug/--log/--test-all/--auto-test 控制）
+#include "../log.h"
+#define TAG_LOG(fmt, ...) dbgPrint("[TagWriter] " fmt "\n", ##__VA_ARGS__)
 
 // ---------------------------------------------------------------------------
 // Utility: read entire file into vector

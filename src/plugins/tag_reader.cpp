@@ -25,7 +25,9 @@
 #include <windows.h>
 #endif
 
-#define TAG_LOG(fmt, ...) fprintf(stderr, "[TagReader] " fmt "\n", ##__VA_ARGS__)
+// #1591: log 输出默认关闭 — 统一走 dbgPrint（受 --debug/--log/--test-all/--auto-test 控制）
+#include "../log.h"
+#define TAG_LOG(fmt, ...) dbgPrint("[TagReader] " fmt "\n", ##__VA_ARGS__)
 
 // ---------------------------------------------------------------------------
 // Utility: read entire file into vector (Windows UTF-8 path safe)

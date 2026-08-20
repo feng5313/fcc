@@ -84,9 +84,20 @@ static size_t systemAvailPhys() {
 }
 
 // Plugin logging via host API (DLL's own dbgPrint is inactive)
-// 同时写入临时目录日志文件，方便诊断卡死问题
+// Writes to %TEMP%\fcc_plugin.log — ONLY when the host enabled logging
+// (--debug/--log/--test-all/--auto-test), matching requirement #1591:
+// no log output by default.
 static FILE* getPluginLogFile() {
     static FILE* s_logFile = []() -> FILE* {
+        // Follow host log switch: the DLL's own g_debugEnabled copy is
+        // independent from the exe, so query the host via has_arg().
+        if (s_hostApi && s_hostApi->has_arg) {
+            bool on = s_hostApi->has_arg("--debug") || s_hostApi->has_arg("--log") ||
+                      s_hostApi->has_arg("--test-all") || s_hostApi->has_arg("--auto-test");
+            if (!on) return nullptr;
+        } else {
+            return nullptr; // no host API yet -> no logging
+        }
         char tmpDir[MAX_PATH];
         if (!GetTempPathA(MAX_PATH, tmpDir)) return nullptr;
         char logPath[MAX_PATH];
@@ -96,16 +107,35 @@ static FILE* getPluginLogFile() {
     return s_logFile;
 }
 
+// Host log switch (same flags as getPluginLogFile). Checked per call so
+// pluginLog called before init() stays silent.
+static bool pluginLogEnabled() {
+    if (!s_hostApi || !s_hostApi->has_arg) return false;
+    return s_hostApi->has_arg("--debug") || s_hostApi->has_arg("--log") ||
+           s_hostApi->has_arg("--test-all") || s_hostApi->has_arg("--auto-test");
+}
+
+// Write UTF-8 buf to stderr. Pipe protocol is unified UTF-8 (#1591):
+// fcc_cli.exe decodes with CP_UTF8 and renders via WriteConsoleW (code-page
+// independent). This replaces the old UTF-8->ACP conversion which broke when
+// the console was not GBK or when mixed with other UTF-8 writers.
+static void pluginLogWriteStderr(const char* buf, int n) {
+    fwrite(buf, 1, (size_t)n, stderr);
+    fflush(stderr);
+}
+
 void pluginLog(const char* fmt, ...) {
+    // Default OFF (#1591): only log when host command line has a log flag
+    if (!pluginLogEnabled()) return;
     char buf[4096];
     va_list args;
     va_start(args, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, args);
+    int n = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    // Direct stderr output (bypasses g_debugEnabled which is false in DLL)
-    fputs(buf, stderr);
-    fflush(stderr);
-    // Write to temp log file
+    if (n <= 0) return;
+    // stderr (encoding-aware)
+    pluginLogWriteStderr(buf, n);
+    // Temp log file (same switch as stderr)
     FILE* f = getPluginLogFile();
     if (f) { fputs(buf, f); fflush(f); }
     // Also via host API if available

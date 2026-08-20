@@ -341,11 +341,13 @@ static bool loadGLFuncs() {
         char log[4096];
         glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
         dbgPrint("[particles] Shader compile error:\n%s\n", log);
-// 始终落盘, 便于排查「粒子面板打不开」; debug 关时 dbgPrint 可能被吞)
-        FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
-        if (ef) {
-            fprintf(ef, "\n---- type=0x%x ----\n%s\n", (unsigned)type, log);
-            fclose(ef);
+// #1591: 落盘仅在日志开启时（--debug/--log/--test-all/--auto-test）
+        if (logDebugEnabled()) {
+            FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
+            if (ef) {
+                fprintf(ef, "\n---- type=0x%x ----\n%s\n", (unsigned)type, log);
+                fclose(ef);
+            }
         }
         glDeleteShader(shader);
         return 0;
@@ -363,10 +365,12 @@ static bool loadGLFuncs() {
         char log[4096];
         glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
         dbgPrint("[particles] Program link error:\n%s\n", log);
-        FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
-        if (ef) {
-            fprintf(ef, "\n---- LINK ----\n%s\n", log);
-            fclose(ef);
+        if (logDebugEnabled()) {
+            FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
+            if (ef) {
+                fprintf(ef, "\n---- LINK ----\n%s\n", log);
+                fclose(ef);
+            }
         }
         glDeleteProgram(prog);
         prog = 0;
@@ -519,7 +523,7 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     gpu_->initialized = true;
     initialized_ = true;
     stats_.maxParticles = maxParticles;
-    {
+    if (logDebugEnabled()) {
         FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "wb");
         if (ef) {
             fprintf(ef, "OK particle shaders compiled (maxP=%d)\n", maxParticles);

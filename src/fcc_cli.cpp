@@ -4,11 +4,12 @@
 // ⚠️ 注意：fcc_cli 只是代理，非必要不要修改！原则上应该直接修改 fcc.exe (main_dx11.cpp)。
 //    命令行参数（如 --exit-sec）应加在 fcc.exe 中，fcc_cli 会原样透传所有参数。
 //
-// 编码策略：
-//   fcc.exe 的 cliPrint() 在 stdout 为管道时，主动将 UTF-8 转为系统 ACP 再写入。
-//   因此管道中传输的是 ACP 编码字节（中文系统=GBK/CP936，日文=Shift-JIS/CP932 等）。
-//   fcc_cli 用 GetACP() 解码 → WriteConsoleW 输出到控制台（不依赖控制台代码页设置）。
-//   非控制台目标（重定向到文件）：直接透传原始字节，保持与 fcc.exe 输出一致。
+// 编码策略（#1591 统一为 UTF-8）：
+//   fcc.exe（cliPrint/dbgPrint/pluginLog）在管道上写 UTF-8 字节。
+//   fcc_cli 用 CP_UTF8 解码 → WriteConsoleW 输出到控制台（不依赖控制台代码页，
+//   GBK/65001 下中文均正确显示）。
+//   非控制台目标（重定向到文件）：直接透传 UTF-8 原始字节（行业事实标准，
+//   与 CMake/MSVC 子进程注入同一管道的 UTF-8 输出天然一致，不再混流乱码）。
 
 #include <windows.h>
 #include <stdio.h>
@@ -23,7 +24,7 @@ static void InitLocale() {
 }
 
 // ============================================================================
-// 管道读取线程：ACP → Unicode → WriteConsoleW（控制台）/ WriteFile（重定向）
+// 管道读取线程：UTF-8 → Unicode → WriteConsoleW（控制台）/ WriteFile（重定向）
 // ============================================================================
 struct PipeReaderArgs {
     HANDLE hRead;     // 管道的读端（从子进程接收数据）
@@ -38,12 +39,12 @@ static DWORD WINAPI PipeReaderThread(LPVOID param) {
 
     while (ReadFile(args->hRead, buf, sizeof(buf), &bytesRead, NULL) && bytesRead > 0) {
         if (args->isConsole) {
-            // ACP → wchar_t → WriteConsoleW（不依赖控制台代码页设置，i18n 安全）
-            int wlen = MultiByteToWideChar(GetACP(), 0, buf, (int)bytesRead, NULL, 0);
+            // UTF-8 → wchar_t → WriteConsoleW（不依赖控制台代码页设置，i18n 安全）
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, buf, (int)bytesRead, NULL, 0);
             if (wlen > 0) {
                 wchar_t* wbuf = (wchar_t*)malloc(wlen * sizeof(wchar_t));
                 if (wbuf) {
-                    int conv = MultiByteToWideChar(GetACP(), 0, buf, (int)bytesRead, wbuf, wlen);
+                    int conv = MultiByteToWideChar(CP_UTF8, 0, buf, (int)bytesRead, wbuf, wlen);
                     if (conv > 0) {
                         DWORD written = 0;
                         WriteConsoleW(args->hTarget, wbuf, conv, &written, NULL);
@@ -61,7 +62,7 @@ static DWORD WINAPI PipeReaderThread(LPVOID param) {
                 WriteFile(args->hTarget, buf, bytesRead, &written, NULL);
             }
         } else {
-            // 非控制台（重定向到文件等）：直接写原始字节（保持与 fcc.exe 输出一致）
+            // 非控制台（重定向到文件等）：直接写原始 UTF-8 字节（#1591 统一管道编码）
             DWORD written = 0;
             WriteFile(args->hTarget, buf, bytesRead, &written, NULL);
         }

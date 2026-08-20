@@ -775,9 +775,19 @@ static int runBuiltinSubcommand(int argc, char** argv) {
   }
 }
 
+// #1591: 保存原始命令行（供截图模式等子模块查询日志开关 --debug/--log 等）
+static int s_appArgc = 0;
+static char** s_appArgv = nullptr;
+void getAppArgs(int* outArgc, char*** outArgv) {
+  if (outArgc) *outArgc = s_appArgc;
+  if (outArgv) *outArgv = s_appArgv;
+}
+
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
 
+  s_appArgc = argc;
+  s_appArgv = argv;
   // #7433: 设置 C locale 为 UTF-8，防止 fs::path::string() 等 codecvt 操作
   // 对中文路径抛 "No mapping for the Unicode character" 异常（每帧卡死UI）
   // MSVC 扩展: ".UTF-8" = C locale + code page 65001 (UTF-8)
@@ -876,13 +886,17 @@ int main(int argc, char **argv) {
   // GUI模式稍后 settingsInit/I18n::init 会再次设置, 互不影响。
   I18n::instance().init();
 
-  // 尽早加载配置，读取 debug 开关决定是否启用日志
-  // 配置由 settingsInit 从 fcc.json 加载，debug 开关需尽早读取
-  // --debug 命令行可强制开启（无需改 fcc.json）
+  // 尽早加载配置（CLI i18n 语言）。日志默认关闭(#1591)：
+  // 仅当命令行带 --debug/--log/--test-all/--auto-test 时启用日志输出；
+  // fcc.json 的 debug 字段不再控制日志。
   {
-    bool cliDebug = false;
+    bool cliLog = false;
     for (int i = 1; i < argc; i++) {
-      if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--auto-test")) { cliDebug = true; break; }
+      if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--log") ||
+          !strcmp(argv[i], "--test-all") || !strcmp(argv[i], "--auto-test")) {
+        cliLog = true;
+        break;
+      }
     }
     wchar_t exePathW[MAX_PATH];
     if (GetModuleFileNameW(nullptr, exePathW, MAX_PATH) > 0) {
@@ -894,8 +908,6 @@ int main(int argc, char **argv) {
           std::ifstream ifs(jsonPath);
           nlohmann::json j;
           ifs >> j;
-          if (j.contains("debug") && j["debug"].is_boolean())
-            g_config.debug = j["debug"].get<bool>();
           // CLI i18n: 提前读取用户在设置中保存的语言, 使所有CLI命令输出
           // (--help/--convert/--associate等)遵循用户选择而非仅系统语言
           if (j.contains("language") && j["language"].is_string())
@@ -903,8 +915,8 @@ int main(int argc, char **argv) {
         }
       } catch (...) {}
     }
-    if (cliDebug) g_config.debug = true;
-    setDebugEnabled(g_config.debug, "");
+    g_config.debug = cliLog;
+    setDebugEnabled(cliLog, "");
     dbgPrint("[fcc] main 入口, argc=%d\n", argc);
     for (int i = 0; i < argc; i++)
       dbgPrint("[fcc] argv[%d]=%s\n", i, argv[i]);
@@ -947,6 +959,7 @@ int main(int argc, char **argv) {
           !strcmp(argv[i], "--unassociate_file_types") ||
           !strcmp(argv[i], "--screenshot") ||
           !strcmp(argv[i], "--test-particle-gl") ||
+          !strcmp(argv[i], "--log") ||
           !strcmp(argv[i], "--debug")) {
         isCli = true;
       }
@@ -1339,19 +1352,20 @@ int main(int argc, char **argv) {
   }
 
 #ifdef _WIN32
-  // --debug / --auto-test / --test-all 是测试场景，需要独占运行，
+  // --debug / --log / --auto-test / --test-all 是测试场景，需要独占运行，
   // 不做单实例互杀（避免被驻留实例挡住或把命令行转发给老实例）
   {
     bool testMode = false;
     for (int i = 1; i < argc; i++) {
-      if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--auto-test")
+      if (!strcmp(argv[i], "--debug") || !strcmp(argv[i], "--log") ||
+          !strcmp(argv[i], "--auto-test")
           || !strcmp(argv[i], "--filmstrip-test")
           || !strcmp(argv[i], "--test-all")) {
         testMode = true; break;
       }
     }
     if (testMode) {
-      dbgPrint("[fcc] 测试模式(--debug/--auto-test): 跳过单实例检查\n");
+      dbgPrint("[fcc] 测试模式(--debug/--log/--auto-test): 跳过单实例检查\n");
     } else {
       killExistingInstance();
     }
@@ -1438,6 +1452,10 @@ int main(int argc, char **argv) {
       .default_value(0);
   ap.add_argument("--debug")
       .help("强制开启调试日志")
+      .default_value(false)
+      .implicit_value(true);
+  ap.add_argument("--log")
+      .help("开启日志输出（console+文件，同 --debug）")
       .default_value(false)
       .implicit_value(true);
   ap.add_argument("--exit-sec")
@@ -1928,10 +1946,12 @@ int main(int argc, char **argv) {
       glfwMakeContextCurrent(nullptr);
       if (!ok) {
         dbgPrint("[fcc] 粒子系统初始化失败（不影响主功能）\n");
-        FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
-        if (ef) {
-          fprintf(ef, "\n---- initParticleUI FAILED (async) ----\n");
-          fclose(ef);
+        if (logDebugEnabled()) {
+          FILE* ef = fopen("C:\\Tools\\fcc\\particle_shader_error.txt", "ab");
+          if (ef) {
+            fprintf(ef, "\n---- initParticleUI FAILED (async) ----\n");
+            fclose(ef);
+          }
         }
         // 窗口在主线程创建，销毁也回到主线程 (pump 见 failed 状态时处理)
         s_partAsyncCtx = win;

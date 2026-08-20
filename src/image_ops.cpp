@@ -933,9 +933,8 @@ void showImage(int idx) {
         double _tPromoteStart = platformGetTime();
         bool promoted = media::tryPromote(newSource, startTime, /*startPaused=*/false);
         double _tPromoteEnd = platformGetTime();
-        fprintf(stderr, "[showImage] tryPromote: %.1fms promoted=%d\n",
-                (_tPromoteEnd - _tPromoteStart) * 1000, (int)promoted);
-        fflush(stderr);
+        dbgPrint("[showImage] tryPromote: %.1fms promoted=%d\n",
+                 (_tPromoteEnd - _tPromoteStart) * 1000, (int)promoted);
         if (!promoted) {
             media::prefetch(newSource, startTime);
             v.pendingVideoInit = true;
@@ -969,11 +968,10 @@ void showImage(int idx) {
             double _tOverlayStart = platformGetTime();
             syncMusicOverlayKey();
             double _tCoverEnd = platformGetTime();
-            fprintf(stderr, "[showImage] cover=%.1fms lyrics=%.1fms overlay=%.1fms\n",
+            dbgPrint("[showImage] cover=%.1fms lyrics=%.1fms overlay=%.1fms\n",
                      (_tLyricsStart - _tCoverStart) * 1000,
                      (_tOverlayStart - _tLyricsStart) * 1000,
                      (_tCoverEnd - _tOverlayStart) * 1000);
-            fflush(stderr);
         }
         if (isMusic && v.baseH < 1.0f) {
             float maxW = v.musicFullscreen ? (float)v.screenW

@@ -247,8 +247,9 @@ struct FccConfig {
   int themeAccentG = 150; // 强调色 G
   int themeAccentB = 250; // 强调色 B
 
-  // 调试日志（默认开：输出运行日志+崩溃callstack到文件）
-  bool debug = true;
+  // 调试日志（#1591: 默认关闭。仅 --debug/--log/--test-all/--auto-test 开启；
+  // fcc.json 的 debug 字段不再控制日志输出）
+  bool debug = false;
 
   // 启动行为
   bool waitPhysicsReady =

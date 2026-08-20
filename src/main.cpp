@@ -146,7 +146,7 @@ int main(int argc, char **argv) {
     pathArg = "__embedded__";
   }
   for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--debug") == 0)
+    if (strcmp(argv[i], "--debug") == 0 || strcmp(argv[i], "--log") == 0)
       debugMode = true;
     else if (strcmp(argv[i], "--test-all") == 0)
       testAll = true;
@@ -177,9 +177,11 @@ int main(int argc, char **argv) {
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);
 
-  // 启用调试日志
+  // 启用调试日志 (#1591: 仅显式 --debug/--log/--test-all 时开启)
   if (debugMode || testAll)
     setDebugEnabled(true, "");
+  else
+    setDebugEnabled(false, "");
 
   // ---- 配置：尽早加载（桌面背景恢复需要 path） ----
   {
