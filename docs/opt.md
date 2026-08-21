@@ -286,7 +286,19 @@ GL 编译靠 #include 语法正确性 + 人工 review 兜底）。
 **验收**：workflow 语法静态正确（actionlint 或人工 review；本事务无法真实触发
 远端 runner，注明「待推送后首跑验证」）。
 
-**状态**：⌛
+**实施记录**（审核：必要性高[无门禁]/成本中[依赖获取]/收益=后续重构安全网，实施）：
+- 侦查修正：mpv 预构建包 7 文件（含 libmpv-2.dll）**已全部入 git 跟踪**，CI 无需
+  下载步骤（原计划的"下载 libmpv dev 包"取消）。
+- .github/workflows/ci.yml：build（硬门禁：checkout 子模块浅克隆 → cache
+  aom/luajit/opus 预构建（key 含 .gitmodules+CMakeLists hash）→ build.bat（复用
+  B2 的 vswhere+生成器自适应，runner 无需任何 VS 假设）→ CLI 冒烟 --help →
+  artifact 上传 fcc.exe+plugins）+ test（软门禁：--auto-test/--test-all 带
+  --exit-sec 自动退出[#7739]，continue-on-error 因 runner 无独显 WARP/GL4.3
+  可能失败，日志 artifact 恒上传；GPU self-hosted 接入后改硬门禁）。
+- 验证：YAML safe_load 合法（jobs: build/test）；--help 本机 exit 0（硬门禁
+  依赖的 CLI 行为实测）。远端首跑待推送后验证（remote 为自托管 zyfun.com）。
+
+**状态**：✅（2026-08-22 完成，远端首跑待推送）
 
 ---
 

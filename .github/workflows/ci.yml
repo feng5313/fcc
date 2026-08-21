@@ -1,0 +1,128 @@
+# fcc CI — 事务#1631 B1
+# 自托管 remote (zyfun.com) 推送 GitHub 后本文件即刻生效；Gitea 类平台 Actions
+# 兼容本语法。
+#
+# 门禁分层（务实）:
+#   build  — 全量构建 + shader cache 生成 + CLI 冒烟(--help/-v 纯CPU)  [硬门禁]
+#   test   -- --auto-test / --test-all --exit-sec N                      [软门禁]
+#            windows-latest runner 无独显（WARP 软渲 + GL4.3 context 可能失败），
+#            失败不阻断但上传日志供诊断；接入带 GPU 的 self-hosted runner 后
+#            可把该 job 改为硬门禁。
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+env:
+  BUILD_CONFIG: Release
+
+jobs:
+  build:
+    name: Build (MSVC / DX11, ${{ env.BUILD_CONFIG }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout (submodules recursive, shallow)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      # 缓存重量级一次性产物（key 含子模块 commit 精确失效）:
+      #   libaom 预构建 (~330 objs, 2-4 min) / LuaJIT static / opus clone
+      - name: Cache third-party prebuilds
+        uses: actions/cache@v4
+        with:
+          path: |
+            3rd/libavif/ext/aom/build.libavif
+            3rd/luajit/src/lua51.lib
+            3rd/opus
+          key: 3rdprebuild-${{ runner.os }}-${{ hashFiles('.gitmodules') }}-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: |
+            3rdprebuild-${{ runner.os }}-
+
+      - name: Build (build.bat — vswhere + auto generator, #1631 B2)
+        shell: cmd
+        run: build.bat
+        env:
+          VSLANG: "1033"
+
+      - name: CLI smoke (CPU-only, hard gate)
+        shell: cmd
+        run: |
+          build\Release\fcc.exe --help > cli_help.log 2>&1
+          if errorlevel 1 exit /b 1
+          echo CLI smoke OK
+
+      - name: Upload exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fcc-${{ github.sha }}
+          path: |
+            build/Release/fcc.exe
+            build/Release/plugins/*.dll
+          retention-days: 7
+          if-no-files-found: error
+
+  test:
+    name: Auto tests (soft gate — runner has no dGPU)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    continue-on-error: true   # WARP 软渲/GL4.3 可能失败；GPU self-hosted 后改硬门禁
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Cache third-party prebuilds
+        uses: actions/cache@v4
+        with:
+          path: |
+            3rd/libavif/ext/aom/build.libavif
+            3rd/luajit/src/lua51.lib
+            3rd/opus
+          key: 3rdprebuild-${{ runner.os }}-${{ hashFiles('.gitmodules') }}-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: |
+            3rdprebuild-${{ runner.os }}-
+
+      - name: Build
+        shell: cmd
+        run: build.bat
+        env:
+          VSLANG: "1033"
+
+      # #7739: 自动测试必须 --exit-sec 自动退出防挂起
+      - name: auto-test (insect particle render, 5s watchdog + exit-sec)
+        shell: cmd
+        run: |
+          build\Release\fcc.exe --auto-test --exit-sec 60 > autotest.log 2>&1
+          set RC=%ERRORLEVEL%
+          type autotest.log
+          exit /b %RC%
+
+      - name: test-all
+        shell: cmd
+        run: |
+          build\Release\fcc.exe --test-all --exit-sec 90 > testall.log 2>&1
+          set RC=%ERRORLEVEL%
+          type testall.log
+          exit /b %RC%
+
+      - name: Upload test logs (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-${{ github.sha }}
+          path: |
+            build/Release/auto_test_result.log
+            autotest.log
+            testall.log
+          retention-days: 7
+          if-no-files-found: ignore
