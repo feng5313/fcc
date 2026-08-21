@@ -302,14 +302,35 @@ GL 编译靠 #include 语法正确性 + 人工 review 兜底）。
 
 ---
 
-## 项 8：终验 ⌛
+## 项 8：终验 ✅
 
-- 全量构建（`build.bat` Release）0 错误。
-- `build\Release\fcc.exe --auto-test` 与 `--test-all` 通过。
-- `git diff --stat` 审核：变更范围与计划一致，无计划外文件。
-- docs/opt.md 全部条目 ✅。
+- 全量构建（build.bat，含 B2 vswhere/生成器自适应 + B4 增量 cache）：BUILD OK。
+- `--auto-test --exit-sec 60`：RC0 + auto_test_result.log 实时产出（4 用例
+  render OK + DONE）；`--test-all --exit-sec 90`：RC0（均按 #7739 带自动退出）。
+- **终验揪出重大既有缺陷并修复**（dadbb07e）：`--auto-test`（无图参数）此前
+  **从未真正跑通**——①首图失败致命分支未豁免 autoTest 内置数据模式（进主循环
+  前即被杀）；②速退模式（defaultResidentMode=true）无人值守必挂。此前 CI/手动
+  验收的 exit 0 是 cmd `%ERRORLEVEL%` 解析期展开假象 + 陈旧结果文件误导。
+  修复后 auto-test 首次产出实时渲染验证结果。
+- git diff 全量审核：8 个提交按项划分纯净（每提交可独立构建），工作区仅
+  VERSION 自增（构建机制产物，保留）。
 
-**状态**：⌛
+**状态**：✅（2026-08-22 完成）
+
+---
+
+## 全部完成总结
+
+| 项 | 提交 | 状态 |
+|---|---|---|
+| Q2 转换收敛 | 4e6ce31a | ✅ |
+| Q1a 乱码清理 | 68ea03b4 | ✅ |
+| P4 设置节流 | 1d487043 | ✅ |
+| B4 缓存增量 | 23f14dd6 | ✅ |
+| B2 VS探测 | 41f6441d | ✅ |
+| Q4 格式化配置 | 9154b3e8 | ✅ |
+| B1 CI | 67b351af | ✅（远端首跑待推送） |
+| 终验+auto-test回归修复 | dadbb07e | ✅ |
 
 ---
 
