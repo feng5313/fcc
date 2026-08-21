@@ -302,6 +302,15 @@ fcc/
 按 [PolyForm Noncommercial 1.0.0](./LICENSE) 与商业双许可授权给本项目
 （不改名、不附加额外条款）。详细信息见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
 
+### 代码风格（#1631 Q4）
+
+仓库以 `.clang-format`（4 空格缩进 / 100 列 / `{` 同行）与 `.editorconfig` 为准：
+
+- **新代码必须过格式化**：`clang-format -i <file>`（VS 自带 LLVM 工具链）；
+- **存量文件不做一次性全仓格式化**（巨石文件 diff 风暴），用
+  `git clang-format <base>` 只格式化你改动过的行，增量迁移；
+- 批处理脚本（`.bat`）必须保持 CRLF 行尾（cmd 解析多行括号块依赖）。
+
 ---
 
 ## 📄 License

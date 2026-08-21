@@ -1,0 +1,28 @@
+# fcc editorconfig — 与 .clang-format 一致（4空格，UTF-8，LF新文件，bat用CRLF）
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{cpp,h,hpp,c,cc,inl}]
+indent_style = space
+indent_size = 4
+max_line_length = 100
+
+[*.{py}]
+indent_style = space
+indent_size = 4
+
+[*.{bat,cmd}]
+end_of_line = crlf
+# cmd batch 解析多行括号块要求 CRLF（#1631 B2 排错实证）
+
+[*.{yml,yaml,json,md}]
+indent_style = space
+indent_size = 2
+
+[Makefile]
+indent_style = tab
