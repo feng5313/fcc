@@ -37,9 +37,27 @@ if /I "%BUILD_CONFIG%"=="Release" (
 )
 
 rem === Setup MSVC environment ===
-if not defined VCINSTALLDIR (
-    call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvarsall.bat" x64
+rem #1631 B2: vswhere 动态定位最新含VC工具链的VS实例（不再硬编码 VS18 路径）；
+rem 已在 VS 开发命令行（VCINSTALLDIR 已设）则直接复用；vswhere 缺失（极老系统）
+rem 回退旧硬编码路径；均失败给出明确错误。
+if defined VCINSTALLDIR goto :msvc_env_ok
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+set "VSPATH="
+if exist "%VSWHERE%" (
+    for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
 )
+if not defined VSPATH (
+    rem vswhere not found or no instance: legacy fallback path
+    if exist "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvarsall.bat" set "VSPATH=C:\Program Files\Microsoft Visual Studio\18\Community"
+)
+if not defined VSPATH (
+    echo ERROR: Visual Studio with VC tools not found. Install VS2022+ with
+    echo        "Desktop development with C++" workload, or run from a VS command prompt.
+    exit /b 1
+)
+echo === Using Visual Studio at: %VSPATH% ===
+call "%VSPATH%\VC\Auxiliary\Build\vcvarsall.bat" x64
+:msvc_env_ok
 
 rem === Initialize git submodules ===
 echo === Initializing git submodules ===
@@ -166,10 +184,23 @@ if "%BUILD_INSTALLER%"=="1" (
 
 if "%NEED_CONFIGURE%"=="1" (
     echo === CMake configure - MSVC / DX11 - %BUILD_CONFIG% ===
+    rem #1631 B2: 不再硬编码 -G "Visual Studio 18 2026" — 默认让 CMake 自动选
+    rem 本机最新 VS 生成器；FCC_VS_GENERATOR 环境变量可覆盖（CI/特殊场景 pin 用）。
+    rem 已存在的 build 目录复用 cache 中的生成器（NEED_CONFIGURE 逻辑保证不重复配置）。
+    rem 注：cmd 的 %GEN_ARGS% 内嵌引号与续行/圆括号组合易解析错乱，此处用两份
+    rem 显式命令行分别写死，保持简单可靠。
     if "%BUILD_INSTALLER%"=="1" (
-        cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=ON
+        if defined FCC_VS_GENERATOR (
+            cmake .. -G "%FCC_VS_GENERATOR%" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=ON
+        ) else (
+            cmake .. -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=ON
+        )
     ) else (
-        cmake .. -G "Visual Studio 18 2026" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=OFF
+        if defined FCC_VS_GENERATOR (
+            cmake .. -G "%FCC_VS_GENERATOR%" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=OFF
+        ) else (
+            cmake .. -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=OFF
+        )
     )
     if errorlevel 1 (
         echo CMAKE CONFIGURE FAILED

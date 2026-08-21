@@ -23,18 +23,34 @@ if exist "3rd\libavif\ext\aom\build.libavif\aom.lib" (
 if not exist "3rd\libavif\ext\aom\build.libavif\build\CMakeCache.txt" (
     if not exist "3rd\libavif\ext\aom\build.libavif\build" mkdir "3rd\libavif\ext\aom\build.libavif\build"
     pushd "3rd\libavif\ext\aom\build.libavif\build"
-    cmake ..\.. -G "Visual Studio 18 2026" -A x64 ^
-        -DCONFIG_AV1_DECODER:BOOL=1 ^
-        -DCONFIG_AV1_ENCODER:BOOL=1 ^
-        -DCONFIG_PIC:BOOL=1 ^
-        -DCONFIG_WEBM_IO:BOOL=0 ^
-        -DCONFIG_LIBYUV:BOOL=1 ^
-        -DENABLE_DOCS:BOOL=0 ^
-        -DENABLE_EXAMPLES:BOOL=0 ^
-        -DENABLE_TESTS:BOOL=0 ^
-        -DENABLE_TESTDATA:BOOL=0 ^
-        -DENABLE_TOOLS:BOOL=0 ^
-        -DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded
+    rem #1631 B2: 同 build.bat — 默认 CMake 自动选本机 VS 生成器，可 FCC_VS_GENERATOR 覆盖
+    if defined FCC_VS_GENERATOR (
+        cmake ..\.. -G "%FCC_VS_GENERATOR%" -A x64 ^
+            -DCONFIG_AV1_DECODER:BOOL=1 ^
+            -DCONFIG_AV1_ENCODER:BOOL=1 ^
+            -DCONFIG_PIC:BOOL=1 ^
+            -DCONFIG_WEBM_IO:BOOL=0 ^
+            -DCONFIG_LIBYUV:BOOL=1 ^
+            -DENABLE_DOCS:BOOL=0 ^
+            -DENABLE_EXAMPLES:BOOL=0 ^
+            -DENABLE_TESTS:BOOL=0 ^
+            -DENABLE_TESTDATA:BOOL=0 ^
+            -DENABLE_TOOLS:BOOL=0 ^
+            -DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded
+    ) else (
+        cmake ..\.. -A x64 ^
+            -DCONFIG_AV1_DECODER:BOOL=1 ^
+            -DCONFIG_AV1_ENCODER:BOOL=1 ^
+            -DCONFIG_PIC:BOOL=1 ^
+            -DCONFIG_WEBM_IO:BOOL=0 ^
+            -DCONFIG_LIBYUV:BOOL=1 ^
+            -DENABLE_DOCS:BOOL=0 ^
+            -DENABLE_EXAMPLES:BOOL=0 ^
+            -DENABLE_TESTS:BOOL=0 ^
+            -DENABLE_TESTDATA:BOOL=0 ^
+            -DENABLE_TOOLS:BOOL=0 ^
+            -DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded
+    )
     if errorlevel 1 (
         echo ERROR: libaom prebuilt configure failed
         popd
