@@ -51,6 +51,11 @@ void hideGlfwWindow(GLFWwindow* win);
 /// 全局分层窗口句柄
 extern HWND g_hwnd;
 
+/// 将 g_config.alwaysOnTop 立即应用到窗口 z-order（TOPMOST/NOTOPMOST）。
+/// 桌面壁纸模式激活期间跳过（窗口已 reparent 到 WorkerW，由壁纸模块自行管理层级）。
+/// 勾选设置"始终置顶"、插件 window_set_always_on_top、启动初始化均走此统一入口。
+void applyAlwaysOnTop();
+
 /// 将文件同时以 CF_HDROP（资源管理器粘贴文件）和 CF_UNICODETEXT（编辑器粘贴路径）放入剪贴板
 bool copyFileToClipboard(const std::string& utf8Path);
 

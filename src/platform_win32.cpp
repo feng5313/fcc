@@ -598,6 +598,27 @@ HWND createLayeredWindow(int width, int height) {
 }
 
 // ============================================================================
+// 始终置顶 — 统一应用入口
+// 窗口以 WS_EX_TOPMOST 创建；此函数负责在运行期把 g_config.alwaysOnTop
+// 实际同步到窗口 z-order。设置窗勾选、插件 API、启动初始化、
+// 桌面壁纸 detach 恢复均走此入口（#1623 修复"始终置顶"设置无效）。
+// ============================================================================
+void applyAlwaysOnTop() {
+    if (!g_hwnd)
+        return;
+    // 桌面壁纸模式：窗口 reparent 到 WorkerW 且被压至 HWND_BOTTOM，
+    // 层级由壁纸模块管理；置顶操作此时无意义且会破坏桌面层叠。
+    if (desktopWallpaperIsActive())
+        return;
+    HWND insertAfter = g_config.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST;
+    if (!SetWindowPos(g_hwnd, insertAfter, 0, 0, 0, 0,
+                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) {
+        dbgPrint("[fcc] applyAlwaysOnTop(%d) SetWindowPos 失败: %lu\n",
+                 (int)g_config.alwaysOnTop, GetLastError());
+    }
+}
+
+// ============================================================================
 // IME：仅 ImGui InputText 需要时启用，其余时间保持关闭
 // ============================================================================
 static void Fcc_PlatformSetImeData(ImGuiContext *, ImGuiViewport *viewport,

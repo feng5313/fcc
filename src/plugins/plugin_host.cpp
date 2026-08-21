@@ -479,7 +479,10 @@ static const char* cb_python_eval(const char* expr) {
 static void cb_python_register_event(const char* event_name) {}
 
 // Window
-static void cb_window_set_always_on_top(bool on_top) { g_config.alwaysOnTop = on_top; }
+static void cb_window_set_always_on_top(bool on_top) {
+    g_config.alwaysOnTop = on_top;
+    applyAlwaysOnTop(); // #1623: 立即应用到窗口（原先只改配置不生效）
+}
 static void cb_window_set_opacity(float alpha) {
     // Use layered window alpha if available
     extern HWND g_hwnd;

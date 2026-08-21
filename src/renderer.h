@@ -43,6 +43,7 @@ extern InfoBarMinBtnRect g_infoBarMinBtn;
 /// 信息栏可点击文字区域（滚轮模式、速退模式）
 struct InfoBarClickRect { float x1=0, y1=0, x2=0, y2=0; bool valid=false; };
 extern InfoBarClickRect g_infoBarWheelModeBtn;   // 滚轮模式文字
+extern InfoBarClickRect g_infoBarTopMostBtn;     // 顶置开关文字（滚轮模式右侧，#1623）
 extern InfoBarClickRect g_infoBarResidentBtn;    // 速退模式文字
 extern InfoBarClickRect g_infoBarFpsBtn;         // FPS 文字（可点击切换模式）
 

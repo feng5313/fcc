@@ -2309,6 +2309,7 @@ void renderSettingsWindow() {
           g_config.infoBarDurationMs = d.infoBarDurationMs;
           g_config.toastDuration = d.toastDuration;
           g_config.alwaysOnTop = d.alwaysOnTop;
+          applyAlwaysOnTop(); // #1623: 恢复默认后立即同步窗口 z-order
           g_config.defaultResidentMode = d.defaultResidentMode;
           g_config.waitPhysicsReady = d.waitPhysicsReady;
           applyFpsMode(d.fpsMode);
@@ -2343,7 +2344,14 @@ void renderSettingsWindow() {
       configSliderInt(_("信息栏时长(ms)"), &g_config.infoBarDurationMs, 0,
                       2000);
       configSliderFloat(_("弹出提示时长(秒)"), &g_config.toastDuration, 0.5f, 10.0f, "%.1f");
-      configCheckbox(_("始终置顶"), &g_config.alwaysOnTop);
+      {
+        bool onTop = g_config.alwaysOnTop; // #1623: 勾选立即应用到窗口 z-order
+        if (ImGui::Checkbox(_("始终置顶"), &onTop)) {
+          g_config.alwaysOnTop = onTop;
+          applyAlwaysOnTop();
+          s_configDirty = true;
+        }
+      }
       configCheckbox(_("默认速退模式"), &g_config.defaultResidentMode);
       {
         const char* wheelModeNames[] = {_("滚轮缩放"), _("滚轮切换")};

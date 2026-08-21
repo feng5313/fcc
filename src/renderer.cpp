@@ -107,6 +107,7 @@ InfoBarCloseBtnRect g_infoBarCloseBtn;
 InfoBarMinBtnRect g_infoBarMinBtn;
 // 信息栏可点击文字区域（滚轮模式、速退模式）
 InfoBarClickRect g_infoBarWheelModeBtn;
+InfoBarClickRect g_infoBarTopMostBtn;
 InfoBarClickRect g_infoBarResidentBtn;
 InfoBarClickRect g_infoBarFpsBtn;
 
@@ -1373,13 +1374,15 @@ void renderFrame() {
         // 版本号（蓝色，字体12）
         const char* ver = FCC_VERSION_STR;
 
-        // 信息提示：分为 info + 滚轮模式 + 速退模式 三段
+        // 信息提示：分为 info + 滚轮模式 + 顶置开关 + 速退模式 四段
         // 滚轮模式文字（可点击切换）
         std::string wheelHint = std::string("  ") + _(v.wheelMode == WheelMode::Zoom ? "滚轮缩放" : "滚轮切换");
+        // 顶置开关文字（可点击切换，#1623）
+        std::string topmostHint = std::string("  ") + _(g_config.alwaysOnTop ? "顶置: 开" : "顶置: 关");
         // 速退模式文字（可点击切换）
         std::string residentHint = v.residentMode ? std::string("  ") + _("速退模式: 关") : std::string("  ") + _("速退模式：鼠标离图即退出");
 
-        // 计算各段宽度：appName + ver + 4空格 + info + wheelHint + residentHint
+        // 计算各段宽度：appName + ver + 4空格 + info + wheelHint + topmostHint + residentHint
         float baseSize = ImGui::GetStyle().FontSizeBase;
         ImGui::PushFont(nullptr, baseSize);
         float appW = ImGui::CalcTextSize(appName).x;
@@ -1392,13 +1395,14 @@ void renderFrame() {
         float fpsW = ImGui::CalcTextSize(fpsStr).x;
         float suffixW = suffixStr[0] ? ImGui::CalcTextSize(suffixStr).x : 0.0f;
         float wheelW = ImGui::CalcTextSize(wheelHint.c_str()).x;
+        float topmostW = ImGui::CalcTextSize(topmostHint.c_str()).x;
         float residentW = ImGui::CalcTextSize(residentHint.c_str()).x;
         // 编辑模式: info 和 FPS 之间额外留 3 个空格宽度（图层数量到FPS的间隔）
         float editorFpsGap = editor::isEditorActive() ? ImGui::CalcTextSize("   ").x : 0.0f;
         ImGui::PopFont();
         float spacerW = ImGui::CalcTextSize("    ").x;
         float nameVerGap = ImGui::CalcTextSize(" ").x;
-        float centerW = infoW + editorFpsGap + fpsW + suffixW + wheelW + residentW;
+        float centerW = infoW + editorFpsGap + fpsW + suffixW + wheelW + topmostW + residentW;
         float totalW = appW + nameVerGap + verW + spacerW + centerW;
         float startX = (v.screenW - totalW) * 0.5f;
 
@@ -1512,6 +1516,32 @@ void renderFrame() {
         }
         curX += wheelW;
 
+        // 顶置开关部分（可点击，hover 变色；开启=橙色，关闭=白色 #1623）
+        {
+            float tx1 = curX, ty1 = 4.0f, tx2 = curX + topmostW, ty2 = 4.0f + centerFontH;
+            bool topHov = (mousePos.x >= tx1 && mousePos.x <= tx2 && mousePos.y >= ty1 && mousePos.y <= ty2);
+            // hover 时黄色；开启时橙色，关闭时白色
+            ImU32 topCol = topHov
+                ? IM_COL32(255, 210, 60, (int)(255 * alpha))
+                : (g_config.alwaysOnTop
+                       ? IM_COL32(255, 165, 30, (int)(255 * alpha))
+                       : IM_COL32(255, 255, 255, (int)(255 * alpha)));
+            if (topHov) {
+                ImGui::GetWindowDrawList()->AddRectFilled(
+                    ImVec2(tx1, ty1), ImVec2(tx2, ty2),
+                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+            }
+            ImGui::PushStyleColor(ImGuiCol_Text, topCol);
+            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
+            ImGui::TextUnformatted(topmostHint.c_str());
+            ImGui::PopStyleColor();
+            // 记录点击区域
+            g_infoBarTopMostBtn.x1 = tx1; g_infoBarTopMostBtn.y1 = ty1;
+            g_infoBarTopMostBtn.x2 = tx2; g_infoBarTopMostBtn.y2 = ty2;
+            g_infoBarTopMostBtn.valid = true;
+        }
+        curX += topmostW;
+
         // 速退模式部分（可点击，hover 变色）
         {
             float rx1 = curX, ry1 = 4.0f, rx2 = curX + residentW, ry2 = 4.0f + centerFontH;
@@ -1605,6 +1635,7 @@ void renderFrame() {
         g_infoBarCloseBtn.valid = false;
         g_infoBarMinBtn.valid = false;
         g_infoBarWheelModeBtn.valid = false;
+        g_infoBarTopMostBtn.valid = false;
         g_infoBarResidentBtn.valid = false;
         g_infoBarFpsBtn.valid = false;
     }

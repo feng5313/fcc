@@ -2417,18 +2417,21 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     };
 
     bool onWheelMode = checkClickRect(g_infoBarWheelModeBtn);
+    bool onTopMost = checkClickRect(g_infoBarTopMostBtn);
     bool onResident = checkClickRect(g_infoBarResidentBtn);
     bool onFps = checkClickRect(g_infoBarFpsBtn);
 
-    if (onWheelMode || onResident || onFps) {
+    if (onWheelMode || onTopMost || onResident || onFps) {
       static bool s_lmbPressedOnText = false;
       static bool s_pressedOnWheel = false;  // 记录按下时在哪个文字上
+      static bool s_pressedOnTopMost = false;
       static bool s_pressedOnResident = false;
       static bool s_pressedOnFps = false;
 
       if (lmbDownNow && !v.lmbWasDown) {
         s_lmbPressedOnText = true;
         s_pressedOnWheel = onWheelMode;
+        s_pressedOnTopMost = onTopMost;
         s_pressedOnResident = onResident;
         s_pressedOnFps = onFps;
       }
@@ -2436,6 +2439,15 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         if (s_pressedOnWheel && onWheelMode) {
           toggleWheelMode();
           v.showInfoBar();
+        }
+        if (s_pressedOnTopMost && onTopMost) {
+          // 顶置开关：切换并立即应用到窗口 + 持久化 (#1623)
+          g_config.alwaysOnTop = !g_config.alwaysOnTop;
+          applyAlwaysOnTop();
+          settingsSave();
+          v.showToast(g_config.alwaysOnTop ? _("顶置: 开") : _("顶置: 关"));
+          v.showInfoBar();
+          v.needsUpdate = true;
         }
         if (s_pressedOnResident && onResident) {
           // 直接调用 applyResidentMode 避免 toggleResidentMode 内部的 toast
@@ -2466,12 +2478,14 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         }
         s_lmbPressedOnText = false;
         s_pressedOnWheel = false;
+        s_pressedOnTopMost = false;
         s_pressedOnResident = false;
         s_pressedOnFps = false;
       }
       if (!lmbDownNow) {
         s_lmbPressedOnText = false;
         s_pressedOnWheel = false;
+        s_pressedOnTopMost = false;
         s_pressedOnResident = false;
         s_pressedOnFps = false;
       }

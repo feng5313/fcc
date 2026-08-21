@@ -1085,8 +1085,8 @@ static void detachDesktopWindow() {
     SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, s_savedExStyle);
     s_haveSavedExStyle = false;
   }
-  SetWindowPos(g_hwnd, g_config.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0,
-               0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  // 统一入口恢复 z-order（此时 s_active 已置 false，不会被壁纸守卫跳过）
+  applyAlwaysOnTop();
   markDesktopProp(false);
 }
 

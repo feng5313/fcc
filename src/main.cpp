@@ -405,6 +405,9 @@ int main(int argc, char **argv) {
   if (desktopWallpaperIsActive())
     SetPropW(g_hwnd, L"fcc_desktop_mode", (HANDLE)1);
   ShowWindow(g_hwnd, SW_SHOWNORMAL);
+  // 应用 always_on_top 配置（统一入口；配置为 false 时把创建时的
+  // WS_EX_TOPMOST 降级为 NOTOPMOST。原先 GLFW 后端缺失此步导致永不降级 #1623）
+  applyAlwaysOnTop();
   hideGlfwWindow(g_window);
 
   // 注册原始鼠标滚轮输入

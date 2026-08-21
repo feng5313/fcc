@@ -344,6 +344,8 @@ void I18n::initDefaults() {
     t["速退模式：鼠标离图即退出"] = "Quick Exit: Exit on mouse leave";
     t["滚轮缩放"] = "Wheel: Zoom";
     t["滚轮切换"] = "Wheel: Switch";
+    t["顶置: 开"] = "Topmost: On";
+    t["顶置: 关"] = "Topmost: Off";
     // Common UI
     t["设置"] = "Settings";
     t["关闭"] = "Close";
@@ -1673,6 +1675,8 @@ void I18n::initDefaults() {
     t["速退模式：鼠标离图即退出"] = "速退モード：マウス離脱で終了";
     t["滚轮缩放"] = "ホイール: ズーム";
     t["滚轮切换"] = "ホイール: 切替";
+    t["顶置: 开"] = "最前面: オン";
+    t["顶置: 关"] = "最前面: オフ";
     t["设置"] = "設定";
     t["关闭"] = "閉じる";
     t["语言"] = "言語";
@@ -3230,6 +3234,8 @@ void I18n::initDefaults() {
     t["最小缩放"] = "Zoom min";
     t["模糊半径"] = "Rayon flou";
     t["滚轮切换"] = "Molette: Commuter";
+    t["顶置: 开"] = "Premier plan: Activé";
+    t["顶置: 关"] = "Premier plan: Désactivé";
     t["滚轮缩放"] = "Molette: Zoom";
     t["滚轮步进"] = "Pas molette";
     t["点击阈值(ms)"] = "Seuil clic(ms)";
@@ -4517,6 +4523,8 @@ void I18n::initDefaults() {
     t["最小缩放"] = "Min. Zoom";
     t["模糊半径"] = "Unschaerferadius";
     t["滚轮切换"] = "Rad: Wechseln";
+    t["顶置: 开"] = "Oben: Ein";
+    t["顶置: 关"] = "Oben: Aus";
     t["滚轮缩放"] = "Rad: Zoom";
     t["滚轮步进"] = "Rad-Schritt";
     t["点击阈值(ms)"] = "Klick-Schwelle(ms)";
@@ -5804,6 +5812,8 @@ void I18n::initDefaults() {
     t["最小缩放"] = "Zoom min.";
     t["模糊半径"] = "Radio desenfoque";
     t["滚轮切换"] = "Rueda: Cambiar";
+    t["顶置: 开"] = "Fijo: Sí";
+    t["顶置: 关"] = "Fijo: No";
     t["滚轮缩放"] = "Rueda: Zoom";
     t["滚轮步进"] = "Paso rueda";
     t["点击阈值(ms)"] = "Umbral clic(ms)";

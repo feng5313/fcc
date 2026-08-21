@@ -1910,9 +1910,9 @@ int main(int argc, char **argv) {
 
   ShowWindow(g_hwnd, SW_SHOWNORMAL);
 
-  // 应用 always_on_top 配置
-  SetWindowPos(g_hwnd, g_config.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0,
-               0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  // 应用 always_on_top 配置（统一入口；配置为 false 时把创建时的
+  // WS_EX_TOPMOST 降级为 NOTOPMOST）
+  applyAlwaysOnTop();
 
   // 注册原始鼠标滚轮输入
   RAWINPUTDEVICE rid = {};
