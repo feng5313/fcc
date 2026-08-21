@@ -41,10 +41,8 @@
 // WebP animated encoding
 #include "webp/encode.h"
 #include "webp/mux.h"
-// WebM(AV1) video encoding
-#include "../webm_codec.h"
-// #1567: WebM 音轨(音频解码+Opus编码)
-#include "../audio_codec.h"
+// WebM(AV1) video encoding (插件门面: webmc/audioc)
+#include "../webm_facade.h"
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -1381,13 +1379,35 @@ bool ensureEditorInitialized() {
                                         std::string aerr;
                                         if (!ab.empty()) {
                                             // 序列解码缓存: 编辑/看图切换秒开(同一条目只软解一次)
+                                            // #1624: anim.webp 序列(WebPAnimDecoder);
+                                            // anim.avif(旧/回退)仍走avif管线
+                                            bool seqDecoded = false;
                                             if (!avifc::seqDecodeCached(ab.data(), ab.size(),
                                                                         tl_editorAnimFrames)) {
-                                                if (avifc::decodeAnimFrames(ab.data(), ab.size(),
+                                                if (src == fcp::kAnimSeqEntry) {
+                                                    std::vector<fcp::WebpAnimFrameLocal> wf;
+                                                    if (fcp::decodeWebpAnimSequenceLocal(
+                                                            ab.data(), ab.size(), wf, 0)) {
+                                                        tl_editorAnimFrames.resize(wf.size());
+                                                        for (size_t wi = 0; wi < wf.size(); wi++) {
+                                                            tl_editorAnimFrames[wi].rgba = std::move(wf[wi].rgba);
+                                                            tl_editorAnimFrames[wi].w = wf[wi].w;
+                                                            tl_editorAnimFrames[wi].h = wf[wi].h;
+                                                            tl_editorAnimFrames[wi].durationSec = wf[wi].durationSec;
+                                                        }
+                                                        seqDecoded = !tl_editorAnimFrames.empty();
+                                                    }
+                                                }
+                                                if (!seqDecoded &&
+                                                    avifc::decodeAnimFrames(ab.data(), ab.size(),
                                                                             tl_editorAnimFrames, &aerr)) {
                                                     avifc::seqCachePut(ab.data(), ab.size(),
                                                                        tl_editorAnimFrames);
-                                                } else {
+                                                    seqDecoded = true;
+                                                }
+                                                if (!seqDecoded && aerr.empty())
+                                                    aerr = "webp/avif序列解码均失败";
+                                                if (!seqDecoded) {
                                                     dbgPrint("[editor] 动画序列解码失败: %s (%s)\n",
                                                              src.c_str(), aerr.c_str());
                                                 }

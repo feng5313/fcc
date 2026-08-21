@@ -9,7 +9,7 @@
 #include "fcp_format.h"
 #include "fcp_anim_player.h"  // #7287: fcp动画帧解码(导入图层全帧)
 #include "avif_codec.h"
-#include "webm_codec.h"  // #1561: WebM(AV1) 首帧解码
+#include "webm_facade.h"    // #1624: WebM(AV1) 首帧解码(插件门面)
 
 // libwebp — WebP 解码
 #include "webp/decode.h"

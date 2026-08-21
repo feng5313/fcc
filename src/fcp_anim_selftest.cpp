@@ -238,11 +238,12 @@ int fcpAnimSelftestMain(const std::string& workDir) {
             if (!loadFcp(p2, doc)) {
                 fail("static-load", "loadFcp false");
             } else {
-                // 动画帧属性保留 + 无 data/anim.avif 共享src(各自layerN.avif)
+                // 动画帧属性保留 + 无共享序列src(各自layerN.webp/avif) #1624
                 bool ok = doc.layers.size() == N + 1;
                 for (int f = 1; ok && f <= N; f++) {
                     auto& l = doc.layers[f];
                     if (!l.isAnimationFrame) ok = false;
+                    if (l.src.find("anim.webp") != std::string::npos) ok = false;
                     if (l.src.find("anim.avif") != std::string::npos) ok = false;
                 }
                 if (!ok) {

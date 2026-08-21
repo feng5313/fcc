@@ -177,11 +177,12 @@ static const EF G_F[] = {
     {L"FILE_uninstaller",L"uninstall.exe"},
     {L"FILE_mpv_plugin",L"plugins\\fcc_mpv_plugin.dll"},
     {L"FILE_libmpv",L"plugins\\libmpv-2.dll"},
+    {L"FILE_webm_plugin",L"plugins\\fcc_webm_plugin.dll"},
     {L"FILE_lua_plugin",L"plugins\\fcc_lua_plugin.dll"},
     {L"FILE_explorer_lua",L"lua\\explorer.lua"},
     {L"FILE_lrc_lua",L"lua\\lrc.lua"},
 };
-static const int G_FC = 9;
+static const int G_FC = 10;
 static const wchar_t* UNK = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\fcc";
 
 // === Path helpers ===

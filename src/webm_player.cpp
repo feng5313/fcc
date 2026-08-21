@@ -1,12 +1,14 @@
 // ============================================================================
-// webm_player.cpp — WebM(AV1) 动画播放器
+// webm_player.cpp — WebM(AV1) 动画播放器 (插件门面版, 事务#1624)
 //
-// 使用 webmc::decodeWebMFrames 预解码所有帧到内存，按逐帧时长推进。
+// 实现已剥离至 plugins/fcc_webm_plugin.dll; 本类持有插件播放器句柄转发。
 // 与 GifPlayer/WebpPlayer 接口一致，便于在 image_ops/main_dx11 中统一使用。
+// 插件缺失时 isLoaded() 恒 false → 调用方(智能路由)回落 MPV。
 // ============================================================================
 #include "webm_player.h"
-#include "webm_codec.h"
-#include "image_decoder.h"  // readFileBytes
+#include "webm_facade.h"
+#include "plugins/fcc_webm_api.h"
+#include "image_decoder.h"  // readFileBytes (isAv1WebMFile 静态探测)
 #include "log.h"
 
 #include <algorithm>
@@ -14,54 +16,37 @@
 #include <cstring>
 #include <future>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>  // Sleep(同步load轮询)
+#endif
+
+// Facade 内部: 取已加载的插件 API(懒加载一次)
+const FccWebmApi* webmPluginApi();
+
 struct WebmPlayer::Impl {
-    // 预解码帧数据
-    std::vector<std::vector<uint8_t>> frames;  // 每帧 RGBA
-    std::vector<double> durations;             // 每帧时长(秒)
-    int w = 0, h = 0;
-    int frameCount = 0;
-    bool loaded = false;
+    WvPlayer handle = nullptr; // 插件播放器句柄
 
-    // 播放状态
-    int curFrame = 0;         // 当前帧索引(0-based)
-    double timeAccumSec = 0;  // 当前帧内累积时间(秒)
-
-    // #7422: 播放控制
-    bool ctlPaused = false;
-    double ctlSpeed = 1.0;
-    bool ctlLoop = true;
-
-    // 异步加载
-    std::future<bool> loadFuture;
-    std::atomic<bool> loading{false};
-    std::atomic<bool> abortReq{false};
-
-    double totalDuration() const {
-        double t = 0;
-        for (double d : durations) t += d;
-        return t;
-    }
-
-    // 根据绝对时间 t(秒) 找到对应帧索引和帧内偏移
-    void locateTime(double t, int& frame, double& inFrame) const {
-        if (durations.empty()) { frame = 0; inFrame = 0; return; }
-        double acc = 0;
-        for (int i = 0; i < (int)durations.size(); i++) {
-            if (t < acc + durations[i]) {
-                frame = i;
-                inFrame = t - acc;
-                return;
-            }
-            acc += durations[i];
+    WvPlayer h() {
+        if (!handle) {
+            const FccWebmApi* a = webmPluginApi();
+            if (a && a->player_create) handle = a->player_create();
         }
-        frame = (int)durations.size() - 1;
-        inFrame = durations.back();
+        return handle;
+    }
+    ~Impl() {
+        if (handle) {
+            const FccWebmApi* a = webmPluginApi();
+            if (a && a->player_destroy) a->player_destroy(handle);
+            handle = nullptr;
+        }
     }
 };
 
 WebmPlayer::WebmPlayer() : m_impl(std::make_unique<Impl>()) {}
-
-WebmPlayer::~WebmPlayer() { unload(); }
+WebmPlayer::~WebmPlayer() = default;
 
 bool WebmPlayer::isAv1WebMFile(const std::string& path) {
     auto bytes = readFileBytes(path);
@@ -74,246 +59,155 @@ bool WebmPlayer::isAv1WebMFile(const std::string& path) {
 }
 
 bool WebmPlayer::isAv1WebMNoAudio(const std::string& path) {
-    auto bytes = readFileBytes(path);
-    if (bytes.empty()) return false;
-    if (!webmc::isWebMData(bytes.data(), bytes.size())) return false;
-    int w = 0, h = 0;
-    uint32_t fc = 0;
-    if (!webmc::probeSize(bytes.data(), bytes.size(), w, h, &fc)) return false;
-    if (w <= 0 || h <= 0 || fc == 0) return false;
-    // 有音轨 → 交给MPV(完整音视频); 无音轨 → 内置看图播放器
-    return !webmc::hasAudioTrack(bytes.data(), bytes.size());
+    const FccWebmApi* a = webmPluginApi();
+    if (!a || !a->is_av1_no_audio_file) return false;
+    return a->is_av1_no_audio_file(path.c_str()) != 0;
 }
 
 bool WebmPlayer::loadAsync(const std::string& path) {
-    if (m_impl->loadFuture.valid()) {
-        m_impl->abortReq.store(true, std::memory_order_relaxed);
-        m_impl->loadFuture.wait();
-    }
-    m_impl->loadFuture = {};
-    m_impl->abortReq.store(false, std::memory_order_relaxed);
-    m_impl->loaded = false;
-    m_impl->frames.clear();
-    m_impl->durations.clear();
-    m_impl->loading.store(true);
-    m_impl->loadFuture = std::async(std::launch::async, [this, path]() -> bool {
-        return this->loadImpl(path);
-    });
-    return true;
+    WvPlayer h = m_impl->h();
+    const FccWebmApi* a = webmPluginApi();
+    if (!h || !a || !a->player_load_async) return false;
+    return a->player_load_async(h, path.c_str()) != 0;
 }
 
-bool WebmPlayer::isLoading() const { return m_impl->loading.load(); }
+bool WebmPlayer::isLoading() const {
+    const FccWebmApi* a = webmPluginApi();
+    if (!m_impl->handle || !a || !a->player_is_loading) return false;
+    return a->player_is_loading(m_impl->handle) != 0;
+}
 
 bool WebmPlayer::load(const std::string& path) {
-    unload();
-    return loadImpl(path);
+    // 同步语义: 异步加载 + 轮询等待(仅 selftest/CLI 场景使用)
+    if (!loadAsync(path)) return false;
+    const FccWebmApi* a = webmPluginApi();
+    while (a && a->player_is_loading(m_impl->handle))
+        Sleep(10);
+    return isLoaded();
 }
 
 bool WebmPlayer::loadImpl(const std::string& path) {
-    auto cleanup = [this]() {
-        m_impl->loading.store(false);
-        m_impl->loaded = false;
-        m_impl->frames.clear();
-        m_impl->durations.clear();
-        m_impl->w = m_impl->h = 0;
-        m_impl->frameCount = 0;
-    };
-
-    if (m_impl->abortReq.load(std::memory_order_relaxed)) { cleanup(); return false; }
-
-    auto bytes = readFileBytes(path);
-    if (bytes.empty()) {
-        dbgPrint("[WebmPlayer] 无法读取文件: %s\n", path.c_str());
-        cleanup(); return false;
-    }
-
-    if (m_impl->abortReq.load(std::memory_order_relaxed)) { cleanup(); return false; }
-
-    std::vector<webmc::WebMFrame> decoded;
-    std::string err;
-    if (!webmc::decodeWebMFrames(bytes.data(), bytes.size(), decoded, &err)) {
-        dbgPrint("[WebmPlayer] 解码失败: %s (%s)\n", err.c_str(), path.c_str());
-        cleanup(); return false;
-    }
-
-    if (m_impl->abortReq.load(std::memory_order_relaxed)) { cleanup(); return false; }
-
-    if (decoded.empty()) { cleanup(); return false; }
-
-    m_impl->w = decoded[0].w;
-    m_impl->h = decoded[0].h;
-    m_impl->frameCount = (int)decoded.size();
-    m_impl->frames.reserve(decoded.size());
-    m_impl->durations.reserve(decoded.size());
-
-    for (auto& f : decoded) {
-        m_impl->frames.push_back(std::move(f.rgba));
-        m_impl->durations.push_back(f.durationSec > 0 ? f.durationSec : 0.1);
-    }
-
-    m_impl->curFrame = 0;
-    m_impl->timeAccumSec = 0;
-    m_impl->ctlPaused = false;
-    m_impl->ctlSpeed = 1.0;
-    m_impl->ctlLoop = true;
-    m_impl->loaded = true;
-
-    dbgPrint("[WebmPlayer] 加载成功: %s %dx%d %d帧\n",
-             path.c_str(), m_impl->w, m_impl->h, m_impl->frameCount);
-    m_impl->loading.store(false);
-    return true;
+    return load(path);
 }
 
 void WebmPlayer::unload() {
-    if (m_impl->loadFuture.valid()) {
-        m_impl->abortReq.store(true, std::memory_order_relaxed);
-        m_impl->loadFuture.wait();
-    }
-    m_impl->loadFuture = {};
-    m_impl->abortReq.store(false, std::memory_order_relaxed);
-    m_impl->loading.store(false);
-    m_impl->loaded = false;
-    m_impl->frames.clear();
-    m_impl->durations.clear();
-    m_impl->w = m_impl->h = 0;
-    m_impl->frameCount = 0;
-    m_impl->curFrame = 0;
-    m_impl->timeAccumSec = 0;
-    m_impl->ctlPaused = false;
-    m_impl->ctlSpeed = 1.0;
-    m_impl->ctlLoop = true;
+    const FccWebmApi* a = webmPluginApi();
+    if (m_impl->handle && a && a->player_unload)
+        a->player_unload(m_impl->handle);
 }
 
 void WebmPlayer::abortLoad() {
-    if (m_impl->loadFuture.valid()) {
-        m_impl->abortReq.store(true, std::memory_order_relaxed);
-        return;
-    }
-    unload();
+    const FccWebmApi* a = webmPluginApi();
+    if (m_impl->handle && a && a->player_abort_load)
+        a->player_abort_load(m_impl->handle);
 }
 
 bool WebmPlayer::update(double dtSeconds) {
-    if (!m_impl->loaded || m_impl->frameCount <= 1) return false;
-    if (m_impl->ctlPaused) return false;
-
-    int wasFrame = m_impl->curFrame;
-
-    // 累积时间（乘以速度）；限制最大累积防止卡顿后跳帧过多(最多累积2帧时长)
-    double maxAccum = m_impl->durations[m_impl->curFrame] * 2.0;
-    m_impl->timeAccumSec += dtSeconds * m_impl->ctlSpeed;
-    if (m_impl->timeAccumSec > maxAccum)
-        m_impl->timeAccumSec = maxAccum;
-
-    // 推进帧
-    if (m_impl->timeAccumSec >= m_impl->durations[m_impl->curFrame]) {
-        m_impl->timeAccumSec -= m_impl->durations[m_impl->curFrame];
-        int next = m_impl->curFrame + 1;
-        if (next >= m_impl->frameCount) {
-            if (m_impl->ctlLoop) {
-                m_impl->curFrame = 0;
-                m_impl->timeAccumSec = 0;
-            } else {
-                m_impl->curFrame = m_impl->frameCount - 1;
-                m_impl->timeAccumSec = 0;
-                m_impl->ctlPaused = true;
-            }
-        } else {
-            m_impl->curFrame = next;
-        }
-    }
-
-    return (m_impl->curFrame != wasFrame);
+    const FccWebmApi* a = webmPluginApi();
+    if (!m_impl->handle || !a || !a->player_update) return false;
+    return a->player_update(m_impl->handle, dtSeconds) != 0;
 }
 
 const uint8_t* WebmPlayer::getFrameRGBA() const {
-    if (!m_impl->loaded || m_impl->frames.empty()) return nullptr;
-    int idx = std::clamp(m_impl->curFrame, 0, (int)m_impl->frames.size() - 1);
-    return m_impl->frames[idx].data();
+    const FccWebmApi* a = webmPluginApi();
+    if (!m_impl->handle || !a || !a->player_frame_rgba) return nullptr;
+    return a->player_frame_rgba(m_impl->handle);
 }
 
-int WebmPlayer::getWidth() const { return m_impl->w; }
-int WebmPlayer::getHeight() const { return m_impl->h; }
+int WebmPlayer::getWidth() const {
+    const FccWebmApi* a = webmPluginApi();
+    return (m_impl->handle && a && a->player_width)
+               ? a->player_width(m_impl->handle) : 0;
+}
 
-bool WebmPlayer::isAnimated() const { return m_impl->loaded && m_impl->frameCount > 1; }
-bool WebmPlayer::isLoaded() const { return m_impl->loaded; }
+int WebmPlayer::getHeight() const {
+    const FccWebmApi* a = webmPluginApi();
+    return (m_impl->handle && a && a->player_height)
+               ? a->player_height(m_impl->handle) : 0;
+}
+
+bool WebmPlayer::isAnimated() const {
+    const FccWebmApi* a = webmPluginApi();
+    return m_impl->handle && a && a->player_is_animated &&
+           a->player_is_animated(m_impl->handle) != 0;
+}
+
+bool WebmPlayer::isLoaded() const {
+    const FccWebmApi* a = webmPluginApi();
+    return m_impl->handle && a && a->player_is_loaded &&
+           a->player_is_loaded(m_impl->handle) != 0;
+}
 
 void WebmPlayer::reset() {
-    if (!m_impl->loaded) return;
-    m_impl->curFrame = 0;
-    m_impl->timeAccumSec = 0;
+    const FccWebmApi* a = webmPluginApi();
+    if (m_impl->handle && a && a->player_reset) a->player_reset(m_impl->handle);
 }
 
-void WebmPlayer::setPaused(bool p) { m_impl->ctlPaused = p; }
-bool WebmPlayer::isPaused() const { return m_impl->ctlPaused; }
+void WebmPlayer::setPaused(bool p) {
+    const FccWebmApi* a = webmPluginApi();
+    if (m_impl->handle && a && a->player_set_paused)
+        a->player_set_paused(m_impl->handle, p ? 1 : 0);
+}
+bool WebmPlayer::isPaused() const {
+    const FccWebmApi* a = webmPluginApi();
+    return m_impl->handle && a && a->player_is_paused &&
+           a->player_is_paused(m_impl->handle) != 0;
+}
 
 void WebmPlayer::setSpeed(double s) {
-    if (s < 0.25) s = 0.25;
-    if (s > 4.0) s = 4.0;
-    m_impl->ctlSpeed = s;
+    const FccWebmApi* a = webmPluginApi();
+    if (m_impl->handle && a && a->player_set_speed)
+        a->player_set_speed(m_impl->handle, s);
+}
+double WebmPlayer::getSpeed() const {
+    const FccWebmApi* a = webmPluginApi();
+    return (m_impl->handle && a && a->player_get_speed)
+               ? a->player_get_speed(m_impl->handle) : 1.0;
 }
 
-double WebmPlayer::getSpeed() const { return m_impl->ctlSpeed; }
-
-void WebmPlayer::setLoop(bool on) { m_impl->ctlLoop = on; }
-bool WebmPlayer::isLooped() const { return m_impl->ctlLoop; }
+void WebmPlayer::setLoop(bool on) {
+    const FccWebmApi* a = webmPluginApi();
+    if (m_impl->handle && a && a->player_set_loop)
+        a->player_set_loop(m_impl->handle, on ? 1 : 0);
+}
+bool WebmPlayer::isLooped() const {
+    const FccWebmApi* a = webmPluginApi();
+    return !m_impl->handle || !a || !a->player_is_looped
+               ? true
+               : a->player_is_looped(m_impl->handle) != 0;
+}
 
 double WebmPlayer::duration() const {
-    if (!m_impl->loaded) return 0;
-    return m_impl->totalDuration();
+    const FccWebmApi* a = webmPluginApi();
+    return (m_impl->handle && a && a->player_duration)
+               ? a->player_duration(m_impl->handle) : 0;
 }
 
 double WebmPlayer::position() const {
-    if (!m_impl->loaded || m_impl->durations.empty()) return 0;
-    double acc = 0;
-    for (int i = 0; i < m_impl->curFrame && i < (int)m_impl->durations.size(); i++)
-        acc += m_impl->durations[i];
-    return acc + m_impl->timeAccumSec;
+    const FccWebmApi* a = webmPluginApi();
+    return (m_impl->handle && a && a->player_position)
+               ? a->player_position(m_impl->handle) : 0;
 }
 
 void WebmPlayer::seek(double tSeconds) {
-    if (!m_impl->loaded || m_impl->durations.empty()) return;
-    double total = m_impl->totalDuration();
-    if (total <= 0) return;
-
-    double t = tSeconds;
-    if (m_impl->ctlLoop) {
-        if (t < 0) t += total * (int)std::ceil(-t / total);
-        t = std::fmod(t, total);
-    } else {
-        t = std::clamp(t, 0.0, total - 0.001);
-    }
-
-    int frame = 0; double inFrame = 0;
-    m_impl->locateTime(t, frame, inFrame);
-    m_impl->curFrame = frame;
-    m_impl->timeAccumSec = inFrame;
+    const FccWebmApi* a = webmPluginApi();
+    if (m_impl->handle && a && a->player_seek)
+        a->player_seek(m_impl->handle, tSeconds);
 }
 
 void WebmPlayer::stepFrame(int dir) {
-    if (!m_impl->loaded || m_impl->frameCount <= 0) return;
-
-    if (dir > 0) {
-        int next = m_impl->curFrame + 1;
-        if (next >= m_impl->frameCount) {
-            if (m_impl->ctlLoop) next = 0;
-            else next = m_impl->frameCount - 1; // 末帧不前进
-        }
-        m_impl->curFrame = next;
-        m_impl->timeAccumSec = 0;
-    } else {
-        if (m_impl->timeAccumSec > 0.03 || m_impl->curFrame <= 0) {
-            m_impl->timeAccumSec = 0;
-        } else {
-            int prev = m_impl->curFrame - 1;
-            if (prev < 0) {
-                if (m_impl->ctlLoop) prev = m_impl->frameCount - 1;
-                else prev = 0;
-            }
-            m_impl->curFrame = prev;
-            m_impl->timeAccumSec = 0;
-        }
-    }
+    const FccWebmApi* a = webmPluginApi();
+    if (m_impl->handle && a && a->player_step_frame)
+        a->player_step_frame(m_impl->handle, dir);
 }
 
-int WebmPlayer::currentFrame() const { return m_impl ? m_impl->curFrame : 0; }
-int WebmPlayer::totalFrames() const { return m_impl ? m_impl->frameCount : 0; }
+int WebmPlayer::currentFrame() const {
+    const FccWebmApi* a = webmPluginApi();
+    return (m_impl->handle && a && a->player_current_frame)
+               ? a->player_current_frame(m_impl->handle) : 0;
+}
+int WebmPlayer::totalFrames() const {
+    const FccWebmApi* a = webmPluginApi();
+    return (m_impl->handle && a && a->player_total_frames)
+               ? a->player_total_frames(m_impl->handle) : 0;
+}

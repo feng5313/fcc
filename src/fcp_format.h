@@ -3,10 +3,10 @@
 // fcp_format.h — FCP 图片格式 (fcc Container Picture) 读写核心
 //
 // FCP = fcc 自研多层图片格式，参照 OpenRaster(.ora) 容器结构（ZIP），
-// 区别：图层像素全部用 libavif(AV1) 压缩（>64x64: 有损 quality=95 带alpha；
-// ≤64x64: 无损）。动画模式下所有动画帧图层打包进单个 AVIF 序列条目
-// (data/anim.avif, AV1 跨帧压缩)。兼容读取旧 WebP/PNG 图层。
-// 支持元数据（metadata.json，可存储 .fcc.json 内容）。
+// 区别：图层像素全部用 WebP 压缩（>64x64: 有损 quality=95 带 alpha exact；
+// ≤64x64: 无损）。动画模式下所有动画帧图层打包进单个 WebP 动画序列条目
+// (data/anim.webp; WebP编码失败回退 AVIF 序列 data/anim.avif 跨帧压缩)。
+// 兼容读取旧 AVIF/PNG 图层。支持元数据（metadata.json，可存储 .fcc.json 内容）。
 //
 // ZIP 容器布局（STORED 模式，与 ora 写入器一致）:
 //   mimetype                 "image/x-fcp" (必须第一个)
@@ -38,8 +38,10 @@ constexpr int kAvifMinDim = 64;
 // FCP mimetype
 constexpr const char* kMimetype = "image/x-fcp";
 // 动画帧共享序列条目名 (stack.xml src 指向它 = 序列帧引用;
-// 单独编码的动画帧 src 为 data/layerN.avif, 走普通图层解码)
-constexpr const char* kAnimSeqEntry = "data/anim.avif";
+// 单独编码的动画帧 src 为 data/layerN.webp/avif, 走普通图层解码)
+// #1624: 默认 WebP 动画序列(出图速度); AVIF序列为回退(跨帧压缩体积更小)
+constexpr const char* kAnimSeqEntry = "data/anim.webp";
+constexpr const char* kAnimSeqEntryAvif = "data/anim.avif";
 
 // ============================================================================
 // FCP 元数据条目 (#7407): 不限个数不限长度, 支持文本/二进制/音频文件
@@ -66,9 +68,21 @@ struct FcpMetadataItem {
 };
 
 // ============================================================================
-// 图层压缩编码（AVIF 优先, WebP 回退）: RGBA → 图层字节
-// >64x64: AVIF 有损(q95); ≤64x64: AVIF 无损
-// libavif 不可用/编码失败时回退 WebP（老格式兼容）
+// #1624: WebP 动画序列解码(anim entry "data/anim.webp" 用)
+// WebPAnimDecoder → 每帧画布合成快照; 与 avifc::AnimFrame 兼容布局
+// ============================================================================
+struct WebpAnimFrameLocal {
+    std::vector<uint8_t> rgba;
+    int w = 0, h = 0;
+    double durationSec = 0.1;
+};
+bool decodeWebpAnimSequenceLocal(const uint8_t* data, size_t size,
+                                 std::vector<WebpAnimFrameLocal>& outFrames,
+                                 int maxFrames = 0);
+
+// ============================================================================
+// 图层压缩编码（#1624: WebP 优先, AVIF 回退）: RGBA → 图层字节
+// >64x64: WebP 有损(q95); ≤64x64: WebP 无损; 失败回退AVIF
 // ============================================================================
 std::vector<uint8_t> encodeLayerRGBA(const uint8_t* rgba, int w, int h,
                                      float quality = kDefaultAvifQuality);

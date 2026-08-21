@@ -316,3 +316,62 @@ if(EXISTS "${LUAJIT_LIB}")
 else()
     message(WARNING "LuaJIT lua51.lib not found at ${LUAJIT_LIB} — fcc_lua_plugin will not be built. Run msvcbuild.bat static in 3rd/luajit/src first.")
 endif()
+
+# ============================================================================
+# fcc_webm_plugin.dll — WebM(AV1)+AVIF 编解码/播放器插件 (事务#1624)
+# 自主体剥离: webm_codec + audio_codec + selftest + avif_codec + avif_selftest
+# (avif_hw_mf 硬件管线复用编译) 链接: libwebm + opus + avif_static(libaom)
+# 主体经 webm_facade/avif_codec 门面懒加载(fcc_webm_get_api), 缺插件安全降级。
+# ============================================================================
+set(WEBM_PLUGIN_SOURCES
+    src/plugins/webm/webm_plugin.cpp
+    src/plugins/webm/webm_codec.cpp
+    src/plugins/webm/audio_codec.cpp
+    src/plugins/webm/webm_selftest.cpp
+    src/avif_codec_impl.cpp  # #1624: AVIF软编软解(libaom)本体(仅插件编译;
+                             # 主体 avif_codec.cpp=门面, 同接口转发本插件)
+    src/avif_hw_mf.cpp       # MF AV1 硬编硬解管线 — 与主体复用同一源
+    src/avif_selftest.cpp    # #1624: --avif-selftest 本体(avifSelftestCore)
+    src/log.cpp
+)
+add_library(fcc_webm_plugin SHARED ${WEBM_PLUGIN_SOURCES})
+target_include_directories(fcc_webm_plugin PRIVATE
+    src src/plugins src/plugins/webm 3rd 3rd/libwebm
+    3rd/libavif/include)   # #1624: avif/avif.h(avif_codec.cpp 用)
+# aom 公共头(aom_config.h): 从 aom target 传播(预构建/内嵌两模式)
+get_target_property(_wv_aom_inc aom INTERFACE_INCLUDE_DIRECTORIES)
+target_include_directories(fcc_webm_plugin PRIVATE ${_wv_aom_inc})
+
+if(MSVC)
+    target_compile_options(fcc_webm_plugin PRIVATE /utf-8 /W1 /bigobj /EHa)
+    add_compile_definitions(NOMINMAX)
+    # 与主体一致 /MT — avif_static(aom) 也是 /MT
+    set_target_properties(fcc_webm_plugin PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
+# libwebm 容器 + libopus 音轨 + avif_static(libaom)
+target_link_libraries(fcc_webm_plugin PRIVATE libwebm)
+if(TARGET opus)
+    target_link_libraries(fcc_webm_plugin PRIVATE opus)
+    target_compile_definitions(fcc_webm_plugin PRIVATE FCC_HAS_OPUS)
+else()
+    message(WARNING "3rd/opus 缺失 — fcc_webm_plugin 音轨编码降级(运行 build.bat 自动克隆)")
+endif()
+target_link_libraries(fcc_webm_plugin PRIVATE avif_static)
+
+# MF 硬编(MFTEnumEx/MFT): avif_hw_mf.cpp #pragma comment 自带, Win系统库兜底
+if(WIN32)
+    target_link_libraries(fcc_webm_plugin PRIVATE mfplat mfuuid mfreadwrite
+                          ole32 d3d11 dxgi runtimeobject)
+endif()
+
+# 导出符号: 显式导出(fcc_webm_api.h FCC_WEBM_EXPORT + 链接器/export指令),
+# 关闭全导出避免CRT符号泄漏
+target_compile_definitions(fcc_webm_plugin PRIVATE FCC_WEBM_PLUGIN_BUILD)
+set_target_properties(fcc_webm_plugin PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS OFF)
+
+# 输出到 plugins/ 子目录
+set_target_properties(fcc_webm_plugin PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR}
+    LIBRARY_OUTPUT_DIRECTORY ${PLUGIN_OUT_DIR})

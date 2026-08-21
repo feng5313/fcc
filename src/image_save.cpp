@@ -33,8 +33,8 @@
 #include "webp/mux.h"
 #include "fcp_format.h"
 #include "avif_codec.h"
-#include "webm_codec.h"
-#include "audio_codec.h"  // #1567: FCP音频元数据→Opus音轨
+#include "webm_facade.h"
+// audioc::AudioTrig / mixAudioToOpusTrack 由 webm_facade.h 提供(插件门面) #1567
 
 #include <filesystem>
 #include <algorithm>

@@ -1614,8 +1614,9 @@ int main(int argc, char **argv) {
 
   // ---- AVIF 编解码自测：无 UI，纯 CPU 往返验证后退出 ----
   // 覆盖: 静态有损/无损、动画序列(跨帧)、探测、硬件检测报告
+  // #1624: avif剥离插件 — 自测本体在插件内, 门面转发(缺插件=明确失败)
   if (ap.is_used("--avif-selftest")) {
-    int fails = avifSelftestMain(pathToUtf8(fs::current_path()));
+    int fails = avifSelftestHostMain(pathToUtf8(fs::current_path()));
     fccForceExitNow(fails == 0 ? 0 : 1);
   }
 
@@ -1632,6 +1633,8 @@ int main(int argc, char **argv) {
   }
 
   // ---- WebM(AV1) 编解码自测：编码往返(硬编优先)/探测/变长帧时长 ----
+  // #1624: webm剥离插件 — 主体转发: ①插件selftest(经console_write回调)
+  // ②editor端到端用例(editor保存→facade→插件, 主体侧验证)
   if (ap.is_used("--webm-selftest")) {
     int fails = webmSelftestMain(pathToUtf8(fs::current_path()));
     fccForceExitNow(fails == 0 ? 0 : 1);

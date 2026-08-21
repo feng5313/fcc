@@ -1,0 +1,256 @@
+// ============================================================================
+// webm_facade.cpp — 主体侧 webm 门面实现 (事务#1624)
+// 懒加载 plugins/fcc_webm_plugin.dll → FccWebmApi 转发;
+// 插件缺失时全部安全降级(见头文件注释)。
+// ============================================================================
+#include "webm_facade.h"
+#include "plugins/fcc_webm_api.h"
+#include "log.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <mutex>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+namespace fs = std::filesystem;
+
+// ============================================================================
+// 插件加载
+// ============================================================================
+static const FccWebmApi* s_api = nullptr;
+static bool s_tried = false;
+static std::once_flag s_once;
+
+static const FccWebmApi* loadWebmPlugin() {
+#ifdef _WIN32
+    // exe路径 → [plugins/fcc_webm_plugin.dll, ./fcc_webm_plugin.dll]
+    wchar_t exeW[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exeW, MAX_PATH);
+    fs::path exeDir = fs::path(exeW).parent_path();
+    fs::path candidates[2] = {
+        exeDir / "plugins" / "fcc_webm_plugin.dll",
+        exeDir / "fcc_webm_plugin.dll",
+    };
+    for (auto& p : candidates) {
+        if (!fs::exists(p)) continue;
+        HMODULE h = LoadLibraryW(p.wstring().c_str());
+        if (!h) {
+            dbgPrint("[webm] 插件加载失败: %s (GetLastError=%lu)\n",
+                     p.string().c_str(), (unsigned long)GetLastError());
+            continue;
+        }
+        auto getApi = (const FccWebmApi * (*)()) GetProcAddress(h, "fcc_webm_get_api");
+        if (!getApi) {
+            dbgPrint("[webm] 插件缺少 fcc_webm_get_api 导出: %s\n",
+                     p.string().c_str());
+            FreeLibrary(h);
+            continue;
+        }
+        const FccWebmApi* api = getApi();
+        if (!api || api->version != FCC_WEBM_API_VERSION) {
+            dbgPrint("[webm] 插件ABI版本不符(v=%u 期望=%u): %s\n",
+                     api ? api->version : 0, FCC_WEBM_API_VERSION,
+                     p.string().c_str());
+            FreeLibrary(h);
+            continue;
+        }
+        dbgPrint("[webm] 插件已加载: %s\n", p.string().c_str());
+        return api;
+    }
+#endif
+    return nullptr;
+}
+
+static const FccWebmApi* api() {
+    std::call_once(s_once, [] {
+        s_api = loadWebmPlugin();
+        s_tried = true;
+        if (!s_api)
+            dbgPrint("[webm] fcc_webm_plugin.dll 未找到 — webm功能降级"
+                     "(播放走MPV, 编码不可用)\n");
+    });
+    return s_api;
+}
+
+// webm_player.cpp 播放器句柄转发用(懒加载入口)
+const FccWebmApi* webmPluginApi() { return api(); }
+
+// #1624: avif 门面(avif_codec.cpp)共享同一插件实例 — 单次 LoadLibrary,
+// webm/avif 同一 DLL; 缺插件双方各自安全降级
+const FccWebmApi* webmPluginApiShared() { return api(); }
+
+namespace webmc {
+
+bool pluginAvailable() { return api() != nullptr; }
+
+bool isWebMData(const uint8_t* data, size_t size) {
+    const FccWebmApi* a = api();
+    return a && a->is_webm && a->is_webm(data, size) != 0;
+}
+
+bool probeSize(const uint8_t* data, size_t size, int& outW, int& outH,
+               uint32_t* outFrameCount) {
+    const FccWebmApi* a = api();
+    return a && a->probe_size &&
+           a->probe_size(data, size, &outW, &outH, outFrameCount) != 0;
+}
+
+bool hasAudioTrack(const uint8_t* data, size_t size) {
+    const FccWebmApi* a = api();
+    return a && a->has_audio_track && a->has_audio_track(data, size) != 0;
+}
+
+bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
+                            const std::vector<double>& durationsSec,
+                            int w, int h, int quality,
+                            std::vector<uint8_t>& out, std::string* err,
+                            const WebMAudioPackets* audio,
+                            const WebMEncodeLoop* loop,
+                            void (*progress)(float, void*), void* progressUser) {
+    out.clear();
+    const FccWebmApi* a = api();
+    if (!a || !a->encode_anim) {
+        if (err) *err = "WebM插件未安装 (fcc_webm_plugin.dll)";
+        return false;
+    }
+    const uint8_t* const* audioPkts = nullptr;
+    const size_t* audioLens = nullptr;
+    uint32_t audioCount = 0;
+    std::vector<const uint8_t*> pktPtrs;
+    std::vector<size_t> pktLens;
+    if (audio && !audio->packets.empty()) {
+        pktPtrs.reserve(audio->packets.size());
+        pktLens.reserve(audio->packets.size());
+        for (auto& p : audio->packets) {
+            pktPtrs.push_back(p.data());
+            pktLens.push_back(p.size());
+        }
+        audioPkts = pktPtrs.data();
+        audioLens = pktLens.data();
+        audioCount = (uint32_t)audio->packets.size();
+    }
+    uint8_t* buf = nullptr;
+    size_t bufSize = 0;
+    char ebuf[256] = {};
+    int ok = a->encode_anim(frames.data(), durationsSec.data(),
+                            (uint32_t)frames.size(), w, h, quality,
+                            audioPkts, audioLens, audioCount,
+                            audio ? audio->opusHead.data() : nullptr,
+                            audio ? audio->opusHead.size() : 0,
+                            audio ? audio->startOffsetSec : 0.0,
+                            loop ? loop->totalDurationSec : 0.0,
+                            progress, progressUser, &buf, &bufSize, ebuf,
+                            sizeof(ebuf));
+    if (!ok) {
+        if (err) *err = ebuf[0] ? ebuf : "编码失败";
+        return false;
+    }
+    out.assign(buf, buf + bufSize);
+    a->free_buffer(buf);
+    return true;
+}
+
+bool decodeWebMFrames(const uint8_t* data, size_t size,
+                      std::vector<WebMFrame>& outFrames, std::string* err) {
+    outFrames.clear();
+    const FccWebmApi* a = api();
+    if (!a || !a->decode_frames) {
+        if (err) *err = "WebM插件未安装 (fcc_webm_plugin.dll)";
+        return false;
+    }
+    uint8_t** frames = nullptr;
+    double* durs = nullptr;
+    uint32_t count = 0;
+    int w = 0, h = 0;
+    char ebuf[256] = {};
+    int ok = a->decode_frames(data, size, &frames, &durs, &count, &w, &h,
+                              ebuf, sizeof(ebuf));
+    if (!ok) {
+        if (err) *err = ebuf[0] ? ebuf : "解码失败";
+        return false;
+    }
+    outFrames.resize(count);
+    for (uint32_t i = 0; i < count; i++) {
+        size_t n = (size_t)w * h * 4;
+        outFrames[i].rgba.assign(frames[i], frames[i] + n);
+        a->free_buffer(frames[i]);
+        outFrames[i].durationSec = durs[i];
+        outFrames[i].w = w;
+        outFrames[i].h = h;
+    }
+    a->free_buffer((uint8_t*)frames);
+    a->free_buffer((uint8_t*)durs);
+    return true;
+}
+
+const char* lastEncoderName() {
+    const FccWebmApi* a = api();
+    return (a && a->last_encoder) ? a->last_encoder() : "unavailable";
+}
+
+} // namespace webmc
+
+namespace audioc {
+
+bool mixAudioToOpusTrack(std::vector<AudioTrig>& trigs, double animEndSec,
+                         std::vector<std::vector<uint8_t>>& outPackets,
+                         std::vector<uint8_t>& outOpusHead,
+                         double& outTotalSec, std::string* err) {
+    outPackets.clear();
+    outOpusHead.clear();
+    outTotalSec = 0.0;
+    const FccWebmApi* a = webmc::pluginAvailable() ? api() : nullptr;
+    if (!a || !a->mix_audio) {
+        if (err) *err = "WebM插件未安装 (fcc_webm_plugin.dll)";
+        return false;
+    }
+    // 转 C 结构
+    std::vector<WvAudioTrig> cs;
+    std::vector<std::string> names; // 持有name内存
+    cs.reserve(trigs.size());
+    names.reserve(trigs.size());
+    for (auto& t : trigs) {
+        if (t.data.empty() || t.startSec < 0.0) continue;
+        WvAudioTrig c = {};
+        c.startSec = t.startSec;
+        c.data = t.data.data();
+        c.dataSize = t.data.size();
+        names.push_back(t.name);
+        c.name = names.back().c_str();
+        c.frameLevel = t.frameLevel ? 1 : 0;
+        c.loopDefining = t.loopDefining ? 1 : 0;
+        cs.push_back(c);
+    }
+    uint8_t** pkts = nullptr;
+    size_t* lens = nullptr;
+    uint32_t count = 0;
+    uint8_t head[19] = {};
+    char ebuf[256] = {};
+    int ok = a->mix_audio(cs.data(), (uint32_t)cs.size(), animEndSec,
+                          &pkts, &lens, &count, head, &outTotalSec,
+                          ebuf, sizeof(ebuf));
+    if (!ok) {
+        if (err) *err = ebuf[0] ? ebuf : "混音失败";
+        return false;
+    }
+    if (count > 0 && pkts && lens) {
+        outPackets.resize(count);
+        for (uint32_t i = 0; i < count; i++) {
+            outPackets[i].assign(pkts[i], pkts[i] + lens[i]);
+            a->free_buffer(pkts[i]);
+        }
+        a->free_buffer((uint8_t*)pkts); // lens 与 pkts 同块分配
+        outOpusHead.assign(head, head + 19);
+    }
+    return true;
+}
+
+} // namespace audioc

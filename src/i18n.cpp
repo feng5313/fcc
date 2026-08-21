@@ -1402,7 +1402,7 @@ void I18n::initDefaults() {
     t["Esc: 同时绑定「关闭弹出窗口」和「退出程序」。有弹出窗口时仅关闭窗口，无弹出窗口时退出程序"] = "Esc: está ligado tanto a «cerrar ventana emergente» como a «salir del programa». Cierra la ventana emergente si hay una abierta; si no, sale del programa";
     t["不再提示"] = "No mostrar de nuevo";
     t["主题颜色"] = "Color del tema";
-    t["保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积"] = "Calidad de compresión de la secuencia de fotogramas animados (anim.avif) al guardar fcp\n100 = mejor calidad, mayor tamaño";
+    t["保存fcp时动画帧序列(anim.webp)压缩质量\n100=最高质量最大体积"] = "Calidad de compresión de la secuencia de fotogramas animados (anim.avif) al guardar fcp\n100 = mejor calidad, mayor tamaño";
     t["保存fcp时普通图层(avif/webp)压缩质量\n100=最高质量最大体积"] = "Calidad de compresión de las capas normales (avif/webp) al guardar fcp\n100 = mejor calidad, mayor tamaño";
     t["保存失败, 已保留编辑模式"] = "Error al guardar, se mantiene el modo de edición";
     t["元数据"] = "Metadatos";
@@ -2711,7 +2711,7 @@ void I18n::initDefaults() {
     t["Esc: 同时绑定「关闭弹出窗口」和「退出程序」。有弹出窗口时仅关闭窗口，无弹出窗口时退出程序"] = "Esc: gleichzeitig mit „Popup schließen“ und „Programm beenden“ belegt. Schließt ein offenes Popup, sonst wird das Programm beendet";
     t["不再提示"] = "Nicht mehr anzeigen";
     t["主题颜色"] = "Themenfarbe";
-    t["保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积"] = "Kompressionsqualität der Animationsbildsequenz (anim.avif) beim Speichern von fcp\n100 = beste Qualität, größte Datei";
+    t["保存fcp时动画帧序列(anim.webp)压缩质量\n100=最高质量最大体积"] = "Kompressionsqualität der Animationsbildsequenz (anim.avif) beim Speichern von fcp\n100 = beste Qualität, größte Datei";
     t["保存fcp时普通图层(avif/webp)压缩质量\n100=最高质量最大体积"] = "Kompressionsqualität normaler Ebenen (avif/webp) beim Speichern von fcp\n100 = beste Qualität, größte Datei";
     t["保存失败, 已保留编辑模式"] = "Speichern fehlgeschlagen, Bearbeitungsmodus beibehalten";
     t["元数据"] = "Metadaten";
@@ -3999,7 +3999,7 @@ void I18n::initDefaults() {
     t["Esc: 同时绑定「关闭弹出窗口」和「退出程序」。有弹出窗口时仅关闭窗口，无弹出窗口时退出程序"] = "Échap : lié à la fois à « fermer la fenêtre contextuelle » et « quitter le programme ». Ferme la fenêtre si une est ouverte, sinon quitte le programme";
     t["不再提示"] = "Ne plus afficher";
     t["主题颜色"] = "Couleur du thème";
-    t["保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积"] = "Qualité de compression de la séquence d'images animées (anim.avif) à l'enregistrement fcp\n100 = meilleure qualité, taille maximale";
+    t["保存fcp时动画帧序列(anim.webp)压缩质量\n100=最高质量最大体积"] = "Qualité de compression de la séquence d'images animées (anim.avif) à l'enregistrement fcp\n100 = meilleure qualité, taille maximale";
     t["保存fcp时普通图层(avif/webp)压缩质量\n100=最高质量最大体积"] = "Qualité de compression des calques normaux (avif/webp) à l'enregistrement fcp\n100 = meilleure qualité, taille maximale";
     t["保存失败, 已保留编辑模式"] = "Échec d'enregistrement, mode édition conservé";
     t["元数据"] = "Métadonnées";
@@ -5289,7 +5289,7 @@ void I18n::initDefaults() {
     t["Esc: 同时绑定「关闭弹出窗口」和「退出程序」。有弹出窗口时仅关闭窗口，无弹出窗口时退出程序"] = "Esc: 「ポップアップを閉じる」と「プログラム終了」の両方に割り当て。ポップアップがある場合は閉じるのみ、なければプログラムを終了します";
     t["不再提示"] = "次回から表示しない";
     t["主题颜色"] = "テーマカラー";
-    t["保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积"] = "fcp保存時のアニメーションフレーム列(anim.avif)圧縮品質\n100=最高品質・最大サイズ";
+    t["保存fcp时动画帧序列(anim.webp)压缩质量\n100=最高质量最大体积"] = "fcp保存時のアニメーションフレーム列(anim.avif)圧縮品質\n100=最高品質・最大サイズ";
     t["保存fcp时普通图层(avif/webp)压缩质量\n100=最高质量最大体积"] = "fcp保存時の通常レイヤー(avif/webp)圧縮品質\n100=最高品質・最大サイズ";
     t["保存失败, 已保留编辑模式"] = "保存失敗、編集モードを維持しました";
     t["元数据"] = "メタデータ";
@@ -6578,7 +6578,7 @@ void I18n::initDefaults() {
     t["Esc: 同时绑定「关闭弹出窗口」和「退出程序」。有弹出窗口时仅关闭窗口，无弹出窗口时退出程序"] = "Esc: bound to both \"close popup\" and \"exit program\". Closes the popup if one is open, otherwise exits the program";
     t["不再提示"] = "Don't show again";
     t["主题颜色"] = "Theme color";
-    t["保存fcp时动画帧序列(anim.avif)压缩质量\n100=最高质量最大体积"] = "Compression quality of the animation frame sequence (anim.avif) when saving fcp\n100 = best quality, largest size";
+    t["保存fcp时动画帧序列(anim.webp)压缩质量\n100=最高质量最大体积"] = "Compression quality of the animation frame sequence (anim.avif) when saving fcp\n100 = best quality, largest size";
     t["保存fcp时普通图层(avif/webp)压缩质量\n100=最高质量最大体积"] = "Compression quality of normal layers (avif/webp) when saving fcp\n100 = best quality, largest size";
     t["保存失败, 已保留编辑模式"] = "Save failed, edit mode kept";
     t["元数据"] = "Metadata";
