@@ -35,6 +35,8 @@
 #include "../curve.h"
 #include "../keybind_system.h"
 #include "../particle/particle_ui.h"
+#include <deque>
+#include <mutex>
 
 // WebP animated encoding
 #include "webp/encode.h"
@@ -2005,6 +2007,37 @@ bool editorImportLayers(const std::string& path) {
     pushHistorySnapshot();
     dbgPrint("[editor] import layer: %s %dx%d\n", path.c_str(), pd.w, pd.h);
     return true;
+}
+
+// ── #7702: 线程安全导入队列(主线程drain; 修复工作线程并发导入的AV卡死) ──
+static std::mutex g_importQueueMtx;
+static std::deque<std::string> g_importQueue;
+void editorQueueImportPath(const std::string& path) {
+    if (path.empty()) return;
+    std::lock_guard<std::mutex> lk(g_importQueueMtx);
+    g_importQueue.push_back(path);
+}
+void editorDrainImportQueue(int maxImports) {
+    // 非编辑模式: 清空队列退出(上次会话残留/用户已退出)
+    if (!g_ctx.active) {
+        std::lock_guard<std::mutex> lk(g_importQueueMtx);
+        if (!g_importQueue.empty()) {
+            dbgPrint("[editor] import queue dropped: %zu path(s) (editor inactive)\n",
+                     g_importQueue.size());
+            g_importQueue.clear();
+        }
+        return;
+    }
+    for (int i = 0; i < maxImports; i++) {
+        std::string path;
+        {
+            std::lock_guard<std::mutex> lk(g_importQueueMtx);
+            if (g_importQueue.empty()) return;
+            path = std::move(g_importQueue.front());
+            g_importQueue.pop_front();
+        }
+        editorImportLayers(path); // 主线程: layers/snapshot操作无并发
+    }
 }
 
 // ============================================================================

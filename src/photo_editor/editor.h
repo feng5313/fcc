@@ -465,7 +465,17 @@ FcpAnimPlayer* editorPreviewPlayer();
 
 // 导入图片文件作为图层（插入选中图层上方）
 // 支持动画格式（GIF/WebP/ANI），每帧作为独立图层
+// ⚠️ 主线程专用 — 工作线程(如导入对话框)必须改用下面的队列接口!
 bool editorImportLayers(const std::string& path);
+
+// #7702: 线程安全导入队列 — 对话框工作线程只入队路径,
+// 主线程每帧限量drain执行真正的editorImportLayers。
+// (旧实现工作线程直接insert图层+pushHistorySnapshot, 与渲染线程并发
+//  → vector撕裂 → ACCESS_VIOLATION(nullptr+0x58=Layer::texHandle)
+//  → SEH吞掉但ImGui栈不平衡 → 图层面板损坏"又长又空"、最终卡死)
+void editorQueueImportPath(const std::string& path);
+// 主线程每帧调用: 最多maxImports个路径出队导入(渐进, 大批量不卡帧)
+void editorDrainImportQueue(int maxImports = 4);
 
 // 调光调色/滤镜 持久化到 .fcc.json
 // 保存当前编辑器的adjustData到图片目录的.fcc.json

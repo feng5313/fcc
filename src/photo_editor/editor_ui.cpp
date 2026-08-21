@@ -3327,7 +3327,8 @@ static void lstGesturePump(ImGuiWindow* win, double now){
             // velocity over trailing window (stiction: paused >window = no fling)
             // finger down (y↑) → content follows down → Scroll.y decreases → v<0
             float v=0.f;
-            if(now-s_lst.hist.back().t<=kLstVelWin && s_lst.hist.size()>=2){
+            if(!s_lst.hist.empty() && now-s_lst.hist.back().t<=kLstVelWin
+               && s_lst.hist.size()>=2){
                 auto&h=s_lst.hist; size_t n=h.size();
                 if(h[n-1].t-h[0].t>0.008)
                     v=-(h[n-1].y-h[0].y)/float(h[n-1].t-h[0].t);
@@ -3469,8 +3470,9 @@ static void renderRightPanel(){
                             p += fn.size() + 1;
                         }
                     }
-                    // 按选择顺序依次导入为图层
-                    for (auto& up : paths) editorImportLayers(up);
+                    // 按选择顺序入队, 主线程每帧限量导入
+                    // (#7702: 工作线程直接导入与渲染线程并发→vector撕裂→AV卡死)
+                    for (auto& up : paths) editorQueueImportPath(up);
                 }
                 CoUninitialize();
             }).detach();
@@ -5530,6 +5532,8 @@ void renderEditorPanels(){
     }
     auto&ctx=editorCtx();
     if(ctx.canvasW<=0||ctx.layers.empty())return;
+    // #7702: 主线程drain导入队列(对话框线程只入队; 每帧限量渐进导入)
+    editorDrainImportQueue(4);
     handleKeys();
     editorAutoBackup();
     // 棋盘格背景底色 (在合成图像之下)

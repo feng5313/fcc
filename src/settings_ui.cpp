@@ -1123,7 +1123,8 @@ void renderContextMenu() {
             int len = WideCharToMultiByte(CP_UTF8, 0, szFile, -1, nullptr, 0, nullptr, nullptr);
             std::string utf8Path(len > 0 ? len - 1 : 0, '\0');
             if (len > 1) WideCharToMultiByte(CP_UTF8, 0, szFile, -1, utf8Path.data(), len, nullptr, nullptr);
-            editor::editorImportLayers(utf8Path);
+            // #7702: 工作线程只入队, 主线程drain导入(并发导入=AV卡死)
+            editor::editorQueueImportPath(utf8Path);
           }
           CoUninitialize();
         }).detach();

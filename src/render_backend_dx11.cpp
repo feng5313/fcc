@@ -87,6 +87,20 @@ struct DX11Tex { ID3D11Texture2D* tex=nullptr; ID3D11ShaderResourceView* srv=nul
 std::unordered_map<uint32_t, DX11Tex> g_dx11Textures;
 uint32_t g_nextTexId = 1;
 
+// ── #7702: 延迟纹理销毁(帧内安全) ──
+// ImGui draw data 本帧录制后引用SRV裸指针; 在ImGui frame内(UI回调/插件render)
+// 销毁纹理时, Present前驱动仍会解引用这些SRV → NVIDIA驱动AV(nvwgf2umx 0x300fba)。
+// 方案: destroyTexture将对象移入retire队列, 下一帧beginFrame(上一帧已Present
+// 完毕, 所有GPU引用已解除)再真正Release。两代队列保证至少隔一帧。
+static std::vector<DX11Tex> g_texRetireNow;   // 待释放(下一帧flush)
+static std::vector<DX11Tex> g_texRetirePrev;  // 上一代(本帧flush后清空)
+void dx11FlushRetiredTextures() {
+    // 两代轮换: 当前帧释放的是"上上帧"retire的对象 — 确保隔帧
+    for (auto& t : g_texRetirePrev) { SAFE_RELEASE(t.srv); SAFE_RELEASE(t.tex); }
+    g_texRetirePrev.clear();
+    g_texRetirePrev.swap(g_texRetireNow);
+}
+
 // Krita-style dab brush shaders
 static const char* kBrushVSSrc = R"(
     cbuffer BrushCB : register(b0) {
@@ -798,6 +812,11 @@ public:
         m_meshes.clear();
         for (auto& [id, t] : g_dx11Textures) { SAFE_RELEASE(t.srv); SAFE_RELEASE(t.tex); }
         g_dx11Textures.clear();
+        // #7702: retire队列一并释放(进程关闭路径, 无需隔帧)
+        for (auto& t : g_texRetireNow) { SAFE_RELEASE(t.srv); SAFE_RELEASE(t.tex); }
+        g_texRetireNow.clear();
+        for (auto& t : g_texRetirePrev) { SAFE_RELEASE(t.srv); SAFE_RELEASE(t.tex); }
+        g_texRetirePrev.clear();
         SAFE_RELEASE(m_vs); SAFE_RELEASE(m_ps);
         SAFE_RELEASE(m_inputLayout); SAFE_RELEASE(m_inputLayoutDyn);
         SAFE_RELEASE(m_vsBlob);
@@ -903,7 +922,11 @@ public:
     }
     void destroyTexture(TexHandle id) override {
         auto it = g_dx11Textures.find(id);
-        if (it != g_dx11Textures.end()) { SAFE_RELEASE(it->second.srv); SAFE_RELEASE(it->second.tex); g_dx11Textures.erase(it); }
+        if (it != g_dx11Textures.end()) {
+            // #7702: 帧内可能仍被draw data引用 → 延迟到隔帧释放(见dx11FlushRetiredTextures)
+            g_texRetireNow.push_back(it->second);
+            g_dx11Textures.erase(it);
+        }
         // 清理缓存的RTV
         auto rit = g_brushRTVs.find(id);
         if (rit != g_brushRTVs.end()) { if (rit->second) rit->second->Release(); g_brushRTVs.erase(rit); }

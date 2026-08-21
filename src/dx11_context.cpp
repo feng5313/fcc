@@ -19,6 +19,8 @@ DX11Ctx g_dx11;
 
 // 前向声明: render::s_cursorAlreadyResolved (定义在render_backend_dx11.cpp)
 namespace render { extern bool s_cursorAlreadyResolved; }
+// #7702: 延迟纹理销毁flush(定义在render_backend_dx11.cpp)
+namespace render { void dx11FlushRetiredTextures(); }
 
 // 动态加载函数指针
 typedef HRESULT (WINAPI *PFN_D3D11CreateDevice)(
@@ -300,6 +302,8 @@ void dx11Shutdown() {
 }
 
 void dx11BeginFrame() {
+    // #7702: 先释放隔帧retire的纹理(上一帧已Present, GPU引用已解除)
+    render::dx11FlushRetiredTextures();
     // 使用MSAA渲染目标(如果可用), 否则直接渲染到backbuffer
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
