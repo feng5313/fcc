@@ -194,7 +194,7 @@ void runEditorAutoTest() {
         for (int dy = -2; dy <= 2; dy++) {
             for (int dx = -2; dx <= 2; dx++) {
                 int px = cx + dx, py = cy + dy;
-                if (px < 0 || px >= fbW || py < 0 || py >= fbH) { dbgPrint("???? "); continue; }
+                if (px < 0 || px >= fbW || py < 0 || py >= fbH) { dbgPrint("[越界] "); continue; }
                 size_t idx = ((size_t)py * fbW + px) * 4;
                 dbgPrint("[%3d,%3d,%3d,%3d] ", s_fbPixels[idx], s_fbPixels[idx+1], s_fbPixels[idx+2], s_fbPixels[idx+3]);
             }

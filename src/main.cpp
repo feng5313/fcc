@@ -1,11 +1,11 @@
 // ============================================================================
-// fcc ???极简图片浏览工具
-// 架构：ImGui + GLFW/OpenGL 渲染???FBO ???像素 ???各平台呈???
-//   Windows: UpdateLayeredWindow（可靠的逐像???Alpha???
-//   Linux/macOS: GLFW_TRANSPARENT_FRAMEBUFFER（原生透明???
+// fcc — 极简图片浏览工具（GL/跨平台入口，DX11 模式见 main_dx11.cpp）
+// 架构：ImGui + GLFW/OpenGL 渲染到 FBO，逐像素合成，各平台呈现：
+//   Windows: UpdateLayeredWindow（可靠的逐像素 Alpha）
+//   Linux/macOS: GLFW_TRANSPARENT_FRAMEBUFFER（原生透明）
 //
-// 入口点：参数解析 ???初始??????主循??????清理
-// 所有子系统逻辑委托给模块化组件???
+// 入口点：参数解析 → 初始化 → 主循环 → 清理
+// 所有子系统逻辑委托给模块化组件。
 // ============================================================================
 #include "backward.hpp"
 
@@ -76,7 +76,7 @@
 
 namespace fs = std::filesystem;
 
-// 全局查看器状态（在此定义，在 viewer.h 中声明为 extern???
+// 全局查看器状态（在此定义，在 viewer.h 中声明为 extern）
 ViewerState g_viewer;
 
 #include "plugins/plugin_host.h"
@@ -85,7 +85,7 @@ ViewerState g_viewer;
 // 视频纹理管理的前向声明（主循环本地使用）
 // ============================================================================
 #ifdef _WIN32
-// 视频 FBO ???GL 常量
+// 视频 FBO 与 GL 常量
 #ifndef GL_FRAMEBUFFER
 #define GL_FRAMEBUFFER 0x8D40
 #endif
@@ -98,7 +98,7 @@ ViewerState g_viewer;
 #endif
 
 // ============================================================================
-// 主函???
+// 主函数
 // ============================================================================
 int main(int argc, char **argv) {
   backward::SignalHandling sh;
@@ -122,7 +122,7 @@ int main(int argc, char **argv) {
   SetConsoleOutputCP(CP_UTF8);
   killExistingInstance();
 
-  // ???Unicode 安全???UTF-8 参数替换 argv
+  // Windows: Unicode 安全的 UTF-8 参数替换 argv
   auto utf8Argv = getUtf8Argv();
   int realArgc = (int)utf8Argv.size();
   std::vector<char *> argvPtrs;
@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
   argc = realArgc;
 #endif
 
-  // ---- 解析命令???----
+  // ---- 解析命令行 ----
   std::string pathArg;
   bool debugMode = false, testAll = false;
   bool shotMode = false, testDragMode = false, logPositions = false,
@@ -256,7 +256,7 @@ int main(int argc, char **argv) {
   g_overlay.setCurrentImage(
       g_viewer.images.source(g_viewer.images.currentIndex()));
 
-  // ---- GLFW 窗口（隐?????????GL 上下文）----
+  // ---- GLFW 窗口（隐藏窗口 + GL 上下文）----
   if (!glfwInit())
     return -1;
 
@@ -351,7 +351,7 @@ int main(int argc, char **argv) {
   setupFccImeHandling();
 #endif
 
-  // 查询 GPU 最大纹理尺寸（必须???GL 函数加载后）
+  // 查询 GPU 最大纹理尺寸（必须在 GL 函数加载后）
   {
     GLint maxTexSize = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
@@ -372,7 +372,7 @@ int main(int argc, char **argv) {
     return -1;
   }
   g_mesh = render::g_backend->createMesh();
-  dbgPrint("[fcc] 3D 后端初始??? %dx%d 网格=%d\n", fbW, fbH,
+  dbgPrint("[fcc] 3D 后端初始化 %dx%d 网格=%d\n", fbW, fbH,
            beCfg.meshDivisions);
 
   // ---- 粒子系统初始化 ----
@@ -448,7 +448,7 @@ int main(int argc, char **argv) {
     desktopWallpaperApplyWindow();
 #endif
 
-  // ---- 启动预加载器 + 加载第一张图???----
+  // ---- 启动预加载器 + 加载第一张图片 ----
   startPreloader();
   showImage(g_viewer.images.currentIndex());
 #ifdef _WIN32
@@ -489,7 +489,7 @@ int main(int argc, char **argv) {
     double frameStart = glfwGetTime();
 
 #ifdef _WIN32
-    // ???glfwPollEvents 之前处理 WM_INPUT（GLFW 会吃???WM_INPUT 消息???
+    // 在 glfwPollEvents 之前处理 WM_INPUT（GLFW 会吃掉 WM_INPUT 消息）
     processRawInput();
 #endif
 
@@ -509,7 +509,7 @@ int main(int argc, char **argv) {
     // maybeDebugCvTest(curTime, debugMode);
     runAutoTest(curTime);
 
-    // 延迟视频初始化（等待MPV插件异步加载完成???
+    // 延迟视频初始化（等待MPV插件异步加载完成后）
     tryCompletePendingVideo();
 
     // MPV加载状态检测：MPV失败时自动取消视频关联
@@ -571,7 +571,7 @@ int main(int argc, char **argv) {
     // 渐进式加载：检查后台全分辨率解码是否完成，完成则替换当前纹理
     pollHiResUpgrade();
 
-    // 脏标志优化：图像静止时跳???GPU 管线
+    // 脏标志优化：图像静止时跳过 GPU 管线
     {
       bool animating = g_viewer.zoomAnimating || g_viewer.rotAnimating ||
                        g_viewer.isDragging;
@@ -603,7 +603,7 @@ int main(int argc, char **argv) {
       g_viewer.needsUpdate = false;
     }
 
-    // 视频：渲???mpv 帧到纹理
+    // 视频：渲染 mpv 帧到纹理
     if (g_viewer.mediaInitialized &&
         (g_viewer.isVideo || g_viewer.isAnimatedGif)) {
       renderVideoFrame();
