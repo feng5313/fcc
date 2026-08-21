@@ -224,7 +224,7 @@ static const EF G_F[] = {
     {L"FILE_webm_plugin",L"plugins\\fcc_webm_plugin.dll"},
     {L"FILE_lua_plugin",L"plugins\\fcc_lua_plugin.dll"},
     {L"FILE_explorer_lua",L"lua\\explorer.lua"},
-    {L"FILE_lrc_lua",L"lua\\lrc.lua"},
+    {L"FILE_lrc_download_lua",L"lua\\lrc_download.lua"},
 };
 static const int G_FC = 10;
 static const wchar_t* UNK = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\fcc";

@@ -2484,6 +2484,17 @@ static void cb_sync_music_overlay() {
     g_viewer.needsUpdate = true;
 }
 
+// ---- v29: Lyrics rebuild request (#1634) ----
+// Thread-safe enqueue; main thread consumes via PluginHost::consumeRebuildLyrics().
+// MusicLyrics state is NOT thread-safe → never call musicLyricsBuild here directly.
+static std::mutex s_rebuildLyricsMutex;
+static std::vector<std::string> s_rebuildLyricsQueue;
+static void cb_rebuild_lyrics(const char* musicPath) {
+    if (!musicPath || !musicPath[0]) return;
+    {std::lock_guard<std::mutex> lk(s_rebuildLyricsMutex);
+     s_rebuildLyricsQueue.push_back(musicPath);}
+}
+
 // ---- v5: Music cover label persistence ----
 #include "../curve.h"
 #include "../image_save.h"
@@ -2818,6 +2829,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->ui_set_next_item_width = cb_ui_set_next_item_width;
     // v28 — mouse button state (filmstrip touch-style drag scrolling)
     m_hostApi->ui_mouse_down = cb_ui_mouse_down;
+    // v29 — lyrics rebuild request (#1634, thread-safe enqueue)
+    m_hostApi->rebuild_lyrics = cb_rebuild_lyrics;
 }
 
 // ============================================================================
@@ -3606,6 +3619,14 @@ float PluginHost::bassBurstEmitMult() const {
 void PluginHost::addSoundFieldImpact(float x, float y, float force) {
     std::lock_guard<std::mutex> lock(m_soundFieldMutex);
     m_soundFieldImpacts.emplace_back(x, y, force);
+}
+
+// ---- v29: Lyrics rebuild requests (#1634) ----
+std::vector<std::string> PluginHost::consumeRebuildLyrics() {
+    std::lock_guard<std::mutex> lk(s_rebuildLyricsMutex);
+    std::vector<std::string> out;
+    out.swap(s_rebuildLyricsQueue);
+    return out;
 }
 
 std::vector<std::tuple<float, float, float>> PluginHost::consumeSoundFieldImpacts() {

@@ -1928,6 +1928,18 @@ static int l_add_translation(lua_State* L) {
     if (g_host && g_host->add_translation) g_host->add_translation(lang, key, val);
     return 0;
 }
+// v29 (#1634): request lyrics rebuild for a music path (thread-safe enqueue;
+// host consumes on the main thread next frame). Returns true if accepted.
+static int l_rebuild_lyrics(lua_State* L) {
+    const char* path = luaL_checkstring(L, 1);
+    if (g_host && g_host->rebuild_lyrics && path && path[0]) {
+        g_host->rebuild_lyrics(path);
+        lua_pushboolean(L, 1);
+    } else {
+        lua_pushboolean(L, 0);
+    }
+    return 1;
+}
 static int l_remove_file_from_list(lua_State* L) {
     if (!g_host || !g_host->remove_file_from_list) { lua_pushinteger(L, 0); return 1; }
     lua_pushinteger(L, (lua_Integer)g_host->remove_file_from_list(luaL_checkstring(L, 1)));
@@ -2048,6 +2060,8 @@ static const luaL_Reg fcc_funcs[] = {
     {"add_translation",l_add_translation},
     {"remove_file_from_list",l_remove_file_from_list},
     {"add_file_to_list",l_add_file_to_list},
+    // v29: lyrics rebuild request (#1634)
+    {"rebuild_lyrics",l_rebuild_lyrics},
     // menu item registration
     {"register_menu_item",l_register_menu_item},
     // keybind

@@ -189,7 +189,7 @@ fcc/
 │   ├─ particle/             # GPU 粒子系统 + 程序化贴图
 │   ├─ photo_editor/         # 照片编辑器 (editor/paint/history/ui)
 │   └─ plugins/              # 插件宿主 + mpv/OpenCV/Lua/Python/AirWave/MIDI...
-├─ lua/                      # LuaJIT 脚本: explorer.lua(浏览器) lrc.lua(歌词)
+├─ lua/                      # LuaJIT 脚本: explorer.lua(浏览器) lrc_download.lua(歌词下载)
 ├─ res/                      # fcc.jpg(内嵌图) fcc.ico sounds/firework/*.mp3 textures/*.png gen_*.py
 ├─ installer/                # 安装器/卸载器 C++ 源码 + WiX(.wxs) MSI 方案 + License.rtf
 ├─ docs/                     # coordinates.md(粒子坐标系推导)
@@ -269,7 +269,7 @@ fcc/
 **内置插件**：
 - **mpv** —— 视频/音频播放核心 (`fcc_mpv_plugin.dll`)。
 - **OpenCV SR** —— EDSR ONNX 超分（可选外部 DLL）。
-- **Lua (LuaJIT)** —— `lua/explorer.lua`(文件浏览器)、`lua/lrc.lua`(歌词)。
+- **Lua (LuaJIT)** —— `lua/explorer.lua`(文件浏览器)、`lua/lrc_download.lua`(歌词下载)。
 - **Python** —— Python bridge。
 - **AirWave** —— WASAPI Loopback → MIDI/音频驱动物理。
 

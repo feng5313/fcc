@@ -241,6 +241,12 @@ public:
     // 1 when idle; 6..32 while bass-burst window active
     float bassBurstEmitMult() const;
 
+    // ---- v29: Lyrics rebuild requests (#1634) ----
+    // Drain pending rebuild_lyrics() requests enqueued by plugins (thread-safe).
+    // MUST be called from the MAIN thread only (MusicLyrics is not thread-safe);
+    // caller then invokes media::musicLyricsBuild(path) for each returned path.
+    std::vector<std::string> consumeRebuildLyrics();
+
     // ---- SoundField impacts (airwave soundfield mode → ripples/particles/softbody) ----
     void addSoundFieldImpact(float x, float y, float force);
     // Consume all pending impacts (thread-safe, called from main thread)
@@ -434,6 +440,9 @@ private:
     // Bass-burst drive from airwave (for particle emit boost / ripple impacts)
     float m_bassBurstIntensity = 0;
     float m_bassBurstRemain = 0;
+
+    // v29: pending lyrics rebuild paths (guarded by s_rebuildLyricsMutex in .cpp)
+    // Note: queue itself lives in plugin_host.cpp static; here only for docs.
 
     // SoundField impacts from airwave (for ripples/particles/softbody)
     std::vector<std::tuple<float, float, float>> m_soundFieldImpacts;

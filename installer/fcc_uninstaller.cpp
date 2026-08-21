@@ -41,7 +41,7 @@ static const wchar_t* CFGK=L"Software\\fcc";
 static const wchar_t* kInstallFiles[]={
     L"fcc.exe",L"fcc.ico",L"uninstall.exe",
     L"plugins\\fcc_mpv_plugin.dll",L"plugins\\libmpv-2.dll",L"plugins\\fcc_lua_plugin.dll",
-    L"lua\\explorer.lua",L"lua\\lrc.lua",
+    L"lua\\explorer.lua",L"lua\\lrc_download.lua",
     // #1632: shaders (安装器 G_SH[] 全量 — 40个文件)
     L"shaders\\dx11\\hold_ps.hlsl",L"shaders\\dx11\\hold_vs.hlsl",
     L"shaders\\gl\\backend_fs.glsl",L"shaders\\gl\\backend_vs.glsl",

@@ -930,7 +930,7 @@ if(FCC_BUILD_INSTALLER)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv/dll/libmpv-2.dll" "${INSTALLER_STAGING_DIR}/plugins/libmpv-2.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua" "${INSTALLER_STAGING_DIR}/lua/explorer.lua"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc.lua" "${INSTALLER_STAGING_DIR}/lua/lrc.lua"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc_download.lua" "${INSTALLER_STAGING_DIR}/lua/lrc_download.lua"
         ${INSTALLER_SHADER_COMMANDS}
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         DEPENDS fcc fcc_cli fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
@@ -954,7 +954,7 @@ if(FCC_BUILD_INSTALLER)
         "FILE_webm_plugin RCDATA \"${INSTALLER_STAGING_DIR}/plugins/fcc_webm_plugin.dll\"\n"
         "FILE_lua_plugin RCDATA \"${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll\"\n"
         "FILE_explorer_lua RCDATA \"${INSTALLER_STAGING_DIR}/lua/explorer.lua\"\n"
-        "FILE_lrc_lua RCDATA \"${INSTALLER_STAGING_DIR}/lua/lrc.lua\"\n"
+        "FILE_lrc_download_lua RCDATA \"${INSTALLER_STAGING_DIR}/lua/lrc_download.lua\"\n"
     )
     # shaders → RCDATA 条目 (与 staging 复制清单同源, 顺序遍历)
     foreach(_sh IN LISTS FCC_INSTALLER_SHADERS)

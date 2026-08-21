@@ -754,6 +754,14 @@ typedef struct FccHostApi {
     // instead of overflowing the panel. Consumed by the next item submission.
     void (*ui_set_next_item_width)(float itemWidth);
 
+    // ---- v29: Lyrics rebuild request (append-only) ----
+    // #1634: Request the host to rebuild lyrics sources for the given music
+    // file (e.g. after a Lua script downloaded a new .lrc file beside it).
+    // Thread-safe: enqueues the path; the host consumes it on the MAIN thread
+    // (MusicLyrics state is not thread-safe). Actual rebuild happens within
+    // the next rendered frame. Empty path is ignored.
+    void (*rebuild_lyrics)(const char* musicPath);
+
 } FccHostApi;
 
 // ============================================================================

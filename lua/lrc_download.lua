@@ -1,13 +1,14 @@
 -- ============================================================================
--- lrc.lua — fcc 自动歌词下载脚本 (LuaJIT)
+-- lrc_download.lua — fcc 歌词下载脚本 (LuaJIT)  #1634
+-- 从 lrc.lua 分离出来的歌词下载功能（含"下载歌词"菜单项注册）
 -- 中文优先从网易云音乐和QQ音乐下载歌词
 -- API 参考: foo_openlyrics (github.com/jacquesh/foo_openlyrics)
 --
 -- 功能:
---   1. 音乐文件加载时自动触发搜索
+--   1. 注册"下载歌词"菜单项（i18n，仅音乐文件可见）
 --   2. 优先从网易云音乐搜索+下载歌词
 --   3. 其次从QQ音乐搜索+下载歌词
---   4. 将歌词保存为同名 .lrc 文件
+--   4. 将歌词保存为同名 .lrc 文件，并刷新歌词显示
 --   5. 提供 fcc.download_lyrics(path) 手动触发函数
 -- ============================================================================
 
@@ -22,22 +23,28 @@ local function regI18n()
         en_US = {
             ["歌词已下载"] = "Lyrics downloaded",
             ["未找到歌词"] = "No lyrics found",
+            ["下载歌词"] = "Download Lyrics",
         },
         ja_JP = {
             ["歌词已下载"] = "歌詞をダウンロードしました",
             ["未找到歌词"] = "歌詞が見つかりません",
+            ["下载歌词"] = "歌詞をダウンロード",
         },
         fr_FR = {
             ["歌词已下载"] = "Paroles téléchargées",
             ["未找到歌词"] = "Paroles introuvables",
+            -- 与 C++ i18n.cpp 词条值保持一致（setTranslation 会覆盖）
+            ["下载歌词"] = "Télécharger paroles",
         },
         de_DE = {
             ["歌词已下载"] = "Songtext heruntergeladen",
             ["未找到歌词"] = "Kein Songtext gefunden",
+            ["下载歌词"] = "Liedtext herunterladen",
         },
         es_ES = {
             ["歌词已下载"] = "Letras descargadas",
             ["未找到歌词"] = "No se encontraron letras",
+            ["下载歌词"] = "Descargar letra",
         },
     }
     for lang, entries in pairs(langs) do
@@ -147,6 +154,22 @@ local function has_cjk(s)
     if not s then return false end
     -- CJK Unicode range: U+4E00 - U+9FFF (基本汉字), UTF-8: \xE4-\xE9开头
     return s:match("[\228-\233]") ~= nil
+end
+
+-- 音乐文件扩展名表（与 C++ image_list.cpp musicExtensions 保持一致）
+local MUSIC_EXTS = {
+    mp3=true, flac=true, wav=true, ogg=true, oga=true, m4a=true,
+    aac=true, opus=true, wma=true, ape=true, mka=true, aiff=true,
+    aif=true, amr=true, mid=true, midi=true, ac3=true, dts=true,
+    alac=true, caf=true, cue=true,
+}
+
+-- 判断路径是否为音乐文件（供菜单可见性判断）
+local function is_music_path(path)
+    if not path or path == "" then return false end
+    local ext = path:match("%.(%w+)$")
+    if not ext then return false end
+    return MUSIC_EXTS[ext:lower()] == true
 end
 
 -- ---------------------------------------------------------------------------
@@ -490,6 +513,8 @@ function fcc.download_lyrics_by_id(music_path, source, song_id)
         fcc.write_file(lrc_path, lyrics)
         fcc.log("歌词已保存(" .. source .. "): " .. lrc_path)
         fcc.show_toast(tr("歌词已下载") .. "(" .. source .. ")")
+        -- #1634: 请求主线程重建歌词源并显示（MusicLyrics 非线程安全，须经队列延迟）
+        if fcc.rebuild_lyrics then fcc.rebuild_lyrics(music_path) end
         return true, source
     end
 
@@ -549,4 +574,21 @@ end
 -- Register i18n translations
 regI18n()
 
-fcc.log("lrc.lua 歌词下载脚本已加载（自动最佳匹配模式）")
+-- ---------------------------------------------------------------------------
+-- "下载歌词"菜单项注册 #1634
+-- 原 C++ music_control_panel.cpp 面板歌词弹窗菜单项迁移至此。
+-- 菜单 label 由 C++ 侧 _(label) 翻译（i18n.cpp 已含"下载歌词"词条）。
+-- 可见性回调：当前文件是音乐文件时才显示。
+-- 点击回调在 Lua worker 线程执行（menuCallbackBridge→事件队列），
+-- 与原 C++ fcc_lua_exec 异步执行等价，不阻塞 UI 线程。
+-- ---------------------------------------------------------------------------
+fcc.register_menu_item("下载歌词", function()
+    local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
+    if src == "" then return end
+    fcc.download_lyrics(src)
+end, nil, function()
+    local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
+    return is_music_path(src)
+end)
+
+fcc.log("lrc_download.lua 歌词下载脚本已加载（含下载歌词菜单）")

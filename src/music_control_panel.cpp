@@ -73,34 +73,8 @@ static std::atomic<int> s_coverSaveResult{0}; // 0=未完成, 1=成功, -1=失�
 static std::mutex s_coverSaveMsgMutex;
 static std::string s_coverSaveMsg;
 
-// 延迟下载歌词：异步入队 Lua 任务 + 轮询结果
-static bool s_pendingDownloadLyrics = false;
-static int64_t s_luaTaskId = 0;      // 当前等待的 Lua 任务 ID (>0 = pending)
-static std::string s_luaTaskPath;     // 当前任务对应的音乐文件路径
-
-// fcc_lua_exec / fcc_lua_poll 函数指针类型
-typedef int64_t (*lua_exec_fn)(const char*);
-typedef int64_t (*lua_poll_fn)(char*, int);
-
-// 获取 Lua 插件导出函数 (缓存函数指针)
-static lua_exec_fn getLuaExec() {
-    static lua_exec_fn fn = nullptr;
-    if (!fn) {
-        HMODULE h = LoadLibraryA("plugins/fcc_lua_plugin.dll");
-        if (!h) h = LoadLibraryA("fcc_lua_plugin.dll");
-        if (h) fn = (lua_exec_fn)GetProcAddress(h, "fcc_lua_exec");
-    }
-    return fn;
-}
-static lua_poll_fn getLuaPoll() {
-    static lua_poll_fn fn = nullptr;
-    if (!fn) {
-        HMODULE h = LoadLibraryA("plugins/fcc_lua_plugin.dll");
-        if (!h) h = LoadLibraryA("fcc_lua_plugin.dll");
-        if (h) fn = (lua_poll_fn)GetProcAddress(h, "fcc_lua_poll");
-    }
-    return fn;
-}
+// #1634: 歌词下载已分离到 lua/lrc_download.lua。
+// 下载完成后的歌词重建经 plugins().consumeRebuildLyrics()（见 renderMusicControlPanel 开头）。
 
 // 延迟保存内嵌歌词
 static bool s_pendingSaveEmbeddedLyrics = false;
@@ -568,6 +542,21 @@ bool renderMusicControlPanel() {
 
     // 重置弹出框跟踪（在渲染过程中重新设置）
     s_popupRectValid = false;
+
+    // ── #1634: 消费插件发起的歌词重建请求（如 lrc_download.lua 下载完成）──
+    // rebuild_lyrics(host API) 只入队；此处主线程消费，保证 MusicLyrics 线程安全。
+    {
+        auto requests = plugins().consumeRebuildLyrics();
+        for (const auto& path : requests) {
+            if (path.empty()) continue;
+            if (path == v.currentSource) {
+                media::musicLyricsBuild(path);
+                s_lyricsVisible = true;  // 确保歌词显示（与原下载轮询块行为一致）
+                v.needsUpdate = true;
+            }
+            // 非当前文件的请求（切歌后遗留）直接丢弃：切歌时 showImage 会自然重建
+        }
+    }
 
     // ── CUE 曲目支持：解析 CUE 文件，计算当前曲目信息 ──
     std::string curSource = v.currentSource;
@@ -1548,14 +1537,15 @@ bool renderMusicControlPanel() {
       }
     }
 
-    // ── 歌词菜单弹出小窗（下载 + 保存 + 源选择，"无歌词"源即关闭显示） ──
+    // ── 歌词菜单弹出小窗（保存 + 源选择，"无歌词"源即关闭显示） ──
+    // #1634: "下载歌词"菜单项已分离到 lua/lrc_download.lua（右键主菜单）
     {
         int srcCount = media::musicLyricsSourceCount();
         int curSrc = media::musicLyricsSelectedSource();
         float popW = 200.0f;
         float itemH = std::max(24.0f, btnS);
-        // 布局: 下载(1) + 保存(1) + 分隔线(1) + 歌词源(srcCount) = srcCount + 3
-        float popH = itemH * (srcCount + 3);
+        // 布局: 保存(1) + 分隔线(1) + 歌词源(srcCount) = srcCount + 2
+        float popH = itemH * (srcCount + 2);
         float popX = std::clamp(s_pX + panelW * 0.5f - popW * 0.5f, s_pX + 8.0f, s_pX + s_pW - popW - 8.0f);
         float popY = btnY - popH - 2;
         if(popY < 0) popY = s_pY + s_pH + 2;
@@ -1573,29 +1563,6 @@ bool renderMusicControlPanel() {
              s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
             ImFont* pfont=ImGui::GetFont();
             float pfs=ImGui::GetFontSize();
-
-            // 下载歌词
-            {
-                const char* dlLabel = _("下载歌词");
-                ImVec2 ipos=ImGui::GetCursorScreenPos();
-                ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
-                ImGuiID iid=ImGui::GetID("##mlyrdownload");
-                ImGui::ItemSize({popW-8,itemH},0);
-                if(ImGui::ItemAdd(ibb,iid)){
-                    bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
-                    ImDrawList* idl=ImGui::GetWindowDrawList();
-                    ImU32 ibg=iclicked?cAct(255):(ihov?cHov(255):0);
-                    if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
-                    ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,dlLabel);
-                    ImU32 icol = mpInfoBlue(255);
-                    idl->AddText(pfont,pfs,{ibb.Min.x+10,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},icol,dlLabel);
-                    if(iclicked){
-                        ImGui::CloseCurrentPopup();
-                        setPanelResident(v);
-                        s_pendingDownloadLyrics = true;
-                    }
-                }
-            }
 
             // 保存为内嵌歌词
             {
@@ -1958,46 +1925,7 @@ bool renderMusicControlPanel() {
 #endif
     }
 
-    // 异步歌词下载：入队 Lua 任务（主线程不阻塞）
-    if(s_pendingDownloadLyrics){
-        s_pendingDownloadLyrics = false;
-        std::string curPath = v.currentSource;
-        if(!curPath.empty()){
-            // 使用Lua长括号字符串[[]]避免反斜杠转义问题(Windows路径\d等)
-            // 但路径中可能包含]]，需要处理：替换]]为] ]（极端罕见情况）
-            std::string safePath = curPath;
-            for(size_t pos = 0; (pos = safePath.find("]]", pos)) != std::string::npos; )
-                safePath.replace(pos, 2, "] ]");
-            std::string code = "fcc.download_lyrics([[" + safePath + "]])";
-            auto fn = getLuaExec();
-            if(fn){
-                s_luaTaskId = fn(code.c_str());
-                s_luaTaskPath = curPath;
-            }
-            v.needsUpdate = true;
-            setPanelResident(v);
-        }
-    }
-
-    // 轮询 Lua 任务结果（主线程，非阻塞）
-    if(s_luaTaskId > 0){
-        auto pollFn = getLuaPoll();
-        if(pollFn){
-            char buf[4096];
-            int64_t resultId = pollFn(buf, sizeof(buf));
-            if(resultId > 0){
-                // 任务完成 — 重建歌词以加载新下载的 .lrc 文件
-                s_luaTaskId = 0;
-                std::string donePath = s_luaTaskPath;
-                s_luaTaskPath.clear();
-                if(!donePath.empty()){
-                    media::musicLyricsBuild(donePath);
-                    s_lyricsVisible = true; // 确保歌词显示
-                }
-            }
-            // resultId == 0: 无结果，跳过，下一帧继续轮询
-        }
-    }
+    // #1634: 原"异步歌词下载入队+轮询"块已随下载功能分离到 lua/lrc_download.lua 移除
 
     // 后台保存内嵌歌词结果反馈（主线程检查）
     if(s_saveEmbeddedResult.load() != 0){
