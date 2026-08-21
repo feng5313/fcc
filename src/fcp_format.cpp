@@ -17,6 +17,8 @@
 // libwebp
 #include "webp/encode.h"
 #include "webp/decode.h"
+#include "webp/demux.h"   // #1624: anim.webp 序列解码(WebPAnimDecoder)
+#include "webp/mux.h"     // #1624: anim.webp 序列编码(WebPAnimEncoder)
 
 #include <algorithm>
 #include <cstdio>
@@ -33,8 +35,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-// #7294: AV1硬件解码fcp图层加速(MF AV1 MFT, 失败回退软解)
-#include "avif_hw_mf.h"
+// #1624: avif硬件管线(avifhw::)已剥离进webm插件 — 主体经 avifc:: 门面
+// (avif_codec.h) 转发, 此处不再直接包含 avif_hw_mf.h
 #endif
 
 namespace fs = std::filesystem;
@@ -191,32 +193,249 @@ static std::vector<uint8_t> encodeWebpLosslessRGBA(const uint8_t* rgba, int w, i
 }
 
 // ============================================================================
-// 图层编码 (AVIF 优先, WebP 回退): >64x64 有损(q95), ≤64x64 无损
+// #1624: WebP 动画序列编码 (anim entry 专用, 有损 q95 + exact 保alpha)
+// 失败返回空 → 调用方回退 AVIF 序列(data/anim.avif)
+// 注意: libwebp OptimizeSingleFrame 在 out_frame_count==1(如全同帧合并)时
+// 会把动画降级为静态WebP(裸VP8, 无VP8X/ANIM) — fcp动画语义(anim_idx逐帧
+// 寻址)要求序列条目必须是动画容器 → 检测无ANIM时手工包装单帧动画。
 // ============================================================================
+static std::vector<uint8_t> wrapAsAnimWebp(std::vector<uint8_t> staticWebp,
+                                           int w, int h, uint32_t durMs) {
+    // 静态webp(裸VP8/VP8L或带ALPH) → VP8X+ANIM+ANMF(整帧图)
+    const uint8_t* src = staticWebp.data();
+    size_t srcSize = staticWebp.size();
+    if (srcSize <= 12) return {};
+    std::vector<uint8_t> imgPayload(src + 12, src + srcSize);
+    uint32_t canW = (uint32_t)(w - 1), canH = (uint32_t)(h - 1);
+    if (durMs == 0) durMs = 100;
+    uint32_t anmfPayload = 16 + (uint32_t)imgPayload.size();
+    uint32_t riffPayload = 4 + 18 + 14 + (8 + anmfPayload);
+    std::vector<uint8_t> anim;
+    anim.reserve(8 + riffPayload);
+    auto w32 = [&](uint32_t v) {
+        anim.push_back((uint8_t)(v & 0xFF));
+        anim.push_back((uint8_t)((v >> 8) & 0xFF));
+        anim.push_back((uint8_t)((v >> 16) & 0xFF));
+        anim.push_back((uint8_t)((v >> 24) & 0xFF));
+    };
+    auto chunk = [&](const char* cc, const uint8_t* payload, uint32_t psz) {
+        anim.insert(anim.end(), cc, cc + 4);
+        w32(psz);
+        anim.insert(anim.end(), payload, payload + psz);
+        if (psz & 1) anim.push_back(0);
+    };
+    anim.insert(anim.end(), {'R','I','F','F'});
+    w32(riffPayload);
+    anim.insert(anim.end(), {'W','E','B','P'});
+    {
+        uint8_t vp8x[10] = {};
+        vp8x[0] = 0x02; // ANIMATION flag
+        vp8x[4] = (uint8_t)(canW & 0xFF);
+        vp8x[5] = (uint8_t)((canW >> 8) & 0xFF);
+        vp8x[6] = (uint8_t)((canW >> 16) & 0xFF);
+        vp8x[7] = (uint8_t)(canH & 0xFF);
+        vp8x[8] = (uint8_t)((canH >> 8) & 0xFF);
+        vp8x[9] = (uint8_t)((canH >> 16) & 0xFF);
+        chunk("VP8X", vp8x, 10);
+    }
+    {
+        uint8_t animChunk[6] = {}; // bgcolor=0, loop=0(无限)
+        chunk("ANIM", animChunk, 6);
+    }
+    {
+        std::vector<uint8_t> anmf;
+        anmf.reserve(anmfPayload);
+        for (int k = 0; k < 6; k++) anmf.push_back(0); // Frame X/Y = 0
+        uint32_t fw = (uint32_t)(w - 1), fh = (uint32_t)(h - 1);
+        anmf.push_back((uint8_t)(fw & 0xFF));
+        anmf.push_back((uint8_t)((fw >> 8) & 0xFF));
+        anmf.push_back((uint8_t)((fw >> 16) & 0xFF));
+        anmf.push_back((uint8_t)(fh & 0xFF));
+        anmf.push_back((uint8_t)((fh >> 8) & 0xFF));
+        anmf.push_back((uint8_t)((fh >> 16) & 0xFF));
+        anmf.push_back((uint8_t)(durMs & 0xFF));
+        anmf.push_back((uint8_t)((durMs >> 8) & 0xFF));
+        anmf.push_back((uint8_t)((durMs >> 16) & 0xFF));
+        anmf.push_back(0); // flags: no blending, no dispose
+        anmf.insert(anmf.end(), imgPayload.begin(), imgPayload.end());
+        chunk("ANMF", anmf.data(), (uint32_t)anmf.size());
+    }
+    return anim;
+}
+
+static std::vector<uint8_t> encodeWebpAnimSequence(
+        const std::vector<const uint8_t*>& frames,
+        const std::vector<double>& durs, int w, int h, float quality) {
+    std::vector<uint8_t> out;
+    if (frames.empty() || frames.size() != durs.size() || w <= 0 || h <= 0)
+        return out;
+    WebPAnimEncoderOptions encOptions;
+    if (!WebPAnimEncoderOptionsInit(&encOptions)) return out;
+    encOptions.minimize_size = 0;   // 速度优先(默认)
+    WebPAnimEncoder* enc = WebPAnimEncoderNew(w, h, &encOptions);
+    if (!enc) return out;
+
+    int timestampMs = 0;
+    bool ok = true;
+    for (size_t i = 0; i < frames.size() && ok; i++) {
+        WebPConfig config;
+        if (!WebPConfigPreset(&config, WEBP_PRESET_PHOTO, quality)) { ok = false; break; }
+        config.exact = 1; // 保alpha语义(fcc mask/擦除)
+        WebPPicture pic;
+        if (!WebPPictureInit(&pic)) { ok = false; break; }
+        pic.use_argb = 1;
+        pic.width = w;
+        pic.height = h;
+        if (!WebPPictureAlloc(&pic)) { ok = false; break; }
+        if (!WebPPictureImportRGBA(&pic, frames[i], w * 4)) {
+            WebPPictureFree(&pic);
+            ok = false;
+            break;
+        }
+        if (!WebPAnimEncoderAdd(enc, &pic, timestampMs, &config)) ok = false;
+        WebPPictureFree(&pic);
+        timestampMs += (int)(durs[i] * 1000.0 + 0.5);
+    }
+    if (ok && !WebPAnimEncoderAdd(enc, nullptr, timestampMs, nullptr)) ok = false;
+
+    WebPData data;
+    WebPDataInit(&data);
+    if (ok) ok = WebPAnimEncoderAssemble(enc, &data);
+    WebPAnimEncoderDelete(enc);
+    if (ok && data.size > 0)
+        out.assign(data.bytes, data.bytes + data.size);
+    WebPDataClear(&data);
+
+    // 帧数守恒校验(#1624): libwebp 对连续相同帧会合并(延长上帧时长)且
+    // out_frame_count==1 时 OptimizeSingleFrame 降级静态webp — fcp动画
+    // 序列条目要求 anim_idx 与帧 1:1 寻址, 帧数缩水=语义破坏。
+    // → 数ANMF chunk, 不等于输入帧数则判失败(调用方回退AVIF序列)
+    if (ok && !out.empty()) {
+        size_t anmfCount = 0;
+        bool hasAnimChunk = false;
+        if (out.size() > 12 + 8) {
+            size_t off = 12;
+            while (off + 8 <= out.size()) {
+                uint32_t csz = (uint32_t)out[off+4] | ((uint32_t)out[off+5] << 8) |
+                               ((uint32_t)out[off+6] << 16) | ((uint32_t)out[off+7] << 24);
+                if (memcmp(out.data() + off, "ANMF", 4) == 0) anmfCount++;
+                if (memcmp(out.data() + off, "ANIM", 4) == 0) hasAnimChunk = true;
+                off += 8 + csz + (csz & 1);
+            }
+        }
+        if (!hasAnimChunk) {
+            // 静态降级(裸VP8/VP8L) — 单帧动画手工包装可恢复语义
+            if (frames.size() == 1) {
+                uint32_t durMs = 0;
+                for (double d : durs) if (d > 0) { durMs = (uint32_t)(d * 1000.0 + 0.5); break; }
+                auto anim = wrapAsAnimWebp(std::move(out), w, h, durMs);
+                if (!anim.empty()) {
+                    out = std::move(anim);
+                    dbgPrint("[fcp] webp序列: libwebp单帧降级 → 手工包装单帧动画容器\n");
+                } else {
+                    out.clear();
+                }
+            } else {
+                dbgPrint("[fcp] webp序列: libwebp降级为静态但输入%zu帧 → 回退AVIF\n",
+                         frames.size());
+                out.clear();
+            }
+        } else if (anmfCount != frames.size()) {
+            // 多帧但被合并(全同帧场景) → 回退AVIF序列(逐帧保留)
+            dbgPrint("[fcp] webp序列: 帧数缩水(%zu/%zu, libwebp同帧合并) → 回退AVIF\n",
+                     anmfCount, frames.size());
+            out.clear();
+        }
+    }
+    return out;
+}
+
+// ============================================================================
+// #1624: WebP 动画序列解码 (anim entry "data/anim.webp" 用)
+// WebPAnimDecoder 逐帧 → 画布合成快照(全帧独立, 无帧间dispose依赖)
+// ============================================================================
+bool decodeWebpAnimSequenceLocal(const uint8_t* data, size_t size,
+                                 std::vector<WebpAnimFrameLocal>& outFrames,
+                                 int maxFrames) {
+    outFrames.clear();
+    WebPAnimDecoderOptions decOptions;
+    if (!WebPAnimDecoderOptionsInit(&decOptions)) return false;
+    decOptions.color_mode = MODE_RGBA;
+    decOptions.use_threads = 0;
+    WebPData animData = { data, size };
+    WebPAnimDecoder* dec = WebPAnimDecoderNew(&animData, &decOptions);
+    if (!dec) return false;
+
+    WebPAnimInfo info;
+    if (!WebPAnimDecoderGetInfo(dec, &info)) {
+        WebPAnimDecoderDelete(dec);
+        return false;
+    }
+    int got = 0;
+    while (WebPAnimDecoderHasMoreFrames(dec)) {
+        uint8_t* frame = nullptr;
+        int ts = 0;
+        if (!WebPAnimDecoderGetNext(dec, &frame, &ts)) break;
+        (void)ts;
+        WebpAnimFrameLocal f;
+        f.w = (int)info.canvas_width;
+        f.h = (int)info.canvas_height;
+        f.rgba.assign(frame, frame + (size_t)f.w * f.h * 4);
+        outFrames.push_back(std::move(f));
+        got++;
+        if (maxFrames > 0 && got >= maxFrames) break;
+    }
+    // 帧时长从demuxer时间轴补齐
+    {
+        WebPData wd = { data, size };
+        WebPDemuxer* dm = WebPDemux(&wd);
+        if (dm) {
+            WebPIterator it;
+            if (WebPDemuxGetFrame(dm, 1, &it)) {
+                size_t i = 0;
+                do {
+                    if (i < outFrames.size())
+                        outFrames[i].durationSec =
+                            it.duration > 0 ? it.duration / 1000.0 : 0.1;
+                    i++;
+                } while (WebPDemuxNextFrame(&it));
+            }
+            WebPDemuxDelete(dm);
+        }
+    }
+    WebPAnimDecoderDelete(dec);
+    return !outFrames.empty();
+}
+
+// ============================================================================
+// 图层编码 (#1624: WebP 优先, AVIF 回退): >64x64 有损(q95), ≤64x64 无损
+// ===========================================================================
 std::vector<uint8_t> encodeLayerRGBA(const uint8_t* rgba, int w, int h, float quality) {
     std::vector<uint8_t> out;
     if (!rgba || w <= 0 || h <= 0) return out;
 
-    bool lossless = (w <= kAvifMinDim && h <= kAvifMinDim);
-    // AVIF: speed 8 保持保存速度可接受; q=quality(有损)
-    out = avifc::encodeRGBA(rgba, w, h, (int)quality, lossless, 8);
-    if (!out.empty()) return out;
-
-    // 回退 WebP (老格式; libavif 不可用/编码失败)
+    bool lossless = (w <= kWebpMinDim && h <= kWebpMinDim);
+    // #1624: WebP 优先(出图速度); AVIF 回退(保留硬编/跨帧压缩能力)
     if (lossless) {
         out = encodeWebpLosslessRGBA(rgba, w, h);
+        if (!out.empty()) return out;
+        out = encodeWebpRGBA(rgba, w, h, quality);
+        if (!out.empty()) return out;
+        out = avifc::encodeRGBA(rgba, w, h, (int)quality, true, 8);
         if (!out.empty()) {
-            dbgPrint("[fcp] 警告: %dx%d AVIF无损失败, 回退WebP无损\n", w, h);
+            dbgPrint("[fcp] 警告: %dx%d WebP无损失败, 回退AVIF无损\n", w, h);
             return out;
         }
-        out = encodeWebpRGBA(rgba, w, h, quality);
     } else {
         out = encodeWebpRGBA(rgba, w, h, quality);
+        if (!out.empty()) return out;
+        out = avifc::encodeRGBA(rgba, w, h, (int)quality, false, 8);
         if (!out.empty()) {
-            dbgPrint("[fcp] 警告: %dx%d AVIF有损失败, 回退WebP有损\n", w, h);
+            dbgPrint("[fcp] 警告: %dx%d WebP有损失败, 回退AVIF有损\n", w, h);
             return out;
         }
-        out = encodeWebpLosslessRGBA(rgba, w, h);
+        out = avifc::encodeRGBA(rgba, w, h, (int)quality, true, 8);
+        if (!out.empty()) return out;
     }
     return out; // 空=彻底失败
 }
@@ -233,15 +452,18 @@ bool decodeLayerRGBA(const uint8_t* data, size_t size, int& outW, int& outH,
 
     // AVIF: fyp box + avif/avis 品牌
     if (avifc::isAvifData(data, size)) {
-#ifdef _WIN32
         // #7294/#7314: AV1硬件解码加速fcp大图层加载 — decodeRGBA纯软解(libaom)
         // 1800x2400 q95静态AVIF软解秒级; 硬解可用时大图层走MF AV1 MFT
         // (静态层只取1帧, maxFrames=1避免多帧序列全解)
         // #1586: 含alpha的图层跳过硬解(MF AV1 NV12无alpha通道, 透明会变不透明)
+        // #1624: avif剥离插件 — avifhw::直连已不可用, 经 avifc:: 门面
+        // decodeAnimFramesLimited(maxFrames=1) 插件内自动先硬解(1帧)后软解,
+        // 语义等价(硬件路径仅取1帧交付)
         if (avifc::hwDecodeAvail() == avifc::HwAvail::Yes && size > 64 * 1024 &&
             !avifc::avifHasAlphaTag(data, size)) {
-            std::vector<avifhw::HwFrame> hwf;
-            if (avifhw::hwDecodeAv1Frames(data, size, hwf, nullptr, 1) && !hwf.empty()) {
+            std::vector<avifc::AnimFrame> hwf;
+            if (avifc::decodeAnimFramesLimited(data, size, 1, hwf, nullptr) &&
+                !hwf.empty()) {
                 outRGBA = std::move(hwf[0].rgba);
                 outW = hwf[0].w;
                 outH = hwf[0].h;
@@ -250,7 +472,6 @@ bool decodeLayerRGBA(const uint8_t* data, size_t size, int& outW, int& outH,
             }
             // 硬解失败静默回退软解(常见: alpha辅轨/多item布局差异)
         }
-#endif
         int w = 0, h = 0;
         std::string err;
         std::vector<uint8_t> rgba;
@@ -481,7 +702,10 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
         info.canvasW = outDoc.canvasW;
         info.canvasH = outDoc.canvasH;
 
-        if (info.isAnimationFrame && info.src == kAnimSeqEntry) {
+        // #1624: 序列条目 = data/anim.webp(默认) 或 data/anim.avif(旧/回退)
+        bool isSeqEntry = info.isAnimationFrame &&
+                          (info.src == kAnimSeqEntry || info.src == kAnimSeqEntryAvif);
+        if (isSeqEntry) {
             // 惰性解码动画序列缓存(同一ZIP内多帧共享一次解码)
             // 序列解码缓存: 同一条目数据只软解一次(编辑/看图切换秒开)
             static thread_local std::vector<avifc::AnimFrame> tl_animFrames;
@@ -495,6 +719,26 @@ static bool parseLayeredImpl(const uint8_t* data, size_t size, FcpDocument& outD
                 if (avifc::seqDecodeCached(ab.data(), ab.size(), tl_animFrames)) {
                     tl_animSrc = info.src;
                     tl_zipData = data;
+                } else if (info.src == kAnimSeqEntry) {
+                    // anim.webp 序列(WebPAnimDecoder; avif缓存不适用)
+                    std::vector<WebpAnimFrameLocal> wf;
+                    int maxFrames = onlyFirstAnimFrame ? 1 : 0;
+                    if (decodeWebpAnimSequenceLocal(ab.data(), ab.size(), wf, maxFrames)) {
+                        tl_animFrames.resize(wf.size());
+                        for (size_t wi = 0; wi < wf.size(); wi++) {
+                            tl_animFrames[wi].rgba = std::move(wf[wi].rgba);
+                            tl_animFrames[wi].w = wf[wi].w;
+                            tl_animFrames[wi].h = wf[wi].h;
+                            tl_animFrames[wi].durationSec = wf[wi].durationSec;
+                        }
+                        tl_animSrc = info.src;
+                        tl_zipData = data;
+                    } else {
+                        dbgPrint("[fcp] 警告: 动画序列(webp)解码失败: %s\n",
+                                 info.src.c_str());
+                        tl_animSrc.clear();
+                        continue;
+                    }
                 } else {
                     std::string aerr;
                     // onlyFirstAnimFrame: 只解首帧(静态合成/缩略图秒开);
@@ -846,6 +1090,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
     // (画布化staging快照的层原始尺寸≠画布, 旧判定false→28层重复独立编码:
     //  体积翻倍+跨帧压缩失效+加载端阶段1全量软解秒级卡顿)
     std::vector<bool> packedInSeq(layers.size(), false);
+    std::string seqEntryUsed; // #1624: 实际序列条目名(anim.webp/anim.avif回退)
     if (anim && anim->enabled) {
         std::vector<const uint8_t*> fptrs;
         std::vector<double> durs;
@@ -877,18 +1122,26 @@ bool buildFcpEntries(int canvasW, int canvasH,
             packedInSeq[pi] = true; // #7294: 记录已打包(与stack.xml引用顺序一致)
         }
         if (!fptrs.empty()) {
-            // keyframeInterval=0: libavif自动GOP(真视频压缩模式, 帧间预测编码)
-            // =1会强制全关键帧(无跨帧压缩, 体积大)
+            // #1624: 序列默认 WebP 动画(data/anim.webp, 有损q95 exact);
+            // WebP失败回退AVIF序列(跨帧压缩更小, 保留旧管线)
             // #7424: frameQuality=动画帧序列专属质量(负值=跟随webpQuality)
             float fq = frameQuality > 0 ? frameQuality : webpQuality;
-            auto seq = avifc::encodeAnimFrames(fptrs, durs, canvasW, canvasH,
-                                               (int)fq, false, 8, 0);
+            const char* seqName = kAnimSeqEntry; // data/anim.webp
+            auto seq = encodeWebpAnimSequence(fptrs, durs, canvasW, canvasH, fq);
+            if (seq.empty()) {
+                // keyframeInterval=0: libavif自动GOP(真视频压缩, 帧间预测)
+                seq = avifc::encodeAnimFrames(fptrs, durs, canvasW, canvasH,
+                                              (int)fq, false, 8, 0);
+                if (!seq.empty())
+                    seqName = kAnimSeqEntryAvif; // data/anim.avif(回退)
+            }
             if (!seq.empty()) {
                 FcpOutEntry e;
-                e.name = kAnimSeqEntry;
+                e.name = seqName;
                 e.data = std::move(seq);
                 emit(std::move(e));
                 hasAnim = true;
+                seqEntryUsed = seqName; // #1624: stack.xml引用按实际条目名
                 seqW = canvasW;
                 seqH = canvasH;
             } else {
@@ -927,7 +1180,7 @@ bool buildFcpEntries(int canvasW, int canvasH,
                          "    <layer src=\"%s\" name=\"%s\" fcc_type=\"%s\""
                          " fcc_anim_frame=\"1\" fcc_anim_idx=\"%d\" fcc_frame_dur=\"%d\""
                          " fcc_frame_interp=\"%d\"",
-                         kAnimSeqEntry, l.name.c_str(), fccType.c_str(), animSeqIdx,
+                         seqEntryUsed.c_str(), l.name.c_str(), fccType.c_str(), animSeqIdx,
                          (int)(l.frameDurationSec * 1000.0 + 0.5), l.frameInterp);
                 std::string tag = buf;
                 if (!l.visible) tag += " visibility=\"hidden\"";
@@ -1078,19 +1331,19 @@ bool buildFcpEntries(int canvasW, int canvasH,
                            merged.data() + (size_t)(sy * canvasW + sx) * 4, 4);
                 }
             }
-            auto thumbAvif = avifc::encodeRGBA(thumb.data(), tw, th, 100, true, 8);
-            if (!thumbAvif.empty()) {
+            // #1624: 缩略图 WebP 无损优先(快), AVIF回退
+            auto thumbWebp = encodeWebpLosslessRGBA(thumb.data(), tw, th);
+            if (!thumbWebp.empty()) {
                 FcpOutEntry e;
-                e.name = "Thumbnails/thumbnail.avif";
-                e.data = std::move(thumbAvif);
+                e.name = "Thumbnails/thumbnail.webp";
+                e.data = std::move(thumbWebp);
                 emit(std::move(e));
             } else {
-                // AVIF 失败回退 WebP 无损
-                auto thumbWebp = encodeWebpLosslessRGBA(thumb.data(), tw, th);
-                if (!thumbWebp.empty()) {
+                auto thumbAvif = avifc::encodeRGBA(thumb.data(), tw, th, 100, true, 8);
+                if (!thumbAvif.empty()) {
                     FcpOutEntry e;
-                    e.name = "Thumbnails/thumbnail.webp";
-                    e.data = std::move(thumbWebp);
+                    e.name = "Thumbnails/thumbnail.avif";
+                    e.data = std::move(thumbAvif);
                     emit(std::move(e));
                 }
             }
@@ -1383,7 +1636,9 @@ bool loadFcpFrameMetas(const std::string& path,
         if (!op.empty()) fm.opacity = (float)std::atof(op.c_str());
         auto idx = getAttr("fcc_anim_idx");
         if (!idx.empty()) fm.frameIdx = std::atoi(idx.c_str());
-        if (fm.src == kAnimSeqEntry && outSeqEntry.empty()) outSeqEntry = fm.src;
+        if ((fm.src == kAnimSeqEntry || fm.src == kAnimSeqEntryAvif) &&
+            outSeqEntry.empty())
+            outSeqEntry = fm.src;
         outMetas.push_back(std::move(fm));
     }
     return !outMetas.empty();

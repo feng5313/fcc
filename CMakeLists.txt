@@ -644,12 +644,12 @@ endif()
 
 add_executable(fcc WIN32
     src/image_decoder.cpp
+    # #1624: avif编解码剥离插件 — 主体保留门面(facade转发)与selftest宿主
     src/avif_codec.cpp
-    src/avif_hw_mf.cpp
-    src/avif_selftest.cpp
-    src/webm_codec.cpp
-    src/webm_selftest.cpp
-    src/audio_codec.cpp
+    src/avif_selftest_host.cpp
+    # #1624: webm编解码剥离插件 — 主体保留门面(facade/player转发/selftest入口)
+    src/webm_facade.cpp
+    src/webm_selftest_host.cpp
     src/fcp_selftest.cpp
     src/fcp_anim_selftest.cpp
     src/image_save.cpp
@@ -679,6 +679,10 @@ add_executable(fcc WIN32
     src/text_encoding.cpp       # #1603: 文本编码自动检测（CUE/LRC）
     src/encoding_selftest.cpp   # #1603: --encoding-selftest 自测
     src/plugins/plugin_host.cpp
+    # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
+    src/airwave.cpp
+    src/airwave_panel.cpp
+    src/system_audio_capture.cpp
     src/i18n.cpp
     src/settings_ui.cpp
     src/keybind_system.cpp
@@ -787,20 +791,10 @@ target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
 target_link_libraries(fcc PRIVATE animated_gif)
 # libwebp: WebP 解码/编码
 target_link_libraries(fcc PRIVATE webp webpdecoder webputils webpencode sharpyuv webpdemux libwebpmux)
-# libavif: AVIF 解码/编码 (avif_static = avif+aom 静态合并库)
-target_link_libraries(fcc PRIVATE avif_static)
-# libwebm: WebM(Matroska) 容器 muxer/demuxer
-target_link_libraries(fcc PRIVATE libwebm)
-# libopus: WebM A_OPUS 音轨编码 (#1567; 存在时定义 FCC_HAS_OPUS)
-if(TARGET opus)
-    target_link_libraries(fcc PRIVATE opus)
-    target_compile_definitions(fcc PRIVATE FCC_HAS_OPUS)
-endif()
-# libaom 公共头 (webm_codec.cpp 软编/软编直用 aom_codec_av1_cx/dx):
-# 源码树 include=3rd/libavif/ext/aom, 配置头aom_config.h在构建树
-# (预构建模式=ext/aom/build.libavif/build/config; FetchContent=build/_deps/libaom-build/config)
-get_target_property(_fcc_aom_inc aom INTERFACE_INCLUDE_DIRECTORIES)
-target_include_directories(fcc PRIVATE ${_fcc_aom_inc})
+# libavif: AVIF 解码/编码 — #1624 已整体剥离进 fcc_webm_plugin.dll
+# (avif_static = avif+aom 静态合并库, ~9MB; 主体断链, 仅插件链接)
+# libwebm: WebM(Matroska) 容器 muxer/demuxer — #1624: 仅webm插件链接(主体不链)
+# libopus: WebM A_OPUS 音轨编码 (#1567) — #1624: 仅webm插件链接
 # 始终链接 GLFW — DX11 模式需要隐藏 OpenGL 上下文用于粒子系统渲染
 target_link_libraries(fcc PRIVATE glfw)
 
@@ -903,12 +897,13 @@ if(FCC_BUILD_INSTALLER)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_mpv_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_webm_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_webm_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv/dll/libmpv-2.dll" "${INSTALLER_STAGING_DIR}/plugins/libmpv-2.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua" "${INSTALLER_STAGING_DIR}/lua/explorer.lua"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc.lua" "${INSTALLER_STAGING_DIR}/lua/lrc.lua"
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
-        DEPENDS fcc fcc_cli fcc_mpv_plugin fcc_lua_plugin
+        DEPENDS fcc fcc_cli fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
         COMMENT "Collecting files for installer staging"
         VERBATIM
     )
@@ -923,6 +918,7 @@ if(FCC_BUILD_INSTALLER)
         "FILE_uninstaller RCDATA \"${CMAKE_CURRENT_BINARY_DIR}/fcc_uninstaller.exe\"\n"
         "FILE_mpv_plugin RCDATA \"${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll\"\n"
         "FILE_libmpv RCDATA \"${INSTALLER_STAGING_DIR}/plugins/libmpv-2.dll\"\n"
+        "FILE_webm_plugin RCDATA \"${INSTALLER_STAGING_DIR}/plugins/fcc_webm_plugin.dll\"\n"
         "FILE_lua_plugin RCDATA \"${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll\"\n"
         "FILE_explorer_lua RCDATA \"${INSTALLER_STAGING_DIR}/lua/explorer.lua\"\n"
         "FILE_lrc_lua RCDATA \"${INSTALLER_STAGING_DIR}/lua/lrc.lua\"\n"

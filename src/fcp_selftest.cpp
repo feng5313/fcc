@@ -226,9 +226,11 @@ int fcpSelftestMain(const std::string& workDir) {
                 int nAF = 0;
                 for (auto& l : doc.layers) if (l.isAnimationFrame) nAF++;
                 bool ok = (nAF == N) && doc.anim.enabled;
-                // #7294: 所有动画帧层src必须指向序列条目(跨帧压缩/无冗余独立编码)
+                // #7294/#1624: 所有动画帧层src必须指向序列条目
+                // (webp默认anim.webp / avif回退anim.avif 均合法)
                 for (auto& l : doc.layers)
-                    if (l.isAnimationFrame && l.src != kAnimSeqEntry) ok = false;
+                    if (l.isAnimationFrame &&
+                        l.src != kAnimSeqEntry && l.src != kAnimSeqEntryAvif) ok = false;
                 // 帧0中心像素应保留特征色(f*70+20)
                 if (ok) {
                     auto& f0 = doc.layers[0];
@@ -514,6 +516,9 @@ int fcpSelftestMain(const std::string& workDir) {
             } else {
                 // 校验1: 帧级条目分发到对应动画帧图层frameMetadata
                 bool ok = doc.layers.size() == N;
+                if (!ok)
+                    cliPrint("[fcp-selftest] framemeta diag: layers=%zu (期望%d)\n",
+                             doc.layers.size(), N);
                 if (ok && (doc.layers[0].frameMetadata.size() != 2 ||
                            doc.layers[0].frameMetadata[0].name != "lyric" ||
                            doc.layers[0].frameMetadata[0].type != "text" ||
@@ -557,14 +562,18 @@ int fcpSelftestMain(const std::string& workDir) {
                             ok = false;
                         }
                     } else {
+                        cliPrint("[fcp-selftest] framemeta diag: loadFcpMetadataItems false\n");
                         ok = false;
                     }
                 }
                 if (ok) pass("frame metadata roundtrip (layer frameMetadata + manifest frame)");
                 else fail("framemeta-verify", _("帧级元数据分发/往返不一致"));
+                // 诊断保留(#1624调试: webp序列往返问题定位)
+                if (getenv("FCP_KEEP_TESTFILE")) {
+                    cliPrint("[fcp-selftest] framemeta 文件保留: %s\n", p.c_str());
+                } else remove(p.c_str());
             }
         }
-        remove(p.c_str());
     }
 
     cliPrint(fails == 0 ? "[fcp-selftest] ALL PASS\n" : "[fcp-selftest] %d FAILED\n", fails);

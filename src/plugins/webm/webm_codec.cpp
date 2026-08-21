@@ -1,14 +1,14 @@
 // ============================================================================
-// webm_codec.cpp — WebM(AV1) 编解码实现
+// webm_codec.cpp — WebM(AV1) 编解码实现 (插件版, 事务#1624)
 //
 // 编码管线: RGBA → [硬编 MF AV1 MFT (avif_hw_mf) | 软编 libaom] → AV1 OBU TU
 //           → mkvmuxer → WebM 容器
 // 解码管线: mkvparser demux → AV1 OBU TU 序列 → libaom 软解 → RGBA
 //
 // libaom 符号来自 avif_static(lib.exe 合并 avif+aom), 零新增链接依赖。
+// 硬编可用性: 插件内 MFTEnumEx 探测(主体 avifc::hwEncodeAvail 已不可用)。
 // ============================================================================
 #include "webm_codec.h"
-#include "avif_codec.h"    // hwEncodeAvail
 #include "avif_hw_mf.h"    // hwEncodeAv1ToObu (硬编OBU输出)
 #include "log.h"
 
@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -34,6 +35,61 @@ extern "C" {
 #if defined(_MSC_VER) && __has_include("aom/aom_config.h")
 // include路径已含构建树时直接可用
 #include "aom/aom_config.h"
+#endif
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <mfapi.h>
+#include <mftransform.h>
+#include <objbase.h>
+#pragma comment(lib, "mfplat.lib")
+#pragma comment(lib, "mfuuid.lib")
+
+// ============================================================================
+// 硬编可用性(插件本地探测): MFTEnumEx 枚举 AV1 硬件编码 MFT
+// (镜像 avif_codec.cpp detectMfEncoder — 主体符号剥离后插件自带)
+// ============================================================================
+namespace webmc {
+bool hwEncodeAvailLocal() {
+    static std::once_flag once;
+    static bool s_avail = false;
+    std::call_once(once, [] {
+        // COM套件: MFT的COM环境在ActivateObject时绑定; CLI/工作线程强制MTA
+        // (RPC_E_CHANGED_MODE=已STA, 属正常)
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_FULL))) { s_avail = false; return; }
+        // MFVideoFormat_AV1 = 'AV01' FourCC GUID
+        GUID av1Subtype = { 0x31305641, 0x0000, 0x0010,
+                            { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
+        MFT_REGISTER_TYPE_INFO outInfo = {};
+        outInfo.guidMajorType = MFMediaType_Video;
+        outInfo.guidSubtype = av1Subtype;
+        IMFActivate** activates = nullptr;
+        UINT32 count = 0;
+        HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
+                               0x00000004 /*MFT_ENUM_FLAG_HARDWARE*/,
+                               nullptr, &outInfo, &activates, &count);
+        s_avail = SUCCEEDED(hr) && count > 0;
+        if (activates) {
+            for (UINT32 i = 0; i < count; i++) activates[i]->Release();
+            CoTaskMemFree(activates);
+        }
+        dbgPrint("[webm] AV1硬编探测(插件): %s\n", s_avail ? "YES" : "no");
+        // 注意: 不MFShutdown(编码管线复用平台; Shutdown杀事件工作线程)
+    });
+    return s_avail;
+}
+} // namespace webmc
+#else
+namespace webmc {
+bool hwEncodeAvailLocal() { return false; }
+} // namespace webmc
 #endif
 
 namespace webmc {
@@ -673,7 +729,7 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
 
 #ifdef _WIN32
     // 硬编路径: MF AV1 Encoder MFT (NV12 → AV1 OBU TU)
-    if (avifc::hwEncodeAvail() == avifc::HwAvail::Yes) {
+    if (webmc::hwEncodeAvailLocal()) {
         std::vector<avifhw::Av1ObuFrame> hwFrames;
         std::string herr;
         // 硬编进度映射到[0.02,0.88](编码主体)

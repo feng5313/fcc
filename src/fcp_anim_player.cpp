@@ -777,6 +777,54 @@ bool FcpAnimPlayer::loadImpl(const std::string& path) {
                     abSize = abCopy.size();
                 }
                 if (ab && abSize > 0) {
+                        // #1624: anim.webp 序列 → WebPAnimDecoder 批量交付
+                        // (webp无跨帧参考, 全帧独立合成快照; avif专用路径不适用)
+                        if (seqEntryCopy == fcp::kAnimSeqEntry) {
+                            std::vector<fcp::WebpAnimFrameLocal> wf;
+                            // 首查avif缓存(历史误存场景容错), miss走webp解码
+                            std::vector<avifc::AnimFrame> probe;
+                            if (!avifc::seqDecodeCached(ab, abSize, probe) &&
+                                fcp::decodeWebpAnimSequenceLocal(ab, abSize, wf)) {
+                                std::vector<double> durs(wf.size());
+                                for (size_t i = 0; i < wf.size(); i++)
+                                    durs[i] = wf[i].durationSec;
+                                reportDurs(durs);
+                                for (size_t mi = 0; mi < wf.size(); mi++) {
+                                    if (st->abort.load()) break;
+                                    if (mi >= (size_t)N) break;
+                                    deliver((int)mi,
+                                            composeFrame(wf[mi].rgba.data(),
+                                                         wf[mi].w, wf[mi].h,
+                                                         mi < frameMetas.size() ? frameMetas[mi].opacity : 1.f),
+                                            wf[mi].durationSec,
+                                            mi < frameMetas.size() ? frameMetas[mi].interp : 0);
+                                }
+                                st->done.store(true);
+                                return;
+                            }
+                            if (!probe.empty()) {
+                                // avif缓存命中(旧版fcp误存anim.avif为kAnimSeqEntry名)
+                                std::vector<double> durs(probe.size());
+                                for (size_t i = 0; i < probe.size(); i++)
+                                    durs[i] = probe[i].durationSec;
+                                reportDurs(durs);
+                                for (size_t mi = 0; mi < probe.size(); mi++) {
+                                    if (st->abort.load()) break;
+                                    if (mi >= (size_t)N) break;
+                                    deliver((int)mi,
+                                            composeFrame(probe[mi].rgba.data(),
+                                                         probe[mi].w, probe[mi].h,
+                                                         mi < frameMetas.size() ? frameMetas[mi].opacity : 1.f),
+                                            probe[mi].durationSec,
+                                            mi < frameMetas.size() ? frameMetas[mi].interp : 0);
+                                }
+                                st->done.store(true);
+                                return;
+                            }
+                            dbgPrint("[FcpAnimPlayer] webp序列解码失败: %s\n",
+                                     seqEntryCopy.c_str());
+                            // 落入下方独立文件回退(frameMetas.src独立文件路径)
+                        }
                         // 路径A: 序列解码缓存命中(编辑器/上次看图已解→秒级全帧推送)
                         std::vector<avifc::AnimFrame> cachedSeq;
                         if (avifc::seqDecodeCached(ab, abSize, cachedSeq)) {

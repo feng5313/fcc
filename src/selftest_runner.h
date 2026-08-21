@@ -7,8 +7,8 @@
 #include "i18n.h"  // 自测输出i18n: _() 包装 (selftest文件共用此头, 单点引入)
 
 // AVIF 编解码自测: 静态有损/无损、动画序列(跨帧)、探测、硬件检测
-// 通过 cliPrint 输出; 返回失败数 (0=全通过)
-int avifSelftestMain(const std::string& workDir);
+// #1624: 本体已剥离进 webm 插件; 主体经门面转发(缺插件=明确失败)
+int avifSelftestHostMain(const std::string& workDir);
 
 // FCP 格式自测: 动画fcp往返 + 多层(>64有损q95 / ≤64无损精确)
 // 返回失败数 (0=全通过)
