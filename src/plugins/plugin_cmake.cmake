@@ -20,6 +20,7 @@ set(MPV_PLUGIN_SOURCES
     src/image_meta.cpp
     src/log.cpp
     src/text_encoding.cpp   # #1603: LRC/内嵌歌词编码自动检测（系统ANSI+UTF-8）
+    src/str_convert.cpp     # #1631 Q2: 宽窄/路径编码转换（music_cover pathToUtf8）
 )
 # #1626: airwave.cpp / system_audio_capture.cpp 已剥离到主体(fcc target) —
 # 声浪/声场效果不再依赖本插件
@@ -158,6 +159,7 @@ endif()
 if(PYTHON_FOUND)
     set(PYTHON_PLUGIN_SOURCES
         src/plugins/python_plugin.cpp
+        src/str_convert.cpp     # #1631 Q2: 宽窄/路径编码转换
     )
     add_library(fcc_python_plugin SHARED ${PYTHON_PLUGIN_SOURCES})
     target_include_directories(fcc_python_plugin PRIVATE
@@ -272,6 +274,7 @@ if(EXISTS "${LUAJIT_LIB}")
 
     set(LUA_PLUGIN_SOURCES
         src/plugins/lua_plugin.cpp
+        src/str_convert.cpp     # #1631 Q2: 宽窄/路径编码转换
     )
     add_library(fcc_lua_plugin SHARED ${LUA_PLUGIN_SOURCES})
     target_include_directories(fcc_lua_plugin PRIVATE
@@ -328,6 +331,7 @@ set(WEBM_PLUGIN_SOURCES
     src/plugins/webm/webm_codec.cpp
     src/plugins/webm/audio_codec.cpp
     src/plugins/webm/webm_selftest.cpp
+    src/str_convert.cpp          # #1631 Q2: 宽窄/路径编码转换(webm_selftest)
     src/avif_codec_impl.cpp  # #1624: AVIF软编软解(libaom)本体(仅插件编译;
                              # 主体 avif_codec.cpp=门面, 同接口转发本插件)
     src/avif_hw_mf.cpp       # MF AV1 硬编硬解管线 — 与主体复用同一源

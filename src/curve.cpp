@@ -750,20 +750,9 @@ static std::ofstream openUtf8Ofstream(const std::string &path) {
 #endif
 }
 
-// fs::path → UTF-8 string
-static std::string pathToUtf8(const fs::path& p) {
-#ifdef _WIN32
-  std::wstring ws = p.wstring();
-  if (ws.empty()) return {};
-  int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
-  if (len <= 0) return p.string();
-  std::string s(len - 1, 0);
-  WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
-  return s;
-#else
-  return p.string();
-#endif
-}
+// fs::path → UTF-8 string：由 str_convert.h 提供（事务#1631 Q2 收敛）
+#include "str_convert.h"
+using namespace fcc;
 
 // 设置文件隐藏属性 (Windows)
 static void setFileHidden(const std::string &path) {

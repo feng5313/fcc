@@ -9,10 +9,12 @@
 #include <unordered_map>
 #include <vector>
 
-namespace fs = std::filesystem;
+// 宽窄/路径编码转换（含 utf8ToPath）— 全局唯一定义（事务#1631 Q2 收敛）。
+// 原「fs::path utf8ToPath(const std::string&)」声明删除，调用点经此 using 无感迁移。
+#include "str_convert.h"
+using fcc::utf8ToPath;
 
-/// UTF-8 字符串 → fs::path（MSVC 安全：通过 wchar 转换避免代码页问题）
-fs::path utf8ToPath(const std::string& utf8);
+namespace fs = std::filesystem;
 
 struct ImageEntry {
     fs::path path;

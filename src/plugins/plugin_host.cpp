@@ -60,20 +60,10 @@
 
 namespace fs = std::filesystem;
 
-// fs::path → UTF-8 string (MSVC: .string() returns system codepage, not UTF-8)
-static std::string pathToUtf8(const fs::path& p) {
-#ifdef _WIN32
-    std::wstring ws = p.wstring();
-    if (ws.empty()) return {};
-    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return p.string();
-    std::string s(len - 1, 0);
-    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
-    return s;
-#else
-    return p.string();
-#endif
-}
+// fs::path → UTF-8 string：由 str_convert.h 提供（事务#1631 Q2 收敛，
+// MSVC: .string() returns system codepage, not UTF-8）
+#include "str_convert.h"
+using namespace fcc;
 
 // ============================================================================
 // Helper: check if extension is supported by a plugin (for image_list.cpp)
@@ -2218,25 +2208,8 @@ static std::wstring utf8MultiToWide(const char* utf8Multi) {
     return result;
 }
 
-// Convert a UTF-8 string to a UTF-16 string (single component, no null logic).
-static std::wstring utf8ToWide(const char* utf8) {
-    if (!utf8 || !*utf8) return {};
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
-    if (wlen <= 0) return {};
-    std::wstring ws(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, ws.data(), wlen);
-    return ws;
-}
-
-// Convert a UTF-16 string to a UTF-8 string.
-static std::string wideToUtf8(const wchar_t* ws) {
-    if (!ws || !*ws) return {};
-    int len = WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return {};
-    std::string s(len - 1, 0);
-    WideCharToMultiByte(CP_UTF8, 0, ws, -1, s.data(), len, nullptr, nullptr);
-    return s;
-}
+// UTF-8 ↔ UTF-16 单串转换（原 static utf8ToWide/wideToUtf8(char*/wchar_t*)，
+// 事务#1631 Q2 收敛到 str_convert.h；c_str() 后语义与原 -1 长度版本等价）
 #endif  // _WIN32
 
 static const char* cb_file_save_dialog(const char* filter, const char* defaultName) {

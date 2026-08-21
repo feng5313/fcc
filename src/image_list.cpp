@@ -12,18 +12,13 @@
 #include <shlwapi.h>
 
 #pragma comment(lib, "shlwapi.lib")
+#endif
 
-// MSVC下fs::path::string()返回系统代码页编码，需要转换为UTF-8
-static std::string pathToUtf8(const fs::path& p) {
-    std::wstring ws = p.wstring();
-    if (ws.empty()) return {};
-    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return p.string();
-    std::string s(len - 1, 0);
-    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
-    return s;
-}
+// 宽窄/路径编码转换：全局唯一定义（事务#1631 Q2 收敛，原 12 处 static 重复实现）
+#include "str_convert.h"
+using namespace fcc;  // pathToUtf8 / utf8ToPath（原文件级 static 定义已删）
 
+#ifdef _WIN32
 // Normalize for path equality: absolute, lowercase, '\\', no trailing slash.
 static std::wstring normPathKey(const fs::path& p) {
     std::error_code ec;
@@ -56,8 +51,6 @@ static void sortProvisionalFast(std::vector<fs::path>& files) {
     sortLikeFileExplorer({}, files);
 }
 #else
-static std::string pathToUtf8(const fs::path& p) { return p.string(); }
-
 static void sortLikeFileExplorer(const fs::path&, std::vector<fs::path>& files) {
     std::sort(files.begin(), files.end());
 }
@@ -68,19 +61,8 @@ static void sortProvisionalFast(std::vector<fs::path>& files) {
 }
 #endif
 
-// UTF-8 字符串 → fs::path（MSVC 用 wchar 中转；其他平台直接构造）
-#ifdef _WIN32
-fs::path utf8ToPath(const std::string& utf8) {
-    if (utf8.empty()) return fs::path();
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return fs::path();
-    std::wstring ws(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, ws.data(), wlen);
-    return fs::path(ws);
-}
-#else
-fs::path utf8ToPath(const std::string& utf8) { return fs::path(utf8); }
-#endif
+// UTF-8 字符串 → fs::path：由 str_convert.h 的 fcc::utf8ToPath 提供
+// （image_list.h 中的声明改为包含 str_convert.h，见该文件）。
 
 // Internal files/dirs created by fcc that should never appear in the image list.
 // Matches: .fcc_cover_* (LEGACY video covers, v≤9 — kept only so old files stay

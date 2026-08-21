@@ -15,13 +15,10 @@
 
 #ifdef _WIN32
 #include <windows.h>
-static std::wstring utf8ToWideStatic(const std::string& s) {
-    int wl = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-    if (wl <= 1) return std::wstring();
-    std::wstring w(wl - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), wl);
-    return w;
-}
+// UTF-8 → UTF-16：由 str_convert.h 提供（事务#1631 Q2 收敛，原
+// utf8ToWideStatic 已删；调用点见下方 s_out 相关路径）
+#include "str_convert.h"
+using fcc::utf8ToWide;
 #endif
 
 namespace {
@@ -93,7 +90,7 @@ int webmSelftestCore(const std::string& workDir, int (*consoleWrite)(const char*
             std::string p = tmpPath("webm_roundtrip.webm");
             FILE* f =
 #ifdef _WIN32
-                _wfopen(utf8ToWideStatic(p).c_str(), L"wb");
+                _wfopen(utf8ToWide(p).c_str(), L"wb");
 #else
                 fopen(p.c_str(), "wb");
 #endif
@@ -216,7 +213,7 @@ int webmSelftestCore(const std::string& workDir, int (*consoleWrite)(const char*
                 std::string p = tmpPath("webm_av.webm");
                 FILE* f =
 #ifdef _WIN32
-                    _wfopen(utf8ToWideStatic(p).c_str(), L"wb");
+                    _wfopen(utf8ToWide(p).c_str(), L"wb");
 #else
                     fopen(p.c_str(), "wb");
 #endif

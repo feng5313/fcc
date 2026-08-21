@@ -42,29 +42,10 @@
 
 namespace fs = std::filesystem;
 
-// fs::path ↔ UTF-8 string conversion helpers (Windows MSVC: .string() returns ACP)
-#ifdef _WIN32
-static fs::path utf8ToPath(const std::string& utf8) {
-    if (utf8.empty()) return fs::path();
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) return fs::path();
-    std::wstring ws(wlen - 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, ws.data(), wlen);
-    return fs::path(ws);
-}
-static std::string pathToUtf8(const fs::path& p) {
-    std::wstring ws = p.wstring();
-    if (ws.empty()) return {};
-    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return p.string();
-    std::string s(len - 1, 0);
-    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
-    return s;
-}
-#else
-static fs::path utf8ToPath(const std::string& utf8) { return fs::path(utf8); }
-static std::string pathToUtf8(const fs::path& p) { return p.string(); }
-#endif
+// fs::path ↔ UTF-8 string 转换：由 str_convert.h 提供（事务#1631 Q2 收敛；
+// Windows MSVC: .string() returns ACP）
+#include "str_convert.h"
+using namespace fcc;
 
 // ============================================================================
 // Global state

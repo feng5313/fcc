@@ -17,6 +17,10 @@
 #include <random>
 #include <queue>
 
+// UTF-8 → UTF-16 转换：由 str_convert.h 提供（事务#1631 Q2 收敛）。
+// 注意：必须放在 namespace editor 之外，否则 using 会嵌套出 editor::fcc::。
+#include "str_convert.h"
+
 namespace editor {
 
 // ============================================================================
@@ -205,15 +209,7 @@ void drawGradient(Layer* l, float x0,float y0,float x1,float y1,
 // ============================================================================
 // 文字 — Win32 GDI (高质量抗锯齿, 支持中文+自定义字体)
 // ============================================================================
-// UTF-8 → UTF-16 转换
-static std::wstring utf8ToWide(const std::string& s){
-    if(s.empty())return L"";
-    int n=MultiByteToWideChar(CP_UTF8,0,s.c_str(),(int)s.size(),nullptr,0);
-    if(n<=0)return L"";
-    std::wstring ws(n,0);
-    MultiByteToWideChar(CP_UTF8,0,s.c_str(),(int)s.size(),&ws[0],n);
-    return ws;
-}
+// UTF-8 → UTF-16 转换：fcc::utf8ToWide（文件头部已引入 str_convert.h）
 
 void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
                        float fontSize, const std::string& fontFamily,
@@ -224,12 +220,12 @@ void renderTextToLayer(Layer* l, float x, float y, const std::string& text,
     HDC memDC=CreateCompatibleDC(hdc);
     ReleaseDC(nullptr,hdc);
     if(!memDC) return;
-    std::wstring wfont=fontFamily.empty()?L"Microsoft YaHei UI":utf8ToWide(fontFamily);
+    std::wstring wfont=fontFamily.empty()?L"Microsoft YaHei UI":fcc::utf8ToWide(fontFamily);
     HFONT hFont=CreateFontW(-(int)fontSize,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
         DEFAULT_CHARSET,OUT_OUTLINE_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,VARIABLE_PITCH,wfont.c_str());
     if(!hFont){DeleteDC(memDC);return;}
     HGDIOBJ oldFont=SelectObject(memDC,hFont);
-    std::wstring wtext=utf8ToWide(text);
+    std::wstring wtext=fcc::utf8ToWide(text);
     RECT rcm={0,0,0,0};
     DrawTextW(memDC,wtext.c_str(),-1,&rcm,DT_CALCRECT|DT_NOPREFIX);
     int tw=rcm.right,th=rcm.bottom;
@@ -293,12 +289,12 @@ void renderTextToMask(Layer* l, float x, float y, const std::string& text,
     HDC memDC=CreateCompatibleDC(hdc);
     ReleaseDC(nullptr,hdc);
     if(!memDC) return;
-    std::wstring wfont=fontFamily.empty()?L"Microsoft YaHei UI":utf8ToWide(fontFamily);
+    std::wstring wfont=fontFamily.empty()?L"Microsoft YaHei UI":fcc::utf8ToWide(fontFamily);
     HFONT hFont=CreateFontW(-(int)fontSize,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
         DEFAULT_CHARSET,OUT_OUTLINE_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,VARIABLE_PITCH,wfont.c_str());
     if(!hFont){DeleteDC(memDC);return;}
     HGDIOBJ oldFont=SelectObject(memDC,hFont);
-    std::wstring wtext=utf8ToWide(text);
+    std::wstring wtext=fcc::utf8ToWide(text);
     RECT rcm={0,0,0,0};
     DrawTextW(memDC,wtext.c_str(),-1,&rcm,DT_CALCRECT|DT_NOPREFIX);
     int tw=rcm.right,th=rcm.bottom;

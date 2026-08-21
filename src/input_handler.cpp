@@ -12,12 +12,10 @@
 #include "image_save.h"
 #include "keybind_system.h"
 #include "log.h"
-#include "photo_editor/editor.h"
-#include "photo_editor/editor_ui.h"
-
-#include "log.h"
 #include "media_api.h"
 #include "music_control_panel.h"
+#include "photo_editor/editor.h"
+#include "photo_editor/editor_ui.h"
 #include "plugins/plugin_host.h"
 #include "renderer.h" // 用于 g_window
 #include "settings_ui.h"
@@ -69,16 +67,9 @@ namespace fs = std::filesystem;
 // ============================================================================
 // 视频截帧 — 保存当前视频帧到用户图片目录（或自定义目录）
 // ============================================================================
-static std::string wideToUtf8(const std::wstring &ws) {
-  if (ws.empty())
-    return {};
-  int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(), nullptr,
-                                0, nullptr, nullptr);
-  std::string s(len, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(), s.data(), len,
-                      nullptr, nullptr);
-  return s;
-}
+// 宽窄转换：由 str_convert.h 提供（事务#1631 Q2 收敛）
+#include "str_convert.h"
+using namespace fcc;
 
 static std::string getUserPicturesDir() {
 #ifdef _WIN32
@@ -98,17 +89,6 @@ static std::string getVideoFrameSaveDir() {
   if (!g_config.videoFrameDir.empty() && fs::exists(g_config.videoFrameDir))
     return g_config.videoFrameDir;
   return getUserPicturesDir();
-}
-
-// UTF-8 → UTF-16
-static std::wstring utf8ToWide(const std::string &s) {
-  if (s.empty())
-    return L"";
-  int len =
-      MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
-  std::wstring ws(len, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), ws.data(), len);
-  return ws;
 }
 
 // stbi write callback: 写入FILE*
