@@ -501,12 +501,22 @@ static bool muxInternal(const std::vector<Av1TempUnit>& tus,
         if (err) *err = "SetCodecPrivate(seq header) 失败";
         return false;
     }
-    // Colour: BT.709 SDR + range (mpv/ffmpeg 按 matrix 还原)
+    // Colour: 与编码系数一致 — #1628修: 硬编NV12是BT.601 limited(rgbaToNv12),
+    // 旧代码统一标BT.709 → 按标签解码的播放器(mpv/浏览器)矩阵错配偏色。
+    // limited=BT.601: matrix=6(SMPTE170M), primaries=6, transfer=13(sRGB,源数据即sRGB)
+    //   — 与AVIF路径colr box(601/limited/sRGB)完全对齐
+    // full(软编I420 BT.709 full): matrix=1, primaries=1, transfer=1
     {
         mkvmuxer::Colour colour;
-        colour.set_matrix_coefficients(mkvmuxer::Colour::kBt709);
-        colour.set_primaries(mkvmuxer::Colour::kIturBt709P);
-        colour.set_transfer_characteristics(mkvmuxer::Colour::kIturBt709Tc);
+        if (fullRange) {
+            colour.set_matrix_coefficients(mkvmuxer::Colour::kBt709);
+            colour.set_primaries(mkvmuxer::Colour::kIturBt709P);
+            colour.set_transfer_characteristics(mkvmuxer::Colour::kIturBt709Tc);
+        } else {
+            colour.set_matrix_coefficients(mkvmuxer::Colour::kSmpte170MMc);  // BT.601
+            colour.set_primaries(mkvmuxer::Colour::kSmpte170MP);
+            colour.set_transfer_characteristics(mkvmuxer::Colour::kIec6196621); // sRGB
+        }
         colour.set_range(fullRange ? mkvmuxer::Colour::kFullRange
                                    : mkvmuxer::Colour::kBroadcastRange);
         colour.set_chroma_siting_horz(mkvmuxer::Colour::kHalfCsh);
@@ -759,7 +769,7 @@ bool encodeAnimFramesToWebM(const std::vector<const uint8_t*>& frames,
             }
             { size_t kcnt = 0; for (auto& t : tus) if (t.isKey) kcnt++;
               dbgPrint("[webm] 硬编关键帧(OBU判定): %zu/%zu\n", kcnt, tus.size()); }
-            fullRange = false; // NV12 BT.709 limited (rgbaToNv12)
+            fullRange = false; // NV12 BT.601 limited (rgbaToNv12, #1628修标签)
             s_lastEncoder = "hw-mf-av1";
             report(0.95f); // mux前
             bool muxOk = muxInternal(tus, w, h, fullRange, audio, 0.0, out, err);
@@ -897,10 +907,25 @@ bool decodeWebMFrames(const uint8_t* data, size_t size,
         ~CtxGuard() { aom_codec_destroy(c); }
     } decGuard{&codec};
 
-    // I420 → RGBA (BT.709, 按图像range还原)
+    // I420 → RGBA — #1628修: 按标签选择矩阵, 不再写死BT.709。
+    // 优先级: AV1码流CICP(im->mc) > 容器Colour(matrix_coefficients) > 601缺省。
+    // matrix值: 1=BT.709, 2=unspecified, 5=BT.470bg(601), 6=SMPTE170M(601)
+    const mkvparser::Colour* trackColour = vt->GetColour();
+    auto pickMatrix = [trackColour](int cicpMc, double& Kr, double& Kg, double& Kb) {
+        long long mc = cicpMc; // aom解码镜像码流CICP; 0=INVALID(无码流标签)
+        if (mc <= 0 && trackColour &&
+            trackColour->matrix_coefficients != mkvparser::Colour::kValueNotPresent)
+            mc = trackColour->matrix_coefficients;
+        bool bt709 = (mc == 1); // 5/6=601, 2/0/其他=601缺省(SD惯例)
+        Kr = bt709 ? 0.2126 : 0.299;
+        Kg = bt709 ? 0.7152 : 0.587;
+        Kb = bt709 ? 0.0722 : 0.114;
+    };
     auto yuvToRgba = [&](const aom_image_t* im, std::vector<uint8_t>& rgba) {
         rgba.assign((size_t)W * H * 4, 255);
         bool full = (im->range == AOM_CR_FULL_RANGE);
+        double Kr, Kg, Kb;
+        pickMatrix(im->mc, Kr, Kg, Kb);
         for (int cy = 0; cy < (H + 1) / 2; cy++) {
             const uint8_t* up = im->planes[1] + (size_t)cy * im->stride[1];
             const uint8_t* vp = im->planes[2] + (size_t)cy * im->stride[2];
@@ -919,9 +944,10 @@ bool decodeWebMFrames(const uint8_t* data, size_t size,
                         if (px >= W || py >= H) continue;
                         uint8_t yv = im->planes[0][(size_t)py * im->stride[0] + px];
                         double Yc = full ? (yv / 255.0) : ((yv - 16.0) / 219.0);
-                        double R = Yc + 1.5748 * V;
-                        double G = Yc - 0.1873 * U - 0.4681 * V;
-                        double B = Yc + 1.8556 * U;
+                        // #1628: Kr/Kg/Kb按标签选择(709或601), 色度增量=2(1-K)C
+                        double R = Yc + 2 * (1 - Kr) * V;
+                        double G = Yc - 2 * (1 - Kb) * Kb / Kg * U - 2 * (1 - Kr) * Kr / Kg * V;
+                        double B = Yc + 2 * (1 - Kb) * U;
                         size_t off = ((size_t)py * W + px) * 4;
                         rgba[off + 0] = (uint8_t)std::clamp((int)(R * 255 + 0.5), 0, 255);
                         rgba[off + 1] = (uint8_t)std::clamp((int)(G * 255 + 0.5), 0, 255);

@@ -37,6 +37,12 @@
 #include <string>
 #include <vector>
 
+// #1628: 序列头CICP解析用libaom权威解码(位流读法与编码器永远一致)
+extern "C" {
+#include "aom/aom_decoder.h"
+#include "aom/aomdx.h"
+}
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -168,7 +174,39 @@ struct AvifDemux {
     TrackSamples mainTrack;               // 主轨样本(动画时优先于meta items)
     TrackSamples alphaTrack;              // alpha轨样本
     uint32_t mainTimescale = 1000;
+    // #1628: 码流序列头颜色语义(硬解NV12→RGB还原用; -1=未解析)
+    int streamMatrix = -1;   // CICP matrix (1=709, 5/6=601, 2=unspecified)
+    int streamRange = -1;    // 0=limited, 1=full
 };
+
+// ============================================================================
+// #1628: AV1 sequence header CICP解析 — 位级镜像aom解码器读法
+// (obu.c read_sequence_header_obu + decodeframe.c av1_read_sequence_header/
+//  av1_read_color_config; 用于硬解NV12→RGBA的矩阵/range选择)
+// 输入: temporal unit字节(OBU序列); 成功时写出matrix(2=unspecified)/range
+// ============================================================================
+static bool parseAv1SeqColor(const uint8_t* tu, size_t size, int& matrix, int& range) {
+    matrix = -1; range = -1;
+    if (!tu || size < 2) return false;
+    // #1628: 用libaom解码器权威解析(喂TU→读aom_image_t的mc/range) —
+    // 手写位级镜像曾在operating_point_idc等细节上与编码器实现失配
+    // (libaom无条件u(12) vs spec条件读), 两条流各错一处; 直接用解码器
+    // 与编码器位读法永远一致, 一劳永逸。
+    aom_codec_ctx_t dec;
+    if (aom_codec_dec_init(&dec, aom_codec_av1_dx(), nullptr, 0) != AOM_CODEC_OK)
+        return false;
+    struct Guard { aom_codec_ctx_t* c; ~Guard() { aom_codec_destroy(c); } } g{&dec};
+    if (aom_codec_decode(&dec, tu, (unsigned)size, nullptr) != AOM_CODEC_OK)
+        return false;
+    aom_codec_iter_t it = nullptr;
+    const aom_image_t* im = aom_codec_get_frame(&dec, &it);
+    if (!im) return false;
+    // aom_image_t.mc/range: 序列头CICP镜像(AOM_CICP_MC_BT601=6等;
+    // AOM_CR_FULL_RANGE=1, AOM_CR_STUDIO_RANGE=0)
+    matrix = (int)im->mc;
+    range = (int)im->range;
+    return true;
+}
 
 static bool parseStbl(const uint8_t* data, size_t size, bmff::Box stbl,
                       TrackSamples& tr) {
@@ -557,6 +595,34 @@ static bool demuxAvif(const uint8_t* data, size_t size, AvifDemux& out) {
     // 有有效主轨样本则动画模式(帧源优先用track)
     if (out.mainTrack.valid && out.mainTrack.samples.size() > 1)
         out.fromTrack = true;
+    // #1628: 解析码流序列头颜色语义(硬解NV12→RGB矩阵/range选择)
+    // 优先track的configOBUs(动画), 次选meta主项; 再兜底首帧样本内
+    {
+        const std::vector<uint8_t>* seqSrc =
+            (out.mainTrack.valid && !out.mainTrack.configOBUs.empty())
+                ? &out.mainTrack.configOBUs
+                : (!out.configOBUs.empty() ? &out.configOBUs : nullptr);
+        if (!seqSrc) {
+            // 首帧样本兜底: iloc首项数据(mdat内可能含seq header OBU)
+            for (const auto& it : out.items) {
+                if (it.isAlpha || it.length == 0 || it.offset + it.length > size)
+                    continue;
+                int mc = -1, rg = -1;
+                if (parseAv1SeqColor(data + it.offset, (size_t)it.length, mc, rg)) {
+                    out.streamMatrix = mc;
+                    out.streamRange = rg;
+                }
+                break; // 只试首项
+            }
+        }
+        if (seqSrc && !seqSrc->empty()) {
+            int mc = -1, rg = -1;
+            if (parseAv1SeqColor(seqSrc->data(), seqSrc->size(), mc, rg)) {
+                out.streamMatrix = mc;
+                out.streamRange = rg;
+            }
+        }
+    }
     return metaOk || out.mainTrack.valid;
 }
 
@@ -770,6 +836,9 @@ private:
     bool mono_ = false;        // [TMPFIX1569] 调试: alpha单色流实例标记
 
 public:
+    // #1628: 流式路径NV12→RGB颜色语义(由streamDecoderOpen从demux填入)
+    bool color709_ = false;    // true=BT.709矩阵, false=BT.601
+    bool colorFull_ = true;    // true=full range, false=limited
     // flush: 发DRAIN让MFT吐出内部缓冲的重排帧(不发则尾帧滞留=无输出)
     void flush() {
         if (mft_) mft_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
@@ -790,26 +859,52 @@ public:
 // libavif写的第一项通常含sequence_header+frame — 直接逐项feed即可
 // ============================================================================
 
-// NV12 → RGBA (BT.601 FULL range — 与软编rgbaToAvifImage一致:
-// AVIF_MATRIX_COEFFICIENTS_BT601 + AVIF_RANGE_FULL; MFT输出NV12按输入CICP)
-static void nv12ToRgba(const NV12View& nv, std::vector<uint8_t>& rgba, bool alphaFromY = false) {
+// NV12 → RGBA — #1628修: 按码流CICP/range选择系数(不再写死601-full)。
+// 旧代码假设MFT输出NV12为601-full(与libavif软编BT601+RANGE_FULL对齐), 但
+// MF硬解NVIDIA MFT输出的NV12遵循码流标签: limited码流输出16-235量化数据,
+// 按full公式解会整体发灰/偏色(selftest hw-enc往返avgDiff 12.01)。
+// 参数: bt709=矩阵选择; fullY=range(limited=false: Y 16-235/UV 128±112)
+static void nv12ToRgba(const NV12View& nv, std::vector<uint8_t>& rgba,
+                       bool alphaFromY = false, bool bt709 = false,
+                       bool fullY = true) {
     int w = nv.w, h = nv.h;
     rgba.resize((size_t)w * h * 4);
     // #7321性能优化: 256条目查表(Y基+U/V增量)+行级多线程(2K帧288ms→~20ms)
-    // R = Y + 1.402*(V-128); G = Y - 0.344136*(U-128) - 0.714136*(V-128); B = Y + 1.772*(U-128)
+    // full 601: R = Y+1.402(V-128); G = Y-0.344136(U-128)-0.714136(V-128); B = Y+1.772(U-128)
+    // limited:  Y'=(Y-16)*255/219 先展开, UV按224 swing等比缩放系数
     struct Nv12Lut {
         // r/b表: 单一色度源增量; g表: U和V各建(索引相同数组复用两段语义)
         short rFromV[256], gFromU[256], gFromV[256], bFromU[256];
-        Nv12Lut() {
-            for (int u = 0; u < 256; u++)
-                gFromU[u] = (short)(-0.344136 * (u - 128) + ((u >= 128) ? 0.5 : -0.5)),
-                bFromU[u] = (short)(1.772 * (u - 128) + ((u >= 128) ? 0.5 : -0.5));
-            for (int v = 0; v < 256; v++)
-                rFromV[v] = (short)(1.402 * (v - 128) + ((v >= 128) ? 0.5 : -0.5)),
-                gFromV[v] = (short)(-0.714136 * (v - 128) + ((v >= 128) ? 0.5 : -0.5));
+        short yMap[256]; // Y→全范围基值(limited: (Y-16)*255/219; full: 恒等)
+        Nv12Lut(bool bt709, bool full) {
+            double kr = bt709 ? 0.2126 : 0.299, kg = bt709 ? 0.7152 : 0.587,
+                   kb = bt709 ? 0.0722 : 0.114;
+            // 色度增量系数(RGB码字/UV码字):
+            //   R = Y' + 2(1-kr)*(uv-128)*(full?1:255/224)
+            //   full:  Y'=Y,        系数2(1-kr)          (601: r=1.402 b=1.772)
+            //   limited: Y'=(Y-16)*255/219, 系数2(1-kr)*255/224 (601: r=1.596 b=2.018)
+            double cu = full ? 1.0 : (255.0 / 224.0);
+            for (int u = 0; u < 256; u++) {
+                double du = (u - 128) * cu;
+                gFromU[u] = (short)(-2 * (1 - kb) * kb / kg * du + ((du > 0) ? 0.5 : -0.5));
+                bFromU[u] = (short)(2 * (1 - kb) * du + ((du > 0) ? 0.5 : -0.5));
+            }
+            for (int v = 0; v < 256; v++) {
+                double dv = (v - 128) * cu;
+                rFromV[v] = (short)(2 * (1 - kr) * dv + ((dv > 0) ? 0.5 : -0.5));
+                gFromV[v] = (short)(-2 * (1 - kr) * kr / kg * dv + ((dv > 0) ? 0.5 : -0.5));
+            }
+            for (int y = 0; y < 256; y++) {
+                double base = full ? y : (y - 16) * 255.0 / 219.0;
+                yMap[y] = (short)(base + 0.5);
+            }
         }
     };
-    static Nv12Lut lut; // 线程安全(C++11 magic static, 一次初始化)
+    // 双静态: (601,full)兼容旧行为; (bt709,full); (601,limited); (709,limited)
+    static Nv12Lut lut601f(false, true), lut709f(true, true),
+                   lut601l(false, false), lut709l(true, false);
+    const Nv12Lut& lut = bt709 ? (fullY ? lut709f : lut709l)
+                               : (fullY ? lut601f : lut601l);
     int nThreads = std::max(1u, std::thread::hardware_concurrency() / 2);
     if (h < 256) nThreads = 1; // 小图不值得开线程
     auto convertRows = [&](int yBegin, int yEnd) {
@@ -818,7 +913,7 @@ static void nv12ToRgba(const NV12View& nv, std::vector<uint8_t>& rgba, bool alph
             const uint8_t* uvrow = nv.uv.data() + (size_t)(y / 2) * nv.stride;
             uint8_t* drow = rgba.data() + (size_t)y * w * 4;
             for (int x = 0; x < w; x++) {
-                int Y = yrow[x];
+                int Y = lut.yMap[yrow[x]];
                 int U = uvrow[(x / 2) * 2 + 0];
                 int V = uvrow[(x / 2) * 2 + 1];
                 int r = Y + lut.rFromV[V];
@@ -875,6 +970,16 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
         if (err) *err = "avif尺寸未知(ispe缺失)";
         return false;
     }
+
+    // #1628: 按码流序列头CICP选择NV12→RGB矩阵/range
+    // matrix: 1=BT.709; 5/6=BT.601; 2/其他=601缺省(SD惯例)
+    // range: 0=limited, 1=full; 未解析(-1)时保持旧缺省601-full(兼容)
+    const bool hwUse709 = (demux.streamMatrix == 1);
+    const bool hwFullRange = (demux.streamRange != 0); // -1或1=full
+    dbgPrint("[avif-hw] 颜色: matrix=%d range=%d → %s %s\n",
+             demux.streamMatrix, demux.streamRange,
+             hwUse709 ? "BT.709" : "BT.601",
+             hwFullRange ? "full" : "limited");
 
     // 帧源(#7291): 动画AVIF(avis)=moov主轨样本; 静态=meta iloc项
     // (libavif动画的meta只有首帧item, 全帧在moov trak → 之前硬解只解1帧
@@ -1022,7 +1127,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
         }
         if (got == 1) {
             HwFrame hf;
-            nv12ToRgba(nv, hf.rgba);
+            nv12ToRgba(nv, hf.rgba, false, hwUse709, hwFullRange);
             double t3 = dbgNow();
             // alpha(#7431修): 产出序配对 — 循环feed alpha样本直到drain出当前帧的alpha
             // #7477修: 全局熔断 — HW MFT对某些mono/灰度AVIF流无法解码(E_POINTER/SAMPLEALLOCATOR_EMPTY),
@@ -1067,7 +1172,7 @@ bool hwDecodeAv1Frames(const uint8_t* data, size_t size,
         int got2 = mainDec.drain(nv);
         if (got2 != 1) break;
         HwFrame hf;
-        nv12ToRgba(nv, hf.rgba);
+        nv12ToRgba(nv, hf.rgba, false, hwUse709, hwFullRange);
         hf.w = demux.width;
         hf.h = demux.height;
         tailFrames.push_back(std::move(hf));
@@ -1294,6 +1399,15 @@ public:
                             inType = nullptr;
                         } else {
                             MFSetAttributeSize(inType, MF_MT_FRAME_SIZE, (UINT32)w, (UINT32)h);
+                            // #1628: 显式声明NV12输入的颜色语义(BT.601 limited)。
+                            // 实测(数值反推): 缺省时NVIDIA MFT把NV12当作unknown
+                            // 并将limited量化数据重缩放为full写入码流(标full),
+                            // 与AVIF colr(limited)/播放器(limited惯例)错配。
+                            // 显式16_235后MFT保持数据原样+码流标limited(实测
+                            // ani.webm ffprobe=smpte170m/tv, ffmpeg解码均差0.12)
+                            inType->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601);
+                            inType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE,
+                                              MFNominalRange_16_235);
                         }
                     }
                     t->Release();
@@ -1307,6 +1421,9 @@ public:
             inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
             inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
             MFSetAttributeSize(inType, MF_MT_FRAME_SIZE, (UINT32)w, (UINT32)h);
+            // #1628: 与协商路径一致, 显式BT.601 limited(见上注)
+            inType->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601);
+            inType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
         }
         hr = mft_->SetInputType(0, inType, 0);
         inType->Release();
@@ -1490,9 +1607,12 @@ static void rgbaToNv12(const uint8_t* rgba, int w, int h, std::vector<uint8_t>& 
                     rr += r[0]; gg += r[1]; bb += r[2];
                 }
             rr /= (255.0 * 4); gg /= (255.0 * 4); bb /= (255.0 * 4);
-            // BT.601 limited: U = -0.147R-0.289G+0.436B, V = 0.615R-0.515G-0.1B
-            double U = -0.147 * rr - 0.289 * gg + 0.436 * bb;
-            double V = 0.615 * rr - 0.515 * gg - 0.100 * bb;
+            // BT.601 limited 色度系数 — #1628修: 旧代码误用full-range系数
+            // (U excursion 0.436, V 0.615) × 224 swing → V过冲9.5% → 解码偏红。
+            // 标准 BT.601 limited: U = (-0.168736R-0.331264G+0.5B)×224+128,
+            //                     V = (0.5R-0.418688G-0.081312B)×224+128
+            double U = -0.168736 * rr - 0.331264 * gg + 0.5 * bb;
+            double V = 0.5 * rr - 0.418688 * gg - 0.081312 * bb;
             uvrow[x * 2 + 0] = (uint8_t)std::clamp((int)(U * 224 + 128 + 0.5), 0, 255);
             uvrow[x * 2 + 1] = (uint8_t)std::clamp((int)(V * 224 + 128 + 0.5), 0, 255);
         }
@@ -2119,6 +2239,9 @@ bool streamDecoderOpen(const uint8_t* data, size_t size,
         delete dec;
         return false;
     }
+    // #1628: 码流颜色语义注入(NV12→RGB矩阵/range)
+    dec->color709_ = (demux.streamMatrix == 1);
+    dec->colorFull_ = (demux.streamRange != 0); // -1未解析=full缺省
     decOut = dec;
     hwW = demux.width;
     hwH = demux.height;
@@ -2160,7 +2283,7 @@ bool streamDecoderNext(void* dec, void* alphaDec, int w, int h,
         dbgPrint("[avif-hw][stream] drain无输出 idx=%zu got=%d\n", nextIdx, got);
         return false;
     }
-    nv12ToRgba(nv, outRgba);
+    nv12ToRgba(nv, outRgba, false, d->color709_, d->colorFull_);
     // alpha流: 同模式(喂→DRAIN→drain→重启)
     if (hasAlpha && alphaDec && nextIdx < alphaSrcs.size()) {
         MfAv1Decoder* ad = (MfAv1Decoder*)alphaDec;
