@@ -13,8 +13,16 @@ void settingsInit(const std::string& exeDir);
 // 根据 fpsMode 设置 g_config.vsync 和 g_config.maxFps
 void applyFpsMode(int mode);
 
-// Save settings to fcc.json
+// Save settings to fcc.json — #1631 P4: 轻量置脏，实际写盘由 settingsTick()
+// 500ms 节流合并驱动（每帧调用一次）。需要立即落盘用 settingsSaveNow()。
 void settingsSave();
+
+// 真正的全量写盘（原 settingsSave 语义：粒子 preset + keybindings + pretty-print）
+void settingsSaveNow();
+
+// 每帧 tick：脏且距上次落盘 ≥500ms 才写盘（主循环/设置窗口帧末调用）。
+// 返回 true 表示本帧执行了写盘。
+bool settingsTick();
 
 // Flush dirty config to disk (for instant exit before ExitProcess)
 void settingsFlushPending();

@@ -43,19 +43,12 @@
 #include <propvarutil.h>
 #include "platform_win32.h"
 #include "desktop_wallpaper.h"
-static std::string pathFilenameToUtf8(const fs::path& p) {
-    std::wstring ws = p.filename().wstring();
-    if (ws.empty()) return {};
-    int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return p.filename().string();
-    std::string s(len - 1, 0);
-    WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, s.data(), len, nullptr, nullptr);
-    return s;
-}
 #else
 #include "platform_win32.h"
-static std::string pathFilenameToUtf8(const fs::path& p) { return p.filename().string(); }
 #endif
+// fs::path 文件名 → UTF-8：由 str_convert.h 提供（事务#1631 Q2 收敛）
+#include "str_convert.h"
+using namespace fcc;
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -1740,6 +1733,11 @@ void renderFrame() {
       renderPhysicsParamsWindow();
       renderCurvePhysicsWindow();
     }
+
+    // #1631 P4: 设置落盘 tick（500ms 节流合并）。无条件每帧调用——覆盖设置窗口
+    // /右键菜单均已关闭、无帧末 flush 点驱动的场景（settingsSave 已改为纯置脏）。
+    // 桌面壁纸模式的 persistConfig 走 settingsSaveNow 立即落盘，不依赖本 tick。
+    settingsTick();
 
     // 粒子系统UI
     if (particles::g_particleUI)

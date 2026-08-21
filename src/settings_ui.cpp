@@ -717,18 +717,20 @@ void applyFpsMode(int mode) {
     }
 }
 
-void settingsSave() {
-  if (s_jsonPath.empty())
-    return;
-  // 持久化前先更新全局物理默认值快照(仅当前图片无专有参数时)，
-  // 确保configToJson()中使用gp读取的物理值是最新的全局默认值
-  updateGlobalPhysicsDefaults();
-  FileWriteGuard writeGuard;
+// ============================================================================
+// #1631 P4: 设置持久化（置脏 + 500ms 节流合并写）
+// ============================================================================
+// Config dirty flag — set by settingsSave()/context menu/settings UI
+static bool s_configDirty = false;
+// 上次落盘时间（settingsTick 500ms 节流用）
+static double s_lastSettingsFlush = -1e9;
+
+// 粒子自定义 preset + 键位绑定 → s_userSettings（完整/快写两路径共用，
+// 修复原 settingsFlushPending 退出快写丢这两类数据的问题）
+static void settingsCollectPresetsAndKeybinds() {
   try {
-    // Sync particle custom presets to g_config before serializing
     if (particles::g_particleUI) {
       json cpJson = json::array();
-      // Custom presets
       for (auto& cp : particles::g_particleUI->getCustomPresets()) {
         json p;
         p["name"] = cp.name;
@@ -752,12 +754,6 @@ void settingsSave() {
       }
       g_config.particleCustomPresets = cpJson.dump();
     }
-    // Merge g_config into s_userSettings
-    json cfg = configToJson();
-    for (auto &[key, val] : cfg.items()) {
-      s_userSettings[key] = val;
-    }
-    // Merge key bindings into s_userSettings then write once
     json kbArr = json::array();
     for (auto &b : keybinds().bindings()) {
       if (keybinds().isFixedBinding(b.action))
@@ -771,10 +767,51 @@ void settingsSave() {
       kbArr.push_back(el);
     }
     s_userSettings["keybindings"] = kbArr;
+  } catch (...) {
+  }
+}
+
+void settingsSave() {
+  // 轻量标记 + 时间节流。全量 JSON dump（500+ key）+ 同步写盘在拖动
+  // 滑块场景每帧触发，代价高；改为置脏，由每帧的 settingsTick() 合并写出。
+  // 需要立即落盘的调用方改用 settingsSaveNow()；退出路径走 settingsFlushPending()。
+  s_configDirty = true;
+}
+
+// 真正的全量写盘（原 settingsSave 逻辑；preset/keybind 收集见共享函数）
+void settingsSaveNow() {
+  if (s_jsonPath.empty())
+    return;
+  // 持久化前先更新全局物理默认值快照(仅当前图片无专有参数时)，
+  // 确保configToJson()中使用gp读取的物理值是最新的全局默认值
+  updateGlobalPhysicsDefaults();
+  FileWriteGuard writeGuard;
+  try {
+    // 粒子自定义 preset → g_config + 键位绑定 → s_userSettings（抽取共享）
+    settingsCollectPresetsAndKeybinds();
+    // Merge g_config into s_userSettings
+    json cfg = configToJson();
+    for (auto &[key, val] : cfg.items()) {
+      s_userSettings[key] = val;
+    }
     std::ofstream ofs(s_jsonPath);
     ofs << s_userSettings.dump(2);
   } catch (...) {
   }
+}
+
+// 每帧 tick — 脏且距上次落盘 ≥500ms 才真正写出（合并滑块拖动风暴）。
+// 返回 true 表示本帧执行了写盘（供性能观测）。
+bool settingsTick() {
+  if (!s_configDirty)
+    return false;
+  double now = platformGetTime();
+  if (now - s_lastSettingsFlush < 0.5)
+    return false;
+  s_configDirty = false;
+  s_lastSettingsFlush = now;
+  settingsSaveNow();
+  return true;
 }
 
 // Helper: get/set config value in fcc.json
@@ -881,8 +918,6 @@ bool getPhysicsParamsWindowRect(float &left, float &top, float &right,
   return true;
 }
 
-// Config dirty flag — set by context menu / settings UI to trigger auto-save
-static bool s_configDirty = false;
 
 void settingsFlushPending() {
   if (!s_configDirty)
@@ -890,11 +925,12 @@ void settingsFlushPending() {
   s_configDirty = false;
   if (s_jsonPath.empty())
     return;
-  // 退出专用快写：不碰粒子 UI、不 pretty-print（dump(2) 大文件很慢）
+  // 退出专用快写：不 pretty-print（dump(2) 大文件很慢）
   // 同样需要先更新全局物理默认值(确保configToJson读取正确)
   updateGlobalPhysicsDefaults();
   FileWriteGuard writeGuard;
   try {
+    settingsCollectPresetsAndKeybinds();  // #1631 P4: 补齐粒子preset+键位(修丢数据)
     json cfg = configToJson();
     for (auto &[key, val] : cfg.items())
       s_userSettings[key] = val;
@@ -2048,12 +2084,8 @@ void renderContextMenu() {
   }
   ImGui::PopStyleVar(2);
 
-  // Auto-save config if toggled from context menu (even when settings window is
-  // closed)
-  if (s_configDirty) {
-    s_configDirty = false;
-    settingsSave();
-  }
+  // Auto-save config if toggled from context menu persists via the per-frame
+  // settingsTick() in renderer.cpp (#1631 P4: 500ms throttle).
 }
 
 // ============================================================================
@@ -3697,12 +3729,8 @@ const FccPluginApi* fcc_plugin_get_api(void);
 
   ImGui::End();
 
-  // Auto-save: any slider/checkbox change writes to fcc.json immediately
-  if (s_configDirty) {
-    s_configDirty = false;
-    // settingsSave()内部会先调用updateGlobalPhysicsDefaults()确保物理默认值最新
-    settingsSave();
-  }
+  // Auto-save: any slider/checkbox change persists to fcc.json via the
+  // per-frame settingsTick() in renderer.cpp (#1631 P4: 500ms throttle).
 }
 
 // ============================================================================

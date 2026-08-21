@@ -75,25 +75,10 @@ static bool s_externalWallpaperChange = false;
 static DesktopWallpaperFitMode s_currentMode = DesktopWallpaperFitMode::Fit;
 
 // ---------------------------------------------------------------------------
-// UTF-8 helpers
+// UTF-8 helpers：由 str_convert.h 提供（事务#1631 Q2 收敛）
 // ---------------------------------------------------------------------------
-static std::wstring utf8ToWide(const std::string& s) {
-  if (s.empty()) return L"";
-  int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
-  std::wstring w(n, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), w.data(), n);
-  return w;
-}
-
-static std::string wideToUtf8(const std::wstring& w) {
-  if (w.empty()) return {};
-  int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0,
-                              nullptr, nullptr);
-  std::string s(n, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), s.data(), n, nullptr,
-                      nullptr);
-  return s;
-}
+#include "str_convert.h"
+using namespace fcc;
 
 static std::string exeDirUtf8() {
   wchar_t buf[MAX_PATH] = {};
@@ -249,7 +234,9 @@ static void persistConfig(bool enabled, const std::string& mediaPath,
     g_config.desktopWallpaperPrevBackup.clear();
     g_config.desktopWallpaperPrevBg.clear();
   }
-  settingsSave();
+  // #1631 P4: 桌面壁纸模式不走 renderer.cpp 的 settingsTick(壁纸模式无UI渲染
+  // 路径上的设置窗口)，必须立即落盘
+  settingsSaveNow();
 }
 
 // ---------------------------------------------------------------------------
