@@ -1610,6 +1610,7 @@ void renderFrame() {
     }
 
     // 提示文字（Toast）— 显示在鼠标光标上方
+    // #1622: 用ForegroundDrawList绘制(最上层), 避免被编辑器工具面板等后绘制的窗口遮挡
     if (!v.toastText.empty() && v.currentTime < v.toastHideTime) {
         float alpha = (v.toastHideTime - v.currentTime < 0.3f)
             ? (v.toastHideTime - v.currentTime) / 0.3f : 1.0f;
@@ -1626,13 +1627,12 @@ void renderFrame() {
         float minY = (v.infoBarVisible) ? (32.0f + 4.0f) : 4.0f;
         float tpY = std::max(minY, cy - boxH);
         ImVec2 tp(tpX, tpY);
-        ImGui::GetWindowDrawList()->AddRectFilled(tp,
+        ImDrawList* fgdl = ImGui::GetForegroundDrawList();
+        fgdl->AddRectFilled(tp,
             ImVec2(tp.x + boxW, tp.y + boxH),
             IM_COL32(0, 0, 0, (int)(128 * alpha)), 8.0f);
-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(79, 195, 247, (int)(255 * alpha)));
-        ImGui::SetCursorScreenPos(ImVec2(tp.x + padX, tp.y + padY));
-        ImGui::TextUnformatted(v.toastText.c_str());
-        ImGui::PopStyleColor();
+        fgdl->AddText(ImVec2(tp.x + padX, tp.y + padY),
+            IM_COL32(79, 195, 247, (int)(255 * alpha)), v.toastText.c_str());
     }
 
     // Toast 过期后清空文本，触发 updateWindowHitRegion 移除 Toast 区域

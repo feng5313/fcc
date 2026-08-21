@@ -2022,12 +2022,49 @@ static void renderInlinePanels(){
         ImGui::Separator();
         if(ImGui::Button(_("应用"),ImVec2(-1,0))){
             int nw=std::max(1,sw),nh=std::max(1,sh);
+            int oldW=ctx2.canvasW,oldH=ctx2.canvasH;
+            // #1622: 背景层像素可能在GPU调色纹理中(pixels脱节) — 重采样前同步,
+            // 否则读到的pixels是进入编辑器时的原始像素, 调色结果丢失
+            if(bg) editorSyncGpuPixels();
             for(auto&l:ctx2.layers){
+                // mask/curve图层: 像素恒为全零, 无需重采样, 只需把mask缩放到新尺寸
+                if(l->isMaskLayer||l->isCurveLayer){
+                    if(!l->hasEraseMask()){l->w=nw;l->h=nh;l->texDirty=true;l->releaseTexture();l->assignNewHistId();continue;}
+                    if(scaleOriginal){
+                        std::vector<uint8_t> nm((size_t)nw*nh,0);
+                        int sw3=l->w>0?l->w:1,sh3=l->h>0?l->h:1;
+                        for(int y=0;y<nh;y++)for(int x=0;x<nw;x++)
+                            nm[(size_t)y*nw+x]=l->eraseMask[(size_t)(y*sh3/nh)*sw3+(x*sw3/nw)];
+                        l->eraseMask=std::move(nm);
+                    } else if(l->eraseMask.size()==(size_t)l->w*l->h){
+                        // 锚点路径: mask与像素同规则平移/裁剪
+                        int ow=l->w,oh=l->h;
+                        int dxs=0,dys=0,dxd=0,dyd=0;
+                        if(ow<=nw){ if(anchorCol==0)dxd=0; else if(anchorCol==1)dxd=(nw-ow)/2; else dxd=nw-ow; }
+                        else { if(anchorCol==0)dxs=0; else if(anchorCol==1)dxs=(ow-nw)/2; else dxs=ow-nw; }
+                        if(oh<=nh){ if(anchorRow==0)dyd=0; else if(anchorRow==1)dyd=(nh-oh)/2; else dyd=nh-oh; }
+                        else { if(anchorRow==0)dys=0; else if(anchorRow==1)dys=(oh-nh)/2; else dys=oh-nh; }
+                        int cw3=std::min(ow-dxs,nw-dxd),ch3=std::min(oh-dys,nh-dyd);
+                        std::vector<uint8_t> nm((size_t)nw*nh,0);
+                        for(int y=0;y<ch3;y++)if(cw3>0)
+                            memcpy(nm.data()+(size_t)(y+dyd)*nw+dxd,
+                                   l->eraseMask.data()+(size_t)(y+dys)*ow+dxs,(size_t)cw3);
+                        l->eraseMask=std::move(nm);
+                    } else {
+                        l->eraseMask.assign((size_t)nw*nh,0);
+                    }
+                    l->w=nw;l->h=nh;l->texDirty=true;l->maskTexDirty=true;
+                    l->invalidateDirtyRect();l->invalidateMaskDirtyRect();
+                    l->releaseTexture();l->assignNewHistId();
+                    continue;
+                }
                 std::vector<uint8_t>np((size_t)nw*nh*4,0);
                 if(scaleOriginal){
-                    for(int y=0;y<nh;y++)for(int x=0;x<nw;x++){
-                        int sx2=x*l->w/nw,sy2=y*l->h/nh;
-                        memcpy(np.data()+((size_t)y*nw+x)*4,l->rowPtr(sy2)+sx2*4,4);
+                    if(l->w>0&&l->h>0&&(size_t)l->w*l->h*4==l->pixels.size()){
+                        for(int y=0;y<nh;y++)for(int x=0;x<nw;x++){
+                            int sx2=x*l->w/nw,sy2=y*l->h/nh;
+                            memcpy(np.data()+((size_t)y*nw+x)*4,l->rowPtr(sy2)+sx2*4,4);
+                        }
                     }
                 } else {
                     // 锚点方向: anchorCol/Row定义原图在新画布中的位置
@@ -2066,12 +2103,19 @@ static void renderInlinePanels(){
                     }
                 }
                 l->pixels=std::move(np);l->w=nw;l->h=nh;l->texDirty=true;l->releaseTexture();
+                l->invalidateDirtyRect();l->markFullChange();
                 // 画布尺寸变化: 层尺寸改变 → 新身份(全图变化), undo用全量路径
                 l->assignNewHistId();
             }
             ctx2.canvasW=nw;ctx2.canvasH=nh;ctx2.selection.reset(nw,nh);
             g_viewer.needsUpdate=true;
+            // 画布像素变了但GPU调色基线还是旧尺寸 — 强制下帧重建基线
+            s_adjPrevInit=false; s_adjGpuDirty=false;
+            ctx2.markDirty();
             pushHistorySnapshot();
+            g_viewer.showToast(std::string(_("画布已应用: ")) + std::to_string(oldW) + "x" + std::to_string(oldH) + " → " + std::to_string(nw) + "x" + std::to_string(nh));
+            dbgPrint("[editor#1622] 画布应用: %dx%d → %dx%d scale=%d anchor=(%d,%d) layers=%zu\n",
+                     oldW,oldH,nw,nh,(int)scaleOriginal,anchorCol,anchorRow,ctx2.layers.size());
         }
     }
     // ── #7407: 元数据类别(文件级) — 添加/编辑/删除元数据条目(文本/二进制/音频) ──
@@ -5347,9 +5391,15 @@ void editorPreRenderAdjust(){
     int w=bg->w, h=bg->h;
 
     // 基线GPU纹理: 首次或图片切换时从bg->pixels创建
+    // #1622: 画布尺寸变化(画布设置应用/裁剪)也必须重建 — 否则旧尺寸基线纹理
+    // 会以全屏quad拉伸绘制到新尺寸bgTex, 把用户重采样结果覆盖回旧内容(应用无反应)
     bool needRecreateBase = (s_adjBaseGpuTex==render::INVALID_TEX) ||
-        (s_adjBaseSnapshotPath != ctx.sourceImagePath);
+        (s_adjBaseSnapshotPath != ctx.sourceImagePath) ||
+        (s_adjBaseSnapshot.size() != (size_t)w*h*4);
     if(needRecreateBase) {
+        if(s_adjBaseGpuTex!=render::INVALID_TEX)
+            dbgPrint("[editor#1622] 调色基线重建: 新基线=%dx%d (path=%s)\n",
+                     w,h,ctx.sourceImagePath.c_str());
         // 保存原始像素快照 (供gpuPaintEnd回读时恢复)
         s_adjBaseSnapshot = bg->pixels;
         s_adjBaseSnapshotPath = ctx.sourceImagePath;

@@ -1238,6 +1238,7 @@ void I18n::initDefaults() {
     t["松开取消 / 拖动重排序"] = "Release to cancel / drag to reorder";
     t["画布"] = "Canvas";
     t["画布设置"] = "Canvas Settings";
+    t["画布已应用: "] = "Canvas applied: ";
     t["画笔(B)"] = "Brush (B)";
     t["白场"] = "White Point";
     t["硬度"] = "Hardness";
@@ -2570,6 +2571,7 @@ void I18n::initDefaults() {
     t["松开取消 / 拖动重排序"] = "離す=取消 / ドラッグ=並べ替え";
     t["画布"] = "キャンバス";
     t["画布设置"] = "キャンバス設定";
+    t["画布已应用: "] = "キャンバス適用済み: ";
     t["画笔"] = "ブラシ";
     t["画笔(B)"] = "ブラシ(B)";
     t["白场"] = "白点";
@@ -3855,6 +3857,7 @@ void I18n::initDefaults() {
     t["松开取消 / 拖动重排序"] = "Relâcher = annuler / glisser = réordonner";
     t["画布"] = "Canevas";
     t["画布设置"] = "Paramètres du canevas";
+    t["画布已应用: "] = "Canevas appliqué : ";
     t["画笔"] = "Pinceau";
     t["画笔(B)"] = "Pinceau (B)";
     t["白场"] = "Point blanc";
@@ -5141,6 +5144,7 @@ void I18n::initDefaults() {
     t["松开取消 / 拖动重排序"] = "Loslassen = Abbrechen / Ziehen = sortieren";
     t["画布"] = "Leinwand";
     t["画布设置"] = "Leinwandeinstellungen";
+    t["画布已应用: "] = "Leinwand angewendet: ";
     t["画笔"] = "Pinsel";
     t["画笔(B)"] = "Pinsel (B)";
     t["白场"] = "Weißpunkt";
@@ -6427,6 +6431,7 @@ void I18n::initDefaults() {
     t["松开取消 / 拖动重排序"] = "Soltar = cancelar / arrastrar = reordenar";
     t["画布"] = "Lienzo";
     t["画布设置"] = "Ajustes de lienzo";
+    t["画布已应用: "] = "Lienzo aplicado: ";
     t["画笔"] = "Pincel";
     t["画笔(B)"] = "Pincel (B)";
     t["白场"] = "Punto blanco";
