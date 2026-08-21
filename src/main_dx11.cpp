@@ -2200,7 +2200,11 @@ int main(int argc, char **argv) {
   // defaultResidentMode=false → 速退关闭/驻留(residentMode=true)
   // 音乐文件始终驻留(速退关闭)
   // 无参数启动(embeddedDisplay)固定速退模式，无论设置如何
-  if (inputIsMusic || (!g_config.defaultResidentMode && !g_viewer.embeddedDisplay)) {
+  // 自动测试模式强制驻留(#1631)：CI/本机验收跑 --auto-test/--test-all 时
+  // 无人工鼠标在场，「鼠标离图即退出」会在渲染验证完成前杀死进程
+  // （实测：fcc.json 里 defaultResidentMode=true 的机器上 auto-test 必挂）。
+  if (inputIsMusic || autoTest || testAll ||
+      (!g_config.defaultResidentMode && !g_viewer.embeddedDisplay)) {
     applyResidentMode(true); // residentMode=true = 速退关闭
   }
 
@@ -2323,11 +2327,14 @@ int main(int argc, char **argv) {
            (tTotalEnd - tLoadStart) * 1000,
            (tTotalEnd - tStart) * 1000);
 
-  if (!g_viewer.dimsLoaded && g_viewer.pendingImagePath.empty() &&
-      !g_viewer.isVideo && !g_viewer.isAnimatedGif && !g_viewer.isMusic &&
-      !g_viewer.pendingGifLoad && !g_viewer.pendingWebpLoad &&
-      !g_viewer.pendingCursorLoad && !g_viewer.pendingFcpLoad &&
-      !g_viewer.pendingWebmLoad) {
+  // #1631: autoTest 使用内置测试数据（images 为空是预期，见上方 1854 注释），
+  // 粒子渲染验证状态机在主循环内运行 — 必须豁免本致命退出分支，否则
+  // 无图参数的 --auto-test 在进入主循环前即被杀（CI/本机验收必挂）。
+  if (!autoTest && !g_viewer.dimsLoaded &&
+      g_viewer.pendingImagePath.empty() && !g_viewer.isVideo &&
+      !g_viewer.isAnimatedGif && !g_viewer.isMusic && !g_viewer.pendingGifLoad &&
+      !g_viewer.pendingWebpLoad && !g_viewer.pendingCursorLoad &&
+      !g_viewer.pendingFcpLoad && !g_viewer.pendingWebmLoad) {
     dbgPrint("错误: 加载首张图片失败: %s\n", g_viewer.currentSource.c_str());
     stopPreloader();
     fccForceExitNow(1);
