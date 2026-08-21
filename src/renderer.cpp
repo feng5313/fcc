@@ -26,6 +26,7 @@
 #include "particle/particle_ui.h"
 #include "font_registry.h"
 #include "softbody_render.h"
+#include "airwave.h"   // #1626: 声浪/声场面板(主体内置)
 
 // 照片编辑器
 #include "photo_editor/editor_ui.h"
@@ -1686,6 +1687,9 @@ void renderFrame() {
 
     // 插件UI绘制回调（在##fcc窗口外部，作为独立顶层窗口）
     plugins().broadcastUIDraw();
+
+    // #1626: 声浪/声场设置面板(主体内置, 从mpv插件剥离) — 与插件面板同样的顶层窗口
+    airwave::drawAirwavePanel();
 
     // 视频控制面板（独立窗口，在##fcc End之后创建，确保z-order在##fcc之上）
     // 桌面壁纸模式：隐藏所有面板/信息栏

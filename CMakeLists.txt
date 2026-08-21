@@ -679,6 +679,10 @@ add_executable(fcc WIN32
     src/text_encoding.cpp       # #1603: 文本编码自动检测（CUE/LRC）
     src/encoding_selftest.cpp   # #1603: --encoding-selftest 自测
     src/plugins/plugin_host.cpp
+    # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
+    src/airwave.cpp
+    src/airwave_panel.cpp
+    src/system_audio_capture.cpp
     src/i18n.cpp
     src/settings_ui.cpp
     src/keybind_system.cpp

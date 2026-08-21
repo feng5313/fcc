@@ -146,6 +146,7 @@ std::string fileDialogInitialDir() {
 
 #include "media_api.h"
 #include "plugins/plugin_host.h"
+#include "airwave.h"   // #1626: 声浪/声场系统(主体内置, 从mpv插件剥离)
 
 // DX11 后端实例（g_mesh 定义在 renderer.cpp 中）
 extern HWND g_hwnd;
@@ -2185,6 +2186,8 @@ int main(int argc, char **argv) {
   double tPluginStart = platformGetTime();
   plugins().setCommandLine(argc, argv);
   plugins().load(g_config.mpvPluginEnabled);
+  // #1626: 声浪系统主体内置 — 注册J键(面板开关), 不依赖mpv插件
+  airwave::registerAirwaveKeybinds();
   double tPluginEnd = platformGetTime();
 
   // ---- auto-test: now runs inside main loop (see autoTest state machine below) ----
@@ -3014,6 +3017,27 @@ int main(int argc, char **argv) {
         }
       }
       tPlugin = platformGetTime() - _tPlugStart;
+
+      // #1626: 声浪/声场系统更新(主体内置) — 参数同步 + 固定60Hz步进 + 声场冲击分发
+      // (原位于 fcc_mpv_plugin.dll 的 std_plugin_update, 剥离后不再依赖插件)
+      {
+        static int s_airwaveErrPrinted = 0;
+        try {
+          airwave::frameUpdateAirwave();
+        } catch (const std::exception& e) {
+          if (s_airwaveErrPrinted < 5) {
+            s_airwaveErrPrinted++;
+            dbgPrint("[fcc#1626] airwave.update异常#%d: %s\n", s_airwaveErrPrinted, e.what());
+          }
+          throw;
+        } catch (...) {
+          if (s_airwaveErrPrinted < 5) {
+            s_airwaveErrPrinted++;
+            dbgPrint("[fcc#1626] airwave.update未知异常\n");
+          }
+          throw;
+        }
+      }
 
       // #7433: plugin阶段后续子段诊断标记
       g_curStageStr = "plugin.post";

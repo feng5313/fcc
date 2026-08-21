@@ -14,8 +14,6 @@ set(MPV_PLUGIN_SOURCES
     src/plugins/mpv_plugin_impl.cpp
     src/plugins/music_cover.cpp
     src/plugins/music_lyrics.cpp
-    src/plugins/airwave.cpp
-    src/plugins/system_audio_capture.cpp
     src/plugins/tag_writer.cpp
     src/plugins/tag_reader.cpp
     src/plugins/midi_parser.cpp
@@ -23,6 +21,8 @@ set(MPV_PLUGIN_SOURCES
     src/log.cpp
     src/text_encoding.cpp   # #1603: LRC/内嵌歌词编码自动检测（系统ANSI+UTF-8）
 )
+# #1626: airwave.cpp / system_audio_capture.cpp 已剥离到主体(fcc target) —
+# 声浪/声场效果不再依赖本插件
 add_library(fcc_mpv_plugin SHARED ${MPV_PLUGIN_SOURCES})
 target_include_directories(fcc_mpv_plugin PRIVATE src 3rd 3rd/mpv/include)
 # 图片解码完全由主体 API 提供 (host decode_image_file / decode_image_memory):

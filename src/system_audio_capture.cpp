@@ -2,6 +2,7 @@
 // system_audio_capture.cpp — WASAPI Loopback 系统音频捕获实现
 // ============================================================================
 #include "system_audio_capture.h"
+#include "log.h"   // dbgPrint — #1626: 移入主体, 替代插件 pluginLog
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -38,7 +39,7 @@ bool SystemAudioCapture::start() {
     m_running.store(true);
     m_thread = std::thread(&SystemAudioCapture::captureThreadFunc, this);
 
-    pluginLog("[系统音频] 捕获线程已启动\n");
+    dbgPrint("[系统音频] 捕获线程已启动\n");
     return true;
 #else
     return false;
@@ -57,7 +58,7 @@ void SystemAudioCapture::stop() {
 #endif
 
     m_ready.store(false);
-    pluginLog("[系统音频] 捕获已停止\n");
+    dbgPrint("[系统音频] 捕获已停止\n");
 }
 
 void SystemAudioCapture::writeToRingBuffer(const float* interleaved, int sampleCount) {
@@ -173,7 +174,7 @@ bool SystemAudioCapture::openLoopback(void* enumeratorPtr) {
     IMMDevice* device = nullptr;
     HRESULT hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
     if (FAILED(hr) || !device) {
-        pluginLog("[系统音频] 无法获取默认渲染端点 (0x%08X)\n", hr);
+        dbgPrint("[系统音频] 无法获取默认渲染端点 (0x%08X)\n", hr);
         return false;
     }
 
@@ -181,7 +182,7 @@ bool SystemAudioCapture::openLoopback(void* enumeratorPtr) {
     IAudioClient* audioClient = nullptr;
     hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&audioClient);
     if (FAILED(hr) || !audioClient) {
-        pluginLog("[系统音频] 无法激活 IAudioClient (0x%08X)\n", hr);
+        dbgPrint("[系统音频] 无法激活 IAudioClient (0x%08X)\n", hr);
         device->Release();
         return false;
     }
@@ -190,7 +191,7 @@ bool SystemAudioCapture::openLoopback(void* enumeratorPtr) {
     WAVEFORMATEX* deviceFormat = nullptr;
     hr = audioClient->GetMixFormat(&deviceFormat);
     if (FAILED(hr) || !deviceFormat) {
-        pluginLog("[系统音频] 无法获取设备混音格式 (0x%08X)\n", hr);
+        dbgPrint("[系统音频] 无法获取设备混音格式 (0x%08X)\n", hr);
         audioClient->Release();
         device->Release();
         return false;
@@ -207,7 +208,7 @@ bool SystemAudioCapture::openLoopback(void* enumeratorPtr) {
         fmtIsFloat = (ext->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
     }
 
-    pluginLog("[系统音频] 设备格式: %dHz, %dch, %s\n",
+    dbgPrint("[系统音频] 设备格式: %dHz, %dch, %s\n",
               fmtSampleRate, fmtChannels, fmtIsFloat ? "float32" : "PCM16");
 
     // ---- 4. 初始化 Loopback Capture ----
@@ -219,7 +220,7 @@ bool SystemAudioCapture::openLoopback(void* enumeratorPtr) {
                                       0, 0, deviceFormat, nullptr);
     }
     if (FAILED(hr)) {
-        pluginLog("[系统音频] Initialize 失败 (0x%08X)\n", hr);
+        dbgPrint("[系统音频] Initialize 失败 (0x%08X)\n", hr);
         CoTaskMemFree(deviceFormat);
         audioClient->Release();
         device->Release();
@@ -230,7 +231,7 @@ bool SystemAudioCapture::openLoopback(void* enumeratorPtr) {
     IAudioCaptureClient* captureClient = nullptr;
     hr = audioClient->GetService(__uuidof(IAudioCaptureClient), (void**)&captureClient);
     if (FAILED(hr) || !captureClient) {
-        pluginLog("[系统音频] 无法获取 IAudioCaptureClient (0x%08X)\n", hr);
+        dbgPrint("[系统音频] 无法获取 IAudioCaptureClient (0x%08X)\n", hr);
         CoTaskMemFree(deviceFormat);
         audioClient->Release();
         device->Release();
@@ -241,7 +242,7 @@ bool SystemAudioCapture::openLoopback(void* enumeratorPtr) {
     hr = audioClient->Start();
     CoTaskMemFree(deviceFormat);  // 格式信息已读入成员, 释放混音格式内存(每条路径恰好一次)
     if (FAILED(hr)) {
-        pluginLog("[系统音频] Start 失败 (0x%08X)\n", hr);
+        dbgPrint("[系统音频] Start 失败 (0x%08X)\n", hr);
         captureClient->Release();
         audioClient->Release();
         device->Release();
@@ -256,7 +257,7 @@ bool SystemAudioCapture::openLoopback(void* enumeratorPtr) {
     m_pAudioClient = audioClient;
     m_pCaptureClient = captureClient;
 
-    pluginLog("[系统音频] Loopback 捕获已开始 (%dHz, %dch)\n", m_sampleRate, m_nativeChannels);
+    dbgPrint("[系统音频] Loopback 捕获已开始 (%dHz, %dch)\n", m_sampleRate, m_nativeChannels);
     return true;
 }
 
@@ -272,7 +273,7 @@ void SystemAudioCapture::captureThreadFunc() {
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                   __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
     if (FAILED(hr) || !enumerator) {
-        pluginLog("[系统音频] 无法创建 IMMDeviceEnumerator (0x%08X)\n", hr);
+        dbgPrint("[系统音频] 无法创建 IMMDeviceEnumerator (0x%08X)\n", hr);
         if (coInitialized) CoUninitialize();
         m_running.store(false);
         return;
@@ -303,7 +304,7 @@ void SystemAudioCapture::captureThreadFunc() {
             std::wstring curId = getDefaultEndpointId(enumerator);
             if (!curId.empty() && curId != lastDeviceId) {
                 if (!lastDeviceId.empty())
-                    pluginLog("[系统音频] 检测到默认音频输出设备变更，重新连接 Loopback...\n");
+                    dbgPrint("[系统音频] 检测到默认音频输出设备变更，重新连接 Loopback...\n");
                 opened = openLoopback(enumerator);   // 内部先 releaseWASAPI() 旧会话再开新会话
                 if (opened) {
                     lastDeviceId = curId;            // (2)仅成功后更新ID, 失败则下轮自动重试
@@ -314,7 +315,7 @@ void SystemAudioCapture::captureThreadFunc() {
                     m_ringFilled = 0;
                     m_ready.store(false);
                 } else {
-                    pluginLog("[系统音频] Loopback 重连失败, %dms后重试\n", CHECK_INTERVAL_MS);
+                    dbgPrint("[系统音频] Loopback 重连失败, %dms后重试\n", CHECK_INTERVAL_MS);
                 }
             }
             // curId为空(COM瞬态错误):跳过本轮,保留现有会话,下轮再查——不误拆已工作的捕获
@@ -376,7 +377,7 @@ void SystemAudioCapture::captureThreadFunc() {
 
         // ---- (3)连续读取失败自愈:设备被禁用/拔出但仍为默认(ID不变)时强制重连 ----
         if (readErrStreak >= READ_ERR_REOPEN_THRESHOLD && m_running.load()) {
-            pluginLog("[系统音频] Loopback持续读取失败(%d次),强制重连\n", readErrStreak);
+            dbgPrint("[系统音频] Loopback持续读取失败(%d次),强制重连\n", readErrStreak);
             readErrStreak = 0;
             opened = openLoopback(enumerator);        // releaseWASAPI()释放已失效客户端并重建新会话
             if (opened) {
@@ -397,7 +398,7 @@ void SystemAudioCapture::captureThreadFunc() {
     enumerator->Release();
 
     if (coInitialized) CoUninitialize();
-    pluginLog("[系统音频] 捕获线程结束\n");
+    dbgPrint("[系统音频] 捕获线程结束\n");
 }
 
 

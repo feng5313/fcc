@@ -24,8 +24,8 @@
 #include <cstring>
 #include <string>
 
-// 日志
-extern void pluginLog(const char* fmt, ...);
+// 日志 (#1626: 移入主体, 使用 dbgPrint)
+void dbgPrint(const char* fmt, ...);
 
 class SystemAudioCapture {
 public:
