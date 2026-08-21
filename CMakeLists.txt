@@ -724,17 +724,18 @@ if(MSVC)
 endif()
 
 # ============================================================================
-# POST_BUILD: 自动生成所有cache (shader + atlas + perlin + mesh) (#7658删除worley)
-# 每次编译后先删除 .cache 目录, 再运行 --gen-shader-cache 彻底重建
+# POST_BUILD: 生成所有cache (shader + atlas + perlin + mesh) (#7658删除worley)
+# #1631 B4: 增量重建 — HLSL(FNV-1a内容寻址)/GL(SHA-1源码+驱动指纹)/
+# atlas(MAGIC+VERSION+布局)/perlin(FCPL v1)/mesh(FCMS v3) 全部自带失效校验，
+# 命中即跳过重编，源码变更按内容精确失效。不再 rm -rf .cache 全量重建。
 # ============================================================================
 if(FCC_USE_DX11 AND WIN32)
     add_custom_command(TARGET fcc POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:fcc>/.cache"
         COMMAND "$<TARGET_FILE:fcc>" --gen-shader-cache "$<TARGET_FILE_DIR:fcc>/.cache/shader_cache"
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
         # ASCII-only comment (#1591): MSBuild pipes child stdout as raw bytes;
         # localized text breaks when the console code page is not UTF-8.
-        COMMENT "Rebuild .cache (shader/atlas/perlin/mesh)..."
+        COMMENT "Ensure .cache (shader/atlas/perlin/mesh, incremental)..."
         VERBATIM
     )
 endif()

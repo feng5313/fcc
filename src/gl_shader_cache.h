@@ -48,4 +48,9 @@ int hitCount();
 /// 未命中而走完整编译的次数。
 int missCount();
 
+/// #1631 B4: 删除缓存目录中本次进程未 touch 过的 .bin（孤儿清理）。
+/// 内容寻址缓存在源码变更后留下旧 hash 孤儿文件，增量重建模式下由
+/// gen-shader-cache 流程结束时调用。返回删除数。
+int pruneOrphans();
+
 } // namespace glShaderCache

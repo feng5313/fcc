@@ -1179,6 +1179,10 @@ int main(int argc, char **argv) {
               cliPrint("GL shader cache done: hits=%d misses=%d (%.0f ms)\n",
                        glShaderCache::hitCount(), glShaderCache::missCount(),
                        (platformGetTime() - tg0) * 1000.0);
+              // #1631 B4: 增量模式下清理旧hash孤儿缓存（源码变更遗留）
+              int pruned = glShaderCache::pruneOrphans();
+              if (pruned > 0)
+                cliPrint("GL shader cache pruned %d orphan(s)\n", pruned);
               // 生成所有纹理+mesh cache (预生成, 避免运行时逐个生成)
               if (particles::g_particleTextures) {
                 // 确定cache目录: exe\.cache (运行时从exe\.cache加载)
@@ -1272,6 +1276,10 @@ int main(int argc, char **argv) {
       particles::g_particleSystem->ensureRainShader();
       cliPrint("GL shader cache done: hits=%d misses=%d\n",
                glShaderCache::hitCount(), glShaderCache::missCount());
+      // #1631 B4: 清理旧hash孤儿缓存（源码变更遗留）
+      int pruned = glShaderCache::pruneOrphans();
+      if (pruned > 0)
+        cliPrint("GL shader cache pruned %d orphan(s)\n", pruned);
       // 生成所有纹理+mesh cache
       if (particles::g_particleTextures) {
         char exePath[MAX_PATH];

@@ -318,15 +318,10 @@ bool ParticleTextureManager::init() {
 
     // 优先加载预生成的atlas cache (避免运行时逐slot生成)
     // cache路径: exe目录/particle_atlas.cache
-    // 构建模式(--gen-shader-cache/--shader_cache): 自动删除旧cache, 强制重新生成
+    // #1631 B4: 增量重建 — atlas cache 自带 MAGIC+VERSION+尺寸+entry布局校验，
+    // 版本/布局不匹配时 loadAtlasCache 直接返回 false 走按需重生成，
+    // 不再需要构建模式强制删除旧文件（rm -rf .cache 全量重建已一并移除）。
     {
-        bool forceRegen = false;
-        for (int i = 1; i < __argc; i++) {
-            if (__argv[i] && (!strcmp(__argv[i], "--gen-shader-cache") ||
-                              !strcmp(__argv[i], "--shader_cache"))) {
-                forceRegen = true; break;
-            }
-        }
         char exePath[MAX_PATH];
         if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
             char* slash = strrchr(exePath, '\\');
@@ -335,11 +330,7 @@ bool ParticleTextureManager::init() {
                 std::string cacheDir = std::string(exePath) + "\\.cache";
                 CreateDirectoryA(cacheDir.c_str(), nullptr);
                 std::string cachePath = cacheDir + "\\particle_atlas.cache";
-                if (forceRegen) {
-                    // 构建模式: 物理删除旧cache文件, 强制全量重新生成
-                    std::remove(cachePath.c_str());
-                    dbgPrint("[ptex] 构建模式: 删除旧atlas cache, 强制重新生成\n");
-                } else if (loadAtlasCache(cachePath.c_str())) {
+                if (loadAtlasCache(cachePath.c_str())) {
                     dbgPrint("[ptex] Atlas cache加载成功, 跳过运行时纹理生成\n");
                 } else {
                     dbgPrint("[ptex] 无Atlas cache (%s), 将按需生成\n", cachePath.c_str());

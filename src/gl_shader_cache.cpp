@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <set>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -135,6 +136,8 @@ bool g_supported = false;
 std::vector<unsigned int> g_binaryFormats;
 std::atomic<int> g_hits{0};
 std::atomic<int> g_misses{0};
+// #1631 B4: 本次进程 touch 过的缓存 key（完整stem），pruneOrphans 判活用
+std::set<std::string> g_touchedKeys;
 
 // 在缓存目录里预先放好的 vendor/renderer/GL_VERSION 字符串, 用于哈希避免跨驱动/跨设备复用
 std::string g_driverSig;
@@ -339,6 +342,7 @@ unsigned int buildProgram(const char* name,
     // cache key + 文件路径
     std::string key = cacheKey(name, stageCount, shaderTypes, shaderSources);
     std::string path = g_cacheDir + "\\" + key + ".bin";
+    g_touchedKeys.insert(key);  // #1631 B4: 记录在案（pruneOrphans 判活）
 
     // 1) 尝试命中
     if (g_supported) {
@@ -380,5 +384,31 @@ unsigned int buildProgramCS(const char* name, const char* csSrc) {
 
 int hitCount()  { return g_hits.load(); }
 int missCount() { return g_misses.load(); }
+
+// #1631 B4: 清理孤儿缓存 — 删除 g_cacheDir 下本次进程未使用过的 .bin。
+// 内容寻址缓存（key=源码+驱动指纹SHA1）在源码变更后会产生旧hash孤儿文件，
+// 增量重建模式下无人清理会无限累积；gen-shader-cache 流程结束时调用。
+// 返回删除的文件数。
+int pruneOrphans() {
+    if (g_cacheDir.empty()) return 0;
+    int removed = 0;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    for (auto it = fs::directory_iterator(g_cacheDir, ec);
+         it != fs::directory_iterator(); it.increment(ec)) {
+        if (ec) break;
+        if (!it->is_regular_file(ec)) continue;
+        auto p = it->path();
+        if (p.extension() != ".bin") continue;
+        std::string stem = p.stem().string();
+        // 文件名格式: <safeName>_<sha1>.bin — 本次会话 touched 集合按完整 stem 匹配
+        if (g_touchedKeys.count(stem)) continue;
+        if (fs::remove(p, ec)) {
+            removed++;
+            dbgPrint("[gl_shader_cache] prune orphan %s\n", stem.c_str());
+        }
+    }
+    return removed;
+}
 
 } // namespace glShaderCache

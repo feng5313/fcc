@@ -239,9 +239,9 @@ exit /b 0
 :after_silent_install
 
 echo.
-echo === Generate local shader cache ===
-if exist "%BUILD_CONFIG%\.cache" rmdir /s /q "%BUILD_CONFIG%\.cache"
-mkdir "%BUILD_CONFIG%\.cache\shader_cache"
+echo === Ensure local shader cache (incremental, #1631 B4) ===
+rem #1631 B4: cache 自带内容寻址/版本校验(HLSL=FNV-1a源码hash, GL=SHA-1
+rem 源码+驱动指纹, atlas/perlin/mesh=MAGIC+VERSION), 命中即跳过 — 无需rm -rf全量重建
 "%BUILD_CONFIG%\fcc.exe" --gen-shader-cache "%CD%\%BUILD_CONFIG%\.cache\shader_cache"
 if errorlevel 1 (
     echo WARNING: shader cache generation failed
