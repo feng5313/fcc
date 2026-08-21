@@ -1,0 +1,848 @@
+#version 430 core
+layout(std430,binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
+layout(std430,binding=6) readonly buffer MeshDrawIndices { uint meshIdx[]; };
+layout(std430,binding=4) readonly buffer MeshData{vec4 meshVerts[];};
+layout(std430,binding=5) readonly buffer MeshInfo{ivec4 meshInfo[17];};
+uniform vec2 uScreenSize;
+uniform int uCurrentType;
+uniform float uTime;
+uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
+uniform float uInsectDisplayMode; // 1=单粒子展示模式(头向上翅膀展平居中), 0=正式飞行(无影响)
+uniform int uHaloPass; // 1=光晕溢出pass(mesh放大1.6x), 0=正常翅膀渲染
+uniform vec4 uTypeVfx[17]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (含type16昆虫)
+// per-type 光照参数 (替代全局uLightDir)
+uniform vec4 uTypeLight[17]; // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
+out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
+out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
+out float vBlink;
+out float vNearFade;   // v51: 接近镜头淡出因子 (1=正常, 0=完全淡出)
+flat out uint vType;
+flat out int vAtlasColor;
+out vec3 vLocalPos;
+out vec3 vNormalVS;     // v50: 顶点法线(视图空间, 已含roll/pitch/camPitch)
+out vec3 vTangentVS;    // 切线(视图空间) — mesh X方向经旋转
+out vec3 vBitangentVS;  // 副切线(视图空间) — mesh Y方向经旋转
+out float vSplash;
+out vec3 vVel;          // 物理速度 → 体积平流
+out float vSeed;
+out float vAge;         // 1-lifeRatio
+out float vInitLife;    // initLife(秒) — 供FS计算固定时间淡入淡出
+out vec2 vImpact;       // 撞击方向 (雨飞溅偏置)
+out float vImpactStr;   // 撞击/羽流强度 (shapeParam)
+vec3 hsl2rgb(float h,float l,float s){
+float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
+vec3 rgb;
+if(h<1.0/6.0)rgb=vec3(C,X,0);else if(h<2.0/6.0)rgb=vec3(X,C,0);
+else if(h<3.0/6.0)rgb=vec3(0,C,X);else if(h<4.0/6.0)rgb=vec3(0,X,C);
+else if(h<5.0/6.0)rgb=vec3(X,0,C);else rgb=vec3(C,0,X);
+return rgb+M;
+}
+vec3 meshClassicRGB(uint type){
+if(type==6u)return vec3(0.96,0.97,0.98);
+if(type==7u)return vec3(0.90,0.92,0.94);
+if(type==8u)return vec3(0.93,0.94,0.95);
+if(type==9u)return vec3(0.98,0.96,0.88);
+if(type==10u)return vec3(1.0,0.45,0.08);
+if(type==11u)return vec3(1.0);
+if(type==12u)return vec3(0.25,0.24,0.22);
+if(type==14u)return vec3(0.22,0.42,0.58);
+ if(type==15u)return vec3(0.18,0.38,0.54);
+ if(type==16u)return vec3(0.40,0.60,0.95); // 昆虫默认蓝 (随机模型时由贴图主导)
+ return vec3(1.0);
+}
+vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
+float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
+void main(){
+// GPU-driven: 实例→压缩后的活粒子索引 (compact CS 每帧生成)
+int pi=int(meshIdx[gl_InstanceID]);
+// v58: bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
+if(pi==int(0xffffffff)){
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;
+}
+int base=pi*24;
+float typeF=particleData[base+16];
+float life=particleData[base+7];
+float initLife=particleData[base+10];
+vLocalPos=vec3(0); vSplash=0.0;
+int ft=int(typeF);
+if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==6||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15))){
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;
+}
+int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
+ int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
+ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
+ // 单draw-call: 顶点超出该type的mesh范围时跳过
+ if(gl_VertexID>=nv){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;}
+    float texIdxF_early = particleData[base+17];
+    // 蝴蝶mega-texture去重: variant 1/2/3共用同一纹理slot(149)
+    if(int(texIdxF_early)==150||int(texIdxF_early)==151) texIdxF_early=149.0;
+    if(ti==16){ sv += clamp(int(texIdxF_early)-148,0,9) * meshInfo[16].z; }
+    int vi=gl_VertexID;
+    vec4 d0=meshVerts[(sv+vi)*2];
+    vec4 d1=meshVerts[(sv+vi)*2+1];
+    vec3 mpos=d0.xyz; vec2 muv=vec2(d0.w,d1.x); vec3 mnor=d1.yzw;
+    vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
+    // === 视角俯仰 (v52: 以平视为基准, 只旋转mesh不旋转粒子位置) ===
+    // 需求来源: 风主要求视角参数 0=俯视(从上往下看), 0.5=平视(水平观察), 1=仰视(从下往上看)
+    //           以0.5平视为基准对齐昆虫渲染和飞行的坐标系
+    // 数据来源: uViewAngle(float uniform), CPU从particle_ui.cpp的viewAngle_传入
+    // 原理: camPitchAng是绕X轴的旋转角度, 只应用于mesh顶点(Step3), 不旋转粒子位置pos.xy
+    //       → 飞行方向在任何视角下都一致(屏幕上方=远, 下方=近)
+    // 正确性: t=0→ang=+π/2(绕X轴+90°=俯视), t=0.5→ang=0(不旋转=平视), t=1→ang=-π/2(仰视)
+    float camPitchAng = 0.0;
+    {
+        float t=clamp(uViewAngle,0.0,1.0);
+        // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
+        camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
+        // 深度透视偏移: Z方向运动→屏幕Y偏移
+        // 原理: 俯视时sin(ang)=+1 → pos.z>0(远处)的昆虫屏幕Y偏上(模拟高处更远)
+        //       仰视时sin(ang)=-1 → pos.z>0的昆虫屏幕Y偏下
+        //       平视时sin(ang)=0 → 仅靠透视投影自然缩放
+        // 系数0.3: 控制深度透视强度(不宜过大, 否则远处昆虫飞出屏幕)
+        float ca=cos(camPitchAng), sa=sin(camPitchAng);
+        float depthShift = pos.z * sa * 0.3;
+        pos.y += depthShift;
+    }
+    float size=particleData[base+3];
+    float roll=particleData[base+8],pitch=particleData[base+9];
+    float shapeParam=particleData[base+14]; // angVel.z = aspect ratio or flatness
+    float seed=particleData[base+13];       // angVel.y = seed
+    vLifeRatio=life/initLife;
+    vAge=1.0-vLifeRatio;
+    vSeed=seed;
+    vVel=vec3(particleData[base+4],particleData[base+5],particleData[base+6]);
+    // === Per-particle shape deformation ===
+    uint type=uint(typeF);
+    // 烟/雾: w=随机上限; 每粒子用 seed 映射到 [30%,100%], 滑条立刻生效
+    if(type==11u || type==12u){
+        if(type==12u){
+            // v58烟雾: size=CS物理累积值(含按年龄扩散生长); VS只做临终微胀
+            // (禁用 szHi 重算覆盖 — 那会丢弃「扩散速度」按存续时间的生长)
+        } else {
+            float szHi=max(uTypeVfx[type].w, 0.0);
+            float tSz=fract(seed*0.01713+seed*0.00137);
+            size=mix(szHi*0.30, szHi, tSz);
+            size=clamp(size, 0.0, 1000.0);
+        }
+        // 临终微胀: 消散时略散开, 配合 alpha 缓出, 避免「啪」灭
+        // 与寿命后25%淡出对齐的微胀
+        float fadeOut=smoothstep(0.0, 0.25, vLifeRatio);
+        fadeOut=fadeOut*fadeOut*(3.0-2.0*fadeOut);
+        size *= mix(1.22, 1.0, fadeOut);
+    }
+    float texIdxF = particleData[base+17];
+    float seedN = fract(sin(seed*0.013)*43758.5453);
+
+    if(type<=1u){
+        // 叶子/花瓣: shapeParam=aspect ratio(width/length)
+        float aspect = clamp(shapeParam, 0.1, 1.5);
+        mpos.x *= aspect;
+        // 卷曲随seed变化: 每个粒子有不同的卷曲度 (0.5~1.8倍)
+        float curlVar = 0.5 + seedN * 1.3;
+        mpos.z *= curlVar;
+        // 纵向弯曲: 叶尖更明显下垂 (宽叶比细长叶下垂更显著)
+        float bendV = muv.y*2.0-1.0;
+        float longBend = bendV*bendV * (0.3 + seedN*0.5) * mix(0.4, 1.0, smoothstep(0.2, 0.8, aspect));
+        mpos.z += longBend;
+        // 横向不对称卷曲 (模拟叶子自然一侧弯曲更多)
+        float asymCurl = (seedN-0.5) * 0.15;
+        mpos.z += muv.x * asymCurl * 2.0;
+        // 扭曲: 沿长度方向轻微扭转 (真实落叶特征)
+        float twist = sin(muv.y*3.14 + seedN*6.28) * 0.05;
+        mpos.x += twist * (1.0-aspect*0.5);
+        mnor = normalize(vec3(mnor.xy * curlVar, mnor.z + longBend*0.3));
+        // 细长叶增加纵向波浪
+        if(aspect < 0.35){
+            float wave = sin(muv.y*6.28 + seedN*6.28) * 0.10;
+            mpos.z += wave * (1.0-aspect/0.35);
+        }
+    }
+
+    if(type==2u){
+        // === 蒲公英: 8+种形态, 根据texIdx变体变形 ===
+        // 变体= texIdx - TEX_DAND_BASE(22), 取值0~9
+        int variant = clamp(int(texIdxF) - 22, 0, 9);
+
+        // 变体配置:
+        // 0: 球形中等绒毛+柄  1: 半球长绒毛+柄  2: 盘形稀疏长绒毛+柄
+        // 3: 伞形稀疏+种子     4: 球形稀疏      5: 团状杂乱
+        // 6: 密绒毛            7: 宽伞无种子    8: 中伞无种子  9: 窄伞无种子
+        int showStemArr[10] = int[10](1,1,1,0,0,0,0,0,0,0);
+        int showSeedArr[10] = int[10](0,0,0,1,0,0,0,0,0,0);
+        int modeArr[10]     = int[10](0,1,2,3,0,0,0,3,3,3);
+        float fanAngArr[10] = float[10](3.14,3.14,3.14,1.2,3.14,3.14,3.14,1.4,0.9,0.5);
+        float skipArr[10]   = float[10](0.0,0.0,0.3,0.3,0.4,0.0,0.0,0.3,0.3,0.3);
+        float lenArr[10]    = float[10](0.8,1.0,1.0,0.9,1.0,0.7,0.6,0.9,0.9,0.9);
+        float bendArr[10]   = float[10](0.05,0.08,0.03,0.03,0.04,0.2,0.08,0.04,0.03,0.03);
+
+        bool vis = true;
+        float utag = muv.x;
+
+        if(utag <= 1.0){
+            // === 绒毛顶点 (u=0基部 ~ u=1末端) ===
+            vec3 ndir = normalize(mnor);
+            int mode = modeArr[variant];
+
+            if(mode==1){ // hemisphere: 仅上半球
+                if(ndir.y < -0.1) vis=false;
+            } else if(mode==2){ // disc: 赤道带
+                if(abs(ndir.y) > 0.35) vis=false;
+            } else if(mode==3){ // fan: 锥形
+                if(ndir.y < cos(fanAngArr[variant])) vis=false;
+            }
+
+            // 稀疏过滤: 使用确定性hash
+            if(vis && skipArr[variant] > 0.01){
+                float fh = fract(sin(dot(ndir, vec3(127.1,311.7,74.7))) * 43758.5453);
+                if(fh < skipArr[variant]) vis=false;
+            }
+
+            if(vis){
+                // 长度缩放: 沿径向方向缩放, 保持绒毛宽度不变
+                // 分解mpos为径向分量和切向分量(宽度)
+                vec3 radial = ndir * dot(mpos, ndir);  // 径向(沿绒毛长度方向)
+                vec3 tangent = mpos - radial;           // 切向(绒毛宽度方向)
+                mpos = radial * lenArr[variant] + tangent;
+                // 弯曲: 末端横向偏移
+                float bendN = sin(muv.x*4.0 + seedN*8.0) * bendArr[variant];
+                vec3 perp = normalize(cross(ndir, vec3(0.01,1.0,0.01)));
+                mpos += perp * bendN * muv.x;
+                mnor = normalize(mpos + vec3(0.001));
+            }
+        } else if(utag >= 2.0 && utag < 3.0){
+            // === 柄 ===
+            if(showStemArr[variant] == 0) vis=false;
+        } else if(utag >= 3.0){
+            // === 种子 ===
+            if(showSeedArr[variant] == 0) vis=false;
+        }
+        // 核心(utag~1.5): 始终可见
+
+        if(!vis){
+            gl_Position = vec4(0,-10,1,1);
+            vUV=vec2(0); vColor=vec4(0); vTexIdx=0;
+            vLifeRatio=0; vGlow=0; vLight=0; vRim=0; vType=99u;
+            return;
+        }
+    }
+
+    if(type==3u){
+        // === Paper: 10种形状变体, 从报纸到小纸屑 ===
+        // variant = texIdx - TEX_PAPER_BASE(32), range 0~9
+        int pvariant = clamp(int(texIdxF) - 32, 0, 9);
+        // per-variant aspect ratio + shape mode
+        // mode 0=rectangle, 1=triangle, 2=torn, 3=small scrap
+        int pmode[10] = int[10](0,0,1,1,2,0,3,2,1,3);       // shape modes
+        float paspect[10] = float[10](1.4,0.7,1.0,0.5,1.2,0.9,0.3,1.5,0.6,0.25);
+        float pscale[10] = float[10](1.0,0.85,0.95,0.7,1.1,0.8,0.35,1.0,0.55,0.25);
+        
+        float asp = paspect[pvariant];
+        float scl = pscale[pvariant];
+        int mode = pmode[pvariant];
+        
+        mpos.x *= asp;
+        mpos.xy *= scl;
+        mpos.z *= (0.3 + seedN * 0.5);
+        
+        if(mode==1){
+            // Triangle: cut one corner
+            float cutDir = mod(float(pvariant), 2.0) > 0.5 ? 1.0 : -1.0;
+            if(muv.y > 0.7 && muv.x * cutDir > 0.0){
+                // clip upper-right or upper-left corner
+                float t = (muv.y - 0.7) / 0.3;
+                mpos.x -= sign(mpos.x) * t * scl * 0.5;
+            }
+        } else if(mode==2){
+            // Torn edges: irregular boundary
+            float tear = perlin3D(vec3(muv.x*8.0, muv.y*8.0, seed*0.1)) * 0.15;
+            mpos.x += tear;
+            mpos.y += perlin3D(vec3(muv.x*6.0+17.0, muv.y*6.0, seed*0.1)) * 0.1;
+        } else if(mode==3){
+            // Small scrap: crumpled
+            mpos.z += perlin3D(vec3(muv.x*12.0, muv.y*12.0, seed*0.2)) * 0.2;
+            mpos.x += perlin3D(vec3(muv.x*10.0+5.0, muv.y*10.0, seed*0.2)) * 0.08;
+        }
+        // Slight random bend for all
+        float bendV = muv.y*2.0-1.0;
+        mpos.z += bendV*bendV * (0.1 + seedN*0.2);
+        mnor = normalize(vec3(mnor.xy, mnor.z + 0.3));
+    }
+
+    if(type==8u){
+        // 冰雹实体封闭 mesh: 按变体拉伸 (无体积洞)
+        int hv=clamp(int(texIdxF)-82,0,9);
+        float irreg=clamp(uTypeVfx[8].z,0.0,1.5);
+        float sx[10]=float[10](1.00,0.82,1.05,0.92,1.12,0.70,1.20,0.78,0.90,1.00);
+        float sy[10]=float[10](1.00,0.70,1.15,1.05,0.95,0.70,1.10,1.25,0.95,0.95);
+        float sz[10]=float[10](1.00,0.85,1.05,0.92,1.10,0.70,1.15,0.78,0.90,0.88);
+        mpos *= vec3(sx[hv], sy[hv], sz[hv]);
+        float bump = perlin3D(mpos*2.8+vec3(seed*0.01))*(0.02+0.18*irreg);
+        mpos += mnor * bump;
+        float squash = clamp(shapeParam*0.25, 0.0, 0.45);
+        mpos.y *= (1.0 - squash*0.5);
+        mpos.xz *= (1.0 + squash*0.3);
+        mnor = normalize(mnor);
+    }
+
+    if(type==16u){
+        // === v21: 昆虫翅膀扇动 — 大幅3D运动+强扭转+强身体颠簸 ===
+        float utag = muv.x;
+        int isv = clamp(int(texIdxF) - 148, 0, 9);
+        float phase = fract(seed * 0.013) * 6.2832;
+        // v38: wingFreq = 每秒振动次数(Hz), 乘2π转为角频率
+        float wingFreq = max(uTypeVfx[16].x, 0.01) * 6.2831853;
+        // 非对称beat: 下扇猛烈(power stroke), 上扇优雅(recovery)
+        float sinPhase = sin(uTime * wingFreq + phase);
+        // 统一线性映射: sinPhase∈[-1,1] → flap01∈[0,1], 保证连续无停顿
+        float flap01 = sinPhase * 0.5 + 0.5;
+        // 身体颠簸: 仅蝶类(0-3,8,9)大幅颠簸, 其他物种不颠簸
+        if(utag >= 2.25){
+            float bobAmp;
+            if(isv <= 3 || isv >= 8) bobAmp = 0.10;  // 蝶类/炫彩蝶/小精灵: 大幅颠簸
+            else bobAmp = 0.0;  // 蜜蜂/甲虫/蜻蜓/豆娘: 不颠簸
+            // 下扇时身体被推升 (用abs(sin)同步正向力)
+            float beatForce = max(0.0, sin(uTime * wingFreq + phase));
+            mpos.y += beatForce * bobAmp;
+            mpos.y -= (1.0 - beatForce) * bobAmp * 0.3; // 上扇时微下沉
+            // 横向摇摆 (蝶类特有 — 随beat左右晃)
+            if(isv <= 3 || isv >= 8)
+                mpos.x += sin(uTime * wingFreq * 0.5 + phase + 1.5) * bobAmp * 0.5;
+        }
+        if(utag < 2.25){
+            bool isHind = (utag >= 1.0);
+            bool isLeft = (mpos.x < 0.0);
+            // v21: 扇翅角度范围 — 从水平下方到竖直上方
+            // flap01=0 → 翅膀略低于水平(下扇终点), flap01=1 → 翅膀竖直(上扇终点)
+            // 映射: ang = flap01 * range + minAng
+            float flapRange, flapMin;
+            if(isv == 5){
+                // 甲虫: 前翅(鞘翅)完全不振动(ang=0); 后翅(翅膜)以展平为基准小幅振动
+                if(!isHind){
+                    flapRange = 0.0f; flapMin = 0.0f;  // 鞘翅: 静止覆盖背部
+                } else {
+                    flapRange = 0.70f; flapMin = -0.20f;  // 翅膜: 展平基准±20°
+                }
+            } else if(isv == 4){
+                flapRange = 0.50f; flapMin = -0.24f;  // 蜜蜂: 展平状态振动 (~-14°~+14°)
+            } else if(isv == 6){
+                // 蜻蜓: 展平基准振动, 振幅中等(前后翅反相)
+                flapRange = 1.00f; flapMin = -0.30f;  // 展平±30°
+            } else if(isv == 7){
+                // 豆娘: 展平基准振动, 振幅较小
+                flapRange = 0.70f; flapMin = -0.20f;  // 展平±20°
+            } else if(isv == 8){
+                if(uInsectDisplayMode > 0.5){
+                    // 单粒子展示模式: 翅膀固定在近水平展开 (展示翅面渲染效果)
+                    flapRange = 0.34f; flapMin = -0.07f;
+                    flap01 = 0.28 + sin(uTime * 2.0 + phase) * 0.06;
+                } else {
+                    // 正式飞行: 大幅扇翅 (振幅加倍)
+                    flapRange = 3.0f; flapMin = -0.50f;
+                }
+            } else {
+                flapRange = 3.0f; flapMin = -0.50f;  // 蝶类: 大幅扇翅 (振幅加倍)
+            }
+            // 蜻蜓/豆娘后翅: 与前翅反相振动(更真实的飞行姿态)
+            if((isv == 6 || isv == 7) && isHind){
+                flap01 = sin(sinPhase + 3.14159) * 0.5 + 0.5;
+            }
+            // 映射flap01到角度: 水平下方→竖直上方
+            // 原理: flap01∈[0,1]线性映射到[flapMin, flapMin+flapRange]弧度范围
+            float ang = flap01 * flapRange + flapMin;
+            if(isHind && isv != 6 && isv != 7) ang *= 0.82; // 后翅幅度为前翅82%(空气动力学耦合)
+            if(isLeft) ang = -ang;                           // 左翅反向(对称扇动)
+            // === 3D翅膀运动: 绕Z轴旋转(身体纵轴) + 沿翅长轴扭转 ===
+            // 需求来源: 翅膀扇动动画 — 翅尖上下运动+扭转
+            // 数据来源: ang(扇动角度), mpos(Mesh空间顶点, 已Y↔Z交换), muv(UV)
+            // 原理: 新坐标系 — X=翅长(左右), Y=翅法线(上下), Z=身体纵轴(前后)
+            //       翅膀在XZ平面展开, 法线=(0,1,0)
+            //       绕Z轴(身体轴)旋转ang: X→Y方向位移, 翅尖(x最大)Y方向位移最大 → 上下扇动
+            // 正确性: 绕Z轴旋转矩阵 RZ(ang)作用于:
+            //         x'=cos*x-sin*y, y'=sin*x+cos*y (z不变)
+            //         翅膀初始y=0 → x'=cos*x, y'=sin*x (y'>0=翅尖抬起, <0=下压)
+            float wingU_val = fract(utag);
+            float wingDist = wingU_val;  // 0=翅根, 1=翅尖
+            float ca = cos(ang), sa = sin(ang);
+            float px = mpos.x;
+            // 基础旋转: 绕Z轴 — X→Y (翅膀上下拍动)
+            mpos.x = ca * px - sa * mpos.y;  // x' = cos*x - sin*y (y初始=0 → cos*x)
+            mpos.y = sa * px + ca * mpos.y;  // y' = sin*x + cos*y → 翅尖(x大)上下扇动
+            // mpos.z不变(翅宽方向=身体前后, 不参与扇动)
+            // 风主要求: 翅膀平坦! 删除扭转(twist) — 扭转造成翅尖弯曲
+            // 法线同步旋转 — 绕Z轴(与位置相同的旋转矩阵)
+            // 数据来源: mnor(Mesh空间法线, 翅膀初始=(0,1,0))
+            // 原理: 绕Z轴旋转: N'=(Nx*cos-Ny*sin, Nx*sin+Ny*cos, Nz)
+            // 正确性: 初始法线(0,1,0) → (-sin(ang), cos(ang), 0)
+            //         法线随扇动从正Y(背部朝天)倾斜 → 光照随扇动变化 ✓
+            float norX_old = mnor.x, norY_old = mnor.y;
+            mnor.x = norX_old * ca - norY_old * sa;
+            mnor.y = norX_old * sa + norY_old * ca;
+            mnor = normalize(mnor);
+            // v35b: Z-sort纯靠mesh顶点顺序(后翅先画,前翅后画), VS不做z偏移
+        }
+    }
+
+    // ===== 体积粒子: 单位盒仅作 raymarch 包围盒, 外观完全由物理驱动密度场 =====
+    float splashW = particleData[base+23];
+    vec3 pVel = vec3(particleData[base+4], particleData[base+5], particleData[base+6]);
+    float impactStr = shapeParam;
+    vec2 impactDir = vec2(particleData[base+12], particleData[base+15]); // pitchVel, yawVel 复用为撞击方向
+    float volExtX = 1.0; // 保存云雾ext.x供VS size补偿
+    if(type==6u||type==7u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u){
+        vec3 ext = vec3(1.0);
+        float vlen = length(pVel.xy);
+        float ageLoc = clamp(1.0 - vLifeRatio, 0.0, 1.0);
+        if(type==7u && splashW < 0.5){
+            // 雨丝: mesh 必须是宽松 AABB (禁止极细盒破坏 raymarch 归一化)
+            // 细丝外形 100% 由 FS dens 决定
+            float stretch = 1.55 + clamp(vlen/200.0, 0.0, 1.6);
+            ext = vec3(0.42, stretch, 0.42);
+        } else if(type==7u && splashW < 1.5){
+            // 雨落地水花: 与独立水花同 AABB
+            float s = 1.15 + 0.35*ageLoc;
+            ext = vec3(s*1.45, s*1.35, s*0.75);
+            pitch = 0.0; roll = 0.0;
+        } else if(type==7u){
+            // 雨落地水波: 与独立水波同 AABB
+            float s = 1.25 + 0.55*ageLoc;
+            ext = vec3(s, 0.55 + 0.12*ageLoc, s);
+            pitch = 0.0; roll = 0.0;
+        } else if(type==14u){
+            // 水花皇冠域: 更宽更高, 容纳冠环+飞沫
+            float s = 1.15 + 0.35*ageLoc;
+            ext = vec3(s*1.45, s*1.35, s*0.75);
+            pitch = 0.0; roll = 0.0;
+        } else if(type==15u){
+            // 独立水波: 扁盘但仍需厚度命中 raymarch (形状不变)
+            float s = 1.25 + 0.55*ageLoc;
+            ext = vec3(s, 0.55 + 0.12*ageLoc, s);
+            pitch = 0.0; roll = 0.0;
+        } else if(type==9u){
+            float lenMul = 0.85 + 0.50*clamp(uTypeVfx[9].x,0.0,1.5);
+            float jagMul = 0.90 + 0.40*clamp(uTypeVfx[9].y,0.0,1.5);
+            ext = vec3(1.15*jagMul, 2.50*lenMul, 1.15*jagMul);
+            pitch = 0.0; roll = 0.0;
+        } else if(type==10u){
+            // 按火焰种差改 AABB: 火炬瘦高 / 地火扁宽 / 喷射细长
+            int fsv=clamp(int(texIdxF)-102,0,9);
+            float rise = clamp(max(pVel.y,0.0)/140.0, 0.0, 1.0);
+            float fat=1.0, tall=1.15;
+            if(fsv==0){ fat=1.45; tall=0.85; }
+            else if(fsv==1){ fat=0.55; tall=1.70; }
+            else if(fsv==2){ fat=1.00; tall=1.00; }
+            else if(fsv==3){ fat=1.70; tall=1.15; }
+            else if(fsv==4){ fat=0.75; tall=1.35; }
+            else if(fsv==5){ fat=0.95; tall=1.05; }
+            else if(fsv==6){ fat=0.80; tall=1.15; }
+            else if(fsv==7){ fat=1.40; tall=0.70; }
+            else if(fsv==8){ fat=0.40; tall=1.95; }
+            else { fat=1.95; tall=0.55; }
+            float turb = 0.08*clamp(uTypeVfx[10].y,0.0,1.5);
+            ext = vec3(fat*(1.0+0.12*ageLoc+turb), tall*(1.05+0.30*rise), fat*(1.0+0.12*ageLoc+turb));
+            pitch = 0.0; roll = 0.0;
+        } else if(type==11u || type==12u){
+            // 云雾/烟雾分流包围盒: typeSteam(蒸汽/云雾)=扁盒横向铺展(保留原逻辑); typeSmoke(升腾烟)=竖直高盒烟柱(新)
+            int cloudSV = int(clamp(texIdxF - (type==11u ? 112.0 : 122.0), 0.0, 9.0));
+            if(type==12u){
+                // v58 升腾烟系: 方形bbox(XZ=Y等宽, 非竖直拉高); 宽窄按variant
+                // 3水蒸气(0-2) 3热雾(3-5) 4烟(6-9)
+                float smkFat = 1.0;
+                if(cloudSV==0)      smkFat = 1.10; // 沸腾水汽: 大团
+                else if(cloudSV==1) smkFat = 1.05; // 温泉水汽: 中大团
+                else if(cloudSV==2) smkFat = 0.72; // 蒸汽熨斗: 细束
+                else if(cloudSV==3) smkFat = 1.15; // 桑拿热雾: 宽团
+                else if(cloudSV==4) smkFat = 1.35; // 温泉热雾: 最宽薄展
+                else if(cloudSV==5) smkFat = 1.15; // 火山酸雾: 宽团
+                else if(cloudSV==6) smkFat = 0.66; // 炊烟袅袅: 细瘦
+                else if(cloudSV==7) smkFat = 1.10; // 浓密黑烟: 粗浓
+                else if(cloudSV==8) smkFat = 0.60; // 香炉青烟: 更细
+                else                smkFat = 0.44; // 蜡烛余烟: 最细
+                ext = vec3(smkFat, 1.0, smkFat); // 方形bbox: X=Y=Z等比例(雾/烟横向铺展)
+            } else {
+                // typeSteam(蒸汽/云雾): 保留原扁盒逻辑(横向铺展)
+                if(cloudSV==5) ext = vec3(1.60, 0.40, 1.60);   // 棉花白云: 宽厚比4:1
+                else if(cloudSV==4) ext = vec3(2.00, 0.50, 2.00); // 水汽白云: 宽厚比4:1
+                else ext = vec3(2.00, 0.50, 2.00);              // 蒸汽/雾气: 扁平, 宽厚比4:1
+            }
+            volExtX = ext.x;
+            pitch = 0.0; roll = 0.0;
+        } else if(type==6u){
+            ext = vec3(1.15, 1.05, 1.15); // snow enlarged AABB avoid clipping
+        } else {
+            float squash = clamp(impactStr*0.12, 0.0, 0.25);
+            ext = vec3(0.85+squash, 0.85-squash*0.35, 0.85+squash);
+        }
+        // 先保存单位局部位 (供 FS raymarch 一致归一化), 再施 ext 到裁剪空间
+        vec3 localUnit = mpos;
+        mpos *= ext;
+        // 雨丝体积域对齐速度方向
+        if(type==7u && splashW < 0.5){
+            if(vlen > 1.0){
+                vec2 dir = pVel.xy / vlen;
+                float ang = atan(dir.x, -dir.y);
+                float ca=cos(ang), sa=sin(ang);
+                vec3 p0 = mpos;
+                mpos = vec3(ca*p0.x + sa*p0.y, -sa*p0.x + ca*p0.y, p0.z);
+                localUnit = vec3(ca*localUnit.x + sa*localUnit.y, -sa*localUnit.x + ca*localUnit.y, localUnit.z);
+            }
+        }
+        // FS 在稳定单位盒 [-1,1] raymarch; 投影仍用 ext 后的 mpos
+        vLocalPos = localUnit * 2.0;
+    }
+
+    // === Roll/Pitch旋转 — 全类型通用 ===
+    // 需求来源: 粒子姿态旋转 — 叶子翻滚, 花瓣飘旋, 昆虫banking
+    // 数据来源: roll=p.rotation.x(绕Z轴=banking), pitch=p.rotation.y(绕X轴=俯仰)
+    // 原理: 先做pitch(绕X轴), 再做roll(绕Z轴)
+    //   昆虫: pitch和roll由CS计算为微弱banking值, 主要朝向由heading旋转处理
+    float cr=cos(roll),sr=sin(roll),cp=cos(pitch),sp=sin(pitch);
+    mat3 mx=mat3(1,0,0,0,cp,-sp,0,sp,cp);  // Rx(pitch)
+    mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);  // Rz(roll)
+    vec3 rp=mz*mx*mpos; vec3 rn=mz*mx*mnor;
+    vec3 rtan = mz*mx*vec3(1,0,0);
+    vec3 rbit = mz*mx*vec3(0,1,0);
+    // === 昆虫heading: 从速度方向计算身体朝向 ===
+    // 需求来源(消息#5518): 蝶/蜂/甲虫身体朝向飞行方向+头部45°朝上; 蜻蜓/豆娘身体与xz平面平行
+    //
+    // Mesh坐标系(particle_mesh.cpp行1089-1100确认): 
+    //   X=翅长(左右), Y=翅法线(上下/背), Z=身体纵轴
+    //   头 = -Z (远方), 尾 = +Z (近处)
+    //   (交换代码: old(x,y,z)→new(x,z,-y), old头=+Y→new z=-Y=-bodyLen→头=-Z)
+    //
+    // 目标: 将头(-Z)旋转到pVel(飞行速度方向)
+    //
+    // Step1 绕Y轴(yawH): 旋转XZ平面, 使头(-Z)对齐vel.xz水平投影方向
+    //   Ry(θ): x'=x*cos+z*sin, z'=-x*sin+z*cos
+    //   头(0,0,-1)经Ry(θ): x'=-sin(θ), z'=-cos(θ)
+    //   要使(-sin(θ),-cos(θ))方向=normalize(fwd.x,fwd.z)
+    //   → sin(θ)=-fwd.x/|fwd.xz|, cos(θ)=-fwd.z/|fwd.xz|
+    //   → θ=atan(-fwd.x, -fwd.z)
+    //   验证: fwd=(1,0,0)向右飞→θ=atan(-1,0)=-π/2→头: x'=-sin(-π/2)=1=+X ✓头朝右
+    //         fwd=(0,0,-1)向远处飞→θ=atan(0,1)=0→头保持-Z ✓
+    //
+    // Step2 绕X轴(pitchH): 旋转YZ平面, 抬高/降低头部
+    //   Rx(θ): y'=y*cos-z*sin, z'=y*sin+z*cos
+    //   头(0,0,-1)经Rx(θ): y'=sin(θ), z'=-cos(θ)
+    //   要头朝上(y'>0)→sin(θ)>0→θ>0
+    //   蝶/蜂/甲虫: pitchH = +0.7854(45°朝上) + velPitch(跟随垂直速度)
+    //   蜻蜓/豆娘: pitchH = velPitch (与xz平面平行, 无偏置)
+    if(type==16u){
+        vec3 fwd = pVel;
+        float fwdXZ = length(fwd.xz);
+        float fwdLen3D = length(fwd);
+        // 速度太小时使用默认方向(头朝-Z远方), 避免数值不稳定
+        // 注意: 蜻蜓悬停时速度小但不会完全为零(有微弱速度), heading仍能工作
+        if(fwdLen3D < 1.0){
+            // 低速时混合默认方向, 越慢越偏向默认(防抖动)
+            float blend = fwdLen3D / 1.0;  // 0→默认方向, 1→真实方向
+            fwd = mix(vec3(0.0, 0.0, -1.0), fwd / max(fwdLen3D, 0.001), blend);
+            fwdXZ = length(fwd.xz);
+            if(fwdXZ < 0.001) fwdXZ = 1.0;
+        }
+
+        int isv = clamp(int(texIdxF_early) - 148, 0, 9);
+
+        // 变换顺序: 先Pitch(局部俯仰)后Yaw(世界转向)!
+        // 原因: Pitch绕X轴旋转YZ分量, 对头(0,0,-1)产生Y分量(头朝上);
+        //       然后Yaw绕Y轴旋转XZ分量, 把头转到飞行水平方向.
+        //       如果先Yaw后Pitch, yaw后头的Y/Z=0, Rx不再产生Y偏移→头部不会朝上!
+
+        // Step1: Pitch — 绕X轴旋转, 抬高头部 (在yaw之前, 局部空间)
+        // 头(0,0,-1)经Rx(θ): y'=sin(θ), z'=-cos(θ)
+        // pitchH>0→y'>0→头朝上 ✓
+        float velPitch = atan(fwd.y, max(fwdXZ, 0.001));
+        float pitchH = velPitch;  // 基础: 跟随垂直速度
+        // 蝶/蜂/甲虫(isv!=6,7): 头部45°朝上偏置
+        // 炫彩蝶展示模式: 头不抬起, 俯视正对(头向上翅膀展平)
+        if(isv == 8 && uInsectDisplayMode > 0.5){
+            pitchH = 0.0;  // 展示: 头正对相机 (强制0, 不随速度俯仰 — 翅膀展平)
+        } else if(isv != 6 && isv != 7){
+            pitchH += 0.7854;  // +45°: 头朝上
+        }
+        // 限制俯仰范围: ±60°(防止翻转)
+        pitchH = clamp(pitchH, -1.0472, 1.0472);
+        float pca = cos(pitchH), psa = sin(pitchH);
+        // Rx(pitchH): y'=y*cos-z*sin, z'=y*sin+z*cos
+        float rpy_x = rp.y*pca - rp.z*psa;
+        float rpz_x = rp.y*psa + rp.z*pca;
+        rp = vec3(rp.x, rpy_x, rpz_x);
+        float rny_x = rn.y*pca - rn.z*psa;
+        float rnz_x = rn.y*psa + rn.z*pca;
+        rn = vec3(rn.x, rny_x, rnz_x);
+        float rty_x = rtan.y*pca - rtan.z*psa;
+        float rtz_x = rtan.y*psa + rtan.z*pca;
+        rtan = vec3(rtan.x, rty_x, rtz_x);
+        float rby_x = rbit.y*pca - rbit.z*psa;
+        float rbz_x = rbit.y*psa + rbit.z*pca;
+        rbit = vec3(rbit.x, rby_x, rbz_x);
+
+        // Step2: Yaw — 绕Y轴旋转, 头对齐vel.xz水平方向 (在世界空间)
+        // 头现在是(sin(pitchH), 0, -cos(pitchH)) (pitch后), Y不变
+        // Ry(θ): x'=x*cos+z*sin, z'=-x*sin+z*cos
+        // 要头水平投影方向=normalize(fwd.x,fwd.z) → θ=atan(-fwd.x, -fwd.z)
+        // 验证: 向右飞fwd=(1,0,0)→θ=atan(-1,0)=-π/2→头x'方向=+X ✓
+        float yawH = atan(-fwd.x, -fwd.z);
+        if(isv == 8 && uInsectDisplayMode > 0.5){
+            yawH = 0.0;  // 展示: 头朝-Z(相机), 不随速度转向 — 翅膀左右对称展开
+        }
+        float yca = cos(yawH), ysa = sin(yawH);
+        // Ry(yawH): x'=x*cos+z*sin, z'=-x*sin+z*cos
+        float rpx_y = rp.x*yca + rp.z*ysa;
+        float rpz_y = -rp.x*ysa + rp.z*yca;
+        rp = vec3(rpx_y, rp.y, rpz_y);
+        float rnx_y = rn.x*yca + rn.z*ysa;
+        float rnz_y = -rn.x*ysa + rn.z*yca;
+        rn = vec3(rnx_y, rn.y, rnz_y);
+        float rtx_y = rtan.x*yca + rtan.z*ysa;
+        float rtz_y = -rtan.x*ysa + rtan.z*yca;
+        rtan = vec3(rtx_y, rtan.y, rtz_y);
+        float rbx_y = rbit.x*yca + rbit.z*ysa;
+        float rbz_y = -rbit.x*ysa + rbit.z*yca;
+        rbit = vec3(rbx_y, rbit.y, rbz_y);
+    }
+
+    // === 相机俯仰旋转(camPitch): 绕X轴旋转Y/Z ===
+    // 需求来源: 视角参数(uViewAngle)控制俯视/平视/仰视 — camPitchAng在行3018-3027计算
+    // 数据来源: camPitchAng(float, 0=平视, ±π/2=俯/仰视)
+    // 原理: 绕X轴旋转矩阵 Rx(camPitchAng)作用于Y/Z分量:
+    //   y' = y*cos - z*sin, z' = y*sin + z*cos
+    //   新坐标系下(翅膀XZ平面, 法线+Y, 身体轴+Z):
+    //   平视(0°): 不旋转 → 翅膀水平(XZ平面), 从侧面看到上下扇动
+    //   俯视(+90°): +Y(翅法线)→+Z(朝相机), +Z(头)→-Y(朝下) → 看到背部展开面
+    //   仰视(-90°): +Y(翅法线)→-Z(远离), +Z(头)→+Y(朝上) → 看到腹部
+    // 正确性: rp/rn/rtan/rbit全部用同一旋转矩阵, 保持空间一致性
+    {
+        float cca=cos(camPitchAng), csa=sin(camPitchAng);
+        // 位置
+        float ry = rp.y*cca - rp.z*csa;
+        float rz = rp.y*csa + rp.z*cca;
+        rp = vec3(rp.x, ry, rz);
+        // 法线
+        float rny = rn.y*cca - rn.z*csa;
+        float rnz = rn.y*csa + rn.z*cca;
+        rn = vec3(rn.x, rny, rnz);
+        // 切线
+        float t_y = rtan.y*cca - rtan.z*csa;
+        float t_z = rtan.y*csa + rtan.z*cca;
+        rtan = vec3(rtan.x, t_y, t_z);
+        // 副切线
+        float b_y = rbit.y*cca - rbit.z*csa;
+        float b_z = rbit.y*csa + rbit.z*cca;
+        rbit = vec3(rbit.x, b_y, b_z);
+    }
+    // 炫彩蝶展示模式(uInsectDisplayMode=1): mesh质心居中补偿, 正式飞行(0)不受影响
+    // (头向上展平姿态下质心偏上偏右, 实测 mesh偏移 +0.28,+1.33)
+    if(uInsectDisplayMode > 0.5 && type == 16u){
+        int isvDisp = clamp(int(texIdxF_early) - 148, 0, 9);
+        if(isvDisp == 8){
+            rp.xy += vec2(0.28, 1.33);
+        }
+    }
+    vNormalVS = rn;
+    vTangentVS = rtan;
+    vBitangentVS = rbit;
+    vInitLife = initLife;
+    vImpact = length(impactDir) > 0.01 ? normalize(impactDir) : vec2(0.0);
+    vImpactStr = impactStr;
+    // 体积粒子禁止随 Z 放大冲镜 (旧 depthF 会让靠近镜头的团块遮满屏)
+    bool isVol=(type==6u||type==7u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u);
+    float dF=isVol ? 1.0 : (1.0+pos.z*0.001);
+    float screenScale = uScreenSize.y / 1080.0;
+    if(isVol) screenScale = mix(1.0, screenScale, 0.35);
+    float sizeMul = 1.0;
+    if(type==7u){
+        if(splashW >= 1.5) sizeMul = 1.2;       // 同独立水波
+        else if(splashW >= 0.5) sizeMul = 0.345; // 同独立水花(缩小后)
+        else sizeMul = 1.15;
+    }
+    if(type==9u) sizeMul = 1.35;
+    if(type==10u) sizeMul = 1.55;
+    if(type==11u){
+        // 云雾: 补偿 volCloudCore 可见半径 (~0.58) 和 ext.x
+        // 目标: 可见云宽 = 2 * paramSize
+        // 可见全宽 ≈ 0.58 * volExtX * size = 2 * paramSize → sizeMul = 2/(0.58*volExtX)
+        sizeMul = 2.0 / (0.58 * volExtX);
+    }
+    if(type==12u){
+        // v58烟雾: 统一按云雾基准补偿(ext=1.0), per-variant宽窄由volCloudCore scl控制
+        // (旧公式ext=0.44时sizeMul=7.85→粒子3447px巨淡不可见; ext=1.35时反而小)
+        sizeMul = 2.0 / 0.58;
+    }
+    if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
+    if(type==15u) sizeMul = 1.2;
+    if(type==6u){
+        // 蓬松度轻微影响尺寸; 默认 sizeBase=60
+        float fluff=clamp(uTypeVfx[6].x,0.0,1.5);
+        sizeMul=mix(0.85,1.25,fluff/1.5);
+    }
+    if(type==8u){
+        int hv=clamp(int(texIdxF)-82,0,9);
+        float hs[10]=float[10](1.00,0.85,1.10,0.95,1.25,0.55,1.40,0.80,1.05,1.00);
+        sizeMul = 0.29 * hs[hv]; // 缩小80% (原1.45)
+    }
+    if(type==16u){
+        // 昆虫: 每种variant有独立mesh, 不需要额外缩放
+        sizeMul = 1.0;
+        // 出生scale-up + 死亡scale-down: 固定0.66秒
+        // 淡入: 从0.3倍→1.0倍(0.66秒), 淡出: 从1.0倍→0.3倍(最后0.66秒)
+        float ageSecVS = (1.0 - vLifeRatio) * initLife;
+        float remainSecVS = vLifeRatio * initLife;
+        float birthScale = smoothstep(0.0, 0.66, ageSecVS);
+        float deathScale = smoothstep(0.0, 0.66, remainSecVS);
+        float fadeScale = birthScale * deathScale;
+        sizeMul *= mix(0.3, 1.0, fadeScale);
+    }
+    if(isVol){
+        float cap=64.0;
+        if(type==7u){
+            if(splashW < 0.5) cap=28.0;
+            else if(splashW < 1.5) cap=32.0; // 雨配套水花可见 (size~70*0.345)
+            else cap=130.0; // 同独立水波
+        }
+        else if(type==9u) cap=150.0;
+        else if(type==10u) cap=160.0;
+        else if(type==11u||type==12u) cap=2500.0; // 允许 sizeMul 补偿后的大尺寸
+        else if(type==15u) cap=130.0;
+        else if(type==14u) cap=26.0; // 原 88, 减小70%
+        else if(type==6u) cap=120.0;
+        size = min(size * sizeMul, cap);
+    } else size *= sizeMul;
+    // === Phase1: 真正的3D透视投影 ===
+    // 需求来源: 昆虫3D模型需要透视效果(近大远小), 不是正交投影
+    // 数据来源: pos(粒子位置, 已含camPitch深度偏移), rp(mesh顶点偏移, 已含flap+roll/pitch+camPitch旋转)
+    //           size(粒子尺寸), screenScale(屏幕缩放, 基准1080p)
+    // 原理: 世界空间合成 worldPos = pos + rp*size, 然后透视除法
+    //   cameraDist = screenH*2: 相机距离(像素), 提供有效透视(Z=±500时persp=0.81~1.30, 近大远小明显)
+    //   viewZ = cameraDist - worldPos.z: 视图空间深度(正值=在相机前方)
+    //   persp = focalLen / viewZ: 透视缩放因子(近大远小)
+    //   screenPos = worldPos.xy * persp: 透视投影后的屏幕坐标
+    // 正确性: pos和rp均已含camPitch旋转 → worldPos在"相机对齐空间" → 透视投影正确
+    if(!isVol){
+        // === 光晕溢出pass: isv>=8发光昆虫放大mesh (uHaloPass=1) ===
+        // mesh顶点向外扩展1.4倍, 产生mesh外光晕像素 (非additive, over blend)
+        // v3: 1.8→1.4 (风主: 溢出太多需减半)
+        vec3 rpHalo = rp;
+        if(uHaloPass == 1 && type == 16u){
+            int isvH = clamp(int(texIdxF) - 148, 0, 9);
+            if(isvH >= 8){
+                // 只放大翅膀(X/Y平面), 不放大Z避免前后穿透
+                rpHalo.xy *= 1.4;
+                rpHalo.z *= 0.9;
+            }
+        }
+        // 世界空间顶点: 粒子位置 + mesh偏移 * size
+        vec3 worldPos = vec3(pos.x + rpHalo.x * size * screenScale,
+                             pos.y + rpHalo.y * size * screenScale,
+                             pos.z + rpHalo.z * size * screenScale);
+        float cameraDist = uScreenSize.y * 2.0;  // 相机距离(像素) — 较近以增强Z方向透视感
+        float focalLen   = uScreenSize.y * 2.0;  // 焦距(像素)
+        // 视图空间Z (正值=在相机前方, 负值=在相机后方应被裁剪)
+        float viewZ = cameraDist - worldPos.z;
+        // 接近镜头淡出: viewZ太小时(靠近相机)平滑淡出, 避免突然消失
+        vNearFade = smoothstep(cameraDist * 0.05, cameraDist * 0.15, viewZ);
+        viewZ = max(viewZ, cameraDist * 0.08);  // 防止除零和透视反转
+        // 视图空间位置 (供FS dFdx/dFdy计算真实面法线和透视校正)
+        vec3 viewPos = vec3(worldPos.x, worldPos.y, viewZ);
+        vLocalPos = viewPos;
+        // 透视除法: 屏幕坐标 = 世界XY × (焦距/深度)
+        float persp = focalLen / viewZ;
+        vec2 screenPos = worldPos.xy * persp;
+        // NDC深度: 映射viewZ到[0,1], 用于深度排序
+        float depthNDC = clamp(1.0 - viewZ / (cameraDist * 2.0), 0.0, 0.99);
+        gl_Position = vec4(screenPos / (uScreenSize * 0.5), depthNDC * 2.0 - 1.0, 1.0);
+    } else {
+    // === 体积粒子: raymarch投影 (保持旧逻辑) ===
+    vNearFade = 1.0;  // 体积粒子不做接近镜头淡出
+    float perspStrength = 0.05;
+    float worldZPersp = pos.z * 0.0005f;
+    float perspFactor = 1.0 / (1.0 + worldZPersp + rp.z * perspStrength);
+    vec2 sp2 = pos.xy + rp.xy * size * dF * perspFactor * screenScale;
+    float meshZContrib = rp.z * size * 0.08;
+    float depthNDC=clamp((pos.z + meshZContrib)*0.0005,0.0,0.99);
+    gl_Position=vec4(sp2/(uScreenSize*0.5),depthNDC*2.0-1.0,1.0);
+    }
+vUV=muv; vTexIdx=int(particleData[base+17]);
+ float hue=particleData[base+18],lit=particleData[base+19];
+float alpha=particleData[base+20];
+// hue<0: 随机模型 → 贴图经典色 (禁止 (-1,1,1) 伪青蓝)
+if(hue < 0.0){
+vAtlasColor=1;
+// 风主钦定: 炫彩蝶(isv==8, vTexIdx==156)默认初始颜色 = 紫色 C834F5
+// (meshClassicRGB(16) 是通用昆虫蓝, 不适合炫彩蝶; 小精灵isv9默认走纹理黄色)
+if(type==16u && vTexIdx==156){
+    vColor=vec4(200.0/255.0, 52.0/255.0, 245.0/255.0, alpha);
+}else{
+    vColor=vec4(meshClassicRGB(type),alpha);
+}
+}else{
+vAtlasColor=0;
+// typeColor.z 编码: 整数部分=hue, 小数部分=saturation override
+float satOverride = fract(hue);
+hue = floor(hue);
+float sat=0.8;
+if(type==0u)sat=0.7;else if(type==1u)sat=0.8;else if(type==2u)sat=0.22;
+else if(type==3u)sat=0.12;else if(type==4u)sat=0.95;else if(type==5u)sat=0.95;
+else if(type==6u)sat=0.0;else if(type==7u)sat=0.04;else if(type==8u)sat=0.03;
+else if(type==9u)sat=0.85;else if(type==10u)sat=0.95;else if(type==11u)sat=0.04;
+else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
+ else if(type==14u||type==15u)sat=0.45;
+ else if(type==16u)sat=0.80;
+ if(satOverride > 0.001) sat = satOverride;
+ // 云雾: L=1 时 HSL 无色相; 有饱和度时压低 L 让自定义色可见
+ float litUse=lit;
+ if((type==11u||type==12u) && sat>0.04) litUse=min(lit, 0.78);
+ vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,litUse,sat)*(1.0+litUse*0.35),alpha);
+}
+// v40: 方向光照 — 从per-type uTypeLight读取(roll°,pitch°,strength)
+// 默认(0,0,1)→ L=normalize(0.3,0.4,0.8) 保持原始look
+{
+    vec4 lightParams = uTypeLight[min(type, 16u)];
+    float rollRad  = radians(lightParams.x);
+    float pitchRad = radians(lightParams.y);
+    float lStr     = clamp(lightParams.z, 0.0, 2.0);
+    vec3 Lbase = vec3(0.3, 0.4, 0.8);
+    float cr = cos(rollRad), sr = sin(rollRad);
+    vec3 Lr = vec3(cr*Lbase.x - sr*Lbase.y, sr*Lbase.x + cr*Lbase.y, Lbase.z);
+    float cp = cos(pitchRad), sp = sin(pitchRad);
+    vec3 L = normalize(vec3(Lr.x, Lr.y*cp - Lr.z*sp, Lr.y*sp + Lr.z*cp));
+    // 光照强度: 0=几乎纯黑(0.08环境光), 1=默认(0.30环境+0.70方向), 2=强光
+    float ambient = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0));
+    float dirAmt = lStr * 0.70;
+    vLight = ambient + max(0.0, dot(rn, L)) * dirAmt;
+}
+// vRim: 掠射角因子 — 供FS各向异性和复眼高光使用
+// 需求来源: 各向异性需要掠射角信息; 复眼需要边缘高光
+// 数据来源: rn(VS中已含flap+roll/pitch+camPitch旋转的法线), V=(0,0,1)(视线方向)
+// 原理: 法线正对相机(法线z≈1)→dot≈1→rim≈0(正面无散射);
+//       法线侧对相机(法线z≈0)→dot≈0→rim≈1(掠射角散射强)
+// 正确性: rn已含camPitch旋转 → 平视时翅法线≈(0,0,1)→rim≈0;
+//         俯视时camPitch把翅法线旋转→z减小→rim增大 → 掠射角散射增强 ✓
+vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),2.0);
+// v41: 各向异性改用屏幕空间面法线, 不再需要VS传法线
+// vNormal = rn; // (removed)
+ vGlow=0.0;
+ if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
+ else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=0.0;
+ // 昆虫: vfxB控制所有种类发光强度. 虚幻种类(isv>=8)默认1.0, 其他种类默认0
+ else if(type==16u){
+   int isv=clamp(int(texIdxF)-148,0,9);
+   float userGlow = clamp(uTypeVfx[16].y, 0.0, 1.5);
+   if(userGlow > 0.001) vGlow = userGlow;  // 用户设置了发光强度 → 所有种类都发光
+   else if(isv >= 8) vGlow = 1.0;          // 无设置时, 仅虚幻种类默认发光
+ }
+ vType=type;
+ // === 闪烁: 只对发光类型生效 ===
+ float blinkFreq=0.0;
+ if(type==4u)blinkFreq=3.0;else if(type==5u)blinkFreq=1.5;
+ else if(type==9u)blinkFreq=3.5; // 轻闪, 禁止整段灭灯
+ // Fire: 体积噪声自带闪烁, 禁止硬 blink 导致狂闪/验收抓黑帧
+ else if(type==13u)blinkFreq=4.0;
+ if(blinkFreq>0.5){
+ float phase=fract(sin(seed*0.013)*43758.5453)*6.2831853;
+ float bt=uTime*6.2831853;
+ float blinkRaw=sin(blinkFreq*bt+phase)*0.6+sin(blinkFreq*2.7*bt+phase*1.3)*0.4;
+ vBlink=0.3+0.7*(0.5+0.5*blinkRaw);
+ }else{
+ vBlink=1.0;
+ }
+}

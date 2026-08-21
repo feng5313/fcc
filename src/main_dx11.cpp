@@ -51,6 +51,7 @@
 #ifdef _WIN32
 #include "dx11_context.h"
 #include "dx11_ripples.h"
+#include "shader_manager.h"  // #1632: shader 外部化+热重载
 #include "fx_curve_mask.h"
 #include "platform_win32.h"
 #include "desktop_wallpaper.h"
@@ -2002,6 +2003,20 @@ int main(int argc, char **argv) {
   static int s_partAsyncFbW = 0, s_partAsyncFbH = 0;
   // 主线程收尾: 1=apply 2=interop 3=water/warmUp 4=done
   static int s_partFinishStage = 0;
+  // #1632: 粒子热重载访问器 (局部 static → 文件级桥接; registerGroup 需无捕获函数指针)
+  struct ParticleHotReloadAccess {
+    GLFWwindow** ctx; bool* initDone; int* finishStage;
+  };
+  static ParticleHotReloadAccess s_partAccess{&glParticleCtx, &s_particleInitDone, &s_partFinishStage};
+  static auto fccParticlesHotReloadImpl = []() {
+    if (!*s_partAccess.ctx || !*s_partAccess.initDone ||
+        *s_partAccess.finishStage < 4)
+      return;
+    if (!particles::g_particleSystem) return;
+    glfwMakeContextCurrent(*s_partAccess.ctx);
+    particles::g_particleSystem->reloadPrograms();
+    glfwMakeContextCurrent(nullptr);
+  };
 
   auto kickParticleInitAsync = [&](bool openPanel, bool wantWater) {
     if (s_particleInitDone && particles::g_particleUI) {
@@ -2175,6 +2190,31 @@ int main(int argc, char **argv) {
     }
     glfwMakeContextCurrent(nullptr);
   };
+
+  // ---- #1632: shader 热重载组注册 (res/shaders 运行期修改 → 自动重编) ----
+  // pollHotReload 在主循环每帧调用 (内部节流500ms);
+  // 回调在主线程执行: DX11组直接重建; particles组先 MakeCurrent 再重建。
+  {
+    shaderMgr::init();
+    shaderMgr::registerGroup("render", [](void*) {
+      render::dx11ReloadRenderShaders();
+      dx11HoldPipelineReload();
+    }, nullptr);
+    shaderMgr::registerGroup("dx11-hold", [](void*) {
+      dx11HoldPipelineReload();
+    }, nullptr);
+    shaderMgr::registerGroup("ripples", [](void*) {
+      // ripples 无注册回调: ensureShaders() 每帧检查 shaderMgr::version() 自动重建
+    }, nullptr);
+    shaderMgr::registerGroup("softbody", [](void*) {
+      sbgpu::reloadShadersGPU();
+    }, nullptr);
+    // particles 组: GL context 需 MakeCurrent; 局部 static 变量经 lambda
+    // 桥接 (无捕获 → 可转函数指针)
+    shaderMgr::registerGroup("particles", [](void*) {
+      fccParticlesHotReloadImpl();
+    }, nullptr);
+  }
 
   // ---- SR 超分辨率引擎 ----
   double tBackendEnd = platformGetTime();
@@ -2536,6 +2576,9 @@ int main(int argc, char **argv) {
     tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
     tMesh = tPart = tImGui = 0;
     tPump = tInput = tCursor = tPre = tPending = tNav = tDxBegin = 0;
+
+    // #1632: shader 热重载检测 (内部节流500ms; 变化时主线程回调各组重建)
+    shaderMgr::pollHotReload();
 
     // ── auto-test: 昆虫粒子渲染验证 ──
     // 等待粒子系统就绪后, 用 renderSingleParticleToPixels 渲染炫彩蝶/小精灵,

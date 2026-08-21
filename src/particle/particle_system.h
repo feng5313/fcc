@@ -481,6 +481,10 @@ public:
     /// 预编译全屏雨 shader (供 --gen-gl-shader-cache 等离线场景调用)
     void ensureRainShader();
 
+    /// #1632: 热重载 — 用新源码重建全部 GL program (SSBO/纹理全部保留)。
+    /// 必须在持有 GL context 的线程调用。新编译失败时保留旧 program。
+    void reloadPrograms();
+
 private:
     bool initialized_ = false;
     int screenW_ = 1920, screenH_ = 1080;

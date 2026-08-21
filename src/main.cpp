@@ -15,6 +15,7 @@
 #include "image_list.h"
 #include "media_api.h"
 #include "render_backend.h"
+#include "shader_manager.h"  // #1632: shader 外部化+热重载
 #include "dx11_context.h" // DX11 Present (FCC_USE_DX11模式)
 #include "particle/particle_ui.h"
 #include "softbody.h"
@@ -485,6 +486,19 @@ int main(int argc, char **argv) {
            (void*)g_hwnd, g_hwnd?(int)IsWindow(g_hwnd):-1, (int)g_viewer.dimsLoaded);
   static double s_lastFrameTime = 0;
   static int s_frameCount = 0;
+  // #1632: shader 热重载组注册 (GL后端模式; particles组由粒子系统自身MakeCurrent)
+  {
+    shaderMgr::init();
+    shaderMgr::registerGroup("gl-backend", [](void*) {
+      // GL后端 program 重建 (本线程已持有 GL context — main.cpp 主线程即 GL 线程)
+      extern void glBackendReloadShadersForHotReload();
+      glBackendReloadShadersForHotReload();
+    }, nullptr);
+    shaderMgr::registerGroup("particles", [](void*) {
+      extern void glParticlesReloadForHotReload();
+      glParticlesReloadForHotReload();
+    }, nullptr);
+  }
   while (!glfwWindowShouldClose(g_window)) {
     double frameStart = glfwGetTime();
 
@@ -496,6 +510,9 @@ int main(int argc, char **argv) {
     glfwPollEvents();
     if (g_viewer.shouldExit)
       break;
+
+    // #1632: shader 热重载检测 (内部节流500ms)
+    shaderMgr::pollHotReload();
 
     if (g_viewer.images.pollAsyncSort())
       g_viewer.needsUpdate = true;

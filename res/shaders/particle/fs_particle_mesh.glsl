@@ -1,0 +1,2575 @@
+#version 430 core
+in vec2 vUV; in vec4 vColor; flat in int vTexIdx;
+in float vLifeRatio; in float vGlow; in float vLight; in float vRim;
+in float vBlink;
+in float vNearFade;   // v51: 接近镜头淡出因子
+flat in uint vType;
+flat in int vAtlasColor;
+in vec3 vLocalPos;
+in vec3 vNormalVS;     // v50: 顶点法线(视图空间)
+in vec3 vTangentVS;    // 切线(视图空间)
+in vec3 vBitangentVS;  // 副切线(视图空间)
+in float vSplash;
+in vec3 vVel;
+in float vSeed;
+in float vAge;
+in float vInitLife;
+in vec2 vImpact;
+in float vImpactStr;
+// (v41: vNormal已移除, 各向异性用屏幕空间面法线)
+uniform sampler2D uTextureAtlas;
+uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
+uniform float uTime;
+uniform vec4 uTypeVfx[17]; // 含type16昆虫
+// per-type 光照/各向异性/法线/风力参数 (替代全局uniform, 实现per-emitter独立性)
+uniform vec4 uTypeLight[17];      // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
+uniform vec4 uTypeAniso[17];    // [anisoR, anisoG, anisoB, anisoStrength]
+uniform vec4 uTypeNormalWind[17]; // [normalMapEnabled(0/1), normalStrength, breezeScale, airwaveScale]
+uniform vec2 uScreenSize;
+uniform vec4 uAniso; // v37: 各向异性 (xyz=颜色, w=强度, 0=关)
+uniform int uUseNormalMap = 1; // 法线贴图开关: 1=开(默认), 0=关
+uniform float uNormalStrength = 0.3; // 法线贴图强度: 0~1, 默认0.3
+uniform int uDebugMode = 0; // 0=正常, 1=只输出diffuse, 2=只输出specular, 3=只输出normal_rgb, 4=只输出aniso
+uniform int uTestFlags = 0; // auto-test调试标志: bit1=关闭身体(仅翅膀)
+uniform int uHaloPass = 0; // 1=光晕溢出pass(放大mesh输出halo色), 0=正常翅膀
+// 全局方向光照: x=roll角(0-360), y=pitch角(0-360), z=强度(0=无, 1=默认, 2=强)
+uniform vec3 uLightDir = vec3(0.0, 0.0, 1.0);
+uniform vec3 uEnvAmbient = vec3(0.15, 0.15, 0.15); // 全局环境光颜色(图片平均色)
+uniform float uEnvAmbientCoef = 1.0; // 环境光系数(0~2, 用户控制)
+uniform vec3 uLtGlow;
+uniform sampler2D uSceneTex;
+uniform int uHasScene; // 1=可采样背景做真折射
+uniform int uSceneUVMode; // 0=全屏UV, 1=图片UV(uImgRect)
+uniform vec4 uImgRect; // FBO 像素: left, bottom, width, height (gl_FragCoord 空间)
+uniform sampler2D uAtmosMask;
+uniform int uAtmosMode;
+uniform int uMaskUvLocal;
+uniform vec2 uAtmosCenter;
+uniform vec2 uAtmosDisp;
+uniform vec2 uAtmosCosSin;
+uniform sampler2D uPerlinNormalTex; // 预生成Perlin法线贴图 (256x256, RGBA: R=height, G=dhdx, B=dhdy)
+out vec4 fragColor;
+vec3 fshsl(float h,float l,float s){
+ float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
+ vec3 rgb;
+ if(h<1.0/6.0)rgb=vec3(C,X,0);else if(h<2.0/6.0)rgb=vec3(X,C,0);
+ else if(h<3.0/6.0)rgb=vec3(0,C,X);else if(h<4.0/6.0)rgb=vec3(0,X,C);
+ else if(h<5.0/6.0)rgb=vec3(X,0,C);else rgb=vec3(C,0,X);
+ return rgb+M;
+}
+
+// === Worley 2D noise (GPU程序化纹理: 鳞片/斑点/细胞结构) ===
+// 返回 vec2(F1, F2): F1=最近特征点距离, F2=第二近
+vec3 worleyPermute(vec3 x){ return mod((34.0*x+1.0)*x, 289.0); }
+vec2 worley2D(vec2 P, float jitter){
+  float K=0.142857142857, Ko=0.428571428571;
+  vec2 Pi=mod(floor(P),289.0);
+  vec2 Pf=fract(P);
+  vec3 oi=vec3(-1.0,0.0,1.0);
+  vec3 of=vec3(-0.5,0.5,1.5);
+  vec3 px=worleyPermute(Pi.x+oi);
+  vec3 p=worleyPermute(px.x+Pi.y+oi);
+  vec3 ox=fract(p*K)-Ko; vec3 oy=mod(floor(p*K),7.0)*K-Ko;
+  vec3 dx=Pf.x+0.5+jitter*ox; vec3 dy=Pf.y-of+jitter*oy;
+  vec3 d1=dx*dx+dy*dy;
+  p=worleyPermute(px.y+Pi.y+oi);
+  ox=fract(p*K)-Ko; oy=mod(floor(p*K),7.0)*K-Ko;
+  dx=Pf.x-0.5+jitter*ox; dy=Pf.y-of+jitter*oy;
+  vec3 d2=dx*dx+dy*dy;
+  p=worleyPermute(px.z+Pi.y+oi);
+  ox=fract(p*K)-Ko; oy=mod(floor(p*K),7.0)*K-Ko;
+  dx=Pf.x-1.5+jitter*ox; dy=Pf.y-of+jitter*oy;
+  vec3 d3=dx*dx+dy*dy;
+  vec3 d1a=min(d1,d2); d2=max(d1,d2);
+  d2=min(d2,d3); d1=min(d1a,d2); d2=max(d1a,d2);
+  d1.xy=(d1.x<d1.y)?d1.xy:d1.yx;
+  d1.xz=(d1.x<d1.z)?d1.xz:d1.zx;
+  d1.yz=min(d1.yz,d2.yz); d1.y=min(d1.y,d1.z); d1.y=min(d1.y,d2.x);
+  return sqrt(d1.xy);
+}
+
+// === Worley 3D noise (体积噪声: 烟雾/云层扰动) ===
+vec2 worley3D(vec3 P, float jitter){
+  float K=0.142857142857, Ko=0.428571428571;
+  float K2=0.020408163265306, Kz=0.166666666667, Kzo=0.416666666667;
+  vec3 Pi=mod(floor(P),289.0);
+  vec3 Pf=fract(P)-0.5;
+  vec3 Pfx=Pf.x+vec3(1.0,0.0,-1.0);
+  vec3 Pfy=Pf.y+vec3(1.0,0.0,-1.0);
+  vec3 Pfz=Pf.z+vec3(1.0,0.0,-1.0);
+  vec3 p=worleyPermute(Pi.x+vec3(-1.0,0.0,1.0));
+  vec3 p1=worleyPermute(p+Pi.y-1.0); vec3 p2=worleyPermute(p+Pi.y);
+  vec3 p3=worleyPermute(p+Pi.y+1.0);
+  vec3 p11=worleyPermute(p1+Pi.z-1.0); vec3 p12=worleyPermute(p1+Pi.z);
+  vec3 p13=worleyPermute(p1+Pi.z+1.0);
+  vec3 p21=worleyPermute(p2+Pi.z-1.0); vec3 p22=worleyPermute(p2+Pi.z);
+  vec3 p23=worleyPermute(p2+Pi.z+1.0);
+  vec3 p31=worleyPermute(p3+Pi.z-1.0); vec3 p32=worleyPermute(p3+Pi.z);
+  vec3 p33=worleyPermute(p3+Pi.z+1.0);
+  vec3 ox11=fract(p11*K)-Ko; vec3 oy11=mod(floor(p11*K),7.0)*K-Ko; vec3 oz11=floor(p11*K2)*Kz-Kzo;
+  vec3 ox12=fract(p12*K)-Ko; vec3 oy12=mod(floor(p12*K),7.0)*K-Ko; vec3 oz12=floor(p12*K2)*Kz-Kzo;
+  vec3 ox13=fract(p13*K)-Ko; vec3 oy13=mod(floor(p13*K),7.0)*K-Ko; vec3 oz13=floor(p13*K2)*Kz-Kzo;
+  vec3 ox21=fract(p21*K)-Ko; vec3 oy21=mod(floor(p21*K),7.0)*K-Ko; vec3 oz21=floor(p21*K2)*Kz-Kzo;
+  vec3 ox22=fract(p22*K)-Ko; vec3 oy22=mod(floor(p22*K),7.0)*K-Ko; vec3 oz22=floor(p22*K2)*Kz-Kzo;
+  vec3 ox23=fract(p23*K)-Ko; vec3 oy23=mod(floor(p23*K),7.0)*K-Ko; vec3 oz23=floor(p23*K2)*Kz-Kzo;
+  vec3 ox31=fract(p31*K)-Ko; vec3 oy31=mod(floor(p31*K),7.0)*K-Ko; vec3 oz31=floor(p31*K2)*Kz-Kzo;
+  vec3 ox32=fract(p32*K)-Ko; vec3 oy32=mod(floor(p32*K),7.0)*K-Ko; vec3 oz32=floor(p32*K2)*Kz-Kzo;
+  vec3 ox33=fract(p33*K)-Ko; vec3 oy33=mod(floor(p33*K),7.0)*K-Ko; vec3 oz33=floor(p33*K2)*Kz-Kzo;
+  #define WDIST(a,b,c) (a*a+b*b+c*c)
+  vec3 d11=vec3(WDIST(Pfx+jitter*ox11,Pfy.x+jitter*oy11,Pfz.x+jitter*oz11));
+  vec3 d12=vec3(WDIST(Pfx+jitter*ox12,Pfy.x+jitter*oy12,Pfz.y+jitter*oz12));
+  vec3 d13=vec3(WDIST(Pfx+jitter*ox13,Pfy.x+jitter*oy13,Pfz.z+jitter*oz13));
+  vec3 d21=vec3(WDIST(Pfx+jitter*ox21,Pfy.y+jitter*oy21,Pfz.x+jitter*oz21));
+  vec3 d22=vec3(WDIST(Pfx+jitter*ox22,Pfy.y+jitter*oy22,Pfz.y+jitter*oz22));
+  vec3 d23=vec3(WDIST(Pfx+jitter*ox23,Pfy.y+jitter*oy23,Pfz.z+jitter*oz23));
+  vec3 d31=vec3(WDIST(Pfx+jitter*ox31,Pfy.z+jitter*oy31,Pfz.x+jitter*oz31));
+  vec3 d32=vec3(WDIST(Pfx+jitter*ox32,Pfy.y+jitter*oy32,Pfz.y+jitter*oz32));
+  vec3 d33=vec3(WDIST(Pfx+jitter*ox33,Pfy.z+jitter*oy33,Pfz.z+jitter*oz33));
+  #undef WDIST
+  vec3 d1a=min(d11,d12); d12=max(d11,d12);
+  d11=min(d1a,d13); d13=max(d1a,d13); d12=min(d12,d13);
+  vec3 d2a=min(d21,d22); d22=max(d21,d22);
+  d21=min(d2a,d23); d23=max(d2a,d23); d22=min(d22,d23);
+  vec3 d3a=min(d31,d32); d32=max(d31,d32);
+  d31=min(d3a,d33); d33=max(d3a,d33); d32=min(d32,d33);
+  vec3 da=min(d11,d21); d21=max(d11,d21);
+  d11=min(da,d31); d31=max(da,d31);
+  d11.xy=(d11.x<d11.y)?d11.xy:d11.yx;
+  d11.xz=(d11.x<d11.z)?d11.xz:d11.zx;
+  d12=min(d12,d21); d12=min(d12,d22); d12=min(d12,d31); d12=min(d12,d32);
+  d11.yz=min(d11.yz,d12.xy); d11.y=min(d11.y,d12.z); d11.y=min(d11.y,d11.z);
+  return sqrt(d11.xy);
+}
+
+// === 参数化循环Worley: 用于炫彩发光蝶等动态效果 ===
+// density: 细胞密度(越大越密)
+// time: 时间(秒)
+// period: 循环周期(秒), 0=不循环
+// speed: 变化速度倍率
+// 返回 vec2(F1, F2)
+// 无缝循环实现: 4相位偏移+双线性混合 (cross-fade) —
+//   在周期内取4个等距相位点的worley值, 按循环位置加权混合,
+//   保证 t=0 与 t=period 结果完全一致 (无缝循环)
+vec2 worleyAnim2D(vec2 uv, float density, float time, float period){
+  float jit = 1.0;
+  if(period > 0.01){
+    float phase = fract(time / period);  // 0~1 循环位置
+    // 4个相位点的偏移 (等距分布在周期内)
+    float off[4] = float[4](0.0, 0.25, 0.5, 0.75);
+    // 每个相位点的UV偏移: 沿圆形轨迹 (连续变化)
+    vec2 offs[4];
+    for(int i=0;i<4;i++){
+      float a = off[i] * 6.2831853;
+      offs[i] = vec2(cos(a), sin(a)) * 0.35 + vec2(off[i], off[i]*0.5) * 0.25;
+    }
+    // 计算4个相位点的worley值
+    vec2 w0 = worley2D((uv + offs[0]) * density, jit);
+    vec2 w1 = worley2D((uv + offs[1]) * density, jit);
+    vec2 w2 = worley2D((uv + offs[2]) * density, jit);
+    vec2 w3 = worley2D((uv + offs[3]) * density, jit);
+    // 双线性混合: 相邻两个相位点按距离加权
+    float fp = phase * 4.0;  // 0~4
+    int i0 = int(floor(fp)) % 4;
+    int i1 = (i0 + 1) % 4;
+    float t = fract(fp);
+    vec2 wi0 = (i0==0?w0:(i0==1?w1:(i0==2?w2:w3)));
+    vec2 wi1 = (i1==0?w0:(i1==1?w1:(i1==2?w2:w3)));
+    // 平滑插值: 用smoothstep避免线性拐点
+    float st = t * t * (3.0 - 2.0 * t);
+    return mix(wi0, wi1, st);
+  }
+  // 非循环: 线性偏移
+  vec2 offset = vec2(time*0.1, time*0.08);
+  return worley2D((uv + offset) * density, jit);
+}
+
+// === FBM Worley: 多频段叠加, 产生更丰富纹理 ===
+// 返回FBM叠加后的F1值 (范围近似[0,1.5])
+float worleyFBM(vec2 uv, float density, int octaves){
+  float sum = 0.0;
+  float amp = 1.0, freq = 1.0, norm = 0.0;
+  float jit = 1.0;
+  for(int i=0;i<octaves;i++){
+    vec2 w = worley2D(uv * freq * density, jit);
+    sum += amp * w.x;
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.0;
+  }
+  return sum / norm;
+}
+
+
+// === 参数化连续Worley: jitter可控, 连续变化 ===
+// density: 细胞密度, jitter: 特征点抖动(0=规则网格, 1=完全随机)
+// returns vec2(F1, F2)
+vec2 worleyParam(vec2 uv, float density, float jitter){
+  return worley2D(uv * density, clamp(jitter, 0.0, 1.0));
+}
+
+vec2 fragToImageUv(){
+  if(uMaskUvLocal != 0){
+    return vec2(gl_FragCoord.x / max(uScreenSize.x, 1.0),
+                1.0 - gl_FragCoord.y / max(uScreenSize.y, 1.0));
+  }
+  float sx = gl_FragCoord.x;
+  float sy = uScreenSize.y - gl_FragCoord.y;
+  float dx = sx - uAtmosCenter.x, dy = sy - uAtmosCenter.y;
+  float lx = uAtmosCosSin.x * dx + uAtmosCosSin.y * dy;
+  float ly = -uAtmosCosSin.y * dx + uAtmosCosSin.x * dy;
+  return vec2(lx / max(uAtmosDisp.x, 1.0) + 0.5, ly / max(uAtmosDisp.y, 1.0) + 0.5);
+}
+
+float atmosCoverage(uint pType){
+  if(uAtmosMode == 0) return 1.0;
+  vec2 iu = fragToImageUv();
+  bool inImg = iu.x >= 0.0 && iu.x <= 1.0 && iu.y >= 0.0 && iu.y <= 1.0;
+  float m = inImg ? texture(uAtmosMask, clamp(iu, 0.0, 1.0)).r : 0.0;
+  if(uAtmosMode == 1){
+    if(pType != 11u) return 1.0;
+    return m;
+  }
+  if(pType!=6u && pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return 1.0;
+  return 1.0 - m;
+}
+
+// ============================================================================
+// hash33: 3D哈希函数 — 将整数坐标映射到 [-1,1]³ 的伪随机梯度向量
+// ============================================================================
+// 需求来源: Perlin噪声(1985, Ken Perlin)的核心组件 — 每个整数网格角点需要一个
+//           确定性的伪随机梯度方向, 用于后续的梯度投影插值
+// 数据来源: 输入p=整数坐标(floor后的网格角点位置), 来自perlin3D的调用链
+//           (perlin3D ← ue5ShadeMesh的法线贴图height field梯度计算)
+// 原理: 3组不同质数(127.1,311.7,74.7 / 269.5,183.3,246.1 / 113.5,271.9,124.6)
+//        做点积将3D坐标投影到3个独立轴, sin+fract×大质数构造均匀分布的伪随机值
+//        输出[-1,1]³方向向量, 作为该网格点的梯度方向
+// 意图: 为Perlin噪声提供确定性随机梯度 — 同一坐标永远返回同一梯度(可复现)
+// 合理性: 这是最经典的GPU Perlin噪声哈希方案, 性能好(无分支)且分布均匀
+//         质数选择经过Perlin本人验证, 避免了周期性伪影
+// ============================================================================
+vec3 hash33(vec3 p){
+    // 3组质数点积: 将(x,y,z)混合到3个独立标量 — 不同质数确保3个分量统计独立
+    p=vec3(dot(p,vec3(127.1,311.7,74.7)),    // X: 第一组质数 → p.x的哈希分量
+           dot(p,vec3(269.5,183.3,246.1)),   // Y: 第二组质数 → p.y的哈希分量(与X独立)
+           dot(p,vec3(113.5,271.9,124.6)));  // Z: 第三组质数 → p.z的哈希分量(与X,Y独立)
+    // sin×43758.5453123: 经典伪随机映射常量; fract取小数部分→[0,1]; ×2-1→[-1,1]
+    return -1.0+2.0*fract(sin(p)*43758.5453123); // 输出: [-1,1]³ 范围的伪随机梯度向量
+}
+// ============================================================================
+// perlin3D: 3D Perlin梯度噪声 — C1连续的平滑伪随机函数
+// ============================================================================
+// 需求来源: 法线贴图(ue5ShadeMesh)需要程序化生成连续的高度场(翅脉/鳞片纹理)
+//           要求C1连续(导数连续)→法线扰动无跳变; 不能用dFdx(GPU硬件微分,
+//           在三角形边界产生离散跳变→棋盘格纹路!)
+// 数据来源: 输入p=3D噪声坐标, 由ue5ShadeMesh构建: vec3(uv×freq, seed)
+//           uv来自翅膀/身体mesh顶点的纹理坐标, seed来自每粒子的随机种子
+// 原理: Perlin噪声(Improved Noise, 2002版)三步走:
+//   1. 量化: i=floor(p)定位到8个整数网格角点, f=fract(p)是小数偏移[0,1)
+//   2. 梯度投影: 每个角点用hash33获得伪随机梯度, dot(梯度, f-角点)得到该角点对当前点的贡献
+//   3. 平滑插值: u=f²×(3-2f)是三次Hermite曲线, 保证在角点处导数=0(C1连续)
+//      先沿X插值4条棱→再沿Y插值2个面→最后沿Z插值1个体
+// 意图: 为法线贴图提供空间连续的随机高度值 — 相邻像素采样连续过渡, 无网格纹
+// 合理性: Perlin噪声是图形学标准方案(Oscar技术成就奖), C1连续性保证法线导数连续
+// ============================================================================
+float perlin3D(vec3 p){
+    vec3 i=floor(p),f=fract(p);
+    vec3 u=f*f*(3.0-2.0*f);
+    // 三轴嵌套mix: 8角点梯度投影, 先X→Y→Z逐层插值. dot(hash33(角点),f-角点)=梯度投影
+    return mix(
+        mix(mix(dot(hash33(i),f),                   dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),
+            mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)), dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),
+        mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)), dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),
+            mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)), dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),
+        u.z);
+}
+// ============================================================================
+// fsLightDir: 从UI参数(roll°,pitch°,强度)重建归一化光源方向L
+// ============================================================================
+// 需求来源: 用户通过UI"光照方向"滑条实时调整光照角度, 验证normal map高光和各向异性效果
+// 数据来源: uLightDir(vec3 uniform): x=roll°, y=pitch°, z=强度(0~2). CPU从lightDirRoll_/Pitch_/Str_传入
+// 原理: L0=(0.3,0.4,0.8)默认光 → 绕Z旋转(roll)改水平方位 → 绕X旋转(pitch)改俯仰 → 归一化
+// 合理性: 双轴旋转覆盖完整球面方向; 与VS中vLight的光照计算保持一致
+// ============================================================================
+vec3 fsLightDir(){
+    // per-type 光照: 从uTypeLight[vType]读取 (替代全局uLightDir)
+    vec4 lightParams = uTypeLight[min(vType, 16u)];
+    float rr=radians(lightParams.x);            // roll角度→弧度
+    float pr=radians(lightParams.y);            // pitch角度→弧度
+    vec3 L0=vec3(0.3,0.4,0.8);                // 默认光向: 右上前方(朝相机略偏)
+    float cr=cos(rr),sr=sin(rr);
+    vec3 Lr=vec3(cr*L0.x-sr*L0.y,             // 绕Z旋转: X'=X cos - Y sin
+                 sr*L0.x+cr*L0.y,             // Y'=X sin + Y cos
+                 L0.z);
+    float cp=cos(pr),sp=sin(pr);
+    return normalize(vec3(Lr.x,
+                          Lr.y*cp-Lr.z*sp,     // 绕X旋转: Y'=Y cos - Z sin
+                          Lr.y*sp+Lr.z*cp));   // Z'=Y sin + Z cos
+}
+
+// ============================================================================
+// GGX法线分布函数 D(NdotH, α) — Trowbridge-Reitz分布
+// ============================================================================
+// 需求来源: PBR微表面BRDF(Cook-Torrance 1981/UE5实现)的核心组件 — 计算镜面高光
+//           的强度分布. 法线贴图扰动N后, 只有N接近H的像素D值大→产生可见高光斑
+// 数据来源: NdotH由ue5ShadeMesh计算: dot(N, normalize(L+V)), N是扰动后的法线;
+//           a由ue5ShadeMesh传入: roughness²(GGX标准参数化, 每物种不同)
+// 原理: 微表面理论假设表面由无数微小镜面组成, D描述法线指向H方向的微面密度
+//        公式: D = a²/π / (NdotH²×(a²-1)+1)², 省略π(由Vis中的0.5系数补偿)
+//        当NdotH=1(法线正对H): D=a²(高光峰); NdotH→0(偏离): D→a²(无高光)
+// 意图: 法线贴图使N在像素间变化→D在像素间变化→高光只出现在N≈H的像素→可见高光斑!
+// 合理性: GGX是当前最先进的NDF(比Blinn-Phong更真实的拖尾高光), UE5/Unity标准
+// ============================================================================
+float ggxNDF(float NdotH, float a){
+    float a2=a*a;                            // a²=roughness⁴: GGX的alpha平方参数
+    // 核心分母项: NdotH²×(a²-1)+1 的化简展开
+    //   原始: NdotH²×a² - NdotH² + 1 = (NdotH×a2 - NdotH)×NdotH + 1
+    float f=(NdotH*a2-NdotH)*NdotH+1.0;      // 分母核心: NdotH越大(法线越对准H)→f越大→D越小(高光集中在峰值)
+    return a2/max(f*f, 1e-8);                // D=a²/f²; max(,1e-8)防爆零(当NdotH=0,a=0时)
+}
+
+// ============================================================================
+// Smith联合遮蔽-阴影函数 Vis(NdotV, NdotL, a²) — UE5 height-correlated版本
+// ============================================================================
+// 需求来源: PBR BRDF的几何项 — 模拟微表面之间的相互遮挡(掠射角时微面互相挡住)
+//           没有此项, 法线贴图在掠射角处会产生过亮的虚假高光环
+// 数据来源: NdotV/NdotL由ue5ShadeMesh计算: dot(N,V)/dot(N,L)
+//           a2=roughness⁴ 由ue5ShadeMesh传入(注意是a²即roughness⁴, 非roughness²)
+// 原理: Smith G函数分别计算光源视角(阴影)和相机视角(遮蔽)的遮挡,
+//        UE5优化: 将G/(4×NdotV×NdotL)合并为0.5/(gv+gl), 省去两次除法
+// 意图: 保证高光在掠射角(NdotV或NdotL→0)时自然衰减, 符合物理
+// 合理性: height-correlated Smith是UE5 4.27+使用的精确版本, 比分离的Smith更真实
+// ============================================================================
+float smithVis(float NdotV, float NdotL, float a2){
+    float gv=NdotL*sqrt(NdotV*NdotV*(1.0-a2)+a2);  // 光源侧遮蔽: NdotL×sqrt(NdotV²×(1-a²)+a²)
+    float gl=NdotV*sqrt(NdotL*NdotL*(1.0-a2)+a2);  // 相机侧遮蔽: NdotV×sqrt(NdotL²×(1-a²)+a²)
+    return 0.5/max(gv+gl, 1e-8);                     // UE5优化合并: 含1/(4×NdotV×NdotL)系数; max防爆零
+}
+
+// ============================================================================
+// Schlick各向异性近似 F(V·H, F0) — 用于specular高光的反射率角度依赖
+// ============================================================================
+// 需求来源: PBR BRDF的各向异性项 — 所有材质在掠射角时反射率趋近100%(像镜子)
+//           使高光在掠射角处自然增强, 正面保持低反射率
+// 数据来源: VH=dot(V,H)由ue5ShadeMesh计算: 视线与半程向量的夹角余弦
+//           F0由ue5ShadeMesh计算: mix(vec3(0.04), baseColor, metallic)
+// 原理: Schlick(1994)近似公式 F=F0+(1-F0)(1-VH)^5, 5次幂近似真实各向异性曲线
+//        VH=1(正面): F=F0(反射率最低); VH→0(掠射): F→1(全反射)
+// 意图: 此F用于specular高光( Cook-Torrance的一部分); 注意与各向异性anisoGlow不同
+// 合理性: Schlick近似是图形学最广泛使用的各向异性近似, 误差<1%, UE5/Unity标准
+// ============================================================================
+vec3 schlickF(float VH, vec3 F0){
+    return F0+(1.0-F0)*pow(1.0-VH, 5.0);    // F0: 正面反射率; (1-F0)×(1-VH)^5: 掠射角增量
+}
+
+// ============================================================================
+// ============================================================================
+// ue5ShadeMesh: 完整的逐像素UE5风格PBR着色 (Normal Map + GGX Specular + Aniso)
+// ============================================================================
+// 需求来源:
+//   - 风主要求: normal map必须有可见的高光效果; 各向异性必须有各向异性;
+//     光照参数改变必须对效果有影响; normal map绝不能污染纹理颜色
+//   - 参考标准: UE5 ShadingModel(Default Lit)的Cook-Torrance PBR BRDF
+//
+// 数据来源(所有输入):
+//   baseColor    — 调用方从纹理采样/程序化着色获得的原始颜色(FS 5478行等)
+//   uv           — 翅膀UV(wingUV=vec2(fract(utag), vUV.y))或身体UV(vec2(bodyPos,vUV.y))
+//   seed         — 粒子随机种子(particleData[base+13]), 使每只昆虫鳞片纹理不同
+//   normalFreq   — 每物种翅脉密度: 蝶类35-40, 蜻蜓55, 蜜蜂50 (调用方5470行设置)
+//   normalStrength— 法线扰动幅度: 调用方传入0.8-1.0
+//   roughness    — PBR粗糙度: Morpho 0.30(光滑虹彩), Bee 0.50(粗糙), 调用方按物种设置
+//   metallic     — 金属度: Morpho/Beetle 0.5(半金属虹彩), 其他 0.0
+//   specScale    — 高光强度: 蝶类0.3-0.5, 自定义色0.15
+//   vNormalVS/vTangentVS/vBitangentVS — VS输出的视图空间法线/切线/副切线(含flap+camPitch)
+//   vRim — VS输出的掠射角因子(含flap+roll/pitch+camPitch旋转)
+//   uAniso — CPU传入的各向异性颜色(xyz)+强度(w), 来自UI面板
+//   uLightDir — CPU传入的光照方向(roll°/pitch°/强度), 来自UI面板
+//   uUseNormalMap — CPU传入的法线贴图开关, 来自UI面板复选框
+//
+// 输出: 最终颜色 = 漫反射(diffuse) + 镜面反射(specular) + 各向异性(aniso)
+//
+// 核心原则(不可违反!):
+//   1. 法线贴图(normal map)只影响光照计算(N→NdotL/NdotV/NdotH/Aniso)
+//      绝不直接修改baseColor! baseColor是纹理/程序化着色的结果, 法线贴图只做光照修饰!
+//   2. 法线扰动用Perlin噪声(C1连续)而非dFdx(离散跳变)→ 消除棋盘格纹路
+//   3. 各向异性 = 掠射角效应 + 各向异性方向调制 → 模拟鳞片角度依赖散射
+// ============================================================================
+// rgb2hsv / hsv2rgb — 色相空间转换
+// 需求来源: 各向异性需要色相偏移, 必须在HSV空间操作
+// 原理: 标准RGB→HSV转换(6段线性模型), HSV→RGB逆变换
+// 正确性: 经典算法, 已验证对天蓝(0.529,0.808,0.922)→H≈0.547(197°)✓
+vec3 rgb2hsv(vec3 c){
+    float cmax = max(c.r, max(c.g, c.b));
+    float cmin = min(c.r, min(c.g, c.b));
+    float delta = cmax - cmin;
+    // 黑色保护: 无色相
+    if(cmax < 1e-6) return vec3(0.0, 0.0, 0.0);
+    float h = 0.0;
+    if(delta > 1e-6){
+        if(cmax == c.r){
+            h = 60.0 * mod((c.g - c.b) / delta, 6.0);
+        } else if(cmax == c.g){
+            h = 60.0 * ((c.b - c.r) / delta + 2.0);
+        } else {
+            h = 60.0 * ((c.r - c.g) / delta + 4.0);
+        }
+        h = h / 360.0;  // 归一化到[0,1]
+    }
+    float s = (cmax > 1e-6) ? delta / cmax : 0.0;
+    return vec3(h, s, cmax);
+}
+vec3 hsv2rgb(vec3 hsv){
+    float h = hsv.x * 360.0;
+    float s = hsv.y, v = hsv.z;
+    float c = v * s;
+    float x = c * (1.0 - abs(mod(h / 60.0, 2.0) - 1.0));
+    float m = v - c;
+    vec3 rgb;
+    if(h < 60.0)       rgb = vec3(c, x, 0.0);
+    else if(h < 120.0) rgb = vec3(x, c, 0.0);
+    else if(h < 180.0) rgb = vec3(0.0, c, x);
+    else if(h < 240.0) rgb = vec3(0.0, x, c);
+    else if(h < 300.0) rgb = vec3(x, 0.0, c);
+    else               rgb = vec3(c, 0.0, x);
+    return rgb + m;
+}
+// ============================================================================
+vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
+                  float normalFreq, float normalStrength,
+                  float roughness, float metallic, float specScale){
+
+    // === 开关: UI关闭法线贴图时, 强制normalStrength=0 ===
+    // per-type: 从uTypeNormalWind[vType]读取
+    vec4 normalWind = uTypeNormalWind[min(vType, 16u)];
+    float useNormalMap = normalWind.x;   // 0 or 1
+    float normalStrengthUI = normalWind.y;
+    if(useNormalMap < 0.5) normalStrength = 0.0;
+    else normalStrength = normalStrengthUI;  // 用UI滑块的值覆盖调用方传入的值
+
+    // === 光照参数 ===
+    vec4 lightParams = uTypeLight[min(vType, 16u)];
+    vec3 L = fsLightDir();                             // 归一化光源方向(视图空间), 由fsLightDir()从per-type角度重建
+    float lStr = clamp(lightParams.z, 0.0, 2.0);        // per-type 光照强度
+    // === 全局环境光: 图片平均色 ===
+    // 需求来源(消息#5536): 把全图整体平均颜色作为全局环境光
+    // 数据来源: uEnvAmbient(vec3 uniform), CPU端在上传背景纹理时计算图片平均RGB
+    // 原理: 环境光不再是无色灰色, 而是带有图片主色调的有色环境光
+    //       昆虫颜色=baseColor×(环境光色 + 方向光照), 环境光色影响阴影区域的色调
+    float ambientStrength = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0)); // 环境光强度: lStr=0→8%, lStr≥1→30%
+    // 环境光强度: uEnvAmbient(0~1) × ambientStrength(0.08~0.30) × uEnvAmbientCoef(用户控制)
+    // 系数>1部分无视全图亮度(纯白基底): coef=2+全黑图 → 环境光整体≥1
+    float ambCoef = max(lightParams.w, 0.0);
+    vec3 ambientColor = uEnvAmbient * (ambientStrength + min(ambCoef, 1.0))
+                      + vec3(max(ambCoef - 1.0, 0.0));
+
+    // === 视线方向 V ===
+    // 需求来源: BRDF计算需要视线方向 — 用于NdotV(掠射角), NdotH(高光), VdotH(各向异性)
+    // 数据来源: 视图空间约定 — 相机在原点看-Z, mesh面向相机 → V恒为(0,0,1)
+    // 合理性: 因为mesh顶点已经在VS中经过camPitch旋转投影到视图空间, FS中V=(0,0,1)正确
+    vec3 V = vec3(0.0, 0.0, 1.0);
+
+    // ========================================================================
+    // ========================================================================
+    // === 法线: 直接使用mesh顶点的几何法线 ===
+    // ========================================================================
+    // 需求来源: 风主要求 — 法线贴图有自己的法线! 3D旋转位移都是平滑的!
+    //   新坐标系: 翅膀面片法线=(0,1,0)(背部朝天), 经flap(绕Z轴)/roll(绕Z轴)/camPitch(绕X轴)旋转
+    //   得到vNormalVS — 这就是几何法线, 平滑无噪声!
+    //
+    // 数据来源: vNormalVS(VS输出的视图空间法线, 已含flap+roll/pitch+camPitch旋转)
+    //           vTangentVS(=mesh X轴=翅长方向, 经旋转)
+    //           vBitangentVS(=mesh Y轴=翅法线方向, 经旋转)
+    // ========================================================================
+    vec3 N = normalize(vNormalVS);          // 几何法线: mesh法线(0,1,0)经旋转, 平滑
+    vec3 geoN = N;                           // 几何法线(用于各向异性, 完全平滑无噪声)
+    vec3 T = normalize(vTangentVS);          // 切线T: 翅长方向(mesh X轴经旋转)
+    vec3 B = normalize(vBitangentVS);        // 副切线B: 翅法线方向(mesh Y轴经旋转)
+
+    // === 程序化法线贴图: Perlin噪声生成微观凹凸细节(只用于高光!) ===
+    // 需求来源: 风主要求 — 程序化法线贴图当然要根据噪声生成凹凸细节感!
+    //   但这只是凹凸细节, 各向异性不用法线贴图(避免棋盘纹)!
+    // 原理: 用Perlin噪声height field梯度扰动法线 → 微观凹凸 → 影响specular高光分布
+    // 关键: 扰动后的N_spec只用于specular GGX计算; 各向异性用geoN(平滑)
+    vec3 N_spec = N;  // 默认=几何法线
+    if(useNormalMap != 0 && normalStrength > 0.001){
+        // 预生成Perlin法线贴图查找: 替代3次perlin3D调用
+        // 纹理256x256, 在UV空间tiling(normalFreq个周期/UV单位, 纹理每轴8个周期)
+        // seed偏移在V方向(REPEAT wrap), 每个粒子seed不同→不同凹凸模式
+        float tileScale = normalFreq / 8.0;
+        vec2 perlinUV = uv * tileScale + vec2(seed * 0.7, seed * 0.3);
+        vec3 normalSample = texture(uPerlinNormalTex, perlinUV).rgb;
+        float dhdx = normalSample.g * 4.0 - 2.0;  // 解码梯度dx (CPU端/4编码)
+        float dhdy = normalSample.b * 4.0 - 2.0;  // 解码梯度dy
+        N_spec = normalize(geoN + (T * dhdx + B * dhdy) * normalStrength * 0.8);
+    }
+    // ========================================================================
+    // === BRDF向量计算 ===
+    // ========================================================================
+    // 高光用N_spec(法线贴图扰动后的法线, 有微观凹凸细节)
+    // 漫反射和各向异性用N(几何法线, 平滑无噪声 → 无棋盘纹)
+    vec3 H = normalize(L + V);              // 半程向量: L和V的角平分线
+
+    // 有符号NdotV: 判断当前看到正面(背部)还是反面(腹部)
+    // dot(N,V)>0=正面, <0=反面
+    float facingDot = dot(N, V);
+    float facingMul = facingDot >= 0.0 ? 1.0 : 0.35;  // 正面全亮, 反面35%暗
+
+    // 漫反射: wrap-around双面光照, 正反面亮度不同
+    float NdotL = max(abs(dot(N, L)) * 0.5 + 0.5 * max(dot(N, L), 0.0), 0.0);
+
+    // 高光NdotV: 双面可见
+    float NdotV = max(abs(dot(N, V)), 0.001);
+
+    // 高光: 用N_spec(法线贴图扰动后的法线, 有凹凸细节 → 高光斑随细节分布)
+    float NdotH = max(dot(N_spec, H), 0.0);
+
+    float VdotH = max(dot(V, H), 0.001);
+
+    // ========================================================================
+    // === GGX镜面高光 Specular — 用N_spec(法线贴图扰动后的法线) ===
+    // ========================================================================
+    // 需求来源: 风主要求法线贴图产生凹凸细节感 — Perlin噪声扰动法线→微观凹凸→高光分布随细节变化
+    //           高光产生效果的光照角度范围太窄, 至少50%角度内应有效果, 弱-强-弱线性过渡
+    // 数据来源: NdotH(用N_spec计算, 有凹凸细节), N_spec(法线贴图扰动后)
+    //           roughness/metallic/specScale(调用方按物种传入)
+    //
+    // 双叶高光(Dual-lobe)方案 — 业界标准(UE5/Unity高品质角色着色常用):
+    //   1. 窄叶(Narrow lobe): 用原始roughness的GGX, 提供锐利高光峰(细节感)
+    //   2. 宽叶(Wide lobe): 用高roughness(0.75)的GGX, 提供宽角度柔和高光(可见性范围)
+    //   两者都用N_spec计算 → 法线贴图凹凸细节在宽角度范围内都可见
+    //   宽叶确保光源旋转50%+角度时法线贴图高光效果持续可见, 弱-强-弱过渡
+    vec3 F0 = mix(vec3(0.04), baseColor, metallic);
+
+    // --- 窄叶: 原始roughness GGX (锐利细节) ---
+    float a = roughness * roughness;
+    float a2 = a * a;
+
+    float specNdotL = max(abs(dot(N_spec, L)) * 0.5 + 0.5 * max(dot(N_spec, L), 0.0), 0.0);
+    float specNdotV = max(abs(dot(N_spec, V)), 0.001);
+
+    float D = ggxNDF(NdotH, a);
+    float Vis = smithVis(specNdotV, specNdotL, a2);
+    vec3 F = schlickF(VdotH, F0);
+
+    vec3 specular = D * Vis * F * specNdotL * specScale * 3.0;
+
+    // --- 宽叶: 高roughness GGX (宽角度柔和高光, 拓宽可见角度范围至50%+) ---
+    // roughness=0.75 → GGX分布在NdotH=0.5处仍有峰值的~23%, 确保光源旋转时
+    // 法线贴图凹凸产生的高光在宽范围内持续可见
+    float roughWide = 0.75;
+    float aWide = roughWide * roughWide;
+    float a2Wide = aWide * aWide;
+    float D_wide = ggxNDF(NdotH, aWide);
+    float Vis_wide = smithVis(specNdotV, specNdotL, a2Wide);
+    // 宽叶强度: 约为窄叶的1/3, 不喧宾夺主但确保持续可见
+    specular += D_wide * Vis_wide * F * specNdotL * specScale * 1.0;
+
+    // ========================================================================
+    // === 漫反射 Diffuse (能量守恒 Lambertian) ===
+    // ========================================================================
+    // 需求来源: PBR要求能量守恒 — 反射(specular)和漫反射(diffuse)的能量之和不超过入射光
+    //           kd=(1-F)(1-metallic): 反射带走的能量不再用于漫反射
+    // 数据来源: F(上方Schlick计算)/metallic(调用方传入)/baseColor(纹理颜色, 不受法线贴图影响!)
+    //           ambient(光照强度推导)/NdotL(法线贴图扰动的法线)/lStr(用户光照强度)
+    // 原理: Lambert漫反射 × 能量守恒修正
+    //   - (1-F): 各向异性反射带走的光能量(高反射角→少漫反射)
+    //   - (1-metallic): 金属没有漫反射(所有光要么反射要么吸收)
+    // 意图: baseColor×光照 = 受normal map影响的漫反射(通过NdotL), 但baseColor本身不被修改!
+    // 合理性: UE5 Default Lit的diffuse项标准实现
+    vec3 kd = (1.0 - F) * (1.0 - metallic);
+    // 漫反射: 有色环境光 + 方向光照
+    // 关键1: 环境光(ambientColor)是弥散光, 不受kd(微表面能量守恒)影响!
+    // 关键2: 环境光是无方向漫反射, 对正反面有同样影响 → 不受facingMul影响!
+    //        只有方向光照(NdotL*lStr)受facingMul影响(正反面接收的方向光不同)
+    vec3 diffuse = baseColor * (ambientColor + facingMul * kd * NdotL * lStr * 0.70);
+    // ========================================================================
+    // === 各向异性 Aniso Scattering — 与方向光照关联 ===
+    // ========================================================================
+    // 需求来源: 风主要求各向异性必须根据方向光照计算! 变色范围收窄!
+    //
+    // 原理: 蝴蝶翅膀鳞片的structural color(结构色)是光学散射现象:
+    //   - 光线以掠射角入射半透明薄膜时产生干涉散射
+    //   - 散射强度同时取决于: 光源角度(NdotL)和观察角度(NdotV)
+    //   - 只在掠射角(光源和视线都接近与表面平行)时才显著
+    //
+    // 数据来源:
+    //   geoN — 几何法线(平滑), L — 方向光照(来自uLightDir), V — 视线(0,0,1)
+    //   uAniso — CPU传入的用户颜色(xyz)+强度(w)
+    //   T/B — 切线/副切线, 用于各向异性方向调制
+    // ========================================================================
+
+    // ========================================================================
+    // === 各向异性 Aniso Scattering — 掠射角色相偏移 ===
+    // ========================================================================
+    // 需求来源: 风主要求 —
+    //   各向异性应该只改变色相! 不是叠加颜色!
+    //   各向异性完全平坦看不出法线贴图影响(用平滑geoN, 不用N_spec)
+    //
+    // 原理: 蝴蝶翅膀鳞片的结构色(structural color)是光学干涉散射:
+    //   不同角度入射/反射的光路径长度不同 → 干涉颜色随角度变化(色相偏移)
+    //   这不是"在原色上加一层颜色", 而是"原色在掠射角时色相发生偏移"!
+    //
+    // 数据来源:
+    //   geoN — 几何法线(平滑), L — 方向光照(来自uLightDir), V — 视线(0,0,1)
+    //   uAniso — CPU传入的用户颜色(xyz: 色相偏移目标色)+强度(w)
+    //   baseColor — 纹理/程序化的原始颜色
+    // ========================================================================
+
+    // === 各向异性色相偏移 ===
+    // 需求来源: 风主要求 — 各向异性只改变色相, 且改变的色相必须与设置的颜色(uAniso.xyz)关联
+    //
+    // 根因修复: 之前用rgb2hsv(diffuse)提取色相, 但diffuse=baseColor*kd*(ambient+NdotL*lStr)*facingMul,
+    //   在掠射角处kd→0(各向异性反射带走能量)→diffuse→黑色→rgb2hsv(黑色)返回H=0(红色)!
+    //   这导致掠射角处色相瞬间变为红色, 与设置颜色毫无关联!
+    // 修复: 用baseColor(原始纹理颜色, 未受光照修正)提取HSV色相, 绝不用diffuse!
+    //
+    // 原理: 蝴蝶翅膀鳞片的结构色(structural color)是光学干涉散射:
+    //   不同角度入射/反射的光路径长度不同 → 干涉颜色随角度变化(色相偏移)
+    //   这不是"在原色上叠加颜色", 而是"原色在掠射角时色相发生偏移"!
+
+    // 掠射角因子: geoN(平滑几何法线)与V(视线)的夹角
+    // 需求: 光照旋转时, 至少50%角度内应有效果, 按照 弱-强-弱 线性过渡
+    // 
+    // 核心分析:
+    //   各向异性效果取决于两个角度的配合:
+    //   1. 视线角 (geoN·V): 观察者与表面的夹角
+    //   2. 光源角 (geoN·L): 光源与表面的夹角 — 用户旋转UI光照角度时此值变化
+    //
+    //   旧代码 anisoFactor=pow(1-|signedNdotV|,2) 完全不依赖L → 旋转光照角度时各向异性不变!
+    //   旧代码 lightMod=1-|geoNdotL|*0.3 范围仅[0.7,1.0] → 几乎看不出光照角度影响
+    //
+    // 新方案: 以 geoNdotL (光源-法线夹角) 为主驱动变量做 弱-强-弱 窗
+    //   geoNdotL=1 (光正对表面)→弱, geoNdotL=0 (光从侧面来)→强, geoNdotL=-1 (背光)→弱
+    //   抛物线: 1-geoNdotL² → 在 geoNdotL=0 时=1(最强), 在 ±1 时=0(最弱)
+    //   这覆盖了从光源正对到背光的完整180°范围的50%+ (geoNdotL∈[-0.7,0.7]区间因子>0.5)
+    float signedNdotV = dot(geoN, V);
+    float geoNdotL = dot(geoN, L);
+    // 主因子: 光源角度的弱-强-弱窗 (以侧光最强)
+    float anisoFactor = 1.0 - geoNdotL * geoNdotL;
+    // 观察角度调制: 掠射角观察时散射增强 (但不为0时也有效果, 用线性而非平方)
+    float viewMod = 0.4 + 0.6 * (1.0 - abs(signedNdotV));  // 正对=0.4, 掠射=1.0
+    anisoFactor *= viewMod;
+
+    // 色相偏移: 只在per-type anisoStrength>0时生效
+    // 关键: 用baseColor(原始颜色)提取HSV, 不用diffuse(光照后颜色)!
+    vec4 anisoParam = uTypeAniso[min(vType, 16u)];
+    vec3 finalDiffuse = diffuse;
+    if(anisoParam.w > 0.001 && anisoFactor > 0.001){
+        // 基于baseColor提取色相 — baseColor不受光照/能量守恒影响, HSV稳定
+        vec3 baseHSV = rgb2hsv(baseColor);
+        vec3 anisoHSV = rgb2hsv(anisoParam.xyz);
+        // 色相环形最短路径插值: 找到baseColor色相→anisoParam色相的最短旋转方向
+        float hueDiff = anisoHSV.x - baseHSV.x;
+        if(hueDiff > 0.5) hueDiff -= 1.0;
+        if(hueDiff < -0.5) hueDiff += 1.0;
+        // blend: 0(正面)→1(掠射角), 平滑过渡
+        float blend = anisoFactor * clamp(anisoParam.w, 0.0, 1.0);
+        // 偏移后的色相: 从baseColor色相→anisoParam色相
+        float shiftedHue = fract(baseHSV.x + hueDiff * blend + 1.0);
+        // 用baseColor的S和V(原始饱和度和明度)重建偏移后的颜色
+        // — baseColor未受光照影响, S和V稳定, 不会像diffuse那样在掠射角变黑
+        vec3 shiftedColor = hsv2rgb(vec3(shiftedHue, baseHSV.y, baseHSV.z));
+        // 各向异性结构色是掠射角散射的"额外光":
+        //   正面(blend=0): 用原diffuse
+        //   掠射角(blend=1): 用shiftedColor(色相偏移后的原始色)
+        //   混合方式: linear interpolation — 掠射角处diffuse已经很暗(kd→0),
+        //             shiftedColor接管显示, 模拟结构色在掠射角发光!
+        finalDiffuse = mix(diffuse, shiftedColor, blend);
+    }
+    // debug modes
+    if(uDebugMode == 1) return diffuse;
+    if(uDebugMode == 2) return clamp(specular, 0.0, 1.0);
+    if(uDebugMode == 3) return N_spec * 0.5 + 0.5;
+    if(uDebugMode == 4) return finalDiffuse;
+
+    return finalDiffuse + specular;
+}
+vec3 blackbodyApprox(float t){
+ t=clamp(t,0.0,1.0);
+ vec3 c=mix(vec3(0.05,0.0,0.0),vec3(0.85,0.08,0.0),smoothstep(0.0,0.28,t));
+ c=mix(c,vec3(1.0,0.35,0.02),smoothstep(0.18,0.48,t));
+ c=mix(c,vec3(1.0,0.82,0.25),smoothstep(0.40,0.72,t));
+ return mix(c,vec3(1.0,0.97,0.88),smoothstep(0.65,1.0,t));
+}
+float sdSegment(vec3 p, vec3 a, vec3 b){
+ vec3 pa=p-a, ba=b-a;
+ float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-6),0.0,1.0);
+ return length(pa-ba*h);
+}
+// 3D 动态闪电 — 控制点连续扰动 (禁止固定折线棍)
+vec3 lightningPtWarp(vec3 pt, float along, float tAnim, float seedN, float jag, int sv){
+ float crawl=sin(tAnim*18.0-along*12.0+seedN*6.283);
+ float crawl2=cos(tAnim*22.0+along*9.0-seedN*4.0);
+ float wx=perlin3D(vec3(along*5.0,tAnim*1.05,seedN*4.0))*2.0-1.0;
+ float wy=perlin3D(vec3(along*4.0+1.3,tAnim*1.25,seedN*2.0))*2.0-1.0;
+ float wz=perlin3D(vec3(along*6.0+2.7,tAnim*1.45,seedN*3.0))*2.0-1.0;
+ float amp=jag*(0.40+0.60*along);
+ vec3 off=vec3(wx*amp+crawl*jag*0.14, wy*amp*0.40+crawl2*jag*0.08, wz*amp*0.90+crawl*jag*0.22);
+ if(sv==2) off=vec3(off.x*1.35, off.y*0.55, off.z*1.05);
+ else if(sv==9) off=vec3(off.x*0.95, off.y*0.65, off.z*1.25);
+ else if(sv==4) off=vec3(off.x*1.1, off.y*1.2, off.z*1.4);
+ return pt+off;
+}
+vec3 lightningSampleWarp(vec3 p, float tAnim, float seedN, float jag){
+ return p+vec3(
+  perlin3D(p*vec3(2.6,3.1,2.4)+vec3(tAnim*0.55,seedN,0.0)),
+  perlin3D(p*vec3(2.3,2.7,3.2)+vec3(0.0,tAnim*0.65,seedN)),
+  perlin3D(p*vec3(3.1,2.2,2.6)+vec3(seedN,tAnim*0.45,0.0))
+ )*jag*0.048-jag*0.024;
+}
+
+// 盒壁软衰减 — 密度必须在包围盒边缘归零, 消灭面片剪影
+// 云雾生消: 寿命比例前25%淡入、后25%淡出 (线性; 禁止二次Hermite把有效过渡压成一瞬)
+// age=已过寿命比例(0→1), lifeR=剩余寿命比例(1→0)
+float volCloudLifeFade(float age, float lifeR){
+ float tin=clamp(age/0.25, 0.0, 1.0);
+ float tout=clamp(lifeR/0.25, 0.0, 1.0);
+ return tin*tout;
+}
+float volSoftBound(vec3 p){
+ float b=max(abs(p.x),max(abs(p.y),abs(p.z)));
+ return smoothstep(0.92, 0.28, b);
+}
+// 云雾: 盒只防 raymarch 漏边; 外形严禁吃盒 (否则方块洋葱)
+// 注意: 必须 edge0<edge1; 降序 smoothstep 在部分驱动上恒为0 → 整团消失
+float volSoftBoundCloud(vec3 p){
+ float b=max(abs(p.x),max(abs(p.y),abs(p.z)));
+ return 1.0 - smoothstep(0.96, 1.05, b);
+}
+float volSoftEllipsoid(vec3 p, vec3 scale){
+ float r=length(p*scale);
+ return 1.0 - smoothstep(0.12, 0.82, r);
+}
+// 球形包络: fallK 越大越收成小团、边越硬
+// v58b: volCloudCore内已改用warped r直接计算exp(-r²fallK), 此函数无调用者, 保留注释存档
+// float volSoftEllipsoidCloud(vec3 p, vec3 scale, float fallK){
+//  float r2=dot(p*scale, p*scale);
+//  return exp(-r2*fallK);
+// }
+float volFbm3(vec3 p){
+ float n=perlin3D(p)*0.5+0.5;
+ n=0.50*n + 0.28*(perlin3D(p*2.07+3.1)*0.5+0.5)
+         + 0.14*(perlin3D(p*4.2+7.7)*0.5+0.5)
+         + 0.08*(perlin3D(p*8.1+13.0)*0.5+0.5);
+ return n;
+}
+vec3 volNoiseP(vec3 p, float seed, vec3 adv, float tSlow){
+ float s=fract(seed*0.00137);
+ return p*1.4 + vec3(s*17.1, s*31.7, s*9.3) + adv + vec3(0.0, tSlow, 0.0);
+}
+float volFbm2(vec3 p){
+ float n=perlin3D(p)*0.5+0.5;
+ return 0.55*n + 0.30*(perlin3D(p*2.03+3.1)*0.5+0.5) + 0.15*(perlin3D(p*4.1+7.7)*0.5+0.5);
+}
+// 云雾核心: 球形收光必须在 |p|<~0.75 内结束 — 禁止吃到单位盒竖直面
+// rKill 只用升序 smoothstep; 盒衰减只防漏边不参与外形
+float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, float seed,
+                   float edgeWiden, float wispy, int style, out float nOut){
+ // 性能 early-out: raymarch 进入盒面时 boxR≈1.0, 前几步 dens 必然为 0
+ // boxKill 在 boxR>0.88 时 = 0; rKill 在 r>rHi 时 = 0
+ // 这些区域跳过全部 perlin3D (6次/fragment×无效步数), 只做 1 次距离判断
+ float boxR0=length(p);
+ if(boxR0 > 0.88){ nOut=0.0; return 0.0; }
+ float softN=clamp(soft/1.5, 0.0, 1.0);
+ float softEff=clamp(softN+(edgeWiden-1.0)*0.08, 0.0, 1.0);
+ // 用近球形度量, 避免 scl 把某一轴拉到盒壁
+ float r=length(p*scl);
+ // v58b洋葱纹根治: style5烟雾scl等轴 → r纯径向 → raymarch定步长采样陡峭径向
+ // exp(-r²fallK)时产生同心环带混叠(=洋葱层次感); 云雾靠扁scl各向异性+更低fallK掩盖
+ // 修法: 位置低频perlin扰动半径 r'=r*(1+0.38*wn(p)) — 沿任何射线wn都在变化,
+ // r'非单调 → 径向环带彻底破碎; wn频率≈整粒尺度(凹坑不是麻点), seed隔离粒子
+ // (方向基warp不可用: 过中心射线dir恒定→中心区仍纯径向)
+  if(style==5){
+   // v59洋葱纹根治: 旧低频warp(频率1.15)在单粒内近似常数 → r'仍近单调径向 → 同心环带残留(所有烟雾洋葱感明显)。
+   // 提高频率至中频(3.2)+高频(6.5)双八度叠加: r'沿任意射线快速非单调变化, 彻底破碎径向环带。
+   // perlin均值≈0 → 平均倍率≈1.0, 不改变整体覆盖/密度(仅局部破碎), 避免引入稀疏/闪烁。
+   // 频率3.2/6.5匹配raymarch步长(~直径2单位/STEPS≈0.14步)的混叠尺度, 有效打散环带。
+   float wn  = perlin3D(p*scl*3.2 + vec3(seed*0.013, seed*0.007, seed*0.017));
+   float wn2 = perlin3D(p*scl*6.5 + vec3(seed*0.029, seed*0.023, seed*0.041));
+   r *= 1.0 + wn*0.24 + wn2*0.14;
+   if(r > 0.84){ nOut=0.0; return 0.0; }
+  } else if(r > 0.78){ nOut=0.0; return 0.0; }  // rKill 二级 early-out (非style5路径不变)
+  // 最软也要 fallK≥3.2 / rHi≤0.78, 否则填满盒子 → 左右竖切边
+  float fallK=mix(9.0, 3.4, softEff);
+  if(style==1) fallK=mix(8.2, 3.8, softEff);
+  if(style==0) fallK=mix(8.5, 3.6, softEff);
+   if(style==4) fallK=mix(10.5, 6.0, softEff);   // 棉花白云: 适度 fallK → 边缘清晰但体积充实
+   if(style==5) fallK=mix(9.5, 5.5, softEff);   // v58b烟雾: 降fallK壳层更厚更柔, 配合warp压制残余环带
+  float rLo=mix(0.26, 0.42, softEff);
+  float rHi=mix(0.58, 0.76, softEff);
+  if(style==1){ rLo=mix(0.22, 0.38, softEff); rHi=mix(0.52, 0.72, softEff); }
+   if(style==4){ rLo=mix(0.30, 0.38, softEff); rHi=mix(0.60, 0.74, softEff); } // 棉花: 宽体积+锐过渡(比style1略窄)
+    if(style==5){ rLo=mix(0.26, 0.36, softEff); rHi=mix(0.58, 0.74, softEff); } // v59: 高频warp把边缘样本外推→放宽rHi补偿, 保持覆盖稳定不引入稀疏闪烁
+  float rKill=1.0-smoothstep(rLo, rHi, r);
+  rKill=pow(rKill, (style==4)?1.15:1.0);  // 棉花: 轻微锐化外缘
+ // 额外保险: 靠近盒壁强制灭 dens
+ float boxKill=1.0-smoothstep(0.72, 0.88, boxR0);
+ // v58b: 直接用(warped)r计算 — 与volSoftEllipsoidCloud(p,scl,fallK)=exp(-r²fallK)数学等价
+ // style5的r已含噪声warp → env等值面非球面, 同心壳破碎
+ float env=exp(-r*r*fallK)*rKill*boxKill;
+ float t=(eRate<=1e-5)?0.0:(uTime*eRate);
+ float freq=(style==0)?2.00:((style==1)?1.50:((style==2)?1.55:((style==4)?1.25:1.35)));
+ vec3 q=p*scl*freq + vec3(seed*0.011, seed*0.006, seed*0.015);
+ vec3 q2=p*scl*(freq*2.10) + vec3(seed*0.019, 0.0, seed*0.010);
+ vec3 q3=p*scl*(freq*3.40) + vec3(seed*0.027, seed*0.013, 0.0);
+ if(t>0.0){
+  float rise=(style==0)?1.20:((style==1)?0.50:0.85);
+  float tScale=(style==4)?1.6:1.0;  // 棉花白云: 更大时间偏移系数
+  q+=vec3(t*0.40*tScale, -t*rise*tScale, t*0.30*tScale);
+  q2+=vec3(-t*0.28*tScale, -t*rise*0.65*tScale, t*0.50*tScale);
+  q3+=vec3(t*0.20*tScale, -t*rise*0.40*tScale, -t*0.28*tScale);
+  float tw=t*((style==0)?0.50:0.26);
+  if(style==4) tw=t*0.55;  // 棉花: 增强空间域调制
+  vec3 w=vec3(perlin3D(q*0.40+vec3(tw,0.0,0.0)),
+             perlin3D(q*0.40+vec3(0.0,tw+19.0,0.0)),
+             perlin3D(q*0.40+vec3(0.0,0.0,tw+37.0)));
+  float wAmp=(style==4)?0.90:0.55;  // 棉花: 更大涡流偏移幅度
+  q+=w*(0.20+wAmp*clamp(eRate,0.0,1.5));
+ }
+ float n=perlin3D(q)*0.5+0.5;
+ float n2=perlin3D(q2)*0.5+0.5;
+ float n3=perlin3D(q3)*0.5+0.5;
+ nOut=clamp(n*0.50+n2*0.35+n3*0.15, 0.0, 1.0);
+ // 絮状镂空 — 谷底接近 0, 禁止填成实心椭圆
+ float body=mix(0.02, 1.20, n)*mix(0.05, 1.0, n2)*mix(0.30, 1.0, n3);
+ if(style==0){
+  // 水蒸气: 细丝可见 (勿动 style1 白云)
+  float strand=smoothstep(0.22, 0.68, n)*smoothstep(0.20, 0.64, n2);
+  body=mix(body*0.22, body, strand);
+  body*=mix(0.70, 1.0, 1.0-wispy*0.35);
+ } else if(style==1){
+  // 水汽云: 柔和半透明水汽感 (低对比 fluff, 边缘柔, 与棉花白云 style4 形成对比)
+  float fluff=n*0.45+n2*0.38+n3*0.17;
+  body=mix(0.02, 1.20, smoothstep(0.30, 0.70, fluff))*mix(0.30, 1.0, n2);
+  } else if(style==4){
+   // 棉花白云: 大团块聚合 — 用大尺度perlin做"雕刻"而非"镂空"
+   // 关键: body大部分区域保持可见, 但在perlin低值区域显著压暗→创造密度谷
+   vec3 cp1 = q*0.40 + vec3(0.0);
+   vec3 cp2 = q*0.50 + vec3(5.1, -3.3, 1.4);
+   // 大尺度perlin: 决定哪里有团块(高值)哪里有谷(低值)
+   float g1 = perlin3D(cp1)*0.5+0.5;
+   float g2 = perlin3D(cp2)*0.5+0.5;
+   // carving: 低值区压暗但不归零 → 保持可见但有密度变化
+   float carve1 = smoothstep(0.15, 0.65, g1);  // g1<0.15→carve=0(暗谷), g1>0.65→carve=1
+   float carve2 = smoothstep(0.20, 0.70, g2);
+   // OR逻辑: 只要一个perlin高就保留 → 保持大面积可见
+   float cloudCarve = max(carve1, carve2*0.8);
+   // 额外乘法: 两层都中等时加亮 (创造峰)
+   float lumpBoost = carve1 * carve2;
+   // 基础fluff
+   float fluff = n*0.35 + n2*0.35 + n3*0.30;
+   float baseFluff = mix(0.15, 0.90, smoothstep(0.25, 0.75, fluff));
+   body = baseFluff * cloudCarve + lumpBoost * 0.30;
+   body = clamp(body, 0.0, 1.35);
+   } else if(style==2){
+    // 雾气: 薄纱仍可见
+    body=mix(0.14, 1.00, n)*mix(0.28, 1.0, n2)*mix(0.50, 1.0, n3);
+   } else if(style==5){
+    // v58烟雾: 大尺度噪声雕块(参照棉花白云style4) — 团块聚合无洋葱壳
+    // 与style4区别: 无lumpBoost尖峰, 雕谷更深(smoothstep 0.12起), 保持烟的连续丝缕
+    vec3 cp1 = q*0.45 + vec3(0.0);
+    vec3 cp2 = q*0.55 + vec3(5.1, -3.3, 1.4);
+    float g1 = perlin3D(cp1)*0.5+0.5;
+    float g2 = perlin3D(cp2)*0.5+0.5;
+    float carve1 = smoothstep(0.12, 0.60, g1);
+    float carve2 = smoothstep(0.16, 0.64, g2);
+    float cloudCarve = max(carve1, carve2*0.85);
+    float fluff = n*0.40 + n2*0.35 + n3*0.25;
+    float baseFluff = mix(0.20, 1.00, smoothstep(0.22, 0.72, fluff));
+    body = baseFluff * cloudCarve;
+    body = clamp(body, 0.0, 1.30);
+   } else {
+   // 毒气等
+   float carve=smoothstep(0.20, 0.68, n2);
+   body=mix(0.16, 1.20, n)*mix(0.30, 1.0, carve)*mix(0.50, 1.0, n3);
+  }
+  body*=mix(1.0, mix(0.45, 1.0, n2), clamp(wispy,0.0,1.0)*0.55);
+  body=clamp(body, 0.0, 1.30);
+  // 移除 max(densAmt, 0.25) 下限 — 否则体积参数(densMul)无法将密度降到0
+  // 其他style的densMul均>1.0, 移除下限不影响它们
+  return env*body*densAmt;
+ }
+// 雪花SDF辅助 (10种风格共用)
+float snowFold60(float ang){
+ float a=mod(ang,6.2831853); if(a<0.0)a+=6.2831853;
+ a=mod(a,1.0471976);
+ if(a>0.5235988)a=1.0471976-a;
+ return a;
+}
+float snowHexR(float ang){
+ float a=snowFold60(ang);
+ return 0.8660254/max(0.2,cos(a));
+}
+float snowSoft(float d, float hw){ return clamp(1.0-d/max(0.001,hw),0.0,1.0); }
+// 线段软距离 — 多重分支用
+float snowSeg(vec2 p, vec2 a, vec2 b, float hw){
+ vec2 pa=p-a, ba=b-a;
+ float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-6),0.0,1.0);
+ return snowSoft(length(pa-ba*h), hw);
+}
+// 六臂多重分枝 (L1侧枝+L2细叉+末端开叉) — fold60对称域内只需画一侧
+float snowDendriteArms(float r, float a6, float armW){
+ float ax=r*cos(a6), ay=r*sin(a6);
+ vec2 p=vec2(ax,ay);
+ float d=snowSoft(ay,armW)*clamp(1.0-ax/0.90,0.0,1.0)*smoothstep(0.0,0.04,ax);
+ // L1: 沿主臂多站 ±60° 侧枝 (fold后画+侧即可)
+ for(int k=0;k<5;k++){
+  float along=0.16+float(k)*0.13;
+  float sLen=0.11+float(k)*0.012;
+  float hw1=armW*(0.72-float(k)*0.04);
+  vec2 o=vec2(along,0.0);
+  vec2 tip=o+vec2(0.50,0.866)*sLen;
+  d=max(d, snowSeg(p,o,tip,hw1));
+  // L2: 侧枝中段再分小叉
+  vec2 mid=mix(o,tip,0.55);
+  float s2=sLen*0.42;
+  d=max(d, snowSeg(p, mid, mid+vec2(0.87,0.50)*s2, hw1*0.65));
+  d=max(d, snowSeg(p, mid, mid+vec2(0.00,1.00)*s2*0.85, hw1*0.55));
+ }
+ // 末端开叉
+ vec2 tip0=vec2(0.78,0.0);
+ d=max(d, snowSeg(p, tip0, tip0+vec2(0.45,0.78)*0.14, armW*0.55));
+ d=max(d, clamp(1.0-r/0.10,0.0,1.0)); // 实心芯, 禁止圆环框
+ return d;
+}
+// 火焰黑体: 深红→橙→黄, 严禁冲白
+vec3 fireBody(float t){
+ t=clamp(t,0.0,1.0);
+ vec3 c=mix(vec3(0.12,0.01,0.0), vec3(0.95,0.18,0.02), smoothstep(0.0,0.35,t));
+ c=mix(c, vec3(1.0,0.45,0.04), smoothstep(0.28,0.62,t));
+ return mix(c, vec3(1.0,0.78,0.18), smoothstep(0.55,0.92,t));
+}
+// 非随机模型: 自定义色主导 (参考树叶); 随机模型保留程序化色
+vec3 applyUserColor(vec3 baseCol){
+ if(vAtlasColor != 0) return baseCol;
+ if(vType==11u || vType==12u) return max(vColor.rgb, vec3(0.02));
+ if(vType==10u){
+  vec3 t=max(vColor.rgb, vec3(0.02));
+  float tm=max(max(t.r,t.g),t.b);
+  return mix(baseCol, baseCol*(0.55+0.45*t/max(tm,1e-3)), 0.22);
+ }
+ float lum = max(dot(baseCol, vec3(0.299, 0.587, 0.114)), 0.12);
+ return mix(baseCol, max(vColor.rgb, vec3(0.0)) * (0.40 + 0.90 * lum), 0.90);
+}
+
+// 体积密度 — 纯程序化, 无贴图; 外观完全由物理状态 + 柏林噪声驱动
+float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float absorb){
+ emitCol=vec3(0.0); absorb=1.0;
+ float dens=0.0;
+ float age=clamp(vAge,0.0,1.0);
+ float lifeT=clamp(1.0-vLifeRatio,0.0,1.0);
+ // 寿命生消: 新生即可见(≥0.4), 中段满开, 临终淡出 — 禁止 lifeT=0 整团灭灯
+ // 寿命门: 末端消隐; 烟/火用 age 做 FS 生消 (出生即可见)
+ float death=smoothstep(0.0,0.22,vLifeRatio);
+ float lifeGate=death;
+ if(type==11u||type==12u){
+  // 生消改乘最终 alpha (见 volumetricRaymarchAll); dens 不乘, 避免 raymarch 早饱和只剩~1s观感
+  lifeGate=1.0;
+ } else if(type==10u){
+  // 火焰 billboard 主路径自管 25%/25%; mesh 备用也用同规则
+  float tin=clamp(age/0.25,0.0,1.0);
+  float tout=clamp(vLifeRatio/0.25,0.0,1.0);
+  lifeGate=tin*tout;
+ }
+ vec3 adv=-vVel*(0.0015+0.001*age);
+ float tSlow=uTime*0.15;
+
+ if(type==7u && splash<0.5){
+  // 雨丝: 速度对齐的极细软胶囊 (非冰柱面片)
+  float va=uTypeVfx[7].x;
+  float spd=max(length(vVel.xy),40.0);
+  // 软胶囊要有 ≥3px 屏宽, 同时保持细长感 (非冰柱)
+  float thin=38.0+22.0*va+clamp(spd*0.05,0.0,22.0);
+  float r=length(p.xz);
+  float body=exp(-r*r*thin);
+  float along=smoothstep(1.1,0.3,abs(p.y));
+  float tip=exp(-r*r*(thin*1.6))*exp(-pow(abs(abs(p.y)-0.7)*2.8,2.0));
+  dens=(body*along*1.6+tip*0.9)*lifeGate;
+  dens*=0.88+0.12*volFbm2(volNoiseP(p*vec3(7.0,1.6,7.0),vSeed,adv,tSlow*0.25));
+  emitCol=applyUserColor(vec3(0.85,0.88,0.93))*3.0;
+  absorb=dens*0.18;
+ } else if((type==7u && splash<1.5) || type==14u){
+  // 水花: 皇冠溅射 — 雨落地用雨 VFX; 独立水花用 type14
+  float va=(type==7u)?clamp(uTypeVfx[7].z,0.0,1.5):uTypeVfx[14].x;
+  float vb=(type==7u)?mix(0.65,1.1,clamp(uTypeVfx[7].y,0.0,1.5)/1.5):uTypeVfx[14].y;
+  float vc=(type==7u)?0.55:uTypeVfx[14].z;
+  float t=max(lifeT,0.05);
+  float imp=max(clamp(vImpactStr,0.0,2.0), 0.95);
+  float scale=1.0;
+  float rainAmp=(type==7u)?clamp(0.55+0.7*uTypeVfx[7].z,0.0,1.6):1.0;
+  vec2 bias=vImpact*(0.10+0.14*imp)*scale;
+  vec2 pq=vec2(p.x, p.z)-bias*t;
+  float rad=length(pq);
+  float h=p.y;
+  float ang=atan(pq.y, pq.x);
+  // 贴地薄垫 (撞击坑)
+  float pad=exp(-rad*rad*(5.5/max(scale,0.2)))*exp(-abs(h)*14.0)*0.55*(1.0-t*0.7);
+  // 升起的冠环 (Milk crown)
+  float crownR=(0.10+t*(0.38+0.28*vc)*imp)*scale;
+  float crownH=(0.08+(0.42+0.28*va)*imp*(1.0-t*0.85))*scale;
+  float crown=exp(-pow((rad-crownR)*(16.0+10.0*vb)/max(scale,0.2), 2.0));
+  crown*=exp(-pow((h-crownH)*7.5, 2.0));
+  crown*=smoothstep(-0.05, 0.04, h);
+  // 径向溅射柱 (spokes)
+  float spokes=0.0;
+  int nSp=12;
+  for(int s=0;s<12;s++){
+   if(s>=nSp)break;
+   float a0=float(s)*6.2831853/float(nSp)+vSeed*0.013;
+   float dAng=abs(atan(sin(ang-a0), cos(ang-a0)));
+   float spokeR=(0.12+t*(0.55+0.25*vb)*imp)*scale*(0.75+0.25*fract(float(s)*0.17+vSeed*0.001));
+   float spokeH=(0.10+0.55*imp*(1.0-t)*fract(float(s)*0.29+0.11))*scale;
+   float wall=exp(-dAng*dAng*(70.0+40.0*vb))*exp(-pow((rad-spokeR)*9.0,2.0));
+   wall*=exp(-pow((h-spokeH)*5.5,2.0))*smoothstep(-0.02,0.06,h);
+   spokes+=wall;
+  }
+  // 尖端飞沫珠
+  float beads=0.0;
+  int nBead=14;
+  for(int s=0;s<14;s++){
+   if(s>=nBead)break;
+   float a0=float(s)*0.4488+vSeed*0.019;
+   vec2 dir=normalize(vec2(cos(a0),sin(a0))+bias*0.35);
+   float dropR=(0.18+t*(0.62+0.28*vb)*imp)*scale*(0.55+0.45*fract(float(s)*0.23+vSeed*0.001));
+   float hz=(0.12+0.55*imp*(1.0-t)*fract(float(s)*0.31+0.07))*scale;
+   float beadR=0.045*scale*(0.7+0.5*fract(float(s)*0.41));
+   float bd=exp(-length(vec3(pq-dir*dropR, h-hz))/max(beadR,0.02));
+   beads+=pow(bd, 1.6);
+  }
+  float shape=(pad*0.9 + crown*(1.6+0.8*va) + spokes*(1.3+1.1*vb) + beads*(1.1+0.9*vb))*lifeGate;
+  // 仅轻软边, 禁止大椭圆抹成水滴团
+  shape*=mix(0.55, 1.0, volSoftBound(p));
+  dens=clamp(shape, 0.0, 4.0)*0.42*rainAmp;
+  float ndv=clamp(1.0-abs(p.z)*1.05,0.0,1.0);
+  float aniso=pow(ndv, 4.0);
+  emitCol=applyUserColor(vec3(0.03,0.08,0.14)*(0.45+0.55*aniso));
+  absorb=dens*0.36;
+ } else if(type==15u || (type==7u && splash>=1.5)){
+  // 水波: 雨落地相位与独立水波(type15)同 dens / 同 VFX — 形状禁止另改
+  float va=uTypeVfx[15].x, vb=uTypeVfx[15].y, vc=uTypeVfx[15].z;
+  float rad=length(p.xy);
+  float te=max(lifeT,0.08);
+  float imp=max(clamp(vImpactStr,0.0,2.0),0.8);
+  float rainScale=1.0;
+  float rainAmp=(type==7u)?clamp(uTypeVfx[7].z,0.0,1.5):1.0;
+  float aAcc=0.0;
+  float crest=0.0;
+  int rings=2+int(clamp(va*2.0,0.0,2.0));
+  for(int k=0;k<3;k++){
+   if(k>=rings)break;
+   float ringR=(0.05+te*(0.58+0.32*vc+float(k)*0.13)*imp)*rainScale;
+   float atten=exp(-float(k)*0.5)*exp(-te*0.4)*lifeGate;
+   float softW=(1.85+1.25*vb)/max(rainScale,0.2);
+   float dR=rad-ringR;
+   float w=exp(-pow(dR*softW, 2.0));
+   float rippleN=0.5+0.5*perlin3D(vec3(p.xy*3.2+float(k)*1.7, vSeed*0.01+te*1.8));
+   w*=mix(0.85, 1.1, rippleN);
+   aAcc+=w*atten;
+   // 脊线更尖: softW*2.8 → 高光带宽远小于水体环 (形状参数勿改, 只靠 STEPS/网格提分辨率)
+   crest+=exp(-pow(dR*(softW*2.8), 2.0))*atten*(0.7+0.3*rippleN);
+  }
+  float hollow=smoothstep(0.012*rainScale, (0.09+0.05*te)*rainScale, rad);
+  float zSoft=exp(-abs(p.z)*4.5);
+  float shape=aAcc*zSoft*hollow*2.4;
+  shape*=volSoftBound(p)*volSoftEllipsoid(p,vec3(0.9,0.9,1.55));
+  float n=volFbm2(volNoiseP(vec3(p.xy*2.0,p.z*1.6),vSeed,vec3(0.0),tSlow*0.1));
+  shape*=0.72+0.28*n;
+  dens=shape*0.48*rainAmp;
+  float aniso=pow(clamp(1.0-abs(p.z)*1.2,0.0,1.0), 3.5);
+  // 仅暗体密度; 白高光只在最终折射 pass (crest 只影响吸收厚薄)
+  emitCol=applyUserColor(vec3(0.03,0.08,0.13)*(0.45+0.55*aniso));
+  absorb=dens*(0.28+0.10*clamp(crest,0.0,1.0));
+ } else if(type==9u){
+  // ========== 闪电种类 — 3D 动态体积电弧 (禁止固定折线棍) ==========
+  // 0云地直闪 1分叉云地 2云间横闪 3珠闪 4面闪
+  // 5紫电 6青电 7球闪 8多回击 9蛛网闪
+  int sv=clamp(vTexIdx-92, 0, 9);
+  float lenCtrl=clamp(uTypeVfx[9].x,0.0,1.5);
+  float jagCtrl=clamp(uTypeVfx[9].y,0.0,1.5);
+  float forkCtrl=clamp(uTypeVfx[9].z,0.0,1.5);
+  float seedN=fract(vSeed*0.013);
+  float epoch=floor(uTime*(5.5+float(sv)*1.2)+seedN*17.0);
+  float tAnim=uTime*(9.0+float(sv)*2.5)+seedN*40.0+lifeT*4.0;
+  float lifePulse=smoothstep(0.0,0.015,vLifeRatio)*smoothstep(0.0,0.18,1.0-vLifeRatio*0.25);
+  float flash=mix(0.72,1.0,vBlink)*lifePulse;
+  float jag=(0.12+0.58*jagCtrl)*mix(0.75,1.35,float(sv%3)*0.45);
+  float thick=(0.022+0.034*lenCtrl)*mix(0.88,1.28,float((sv/3)%3)*0.4);
+  if(sv==3) thick*=0.68;
+  if(sv==4) thick*=1.85;
+  if(sv==7) thick*=1.55;
+  int forks=0;
+  if(sv==1||sv==9) forks=2+int(clamp(forkCtrl*3.0,0.0,4.0));
+  else if(sv==0) forks=int(clamp(forkCtrl*1.5,0.0,2.0));
+  else if(sv==5||sv==6) forks=1+int(clamp(forkCtrl*2.0,0.0,3.0));
+  else if(sv==8) forks=3+int(clamp(forkCtrl*2.0,0.0,3.0));
+  vec3 colCore=max(vColor.rgb, vec3(0.05));
+  vec3 colGlow=(length(uLtGlow)>0.01)?uLtGlow:vec3(0.55,0.78,1.0);
+  if(sv==5){ colCore=mix(colCore,vec3(0.95,0.85,1.0),0.35); colGlow=mix(colGlow,vec3(0.72,0.40,1.0),0.5); }
+  else if(sv==6){ colCore=mix(colCore,vec3(0.85,1.0,0.98),0.35); colGlow=mix(colGlow,vec3(0.25,0.95,0.85),0.5); }
+  else if(sv==4){ colCore=mix(colCore,vec3(1.0,0.97,0.90),0.25); }
+  else if(sv==7){ colCore=mix(colCore,vec3(1.0,0.95,0.75),0.25); }
+  dens=0.0; emitCol=vec3(0.0); absorb=0.0;
+  vec3 pAnim=lightningSampleWarp(p, tAnim, seedN, jag);
+  if(sv==7){
+   // 球闪: 漂移核心 + 旋转螺旋弧 (3D)
+   vec3 cCenter=vec3(sin(tAnim*1.7)*0.10, cos(tAnim*2.1)*0.08, sin(tAnim*1.4)*0.09);
+   float dBall=length(pAnim-cCenter)-0.20;
+   float coreB=exp(-max(dBall,0.0)*max(dBall,0.0)/(thick*thick*1.1));
+   float glowB=exp(-max(dBall+0.14,0.0)/(thick*3.8))*0.58;
+   float arcCore=0.0;
+   for(int k=0;k<5;k++){
+    float ang=tAnim*3.8+float(k)*1.256+seedN*2.0;
+    float rr=0.26+0.07*sin(tAnim*4.5+float(k)*1.9);
+    vec3 prev=cCenter+vec3(cos(ang)*rr, -0.22, sin(ang)*rr);
+    prev=lightningPtWarp(prev, 0.0, tAnim, seedN, jag*0.7, sv);
+    for(int s=1;s<7;s++){
+     float u=float(s)/6.0;
+     float a2=ang+u*3.14159*1.35;
+     vec3 cur=cCenter+vec3(cos(a2)*rr*(1.0-u*0.25), (u-0.5)*0.55, sin(a2)*rr*(1.0-u*0.25));
+     cur=lightningPtWarp(cur, u, tAnim+float(k)*0.4, seedN, jag*0.65, sv);
+     float seg=sdSegment(pAnim, prev, cur);
+     float pulse=0.55+0.45*sin(tAnim*24.0-u*10.0+float(k));
+     arcCore=max(arcCore, exp(-seg*seg/(thick*thick*pulse*0.48)));
+     prev=cur;
+    }
+   }
+   dens=(coreB*1.9+glowB+arcCore*1.25)*lifeGate;
+   emitCol=(applyUserColor(colCore)*(coreB*10.0+arcCore*6.0)+applyUserColor(colGlow)*glowB*2.4)*flash;
+   absorb=dens*0.03;
+  } else if(sv==4){
+   // 面闪: 3D 湍流弧网 (非固定 Z 薄片)
+   float coreS=0.0, glowS=0.0;
+   for(int k=0;k<6;k++){
+    float ph=tAnim*1.35+float(k)*1.05+seedN*3.0;
+    vec3 a=vec3(sin(ph)*0.55, 0.35+0.38*sin(ph*0.65), cos(ph*0.85)*0.42);
+    vec3 b=vec3(sin(ph+1.35)*0.72, -0.42+0.12*sin(ph*1.2), cos(ph*0.7+0.8)*0.55);
+    a=lightningPtWarp(a, fract(ph*0.2), tAnim, seedN, jag*1.1, sv);
+    b=lightningPtWarp(b, fract(ph*0.2+0.5), tAnim+0.6, seedN, jag*1.1, sv);
+    float seg=sdSegment(pAnim, a, b);
+    float pulse=0.50+0.50*sin(tAnim*19.0+float(k)*2.3);
+    coreS=max(coreS, exp(-seg*seg/(thick*thick*pulse*0.62)));
+    glowS=max(glowS, exp(-seg/(thick*4.5))*0.50);
+   }
+   float n=perlin3D(pAnim*3.2+vec3(tAnim*0.4,seedN,0.0))*0.5+0.5;
+   dens=(coreS*1.6+glowS*0.55)*(0.42+0.58*n)*lifeGate;
+   emitCol=applyUserColor(mix(colGlow,colCore,n))*dens*(5.5+2.0*lenCtrl)*flash;
+   absorb=dens*0.02;
+  } else {
+   const int SEGS=12;
+   float coreMax=0.0, glowMax=0.0;
+   int strokeCount=(sv==8)?3:1;
+   for(int stroke=0;stroke<3;stroke++){
+    if(stroke>=strokeCount) break;
+    float stOff=float(stroke)*0.41+seedN;
+    float stAnim=tAnim+stOff*11.0;
+    float stEpoch=epoch+float(stroke)*3.0;
+    float stFlash=(sv==8)?smoothstep(0.0,0.12,fract(stAnim*0.65+stOff))*smoothstep(0.55,0.08,fract(stAnim*0.65+stOff)):1.0;
+    vec3 pts[13];
+    if(sv==2){
+     pts[0]=vec3(-0.95, (seedN-0.5)*0.35, sin(stAnim*0.9)*0.12);
+     pts[SEGS]=vec3(0.95, (fract(seedN*3.1)-0.5)*0.35, sin(stAnim*1.1+1.0)*0.22);
+    } else {
+     pts[0]=vec3(sin(stAnim*0.35)*0.06, 0.98, cos(stAnim*0.42)*0.05);
+     pts[SEGS]=vec3((fract(seedN*7.1+stEpoch*0.03)-0.5)*jag*0.38, -0.98, (fract(seedN*3.3+stEpoch*0.05)-0.5)*jag*0.28);
+    }
+    for(int i=1;i<SEGS;i++) pts[i]=mix(pts[0],pts[SEGS],float(i)/float(SEGS));
+    for(int iter=0;iter<3;iter++){
+     int step=SEGS>>iter; if(step<1)break;
+     for(int i=step;i<SEGS;i+=step){
+      float h=fract(sin((19.0+float(i)*23.1+seedN*110.0+stEpoch*2.9+float(iter)*9.0)*0.017)*43758.5);
+      float h2=fract(sin((7.0+float(i)*41.0+seedN*50.0+stEpoch)*0.023)*24634.1);
+      float amp=jag*(0.55/float(iter+1))*(0.25+0.75*float(i)/float(SEGS));
+      if(sv==2){ pts[i].y+=(h-0.5)*2.0*amp; pts[i].z+=(h2-0.5)*2.0*amp*0.75; }
+      else { pts[i].x+=(h-0.5)*2.0*amp; pts[i].z+=(h2-0.5)*2.0*amp*0.65; }
+     }
+    }
+    for(int i=0;i<=SEGS;i++){
+     float along=float(i)/float(SEGS);
+     pts[i]=lightningPtWarp(pts[i], along, stAnim, seedN+stOff*0.17, jag, sv);
+    }
+    if(sv==3){
+     // 珠闪: 光珠沿路径奔跑 (3D 球体, 非静态断线)
+     float travel=fract(stAnim*0.38+seedN);
+     for(int b=0;b<8;b++){
+      if(b>=8) break;
+      float bt=fract(float(b)*0.125+travel);
+      int bi=min(int(bt*float(SEGS)), SEGS-1);
+      float segT=fract(bt*float(SEGS));
+      vec3 bp=mix(pts[bi], pts[bi+1], segT);
+      bp=lightningPtWarp(bp, bt, stAnim+float(b)*0.3, seedN, jag*0.85, sv);
+      float bd=length(pAnim-bp);
+      float pulse=0.65+0.35*sin(stAnim*28.0-float(b)*1.7);
+      coreMax=max(coreMax, exp(-bd*bd/(thick*thick*0.42*pulse))*1.35);
+      glowMax=max(glowMax, exp(-bd/(thick*3.5))*0.45);
+     }
+     for(int i=0;i<SEGS;i++){
+      float along=(float(i)+0.5)/float(SEGS);
+      float beadVis=smoothstep(0.28,0.72,0.5+0.5*sin(along*18.0-stAnim*6.0+seedN*8.0));
+      float seg=sdSegment(pAnim, pts[i], pts[i+1]);
+      float pulse=0.45+0.55*sin(stAnim*20.0-along*11.0);
+      coreMax=max(coreMax, exp(-seg*seg/(thick*thick*pulse*0.55))*beadVis*0.35);
+     }
+    } else {
+     for(int i=0;i<SEGS;i++){
+      float along=(float(i)+0.5)/float(SEGS);
+      float pulse=0.48+0.52*sin(stAnim*22.0-along*13.0+seedN*2.0);
+      float seg=sdSegment(pAnim, pts[i], pts[i+1]);
+      coreMax=max(coreMax, exp(-seg*seg/(thick*thick*pulse*0.52))*stFlash);
+      glowMax=max(glowMax, exp(-seg/(thick*4.8))*0.52*stFlash);
+     }
+    }
+    if(sv==8 && stroke==0){
+     for(int k=0;k<3;k++){
+      if(k>=strokeCount) break;
+      float ox=(float(k)-1.0)*(0.10+0.04*sin(stAnim*2.0+float(k)));
+      for(int i=0;i<SEGS;i++){
+       vec3 a2=pts[i]+vec3(ox, sin(stAnim*3.5+float(i)*0.4)*0.04, ox*0.45);
+       vec3 b2=pts[i+1]+vec3(ox, sin(stAnim*3.5+float(i+1)*0.4)*0.04, ox*0.45);
+       float seg=sdSegment(pAnim, a2, b2);
+       float stF=smoothstep(0.0,0.15,fract(stAnim*0.55+float(k)*0.33));
+       coreMax=max(coreMax, exp(-seg*seg/(thick*thick*0.58))*stF*0.85);
+      }
+     }
+    }
+    float dFork=1e5;
+    for(int f=0;f<6;f++){
+     if(f>=forks) break;
+     float ff=float(f);
+     float h0=fract(sin((41.0+ff*17.0+seedN*70.0+stEpoch)*0.019)*23421.1);
+     int bi=clamp(2+int(h0*float(SEGS-4)),1,SEGS-2);
+     vec3 fa=pts[bi];
+     float side=sign(h0-0.5); if(abs(side)<0.1) side=1.0;
+     int fjMax=(sv==9)?5:3;
+     for(int j=0;j<5;j++){
+      if(j>=fjMax) break;
+      float fj=float(j+1);
+      float hj=fract(sin((55.0+ff*13.0+fj*29.0+seedN*40.0+stEpoch)*0.021)*19283.7);
+      float forkPulse=0.55+0.45*sin(stAnim*16.0+ff*2.5+fj*1.1);
+      vec3 fb;
+      if(sv==9)
+       fb=fa+vec3(side*(0.16+0.38*forkCtrl*forkPulse)*(0.5+0.5*hj), -0.04-0.03*fj+sin(stAnim*5.0+fj)*0.03, (hj-0.5)*jag*0.75);
+      else
+       fb=fa+vec3(side*(0.14+0.32*forkCtrl*forkPulse)*(0.55+0.45*hj), -0.10-0.08*fj, (hj-0.5)*jag*0.45);
+      fb=lightningPtWarp(fb, float(bi)/float(SEGS)+fj*0.07, stAnim+ff, seedN, jag*0.9, sv);
+      dFork=min(dFork, sdSegment(pAnim, fa, fb));
+      fa=fb;
+     }
+    }
+    if(dFork<1e4){
+     glowMax=max(glowMax, exp(-dFork/(thick*4.2))*0.48*stFlash);
+     coreMax=max(coreMax, exp(-dFork*dFork/(thick*thick*0.62))*0.75*stFlash);
+    }
+   }
+   dens=(coreMax*1.75+glowMax*0.50)*lifeGate;
+   emitCol=(applyUserColor(colCore)*coreMax*11.5 + applyUserColor(colGlow)*glowMax*2.5)*flash;
+   absorb=dens*0.02;
+  }
+ } else if(type==10u){
+  // ========== 火焰 — 软体积气柱 (禁止角向十字瓣 / 盒面片感) ==========
+  // 0篝火 1火炬 2炉火 3野火 4蓝焰 5绿磷 6白热 7余烬 8喷射 9地火丛
+  int sv=clamp(vTexIdx-102, 0, 9);
+  float fInt=0.55+0.95*uTypeVfx[10].x;
+  float fTurb=0.65+1.55*uTypeVfx[10].y;
+  float fHeat=0.50+0.80*uTypeVfx[10].z;
+  float rise=clamp(max(vVel.y,0.0)/100.0,0.0,1.4);
+  float tAnim=uTime*(1.25+0.85*fTurb)+vSeed*0.01;
+  float fat=1.0, tall=1.0, coreK=4.5, warp=0.10, tipSoft=0.0, baseSoft=0.0, hollow=0.0, sparse=0.0;
+  if(sv==0){ fat=1.55; tall=0.78; coreK=3.2; warp=0.12; }              // 篝火
+  else if(sv==1){ fat=0.48; tall=1.70; coreK=11.0; warp=0.05; tipSoft=0.1; } // 火炬
+  else if(sv==2){ fat=1.05; tall=0.92; coreK=6.5; warp=0.07; hollow=0.22; tipSoft=0.2; } // 炉
+  else if(sv==3){ fat=1.90; tall=1.10; coreK=2.2; warp=0.18; }              // 野火
+  else if(sv==4){ fat=0.72; tall=1.30; coreK=7.5; warp=0.08; }              // 蓝
+  else if(sv==5){ fat=0.95; tall=1.00; coreK=4.0; warp=0.14; sparse=0.28; } // 绿磷
+  else if(sv==6){ fat=0.78; tall=1.10; coreK=7.0; warp=0.05; hollow=0.30; } // 白热
+  else if(sv==7){ fat=1.40; tall=0.58; coreK=2.8; warp=0.16; sparse=0.48; baseSoft=0.12; } // 余烬
+  else if(sv==8){ fat=0.36; tall=1.95; coreK=18.0; warp=0.03; }             // 喷射
+  else { fat=2.15; tall=0.50; coreK=1.9; warp=0.14; tipSoft=0.30; }         // 地火
+  warp *= (0.55+0.70*fTurb/2.2);
+  vec3 pF=p;
+  // 上升平流扭曲 — 连续噪声, 禁止 sin(n*ang) 十字瓣
+  vec3 wp=pF*vec3(1.8/fat, 1.2/tall, 1.8/fat)+vec3(0.0,-tAnim*0.70,0.0);
+  pF.x += (perlin3D(wp+vec3(0,3,0))-0.0)*warp*1.1;
+  pF.z += (perlin3D(wp+vec3(5,0,2))-0.0)*warp*1.1;
+  pF.y += (perlin3D(wp+vec3(1,7,3))-0.0)*warp*0.35;
+  float yN=clamp((pF.y+1.0)*0.5, 0.0, 1.0);
+  float rXZ=length(pF.xz);
+  // 半径随高度收束的软椭圆柱
+  float rad = mix(0.55*fat, 0.12*fat, pow(yN, 0.75));
+  float core = exp(-(rXZ*rXZ)/(max(rad*rad,1e-4)*2.2/max(coreK*0.25,0.5)));
+  float body = smoothstep(rad*1.55, rad*0.35, rXZ);
+  float env = mix(body, core, 0.55);
+  env *= smoothstep(-0.98+baseSoft, -0.20, pF.y);
+  env *= smoothstep(1.08-tipSoft, 0.12+tipSoft*0.4, pF.y);
+  // 盒边强衰减 — 消灭立方体面片剪影
+  float boxSoft = volSoftBound(p);
+  env *= pow(clamp(boxSoft,0.0,1.0), 1.35);
+  vec3 np=volNoiseP(pF*vec3(2.2,1.5,2.2)+vec3(0.0,-tAnim*0.55,0.0), vSeed, adv*0.7, 0.0);
+  float n=volFbm2(np);
+  float n2=perlin3D(np*2.1)*0.5+0.5;
+  // 气态明暗: 下限保留连通, 禁止挖成碎十字
+  float billow=mix(0.40, 1.20, pow(smoothstep(0.10,0.75,n), 1.05))*mix(0.75,1.15,n2);
+  if(sparse>0.01) billow*=mix(1.0-sparse*0.7, 1.0, smoothstep(sparse*0.4, sparse+0.2, n2));
+  dens=env*billow*lifeGate;
+  dens=clamp(dens*(0.90+0.40*fInt),0.0,1.65);
+  dens*=(1.0-hollow*smoothstep(0.08,0.38,length(pF*vec3(1.15,0.65,1.15))));
+  float temp=clamp((0.20+dens*0.70)*(0.72+0.38*(-pF.y+0.15)+0.18*rise+0.22*core)*fHeat,0.0,0.93);
+  vec3 bb=fireBody(temp);
+  if(sv==4) bb=mix(vec3(0.05,0.18,0.85),vec3(0.55,0.85,1.0),temp);
+  else if(sv==5) bb=mix(vec3(0.04,0.30,0.06),vec3(0.40,0.95,0.30),temp);
+  else if(sv==6) bb=mix(vec3(0.9,0.35,0.05),vec3(1.0,0.98,0.90),temp);
+  else if(sv==7) bb=mix(vec3(0.55,0.12,0.02),vec3(1.0,0.45,0.08),temp);
+  emitCol=applyUserColor(bb)*(1.6+1.2*fInt);
+  absorb=dens*0.12; // 低吸收 → 半透气团, 非实心砖/面片
+ } else if(type==11u){
+  // 蒸汽/云雾: 各模型形态必须可辨 — 蒸汽细丝 ≠ 白云积云 ≠ 雾气薄纱
+  int sv=clamp(vTexIdx-112, 0, 9);
+  float sDens=clamp(uTypeVfx[11].x,0.0,1.5);
+  float sSoft=clamp(uTypeVfx[11].y,0.0,1.5);
+  float eCtrl=clamp(uTypeVfx[11].z,0.0,1.5);
+  float eRate=(eCtrl<0.01)?0.0:(eCtrl*eCtrl*1.50);
+  float densMul=1.0, absMul=0.55;
+  float edgeW=1.0, wispy=0.45;
+  int style=3;
+  vec3 scl=vec3(1.0);
+  vec3 albedo=vec3(1.0);
+  bool brightCloud=true;
+  // 水汽白云(sv4)/棉花白云(sv5)
+  if(sv==0){ // 水蒸气01 — 可见但弱于白云
+   densMul=1.30; absMul=0.72; scl=vec3(1.12,0.98,1.12);
+   edgeW=0.95; wispy=0.60; style=0;
+  } else if(sv==1){ // 水蒸气02
+   densMul=1.35; absMul=0.74; scl=vec3(1.06,1.00,1.06);
+   edgeW=1.05; wispy=0.55; style=0;
+  } else if(sv==2){ // 毒气01
+   densMul=1.40; absMul=0.75; brightCloud=false; albedo=vec3(0.55,0.85,0.20);
+   edgeW=1.10; wispy=0.40; style=3; scl=vec3(1.05,1.00,1.05);
+  } else if(sv==3){ // 毒气02
+   densMul=1.35; absMul=0.75; brightCloud=false; albedo=vec3(0.55,0.30,0.75);
+   edgeW=1.15; wispy=0.35; style=3; scl=vec3(1.02,1.02,1.02);
+   } else if(sv==4){ // 水汽白云 — 饱满圆润棉絮
+    densMul=1.25; absMul=1.00; scl=vec3(1.05,1.05,1.05);
+    edgeW=0.95; wispy=0.60; style=1;
+    } else if(sv==5){ // 棉花白云 — 凝实/锐边/立体光照 (style4 专用)
+     // densMul 跟随 sSoft(体积滑条): vfxB=0→几乎无云, vfxB=默认(0.85)→正常, vfxB=1.5→浓密
+     // 幂曲线 pow(volK,0.4): 低值区快速衰减, 默认值附近保持高密度
+     float volK = clamp(sSoft/1.5, 0.0, 1.0);
+     densMul = mix(0.02, 1.40, pow(volK, 0.4));
+     absMul=1.05; scl=vec3(0.98,1.10,0.98);
+     edgeW=0.80; wispy=0.30; style=4;
+  } else if(sv==6){ // 乌云01 — 扁平厚重, 水平铺展 (与白云形态对比)
+   densMul=1.40; absMul=1.10; brightCloud=false; albedo=vec3(0.28,0.30,0.34);
+   edgeW=1.25; wispy=0.30; style=1; scl=vec3(1.35,0.72,1.35);
+  } else if(sv==7){ // 乌云02 — 更扁更厚, 垂落感
+   densMul=1.45; absMul=1.15; brightCloud=false; albedo=vec3(0.18,0.20,0.24);
+   edgeW=1.30; wispy=0.25; style=1; scl=vec3(1.40,0.65,1.40);
+  } else if(sv==8){ // 雾气01 — 薄于蒸汽, 弱于白云
+   densMul=1.15; absMul=0.52; scl=vec3(1.00,1.12,1.00);
+   edgeW=1.15; wispy=0.40; style=2;
+  } else { // 雾气02
+   densMul=1.10; absMul=0.48; scl=vec3(0.98,1.15,0.98);
+   edgeW=1.20; wispy=0.35; style=2;
+  }
+  float n=0.0;
+  // sDens(密度滑条)只影响透明度(absorb), 不碰 densAmt → 禁止滑条改变云团大小
+  // densAmt 用固定值, 保证云絮形状/体积不变; sDens 只调 absorb = 更浓/更淡
+  dens=volCloudCore(p, scl, densMul, sSoft, eRate, vSeed, edgeW, wispy, style, n)*lifeGate;
+  dens=clamp(dens, 0.0, 1.35);
+  // 亮云固有色恒定 — 絮状只改 dens/alpha, 禁止边缘把 emit 压黑
+   if(brightCloud){
+       if(sv==5){
+        // 棉花白云: raymarch emitCol 用纯白固有色
+        // 自定义颜色(vColor.rgb)已在后处理中作为光照色使用, 这里不重复应用
+        emitCol=vec3(1.0);
+       } else {
+         emitCol=applyUserColor(vec3(1.0));
+       }
+   }
+  else emitCol=applyUserColor(albedo);
+   // sDens(密度滑条)只影响最终alpha透明度, 不碰 absorb/raymarch深度
+   // absorb固定 → 云团形状/大小完全不变; sDens只控制整体稀薄/浓密
+   absorb=dens*absMul;
+   } else if(type==12u){
+   // === v58 升腾烟系(mesh体积): 完全参照云雾type11 volCloudCore ===
+   // 唯一区别: scl改方形bbox(等轴); eRate由「升腾速度」vfxC(0~10)驱动上升平流
+   // 3水蒸气(sv0-2) / 3热雾(sv3-5) / 4烟(sv6-9)
+   int sv=clamp(vTexIdx-122, 0, 9);
+   float sDens=clamp(uTypeVfx[12].x,0.0,1.5);
+   float sSoft=clamp(uTypeVfx[12].y,0.0,1.5);
+   // 升腾速度(vfxC 0~10)映射云雾eRate: 0=冻结, 2.0(默认)=缓升, 10=急涌
+   float eCtrl=clamp(uTypeVfx[12].z,0.0,10.0);
+   float eRate=(eCtrl<0.01)?0.0:(eCtrl*eCtrl*0.05);
+   float densMul=1.0, absMul=0.55;
+   float edgeW=1.0, wispy=0.45;
+   int style=0;
+   vec3 scl=vec3(1.0);       // 方形bbox: 等轴 (云雾是扁盒scl.y<1)
+   vec3 albedo=vec3(1.0);
+    bool brightCloud=true;
+    if(sv==0){        // 沸腾水汽: 大团翻滚
+     densMul=1.30; absMul=0.72; edgeW=0.95; wispy=0.60; style=5;
+     scl=vec3(1.10,1.10,1.10);
+    } else if(sv==1){ // 温泉水汽: 柔和半透
+     densMul=1.35; absMul=0.74; edgeW=1.05; wispy=0.55; style=5;
+     scl=vec3(1.06,1.06,1.06);
+    } else if(sv==2){ // 蒸汽熨斗: 细束
+     densMul=1.10; absMul=0.50; edgeW=1.0; wispy=0.60; style=5;
+     scl=vec3(0.72,0.72,0.72);
+    } else if(sv==3){ // 桑拿热雾: 白浊浓密
+     densMul=1.25; absMul=1.00; edgeW=0.95; wispy=0.60; style=5;
+     scl=vec3(1.05,1.05,1.05);
+    } else if(sv==4){ // 温泉热雾: 宽展薄层
+     densMul=1.25; absMul=1.00; edgeW=0.95; wispy=0.60; style=5;
+     scl=vec3(1.35,1.35,1.35);
+    } else if(sv==5){ // 火山酸雾: 黄绿浓密
+     densMul=1.40; absMul=0.75; brightCloud=false; albedo=vec3(0.55,0.85,0.20);
+     edgeW=1.10; wispy=0.40; style=5;
+     scl=vec3(1.05,1.05,1.05);
+    } else if(sv==6){ // 炊烟袅袅: 细瘦暖灰
+     densMul=1.20; absMul=0.50; edgeW=1.0; wispy=0.55; style=5;
+     scl=vec3(0.66,0.66,0.66); brightCloud=false; albedo=vec3(0.75,0.73,0.70);
+    } else if(sv==7){ // 浓密黑烟: 粗浓炭黑 (乌云style3同构: 高absorb显暗)
+     densMul=1.40; absMul=1.10; brightCloud=false; albedo=vec3(0.13,0.12,0.11);
+     edgeW=1.10; wispy=0.30; style=5;
+     scl=vec3(1.10,1.10,1.10);
+    } else if(sv==8){ // 香炉青烟: 细瘦青灰
+     densMul=1.15; absMul=0.50; edgeW=1.0; wispy=0.55; style=5;
+     scl=vec3(0.60,0.60,0.60); brightCloud=false; albedo=vec3(0.62,0.68,0.64);
+    } else {          // 蜡烛余烟: 极细丝缕
+     densMul=1.00; absMul=0.42; edgeW=1.0; wispy=0.60; style=5;
+     scl=vec3(0.44,0.44,0.44); brightCloud=false; albedo=vec3(0.72,0.71,0.70);
+    }
+    float n=0.0;
+    dens=volCloudCore(p, scl, densMul, sSoft, eRate, vSeed, edgeW, wispy, style, n)*lifeGate;
+   dens=clamp(dens, 0.0, 1.35);
+   if(brightCloud){
+    emitCol=applyUserColor(vec3(1.0));
+   } else {
+    emitCol=applyUserColor(albedo);
+   }
+   absorb=dens*absMul;
+
+ } else if(type==6u){
+  // 雪花: 10种风格 + 特效三轴强驱动
+  // va蓬松=臂粗/填充/不透明  vb闪光=亮斑/发光  vc翻滚=图案自旋+Z厚度
+  float va=clamp(uTypeVfx[6].x,0.0,1.5);
+  float vb=clamp(uTypeVfx[6].y,0.0,1.5);
+  float vc=clamp(uTypeVfx[6].z,0.0,1.5);
+  int sv=clamp(vTexIdx-62,0,9);
+  float r=length(p.xy);
+  float ang=atan(p.y,p.x)+vSeed*0.01 + uTime*(0.15+2.8*vc);
+  float a6=snowFold60(ang);
+  float hr=snowHexR(ang);
+  // 蓬松→更厚; 翻滚→侧视更可见
+  float zK=mix(14.0,4.5,clamp(va/1.5,0.0,1.0))*mix(1.0,0.55,clamp(vc/1.5,0.0,1.0));
+  float zFlat=exp(-abs(p.z)*zK);
+  float armW=0.022+0.055*va; // 臂宽随蓬松明显变粗
+  float d=0.0;
+  vec3 snowCol=vec3(0.95,0.96,0.98);
+  if(sv==0){
+   d=snowDendriteArms(r,a6,armW);
+   d=max(d,exp(-r*r*(4.0+3.0*va)));
+   snowCol=vec3(0.96,0.975,0.99);
+  } else if(sv==1){
+   // 扇形板: 实心板+内部分枝, 无外轮廓亮边
+   float plate=pow(max(0.0,1.0-r/(0.78*hr)),0.5)*(0.50+0.35*va);
+   d=max(plate*0.55, snowDendriteArms(r,a6,armW*0.7)*plate);
+   d=max(d,exp(-r*r*6.0));
+   snowCol=vec3(0.95,0.97,1.0);
+  } else if(sv==2){
+   vec2 q=p.xy*vec2(2.2,0.95); float pr=length(q); float pang=atan(q.y,q.x);
+   float body=pow(max(0.0,1.0-pr/(0.70*snowHexR(pang))),0.65)*(0.7+0.3*va);
+   d=max(body,snowSoft(snowFold60(pang)*pr,0.045+0.03*va)*body);
+   snowCol=vec3(0.94,0.96,0.99);
+  } else if(sv==3){
+   d=snowDendriteArms(r,a6,armW+0.02);
+   float tip=snowSoft(a6*r,0.12)*clamp(1.0-abs(r-0.72)/0.10,0.0,1.0)*0.65;
+   d=max(d,tip);
+   snowCol=vec3(0.97,0.98,1.0);
+  } else if(sv==4){
+   float aw=0.055+0.04*va;
+   d=snowDendriteArms(r,a6,aw);
+   d=d>0.22?clamp(d*1.35,0.0,1.0):d*0.4;
+   snowCol=vec3(1.0);
+  } else if(sv==5){
+   float fluff=pow(clamp(1.0-r/(0.42+0.22*va),0.0,1.0),1.15);
+   float stub=pow(snowSoft(a6*r,0.12+0.08*va)*clamp(1.0-r/0.82,0.0,1.0),1.05);
+   d=max(fluff,stub);
+   snowCol=vec3(0.98,0.99,1.0);
+  } else if(sv==6){
+   // 几何晶: 粗分枝星, 禁止描边六边形框
+   d=snowDendriteArms(r,a6,0.040+0.025*va);
+   d=d>0.20?clamp(d*1.30,0.0,1.0):d*0.35;
+   snowCol=vec3(1.0);
+  } else if(sv==7){
+   // 符文晶: 辉光分枝+芯, 无外框/符环
+   d=snowDendriteArms(r,a6,armW);
+   float glow=exp(-r*r*5.0)*(0.55+0.3*vb);
+   d=max(d,max(clamp(1.0-r/0.14,0.0,1.0),glow));
+   snowCol=mix(vec3(0.75,0.92,1.0),vec3(0.55,0.95,1.0),clamp(glow+vb*0.3,0.0,1.0));
+  } else if(sv==8){
+   for(int i=0;i<6;i++){
+    float a0=float(i)*1.0471976;
+    float sa=ang-a0-r*2.6; sa=mod(sa+3.14159265,6.2831853)-3.14159265;
+    d=max(d,snowSoft(abs(sa)*r,armW+0.02)*clamp(1.0-r/0.88,0.0,1.0));
+   }
+   d=max(d,snowDendriteArms(r,snowFold60(ang+r*2.6),armW*0.55)*0.55);
+   d=max(d,exp(-r*r*6.0));
+   float hs=0.5+0.5*sin(ang*3.0+r*4.0);
+   snowCol=mix(vec3(0.55,0.75,1.0),vec3(0.85,0.55,1.0),hs);
+  } else {
+   for(int layer=0;layer<3;layer++){
+    float pa=snowFold60(ang+float(layer)*0.15);
+    d=max(d,snowDendriteArms(r,pa,0.040-float(layer)*0.008)*(1.0-float(layer)*0.12));
+   }
+   d=max(d,exp(-r*r*6.5));
+   float hue=fract(ang/6.2831853+r*0.2+0.55);
+   vec3 prism=0.5+0.5*cos(6.2831853*(hue+vec3(0.0,0.33,0.67)));
+   snowCol=mix(vec3(0.95,0.97,1.0),prism,0.35+0.25*vb);
+  }
+  // 蓬松 → 整体密度/不透明; 闪光 → 亮斑
+  float densMul=0.85+1.1*va;
+  dens=d*zFlat*(1.0-smoothstep(0.55,0.92,r))*volSoftBound(p)*lifeGate*densMul;
+  float n=volFbm2(volNoiseP(p*4.5,vSeed,vec3(0.0),tSlow*(0.1+0.5*vc)));
+  float spark=pow(max(n,0.0),mix(8.0,3.5,clamp(vb/1.5,0.0,1.0)))*vb*(0.55+0.9*vb)*zFlat*volSoftBound(p);
+  dens=clamp(dens+spark,0.0,1.8);
+  emitCol=applyUserColor(snowCol)*(1.4+1.2*vb+0.35*va);
+  absorb=dens*(0.22+0.18*va); // 更易积不透明
+ } else {
+  float softE=volSoftEllipsoid(p,vec3(1.2))*volSoftBound(p);
+  float n=volFbm2(volNoiseP(p*3.0,vSeed,vec3(0.0),0.0));
+  dens=softE*(0.5+0.5*n)*lifeGate;
+  emitCol=applyUserColor(vec3(0.9,0.92,0.95))*1.5;
+  absorb=dens*0.45;
+ }
+ return dens;
+}
+
+// 仅取密度 (供法线有限差分)
+float densOnly(vec3 p, uint type, float splash){
+ vec3 e; float a;
+ return volDensity(p, type, splash, e, a);
+}
+
+// 密度等值面法线 — 正确折射法线, 禁止用位置向量冒充
+vec3 densNormal(vec3 p, uint type, float splash){
+ float e=0.035;
+ float gx=densOnly(p+vec3(e,0,0),type,splash)-densOnly(p-vec3(e,0,0),type,splash);
+ float gy=densOnly(p+vec3(0,e,0),type,splash)-densOnly(p-vec3(0,e,0),type,splash);
+ float gz=densOnly(p+vec3(0,0,e),type,splash)-densOnly(p-vec3(0,0,e),type,splash);
+ vec3 g=vec3(gx,gy,gz);
+ float gl=length(g);
+ if(gl<1e-6) return vec3(0.0,0.0,1.0);
+ return g/gl;
+}
+
+bool rayBox(vec3 ro, vec3 rd, out float t0, out float t1){
+ vec3 ird=1.0/rd;
+ vec3 t0s=(-1.1-ro)*ird; vec3 t1s=(1.1-ro)*ird;
+ vec3 tminv=min(t0s,t1s); vec3 tmaxv=max(t0s,t1s);
+ t0=max(max(tminv.x,tminv.y),tminv.z);
+ t1=min(min(tmaxv.x,tmaxv.y),tmaxv.z);
+ return t1>max(t0,0.0);
+}
+
+void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
+ vec3 lp=vLocalPos;
+ float maxC=max(abs(lp.x),max(abs(lp.y),abs(lp.z)));
+ if(maxC<1e-4){alpha=0.0;return;}
+ vec3 pn=lp/(maxC+1e-4);
+ // 从当前盒面射入内部 — 禁止写死 rd.z=-1 (翻到背面会射穿盒子导致消失)
+ // 配合 main 里 FrontFacing 只画近侧壳体 → 双面可见且非双层叠绘
+ vec3 faceN;
+ if(abs(pn.x)>=abs(pn.y) && abs(pn.x)>=abs(pn.z)) faceN=vec3(sign(pn.x),0.0,0.0);
+ else if(abs(pn.y)>=abs(pn.z)) faceN=vec3(0.0,sign(pn.y),0.0);
+ else faceN=vec3(0.0,0.0,sign(pn.z));
+ if(dot(faceN,faceN)<1e-6) faceN=vec3(0.0,0.0,1.0);
+ vec3 rd=normalize(-faceN + vec3(pn.xy*0.05, 0.0));
+ vec3 ro=pn - rd*2.2;
+ float tEnter,tExit;
+ if(!rayBox(ro, rd, tEnter, tExit)){alpha=0.0;return;}
+ tEnter=max(tEnter,0.0);
+ float path=max(tExit-tEnter,0.04);
+ // 性能 early-out (云雾 type 11/12): 射线与有效云絮球(半径0.92)是否相交
+ // 有效云絮在 boxR<0.88 内 (boxKill); 半径0.92保守包含全部有效区
+ // 若射线最近点到原点距离>0.92, 整条射线 dens 必为0 → 跳过全部 STEPS×perlin3D
+ if(vType==11u||vType==12u){
+  // 射线点 p(t)=ro+rd*t; |p|^2 最小处 t*=-dot(ro,rd) (rd 单位向量)
+  float tStar=-dot(ro,rd);
+  float dMin=1e9;
+  if(tStar<=tEnter) dMin=length(ro+rd*tEnter);
+  else if(tStar>=tExit) dMin=length(ro+rd*tExit);
+  else dMin=length(ro+rd*tStar);
+  if(dMin>0.92){alpha=0.0;return;}
+ }
+ int STEPS=9;
+ if(vType==7u && vSplash<0.5) STEPS=7;
+ else if(vType==9u) STEPS=20; // 电弧防断线
+ else if(vType==10u) STEPS=16;
+  else if(vType==11u) STEPS=12;
+  else if(vType==12u) STEPS=14; // 升腾烟柱细长, 需更多步防断柱
+ else if(vType==15u || (vType==7u && vSplash>=1.5)) STEPS=18;
+ else if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)) STEPS=14;
+ float stepLen=path/float(STEPS);
+ vec3 accum=vec3(0.0); float transm=1.0;
+ float peakDens=0.0; float softAccum=0.0;
+ vec3 Ldir=normalize(vec3(0.3,0.85,0.35));
+ float emitGain=2.4;
+ if(vType==11u){
+  int svG=clamp(vTexIdx-112, 0, 9);
+  // 白云再×1.5; 蒸汽×3; 雾气×2
+  if(svG==5) emitGain=2.475*1.8;        // 棉花白云: 更亮更凝实
+  else if(svG==4) emitGain=2.475*1.2;   // 水汽白云: 柔和
+  else if(svG==2||svG==3) emitGain=2.20;
+  else if(svG>=8) emitGain=1.35*2.0; // 雾气
+  else emitGain=1.45*3.0; // 水蒸气
+ }
+   if(vType==12u){
+    int svG=clamp(vTexIdx-122, 0, 9);
+    if(svG<=2) emitGain=2.9;              // 水蒸气(0-2): 明亮通透
+    else if(svG<=4) emitGain=2.5;         // 热雾(3-4): 柔白明亮
+    else if(svG==5) emitGain=2.0;         // 火山酸雾: 浓重偏暗
+    else if(svG==7) emitGain=2.0;         // 浓密黑烟: 低albedo靠高absorb显暗
+    else emitGain=1.9;                    // 炊烟/青烟/蜡烛: 中等通透
+   }
+ if(vType==9u) emitGain=3.2;
+ if(vType==10u) emitGain=2.2;
+ if(vType==6u) emitGain=3.6+1.4*clamp(uTypeVfx[6].y,0.0,1.5); // 闪光→更亮
+ if(vType==7u && vSplash<0.5) emitGain=3.4;
+ if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)) emitGain=2.1;
+ if(vType==15u || (vType==7u && vSplash>=1.5)) emitGain=1.45;
+ for(int i=0;i<24;i++){
+  if(i>=STEPS)break;
+  if(transm<0.02)break;
+  // 云雾禁像素抖动 (那就是砂粒噪点); 其它类型保留抗环抖动
+  float j=(vType==11u||vType==12u)?0.5
+   :fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233))+float(i)*47.13+vSeed*0.017)*43758.5453);
+  float t=tEnter+(float(i)+j)*stepLen;
+  vec3 pos=ro+rd*t;
+  if(max(abs(pos.x),max(abs(pos.y),abs(pos.z)))>1.1) continue;
+  float sb=(vType==11u||vType==12u)?volSoftBoundCloud(pos):volSoftBound(pos);
+  bool slim=(vType==7u&&vSplash<0.5)||vType==9u||vType==6u;
+  if(!slim && sb<0.001) continue;
+  vec3 emitCol; float absorb;
+  float dens=volDensity(pos, vType, vSplash, emitCol, absorb);
+  if(dens<0.0006) continue;
+  peakDens=max(peakDens, dens);
+  softAccum=max(softAccum, slim?1.0:sb);
+  float shadow=1.0;
+  if(vType==10u){
+   shadow=mix(0.50,1.0,clamp(0.35+pos.y*0.55,0.0,1.0));
+  }
+  float edgeW=slim?1.0:((vType==11u||vType==12u)?1.0:smoothstep(0.0,0.5,sb));
+  float eg=emitGain;
+  if(vType==9u) eg=3.4;
+  if(vType==10u) eg=2.6;
+  accum+=transm*emitCol*dens*stepLen*eg*shadow*edgeW;
+  float absMul=(vType==11u||vType==12u)?1.0:1.7;
+  transm*=exp(-absorb*stepLen*absMul*edgeW);
+ }
+ float lifeFade=smoothstep(0.0,0.05,vLifeRatio)*smoothstep(0.0,0.12,1.0-vLifeRatio*0.04);
+ // 云雾/烟雾: dens 不乘寿命门; 在最终 alpha 上按寿命 25%/25% 线性淡入淡出
+ if(vType==11u||vType==12u) lifeFade=volCloudLifeFade(clamp(vAge,0.0,1.0), clamp(vLifeRatio,0.0,1.0));
+ float d0=(vType==7u&&vSplash<0.5)?0.0008:((vType==11u||vType==12u)?0.0010:0.0025);
+ float d1=(vType==7u&&vSplash<0.5)?0.018:((vType==11u||vType==12u)?0.018:0.03);
+ // 云雾 bodyFade 只看 dens (透明度), 不用盒 softAccum (那会造暗边/方边)
+ float bodyFade=(vType==11u||vType==12u||vType==10u||vType==9u)
+  ? smoothstep(d0,d1,peakDens)
+  : smoothstep(d0,d1,peakDens)*smoothstep(0.01,0.25,softAccum);
+ float rgbCap=(vType==11u)?1.65:1.8;
+ rgb=min(accum*lifeFade, vec3(rgbCap));
+ // 火焰额外色帽: 禁止通道顶到白
+ if(vType==10u){
+  // 保留黑体色阶, 只防冲白; 禁止强行压成统一橙
+  float mx=max(rgb.r,max(rgb.g,rgb.b));
+  if(mx>1.35) rgb*=1.35/mx;
+  rgb=min(rgb, vec3(1.25,1.05,0.75));
+ }
+  alpha=clamp((1.0-transm)*vColor.a*lifeFade*bodyFade,0.0,1.0);
+ // 水花/水波: 屏幕折射 — 适度像素位移 (过大则光影来源错乱)
+ bool isWater=(vType==14u||vType==15u||(vType==7u&&vSplash>=0.5));
+ if(isWater){
+  float cover=clamp(max(alpha, peakDens*8.0), 0.0, 1.0);
+  vec2 lp=vLocalPos.xy;
+  float rad=length(lp);
+  vec2 dir=rad>1e-4 ? lp/rad : vec2(1.0, 0.0);
+  // 高度场跟形状走: 水花用冠环/飞沫, 水波用环脊 (勿用水滴穹顶)
+  float h=cover*(1.0-clamp(rad*rad,0.0,1.0));
+  if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)){
+   float crownR=0.18+0.35*vAge;
+   h=cover*(exp(-pow((rad-crownR)*10.0,2.0))*0.85 + exp(-rad*rad*3.0)*0.25);
+  } else if(vType==15u || (vType==7u && vSplash>=1.5))
+   h=cover*(0.5+0.5*sin(rad*12.0 - vAge*5.0))*smoothstep(0.02,0.15,rad);
+  vec2 dh=vec2(dFdx(h), dFdy(h));
+  float gLen=length(dh);
+  // 法线: N=normalize(-∇h, 1); 位移只取 XY, 强度克制
+  vec3 N=normalize(vec3(-dh*uScreenSize*0.35, 1.0));
+  float pxBend=mix(3.5, 10.0, clamp(cover,0.0,1.0)); // 原 28–64 过大
+  vec2 offsetPx=N.xy*pxBend;
+  // 极弱形状辅助, 禁止 lp*大常数把远处像素扯过来
+  offsetPx+=lp*pxBend*0.12;
+  if(vType==15u || (vType==7u && vSplash>=1.5))
+   offsetPx+=dir*(pxBend*0.25*sin(rad*12.0 - vAge*5.0))*cover;
+  // 场景采样: ImageArea 用图片 UV (原图已在 GPU/像素缓存), 禁止依赖全屏回读
+  vec2 baseUV, sampleUV;
+  if(uSceneUVMode==1){
+   vec2 local=vec2(gl_FragCoord.x-uImgRect.x, gl_FragCoord.y-uImgRect.y);
+   vec2 imgSz=max(uImgRect.zw, vec2(1.0));
+   baseUV=vec2(local.x/imgSz.x, 1.0-local.y/imgSz.y);
+   vec2 dlt=offsetPx/imgSz; dlt.y=-dlt.y;
+   sampleUV=clamp(baseUV+dlt, 0.0, 1.0);
+   baseUV=clamp(baseUV, 0.0, 1.0);
+  } else {
+   baseUV=vec2(gl_FragCoord.x/max(uScreenSize.x,1.0), 1.0-gl_FragCoord.y/max(uScreenSize.y,1.0));
+   sampleUV=clamp(baseUV+offsetPx/max(uScreenSize,vec2(1.0)), 0.0, 1.0);
+  }
+  vec3 c0=vec3(0.0), c1=vec3(0.0);
+  if(uHasScene!=0){
+   c0=texture(uSceneTex, baseUV).rgb;
+   c1=texture(uSceneTex, sampleUV).rgb;
+  }
+  float sceneLum=dot(c1,vec3(0.299,0.587,0.114));
+  if(uHasScene==0 || sceneLum<0.02){
+   vec2 q=sampleUV*3.0;
+   float w=0.5+0.5*sin(q.x*72.0+q.y*10.0)*sin(q.y*56.0);
+   c1=vec3(0.22,0.28,0.32)*(0.55+0.90*w);
+   c0=vec3(0.18,0.20,0.22);
+  }
+  // 轻量明暗差, 勿把位移亮度差放大成假光源
+  float delta=clamp(abs(dot(c1-c0,vec3(0.299,0.587,0.114)))*1.2, 0.0, 1.0);
+  vec3 refr=mix(c1, c1*(0.92+0.12*delta), 0.65);
+  refr*=exp(-0.08*cover);
+  float aniso=pow(clamp(1.0-abs(N.z),0.0,1.0), 2.4);
+  float crest=pow(smoothstep(0.02, 0.12, gLen), 6.0)*aniso;
+  if(vType==15u || (vType==7u && vSplash>=1.5))
+   crest=max(crest, pow(abs(sin(rad*12.0 - vAge*5.0)), 10.0)*0.35*cover);
+  float bodyA=clamp(cover*0.85, 0.0, 0.88);
+  float crestA=clamp(crest*0.40, 0.0, 0.32);
+  // 水花缩小后 dFdx 爆炸 → 白脊盖死折射; 只压 crest, 不改 dens/尺寸
+  if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)){
+   float pixSpan=max(fwidth(rad), 1e-5);
+   float sizeSafe=clamp(0.025/pixSpan, 0.0, 1.0);
+   crest*=sizeSafe;
+   crestA=clamp(crest*0.22, 0.0, 0.10);
+   crestA=min(crestA, bodyA*0.18);
+   bodyA=clamp(cover*0.72, 0.0, 0.78);
+  }
+  // 水波缩小后 dFdx 爆炸 → 白脊盖死折射; 只压 crest, dens 形状不动
+  if(vType==15u || (vType==7u && vSplash>=1.5)){
+   float pixSpan=max(fwidth(rad), 1e-5);
+   float sizeSafe=clamp(0.025/pixSpan, 0.0, 1.0); // 屏上越大越接近1
+   crest*=sizeSafe;
+   // 梯度仍可能爆: 钳制 N 用的 gLen 已发生, 再硬帽 crestA
+   crestA=clamp(crest*0.22, 0.0, 0.10);
+   crestA=min(crestA, bodyA*0.18); // 白高光不得超过折射体
+   bodyA=clamp(cover*0.72, 0.0, 0.78); // 略透, 显折射
+  }
+  vec3 premul=refr*bodyA + vec3(0.95,0.97,1.0)*crestA;
+  float outA=clamp(bodyA+crestA, 0.0, 0.92);
+  rgb=premul/max(outA,1e-4);
+  alpha=outA;
+ }
+ if(vType==11u||vType==12u){
+  if(vType==11u){
+   int sv=clamp(vTexIdx-112, 0, 9);
+       if(sv==5){
+         // 棉花白云: 屏幕空间方向光照 + 团块alpha调制
+         // 自定义颜色 = 光照颜色: vColor.rgb 作为光色tint
+         vec3 lightColor = max(vColor.rgb, vec3(0.15));
+         float cloudCover=clamp(alpha, 0.0, 1.0);
+           alpha=smoothstep(0.06, 0.50, cloudCover);
+          // ── 团块亮度调制: perlin在屏幕空间创造角度方向亮度差异 ──
+          // 角度方差高的云被分类为"正常棉花白云", 而非椭球
+          vec2 sp = vLocalPos.xy * 3.0;
+          float lumpN1 = perlin3D(vec3(sp, vSeed*0.01))*0.5+0.5;
+          float lumpN2 = perlin3D(vec3(sp*1.7+3.0, vSeed*0.01+7.0))*0.5+0.5;
+          float lumpField = lumpN1*0.60 + lumpN2*0.40;
+          // carving: 低perlin区域压暗RGB → 角度方向有明暗变化(团块感)
+          float lumpCarve = smoothstep(0.20, 0.65, lumpField);
+          float lumpMul = mix(0.30, 1.0, lumpCarve);
+          // ── 方向光照 (屏幕空间, roll/pitch完全解耦) ──
+          // uLightDir.xy = (roll, pitch) 度数
+          //
+          // === roll (水平角度): 光源绕图片旋转, 控制亮面方位 ===
+          //   0°=左亮, 90°=上亮, 180°=右亮, 270°=下亮, 360°线性过渡
+          //   光照方向向量: roll=0°→(-1,0), 90°→(0,1), 180°→(1,0), 270°→(0,-1)
+          //
+          // === pitch (仰角度): 光照模式, 4个关键角度间线性过渡 ===
+          //   0°=正面光: 全亮(均匀照亮, 无方向差异)
+          //   90°=侧光: roll控制方向(上方/侧面/下方等)
+          //   180°=逆光: 边缘亮(各向异性, 中心暗)
+          //   270°=无光: 全暗
+          //   原理: 用cos/sin正交分解为4个权重
+          //     A=cos(pitch): 正→前亮, 负→逆光
+          //     B=sin(pitch): 正→方向光, 负→全暗
+           vec4 cloudLightParams = uTypeLight[min(vType, 16u)];
+           float rollRad = cloudLightParams.x * 0.0174533;
+           float pitchRad = cloudLightParams.y * 0.0174533;
+           float lStr = clamp(cloudLightParams.z, 0.0, 2.0);
+           // vLocalPos: 云粒子在单位盒[-2,2]内的屏幕空间坐标 (X右Y上)
+           // lp2: Y方向适当拉伸使光照效果更明显
+           vec2 lp2 = vec2(vLocalPos.x, vLocalPos.y * 2.0);
+           // ── roll: 2D方向光照向量 ──
+           // roll=0°: lightVec=(-1,0)→光源在左→左亮
+           // roll=90°: lightVec=(0,1)→光源在上→上亮
+           // roll=180°: lightVec=(1,0)→光源在右→右亮
+           // roll=270°: lightVec=(0,-1)→光源在下→下亮
+           vec2 lightVec = vec2(-cos(rollRad), sin(rollRad));
+           // 方向亮度: 朝光源的像素亮, 背光源的像素暗
+           float dirNdl = clamp(dot(lp2, lightVec) * 0.5 + 0.5, 0.0, 1.0);
+           // ── pitch: 4状态权重 (cos/sin正交分解) ──
+           float pA = cos(pitchRad);
+           float pB = sin(pitchRad);
+           float frontW = max(0.0, pA);   // 正面光强度: 0°=1(全亮)
+           float dirW   = max(0.0, pB);   // 方向光强度: 90°=1(roll控制)
+           float rimW   = max(0.0, -pA);  // 逆光边缘强度: 180°=1(边缘亮)
+           float darkW  = max(0.0, -pB);  // 全暗强度: 270°=1(全暗)
+           // ── 边缘亮度: 离中心越远越亮 (各向异性效应) ──
+           float rimFactor = clamp(length(lp2) / 2.8, 0.0, 1.0);
+           // ── 综合亮度 [0,1] ──
+           // frontW: 全亮 → brightness贡献1.0
+           // dirW: 方向光 → brightness贡献dirNdl (0~1, roll控制)
+           // rimW: 逆光 → brightness贡献rimFactor (中心暗边缘亮)
+           // darkW: 全暗 → 贡献0
+           float brightness = frontW * 1.0
+                            + dirW * dirNdl
+                            + rimW * rimFactor;
+           // darkW降低整体亮度: 270°时darkW=1→brightness归零
+           brightness *= (1.0 - darkW);
+           brightness = clamp(brightness, 0.0, 1.0);
+           // ── 亮度→颜色映射 (方向光照) ──
+           vec3 shadowCol = lightColor * vec3(0.50, 0.52, 0.58);
+           vec3 hiCol = min(lightColor * vec3(1.25, 1.20, 1.12), vec3(1.35));
+           float litW = smoothstep(0.10, 0.75, brightness);
+           float hiW = pow(smoothstep(0.55, 1.0, brightness), 1.5);
+           vec3 dirLit = mix(shadowCol, lightColor, litW);
+           dirLit = mix(dirLit, hiCol, hiW * 0.50);
+            // ── 环境光: 全图亮度×环境光系数 ──
+            // per-type 环境光系数: 从cloudLightParams.w读取 (= uTypeLight[vType].w)
+            // 系数>1部分无视全图亮度(纯白基底): coef=2+全黑图 → 环境光整体≥1
+            float ambCoefC = max(cloudLightParams.w, 0.0);
+            vec3 ambientLit = lightColor * (0.45 + uEnvAmbient * 1.5 * min(ambCoefC, 1.0)
+                                            + max(ambCoefC - 1.0, 0.0));
+           // ── 最终颜色: 方向光照 × lStr + 环境光 × (1-lStr) ──
+           // lStr=0: 纯环境光(均匀照亮, 无方向差异)
+           // lStr=1: 方向光照+50%环境光(立体感+底色)
+           // lStr=2: 强方向光照(浓烈明暗对比)
+           float lMix = clamp(lStr * 0.5, 0.0, 1.0); // lStr 0→0, 1→0.5, 2→1.0
+           rgb = mix(ambientLit, dirLit, lMix);
+           rgb *= mix(0.65, 1.0, lumpMul); // lumpMul: 团块亮度调制
+       } else if(sv==4){
+     vec3 albedo=applyUserColor(vec3(1.0));
+     float cover=clamp(alpha, 0.0, 1.0);
+     alpha=smoothstep(0.10, 0.55, cover);
+     rgb=albedo;
+   } else if(sv==0 || sv==1 || sv>=8){
+    // 水蒸气/雾气: 可见但比白云淡 (alpha/亮度双压)
+    vec3 albedo=applyUserColor(vec3(1.0));
+    float energy=clamp(dot(accum, vec3(0.333))*lifeFade, 0.0, 2.0);
+    float cover=clamp(max(alpha*1.05, energy*0.45), 0.0, 1.0);
+    float aGate=(sv>=8)?0.12:0.08;
+    alpha=smoothstep(aGate, 0.42, cover)*((sv>=8)?0.55:0.68);
+    rgb=albedo;
+     } else {
+      // 毒气/乌云: 参照白云消除洋葱颜色层次 — rgb 取固有色, alpha 随密度
+      // v58修复: 随机模型用 per-variant 色 (乌云深灰/毒气色), 不再强制白色
+      vec3 albedo;
+      if(vAtlasColor!=0){
+       if(sv==2)      albedo=vec3(0.55,0.85,0.20); // 毒气01
+       else if(sv==3) albedo=vec3(0.55,0.30,0.75); // 毒气02
+       else if(sv==6) albedo=vec3(0.28,0.30,0.34); // 乌云01
+       else if(sv==7) albedo=vec3(0.18,0.20,0.24); // 乌云02
+       else           albedo=vec3(1.0);
+      } else {
+       albedo=applyUserColor(vec3(1.0));
+      }
+      float cover=clamp(alpha, 0.0, 1.0);
+      float aBoost=(sv==2||sv==3)?1.45:1.25;
+      alpha=clamp(smoothstep(0.08, 0.52, cover)*aBoost, 0.0, 0.92);
+      rgb=albedo;
+     }
+   } else {
+    // === v58 烟雾后处理: 完全照抄云雾水蒸气(sv0/1)路径 ===
+    // rgb=固有色(亮), alpha=smoothstep(密度门) — 无0.52压暗/cap黑帽
+    // 固有色: 随机模型(vAtlasColor)用 per-variant 色(黑烟炭黑/酸雾黄绿),
+    //         自定义色走 applyUserColor → vColor (与 volDensity 的 emitCol 同源)
+    int sv=clamp(vTexIdx-122, 0, 9);
+    vec3 albedo;
+    if(vAtlasColor!=0){
+     // 随机模型: per-variant 固有色表 (与 volDensity emitCol 同值)
+     if(sv==5)       albedo=vec3(0.55,0.85,0.20); // 火山酸雾
+     else if(sv==6)  albedo=vec3(0.75,0.73,0.70); // 炊烟袅袅
+     else if(sv==7)  albedo=vec3(0.13,0.12,0.11); // 浓密黑烟
+     else if(sv==8)  albedo=vec3(0.62,0.68,0.64); // 香炉青烟
+     else if(sv==9)  albedo=vec3(0.72,0.71,0.70); // 蜡烛余烟
+     else            albedo=vec3(1.0);            // 水蒸气/热雾: 白
+    } else {
+     albedo=applyUserColor(vec3(1.0));
+    }
+    if(sv<=2){
+     // 水蒸气(sv0-2): 云雾水蒸气同款 — energy+cover双门
+     float energy=clamp(dot(accum, vec3(0.333))*lifeFade, 0.0, 2.0);
+     float cover=clamp(max(alpha*1.05, energy*0.45), 0.0, 1.0);
+     alpha=smoothstep(0.08, 0.42, cover)*0.68;
+    } else {
+     // 热雾(sv3-5)/烟(sv6-9): 云雾乌云/毒气同款 — 陡门消洋葱纹
+     float cover=clamp(alpha, 0.0, 1.0);
+     alpha=clamp(smoothstep(0.08, 0.52, cover)*1.25, 0.0, 0.92);
+    }
+    rgb=albedo;
+   }
+  }
+ // 云雾/烟雾: 密度滑条统一影响alpha透明度(低=稀薄, 高=浓密), 不碰rgb亮度
+ // 放在所有变体后处理之后, 确保不被覆盖
+ if(vType==11u||vType==12u){
+  float sDensFinal=clamp((vType==11u?uTypeVfx[11].x:uTypeVfx[12].x),0.0,1.5);
+  alpha*=mix(0.30, 1.0, sDensFinal/1.5);
+ }
+ if(vType==9u){
+  alpha=clamp(max(alpha, length(accum)*0.55*vColor.a*lifeFade*bodyFade),0.0,1.4);
+  rgb*=mix(0.55,1.0,clamp(alpha*1.2,0.0,1.0));
+ }
+ if(vType==10u)
+  alpha=clamp(max(alpha, dot(accum,vec3(0.4,0.35,0.1))*0.45*vColor.a*lifeFade*bodyFade),0.0,1.2);
+}
+
+void main(){
+ if(vLifeRatio<=0.0)discard;
+ float atmosW = atmosCoverage(vType);
+ if(atmosW < 0.002) discard;
+    // v53: 固定0.66秒淡入/淡出 — 风主要求
+    // 淡入: 从透明+小→正常, 持续0.66秒
+    // 淡出: 从正常→透明+小, 持续0.66秒
+    // 数据来源: vLifeRatio(1=出生→0=死亡), vInitLife(秒), ageT=1-vLifeRatio
+    // 原理: ageSec = ageT * initLife, 用0.66秒做smoothstep
+    float ageT31 = 1.0 - vLifeRatio;
+    float ageSec = ageT31 * max(vInitLife, 0.001);
+    float remainSec = vLifeRatio * max(vInitLife, 0.001);
+    float birthFade = smoothstep(0.0, 0.66, ageSec);       // 0.66秒淡入
+    float deathFade = smoothstep(0.0, 0.66, remainSec);     // 最后0.66秒淡出
+    float endFade = birthFade * deathFade * vNearFade;
+ // 体积: 靠 dens 软边界消盒轮廓
+ // 雪/雹/雾烟火: 只画朝向相机的壳体(防双层), 射线已从该面射入 → 翻面仍可见
+ if(vType==6u||vType==7u||vType==9u||vType==10u||vType==11u||vType==12u||vType==14u||vType==15u){
+  if((vType==6u||vType==11u||vType==12u||vType==10u) && !gl_FrontFacing) discard;
+  // fix: volBox side faces (+-X/+-Y) project as thin strips under flat ext due to perspFactor
+  // gl_FrontFacing=true for these tris so they bypass discard above -> band artifacts
+  // Only allow raymarch on +-Z faces where |vLocalPos.z| is dominant component
+  if(vType==11u||vType==12u){
+   float ax=abs(vLocalPos.x), ay=abs(vLocalPos.y), az=abs(vLocalPos.z);
+   if(az < 0.99 || ax >= az || ay >= az) discard;
+  }
+  vec3 rgb; float a;
+  volumetricRaymarchAll(rgb,a);
+  if(vType==14u||(vType==7u&&vSplash>=0.5&&vSplash<1.5)){
+   a*=0.85;
+   if(!gl_FrontFacing) a*=0.5;
+  } else if(vType==15u || (vType==7u && vSplash>=1.5)){
+   a *= gl_FrontFacing ? 0.78 : 0.35;
+  }
+  a *= atmosW;
+  // 云雾/烟雾: 预乘 over — 亮云 rgb 已是固有色, *a 得白软边 (禁止边缘灰 rgb 造成黑圈)
+  if(vType==11u||vType==12u){
+   vec3 col=clamp(rgb, 0.0, 1.0);
+   float aOut=clamp(a, 0.0, 1.0);
+   if(aOut<0.002)discard;
+   fragColor=vec4(col*aOut, aOut);
+  } else {
+   if(a<0.004)discard;
+   // 闪电: 非预乘, 配合 SRC_ALPHA,ONE 只乘一次 a
+   if(vType==9u) fragColor=vec4(rgb * atmosW, clamp(a,0.0,1.0));
+   else fragColor=vec4(rgb*a, a);
+  }
+  return;
+ }
+
+   // 昆虫: 翅膀采样贴图, 身体程序化着色
+   if(vType==16u){
+    float utag = vUV.x;
+    int isv = clamp(vTexIdx - 148, 0, 9);
+
+    // === 光晕溢出pass: isv>=8 输出halo色 (放大mesh已在VS处理) ===
+    if(uHaloPass == 1){
+        if(isv >= 8 && utag < 2.25){
+            float wingFu = fract(utag);
+            // halo色: 跟随昆虫自定义色 (保持饱和度)
+            vec3 haloC = (length(vColor.rgb) > 0.01) ? vColor.rgb : vec3(0.5, 0.3, 0.9);
+            // 到mesh边缘的衰减: mesh放大1.4x, 新边缘在UV中心距离dc≈1.4处
+            // 光晕从中心向四周柔和扩散到mesh外 (smoothstep上界必须≥放大倍数)
+            float dc = length(vec2(wingFu - 0.5, vUV.y - 0.5) * 2.0);
+            // 宽衰减曲线: 中心亮, 向边缘平滑淡出到mesh外 (覆盖放大后整个范围)
+            float haloF = exp(-dc * dc * 0.5) * smoothstep(1.6, 0.05, dc);
+            // 时间呼吸
+            haloF *= (0.75 + 0.25 * sin(uTime * 2.0 + vSeed * 0.3));
+            // 光晕亮度受vGlow控制
+            float gs = clamp(vGlow, 0.0, 1.5);
+            vec3 rgb = haloC * haloF * (0.55 + gs * 0.45);
+            // v3: alpha提高50% (风主: 透明度太低需提升)
+            float a = haloF * (0.25 + gs * 0.18) * 1.5;
+            if(a < 0.005) discard;
+            fragColor = vec4(rgb * a, a); // premultiplied over blend
+            return;
+        }
+        // 非发光昆虫或身体部分: halo pass跳过
+        discard;
+        return;
+    }
+
+     if(utag < 2.25){
+      // 甲虫后翅: 透明膜翅, 不采样鞘翅贴图
+      bool isBeetleHind = (isv == 5 && utag >= 1.0);
+      if(isBeetleHind){
+       // 程序化膜翅: 透明+翅脉+翅膀轮廓
+       float wingU = fract(utag);
+       float wingV = vUV.y;
+       // 翅膀轮廓: 椭圆形收窄(翅根窄→中段宽→翅尖窄), 雕刻掉矩形边角
+       float peakUx = 0.25;
+       float halfWidth;
+       if(wingU <= peakUx){
+            float t = wingU / peakUx;
+            float omt = 1.0 - t;
+            halfWidth = sqrt(max(0.0, 1.0 - omt*omt));
+       } else {
+            float t = (wingU - peakUx) / (1.0 - peakUx);
+            halfWidth = sqrt(max(0.0, 1.0 - t*t));
+       }
+       halfWidth *= 0.40; // 甲虫膜翅较窄
+       float mid = 0.5;
+        float upperEdge = mid + halfWidth * 0.30;  // 上缘(朝头): 平直
+        float lowerEdge = mid - halfWidth * 0.70;  // 下缘(朝尾): 凸出
+       float shapeA = 1.0;
+       if(wingV > upperEdge || wingV < lowerEdge) shapeA = 0.0;
+       else {
+            float dEdge = min(wingV - lowerEdge, upperEdge - wingV);
+            shapeA = smoothstep(0.0, 0.04, dEdge);
+       }
+       // 翅脉: 从翅根放射状
+       float vein = 0.0;
+       for(int k=0;k<10;k++){
+            float frac = float(k)/9.0;
+            float rootY = mid + (frac-0.5)*0.12;
+            float tipY = 0.02 + frac*0.96;
+            float bend = sin(float(k)*1.7) * 0.05;
+            float veinY = mix(rootY, tipY, wingU) + bend*wingU;
+            float d = abs(wingV - veinY);
+            float thick = 0.008 * (1.0 - wingU*0.4);
+            if(d < thick) vein = max(vein, 1.0 - d/thick);
+       }
+       // 横脉
+       for(int k=0;k<4;k++){
+            float crossX = 0.2 + float(k)*0.18;
+            float dx = abs(wingU - crossX);
+            if(dx < 0.006) vein = max(vein, (1.0 - dx/0.006)*0.5);
+       }
+       float a = shapeA * (0.35 + 0.10*wingU) * vColor.a * endFade * atmosW;
+       vec3 col = vec3(0.80, 0.82, 0.75) * (1.0 - vein*0.5);
+        col = ue5ShadeMesh(col, vec2(wingU, wingV), vSeed, 30.0, 1.0, 0.35, 0.0, 0.4);
+        if(vAtlasColor == 0) col = mix(col, vColor.rgb*0.8, 0.3);
+        a *= (1.0 - vein*0.15);
+        if(a < 0.005) discard;
+        fragColor = vec4(col*a, a);
+       return;
+       }
+        // === 翅膀: v30 mega-texture (6张PNG原样拼接256x512) ===
+        float wingFu = fract(utag);
+        bool isHindWing = (utag >= 1.0);
+        // isv 0/1/2/3/8 都用mega-texture (闪蝶/炫彩蝶共用粉蝶贴图区域)
+        bool useEmbeddedLayout = (isv==0 || isv==1 || isv==2 || isv==3 || isv==8);
+        vec2 wingUV = vec2(wingFu, vUV.y);
+        vec4 tc = vec4(1.0);
+        // 闪蝶(148)/粉蝶(150)/斑蝶(151)/炫彩蝶(156)都从凤蝶(149)的mega-texture采样
+        int sampleTexIdx = (vTexIdx==148||vTexIdx==150||vTexIdx==151||vTexIdx==156) ? 149 : vTexIdx;
+        if(useEmbeddedLayout) {
+            // mega-texture UV rects
+            float hpx = 0.5/256.0, hpy = 0.5/512.0;
+            vec4 wr;
+            // isv 0(闪蝶)和8(炫彩蝶)使用粉蝶(isv==2)的贴图区域
+            int uvSv = (isv==0 || isv==8) ? 2 : isv;
+            if(uvSv==1) { // swallow
+                if(isHindWing) wr = vec4(0.0+hpx, 0.0+hpy, 117.0/256.0-hpx, 170.0/512.0-hpy);
+                else           wr = vec4(117.0/256.0+hpx, 0.0+hpy, 241.0/256.0-hpx, 120.0/512.0-hpy);
+            } else if(uvSv==2) { // pierid (also morpho/glowWing)
+                if(isHindWing) wr = vec4(128.0/256.0+hpx, 170.0/512.0+hpy, 1.0-hpx, 279.0/512.0-hpy);
+                else           wr = vec4(128.0/256.0+hpx, 285.0/512.0+hpy, 1.0-hpx, 365.0/512.0-hpy);
+            } else { // monarch
+                if(isHindWing) wr = vec4(0.0+hpx, 170.0/512.0+hpy, 128.0/256.0-hpx, 285.0/512.0-hpy);
+                else           wr = vec4(0.0+hpx, 285.0/512.0+hpy, 128.0/256.0-hpx, 385.0/512.0-hpy);
+            }
+            if(sampleTexIdx>=0 && sampleTexIdx<uAtlasCount){
+             vec4 aa = uAtlasUVs[sampleTexIdx];
+             vec2 megaUV = mix(wr.xy, wr.zw, wingUV);
+             vec2 auv = mix(aa.xy, aa.zw, megaUV);
+             tc = texture(uTextureAtlas, auv);
+            }
+        } else if(sampleTexIdx>=0 && sampleTexIdx<uAtlasCount){
+         vec4 aa = uAtlasUVs[sampleTexIdx];
+         vec2 auv = mix(aa.xy, aa.zw, wingUV);
+         tc = texture(uTextureAtlas, auv);
+        }
+        // ====================================================================
+        // 豆娘(isv==7): 翅膀与身体同色, 默认50%透明度, 支持自定义颜色+透明度
+        // 需求来源(消息#5723): 豆娘翅膀应该和身体同色, 50%透明度
+        // vAtlasColor==1(默认/随机模型): 用身体金属色, alpha=0.5
+        // vAtlasColor==0(自定义颜色): 用vColor.rgb作翅膀色, alpha=vColor.a(用户控制)
+        // ====================================================================
+        float wingU = wingFu;
+        vec3 col;
+        float a;
+        float customTexLum = 1.0; // 自定义颜色模式: ue5ShadeMesh后乘的纹理亮度
+        if(isv == 7){
+            float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+            // 翅膀形状: 程序化椭圆形轮廓(与甲虫膜翅类似), 避免依赖低alpha贴图
+            // 椭圆形: 翅根窄→0.25处最宽→翅尖收窄
+            float peakUx = 0.25;
+            float hw;
+            if(wingFu <= peakUx){
+                float t = wingFu / peakUx;
+                float omt = 1.0 - t;
+                hw = sqrt(max(0.0, 1.0 - omt*omt));
+            } else {
+                float t = (wingFu - peakUx) / (1.0 - peakUx);
+                hw = sqrt(max(0.0, 1.0 - t*t));
+            }
+            hw *= 0.20; // 豆娘: 极窄长翅
+            float wmid = 0.5;
+            float wUpper = wmid + hw * 0.50;
+            float wLower = wmid - hw * 0.50;
+            float shapeA = 1.0;
+            if(vUV.y > wUpper || vUV.y < wLower) { discard; }
+            else {
+                float dEdge = min(vUV.y - wLower, wUpper - vUV.y);
+                shapeA = smoothstep(0.0, 0.05, dEdge);
+            }
+            // 翅脉: 从翅根放射状 (与甲虫类似但更密集)
+            float vein = 0.0;
+            for(int k=0;k<12;k++){
+                float frac = float(k)/11.0;
+                float rootY = wmid + (frac-0.5)*0.06;
+                float tipY = 0.02 + frac*0.96;
+                float veinY = mix(rootY, tipY, wingFu);
+                float d = abs(vUV.y - veinY);
+                float thick = 0.006 * (1.0 - wingFu*0.3);
+                if(d < thick) vein = max(vein, 1.0 - d/thick);
+            }
+            if(vAtlasColor != 0){
+                // 默认模式: 身体色 (与body FS一致 bh=195°+bodyPos*30°)
+                float bodyHue = (195.0 + wingFu * 30.0) / 360.0;
+                col = fshsl(bodyHue, 0.65, 0.30 + texLum * 0.25);
+                col *= (0.75 + texLum * 0.45);
+                col *= (1.0 - vein*0.4);
+                // 默认50%透明度 × 翅膀形状
+                a = 0.50 * shapeA * endFade * atmosW;
+            } else {
+                // 自定义颜色模式: 与其他昆虫一致 — vColor.rgb经过ue5ShadeMesh后乘纹理亮度×2
+                customTexLum = texLum;
+                col = vColor.rgb;
+                col *= (1.0 - vein*0.4);
+                a = vColor.a * shapeA * endFade * atmosW;
+            }
+            if(a < 0.005) discard;
+        } else {
+        a = tc.a * vColor.a * endFade * atmosW;
+        if(a < 0.005) discard;
+        // DEBUG: uDebugMode==14 输出贴图alpha灰度 (验证翅膀形状是否来自贴图)
+        if(uDebugMode == 14){ fragColor = vec4(vec3(tc.a), tc.a); return; }
+        // ====================================================================
+        // 闪蝶(isv==0): 蓝色金属结构色 + 强绿色各向异性
+        // ====================================================================
+        if(isv == 0 && vAtlasColor != 0){
+            float lum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+            float aniso = pow(abs(vUV.y - 0.5) * 2.0, 2.5);
+            float centerHi = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 1.5);
+            float tipGlow = smoothstep(0.3, 0.9, wingU);
+            // 默认模式: 蓝色金属结构色 + 绿色各向异性高光
+            vec3 morphoBase = vec3(0.08, 0.32, 0.62) * (0.6 + lum * 0.8);
+            vec3 anisoColor = vec3(0.10, 0.85, 0.45);
+            morphoBase += anisoColor * aniso * 0.7;
+            morphoBase += vec3(0.05, 0.15, 0.35) * centerHi * 0.5;
+            morphoBase += vec3(0.02, 0.08, 0.15) * tipGlow * centerHi * 0.4;
+            col = morphoBase;
+        }
+        // ====================================================================
+        // 炫彩蝶(isv==8): 用户色基础 + 光晕溢出 (specialGlowHalo)
+        // #7658: 原"2D worley流光+时间循环动画"从未实现(worleyCycleSample零调用), 已删除死代码
+        // ====================================================================
+        else if(isv == 8){
+            // 炫彩蝶默认颜色(紫色C834F5)已在 mesh VS 中写入 vColor(vTexIdx==156 且 hue<0),
+            // 此处 userCol 直接取 vColor, 后续 worley 眩光/光晕自动继承紫色
+            // === 用户颜色: 精确提取色相/饱和度 (跟随自定义色, 不偏移) ===
+            vec3 userCol = vColor.rgb;
+            float userMax = max(userCol.r, max(userCol.g, userCol.b));
+            float userMin = min(userCol.r, min(userCol.g, userCol.b));
+            float userH = 0.0;
+            float userSat = 0.0;
+            if(userMax - userMin > 0.001){
+                float d = userMax - userMin;
+                if(userMax == userCol.r) userH = mod((userCol.g-userCol.b)/d, 6.0);
+                else if(userMax == userCol.g) userH = (userCol.b-userCol.r)/d + 2.0;
+                else userH = (userCol.r-userCol.g)/d + 4.0;
+                userH /= 6.0;
+                userSat = d / max(userMax, 0.001);
+            }
+            float span = abs(vUV.y - 0.5) * 2.0;
+
+            // === worley基础色: 直接用userCol, 不做乘法压暗 ===
+            col = userCol;
+
+            // DEBUG: uDebugMode==10 直接输出PBR前颜色
+            if(uDebugMode == 10){ fragColor = vec4(col*a, a); return; }
+
+            // === 光晕在ue5ShadeMesh之后统一处理 (见下方 specialGlowHalo) ===
+        }
+        // ====================================================================
+        // 小精灵(isv==9): 柔光翅面 + 光晕发光溢出
+        // ====================================================================
+        else if(isv == 9){
+            vec3 texCol = tc.rgb;
+            float lum = dot(texCol, vec3(0.299, 0.587, 0.114));
+            float texDetail = lum;
+            float span9 = abs(vUV.y - 0.5) * 2.0;
+            float glowStr9 = max(vGlow, 0.0);
+
+            if(vAtlasColor != 0){
+                // 默认模式: 纹理直通 + 增强亮度
+                col = texCol;
+                col = mix(vec3(lum), col, 1.03);
+                col = (col - 0.5) * 1.02 + 0.5;
+                col = clamp(col, 0.0, 1.0);
+                float rootDark = smoothstep(0.0, 0.15, wingU);
+                col *= (0.75 + rootDark * 0.25);
+                float lit = mix(0.95, 1.05, (1.0 - span9) * (0.5 + wingU * 0.5));
+                col *= lit;
+            } else {
+                customTexLum = lum;
+                col = vColor.rgb;
+            }
+
+            // 纹理细节叠加
+            col *= (0.82 + texDetail * 0.36);
+
+            // === 光晕在ue5ShadeMesh之后统一处理 (见下方 specialGlowHalo) ===
+        }
+        // ====================================================================
+        // 其他昆虫: 原有逻辑 (贴图直通 或 自定义颜色)
+        // ====================================================================
+        else if(vAtlasColor != 0){
+            col = tc.rgb;
+            float lum = dot(col, vec3(0.299, 0.587, 0.114));
+            col = mix(vec3(lum), col, 1.03);
+            col = (col - 0.5) * 1.02 + 0.5;
+            col = clamp(col, 0.0, 1.0);
+            float rootDark = smoothstep(0.0, 0.15, wingU);
+            col *= (0.75 + rootDark * 0.25);
+            float lit = mix(0.95, 1.05, (1.0 - abs(vUV.y - 0.5)) * (0.5 + wingU * 0.5));
+            col *= lit;
+            bool isTransparent = (isv==4 || isv==6 || isv==7);
+            if(isTransparent){
+                float edgeFade = pow(abs(vUV.y - 0.5) * 2.0, 3.0);
+                col += vec3(0.20, 0.25, 0.30) * edgeFade * 0.15;
+            }
+            if(isv == 5){ // 甲虫金属光泽
+                float metalGloss = pow(1.0 - abs(vUV.y - 0.5) * 2.0, 3.0);
+                col += vec3(0.15, 0.20, 0.12) * metalGloss * 0.4;
+            }
+        } else {
+            // 自定义颜色模式 — 每像素乘以纹理亮度
+            // 先保存texLum, ue5ShadeMesh后再乘(避免双重压暗)
+            customTexLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
+            col = vColor.rgb;
+        }
+        } // end else (非豆娘)
+        // === Per-pixel normal map params ===
+        float nFreq=120.0, nStr=1.0, rough=0.45, metal=0.0, spec=0.3;
+        if(isv==0){ rough=0.20; metal=0.7; spec=0.7; nFreq=160.0; }
+        else if(isv==5){ rough=0.22; metal=0.6; spec=0.6; nFreq=100.0; }
+        else if(isv==6||isv==7){ rough=0.30; spec=0.5; nFreq=140.0; }
+        else if(isv==4){ rough=0.45; spec=0.25; nFreq=110.0; }
+        else if(isv==8){ rough=0.15; metal=0.3; spec=0.8; nFreq=150.0; }
+        else if(isv==9){ rough=0.35; nFreq=150.0; }
+        else if(vAtlasColor != 0) { nFreq=140.0; }
+        else { spec=0.15; rough=0.55; nFreq=120.0; }
+        // 自定义颜色模式: 翅膀用与身体一致的ue5ShadeMesh参数, 避免亮度过低
+        // 炫彩蝶/小精灵(isv>=8)例外: 已各自设置了正确的材质参数
+        if(vAtlasColor == 0 && isv < 8){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
+        // isv>=8: 回到ue5ShadeMesh (完整法线贴图+各向异性+PBR)
+        // worley眩光在shading之后用mix叠加
+        col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
+
+        // worley眩光流动: mix叠加在PBR着色之后
+        if(isv == 8){
+            vec2 wingPos = vec2(wingU, vUV.y) * 5.0;
+            vec2 wor1 = worley2D(wingPos + vec2(uTime * 2.0, uTime * 1.2), 1.0);
+            vec2 wor2 = worley2D(wingPos * 1.6 + vec2(-uTime * 1.5, uTime * 2.0) + 7.0, 1.0);
+            float worFlow = pow(smoothstep(0.50, 0.0, wor1.x), 1.5) * 0.6
+                          + pow(smoothstep(0.50, 0.0, wor2.x), 1.5) * 0.4;
+            // mix: 眩光处向更亮的vColor混合, 非眩光处保持PBR着色结果
+            vec3 glowCol = vColor.rgb * 1.5;  // 眩光色: 基础色提亮50%
+            col = mix(col, glowCol, worFlow * 0.6);
+            // 全局呼吸
+            col *= (0.95 + 0.05 * sin(uTime * 3.0));
+        }
+        // 自定义颜色模式: ue5ShadeMesh后再乘纹理亮度(翅脉/鳞片图案), ×2提亮
+        // 炫彩蝶/小精灵(isv>=8)例外: 颜色由worley流光计算, 不能被customTexLum覆盖
+        if(vAtlasColor == 0 && isv < 8) col *= customTexLum * 2.0;
+        // 发光: 只对非闪蝶(默认)/非炫彩蝶/非小精灵在此统一处理 (它们已各自处理发光)
+        // 自定义颜色模式的闪蝶(isv==0, vAtlasColor==0)走通用路径, 允许发光
+        bool isSpecialGlow = (isv==8) || (isv==9) || (isv==0 && vAtlasColor != 0);
+        if(vGlow > 0.01 && !isSpecialGlow){
+            col *= (1.0 + vGlow * 0.5); // 乘法提亮, 保持色相
+        }
+        // === 炫彩蝶/小精灵光晕 (在shading之后) ===
+        // 关键: 用乘法提亮保持色相, 绝不加法推向白色
+        if(isv >= 8 && vGlow > 0.01){
+            float gs = max(vGlow, 0.0);
+            float spanAll = abs(vUV.y - 0.5) * 2.0;
+            // 光晕色: 用户自定义颜色
+            vec3 haloC = (length(vColor.rgb) > 0.01) ? vColor.rgb : col;
+
+            // 整体发光: 适度乘法提亮, 保持色相 (不推向白色/不偏青)
+            col *= (1.0 + gs * 0.18);
+
+            // 翅尖+外缘: 混合halo色 (mix保持饱和度, 不用加法)
+            float eGlow = smoothstep(0.10, 1.0, wingU) * smoothstep(0.05, 1.0, spanAll);
+            col = mix(col, haloC * 1.4, eGlow * gs * 0.35);
+
+            // 外缘描边: 混合halo色
+            float rHalo = smoothstep(0.50, 1.0, spanAll) * smoothstep(0.05, 1.0, wingU);
+            col = mix(col, haloC * 1.5, rHalo * gs * 0.35);
+
+            // 翅尖脉冲: 乘法调制
+            float tip = smoothstep(0.4, 1.0, wingU) * (0.5 + 0.5 * sin(uTime * 3.0 + vSeed * 0.5));
+            col *= (1.0 + tip * gs * 0.30);
+
+            // 时间呼吸: 乘法脉动
+            float pulse = 1.0 + 0.15 * sin(uTime * 2.0 + vSeed * 0.3);
+            col *= pulse;
+
+            // worley流光斑点: 非均匀发光 — GPU worley2D, 与主着色一致的动画速度
+            // 仅炫彩蝶(isv==8): 小精灵(isv==9)已去除worley眩光
+            if(isv == 8){
+                vec2 cycW = worley2D(vec2(wingU, vUV.y) * 5.0 + vec2(uTime * 2.0, -uTime * 1.2), 1.0);
+                float cycGlow = smoothstep(0.50, 0.02, cycW.x);
+                col *= (0.85 + pow(cycGlow, 1.5) * gs * 0.50);
+            }
+        }
+        if(vGlow > 0.01) col *= (0.85 + vBlink * 0.15);
+        // isv>=8: 不做等比归一化 — worley眩光需要HDR值保留明暗差异
+        // 归一化会把增亮的眩光斑点压回1.0, 抹掉明暗对比
+        col = clamp(col, 0.0, 4.0);
+        // DEBUG: uDebugMode==13 直接输出col(不乘alpha)看真实颜色
+        if(uDebugMode == 13){ fragColor = vec4(col, 1.0); return; }
+        // DEBUG: uDebugMode==12 输出PBR+光晕后颜色(光晕前)
+        if(uDebugMode == 12 && isv == 8){ fragColor = vec4(col*a, a); return; }
+        fragColor = vec4(col*a, a);
+        return;
+      } else if(utag >= 5.0) {
+       // === 身体: 程序化着色 (深色+体节+毛绒+头胸腹区分+高光) ===
+       // auto-test: uTestFlags bit1=关闭身体, 只渲染翅膀便于调试
+       if((uTestFlags & 2) != 0){ discard; return; }
+       float bodyPos = clamp(utag - 5.0, 0.0, 1.0); // 0=头部, 0.5=胸部, 1=尾端
+       float bodyA = vColor.a * endFade * atmosW;
+       if(bodyA < 0.005) discard;
+       vec3 bodyCol;
+       float bodyGirth = abs(vUV.y - 0.5) * 2.0;
+       float bodyMid = 1.0 - bodyGirth;
+       // 毛绒noise: 用预生成纹理替代2次perlin3D
+       vec2 furUV1 = vec2(bodyPos * 4.0 + vSeed * 0.7, vUV.y * 4.0 + vSeed * 0.3);
+       vec2 furUV2 = vec2(bodyPos * 6.0 + vSeed * 1.3, vUV.y * 6.0 + vSeed * 0.5);
+       float furN1 = texture(uPerlinNormalTex, furUV1).r;
+       float furN2 = texture(uPerlinNormalTex, furUV2).r;
+       // 胸部高光带 (显示体积感)
+       float thoraxHi = smoothstep(0.15, 0.35, bodyPos) * (1.0 - smoothstep(0.35, 0.55, bodyPos));
+       if(vAtlasColor != 0){
+        bool isBee=(isv==4),isBeetle=(isv==5),isDragon=(isv==6),isDamsel=(isv==7),isFantasy=(isv>=8);
+        if(isBee){
+         // 蜜蜂: 黄黑条纹 (增亮)
+         if(bodyPos<0.12) bodyCol=vec3(0.35,0.25,0.15);
+         else if(bodyPos<0.38){
+          bodyCol=vec3(0.92,0.70,0.12);
+          bodyCol = mix(bodyCol, vec3(1.0,0.85,0.25), furN1*0.4);
+         } else {
+          float stripe=fract(bodyPos*11.0);
+          if(stripe>0.5) bodyCol=vec3(0.92,0.68,0.10);
+          else bodyCol=vec3(0.15,0.10,0.05);
+         }
+         } else if(isBeetle){
+          // 甲虫: 金属虹彩 (v14: 不用bodyMid避免棱面)
+          float bh=155.0+bodyPos*45.0;
+          bodyCol=fshsl(bh/360.0,0.55,0.50);
+          bodyCol+=vec3(0.15,0.20,0.10)*furN1;
+          bodyCol*=0.75+furN2*0.20;
+         } else if(isDragon||isDamsel){
+          // 蜻蜓/豆娘: 金属色+条纹 (v16: 变深V=0.35)
+          float segStripe=fract(bodyPos*16.0);
+          float bh=isDragon?(155.0+bodyPos*40.0):(195.0+bodyPos*30.0);
+          bodyCol=fshsl(bh/360.0,0.65,0.35);
+          if(segStripe>0.7) bodyCol*=0.30;
+          bodyCol*=0.80+furN1*0.15;
+         } else if(isFantasy){
+          // 风主钦定: 炫彩蝶(isv8)紫色C834F5(hue≈286), 小精灵(isv9)黄色FFDF07(hue≈52)
+          // 身体色相跟随各自翅膀初始颜色, 保持整体一致
+          if(isv == 9){
+           float hue=52.0+bodyPos*14.0+sin(uTime*3.0+vSeed*0.1)*6.0;
+           bodyCol=fshsl(hue/360.0,0.85,0.50);
+           bodyCol+=vec3(0.20,0.16,0.02)*vGlow;
+          } else {
+           float hue=280.0+bodyPos*60.0+sin(uTime*3.0+vSeed*0.1)*20.0;
+           bodyCol=fshsl(hue/360.0,0.60,0.55);
+           bodyCol+=vec3(0.15,0.10,0.20)*vGlow;
+          }
+           } else {
+              // 蝴蝶身体: 深棕色 (v21: 更暗更细, 减少视觉干扰)
+              bodyCol = vec3(0.10, 0.07, 0.05);
+              float seg = fract(bodyPos * 18.0);
+              if(seg > 0.85) bodyCol = vec3(0.13, 0.09, 0.06);
+              float furMask = furN1*0.6 + furN2*0.4;
+              bodyCol = mix(bodyCol, vec3(0.16, 0.12, 0.08), furMask*0.20);
+            }
+            // UE5 per-pixel BRDF统一应用于所有贴图颜色物种
+            bodyCol = ue5ShadeMesh(bodyCol, vec2(bodyPos, vUV.y), vSeed, 35.0, 0.8, 0.45, 0.0, 0.2);
+            if(vGlow>0.01) bodyCol += vec3(0.1,0.06,0.15) * vGlow * 1.5;
+          } else {
+          // 自定义颜色模式
+          bodyCol = ue5ShadeMesh(vColor.rgb * 0.5, vec2(bodyPos, vUV.y), vSeed, 35.0, 0.8, 0.50, 0.0, 0.15);
+          float seg=fract(bodyPos*14.0);
+          if(seg>0.8) bodyCol*=0.65;
+          bodyCol += vColor.rgb * vRim * 0.3;
+          if(vGlow>0.01) bodyCol += vColor.rgb * vGlow * 0.5;
+         }
+        fragColor=vec4(bodyCol*bodyA,bodyA);
+        return;
+      } else if(utag >= 4.0) {
+       // === 复眼: 光泽球体 (增亮+强高光) ===
+       float bodyA = vColor.a * endFade * atmosW;
+       if(bodyA < 0.005) discard;
+       vec3 eyeCol;
+       if(vAtlasColor != 0) {
+        // 眼睛固定为黑色, 保留微弱高光
+        eyeCol = vec3(0.02, 0.02, 0.02);
+        float eyeHi = pow(vRim, 0.4);
+        eyeCol += vec3(0.15, 0.15, 0.15) * eyeHi;
+        eyeCol *= (0.8 + vLight * 0.20);
+       } else {
+        eyeCol = vColor.rgb * (0.7 + vLight * 0.35);
+       }
+       if(vGlow > 0.01) eyeCol += vColor.rgb * vGlow * 0.3;
+       fragColor = vec4(eyeCol * bodyA, bodyA);
+       return;
+      } else if(utag >= 2.55) {
+       // === 腿 (增亮+分节高光) ===
+       float bodyA = vColor.a * endFade * atmosW;
+       if(bodyA < 0.005) discard;
+       vec3 legCol;
+       if(vAtlasColor != 0) {
+        bool isBee=(isv==4),isBeetle=(isv==5),isDragon=(isv==6),isDamsel=(isv==7),isFantasy=(isv>=8);
+        if(isBee) legCol = vec3(0.22, 0.16, 0.08);
+        else if(isBeetle) {
+         float bh = 150.0 + vUV.y*45.0;
+         legCol = fshsl(bh/360.0, 0.35, 0.35);
+         } else if(isDragon||isDamsel) legCol = vec3(0.15, 0.13, 0.10);
+         else if(isv == 9) legCol = fshsl(52.0/360.0, 0.80, 0.42); // 小精灵: 黄色FFDF07(腿)
+         else if(isFantasy) {
+          float hue = 280.0 + sin(uTime*3.0)*20.0;
+          legCol = fshsl(hue/360.0, 0.5, 0.45);
+         } else legCol = vec3(0.15, 0.12, 0.08);
+        float seg = fract(vUV.y * 8.0);
+        if(seg > 0.7) legCol *= 0.6;
+        legCol *= (0.8 + vLight * 0.25);
+        // Rim光: 腿轮廓可见
+        legCol += vec3(0.15, 0.12, 0.10) * vRim;
+       } else {
+        legCol = vColor.rgb * (0.5 + vLight * 0.5);
+       }
+       fragColor = vec4(legCol * bodyA, bodyA);
+       return;
+      } else {
+       // === 触角 (增亮+末端球杆) ===
+       float bodyA = vColor.a * endFade * atmosW;
+       if(bodyA < 0.005) discard;
+       vec3 antCol;
+       if(vAtlasColor != 0) {
+        bool isBee=(isv==4),isBeetle=(isv==5),isDragon=(isv==6),isDamsel=(isv==7),isFantasy=(isv>=8);
+         if(isBee) antCol = vec3(0.20, 0.15, 0.08);
+         else if(isBeetle) antCol = vec3(0.15, 0.12, 0.06);
+         else if(isDragon||isDamsel) antCol = vec3(0.10, 0.09, 0.07);
+         else if(isv == 9) antCol = fshsl(52.0/360.0, 0.80, 0.42); // 小精灵: 黄色FFDF07(触角)
+         else if(isFantasy) {
+          float hue = 280.0 + sin(uTime*3.0)*20.0;
+          antCol = fshsl(hue/360.0, 0.5, 0.45);
+         } else antCol = vec3(0.12, 0.10, 0.07);
+        // 末端球杆 (凤蝶特征: 触角末端膨大)
+        float antTip = smoothstep(0.6, 1.0, vUV.y);
+        antCol = mix(antCol, vec3(0.30,0.22,0.16), antTip * 0.6);
+        antCol *= (0.75 + vLight * 0.30);
+        // Rim光
+        antCol += vec3(0.12, 0.10, 0.08) * vRim;
+       } else {
+        antCol = vColor.rgb * (0.5 + vLight * 0.5);
+       }
+       fragColor = vec4(antCol * bodyA, bodyA);
+       return;
+      }
+   }
+
+ vec2 uv = vUV;  // 初始化为 mesh 原始 UV, 有 atlas 时重映射
+ // 叶/瓣/冰雹等实体 atlas mesh
+  if(vType==8u){
+   // 冰雹: 冰晶透感+菲涅尔高光 (默认即有透明感/高光, 非平白)
+   // 所有变体共用 slot 82 (TEX_HAIL_BASE) 纹理, 变体差异在程序化颜色/大小
+   int hailTexSlot = 82;
+   if(hailTexSlot>=0&&hailTexSlot<uAtlasCount){
+    vec4 aa=uAtlasUVs[hailTexSlot];
+    vec2 uvi=clamp(vUV,0.06,0.94);
+    uv=mix(aa.xy,aa.zw,uvi);
+   }
+  vec4 tc=texture(uTextureAtlas,uv);
+  float clarity=clamp(uTypeVfx[8].x,0.0,1.5);
+  float facet=clamp(uTypeVfx[8].y,0.0,1.5);
+  float irreg=clamp(uTypeVfx[8].z,0.0,1.5);
+  float NdV=clamp(vRim,0.0,1.0);
+  float NdL=clamp(vLight,0.0,1.0);
+  // 菲涅尔: 边缘透亮 (晶透)
+  float aniso=pow(1.0-NdV, mix(1.8, 0.45, clarity/1.5));
+  float trans=mix(0.15, 0.72, clarity/1.5)*aniso;
+  // 切面高光 (锐度)
+  float spec=pow(NdL, mix(6.0, 64.0, facet/1.5))*(0.20+1.4*facet);
+  float faceBand=abs(dot(normalize(vLocalPos+1e-4), vec3(0.577)));
+  float facetBand=pow(faceBand, mix(0.8, 6.0, facet/1.5));
+  float crack=pow(1.0-faceBand, mix(1.2, 4.0, irreg/1.5))*irreg*0.40;
+  vec3 iceBody=vec3(0.72,0.84,0.95); // 冰蓝底, 非死白
+  if(vAtlasColor!=0){
+   int hv=clamp(vTexIdx-82,0,9);
+   if(hv==2||hv==8) iceBody=vec3(0.65,0.80,1.00);
+   else if(hv==5) iceBody=vec3(0.88,0.90,0.92);
+   else if(hv==6) iceBody=vec3(0.70,0.82,0.92);
+   iceBody=mix(iceBody, tc.rgb, 0.35);
+  }else{
+   iceBody=mix(iceBody, vColor.rgb, 0.80);
+   iceBody=mix(iceBody, tc.rgb*vColor.rgb, 0.20);
+  }
+  float lit=mix(0.35, 0.95, NdL);
+  vec3 col=iceBody*(lit*0.55+0.25+0.35*facetBand);
+  col+=iceBody*trans*1.1; // 透亮
+  col+=vec3(0.92,0.97,1.0)*spec; // 高光
+  col=mix(col, col*vec3(0.70,0.78,0.92), crack);
+  // 半透明感: alpha 随透光略降, 仍可挡
+  float a=clamp(vColor.a*endFade*(0.78+0.18*(1.0-trans*0.5))*atmosW,0.0,1.0);
+  if(a<0.005)discard;
+  fragColor=vec4(col*a,a);
+  return;
+ }
+ if(vTexIdx>=0&&vTexIdx<uAtlasCount){vec4 aa=uAtlasUVs[vTexIdx];uv=mix(aa.xy,aa.zw,uv);}
+ vec4 tc=texture(uTextureAtlas,uv);
+ float a=tc.a*vColor.a*endFade*atmosW;
+  if(a<0.005)discard;
+  vec3 col;
+  if(vAtlasColor!=0){
+      col=tc.rgb;
+  }else{
+      float texLum=dot(tc.rgb,vec3(0.299,0.587,0.114));
+      col=vColor.rgb*(0.3+texLum*0.7);
+      col=mix(col,tc.rgb*vColor.rgb*1.8,0.25);
+  }
+   // 叶/瓣等非昆虫实体mesh: 简单光照(master分支方式), 不走PBR
+   if(vAtlasColor!=0){ col=tc.rgb*(vLight+vRim)*1.15; }
+   else{ float tl=dot(tc.rgb,vec3(0.299,0.587,0.114)); col=vColor.rgb*(0.25+tl*0.75)*(vLight+vRim); col=mix(col,tc.rgb*vColor.rgb*2.0,0.3); }
+   if(vGlow>0.0){col+=tc.rgb*vGlow*0.5;col*=(0.85+vBlink*0.15);}
+   fragColor=vec4(col*a,a);
+  }

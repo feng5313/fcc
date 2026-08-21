@@ -1,0 +1,321 @@
+#version 430 core
+uniform vec2 uScreenSize;
+uniform float uTime;
+uniform float uIntensity;
+uniform vec2 uWind;
+uniform float uWindFactor;
+uniform float uFallSpeed;
+uniform float uOpacity;
+uniform float uDensity;
+uniform float uStreak;
+uniform float uSplash; // 水花强度 vfxC
+uniform int uTestMode;
+uniform sampler2D uSceneTex;
+uniform int uHasScene;
+uniform sampler2D uGroundMask;
+uniform int uUseGroundMask; // 1=落点仅在地面 mask 内
+uniform vec2 uImgCenter;    // DX 像素
+uniform vec2 uImgDisp;
+uniform vec2 uImgCosSin;    // cos, sin
+uniform sampler2D uWaterMask;
+uniform int uUseWaterMask;  // 1=假水花避开水面 (DX 真水波区域)
+uniform vec2 uWaterCenter;
+uniform vec2 uWaterDisp;
+uniform vec2 uWaterCosSin;
+uniform sampler2D uAtmosMask;
+uniform int uAtmosMode;
+uniform int uMaskUvLocal;
+uniform vec2 uAtmosCenter;
+uniform vec2 uAtmosDisp;
+uniform vec2 uAtmosCosSin;
+uniform vec3 uRainColor;
+uniform int uUseCustomColor; // 1=非随机模型用自定义色
+out vec4 fragColor;
+
+float hash21(vec2 p){
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+vec2 fragToImageUv(){
+  if(uMaskUvLocal != 0){
+    return vec2(gl_FragCoord.x / max(uScreenSize.x, 1.0),
+                1.0 - gl_FragCoord.y / max(uScreenSize.y, 1.0));
+  }
+  float sx = gl_FragCoord.x;
+  float sy = uScreenSize.y - gl_FragCoord.y;
+  float dx = sx - uAtmosCenter.x, dy = sy - uAtmosCenter.y;
+  float lx = uAtmosCosSin.x * dx + uAtmosCosSin.y * dy;
+  float ly = -uAtmosCosSin.y * dx + uAtmosCosSin.x * dy;
+  return vec2(lx / max(uAtmosDisp.x, 1.0) + 0.5, ly / max(uAtmosDisp.y, 1.0) + 0.5);
+}
+
+float atmosObstacleWeight(){
+  if(uAtmosMode != 2) return 1.0;
+  vec2 iu = fragToImageUv();
+  if(iu.x < 0.0 || iu.x > 1.0 || iu.y < 0.0 || iu.y > 1.0) return 1.0;
+  return 1.0 - texture(uAtmosMask, clamp(iu, 0.0, 1.0)).r;
+}
+
+// 图片 UV → GL 屏幕 UV (y=0 底)
+vec2 imageUvToScreenUv(vec2 iu){
+  if(uMaskUvLocal != 0)
+    return vec2(iu.x, 1.0 - iu.y);
+  float lx = (iu.x - 0.5) * uImgDisp.x;
+  float ly = (iu.y - 0.5) * uImgDisp.y;
+  float dx = uImgCosSin.x * lx - uImgCosSin.y * ly;
+  float dy = uImgCosSin.y * lx + uImgCosSin.x * ly;
+  float sx = uImgCenter.x + dx;
+  float sy = uImgCenter.y + dy;
+  return vec2(sx / max(uScreenSize.x, 1.0), 1.0 - sy / max(uScreenSize.y, 1.0));
+}
+
+float groundMaskCoverage(vec2 imageUv){
+  if(uUseGroundMask == 0) return 1.0;
+  return texture(uGroundMask, clamp(imageUv, 0.0, 1.0)).r;
+}
+
+float waterMaskCoverage(vec2 imageUv){
+  if(uUseWaterMask == 0) return 0.0;
+  if(imageUv.x < 0.0 || imageUv.x > 1.0 || imageUv.y < 0.0 || imageUv.y > 1.0) return 0.0;
+  return texture(uWaterMask, clamp(imageUv, 0.0, 1.0)).r;
+}
+
+// GL 屏幕 UV (y=0 底) → 图片 UV; 优先水面变换 (避让用水面 map)
+vec2 screenGlUvToImageUv(vec2 suv){
+  if(uMaskUvLocal != 0)
+    return vec2(suv.x, 1.0 - suv.y);
+  vec2 ctr = (uUseWaterMask != 0) ? uWaterCenter : uImgCenter;
+  vec2 disp = (uUseWaterMask != 0) ? uWaterDisp : uImgDisp;
+  vec2 cs = (uUseWaterMask != 0) ? uWaterCosSin : uImgCosSin;
+  float sx = suv.x * uScreenSize.x;
+  float sy = (1.0 - suv.y) * uScreenSize.y;
+  float dx = sx - ctr.x, dy = sy - ctr.y;
+  float lx = cs.x * dx + cs.y * dy;
+  float ly = -cs.y * dx + cs.x * dy;
+  return vec2(lx / max(disp.x, 1.0) + 0.5, ly / max(disp.y, 1.0) + 0.5);
+}
+
+// 无网格雨帘: 3x3 邻域软采样 + 大抖动中心, 禁止一格一丝瓷砖感
+float rainLayer(vec2 uv, float densX, float densY, float speed, float lean, float thick, float thresh, float seed){
+  if(thick < 1e-4 || thresh <= 0.0) return 0.0;
+  vec2 u = uv;
+  u.x += u.y * lean;
+  vec2 g = u * vec2(densX, densY);
+  float acc = 0.0;
+  for(int j=-1;j<=1;j++){
+    for(int i=-1;i<=1;i++){
+      vec2 gid = floor(g) + vec2(float(i), float(j));
+      float rnd = hash21(gid + seed);
+      if(rnd > thresh) continue;
+      vec2 f = g - gid;
+      vec2 ctr = 0.5 + (vec2(hash21(gid+1.7+seed), hash21(gid+4.3+seed)) - 0.5) * 1.15;
+      float tw = thick * (0.55 + 0.7 * hash21(gid + 8.1 + seed));
+      float x = (f.x - ctr.x) / max(tw, 1e-4);
+      float ph = hash21(gid + 11.0 + seed);
+      float fall = fract(u.y * (0.35 + 0.9 * densY * 0.02) + uTime * speed * (0.75 + 0.5 * rnd) + ph * 4.7);
+      float len = 0.18 + 0.55 * hash21(gid + 15.0 + seed);
+      float along = smoothstep(0.0, 0.05, fall) * smoothstep(len, len * 0.55, fall);
+      float cellFade = exp(-0.35 * float(i*i + j*j));
+      float body = exp(-x * x * 8.5) * along * cellFade;
+      float tip = exp(-x * x * 16.0) * exp(-pow((fall - len * 0.85) * 10.0, 2.0)) * cellFade;
+      acc += (body * 0.9 + tip * 0.45) * (0.45 + 0.55 * hash21(gid + 19.0 + seed));
+    }
+  }
+  return acc;
+}
+
+// 返回: x=暗玻璃水体(含水花), y=脊线高光
+// 无地面 mask: 底部10%暗部假水花; 有地面 mask: 仅地面内
+// 水面 mask 内永不落假水花 (留给 DX 真水波, 可与非水面假水花同屏共存)
+// 「水花大小」控空间尺寸: 0=关, 默认0.65≈标准可见, 1.5=最大; 「雨丝粗细」±25%
+vec2 groundImpacts(vec2 uv, float lean, float inten, float splashStr, float streak){
+  if(splashStr < 0.001) return vec2(0.0);
+  float splashN = clamp(splashStr / 1.5, 0.0, 1.0);
+  float streakN = clamp(streak / 1.5, 0.0, 1.0);
+  // 默认 splash=0.65 → sizeMul≈1.0 (可见基准); 可调到约 0.3~1.7
+  float sizeMul = mix(0.30, 1.70, splashN) * mix(0.75, 1.25, streakN);
+  float sm = sizeMul * 0.95;    // 水波环
+  float smSpl = sizeMul * 0.28; // 水花冠
+  float body = 0.0;
+  float crestAcc = 0.0;
+  float rate = mix(2.2, 7.0, clamp(inten * 0.65, 0.0, 1.0)) * 2.0 / 3.0;
+  float str = clamp(splashStr, 0.0, 1.5);
+  bool useGnd = (uUseGroundMask != 0);
+  for(int k=0;k<16;k++){
+    float fk = float(k);
+    float phase = uTime * rate * (0.38 + 0.07 * fk) + fk * 0.37;
+    float id = floor(phase);
+    float age = fract(phase);
+    float envelope = smoothstep(0.0, 0.06, age) * smoothstep(1.0, 0.40, age);
+    float rnd = hash21(vec2(id, fk * 3.7));
+    if(rnd > mix(0.55, 0.22, clamp(inten * 0.5, 0.0, 1.0))) continue;
+    float px = 0.0;
+    float gY = 0.0;
+    bool okPos = false;
+    if(useGnd){
+      // 地面 mask 内采样, 且避开水面
+      for(int attempt=0; attempt<12; attempt++){
+        float au = fract(hash21(vec2(id + 2.1 + float(attempt)*1.7, fk)));
+        float av = fract(hash21(vec2(id + 5.3 + float(attempt)*2.3, fk + 1.9)));
+        if(groundMaskCoverage(vec2(au, av)) < 0.15) continue;
+        if(waterMaskCoverage(vec2(au, av)) > 0.5) continue;
+        vec2 suv = imageUvToScreenUv(vec2(au, av));
+        px = suv.x;
+        gY = suv.y;
+        okPos = true;
+        break;
+      }
+      if(!okPos) continue;
+    } else {
+      px = fract(hash21(vec2(id + 2.1, fk)) + lean * 0.08);
+      gY = hash21(vec2(id + 5.3, fk + 1.9)) * 0.10;
+      // 水面区域内不画假水花
+      if(waterMaskCoverage(screenGlUvToImageUv(vec2(px, gY))) > 0.5) continue;
+      // 暗部: 落点亮度<50% (与折射同一 top-down UV)
+      if(uHasScene != 0){
+        vec2 sUV = clamp(vec2(px, 1.0 - gY), 0.0, 1.0);
+        float lum = dot(texture(uSceneTex, sUV).rgb, vec3(0.299, 0.587, 0.114));
+        if(lum >= 0.5) continue;
+      }
+      okPos = true;
+    }
+    vec2 p = (uv - vec2(px, gY)) * vec2(1.0, uScreenSize.y / max(uScreenSize.x, 1.0));
+    float rad = length(vec2(p.x * 0.5, p.y)); // 横椭圆 2:1
+    // ---- 水花: 大小×0.3 ----
+    float splFade = smoothstep(0.38, 0.10, age);
+    float crownR = (0.004 + age * 0.018 * str) * smSpl;
+    float crown = exp(-pow((rad - crownR) * (220.0 / max(smSpl, 0.05)), 2.0));
+    float up = max(0.0, p.y);
+    float lift = exp(-pow((up - crownR * 0.55) * (140.0 / max(smSpl, 0.05)), 2.0));
+    float ang = atan(p.y, p.x * 2.0);
+    float tips = 0.0;
+    for(int s=0;s<5;s++){
+      float sa = float(s) * 1.2566371 + rnd * 6.2831853;
+      float dA = abs(atan(sin(ang - sa), cos(ang - sa)));
+      float beadR = crownR * (1.02 + 0.08 * fract(rnd * 17.0 + float(s) * 0.13));
+      tips += exp(-dA * dA * 70.0) * exp(-pow((rad - beadR) * (180.0 / max(smSpl, 0.05)), 2.0));
+    }
+    float splash = (crown * (0.50 + 0.50 * lift) + tips * 0.70) * splFade * exp(-age * 2.2);
+    // ---- 水波: 扩散速度×0.3; 生命周期随 rate÷3 ----
+    float ripFade = smoothstep(0.08, 0.22, age);
+    float ripR = (0.004 + age * 0.020 * 0.3 * str) * sm;
+    float rip = exp(-pow((rad - ripR) * (200.0 / max(sm, 0.15)), 2.0)) * exp(-age * 1.9) * 0.75;
+    rip *= smoothstep(0.0008, 0.005, rad) * ripFade;
+    float crest = exp(-pow((rad - ripR) * (420.0 / max(sm, 0.15)), 2.0)) * exp(-age * 2.1) * ripFade;
+    float tip = pow(clamp(tips * splFade, 0.0, 1.0), 2.4);
+    body += (splash * 0.45 + rip * 0.38) * envelope * str;
+    crestAcc += (crest * 0.80 + tip * 0.70 + crown * splFade * 0.25) * envelope * str;
+  }
+  float gate = useGnd ? 1.0 : smoothstep(0.14, 0.0, uv.y); // 有地面 mask 时不限底部带
+  return vec2(body * gate, crestAcc * gate);
+}
+
+void main(){
+  float atmosW = atmosObstacleWeight();
+  if(atmosW < 0.002) discard;
+  vec2 frag = gl_FragCoord.xy;
+  vec2 uv = frag / max(uScreenSize, vec2(1.0));
+  float H = max(uScreenSize.y, 1.0);
+  float fallPx = max(uFallSpeed, 40.0);
+  float wF = max(uWindFactor, 0.0);
+  float vWindX = uWind.x * 100.0 * wF;
+  float lean = clamp(vWindX / fallPx, -0.55, 0.55);
+  float fallBoost = 1.0 + clamp((-uWind.y) * wF * 0.015, -0.25, 0.45);
+  float inten = clamp(uIntensity, 0.0, 2.5);
+  float densMul = clamp(uDensity, 0.0, 1.5);
+  float streak01 = clamp(uStreak / 1.5, 0.0, 1.0);
+  // 密度×2 (滑条值按标准公式放大后参与 dens01 / splashStr)
+  float dens01 = clamp(densMul * 2.0 / 1.5, 0.0, 1.0);
+  // 粗细=0 → 无线宽; 密度=0 → 不出丝 (禁止下限钳制)
+  float thick = 0.088 * streak01;
+  float thresh = dens01 * 0.92;
+
+  float a = 0.0;
+  if(uTestMode != 0){
+    vec2 c = (frag - 0.5 * uScreenSize) / H;
+    float sx = c.x + c.y * lean * 0.35;
+    float core = exp(-pow(sx * 48.0, 2.0));
+    float along = smoothstep(-0.48, -0.32, c.y) * smoothstep(0.48, 0.32, c.y);
+    float micro = 0.82 + 0.18 * sin(c.y * 70.0 + uTime * 12.0);
+    float edgeSoft = mix(0.35, 1.0, core);
+    a = core * along * micro * edgeSoft * 1.25;
+  } else {
+    float sBase = fallPx * fallBoost / H;
+    // 密度/粗细任一为 0: 雨丝层全关 (水花仍可由 uSplash 控制)
+    if(dens01 > 0.001 && streak01 > 0.001){
+      float dScale = mix(0.55, 1.4, dens01);
+      a += rainLayer(uv,            52.0*dScale, 14.0, sBase*14.0*1.05, lean,       thick,       thresh, 0.0) * 0.65;
+      a += rainLayer(uv*1.31+3.7,   78.0*dScale, 18.0, sBase*18.0*1.15, lean*1.1,   thick*0.72, max(thresh-0.08, 0.0), 17.0) * 0.42;
+      a += rainLayer(uv*0.68-1.9,   34.0*dScale, 10.0, sBase*10.0*0.92, lean*0.85,  thick*1.2,  min(thresh+0.06, 0.95), 41.0) * 0.38;
+      a += rainLayer(uv*2.05+9.2,  110.0*dScale, 22.0, sBase*22.0*1.22, lean*1.18,  thick*0.5,  max(thresh-0.12, 0.0), 73.0) * 0.26;
+      a *= mix(0.5, 1.3, clamp(inten * 0.5, 0.0, 1.0));
+    }
+    // === 假水花: 非水面; 水面由 DX 真水波负责 ===
+    // uSplash=0 → 关; 否则尺寸跟「水花大小」, 密度略抬强度不抬尺寸
+    float splashN = clamp(uSplash / 1.5, 0.0, 1.0);
+    float splashStr = (uSplash < 0.001) ? 0.0
+      : clamp(uSplash * 0.90 + densMul * 0.20, 0.0, 1.5);
+    float intenEff = clamp(inten * mix(1.0, 2.0, clamp(densMul/1.5, 0.0, 1.0)), 0.0, 2.5);
+    vec2 gi = groundImpacts(uv, lean, intenEff, splashStr, uStreak);
+    if(uUseWaterMask != 0){
+      vec2 fuv = (uMaskUvLocal != 0)
+        ? vec2(uv.x, 1.0 - uv.y)
+        : screenGlUvToImageUv(uv);
+      gi *= (1.0 - waterMaskCoverage(fuv)); // 柔边淡出, 非硬切
+    }
+    float rainA = a;
+    // 对比度: 默认约×2.4 (旧硬×4过大); 随水花大小可调
+    float contrast = mix(1.6, 3.6, splashN);
+    float bodyW = clamp(gi.x * 0.85 * contrast, 0.0, 0.90);
+    float crestW = clamp(gi.y * 0.90 * contrast, 0.0, 0.98);
+    vec3 waterRgb = vec3(0.0);
+    float waterA = 0.0;
+    if(bodyW + crestW > 0.01){
+      float cover = clamp(bodyW + crestW * 0.20, 0.0, 1.0);
+      vec2 gN = vec2(dFdx(bodyW), dFdy(bodyW));
+      float gLen = length(gN);
+      vec2 n2 = gLen > 1e-6 ? gN / gLen : vec2(0.0, 1.0);
+      float pxBend = mix(4.0, 11.0, cover);
+      vec2 offset = n2 * pxBend / max(uScreenSize, vec2(1.0));
+      vec2 baseUV = vec2(uv.x, 1.0 - uv.y);
+      vec3 sc;
+      if(uHasScene != 0){
+        sc = texture(uSceneTex, clamp(baseUV + offset, 0.0, 1.0)).rgb;
+      } else {
+        sc = vec3(0.0);
+      }
+      float sceneLum = dot(sc, vec3(0.299,0.587,0.114));
+      if(uHasScene == 0 || sceneLum < 0.02){
+        vec2 q = baseUV + offset * 3.0;
+        float w = 0.5 + 0.5 * sin(q.x * 72.0) * sin(q.y * 56.0);
+        sc = vec3(0.22, 0.28, 0.32) * (0.55 + 0.90 * w);
+      }
+      // 片元暗部门控: 当前像素场景亮度≥50% 一律不画水花/水波 (解决椭圆扩进亮部)
+      // 有地面 mask 时落点已由 mask 约束, 不再按亮度裁切
+      float baseLum = dot(texture(uSceneTex, clamp(baseUV, 0.0, 1.0)).rgb, vec3(0.299,0.587,0.114));
+      bool pixelDark = (uUseGroundMask != 0) || (uHasScene == 0) || (baseLum < 0.5);
+      if(pixelDark){
+        vec3 refr = sc * exp(-0.08 * cover);
+        float crest = pow(smoothstep(0.04, 0.16, gLen), 7.0) + pow(crestW, 6.0) * 0.30;
+        float bodyA = clamp(cover * 0.70, 0.0, 0.75);
+        float crestA = clamp(crest * 0.50, 0.0, 0.38);
+        waterA = clamp(bodyA + crestA, 0.0, 0.85);
+        waterRgb = (refr * bodyA + vec3(0.95, 0.97, 1.0) * crestA) / max(waterA, 1e-4);
+      }
+    }
+    a = rainA + waterA;
+    a *= clamp(uOpacity, 0.0, 1.0) * atmosW;
+    a = clamp(a, 0.0, 1.0);
+    if(a < 0.01) discard;
+    vec3 rainCol = (uUseCustomColor != 0) ? uRainColor : vec3(0.72, 0.80, 0.90);
+    float op = max(uOpacity, 0.001) * atmosW;
+    vec3 premul = rainCol * (rainA * op) + waterRgb * (waterA * op);
+    fragColor = vec4(premul, a);
+    return;
+  }
+  a *= clamp(uOpacity, 0.0, 1.0) * atmosW;
+  a = clamp(a, 0.0, 1.0);
+  if(a < 0.01) discard;
+  vec3 col = (uUseCustomColor != 0) ? uRainColor : vec3(0.78, 0.84, 0.92);
+  fragColor = vec4(col * a, a);
+}

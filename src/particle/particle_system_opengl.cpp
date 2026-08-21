@@ -474,20 +474,20 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 缂栬瘧Compute Shaders (璧?GL program binary cache) ----
-    gpu_->physicsProgram = glShaderCache::buildProgramCS("particle_physics", kCS_Physics);
+    gpu_->physicsProgram = glShaderCache::buildProgramCS("particle_physics", kCS_Physics());
     if (!gpu_->physicsProgram) { shutdown(); return false; }
 
-    gpu_->emitProgram = glShaderCache::buildProgramCS("particle_emit", kCS_Emit);
+    gpu_->emitProgram = glShaderCache::buildProgramCS("particle_emit", kCS_Emit());
     if (!gpu_->emitProgram) { shutdown(); return false; }
 
     // ---- GPU-driven compact CS + 资源 ----
-    gpu_->compactProgram = glShaderCache::buildProgramCS("particle_compact", kCS_Compact);
+    gpu_->compactProgram = glShaderCache::buildProgramCS("particle_compact", kCS_Compact());
     if (!gpu_->compactProgram) { shutdown(); return false; }
     // v58: mesh pass 深度排序 CS (bitonic, 消除透明交叠闪烁)
-    gpu_->sortProgram = glShaderCache::buildProgramCS("particle_meshsort", kCS_MeshSort);
+    gpu_->sortProgram = glShaderCache::buildProgramCS("particle_meshsort", kCS_MeshSort());
     if (!gpu_->sortProgram) { shutdown(); return false; }
     // v58: billboard pass 深度排序 CS (雪花/火焰/烟花等交叠闪烁同理)
-    gpu_->bbSortProgram = glShaderCache::buildProgramCS("particle_bbsort", kCS_BbSort);
+    gpu_->bbSortProgram = glShaderCache::buildProgramCS("particle_bbsort", kCS_BbSort());
     if (!gpu_->bbSortProgram) { shutdown(); return false; }
     // drawIndices: 双列表各=窗口最大值(maxParticles, 安全侧)
     glGenBuffers(1, &gpu_->meshIndexSSBO);
@@ -514,7 +514,7 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 缂栬瘧娓叉煋鐫€鑹插櫒 ----
-    gpu_->renderProgram = glShaderCache::buildProgramVSFS("particle_render", kVS_Particle, kFS_Particle);
+    gpu_->renderProgram = glShaderCache::buildProgramVSFS("particle_render", kVS_Particle(), kFS_Particle());
     if (!gpu_->renderProgram) { shutdown(); return false; }
 
     // ---- 鍒涘缓绌篤AO ----
@@ -651,7 +651,7 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
 // 编译mesh渲染着色器 (如果还没编译)
     if (!meshProgram_) {
         dbgPrint("[particles] compiling mesh shader...\n"); fflush(stderr);
-        meshProgram_ = glShaderCache::buildProgramVSFS("particle_mesh", kVS_ParticleMesh, kFS_ParticleMesh);
+        meshProgram_ = glShaderCache::buildProgramVSFS("particle_mesh", kVS_ParticleMesh(), kFS_ParticleMesh());
         dbgPrint("[particles] mesh program: %d\n", (int)meshProgram_); fflush(stderr);
     }
     ensureRainProgram();
@@ -1374,8 +1374,74 @@ if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等
 
 void ParticleSystem::ensureRainProgram() {
     if (rainProgram_) return;
-    rainProgram_ = glShaderCache::buildProgramVSFS("particle_rain", kVS_FullscreenRain, kFS_FullscreenRain);
+    rainProgram_ = glShaderCache::buildProgramVSFS("particle_rain", kVS_FullscreenRain(), kFS_FullscreenRain());
     dbgPrint("[particles] rain program: %d\n", (int)rainProgram_);
+}
+
+// #1632: 热重载 — 全部 GL program 用新源码重建; SSBO/纹理/UBO 保留。
+// 先建新再删旧: 任一失败保留旧 program 继续渲染。
+// 必须在持有 GL context 的线程调用 (主循环 pollHotReload 回调内)。
+void ParticleSystem::reloadPrograms() {
+    if (!gpu_ || !initialized_) return;
+    struct NewProgs {
+        GLuint physics = 0, emit = 0, compact = 0, sort = 0, bbSort = 0, render = 0;
+        GLuint mesh = 0, rain = 0;
+        ~NewProgs() {
+            // 失败路径兜底: 未采纳的新对象直接删除
+            if (physics) glDeleteProgram(physics);
+            if (emit) glDeleteProgram(emit);
+            if (compact) glDeleteProgram(compact);
+            if (sort) glDeleteProgram(sort);
+            if (bbSort) glDeleteProgram(bbSort);
+            if (render) glDeleteProgram(render);
+            if (mesh) glDeleteProgram(mesh);
+            if (rain) glDeleteProgram(rain);
+        }
+    } n;
+    n.physics = glShaderCache::buildProgramCS("particle_physics", kCS_Physics());
+    n.emit = glShaderCache::buildProgramCS("particle_emit", kCS_Emit());
+    n.compact = glShaderCache::buildProgramCS("particle_compact", kCS_Compact());
+    n.sort = glShaderCache::buildProgramCS("particle_meshsort", kCS_MeshSort());
+    n.bbSort = glShaderCache::buildProgramCS("particle_bbsort", kCS_BbSort());
+    n.render = glShaderCache::buildProgramVSFS("particle_render", kVS_Particle(), kFS_Particle());
+    if (meshProgram_ || meshTotalVerts_ > 0)
+        n.mesh = glShaderCache::buildProgramVSFS("particle_mesh", kVS_ParticleMesh(), kFS_ParticleMesh());
+    if (rainProgram_)
+        n.rain = glShaderCache::buildProgramVSFS("particle_rain", kVS_FullscreenRain(), kFS_FullscreenRain());
+
+    if (!n.physics || !n.emit || !n.compact || !n.sort || !n.bbSort || !n.render) {
+        dbgPrint("[particles] 热重载: 新 program 编译失败, 保留旧 shader\n");
+        return;  // 析构兜底删除新对象
+    }
+    if ((meshProgram_ || meshTotalVerts_ > 0) && !n.mesh) {
+        dbgPrint("[particles] 热重载: mesh program 编译失败, 保留旧 shader\n");
+        return;
+    }
+    if (rainProgram_ && !n.rain) {
+        dbgPrint("[particles] 热重载: rain program 编译失败, 保留旧 shader\n");
+        return;
+    }
+    // 全部成功 → 采纳新, 删除旧
+    if (gpu_->physicsProgram) glDeleteProgram(gpu_->physicsProgram);
+    if (gpu_->emitProgram) glDeleteProgram(gpu_->emitProgram);
+    if (gpu_->compactProgram) glDeleteProgram(gpu_->compactProgram);
+    if (gpu_->sortProgram) glDeleteProgram(gpu_->sortProgram);
+    if (gpu_->bbSortProgram) glDeleteProgram(gpu_->bbSortProgram);
+    if (gpu_->renderProgram) glDeleteProgram(gpu_->renderProgram);
+    if (meshProgram_) glDeleteProgram(meshProgram_);
+    if (rainProgram_) glDeleteProgram(rainProgram_);
+    gpu_->physicsProgram = n.physics;
+    gpu_->emitProgram = n.emit;
+    gpu_->compactProgram = n.compact;
+    gpu_->sortProgram = n.sort;
+    gpu_->bbSortProgram = n.bbSort;
+    gpu_->renderProgram = n.render;
+    meshProgram_ = n.mesh;
+    rainProgram_ = n.rain;
+    // 置零防析构兜底误删已采纳对象
+    n.physics = n.emit = n.compact = n.sort = n.bbSort = n.render = 0;
+    n.mesh = n.rain = 0;
+    dbgPrint("[particles] 热重载: 全部 program 重建成功\n");
 }
 
 void ParticleSystem::ensureRainShader() { ensureRainProgram(); }

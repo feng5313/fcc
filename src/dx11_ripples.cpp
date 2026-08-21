@@ -16,6 +16,7 @@
 #include "platform_time.h"
 #include "viewer.h"
 #include "log.h"
+#include "shader_manager.h"  // #1632: shader 外部化+热重载
 
 #include <cmath>
 #include <cstring>
@@ -131,208 +132,16 @@ void imageUVToHf(float iu, float iv, float dw, float dh, float persp,
 }
 
 // 高度场/全屏 quad: UV(0,0)=左上 (= D3D 纹理 V=0)
-static const char* kVSTopLeft = R"(
-struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-VS_OUT main(uint vid : SV_VertexID) {
-    VS_OUT o;
-    float2 p[4] = { float2(-1,-1), float2(+1,-1), float2(-1,+1), float2(+1,+1) };
-    float2 u[4] = { float2(0,1), float2(1,1), float2(0,0), float2(1,0) };
-    o.pos = float4(p[vid], 0, 1);
-    o.uv = u[vid];
-    return o;
-}
-)";
-
+// #1632: shader 外部化 — 源码见 res/shaders/ripples/vs_top_left.hlsl (shaderMgr 加载+热重载)
+static const char* kVSTopLeft() { return shaderMgr::getSource("ripples/vs_top_left.hlsl", "ripples"); }
 // dropUV/radiusXY 已是高度场 UV; 椭圆半径实现透视扁波 (禁止再 center*0.5+0.5)
-static const char* kPSDrop = R"(
-cbuffer CB : register(b0) {
-    float2 dropUV;
-    float radiusX;
-    float radiusY;
-    float strength;
-    float3 _pad;
-};
-Texture2D tex : register(t0);
-SamplerState samp : register(s0);
-struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-float4 main(PS_IN i) : SV_Target {
-    float4 info = tex.Sample(samp, i.uv);
-    float2 r = max(float2(radiusX, radiusY), float2(1e-5, 1e-5));
-    // 负高斯凹陷: 模拟水滴冲击产生的瞬时凹陷 (而非驻波圆顶)
-    // 消除驻波振荡: cos_dome振荡36次→多环; gauss(sigma=1.0)振荡=1→单环
-    // 消除模糊: sigma=0.5在nd=3处仍有1.1%残留→全图微折射→模糊; sigma=1.0在nd=3处仅0.01%→自然衰减→不模糊
-    // sigma必须=1.0: sigma≥2在R_texel=2时avg/h<0.56→过冲→驻波振荡回归; sigma<1远处残留→模糊
-    // 数值仿真: avg/h>0.72时不产生过冲振荡 (sigma=1.0→avg/h=0.744)
-    float nd = length((dropUV - i.uv) / r);   // 归一化距离 (0=中心, 1=名义半径)
-    float drop = -exp(-1.0 * nd * nd);         // 负高斯(sigma=1.0): 中心=-1, nd=3处≈0
-    info.r += drop * strength;
-    return info;
-}
-)";
-
-static const char* kPSUpdate = R"(
-cbuffer CB : register(b0) {
-    float2 delta;       // delta.x=X步长, delta.y=Y步长 (各向异性: p=1时 deltaY=8*deltaX → 波纹8:1)
-    float damp;
-    float _pad;
-};
-Texture2D tex : register(t0);
-SamplerState samp : register(s0);
-struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-float4 main(PS_IN i) : SV_Target {
-    float4 info = tex.Sample(samp, i.uv);
-    float2 dx = float2(delta.x, 0);
-    float2 dy = float2(0, delta.y);
-
-    // 9-point isotropic stencil (Mehrstellenverfahren):
-    //   cardinal(N,S,E,W) weight 4/20=0.20 each; diagonal(NE,NW,SE,SW) weight 1/20=0.05 each
-    //   总和 4×0.20 + 4×0.05 = 1.0 → 正确归一化
-    //   对角采样打破方形网格各向异性 → 点脉冲也呈圆形扩散 (非菱形/棋盘)
-    float cardinal = (
-        tex.Sample(samp, i.uv - dx).r +
-        tex.Sample(samp, i.uv - dy).r +
-        tex.Sample(samp, i.uv + dx).r +
-        tex.Sample(samp, i.uv + dy).r
-    );
-    float diagonal = (
-        tex.Sample(samp, i.uv - dx - dy).r +
-        tex.Sample(samp, i.uv + dx - dy).r +
-        tex.Sample(samp, i.uv - dx + dy).r +
-        tex.Sample(samp, i.uv + dx + dy).r
-    );
-    float average = (4.0 * cardinal + diagonal) / 20.0;
-
-    info.g += (average - info.r) * 2.0;
-    info.g *= damp;
-    info.r += info.g;
-    return info;
-}
-)";
-
+// #1632: shader 外部化 — 源码见 res/shaders/ripples/ps_drop.hlsl (shaderMgr 加载+热重载)
+static const char* kPSDrop() { return shaderMgr::getSource("ripples/ps_drop.hlsl", "ripples"); }
+// #1632: shader 外部化 — 源码见 res/shaders/ripples/ps_update.hlsl (shaderMgr 加载+热重载)
+static const char* kPSUpdate() { return shaderMgr::getSource("ripples/ps_update.hlsl", "ripples"); }
 // 高度场 = 图片 UV; 屏幕像素 → 图片 UV 后采样/折射
-static const char* kPSRender = R"(
-cbuffer CB : register(b0) {
-    float2 delta;
-    float2 containerRatio;
-    float perturbance;
-    float useMask;
-    float2 imageCenter;
-    float2 imageDisp;
-    float2 cosSin;
-    float perspective;
-    float aspect;
-    float2 screenSize;
-    // 光照参数
-    float2 lightDir;    // 光源 2D 方向 (已归一化), 来自 roll/pitch
-    float lightStr;     // 光照强度 0~2
-    float ambientCoef;  // 环境光系数 0~2
-    float ambientLum;   // 全图平均亮度 0~1
-    float3 _lightPad;
-};
-Texture2D sceneTex : register(t0);
-Texture2D ripplesTex : register(t1);
-Texture2D maskTex : register(t2);
-SamplerState samp : register(s0);
-SamplerState sampMask : register(s1);
-struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-static const float PI = 3.141592653589793;
-
-// 图片UV → 高度场UV: 各向异性映射, HF圆形传播→屏幕圆形
-// asp<1(竖图): hu=u*asp, hv=v; asp>1(横图): hu=u, hv=v/asp
-// dHyDsy = 1/stretch: 透视Y方向法线采样步长
-float2 imageToHf(float2 s, float p, float asp,
-                 out float tNear, out float rowHalf, out float dHyDsy, out float xMap) {
-    float stretch = lerp(1.0, 8.0, p);
-    tNear = s.y; rowHalf = 0.5; dHyDsy = 1.0 / stretch;
-    if (asp < 1.0) { xMap = asp; return float2(s.x * asp, s.y); }
-    else           { xMap = 1.0; dHyDsy /= asp; return float2(s.x, s.y / asp); }
-}
-
-float2 pixelToImageUV(float2 px) {
-    float2 d = px - imageCenter;
-    float lx = cosSin.x * d.x + cosSin.y * d.y;
-    float ly = -cosSin.y * d.x + cosSin.x * d.y;
-    return float2(lx / max(imageDisp.x, 1e-3) + 0.5,
-                  ly / max(imageDisp.y, 1e-3) + 0.5);
-}
-
-float2 imageUVToScreenUV(float2 iuv) {
-    float2 local = (iuv - 0.5) * imageDisp;
-    float2 sp = imageCenter + float2(
-        cosSin.x * local.x - cosSin.y * local.y,
-        cosSin.y * local.x + cosSin.x * local.y);
-    return sp / max(screenSize, float2(1, 1));
-}
-
-float4 main(PS_IN i) : SV_Target {
-    float4 plain = sceneTex.Sample(samp, i.uv);
-    float2 iuv = pixelToImageUV(i.pos.xy);
-    if (any(iuv < 0.0) || any(iuv > 1.0)) return plain;
-
-    float m = 1.0;
-    if (useMask > 0.5) {
-        m = maskTex.Sample(sampMask, iuv).r;
-        if (m < 0.25) return plain;
-    }
-
-    float p = saturate(perspective);
-    float asp = max(aspect, 1e-4);
-    float tNear = iuv.y, rowHalf = 0.5, dHyDsy = 1.0, xMap = 1.0;
-    float2 hf = imageToHf(iuv, p, asp, tNear, rowHalf, dHyDsy, xMap);
-
-    float2 ripplesCoord = saturate(hf);
-    float2 dUx = float2(delta.x * xMap, 0);
-    float2 dUy = float2(0, delta.y * max(dHyDsy, 1e-4));
-    float height = ripplesTex.Sample(samp, ripplesCoord).r;
-    float heightX = ripplesTex.Sample(samp, ripplesCoord + dUx).r;
-    float heightY = ripplesTex.Sample(samp, ripplesCoord + dUy).r;
-    float3 dxv = float3(delta.x * xMap, heightX - height, 0);
-    float3 dyv = float3(0, heightY - height, delta.y * max(dHyDsy, 1e-4));
-    float3 nrm = cross(dyv, dxv);
-    float nlen = length(nrm);
-    float2 offset = (nlen > 1e-8) ? (-nrm.xz / nlen) : float2(0, 0);
-    // offset 在高度场空间, 转回图片UV空间
-    if (asp < 1.0) offset.x /= max(asp, 1e-4);   // 竖图: hu=u*asp → du=dhu/asp
-    else           offset.y *= asp;                // 横图: hv=v/asp → dv=dhv*asp
-    offset *= lerp(1.0, lerp(0.30, 1.25, tNear), p);
-    // 高度衰减: 触发点越高(顶部 iuv.y→1) 折射位移越弱
-    // 系数 = 1 - (透视 * 高度), 高度 = 1 - iuv.y ∈ [0,1]
-    // 必须在渲染着色器中衰减: dropAtImageUV 衰减 strength 无效(法线归一化抹掉强度差异)
-    {
-        float ht = 1.0 - iuv.y;  // 图片空间高度: 0=底部, 1=顶部
-        float hCoef = 1.0 - p * ht;
-        hCoef = max(hCoef, 0.1);  // 不完全归零
-        offset *= hCoef;
-    }
-    // 高光: 受光照方向/强度/环境光系数/全图亮度综合影响
-    // 基准标定: lightStr=1, ambientCoef=1, ambientLum=0.5 → specScale=1.0 (当前效果)
-    // 光照方向: 使用 lightDir (来自 roll/pitch), offset 是水面法线偏移
-    float specDot = max(0.0, dot(offset, lightDir));
-    float specular = pow(specDot, 4.0) * lerp(1.0, 0.40, p);
-    // 高光强度 = 光照强度 × 环境抑制系数
-    // 环境越亮(ambientCoef高、全图亮度高)→高光对比度低→高光减弱
-    // 基准: lightStr=1, ambientCoef=1, ambientLum=0.5 → scale=1.0
-    // ambientFactor = 1 / (1 + ambientCoef*ambientLum): 基准时=1/(1+0.5)=0.667
-    // 补偿: ×1.5 使基准=1.0; ambientCoef=0或ambientLum=0时→1.5(增强); 两者都高时→减弱
-    float ambientFactor = 1.5f / (1.0f + ambientCoef * ambientLum);
-    specular *= lightStr * ambientFactor;
-
-    float2 iuv2 = iuv + offset * perturbance;
-    float4 bg = plain;
-    bool sampleOk = all(iuv2 >= 0.0) && all(iuv2 <= 1.0);
-    float m2 = 1.0;
-    if (sampleOk && useMask > 0.5) {
-        m2 = maskTex.Sample(sampMask, iuv2).r;
-        sampleOk = m2 >= 0.25;
-    }
-    if (sampleOk)
-        bg = sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
-
-    float4 warped = float4(bg.rgb + specular * bg.a, bg.a);
-    return lerp(plain, warped, m);
-}
-)";
-
+// #1632: shader 外部化 — 源码见 res/shaders/ripples/ps_render.hlsl (shaderMgr 加载+热重载)
+static const char* kPSRender() { return shaderMgr::getSource("ripples/ps_render.hlsl", "ripples"); }
 struct CBDrop {
     float dropUV[2];
     float radiusX;
@@ -391,8 +200,8 @@ int s_sceneW = 0, s_sceneH = 0;
 float s_prevX = -1, s_prevY = -1;
 bool s_prevDown = false;
 bool s_inited = false;
-int s_shaderGen = 0;
-static constexpr int kShaderGen = 32;
+int s_shaderGen = -1;  // #1632: 绑定 shaderMgr::version() 热重载代数
+static constexpr int kShaderGen = 32;  // (历史遗留, 已被 shaderMgr 版本取代)
 
 // 落点基准 — 图片 UV 空间 (#7641: 轨迹平滑/跳变检测已移至 mousesample 统一处理)
 float s_dropU = -1, s_dropV = -1;
@@ -447,10 +256,10 @@ void releaseShaders() {
 int precompileShadersImpl() {
     struct Item { const char* src; const char* target; };
     const Item items[] = {
-        {kVSTopLeft, "vs_5_0"},
-        {kPSDrop, "ps_5_0"},
-        {kPSUpdate, "ps_5_0"},
-        {kPSRender, "ps_5_0"},
+        {kVSTopLeft(), "vs_5_0"},
+        {kPSDrop(), "ps_5_0"},
+        {kPSUpdate(), "ps_5_0"},
+        {kPSRender(), "ps_5_0"},
     };
     int ok = 0;
     for (const auto& it : items) {
@@ -464,19 +273,21 @@ int precompileShadersImpl() {
 }
 
 bool ensureShaders() {
-    if (s_vs && s_psRender && s_psDrop && s_psUpdate && s_shaderGen == kShaderGen)
+    // #1632: shaderGen 绑定 shaderMgr 全局版本 — 源文件变化后自动重建
+    if (s_vs && s_psRender && s_psDrop && s_psUpdate &&
+        s_shaderGen == (int)shaderMgr::version())
         return true;
     releaseShaders();
-    s_shaderGen = kShaderGen;
+    s_shaderGen = (int)shaderMgr::version();
 
     ID3DBlob* vsBlob = nullptr;
-    if (!dx11CompileShader(kVSTopLeft, "main", "vs_5_0", &vsBlob) || !vsBlob) return false;
+    if (!dx11CompileShader(kVSTopLeft(), "main", "vs_5_0", &vsBlob) || !vsBlob) return false;
     g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &s_vs);
     vsBlob->Release();
     if (!s_vs) return false;
-    if (!compilePS(kPSDrop, &s_psDrop)) return false;
-    if (!compilePS(kPSUpdate, &s_psUpdate)) return false;
-    if (!compilePS(kPSRender, &s_psRender)) return false;
+    if (!compilePS(kPSDrop(), &s_psDrop)) return false;
+    if (!compilePS(kPSUpdate(), &s_psUpdate)) return false;
+    if (!compilePS(kPSRender(), &s_psRender)) return false;
 
     D3D11_BUFFER_DESC cbd = {};
     cbd.ByteWidth = 96; // CBRender (含光照参数)
@@ -1208,7 +1019,7 @@ void shutdown() {
     destroyHeight();
     destroyScene();
     releaseShaders();
-    s_shaderGen = 0;
+    s_shaderGen = -1;
     s_prevX = s_prevY = -1;
     s_prevDown = false;
     s_dropU = s_dropV = -1;

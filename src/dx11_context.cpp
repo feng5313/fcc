@@ -7,6 +7,7 @@
 
 #include "config.h"
 #include "log.h"
+#include "shader_manager.h"  // #1632: shader 外部化+热重载
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -334,22 +335,7 @@ static ID3D11DepthStencilState* s_holdDSS = nullptr;
 static int s_holdW = 0, s_holdH = 0;
 static bool s_holdValid = false;
 
-static const char* kHoldVS = R"(
-struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-VSOut main(uint id : SV_VertexID) {
-    VSOut o;
-    o.uv = float2((id << 1) & 2, id & 2);
-    o.pos = float4(o.uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-    return o;
-}
-)";
-static const char* kHoldPS = R"(
-Texture2D tex : register(t0);
-SamplerState samp : register(s0);
-float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
-    return tex.Sample(samp, uv);
-}
-)";
+// #1632: shader 源码外部化到 res/shaders/dx11/*.hlsl (经 shaderMgr 加载+热重载)
 
 static void releaseHoldResources() {
     SAFE_RELEASE(s_holdSrv);
@@ -365,6 +351,16 @@ bool dx11HoldFrameValid() {
 
 void dx11HoldFrameInvalidate() {
     releaseHoldResources();
+}
+
+// #1632: hold pipeline 热重载 — 释放旧 shader, 下次 blit 时 lazy 重建
+void dx11HoldPipelineReload() {
+    SAFE_RELEASE(s_holdVS);
+    SAFE_RELEASE(s_holdPS);
+    SAFE_RELEASE(s_holdSamp);
+    SAFE_RELEASE(s_holdBlend);
+    SAFE_RELEASE(s_holdRS);
+    SAFE_RELEASE(s_holdDSS);
 }
 
 static bool ensureHoldTex(int w, int h) {
@@ -394,11 +390,15 @@ static bool ensureHoldTex(int w, int h) {
 static bool ensureHoldPipeline() {
     if (s_holdVS && s_holdPS && s_holdSamp && s_holdBlend) return true;
     if (!g_dx11.device) return false;
+    // #1632: 每次编译前重新 getSource (热重载后源码指针会更新)
+    const char* vsSrc = shaderMgr::getSource("dx11/hold_vs.hlsl", "dx11-hold");
+    const char* psSrc = shaderMgr::getSource("dx11/hold_ps.hlsl", "dx11-hold");
+    if (!vsSrc || !psSrc) return false;
     ID3DBlob* vsBlob = nullptr;
     ID3DBlob* psBlob = nullptr;
-    if (!dx11CompileShader(kHoldVS, "main", "vs_5_0", &vsBlob) || !vsBlob)
+    if (!dx11CompileShader(vsSrc, "main", "vs_5_0", &vsBlob) || !vsBlob)
         return false;
-    if (!dx11CompileShader(kHoldPS, "main", "ps_5_0", &psBlob) || !psBlob) {
+    if (!dx11CompileShader(psSrc, "main", "ps_5_0", &psBlob) || !psBlob) {
         vsBlob->Release();
         return false;
     }

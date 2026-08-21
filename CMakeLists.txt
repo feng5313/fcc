@@ -728,14 +728,25 @@ endif()
 # #1631 B4: 增量重建 — HLSL(FNV-1a内容寻址)/GL(SHA-1源码+驱动指纹)/
 # atlas(MAGIC+VERSION+布局)/perlin(FCPL v1)/mesh(FCMS v3) 全部自带失效校验，
 # 命中即跳过重编，源码变更按内容精确失效。不再 rm -rf .cache 全量重建。
-# ============================================================================
+# #1632: shader 源码外部化 — 复制 res/shaders → exe旁 shaders/ (运行期加载+热重载)
 if(FCC_USE_DX11 AND WIN32)
     add_custom_command(TARGET fcc POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
+                "$<TARGET_FILE_DIR:fcc>/shaders"
         COMMAND "$<TARGET_FILE:fcc>" --gen-shader-cache "$<TARGET_FILE_DIR:fcc>/.cache/shader_cache"
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:fcc>"
         # ASCII-only comment (#1591): MSBuild pipes child stdout as raw bytes;
         # localized text breaks when the console code page is not UTF-8.
-        COMMENT "Ensure .cache (shader/atlas/perlin/mesh, incremental)..."
+        COMMENT "Copy shaders + Ensure .cache (shader/atlas/perlin/mesh, incremental)..."
+        VERBATIM
+    )
+elseif(WIN32)
+    add_custom_command(TARGET fcc POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
+                "$<TARGET_FILE_DIR:fcc>/shaders"
+        COMMENT "Copy shaders..."
         VERBATIM
     )
 endif()
@@ -746,9 +757,9 @@ if(NOT MSVC)
 endif()
 
 if(FCC_USE_DX11 AND WIN32)
-    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/dx11_ripples.cpp src/fx_curve_mask.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp)
+    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/dx11_ripples.cpp src/fx_curve_mask.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp)
 else()
-    target_sources(fcc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp)
+    target_sources(fcc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp)
 endif()
 
 # ---- 粒子系统 + 程序化贴图系统 ----
@@ -891,10 +902,26 @@ if(FCC_BUILD_INSTALLER)
     set(INSTALLER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
 
     # 1. Collect all files into staging directory
+    #    #1632: shaders→staging\shaders\<rel> (GLOB在add_custom_command前展开)
+    file(GLOB_RECURSE FCC_INSTALLER_SHADERS
+         RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
+         "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/*")
+    list(SORT FCC_INSTALLER_SHADERS)
+    set(INSTALLER_SHADER_COMMANDS "")
+    set(FCC_INSTALLER_SHADER_FILES "")   # 绝对路径列表 → staging DEPENDS
+    foreach(_sh IN LISTS FCC_INSTALLER_SHADERS)
+        list(APPEND INSTALLER_SHADER_COMMANDS
+             COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                     "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/${_sh}"
+                     "${INSTALLER_STAGING_DIR}/shaders/${_sh}")
+        list(APPEND FCC_INSTALLER_SHADER_FILES
+             "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders/${_sh}")
+    endforeach()
     add_custom_command(
         OUTPUT "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/plugins"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/lua"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${INSTALLER_STAGING_DIR}/shaders"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"
@@ -904,13 +931,17 @@ if(FCC_BUILD_INSTALLER)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_lua_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/explorer.lua" "${INSTALLER_STAGING_DIR}/lua/explorer.lua"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lua/lrc.lua" "${INSTALLER_STAGING_DIR}/lua/lrc.lua"
+        ${INSTALLER_SHADER_COMMANDS}
         COMMAND ${CMAKE_COMMAND} -E touch "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
         DEPENDS fcc fcc_cli fcc_mpv_plugin fcc_lua_plugin fcc_webm_plugin
+        DEPENDS ${FCC_INSTALLER_SHADER_FILES}
         COMMENT "Collecting files for installer staging"
         VERBATIM
     )
 
     # 2. Generate .rc file with RCDATA resource declarations
+    #    #1632: shaders — 枚举 res/shaders/** 生成 FILE_sh_<flat> 条目
+    #    (FCC_INSTALLER_SHADERS 已在第1段 GLOB; staging 副本用于 rc.exe 编译期)
     set(INSTALLER_RC "${CMAKE_CURRENT_BINARY_DIR}/fcc_installer_resources.rc")
     file(WRITE "${INSTALLER_RC}"
         "FILE_fcc_exe RCDATA \"${INSTALLER_STAGING_DIR}/fcc.exe\"\n"
@@ -925,6 +956,13 @@ if(FCC_BUILD_INSTALLER)
         "FILE_explorer_lua RCDATA \"${INSTALLER_STAGING_DIR}/lua/explorer.lua\"\n"
         "FILE_lrc_lua RCDATA \"${INSTALLER_STAGING_DIR}/lua/lrc.lua\"\n"
     )
+    # shaders → RCDATA 条目 (与 staging 复制清单同源, 顺序遍历)
+    foreach(_sh IN LISTS FCC_INSTALLER_SHADERS)
+        string(REPLACE "/" "_" _sh_flat "${_sh}")
+        string(REPLACE "." "_" _sh_res "${_sh_flat}")
+        file(APPEND "${INSTALLER_RC}"
+             "FILE_sh_${_sh_res} RCDATA \"${INSTALLER_STAGING_DIR}/shaders/${_sh}\"\n")
+    endforeach()
 
     # 3. Build installer EXE
     set(INSTALLER_FILE_NAME "fcc-setup-${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}-x64.exe")

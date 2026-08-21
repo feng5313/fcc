@@ -8,6 +8,7 @@
 
 #include "dx11_context.h"
 #include "log.h"
+#include "shader_manager.h"  // #1632: shader 外部化+热重载
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -26,62 +27,10 @@ Backend* g_backend = nullptr;
 // HLSL 着色器源码
 // 顶点着色器: 支持从compute shader输出缓冲读取变形位置
 // 当g_DeformEnabled=1时, 使用StructuredBuffer中的位置替换原始位置
-static const char* kVS = R"(
-cbuffer Constants : register(b0) { float4x4 uMVP; };
-cbuffer DeformCB : register(b1) { uint g_DeformEnabled; uint g_VertexCount; float2 g_pad; };
-StructuredBuffer<float4> g_DeformBuffer : register(t0);
-struct VS_IN { float3 pos : POSITION; float2 uv : TEXCOORD0; };
-struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-VS_OUT main(VS_IN i, uint vid : SV_VertexID) {
-    VS_OUT o;
-    float2 xy = i.pos.xy;
-    if (g_DeformEnabled != 0 && vid < g_VertexCount) {
-        float4 def = g_DeformBuffer[vid];
-        xy = def.xy;
-    }
-    o.pos = mul(uMVP, float4(xy, 0, 1));
-    o.uv = i.uv;
-    return o;
-}
-)";
-
-static const char* kPS = R"(
-Texture2D uTex : register(t0);
-SamplerState uSamp : register(s0);
-cbuffer PSConst : register(b0) { 
-    float uAlpha; float2 uShadowPad; float uShadowOpacity; 
-    float uForceOpaque; float uCheckerMode; float2 uCheckerScale;
-};
-struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-float4 main(PS_IN i) : SV_Target {
-    float2 mn = uShadowPad; float2 mx = float2(1,1) - uShadowPad;
-    bool in_ = (i.uv.x>=mn.x && i.uv.x<=mx.x && i.uv.y>=mn.y && i.uv.y<=mx.y);
-    if (in_) {
-        float2 tu = (i.uv - mn) / max(mx - mn, float2(0.0001,0.0001));
-        if (uCheckerMode > 0.5f) {
-            // GPU直接计算棋盘格: 每格uCheckerScale个纹理像素
-            float2 c = floor(tu * uCheckerScale);
-            float checker = fmod(c.x + c.y, 2.0);
-            float g = lerp(102.0/255.0, 153.0/255.0, checker);
-            float a = uAlpha;
-            return float4(g, g, g, a);
-        }
-        float4 c = uTex.Sample(uSamp, tu);
-        float a = (uForceOpaque > 0.5) ? uAlpha : c.a * uAlpha;
-        return float4(c.rgb * a, a);
-    } else {
-        float dx=0,dy=0;
-        if(i.uv.x<mn.x) dx=(mn.x-i.uv.x)/max(uShadowPad.x,0.0001);
-        else if(i.uv.x>mx.x) dx=(i.uv.x-mx.x)/max(uShadowPad.x,0.0001);
-        if(i.uv.y<mn.y) dy=(mn.y-i.uv.y)/max(uShadowPad.y,0.0001);
-        else if(i.uv.y>mx.y) dy=(i.uv.y-mx.y)/max(uShadowPad.y,0.0001);
-        float d=sqrt(dx*dx+dy*dy);
-        float s=uShadowOpacity*exp(-4.0*d*d)*(1.0-smoothstep(0.85,1.0,d));
-        return float4(0,0,0,s*uAlpha);
-    }
-}
-)";
-
+// #1632: shader 外部化 — 源码见 res/shaders/render/vs.hlsl (shaderMgr 加载+热重载)
+static const char* kVS() { return shaderMgr::getSource("render/vs.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/render/ps.hlsl (shaderMgr 加载+热重载)
+static const char* kPS() { return shaderMgr::getSource("render/ps.hlsl", "render"); }
 // DX11 纹理池
 struct DX11Tex { ID3D11Texture2D* tex=nullptr; ID3D11ShaderResourceView* srv=nullptr; int w=0,h=0; bool dynamic=false; };
 std::unordered_map<uint32_t, DX11Tex> g_dx11Textures;
@@ -102,374 +51,25 @@ void dx11FlushRetiredTextures() {
 }
 
 // Krita-style dab brush shaders
-static const char* kBrushVSSrc = R"(
-    cbuffer BrushCB : register(b0) {
-        float4 brushParams;
-        float4 brushColor;
-        float4 brushDim;
-        float4 brushPad;
-    };
-    struct VS_IN { float2 pos : POSITION; float2 corner : TEXCOORD0; float dabSeed : TEXCOORD1; };
-    struct VS_OUT { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; float dabSeed : TEXCOORD1; };
-    VS_OUT main(VS_IN i) {
-        VS_OUT o;
-        float2 ndc;
-        ndc.x = i.pos.x * brushDim.z * 2.0 - 1.0;
-        ndc.y = -(i.pos.y * brushDim.w * 2.0 - 1.0);
-        o.pos = float4(ndc, 0, 1);
-        o.corner = i.corner;
-        o.dabSeed = i.dabSeed;
-        return o;
-    }
-)";
-
-static const char* kBrushPSSrc = R"(
-    cbuffer BrushCB : register(b0) {
-        float4 brushParams;   // radius, hardness, opacity, blendMode
-        float4 brushColor;    // r, g, b, unused
-        float4 brushDim;      // texW, texH, invTexW, invTexH
-        float4 brushPad;      // hasSelection, shape, frameSeed, pad3
-    };
-    Texture2D selTex : register(t0);
-    SamplerState selSamp : register(s0);
-    struct PS_IN { float4 pos : SV_POSITION; float2 corner : TEXCOORD0; float dabSeed : TEXCOORD1; };
-    // smoothstep helper (与CPU paintDot完全一致)
-    float smoothFade(float m, float innerR, float r) {
-        if (m <= innerR) return 1.0;
-        if (m >= r) return 0.0;
-        float invSoft = 1.0 / max(r - innerR, 0.1);
-        float t = (m - innerR) * invSoft;
-        return max(0.0, 1.0 - t * t * (3.0 - 2.0 * t));
-    }
-
-    float4 main(PS_IN i) : SV_Target {
-        // corner是[-1,1]归一化quad坐标, quad物理尺寸 = 2*(r+1)像素
-        // 像素偏移(与CPU paintDot的dx,dy完全一致):
-        float r = brushParams.x;          // brush radius in pixels
-        float hardness = brushParams.y;
-        float opacity = brushParams.z;
-        int shape = (int)brushPad.y;
-        float pdx = i.corner.x * (r * 2.0);  // 像素偏移x (quad half-size = 2r)
-        float pdy = i.corner.y * (r * 2.0);  // 像素偏移y
-        float pixelDist = sqrt(pdx*pdx + pdy*pdy);
-        float innerR = r * hardness;
-
-        // 每个shape完全独立计算alpha (精确匹配CPU brushShapeStrength)
-        // shape 0=圆形 1=斜条 2=喷枪 3=粉笔
-        float alpha;
-        if (shape == 0) {
-            // 圆形 (CPU default分支)
-            alpha = smoothFade(pixelDist, innerR, r);
-        } else if (shape == 1) {
-            // 斜条 (CPU case 1): 45度旋转矩形, 长轴=r, 短轴=r*0.35
-            float c45 = 0.7071, s45 = 0.7071;
-            float lx = -pdx*c45 + pdy*s45;
-            float ly = pdx*s45 + pdy*c45;
-            float nx = abs(lx) / r;        // 归一化长轴
-            float ny = abs(ly) / (r*0.35); // 归一化短轴
-            float m = max(nx, ny) * r;
-            alpha = smoothFade(m, innerR, r);
-        } else if (shape == 2) {
-            // 喷枪: 颗粒状喷洒 — per-dab种子使重叠dab颗粒互补
-            // hardness控制基础密度: 0.15(稀疏) ~ 0.7(密集)
-            // 边界平滑过渡: r以内正常密度, r到2r之间density平滑降到0
-            float sigma = r * 0.4;
-            float nd = pixelDist / sigma;
-            float gauss = exp(-0.5 * nd * nd);
-            float density = gauss * lerp(0.15, 0.7, hardness);
-            // 平滑边缘衰减: pixelDist在[r, 2r]区间线性降到0, >2r直接discard
-            if (pixelDist > r * 2.0) discard;
-            float edgeFade = saturate(1.0 - (pixelDist - r) / r);
-            density *= edgeFade;
-            // 用像素坐标 + per-dab种子 做hash → 每个dab独立的颗粒图案, 重叠dab互相填补
-            uint ix = (uint)i.pos.x;
-            uint iy = (uint)i.pos.y;
-            uint seed = (uint)i.dabSeed;
-            uint h = ix * 374761393u + iy * 668265263u + seed * 1442695040u;
-            h = (h ^ (h >> 13)) * 1274126177u;
-            float rnd = float(h & 0xFFFF) / 65535.0;
-            if (rnd > density) discard;
-            alpha = 0.12;
-        } else if (shape == 3) {
-            // 粉笔: per-stroke种子discard + MAX blend
-            // density=hardness: h=0→0%保留, h=1→100%保留
-            // hash包含dabSeed: 不同笔画/图层的颗粒图案不同 → 合并时叠加效果
-            // 同一笔画内dabSeed相同(由CPU统一设置) → 重叠dab不互相填补 → 颗粒感保持
-            if (pixelDist > r) discard;
-            float base = smoothFade(pixelDist, innerR, r);
-            float density = hardness;
-            uint ix = (uint)i.pos.x;
-            uint iy = (uint)i.pos.y;
-            uint seed = (uint)i.dabSeed;
-            uint h = ix * 374761393u + iy * 668265263u + seed * 1442695040u;
-            h = (h ^ (h >> 13)) * 1274126177u;
-            float rnd = float(h & 0xFFFF) / 65535.0;
-            if (rnd > density) discard;
-            alpha = base;
-        } else {
-            alpha = smoothFade(pixelDist, innerR, r);
-        }
-
-        alpha *= opacity;
-        // selection mask
-        if (brushPad.x > 0.5) {
-            float2 uv = i.pos.xy * float2(brushDim.z, brushDim.w);
-            float selStrength = selTex.Sample(selSamp, uv).a;
-            alpha *= selStrength;
-        }
-        if (alpha < 0.003) discard;
-        return float4(brushColor.rgb, alpha);
-    }
-)";
-
+// #1632: shader 外部化 — 源码见 res/shaders/render/brush_vs.hlsl (shaderMgr 加载+热重载)
+static const char* kBrushVSSrc() { return shaderMgr::getSource("render/brush_vs.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/render/brush_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kBrushPSSrc() { return shaderMgr::getSource("render/brush_ps.hlsl", "render"); }
 // ============================================================================
 // GPU 调光调色/滤镜 Shaders
 // ============================================================================
 
 // 全屏quad顶点着色器: 4顶点覆盖整个NDC空间
-static const char* kAdjustVSSrc = R"(
-    struct VS_IN { float2 pos : POSITION; float2 uv : TEXCOORD0; };
-    struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-    VS_OUT main(VS_IN i) {
-        VS_OUT o;
-        o.pos = float4(i.pos, 0, 1);
-        o.uv = i.uv;
-        return o;
-    }
-)";
-
+// #1632: shader 外部化 — 源码见 res/shaders/render/adjust_vs.hlsl (shaderMgr 加载+热重载)
+static const char* kAdjustVSSrc() { return shaderMgr::getSource("render/adjust_vs.hlsl", "render"); }
 // 调光调色像素着色器: HDR/亮度对比度/HSL/色阶/色彩平衡/锐化/噪点/暗角
 // 所有操作按顺序应用，单pass完成 (模糊除外)
-static const char* kAdjustPSSrc = R"(
-    cbuffer AdjustCB : register(b0) {
-        float4 p0;  // hdrExposure, hdrHighlight, hdrShadow, bcBrightness
-        float4 p1;  // bcContrast, hslHue, hslSaturation, hslLightness
-        float4 p2;  // levelsBlack, levelsWhite, levelsGamma, cbTemp
-        float4 p3;  // cbTint, sharpenAmount, noiseAmount, vignetteAmount
-        float4 p4;  // vignetteSize, imgW, imgH, pad0
-    };
-    Texture2D srcTex : register(t0);
-    SamplerState srcSamp : register(s0);
-
-    struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-
-    // RGB <-> HSV (HSL)
-    float3 rgb2hsl(float3 c) {
-        float maxc = max(c.r, max(c.g, c.b));
-        float minc = min(c.r, min(c.g, c.b));
-        float l = (maxc + minc) * 0.5;
-        float d = maxc - minc;
-        float h = 0, s = 0;
-        if (d > 1e-6) {
-            if (maxc == c.r) h = fmod((c.g - c.b) / d, 6.0);
-            else if (maxc == c.g) h = (c.b - c.r) / d + 2.0;
-            else h = (c.r - c.g) / d + 4.0;
-            h /= 6.0;
-            s = (l < 0.5) ? d / (maxc + minc) : d / (2.0 - maxc - minc);
-        }
-        return float3(h, s, l);
-    }
-    float hue2rgb(float p, float q, float t) {
-        if (t < 0) t += 1;
-        if (t > 1) t -= 1;
-        if (t < 1.0/6.0) return p + (q - p) * 6.0 * t;
-        if (t < 1.0/2.0) return q;
-        if (t < 2.0/3.0) return p + (q - p) * (2.0/3.0 - t) * 6.0;
-        return p;
-    }
-    float3 hsl2rgb(float h, float s, float l) {
-        if (s < 1e-6) return float3(l, l, l);
-        float q = (l < 0.5) ? l * (1.0 + s) : l + s - l * s;
-        float p = 2.0 * l - q;
-        float r = hue2rgb(p, q, h + 1.0/3.0);
-        float g = hue2rgb(p, q, h);
-        float b = hue2rgb(p, q, h - 1.0/3.0);
-        return float3(r, g, b);
-    }
-
-    // 简单hash噪声
-    float hash(float2 p) {
-        return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
-    }
-
-    // 噪点hash函数 (必须在main外部定义, HLSL不支持嵌套函数)
-    float iqhash(float2 p) {
-        float2 p2 = fmod(p, float2(1024.0, 1024.0));
-        return frac(sin(dot(p2, float2(127.1, 311.7)) +
-            sin(dot(p2.yx, float2(269.5, 183.3))) * 0.5) * 43758.5453);
-    }
-
-    float4 main(PS_IN i) : SV_Target {
-        float4 col = srcTex.Sample(srcSamp, i.uv);
-        float a = col.a;
-
-        float exposure = p0.x;
-        float highlight = p0.y;
-        float shadow = p0.z;
-        float brightness = p0.w;
-        float contrast = p1.x;
-        float hueShift = p1.y;
-        float sat = p1.z;
-        float lightness = p1.w;
-        float levelsBlack = p2.x;
-        float levelsWhite = p2.y;
-        float levelsGamma = p2.z;
-        float cbTemp = p2.w;
-        float cbTint = p3.x;
-        float sharpenAmt = p3.y;
-        float noiseAmt = p3.z;
-        float vignetteAmt = p3.w;
-        float vignetteSize = p4.x;
-        float imgW = p4.y;
-        float imgH = p4.z;
-
-        float3 rgb = col.rgb;
-
-        // 1. HDR 曝光
-        if (exposure != 0.0) {
-            rgb *= pow(2.0, exposure);
-        }
-        // HDR 高光恢复
-        if (highlight > 0.0) {
-            float hlAmt = highlight / 100.0;
-            [unroll] for (int c = 0; c < 3; c++) {
-                float lum = rgb[c];
-                if (lum > 0.5) {
-                    float f = 1.0 - hlAmt * (lum - 0.5) * 1.5;
-                    rgb[c] *= clamp(f, 0.3, 1.0);
-                }
-            }
-        }
-        // HDR 阴影恢复
-        if (shadow > 0.0) {
-            float shAmt = shadow / 100.0;
-            [unroll] for (int c = 0; c < 3; c++) {
-                float lum = rgb[c];
-                if (lum < 0.5) {
-                    float f = 1.0 + shAmt * (0.5 - lum) * 1.5;
-                    rgb[c] *= clamp(f, 1.0, 3.0);
-                }
-            }
-        }
-
-        // 2. 亮度/对比度
-        if (brightness != 0.0) {
-            rgb += brightness / 100.0;
-        }
-        if (contrast != 0.0) {
-            float cf = (contrast + 100.0) / 100.0;
-            rgb = (rgb - 0.5) * cf + 0.5;
-        }
-
-        // 3. HSL (色相/饱和度/明度)
-        if (hueShift != 0.0 || sat != 0.0 || lightness != 0.0) {
-            float3 hsl = rgb2hsl(rgb);
-            hsl.x = fmod(hsl.x + hueShift / 360.0 + 1.0, 1.0);
-            hsl.y = clamp(hsl.y + sat / 100.0, 0.0, 1.0);
-            hsl.z = clamp(hsl.z + lightness / 100.0, 0.0, 1.0);
-            rgb = hsl2rgb(hsl.x, hsl.y, hsl.z);
-        }
-
-        // 4. 色阶
-        float lRange = levelsWhite - levelsBlack;
-        if (lRange > 1.0) {
-            float ig = 1.0 / max(levelsGamma, 0.01);
-            [unroll] for (int c2 = 0; c2 < 3; c2++) {
-                float v = (rgb[c2] * 255.0 - levelsBlack) / lRange;
-                v = clamp(v, 0.0, 1.0);
-                v = pow(v, ig);
-                rgb[c2] = v;
-            }
-        }
-
-        // 5. 色彩平衡
-        if (cbTemp != 0.0) {
-            rgb.r = clamp(rgb.r + cbTemp / 255.0, 0.0, 1.0);
-            rgb.b = clamp(rgb.b - cbTemp / 255.0, 0.0, 1.0);
-        }
-        if (cbTint != 0.0) {
-            rgb.g = clamp(rgb.g + cbTint / 255.0, 0.0, 1.0);
-        }
-
-        // 6. 锐化 (unsharp mask: 增强原始图像高频信息, 叠加到调整后结果)
-        // CPU内核 {-amt,1+4*amt,-amt} 等价于: center + 4*amt*(center - avg4邻居)
-        if (sharpenAmt > 0.001) {
-            float2 px = float2(1.0 / imgW, 1.0 / imgH);
-            float3 origCenter = srcTex.Sample(srcSamp, i.uv).rgb;
-            float3 origBlur = (srcTex.Sample(srcSamp, i.uv + float2(px.x, 0)).rgb +
-                              srcTex.Sample(srcSamp, i.uv - float2(px.x, 0)).rgb +
-                              srcTex.Sample(srcSamp, i.uv + float2(0, px.y)).rgb +
-                              srcTex.Sample(srcSamp, i.uv - float2(0, px.y)).rgb) * 0.25;
-            float3 highFreq = origCenter - origBlur;
-            rgb += highFreq * sharpenAmt * 4.0;
-        }
-
-        // 7. 胶片噪点 (真实胶片效果: 基于亮度增强暗部噪点, 高斯分布, RGB独立)
-        if (noiseAmt > 0.001) {
-            // 使用整数像素坐标做hash, 避免float精度问题导致斜条纹
-            float px = floor(i.pos.x);
-            float py = floor(i.pos.y);
-            // 暗部噪声增强: lum越低, 噪点越明显 (模拟胶片ISO噪声)
-            float lum = dot(rgb, float3(0.299, 0.587, 0.114));
-            float darkBoost = 1.0 + (1.0 - lum) * 0.8;
-            // 高斯近似 (3次uniform求和→更接近高斯分布)
-            float strength = noiseAmt * darkBoost * 0.35;
-            float nr = (iqhash(float2(px+31.7, py)) + iqhash(float2(px, py+48.9)) + iqhash(float2(px+7.3, py+22.1)) - 1.5) * strength;
-            float ng = (iqhash(float2(px+73.2, py+5.0)) + iqhash(float2(px+1.0, py+91.5)) + iqhash(float2(px+44.0, py+33.0)) - 1.5) * strength;
-            float nb = (iqhash(float2(px+12.4, py+88.0)) + iqhash(float2(px+99.0, py+65.8)) + iqhash(float2(px+55.0, py+11.0)) - 1.5) * strength;
-            rgb.r += nr; rgb.g += ng; rgb.b += nb;
-        }
-
-        // 8. 暗角: vignetteSize=0时无暗角, 越大暗角越强/范围越大
-        if (vignetteAmt > 0.001) {
-            float2 d = i.uv - 0.5;
-            float maxDiag = length(float2(0.5, 0.5));
-            float dist = length(d) / maxDiag; // 0=center, 1=corner
-            // vignetteSize越大, 暗角起始位置越往中心延伸; vignetteAmt是基础强度
-            float v = 1.0 - smoothstep(max(0.001, 1.0 - vignetteSize), 1.0, dist) * vignetteAmt;
-            rgb *= v;
-        }
-
-        rgb = clamp(rgb, 0.0, 1.0);
-        return float4(rgb, a);
-    }
-)";
-
+// #1632: shader 外部化 — 源码见 res/shaders/render/adjust_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kAdjustPSSrc() { return shaderMgr::getSource("render/adjust_ps.hlsl", "render"); }
 // Separable高斯模糊像素着色器
 // direction: 0=水平, 1=垂直; radius通过cbuffer传入
-static const char* kBlurPSSrc = R"(
-    cbuffer BlurCB : register(b0) {
-        float4 blurParams; // radius, direction, texW, texH
-    };
-    Texture2D srcTex : register(t0);
-    SamplerState srcSamp : register(s0);
-    struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-
-    float4 main(PS_IN i) : SV_Target {
-        float radius = blurParams.x;
-        int dir = (int)blurParams.y;
-        float texW = blurParams.z;
-        float texH = blurParams.w;
-
-        float sigma = max(radius * 0.5, 0.5);
-        int r = (int)ceil(radius);
-        float2 px = (dir == 0) ? float2(1.0 / texW, 0) : float2(0, 1.0 / texH);
-
-        float weight0 = exp(0);
-        float wsum = weight0;
-        float4 col = srcTex.Sample(srcSamp, i.uv) * weight0;
-
-        [loop] for (int k = 1; k <= 16; k++) {
-            if (k > r) break;
-            float w = exp(-(float)(k * k) / (2.0 * sigma * sigma));
-            wsum += 2.0 * w;
-            col += srcTex.Sample(srcSamp, i.uv + px * k) * w;
-            col += srcTex.Sample(srcSamp, i.uv - px * k) * w;
-        }
-        return col / wsum;
-    }
-)";
-
+// #1632: shader 外部化 — 源码见 res/shaders/render/blur_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kBlurPSSrc() { return shaderMgr::getSource("render/blur_ps.hlsl", "render"); }
 // ============================================================================
 // GPU 美颜 Shaders
 // ============================================================================
@@ -477,286 +77,22 @@ static const char* kBlurPSSrc = R"(
 // 美颜 bilateral 磨皮: 边缘保持平滑 (单pass, 5x5邻域)
 // 不同于高斯模糊, bilateral考虑颜色差异: 颜色相近的像素权重高, 颜色差异大的权重低
 // 这样可以平滑皮肤纹理而保留五官边缘
-static const char* kBeautySmoothPSSrc = R"(
-    cbuffer BeautySmoothCB : register(b0) {
-        float4 smoothParams; // strength, texW, texH, radius
-    };
-    Texture2D srcTex : register(t0);
-    SamplerState srcSamp : register(s0);
-    struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-
-    // 颜色空间距离权重 (高斯)
-    float spatialWeight(float2 offset) {
-        float d = length(offset);
-        // sigma ~ radius/2, 让整个kernel范围内的像素都有合理权重
-        return exp(-d * d * 0.25);
-    }
-    // 色彩空间距离权重 (双边滤波核心)
-    float colorWeight(float3 c1, float3 c2) {
-        float diff = length(c1 - c2);
-        // sigmaColor: 颜色差异阈值, 越大越容易跨边缘模糊
-        float sigma = 0.3;
-        return exp(-diff * diff / (2.0 * sigma * sigma));
-    }
-
-    float4 main(PS_IN i) : SV_Target {
-        float strength = smoothParams.x;
-        float texW = smoothParams.y;
-        float texH = smoothParams.z;
-        int radius = (int)smoothParams.w;
-
-        float2 px = float2(1.0 / texW, 1.0 / texH);
-        float3 centerColor = srcTex.Sample(srcSamp, i.uv).rgb;
-        float centerA = srcTex.Sample(srcSamp, i.uv).a;
-
-        float3 sum = centerColor;
-        float wsum = 1.0;
-
-        [loop] for (int dy = -radius; dy <= radius; dy++) {
-            [loop] for (int dx = -radius; dx <= radius; dx++) {
-                if (dx == 0 && dy == 0) continue;
-                float2 offset = float2(dx, dy);
-                float2 sampleUV = i.uv + offset * px;
-                float3 sampleColor = srcTex.Sample(srcSamp, sampleUV).rgb;
-
-                float sw = spatialWeight(offset);
-                float cw = colorWeight(centerColor, sampleColor);
-                float w = sw * cw;
-
-                sum += sampleColor * w;
-                wsum += w;
-            }
-        }
-
-        float3 result = sum / wsum;
-        // 根据强度混合原始和平滑结果
-        result = lerp(centerColor, result, strength);
-
-        return float4(result, centerA);
-    }
-)";
-
+// #1632: shader 外部化 — 源码见 res/shaders/render/beauty_smooth_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kBeautySmoothPSSrc() { return shaderMgr::getSource("render/beauty_smooth_ps.hlsl", "render"); }
 // 美颜调色: 美白/红润/锐化/亮眼 (在磨皮后应用)
-static const char* kBeautyAdjustPSSrc = R"(
-    cbuffer BeautyCB : register(b0) {
-        float4 beauty0; // smooth(unused here), whiten, redden, sharpen
-        float4 beauty1; // eyeBrighten, imgW, imgH, pad
-    };
-    Texture2D srcTex : register(t0);
-    SamplerState srcSamp : register(s0);
-    struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-
-    float3 rgb2hsl(float3 c) {
-        float maxc = max(c.r, max(c.g, c.b));
-        float minc = min(c.r, min(c.g, c.b));
-        float l = (maxc + minc) * 0.5;
-        float d = maxc - minc;
-        float h = 0, s = 0;
-        if (d > 1e-6) {
-            if (maxc == c.r) h = fmod((c.g - c.b) / d, 6.0);
-            else if (maxc == c.g) h = (c.b - c.r) / d + 2.0;
-            else h = (c.r - c.g) / d + 4.0;
-            h /= 6.0;
-            s = (l < 0.5) ? d / (maxc + minc) : d / (2.0 - maxc - minc);
-        }
-        return float3(h, s, l);
-    }
-    float hue2rgb(float p, float q, float t) {
-        if (t < 0) t += 1;
-        if (t > 1) t -= 1;
-        if (t < 1.0/6.0) return p + (q - p) * 6.0 * t;
-        if (t < 1.0/2.0) return q;
-        if (t < 2.0/3.0) return p + (q - p) * (2.0/3.0 - t) * 6.0;
-        return p;
-    }
-    float3 hsl2rgb(float h, float s, float l) {
-        if (s < 1e-6) return float3(l, l, l);
-        float q = (l < 0.5) ? l * (1.0 + s) : l + s - l * s;
-        float p = 2.0 * l - q;
-        float r = hue2rgb(p, q, h + 1.0/3.0);
-        float g = hue2rgb(p, q, h);
-        float b = hue2rgb(p, q, h - 1.0/3.0);
-        return float3(r, g, b);
-    }
-
-    // 皮肤检测: 基于颜色判断当前像素是否为肤色区域
-    // 返回0~1的皮肤概率
-    float skinMask(float3 rgb) {
-        float3 hsl = rgb2hsl(rgb);
-        // 肤色色相范围: 约0.0~0.12 (红橙色调)
-        float hueMask = 1.0 - smoothstep(0.05, 0.15, abs(hsl.x - 0.05));
-        // 肤色饱和度范围: 0.1~0.6
-        float satMask = 1.0 - smoothstep(0.3, 0.6, hsl.y);
-        // 肤色亮度范围: 0.2~0.95
-        float lumMask = smoothstep(0.15, 0.3, hsl.z) * (1.0 - smoothstep(0.9, 1.0, hsl.z));
-        return hueMask * satMask * lumMask;
-    }
-
-    float4 main(PS_IN i) : SV_Target {
-        float4 col = srcTex.Sample(srcSamp, i.uv);
-        float a = col.a;
-        float3 rgb = col.rgb;
-
-        float whiten = beauty0.y;
-        float redden = beauty0.z;
-        float sharpen = beauty0.w;
-        float eyeBrighten = beauty1.x;
-        float imgW = beauty1.y;
-        float imgH = beauty1.z;
-
-        // 皮肤概率mask
-        float skin = skinMask(rgb);
-
-        // 1. 美白: 在肤色区域提亮 (保持对比度, 不发灰)
-        if (whiten > 0.001) {
-            float3 hsl = rgb2hsl(rgb);
-            // 提亮亮度, 降低饱和度 (使肤色更白皙)
-            float newL = clamp(hsl.z + whiten * 0.12 * skin, 0.0, 1.0);
-            float newS = clamp(hsl.y * (1.0 - whiten * 0.2 * skin), 0.0, 1.0);
-            // 色相微调: 向暖白偏移
-            float newH = hsl.x;
-            float3 whiteRgb = hsl2rgb(newH, newS, newL);
-            rgb = whiteRgb;
-        }
-
-        // 2. 红润: 增加肤色区域的暖红色调
-        if (redden > 0.001) {
-            float3 hsl = rgb2hsl(rgb);
-            // 饱和度微增, 色相向红偏移
-            float newS = clamp(hsl.y + redden * 0.08 * skin, 0.0, 1.0);
-            float newH = hsl.x + redden * 0.01 * skin;
-            newH = fmod(newH + 1.0, 1.0);
-            float3 warmRgb = hsl2rgb(newH, newS, hsl.z);
-            rgb = warmRgb;
-        }
-
-        // 3. 锐化: 增强高频细节 (unsharp mask, 全图)
-        if (sharpen > 0.001) {
-            float2 px = float2(1.0 / imgW, 1.0 / imgH);
-            float3 blur = (srcTex.Sample(srcSamp, i.uv + float2(px.x, 0)).rgb +
-                           srcTex.Sample(srcSamp, i.uv - float2(px.x, 0)).rgb +
-                           srcTex.Sample(srcSamp, i.uv + float2(0, px.y)).rgb +
-                           srcTex.Sample(srcSamp, i.uv - float2(0, px.y)).rgb) * 0.25;
-            float3 highFreq = rgb - blur;
-            // 锐化强度, 但限制在合理范围
-            rgb += highFreq * sharpen * 3.0;
-        }
-
-        // 4. 亮眼: 提亮高光区域 (模拟眼白/瞳孔反光增亮)
-        if (eyeBrighten > 0.001) {
-            float lum = dot(rgb, float3(0.299, 0.587, 0.114));
-            // 高光区域mask: 亮度>0.6的区域增强
-            float highlightMask = smoothstep(0.5, 0.85, lum);
-            // 在高光区增强亮度和微增对比度
-            rgb = lerp(rgb, rgb * (1.0 + eyeBrighten * 0.3), highlightMask);
-            // 微增高光区饱和度, 避免发灰
-            float3 hsl = rgb2hsl(rgb);
-            hsl.y = clamp(hsl.y + eyeBrighten * 0.05 * highlightMask, 0.0, 1.0);
-            rgb = hsl2rgb(hsl.x, hsl.y, hsl.z);
-        }
-
-        rgb = clamp(rgb, 0.0, 1.0);
-        return float4(rgb, a);
-    }
-)";
-
+// #1632: shader 外部化 — 源码见 res/shaders/render/beauty_adjust_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kBeautyAdjustPSSrc() { return shaderMgr::getSource("render/beauty_adjust_ps.hlsl", "render"); }
 // GPU反色光标 shader源码 (在namespace render内, 供DX11Backend和precompile使用)
-static const char* kCursorVSSrc = R"(
-    cbuffer CursorCB : register(b0) {
-        float4 cursorPos;   // xy=屏幕坐标, z=1/screenW, w=1/screenH
-        float4 cursorParam; // x=radius, y=shape, zw=pad
-    };
-    struct VS_IN { float2 pos : POSITION; };
-    struct VS_OUT { float4 pos : SV_POSITION; float2 local : TEXCOORD0; };
-    VS_OUT main(VS_IN i) {
-        VS_OUT o;
-        float2 screenPos = cursorPos.xy + i.pos * cursorParam.x;
-        o.pos.x = screenPos.x * cursorPos.z * 2.0 - 1.0;
-        o.pos.y = -(screenPos.y * cursorPos.w * 2.0 - 1.0);
-        o.pos.z = 0.0; o.pos.w = 1.0;
-        o.local = i.pos;
-        return o;
-    }
-)";
+// #1632: shader 外部化 — 源码见 res/shaders/render/cursor_vs.hlsl (shaderMgr 加载+热重载)
+static const char* kCursorVSSrc() { return shaderMgr::getSource("render/cursor_vs.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/render/cursor_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kCursorPSSrc() { return shaderMgr::getSource("render/cursor_ps.hlsl", "render"); }
 
-static const char* kCursorPSSrc = R"(
-    cbuffer CursorCB : register(b0) {
-        float4 cursorPos;   // xy=屏幕坐标, z=1/screenW, w=1/screenH
-        float4 cursorParam; // x=radius, y=shape, zw=pad
-    };
-    struct PS_IN { float4 pos : SV_POSITION; float2 local : TEXCOORD0; };
-
-    // 哈希函数: 匹配CPU brushShapeStrength的颗粒随机
-    float hash21(float x, float y) {
-        uint h = (uint)(x * 127.1 + y * 311.7) * 2654435761u;
-        h = (h ^ (h >> 16)) * 0x85ebca6b;
-        return (float)(h & 0xFFFF) / 65535.0;
-    }
-
-    float4 main(PS_IN i) : SV_Target {
-        float radius = cursorParam.x;
-        int shape = (int)cursorParam.y;
-        // 使用SV_POSITION的像素中心坐标做hash (MSAA下子样本值一致)
-        float2 pxCenter = floor(i.pos.xy);
-        float2 pxPos = i.local * radius; // 像素坐标(以光标中心为原点)
-        float dist = length(pxPos);
-
-        // shape 0: 圆形 — 空心1px线条
-        // shape 1: 斜条 — 空心1px线条 (45度旋转矩形轮廓)
-        if (shape == 0 || shape == 1) {
-            float edgeDist; // 到轮廓线的像素距离
-            if (shape == 0) {
-                edgeDist = abs(dist - radius);
-            } else {
-                // 斜条: 45度旋转矩形
-                float c45 = 0.7071, s45 = 0.7071;
-                float lx = -pxPos.x * c45 + pxPos.y * s45;
-                float ly = pxPos.x * s45 + pxPos.y * c45;
-                float hw = radius, hh = radius * 0.35;
-                // 到矩形边缘的距离
-                float dx = abs(lx) - hw;
-                float dy = abs(ly) - hh;
-                // 外部: 到最近边的距离; 内部: 到最近边的距离
-                if (dx > 0.0 && dy > 0.0) {
-                    edgeDist = sqrt(dx*dx + dy*dy); // 角点外
-                } else {
-                    edgeDist = max(dx, dy); // 在边的内侧或外侧
-                    edgeDist = abs(edgeDist);
-                }
-            }
-            // 1px线条: 在轮廓0.5px范围内反色
-            if (edgeDist > 0.5) discard;
-            return float4(1.0, 1.0, 1.0, 1.0);
-        }
-
-        // shape 2: 喷枪 — 高斯密度 + 随机颗粒 (匹配CPU airbrush算法)
-        if (shape == 2) {
-            if (dist > radius) discard;
-            float sigma = radius * 0.4;
-            float nd = dist / max(sigma, 0.001);
-            float gauss = exp(-0.5 * nd * nd);
-            // 使用默认hardness=0.8时的density系数
-            float density = gauss * (0.15 + 0.55 * 0.8);
-            // 颗粒随机 (使用像素中心坐标, MSAA下子样本一致)
-            float rnd = hash21(pxCenter.x, pxCenter.y);
-            if (rnd > density) discard;
-            return float4(1.0, 1.0, 1.0, 1.0);
-        }
-
-        // shape 3: 粉笔 — 均匀颗粒 (匹配CPU chalk算法, 硬度x0.3使效果更柔和)
-        // density = 0.26 + 0.74 * (hardness*0.3), hardness=0.8 → effective=0.24 → density≈0.438
-        if (shape == 3) {
-            if (dist > radius) discard;
-            float density = 0.438; // 0.26 + 0.74 * 0.24
-            float rnd = hash21(pxCenter.x, pxCenter.y);
-            if (rnd > density) discard;
-            return float4(1.0, 1.0, 1.0, 1.0);
-        }
-
-        discard;
-        return float4(0,0,0,0);
-    }
-)";
+// 全屏 alpha-blend 叠加渲染 shader 对象 (#1632: 声明提前, 热重载释放用;
+// 实际创建/绘制在文件后部 dx11DrawTexturedRectMasked)
+static ID3D11VertexShader* s_overlayVS = nullptr;
+static ID3D11VertexShader* s_overlayVSFlip = nullptr;
+static ID3D11PixelShader* s_overlayPS = nullptr;
 
 class DX11Backend : public Backend {
 public:
@@ -1369,7 +705,7 @@ public:
             };
             // 需要VS blob创建input layout
             ID3DBlob* vsBlob = nullptr;
-            dx11CompileShader(kBrushVSSrc, "main", "vs_5_0", &vsBlob);
+            dx11CompileShader(kBrushVSSrc(), "main", "vs_5_0", &vsBlob);
             if (vsBlob) {
                 g_dx11.device->CreateInputLayout(lay, 3, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_brushIL);
                 vsBlob->Release();
@@ -1630,7 +966,7 @@ public:
         // 编译beauty smooth PS
         ID3D11PixelShader* smoothPS = nullptr;
         ID3DBlob* smoothBlob = nullptr;
-        if (!dx11CompileShader(kBeautySmoothPSSrc, "main", "ps_5_0", &smoothBlob) || !smoothBlob) {
+        if (!dx11CompileShader(kBeautySmoothPSSrc(), "main", "ps_5_0", &smoothBlob) || !smoothBlob) {
             dbgPrint("[DX11] beauty smooth PS compilation failed!\n");
         } else {
             g_dx11.device->CreatePixelShader(smoothBlob->GetBufferPointer(), smoothBlob->GetBufferSize(), nullptr, &m_beautySmoothPS);
@@ -1638,7 +974,7 @@ public:
         }
         // 编译beauty adjust PS
         ID3DBlob* adjBlob = nullptr;
-        if (!dx11CompileShader(kBeautyAdjustPSSrc, "main", "ps_5_0", &adjBlob) || !adjBlob) {
+        if (!dx11CompileShader(kBeautyAdjustPSSrc(), "main", "ps_5_0", &adjBlob) || !adjBlob) {
             dbgPrint("[DX11] beauty adjust PS compilation failed!\n");
         } else {
             g_dx11.device->CreatePixelShader(adjBlob->GetBufferPointer(), adjBlob->GetBufferSize(), nullptr, &m_beautyAdjustPS);
@@ -1774,10 +1110,10 @@ public:
     void compileCursorShaders() {
         if (m_cursorVS) return;
         ID3DBlob* vsBlob = nullptr;
-        if (!dx11CompileShader(kCursorVSSrc, "main", "vs_5_0", &vsBlob) || !vsBlob) { dbgPrint("[DX11] cursor VS compile failed!\n"); return; }
+        if (!dx11CompileShader(kCursorVSSrc(), "main", "vs_5_0", &vsBlob) || !vsBlob) { dbgPrint("[DX11] cursor VS compile failed!\n"); return; }
         g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_cursorVS);
         ID3DBlob* psBlob = nullptr;
-        if (!dx11CompileShader(kCursorPSSrc, "main", "ps_5_0", &psBlob) || !psBlob) { dbgPrint("[DX11] cursor PS compile failed!\n"); vsBlob->Release(); return; }
+        if (!dx11CompileShader(kCursorPSSrc(), "main", "ps_5_0", &psBlob) || !psBlob) { dbgPrint("[DX11] cursor PS compile failed!\n"); vsBlob->Release(); return; }
         g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_cursorPS);
         psBlob->Release();
 
@@ -1973,11 +1309,13 @@ private:
     // Krita-style dab brush shaders
     void compileBrushShaders();
 
+public:
+    // #1632: 热重载重建入口 (dx11ReloadRenderShaders 调用)
     bool compileShaders() {
-        if (!dx11CompileShader(kVS, "main", "vs_5_0", &m_vsBlob)) return false;
+        if (!dx11CompileShader(kVS(), "main", "vs_5_0", &m_vsBlob)) return false;
         if (FAILED(g_dx11.device->CreateVertexShader(m_vsBlob->GetBufferPointer(), m_vsBlob->GetBufferSize(), nullptr, &m_vs))) return false;
         ID3DBlob* psBlob=nullptr;
-        if (!dx11CompileShader(kPS, "main", "ps_5_0", &psBlob)) return false;
+        if (!dx11CompileShader(kPS(), "main", "ps_5_0", &psBlob)) return false;
         if (FAILED(g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_ps))) { psBlob->Release(); return false; }
         psBlob->Release();
 
@@ -2001,6 +1339,70 @@ private:
         return true;
     }
 
+public:
+    // #1632: 热重载 — 全部 render 组 shader 先用新源码编译验证, 全部成功后
+    // 原子替换; 任一失败保留旧对象继续渲染 (改错shader不会黑屏)。
+    void reloadShadersForHotReload() {
+        if (!g_dx11.device) return;
+        // ---- 1. 主管线 (image VS/PS + 两个InputLayout) ----
+        ID3DBlob* vsBlob = nullptr;
+        ID3DBlob* psBlob = nullptr;
+        bool mainOk = dx11CompileShader(kVS(), "main", "vs_5_0", &vsBlob) && vsBlob &&
+                      dx11CompileShader(kPS(), "main", "ps_5_0", &psBlob) && psBlob;
+        if (!mainOk) {
+            dbgPrint("[DX11] 热重载: image shader 编译失败, 保留旧shader\n");
+            if (vsBlob) vsBlob->Release();
+            if (psBlob) psBlob->Release();
+            return;
+        }
+        ID3D11VertexShader* newVS = nullptr;
+        ID3D11PixelShader* newPS = nullptr;
+        ID3D11InputLayout* newIL5 = nullptr;
+        ID3D11InputLayout* newIL4 = nullptr;
+        bool vsCreated = SUCCEEDED(g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &newVS));
+        bool psCreated = vsCreated && SUCCEEDED(g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &newPS));
+        D3D11_INPUT_ELEMENT_DESC lay5f[] = {
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+        };
+        bool il5 = psCreated && SUCCEEDED(g_dx11.device->CreateInputLayout(lay5f, 2, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &newIL5));
+        D3D11_INPUT_ELEMENT_DESC lay4f[] = {
+            {"POSITION",0,DXGI_FORMAT_R32G32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,8,D3D11_INPUT_PER_VERTEX_DATA,0},
+        };
+        bool il4 = il5 && SUCCEEDED(g_dx11.device->CreateInputLayout(lay4f, 2, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &newIL4));
+        if (!il4) {
+            dbgPrint("[DX11] 热重载: image shader 对象创建失败, 保留旧shader\n");
+            if (newVS) newVS->Release();
+            if (newPS) newPS->Release();
+            if (newIL5) newIL5->Release();
+            if (newIL4) newIL4->Release();
+            vsBlob->Release(); psBlob->Release();
+            return;
+        }
+        // ---- 2. lazy 组: 先释放旧对象, 由各 draw 路径用新源码 lazy 重建 ----
+        // (brush/adjust/beauty/cursor/overlay 均有 if(!x) compileXxx() 守卫;
+        //  新源码语法错误时对象为nullptr, draw路径安全跳过 — 源码修复后自动恢复)
+        SAFE_RELEASE(m_brushVS); SAFE_RELEASE(m_brushPS); SAFE_RELEASE(m_brushIL);
+        SAFE_RELEASE(m_adjustVS); SAFE_RELEASE(m_adjustPS); SAFE_RELEASE(m_blurPS);
+        SAFE_RELEASE(m_adjustIL);
+        SAFE_RELEASE(m_beautySmoothPS); SAFE_RELEASE(m_beautyAdjustPS);
+        SAFE_RELEASE(m_cursorVS); SAFE_RELEASE(m_cursorPS); SAFE_RELEASE(m_cursorIL);
+        SAFE_RELEASE(s_overlayVS); SAFE_RELEASE(s_overlayVSFlip); SAFE_RELEASE(s_overlayPS);
+        // ---- 3. 主管线原子替换 (保留 m_vsBlob 供 mesh deform 路径复用) ----
+        SAFE_RELEASE(m_vs); SAFE_RELEASE(m_ps);
+        SAFE_RELEASE(m_inputLayout); SAFE_RELEASE(m_inputLayoutDyn);
+        SAFE_RELEASE(m_vsBlob);
+        m_vs = newVS; m_ps = newPS;
+        m_inputLayout = newIL5; m_inputLayoutDyn = newIL4;
+        // m_vsBlob 复用 vsBlob (dx11CompileShader 出参引用计数1)
+        m_vsBlob = vsBlob;
+        psBlob->Release();
+        dbgPrint("[DX11] 热重载: image shader 重建成功\n");
+    }
+
+private:
+
     MeshHandle buildMesh(int div) {
         int vc = div*div, ic = (div-1)*(div-1)*6;
         std::vector<float> verts(vc*5);
@@ -2019,10 +1421,10 @@ private:
 
 void DX11Backend::compileBrushShaders() {
     ID3DBlob* vsBlob = nullptr, *psBlob = nullptr;
-    if (!dx11CompileShader(kBrushVSSrc, "main", "vs_5_0", &vsBlob) || !vsBlob) {
+    if (!dx11CompileShader(kBrushVSSrc(), "main", "vs_5_0", &vsBlob) || !vsBlob) {
         dbgPrint("[DX11] brush VS compilation failed!\n");
     }
-    if (!dx11CompileShader(kBrushPSSrc, "main", "ps_5_0", &psBlob) || !psBlob) {
+    if (!dx11CompileShader(kBrushPSSrc(), "main", "ps_5_0", &psBlob) || !psBlob) {
         dbgPrint("[DX11] brush PS compilation failed!\n");
     }
     if (vsBlob) { g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_brushVS); vsBlob->Release(); }
@@ -2032,7 +1434,7 @@ void DX11Backend::compileBrushShaders() {
 void DX11Backend::compileAdjustShaders() {
     ID3DBlob* vsBlob = nullptr, *psBlob = nullptr, *blurBlob = nullptr;
     // 编译adjust VS
-    if (!dx11CompileShader(kAdjustVSSrc, "main", "vs_5_0", &vsBlob) || !vsBlob) {
+    if (!dx11CompileShader(kAdjustVSSrc(), "main", "vs_5_0", &vsBlob) || !vsBlob) {
         dbgPrint("[DX11] adjust VS compilation failed!\n");
         return;
     }
@@ -2046,7 +1448,7 @@ void DX11Backend::compileAdjustShaders() {
     vsBlob->Release();
 
     // 编译adjust PS
-    if (!dx11CompileShader(kAdjustPSSrc, "main", "ps_5_0", &psBlob) || !psBlob) {
+    if (!dx11CompileShader(kAdjustPSSrc(), "main", "ps_5_0", &psBlob) || !psBlob) {
         dbgPrint("[DX11] adjust PS compilation failed!\n");
         return;
     }
@@ -2054,7 +1456,7 @@ void DX11Backend::compileAdjustShaders() {
     psBlob->Release();
 
     // 编译blur PS
-    if (!dx11CompileShader(kBlurPSSrc, "main", "ps_5_0", &blurBlob) || !blurBlob) {
+    if (!dx11CompileShader(kBlurPSSrc(), "main", "ps_5_0", &blurBlob) || !blurBlob) {
         dbgPrint("[DX11] blur PS compilation failed!\n");
     } else {
         g_dx11.device->CreatePixelShader(blurBlob->GetBufferPointer(), blurBlob->GetBufferSize(), nullptr, &m_blurPS);
@@ -2126,11 +1528,18 @@ void DX11Backend::drawFullscreenQuad(ID3D11VertexShader* vs, ID3D11PixelShader* 
 Backend* createBackend() { return new DX11Backend(); }
 void destroyBackend(Backend* b) { delete b; }
 
+// #1632: render 组热重载入口 — 先验证编译再原子替换 (失败保留旧shader)
+void dx11ReloadRenderShaders() {
+    DX11Backend* b = dynamic_cast<DX11Backend*>(g_backend);
+    if (!b) return;
+    b->reloadShadersForHotReload();
+}
+
 int precompileBuiltinShaders() {
     struct Item { const char* src; const char* target; };
     const Item items[] = {
-        {kVS, "vs_5_0"},
-        {kPS, "ps_5_0"},
+        {kVS(), "vs_5_0"},
+        {kPS(), "ps_5_0"},
     };
     int ok = 0;
     for (const auto& it : items) {
@@ -2245,63 +1654,21 @@ extern "C" uint32_t dx11CreateStreamingTexture(int w, int h) {
 // ============================================================================
 // 全屏 alpha-blend 叠加渲染（粒子系统用）
 // ============================================================================
-static ID3D11VertexShader* s_overlayVS = nullptr;
-static ID3D11VertexShader* s_overlayVSFlip = nullptr;
-static ID3D11PixelShader* s_overlayPS = nullptr;
+// (overlay VS/PS 对象声明在 namespace render 内 DX11Backend 之前 — #1632 热重载
+// 统一释放; 本区域在 namespace render 外 → 经 render:: 前缀访问)
 static ID3D11InputLayout* s_overlayIL = nullptr;
 
-static const char* kOverlayVS = R"(
-struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-VS_OUT main(uint vid : SV_VertexID) {
-    VS_OUT o;
-    float2 pts[4] = { float2(-1,-1), float2(1,-1), float2(-1,1), float2(1,1) };
-    // PBO回读路径: glReadPixels bottom-up → DX row0=GL底 → 需V翻转
-    float2 uvs[4] = { float2(0,0), float2(1,0), float2(0,1), float2(1,1) };
-    o.pos = float4(pts[vid], 0, 1);
-    o.uv = uvs[vid];
-    return o;
-}
-)";
-static const char* kOverlayVSFlip = R"(
-struct VS_OUT { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-VS_OUT main(uint vid : SV_VertexID) {
-    VS_OUT o;
-    float2 pts[4] = { float2(-1,-1), float2(1,-1), float2(-1,1), float2(1,1) };
-    // 零拷贝 interop: GL FBO 与 DX 共享同一 D3D 纹理，屏幕Y与纹理V同向
-    float2 uvs[4] = { float2(0,1), float2(1,1), float2(0,0), float2(1,0) };
-    o.pos = float4(pts[vid], 0, 1);
-    o.uv = uvs[vid];
-    return o;
-}
-)";
-static const char* kOverlayPS = R"(
-cbuffer CB : register(b0) {
-    float useMask;
-    float _pad0;
-    float2 imageCenter;
-    float2 imageDisp;
-    float2 cosSin;
-};
-Texture2D uTex : register(t0);
-Texture2D uMask : register(t1);
-SamplerState uSamp : register(s0);
-struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-float4 main(PS_IN i) : SV_Target {
-    float4 c = uTex.Sample(uSamp, i.uv);
-    if (useMask > 0.5) {
-        float2 d = i.pos.xy - imageCenter;
-        float lx = cosSin.x * d.x + cosSin.y * d.y;
-        float ly = -cosSin.y * d.x + cosSin.x * d.y;
-        float2 iuv = float2(lx / max(imageDisp.x, 1e-3) + 0.5,
-                            ly / max(imageDisp.y, 1e-3) + 0.5);
-        float m = 0.0;
-        if (all(iuv >= 0.0) && all(iuv <= 1.0))
-            m = uMask.Sample(uSamp, iuv).r;
-        c *= m; // 预乘 alpha: 曲线外完全透明
-    }
-    return c;
-}
-)";
+// #1632: shader 外部化 — 源码见 res/shaders/render/overlay_vs.hlsl (shaderMgr 加载+热重载)
+static const char* kOverlayVS() { return shaderMgr::getSource("render/overlay_vs.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/render/overlay_vs_flip.hlsl (shaderMgr 加载+热重载)
+static const char* kOverlayVSFlip() { return shaderMgr::getSource("render/overlay_vs_flip.hlsl", "render"); }
+// #1632: shader 外部化 — 源码见 res/shaders/render/overlay_ps.hlsl (shaderMgr 加载+热重载)
+static const char* kOverlayPS() { return shaderMgr::getSource("render/overlay_ps.hlsl", "render"); }
+// 本区域在 namespace render 外 — overlay shader 对象经 render:: 前缀访问
+// (#1632: 声明前移至 DX11Backend 之前统一热重载释放)
+#define s_overlayVS      render::s_overlayVS
+#define s_overlayVSFlip  render::s_overlayVSFlip
+#define s_overlayPS      render::s_overlayPS
 
 struct OverlayCB {
     float useMask;
@@ -2330,9 +1697,9 @@ void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h, bool
 
     if (!s_overlayVS) {
         ID3DBlob* vsBlob = nullptr, *psBlob = nullptr, *vsFlipBlob = nullptr;
-        dx11CompileShader(kOverlayVS, "main", "vs_5_0", &vsBlob);
-        dx11CompileShader(kOverlayVSFlip, "main", "vs_5_0", &vsFlipBlob);
-        dx11CompileShader(kOverlayPS, "main", "ps_5_0", &psBlob);
+        dx11CompileShader(kOverlayVS(), "main", "vs_5_0", &vsBlob);
+        dx11CompileShader(kOverlayVSFlip(), "main", "vs_5_0", &vsFlipBlob);
+        dx11CompileShader(kOverlayPS(), "main", "ps_5_0", &psBlob);
         if (vsBlob) g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &s_overlayVS);
         if (vsFlipBlob) g_dx11.device->CreateVertexShader(vsFlipBlob->GetBufferPointer(), vsFlipBlob->GetBufferSize(), nullptr, &s_overlayVSFlip);
         if (psBlob) g_dx11.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &s_overlayPS);
@@ -2441,11 +1808,11 @@ int dx11PrecompileRenderShaders() {
     int ok = render::precompileBuiltinShaders();
     struct Item { const char* src; const char* target; };
     const Item items[] = {
-        {kOverlayVS, "vs_5_0"},
-        {kOverlayVSFlip, "vs_5_0"},
-        {kOverlayPS, "ps_5_0"},
-        {render::kCursorVSSrc, "vs_5_0"},
-        {render::kCursorPSSrc, "ps_5_0"},
+        {kOverlayVS(), "vs_5_0"},
+        {kOverlayVSFlip(), "vs_5_0"},
+        {kOverlayPS(), "ps_5_0"},
+        {render::kCursorVSSrc(), "vs_5_0"},
+        {render::kCursorPSSrc(), "ps_5_0"},
     };
     for (const auto& it : items) {
         ID3DBlob* blob = nullptr;

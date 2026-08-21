@@ -37,11 +37,32 @@ static const L10n
 static const wchar_t* UNK=L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\fcc";
 static const wchar_t* CFGK=L"Software\\fcc";
 
-// === Install manifest: exactly what the installer extracts (keep in sync with installer G_F[]) ===
+// === Install manifest: exactly what the installer extracts (keep in sync with installer G_F[]+G_SH[]) ===
 static const wchar_t* kInstallFiles[]={
     L"fcc.exe",L"fcc.ico",L"uninstall.exe",
     L"plugins\\fcc_mpv_plugin.dll",L"plugins\\libmpv-2.dll",L"plugins\\fcc_lua_plugin.dll",
     L"lua\\explorer.lua",L"lua\\lrc.lua",
+    // #1632: shaders (安装器 G_SH[] 全量 — 40个文件)
+    L"shaders\\dx11\\hold_ps.hlsl",L"shaders\\dx11\\hold_vs.hlsl",
+    L"shaders\\gl\\backend_fs.glsl",L"shaders\\gl\\backend_vs.glsl",
+    L"shaders\\particle\\cs_bb_sort.glsl",L"shaders\\particle\\cs_compact.glsl",
+    L"shaders\\particle\\cs_emit.glsl",L"shaders\\particle\\cs_fill_sentinel.glsl",
+    L"shaders\\particle\\cs_mesh_sort.glsl",L"shaders\\particle\\cs_physics.glsl",
+    L"shaders\\particle\\fs_fullscreen_rain.glsl",L"shaders\\particle\\fs_particle.glsl",
+    L"shaders\\particle\\fs_particle_mesh.glsl",L"shaders\\particle\\vs_fullscreen_rain.glsl",
+    L"shaders\\particle\\vs_particle.glsl",L"shaders\\particle\\vs_particle_mesh.glsl",
+    L"shaders\\render\\adjust_ps.hlsl",L"shaders\\render\\adjust_vs.hlsl",
+    L"shaders\\render\\beauty_adjust_ps.hlsl",L"shaders\\render\\beauty_smooth_ps.hlsl",
+    L"shaders\\render\\blur_ps.hlsl",L"shaders\\render\\brush_ps.hlsl",
+    L"shaders\\render\\brush_vs.hlsl",L"shaders\\render\\cursor_ps.hlsl",
+    L"shaders\\render\\cursor_vs.hlsl",L"shaders\\render\\overlay_ps.hlsl",
+    L"shaders\\render\\overlay_vs.hlsl",L"shaders\\render\\overlay_vs_flip.hlsl",
+    L"shaders\\render\\ps.hlsl",L"shaders\\render\\vs.hlsl",
+    L"shaders\\ripples\\ps_drop.hlsl",L"shaders\\ripples\\ps_render.hlsl",
+    L"shaders\\ripples\\ps_update.hlsl",L"shaders\\ripples\\vs_top_left.hlsl",
+    L"shaders\\softbody\\cs_bind_rigid_accum.hlsl",L"shaders\\softbody\\cs_bind_rigid_apply.hlsl",
+    L"shaders\\softbody\\cs_pbd.hlsl",L"shaders\\softbody\\cs_render.hlsl",
+    L"shaders\\softbody\\cs_render_bilinear.hlsl",L"shaders\\softbody\\cs_verlet.hlsl",
 };
 
 // === Path helpers ===
@@ -133,11 +154,14 @@ static bool IsDirEmpty(const std::wstring&d){
     return empty;
 }
 
-// Remove leftover install subdirectories (plugins/lua) only when empty,
+// Remove leftover install subdirectories (plugins/lua/shaders) only when empty,
 // then the install root itself only when empty.
 // (.cache/.wallpaper are handled by RmDirR in DoUninstall when appropriate)
 static void RemoveEmptyDirs(const std::wstring&dir){
-    static const wchar_t* subdirs[]={L"plugins",L"lua"};
+    static const wchar_t* subdirs[]={L"plugins",L"lua",L"shaders",
+        // #1632: shader 子目录 (MkDirR 创建的嵌套)
+        L"shaders\\dx11",L"shaders\\gl",L"shaders\\particle",
+        L"shaders\\render",L"shaders\\ripples",L"shaders\\softbody"};
     for(const wchar_t* s:subdirs){
         std::wstring d=dir+L"\\"+s;
         if(GetFileAttributesW(d.c_str())!=INVALID_FILE_ATTRIBUTES&&(GetFileAttributesW(d.c_str())&FILE_ATTRIBUTE_DIRECTORY)

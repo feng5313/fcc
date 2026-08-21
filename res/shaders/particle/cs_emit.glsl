@@ -1,0 +1,395 @@
+#version 430 core
+layout(local_size_x=64) in;
+struct Particle{vec4 posSize,velLife,rotation,angVel,typeColor,extra;};
+layout(std430,binding=0) buffer ParticleBuffer{Particle particles[];};
+layout(std430,binding=1) buffer FreeList{uint freeIndices[];};
+layout(std430,binding=2) buffer Counters{
+    uint freeCount;uint aliveCount;uint emitterAlive[32];uint fwSfx[4];uint fwRing;
+    uint fwKindAlive[10];
+    uint dbgDustTry; uint dbgDustOk; uint dbgDustFail; // DEBUG: 与Physics CS一致
+};
+struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone;};
+layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed; float uElapsedTime;};
+layout(std430,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
+uint rngState;
+uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
+float rnd(){return float(xs())/4294967296.0;}
+uniform int uPhysRange; // 物理CS扫描窗口 (=csRange): 环抢范围, 保证活粒子索引恒<窗口
+bool fwAllocChild(out uint ti){
+    uint span = max(uint(uPhysRange), 512u);
+    for(int t=0;t<8;t++){
+        uint pf=atomicAdd(freeCount,0xFFFFFFFFu);
+        if(pf==0u||pf>uMaxParticles){atomicAdd(freeCount,1u);break;}
+        uint cand=freeIndices[pf-1u];
+        if(cand<span&&particles[cand].velLife.w<=0.0){ti=cand;return true;}
+        // 陈旧条目丢弃, 不 restore
+    }
+    uint base=atomicAdd(fwRing,1u);
+    for(int k=0;k<64;k++){
+        uint cand=(base+uint(k)*40503u+base*2654435761u)%span;
+        float lf=particles[cand].velLife.w;
+        if(lf<=0.0)continue;
+        // 仅抢普通拖尾 (phase 1.5~2.4); 绝不抢 crackle (phase≥2.5) 让其完整活到 life 终结,
+        // 也绝不抢 phase≥3 配额占位 (否则 emitterAlive 泄漏→停发)
+        if(uint(particles[cand].typeColor.x)==13u){
+            float pw=particles[cand].extra.w;
+            if(pw>1.5&&pw<2.4){ti=cand;return true;}
+        }
+    }
+    return false;
+}
+// spanE: 主粒子/子粒子共用的窗口限制 (与fwAllocChild同一不变量)
+void main(){
+    uint ei=gl_GlobalInvocationID.x; uint acc=0; int em=-1; uint li=0;
+    for(uint i=0;i<uEmitterCount;i++){uint c=uint(emitters[i].emitParams.x);if(ei<acc+c){em=int(i);li=ei-acc;break;}acc+=c;}
+    if(em<0)return;
+    EmitterGPU e=emitters[em];
+    // === 每发射器配额 (先于freeList, 避免全局aliveLimit回退破坏空闲栈) ===
+    // velParams.x = maxParticles; 无全局和时第一个发射器会占满配额导致后续"停止发射"
+    uint emMax=uint(max(e.velParams.x,0.0));
+    if(emMax>0u){
+        uint prevAlive=atomicAdd(emitterAlive[em],1u);
+        if(prevAlive>=emMax){atomicAdd(emitterAlive[em],0xFFFFFFFFu);return;}
+    }
+    uint pi=0xFFFFFFFFu;
+    // 主粒子也限制在物理CS窗口内 (与fwAllocChild同一不变量: 活粒子索引恒<窗口)
+    // freeList 逆序初始化 → 窗口内死槽天然被优先弹出, 仅陈旧高索引条目被跳过
+    uint spanE = max(uint(uPhysRange), 512u);
+    for(int t=0;t<8;t++){
+        uint prevFree=atomicAdd(freeCount,0xFFFFFFFFu);
+        if(prevFree==0u||prevFree>uMaxParticles){
+            atomicAdd(freeCount,1u);
+            break;
+        }
+        uint cand=freeIndices[prevFree-1u];
+        if(cand<spanE && particles[cand].velLife.w<=0.0){ pi=cand; break; }
+        // 陈旧活槽: 丢弃不清 count, 继续找下一个
+    }
+    if(pi>=uMaxParticles){
+        if(emMax>0u)atomicAdd(emitterAlive[em],0xFFFFFFFFu);
+        return;
+    }
+    rngState=uint(pi*2654435761u+ei*40503u+li*65521u+uTimeSeed);
+    vec3 pos=e.posShape.xyz; uint sh=uint(e.posShape.w); vec3 sz=e.sizeDir.xyz;
+    if(sh==1)pos+=vec3((rnd()-0.5)*sz.x,(rnd()-0.5)*sz.y,(rnd()-0.5)*sz.z);
+    else if(sh==2){float t=rnd()*6.2832,ph=acos(2.0*rnd()-1.0),r=pow(rnd(),1.0/3.0);pos+=vec3(r*sin(ph)*cos(t)*sz.x,r*sin(ph)*sin(t)*sz.y,r*cos(ph)*sz.z);}
+    else if(sh==3){float a=rnd()*6.2832,r=sqrt(rnd());pos+=vec3(cos(a)*r*sz.x,0,sin(a)*r*sz.z);}
+    else if(sh==5){float a=rnd()*e.dirCone.w,az=rnd()*6.2832,r=tan(a)*sz.y;pos+=vec3(cos(az)*r,0,sin(az)*r);}
+    vec3 dir=e.dirCone.xyz; float cr=e.dirCone.w;
+    if(cr>0.0){float t=rnd()*cr,ph=rnd()*6.2832;dir=normalize(dir+vec3(sin(t)*cos(ph),sin(t)*sin(ph),cos(t))*0.5);}
+    float sp=e.emitParams.y+(rnd()-0.5)*2.0*e.emitParams.z;
+    vec3 vel=dir*sp;
+    float life=max(e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y,0.1);
+    float initLife=life;
+    // (原initialFill首批寿命截断已移除: 它让前80%配额的粒子寿命被随机缩短,
+    //  与后继粒子参数不一致; 死亡时间随机化已由 lifeVariance 提供)
+    float psize=e.lifeParams.z+(rnd()-0.5)*2.0*e.lifeParams.w;
+    uint pt=uint(e.typeParams.x);
+    float shapeParam=0.0, irv=0.0, ipv=0.0, iyv=0.0;
+    float initPitch=0.0;
+    // shapeParam编码: angVel.z
+    // 对于叶子/花瓣: shapeParam = aspect ratio (length/width ratio, <1=长条, >1=宽圆)
+    // texIdx先计算(需要用于形状参数)
+    // 每种类型的实际变体数 (与纹理生成一致)
+    // Leaf 10种, Petal 12种, Spark/Firefly/Rain 各1种, 其余10种
+    float numVariants = (pt==0u) ? 10.0 : (pt==1u) ? 12.0
+                   : (pt==4u||pt==5u||pt==7u) ? 1.0 : 10.0;
+    // typeBase从CPU端传入(e.extraParams.w = tp.textureIndex = TEX_xxx_BASE)
+    // 不再在shader中硬编码, 避免删/增粒子类型时遗漏
+    float typeBase = e.extraParams.w;
+    float texIdx;
+    // extraParams.z: CPU端设置 — 1=锁定变体(textureIndex>=0), 0=随机选择
+    if (e.extraParams.z > 0.5) {
+        // 锁定变体: 使用精确值
+        texIdx = e.typeParams.y;
+    } else if (pt == 13u) {
+        // 烟花随机: 同时存在种类 ≤ lifeParams.w (1~10)
+        uint maxK = uint(clamp(e.lifeParams.w, 1.0, 10.0));
+        uint nActive = 0u;
+        uint activeMask = 0u;
+        for (uint k = 0u; k < 10u; k++) {
+            if (fwKindAlive[k] > 0u) { activeMask |= (1u << k); nActive++; }
+        }
+        uint vPick = 0u;
+        if (nActive >= maxK && nActive > 0u) {
+            uint pick = uint(floor(rnd() * float(nActive)));
+            uint seen = 0u;
+            for (uint k = 0u; k < 10u; k++) {
+                if ((activeMask & (1u << k)) != 0u) {
+                    if (seen == pick) { vPick = k; break; }
+                    seen++;
+                }
+            }
+        } else {
+            vPick = uint(floor(rnd() * 10.0));
+        }
+        texIdx = e.typeParams.y + float(vPick);
+    } else {
+        // 随机选择变体
+        texIdx = e.typeParams.y + floor(rnd()*numVariants);
+    }
+    uint variant = uint(max(0.0, texIdx - typeBase));
+    switch(pt){
+        case 0: { // Leaf — aspect ratio决定空气动力学行为
+            float la[10]=float[10](0.35,1.08,0.40,1.05,1.28,1.05,1.14,0.59,0.55,0.65);
+            shapeParam = la[min(variant,9u)];
+            initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角→翻滚效果
+            if(shapeParam<0.3){ // 细长叶: 偏航摆动为主, 不翻滚
+                irv=(rnd()-0.5)*1.0; ipv=(rnd()-0.5)*0.5; iyv=(rnd()-0.5)*4.0;
+            } else { // 宽叶: 翻滚+偏航
+                irv=(rnd()-0.5)*5.0; ipv=(rnd()-0.5)*4.0; iyv=(rnd()-0.5)*2.0;
+            }
+            break;
+        }
+        case 1: { // Petal — aspect + 真实相对大小
+            float pa[12]=float[12](1.05,0.78,0.78,0.42,0.88,0.18,0.22,0.48,0.68,1.05,0.95,0.82);
+            float psz[12]=float[12](0.736,0.65,0.78,1.344,0.42,1.55,0.95,0.52,0.85,0.736,0.55,0.40);
+            uint vi=min(variant,11u);
+            shapeParam = pa[vi];
+            psize *= psz[vi];
+            initPitch=rnd()*3.14159;
+            irv=(rnd()-0.5)*3.0; ipv=(rnd()-0.5)*2.0; iyv=(rnd()-0.5)*3.0;
+            break;
+        }
+        case 2: shapeParam=0.3; initPitch=rnd()*3.14159; irv=(rnd()-0.5)*1.5; ipv=(rnd()-0.5)*1.0; iyv=(rnd()-0.5)*2.0; break;
+        case 3: { // Paper: shapeParam varies by variant for mesh VS deformation
+            float pa[10]=float[10](1.4,0.7,1.0,0.5,1.2,0.9,0.3,1.5,0.6,0.25);
+            shapeParam = pa[min(variant,9u)];
+            initPitch=rnd()*3.14159; // 扁平粒子: 随机初始倾角
+            irv=(rnd()-0.5)*8.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*3.0;
+            break;
+        }
+        case 4: shapeParam=0.0; break;                  // Spark: 圆形billboard
+        case 5: shapeParam=0.0; iyv=(rnd()-0.5)*1.0; break; // Firefly: 圆形发光billboard (移动同落叶飘移+Z)
+        case 6: // Snow: 双面 billboard; shapeParam>0.1 → 扁平气动翻滚
+            shapeParam=0.9; initPitch=rnd()*3.14159;
+            irv=(rnd()-0.5)*2.0; ipv=(rnd()-0.5)*1.5; iyv=(rnd()-0.5)*1.5;
+            break;
+        case 7: shapeParam=0.0; break;                  // Rain: 条状billboard
+        case 8: { // Hail: 10种相对大小
+            float hsz[10]=float[10](1.00,0.72,1.18,0.88,1.35,0.52,1.50,0.78,1.10,0.95);
+            psize *= hsz[min(variant,9u)];
+            shapeParam=0.15+rnd()*0.35; initPitch=rnd()*3.14159;
+            irv=(rnd()-0.5)*6.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*4.0; break;
+        }
+        case 9: {
+            // 闪电领袖: 大 billboard 画整条折线电弧
+            shapeParam=float(min(variant,9u));
+            psize = clamp(psize, 140.0, 520.0);
+            life = mix(0.40, 0.70, rnd());
+            initLife = life;
+            vel = vec3(0.0);
+            iyv = psize;
+            ipv = 0.0;
+            irv = 0.0;
+            break;
+        }
+        case 10: {
+            float fsz[10]=float[10](1.35,0.55,0.95,1.55,0.70,0.85,0.80,1.10,0.42,1.70);
+            psize *= fsz[min(variant,9u)];
+            shapeParam=float(min(variant,9u)); irv=(rnd()-0.5)*0.3; break;
+        }
+        case 11: shapeParam=0.0; irv=(rnd()-0.5)*0.2; break;
+        case 12: shapeParam=0.0; irv=(rnd()-0.5)*0.15; break;
+        case 13: {
+            // lifeParams.z=弹体上限; 在 [≥75%上限, 上限] 抽, 避免 20+rand*max 抽到暗淡稀疏劣质弹
+            float maxS = clamp(e.lifeParams.z, 40.0, 350.0);
+            // 对齐原版 fireworks.js: size = 20 + rand * min(350, maxSize)
+            // maxSize 从 20 起每发烟花 +20 (原版 this.maxSize += 20)
+            // 用 elapsedTime × emitRate 近似发射次数; 5 发后 maxSize 才到 120, 后期才偶有大烟花
+            float launchCount = uElapsedTime * 3.0;  // emitRate≈3/s
+            float maxSizeCur = min(maxS, 20.0 + floor(launchCount) * 20.0);
+            float bsz = 20.0 + rnd() * maxSizeCur;
+            bsz = clamp(bsz, 40.0, 350.0);
+            psize = bsz;
+            shapeParam = bsz;
+            // 按模型变体映射 seed; 随机模型也走完整 10 种 (含满天星/盘龙/大椰树)
+            float seedF = float(variant % 4u);
+            if(variant == 4u) seedF = 6.0;      // 大椰树
+            else if(variant == 5u) seedF = 4.0; // 满天星
+            else if(variant == 7u) seedF = 5.0; // 盘龙升天
+            iyv = seedF;
+            ipv = 10.0 + rnd() * 20.0;
+            irv = -9.82;
+            vel = vec3(0.0, 10.0 + min(bsz / 30.0, 7.0), 0.0);
+            life = 20.0; initLife = 20.0;
+            // 盘龙: 隐形引导壳, 持续螺旋上冲 (无迫击炮火星/无开爆)
+            if(abs(seedF - 5.0) < 0.5){
+                psize = 0.25;
+                irv = -0.5;
+                vel = vec3(0.0, 12.0 + min(bsz / 40.0, 5.0), 0.0);
+            }
+            break;
+        }
+        case 14: shapeParam=0.75+rnd()*0.7; break; // Splash: 撞击强度
+        case 15: shapeParam=0.65+rnd()*0.55; break; // Ripple: 扩散强度
+        case 16: {
+            // 昆虫: 飞行模式 — 漂浮 + 随机方向 + 翅膀扇动
+            shapeParam = float(variant); // 记录变体索引供VS/FS使用
+            irv = (rnd()-0.5)*1.0;
+            ipv = 0.0;  // 不翻滚
+            iyv = (rnd()-0.5)*1.0; // 轻微偏航
+            break;
+        }
+    }
+    // 体积天气: 严格限制冲向镜头的 Z 速度/尺寸 (防遮蔽+掉帧); 雪花/闪电走 billboard
+    bool isVolType = ((pt>=7u && pt<=12u) && pt!=8u && pt!=9u) || pt==14u || pt==15u;
+    if(pt==6u){
+        // 雪花: size=半宽px@1080, 与 UI 滑条一致 (禁旧体积路径 6~36 硬钳谎报)
+        psize = clamp(psize, 4.0, 150.0);
+    }
+    if(isVolType){
+        vel.z = clamp(vel.z + (rnd()-0.5)*sp*0.04, -18.0, 18.0);
+        if(pt==7u) psize = clamp(psize, 4.0, 16.0);
+        else if(pt==10u) psize = clamp(psize, 60.0, 220.0);
+        else if(pt==11u || pt==12u){
+            // 语义: paramSize = 云絮团块半宽(像素)
+            // v58烟雾: 发射时随机30%~100%体量(此后CS按年龄扩散生长, VS不重算)
+            // 云雾(11): VS 每帧用 uTypeVfx[11].w 重算(保留原逻辑)
+            if(pt==12u){
+                float D=max(e.lifeParams.z, 0.0);
+                psize = mix(D*0.30, D, rnd());
+                psize = clamp(psize, 4.0, 1500.0);
+            } else {
+                float D=max(e.lifeParams.z, 0.0);
+                psize=D;
+                psize=clamp(psize, 0.0, 1500.0);
+            }
+         }
+         else if(pt==14u) psize = clamp(psize, 36.0, 88.0);
+        else if(pt==15u) psize = clamp(psize, 42.0, 100.0);
+        else if(pt==8u) psize = clamp(psize, 5.0, 24.0);
+        else psize = clamp(psize, 6.0, 36.0);
+        if(pt==10u) life = min(life, 1.8);
+        if(pt==11u || pt==12u) life = clamp(life, 2.0, 30.0); // 与UI寿命上限一致; 生消按比例25%/25%
+        if(pt==7u) life = min(life, 2.8);
+        // v57 烟雾(升腾系)与云雾分流: 烟=明确上升初速 + per-variant 体量/寿命
+        if(pt==11u || pt==12u){
+            vel.x *= 0.15; vel.z = 0.0;
+            // v60: 云雾(11)/烟雾(12)发射时分配【不重叠】的z带→相对深度顺序恒定→交叠区over混合顺序稳定→消除两者间z-fighting闪烁。
+            //      默认平视(viewAngle≈0.5,pitchCam≈0)时渲染深度∝pos.z且z大=远:
+            //      烟雾(前景/更近)=更负z带[-8,-4.5]; 云雾(背景/更远)=较浅z带[-4,-0.5]; 中间[-4.5,-4]留空隔离带。
+            if(pt==12u){
+                pos.z = -(4.5 + rnd() * 3.5);   // 烟雾前景带 [-8,-4.5]
+            } else {
+                pos.z = -(0.5 + rnd() * 3.5);   // 云雾背景带 [-4,-0.5]
+            }
+            if(pt==12u){
+                // 升腾烟系: 初速取发射速度向上 (speedBase=1, UI「速度」可调);
+                // 后续每帧由物理CS按「升腾速度」滑条目标趋近, 这里只管起步
+                vel.y = abs(vel.y);
+                uint sv=min(variant, 9u);
+                if(sv<=2u){                // 水蒸气(0-2): 大团蓬松
+                    psize *= mix(0.85, 1.20, rnd());
+                    life = clamp(life*0.95, 2.0, 30.0);
+                } else if(sv<=5u){         // 热雾(3-5): 宽展薄纱
+                    psize *= mix(1.05, 1.35, rnd());
+                    life = clamp(life*1.15, 2.0, 30.0);
+                } else if(sv==6u || sv==8u || sv==9u){ // 炊烟/青烟/蜡烛: 细瘦
+                    psize *= mix(0.42, 0.68, rnd());
+                    life = clamp(life*0.90, 2.0, 30.0);
+                } else {                   // 黑烟(7): 粗大浓重
+                    psize *= mix(1.00, 1.40, rnd());
+                    life = clamp(life*1.20, 2.0, 30.0);
+                }
+            } else {
+                vel.y = max(abs(vel.y), 6.0) * 0.35;
+            }
+            if(pt==11u){
+                uint sv=min(variant, 9u);
+                if(sv<=1u){ // 水蒸气: 更快上升、略瘦
+                    vel.y = max(abs(vel.y), 9.0) * 0.55;
+                    psize *= mix(0.70, 0.95, rnd());
+                } else if(sv==4u || sv==5u){ // 白云: 慢漂、更大更蓬
+                    vel.y = max(abs(vel.y), 2.5) * 0.16;
+                    vel.x *= 0.35;
+                    psize *= (sv==4u) ? mix(1.05, 1.35, rnd()) : mix(1.20, 1.55, rnd());
+                    psize=clamp(psize, 0.0, 1500.0);
+                } else if(sv>=8u){ // 雾气: 几乎不升、很散
+                    vel.y = max(abs(vel.y), 1.5) * 0.12;
+                    psize *= mix(1.10, 1.40, rnd());
+                    psize=clamp(psize, 0.0, 1500.0);
+                }
+            }
+        }
+        initLife = life;
+    } else {
+        if(pt!=9u) vel.z += (rnd()-0.5)*sp*0.3;
+        if(pt==9u){ vel=vec3(0.0); psize=clamp(psize, 140.0, 520.0); iyv=psize; initPitch=0.0; irv=0.0; life=min(life, 0.90); initLife=life; }
+    }
+    Particle p;
+    p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
+    // 闪电/烟花/火焰: 禁止随机 roll (否则带状/电弧绕心拧转、方边外露)
+    float initRoll = (pt==9u || pt==10u || pt==13u) ? 0.0 : rnd()*6.2832;
+    if(pt==9u || pt==10u){ initPitch=0.0; irv=0.0; }
+    if(pt==13u){ initPitch=0.0; } // 保留 irv=gravity (fireworks-master)
+    p.rotation=vec4(initRoll,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
+    p.angVel=vec4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel; 烟花=seed
+    p.typeColor=vec4(e.typeParams.x,texIdx,e.typeParams.z,e.typeParams.w);
+    // 烟花随机色: 禁止白色主粒子 — 仅彩色 (S=0.99 L=0.5)
+    if(pt==13u && e.typeParams.z < 0.0){
+        const int N = 13;
+        float fH[13] = float[13](
+            2.0, 8.0, 28.0, 32.0, 48.0, 55.0,
+            128.0, 135.0,
+            215.0, 222.0,
+            290.0, 300.0,
+            330.0
+        );
+        int ci = int(floor(rnd() * float(N)));
+        ci = clamp(ci, 0, N - 1);
+        // 彩色: S=0.99 L=0.5
+        p.typeColor = vec4(13.0, texIdx, floor(fH[ci]) + 0.99, 0.50);
+        // 特殊模型在随机池中保留经典主体色, 便于辨认效果
+        if(abs(iyv - 4.0) < 0.5) p.typeColor = vec4(13.0, texIdx, 55.99, 0.50);      // 满天星 黄
+        else if(abs(iyv - 5.0) < 0.5) p.typeColor = vec4(13.0, texIdx, 55.99, 0.50); // 盘龙 黄
+        else if(abs(iyv - 6.0) < 0.5) p.typeColor = vec4(13.0, texIdx, 128.99, 0.50); // 大椰树 绿
+    } else if(pt==13u){
+        // 非随机模型: 完整尊重自定义主体色 (H/S/L), 不强制冲成 S=1 L=0.5
+        float hInt = floor(e.typeParams.z);
+        float sIn = fract(e.typeParams.z);
+        if(sIn < 0.001) sIn = 0.0;
+        float sUse = clamp(sIn, 0.0, 0.99);
+        float L = clamp(e.typeParams.w, 0.0, 1.0);
+        // 禁止白色主粒子: 低饱和+高亮度 → 提升饱和度并限制亮度
+        if(sUse < 0.15 && L > 0.82){
+            sUse = max(sUse, 0.15);
+            L = min(L, 0.80);
+        }
+        if(sUse < 0.01) sUse = 0.01; // 避免 VS 着色当成无色崩掉
+        p.typeColor = vec4(13.0, texIdx, hInt + sUse, L);
+    }
+    float phaseW = 0.0;
+    if(uint(e.typeParams.x)==14u) phaseW = 1.0; // Splash
+    if(uint(e.typeParams.x)==15u) phaseW = 2.0; // Ripple
+    p.extra=vec4(e.sizeDir.w,float(em),1.0,phaseW); // x=alpha, y=发射器索引, z=1已计入配额, w=水花/水波相位
+    particles[pi]=p;
+    // 烟花壳占配额: 计入随机种类存活数 (与 orphan 归还成对)
+    if(pt==13u){
+        uint vk=min(variant,9u);
+        atomicAdd(fwKindAlive[vk],1u);
+    }
+    // fireworks-master mortarEffect: 升空音 + 少量地面火星 (禁 80 颗抽干 freeList)
+    // 盘龙升天无普通升空/迫击炮火星
+    if(pt==13u && abs(iyv - 5.0) > 0.5){
+        atomicAdd(fwSfx[0], 1u);
+        int nM = 12 + int(rnd()*12.0);
+        nM = min(nM, 24);
+        for(int m=0;m<24;m++){
+            if(m>=nM) break;
+            uint mi;
+            if(!fwAllocChild(mi)) break;
+            float hm=rnd();
+            float mLife=max(hm*2.5,0.12);
+            Particle mp;
+            mp.posSize=vec4(pos.x+(rnd()-0.5)*16.0, pos.y+rnd()*6.0, pos.z+(rnd()-0.5)*16.0, 10.0+hm*22.0);
+            mp.velLife=vec4(0.0,0.0,0.0,mLife);
+            mp.rotation=vec4(0.0,0.0,mLife,rnd()*0.6);
+            mp.angVel=vec4(20.0+rnd()*20.0, rnd()*1000.0, psize, iyv);
+            mp.typeColor=vec4(13.0, texIdx, 30.05, 0.35);
+            mp.extra=vec4(e.sizeDir.w,float(em),0.0,2.0);
+            particles[mi]=mp;
+        }
+    }
+}
+

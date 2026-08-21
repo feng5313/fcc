@@ -8,6 +8,8 @@
 
 #include "render_backend.h"
 #include "log.h"
+#include "shader_manager.h"  // #1632: shader 外部化+热重载
+#include "particle/particle_system.h"  // #1632: g_particleSystem (热重载桥接)
 
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -59,52 +61,10 @@ Backend *g_backend = nullptr;
 // 顶点着色器：2D网格渲染
 // 所有变形来自CPU物理计算的顶点XY位置
 // 着色器仅做MVP变换，禁止额外光影/透视效果
-static const char *kVS = R"(#version 430 core
-uniform mat4 uMVP;
-
-layout(location=0) in vec3 aPos;
-layout(location=1) in vec2 aUV;
-out vec2 vUV;
-
-void main(){
-    gl_Position = uMVP * vec4(aPos.xy, 0.0, 1.0);
-    vUV = aUV;
-}
-)";
-static const char *kFS = R"(#version 430 core
-uniform sampler2D uTex;
-uniform float uAlpha;
-uniform vec2 uShadowPad;
-uniform float uShadowOpacity;
-in vec2 vUV;
-out vec4 oColor;
-
-void main(){
-    vec2 imgMin = uShadowPad;
-    vec2 imgMax = vec2(1.0) - uShadowPad;
-
-    bool inside = (vUV.x >= imgMin.x && vUV.x <= imgMax.x &&
-                   vUV.y >= imgMin.y && vUV.y <= imgMax.y);
-
-    if(inside){
-        vec2 texUV = (vUV - imgMin) / max(imgMax - imgMin, vec2(0.0001));
-        vec4 c = texture(uTex, texUV);
-        float a = c.a * uAlpha;
-        oColor = vec4(c.rgb * a, a);
-    } else {
-        float dx=0.0, dy=0.0;
-        if(vUV.x < imgMin.x) dx = (imgMin.x - vUV.x) / max(uShadowPad.x, 0.0001);
-        else if(vUV.x > imgMax.x) dx = (vUV.x - imgMax.x) / max(uShadowPad.x, 0.0001);
-        if(vUV.y < imgMin.y) dy = (imgMin.y - vUV.y) / max(uShadowPad.y, 0.0001);
-        else if(vUV.y > imgMax.y) dy = (vUV.y - imgMax.y) / max(uShadowPad.y, 0.0001);
-        float dist = sqrt(dx*dx + dy*dy);
-        float shadow = uShadowOpacity * exp(-4.0*dist*dist);
-        shadow *= 1.0 - smoothstep(0.85, 1.0, dist);
-        oColor = vec4(0.0, 0.0, 0.0, shadow * uAlpha);
-    }
-}
-)";
-
+// #1632: shader 外部化 — 源码见 res/shaders/gl/backend_vs.glsl (shaderMgr 加载+热重载)
+static const char* kVS() { return shaderMgr::getSource("gl/backend_vs.glsl", "gl-backend"); }
+// #1632: shader 外部化 — 源码见 res/shaders/gl/backend_fs.glsl (shaderMgr 加载+热重载)
+static const char* kFS() { return shaderMgr::getSource("gl/backend_fs.glsl", "gl-backend"); }
 // ============================================================================
 // OpenGLBackend
 // ============================================================================
@@ -528,8 +488,8 @@ private:
   }
 
   bool compileShaders() {
-    GLuint vs = compileShader(GL_VERTEX_SHADER, kVS);
-    GLuint fs = compileShader(GL_FRAGMENT_SHADER, kFS);
+    GLuint vs = compileShader(GL_VERTEX_SHADER, kVS());
+    GLuint fs = compileShader(GL_FRAGMENT_SHADER, kFS());
     m_program = glCreateProgram();
     glAttachShader(m_program, vs);
     glAttachShader(m_program, fs);
@@ -551,6 +511,28 @@ private:
     m_uShadowOpacity = glGetUniformLocation(m_program, "uShadowOpacity");
 
     return true;
+  }
+
+  // #1632: 热重载 — 先建新 program, 成功后删旧换新; uniform 位置重取。
+  void reloadShaders() {
+    GLuint oldProgram = m_program;
+    m_program = 0;
+    if (!compileShaders()) {
+      // 新编译失败: 恢复旧 program (uniform 位置不变)
+      dbgPrint("[GL后端] 热重载失败, 保留旧 shader\n");
+      if (m_program) glDeleteProgram(m_program);
+      m_program = oldProgram;
+      if (m_program) {
+        m_uMVP = glGetUniformLocation(m_program, "uMVP");
+        m_uTex = glGetUniformLocation(m_program, "uTex");
+        m_uAlpha = glGetUniformLocation(m_program, "uAlpha");
+        m_uShadowPad = glGetUniformLocation(m_program, "uShadowPad");
+        m_uShadowOpacity = glGetUniformLocation(m_program, "uShadowOpacity");
+      }
+      return;
+    }
+    if (oldProgram) glDeleteProgram(oldProgram);
+    dbgPrint("[GL后端] 热重载成功\n");
   }
 
   MeshHandle buildMesh(int div) {
@@ -620,5 +602,21 @@ private:
 
 Backend *createBackend() { return new OpenGLBackend(); }
 void destroyBackend(Backend *b) { delete b; }
+
+// #1632: 热重载桥接 — main.cpp GL 模式主循环回调 (已持 GL context)
+void glBackendReloadShadersForHotReload() {
+  // OpenGLBackend 是本文件私有类型; 通过 createBackend 产物的虚接口不行
+  // (reload 非 Backend 虚方法), 用后端实例直转
+  OpenGLBackend* b = dynamic_cast<OpenGLBackend*>(g_backend);
+  if (b) b->reloadShaders();
+}
+
+// #1632: 粒子系统 program 热重载桥接 (GL后端模式: 粒子系统与主窗口共用
+// 同一 GL context — main.cpp:380 initParticleUI 在主线程 context 上初始化,
+// 无需 MakeCurrent 切换)
+void glParticlesReloadForHotReload() {
+  if (particles::g_particleSystem)
+    particles::g_particleSystem->reloadPrograms();
+}
 
 } // namespace render

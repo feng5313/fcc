@@ -171,6 +171,50 @@ static const wchar_t* LICENSE_TEXT=
 
 // === Embedded files (RCDATA resources, see CMakeLists.txt) ===
 struct EF { const wchar_t* rn; const wchar_t* tp; };
+// #1632: shaders (40) — 与 CMakeLists RCDATA 生成规则一致:
+//   FILE_sh_<rel with / and . → _>, 提取到 <dir>\shaders\<rel>
+static const EF G_SH[] = {
+    {L"FILE_sh_dx11_hold_ps_hlsl",L"shaders\\dx11\\hold_ps.hlsl"},
+    {L"FILE_sh_dx11_hold_vs_hlsl",L"shaders\\dx11\\hold_vs.hlsl"},
+    {L"FILE_sh_gl_backend_fs_glsl",L"shaders\\gl\\backend_fs.glsl"},
+    {L"FILE_sh_gl_backend_vs_glsl",L"shaders\\gl\\backend_vs.glsl"},
+    {L"FILE_sh_particle_cs_bb_sort_glsl",L"shaders\\particle\\cs_bb_sort.glsl"},
+    {L"FILE_sh_particle_cs_compact_glsl",L"shaders\\particle\\cs_compact.glsl"},
+    {L"FILE_sh_particle_cs_emit_glsl",L"shaders\\particle\\cs_emit.glsl"},
+    {L"FILE_sh_particle_cs_fill_sentinel_glsl",L"shaders\\particle\\cs_fill_sentinel.glsl"},
+    {L"FILE_sh_particle_cs_mesh_sort_glsl",L"shaders\\particle\\cs_mesh_sort.glsl"},
+    {L"FILE_sh_particle_cs_physics_glsl",L"shaders\\particle\\cs_physics.glsl"},
+    {L"FILE_sh_particle_fs_fullscreen_rain_glsl",L"shaders\\particle\\fs_fullscreen_rain.glsl"},
+    {L"FILE_sh_particle_fs_particle_glsl",L"shaders\\particle\\fs_particle.glsl"},
+    {L"FILE_sh_particle_fs_particle_mesh_glsl",L"shaders\\particle\\fs_particle_mesh.glsl"},
+    {L"FILE_sh_particle_vs_fullscreen_rain_glsl",L"shaders\\particle\\vs_fullscreen_rain.glsl"},
+    {L"FILE_sh_particle_vs_particle_glsl",L"shaders\\particle\\vs_particle.glsl"},
+    {L"FILE_sh_particle_vs_particle_mesh_glsl",L"shaders\\particle\\vs_particle_mesh.glsl"},
+    {L"FILE_sh_render_adjust_ps_hlsl",L"shaders\\render\\adjust_ps.hlsl"},
+    {L"FILE_sh_render_adjust_vs_hlsl",L"shaders\\render\\adjust_vs.hlsl"},
+    {L"FILE_sh_render_beauty_adjust_ps_hlsl",L"shaders\\render\\beauty_adjust_ps.hlsl"},
+    {L"FILE_sh_render_beauty_smooth_ps_hlsl",L"shaders\\render\\beauty_smooth_ps.hlsl"},
+    {L"FILE_sh_render_blur_ps_hlsl",L"shaders\\render\\blur_ps.hlsl"},
+    {L"FILE_sh_render_brush_ps_hlsl",L"shaders\\render\\brush_ps.hlsl"},
+    {L"FILE_sh_render_brush_vs_hlsl",L"shaders\\render\\brush_vs.hlsl"},
+    {L"FILE_sh_render_cursor_ps_hlsl",L"shaders\\render\\cursor_ps.hlsl"},
+    {L"FILE_sh_render_cursor_vs_hlsl",L"shaders\\render\\cursor_vs.hlsl"},
+    {L"FILE_sh_render_overlay_ps_hlsl",L"shaders\\render\\overlay_ps.hlsl"},
+    {L"FILE_sh_render_overlay_vs_hlsl",L"shaders\\render\\overlay_vs.hlsl"},
+    {L"FILE_sh_render_overlay_vs_flip_hlsl",L"shaders\\render\\overlay_vs_flip.hlsl"},
+    {L"FILE_sh_render_ps_hlsl",L"shaders\\render\\ps.hlsl"},
+    {L"FILE_sh_render_vs_hlsl",L"shaders\\render\\vs.hlsl"},
+    {L"FILE_sh_ripples_ps_drop_hlsl",L"shaders\\ripples\\ps_drop.hlsl"},
+    {L"FILE_sh_ripples_ps_render_hlsl",L"shaders\\ripples\\ps_render.hlsl"},
+    {L"FILE_sh_ripples_ps_update_hlsl",L"shaders\\ripples\\ps_update.hlsl"},
+    {L"FILE_sh_ripples_vs_top_left_hlsl",L"shaders\\ripples\\vs_top_left.hlsl"},
+    {L"FILE_sh_softbody_cs_bind_rigid_accum_hlsl",L"shaders\\softbody\\cs_bind_rigid_accum.hlsl"},
+    {L"FILE_sh_softbody_cs_bind_rigid_apply_hlsl",L"shaders\\softbody\\cs_bind_rigid_apply.hlsl"},
+    {L"FILE_sh_softbody_cs_pbd_hlsl",L"shaders\\softbody\\cs_pbd.hlsl"},
+    {L"FILE_sh_softbody_cs_render_hlsl",L"shaders\\softbody\\cs_render.hlsl"},
+    {L"FILE_sh_softbody_cs_render_bilinear_hlsl",L"shaders\\softbody\\cs_render_bilinear.hlsl"},
+    {L"FILE_sh_softbody_cs_verlet_hlsl",L"shaders\\softbody\\cs_verlet.hlsl"},
+};
 static const EF G_F[] = {
     {L"FILE_fcc_exe",L"fcc.exe"},{L"FILE_fcc_cli",L"fcc_cli.exe"},
     {L"FILE_fcc_ico",L"fcc.ico"},
@@ -409,6 +453,8 @@ static bool DoInstall(HMODULE hM,const std::wstring&dir,const IOpts&o){
     //    防止旧进程占用 fcc.exe/占住 .cache 导致覆盖失败或 cache 生成被吞
     KillFccInDir(dir);
     for(int i=0;i<G_FC;i++)if(!Extract(hM,G_F[i],dir))return false;
+    // #1632: shaders (运行期加载+热重载, 装到 <dir>\shaders\)
+    for(const EF&ef:G_SH)if(!Extract(hM,ef,dir))return false;
     std::wstring exe=dir+L"\\fcc.exe";
     if(o.sc){
         // 2) 删除老 cache → 3) 生成新 cache; 校验产物, 失败重试1次

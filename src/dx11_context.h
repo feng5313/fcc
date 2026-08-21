@@ -95,4 +95,7 @@ void dx11HoldFrameCapture(); // 从当前 RT (MSAA/backbuffer) 抓取
 void dx11HoldFrameBlit();    // 不透明铺满当前 RT
 void dx11HoldFrameInvalidate();
 
+/// #1632: hold pipeline 热重载 — 释放 hold VS/PS (下次 blit lazy 重建)
+void dx11HoldPipelineReload();
+
 #endif // FCC_USE_DX11

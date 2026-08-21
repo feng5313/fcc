@@ -1,0 +1,237 @@
+#version 430 core
+layout(std430, binding=0) readonly buffer ParticleBuffer{ float particleData[]; };
+layout(std430, binding=8) readonly buffer BbDrawIndices { uint bbIdx[]; };
+vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
+vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
+uniform vec2 uScreenSize;
+uniform int uSkipMeshTypes;
+uniform float uTime;
+uniform float uFwTrail; // 烟花曳尾长度 (vfxB)
+uniform vec2 uEnvWind; // 火焰 VS 顶点风偏剪切
+uniform float uFireWindFactor; // 火焰风感度 0~1 (乘歪斜幅度)
+uniform vec4 uTypeVfx[17]; // 雪花蓬松→尺寸等 (含type16昆虫)
+uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
+out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
+out float vLifeRatio; out float vGlow; out float vFlipScale;
+out float vBlink;
+out float vSeed;
+out float vSplash;
+flat out uint vType;
+flat out int vAtlasColor; // 1=随机模型: 用贴图色, 禁止伪青色哨兵
+flat out float vBillRs; // billboard 半宽(像素), 供闪电 3px 热芯
+vec3 typeClassicRGB(uint type){
+    if(type==4u) return vec3(1.00, 0.72, 0.12); // 火星橙黄
+    if(type==5u) return vec3(1.00, 0.90, 0.22); // 萤火虫暖黄
+    if(type==6u) return vec3(0.96, 0.97, 0.98); // 雪白
+    if(type==7u) return vec3(0.90, 0.92, 0.94); // 近无色水
+    if(type==8u) return vec3(0.93, 0.94, 0.95);
+    if(type==9u) return vec3(1.00, 0.97, 0.88); // 暖白电
+    if(type==10u) return vec3(1.00, 0.42, 0.06); // 火橙
+    if(type==11u) return vec3(0.96, 0.98, 1.00); // 洁白汽 (非脏灰)
+    if(type==12u) return vec3(0.22, 0.20, 0.18); // 暖灰烟
+    if(type==13u) return vec3(1.00, 0.82, 0.35); // 烟花 (随机时由 emit 烘焙每发独立色)
+    if(type==14u) return vec3(0.22, 0.42, 0.58); // 水花青玻璃
+    if(type==15u) return vec3(0.18, 0.38, 0.54); // 水波青玻璃
+    if(type==0u) return vec3(0.35, 0.55, 0.12);
+    if(type==1u) return vec3(0.95, 0.45, 0.55);
+    return vec3(1.0);
+}
+void main(){
+    // GPU-driven: 实例→压缩后的活粒子索引 (compact CS 每帧生成)
+    int vi=gl_VertexID;
+    int pi=int(bbIdx[gl_InstanceID]);
+    // v58: bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
+    if(pi==int(0xffffffff)){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vType=99u;vAtlasColor=0;vBillRs=1.0;return;
+    }
+    int base=pi*24;
+    vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
+    // 视角: 绕 X 旋转 Y/Z — 俯视把高度压进景深, 仰视抬升画面高度感
+    {
+        float t=clamp(uViewAngle,0.0,1.0);
+        float pitchCam=(t<0.5)?mix(1.10,0.0,t*2.0):mix(0.0,-0.50,(t-0.5)*2.0);
+        float ca=cos(pitchCam), sa=sin(pitchCam);
+        float y2=pos.y*ca - pos.z*sa;
+        float z2=pos.y*sa + pos.z*ca;
+        pos=vec3(pos.x, y2, z2);
+    }
+    float size=particleData[base+3];
+    float life=particleData[base+7];
+    float roll=particleData[base+8],pitch=particleData[base+9];
+    float initLife=particleData[base+10];
+    float typeF=particleData[base+16];
+    float texIdxF=particleData[base+17];
+    float hue=particleData[base+18],lit=particleData[base+19];
+    float alpha=particleData[base+20];
+    float seed=particleData[base+13];
+    vSeed=seed;
+    vSplash=particleData[base+23]; // extra.w: rain splash phase
+
+    if(life<=0.0){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vType=99u;vAtlasColor=0;vBillRs=1.0;return;}
+    uint type=uint(typeF);
+    vType=type;
+    vAtlasColor=0;
+    // 烟花零尺寸: 不画
+    if(type==13u && size < 0.5){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
+    }
+    // 禁止billboard: 叶/瓣/纸 + 体积天气 + 昆虫(mesh路径); 雪花6/闪电9/火焰10 走 billboard
+    if(type<=3u || (type>=7u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u || type==16u){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
+    }
+    // additive 仅火星/萤火虫; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
+    // 昆虫(type=16)走mesh路径, 不渲染billboard (含Pass 2b additive)
+    if(uSkipMeshTypes==2 && !(type==4u||type==5u||type==13u)){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
+    }
+    if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==13u||type==16u)){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
+    }
+    float depthF=1.0+pos.z*0.001;
+    float screenScale = uScreenSize.y / 1080.0;
+    float rs=max(size,2.0)*depthF*screenScale;
+    // 星尘粒子(texIdx=42): 随z变化大小 (近=9px, 远=5px)
+    if(type==4u && int(texIdxF)==42){
+        float zNorm = clamp(pos.z * 0.001 + 0.5, 0.0, 1.0);
+        rs = mix(2.5, 4.5, zNorm);
+    }
+    // 火焰: 固定画布倍率; 风偏改 VS 顶点剪切 (禁放大空画布→竖直面片/裁切乱模)
+    if(type==10u) rs *= 2.4;
+    if(type==11u||type==12u) rs *= 2.35;
+    // 闪电段: 可见粗细 (大小由 CS boltScale 决定)
+    if(type==9u) rs *= 1.05;
+    if(type==6u){
+        // 雪花 billboard: size = 1080p 下半宽像素 (与 UI「大小」1:1)
+        // 蓬松度轻微改尺寸 — 与旧 mesh 路径 sizeMul 一致; 禁止额外 1.85 放大
+        float fluff=clamp(uTypeVfx[6].x,0.0,1.5);
+        rs *= mix(0.85,1.25,fluff/1.5);
+    }
+    if(type==8u) rs *= 1.55;
+    if(type==7u && vSplash > 0.5) rs *= 2.4;
+    if(type==14u) rs *= 0.69; // 原 2.3, 减小70%
+    if(type==15u) rs *= 2.6;
+    float flipSY=max(abs(cos(pitch)),0.05);
+    float flipS=cos(pitch);
+    vec2 off=qo[vi];
+    float c=cos(roll),s=sin(roll);
+    vec2 rot=vec2(off.x*c-off.y*s,off.x*s+off.y*c);
+    // 雨滴: 沿速度方向拉长 (UE Niagara 式 streak)
+    if(type==7u && vSplash < 0.5){
+        vec2 vel2 = vec2(particleData[base+4], particleData[base+5]);
+        float vlen = length(vel2);
+        if(vlen > 1.0){
+            vec2 dir = vel2 / vlen;
+            vec2 perp = vec2(-dir.y, dir.x);
+            float streak = 2.2 + 3.5 * clamp(vlen / 200.0, 0.0, 1.0);
+            rot = off.x * perp * 0.62 + off.y * dir * streak * 0.5;
+        }
+    }
+    if(type==13u){
+        // 原版 Points: size 驱动点径; 头部(flair)再 ×1.5
+        float phase = vSplash;
+        flipSY = 1.0;
+        rot = vec2(off.x, off.y);
+        float mul = 0.22;
+        if(phase < 0.5) mul = 0.24 * 0.6;       // shell 主体×0.6
+        else if(phase < 1.5) mul = 0.30 * 0.6;  // flair 主体×0.6
+        else if(phase > 2.4) mul = 0.28;        // crackle (含末期 2.6 和盘龙定制 2.5)
+        else {
+            // 普通拖尾×0.5; 曳尾滑条仍影响点径
+            float tw = clamp(uFwTrail, 0.0, 1.5);
+            mul = 0.28 * (0.70 + tw * 0.55) * 0.5;
+        }
+        float szMin = (phase > 1.5 && phase < 2.4) ? 2.5 : 2.5;
+        float szPx = max(size * mul * screenScale, szMin);
+        rs = clamp(szPx, szMin, 63.0);
+    }
+    if(type==9u){
+        // 正方形画布: 电弧外形 100% 由 FS SDF 决定, 禁拉成长条面片拼接
+        rot = vec2(off.x, off.y);
+        flipSY = 1.0;
+        rs *= 3.2; // 正方形画布容纳整弧, 外形纯 FS
+    }
+    if(type==10u){
+        // 火舌: UV 保持直立; 顶点按 tipW 剪切成平行四边形 (根不动、顶随风)
+        // 歪斜幅度 ∝ 环境风 × 风感度 (CS 禁平移, 视觉歪斜全在此)
+        rot = vec2(off.x, off.y);
+        flipSY = 1.0;
+        float tipT = clamp((off.y + 1.0) * 0.5, 0.0, 1.0);
+        float tipW = tipT * tipT;
+        // wind=16 时 tip 侧移约 2.4 半宽 (~50°); 再乘风感度 0~1
+        // 顺风倾斜: 9点风(-X)→左偏, 3点风(+X)→右偏 (禁对 X 取反)
+        float leanK = 2.4 * clamp(uFireWindFactor, 0.0, 1.0);
+        rot.x += (uEnvWind.x / 16.0) * leanK * tipW;
+        rot.y += (uEnvWind.y / 16.0) * leanK * tipW;
+    }
+    vec2 po=rot*vec2(rs,rs*flipSY);
+    vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);
+    float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
+    gl_Position=vec4(ndc,depthNDC*2.0-1.0,1.0);
+    vBillRs = max(rs, 1.0);
+    vUV=qu[vi];
+    vLifeRatio=life/max(initLife,0.001); vFlipScale=flipS;
+    if(hue < 0.0){
+        // 随机模型: 经典色 + 标记用贴图色 (绝不用 (-1,1,1) 伪青蓝!)
+        // 烟花随机色已在 Emit 按 fireworks-master 烘焙进 typeColor (正 hue), 不应再走此分支
+        vAtlasColor = 1;
+        vColor = vec4(typeClassicRGB(type), alpha);
+    } else {
+    float satOverride = fract(hue);
+    float hueInt = floor(hue);
+    hue = hueInt;
+    float sat=0.8;
+    if(type==0u)sat=0.7; else if(type==1u)sat=0.8; else if(type==2u)sat=0.22;
+    else if(type==3u)sat=0.12; else if(type==4u)sat=0.95; else if(type==5u)sat=0.95;
+    else if(type==6u)sat=0.0; else if(type==7u)sat=0.04; else if(type==8u)sat=0.03;
+    else if(type==9u)sat=0.85; else if(type==10u)sat=0.95; else if(type==11u)sat=0.04;
+    else if(type==12u)sat=0.08; else if(type==13u)sat=0.99;
+    if(satOverride > 0.001) sat = satOverride;
+    float litUse=lit;
+    if((type==11u||type==12u) && sat>0.04) litUse=min(lit, 0.78);
+    // 烟花: 银白保留; 彩色完整尊重粒子 H/S/L (非随机自定义主体色)
+    if(type==13u){
+        bool isSilver = (satOverride < 0.22 && lit > 0.82) || (sat < 0.22 && lit > 0.82);
+        if(isSilver){ sat = 0.0; litUse = max(lit, 0.94); }
+    }
+    float h=hue/360.0;
+    float C=(1.0-abs(2.0*litUse-1.0))*sat;
+    float X=C*(1.0-abs(mod(h*6.0,2.0)-1.0));
+    float M=litUse-C*0.5;
+    vec3 rgb;
+    if(h<1.0/6.0)rgb=vec3(C,X,0);else if(h<2.0/6.0)rgb=vec3(X,C,0);
+    else if(h<3.0/6.0)rgb=vec3(0,C,X);else if(h<4.0/6.0)rgb=vec3(0,X,C);
+    else if(h<5.0/6.0)rgb=vec3(X,0,C);else rgb=vec3(C,0,X);
+    rgb+=M;
+    if(type==13u){
+        // 彩色归一保色相; 银白保持近白 RGB (勿 /peak 改变)
+        bool isSilver = (max(rgb.r,max(rgb.g,rgb.b)) - min(rgb.r,min(rgb.g,rgb.b))) < 0.12;
+        if(!isSilver){
+            float peak = max(rgb.r, max(rgb.g, rgb.b));
+            if(peak > 1e-4) rgb = rgb / peak;
+        } else {
+            rgb = vec3(1.0); // 原版 r||1 银星
+        }
+        vColor = vec4(rgb, alpha);
+    } else {
+        vColor=vec4(rgb*(1.0+litUse*0.35),alpha);
+    }
+    }
+    vTexIdx=int(texIdxF);
+    vGlow=0.0;
+    if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
+    else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=1.0;
+    float blinkFreq = 0.0;
+    if(type==4u) blinkFreq=3.0;
+    else if(type==5u) blinkFreq=1.5;
+    else if(type==9u) blinkFreq=5.5;
+    // Fire: 体积噪声自带闪烁, 不再用硬闪
+    else if(type==13u) blinkFreq=4.0;
+    if(blinkFreq > 0.5) {
+        float phase = fract(sin(seed * 0.013) * 43758.5453) * 6.2831853;
+        float t = uTime * 6.2831853;
+        float blinkRaw = sin(blinkFreq * t + phase) * 0.6 + sin(blinkFreq * 2.7 * t + phase * 1.3) * 0.4;
+        vBlink = 0.3 + 0.7 * (0.5 + 0.5 * blinkRaw);
+    } else {
+        vBlink = 1.0;
+    }
+}

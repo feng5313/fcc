@@ -103,6 +103,9 @@ bool initGPU();
 /// 仅预编译 softbody HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。
 int precompileShaders();
 
+/// #1632: 热重载 — 重编全部CS(缓冲保留); 失败保留旧shader。主线程调用。
+bool reloadShadersGPU();
+
 /// 上传粒子数据到GPU（rebuild时调用）
 void uploadParticles(const GPUParticleInit *particles, int count, int gridDiv,
                      int physDiv, bool fullMeshMode);

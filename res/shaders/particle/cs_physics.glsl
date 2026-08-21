@@ -1,0 +1,1435 @@
+#version 430 core
+layout(local_size_x = 64) in;
+
+struct Particle {
+    vec4 posSize; vec4 velLife; vec4 rotation; vec4 angVel; vec4 typeColor; vec4 extra;
+};
+layout(std430, binding = 0) coherent buffer ParticleBuffer { Particle particles[]; };
+layout(std430, binding = 1) coherent buffer FreeList { uint freeIndices[]; };
+layout(std430, binding = 2) coherent buffer Counters {
+    uint freeCount; uint aliveCount; uint emitterAlive[32]; uint fwSfx[4]; uint fwRing;
+    uint fwKindAlive[10]; // 烟花随机: 各模型变体(0..9)当前壳/占位场数
+    uint dbgDustTry;   // DEBUG: 星尘尝试次数
+    uint dbgDustOk;    // DEBUG: 星尘成功次数
+    uint dbgDustFail;  // DEBUG: 星尘fwAllocChild失败次数
+};
+
+layout(std140) uniform Env {
+    vec4 uWindBase, uWindParams, uGround, uBoundsMin, uBoundsMax, uFrameParams;
+    vec4 uCollision;
+    vec4 uCollision2;
+    vec4 uTypePhysics[17];
+    vec4 uTypeMass[5]; // per-type mass: uTypeMass[type/4][type%4], 0=极轻(高阻力悬浮)
+    vec4 uTypeBuoyancy[5]; // per-type buoyancy: 正=上升(px/s²)
+    vec4 uBreezeWind; // 微风风力基础向量 xyz (与面板风分离; 雨/云雾免疫)
+    vec4 uAirwaveWind; // 声浪风力基础向量 xyz (与面板风分离; 雨/云雾免疫)
+    vec4 uTypeWindScale[9]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4 — 17 types need 9 vec4
+    vec4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
+};
+uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
+uniform int uTestFlags;        // auto-test调试标志: bit1=关闭身体(仅翅膀)
+
+// 烟花子粒子 — 对齐 fireworks-master ParticlePool 环形覆盖:
+// 1) freeList (陈旧活槽丢弃清堵, 不回滚 freeCount); 2) 覆盖 1.5<phase<2.9 拖尾/crackle。
+// 禁抢壳弹/爆星/配额占位(phase≥3); 禁占已在 freeList 的死槽 (双重分配会瞬灭)。
+// 环抢范围=span(=物理CS扫描窗口): 保证活粒子索引恒<span → 渲染/物理无需满池实例化
+// (满池1M实例×昆虫mesh数千顶点会GPU饱和; 见 csRange 计算)
+bool fwAllocChild(out uint ti){
+    uint maxP = uint(uMaxParticlesPhys);
+    uint span = max(uint(uFrameParams.y), 512u); // 物理CS窗口=本帧csRange
+    for(int t = 0; t < 8; t++){
+        uint pf = atomicAdd(freeCount, 0xFFFFFFFFu);
+        if(pf == 0u || pf > maxP){ atomicAdd(freeCount, 1u); break; }
+        uint cand = freeIndices[pf - 1u];
+        if(cand < span && particles[cand].velLife.w <= 0.0){ ti = cand; return true; }
+        // 陈旧条目: 已消耗, 不 restore (清堵)
+    }
+    uint base = atomicAdd(fwRing, 1u);
+    for(int k = 0; k < 64; k++){
+        uint cand = (base + uint(k) * 40503u + base * 2654435761u) % span;
+        float lf = particles[cand].velLife.w;
+        if(lf <= 0.0) continue;
+        // 仅抢拖尾/crackle; 绝抢 phase≥3 配额占位 (否则 emitterAlive 泄漏→停发)
+        if(uint(particles[cand].typeColor.x) == 13u){
+            float pw = particles[cand].extra.w;
+            if(pw > 1.5 && pw < 2.9){ ti = cand; return true; }
+        }
+    }
+    return false;
+}
+uniform sampler2D uCollisionTex;
+uniform float uHasSceneBg; // 1=背景已上传, 可供暗部亮度采样
+// per-type 像素碰撞标志: 17 types packed in 5 vec4 (4 types each)
+// uTypePixelCollision[type/4][type%4]: 1.0=启用像素碰撞, 0.0=禁用
+uniform vec4 uTypePixelCollision[5];
+
+vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
+float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
+float fbm3(vec3 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*perlin3D(p);p*=2.0;a*=0.5;}return v;}
+// 闪电路径点: t∈[0,1] 沿电弧延伸; 随 time 抖动 (CS 链式粒子)
+vec3 boltPathPoint(vec3 root, float t, float seed, float time, int sv, float jag, float lenPx){
+    vec3 p;
+    if(sv==2){
+        // 云间横闪
+        p = root + vec3(mix(-lenPx, lenPx, t),
+                        (fract(seed*0.13)-0.5)*40.0 + sin(t*6.0+time*8.0)*18.0*jag,
+                        (fract(seed*0.27)-0.5)*50.0);
+    } else if(sv==4){
+        // 面闪: 扇形网格
+        float row = floor(t*6.0);
+        float col = fract(t*6.0);
+        p = root + vec3((col-0.5)*lenPx*1.35,
+                        (0.55-row/6.0)*lenPx*0.95,
+                        sin(time*6.0+col*5.0+row)*28.0*jag);
+    } else if(sv==7){
+        // 球闪: 螺旋绕核
+        float ang = t*12.566 + time*4.5 + seed*0.01;
+        float rr = lenPx*0.18*(0.35+0.65*sin(t*3.14159));
+        p = root + vec3(cos(ang)*rr, (t-0.5)*lenPx*0.55, sin(ang)*rr);
+    } else {
+        // 云地类: 顶→底延伸
+        float drop = lenPx * (0.85 + 0.35*float(sv==1||sv==9));
+        p = root + vec3((fract(seed*0.07)-0.5)*lenPx*0.12*jag,
+                        mix(drop*0.15, -drop, t),
+                        (fract(seed*0.19)-0.5)*lenPx*0.10*jag);
+    }
+    float w1 = sin(t*14.0 + time*28.0 + seed)*jag*lenPx*0.08;
+    float w2 = cos(t*11.0 - time*22.0 + seed*1.7)*jag*lenPx*0.06;
+    float w3 = sin(t*17.0 + time*31.0 + seed*0.5)*jag*lenPx*0.07;
+    if(sv==2) p += vec3(0.0, w1, w2);
+    else if(sv==4) p += vec3(w1*0.4, w2*0.3, w3);
+    else if(sv==7) p += vec3(w1*0.3, w2*0.2, w3*0.3);
+    else p += vec3(w1, w2*0.25, w3);
+    return p;
+}
+
+void main(){
+    uint idx=gl_GlobalInvocationID.x;
+    if(idx>=uint(uFrameParams.y))return;
+    Particle p=particles[idx];
+    if(p.velLife.w<=0.0){
+        // === 孤儿粒子回收 (self-healing) ===
+        // rotation.z(initLife) > 0 表示待回收。必须先写回清空标记, 再入 freeList —
+        // 若先入栈再写回, 同帧 spawn 复用后会被本线程死态覆盖并丢槽。
+        if(p.rotation.z>0.0){
+            if(p.extra.z>0.5){
+                uint emId=uint(p.extra.y);
+                if(emId<32u){
+                    uint old=atomicAdd(emitterAlive[emId],0xFFFFFFFFu);
+                    if(old==0u)atomicAdd(emitterAlive[emId],1u);
+                }
+                // 烟花壳/配额占位消亡: 归还随机种类计数 (TEX_FW_BASE=132)
+                if(uint(p.typeColor.x)==13u){
+                    uint vk=uint(clamp(p.typeColor.y-132.0,0.0,9.0));
+                    uint ok=atomicAdd(fwKindAlive[vk],0xFFFFFFFFu);
+                    if(ok==0u)atomicAdd(fwKindAlive[vk],1u);
+                }
+                p.extra.z=0.0;
+            }
+            p.rotation.z=0.0;
+            particles[idx]=p;
+            memoryBarrier();
+            uint slot=atomicAdd(freeCount,1);
+            if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
+        }
+        return;
+    }
+
+    float dt=uFrameParams.x;
+    float time=uWindParams.z;
+    uint type=uint(p.typeColor.x);
+    float seed=p.angVel.y;
+    float shapeParam=p.angVel.z;
+    vec3 pos=p.posSize.xyz; vec3 vel=p.velLife.xyz;
+    float life=p.velLife.w, initLife=p.rotation.z, size=p.posSize.w;
+    float roll=p.rotation.x, pitch=p.rotation.y;
+    float rollVel=p.rotation.w, pitchVel=p.angVel.x, yawVel=p.angVel.w;
+
+    // 独立水花/水波: 贴在发射高度, 禁止每帧钉死到 groundY(否则永远沉底全屏闪)
+    if(type==14u || type==15u){
+        vel.y = 0.0;
+        pitchVel = 0.0; rollVel = 0.0;
+    }
+
+    // === 类型物理参数 ===
+    vec4 tp = uTypePhysics[min(type, 16u)];
+    float gravity = tp.x;       // 980 px/s² (统一常量, CPU端 9.8×100)
+    float typeBounce = tp.y;    // 类型反弹系数 (冰雹等); 烟花复用=曳尾密度
+    float windFactor = tp.z;
+    float turbFactor = tp.w;
+    // 烟花: UI「大小」→爆星寿命系数 (turb 槽复用); 禁用统一物理
+    float fwStarLifeScale = 1.0;
+    if(type==13u){
+        fwStarLifeScale = clamp(tp.w, 0.0, 3.0);
+        gravity = 0.0; windFactor = 0.0; turbFactor = 0.0;
+    }
+    // 闪电段/领袖: 无重力, 纯 CS 路径延伸
+    if(type==9u){
+        gravity = 0.0;
+        windFactor = 0.0;
+        turbFactor = 0.0;
+    }
+    // 火焰: 禁风场平移 (歪斜=VS×风感度; 分离=发射域∝风感度)
+    if(type==10u){
+        windFactor = 0.0;
+        turbFactor *= 0.15;
+    }
+    // 昆虫: 漂浮飞行 (mass=0 → 无重力, 自由飞舞)
+    if(type==16u){
+        gravity = 0.0;
+    }
+    // drag 从 mass 推导
+
+    // === 每粒子随机参数 ===
+    float seedA = fract(sin(seed * 0.013) * 43758.5453);
+    float seedB = fract(sin(seed * 0.0291) * 16384.0 + 0.5);
+    float seedC = fract(sin(seed * 0.0737) * 8192.0 + 0.3);
+    vec3 noiseOffset = vec3(seedA*500.0, seedB*500.0, seedC*500.0);
+
+    // === 统一物理模型: gravity=980常量, mass决定一切 ===
+    // mass > 0 → 下落 (重物)
+    // mass < 0 → 上升浮力 (火焰/蒸汽/烟雾)
+    // mass ≈ 0 → 漂浮 (蒲公英/萤火虫)
+    // 空气阻力 drag = AIR_CONST / max(|mass|, 0.3) → 轻=阻力大(慢), 重=阻力小(快)
+    // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / AIR_CONST)
+    // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / 0.06)
+    uint tIdx = min(type, 16u);
+    float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
+    float absMass = abs(baseMass);
+    float massInv;
+    if (absMass < 0.01) {
+        // 质量为0: 无重力, 高风感度, 自由漂浮
+        massInv = 5.0;
+        gravity = 0.0;
+    } else {
+        massInv = (1.0 / absMass) * (0.7 + seedB * 0.6);
+        // 负质量 = 浮力上升 (重力反向)
+        if (baseMass < 0.0) gravity = -gravity;
+    }
+    // 空气阻力系数: 从质量推导
+    // 质量为0的粒子(萤火虫/蒲公英): 极低阻力, 保持灵动飞舞
+    float drag;
+    if (absMass < 0.01) {
+        drag = 0.005;  // 萤火虫/蒲公英: 极低阻力→高速漂移→灵动飞舞
+    } else {
+        drag = 0.03 / max(absMass, 0.3);
+    }
+    // 冰雹/雨: turb 槽位已被 CPU 写成目标下落速度(px/s), 先取出再随机化真实湍流
+    float fallTargetPx = 0.0;
+    if(type==7u || type==8u){
+        fallTargetPx = clamp(turbFactor, 80.0, 3000.0);
+        turbFactor = (type==8u) ? 0.10 : 0.06;
+    }
+    gravity *= (0.8 + seedA * 0.4);
+    if(type!=7u && type!=8u && type!=9u)
+        turbFactor *= (0.6 + seedC * 0.8);
+
+    float speed=length(vel);
+    vec3 velDir=speed>0.01?vel/speed:vec3(0,-1,0);
+
+    // === 形状分类 ===
+    float aspectOrFlat = shapeParam;
+    bool isFlat = (type<=3u || type==6u) && aspectOrFlat > 0.1; // 仅叶/纸/雪; 冰雹实体禁止叶气动
+    bool isLight = (type<=2u || type==6u || type==7u); // Leaf/Petal/Dandelion/Snow/Rain: no bounce on ground
+    float aspect = shapeParam; // leaf=aspect ratio
+
+    // ================================================================
+    // 力计算
+    // ================================================================
+    vec3 accel = vec3(0);
+
+    // --- 屏幕尺度补偿: 4K屏幕上同样的绝对像素加速度视觉效果小7倍 ---
+    // 所有力按1080p基准归一化, 让物理效果在不同分辨率下视觉一致
+    float screenScale = max(uCollision.w, uCollision2.x) / 1080.0;
+
+    // --- 1. 重力 (统一980 px/s², 负质量自动反向=浮力上升) ---
+    accel.y -= gravity;
+    // buoyancy已废弃 — 统一用负质量实现上升
+
+    // --- 2. 风场(3D Perlin) ---
+    vec3 wp = pos*uWindParams.x + vec3(0, time*uWindParams.y, 0) + noiseOffset*0.1;
+    vec3 wn = vec3(perlin3D(wp), perlin3D(wp+vec3(100)), perlin3D(wp+vec3(200)));
+    vec3 windForce = (uWindBase.xyz*100.0 + wn*uWindBase.w*50.0*turbFactor) * windFactor;
+    // 微风/声浪风力: per-type系数(uTypeWindScale)控制各emitter的响应倍率
+    // 所有粒子类型都受微风/声浪影响 (系数为0时自然不受力)
+    // 注意: 不乘windFactor — windFactor只控制基础Perlin风场;
+    //       微风/声浪系数本身就是per-type的独立控制, 不应被windFactor=0的类型(火/闪电/烟花)屏蔽
+    // 注意2: 外部风力(微风/声浪)不乘massInv, 用与风力值匹配的固定系数;
+    //        质量0的昆虫(massInv=5)不能被放大, 质量5的落叶(massInv=0.2)也不能被缩小
+    {
+        // uTypeWindScale: 2 types per vec4, [breezeScale, airwaveScale, ...]
+        uint pairIdx = (type % 2u) * 2u;
+        float breezeScale = uTypeWindScale[type/2u][pairIdx];
+        float airwaveScale = uTypeWindScale[type/2u][pairIdx + 1u];
+        // 微风力: 直接施加, 不经massInv, 系数含100放大
+        windForce += uBreezeWind.xyz * breezeScale * 100.0;
+        // 声浪力: 直接施加, 不经massInv, 系数含100放大
+        windForce += uAirwaveWind.xyz * airwaveScale * 100.0;
+    }
+    accel += windForce;
+
+    // --- 3. 多尺度湍流飘移 (v4: 大幅增强, 加入阵风和多层频率) ---
+    // 三层频率叠加:
+    //   低频: 阵风事件(2-5s周期), 改变整体飘移方向 → 大幅S形轨迹
+    //   中频: 可见飘动(0.5-1s周期), 产生曲线飘落路径
+    //   高频: 细微抖动(0.1-0.2s周期), 翅膀般颤动
+    float turbUI = max(uWindBase.w, 0.2);
+    
+    // 低频: 阵风方向变化 (每粒子不同相位)
+    vec3 gustDir = vec3(
+        perlin3D(vec3(seed*0.1, time*0.3, 0.0) + noiseOffset*0.01),
+        perlin3D(vec3(seed*0.1, time*0.3, 50.0) + noiseOffset*0.01) * 0.2,
+        perlin3D(vec3(seed*0.1, time*0.3, 100.0) + noiseOffset*0.01) * 0.5
+    );
+    
+    // 中频: 可见飘移
+    vec3 dp = pos*0.015 + noiseOffset + vec3(time*2.5, -time*1.5, time*1.2);
+    vec3 driftForce = vec3(
+        fbm3(dp),
+        fbm3(dp + vec3(17.3, 0, 0)),
+        fbm3(dp + vec3(0, 0, 43.7)) * 0.4
+    );
+    
+    // 高频: 细微颤动 (仅轻粒子)
+    vec3 dp2 = pos*0.05 + noiseOffset*2.0 + vec3(time*12.0, -time*8.0, time*6.0);
+    vec3 jitter = vec3(
+        perlin3D(dp2),
+        perlin3D(dp2 + vec3(5.0, 0, 0)),
+        perlin3D(dp2 + vec3(0, 0, 13.0))
+    );
+    
+    // 合并三层: 低频0.6 + 中频1.0 + 高频0.3
+    vec3 totalDrift = gustDir * 0.6 + driftForce + jitter * 0.3;
+    
+    // 飘移强度: 对轻粒子大幅增强(下落速度的80-150%), 屏幕尺度补偿
+    float driftMag = abs(gravity) * 1.2 * max(turbFactor, 0.3) * turbUI * massInv * screenScale;
+    if(abs(gravity) < 1.0) driftMag = 150.0 * turbFactor * turbUI * massInv * screenScale;
+    // 萤火虫与落叶同套 2D 飘移 (压 Y); 仅略抬 Z 分量做前后景深, 禁止另写 wander/dart
+    totalDrift.y *= 0.2;
+    if(type==5u) totalDrift.z *= 1.35;
+    // 昆虫: Z飘移增强(更多前后景深飞舞感)
+    if(type==16u) totalDrift.z *= 1.4;
+    accel += totalDrift * driftMag;
+
+    // --- 3.5 昆虫鼠标交互力 ---
+    // attract参数: 正=吸引绕飞, 负=驱散; 绝对值0~1对应影响半径=图片宽度×|attract|/2
+    // 昆虫是活体自行飞行, 鼠标交互力与质量无关
+    if(type==16u){
+        vec2 mousePos = uMouse.xy;
+        float attract = uMouse.z;       // -1~1: 正=吸引绕飞, 负=驱散
+        float scatter = uMouse.w;       // 瞬时散开冲量
+        vec2 toMouse = mousePos - pos.xy;
+        float dist = length(toMouse);
+
+        // 影响半径: |attract| × 图片宽度/2
+        float imgW = uBoundsMax.x - uBoundsMin.x;
+        float influenceR = abs(attract) * imgW * 0.5;
+
+        if(dist > 1.0 && abs(attract) > 0.001 && dist < influenceR){
+            vec2 dir = toMouse / dist;  // 指向鼠标的单位向量
+            // falloff: 线性衰减(中心=1, 边缘=0), 不平方避免过度衰减
+            float falloff = 1.0 - dist / influenceR;
+
+            if(attract > 0.0){
+                // === 吸引(正值): 绕鼠标附近飞行, 不聚点 ===
+                float orbitR = mix(influenceR * 0.4, influenceR * 0.08, attract);
+                float radialError = dist - orbitR;
+                float radialForce = sign(radialError) * min(abs(radialError), 200.0) * 50.0 * attract * falloff;
+                vec2 tangent = vec2(-dir.y, dir.x);
+                float orbitSign = (fract(seed * 0.137) > 0.5) ? 1.0 : -1.0;
+                float tangentForce = attract * 8000.0 * falloff * orbitSign;
+                accel.xy += dir * radialForce + tangent * tangentForce;
+                accel.z += sin(time * 2.0 + seed * 0.1) * attract * 300.0 * falloff;
+            } else {
+                // === 驱散(负值): 远离鼠标 ===
+                float repelForce = attract * 15000.0 * falloff;
+                accel.xy += dir * repelForce;
+                accel.z += cos(time * 2.5 + seed * 0.2) * attract * 300.0 * falloff;
+            }
+        }
+
+        // === 散开冲量 (鼠标点击/声浪低音) ===
+        if(scatter > 0.01){
+            vec2 toM = mousePos - pos.xy;
+            float dist2 = length(toM);
+            float falloff2 = (dist2 > 1.0) ? 1.0 / (1.0 + dist2 * dist2 * 0.000002) : 1.0;
+            vec2 dir2 = (dist2 > 1.0) ? toM / dist2 : vec2(cos(seed*6.28), sin(seed*6.28));
+            accel.xy -= dir2 * scatter * 12000.0 * falloff2;
+            float zScatter = fract(seed * 0.731) * 2.0 - 1.0;
+            accel.z += zScatter * scatter * 6000.0 * falloff2;
+        }
+    }
+
+    // --- 4. 朝向相关阻力 (v3核心改进!) ---
+    // 对扁平粒子: pitch≈0(平展) → 迎风面积最大 → 高阻力 → 慢速下落
+    //             pitch≈π/2(竖立) → 迎风面积最小 → 低阻力 → 快速下落
+    // 这个振荡产生落叶特有的"快-慢-快-慢"间歇性下落模式
+    float dragK;
+    if(isFlat) {
+        float projArea = abs(cos(pitch)); // 投影面积: 1=平展, 0=竖立
+        // drag倍率: 平展=1.0, 竖立=0.12 → 终端速度比≈3:1
+        float dragMul = mix(1.0, 0.12, 1.0 - projArea*projArea);
+        dragK = drag * dragMul;
+    } else {
+        dragK = drag;
+    }
+    // 冰雹/雨: 速度滑条 = 终端下落速度 (v_t=sqrt(g/dragK))
+    if((type==7u || type==8u) && fallTargetPx > 1.0){
+        float gAbs = max(abs(gravity), 1.0);
+        dragK = gAbs / max(fallTargetPx * fallTargetPx, 100.0);
+        // 压横向飘移, 冰雹要砸下来不是飘
+        if(type==8u){ windFactor *= 0.25; }
+    }
+    // v46: 昆虫靠翅膀飞行, 不受空气阻力影响(活物自有动力)
+    if(type!=16u)
+        accel -= velDir * dragK * speed * speed;
+
+    // --- 5. 翻滚升力 (v4: 大幅增强!) ---
+    // 翻转的叶片产生侧向气动力 → 滑翔/蛇形轨迹效果
+    if(isFlat && speed > 5.0) {
+        float liftC = sin(pitch) * cos(pitch) * 2.0; // [-1,1], 45°时最大
+        vec2 perp = vec2(-velDir.y, velDir.x);
+        // 升力系数从0.15提高到0.5, 轻粒子升力更显著
+        float liftMag = speed * abs(liftC) * massInv * 0.5 * screenScale;
+        liftMag *= (0.5 + min(abs(pitchVel) * 0.1, 1.0));
+        accel.x += perp.x * liftMag * sign(liftC);
+        accel.y += perp.y * liftMag * sign(liftC);
+    }
+
+    // === 积分 ===
+    // 烟花走 fireworks-master 物理 (下方专用块), 跳过统一积分
+    if(type!=13u){
+        vel += accel*dt;
+        // v60: 云雾(11)/烟雾(12)风场/湍流/微风/声浪全部正常作用(统一积分);
+        //      失控漂移的根治在下方type块: vel.x有界clamp(平流封顶), 而非禁风力。
+        if(type==11u || type==12u){ vel.x = clamp(vel.x, -90.0, 90.0); }
+        // 冰雹/雨: 强力对齐到目标下落速度 (滑条即时可见, 非只改初速)
+        if((type==7u || type==8u) && fallTargetPx > 1.0){
+            float vyT = -fallTargetPx * (0.92 + 0.16*seedA);
+            vel.y = mix(vel.y, vyT, clamp(6.0*dt, 0.0, 1.0));
+            vel.xz *= max(0.0, 1.0 - 2.5*dt);
+        }
+        // 速度上限(防止异常)
+        float maxSpeed = 2000.0;
+        if(dot(vel,vel) > maxSpeed*maxSpeed) vel = normalize(vel)*maxSpeed;
+        pos += vel*dt;
+    }
+
+    // 视图跟随: 平移 + 绕图片中心缩放 (缩放漏跟会导致水花/水波相对画面偏移)
+    float viewScale = uWindParams.w;
+    if(abs(viewScale - 1.0) > 1e-4){
+        vec2 pivot = vec2(uBoundsMin.w, uBoundsMax.w);
+        pos.xy = pivot + (pos.xy - pivot) * viewScale;
+        // 贴地水体尺寸随图片等比, 避免位置对齐后外观脱节
+        if(type==14u || type==15u || (type==7u && p.extra.w > 0.5))
+            size = clamp(size * viewScale, 2.0, 400.0);
+    }
+    pos.xy += uFrameParams.zw;
+
+    // === v49: 昆虫3D飞行物理 — 目标驱动 + 物种特征 ===
+    // 需求来源(消息#5518/5620): 
+    //   目标驱动飞行! 目标随机且3-20秒变化! 不能原地转圈要绕圈转向!
+    //   蝶/蜂/甲虫头部45°朝上朝向飞行方向! 蜻蜓/豆娘身体与xz平面平行!
+    //   每种昆虫要符合其独特飞行特征! 不自转不随机翻转!
+    //
+    // 设计原理: 目标驱动为主(80%), 噪声微扰为辅(20%)
+    //   主力 = seek力(朝目标) → 绕圈转向(不会原地转圈, 因为有速度惯性)
+    //   辅力 = 微弱噪声(有机颤抖感, 不改变大方向)
+    //   物种差异 = 速度/转弯率/翅膀升力/悬停倾向
+    //
+    // CRITICAL: 积分步骤(vel+=accel*dt)已在上方执行, 此处飞行力需要二次积分
+    //           (vel += flightAccel*dt; pos += flightAccel*dt²/2)
+    if(type==16u){
+        vec3 basicAccel = accel;
+        float speedXY = length(vel.xy);
+        float speed3Dval = length(vel);
+        int isv = clamp(int(shapeParam + 0.5), 0, 9);
+        float flapPhase = fract(seed * 0.013) * 6.2832;
+
+        float speciesFreq[10] = float[10](
+            7.0, 8.0, 9.0, 7.5, 14.0, 6.0, 28.0, 30.0, 6.5, 12.0
+        );
+        float baseFreq = speciesFreq[isv];
+        float vfxA = uTypeBuoyancy[4].x;
+        float freqMul = 0.3 + vfxA * 1.4;
+        float wingFreq = baseFreq * freqMul;
+
+        // === 每粒子独特参数 ===
+        float activity = 0.5 + seedC * 1.0;  // 活跃度 0.5~1.5
+
+        // === 物种飞行特征参数 ===
+        // maxSpeed: 最大飞行速度(px/s) — 蜻蜓/豆娘最快, 甲虫最慢
+        float maxSpeed;
+        // seekForce: seek力度 — 决定转向快慢
+        float seekForce;
+        // flapLift: 翅膀拍动升力 — 蝶类大(漂浮), 蜻蜓小(高速)
+        float flapLiftCoef;
+        // hover: 悬停倾向 — 蜻蜓/豆娘高(定点悬停), 其他低
+        float hoverTend;
+
+        if(isv <= 3 || isv == 8 || isv == 9){
+            // 蝶类(0-3,8,9): 慢速漂浮, 大幅拍翅升力, 螺旋蜿蜒
+            maxSpeed = 120.0 + activity * 40.0;
+            seekForce = 250.0;
+            flapLiftCoef = 70.0;
+            hoverTend = 0.0;
+        } else if(isv == 4){
+            // 蜜蜂: 中速zigzag采蜜, 高频拍翅, 有方向性
+            maxSpeed = 180.0 + activity * 50.0;
+            seekForce = 400.0;
+            flapLiftCoef = 50.0;
+            hoverTend = 0.1;
+        } else if(isv == 5){
+            // 甲虫: 笨重直线, 低速, 弱升力
+            maxSpeed = 90.0 + activity * 30.0;
+            seekForce = 200.0;
+            flapLiftCoef = 30.0;
+            hoverTend = 0.0;
+        } else {
+            // 蜻蜓/豆娘(6,7): 高速悬停+突发冲刺
+            maxSpeed = 300.0 + activity * 80.0;
+            seekForce = 500.0;
+            flapLiftCoef = 35.0;
+            hoverTend = 0.7;  // 强悬停倾向
+        }
+
+        // === 目标驱动飞行 (核心!) ===
+        // 目标用seed+floor(time/period)确定性生成, 3-20秒周期
+        vec3 boundsCenter = (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5;
+        vec3 boundsExtent = (uBoundsMax.xyz - uBoundsMin.xyz) * 0.4;
+        float turnPeriod = 3.0 + fract(seed * 0.371) * 17.0;  // 3-20秒
+        float cycleId = floor(time / turnPeriod + seed * 0.01);
+        float ts1 = fract(sin(cycleId * 12.9898 + seed * 78.233) * 43758.5453);
+        float ts2 = fract(sin(cycleId * 93.989 + seed * 15.781) * 16384.0);
+        float ts3 = fract(sin(cycleId * 45.123 + seed * 31.717) * 8192.0);
+        vec3 target = boundsCenter + vec3(
+            (ts1 - 0.5) * 2.0 * boundsExtent.x,
+            (ts2 - 0.5) * 2.0 * boundsExtent.y,
+            (ts3 - 0.5) * 1.7 * boundsExtent.z  // Z范围扩大(1.7倍): 更多前后景深飞舞
+        );
+
+        // Seek: 朝目标方向施加力 (有速度惯性 → 自动绕圈转向, 不会原地转圈!)
+        vec3 toTarget = target - pos;
+        float distToTarget = length(toTarget);
+        if(distToTarget > 1.0){
+            vec3 seekDir = toTarget / distToTarget;
+            // 距离>100px全力, 近距离减弱(到达减速)
+            float distFactor = smoothstep(0.0, 100.0, distToTarget);
+            accel += seekDir * seekForce * distFactor * massInv;
+        }
+
+        // === 翅膀拍动升力 ===
+        // 蝶类(0-3,8,9): 高频sin产生浮动颠簸效果 (蝴蝶特有飞行姿态)
+        // 其他物种(蜜蜂/甲虫/蜻蜓/豆娘): 常数升力, 平稳飞行不颠簸
+        // 原因: 非蝶类wingFreq高(甲虫20Hz/蜜蜂30Hz), sin在60fps下严重走样
+        //   导致力在帧间剧烈跳变→整个昆虫(含鞘翅)高频抖动
+        float flapLift;
+        if(isv <= 3 || isv >= 8){
+            flapLift = max(0.0, sin(time * wingFreq + flapPhase)) * flapLiftCoef * massInv;
+        } else {
+            flapLift = flapLiftCoef * massInv * 0.5;  // 常数平均升力, 无振荡
+        }
+        accel.y += flapLift;
+
+        // === 悬停倾向 (蜻蜓/豆娘) ===
+        if(hoverTend > 0.01){
+            // 把速度拉回零 → 定点悬停效果
+            accel -= vel * hoverTend * 2.0 * massInv;
+        }
+
+        // === 有机微扰 (噪声, 占总体力的20%, 只增加自然感不改变大方向) ===
+        float tF = time * (0.5 + seedA * 0.5);
+        vec3 np = vec3(seed * 0.073, seed * 0.131, seed * 0.271);
+        // 低频蜿蜒 (3-8秒周期, 幅度小)
+        float wanderX = fbm3(np + vec3(tF * 0.2, 0, 0)) - 0.5;
+        float wanderY = fbm3(np + vec3(0, tF * 0.2, 0)) - 0.5;
+        float wanderZ = fbm3(np + vec3(0, 0, tF * 0.2)) - 0.5;
+        float wanderStrength = 40.0 * activity * massInv;
+        accel += vec3(wanderX, wanderY * 0.7, wanderZ * 0.9) * wanderStrength;
+
+        // 蜜蜂(isv==4)特有: 中频zigzag (采蜜飞行标志)
+        if(isv == 4){
+            float zigzagT = time * (3.0 + seedB * 2.0);
+            float zx = sin(zigzagT + seed * 10.0);
+            float zy = cos(zigzagT * 1.3 + seed * 5.0);
+            accel.xy += vec2(zx, zy) * 50.0 * activity * massInv;
+        }
+
+        // === 飞行力二次积分 ===
+        vec3 flightAccel = accel - basicAccel;
+        vel += flightAccel * dt;
+        pos += flightAccel * dt * dt * 0.5;
+
+        // 速度上限: per-species
+        float spd3D = length(vel);
+        if(spd3D > maxSpeed){ vel *= maxSpeed / spd3D; }
+
+        // === Banking roll: 转弯倾斜 ===
+        // 原理: 向心力方向倾斜 = 转弯内侧
+        // 数据来源: vel.xy当前速度方向 vs 上一帧(近似用toTarget方向)
+        {
+            float bankFactor = 0.0;
+            if(speedXY > 5.0 && distToTarget > 10.0){
+                // banking = 横向加速度方向 → 用toTarget与vel的叉积判断转弯方向
+                vec2 vDir = vel.xy / speedXY;
+                vec2 tDir = toTarget.xy / max(distToTarget, 1.0);
+                float cross = vDir.x * tDir.y - vDir.y * tDir.x;  // >0左转, <0右转
+                bankFactor = clamp(cross * 2.0, -0.35, 0.35);
+            }
+            // 蝶类叠加翅膀拍动摇摆 (甲虫isv==5除外: 鞘翅不振动, 笨重直线飞行)
+            if(isv <= 3 || isv == 4 || isv >= 8){
+                bankFactor += sin(time * wingFreq * 0.5 + flapPhase) * 0.06;
+            }
+            roll = bankFactor;
+        }
+        // pitch=0! heading的pitch由VS从vel计算
+        // CS的pitch变量必须清零, 否则发射初始值导致随机翻转!
+        pitch = 0.0;
+    }
+
+    // ================================================================
+    // 旋转力矩 (v4: 大幅增强随机性和混乱度)
+    // 加入随机方向突变: 每粒子不同频率+相位的噪声力矩
+    // 目标: 每片叶子/花瓣都有独特的翻滚节奏, 时快时慢, 方向随机变化
+    // ================================================================
+    float flutterFreq = 2.0 + seedA * 3.0 + seedB * 2.0;
+    float dynamicPress = speed * speed * 0.0002;
+    float pitchNoise = perlin3D(vec3(seed*0.1, time*0.8, pos.y*0.008) + noiseOffset*0.01);
+    float gustImpulse = perlin3D(vec3(seed*0.05, time*0.5, seed*0.3) + noiseOffset*0.02);
+
+    float aeroTorquePitch = 0.0;
+    float aeroTorqueRoll = 0.0;
+    float aeroTorqueYaw = 0.0;
+    // 贴地后禁止翻滚扭矩 (雪花等落地仍滚的根因)
+    bool grounded = (pos.y <= uGround.x + 0.75);
+
+    if(type<=1u) {
+        // === 叶子/花瓣: 翻滚(tumbling) + 随机突变 ===
+        float rotDir = pitchVel >= 0.0 ? 1.0 : -1.0;
+        if(abs(pitchVel) < 0.1) rotDir = (sin(seed*10.0) >= 0.0) ? 1.0 : -1.0;
+
+        if(aspect < 0.3) {
+            // 细长叶(柳/竹): 钟摆式yaw摆动, 像旗帜飘动
+            aeroTorqueYaw = sin(time * flutterFreq + seed*10.0) * 40.0
+                          + pitchNoise * turbFactor * 30.0
+                          + gustImpulse * 25.0;
+            aeroTorquePitch = sin(time * flutterFreq * 0.7 + seed*5.0) * 15.0
+                            + rotDir * dynamicPress * massInv * 0.3;
+            aeroTorqueRoll = perlin3D(vec3(seed*0.3, time*0.5, pos.x*0.01)) * 12.0;
+        } else {
+            // 宽叶/中等叶: autorotation翻滚 + 阵风扰动
+            aeroTorquePitch = rotDir * dynamicPress * massInv * 0.4
+                            + sin(time * flutterFreq + seed*8.0) * 35.0
+                            + pitchNoise * turbFactor * 25.0
+                            + gustImpulse * 30.0; // 阵风冲击: 随机改变翻滚速度
+            // yaw自旋 + 阵风
+            aeroTorqueYaw = sin(time * 1.5 + seed*8.0) * 12.0
+                          + gustImpulse * 8.0;
+            aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.4, pos.x*0.01)) * 12.0;
+        }
+    } else if(type==2u) {
+        // 蒲公英: 极轻, 缓慢摇摆 + 阵风
+        aeroTorquePitch = pitchNoise * turbFactor * 15.0 + sin(time*1.5+seed*5.0)*10.0
+                        + gustImpulse * 12.0;
+        aeroTorqueYaw = sin(time + seed*15.0) * 10.0 + gustImpulse * 8.0;
+        aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.3, pos.x*0.01)) * 8.0;
+    } else if(type==3u) {
+        // 纸片: 翻滚最明显 + 随机突变
+        float rotDir = pitchVel >= 0.0 ? 1.0 : -1.0;
+        if(abs(pitchVel) < 0.1) rotDir = (sin(seed*10.0) >= 0.0) ? 1.0 : -1.0;
+        aeroTorquePitch = rotDir * dynamicPress * massInv * 0.5
+                        + sin(time * flutterFreq * 1.5 + seed*8.0) * 45.0
+                        + gustImpulse * 35.0;
+        aeroTorqueYaw = sin(time * 2.0 + seed*8.0) * 8.0;
+    } else if(type==6u && !grounded) {
+        // 雪花翻滚: typeBounce 槽位复用为 vfxC (CPU写入); 贴地后停转
+        float tumble = clamp(typeBounce, 0.0, 1.5);
+        float tMul = 0.2 + tumble * 3.2;
+        float spinFreq = 0.6 + tumble * 5.0;
+        aeroTorquePitch = (pitchNoise * turbFactor * 10.0
+                         + sin(time * spinFreq + seed*8.0) * 28.0 * tumble
+                         + gustImpulse * (8.0 + 22.0 * tumble)) * tMul;
+        aeroTorqueRoll = (perlin3D(vec3(seed*0.2, time*(0.4+tumble), pos.x*0.01)) * (6.0+18.0*tumble)) * tMul;
+        aeroTorqueYaw = (sin(time * (0.5+tumble*3.0) + seed*15.0) * (6.0+16.0*tumble)) * tMul;
+    } else if(isFlat && !grounded) {
+        // 其他扁平粒子: 随机旋转 + 阵风
+        aeroTorquePitch = pitchNoise * turbFactor * 12.0 + gustImpulse * 15.0;
+        aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.3, pos.x*0.01)) * 8.0;
+        aeroTorqueYaw = sin(time * 0.8 + seed*15.0) * 8.0;
+    }
+
+    // 旋转积分 (闪电/烟花/昆虫自管旋转, 禁通用阻尼覆盖)
+    if(type!=9u && type!=13u && type!=16u){
+    if(type==6u && grounded){
+        // 雪花落地: 角速度清零 + 姿态冻结 (禁继续滚)
+        pitchVel = 0.0; rollVel = 0.0; yawVel = 0.0;
+    } else {
+    float pitchDamp = isFlat ? mix(0.86, 0.94, seedB) : 0.5;
+    pitchVel += aeroTorquePitch*dt; pitchVel *= pitchDamp;
+    // 限制最大角速度
+    pitchVel = clamp(pitchVel, -20.0, 20.0);
+    pitch += pitchVel*dt; pitch = mod(pitch+3.14159265, 6.2831853)-3.14159265;
+
+    float rollDamp = mix(0.90, 0.96, seedC);
+    rollVel += aeroTorqueRoll*dt; rollVel *= rollDamp; roll += rollVel*dt;
+
+    float yawDamp = mix(0.88, 0.95, seedA);
+    yawVel += aeroTorqueYaw*dt; yawVel *= yawDamp;
+    roll += yawVel*dt * 0.3; // yaw投影到billboard的roll上
+    }
+    }
+    // === 寿命 ===
+    life -= dt;
+
+    // === 地面碰撞 (真实物理响应驱动后续体积相位) ===
+    // 雨配套假水花: 非水面区域 FS 绘制; 水面 mask 内避让 (DX 真水波), 可同屏共存
+    // mesh 雨丝碰地即灭, 避免错误 mesh 相位
+    float groundY = uGround.x;
+    // 烟花自管物理/寿命, 禁地面阻尼毁掉 rollVel(gravity)/pitchVel(decay)
+    if(type!=13u){
+    if(type==7u){
+        if(pos.y < groundY){
+            pos.y = groundY;
+            life = 0.0;
+            p.extra.w = 0.0;
+            vel = vec3(0.0);
+        }
+    } else if(pos.y < groundY) {
+        pos.y = groundY;
+        if(type==14u || type==15u) {
+            // 独立水花/水波: 保持发射 Y, 仅阻尼水平扩散 (位置模式必须生效)
+            vel.y = 0.0;
+            vel.xz *= max(0.0, 1.0 - 4.0*dt);
+            if(type==15u) vel = vec3(0.0);
+        } else if(isLight) {
+            // 轻粒子(叶/花瓣/蒲公英/雪): 柔和着陆, 不弹跳; 雪花彻底停转
+            vel = vec3(vel.x*0.05, 0.0, vel.z*0.05);
+            pitchVel = 0.0; rollVel = 0.0; yawVel = 0.0;
+            if(type==6u) vel = vec3(0.0);
+            life -= dt * 4.0; // 快速消亡
+        } else {
+            // 冰雹等: 优先类型 bounce, 否则全局地面 bounce
+            float groundBounce = max(typeBounce, uGround.y);
+            if(groundBounce > 0.0) {
+                vel.y = -vel.y * groundBounce;
+                vel.x *= 0.55 + 0.2*groundBounce;
+                vel.z *= 0.55 + 0.2*groundBounce;
+                pitchVel *= 0.35; rollVel *= 0.35;
+                // 撞击强度供体积着色
+                shapeParam = max(shapeParam, clamp(abs(vel.y)/300.0, 0.1, 2.0));
+            } else {
+                vel = vec3(0);
+            }
+            life -= dt * 2.5;
+        }
+    }
+    } // type!=13u ground
+    // === 火焰/蒸汽/烟雾: 轻膨胀 + 严禁冲向镜头 ===
+    bool isVolWx = ((type>=7u && type<=12u) && type!=8u && type!=9u) || type==14u || type==15u;
+    if(isVolWx){
+        vel.z = clamp(vel.z, -22.0, 22.0);
+        pos.z = clamp(pos.z, -80.0, 80.0);
+    }
+    if((type==10u || type==11u || type==12u) && life > 0.0 && initLife > 1e-4){
+        float age = clamp(1.0 - life/initLife, 0.0, 1.0);
+        float rise = max(vel.y, 0.0);
+        if(type==12u){
+            // === v58 升腾烟系物理: 3水蒸气/3热雾/4烟 ===
+            // uTypeBuoyancy[3].x=「升腾速度」vfxC(0~10), .y=「扩散速度」vfxB(0~3) (CPU ensureUBO传入)
+            float riseCtrl = clamp(uTypeBuoyancy[3].x, 0.0, 10.0);
+            float growCtrl = clamp(uTypeBuoyancy[3].y, 0.0, 3.0);
+            float svS = clamp(p.typeColor.y - 122.0, 0.0, 9.0); // 烟模型variant(TEX_SMOKE_BASE=122)
+            // per-variant 基准升速(px/s): 水蒸气快升, 热雾缓涌, 烟居中
+            float vBase = 62.0;
+            if(svS < 0.5)       vBase = 88.0; // 沸腾水汽
+            else if(svS < 1.5)  vBase = 62.0; // 温泉水汽
+            else if(svS < 2.5)  vBase = 96.0; // 蒸汽熨斗
+            else if(svS < 3.5)  vBase = 34.0; // 桑拿热雾
+            else if(svS < 4.5)  vBase = 28.0; // 温泉热雾
+            else if(svS < 5.5)  vBase = 24.0; // 火山酸雾
+            else if(svS < 6.5)  vBase = 58.0; // 炊烟袅袅
+            else if(svS < 7.5)  vBase = 42.0; // 浓密黑烟
+            else if(svS < 8.5)  vBase = 66.0; // 香炉青烟
+            else                vBase = 30.0; // 蜡烛余烟
+            // 升腾滑条映射: 0→0×, 2.0(默认)→1×, 10→4.6× (幂曲线, 低段细腻)
+            // riseMul = (x/2.0)^1.35, x=2→1.0, x=10→4.6
+            float riseMul = pow(max(riseCtrl,0.0) / 2.0, 1.35);
+            // 上升包络: 年轻直冲, 高空升速衰减(烟团摊开变慢)
+            float vProf = mix(1.0, 0.45, smoothstep(0.35, 0.95, age));
+            // 一阶惯性趋近目标升速 (时间常数≈0.8s, 拖动滑条平滑变速不跳变)
+            vel.y += (vBase * riseMul * vProf - vel.y) * min(dt * 1.25, 1.0);
+            vel.y = clamp(vel.y, 0.0, 400.0);
+            // v60横向: 风场/微风/声浪/湍流正常作用(积分点已加速); 此处叠加零均值perlin蛇形
+            // (真实烟柱S形升腾, 每帧随机方向不累积净漂移), 最终平流有界clamp→风可见但绝失控速飞移
+            vel.x += perlin3D(vec3(seed*0.037, time*0.6, 7.7)) * 26.0 * dt;
+            vel.x = clamp(vel.x, -85.0, 85.0);
+            vel.z = 0.0;
+            // 扩散生长: 滑条 0→5%/s, 3→130%/s; 随年龄加速 (烟囱口窄, 高处摊开)
+            float growRate = mix(0.05, 1.30, growCtrl / 3.0) * (0.45 + 0.55*age);
+            size = min(size * (1.0 + dt * growRate), 1000.0);
+            shapeParam = clamp(age + rise*0.001, 0.0, 1.5);
+        } else {
+            // 烟/雾尺寸膨胀交给 FS lifeGate/grow; 物理侧只轻微胀
+            float expandRate = (type==10u) ? 0.35 : 0.025; // 云雾几乎不胀, 形态靠噪声
+            float sizeMax = (type==10u) ? 160.0 : 1000.0;
+            size = min(size * (1.0 + dt * expandRate * (0.15 + 0.4*age)), sizeMax);
+            if(type==11u){
+                // v60横向: 风场/微风/声浪/湍流正常作用(积分点已加速); 叠加gentle零均值perlin微摆,
+                // 平流有界clamp(慢云被风吹缓移可见, 但绝不会快速飞移)
+                vel.x += perlin3D(vec3(seed*0.023 + 40.0, time*0.35, 3.3)) * 9.0 * dt;
+                vel.x = clamp(vel.x, -60.0, 60.0);
+                vel.z = 0.0;
+                vel.y = clamp(vel.y, 0.8, 6.0); // 缓升, 禁止快冲造成「变化太快」假象
+            }
+            shapeParam = clamp(age + rise*0.001, 0.0, 1.5);
+        }
+        if(type==10u){
+            // 质量0不上升; 禁风场平移 (歪斜在 FS 体积内做); 分离靠发射域
+            vel.x *= max(0.0, 1.0 - 3.5*dt);
+            vel.y *= max(0.0, 1.0 - 1.2*dt); // 轻微阻尼, 不主动抬升
+            vel.z *= max(0.0, 1.0 - 6.0*dt);
+            vel.z = clamp(vel.z, -4.0, 4.0);
+            roll = 0.0; pitch = 0.0; rollVel = 0.0;
+            size = min(size, 140.0);
+        }
+        vel.z = clamp(vel.z, -20.0, 20.0);
+    }
+
+    if(type==13u && life > 0.0 && initLife > 1e-4){
+        // ================================================================
+        // fireworks-master: particle.js + fireworks.js (完整层次)
+        // phase: 0=shell 1=flair 2=trail/mortar 3=quota-hold(隐形占「烟花个数」)
+        // pitchVel=decay  rollVel=gravity  shapeParam=bombSize  yawVel=seed(0-6)
+        // 壳弹 pitch=已喷爆星计数; explodeEffect 已删
+        // 拖尾/crackle 走 fwAllocChild 环形覆盖 (对齐原版 ParticlePool)
+        // fwSfx: 0 mortar / 1 lightBoom / 2 heavyBoom / 3 crackle
+        // 「烟花个数」= 壳弹+爆花占位 (extra.z=1); 爆星/曳尾 extra.z=0 不占配额
+        // ================================================================
+        float phase = p.extra.w;
+        int seedT = int(clamp(yawVel, 0.0, 6.0));
+        float bombSize = max(shapeParam, 20.0);
+        float decay = max(pitchVel, 0.0);
+        float pgrav = rollVel;
+        float pmass = (phase > 2.5) ? 0.02 : ((phase > 1.5) ? 0.002 : ((phase > 0.5) ? 0.001 : 0.5));
+
+        // 配额占位: 爆开后隐形倒数, 期满 orphan 才归还名额 (避免爆花仍在空又连发新壳)
+        if(phase >= 2.9){
+            size = 0.0;
+            vel = vec3(0.0);
+            roll = 0.0; pitch = 0.0;
+        } else if(phase < 0.5) size = max(size - dt * decay * 0.25, bombSize * 0.35);
+        else size = size - dt * decay;
+
+        float Cd = 0.47, rho = 1.22, A = 3.14159265 / 10000.0;
+        float Fx = (abs(vel.x) > 1e-8) ? (-0.5 * Cd * A * rho * vel.x * abs(vel.x)) : 0.0;
+        float Fy = (abs(vel.y) > 1e-8) ? (-0.5 * Cd * A * rho * vel.y * abs(vel.y)) : 0.0;
+        float Fz = (abs(vel.z) > 1e-8) ? (-0.5 * Cd * A * rho * vel.z * abs(vel.z)) : 0.0;
+        vel.x += (Fx / max(pmass, 1e-6)) * dt;
+        vel.y += (pgrav + Fy / max(pmass, 1e-6)) * dt;
+        vel.z += (Fz / max(pmass, 1e-6)) * dt;
+        // 升空高度: 相对可见顶 (≈±H/2), 非带 margin 的 uBoundsMax
+        // bound 跨度=1.3H → 可见半高=span/2.6; 禁止再写死超大 moveScale
+        float vLaunch = 10.0 + min(bombSize / 30.0, 7.0);
+        float peakPhys = (vLaunch * vLaunch) / (2.0 * 9.82); // ~5..15
+        float spanY = max(uBoundsMax.y - uBoundsMin.y, 100.0);
+        float viewTop = spanY / 2.6 - 40.0; // ≈ H/2 - 40
+        float roomUp = max(viewTop - pos.y, 40.0);
+        float shellScale = clamp(roomUp / max(peakPhys, 0.5), 4.0, 12.0);
+        float moveScale = (phase < 0.5) ? shellScale : 100.0;
+        pos.x += vel.x * dt * moveScale;
+        pos.y += vel.y * dt * moveScale;
+        pos.z += vel.z * dt * moveScale;
+        // 触可见顶强制回落 + 硬钳制 (留爆花余量); 仅炮弹, 爆片可略超; 盘龙不回落
+        if(phase < 0.5 && seedT != 5){
+            if(pos.y > viewTop - 30.0){
+                pos.y = viewTop - 30.0;
+                if(vel.y > 0.0) vel.y = -0.01;
+            }
+            pos.y = min(pos.y, viewTop);
+        }
+
+        roll = 0.0;
+        // 壳弹: pitch 复用「已喷爆星数」, 升空/续喷期间禁止清零
+        if(phase >= 0.5) pitch = 0.0;
+        rollVel = pgrav;
+
+        // 子粒子: 只在 freeList 真正耗尽时停; 禁人为砍数量/预算
+        float trailMul = clamp(typeBounce, 0.15, 1.5);
+
+        if(phase < 0.5){
+            float ageSec = initLife - life;
+            if(seedT == 5){
+                // 盘龙升天: 无普通升空/无开爆 — 隐形壳螺旋上冲;
+                // 主体/拖尾都以零速落在路径上: 头短寿命成密集体, 尾长寿命成跟随尾迹
+                size = 0.25;
+                float ang = time * 9.5 + seed * 0.07;
+                vel.y = max(vel.y, 9.0);
+                vel.x = cos(ang) * 1.35;
+                vel.z = sin(ang) * 1.35;
+                pos.x += cos(ang) * 5.5;
+                pos.z += sin(ang) * 5.5;
+                int nBody = 10 + int(clamp(trailMul, 0.2, 1.5) * 8.0);
+                nBody = min(nBody, 18);
+                for(int i = 0; i < 18; i++){
+                    if(i >= nBody) break;
+                    uint ti;
+                    if(!fwAllocChild(ti)) break;
+                    float hs = fract(sin((seed + float(i)*19.1 + time)*0.017)*43758.5);
+                    float hs2 = fract(sin((seed + float(i)*7.3)*0.029)*24634.1);
+                    float phi = ang + float(i) * 0.37 + hs * 0.9;
+                    float rad = 1.2 + hs2 * 3.2;
+                    float bLife = 0.18 + hs * 0.28; // 短命亮头, 贴路径
+                    Particle bd;
+                    bd.posSize = vec4(pos.x + cos(phi)*rad, pos.y + (hs-0.5)*4.0, pos.z + sin(phi)*rad,
+                                      max(bombSize * 0.22, 28.0) * (0.80 + hs * 0.45));
+                    // 零速: 不向上喷, 留在壳当前位置形成主体
+                    bd.velLife = vec4(0.0, 0.0, 0.0, bLife);
+                    bd.rotation = vec4(0.0, 0.0, bLife, -0.02);
+                    bd.angVel = vec4(18.0 + hs * 28.0, seed + float(i)*13.0, bombSize, 5.0);
+                    bd.typeColor = p.typeColor;
+                    bd.extra = vec4(p.extra.x, p.extra.y, 0.0, 1.0);
+                    particles[ti] = bd;
+                }
+                // 盘龙升空 crackle (定制效果): 落在路径后方的密集火星。
+                // 60% 白色 + 40% 彩色 (跟主体色), 统一 phase=2.5 (盘龙定制 crackle)
+                // 跟普通末期 crackle (phase=2.6) 分开, 避免语义混淆。
+                int nTrail = 14 + int(clamp(trailMul, 0.2, 1.5) * 12.0);
+                nTrail = min(nTrail, 28);
+                int spawnedCrackle = 0;
+                for(int i = 0; i < 28; i++){
+                    if(i >= nTrail) break;
+                    uint ti;
+                    if(!fwAllocChild(ti)) break;
+                    float hs = fract(sin((seed + float(i)*23.7 + time*1.7)*0.019)*43758.5);
+                    float hs2 = fract(sin((seed + float(i)*11.3)*0.031)*24634.1);
+                    float hs3 = fract(sin((seed + float(i)*31.9 + time)*0.047)*19283.7);
+                    float phi = ang + float(i) * 0.29 + hs * 1.1;
+                    float rad = 0.6 + hs2 * 4.5;
+                    float back = 2.0 + hs * 10.0;
+                    vec3 tp = vec3(pos.x + cos(phi)*rad - vel.x * back * 0.15,
+                                   pos.y - back,
+                                   pos.z + sin(phi)*rad - vel.z * back * 0.15);
+                    float cLife = (hs3 < 0.60) ? (0.12 + hs * 1.6) : (1.6 + hs * 2.8);
+                    float cSize = (hs3 < 0.60) ? max(hs2 * 70.0, 4.0)
+                                               : max(bombSize * 0.10, 12.0) * (0.55 + hs * 0.70);
+                    float decay = (hs3 < 0.60) ? max(hs * 50.0, 1.0) : (12.0 + hs * 22.0);
+                    Particle cr;
+                    cr.posSize = vec4(tp, cSize);
+                    cr.velLife = vec4(1.0-hs*2.0, 1.0-hs2*2.0, 1.0-hs3*2.0, cLife);
+                    cr.rotation = vec4(0.0, 0.0, cLife, -0.2);
+                    cr.angVel = vec4(decay, seed + float(i)*17.0 + hs * 80.0, bombSize, 5.0);
+                    // 60% 白色 (盘龙招牌亮闪) / 40% 彩色 (跟主体色)
+                    cr.typeColor = (hs3 < 0.60) ? vec4(13.0, p.typeColor.y, 0.01, 0.97)
+                                                : p.typeColor;
+                    cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.5); // 盘龙定制 crackle
+                    particles[ti] = cr;
+                    spawnedCrackle++;
+                }
+                if(spawnedCrackle > 0 && fract(sin((seed+floor(time*8.0))*0.091)*43758.5) < 0.35)
+                    atomicAdd(fwSfx[3], 1u);
+                if((pos.y >= viewTop - 35.0 && ageSec > 0.20) || ageSec > 4.5){
+                    // 盘龙结束: 占配额至尾迹消散
+                    life = 3.5; initLife = 3.5; size = 0.0; vel = vec3(0.0);
+                    p.extra.w = 3.0; phase = 3.0;
+                }
+            } else {
+                {
+                    float maxN = 1.0;
+                    float tvx = 0.0, tvz = 0.0;
+                    float tick = floor(time * 60.0);
+                    if(seedT == 1) maxN = fract(sin((seed+tick)*0.017)*43758.5) * 14.0 * trailMul;
+                    else if(seedT == 2){
+                        pos.x += cos(6.2831853 * time) * fract(sin(seed*0.019)*43758.5) * 3.0;
+                        pos.z += sin(6.2831853 * time) * fract(sin(seed*0.023)*43758.5) * 3.0;
+                        maxN = 1.0 * trailMul;
+                    } else if(seedT == 3){
+                        float hs = fract(sin((seed+floor(time*30.0))*0.029)*24634.1);
+                        size = (hs > 0.5) ? max(size, 150.0) : max(size * 0.5, 10.0);
+                        maxN = fract(sin((seed+tick)*0.031)*19283.7) * 8.0 * trailMul;
+                        tvx = 2.0 - fract(sin(seed*0.031)*19283.7) * 4.0;
+                        tvz = 2.0 - fract(sin(seed*0.037)*15247.3) * 4.0;
+                    } else if(seedT == 4){
+                        maxN = 0.0; // 满天星升空无拖尾
+                    } else if(seedT == 6){
+                        maxN = 0.0; // 大椰树: 下方单独喷主体色普通拖尾
+                    } else {
+                        maxN = max(1.0, trailMul);
+                    }
+                    int nSpawn = int(clamp(maxN, 0.0, 14.0));
+                    for(int i = 0; i < 14; i++){
+                        if(i >= nSpawn) break;
+                        uint ti;
+                        if(!fwAllocChild(ti)) break;
+                        float hs = fract(sin((seed + float(i)*19.1 + time)*0.017)*43758.5);
+                        float tLife = max(hs * 1.8, 0.06);
+                        Particle tr;
+                        tr.posSize = vec4(pos, 28.0 + hs * 42.0);
+                        tr.velLife = vec4(tvx, 0.0, tvz, tLife);
+                        tr.rotation = vec4(0.0, 0.0, tLife, -0.2);
+                        tr.angVel = vec4(10.0 + hs * 14.0, seed + hs * 80.0, bombSize, float(seedT));
+                        tr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
+                        tr.extra = vec4(p.extra.x, p.extra.y, 0.0, 2.0);
+                        particles[ti] = tr;
+                    }
+                    // 大椰树升空: 大量跟随主体色的普通拖尾 (非 crackle)
+                    if(seedT == 6){
+                        int nTr = 10 + int(clamp(trailMul, 0.2, 1.5) * 12.0);
+                        nTr = min(nTr, 24);
+                        for(int i = 0; i < 24; i++){
+                            if(i >= nTr) break;
+                            uint ti;
+                            if(!fwAllocChild(ti)) break;
+                            float hs = fract(sin((seed + float(i)*21.3 + time)*0.023)*43758.5);
+                            float hs2 = fract(sin((seed + float(i)*9.7)*0.037)*24634.1);
+                            float tLife = 0.55 + hs * 1.8;
+                            Particle tr;
+                            tr.posSize = vec4(pos.x + (hs-0.5)*4.0, pos.y - hs * 3.0, pos.z + (hs2-0.5)*4.0,
+                                              max(bombSize * 0.14, 22.0) * (0.65 + hs * 0.65));
+                            tr.velLife = vec4(0.0, 0.0, 0.0, tLife);
+                            tr.rotation = vec4(0.0, 0.0, tLife, -0.05);
+                            tr.angVel = vec4(8.0 + hs * 12.0, seed + float(i)*29.0, bombSize, 6.0);
+                            tr.typeColor = p.typeColor;
+                            tr.extra = vec4(max(p.extra.x, 0.90), p.extra.y, 0.0, 2.0);
+                            particles[ti] = tr;
+                        }
+                    }
+                }
+                // 过顶即爆 — 原版 action; 池不足跨帧续喷, 喷完立刻 Reset
+                bool peaked = (vel.y <= 0.0 && ageSec > 0.35)
+                           || (ageSec > 3.5)
+                           || (pos.y >= viewTop - 50.0 && ageSec > 0.20);
+                if(peaked){
+                    if(vel.y > 0.0) vel.y = 0.0;
+                    vel.x *= 0.5; vel.z *= 0.5;
+
+                    int already = int(max(pitch, 0.0));
+                    int nFlair = int(clamp(bombSize, 40.0, 350.0));
+                    if(seedT == 4) nFlair = int(clamp(bombSize * 1.55, 80.0, 350.0));
+                    else if(seedT == 6) nFlair = int(clamp(bombSize * 1.15, 90.0, 320.0));
+                    int spawned = 0;
+
+                    if(already == 0){
+                        if(bombSize > 200.0) atomicAdd(fwSfx[2], 1u);
+                        else atomicAdd(fwSfx[1], 1u);
+                    }
+
+                    float grav = -0.1 - fract(sin(seed*0.053)*43758.5) * 2.0;
+                    // 主体爆星寿命相对旧值×0.5, 再乘 UI「大小」系数 (不影响 crackle)
+                    float maxLife = 1.0 + fract(sin(seed*0.059)*24634.1) * 6.0;
+                    float speed = 2.0 + fract(sin(seed*0.061)*19283.7) * 2.0;
+                    // 满天星: 爆炸初速×2 → crackle 覆盖约×2
+                    if(seedT == 4) speed *= 1.25 * 2.0;
+                    else if(seedT == 6){
+                        speed *= 1.35;
+                        // 更强重力 → 盘状射出后下垂成椰冠伞形
+                        grav = -1.2 - fract(sin(seed*0.053)*43758.5) * 2.2;
+                        maxLife = 1.4 + fract(sin(seed*0.059)*24634.1) * 4.5;
+                    }
+                    float starLifeMul = 0.5 * fwStarLifeScale;
+                    // 盘旋喷泉/橙盘旋(seed2)、大椰树(seed6): 主体寿命×1.3
+                    if(seedT == 2 || seedT == 6) starLifeMul *= 1.3;
+                    float offset = 2.0 / max(bombSize, 1.0);
+                    float inc = 3.14159265 * (3.0 - sqrt(5.0));
+                    for(int i = 0; i < 350; i++){
+                        int idxF = already + i;
+                        if(idxF >= nFlair) break;
+                        uint ti;
+                        // 必须 fwAllocChild: freeList 耗尽时抢拖尾槽, 避免爆星残缺
+                        if(!fwAllocChild(ti)) break;
+                        float fi = float(idxF);
+                        float vx, vy, vz;
+                        if(seedT == 1){
+                            vy = abs(((fi * offset) - 1.0) + (offset * 0.5));
+                            float rr = sqrt(max(1.0 - vy * vy, 0.0));
+                            float phi = mod(fi + 1.0, float(nFlair)) * inc;
+                            vx = cos(phi) * rr * speed; vz = sin(phi) * rr * speed; vy *= speed;
+                        } else if(seedT == 2){
+                            float hs = fract(sin((seed + fi)*0.029)*24634.1);
+                            vy = 1.0 + hs * 2.0;
+                            vx = sin(fi * 6.2831853 * speed) * (2.0 - fract(hs*3.0)*4.0);
+                            vz = sin(fi * 6.2831853 * speed) * (2.0 - fract(hs*5.0)*4.0);
+                        } else if(seedT == 4){
+                            float hs = fract(sin((seed + fi)*0.029)*24634.1);
+                            float hs2 = fract(sin((seed + fi)*0.041)*19283.7);
+                            float hs3 = fract(sin((seed + fi)*0.053)*15247.3);
+                            vy = ((fi * offset) - 1.0) + (offset * 0.5);
+                            float rr = sqrt(max(1.0 - vy * vy, 0.0));
+                            float phi = mod(fi + 1.0, float(nFlair)) * inc;
+                            vx = cos(phi) * rr * speed; vz = sin(phi) * rr * speed; vy *= speed;
+                            vx += (hs - 0.5) * speed * 1.4;
+                            vy += (hs2 - 0.5) * speed * 1.0;
+                            vz += (hs3 - 0.5) * speed * 1.4;
+                        } else if(seedT == 6){
+                            // 盘状伞形: 近水平径向环 + 轻微仰角; 初速度×0.5
+                            float hs = fract(sin((seed + fi)*0.029)*24634.1);
+                            float hs2 = fract(sin((seed + fi)*0.041)*19283.7);
+                            float phi = fi * 6.2831853 / max(float(nFlair), 1.0) + hs * 0.15;
+                            float elev = 0.18 + hs * 0.32;
+                            float spd = speed * (1.05 + hs2 * 0.55) * 0.5;
+                            float ch = cos(elev), sh = sin(elev);
+                            vx = cos(phi) * ch * spd;
+                            vz = sin(phi) * ch * spd;
+                            vy = sh * spd * (0.85 + hs2 * 0.35);
+                        } else {
+                            vy = ((fi * offset) - 1.0) + (offset * 0.5);
+                            float rr = sqrt(max(1.0 - vy * vy, 0.0));
+                            float phi = mod(fi + 1.0, float(nFlair)) * inc;
+                            vx = cos(phi) * rr * speed; vz = sin(phi) * rr * speed; vy *= speed;
+                        }
+                        float hl = fract(sin((seed + fi * 13.7)*0.031)*19283.7);
+                        float fLife = (0.5 + hl * maxLife) * starLifeMul;
+                        if(seedT == 4) fLife = (0.55 + hl * 0.85) * starLifeMul;
+                        else if(seedT == 6) fLife = (0.9 + hl * maxLife) * 0.5 * starLifeMul; // 椰树原已×0.5
+                        float fSize = bombSize;
+                        if(seedT == 4) fSize = 0.25;
+                        else if(seedT == 6) fSize = max(bombSize * 0.75, 36.0);
+                        Particle fl;
+                        fl.posSize = vec4(pos, fSize);
+                        fl.velLife = vec4(vx, vy, vz, fLife);
+                        fl.rotation = vec4(0.0, 0.0, fLife, grav);
+                        fl.angVel = vec4(max(hl * 100.0, 1.0), seed + fi * 17.0, bombSize, float(seedT));
+                        fl.typeColor = p.typeColor;
+                        fl.extra = vec4(p.extra.x, p.extra.y, 0.0, 1.0);
+                        particles[ti] = fl;
+                        spawned++;
+                    }
+
+                    int total = already + spawned;
+                    pitch = float(total);
+                    if(total >= nFlair || ageSec > 10.0){
+                        // 喷完爆星后不立刻归还配额: 隐形占位至爆花大致消散
+                        float hold = clamp(maxLife * 0.85 * starLifeMul, 0.05, 3.25);
+                        life = hold; initLife = hold; size = 0.0; vel = vec3(0.0);
+                        p.extra.w = 3.0; phase = 3.0;
+                    } else {
+                        // 跨帧续喷直至爆星齐全 (池紧时靠 fwAllocChild 抢拖尾)
+                        life = max(life, 1.0);
+                        size = max(size, bombSize * 0.35);
+                        vel = vec3(0.0);
+                    }
+                }
+            }
+        } else if(phase < 1.5){
+            if(seedT == 5){
+                // 盘龙主体头: 贴路径零速亮点; 再落长尾迹跟随, 到顶消失
+                size = max(size, 22.0);
+                vel = vec3(0.0);
+                if(pos.y >= viewTop - 40.0){ life = 0.0; size = 0.0; }
+                else {
+                    // 盘龙主体头部 crackle (定制效果): 60% 白色 + 40% 彩色, 统一 phase=2.5
+                    int nWake = 2 + int(clamp(trailMul, 0.2, 1.5) * 2.0);
+                    nWake = min(nWake, 4);
+                    for(int w = 0; w < 4; w++){
+                        if(w >= nWake) break;
+                        uint ti;
+                        if(!fwAllocChild(ti)) break;
+                        float hs = fract(sin((seed + float(w)*9.1 + time)*0.021)*43758.5);
+                        float hs2 = fract(sin((seed + float(w)*17.3)*0.037)*24634.1);
+                        vec3 tp = vec3(pos.x + (hs-0.5)*3.0, pos.y - hs * 2.5, pos.z + (fract(hs*7.0)-0.5)*3.0);
+                        float cLife = (hs2 < 0.60) ? (0.10 + hs * 1.4) : (1.4 + hs * 2.6);
+                        float cSize = (hs2 < 0.60) ? max(hs * 60.0, 4.0)
+                                                   : max(size * 0.45, 10.0) * (0.50 + hs * 0.55);
+                        float decay = (hs2 < 0.60) ? max(hs * 45.0, 1.0) : (10.0 + hs * 20.0);
+                        Particle cr;
+                        cr.posSize = vec4(tp, cSize);
+                        cr.velLife = vec4(1.0-hs*2.0, 1.0-hs2*2.0, 1.0-fract(hs*5.0)*2.0, cLife);
+                        cr.rotation = vec4(0.0, 0.0, cLife, -0.2);
+                        cr.angVel = vec4(decay, seed + float(w)*19.0, bombSize, 5.0);
+                        cr.typeColor = (hs2 < 0.60) ? vec4(13.0, p.typeColor.y, 0.01, 0.97)
+                                                    : p.typeColor;
+                        cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.5); // 盘龙定制 crackle
+                        particles[ti] = cr;
+                    }
+                }
+            } else if(seedT == 4){
+                size = 0.25; // 满天星: 锁定隐形, 禁 decay 误杀
+            } else if(seedT == 1){
+                float hs = fract(sin((seed + floor(time*20.0))*0.019)*43758.5);
+                size = (hs > 0.5) ? 250.0 : 10.0;
+            } else if(seedT == 2 && vel.y < 0.0){
+                pos.x += cos(6.2831853 * time) * fract(sin(seed*0.013)*43758.5) * 3.0;
+                pos.z += sin(6.2831853 * time) * fract(sin(seed*0.017)*43758.5) * 3.0;
+            } else if(seedT == 3){
+                float hs = fract(sin((seed + floor(time*15.0))*0.023)*24634.1);
+                size = (hs > 0.5) ? 150.0 : 10.0;
+            }
+            // crackle: 严格对齐原版 fireworks.js 末期随机触发
+            //   原版: if(size>250 && particle.life<1.0) if(Math.random()<0.05) {...Reset();}
+            //   原版 maxLife=1+rand*6≈1~7s (平均 4s), life<1.0 等价于「最后 ~25% 寿命」。
+            //   fcc 短寿命下照搬 1.0 会让粒子出生即在末期 → 改用相对末期 life<initLife*0.25,
+            //   即主粒子飞完 75% 寿命后才进入 5%/帧 触发窗口。盘龙 (seedT==5) 无原版对应。
+            //   用 phase==1.0 作为「未触发」锁存: 触发后置 1.1, 防止同一主粒子重复爆发。
+            //   注意 starLifeMul=0.5 把视觉寿命砍半, 故末期阈值用绝对值 0.5s
+            //   (等价于原版 life<1.0 在原版 2× 寿命下的「真正临死前」)。
+            //   但需保证已飞过至少 50% 寿命 (initLife*0.5), 否则短寿命粒子一出生即触发。
+            bool doCrackle = false;
+            const float kCrackleLifeThr = 0.5;
+            float ageRatio = (initLife > 1e-4) ? (1.0 - life / initLife) : 1.0;
+            // ageRatio>0.8: 不论寿命长短, 必须飞过 80% 寿命才进末期窗口
+            // phase==1.0 锁存: 触发后置 1.1, 防止同一主粒子重复爆发
+            // 对齐原版: 每粒子每帧独立 5% 概率
+            if(seedT != 5 && bombSize > 250.0 && life < kCrackleLifeThr && ageRatio > 0.8 && abs(phase - 1.0) < 0.05){
+                float r = fract(sin(dot(vec2(float(idx), time), vec2(12.9898, 78.233))) * 43758.5453);
+                if(r < 0.05){ doCrackle = true; phase = 1.1; p.extra.w = 1.1; }
+            }
+            if(doCrackle){
+                // 单星数量: 对齐原版 10+rand*150 (上限 160)
+                int nCr = 10 + int(fract(sin(seed*0.083)*43758.5) * 150.0);
+                nCr = min(nCr, 160);
+                int spawnedCr = 0;
+                for(int c = 0; c < 160; c++){
+                    if(c >= nCr) break;
+                    uint ti;
+                    if(!fwAllocChild(ti)) break;
+                    float hc = fract(sin((seed + float(c)*7.1 + time)*0.027)*24634.1);
+                    float hc2 = fract(sin((seed + float(c)*13.3)*0.041)*19283.7);
+                    float hc3 = fract(sin((seed + float(c)*19.7)*0.053)*15247.3);
+                    float hc4 = fract(sin((seed + float(c)*23.9)*0.067)*31415.9);
+                    float cLife = 0.1 + hc * 2.0;
+                    float cSize = hc2 * 80.0;             // 对齐原版: 无下限, 多数粒子很小很暗
+                    float cDecay = hc3 * 50.0;            // 对齐原版: 可为 0 (粒子靠 life 终结)
+                    Particle cr;
+                    cr.posSize = vec4(pos, cSize);
+                    cr.velLife = vec4(1.0-hc*2.0, 1.0-hc2*2.0, 1.0-hc3*2.0, cLife);
+                    cr.rotation = vec4(0.0, 0.0, cLife, -0.2);
+                    cr.angVel = vec4(cDecay, seed + float(c)*31.0, bombSize, float(seedT));
+                    if(seedT == 6){
+                        // 大椰树: 与蓝球同尺寸/速度, 仅改橙色
+                        float oHue = 22.0 + hc4 * 16.0;
+                        cr.typeColor = vec4(13.0, p.typeColor.y, floor(oHue) + 0.99, 0.50);
+                    } else if(seedT == 4){
+                        // 满天星: 一半主体色(默认黄/可自定义), 一半白
+                        if(hc4 > 0.5) cr.typeColor = p.typeColor;
+                        else cr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
+                    } else if(seedT == 3){
+                        cr.typeColor = p.typeColor;
+                    } else if(seedT == 2 && hc4 > 0.5){
+                        cr.typeColor = p.typeColor;
+                    } else {
+                        cr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
+                    }
+                    cr.extra = vec4(max(p.extra.x, 0.95), p.extra.y, 0.0, 2.6);
+                    particles[ti] = cr;
+                    spawnedCr++;
+                }
+                if(spawnedCr > 0){
+                    if(seedT == 2) atomicAdd(fwSfx[1], 1u);
+                    else if(seedT == 3) atomicAdd(fwSfx[2], 1u);
+                    else atomicAdd(fwSfx[3], 1u);
+                    life = 0.0; size = 0.0;
+                }
+            }
+            // flair 拖尾: 仅普通尾迹; 大椰树跟主体色; 满天星/盘龙无; 其它白点
+            if(seedT != 4 && seedT != 5 && life > 0.0){
+                int nTr = (seedT == 6) ? (2 + int(clamp(trailMul, 0.2, 1.5) * 2.0)) : 1;
+                nTr = min(nTr, 4);
+                for(int t = 0; t < 4; t++){
+                    if(t >= nTr) break;
+                    uint ti;
+                    if(!fwAllocChild(ti)) break;
+                    float hs = fract(sin((seed + time * 7.0 + float(t)*13.0)*0.017)*43758.5);
+                    float tLife = max(hs * 2.5, 0.08);
+                    if(seedT == 6) tLife = 0.9 + hs * 2.2;
+                    Particle tr;
+                    tr.posSize = vec4(pos, 36.0 + hs * 52.0);
+                    tr.velLife = vec4(0.0, 0.0, 0.0, tLife);
+                    tr.rotation = vec4(0.0, 0.0, tLife, -0.2);
+                    tr.angVel = vec4(10.0 + hs * 14.0, seed + hs * 100.0, bombSize, float(seedT));
+                    // 拖尾配色: 多分支 (勿简化为单一主体色)
+                    //   大椰树 / 部分爆球 → 主体色; 其它 → 白色 (与 crackle 同色但不走 crackle 渲染路径)
+                    if(seedT == 6 || (seedT == 3 && hs > 0.5)) tr.typeColor = p.typeColor;
+                    else tr.typeColor = vec4(13.0, p.typeColor.y, 0.01, 0.97);
+                    tr.extra = vec4(max(p.extra.x, 0.85), p.extra.y, 0.0, 2.0);
+                    particles[ti] = tr;
+                }
+            }
+        }
+
+        // hold(phase≥3) 允许 size=0 继续占配额; 其它零尺寸/零寿命才灭
+        if(p.extra.w < 2.9 && (life <= 0.0 || size <= 0.0)){ life = 0.0; size = 0.0; }
+    }
+
+    // === 闪电: 仅领袖粒子; 整条电弧由 FS SDF 绘制 (禁段粒子铁丝/方边) ===
+    if(type==9u && life > 0.0 && initLife > 1e-4){
+        float phase = p.extra.w;
+        if(phase > 1.5){
+            // 遗留段粒子直接灭
+            life = 0.0;
+        } else {
+            vel = vec3(0.0);
+            roll = 0.0; pitch = 0.0; rollVel = 0.0;
+            if(yawVel < 8.0) yawVel = max(size, 80.0);
+            // 大小跟面板: 默认100; 禁强制抬到140+
+            float boltScale = clamp(max(yawVel, size), 60.0, 400.0);
+            size = boltScale;
+            // pitchVel 复用为生长进度 0..1
+            float ageL = clamp(1.0 - life/initLife, 0.0, 1.0);
+            float growDur = 0.18;
+            pitchVel = clamp(ageL / growDur, 0.0, 1.0);
+        }
+    }
+
+    // === 近地面减速带 (轻粒子柔和接近地面) ===
+    if(isLight && type!=7u && pos.y < uGround.x + 40.0 && pos.y > uGround.x) {
+        float proximity = 1.0 - (pos.y - uGround.x) / 40.0;
+        vel *= mix(1.0, 0.3, proximity);
+        pitchVel *= mix(1.0, 0.2, proximity);
+    }
+
+    // === 背景像素边界碰撞检测 (v5: 多尺度Sobel+自适应阈值, 参考OpenCV Canny) ===
+    // 真实照片多噪点: 1像素Sobel梯度太低无法区分噪声和轮廓
+    // v5改进: 1) 多步长采样(3/6/12px)检测不同尺度边缘  2) alpha>0.1才检测(忽略透明区)
+    // 3) 自适应: 同时检测亮度梯度和alpha边界(物体轮廓有alpha变化)
+    // 像素碰撞: 烟花(type=13)永远禁碰 (否则升空/爆星被弹回并毁掉轨迹)
+    // per-type 独立开关: uTypePixelCollision[type/4][type%4] > 0.5
+    int ti = int(min(type, 16u));
+    float pixelCollisionEnabled = uTypePixelCollision[ti/4][ti%4];
+    if(pixelCollisionEnabled > 0.5 && type!=13u) {
+        vec2 screenUV = (pos.xy / vec2(uCollision.w, uCollision2.x)) + 0.5;
+        screenUV.y = 1.0 - screenUV.y;
+        if(screenUV.x>=0.02 && screenUV.x<=0.98 && screenUV.y>=0.02 && screenUV.y<=0.98) {
+            vec2 texel = 1.0 / vec2(uCollision.w, uCollision2.x);
+            // 多尺度Sobel: 3px, 6px, 12px 间距
+            float maxGrad = 0.0;
+            vec2 bestNormal = vec2(0.0, 1.0);
+            for(int scale = 0; scale < 3; scale++) {
+                float stepPx = float(scale * 3 + 3); // 3, 6, 12
+                vec2 e = texel * stepPx;
+                // alpha通道(物体轮廓): 优先检测alpha边界
+                float aTL = texture(uCollisionTex, screenUV + vec2(-e.x,-e.y)).a;
+                float aTR = texture(uCollisionTex, screenUV + vec2( e.x,-e.y)).a;
+                float aBL = texture(uCollisionTex, screenUV + vec2(-e.x, e.y)).a;
+                float aBR = texture(uCollisionTex, screenUV + vec2( e.x, e.y)).a;
+                float aML = texture(uCollisionTex, screenUV + vec2(-e.x, 0.0)).a;
+                float aMR = texture(uCollisionTex, screenUV + vec2( e.x, 0.0)).a;
+                float aTC = texture(uCollisionTex, screenUV + vec2( 0.0,-e.y)).a;
+                float aBC = texture(uCollisionTex, screenUV + vec2( 0.0, e.y)).a;
+                float sXa = (aTR + 2.0*aMR + aBR) - (aTL + 2.0*aML + aBL);
+                float sYa = (aBL + 2.0*aBC + aBR) - (aTL + 2.0*aTC + aTR);
+                float gradA = sqrt(sXa*sXa + sYa*sYa);
+                // 亮度Sobel
+                float lTL = dot(texture(uCollisionTex, screenUV + vec2(-e.x,-e.y)).rgb, vec3(0.299,0.587,0.114));
+                float lTR = dot(texture(uCollisionTex, screenUV + vec2( e.x,-e.y)).rgb, vec3(0.299,0.587,0.114));
+                float lBL = dot(texture(uCollisionTex, screenUV + vec2(-e.x, e.y)).rgb, vec3(0.299,0.587,0.114));
+                float lBR = dot(texture(uCollisionTex, screenUV + vec2( e.x, e.y)).rgb, vec3(0.299,0.587,0.114));
+                float lML = dot(texture(uCollisionTex, screenUV + vec2(-e.x, 0.0)).rgb, vec3(0.299,0.587,0.114));
+                float lMR = dot(texture(uCollisionTex, screenUV + vec2( e.x, 0.0)).rgb, vec3(0.299,0.587,0.114));
+                float lTC = dot(texture(uCollisionTex, screenUV + vec2( 0.0,-e.y)).rgb, vec3(0.299,0.587,0.114));
+                float lBC = dot(texture(uCollisionTex, screenUV + vec2( 0.0, e.y)).rgb, vec3(0.299,0.587,0.114));
+                float sXl = (lTR + 2.0*lMR + lBR) - (lTL + 2.0*lML + lBL);
+                float sYl = (lBL + 2.0*lBC + lBR) - (lTL + 2.0*lTC + lTR);
+                float gradL = sqrt(sXl*sXl + sYl*sYl);
+                // alpha梯度优先(物体轮廓), 亮度梯度辅助
+                float grad = max(gradA * 2.0, gradL);
+                if(grad > maxGrad) {
+                    maxGrad = grad;
+                    // 使用alpha或亮度的法线(哪个梯度大用哪个)
+                    if(gradA > gradL)
+                        bestNormal = vec2(-sYa, sXa) / max(sqrt(sXa*sXa+sYa*sYa), 0.001);
+                    else
+                        bestNormal = vec2(-sYl, sXl) / max(gradL, 0.001);
+                }
+            }
+            if(maxGrad > uCollision.x) {
+                float vdotn2d = dot(vel.xy, bestNormal);
+                if(vdotn2d < 0.0) {
+                    vel.xy -= (0.5 + uCollision.y * 0.5) * vdotn2d * bestNormal;
+                    vec2 tangent2d = vel.xy - dot(vel.xy, bestNormal)*bestNormal;
+                    vel.xy -= tangent2d * (1.0-uCollision.z) * 0.5;
+                    // 体积粒子禁止被碰撞大力推入镜头
+                    if(isVolWx) vel.z += abs(vdotn2d) * 0.02;
+                    else vel.z += abs(vdotn2d) * 0.15;
+                    vel.z = clamp(vel.z, isVolWx ? -22.0 : -150.0, isVolWx ? 22.0 : 150.0);
+                }
+                pos.xy += bestNormal * 1.5;
+            }
+        }
+    }
+
+    // (窗口边界碰撞已移除 — 粒子飞出后由bounds回收)
+
+    // === 回收死亡/越界粒子 ===
+    // 烟花: 死亡延迟入栈 (防同帧复用丢槽); 子粒子出图片则 OOB 回收
+    bool oob=pos.x<uBoundsMin.x||pos.x>uBoundsMax.x||pos.y<uBoundsMin.y||pos.y>uBoundsMax.y||pos.z<uBoundsMin.z||pos.z>uBoundsMax.z;
+    if(type==13u){
+        float halfW = uCollision.w * 0.5;
+        float halfH = uCollision2.x * 0.5;
+        float phaseFw = p.extra.w;
+        if(phaseFw < 0.5 || phaseFw >= 2.9){
+            // 壳弹/配额占位: 钳在图片内, 不 OOB 杀
+            pos.x = clamp(pos.x, -halfW + 2.0, halfW - 2.0);
+            pos.y = clamp(pos.y, -halfH + 2.0, halfH - 2.0);
+            oob = false;
+        } else {
+            // 爆星/曳尾/crackle: 飞出图片即回收
+            oob = (pos.x < -halfW || pos.x > halfW || pos.y < -halfH || pos.y > halfH);
+        }
+    }
+    if(life<=0.0||oob){
+        if(type==13u){
+            p.velLife.w = 0.0;
+            p.posSize.w = 0.0;
+            // 保留 initLife>0 供 orphan 入栈; 勿清 extra.z (壳弹配额由 orphan 归还)
+            if(initLife < 1e-4) initLife = 1.0;
+            p.rotation = vec4(0.0, 0.0, initLife, 0.0);
+        } else {
+            // 非烟花: 先写死态再入栈, 与 orphan 同序, 防同帧复用被覆盖丢槽
+            if(p.extra.z>0.5){
+                uint emId=uint(p.extra.y);
+                if(emId<32u){
+                    uint old=atomicAdd(emitterAlive[emId],0xFFFFFFFFu);
+                    if(old==0u)atomicAdd(emitterAlive[emId],1u);
+                }
+                p.extra.z=0.0;
+            }
+            p.velLife.w=0.0; p.rotation.z=0.0;
+            particles[idx]=p;
+            memoryBarrier();
+            uint slot=atomicAdd(freeCount,1);
+            if(slot<uint(uFrameParams.y))freeIndices[slot]=idx;
+            atomicAdd(aliveCount,1u);
+            return;
+        }
+    } else {
+        // === 虚幻昆虫星尘粒子 ===
+        // variant >= 8 (炫彩蝶/小精灵) 飞行时持续散落星尘粒子
+        // 参考烟花crackle粒子, 持续少量发射(~10/s), 颜色跟随昆虫自定义颜色
+        // uTypeBuoyancy[4].y = 星尘开关 (1.0=开, 0.0=关)
+        if(type==16u && shapeParam >= 8.0 && uTypeBuoyancy[4].y > 0.5){
+            float dustChance = fract(sin(seed * 0.017 + time * 9.7) * 43758.5453);
+            if(dustChance > 0.83){ // ~17% per frame ≈ 10/s (v3: 密度加倍, 原0.915/8.5%)
+                atomicAdd(dbgDustTry, 1u);
+                uint dustSlot;
+                if(fwAllocChild(dustSlot)){
+                    atomicAdd(dbgDustOk, 1u);
+                    float insectHue = p.typeColor.z;
+                    float ds = fract(sin(seed * 0.043 + time * 13.7) * 16384.0);
+                    float ds2 = fract(sin(seed * 0.089 + time * 7.3) * 8192.0);
+                    float ds3 = fract(sin(seed * 0.061 + time * 5.1) * 24634.1);
+                    vec3 dpos = pos + vec3((ds-0.5)*size*0.8, (ds2-0.5)*size*0.5, (ds3-0.5)*size*0.4);
+                    vec3 dvel = vel * 0.15 + vec3((ds-0.5)*8.0, -15.0 - ds2*10.0, (ds3-0.5)*4.0);
+                    float dLife = (0.6 + ds * 1.2) * 0.333; // v3: 生命减为1/3
+                    // v2: 大小减为1/3 (风主: 4~12px太大)
+                    float dSize = (4.0 + ds2 * 8.0) * 0.333;
+                    // v2: 颜色完全跟随昆虫自定义色参数 (无随机偏移, 不再±30°/随机色相)
+                    // typeColor.z编码: 整数=hue, 小数=sat override → 直接复制昆虫的值
+                    float dHue = (insectHue < 0.0) ? 222.0 : insectHue;
+                    Particle dust;
+                    dust.posSize = vec4(dpos, dSize);
+                    dust.velLife = vec4(dvel, dLife);
+                    dust.rotation = vec4(0.0, 0.0, dLife, 0.0);
+                    dust.angVel = vec4(0.0, seed + ds * 100.0, 0.0, 0.0);
+                    dust.typeColor = vec4(4.0, 42.0, dHue, 0.50); // type=4 Spark, texIdx=42, hue完全=昆虫
+                    dust.extra = vec4(0.9, 0.0, 0.0, 0.0);
+                    particles[dustSlot] = dust;
+                } else {
+                    atomicAdd(dbgDustFail, 1u);
+                }
+            }
+        }
+        p.posSize=vec4(pos,size); p.velLife=vec4(vel,life);
+        p.rotation=vec4(roll,pitch,initLife,rollVel);
+        p.angVel.x=pitchVel; p.angVel.z=shapeParam; p.angVel.w=yawVel;
+    }
+    particles[idx]=p;
+}
