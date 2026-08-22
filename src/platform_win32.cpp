@@ -28,6 +28,9 @@
 #include <imm.h>
 #pragma comment(lib, "imm32")
 
+// #1637: 安装程序版"安装"入口/向导覆盖层命中矩形(self_installer.cpp 提供)
+extern "C" bool selfInstHitRect(float* px, float* py, float* pw, float* ph);
+
 #ifndef FCC_USE_DX11
 #ifndef GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_NONE
@@ -501,6 +504,18 @@ void updateWindowHitRegion() {
                 (int)(pos.x + size.x), (int)(pos.y + size.y));
             CombineRgn(hitRgn, hitRgn, popupRgn, RGN_OR);
             DeleteObject(popupRgn);
+        }
+    }
+
+    // #1637: 安装程序版 — "安装"文字/向导覆盖层区域并入命中区域。
+    // SetWindowRgn 在 DComp 窗口同时裁剪渲染+命中: 不并入则文字区域鼠标穿透。
+    {
+        float bx, by, bw, bh;
+        if (selfInstHitRect(&bx, &by, &bw, &bh) && bw > 0 && bh > 0) {
+            HRGN br = CreateRectRgn((int)bx, (int)by,
+                                    (int)(bx + bw), (int)(by + bh));
+            CombineRgn(hitRgn, hitRgn, br, RGN_OR);
+            DeleteObject(br);
         }
     }
 

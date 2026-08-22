@@ -116,6 +116,17 @@ void closeAssocPrompt();
 bool isPointInAssocPrompt(float x, float y);
 bool getAssocPromptRect(float& left, float& top, float& right, float& bottom);
 
+// ---- 文件关联设置区块（#1637 公共复用：设置窗口/安装向导共用）----
+// 在当前 ImGui 窗口内绘制文件关联区块（自动/图片/视频/音乐 分组复选，
+// 直接读写注册表，7-Zip SystemPage 方式）。
+// configDirty: 传入设置窗口的脏标记指针（可为 nullptr，安装向导用）。
+void renderFileAssociationSection(bool* configDirty);
+
+// 计算文件关联区块在给定内容宽度下占用的总高度（像素）。
+// 与 renderFileAssociationSection 布局逐行同源模拟（改布局必须同步改这里!）。
+// 供安装向导精确自适应窗口高度（#7769: 窗口高度=内容高度, 无滚动条）。
+float calcFileAssociationSectionHeight(float contentWidth);
+
 // ---- 渐进式提示 (toast hint) ----
 // 受频率限制的toast提示：每5分钟最多1次，总共最多maxCount次。
 // 提示次数持久化到 fcc.json。返回 true 表示本次弹出了toast。

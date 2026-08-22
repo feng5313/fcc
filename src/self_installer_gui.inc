@@ -1,0 +1,834 @@
+// ============================================================================
+// self_installer_gui.inc — 安装入口 + 安装向导 (#1637)
+// 由 self_installer.cpp 尾部 #include, 位于其 selfinst 命名空间内
+// (namespace 开/闭均由宿主文件管理)。
+//
+// 消息#7761: 安装程序版与普通版功能完全一致 — 主界面照常显示 fcc.jpg
+// 与全部粒子/物理/水波/声浪特效, 仅在右下角叠加"安装"悬浮按钮
+// (installOverlayButton, renderer.cpp renderFrame 内调用)。
+// 点击按钮 → 主窗口内全屏覆盖式安装向导(选项→安装中→完成,
+// 无欢迎页/无许可页), 安装在后台线程执行, 完成后显示结果。
+//
+// 所有依赖头已在 self_installer.cpp 顶部(命名空间外)包含 — imgui.h 声明
+// 全局 operator new, 不可出现在命名空间内。
+// ============================================================================
+
+bool g_installerMode = false;
+
+// ============================================================================
+// 本地化(中文键经 I18n _() 翻译 — 任意语言即时跟随, #7785)
+// 注意: 返回【值类型】每帧构造(非 static 引用), 语言切换下一帧即生效。
+// installThread 等后台线程不持有本结构(步骤文案用 id, 显示时翻译)。
+// ============================================================================
+struct GuiL10n {
+    const char* install;        // 安装
+    const char* clickInstall;   // 点击安装
+    const char* options;        // 安装选项
+    const char* optCache;       // 预生成缓存
+    const char* optCacheTip;
+    const char* optAssoc;       // 关联文件类型
+    const char* optDesktop;     // 桌面快捷方式
+    const char* optHotkey;      // 截屏热键
+    const char* catImage;
+    const char* catVideo;
+    const char* catMusic;
+    const char* selAll;
+    const char* selNone;
+    const char* btnInstall;
+    const char* btnCancel;
+    const char* licTitle;
+    const char* licAgree;
+    const char* licDecline;
+    const char* btnExit;
+    const char* installing;
+    const char* step[5];        // 提取/缓存/关联/快捷方式/完成
+    const char* done;
+    const char* doneDesc;
+    const char* failed;
+};
+static GuiL10n guiL10n() {
+    return GuiL10n{
+        _("安装"), _("点击安装"), _("安装选项"),
+        _("预生成缓存（加速首次启动）"),
+        _("安装后预编译 HLSL/GL 着色器缓存与粒子贴图缓存"),
+        _("关联媒体文件类型"), _("创建桌面快捷方式"),
+        _("注册截屏热键 Ctrl+Alt+X"),
+        _("图片格式"), _("视频格式"), _("音乐格式"),
+        _("全选"), _("全不选"), _("安装"), _("取消"),
+        _("许可协议"), _("同意并继续"), _("退出"), _("退出"),
+        _("正在安装..."),
+        {_("提取文件"), _("生成缓存"), _("关联文件类型"),
+         _("快捷方式与注册表"), _("安装完成！")},
+        _("安装完成！"), _("已成功安装到你的计算机。"), _("安装失败")};
+}
+
+// ============================================================================
+// 主界面右下角"安装"悬浮入口 + 主窗口内安装向导页面(同帧渲染, #1637)
+// 由 renderer.cpp renderFrame 在主 ##fcc 窗口内每帧调用:
+//   - g_wizardActive=false: 右下角"安装"文字(歌词式 DrawList 直绘,
+//     消息#7764: 参考 renderMusicLyrics 的 AddText+阴影环方式,
+//     不用 ImGui::Button — ##fcc 窗口 NoInputs, Button 收不到点击)
+//   - hover 显示"点击安装"提示(下一帧检测鼠标停留)
+//   - 点击(左键单击) → g_wizardActive=true 进入全屏安装向导
+//   - 向导选项→安装中→完成; 安装在后台线程执行
+// 完全复用主窗口 ImGui/DX11 管线, 零设备冲突。
+// ============================================================================
+static int g_wizardPage = 0;   // 0=License 1=Options 2=Installing 3=Done
+static bool g_wizardActive = false;
+static int g_wizSerial = 0;    // 向导打开计数(每次进入向导++; 居中跟随重置用)
+static bool g_licenseAgreed = false;  // (保留字段; #7773: 每次进入向导仍从许可页开始)
+
+// "安装"入口按钮屏幕矩形(歌词式: 每帧由 installOverlayButton 写入,
+// platform_win32.cpp updateWindowHitRegion / processWin32Input 消费)
+static float g_entryX1 = 0, g_entryY1 = 0, g_entryX2 = 0, g_entryY2 = 0;
+static bool g_entryValid = false;
+
+// 前向声明(定义在本文件后部; 参数类型在下方完整定义)
+struct InstallOpts;
+struct InstallState;
+static void drawWizardOverlay(const GuiL10n& L, float cw, float chh);
+
+void installOverlayButton() {
+    if (!g_installerMode) { g_entryValid = false; return; }
+    // #7783: 仅无参数启动(内嵌 fcc.jpg 演示图)时显示"安装"入口 —
+    // 安装版打开用户文件时是正常看图场景, 不应显示安装按钮。
+    if (!g_viewer.embeddedDisplay) { g_entryValid = false; return; }
+    const GuiL10n& L = guiL10n();
+    ImGuiIO& io = ImGui::GetIO();
+    float cw = io.DisplaySize.x, chh = io.DisplaySize.y;
+    if (g_wizardActive) { g_entryValid = false; return; }
+
+    // ── 图片右下角"安装"文字入口(歌词式 DrawList 直绘, #7764~#7767) ──
+    // 规格: 默认字体, 16像素, 白色, hover 变黄色。点击进入安装向导。
+    ImFont* font = ImGui::GetFont();
+    if (!font) { g_entryValid = false; return; }  // 字体未就绪(防御)
+    float fontSize = dpi(16.0f);                  // 16像素(默认字体)
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    float padX = fontSize * 0.35f, padY = fontSize * 0.25f;
+    float margin = dpii(12);
+    // 消息#7765: "安装"显示在【图片】右下角(非屏幕右下角)!
+    // 与歌词/控制面板同定位方式: g_viewer.displayQuadAABB 取图片
+    // 旋转 AABB, 文字贴图片右下角内侧(跟随拖动/缩放)。
+    float imgX, imgY, imgW, imgH;
+    g_viewer.displayQuadAABB(imgX, imgY, imgW, imgH);
+    float anchorX2 = (imgW > 0 && imgH > 0) ? (imgX + imgW) : cw;
+    float anchorY2 = (imgW > 0 && imgH > 0) ? (imgY + imgH) : chh;
+    // 文字尺寸
+    ImVec2 ts = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, L.install);
+    float needW = ts.x + padX * 2.0f + margin;
+    float needH = ts.y + padY * 2.0f + margin;
+    // 图片太小放不下时回退屏幕右下角
+    float bx2, by2;
+    if (imgW >= needW && imgH >= needH) {
+        bx2 = anchorX2 - margin;
+        by2 = anchorY2 - margin;
+    } else {
+        bx2 = cw - dpii(28);
+        by2 = chh - dpii(28);
+    }
+    float bx1 = bx2 - ts.x - padX * 2.0f;
+    float by1 = by2 - ts.y - padY * 2.0f;
+    float tx = bx1 + padX;
+    float ty = by1 + padY;
+
+    // hover 检测(屏幕坐标矩形; 供点击判定)
+    bool hov = io.MousePos.x >= bx1 && io.MousePos.x < bx2 &&
+               io.MousePos.y >= by1 && io.MousePos.y < by2;
+
+    // 文字: 白色(hover 变黄色) + 黑色阴影(歌词方式保证任何背景可见)
+    ImU32 textCol = hov ? IM_COL32(255, 220, 0, 255)     // hover 黄色
+                        : IM_COL32(255, 255, 255, 255);  // 白色
+    ImU32 shadowCol = IM_COL32(0, 0, 0, 220);
+    for (int dx = -1; dx <= 1; dx++) {
+        for (int dy = -1; dy <= 1; dy++) {
+            if (dx == 0 && dy == 0) continue;
+            dl->AddText(font, fontSize, ImVec2(tx + (float)dx, ty + (float)dy),
+                        shadowCol, L.install);
+        }
+    }
+    dl->AddText(font, fontSize, ImVec2(tx, ty), textCol, L.install);
+
+    // 点击进入安装向导(左键): 每次都从许可协议页开始(#7773 —
+    // 取消后再次点击必须重新弹许可协议, 不因已同意过而跳页)
+    if (hov && io.MouseClicked[0]) {
+        g_wizardActive = true;
+        g_wizardPage = 0;
+        ++g_wizSerial;
+    }
+
+    // 记录矩形供命中区域/点击检测(歌词 g_lyricsDisplay* 同模式)
+    g_entryX1 = bx1; g_entryY1 = by1; g_entryX2 = bx2; g_entryY2 = by2;
+    g_entryValid = true;
+}
+
+// ============================================================================
+// 安装动作状态(后台线程执行)
+// ============================================================================
+struct InstallOpts {
+    bool cache = true;
+    bool assoc = true;
+    bool desktop = true;
+    bool hotkey = true;
+    // (#7771) 关联选择由 renderFileAssociationSection 即时写注册表,
+    // 安装线程从注册表读取并刷新到安装后 exe, 不再单独收集 exts。
+};
+
+struct InstallState {
+    std::mutex mtx;
+    float progress = 0;             // 0..1
+    std::string step;               // 当前步骤文案(UTF-8)
+    bool done = false;
+    bool ok = false;
+    std::string error;              // 失败信息
+    InstallState() = default;
+    InstallState(const InstallState&) {}
+    InstallState& operator=(const InstallState&) { return *this; }
+};
+
+// (#7771) 关联扩展名列表复用 file_association.h 的 getImageExts() 等,
+// 不再自持重复数组。
+
+// 安装目录: %LOCALAPPDATA%\fcc
+static std::wstring installDirW() {
+    wchar_t p[MAX_PATH];
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p)))
+        return std::wstring(p) + L"\\fcc";
+    wchar_t wt[MAX_PATH];
+    GetTempPathW(MAX_PATH, wt);
+    return std::wstring(wt) + L"fcc";
+}
+
+// 定向杀安装目录内的 fcc.exe(完整路径匹配; 参考旧安装器)
+static void killOldInDir(const std::wstring& dir) {
+    DWORD myPid = GetCurrentProcessId();
+    std::wstring want = dir;
+    while (!want.empty() && want.back() == L'\\') want.pop_back();
+    for (auto& c : want) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+    if (want.empty()) return;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return;
+        PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
+        bool found = false;
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                if (_wcsicmp(pe.szExeFile, L"fcc.exe") != 0 || pe.th32ProcessID == myPid)
+                    continue;
+                HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION |
+                                           PROCESS_TERMINATE | SYNCHRONIZE,
+                                       FALSE, pe.th32ProcessID);
+                if (!h) continue;
+                wchar_t path[MAX_PATH]{};
+                DWORD sz = MAX_PATH;
+                std::wstring exePath;
+                if (QueryFullProcessImageNameW(h, 0, path, &sz)) {
+                    exePath = path;
+                    size_t p = exePath.find_last_of(L'\\');
+                    if (p != std::wstring::npos) exePath.resize(p);
+                    for (auto& c : exePath) if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+                }
+                if (exePath == want) {
+                    found = true;
+                    TerminateProcess(h, 0);
+                    WaitForSingleObject(h, 3000);
+                }
+                CloseHandle(h);
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+        if (!found) return;
+        Sleep(300);
+    }
+}
+
+// 运行安装目录 fcc.exe <params>, 返回退出码(-1=启动失败)
+static int runFccExe(const std::wstring& dir, const std::wstring& params) {
+    std::wstring exe = dir + L"\\fcc.exe";
+    std::wstring cmd = L"\"" + exe + L"\" " + params;
+    STARTUPINFOW si{}; si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi))
+        return -1;
+    WaitForSingleObject(pi.hProcess, 300000);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    return (int)code;
+}
+
+// 快捷方式(参考旧安装器)
+static bool mkLnk(const std::wstring& tgt, const std::wstring& lnk,
+                  const std::wstring& ico) {
+    IShellLinkW* sl = nullptr; IPersistFile* pf = nullptr; bool ok = false;
+    CoInitialize(nullptr);
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_IShellLinkW, (void**)&sl))) {
+        sl->SetPath(tgt.c_str());
+        std::wstring wd = tgt.substr(0, tgt.find_last_of(L'\\'));
+        sl->SetWorkingDirectory(wd.c_str());
+        if (!ico.empty()) sl->SetIconLocation(ico.c_str(), 0);
+        if (SUCCEEDED(sl->QueryInterface(IID_IPersistFile, (void**)&pf))) {
+            if (SUCCEEDED(pf->Save(lnk.c_str(), TRUE))) ok = true;
+            pf->Release();
+        }
+        sl->Release();
+    }
+    CoUninitialize();
+    return ok;
+}
+
+static void setProg(InstallState& st, float p, const char* step) {
+    std::lock_guard<std::mutex> lk(st.mtx);
+    st.progress = p;
+    if (step) st.step = step;
+}
+
+// 提取单个尾文件到目录
+static bool extractOne(const State& s, const Entry& e, const fs::path& dir,
+                       std::error_code& ec) {
+    fs::path dst = dir / fcc::utf8ToPath(e.name);
+    fs::create_directories(dst.parent_path(), ec);
+    if (ec) return false;
+    std::ofstream f(dst, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write((const char*)s.payload.data() + e.offset, (std::streamsize)e.size);
+    return f.good();
+}
+
+// 后台安装线程
+static void installThread(InstallOpts o, InstallState* stPtr) {
+    InstallState& st = *stPtr;
+    dbgPrint("[selfinst] 安装线程启动\n");
+    struct Fin {
+        ~Fin() { dbgPrint("[selfinst] 安装线程结束\n"); }
+    } fin;
+    const State& s = ensureDetected();
+    // #7785: 步骤文案存【中文键id】(字面量), UI 显示时经 _() 按当前语言翻译
+    // → 安装过程中切换语言, 进度页步骤文案即时跟随。
+    static const char* const kStepExtract = "提取文件";
+    static const char* const kStepCache = "生成缓存";
+    static const char* const kStepAssoc = "关联文件类型";
+    static const char* const kStepShortcut = "快捷方式与注册表";
+    static const char* const kStepDone = "安装完成！";
+    std::wstring dirW = installDirW();
+    fs::path dir(dirW);
+
+    // 0. 定向杀旧实例(安装目录内)
+    killOldInDir(dirW);
+
+    // 1. 建目录
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) {
+        std::lock_guard<std::mutex> lk(st.mtx);
+        st.error = _("错误: 无法创建安装目录: ") + fcc::pathToUtf8(dir);
+        st.done = true; st.ok = false;
+        return;
+    }
+
+    // 2. 提取: 基础 exe → fcc.exe(无尾部 → 安装后为已安装版); 其余按表
+    setProg(st, 0.05f, kStepExtract);
+    {
+        std::vector<uint8_t> exe;
+        if (!readSelfExe(exe)) {
+            std::lock_guard<std::mutex> lk(st.mtx);
+            st.error = _("错误: 无法读取自身 exe");
+            st.done = true; st.ok = false; return;
+        }
+        if (s.baseExeSize == 0 || s.baseExeSize > exe.size()) {
+            std::lock_guard<std::mutex> lk(st.mtx);
+            st.error = _("错误: 基础 exe 大小非法");
+            st.done = true; st.ok = false; return;
+        }
+        std::ofstream f(dir / "fcc.exe", std::ios::binary | std::ios::trunc);
+        if (!f) {
+            std::lock_guard<std::mutex> lk(st.mtx);
+            st.error = _("错误: 无法写入 fcc.exe (目标可能被占用)");
+            st.done = true; st.ok = false; return;
+        }
+        f.write((const char*)exe.data(), (std::streamsize)s.baseExeSize);
+        if (!f.good()) {
+            std::lock_guard<std::mutex> lk(st.mtx);
+            st.error = _("错误: 写入 fcc.exe 不完整");
+            st.done = true; st.ok = false; return;
+        }
+    }
+    int idx = 0;
+    for (const auto& e : s.entries) {
+        if (!extractOne(s, e, dir, ec)) {
+            std::lock_guard<std::mutex> lk(st.mtx);
+            st.error = _("错误: 提取失败: ") + e.name;
+            st.done = true; st.ok = false; return;
+        }
+        ++idx;
+        setProg(st, 0.05f + 0.60f * (float)idx / (float)s.entries.size(),
+                kStepExtract);
+    }
+
+    // 3. 预生成缓存
+    if (o.cache) {
+        setProg(st, 0.70f, kStepCache);
+        runFccExe(dirW, L"--gen-shader-cache \"" + dirW +
+                             L"\\.cache\\shader_cache\"");
+    }
+
+    // 4. 关联文件类型: 以安装后 exe 路径重注册当前已关联到 fcc 的扩展名
+    //    (#7771: UI 复用设置窗口关联区块即时操作注册表; 此处仅把注册表
+    //     中指向 fcc 的关联刷新为安装目录 exe, 保证指向正确新路径)
+    if (o.assoc) {
+        setProg(st, 0.82f, kStepAssoc);
+        // 从注册表收集当前关联到 fcc 的扩展名(与 isExtAssociatedWithFcc 同判定)
+        std::string list;
+        for (const std::string& ext : getAllSupportedExts()) {
+            if (isExtAssociatedWithFcc(ext)) {
+                if (!list.empty()) list += ",";
+                list += ext;
+            }
+        }
+        if (!list.empty()) {
+            std::wstring wlist;
+            for (char c : list) wlist += (wchar_t)(unsigned char)c;
+            runFccExe(dirW, L"--associate_file_types=" + wlist);
+        }
+    }
+
+    // 5. 热键注册表 + 快捷方式 + 卸载注册表
+    setProg(st, 0.90f, kStepShortcut);
+    if (o.hotkey) {
+        HKEY hk;
+        RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\fcc", 0, nullptr, 0,
+                        KEY_WRITE, nullptr, &hk, nullptr);
+        DWORD vk = 0x58, mods = 0x03, en = 1;
+        RegSetValueExW(hk, L"ScreenshotHotkeyVk", 0, REG_DWORD, (BYTE*)&vk, 4);
+        RegSetValueExW(hk, L"ScreenshotHotkeyMods", 0, REG_DWORD, (BYTE*)&mods, 4);
+        RegSetValueExW(hk, L"ScreenshotEnabled", 0, REG_DWORD, (BYTE*)&en, 4);
+        RegCloseKey(hk);
+    }
+    {
+        // 图标: 优先安装目录 fcc.ico, 不存在则用 fcc.exe
+        std::wstring ico = dirW + L"\\fcc.ico";
+        if (GetFileAttributesW(ico.c_str()) == INVALID_FILE_ATTRIBUTES)
+            ico = dirW + L"\\fcc.exe";
+        std::wstring exe = dirW + L"\\fcc.exe";
+        bool isZh = I18n::instance().currentLanguageCode() == "zh_CN";
+        const wchar_t* appName = isZh ? L"\u98ce\u5439\u5439" : L"Fan See See";
+        // 桌面快捷方式
+        wchar_t deskW[MAX_PATH];
+        if (o.desktop && SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY,
+                                                    nullptr, 0, deskW)))
+            mkLnk(exe, std::wstring(deskW) + L"\\" + appName + L".lnk", ico);
+        // 开始菜单
+        wchar_t smW[MAX_PATH];
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PROGRAMS, nullptr, 0, smW))) {
+            std::wstring smDir = std::wstring(smW) + L"\\fcc";
+            CreateDirectoryW(smDir.c_str(), nullptr);
+            mkLnk(exe, smDir + L"\\" + appName + L".lnk", ico);
+        }
+        // 卸载注册表(仅当安装了 uninstall.exe)
+        if (GetFileAttributesW((dirW + L"\\uninstall.exe").c_str()) !=
+            INVALID_FILE_ATTRIBUTES) {
+            HKEY k;
+            RegCreateKeyExW(HKEY_CURRENT_USER,
+                            L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\fcc",
+                            0, nullptr, 0, KEY_WRITE, nullptr, &k, nullptr);
+            std::wstring unExe = dirW + L"\\uninstall.exe";
+            std::wstring un = L"\"" + unExe + L"\" --uninstall";
+            std::wstring di = exe + L",0";
+            std::wstring ver = fcc::utf8ToWide(FCC_VERSION_STR);
+            std::wstring dn = std::wstring(appName) + L" " + ver;
+            RegSetValueExW(k, L"DisplayName", 0, REG_SZ, (BYTE*)dn.c_str(),
+                           (DWORD)((dn.size() + 1) * 2));
+            RegSetValueExW(k, L"UninstallString", 0, REG_SZ, (BYTE*)un.c_str(),
+                           (DWORD)((un.size() + 1) * 2));
+            RegSetValueExW(k, L"InstallLocation", 0, REG_SZ, (BYTE*)dirW.c_str(),
+                           (DWORD)((dirW.size() + 1) * 2));
+            RegSetValueExW(k, L"DisplayIcon", 0, REG_SZ, (BYTE*)di.c_str(),
+                           (DWORD)((di.size() + 1) * 2));
+            RegSetValueExW(k, L"Publisher", 0, REG_SZ, (BYTE*)L"Feng", 10);
+            DWORD one = 1;
+            RegSetValueExW(k, L"NoModify", 0, REG_DWORD, (BYTE*)&one, 4);
+            RegSetValueExW(k, L"NoRepair", 0, REG_DWORD, (BYTE*)&one, 4);
+            RegCloseKey(k);
+        }
+    }
+
+    setProg(st, 1.0f, kStepDone);
+    {
+        std::lock_guard<std::mutex> lk(st.mtx);
+        st.done = true;
+        st.ok = true;
+    }
+}
+
+// ============================================================================
+// 安装向导窗口(g_wizardActive 时由 selfInstWizardHook 在 ##fcc End 后绘制)
+// ============================================================================
+// 安装向导窗口(g_wizardActive 时由 selfInstWizardHook 在 ##fcc End 后绘制)
+// 标准 ImGui 窗口; 页面: 0=License(许可) 1=Options(选项) 2=Installing 3=Done
+// (#7766/#7767/#7768) 纯流式布局(参照声浪面板方式):
+//   - 无 SetCursorScreenPos/PushClipRect 手动坐标, 控件全部自动对齐
+//   - 窗口宽度按实测文本自适应(CalcTextSize), 不依赖固定像素
+//   - 窗口名"###SelfInstWizard"不在 platform_win32.cpp:473 排除表 →
+//     窗口矩形自动并入命中区域(hitRgn), input_handler 拖拽豁免同款生效;
+//     窗口之外鼠标事件照常穿透到桌面(不做全屏拦截)!
+// ============================================================================
+static InstallOpts g_opts;
+static InstallState g_inst;
+static std::thread g_installTh;
+
+static void wizardCloseWizard() {
+    g_wizardActive = false;
+    g_wizardPage = 0;
+    // 安装线程若仍在跑(用户取消/装完关闭), detach 让其后台完成:
+    // 只写安装目录文件, 不引用本UI状态, 进程退出时自然回收。
+    if (g_installTh.joinable())
+        g_installTh.detach();
+}
+
+// 许可协议页文本(#7776): 与旧安装器 License.rtf 同口径的【简短双语概述】,
+// 不再塞 PolyForm 全文(8KB 文字撑爆窗口)。完整条款 LICENSE 文件随安装分发
+// (PolyForm Notices 要求), 链接给出官方原文。
+// 键=中文原文, 经 I18n 翻译; licenseText() 按语言返回。
+static const char* kLicZh =
+    "Fan See See (fcc / 风吹吹)  Copyright (c) 2024-2026 Feng\n"
+    "\n"
+    "本软件依据 PolyForm Noncommercial 1.0.0 (PolyForm-NC) 协议授权:\n"
+    "  · 非商业用途——个人学习、爱好、科研、教育、慈善、公共机构——永久免费,\n"
+    "    包括使用、修改和再分发的权利。\n"
+    "  · 商业用途——供公司使用或以营利为目的的使用——需另行购买商业授权。\n"
+    "\n"
+    "完整条款(英文原文): https://polyformproject.org/licenses/noncommercial/1.0.0\n"
+    "安装目录中的 LICENSE 文件包含完整协议文本。";
+static const char* kLicEn =
+    "Fan See See (fcc)  Copyright (c) 2024-2026 Feng\n"
+    "\n"
+    "This software is licensed under the PolyForm Noncommercial License\n"
+    "1.0.0 (PolyForm-NC):\n"
+    "  * Noncommercial use is free forever, including use, modification\n"
+    "    and redistribution.\n"
+    "  * Commercial use requires a separate commercial license.\n"
+    "\n"
+    "Full terms: https://polyformproject.org/licenses/noncommercial/1.0.0\n"
+    "The LICENSE file in the install folder contains full license text.";
+
+static const char* licenseText() {
+    bool zh = I18n::instance().currentLanguageCode() == "zh_CN";
+    return zh ? kLicZh : kLicEn;
+}
+
+// 弹性推底 + 底部【居中】按钮行(#7778/#7779): 所有页按钮统一底部居中。
+// grow = 按钮行总宽(含间距); 调用前 cursor 已在内容流末尾。
+// 弹簧: availH-btnH-ItemSpacing.y(Dummy 项后 ImGui 自动加一次 ItemSpacing,
+// 不扣除会恒定溢出4px), 水平居中。
+static void wizardBottomButtons(float btnH, float rowW) {
+    ImGuiStyle& st = ImGui::GetStyle();
+    float availH = ImGui::GetContentRegionAvail().y - st.ItemSpacing.y;
+    if (availH > btnH)
+        ImGui::Dummy(ImVec2(0, availH - btnH));  // 弹性弹簧: 推到底部
+    float avail = ImGui::GetContentRegionAvail().x;
+    if (rowW < avail)
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - rowW) * 0.5f);
+}
+
+static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
+    // 安装完成检测(Installing → Done)
+    if (g_wizardPage == 2) {
+        std::lock_guard<std::mutex> lk(g_inst.mtx);
+        if (g_inst.done) {
+            g_wizardPage = 3;
+            dbgPrint("[wiz] 安装结束: ok=%d err=%s\n", (int)g_inst.ok,
+                     g_inst.ok ? "-" : g_inst.error.c_str());
+        }
+    }
+
+    // ---- 窗口尺寸: 宽度/高度都按【当前页】实测内容自适应(#7769) ----
+    // 窗口高度=内容高度 → 永不出现滚动条; 内容变化/语言切换即时跟随。
+    // 高度策略: 页面切换时按内容精确计算(SetWindowSize+SetWindowPos 每次生效),
+    // 非首帧用 ImGui::SetWindowSize 覆盖(NoResize 用户不可拖改, 无冲突)。
+    ImGuiStyle& st = ImGui::GetStyle();
+    float fontH = ImGui::GetTextLineHeight();
+    float cbH = st.FramePadding.y * 2.0f + fontH;  // checkbox/按钮行高
+
+    // 宽度(#7777): 之前按内容紧缩(~400px) → 加宽x2: 最长文本x2 + 余量,
+    // 上限屏幕。宽了关联区块每行扩展名翻倍 → 行数减半 → 选项页高度自然减半。
+    float maxTextW = 0;
+    for (const char* t : {L.licTitle, L.optCache, L.optAssoc, L.optDesktop,
+                          L.optHotkey, L.btnInstall, L.btnCancel, L.licAgree,
+                          L.installing}) {
+        float w = ImGui::CalcTextSize(t).x;
+        if (w > maxTextW) maxTextW = w;
+    }
+    float needW = (maxTextW + fontH * 1.5f /*勾选框*/ +
+                   st.ItemInnerSpacing.x + dpii(160) /*关联区余量*/) * 2.0f +
+                  st.WindowPadding.x * 2.0f;
+    float pw = (std::min)(needW, cw - (float)dpii(32));
+    float contentW = pw - st.WindowPadding.x * 2.0f;
+
+    // 各页内容高度(精确, 逐行同源模拟; +titleH 标题栏, 宁多勿少防滚动条):
+    float titleH = fontH + st.FramePadding.y * 2.0f;  // 窗口标题栏
+    float btnH0 = cbH;                                 // 底部按钮行高
+    // ---- 许可页(#7773/#7776): 简短概述直排, 无 child 无滚动条 ----
+    // 渲染占位 = titleH + winPadY*2 + fontH(标题) + ItemSpacing.y +
+    //            正文高 + ItemSpacing.y + btnH + 安全余量
+    float licTextH =
+        ImGui::CalcTextSize(licenseText(), nullptr, false, contentW).y;
+    float phLic = titleH + st.WindowPadding.y * 2.0f + fontH +
+                  st.ItemSpacing.y + licTextH + st.ItemSpacing.y +
+                  btnH0 + fontH /*安全余量*/;
+    float assocH = g_opts.assoc
+                       ? calcFileAssociationSectionHeight(contentW - 16.0f) +
+                             st.ItemSpacing.y /*Separator*/ + fontH +
+                             st.ItemSpacing.y /*"文件关联"标题*/ + dpii(16) /*余量*/
+                       : 0;
+    float phOpts = titleH + st.WindowPadding.y * 2.0f +
+                   4 * (cbH + st.ItemSpacing.y) /*4个checkbox*/ +
+                   (g_opts.assoc ? st.ItemSpacing.y + assocH : 0) +
+                   btnH0 /*按钮行*/;
+    float phMid = titleH + st.WindowPadding.y * 2.0f + fontH + st.ItemSpacing.y +
+                  dpii(18) + st.ItemSpacing.y + fontH /*进度页*/;
+    float phDone = titleH + st.WindowPadding.y * 2.0f +
+                   ImGui::CalcTextSize(L.doneDesc, nullptr, false, contentW).y +
+                   st.ItemSpacing.y + dpii(16) + cbH /*完成页(标题+描述一行合并)*/;
+    // ---- 三窗口(许可/选项/进度/完成)统一尺寸位置(#7777) ----
+    // 高度取各页【最大值】(选项页含关联区块最高) → 翻页时窗口大小位置完全
+    // 不变(视觉上同一窗口翻页); 内容不足的页(进度/完成)已有垂直居中布局。
+    float ph = (std::max)({phLic, phOpts, phMid, phDone});
+    ph += dpii(12);  // 安全余量: 探针实测公式比渲染少4px(圆整/间距累积) → 补足防溢出
+    float phMax = chh - (float)dpii(32);
+    if (ph > phMax) ph = phMax;
+    ph = (std::max)(ph, (float)dpii(160));
+    // 位置(#7774/#7775): 相对【图片】居中(图片会移动/缩放 → 每帧计算),
+    // 用户拖动标题栏后尊重用户位置(#7770) — 检测逻辑见 Begin 之后的
+    // SetWindowPos/SetWindowSize 块(声浪面板同款)。
+    static float s_wizLastSetX = -1e9f, s_wizLastSetY = -1e9f;
+    static bool s_wizUserMoved = false;
+    static int s_wizPrevActiveFrame = -1;  // 向导上次活跃的 wizard-serial
+    // 图片中心(每帧取当前 AABB; 无图片回退屏幕中心)
+    float imgX, imgY, imgW, imgH;
+    g_viewer.displayQuadAABB(imgX, imgY, imgW, imgH);
+    float ctrX = (imgW > 0 && imgH > 0) ? imgX + imgW * 0.5f : cw * 0.5f;
+    float ctrY = (imgW > 0 && imgH > 0) ? imgY + imgH * 0.5f : chh * 0.5f;
+    ImVec2 winPos(ctrX - pw * 0.5f, ctrY - ph * 0.5f);
+    // 边界夹取: 窗口完整保持在屏幕内
+    if (winPos.x < dpii(8)) winPos.x = (float)dpii(8);
+    if (winPos.y < dpii(8)) winPos.y = (float)dpii(8);
+    if (winPos.x + pw > cw - dpii(8)) winPos.x = cw - pw - (float)dpii(8);
+    if (winPos.y + ph > chh - dpii(8)) winPos.y = chh - ph - (float)dpii(8);
+    ImGui::SetNextWindowPos(winPos, ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(pw, ph), ImGuiCond_Always);
+    ImGuiWindowFlags wflags = ImGuiWindowFlags_NoCollapse |
+                              ImGuiWindowFlags_NoResize |
+                              ImGuiWindowFlags_NoSavedSettings |
+                              ImGuiWindowFlags_NoScrollbar;  // 外层永不滚动(#7773)
+    if (!ImGui::Begin(_("安装选项###SelfInstWizard"), nullptr, wflags)) {
+        ImGui::End();
+        return;
+    }
+
+    // ── 位置/尺寸管理(Begin 之后同帧 Set*, 声浪面板同款 → 100%生效) ──
+    // SetNextWindowPos(Always) 帧间会被 ImGui 内部状态竞争覆盖(实测偏移);
+    // Begin 后 SetWindowPos/SetWindowSize 直接写当前窗口, 无竞争。
+    // 拖动检测: 记录上次设置位置, 实际≈上次 = 无人拖动 → 跟随图片居中;
+    // 偏离>10px 或 ImGui 正在拖本窗口 → 用户接管, 不再覆盖(#7770)。
+    {
+        ImGuiWindow* wizW = ImGui::GetCurrentWindow();
+        if (g_wizSerial != s_wizPrevActiveFrame) {  // 新开向导 → 重置跟随
+            s_wizPrevActiveFrame = g_wizSerial;
+            s_wizUserMoved = false;
+            s_wizLastSetX = -1e9f;
+            s_wizLastSetY = -1e9f;
+        }
+        if (GImGui->MovingWindow == wizW) {
+            s_wizUserMoved = true;
+        } else if (!s_wizUserMoved) {
+            // 仅当鼠标左键按住时才检测位置偏移(真拖动必按住左键;
+            // 安装完成瞬间图片AABB跳变全屏一帧 → winPos 跟跳, 不按鼠标
+            // 不算用户拖动, 下一帧恢复跟随, 不误停!)
+            if (s_wizLastSetX > -1e8f && ImGui::IsMouseDown(0)) {
+                float dx = wizW->Pos.x - s_wizLastSetX;
+                float dy = wizW->Pos.y - s_wizLastSetY;
+                if (dx * dx + dy * dy > 100.0f)  // >10px = 用户拖动
+                    s_wizUserMoved = true;
+            }
+            if (!s_wizUserMoved) {
+                ImGui::SetWindowPos(winPos);
+                ImGui::SetWindowSize(ImVec2(pw, ph));
+                s_wizLastSetX = winPos.x;
+                s_wizLastSetY = winPos.y;
+            }
+        }
+    }
+
+    if (g_wizardPage == 0) {
+        // ---- 许可协议页(#7768/#7773/#7776): 简短概述直排, 无 child ----
+        ImGui::TextUnformatted(L.licTitle);
+        ImGui::Separator();
+        float btnH = st.FramePadding.y * 2.0f + fontH;
+        // 概述正文(固定~10行, 双语; TextWrapPos=contentW 防超宽)
+        ImGui::PushTextWrapPos(contentW);
+        ImGui::TextUnformatted(licenseText());
+        ImGui::PopTextWrapPos();
+        // 按钮行(#7778): 弹性推底 + 右对齐 [退出|同意并继续]
+        float wExit = ImGui::CalcTextSize(L.licDecline).x + st.FramePadding.x * 2.0f;
+        float wAgree = ImGui::CalcTextSize(L.licAgree).x + st.FramePadding.x * 2.0f;
+        float minBtn = dpii(110);
+        wExit = (std::max)(wExit, (float)minBtn);
+        wAgree = (std::max)(wAgree, (float)minBtn);
+        wizardBottomButtons(btnH, wExit + wAgree + st.ItemSpacing.x);
+        if (ImGui::Button(L.licDecline, ImVec2(wExit, btnH))) {
+            wizardCloseWizard();  // 不同意 → 关闭向导回主界面
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(L.licAgree, ImVec2(wAgree, btnH))) {
+            g_licenseAgreed = true;
+            g_wizardPage = 1;  // 同意 → 选项页
+        }
+    } else if (g_wizardPage == 1) {
+        // ---- 选项页(#7766: 纯流式, 控件全部左对齐) ----
+        ImGui::Checkbox(L.optCache, &g_opts.cache);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optCacheTip);
+        ImGui::Checkbox(L.optAssoc, &g_opts.assoc);
+        ImGui::Checkbox(L.optDesktop, &g_opts.desktop);
+        ImGui::Checkbox(L.optHotkey, &g_opts.hotkey);
+
+        // ---- 文件关联: 复用设置窗口关联区块(#7771) ----
+        // renderFileAssociationSection 首行是 SameLine(0,20) 的"自动"checkbox,
+        // 需要一个前驱标题行(与设置窗口"文件关联"标题同构) → 对齐一致。
+        if (g_opts.assoc) {
+            ImGui::Separator();
+            ImGui::TextUnformatted(_("文件关联"));
+            renderFileAssociationSection(nullptr);  // configDirty=nullptr
+        }
+
+        // 底部按钮(#7778): 弹性推底 + 右对齐 [取消|安装], 文本自适应宽
+        float btnH = st.FramePadding.y * 2.0f + fontH;
+        float wCancel = (std::max)(ImGui::CalcTextSize(L.btnCancel).x +
+                                       st.FramePadding.x * 2.0f, (float)dpii(110));
+        float wInstall = (std::max)(ImGui::CalcTextSize(L.btnInstall).x +
+                                        st.FramePadding.x * 2.0f, (float)dpii(110));
+        wizardBottomButtons(btnH, wCancel + wInstall + st.ItemSpacing.x);
+        if (ImGui::Button(L.btnCancel, ImVec2(wCancel, btnH))) {
+            wizardCloseWizard();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(L.btnInstall, ImVec2(wInstall, btnH))) {
+            g_wizardPage = 2;
+            g_inst = InstallState{};
+            g_installTh = std::thread(installThread, g_opts, &g_inst);
+        }
+    } else if (g_wizardPage == 2) {
+        // ---- 安装中(流式: 居中块用 Dummy 间距近似, 不用手动坐标) ----
+        float p = 0;
+        std::string step;
+        {
+            std::lock_guard<std::mutex> lk(g_inst.mtx);
+            p = g_inst.progress;
+            step = g_inst.step;
+        }
+        float availH = ImGui::GetContentRegionAvail().y;
+        float blockH = fontH + st.ItemSpacing.y + dpii(18) +
+                       st.ItemSpacing.y + fontH;
+        if (availH > blockH + dpii(24))
+            ImGui::Dummy(ImVec2(0, (availH - blockH) * 0.5f));  // 垂直居中
+        // 标题居中: 以文本宽度偏移(流式内合法对齐手段)
+        float availW = ImGui::GetContentRegionAvail().x;
+        float tw = ImGui::CalcTextSize(L.installing).x;
+        if (tw < availW)
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (availW - tw) * 0.5f);
+        ImGui::TextUnformatted(L.installing);
+        ImGui::Dummy(ImVec2(0, dpii(10)));
+        ImGui::ProgressBar(p, ImVec2(-1, dpii(18)), "");  // -1=占满内容宽
+        if (!step.empty())
+            ImGui::TextDisabled("%s", _(step.c_str()));  // 显示时按当前语言翻译(#7785)
+    } else {
+        // ---- 完成(#7768: "退出"按钮退出程序) ----
+        // 标题+描述合并一行(#7780): "安装完成！ 已成功安装到你的计算机。"
+        float availH = ImGui::GetContentRegionAvail().y;
+        const char* t = g_inst.ok ? L.done : L.failed;
+        const char* desc = (!g_inst.ok && !g_inst.error.empty())
+                               ? g_inst.error.c_str() : L.doneDesc;
+        std::string line = std::string(t) + "  " + desc;
+        float btnH = st.FramePadding.y * 2.0f + fontH;
+        float lineH = ImGui::CalcTextSize(line.c_str(), nullptr, false,
+                                          pw - st.WindowPadding.x * 2.0f).y;
+        float blockH = lineH + dpii(16) + btnH;
+        if (availH > blockH + dpii(24))
+            ImGui::Dummy(ImVec2(0, (availH - blockH) * 0.5f));
+        float availW = ImGui::GetContentRegionAvail().x;
+        float tw = ImGui::CalcTextSize(line.c_str()).x;
+        if (tw < availW)
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (availW - tw) * 0.5f);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(line.c_str());
+        ImGui::PopTextWrapPos();
+        // 按钮行(#7778): 弹性推底 + 底部居中 [退出]
+        float wExit = (std::max)(ImGui::CalcTextSize(L.btnExit).x +
+                                     st.FramePadding.x * 2.0f, (float)dpii(140));
+        wizardBottomButtons(btnH, wExit);
+        if (ImGui::Button(L.btnExit, ImVec2(wExit, btnH))) {
+            g_viewer.shouldExit = true;  // 退出整个程序(#7768)
+        }
+    }
+
+    ImGui::End();   // 安装##selfinst 窗口结束(#7770: 缺失导致 imgui Missing End)
+
+    // #7769 诊断探针(--debug 日志驱动验证, 不用截图): 每秒输出一次
+    // 窗口矩形/内容高度/滚动溢出量 → 窗口自适应正确 = scroll<=0 且窗口内。
+    {
+        static double s_lastLog = -1.0;
+        double now = ImGui::GetTime();
+        if (now - s_lastLog >= 1.0) {
+            s_lastLog = now;
+            ImGuiWindow* w = nullptr;
+            ImGuiContext& gctx = *GImGui;
+            for (ImGuiWindow* win : gctx.Windows)
+                if (strstr(win->Name, "###SelfInstWizard")) { w = win; break; }
+            if (w) {
+                float scrollMax = w->ScrollMax.y;   // >0 = 有滚动溢出!
+                float contentH = w->ContentSize.y + w->WindowPadding.y * 2.0f;
+                dbgPrint("[wiz] page=%d rect=(%.0f,%.0f %.0fx%.0f) contentH=%.0f "
+                         "scrollMax=%.0f img=(%.0f,%.0f %.0fx%.0f)%s\n",
+                         g_wizardPage, w->Pos.x, w->Pos.y, w->Size.x, w->Size.y,
+                         contentH, scrollMax,
+                         imgX, imgY, imgW, imgH,
+                         scrollMax > 0.5f ? " <-- OVERFLOW(滚动条!)" : " OK");
+            }
+        }
+    }
+}
+
+// renderer.cpp 桥接(extern "C" 避免 C++ 名字修饰):
+// - selfInstOverlayHook: 主循环任意位置安全调用(BackgroundDrawList 直绘入口文字)
+// - selfInstWizardHook:  必须在 ##fcc End() 之后调用(向导是独立顶层
+//   ImGui窗口, 需要交互 — 嵌在 NoInputs 父窗口内无法收鼠标)
+extern "C" void selfInstOverlayHook() {
+    installOverlayButton();
+}
+extern "C" void selfInstWizardHook() {
+    if (!g_installerMode || !g_wizardActive) return;
+    const GuiL10n& L = guiL10n();
+    ImGuiIO& io = ImGui::GetIO();
+    drawWizardOverlay(L, io.DisplaySize.x, io.DisplaySize.y);
+}
+
+// platform_win32.cpp updateWindowHitRegion 桥接: 返回"安装"入口文字的
+// 屏幕矩形(并入 SetWindowRgn 命中区域 — DComp 窗口区域同时裁剪渲染,
+// 不并入则文字区域鼠标穿透不可点)。无内容时返回 false。
+// (#7766/#7767: 向导窗口"###SelfInstWizard"是标准 ImGui 顶层窗口,
+//  已由 platform_win32.cpp:473 "插件UI窗口"循环自动并入命中区域、
+//  input_handler.cpp:2842 同款豁免图片拖拽 — 此处不再返回全屏矩形,
+//  保证窗口之外的鼠标事件照常穿透到桌面!)
+extern "C" bool selfInstHitRect(float* px, float* py, float* pw, float* ph) {
+    if (!g_installerMode) return false;
+    // 右下角"安装"入口矩形: 直接用 installOverlayButton 每帧写入的
+    // 实际渲染矩形(g_entry*, 歌词 g_lyricsDisplay* 同模式) —
+    // 不再重复布局计算, 保证命中区域与显示像素完全一致。
+    // (字体未就绪时 g_entryValid=false, 首帧跳过, 下一帧生效)
+    if (!g_entryValid) return false;
+    *px = g_entryX1; *py = g_entryY1;
+    *pw = g_entryX2 - g_entryX1; *ph = g_entryY2 - g_entryY1;
+    return *pw > 0.0f && *ph > 0.0f;
+}
+// (namespace selfinst 由宿主 self_installer.cpp 闭合)

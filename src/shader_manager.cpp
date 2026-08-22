@@ -3,6 +3,7 @@
 // ============================================================================
 #include "shader_manager.h"
 #include "log.h"
+#include "self_installer.h"  // #1637: 安装程序版 shader 根目录钩子
 
 #include <cstdio>
 #include <cstring>
@@ -99,9 +100,14 @@ static void normalizeSlashes(std::string& s) {
         if (c == '\\') c = '/';
 }
 
-// 定位 shader 根目录。优先级: exe\shaders (安装/POST_BUILD) →
-// exe\..\..\res\shaders (dev: build\Release\..\..) → res\shaders (cwd)
+// 定位 shader 根目录。优先级: #1637 安装程序版尾部提取目录 →
+// exe\shaders (安装/POST_BUILD) → exe\..\..\res\shaders (dev) → res\shaders (cwd)
 static std::string locateRoot() {
+    // #1637: 安装程序版 — 从 exe 尾部文件表提取 shaders/** 到临时目录
+    {
+        std::string hooked = selfinst::hookShaderRoot();
+        if (!hooked.empty() && dirExists(hooked)) return hooked;
+    }
     std::string exe = exeDirUtf8();
     if (!exe.empty()) {
         normalizeSlashes(exe);

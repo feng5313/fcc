@@ -199,6 +199,7 @@ void I18n::initDefaults() {
         "  --gen-shader-cache [目录] 预编译本机 HLSL 缓存（安装/构建用）\n"
         "  --gen-gl-shader-cache [目录] 预编译 GL 粒子 shader 缓存（安装/构建用）\n"
         "  --shader_cache           生成着色器缓存到 exe 旁 .cache\\shader_cache 目录\n"
+        "  --installer <target>     生成自解压安装程序（文件附加到 exe 尾部，不压缩）\n"
         "  --associate_file_types[=ext1,ext2,...]  关联媒体文件类型并退出（无参数=全部）\n"
         "  --unassociate_file_types 取消所有媒体文件类型关联并退出\n"
         "  --desktop-wallpaper-off  关闭桌面背景模式并恢复原系统壁纸后退出（卸载器用）\n"
@@ -1144,6 +1145,30 @@ void I18n::initDefaults() {
     t["保存为内嵌封面"] = "Save as Embedded Cover";
     t["保存完成"] = "Save Complete";
     t["保存确认##EdSaveDlg"] = "Save Confirmation##EdSaveDlg";
+    t["安装"] = "Install";
+    t["点击安装"] = "Click to install";
+    t["安装选项"] = "Install Options";
+    t["预生成缓存（加速首次启动）"] = "Pre-generate caches (faster first launch)";
+    t["安装后预编译 HLSL/GL 着色器缓存与粒子贴图缓存"] = "Precompile HLSL/GL shader caches and particle texture caches after install";
+    t["关联媒体文件类型"] = "Associate media file types";
+    t["创建桌面快捷方式"] = "Create desktop shortcut";
+    t["注册截屏热键 Ctrl+Alt+X"] = "Register screenshot hotkey Ctrl+Alt+X";
+    t["图片格式"] = "Image Formats";
+    t["视频格式"] = "Video Formats";
+    t["音乐格式"] = "Music Formats";
+    t["全不选"] = "Select None";
+    t["许可协议"] = "License Agreement";
+    t["同意并继续"] = "Agree and Continue";
+    t["退出"] = "Exit";
+    t["正在安装..."] = "Installing...";
+    t["提取文件"] = "Extracting files";
+    t["生成缓存"] = "Generating caches";
+    t["关联文件类型"] = "Associating file types";
+    t["快捷方式与注册表"] = "Shortcuts & registry";
+    t["安装完成！"] = "Installation complete!";
+    t["已成功安装到你的计算机。"] = "has been installed successfully.";
+    t["安装失败"] = "Installation failed";
+    t["安装选项###SelfInstWizard"] = "Install Options###SelfInstWizard";  // #1637 安装向导窗口标题
     t["保持宽高比"] = "Keep Aspect Ratio";
     t["全选"] = "Select All";
     t["删除mask"] = "Delete Mask";
@@ -1330,6 +1355,7 @@ void I18n::initDefaults() {
         "  --gen-shader-cache [dir] Precompile native HLSL cache (for install/build)\n"
         "  --gen-gl-shader-cache [dir] Precompile GL particle shader cache (for install/build)\n"
         "  --shader_cache           Build shader cache into .cache\\shader_cache next to exe\n"
+        "  --installer <target>     Generate self-contained installer (files appended to exe, uncompressed)\n"
         "  --associate_file_types[=ext1,ext2,...]  Associate media file types and exit (no arg = all)\n"
         "  --unassociate_file_types Remove all media file associations and exit\n"
         "  --desktop-wallpaper-off  Disable desktop wallpaper mode and restore system wallpaper, then exit (for uninstaller)\n"
@@ -1355,6 +1381,23 @@ void I18n::initDefaults() {
     t["  编码完成: %s (%lld bytes, %d帧GIF动画)\n"] = "  Encoded: %s (%lld bytes, %d-frame GIF animation)\n";
     t["错误: 解码失败: %s\n"] = "Error: decode failed: %s\n";
     t["错误: 无法创建文件\n"] = "Error: cannot create file\n";
+    // #1637 自安装 --installer
+    t["错误: 无法读取自身 exe\n"] = "Error: cannot read own exe\n";
+    t["错误: 自身尾部基础 exe 大小非法\n"] = "Error: invalid base exe size in tail\n";
+    t["错误: 无法确定 exe 路径\n"] = "Error: cannot determine exe path\n";
+    t["错误: exe 目录下未找到任何可打包文件 (plugins/lua/shaders/fcc_cli.exe)\n"] =
+        "Error: no packable files found next to exe (plugins/lua/shaders/fcc_cli.exe)\n";
+    t["错误: 无法读取文件: %s\n"] = "Error: cannot read file: %s\n";
+    t["错误: 无法获取大小: %s\n"] = "Error: cannot get size: %s\n";
+    t["错误: 读取不完整: %s\n"] = "Error: incomplete read: %s\n";
+    t["错误: 无法创建目标文件: %s\n"] = "Error: cannot create target file: %s\n";
+    t["错误: 写入目标文件失败: %s\n"] = "Error: failed writing target file: %s\n";
+    t["错误: --installer 需要指定目标路径\n"] = "Error: --installer requires a target path\n";
+    t["安装程序已生成: %s\n基础 exe %llu 字节 + 附件 %llu 字节 (%zu 个文件)\n"] =
+        "Installer generated: %s\nBase exe %llu bytes + payload %llu bytes (%zu files)\n";
+    t["错误: 无法创建安装目录: %s"] = "Error: cannot create install dir: %s";
+    t["错误: 无法写入 fcc.exe (目标可能被占用)"] = "Error: cannot write fcc.exe (target may be locked)";
+    t["错误: 提取失败: %s"] = "Error: extract failed: %s";
     t["用法: fcc convert <输入> <输出> [--quality N]\n"] = "Usage: fcc convert <input> <output> [--quality N]\n";
     t["用法: fcc resize <输入> <输出> <WxH|N%%|Wx|xH>\n"] = "Usage: fcc resize <input> <output> <WxH|N%%|Wx|xH>\n";
     t["用法: fcc rotate <输入> <输出> <角度> [--bg #RRGGBB]\n"] = "Usage: fcc rotate <input> <output> <degrees> [--bg #RRGGBB]\n";
@@ -2462,6 +2505,30 @@ void I18n::initDefaults() {
     t["保存为文件"] = "ファイルに保存";
     t["保存完成"] = "保存完了";
     t["保存确认##EdSaveDlg"] = "保存確認##EdSaveDlg";
+    t["安装"] = "インストール";
+    t["点击安装"] = "クリックしてインストール";
+    t["安装选项"] = "インストール オプション";
+    t["预生成缓存（加速首次启动）"] = "キャッシュを事前生成（初回起動を高速化）";
+    t["安装后预编译 HLSL/GL 着色器缓存与粒子贴图缓存"] = "インストール後に HLSL/GL シェーダーキャッシュとパーティクルテクスチャキャッシュを事前コンパイル";
+    t["关联媒体文件类型"] = "メディアファイルの種類を関連付け";
+    t["创建桌面快捷方式"] = "デスクトップショートカットを作成";
+    t["注册截屏热键 Ctrl+Alt+X"] = "スクリーンショットホットキー Ctrl+Alt+X を登録";
+    t["图片格式"] = "画像形式";
+    t["视频格式"] = "動画形式";
+    t["音乐格式"] = "音楽形式";
+    t["全不选"] = "すべて選択解除";
+    t["许可协议"] = "ライセンス契約";
+    t["同意并继续"] = "同意して続行";
+    t["退出"] = "終了";
+    t["正在安装..."] = "インストール中...";
+    t["提取文件"] = "ファイルを展開";
+    t["生成缓存"] = "キャッシュを生成";
+    t["关联文件类型"] = "ファイルの種類を関連付け";
+    t["快捷方式与注册表"] = "ショートカットとレジストリ";
+    t["安装完成！"] = "インストール完了！";
+    t["已成功安装到你的计算机。"] = "は正常にインストールされました。";
+    t["安装失败"] = "インストール失敗";
+    t["安装选项###SelfInstWizard"] = "インストール オプション###SelfInstWizard";
     t["保持宽高比"] = "縦横比を保持";
     t["全选"] = "全選択";
     t["删除mask"] = "マスク削除";
@@ -2661,7 +2728,7 @@ void I18n::initDefaults() {
 
     // --- CLI output (非log命令行输出) ---
     t["CLI_HELP"] =
-        "fcc %s (%s) — 軽量画像ビューア\n" "\n" "使い方:\n" "  fcc <画像パス|ディレクトリ> [オプション]\n" "  fcc convert <入力> <出力> [--quality N]   フォーマット変換（拡張子で形式決定、アニメ対応）\n" "  fcc resize <入力> <出力> <WxH|N%%|Wx|xH>   リサイズ（WxH=寸法 N%%=倍率 Wx/xH=片側）\n" "  fcc rotate <入力> <出力> <角度> [--bg #RRGGBB]  回転（90°倍はロスレス / 任意角度）\n" "  fcc python <command>     Pythonスクリプト/pip管理\n" "\n" "オプション:\n" "  --convert <出力パス>    フォーマット変換（UIなし、拡張子で形式決定）\n" "  --quality <N>           JPEG/WebP品質 1-100（デフォルト95）\n" "  --gen-shader-cache [dir] ネイティブHLSLキャッシュ事前コンパイル（インストール/ビルド用）\n" "  --gen-gl-shader-cache [dir] GLパーティクルシェーダーキャッシュ事前コンパイル（インストール/ビルド用）\n" "  --shader_cache           exe横の.cache\\shader_cacheにキャッシュ生成\n" "  --associate_file_types[=ext1,ext2,...]  メディアファイル関連付けして終了（引数なし=全部）\n" "  --unassociate_file_types すべてのメディア関連付けを解除して終了\n" "  --desktop-wallpaper-off  デスクトップ背景モード終了し元の壁紙に戻して終了（アンインストーラ用）\n" "  --shot <出力.png>       スクリーンショットモード\n" "  --screenshot            画面キャプチャモード（グローバルホットキー）\n" "  --auto-test             自動テスト（昆虫パーティクル描画検証）\n" "  --test-all              全テスト\n" "  --log-positions         位置を記録\n" "  --no-exit               自動終了しない\n" "  --cpu                   CPUソフトボディ強制 (FPS無制限; 証拠は左上に表示)\n" "  --always-clothes        静止画のみ+全面布料強制; 布料準備完了まで平面表示なし\n" "  -h, --help              ヘルプ表示\n" "\n" "対応形式: PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n" "変換先: PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
+        "fcc %s (%s) — 軽量画像ビューア\n" "\n" "使い方:\n" "  fcc <画像パス|ディレクトリ> [オプション]\n" "  fcc convert <入力> <出力> [--quality N]   フォーマット変換（拡張子で形式決定、アニメ対応）\n" "  fcc resize <入力> <出力> <WxH|N%%|Wx|xH>   リサイズ（WxH=寸法 N%%=倍率 Wx/xH=片側）\n" "  fcc rotate <入力> <出力> <角度> [--bg #RRGGBB]  回転（90°倍はロスレス / 任意角度）\n" "  fcc python <command>     Pythonスクリプト/pip管理\n" "\n" "オプション:\n" "  --convert <出力パス>    フォーマット変換（UIなし、拡張子で形式決定）\n" "  --quality <N>           JPEG/WebP品質 1-100（デフォルト95）\n" "  --gen-shader-cache [dir] ネイティブHLSLキャッシュ事前コンパイル（インストール/ビルド用）\n" "  --gen-gl-shader-cache [dir] GLパーティクルシェーダーキャッシュ事前コンパイル（インストール/ビルド用）\n" "  --shader_cache           exe横の.cache\\shader_cacheにキャッシュ生成\n" "  --installer <target>     自己解凍インストーラー生成（ファイルをexe末尾に追加、無圧縮）\n" "  --associate_file_types[=ext1,ext2,...]  メディアファイル関連付けして終了（引数なし=全部）\n" "  --unassociate_file_types すべてのメディア関連付けを解除して終了\n" "  --desktop-wallpaper-off  デスクトップ背景モード終了し元の壁紙に戻して終了（アンインストーラ用）\n" "  --shot <出力.png>       スクリーンショットモード\n" "  --screenshot            画面キャプチャモード（グローバルホットキー）\n" "  --auto-test             自動テスト（昆虫パーティクル描画検証）\n" "  --test-all              全テスト\n" "  --log-positions         位置を記録\n" "  --no-exit               自動終了しない\n" "  --cpu                   CPUソフトボディ強制 (FPS無制限; 証拠は左上に表示)\n" "  --always-clothes        静止画のみ+全面布料強制; 布料準備完了まで平面表示なし\n" "  -h, --help              ヘルプ表示\n" "\n" "対応形式: PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n" "変換先: PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
     // --- CLI convert/resize/rotate subcommands (#1582) ---
     t["错误: 源文件不存在: %s\n"] = "エラー: ソースファイルが存在しません: %s\n";
     t["错误: 不支持编码此格式（仅 %s）: %s\n"] = "エラー: この形式はエンコード未対応（%s のみ）: %s\n";
@@ -3750,6 +3817,30 @@ void I18n::initDefaults() {
     t["保存为文件"] = "Enregistrer dans un fichier";
     t["保存完成"] = "Enregistrement terminé";
     t["保存确认##EdSaveDlg"] = "Confirmation##EdSaveDlg";
+    t["安装"] = "Installer";
+    t["点击安装"] = "Cliquer pour installer";
+    t["安装选项"] = "Options d'installation";
+    t["预生成缓存（加速首次启动）"] = "Prégénérer les caches (premier lancement plus rapide)";
+    t["安装后预编译 HLSL/GL 着色器缓存与粒子贴图缓存"] = "Précompiler les caches de shaders HLSL/GL et de textures de particules après l'installation";
+    t["关联媒体文件类型"] = "Associer les types de fichiers média";
+    t["创建桌面快捷方式"] = "Créer un raccourci sur le bureau";
+    t["注册截屏热键 Ctrl+Alt+X"] = "Enregistrer le raccourci de capture Ctrl+Alt+X";
+    t["图片格式"] = "Formats d'image";
+    t["视频格式"] = "Formats vidéo";
+    t["音乐格式"] = "Formats musicaux";
+    t["全不选"] = "Tout désélectionner";
+    t["许可协议"] = "Contrat de licence";
+    t["同意并继续"] = "Accepter et continuer";
+    t["退出"] = "Quitter";
+    t["正在安装..."] = "Installation...";
+    t["提取文件"] = "Extraction des fichiers";
+    t["生成缓存"] = "Génération des caches";
+    t["关联文件类型"] = "Association des types de fichiers";
+    t["快捷方式与注册表"] = "Raccourcis et registre";
+    t["安装完成！"] = "Installation terminée !";
+    t["已成功安装到你的计算机。"] = "a été installé avec succès.";
+    t["安装失败"] = "Échec de l'installation";
+    t["安装选项###SelfInstWizard"] = "Options d'installation###SelfInstWizard";
     t["保持宽高比"] = "Conserver le ratio";
     t["全选"] = "Tout sélectionner";
     t["删除mask"] = "Supprimer le masque";
@@ -3949,7 +4040,7 @@ void I18n::initDefaults() {
 
     // --- CLI output (非log命令行输出) ---
     t["CLI_HELP"] =
-        "fcc %s (%s) — visionneuse d'images légère\n" "\n" "Utilisation :\n" "  fcc <chemin image|répertoire> [options]\n" "  fcc convert <entrée> <sortie> [--quality N]   Convertir le format (l'extension détermine le format, animations prises en charge)\n" "  fcc resize <entrée> <sortie> <WxH|N%%|Wx|xH>   Redimensionner (WxH=taille exacte N%%=pourcentage Wx/xH=un côté)\n" "  fcc rotate <entrée> <sortie> <angle> [--bg #RRGGBB]  Rotation (multiples de 90 sans perte / angle arbitraire)\n" "  fcc python <command>     Scripts Python / gestion pip\n" "\n" "Options :\n" "  --convert <sortie>      Conversion de format (sans UI), l'extension détermine le format\n" "  --quality <N>           Qualité JPEG/WebP 1-100 (défaut 95)\n" "  --gen-shader-cache [dir] Précompiler le cache HLSL natif (pour installation/build)\n" "  --gen-gl-shader-cache [dir] Précompiler le cache GL des shaders de particules (pour installation/build)\n" "  --shader_cache           Générer le cache dans .cache\\shader_cache à côté de l'exe\n" "  --associate_file_types[=ext1,ext2,...]  Associer les types de fichiers média puis quitter (sans argument = tous)\n" "  --unassociate_file_types Retirer toutes les associations de fichiers média puis quitter\n" "  --desktop-wallpaper-off  Désactiver le mode fond d'écran et restaurer le fond système, puis quitter (désinstalleur)\n" "  --shot <sortie.png>      Mode capture d'écran\n" "  --screenshot             Mode capture d'écran (raccourci global)\n" "  --auto-test              Test automatisé (rendu de particules d'insectes)\n" "  --test-all               Suite de tests complète\n" "  --log-positions          Journaliser les positions\n" "  --no-exit                Ne pas quitter automatiquement\n" "  --cpu                    Forcer le soft body CPU (sans limite FPS ; preuve en haut à gauche)\n" "  --always-clothes         Images fixes uniquement + tissu plein écran forcé ; jamais d'image plate avant que le tissu soit prêt\n" "  -h, --help               Afficher l'aide\n" "\n" "Formats pris en charge : PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n" "Cibles de conversion : PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
+        "fcc %s (%s) — visionneuse d'images légère\n" "\n" "Utilisation :\n" "  fcc <chemin image|répertoire> [options]\n" "  fcc convert <entrée> <sortie> [--quality N]   Convertir le format (l'extension détermine le format, animations prises en charge)\n" "  fcc resize <entrée> <sortie> <WxH|N%%|Wx|xH>   Redimensionner (WxH=taille exacte N%%=pourcentage Wx/xH=un côté)\n" "  fcc rotate <entrée> <sortie> <angle> [--bg #RRGGBB]  Rotation (multiples de 90 sans perte / angle arbitraire)\n" "  fcc python <command>     Scripts Python / gestion pip\n" "\n" "Options :\n" "  --convert <sortie>      Conversion de format (sans UI), l'extension détermine le format\n" "  --quality <N>           Qualité JPEG/WebP 1-100 (défaut 95)\n" "  --gen-shader-cache [dir] Précompiler le cache HLSL natif (pour installation/build)\n" "  --gen-gl-shader-cache [dir] Précompiler le cache GL des shaders de particules (pour installation/build)\n" "  --shader_cache           Générer le cache dans .cache\\shader_cache à côté de l'exe\n" "  --installer <cible>      Générer un auto-installateur (fichiers ajoutés à l'exe, sans compression)\n" "  --associate_file_types[=ext1,ext2,...]  Associer les types de fichiers média puis quitter (sans argument = tous)\n" "  --unassociate_file_types Retirer toutes les associations de fichiers média puis quitter\n" "  --desktop-wallpaper-off  Désactiver le mode fond d'écran et restaurer le fond système, puis quitter (désinstalleur)\n" "  --shot <sortie.png>      Mode capture d'écran\n" "  --screenshot             Mode capture d'écran (raccourci global)\n" "  --auto-test              Test automatisé (rendu de particules d'insectes)\n" "  --test-all               Suite de tests complète\n" "  --log-positions          Journaliser les positions\n" "  --no-exit                Ne pas quitter automatiquement\n" "  --cpu                    Forcer le soft body CPU (sans limite FPS ; preuve en haut à gauche)\n" "  --always-clothes         Images fixes uniquement + tissu plein écran forcé ; jamais d'image plate avant que le tissu soit prêt\n" "  -h, --help               Afficher l'aide\n" "\n" "Formats pris en charge : PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n" "Cibles de conversion : PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
     // --- CLI convert/resize/rotate subcommands (#1582) ---
     t["错误: 源文件不存在: %s\n"] = "Erreur : le fichier source n'existe pas : %s\n";
     t["错误: 不支持编码此格式（仅 %s）: %s\n"] = "Erreur : format de sortie non pris en charge (uniquement %s) : %s\n";
@@ -5039,6 +5130,30 @@ void I18n::initDefaults() {
     t["保存为文件"] = "In Datei speichern";
     t["保存完成"] = "Speichern abgeschlossen";
     t["保存确认##EdSaveDlg"] = "Speichern bestätigen##EdSaveDlg";
+    t["安装"] = "Installieren";
+    t["点击安装"] = "Zum Installieren klicken";
+    t["安装选项"] = "Installationsoptionen";
+    t["预生成缓存（加速首次启动）"] = "Caches vorab erstellen (schnellerer erster Start)";
+    t["安装后预编译 HLSL/GL 着色器缓存与粒子贴图缓存"] = "HLSL/GL-Shader-Caches und Partikeltextur-Caches nach der Installation vorkompilieren";
+    t["关联媒体文件类型"] = "Mediendateitypen zuordnen";
+    t["创建桌面快捷方式"] = "Desktop-Verknüpfung erstellen";
+    t["注册截屏热键 Ctrl+Alt+X"] = "Screenshot-Hotkey Strg+Alt+X registrieren";
+    t["图片格式"] = "Bildformate";
+    t["视频格式"] = "Videoformate";
+    t["音乐格式"] = "Musikformate";
+    t["全不选"] = "Alle abwählen";
+    t["许可协议"] = "Lizenzvereinbarung";
+    t["同意并继续"] = "Zustimmen und fortfahren";
+    t["退出"] = "Beenden";
+    t["正在安装..."] = "Wird installiert...";
+    t["提取文件"] = "Dateien werden entpackt";
+    t["生成缓存"] = "Caches werden erstellt";
+    t["关联文件类型"] = "Dateitypen werden zugeordnet";
+    t["快捷方式与注册表"] = "Verknüpfungen und Registrierung";
+    t["安装完成！"] = "Installation abgeschlossen!";
+    t["已成功安装到你的计算机。"] = "wurde erfolgreich installiert.";
+    t["安装失败"] = "Installation fehlgeschlagen";
+    t["安装选项###SelfInstWizard"] = "Installationsoptionen###SelfInstWizard";
     t["保持宽高比"] = "Seitenverhältnis beibehalten";
     t["全选"] = "Alle auswählen";
     t["删除mask"] = "Maske löschen";
@@ -5239,7 +5354,7 @@ void I18n::initDefaults() {
 
     // --- CLI output (非log命令行输出) ---
     t["CLI_HELP"] =
-        "fcc %s (%s) — schlanker Bildbetrachter\n" "\n" "Verwendung:\n" "  fcc <Bildpfad|Verzeichnis> [Optionen]\n" "  fcc convert <Eingabe> <Ausgabe> [--quality N]   Format konvertieren (Erweiterung bestimmt Format, Animationen unterstützt)\n" "  fcc resize <Eingabe> <Ausgabe> <WxH|N%%|Wx|xH>   Größe ändern (WxH=exakt N%%=Prozent Wx/xH=eine Seite)\n" "  fcc rotate <Eingabe> <Ausgabe> <Grad> [--bg #RRGGBB]  Drehen (Vielfache von 90 verlustfrei / beliebiger Winkel)\n" "  fcc python <command>     Python-Skripte / pip-Verwaltung\n" "\n" "Optionen:\n" "  --convert <Ausgabepfad>  Formatkonvertierung (ohne UI), Erweiterung bestimmt das Format\n" "  --quality <N>            JPEG/WebP-Qualität 1-100 (Standard 95)\n" "  --gen-shader-cache [dir] Nativen HLSL-Cache vorkompilieren (für Installation/Build)\n" "  --gen-gl-shader-cache [dir] GL-Partikel-Shader-Cache vorkompilieren (für Installation/Build)\n" "  --shader_cache           Shader-Cache in .cache\\shader_cache neben der exe erstellen\n" "  --associate_file_types[=ext1,ext2,...]  Mediendateitypen zuordnen und beenden (ohne Argument = alle)\n" "  --unassociate_file_types Alle Mediendateizuordnungen entfernen und beenden\n" "  --desktop-wallpaper-off  Desktop-Hintergrundmodus deaktivieren und Systemhintergrund wiederherstellen, dann beenden (Deinstaller)\n" "  --shot <Ausgabe.png>     Screenshot-Modus\n" "  --screenshot             Bildschirmaufnahmemodus (globaler Hotkey)\n" "  --auto-test              Automatisierter Test (Insekten-Partikel-Rendering)\n" "  --test-all               Vollständige Testsuite\n" "  --log-positions          Positionen protokollieren\n" "  --no-exit                Nicht automatisch beenden\n" "  --cpu                    CPU-Softbody erzwingen (ohne FPS-Limit; Nachweis oben links)\n" "  --always-clothes         Nur Standbilder + erzwungener Vollbild-Stoff; nie flaches Bild zeigen, bevor Stoff bereit ist\n" "  -h, --help               Hilfe anzeigen\n" "\n" "Unterstützte Formate: PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n" "Konvertierungsziele: PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
+        "fcc %s (%s) — schlanker Bildbetrachter\n" "\n" "Verwendung:\n" "  fcc <Bildpfad|Verzeichnis> [Optionen]\n" "  fcc convert <Eingabe> <Ausgabe> [--quality N]   Format konvertieren (Erweiterung bestimmt Format, Animationen unterstützt)\n" "  fcc resize <Eingabe> <Ausgabe> <WxH|N%%|Wx|xH>   Größe ändern (WxH=exakt N%%=Prozent Wx/xH=eine Seite)\n" "  fcc rotate <Eingabe> <Ausgabe> <Grad> [--bg #RRGGBB]  Drehen (Vielfache von 90 verlustfrei / beliebiger Winkel)\n" "  fcc python <command>     Python-Skripte / pip-Verwaltung\n" "\n" "Optionen:\n" "  --convert <Ausgabepfad>  Formatkonvertierung (ohne UI), Erweiterung bestimmt das Format\n" "  --quality <N>            JPEG/WebP-Qualität 1-100 (Standard 95)\n" "  --gen-shader-cache [dir] Nativen HLSL-Cache vorkompilieren (für Installation/Build)\n" "  --gen-gl-shader-cache [dir] GL-Partikel-Shader-Cache vorkompilieren (für Installation/Build)\n" "  --shader_cache           Shader-Cache in .cache\\shader_cache neben der exe erstellen\n" "  --installer <Ziel>       Selbstextrahierenden Installer erzeugen (Dateien an exe angehängt, unkomprimiert)\n" "  --associate_file_types[=ext1,ext2,...]  Mediendateitypen zuordnen und beenden (ohne Argument = alle)\n" "  --unassociate_file_types Alle Mediendateizuordnungen entfernen und beenden\n" "  --desktop-wallpaper-off  Desktop-Hintergrundmodus deaktivieren und Systemhintergrund wiederherstellen, dann beenden (Deinstaller)\n" "  --shot <Ausgabe.png>     Screenshot-Modus\n" "  --screenshot             Bildschirmaufnahmemodus (globaler Hotkey)\n" "  --auto-test              Automatisierter Test (Insekten-Partikel-Rendering)\n" "  --test-all               Vollständige Testsuite\n" "  --log-positions          Positionen protokollieren\n" "  --no-exit                Nicht automatisch beenden\n" "  --cpu                    CPU-Softbody erzwingen (ohne FPS-Limit; Nachweis oben links)\n" "  --always-clothes         Nur Standbilder + erzwungener Vollbild-Stoff; nie flaches Bild zeigen, bevor Stoff bereit ist\n" "  -h, --help               Hilfe anzeigen\n" "\n" "Unterstützte Formate: PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n" "Konvertierungsziele: PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
     // --- CLI convert/resize/rotate subcommands (#1582) ---
     t["错误: 源文件不存在: %s\n"] = "Fehler: Quelldatei nicht gefunden: %s\n";
     t["错误: 不支持编码此格式（仅 %s）: %s\n"] = "Fehler: Ausgabeformat nicht unterstützt (nur %s): %s\n";
@@ -6328,6 +6443,30 @@ void I18n::initDefaults() {
     t["保存为文件"] = "Guardar a archivo";
     t["保存完成"] = "Guardado completo";
     t["保存确认##EdSaveDlg"] = "Confirmar guardado##EdSaveDlg";
+    t["安装"] = "Instalar";
+    t["点击安装"] = "Haz clic para instalar";
+    t["安装选项"] = "Opciones de instalación";
+    t["预生成缓存（加速首次启动）"] = "Pre-generar cachés (primer inicio más rápido)";
+    t["安装后预编译 HLSL/GL 着色器缓存与粒子贴图缓存"] = "Precompilar cachés de shaders HLSL/GL y de texturas de partículas tras la instalación";
+    t["关联媒体文件类型"] = "Asociar tipos de archivos multimedia";
+    t["创建桌面快捷方式"] = "Crear acceso directo en el escritorio";
+    t["注册截屏热键 Ctrl+Alt+X"] = "Registrar atajo de captura Ctrl+Alt+X";
+    t["图片格式"] = "Formatos de imagen";
+    t["视频格式"] = "Formatos de vídeo";
+    t["音乐格式"] = "Formatos de música";
+    t["全不选"] = "Deseleccionar todo";
+    t["许可协议"] = "Acuerdo de licencia";
+    t["同意并继续"] = "Aceptar y continuar";
+    t["退出"] = "Salir";
+    t["正在安装..."] = "Instalando...";
+    t["提取文件"] = "Extrayendo archivos";
+    t["生成缓存"] = "Generando cachés";
+    t["关联文件类型"] = "Asociando tipos de archivos";
+    t["快捷方式与注册表"] = "Accesos directos y registro";
+    t["安装完成！"] = "¡Instalación completada!";
+    t["已成功安装到你的计算机。"] = "se ha instalado correctamente.";
+    t["安装失败"] = "Error de instalación";
+    t["安装选项###SelfInstWizard"] = "Opciones de instalación###SelfInstWizard";
     t["保持宽高比"] = "Mantener proporción";
     t["全选"] = "Seleccionar todo";
     t["删除mask"] = "Eliminar máscara";
@@ -6528,7 +6667,7 @@ void I18n::initDefaults() {
 
     // --- CLI output (非log命令行输出) ---
     t["CLI_HELP"] =
-        "fcc %s (%s) — visor de imágenes ligero\n" "\n" "Uso:\n" "  fcc <ruta de imagen|directorio> [opciones]\n" "  fcc convert <entrada> <salida> [--quality N]   Convertir formato (la extensión decide el formato, animaciones admitidas)\n" "  fcc resize <entrada> <salida> <WxH|N%%|Wx|xH>   Redimensionar (WxH=tamaño exacto N%%=porcentaje Wx/xH=un lado)\n" "  fcc rotate <entrada> <salida> <ángulo> [--bg #RRGGBB]  Rotar (múltiplos de 90 sin pérdida / ángulo arbitrario)\n" "  fcc python <command>     Scripts Python / gestión de pip\n" "\n" "Opciones:\n" "  --convert <salida>       Conversión de formato (sin UI), la extensión decide el formato\n" "  --quality <N>            Calidad JPEG/WebP 1-100 (por defecto 95)\n" "  --gen-shader-cache [dir] Precompilar caché HLSL nativa (para instalación/build)\n" "  --gen-gl-shader-cache [dir] Precompilar caché GL de shaders de partículas (para instalación/build)\n" "  --shader_cache           Generar caché en .cache\\shader_cache junto al exe\n" "  --associate_file_types[=ext1,ext2,...]  Asociar tipos de archivo multimedia y salir (sin argumento = todos)\n" "  --unassociate_file_types Quitar todas las asociaciones de archivos multimedia y salir\n" "  --desktop-wallpaper-off  Desactivar modo fondo de escritorio y restaurar el fondo del sistema, luego salir (desinstalador)\n" "  --shot <salida.png>      Modo captura\n" "  --screenshot             Modo captura de pantalla (atajo global)\n" "  --auto-test              Prueba automatizada (render de partículas de insectos)\n" "  --test-all               Suite completa de pruebas\n" "  --log-positions          Registrar posiciones\n" "  --no-exit                No salir automáticamente\n" "  --cpu                    Forzar soft body por CPU (sin límite de FPS; evidencia arriba a la izquierda)\n" "  --always-clothes         Solo imágenes fijas + tela de imagen completa forzada; nunca mostrar imagen plana hasta que la tela esté lista\n" "  -h, --help               Mostrar ayuda\n" "\n" "Formatos admitidos: PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n" "Destinos de conversión: PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
+        "fcc %s (%s) — visor de imágenes ligero\n" "\n" "Uso:\n" "  fcc <ruta de imagen|directorio> [opciones]\n" "  fcc convert <entrada> <salida> [--quality N]   Convertir formato (la extensión decide el formato, animaciones admitidas)\n" "  fcc resize <entrada> <salida> <WxH|N%%|Wx|xH>   Redimensionar (WxH=tamaño exacto N%%=porcentaje Wx/xH=un lado)\n" "  fcc rotate <entrada> <salida> <ángulo> [--bg #RRGGBB]  Rotar (múltiplos de 90 sin pérdida / ángulo arbitrario)\n" "  fcc python <command>     Scripts Python / gestión de pip\n" "\n" "Opciones:\n" "  --convert <salida>       Conversión de formato (sin UI), la extensión decide el formato\n" "  --quality <N>            Calidad JPEG/WebP 1-100 (por defecto 95)\n" "  --gen-shader-cache [dir] Precompilar caché HLSL nativa (para instalación/build)\n" "  --gen-gl-shader-cache [dir] Precompilar caché GL de shaders de partículas (para instalación/build)\n" "  --shader_cache           Generar caché en .cache\\shader_cache junto al exe\n" "  --installer <destino>    Generar autoinstalador (archivos añadidos al exe, sin compresión)\n" "  --associate_file_types[=ext1,ext2,...]  Asociar tipos de archivo multimedia y salir (sin argumento = todos)\n" "  --unassociate_file_types Quitar todas las asociaciones de archivos multimedia y salir\n" "  --desktop-wallpaper-off  Desactivar modo fondo de escritorio y restaurar el fondo del sistema, luego salir (desinstalador)\n" "  --shot <salida.png>      Modo captura\n" "  --screenshot             Modo captura de pantalla (atajo global)\n" "  --auto-test              Prueba automatizada (render de partículas de insectos)\n" "  --test-all               Suite completa de pruebas\n" "  --log-positions          Registrar posiciones\n" "  --no-exit                No salir automáticamente\n" "  --cpu                    Forzar soft body por CPU (sin límite de FPS; evidencia arriba a la izquierda)\n" "  --always-clothes         Solo imágenes fijas + tela de imagen completa forzada; nunca mostrar imagen plana hasta que la tela esté lista\n" "  -h, --help               Mostrar ayuda\n" "\n" "Formatos admitidos: PNG JPEG WebP BMP TIFF GIF TGA PCX AVIF WebM FCC CUR ANI XCUR ICO\n" "Destinos de conversión: PNG JPEG BMP TGA WebP AVIF WebM GIF FCC CUR ANI XCUR ICO\n";
     // --- CLI convert/resize/rotate subcommands (#1582) ---
     t["错误: 源文件不存在: %s\n"] = "Error: el archivo de origen no existe: %s\n";
     t["错误: 不支持编码此格式（仅 %s）: %s\n"] = "Error: formato de salida no admitido (solo %s): %s\n";

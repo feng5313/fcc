@@ -25,6 +25,8 @@
 #include "../image_ops.h"  // showImage() — needed by navigation callbacks
 #include "../font_registry.h"  // getUIFont() — for plugin font control
 #include "../cpu_idle.h"
+#include "../self_installer.h"  // #1637: 安装程序版插件目录钩子
+#include "../str_convert.h"
 
 #ifdef FCC_USE_DX11
 #include "../dx11_context.h"
@@ -3293,7 +3295,17 @@ bool PluginHost::load(bool mpvEnabled) {
         scanPlugins(exeDir);
 
         // 2. Scan plugins/ subdirectory recursively (2 levels: plugins/ + plugins/*/)
+        // #1637: 安装程序版从 exe 尾部文件表提取 plugins/ 到临时目录加载
         std::string pluginsDir = exeDir + "\\plugins";
+        {
+            std::string hooked = selfinst::hookPluginsDir();
+            if (!hooked.empty()) {
+                pluginsDir = hooked + "\\plugins";
+                SetDllDirectoryW(fcc::utf8ToWide(pluginsDir).c_str());
+                dbgPrint("[Plugin] installer-mode plugins dir: %s\n",
+                         pluginsDir.c_str());
+            }
+        }
         scanPluginsRecursive(pluginsDir, 1);
 
         m_pluginsScanning.store(false, std::memory_order_release);
@@ -3380,6 +3392,11 @@ void PluginHost::toggleMpv(bool enabled) {
         // Re-scan all plugin locations
         scanPlugins(exeDir);
         std::string pluginsDir = exeDir + "\\plugins";
+        // #1637: 安装程序版 → 尾部提取的临时 plugins 目录
+        {
+            std::string hooked = selfinst::hookPluginsDir();
+            if (!hooked.empty()) pluginsDir = hooked + "\\plugins";
+        }
         scanPluginsRecursive(pluginsDir, 1);
     } else if (!enabled && mpvAvailable()) {
         // 清除图片列表中的视频
@@ -3678,6 +3695,11 @@ bool PluginHost::tryCommand(int argc, char** argv) {
     std::string exeDir = getExeDir();
     scanPlugins(exeDir);
     std::string pluginsDir = exeDir + "\\plugins";
+    // #1637: 安装程序版 → 尾部提取的临时 plugins 目录
+    {
+        std::string hooked = selfinst::hookPluginsDir();
+        if (!hooked.empty()) pluginsDir = hooked + "\\plugins";
+    }
     scanPluginsRecursive(pluginsDir, 1);
 
     // Try each plugin's handle_command

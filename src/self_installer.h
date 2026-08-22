@@ -1,0 +1,95 @@
+// ============================================================================
+// self_installer.h — fcc 自安装单文件支持 (#1637)
+// ============================================================================
+// 设计: fcc.exe 自身可作为安装程序 —— 把需安装的文件(不压缩)附加在 exe 尾部:
+//
+//   [原始 fcc.exe 字节][payload: 文件数据连续存放][文件表][40字节 trailer]
+//
+//   文件表项(变长): u32 nameLen | nameLen字节 UTF-8 名('/'目录分隔) |
+//                   u64 offset(相对 payload 起点) | u64 size
+//   trailer(40字节定长, Little-Endian):
+//     0..7   magic "FCCINST"
+//     8..11  format version (=1)
+//     12..19 u64 payloadSize
+//     20..27 u64 tableSize(所有表项字节之和)
+//     28..31 u32 fileCount
+//     32..35 u32 crc32(payload+table)
+//     36..39 u32 trailerSize(=40)
+//
+// - fcc.exe 启动时读自身末尾 40 字节判断安装版/已安装版 (selfInstDetect)
+// - 安装版全功能运行: 相关 dll/shader/lua 从尾部提取到临时目录加载(钩子API)
+// - 安装版无参数运行: 进入 imgui 安装界面, 提取全部文件到安装目录,
+//   写出的 fcc.exe = 基础 exe(无尾部) → 安装后仍是已安装版
+// - 已安装版可再次 `fcc.exe --installer <target>` 生成新的安装程序
+// ============================================================================
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace selfinst {
+
+// ── 检测与信息 ────────────────────────────────────────────────────────────
+
+// 检测自身尾部标记。安装版返回 true 并加载尾部文件表(payload 保持内存驻留)。
+// 线程安全(首次调用内部加锁); 非 Windows 恒 false。
+bool isInstallerMode();
+
+struct Entry {
+    std::string name;     // UTF-8, '/' 分隔, 如 "plugins/libmpv-2.dll"
+    uint64_t offset = 0;  // 相对 payload 起点
+    uint64_t size = 0;
+};
+
+// 尾部文件表(仅安装版非空; isInstallerMode() 后有效)
+const std::vector<Entry>& files();
+
+// 读取尾部某文件内容(安装版)。找不到返回 false。
+bool readFile(const std::string& name, std::vector<uint8_t>& out);
+
+// 基础 exe 大小(= 原始 fcc.exe 字节数; 已安装版=文件大小)
+uint64_t baseExeSize();
+
+// 尾部文件表是否含指定文件(如 "plugins/fcc_mpv_plugin.dll");
+// #7781: 安装版 MPV 可用性预检用(未提取前磁盘必然不存在)。
+bool hasTailFile(const std::string& name);
+
+// ── 安装程序生成: --installer <target> ────────────────────────────────────
+
+// 以"exe 目录"为安装源目录收集文件并生成安装程序到 target:
+//   plugins/*.dll + 3rd mpv 的 libmpv-2.dll(若在源目录 plugins/ 下)
+//   lua/*.lua、shaders/**(递归)、fcc_cli.exe、fcc.ico、uninstall.exe(存在才收)
+// 基础 exe = 自身剥离旧尾部(若自身已是安装版)。
+// 返回空串=成功; 否则 UTF-8 错误消息。
+std::string makeInstaller(const std::string& targetPath);
+
+// ── 运行期加载钩子(安装版全功能运行) ──────────────────────────────────────
+
+// 安装版: 提取 plugins/* 到临时目录并返回该目录(含 libmpv-2.dll, 供
+// SetDllDirectory 解析依赖)。已安装版返回空串(调用方走磁盘 plugins/)。
+std::string hookPluginsDir();
+
+// 安装版: 提取 shaders/** 到临时目录并返回其根目录(UTF-8, '/'分隔)。
+// 已安装版返回空串。
+std::string hookShaderRoot();
+
+// 安装版: 提取 lua/*.lua 到临时目录并返回该目录。
+// 已安装版返回空串。
+std::string hookLuaDir();
+
+// ── 安装 GUI(安装版叠加入口 + 主窗口内向导覆盖层) ────────────────────────
+
+// 安装程序版运行标志(main 启动时设置; 主界面据此叠加"安装"按钮)
+extern bool g_installerMode;
+
+// 主界面右下角"安装"悬浮按钮 + 点击后的安装向导覆盖层
+// (renderer.cpp renderFrame 内每帧调用; 仅安装版绘制;
+//  extern "C" 桥接 selfInstOverlayHook 供 renderer.cpp 调用)
+void installOverlayButton();
+
+// 命令行是否含 CLI 风格参数/子命令/文件路径(判定安装模式下的行为,
+// 现安装版主流程与普通版一致, 保留供未来使用)
+bool hasCliLikeArgs(int argc, char** argv);
+
+}  // namespace selfinst

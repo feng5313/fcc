@@ -2242,6 +2242,17 @@ static void loadAutoScripts() {
 
     if (!usedList) {
         fs::path scriptsDir = exeDirPath / "lua";
+        // #1637: 安装程序版 — exe 旁无 lua/ 时向主 exe 查询尾部提取的
+        // 临时脚本目录(插件 DLL 不链接主 exe 符号, 走 C 导出 + GetProcAddress)
+        if (!fs::exists(scriptsDir)) {
+            typedef const char* (*FccSelfInstLuaDirFn)();
+            auto fn = (FccSelfInstLuaDirFn)(void*)GetProcAddress(
+                GetModuleHandleW(nullptr), "fccSelfInstLuaDir");
+            if (fn) {
+                const char* dir = fn();
+                if (dir && *dir) scriptsDir = utf8ToPath(dir);
+            }
+        }
         if (fs::exists(scriptsDir)) {
             for (auto& entry : fs::directory_iterator(scriptsDir)) {
                 if (entry.path().extension() == ".lua") {

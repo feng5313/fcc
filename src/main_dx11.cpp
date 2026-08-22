@@ -47,6 +47,7 @@
 #include "photo_editor/editor_ui.h"
 #include "fcp_format.h"
 #include "screenshot_tool.h"
+#include "self_installer.h"  // #1637: 自安装单文件(--installer/安装GUI)
 
 #ifdef _WIN32
 #include "dx11_context.h"
@@ -985,6 +986,33 @@ int main(int argc, char **argv) {
   // GUI模式稍后 settingsInit/I18n::init 会再次设置, 互不影响。
   I18n::instance().init();
 
+#ifdef _WIN32
+  // ---- #1637 自安装: --installer <target> 生成安装程序版 ----
+  // exe 尾部附加全部需安装文件(不压缩) + 文件表 + 标记; 生成后退出。
+  // 安装版/已安装版均可执行(安装版会先剥离旧尾部取基础 exe)。
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--installer") != 0) continue;
+    const char* target = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[i + 1] : nullptr;
+    if (!target) {
+      cliPrint(_("错误: --installer 需要指定目标路径\n"));
+      fccForceExitNow(1);
+    }
+    std::string err = selfinst::makeInstaller(target);
+    if (!err.empty()) {
+      cliPrint("%s", err.c_str());
+      fccForceExitNow(1);
+    }
+    fccForceExitNow(0);
+  }
+
+  // ---- #1637 自安装: 安装程序版标志(主界面右下角叠加"安装"入口) ----
+  // 安装版功能与普通版完全一致(消息#7761): 正常显示 fcc.jpg + 全部
+  // 粒子/物理/水波/声浪特效, 仅在主界面右下角多一个"安装"悬浮按钮
+  // (renderer.cpp renderFrame 内绘制, 点击进入独立安装向导窗口)。
+  // 插件/shader/lua 由尾部文件表提取加载(单 exe 全功能运行)。
+  selfinst::g_installerMode = selfinst::isInstallerMode();
+#endif
+
   // 尽早加载配置（CLI i18n 语言）。日志默认关闭(#1591)：
   // 仅当命令行带 --debug/--log/--test-all/--auto-test 时启用日志输出；
   // fcc.json 的 debug 字段不再控制日志。
@@ -1058,6 +1086,7 @@ int main(int argc, char **argv) {
           !strcmp(argv[i], "--unassociate_file_types") ||
           !strcmp(argv[i], "--screenshot") ||
           !strcmp(argv[i], "--test-particle-gl") ||
+          !strcmp(argv[i], "--installer") ||  // #1637: 生成安装程序(CLI)
           !strcmp(argv[i], "--log") ||
           !strcmp(argv[i], "--debug")) {
         isCli = true;
@@ -1704,15 +1733,23 @@ int main(int argc, char **argv) {
   // ---- MPV插件可用性检查（用于决定视频是否进入图片列表） ----
   bool mpvPluginAvailable = false;
   if (g_config.mpvPluginEnabled) {
-    wchar_t exeDirBufW[MAX_PATH];
-    if (GetModuleFileNameW(nullptr, exeDirBufW, MAX_PATH) > 0) {
-      fs::path exeDirW(exeDirBufW);
-      exeDirW = exeDirW.parent_path();
-      fs::path dllPath1 = exeDirW / "fcc_mpv_plugin.dll";
-      fs::path dllPath2 = exeDirW / "plugins" / "fcc_mpv_plugin.dll";
-      mpvPluginAvailable =
-          (GetFileAttributesW(dllPath1.wstring().c_str()) != INVALID_FILE_ATTRIBUTES ||
-           GetFileAttributesW(dllPath2.wstring().c_str()) != INVALID_FILE_ATTRIBUTES);
+    // #1637 安装程序版: fcc_mpv_plugin.dll 在 exe 尾部文件表中(插件扫描时
+    // 提取到 %TEMP%\fcc_self\plugins 加载), exe 同目录必然不存在 →
+    // 先查尾部文件表, 命中即视为可用(否则视频/音乐被误判不可播放直接退出,
+    // 右键菜单"打开"媒体文件失败!)
+    if (selfinst::g_installerMode && selfinst::hasTailFile("plugins/fcc_mpv_plugin.dll")) {
+      mpvPluginAvailable = true;
+    } else {
+      wchar_t exeDirBufW[MAX_PATH];
+      if (GetModuleFileNameW(nullptr, exeDirBufW, MAX_PATH) > 0) {
+        fs::path exeDirW(exeDirBufW);
+        exeDirW = exeDirW.parent_path();
+        fs::path dllPath1 = exeDirW / "fcc_mpv_plugin.dll";
+        fs::path dllPath2 = exeDirW / "plugins" / "fcc_mpv_plugin.dll";
+        mpvPluginAvailable =
+            (GetFileAttributesW(dllPath1.wstring().c_str()) != INVALID_FILE_ATTRIBUTES ||
+             GetFileAttributesW(dllPath2.wstring().c_str()) != INVALID_FILE_ATTRIBUTES);
+      }
     }
   }
   // --always-clothes: 必须在目录扫描前生效
@@ -2477,7 +2514,8 @@ int main(int argc, char **argv) {
     char symBuf[sizeof(SYMBOL_INFOW) + 256 * sizeof(wchar_t)];
     SYMBOL_INFOW* sym = (SYMBOL_INFOW*)symBuf; sym->SizeOfStruct = sizeof(SYMBOL_INFOW); sym->MaxNameLen = 256;
     DWORD64 disp = 0;
-    dbgPrint("[fcc][SEH #%d STACK] ----\n", sehNum);
+    DWORD64 excModBase = SymGetModuleBase64(hProc, sf.AddrPC.Offset);
+    dbgPrint("[fcc][SEH #%d STACK] ---- modBase=%llX\n", sehNum, (unsigned long long)excModBase);
     // 直接解析异常地址的符号
     if (SymFromAddrW(hProc, sf.AddrPC.Offset, &disp, sym)) {
       char narrow[256]; int len = WideCharToMultiByte(CP_UTF8, 0, sym->Name, (int)sym->NameLen, narrow, 256, nullptr, nullptr);
@@ -2504,15 +2542,17 @@ int main(int argc, char **argv) {
       IMAGEHLP_LINEW64 line{};
       line.SizeOfStruct = sizeof(IMAGEHLP_LINEW64);
       bool gotLine = (SymGetLineFromAddrW64(hProc, sf.AddrPC.Offset, (PDWORD)&lineDisp, &line) == TRUE);
+      DWORD64 modBase = SymGetModuleBase64(hProc, sf.AddrPC.Offset);
+      DWORD64 rva = (modBase && sf.AddrPC.Offset >= modBase) ? (sf.AddrPC.Offset - modBase) : 0;
       if (SymFromAddrW(hProc, sf.AddrPC.Offset, &disp, sym)) {
         char narrow[256]; int len = WideCharToMultiByte(CP_UTF8, 0, sym->Name, (int)sym->NameLen, narrow, 256, nullptr, nullptr);
         narrow[len < 0 ? 0 : len] = 0;
         if (gotLine)
           dbgPrint("  #%d %p %s  %s:%d\n", i, (void*)sf.AddrPC.Offset, narrow, line.FileName, (int)line.LineNumber);
         else
-          dbgPrint("  #%d %p %s\n", i, (void*)sf.AddrPC.Offset, narrow);
+          dbgPrint("  #%d %p %s rva=%llX\n", i, (void*)sf.AddrPC.Offset, narrow, (unsigned long long)rva);
       } else {
-        dbgPrint("  #%d %p (no sym)\n", i, (void*)sf.AddrPC.Offset);
+        dbgPrint("  #%d %p rva=%llX (no sym)\n", i, (void*)sf.AddrPC.Offset, (unsigned long long)rva);
       }
     }
     dbgPrint("[fcc][SEH #%d STACK] ----\n", sehNum);

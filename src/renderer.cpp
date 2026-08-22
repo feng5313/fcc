@@ -5,6 +5,9 @@
 #include "renderer.h"
 #include "viewer.h"
 #include "config.h"
+// #1637: 安装程序版"安装"入口/向导覆盖层(self_installer.cpp 提供)
+extern "C" void selfInstOverlayHook();
+extern "C" void selfInstWizardHook();  // #1637: 安装向导窗口(独立顶层, 可交互)
 #include "curve.h"
 #include "log.h"
 #include "gl_helpers.h"
@@ -1675,8 +1678,14 @@ void renderFrame() {
 
     drawPerfPanel();
 
+    // #1637: 安装程序版"安装"文字入口(BackgroundDrawList 直绘, 任意位置安全)
+    selfInstOverlayHook();
+
     ImGui::End();
     ImGui::PopStyleVar(2);
+
+    // #1637: 安装向导窗口(##fcc End 之后作为独立顶层窗口, 需要交互!)
+    selfInstWizardHook();
 
     // 插件UI绘制回调（在##fcc窗口外部，作为独立顶层窗口）
     plugins().broadcastUIDraw();

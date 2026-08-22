@@ -92,6 +92,8 @@ if(MSVC)
     set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} /DEBUG" CACHE STRING "" FORCE)
     set(CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO} /DEBUG" CACHE STRING "" FORCE)
     add_link_options("$<$<CONFIG:Release>:/DEBUG:NONE>")
+    # #1637: Release 生成 MAP 文件（无PDB时用RVA定位静态函数，诊断崩溃用）
+    add_link_options("$<$<CONFIG:Release>:/MAP>" "$<$<CONFIG:Release>:/MAPINFO:EXPORTS>" "$<$<CONFIG:Release>:/MAPINFO:LINES>")
     # 静态链接 CRT (/MT) — 不依赖 vcruntime/msvcp DLL
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
     # stb_image 的 DEFLATE/PNG 解码器在栈上有固定大小缓冲区，
@@ -757,7 +759,7 @@ if(NOT MSVC)
 endif()
 
 if(FCC_USE_DX11 AND WIN32)
-    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/dx11_ripples.cpp src/fx_curve_mask.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp)
+    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/dx11_ripples.cpp src/fx_curve_mask.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp src/self_installer.cpp)
 else()
     target_sources(fcc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp)
 endif()
@@ -868,21 +870,17 @@ endif()
 include(src/plugins/plugin_cmake.cmake)
 
 # ============================================================================
-# Standalone Installer EXE
+# Standalone Installer EXE (#1637 自安装单文件)
 #   cmake --build . --target installer  或  build.bat install
 # ============================================================================
-# Builds fcc-setup-{version}-x64.exe with embedded files as RCDATA resources.
-# The installer:
-#   - Extracts files to %LOCALAPPDATA%\fcc (perUser, no admin needed)
-#   - Runs fcc.exe --gen-shader-cache (optional, ON by default)
-#   - Runs fcc.exe --associate_file_types (optional, ON by default)
-#   - Creates desktop + start menu shortcuts (optional, ON by default)
-#   - Registers uninstall in HKCU (control panel → uninstall)
-#   - Has license agreement screen and multi-language UI
-#   - Supports silent install: fcc-setup-*.exe /S
-#
-# Usage: cmake -DFCC_BUILD_INSTALLER=ON .. && cmake --build . --target installer
-#        build.bat install  → build + silent install
+# 新方式(#1637): fcc.exe 本身即安装程序 — 先把全部需安装文件收集到
+# staging 目录(等价已安装布局), 再执行 staging\fcc.exe --installer 生成
+# 单文件 fcc-setup-{ver}-x64.exe(文件不压缩附加尾部+文件表)。见
+# src/self_installer.cpp。
+# 旧独立安装器(installer/fcc_installer.cpp, GDI+向导)已删除 — 功能由
+# fcc.exe 内置向导(src/self_installer_gui.inc)完全替代。
+# 卸载器(src/fcc_uninstaller.cpp, ~100KB)仍独立构建: staging\uninstall.exe
+# 随 --installer 打包, 安装向导提取后注册控制面板卸载项。
 # ============================================================================
 option(FCC_BUILD_INSTALLER "Build standalone installer EXE" OFF)
 
@@ -901,7 +899,7 @@ if(FCC_BUILD_INSTALLER)
     set(INSTALLER_STAGING_DIR "${CMAKE_CURRENT_BINARY_DIR}/installer_staging")
     set(INSTALLER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
 
-    # 1. Collect all files into staging directory
+    # 1. Collect all files into staging directory (= 已安装布局)
     #    #1632: shaders→staging\shaders\<rel> (GLOB在add_custom_command前展开)
     file(GLOB_RECURSE FCC_INSTALLER_SHADERS
          RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/res/shaders"
@@ -925,6 +923,7 @@ if(FCC_BUILD_INSTALLER)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc>" "${INSTALLER_STAGING_DIR}/fcc.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_cli>" "${INSTALLER_STAGING_DIR}/fcc_cli.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico" "${INSTALLER_STAGING_DIR}/fcc.ico"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${INSTALLER_STAGING_DIR}/LICENSE"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_mpv_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:fcc_webm_plugin>" "${INSTALLER_STAGING_DIR}/plugins/fcc_webm_plugin.dll"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv/dll/libmpv-2.dll" "${INSTALLER_STAGING_DIR}/plugins/libmpv-2.dll"
@@ -939,75 +938,40 @@ if(FCC_BUILD_INSTALLER)
         VERBATIM
     )
 
-    # 2. Generate .rc file with RCDATA resource declarations
-    #    #1632: shaders — 枚举 res/shaders/** 生成 FILE_sh_<flat> 条目
-    #    (FCC_INSTALLER_SHADERS 已在第1段 GLOB; staging 副本用于 rc.exe 编译期)
-    set(INSTALLER_RC "${CMAKE_CURRENT_BINARY_DIR}/fcc_installer_resources.rc")
-    file(WRITE "${INSTALLER_RC}"
-        "FILE_fcc_exe RCDATA \"${INSTALLER_STAGING_DIR}/fcc.exe\"\n"
-        "FILE_fcc_cli RCDATA \"${INSTALLER_STAGING_DIR}/fcc_cli.exe\"\n"
-        "FILE_fcc_ico RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.ico\"\n"
-        "FILE_fcc_jpg RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/res/fcc.jpg\"\n"
-        "FILE_uninstaller RCDATA \"${CMAKE_CURRENT_BINARY_DIR}/fcc_uninstaller.exe\"\n"
-        "FILE_mpv_plugin RCDATA \"${INSTALLER_STAGING_DIR}/plugins/fcc_mpv_plugin.dll\"\n"
-        "FILE_libmpv RCDATA \"${INSTALLER_STAGING_DIR}/plugins/libmpv-2.dll\"\n"
-        "FILE_webm_plugin RCDATA \"${INSTALLER_STAGING_DIR}/plugins/fcc_webm_plugin.dll\"\n"
-        "FILE_lua_plugin RCDATA \"${INSTALLER_STAGING_DIR}/plugins/fcc_lua_plugin.dll\"\n"
-        "FILE_explorer_lua RCDATA \"${INSTALLER_STAGING_DIR}/lua/explorer.lua\"\n"
-        "FILE_lrc_download_lua RCDATA \"${INSTALLER_STAGING_DIR}/lua/lrc_download.lua\"\n"
-    )
-    # shaders → RCDATA 条目 (与 staging 复制清单同源, 顺序遍历)
-    foreach(_sh IN LISTS FCC_INSTALLER_SHADERS)
-        string(REPLACE "/" "_" _sh_flat "${_sh}")
-        string(REPLACE "." "_" _sh_res "${_sh_flat}")
-        file(APPEND "${INSTALLER_RC}"
-             "FILE_sh_${_sh_res} RCDATA \"${INSTALLER_STAGING_DIR}/shaders/${_sh}\"\n")
-    endforeach()
-
-    # 3. Build installer EXE
-    set(INSTALLER_FILE_NAME "fcc-setup-${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}-x64.exe")
-    set(INSTALLER_OUTPUT_FILE "${INSTALLER_OUTPUT_DIR}/${INSTALLER_FILE_NAME}")
-
-    add_custom_target(installer
-        DEPENDS "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
-
-        # 0a. Generate version+icon .rc from templates (installer / uninstaller
-        #     variants differ in FileDescription / OriginalFilename)
+    # 2. Build minimal uninstaller (~100KB, icon+version embedded, no file
+    #    resources) → staging\uninstall.exe (--installer 打包时一并收集)
+    add_custom_command(
+        OUTPUT "${INSTALLER_STAGING_DIR}/uninstall.exe"
         COMMAND ${CMAKE_COMMAND}
-            -DFCC_APP_ICON_SRC=${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc_app_icon.rc.in
-            -DFCC_SETUP_RC=${CMAKE_CURRENT_BINARY_DIR}/fcc_setup_icon.rc
+            -DFCC_APP_ICON_SRC=${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_app_icon.rc.in
             -DFCC_UNINST_RC=${CMAKE_CURRENT_BINARY_DIR}/fcc_uninst_icon.rc
             -DFCC_VERSION=${FCC_VERSION}
             -DFCC_VERSION_RC=${FCC_VERSION_RC}
             -DFCC_SRC_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
             -DFCC_RC=${CMAKE_RC_COMPILER}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/installer/gen_icon_rc.cmake
-
-
-        # 0b. Build minimal uninstaller (~100KB, icon+version embedded, no file resources)
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/src/gen_icon_rc.cmake
         COMMAND "${CMAKE_C_COMPILER}"
             /nologo /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /D_UNICODE /DUNICODE
             /DFCC_APP_VERSION=L\"${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}\"
-            "${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc_uninstaller.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_uninstaller.cpp"
             "${CMAKE_CURRENT_BINARY_DIR}/fcc_uninst_icon.res"
-            /link /out:"${CMAKE_CURRENT_BINARY_DIR}/fcc_uninstaller.exe"
+            /link /out:"${INSTALLER_STAGING_DIR}/uninstall.exe"
             /SUBSYSTEM:WINDOWS
             user32.lib shell32.lib ole32.lib advapi32.lib
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/fcc_uninstaller.cpp"
+        COMMENT "Building uninstaller EXE"
+        VERBATIM
+    )
 
-        # 1. Compile embedded-files .rc → .res with rc.exe
-        COMMAND rc.exe /nologo /fo "${CMAKE_CURRENT_BINARY_DIR}/fcc_installer_resources.res" "${INSTALLER_RC}"
-
-        # 2. Compile installer .cpp + link with both .res files → installer.exe
-        COMMAND "${CMAKE_C_COMPILER}"
-            /nologo /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /D_UNICODE /DUNICODE
-            /DFCC_APP_VERSION=L\"${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}\"
-            "${CMAKE_CURRENT_SOURCE_DIR}/installer/fcc_installer.cpp"
-            "${CMAKE_CURRENT_BINARY_DIR}/fcc_installer_resources.res"
-            "${CMAKE_CURRENT_BINARY_DIR}/fcc_setup_icon.res"
-            /link /out:"${INSTALLER_OUTPUT_FILE}"
-            /SUBSYSTEM:WINDOWS
-            user32.lib gdi32.lib shell32.lib ole32.lib advapi32.lib shlwapi.lib
-        COMMENT "Building installer EXE: ${INSTALLER_FILE_NAME}"
+    # 3. Generate single-file installer: staging\fcc.exe --installer <output>
+    set(INSTALLER_FILE_NAME "fcc-setup-${FCC_VERSION_MAJOR}.${FCC_VERSION_MINOR}.${FCC_VERSION_BUILD}-x64.exe")
+    set(INSTALLER_OUTPUT_FILE "${INSTALLER_OUTPUT_DIR}/${INSTALLER_FILE_NAME}")
+    add_custom_target(installer
+        DEPENDS "${INSTALLER_STAGING_DIR}/fcc.exe.stamp"
+        DEPENDS "${INSTALLER_STAGING_DIR}/uninstall.exe"
+        COMMAND "${INSTALLER_STAGING_DIR}/fcc.exe"
+                --installer "${INSTALLER_OUTPUT_FILE}"
+        COMMENT "Generating self-contained installer: ${INSTALLER_FILE_NAME}"
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         VERBATIM
     )

@@ -47,6 +47,7 @@
 #endif
 #include "desktop_wallpaper.h"
 #include "platform_win32.h"
+#include "self_installer.h"  // #1637 安装版隐藏"Windows桌面背景"菜单(未安装运行)
 #include <shellapi.h>
 #include <shlobj.h>
 #include <windows.h>
@@ -1976,9 +1977,12 @@ void renderContextMenu() {
 
 #ifdef _WIN32
     // ---- Windows 桌面背景（二级菜单） ----
+    // #1637: 安装程序版禁用(置灰不可点, 不隐藏; 桌面背景是驻留模式,
+    // 安装版应引导先安装; 已安装版/开发版正常可用)
     {
       ImGui::Separator();
-      if (ImGui::BeginMenu(_("Windows桌面背景"))) {
+      bool installerNoDesk = selfinst::g_installerMode;  // 安装版禁用
+      if (ImGui::BeginMenu(_("Windows桌面背景"), !installerNoDesk)) {
         std::string mediaPath = v.images.source(v.images.currentIndex());
         if (mediaPath.empty()) mediaPath = v.currentSource;
         bool canSet = !mediaPath.empty();
@@ -2225,110 +2229,10 @@ void renderSettingsWindow() {
       }
       ImGui::NewLine();
 
-      // ---- 文件关联（完全参考 7-Zip SystemPage）----
-      // 从注册表读取真实状态，直接操作注册表，无中间 config 覆盖
-      // 扩展名列表与 ImageList / 解码器 / mpv 支持集一致
+      // ---- 文件关联（完全参考 7-Zip SystemPage; 提取为公共函数 #1637）----
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("文件关联"));
-      {
-        static std::string s_exePath;
-        static bool s_exeInit = false;
-        if (!s_exeInit) { s_exePath = getFccExePath(); s_exeInit = true; }
-
-        ImGui::SameLine(0, 20);
-        if (ImGui::Checkbox(_("自动"), &g_config.autoAssociate)) {
-          s_configDirty = true;
-          if (g_config.autoAssociate) {
-            // 打开全自动：立即补全全部支持类型关联
-            if (!s_exePath.empty()) {
-              registerImageFileAssociationsAsync(s_exePath);
-              if (plugins().mpvAvailable()) {
-                registerVideoFileAssociationsAsync(s_exePath);
-                registerMusicFileAssociationsAsync(s_exePath);
-              }
-            }
-            g_config.associateImages = true;
-            if (plugins().mpvAvailable()) {
-              g_config.associateVideos = true;
-              g_config.associateMusic = true;
-            }
-          }
-        }
-        if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("%s", _("启动时自动注册"));
-
-        const ImVec4 catColor[3] = {
-          ImVec4(0.5f, 0.8f, 0.5f, 1),
-          ImVec4(0.8f, 0.6f, 0.3f, 1),
-          ImVec4(0.6f, 0.7f, 1.0f, 1),
-        };
-
-        struct Group { const char* name; const std::vector<std::string>& exts; AssocCategory cat; };
-        Group groups[] = {
-          {_("图片"), getImageExts(), AssocCategory::Image},
-          {_("视频"), getVideoExts(), AssocCategory::Video},
-          {_("音乐"), getMusicExts(), AssocCategory::Music},
-        };
-
-        for (auto& g : groups) {
-          if (g.cat != AssocCategory::Image && !plugins().mpvAvailable())
-            continue;
-
-          ImGui::Dummy(ImVec2(0, 2));
-          ImGui::PushStyleColor(ImGuiCol_Text, catColor[(int)g.cat]);
-          ImGui::TextUnformatted(g.name);
-          ImGui::PopStyleColor();
-
-          // 分类"全部"勾选：注册/取消整组（7-Zip IDB_SYSTEM_CURRENT 按钮）
-          ImGui::SameLine();
-          ImGui::PushID((std::string("all_") + g.name).c_str());
-          bool allOn = true;
-          for (auto& e : g.exts) if (!isExtAssociatedWithFcc(e)) { allOn = false; break; }
-          if (ImGui::Checkbox(_("全部"), &allOn)) {
-            if (allOn) {
-              if (g.cat == AssocCategory::Image) registerImageFileAssociationsAsync(s_exePath);
-              else if (g.cat == AssocCategory::Video) registerVideoFileAssociationsAsync(s_exePath);
-              else registerMusicFileAssociationsAsync(s_exePath);
-            } else {
-              if (g.cat == AssocCategory::Image) unregisterImageFileAssociationsAsync();
-              else if (g.cat == AssocCategory::Video) unregisterVideoFileAssociationsAsync();
-              else unregisterMusicFileAssociationsAsync();
-            }
-            s_configDirty = true;
-          }
-          ImGui::PopID();
-
-          // 每个扩展名：从注册表读取状态（7-Zip ReadFromRegistry）
-          // 先判断是否换行再 SameLine，避免末尾 SameLine 把下一节「显示」拽到同一行重叠
-          ImGui::Indent(16);
-          float availW = ImGui::GetContentRegionAvail().x * 0.9f;
-          float lineW = 0;
-          bool sameLinePending = false;
-          const float boxPad = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x
-                               + ImGui::GetStyle().ItemSpacing.x;
-          for (auto& ext : g.exts) {
-            float itemW = ImGui::CalcTextSize(ext.c_str()).x + boxPad;
-            if (lineW > 0.0f && lineW + itemW > availW) {
-              lineW = 0;
-              sameLinePending = false;
-            }
-            if (sameLinePending)
-              ImGui::SameLine();
-
-            bool on = isExtAssociatedWithFcc(ext);
-            ImGui::PushID(ext.c_str());
-            if (ImGui::Checkbox(ext.c_str(), &on)) {
-              if (on) registerOneExtension(s_exePath, ext);
-              else unregisterOneExtension(ext);
-              s_configDirty = true;
-            }
-            ImGui::PopID();
-            lineW += ImGui::GetItemRectSize().x + ImGui::GetStyle().ItemSpacing.x;
-            sameLinePending = true;
-          }
-          ImGui::Unindent(16);
-        }
-      }
+      renderFileAssociationSection(&s_configDirty);
 
       // ---- 显示 ----
       ImGui::Separator();
@@ -4291,6 +4195,150 @@ static bool shouldShowAssocPrompt() {
 }
 
 // 由 main_dx11.cpp 在启动后调用，决定是否打开关联提示
+// ============================================================================
+// 文件关联设置区块（#1637 公共复用：设置窗口「常规」页 + 安装向导共用）
+// 从注册表读取真实状态，直接操作注册表，无中间 config 覆盖。
+// 扩展名列表与 ImageList / 解码器 / mpv 支持集一致。
+// 注意: 安装向导场景 exe 尚未安装到目标目录时, s_exePath 是 setup 临时
+// 路径 — 安装线程(installThread)按需以 --associate_file_types 重注册,
+// 此处 UI 仅负责选择状态展示与即时注册操作。
+// ============================================================================
+void renderFileAssociationSection(bool* configDirty) {
+  static std::string s_exePath;
+  static bool s_exeInit = false;
+  if (!s_exeInit) { s_exePath = getFccExePath(); s_exeInit = true; }
+
+  ImGui::SameLine(0, 20);
+  if (ImGui::Checkbox(_("自动"), &g_config.autoAssociate)) {
+    if (configDirty) *configDirty = true;
+    if (g_config.autoAssociate) {
+      // 打开全自动：立即补全全部支持类型关联
+      if (!s_exePath.empty()) {
+        registerImageFileAssociationsAsync(s_exePath);
+        if (plugins().mpvAvailable()) {
+          registerVideoFileAssociationsAsync(s_exePath);
+          registerMusicFileAssociationsAsync(s_exePath);
+        }
+      }
+      g_config.associateImages = true;
+      if (plugins().mpvAvailable()) {
+        g_config.associateVideos = true;
+        g_config.associateMusic = true;
+      }
+    }
+  }
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", _("启动时自动注册"));
+
+  const ImVec4 catColor[3] = {
+    ImVec4(0.5f, 0.8f, 0.5f, 1),
+    ImVec4(0.8f, 0.6f, 0.3f, 1),
+    ImVec4(0.6f, 0.7f, 1.0f, 1),
+  };
+
+  struct Group { const char* name; const std::vector<std::string>& exts; AssocCategory cat; };
+  Group groups[] = {
+    {_("图片"), getImageExts(), AssocCategory::Image},
+    {_("视频"), getVideoExts(), AssocCategory::Video},
+    {_("音乐"), getMusicExts(), AssocCategory::Music},
+  };
+
+  for (auto& g : groups) {
+    if (g.cat != AssocCategory::Image && !plugins().mpvAvailable())
+      continue;
+
+    ImGui::Dummy(ImVec2(0, 2));
+    ImGui::PushStyleColor(ImGuiCol_Text, catColor[(int)g.cat]);
+    ImGui::TextUnformatted(g.name);
+    ImGui::PopStyleColor();
+
+    // 分类"全部"勾选：注册/取消整组（7-Zip IDB_SYSTEM_CURRENT 按钮）
+    ImGui::SameLine();
+    ImGui::PushID((std::string("all_") + g.name).c_str());
+    bool allOn = true;
+    for (auto& e : g.exts) if (!isExtAssociatedWithFcc(e)) { allOn = false; break; }
+    if (ImGui::Checkbox(_("全部"), &allOn)) {
+      if (allOn) {
+        if (g.cat == AssocCategory::Image) registerImageFileAssociationsAsync(s_exePath);
+        else if (g.cat == AssocCategory::Video) registerVideoFileAssociationsAsync(s_exePath);
+        else registerMusicFileAssociationsAsync(s_exePath);
+      } else {
+        if (g.cat == AssocCategory::Image) unregisterImageFileAssociationsAsync();
+        else if (g.cat == AssocCategory::Video) unregisterVideoFileAssociationsAsync();
+        else unregisterMusicFileAssociationsAsync();
+      }
+      if (configDirty) *configDirty = true;
+    }
+    ImGui::PopID();
+
+    // 每个扩展名：从注册表读取状态（7-Zip ReadFromRegistry）
+    // 先判断是否换行再 SameLine，避免末尾 SameLine 把后续区块拽到同一行重叠
+    ImGui::Indent(16);
+    float availW = ImGui::GetContentRegionAvail().x * 0.9f;
+    float lineW = 0;
+    bool sameLinePending = false;
+    const float boxPad = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x
+                         + ImGui::GetStyle().ItemSpacing.x;
+    for (auto& ext : g.exts) {
+      float itemW = ImGui::CalcTextSize(ext.c_str()).x + boxPad;
+      if (lineW > 0.0f && lineW + itemW > availW) {
+        lineW = 0;
+        sameLinePending = false;
+      }
+      if (sameLinePending)
+        ImGui::SameLine();
+
+      bool on = isExtAssociatedWithFcc(ext);
+      ImGui::PushID(ext.c_str());
+      if (ImGui::Checkbox(ext.c_str(), &on)) {
+        if (on) registerOneExtension(s_exePath, ext);
+        else unregisterOneExtension(ext);
+        if (configDirty) *configDirty = true;
+      }
+      ImGui::PopID();
+      lineW += ImGui::GetItemRectSize().x + ImGui::GetStyle().ItemSpacing.x;
+      sameLinePending = true;
+    }
+    ImGui::Unindent(16);
+  }
+}
+
+// #7769: 与 renderFileAssociationSection 布局逐行同源的高度模拟(不绘制)。
+// 改布局必须同步改这里! 返回区块总高度(像素, 含首行 SameLine 的行高)。
+float calcFileAssociationSectionHeight(float contentWidth) {
+  const ImGuiStyle& st = ImGui::GetStyle();
+  const float fontH = ImGui::GetTextLineHeight();
+  const float cbH = ImGui::GetFrameHeight();  // checkbox/按钮行高
+  float H = cbH;  // 首行"自动"checkbox(与标题 SameLine, 不额外占行)
+  bool mpv = plugins().mpvAvailable();
+
+  struct GroupH { int n; };  // 仅需各组扩展名数量
+  const std::vector<std::string>* extLists[3] = {
+      &getImageExts(), &getVideoExts(), &getMusicExts()};
+  for (int gi = 0; gi < 3; ++gi) {
+    if (gi != 0 && !mpv) continue;
+    H += st.ItemSpacing.y;  // Dummy(0,2)+行距(与渲染的 Dummy+Text 行近似)
+    H += fontH + st.ItemSpacing.y;  // 组标题行(全部checkbox与标题同行)
+    const auto& exts = *extLists[gi];
+    // 逐扩展名流式换行: availW=0.9*contentWidth, itemW=文本+框宽间距
+    const float availW = contentWidth * 0.9f;
+    const float boxPad = cbH + st.ItemInnerSpacing.x + st.ItemSpacing.x;
+    float lineW = 0;
+    int rows = 1;
+    for (auto& ext : exts) {
+      float itemW = ImGui::CalcTextSize(ext.c_str()).x + boxPad;
+      if (lineW > 0.0f && lineW + itemW > availW) {
+        rows++;
+        lineW = 0;
+      }
+      lineW += itemW + st.ItemSpacing.x;
+    }
+    H += rows * cbH + (rows - 1) * st.ItemSpacing.y;
+    H += st.ItemSpacing.y;  // Unindent 后行距
+  }
+  return H;
+}
+
 void checkAssocPromptOnStartup() {
   if (shouldShowAssocPrompt())
     s_assocPromptOpen = true;
