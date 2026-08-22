@@ -83,6 +83,10 @@ std::string hookLuaDir();
 // 安装程序版运行标志(main 启动时设置; 主界面据此叠加"安装"按钮)
 extern bool g_installerMode;
 
+// 静默安装(#7787, 供 /S 参数): 无 UI 同步执行全部安装步骤(默认全选项),
+// 返回 0=成功。仅在安装程序版有效(已安装版返回错误码)。
+int silentInstall();
+
 // 主界面右下角"安装"悬浮按钮 + 点击后的安装向导覆盖层
 // (renderer.cpp renderFrame 内每帧调用; 仅安装版绘制;
 //  extern "C" 桥接 selfInstOverlayHook 供 renderer.cpp 调用)

@@ -491,6 +491,30 @@ static void wizardCloseWizard() {
 // 不再塞 PolyForm 全文(8KB 文字撑爆窗口)。完整条款 LICENSE 文件随安装分发
 // (PolyForm Notices 要求), 链接给出官方原文。
 // 键=中文原文, 经 I18n 翻译; licenseText() 按语言返回。
+
+// 静默安装(#7787, /S 参数 — build.bat install 静默装到 %LOCALAPPDATA%\fcc):
+// 与 GUI 向导共用 installThread(默认全选项), 同步等待完成。
+// 返回 0=成功, 1=非安装版, 2=安装失败。console 输出结果(静默场景可见)。
+int silentInstall() {
+    if (!isInstallerMode()) {
+        cliPrint("%s", _("错误: /S 静默安装仅适用于安装程序版\n"));
+        return 1;
+    }
+    InstallOpts opts;  // cache/assoc/desktop/hotkey 全默认开
+    InstallState st;
+    std::thread th(installThread, opts, &st);
+    th.join();
+    {
+        std::lock_guard<std::mutex> lk(st.mtx);
+        if (!st.ok) {
+            cliPrint("%s", st.error.c_str());
+            return 2;
+        }
+    }
+    cliPrint("%s", _("安装完成！\n"));
+    return 0;
+}
+
 static const char* kLicZh =
     "Fan See See (fcc / 风吹吹)  Copyright (c) 2024-2026 Feng\n"
     "\n"

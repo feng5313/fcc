@@ -1011,6 +1011,16 @@ int main(int argc, char **argv) {
   // (renderer.cpp renderFrame 内绘制, 点击进入独立安装向导窗口)。
   // 插件/shader/lua 由尾部文件表提取加载(单 exe 全功能运行)。
   selfinst::g_installerMode = selfinst::isInstallerMode();
+
+  // ---- #1637 自安装: /S 静默安装(兼容旧安装器参数, build.bat install 用) ----
+  // 安装程序版: 无 UI 同步安装到 %LOCALAPPDATA%\fcc(默认全选项), 退出码=结果。
+  if (selfinst::g_installerMode) {
+    for (int i = 1; i < argc; i++) {
+      if (_stricmp(argv[i], "/S") == 0 || _stricmp(argv[i], "-S") == 0) {
+        fccForceExitNow(selfinst::silentInstall());
+      }
+    }
+  }
 #endif
 
   // 尽早加载配置（CLI i18n 语言）。日志默认关闭(#1591)：
