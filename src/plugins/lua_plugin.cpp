@@ -402,198 +402,331 @@ static int l_json_encode(lua_State* L) {
 }
 
 // ============================================================================
-// HTTP functions using WinINet (synchronous, runs in script thread)
+// HTTP functions using WinINet
+// v30 (#1634/#7751): 
+//   - wininetPerform(): shared core (sync & async paths, timeouts)
+//   - Sync: l_http_get / l_http_post — unchanged semantics, run in caller thread
+//   - Async: dedicated HTTP thread + coroutine yield/resume via fcc.async(),
+//     so a multi-second download never stalls the render thread
+//     (g_luaRenderMutex is released while the coroutine yields)
 // ============================================================================
 
 #ifdef _WIN32
 #pragma comment(lib, "wininet.lib")
 
-// http_get(url [, headers_table]) → body_string or nil, error_string
-static int l_http_get(lua_State* L) {
-    const char* url = luaL_checkstring(L, 1);
-    // headers table is truly optional
-    bool hasHeaders = !lua_isnoneornil(L, 2);
-    if (hasHeaders) luaL_checktype(L, 2, LUA_TTABLE);
-
-    // Parse URL: extract scheme, host, path
+// Shared WinINet request core (thread-safe: no globals touched).
+//   method: "GET"/"POST"; timeouts in ms (0 = WinINet defaults)
+// Returns true + body on success; false + err on failure.
+static bool wininetPerform(const std::string& method, const std::string& url,
+                           const std::string& postData,
+                           const std::vector<std::pair<std::string, std::string>>& headers,
+                           DWORD timeoutMs, DWORD recvTimeoutMs,
+                           std::string& body, std::string& err) {
     std::string surl(url);
     std::string scheme, host, path;
     size_t schemeEnd = surl.find("://");
-    if (schemeEnd == std::string::npos) {
-        lua_pushnil(L);
-        lua_pushstring(L, "Invalid URL: no scheme");
-        return 2;
-    }
+    if (schemeEnd == std::string::npos) { err = "Invalid URL: no scheme"; return false; }
     scheme = surl.substr(0, schemeEnd);
     size_t hostStart = schemeEnd + 3;
     size_t pathStart = surl.find('/', hostStart);
-    if (pathStart == std::string::npos) {
-        host = surl.substr(hostStart);
-        path = "/";
-    } else {
-        host = surl.substr(hostStart, pathStart - hostStart);
-        path = surl.substr(pathStart);
-    }
-
-    DWORD accessType = (scheme == "https") ? INTERNET_OPEN_TYPE_DIRECT : INTERNET_OPEN_TYPE_DIRECT;
-    INTERNET_PORT port = (scheme == "https") ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
-    DWORD flags = (scheme == "https") ? (INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE) : INTERNET_FLAG_RELOAD;
-
-    HINTERNET hInternet = InternetOpenA("fcc-lua/1.0", accessType, NULL, NULL, 0);
-    if (!hInternet) {
-        lua_pushnil(L);
-        lua_pushstring(L, "InternetOpen failed");
-        return 2;
-    }
-    HINTERNET hConnect = InternetConnectA(hInternet, host.c_str(), port, NULL, NULL,
-                                            INTERNET_SERVICE_HTTP, 0, 0);
-    if (!hConnect) {
-        InternetCloseHandle(hInternet);
-        lua_pushnil(L);
-        lua_pushstring(L, "InternetConnect failed");
-        return 2;
-    }
-    HINTERNET hRequest = HttpOpenRequestA(hConnect, "GET", path.c_str(), NULL, NULL, NULL, flags, 0);
-    if (!hRequest) {
-        InternetCloseHandle(hConnect);
-        InternetCloseHandle(hInternet);
-        lua_pushnil(L);
-        lua_pushstring(L, "HttpOpenRequest failed");
-        return 2;
-    }
-
-    // Add custom headers
-    if (!lua_isnoneornil(L, 2)) {
-        lua_pushnil(L);
-        while (lua_next(L, 2)) {
-            const char* key = lua_tostring(L, -2);
-            const char* val = lua_tostring(L, -1);
-            if (key && val) {
-                std::string hdr = std::string(key) + ": " + val + "\r\n";
-                HttpAddRequestHeadersA(hRequest, hdr.c_str(), (DWORD)-1, HTTP_ADDREQ_FLAG_ADD);
-            }
-            lua_pop(L, 1);
-        }
-    }
-
-    BOOL ok = HttpSendRequestA(hRequest, NULL, 0, NULL, 0);
-
-    std::string body;
-    if (ok) {
-        char buf[16384];
-        DWORD bytesRead;
-        while (InternetReadFile(hRequest, buf, sizeof(buf), &bytesRead) && bytesRead > 0) {
-            body.append(buf, bytesRead);
-        }
-    }
-
-    InternetCloseHandle(hRequest);
-    InternetCloseHandle(hConnect);
-    InternetCloseHandle(hInternet);
-
-    if (!ok) {
-        lua_pushnil(L);
-        lua_pushstring(L, "HttpSendRequest failed");
-        return 2;
-    }
-
-    lua_pushlstring(L, body.c_str(), body.size());
-    return 1;
-}
-
-// http_post(url, post_data [, headers_table]) → body_string or nil, error_string
-static int l_http_post(lua_State* L) {
-    const char* url = luaL_checkstring(L, 1);
-    size_t dataLen;
-    const char* postData = luaL_optlstring(L, 2, "", &dataLen);
-    luaL_checktype(L, 3, LUA_TTABLE);  // headers (optional)
-
-    std::string surl(url);
-    std::string scheme, host, path;
-    size_t schemeEnd = surl.find("://");
-    if (schemeEnd == std::string::npos) {
-        lua_pushnil(L);
-        lua_pushstring(L, "Invalid URL: no scheme");
-        return 2;
-    }
-    scheme = surl.substr(0, schemeEnd);
-    size_t hostStart = schemeEnd + 3;
-    size_t pathStart = surl.find('/', hostStart);
-    if (pathStart == std::string::npos) {
-        host = surl.substr(hostStart);
-        path = "/";
-    } else {
-        host = surl.substr(hostStart, pathStart - hostStart);
-        path = surl.substr(pathStart);
-    }
+    if (pathStart == std::string::npos) { host = surl.substr(hostStart); path = "/"; }
+    else { host = surl.substr(hostStart, pathStart - hostStart); path = surl.substr(pathStart); }
 
     INTERNET_PORT port = (scheme == "https") ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT;
     DWORD flags = (scheme == "https") ? (INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE) : INTERNET_FLAG_RELOAD;
 
     HINTERNET hInternet = InternetOpenA("fcc-lua/1.0", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
-    if (!hInternet) {
-        lua_pushnil(L);
-        lua_pushstring(L, "InternetOpen failed");
-        return 2;
+    if (!hInternet) { err = "InternetOpen failed"; return false; }
+    if (timeoutMs > 0) {
+        InternetSetOptionA(hInternet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
+        InternetSetOptionA(hInternet, INTERNET_OPTION_SEND_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
     }
+    if (recvTimeoutMs > 0)
+        InternetSetOptionA(hInternet, INTERNET_OPTION_RECEIVE_TIMEOUT, &recvTimeoutMs, sizeof(recvTimeoutMs));
     HINTERNET hConnect = InternetConnectA(hInternet, host.c_str(), port, NULL, NULL,
-                                            INTERNET_SERVICE_HTTP, 0, 0);
-    if (!hConnect) {
-        InternetCloseHandle(hInternet);
-        lua_pushnil(L);
-        lua_pushstring(L, "InternetConnect failed");
-        return 2;
-    }
-    HINTERNET hRequest = HttpOpenRequestA(hConnect, "POST", path.c_str(), NULL, NULL, NULL, flags, 0);
+                                          INTERNET_SERVICE_HTTP, 0, 0);
+    if (!hConnect) { InternetCloseHandle(hInternet); err = "InternetConnect failed"; return false; }
+    HINTERNET hRequest = HttpOpenRequestA(hConnect, method.c_str(), path.c_str(), NULL, NULL, NULL, flags, 0);
     if (!hRequest) {
-        InternetCloseHandle(hConnect);
-        InternetCloseHandle(hInternet);
-        lua_pushnil(L);
-        lua_pushstring(L, "HttpOpenRequest failed");
-        return 2;
+        InternetCloseHandle(hConnect); InternetCloseHandle(hInternet);
+        err = "HttpOpenRequest failed"; return false;
     }
 
-    // Add custom headers
-    if (!lua_isnoneornil(L, 3)) {
-        lua_pushnil(L);
-        while (lua_next(L, 3)) {
-            const char* key = lua_tostring(L, -2);
-            const char* val = lua_tostring(L, -1);
-            if (key && val) {
-                std::string hdr = std::string(key) + ": " + val + "\r\n";
-                HttpAddRequestHeadersA(hRequest, hdr.c_str(), (DWORD)-1, HTTP_ADDREQ_FLAG_ADD);
-            }
-            lua_pop(L, 1);
-        }
+    for (auto& h : headers) {
+        if (h.first.empty() || h.second.empty()) continue;
+        std::string hdr = h.first + ": " + h.second + "\r\n";
+        HttpAddRequestHeadersA(hRequest, hdr.c_str(), (DWORD)-1, HTTP_ADDREQ_FLAG_ADD);
     }
 
-    BOOL ok = HttpSendRequestA(hRequest, NULL, 0, (LPVOID)postData, (DWORD)dataLen);
-
-    std::string body;
+    BOOL ok = HttpSendRequestA(hRequest, NULL, 0,
+                               (LPVOID)(postData.empty() ? NULL : postData.data()),
+                               (DWORD)postData.size());
+    body.clear();
     if (ok) {
         char buf[16384];
         DWORD bytesRead;
-        while (InternetReadFile(hRequest, buf, sizeof(buf), &bytesRead) && bytesRead > 0) {
+        while (InternetReadFile(hRequest, buf, sizeof(buf), &bytesRead) && bytesRead > 0)
             body.append(buf, bytesRead);
-        }
+    } else {
+        err = "HttpSendRequest failed";
     }
-
     InternetCloseHandle(hRequest);
     InternetCloseHandle(hConnect);
     InternetCloseHandle(hInternet);
+    return ok != FALSE;
+}
 
-    if (!ok) {
-        lua_pushnil(L);
-        lua_pushstring(L, "HttpSendRequest failed");
-        return 2;
+// Collect {string->string} headers from Lua table at idx (does not touch stack)
+static std::vector<std::pair<std::string, std::string>> luaHeadersToVec(lua_State* L, int idx) {
+    std::vector<std::pair<std::string, std::string>> out;
+    if (lua_isnoneornil(L, idx)) return out;
+    lua_pushnil(L);
+    while (lua_next(L, idx)) {
+        const char* key = lua_tostring(L, -2);
+        const char* val = lua_tostring(L, -1);
+        if (key && val) out.push_back({key, val});
+        lua_pop(L, 1);
     }
+    return out;
+}
 
+// ---- v30: async HTTP — dedicated thread + pure-Lua coroutine dispatch ----
+// Design (#7751): C functions NEVER yield. Lua coroutines use native
+// coroutine.yield(); the worker thread pumps completed results into a Lua
+// dispatcher function (__fcc_http_dispatch) via pcall — all coroutine
+// resume/yield stay in Lua semantics, immune to LuaJIT C-yield boundary
+// pitfalls ("attempt to yield across C-call boundary").
+struct HttpJob {
+    uint64_t id = 0;
+    std::string method, url, postData;
+    std::vector<std::pair<std::string, std::string>> headers;
+};
+struct HttpJobResult {
+    uint64_t id = 0;
+    bool ok = false;
+    std::string body, err;
+};
+static std::deque<HttpJob> g_httpJobs;
+static std::mutex g_httpJobsMutex;
+static std::condition_variable g_httpJobsCV;
+static std::deque<HttpJobResult> g_httpResults;
+static std::mutex g_httpResultsMutex;
+static std::thread g_httpThread;
+static std::atomic<bool> g_httpThreadRunning{false};
+static std::atomic<uint64_t> g_httpNextJobId{1};
+
+static void httpThreadFunc() {
+    while (g_httpThreadRunning.load()) {
+        HttpJob job;
+        {
+            std::unique_lock<std::mutex> lk(g_httpJobsMutex);
+            g_httpJobsCV.wait_for(lk, std::chrono::milliseconds(50),
+                [] { return !g_httpJobs.empty() || !g_httpThreadRunning.load(); });
+            if (!g_httpThreadRunning.load()) break;
+            if (g_httpJobs.empty()) continue;
+            job = std::move(g_httpJobs.front());
+            g_httpJobs.pop_front();
+        }
+        HttpJobResult r;
+        r.id = job.id;
+        r.ok = wininetPerform(job.method, job.url, job.postData, job.headers,
+                              10000, 20000, r.body, r.err);
+        {std::lock_guard<std::mutex> lk(g_httpResultsMutex);
+         g_httpResults.push_back(std::move(r));}
+    }
+}
+
+// http_async_start(method, url [, post_data [, headers_table]]) → job_id
+// Enqueue on the HTTP thread; returns immediately (never blocks).
+static int l_http_async_start(lua_State* L) {
+    HttpJob job;
+    job.id = g_httpNextJobId.fetch_add(1);
+    job.method = luaL_checkstring(L, 1);
+    job.url = luaL_checkstring(L, 2);
+    size_t dataLen;
+    const char* postData = luaL_optlstring(L, 3, "", &dataLen);
+    job.postData.assign(postData ? postData : "", dataLen);
+    job.headers = luaHeadersToVec(L, 4);
+    {std::lock_guard<std::mutex> lk(g_httpJobsMutex);
+     g_httpJobs.push_back(std::move(job));}
+    g_httpJobsCV.notify_one();
+    lua_pushinteger(L, (lua_Integer)job.id);
+    return 1;
+}
+
+// Install the Lua-side dispatcher used by pumpHttpResultsLocked:
+//   __fcc_http_dispatch(job_id, ok, body_or_err [, err]) — defined in Lua
+// (bootstrapped by loadAutoScripts via lua/lrc_download.lua or inline C).
+static int g_httpDispatchRef = LUA_NOREF;
+
+static void installHttpDispatcherFromGlobal(lua_State* L) {
+    if (g_httpDispatchRef != LUA_NOREF) return;
+    lua_getglobal(L, "__fcc_http_dispatch");
+    if (lua_isfunction(L, -1))
+        g_httpDispatchRef = luaL_ref(L, LUA_REGISTRYINDEX);
+    else
+        lua_pop(L, 1);
+}
+
+// Pump completed HTTP results on the WORKER thread (g_luaRenderMutex held):
+// deliver each result to the Lua dispatcher under pcall protection.
+static void pumpHttpResultsLocked(lua_State* L) {
+    if (g_httpDispatchRef == LUA_NOREF) {
+        installHttpDispatcherFromGlobal(L);
+        if (g_httpDispatchRef == LUA_NOREF) {
+            // No dispatcher installed → drop results (no script uses async yet)
+            std::lock_guard<std::mutex> lk(g_httpResultsMutex);
+            g_httpResults.clear();
+            return;
+        }
+    }
+    std::deque<HttpJobResult> results;
+    {std::lock_guard<std::mutex> lk(g_httpResultsMutex);
+     results.swap(g_httpResults);}
+    for (auto& r : results) {
+        int top = lua_gettop(L);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, g_httpDispatchRef);
+        lua_pushinteger(L, (lua_Integer)r.id);
+        if (r.ok) {
+            lua_pushboolean(L, 1);
+            lua_pushlstring(L, r.body.c_str(), r.body.size());
+        } else {
+            lua_pushboolean(L, 0);
+            lua_pushlstring(L, r.err.c_str(), r.err.size());
+        }
+        if (lua_pcall(L, 3, 0, 0) != LUA_OK) {
+            const char* e = lua_tostring(L, -1);
+            luaLog("[Lua] http dispatch error: %s", e ? e : "(unknown)");
+        }
+        lua_settop(L, top);
+    }
+}
+
+// Bootstrap the pure-Lua async layer ONCE at state creation (before any
+// script loads): defines fcc.async / fcc.http_get_async / fcc.http_post_async
+// and the internal __fcc_http_dispatch used by pumpHttpResultsLocked.
+// All coroutine operations stay in Lua semantics (no C-yield).
+static const char* LUA_ASYNC_BOOTSTRAP =
+"__fcc_http_waiters = {}  -- job_id -> coroutine\n"
+"function __fcc_http_dispatch(job_id, ok, body_or_err)\n"
+"  local co = __fcc_http_waiters[job_id]\n"
+"  if not co then return end\n"
+"  __fcc_http_waiters[job_id] = nil\n"
+"  local okr, err = coroutine.resume(co, ok, body_or_err)\n"
+"  if not okr then fcc.log('[Lua] async coroutine error: ' .. tostring(err)) end\n"
+"end\n"
+"function fcc.__http_wait(job_id)\n"
+"  __fcc_http_waiters[job_id] = coroutine.running()\n"
+"  local ok, body_or_err = coroutine.yield(job_id)\n"
+"  -- Align with sync http_get/http_post semantics: body, err\n"
+"  if ok then return body_or_err, nil end\n"
+"  return nil, body_or_err\n"
+"end\n"
+"function fcc.async(fn)\n"
+"  local co = coroutine.create(function(...) return fn(...) end)\n"
+"  local okr, err = coroutine.resume(co)\n"
+"  if not okr then fcc.log('[Lua] async error: ' .. tostring(err)) return false end\n"
+"  return true\n"
+"end\n"
+"function fcc.http_get_async(url, headers)\n"
+"  if coroutine.running() == nil then\n"
+"    return nil, 'http_get_async must run inside fcc.async coroutine'\n"
+"  end\n"
+"  local job = fcc.http_async_start('GET', url, nil, headers)\n"
+"  return fcc.__http_wait(job)\n"
+"end\n"
+"function fcc.http_post_async(url, data, headers)\n"
+"  if coroutine.running() == nil then\n"
+"    return nil, 'http_post_async must run inside fcc.async coroutine'\n"
+"  end\n"
+"  local job = fcc.http_async_start('POST', url, data, headers)\n"
+"  return fcc.__http_wait(job)\n"
+"end\n";
+
+static void installAsyncBootstrap(lua_State* L) {
+    int r = luaL_dostring(L, LUA_ASYNC_BOOTSTRAP);
+    if (r != LUA_OK) {
+        const char* e = lua_tostring(L, -1);
+        luaLog("[Lua] async bootstrap error: %s", e ? e : "(unknown)");
+        lua_pop(L, 1);
+        return;
+    }
+    installHttpDispatcherFromGlobal(L);
+}
+
+// http_get(url [, headers_table]) → body_string or nil, error_string (synchronous)
+static int l_http_get(lua_State* L) {
+    const char* url = luaL_checkstring(L, 1);
+    bool hasHeaders = !lua_isnoneornil(L, 2);
+    if (hasHeaders) luaL_checktype(L, 2, LUA_TTABLE);
+    std::string body, err;
+    bool ok = wininetPerform("GET", url, "", luaHeadersToVec(L, 2), 0, 0, body, err);
+    if (!ok) { lua_pushnil(L); lua_pushlstring(L, err.c_str(), err.size()); return 2; }
+    lua_pushlstring(L, body.c_str(), body.size());
+    return 1;
+}
+
+// http_post(url, post_data [, headers_table]) → body_string or nil, error_string (synchronous)
+static int l_http_post(lua_State* L) {
+    const char* url = luaL_checkstring(L, 1);
+    size_t dataLen;
+    const char* postData = luaL_optlstring(L, 2, "", &dataLen);
+    std::string body, err;
+    bool ok = wininetPerform("POST", url,
+                             std::string(postData ? postData : "", dataLen),
+                             luaHeadersToVec(L, 3), 0, 0, body, err);
+    if (!ok) { lua_pushnil(L); lua_pushlstring(L, err.c_str(), err.size()); return 2; }
     lua_pushlstring(L, body.c_str(), body.size());
     return 1;
 }
 #else
 static int l_http_get(lua_State* L) { lua_pushnil(L); lua_pushstring(L, "HTTP not supported on this platform"); return 2; }
 static int l_http_post(lua_State* L) { lua_pushnil(L); lua_pushstring(L, "HTTP not supported on this platform"); return 2; }
+static int l_http_async_start(lua_State* L) { lua_pushnil(L); lua_pushstring(L, "HTTP not supported on this platform"); return 2; }
+static void httpThreadFunc() {}
+static void pumpHttpResultsLocked(lua_State*) {}
+static void installHttpDispatcherFromGlobal(lua_State*) {}
+static void installAsyncBootstrap(lua_State* L) {
+    // Pure-Lua async layer still installs (coroutine machinery is portable);
+    // http_async_start returns nil → async calls fail gracefully.
+    static const char* LUA_ASYNC_BOOTSTRAP =
+    "__fcc_http_waiters = {}\n"
+    "function __fcc_http_dispatch(job_id, ok, body_or_err)\n"
+    "  local co = __fcc_http_waiters[job_id]\n"
+    "  if not co then return end\n"
+    "  __fcc_http_waiters[job_id] = nil\n"
+    "  local okr, err = coroutine.resume(co, ok, body_or_err)\n"
+    "  if not okr then fcc.log('[Lua] async coroutine error: ' .. tostring(err)) end\n"
+    "end\n"
+    "function fcc.__http_wait(job_id)\n"
+    "  __fcc_http_waiters[job_id] = coroutine.running()\n"
+    "  return coroutine.yield(job_id)\n"
+    "end\n"
+    "function fcc.async(fn)\n"
+    "  local co = coroutine.create(function(...) return fn(...) end)\n"
+    "  local okr, err = coroutine.resume(co)\n"
+    "  if not okr then fcc.log('[Lua] async error: ' .. tostring(err)) return false end\n"
+    "  return true\n"
+    "end\n"
+    "function fcc.http_get_async(url, headers)\n"
+    "  if coroutine.running() == nil then return nil, 'http_get_async must run inside fcc.async coroutine' end\n"
+    "  local job = fcc.http_async_start('GET', url, nil, headers)\n"
+    "  if not job then return nil, 'HTTP not supported on this platform' end\n"
+    "  return fcc.__http_wait(job)\n"
+    "end\n"
+    "function fcc.http_post_async(url, data, headers)\n"
+    "  if coroutine.running() == nil then return nil, 'http_post_async must run inside fcc.async coroutine' end\n"
+    "  local job = fcc.http_async_start('POST', url, data, headers)\n"
+    "  if not job then return nil, 'HTTP not supported on this platform' end\n"
+    "  return fcc.__http_wait(job)\n"
+    "end\n";
+    int r = luaL_dostring(L, LUA_ASYNC_BOOTSTRAP);
+    if (r != LUA_OK) {
+        const char* e = lua_tostring(L, -1);
+        luaLog("[Lua] async bootstrap error: %s", e ? e : "(unknown)");
+        lua_pop(L, 1);
+    }
+}
 #endif
 
 // ============================================================================
@@ -2010,6 +2143,8 @@ static const luaL_Reg fcc_funcs[] = {
     {"on_update",l_on_update},{"on_render",l_on_render},{"on_image_loaded",l_on_image_loaded},{"on_input",l_on_input},
     {"upscale_nearest",l_upscale_nearest},{"upscale_bilinear",l_upscale_bilinear},
     {"http_get",l_http_get},{"http_post",l_http_post},
+    // v30: async HTTP (pure-Lua coroutines + dedicated HTTP thread)
+    {"http_async_start",l_http_async_start},
     {"read_file",l_read_file},{"write_file",l_write_file},{"file_exists",l_file_exists},
     {"read_music_tags",l_read_music_tags},
     {"url_encode",l_url_encode},{"base64_decode",l_base64_decode},
@@ -2296,6 +2431,17 @@ static void workerThreadFunc() {
                 lua_settop(g_L, top);
             }
         }
+
+        // --- v30: pump completed async HTTP results → resume coroutines ---
+        // Runs on this worker thread under g_luaRenderMutex (Lua state is idle
+        // while coroutines yield, so the render thread is never stalled by
+        // long downloads).
+        if (g_L) {
+            std::lock_guard<std::mutex> rlk(g_luaRenderMutex);
+            int top = lua_gettop(g_L);
+            pumpHttpResultsLocked(g_L);
+            lua_settop(g_L, top);
+        }
     }
 }
 
@@ -2354,6 +2500,8 @@ static bool pluginInit(const FccHostApi* host) {
     // Register fcc module as global (Lua 5.1 / LuaJIT compatible)
     luaopen_fcc(g_L);
     lua_setglobal(g_L, "fcc");
+    // v30 (#7751): install pure-Lua async HTTP layer (fcc.async etc.)
+    installAsyncBootstrap(g_L);
     g_luaReady = true;
     host->log("[Lua] LuaJIT %s ready", LUAJIT_VERSION);
 
@@ -2369,6 +2517,11 @@ static bool pluginInit(const FccHostApi* host) {
     // Start worker thread (owns Lua state exclusively)
     g_workThreadRunning.store(true);
     g_workThread = std::thread(workerThreadFunc);
+
+    // v30: start dedicated async HTTP thread (pure C++, never touches Lua state)
+    g_httpThreadRunning.store(true);
+    g_httpThread = std::thread(httpThreadFunc);
+
     checkImageChanged(0.0);
     return true;
 }
@@ -2381,6 +2534,13 @@ static void pluginShutdown() {
     g_taskQueueCV.notify_all();
     g_imageEventCV.notify_all();
     if (g_workThread.joinable()) g_workThread.join();
+    // v30: stop async HTTP thread (worker already stopped → no dispatch pending)
+    g_httpThreadRunning.store(false);
+    g_httpJobsCV.notify_all();
+    if (g_httpThread.joinable()) g_httpThread.join();
+    // Drop abandoned jobs/results (they will never be dispatched)
+    {std::lock_guard<std::mutex> lk(g_httpJobsMutex); g_httpJobs.clear();}
+    {std::lock_guard<std::mutex> lk(g_httpResultsMutex); g_httpResults.clear();}
     // Now safe to close Lua state (worker thread is stopped)
     // Clear render callbacks first so renderDrawCallback stops touching Lua
     {std::lock_guard<std::mutex> lk(g_callbackMutex); g_cbRenderUI.clear();}

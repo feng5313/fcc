@@ -10,6 +10,8 @@
 --   3. 其次从QQ音乐搜索+下载歌词
 --   4. 将歌词保存为同名 .lrc 文件，并刷新歌词显示
 --   5. 提供 fcc.download_lyrics(path) 手动触发函数
+--   6. #7751: 全程异步下载（fcc.async 协程 + http_*_async，
+--      网络期间 Lua state 空闲，UI 零卡顿）
 -- ============================================================================
 
 local fcc = fcc  -- 全局 fcc 模块
@@ -192,7 +194,9 @@ function NetEase.search(artist, title)
         ["Content-Type"] = "application/x-www-form-urlencoded",
     }
 
-    local body, err = fcc.http_post(url, "", headers)
+    -- #7751: 异步HTTP — 协程在此yield，网络在专用HTTP线程执行，
+    -- Lua state空闲 → 渲染线程不被阻塞，UI零卡顿
+    local body, err = fcc.http_post_async(url, "", headers)
     if not body then return nil end
 
     local data = fcc.json_decode(body)
@@ -241,7 +245,8 @@ function NetEase.get_lyrics(song_id)
         ["Content-Type"] = "application/x-www-form-urlencoded",
     }
 
-    local body, err = fcc.http_post(url, "", headers)
+    -- #7751: 异步HTTP（协程yield，不阻塞渲染线程）
+    local body, err = fcc.http_post_async(url, "", headers)
     if not body then return nil end
 
     local data = fcc.json_decode(body)
@@ -271,7 +276,8 @@ function QQMusic.search(artist, title)
         ["Referer"] = "http://y.qq.com/portal/player.html",
     }
 
-    local body, err = fcc.http_get(url, headers)
+    -- #7751: 异步HTTP（协程yield，不阻塞渲染线程）
+    local body, err = fcc.http_get_async(url, headers)
     if not body then return nil end
 
     local data = fcc.json_decode(body)
@@ -309,7 +315,8 @@ function QQMusic.get_lyrics(song_mid)
         ["Referer"] = "http://y.qq.com/portal/player.html",
     }
 
-    local body, err = fcc.http_get(url, headers)
+    -- #7751: 异步HTTP（协程yield，不阻塞渲染线程）
+    local body, err = fcc.http_get_async(url, headers)
     if not body then return nil end
 
     local data = fcc.json_decode(body)
@@ -587,7 +594,13 @@ regI18n()
 fcc.register_menu_item("下载歌词", function()
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
     if src == "" then return end
-    fcc.download_lyrics(src)
+    -- #7751: 异步下载 — fcc.async 创建协程，HTTP期间yield（Lua state空闲，
+    -- 渲染线程不受阻塞），完成后worker线程resume继续处理
+    if fcc.async then
+        fcc.async(function() fcc.download_lyrics(src) end)
+    else
+        fcc.download_lyrics(src)  -- 旧版宿主回退（同步）
+    end
 end, "##mlyrpop", function()
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
     return is_music_path(src)
