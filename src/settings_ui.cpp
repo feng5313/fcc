@@ -1793,92 +1793,10 @@ void renderContextMenu() {
     }
     } // end if (!isVid)
 
-    // ---- 线框编辑模式：复制/剪切/粘贴/删除/撤销/重做 ----
+    // ---- 线框编辑模式：撤销/重做 ----
+    // #1639: 曲线/控制点6个操作(复制/剪切/粘贴/删除曲线、删除/添加控制点)
+    // 仅在右键控制点时的精简菜单中提供; 非控制点右键此处不再显示(原为禁用置灰)
     if (g_overlay.visible) {
-      // 临时恢复 hoverCurveIdx 为菜单弹出时的快照值
-      int savedHover = g_overlay.hoverCurveIdx;
-      g_overlay.hoverCurveIdx = s_menuCurveIdx;
-
-      // 判断右键单击时是否悬停在控制点上
-      bool onCurve = (s_menuCurveIdx >= 0 &&
-                      s_menuCurveIdx < (int)g_overlay.currentCurves().size());
-      bool hasClipboard = !g_overlay.clipboard.empty();
-
-      ImGui::Separator();
-      {
-        std::string sc = keybinds().shortcutForAction("copy_curve");
-        if (sc.empty())
-          sc = "Ctrl+C";
-        if (ImGui::MenuItem(_("复制曲线"), sc.c_str(), false, onCurve)) {
-          g_overlay.copyCurves();
-          v.showToast(_("已复制曲线"));
-          ImGui::CloseCurrentPopup();
-        }
-      }
-      {
-        std::string sc = keybinds().shortcutForAction("cut_curve");
-        if (sc.empty())
-          sc = "Ctrl+X";
-        if (ImGui::MenuItem(_("剪切曲线"), sc.c_str(), false, onCurve)) {
-          g_overlay.cutCurves();
-          v.showToast(_("已剪切曲线"));
-          v.needsUpdate = true;
-          ImGui::CloseCurrentPopup();
-        }
-      }
-      {
-        std::string sc = keybinds().shortcutForAction("paste_curve");
-        if (sc.empty())
-          sc = "Ctrl+V";
-        if (ImGui::MenuItem(_("粘贴曲线"), sc.c_str(), false, hasClipboard)) {
-          // 使用右键单击时的归一化坐标（非当前鼠标位置）
-          if (g_overlay.pasteCurves(s_menuMouseNorm)) {
-            v.showToast(_("已粘贴曲线"));
-            v.needsUpdate = true;
-          }
-          ImGui::CloseCurrentPopup();
-        }
-      }
-      {
-        std::string sc = keybinds().shortcutForAction("delete_curve");
-        if (sc.empty())
-          sc = "Shift+D";
-        if (ImGui::MenuItem(_("删除曲线"), sc.c_str(), false, onCurve)) {
-          g_overlay.deleteCurve(s_menuCurveIdx);
-          v.showToast(_("曲线已删除"));
-          v.needsUpdate = true;
-          ImGui::CloseCurrentPopup();
-        }
-      }
-      // 控制点操作
-      {
-        bool onCtrlPt = onCurve && s_menuCtrlPtAnchor >= 0 &&
-                        s_menuCtrlPtAnchor < (int)g_overlay.currentCurves()[s_menuCurveIdx].anchors.size();
-        {
-          std::string scDelPt = keybinds().shortcutForAction("delete_ctrl_point");
-          if (scDelPt.empty())
-            scDelPt = "D";
-          if (ImGui::MenuItem(_("删除控制点"), scDelPt.c_str(), false, onCtrlPt)) {
-            if (g_overlay.deleteControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
-              v.showToast(_("控制点已删除"));
-              v.needsUpdate = true;
-            }
-            ImGui::CloseCurrentPopup();
-          }
-        }
-        {
-          std::string scDupPt = keybinds().shortcutForAction("duplicate_ctrl_point");
-          if (scDupPt.empty())
-            scDupPt = "A";
-          if (ImGui::MenuItem(_("添加控制点"), scDupPt.c_str(), false, onCtrlPt)) {
-            if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
-              v.showToast(_("控制点已添加"));
-              v.needsUpdate = true;
-            }
-            ImGui::CloseCurrentPopup();
-          }
-        }
-      }
       ImGui::Separator();
       {
         std::string sc = keybinds().shortcutForAction("undo");
@@ -1904,9 +1822,6 @@ void renderContextMenu() {
           ImGui::CloseCurrentPopup();
         }
       }
-
-      // 恢复真实 hoverCurveIdx
-      g_overlay.hoverCurveIdx = savedHover;
     }
 
     // ---- 保存到文件元数据 (布料编辑 / 粒子面板 / 声浪面板开启时显示) ----
