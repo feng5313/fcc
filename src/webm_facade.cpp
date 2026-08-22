@@ -6,6 +6,8 @@
 #include "webm_facade.h"
 #include "plugins/fcc_webm_api.h"
 #include "log.h"
+#include "self_installer.h"  // #1637: 安装程序版插件目录钩子
+#include "str_convert.h"     // fcc::utf8ToWide
 
 #include <cstdio>
 #include <cstdlib>
@@ -35,10 +37,20 @@ static const FccWebmApi* loadWebmPlugin() {
     wchar_t exeW[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exeW, MAX_PATH);
     fs::path exeDir = fs::path(exeW).parent_path();
-    fs::path candidates[2] = {
+    std::vector<fs::path> candidates = {
         exeDir / "plugins" / "fcc_webm_plugin.dll",
         exeDir / "fcc_webm_plugin.dll",
     };
+    // #1637 安装程序版: 尾部提取目录(%TEMP%\fcc_self\plugins) —
+    // 插件宿主(plugin_host)已适配, 此独立懒加载门面此前漏掉 →
+    // AVIF 图层解码失败 → fcp 文件"损坏"(bf.fcc 不显示 #7770b)。
+    {
+        std::string hooked = selfinst::hookPluginsDir();
+        if (!hooked.empty())
+            candidates.insert(candidates.begin(),
+                              fs::path(fcc::utf8ToWide(hooked)) /
+                                  L"plugins" / L"fcc_webm_plugin.dll");
+    }
     for (auto& p : candidates) {
         if (!fs::exists(p)) continue;
         HMODULE h = LoadLibraryW(p.wstring().c_str());
@@ -62,6 +74,8 @@ static const FccWebmApi* loadWebmPlugin() {
             FreeLibrary(h);
             continue;
         }
+        // 依赖解析目录(同 plugin_host 安装版做法): 提取目录含 libmpv-2.dll 等
+        SetDllDirectoryW(p.parent_path().wstring().c_str());
         dbgPrint("[webm] 插件已加载: %s\n", p.string().c_str());
         return api;
     }
