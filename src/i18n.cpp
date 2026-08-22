@@ -1158,6 +1158,7 @@ void I18n::initDefaults() {
     t["音乐格式"] = "Music Formats";
     t["全不选"] = "Select None";
     t["许可协议"] = "License Agreement";
+    t["用户协议"] = "User Agreement";  // #7773 后付费用户协议(替代许可协议)
     t["同意并继续"] = "Agree and Continue";
     t["退出"] = "Exit";
     t["正在安装..."] = "Installing...";
@@ -2518,6 +2519,7 @@ void I18n::initDefaults() {
     t["音乐格式"] = "音楽形式";
     t["全不选"] = "すべて選択解除";
     t["许可协议"] = "ライセンス契約";
+    t["用户协议"] = "利用規約";
     t["同意并继续"] = "同意して続行";
     t["退出"] = "終了";
     t["正在安装..."] = "インストール中...";
@@ -3830,6 +3832,7 @@ void I18n::initDefaults() {
     t["音乐格式"] = "Formats musicaux";
     t["全不选"] = "Tout désélectionner";
     t["许可协议"] = "Contrat de licence";
+    t["用户协议"] = "Contrat d'utilisation";
     t["同意并继续"] = "Accepter et continuer";
     t["退出"] = "Quitter";
     t["正在安装..."] = "Installation...";
@@ -5143,6 +5146,7 @@ void I18n::initDefaults() {
     t["音乐格式"] = "Musikformate";
     t["全不选"] = "Alle abwählen";
     t["许可协议"] = "Lizenzvereinbarung";
+    t["用户协议"] = "Nutzungsvereinbarung";
     t["同意并继续"] = "Zustimmen und fortfahren";
     t["退出"] = "Beenden";
     t["正在安装..."] = "Wird installiert...";
@@ -6456,6 +6460,7 @@ void I18n::initDefaults() {
     t["音乐格式"] = "Formatos de música";
     t["全不选"] = "Deseleccionar todo";
     t["许可协议"] = "Acuerdo de licencia";
+    t["用户协议"] = "Acuerdo de usuario";
     t["同意并继续"] = "Aceptar y continuar";
     t["退出"] = "Salir";
     t["正在安装..."] = "Instalando...";

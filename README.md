@@ -7,46 +7,32 @@
 一个把「看图」做到极致的桌面应用：无边框透明窗口、GPU 粒子与软体物理、
 照片编辑器、视频/音乐播放，全部封装进一个可单文件分发的 `fcc.exe`。
 
-[![License: PolyForm-NC 1.0.0](https://img.shields.io/badge/License-PolyForm--NC%201.0.0-blue.svg)](./LICENSE)
+[![License: User Agreement](https://img.shields.io/badge/License-User%20Agreement-blue.svg)](./LICENSE)
 [![Language: C++17](https://img.shields.io/badge/C%2B%2B-17-00599C.svg)](https://isocpp.org/)
 [![Build: CMake](https://img.shields.io/badge/Build-CMake%20%E2%89%A5%203.15-064F8C.svg)](https://cmake.org/)
 [![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](https://github.com/nicengi/fcc)
 [![Version](https://img.shields.io/badge/Version-1.x-green.svg)](./VERSION)
 
-**📖 [功能特性](#-功能特性) · 🛠️ [快速开始](#-快速开始) · 🧩 [插件系统](#-插件系统) · ⚖️ [许可与商业授权](#-许可与商业授权)**
+**📖 [功能特性](#-功能特性) · 🛠️ [快速开始](#-快速开始) · 🧩 [插件系统](#-插件系统) · ⚖️ [用户协议](#-用户协议)**
 
 </div>
 
 ---
 
-## ⚖️ 许可与商业授权
+## ⚖️ 用户协议
 
-**本软件对非商业用途永久免费，商业使用需购买商业授权。**
+**本软件源码开放，但非免费软件。** 完整条款见 [LICENSE](./LICENSE)（《用户协议》），要点如下：
 
-| 用途 | 是否免费 |
-|---|---|
-| 个人学习 / 爱好 / 娱乐 / 科研 / 教育 / 慈善 / 公共机构 | ✅ 免费（含修改与再分发权利） |
-| 公司使用 / 商业目的 / 以营利为目的的任何使用 | ❌ 需购买 [商业授权](#商业授权) |
+- **源码开放**：任何人均可获取本软件源码，用于阅读、学习、验证与自行编译运行（仅供本人使用）。
+- **不得分发**：未经版权人事先书面许可，不得以任何形式分发本软件的源码或编译产物
+  （包括再打包发布、上传其他站点、随其他软件或设备分发）。
+- **风险自担**：本软件按「现状」提供，不附带任何明示或默示担保；使用者须自行承担运行本软件的
+  一切风险与后果。不得使用软件内未提供的沟通方式打扰作者。
+- **后付费原则**：连续使用满一年且感到满意，请为这一年的使用付费；不满意可不付费，
+  但不应继续使用本软件。
 
-- **非商业许可**：[PolyForm Noncommercial License 1.0.0](./LICENSE)（SPDX: `PolyForm-Noncommercial-1.0.0`）
-  —— 允许任何人出于非商业目的自由使用、学习、修改源码并再分发（须附本许可条款与版权声明）。
-- **商业授权**：如需在公司环境或商业产品/服务中使用、集成或再分发本软件，
-  请联系版权所有者获取商业授权（授权方式、价格与条款协商确定）：
-  ** Feng **。
-- 第三方组件许可见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
-
-<details>
-<summary>📖 中文用户快速理解许可边界（点击展开）</summary>
-
-**免费（无需授权）**：个人在个人电脑上查看图片、视频、音乐；个人爱好项目；
-学生与教师的教学；科研机构研究；慈善组织与政府机构内部使用；
-出于学习目的修改源码并按本许可分享。
-
-**需要商业授权**：公司内部日常办公使用；将本软件集成进商业产品或服务；
-用本软件直接或间接创造收入（如付费图片服务、广告展示、商业修图业务）；
-在公司设备上安装使用。
-
-</details>
+> 付费方式以软件内或仓库公布的信息为准。第三方组件许可见
+> [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
 
 ---
 
@@ -97,7 +83,7 @@
 >
 > 卸载：设置 → 应用 → "风吹吹 / Fan See See"，个人设置与用户文件将被保留。
 
-**个人与非商业用途可免费安装使用本软件；商业用途请先取得[商业授权](#-许可与商业授权)。**
+**使用本软件须遵守[用户协议](#-用户协议)：源码开放、不得分发、风险自担、后付费。**
 
 ### 从源码构建（开发者）
 
@@ -139,8 +125,8 @@ cmake --build build --config RelWithDebInfo -- /m
 
 </details>
 
-> ⚠️ 构建与修改源码本身不受限制，但你依据本仓库构建、修改后的程序仍按
-> [PolyForm-NC 1.0.0](./LICENSE) 授权——商业使用同样需要商业授权。
+> ⚠️ 你可以自行构建本仓库用于个人使用，但不得分发源码或编译产物；
+> 运行与使用仍受 [用户协议](./LICENSE)（后付费原则）约束。
 
 ---
 
@@ -167,7 +153,7 @@ cmake --build build --config RelWithDebInfo -- /m
 fcc/
 ├─ CMakeLists.txt            # 顶层构建脚本（版本自增 + 资源生成 + DX11/GLFW 后端切换）
 ├─ VERSION                   # major.minor.build，构建时自动递增
-├─ LICENSE                   # PolyForm Noncommercial 1.0.0（非商业免费，商业需授权）
+├─ LICENSE                   # 用户协议（源码开放·不得分发·风险自担·后付费）
 ├─ THIRD_PARTY_LICENSES.md   # 第三方组件许可汇总
 ├─ build.bat                 # Release|RelWithDebInfo|Debug|install
 ├─ build_dbg.bat             # Debug(RelWithDebInfo) 快速构建
@@ -298,8 +284,8 @@ fcc/
 ## 🤝 贡献
 
 欢迎通过 Issue / Pull Request 参与贡献！提交 PR 即表示你同意将贡献内容
-按 [PolyForm Noncommercial 1.0.0](./LICENSE) 与商业双许可授权给本项目
-（不改名、不附加额外条款）。详细信息见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
+按 [用户协议](./LICENSE) 授权给本项目（不改名、不附加额外条款）。
+详细信息见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
 
 ### 代码风格（#1631 Q4）
 
@@ -316,6 +302,5 @@ fcc/
 
 Copyright © 2024–2026 Feng — **Fan See See (fcc / 风吹吹)**
 
-- **非商业用途**：[PolyForm Noncommercial License 1.0.0](./LICENSE) —— 免费使用、修改、再分发
-- **商业用途**：需购买商业授权 ——  Feng
+- **用户协议**：[LICENSE](./LICENSE) —— 源码开放、不得分发、风险自担、后付费（使用满一年且满意请付费）
 - 第三方组件：[THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)

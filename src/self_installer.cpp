@@ -276,7 +276,7 @@ std::string makeInstaller(const std::string& targetPath) {
     {
         std::vector<std::pair<std::string, fs::path>> disk;
         std::error_code ec;
-        // fcc_cli.exe / fcc.ico / uninstall.exe / LICENSE(存在才收; 许可页数据源 #7768)
+        // fcc_cli.exe / fcc.ico / uninstall.exe / LICENSE(存在才收; 用户协议页数据源 #7768/#7773)
         for (const char* f : {"fcc_cli.exe", "fcc.ico", "uninstall.exe", "LICENSE"}) {
             fs::path p = exeDir / f;
             if (fs::exists(p, ec) && fs::is_regular_file(p, ec)) {

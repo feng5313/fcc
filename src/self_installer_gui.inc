@@ -55,7 +55,7 @@ static GuiL10n guiL10n() {
         _("注册截屏热键 Ctrl+Alt+X"),
         _("图片格式"), _("视频格式"), _("音乐格式"),
         _("全选"), _("全不选"), _("安装"), _("取消"),
-        _("许可协议"), _("同意并继续"), _("退出"), _("退出"),
+        _("用户协议"), _("同意并继续"), _("退出"), _("退出"),
         _("正在安装..."),
         {_("提取文件"), _("生成缓存"), _("关联文件类型"),
          _("快捷方式与注册表"), _("安装完成！")},
@@ -148,8 +148,8 @@ void installOverlayButton() {
     }
     dl->AddText(font, fontSize, ImVec2(tx, ty), textCol, L.install);
 
-    // 点击进入安装向导(左键): 每次都从许可协议页开始(#7773 —
-    // 取消后再次点击必须重新弹许可协议, 不因已同意过而跳页)
+    // 点击进入安装向导(左键): 每次都从用户协议页开始(#7773 —
+    // 取消后再次点击必须重新弹用户协议, 不因已同意过而跳页)
     if (hov && io.MouseClicked[0]) {
         g_wizardActive = true;
         g_wizardPage = 0;
@@ -466,7 +466,7 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
 // 安装向导窗口(g_wizardActive 时由 selfInstWizardHook 在 ##fcc End 后绘制)
 // ============================================================================
 // 安装向导窗口(g_wizardActive 时由 selfInstWizardHook 在 ##fcc End 后绘制)
-// 标准 ImGui 窗口; 页面: 0=License(许可) 1=Options(选项) 2=Installing 3=Done
+// 标准 ImGui 窗口; 页面: 0=License(用户协议) 1=Options(选项) 2=Installing 3=Done
 // (#7766/#7767/#7768) 纯流式布局(参照声浪面板方式):
 //   - 无 SetCursorScreenPos/PushClipRect 手动坐标, 控件全部自动对齐
 //   - 窗口宽度按实测文本自适应(CalcTextSize), 不依赖固定像素
@@ -487,9 +487,9 @@ static void wizardCloseWizard() {
         g_installTh.detach();
 }
 
-// 许可协议页文本(#7776): 与旧安装器 License.rtf 同口径的【简短双语概述】,
-// 不再塞 PolyForm 全文(8KB 文字撑爆窗口)。完整条款 LICENSE 文件随安装分发
-// (PolyForm Notices 要求), 链接给出官方原文。
+// 用户协议页文本(#7773: PolyForm 许可 → 后付费用户协议): 【简短双语概述】,
+// 不塞全文(撑爆窗口)。完整条款 LICENSE 文件随安装分发, 链接给出仓库原文。
+// 非中文语言一律返回英文文本(与 UI 其他部分一致, 兜底英文);
 // 键=中文原文, 经 I18n 翻译; licenseText() 按语言返回。
 
 // 静默安装(#7787, /S 参数 — build.bat install 静默装到 %LOCALAPPDATA%\fcc):
@@ -518,24 +518,30 @@ int silentInstall() {
 static const char* kLicZh =
     "Fan See See (fcc / 风吹吹)  Copyright (c) 2024-2026 Feng\n"
     "\n"
-    "本软件依据 PolyForm Noncommercial 1.0.0 (PolyForm-NC) 协议授权:\n"
-    "  · 非商业用途——个人学习、爱好、科研、教育、慈善、公共机构——永久免费,\n"
-    "    包括使用、修改和再分发的权利。\n"
-    "  · 商业用途——供公司使用或以营利为目的的使用——需另行购买商业授权。\n"
+    "《用户协议》(后付费原则) 摘要:\n"
+    "  · 本软件源码开放, 但非免费软件。\n"
+    "  · 任何人均可获取源码自行编译运行, 但不得分发源码或编译产物。\n"
+    "  · 您需自行承担运行本软件的一切风险; 不得使用软件内未提供的\n"
+    "    沟通方式打扰作者。\n"
+    "  · 连续使用满一年且满意, 请为这一年付费。\n"
+    "  · 不满意可不付费, 但不应继续使用。\n"
     "\n"
-    "完整条款(英文原文): https://polyformproject.org/licenses/noncommercial/1.0.0\n"
+    "完整条款: https://github.com/nicengi/fcc/blob/main/LICENSE\n"
     "安装目录中的 LICENSE 文件包含完整协议文本。";
 static const char* kLicEn =
     "Fan See See (fcc)  Copyright (c) 2024-2026 Feng\n"
     "\n"
-    "This software is licensed under the PolyForm Noncommercial License\n"
-    "1.0.0 (PolyForm-NC):\n"
-    "  * Noncommercial use is free forever, including use, modification\n"
-    "    and redistribution.\n"
-    "  * Commercial use requires a separate commercial license.\n"
+    "User Agreement (post-payment principle) summary:\n"
+    "  * The software is source-available, but not free software.\n"
+    "  * Anyone may obtain the source, build and run it personally;\n"
+    "    redistribution of source or builds is not permitted.\n"
+    "  * You run this software entirely at your own risk; do not\n"
+    "    contact the author via channels not provided in the software.\n"
+    "  * If satisfied after one full year of use, please pay for it.\n"
+    "  * If not satisfied, you need not pay — but should stop using it.\n"
     "\n"
-    "Full terms: https://polyformproject.org/licenses/noncommercial/1.0.0\n"
-    "The LICENSE file in the install folder contains full license text.";
+    "Full terms: https://github.com/nicengi/fcc/blob/main/LICENSE\n"
+    "The LICENSE file in the install folder contains full terms.";
 
 static const char* licenseText() {
     bool zh = I18n::instance().currentLanguageCode() == "zh_CN";
@@ -593,7 +599,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     // 各页内容高度(精确, 逐行同源模拟; +titleH 标题栏, 宁多勿少防滚动条):
     float titleH = fontH + st.FramePadding.y * 2.0f;  // 窗口标题栏
     float btnH0 = cbH;                                 // 底部按钮行高
-    // ---- 许可页(#7773/#7776): 简短概述直排, 无 child 无滚动条 ----
+    // ---- 用户协议页(#7773/#7776): 简短概述直排, 无 child 无滚动条 ----
     // 渲染占位 = titleH + winPadY*2 + fontH(标题) + ItemSpacing.y +
     //            正文高 + ItemSpacing.y + btnH + 安全余量
     float licTextH =
@@ -615,7 +621,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     float phDone = titleH + st.WindowPadding.y * 2.0f +
                    ImGui::CalcTextSize(L.doneDesc, nullptr, false, contentW).y +
                    st.ItemSpacing.y + dpii(16) + cbH /*完成页(标题+描述一行合并)*/;
-    // ---- 三窗口(许可/选项/进度/完成)统一尺寸位置(#7777) ----
+    // ---- 三窗口(用户协议/选项/进度/完成)统一尺寸位置(#7777) ----
     // 高度取各页【最大值】(选项页含关联区块最高) → 翻页时窗口大小位置完全
     // 不变(视觉上同一窗口翻页); 内容不足的页(进度/完成)已有垂直居中布局。
     float ph = (std::max)({phLic, phOpts, phMid, phDone});
@@ -686,7 +692,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     }
 
     if (g_wizardPage == 0) {
-        // ---- 许可协议页(#7768/#7773/#7776): 简短概述直排, 无 child ----
+        // ---- 用户协议页(#7768/#7773/#7776): 简短概述直排, 无 child ----
         ImGui::TextUnformatted(L.licTitle);
         ImGui::Separator();
         float btnH = st.FramePadding.y * 2.0f + fontH;

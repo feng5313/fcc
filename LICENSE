@@ -1,166 +1,126 @@
 Fan See See (fcc / 风吹吹)
 Copyright (c) 2024-2026 Feng
-
-Required Notice: Copyright 2024-2026 Feng — Fan See See (fcc / 风吹吹)
 Source: https://github.com/nicengi/fcc
 
-LICENSE OVERVIEW / 许可概述
 =====================================================================
-This software is licensed under the PolyForm Noncommercial License
-1.0.0 ("PolyForm-NC"). In short:
-
-  * Noncommercial use — personal study, hobby, research, education,
-    charity, public institutions — is free, forever, including the
-    rights to use, modify, and redistribute the software.
-  * Commercial use — use by or for a company, or any use with a
-    commercial purpose — requires a separate commercial license
-    purchased from the licensor.
-
-The legally binding terms are the official PolyForm Noncommercial
-License 1.0.0 text below (English, unmodified).
-
-本软件依据 PolyForm Noncommercial 1.0.0（"PolyForm-NC"）协议授权。简言之：
-
-  * 非商业用途——个人学习、爱好、科研、教育、慈善、公共机构——
-    永久免费，包括使用、修改和再分发的权利。
-  * 商业用途——供公司使用或以营利为目的的使用——需另行
-    向许可方购买商业授权。
-
-具有法律约束力的条款为下方 PolyForm Noncommercial License 1.0.0
-官方原文（英文，未经修改）。
-
+USER AGREEMENT / 用户协议
 =====================================================================
 
-# PolyForm Noncommercial License 1.0.0
+ENGLISH TEXT FOLLOWS THE CHINESE TEXT. 中文文本在前，英文文本在后。
 
-<https://polyformproject.org/licenses/noncommercial/1.0.0>
+---------------------------------------------------------------------
+用户协议（具有约束力的完整条款）
+---------------------------------------------------------------------
 
-## Acceptance
+重要提示：本《用户协议》（下称"本协议"）是您与版权人 Feng（下称"作者"）
+之间就使用"风吹吹"（Fan See See / fcc，下称"本软件"）订立的具有法律
+约束力的合同。获取、编译、安装或以任何方式使用本软件，即表示您已阅读、
+理解并同意受本协议全部条款的约束。若您不同意本协议，请勿获取、编译、
+安装或使用本软件，并应立即删除其全部拷贝。
 
-In order to get any license under these terms, you must agree
-to them as both strict obligations and conditions to all
-your licenses.
+第一条 源码开放与非免费软件
+  1.1 本软件源码开放（source-available），任何人均可获取本软件源代码
+      用于阅读、学习、验证与自行编译。
+  1.2 本软件并非免费软件。源码开放不等于免费授权，使用本软件须遵守
+      本协议约定的付费义务。
 
-## Copyright License
+第二条 编译与运行
+  2.1 任何人均可获取本软件源代码，自行编译并运行编译产物，仅供本人
+      使用。
+  2.2 未经作者事先书面许可，您不得以任何形式、通过任何渠道再分发
+      本软件的源代码或其编译产物，包括但不限于：上传至其他代码托管
+      或下载站点、打包再发布、随其他软件或设备一同分发。
 
-The licensor grants you a copyright license for the
-software to do everything you might do with the software
-that would otherwise infringe the licensor's copyright
-in it for any permitted purpose. However, you may only
-distribute the software according to [Distribution License](#distribution-license)
-and make changes or new works based on the software
-according to [Changes and New Works License](#changes-and-new-works-license).
+第三条 风险自担与免责声明
+  3.1 本软件按"现状"（AS IS）提供，不附带任何明示或默示的担保，
+      包括但不限于对适销性、特定用途适用性及不侵权的担保。
+  3.2 使用者须自行承担运行本软件的一切风险与后果。对于因使用或
+      无法使用本软件而产生的任何直接、间接、附带、特殊或惩罚性
+      损失（包括数据丢失、利润损失等），作者不承担任何责任，
+      在法律允许的最大范围内除外。
 
-## Distribution License
+第四条 沟通方式
+  4.1 作者仅通过本软件内部提供的沟通方式接收反馈（如适用）。
+  4.2 您不得使用软件内未提供的沟通方式联系或打扰作者。
 
-The licensor grants you an additional copyright license
-to distribute copies of the software. Your license to
-distribute covers distributing the software with changes
-and new works permitted by [Changes and New Works License](#changes-and-new-works-license).
+第五条 后付费原则
+  5.1 自您开始使用本软件之日起连续使用满一年，且对使用体验感到
+      满意的，即应为该使用年度向作者支付费用（金额及支付方式由
+      作者另行公布）。
+  5.2 若您不满意，可不支付该年度费用，但不应继续使用本软件，
+      并应停止使用且删除其全部拷贝。
+  5.3 本条之付费义务基于诚信原则（honor system）履行。
 
-## Notices
+第六条 其他
+  6.1 本协议未尽事宜，适用作者所在地法律。
+  6.2 作者保留随时修改本协议的权利，修改后的协议随软件版本发布；
+      继续使用即视为接受修改后的协议。
+  6.3 若本协议任何条款被认定无效，不影响其余条款的效力。
 
-You must ensure that anyone who gets a copy of any part
-of the software from you also gets a copy of these terms
-or the URL for them above, as well as copies of any
-plain-text lines beginning with `Required Notice:` that
-the licensor provided with the software. For example:
+---------------------------------------------------------------------
+User Agreement (Legally Binding Full Terms)
+---------------------------------------------------------------------
 
-> Required Notice: Copyright Yoyodyne, Inc. (http://example.com)
+IMPORTANT: This User Agreement (the "Agreement") is a legally binding
+contract between you and the copyright holder Feng (the "Author")
+governing your use of "Fan See See" (fcc, the "Software"). By
+obtaining, compiling, installing, or otherwise using the Software,
+you acknowledge that you have read, understood, and agree to be bound
+by all of the terms of this Agreement. If you do not agree, do not
+obtain, compile, install, or use the Software, and delete all copies
+immediately.
 
-## Changes and New Works License
+1. Source Availability; Not Free Software
+   1.1 The Software is source-available: anyone may obtain its source
+       code for reading, studying, verification, and self-compilation.
+   1.2 The Software is not free of charge. Source availability does
+       not imply free licensing; use of the Software is subject to the
+       payment obligations set forth in this Agreement.
 
-The licensor grants you an additional copyright license
-to make changes or new works based on the software
-for any permitted purpose.
+2. Compilation and Running
+   2.1 Anyone may obtain the source code, compile it, and run the
+       resulting build, solely for personal use.
+   2.2 Without the Author's prior written permission, you may not
+       redistribute the source code or compiled artifacts of the
+       Software in any form or through any channel, including but not
+       limited to uploading to other code-hosting or download sites,
+       repackaging and republishing, or distributing with other
+       software or devices.
 
-## Patent License
+3. Assumption of Risk; Disclaimer of Warranty
+   3.1 The Software is provided "AS IS", without warranty of any
+       kind, express or implied, including but not limited to the
+       warranties of merchantability, fitness for a particular
+       purpose, and non-infringement.
+   3.2 Users assume all risks and consequences of running the
+       Software. To the maximum extent permitted by law, the Author
+       shall not be liable for any direct, indirect, incidental,
+       special, or punitive damages (including loss of data or
+       profits) arising from the use of or inability to use the
+       Software.
 
-The licensor grants you a patent license for the
-software that covers patent claims the licensor can
-license, or becomes able to license, that you would
-infringe by using the software.
+4. Communication Channels
+   4.1 The Author receives feedback only through the communication
+       channels provided within the Software (where applicable).
+   4.2 You shall not contact or disturb the Author through channels
+       not provided within the Software.
 
-## Noncommercial Purposes
+5. Post-Payment Principle
+   5.1 If, after one full year of continuous use since you began
+       using the Software, you are satisfied with it, you shall pay
+       the Author for that year of use (amount and payment method to
+       be announced by the Author).
+   5.2 If you are not satisfied, you may decline payment for that
+       year, but you should not continue using the Software; you
+       shall stop using it and delete all copies.
+   5.3 The payment obligation under this Section is honored on the
+       honor system.
 
-Any noncommercial purpose is a permitted purpose.
-
-## Personal Uses
-
-Personal use for research, experiment, and testing for
-the benefit of public knowledge, personal study, private
-entertainment, hobby projects, amateur pursuits, or
-religious observance, without any anticipated commercial
-application, is use for a permitted purpose.
-
-## Noncommercial Organizations
-
-Use by any charitable organization, educational
-institution, public research organization, public safety
-or health organization, environmental protection
-organization, or government institution is use for a
-permitted purpose regardless of the source of funding or
-obligations resulting from the funding.
-
-## Fair Use
-
-You may have "fair use" rights for the software under
-the law. These terms do not limit them.
-
-## No Other Rights
-
-These terms do not allow you to sublicense or transfer
-any of your licenses to anyone else, or prevent the
-licensor from granting licenses to anyone else. These
-terms do not imply any other licenses.
-
-## Patent Defense
-
-If you make any written claim that the software
-infringes or contributes to infringement of any patent,
-your patent license for the software granted under these
-terms ends immediately. If your company makes such a
-claim, your patent license ends immediately for work on
-behalf of your company.
-
-## Violations
-
-The first time you are notified in writing that you have
-violated any of these terms, or done anything with the
-software not covered by your licenses, your licenses can
-nonetheless continue if you come into full compliance
-with these terms, and take practical steps to correct
-past violations, within 32 days of receiving notice.
-Otherwise, all your licenses end immediately.
-
-## No Liability
-
-***As far as the law allows, the software comes as is,
-without any warranty or condition, and the licensor
-will not be liable to you for any damages arising out
-of these terms or the use or nature of the software,
-under any kind of legal claim.***
-
-## Definitions
-
-The **licensor** is the individual or entity offering
-these terms, and the **software** is the software the
-licensor makes available under these terms.
-
-**You** refers to the individual or entity agreeing to
-these terms.
-
-**Your company** is any legal entity, sole proprietorship,
-or other kind of organization that you work for, plus
-all organizations that have control over, are under the
-control of, or are under common control with that
-organization. **Control** means ownership of substantially
-all the assets of an entity, or the power to direct its
-management and policies by vote, contract, or otherwise.
-Control can be direct or indirect.
-
-**Your licenses** are all the licenses granted to you
-for the software under these terms.
-
-**Use** means anything you do with the software
-requiring one of your licenses.
+6. Miscellaneous
+   6.1 Matters not covered herein are governed by the laws of the
+       Author's jurisdiction.
+   6.2 The Author reserves the right to amend this Agreement at any
+       time; amended terms are released with subsequent versions of
+       the Software, and continued use constitutes acceptance.
+   6.3 If any provision is held invalid, the remaining provisions
+       remain in full force.
