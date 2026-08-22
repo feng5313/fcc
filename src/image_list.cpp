@@ -564,6 +564,11 @@ int ImageList::addPluginFiles(const fs::path& inputDir,
             if (ext == le) { match = true; break; }
         }
         if (!match) continue;
+        // 尊重当前列表模式（musicOnly/clothOnly/MPV 开关），与目录扫描、
+        // addFile 一致：音乐模式不收图片/视频格式（如插件注册的 .webm），
+        // clothOnly 不收视频/音乐，MPV 不可用时不收视频类扩展名
+        if (!isImageFile(entry.path())) continue;
+        if (isInternalFccFile(entry.path())) continue;  // .fcc_cache 等内部文件
         if (contains(entry.path())) continue;  // deduplicate
 
         ImageEntry e;

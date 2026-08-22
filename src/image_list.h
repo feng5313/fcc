@@ -98,6 +98,8 @@ public:
     /// 增量添加目录中匹配插件扩展名的文件（v4）
     /// extraExts: 额外支持的扩展名列表（如 ".heic", ".avif"）
     /// inputDir: 要扫描的目录
+    /// 按 isImageFile 当前模式校验（尊重 musicOnly / clothOnly / MPV 开关，
+    /// 同 addFile）——音乐模式不收插件图片/视频格式（如 .webm）
     /// 返回新增的文件数
     int addPluginFiles(const fs::path& inputDir, const std::vector<std::string>& extraExts);
 
