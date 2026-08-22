@@ -577,6 +577,8 @@ regI18n()
 -- ---------------------------------------------------------------------------
 -- "下载歌词"菜单项注册 #1634
 -- 原 C++ music_control_panel.cpp 面板歌词弹窗菜单项迁移至此。
+-- afterLabel="##mlyrpop"：声明归属音乐面板歌词弹窗（C++ 侧按 afterLabel
+-- 匹配渲染在弹窗顶部，同"设为封面"→"视频截帧"的定位机制）。
 -- 菜单 label 由 C++ 侧 _(label) 翻译（i18n.cpp 已含"下载歌词"词条）。
 -- 可见性回调：当前文件是音乐文件时才显示。
 -- 点击回调在 Lua worker 线程执行（menuCallbackBridge→事件队列），
@@ -586,7 +588,7 @@ fcc.register_menu_item("下载歌词", function()
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
     if src == "" then return end
     fcc.download_lyrics(src)
-end, nil, function()
+end, "##mlyrpop", function()
     local src = fcc.viewer_get_current_source and fcc.viewer_get_current_source() or ""
     return is_music_path(src)
 end)

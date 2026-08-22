@@ -1537,15 +1537,20 @@ bool renderMusicControlPanel() {
       }
     }
 
-    // ── 歌词菜单弹出小窗（保存 + 源选择，"无歌词"源即关闭显示） ──
-    // #1634: "下载歌词"菜单项已分离到 lua/lrc_download.lua（右键主菜单）
+    // ── 歌词菜单弹出小窗（下载 + 保存 + 源选择，"无歌词"源即关闭显示） ──
+    // #1634: "下载歌词"实现分离在 lua/lrc_download.lua，经 register_menu_item
+    // 的 afterLabel="##mlyrpop" 声明归属本弹窗（同"设为封面"→"视频截帧"机制）。
     {
         int srcCount = media::musicLyricsSourceCount();
         int curSrc = media::musicLyricsSelectedSource();
         float popW = 200.0f;
         float itemH = std::max(24.0f, btnS);
-        // 布局: 保存(1) + 分隔线(1) + 歌词源(srcCount) = srcCount + 2
-        float popH = itemH * (srcCount + 2);
+        // #1634: 统计归属本弹窗的 Lua 菜单项（如"下载歌词"）
+        int luaItems = 0;
+        for (auto& mi : plugins().menuItems())
+            if (mi.afterLabel == "##mlyrpop" && (!mi.visible || mi.visible())) luaItems++;
+        // 布局: 下载(luaItems) + 保存(1) + 分隔线(1) + 歌词源(srcCount)
+        float popH = itemH * (srcCount + 2 + luaItems);
         float popX = std::clamp(s_pX + panelW * 0.5f - popW * 0.5f, s_pX + 8.0f, s_pX + s_pW - popW - 8.0f);
         float popY = btnY - popH - 2;
         if(popY < 0) popY = s_pY + s_pH + 2;
@@ -1563,6 +1568,33 @@ bool renderMusicControlPanel() {
              s_popupX=pr.Min.x;s_popupY=pr.Min.y;s_popupW=pr.Max.x-pr.Min.x;s_popupH=pr.Max.y-pr.Min.y;s_popupRectValid=true;}
             ImFont* pfont=ImGui::GetFont();
             float pfs=ImGui::GetFontSize();
+
+            // #1634: Lua 注册的菜单项（如"下载歌词"，蓝色，弹窗顶部）
+            // mi.callback → menuCallbackBridge 仅入队事件，主线程调用安全；
+            // 实际下载在 Lua worker 线程执行，不阻塞 UI。
+            for (auto& mi : plugins().menuItems()) {
+                if (mi.afterLabel != "##mlyrpop") continue;
+                if (mi.visible && !mi.visible()) continue;
+                const char* dlLabel = _(mi.label.c_str());
+                ImVec2 ipos=ImGui::GetCursorScreenPos();
+                ImRect ibb(ipos,{ipos.x+popW-8,ipos.y+itemH});
+                ImGuiID iid=ImGui::GetID((std::string("##mlyrlua_")+mi.label).c_str());
+                ImGui::ItemSize({popW-8,itemH},0);
+                if(ImGui::ItemAdd(ibb,iid)){
+                    bool ihov,iheld; bool iclicked=ImGui::ButtonBehavior(ibb,iid,&ihov,&iheld);
+                    ImDrawList* idl=ImGui::GetWindowDrawList();
+                    ImU32 ibg=iclicked?cAct(255):(ihov?cHov(255):0);
+                    if(ibg) idl->AddRectFilled(ibb.Min,ibb.Max,ibg,2.0f);
+                    ImVec2 tsz=pfont->CalcTextSizeA(pfs,FLT_MAX,0.0f,dlLabel);
+                    ImU32 icol = mpInfoBlue(255);
+                    idl->AddText(pfont,pfs,{ibb.Min.x+10,ibb.Min.y+itemH*0.5f-tsz.y*0.5f},icol,dlLabel);
+                    if(iclicked){
+                        ImGui::CloseCurrentPopup();
+                        setPanelResident(v);
+                        if (mi.callback) mi.callback();
+                    }
+                }
+            }
 
             // 保存为内嵌歌词
             {
