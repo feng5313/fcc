@@ -2011,7 +2011,10 @@ void renderContextMenu() {
 
     // ---- 文件操作 ----
     ImGui::Separator();
-    {
+    // 无参数启动显示内置 fcc.jpg(embedded://虚拟路径, 非磁盘文件):
+    // 复制/删除对虚拟路径无意义 — "复制文件"隐藏(同"编辑图片"惯例),
+    // "移入回收站"置灰(同编辑器模式惯例)
+    if (!g_viewer.embeddedDisplay) {
       std::string sc = keybinds().shortcutForAction("copy_curve");
       if (sc.empty())
         sc = "Ctrl+C";
@@ -2026,8 +2029,9 @@ void renderContextMenu() {
       std::string sc = keybinds().shortcutForAction("delete_file");
       if (sc.empty())
         sc = "Del";
-      // 编辑模式下暂停移入回收站功能
-      if (ImGui::MenuItem(_("移入回收站"), sc.c_str(), false, !editor::isEditorActive())) {
+      // 编辑模式下暂停移入回收站功能; 内置图片不可删除
+      if (ImGui::MenuItem(_("移入回收站"), sc.c_str(), false,
+                          !editor::isEditorActive() && !g_viewer.embeddedDisplay)) {
         requestDeleteCurrentFile();
         ImGui::CloseCurrentPopup();
       }

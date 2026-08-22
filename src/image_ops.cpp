@@ -386,6 +386,9 @@ void requestDeleteCurrentFile() {
     if (v.images.empty()) return;
     std::string path = v.images.source(v.images.currentIndex());
     if (path.empty()) return;
+    // 内置图片(embedded://虚拟路径)非磁盘文件, 不可移入回收站
+    // (右键菜单已置灰, 此处防御Del键等其余入口)
+    if (path.rfind("embedded://", 0) == 0) return;
     // 重复按 Del：保留首次排队路径
     if (v.pendingDeletePath.empty())
         v.pendingDeletePath = std::move(path);
