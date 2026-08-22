@@ -399,11 +399,22 @@ std::string makeInstaller(const std::string& targetPath) {
     out.close();
 
     char buf[512];
-    snprintf(buf, sizeof(buf),
-             _("安装程序已生成: %s\n基础 exe %llu 字节 + 附件 %llu 字节 (%zu 个文件)\n"),
-             targetPath.c_str(), (unsigned long long)exe.size(),
-             (unsigned long long)(payload.size() + table.size() + kTrailerSize),
-             items.size());
+    // #7772: 管道模式(MSBuild 捕获自定义命令输出按 ACP 打回控制台)下
+    // UTF-8 中文必乱码 → 真实控制台用翻译文案, 管道用英文。
+    if (cliIsRealConsole()) {
+        snprintf(buf, sizeof(buf),
+                 _("安装程序已生成: %s\n基础 exe %llu 字节 + 附件 %llu 字节 (%zu 个文件)\n"),
+                 targetPath.c_str(), (unsigned long long)exe.size(),
+                 (unsigned long long)(payload.size() + table.size() + kTrailerSize),
+                 items.size());
+    } else {
+        snprintf(buf, sizeof(buf),
+                 "Installer generated: %s\nBase exe %llu bytes + payload %llu "
+                 "bytes (%zu files)\n",
+                 targetPath.c_str(), (unsigned long long)exe.size(),
+                 (unsigned long long)(payload.size() + table.size() + kTrailerSize),
+                 items.size());
+    }
     cliPrint("%s", buf);
     return std::string();  // 成功
 }

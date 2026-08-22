@@ -119,6 +119,14 @@ static void cliWriteUtf8(const char* buf, int n) {
     fflush(stdout);
 }
 
+// #7772: stdout 是否真实控制台 — 管道消费者(MSBuild 捕获自定义命令输出,
+// 按 ACP/GBK 打回控制台)收到 UTF-8 中文必乱码; 调用方据此切换英文文案。
+bool cliIsRealConsole() {
+    DWORD mode = 0;
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    return h && h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode) != FALSE;
+}
+
 void cliPrint(const char* fmt, ...) {
     char buf[4096];
     va_list args;
