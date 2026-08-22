@@ -1028,7 +1028,7 @@ void I18n::initDefaults() {
     t["翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"] =
         "Wing beat frequency (Hz). Butterfly/Fairy default 3, Beetle 20, Bee 30";
     t["昆虫自发光强度. 虚幻种类默认1.0, 其他种类默认0(设置后生效)"] =
-        "Insect emissive intensity. Unreal-species default 1.0, others default 0 (takes effect once set)";
+        "Insect emissive intensity. Fantasy-species default 1.0, others default 0 (takes effect once set)";
     t["正值吸引(昆虫绕鼠标飞行), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"] =
         "Positive attracts (insects orbit the cursor), negative repels. Absolute value = influence radius (× image half-width)";
     t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
@@ -3699,7 +3699,7 @@ void I18n::initDefaults() {
     t["翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"] =
         "Fréquence de battement (Hz). Papillon/Fée défaut 3, Scarabée 20, Abeille 30";
     t["昆虫自发光强度. 虚幻种类默认1.0, 其他种类默认0(设置后生效)"] =
-        "Intensité émissive de l'insecte. Espèces Unreal défaut 1.0, autres défaut 0 (actif une fois réglé)";
+        "Intensité émissive de l'insecte. Espèces fantastiques défaut 1.0, autres défaut 0 (actif une fois réglé)";
     t["正值吸引(昆虫绕鼠标飞行), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"] =
         "Positif attire (les insectes tournent autour du curseur), négatif disperse. Valeur absolue = rayon d'influence (× demi-largeur d'image)";
     t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
@@ -4988,7 +4988,7 @@ void I18n::initDefaults() {
     t["翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"] =
         "Flügelschlagfrequenz (Hz). Schmetterling/Elfen Standard 3, Käfer 20, Biene 30";
     t["昆虫自发光强度. 虚幻种类默认1.0, 其他种类默认0(设置后生效)"] =
-        "Eigenleuchtdichte des Insekts. Unreal-Arten Standard 1.0, andere Standard 0 (wirkt nach Einstellung)";
+        "Eigenleuchtdichte des Insekts. Fantasie-Arten Standard 1.0, andere Standard 0 (wirkt nach Einstellung)";
     t["正值吸引(昆虫绕鼠标飞行), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"] =
         "Positiv zieht an (Insekten kreisen um den Cursor), negativ vertreibt. Absolutwert = Einflussradius (× halbe Bildbreite)";
     t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =
@@ -6277,7 +6277,7 @@ void I18n::initDefaults() {
     t["翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"] =
         "Frecuencia de aleteo (Hz). Mariposa/Hada defecto 3, Escarabajo 20, Abeja 30";
     t["昆虫自发光强度. 虚幻种类默认1.0, 其他种类默认0(设置后生效)"] =
-        "Intensidad emisiva del insecto. Especies Unreal defecto 1.0, otras defecto 0 (surte efecto al ajustar)";
+        "Intensidad emisiva del insecto. Especies de fantasía defecto 1.0, otras defecto 0 (surte efecto al ajustar)";
     t["正值吸引(昆虫绕鼠标飞行), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"] =
         "Positivo atrae (los insectos orbitan el cursor), negativo dispersa. Valor absoluto = radio de influencia (× mitad de la anchura de imagen)";
     t["程序化生成的法线贴图, 影响高光和各向异性的方向性效果"] =

@@ -62,7 +62,7 @@ static const char* kCS_BbSort() { return shaderMgr::getSource("particle/cs_bb_so
 // === 渲染VS: 3D billboard + 翻转效果 ===
 // #1632: shader 外部化 — 源码见 res/shaders/particle/vs_particle.glsl (shaderMgr 加载+热重载)
 static const char* kVS_Particle() { return shaderMgr::getSource("particle/vs_particle.glsl", "particles"); }
-// === 渲染FS — Fire/Steam/Smoke: UE5风格本地体积光步进 ===
+// === 渲染FS — Fire/Steam/Smoke: 业界标准本地体积光步进 ===
 // #1632: shader 外部化 — 源码见 res/shaders/particle/fs_particle.glsl (shaderMgr 加载+热重载)
 static const char* kFS_Particle() { return shaderMgr::getSource("particle/fs_particle.glsl", "particles"); }
 // ============================================================================

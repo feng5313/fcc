@@ -239,7 +239,7 @@ float atmosCoverage(uint pType){
 // 需求来源: Perlin噪声(1985, Ken Perlin)的核心组件 — 每个整数网格角点需要一个
 //           确定性的伪随机梯度方向, 用于后续的梯度投影插值
 // 数据来源: 输入p=整数坐标(floor后的网格角点位置), 来自perlin3D的调用链
-//           (perlin3D ← ue5ShadeMesh的法线贴图height field梯度计算)
+//           (perlin3D ← pbrShadeMesh的法线贴图height field梯度计算)
 // 原理: 3组不同质数(127.1,311.7,74.7 / 269.5,183.3,246.1 / 113.5,271.9,124.6)
 //        做点积将3D坐标投影到3个独立轴, sin+fract×大质数构造均匀分布的伪随机值
 //        输出[-1,1]³方向向量, 作为该网格点的梯度方向
@@ -258,10 +258,10 @@ vec3 hash33(vec3 p){
 // ============================================================================
 // perlin3D: 3D Perlin梯度噪声 — C1连续的平滑伪随机函数
 // ============================================================================
-// 需求来源: 法线贴图(ue5ShadeMesh)需要程序化生成连续的高度场(翅脉/鳞片纹理)
+// 需求来源: 法线贴图(pbrShadeMesh)需要程序化生成连续的高度场(翅脉/鳞片纹理)
 //           要求C1连续(导数连续)→法线扰动无跳变; 不能用dFdx(GPU硬件微分,
 //           在三角形边界产生离散跳变→棋盘格纹路!)
-// 数据来源: 输入p=3D噪声坐标, 由ue5ShadeMesh构建: vec3(uv×freq, seed)
+// 数据来源: 输入p=3D噪声坐标, 由pbrShadeMesh构建: vec3(uv×freq, seed)
 //           uv来自翅膀/身体mesh顶点的纹理坐标, seed来自每粒子的随机种子
 // 原理: Perlin噪声(Improved Noise, 2002版)三步走:
 //   1. 量化: i=floor(p)定位到8个整数网格角点, f=fract(p)是小数偏移[0,1)
@@ -309,15 +309,15 @@ vec3 fsLightDir(){
 // ============================================================================
 // GGX法线分布函数 D(NdotH, α) — Trowbridge-Reitz分布
 // ============================================================================
-// 需求来源: PBR微表面BRDF(Cook-Torrance 1981/UE5实现)的核心组件 — 计算镜面高光
+// 需求来源: PBR微表面BRDF(Cook-Torrance 1981)的核心组件 — 计算镜面高光
 //           的强度分布. 法线贴图扰动N后, 只有N接近H的像素D值大→产生可见高光斑
-// 数据来源: NdotH由ue5ShadeMesh计算: dot(N, normalize(L+V)), N是扰动后的法线;
-//           a由ue5ShadeMesh传入: roughness²(GGX标准参数化, 每物种不同)
+// 数据来源: NdotH由pbrShadeMesh计算: dot(N, normalize(L+V)), N是扰动后的法线;
+//           a由pbrShadeMesh传入: roughness²(GGX标准参数化, 每物种不同)
 // 原理: 微表面理论假设表面由无数微小镜面组成, D描述法线指向H方向的微面密度
 //        公式: D = a²/π / (NdotH²×(a²-1)+1)², 省略π(由Vis中的0.5系数补偿)
 //        当NdotH=1(法线正对H): D=a²(高光峰); NdotH→0(偏离): D→a²(无高光)
 // 意图: 法线贴图使N在像素间变化→D在像素间变化→高光只出现在N≈H的像素→可见高光斑!
-// 合理性: GGX是当前最先进的NDF(比Blinn-Phong更真实的拖尾高光), UE5/Unity标准
+// 合理性: GGX是当前最先进的NDF(比Blinn-Phong更真实的拖尾高光), 业界主流PBR管线标准
 // ============================================================================
 float ggxNDF(float NdotH, float a){
     float a2=a*a;                            // a²=roughness⁴: GGX的alpha平方参数
@@ -328,21 +328,21 @@ float ggxNDF(float NdotH, float a){
 }
 
 // ============================================================================
-// Smith联合遮蔽-阴影函数 Vis(NdotV, NdotL, a²) — UE5 height-correlated版本
+// Smith联合遮蔽-阴影函数 Vis(NdotV, NdotL, a²) — height-correlated版本(Karis 2013)
 // ============================================================================
 // 需求来源: PBR BRDF的几何项 — 模拟微表面之间的相互遮挡(掠射角时微面互相挡住)
 //           没有此项, 法线贴图在掠射角处会产生过亮的虚假高光环
-// 数据来源: NdotV/NdotL由ue5ShadeMesh计算: dot(N,V)/dot(N,L)
-//           a2=roughness⁴ 由ue5ShadeMesh传入(注意是a²即roughness⁴, 非roughness²)
+// 数据来源: NdotV/NdotL由pbrShadeMesh计算: dot(N,V)/dot(N,L)
+//           a2=roughness⁴ 由pbrShadeMesh传入(注意是a²即roughness⁴, 非roughness²)
 // 原理: Smith G函数分别计算光源视角(阴影)和相机视角(遮蔽)的遮挡,
-//        UE5优化: 将G/(4×NdotV×NdotL)合并为0.5/(gv+gl), 省去两次除法
+//        业界标准优化: 将G/(4×NdotV×NdotL)合并为0.5/(gv+gl), 省去两次除法
 // 意图: 保证高光在掠射角(NdotV或NdotL→0)时自然衰减, 符合物理
-// 合理性: height-correlated Smith是UE5 4.27+使用的精确版本, 比分离的Smith更真实
+// 合理性: height-correlated Smith是业界主流引擎使用的精确版本(Karis 2013), 比分离的Smith更真实
 // ============================================================================
 float smithVis(float NdotV, float NdotL, float a2){
     float gv=NdotL*sqrt(NdotV*NdotV*(1.0-a2)+a2);  // 光源侧遮蔽: NdotL×sqrt(NdotV²×(1-a²)+a²)
     float gl=NdotV*sqrt(NdotL*NdotL*(1.0-a2)+a2);  // 相机侧遮蔽: NdotV×sqrt(NdotL²×(1-a²)+a²)
-    return 0.5/max(gv+gl, 1e-8);                     // UE5优化合并: 含1/(4×NdotV×NdotL)系数; max防爆零
+    return 0.5/max(gv+gl, 1e-8);                     // 业界标准合并优化: 含1/(4×NdotV×NdotL)系数; max防爆零
 }
 
 // ============================================================================
@@ -350,12 +350,12 @@ float smithVis(float NdotV, float NdotL, float a2){
 // ============================================================================
 // 需求来源: PBR BRDF的各向异性项 — 所有材质在掠射角时反射率趋近100%(像镜子)
 //           使高光在掠射角处自然增强, 正面保持低反射率
-// 数据来源: VH=dot(V,H)由ue5ShadeMesh计算: 视线与半程向量的夹角余弦
-//           F0由ue5ShadeMesh计算: mix(vec3(0.04), baseColor, metallic)
+// 数据来源: VH=dot(V,H)由pbrShadeMesh计算: 视线与半程向量的夹角余弦
+//           F0由pbrShadeMesh计算: mix(vec3(0.04), baseColor, metallic)
 // 原理: Schlick(1994)近似公式 F=F0+(1-F0)(1-VH)^5, 5次幂近似真实各向异性曲线
 //        VH=1(正面): F=F0(反射率最低); VH→0(掠射): F→1(全反射)
 // 意图: 此F用于specular高光( Cook-Torrance的一部分); 注意与各向异性anisoGlow不同
-// 合理性: Schlick近似是图形学最广泛使用的各向异性近似, 误差<1%, UE5/Unity标准
+// 合理性: Schlick近似是图形学最广泛使用的各向异性近似, 误差<1%, 业界主流PBR管线标准
 // ============================================================================
 vec3 schlickF(float VH, vec3 F0){
     return F0+(1.0-F0)*pow(1.0-VH, 5.0);    // F0: 正面反射率; (1-F0)×(1-VH)^5: 掠射角增量
@@ -363,12 +363,12 @@ vec3 schlickF(float VH, vec3 F0){
 
 // ============================================================================
 // ============================================================================
-// ue5ShadeMesh: 完整的逐像素UE5风格PBR着色 (Normal Map + GGX Specular + Aniso)
+// pbrShadeMesh: 完整的逐像素物理正确PBR着色 (Normal Map + GGX Specular + Aniso)
 // ============================================================================
 // 需求来源:
 //   - 风主要求: normal map必须有可见的高光效果; 各向异性必须有各向异性;
 //     光照参数改变必须对效果有影响; normal map绝不能污染纹理颜色
-//   - 参考标准: UE5 ShadingModel(Default Lit)的Cook-Torrance PBR BRDF
+//   - 参考标准: Cook-Torrance PBR BRDF(Karis 2013 SIGGRAPH课程的公开方案)
 //
 // 数据来源(所有输入):
 //   baseColor    — 调用方从纹理采样/程序化着色获得的原始颜色(FS 5478行等)
@@ -433,7 +433,7 @@ vec3 hsv2rgb(vec3 hsv){
     return rgb + m;
 }
 // ============================================================================
-vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
+vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
                   float normalFreq, float normalStrength,
                   float roughness, float metallic, float specScale){
 
@@ -532,7 +532,7 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     // 数据来源: NdotH(用N_spec计算, 有凹凸细节), N_spec(法线贴图扰动后)
     //           roughness/metallic/specScale(调用方按物种传入)
     //
-    // 双叶高光(Dual-lobe)方案 — 业界标准(UE5/Unity高品质角色着色常用):
+    // 双叶高光(Dual-lobe)方案 — 业界标准(主流引擎高品质角色着色常用):
     //   1. 窄叶(Narrow lobe): 用原始roughness的GGX, 提供锐利高光峰(细节感)
     //   2. 宽叶(Wide lobe): 用高roughness(0.75)的GGX, 提供宽角度柔和高光(可见性范围)
     //   两者都用N_spec计算 → 法线贴图凹凸细节在宽角度范围内都可见
@@ -574,7 +574,7 @@ vec3 ue5ShadeMesh(vec3 baseColor, vec2 uv, float seed,
     //   - (1-F): 各向异性反射带走的光能量(高反射角→少漫反射)
     //   - (1-metallic): 金属没有漫反射(所有光要么反射要么吸收)
     // 意图: baseColor×光照 = 受normal map影响的漫反射(通过NdotL), 但baseColor本身不被修改!
-    // 合理性: UE5 Default Lit的diffuse项标准实现
+    // 合理性: 业界主流PBR Default Lit式diffuse项标准实现
     vec3 kd = (1.0 - F) * (1.0 - metallic);
     // 漫反射: 有色环境光 + 方向光照
     // 关键1: 环境光(ambientColor)是弥散光, 不受kd(微表面能量守恒)影响!
@@ -2060,7 +2060,7 @@ void main(){
        }
        float a = shapeA * (0.35 + 0.10*wingU) * vColor.a * endFade * atmosW;
        vec3 col = vec3(0.80, 0.82, 0.75) * (1.0 - vein*0.5);
-        col = ue5ShadeMesh(col, vec2(wingU, wingV), vSeed, 30.0, 1.0, 0.35, 0.0, 0.4);
+        col = pbrShadeMesh(col, vec2(wingU, wingV), vSeed, 30.0, 1.0, 0.35, 0.0, 0.4);
         if(vAtlasColor == 0) col = mix(col, vColor.rgb*0.8, 0.3);
         a *= (1.0 - vein*0.15);
         if(a < 0.005) discard;
@@ -2112,7 +2112,7 @@ void main(){
         float wingU = wingFu;
         vec3 col;
         float a;
-        float customTexLum = 1.0; // 自定义颜色模式: ue5ShadeMesh后乘的纹理亮度
+        float customTexLum = 1.0; // 自定义颜色模式: pbrShadeMesh后乘的纹理亮度
         if(isv == 7){
             float texLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
             // 翅膀形状: 程序化椭圆形轮廓(与甲虫膜翅类似), 避免依赖低alpha贴图
@@ -2157,7 +2157,7 @@ void main(){
                 // 默认50%透明度 × 翅膀形状
                 a = 0.50 * shapeA * endFade * atmosW;
             } else {
-                // 自定义颜色模式: 与其他昆虫一致 — vColor.rgb经过ue5ShadeMesh后乘纹理亮度×2
+                // 自定义颜色模式: 与其他昆虫一致 — vColor.rgb经过pbrShadeMesh后乘纹理亮度×2
                 customTexLum = texLum;
                 col = vColor.rgb;
                 col *= (1.0 - vein*0.4);
@@ -2214,7 +2214,7 @@ void main(){
             // DEBUG: uDebugMode==10 直接输出PBR前颜色
             if(uDebugMode == 10){ fragColor = vec4(col*a, a); return; }
 
-            // === 光晕在ue5ShadeMesh之后统一处理 (见下方 specialGlowHalo) ===
+            // === 光晕在pbrShadeMesh之后统一处理 (见下方 specialGlowHalo) ===
         }
         // ====================================================================
         // 小精灵(isv==9): 柔光翅面 + 光晕发光溢出
@@ -2244,7 +2244,7 @@ void main(){
             // 纹理细节叠加
             col *= (0.82 + texDetail * 0.36);
 
-            // === 光晕在ue5ShadeMesh之后统一处理 (见下方 specialGlowHalo) ===
+            // === 光晕在pbrShadeMesh之后统一处理 (见下方 specialGlowHalo) ===
         }
         // ====================================================================
         // 其他昆虫: 原有逻辑 (贴图直通 或 自定义颜色)
@@ -2270,7 +2270,7 @@ void main(){
             }
         } else {
             // 自定义颜色模式 — 每像素乘以纹理亮度
-            // 先保存texLum, ue5ShadeMesh后再乘(避免双重压暗)
+            // 先保存texLum, pbrShadeMesh后再乘(避免双重压暗)
             customTexLum = dot(tc.rgb, vec3(0.299, 0.587, 0.114));
             col = vColor.rgb;
         }
@@ -2285,12 +2285,12 @@ void main(){
         else if(isv==9){ rough=0.35; nFreq=150.0; }
         else if(vAtlasColor != 0) { nFreq=140.0; }
         else { spec=0.15; rough=0.55; nFreq=120.0; }
-        // 自定义颜色模式: 翅膀用与身体一致的ue5ShadeMesh参数, 避免亮度过低
+        // 自定义颜色模式: 翅膀用与身体一致的pbrShadeMesh参数, 避免亮度过低
         // 炫彩蝶/小精灵(isv>=8)例外: 已各自设置了正确的材质参数
         if(vAtlasColor == 0 && isv < 8){ nFreq=35.0; nStr=0.8; rough=0.50; metal=0.0; spec=0.15; }
-        // isv>=8: 回到ue5ShadeMesh (完整法线贴图+各向异性+PBR)
+        // isv>=8: 回到pbrShadeMesh (完整法线贴图+各向异性+PBR)
         // worley眩光在shading之后用mix叠加
-        col = ue5ShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
+        col = pbrShadeMesh(col, wingUV, vSeed, nFreq, nStr, rough, metal, spec);
 
         // worley眩光流动: mix叠加在PBR着色之后
         if(isv == 8){
@@ -2305,7 +2305,7 @@ void main(){
             // 全局呼吸
             col *= (0.95 + 0.05 * sin(uTime * 3.0));
         }
-        // 自定义颜色模式: ue5ShadeMesh后再乘纹理亮度(翅脉/鳞片图案), ×2提亮
+        // 自定义颜色模式: pbrShadeMesh后再乘纹理亮度(翅脉/鳞片图案), ×2提亮
         // 炫彩蝶/小精灵(isv>=8)例外: 颜色由worley流光计算, 不能被customTexLum覆盖
         if(vAtlasColor == 0 && isv < 8) col *= customTexLum * 2.0;
         // 发光: 只对非闪蝶(默认)/非炫彩蝶/非小精灵在此统一处理 (它们已各自处理发光)
@@ -2422,12 +2422,12 @@ void main(){
               float furMask = furN1*0.6 + furN2*0.4;
               bodyCol = mix(bodyCol, vec3(0.16, 0.12, 0.08), furMask*0.20);
             }
-            // UE5 per-pixel BRDF统一应用于所有贴图颜色物种
-            bodyCol = ue5ShadeMesh(bodyCol, vec2(bodyPos, vUV.y), vSeed, 35.0, 0.8, 0.45, 0.0, 0.2);
+            // PBR per-pixel BRDF统一应用于所有贴图颜色物种
+            bodyCol = pbrShadeMesh(bodyCol, vec2(bodyPos, vUV.y), vSeed, 35.0, 0.8, 0.45, 0.0, 0.2);
             if(vGlow>0.01) bodyCol += vec3(0.1,0.06,0.15) * vGlow * 1.5;
           } else {
           // 自定义颜色模式
-          bodyCol = ue5ShadeMesh(vColor.rgb * 0.5, vec2(bodyPos, vUV.y), vSeed, 35.0, 0.8, 0.50, 0.0, 0.15);
+          bodyCol = pbrShadeMesh(vColor.rgb * 0.5, vec2(bodyPos, vUV.y), vSeed, 35.0, 0.8, 0.50, 0.0, 0.15);
           float seg=fract(bodyPos*14.0);
           if(seg>0.8) bodyCol*=0.65;
           bodyCol += vColor.rgb * vRim * 0.3;

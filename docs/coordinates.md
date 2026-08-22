@@ -396,7 +396,7 @@ vRim = pow(1.0 - max(dot(rn, vec3(0,0,1)), 0.0), 2.0);
 
 ---
 
-## 4. FS光照空间 — `ue5ShadeMesh`
+## 4. FS光照空间 — `pbrShadeMesh`
 
 **文件**: `src/particle/particle_shaders.h` 行3989起
 
@@ -805,7 +805,7 @@ camPitchAng = -90°
 | VS: 残留错误代码 | particle_shaders.h | 3393-3406 |
 | VS: camPitch旋转 | particle_shaders.h | 3408-3423 |
 | VS: 透视投影 | particle_shaders.h | 3485-3507 |
-| FS: ue5ShadeMesh | particle_shaders.h | 3989-4151 |
+| FS: pbrShadeMesh | particle_shaders.h | 3989-4151 |
 | FS: 法线贴图 | particle_shaders.h | 4033-4043 |
 | FS: 菲涅耳散射 | particle_shaders.h | 4124-4141 |
 | Mesh: generateInsectMesh | particle_mesh.cpp | 820-1080 |
