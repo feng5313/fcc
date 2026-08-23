@@ -1986,7 +1986,7 @@ void renderContextMenu() {
         ImGui::CloseCurrentPopup();
       }
     }
-    if (ImGui::MenuItem(_("关于"), nullptr)) {
+    if (ImGui::MenuItem(_("关于 风吹吹"), nullptr)) {
       openSettingsToTab(4);
       ImGui::CloseCurrentPopup();
     }

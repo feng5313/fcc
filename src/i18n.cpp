@@ -89,6 +89,7 @@ void I18n::initDefaults() {
     t["已添加矩形线框"] = "已添加矩形线框";
     t["恢复默认"] = "恢复默认";
     t["关于"] = "关于";
+    t["关于 风吹吹"] = "关于 风吹吹";
     t["软件简介"] = "软件简介";
     t["主要特性"] = "主要特性";
     t["版权声明"] = "版权声明";
@@ -577,6 +578,7 @@ void I18n::initDefaults() {
     t["贝塞尔曲线"] = "Bezier Curve";
     t["恢复默认"] = "Restore Defaults";
     t["关于"] = "About";
+    t["关于 风吹吹"] = "About FCC";
     t["软件简介"] = "Overview";
     t["主要特性"] = "Key Features";
     t["版权声明"] = "Copyright";
@@ -1995,6 +1997,7 @@ void I18n::initDefaults() {
     t["贝塞尔曲线"] = "ベジェ曲線";
     t["恢复默认"] = "初期値に戻す";
     t["关于"] = "バージョン情報";
+    t["关于 风吹吹"] = "FCCについて";
     t["软件简介"] = "ソフトウェア概要";
     t["主要特性"] = "主な機能";
     t["版权声明"] = "著作権";
@@ -3262,6 +3265,7 @@ void I18n::initDefaults() {
     t["贝塞尔曲线"] = "Courbe de Bézier";
     t["恢复默认"] = "Restaurer par défaut";
     t["关于"] = "À propos";
+    t["关于 风吹吹"] = "À propos de FCC";
     t["软件简介"] = "Aperçu";
     t["主要特性"] = "Fonctionnalités";
     t["版权声明"] = "Droits d'auteur";
@@ -4576,6 +4580,7 @@ void I18n::initDefaults() {
     t["贝塞尔曲线"] = "Bézier-Kurve";
     t["恢复默认"] = "Standard wiederherstellen";
     t["关于"] = "Über";
+    t["关于 风吹吹"] = "Über FCC";
     t["软件简介"] = "Überblick";
     t["主要特性"] = "Hauptfunktionen";
     t["版权声明"] = "Urheberrecht";
@@ -5889,6 +5894,7 @@ void I18n::initDefaults() {
     t["贝塞尔曲线"] = "Curva Bézier";
     t["恢复默认"] = "Restaurar predeterminado";
     t["关于"] = "Acerca de";
+    t["关于 风吹吹"] = "Acerca de FCC";
     t["软件简介"] = "Descripción";
     t["主要特性"] = "Características";
     t["版权声明"] = "Derechos de autor";
