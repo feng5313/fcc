@@ -528,6 +528,60 @@ void dx11WaitForVBlank() {
     }
 }
 
+// #1647: 当前输出刷新率(Hz)。结果缓存 — 输出拓扑变化极少, 每帧查询 GetDesc 有成本
+int dx11RefreshRateHz() {
+    static int s_cached = -1;
+    if (s_cached > 0) return s_cached;
+    if (!g_dx11.swapChain) return 0;
+    IDXGIOutput* output = nullptr;
+    HRESULT hr = g_dx11.swapChain->GetContainingOutput(&output);
+    if (FAILED(hr) || !output) {
+        IDXGIAdapter* adapter = nullptr;
+        IDXGIDevice* dxgiDev = nullptr;
+        if (SUCCEEDED(g_dx11.device->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDev)) && dxgiDev) {
+            dxgiDev->GetParent(__uuidof(IDXGIAdapter), (void**)&adapter);
+            dxgiDev->Release();
+        }
+        if (adapter) {
+            adapter->EnumOutputs(0, &output);
+            adapter->Release();
+        }
+    }
+    if (!output) return 0;
+    DXGI_OUTPUT_DESC desc = {};
+    int hz = 0;
+    if (SUCCEEDED(output->GetDesc(&desc)) && desc.DesktopCoordinates.right > desc.DesktopCoordinates.left) {
+        // DesktopCoordinates 宽即当前模式水平分辨率; 取 DisplayMode 匹配
+        UINT w = (UINT)(desc.DesktopCoordinates.right - desc.DesktopCoordinates.left);
+        UINT h = (UINT)(desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top);
+        IDXGIOutput1* o1 = nullptr;
+        if (SUCCEEDED(output->QueryInterface(__uuidof(IDXGIOutput1), (void**)&o1)) && o1) {
+            // 先试 B8G8R8A8_UNORM (与交换链一致), 再 R8G8B8A8
+            const DXGI_FORMAT fmts[2] = { DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM };
+            for (int f = 0; f < 2 && hz == 0; f++) {
+                UINT n = 0;
+                if (SUCCEEDED(o1->GetDisplayModeList(fmts[f], 0, &n, nullptr)) && n > 0) {
+                    std::vector<DXGI_MODE_DESC> modes(n);
+                    if (SUCCEEDED(o1->GetDisplayModeList(fmts[f], 0, &n, modes.data()))) {
+                        int best = 0;
+                        for (const auto& m : modes) {
+                            if (m.Width == w && m.Height == h && (int)m.RefreshRate.Numerator > best &&
+                                m.RefreshRate.Denominator > 0) {
+                                best = (int)(m.RefreshRate.Numerator / m.RefreshRate.Denominator);
+                            }
+                        }
+                        hz = best;
+                    }
+                }
+            }
+            o1->Release();
+        }
+    }
+    output->Release();
+    if (hz > 0) s_cached = hz;
+    return hz;
+}
+
 // 共用: 从staging纹理读取像素到buffer
 static void readbackFromStaging(ID3D11Texture2D* staging, uint8_t* buffer, int w, int h) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};

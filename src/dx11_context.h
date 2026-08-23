@@ -68,6 +68,10 @@ void dx11Present(int syncInterval = 0);
 /// 等待显示器垂直回扫（VSync，支持任意刷新率）
 void dx11WaitForVBlank();
 
+/// #1647: 当前输出刷新率(Hz, 整数)；失败返回 0
+/// (供主循环 vsync 帧步进预睡估算帧周期; 结果缓存, 不每帧查询)
+int dx11RefreshRateHz();
+
 /// 回读像素（仅测试用：staging texture）
 void dx11Readback(uint8_t* buffer, int w, int h);
 

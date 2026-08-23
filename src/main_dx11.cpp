@@ -5186,9 +5186,15 @@ editorSkipRender:
 
       double _tPresStart = platformGetTime();
       g_curStageStr = "present";
-      // VSync: vsync=true时Present(1)让FLIP_DISCARD交换链同步到VBlank
-      //   Present(1)在帧延迟管线满时阻塞CPU, 自然锁定到显示器刷新率
-      int syncInterval = (!autoTest && !testAll && g_config.vsync) ? 1 : 0;
+      // VSync (#1647): vsync=true 时走 Present(0) + 主循环 hpWaitUntil 帧步进预睡
+      // (见下方帧率限制段), 不再用 Present(1):
+      //   1. DComp 合成交换链由 DWM 在合成周期取帧, Present(0) 无撕裂;
+      //   2. Present(1) 使帧在 GPU 队列排队至 vblank, 帧延迟管线(3帧)常满 —
+      //      粒子系统 GL↔DX 混合渲染(65536粒子SSBO+碰撞FBO+interop共享纹理)的
+      //      GL 命令提交被 GPU 队列反压阻塞(实测 part 阶段 11.5ms vs 队列浅时0.6ms),
+      //      主线程+GL驱动线程双核占满(150%);
+      //   3. Present(0)+预睡: GPU 队列浅, GL 提交即时, 主线程在预睡中真正休眠。
+      int syncInterval = 0;
       dx11Present(syncInterval);
       tPresent = platformGetTime() - _tPresStart;
 
@@ -5319,14 +5325,44 @@ editorSkipRender:
             fpsCap = 120;
         }
 #endif
-        if (!autoTest && !testAll && fpsCap > 0 && fpsCap < 200) {
-          // #1602: 修复 FPS 上限不达标（180 只跑到 ~150）
-          // 原因: sleep_for 粒度粗 + 调度延迟（实测每帧多睡 ~1.2ms），
-          //       5.56ms 帧间隔被吃成 ~6.8ms → ~150fps。
-          // 方案: 高精度可等待定时器（Win10 1803+ HIGH_RESOLUTION, 亚毫秒级）
-          //       分块等待循环收敛 + 末段 QPC 自旋精补，见 hpWaitUntil()。
-          double targetFrameTime = 1.0 / (double)fpsCap;
-          hpWaitUntil(frameStart + targetFrameTime);
+        // #1647: vsync(Present(0)+预睡)时按刷新率帧步进 — 修复双核占满
+        // fpsMode=0 时 maxFps=200 → fpsCap<200 条件恒假 → 原逻辑无任何节流,
+        // 主循环满速 Present 把 GPU 帧延迟管线(3帧)灌满; 粒子系统 GL↔DX 混合
+        // 渲染的 GL 提交被队列反压阻塞 → 主线程+GL驱动线程双核占满(150%)。
+        // 方案: vsync 时预睡到 [本帧开始 + 刷新率周期 - 2ms 余量] —
+        //   hpWaitUntil 高精度定时器真休眠(末段<0.3ms自旋精补);
+        //   GPU 队列浅, GL/DX 提交即时; DWM 在合成周期取帧(无撕裂);
+        //   maxFps<200 时取更严的 maxFps 限制(如 vsync+60=锁60)。
+        double vsyncFrameTime = 0.0;
+        if (!autoTest && !testAll && g_config.vsync) {
+          static double s_vsyncFrameTime = 0.0;
+          static double s_lastQueryT = -1e9;
+          if (s_vsyncFrameTime <= 0.0 || (frameStart - s_lastQueryT) > 30.0) {
+            // 首帧/每30s复查: 显示器模式可能切换(改刷新率/换屏幕)
+            int hz = dx11RefreshRateHz();
+            if (hz > 0) {
+              s_vsyncFrameTime = 1.0 / (double)hz;
+              s_lastQueryT = frameStart;
+            }
+          }
+          vsyncFrameTime = s_vsyncFrameTime;
+        }
+        if (!autoTest && !testAll) {
+          double targetFrameTime = 0.0;
+          if (vsyncFrameTime > 0.0) {
+            // vsync 开: 目标 = 刷新率周期 × 0.98 (2%保险余量吸收调度抖动;
+            // 实测余量过大(2ms)会以 ~66fps@60Hz 超速提交, FLIP_DISCARD 丢弃多余帧)
+            // maxFps<200 时再取更严的 maxFps 限制(60=锁60)
+            targetFrameTime = vsyncFrameTime * 0.98;
+            if (fpsCap > 0 && fpsCap < 200) {
+              double capT = 1.0 / (double)fpsCap;
+              if (capT > targetFrameTime) targetFrameTime = capT;
+            }
+          } else if (fpsCap > 0 && fpsCap < 200) {
+            targetFrameTime = 1.0 / (double)fpsCap;
+          }
+          if (targetFrameTime > 0.0)
+            hpWaitUntil(frameStart + targetFrameTime);
         }
       }
 

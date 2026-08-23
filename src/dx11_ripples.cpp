@@ -688,15 +688,20 @@ void warmUpForFirstFrame() {
         radiusPx = 5.0f; // 无 emitter 时保守小半径 → 预热到真实升档 res, 避免出图后重建
     if (radiusPx < 0.5f) radiusPx = 0.5f;
 
-    // 分辨率选择: 双准则取最大值
-    // 1) 涟漪采样质量: need = L*7/radiusPx (原始jquery.ripples启发式)
-    // 2) 像素密度: 每 texel ≤2px → 否则法线粗糙、折射呈块状
+    // #1647 分辨率选择: 双准则取最大值, 但上限 1024 (#7785: 水波硬件耗费 ≤ 落叶)
+    // 1) 涟漪采样质量: need = L*7/radiusPx (原始jquery.ripples启发式; 官方上限512)
+    // 2) 像素密度: 每 texel ≤4px — 由 L/2 放宽到 L/4:
+    //    高度场是低通量波面, 折射在 ps_render 中双线性采样, 4px/texel 视觉无可辨差异;
+    //    而 L/2 在 4K(L=3840) 下推到 2048² RGBA32F ping-pong (66MB) — 每次 updateSim
+    //    9-tap 采样+写入 ≈ 48MB 带宽, waveSpeed 子步时每秒数百次 → GPU 队列打满,
+    //    驱动线程(nvoglv64)忙等占核 + 主线程 Present 忙等占核 = CPU 双核占满的放大器。
+    //    1024 上限 + L/4 准则: 4K → 1024(原2048, 成本÷4); 2K → 1024(原2048部分场景, 成本÷4);
+    //    1080p → 512; 与落叶特效(~800×600 RT+顶点粒子)同级或更低。
     float need = L * 7.0f / radiusPx;
-    float needPx = L / 2.0f;  // 像素密度准则: L/2
+    float needPx = L / 4.0f;  // 像素密度准则: L/4 (#1647: 4px/texel)
     float needMax = (std::max)(need, needPx);
     int res = 256;
-    if (needMax >= 1500.0f) res = 2048;       // 4K全屏: L≥3000→needPx≥1500
-    else if (needMax >= 800.0f) res = 1024;    // 2K/1440p: L≥1600
+    if (needMax >= 800.0f) res = 1024;         // 2K/4K: L≥3200→needPx≥800; 上限1024
     else if (needMax >= 400.0f) res = 512;
     ensureHeight((std::max)(64, res));
 
@@ -741,12 +746,11 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     float radiusPx = p.dropRadiusPx >= 0.0f ? p.dropRadiusPx : 20.0f;
     int res = p.resolution > 0 ? p.resolution : 256;
     if (res <= 256) {
-        // 双准则取最大值 (与 warmUpForFirstFrame 一致)
+        // 双准则取最大值 (与 warmUpForFirstFrame 一致, #1647: 上限1024 + L/4 密度)
         float need = L * 7.0f / (std::max)(radiusPx, 0.5f);
-        float needPx = L / 2.0f;
+        float needPx = L / 4.0f;
         float needMax = (std::max)(need, needPx);
-        if (needMax >= 1500.0f) res = 2048;
-        else if (needMax >= 800.0f) res = 1024;
+        if (needMax >= 800.0f) res = 1024;
         else if (needMax >= 400.0f) res = 512;
         else res = 256;
     }
@@ -888,7 +892,12 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     s_simAccum += frameDt;
     int steps = 0;
     const int kMaxSteps = 3;
-    const int kMaxSubSteps = 9; // 3 base × max waveSpeed 3.0
+    // #1647: 子步上限 9→4 (#7785: 水波硬件耗费 ≤ 落叶)
+    // waveSpeed=vfxF*5 (UI 0~2 → 0~10, 存档常见 0.76→3.8); 原上限 3×9=27 pass/帧,
+    // 60fps 下 1620 pass/s — res=2048 时是 GPU 队列饱和、驱动线程忙等的直接推手。
+    // 限 4: 3×4=12 pass/帧 (720/s), 波速档位顶端(vfxF>0.8)物理速度封顶为 4 texel/步,
+    // 中低档(≤0.8, 绝大多数场景)完全不受影响; 视觉上顶端档传播速度略减, 属速度参数而非质量损失。
+    const int kMaxSubSteps = 4;
     while (s_simAccum >= kSimDt && steps < kMaxSteps) {
         if (s_waveSpeed <= 1.0f) {
             // waveSpeed ≤ 1: delta < 1 texel, CFL 安全, 直接步进
