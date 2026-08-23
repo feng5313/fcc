@@ -1,0 +1,48 @@
+#pragma once
+// ============================================================================
+// adaptive_quality.h — #7817 弱GPU自适应画质
+//
+// 有GPU但性能弱时, 根据帧率自动实时降级特效, 把帧率调回60+fps。
+// 降级优先级(风主指定):
+//   1. 去除阴影
+//   2. 减少粒子数量(最低3)
+//   3. 降低水波分辨率(最低256)
+//   4. 减小布料网格密度(最低16)   [全图布料 sbClothMeshDivisions]
+//   5. 减小柔体网格密度(最低32)   [sbMeshDivisions → physDiv]
+//
+// 设计原则:
+//   - 只做运行时旁路, 不写 g_config 持久化字段(不污染用户设置);
+//     唯一例外是 sbClothMeshDivisions/sbMeshDivisions 的运行时值
+//     (rebuild 快照机制依赖 config 值变化, 见 softbody_render.cpp),
+//     但帧率恢复后精确还原, 且不触发落盘。
+//   - 降级冷却 2.5s/档; 恢复冷却 8s/档(迟滞防抖动)。
+//   - g_fastRenderMode(无GPU)下整体跳过 — 物理已全禁用。
+// ============================================================================
+#include <string>
+
+namespace aq {
+
+/// 初始化。targetFps<=0 时用默认 60。
+/// stressTest=true: 目标帧率提高到240fps(任何真机都达不到)驱动全链降级测试。
+void init(double targetFps, bool stressTest);
+
+/// 每帧调用(主循环帧时序块)。frameSec=本帧总耗时(秒, 含vsync睡眠)。
+/// 内部做EMA平滑、窗口评估、升降档决策(幂等apply)。
+void tick(double frameSec, double curTime);
+
+/// 当前是否应关闭阴影(降级链第1档)。渲染路径查询。
+bool shadowOff();
+
+/// 水波分辨率上限(256=最低档, 0=不限制)。dx11_ripples 内部 clamp。
+int rippleResCap();
+
+/// mesh(div)重建钩子: 降/恢复柔体渲染网格密度时由本模块调用,
+/// main 注册实际重建(destroyMesh+createMeshDiv+renderer状态同步)。
+/// div<=0 表示恢复默认(用 g_config.meshDivisions)。
+using MeshDivHook = void (*)(int div);
+void setMeshDivHook(MeshDivHook hook);
+
+/// 帧率恢复/禁用时是否需要强制物理 rebuild(供外部诊断, 调试用)
+bool active();
+
+} // namespace aq

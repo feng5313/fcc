@@ -9,6 +9,7 @@
 #include "gl_helpers.h"
 #include "viewer.h"
 #include "config.h"
+#include "adaptive_quality.h" // #7817 阴影降级查询(命中区域同步)
 #include "settings_ui.h"
 #include "font_registry.h"
 #include "particle/particle_ui.h"
@@ -356,6 +357,8 @@ void updateWindowHitRegion() {
         // #7806: 快速渲染模式禁用阴影 → 命中区域也不含阴影边距(与渲染一致)
         if (g_fastRenderMode) shadowPx = 0.0f;
 #endif
+        // #7817: 自适应画质降级第1档阴影关闭 → 命中区域同步(与渲染一致)
+        if (aq::shadowOff()) shadowPx = 0.0f;
         float rad = g_viewer.rotation * 3.14159265f / 180.0f;
         float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
         float bbHalfW = halfW * c + halfH * s;

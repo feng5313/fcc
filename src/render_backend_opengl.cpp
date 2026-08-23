@@ -219,6 +219,9 @@ public:
   }
 
   MeshHandle createMesh() override { return buildMesh(m_cfg.meshDivisions); }
+  MeshHandle createMeshDiv(int div) override {
+    return buildMesh(div > 1 ? div : m_cfg.meshDivisions);
+  }
 
   MeshHandle createQuadMesh() override {
     // 4顶点 stride=5: x,y,z,u,v (与主网格格式完全一致)

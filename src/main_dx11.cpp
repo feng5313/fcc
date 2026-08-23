@@ -7,6 +7,7 @@
 
 #include "config.h"
 #include "curve.h"
+#include "adaptive_quality.h" // #7817 弱GPU自适应画质
 #include "image_list.h"
 #include "softbody.h"
 #include "softbody_gpu.h"
@@ -1600,6 +1601,9 @@ int main(int argc, char **argv) {
   ap.add_argument("--always-clothes")
       .flag()
       .help("严格全图布料: 排除视频/音乐/GIF; 布料未就绪禁止显示平面图");
+  ap.add_argument("--aq-stress")
+      .flag()
+      .help("#7817 自适应画质压测: 目标帧率提至240fps驱动全链降级验证");
 #ifdef _WIN32
   ap.add_argument("--desktop-wallpaper")
       .flag()
@@ -1683,6 +1687,8 @@ int main(int argc, char **argv) {
     dbgPrint("[--cpu] 柔体强制 CPU (不限帧). 物理按 physicsFps 步进, 显示帧率独立.\n"
              "  左上角: backend/cpuSteps/gpuSteps. 整机CPU%%低=单步工作量小, 不是限核.\n");
   }
+  // #7817: 弱GPU自适应画质 — 压测模式用不可达目标(240fps)驱动全链降级
+  aq::init(0.0, ap.get<bool>("--aq-stress"));
 
   // ---- 配置已由 settingsInit 从 fcc.json 加载 ----
 
@@ -2067,6 +2073,20 @@ int main(int argc, char **argv) {
   g_mesh = render::g_backend->createMesh();
   dbgPrint("[fcc] DX11 后端初始化: %dx%d 网格=%d\n", fbW, fbH,
            beCfg.meshDivisions);
+
+  // #7817: 自适应画质降/恢复柔体渲染网格密度的重建钩子
+  // (仅重建网格缓冲; 顶点数据由 checkSoftBodyRebuild 快照机制在
+  //  g_config.sbMeshDivisions 变化时全量重写, 此处无需填顶点)
+  aq::setMeshDivHook([](int div) {
+    if (!render::g_backend) return;
+    render::MeshHandle old = g_mesh;
+    render::MeshHandle nm = render::g_backend->createMeshDiv(div);
+    if (nm == render::INVALID_MESH) return;
+    g_mesh = nm;
+    if (old != render::INVALID_MESH && old != g_mesh)
+      render::g_backend->destroyMesh(old);
+    dbgPrint("[自适应画质] 渲染网格重建: div=%d\n", div);
+  });
 
   // initSoftBodyRender() 已在 dx11Init 后调用（异步线程编译shader）
 
@@ -5280,6 +5300,9 @@ editorSkipRender:
         double frameEnd = platformGetTime();
         s_prevFrameTotal = frameEnd - frameStart;
         double frameMs = s_prevFrameTotal * 1000.0;
+
+        // #7817: 弱GPU自适应画质 — 每帧评估(EMA+冷却, 内部幂等)
+        aq::tick(s_prevFrameTotal, frameEnd);
 
         // ── auto-test: 旧benchmark代码已移除 ──
 

@@ -116,6 +116,8 @@ public:
 
   // ---- 网格 ----
   virtual MeshHandle createMesh() = 0;
+  // #7817: 指定细分数创建网格(自适应画质降/恢复柔体渲染网格密度用)
+  virtual MeshHandle createMeshDiv(int div) = 0;
   virtual void destroyMesh(MeshHandle id) = 0;
   // 更新图片网格的顶点数据（stride=5: x,y,z,u,v），用于布料变形
   virtual void updateMeshVertices(MeshHandle mesh, const float *vertices,

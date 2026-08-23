@@ -5,6 +5,7 @@
 #include "renderer.h"
 #include "viewer.h"
 #include "config.h"
+#include "adaptive_quality.h" // #7817 弱GPU自适应画质(阴影降级查询)
 // #1637: 安装程序版"安装"入口/向导覆盖层(self_installer.cpp 提供)
 extern "C" void selfInstOverlayHook();
 extern "C" void selfInstWizardHook();  // #1637: 安装向导窗口(独立顶层, 可交互)
@@ -649,8 +650,9 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
             auto& ectx = editor::editorCtx();
 
             // 棋盘格底纹: 渲染到backbuffer (在合成纹理之下)
-            // 编辑模式也显示阴影边框
-            float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+            // 编辑模式也显示阴影边框 (#7817: 自适应降级时同步关闭)
+            float shadowPx = (g_config.shadowEnabled && !aq::shadowOff())
+                                 ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
             // 编辑器有效缩放: 使显示尺寸 = baseW * scale (与面板定位一致)
             float edScale = v.scale * v.baseW / (float)ectx.canvasW;
             if (ectx.showCheckerBg) {
@@ -670,7 +672,8 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
                     // 棋盘格不需要真实纹理采样, 用任意有效纹理
                     render::g_backend->renderMesh(editorMesh, tex, checkerMvp, 1.0f,
                                                   shadowPadX, shadowPadY,
-                                                  g_config.shadowEnabled ? g_config.shadowOpacity : 0.0f);
+                                                  (g_config.shadowEnabled && !aq::shadowOff())
+                                                      ? g_config.shadowOpacity : 0.0f);
                     render::g_backend->setCheckerMode(false);
                     render::g_backend->setForceOpaque(false);
                 }
@@ -826,7 +829,10 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
         }
     }
 
-    float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+    // #7817: 自适应画质降级第1档=阴影关闭(运行时旁路, 不改用户配置)
+    bool aqShadowOff = aq::shadowOff();
+    float shadowPx = (g_config.shadowEnabled && !aqShadowOff)
+                         ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
     render::Mat4 mvp;
     buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                       v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
@@ -853,7 +859,8 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
 
     render::g_backend->renderMesh(g_mesh, renderTex, mvp, 1.0f,
                           shadowPadX, shadowPadY,
-                          g_config.shadowEnabled ? g_config.shadowOpacity : 0.0f);
+                          (g_config.shadowEnabled && !aqShadowOff)
+                              ? g_config.shadowOpacity : 0.0f);
 }
 
 // ============================================================================

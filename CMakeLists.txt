@@ -666,6 +666,8 @@ add_executable(fcc WIN32
     src/webm_player.cpp
     src/preloader.cpp
     src/image_ops.cpp
+    # #7817: 弱GPU自适应画质(帧率驱动特效降级)
+    src/adaptive_quality.cpp
     src/renderer.cpp
     src/input_handler.cpp
     src/input_events.cpp

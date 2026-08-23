@@ -10,6 +10,7 @@
 
 #include "dx11_ripples.h"
 #include "dx11_context.h"
+#include "adaptive_quality.h" // #7817 水波分辨率上限
 #include "fx_curve_mask.h"
 #include "particle_system.h"
 #include "particle_ui.h"
@@ -703,6 +704,11 @@ void warmUpForFirstFrame() {
     int res = 256;
     if (needMax >= 800.0f) res = 1024;         // 2K/4K: L≥3200→needPx≥800; 上限1024
     else if (needMax >= 400.0f) res = 512;
+    // #7817: 弱GPU自适应画质 — 水波分辨率上限 (与 frame() 同一套 cap)
+    {
+        int cap = aq::rippleResCap();
+        if (cap > 0 && res > cap) res = cap;
+    }
     ensureHeight((std::max)(64, res));
 
     // 全屏场景拷贝目标也要预先建好 (captureScene 首调同样会卡)
@@ -753,6 +759,11 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         if (needMax >= 800.0f) res = 1024;
         else if (needMax >= 400.0f) res = 512;
         else res = 256;
+    }
+    // #7817: 弱GPU自适应画质 — 水波分辨率上限 (512/256档)
+    {
+        int cap = aq::rippleResCap();
+        if (cap > 0 && res > cap) res = cap;
     }
     if (!ensureHeight((std::max)(64, res))) return;
     if (!captureScene()) return;
