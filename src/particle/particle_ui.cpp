@@ -2240,9 +2240,10 @@ void ParticleUI::renderUI() {
 
   // v52: 环境参数折叠类别位于面板底部 (默认折叠)
   // 内含: 风力/风向/湍流/视角 + 方向光照4参数 + 微风/声浪系数 + 像素碰撞
+  // #1652: 风力/风向/湍流对水波生效 (渲染层风生微波) — 水波时不再禁用;
+  // 视角仍与粒子渲染相关, 水波时保持禁用
   ImGui::Separator();
   if (ImGui::CollapsingHeader(TI(u8"环境参数", "###envparams").c_str())) {
-  ImGui::BeginDisabled(isRipple);
   ImGui::SliderFloat(TI(u8"风力", "##wind").c_str(), &windStrength_, 0.0f,
                      30.0f, "%.1f");
   {
@@ -2256,6 +2257,7 @@ void ParticleUI::renderUI() {
   }
   ImGui::SliderFloat(TI(u8"湍流", "##turb").c_str(), &turbulence_, 0.0f, 2.0f,
                      "%.2f");
+  ImGui::BeginDisabled(isRipple);
   ImGui::SliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_,
                      0.0f, 1.0f, "%.2f");
   ImGui::EndDisabled();

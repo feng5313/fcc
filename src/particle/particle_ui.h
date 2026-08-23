@@ -121,6 +121,8 @@ public:
   void applySettingsList(const std::vector<ParticleSettings> &list);
   // 清除 pendingKillAll_ 标志 (异步首帧应用时, 粒子系统刚init无需killAll)
   void clearPendingKillAll() { pendingKillAll_ = false; }
+  // #7822: 请求清空全部粒子(下一帧GL context内执行; 特效级别切"无"等)
+  void requestKillAll() { pendingKillAll_ = true; }
   // 延迟应用设置 (ParticleUI初始化完成前, 由setCurrentImage调用)
   void setPendingSettings(const ParticleSettings &s) {
     hasPendingSettings_ = true;

@@ -174,11 +174,20 @@ struct CBRender {
     float ambientCoef; // 环境光系数 0~2
     float ambientLum;  // 全图平均亮度 0~1
     float _pad[3];     // 对齐到 16 字节边界
+    // #1652 风生微波 (offset 96) — 须与 ps_render.hlsl cbuffer 一致
+    float windDir[2];  // 合成风向单位向量 (图片UV空间)
+    float windAmp;     // 微波斜率幅值 (0=无)
+    float turbAmp;     // 湍流调幅 0~2
+    float windPhase;   // 波相时间累积 (帧率无关, 阵风时加速)
+    float turbPhase;   // 湍流噪声演化时间
+    float gustAmp;     // 阵风增强 0~1.5 (声浪)
+    float _windPad;    // 对齐到 128 字节
 };
-static_assert(sizeof(CBRender) == 96, "CBRender must be 96 bytes for DX11 cbuffer");
+static_assert(sizeof(CBRender) == 128, "CBRender must be 128 bytes for DX11 cbuffer");
 static_assert(offsetof(CBRender, perspective) == 48, "perspective @48");
 static_assert(offsetof(CBRender, aspect) == 52, "aspect @52");
 static_assert(offsetof(CBRender, screenSize) == 56, "screenSize @56");
+static_assert(offsetof(CBRender, windDir) == 96, "windDir @96");
 
 ID3D11VertexShader* s_vs = nullptr;
 ID3D11PixelShader* s_psDrop = nullptr;
@@ -230,6 +239,13 @@ static constexpr float kClickStrength = 0.14f;
 
 float s_perspective = 0.0f;
 float s_waveSpeed = 1.0f;
+
+// ── #1652 风生微波状态 ──
+double s_windLastTime = 0.0;  // 上帧时间 (dt 用于相位积分)
+float s_windPhase = 0.0f;     // 波相累积 (帧率无关)
+float s_turbPhase = 0.0f;     // 湍流噪声演化时间
+float s_windAmpSmooth = 0.0f; // 微波幅值一阶低通 (风停淡出)
+float s_gustSmooth = 0.0f;    // 阵风强度一阶低通
 
 // ── 软重置状态 ──
 // 切歌等场景: 临时强制 damp 衰减以快速消散水波高度场
@@ -296,7 +312,7 @@ bool ensureShaders() {
     if (!compilePS(kPSRender(), &s_psRender)) return false;
 
     D3D11_BUFFER_DESC cbd = {};
-    cbd.ByteWidth = 96; // CBRender (含光照参数)
+    cbd.ByteWidth = 128; // CBRender (含光照 + 风生微波参数)
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -639,6 +655,40 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
         cb.ambientLum = p.ambientLum;
     }
 
+    // #1652 风生微波: 相位积分 (帧率无关) + 幅值/阵风一阶低通 (风起渐显/风停淡出)
+    {
+        double now = platformGetTime();
+        if (s_windLastTime <= 0.0) s_windLastTime = now;
+        float dt = (float)(now - s_windLastTime);
+        s_windLastTime = now;
+        if (dt < 0.0f) dt = 0.0f;
+        if (dt > 0.25f) dt = 0.25f;
+        // 波相: 基速 1.0 + 阵风加速 (声浪 → 波浪移动更明显)
+        s_windPhase += dt * (1.0f + s_gustSmooth * 1.5f);
+        s_turbPhase += dt;
+        // 幅值平滑: τ≈0.35s 起 / τ≈0.6s 停 (渐变不突兀)
+        float tau = (p.windAmp > s_windAmpSmooth) ? 0.35f : 0.6f;
+        float alpha = 1.0f - expf(-dt / tau);
+        s_windAmpSmooth += (p.windAmp - s_windAmpSmooth) * alpha;
+        float gTau = (p.gustAmp > s_gustSmooth) ? 0.12f : 0.4f; // 阵风: 快起慢收
+        float gAlpha = 1.0f - expf(-dt / gTau);
+        s_gustSmooth += (p.gustAmp - s_gustSmooth) * gAlpha;
+        // 传给 shader
+        cb.windDir[0] = p.windDirX;
+        cb.windDir[1] = p.windDirY;
+        cb.windAmp = s_windAmpSmooth;
+        cb.turbAmp = p.windTurb;
+        cb.windPhase = s_windPhase;
+        cb.turbPhase = s_turbPhase;
+        cb.gustAmp = s_gustSmooth;
+        // 无风保护: 幅值≈0 时清零方向 (shader 早退)
+        if (cb.windAmp < 1e-4f) cb.windAmp = 0.0f;
+        // 归一化风向 (CPU 保证, 此处兜底)
+        float wl = sqrt(cb.windDir[0] * cb.windDir[0] + cb.windDir[1] * cb.windDir[1]);
+        if (wl > 1e-6f) { cb.windDir[0] /= wl; cb.windDir[1] /= wl; }
+        else { cb.windDir[0] = 1.0f; cb.windDir[1] = 0.0f; }
+    }
+
     static float s_loggedPersp = -1.0f;
     static int s_loggedMask = -1;
     if (std::fabs(cb.perspective - s_loggedPersp) > 0.01f ||
@@ -740,6 +790,8 @@ void warmUpForFirstFrame() {
 }
 
 bool shouldRun() {
+    // #7822: 特效级别=无 — 水波全禁
+    if (aq::effectsDisabled()) return false;
     // 多 slot: 不以当前编辑槽 active_ 为准 (水面自动补的水波可能在其它槽)
     if (!particles::g_particleUI || !particles::g_particleSystem) return false;
     bool hasWeather = false;
@@ -780,9 +832,13 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
         else res = 256;
     }
     // #7817: 弱GPU自适应画质 — 水波分辨率上限 (512/256档)
+    float aqSpeedScale = 1.0f;
     {
         int cap = aq::rippleResCap();
-        if (cap > 0 && res > cap) res = cap;
+        if (cap > 0 && res > cap) {
+            aqSpeedScale = (float)cap / (float)res; // #7831: res降低→波速等比降低
+            res = cap;
+        }
     }
     if (!ensureHeight((std::max)(64, res))) return;
     if (!captureScene()) return;
@@ -790,7 +846,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     s_perspective = p.perspective;
     if (s_perspective < 0.0f) s_perspective = 0.0f;
     if (s_perspective > 1.0f) s_perspective = 1.0f;
-    s_waveSpeed = (std::max)(0.01f, p.waveSpeed);
+    s_waveSpeed = (std::max)(0.01f, p.waveSpeed * aqSpeedScale);
 
     {
         static int s_prevMaskOn = -1;
@@ -1105,6 +1161,12 @@ void shutdown() {
     s_subStepFrac = 0.0f;
     s_dropDiagLeft = 30;
     s_softResetActive = false;
+    // #1652 风生微波状态复位
+    s_windLastTime = 0.0;
+    s_windPhase = 0.0f;
+    s_turbPhase = 0.0f;
+    s_windAmpSmooth = 0.0f;
+    s_gustSmooth = 0.0f;
 }
 
 } // namespace dx11ripples

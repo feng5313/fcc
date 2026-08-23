@@ -30,6 +30,12 @@ struct Params {
     float lightStr = 1.0f;         // 光照强度: 0=无高光, 1=默认, 2=强
     float ambientCoef = 1.0f;      // 环境光系数: 0~2
     float ambientLum = 0.5f;       // 全图平均亮度 (envAmbient RGB 的灰度值): 0~1
+    // #1652 风生微波 (渲染层): 环境 风力/风向/湍流 + 微风/声浪 叠加 → 定向毛细波
+    float windDirX = 0.0f;         // 合成风向单位向量 X (图片UV空间: +u=右)
+    float windDirY = 0.0f;         // 合成风向单位向量 Y (图片UV空间: +v=下)
+    float windAmp = 0.0f;          // 微波斜率幅值 0~0.07 (0=无风无微波)
+    float windTurb = 0.0f;         // 湍流调幅 0~2 (微波区域空间不均匀)
+    float gustAmp = 0.0f;          // 阵风增强 0~1.5 (声浪→波幅增强+相位加速)
 };
 
 /// 仅预编译水波 HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。
