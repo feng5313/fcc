@@ -550,47 +550,33 @@ void updateWindowHitRegion() {
     DeleteObject(hitRgn);
 
 #ifdef FCC_USE_DX11
-    // #7808: 快速渲染模式(VM不透明HWND窗口) — 防拖动/旋转黑边 + 防全屏黑:
-    // updateWindowHitRegion 在 Present 前执行, 若先把窗口区域扩到新位置,
-    // VM 的 DWM 软件合成滞后数帧 → 新区域配旧帧(图片外=清屏黑) → 黑边。
-    // 策略(安全上界: 已应用区域≤已上屏内容, 露黑不可能):
-    //   - 首次: 立即全量应用(窗口脱离全屏默认, 防全屏黑)
-    //   - 拖动中: 应用区域 = 目标 ∩ 上次已应用 (收缩立即生效=露桌面,
-    //     扩大部分冻结=图片前导边缘被裁剪几像素, 无黑边)
-    //   - 目标静止≥3帧(内容必已上屏): 全量对齐, 精确命中
+    // #7808/#7810/#7812: 快速渲染模式(VM不透明HWND窗口)窗口区域策略。
+    // 约束: (a)不露黑(区域≤已上屏内容) (b)图片完整(区域不能永久小于图片)
+    // (c)不能全屏黑(首帧必须应用)。
+    // 方案: 应用区域 = 上一帧目标(滞后1帧≈16ms)。内容本帧已渲染,
+    // 区域恒≤内容→(a); 区域仅比图片小1帧的位移(拖动~1000px/s时<20px,
+    // 停止后下一帧即补全)→(b); 首帧无上帧目标, 立即应用→(c)。
+    // (曾试"扩大冻结"方案: 拖动持续时目标每帧都变, 扩大永久冻结→图片
+    // 前缘全程被裁剪不可接受, #7812)
     if (g_fastRenderMode && !forceFullScreen) {
-        static HRGN s_fApplied = nullptr;    // 已应用到窗口的区域(本代码自有)
-        static HRGN s_fLastTarget = nullptr; // 上帧目标(静止检测)
-        static int s_fIdle = 0;              // 目标连续不变帧数
-
-        bool targetChanged =
-            !(s_fLastTarget && EqualRgn(s_fLastTarget, targetRgn));
-        s_fIdle = targetChanged ? 0 : (s_fIdle + 1);
-
-        HRGN applyRgn = nullptr;
-        if (!s_fApplied || s_fIdle >= 3) {
-            // 首次 / 静止后全量对齐
-            applyRgn = CreateRectRgn(0, 0, 1, 1);
-            CombineRgn(applyRgn, targetRgn, nullptr, RGN_COPY);
-        } else {
-            // 拖动中: 只收缩不扩大
-            applyRgn = CreateRectRgn(0, 0, 0, 0);
-            CombineRgn(applyRgn, targetRgn, s_fApplied, RGN_AND);
-        }
-        bool applyChanged =
-            !(s_fApplied && EqualRgn(s_fApplied, applyRgn));
-        if (applyChanged) {
+        static HRGN s_fPrevTarget = nullptr; // 上帧目标 = 本帧应用区域
+        HRGN applyRgn = CreateRectRgn(0, 0, 1, 1);
+        if (s_fPrevTarget)
+            CombineRgn(applyRgn, s_fPrevTarget, nullptr, RGN_COPY);
+        else
+            CombineRgn(applyRgn, targetRgn, nullptr, RGN_COPY); // 首帧立即
+        if (!(s_lastSetRgn && EqualRgn(s_lastSetRgn, applyRgn))) {
             HRGN forWin = CreateRectRgn(0, 0, 1, 1);
             CombineRgn(forWin, applyRgn, nullptr, RGN_COPY);
-            SetWindowRgn(g_hwnd, forWin, FALSE);  // 所有权转交系统
-            if (s_fApplied) DeleteObject(s_fApplied);
-            s_fApplied = applyRgn;                // applyRgn 转为自有记录
-        } else {
-            DeleteObject(applyRgn);
+            SetWindowRgn(g_hwnd, forWin, FALSE); // 所有权转交系统
+            if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
+            s_lastSetRgn = CreateRectRgn(0, 0, 1, 1);
+            CombineRgn(s_lastSetRgn, applyRgn, nullptr, RGN_COPY);
         }
-        if (s_fLastTarget) DeleteObject(s_fLastTarget);
-        s_fLastTarget = CreateRectRgn(0, 0, 1, 1);
-        CombineRgn(s_fLastTarget, targetRgn, nullptr, RGN_COPY);
+        DeleteObject(applyRgn);
+        if (s_fPrevTarget) DeleteObject(s_fPrevTarget);
+        s_fPrevTarget = CreateRectRgn(0, 0, 1, 1);
+        CombineRgn(s_fPrevTarget, targetRgn, nullptr, RGN_COPY);
         DeleteObject(targetRgn);
         return;
     }
