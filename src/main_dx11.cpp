@@ -2102,6 +2102,11 @@ int main(int argc, char **argv) {
   };
 
   auto kickParticleInitAsync = [&](bool openPanel, bool wantWater) {
+    // #1650: GL上下文创建失败(如Hyper-V VM无OpenGL ICD)后进程内缓存,
+    // 不再无限重试 — 否则带出厂水面曲线的图(fcc.jpg内嵌元数据)每帧
+    // 重新 glfwCreateWindow 失败, 日志刷屏且浪费主线程时间。
+    static bool s_glCtxFailed = false;
+    if (s_glCtxFailed) return;
     if (s_particleInitDone && particles::g_particleUI) {
       if (openPanel) s_partWantPanel.store(true);
       if (wantWater) s_partWantWater.store(true);
@@ -2126,7 +2131,8 @@ int main(int argc, char **argv) {
     // 若在 detach 后台线程里创建，线程退出后 HWND/GL 上下文失效 → 粒子永不显示。
     // 重活 (shader 编译 / initParticleUI) 仍放到后台，避免卡住 Present。
     if (!glfwInit()) {
-      dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用）\n");
+      dbgPrint("[fcc] GLFW初始化失败（粒子系统不可用, 本进程不再重试）\n");
+      s_glCtxFailed = true;
       return;
     }
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -2137,7 +2143,9 @@ int main(int argc, char **argv) {
         glfwCreateWindow(16, 16, "particle_gl", nullptr, nullptr);
     glfwDefaultWindowHints();
     if (!win) {
-      dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文\n");
+      dbgPrint("[fcc] 无法创建粒子系统OpenGL上下文 (本进程不再重试; "
+               "VM/无OpenGL驱动环境下粒子系统不可用)\n");
+      s_glCtxFailed = true;
       return;
     }
     // 主线程不持有 current；交给后台做重初始化

@@ -59,6 +59,52 @@ static void loadDLLs() {
 }
 
 // ============================================================================
+// #1650: VM/软件渲染环境检测（Hyper-V 视频 / Microsoft Basic Render Driver）
+// 该环境下 DComp(DCompositionDevice+CreateSwapChainForComposition) 内容不上屏，
+// 须降级为 CreateSwapChainForHwnd 兼容路径。结果进程内缓存（适配器拓扑不变）。
+// 通过独立 DXGI 工厂枚举适配器描述判断，不依赖 D3D 设备，可在窗口创建前调用。
+// ============================================================================
+bool dx11IsBasicRenderDriver() {
+    static int s_cached = -1;  // -1=未检测 0=否 1=是
+    if (s_cached >= 0) return s_cached != 0;
+
+    bool isVM = false;
+    typedef HRESULT(WINAPI* PFN_CreateDXGIFactory1)(REFIID, void**);
+    HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryW(L"dxgi.dll");
+    PFN_CreateDXGIFactory1 pCreateFactory = dxgi
+        ? (PFN_CreateDXGIFactory1)GetProcAddress(dxgi, "CreateDXGIFactory1")
+        : nullptr;
+    if (pCreateFactory) {
+        IDXGIFactory1* factory = nullptr;
+        if (SUCCEEDED(pCreateFactory(__uuidof(IDXGIFactory1), (void**)&factory)) && factory) {
+            IDXGIAdapter1* adapter = nullptr;
+            if (SUCCEEDED(factory->EnumAdapters1(0, &adapter)) && adapter) {
+                DXGI_ADAPTER_DESC1 desc = {};
+                if (SUCCEEDED(adapter->GetDesc1(&desc))) {
+                    // 0x1414 = Microsoft Corporation
+                    // Hyper-V 视频 / Basic Render Driver 均为微软软件适配器
+                    if (desc.VendorId == 0x1414 ||
+                        wcsstr(desc.Description, L"Hyper-V") != nullptr ||
+                        wcsstr(desc.Description, L"Basic Render Driver") != nullptr) {
+                        isVM = true;
+                    }
+                    char name[128] = {};
+                    WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name,
+                                        sizeof(name), nullptr, nullptr);
+                    dbgPrint("[DX11] 适配器0: ven=0x%04X %s%s\n", desc.VendorId, name,
+                             isVM ? " (VM/BasicRenderDriver→HWND兼容模式)" : "");
+                }
+                adapter->Release();
+            }
+            factory->Release();
+        }
+    }
+    s_cached = isVM ? 1 : 0;
+    return isVM;
+}
+
+// ============================================================================
 // 异步设备创建（与窗口创建并行执行）
 // ============================================================================
 #include <thread>
@@ -132,13 +178,18 @@ bool dx11Init(HWND hwnd, int w, int h) {
     IDXGIAdapter* adapter = nullptr;
     g_dx11.dxgiDevice->GetParent(__uuidof(IDXGIAdapter), (void**)&adapter);
     if (adapter) {
-        adapter->GetParent(__uuidof(IDXGIFactory1), (void**)&g_dx11.dxgiFactory);
+        // 成员类型为 IDXGIFactory2*，必须查询 Factory2 接口（之前查 Factory1
+        // 导致指针指向 Factory1 vtable，后续虚调用越界，属隐藏缺陷，此处修正）
+        adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&g_dx11.dxgiFactory);
         adapter->Release();
     }
     if (!g_dx11.dxgiFactory) { dbgPrint("[DX11] IDXGIFactory2 获取失败\n"); return false; }
     double tDxgi = platformGetTime();
 
-    // 3. 合成交换链（关键：PREMULTIPLIED Alpha）
+    // 3. 交换链
+    // #1650: Hyper-V视频/Basic Render Driver 下 DComp 内容不上屏 →
+    // 降级为 CreateSwapChainForHwnd（DWM 重定向表面，兼容性最高，无逐像素alpha）
+    g_dx11.hwndSwapChain = dx11IsBasicRenderDriver();
     DXGI_SWAP_CHAIN_DESC1 scd = {};
     scd.Width = w; scd.Height = h;
     scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -146,11 +197,24 @@ bool dx11Init(HWND hwnd, int w, int h) {
     scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     scd.BufferCount = 4;  // FLIP_DISCARD: 有效帧延迟 = BufferCount-1 = 3
     scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;  // Win10+: 更好的VSync支持
-    scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-
-    hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
-        (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
-    if (FAILED(hr)) { dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr); return false; }
+    if (g_dx11.hwndSwapChain) {
+        // HWND交换链: 不透明（无DComp合成，逐像素alpha不可用）
+        scd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
+        scd.BufferCount = 2;  // 保守配置，兼容性最高
+        hr = g_dx11.dxgiFactory->CreateSwapChainForHwnd(
+            (IUnknown*)g_dx11.device, hwnd, &scd, nullptr, nullptr, &g_dx11.swapChain);
+        if (FAILED(hr)) {
+            dbgPrint("[DX11] CreateSwapChainForHwnd 失败: 0x%08lX\n", hr);
+            return false;
+        }
+        dbgPrint("[DX11] VM/BasicRenderDriver: HWND交换链兼容模式 (%dx%d, 不透明)\n", w, h);
+    } else {
+        // 正常路径: 合成交换链（关键：PREMULTIPLIED Alpha，DWM 原生合成）
+        scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        hr = g_dx11.dxgiFactory->CreateSwapChainForComposition(
+            (IUnknown*)g_dx11.device, &scd, nullptr, &g_dx11.swapChain);
+        if (FAILED(hr)) { dbgPrint("[DX11] CreateSwapChainForComposition 失败: 0x%08lX\n", hr); return false; }
+    }
 
     // 设置最大帧延迟=3: BufferCount=4允许最多3帧在途
     // FLIP_DISCARD交换链中，有效帧延迟 = min(SetMaximumFrameLatency, BufferCount-1)
@@ -163,12 +227,15 @@ bool dx11Init(HWND hwnd, int w, int h) {
         // 验证设置是否生效
         UINT actualLatency = 0;
         dxgiDev1->GetMaximumFrameLatency(&actualLatency);
-        dbgPrint("[DX11] MaximumFrameLatency 设为3, 实际=%u (BufferCount=4)\n", actualLatency);
+        dbgPrint("[DX11] MaximumFrameLatency 设为3, 实际=%u (BufferCount=%u)\n",
+                 actualLatency, scd.BufferCount);
         dxgiDev1->Release();
     }
     double tSwapChain = platformGetTime();
 
-    // 4. DirectComposition
+    // 4. DirectComposition（仅正常合成路径；HWND兼容模式跳过）
+    double tDComp = tSwapChain;
+    if (!g_dx11.hwndSwapChain) {
     if (s_pDCompositionCreateDevice) {
         hr = s_pDCompositionCreateDevice(g_dx11.dxgiDevice, __uuidof(IDCompositionDevice), (void**)&g_dx11.dcompDevice);
         if (FAILED(hr)) { dbgPrint("[DX11] DCompositionCreateDevice 失败\n"); return false; }
@@ -188,7 +255,8 @@ bool dx11Init(HWND hwnd, int w, int h) {
         hr = g_dx11.dcompDevice->Commit();
         if (FAILED(hr)) { dbgPrint("[DX11] Commit 失败\n"); return false; }
     } else { dbgPrint("[DX11] dcomp.dll 不可用\n"); return false; }
-    double tDComp = platformGetTime();
+    tDComp = platformGetTime();
+    }
 
     // 5. RTV
     ID3D11Texture2D* backBuf = nullptr;
@@ -214,6 +282,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
     // FLIP_DISCARD交换链不支持MSAA backbuffer, 所以渲染到单独的MSAA纹理再resolve
     // 注意: 4K分辨率下MSAA 4x的ResolveSubresource极慢(158ms/帧),
     // 只在分辨率≤2560时启用MSAA
+    // #1650: VM/BasicRenderDriver(WARP)下 Resolve 不可靠 → 禁用MSAA
+    if (g_dx11.hwndSwapChain) {
+        dbgPrint("[DX11] VM/BasicRenderDriver: 禁用MSAA (WARP resolve不可靠)\n");
+    } else {
     {
         bool msaaViable = (w <= 2560 && h <= 1600);
         if (msaaViable) {
@@ -244,6 +316,7 @@ bool dx11Init(HWND hwnd, int w, int h) {
             dbgPrint("[DX11] 分辨率 %dx%d 过高, 禁用MSAA (4K MSAA4x ResolveSubresource 极慢)\n", w, h);
         }
     }
+    }  // !hwndSwapChain (MSAA)
 
     return true;
 }

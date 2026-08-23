@@ -40,6 +40,11 @@ extern "C" bool selfInstHitRect(float* px, float* py, float* pw, float* ph);
 #include <GLFW/glfw3native.h>
 #endif
 
+#ifdef FCC_USE_DX11
+// #1650: VM 检测（dx11_context.cpp）— 决定窗口是否带 WS_EX_NOREDIRECTIONBITMAP
+#include "dx11_context.h"
+#endif
+
 
 
 #ifndef LWA_ALPHA
@@ -587,12 +592,19 @@ void registerWindowClass(HICON hIcon) {
 HWND createLayeredWindow(int width, int height) {
 #ifdef FCC_USE_DX11
     // DX11 模式：WS_EX_NOREDIRECTIONBITMAP（DirectComposition 管理合成）
+    // #1650: VM/BasicRenderDriver 下 DComp 内容不上屏 → 用 HWND 交换链，
+    // 此时窗口必须有 DWM 重定向表面 → 创建时就不带 WS_EX_NOREDIRECTIONBITMAP
+    DWORD vmCompatEx = WS_EX_TOPMOST | WS_EX_APPWINDOW;
+    bool vmCompat = dx11IsBasicRenderDriver();
+    if (!vmCompat) vmCompatEx |= WS_EX_NOREDIRECTIONBITMAP;
     g_hwnd = CreateWindowExW(
-        WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_APPWINDOW,
+        vmCompatEx,
         L"fccWindow", L"fcc",
         WS_POPUP,
         0, 0, width, height,
         nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
+    if (vmCompat)
+        dbgPrint("[fcc] VM/BasicRenderDriver: 窗口不带WS_EX_NOREDIRECTIONBITMAP (HWND交换链模式)\n");
 #else
     // OpenGL 模式：使用 WS_EX_LAYERED（UpdateLayeredWindow 管理合成）
     g_hwnd = CreateWindowExW(

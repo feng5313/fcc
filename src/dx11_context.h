@@ -28,6 +28,9 @@ struct DX11Ctx {
     IDCompositionVisual*    dcompVisual = nullptr;
     int                     width = 0;
     int                     height = 0;
+    // VM/Basic Render Driver(如Hyper-V视频)下 DComp 内容不上屏 →
+    // 改用 CreateSwapChainForHwnd 不透明路径（DWM 重定向表面，兼容性最高）
+    bool                    hwndSwapChain = false;
     // MSAA: 渲染到MSAA纹理, Present前resolve到backbuffer
     ID3D11Texture2D*        msaaTex = nullptr;
     ID3D11RenderTargetView* msaaRtv = nullptr;
@@ -36,6 +39,11 @@ struct DX11Ctx {
 };
 
 extern DX11Ctx g_dx11;
+
+/// #1650: 检测 VM/软件渲染环境（Hyper-V视频/Basic Render Driver, ven=0x1414）。
+/// 该环境下 DComp 内容不上屏，须降级 HWND 交换链兼容路径。
+/// 结果进程内缓存；不依赖 D3D 设备，可在窗口创建前调用。
+bool dx11IsBasicRenderDriver();
 
 /// 初始化 D3D11 设备 + 合成交换链 + DirectComposition（透明窗口）
 bool dx11Init(HWND hwnd, int w, int h);
