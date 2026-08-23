@@ -144,11 +144,12 @@ static const char* kPSUpdate() { return shaderMgr::getSource("ripples/ps_update.
 // #1632: shader 外部化 — 源码见 res/shaders/ripples/ps_render.hlsl (shaderMgr 加载+热重载)
 static const char* kPSRender() { return shaderMgr::getSource("ripples/ps_render.hlsl", "ripples"); }
 struct CBDrop {
-    float dropUV[2];
+    float dropUV[2];   // 落点中心/线段起点 (高度场 UV)
     float radiusX;
     float radiusY;
     float strength;
-    float pad[3];
+    float segEnd[2];   // #7819: 线段终点 (高度场 UV); ==dropUV 时退化为单点
+    float _pad;        // 对齐 32 字节 (8 float)
 };
 struct CBUpdate {
     float delta[2];
@@ -485,13 +486,18 @@ void drawQuadTo(ID3D11RenderTargetView* rtv, int vpW, int vpH,
     g_dx11.context->PSSetShaderResources(0, 3, nullSrv);
 }
 
-void dropAtImageUV(float iu, float iv, float dw, float dh,
-                     float radiusPx, float strength, const char* kind,
-                     bool skipPerspFade) {
+// #7819: 线段落点 — 鼠标轨迹「棍子划水」连续线状波源 (点到线段 SDF 负高斯)
+// (iu0,iv0)→(iu1,iv1): 图片 UV 线段; 透视衰减取两端平均 (帧内段短, 误差可忽略)
+void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
+                       float dw, float dh, float radiusPx, float strength,
+                       const char* kind, bool skipPerspFade) {
     if (dw < 1.0f || dh < 1.0f) return;
-    if (iu < 0.0f || iu > 1.0f || iv < 0.0f || iv > 1.0f) return;
+    if (iu0 < 0.0f || iu0 > 1.0f || iv0 < 0.0f || iv0 > 1.0f) return;
+    if (iu1 < 0.0f || iu1 > 1.0f || iv1 < 0.0f || iv1 > 1.0f) return;
     const bool quiet = (kind && kind[0] == 'b' && kind[1] == 'a' &&
                         kind[2] == 's' && kind[3] == 's');
+    const float iu = 0.5f * (iu0 + iu1);
+    const float iv = 0.5f * (iv0 + iv1);
 
     // 透视高度衰减: 触发点越高(顶部 v→0) 半径和强度越小
     // 系数 = 1 - (透视特效 * 高度), 高度 = 1 - v ∈ [0,1]
@@ -506,7 +512,9 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     float L = (std::max)(dw, dh);
     float radiusUV = radiusPx / L;
     CBDrop cb = {};
-    imageUVToHf(iu, iv, dw, dh, s_perspective, cb.dropUV[0], cb.dropUV[1]);
+    imageUVToHf(iu0, iv0, dw, dh, s_perspective, cb.dropUV[0], cb.dropUV[1]);
+    // #7819: 线段终点映射到高度场 (图片UV→HF 为轴对齐缩放, 直线→直线, 端点直接映射)
+    imageUVToHf(iu1, iv1, dw, dh, s_perspective, cb.segEnd[0], cb.segEnd[1]);
     // 高度场纹理空间圆形落点: 波纹在HF中各向同性传播→映射回屏幕为圆形
     // perspective扁椭圆由渲染层dHyDsy=1/stretch实现, 不影响HF传播
     // 最小texel半径: 防止亚像素点脉冲 (音乐/雨丝小落点 < 1 texel → 棋盘纹)
@@ -519,11 +527,13 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
 
     if (!quiet) {
         diagLog(
-            "DROP %s iuv=(%.4f,%.4f) hf=(%.4f,%.4f) "
+            "DROP %s iuv=(%.4f,%.4f)->(%.4f,%.4f) "
+            "hf=(%.4f,%.4f)->(%.4f,%.4f) "
             "rXY=(%.5f,%.5f) "
             "rPx=%.1f str=%.4f\n",
             kind ? kind : "?",
-            iu, iv, cb.dropUV[0], cb.dropUV[1],
+            iu0, iv0, iu1, iv1,
+            cb.dropUV[0], cb.dropUV[1], cb.segEnd[0], cb.segEnd[1],
             cb.radiusX, cb.radiusY,
             radiusPx, strength);
     }
@@ -533,8 +543,17 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
 
     if (!quiet && s_dropDiagLeft > 0) {
         s_dropDiagLeft--;
-        logGpuPeak(iu * dw, iv * dh, dw, dh, cb.dropUV[0], cb.dropUV[1]);
+        logGpuPeak(0.5f * (iu0 + iu1) * dw, 0.5f * (iv0 + iv1) * dh, dw, dh,
+                   cb.dropUV[0], cb.dropUV[1]);
     }
+}
+
+void dropAtImageUV(float iu, float iv, float dw, float dh,
+                      float radiusPx, float strength, const char* kind,
+                      bool skipPerspFade) {
+    // #7819: 单点注入转线段注入接口 (segEnd=起点时 ps_drop SDF 退化为单点高斯,
+    // click/雨滴/声场/微风等所有点注入路径行为完全不变)
+    dropSegAtImageUV(iu, iv, iu, iv, dw, dh, radiusPx, strength, kind, skipPerspFade);
 }
 
 // #1644: vfxD衰减速度(damp) → 高度耗散(heightDamp) 联动映射
@@ -809,6 +828,9 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     if (damp < 0.90f) damp = 0.90f;
     if (damp > 1.0f) damp = 1.0f;
     const float dropSpacingUV = (std::max)((std::max)(radiusPx, 0.5f) * 1.5f, 12.0f) / L;
+    // #7819: 线段轨迹最小触发位移 (图片UV) — 0.75 texel:
+    // 静止/亚像素抖动不空转 GPU; 任何可感知移动立即整段触发 → 连续无缝
+    const float kMoveSegMinUV = 0.75f / (std::max)(L, 1.0f);
 
     float mu = 0, mv = 0;
     const bool onImage = inside && screenToImageUV(xf, mouseX, mouseY, mu, mv);
@@ -863,7 +885,7 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             s_pendingDrops.end());
     }
 
-    // 鼠标交互: 点击=边沿触发1个落点 (独立); 移动=按距离间距触发轨迹落点 (仅未按下时)
+    // 鼠标交互: 点击=边沿触发1个落点 (独立); 移动=线段轨迹连续触发 (仅未按下时)
     // 点击水波和轨迹水波完全独立: 按住鼠标不产生轨迹水波
     if (onImage && allowNewDrops) {
         if (buttonDown && !s_prevDown) {
@@ -874,19 +896,27 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             s_dropU = smU;
             s_dropV = smV;
         } else if (!buttonDown) {
-            // 轨迹: 仅鼠标未按下时, 按距离间距触发
+            // #7819 轨迹: 像插入水中的棍子划出连续线状 — 上基准点→当前点整段触发
+            // (点到线段 SDF 负高斯一次 pass 覆盖整段, 快速移动不再断点)
             if (s_dropU < 0.0f) {
                 dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move", false);
                 s_dropU = smU;
                 s_dropV = smV;
             } else {
-                // 累积距离: 只在实际触发落点时才更新基准点
-                // 否则慢速移动每帧位移 < dropSpacingUV, 基准点每帧重置 → 永远触发不了
                 float du = smU - s_dropU;
                 float dv = smV - s_dropV;
                 float dist = std::sqrt(du * du + dv * dv);
-                if (dist >= dropSpacingUV) {
-                    dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move", false);
+                // 小位移 (<0.75 texel) 不发 pass — 静止悬停时不空转 GPU;
+                // 位移一超过阈值立即触发线段, 慢速/快速移动都连续无缝
+                if (dist >= kMoveSegMinUV) {
+                    // 跨屏瞬移 (跨屏/跳变>120px 已由 mousesample 跳变重置对齐):
+                    // 不拖长线, 视为新划水起点 (单点起手, 下帧继续线段)
+                    bool jump = dist > dropSpacingUV * 4.0f;
+                    if (jump)
+                        dropAtImageUV(smU, smV, xf.dw, xf.dh, radiusPx * 2.0f, moveStr, "move", false);
+                    else
+                        dropSegAtImageUV(s_dropU, s_dropV, smU, smV, xf.dw, xf.dh,
+                                         radiusPx * 2.0f, moveStr, "move", false);
                     s_dropU = smU;
                     s_dropV = smV;
                 }
