@@ -12,6 +12,9 @@
 #include "image_save.h"
 #include "keybind_system.h"
 #include "log.h"
+#ifdef FCC_USE_DX11
+#include "dx11_context.h" // g_fastRenderMode (#7815)
+#endif
 #include "media_api.h"
 #include "music_control_panel.h"
 #include "photo_editor/editor.h"
@@ -1171,6 +1174,18 @@ static void processKeyboard(double curTime) {
     std::string deferredNav; // "next_image" or "prev_image", 延迟执行
     bool popupClosedThisKey = false; // close_popup是否已处理（防止同键exit重复退出）
     for (auto &action : actions) {
+      // #7815: 快速渲染模式(无GPU/VM)下物理模拟与粒子系统未初始化,
+      // 相关action统一禁用(菜单已同步隐藏)
+#ifdef FCC_USE_DX11
+      if (g_fastRenderMode &&
+          (action == "toggle_overlay" || action == "toggle_softbody" ||
+           action == "toggle_cloth" || action == "toggle_wind" ||
+           action == "toggle_particle_panel" ||
+           action == "edit_curve_physics" ||
+           action == "open_image_physics")) {
+        continue;
+      }
+#endif
       // close_popup: 关闭弹窗（粒子面板），优先于exit处理
       if (action == "close_popup") {
         if (particlePanelOpen && particles::g_particleUI) {

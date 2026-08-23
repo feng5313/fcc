@@ -12,6 +12,9 @@
 #include "image_ops.h"
 #include "image_save.h"
 #include "input_handler.h" // saveVideoFrame
+#ifdef FCC_USE_DX11
+#include "dx11_context.h" // g_fastRenderMode (#7815 快速渲染模式禁用物理/特效菜单)
+#endif
 #include "keybind_system.h"
 #include "log.h"
 #include "media_api.h"
@@ -1695,7 +1698,9 @@ void renderContextMenu() {
     }
 
     // ---- 物理模拟 (视频模式下隐藏) ----
-    if (!isVid) {
+    // #7815: 快速渲染模式(无GPU/VM)下物理模拟(布料/柔体/粒子)与特效编辑
+    // 均不初始化, 相关菜单与按键一并禁用
+    if (!isVid && !g_fastRenderMode) {
     ImGui::Separator();
     if (ImGui::BeginMenu(_("物理模拟"))) {
       // 布料模拟

@@ -15,6 +15,9 @@
 #include "plugins/fcc_plugin_api.h"
 #include "keybind_system.h"
 #include "log.h"
+#ifdef FCC_USE_DX11
+#include "dx11_context.h" // g_fastRenderMode (#7815)
+#endif
 
 #include <imgui.h>
 #include <cmath>
@@ -31,6 +34,13 @@ bool g_airwavePanelJustOpened = false;
 // ============================================================================
 void registerAirwaveKeybinds() {
     auto airwavePanelCb = [](const char* /*actionId*/, void* /*userdata*/) {
+#ifdef FCC_USE_DX11
+        // #7815: 快速渲染模式(无GPU/VM)下声浪物理不初始化, J键禁用
+        if (g_fastRenderMode) {
+            dbgPrint("[声浪] 快速渲染模式: J键已禁用\n");
+            return;
+        }
+#endif
         bool panelOpen = g_config.airwavePanelOpen;
         g_config.airwavePanelOpen = !panelOpen;
         if (!panelOpen)
@@ -52,6 +62,11 @@ void registerAirwaveKeybinds() {
 void drawAirwavePanel() {
     const FccHostApi* s_hostApi = plugins().hostApi();
     if (!s_hostApi) return;
+
+#ifdef FCC_USE_DX11
+    // #7815: 快速渲染模式(无GPU/VM)下声浪物理不初始化, 面板不绘制
+    if (g_fastRenderMode) return;
+#endif
 
     // 面板在音乐模式下显示，或系统音频捕获可用时显示(图片模式)
     bool isMusic = g_viewer.isMusic;
