@@ -4395,7 +4395,7 @@ int main(int argc, char **argv) {
             // 透视: 取所有水波 emitter 的 max(vfxE); 再与面板滑条取 max
             // (旧逻辑 break 首个 emitter → 多 slot 时 UI 改了当前槽但渲染仍读到 vfxE=0)
             if (e.vfxE > rp.perspective) rp.perspective = e.vfxE;
-            if (e.vfxF > 0.01f) rp.waveSpeed = e.vfxF * 5.0f;
+            if (e.vfxF > 0.01f) rp.waveSpeed = e.vfxF * 2.5f; // #7789: 实际波速减半 (原×5.0)
             // 注意: 不 break, 扫完全部 Ripple
           }
         }

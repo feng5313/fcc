@@ -892,11 +892,11 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     s_simAccum += frameDt;
     int steps = 0;
     const int kMaxSteps = 3;
+    // waveSpeed=vfxF*2.5 (#7789: 实际波速减半, 原×5; UI 0~2 → 0~5, 存档常见 0.76→1.9)
     // #1647: 子步上限 9→4 (#7785: 水波硬件耗费 ≤ 落叶)
-    // waveSpeed=vfxF*5 (UI 0~2 → 0~10, 存档常见 0.76→3.8); 原上限 3×9=27 pass/帧,
-    // 60fps 下 1620 pass/s — res=2048 时是 GPU 队列饱和、驱动线程忙等的直接推手。
-    // 限 4: 3×4=12 pass/帧 (720/s), 波速档位顶端(vfxF>0.8)物理速度封顶为 4 texel/步,
-    // 中低档(≤0.8, 绝大多数场景)完全不受影响; 视觉上顶端档传播速度略减, 属速度参数而非质量损失。
+    // 60fps 下原 3×9=27 pass/帧 = 1620 pass/s — res=2048 时是 GPU 队列饱和的直接推手。
+    // 限 4: 3×4=12 pass/帧 (720/s); 减半后 UI 满档 vfxF=2 → waveSpeed=5 > 4 仍会封顶,
+    // 常见档(≤1.6)完全不受影响; 顶端档物理速度封顶 4 texel/步, 属速度参数而非质量损失。
     const int kMaxSubSteps = 4;
     while (s_simAccum >= kSimDt && steps < kMaxSteps) {
         if (s_waveSpeed <= 1.0f) {
