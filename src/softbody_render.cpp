@@ -24,6 +24,8 @@
 #ifdef FCC_USE_DX11
 #include "softbody_gpu.h"
 #include "fx_curve_mask.h"
+// #7806: 快速渲染模式标志 (dx11_context.cpp)
+extern bool g_fastRenderMode;
 #endif
 
 #include "platform_time.h"
@@ -459,6 +461,28 @@ void clearGPUInteraction() { s_interactType = 0; }
 bool checkSoftBodyRebuild() {
   if (!s_initialized)
     initSoftBodyRender();
+
+#ifdef FCC_USE_DX11
+  // #7806: 快速渲染模式(无GPU/VM) — 禁用布料/柔体(软光栅跑不动物理管线)。
+  // 例外: --always-clothes 显式要求布料(尊重用户命令行, 虽然会很卡)。
+  // 清空活动状态+解绑deform buffer → updateSoftBody 主路径因 !active 早退,
+  // renderer 用quad网格平面显示, 切图时无rebuild开销。
+  {
+    static bool s_fastCleared = false;
+    if (g_fastRenderMode && !s_alwaysClothes) {
+      if (!s_fastCleared) {
+        s_fastCleared = true;
+        g_softbody.clear();
+        g_softbody.active = false;
+        s_gpuActive = false;
+        if (render::g_backend)
+          render::g_backend->setDeformBuffer(nullptr, 0);
+        dbgPrint("[布料渲染] 快速渲染模式: 布料/柔体已禁用\n");
+      }
+      return false;
+    }
+  }
+#endif
 
   // sbEnabled只控制布料(曲线), 不控制全图布料
   // sbEnabled=false: 跳过曲线布料, 全图布料照常
@@ -1410,6 +1434,11 @@ bool isFullClothDisplayReady() {
     return false;
 
   // 布料关闭且非 always-clothes：允许平面图
+  // #7806: 快速渲染模式下布料已禁用 → 允许平面图（否则门禁永远hold首帧）
+#ifdef FCC_USE_DX11
+  if (g_fastRenderMode)
+    return true;
+#endif
   const bool wantCloth =
       g_config.clothEnabled || s_clothOverride || s_alwaysClothes;
   if (!wantCloth)

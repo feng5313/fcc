@@ -40,6 +40,12 @@ struct DX11Ctx {
 
 extern DX11Ctx g_dx11;
 
+/// #7806: 快速渲染模式（无GPU/VM软件渲染环境）。
+/// 检测到 Basic Render Driver 时置 true：禁用阴影/布料/柔体/粒子，
+/// 图片用 4 顶点 quad 直接渲染（512² 网格软光栅是最大瓶颈）。
+/// 不写入 g_config（避免持久化污染用户设置），仅运行期生效。
+extern bool g_fastRenderMode;
+
 /// #1650: 检测 VM/软件渲染环境（Hyper-V视频/Basic Render Driver, ven=0x1414）。
 /// 该环境下 DComp 内容不上屏，须降级 HWND 交换链兼容路径。
 /// 结果进程内缓存；不依赖 D3D 设备，可在窗口创建前调用。

@@ -2106,7 +2106,9 @@ int main(int argc, char **argv) {
     // 不再无限重试 — 否则带出厂水面曲线的图(fcc.jpg内嵌元数据)每帧
     // 重新 glfwCreateWindow 失败, 日志刷屏且浪费主线程时间。
     static bool s_glCtxFailed = false;
-    if (s_glCtxFailed) return;
+    // #7806: 快速渲染模式(无GPU/VM) — 粒子系统直接禁用(建了也跑不动,
+    // 且GL在无ICD环境必然失败)。DX11水波依赖粒子系统, shouldRun 自动false。
+    if (s_glCtxFailed || g_fastRenderMode) return;
     if (s_particleInitDone && particles::g_particleUI) {
       if (openPanel) s_partWantPanel.store(true);
       if (wantWater) s_partWantWater.store(true);

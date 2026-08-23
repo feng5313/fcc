@@ -18,6 +18,9 @@
 
 DX11Ctx g_dx11;
 
+// #7806: 快速渲染模式 — 无GPU(VM/BasicRenderDriver)时禁用特效、quad渲染
+bool g_fastRenderMode = false;
+
 // 前向声明: render::s_cursorAlreadyResolved (定义在render_backend_dx11.cpp)
 namespace render { extern bool s_cursorAlreadyResolved; }
 // #7702: 延迟纹理销毁flush(定义在render_backend_dx11.cpp)
@@ -208,6 +211,10 @@ bool dx11Init(HWND hwnd, int w, int h) {
             return false;
         }
         dbgPrint("[DX11] VM/BasicRenderDriver: HWND交换链兼容模式 (%dx%d, 不透明)\n", w, h);
+        // #7806: 软件渲染性能极低 → 快速渲染模式(禁用阴影/布料/柔体/粒子,
+        // 图片用4顶点quad渲染)。仅运行期标志, 不写g_config。
+        g_fastRenderMode = true;
+        dbgPrint("[DX11] 快速渲染模式: 阴影/布料/柔体/粒子已禁用, quad网格渲染\n");
     } else {
         // 正常路径: 合成交换链（关键：PREMULTIPLIED Alpha，DWM 原生合成）
         scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;

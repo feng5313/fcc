@@ -346,6 +346,10 @@ void updateWindowHitRegion() {
         float halfW = g_viewer.baseW * g_viewer.scale * 0.5f;
         float halfH = g_viewer.baseH * g_viewer.scale * 0.5f;
         float shadowPx = g_config.shadowEnabled ? (g_config.shadowBlur + g_config.shadowSpread) : 0.0f;
+#ifdef FCC_USE_DX11
+        // #7806: 快速渲染模式禁用阴影 → 命中区域也不含阴影边距(与渲染一致)
+        if (g_fastRenderMode) shadowPx = 0.0f;
+#endif
         float rad = g_viewer.rotation * 3.14159265f / 180.0f;
         float c = fabsf(cosf(rad)), s = fabsf(sinf(rad));
         float bbHalfW = halfW * c + halfH * s;

@@ -835,6 +835,22 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     float shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
     float shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
 
+    // #7806: 快速渲染模式(无GPU/VM) — 4顶点quad替代512²网格(26万顶点软光栅
+    // 是WARP最大瓶颈), 且禁用阴影。quad无deform buffer绑定, 平面显示图片。
+    extern bool g_fastRenderMode;
+    if (g_fastRenderMode) {
+        shadowPx = 0.0f;  // MVP也不含阴影边距(与禁用阴影一致)
+        buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
+                          v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
+        static render::MeshHandle s_fastQuad = render::INVALID_MESH;
+        if (s_fastQuad == render::INVALID_MESH)
+            s_fastQuad = render::g_backend->createQuadMesh();
+        if (s_fastQuad != render::INVALID_MESH) {
+            render::g_backend->renderMesh(s_fastQuad, renderTex, mvp, 1.0f, 0, 0, 0);
+            return;
+        }
+    }
+
     render::g_backend->renderMesh(g_mesh, renderTex, mvp, 1.0f,
                           shadowPadX, shadowPadY,
                           g_config.shadowEnabled ? g_config.shadowOpacity : 0.0f);
