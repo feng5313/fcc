@@ -96,6 +96,8 @@ vec2 screenGlUvToImageUv(vec2 suv){
 }
 
 // 无网格雨帘: 3x3 邻域软采样 + 大抖动中心, 禁止一格一丝瓷砖感
+// #1643修: 每滴重新随机 — 用滴序号n混入各hash, 同格连续滴的位置/粗细/长度/亮度
+// 全部不同, 消除"同格同丝循环播放"的观感 (仅相位随时间的旧实现=周期重复)
 float rainLayer(vec2 uv, float densX, float densY, float speed, float lean, float thick, float thresh, float seed){
   if(thick < 1e-4 || thresh <= 0.0) return 0.0;
   vec2 u = uv;
@@ -105,20 +107,33 @@ float rainLayer(vec2 uv, float densX, float densY, float speed, float lean, floa
   for(int j=-1;j<=1;j++){
     for(int i=-1;i<=1;i++){
       vec2 gid = floor(g) + vec2(float(i), float(j));
-      float rnd = hash21(gid + seed);
-      if(rnd > thresh) continue;
       vec2 f = g - gid;
-      vec2 ctr = 0.5 + (vec2(hash21(gid+1.7+seed), hash21(gid+4.3+seed)) - 0.5) * 1.15;
-      float tw = thick * (0.55 + 0.7 * hash21(gid + 8.1 + seed));
-      float x = (f.x - ctr.x) / max(tw, 1e-4);
       float ph = hash21(gid + 11.0 + seed);
-      float fall = fract(u.y * (0.35 + 0.9 * densY * 0.02) + uTime * speed * (0.75 + 0.5 * rnd) + ph * 4.7);
-      float len = 0.18 + 0.55 * hash21(gid + 15.0 + seed);
+      float spCell = speed * (0.75 + 0.5 * hash21(gid + seed)); // 格级基准速率
+      float t = u.y * (0.35 + 0.9 * densY * 0.02) + uTime * spCell + ph * 4.7;
+      float n = floor(t);          // 滴序号: 每滴一组全新随机数
+      float fall = fract(t);       // 滴内进度 0→1
+      // 每滴独立存在性: 雨滴节奏不规则 (旧=格子固定出丝, 空间模式永久静止)
+      float rnd = hash21(gid + n * 11.53 + 31.0 + seed);
+      if(rnd > thresh) continue;
+      // 每滴随机: n×互质系数避免与格坐标相关
+      float rA = hash21(gid + n * 7.31 + 1.7 + seed);
+      float rB = hash21(gid + n * 5.17 + 4.3 + seed);
+      float rC = hash21(gid + n * 3.79 + 8.1 + seed);
+      float rD = hash21(gid + n * 9.13 + 15.0 + seed);
+      float rE = hash21(gid + n * 2.41 + 19.0 + seed);
+      // 每滴独立x位置(大幅抖动) + 每滴独立粗细
+      vec2 ctr = 0.5 + (vec2(rA, rB) - 0.5) * 1.15;
+      float tw = thick * (0.55 + 0.7 * rC);
+      float x = (f.x - ctr.x) / max(tw, 1e-4);
+      // 每滴独立长度 + 滴内微速变(头快尾慢的自然感)
+      float len = 0.18 + 0.55 * rD;
+      fall = pow(fall, 1.0 + 0.35 * rE);
       float along = smoothstep(0.0, 0.05, fall) * smoothstep(len, len * 0.55, fall);
       float cellFade = exp(-0.35 * float(i*i + j*j));
       float body = exp(-x * x * 8.5) * along * cellFade;
       float tip = exp(-x * x * 16.0) * exp(-pow((fall - len * 0.85) * 10.0, 2.0)) * cellFade;
-      acc += (body * 0.9 + tip * 0.45) * (0.45 + 0.55 * hash21(gid + 19.0 + seed));
+      acc += (body * 0.9 + tip * 0.45) * (0.45 + 0.55 * hash21(gid + n * 6.47 + 23.0 + seed));
     }
   }
   return acc;

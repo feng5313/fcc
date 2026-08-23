@@ -128,14 +128,16 @@ inline float getDefaultVfxF(ParticleType t) {
 // ============================================================================
 /// 微风系数默认值 (控制微风触发水波的概率/风力叠加)
 inline float getDefaultBreeze(ParticleType t) {
-    (void)t;
-    return 20000.0f; // 所有粒子统一: 受微风影响
+    // #1643: 雨默认不受微风影响 (全屏程序化雨帘自带风向倾斜, 微风叠加反而破坏雨丝形态)
+    if (t == ParticleType::Rain) return 0.0f;
+    return 20000.0f; // 其余粒子统一: 受微风影响
 }
 
 /// 声浪系数默认值 (控制声浪触发水波/风力叠加)
 inline float getDefaultAirwave(ParticleType t) {
-    (void)t;
-    return 15000.0f; // 所有粒子统一: 受声浪影响
+    // #1643: 雨默认不受声浪影响
+    if (t == ParticleType::Rain) return 0.0f;
+    return 15000.0f; // 其余粒子统一: 受声浪影响
 }
 
 /// 像素碰撞默认值

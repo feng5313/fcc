@@ -45,8 +45,8 @@ struct ParticleSettings {
   float paramMass = 1.0f; // 惯性质量 (0=特殊无重力漂浮)
   bool pixelCollision = false;
   // 外部风力叠加系数 (持久化到.fcc.json, 每图片独立)
-  float breezeScale = 0.0f;  // 0=使用全局g_config默认值, >0=图片特定值
-  float airwaveScale = 0.0f; // 0=使用全局g_config默认值, >0=图片特定值
+  float breezeScale = 0.0f;  // 微风→粒子风力倍率 (0=不受微风影响; per-type默认见getDefaultBreeze)
+  float airwaveScale = 0.0f; // 声浪→粒子风力倍率 (0=不受声浪影响; per-type默认见getDefaultAirwave)
   // 粒子发射位置设置
   int emitPositionMode = 0; // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
   float emitPosX = 0.5f;    // 固定位置X (0.0~1.0)

@@ -544,7 +544,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
   case ParticleType::Rain:
     particleCount_ = 64;
     paramEmitRate_ = 40.0f;
-    paramAlpha_ = 0.2f;
+    paramAlpha_ = 0.3f; // #1643: 雨默认不透明度 0.3 (原0.2偏淡)
     emitPositionMode_ = 1; // 顶部
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
