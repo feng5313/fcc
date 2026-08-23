@@ -7,6 +7,8 @@
 // kept in sync with installer's G_F[] extraction manifest). User-generated data
 // (fcc.json settings, .wallpaper backups, scripts.txt, any user files) is kept;
 // the install directory is removed only when it becomes empty.
+// #1648: install dir = uninstall.exe 自身所在目录(#7795 自定义安装目录支持),
+// 不再硬编码 %LOCALAPPDATA%\fcc。
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
@@ -28,19 +30,21 @@ static const wchar_t* AppName(){return IsZh()?L"\u98ce\u5439\u5439":L"Fan See Se
 struct L10n{const wchar_t* zh;const wchar_t* en;};
 static const wchar_t* L(const L10n&s){return IsZh()?s.zh:s.en;}
 static const L10n
-    S_UnConf ={L"\u786e\u5b9a\u8981\u5378\u8f7d\u5417\uff1f\n\n\u5c06\u5220\u9664\u5b89\u88c5\u7684\u7a0b\u5e8f\u6587\u4ef6\u3001\u5feb\u6377\u65b9\u5f0f\u548c\u6587\u4ef6\u5173\u8054\u3002\n\u4e2a\u4eba\u8bbe\u7f6e\u4e0e\u7528\u6237\u6587\u4ef6\u5c06\u4fdd\u7559\u3002",
-                L"Are you sure you want to uninstall?\n\nInstalled program files, shortcuts and file associations will be removed.\nYour settings and personal files will be kept."},
-    S_UnTitle={L"\u5378\u8f7d",  L"Uninstall"},
-    S_UnOK   ={L"\u5df2\u6210\u529f\u5378\u8f7d\u3002", L"has been successfully uninstalled."},
-    S_UnKept ={L"\u90e8\u5206\u7528\u6237\u6587\u4ef6\u4fdd\u7559\u5728\uff1a", L"Some user files were kept in:"};
+    S_UnConf ={L"\u786e\u5b9a\u8981\u5378\u8f7d\u5417\uff1f\n\n\u5c06\u5220\u9664\u5b89\u88c5\u7684\u7a0b\u5e8f\u6587\u4ef6\u3001\u7f13\u5b58\u3001\u5feb\u6377\u65b9\u5f0f\u548c\u6587\u4ef6\u5173\u8054\u3002",
+                L"Are you sure you want to uninstall?\n\nInstalled program files, cache, shortcuts and file associations will be removed."},
+    S_UnTitle={L"\u5378\u8f7d",  L"Uninstall"};
+    // #1648: S_UnOK/S_UnKept 已随"卸载成功提示窗"一并移除(静默卸载)
 
 static const wchar_t* UNK=L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\fcc";
 static const wchar_t* CFGK=L"Software\\fcc";
 
-// === Install manifest: exactly what the installer extracts (keep in sync with installer G_F[]+G_SH[]) ===
+// === Install manifest: exactly what the installer extracts (keep in sync with installer staging) ===
 static const wchar_t* kInstallFiles[]={
-    L"fcc.exe",L"fcc.ico",L"uninstall.exe",
+    // 仅安装程序提取的文件。fcc.json/language.json 等运行期自动生成文件
+    // (含用户配置)一律不删 — #1648: 禁止乱删非安装文件。
+    L"fcc.exe",L"fcc.ico",L"uninstall.exe",L"LICENSE",L"fcc_cli.exe",
     L"plugins\\fcc_mpv_plugin.dll",L"plugins\\libmpv-2.dll",L"plugins\\fcc_lua_plugin.dll",
+    L"plugins\\fcc_webm_plugin.dll",
     L"lua\\explorer.lua",L"lua\\lrc_download.lua",
     // #1632: shaders (安装器 G_SH[] 全量 — 40个文件)
     L"shaders\\dx11\\hold_ps.hlsl",L"shaders\\dx11\\hold_vs.hlsl",
@@ -66,7 +70,7 @@ static const wchar_t* kInstallFiles[]={
 };
 
 // === Path helpers ===
-static std::wstring AppDataDir(){wchar_t p[MAX_PATH];SHGetFolderPathW(0,CSIDL_LOCAL_APPDATA,0,0,p);return std::wstring(p)+L"\\fcc";}
+// #1648: AppDataDir 已移除 — 安装目录 = uninstall.exe 自身所在目录(DoUninstall 内取)
 static std::wstring DesktopDir(){wchar_t p[MAX_PATH];SHGetFolderPathW(0,CSIDL_DESKTOPDIRECTORY,0,0,p);return std::wstring(p);}
 static std::wstring StartMenuDir(){wchar_t p[MAX_PATH];SHGetFolderPathW(0,CSIDL_PROGRAMS,0,0,p);return std::wstring(p)+L"\\fcc";}
 
@@ -81,9 +85,14 @@ static bool RunCmd(const std::wstring&exe,const std::wstring&params){
     WaitForSingleObject(pi.hProcess,120000);
     CloseHandle(pi.hProcess);CloseHandle(pi.hThread);return true;}
 
-// Force-kill all fcc.exe so install files are not locked (including resident instances).
-static void KillFcc(){
+// #1648/#7794: 定向杀【安装目录内】的 fcc.exe(完整路径匹配) —
+// 禁止乱杀其他目录的 fcc.exe(可能是用户正在使用的另一份)。
+static void KillFccInDir(const std::wstring&dir){
     DWORD myPid=GetCurrentProcessId();
+    std::wstring want=dir;
+    while(!want.empty()&&want.back()==L'\\')want.pop_back();
+    if(want.empty())return;
+    for(auto&c:want)if(c>=L'A'&&c<=L'Z')c=(wchar_t)(c-L'A'+L'a');
     for(int attempt=0;attempt<3;attempt++){
         HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
         if(snap==INVALID_HANDLE_VALUE)return;
@@ -92,9 +101,22 @@ static void KillFcc(){
         if(Process32FirstW(snap,&pe)){
             do{
                 if(_wcsicmp(pe.szExeFile,L"fcc.exe")!=0||pe.th32ProcessID==myPid)continue;
-                found=true;
-                HANDLE h=OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE,FALSE,pe.th32ProcessID);
-                if(h){TerminateProcess(h,0);WaitForSingleObject(h,3000);CloseHandle(h);}
+                HANDLE h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_TERMINATE|SYNCHRONIZE,FALSE,pe.th32ProcessID);
+                if(!h)continue;
+                wchar_t path[MAX_PATH]{};
+                DWORD sz=MAX_PATH;
+                std::wstring exeDir;
+                if(QueryFullProcessImageNameW(h,0,path,&sz)){
+                    exeDir=path;
+                    size_t p=exeDir.find_last_of(L'\\');
+                    if(p!=std::wstring::npos)exeDir.resize(p);
+                    for(auto&c:exeDir)if(c>=L'A'&&c<=L'Z')c=(wchar_t)(c-L'A'+L'a');
+                }
+                if(exeDir==want){  // 只杀安装目录内的实例
+                    found=true;
+                    TerminateProcess(h,0);WaitForSingleObject(h,3000);
+                }
+                CloseHandle(h);
             }while(Process32NextW(snap,&pe));
         }
         CloseHandle(snap);
@@ -156,12 +178,15 @@ static bool IsDirEmpty(const std::wstring&d){
 
 // Remove leftover install subdirectories (plugins/lua/shaders) only when empty,
 // then the install root itself only when empty.
-// (.cache/.wallpaper are handled by RmDirR in DoUninstall when appropriate)
+// #1648: 顺序必须【先深层后浅层】(shaders\dx11 先于 shaders) — 若先判
+// shaders 空, 其子目录尚未删, 非空跳过; 子目录删完后不再复查 → 空壳残留。
+// (.cache 由 RmDirR 在 DoUninstall 递归删除)
 static void RemoveEmptyDirs(const std::wstring&dir){
-    static const wchar_t* subdirs[]={L"plugins",L"lua",L"shaders",
-        // #1632: shader 子目录 (MkDirR 创建的嵌套)
+    static const wchar_t* subdirs[]={
+        // #1632: shader 子目录 (MkDirR 创建的嵌套) — 深层在前
         L"shaders\\dx11",L"shaders\\gl",L"shaders\\particle",
-        L"shaders\\render",L"shaders\\ripples",L"shaders\\softbody"};
+        L"shaders\\render",L"shaders\\ripples",L"shaders\\softbody",
+        L"plugins",L"lua",L"shaders"};
     for(const wchar_t* s:subdirs){
         std::wstring d=dir+L"\\"+s;
         if(GetFileAttributesW(d.c_str())!=INVALID_FILE_ATTRIBUTES&&(GetFileAttributesW(d.c_str())&FILE_ATTRIBUTE_DIRECTORY)
@@ -225,6 +250,7 @@ static bool ShouldRestoreDesktopWallpaper(const std::wstring& dir){
 }
 
 // === Cleanup: running from %TEMP%, finish manifest deletion, self-delete on reboot ===
+// #1648: 去除最后的成功提示窗口 — 静默退出。
 static void DoCleanup(const std::wstring&dir){
     // Wait for uninstaller to fully exit and release all file locks
     Sleep(1000);
@@ -232,13 +258,6 @@ static void DoCleanup(const std::wstring&dir){
     DeleteInstallFiles(dir);
     // Drop install dirs only when empty (user files keep them alive on purpose)
     RemoveEmptyDirs(dir);
-    // Show success message (uninstaller itself can't show it because it must exit ASAP)
-    std::wstring an=std::wstring(AppName())+L" "+FCC_APP_VERSION;
-    std::wstring ut=std::wstring(L(S_UnTitle))+L" "+AppName();
-    std::wstring us=an+L" "+L(S_UnOK);
-    if(GetFileAttributesW(dir.c_str())!=INVALID_FILE_ATTRIBUTES)
-        us+=L"\n"+std::wstring(L(S_UnKept))+L"\n"+dir;
-    MessageBoxW(0,us.c_str(),ut.c_str(),MB_OK|MB_ICONINFORMATION);
     // Schedule self for deletion on next reboot
     wchar_t self[MAX_PATH];GetModuleFileNameW(0,self,MAX_PATH);
     MoveFileExW(self,0,MOVEFILE_DELAY_UNTIL_REBOOT);
@@ -246,20 +265,30 @@ static void DoCleanup(const std::wstring&dir){
 }
 
 static bool DoUninstall(){
-    std::wstring dir=AppDataDir(),exe=dir+L"\\fcc.exe";
-    // 0. Kill running fcc.exe first (incl. resident) so files can be deleted
+    // #1648/#7795: 安装目录 = uninstall.exe 自身所在目录(支持自定义安装目录;
+    // 控制面板卸载项的 UninstallString 即安装目录内 uninstall.exe)。
+    wchar_t selfP[MAX_PATH];
+    if(!GetModuleFileNameW(0,selfP,MAX_PATH))return false;
+    std::wstring dir(selfP);
+    size_t lastSlash=dir.find_last_of(L'\\');
+    if(lastSlash==std::wstring::npos)return false;
+    dir.resize(lastSlash);
+    std::wstring exe=dir+L"\\fcc.exe";
+    // 0. Kill running fcc.exe in install dir first (incl. resident) so files can be deleted
+    //    (#7794: 只杀安装目录内的实例, 不碰其他目录的 fcc.exe)
     bool wallpaperOn=ShouldRestoreDesktopWallpaper(dir);
-    KillFcc();
+    KillFccInDir(dir);
     // 0b. Desktop-wallpaper mode was active: restore the previous system wallpaper
     //     (headless path inside fcc.exe), then make sure nothing respawned
     bool wallpaperRestored=false;
     if(wallpaperOn){
         wallpaperRestored=RunCmd(exe,L"--desktop-wallpaper-off");
-        KillFcc();
+        KillFccInDir(dir);
     }
+    (void)wallpaperRestored;  // #1648: .wallpaper 不再删除(只删安装文件+.cache)
     // 1. Unassociate file types
     RunCmd(exe,L"--unassociate_file_types");
-    KillFcc(); // unassociate may briefly spawn fcc.exe
+    KillFccInDir(dir); // unassociate may briefly spawn fcc.exe
     // 2. Delete shortcuts (current name + legacy names incl. initial-version "fcc",
     //    both locales, plus legacy versioned "Name 1.2.3.lnk")
     static const wchar_t* names[]={L"\u98ce\u5439\u5439",L"Fan See See",L"fcc"};
@@ -278,13 +307,11 @@ static bool DoUninstall(){
     // 3. Delete registry entries (uninstall entry + app config: hotkey/assoc-migration state)
     RegDeleteTreeW(HKEY_CURRENT_USER,UNK);
     RegDeleteTreeW(HKEY_CURRENT_USER,CFGK);
-    // 4. Delete installed files ONLY (user data preserved), empty dirs handled by cleanup
+    // 4. Delete installed files ONLY (fcc.json 等运行期生成文件不删),
+    //    empty dirs handled by cleanup
     DeleteInstallFiles(dir,true);
-    // 4b. fcc-managed cache trees (no user data): pre-generated caches are
-    //     disposable. .wallpaper holds the previous-wallpaper backup — remove it
-    //     only when wallpaper restore already ran (backup was consumed), keep it
-    //     otherwise so the user can still recover their original wallpaper file.
-    if(wallpaperRestored)RmDirR(dir+L"\\.wallpaper");
+    // 4b. fcc-managed cache tree (no user data): pre-generated caches are
+    //     disposable → 递归删除 .cache。#1648: 禁止删除任何其他目录/文件。
     RmDirR(dir+L"\\.cache");
     // 5. Copy self to temp and launch cleanup from there
     wchar_t selfPath[MAX_PATH];GetModuleFileNameW(0,selfPath,MAX_PATH);
@@ -317,11 +344,10 @@ int APIENTRY wWinMain(HINSTANCE hI,HINSTANCE,LPWSTR cmd,int){
     std::wstring ut=std::wstring(L(S_UnTitle))+L" "+AppName();
     std::wstring uc=an+L"\n"+L(S_UnConf);
     if(MessageBoxW(0,uc.c_str(),ut.c_str(),MB_YESNO|MB_ICONQUESTION)==IDYES){
-        // Pass app name to cleanup so it can show the success message
         DoUninstall();
         // NOTE: Do NOT show success MessageBox here!
         // The uninstaller process must exit ASAP so cleanup.exe can delete uninstall.exe.
-        // cleanup.exe will show the success message after deletion is confirmed.
+        // (#1648: cleanup 也不再弹窗 — 全程静默)
     }
     return 0;
 }

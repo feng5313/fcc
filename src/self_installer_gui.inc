@@ -28,7 +28,8 @@ struct GuiL10n {
     const char* optCacheTip;
     const char* optAssoc;       // 关联文件类型
     const char* optDesktop;     // 桌面快捷方式
-    const char* optHotkey;      // 截屏热键
+    const char* optDir;         // 安装目录
+    const char* browse;         // 浏览...
     const char* catImage;
     const char* catVideo;
     const char* catMusic;
@@ -52,7 +53,7 @@ static GuiL10n guiL10n() {
         _("预生成缓存（加速首次启动）"),
         _("安装后预编译 HLSL/GL 着色器缓存与粒子贴图缓存"),
         _("关联媒体文件类型"), _("创建桌面快捷方式"),
-        _("注册截屏热键 Ctrl+Alt+X"),
+        _("安装目录"), _("浏览..."),
         _("图片格式"), _("视频格式"), _("音乐格式"),
         _("全选"), _("全不选"), _("安装"), _("取消"),
         _("用户协议"), _("同意并继续"), _("退出"), _("退出"),
@@ -168,7 +169,8 @@ struct InstallOpts {
     bool cache = true;
     bool assoc = true;
     bool desktop = true;
-    bool hotkey = true;
+    // (#7795) 自定义安装目录(UTF-8); 空 = 默认 %LOCALAPPDATA%\fcc
+    std::string customDir;
     // (#7771) 关联选择由 renderFileAssociationSection 即时写注册表,
     // 安装线程从注册表读取并刷新到安装后 exe, 不再单独收集 exts。
 };
@@ -188,8 +190,19 @@ struct InstallState {
 // (#7771) 关联扩展名列表复用 file_association.h 的 getImageExts() 等,
 // 不再自持重复数组。
 
-// 安装目录: %LOCALAPPDATA%\fcc
-static std::wstring installDirW() {
+// 安装目录: 用户自定义(#7795, 优先), 否则 %LOCALAPPDATA%\fcc。
+// 参数 customDir 为 UTF-8(空=默认); 安装线程传启动时选项副本,
+// UI 输入框后续修改不影响进行中的安装。
+static std::wstring installDirW(const std::string& customDir = {}) {
+    if (!customDir.empty()) {
+        fs::path p = fcc::utf8ToPath(customDir);
+        std::error_code ec;
+        // 合法性: 绝对路径且父目录存在(根目录如 D:\ parent 为空 → 已存在)
+        if (p.is_absolute() &&
+            (p.parent_path().empty() || fs::exists(p.parent_path(), ec)))
+            return p.wstring();
+        // 非法输入回退默认(输入框下方有即时校验提示)
+    }
     wchar_t p[MAX_PATH];
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p)))
         return std::wstring(p) + L"\\fcc";
@@ -312,10 +325,10 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     static const char* const kStepAssoc = "关联文件类型";
     static const char* const kStepShortcut = "快捷方式与注册表";
     static const char* const kStepDone = "安装完成！";
-    std::wstring dirW = installDirW();
+    std::wstring dirW = installDirW(o.customDir);  // (#7795) 启动时选项快照
     fs::path dir(dirW);
 
-    // 0. 定向杀旧实例(安装目录内)
+    // 0. 定向杀旧实例(仅安装目录内 — #7794 禁止乱杀其他目录的 fcc.exe)
     killOldInDir(dirW);
 
     // 1. 建目录
@@ -377,8 +390,18 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
     // 4. 关联文件类型: 以安装后 exe 路径重注册当前已关联到 fcc 的扩展名
     //    (#7771: UI 复用设置窗口关联区块即时操作注册表; 此处仅把注册表
     //     中指向 fcc 的关联刷新为安装目录 exe, 保证指向正确新路径)
+    //    #1648(需求1): 取消勾选时安装后不得残留任何 fcc 关联 —
+    //    ① fcc.json 持久化 auto_associate=false(经 --set-auto-associate=0,
+    //     与 fcc 设置保存同源: 键名/合并语义一致, 其他用户设置无损) —
+    //     否则默认 true 会让首启 ensureFileAssociations 全量补全关联
+    //     (即"取消勾选仍被关联"的根因); 勾选时写 true(升级前未勾选、
+    //     本次勾选 → 恢复自动补全)。
+    //    ② 清注册表既有 fcc 关联(含旧版本/向导区块注册到 setup 临时路径
+    //     的残留), 避免出现"关联指向已删除的临时目录"的坏关联。
+    setProg(st, 0.82f, kStepAssoc);
+    runFccExe(dirW,
+              std::wstring(L"--set-auto-associate=") + (o.assoc ? L"1" : L"0"));
     if (o.assoc) {
-        setProg(st, 0.82f, kStepAssoc);
         // 从注册表收集当前关联到 fcc 的扩展名(与 isExtAssociatedWithFcc 同判定)
         std::string list;
         for (const std::string& ext : getAllSupportedExts()) {
@@ -392,20 +415,13 @@ static void installThread(InstallOpts o, InstallState* stPtr) {
             for (char c : list) wlist += (wchar_t)(unsigned char)c;
             runFccExe(dirW, L"--associate_file_types=" + wlist);
         }
+    } else {
+        runFccExe(dirW, L"--unassociate_file_types");
     }
 
-    // 5. 热键注册表 + 快捷方式 + 卸载注册表
+    // 5. 快捷方式 + 卸载注册表(#1648: 截屏热键选项已删除, 不再写
+    //    Software\fcc 热键注册表 — 热键默认配置由 fcc 首启自身处理)
     setProg(st, 0.90f, kStepShortcut);
-    if (o.hotkey) {
-        HKEY hk;
-        RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\fcc", 0, nullptr, 0,
-                        KEY_WRITE, nullptr, &hk, nullptr);
-        DWORD vk = 0x58, mods = 0x03, en = 1;
-        RegSetValueExW(hk, L"ScreenshotHotkeyVk", 0, REG_DWORD, (BYTE*)&vk, 4);
-        RegSetValueExW(hk, L"ScreenshotHotkeyMods", 0, REG_DWORD, (BYTE*)&mods, 4);
-        RegSetValueExW(hk, L"ScreenshotEnabled", 0, REG_DWORD, (BYTE*)&en, 4);
-        RegCloseKey(hk);
-    }
     {
         // 图标: 优先安装目录 fcc.ico, 不存在则用 fcc.exe
         std::wstring ico = dirW + L"\\fcc.ico";
@@ -585,7 +601,7 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     // 上限屏幕。宽了关联区块每行扩展名翻倍 → 行数减半 → 选项页高度自然减半。
     float maxTextW = 0;
     for (const char* t : {L.licTitle, L.optCache, L.optAssoc, L.optDesktop,
-                          L.optHotkey, L.btnInstall, L.btnCancel, L.licAgree,
+                          L.optDir, L.btnInstall, L.btnCancel, L.licAgree,
                           L.installing}) {
         float w = ImGui::CalcTextSize(t).x;
         if (w > maxTextW) maxTextW = w;
@@ -613,7 +629,11 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
                              st.ItemSpacing.y /*"文件关联"标题*/ + dpii(16) /*余量*/
                        : 0;
     float phOpts = titleH + st.WindowPadding.y * 2.0f +
-                   4 * (cbH + st.ItemSpacing.y) /*4个checkbox*/ +
+                   3 * (cbH + st.ItemSpacing.y) /*3个checkbox*/ +
+                   (st.ItemSpacing.y + st.FramePadding.y * 2.0f /*Separator*/ +
+                    fontH + st.ItemSpacing.y /*安装目录标题*/ +
+                    cbH + st.ItemSpacing.y /*输入行*/ +
+                    fontH + st.ItemSpacing.y /*路径校验提示行(常驻防跳变)*/) +
                    (g_opts.assoc ? st.ItemSpacing.y + assocH : 0) +
                    btnH0 /*按钮行*/;
     float phMid = titleH + st.WindowPadding.y * 2.0f + fontH + st.ItemSpacing.y +
@@ -721,7 +741,72 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L.optCacheTip);
         ImGui::Checkbox(L.optAssoc, &g_opts.assoc);
         ImGui::Checkbox(L.optDesktop, &g_opts.desktop);
-        ImGui::Checkbox(L.optHotkey, &g_opts.hotkey);
+
+        // ---- 安装目录(#7795): 输入框 + 浏览按钮 ----
+        ImGui::Separator();
+        ImGui::TextUnformatted(L.optDir);
+        {
+            float btnH2 = ImGui::GetFrameHeight();
+            float wBrowse = ImGui::CalcTextSize(L.browse).x +
+                            st.FramePadding.x * 2.0f + dpii(16);
+            float inputW = ImGui::GetContentRegionAvail().x - wBrowse -
+                           st.ItemSpacing.x;
+            static char s_dirBuf[1024];
+            if (s_dirBuf[0] == '\0') {
+                std::wstring def = installDirW();
+                std::string u8 = fcc::pathToUtf8(fs::path(def));
+                snprintf(s_dirBuf, sizeof(s_dirBuf), "%s", u8.c_str());
+            }
+            ImGui::SetNextItemWidth(inputW);
+            ImGui::InputText("###installdir", s_dirBuf, sizeof(s_dirBuf));
+            bool dirOk = true;
+            {
+                fs::path ip = fcc::utf8ToPath(s_dirBuf);
+                std::error_code ec2;
+                // 合法: 绝对路径且父目录存在(根目录如 D:\ parent 为空 → 视为存在)
+                if (!ip.empty() && !ip.is_absolute()) dirOk = false;
+                if (dirOk && !ip.empty() && !ip.parent_path().empty() &&
+                    !fs::exists(ip.parent_path(), ec2))
+                    dirOk = false;
+            }
+            ImGui::SameLine();
+            if (!dirOk && s_dirBuf[0])
+                ImGui::TextDisabled("%s", _("路径无效，将使用默认目录"));
+            if (ImGui::Button(L.browse, ImVec2(wBrowse, btnH2))) {
+                // IFileDialog FOS_PICKFOLDERS 选目录(现代 Vista+ 方式)
+                // COM: S_FALSE=线程已初始化(同样需配对Uninit);
+                //      RPC_E_CHANGED_MODE=已按其他模式初始化 → 跳过Uninit
+                HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                bool needUninit = SUCCEEDED(hrCo);
+                IFileOpenDialog* fd = nullptr;
+                if (SUCCEEDED(CoCreateInstance(
+                        CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                        IID_PPV_ARGS(&fd)))) {
+                    DWORD opts = 0;
+                    fd->GetOptions(&opts);
+                    fd->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                                          FOS_PATHMUSTEXIST);
+                    if (SUCCEEDED(fd->Show(g_hwnd))) {
+                        IShellItem* sel = nullptr;
+                        if (SUCCEEDED(fd->GetResult(&sel)) && sel) {
+                            PWSTR p = nullptr;
+                            if (SUCCEEDED(sel->GetDisplayName(
+                                    SIGDN_FILESYSPATH, &p)) && p) {
+                                std::string u8 = fcc::pathToUtf8(fs::path(p));
+                                snprintf(s_dirBuf, sizeof(s_dirBuf), "%s",
+                                         u8.c_str());
+                                CoTaskMemFree(p);
+                            }
+                            sel->Release();
+                        }
+                    }
+                    fd->Release();
+                }
+                if (needUninit) CoUninitialize();
+            }
+            // 输入框内容 → 安装选项(空=默认; 无效路径由 installDirW 回退)
+            g_opts.customDir = s_dirBuf;
+        }
 
         // ---- 文件关联: 复用设置窗口关联区块(#7771) ----
         // renderFileAssociationSection 首行是 SameLine(0,20) 的"自动"checkbox,

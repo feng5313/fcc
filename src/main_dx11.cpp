@@ -1407,6 +1407,42 @@ int main(int argc, char **argv) {
   }
 
 #ifdef _WIN32
+  // 安装器使用(#1648): 写 fcc.json 的 association.auto_associate 后退出。
+  // --set-auto-associate=0 → 安装时未勾选"关联文件类型": 关闭自动关联并
+  // 清 associate_* 标志(首启 ensureFileAssociations 不再补全 — 修复
+  // "取消勾选后仍被关联"); =1 → 恢复自动关联。
+  // 经 fcc 自身 settingsInit/settingsSaveNow 处理: 与 fcc.json 键名/合并
+  // 语义完全一致, 既有其他用户设置无损保留。
+  for (int i = 1; i < argc; i++) {
+    if (strncmp(argv[i], "--set-auto-associate=", 21) != 0)
+      continue;
+    bool enable = atoi(argv[i] + 21) != 0;
+    wchar_t exePathBufW[MAX_PATH];
+    if (GetModuleFileNameW(nullptr, exePathBufW, MAX_PATH) > 0) {
+      fs::path exeDirPathW(exePathBufW);
+      exeDirPathW = exeDirPathW.parent_path();
+      std::wstring ws = exeDirPathW.wstring();
+      int len = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, nullptr, 0,
+                                    nullptr, nullptr);
+      if (len > 0) {
+        std::string exeDir(len - 1, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), -1, exeDir.data(), len,
+                            nullptr, nullptr);
+        settingsInit(exeDir);
+        g_config.autoAssociate = enable;
+        if (!enable) {
+          g_config.associateImages = false;
+          g_config.associateVideos = false;
+          g_config.associateMusic = false;
+        }
+        settingsSaveNow();
+      }
+    }
+    fccForceExitNow(0);
+  }
+#endif
+
+#ifdef _WIN32
   // 卸载时使用: 恢复原系统壁纸并关闭桌面背景模式（卸载器调用，无 UI）
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--desktop-wallpaper-off") != 0)
