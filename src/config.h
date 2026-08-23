@@ -43,6 +43,9 @@ struct FccConfig {
   //   1 = 帧率上限180 (vsync=false, maxFps=180) FPS蓝色
   //   2 = 无限制   (vsync=false, maxFps=200)  FPS橙色
   int fpsMode = 1;
+  // #7822: 特效级别 (信息栏开关, 持久化)
+  //   0=无(特效全禁) 1=低 2=中 3=高(全开) 4=自动(帧率驱动, 默认)
+  int fxQuality = 4;
   // 以下字段由 fpsMode 派生，不再独立持久化（保留供设置面板兼容）
   bool vsync = false;             // 垂直同步（由 fpsMode 派生）
   int maxFps = 180;               // 最大帧率（由 fpsMode 派生）

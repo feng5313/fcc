@@ -348,6 +348,16 @@ void I18n::initDefaults() {
     t["滚轮切换"] = "Wheel: Switch";
     t["顶置: 开"] = "Topmost: On";
     t["顶置: 关"] = "Topmost: Off";
+    // #7822 特效级别开关 (完整键, 避免与均衡器"中"=C等裸键冲突)
+    t["特效:无"] = "FX:None";
+    t["特效:低"] = "FX:Low";
+    t["特效:中"] = "FX:Mid";
+    t["特效:高"] = "FX:High";
+    t["特效:自动"] = "FX:Auto";
+    t["当前:高"] = "Current: High";
+    t["当前:中"] = "Current: Mid";
+    t["当前:低"] = "Current: Low";
+    t["当前:无"] = "Current: None";
     // Common UI
     t["设置"] = "Settings";
     t["关闭"] = "Close";
@@ -1724,6 +1734,16 @@ void I18n::initDefaults() {
     t["滚轮切换"] = "ホイール: 切替";
     t["顶置: 开"] = "最前面: オン";
     t["顶置: 关"] = "最前面: オフ";
+    // #7822 特效级别开关
+    t["特效:无"] = "エフェクト:なし";
+    t["特效:低"] = "エフェクト:低";
+    t["特效:中"] = "エフェクト:中";
+    t["特效:高"] = "エフェクト:高";
+    t["特效:自动"] = "エフェクト:自動";
+    t["当前:高"] = "現在: 高";
+    t["当前:中"] = "現在: 中";
+    t["当前:低"] = "現在: 低";
+    t["当前:无"] = "現在: なし";
     t["设置"] = "設定";
     t["关闭"] = "閉じる";
     t["语言"] = "言語";
@@ -3311,6 +3331,16 @@ void I18n::initDefaults() {
     t["滚轮切换"] = "Molette: Commuter";
     t["顶置: 开"] = "Premier plan: Activé";
     t["顶置: 关"] = "Premier plan: Désactivé";
+    // #7822 特效级别开关
+    t["特效:无"] = "Effets : Aucun";
+    t["特效:低"] = "Effets : Bas";
+    t["特效:中"] = "Effets : Moyen";
+    t["特效:高"] = "Effets : Haut";
+    t["特效:自动"] = "Effets : Auto";
+    t["当前:高"] = "Actuel : Haut";
+    t["当前:中"] = "Actuel : Moyen";
+    t["当前:低"] = "Actuel : Bas";
+    t["当前:无"] = "Actuel : Aucun";
     t["滚轮缩放"] = "Molette: Zoom";
     t["滚轮步进"] = "Pas molette";
     t["点击阈值(ms)"] = "Seuil clic(ms)";
@@ -4627,6 +4657,16 @@ void I18n::initDefaults() {
     t["滚轮切换"] = "Rad: Wechseln";
     t["顶置: 开"] = "Oben: Ein";
     t["顶置: 关"] = "Oben: Aus";
+    // #7822 特效级别开关
+    t["特效:无"] = "Effekte: Aus";
+    t["特效:低"] = "Effekte: Niedrig";
+    t["特效:中"] = "Effekte: Mittel";
+    t["特效:高"] = "Effekte: Hoch";
+    t["特效:自动"] = "Effekte: Auto";
+    t["当前:高"] = "Aktuell: Hoch";
+    t["当前:中"] = "Aktuell: Mittel";
+    t["当前:低"] = "Aktuell: Niedrig";
+    t["当前:无"] = "Aktuell: Aus";
     t["滚轮缩放"] = "Rad: Zoom";
     t["滚轮步进"] = "Rad-Schritt";
     t["点击阈值(ms)"] = "Klick-Schwelle(ms)";
@@ -5943,6 +5983,16 @@ void I18n::initDefaults() {
     t["滚轮切换"] = "Rueda: Cambiar";
     t["顶置: 开"] = "Fijo: Sí";
     t["顶置: 关"] = "Fijo: No";
+    // #7822 特效级别开关
+    t["特效:无"] = "Efectos: Ninguno";
+    t["特效:低"] = "Efectos: Bajo";
+    t["特效:中"] = "Efectos: Medio";
+    t["特效:高"] = "Efectos: Alto";
+    t["特效:自动"] = "Efectos: Auto";
+    t["当前:高"] = "Actual: Alto";
+    t["当前:中"] = "Actual: Medio";
+    t["当前:低"] = "Actual: Bajo";
+    t["当前:无"] = "Actual: Ninguno";
     t["滚轮缩放"] = "Rueda: Zoom";
     t["滚轮步进"] = "Paso rueda";
     t["点击阈值(ms)"] = "Umbral clic(ms)";

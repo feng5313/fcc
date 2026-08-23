@@ -1769,6 +1769,10 @@ int main(int argc, char **argv) {
     exeDirPathW = exeDirPathW.parent_path();
     settingsInit(pathToUtf8(exeDirPathW));
   }
+  // #7822: 应用持久化的特效级别(默认自动; 固定档立即生效)。
+  // 必须在 settingsInit 之后 — fxQuality 从 fcc.json 加载。
+  dbgPrint("[自适应画质] 启动档位=%d (fx_quality)\n", g_config.fxQuality);
+  aq::setMode(g_config.fxQuality);
 
 #ifdef _WIN32
   // ---- 截屏全局热键注册（配置已加载） ----
@@ -3097,7 +3101,9 @@ int main(int argc, char **argv) {
         kickParticleInitAsync(openPanel, wantWater);
       }
       g_curStageStr = "pumpParticle";
-      pumpParticleAsync();
+      // #7822: 特效级别=无 — 粒子更新也停(渲染门禁已挡, 零GPU开销)
+      if (!aq::effectsDisabled())
+          pumpParticleAsync();
       g_curStageStr = "pre2";
 
       // 延迟视频初始化（等待MPV插件异步加载完成）
@@ -4837,6 +4843,78 @@ int main(int argc, char **argv) {
           float ab = particles::g_particleSystem->envAmbientB();
           rp.ambientLum = 0.299f * ar + 0.587f * ag + 0.114f * ab;
         }
+        // #1652 风生微波: 环境风(风力/风向/湍流) + 微风 + 声浪 合成 → 定向毛细波
+        // 通道量级各异: 面板风 0~30 m/s; 微风 ~0.1N; 声浪 ~1e-4N
+        // (softbody/airwave 各自衰减包络), 分别归一后矢量叠加, 微波幅值 tanh 饱和
+        {
+          float wx = 0.0f, wy = 0.0f;   // 合成风矢量 (图片UV空间: +u=右, +v=下)
+          float effTurb = 0.0f;         // 合成湍流 (面板湍流 + 微风/声浪贡献)
+          bool hasWind = false;
+          // 1) 面板环境风: ParticleUI windDirection_/windStrength_ (每帧写入 env.windBase*)
+          if (particles::g_particleSystem) {
+            const auto& env = particles::g_particleSystem->getEnvironment();
+            if (env.windBaseX != 0.0f || env.windBaseY != 0.0f) {
+              // env 世界 +Y=上; 图片UV +v=下 → Y 取反
+              wx += env.windBaseX;
+              wy += -env.windBaseY;
+              hasWind = true;
+            }
+            effTurb = env.windTurbulence;
+          }
+          // 2) 微风 (breeze): 量级 ~0.1N → ×10 归一后 tanh; 按 微风系数 影响强度
+          // 3) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 按 声浪系数 影响强度;
+          //    同时作为阵风 gustAmp → 波浪移动加速+幅度增强 (#7824)
+          {
+            float bx = getBreezeForceX(), by = getBreezeForceY();
+            float ax = getDirectWindForceX() + getClothWindForceX();
+            float ay = getDirectWindForceY() + getClothWindForceY();
+            // 微风/声浪系数 (0=不受影响): rippleWindScale 已取水波 slot 值
+            // 量级换算: breezeScale/80000, airwaveScale/30000 → 0~1 档位
+            float brScale = (rippleBreeze > 0.0f) ? (rippleBreeze / 80000.0f) : 0.0f;
+            if (brScale > 1.0f) brScale = 1.0f;
+            float awScale = (rippleAirwave > 0.0f) ? (rippleAirwave / 30000.0f) : 0.0f;
+            if (awScale > 1.0f) awScale = 1.0f;
+            if (brScale > 1e-4f) {
+              // 微风力 (~0.1N) → 顺风分量
+              // 注: getBreezeForce 为物理空间 (+Y=下), 与图片UV (+v=下) 同向, 不翻转
+              float bMag = sqrtf(bx * bx + by * by);
+              float bNorm = tanhf(bMag * 10.0f) * brScale; // 0~1 饱和
+              if (bMag > 1e-7f) {
+                wx += (bx / bMag) * bNorm * 8.0f; // 微风满档 ≈ 面板风 8m/s
+                wy += (by / bMag) * bNorm * 8.0f;
+                hasWind = true;
+              }
+              // 微风脉动本身含湍流性 (随机方向+包络) → 增加区域不均匀
+              effTurb = (std::max)(effTurb, 0.35f * bNorm);
+            }
+            if (awScale > 1e-4f) {
+              // 声浪力: 物理空间 (+Y=下), 不翻转
+              float aMag = sqrtf(ax * ax + ay * ay);
+              float aNorm = tanhf(aMag * 2.5f) * awScale; // 0~1 饱和
+              if (aMag > 1e-7f) {
+                wx += (ax / aMag) * aNorm * 10.0f; // 声浪满档 ≈ 面板风 10m/s
+                wy += (ay / aMag) * aNorm * 10.0f;
+                hasWind = true;
+              }
+              // 声浪阵风: 更明显的波浪移动 (gust 加速相位 + 增幅)
+              rp.gustAmp = 1.5f * aNorm;
+              effTurb = (std::max)(effTurb, 0.5f * aNorm);
+            }
+          }
+          // 合成: 风速 → 微波幅值 (tanh 饱和 0~0.9 满幅); 湍流调幅 0~2
+          // #7831 幅值校准: offset≈1 与交互波同级 (折射=perturbance*offset)
+          // U=2→0.39 明显, U=5→0.78 强, U=20→0.9 巨浪 (波长同步拉长, shader 内)
+          if (hasWind) {
+            float wlen = sqrtf(wx * wx + wy * wy);
+            if (wlen > 1e-6f) {
+              rp.windDirX = wx / wlen;
+              rp.windDirY = wy / wlen;
+              rp.windAmp = 0.9f * tanhf(0.25f * wlen);
+            }
+          }
+          if (effTurb > 2.0f) effTurb = 2.0f;
+          rp.windTurb = effTurb;
+        }
         dx11ripples::frame(mx, my, inside, down, rp);
       }
       tMesh = platformGetTime() - t3DStart;
@@ -4850,9 +4928,24 @@ int main(int argc, char **argv) {
       static int s_particleBufSize = 0;
       static bool s_particleUseInteropFlip = false;
       static int s_overlayX = 0, s_overlayY = 0, s_overlayW = 0, s_overlayH = 0;
+      // #7822: 特效级别=无 — 粒子渲染全跳过; 但需在GL ctx内执行一次 killAll
+      // (清空活跃粒子+清掉 overlay 纹理, 否则残影冻结在屏上)
+      if (aq::effectsDisabled() && s_particleInitDone && glParticleCtx &&
+          particles::g_particleSystem && s_particleTex) {
+        glfwMakeContextCurrent(glParticleCtx);
+        particles::g_particleSystem->killAllParticles();
+        glfwMakeContextCurrent(nullptr);
+        if (s_particleTex && s_particleTex != s_particleInterop.dxTexId)
+          dx11DestroyTexture(s_particleTex);
+        s_particleTex = 0;
+        s_particleTexW = 0;
+        s_particleTexH = 0;
+        s_particleBufSize = 0;
+      }
       if (contentReady && s_particleInitDone && s_partFinishStage >= 4 &&
           particles::g_particleUI && glParticleCtx &&
-          particles::g_particleUI->isActive()) {
+          particles::g_particleUI->isActive() &&
+          !aq::effectsDisabled()) { // #7822 特效级别=无: 粒子渲染全跳过
         int particleW = g_dx11.width;
         int particleH = g_dx11.height;
         if (particleW < 1) particleW = 1;

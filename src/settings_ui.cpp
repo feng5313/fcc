@@ -260,6 +260,7 @@ static json configToJson() {
   // Window
   j["window"]["always_on_top"] = g_config.alwaysOnTop;
   j["window"]["fps_mode"] = g_config.fpsMode;
+  j["window"]["fx_quality"] = g_config.fxQuality; // #7822 特效级别
   j["window"]["cursor_hide_delay"] = g_config.cursorHideDelay;
   j["window"]["settings_width"] = g_config.settingsWindowWidth;
   j["window"]["settings_height"] = g_config.settingsWindowHeight;
@@ -565,6 +566,12 @@ static void jsonToConfig(const json &j) {
   }
   g_config.cursorHideDelay =
       get("window", "cursor_hide_delay", g_config.cursorHideDelay);
+  // #7822: 特效级别 (0=无 1=低 2=中 3=高 4=自动, 默认自动)
+  {
+      int fq = get("window", "fx_quality", g_config.fxQuality);
+      if (fq < 0 || fq > 4) fq = 4;
+      g_config.fxQuality = fq;
+  }
   g_config.settingsWindowWidth =
       get("window", "settings_width", g_config.settingsWindowWidth);
   g_config.settingsWindowHeight =

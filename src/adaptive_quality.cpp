@@ -21,8 +21,28 @@
 #include <cmath>
 #include <unordered_map>
 
+// #7822: 简单时间源(模式切换日志用, 不做帧率决策)
+static double platformTimeNow();
+
 #ifdef _WIN32
 #include "photo_editor/editor.h" // isEditorActive
+#include <windows.h>
+static double platformTimeNow() {
+    static LARGE_INTEGER freq = {}, start = {};
+    if (!freq.QuadPart) {
+        QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&start);
+    }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return (double)(now.QuadPart - start.QuadPart) / (double)freq.QuadPart;
+}
+#else
+#include <chrono>
+static double platformTimeNow() {
+    using namespace std::chrono;
+    return duration_cast<duration<double>>(steady_clock::now().time_since_epoch()).count();
+}
 #endif
 
 namespace aq {
@@ -49,22 +69,19 @@ int s_level = 0;
 int s_particleLevel = 0; // 0=全量 1=÷2 2=÷4 3=÷8
 MeshDivHook s_meshHook = nullptr;
 
+// #7822: 特效级别模式 (None/Low/Mid/High/Auto)
+int s_mode = (int)Mode::Auto;
+
 // 原始值记录(首次降级时抓取, 恢复精确还原)
 int s_origClothDiv = 0;
 int s_origSbDiv = 0;
 std::unordered_map<int, int> s_origMaxParticles; // emitterId → 原始 maxParticles
 
 // ── 粒子降级 ────────────────────────────────────────────────────────────
-// 面板开着时 particle_ui.renderUI 每帧用 particleCount_ 覆盖写 maxParticles,
-// 直接改 emitter 会被面板覆盖 → 面板可见时跳过粒子档位。
-bool particlePanelVisible() {
-    return particles::g_particleUI && particles::g_particleUI->isUIVisible();
-}
-
 void applyParticleLevel(int pl) {
     if (pl == s_particleLevel) return;
     auto *ps = particles::g_particleSystem;
-    if (!ps) { s_particleLevel = pl; return; }
+    if (!ps) { s_particleLevel = pl; return; } // 未就绪: 记目标档(tick重试)
 
     if (pl > s_particleLevel && s_particleLevel == 0) {
         // 首次降级: 记录原始值
@@ -73,16 +90,31 @@ void applyParticleLevel(int pl) {
             s_origMaxParticles[i] = ps->getEmitter(i).maxParticles;
     }
     static const float kMul[4] = {1.0f, 0.5f, 0.25f, 0.125f};
-    if (!particlePanelVisible()) {
-        for (int i = 0; i < ps->getEmitterCount(); i++) {
-            auto it = s_origMaxParticles.find(i);
-            int orig = (it != s_origMaxParticles.end()) ? it->second
-                                                        : ps->getEmitter(i).maxParticles;
-            int want = std::max((int)std::lround(orig * kMul[pl]), 3);
-            ps->getEmitter(i).maxParticles = want;
-        }
+    // #7822: 粒子面板开着时也写入 — 用户拖"最大粒子数"滑条会覆盖当前值
+    // (覆盖的是面板的粒子数, 属用户意图; 下次切档重新应用档位值)
+    for (int i = 0; i < ps->getEmitterCount(); i++) {
+        auto it = s_origMaxParticles.find(i);
+        int orig = (it != s_origMaxParticles.end()) ? it->second
+                                                    : ps->getEmitter(i).maxParticles;
+        int want = std::max((int)std::lround(orig * kMul[pl]), 3);
+        ps->getEmitter(i).maxParticles = want;
     }
     s_particleLevel = pl;
+}
+
+// #7822: 粒子系统延迟就绪时的档位重应用。
+// setMode 可能早于粒子系统初始化(启动时应用持久化档位) —
+// ps 为 null 时 applyParticleLevel 只记了目标档; tick 里发现
+// 粒子系统已就绪(emitter>0)但 orig 表为空(说明从未成功记录)则重应用一次。
+void reapplyParticleLevelIfNeeded() {
+    if (s_particleLevel == 0) return; // 全量档无需处理
+    auto *ps = particles::g_particleSystem;
+    if (!ps || ps->getEmitterCount() == 0) return;
+    if (!s_origMaxParticles.empty()) return; // 已成功应用过
+    int target = s_particleLevel;
+    s_particleLevel = 0;         // 重置为"全量"基准
+    applyParticleLevel(target);  // 记录 orig + 应用目标档
+    dbgPrint("[自适应画质] 粒子系统就绪: 重应用粒子档位 %d/4\n", target);
 }
 
 // ── 水波分辨率档位 ──────────────────────────────────────────────────────
@@ -91,6 +123,9 @@ int s_rippleCap = 0;
 
 // ── 网格密度档位 ────────────────────────────────────────────────────────
 // 布料(全图布料 sbClothMeshDivisions, 最低16) / 柔体(sbMeshDivisions, 最低32)
+// #7822: setSbDiv 同时记录 s_pendingSbMeshDiv — meshHook 未就绪时
+// (setMode 早于渲染后端初始化), checkSoftBodyRebuild 按 pending 重建 g_mesh。
+int s_pendingSbMeshDiv = 0;
 void setClothDiv(int div) {
     int d = std::max(div, 16);
     if (g_config.sbClothMeshDivisions != d) g_config.sbClothMeshDivisions = d; // 触发rebuild快照
@@ -99,12 +134,14 @@ void setSbDiv(int div) {
     int d = std::max(div, 32);
     if (g_config.sbMeshDivisions != d) {
         g_config.sbMeshDivisions = d; // rebuild 用
-        if (s_meshHook) s_meshHook(d); // 渲染网格同步重建
+        s_pendingSbMeshDiv = d;
+        if (s_meshHook) s_meshHook(d); // 渲染网格同步重建(hook未就绪则靠pending)
     }
 }
 
 // ── 幂等应用档位 ────────────────────────────────────────────────────────
-void applyLevel(int lv, double now) {
+// force=true: 直接设置目标档(固定档位切换用); false: 常规升降档
+void applyLevelEx(int lv, double now, bool force) {
     lv = std::clamp(lv, 0, kMaxLevel);
     if (lv == s_level) return;
     int prev = s_level;
@@ -148,6 +185,49 @@ void applyLevel(int lv, double now) {
              now);
 }
 
+void applyLevel(int lv, double now) { applyLevelEx(lv, now, false); }
+
+// #7822: 固定档位直接参数化 — 粒子倍率/水波cap/布料div/柔体div
+//   低  = 粒子×1/8(最低3) 水波256 布料16 柔体32 阴影off
+//   中  = 粒子×1/2(最低3) 水波512 布料÷2  柔体÷2  阴影off
+//   高  = 全开(原始值)
+// (#7828: 低×1/8 / 中×1/2 / 高×1 — 粒子数量明显区分)
+void applyModeProfile() {
+    double t = platformTimeNow();
+    auto *ui = particles::g_particleUI;
+    switch ((Mode)s_mode) {
+        case Mode::None:
+            // 特效全禁: 粒子渲染/更新/水波/布料柔体由 effectsDisabled() 旁路
+            if (s_level != 0) applyLevelEx(0, t, true);
+            // 清空全部活跃粒子(下一帧GL context内执行)
+            if (ui) ui->requestKillAll();
+            break;
+        case Mode::Low:
+            applyLevelEx(12, t, true); // 阴影off 粒子×1/8 水波256 布料16 柔体32
+            break;
+        case Mode::Mid:
+            // L2 = 阴影off+粒子×1/2; 再单独覆盖水波512/布料÷2/柔体÷2
+            applyLevelEx(2, t, true);
+            if (s_origClothDiv == 0) s_origClothDiv = g_config.sbClothMeshDivisions;
+            if (s_origSbDiv == 0) s_origSbDiv = g_config.sbMeshDivisions;
+            setClothDiv(s_origClothDiv >> 1);
+            setSbDiv(s_origSbDiv >> 1);
+            s_rippleCap = 512;
+            dbgPrint("[自适应画质] 特效:中 (阴影=off 粒子=×1/2 水波cap=512 布料div=%d 柔体div=%d)\n",
+                     g_config.sbClothMeshDivisions, g_config.sbMeshDivisions);
+            break;
+        case Mode::High:
+            applyLevelEx(0, t, true); // 全开=还原原始值(粒子×1)
+            break;
+        case Mode::Auto:
+            // 还原全开基线, 由 tick 重新评估(EMA已有数据, 冷却后开始调整)
+            applyLevelEx(0, t, true);
+            s_lastDegradeT = -1e9;
+            s_lastRecoverT = -1e9;
+            break;
+    }
+}
+
 } // namespace
 
 // ============================================================================
@@ -166,12 +246,36 @@ void init(double targetFps, bool stressTest) {
     s_emaFrameMs = s_targetFrameMs; // 从目标值起步, 避免启动期误判
     dbgPrint("[自适应画质] 启用 目标=%.0ffps%s\n",
              1000.0 / s_targetFrameMs, s_stress ? " (压测模式)" : "");
+    applyModeProfile(); // #7822: 持久化的模式立即生效
 }
 
-bool shadowOff() { return s_shadowOff; }
-int rippleResCap() { return s_rippleCap; }
+bool shadowOff() {
+    // #7822: 无档=特效全禁(含阴影); 其余按级别
+    if ((Mode)s_mode == Mode::None) return true;
+    return s_shadowOff;
+}
+int rippleResCap() {
+    if ((Mode)s_mode == Mode::None) return 64; // 最低(实际不跑: shouldRun已旁路)
+    return s_rippleCap;
+}
 bool active() { return s_level > 0; }
+bool effectsDisabled() { return (Mode)s_mode == Mode::None; }
+int mode() { return s_mode; }
+int currentLevel() {
+    if ((Mode)s_mode == Mode::None) return kMaxLevel;
+    return s_level;
+}
+float emaFrameMs() { return (float)s_emaFrameMs; }
 void setMeshDivHook(MeshDivHook hook) { s_meshHook = hook; }
+
+void setMode(int m) {
+    if (m < 0 || m > (int)Mode::Auto) m = (int)Mode::Auto;
+    if (m == s_mode) return;
+    s_mode = m;
+    static const char* names[5] = {"无", "低", "中", "高", "自动"};
+    dbgPrint("[自适应画质] 特效级别: %s\n", names[m]);
+    applyModeProfile();
+}
 
 void tick(double /*frameSec*/, double curTime) {
     if (!s_inited) return;
@@ -198,6 +302,9 @@ void tick(double /*frameSec*/, double curTime) {
     // 异常帧(窗口遮挡/系统休眠/断点): 丢弃不进EMA
     if (frameMs <= 0.0 || frameMs > 200.0) return;
 
+    // #7822: 粒子系统延迟就绪 → 重应用档位(幂等, 成功一次后空转)
+    reapplyParticleLevelIfNeeded();
+
     // EMA平滑 (τ≈0.5s @30帧窗口)
     double alpha = 1.0 / 30.0;
     s_emaFrameMs += alpha * (frameMs - s_emaFrameMs);
@@ -213,6 +320,9 @@ void tick(double /*frameSec*/, double curTime) {
 
     // 启动5秒内不动作(加载/首图/异步初始化期帧时长噪声大)
     if (curTime < 5.0) return;
+
+    // #7822: 固定档位(无/低/中/高)时冻结自动决策(EMA照常更新供hover显示)
+    if ((Mode)s_mode != Mode::Auto) return;
 
     // 压测阶段1降级冷却缩短到1s(快速走完降级链)
     double degradeCooldown = s_stress ? 1.0 : 2.5;
@@ -240,5 +350,9 @@ void tick(double /*frameSec*/, double curTime) {
         s_shadowOff = (s_level >= 1);
     }
 }
+
+// #7822: 柔体渲染网格密度 pending (公开接口 — 匿名namespace外的包装)
+int pendingSbMeshDiv() { return s_pendingSbMeshDiv; }
+void clearPendingSbMeshDiv() { s_pendingSbMeshDiv = 0; }
 
 } // namespace aq

@@ -46,6 +46,7 @@ extern InfoBarClickRect g_infoBarWheelModeBtn;   // 滚轮模式文字
 extern InfoBarClickRect g_infoBarTopMostBtn;     // 顶置开关文字（滚轮模式右侧，#1623）
 extern InfoBarClickRect g_infoBarResidentBtn;    // 速退模式文字
 extern InfoBarClickRect g_infoBarFpsBtn;         // FPS 文字（可点击切换模式）
+extern InfoBarClickRect g_infoBarFxBtn;          // #7822 特效级别文字（FPS左侧）
 
 /// 渲染视频帧到 GL 纹理（管理暂存/显示纹理交换）
 void renderVideoFrame();

@@ -22,6 +22,10 @@
 
 namespace aq {
 
+/// #7822: 特效级别模式（信息栏切换开关）
+/// 0=无(特效全禁) 1=低 2=中 3=高(全开) 4=自动(帧率驱动, 默认)
+enum class Mode { None = 0, Low = 1, Mid = 2, High = 3, Auto = 4 };
+
 /// 初始化。targetFps<=0 时用默认 60。
 /// stressTest=true: 目标帧率提高到240fps(任何真机都达不到)驱动全链降级测试。
 void init(double targetFps, bool stressTest);
@@ -42,7 +46,27 @@ int rippleResCap();
 using MeshDivHook = void (*)(int div);
 void setMeshDivHook(MeshDivHook hook);
 
+/// #7822: 待重建的柔体渲染网格密度(0=无pending)。
+/// setMode 早于渲染后端初始化时 meshHook 无效 → 记 pending,
+/// main 循环发现 g_mesh 密度≠pending 时重建并清零。
+int pendingSbMeshDiv();
+void clearPendingSbMeshDiv();
+
 /// 帧率恢复/禁用时是否需要强制物理 rebuild(供外部诊断, 调试用)
 bool active();
+
+/// #7822: 特效级别切换（信息栏开关）。立即生效, 非自动模式下冻结 tick 决策。
+void setMode(int mode);
+int mode();
+
+/// 当前实际档位(0=全开..12=最低)。自动模式下随帧率动态变化,
+/// 固定档位=该档的 profile 级别。供 hover tooltip 显示。
+int currentLevel();
+
+/// 特效全禁(模式=无)。粒子渲染/水波/布料柔体/阴影 各处查询旁路。
+bool effectsDisabled();
+
+/// 自动模式下当前帧率评估(ms, EMA)。0=无数据。
+float emaFrameMs();
 
 } // namespace aq

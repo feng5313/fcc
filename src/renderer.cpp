@@ -108,6 +108,7 @@ InfoBarClickRect g_infoBarWheelModeBtn;
 InfoBarClickRect g_infoBarTopMostBtn;
 InfoBarClickRect g_infoBarResidentBtn;
 InfoBarClickRect g_infoBarFpsBtn;
+InfoBarClickRect g_infoBarFxBtn; // #7822 特效级别开关
 
 // ============================================================================
 // UI 主题 — 根据用户配置的背景色和文字色，设置 ImGui 全局颜色样式
@@ -1417,12 +1418,18 @@ void renderFrame() {
         float wheelW = ImGui::CalcTextSize(wheelHint.c_str()).x;
         float topmostW = ImGui::CalcTextSize(topmostHint.c_str()).x;
         float residentW = ImGui::CalcTextSize(residentHint.c_str()).x;
+        // #7822: 特效级别开关(FPS左侧, 左右各20px间隔)
+        static const char* fxLabels[5] = {_("特效:无"), _("特效:低"), _("特效:中"),
+                                          _("特效:高"), _("特效:自动")};
+        int fxMode = aq::mode();
+        float fxW = ImGui::CalcTextSize(fxLabels[fxMode]).x;
+        constexpr float kFxGap = 20.0f; // 左右间隔(像素)
         // 编辑模式: info 和 FPS 之间额外留 3 个空格宽度（图层数量到FPS的间隔）
         float editorFpsGap = editor::isEditorActive() ? ImGui::CalcTextSize("   ").x : 0.0f;
         ImGui::PopFont();
         float spacerW = ImGui::CalcTextSize("    ").x;
         float nameVerGap = ImGui::CalcTextSize(" ").x;
-        float centerW = infoW + editorFpsGap + fpsW + suffixW + wheelW + topmostW + residentW;
+        float centerW = infoW + editorFpsGap + fxW + kFxGap * 2 + fpsW + suffixW + wheelW + topmostW + residentW;
         float totalW = appW + nameVerGap + verW + spacerW + centerW;
         float startX = (v.screenW - totalW) * 0.5f;
 
@@ -1463,6 +1470,47 @@ void renderFrame() {
 
         // 编辑模式: info 和 FPS 之间的额外间隔（3 个空格宽度）
         curX += editorFpsGap;
+
+        // #7822: 特效级别开关（FPS左侧, 可点击循环 无→低→中→高→自动→无, 左右各20px间隔）
+        curX += kFxGap;
+        {
+            float fx1 = curX, fy1 = 4.0f, fx2 = curX + fxW, fy2 = 4.0f + centerFontH;
+            bool fxHov = (mousePos.x >= fx1 && mousePos.x <= fx2 && mousePos.y >= fy1 && mousePos.y <= fy2);
+            // 档位基色: 无=灰 低=红 中=橙 高=绿 自动=青蓝
+            ImU32 fxBasic;
+            switch ((aq::Mode)fxMode) {
+                case aq::Mode::None: fxBasic = IM_COL32(150, 150, 150, (int)(255 * alpha)); break;
+                case aq::Mode::Low:  fxBasic = IM_COL32(255, 90, 90, (int)(255 * alpha)); break;
+                case aq::Mode::Mid:  fxBasic = IM_COL32(255, 165, 30, (int)(255 * alpha)); break;
+                case aq::Mode::High: fxBasic = IM_COL32(80, 220, 80, (int)(255 * alpha)); break;
+                default:             fxBasic = IM_COL32(80, 200, 255, (int)(255 * alpha)); break; // 自动
+            }
+            ImU32 fxCol = fxHov
+                ? IM_COL32(255, 235, 120, (int)(255 * alpha))
+                : fxBasic;
+            if (fxHov) {
+                ImGui::GetWindowDrawList()->AddRectFilled(
+                    ImVec2(fx1, fy1), ImVec2(fx2, fy2),
+                    IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
+                // hover tooltip: 自动模式显示实际档位(#7830: 完整键, 无拼接无裸键冲突)
+                if ((aq::Mode)fxMode == aq::Mode::Auto) {
+                    int lv = aq::currentLevel();
+                    const char* tip = (lv == 0) ? _("当前:高")
+                                     : (lv <= 4) ? _("当前:中")
+                                     : (lv <= 11) ? _("当前:低") : _("当前:无");
+                    ImGui::SetTooltip("%s", tip);
+                }
+            }
+            ImGui::PushStyleColor(ImGuiCol_Text, fxCol);
+            ImGui::SetCursorScreenPos(ImVec2(curX, 4));
+            ImGui::TextUnformatted(fxLabels[fxMode]);
+            ImGui::PopStyleColor();
+            // 记录点击区域
+            g_infoBarFxBtn.x1 = fx1; g_infoBarFxBtn.y1 = fy1;
+            g_infoBarFxBtn.x2 = fx2; g_infoBarFxBtn.y2 = fy2;
+            g_infoBarFxBtn.valid = true;
+        }
+        curX += fxW + kFxGap;
 
         // FPS 部分（可点击，根据模式着色：0=绿, 1=蓝, 2=橙）
         {
@@ -1658,6 +1706,7 @@ void renderFrame() {
         g_infoBarTopMostBtn.valid = false;
         g_infoBarResidentBtn.valid = false;
         g_infoBarFpsBtn.valid = false;
+        g_infoBarFxBtn.valid = false;
     }
 
     // 提示文字（Toast）— 显示在鼠标光标上方

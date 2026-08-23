@@ -12,6 +12,7 @@
 #include "image_save.h"
 #include "keybind_system.h"
 #include "log.h"
+#include "adaptive_quality.h" // #7822 特效级别切换
 #ifdef FCC_USE_DX11
 #include "dx11_context.h" // g_fastRenderMode (#7815)
 #endif
@@ -2415,13 +2416,15 @@ static void processMouse(double curTime, bool wasSettingsOpen,
     bool onTopMost = checkClickRect(g_infoBarTopMostBtn);
     bool onResident = checkClickRect(g_infoBarResidentBtn);
     bool onFps = checkClickRect(g_infoBarFpsBtn);
+    bool onFx = checkClickRect(g_infoBarFxBtn); // #7822 特效级别开关
 
-    if (onWheelMode || onTopMost || onResident || onFps) {
+    if (onWheelMode || onTopMost || onResident || onFps || onFx) {
       static bool s_lmbPressedOnText = false;
       static bool s_pressedOnWheel = false;  // 记录按下时在哪个文字上
       static bool s_pressedOnTopMost = false;
       static bool s_pressedOnResident = false;
       static bool s_pressedOnFps = false;
+      static bool s_pressedOnFx = false;
 
       if (lmbDownNow && !v.lmbWasDown) {
         s_lmbPressedOnText = true;
@@ -2429,6 +2432,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_pressedOnTopMost = onTopMost;
         s_pressedOnResident = onResident;
         s_pressedOnFps = onFps;
+        s_pressedOnFx = onFx;
       }
       if (!lmbDownNow && v.lmbWasDown && s_lmbPressedOnText) {
         if (s_pressedOnWheel && onWheelMode) {
@@ -2480,11 +2484,25 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           v.showInfoBar();
           v.needsUpdate = true;
         }
+        if (s_pressedOnFx && onFx) {
+          // #7822: 特效级别循环 无→低→中→高→自动→无 (立即生效+持久化)
+          int newFx = (aq::mode() + 1) % 5;
+          aq::setMode(newFx);
+          g_config.fxQuality = newFx;
+          settingsSave();
+          static const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
+                                            _("特效:中"), _("特效:高"),
+                                            _("特效:自动")};
+          v.showToast(fxLabels[newFx]);
+          v.showInfoBar();
+          v.needsUpdate = true;
+        }
         s_lmbPressedOnText = false;
         s_pressedOnWheel = false;
         s_pressedOnTopMost = false;
         s_pressedOnResident = false;
         s_pressedOnFps = false;
+        s_pressedOnFx = false;
       }
       if (!lmbDownNow) {
         s_lmbPressedOnText = false;
@@ -2492,6 +2510,7 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         s_pressedOnTopMost = false;
         s_pressedOnResident = false;
         s_pressedOnFps = false;
+        s_pressedOnFx = false;
       }
       // 在文字区域：更新按键状态并阻止后续拖拽逻辑
       v.lmbWasDown = lmbDownNow;

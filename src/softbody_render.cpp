@@ -58,6 +58,7 @@ extern bool g_fastRenderMode;
 
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
+#include "adaptive_quality.h" // #7822 特效级别=无时布料/柔体旁路
 #include <dxgi1_4.h>
 #endif
 
@@ -483,6 +484,25 @@ bool checkSoftBodyRebuild() {
     }
   }
 #endif
+  // #7822: 特效级别=无 — 布料/柔体全禁(与快速渲染模式同款旁路, 可逆)
+  {
+    static bool s_fxOffCleared = false;
+    if (aq::effectsDisabled()) {
+      if (!s_fxOffCleared) {
+        s_fxOffCleared = true;
+        g_softbody.clear();
+        g_softbody.active = false;
+        s_gpuActive = false;
+        if (render::g_backend)
+          render::g_backend->setDeformBuffer(nullptr, 0);
+        dbgPrint("[布料渲染] 特效级别=无: 布料/柔体已禁用\n");
+      }
+      return false;
+    } else if (s_fxOffCleared) {
+      s_fxOffCleared = false; // 恢复: 下次正常 rebuild
+      s_lastImage.clear();    // 强制图片级 rebuild 恢复物理
+    }
+  }
 
   // sbEnabled只控制布料(曲线), 不控制全图布料
   // sbEnabled=false: 跳过曲线布料, 全图布料照常
@@ -698,6 +718,24 @@ bool checkSoftBodyRebuild() {
 
     if (render::g_backend && g_mesh != render::INVALID_MESH)
       s_meshDiv = render::g_backend->getMeshDivisions(g_mesh);
+    // #7822: 特效级别降/恢复的柔体渲染网格密度 pending 消费
+    // (setMode 早于渲染后端初始化时 meshHook 无效 → aq 记 pending;
+    //  此处发现 g_mesh 密度≠pending → 重建并清 pending)
+    {
+      int wantDiv = aq::pendingSbMeshDiv();
+      if (wantDiv > 0 && render::g_backend && g_mesh != render::INVALID_MESH &&
+          s_meshDiv != wantDiv) {
+        render::MeshHandle nm = render::g_backend->createMeshDiv(wantDiv);
+        if (nm != render::INVALID_MESH) {
+          render::MeshHandle old = g_mesh;
+          g_mesh = nm;
+          render::g_backend->destroyMesh(old);
+          s_meshDiv = wantDiv;
+          dbgPrint("[自适应画质] 渲染网格重建(pending): div=%d\n", s_meshDiv);
+        }
+        aq::clearPendingSbMeshDiv();
+      }
+    }
     if (s_meshDiv < 16)
       s_meshDiv = g_config.sbMeshDivisions;
 
@@ -1439,6 +1477,9 @@ bool isFullClothDisplayReady() {
   if (g_fastRenderMode)
     return true;
 #endif
+  // #7822: 特效级别=无 — 布料/柔体已旁路禁用, 允许平面图(同 fastRender)
+  if (aq::effectsDisabled())
+    return true;
   const bool wantCloth =
       g_config.clothEnabled || s_clothOverride || s_alwaysClothes;
   if (!wantCloth)
