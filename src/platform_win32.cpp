@@ -549,6 +549,51 @@ void updateWindowHitRegion() {
     }
     DeleteObject(hitRgn);
 
+#ifdef FCC_USE_DX11
+    // #7808: 快速渲染模式(VM不透明HWND窗口) — SetWindowRgn 必须滞后一帧:
+    // updateWindowHitRegion 在 Present 之前执行, 若本帧先扩到新位置,
+    // VM 的 DWM 软件合成滞后数帧 → 新区域配旧帧(图片外=清屏黑) → 黑边。
+    // 滞后策略: 实际应用 = 上一帧计算的目标区域(区域≤已上屏内容, 露黑
+    // 不可能; 代价是拖动时边缘被裁剪几像素, 视觉为图片稍小, 无黑边)。
+    // 静止时(本帧目标 == 上上帧已应用区域)立即对齐, 保证最终精确命中。
+    if (g_fastRenderMode && !forceFullScreen) {
+        static HRGN s_fastPendingRgn = nullptr;  // 上一帧目标(本帧应用)
+        static HRGN s_fastPrevTarget = nullptr;  // 上帧目标(判断静止)
+        // 静止检测: 目标与上帧相同且已应用 → 无事可做
+        if (s_fastPrevTarget && s_lastSetRgn &&
+            EqualRgn(s_fastPrevTarget, targetRgn) &&
+            EqualRgn(s_lastSetRgn, targetRgn)) {
+            DeleteObject(targetRgn);
+            return;
+        }
+        bool applyNow = (s_fastPendingRgn != nullptr);
+        HRGN toApply = applyNow ? s_fastPendingRgn : targetRgn;
+        bool changed = !(s_lastSetRgn && EqualRgn(s_lastSetRgn, toApply));
+        if (applyNow) {
+            // 应用上一帧目标; toApply 所有权转给 SetWindowRgn
+            if (changed)
+                SetWindowRgn(g_hwnd, toApply, FALSE);
+            else
+                DeleteObject(toApply);
+            s_fastPendingRgn = nullptr;
+        }
+        // 记录本帧目标为下一帧待应用
+        if (changed || !applyNow) {
+            HRGN copy = CreateRectRgn(0, 0, 1, 1);
+            CombineRgn(copy, targetRgn, nullptr, RGN_COPY);
+            s_fastPendingRgn = copy;
+            if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
+            s_lastSetRgn = CreateRectRgn(0, 0, 1, 1);
+            CombineRgn(s_lastSetRgn, targetRgn, nullptr, RGN_COPY);
+        }
+        if (s_fastPrevTarget) { DeleteObject(s_fastPrevTarget); s_fastPrevTarget = nullptr; }
+        s_fastPrevTarget = CreateRectRgn(0, 0, 1, 1);
+        CombineRgn(s_fastPrevTarget, targetRgn, nullptr, RGN_COPY);
+        DeleteObject(targetRgn);
+        return;
+    }
+#endif
+
     // EqualRgn优化: 仅在区域真正变化时才调用SetWindowRgn
     if (s_lastSetRgn && EqualRgn(s_lastSetRgn, targetRgn)) {
         DeleteObject(targetRgn);
