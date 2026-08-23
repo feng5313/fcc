@@ -580,6 +580,29 @@ void dx11Present(int syncInterval) {
         }
     }
     render::s_cursorAlreadyResolved = false; // 每帧重置
+
+    // #7812: 快速渲染模式 — 不用交换链 Present(不透明黑), 改 UPLW 逐像素
+    // alpha 呈现: staging 回读 backbuffer → 预乘BGRA DIB → UpdateLayeredWindow。
+    // alpha=0 区域由 Windows 自动鼠标穿透, 无需 SetWindowRgn → 图片永远完整。
+    if (g_fastRenderMode) {
+        extern void presentFastUplw(uint8_t* bgra);
+        int w = g_dx11.width, h = g_dx11.height;
+        static uint8_t* s_uplwBuf = nullptr;
+        static int s_bufW = 0, s_bufH = 0;
+        if (w > 0 && h > 0) {
+            if (!s_uplwBuf || s_bufW != w || s_bufH != h) {
+                delete[] s_uplwBuf;
+                s_uplwBuf = new (std::nothrow) uint8_t[(size_t)w * h * 4];
+                s_bufW = w; s_bufH = h;
+            }
+            if (s_uplwBuf) {
+                dx11Readback(s_uplwBuf, w, h);
+                presentFastUplw(s_uplwBuf);
+            }
+        }
+        return;
+    }
+
     // FLIP_DISCARD + DComp: Present(syncInterval)的效果
     //   syncInterval=0: 立即提交帧到DWM, CPU不阻塞 → 无限制帧率
     //   syncInterval=1: 帧排队到下一个VBlank, 超过MaximumFrameLatency帧时CPU阻塞 → 锁定到刷新率

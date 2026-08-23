@@ -60,6 +60,12 @@ extern "C" bool selfInstHitRect(float* px, float* py, float* pw, float* ph);
 // ============================================================================
 HWND g_hwnd = nullptr;
 static float g_dpiScale = 1.0f;
+#ifdef FCC_USE_DX11
+// #7812: 快速渲染模式 UPLW 呈现资源 (presentFastUplw 内部管理)
+HDC g_uplwDC = nullptr;
+void* g_uplwBits = nullptr;
+void presentFastUplw(uint8_t* bgra);
+#endif
 
 // ============================================================================
 // DPI 感知 + 缩放
@@ -550,33 +556,11 @@ void updateWindowHitRegion() {
     DeleteObject(hitRgn);
 
 #ifdef FCC_USE_DX11
-    // #7808/#7810/#7812: 快速渲染模式(VM不透明HWND窗口)窗口区域策略。
-    // 约束: (a)不露黑(区域≤已上屏内容) (b)图片完整(区域不能永久小于图片)
-    // (c)不能全屏黑(首帧必须应用)。
-    // 方案: 应用区域 = 上一帧目标(滞后1帧≈16ms)。内容本帧已渲染,
-    // 区域恒≤内容→(a); 区域仅比图片小1帧的位移(拖动~1000px/s时<20px,
-    // 停止后下一帧即补全)→(b); 首帧无上帧目标, 立即应用→(c)。
-    // (曾试"扩大冻结"方案: 拖动持续时目标每帧都变, 扩大永久冻结→图片
-    // 前缘全程被裁剪不可接受, #7812)
+    // #7812: 快速渲染模式 — UPLW 逐像素 alpha 呈现: alpha=0 区域由 Windows
+    // 自动鼠标穿透, 无需(且禁止) SetWindowRgn。区域只更新 s_interactiveRgn
+    // (供 fccIsPointInteractive 判定), 窗口保持全屏但透明部分穿透。
     if (g_fastRenderMode && !forceFullScreen) {
-        static HRGN s_fPrevTarget = nullptr; // 上帧目标 = 本帧应用区域
-        HRGN applyRgn = CreateRectRgn(0, 0, 1, 1);
-        if (s_fPrevTarget)
-            CombineRgn(applyRgn, s_fPrevTarget, nullptr, RGN_COPY);
-        else
-            CombineRgn(applyRgn, targetRgn, nullptr, RGN_COPY); // 首帧立即
-        if (!(s_lastSetRgn && EqualRgn(s_lastSetRgn, applyRgn))) {
-            HRGN forWin = CreateRectRgn(0, 0, 1, 1);
-            CombineRgn(forWin, applyRgn, nullptr, RGN_COPY);
-            SetWindowRgn(g_hwnd, forWin, FALSE); // 所有权转交系统
-            if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
-            s_lastSetRgn = CreateRectRgn(0, 0, 1, 1);
-            CombineRgn(s_lastSetRgn, applyRgn, nullptr, RGN_COPY);
-        }
-        DeleteObject(applyRgn);
-        if (s_fPrevTarget) DeleteObject(s_fPrevTarget);
-        s_fPrevTarget = CreateRectRgn(0, 0, 1, 1);
-        CombineRgn(s_fPrevTarget, targetRgn, nullptr, RGN_COPY);
+        if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
         DeleteObject(targetRgn);
         return;
     }
@@ -634,6 +618,7 @@ HWND createLayeredWindow(int width, int height) {
     DWORD vmCompatEx = WS_EX_TOPMOST | WS_EX_APPWINDOW;
     bool vmCompat = dx11IsBasicRenderDriver();
     if (!vmCompat) vmCompatEx |= WS_EX_NOREDIRECTIONBITMAP;
+    else vmCompatEx |= WS_EX_LAYERED;  // #7812: UPLW逐像素alpha呈现, 弃SetWindowRgn
     g_hwnd = CreateWindowExW(
         vmCompatEx,
         L"fccWindow", L"fcc",
@@ -641,7 +626,7 @@ HWND createLayeredWindow(int width, int height) {
         0, 0, width, height,
         nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
     if (vmCompat)
-        dbgPrint("[fcc] VM/BasicRenderDriver: 窗口不带WS_EX_NOREDIRECTIONBITMAP (HWND交换链模式)\n");
+        dbgPrint("[fcc] VM/BasicRenderDriver: 窗口WS_EX_LAYERED+UPLW逐像素alpha呈现 (无SetWindowRgn)\n");
 #else
     // OpenGL 模式：使用 WS_EX_LAYERED（UpdateLayeredWindow 管理合成）
     g_hwnd = CreateWindowExW(
@@ -797,6 +782,68 @@ void presentLayeredWindow() {
     }
 }
 #endif // !FCC_USE_DX11
+
+// ============================================================================
+// #7812: 快速渲染模式(VM) UpdateLayeredWindow 呈现 — DX11路径专用
+// GPU渲染回读 → 预乘alpha DIB → UPLW。逐像素alpha由Windows合成,
+// 鼠标在alpha=0区域自动穿透 → 无需 SetWindowRgn, 图片永远完整。
+// ============================================================================
+#ifdef FCC_USE_DX11
+bool ensureFastUplwDC(int w, int h) {
+    static int s_dcW = 0, s_dcH = 0;
+    static HDC s_dc = nullptr;
+    static HBITMAP s_bmp = nullptr;
+    static void* s_bits = nullptr;
+    g_uplwDC = nullptr;  // 外部先失效
+    if (s_dc && s_bmp && s_dcW == w && s_dcH == h) {
+        g_uplwDC = s_dc;
+        g_uplwBits = s_bits;
+        return true;
+    }
+    if (s_bmp) { DeleteObject(s_bmp); s_bmp = nullptr; }
+    if (s_dc) { DeleteDC(s_dc); s_dc = nullptr; }
+    HDC screenDC = GetDC(nullptr);
+    if (!screenDC) return false;
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;  // top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    s_dc = CreateCompatibleDC(screenDC);
+    if (s_dc) {
+        s_bmp = CreateDIBSection(screenDC, &bi, DIB_RGB_COLORS, &s_bits, nullptr, 0);
+        if (s_bmp) {
+            HBITMAP old = (HBITMAP)SelectObject(s_dc, s_bmp);
+            if (old) DeleteObject(old);
+            s_dcW = w; s_dcH = h;
+            g_uplwDC = s_dc;
+            g_uplwBits = s_bits;
+        }
+    }
+    ReleaseDC(nullptr, screenDC);
+    return g_uplwDC != nullptr;
+}
+
+void presentFastUplw(uint8_t* bgra /* 行主序 top-down, 已预乘 */) {
+    if (!g_hwnd || !IsWindow(g_hwnd)) return;
+    int w = g_dx11.width, h = g_dx11.height;
+    if (w <= 0 || h <= 0 || !bgra) return;
+    if (!ensureFastUplwDC(w, h)) return;
+
+    // DIB 即预乘BGRA, 直接按行拷贝
+    memcpy(g_uplwBits, bgra, (size_t)w * h * 4);
+
+    POINT ptSrc = { 0, 0 };
+    SIZE sizeWnd = { w, h };
+    BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    if (!UpdateLayeredWindow(g_hwnd, nullptr, nullptr, &sizeWnd,
+                             g_uplwDC, &ptSrc, 0, &blend, ULW_ALPHA)) {
+        dbgPrint("UpdateLayeredWindow 失败: 错误 %lu\n", GetLastError());
+    }
+}
+#endif
 
 // ============================================================================
 // 剪贴板：文件本体 + 路径文本
