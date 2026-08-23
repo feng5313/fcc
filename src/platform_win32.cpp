@@ -550,45 +550,47 @@ void updateWindowHitRegion() {
     DeleteObject(hitRgn);
 
 #ifdef FCC_USE_DX11
-    // #7808: 快速渲染模式(VM不透明HWND窗口) — SetWindowRgn 必须滞后一帧:
-    // updateWindowHitRegion 在 Present 之前执行, 若本帧先扩到新位置,
+    // #7808: 快速渲染模式(VM不透明HWND窗口) — 防拖动/旋转黑边 + 防全屏黑:
+    // updateWindowHitRegion 在 Present 前执行, 若先把窗口区域扩到新位置,
     // VM 的 DWM 软件合成滞后数帧 → 新区域配旧帧(图片外=清屏黑) → 黑边。
-    // 滞后策略: 实际应用 = 上一帧计算的目标区域(区域≤已上屏内容, 露黑
-    // 不可能; 代价是拖动时边缘被裁剪几像素, 视觉为图片稍小, 无黑边)。
-    // 静止时(本帧目标 == 上上帧已应用区域)立即对齐, 保证最终精确命中。
+    // 策略(安全上界: 已应用区域≤已上屏内容, 露黑不可能):
+    //   - 首次: 立即全量应用(窗口脱离全屏默认, 防全屏黑)
+    //   - 拖动中: 应用区域 = 目标 ∩ 上次已应用 (收缩立即生效=露桌面,
+    //     扩大部分冻结=图片前导边缘被裁剪几像素, 无黑边)
+    //   - 目标静止≥3帧(内容必已上屏): 全量对齐, 精确命中
     if (g_fastRenderMode && !forceFullScreen) {
-        static HRGN s_fastPendingRgn = nullptr;  // 上一帧目标(本帧应用)
-        static HRGN s_fastPrevTarget = nullptr;  // 上帧目标(判断静止)
-        // 静止检测: 目标与上帧相同且已应用 → 无事可做
-        if (s_fastPrevTarget && s_lastSetRgn &&
-            EqualRgn(s_fastPrevTarget, targetRgn) &&
-            EqualRgn(s_lastSetRgn, targetRgn)) {
-            DeleteObject(targetRgn);
-            return;
+        static HRGN s_fApplied = nullptr;    // 已应用到窗口的区域(本代码自有)
+        static HRGN s_fLastTarget = nullptr; // 上帧目标(静止检测)
+        static int s_fIdle = 0;              // 目标连续不变帧数
+
+        bool targetChanged =
+            !(s_fLastTarget && EqualRgn(s_fLastTarget, targetRgn));
+        s_fIdle = targetChanged ? 0 : (s_fIdle + 1);
+
+        HRGN applyRgn = nullptr;
+        if (!s_fApplied || s_fIdle >= 3) {
+            // 首次 / 静止后全量对齐
+            applyRgn = CreateRectRgn(0, 0, 1, 1);
+            CombineRgn(applyRgn, targetRgn, nullptr, RGN_COPY);
+        } else {
+            // 拖动中: 只收缩不扩大
+            applyRgn = CreateRectRgn(0, 0, 0, 0);
+            CombineRgn(applyRgn, targetRgn, s_fApplied, RGN_AND);
         }
-        bool applyNow = (s_fastPendingRgn != nullptr);
-        HRGN toApply = applyNow ? s_fastPendingRgn : targetRgn;
-        bool changed = !(s_lastSetRgn && EqualRgn(s_lastSetRgn, toApply));
-        if (applyNow) {
-            // 应用上一帧目标; toApply 所有权转给 SetWindowRgn
-            if (changed)
-                SetWindowRgn(g_hwnd, toApply, FALSE);
-            else
-                DeleteObject(toApply);
-            s_fastPendingRgn = nullptr;
+        bool applyChanged =
+            !(s_fApplied && EqualRgn(s_fApplied, applyRgn));
+        if (applyChanged) {
+            HRGN forWin = CreateRectRgn(0, 0, 1, 1);
+            CombineRgn(forWin, applyRgn, nullptr, RGN_COPY);
+            SetWindowRgn(g_hwnd, forWin, FALSE);  // 所有权转交系统
+            if (s_fApplied) DeleteObject(s_fApplied);
+            s_fApplied = applyRgn;                // applyRgn 转为自有记录
+        } else {
+            DeleteObject(applyRgn);
         }
-        // 记录本帧目标为下一帧待应用
-        if (changed || !applyNow) {
-            HRGN copy = CreateRectRgn(0, 0, 1, 1);
-            CombineRgn(copy, targetRgn, nullptr, RGN_COPY);
-            s_fastPendingRgn = copy;
-            if (s_lastSetRgn) { DeleteObject(s_lastSetRgn); s_lastSetRgn = nullptr; }
-            s_lastSetRgn = CreateRectRgn(0, 0, 1, 1);
-            CombineRgn(s_lastSetRgn, targetRgn, nullptr, RGN_COPY);
-        }
-        if (s_fastPrevTarget) { DeleteObject(s_fastPrevTarget); s_fastPrevTarget = nullptr; }
-        s_fastPrevTarget = CreateRectRgn(0, 0, 1, 1);
-        CombineRgn(s_fastPrevTarget, targetRgn, nullptr, RGN_COPY);
+        if (s_fLastTarget) DeleteObject(s_fLastTarget);
+        s_fLastTarget = CreateRectRgn(0, 0, 1, 1);
+        CombineRgn(s_fLastTarget, targetRgn, nullptr, RGN_COPY);
         DeleteObject(targetRgn);
         return;
     }
