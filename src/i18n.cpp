@@ -1096,6 +1096,7 @@ void I18n::initDefaults() {
     t["重启后生效"] = "Takes effect after restart";
     t["音乐"] = "Music";
     t["音乐模式禁止速退"] = "Quick-exit disabled in music mode";
+    t["音乐模式禁止滚轮切换"] = "Wheel switching disabled in music mode";
     t["音乐视频"] = "Music & Video";
     t["音乐面板自动隐藏"] = "Auto-hide music panel";
     t["默认速退模式"] = "Default quick-exit mode";
@@ -2181,6 +2182,7 @@ void I18n::initDefaults() {
     t["重启后生效"] = "再起動後に有効";
     t["音乐"] = "音楽";
     t["音乐模式禁止速退"] = "音楽モードでは速退不可";
+    t["音乐模式禁止滚轮切换"] = "音楽モードではホイール切替不可";
     t["音乐视频"] = "音楽と動画";
     t["音乐面板自动隐藏"] = "音楽パネル自動非表示";
     // Keybind binding display names
@@ -3495,6 +3497,7 @@ void I18n::initDefaults() {
     t["重启后生效"] = "Prend effet après redémarrage";
     t["音乐"] = "Musique";
     t["音乐模式禁止速退"] = "Sortie rapide désactivée en mode musique";
+    t["音乐模式禁止滚轮切换"] = "Commutation par molette désactivée en mode musique";
     t["音乐视频"] = "Musique et vidéo";
     t["音乐面板自动隐藏"] = "Masquer auto. le panneau musique";
     // Keybind binding display names
@@ -4810,6 +4813,7 @@ void I18n::initDefaults() {
     t["重启后生效"] = "Wirkt nach Neustart";
     t["音乐"] = "Musik";
     t["音乐模式禁止速退"] = "Schnell-Beenden im Musikmodus deaktiviert";
+    t["音乐模式禁止滚轮切换"] = "Radwechsel im Musikmodus deaktiviert";
     t["音乐视频"] = "Musik und Video";
     t["音乐面板自动隐藏"] = "Musik-Panel automatisch ausblenden";
     // Keybind binding display names
@@ -6125,6 +6129,7 @@ void I18n::initDefaults() {
     t["重启后生效"] = "Surte efecto tras reiniciar";
     t["音乐"] = "Música";
     t["音乐模式禁止速退"] = "Salida rápida desactivada en modo música";
+    t["音乐模式禁止滚轮切换"] = "Cambio con rueda desactivado en modo música";
     t["音乐视频"] = "Música y video";
     t["音乐面板自动隐藏"] = "Ocultar auto. panel de música";
     // Keybind binding display names

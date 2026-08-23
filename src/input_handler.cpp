@@ -2417,7 +2417,13 @@ static void processMouse(double curTime, bool wasSettingsOpen,
       }
       if (!lmbDownNow && v.lmbWasDown && s_lmbPressedOnText) {
         if (s_pressedOnWheel && onWheelMode) {
-          toggleWheelMode();
+          // 音乐模式：滚轮强制缩放，点击时提示禁止切换（复用 toggleWheelMode 内的强制逻辑）
+          if (v.isMusic) {
+            v.showToast(_("音乐模式禁止滚轮切换"));
+            v.wheelMode = WheelMode::Zoom;
+          } else {
+            toggleWheelMode();
+          }
           v.showInfoBar();
         }
         if (s_pressedOnTopMost && onTopMost) {
@@ -2430,8 +2436,11 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           v.needsUpdate = true;
         }
         if (s_pressedOnResident && onResident) {
-          // 直接调用 applyResidentMode 避免 toggleResidentMode 内部的 toast
-          if (!(v.isMusic && v.residentMode)) {
+          if (v.isMusic && v.residentMode) {
+            // 音乐模式驻留中不允许关闭速退：复用 toggleResidentMode 的禁止逻辑与提示
+            toggleResidentMode();
+          } else {
+            // 直接调用 applyResidentMode 避免 toggleResidentMode 内部的 toast
             applyResidentMode(!v.residentMode);
             // 持久化到 fcc.json
             g_config.defaultResidentMode = !v.residentMode;
