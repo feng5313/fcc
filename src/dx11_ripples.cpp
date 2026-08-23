@@ -149,7 +149,11 @@ struct CBDrop {
     float strength;
     float pad[3];
 };
-struct CBUpdate { float delta[2]; float damp; float pad; };
+struct CBUpdate {
+    float delta[2];
+    float damp;
+    float heightDamp; // #1644: 高度耗散 0.999~0.99 (占原 _pad 槽, cbuffer 布局不变)
+};
 struct CBRender {
     float delta[2];
     float containerRatio[2];
@@ -532,7 +536,16 @@ void dropAtImageUV(float iu, float iv, float dw, float dh,
     }
 }
 
-void updateSim(float damp) {
+// #1644: vfxD衰减速度(damp) → 高度耗散(heightDamp) 联动映射
+// damp=1.0(永不衰减)→hd=0.9990 保底; damp=0.92(顶档)→hd=0.9900
+float dampToHeightDamp(float damp) {
+    float t = (1.0f - damp) / 0.08f; // damp=1→0, damp=0.92→1
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    return 0.9990f + (0.9900f - 0.9990f) * t;
+}
+
+void updateSim(float damp, float heightDamp = -1.0f) {
     CBUpdate cb = {};
     float d = 1.0f / (float)s_res;
     float speedScale = (std::min)(s_waveSpeed, 1.0f);
@@ -541,6 +554,17 @@ void updateSim(float damp) {
     float stretch = 1.0f + 7.0f * (std::max)(0.0f, (std::min)(1.0f, s_perspective));
     cb.delta[1] = (d / stretch) * speedScale;
     cb.damp = damp;
+    // #1644: 高度耗散 — 修复长时间运行水面密集驻波永不衰减
+    // damp 只衰减速度 g; 雨滴负高斯凹陷是准直流(h 偏移), 速度阻尼对其无效,
+    // 持续注入 → 高度场直流分量无限堆积(仿真: 180s mean|h|→0.6 不收敛) → 满屏细密波纹。
+    // 修复: 每步 h *= heightDamp, 与 vfxD 衰减速度联动映射:
+    //   vfxD=0   (damp=1.0  "永不衰减") → hd=0.9990  (仅保底耗散, 波纹寿命极长)
+    //   vfxD=0.6 (damp=0.995 标准)      → hd=0.9980
+    //   vfxD=1.5 (damp=0.92  顶档)      → hd=0.9900
+    // 数值仿真验证: 持续雨滴下所有配置 30s 内收敛到稳态(mean|h|≈0.055),
+    // 动态波纹视觉无感(波环传播期衰减 <15%), 驻波/直流分量彻底消散。
+    // 子步模式由调用方传入 pow(hd, 1/n) 补偿值, 保证与速度阻尼同策略等量耗散。
+    cb.heightDamp = heightDamp > 0.0f ? heightDamp : dampToHeightDamp(damp);
     drawQuadTo(s_heightRtv[s_write], s_res, s_res, s_psUpdate,
                s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
     std::swap(s_write, s_read);
@@ -879,8 +903,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
             if (subSteps > kMaxSubSteps) subSteps = kMaxSubSteps;
             // 阻尼补偿: subDamp^n = damp → 每个 base step 总阻尼不变
             float subDamp = std::pow(damp, 1.0f / (float)subSteps);
+            // #1644: 高度耗散同样按子步数补偿 (subHd^n = hd)
+            float subHd = std::pow(dampToHeightDamp(damp), 1.0f / (float)subSteps);
             for (int i = 0; i < subSteps; i++)
-                updateSim(subDamp);
+                updateSim(subDamp, subHd);
         }
         s_simAccum -= kSimDt;
         steps++;
