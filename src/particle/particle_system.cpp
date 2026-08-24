@@ -44,8 +44,9 @@ TypeParams getDefaultParams(ParticleType type) {
     TypeParams p;  // gravity默认9.8, 无需设置
     switch (type) {
         case ParticleType::Leaf:
-            p.windFactor = 2.5f;
-            p.sizeBase = 14.0f;
+            // #7847: 回写fcc.jpg落叶柳叶实测参数 (所有落叶/花瓣/纸片统一)
+            p.windFactor = 0.32f;
+            p.sizeBase = 22.5f;
             p.sizeVariance = 4.8f;
             p.lifeBase = 12.0f;
             p.lifeVariance = 5.0f;
@@ -56,12 +57,13 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_LEAF_BASE;
             break;
         case ParticleType::Petal:
-            p.windFactor = 3.0f;
-            p.sizeBase = 11.2f;
+            // #7847: 同落叶
+            p.windFactor = 0.32f;
+            p.sizeBase = 22.5f;
             p.sizeVariance = 4.0f;
-            p.lifeBase = 15.0f;
+            p.lifeBase = 12.0f;
             p.lifeVariance = 5.0f;
-            p.speedBase = 8.0f;
+            p.speedBase = 15.0f;
             p.speedVariance = 5.0f;
             p.rotationSpeed = 3.0f;
             p.turbulenceFactor = 2.0f;
@@ -80,12 +82,13 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_DAND_BASE;
             break;
         case ParticleType::Paper:
-            p.windFactor = 2.0f;
-            p.sizeBase = 16.0f;
+            // #7847: 同落叶
+            p.windFactor = 0.32f;
+            p.sizeBase = 22.5f;
             p.sizeVariance = 6.0f;
-            p.lifeBase = 10.0f;
+            p.lifeBase = 12.0f;
             p.lifeVariance = 3.0f;
-            p.speedBase = 30.0f;
+            p.speedBase = 15.0f;
             p.speedVariance = 15.0f;
             p.rotationSpeed = 4.0f;
             p.turbulenceFactor = 1.0f;
@@ -264,10 +267,10 @@ TypeParams getDefaultParams(ParticleType type) {
 // 零   = 漂浮 (蒲公英/萤火虫, 无重力)
 float getDefaultMass(ParticleType type) {
     switch (type) {
-        case ParticleType::Leaf:      return 5.0f;
-        case ParticleType::Petal:     return 5.0f;
+        case ParticleType::Leaf:      return 1.6f;   // #7847: 落叶柳叶实测
+        case ParticleType::Petal:     return 1.6f;   // #7847: 同落叶
         case ParticleType::Dandelion: return 0.0f;   // 漂浮
-        case ParticleType::Paper:     return 5.0f;
+        case ParticleType::Paper:     return 1.6f;   // #7847: 同落叶
         case ParticleType::Spark:     return 1.25f;
         case ParticleType::Firefly:   return 0.0f;   // 漂浮
         case ParticleType::Snow:      return 1.0f;

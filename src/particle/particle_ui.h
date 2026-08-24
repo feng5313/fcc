@@ -339,7 +339,7 @@ private:
   // UI参数
   float windStrength_ = 3.0f; // #1654: 风力默认3
   float windDirection_ =
-      10.0f; // #1654: 时钟方向浮点数: 0=随机, 10=默认(左上), 3=右, 6=下, 9=左, 12=上
+      10.0f; // #1654/#7843: 时钟方向浮点数(无随机): 0≡12=上, 10=默认(左上), 3=右, 6=下, 9=左
   float turbulence_ = 1.0f;
   int particleCount_ = 80;
   bool showUI_ = false;

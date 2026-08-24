@@ -612,21 +612,27 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
     paramHue_ = 90;
     paramLightness_ = 0.45f;
     paramSaturation_ = 0.7f;
-    particleCount_ = 20;
-    paramEmitRate_ = 40.0f;
+    // #7847: fcc.jpg落叶柳叶实测默认值 (count/发射率/寿命, 顶部发射)
+    particleCount_ = 15;
+    paramEmitRate_ = 5.6f;
+    paramLife_ = 12.0f;
     emitPositionMode_ = 1;
     break; // 顶部
   case ParticleType::Petal:
     paramHue_ = 340;
     paramLightness_ = 0.70f;
     paramSaturation_ = 0.8f;
-    particleCount_ = 20;
-    paramEmitRate_ = 40.0f;
+    // #7847: 同落叶
+    particleCount_ = 15;
+    paramEmitRate_ = 5.6f;
+    paramLife_ = 12.0f;
     emitPositionMode_ = 1;
     break; // 顶部
   case ParticleType::Paper:
-    particleCount_ = 20;
-    paramEmitRate_ = 40.0f;
+    // #7847: 同落叶
+    particleCount_ = 15;
+    paramEmitRate_ = 5.6f;
+    paramLife_ = 12.0f;
     emitPositionMode_ = 1; // 顶部
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
