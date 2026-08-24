@@ -57,6 +57,25 @@ bool hasWaterSurfaceCurves() {
   return false;
 }
 
+bool hasWaterRippleEffect() {
+  // 水面线框本身即水波特效来源
+  if (hasWaterSurfaceCurves())
+    return true;
+  // 激活的水波粒子slot (Ripple/Splash; Splash加载时重映射为Ripple)
+  const auto &imgParticles = g_overlay.imageParticles;
+  auto it = imgParticles.find(g_overlay.currentImage);
+  if (it != imgParticles.end())
+    for (const auto &s : it->second) {
+      if (!s.active)
+        continue;
+      const int t = s.selectedType;
+      if (t == (int)particles::ParticleType::Ripple ||
+          t == (int)particles::ParticleType::Splash)
+        return true;
+    }
+  return false;
+}
+
 bool hasGroundSurfaceCurves() {
   const auto& curves = g_overlay.currentCurves();
   for (const auto& c : curves) {
@@ -128,12 +147,17 @@ void updateGlobalPhysicsDefaults() {
   bool hasImagePhysics = (pit != g_overlay.imagePhysics.end() && pit->second.active);
   bool hasImageAirwave = (pit != g_overlay.imagePhysics.end() && pit->second.airwaveActive);
   if (!hasImagePhysics && !hasImageAirwave) {
-    // idleMult=0可能是由曲线图片自动设置的(非用户选择)
-    // 快照前恢复为1.0，防止污染全局默认值
+    // idleMult=0可能是由线框/水波图片自动设置的(非用户选择)
+    // 快照用临时副本, 不污染g_config (否则声浪面板会显示/生效错误的全局1.0)
     bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
-    if (hasCurves)
-      g_config.airwaveIdleMult = 1.0f;
-    s_physicsDefaults.snapshotFromConfig(g_config);
+    bool hasRipple = hasWaterRippleEffect();
+    if (hasCurves || hasRipple) {
+      FccConfig tmp = g_config;
+      tmp.airwaveIdleMult = 1.0f;
+      s_physicsDefaults.snapshotFromConfig(tmp);
+    } else {
+      s_physicsDefaults.snapshotFromConfig(g_config);
+    }
     s_physicsDefaults.active = false;
   }
 }
@@ -358,13 +382,18 @@ void OverlayState::setCurrentImage(const std::string &path) {
       // 只有当当前图片既无物理参数覆盖也无声浪参数覆盖时，
       // g_config代表全局值→更新默认值快照
       if (!prevHasPhysics && !prevHasAirwave) {
-        // idleMult=0可能是由曲线图片自动设置的(非用户选择)
-        // 快照前恢复为1.0，防止污染全局默认值
+        // idleMult=0可能是由线框/水波图片自动设置的(非用户选择)
+        // 快照用临时副本, 不污染g_config (否则声浪面板会显示/生效错误的全局1.0)
         bool prevHadCurves = hasSoftbodyCurves(currentCurves());
-        if (prevHadCurves)
-          g_config.airwaveIdleMult = 1.0f;
+        bool prevHadRipple = hasWaterRippleEffect();
         ensurePhysicsDefaults();
-        s_physicsDefaults.snapshotFromConfig(g_config);
+        if (prevHadCurves || prevHadRipple) {
+          FccConfig tmp = g_config;
+          tmp.airwaveIdleMult = 1.0f;
+          s_physicsDefaults.snapshotFromConfig(tmp);
+        } else {
+          s_physicsDefaults.snapshotFromConfig(g_config);
+        }
         s_physicsDefaults.active = false;
       }
     }
@@ -393,17 +422,26 @@ void OverlayState::setCurrentImage(const std::string &path) {
       s_physicsDefaults.applyToConfig(g_config);
     }
 
-    // 全图气动(idleMult)自动默认逻辑:
-    // 当前图片有柔体线框数据 + 无持久化声浪设置 → idleMult=0(关闭全图布料效果)
-    // 当前图片无线框 + 无持久化声浪设置 → idleMult=0(默认关闭, 避免图片模式下不必要的计算)
-    // 用户可通过声浪面板修改idleMult为非0并持久化(此时airwaveActive=true)
+    // 全图气动(idleMult)自动默认逻辑 (#1673/#7882):
+    // 当前图片有柔体线框 或 水波特效 + 无持久化声浪设置 → idleMult=0
+    //   (线框: 全图布料会干扰柔体; 水波: 全图布料扰动与水波折射冲突)
+    // 当前图片无线框且无水波特效 + 无持久化声浪设置 → idleMult=1(启用全图布料)
+    // 用户可通过声浪面板修改idleMult并持久化(此时airwaveActive=true)
     bool hasCurves = hasSoftbodyCurves(currentCurves());
+    bool hasRipple = hasWaterRippleEffect();
     bool hasAirwaveOverride = (pit != imagePhysics.end() && pit->second.airwaveActive);
     if (hasAirwaveOverride) {
       // idleMult已在上面从per-image覆盖中设置
-    } else {
+    } else if (hasCurves || hasRipple) {
       g_config.airwaveIdleMult = 0.0f;
+    } else {
+      g_config.airwaveIdleMult = 1.0f;
     }
+    // #1673 诊断探针(仅--debug/--log等日志模式): 切图默认值链路
+    dbgPrint("[声浪#1673] 切图默认: img='%s' curves=%d ripple=%d "
+             "airwaveOverride=%d → idleMult=%.2f\n",
+             normPath.c_str(), (int)hasCurves, (int)hasRipple,
+             (int)hasAirwaveOverride, g_config.airwaveIdleMult);
 
     // 粒子设置: 自动加载该媒体绑定的粒子效果列表 (不自动打开面板)
     // 无配置时必须 applySettingsList({}) 清掉上一张图的发射器

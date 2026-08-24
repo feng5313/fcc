@@ -671,26 +671,34 @@ bool checkSoftBodyRebuild() {
     // 初始冲量触发条件: 切图/首次加载, 或首次出现曲线(从全图布料→混合)
     static size_t s_prevCurveCount = 0;
     bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);
-    bool curveJustRemoved = (curCount == 0 && s_prevCurveCount > 0);
     s_prevCurveCount = curCount;
 
-    // 全图气动(idleMult)自动默认: 线框状态首次变化时
-    // 有线框 + 无持久化声浪设置 → idleMult=0 (关闭全图布料效果)
-    // 无线框 + 无持久化声浪设置 → idleMult=1.0 (启用全图布料效果)
-    // --always-clothes: 禁止因线框把全图布料效果关掉
+    // 全图气动(idleMult)自动默认 (#1673/#7882): 线框/水波特效状态首次变化时
+    // 有柔体线框 或 水波特效(水面线框/水波粒子slot) + 无持久化声浪设置 → idleMult=0
+    //   (线框: 全图布料干扰柔体; 水波: 全图布料扰动与水波折射冲突)
+    // 无线框且无水波特效 + 无持久化声浪设置 → idleMult=1.0 (启用全图布料效果)
+    // --always-clothes: 禁止因线框/水波把全图布料效果关掉
     {
       auto awIt = g_overlay.imagePhysics.find(g_overlay.currentImage);
       bool hasAirwaveOverride =
           (awIt != g_overlay.imagePhysics.end() && awIt->second.airwaveActive);
       if (!hasAirwaveOverride) {
+        // 组合状态跟踪: 曲线增删/水波特效增删统一驱动 (与setCurrentImage规则一致)
+        bool fxPresent = hasSoftbodyCurves(curves) || hasWaterRippleEffect();
+        static bool s_prevFxPresent = false;
+        bool fxJustAdded = fxPresent && !s_prevFxPresent;
+        bool fxJustRemoved = !fxPresent && s_prevFxPresent;
+        s_prevFxPresent = fxPresent;
         if (s_alwaysClothes) {
           if (g_config.airwaveIdleMult < 1.0f)
             g_config.airwaveIdleMult = 1.0f;
-        } else if (curveJustAdded) {
+        } else if (fxJustAdded) {
           g_config.airwaveIdleMult = 0.0f;
-        } else if (curveJustRemoved) {
-          // 曲线被删除: 从有→无，恢复 idleMult=1.0
+          dbgPrint("[声浪#1673] 运行时默认: 线框/水波特效新增 → idleMult=0\n");
+        } else if (fxJustRemoved) {
+          // 线框且水波特效均已移除: 恢复 idleMult=1.0
           g_config.airwaveIdleMult = 1.0f;
+          dbgPrint("[声浪#1673] 运行时默认: 线框/水波特效全部移除 → idleMult=1\n");
         }
       }
     }
