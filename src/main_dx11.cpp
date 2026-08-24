@@ -4850,8 +4850,14 @@ int main(int argc, char **argv) {
           float wx = 0.0f, wy = 0.0f;   // 合成风矢量 (图片UV空间: +u=右, +v=下)
           float effTurb = 0.0f;         // 合成湍流 (面板湍流 + 微风/声浪贡献)
           bool hasWind = false;
-          // 1) 面板环境风: ParticleUI windDirection_/windStrength_ (每帧写入 env.windBase*)
-          if (particles::g_particleSystem) {
+          // 1) 面板环境风 (#1655: 优先水波slot自身的per-slot风, 不再吃当前编辑slot的全局env)
+          if (particles::g_particleUI &&
+              particles::g_particleUI->getRippleSlotWind(wx, wy, effTurb)) {
+            // slot风世界 +Y=上; 图片UV +v=下 → Y 取反
+            wy = -wy;
+            hasWind = (wx != 0.0f || wy != 0.0f);
+          }
+          if (!hasWind && particles::g_particleSystem) {
             const auto& env = particles::g_particleSystem->getEnvironment();
             if (env.windBaseX != 0.0f || env.windBaseY != 0.0f) {
               // env 世界 +Y=上; 图片UV +v=下 → Y 取反

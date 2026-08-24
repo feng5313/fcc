@@ -2543,8 +2543,8 @@
       "vfxE": 0.0,
       "vfxF": 0.0,
       "viewAngle": 0.5,
-      "windDirection": 3.0,
-      "windStrength": 0.5
+      "windDirection": 1.0,
+      "windStrength": 3.1
     },
     {
       "active": true,
@@ -2653,8 +2653,8 @@
       "vfxE": 0.8,
       "vfxF": 0.76,
       "viewAngle": 0.5,
-      "windDirection": 3.0,
-      "windStrength": 0.5
+      "windDirection": 0.95218,
+      "windStrength": 6.3
     }
   ],
   "physics": {
@@ -2701,5 +2701,5 @@
     "windWavelength": 0.4
   },
   "rotation": 0,
-  "ts": 1786776066
+  "ts": 1787538875
 }

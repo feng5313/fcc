@@ -21,8 +21,8 @@ struct ParticleSettings {
   int preset =
       -1; // PresetEffect as int (-1=None, 0-8=builtin, 100+=custom index)
   int particleCount = 80;
-  float windStrength = 0.5f;
-  float windDirection = 3.0f;
+  float windStrength = 3.0f;   // #1654: 风力默认3
+  float windDirection = 10.0f; // #1654: 风向默认10.0 (点钟方向浮点数)
   float turbulence = 1.0f;
   int scope = 1; // 固定为ImageArea
 
@@ -55,9 +55,9 @@ struct ParticleSettings {
   float vfxA = 0.7f;
   float vfxB = 0.6f;
   float vfxC = 0.5f;
-  float vfxD = 0.6f; // 水波: 衰减速度（选中水波时默认 0.90）
+  float vfxD = 0.6f; // 水波: 衰减速度（#1654默认 0.60）
   float vfxE = 0.0f; // 水波透视(默认见 getDefaultVfxE=1); 闪电光晕色相(旧)
-  float vfxF = 0.0f; // 水波波纹速度(默认见 getDefaultVfxF=1.0)
+  float vfxF = 0.0f; // 水波波纹速度(#1654默认见 getDefaultVfxF=0.6)
   float glowR = 0.2196f, glowG = 0.7412f,
         glowB = 0.9725f; // 闪电光晕 RGB #38bdf8
   // 烟花音效总音量 (0~1, 仅 Firework 使用)
@@ -173,7 +173,9 @@ public:
   /// 水波渲染参数: 从水波slot的ParticleSettings读取光照/环境系数
   /// 找到该图片第一个水波类型slot, 返回其设置; 没有则返回false
   bool getRippleSlotLight(float &roll, float &pitch, float &str, float &ambient) const;
-  /// 风向时钟值 (0=随机, 3=右, 6=下, 9=左, 12=上)
+  /// #1655: 水波slot的面板风 (per-slot): 风力×风向/湍流 → 风生微波
+  bool getRippleSlotWind(float &windX, float &windY, float &turb) const;
+  /// 风向时钟值 (0≡12=上, 3=右, 6=下, 9=左; #7843 无随机风向)
   float rippleWindDir() const { return windDirection_; }
   /// 光照参数 (水波高光使用)
   float getLightRoll() const { return lightDirRoll_; }
@@ -335,9 +337,9 @@ private:
   int screenW_ = 1920, screenH_ = 1080;
 
   // UI参数
-  float windStrength_ = 0.5f;
+  float windStrength_ = 3.0f; // #1654: 风力默认3
   float windDirection_ =
-      3.0f; // 时钟方向: 0=随机, 3=右(默认), 6=下, 9=左, 12=上
+      10.0f; // #1654: 时钟方向浮点数: 0=随机, 10=默认(左上), 3=右, 6=下, 9=左, 12=上
   float turbulence_ = 1.0f;
   int particleCount_ = 80;
   bool showUI_ = false;
@@ -375,9 +377,9 @@ private:
   float vfxA_ = 0.7f;
   float vfxB_ = 0.6f;
   float vfxC_ = 0.5f;
-  float vfxD_ = 0.6f; // 水波衰减速度（选中水波时默认 0.90）
+  float vfxD_ = 0.6f; // 水波衰减速度（#1654默认 0.60）
   float vfxE_ = 0.0f; // 水波透视 (选中水波时默认 1; 见 getDefaultVfxE)
-  float vfxF_ = 0.0f; // 水波波纹速度 (选中水波时默认 1.0; 见 getDefaultVfxF)
+  float vfxF_ = 0.0f; // 水波波纹速度 (选中水波时默认 0.6; 见 getDefaultVfxF)
   float glowR_ = 0.2196f, glowG_ = 0.7412f, glowB_ = 0.9725f; // 闪电光晕 RGB
   float fwSfxVolume_ = 1.0f;    // 烟花音效音量 0~1
   int fwMaxRandomKinds_ = 3;    // 随机模型同时种类 1~10

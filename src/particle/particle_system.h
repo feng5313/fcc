@@ -96,7 +96,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
 inline float getDefaultVfxD(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
-    case ParticleType::Ripple: return 0.80f; // 衰减速度
+    case ParticleType::Ripple: return 0.60f; // #1654: 衰减速度默认0.60
     case ParticleType::Fire:   return 1.00f; // 分离度: 1=发射域×3 (4→12)
     case ParticleType::Lightning: return 7.0f; // 递归深度 1-8
     default:                   return 0.60f;
@@ -118,7 +118,7 @@ inline float getDefaultVfxE(ParticleType t) {
 inline float getDefaultVfxF(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
-    case ParticleType::Ripple: return 1.0f; // 波纹速度: 1=基准(5×), 范围0~2
+    case ParticleType::Ripple: return 0.6f; // #1654: 波纹速度默认0.6 (范围0~2)
     default:                   return 0.0f;
     }
 }
@@ -238,6 +238,11 @@ struct EmitterConfig {
     // 外部风力叠加系数 (per-emitter: 微风/声浪对该emitter的影响倍率)
     float breezeScale = 0.0f;     // 微风系数 (0=不受微风影响)
     float airwaveScale = 0.0f;    // 声浪系数 (0=不受声浪影响)
+    // per-emitter 面板风场 (#1655): 每个 emitter 独立的风力/湍流
+    // (风力滑条×风向→世界向量; 湍流强度0~N)。默认-1=未设置(CPU回退全局env_)
+    float windBaseX = -1.0f;
+    float windBaseY = -1.0f;
+    float windTurbulence = -1.0f;
     // 像素碰撞 (per-emitter: 控制该emitter粒子是否与背景像素边界碰撞)
     bool pixelCollision = false;
     // 星尘开关 (per-emitter: 昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
@@ -518,6 +523,8 @@ private:
     float typePixelCollision_[17] = {};
     // per-type 星尘开关 (由发射器上传, CS物理着色器读取)
     float typeStardust_[17] = {};
+    // #1655: 本帧上传到 emitterSSBO 的发射器条目数 (per-emitter风场有效上界)
+    int emitterWindCount_ = 0;
 
     // GPU资源 (后端特定实现)
     struct GPUResources;

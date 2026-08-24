@@ -469,8 +469,8 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     // ---- 创建发射器SSBO ----
     glGenBuffers(1, &gpu_->emitterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
-// 预分配最大32个发射器 (每个128字节)
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 128, nullptr, GL_DYNAMIC_DRAW);
+// 预分配最大32个发射器 (每个144字节: 9×vec4, 含#1655 per-emitter风场)
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 144, nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 缂栬瘧Compute Shaders (璧?GL program binary cache) ----
@@ -786,8 +786,8 @@ void ParticleSystem::fillDefaultTypeVfx() {
 void ParticleSystem::uploadEmitterData() {
     if (!gpu_ || emitters_.empty()) return;
 
-// 构建发射器GPU数据 (每个发射器 8*vec4=128字节)
-    // 结构: posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone
+// 构建发射器GPU数据 (每个发射器 9*vec4=144字节)
+    // 结构: posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv
     struct EmitterGPUData {
         float posShape[4];     // xyz=center, w=shape
         float sizeDir[4];      // xyz=size, w=0
@@ -797,6 +797,7 @@ void ParticleSystem::uploadEmitterData() {
         float emitParams[4];   // x=emitThisFrame, y=speedBase, z=speedVar, w=unused
         float extraParams[4];  // x=rotSpeed, y=windFactor, z,w=pad
         float dirCone[4];      // xyz=dir, w=coneAngleRad
+        float windEnv[4];      // #1655 per-emitter 风: x=windBaseX, y=windBaseY, z=windTurbulence, w=pad
     };
 
     std::vector<EmitterGPUData> gpuEmitters;
@@ -958,6 +959,12 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
 // shape控制发射位置分布, coneAngle控制速度方向扩散 → 两者独立
         g.dirCone[3] = em.coneAngle * 3.14159265f / 180.0f;
 
+        // #1655 per-emitter 风场: 未设置(负值)时回退全局 env_
+        g.windEnv[0] = (em.windBaseX >= 0.0f) ? em.windBaseX : env_.windBaseX;
+        g.windEnv[1] = (em.windBaseY >= 0.0f) ? em.windBaseY : env_.windBaseY;
+        g.windEnv[2] = (em.windTurbulence >= 0.0f) ? em.windTurbulence : env_.windTurbulence;
+        g.windEnv[3] = 0.0f;
+
         gpuEmitters.push_back(g);
         totalEmit += emitThisFrame;
     }
@@ -968,6 +975,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
     // 上传发射器数据 (上限32个, 与预分配缓冲区匹配)
     int emitCount = (int)gpuEmitters.size();
     if (emitCount > 32) emitCount = 32;
+    emitterWindCount_ = emitCount; // #1655: physics CS per-emitter 风场有效上界
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     emitCount * sizeof(EmitterGPUData),
@@ -1173,6 +1181,13 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gpu_->freeListSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, gpu_->counterSSBO);
+        // #1655: per-emitter 风场 (emitterSSBO binding=3, 与 cs_emit 共用;
+        // physics端只读 windEnv 分量, 粒子 extra.y = emitter索引)
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
+        {
+            GLint wcLoc = myGetUniformLocation(gpu_->physicsProgram, "uEmitterWindCount");
+            if (wcLoc >= 0) myUniform1i(wcLoc, emitterWindCount_);
+        }
 
 // 始终绑定背景图: 雨配套水花暗部检测需要亮度采样; 像素碰撞仍由uCollision2.w门控
 // hasSceneBg_: 从ImageArea/验收图实际上传后为true (纯黑纹理不得当暗部)
@@ -1741,7 +1756,19 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     loc = myGetUniformLocation(rainProgram_, "uIntensity");
     if (loc >= 0) myUniform1f(loc, inten);
     loc = myGetUniformLocation(rainProgram_, "uWind");
-    if (loc >= 0) myUniform2f(loc, env_.windBaseX, env_.windBaseY);
+    // #1655: 全屏雨风 = 首个雨emitter的per-emitter面板风 (无则全局env_)
+    if (loc >= 0) {
+        float rwx = env_.windBaseX, rwy = env_.windBaseY;
+        for (const auto& e : emitters_) {
+            if (e.type != ParticleType::Rain || e.emitRate <= 0.0f) continue;
+            if (e.windBaseX >= 0.0f || e.windBaseY >= 0.0f) {
+                rwx = e.windBaseX;
+                rwy = e.windBaseY;
+            }
+            break;
+        }
+        myUniform2f(loc, rwx, rwy);
+    }
     loc = myGetUniformLocation(rainProgram_, "uWindFactor");
     if (loc >= 0) myUniform1f(loc, wF);
     loc = myGetUniformLocation(rainProgram_, "uFallSpeed");
@@ -2413,6 +2440,12 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
         loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
         if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX + env_.airwaveWindX, env_.windBaseY + env_.breezeWindY + env_.airwaveWindY);
+        // #1655 per-emitter 风: VS火焰歪斜按粒子所属emitter取面板风; 外部风(微风+声浪)全局叠加
+        loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWindExt");
+        if (loc >= 0) myUniform2f(loc, env_.breezeWindX + env_.airwaveWindX, env_.breezeWindY + env_.airwaveWindY);
+        loc = myGetUniformLocation(gpu_->renderProgram, "uEmitterWindCount");
+        if (loc >= 0) myUniform1i(loc, emitterWindCount_);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
         loc = myGetUniformLocation(gpu_->renderProgram, "uFireWindFactor");
         if (loc >= 0) myUniform1f(loc, fireWindFactorFromEmitters(emitters_));
         loc = myGetUniformLocation(gpu_->renderProgram, "uFwTrail");
@@ -2795,6 +2828,12 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
     loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
     if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX, env_.windBaseY + env_.breezeWindY);
+    // #1655 per-emitter 风: VS火焰歪斜按粒子所属emitter取面板风; 外部风(微风+声浪)全局叠加
+    loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWindExt");
+    if (loc >= 0) myUniform2f(loc, env_.breezeWindX + env_.airwaveWindX, env_.breezeWindY + env_.airwaveWindY);
+    loc = myGetUniformLocation(gpu_->renderProgram, "uEmitterWindCount");
+    if (loc >= 0) myUniform1i(loc, emitterWindCount_);
+    myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
     loc = myGetUniformLocation(gpu_->renderProgram, "uFireWindFactor");
     if (loc >= 0) myUniform1f(loc, fireWindFactorFromEmitters(emitters_));
     loc = myGetUniformLocation(gpu_->renderProgram, "uFwTrail");

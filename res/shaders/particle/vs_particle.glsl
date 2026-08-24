@@ -7,8 +7,12 @@ uniform vec2 uScreenSize;
 uniform int uSkipMeshTypes;
 uniform float uTime;
 uniform float uFwTrail; // 烟花曳尾长度 (vfxB)
-uniform vec2 uEnvWind; // 火焰 VS 顶点风偏剪切
+uniform vec2 uEnvWind; // 火焰 VS 顶点风偏剪切 (全局兜底: 面板风+微风+声浪)
 uniform float uFireWindFactor; // 火焰风感度 0~1 (乘歪斜幅度)
+// #1655 per-emitter 面板风: 粒子 extra.y=emitter索引 → 该emitter的风力×风向
+layout(std430, binding = 3) readonly buffer EmitterWindBuffer { vec4 emitterWinds[]; };
+uniform int uEmitterWindCount;
+uniform vec2 uEnvWindExt; // 全局外部风叠加 (微风+声浪, 与面板风分离)
 uniform vec4 uTypeVfx[17]; // 雪花蓬松→尺寸等 (含type16昆虫)
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
@@ -157,11 +161,17 @@ void main(){
         flipSY = 1.0;
         float tipT = clamp((off.y + 1.0) * 0.5, 0.0, 1.0);
         float tipW = tipT * tipT;
+        // #1655: 火焰歪斜用所属emitter的面板风 (extra.y), 外部风(微风+声浪)保持全局叠加
+        int emId = int(particleData[base+21]);
+        vec2 emWind = uEnvWind - uEnvWindExt; // 兜底: 全局风减外部分量=面板风
+        if(emId >= 0 && emId < uEmitterWindCount)
+            emWind = emitterWinds[emId].xy;
+        vec2 leanWind = emWind + uEnvWindExt;
         // wind=16 时 tip 侧移约 2.4 半宽 (~50°); 再乘风感度 0~1
         // 顺风倾斜: 9点风(-X)→左偏, 3点风(+X)→右偏 (禁对 X 取反)
         float leanK = 2.4 * clamp(uFireWindFactor, 0.0, 1.0);
-        rot.x += (uEnvWind.x / 16.0) * leanK * tipW;
-        rot.y += (uEnvWind.y / 16.0) * leanK * tipW;
+        rot.x += (leanWind.x / 16.0) * leanK * tipW;
+        rot.y += (leanWind.y / 16.0) * leanK * tipW;
     }
     vec2 po=rot*vec2(rs,rs*flipSY);
     vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);

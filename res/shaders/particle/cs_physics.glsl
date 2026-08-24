@@ -26,6 +26,11 @@ layout(std140) uniform Env {
     vec4 uTypeWindScale[9]; // per-type [breezeScale, airwaveScale] packed 2 types per vec4 — 17 types need 9 vec4
     vec4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
 };
+// #1655: per-emitter 面板风场 (风力×风向/湍流随emitter独立)
+// 粒子 extra.y = 发射器索引; 越界(无归属/占位粒子)回退全局 uWindBase
+struct EmitterGPUWind{vec4 windEnv;}; // x=windBaseX, y=windBaseY, z=windTurbulence
+layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPUWind emitterWinds[]; };
+uniform int uEmitterWindCount; // 可用风场条目数 (emitterWinds 有效上界)
 uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
 uniform int uTestFlags;        // auto-test调试标志: bit1=关闭身体(仅翅膀)
 
@@ -247,9 +252,22 @@ void main(){
     // buoyancy已废弃 — 统一用负质量实现上升
 
     // --- 2. 风场(3D Perlin) ---
+    // #1655 per-emitter 风场: 粒子 extra.y = 发射器索引 → emitterWinds[em].windEnv
+    // 每个emitter独立的面板风力×风向(xyz前两分量)与湍流强度(z);
+    // 无归属(emId越界)时回退全局 uWindBase
+    vec3 emWindBase = uWindBase.xyz;
+    float emWindTurb = uWindBase.w;
+    {
+        int emId = int(p.extra.y);
+        if(emId >= 0 && emId < uEmitterWindCount){
+            vec4 wenv = emitterWinds[emId].windEnv;
+            emWindBase = vec3(wenv.x, wenv.y, 0.0);
+            emWindTurb = wenv.z;
+        }
+    }
     vec3 wp = pos*uWindParams.x + vec3(0, time*uWindParams.y, 0) + noiseOffset*0.1;
     vec3 wn = vec3(perlin3D(wp), perlin3D(wp+vec3(100)), perlin3D(wp+vec3(200)));
-    vec3 windForce = (uWindBase.xyz*100.0 + wn*uWindBase.w*50.0*turbFactor) * windFactor;
+    vec3 windForce = (emWindBase*100.0 + wn*emWindTurb*50.0*turbFactor) * windFactor;
     // 微风/声浪风力: per-type系数(uTypeWindScale)控制各emitter的响应倍率
     // 所有粒子类型都受微风/声浪影响 (系数为0时自然不受力)
     // 注意: 不乘windFactor — windFactor只控制基础Perlin风场;
@@ -273,7 +291,7 @@ void main(){
     //   低频: 阵风事件(2-5s周期), 改变整体飘移方向 → 大幅S形轨迹
     //   中频: 可见飘动(0.5-1s周期), 产生曲线飘落路径
     //   高频: 细微抖动(0.1-0.2s周期), 翅膀般颤动
-    float turbUI = max(uWindBase.w, 0.2);
+    float turbUI = max(emWindTurb, 0.2); // #1655: 湍流强度 per-emitter
     
     // 低频: 阵风方向变化 (每粒子不同相位)
     vec3 gustDir = vec3(
