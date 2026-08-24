@@ -4385,6 +4385,14 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     Environment &env = g_particleSystem->getEnvironment();
     env.windBaseX = 0.0f; env.windBaseY = 0.0f; env.windBaseZ = 0.0f;
     env.windTurbulence = 0.0f;
+    // #1655: per-emitter 风也置零 (否则缩略图粒子被默认风力吹飞)
+    {
+      EmitterConfig &em = g_particleSystem->getEmitter(
+          g_particleSystem->getEmitterCount() - 1);
+      em.windBaseX = 0.0f;
+      em.windBaseY = 0.0f;
+      em.windTurbulence = 0.0f;
+    }
     env.breezeWindX = 0.0f; env.breezeWindY = 0.0f;
     env.airwaveWindX = 0.0f; env.airwaveWindY = 0.0f;
     env.boundMinX = -(float)w; env.boundMaxX = (float)w;

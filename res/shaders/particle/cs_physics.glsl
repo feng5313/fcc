@@ -254,7 +254,7 @@ void main(){
     // buoyancy已废弃 — 统一用负质量实现上升
 
     // --- 2. 风场(3D Perlin) ---
-    // #1655 per-emitter 风场: 粒子 extra.y = 发射器索引 → emitterWinds[em].windEnv
+    // #1655 per-emitter 风场: 粒子 extra.y = 发射器索引 → emitters[em].windEnv
     // 每个emitter独立的面板风力×风向(xyz前两分量)与湍流强度(z);
     // 无归属(emId越界)时回退全局 uWindBase
     vec3 emWindBase = uWindBase.xyz;
@@ -262,7 +262,7 @@ void main(){
     {
         int emId = int(p.extra.y);
         if(emId >= 0 && emId < uEmitterWindCount){
-            vec4 wenv = emitterWinds[emId].windEnv;
+            vec4 wenv = emitters[emId].windEnv;
             emWindBase = vec3(wenv.x, wenv.y, 0.0);
             emWindTurb = wenv.z;
         }
