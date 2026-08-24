@@ -4112,6 +4112,13 @@ bool getAssocPromptRect(float& left, float& top, float& right, float& bottom) {
 // 判断是否需要显示关联提示（在主循环中每帧调用）
 // 仅当：无参数启动 + 无任何关联 + 未被永久关闭 时返回 true
 static bool shouldShowAssocPrompt() {
+  // #1662(消息#7856): 安装程序版(fcc-setup-xxx.exe)运行时不检测文件关联、
+  // 不弹建议关联窗口 — 关联操作由安装向导的关联选项页承担
+  // (g_installerMode 仅在 _WIN32 存在, 定义于 self_installer.cpp)
+#ifdef _WIN32
+  if (selfinst::g_installerMode)
+    return false;
+#endif
   if (!g_viewer.embeddedDisplay)
     return false;
   if (g_config.assocPromptDismissed)
@@ -4283,18 +4290,64 @@ void renderAssocPrompt() {
 
   auto& v = g_viewer;
 
-  // 窗口尺寸和位置（参照设置窗口：居中于图片区域）
-  float winW = 460.0f;
-  float winH = 220.0f;
-  float cx = v.screenW * 0.5f;
-  float cy = v.screenH * 0.5f;
-  ImGui::SetNextWindowPos(ImVec2(cx - winW * 0.5f, cy - winH * 0.5f),
-                          ImGuiCond_Always);
+  // ---- #1662(消息#7856): 窗口尺寸按内容自适应 + 中心对齐图片中心 ----
+  // 高DPI: 像素尺寸经 dpi() 缩放; 高度按实际内容逐行同源模拟(文本按
+  // 内容宽换行实测 CalcTextSize), 窗口完整显示所有内容(不再固定460x220
+  // 物理像素导致高DPI内容溢出截断); 位置中心对齐图片中心(displayQuadAABB,
+  // 无图片回退屏幕中心), 窗口完整保持在屏幕内。
+  const ImGuiStyle& st = ImGui::GetStyle();
+  float titleH = ImGui::GetTextLineHeight() + st.FramePadding.y * 2.0f; // 标题栏
+  float wrapW = dpi(420.0f);                       // 内容宽(文本换行宽)
+  float btnH = dpi(34.0f);                         // 按钮高
+
+  // 提示文案（渲染与高度计算共用; 非中文用"Fan See See"代替"风吹吹"）
+  std::string langCode = I18n::instance().currentLanguageCode();
+  const char* appName = (langCode == "zh_CN") ? "风吹吹" : "Fan See See";
+  std::string msg = std::string(appName) +
+      _("(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
+        "本软件需关联相关文件格式才能发挥最大作用，"
+        "关联后你可以直接在文件管理器中快速用本软件打开图片、音乐、视频文件。");
+  bool mpvOk = plugins().mpvAvailable();
+
+  // 内容高度逐行模拟（与下方渲染逐行同源, 末尾加安全余量防滚动条）
+  float contentH = 0;
+  contentH += dpi(4.0f) + st.ItemSpacing.y; // Dummy(0,4)
+  contentH += ImGui::CalcTextSize(msg.c_str(), nullptr, false, wrapW).y +
+              st.ItemSpacing.y;
+  if (!mpvOk)
+    contentH += ImGui::CalcTextSize(_("当前未加载媒体插件，仅可关联图片文件"),
+                                    nullptr, false, wrapW)
+                    .y +
+                st.ItemSpacing.y;
+  contentH += dpi(6.0f) + st.ItemSpacing.y;                       // Dummy(0,6)
+  contentH += dpi(8.0f) + st.ItemSpacing.y;                       // Dummy(0,8)
+  contentH += st.FramePadding.y * 2.0f + st.ItemSpacing.y;        // Separator
+  contentH += dpi(8.0f) + st.ItemSpacing.y;                       // Dummy(0,8)
+  contentH += btnH;                                               // 按钮行
+  contentH += dpi(12.0f);                                         // 安全余量
+  float winW = wrapW + st.WindowPadding.x * 2.0f;
+  float winH = titleH + st.WindowPadding.y * 2.0f + contentH;
+  // 上限夹取屏幕（极端小屏/超大字体）
+  if (winW > v.screenW) winW = v.screenW;
+  if (winH > v.screenH) winH = v.screenH;
+
+  // 中心对齐图片中心（displayQuadAABB; 图片无效回退屏幕中心）+ 屏幕夹取
+  float imgX, imgY, imgW, imgH;
+  v.displayQuadAABB(imgX, imgY, imgW, imgH);
+  float cx = (imgW > 0 && imgH > 0) ? imgX + imgW * 0.5f : v.screenW * 0.5f;
+  float cy = (imgW > 0 && imgH > 0) ? imgY + imgH * 0.5f : v.screenH * 0.5f;
+  float px = cx - winW * 0.5f, py = cy - winH * 0.5f;
+  if (px < dpi(8.0f)) px = dpi(8.0f);
+  if (py < dpi(8.0f)) py = dpi(8.0f);
+  if (px + winW > v.screenW - dpi(8.0f)) px = v.screenW - winW - dpi(8.0f);
+  if (py + winH > v.screenH - dpi(8.0f)) py = v.screenH - winH - dpi(8.0f);
+  ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Always);
   ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Always);
 
   ImGuiWindowFlags flags =
       ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
-      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar;
+      ImGuiWindowFlags_NoMove; // 不再 NoScrollbar: 极端场景内容超出时
+                              // 自动出滚动条兜底显示全部内容
 
   std::string title = _("设置文件关联") + std::string("###AssocPrompt");
   ImGui::Begin(title.c_str(), &s_assocPromptOpen, flags);
@@ -4304,36 +4357,26 @@ void renderAssocPrompt() {
   s_assocPromptSize = ImGui::GetWindowSize();
   s_assocPromptValid = true;
 
-  // 提示文字（非中文用"Fan See See"代替"风吹吹"）
-  ImGui::Dummy(ImVec2(0, 4));
-  {
-    std::string langCode = I18n::instance().currentLanguageCode();
-    const char* appName = (langCode == "zh_CN") ? "风吹吹" : "Fan See See";
-    std::string msg = std::string(appName) +
-        _("(FCC)是灵动浏览图片、视频，聆听音乐的快捷软件。\n"
-          "本软件需关联相关文件格式才能发挥最大作用，"
-          "关联后你可以直接在文件管理器中快速用本软件打开图片、音乐、视频文件。");
-    ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
-    ImGui::TextUnformatted(msg.c_str());
-    ImGui::PopTextWrapPos();
-  }
+  // 提示文字（msg/appName 已在尺寸计算块构造）
+  ImGui::Dummy(ImVec2(0, dpi(4.0f)));
+  ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
+  ImGui::TextUnformatted(msg.c_str());
+  ImGui::PopTextWrapPos();
 
-  ImGui::Dummy(ImVec2(0, 6));
+  ImGui::Dummy(ImVec2(0, dpi(6.0f)));
 
-  // MPV 插件状态提示
-  bool mpvOk = plugins().mpvAvailable();
+  // MPV 插件状态提示（mpvOk 已在尺寸计算块取）
   if (!mpvOk) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.85f, 0.7f, 0.3f, 1.0f));
     ImGui::TextWrapped("%s", _("当前未加载媒体插件，仅可关联图片文件"));
     ImGui::PopStyleColor();
   }
 
-  ImGui::Dummy(ImVec2(0, 8));
+  ImGui::Dummy(ImVec2(0, dpi(8.0f)));
   ImGui::Separator();
-  ImGui::Dummy(ImVec2(0, 8));
+  ImGui::Dummy(ImVec2(0, dpi(8.0f)));
 
-  // 按钮（3个按钮等宽排列）
-  float btnH = 34.0f;
+  // 按钮（3个按钮等宽排列; btnH 已在尺寸计算块经 dpi 缩放）
   float contentW = ImGui::GetContentRegionAvail().x;
   float gap = ImGui::GetStyle().ItemSpacing.x;
   float btnW = (contentW - gap * 2.0f) / 3.0f;
@@ -4373,4 +4416,29 @@ void renderAssocPrompt() {
   }
 
   ImGui::End();
+
+  // #1662 诊断探针(--debug 日志驱动验证, #7769 向导探针同模式): 每秒输出
+  // 窗口矩形/内容高度/滚动溢出量/图片中心vs窗口中心 → 自适应正确 =
+  // scrollMax<=0 且窗口中心≈图片中心(图片被拖离时窗口被屏幕夹取属预期)。
+  {
+    static double s_lastLog = -1.0;
+    double now = ImGui::GetTime();
+    if (now - s_lastLog >= 1.0) {
+      s_lastLog = now;
+      ImGuiWindow* w = nullptr;
+      ImGuiContext& gctx = *GImGui;
+      for (ImGuiWindow* win : gctx.Windows)
+        if (strstr(win->Name, "###AssocPrompt")) { w = win; break; }
+      if (w) {
+        float scrollMax = w->ScrollMax.y;  // >0 = 内容溢出(出滚动条)!
+        dbgPrint("[AssocPrompt] rect=(%.0f,%.0f %.0fx%.0f) contentH=%.0f "
+                 "scrollMax=%.0f winCTR=(%.0f,%.0f) imgCTR=(%.0f,%.0f)%s\n",
+                 w->Pos.x, w->Pos.y, w->Size.x, w->Size.y,
+                 w->ContentSize.y + w->WindowPadding.y * 2.0f, scrollMax,
+                 w->Pos.x + w->Size.x * 0.5f, w->Pos.y + w->Size.y * 0.5f,
+                 cx, cy,
+                 scrollMax > 0.5f ? " <-- OVERFLOW(滚动条!)" : " OK");
+      }
+    }
+  }
 }
