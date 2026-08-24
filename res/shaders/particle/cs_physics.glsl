@@ -28,9 +28,11 @@ layout(std140) uniform Env {
 };
 // #1655: per-emitter 面板风场 (风力×风向/湍流随emitter独立)
 // 粒子 extra.y = 发射器索引; 越界(无归属/占位粒子)回退全局 uWindBase
-struct EmitterGPUWind{vec4 windEnv;}; // x=windBaseX, y=windBaseY, z=windTurbulence
-layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPUWind emitterWinds[]; };
-uniform int uEmitterWindCount; // 可用风场条目数 (emitterWinds 有效上界)
+// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (9×vec4=144B):
+// windEnv 是第9个vec4 → 步进144B, 不能当作紧凑vec4数组步进16B!
+struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv; };
+layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
+uniform int uEmitterWindCount; // 可用风场条目数 (emitters 有效上界)
 uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
 uniform int uTestFlags;        // auto-test调试标志: bit1=关闭身体(仅翅膀)
 
