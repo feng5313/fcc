@@ -241,7 +241,7 @@ void main(){
     if(isVolType){
         vel.z = clamp(vel.z + (rnd()-0.5)*sp*0.04, -18.0, 18.0);
         if(pt==7u) psize = clamp(psize, 4.0, 16.0);
-        else if(pt==10u) psize = clamp(psize, 60.0, 220.0);
+        else if(pt==10u) psize = clamp(psize, 0.0, 220.0); // #1666: 大小滑条0~160, 下限0 (大小0=极小火舌)
         else if(pt==11u || pt==12u){
             // 语义: paramSize = 云絮团块半宽(像素)
             // v58烟雾: 发射时随机30%~100%体量(此后CS按年龄扩散生长, VS不重算)

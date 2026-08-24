@@ -281,10 +281,14 @@ void main(){
         uint pairIdx = (type % 2u) * 2u;
         float breezeScale = uTypeWindScale[type/2u][pairIdx];
         float airwaveScale = uTypeWindScale[type/2u][pairIdx + 1u];
-        // 微风力: 直接施加, 不经massInv, 系数含100放大
-        windForce += uBreezeWind.xyz * breezeScale * 100.0;
-        // 声浪力: 直接施加, 不经massInv, 系数含100放大
-        windForce += uAirwaveWind.xyz * airwaveScale * 100.0;
+        // #1666: 火焰(type10)禁微风/声浪平移力 — 火焰粒子位置不受外部风改变,
+        // 微风/声浪与面板风统一在 VS 顶点剪切(uEnvWindExt)共同决定火焰倾斜形态
+        if(type != 10u){
+            // 微风力: 直接施加, 不经massInv, 系数含100放大
+            windForce += uBreezeWind.xyz * breezeScale * 100.0;
+            // 声浪力: 直接施加, 不经massInv, 系数含100放大
+            windForce += uAirwaveWind.xyz * airwaveScale * 100.0;
+        }
     }
     accel += windForce;
 

@@ -103,7 +103,14 @@ void main(){
         rs = mix(2.5, 4.5, zNorm);
     }
     // 火焰: 固定画布倍率; 风偏改 VS 顶点剪切 (禁放大空画布→竖直面片/裁切乱模)
-    if(type==10u) rs *= 2.4;
+    if(type==10u){
+        rs *= 2.4;
+        // #1666: 生长=从小变大 (替代FS透明淡入): 前35%寿命半宽×0.15→1.0 (smoothstep),
+        // 全尺寸在寿内自然消散; 消亡期(后25%)仍由FS密度淡出承担
+        float ageN = clamp(1.0 - life / max(initLife, 1e-3), 0.0, 1.0);
+        float grow = mix(0.15, 1.0, smoothstep(0.0, 0.35, ageN));
+        rs *= grow;
+    }
     if(type==11u||type==12u) rs *= 2.35;
     // 闪电段: 可见粗细 (大小由 CS boltScale 决定)
     if(type==9u) rs *= 1.05;

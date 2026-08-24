@@ -591,11 +591,19 @@ void renderFire(inout vec3 rgb, inout float alpha){
     q.x += nW * (0.10 + 0.12*fTurb) * (0.4+0.6*yRoot);
     q.y += nW2 * 0.04 * fTurb;
 
+    // vFire底部无圆形边界 (#1666): 底宽封顶0.96(禁超UV外缘→圆形裁切线), 底部向内收窄,
+    // 裂瓣全高作用抵消平底感; 篝火/野火/余烬/地火丛(0/3/7/9)裂瓣加强+种差微倾
+    float botTaper = mix(0.78, 1.0, smoothstep(-1.0, -0.35, q.y)); // 底部内收22%
     float yN = clamp((q.y + 1.0) * 0.5, 0.0, 1.0);
-    float halfW = mix(0.55 * fat * baseW, tip, pow(yN, 0.62));
-    if(lobes > 1.1){
-        float lobe = 0.55 + 0.45*sin(q.x * (3.0+lobes) + vSeed*0.1 + tAnim*0.7);
-        halfW *= mix(0.75, 1.25, lobe);
+    float halfW = min(mix(0.55 * fat * baseW, tip, pow(yN, 0.62)), 0.96) * botTaper;
+    float lobesF = lobes;
+    if(sv==0) lobesF = 2.6;       // 篝火
+    else if(sv==3) lobesF = 3.2;  // 野火
+    else if(sv==7) lobesF = 2.4;  // 余烬
+    else if(sv==9) lobesF = 3.4;  // 地火丛
+    if(lobesF > 1.1){
+        float lobe = 0.55 + 0.45*sin(q.x * (3.0+lobesF) + vSeed*0.1 + tAnim*0.7);
+        halfW *= mix(0.68, 1.22, lobe); // 裂瓣挖深: 底部不再是连续圆弧
     }
     float xd = abs(q.x) / max(halfW, 1e-3);
     float body = 1.0 - smoothstep(0.55, 1.05, xd);
@@ -609,13 +617,13 @@ void renderFire(inout vec3 rgb, inout float alpha){
     if(sv==8) gas = mix(0.35, 1.2, smoothstep(0.25, 0.65, n));
     float dens = body * gas;
     // UV 圆角淡出 (几何已随风剪切, 无空域竖条)
+    // #1666: 火焰底部禁圆形边界 — 下半圆裁切线压扁(y×0.55): 底部|q.x|<0.84不受裁切,
+    // 配合 botTaper 后底部火体(半宽≤0.75)远离裁切线, 底缘由裂瓣+侧衰减自然成形
     vec2 uvEdge = vUV * 2.0 - 1.0;
-    dens *= 1.0 - smoothstep(0.92, 1.0, length(uvEdge * vec2(1.0, 0.92)));
-    // 寿命前 1/4 淡入、后 1/4 淡出 (线性; 禁短 smoothstep 闪现/闪灭)
-    {
-        float ageN = clamp(1.0 - vLifeRatio, 0.0, 1.0);
-        dens *= clamp(ageN / 0.25, 0.0, 1.0) * clamp(vLifeRatio / 0.25, 0.0, 1.0);
-    }
+    float uvEdgeY = (uvEdge.y < 0.0) ? uvEdge.y * 0.55 : uvEdge.y * 0.92;
+    dens *= 1.0 - smoothstep(0.92, 1.0, length(vec2(uvEdge.x, uvEdgeY)));
+    // 寿命后 1/4 淡出 (线性; 生长期改为 VS 从小变大 #1666, 不再透明淡入)
+    dens *= clamp(vLifeRatio / 0.25, 0.0, 1.0);
     dens = max(dens, 0.0);
 
     float axis = exp(-(xd*xd)*1.8);

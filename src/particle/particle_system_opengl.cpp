@@ -2827,7 +2827,7 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     loc = myGetUniformLocation(gpu_->renderProgram, "uTypeNormalWind[0]");
     if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
     loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
-    if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX, env_.windBaseY + env_.breezeWindY);
+    if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX + env_.airwaveWindX, env_.windBaseY + env_.breezeWindY + env_.airwaveWindY); // #1666: 与 render() 一致(含声浪)
     // #1655 per-emitter 风: VS火焰歪斜按粒子所属emitter取面板风; 外部风(微风+声浪)全局叠加
     loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWindExt");
     if (loc >= 0) myUniform2f(loc, env_.breezeWindX + env_.airwaveWindX, env_.breezeWindY + env_.airwaveWindY);
