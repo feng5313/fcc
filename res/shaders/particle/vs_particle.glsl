@@ -182,38 +182,43 @@ void main(){
         // 歪斜幅度 ∝ 环境风 × 风感度 (CS 禁平移, 视觉歪斜全在此)
         rot = vec2(off.x, off.y);
         flipSY = 1.0;
-        // === #1675: 喷射方向=画布绕根部锚点旋转 (替代#1674尖部剪切) ===
-        // angVel.w(yawVel槽)=喷射角θ(rad): 12点=0, 3点=+90°, 6点=180°, 9点=−90°
-        // 喷枪(sv5): 恒定朝向θ (几乎不向上飘 — 朝向由喷射方向唯一决定)
-        // 喷射火舌(sv8): 强度=喷射力度 → 朝向维持时间 (高力度长直, 低力度快速回正上飘)
-        // 其他变体: 初始朝向θ 后按火焰升腾特性指数回正 (exp(-age·1.2), τ≈0.83s)
+        // === #1675: 喷射方向 = 弧线弯曲变形 (禁刚体旋转!) ===
+        // 火焰是流体: 根部(off.y=-0.5)固定在喷口, 初始切线=喷射方向jetVec,
+        // 沿焰轴逐渐弯向竖直上浮(浮力) — 尾部上飘, 全程无整体旋转。
+        // 弧线解析积分: P(h) = 根锚 + h·jetVec + (up-jetVec)·B(h)
+        //   B(h) = h³/(3L²)  (h≤L 弯曲段) | L/3 + (h-L)  (h>L 直上段)
+        //   → 根部切线=jetVec 精确, 尾部方向=up 精确, 曲率连续
+        // L=弯曲长度(喷射方向维持段): 喷枪sv5≈全长(几乎不飘), 火舌sv8∝力度,
+        // 普通火焰 L=0.5·exp(-age·1.2) (出喷口后按升腾特性回正)
         {
-            float jetTheta = particleData[base+15]; // angVel.w
-            int fsv = int(clamp(texIdxF - 101.5, 0.0, 9.0)); // variant=round(texIdx-102)
-            // === #1675: 喷射长度 — 画布沿焰轴(y)拉伸, 根部半边固定 ===
-            // 喷枪(sv5)/喷射火舌(sv8): 单粒子根固定, 长度∝火焰强度;
-            // off.y∈[-0.5,0.5], 锚定根部(off.y=-0.5)→上半沿焰轴拉伸
+            float jetTheta = particleData[base+15]; // angVel.w = 喷射角θ
+            int fsv = int(clamp(texIdxF - 101.5, 0.0, 9.0)); // variant
+            float fAx = clamp(uTypeVfx[10].x / 0.9, 0.0, 1.67);
+            // 喷射长度: sv5/8 画布沿焰轴拉伸 (根半边固定, 尖半边∝强度延伸)
+            float jetLen = 1.0;
             if(fsv==5 || fsv==8){
-                float fAx = clamp(uTypeVfx[10].x / 0.9, 0.0, 1.67);
-                float jetLen = (fsv==5) ? (1.8 + 2.8*fAx)            // 喷枪: 更长
-                                         : (1.5 + 2.2*fAx) * (0.35 + 0.65*fAx); // 火舌: 力度增益
-                // 根部半边不拉伸, 尖部半边按jetLen线性延伸 (焰体连续无断裂)
-                float yA = clamp(off.y + 0.5, 0.0, 1.0); // 0=根 → 1=尖
-                float stretched = -0.5 + yA * jetLen;    // 根=-0.5恒定, 尖=-0.5+jetLen
-                off = vec2(off.x, stretched);
+                jetLen = (fsv==5) ? (1.8 + 2.8*fAx)                    // 喷枪: 更长
+                                  : (1.5 + 2.2*fAx) * (0.35 + 0.65*fAx); // 火舌: 力度增益
+                float yA = clamp(off.y + 0.5, 0.0, 1.0);  // 0=根 → 1=尖
+                off = vec2(off.x, -0.5 + yA * jetLen);      // 根=-0.5恒定
                 rot = vec2(off.x, off.y);
             }
             if(abs(jetTheta) > 0.001){
-                float ageAbs = max(initLife - life, 0.0); // 已存活秒数(无限寿命同此式)
-                float hold;
-                if(fsv==5)       hold = 1.0;                        // 喷枪: 恒定
-                else if(fsv==8)  hold = exp(-ageAbs * mix(3.0, 0.35,
-                                     clamp(uTypeVfx[10].x/0.9, 0.0, 1.67))); // 力度→维持
-                else             hold = exp(-ageAbs * 1.2);          // 升腾回正
-                float ang = jetTheta * hold;
-                float ca = cos(ang), sa = sin(ang);
-                vec2 rel = vec2(off.x, off.y + 0.5);   // 相对根部锚点(底边中点)
-                rot = vec2(rel.x*ca - rel.y*sa, rel.x*sa + rel.y*ca) - vec2(0.0, 0.5);
+                float ageAbs = max(initLife - life, 0.0);   // 已存活秒数(无限寿命同此式)
+                float h = clamp(off.y + 0.5, 0.0, jetLen);  // 距根部焰轴长
+                vec2 jetVec = vec2(sin(jetTheta), cos(jetTheta));
+                // 弯曲长度 L: 喷枪全长近乎不飘; 火舌∝力度; 普通焰随时间回正
+                float L;
+                if(fsv==5)       L = jetLen * 0.92;                       // 喷枪: 几乎不向上飘
+                else if(fsv==8)  L = jetLen * mix(0.15, 0.95, clamp(fAx, 0.0, 1.0)); // 力度→维持段
+                else             L = 0.50 * exp(-ageAbs * 1.2);           // 升腾回正 (τ≈0.83s)
+                // 弯曲累积偏移 B(h)
+                float B = (h < L)
+                    ? (h*h*h) / max(3.0*L*L, 1e-4)      // 弯曲段
+                    : (L*0.3333 + (h - L));              // 直上段
+                // 根锚(0,-0.5) + 弧线位置; 宽度off.x叠加总偏移
+                vec2 P = vec2(0.0, -0.5) + jetVec * h + (vec2(0.0,1.0) - jetVec) * B;
+                rot = vec2(off.x + P.x, P.y);
             }
         }
         float tipT = clamp((off.y + 1.0) * 0.5, 0.0, 1.0);
