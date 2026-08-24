@@ -678,13 +678,24 @@ int ParticleSystem::addEmitter(const EmitterConfig& config) {
 
 void ParticleSystem::removeEmitter(int id) {
     if (id >= 0 && id < (int)emitters_.size()) {
+        // #1674: 火焰发射器销毁 → 无限寿命火焰粒子须随之消亡 (下一帧CS清除)
+        if (emitters_[id].type == ParticleType::Fire)
+            pendingKillFire_ = true;
 emitters_[id].type = ParticleType::Count; // 标记为无效
         emitters_[id].emitRate = 0;
         emitterFreeList_.push_back(id);
     }
 }
 
+// #1674: 清除火焰粒子 (发射器销毁/隐藏) — 置标志, 下一帧物理CS执行
+void ParticleSystem::killFireParticles() {
+    pendingKillFire_ = true;
+}
+
 void ParticleSystem::clearEmitters() {
+    // #1674: 含火焰发射器时, 无限寿命火焰粒子须随之消亡
+    for (const auto& em : emitters_)
+        if (em.type == ParticleType::Fire) { pendingKillFire_ = true; break; }
     emitters_.clear();
     emitterFreeList_.clear();
 }
@@ -796,7 +807,7 @@ void ParticleSystem::uploadEmitterData() {
         float velParams[4];    // x=effMaxP(发射CS), y=vfxB(发光), z=vfxC(鼠标吸引), w=vfxA(翅膀频率) — #1667 昆虫per-emitter
         float typeParams[4];   // x=type, y=texIdx, z=hue, w=lightness
         float lifeParams[4];   // x=lifeBase, y=lifeVar, z=sizeBase, w=sizeVar
-        float emitParams[4];   // x=emitThisFrame, y=speedBase, z=speedVar, w=unused
+        float emitParams[4];   // x=emitThisFrame, y=speedBase, z=speedVar, w=vfxF(昆虫飞行速度倍率/火焰喷射方向角)
         float extraParams[4];  // x=rotSpeed, y=windFactor, z,w=pad
         float dirCone[4];      // xyz=dir, w=coneAngleRad
         float windEnv[4];      // #1655 per-emitter 风: x=windBaseX, y=windBaseY, z=windTurbulence, w=pad
@@ -905,7 +916,12 @@ static float s_fwMaxSize = 160.0f; // 弹体数会话上限; 勿从过低起步�
         g.emitParams[0] = (float)emitThisFrame;
         g.emitParams[1] = (em.speedOverride >= 0.0f) ? em.speedOverride : tp.speedBase;
         g.emitParams[2] = tp.speedVariance;
-        // emitParams.w: 废弃 (原initialFill首批寿命截断标志 — 与后继粒子参数不一致的根因, 已移除)
+        // #1674: emitParams.w 复用 — 昆虫=飞行速度倍率vfxF(1=原生, 0~3);
+        // 火焰=喷射方向vfxE(时钟0~12, 12=上); 其余类型暂未使用
+        if (em.type == ParticleType::Fire)
+            g.emitParams[3] = em.vfxE;
+        else
+            g.emitParams[3] = em.vfxF;
 
         // #1667 昆虫per-emitter特效参数: velParams.yzw = vfxB(发光)/vfxC(鼠标吸引)/vfxA(翅膀频率)
         // 发射CS用velParams.x(上限), yzw空闲 → 复用透传, VS/物理CS按粒子extra.y(发射器索引)取
@@ -1155,6 +1171,17 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             envUBO.typeBuoyancy[i] = typeVfx_[i][0];
             // 星尘开关: 存入 uTypeBuoyancy[4].y (typeBuoyancy[17], 仅昆虫用)
             envUBO.typeBuoyancy[17] = typeStardust_[16];
+            // #1674: 飞行速度倍率 vfxF → uTypeBuoyancy[4].z (typeBuoyancy[19], per-type回退:
+            // 第一个昆虫emitter的vfxF; 首帧update在uploadEmitterData后, 槽位已初始化)
+            {
+                float f19 = 1.0f;
+                for (auto& em : emitters_) {
+                    if ((int)em.type != i) continue;
+                    f19 = std::clamp(em.vfxF, 0.0f, 3.0f);
+                    break;
+                }
+                envUBO.typeBuoyancy[19] = f19;
+            }
         }
     }
     // v58烟雾(升腾系): 传「升腾速度」vfxC→typeBuoyancy[12]=uTypeBuoyancy[3].x,「扩散速度」vfxB→typeBuoyancy[13]=uTypeBuoyancy[3].y
@@ -1258,6 +1285,10 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         if (mpLoc >= 0) myUniform1i(mpLoc, maxParticles_);
         GLint tfLoc = myGetUniformLocation(gpu_->physicsProgram, "uTestFlags");
         if (tfLoc >= 0) myUniform1i(tfLoc, testFlags_);
+        // #1674: 清除火焰粒子 (发射器销毁/隐藏 → 无限寿命火焰消亡)
+        GLint kfLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillFire");
+        if (kfLoc >= 0) myUniform1i(kfLoc, pendingKillFire_ ? 1 : 0);
+        pendingKillFire_ = false; // 本帧已消费
 
         myDispatchCompute(numGroups, 1, 1);
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);

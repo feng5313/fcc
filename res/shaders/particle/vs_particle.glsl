@@ -28,8 +28,8 @@ flat out uint vType;
 flat out int vAtlasColor; // 1=随机模型: 用贴图色, 禁止伪青色哨兵
 flat out float vBillRs; // billboard 半宽(像素), 供闪电 3px 热芯
 vec3 typeClassicRGB(uint type){
-    if(type==4u) return vec3(1.00, 0.72, 0.12); // 火星橙黄
-    if(type==5u) return vec3(1.00, 0.90, 0.22); // 萤火虫暖黄
+    if(type==4u) return vec3(1.00, 0.28, 0.04); // #1674 火星橙红 (hue18,s0.95,l0.62)
+    if(type==5u) return vec3(1.00, 0.55, 0.06); // #1674 萤火虫橙黄 (hue45,s0.95,l0.72)
     if(type==6u) return vec3(0.96, 0.97, 0.98); // 雪白
     if(type==7u) return vec3(0.90, 0.92, 0.94); // 近无色水
     if(type==8u) return vec3(0.93, 0.94, 0.95);
@@ -106,10 +106,19 @@ void main(){
     // 火焰: 固定画布倍率; 风偏改 VS 顶点剪切 (禁放大空画布→竖直面片/裁切乱模)
     if(type==10u){
         rs *= 2.4;
-        // #1666: 生长=从小变大 (替代FS透明淡入): 前35%寿命半宽×0.15→1.0 (smoothstep),
-        // 全尺寸在寿内自然消散; 消亡期(后25%)仍由FS密度淡出承担
-        float ageN = clamp(1.0 - life / max(initLife, 1e-3), 0.0, 1.0);
-        float grow = mix(0.15, 1.0, smoothstep(0.0, 0.35, ageN));
+        // #1666: 生长=从小变大 (替代FS透明淡入), 全尺寸在寿内自然消散;
+        // 消亡期(后25%)仍由FS密度淡出承担
+        // #1674: 生长速度×2 — 窗口 35%寿命→17.5%寿命;
+        // 无限寿命(1e5秒)时 life/initLife 恒≈1 → 改用绝对年龄(初始寿命-剩余寿命, 秒):
+        //   ageAbs/0.175 即长成 (发射后0.175s达全尺寸)
+        float grow;
+        if(initLife >= 1e4){
+            float ageAbs = max(initLife - life, 0.0); // initLife恒=1e5, ageAbs=已存活秒数
+            grow = mix(0.15, 1.0, smoothstep(0.0, 0.175, ageAbs));
+        } else {
+            float ageN = clamp(1.0 - life / max(initLife, 1e-3), 0.0, 1.0);
+            grow = mix(0.15, 1.0, smoothstep(0.0, 0.175, ageN));
+        }
         rs *= grow;
     }
     if(type==11u||type==12u) rs *= 2.35;
@@ -170,6 +179,22 @@ void main(){
         // 歪斜幅度 ∝ 环境风 × 风感度 (CS 禁平移, 视觉歪斜全在此)
         rot = vec2(off.x, off.y);
         flipSY = 1.0;
+        // === #1674: 喷射方向初始朝向 — 顶点剪切(非刚体旋转!) ===
+        // angVel.w(yawVel槽)=喷射角θ(rad): 12点=0, 3点=+90°, 6点=180°, 9点=−90°
+        // 火焰是流体: 根部固定(off.y=-0.5零偏移), 尖部沿喷射方向剪切;
+        // 随时间衰减回正 → 火焰按自身特性恢复向上飘 (风主指示)
+        // 喷射方向单位向量: (sinθ, cosθ) — 3点=右(1,0), 12点=上(0,1), 6点=下(0,-1)
+        {
+            float jetTheta = particleData[base+15]; // angVel.w
+            if(abs(jetTheta) > 0.001){
+                float ageAbs = max(initLife - life, 0.0); // 已存活秒数(无限寿命同此式)
+                float hold = exp(-ageAbs * 2.0);  // τ=0.5s: ~1.5s回正(火焰升腾特性)
+                vec2 jetDir = vec2(sin(jetTheta), cos(jetTheta));
+                float hN = clamp(off.y + 0.5, 0.0, 1.0);   // 根部0 → 尖部1
+                float shear = hN * hN * hN * hold;          // 三次方: 根部固定, 弯曲轨迹
+                rot += jetDir * shear * 1.6;                // 偏移幅度(半宽倍数)
+            }
+        }
         float tipT = clamp((off.y + 1.0) * 0.5, 0.0, 1.0);
         float tipW = tipT * tipT;
         // #1655: 火焰歪斜用所属emitter的面板风 (extra.y), 外部风(微风+声浪)保持全局叠加
@@ -181,8 +206,11 @@ void main(){
         // wind=16 时 tip 侧移约 2.4 半宽 (~50°); 再乘风感度 0~1
         // 顺风倾斜: 9点风(-X)→左偏, 3点风(+X)→右偏 (禁对 X 取反)
         float leanK = 2.4 * clamp(uFireWindFactor, 0.0, 1.0);
-        rot.x += (leanWind.x / 16.0) * leanK * tipW;
-        rot.y += (leanWind.y / 16.0) * leanK * tipW;
+        // 歪斜在旋转后的局部tip上叠加 (先旋转后剪切: 剪切沿旋转后的tip方向)
+        float tipT2 = clamp((rot.y + 1.0) * 0.5, 0.0, 1.0);
+        float tipW2 = tipT2 * tipT2;
+        rot.x += (leanWind.x / 16.0) * leanK * tipW2;
+        rot.y += (leanWind.y / 16.0) * leanK * tipW2;
     }
     vec2 po=rot*vec2(rs,rs*flipSY);
     vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);

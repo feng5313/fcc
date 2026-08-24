@@ -86,7 +86,7 @@ static void pLabelRight(const char *label) {
     ImGui::TextUnformatted(label);
 }
 
-// 带微调按钮的浮点滑条 (粒子面板统一使用; 标签格式fmt默认"%.2f")
+// 带微调按钮的浮点滑条 (粒子面板统一使用; 标签格式fmt默认"%.3f")
 static bool pSliderFloat(const char *label, float *v, float mn, float mx,
                          const char *fmt = nullptr) {
   bool changed = false;
@@ -102,7 +102,7 @@ static bool pSliderFloat(const char *label, float *v, float mn, float mx,
   }
   ImGui::SameLine(0, 2);
   ImGui::SetNextItemWidth(sliderW);
-  changed = ImGui::SliderFloat("##s", v, mn, mx, fmt ? fmt : "%.2f") || changed;
+  changed = ImGui::SliderFloat("##s", v, mn, mx, fmt ? fmt : "%.3f") || changed;
   s_pSliderHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
   ImGui::SameLine(0, 2);
   if (pRepeatButton(">", {btnW, 0})) {
@@ -578,6 +578,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
   paramTexIdx_ = 0;
   paramMeshIdx_ = 0;
   paramAlpha_ = 1.0f;
+  useCustomColor_ = false; // #1674: 全量重置禁止上一类型串味 (单模型类型在case内再开)
   paramMass_ = getDefaultMass((ParticleType)typeIdx);
   paramHue_ = 90.0f;
   paramSaturation_ = 0.7f;
@@ -686,7 +687,11 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
   case ParticleType::Spark:
     particleCount_ = 20;
     paramEmitRate_ = 30.0f;
-    emitPositionMode_ = 0; // 全图
+    paramLife_ = 3.0f; // #1674: 火星默认寿命3秒
+    emitPositionMode_ = 2; // #1674: 火星默认底部发射
+    // #1674: 仅1种模型 → 锁定变体0并默认开启自定义颜色 (默认橙红)
+    paramTexIdx_ = 1;
+    useCustomColor_ = true;
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
@@ -728,6 +733,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
     particleCount_ = 20;
     paramEmitRate_ = 30.0f;
     emitPositionMode_ = 2; // 底部
+    // #1674: 仅1种模型 → 锁定变体0并默认开启自定义颜色 (默认橙黄)
+    paramTexIdx_ = 1;
+    useCustomColor_ = true;
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
@@ -839,6 +847,7 @@ void ParticleUI::setupAutoTestInsect(int isv) {
   vfxA_ = ic.wingFreq;
   vfxB_ = ic.glow;
   vfxC_ = ic.mouseAttract;
+  vfxF_ = ic.flySpeed; // #1674: 变体默认飞行速度
   mouseAttract_ = vfxC_;
   // 7. 写入emitter
   int actualTexIdx = paramTexIdx_ - 1;
@@ -853,6 +862,7 @@ void ParticleUI::setupAutoTestInsect(int isv) {
     em.vfxA = vfxA_;
     em.vfxB = vfxB_;
     em.vfxC = vfxC_;
+    em.vfxF = vfxF_; // #1674: 飞行速度倍率
     em.colorAlpha = 1.0f;
     em.maxParticles = particleCount_;
     em.emitRate = paramEmitRate_;
@@ -1553,7 +1563,10 @@ void ParticleUI::renderUI() {
     applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
     paramTexIdx_ = keepTex; // 禁止改回「随机」
     // 关闭自定义颜色开关, 恢复模型默认颜色
-    useCustomColor_ = false;
+    // #1674: 单模型类型(火星/萤火虫)例外 — applyTypeDefaults 已默认开启并写入经典色
+    if ((ParticleType)selectedType_ != ParticleType::Spark &&
+        (ParticleType)selectedType_ != ParticleType::Firefly)
+      useCustomColor_ = false;
     // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
     if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
       int isv = paramTexIdx_ - 1;
@@ -1565,6 +1578,7 @@ void ParticleUI::renderUI() {
       vfxA_ = ic.wingFreq;
       vfxB_ = ic.glow;
       vfxC_ = ic.mouseAttract;
+      vfxF_ = ic.flySpeed; // #1674: 变体默认飞行速度
       mouseAttract_ = vfxC_;
       anisoMode_ = ic.anisoEnabled ? 1 : 0;
       anisoR_ = ic.anisoR;
@@ -1730,7 +1744,10 @@ void ParticleUI::renderUI() {
         const int keepTex = paramTexIdx_;
         applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
         paramTexIdx_ = keepTex;
-        useCustomColor_ = false;
+        // #1674: 单模型类型(火星/萤火虫)保持默认开启自定义颜色
+        if ((ParticleType)selectedType_ != ParticleType::Spark &&
+            (ParticleType)selectedType_ != ParticleType::Firefly)
+          useCustomColor_ = false;
         // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
         if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
           int isv = paramTexIdx_ - 1;
@@ -1742,6 +1759,7 @@ void ParticleUI::renderUI() {
           vfxA_ = ic.wingFreq;
           vfxB_ = ic.glow;
           vfxC_ = ic.mouseAttract;
+          vfxF_ = ic.flySpeed; // #1674: 变体默认飞行速度
           mouseAttract_ = vfxC_;
           anisoMode_ = ic.anisoEnabled ? 1 : 0;
           anisoR_ = ic.anisoR;
@@ -1758,7 +1776,7 @@ void ParticleUI::renderUI() {
     }
     // 重力=9.8统一常量, 不可调 — 物理行为由质量决定
     pSliderFloat(TI(u8"质量", "##mass").c_str(), &paramMass_, -5.0f,
-                 20.0f, "%.1f");
+                 20.0f, "%.3f");
     {
       // 质量默认=0 (漂浮类): 风感度 0~1; 其余仍 0~15
       const bool mass0Default =
@@ -1767,20 +1785,20 @@ void ParticleUI::renderUI() {
       if (paramWindFactor_ > windMax)
         paramWindFactor_ = windMax;
       pSliderFloat(TI(u8"风感度", "##windf").c_str(), &paramWindFactor_,
-                   0.0f, windMax, mass0Default ? "%.2f" : "%.1f");
+                   0.0f, windMax, "%.3f");
     }
     {
       ParticleType spt = (ParticleType)selectedType_;
       if (spt == ParticleType::Steam || spt == ParticleType::Smoke) {
         pSliderFloat(TI(u8"大小(随机上限)", "##size").c_str(),
-                     &paramSize_, 0.0f, 1000.0f, "%.0f");
+                     &paramSize_, 0.0f, 1000.0f, "%.3f");
         if (pSliderWasHovered())
           ImGui::SetTooltip("%s", _(u8"实际大小在 上限×30% ~ 上限 之间随机"));
       } else if (spt == ParticleType::Firework) {
         if (paramSize_ > 3.0f)
           paramSize_ = 1.0f; // 旧版弹体上限→寿命系数
         pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, 0.0f,
-                     3.0f, "%.2f");
+                     3.0f, "%.3f");
         if (pSliderWasHovered())
           ImGui::SetTooltip("%s", _(u8"爆星寿命系数(不影响crackle); 默认1"));
       } else {
@@ -1794,12 +1812,12 @@ void ParticleUI::renderUI() {
             szMax = 160.0f;
           }
           pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin,
-                       szMax, "%.1f");
+                       szMax, "%.3f");
         }
       }
     }
     pSliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f,
-                 30.0f, "%.1f");
+                 30.0f, "%.3f");
     // === 粒子发射位置 (v52: 原独立类别去除, 参数移到发射率上方) ===
     {
       const char *posModeNames[] = {_(u8"全图"), _(u8"顶部"), _(u8"底部"),
@@ -1811,9 +1829,9 @@ void ParticleUI::renderUI() {
       if (emitPositionMode_ == 4) {
         // 固定位置: 显示X/Y滑条
         bool posXChanged = pSliderFloat(TI(u8"位置X", "##emitpx").c_str(),
-                                        &emitPosX_, 0.0f, 1.0f, "%.2f");
+                                        &emitPosX_, 0.0f, 1.0f, "%.3f");
         bool posYChanged = pSliderFloat(TI(u8"位置Y", "##emitpy").c_str(),
-                                        &emitPosY_, 0.0f, 1.0f, "%.2f");
+                                        &emitPosY_, 0.0f, 1.0f, "%.3f");
         // 滑条值变化时, 原地更新emitter位置 (与createCustomEmitter中case
         // 4公式一致) 不重建emitter以避免粒子重置;
         // scopeW_/scopeH_/scopeOffX_/scopeOffY_已由setupEnvironment设置
@@ -1846,10 +1864,10 @@ void ParticleUI::renderUI() {
       // #1654: 发射率统一改为浮点滑条 (烟雾0~50, 其余1~max; 步进0.1)
       if (isSmokeEmit) {
         pSliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_,
-                     0.0f, 50.0f, "%.1f");
+                     0.0f, 50.0f, "%.3f");
       } else {
         pSliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_,
-                     emitMin, emitMax, "%.1f");
+                     emitMin, emitMax, "%.3f");
       }
     }
     if (isRipple && pSliderWasHovered())
@@ -1899,12 +1917,12 @@ void ParticleUI::renderUI() {
     if ((ParticleType)selectedType_ == ParticleType::Rain) {
       // 全屏雨: 下落速度与粒子 speedBase 同单位 (px/s; 1m=100px → 500≈5m/s)
       pSliderFloat(TI(u8"下落速度(px/s)", "##fallspd").c_str(),
-                   &paramSpeed_, 80.0f, 1200.0f, "%.0f");
+                   &paramSpeed_, 80.0f, 1200.0f, "%.3f");
       pSliderFloat(TI(u8"不透明度", "##rainalpha").c_str(), &paramAlpha_,
-                   0.05f, 1.0f, "%.2f");
+                   0.05f, 1.0f, "%.3f");
     } else if ((ParticleType)selectedType_ == ParticleType::Hail) {
       pSliderFloat(TI(u8"下落速度(px/s)", "##hailspd").c_str(),
-                   &paramSpeed_, 500.0f, 3000.0f, "%.0f");
+                   &paramSpeed_, 500.0f, 3000.0f, "%.3f");
     }
     ImGui::EndDisabled();
     // 特效参数 (雨/雪/闪电/体积云雾烟火/全图水波)
@@ -1924,48 +1942,55 @@ void ParticleUI::renderUI() {
           ImGui::SetTooltip("%s", _(u8"在图上移动/点击鼠标产生水波"));
         if (pt == ParticleType::Firefly) {
           pSliderFloat(TI(u8"飞行速度", "##flyspd").c_str(), &vfxA_, 0.0f,
-                       10.0f, "%.1f");
+                       10.0f, "%.3f");
           if (pSliderWasHovered())
             ImGui::SetTooltip("%s", _(u8"1=原速, 2=默认(×2), 最大10"));
           vfxA_ = std::clamp(vfxA_, 0.0f, 10.0f);
         } else if (pt == ParticleType::Insect) {
           pSliderFloat(TI(u8"翅膀频率", "##wingfreq").c_str(), &vfxA_,
-                       0.0f, 30.0f, "%.1f");
+                       0.0f, 30.0f, "%.3f");
           if (pSliderWasHovered())
             ImGui::SetTooltip(
                 "%s", _(u8"翅膀扇动频率(Hz). 蝴蝶/仙子默认3, 甲虫20, 蜜蜂30"));
           vfxA_ = std::clamp(vfxA_, 0.0f, 30.0f);
           pSliderFloat(TI(u8"发光强度", "##insectglow").c_str(), &vfxB_,
-                       0.0f, 1.5f, "%.2f");
+                       0.0f, 1.5f, "%.3f");
           if (pSliderWasHovered())
             ImGui::SetTooltip("%s", _(u8"昆虫自发光强度. 虚幻种类默认1.0, "
                                       u8"其他种类默认0(设置后生效)"));
           vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
           pSliderFloat(TI(u8"鼠标吸引", "##attract").c_str(), &vfxC_,
-                       -1.0f, 1.0f, "%.2f");
+                       -1.0f, 1.0f, "%.3f");
           if (pSliderWasHovered())
             ImGui::SetTooltip("%s",
                               _(u8"正值吸引(昆虫绕鼠标飞行), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"));
           vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
           mouseAttract_ = vfxC_;
+          // #1674: 飞行速度倍率 — 1=各模型原生速度, 0=悬停, 最大3倍
+          pSliderFloat(TI(u8"飞行速度", "##flyspd").c_str(), &vfxF_,
+                       0.0f, 3.0f, "%.3f");
+          if (pSliderWasHovered())
+            ImGui::SetTooltip(
+                "%s", _(u8"1=各昆虫模型原生速度, 0=悬停, 3=三倍速"));
+          vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
         } else if (pt == ParticleType::Lightning) {
           // 与 fl.html 分形闪电参数对齐
           pSliderFloat(TI(u8"分支概率", "##ltBranch").c_str(), &vfxC_,
-                       0.0f, 1.0f, "%.2f");
+                       0.0f, 1.0f, "%.3f");
           if (pSliderWasHovered())
             ImGui::SetTooltip("%s",
                               _(u8"Branching — 中点处分叉概率, 默认0.80"));
           pSliderFloat(TI(u8"递归深度", "##ltDepth").c_str(), &vfxD_,
-                       1.0f, 8.0f, "%.0f");
+                       1.0f, 8.0f, "%.3f");
           if (pSliderWasHovered())
             ImGui::SetTooltip("%s", _(u8"Detail — 中点位移递归层数, 默认7"));
           pSliderFloat(TI(u8"抖动幅度", "##ltDisp").c_str(), &vfxB_,
-                       10.0f, 300.0f, "%.0f");
+                       10.0f, 300.0f, "%.3f");
           if (pSliderWasHovered())
             ImGui::SetTooltip("%s",
                               _(u8"Displacement — 中点垂直偏移, 默认100"));
           pSliderFloat(TI(u8"线条粗细", "##ltThick").c_str(), &vfxA_,
-                       1.0f, 10.0f, "%.1f");
+                       1.0f, 10.0f, "%.3f");
           if (pSliderWasHovered())
             ImGui::SetTooltip("%s", _(u8"Thickness — 电弧线宽, 默认2"));
           // 光晕颜色: 直接存 RGB, 禁止色相往返导致取色器自动恢复
@@ -2052,11 +2077,11 @@ void ParticleUI::renderUI() {
           bool isRipple =
               (pt == ParticleType::Ripple || pt == ParticleType::Splash);
           float vfxAMax = isRipple ? 1.0f : 1.5f;
-          const char *vfxAFmt = isRipple ? "%.2f" : "%.2f";
+          const char *vfxAFmt = "%.3f";
           bool vfxAChanged = pSliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax, vfxAFmt);
-          bool vfxBChanged = pSliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.2f");
+          bool vfxBChanged = pSliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.3f");
           float vfxCMax = (pt == ParticleType::Smoke) ? 10.0f : (isRipple ? 1.0f : 1.5f); // v58: 烟雾升腾速度0~10
-          bool vfxCChanged = pSliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.2f");
+          bool vfxCChanged = pSliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.3f");
           anyVfxChanged = vfxAChanged || vfxBChanged || vfxCChanged;
           // v52: 光照设置在面板底部「环境参数」折叠类别
           if (pt == ParticleType::Firework) {
@@ -2081,15 +2106,49 @@ void ParticleUI::renderUI() {
               ImGui::SetTooltip("%s", _(u8"烟花升空/爆炸/碎裂音效总音量"));
           }
           if (pt == ParticleType::Ripple) {
-            if (pSliderFloat(TI(u8"衰减速度", "##vfxD").c_str(), &vfxD_, 0.0f, 1.5f, "%.2f")) anyVfxChanged = true;
+            if (pSliderFloat(TI(u8"衰减速度", "##vfxD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"越大消失越快; 0=永不衰减, 0.60=默认, 顶格≈1秒平复"));
-            if (pSliderFloat(TI(u8"透视效果", "##vfxE").c_str(), &vfxE_, 0.0f, 1.0f, "%.2f")) anyVfxChanged = true;
+            if (pSliderFloat(TI(u8"透视效果", "##vfxE").c_str(), &vfxE_, 0.0f, 1.0f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"0=俯视圆波; 1=全图透视, 波纹压扁为宽8×高1 (不限制区域/高度)"));
-            if (pSliderFloat(TI(u8"波纹速度", "##vfxF").c_str(), &vfxF_, 0.0f, 2.0f, "%.2f")) anyVfxChanged = true;
+            if (pSliderFloat(TI(u8"波纹速度", "##vfxF").c_str(), &vfxF_, 0.0f, 2.0f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"波纹传播速度倍率; 0.6=默认, 越大扩散越快"));
+          }
+          // #1674: 火焰喷射方向 — 时钟0~12 (12=上=默认); 根部固定顶点剪切,
+          // τ=0.5s回正后按火焰特性上飘 (见 vs_particle.glsl)
+          if (pt == ParticleType::Fire) {
+            if (vfxE_ < 0.0f) vfxE_ = 12.0f;
+            if (vfxE_ > 12.0f) vfxE_ = 12.0f;
+            int jclk = (int)lroundf(vfxE_);
+            const char *jhint =
+                jclk == 3  ? u8" →"
+                : jclk == 6  ? u8" ↓"
+                : jclk == 9  ? u8" ←"
+                : jclk == 12 ? u8" ↑"
+                             : u8"";
+            char jetText[48];
+            snprintf(jetText, sizeof(jetText), "%.3f%s", vfxE_, jhint);
+            if (pSliderFloatText(TI(u8"喷射方向(点)", "##jetdir").c_str(),
+                                 &vfxE_, 0.0f, 12.0f, jetText)) {
+              anyVfxChanged = true;
+              // 方向变化影响发射初速方向 → 同步 emitter dirX/dirY (原地更新, 不重建)
+              float ang = (3.0f - vfxE_) * 30.0f * 3.14159265f / 180.0f;
+              if (!emitterIds_.empty() && g_particleSystem) {
+                for (int id : emitterIds_) {
+                  if (id < 0 || id >= g_particleSystem->getEmitterCount())
+                    continue;
+                  EmitterConfig &em = g_particleSystem->getEmitter(id);
+                  if (em.type != ParticleType::Fire) continue;
+                  em.dirX = cosf(ang);
+                  em.dirY = sinf(ang);
+                }
+              }
+            }
+            if (pSliderWasHovered())
+              ImGui::SetTooltip("%s",
+                                _(u8"火焰初始喷射方向(点钟); 12=向上. 仅影响喷出瞬间的朝向, 之后自然上飘"));
           }
           if (pt == ParticleType::Steam) {
             if (pSliderWasHovered())
@@ -2250,7 +2309,7 @@ void ParticleUI::renderUI() {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(uiPx(120));
         pSliderFloat(TI(u8"强度", "##anisoStr").c_str(), &anisoStrength_,
-                     0.0f, 2.0f, "%.2f");
+                     0.0f, 2.0f, "%.3f");
       }
     }
     // 法线贴图开关 (各向异性下方)
@@ -2261,7 +2320,7 @@ void ParticleUI::renderUI() {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(uiPx(120));
         pSliderFloat(TI(u8"强度", "##normstr").c_str(), &normalStrength_,
-                     0.0f, 1.0f, "%.2f");
+                     0.0f, 1.0f, "%.3f");
       }
       // 开启时最后item是">"按钮(IsItemHovered可hover)+滑条本体(pSliderWasHovered);
       // 关闭时最后item是Checkbox
@@ -2370,7 +2429,7 @@ void ParticleUI::renderUI() {
   ImGui::Separator();
   if (ImGui::CollapsingHeader(TI(u8"环境参数", "###envparams").c_str())) {
   pSliderFloat(TI(u8"风力", "##wind").c_str(), &windStrength_, 0.0f,
-               30.0f, "%.1f");
+               30.0f, "%.3f");
   {
     // #1654: 风向改为浮点滑条 (0=随机, 1~12点钟方向, 小数=两方向之间)
     if (windDirection_ < 0.0f)
@@ -2386,15 +2445,15 @@ void ParticleUI::renderUI() {
         : iclk == 12 ? u8"↑"
                      : u8"";
     char dirText[48];
-    snprintf(dirText, sizeof(dirText), "%.1f %s", windDirection_, dirHint);
+    snprintf(dirText, sizeof(dirText), "%.3f %s", windDirection_, dirHint);
     pSliderFloatText(TI(u8"风向(点)", "##dir").c_str(), &windDirection_, 0.0f,
                      12.0f, dirText);
   }
   pSliderFloat(TI(u8"湍流", "##turb").c_str(), &turbulence_, 0.0f, 2.0f,
-               "%.2f");
+               "%.3f");
   ImGui::BeginDisabled(isRipple);
   pSliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_,
-               0.0f, 1.0f, "%.2f");
+               0.0f, 1.0f, "%.3f");
   ImGui::EndDisabled();
 
   // v40/v52: 方向光照 — per-emitter 参数, 随当前slot设置/写入, 并入环境参数类别
@@ -2409,13 +2468,13 @@ void ParticleUI::renderUI() {
         "%s",
         _(u8"光照模式 0-360°: 0°=正面全亮, 90°=上方亮(方向光), 180°=逆光边缘亮, 270°=全暗"));
   pSliderFloat(TI(_(u8"光照强度"), "##lightStr").c_str(),
-               &lightDirStr_, 0.0f, 2.0f, "%.2f");
+               &lightDirStr_, 0.0f, 2.0f, "%.3f");
   if (pSliderWasHovered())
     ImGui::SetTooltip("%s", _(u8"0=纯环境光, 1=默认(方向光+环境光), 2=强方向光对比"));
   // per-emitter: 不再写全局, 实时更新在下方emitter循环中
   // v50: 环境光系数 (全图平均色环境光的强度倍率)
   pSliderFloat(TI(_(u8"环境光系数"), "##envAmbCoef").c_str(),
-               &envAmbientCoef_, 0.0f, 2.0f, "%.2f");
+               &envAmbientCoef_, 0.0f, 2.0f, "%.3f");
   if (pSliderWasHovered())
     ImGui::SetTooltip(
         "%s", _(u8"环境光=全图平均色×此系数, 0=暗, 0.8=默认, 1=亮"));
@@ -2424,9 +2483,9 @@ void ParticleUI::renderUI() {
   // per-type 独立参数: 微风/声浪系数由 applyTypeDefaults() 设置默认值
   // 用户可通过滑条调节, 切换类型/恢复默认时重置为该类型的默认值
   pSliderFloat(TI(u8"微风系数", "##breeze").c_str(), &breezeScale_, 0.0f,
-               80000.0f, "%.0f");
+               80000.0f, "%.3f");
   pSliderFloat(TI(u8"声浪系数", "##airwave").c_str(), &airwaveScale_,
-               0.0f, 30000.0f, "%.0f");
+               0.0f, 30000.0f, "%.3f");
 
   // v52: 像素碰撞并入环境参数类别 (原「碰撞」类别去除)
   ImGui::BeginDisabled(isRipple);
@@ -3252,8 +3311,11 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         if (e.sizeOverride < 0.0f)
           e.sizeOverride = 30.0f;
         e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 160.0f);
-        e.lifeOverride =
-            std::min(e.lifeOverride > 0 ? e.lifeOverride : 2.0f, 3.0f);
+        // #1674: 寿命 0.3~30; 30(顶格)=无限寿命, 由cs_emit写入1e5(≈27.7h),
+        // 随发射器销毁/隐藏由uKillFire脉冲统一清除 (不再min 1.8/3.0硬钳)
+        if (e.lifeOverride <= 0.0f)
+          e.lifeOverride = 2.0f;
+        e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
         // 质量由面板 paramMass 决定 (默认0: 升腾靠体积特效); 禁强制改写
         // 分离域 ∝ 风感度: 0→4, 1→12
         float wf = std::clamp(s.paramWindFactor, 0.0f, 1.0f);
@@ -3261,6 +3323,14 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         e.sizeX = sep;
         e.sizeY = sep;
         e.sizeZ = 24.0f;
+        // #1674: 喷射方向 vfxE(时钟0~12, 12=上) → 发射初速方向
+        // 时钟→角: (3-clk)*30° → 12点=+90°(上), 3点=0°(右), 6点=-90°(下), 9点=180°(左)
+        {
+          float jetClk = std::clamp(e.vfxE < 0.0f ? 12.0f : e.vfxE, 0.0f, 12.0f);
+          float ang = (3.0f - jetClk) * 30.0f * 3.14159265f / 180.0f;
+          e.dirX = cosf(ang);
+          e.dirY = sinf(ang);
+        }
       } else if (t == 15) {
         // 全图水波: emitRate=落点/秒, 无 GPU 粒子配额
         e.maxParticles = 1;
@@ -3327,7 +3397,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       e.maxParticles = std::clamp(e.maxParticles, 1, 300);
       e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
       if (e.sizeOverride <= 0.0f)
-        e.sizeOverride = 20.0f;
+        e.sizeOverride = 8.0f; // #1674: 默认大小8 (原20)
       e.sizeOverride = std::clamp(e.sizeOverride, 2.0f, 150.0f);
       if (e.lifeOverride <= 0.0f)
         e.lifeOverride = 30.0f;

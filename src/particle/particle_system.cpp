@@ -98,7 +98,8 @@ TypeParams getDefaultParams(ParticleType type) {
             p.windFactor = 0.5f;
             p.sizeBase = 8.0f;
             p.sizeVariance = 3.0f;
-            p.lifeBase = 2.0f;
+            // #1674: 火星默认寿命3秒 (原2.0)
+            p.lifeBase = 3.0f;
             p.lifeVariance = 1.0f;
             p.speedBase = 150.0f;
             p.speedVariance = 80.0f;
@@ -244,7 +245,7 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Insect:
             p.windFactor = 0.35f;     // 类似萤火虫
-            p.sizeBase = 20.0f;       // 昆虫视觉大小
+            p.sizeBase = 8.0f;        // #1674: 昆虫默认大小8 (原20)
             p.sizeVariance = 6.0f;
             p.lifeBase = 30.0f;       // 长寿命 (飞舞)
             p.lifeVariance = 10.0f;
@@ -271,7 +272,7 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::Petal:     return 1.6f;   // #7847: 同落叶
         case ParticleType::Dandelion: return 0.0f;   // 漂浮
         case ParticleType::Paper:     return 1.6f;   // #7847: 同落叶
-        case ParticleType::Spark:     return 1.25f;
+        case ParticleType::Spark:     return -1.0f;  // #1674: 火星默认质量-1 (上升浮力)
         case ParticleType::Firefly:   return 0.0f;   // 漂浮
         case ParticleType::Snow:      return 1.0f;
         case ParticleType::Rain:      return 10.0f;

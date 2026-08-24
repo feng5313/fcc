@@ -78,6 +78,11 @@ void main(){
     vec3 dir=e.dirCone.xyz; float cr=e.dirCone.w;
     if(cr>0.0){float t=rnd()*cr,ph=rnd()*6.2832;dir=normalize(dir+vec3(sin(t)*cos(ph),sin(t)*sin(ph),cos(t))*0.5);}
     float sp=e.emitParams.y+(rnd()-0.5)*2.0*e.emitParams.z;
+    // #1674: 昆虫飞行速度倍率 — 发射初速×flyMul (1=原生)
+    if(uint(e.typeParams.x)==16u){
+        float flyMul = clamp(e.emitParams.w, 0.0, 3.0);
+        sp = max(sp, 1.0) * flyMul;
+    }
     vec3 vel=dir*sp;
     float life=max(e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y,0.1);
     float initLife=life;
@@ -187,6 +192,12 @@ void main(){
         case 10: {
             float fsz[10]=float[10](1.35,0.55,0.95,1.55,0.70,0.85,0.80,1.10,0.42,1.70);
             psize *= fsz[min(variant,9u)];
+            // #1674: 喷射方向 emitParams.w = vfxE (时钟0~12, 12=上, 默认);
+            // 时钟→旋转角θ: 12点(上)=0°, 3点(右)=+90°, 6点(下)=180°, 9点(左)=−90°
+            // θ = (clk−12)×30°; 存 angVel.w(yawVel槽, 火焰未用), VS 旋转quad
+            float jetClk = clamp(e.emitParams.w, 0.0, 12.0);
+            if (e.emitParams.w <= -0.5) jetClk = 12.0; // 未初始化(-1) → 默认上
+            iyv = radians((jetClk - 12.0) * 30.0);
             shapeParam=float(min(variant,9u)); irv=(rnd()-0.5)*0.3; break;
         }
         case 11: shapeParam=0.0; irv=(rnd()-0.5)*0.2; break;
@@ -261,7 +272,13 @@ void main(){
         else if(pt==15u) psize = clamp(psize, 42.0, 100.0);
         else if(pt==8u) psize = clamp(psize, 5.0, 24.0);
         else psize = clamp(psize, 6.0, 36.0);
-        if(pt==10u) life = min(life, 1.8);
+        // #1674: 火焰寿命 — 滑条顶格(>=29.9)→无限寿命(1e5秒≈27.7h, float32下 life-=dt 正常),
+        // 随发射器销毁/隐藏消亡 (CPU置uKillFire单帧脉冲, 物理CS对type=10置life=0);
+        // 移除旧 min(life,1.8) 硬钳 (0.3~30全范围有效)
+        if(pt==10u){
+            if(life >= 29.9) life = 100000.0;
+            else life = clamp(life, 0.3, 30.0);
+        }
         if(pt==11u || pt==12u) life = clamp(life, 2.0, 30.0); // 与UI寿命上限一致; 生消按比例25%/25%
         if(pt==7u) life = min(life, 2.8);
         // v57 烟雾(升腾系)与云雾分流: 烟=明确上升初速 + per-variant 体量/寿命

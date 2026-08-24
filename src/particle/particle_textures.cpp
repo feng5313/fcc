@@ -292,8 +292,8 @@ void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& l
     switch (type) {
     case ParticleType::Dandelion: hue=48.f;  sat=0.22f; lit=0.92f; break; // 奶油白绒
     case ParticleType::Paper:     hue=42.f;  sat=0.12f; lit=0.88f; break; // 暖米纸色
-    case ParticleType::Spark:     hue=38.f;  sat=0.95f; lit=0.72f; break; // 炽热橙黄
-    case ParticleType::Firefly:   hue=52.f;  sat=0.95f; lit=0.78f; break; // 暖黄荧光 (非青绿/蓝)
+    case ParticleType::Spark:     hue=18.f;  sat=0.95f; lit=0.62f; break; // #1674: 炽热橙红 (自定义色初值)
+    case ParticleType::Firefly:   hue=45.f;  sat=0.95f; lit=0.72f; break; // #1674: 橙黄荧光 (自定义色初值)
     case ParticleType::Snow:      hue=0.f;   sat=0.00f; lit=0.98f; break; // 纯白雪
     case ParticleType::Rain:      hue=0.f;   sat=0.04f; lit=0.88f; break; // 近无色水
     case ParticleType::Hail:      hue=0.f;   sat=0.03f; lit=0.93f; break; // 白冰

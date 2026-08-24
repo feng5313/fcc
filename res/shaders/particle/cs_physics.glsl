@@ -6,6 +6,8 @@ struct Particle {
 };
 layout(std430, binding = 0) coherent buffer ParticleBuffer { Particle particles[]; };
 layout(std430, binding = 1) coherent buffer FreeList { uint freeIndices[]; };
+// #1674: 清除火焰粒子 (CPU端发射器销毁/隐藏置1, 单帧脉冲; type=10 → life=0)
+uniform int uKillFire;
 layout(std430, binding = 2) coherent buffer Counters {
     uint freeCount; uint aliveCount; uint emitterAlive[32]; uint fwSfx[4]; uint fwRing;
     uint fwKindAlive[10]; // 烟花随机: 各模型变体(0..9)当前壳/占位场数
@@ -535,6 +537,20 @@ void main(){
             hoverTend = 0.7;  // 强悬停倾向
         }
 
+        // #1674: 飞行速度倍率 — per-emitter (emitParams.w=vfxF), 无归属回退 per-type uTypeBuoyancy[4].z
+        // 1=各物种原生速度; 0=悬停; 乘 maxSpeed/seekForce/zigzag (悬停导向已含hoverTend)
+        float flyMul = 1.0;
+        {
+            int emIdFly = int(p.extra.y);
+            float vfxF = uTypeBuoyancy[4].z;
+            if(emIdFly >= 0 && emIdFly < uEmitterWindCount){
+                vfxF = emitters[emIdFly].emitParams.w;
+            }
+            flyMul = clamp(vfxF, 0.0, 3.0);
+        }
+        maxSpeed *= flyMul;
+        seekForce *= flyMul;
+
         // === 目标驱动飞行 (核心!) ===
         // 目标用seed+floor(time/period)确定性生成, 3-20秒周期
         vec3 boundsCenter = (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5;
@@ -594,7 +610,7 @@ void main(){
             float zigzagT = time * (3.0 + seedB * 2.0);
             float zx = sin(zigzagT + seed * 10.0);
             float zy = cos(zigzagT * 1.3 + seed * 5.0);
-            accel.xy += vec2(zx, zy) * 50.0 * activity * massInv;
+            accel.xy += vec2(zx, zy) * 50.0 * activity * massInv * flyMul; // #1674: zigzag×飞行速度
         }
 
         // === 飞行力二次积分 ===
@@ -749,7 +765,8 @@ void main(){
     }
 
     // 旋转积分 (闪电/烟花/昆虫自管旋转, 禁通用阻尼覆盖)
-    if(type!=9u && type!=13u && type!=16u){
+    // #1674: 火焰(10)排除 — angVel.w=喷射方向角由VS按粒子年龄衰减, CS阻尼会吃掉它
+    if(type!=9u && type!=13u && type!=16u && type!=10u){
     if(type==6u && grounded){
         // 雪花落地: 角速度清零 + 姿态冻结 (禁继续滚)
         pitchVel = 0.0; rollVel = 0.0; yawVel = 0.0;
@@ -770,6 +787,11 @@ void main(){
     }
     // === 寿命 ===
     life -= dt;
+    // #1674: 火焰清除脉冲 (发射器销毁/隐藏) — 无限寿命火焰随发射器消亡
+    // 走下方统一死亡回收 (写死态+入freeList), 无需单独分支
+    if(type==10u && uKillFire == 1){
+        life = 0.0;
+    }
 
     // === 地面碰撞 (真实物理响应驱动后续体积相位) ===
     // 雨配套假水花: 非水面区域 FS 绘制; 水面 mask 内避让 (DX 真水波), 可同屏共存

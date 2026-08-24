@@ -103,22 +103,23 @@ inline float getDefaultVfxD(ParticleType t) {
     }
 }
 
-/// 五级特效默认值（水波透视; 火焰升腾速度倍率）
+/// 五级特效默认值（水波透视; 火焰: 喷射方向时钟 12=上 #1674）
 inline float getDefaultVfxE(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
     case ParticleType::Ripple: return 0.80f; // 透视效果 (默认开启8成)
-    case ParticleType::Fire:   return 1.00f; // 升腾倍率: 1=半速默认(speedBase=28)
+    case ParticleType::Fire:   return 12.0f; // #1674: 喷射方向(时钟0~12, 12=上); 旧档1.0无消费者, 安全复用
     case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
     default:                   return 0.0f;
     }
 }
 
-/// 六级特效默认值（水波:波纹速度倍率）
+/// 六级特效默认值（水波:波纹速度倍率; 昆虫: 飞行速度倍率）
 inline float getDefaultVfxF(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
     case ParticleType::Ripple: return 0.6f; // #1654: 波纹速度默认0.6 (范围0~2)
+    case ParticleType::Insect: return 1.0f; // #1674: 飞行速度倍率 1=各模型原生速度
     default:                   return 0.0f;
     }
 }
@@ -225,7 +226,7 @@ struct EmitterConfig {
     float vfxC = 0.5f;  // 三级: 水波/翻滚/闪电分支概率/热度/扩散…
     float vfxD = 0.6f;  // 四级: 水波衰减 / 闪电递归深度(1-8)
     float vfxE = 0.0f;  // 五级: 水波透视; 闪电: 光晕色相(兼容旧档)
-    float vfxF = 0.0f;  // 六级: 水波波纹速度
+    float vfxF = 0.0f;  // 六级: 水波波纹速度; 昆虫飞行速度倍率(#1674)
     // 闪电光晕 RGB (直接存储, 避免色相往返导致 ColorEdit 自动恢复)
     float glowR = 0.2196f, glowG = 0.7412f, glowB = 0.9725f; // #38bdf8
     // 烟花音效音量 (0~1; 其它类型忽略)
@@ -405,6 +406,8 @@ public:
     bool getInsectDisplayMode() const { return insectDisplayMode_ > 0.5f; }
     // 设置纹理图集UV (每次纹理更新后调用)
     void setAtlasUVs(const float* uvs, int count);
+    // #1674: 清除火焰粒子 — 发射器销毁/隐藏时CPU置标志, 物理CS对type=10置life=0
+    void killFireParticles();
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
     void setMeshData(const struct ParticleMesh* meshes, int count);
     // 复用UBO
@@ -548,6 +551,8 @@ private:
     // fwAllocChild 环抢限制在窗口内 → 活粒子索引恒 < 窗口;
     // 渲染实例数 ≥ 本帧窗口, 替代旧"有烟花必须满池"逻辑 (满池1M×mesh实例化→2fps)
     int csRangeFloor_ = 0;
+    // #1674: 下一帧物理CS清除火焰粒子标志 (killFireParticles 置位, update 内消费)
+    bool pendingKillFire_ = false;
     // 上一帧 compact 的分类活粒子数 (帧首从 counterSSBO 回读, 紧随 update 的回读同步点):
     // 本帧各 pass instanced draw 的实例数 — 与烟花等无关的分类计数:
     //   mesh pass: 叶/瓣/雪壳外的mesh类+冰雹+烟/雾/昆虫 (烟花爆发不影响)
