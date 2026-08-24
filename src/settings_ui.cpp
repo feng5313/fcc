@@ -129,6 +129,7 @@ static json configToJson() {
   j["display"]["video_panel_height"] = g_config.videoPanelHeight;
   j["display"]["video_panel_auto_hide"] = g_config.videoPanelAutoHide;
   j["display"]["music_panel_auto_hide"] = g_config.musicPanelAutoHide;
+  j["display"]["embedded_width"] = g_config.embeddedDisplayWidth;
   j["display"]["media_volume"] = g_config.mediaVolume;
   // Equalizer
   j["eq"]["balance"] = g_config.audioBalance;
@@ -348,6 +349,8 @@ static void jsonToConfig(const json &j) {
       get("display", "video_panel_auto_hide", g_config.videoPanelAutoHide);
   g_config.musicPanelAutoHide =
       get("display", "music_panel_auto_hide", g_config.musicPanelAutoHide);
+  g_config.embeddedDisplayWidth =
+      get("display", "embedded_width", g_config.embeddedDisplayWidth);
   g_config.lyricsFontSize =
       get("display", "lyrics_font_size", g_config.lyricsFontSize);
   g_config.lyricsFontName =
@@ -2039,6 +2042,30 @@ static void configSliderInt(const char *label, int *v, int min, int max) {
     s_configDirty = true;
 }
 
+// #7854: 音乐模式下即时应用「风吹吹默认显示宽度」(embeddedDisplayWidth)。
+// 仅当当前封面为内嵌fcc.jpg/fcc.png时生效（其余封面用musicCoverWidth，不受影响）。
+// 与renderer.cpp applyMusicCoverSize同语义：宽度=新配置值(受屏幕上限约束)，
+// 高度按封面宽高比自适应，并补偿offsetY保持图片底部位置不变（面板/歌词不跳动）。
+static void applyEmbeddedWidthToMusic() {
+  if (!g_viewer.isMusic || !g_viewer.dimsLoaded) return;
+  std::string label = media::musicCoverLabel();
+  if (label != "fcc.jpg" && label != "fcc.png") return;
+  float maxW = g_viewer.musicFullscreen ? (float)g_viewer.screenW
+                                        : (float)g_viewer.screenW * 0.95f;
+  float newW = std::min((float)g_config.embeddedDisplayWidth, maxW);
+  if (newW < 1.0f || g_viewer.currentNaturalW <= 0) return;
+  float newH = newW * (float)g_viewer.currentNaturalH /
+               (float)g_viewer.currentNaturalW;
+  if (g_viewer.baseH > 0 && std::abs(newH - g_viewer.baseH) > 0.01f) {
+    float dY = -(newH - g_viewer.baseH) * g_viewer.scale * 0.5f;
+    g_viewer.offsetY += dY;
+    g_viewer.targetOffsetY = g_viewer.offsetY;
+  }
+  g_viewer.baseW = newW;
+  g_viewer.baseH = newH;
+  g_viewer.needsUpdate = true;
+}
+
 static void configCheckbox(const char *label, bool *v) {
   if (ImGui::Checkbox(label, v))
     s_configDirty = true;
@@ -2179,6 +2206,19 @@ void renderSettingsWindow() {
           applyAlwaysOnTop(); // #1623: 恢复默认后立即同步窗口 z-order
           g_config.defaultResidentMode = d.defaultResidentMode;
           g_config.waitPhysicsReady = d.waitPhysicsReady;
+          // 内嵌图片起始宽度：embeddedDisplay模式下即时应用重置值
+          if (g_viewer.embeddedDisplay && g_viewer.currentNaturalW > 0 &&
+              g_config.embeddedDisplayWidth != d.embeddedDisplayWidth) {
+            float newW = (float)d.embeddedDisplayWidth;
+            g_viewer.baseW = newW;
+            g_viewer.baseH =
+                newW * (float)g_viewer.currentNaturalH /
+                (float)g_viewer.currentNaturalW;
+            g_viewer.needsUpdate = true;
+          }
+          g_config.embeddedDisplayWidth = d.embeddedDisplayWidth;
+          // #7854: 音乐模式（封面=内嵌fcc.jpg）同样即时应用重置值
+          applyEmbeddedWidthToMusic();
           applyFpsMode(d.fpsMode);
           // #7641/#7650: 物理帧率/鼠标更新频率随FPS模式组显示于常规标签页, 默认重置一并纳入此处
           g_config.physicsFps = d.physicsFps;
@@ -2220,6 +2260,26 @@ void renderSettingsWindow() {
         }
       }
       configCheckbox(_("默认速退模式"), &g_config.defaultResidentMode);
+      {
+        // 无参数启动内嵌fcc.jpg的起始显示宽度（高度按图片宽高比自适应）
+        // 仅 embeddedDisplay 模式下拖动即时应用：等比调整 baseW/baseH，
+        // 保持图片中心与当前缩放不变（缩放不触发物理rebuild，可安全热应用）
+        int embW = g_config.embeddedDisplayWidth;
+        configSliderInt(_("风吹吹默认显示宽度"), &embW, 64, 3840);
+        if (embW != g_config.embeddedDisplayWidth) {
+          g_config.embeddedDisplayWidth = embW;
+          if (g_viewer.embeddedDisplay && g_viewer.currentNaturalW > 0) {
+            float newW = (float)embW;
+            float newH = newW * (float)g_viewer.currentNaturalH /
+                         (float)g_viewer.currentNaturalW;
+            g_viewer.baseW = newW;
+            g_viewer.baseH = newH;
+            g_viewer.needsUpdate = true;
+          }
+          // #7854: 音乐模式（封面=内嵌fcc.jpg）同样即时应用
+          applyEmbeddedWidthToMusic();
+        }
+      }
       {
         const char* wheelModeNames[] = {_("滚轮缩放"), _("滚轮切换")};
         int wheelModeVal = g_config.defaultWheelMode;

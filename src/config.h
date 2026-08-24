@@ -8,316 +8,298 @@
 #define EQ_BAND_COUNT 10
 
 struct FccConfig {
-  // 图像显示
-  int preloadCount = 20;  // 后台预加载数量
-  float fitMargin = 0.1f; // 适配屏幕时的边距比例（0.1 = 90% 屏幕）
+    // 图像显示
+    int preloadCount = 20;   // 后台预加载数量
+    float fitMargin = 0.1f;  // 适配屏幕时的边距比例（0.1 = 90% 屏幕）
 
-  // 缩放
-  float minScale = 0.001f;
-  float zoomSpeedFactor = 1.03f;   // 滚轮缩放速度倍率
-  float wheelZoomFactor = 1.15f;   // 滚轮缩放步进
-  float keyboardZoomFactor = 1.2f; // 键盘缩放步进
-  float ctrlZoomSpeed = 0.2f;      // 按住Ctrl时缩放速度（正常速度的百分比）
+    // 缩放
+    float minScale = 0.001f;
+    float zoomSpeedFactor = 1.03f;    // 滚轮缩放速度倍率
+    float wheelZoomFactor = 1.15f;    // 滚轮缩放步进
+    float keyboardZoomFactor = 1.2f;  // 键盘缩放步进
+    float ctrlZoomSpeed = 0.2f;       // 按住Ctrl时缩放速度（正常速度的百分比）
 
-  // 阴影
-  bool shadowEnabled = true; // 图片周围阴影开关（默认开）
-  float shadowBlur = 28.0f;
-  float shadowOpacity = 0.36f;
-  float shadowSpread = 24.0f;
+    // 阴影
+    bool shadowEnabled = true;  // 图片周围阴影开关（默认开）
+    float shadowBlur = 28.0f;
+    float shadowOpacity = 0.36f;
+    float shadowSpread = 24.0f;
 
-  // 交互
-  int clickThresholdMs = 500;  // 点击检测阈值（毫秒）
-  float dragThreshold = 3.0f;  // 拖拽检测阈值（像素）
-  float keyHoldDelay = 0.3f;   // 长按切图延迟（秒）：按住超过此时长开始连续切图
-  float keyRepeatRate = 20.0f; // 连续切图速率（张/秒）
+    // 交互
+    int clickThresholdMs = 500;   // 点击检测阈值（毫秒）
+    float dragThreshold = 3.0f;   // 拖拽检测阈值（像素）
+    float keyHoldDelay = 0.3f;    // 长按切图延迟（秒）：按住超过此时长开始连续切图
+    float keyRepeatRate = 20.0f;  // 连续切图速率（张/秒）
 
-  // UI
-  int infoBarDurationMs = 1000;   // 信息栏可见持续时间（毫秒）
-  float zoomAnimDuration = 0.15f; // 平滑缩放动画时长（秒）
-  float toastDuration = 1.0f;     // Toast 显示时长（秒）
+    // UI
+    int infoBarDurationMs = 1000;    // 信息栏可见持续时间（毫秒）
+    float zoomAnimDuration = 0.15f;  // 平滑缩放动画时长（秒）
+    float toastDuration = 1.0f;      // Toast 显示时长（秒）
 
-  // 窗口
-  bool alwaysOnTop = false; // 窗口始终置顶
-  // FPS 模式（可点击循环切换，持久化到 fcc.json）
-  //   0 = 垂直同步 (vsync=true,  maxFps=200)  FPS绿色
-  //   1 = 帧率上限180 (vsync=false, maxFps=180) FPS蓝色
-  //   2 = 无限制   (vsync=false, maxFps=200)  FPS橙色
-  int fpsMode = 1;
-  // #7822: 特效级别 (信息栏开关, 持久化)
-  //   0=无(特效全禁) 1=低 2=中 3=高(全开) 4=自动(帧率驱动, 默认)
-  int fxQuality = 4;
-  // 以下字段由 fpsMode 派生，不再独立持久化（保留供设置面板兼容）
-  bool vsync = false;             // 垂直同步（由 fpsMode 派生）
-  int maxFps = 180;               // 最大帧率（由 fpsMode 派生）
-  float cursorHideDelay = 10.0f;  // 鼠标静止后自动隐藏延迟（秒，10.0=不隐藏）
-  int settingsWindowWidth = 800;  // 设置窗口宽度（像素）
-  int settingsWindowHeight = 800; // 设置窗口高度（像素）
+    // 窗口
+    bool alwaysOnTop = false;  // 窗口始终置顶
+    // FPS 模式（可点击循环切换，持久化到 fcc.json）
+    //   0 = 垂直同步 (vsync=true,  maxFps=200)  FPS绿色
+    //   1 = 帧率上限180 (vsync=false, maxFps=180) FPS蓝色
+    //   2 = 无限制   (vsync=false, maxFps=200)  FPS橙色
+    int fpsMode = 1;
+    // #7822: 特效级别 (信息栏开关, 持久化)
+    //   0=无(特效全禁) 1=低 2=中 3=高(全开) 4=自动(帧率驱动, 默认)
+    int fxQuality = 4;
+    // 以下字段由 fpsMode 派生，不再独立持久化（保留供设置面板兼容）
+    bool vsync = false;              // 垂直同步（由 fpsMode 派生）
+    int maxFps = 180;                // 最大帧率（由 fpsMode 派生）
+    float cursorHideDelay = 10.0f;   // 鼠标静止后自动隐藏延迟（秒，10.0=不隐藏）
+    int settingsWindowWidth = 800;   // 设置窗口宽度（像素）
+    int settingsWindowHeight = 800;  // 设置窗口高度（像素）
 
-  // 小图跳过阈值（跳过小于当前图 50% 的图片）
-  float smallImageSkipRatio = 0.36f;
+    // 小图跳过阈值（跳过小于当前图 50% 的图片）
+    float smallImageSkipRatio = 0.36f;
 
-  // 贝塞尔曲线覆盖层
-  int bezierControlPoints = 8;      // 每条曲线的控制点数量
-  float bezierHandleRadius = 10.0f; // 控制点抓取半径（屏幕像素）
+    // 贝塞尔曲线覆盖层
+    int bezierControlPoints = 8;       // 每条曲线的控制点数量
+    float bezierHandleRadius = 10.0f;  // 控制点抓取半径（屏幕像素）
 
-  // 右键绘制参数（局部物体编辑模式）
-  float sbRmbDrawMinDiameter =
-      8.0f; // 右键绘制最小直径(像素): 形状最大边界尺寸小于此值则忽略
-  float sbRmbDrawArcTimeMax =
-      5.0f; // 弧线判定最大用时(秒): 绘制耗时超过此值不判为弧线
-  float sbRmbDrawArcTurnbackDeg =
-      200.0f; // 弧线掉头角度阈值(度): 累计转角超过此值则掉头比例>10%,
-              // 不判为弧线
-  float sbRmbDrawArcSagittaRatio =
-      10.0f; // 弧线弦高比阈值: 弦长/最大弦高>此值转为圆形, 否则转为椭圆
+    // 右键绘制参数（局部物体编辑模式）
+    float sbRmbDrawMinDiameter = 8.0f;  // 右键绘制最小直径(像素): 形状最大边界尺寸小于此值则忽略
+    float sbRmbDrawArcTimeMax = 5.0f;   // 弧线判定最大用时(秒): 绘制耗时超过此值不判为弧线
+    float sbRmbDrawArcTurnbackDeg = 200.0f;  // 弧线掉头角度阈值(度):
+                                             // 累计转角超过此值则掉头比例>10%, 不判为弧线
+    float sbRmbDrawArcSagittaRatio =
+        10.0f;  // 弧线弦高比阈值: 弦长/最大弦高>此值转为圆形, 否则转为椭圆
 
-  // 物理
-  float gravityFactor =
-      0.05f; // 重力系数: sbGravity * gravityFactor = 实际参与计算的重力
-  float forceFactor =
-      0.001f;             // 力度系数: 力/冲量/阻尼参数 * forceFactor = 实际值
-  float sbGravity = 9.8f; // 重力加速度(m/s²): 固定9.8
-  int physicsFps = 90;    // 物理引擎固定迭代帧率(与显示帧率无关)
-  // #7641: 鼠标位置「读取+更新到GPU」的统一固定频率(默认90Hz, 设置窗口可配置)。
-  // 由 mousesample 固定步长累加器驱动, 帧率无关。与 physicsFps 完全独立(不耦合),
-  // 即便默认同为90Hz也是两个独立旋钮: 鼠标更新节奏 ≠ 物理迭代节奏。
-  int mouseFps = 90;
-  float sbScale = 0.27f;  // 物理缩放: 1 NDC = 此值米
-  float sbMass = 16.0f;   // 布料总质量(kg): 单质点质量 = |sbMass| / physDiv²
-                          // 负值=浮力效果(重力反转, 粒子向上飘浮)
-  float sbMinMass =
-      0.001f; // 弹簧固有质量(kg): 粒子质量最小值，防止零质量导致数值不稳定
-  int sbMeshDivisions = 256;
-  int meshDivisions = 512; // 渲染网格细分数(物理网格≤256由bilinear插值)
-  int sbIterations = 4;    // PBD距离约束迭代
-  float sbDamping =
-      200.0f; // 阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼,
-              // >1000=过阻尼) 实际zeta = sbDamping * forceFactor(0.001) 5=振荡,
-              // 160=果冻感, 300=较快恢复(1-2秒), 1000=临界(不振荡), 1600=重阻尼
-  float sbPokeStrength = 9.0f;    // 戳刺力度(m)
-  float sbStiffness = 0.88f;      // PBD约束刚度(0~1): 保持相邻间距
-  float sbSpringK = 18.0f;        // 位置弹簧刚度(N/m): rest=原图=重力平衡
-  float sbInitialImpulse = 0.0f;  // 初始冲量(米): prevY偏移, 模拟重力释放
-  float sbDragInfluence = 0.4f;   // 拖拽惯性(m/s²)
-  float sbNestingMassMult = 3.0f; // 嵌套曲线质量倍率: 每嵌套层内框质量乘以此值
-  float sbDomeHeight = 0.02f; // 布料穹顶中心高度(米): 线框范围内布料凸出程度
+    // 物理
+    float gravityFactor = 0.05f;  // 重力系数: sbGravity * gravityFactor = 实际参与计算的重力
+    float forceFactor = 0.001f;   // 力度系数: 力/冲量/阻尼参数 * forceFactor = 实际值
+    float sbGravity = 9.8f;       // 重力加速度(m/s²): 固定9.8
+    int physicsFps = 90;          // 物理引擎固定迭代帧率(与显示帧率无关)
+    // #7641: 鼠标位置「读取+更新到GPU」的统一固定频率(默认90Hz, 设置窗口可配置)。
+    // 由 mousesample 固定步长累加器驱动, 帧率无关。与 physicsFps 完全独立(不耦合),
+    // 即便默认同为90Hz也是两个独立旋钮: 鼠标更新节奏 ≠ 物理迭代节奏。
+    int mouseFps = 90;
+    float sbScale = 0.27f;     // 物理缩放: 1 NDC = 此值米
+    float sbMass = 16.0f;      // 布料总质量(kg): 单质点质量 = |sbMass| / physDiv²
+                               // 负值=浮力效果(重力反转, 粒子向上飘浮)
+    float sbMinMass = 0.001f;  // 弹簧固有质量(kg): 粒子质量最小值，防止零质量导致数值不稳定
+    int sbMeshDivisions = 256;
+    int meshDivisions = 512;      // 渲染网格细分数(物理网格≤256由bilinear插值)
+    int sbIterations = 4;         // PBD距离约束迭代
+    float sbDamping = 200.0f;     // 阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼,
+                                  // >1000=过阻尼) 实际zeta = sbDamping * forceFactor(0.001) 5=振荡,
+                                  // 160=果冻感, 300=较快恢复(1-2秒), 1000=临界(不振荡), 1600=重阻尼
+    float sbPokeStrength = 9.0f;  // 戳刺力度(m)
+    float sbStiffness = 0.88f;    // PBD约束刚度(0~1): 保持相邻间距
+    float sbSpringK = 18.0f;      // 位置弹簧刚度(N/m): rest=原图=重力平衡
+    float sbInitialImpulse = 0.0f;   // 初始冲量(米): prevY偏移, 模拟重力释放
+    float sbDragInfluence = 0.4f;    // 拖拽惯性(m/s²)
+    float sbNestingMassMult = 3.0f;  // 嵌套曲线质量倍率: 每嵌套层内框质量乘以此值
+    float sbDomeHeight = 0.02f;      // 布料穹顶中心高度(米): 线框范围内布料凸出程度
 
-  // 布料间碰撞 (参考softbodies project)
-  int sbCollisionIterations = 3; // 碰撞迭代次数: 0=禁用, 2-4推荐
+    // 布料间碰撞 (参考softbodies project)
+    int sbCollisionIterations = 3;  // 碰撞迭代次数: 0=禁用, 2-4推荐
 
-  // 布料物理全局开关
-  bool sbEnabled = true; // 布料物理全局开关(默认开): false=禁用所有布料物理
+    // 布料物理全局开关
+    bool sbEnabled = true;  // 布料物理全局开关(默认开): false=禁用所有布料物理
 
-  // 全图布料模式 (无曲线时: 整张图片作为全图布料)
-  // 独立于曲线布料参数, 模拟真实全图布料物理
-  bool clothEnabled = true;      // 全图布料开关(默认开)
-  int sbClothMeshDivisions = 64; // 全图布料物理网格细分数(64=64×64=4096质点)
-  float sbClothMass = 10.0f; // 全图布料总质量(kg): 单质点质量 = sbClothMass /
-                             // (sbClothMeshDivisions²)
-  float sbClothDamping =
-      500.0f; // 全图布料阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
-              // 实际zeta = sbClothDamping * forceFactor(0.001)
-              // 5=振荡, 160=果冻感, 300=较快恢复(1-2秒), 500=快速恢复(0.3秒),
-              // 1000=临界(不振荡)
-  float sbClothSpringK = 15.0f;      // 全图布料弹簧刚度(N/m): 回弹力
-  float sbClothStiffness = 0.95f;    // 全图布料PBD约束刚度(0~1): 保持网格形状
-  float sbClothDragInfluence = 3.0f; // 全图布料拖拽惯性: 拖动时内部质点滞后程度
-  float sbClothInitialImpulse = 2.0f; // 全图布料初始冲量(米): 打开时轻微晃动
+    // 全图布料模式 (无曲线时: 整张图片作为全图布料)
+    // 独立于曲线布料参数, 模拟真实全图布料物理
+    bool clothEnabled = true;       // 全图布料开关(默认开)
+    int sbClothMeshDivisions = 64;  // 全图布料物理网格细分数(64=64×64=4096质点)
+    float sbClothMass = 10.0f;      // 全图布料总质量(kg): 单质点质量 = sbClothMass /
+                                    // (sbClothMeshDivisions²)
+    float sbClothDamping = 500.0f;  // 全图布料阻尼比zeta(无量纲, 0=无阻尼/永振荡, 1000=临界阻尼)
+                                    // 实际zeta = sbClothDamping * forceFactor(0.001)
+                                    // 5=振荡, 160=果冻感, 300=较快恢复(1-2秒), 500=快速恢复(0.3秒),
+                                    // 1000=临界(不振荡)
+    float sbClothSpringK = 15.0f;   // 全图布料弹簧刚度(N/m): 回弹力
+    float sbClothStiffness = 0.95f;      // 全图布料PBD约束刚度(0~1): 保持网格形状
+    float sbClothDragInfluence = 3.0f;   // 全图布料拖拽惯性: 拖动时内部质点滞后程度
+    float sbClothInitialImpulse = 2.0f;  // 全图布料初始冲量(米): 打开时轻微晃动
 
-  // 全图布料模式右键拖拽参数 (独立于曲线模式)
-  float sbClothRmbDragBreak = 0.0562f;    // 全图布料右键拖拽截断距离(米)
-  float sbClothRmbDragRadius = 0.12f;     // 全图布料右键拖拽影响半径(米)
-  float sbClothRmbDragStrength = 0.99f;   // 全图布料右键拖拽力度(0~1)
-  float sbClothRmbImpulse = 8.0f;         // 全图布料右键单击冲量(米)
-  float sbClothRmbImpulseRadius = 0.036f; // 全图布料右键单击影响半径(米)
-  float sbMaxStretch = 1.16f; // 布料质点间最大拉伸倍率(相邻距离最多拉长此倍)
-  float sbClothMaxStretch = 1.15f; // 全图布料质点间最大拉伸倍率
+    // 全图布料模式右键拖拽参数 (独立于曲线模式)
+    float sbClothRmbDragBreak = 0.0562f;     // 全图布料右键拖拽截断距离(米)
+    float sbClothRmbDragRadius = 0.12f;      // 全图布料右键拖拽影响半径(米)
+    float sbClothRmbDragStrength = 0.99f;    // 全图布料右键拖拽力度(0~1)
+    float sbClothRmbImpulse = 8.0f;          // 全图布料右键单击冲量(米)
+    float sbClothRmbImpulseRadius = 0.036f;  // 全图布料右键单击影响半径(米)
+    float sbMaxStretch = 1.16f;              // 布料质点间最大拉伸倍率(相邻距离最多拉长此倍)
+    float sbClothMaxStretch = 1.15f;         // 全图布料质点间最大拉伸倍率
 
-  // 右键交互
-  float sbRmbImpulse = 28.0f;        // 右键单击冲量(米): 中心最大位移
-  float sbRmbImpulseRadius = 0.016f; // 右键单击影响半径(米)
-  float sbRmbDragBreak = 0.260f;     // 右键拖拽截断距离(米): 超过则释放
-  float sbRmbDragRadius = 0.03f;     // 右键拖拽影响半径(米)
-  float sbRmbDragStrength = 1.2f;    // 右键拖拽力度(0~1): 每步追上目标
-  float rmbHoldDuration = 0.5f; // 右键长按判定时长(秒): 按住超过此值触发切换
+    // 右键交互
+    float sbRmbImpulse = 28.0f;         // 右键单击冲量(米): 中心最大位移
+    float sbRmbImpulseRadius = 0.016f;  // 右键单击影响半径(米)
+    float sbRmbDragBreak = 0.260f;      // 右键拖拽截断距离(米): 超过则释放
+    float sbRmbDragRadius = 0.03f;      // 右键拖拽影响半径(米)
+    float sbRmbDragStrength = 1.2f;     // 右键拖拽力度(0~1): 每步追上目标
+    float rmbHoldDuration = 0.5f;       // 右键长按判定时长(秒): 按住超过此值触发切换
 
-  // 内嵌图片显示宽度（无参数启动时，fcc.jpg 的显示宽度，像素）
-  int embeddedDisplayWidth = 1280;
+    // 内嵌图片显示宽度（无参数启动时，fcc.jpg 的显示宽度，像素；高度按宽高比自适应）
+    int embeddedDisplayWidth = 1000;
 
-  // 图片另存为
-  int jpegQuality = 95; // JPEG 保存质量（1-100，默认95）
+    // 图片另存为
+    int jpegQuality = 95;  // JPEG 保存质量（1-100，默认95）
 
-  // 视频控制面板高度（像素，鼠标悬停底部时显示）
-  int videoPanelHeight = 32;
-  // 视频面板自动隐藏（false=默认始终显示，true=鼠标悬停时才显示）
-  bool videoPanelAutoHide = false;
+    // 视频控制面板高度（像素，鼠标悬停底部时显示）
+    int videoPanelHeight = 32;
+    // 视频面板自动隐藏（false=默认始终显示，true=鼠标悬停时才显示）
+    bool videoPanelAutoHide = false;
 
-  // 音乐控制面板自动隐藏（false=默认不隐藏）
-  bool musicPanelAutoHide = false;
-  bool musicInfoBar = true;   // 音乐模式显示信息栏（默认显示）
-  int musicCoverWidth = 1280; // 音乐模式封面显示宽度（像素）
-  bool musicCoverForceNone =
-      false; // 音乐封面"无"模式：切歌时始终使用内嵌fcc.jpg
+    // 音乐控制面板自动隐藏（false=默认不隐藏）
+    bool musicPanelAutoHide = false;
+    bool musicInfoBar = true;          // 音乐模式显示信息栏（默认显示）
+    int musicCoverWidth = 1000;        // 音乐模式封面显示宽度（像素）
+    bool musicCoverForceNone = false;  // 音乐封面"无"模式：切歌时始终使用内嵌fcc.jpg
 
-  // UI字体设置（影响除歌词外的所有UI文本）
-  std::string uiFontName; // 界面字体Family名称（空=默认字体）
-  int uiFontSize = 15;    // 界面字号（0=使用默认15px）
+    // UI字体设置（影响除歌词外的所有UI文本）
+    std::string uiFontName;  // 界面字体Family名称（空=默认字体）
+    int uiFontSize = 15;     // 界面字号（0=使用默认15px）
 
-  // 歌词显示设置
-  int lyricsFontSize = 18;    // 歌词字号（像素）
-  std::string lyricsFontName; // 歌词字体Family名称（空=默认字体）
-  int lyricsColorR = 255;     // 歌词前景色 R (0-255)
-  int lyricsColorG = 215;     // 歌词前景色 G
-  int lyricsColorB = 0;       // 歌词前景色 B
-  int lyricsShadowR = 0;      // 歌词阴影色 R
-  int lyricsShadowG = 0;      // 歌词阴影色 G
-  int lyricsShadowB = 0;      // 歌词阴影色 B
+    // 歌词显示设置
+    int lyricsFontSize = 18;     // 歌词字号（像素）
+    std::string lyricsFontName;  // 歌词字体Family名称（空=默认字体）
+    int lyricsColorR = 255;      // 歌词前景色 R (0-255)
+    int lyricsColorG = 215;      // 歌词前景色 G
+    int lyricsColorB = 0;        // 歌词前景色 B
+    int lyricsShadowR = 0;       // 歌词阴影色 R
+    int lyricsShadowG = 0;       // 歌词阴影色 G
+    int lyricsShadowB = 0;       // 歌词阴影色 B
 
-  // 视频/音乐音量（持久化到 fcc.json）
-  int mediaVolume = 50;
+    // 视频/音乐音量（持久化到 fcc.json）
+    int mediaVolume = 50;
 
-  // 均衡器设置（持久化到 fcc.json）
-  float audioBalance = 0.0f; // 声道平衡: -1.0=全左, 0.0=居中, +1.0=全右
-  // EQ 增益 (dB, -20~+20, 0=平坦), 对应 EQ_BAND_FREQS
-  float eqGains[EQ_BAND_COUNT] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    // 均衡器设置（持久化到 fcc.json）
+    float audioBalance = 0.0f;  // 声道平衡: -1.0=全左, 0.0=居中, +1.0=全右
+    // EQ 增益 (dB, -20~+20, 0=平坦), 对应 EQ_BAND_FREQS
+    float eqGains[EQ_BAND_COUNT] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
-  // 速退模式
-  float residentHoldDuration = 0.5f; // 速退模式左键长按触发时长(秒)
-  float longPressMaxDuration = 2.0f; // 长按判定上限(秒): 超过此值不判定为长按
-  bool defaultResidentMode =
-      false; // 默认速退模式：true=启动时速退开启(residentMode=false)，false=启动时速退关闭(residentMode=true)
-  int defaultWheelMode = 0; // 默认滚轮模式：0=Zoom(缩放), 1=Switch(切图)
+    // 速退模式
+    float residentHoldDuration = 0.5f;  // 速退模式左键长按触发时长(秒)
+    float longPressMaxDuration = 2.0f;  // 长按判定上限(秒): 超过此值不判定为长按
+    bool defaultResidentMode =
+        false;  // 默认速退模式：true=启动时速退开启(residentMode=false)，false=启动时速退关闭(residentMode=true)
+    int defaultWheelMode = 0;  // 默认滚轮模式：0=Zoom(缩放), 1=Switch(切图)
 
-  // EDSR 超分辨率放大
-  bool srEnabled = true;                   // 超分辨率开关（默认开）
-  std::string srGpuDevice = "RTX 2080 Ti"; // EDSR使用的GPU设备名
-  float srTriggerZoomFullscreen =
-      1.5f; // 超过全屏时的最小SR触发比例（停止操作300ms后）
-  float srTriggerZoomSmall =
-      2.0f;           // 未超全屏时的最小SR触发比例（停止操作300ms后）
-  int srIdleMs = 300; // 停止缩放/拖动后的等待时间（毫秒）
-  std::string srModelPath = "3rd/models/EDSR_x4.onnx"; // EDSR ONNX模型路径
-  int srTileSize = 128;                                // 分块推理大小（像素）
-  int srTileOverlap = 16; // 分块重叠大小（像素，避免拼接缝）
-  int srMemoryPct = 80;   // SR缓存内存预算（系统内存百分比）
-  int srScaleFactor = 4;  // EDSR放大倍数（4=EDSR_x4）
+    // EDSR 超分辨率放大
+    bool srEnabled = true;                    // 超分辨率开关（默认开）
+    std::string srGpuDevice = "RTX 2080 Ti";  // EDSR使用的GPU设备名
+    float srTriggerZoomFullscreen = 1.5f;     // 超过全屏时的最小SR触发比例（停止操作300ms后）
+    float srTriggerZoomSmall = 2.0f;          // 未超全屏时的最小SR触发比例（停止操作300ms后）
+    int srIdleMs = 300;                       // 停止缩放/拖动后的等待时间（毫秒）
+    std::string srModelPath = "3rd/models/EDSR_x4.onnx";  // EDSR ONNX模型路径
+    int srTileSize = 128;                                 // 分块推理大小（像素）
+    int srTileOverlap = 16;                               // 分块重叠大小（像素，避免拼接缝）
+    int srMemoryPct = 80;                                 // SR缓存内存预算（系统内存百分比）
+    int srScaleFactor = 4;                                // EDSR放大倍数（4=EDSR_x4）
 
-  // 微风 (Wind) — 随机向所有布料施加持续力, 模拟微风拂面效果
-  bool windEnabled = true;      // 微风开关(默认开), 运行时按W键切换
-  float windIntervalMin = 0.0f; // 微风随机间隔最小值(秒)
-  float windIntervalMax = 0.1f; // 微风随机间隔最大值(秒)
-  float windForceMin = 0.0f;    // 微风随机力最小值(牛顿)
-  float windForceMax = 0.1f;    // 微风随机力最大值(牛顿)
-  float windDuration = 0.3f;    // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
-  float windDirection =
-      0.0f; // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
-  float windWavelength =
-      0.4f; // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
-  float windFrequency = 0.8f; // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
+    // 微风 (Wind) — 随机向所有布料施加持续力, 模拟微风拂面效果
+    bool windEnabled = true;       // 微风开关(默认开), 运行时按W键切换
+    float windIntervalMin = 0.0f;  // 微风随机间隔最小值(秒)
+    float windIntervalMax = 0.1f;  // 微风随机间隔最大值(秒)
+    float windForceMin = 0.0f;     // 微风随机力最小值(牛顿)
+    float windForceMax = 0.1f;     // 微风随机力最大值(牛顿)
+    float windDuration = 0.3f;     // 微风渐进渐消总时间(秒): 0→峰值→0的完整周期
+    float windDirection = 0.0f;    // 微风方向: 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
+    float windWavelength = 0.4f;   // 微风波纹波长(米): 正弦波空间周期, 值越大波纹越宽
+    float windFrequency = 0.8f;    // 微风波纹频率(Hz): 正弦波纹随时间移动的速度
 
-  // 声浪 (AirWave) — 音乐实时音频驱动的柔体力系统 (mpv插件)
-  bool airwaveEnabled = true;     // 声浪开关(默认开)
-  bool airwavePanelOpen = false;  // 声浪面板开关(默认关, 运行时不持久化)
-  float airwaveBaseForce = 0.03f; // 声浪基础力度(×forceFactor后为实际力基准)
-  float airwaveVolume = 1.0f;     // 整体声浪力度系数(乘到所有力度上)
-  float airwaveDuration = 0.16f;  // 声浪持续时间(秒): 力度从峰值衰减的时间常数
-  float airwaveWavelength = 0.4f; // 声浪波纹波长(米): 正弦波空间周期
-  float airwaveFrequency = 2.0f;  // 声浪波纹频率(Hz): 波纹随时间移动的速度
-  float airwaveBeatMult = 50.0f;  // 律动倍率(基础力度×此值)
-  float airwaveBassMult = 100.0f; // 重低音爆发力度倍率
-  float airwaveIdleMult = 1.0f; // 全图气动: 有线框→0, 无线框→1 (运行时自动设置)
-  float airwaveDirection =
-      11.0f; // 力度方向(事件力度): 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
-  float airwaveAeroDirection =
-      10.0f; // 气动方向(全图气动): 0=随机, >0=几点钟方向
-  float airwaveClothBoost =
-      10.0f; // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响线框柔体)
-  bool airwaveSoundField = true; // 声场模式开关(默认开): 事件驱动的空间声场冲击
-  // 注: 声浪分析统一使用系统音频模式(WASAPI Loopback捕获), 捕获窗口固定50ms,
-  //     不再从音乐文件转换PCM分析, 也不分析MIDI产生物理冲击 (无需配置项)
+    // 声浪 (AirWave) — 音乐实时音频驱动的柔体力系统 (mpv插件)
+    bool airwaveEnabled = true;      // 声浪开关(默认开)
+    bool airwavePanelOpen = false;   // 声浪面板开关(默认关, 运行时不持久化)
+    float airwaveBaseForce = 0.03f;  // 声浪基础力度(×forceFactor后为实际力基准)
+    float airwaveVolume = 1.0f;      // 整体声浪力度系数(乘到所有力度上)
+    float airwaveDuration = 0.16f;   // 声浪持续时间(秒): 力度从峰值衰减的时间常数
+    float airwaveWavelength = 0.4f;  // 声浪波纹波长(米): 正弦波空间周期
+    float airwaveFrequency = 2.0f;   // 声浪波纹频率(Hz): 波纹随时间移动的速度
+    float airwaveBeatMult = 50.0f;   // 律动倍率(基础力度×此值)
+    float airwaveBassMult = 100.0f;  // 重低音爆发力度倍率
+    float airwaveIdleMult = 1.0f;    // 全图气动: 有线框→0, 无线框→1 (运行时自动设置)
+    float airwaveDirection =
+        11.0f;  // 力度方向(事件力度): 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
+    float airwaveAeroDirection = 10.0f;  // 气动方向(全图气动): 0=随机, >0=几点钟方向
+    float airwaveClothBoost = 10.0f;     // 声浪对全图布料的力度倍率(仅影响布料粒子, 不影响线框柔体)
+    bool airwaveSoundField = true;       // 声场模式开关(默认开): 事件驱动的空间声场冲击
+    // 注: 声浪分析统一使用系统音频模式(WASAPI Loopback捕获), 捕获窗口固定50ms,
+    //     不再从音乐文件转换PCM分析, 也不分析MIDI产生物理冲击 (无需配置项)
 
-  // 粒子系统风力叠加系数 (粒子受微风/声浪影响的强度)
-  float particleBreezeScale = 20000.0f;  // 微风→粒子风力叠加系数
-  float particleAirwaveScale = 15000.0f; // 声浪→粒子风力叠加系数
-  // 粒子自定义预设 (JSON字符串, 包含用户保存的预设和内置预设改名)
-  std::string particleCustomPresets;
+    // 粒子系统风力叠加系数 (粒子受微风/声浪影响的强度)
+    float particleBreezeScale = 20000.0f;   // 微风→粒子风力叠加系数
+    float particleAirwaveScale = 15000.0f;  // 声浪→粒子风力叠加系数
+    // 粒子自定义预设 (JSON字符串, 包含用户保存的预设和内置预设改名)
+    std::string particleCustomPresets;
 
-  // UI 主题（默认黑底白字 + 蓝色系强调）
-  // #1616: 新增 Alpha 透明通道（0=全透明, 255=不透明），设置窗口可自选且生效
-  int themeBgR = 0;     // 背景色 R (0-255)
-  int themeBgG = 0;     // 背景色 G
-  int themeBgB = 0;     // 背景色 B
-  int themeBgA = 255;   // 背景色透明度 A (0-255)
-  int themeTextR = 255; // 文字色 R (0-255)
-  int themeTextG = 255; // 文字色 G
-  int themeTextB = 255; // 文字色 B
-  int themeTextA = 255; // 文字色透明度 A (0-255)
-  int themeAccentR =
-      66; // 强调色 R — 按钮/滑块/标签等控件色系 (默认亮蓝 #4296FA)
-  int themeAccentG = 150; // 强调色 G
-  int themeAccentB = 250; // 强调色 B
-  int themeAccentA = 255; // 强调色透明度 A (0-255)
+    // UI 主题（默认黑底白字 + 蓝色系强调）
+    // #1616: 新增 Alpha 透明通道（0=全透明, 255=不透明），设置窗口可自选且生效
+    int themeBgR = 0;        // 背景色 R (0-255)
+    int themeBgG = 0;        // 背景色 G
+    int themeBgB = 0;        // 背景色 B
+    int themeBgA = 255;      // 背景色透明度 A (0-255)
+    int themeTextR = 255;    // 文字色 R (0-255)
+    int themeTextG = 255;    // 文字色 G
+    int themeTextB = 255;    // 文字色 B
+    int themeTextA = 255;    // 文字色透明度 A (0-255)
+    int themeAccentR = 66;   // 强调色 R — 按钮/滑块/标签等控件色系 (默认亮蓝 #4296FA)
+    int themeAccentG = 150;  // 强调色 G
+    int themeAccentB = 250;  // 强调色 B
+    int themeAccentA = 255;  // 强调色透明度 A (0-255)
 
-  // 调试日志（#1591: 默认关闭。仅 --debug/--log/--test-all/--auto-test 开启；
-  // fcc.json 的 debug 字段不再控制日志输出）
-  bool debug = false;
+    // 调试日志（#1591: 默认关闭。仅 --debug/--log/--test-all/--auto-test 开启；
+    // fcc.json 的 debug 字段不再控制日志输出）
+    bool debug = false;
 
-  // 启动行为
-  bool waitPhysicsReady =
-      true; // 等待物理Shader就绪再显示首图(默认开: 避免物理效果突兀应用)
+    // 启动行为
+    bool waitPhysicsReady = true;  // 等待物理Shader就绪再显示首图(默认开: 避免物理效果突兀应用)
 
-  // 插件动态加载
-  bool opencvPluginEnabled = true; // OpenCV SR插件开关（默认开）
-  bool mpvPluginEnabled = true;    // MPV视频插件开关（默认开）
-  // 通用插件开关：key=DLL文件名(如"fcc_python_plugin.dll"), value=启用
-  std::map<std::string, bool> pluginSwitches;
+    // 插件动态加载
+    bool opencvPluginEnabled = true;  // OpenCV SR插件开关（默认开）
+    bool mpvPluginEnabled = true;     // MPV视频插件开关（默认开）
+    // 通用插件开关：key=DLL文件名(如"fcc_python_plugin.dll"), value=启用
+    std::map<std::string, bool> pluginSwitches;
 
-  // 视频截帧保存目录（空=用户图片目录）
-  std::string videoFrameDir;
+    // 视频截帧保存目录（空=用户图片目录）
+    std::string videoFrameDir;
 
-  // 文件关联
-  bool associateImages = false; // 图片文件关联开关（即时生效）
-  bool associateVideos = false; // 视频文件关联开关（即时生效，需MPV插件）
-  bool associateMusic = false;  // 音乐文件关联开关（即时生效，需MPV插件）
-  bool autoAssociate = true; // 全自动关联：启动时补全未关联的支持类型（默认开）
+    // 文件关联
+    bool associateImages = false;  // 图片文件关联开关（即时生效）
+    bool associateVideos = false;  // 视频文件关联开关（即时生效，需MPV插件）
+    bool associateMusic = false;   // 音乐文件关联开关（即时生效，需MPV插件）
+    bool autoAssociate = true;     // 全自动关联：启动时补全未关联的支持类型（默认开）
 
-  // 首次启动关联提示（"不再提示"标志，持久化到 fcc.json）
-  bool assocPromptDismissed = false;
+    // 首次启动关联提示（"不再提示"标志，持久化到 fcc.json）
+    bool assocPromptDismissed = false;
 
-  // #7291 AV1扩展安装提示（编辑器保存fcp时检测"硬件支持但AV1 Video
-  // Extension未装"提示安装；"不再提示"标志持久化）
-  bool av1ExtPromptDismissed = false;
+    // #7291 AV1扩展安装提示（编辑器保存fcp时检测"硬件支持但AV1 Video
+    // Extension未装"提示安装；"不再提示"标志持久化）
+    bool av1ExtPromptDismissed = false;
 
-  // 桌面背景（fcc 桌面模式：进程受保护，登录后自动恢复）
-  bool desktopWallpaperEnabled = false;
-  std::string desktopWallpaperPath; // 设为背景时的媒体路径
-  int desktopWallpaperMode = 0; // 0=Fit(适应), 1=Stretch(拉伸), 2=Clone(克隆)
-  // Clone 模式下用户自定义的缩放/位移（进程重启后恢复）
-  float desktopWallpaperScale = 1.0f;
-  float desktopWallpaperOffsetX = 0.0f;
-  float desktopWallpaperOffsetY = 0.0f;
-  // 桌面壁纸模式保存的音量（Clone=维持原音量, Fit/Stretch=0静音）
-  int desktopWallpaperVolume = -1; // -1=未设置
-  // 启用前的系统壁纸（取消时恢复；勿存 TranscodedWallpaper / fcc 缓存）
-  std::string desktopWallpaperPrevPath;
-  std::string desktopWallpaperPrevStyle;
-  std::string desktopWallpaperPrevTile;
-  std::string desktopWallpaperPrevBackup; // 本地备份文件路径
-  std::string desktopWallpaperPrevBg; // 桌面背景色 "R G B"（Fit 不满屏时用）
+    // 桌面背景（fcc 桌面模式：进程受保护，登录后自动恢复）
+    bool desktopWallpaperEnabled = false;
+    std::string desktopWallpaperPath;  // 设为背景时的媒体路径
+    int desktopWallpaperMode = 0;      // 0=Fit(适应), 1=Stretch(拉伸), 2=Clone(克隆)
+    // Clone 模式下用户自定义的缩放/位移（进程重启后恢复）
+    float desktopWallpaperScale = 1.0f;
+    float desktopWallpaperOffsetX = 0.0f;
+    float desktopWallpaperOffsetY = 0.0f;
+    // 桌面壁纸模式保存的音量（Clone=维持原音量, Fit/Stretch=0静音）
+    int desktopWallpaperVolume = -1;  // -1=未设置
+    // 启用前的系统壁纸（取消时恢复；勿存 TranscodedWallpaper / fcc 缓存）
+    std::string desktopWallpaperPrevPath;
+    std::string desktopWallpaperPrevStyle;
+    std::string desktopWallpaperPrevTile;
+    std::string desktopWallpaperPrevBackup;  // 本地备份文件路径
+    std::string desktopWallpaperPrevBg;      // 桌面背景色 "R G B"（Fit 不满屏时用）
 
-  // 截屏功能（全局热键触发，启动 fcc.exe --screenshot 子进程）
-  bool screenshotEnabled = true; // 截屏功能总开关
-  int screenshotHotkeyVk = 0x58; // 默认 'X' 键 (Ctrl+Alt+X)
-  int screenshotHotkeyMods =
-      0x03; // Win32: MOD_ALT(0x01) | MOD_CONTROL(0x02) = 0x03 = Ctrl+Alt
-  bool screenshotRegisterGlobal = true; // 是否注册全局热键（安装时可选）
+    // 截屏功能（全局热键触发，启动 fcc.exe --screenshot 子进程）
+    bool screenshotEnabled = true;    // 截屏功能总开关
+    int screenshotHotkeyVk = 0x58;    // 默认 'X' 键 (Ctrl+Alt+X)
+    int screenshotHotkeyMods = 0x03;  // Win32: MOD_ALT(0x01) | MOD_CONTROL(0x02) = 0x03 = Ctrl+Alt
+    bool screenshotRegisterGlobal = true;  // 是否注册全局热键（安装时可选）
 };
 
 extern FccConfig g_config;
 
 // 均衡器标准十频段中心频率 (Hz)
-static const float EQ_BAND_FREQS[EQ_BAND_COUNT] = {
-    31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
+static const float EQ_BAND_FREQS[EQ_BAND_COUNT] = {31,   62,   125,  250,  500,
+                                                   1000, 2000, 4000, 8000, 16000};
 // 均衡器频段显示标签
-static const char *EQ_BAND_LABELS[EQ_BAND_COUNT] = {
-    "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"};
+static const char* EQ_BAND_LABELS[EQ_BAND_COUNT] = {"31", "62", "125", "250", "500",
+                                                    "1k", "2k", "4k",  "8k",  "16k"};

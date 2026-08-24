@@ -13,6 +13,7 @@
 #include "plugins/plugin_host.h"
 #include "plugins/fcc_plugin_api.h"
 #include "plugins/mpv_plugin_api.h"
+#include "config.h"
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -361,6 +362,18 @@ inline std::string musicCoverSourcePath() {
     if (mpv->music_cover_source_path((VideoPluginHandle*)plugins().videoHandle(), buf, sizeof(buf)))
         return buf;
     return "";
+}
+
+// 音乐模式封面起始显示宽度（像素）。
+// #7854: 当前封面为程序内嵌 fcc.jpg（含"无"模式/兜底默认）时使用无参数启动
+// 的内嵌图片起始宽度 embeddedDisplayWidth（默认1000，可在设置窗口"显示"类别
+// 「风吹吹默认显示宽度」滑条自定义），其余封面沿用 musicCoverWidth。
+// 宽度只决定起始显示尺寸，高度始终按封面宽高比自适应（applyMusicCoverSize）。
+inline int musicCoverDisplayWidth() {
+    std::string label = musicCoverLabel();
+    if (label == "fcc.jpg" || label == "fcc.png")
+        return g_config.embeddedDisplayWidth;
+    return g_config.musicCoverWidth;
 }
 
 // ---- Music cover popup API ----

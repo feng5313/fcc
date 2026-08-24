@@ -451,6 +451,8 @@ void I18n::initDefaults() {
     // Settings labels
     t["阴影开关"] = "Shadow";
     t["预加载数量"] = "Preload count";
+    t["内嵌图片起始宽度"] = "Embedded image width";
+    t["风吹吹默认显示宽度"] = "FCC default display width";
     t["边距比例"] = "Fit margin";
     t["网格细分"] = "Mesh divisions";
     t["模糊半径"] = "Blur radius";
@@ -1829,6 +1831,8 @@ void I18n::initDefaults() {
     t["按键中..."] = "キー入力待ち...";
     t["阴影开关"] = "影";
     t["预加载数量"] = "プリロード数";
+    t["内嵌图片起始宽度"] = "内蔵画像の初期幅";
+    t["风吹吹默认显示宽度"] = "FCCデフォルト表示幅";
     t["边距比例"] = "フィット余白";
     t["网格细分"] = "メッシュ分割";
     t["模糊半径"] = "ぼかし半径";
@@ -3170,6 +3174,8 @@ void I18n::initDefaults() {
         "Fermer popup (paramètres/physique/particules)";
     t["阴影开关"] = "Ombre";
     t["预加载数量"] = "Préchargement";
+    t["内嵌图片起始宽度"] = "Largeur image intégrée";
+    t["风吹吹默认显示宽度"] = "Largeur d'affichage FCC";
     t["布料开关"] = "Physique locale";
     t["重力加速度"] = "Gravité";
     t["物理帧率"] = "FPS physique";
@@ -4497,6 +4503,8 @@ void I18n::initDefaults() {
         "Popup schließen (Einstellungen/Physik/Partikel)";
     t["阴影开关"] = "Schatten";
     t["预加载数量"] = "Vorladen";
+    t["内嵌图片起始宽度"] = "Eingebettete Bildbreite";
+    t["风吹吹默认显示宽度"] = "FCC-Anzeigebreite";
     t["布料开关"] = "Lokale Physik";
     t["重力加速度"] = "Schwerkraft";
     t["物理帧率"] = "Physik FPS";
@@ -5822,6 +5830,8 @@ void I18n::initDefaults() {
         "Cerrar popup (ajustes/física/partículas)";
     t["阴影开关"] = "Sombra";
     t["预加载数量"] = "Precarga";
+    t["内嵌图片起始宽度"] = "Anchura imagen integrada";
+    t["风吹吹默认显示宽度"] = "Anchura de pantalla FCC";
     t["布料开关"] = "Física local";
     t["重力加速度"] = "Gravedad";
     t["物理帧率"] = "FPS física";

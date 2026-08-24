@@ -901,9 +901,10 @@ void showImage(int idx) {
             if (isMusic && v.baseH < 1.0f) {
                 float maxW = v.musicFullscreen ? (float)v.screenW
                                                : (float)v.screenW * 0.95f;
-                if (maxW < 1.0f) maxW = (float)g_config.musicCoverWidth;
+                int coverW = media::musicCoverDisplayWidth(); // #7854: fcc.jpg→embeddedDisplayWidth
+                if (maxW < 1.0f) maxW = (float)coverW;
                 if (v.baseW < 1.0f)
-                    v.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+                    v.baseW = std::min((float)coverW, maxW);
                 v.baseH = v.baseW * 9.0f / 16.0f;
             }
             dbgPrint("[显示图片] MPV插件加载中，媒体初始化已延迟: %s\n", newSource.c_str());
@@ -979,9 +980,10 @@ void showImage(int idx) {
         if (isMusic && v.baseH < 1.0f) {
             float maxW = v.musicFullscreen ? (float)v.screenW
                                            : (float)v.screenW * 0.95f;
-            if (maxW < 1.0f) maxW = (float)g_config.musicCoverWidth;
+            int coverW = media::musicCoverDisplayWidth(); // #7854: fcc.jpg→embeddedDisplayWidth
+            if (maxW < 1.0f) maxW = (float)coverW;
             if (v.baseW < 1.0f)
-                v.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+                v.baseW = std::min((float)coverW, maxW);
             v.baseH = v.baseW * 9.0f / 16.0f;
         }
     } else {
@@ -1552,9 +1554,10 @@ void tryCompletePendingVideo() {
         if (v.baseH < 1.0f) {
             float maxW = v.musicFullscreen ? (float)v.screenW
                                            : (float)v.screenW * 0.95f;
-            if (maxW < 1.0f) maxW = (float)g_config.musicCoverWidth;
+            int coverW = media::musicCoverDisplayWidth(); // #7854: fcc.jpg→embeddedDisplayWidth
+            if (maxW < 1.0f) maxW = (float)coverW;
             if (v.baseW < 1.0f)
-                v.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+                v.baseW = std::min((float)coverW, maxW);
             v.baseH = v.baseW * 9.0f / 16.0f;
         }
     }

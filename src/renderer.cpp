@@ -1895,12 +1895,17 @@ void renderFrame() {
 // 同时补偿offsetY使图片底部（面板位置）不随高度变化而移动
 static void applyMusicCoverSize(ViewerState& v, int texW, int texH) {
     if (texW <= 0 || texH <= 0) return;
-    if (!v.dimsLoaded || v.baseW < 1.0f) {
-        // 启动：宽度从配置读取（默认1280），全屏时使用屏幕宽度
-        float maxW = v.musicFullscreen ? (float)v.screenW : (float)v.screenW * 0.95f;
-        v.baseW = std::min((float)g_config.musicCoverWidth, maxW);
+    // #7854: 宽度按当前封面类型从配置读取（fcc.jpg→embeddedDisplayWidth，其余→musicCoverWidth），
+    // 全屏时使用屏幕宽度上限。每次与当前baseW比对，偏差超阈值则纠正（自愈）：
+    // a) 首次启动设置；b) 启动竞态——占位路径在插件封面列表就绪前label尚为空，误用musicCoverWidth，
+    //    真实封面到达后此处自动纠正为embeddedDisplayWidth；c) 运行中切换封面导致宽度源变化。
+    // zoom只改scale不改baseW，故该自愈不会干扰用户缩放；设置滑条会同步更新config+baseW，期望值一致不冲突。
+    float maxW = v.musicFullscreen ? (float)v.screenW : (float)v.screenW * 0.95f;
+    float wantW = std::min((float)media::musicCoverDisplayWidth(), maxW);
+    if (!v.dimsLoaded || v.baseW < 1.0f || std::abs(v.baseW - wantW) > 0.5f) {
+        v.baseW = wantW;
     }
-    // 高度 = 宽度 / 宽高比
+    // 高度 = 宽度 / 宽高比（下方offsetY补偿使图片底部位置不随宽度/高度变化而跳动）
     float newBaseH = v.baseW * (float)texH / (float)texW;
     // 补偿offsetY：使图片底部位置不变（面板/歌词不随封面切换或占位→真实封面而跳动）
     // 图片底部 = screenH/2 + offsetY + baseH*scale/2
