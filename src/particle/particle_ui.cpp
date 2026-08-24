@@ -1168,6 +1168,8 @@ void ParticleUI::updateAndRender(float dt) {
       }
     }
     env.attractStrength = effectiveAttract;
+    // #1667: 面板当前slot的|鼠标吸引|原始值 — 归一化激活度除数 (昆虫vfxC语义保持不变)
+    env.mouseAttractBase = fabsf(mouseAttract_);
     lmbWasDown_ = lmbDown;
     env.scatterImpulse = std::max(env.scatterImpulse, scatterImpulse_);
     scatterImpulse_ *= 0.92f;

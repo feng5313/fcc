@@ -16,6 +16,10 @@ in float vAge;
 in float vInitLife;
 in vec2 vImpact;
 in float vImpactStr;
+// #1667 昆虫per-emitter光照/各向异性/法线参数 (来自VS, 按粒子发射器索引)
+flat in vec4 vEmLight;
+flat in vec4 vEmAniso;
+flat in vec4 vEmNormal;
 // (v41: vNormal已移除, 各向异性用屏幕空间面法线)
 uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
@@ -292,7 +296,8 @@ float perlin3D(vec3 p){
 // ============================================================================
 vec3 fsLightDir(){
     // per-type 光照: 从uTypeLight[vType]读取 (替代全局uLightDir)
-    vec4 lightParams = uTypeLight[min(vType, 16u)];
+    // 昆虫(type16)用per-emitter光照角度 (#1667 多发射器不再互串)
+    vec4 lightParams = (vType==16u) ? vEmLight : uTypeLight[min(vType, 16u)];
     float rr=radians(lightParams.x);            // roll角度→弧度
     float pr=radians(lightParams.y);            // pitch角度→弧度
     vec3 L0=vec3(0.3,0.4,0.8);                // 默认光向: 右上前方(朝相机略偏)
@@ -438,15 +443,15 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
                   float roughness, float metallic, float specScale){
 
     // === 开关: UI关闭法线贴图时, 强制normalStrength=0 ===
-    // per-type: 从uTypeNormalWind[vType]读取
-    vec4 normalWind = uTypeNormalWind[min(vType, 16u)];
+    // per-type: 从uTypeNormalWind[vType]读取; 昆虫(type16)用per-emitter值 (#1667 多发射器不再互串)
+    vec4 normalWind = (vType==16u) ? vEmNormal : uTypeNormalWind[min(vType, 16u)];
     float useNormalMap = normalWind.x;   // 0 or 1
     float normalStrengthUI = normalWind.y;
     if(useNormalMap < 0.5) normalStrength = 0.0;
     else normalStrength = normalStrengthUI;  // 用UI滑块的值覆盖调用方传入的值
 
     // === 光照参数 ===
-    vec4 lightParams = uTypeLight[min(vType, 16u)];
+    vec4 lightParams = (vType==16u) ? vEmLight : uTypeLight[min(vType, 16u)];
     vec3 L = fsLightDir();                             // 归一化光源方向(视图空间), 由fsLightDir()从per-type角度重建
     float lStr = clamp(lightParams.z, 0.0, 2.0);        // per-type 光照强度
     // === 全局环境光: 图片平均色 ===
@@ -649,9 +654,10 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
     float viewMod = 0.4 + 0.6 * (1.0 - abs(signedNdotV));  // 正对=0.4, 掠射=1.0
     anisoFactor *= viewMod;
 
-    // 色相偏移: 只在per-type anisoStrength>0时生效
+    // 色相偏移: 只在anisoStrength>0时生效
     // 关键: 用baseColor(原始颜色)提取HSV, 不用diffuse(光照后颜色)!
-    vec4 anisoParam = uTypeAniso[min(vType, 16u)];
+    // 昆虫(type16)用per-emitter各向异性 (#1667 多发射器不再互串)
+    vec4 anisoParam = (vType==16u) ? vEmAniso : uTypeAniso[min(vType, 16u)];
     vec3 finalDiffuse = diffuse;
     if(anisoParam.w > 0.001 && anisoFactor > 0.001){
         // 基于baseColor提取色相 — baseColor不受光照/能量守恒影响, HSV稳定

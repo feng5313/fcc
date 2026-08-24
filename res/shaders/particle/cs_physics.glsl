@@ -28,9 +28,11 @@ layout(std140) uniform Env {
 };
 // #1655: per-emitter 面板风场 (风力×风向/湍流随emitter独立)
 // 粒子 extra.y = 发射器索引; 越界(无归属/占位粒子)回退全局 uWindBase
-// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (9×vec4=144B):
-// windEnv 是第9个vec4 → 步进144B, 不能当作紧凑vec4数组步进16B!
-struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv; };
+// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (12×vec4=192B):
+// windEnv 是第9个vec4 → 步进192B, 不能当作紧凑vec4数组步进16B!
+// velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率);
+// lightParams/anisoParams/normalWind = #1667 per-emitter光照/各向异性/法线+风系数
+struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind; };
 layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount; // 可用风场条目数 (emitters 有效上界)
 uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
@@ -338,10 +340,19 @@ void main(){
     // --- 3.5 昆虫鼠标交互力 ---
     // attract参数: 正=吸引绕飞, 负=驱散; 绝对值0~1对应影响半径=图片宽度×|attract|/2
     // 昆虫是活体自行飞行, 鼠标交互力与质量无关
+    // #1667: uMouse.z 改为「归一化激活度」(符号=当前操作极性, 幅度=动态调制: cooldown/长按渐变);
+    //        实际attract = 激活度 × 本发射器|vfxC| → 多昆虫发射器各自强度, 不再互串。
+    //        无归属(emId越界)粒子回退旧全局语义(uMouse.z原值)。
     if(type==16u){
         vec2 mousePos = uMouse.xy;
-        float attract = uMouse.z;       // -1~1: 正=吸引绕飞, 负=驱散
-        float scatter = uMouse.w;       // 瞬时散开冲量
+        float attract = uMouse.z;       // 归一化激活度 -1~1 (CPU端已除以|面板vfxC|)
+        {
+            int emIdAt = int(p.extra.y);
+            if(emIdAt >= 0 && emIdAt < uEmitterWindCount){
+                attract *= abs(emitters[emIdAt].velParams.z); // per-emitter |vfxC| 强度
+            }
+        }
+        float scatter = uMouse.w;       // 瞬时散开冲量 (全局, 点击散开对所有昆虫生效)
         vec2 toMouse = mousePos - pos.xy;
         float dist = length(toMouse);
 
@@ -475,7 +486,15 @@ void main(){
             7.0, 8.0, 9.0, 7.5, 14.0, 6.0, 28.0, 30.0, 6.5, 12.0
         );
         float baseFreq = speciesFreq[isv];
+        // #1667: 翅膀频率 per-emitter (velParams.w=vfxA) — 多昆虫发射器不再互串;
+        // 无归属(emId越界)回退 per-type uTypeBuoyancy[4].x (旧值)
         float vfxA = uTypeBuoyancy[4].x;
+        {
+            int emIdF = int(p.extra.y);
+            if(emIdF >= 0 && emIdF < uEmitterWindCount){
+                vfxA = emitters[emIdF].velParams.w;
+            }
+        }
         float freqMul = 0.3 + vfxA * 1.4;
         float wingFreq = baseFreq * freqMul;
 
@@ -1425,8 +1444,17 @@ void main(){
         // === 虚幻昆虫星尘粒子 ===
         // variant >= 8 (炫彩蝶/小精灵) 飞行时持续散落星尘粒子
         // 参考烟花crackle粒子, 持续少量发射(~10/s), 颜色跟随昆虫自定义颜色
-        // uTypeBuoyancy[4].y = 星尘开关 (1.0=开, 0.0=关)
-        if(type==16u && shapeParam >= 8.0 && uTypeBuoyancy[4].y > 0.5){
+        // uTypeBuoyancy[4].y = 星尘开关 (1.0=开, 0.0=关) — per-type OR 兜底
+        // #1667: 星尘 per-emitter — windEnv.w = stardustEnabled (CPU uploadEmitterData 打包),
+        // 多昆虫发射器各自开关, 不再互相牵连; 无归属(emId越界)回退per-type OR值
+        bool emStardust = uTypeBuoyancy[4].y > 0.5;
+        {
+            int emIdSd = int(p.extra.y);
+            if(emIdSd >= 0 && emIdSd < uEmitterWindCount){
+                emStardust = emitters[emIdSd].windEnv.w > 0.5;
+            }
+        }
+        if(type==16u && shapeParam >= 8.0 && emStardust){
             float dustChance = fract(sin(seed * 0.017 + time * 9.7) * 43758.5453);
             if(dustChance > 0.83){ // ~17% per frame ≈ 10/s (v3: 密度加倍, 原0.915/8.5%)
                 atomicAdd(dbgDustTry, 1u);

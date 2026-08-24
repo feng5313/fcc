@@ -8,7 +8,7 @@ layout(std430,binding=2) buffer Counters{
     uint fwKindAlive[10];
     uint dbgDustTry; uint dbgDustOk; uint dbgDustFail; // DEBUG: 与Physics CS一致
 };
-struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone,windEnv;};
+struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone,windEnv,lightParams,anisoParams,normalWind;};
 layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed; float uElapsedTime;};
 layout(std430,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
 uint rngState;

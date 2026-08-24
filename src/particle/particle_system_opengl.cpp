@@ -469,8 +469,8 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     // ---- 创建发射器SSBO ----
     glGenBuffers(1, &gpu_->emitterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
-// 预分配最大32个发射器 (每个144字节: 9×vec4, 含#1655 per-emitter风场)
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 144, nullptr, GL_DYNAMIC_DRAW);
+// 预分配最大32个发射器 (每个192字节: 12×vec4, 含#1655风场+#1667光照/各向异性/法线)
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 192, nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 缂栬瘧Compute Shaders (璧?GL program binary cache) ----
@@ -786,18 +786,23 @@ void ParticleSystem::fillDefaultTypeVfx() {
 void ParticleSystem::uploadEmitterData() {
     if (!gpu_ || emitters_.empty()) return;
 
-// 构建发射器GPU数据 (每个发射器 9*vec4=144字节)
-    // 结构: posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv
+// 构建发射器GPU数据 (每个发射器 12*vec4=192字节)
+    // 结构: posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv,
+    //       lightParams, anisoParams, normalWind
+    // ⚠ GLSL端 struct EmitterGPU 必须与本文严格一致 (12×vec4; 勿加占位成员!)
     struct EmitterGPUData {
         float posShape[4];     // xyz=center, w=shape
-        float sizeDir[4];      // xyz=size, w=0
-        float velParams[4];    // unused
+        float sizeDir[4];      // xyz=size, w=alpha
+        float velParams[4];    // x=effMaxP(发射CS), y=vfxB(发光), z=vfxC(鼠标吸引), w=vfxA(翅膀频率) — #1667 昆虫per-emitter
         float typeParams[4];   // x=type, y=texIdx, z=hue, w=lightness
         float lifeParams[4];   // x=lifeBase, y=lifeVar, z=sizeBase, w=sizeVar
         float emitParams[4];   // x=emitThisFrame, y=speedBase, z=speedVar, w=unused
         float extraParams[4];  // x=rotSpeed, y=windFactor, z,w=pad
         float dirCone[4];      // xyz=dir, w=coneAngleRad
         float windEnv[4];      // #1655 per-emitter 风: x=windBaseX, y=windBaseY, z=windTurbulence, w=pad
+        float lightParams[4];  // #1667 per-emitter 光照: x=roll, y=pitch, z=strength, w=ambientCoef
+        float anisoParams[4];  // #1667 per-emitter 各向异性: x=R, y=G, z=B, w=strength
+        float normalWind[4];   // #1667 per-emitter 法线+风: x=normalMapOn, y=normalStrength, z=breeze, w=airwave
     };
 
     std::vector<EmitterGPUData> gpuEmitters;
@@ -902,6 +907,12 @@ static float s_fwMaxSize = 160.0f; // 弹体数会话上限; 勿从过低起步�
         g.emitParams[2] = tp.speedVariance;
         // emitParams.w: 废弃 (原initialFill首批寿命截断标志 — 与后继粒子参数不一致的根因, 已移除)
 
+        // #1667 昆虫per-emitter特效参数: velParams.yzw = vfxB(发光)/vfxC(鼠标吸引)/vfxA(翅膀频率)
+        // 发射CS用velParams.x(上限), yzw空闲 → 复用透传, VS/物理CS按粒子extra.y(发射器索引)取
+        g.velParams[1] = em.vfxB;
+        g.velParams[2] = em.vfxC;
+        g.velParams[3] = em.vfxA;
+
         g.extraParams[0] = tp.rotationSpeed;
         g.extraParams[1] = tp.windFactor;
         g.extraParams[2] = (em.textureIndex >= 0) ? 1.0f : 0.0f; // 锁定纹理变体标志
@@ -963,7 +974,21 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         g.windEnv[0] = (em.windBaseX >= 0.0f) ? em.windBaseX : env_.windBaseX;
         g.windEnv[1] = (em.windBaseY >= 0.0f) ? em.windBaseY : env_.windBaseY;
         g.windEnv[2] = (em.windTurbulence >= 0.0f) ? em.windTurbulence : env_.windTurbulence;
-        g.windEnv[3] = 0.0f;
+        g.windEnv[3] = em.stardustEnabled ? 1.0f : 0.0f; // #1667: w=星尘开关 (昆虫per-emitter, CS读取)
+
+        // #1667 per-emitter 光照/各向异性/法线+风系数 (昆虫多发射器不再互串)
+        g.lightParams[0] = em.lightDirRoll;
+        g.lightParams[1] = em.lightDirPitch;
+        g.lightParams[2] = em.lightDirStr;
+        g.lightParams[3] = em.envAmbientCoef;
+        g.anisoParams[0] = em.anisoR;
+        g.anisoParams[1] = em.anisoG;
+        g.anisoParams[2] = em.anisoB;
+        g.anisoParams[3] = em.anisoStrength;
+        g.normalWind[0] = em.normalMapEnabled ? 1.0f : 0.0f;
+        g.normalWind[1] = em.normalStrength;
+        g.normalWind[2] = em.breezeScale;
+        g.normalWind[3] = em.airwaveScale;
 
         gpuEmitters.push_back(g);
         totalEmit += emitThisFrame;
@@ -1160,9 +1185,18 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
     }
 
     // 昆虫鼠标交互
+    // #1667: uMouse.z 改传「归一化激活度」(符号=操作极性, 幅度=动态调制: cooldown/长按渐变),
+    //        实际吸引强度 = 激活度 × 各emitter |vfxC| (物理CS按粒子归属emitter取) — 多昆虫发射器不互串
     envUBO.mouseInteract[0] = env_.mouseWorldX;
     envUBO.mouseInteract[1] = env_.mouseWorldY;
-    envUBO.mouseInteract[2] = env_.mouseInside ? env_.attractStrength : 0.0f;
+    float mouseAttractNorm = env_.attractStrength;
+    {
+        // 除数=面板当前slot的|vfxC|(mouseAttractBase, 默认0.2) — 单发射器时激活度≈原语义
+        float vfxCMag = fabsf(env_.mouseAttractBase);
+        if (vfxCMag > 0.001f && fabsf(env_.attractStrength) > 0.001f)
+            mouseAttractNorm = copysignf(fminf(fabsf(env_.attractStrength) / vfxCMag, 1.0f), env_.attractStrength);
+    }
+    envUBO.mouseInteract[2] = env_.mouseInside ? mouseAttractNorm : 0.0f;
     envUBO.mouseInteract[3] = env_.scatterImpulse;
 // 散开冲量衰减 (CPU端每帧×0.85)
     env_.scatterImpulse *= 0.92f;
@@ -2288,6 +2322,10 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         if (loc >= 0) myUniform1f(loc, insectDisplayMode_);
         loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeVfx_[0][0]);
+        // #1667: 昆虫per-emitter参数 (vfx/光照/各向异性/法线) — VS按粒子发射器索引读取
+        loc = myGetUniformLocation(meshProgram_, "uEmitterWindCount");
+        if (loc >= 0) myUniform1i(loc, emitterWindCount_);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
         // per-type 光照/各向异性/法线数组 (per-emitter → per-type)
         loc = myGetUniformLocation(meshProgram_, "uTypeLight[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeLight_[0][0]);
@@ -2698,6 +2736,10 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         if (loc >= 0) myUniform1f(loc, viewAngle_);
         loc = myGetUniformLocation(meshProgram_, "uTypeVfx[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeVfx_[0][0]);
+        // #1667: 昆虫per-emitter参数 (vfx/光照/各向异性/法线) — VS按粒子发射器索引读取
+        loc = myGetUniformLocation(meshProgram_, "uEmitterWindCount");
+        if (loc >= 0) myUniform1i(loc, emitterWindCount_);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
         // per-type 光照/各向异性/法线数组
         loc = myGetUniformLocation(meshProgram_, "uTypeLight[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeLight_[0][0]);

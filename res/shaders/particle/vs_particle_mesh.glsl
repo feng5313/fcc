@@ -9,9 +9,17 @@ uniform float uTime;
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 uniform float uInsectDisplayMode; // 1=单粒子展示模式(头向上翅膀展平居中), 0=正式飞行(无影响)
 uniform int uHaloPass; // 1=光晕溢出pass(mesh放大1.6x), 0=正常翅膀渲染
-uniform vec4 uTypeVfx[17]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (含type16昆虫)
+uniform vec4 uTypeVfx[17]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (昆虫type16已改per-emitter, 见下)
 // per-type 光照参数 (替代全局uLightDir)
 uniform vec4 uTypeLight[17]; // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
+uniform vec4 uTypeAniso[17];
+uniform vec4 uTypeNormalWind[17];
+// #1667 昆虫per-emitter参数: 粒子 extra.y=发射器索引 → 该发射器的vfx/光照/各向异性/法线
+// (多昆虫发射器不再互相覆盖参数; 非昆虫类型仍用上面的per-type表)
+// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (12×vec4=192B)
+struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind; };
+layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
+uniform int uEmitterWindCount; // 可用emitter条目数 (越界回退per-type表)
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
 out float vBlink;
@@ -29,6 +37,10 @@ out float vAge;         // 1-lifeRatio
 out float vInitLife;    // initLife(秒) — 供FS计算固定时间淡入淡出
 out vec2 vImpact;       // 撞击方向 (雨飞溅偏置)
 out float vImpactStr;   // 撞击/羽流强度 (shapeParam)
+// #1667 昆虫per-emitter参数 → FS (flat: 发射器级别常量; main开头赋默认值)
+flat out vec4 vEmLight;     // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
+flat out vec4 vEmAniso;     // [anisoR, anisoG, anisoB, anisoStrength]
+flat out vec4 vEmNormal;    // [normalMapOn, normalStrength, breezeScale, airwaveScale]
 vec3 hsl2rgb(float h,float l,float s){
 float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
 vec3 rgb;
@@ -53,6 +65,8 @@ if(type==14u)return vec3(0.22,0.42,0.58);
 vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
 float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
 void main(){
+// #1667: per-emitter varying默认值 (两处早退return路径也会写undefined — 统一先赋)
+vEmLight=vec4(0.0); vEmAniso=vec4(0.0); vEmNormal=vec4(0.0);
 // GPU-driven: 实例→压缩后的活粒子索引 (compact CS 每帧生成)
 int pi=int(meshIdx[gl_InstanceID]);
 // v58: bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
@@ -132,6 +146,26 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     }
     float texIdxF = particleData[base+17];
     float seedN = fract(sin(seed*0.013)*43758.5453);
+
+    // #1667 昆虫per-emitter参数: 按粒子发射器索引(extra.y)取本发射器的vfx/光照/各向异性/法线
+    // 多昆虫发射器(不同variant)不再共享typeVfx_[16]/typeLight_[16]等被最后写入者覆盖的per-type值
+    vec4 emVfx = uTypeVfx[16];   // 回退: per-type表 (单发射器/越界时行为与旧版一致)
+    if(type==16u){
+        int emId = int(particleData[base+21]); // extra.y = 发射器索引
+        if(emId >= 0 && emId < uEmitterWindCount){
+            emVfx = vec4(emitters[emId].velParams.w,   // x=vfxA 翅膀频率
+                         emitters[emId].velParams.y,   // y=vfxB 发光强度
+                         emitters[emId].velParams.z,   // z=vfxC 鼠标吸引
+                         uTypeVfx[16].w);              // w=实时大小哨兵(per-type保留)
+            vEmLight  = emitters[emId].lightParams;
+            vEmAniso  = emitters[emId].anisoParams;
+            vEmNormal = emitters[emId].normalWind;
+        } else {
+            vEmLight  = uTypeLight[16];
+            vEmAniso  = uTypeAniso[16];
+            vEmNormal = uTypeNormalWind[16];
+        }
+    }
 
     if(type<=1u){
         // 叶子/花瓣: shapeParam=aspect ratio(width/length)
@@ -290,7 +324,8 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         int isv = clamp(int(texIdxF) - 148, 0, 9);
         float phase = fract(seed * 0.013) * 6.2832;
         // v38: wingFreq = 每秒振动次数(Hz), 乘2π转为角频率
-        float wingFreq = max(uTypeVfx[16].x, 0.01) * 6.2831853;
+        // #1667: per-emitter (emVfx.x) — 多昆虫发射器各自翅膀频率, 不再互串
+        float wingFreq = max(emVfx.x, 0.01) * 6.2831853;
         // 非对称beat: 下扇猛烈(power stroke), 上扇优雅(recovery)
         float sinPhase = sin(uTime * wingFreq + phase);
         // 统一线性映射: sinPhase∈[-1,1] → flap01∈[0,1], 保证连续无停顿
@@ -795,8 +830,9 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
 }
 // v40: 方向光照 — 从per-type uTypeLight读取(roll°,pitch°,strength)
 // 默认(0,0,1)→ L=normalize(0.3,0.4,0.8) 保持原始look
+// #1667: 昆虫(type16)用per-emitter光照 (vEmLight已在main开头按粒子归属emitter赋值)
 {
-    vec4 lightParams = uTypeLight[min(type, 16u)];
+    vec4 lightParams = (type==16u) ? vEmLight : uTypeLight[min(type, 16u)];
     float rollRad  = radians(lightParams.x);
     float pitchRad = radians(lightParams.y);
     float lStr     = clamp(lightParams.z, 0.0, 2.0);
@@ -826,7 +862,7 @@ vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),2.0);
  // 昆虫: vfxB控制所有种类发光强度. 虚幻种类(isv>=8)默认1.0, 其他种类默认0
  else if(type==16u){
    int isv=clamp(int(texIdxF)-148,0,9);
-   float userGlow = clamp(uTypeVfx[16].y, 0.0, 1.5);
+    float userGlow = clamp(emVfx.y, 0.0, 1.5); // #1667: per-emitter发光(多昆虫发射器不再互串)
    if(userGlow > 0.001) vGlow = userGlow;  // 用户设置了发光强度 → 所有种类都发光
    else if(isv >= 8) vGlow = 1.0;          // 无设置时, 仅虚幻种类默认发光
  }

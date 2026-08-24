@@ -300,11 +300,14 @@ struct Environment {
     float viewPivotY = 0.0f;
 
     // 昆虫鼠标交互: 粒子世界坐标 (原点=屏幕中心, Y轴向上)
-    // attractStrength: -1~1, 负=驱散, 正=吸引, 0=无效果
+    // attractStrength: -1~1, 负=驱散, 正=吸引, 0=无效果 (动态调制值: 含cooldown/长按渐变)
+    // mouseAttractBase: 面板当前slot的|鼠标吸引|原始值 (#1667: uMouse.z归一化激活度的除数;
+    //                  物理CS按粒子归属emitter的|vfxC|重建实际吸引强度 — 多昆虫发射器不互串)
     // scatterImpulse: >0 时施加径向散开冲量 (鼠标左键点击/声浪低音触发), 每帧CPU端衰减
     float mouseWorldX = 0.0f;
     float mouseWorldY = 0.0f;
     float attractStrength = 0.5f; // 默认0.5吸引
+    float mouseAttractBase = 0.2f; // 默认昆虫面板|vfxC|=0.2
     float scatterImpulse = 0.0f;  // 瞬时散开冲量 (CPU端每帧×0.85衰减)
     bool  mouseInside = false;    // 鼠标是否在粒子画面区域内
 };
