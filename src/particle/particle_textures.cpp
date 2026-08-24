@@ -100,7 +100,7 @@ const VariantName g_lightningNames[10] = {
 };
 const VariantName g_fireNames[10] = {
     {u8"篝火","Campfire"}, {u8"火炬","Torch"}, {u8"炉火","Furnace"},
-    {u8"野火","Wildfire"}, {u8"蓝焰气","BlueGas"}, {u8"绿磷火","GreenPhos"},
+    {u8"野火","Wildfire"}, {u8"烛火","Candle"}, {u8"喷枪火焰","Blowtorch"},
     {u8"白热核","WhiteHot"}, {u8"余烬","Embers"}, {u8"喷射火舌","Jet"}, {u8"地火丛","Ground"}
 };
 const VariantName g_fireworkNames[10] = {

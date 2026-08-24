@@ -692,6 +692,16 @@ void ParticleSystem::killFireParticles() {
     pendingKillFire_ = true;
 }
 
+// #1675: 清除指定类型所有粒子 — 参数变更时旧参数粒子即时消亡, 新参数重发
+// (水波15/雨7 无需清除: 水波无持久粒子, 雨是全屏程序化)
+void ParticleSystem::killTypeParticles(int typeIdx) {
+    if (typeIdx < 0 || typeIdx >= (int)ParticleType::Count) return;
+    if (typeIdx == (int)ParticleType::Ripple || typeIdx == (int)ParticleType::Splash ||
+        typeIdx == (int)ParticleType::Rain)
+        return;
+    pendingKillType_ = typeIdx;
+}
+
 void ParticleSystem::clearEmitters() {
     // #1674: 含火焰发射器时, 无限寿命火焰粒子须随之消亡
     for (const auto& em : emitters_)
@@ -1292,6 +1302,10 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         GLint kfLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillFire");
         if (kfLoc >= 0) myUniform1i(kfLoc, pendingKillFire_ ? 1 : 0);
         pendingKillFire_ = false; // 本帧已消费
+        // #1675: 清除指定类型粒子 (参数变更 → 即时重发射)
+        GLint ktLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillType");
+        if (ktLoc >= 0) myUniform1i(ktLoc, pendingKillType_);
+        pendingKillType_ = -1; // 本帧已消费
 
         myDispatchCompute(numGroups, 1, 1);
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);

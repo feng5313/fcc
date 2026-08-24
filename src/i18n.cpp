@@ -959,8 +959,8 @@ void I18n::initDefaults() {
     t["火炬"] = "Torch";
     t["炉火"] = "Furnace";
     t["野火"] = "Wildfire";
-    t["蓝焰气"] = "BlueGas";
-    t["绿磷火"] = "GreenPhos";
+    t["烛火"] = "Candle";
+    t["喷枪火焰"] = "Blowtorch";
     t["白热核"] = "WhiteHot";
     t["余烬"] = "Embers";
     t["喷射火舌"] = "Jet";
@@ -2400,8 +2400,8 @@ void I18n::initDefaults() {
     t["火炬"] = "トーチ";
     t["炉火"] = "炉火";
     t["野火"] = "野火";
-    t["蓝焰气"] = "BlueGas";
-    t["绿磷火"] = "GreenPhos";
+    t["烛火"] = "Candle";
+    t["喷枪火焰"] = "Blowtorch";
     t["白热核"] = "WhiteHot";
     t["余烬"] = "Embers";
     t["喷射火舌"] = "Jet";
@@ -3727,8 +3727,8 @@ void I18n::initDefaults() {
     t["火炬"] = "Torch";
     t["炉火"] = "Furnace";
     t["野火"] = "Wildfire";
-    t["蓝焰气"] = "BlueGas";
-    t["绿磷火"] = "GreenPhos";
+    t["烛火"] = "Candle";
+    t["喷枪火焰"] = "Blowtorch";
     t["白热核"] = "WhiteHot";
     t["余烬"] = "Embers";
     t["喷射火舌"] = "Jet";
@@ -5055,8 +5055,8 @@ void I18n::initDefaults() {
     t["火炬"] = "Torch";
     t["炉火"] = "Furnace";
     t["野火"] = "Wildfire";
-    t["蓝焰气"] = "BlueGas";
-    t["绿磷火"] = "GreenPhos";
+    t["烛火"] = "Candle";
+    t["喷枪火焰"] = "Blowtorch";
     t["白热核"] = "WhiteHot";
     t["余烬"] = "Embers";
     t["喷射火舌"] = "Jet";
@@ -6383,8 +6383,8 @@ void I18n::initDefaults() {
     t["火炬"] = "Torch";
     t["炉火"] = "Furnace";
     t["野火"] = "Wildfire";
-    t["蓝焰气"] = "BlueGas";
-    t["绿磷火"] = "GreenPhos";
+    t["烛火"] = "Candle";
+    t["喷枪火焰"] = "Blowtorch";
     t["白热核"] = "WhiteHot";
     t["余烬"] = "Embers";
     t["喷射火舌"] = "Jet";

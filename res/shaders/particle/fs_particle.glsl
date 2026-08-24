@@ -659,22 +659,22 @@ void renderFire(inout vec3 rgb, inout float alpha){
     }
     vec3 bb = blackbodyApprox(temp);
     if(sv==4){
-        // #1675 烛火: 蓝焰外圈+白亮焰芯 (经典蜡烛双色温; 白芯比例加大更醒目)
-        bb = mix(mix(vec3(0.10,0.22,0.90), vec3(0.55,0.75,1.0), temp),
-                 vec3(1.0,0.98,0.92), smoothstep(0.38, 0.80, temp));
+        // #1675 烛火: 暖橙焰体+亮白内芯 (经典蜡烛); 焰芯白亮比例加大
+        bb = mix(mix(vec3(0.75,0.28,0.03), vec3(1.0,0.68,0.18), temp),
+                 vec3(1.0,0.98,0.90), smoothstep(0.38, 0.80, temp));
     }
     else if(sv==5){
-        // #1675 喷枪: 亮绿白芯 (保持绿磷火色系)
-        bb = mix(mix(vec3(0.04,0.28,0.05), vec3(0.35,0.95,0.28), temp),
-                 vec3(0.92,1.0,0.90), smoothstep(0.62, 0.95, temp));
+        // #1675 喷枪火焰: 丁烷喷枪蓝色射流 — 外蓝焰+内亮白蓝芯
+        bb = mix(mix(vec3(0.05,0.15,0.85), vec3(0.25,0.55,1.0), temp),
+                 vec3(0.88,0.95,1.0), smoothstep(0.55, 0.92, temp));
     }
     else if(sv==6) bb=mix(vec3(0.9,0.35,0.05), vec3(1.0,0.97,0.88), temp);
     else if(sv==7) bb=mix(vec3(0.45,0.10,0.02), vec3(1.0,0.40,0.06), temp);
 
     vec3 col = bb * (1.10 + 0.90*fInt);
-    // #1675 烛火: 上限放宽到近白 — 白亮焰芯不被蓝色上限压掉 (白芯=烛火特征)
-    if(sv==4) col = min(col, vec3(0.85, 0.90, 1.15));
-    else if(sv==5) col = min(col, vec3(0.55, 1.05, 0.50));
+    // #1675 烛火: 上限放宽到近白 — 白亮焰芯不被上限压掉 (白芯=烛火特征)
+    if(sv==4) col = min(col, vec3(1.05, 0.85, 0.55));
+    else if(sv==5) col = min(col, vec3(0.60, 0.85, 1.15)); // 喷枪蓝
     else if(sv==8) col = min(col, vec3(1.10, 0.68, 0.22)); // 喷射火舌: 更高色温上限
     else col = min(col, vec3(1.05, 0.72, 0.28) * (0.85+0.35*fInt));
     if(vAtlasColor==0) col = applyUserColor(col);

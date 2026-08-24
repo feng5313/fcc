@@ -8,6 +8,8 @@ layout(std430, binding = 0) coherent buffer ParticleBuffer { Particle particles[
 layout(std430, binding = 1) coherent buffer FreeList { uint freeIndices[]; };
 // #1674: 清除火焰粒子 (CPU端发射器销毁/隐藏置1, 单帧脉冲; type=10 → life=0)
 uniform int uKillFire;
+// #1675: 清除指定类型所有粒子 (参数变更→即时重发射); -1=无
+uniform int uKillType;
 layout(std430, binding = 2) coherent buffer Counters {
     uint freeCount; uint aliveCount; uint emitterAlive[32]; uint fwSfx[4]; uint fwRing;
     uint fwKindAlive[10]; // 烟花随机: 各模型变体(0..9)当前壳/占位场数
@@ -790,6 +792,10 @@ void main(){
     // #1674: 火焰清除脉冲 (发射器销毁/隐藏) — 无限寿命火焰随发射器消亡
     // 走下方统一死亡回收 (写死态+入freeList), 无需单独分支
     if(type==10u && uKillFire == 1){
+        life = 0.0;
+    }
+    // #1675: 指定类型清除脉冲 (参数变更→旧参数粒子即时消亡, 新参数重发)
+    if(uKillType >= 0 && int(type) == uKillType){
         life = 0.0;
     }
 

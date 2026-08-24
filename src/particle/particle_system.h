@@ -408,6 +408,9 @@ public:
     void setAtlasUVs(const float* uvs, int count);
     // #1674: 清除火焰粒子 — 发射器销毁/隐藏时CPU置标志, 物理CS对type=10置life=0
     void killFireParticles();
+    // #1675: 清除指定类型的所有粒子 (下一帧物理CS置life=0) — 参数变更即时重发射;
+    // 水波(t15)/雨(t7)无持久粒子状态, 调用无效果
+    void killTypeParticles(int typeIdx);
     // 设置3D网格数据 (上传到GPU SSBO供mesh渲染)
     void setMeshData(const struct ParticleMesh* meshes, int count);
     // 复用UBO
@@ -553,6 +556,9 @@ private:
     int csRangeFloor_ = 0;
     // #1674: 下一帧物理CS清除火焰粒子标志 (killFireParticles 置位, update 内消费)
     bool pendingKillFire_ = false;
+    // #1675: 下一帧物理CS清除该类型所有粒子 (-1=无; 消费后复位)
+    // 泛化 #1674 uKillFire: 参数调节即时反映 — 清除旧参数粒子, 由发射器按新参数重发
+    int pendingKillType_ = -1;
     // 上一帧 compact 的分类活粒子数 (帧首从 counterSSBO 回读, 紧随 update 的回读同步点):
     // 本帧各 pass instanced draw 的实例数 — 与烟花等无关的分类计数:
     //   mesh pass: 叶/瓣/雪壳外的mesh类+冰雹+烟/雾/昆虫 (烟花爆发不影响)
