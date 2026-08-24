@@ -1826,7 +1826,7 @@
     },
     {
       "active": true,
-      "airwaveScale": 15000.0,
+      "airwaveScale": 12815.0,
       "anisoB": 0.922,
       "anisoG": 0.808,
       "anisoMode": 0,
@@ -1877,7 +1877,7 @@
       "vfxF": 0.604,
       "viewAngle": 0.5,
       "windDirection": 7.604354,
-      "windStrength": 3.0
+      "windStrength": 1.16
     }
   ],
   "physics": {
@@ -1924,7 +1924,7 @@
     "windWavelength": 0.4
   },
   "rotation": 0,
-  "ts": 1787548357,
+  "ts": 1787554532,
   "undo": [
     [
       {
