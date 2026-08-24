@@ -503,10 +503,16 @@ static void wizardCloseWizard() {
         g_installTh.detach();
 }
 
-// 用户协议页文本(#7773: PolyForm 许可 → 后付费用户协议): 【简短双语概述】,
-// 不塞全文(撑爆窗口)。完整条款 LICENSE 文件随安装分发, 链接给出仓库原文。
-// 非中文语言一律返回英文文本(与 UI 其他部分一致, 兜底英文);
-// 键=中文原文, 经 I18n 翻译; licenseText() 按语言返回。
+// 用户协议页文本(#7849: 显示【完整 LICENSE 文件内容】而非内置概要,
+// 带滚动条的只读文本框展示)。
+// 数据源(与 makeInstaller 打包源同构):
+//   ①安装程序版: 自身尾部文件表中的 LICENSE(必然存在 — CMake installer
+//     staging 复制 LICENSE, --installer 打包收集)
+//   ②磁盘 exe 目录的 LICENSE(开发树回退: 向上最多3级查找仓库根,
+//     与 self_installer.cpp makeInstaller 的回退逻辑一致)
+//   ③全部失败: 内置概要文本兜底(保证协议页永远有内容可显示)。
+// 进程内首次调用惰性加载一次, 后续直接返回缓存。
+// 非中文语言同样显示完整原文(LICENSE 本身即中英双语全文, 无需翻译)。
 
 // 静默安装(#7787, /S 参数 — build.bat install 静默装到 %LOCALAPPDATA%\fcc):
 // 与 GUI 向导共用 installThread(默认全选项), 同步等待完成。
@@ -531,6 +537,7 @@ int silentInstall() {
     return 0;
 }
 
+// #7849 兜底概要(仅 LICENSE 文件完全缺失时显示; 正常场景都能读到全文):
 static const char* kLicZh =
     "Fan See See (fcc / 风吹吹)  Copyright (c) 2024-2026 Feng\n"
     "\n"
@@ -559,9 +566,60 @@ static const char* kLicEn =
     "Full terms: https://github.com/nicengi/fcc/blob/main/LICENSE\n"
     "The LICENSE file in the install folder contains full terms.";
 
+// #7849 完整 LICENSE 全文加载(惰性一次): 尾部文件 → exe目录 → 向上3级 → 概要兜底
+static const std::string& licenseFullText() {
+    static std::string s_text;
+    static bool s_loaded = false;
+    if (s_loaded) return s_text;
+    s_loaded = true;
+    // ① 安装程序版: 自身尾部文件表
+    std::vector<uint8_t> data;
+    if (readFile("LICENSE", data) && !data.empty()) {
+        s_text.assign((const char*)data.data(), data.size());
+        dbgPrint("[wiz] LICENSE 全文取自安装程序尾部 (%zu 字节)\n",
+                 data.size());
+        return s_text;
+    }
+    // ②磁盘: exe 目录 + 向上最多3级(开发树 build\Release → 仓库根)
+    wchar_t wexe[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameW(nullptr, wexe, MAX_PATH * 4);
+    if (n > 0 && n < MAX_PATH * 4) {
+        fs::path q = fs::path(wexe).parent_path();
+        std::error_code ec;
+        for (int up = 0; up <= 3; up++) {
+            fs::path cand = q / "LICENSE";
+            if (fs::exists(cand, ec) && fs::is_regular_file(cand, ec)) {
+                std::ifstream f(cand, std::ios::binary | std::ios::ate);
+                if (f) {
+                    auto sz = f.tellg();
+                    if (sz > 0 && sz < (std::streamoff)(16 << 20)) {
+                        f.seekg(0);
+                        data.resize((size_t)sz);
+                        f.read((char*)data.data(), (std::streamsize)sz);
+                        if (f.good() || f.eof()) {
+                            s_text.assign((const char*)data.data(),
+                                          data.size());
+                            dbgPrint("[wiz] LICENSE 全文取自磁盘 %s (%lld 字节)\n",
+                                     fcc::pathToUtf8(cand).c_str(),
+                                     (long long)sz);
+                            return s_text;
+                        }
+                        data.clear();
+                    }
+                }
+            }
+            q = q.parent_path();
+        }
+    }
+    // ③兜底概要(中文界面中文/否则英文)
+    dbgPrint("[wiz] LICENSE 文件未找到, 协议页显示内置概要兜底\n");
+    s_text = I18n::instance().currentLanguageCode() == "zh_CN" ? kLicZh
+                                                               : kLicEn;
+    return s_text;
+}
+
 static const char* licenseText() {
-    bool zh = I18n::instance().currentLanguageCode() == "zh_CN";
-    return zh ? kLicZh : kLicEn;
+    return licenseFullText().c_str();
 }
 
 // 弹性推底 + 底部【居中】按钮行(#7778/#7779): 所有页按钮统一底部居中。
@@ -615,13 +673,15 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     // 各页内容高度(精确, 逐行同源模拟; +titleH 标题栏, 宁多勿少防滚动条):
     float titleH = fontH + st.FramePadding.y * 2.0f;  // 窗口标题栏
     float btnH0 = cbH;                                 // 底部按钮行高
-    // ---- 用户协议页(#7773/#7776): 简短概述直排, 无 child 无滚动条 ----
-    // 渲染占位 = titleH + winPadY*2 + fontH(标题) + ItemSpacing.y +
-    //            正文高 + ItemSpacing.y + btnH + 安全余量
-    float licTextH =
-        ImGui::CalcTextSize(licenseText(), nullptr, false, contentW).y;
+    // ---- 用户协议页(#7849): 完整 LICENSE 全文 → 带滚动条的只读文本框 ----
+    // 不再用全文 CalcTextSize 估高(全文数百行会把窗口撑到屏幕上限);
+    // 改为固定高度 child 滚动区(渲染同款公式), 高度恒定可预期。
+    // 渲染占位 = titleH + winPadY*2 + fontH(标题) + Separator + ItemSpacing +
+    //            licChildH(固定) + ItemSpacing + btnH + 安全余量
+    const float licChildH = (float)dpii(300);  // 协议滚动区固定高(#7849)
     float phLic = titleH + st.WindowPadding.y * 2.0f + fontH +
-                  st.ItemSpacing.y + licTextH + st.ItemSpacing.y +
+                  (st.FramePadding.y * 2.0f + st.ItemSpacing.y) /*Separator*/ +
+                  st.ItemSpacing.y + licChildH + st.ItemSpacing.y +
                   btnH0 + fontH /*安全余量*/;
     float assocH = g_opts.assoc
                        ? calcFileAssociationSectionHeight(contentW - 16.0f) +
@@ -712,14 +772,30 @@ static void drawWizardOverlay(const GuiL10n& L, float cw, float chh) {
     }
 
     if (g_wizardPage == 0) {
-        // ---- 用户协议页(#7768/#7773/#7776): 简短概述直排, 无 child ----
+        // ---- 用户协议页(#7849): 完整 LICENSE 全文, 带滚动条的只读文本框 ----
         ImGui::TextUnformatted(L.licTitle);
         ImGui::Separator();
         float btnH = st.FramePadding.y * 2.0f + fontH;
-        // 概述正文(固定~10行, 双语; TextWrapPos=contentW 防超宽)
-        ImGui::PushTextWrapPos(contentW);
-        ImGui::TextUnformatted(licenseText());
-        ImGui::PopTextWrapPos();
+        // 只读滚动文本框: child + 边框 + 自动滚动条(ImGui 1.92 新式
+        // BeginChild(名, 尺寸, ImGuiChildFlags_Borders); 1.90 老式第三参
+        // bool border 已废除)。child 内 TextWrapPos 自适应换行; 全文数百行
+        // 在框内滚动阅读, 不再撑高窗口。
+        // 高度自适应窗口(#7849): 窗口高度由各页最大值决定(选项页含关联
+        // 区块最高), 协议页 child 填满【标题下方→按钮行上方】的全部剩余
+        // 空间 → 无空白, 文本框随窗口大小自适应; 极端矮窗下限 dpii(100)。
+        float availH2 = ImGui::GetContentRegionAvail().y;
+        float needBelow = btnH + st.ItemSpacing.y;  // 底部按钮行 + 间距
+        float licChildH2 = availH2 - needBelow;
+        if (licChildH2 < (float)dpii(100))
+            licChildH2 = (float)dpii(100);
+        if (ImGui::BeginChild("##license_fulltext",
+                              ImVec2(0.0f, licChildH2),
+                              ImGuiChildFlags_Borders)) {
+            ImGui::PushTextWrapPos(0.0f);  // 0 = 按当前内容宽换行
+            ImGui::TextUnformatted(licenseText());
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::EndChild();
         // 按钮行(#7778): 弹性推底 + 右对齐 [退出|同意并继续]
         float wExit = ImGui::CalcTextSize(L.licDecline).x + st.FramePadding.x * 2.0f;
         float wAgree = ImGui::CalcTextSize(L.licAgree).x + st.FramePadding.x * 2.0f;
