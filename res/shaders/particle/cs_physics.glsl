@@ -902,9 +902,23 @@ void main(){
         }
         if(type==10u){
             // 质量0不上升; 禁风场平移 (歪斜在 FS 体积内做); 分离靠发射域
-            vel.x *= max(0.0, 1.0 - 3.5*dt);
-            vel.y *= max(0.0, 1.0 - 1.2*dt); // 轻微阻尼, 不主动抬升
-            vel.z *= max(0.0, 1.0 - 6.0*dt);
+            // #1675: per-variant 喷射物理 — variant 从 texIdx(typeColor.y)-TEX_FIRE_BASE(102)
+            // 读 (shapeParam 已在上方体积块被 age 覆盖, 烟雾v58同模式)
+            int svI = int(clamp(p.typeColor.y - 102.0 + 0.5, 0.0, 9.0));
+            if(svI == 5 || svI == 8){
+                // #1675 喷枪(sv5)/喷射火舌(sv8): 根固定不移动 — 喷射长度完全由
+                // VS画布沿喷射方向拉伸(∝火焰强度)+FS锥形焰单粒子表达
+                vel = vec3(0.0);
+            } else if(svI == 4){
+                // #1675 烛火: 缓慢稳定升腾 (窄焰不飘移), 横向强阻尼
+                vel.x *= max(0.0, 1.0 - 8.0*dt);
+                vel.z *= max(0.0, 1.0 - 8.0*dt);
+                vel.y += (9.0 - vel.y) * min(dt*2.0, 1.0);
+            } else {
+                vel.x *= max(0.0, 1.0 - 3.5*dt);
+                vel.y *= max(0.0, 1.0 - 1.2*dt); // 轻微阻尼, 不主动抬升
+                vel.z *= max(0.0, 1.0 - 6.0*dt);
+            }
             vel.z = clamp(vel.z, -4.0, 4.0);
             roll = 0.0; pitch = 0.0; rollVel = 0.0;
             size = min(size, 140.0);

@@ -1191,6 +1191,9 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         envUBO.typeBuoyancy[smokeI]   = std::clamp(typeVfx_[smokeI][2], 0.0f, 10.0f); // vfxC升腾速度(0~10)
         envUBO.typeBuoyancy[smokeI+1] = std::clamp(typeVfx_[smokeI][1], 0.0f, 3.0f); // vfxB扩散速度
     }
+    // #1675 火焰: 「火焰强度」vfxA(0~1.5) → typeBuoyancy[10]=uTypeBuoyancy[2].z
+    // (物理CS读: 喷枪射流速度/喷射火舌维持度 — 强度=喷射长度与平直度)
+    envUBO.typeBuoyancy[10] = std::clamp(typeVfx_[10][0], 0.0f, 1.5f);
 
 
     // 微风风力: 仅breeze力, CS端按uTypeWindScale[type].breezeScale放大

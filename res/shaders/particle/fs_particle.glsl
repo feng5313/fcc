@@ -563,37 +563,49 @@ void renderLightning(inout vec3 rgb, inout float alpha){
 }
 
 // ---- 火焰: 2D 泪滴火舌 (风偏在 VS 顶点剪切; FS 只画直立 UV, 禁空画布逆剪切) ----
+// #1675: 火焰强度(vfxA)=0 → 几乎无火; sv4烛火/sv5喷枪/sv8喷射火舌特化形态
 void renderFire(inout vec3 rgb, inout float alpha){
     vec2 q = vUV * 2.0 - 1.0;
     if(vFlipScale<0.0) q.x = -q.x;
     int sv = clamp(vTexIdx - 102, 0, 9);
-    float fInt = 0.65 + 0.90 * uTypeVfx[10].x;
+    float vfxA = clamp(uTypeVfx[10].x, 0.0, 1.5);
+    float fA = clamp(vfxA / 0.9, 0.0, 1.67);          // 1=默认(0.9)
+    // 强度→火体存在度: 0=几乎无火(残余0.10), 0.3=约六成, 默认=满
+    float stren = 0.10 + 0.90 * pow(smoothstep(0.0, 0.3, vfxA), 1.6);
+    float fInt = 0.65 + 0.90 * vfxA;
     float fTurb = 0.45 + 1.20 * uTypeVfx[10].y;
     float fHeat = 0.55 + 0.90 * uTypeVfx[10].z;
+    // sv5喷枪/sv8喷射火舌: 湍流形态压低 (平直高速射流), sv5更长
+    if(sv==5 || sv==8) fTurb *= 0.55;
     float tAnim = uTime * (1.6 + 0.9*fTurb) + vSeed * 0.01;
     float fat=1.0, tip=0.12, lean=0.0, lobes=1.0, baseW=1.0;
     if(sv==0){ fat=1.55; tip=0.18; baseW=1.35; }
     else if(sv==1){ fat=0.42; tip=0.06; lean=0.08; }
     else if(sv==2){ fat=0.95; tip=0.14; baseW=1.1; }
     else if(sv==3){ fat=1.85; tip=0.22; lobes=2.2; }
-    else if(sv==4){ fat=0.55; tip=0.08; }
-    else if(sv==5){ fat=0.90; tip=0.16; lobes=1.6; }
+    else if(sv==4){ fat=0.50; tip=0.10; baseW=1.10; }   // #1675 烛火: 细长稳定
+    else if(sv==5){ fat=0.62; tip=0.10; baseW=1.10; }   // #1675 喷枪: 窄长锥
     else if(sv==6){ fat=0.70; tip=0.10; }
     else if(sv==7){ fat=1.40; tip=0.35; baseW=1.5; }
-    else if(sv==8){ fat=0.28; tip=0.04; lean=0.04; }
+    else if(sv==8){ fat=0.45; tip=0.05; baseW=1.05; lean=0.02; } // #1675 喷射火舌: 细长平直
     else { fat=2.10; tip=0.28; baseW=1.8; lobes=2.5; }
+    // sv4烛火: 摆动再压 (静环境微颤); 喷枪/喷射火舌几乎不摆
+    float swayMul = (sv==4) ? 0.30 : (sv==5 || sv==8) ? 0.22 : 1.0;
+    float tFlick = (sv==4) ? uTime*1.1 + vSeed*0.01 : tAnim;   // 烛焰闪烁节奏独立(缓)
 
     // 种差微倾 (非环境风); 环境风已由 VS 平行四边形承担
     q.x += lean * q.y;
     float yRoot = clamp((q.y + 1.0) * 0.5, 0.0, 1.0);
-    float nW = perlin3D(vec3(q.x*2.2, q.y*1.4 - tAnim, vSeed*0.01));
-    float nW2 = perlin3D(vec3(q.x*3.1+4.0, q.y*2.0 - tAnim*1.3, vSeed*0.02));
-    q.x += nW * (0.10 + 0.12*fTurb) * (0.4+0.6*yRoot);
-    q.y += nW2 * 0.04 * fTurb;
+    float nW = perlin3D(vec3(q.x*2.2, q.y*1.4 - tFlick, vSeed*0.01));
+    float nW2 = perlin3D(vec3(q.x*3.1+4.0, q.y*2.0 - tFlick*1.3, vSeed*0.02));
+    q.x += nW * (0.10 + 0.12*fTurb) * (0.4+0.6*yRoot) * swayMul;
+    q.y += nW2 * 0.04 * fTurb * swayMul;
 
     // vFire底部无圆形边界 (#1666): 底宽封顶0.96(禁超UV外缘→圆形裁切线), 底部向内收窄,
     // 裂瓣全高作用抵消平底感; 篝火/野火/余烬/地火丛(0/3/7/9)裂瓣加强+种差微倾
     float botTaper = mix(0.78, 1.0, smoothstep(-1.0, -0.35, q.y)); // 底部内收22%
+    // 强度低→火体整体收窄 (仅剩豆大残焰)
+    botTaper *= mix(0.25, 1.0, clamp(stren*1.25, 0.0, 1.0));
     float yN = clamp((q.y + 1.0) * 0.5, 0.0, 1.0);
     float halfW = min(mix(0.55 * fat * baseW, tip, pow(yN, 0.62)), 0.96) * botTaper;
     float lobesF = lobes;
@@ -602,20 +614,32 @@ void renderFire(inout vec3 rgb, inout float alpha){
     else if(sv==7) lobesF = 2.4;  // 余烬
     else if(sv==9) lobesF = 3.4;  // 地火丛
     if(lobesF > 1.1){
-        float lobe = 0.55 + 0.45*sin(q.x * (3.0+lobesF) + vSeed*0.1 + tAnim*0.7);
+        float lobe = 0.55 + 0.45*sin(q.x * (3.0+lobesF) + vSeed*0.1 + tFlick*0.7);
         halfW *= mix(0.68, 1.22, lobe); // 裂瓣挖深: 底部不再是连续圆弧
     }
+    // 喷枪(sv5)/喷射火舌(sv8): 均匀锥形轮廓 (半宽沿高度近线性收窄)
+    if(sv==5)  halfW = mix(0.52, 0.10, pow(yN, 0.85)) * botTaper;
+    if(sv==8)  halfW = mix(0.42, 0.06, pow(yN, 0.80)) * botTaper;
     float xd = abs(q.x) / max(halfW, 1e-3);
     float body = 1.0 - smoothstep(0.55, 1.05, xd);
     body *= smoothstep(-1.05, -0.55, q.y);
     body *= (1.0 - smoothstep(0.08 + tip*0.75, 1.02, q.y));
+    // 烛火(sv4): 底部即全宽 (烛芯上直接起焰, 无下方渐宽)
+    if(sv==4) body *= smoothstep(-1.15, -0.80, q.y);
 
-    float n = fbm3(vec3(q.x*(2.4/max(fat,0.2)), q.y*1.8 - tAnim*(1.8+0.6*fTurb), vSeed*0.03))*0.5+0.5;
-    float n2 = perlin3D(vec3(q.x*3.5, q.y*2.5 - tAnim*2.2, 9.0))*0.5+0.5;
+    float n = fbm3(vec3(q.x*(2.4/max(fat,0.2)), q.y*1.8 - tFlick*(1.8+0.6*fTurb), vSeed*0.03))*0.5+0.5;
+    float n2 = perlin3D(vec3(q.x*3.5, q.y*2.5 - tFlick*2.2, 9.0))*0.5+0.5;
     float gas = mix(0.08, 1.15, pow(smoothstep(0.20, 0.72, n), 1.25)) * mix(0.50, 1.15, n2);
     if(sv==7) gas *= mix(0.15, 1.0, smoothstep(0.35, 0.80, n2));
     if(sv==8) gas = mix(0.35, 1.2, smoothstep(0.25, 0.65, n));
+    // #1675: 烛火(sv4)近乎实心 (稳定小焰, 噪声镂空只留轻纹理);
+    //       喷枪(sv5)芯部致密+边缘薄 (高速射流锥)
+    if(sv==4) gas = mix(0.55, 1.25, pow(smoothstep(0.15, 0.60, n), 1.1)) * mix(0.75, 1.15, n2);
+    if(sv==5) gas = mix(mix(0.45, 1.30, pow(smoothstep(0.15, 0.55, n), 1.1)),
+                        mix(0.50, 1.10, n2), clamp(xd, 0.0, 1.0));
     float dens = body * gas;
+    // #1675: 火焰强度→密度乘子 (0=几乎无火)
+    dens *= stren;
     // UV 圆角淡出 (几何已随风剪切, 无空域竖条)
     // #1666: 火焰底部禁圆形边界 — 下半圆裁切线压扁(y×0.55): 底部|q.x|<0.84不受裁切,
     // 配合 botTaper 后底部火体(半宽≤0.75)远离裁切线, 底缘由裂瓣+侧衰减自然成形
@@ -628,18 +652,34 @@ void renderFire(inout vec3 rgb, inout float alpha){
 
     float axis = exp(-(xd*xd)*1.8);
     float temp = clamp((0.10+dens*0.85)*(0.50+0.55*(-q.y+0.1)+0.30*axis)*fHeat, 0.0, 0.92);
+    if(sv==4){
+        // #1675 烛火温度场: 峰值在中下芯部 (q.y≈-0.15), 底缘与尖端偏蓝 —
+        // 经典蜡烛: 蓝色基底+白亮内芯, 而非底部最亮的篝火分布
+        temp = clamp((0.10+dens*0.85)*(0.40+0.72*(1.0-abs(q.y+0.15))+0.34*axis)*fHeat, 0.0, 0.92);
+    }
     vec3 bb = blackbodyApprox(temp);
-    if(sv==4) bb=mix(vec3(0.04,0.15,0.80), vec3(0.45,0.80,1.0), temp);
-    else if(sv==5) bb=mix(vec3(0.03,0.28,0.05), vec3(0.35,0.95,0.28), temp);
+    if(sv==4){
+        // #1675 烛火: 蓝焰外圈+白亮焰芯 (经典蜡烛双色温; 白芯比例加大更醒目)
+        bb = mix(mix(vec3(0.10,0.22,0.90), vec3(0.55,0.75,1.0), temp),
+                 vec3(1.0,0.98,0.92), smoothstep(0.38, 0.80, temp));
+    }
+    else if(sv==5){
+        // #1675 喷枪: 亮绿白芯 (保持绿磷火色系)
+        bb = mix(mix(vec3(0.04,0.28,0.05), vec3(0.35,0.95,0.28), temp),
+                 vec3(0.92,1.0,0.90), smoothstep(0.62, 0.95, temp));
+    }
     else if(sv==6) bb=mix(vec3(0.9,0.35,0.05), vec3(1.0,0.97,0.88), temp);
     else if(sv==7) bb=mix(vec3(0.45,0.10,0.02), vec3(1.0,0.40,0.06), temp);
 
     vec3 col = bb * (1.10 + 0.90*fInt);
-    if(sv==4) col = min(col, vec3(0.55, 0.85, 1.15));
-    else if(sv==5) col = min(col, vec3(0.45, 1.05, 0.40));
+    // #1675 烛火: 上限放宽到近白 — 白亮焰芯不被蓝色上限压掉 (白芯=烛火特征)
+    if(sv==4) col = min(col, vec3(0.85, 0.90, 1.15));
+    else if(sv==5) col = min(col, vec3(0.55, 1.05, 0.50));
+    else if(sv==8) col = min(col, vec3(1.10, 0.68, 0.22)); // 喷射火舌: 更高色温上限
     else col = min(col, vec3(1.05, 0.72, 0.28) * (0.85+0.35*fInt));
     if(vAtlasColor==0) col = applyUserColor(col);
     rgb = col;
+    // 强度0: alpha也随stren压低 → 几乎无火
     alpha = clamp(dens * 1.25 * vColor.a, 0.0, 0.99);
 }
 

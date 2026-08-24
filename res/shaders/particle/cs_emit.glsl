@@ -192,13 +192,28 @@ void main(){
         case 10: {
             float fsz[10]=float[10](1.35,0.55,0.95,1.55,0.70,0.85,0.80,1.10,0.42,1.70);
             psize *= fsz[min(variant,9u)];
+            // #1675: 火焰强度 vfxA(velParams.w, 默认0.9) — 强度0→几乎无火:
+            // 发射尺寸随强度坍缩 (0.9=1.0×, 0=0.15×; FS 再乘密度存在度)
+            float fA = clamp(e.velParams.w / 0.9, 0.0, 1.67);
+            psize *= 0.15 + 0.85 * pow(fA, 1.2);
             // #1674: 喷射方向 emitParams.w = vfxE (时钟0~12, 12=上, 默认);
             // 时钟→旋转角θ: 12点(上)=0°, 3点(右)=+90°, 6点(下)=180°, 9点(左)=−90°
-            // θ = (clk−12)×30°; 存 angVel.w(yawVel槽, 火焰未用), VS 旋转quad
+            // #1675: θ 持久存 angVel.w — VS 按变体旋转画布朝向(喷枪恒定/其他回正),
+            //        物理CS 按变体维持喷射速度 (不再只是出射瞬间剪切)
             float jetClk = clamp(e.emitParams.w, 0.0, 12.0);
             if (e.emitParams.w <= -0.5) jetClk = 12.0; // 未初始化(-1) → 默认上
             iyv = radians((jetClk - 12.0) * 30.0);
-            shapeParam=float(min(variant,9u)); irv=(rnd()-0.5)*0.3; break;
+            uint svF = min(variant, 9u);
+            if (svF == 4u) {
+                // #1675 蓝焰气→烛火: 小火苗缓慢直升 (稳定窄焰形态在FS)
+                psize *= 0.70;
+                vel = vec3((rnd()-0.5)*3.0, 8.0 + rnd()*6.0, 0.0);
+            } else if (svF == 5u || svF == 8u) {
+                // #1675 喷枪(sv5)/喷射火舌(sv8): 单粒子根固定不移动 —
+                // 喷射长度由VS画布沿喷射方向拉伸(∝火焰强度)+FS锥形焰表达
+                vel = vec3(0.0, 0.0, 0.0);
+            }
+            shapeParam=float(svF); irv=(rnd()-0.5)*0.3; break;
         }
         case 11: shapeParam=0.0; irv=(rnd()-0.5)*0.2; break;
         case 12: shapeParam=0.0; irv=(rnd()-0.5)*0.15; break;

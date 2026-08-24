@@ -2079,6 +2079,11 @@ void ParticleUI::renderUI() {
           float vfxAMax = isRipple ? 1.0f : 1.5f;
           const char *vfxAFmt = "%.3f";
           bool vfxAChanged = pSliderFloat(TI(la, "##vfxA").c_str(), &vfxA_, 0.0f, vfxAMax, vfxAFmt);
+          // #1675: 火焰强度语义提示 — 0=几乎无火; 喷枪/喷射火舌=喷射力度(长度/平直度)
+          if (pt == ParticleType::Fire && pSliderWasHovered())
+            ImGui::SetTooltip("%s",
+                              _(u8"火焰强度: 0=几乎无火, 0.9=默认. "
+                                u8"喷枪火焰=喷射长度; 喷射火舌=喷射力度(方向维持长度与平直度)"));
           bool vfxBChanged = pSliderFloat(TI(lb, "##vfxB").c_str(), &vfxB_, 0.0f, 1.5f, "%.3f");
           float vfxCMax = (pt == ParticleType::Smoke) ? 10.0f : (isRipple ? 1.0f : 1.5f); // v58: 烟雾升腾速度0~10
           bool vfxCChanged = pSliderFloat(TI(lc, "##vfxC").c_str(), &vfxC_, 0.0f, vfxCMax, "%.3f");
@@ -2148,7 +2153,8 @@ void ParticleUI::renderUI() {
             }
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s",
-                                _(u8"火焰初始喷射方向(点钟); 12=向上. 仅影响喷出瞬间的朝向, 之后自然上飘"));
+                                _(u8"火焰喷射方向(点钟); 12=向上. 喷枪火焰恒定沿此方向喷射; "
+                                  u8"喷射火舌按火焰强度维持此方向后自然上飘; 其他火焰为初始朝向"));
           }
           if (pt == ParticleType::Steam) {
             if (pSliderWasHovered())
@@ -4481,6 +4487,18 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     ec.vfxD = getDefaultVfxD((ParticleType)type);
     ec.vfxE = getDefaultVfxE((ParticleType)type);
     ec.vfxF = getDefaultVfxF((ParticleType)type);
+    // #1675: 测试override — vfxA/B/C(setTypeVfxForTest路径) + 火焰喷射方向vfxE
+    if (testVfxA_ >= 0.0f) ec.vfxA = testVfxA_;
+    if (testVfxB_ >= 0.0f) ec.vfxB = testVfxB_;
+    if (testVfxC_ >= 0.0f) ec.vfxC = testVfxC_;
+    if (type == 10 && testVfxE_ >= 0.0f) {
+        ec.vfxE = testVfxE_;
+        // 喷射方向 → 发射初速方向 (与UI滑条同步逻辑一致)
+        float ang = (3.0f - std::clamp(testVfxE_, 0.0f, 12.0f)) * 30.0f *
+                    3.14159265f / 180.0f;
+        ec.dirX = cosf(ang);
+        ec.dirY = sinf(ang);
+    }
     // per-emitter 光照/各向异性/法线参数 (test override)
     ec.lightDirRoll = tLightRoll;
     ec.lightDirPitch = tLightPitch;

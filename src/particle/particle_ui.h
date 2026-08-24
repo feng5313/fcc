@@ -265,6 +265,8 @@ public:
     testVfxB_ = b;
     testVfxC_ = c;
   }
+  // #1675: 火焰喷射方向 override (时钟0~12, 12=上); -1=不覆盖
+  void setTestVfxE(float e) { testVfxE_ = e; }
   void setTestLight(float roll, float pitch, float str) {
     testLightRoll_ = roll;
     testLightPitch_ = pitch;
@@ -282,6 +284,7 @@ public:
   void setTestFlags(int f) { testFlags_ = f; }
   void clearTestOverrides() {
     testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
+    testVfxE_ = -1.0f;
     testLightRoll_ = -999.0f;
     testLightPitch_ = -999.0f;
     testLightStr_ = -1.0f;
@@ -409,6 +412,7 @@ private:
 
   // === auto-test 参数 override ===
   float testVfxA_ = -1.0f, testVfxB_ = -1.0f, testVfxC_ = -1.0f;
+  float testVfxE_ = -1.0f; // #1675: 火焰喷射方向override(-1=不覆盖)
   float testLightRoll_ = -999.0f, testLightPitch_ = -999.0f,
         testLightStr_ = -1.0f;
   float testEnvTime_ = -1.0f;

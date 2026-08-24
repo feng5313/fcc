@@ -3028,6 +3028,84 @@ int main(int argc, char **argv) {
             }
         }
 
+        // === #1675 火焰渲染测试: sv4烛火/sv5喷枪/sv8喷射火舌 × 强度0/默认 ===
+        {
+            struct FireSpec { const char* name; int sv; float vfxA; float jetClk; };
+            FireSpec fires[] = {
+                // sv/强度/喷射方向(时钟): 3=右向喷枪最直观验证方向不回正
+                {"fire_sv4_candle_def",   4, 0.90f, 12.0f},
+                {"fire_sv4_candle_s0",    4, 0.00f, 12.0f},   // 强度0: 几乎无火
+                {"fire_sv5_torch_def",    5, 0.90f, 3.0f},    // 喷枪: 3点(右)喷射
+                {"fire_sv5_torch_s0",     5, 0.00f, 3.0f},    // 强度0: 几乎无火
+                {"fire_sv5_torch_strong", 5, 1.50f, 3.0f},    // 强度1.5: 长射流
+                {"fire_sv8_jet_def",      8, 0.90f, 3.0f},    // 喷射火舌: 3点(右)验证方向维持
+                {"fire_sv8_jet_s0",       8, 0.00f, 3.0f},   // 强度0: 几乎无火
+                {"fire_sv0_campfire_def", 0, 0.90f, 12.0f},   // 回归: 普通火焰不受影响
+                {"fire_sv0_campfire_s0",  0, 0.00f, 12.0f},   // 回归: 强度0几乎无火
+            };
+            for (auto& t : fires) {
+                std::fill(px.begin(), px.end(), 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestFlags(0);
+                particles::g_particleUI->setTestVfx(t.vfxA, 0.75f, 0.75f);
+                particles::g_particleUI->setTestVfxE(t.jetClk);
+                bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+                    px.data(), testW, testH, 10, t.sv, -1.0f, 0.50f,
+                    100.0f, 0.0f, 0.0f, 180); // warmup 3s
+                if (!ok) {
+                    dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
+                    if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
+                    continue;
+                }
+                // 统计非零像素 + 均值 + 覆盖率
+                int nonZero = 0;
+                long long sumR = 0, sumG = 0, sumB = 0;
+                int maxX = 0, maxY = 0, minX = testW, minY = testH;
+                for (int y = 0; y < testH; y++) {
+                    for (int x = 0; x < testW; x++) {
+                        int i = y * testW + x;
+                        int r = px[i*4], g = px[i*4+1], b = px[i*4+2], a = px[i*4+3];
+                        if (r > 5 || g > 5 || b > 5 || a > 5) {
+                            nonZero++; sumR += r; sumG += g; sumB += b;
+                            if (x < minX) minX = x; if (x > maxX) maxX = x;
+                            if (y < minY) minY = y; if (y > maxY) maxY = y;
+                        }
+                    }
+                }
+                double coverage = 100.0 * nonZero / (testW * testH);
+                int avgR = nonZero ? (int)(sumR / nonZero) : 0;
+                int avgG = nonZero ? (int)(sumG / nonZero) : 0;
+                int avgB = nonZero ? (int)(sumB / nonZero) : 0;
+                char pngPath[128];
+                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
+                dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%d,%d,%d) bbox=(%d,%d)-(%d,%d)\n",
+                         t.name, coverage, avgR, avgG, avgB, minX, minY, maxX, maxY);
+                if (logf) {
+                    fprintf(logf, "--- %s (sv=%d vfxA=%.2f jet=%s) ---\n",
+                            t.name, t.sv, t.vfxA,
+                            t.jetClk == 3.0f ? "right" : "up");
+                    fprintf(logf, "coverage=%.2f%% avgRGB=(%d,%d,%d) bbox=(%d,%d)-(%d,%d) size=%dx%d\n",
+                            coverage, avgR, avgG, avgB, minX, minY, maxX, maxY,
+                            maxX - minX + 1, maxY - minY + 1);
+                    // 验收: 强度0 → 几乎无火 (<0.5% 覆盖或极暗)
+                    if (t.vfxA == 0.0f) {
+                        if (coverage < 0.5)
+                            fprintf(logf, "DIAG: OK - strength=0 nearly no fire (coverage=%.2f%%)\n", coverage);
+                        else
+                            fprintf(logf, "DIAG: FAIL - strength=0 still burning! (coverage=%.2f%%)\n", coverage);
+                    }
+                    // 喷枪(sv5)右向3点喷射: bbox应宽>高 (横向延展)
+                    if (t.sv == 5 && t.vfxA > 0.0f) {
+                        int bw = maxX - minX + 1, bh = maxY - minY + 1;
+                        fprintf(logf, "DIAG: torch jet bbox %dx%d %s\n", bw, bh,
+                                bw > bh ? "OK-wide(horizontal jet)" : "WARN-tall(should be horizontal)");
+                    }
+                }
+            }
+        }
+
         if (logf) {
             fprintf(logf, "\n=== DONE ===\n");
             fclose(logf);

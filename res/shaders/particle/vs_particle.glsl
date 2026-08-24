@@ -111,13 +111,16 @@ void main(){
         // #1674: 生长速度×2 — 窗口 35%寿命→17.5%寿命;
         // 无限寿命(1e5秒)时 life/initLife 恒≈1 → 改用绝对年龄(初始寿命-剩余寿命, 秒):
         //   ageAbs/0.175 即长成 (发射后0.175s达全尺寸)
+        // #1675: 喷枪火焰(sv5) 粒子产生从小到大的速度×4 (窗口0.175→0.04375s)
+        float growWin = 0.175;
+        if(int(clamp(float(texIdxF) - 101.5, 0.0, 9.0)) == 5) growWin = 0.04375;
         float grow;
         if(initLife >= 1e4){
             float ageAbs = max(initLife - life, 0.0); // initLife恒=1e5, ageAbs=已存活秒数
-            grow = mix(0.15, 1.0, smoothstep(0.0, 0.175, ageAbs));
+            grow = mix(0.15, 1.0, smoothstep(0.0, growWin, ageAbs));
         } else {
             float ageN = clamp(1.0 - life / max(initLife, 1e-3), 0.0, 1.0);
-            grow = mix(0.15, 1.0, smoothstep(0.0, 0.175, ageN));
+            grow = mix(0.15, 1.0, smoothstep(0.0, growWin, ageN));
         }
         rs *= grow;
     }
@@ -179,20 +182,38 @@ void main(){
         // 歪斜幅度 ∝ 环境风 × 风感度 (CS 禁平移, 视觉歪斜全在此)
         rot = vec2(off.x, off.y);
         flipSY = 1.0;
-        // === #1674: 喷射方向初始朝向 — 顶点剪切(非刚体旋转!) ===
+        // === #1675: 喷射方向=画布绕根部锚点旋转 (替代#1674尖部剪切) ===
         // angVel.w(yawVel槽)=喷射角θ(rad): 12点=0, 3点=+90°, 6点=180°, 9点=−90°
-        // 火焰是流体: 根部固定(off.y=-0.5零偏移), 尖部沿喷射方向剪切;
-        // 随时间衰减回正 → 火焰按自身特性恢复向上飘 (风主指示)
-        // 喷射方向单位向量: (sinθ, cosθ) — 3点=右(1,0), 12点=上(0,1), 6点=下(0,-1)
+        // 喷枪(sv5): 恒定朝向θ (几乎不向上飘 — 朝向由喷射方向唯一决定)
+        // 喷射火舌(sv8): 强度=喷射力度 → 朝向维持时间 (高力度长直, 低力度快速回正上飘)
+        // 其他变体: 初始朝向θ 后按火焰升腾特性指数回正 (exp(-age·1.2), τ≈0.83s)
         {
             float jetTheta = particleData[base+15]; // angVel.w
+            int fsv = int(clamp(texIdxF - 101.5, 0.0, 9.0)); // variant=round(texIdx-102)
+            // === #1675: 喷射长度 — 画布沿焰轴(y)拉伸, 根部半边固定 ===
+            // 喷枪(sv5)/喷射火舌(sv8): 单粒子根固定, 长度∝火焰强度;
+            // off.y∈[-0.5,0.5], 锚定根部(off.y=-0.5)→上半沿焰轴拉伸
+            if(fsv==5 || fsv==8){
+                float fAx = clamp(uTypeVfx[10].x / 0.9, 0.0, 1.67);
+                float jetLen = (fsv==5) ? (1.8 + 2.8*fAx)            // 喷枪: 更长
+                                         : (1.5 + 2.2*fAx) * (0.35 + 0.65*fAx); // 火舌: 力度增益
+                // 根部半边不拉伸, 尖部半边按jetLen线性延伸 (焰体连续无断裂)
+                float yA = clamp(off.y + 0.5, 0.0, 1.0); // 0=根 → 1=尖
+                float stretched = -0.5 + yA * jetLen;    // 根=-0.5恒定, 尖=-0.5+jetLen
+                off = vec2(off.x, stretched);
+                rot = vec2(off.x, off.y);
+            }
             if(abs(jetTheta) > 0.001){
                 float ageAbs = max(initLife - life, 0.0); // 已存活秒数(无限寿命同此式)
-                float hold = exp(-ageAbs * 2.0);  // τ=0.5s: ~1.5s回正(火焰升腾特性)
-                vec2 jetDir = vec2(sin(jetTheta), cos(jetTheta));
-                float hN = clamp(off.y + 0.5, 0.0, 1.0);   // 根部0 → 尖部1
-                float shear = hN * hN * hN * hold;          // 三次方: 根部固定, 弯曲轨迹
-                rot += jetDir * shear * 1.6;                // 偏移幅度(半宽倍数)
+                float hold;
+                if(fsv==5)       hold = 1.0;                        // 喷枪: 恒定
+                else if(fsv==8)  hold = exp(-ageAbs * mix(3.0, 0.35,
+                                     clamp(uTypeVfx[10].x/0.9, 0.0, 1.67))); // 力度→维持
+                else             hold = exp(-ageAbs * 1.2);          // 升腾回正
+                float ang = jetTheta * hold;
+                float ca = cos(ang), sa = sin(ang);
+                vec2 rel = vec2(off.x, off.y + 0.5);   // 相对根部锚点(底边中点)
+                rot = vec2(rel.x*ca - rel.y*sa, rel.x*sa + rel.y*ca) - vec2(0.0, 0.5);
             }
         }
         float tipT = clamp((off.y + 1.0) * 0.5, 0.0, 1.0);
@@ -206,6 +227,12 @@ void main(){
         // wind=16 时 tip 侧移约 2.4 半宽 (~50°); 再乘风感度 0~1
         // 顺风倾斜: 9点风(-X)→左偏, 3点风(+X)→右偏 (禁对 X 取反)
         float leanK = 2.4 * clamp(uFireWindFactor, 0.0, 1.0);
+        // #1675: 喷枪(sv5)高速射流抗风(风偏×0.25); 喷射火舌(sv8)力度高→抗风
+        {
+            float fAx2 = clamp(uTypeVfx[10].x / 0.9, 0.0, 1.67);
+            if(int(clamp(texIdxF - 101.5, 0.0, 9.0)) == 5) leanK *= 0.25;
+            else if(int(clamp(texIdxF - 101.5, 0.0, 9.0)) == 8) leanK *= mix(0.4, 1.0, clamp(fAx2, 0.0, 1.0));
+        }
         // 歪斜在旋转后的局部tip上叠加 (先旋转后剪切: 剪切沿旋转后的tip方向)
         float tipT2 = clamp((rot.y + 1.0) * 0.5, 0.0, 1.0);
         float tipW2 = tipT2 * tipT2;
