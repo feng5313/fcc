@@ -123,6 +123,10 @@ public:
     // GPU 是否可用 (系统音频纯CPU分析, 恒 false; 保留接口供UI兼容)
     bool isGPUAvailable() const { return false; }
 
+    // ---- #1669 诊断探针 (--debug 日志) ----
+    bool isSystemAudioReady() const { return m_sysCapture.isReady(); }
+    int getSystemAudioAvailable() const { return m_sysCapture.getAvailableSamples(); }
+
 private:
     // ---- 分析逻辑 ----
     void runAnalysisSystemAudio();  // 从系统音频捕获获取最新窗口做 Goertzel 分析

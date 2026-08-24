@@ -673,11 +673,37 @@ void frameUpdateAirwave() {
     bool isMusicMode = g_viewer.isMusic;
 
     // 图片模式(非音乐模式): 无线框/粒子时不分析系统音频, 节省CPU
-    if (airwaveActive && !isMusicMode) {
+    // 例外(#1669): 声浪面板打开时无条件保持分析激活。
+    //   用户打开面板即是为了实时监控声浪曲线, 此时跳过分析会让三条曲线平直;
+    //   且声场冲击(水波, 默认落点图片下半区)无线框也生效, 不应因无线框掐死。
+    bool skipByNoCurves = false;
+    if (airwaveActive && !isMusicMode && !g_config.airwavePanelOpen) {
         bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
         int particleCount = g_softbody.particleCount;
-        if (!hasCurves && particleCount <= 0)
+        if (!hasCurves && particleCount <= 0) {
             airwaveActive = false;
+            skipByNoCurves = true;
+        }
+    }
+
+    // #1669 诊断探针(--debug 日志驱动验证, #7769 向导探针同模式): 每秒输出
+    // 声浪活跃链路状态 → 平直问题定位: enabled/systemMode/panelOpen/
+    // 曲线数/粒子数/捕获就绪/样本量/低音能量
+    {
+        static double s_lastProbe = -1.0;
+        double nowT = platformGetTime();
+        if (nowT - s_lastProbe >= 1.0) {
+            s_lastProbe = nowT;
+            dbgPrint("[声浪#1669] active=%d enabled=%d sys=%d panel=%d music=%d "
+                     "curves=%d parts=%d skipNoCurves=%d capReady=%d avail=%d bass=%.5g\n",
+                     (int)airwaveActive, (int)awEnabled, (int)isSystemMode,
+                     (int)g_config.airwavePanelOpen, (int)isMusicMode,
+                     (int)countSoftbodyCurves(g_overlay.currentCurves()),
+                     g_softbody.particleCount, (int)skipByNoCurves,
+                     (int)g_airwave.isSystemAudioReady(),
+                     g_airwave.getSystemAudioAvailable(),
+                     g_airwave.getAnalysis().bassEnergy);
+        }
     }
 
     if (airwaveActive) {
