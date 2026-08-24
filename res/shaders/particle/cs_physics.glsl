@@ -368,15 +368,16 @@ void main(){
             }
         }
 
-        // === 散开冲量 (鼠标点击/声浪低音) ===
+        // === 散开冲量 (鼠标点击) ===
+        // #7851: 点击驱散速度加倍 — 力度×2 (12000→24000, 6000→12000)
         if(scatter > 0.01){
             vec2 toM = mousePos - pos.xy;
             float dist2 = length(toM);
             float falloff2 = (dist2 > 1.0) ? 1.0 / (1.0 + dist2 * dist2 * 0.000002) : 1.0;
             vec2 dir2 = (dist2 > 1.0) ? toM / dist2 : vec2(cos(seed*6.28), sin(seed*6.28));
-            accel.xy -= dir2 * scatter * 12000.0 * falloff2;
+            accel.xy -= dir2 * scatter * 24000.0 * falloff2;
             float zScatter = fract(seed * 0.731) * 2.0 - 1.0;
-            accel.z += zScatter * scatter * 6000.0 * falloff2;
+            accel.z += zScatter * scatter * 12000.0 * falloff2;
         }
     }
 
@@ -581,8 +582,14 @@ void main(){
         pos += flightAccel * dt * dt * 0.5;
 
         // 速度上限: per-species
-        float spd3D = length(vel);
-        if(spd3D > maxSpeed){ vel *= maxSpeed / spd3D; }
+        // #7851: 鼠标点击驱散速度加倍 — 散开冲量期间速度上限临时×2
+        //   (scatter峰值0.5 → clamp(uMouse.w*2)=1 → maxSpeed×2), 随冲量衰减平滑回落
+        {
+            float scatterBoost = clamp(uMouse.w * 2.0, 0.0, 1.0);
+            float maxSpeedEff = maxSpeed * (1.0 + scatterBoost);
+            float spd3D = length(vel);
+            if(spd3D > maxSpeedEff){ vel *= maxSpeedEff / spd3D; }
+        }
 
         // === Banking roll: 转弯倾斜 ===
         // 原理: 向心力方向倾斜 = 转弯内侧
