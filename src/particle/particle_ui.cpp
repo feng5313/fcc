@@ -1860,8 +1860,25 @@ void ParticleUI::renderUI() {
       // 烟花: 并发「一场烟花」(升空壳+爆花占位) 数; 非爆星/曳尾粒子总数
       const bool isFw = ((ParticleType)selectedType_ == ParticleType::Firework);
       const char *countLabel = isFw ? u8"烟花个数" : u8"最大粒子数";
-      int countMax = isFw ? 120 : 300;
-      if (isFw && particleCount_ > countMax)
+      // #1670: UI上限与 createCustomEmitter 加载上限逐类型一致 —
+      // 面板所见=持久化所存=重启所见 (体积天气上限=性能防护, 注释见 createCustomEmitter)
+      int countMax = 300;
+      {
+        ParticleType cpt = (ParticleType)selectedType_;
+        if (isFw)
+          countMax = 120;
+        else if (cpt == ParticleType::Rain)
+          countMax = 80;
+        else if (cpt == ParticleType::Steam || cpt == ParticleType::Smoke)
+          countMax = 24;
+        else if (cpt == ParticleType::Lightning)
+          countMax = 6;
+        else if (cpt == ParticleType::Hail)
+          countMax = 140;
+        else if (cpt == ParticleType::Fire)
+          countMax = 5;
+      }
+      if (particleCount_ > countMax)
         particleCount_ = countMax;
       if (pSliderInt(TI(countLabel, "##count").c_str(), &particleCount_, 1,
                      countMax)) {
@@ -3214,19 +3231,27 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 1000.0f);
         if (e.lifeOverride <= 0.0f)
           e.lifeOverride = (t == 11) ? 6.0f : 7.0f;
-        e.lifeOverride = std::clamp(e.lifeOverride, 2.0f, 30.0f);
-        e.massOverride = 0.0f;
+        // #1670: 寿命钳制与UI滑条一致(0.3~30); 未设置→类型默认(云雾6/烟雾7)
+        // (旧下限2会改写用户保存的0.3~2短寿命)
+        e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
+        if (e.massOverride < -900.0f)
+          e.massOverride = 0.0f; // 未设置(-999)→质量0缓升; 已设置值不改写
       } else if (t == 7) {
         e.maxParticles = std::min(e.maxParticles, 80);
         e.emitRate = std::min(e.emitRate, 100.0f);
-        e.sizeOverride = std::min(e.sizeOverride, 12.0f);
-        e.lifeOverride = std::min(e.lifeOverride, 2.5f);
+        // #1670: 雨「大小/寿命」由 shader 物理约束兜底 (cs_emit clamp 4~16;
+        // life=min(life,2.8)), 加载路径不再重复钳制改写持久化值
+        // (旧 min(12)/min(2.5) 会改写用户保存的小雨丝/短寿命值)
       } else if (t == 10) {
-        e.maxParticles = std::min(std::max(e.maxParticles, 2), 5);
-        e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
-        if (e.sizeOverride <= 0.0f)
-          e.sizeOverride = 90.0f;
-        e.sizeOverride = std::clamp(e.sizeOverride, 40.0f, 160.0f);
+        // #1670: 火舌并发数与UI一致(1~5); 旧下限2会改写保存的1
+        e.maxParticles = std::clamp(e.maxParticles, 1, 5);
+        if (e.emitRate < 1.0f) e.emitRate = 1.0f;
+        // #1670: 尊重持久化大小值 — 禁止旧硬钳[40,160]改写用户保存的paramSize
+        // (#1666 火焰大小语义已升级: 滑条0~160, 0=极小火舌合法值;
+        //  负值=未设置→类型默认sizeBase=30, 上限与UI滑条一致)
+        if (e.sizeOverride < 0.0f)
+          e.sizeOverride = 30.0f;
+        e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 160.0f);
         e.lifeOverride =
             std::min(e.lifeOverride > 0 ? e.lifeOverride : 2.0f, 3.0f);
         // 质量由面板 paramMass 决定 (默认0: 升腾靠体积特效); 禁强制改写
@@ -3245,9 +3270,11 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       } else if (t == 9) {
         e.maxParticles = std::min(std::max(e.maxParticles, 1), 6);
         e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
-        if (e.sizeOverride <= 0.0f)
+        // #1670: 闪电大小与UI滑条一致(2~480); 未设置(负)→类型默认100
+        // (旧硬钳[60,400]会改写持久化的小/大值)
+        if (e.sizeOverride < 0.0f)
           e.sizeOverride = 100.0f;
-        e.sizeOverride = std::clamp(e.sizeOverride, 60.0f, 400.0f);
+        e.sizeOverride = std::clamp(e.sizeOverride, 2.0f, 480.0f);
         e.lifeOverride =
             std::min(e.lifeOverride > 0 ? e.lifeOverride : 0.50f, 0.85f);
         // 全图发射勿把域压成 6px 点; 仅固定点模式才收窄
@@ -3263,13 +3290,13 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       }
     } else if (t == 8) {
       // 冰雹: 质量默认8, 速度滑条驱动终端下落
-      e.maxParticles = std::min(std::max(e.maxParticles, 50), 140);
+      // #1670: maxParticles下限与UI一致(1~300; 旧下限50会改写保存的小配额);
+      // 寿命不再钳4 — UI可存0.3~30, shader另有物理行为
+      e.maxParticles = std::clamp(e.maxParticles, 1, 140);
       e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
       if (e.sizeOverride <= 0.0f)
         e.sizeOverride = 10.0f;
       e.sizeOverride = std::clamp(e.sizeOverride, 5.0f, 24.0f);
-      e.lifeOverride =
-          std::min(e.lifeOverride > 0 ? e.lifeOverride : 2.8f, 4.0f);
       if (e.speedOverride <= 0.0f)
         e.speedOverride = 1600.0f;
       e.speedOverride = std::clamp(e.speedOverride, 500.0f, 3000.0f);
@@ -3282,26 +3309,31 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       if (e.sizeOverride < 0.0f || e.sizeOverride > 3.0f)
         e.sizeOverride = 1.0f;
       e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 3.0f);
-      if (e.lifeOverride <= 0.0f)
-        e.lifeOverride = 3.2f;
-      e.lifeOverride = std::clamp(e.lifeOverride, 1.5f, 5.5f);
       if (e.speedOverride <= 0.0f)
         e.speedOverride = 520.0f;
       e.speedOverride = std::clamp(e.speedOverride, 200.0f, 900.0f);
       if (e.massOverride < -900.0f)
         e.massOverride = 5.0f;
       e.coneAngle = 18.0f;
+      // #1670: 爆星寿命与UI滑条一致(0.3~30); 未设置(<=0)→类型默认3.2
+      // (旧硬钳[1.5,5.5]会改写用户保存的短/长爆星寿命)
+      if (e.lifeOverride <= 0.0f)
+        e.lifeOverride = 3.2f;
+      e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
     } else if (t == 16) {
       // 昆虫: 飞行3D mesh粒子, 生命周期长, 尺寸中等
-      e.maxParticles = std::clamp(e.maxParticles, 10, 300);
-      e.emitRate = std::clamp(e.emitRate, 1.0f, 80.0f);
+      // #1670: 尊重持久化参数值 — 兜底仅在未设置(<=0/-999)时给类型默认,
+      // 钳制范围与UI滑条一致 (旧硬钳[8,60]/[10,120]/强制mass=0会改写保存值)
+      e.maxParticles = std::clamp(e.maxParticles, 1, 300);
+      e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
       if (e.sizeOverride <= 0.0f)
         e.sizeOverride = 20.0f;
-      e.sizeOverride = std::clamp(e.sizeOverride, 8.0f, 60.0f);
+      e.sizeOverride = std::clamp(e.sizeOverride, 2.0f, 150.0f);
       if (e.lifeOverride <= 0.0f)
         e.lifeOverride = 30.0f;
-      e.lifeOverride = std::clamp(e.lifeOverride, 10.0f, 120.0f);
-      e.massOverride = 0.0f; // 悬浮 (gravity=0)
+      e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
+      if (e.massOverride < -900.0f)
+        e.massOverride = 0.0f; // 未设置(-999)→漂浮; 已设置值(含用户自定义)不改写
       e.dirY = 0.0f;         // 水平飞行
       // textureIndex<0 保持随机模式: shader 按 extraParams.z=0 随机选择 0~9 变体
       // (曾在此强制 textureIndex=0 → 随机模式退化为"只有闪蝶1种")
