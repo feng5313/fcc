@@ -23,9 +23,11 @@ if exist "3rd\libavif\ext\aom\build.libavif\aom.lib" (
 if not exist "3rd\libavif\ext\aom\build.libavif\build\CMakeCache.txt" (
     if not exist "3rd\libavif\ext\aom\build.libavif\build" mkdir "3rd\libavif\ext\aom\build.libavif\build"
     pushd "3rd\libavif\ext\aom\build.libavif\build"
-    rem #1631 B2: 同 build.bat — 默认 CMake 自动选本机 VS 生成器，可 FCC_VS_GENERATOR 覆盖
+    rem #1631 B2: same as build.bat - CMake auto-picks local VS generator;
+    rem FCC_VS_GENERATOR env can override. (#1656: keep ASCII-only comments)
     if defined FCC_VS_GENERATOR (
         cmake ..\.. -G "%FCC_VS_GENERATOR%" -A x64 ^
+            -DCMAKE_C_FLAGS:STRING=/utf-8 ^
             -DCONFIG_AV1_DECODER:BOOL=1 ^
             -DCONFIG_AV1_ENCODER:BOOL=1 ^
             -DCONFIG_PIC:BOOL=1 ^
@@ -39,6 +41,7 @@ if not exist "3rd\libavif\ext\aom\build.libavif\build\CMakeCache.txt" (
             -DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded
     ) else (
         cmake ..\.. -A x64 ^
+            -DCMAKE_C_FLAGS:STRING=/utf-8 ^
             -DCONFIG_AV1_DECODER:BOOL=1 ^
             -DCONFIG_AV1_ENCODER:BOOL=1 ^
             -DCONFIG_PIC:BOOL=1 ^
@@ -65,8 +68,9 @@ if errorlevel 1 (
     echo ERROR: Failed to enter libaom build directory
     exit /b 1
 )
-rem /nologo: suppress MSBuild banner (localized text breaks when piped, #1591)
-cmake --build . --config Release --target aom -- /nologo /m
+rem /nologo: suppress MSBuild banner; /p:IgnoreWarnIntDirSharingDetected: #1656
+rem   suppress MSB8028 localized warning (aom per-target IntDir false positive)
+cmake --build . --config Release --target aom -- /nologo /m /p:TrackFileAccess=false /p:IgnoreWarnIntDirSharingDetected=true
 if errorlevel 1 (
     echo ERROR: libaom prebuilt build failed
     popd

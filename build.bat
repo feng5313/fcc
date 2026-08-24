@@ -37,9 +37,9 @@ if /I "%BUILD_CONFIG%"=="Release" (
 )
 
 rem === Setup MSVC environment ===
-rem #1631 B2: vswhere 动态定位最新含VC工具链的VS实例（不再硬编码 VS18 路径）；
-rem 已在 VS 开发命令行（VCINSTALLDIR 已设）则直接复用；vswhere 缺失（极老系统）
-rem 回退旧硬编码路径；均失败给出明确错误。
+rem #1631 B2: vswhere dynamically locates the latest VS instance with VC tools
+rem (no hardcoded VS18 path). Reuse VCINSTALLDIR if already in a VS dev prompt;
+rem legacy hardcoded fallback if vswhere is missing; clear error if all fail.
 if defined VCINSTALLDIR goto :msvc_env_ok
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 set "VSPATH="
@@ -184,11 +184,13 @@ if "%BUILD_INSTALLER%"=="1" (
 
 if "%NEED_CONFIGURE%"=="1" (
     echo === CMake configure - MSVC / DX11 - %BUILD_CONFIG% ===
-    rem #1631 B2: 不再硬编码 -G "Visual Studio 18 2026" — 默认让 CMake 自动选
-    rem 本机最新 VS 生成器；FCC_VS_GENERATOR 环境变量可覆盖（CI/特殊场景 pin 用）。
-    rem 已存在的 build 目录复用 cache 中的生成器（NEED_CONFIGURE 逻辑保证不重复配置）。
-    rem 注：cmd 的 %GEN_ARGS% 内嵌引号与续行/圆括号组合易解析错乱，此处用两份
-    rem 显式命令行分别写死，保持简单可靠。
+    rem #1631 B2: no hardcoded -G "Visual Studio 18 2026" - let CMake auto-pick
+    rem the latest local VS generator; FCC_VS_GENERATOR env can override (CI pin).
+    rem Existing build dir reuses the cached generator (NEED_CONFIGURE guards).
+    rem NOTE(#1656): keep this comment ASCII-only! cmd misparses multibyte UTF-8
+    rem inside parenthesized blocks under chcp 65001 (byte-offset desync turns
+    rem comment fragments into bogus "'xxx' is not recognized" commands).
+    rem Explicit duplicate command lines instead of %GEN_ARGS% to stay simple.
     if "%BUILD_INSTALLER%"=="1" (
         if defined FCC_VS_GENERATOR (
             cmake .. -G "%FCC_VS_GENERATOR%" -A x64 -DFCC_USE_DX11=ON -DCMAKE_BUILD_TYPE=%BUILD_CONFIG% -DFCC_BUILD_INSTALLER=ON
@@ -212,8 +214,10 @@ if "%NEED_CONFIGURE%"=="1" (
 )
 
 echo === Build (%BUILD_CONFIG%, parallel) ===
-rem /nologo: suppress MSBuild banner (localized text breaks when piped, #1591)
-cmake --build . --config %BUILD_CONFIG% -- /nologo /m
+rem /nologo: suppress MSBuild banner; /p:IgnoreWarnIntDirSharingDetected: #1656
+rem   suppress MSB8028 localized warning (VS2026 MSBuild ignores VSLANG=1033,
+rem   Chinese output is mojibake in UTF-8 console/log; see CMakeLists.txt #1656)
+cmake --build . --config %BUILD_CONFIG% -- /nologo /m /p:IgnoreWarnIntDirSharingDetected=true
 if errorlevel 1 (
     echo BUILD FAILED
     popd
@@ -271,8 +275,9 @@ exit /b 0
 
 echo.
 echo === Ensure local shader cache (incremental, #1631 B4) ===
-rem #1631 B4: cache 自带内容寻址/版本校验(HLSL=FNV-1a源码hash, GL=SHA-1
-rem 源码+驱动指纹, atlas/perlin/mesh=MAGIC+VERSION), 命中即跳过 — 无需rm -rf全量重建
+rem #1631 B4: shader cache is content-addressed/versioned (HLSL=FNV-1a source
+rem hash, GL=SHA-1 source+driver fingerprint, atlas/perlin/mesh=MAGIC+VERSION);
+rem cache hit skips regeneration - no rm -rf full rebuild needed (#1656 ASCII)
 "%BUILD_CONFIG%\fcc.exe" --gen-shader-cache "%CD%\%BUILD_CONFIG%\.cache\shader_cache"
 if errorlevel 1 (
     echo WARNING: shader cache generation failed

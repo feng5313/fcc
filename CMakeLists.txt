@@ -204,7 +204,10 @@ if(FCC_AOM_PREBUILT)
     # libaom 预构建选项（与原 FetchContent 内嵌路径一致；值不得含分号）。
     # build.bat 的 bootstrap 块维护同一份参数；不一致时 ExternalProject 的
     # configure 会以此处为准 FORCE 覆盖子树缓存并触发一次 aom 全量重编后自愈。
+    # #1656: /utf-8 让 cl 按 UTF-8 读 aom 源码（部分源文件含非 ASCII 字符，
+    # 在 GBK(936) 代码页下触发 C4819 中文警告 → chcp 65001 控制台/日志乱码）。
     set(FCC_AOM_CACHE_ARGS
+        -DCMAKE_C_FLAGS:STRING=/utf-8
         -DCONFIG_AV1_DECODER:BOOL=1
         -DCONFIG_AV1_ENCODER:BOOL=1
         -DCONFIG_PIC:BOOL=1
@@ -240,8 +243,12 @@ Cflags: -I\${includedir}
         include(ExternalProject)
         # #1591: BUILD_ALWAYS FALSE — aom.lib 部署后内层 MSBuild 不再每次启动
         #   （此前每次构建都嵌套跑一次 aom MSBuild：中文横幅/MSB8028 经多层管道
-        #   转码必乱码，且拖慢日常构建）。构建命令同时加 /nologo（无横幅）与
-        #   /p:TrackFileAccess=false（不写 .tlog，从根上消除 MSB8028 误报源）。
+        #   转码必乱码，且拖慢日常构建）。
+        # #1656: VS2026 MSBuild 无视 VSLANG=1033 仍输出中文（UTF-8 消息在
+        #   chcp 65001 的 build.bat 管道/日志里被按 GBK 读 → 大量乱码）。治本：
+        #   /nologo 去中文横幅 + /p:IgnoreWarnIntDirSharingDetected=true 官方
+        #   开关抑制 MSB8028（aom 每目标独立 IntDir 下 *.tlog/lastbuildstate
+        #   误报，实测无害）+ 子树 CFLAGS=/utf-8 根除 cl C4819 中文警告。
         #   配置切换时 deploy 步骤的 copy_if_different 会更新 aom.lib → stamp 失效
         #   → 内层自动增量补建缺失配置，行为保持自愈。
         ExternalProject_Add(libaom_prebuilt
@@ -253,7 +260,7 @@ Cflags: -I\${includedir}
             UPDATE_COMMAND ""
             INSTALL_COMMAND ""
             CMAKE_CACHE_ARGS ${FCC_AOM_CACHE_ARGS}
-            BUILD_COMMAND "${CMAKE_COMMAND}" --build . --config $<CONFIG> --target aom -- /nologo /m /p:TrackFileAccess=false
+            BUILD_COMMAND "${CMAKE_COMMAND}" --build . --config $<CONFIG> --target aom -- /nologo /m /p:TrackFileAccess=false /p:IgnoreWarnIntDirSharingDetected=true
             BUILD_ALWAYS FALSE
         )
         # deploy: 把当前配置的 aom.lib 同步到 build.libavif/aom.lib。
