@@ -116,6 +116,10 @@ bool hasWaterSurfaceCurves();
 /// 是否存在水波特效 (#1673): 水面线框 或 当前图片激活的水波粒子slot(Ripple/Splash)
 /// 用于"全图气动(idleMult)"默认值判定: 有线框或水波特效 → 默认0
 bool hasWaterRippleEffect();
+/// 是否存在激活的粒子效果 (#1676): 当前图片任一粒子slot active=true
+/// (Ripple/Splash水波slot已含于hasWaterRippleEffect, 此处含全部类型)
+/// 用于"全图气动(idleMult)"默认值判定: 有粒子效果 → 默认0
+bool hasActiveParticleEffect();
 /// 是否存在可用于地面 mask 的「地面」线框 (不限条数)
 bool hasGroundSurfaceCurves();
 /// 是否存在可用于天空 mask 的「天空」线框
@@ -165,7 +169,7 @@ struct PhysicsParams {
   float airwaveFrequency = 2.0f;   // 声浪波纹频率(Hz)
   float airwaveBeatMult = 50.0f;   // 律动倍率
   float airwaveBassMult = 100.0f;  // 重低音爆发力度倍率
-  float airwaveIdleMult = 1.0f;    // 全图气动: 有线框→0, 无线框→1
+  float airwaveIdleMult = 1.0f;    // 全图气动: 有线框/水波/粒子→0, 无→1
   float airwaveDirection = 11.0f;  // 力度方向(事件力度)
   float airwaveAeroDirection = 10.0f; // 气动方向(全图气动)
   bool airwaveSoundField = true;  // 声场模式开关

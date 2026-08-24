@@ -673,18 +673,20 @@ bool checkSoftBodyRebuild() {
     bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);
     s_prevCurveCount = curCount;
 
-    // 全图气动(idleMult)自动默认 (#1673/#7882): 线框/水波特效状态首次变化时
-    // 有柔体线框 或 水波特效(水面线框/水波粒子slot) + 无持久化声浪设置 → idleMult=0
-    //   (线框: 全图布料干扰柔体; 水波: 全图布料扰动与水波折射冲突)
-    // 无线框且无水波特效 + 无持久化声浪设置 → idleMult=1.0 (启用全图布料效果)
-    // --always-clothes: 禁止因线框/水波把全图布料效果关掉
+    // 全图气动(idleMult)自动默认 (#1673/#7882/#1676): 线框/水波特效/粒子状态首次变化时
+    // 有柔体线框 或 水波特效(水面线框/水波粒子slot) 或 激活粒子效果 + 无持久化声浪设置 → idleMult=0
+    //   (线框: 全图布料干扰柔体; 水波: 全图布料扰动与水波折射冲突;
+    //    粒子: 粒子已有自身风力模型, 全图布料气动与粒子效果叠加易过曝)
+    // 无线框/水波/粒子 + 无持久化声浪设置 → idleMult=1.0 (启用全图布料效果)
+    // --always-clothes: 禁止因线框/水波/粒子把全图布料效果关掉
     {
       auto awIt = g_overlay.imagePhysics.find(g_overlay.currentImage);
       bool hasAirwaveOverride =
           (awIt != g_overlay.imagePhysics.end() && awIt->second.airwaveActive);
       if (!hasAirwaveOverride) {
-        // 组合状态跟踪: 曲线增删/水波特效增删统一驱动 (与setCurrentImage规则一致)
-        bool fxPresent = hasSoftbodyCurves(curves) || hasWaterRippleEffect();
+        // 组合状态跟踪: 曲线增删/水波特效增删/粒子激活增删统一驱动 (与setCurrentImage规则一致)
+        bool fxPresent = hasSoftbodyCurves(curves) || hasWaterRippleEffect() ||
+                         hasActiveParticleEffect();
         static bool s_prevFxPresent = false;
         bool fxJustAdded = fxPresent && !s_prevFxPresent;
         bool fxJustRemoved = !fxPresent && s_prevFxPresent;
@@ -694,11 +696,11 @@ bool checkSoftBodyRebuild() {
             g_config.airwaveIdleMult = 1.0f;
         } else if (fxJustAdded) {
           g_config.airwaveIdleMult = 0.0f;
-          dbgPrint("[声浪#1673] 运行时默认: 线框/水波特效新增 → idleMult=0\n");
+          dbgPrint("[声浪#1673] 运行时默认: 线框/水波/粒子特效新增 → idleMult=0\n");
         } else if (fxJustRemoved) {
-          // 线框且水波特效均已移除: 恢复 idleMult=1.0
+          // 线框/水波特效/粒子均已移除: 恢复 idleMult=1.0
           g_config.airwaveIdleMult = 1.0f;
-          dbgPrint("[声浪#1673] 运行时默认: 线框/水波特效全部移除 → idleMult=1\n");
+          dbgPrint("[声浪#1673] 运行时默认: 线框/水波/粒子特效全部移除 → idleMult=1\n");
         }
       }
     }

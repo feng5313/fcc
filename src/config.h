@@ -212,7 +212,7 @@ struct FccConfig {
     float airwaveFrequency = 2.0f;   // 声浪波纹频率(Hz): 波纹随时间移动的速度
     float airwaveBeatMult = 50.0f;   // 律动倍率(基础力度×此值)
     float airwaveBassMult = 100.0f;  // 重低音爆发力度倍率
-    float airwaveIdleMult = 1.0f;    // 全图气动: 有线框→0, 无线框→1 (运行时自动设置)
+    float airwaveIdleMult = 1.0f;    // 全图气动: 有线框/水波/粒子→0, 无→1 (运行时自动设置)
     float airwaveDirection =
         11.0f;  // 力度方向(事件力度): 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
     float airwaveAeroDirection = 10.0f;  // 气动方向(全图气动): 0=随机, >0=几点钟方向

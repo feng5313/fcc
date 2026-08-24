@@ -310,10 +310,11 @@ void drawAirwavePanel() {
         }
         if (s_hostApi->ui_same_line) s_hostApi->ui_same_line();
         if (s_hostApi->ui_button("恢复默认")) {
-            // 全图气动: 有线框或水波特效→0, 否则→1 (#1673, 与setCurrentImage逻辑一致)
+            // 全图气动: 有线框/水波/激活粒子→0, 否则→1 (#1673/#1676, 与setCurrentImage逻辑一致)
             bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
             bool hasRipple = hasWaterRippleEffect();
-            float defIdle = (hasCurves || hasRipple) ? 0.0f : 1.0f;
+            bool hasParticles = hasActiveParticleEffect();
+            float defIdle = (hasCurves || hasRipple || hasParticles) ? 0.0f : 1.0f;
             const float defs[] = {1.0f, 0.16f, 0.4f, 2.0f, 50.0f, 100.0f, defIdle, 11.0f, 10.0f};
             const char* keys[] = {"airwaveVolume","airwaveDuration","airwaveWavelength","airwaveFrequency","airwaveBeatMult","airwaveBassMult","airwaveIdleMult","airwaveDirection","airwaveAeroDirection"};
             for (int i = 0; i < 9; i++)
