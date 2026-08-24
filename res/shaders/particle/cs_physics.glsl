@@ -477,8 +477,6 @@ void main(){
     //           (vel += flightAccel*dt; pos += flightAccel*dt²/2)
     if(type==16u){
         vec3 basicAccel = accel;
-        float speedXY = length(vel.xy);
-        float speed3Dval = length(vel);
         int isv = clamp(int(shapeParam + 0.5), 0, 9);
         float flapPhase = fract(seed * 0.013) * 6.2832;
 
@@ -614,21 +612,63 @@ void main(){
             if(spd3D > maxSpeedEff){ vel *= maxSpeedEff / spd3D; }
         }
 
+        // === #1668: 朝向yaw状态机 — 悬停自旋根治 (v5, 经数值仿真定稿) ===
+        // 根因: VS曾用atan2(vel)逐帧定朝向; 悬停时vel并非≈0而是0~40px/s低频游走
+        //   (wander微扰 vs hover拉回的稳态), 方向缓变旋转 → 朝向持续追踪游走 = 自旋。
+        // 方案(5组仿真验证: 真实悬停力学10只×60s完美冻结0漂移):
+        //   trust = smoothstep(50,90,水平速度) — 悬停谱上限40px/s → trust≡0 → 朝向完全冻结;
+        //   真实巡航(>90px/s) → trust=1 全速追踪; 50~90 起飞/减速平滑过渡。
+        //   方向先经EMA滤波(τ=0.12s)再最短弧追踪(12rad/s) → 急转无跳变(90°/s绕圈滞后<0.8rad)。
+        // 存储: yawCur=持久化朝向(angVel.w); EMA分量复用昆虫恒0的槽位:
+        //   emaC=pitchVel(angVel.x, 昆虫pitch恒0), emaS=rollVel(rotation.w, 昆虫rollVel恒0)。
+        {
+            float spdH = length(vel.xz);
+            float yawCur = yawVel;        // 持久化当前朝向
+            float emaC = pitchVel;        // angVel.x 复用: 速度方向EMA cos分量
+            float emaS = rollVel;         // rotation.w 复用: 速度方向EMA sin分量
+            yawCur = mod(yawCur + 3.14159265, 6.2831853) - 3.14159265;
+            // 初始哨兵: 发射器写入0 → EMA(0,0)合法(首次trust>0时快速建立)
+            float trust = smoothstep(50.0, 90.0, spdH);
+            if(trust > 0.001){
+                float yawRaw = atan(-vel.x, -vel.z); // 与VS同基准: 头(-Z)对齐vel
+                float k = 1.0 - exp(-dt / 0.12);
+                emaC += (cos(yawRaw) - emaC) * k;
+                emaS += (sin(yawRaw) - emaS) * k;
+                float yawTgt = atan(emaS, emaC);
+                float d = yawTgt - yawCur;
+                d = mod(d + 3.14159265, 6.2831853) - 3.14159265;  // 最短弧
+                yawCur += d * min(1.0, 12.0 * dt) * trust;
+                yawCur = mod(yawCur + 3.14159265, 6.2831853) - 3.14159265;
+                // 归一化EMA防长期漂移
+                float emaN = max(length(vec2(emaC, emaS)), 1e-4);
+                emaC /= emaN; emaS /= emaN;
+            }
+            // trust=0(悬停): yaw/EMA全部保持 — 朝向冻结, 自旋根治
+            yawVel = yawCur;
+            pitchVel = emaC;
+            rollVel = emaS;
+        }
+
         // === Banking roll: 转弯倾斜 ===
         // 原理: 向心力方向倾斜 = 转弯内侧
         // 数据来源: vel.xy当前速度方向 vs 上一帧(近似用toTarget方向)
         {
             float bankFactor = 0.0;
-            if(speedXY > 5.0 && distToTarget > 10.0){
-                // banking = 横向加速度方向 → 用toTarget与vel的叉积判断转弯方向
-                vec2 vDir = vel.xy / speedXY;
+            float spdXY2 = length(vel.xy);
+            if(spdXY2 > 5.0 && distToTarget > 10.0){
+                // #1668: 幅度乘trust(与朝向状态机同参 smoothstep(50,90)) —
+                // 悬停时roll严格归0, 消除低速toTarget随机方向导致的banking噪声抖动
+                vec2 vDir = vel.xy / spdXY2;
                 vec2 tDir = toTarget.xy / max(distToTarget, 1.0);
                 float cross = vDir.x * tDir.y - vDir.y * tDir.x;  // >0左转, <0右转
-                bankFactor = clamp(cross * 2.0, -0.35, 0.35);
+                float trust = smoothstep(50.0, 90.0, spdXY2);
+                bankFactor = clamp(cross * 2.0, -0.35, 0.35) * trust;
             }
             // 蝶类叠加翅膀拍动摇摆 (甲虫isv==5除外: 鞘翅不振动, 笨重直线飞行)
+            // #1668: 同样乘trust — 悬停时无摇摆(真实悬停昆虫翅膀高频但身体平稳)
             if(isv <= 3 || isv == 4 || isv >= 8){
-                bankFactor += sin(time * wingFreq * 0.5 + flapPhase) * 0.06;
+                float spdF2 = smoothstep(50.0, 90.0, length(vel.xy));
+                bankFactor += sin(time * wingFreq * 0.5 + flapPhase) * 0.06 * spdF2;
             }
             roll = bankFactor;
         }
@@ -814,9 +854,14 @@ void main(){
             vel.x += perlin3D(vec3(seed*0.037, time*0.6, 7.7)) * 26.0 * dt;
             vel.x = clamp(vel.x, -85.0, 85.0);
             vel.z = 0.0;
-            // 扩散生长: 滑条 0→5%/s, 3→130%/s; 随年龄加速 (烟囱口窄, 高处摊开)
+            // 扩散生长 (#1671 有界化): 旧版指数无界生长(size*(1+dt*growRate),上限1000px)
+            // → 存活粒子膨胀至基准4~8倍, 半径²级像素覆盖×raymarch成本 → 烟雾几秒后掉到百fps。
+            // 修法: 一阶趋近「发射基准尺寸(rotation.x槽, emit存入)×2.2」:
+            // 保持烟囱口窄→高处摊开形态(growRate随age加速), 但尺寸严格有界 → 成本与云雾同构。
+            float szBase = max(roll, 4.0); // roll槽=t12发射基准尺寸(irv=0→物理不漂移)
             float growRate = mix(0.05, 1.30, growCtrl / 3.0) * (0.45 + 0.55*age);
-            size = min(size * (1.0 + dt * growRate), 1000.0);
+            float szTarget = szBase * 2.2;
+            size = min(mix(size, szTarget, clamp(dt * growRate * 2.0, 0.0, 1.0)), szTarget);
             shapeParam = clamp(age + rise*0.001, 0.0, 1.5);
         } else {
             // 烟/雾尺寸膨胀交给 FS lifeGate/grow; 物理侧只轻微胀

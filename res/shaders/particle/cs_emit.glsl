@@ -226,9 +226,10 @@ void main(){
         case 16: {
             // 昆虫: 飞行模式 — 漂浮 + 随机方向 + 翅膀扇动
             shapeParam = float(variant); // 记录变体索引供VS/FS使用
-            irv = (rnd()-0.5)*1.0;
-            ipv = 0.0;  // 不翻滚
-            iyv = (rnd()-0.5)*1.0; // 轻微偏航
+            irv = 0.0;  // #1668: rotation.w复用为朝向EMA sin分量状态, 初始0(无置信)
+            ipv = 0.0;  // 不翻滚 (angVel.x复用为EMA cos分量, 初始0)
+            iyv = 0.0;  // 初始朝向=0(头朝-Z正前方)。yaw持久化在angVel.w由CS状态机管理,
+                        // 高速时平滑追踪速度方向, 悬停时冻结 — 禁随机初值(悬停自旋根因之一)
             break;
         }
     }
@@ -320,8 +321,12 @@ void main(){
     Particle p;
     p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
     // 闪电/烟花/火焰: 禁止随机 roll (否则带状/电弧绕心拧转、方边外露)
-    float initRoll = (pt==9u || pt==10u || pt==13u) ? 0.0 : rnd()*6.2832;
+    // 昆虫(#1668): roll=banking倾角, 初始必须0(平飞); 朝向yaw由CS状态机管理
+    float initRoll = (pt==9u || pt==10u || pt==13u || pt==16u) ? 0.0 : rnd()*6.2832;
     if(pt==9u || pt==10u){ initPitch=0.0; irv=0.0; }
+    // #1671: t12烟雾 roll槽复用=发射基准尺寸(有界扩散的生长下限锚点);
+    //        rollVel(irv)清零防物理累积漂移污染基准值。t12渲染不用roll。
+    if(pt==12u){ irv=0.0; initRoll=psize; }
     if(pt==13u){ initPitch=0.0; } // 保留 irv=gravity (fireworks-master)
     p.rotation=vec4(initRoll,initPitch,life,irv); // pitch: 扁平粒子随机倾角, billboard类型=0
     p.angVel=vec4(ipv,rnd()*1000.0,shapeParam,iyv);  // w=初始yawVel; 烟花=seed

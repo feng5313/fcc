@@ -562,17 +562,29 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     //   蝶/蜂/甲虫: pitchH = +0.7854(45°朝上) + velPitch(跟随垂直速度)
     //   蜻蜓/豆娘: pitchH = velPitch (与xz平面平行, 无偏置)
     if(type==16u){
-        vec3 fwd = pVel;
-        float fwdXZ = length(fwd.xz);
-        float fwdLen3D = length(fwd);
-        // 速度太小时使用默认方向(头朝-Z远方), 避免数值不稳定
-        // 注意: 蜻蜓悬停时速度小但不会完全为零(有微弱速度), heading仍能工作
-        if(fwdLen3D < 1.0){
-            // 低速时混合默认方向, 越慢越偏向默认(防抖动)
-            float blend = fwdLen3D / 1.0;  // 0→默认方向, 1→真实方向
-            fwd = mix(vec3(0.0, 0.0, -1.0), fwd / max(fwdLen3D, 0.001), blend);
-            fwdXZ = length(fwd.xz);
-            if(fwdXZ < 0.001) fwdXZ = 1.0;
+        // === #1668: 朝向输入源 = CS持久化EMA方向(水平) + 原始vel(垂直, trust门控) ===
+        // emaC/emaS: CS侧速度方向EMA(cos,sin) — 悬停时保持(冻结), 高速时=速度方向。
+        // 编码: yawRaw=atan(-vx,-vz), emaC=cos(yawRaw), emaS=sin(yawRaw)
+        //       → EMA方向角=atan(emaS,emaC); 单位水平前向=(-emaS,0,-emaC)
+        float emaC = particleData[base+12];  // angVel.x 复用 = EMA cos
+        float emaS = particleData[base+11];  // rotation.w 复用 = EMA sin
+        float emaLen = length(vec2(emaC, emaS));
+        float spdH = length(pVel.xz);
+        // trust与CS同参: 悬停(<50px/s)=0, 巡航(>90px/s)=1
+        float trust = smoothstep(50.0, 90.0, spdH);
+
+        // yaw基准角: EMA方向(悬停冻结); 出生未建立EMA时退回原始速度方向+低速混合
+        float yawTgt;
+        if(emaLen > 0.01){
+            yawTgt = atan(emaS, emaC);
+        } else {
+            vec3 fwd = pVel;
+            float fwdLen3D = length(fwd);
+            if(fwdLen3D < 1.0){
+                float blend = fwdLen3D / 1.0;  // 0→默认方向(头朝-Z), 1→真实方向
+                fwd = mix(vec3(0.0, 0.0, -1.0), fwd / max(fwdLen3D, 0.001), blend);
+            }
+            yawTgt = atan(-fwd.x, -fwd.z);
         }
 
         int isv = clamp(int(texIdxF_early) - 148, 0, 9);
@@ -585,7 +597,9 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         // Step1: Pitch — 绕X轴旋转, 抬高头部 (在yaw之前, 局部空间)
         // 头(0,0,-1)经Rx(θ): y'=sin(θ), z'=-cos(θ)
         // pitchH>0→y'>0→头朝上 ✓
-        float velPitch = atan(fwd.y, max(fwdXZ, 0.001));
+        // #1668: velPitch乘trust — 悬停时pitch→0(身体水平, 真实蜻蜓悬停姿态),
+        //        悬停vel.y微扰噪声不再引起俯仰抖动; 巡航时完整跟随垂直机动。
+        float velPitch = atan(pVel.y, max(spdH, 0.001)) * trust;
         float pitchH = velPitch;  // 基础: 跟随垂直速度
         // 蝶/蜂/甲虫(isv!=6,7): 头部45°朝上偏置
         // 炫彩蝶展示模式: 头不抬起, 俯视正对(头向上翅膀展平)
@@ -611,12 +625,24 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         float rbz_x = rbit.y*psa + rbit.z*pca;
         rbit = vec3(rbit.x, rby_x, rbz_x);
 
-        // Step2: Yaw — 绕Y轴旋转, 头对齐vel.xz水平方向 (在世界空间)
+        // Step2: Yaw — 绕Y轴旋转, 头对齐飞行水平方向 (在世界空间)
         // 头现在是(sin(pitchH), 0, -cos(pitchH)) (pitch后), Y不变
         // Ry(θ): x'=x*cos+z*sin, z'=-x*sin+z*cos
-        // 要头水平投影方向=normalize(fwd.x,fwd.z) → θ=atan(-fwd.x, -fwd.z)
-        // 验证: 向右飞fwd=(1,0,0)→θ=atan(-1,0)=-π/2→头x'方向=+X ✓
-        float yawH = atan(-fwd.x, -fwd.z);
+        // 验证: 向右飞(vel=(1,0,0))→yawTgt=-π/2→头x'方向=+X ✓
+        //
+        // #1668: 悬停自旋根治 — yaw不再逐帧直接=atan2(vel)!
+        // 旧方案: yawH=atan(-fwd.x,-fwd.z), 悬停时vel为0~40px/s低频游走(方向缓变旋转)
+        //         →朝向持续追踪游走方向 = 自旋。
+        // 新方案: yawCur=CS持久化朝向(angVel.w, 见cs_physics #1668 v5状态机),
+        //   高速(>90px/s)CS已EMA平滑追踪; 悬停(<50px/s)CS冻结朝向。
+        //   yawTgt=EMA方向角(块首已算, 悬停冻结); VS端仅做轻度渲染微调:
+        //   高速25%, 悬停0 — 渲染与物理状态一致且连续。
+        float yawCur = particleData[base+15];  // angVel.w = CS持久化朝向
+        yawCur = mod(yawCur + 3.14159265, 6.2831853) - 3.14159265;  // 归一化[-π,π]
+        float alignBlend = trust * 0.25;  // 0~0.25: 悬停0, 高速0.25
+        float dyaw = yawTgt - yawCur;
+        dyaw = mod(dyaw + 3.14159265, 6.2831853) - 3.14159265;      // 最短弧
+        float yawH = yawCur + dyaw * alignBlend;
         if(isv == 8 && uInsectDisplayMode > 0.5){
             yawH = 0.0;  // 展示: 头朝-Z(相机), 不随速度转向 — 翅膀左右对称展开
         }
@@ -701,7 +727,10 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     if(type==12u){
         // v58烟雾: 统一按云雾基准补偿(ext=1.0), per-variant宽窄由volCloudCore scl控制
         // (旧公式ext=0.44时sizeMul=7.85→粒子3447px巨淡不可见; ext=1.35时反而小)
-        sizeMul = 2.0 / 0.58;
+        // #1671: 对齐云雾补偿结构 2/(0.58*ext.x) — t12等轴ext=smkFat,
+        // 物理侧尺寸已按发射基准×2.2有界化 → 可见口径与云雾同构, 成本对齐。
+        // ×(2.0/2.2): 物理生长上限2.2×基准, 此处把补偿口径锚回「基准×2」(与t11语义一致)
+        sizeMul = (2.0 / (0.58 * max(volExtX, 0.1))) * (2.0 / 2.2);
     }
     if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
     if(type==15u) sizeMul = 1.2;
