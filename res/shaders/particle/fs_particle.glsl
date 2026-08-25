@@ -938,7 +938,10 @@ void main(){
         else if(vType==10u) renderFire(rgb, a);
         else volumetricRaymarch(rgb, a);
         a *= atmosW;
-        if(a < 0.004) discard;
+        // #7917b: 火焰细分网格禁discard — alpha测试在三角形边界处产生选择性丢弃
+        // (半透明边缘两侧插值差半像素→一侧discard一侧存活→行/列边界2px锯齿缝);
+        // 预乘over下a=0像素rgb×a=0无贡献, discard纯浪费
+        if(a < 0.004 && vType != 10u) discard;
         // 预乘 over (与蒸汽/烟 mesh 一致); 禁非预乘倾倒亮 rgb
         fragColor = vec4(rgb * a, a);
         return;

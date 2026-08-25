@@ -104,7 +104,7 @@ void main(){
     if(uSkipMeshTypes==3 && type!=10u){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    if(uSkipMeshTypes!=3 && type==10u){
+    if(uSkipMeshTypes!=3 && type==10u){ // [对照2] mode3禁用时mode1仍画火焰
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
     float depthF=1.0+pos.z*0.001;
@@ -159,20 +159,28 @@ void main(){
         int vid = gl_VertexID;
         int cell = vid / 6;                 // 0..47
         int tri  = vid % 6;                 // 0..5
-        int cx = cell % FIRE_COLS, cy = cell / FIRE_COLS;
-        // 单元内角点(u,v): t0=(0,0) t1=(1,0) t2=(0,1) | t3=t2 t4=t1 t5=(1,1)
+        // 单元内角点(u,v): t0=(0,0) t1=(1,0) t2=(0,1) t3=(0,1) t4=(1,0) t5=(1,1)
+        // ⚠ t4=(1,0)! v按行: t2/t3/t5在v=1行, t0/t1/t4在v=0行 (旧 (tri>=2) 对t4错算v=1
+        //  → 上三角(t3,t4,t5)中t4与t5重合退化成线→上三角从未渲染→右半锯齿缺失!)
         int u = (tri==1||tri==4||tri==5) ? 1 : 0;
-        int v = (tri>=2) ? 1 : 0;
-        // #7917: 列/行边界外扩 — 相邻三角形共享边处光栅化fill rule+FS discard
-        // 会留1-2px竖缝/横缝; 几何重叠消除孔洞 (uvq保持原值, 不触画布边缘淡出)
-        // 禁单列折叠: gx=0/1顶点uv落在画布边缘会被uvEdge淡出杀掉整半边
-        float pad = 0.12;
-        int svF2 = int(clamp(texIdxF - 101.5, 0.0, 9.0));
+        int v = (tri==2||tri==3||tri==5) ? 1 : 0;
+        // #7917: 网格边界禁重叠 — 相邻三角形共享边由GL填充规则保证不重不漏;
+        // 大pad重叠会让同一像素被uv错位的两个三角形叠加(q.x差~0.5)→单元格边界密度/边缘突变=三角形像素风
+        // #7917b: 单列×12行 — 消除列边界(火焰宽度沿法线直线, 水平无弯曲, 列细分多余;
+        // 4列共享边在sway+uvEdge下产生2px锯齿缝 → 单列仅保留行边界=弧线细分)
+        // ⚠ 单列时cell必须直接映射行(cy=cell, cx=0), 禁用4列的cell%4/cell/4分解
+        // #7917b: 正确角点表后共享边顶点精确相同, GL fill rule保证无缝 → pad=0
+        // (禁pad>0: 重叠区uv错位→单元格边界密度突变=拼块感)
         int colsUse = FIRE_COLS;
+        int cx = (colsUse == 1) ? 0 : (cell % FIRE_COLS);
+        int cy = (colsUse == 1) ? cell : (cell / FIRE_COLS);
+        if(cy >= FIRE_ROWS){
+            gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
+        }
         float gx = float(cx+u) / float(FIRE_COLS);
         float gy = float(cy+v) / float(FIRE_ROWS);
-        float px = (u==0) ? gx - pad : gx + pad;
-        float py = (v==0) ? gy - pad : gy + pad;
+        float px = gx;
+        float py = gy;
         off = vec2(px * 2.0 - 1.0, py * 2.0 - 1.0) * 0.5; // qo域[-0.5,0.5]
         uvq = vec2(gx, gy);
     } else {
