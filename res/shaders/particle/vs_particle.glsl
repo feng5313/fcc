@@ -6,7 +6,8 @@ vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
 // #7917: 火焰细分网格 — 单列×12行=12单元×6顶点=72顶点 (TRIANGLES), 弧线弯曲逐顶点求值→平滑无折角
 // gl_VertexID: 0..71=火焰细分网格(仅type10走此分支), 0..3=普通quad(非火焰类型)
 // 反解: cell=vid/6 (cy=cell, cx=0), tri=vid%6 → 角点(u,v): t0=(0,0) t1=(1,0) t2=(0,1) t3=t2 t4=t1 t5=(1,1)
-// ⚠ 禁多列: 4列共享边在sway+uvEdge下产生中缝→焰体劈成左右两半 (#7937)
+// #7939: 分叉修复在FS(实心密度/无轴心冷谷/无圆UV); VS必须保留12行网格弧线细分,
+// 禁退化为4角quad — 否则喷射方向非上时仅四角插值=直角弯折 (喷射火舌sv8同此网格)
 const int FIRE_COLS = 1, FIRE_ROWS = 12, FIRE_VERTS = FIRE_COLS * FIRE_ROWS * 6;
 uniform vec2 uScreenSize;
 uniform int uSkipMeshTypes;
@@ -157,17 +158,6 @@ void main(){
     // (非火焰类型粒子 vid=0..3, 禁误入网格分支)
     vec2 off; vec2 uvq;
     if(type==10u && gl_VertexID < FIRE_VERTS){
-        int fsvMesh = int(clamp(texIdxF - 101.5, 0.0, 9.0));
-        // #7939: sv4烛火/sv5喷枪 — 6顶点单quad (禁72行网格在尖端行边界产生双尖)
-        if(fsvMesh==4 || fsvMesh==5){
-            if(gl_VertexID >= 6){
-                gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
-            }
-            vec2 qoF[6]=vec2[6](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
-            vec2 quF[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-            off = qoF[gl_VertexID];
-            uvq = quF[gl_VertexID];
-        } else {
         int vid = gl_VertexID;
         int cell = vid / 6;                 // 0..47
         int tri  = vid % 6;                 // 0..5
@@ -195,7 +185,6 @@ void main(){
         float py = gy;
         off = vec2(px * 2.0 - 1.0, py * 2.0 - 1.0) * 0.5; // qo域[-0.5,0.5]
         uvq = vec2(gx, gy);
-        } // fsvMesh sv4/sv5 else
     } else {
         off = qo[vi];
         uvq = qu[vi];
