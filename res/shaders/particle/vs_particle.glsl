@@ -104,6 +104,8 @@ void main(){
         rs = mix(2.5, 4.5, zNorm);
     }
     // 火焰: 固定画布倍率; 风偏改 VS 顶点剪切 (禁放大空画布→竖直面片/裁切乱模)
+    // #1675: 生长因子 — 声明于函数作用域供 t10 块使用 (以根锚为不动点缩放)
+    float grow = 1.0;
     if(type==10u){
         rs *= 2.4;
         // #1666: 生长=从小变大 (替代FS透明淡入), 全尺寸在寿内自然消散;
@@ -112,9 +114,9 @@ void main(){
         // 无限寿命(1e5秒)时 life/initLife 恒≈1 → 改用绝对年龄(初始寿命-剩余寿命, 秒):
         //   ageAbs/0.175 即长成 (发射后0.175s达全尺寸)
         // #1675: 喷枪火焰(sv5) 粒子产生从小到大的速度×4 (窗口0.175→0.04375s)
+        // grow不乘rs — 在t10块内以根锚(0,-0.5)为不动点缩放rot (禁中心缩放平移喷口)
         float growWin = 0.175;
         if(int(clamp(float(texIdxF) - 101.5, 0.0, 9.0)) == 5) growWin = 0.04375;
-        float grow;
         if(initLife >= 1e4){
             float ageAbs = max(initLife - life, 0.0); // initLife恒=1e5, ageAbs=已存活秒数
             grow = mix(0.15, 1.0, smoothstep(0.0, growWin, ageAbs));
@@ -122,7 +124,6 @@ void main(){
             float ageN = clamp(1.0 - life / max(initLife, 1e-3), 0.0, 1.0);
             grow = mix(0.15, 1.0, smoothstep(0.0, growWin, ageN));
         }
-        rs *= grow;
     }
     if(type==11u||type==12u) rs *= 2.35;
     // 闪电段: 可见粗细 (大小由 CS boltScale 决定)
@@ -188,8 +189,8 @@ void main(){
         // 弧线解析积分: P(h) = 根锚 + h·jetVec + (up-jetVec)·B(h)
         //   B(h) = h³/(3L²)  (h≤L 弯曲段) | L/3 + (h-L)  (h>L 直上段)
         //   → 根部切线=jetVec 精确, 尾部方向=up 精确, 曲率连续
-        // L=弯曲长度(喷射方向维持段): 喷枪sv5≈全长(几乎不飘), 火舌sv8∝力度,
-        // 普通火焰 L=0.5·exp(-age·1.2) (出喷口后按升腾特性回正)
+        // 宽度偏移沿弧线【法线】(垂直切线) — 焰体侧边始终贴合弧线, 无波浪扭曲
+        // 切线 T(h) = normalize(jetVec + (up-jetVec)·dB/dh), dB/dh=h²/L²|1
         {
             float jetTheta = particleData[base+15]; // angVel.w = 喷射角θ
             int fsv = int(clamp(texIdxF - 101.5, 0.0, 9.0)); // variant
@@ -212,13 +213,23 @@ void main(){
                 if(fsv==5)       L = jetLen * 0.92;                       // 喷枪: 几乎不向上飘
                 else if(fsv==8)  L = jetLen * mix(0.15, 0.95, clamp(fAx, 0.0, 1.0)); // 力度→维持段
                 else             L = 0.50 * exp(-ageAbs * 1.2);           // 升腾回正 (τ≈0.83s)
-                // 弯曲累积偏移 B(h)
-                float B = (h < L)
-                    ? (h*h*h) / max(3.0*L*L, 1e-4)      // 弯曲段
-                    : (L*0.3333 + (h - L));              // 直上段
-                // 根锚(0,-0.5) + 弧线位置; 宽度off.x叠加总偏移
+                // 弯曲累积偏移 B(h) 与其导数 dB/dh (切线方向用)
+                float B, dB;
+                if(h < L){
+                    B  = (h*h*h) / max(3.0*L*L, 1e-4);
+                    dB = (h*h) / max(L*L, 1e-4);
+                } else {
+                    B  = L*0.3333 + (h - L);
+                    dB = 1.0;
+                }
+                // 弧线位置(根锚=画布下边中点) 与单位切线
                 vec2 P = vec2(0.0, -0.5) + jetVec * h + (vec2(0.0,1.0) - jetVec) * B;
-                rot = vec2(off.x + P.x, P.y);
+                vec2 T = jetVec + (vec2(0.0,1.0) - jetVec) * dB;
+                float tl = length(T);
+                T = (tl > 1e-5) ? T / tl : vec2(0.0, 1.0);
+                vec2 N = vec2(-T.y, T.x);                  // 弧线法线(左手)
+                // 宽度沿法线偏移 (贴合弧线; 生长grow已含在rs, 根锚恒定不平移)
+                rot = P + N * off.x;
             }
         }
         float tipT = clamp((off.y + 1.0) * 0.5, 0.0, 1.0);
@@ -243,6 +254,9 @@ void main(){
         float tipW2 = tipT2 * tipT2;
         rot.x += (leanWind.x / 16.0) * leanK * tipW2;
         rot.y += (leanWind.y / 16.0) * leanK * tipW2;
+        // === #1675: 生长以根锚(0,-0.5)为不动点 — 禁画布中心缩放导致喷口平移 ===
+        // grow<1时整条焰体向根锚收缩, 喷口位置恒定; 尾部从喷口长出 (非横向平移)
+        rot = vec2(0.0, -0.5) + (rot - vec2(0.0, -0.5)) * grow;
     }
     vec2 po=rot*vec2(rs,rs*flipSY);
     vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);
