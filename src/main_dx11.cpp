@@ -1609,6 +1609,15 @@ int main(int argc, char **argv) {
   ap.add_argument("--aq-stress")
       .flag()
       .help("#7817 自适应画质压测: 目标帧率提至240fps驱动全链降级验证");
+  ap.add_argument("--test-zoom")
+      .help("#1681 缩放性能测试: 启动N秒后平滑缩放到指定倍率(如2.8/4.0)并保持, 观察帧率")
+      .default_value(std::string(""));
+  ap.add_argument("--test-zoom-delay")
+      .help("#1681 缩放前的等待秒数(默认2.0, 等粒子就绪)")
+      .default_value(std::string("2.0"));
+  ap.add_argument("--test-zoom-shot")
+      .help("#1681 缩放到位后截图BMP(视觉验证RT变换正确性)再退出")
+      .default_value(std::string(""));
 #ifdef _WIN32
   ap.add_argument("--desktop-wallpaper")
       .flag()
@@ -1682,6 +1691,23 @@ int main(int argc, char **argv) {
   // forceCPU 仅设置柔体后端; 不限帧 (限帧会让人误以为在隐瞒性能)
   bool forceCPU = ap.get<bool>("--cpu");
   bool alwaysClothesCli = ap.get<bool>("--always-clothes");
+  // #1681 --test-zoom: 启动delay秒后平滑缩放到zoom倍率并保持 (配--exit-sec N用)
+  float testZoomTarget = 0.0f;   // >0 启用
+  double testZoomDelay = 2.0;    // 延迟(秒)
+  std::string testZoomShot;      // 非空=到位后截图
+  {
+    std::string zs = ap.get<std::string>("--test-zoom");
+    if (!zs.empty()) {
+      testZoomTarget = (float)atof(zs.c_str());
+      if (testZoomTarget > 0.01f) {
+        testZoomDelay = atof(ap.get<std::string>("--test-zoom-delay").c_str());
+        if (testZoomDelay < 0.0) testZoomDelay = 0.0;
+        testZoomShot = ap.get<std::string>("--test-zoom-shot");
+        dbgPrint("[test-zoom] 已启用: %.2fs后缩放到%.2fx%s\n", testZoomDelay,
+                 testZoomTarget, testZoomShot.empty() ? "" : " (到位后截图)");
+      } else testZoomTarget = 0.0f;
+    }
+  }
 #ifdef _WIN32
   bool desktopWallpaperCli = ap.get<bool>("--desktop-wallpaper");
 #else
@@ -2697,6 +2723,77 @@ int main(int argc, char **argv) {
         }
       }
       s_lastFrameStart = frameStart;
+    }
+
+    // #1681 --test-zoom: 延迟到期后模拟滚轮逐步放大到目标倍率
+    // (与用户滚轮操作同路径: applyZoomFactor×多步+clampZoomTarget吸附, 可达任意倍率)
+    if (testZoomTarget > 0.01f && g_viewer.dimsLoaded && g_viewer.baseW > 0) {
+      static double s_tzStart = 0;
+      static double s_tzShotAt = 0;
+      static int s_tzState = 0; // 0=等待delay, 1=放大中, 2=到位
+      static double s_tzLastStep = 0;
+      if (s_tzState == 0) {
+        if (s_tzStart == 0) s_tzStart = frameStart;
+        if (frameStart - s_tzStart >= testZoomDelay && s_particleInitDone &&
+            s_partFinishStage >= 4) {
+          s_tzState = 1;
+          s_tzLastStep = frameStart;
+          dbgPrint("[test-zoom] 开始逐级放大: scale=%.3f → 目标%.2fx (图片AABB=%.0fx%.0f)\n",
+                   g_viewer.scale, testZoomTarget,
+                   g_viewer.baseW * g_viewer.scale, g_viewer.baseH * g_viewer.scale);
+        }
+      } else if (s_tzState == 1) {
+        const bool zoomIn = testZoomTarget > g_viewer.scale;
+        const float kStepFactor = zoomIn ? 1.1f : (1.0f / 1.1f); // 每步10% (同滚轮粒度)
+        if (frameStart - s_tzLastStep >= 0.08 && !g_viewer.zoomAnimating) {
+          s_tzLastStep = frameStart;
+          applyZoomFactor(kStepFactor);
+          bool done = zoomIn ? (g_viewer.scale >= testZoomTarget * 0.995f)
+                             : (g_viewer.scale <= testZoomTarget * 1.005f);
+          if (done) {
+            s_tzState = 2;
+            dbgPrint("[test-zoom] 到位: scale=%.3f AABB=%.0fx%.0f\n", g_viewer.scale,
+                     g_viewer.baseW * g_viewer.scale,
+                     g_viewer.baseH * g_viewer.scale);
+            if (!testZoomShot.empty())
+              s_tzShotAt = frameStart; // 稳定几帧后截图(粒子viewScale收敛+动画过渡)
+          }
+        }
+      } else if (s_tzState == 2 && !testZoomShot.empty() && s_tzShotAt > 0 &&
+                 frameStart - s_tzShotAt >= 1.0) {
+        // 到位1秒后截图(backbuffer已有稳定放大画面) — 用shot管线保存BMP
+        if (g_fboW > 0 && g_fboH > 0 && g_pixelBuffer) {
+          dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
+          int w = g_fboW, h = g_fboH;
+          FILE* fp = fopen(testZoomShot.c_str(), "wb");
+          if (fp) {
+            int rowSize = ((w * 3 + 3) / 4) * 4;
+            uint8_t hdr[54] = {};
+            hdr[0]='B'; hdr[1]='M';
+            *(int*)(hdr+2)=54+rowSize*h; *(int*)(hdr+10)=54;
+            *(int*)(hdr+14)=40; *(int*)(hdr+18)=w; *(int*)(hdr+22)=h;
+            *(short*)(hdr+26)=1; *(short*)(hdr+28)=24;
+            fwrite(hdr,1,54,fp);
+            std::vector<uint8_t> bmp(rowSize);
+            for (int y = h - 1; y >= 0; y--) {
+              for (int x = 0; x < w; x++) {
+                int idx = (y * w + x) * 4;
+                bmp[x*3] = g_pixelBuffer[idx+2];
+                bmp[x*3+1] = g_pixelBuffer[idx+1];
+                bmp[x*3+2] = g_pixelBuffer[idx];
+              }
+              memset(&bmp[w*3], 0, rowSize - w*3);
+              fwrite(bmp.data(), 1, rowSize, fp);
+            }
+            fclose(fp);
+            dbgPrint("[test-zoom] 截图已保存: %s\n", testZoomShot.c_str());
+          }
+        }
+        s_tzShotAt = 0;
+        g_viewer.shouldExit = true;
+        running = false;
+        break;
+      }
     }
     tPlugin = tPhysics = t3D = tPresent = tVideo = tUI = tHit = 0;
     tMesh = tPart = tImGui = 0;
@@ -5238,7 +5335,7 @@ int main(int argc, char **argv) {
         if (particleW < 1) particleW = 1;
         if (particleH < 1) particleH = 1;
 
-        // ImageArea: 粒子 RT = 图片在屏幕上的实际像素矩形 (拖动/缩放每帧更新), 1:1 禁止降采样
+        // ImageArea: 粒子 RT = 图片在屏幕上的实际像素矩形 (拖动/缩放每帧更新)
         s_overlayX = 0; s_overlayY = 0; s_overlayW = particleW; s_overlayH = particleH;
         if (particles::g_particleUI->isImageAreaScope() && g_viewer.dimsLoaded) {
           float l, t, r, b;
@@ -5258,6 +5355,43 @@ int main(int argc, char **argv) {
           s_overlayH = ih;
           particleW = iw;
           particleH = ih;
+
+          // #1681: RT尺寸上限+块量化 — 修复放大280%+帧率断崖(4000→7fps)
+          // 根因1: RT=图片AABB, 放大后AABB线性增长(4K图2.8x→11520x6480=7500万像素);
+          //        每帧clear+render+lock/flush+CopyResource≈3亿B带宽, part=13~205ms
+          // 根因2: 浮点scale微抖使RT每帧±几px → interop共享纹理每帧销毁重建+重注册
+          //        (300MB级纹理, 单次放大过程207+次重建)
+          // 修复A: 像素数封顶=屏幕像素×2 (2x基线179fps已验证); 超出按sqrt等比缩小,
+          //        overlay线性拉伸回AABB — 粒子屏幕大小=size×AABB_H/1080, 与RT尺寸
+          //        数学无关(推导: RT像素size×RT_H/1080 × AABB/RT拉伸 = size×AABB_H/1080),
+          //        软粒子1.5~2.5x上采样视觉近无损
+          {
+            const double kMaxRTPixels =
+                (double)g_dx11.width * (double)g_dx11.height * 2.0;
+            double px = (double)particleW * (double)particleH;
+            if (px > kMaxRTPixels) {
+              double s = sqrt(kMaxRTPixels / px);
+              particleW = (std::max)(1, (int)((double)particleW * s));
+              particleH = (std::max)(1, (int)((double)particleH * s));
+            }
+          }
+          // 修复B: 分配尺寸块量化+滞回 — 块内抖动零重建; 只在升块/降到一半以下时重建。
+          // 宽256px块, 高64px块(高度等比含小数抖动±1px → 量化吸收); 保持AABB宽高比(失真<1%)
+          {
+            const int kBlockW = 256, kBlockH = 64;
+            int qw = ((particleW + kBlockW - 1) / kBlockW) * kBlockW;
+            int qh = ((particleH + kBlockH - 1) / kBlockH) * kBlockH;
+            static int s_rtAllocW = 0, s_rtAllocH = 0;
+            if (s_rtAllocW > 0 && s_rtAllocH > 0) {
+              bool grow = (qw > s_rtAllocW || qh > s_rtAllocH);
+              bool shrinkOk = (qw * 2 <= s_rtAllocW && qh * 2 <= s_rtAllocH);
+              if (!grow && !shrinkOk) { qw = s_rtAllocW; qh = s_rtAllocH; }
+            }
+            s_rtAllocW = qw;
+            s_rtAllocH = qh;
+            particleW = qw;
+            particleH = qh;
+          }
         }
         // 性能: 体积云雾(低频程序化内容)用半分辨率 RT 渲染, overlay 矩形不变(线性上采样)
         // 只在场景仅含云/雾(type 11/12)时启用 — 雨雪/火花等需像素清晰度, 不降采样

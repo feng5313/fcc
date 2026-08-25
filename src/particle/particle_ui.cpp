@@ -1000,11 +1000,17 @@ void ParticleUI::updateAndRender(float dt) {
   env.viewDeltaX = 0.0f;
   env.viewDeltaY = 0.0f;
   if (scope_ == Scope::ImageArea && g_viewer.dimsLoaded) {
-    float curScale = std::max(g_viewer.scale, 1e-6f);
+    // #1681: viewScale = 本帧RT宽 / 上帧RT宽 (取代 viewer.scale 比)
+    // RT宽=图片AABB宽(封顶/量化后)。CS把已有粒子pos×ratio → 粒子在RT空间的
+    // 相对位置不变, overlay拉伸后与图片同步缩放。发射器每帧按新scopeW_(=RT宽)
+    // 重算 → 新粒子位置自洽。粒子size: VS用RT_H/1080基准, RT封顶后size不再随
+    // 图片放大而放大, 但overlay拉伸补回(数学推导见main_dx11.cpp #1681注释),
+    // 屏幕上粒子大小仍∝AABB_H, 与旧行为一致。
+    float curRtScale = std::max((float)screenW_, 1e-6f);
     if (!haveLastImgWorld_) {
       haveLastImgWorld_ = true;
     } else {
-      float ratio = curScale / std::max(lastImgScale_, 1e-6f);
+      float ratio = curRtScale / std::max(lastImgScale_, 1e-6f);
       if (ratio < 0.25f || ratio > 4.0f)
         ratio = 1.0f;
       env.viewScale = ratio;
@@ -1014,7 +1020,7 @@ void ParticleUI::updateAndRender(float dt) {
     }
     lastImgWorldX_ = 0.0f;
     lastImgWorldY_ = 0.0f;
-    lastImgScale_ = curScale;
+    lastImgScale_ = curRtScale;
   } else {
     haveLastImgWorld_ = false;
   }
@@ -1105,6 +1111,16 @@ void ParticleUI::updateAndRender(float dt) {
     // 鼠标相对scope中心的偏移 (Y轴翻转为上正)
     float mxRel = mx - scopeCx;
     float myRel = scopeCy - my;
+    // #1681: CS物理在RT空间运行(screenW_/H_=RT尺寸), RT≠图片AABB(封顶/量化)时
+    // 鼠标屏幕偏移需按 RT/AABB 比例换算到RT空间, 否则昆虫/火焰鼠标交互错位
+    {
+      float scopeW = std::max(sRight - sLeft, 1.0f);
+      float scopeH = std::max(sBottom - sTop, 1.0f);
+      float kx = (float)screenW_ / scopeW;
+      float ky = (float)screenH_ / scopeH;
+      mxRel *= kx;
+      myRel *= ky;
+    }
     // 2) 鼠标世界坐标 = 屏幕坐标 (CS物理在屏幕空间运行,
     // 视角旋转仅影响VS渲染投影)
     env.mouseWorldX = mxRel;
