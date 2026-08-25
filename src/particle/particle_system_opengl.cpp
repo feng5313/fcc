@@ -693,6 +693,16 @@ void ParticleSystem::killFireParticles() {
     pendingKillFire_ = true;
 }
 
+// #1675: 清除指定类型所有粒子 — 参数变更时旧参数粒子即时消亡, 新参数重发
+// (水波15/雨7 无需清除: 水波无持久粒子, 雨是全屏程序化)
+void ParticleSystem::killTypeParticles(int typeIdx) {
+    if (typeIdx < 0 || typeIdx >= (int)ParticleType::Count) return;
+    if (typeIdx == (int)ParticleType::Ripple || typeIdx == (int)ParticleType::Splash ||
+        typeIdx == (int)ParticleType::Rain)
+        return;
+    pendingKillType_ = typeIdx;
+}
+
 void ParticleSystem::clearEmitters() {
     // #1674: 含火焰发射器时, 无限寿命火焰粒子须随之消亡
     for (const auto& em : emitters_)
@@ -1294,6 +1304,10 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         GLint kfLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillFire");
         if (kfLoc >= 0) myUniform1i(kfLoc, pendingKillFire_ ? 1 : 0);
         pendingKillFire_ = false; // 本帧已消费
+        // #1675: 清除指定类型粒子 (参数变更 → 即时重发射)
+        GLint ktLoc = myGetUniformLocation(gpu_->physicsProgram, "uKillType");
+        if (ktLoc >= 0) myUniform1i(ktLoc, pendingKillType_);
+        pendingKillType_ = -1; // 本帧已消费
 
         myDispatchCompute(numGroups, 1, 1);
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
@@ -2551,6 +2565,12 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         myBindVertexArray(gpu_->dummyVAO);
         // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
         myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, lastBbAlive_);
+        // #7917: 火焰细分网格pass — 单列×12行=72顶点 TRIANGLES, 弧线弯曲逐顶点求值
+        // (单列禁中缝劈裂; 单quad对角线折角 → 多三角形平滑过渡; 风主指示)
+        loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
+        myUniform1i(loc, 3);
+        myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 48 * 6, lastBbAlive_);
+        myUniform1i(loc, 1);
         myBindVertexArray(0);
 
         // Pass 2b: 发光 billboard additive
@@ -2601,6 +2621,8 @@ particle[1] = 0.0f;       // pos.y = 屏幕中心
     else if (type == 6 || type == 8) { initLife = 2.0f; age01 = 0.3f; }
     else if (type == 16) { age01 = 0.5f; } // Insect: 中段寿命, 避免birthFade=0导致endFade=0
     else if (type == 5) { age01 = 0.5f; initLife = 60.0f; } // Bird(#1679): 中段寿命+长寿命(同昆虫)
+    // #7934: 测试寿命比覆盖 (火焰快熄灭态注入: 暗核收敛验证)
+    if (testLifeRatio_ >= 0.0f) age01 = 1.0f - testLifeRatio_;
     particle[4] = velX;
     particle[5] = velY;
     particle[6] = velZ;
@@ -2937,12 +2959,6 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     bindAtmosMaskUniforms(gpu_->renderProgram, 2);
     glActiveTexture(GL_TEXTURE0);
     // Perlin法线贴图纹理 (TEXTURE4)
-    glActiveTexture(GL_TEXTURE0 + 4);
-    glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
-    loc = myGetUniformLocation(gpu_->renderProgram, "uPerlinNormalTex");
-    if (loc >= 0) myUniform1i(loc, 4);
-    glActiveTexture(GL_TEXTURE0);
-
     // Pass 2a: 闈炲彂鍏夌被鍨?(normal alpha blend)
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
     myUniform1i(loc, 1);
@@ -2950,7 +2966,13 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     myBindVertexArray(gpu_->dummyVAO);
     if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, 1);
     else myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
+    // #7917: 火焰细分网格pass — 72顶点TRIANGLES平滑弧线弯曲 (单列禁中缝; 禁quad折角)
+    myUniform1i(loc, 3);
+    if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 48 * 6, 1);
+    else myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 48 * 6, renderInstanceCount_);
+    myUniform1i(loc, 1);
     myBindVertexArray(0);
+
 
     // Pass 2b: 发光类型 (additive blend)
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");

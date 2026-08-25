@@ -8,6 +8,8 @@ layout(std430, binding = 0) coherent buffer ParticleBuffer { Particle particles[
 layout(std430, binding = 1) coherent buffer FreeList { uint freeIndices[]; };
 // #1674: 清除火焰粒子 (CPU端发射器销毁/隐藏置1, 单帧脉冲; type=10 → life=0)
 uniform int uKillFire;
+// #1675: 清除指定类型所有粒子 (参数变更→即时重发射); -1=无
+uniform int uKillType;
 layout(std430, binding = 2) coherent buffer Counters {
     uint freeCount; uint aliveCount; uint emitterAlive[32]; uint fwSfx[4]; uint fwRing;
     uint fwKindAlive[10]; // 烟花随机: 各模型变体(0..9)当前壳/占位场数
@@ -180,10 +182,12 @@ void main(){
         windFactor = 0.0;
         turbFactor = 0.0;
     }
-    // 火焰: 禁风场平移 (歪斜=VS×风感度; 分离=发射域∝风感度)
+    // 火焰: 禁风场平移 (歪斜=VS×风感度; 分离=发射域)
+    // #1675: 根部固定位置和方向 — 火焰是"喷口锚定的连续焰体", 任何风力/湍流/
+    // 声浪/微风都不得移动火焰粒子; 视觉歪斜全部由VS顶点变形承担
     if(type==10u){
         windFactor = 0.0;
-        turbFactor *= 0.15;
+        turbFactor = 0.0;   // 湍流漂移力归零 (旧×0.15残余会导致缓慢漂移)
     }
     // 昆虫: 漂浮飞行 (mass=0 → 无重力, 自由飞舞)
     if(type==16u){
@@ -1177,6 +1181,10 @@ void main(){
     if(type==10u && uKillFire == 1){
         life = 0.0;
     }
+    // #1675: 指定类型清除脉冲 (参数变更→旧参数粒子即时消亡, 新参数重发)
+    if(uKillType >= 0 && int(type) == uKillType){
+        life = 0.0;
+    }
 
     // === 地面碰撞 (真实物理响应驱动后续体积相位) ===
     // 雨配套假水花: 非水面区域 FS 绘制; 水面 mask 内避让 (DX 真水波), 可同屏共存
@@ -1272,9 +1280,11 @@ void main(){
             shapeParam = clamp(age + rise*0.001, 0.0, 1.5);
         } else {
             // 烟/雾尺寸膨胀交给 FS lifeGate/grow; 物理侧只轻微胀
-            float expandRate = (type==10u) ? 0.35 : 0.025; // 云雾几乎不胀, 形态靠噪声
+            // #1675: 火焰粒子固定大小 — 禁物理膨胀 (旧0.35速率让无限寿命火焰
+            // 持续生长到140上限); 火焰形态/生灭全部由FS内部表达
+            float expandRate = (type==10u) ? 0.0 : 0.025; // 云雾几乎不胀, 形态靠噪声
             float sizeMax = (type==10u) ? 160.0 : 1000.0;
-            size = min(size * (1.0 + dt * expandRate * (0.15 + 0.4*age)), sizeMax);
+            size = (type==10u) ? size : min(size * (1.0 + dt * expandRate * (0.15 + 0.4*age)), sizeMax);
             if(type==11u){
                 // v60横向: 风场/微风/声浪/湍流正常作用(积分点已加速); 叠加gentle零均值perlin微摆,
                 // 平流有界clamp(慢云被风吹缓移可见, 但绝不会快速飞移)
@@ -1286,24 +1296,10 @@ void main(){
             shapeParam = clamp(age + rise*0.001, 0.0, 1.5);
         }
         if(type==10u){
-            // 质量0不上升; 禁风场平移 (歪斜在 FS 体积内做); 分离靠发射域
-            // #1675: per-variant 喷射物理 — variant 从 texIdx(typeColor.y)-TEX_FIRE_BASE(102)
-            // 读 (shapeParam 已在上方体积块被 age 覆盖, 烟雾v58同模式)
-            int svI = int(clamp(p.typeColor.y - 102.0 + 0.5, 0.0, 9.0));
-            if(svI == 5 || svI == 8){
-                // #1675 喷枪(sv5)/喷射火舌(sv8): 根固定不移动 — 喷射长度完全由
-                // VS画布沿喷射方向拉伸(∝火焰强度)+FS锥形焰单粒子表达
-                vel = vec3(0.0);
-            } else if(svI == 4){
-                // #1675 烛火: 缓慢稳定升腾 (窄焰不飘移), 横向强阻尼
-                vel.x *= max(0.0, 1.0 - 8.0*dt);
-                vel.z *= max(0.0, 1.0 - 8.0*dt);
-                vel.y += (9.0 - vel.y) * min(dt*2.0, 1.0);
-            } else {
-                vel.x *= max(0.0, 1.0 - 3.5*dt);
-                vel.y *= max(0.0, 1.0 - 1.2*dt); // 轻微阻尼, 不主动抬升
-                vel.z *= max(0.0, 1.0 - 6.0*dt);
-            }
+            // #1675: 根部固定位置和方向 — 所有火焰变体速度硬归零
+            // (喷口锚定: 喷枪/火舌/烛火/普通焰一律不移动;
+            //  升腾/喷射形态全部由VS弯曲变形+FS内部动画表达)
+            vel = vec3(0.0);
             vel.z = clamp(vel.z, -4.0, 4.0);
             roll = 0.0; pitch = 0.0; rollVel = 0.0;
             size = min(size, 140.0);

@@ -1760,12 +1760,22 @@ void ParticleUI::renderUI() {
           vfxA_ = getBirdFlapHz(paramTexIdx_ - 1);
           paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
         }
+        // #7934: 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.6 (其余火焰0.97不变)
+        if ((ParticleType)selectedType_ == ParticleType::Fire && paramTexIdx_ > 0) {
+          int fsv = paramTexIdx_ - 1;
+          if (fsv == 4 || fsv == 5) paramAlpha_ = 0.60f;
+        }
         pendingKillAll_ = true;
         rebuildCurrentSlotEmitter();
         currentPreset_ = -1;
       }
     }
     // 重力=9.8统一常量, 不可调 — 物理行为由质量决定
+    // #1675: 非环境参数帧间快照 (质量/大小/寿命/速度/发射率) —
+    // 变更时清除该类型所有粒子重发射 (水波/雨豁免; 风感度属环境参数不触发)
+    const float snapMass = paramMass_, snapSize = paramSize_;
+    const float snapLife = paramLife_, snapSpeed = paramSpeed_;
+    const float snapEmit = paramEmitRate_;
     pSliderFloat(TI(u8"质量", "##mass").c_str(), &paramMass_, -5.0f,
                  20.0f, "%.3f");
     {
@@ -1925,6 +1935,17 @@ void ParticleUI::renderUI() {
     } else if ((ParticleType)selectedType_ == ParticleType::Hail) {
       pSliderFloat(TI(u8"下落速度(px/s)", "##hailspd").c_str(),
                    &paramSpeed_, 500.0f, 3000.0f, "%.3f");
+    }
+    // #1675: 非环境参数(质量/大小/寿命/速度/发射率)变更 → 清除该类型所有粒子,
+    // 由发射器按新参数即时重发 (雨/水波在 killTypeParticles 内部豁免)
+    {
+      const bool emitParamChanged =
+          snapMass != paramMass_ || snapSize != paramSize_ ||
+          snapLife != paramLife_ || snapSpeed != paramSpeed_ ||
+          snapEmit != paramEmitRate_;
+      if (emitParamChanged && g_particleSystem) {
+        g_particleSystem->killTypeParticles(selectedType_);
+      }
     }
     ImGui::EndDisabled();
     // 特效参数 (雨/雪/闪电/体积云雾烟火/全图水波)
@@ -2169,8 +2190,8 @@ void ParticleUI::renderUI() {
             }
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s",
-                                _(u8"火焰喷射方向(点钟); 12=向上. 喷枪火焰恒定沿此方向喷射; "
-                                  u8"喷射火舌按火焰强度维持此方向后自然上飘; 其他火焰为初始朝向"));
+                                _(u8"火焰喷射方向(点钟); 12=向上. 根部沿此方向喷出, 尾部逐渐上飘 "
+                                  u8"(喷枪火焰几乎不飘, 喷射火舌按强度维持方向)"));
           }
           if (pt == ParticleType::Steam) {
             if (pSliderWasHovered())
@@ -2186,6 +2207,12 @@ void ParticleUI::renderUI() {
         }
         // 仅在滑条实际被拖动时写入emitter (避免打开面板时覆盖emitter真实值)
         if (anyVfxChanged) {
+          // #1675: 非环境特效参数变更 → 清除该类型所有粒子, 由发射器按新参数即时重发
+          // (水波/雨在 killTypeParticles 内部豁免; 环境参数风力/风向不在此触发)
+          if (g_particleSystem) {
+            int kT = (int)pt;
+            g_particleSystem->killTypeParticles(kT);
+          }
           // 写入当前 slot 的 emitters
           for (int id : emitterIds_) {
             if (!g_particleSystem)
@@ -4514,6 +4541,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
   g_particleSystem->setDebugMode(testDebugMode_);
   g_particleSystem->setTestFlags(testFlags_);
   g_particleSystem->setTestSeed(testSeed_);
+  g_particleSystem->setTestLifeRatio(testLifeRatio_); // #7934: 快熄灭态注入
 
   // === 渲染: emitter + update + render 完整物理管线 ===
   // (和正式渲染效果一致 — GPU物理步进驱动翅膀扇动/3D姿态/位置演化)
@@ -4691,6 +4719,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
   screenW_ = w;
   screenH_ = h;
   g_particleSystem->setTestSeed(testSeed_);
+  g_particleSystem->setTestLifeRatio(testLifeRatio_); // #7934: 快熄灭态注入
   g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size, 0.0f,
                                          rollDeg, pitchDeg);
 
