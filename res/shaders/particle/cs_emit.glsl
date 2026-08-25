@@ -79,9 +79,17 @@ void main(){
     if(cr>0.0){float t=rnd()*cr,ph=rnd()*6.2832;dir=normalize(dir+vec3(sin(t)*cos(ph),sin(t)*sin(ph),cos(t))*0.5);}
     float sp=e.emitParams.y+(rnd()-0.5)*2.0*e.emitParams.z;
     // #1674: 昆虫飞行速度倍率 — 发射初速×flyMul (1=原生)
+    // #1679: 飞鸟(type5)同乘flyMul; 且初速方向取水平随机 (dir.y=0)
     if(uint(e.typeParams.x)==16u){
         float flyMul = clamp(e.emitParams.w, 0.0, 3.0);
         sp = max(sp, 1.0) * flyMul;
+    }
+    if(uint(e.typeParams.x)==5u){
+        float flyMul = clamp(e.emitParams.w, 0.0, 3.0);
+        sp = max(sp, 1.0) * flyMul;
+        // 鸟: 水平随机朝向起飞 (后续朝向由CS状态机追踪速度方向)
+        float hAng = rnd() * 6.28318;
+        dir = normalize(vec3(cos(hAng), 0.0, sin(hAng)));
     }
     vec3 vel=dir*sp;
     float life=max(e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y,0.1);
@@ -96,9 +104,9 @@ void main(){
     // 对于叶子/花瓣: shapeParam = aspect ratio (length/width ratio, <1=长条, >1=宽圆)
     // texIdx先计算(需要用于形状参数)
     // 每种类型的实际变体数 (与纹理生成一致)
-    // Leaf 10种, Petal 12种, Spark/Firefly/Rain 各1种, 其余10种
+    // Leaf 10种, Petal 12种, Rain 1种, 火星10种(#7913), 飞鸟10种(#1679), 其余10种
     float numVariants = (pt==0u) ? 10.0 : (pt==1u) ? 12.0
-                   : (pt==4u||pt==5u||pt==7u) ? 1.0 : 10.0;
+                   : (pt==7u) ? 1.0 : 10.0;
     // typeBase从CPU端传入(e.extraParams.w = tp.textureIndex = TEX_xxx_BASE)
     // 不再在shader中硬编码, 避免删/增粒子类型时遗漏
     float typeBase = e.extraParams.w;
@@ -164,8 +172,31 @@ void main(){
             irv=(rnd()-0.5)*8.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*3.0;
             break;
         }
-        case 4: shapeParam=0.0; break;                  // Spark: 圆形billboard
-        case 5: shapeParam=0.0; iyv=(rnd()-0.5)*1.0; break; // Firefly: 圆形发光billboard (移动同落叶飘移+Z)
+        case 4: { // Spark: 10种发光模型, 行为按变体分化 (#7926/#7931)
+            // 0光点 1星芒 2十字 3螺旋 4六角 5萤火虫(漂浮) 6熔滴 7电弧 8流星 9光斑(同光点)
+            shapeParam = float(min(variant, 9u)); // 记录变体供CS物理variant分支
+            if (variant == 5u) {
+                // 萤火虫 (#7926: 旧Firefly行为并入火星):
+                // 水平慢飞 + 长寿命30±10 (火星默认3s) + size14±4 + speed90±50水平随机
+                iyv = (rnd() - 0.5) * 1.0;                 // 近水平发射 (旧case5语义)
+                psize = 14.0 + (rnd() - 0.5) * 8.0;        // 旧size 14±4
+                life = 30.0 + (rnd() - 0.5) * 20.0;        // 旧life 30±10
+                initLife = life;
+                float spd = 90.0 + (rnd() - 0.5) * 100.0;  // 旧speed 90±50
+                float angE = rnd() * 6.2831853;            // 水平面随机方向
+                vel = vec3(cos(angE) * spd, (rnd() - 0.5) * 40.0, (rnd() - 0.5) * 60.0);
+            }
+            // #7931: v9光斑行为=光点(默认发射), 无特殊分支
+            break;
+        }
+        case 5: {
+            // Bird(#1679): 飞鸟 — 水平飞行 + 翅膀扇动(VS驱动) + 鸟群编队(CS物理驱动)
+            shapeParam = float(min(variant, 9u)); // 记录鸟种索引(0..9)供VS/FS/CS使用
+            irv = 0.0;  // rotation.w复用为朝向EMA sin分量状态, 初始0 (同昆虫#1668)
+            ipv = 0.0;  // angVel.x复用为EMA cos分量, 初始0
+            iyv = 0.0;  // 初始朝向=0(头朝-Z正前方), yaw持久化由CS状态机管理
+            break;
+        }
         case 6: // Snow: 双面 billboard; shapeParam>0.1 → 扁平气动翻滚
             shapeParam=0.9; initPitch=rnd()*3.14159;
             irv=(rnd()-0.5)*2.0; ipv=(rnd()-0.5)*1.5; iyv=(rnd()-0.5)*1.5;
@@ -353,9 +384,11 @@ void main(){
     Particle p;
     p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
     // 闪电/烟花/火焰: 禁止随机 roll (否则带状/电弧绕心拧转、方边外露)
-    // 昆虫(#1668): roll=banking倾角, 初始必须0(平飞); 朝向yaw由CS状态机管理
-    float initRoll = (pt==9u || pt==10u || pt==13u || pt==16u) ? 0.0 : rnd()*6.2832;
+    // 昆虫(#1668)/飞鸟(#1679): roll=banking倾角, 初始必须0(平飞); 朝向yaw由CS状态机管理
+    float initRoll = (pt==9u || pt==10u || pt==13u || pt==16u || pt==5u) ? 0.0 : rnd()*6.2832;
     if(pt==9u || pt==10u){ initPitch=0.0; irv=0.0; }
+    // #1679: 飞鸟初始水平平飞, pitch=0
+    if(pt==5u){ initPitch=0.0; }
     // #1671: t12烟雾 roll槽复用=发射基准尺寸(有界扩散的生长下限锚点);
     //        rollVel(irv)清零防物理累积漂移污染基准值。t12渲染不用roll。
     if(pt==12u){ irv=0.0; initRoll=psize; }

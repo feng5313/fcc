@@ -318,6 +318,111 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         mnor = normalize(mnor);
     }
 
+    if(type==5u){
+        // === #1679 飞鸟: 柔性扇翅 + per-species体型变形 (#7912重做) ===
+        // 鸟mesh UV分区: [0,1)翅内段 [1,2)翅外段 [2,3)尾 [3,4)头颈 [4,5)身体
+        // 单对大翅(mesh 6列细分): 扇动角沿utag从翅根→翅尖渐变(相位滞后)=柔性鞭动
+        float utag = muv.x;
+        int bsv = clamp(int(texIdxF) - 52, 0, 9); // 鸟种 (TEX_FLY_BASE=52)
+        float phaseB = fract(seed * 0.013) * 6.2832;
+        // 扇翅频率: per-emitter vfxA (velParams.w), 回退 per-type uTypeVfx[5].x
+        float wingFreqB = max(uTypeVfx[5].x, 0.01) * 6.2831853;
+        {
+            int emIdB = int(particleData[base+21]);
+            if(emIdB >= 0 && emIdB < uEmitterWindCount)
+                wingFreqB = max(emitters[emIdB].velParams.w, 0.01) * 6.2831853;
+        }
+        // 不对称拍翅: 下扇(power stroke)快而有力, 上扇(recovery)慢而柔
+        float phRaw = uTime * wingFreqB + phaseB;
+        float phMod = mod(phRaw, 6.2831853);
+        float flap01B;
+        if(phMod < 3.14159) flap01B = phMod / 3.14159;              // 下扇: 线性(快)
+        else flap01B = 1.0 - smoothstep(0.0, 1.0, (phMod - 3.14159) / 3.14159); // 上扇: 缓收
+        float sinPhB = flap01B * 2.0 - 1.0;
+
+        // === per-species 体型缩放 (X=翅展, Y=厚度, Z=体长) ===
+        // 鹰/雁/鹤大, 雀/燕小; 鹤颈喙长(Z前段拉伸)
+        float sxB, syB, szB;
+        if(bsv==0||bsv==6){ sxB=0.62; syB=0.90; szB=0.85; }      // 麻雀: 小圆
+        else if(bsv==1){ sxB=0.72; syB=0.55; szB=0.80; }          // 燕: 细长镰翅
+        else if(bsv==2){ sxB=1.75; syB=1.25; szB=1.05; }          // 鹰: 宽大
+        else if(bsv==3||bsv==7){ sxB=1.30; syB=0.95; szB=1.25; }  // 雁: 长体
+        else if(bsv==4){ sxB=1.55; syB=0.95; szB=1.45; }          // 鹤: 展宽+长颈
+        else if(bsv==5){ sxB=1.00; syB=1.00; szB=1.00; }          // 鸽: 中等
+        else if(bsv==8){ sxB=1.45; syB=0.75; szB=1.00; }          // 海鸥: 长窄
+        else { sxB=1.10; syB=1.10; szB=1.10; }                    // 火烈鸟: 匀称略大
+        // 翅膀部件只横向(X)缩放, 身体/头/尾整体缩放
+        bool isWingPart = (utag < 2.0);
+        if(isWingPart){
+            mpos.x *= sxB;
+        } else {
+            mpos *= vec3(sxB * 0.55, syB, szB);
+        }
+        // 鹤: 头颈段额外前伸 (渲染系Z<0=头方向)
+        if(bsv==4 && utag >= 3.0 && utag < 4.0){
+            mpos.z *= 1.6;
+        }
+
+        // === 柔性扇翅: 沿翅展角度渐变 (翅根→关节→翅尖) ===
+        // 真实鸟类: 翅根先动, 翅尖滞后跟随 — 柔性鞭动, 非刚体旋转
+        if(utag < 2.0){
+            // wingT: 0=翅根 1=翅尖 (utag∈[0,2)映射: 内段[0,1)→[0,0.5), 外段[1,2)→[0.5,1))
+            float wingT = clamp(utag * 0.5, 0.0, 1.0);
+            // per-species 扇角: 鹰小幅度慢拍, 雀高频小摆, 鹤优雅大慢拍
+            float flapRangeB, flapMinB;
+            if(bsv==2){ flapRangeB=0.55; flapMinB=-0.22; }       // 鹰: 小幅
+            else if(bsv==4){ flapRangeB=1.10; flapMinB=-0.35; }  // 鹤: 大幅慢拍
+            else if(bsv==1){ flapRangeB=1.30; flapMinB=-0.40; }  // 燕: 大幅快拍
+            else if(bsv==3||bsv==7){ flapRangeB=0.85; flapMinB=-0.30; } // 雁
+            else if(bsv==8){ flapRangeB=0.90; flapMinB=-0.28; }  // 海鸥
+            else { flapRangeB=1.00; flapMinB=-0.32; }            // 雀/鸽/火烈鸟
+            // === 柔性: 相位滞后+幅度增益沿翅展分布 (#R3收敛: 柔软过度→适度) ===
+            // 翅尖滞后0.10周期(~36°), 幅度×1.10(轻微甩动)
+            float lagT = wingT * 0.10;                            // 相位滞后(周期比)
+            float phLag = phRaw - lagT * 6.2831853;
+            float phLagMod = mod(phLag, 6.2831853);
+            float flap01Lag;
+            if(phLagMod < 3.14159) flap01Lag = phLagMod / 3.14159;
+            else flap01Lag = 1.0 - smoothstep(0.0, 1.0, (phLagMod - 3.14159) / 3.14159);
+            float ampGain = 1.0 + wingT * 0.10;                   // 翅尖幅度增益(轻)
+            // 角度插值: 翅根角(滞后小)→翅尖角(滞后大+增益)
+            float angRoot = flap01B * flapRangeB + flapMinB;
+            float angTip  = flap01Lag * flapRangeB * ampGain + flapMinB;
+            float angB = mix(angRoot, angTip, wingT);
+            // 前缘俯仰扭转: 轻微攻角变化 (#R3 0.18→0.10)
+            float twistB = sin(phLag) * 0.10 * wingT;
+            bool isLeftB = (mpos.x < 0.0);
+            if(isLeftB){ angB = -angB; twistB = -twistB; }
+            // 绕Z轴拍动(位置)
+            float caB = cos(angB), saB = sin(angB);
+            float pxB = mpos.x;
+            mpos.x = caB * pxB - saB * mpos.y;
+            mpos.y = saB * pxB + caB * mpos.y;
+            // 绕X轴扭转(前缘攻角) — Y/Z分量旋转
+            float ctB = cos(twistB), stB = sin(twistB);
+            float pyT = mpos.y, pzT = mpos.z;
+            mpos.y = ctB * pyT - stB * pzT;
+            mpos.z = stB * pyT + ctB * pzT;
+            float nxB = mnor.x, nyB = mnor.y;
+            mnor.x = nxB * caB - nyB * saB;
+            mnor.y = nxB * saB + nyB * caB;
+            mnor = normalize(mnor);
+        } else if(utag < 3.0){
+            // 尾羽: 微微随扇翅俯仰 (反相小摆, 渲染系绕X轴YZ摆)
+            // #R3 物种尾形: 燕叉尾伸长×1.35 / 鹤尾短×0.75 / 鹰扇尾宽
+            if(bsv == 1) mpos.z *= 1.35;
+            else if(bsv == 4) mpos.z *= 0.75;
+            float tailAng = sin(phRaw + 3.14159) * 0.06;
+            float caT = cos(tailAng), saT = sin(tailAng);
+            float pz = mpos.z, py = mpos.y;
+            mpos.z = caT * pz + saT * py;
+            mpos.y = -saT * pz + caT * py;
+        } else {
+            // 身体/头: 扇翅反作用颠簸 (下扇时微升, 用flap01B峰值)
+            mpos.y += flap01B * 0.05;
+        }
+    }
+
     if(type==16u){
         // === v21: 昆虫翅膀扇动 — 大幅3D运动+强扭转+强身体颠簸 ===
         float utag = muv.x;
@@ -662,6 +767,71 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         rbit = vec3(rbx_y, rbit.y, rbz_y);
     }
 
+    // === #1679 飞鸟heading: 头(-Z)对齐飞行方向, 复用昆虫#1668 EMA状态机 ===
+    // CS(cs_physics type5块)写入: rotation.w=EMA sin(yaw), angVel.x=EMA cos(yaw), angVel.w=当前yaw
+    // 鸟姿态: 无+45°头偏置(身体水平, 仅随垂直速度俯仰), 门限40/75(与CS同参)
+    if(type==5u){
+        float emaC = particleData[base+12];  // angVel.x 复用 = EMA cos
+        float emaS = particleData[base+11];  // rotation.w 复用 = EMA sin
+        float emaLen = length(vec2(emaC, emaS));
+        float spdH = length(pVel.xz);
+        // trust与CS同参: 低速(<40px/s)=0, 巡航(>75px/s)=1
+        float trust = smoothstep(40.0, 75.0, spdH);
+
+        // yaw基准: EMA方向角(低速冻结); 出生退回原始速度方向
+        float yawTgt;
+        if(emaLen > 0.01){
+            yawTgt = atan(emaS, emaC);
+        } else {
+            vec3 fwd = pVel;
+            float fwdLen3D = length(fwd);
+            if(fwdLen3D < 1.0){
+                float blend = fwdLen3D / 1.0;
+                fwd = mix(vec3(0.0, 0.0, -1.0), fwd / max(fwdLen3D, 0.001), blend);
+            }
+            yawTgt = atan(-fwd.x, -fwd.z);
+        }
+
+        // 先Pitch(局部俯仰)后Yaw(世界转向) — 同昆虫变换顺序
+        float velPitch = atan(pVel.y, max(spdH, 0.001)) * trust;
+        float pitchH = velPitch;  // 鸟: 无+45°偏置
+        pitchH = clamp(pitchH, -1.0472, 1.0472);  // ±60°
+        float pca = cos(pitchH), psa = sin(pitchH);
+        float rpy_x = rp.y*pca - rp.z*psa;
+        float rpz_x = rp.y*psa + rp.z*pca;
+        rp = vec3(rp.x, rpy_x, rpz_x);
+        float rny_x = rn.y*pca - rn.z*psa;
+        float rnz_x = rn.y*psa + rn.z*pca;
+        rn = vec3(rn.x, rny_x, rnz_x);
+        float rty_x = rtan.y*pca - rtan.z*psa;
+        float rtz_x = rtan.y*psa + rtan.z*pca;
+        rtan = vec3(rtan.x, rty_x, rtz_x);
+        float rby_x = rbit.y*pca - rbit.z*psa;
+        float rbz_x = rbit.y*psa + rbit.z*pca;
+        rbit = vec3(rbit.x, rby_x, rbz_x);
+
+        // Yaw: CS持久化朝向为主 + EMA微调(高速25%)
+        float yawCur = particleData[base+15];  // angVel.w = CS持久化朝向
+        yawCur = mod(yawCur + 3.14159265, 6.2831853) - 3.14159265;
+        float alignBlend = trust * 0.25;
+        float dyaw = yawTgt - yawCur;
+        dyaw = mod(dyaw + 3.14159265, 6.2831853) - 3.14159265;
+        float yawH = yawCur + dyaw * alignBlend;
+        float yca = cos(yawH), ysa = sin(yawH);
+        float rpx_y = rp.x*yca + rp.z*ysa;
+        float rpz_y = -rp.x*ysa + rp.z*yca;
+        rp = vec3(rpx_y, rp.y, rpz_y);
+        float rnx_y = rn.x*yca + rn.z*ysa;
+        float rnz_y = -rn.x*ysa + rn.z*yca;
+        rn = vec3(rnx_y, rn.y, rnz_y);
+        float rtx_y = rtan.x*yca + rtan.z*ysa;
+        float rtz_y = -rtan.x*ysa + rtan.z*yca;
+        rtan = vec3(rtx_y, rtan.y, rtz_y);
+        float rbx_y = rbit.x*yca + rbit.z*ysa;
+        float rbz_y = -rbit.x*ysa + rbit.z*yca;
+        rbit = vec3(rbx_y, rbit.y, rbz_y);
+    }
+
     // === 相机俯仰旋转(camPitch): 绕X轴旋转Y/Z ===
     // 需求来源: 视角参数(uViewAngle)控制俯视/平视/仰视 — camPitchAng在行3018-3027计算
     // 数据来源: camPitchAng(float, 0=平视, ±π/2=俯/仰视)
@@ -898,7 +1068,8 @@ vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),2.0);
  vType=type;
  // === 闪烁: 只对发光类型生效 ===
  float blinkFreq=0.0;
- if(type==4u)blinkFreq=3.0;else if(type==5u)blinkFreq=1.5;
+  if(type==4u)blinkFreq=(vTexIdx==47)?1.2:3.0; // #7926: 萤火虫(slot47)慢闪
+  else if(type==5u)blinkFreq=1.5;
  else if(type==9u)blinkFreq=3.5; // 轻闪, 禁止整段灭灯
  // Fire: 体积噪声自带闪烁, 禁止硬 blink 导致狂闪/验收抓黑帧
  else if(type==13u)blinkFreq=4.0;

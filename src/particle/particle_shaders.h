@@ -26,8 +26,8 @@ static const char* kCS_Physics() { return shaderMgr::getSource("particle/cs_phys
 static const char* kCS_Emit() { return shaderMgr::getSource("particle/cs_emit.glsl", "particles"); }
 // === Compute Shader: 活粒子压缩分类 (GPU-driven 渲染前置pass) ===
 // 扫描 [0, uScanRange) 窗口, life>0 的粒子按渲染pass分类压缩到双索引列表:
-//   meshIdx(binding=6): t0,1,2,3,8,11,12,16 → 合并mesh pass (VS按type选mesh范围)
-//   bbIdx  (binding=8): t4,5,6,9,10,13     → billboard pass
+//   meshIdx(binding=6): t0,1,2,3,5,8,11,12,16 → 合并mesh pass (VS按type选mesh范围)
+//   bbIdx  (binding=8): t4,6,9,10,13         → billboard pass (#1679: t5飞鸟已移mesh)
 //   t7雨/t14水花/t15水波走独立fullscreen pass, 不入列表 (零实例开销)
 // 计数: meshAlive[0]/bbAlive[1]/hailAlive[2], CPU帧首回读→下帧各pass实例数。
 // 分类的必要性: 烟花(t13)爆发2万+活粒子时, 若mesh pass仍按总活数实例化,

@@ -1,4 +1,4 @@
-// ============================================================================
+﻿// ============================================================================
 // fcc — DX11 + DirectComposition 透明窗口入口
 // 全 GPU 管线：D3D11 渲染 → SwapChain → DirectComposition → DWM
 // 零 CPU 像素回读（测试模式用 staging texture 回读）
@@ -3102,6 +3102,149 @@ int main(int argc, char **argv) {
                         fprintf(logf, "DIAG: torch jet bbox %dx%d %s\n", bw, bh,
                                 bw > bh ? "OK-wide(horizontal jet)" : "WARN-tall(should be horizontal)");
                     }
+                }
+            }
+        }
+
+        // === #7923 翅膀贴图槽导出: slot52-61原图PNG (alpha合成到灰底, 供vision分部位检查) ===
+        // #7926: 扩展导出火星slot42-51 (萤火虫slot47/原始火星slot42 vision盲评)
+        if (particles::g_particleTextures) {
+            // 同步生成42-61槽: auto-test短窗口内异步worker可能未完成, 导出会读空白
+            particles::g_particleTextures->ensureSlotsSync(42, 20);
+            for (int slot = 42; slot < 62; slot++) {
+                int w = 0, h = 0, stride = 0;
+                const uint8_t* pxs = particles::g_particleTextures->getSlotPixels(slot, w, h, stride);
+                if (!pxs || w <= 0 || h <= 0) continue;
+                std::vector<unsigned char> out((size_t)w * h * 4);
+                for (int y = 0; y < h; y++) {
+                    for (int x = 0; x < w; x++) {
+                        const uint8_t* s = pxs + ((size_t)y * stride + x) * 4;
+                        unsigned char a = s[3];
+                        // 棋盘格底: 透明区可见格子, 翅膀区域覆盖
+                        bool cell = ((x / 16) ^ (y / 16)) & 1;
+                        unsigned char bg = cell ? 200 : 120;
+                        size_t di = ((size_t)y * w + x) * 4;
+                        out[di + 0] = (unsigned char)((s[0] * a + bg * (255 - a)) / 255);
+                        out[di + 1] = (unsigned char)((s[1] * a + bg * (255 - a)) / 255);
+                        out[di + 2] = (unsigned char)((s[2] * a + bg * (255 - a)) / 255);
+                        out[di + 3] = 255;
+                    }
+                }
+                char pngPath[128];
+                snprintf(pngPath, sizeof(pngPath), "auto_test_wingtex_slot%d.png", slot);
+                stbi_write_png(pngPath, w, h, 4, out.data(), w * 4);
+                dbgPrint("[auto-test] wingtex slot%d saved (%dx%d)\n", slot, w, h);
+            }
+        }
+
+        // === #1679 飞鸟渲染测试: 10鸟种各渲一张 (俯视特写, 俯视视角下type5已强制) ===
+        {
+            struct BirdSpec { const char* name; int bsv; };
+            BirdSpec birds[] = {
+                {"bird_bsv0_sparrow", 0},   {"bird_bsv1_swallow", 1},
+                {"bird_bsv2_eagle", 2},      {"bird_bsv3_goose", 3},
+                {"bird_bsv4_crane", 4},      {"bird_bsv5_pigeonFlock", 5},
+                {"bird_bsv6_sparrowFlock", 6}, {"bird_bsv7_gooseV", 7},
+                {"bird_bsv8_seagull", 8},    {"bird_bsv9_flamingo", 9},
+            };
+            for (auto& t : birds) {
+                std::fill(px.begin(), px.end(), 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestFlags(0);
+                // vfxA=扇翅6Hz, vfxC=鼠标吸引默认; vfxF走getDefaultVfxF=1.0(原生速度)
+                particles::g_particleUI->setTestVfx(6.0f, 0.0f, -0.2f);
+                bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+                    px.data(), testW, testH, 5, t.bsv, -1.0f, 0.50f,
+                    420.0f, 0.0f, 0.0f, 60); // #R3 size 180→420: 大尺寸验结构(warmup 1s)
+                if (!ok) {
+                    dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
+                    if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
+                    continue;
+                }
+                int nonZero = 0;
+                long long sumR = 0, sumG = 0, sumB = 0;
+                int maxX = 0, maxY = 0, minX = testW, minY = testH;
+                for (int y = 0; y < testH; y++) {
+                    for (int x = 0; x < testW; x++) {
+                        int i = y * testW + x;
+                        int r = px[i*4], g = px[i*4+1], b = px[i*4+2], a = px[i*4+3];
+                        if (r > 5 || g > 5 || b > 5 || a > 5) {
+                            nonZero++; sumR += r; sumG += g; sumB += b;
+                            if (x < minX) minX = x; if (x > maxX) maxX = x;
+                            if (y < minY) minY = y; if (y > maxY) maxY = y;
+                        }
+                    }
+                }
+                double coverage = 100.0 * nonZero / (testW * testH);
+                int avgR = nonZero ? (int)(sumR / nonZero) : 0;
+                int avgG = nonZero ? (int)(sumG / nonZero) : 0;
+                int avgB = nonZero ? (int)(sumB / nonZero) : 0;
+                char pngPath[128];
+                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
+                dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%d,%d,%d) bbox=(%d,%d)-(%d,%d)\n",
+                         t.name, coverage, avgR, avgG, avgB, minX, minY, maxX, maxY);
+                if (logf) {
+                    fprintf(logf, "--- %s (bsv=%d) ---\n", t.name, t.bsv);
+                    fprintf(logf, "coverage=%.2f%% avgRGB=(%d,%d,%d) bbox=(%d,%d)-(%d,%d)\n",
+                            coverage, avgR, avgG, avgB, minX, minY, maxX, maxY);
+                    // 验收: 俯视展翅必须可见 (鸟中心size=180, 翅膀mesh~2x size)
+                    if (coverage < 0.5)
+                        fprintf(logf, "DIAG: FAIL - bird not visible (coverage=%.2f%%)\n", coverage);
+                    else
+                        fprintf(logf, "DIAG: OK - bird rendered\n");
+                }
+            }
+        }
+
+        // === #7913 火星10模型渲染测试: 抽测5变体 (萤火星0/螺旋3/萤火虫5/电弧7/流星8) ===
+        {
+            struct SparkSpec { const char* name; int sv; };
+            SparkSpec sparks[] = {
+                {"spark_sv0_glowDot", 0}, // 光点(原始火星: 球光点)
+                {"spark_sv3_spiral", 3},    // 螺旋碎屑
+                {"spark_sv5_firefly", 5},   // #7926 萤火虫(贴图+漂浮行为)
+                {"spark_sv7_arc", 7},       // 蓝色电弧
+                {"spark_sv8_meteor", 8},    // 流星尾迹
+            };
+            for (auto& t : sparks) {
+                std::fill(px.begin(), px.end(), 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestFlags(0);
+                bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+                    px.data(), testW, testH, 4, t.sv, -1.0f, 0.60f,
+                    120.0f, 0.0f, 0.0f, 30);
+                if (!ok) {
+                    dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
+                    continue;
+                }
+                int nonZero = 0;
+                long long sumR = 0, sumG = 0, sumB = 0;
+                for (int i = 0; i < testW * testH; i++) {
+                    int r = px[i*4], g = px[i*4+1], b = px[i*4+2], a = px[i*4+3];
+                    if (r > 5 || g > 5 || b > 5 || a > 5) {
+                        nonZero++; sumR += r; sumG += g; sumB += b;
+                    }
+                }
+                double coverage = 100.0 * nonZero / (testW * testH);
+                int avgR = nonZero ? (int)(sumR / nonZero) : 0;
+                int avgG = nonZero ? (int)(sumG / nonZero) : 0;
+                int avgB = nonZero ? (int)(sumB / nonZero) : 0;
+                char pngPath[128];
+                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
+                dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%d,%d,%d)\n",
+                         t.name, coverage, avgR, avgG, avgB);
+                if (logf) {
+                    fprintf(logf, "--- %s (sv=%d) ---\n", t.name, t.sv);
+                    fprintf(logf, "coverage=%.2f%% avgRGB=(%d,%d,%d)\n",
+                            coverage, avgR, avgG, avgB);
+                    if (coverage < 0.1)
+                        fprintf(logf, "DIAG: FAIL - spark not visible (coverage=%.2f%%)\n", coverage);
+                    else
+                        fprintf(logf, "DIAG: OK - spark rendered\n");
                 }
             }
         }

@@ -98,6 +98,11 @@ ParticleMesh generateInsectMesh(int variant = 0);
 // 每种昆虫variant的顶点数(统一), 用于VS偏移计算
 int getInsectVertsPerVariant();
 
+// #1679 飞鸟模型: 身体纺锤+头喙+尾羽扇+前后翅面片 (共用一个mesh, per-species体型在VS变形)
+// UV编码: u∈[0,1)=前翅(左半共享), u∈[1,2)=后翅, u∈[2,3)=尾羽, u∈[3,4)=头颈, u∈[4,5)=身体
+// 翅膀贴图: TEX_FLY_BASE(52)+variant(0..9); 扇动/体型由VS按shapeParam(variant)驱动
+ParticleMesh generateBirdMesh();
+
 
 // ============================================================================
 // 模型库: 所有粒子类型的3D模型

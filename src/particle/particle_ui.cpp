@@ -521,10 +521,10 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
       g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10);
       break;
     case ParticleType::Spark:
-      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 1);
+      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); // #7913 火星开放10种模型
       break;
-    case ParticleType::Firefly:
-      g_particleTextures->ensureSlots(TEX_FLY_BASE, 1);
+    case ParticleType::Bird:
+      g_particleTextures->ensureSlots(TEX_FLY_BASE, TEX_FLY_COUNT);
       break;
     case ParticleType::Snow:
       g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10);
@@ -689,11 +689,10 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
     paramEmitRate_ = 30.0f;
     paramLife_ = 3.0f; // #1674: 火星默认寿命3秒
     emitPositionMode_ = 2; // #1674: 火星默认底部发射
-    // #1674: 仅1种模型 → 锁定变体0并默认开启自定义颜色 (默认橙红)
-    paramTexIdx_ = 1;
-    useCustomColor_ = true;
-    getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
-                            paramLightness_);
+    // #7913 火星开放10种发光模型: 随机模式+贴图色(萤火虫/星芒/十字/螺旋/六角/光环/熔滴/电弧/流星/喷溅)
+    paramTexIdx_ = 0;
+    useCustomColor_ = false;
+    paramHue_ = -1.0f;  // 随机模型用贴图色
     break;
   case ParticleType::Firework:
     // 配额=并发烟花壳数; 默认全图升空
@@ -729,15 +728,14 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
-  case ParticleType::Firefly:
+  case ParticleType::Bird:
     particleCount_ = 20;
     paramEmitRate_ = 30.0f;
-    emitPositionMode_ = 2; // 底部
-    // #1674: 仅1种模型 → 锁定变体0并默认开启自定义颜色 (默认橙黄)
-    paramTexIdx_ = 1;
-    useCustomColor_ = true;
-    getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
-                            paramLightness_);
+    emitPositionMode_ = 0;  // 全屏
+    paramTexIdx_ = 0;       // 随机模型
+    useCustomColor_ = false; // #1674: 多模型贴图色
+    paramHue_ = -1.0f;      // 随机模型用贴图色
+    mouseAttract_ = vfxC_;
     break;
   case ParticleType::Ripple:
     particleCount_ = 1;
@@ -761,7 +759,9 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
   }
   if (typeIdx != (int)ParticleType::Leaf &&
       typeIdx != (int)ParticleType::Petal &&
-      typeIdx != (int)ParticleType::Insect)
+      typeIdx != (int)ParticleType::Insect &&
+      typeIdx != (int)ParticleType::Spark &&  // #7913 火星多模型贴图色(hue=-1哨兵)
+      typeIdx != (int)ParticleType::Bird)     // #1679 飞鸟多模型贴图色
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
 
@@ -1357,7 +1357,7 @@ void ParticleUI::renderUI() {
     // 下拉选择框 — 命名基于预设或粒子类型
     const char *singleTypeNames[] = {
         _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"火星"),
-        _(u8"萤火虫"), _(u8"雪花"), _(u8"雨"),     _(u8"冰雹"), _(u8"闪电"),
+        _(u8"飞鸟"), _(u8"雪花"), _(u8"雨"),     _(u8"冰雹"), _(u8"闪电"),
         _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水波"),
         _(u8"水波"), // 14=旧水花槽已合并为全图水波
         _(u8"昆虫")  // 16
@@ -1536,7 +1536,7 @@ void ParticleUI::renderUI() {
   if (ImGui::Button(TI(u8"保存为预设", "##savepreset").c_str())) {
     const char *typeNames2[] = {
         _(u8"落叶"), _(u8"花瓣"),   _(u8"蒲公英"), _(u8"纸片"),
-        _(u8"火星"), _(u8"萤火虫"), _(u8"雪花"),   _(u8"雨"),
+        _(u8"火星"), _(u8"飞鸟"), _(u8"雪花"),   _(u8"雨"),
         _(u8"冰雹"), _(u8"闪电"),   _(u8"火焰"),   _(u8"云雾"),
         _(u8"烟雾"), _(u8"烟花"),   _(u8"水波"),   _(u8"水波")};
     const char *tName =
@@ -1562,11 +1562,8 @@ void ParticleUI::renderUI() {
     const int keepTex = paramTexIdx_;
     applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
     paramTexIdx_ = keepTex; // 禁止改回「随机」
-    // 关闭自定义颜色开关, 恢复模型默认颜色
-    // #1674: 单模型类型(火星/萤火虫)例外 — applyTypeDefaults 已默认开启并写入经典色
-    if ((ParticleType)selectedType_ != ParticleType::Spark &&
-        (ParticleType)selectedType_ != ParticleType::Firefly)
-      useCustomColor_ = false;
+    // 关闭自定义颜色开关, 恢复模型默认颜色 (火星已是多模型, 无例外)
+    useCustomColor_ = false;
     // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
     if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
       int isv = paramTexIdx_ - 1;
@@ -1595,7 +1592,7 @@ void ParticleUI::renderUI() {
   }
   const char *typeNames[] = {
       _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"火星"),
-      _(u8"萤火虫"), _(u8"雪花"), _(u8"雨"),     _(u8"冰雹"), _(u8"闪电"),
+      _(u8"飞鸟"), _(u8"雪花"), _(u8"雨"),     _(u8"冰雹"), _(u8"闪电"),
       _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水花"),
       _(u8"水波"), // 14 不显示; 15=全图水波
       _(u8"昆虫")  // 16
@@ -1679,8 +1676,20 @@ void ParticleUI::renderUI() {
         baseLabel = _(u8"随机");
         break;
       }
-      case ParticleType::Spark:   // 火星: 仅1种纹理, 无模型变体
-      case ParticleType::Firefly: // 萤火虫: 仅1种纹理, 无模型变体
+      case ParticleType::Bird: {  // #1679 飞鸟: 10种模型(雀/燕/鹰/雁/鹤/鸽群/雀群/雁阵/海鸥/火烈鸟)
+        for (int i = 0; i < 10; i++)
+          variantNames[i] = _(g_birdNames[i].cn);
+        variantCount = 10;
+        baseLabel = _(u8"随机");
+        break;
+      }
+      case ParticleType::Spark: { // #7913 火星: 10种发光模型(萤火虫并入)
+        for (int i = 0; i < 10; i++)
+          variantNames[i] = _(g_sparkNames[i].cn);
+        variantCount = 10;
+        baseLabel = _(u8"随机");
+        break;
+      }
       case ParticleType::Rain: {  // 雨: 仅1种纹理, 无模型变体
         variantCount = 0;
         baseLabel = _(u8"标准");
@@ -1744,10 +1753,8 @@ void ParticleUI::renderUI() {
         const int keepTex = paramTexIdx_;
         applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
         paramTexIdx_ = keepTex;
-        // #1674: 单模型类型(火星/萤火虫)保持默认开启自定义颜色
-        if ((ParticleType)selectedType_ != ParticleType::Spark &&
-            (ParticleType)selectedType_ != ParticleType::Firefly)
-          useCustomColor_ = false;
+        // 关闭自定义颜色 (火星已是多模型)
+        useCustomColor_ = false;
         // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
         if ((ParticleType)selectedType_ == ParticleType::Insect && paramTexIdx_ > 0) {
           int isv = paramTexIdx_ - 1;
@@ -1933,19 +1940,33 @@ void ParticleUI::renderUI() {
            pt == ParticleType::Hail || pt == ParticleType::Lightning ||
            pt == ParticleType::Fire || pt == ParticleType::Firework ||
            pt == ParticleType::Steam || pt == ParticleType::Smoke ||
-           pt == ParticleType::Ripple || pt == ParticleType::Firefly ||
+           pt == ParticleType::Ripple || pt == ParticleType::Bird ||
            pt == ParticleType::Insect);
       if (showVfx) {
         ImGui::Separator();
         ImGui::TextColored(getAccentColor(), _(u8"特效参数"));
         if (isRipple && ImGui::IsItemHovered())
           ImGui::SetTooltip("%s", _(u8"在图上移动/点击鼠标产生水波"));
-        if (pt == ParticleType::Firefly) {
-          pSliderFloat(TI(u8"飞行速度", "##flyspd").c_str(), &vfxA_, 0.0f,
-                       10.0f, "%.3f");
+        if (pt == ParticleType::Bird) {
+          // #1679 飞鸟: vfxA=扇翅频率, vfxC=鼠标吸引, vfxF=飞行速度 (类昆虫)
+          pSliderFloat(TI(u8"扇翅频率", "##birdflap").c_str(), &vfxA_,
+                       0.0f, 30.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s", _(u8"1=原速, 2=默认(×2), 最大10"));
-          vfxA_ = std::clamp(vfxA_, 0.0f, 10.0f);
+            ImGui::SetTooltip("%s", _(u8"翅膀扇动频率(Hz). 默认6, "
+                                      u8"雀/燕快(10-14), 鹰/鹤慢(2-4)"));
+          vfxA_ = std::clamp(vfxA_, 0.0f, 30.0f);
+          pSliderFloat(TI(u8"鼠标吸引", "##birdattract").c_str(), &vfxC_,
+                       -1.0f, 1.0f, "%.3f");
+          if (pSliderWasHovered())
+            ImGui::SetTooltip("%s",
+                              _(u8"正值吸引(鸟群绕鼠标盘旋), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"));
+          vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
+          mouseAttract_ = vfxC_;
+          pSliderFloat(TI(u8"飞行速度", "##birdflyspd").c_str(), &vfxF_,
+                       0.0f, 3.0f, "%.3f");
+          if (pSliderWasHovered())
+            ImGui::SetTooltip("%s", _(u8"1=各鸟种原生速度, 0=悬停, 3=三倍速"));
+          vfxF_ = std::clamp(vfxF_, 0.0f, 3.0f);
         } else if (pt == ParticleType::Insect) {
           pSliderFloat(TI(u8"翅膀频率", "##wingfreq").c_str(), &vfxA_,
                        0.0f, 30.0f, "%.3f");
@@ -3166,10 +3187,10 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       g_particleTextures->ensureSlots(TEX_PAPER_BASE, 10);
       break;
     case ParticleType::Spark:
-      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 1);
+      g_particleTextures->ensureSlots(TEX_SPARK_BASE, 10); // #7913 火星开放10种模型
       break;
-    case ParticleType::Firefly:
-      g_particleTextures->ensureSlots(TEX_FLY_BASE, 1);
+    case ParticleType::Bird:
+      g_particleTextures->ensureSlots(TEX_FLY_BASE, TEX_FLY_COUNT);
       break;
     case ParticleType::Snow:
       g_particleTextures->ensureSlots(TEX_SNOW_BASE, 10);
@@ -3396,6 +3417,21 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       if (e.lifeOverride <= 0.0f)
         e.lifeOverride = 3.2f;
       e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
+    } else if (t == 5) {
+      // #1679 飞鸟: 飞行3D mesh粒子(同昆虫管线), 生命周期长, 尺寸中等
+      // 兜底仅在未设置(<=0/-999)时给类型默认, 钳制范围与UI滑条一致
+      e.maxParticles = std::clamp(e.maxParticles, 1, 300);
+      e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
+      if (e.sizeOverride <= 0.0f)
+        e.sizeOverride = 18.0f; // 类型默认大小18
+      e.sizeOverride = std::clamp(e.sizeOverride, 4.0f, 150.0f);
+      if (e.lifeOverride <= 0.0f)
+        e.lifeOverride = 30.0f;
+      e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
+      if (e.massOverride < -900.0f)
+        e.massOverride = 0.0f; // 未设置(-999)→漂浮
+      e.dirY = 0.0f;           // 水平飞行
+      // textureIndex<0 保持随机模式: shader 按 shapeParam 随机选择 0~9 鸟种
     } else if (t == 16) {
       // 昆虫: 飞行3D mesh粒子, 生命周期长, 尺寸中等
       // #1670: 尊重持久化参数值 — 兜底仅在未设置(<=0/-999)时给类型默认,
@@ -4246,10 +4282,10 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     g_particleTextures->ensureSlotsSync(TEX_PAPER_BASE, 10);
     break;
   case 4:
-    g_particleTextures->ensureSlotsSync(TEX_SPARK_BASE, 1);
+    g_particleTextures->ensureSlotsSync(TEX_SPARK_BASE, 10); // #7913 火星10模型
     break;
   case 5:
-    g_particleTextures->ensureSlotsSync(TEX_FLY_BASE, 1);
+    g_particleTextures->ensureSlotsSync(TEX_FLY_BASE, TEX_FLY_COUNT);
     break;
   case 6:
     g_particleTextures->ensureSlotsSync(TEX_SNOW_BASE, 10);
@@ -4443,12 +4479,16 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // 昆虫单粒子特写: 强制俯视视角(0)+展示模式(头向上翅膀展平居中)
     // (炫彩蝶的翅面发光/worley流光/边缘增亮只有俯视可见 — 平视是侧影窄条)
     // 展示模式仅影响炫彩蝶渲染姿态, 正式飞行(displayMode=0)不受影响
+    // #1679: 飞鸟(type5)单粒子特写同样用俯视(展示翅面贴图; 不用展示模式)
     float savedViewAngle = viewAngle_;
     bool savedDispMode = g_particleSystem->getInsectDisplayMode();
     if (type == 16) {
       viewAngle_ = 0.0f;
       g_particleSystem->setViewAngle(0.0f);
       g_particleSystem->setInsectDisplayMode(true);
+    } else if (type == 5) {
+      viewAngle_ = 0.0f;
+      g_particleSystem->setViewAngle(0.0f);
     }
     // 保存当前emitter状态 (渲染结束后恢复)
     std::vector<EmitterConfig> savedEmitters = g_particleSystem->getEmitters();
@@ -4526,6 +4566,12 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     env.boundMinX = -(float)w; env.boundMaxX = (float)w;
     env.boundMinY = -(float)h; env.boundMaxY = (float)h;
     env.boundMinZ = -800.0f; env.boundMaxZ = 800.0f;
+    // #1679 飞鸟: 单粒子特写收缩边界 — CS的鸟群锚点/游走目标按bounds范围采样,
+    // 大边界(±512)会让鸟在warmup期间飞出画面(特写拍不到); 收缩到±80px保持居中
+    if (type == 5) {
+      env.boundMinX = -80.0f; env.boundMaxX = 80.0f;
+      env.boundMinY = -80.0f; env.boundMaxY = 80.0f;
+    }
     env.groundY = -(float)h;
     env.viewScale = 1.0f;
     env.viewPivotX = 0.0f; env.viewPivotY = 0.0f;
@@ -4578,7 +4624,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     g_particleSystem->clearEmitters();
     g_particleSystem->killAllParticles();
     g_particleSystem->setEmitters(savedEmitters);
-    if (type == 16) {
+    if (type == 16 || type == 5) {
       viewAngle_ = savedViewAngle;
       g_particleSystem->setViewAngle(savedViewAngle);
       g_particleSystem->setInsectDisplayMode(savedDispMode);

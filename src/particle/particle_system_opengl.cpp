@@ -1150,13 +1150,7 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                 }
                 envUBO.typePhysics[i*4+3] = fallSpd;
             }
-            // 钀ょ伀铏? 椋炶閫熷害 = vfxA (1=鍘熼€? 2=榛樿脳2, 鑼冨洿0~10)
-            if (i == (int)ParticleType::Firefly && typeVfx_[i][3] >= 0.5f) {
-                float flySpd = std::clamp(typeVfx_[i][0], 0.0f, 10.0f);
-                envUBO.typePhysics[i*4+3] = tp.turbulenceFactor * flySpd;
-                float baseWind = hasWindOverride[i] ? overrideWind[i] : tp.windFactor;
-                envUBO.typePhysics[i*4+2] = baseWind * flySpd;
-            }
+            // (#1679: 旧萤火虫飞行速度vfxA传参已删除 — type5现为飞鸟, 飞行由专用CS块驱动)
             envUBO.typeMass[i] = hasMassOverride[i] ? overrideMass[i] : getDefaultMass((ParticleType)i);
         } else {
             envUBO.typePhysics[i*4+0] = 0;
@@ -1182,6 +1176,11 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                 }
                 envUBO.typeBuoyancy[19] = f19;
             }
+        }
+        // #1679 飞鸟(5): vfxA(扇翅频率Hz) → typeBuoyancy[5]=uTypeBuoyancy[1].y (CS物理回退槽);
+        // per-emitter vfxA 由 emitters[].velParams.w 直读 (无归属时回退此槽)
+        if (i == (int)ParticleType::Bird){
+            envUBO.typeBuoyancy[i] = std::clamp(typeVfx_[i][0], 0.0f, 30.0f);
         }
     }
     // v58烟雾(升腾系): 传「升腾速度」vfxC→typeBuoyancy[12]=uTypeBuoyancy[3].x,「扩散速度」vfxB→typeBuoyancy[13]=uTypeBuoyancy[3].y
@@ -2479,10 +2478,11 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         myBindVertexArray(0);
     }
 
-    // ===== Pass 2: Billboard (Snow/Spark/Firefly/Lightning/Fire/Firework) =====
-    const uint32_t bbMask = (1u << 4) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 13);
+    // ===== Pass 2: Billboard (Snow/Spark/Lightning/Fire/Firework; #1679: 飞鸟t5已移mesh pass) =====
+    const uint32_t bbMask = (1u << 4) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 13);
     // 昆虫(type=16)的星尘粒子是type=4 Spark，由compute shader动态生成
     // 当有昆虫emitter时，即使没有独立的Spark emitter，也需要渲染Pass 2的Spark粒子
+    // #1679: 飞鸟(type=5)同理走mesh pass, 不触发bbPass (除非并存火星/雪花等)
     const bool needBillboard = (drawTypeMask_ & bbMask) != 0 || (drawTypeMask_ & (1u << 16)) != 0;
     if (needBillboard && gpu_->renderProgram) {
         glUseProgram(gpu_->renderProgram);
@@ -2597,6 +2597,7 @@ particle[1] = 0.0f;       // pos.y = 屏幕中心
     else if (type == 15) { initLife = 0.7f; age01 = 0.45f; }
     else if (type == 6 || type == 8) { initLife = 2.0f; age01 = 0.3f; }
     else if (type == 16) { age01 = 0.5f; } // Insect: 中段寿命, 避免birthFade=0导致endFade=0
+    else if (type == 5) { age01 = 0.5f; initLife = 60.0f; } // Bird(#1679): 中段寿命+长寿命(同昆虫)
     particle[4] = velX;
     particle[5] = velY;
     particle[6] = velZ;
@@ -2622,8 +2623,8 @@ int vi = texIdx; // 0-9 对应10种树叶
         }
         case 2: shapeParam = 0.3f; break;  // Dandelion
         case 3: shapeParam = 1.0f; break;  // Paper
-        case 4: shapeParam = 0.0f; break;  // Spark
-        case 5: shapeParam = 0.0f; break;  // Firefly
+        case 4: shapeParam = 0.0f; break;  // Spark (萤火虫发光小光点已并入火星 #1679)
+        case 5: shapeParam = (float)std::max(0, std::min(9, texIdx - 52)); break; // Bird: variant 0~9 (#1679)
         case 6: shapeParam = 0.9f; break;  // Snow billboard (flat aero)
         case 7: shapeParam = 0.0f; break;  // Rain
         case 8: shapeParam = 0.2f; break;  // Hail

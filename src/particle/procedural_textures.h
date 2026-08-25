@@ -243,7 +243,8 @@ Texture generateSnowflakeVariant(int variant, uint32_t seed);
 Texture generateRainVariant(int variant, uint32_t seed);
 Texture generateDandelionVariant(int variant, uint32_t seed);
 // v57: generateSmokeVariant 已删除 — 烟雾改为纯体积升腾渲染, 无2D贴图
-Texture generateFireflyVariant(int variant, uint32_t seed);
+// generateFireflyVariant 已删除 (#1679 萤火虫并入火星发光模型)
+Texture generateBirdWingVariant(int variant, uint32_t seed); // #1679 飞鸟翅膀×10种
 Texture generateFireworkVariant(int variant, uint32_t seed);
 Texture generateHailVariant(int variant, uint32_t seed);
 Texture generateInsectVariant(int variant, uint32_t seed);

@@ -1,4 +1,4 @@
-// ============================================================================
+﻿// ============================================================================
 // fcc i18n — Multi-language implementation
 // ============================================================================
 #include "i18n.h"
@@ -840,7 +840,7 @@ void I18n::initDefaults() {
     t["自定义预设"] = "Custom Preset";
     // 粒子类型名
     t["落叶"] = "Leaf"; t["花瓣"] = "Petal"; t["蒲公英"] = "Dandelion";
-    t["纸片"] = "Paper"; t["火星"] = "Spark"; t["萤火虫"] = "Firefly";
+    t["纸片"] = "Paper"; t["火星"] = "Spark"; t["飞鸟"] = "Bird";
     t["雪花"] = "Snow"; t["雨"] = "Rain"; t["冰雹"] = "Hail";
     t["闪电"] = "Lightning"; t["火焰"] = "Fire"; t["蒸汽"] = "Steam";
     t["云雾"] = "Cloud"; t["蒸汽/云雾"] = "Cloud";
@@ -935,6 +935,28 @@ void I18n::initDefaults() {
     t["豆娘"] = "Damselfly";
     t["炫彩蝶"] = "GlowWing";
     t["小精灵"] = "Pixie";
+    // #7926 火星发光模型变体
+    t["光点"] = "GlowDot";
+    t["星芒"] = "Star4";
+    t["十字光"] = "Cross";
+    t["螺旋屑"] = "Spiral";
+    t["六角星"] = "HexStar";
+    t["萤火虫"] = "Firefly";
+    t["熔滴"] = "MeltDrop";
+    t["电弧"] = "Arc";
+    t["流星"] = "Meteor";
+t["光斑"] = "GlowSpot";
+    // #1679 飞鸟变体
+    t["雀"] = "Sparrow";
+    t["燕"] = "Swallow";
+    t["鹰"] = "Eagle";
+    t["雁"] = "Goose";
+    t["鹤"] = "Crane";
+    t["鸽群"] = "DoveFlock";
+    t["雀群"] = "SparrowFlock";
+    t["雁阵"] = "GooseV";
+    t["海鸥"] = "Seagulls";
+    t["火烈鸟"] = "Flamingos";
     t["圆砾"] = "Round";
     t["扁盘"] = "Disk";
     t["六棱"] = "Hex";
@@ -2376,6 +2398,28 @@ void I18n::initDefaults() {
     t["豆娘"] = "イトトンボ";
     t["炫彩蝶"] = "グローウィング";
     t["小精灵"] = "ピクシー";
+    // #7926 火星发光模型変体
+    t["光点"] = "光点";
+    t["星芒"] = "星芒";
+    t["十字光"] = "十字光";
+    t["螺旋屑"] = "螺旋片";
+    t["六角星"] = "六角星";
+    t["萤火虫"] = "蛍";
+    t["熔滴"] = "溶滴";
+    t["电弧"] = "アーク";
+    t["流星"] = "流星";
+t["光斑"] = "光の玉";
+    // #1679 飛鳥変体
+    t["雀"] = "スズメ";
+    t["燕"] = "ツバメ";
+    t["鹰"] = "鷹";
+    t["雁"] = "ガン";
+    t["鹤"] = "鶴";
+    t["鸽群"] = "鳩の群れ";
+    t["雀群"] = "スズメの群れ";
+    t["雁阵"] = "雁の隊列";
+    t["海鸥"] = "カモメ";
+    t["火烈鸟"] = "フラミンゴ";
     t["圆砾"] = "Round";
     t["扁盘"] = "Disk";
     t["六棱"] = "Hex";
@@ -3609,7 +3653,7 @@ void I18n::initDefaults() {
     t["碰撞"] = "Collision";
     t["像素碰撞"] = "Collision par pixel";
     t["落叶"] = "Feuille"; t["花瓣"] = "Pétale"; t["蒲公英"] = "Pissenlit";
-    t["纸片"] = "Papier"; t["火星"] = "Étincelle"; t["萤火虫"] = "Luciole";
+    t["纸片"] = "Papier"; t["火星"] = "Étincelle"; t["飞鸟"] = "Oiseau";
     t["雪花"] = "Flocon"; t["雨"] = "Pluie"; t["冰雹"] = "Grêle";
     t["闪电"] = "Éclair"; t["火焰"] = "Flamme"; t["蒸汽"] = "Vapeur";
     t["云雾"] = "Nuage"; t["蒸汽/云雾"] = "Nuage";
@@ -3703,6 +3747,28 @@ void I18n::initDefaults() {
     t["豆娘"] = "Demoiselle";
     t["炫彩蝶"] = "Aile lumineuse";
     t["小精灵"] = "Pixie";
+    // #7926 Variantes d'étincelles
+    t["光点"] = "Point lumineux";
+    t["星芒"] = "Étoile";
+    t["十字光"] = "Croix";
+    t["螺旋屑"] = "Spirale";
+    t["六角星"] = "Étoile hexa";
+    t["萤火虫"] = "Luciole";
+    t["熔滴"] = "Goutte fondue";
+    t["电弧"] = "Arc";
+    t["流星"] = "Météore";
+t["光斑"] = "Tache lumineuse";
+    // #1679 Variantes d'oiseaux
+    t["雀"] = "Moineau";
+    t["燕"] = "Hirondelle";
+    t["鹰"] = "Aigle";
+    t["雁"] = "Oie";
+    t["鹤"] = "Grue";
+    t["鸽群"] = "Colombier";
+    t["雀群"] = "Nuée de moineaux";
+    t["雁阵"] = "V d'oies";
+    t["海鸥"] = "Mouettes";
+    t["火烈鸟"] = "Flamants";
     t["圆砾"] = "Round";
     t["扁盘"] = "Disk";
     t["六棱"] = "Hex";
@@ -5031,6 +5097,28 @@ void I18n::initDefaults() {
     t["豆娘"] = "Kleinlibelle";
     t["炫彩蝶"] = "Leuchtfalter";
     t["小精灵"] = "Pixie";
+    // #7926 Funken-Varianten
+    t["光点"] = "Lichtpunkt";
+    t["星芒"] = "Stern";
+    t["十字光"] = "Kreuz";
+    t["螺旋屑"] = "Spirale";
+    t["六角星"] = "Sechsstern";
+    t["萤火虫"] = "Glühwürmchen";
+    t["熔滴"] = "Schmelztropfen";
+    t["电弧"] = "Lichtbogen";
+    t["流星"] = "Meteor";
+t["光斑"] = "Lichtfleck";
+    // #1679 Vogel-Varianten
+    t["雀"] = "Sperling";
+    t["燕"] = "Schwalbe";
+    t["鹰"] = "Adler";
+    t["雁"] = "Gans";
+    t["鹤"] = "Kranich";
+    t["鸽群"] = "Taubenschwarm";
+    t["雀群"] = "Sperlingsschwarm";
+    t["雁阵"] = "Gänseformation";
+    t["海鸥"] = "Möwen";
+    t["火烈鸟"] = "Flamingos";
     t["圆砾"] = "Round";
     t["扁盘"] = "Disk";
     t["六棱"] = "Hex";
@@ -6265,7 +6353,7 @@ void I18n::initDefaults() {
     t["碰撞"] = "Colisión";
     t["像素碰撞"] = "Colisión por píxel";
     t["落叶"] = "Hoja"; t["花瓣"] = "Pétalo"; t["蒲公英"] = "Diente de león";
-    t["纸片"] = "Papel"; t["火星"] = "Chispa"; t["萤火虫"] = "Luciérnaga";
+    t["纸片"] = "Papel"; t["火星"] = "Chispa"; t["飞鸟"] = "Pájaro";
     t["雪花"] = "Copo"; t["雨"] = "Lluvia"; t["冰雹"] = "Granizo";
     t["闪电"] = "Relámpago"; t["火焰"] = "Llama"; t["蒸汽"] = "Vapor";
     t["云雾"] = "Nube"; t["蒸汽/云雾"] = "Nube";
@@ -6359,6 +6447,28 @@ void I18n::initDefaults() {
     t["豆娘"] = "Caballito del diablo";
     t["炫彩蝶"] = "Mariposa brillante";
     t["小精灵"] = "Pixie";
+    // #7926 Variantes de chispas
+    t["光点"] = "Punto de luz";
+    t["星芒"] = "Estrella";
+    t["十字光"] = "Cruz";
+    t["螺旋屑"] = "Espiral";
+    t["六角星"] = "Estrella hexa";
+    t["萤火虫"] = "Luciérnaga";
+    t["熔滴"] = "Gota fundida";
+    t["电弧"] = "Arco";
+    t["流星"] = "Meteoro";
+t["光斑"] = "Mancha luminosa";
+    // #1679 Variantes de aves
+    t["雀"] = "Gorrión";
+    t["燕"] = "Golondrina";
+    t["鹰"] = "Águila";
+    t["雁"] = "Ganso";
+    t["鹤"] = "Grulla";
+    t["鸽群"] = "Bandada de palomas";
+    t["雀群"] = "Bandada de gorriones";
+    t["雁阵"] = "V de gansos";
+    t["海鸥"] = "Gaviotas";
+    t["火烈鸟"] = "Flamencos";
     t["圆砾"] = "Round";
     t["扁盘"] = "Disk";
     t["六棱"] = "Hex";

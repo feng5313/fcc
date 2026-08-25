@@ -106,17 +106,18 @@ TypeParams getDefaultParams(ParticleType type) {
             p.glowIntensity = 1.0f;
             p.textureIndex = TEX_SPARK_BASE;
             break;
-        case ParticleType::Firefly:
+        case ParticleType::Bird:
+            // #1679: 飞鸟 (原萤火虫槽位) — 3D mesh + 目标驱动飞行 + 鸟群编队
             p.windFactor = 0.35f;
-            p.sizeBase = 14.0f;
+            p.sizeBase = 18.0f;       // 翅展像素基准 (per-species体型在VS/CS按variant调整)
             p.sizeVariance = 4.0f;
             p.lifeBase = 30.0f;
             p.lifeVariance = 10.0f;
-            p.speedBase = 90.0f;      // 默认初速×2 (配合 vfxA=1 飘移×2)
-            p.speedVariance = 50.0f;
+            p.speedBase = 120.0f;
+            p.speedVariance = 40.0f;
             p.rotationSpeed = 0.0f;
-            p.glowIntensity = 1.0f;
-            p.turbulenceFactor = 2.4f;
+            p.glowIntensity = 0.0f;   // 飞鸟不发光 (发光小光点=火星)
+            p.turbulenceFactor = 1.2f;
             p.textureIndex = TEX_FLY_BASE;
             break;
         case ParticleType::Snow:
@@ -273,7 +274,7 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::Dandelion: return 0.0f;   // 漂浮
         case ParticleType::Paper:     return 1.6f;   // #7847: 同落叶
         case ParticleType::Spark:     return -1.0f;  // #1674: 火星默认质量-1 (上升浮力)
-        case ParticleType::Firefly:   return 0.0f;   // 漂浮
+        case ParticleType::Bird:      return 0.0f;   // 漂浮飞行 (同昆虫, 重力由飞行物理接管)
         case ParticleType::Snow:      return 1.0f;
         case ParticleType::Rain:      return 10.0f;
         case ParticleType::Hail:      return 8.0f;   // 默认质量8 (终端约×雨)

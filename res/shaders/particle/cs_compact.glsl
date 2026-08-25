@@ -17,14 +17,15 @@ void main() {
     float life = particles[idx].velLife.w;
     if (life <= 0.0) return;
     uint t = uint(particles[idx].typeColor.x);
-    if (t==0u||t==1u||t==2u||t==3u||t==8u||t==11u||t==12u||t==16u) {
+    // #1679: t5飞鸟改走mesh pass (原萤火虫billboard已并入火星t4)
+    if (t==0u||t==1u||t==2u||t==3u||t==5u||t==8u||t==11u||t==12u||t==16u) {
         uint slot = atomicAdd(meshAlive, 1u);
         meshIdx[slot] = idx;
         if (t == 8u) {
             uint hslot = atomicAdd(hailAlive, 1u);
             hailIdx[hslot] = idx;
         }
-    } else if (t==4u||t==5u||t==6u||t==9u||t==10u||t==13u) {
+    } else if (t==4u||t==6u||t==9u||t==10u||t==13u) {
         uint slot = atomicAdd(bbAlive, 1u);
         bbIdx[slot] = idx;
     }

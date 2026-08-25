@@ -35,8 +35,10 @@ static constexpr int TEX_DAND_BASE   = 22;
 static constexpr int TEX_PAPER_BASE  = 32;
 // 火星变体 (42-51): 10种
 static constexpr int TEX_SPARK_BASE  = 42;
-// 萤火虫变体 (52-61): 10种
+// 飞鸟翅膀变体 (52-61): 10种 — #1679 原萤火虫槽位改为飞鸟
+// 0雀 1燕 2鹰 3雁 4鹤 5鸽群 6雀群 7雁群 8海鸥 9火烈鸟
 static constexpr int TEX_FLY_BASE    = 52;
+static constexpr int TEX_FLY_COUNT   = 10;
 // 雪花变体 (62-71): 真实4 + 卡通3 + 玄幻3
 static constexpr int TEX_SNOW_BASE   = 62;
 static constexpr int TEX_SNOW_COUNT  = 10;
@@ -85,6 +87,8 @@ extern const VariantName g_lightningNames[10];
 extern const VariantName g_fireNames[10];
 extern const VariantName g_fireworkNames[10];
 extern const VariantName g_insectNames[10];
+extern const VariantName g_birdNames[10];
+extern const VariantName g_sparkNames[10];
 
 // 花瓣变体: 宽/长比 + 相对真实大小倍率 (基准≈茉莉)
 float getPetalAspect(int variantIndex);   // 0..11

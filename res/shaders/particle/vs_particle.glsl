@@ -29,7 +29,7 @@ flat out int vAtlasColor; // 1=随机模型: 用贴图色, 禁止伪青色哨兵
 flat out float vBillRs; // billboard 半宽(像素), 供闪电 3px 热芯
 vec3 typeClassicRGB(uint type){
     if(type==4u) return vec3(1.00, 0.28, 0.04); // #1674 火星橙红 (hue18,s0.95,l0.62)
-    if(type==5u) return vec3(1.00, 0.55, 0.06); // #1674 萤火虫橙黄 (hue45,s0.95,l0.72)
+    if(type==5u) return vec3(0.55, 0.42, 0.30); // #1679 飞鸟暖棕 (hue30,s0.40,l0.60; 随机模型时由贴图主导)
     if(type==6u) return vec3(0.96, 0.97, 0.98); // 雪白
     if(type==7u) return vec3(0.90, 0.92, 0.94); // 近无色水
     if(type==8u) return vec3(0.93, 0.94, 0.95);
@@ -83,13 +83,13 @@ void main(){
     if(type==13u && size < 0.5){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    // 禁止billboard: 叶/瓣/纸 + 体积天气 + 昆虫(mesh路径); 雪花6/闪电9/火焰10 走 billboard
-    if(type<=3u || (type>=7u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u || type==16u){
+    // 禁止billboard: 叶/瓣/纸 + 飞鸟(#1679) + 体积天气 + 昆虫(mesh路径); 雪花6/闪电9/火焰10 走 billboard
+    if(type<=3u || type==5u || (type>=7u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u || type==16u){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    // additive 仅火星/萤火虫; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
-    // 昆虫(type=16)走mesh路径, 不渲染billboard (含Pass 2b additive)
-    if(uSkipMeshTypes==2 && !(type==4u||type==5u||type==13u)){
+    // additive 仅火星/烟花; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
+    // 昆虫(type=16)/飞鸟(type=5)走mesh路径, 不渲染billboard (含Pass 2b additive)
+    if(uSkipMeshTypes==2 && !(type==4u||type==13u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
     if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==13u||type==16u)){
@@ -302,7 +302,7 @@ void main(){
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
     else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=1.0;
     float blinkFreq = 0.0;
-    if(type==4u) blinkFreq=3.0;
+    if(type==4u) blinkFreq = (vTexIdx == 47) ? 1.2 : 3.0; // #7926: 萤火虫(slot47)慢闪1.2Hz, 其他火星3Hz
     else if(type==5u) blinkFreq=1.5;
     else if(type==9u) blinkFreq=5.5;
     // Fire: 体积噪声自带闪烁, 不再用硬闪

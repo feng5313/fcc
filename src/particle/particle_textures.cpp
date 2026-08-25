@@ -130,6 +130,35 @@ const VariantName g_insectNames[10] = {
     {u8"小精灵","Pixie"}        // 9 虚幻: 小精灵 + 发光粉末
 };
 
+const VariantName g_birdNames[10] = {
+    // #1679 飞鸟 (原萤火虫槽位): 5单鸟+5鸟群
+    {u8"麻雀","Sparrow"},      // 0 单鸟: 短圆翅波浪航线
+    {u8"燕子","Swallow"},      // 1 单鸟: 镰刀翅俯冲急转
+    {u8"老鹰","Eagle"},        // 2 单鸟: 宽指翅盘旋滑翔
+    {u8"大雁","Goose"},        // 3 单鸟: 桨形翅直线巡航
+    {u8"白鹤","Crane"},        // 4 单鸟: 长直翅优雅慢扑
+    {u8"鸽群","DoveFlock"},    // 5 鸟群: 团状绕心盘旋
+    {u8"雀群","SparrowFlock"}, // 6 鸟群: 密集同步波浪起伏
+    {u8"雁阵","GooseV"},       // 7 鸟群: 人字/一字编队
+    {u8"海鸥","Seagulls"},     // 8 鸟群: 沿岸往返滑翔
+    {u8"火烈鸟","Flamingos"}   // 9 鸟群: 低空线阵缓飞
+};
+
+const VariantName g_sparkNames[10] = {
+    // #7913 火星开放10种发光模型; #7926: case5光环→萤火虫(贴图+漂浮行为并入)
+    {u8"光点","GlowDot"},       // 0 原始火星球形光点 (#7926保留0号原始火星)
+    {u8"星芒","Star4"},        // 1 四角星形
+    {u8"十字光","Cross"},      // 2 十字光芒
+    {u8"螺旋屑","Spiral"},     // 3 螺旋碎屑
+    {u8"六角星","HexStar"},    // 4 六角星
+    {u8"萤火虫","Firefly"},    // 5 萤火虫 (#7926: 旧光环槽位; 漂浮游走+慢闪, 默认橙黄)
+    {u8"熔滴","MeltDrop"},     // 6 拉长熔滴
+    {u8"电弧","Arc"},          // 7 蓝色锯齿电弧
+    {u8"流星","Meteor"},       // 8 带尾迹流星
+    {u8"光斑","GlowSpot"}      // 9 柔光晕斑 (#7931: 删喷溅; 萤火虫光晕+橙红, 行为同光点)
+};
+
+
 void getInsectClassicColor(int variantIndex, float& hue, float& sat, float& lit) {
     // 读取昆虫默认颜色
     auto& ic = particles::InsectConfigManager::instance().get(variantIndex);
@@ -293,7 +322,7 @@ void getParticleClassicColor(ParticleType type, float& hue, float& sat, float& l
     case ParticleType::Dandelion: hue=48.f;  sat=0.22f; lit=0.92f; break; // 奶油白绒
     case ParticleType::Paper:     hue=42.f;  sat=0.12f; lit=0.88f; break; // 暖米纸色
     case ParticleType::Spark:     hue=18.f;  sat=0.95f; lit=0.62f; break; // #1674: 炽热橙红 (自定义色初值)
-    case ParticleType::Firefly:   hue=45.f;  sat=0.95f; lit=0.72f; break; // #1674: 橙黄荧光 (自定义色初值)
+    case ParticleType::Bird:      hue=30.f;  sat=0.40f; lit=0.60f; break; // #1679: 暖棕羽色 (取色器初值; 随机模型用贴图色)
     case ParticleType::Snow:      hue=0.f;   sat=0.00f; lit=0.98f; break; // 纯白雪
     case ParticleType::Rain:      hue=0.f;   sat=0.04f; lit=0.88f; break; // 近无色水
     case ParticleType::Hail:      hue=0.f;   sat=0.03f; lit=0.93f; break; // 白冰
@@ -358,9 +387,10 @@ static void initSlotDims() {
     for (int i = 0; i < 10; i++) s_slotDims[TEX_DAND_BASE + i] = {128, 128};
     // 纸片: 128x128
     for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {128, 128};
-    // 火星/萤火虫: 各只用1个纹理 (风主指示)
-    s_slotDims[TEX_SPARK_BASE + 0] = {128, 128};
-    s_slotDims[TEX_FLY_BASE + 0] = {128, 128};
+    // 火星: 10种发光模型 (#7913 风主要求开放模型选择; 萤火虫=case0球光点)
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {128, 128};
+    // 飞鸟翅膀: 10种 (#R4 256×256羽毛细节), 原萤火虫槽位
+    for (int i = 0; i < TEX_FLY_COUNT; i++) s_slotDims[TEX_FLY_BASE + i] = {256, 256};
     // 雪花: 64x64 (风主指示)
     for (int i = 0; i < TEX_SNOW_COUNT; i++) s_slotDims[TEX_SNOW_BASE + i] = {64, 64};
     // 雨滴: 各只用1个纹理 (风主指示), 128x128
@@ -488,11 +518,15 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         out = ptex::generatePaper(pa); return;
     }
     // === 火星: 只用1个纹理 (风主指示) ===
-    if (slot == TEX_SPARK_BASE + 0) { out = ptex::generateSparkVariant(0, baseSeed); return; }
-    if (slot > TEX_SPARK_BASE && slot < TEX_SPARK_BASE + 10) { return; }
-    // === 萤火虫: 只用1个纹理 (风主指示) ===
-    if (slot == TEX_FLY_BASE + 0) { out = ptex::generateFireflyVariant(0, baseSeed); return; }
-    if (slot > TEX_FLY_BASE && slot < TEX_FLY_BASE + 10) { return; }
+    if (slot >= TEX_SPARK_BASE && slot < TEX_SPARK_BASE + 10) {
+        out = ptex::generateSparkVariant(slot - TEX_SPARK_BASE, baseSeed);
+        return;
+    }
+    // === 飞鸟: 10种翅膀贴图 (#1679 原萤火虫槽位) ===
+    if (slot >= TEX_FLY_BASE && slot < TEX_FLY_BASE + TEX_FLY_COUNT) {
+        out = ptex::generateBirdWingVariant(slot - TEX_FLY_BASE, baseSeed);
+        return;
+    }
     // === 10种雪花 (63-72) ===
     if (slot >= TEX_SNOW_BASE && slot < TEX_SNOW_BASE + 10) { out = ptex::generateSnowflakeVariant(slot-TEX_SNOW_BASE, baseSeed); return; }
     // === 10种雨滴 (73-82) ===
@@ -819,11 +853,11 @@ void ParticleTextureManager::generateAll() {
       pa.seed=10;pa.hue=280;pa.saturation=0.2f;pa.lightness=0.60f;pa.fiberDensity=15;textures[TEX_PAPER_BASE+9]=ptex::generatePaper(pa);
     }
     // === 火星: 只用1个纹理 (风主指示) ===
-    textures[TEX_SPARK_BASE]=ptex::generateSparkVariant(0,baseSeed);
+    for(int i=0;i<10;i++) textures[TEX_SPARK_BASE+i]=ptex::generateSparkVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: spark done\n"); fflush(stderr);
-    // === 萤火虫: 只用1个纹理 (风主指示) ===
-    textures[TEX_FLY_BASE]=ptex::generateFireflyVariant(0,baseSeed);
-    dbgPrint("[ptex] generateAll: firefly done\n"); fflush(stderr);
+    // === 飞鸟: 10种翅膀贴图 (#1679 原萤火虫槽位) ===
+    for(int i=0;i<TEX_FLY_COUNT;i++) textures[TEX_FLY_BASE+i]=ptex::generateBirdWingVariant(i,baseSeed);
+    dbgPrint("[ptex] generateAll: bird wings done\n"); fflush(stderr);
     // === 10种雪花 (TEX_SNOW_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_SNOW_BASE+i]=ptex::generateSnowflakeVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: snow done\n"); fflush(stderr);
@@ -975,7 +1009,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 1;
+static const uint32_t CACHE_VERSION = 7; // v7: #7931 光点提亮白热核+光斑替换喷溅(橙红光晕)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

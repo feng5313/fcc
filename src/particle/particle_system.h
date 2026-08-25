@@ -34,7 +34,7 @@ enum class ParticleType : uint32_t {
     Dandelion   = 2,   // 蒲公英种子 (极轻+随风飘)
     Paper       = 3,   // 纸片 (翻滚+阻力)
     Spark       = 4,   // 火星 (上升+重力+衰减)
-    Firefly     = 5,   // 萤火虫 (发光+随机游走)
+    Bird        = 5,   // 飞鸟 (3D模型+活动翅膀+鸟群编队; 原萤火虫槽位, 萤火虫已并入火星发光模型)
     Snow        = 6,   // 雪花 (双面 billboard 贴图面片 + 翻滚)
     Rain        = 7,   // 雨 (直线快速下落 → 落地配套水花/水波)
     Hail        = 8,   // 冰雹 (快速下落+反弹)
@@ -57,7 +57,7 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Dandelion: return "蒲公英";
         case ParticleType::Paper:     return "纸片";
         case ParticleType::Spark:     return "火星";
-        case ParticleType::Firefly:   return "萤火虫";
+        case ParticleType::Bird:      return "飞鸟";
         case ParticleType::Snow:      return "雪花";
         case ParticleType::Rain:      return "雨";
         case ParticleType::Hail:      return "冰雹";
@@ -82,7 +82,7 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     case ParticleType::Lightning: a=2.0f; b=100.0f; c=0.80f; break; // 粗细/抖动幅度/分支概率
     case ParticleType::Fire:      a=0.90f; b=0.75f; c=0.75f; break; // 强度/湍流/热度
     case ParticleType::Firework:  a=0.85f; b=0.70f; c=0.65f; break; // 爆点亮度/曳尾/余烬闪烁
-    case ParticleType::Firefly:   a=2.00f; b=0.60f; c=0.50f; break; // 飞行速度: 1=原速, 2=默认(×2), 范围0~10
+    case ParticleType::Bird:      a=6.0f;  b=0.0f;  c=-0.20f; break; // 扇翅频率(Hz)/发光(保留0)/鼠标吸引 (语义同昆虫)
     case ParticleType::Steam:     a=0.80f; b=0.85f; c=0.40f; break; // 密度/柔软/变化 — 变化默认缓滚
     case ParticleType::Smoke:     a=0.80f; b=0.50f; c=2.00f; break; // 密度/扩散速度/升腾速度(0~10,默认2) (v58升腾烟系)
     case ParticleType::Splash:    // 兼容旧存档 → 与全图水波同默认
@@ -114,12 +114,13 @@ inline float getDefaultVfxE(ParticleType t) {
     }
 }
 
-/// 六级特效默认值（水波:波纹速度倍率; 昆虫: 飞行速度倍率）
+/// 六级特效默认值（水波:波纹速度倍率; 昆虫/飞鸟: 飞行速度倍率）
 inline float getDefaultVfxF(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
     case ParticleType::Ripple: return 0.6f; // #1654: 波纹速度默认0.6 (范围0~2)
     case ParticleType::Insect: return 1.0f; // #1674: 飞行速度倍率 1=各模型原生速度
+    case ParticleType::Bird:   return 1.0f; // #1679: 飞行速度倍率 1=各鸟种原生速度
     default:                   return 0.0f;
     }
 }

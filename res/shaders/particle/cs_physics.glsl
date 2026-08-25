@@ -189,6 +189,10 @@ void main(){
     if(type==16u){
         gravity = 0.0;
     }
+    // #1679 飞鸟: 漂浮飞行 (mass=0 → 无重力; 目标驱动+鸟群编队在下方专用块)
+    if(type==5u){
+        gravity = 0.0;
+    }
     // drag 从 mass 推导
 
     // === 每粒子随机参数 ===
@@ -206,6 +210,14 @@ void main(){
     // 终端速度 v_t = sqrt(|gravity| × max(|mass|,0.3) / 0.06)
     uint tIdx = min(type, 16u);
     float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
+    // #7926: 火星(type4)变体分化 — 质量/重力/阻力 per-variant:
+    //   v5萤火虫: mass0漂浮(旧Firefly); v6熔滴/v8流星: 正重力下坠; 其余: 火星默认浮力上升
+    uint svSp4 = (type==4u) ? uint(clamp(p.typeColor.y - 42.0, 0.0, 9.0)) : 0u;
+    if(type==4u){
+        if(svSp4 == 5u)       baseMass = 0.0;   // 萤火虫: 漂浮
+        else if(svSp4 == 6u)  baseMass = 2.0;   // 熔滴: 重质下坠
+        else if(svSp4 == 8u)  baseMass = 1.5;   // 流星: 中质下坠+尾迹
+    }
     float absMass = abs(baseMass);
     float massInv;
     if (absMass < 0.01) {
@@ -222,8 +234,10 @@ void main(){
     float drag;
     if (absMass < 0.01) {
         drag = 0.005;  // 萤火虫/蒲公英: 极低阻力→高速漂移→灵动飞舞
+        // #7926: 火星熔滴(6)/流星(8) — 液滴/陨铁致密: 略高阻力防秒速坠落
     } else {
         drag = 0.03 / max(absMass, 0.3);
+        if(type==4u && (svSp4==6u || svSp4==8u)) drag = 0.015;
     }
     // 冰雹/雨: turb 槽位已被 CPU 写成目标下落速度(px/s), 先取出再随机化真实湍流
     float fallTargetPx = 0.0;
@@ -334,18 +348,22 @@ void main(){
     if(abs(gravity) < 1.0) driftMag = 150.0 * turbFactor * turbUI * massInv * screenScale;
     // 萤火虫与落叶同套 2D 飘移 (压 Y); 仅略抬 Z 分量做前后景深, 禁止另写 wander/dart
     totalDrift.y *= 0.2;
-    if(type==5u) totalDrift.z *= 1.35;
+    // #1679: 飞鸟(type5)改走目标驱动飞行(下方专用块), 此处禁用飘移Z增强
+    // (type5的统一飘移在飞行块内被抵消: 见飞行块 basicAccel 差分)
     // 昆虫: Z飘移增强(更多前后景深飞舞感)
     if(type==16u) totalDrift.z *= 1.4;
+    // #7926: 火星萤火虫(sv5) — 旧Firefly vfxA=2.0飘移倍率 + Z×1.35 (游走+前后景深)
+    if(type==4u && svSp4==5u){ totalDrift *= 2.0; totalDrift.z *= 1.35; }
     accel += totalDrift * driftMag;
 
-    // --- 3.5 昆虫鼠标交互力 ---
+    // --- 3.5 昆虫/飞鸟鼠标交互力 ---
     // attract参数: 正=吸引绕飞, 负=驱散; 绝对值0~1对应影响半径=图片宽度×|attract|/2
-    // 昆虫是活体自行飞行, 鼠标交互力与质量无关
+    // 昆虫/飞鸟是活体自行飞行, 鼠标交互力与质量无关
     // #1667: uMouse.z 改为「归一化激活度」(符号=当前操作极性, 幅度=动态调制: cooldown/长按渐变);
     //        实际attract = 激活度 × 本发射器|vfxC| → 多昆虫发射器各自强度, 不再互串。
     //        无归属(emId越界)粒子回退旧全局语义(uMouse.z原值)。
-    if(type==16u){
+    // #1679: 飞鸟(type5)同享鼠标交互 (vfxC语义与昆虫一致)
+    if(type==16u || type==5u){
         vec2 mousePos = uMouse.xy;
         float attract = uMouse.z;       // 归一化激活度 -1~1 (CPU端已除以|面板vfxC|)
         {
@@ -418,9 +436,16 @@ void main(){
         // 压横向飘移, 冰雹要砸下来不是飘
         if(type==8u){ windFactor *= 0.25; }
     }
-    // v46: 昆虫靠翅膀飞行, 不受空气阻力影响(活物自有动力)
-    if(type!=16u)
+    // v46: 昆虫/飞鸟靠翅膀飞行, 不受空气阻力影响(活物自有动力)
+    if(type!=16u && type!=5u)
         accel -= velDir * dragK * speed * speed;
+
+    // #7926: 火星电弧(sv7) — 高频颤抖 (电弧沿路径抖动)
+    if(type==4u && svSp4==7u){
+        float jagT = time * 34.0 + seed * 0.71;
+        accel.xy += vec2(perlin3D(vec3(seed*0.31, jagT, 3.7)),
+                         perlin3D(vec3(seed*0.17, jagT*1.13, 9.1))) * 900.0;
+    }
 
     // --- 5. 翻滚升力 (v4: 大幅增强!) ---
     // 翻转的叶片产生侧向气动力 → 滑翔/蛇形轨迹效果
@@ -463,6 +488,299 @@ void main(){
             size = clamp(size * viewScale, 2.0, 400.0);
     }
     pos.xy += uFrameParams.zw;
+
+    // === #1679 飞鸟3D飞行物理 — 目标驱动 + 物种特征 + 鸟群编队 ===
+    // 需求来源(#1679): 5种单鸟(雀/燕/鹰/雁/鹤)各有不同飞行特征;
+    //                  5种鸟群(鸽群/雀群/雁阵/海鸥/火烈鸟)不同鸟群效应。
+    // 设计: 复用昆虫#1668的yaw EMA状态机+trust门控(悬停冻结/巡航追踪);
+    //       单鸟=个体目标驱动; 鸟群=锚点(虚拟头鸟)路径 + 编队槽位偏移。
+    // CRITICAL: 二次积分与昆虫块相同 — 飞行力差分(flightAccel)二次积分。
+    if(type==5u){
+        vec3 basicAccelB = accel;
+        int bsv = clamp(int(shapeParam + 0.5), 0, 9); // 鸟种 0..9
+        float flapPhaseB = fract(seed * 0.013) * 6.2832;
+        float activityB = 0.5 + seedC * 1.0;
+
+        // === 物种飞行特征参数 ===
+        // maxSpd/seekF: 巡航速度与转向 | flapLift: 扇翅升力 | glide: 滑翔占比(0=持续扇, 1=几乎全滑翔)
+        // flock: 是否鸟群(5..9)
+        float maxSpdB, seekFB, flapLiftB, glideB, flockB;
+        if(bsv==0){            // 麻雀: 低速波浪式, 频繁扇翅
+            maxSpdB=140.0+activityB*40.0; seekFB=420.0; flapLiftB=60.0; glideB=0.05; flockB=0.0;
+        } else if(bsv==1){     // 燕子: 高速俯冲急转
+            maxSpdB=340.0+activityB*80.0; seekFB=800.0; flapLiftB=45.0; glideB=0.30; flockB=0.0;
+        } else if(bsv==2){     // 老鹰: 宽翅盘旋, 长滑翔
+            maxSpdB=120.0+activityB*30.0; seekFB=180.0; flapLiftB=30.0; glideB=0.75; flockB=0.0;
+        } else if(bsv==3){     // 大雁: 直线巡航
+            maxSpdB=200.0+activityB*40.0; seekFB=350.0; flapLiftB=50.0; glideB=0.15; flockB=0.0;
+        } else if(bsv==4){     // 白鹤: 优雅慢扑, 长颈缓飞
+            maxSpdB=130.0+activityB*30.0; seekFB=260.0; flapLiftB=55.0; glideB=0.35; flockB=0.0;
+        } else if(bsv==5){     // 鸽群: 团状绕心盘旋
+            maxSpdB=180.0+activityB*40.0; seekFB=500.0; flapLiftB=50.0; glideB=0.15; flockB=1.0;
+        } else if(bsv==6){     // 雀群: 密集同步起伏
+            maxSpdB=150.0+activityB*40.0; seekFB=450.0; flapLiftB=60.0; glideB=0.05; flockB=1.0;
+        } else if(bsv==7){     // 雁阵: 人字/一字编队
+            maxSpdB=200.0+activityB*30.0; seekFB=380.0; flapLiftB=50.0; glideB=0.15; flockB=1.0;
+        } else if(bsv==8){     // 海鸥: 沿岸往返+滑翔悬停
+            maxSpdB=160.0+activityB*40.0; seekFB=300.0; flapLiftB=40.0; glideB=0.55; flockB=1.0;
+        } else {               // 火烈鸟: 低空线阵缓飞
+            maxSpdB=110.0+activityB*25.0; seekFB=240.0; flapLiftB=58.0; glideB=0.20; flockB=1.0;
+        }
+
+        // 飞行速度倍率 vfxF: per-emitter (emitParams.w), 无归属回退 uTypeBuoyancy[4].w
+        // (CPU端: typeBuoyancy[19]=昆虫vfxF回退槽 — 鸟与昆虫共用该回退值, 首个emitter优先)
+        float flyMulB = 1.0;
+        {
+            int emIdFb = int(p.extra.y);
+            float vfxFb = uTypeBuoyancy[4].w; // CPU回退槽 (typeBuoyancy[19])
+            if(emIdFb >= 0 && emIdFb < uEmitterWindCount){
+                vfxFb = emitters[emIdFb].emitParams.w;
+            }
+            flyMulB = clamp(vfxFb, 0.0, 3.0);
+        }
+        maxSpdB *= flyMulB;
+        seekFB *= flyMulB;
+
+        // === 目标生成 ===
+        vec3 boundsCenterB = (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5;
+        vec3 boundsExtentB = (uBoundsMax.xyz - uBoundsMin.xyz) * 0.4;
+        vec3 targetB;
+        vec3 flockAnchor = vec3(0.0);
+        bool isFlock = (flockB > 0.5);
+
+        if(!isFlock){
+            // === 单鸟: 个体目标 (seed+周期确定性, 3-20秒) ===
+            float turnPeriodB = 3.0 + fract(seed * 0.371) * 17.0;
+            float cycleIdB = floor(time / turnPeriodB + seed * 0.01);
+            float tb1 = fract(sin(cycleIdB * 12.9898 + seed * 78.233) * 43758.5453);
+            float tb2 = fract(sin(cycleIdB * 93.989 + seed * 15.781) * 16384.0);
+            float tb3 = fract(sin(cycleIdB * 45.123 + seed * 31.717) * 8192.0);
+            targetB = boundsCenterB + vec3(
+                (tb1 - 0.5) * 2.0 * boundsExtentB.x,
+                (tb2 - 0.5) * 1.4 * boundsExtentB.y,
+                (tb3 - 0.5) * 1.7 * boundsExtentB.z);
+            // 物种轨迹修饰:
+            if(bsv==0){
+                // 麻雀: 波浪航线 — 目标Y叠加短周期起伏
+                targetB.y += sin(time * 3.0 + seed * 0.3) * boundsExtentB.y * 0.18;
+            } else if(bsv==1){
+                // 燕子: 俯冲急转 — 目标大幅高低交替
+                float swoop = sin(time * 1.2 + seed * 0.5);
+                targetB.y += swoop * boundsExtentB.y * 0.55;
+            } else if(bsv==2){
+                // 老鹰: 盘旋 — 目标绕中心螺旋 (热气流)
+                float circAng = time * 0.25 + seed * 0.1;
+                float circR = boundsExtentB.x * 0.55;
+                targetB = boundsCenterB + vec3(cos(circAng) * circR,
+                                               sin(time * 0.10 + seed * 0.2) * boundsExtentB.y * 0.30,
+                                               sin(circAng) * circR * 0.6);
+            } else if(bsv==4){
+                // 白鹤: 优雅慢扑 — 目标移动缓慢平滑 (低频)
+                targetB.y += sin(time * 0.5 + seed * 0.4) * boundsExtentB.y * 0.25;
+            }
+        } else {
+            // === 鸟群: 锚点(虚拟头鸟)路径 + 编队槽位 ===
+            // 每emitter一群: 群ID=发射器索引 → 锚点路径按群独立
+            int emIdG = int(p.extra.y);
+            float flockSeed = float(emIdG >= 0 ? emIdG : 0);
+            // 锚点周期性横穿画面 (往返/绕圈), 周期40秒级
+            float gT = time * 0.045 + flockSeed * 0.37;
+            vec3 anchor;
+            if(bsv==8){
+                // 海鸥: 沿岸往返 — X往复, 高度中等
+                float backF = sin(gT * 6.2832) * 0.9;
+                anchor = boundsCenterB + vec3(backF * boundsExtentB.x * 1.1,
+                                              sin(gT * 6.2832 * 2.3 + flockSeed) * boundsExtentB.y * 0.22,
+                                              (fract(flockSeed * 0.317) - 0.5) * boundsExtentB.z * 0.8);
+            } else if(bsv==9){
+                // 火烈鸟: 低空线阵 — 低空缓慢横移
+                anchor = boundsCenterB + vec3(sin(gT * 6.2832) * boundsExtentB.x * 0.8,
+                                              -boundsExtentB.y * 0.55,
+                                              sin(gT * 3.1 + flockSeed) * boundsExtentB.z * 0.3);
+            } else if(bsv==5){
+                // 鸽群: 绕心盘旋 (椭圆轨道)
+                float orbA = time * (0.5 + fract(flockSeed * 0.11) * 0.2) + flockSeed;
+                anchor = boundsCenterB + vec3(cos(orbA) * boundsExtentB.x * 0.75,
+                                              sin(orbA * 1.7) * boundsExtentB.y * 0.25,
+                                              sin(orbA) * boundsExtentB.z * 0.55);
+            } else if(bsv==6){
+                // 雀群: 密集体波浪推进 — 锚点走低频正弦穿越
+                float wv = sin(gT * 6.2832);
+                anchor = boundsCenterB + vec3(wv * boundsExtentB.x * 0.9,
+                                              sin(time * 0.8 + flockSeed * 2.0) * boundsExtentB.y * 0.30,
+                                              cos(gT * 4.7) * boundsExtentB.z * 0.5);
+            } else {
+                // 雁阵(bsv7): 人字/一字 — 锚点直线巡航 (周期折返)
+                float cruise = sin(gT * 6.2832);
+                anchor = boundsCenterB + vec3(cruise * boundsExtentB.x * 1.2,
+                                              sin(gT * 12.0 + flockSeed) * boundsExtentB.y * 0.08,
+                                              (fract(flockSeed * 0.53) - 0.5) * boundsExtentB.z * 1.0);
+            }
+            flockAnchor = anchor;
+
+            // 编队槽位: 雀群/鸽群团状(随机散布+向心); 雁阵/海鸥/火烈鸟有序阵型
+            // slotIdx: 粒子seed派生的稳定成员编号 (0..~30)
+            float memberF = fract(sin(seed * 0.7193) * 43758.5453);
+            int memberN = int(memberF * 31.0);
+            float rowF = floor(memberN / 7.0 + 0.5);        // 每排7只
+            float colF = mod(float(memberN), 7.0) - 3.0;    // -3..+3
+            float sideS = (colF >= 0.0) ? 1.0 : -1.0;       // 左右翼
+            float colA = abs(colF);                          // 距中轴
+            // 阵型基础间距 (px, 随体型)
+            float spacing = (bsv==7) ? 46.0 : (bsv==9) ? 38.0 : 30.0;
+            // 航向由seek力自然对齐 (锚点运动方向数值微分已废弃)
+            // 编队偏移 (世界系近似: 以锚点航向≈X为主, 简化为水平排布+深度)
+            if(bsv==7){
+                // 雁阵: 人字 (V) — 后方逐级后退+左右展开; 30%概率一字
+                bool lineForm = (fract(flockSeed * 0.777) < 0.3);
+                if(lineForm){
+                    // 一字: 横排
+                    targetB = anchor + vec3(colF * spacing * 1.1, 0.0, 0.0);
+                } else {
+                    // 人字: 斜向两翼 (colA越大越靠后)
+                    targetB = anchor + vec3(sideS * colA * spacing * 0.9, 0.0,
+                                            (rowF * 0.5 + colA * 0.55) * spacing);
+                }
+                // 微起伏 (雁群换班节奏感)
+                targetB.y += sin(time * 0.7 + memberN * 1.7) * 6.0;
+            } else if(bsv==9){
+                // 火烈鸟: 低空线阵 (横排紧密)
+                targetB = anchor + vec3(colF * spacing, 0.0, rowF * spacing * 0.6);
+                targetB.y += sin(time * 1.1 + memberN * 0.9) * 4.0;
+            } else if(bsv==8){
+                // 海鸥: 松散弧形带
+                targetB = anchor + vec3(colF * spacing * 1.3, sin(colA) * 10.0,
+                                        rowF * spacing * 0.8);
+                // 海鸥悬停: 偶发定点悬停 (槽位静止+上下浮)
+                bool hoverSlot = (memberN == 0);
+                if(hoverSlot) targetB.y += sin(time * 2.2) * 18.0;
+            } else {
+                // 雀群/鸽群: 团状 — 高斯散布+向心聚拢+成员布朗抖动
+                float gasR = fract(sin(seed * 0.1913) * 43758.5453);
+                float gasA = gasR * 6.2832;
+                float gasD = (bsv==6 ? 90.0 : 120.0) * sqrt(fract(sin(seed * 0.3117) * 43758.5453));
+                targetB = anchor + vec3(cos(gasA) * gasD,
+                                        sin(gasA) * gasD * 0.35,
+                                        sin(gasA * 2.3) * gasD * 0.6);
+                // 雀群特有: 密集同步波浪起伏 (全体成员同相位上下)
+                if(bsv==6) targetB.y += sin(time * 5.0 + flockSeed * 3.0) * 22.0;
+                // 鸽群特有: 成员各自绕心微旋 (独立小轨道)
+                if(bsv==5){
+                    float mAng = time * (1.2 + memberF * 0.8) + memberF * 6.2832;
+                    targetB.xz += vec2(cos(mAng), sin(mAng)) * 26.0;
+                }
+            }
+        }
+
+        // === Seek: 朝目标 (有速度惯性 → 绕圈转向, 不原地转圈) ===
+        vec3 toTargetB = targetB - pos;
+        float distB = length(toTargetB);
+        if(distB > 1.0){
+            vec3 seekDirB = toTargetB / distB;
+            float distFactorB = smoothstep(0.0, 120.0, distB);
+            accel += seekDirB * seekFB * distFactorB * 4.0; // massInv=5(质量0)已隐含, 系数调低
+        }
+
+        // === 扇翅升力 + 滑翔 ===
+        // 扇翅节律: 每鸟相位独立; 滑翔窗(能量保存式): 周期性停扑
+        float flapFreqB = (bsv==0||bsv==6) ? 9.0 : (bsv==1) ? 7.0 : (bsv==2) ? 2.2
+                       : (bsv==3||bsv==7) ? 4.0 : (bsv==4) ? 3.0 : (bsv==5) ? 6.5
+                       : (bsv==8) ? 4.5 : 3.5;
+        // per-emitter vfxA(扇翅频率Hz) → emitters[].velParams.w, 回退 uTypeBuoyancy[1].y
+        // (CPU: typeBuoyancy[5]=vfxA → uTypeBuoyancy[1].y; 见上传代码)
+        {
+            int emIdW = int(p.extra.y);
+            float vfxAb = uTypeBuoyancy[1].y;
+            if(emIdW >= 0 && emIdW < uEmitterWindCount)
+                vfxAb = emitters[emIdW].velParams.w;
+            if(vfxAb > 0.01f) flapFreqB = vfxAb;
+        }
+        float beatCycle = time * flapFreqB * 0.5 + flapPhaseB;
+        // 滑翔窗: 每鸟独立节律 (glideB越大滑翔占比越大)
+        float glideWin = step(fract(beatCycle * 0.23 + seed * 0.17), glideB);
+        // 扇翅升力: 下扇正升力; 滑翔期=0 (靠seek维持高度)
+        float flapLiftNow = (1.0 - glideWin) * max(0.0, sin(beatCycle * 3.14159)) * flapLiftB;
+        accel.y += flapLiftNow;
+        // 滑翔期微下沉+前倾加速 (真实滑翔能量交换)
+        if(glideWin > 0.5){
+            accel.y -= 30.0;
+            accel += velDir * 22.0;
+        }
+
+        // === 有机微扰 (20%噪声, 自然感) ===
+        float tFB = time * (0.5 + seedA * 0.5);
+        vec3 npB = vec3(seed * 0.073, seed * 0.131, seed * 0.271);
+        float wanderXB = fbm3(npB + vec3(tFB * 0.15, 0, 0)) - 0.5;
+        float wanderYB = fbm3(npB + vec3(0, tFB * 0.15, 0)) - 0.5;
+        float wanderZB = fbm3(npB + vec3(0, 0, tFB * 0.15)) - 0.5;
+        accel += vec3(wanderXB, wanderYB * 0.6, wanderZB * 0.8) * 30.0 * activityB;
+
+        // 物种机动修饰:
+        if(bsv==1){
+            // 燕子: 中频急转zigzag (俯冲标志)
+            float zzT = time * (5.0 + seedB * 3.0);
+            accel.xy += vec2(sin(zzT + seed * 10.0), cos(zzT * 1.4 + seed * 5.0)) * 90.0 * activityB * flyMulB;
+        } else if(bsv==0){
+            // 麻雀: 高频小幅波浪 (弹跳式)
+            float hb = time * (8.0 + seedB * 4.0);
+            accel.y += sin(hb + seed * 7.0) * 120.0 * activityB;
+        }
+
+        // === 飞行力二次积分 (与昆虫同构) ===
+        vec3 flightAccelB = accel - basicAccelB;
+        vel += flightAccelB * dt;
+        pos += flightAccelB * dt * dt * 0.5;
+
+        // 速度上限 (散开冲量临时×2)
+        {
+            float scatterBoostB = clamp(uMouse.w * 2.0, 0.0, 1.0);
+            float maxSpdEffB = maxSpdB * (1.0 + scatterBoostB);
+            float spd3B = length(vel);
+            if(spd3B > maxSpdEffB){ vel *= maxSpdEffB / spd3B; }
+        }
+
+        // === #1668 yaw EMA状态机 (与昆虫完全同构, 参数对齐) ===
+        {
+            float spdHB = length(vel.xz);
+            float yawCurB = yawVel;
+            float emaCB = pitchVel;
+            float emaSB = rollVel;
+            yawCurB = mod(yawCurB + 3.14159265, 6.2831853) - 3.14159265;
+            // 鸟悬停速度谱更高 (海鸥悬停), 门限上调: 40/75
+            float trustB = smoothstep(40.0, 75.0, spdHB);
+            if(trustB > 0.001){
+                float yawRawB = atan(-vel.x, -vel.z);
+                float kB = 1.0 - exp(-dt / 0.15);
+                emaCB += (cos(yawRawB) - emaCB) * kB;
+                emaSB += (sin(yawRawB) - emaSB) * kB;
+                float yawTgtB = atan(emaSB, emaCB);
+                float dB = yawTgtB - yawCurB;
+                dB = mod(dB + 3.14159265, 6.2831853) - 3.14159265;
+                yawCurB += dB * min(1.0, 10.0 * dt) * trustB;
+                yawCurB = mod(yawCurB + 3.14159265, 6.2831853) - 3.14159265;
+                float emaNB = max(length(vec2(emaCB, emaSB)), 1e-4);
+                emaCB /= emaNB; emaSB /= emaNB;
+            }
+            yawVel = yawCurB;
+            pitchVel = emaCB;
+            rollVel = emaSB;
+        }
+
+        // === Banking roll: 转弯倾斜 (与昆虫同构) ===
+        {
+            float bankF = 0.0;
+            float spdXY = length(vel.xy);
+            if(spdXY > 5.0 && distB > 10.0){
+                vec2 vDirB = vel.xy / spdXY;
+                vec2 tDirB = toTargetB.xy / max(distB, 1.0);
+                float crossB = vDirB.x * tDirB.y - vDirB.y * tDirB.x;
+                float trustB2 = smoothstep(40.0, 75.0, spdXY);
+                bankF = clamp(crossB * 2.0, -0.45, 0.45) * trustB2;
+            }
+            roll = bankF;
+        }
+        pitch = 0.0; // heading pitch由VS从vel计算
+    }
 
     // === v49: 昆虫3D飞行物理 — 目标驱动 + 物种特征 ===
     // 需求来源(消息#5518/5620): 
@@ -763,6 +1081,12 @@ void main(){
         aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.3, pos.x*0.01)) * 8.0;
         aeroTorqueYaw = sin(time * 0.8 + seed*15.0) * 8.0;
     }
+    // #7926/#7931: 火星发光体自旋 — 星芒(1)/十字(2)/螺旋(3)/六角(4)按形状持续旋转;
+    // 不同变体不同转速与方向 (萤火虫5/熔滴6/电弧7/流星8/光斑9不转: 有体态/轨迹语义)
+    if(type==4u && svSp4 >= 1u && svSp4 <= 4u){
+        float spinDir = (fract(seed * 0.317) > 0.5) ? 1.0 : -1.0;
+        aeroTorqueRoll = spinDir * (4.0 + float(svSp4) * 2.0);
+    }
 
     // 旋转积分 (闪电/烟花/昆虫自管旋转, 禁通用阻尼覆盖)
     // #1674: 火焰(10)排除 — angVel.w=喷射方向角由VS按粒子年龄衰减, CS阻尼会吃掉它
@@ -784,6 +1108,15 @@ void main(){
     yawVel += aeroTorqueYaw*dt; yawVel *= yawDamp;
     roll += yawVel*dt * 0.3; // yaw投影到billboard的roll上
     }
+    }
+    // #7926: 火星流星(sv8) — roll对齐速度反方向 (贴图头朝上, 尾迹拖后):
+    // 速度向上飘 → 尾迹朝下; 重力下坠 → 尾迹朝上 (流星划落视觉)
+    if(type==4u && svSp4==8u){
+        float spdM = length(vel.xy);
+        if(spdM > 8.0){
+            roll = atan(-vel.x, vel.y);  // 速度方向的"反方向角" (贴图头在上)
+            rollVel = 0.0;               // 禁扭矩扰动尾迹朝向
+        }
     }
     // === 寿命 ===
     life -= dt;
