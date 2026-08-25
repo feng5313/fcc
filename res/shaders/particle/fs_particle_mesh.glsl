@@ -2073,38 +2073,26 @@ void main(){
         fragColor = vec4(col*a, a);
        return;
        }
-        // === 翅膀: v30 mega-texture (6张PNG原样拼接256x512) ===
+        // === 翅膀: 6张内嵌PNG各自占atlas slot (TEX_WING_PNG_BASE=159), 不预拼mega ===
         float wingFu = fract(utag);
         bool isHindWing = (utag >= 1.0);
-        // isv 0/1/2/3/8 都用mega-texture (闪蝶/炫彩蝶共用粉蝶贴图区域)
         bool useEmbeddedLayout = (isv==0 || isv==1 || isv==2 || isv==3 || isv==8);
         vec2 wingUV = vec2(wingFu, vUV.y);
         vec4 tc = vec4(1.0);
-        // 闪蝶(148)/粉蝶(150)/斑蝶(151)/炫彩蝶(156)都从凤蝶(149)的mega-texture采样
-        int sampleTexIdx = (vTexIdx==148||vTexIdx==150||vTexIdx==151||vTexIdx==156) ? 149 : vTexIdx;
+        int sampleTexIdx = vTexIdx;
         if(useEmbeddedLayout) {
-            // mega-texture UV rects
-            float hpx = 0.5/256.0, hpy = 0.5/512.0;
-            vec4 wr;
-            // isv 0(闪蝶)和8(炫彩蝶)使用粉蝶(isv==2)的贴图区域
+            // 闪蝶(0)/炫彩蝶(8)共用粉蝶PNG; 前翅/后翅各一张原图
             int uvSv = (isv==0 || isv==8) ? 2 : isv;
-            if(uvSv==1) { // swallow
-                if(isHindWing) wr = vec4(0.0+hpx, 0.0+hpy, 117.0/256.0-hpx, 170.0/512.0-hpy);
-                else           wr = vec4(117.0/256.0+hpx, 0.0+hpy, 241.0/256.0-hpx, 120.0/512.0-hpy);
-            } else if(uvSv==2) { // pierid (also morpho/glowWing)
-                if(isHindWing) wr = vec4(128.0/256.0+hpx, 170.0/512.0+hpy, 1.0-hpx, 279.0/512.0-hpy);
-                else           wr = vec4(128.0/256.0+hpx, 285.0/512.0+hpy, 1.0-hpx, 365.0/512.0-hpy);
-            } else { // monarch
-                if(isHindWing) wr = vec4(0.0+hpx, 170.0/512.0+hpy, 128.0/256.0-hpx, 285.0/512.0-hpy);
-                else           wr = vec4(0.0+hpx, 285.0/512.0+hpy, 128.0/256.0-hpx, 385.0/512.0-hpy);
+            int wingSlot;
+            if(uvSv==1) wingSlot = isHindWing ? 159 : 160;      // swallow hind/fore
+            else if(uvSv==2) wingSlot = isHindWing ? 161 : 162; // pierid hind/fore
+            else wingSlot = isHindWing ? 163 : 164;             // monarch hind/fore
+            if(wingSlot>=0 && wingSlot<uAtlasCount){
+                vec4 wa = uAtlasUVs[wingSlot];
+                if(wa.z > wa.x && wa.w > wa.y) sampleTexIdx = wingSlot;
             }
-            if(sampleTexIdx>=0 && sampleTexIdx<uAtlasCount){
-             vec4 aa = uAtlasUVs[sampleTexIdx];
-             vec2 megaUV = mix(wr.xy, wr.zw, wingUV);
-             vec2 auv = mix(aa.xy, aa.zw, megaUV);
-             tc = texture(uTextureAtlas, auv);
-            }
-        } else if(sampleTexIdx>=0 && sampleTexIdx<uAtlasCount){
+        }
+        if(sampleTexIdx>=0 && sampleTexIdx<uAtlasCount){
          vec4 aa = uAtlasUVs[sampleTexIdx];
          vec2 auv = mix(aa.xy, aa.zw, wingUV);
          tc = texture(uTextureAtlas, auv);
@@ -2520,22 +2508,21 @@ void main(){
   if(vType==5u){
    float utag = vUV.x;
    int bsv = clamp(vTexIdx - 52, 0, 9); // TEX_FLY_BASE=52
-   // === per-species 基础色表 (默认模式vAtlasColor!=0; 自定义色用vColor) ===
-   vec3 birdBody, birdWingTint;
-   if(bsv==0){ birdBody=vec3(0.55,0.42,0.28); birdWingTint=vec3(0.50,0.38,0.26); }      // 麻雀: 棕
-   else if(bsv==1){ birdBody=vec3(0.13,0.14,0.24); birdWingTint=vec3(0.16,0.17,0.28); } // 燕: 蓝黑
-   else if(bsv==2){ birdBody=vec3(0.34,0.25,0.16); birdWingTint=vec3(0.30,0.22,0.14); } // 鹰: 深棕
-   else if(bsv==3){ birdBody=vec3(0.50,0.44,0.36); birdWingTint=vec3(0.40,0.36,0.30); } // 雁: 灰褐
-   else if(bsv==4){ birdBody=vec3(0.78,0.77,0.74); birdWingTint=vec3(0.55,0.55,0.53); } // 鹤: 灰白
-   else if(bsv==5){ birdBody=vec3(0.48,0.50,0.56); birdWingTint=vec3(0.38,0.40,0.46); } // 鸽: 蓝灰
-   else if(bsv==6){ birdBody=vec3(0.58,0.45,0.30); birdWingTint=vec3(0.52,0.40,0.27); } // 雀群: 棕
-   else if(bsv==7){ birdBody=vec3(0.52,0.46,0.38); birdWingTint=vec3(0.42,0.38,0.32); } // 雁阵: 灰褐
-   else if(bsv==8){ birdBody=vec3(0.82,0.84,0.86); birdWingTint=vec3(0.55,0.58,0.62); } // 海鸥: 银白
-   else { birdBody=vec3(0.94,0.58,0.62); birdWingTint=vec3(0.92,0.56,0.62); }           // 火烈鸟: 粉红
+   // === per-species 身体色 (翅膀色在贴图里, 禁止再乘深色tint) ===
+   vec3 birdBody;
+   if(bsv==0){ birdBody=vec3(0.72,0.54,0.36); }      // 麻雀: 暖棕
+   else if(bsv==1){ birdBody=vec3(0.32,0.38,0.55); } // 燕: 钢蓝(禁止近黑)
+   else if(bsv==2){ birdBody=vec3(0.58,0.42,0.26); } // 鹰: 棕
+   else if(bsv==3){ birdBody=vec3(0.64,0.56,0.44); } // 雁: 灰褐
+   else if(bsv==4){ birdBody=vec3(0.90,0.90,0.88); } // 鹤: 白
+   else if(bsv==5){ birdBody=vec3(0.62,0.64,0.70); } // 鸽: 蓝灰
+   else if(bsv==6){ birdBody=vec3(0.74,0.56,0.38); } // 雀群
+   else if(bsv==7){ birdBody=vec3(0.64,0.56,0.44); } // 雁阵
+   else if(bsv==8){ birdBody=vec3(0.90,0.91,0.93); } // 海鸥: 银白
+   else { birdBody=vec3(0.95,0.62,0.66); }           // 火烈鸟: 粉
 
    if(utag < 2.0){
     // === 翅膀: 采样物种atlas贴图 — 单对大翅, 形状由贴图alpha雕刻 (#7912) ===
-    // utag: [0,1)=内段→贴图u∈[0,0.5) | [1,2)=外段→贴图u∈[0.5,1)
     float wingFu = clamp(utag * 0.5, 0.0, 0.999);
     vec2 wingUV = vec2(wingFu, vUV.y);
     vec4 tc = vec4(1.0);
@@ -2549,21 +2536,13 @@ void main(){
     if(a < 0.005) discard;
     vec3 col;
     if(vAtlasColor != 0){
-     // 默认模式: 贴图(近灰度形状+羽纹) × 物种色
-     col = tc.rgb * birdWingTint * 1.75;
-     // 翅尖深色: 鹰/雁/鹤/海鸥翼尖黑(辨识特征), 其余轻压
-     float tipDark = smoothstep(0.55, 1.0, wingFu);
-     if(bsv==2||bsv==3||bsv==4||bsv==7||bsv==8) col = mix(col, col*0.30, tipDark*0.85);
-     else col = mix(col, col*0.55, tipDark*0.45);
-     // 翅根提亮(肩羽)
-     col *= (0.80 + 0.30 * smoothstep(0.25, 0.0, wingFu));
+     // 贴图已含物种羽色; 禁止 tc.rgb * 深色tint (那会把翅膀乘成黑块)
+     col = tc.rgb;
     } else {
-     // 自定义颜色模式: 贴图亮度调制用户色
      float texLum = dot(tc.rgb, vec3(0.299,0.587,0.114));
-     col = vColor.rgb * (0.35 + texLum * 0.85);
+     col = vColor.rgb * (0.45 + texLum * 0.70);
     }
-    // PBR鸟羽: 低频法线, 低金属, 中高光
-    col = pbrShadeMesh(col, wingUV, vSeed, 45.0, 0.7, 0.55, 0.0, 0.25);
+    col = pbrShadeMesh(col, wingUV, vSeed, 35.0, 0.45, 0.55, 0.0, 0.20);
     fragColor = vec4(col*a, a);
     return;
    } else if(utag < 3.0){

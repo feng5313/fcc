@@ -72,8 +72,12 @@ static constexpr int TEX_INSECT_COUNT = 10;
 
 // Worley噪音纹理 (用于炫彩蝶流光UV动画)
 static constexpr int TEX_WORLEY_FLOW = 158;
+// 6张内嵌蝴蝶PNG原图, 由atlas打包 (不预拼mega-texture)
+// 0 swallow_hind 1 swallow_fore 2 pierid_hind 3 pierid_fore 4 monarch_hind 5 monarch_fore
+static constexpr int TEX_WING_PNG_BASE = 159;
+static constexpr int TEX_WING_PNG_COUNT = 6;
 
-static constexpr int TEX_COUNT   = 159;
+static constexpr int TEX_COUNT   = 165;
 
 // 真实植物名称表 (用于UI显示和测试)
 struct VariantName { const char* cn; const char* en; };

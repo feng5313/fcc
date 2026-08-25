@@ -8,6 +8,7 @@
 // ============================================================================
 #include "procedural_textures.h"
 #include "noise_engine.h"
+#include "log.h"
 #include <cmath>
 #include <algorithm>
 #include <cstring>
@@ -24,6 +25,8 @@
 extern "C" {
 extern unsigned char* stbi_load_from_memory(const unsigned char* buffer, int len,
     int* x, int* y, int* channels_in_file, int desired_channels);
+extern int stbi_info_from_memory(const unsigned char* buffer, int len,
+    int* x, int* y, int* comp);
 extern void stbi_image_free(void* retval_from_stbi_load);
 }
 
@@ -413,96 +416,76 @@ static void colorJitter(float& r, float& g, float& b, const NP& np, int variant,
 }
 
 // ============================================================================
-// v30: Mega-texture — 6张翅膀PNG原样(不缩放不旋转)拼入256x512
-// Shelf packing: 按高度降序排列
-// 翅根水平翻转到贴图左侧(u=0=翅根), PNG顶部翻转到贴图顶部(v大)
+// 内嵌蝴蝶PNG: 各自原尺寸解码, 由atlas打包 (不预拼mega-texture)
+// 水平翻转: 翅根PNG右 → 贴图左 (u=0=翅根)
+// 垂直翻转: PNG顶 y=0 → Texture 顶; Texture y=0 = PNG底 (与旧mega blit一致)
 // ============================================================================
+#if HAS_INSECT_WING_PNG
 struct EmbeddedWing {
     const unsigned char* data;
     size_t size;
 };
 
-#if HAS_INSECT_WING_PNG
-// 翅膀区域在mega-texture中的UV矩形 (256x512贴图, bottom-to-top)
-// 布局(y从底部0开始):
-//   Shelf0 y=[0,170): swallow_hind(117x170@0,0) + swallow_fore(124x120@117,0)
-//   Shelf1 y=[170,285): monarch_hind(128x115@0,170) + pierid_hind(128x109@128,170)
-//   Shelf2 y=[285,385): monarch_fore(128x100@0,285) + pierid_fore(128x80@128,285)
-#define MEGA_W 256.0f
-#define MEGA_H 512.0f
-// swallow
-#define SW_FORE_U0 (117.0f/MEGA_W), (0.0f/MEGA_H)
-#define SW_FORE_U1 (241.0f/MEGA_W), (120.0f/MEGA_H)
-#define SW_HIND_U0 (0.0f/MEGA_W),   (0.0f/MEGA_H)
-#define SW_HIND_U1 (117.0f/MEGA_W), (170.0f/MEGA_H)
-// monarch
-#define MO_FORE_U0 (0.0f/MEGA_W),   (285.0f/MEGA_H)
-#define MO_FORE_U1 (128.0f/MEGA_W), (385.0f/MEGA_H)
-#define MO_HIND_U0 (0.0f/MEGA_W),   (170.0f/MEGA_H)
-#define MO_HIND_U1 (128.0f/MEGA_W), (285.0f/MEGA_H)
-// pierid
-#define PI_FORE_U0 (128.0f/MEGA_W), (285.0f/MEGA_H)
-#define PI_FORE_U1 (256.0f/MEGA_W), (365.0f/MEGA_H)
-#define PI_HIND_U0 (128.0f/MEGA_W), (170.0f/MEGA_H)
-#define PI_HIND_U1 (256.0f/MEGA_W), (279.0f/MEGA_H)
-
-struct WingBlitInfo {
-    const unsigned char* data;
-    size_t size;
-    int dstX, dstY; // 目标位置(texture坐标, y从底部)
+static const EmbeddedWing kEmbeddedWings[6] = {
+    {insect_wing_swallow_hind_data,  insect_wing_swallow_hind_size},
+    {insect_wing_swallow_fore_data,  insect_wing_swallow_fore_size},
+    {insect_wing_pierid_hind_data,   insect_wing_pierid_hind_size},
+    {insect_wing_pierid_fore_data,   insect_wing_pierid_fore_size},
+    {insect_wing_monarch_hind_data,  insect_wing_monarch_hind_size},
+    {insect_wing_monarch_fore_data,  insect_wing_monarch_fore_size},
 };
 
-static Texture generateWingMegaTexture() {
-    const int sz_w = 256, sz_h = 512;
-    Texture t = makeTex(sz_w, sz_h);
+bool getEmbeddedInsectWingSize(int wingId, int* w, int* h) {
+    if (wingId < 0 || wingId > 5) return false;
+    const EmbeddedWing& e = kEmbeddedWings[wingId];
+    if (!e.data || e.size < 8) return false;
+    int pw = 0, ph = 0, pc = 0;
+    if (!stbi_info_from_memory(e.data, (int)e.size, &pw, &ph, &pc)) return false;
+    if (pw <= 0 || ph <= 0) return false;
+    if (w) *w = pw;
+    if (h) *h = ph;
+    return true;
+}
 
-    // 6张翅膀的blit信息 (原样拷贝, 不缩放)
-    WingBlitInfo wings[6] = {
-        {insect_wing_swallow_hind_data,  insect_wing_swallow_hind_size,  0,   0  },
-        {insect_wing_swallow_fore_data,  insect_wing_swallow_fore_size,  117, 0  },
-        {insect_wing_monarch_hind_data,  insect_wing_monarch_hind_size,  0,   170},
-        {insect_wing_pierid_hind_data,   insect_wing_pierid_hind_size,   128, 170},
-        {insect_wing_monarch_fore_data,  insect_wing_monarch_fore_size,  0,   285},
-        {insect_wing_pierid_fore_data,   insect_wing_pierid_fore_size,   128, 285},
-    };
-
-    for(int wi = 0; wi < 6; wi++) {
-        int pw, ph, pc;
-        unsigned char* px = stbi_load_from_memory(wings[wi].data, (int)wings[wi].size,
-                                                   &pw, &ph, &pc, 4);
-        if(!px) continue;
-        int dx0 = wings[wi].dstX;
-        int dy0 = wings[wi].dstY;
-        // 原样拷贝(不缩放), 水平翻转(翅根PNG右→贴图左=u0=翅根)
-        // 垂直翻转(PNG顶sy=0→Texture顶dy=dy0+ph-1)
-        for(int y = 0; y < ph; y++) {
-            int dstY = dy0 + (ph - 1 - y);
-            if(dstY < 0 || dstY >= sz_h) continue;
-            for(int x = 0; x < pw; x++) {
-                int dstX = dx0 + (pw - 1 - x);
-                if(dstX < 0 || dstX >= sz_w) continue;
-                const unsigned char* sp = px + (y * pw + x) * 4;
-                uint8_t* dp = t.pixel(dstX, dstY);
-                dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
-            }
+Texture loadEmbeddedInsectWing(int wingId) {
+    Texture empty;
+    if (wingId < 0 || wingId > 5) return empty;
+    const EmbeddedWing& e = kEmbeddedWings[wingId];
+    if (!e.data || e.size < 8) return empty;
+    int pw = 0, ph = 0, pc = 0;
+    unsigned char* px = stbi_load_from_memory(e.data, (int)e.size, &pw, &ph, &pc, 4);
+    if (!px || pw <= 0 || ph <= 0) return empty;
+    Texture t = makeTex(pw, ph);
+    for (int y = 0; y < ph; y++) {
+        int dstY = ph - 1 - y;
+        for (int x = 0; x < pw; x++) {
+            int dstX = pw - 1 - x;
+            const unsigned char* sp = px + (y * pw + x) * 4;
+            uint8_t* dp = t.pixel(dstX, dstY);
+            dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
         }
-        stbi_image_free(px);
     }
+    stbi_image_free(px);
+    dbgPrint("[ptex] insect wing png id=%d %dx%d (native, no mega)\n", wingId, pw, ph);
     return t;
 }
+#else
+bool getEmbeddedInsectWingSize(int wingId, int* w, int* h) {
+    (void)wingId;
+    if (w) *w = 0;
+    if (h) *h = 0;
+    return false;
+}
+Texture loadEmbeddedInsectWing(int wingId) {
+    (void)wingId;
+    return Texture{};
+}
 #endif // HAS_INSECT_WING_PNG
-// 主生成函数
+
+// 主生成函数 (程序化昆虫; 蝴蝶PNG走 loadEmbeddedInsectWing)
 // ============================================================================
 Texture generateInsectVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
-
-    // v30: 凤蝶(1)/粉蝶(2)/斑蝶(3)使用mega-texture (6张PNG原样拼接)
-#if HAS_INSECT_WING_PNG
-    if (variant == 1 || variant == 2 || variant == 3) {
-        Texture t = generateWingMegaTexture();
-        if (t.valid()) return t;
-    }
-#endif
 
     const int sz = 128;
     Texture t = makeTex(sz, sz);

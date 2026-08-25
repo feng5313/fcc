@@ -555,6 +555,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
       break;
     case ParticleType::Insect:
       g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
+      g_particleTextures->ensureSlots(TEX_WING_PNG_BASE, TEX_WING_PNG_COUNT);
       // #1599/#7658: perlin改为异步请求 — cache缺失时后台worker生成(不卡主线程~2s),
       // 就绪前 getPerlinNormalTex()=0, shader采样得0, flush时自动上传GPU+cache自愈 (#7658删除worley)
       g_particleTextures->requestPerlinNormalTexAsync();
@@ -3221,6 +3222,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       break;
     case ParticleType::Insect:
       g_particleTextures->ensureSlots(TEX_INSECT_BASE, TEX_INSECT_COUNT);
+      g_particleTextures->ensureSlots(TEX_WING_PNG_BASE, TEX_WING_PNG_COUNT);
       // #1599/#7658: 异步请求perlin (防首次cache缺失卡3秒, 见applyTypeDefaults同款注释)
       g_particleTextures->requestPerlinNormalTexAsync();
       break;
@@ -4317,6 +4319,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     break;
   case 16:
     g_particleTextures->ensureSlotsSync(TEX_INSECT_BASE, TEX_INSECT_COUNT);
+    g_particleTextures->ensureSlotsSync(TEX_WING_PNG_BASE, TEX_WING_PNG_COUNT);
     g_particleTextures->ensureSlotsSync(TEX_WORLEY_FLOW, 1);
     break;
   }

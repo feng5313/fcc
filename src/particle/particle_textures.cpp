@@ -163,7 +163,7 @@ void getInsectClassicColor(int variantIndex, float& hue, float& sat, float& lit)
     // 读取昆虫默认颜色
     auto& ic = particles::InsectConfigManager::instance().get(variantIndex);
     // color_enabled=false → hue=-1 哨兵 → GPU使用贴图原始色(vAtlasColor=1)
-    // 这对凤蝶/粉蝶/斑蝶(variant 1/2/3)尤其关键: 它们共用mega-texture, 需要直通模式
+    // 凤蝶/粉蝶/斑蝶走内嵌PNG原图, 需要直通模式
     if (!ic.colorEnabled) {
         hue = -1.0f; sat = 1.0f; lit = 1.0f; return;
     }
@@ -414,11 +414,19 @@ static void initSlotDims() {
     s_slotDims[TEX_CRACK] = {128, 128};
     // PERLIN: 噪声纹理, 保持256x256
     s_slotDims[TEX_PERLIN] = {256, 256};
-    // 昆虫翅膀: variant 0(闪蝶)/2(粉蝶)/3(斑蝶)/8(炫彩蝶)共用variant 1(凤蝶mega-texture)
+    // 昆虫翅膀: 蝴蝶PNG各自原尺寸进atlas (TEX_WING_PNG_BASE); 程序化昆虫128x128
+    bool anyWingPng = false;
+    for (int k = 0; k < TEX_WING_PNG_COUNT; k++) {
+        int ww = 0, hh = 0;
+        if (ptex::getEmbeddedInsectWingSize(k, &ww, &hh) && ww > 0 && hh > 0) {
+            anyWingPng = true;
+            s_slotDims[TEX_WING_PNG_BASE + k] = {ww, hh};
+        }
+    }
     for (int i = 0; i < TEX_INSECT_COUNT; i++) {
-        if (i == 0 || i == 2 || i == 3 || i == 8) continue; // 共用凤蝶mega-texture
-        if (i == 1) s_slotDims[TEX_INSECT_BASE + i] = {256, 512}; // 蝴蝶mega-texture
-        else s_slotDims[TEX_INSECT_BASE + i] = {128, 128}; // 程序化昆虫
+        bool usesPng = (i == 0 || i == 1 || i == 2 || i == 3 || i == 8);
+        if (usesPng && anyWingPng) continue; // shader从TEX_WING_PNG_BASE采样
+        s_slotDims[TEX_INSECT_BASE + i] = {128, 128};
     }
     // Worley噪音纹理: 供炫彩蝶流光UV动画采样
     s_slotDims[TEX_WORLEY_FLOW] = {128, 128};
@@ -557,13 +565,16 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     case TEX_CRACK: { ptex::CrackParams cp; cp.width=128; cp.height=128; out=ptex::generateCrack(cp); return; }
     case TEX_PERLIN: out=ptex::generatePerlin(256,256,baseSeed,4.0f,5); return;
     }
-    // === 10种昆虫 (148-157) ===
+    // === 10种昆虫 (148-157) + 6张蝴蝶PNG原图 (159-164) ===
     if (slot >= TEX_INSECT_BASE && slot < TEX_INSECT_BASE + TEX_INSECT_COUNT) {
-        // variant 0(闪蝶)/2(粉蝶)/3(斑蝶)/8(炫彩蝶)共用凤蝶mega-texture(slot 149)
-        // shader中已重定向采样到slot 149, 这些slot不生成纹理
         int vi = slot - TEX_INSECT_BASE;
-        if (vi == 0 || vi == 2 || vi == 3 || vi == 8) { return; }
+        bool usesPng = (vi == 0 || vi == 1 || vi == 2 || vi == 3 || vi == 8);
+        int ww = 0, hh = 0;
+        if (usesPng && ptex::getEmbeddedInsectWingSize(0, &ww, &hh) && ww > 0) return;
         out = ptex::generateInsectVariant(vi, baseSeed); return;
+    }
+    if (slot >= TEX_WING_PNG_BASE && slot < TEX_WING_PNG_BASE + TEX_WING_PNG_COUNT) {
+        out = ptex::loadEmbeddedInsectWing(slot - TEX_WING_PNG_BASE); return;
     }
     // === Worley流光噪音纹理 ===
     if (slot == TEX_WORLEY_FLOW) {
@@ -883,8 +894,15 @@ void ParticleTextureManager::generateAll() {
     { ptex::FrostedGlassParams fp; fp.width=128; fp.height=128; textures[TEX_FROST]=ptex::generateFrostedGlass(fp); }
     { ptex::CrackParams cp; cp.width=128; cp.height=128; textures[TEX_CRACK]=ptex::generateCrack(cp); }
     textures[TEX_PERLIN]=ptex::generatePerlin(256,256,42,4.0f,5);
-    // === 10种昆虫 (TEX_INSECT_BASE) ===
-    for(int i=0;i<TEX_INSECT_COUNT;i++) textures[TEX_INSECT_BASE+i]=ptex::generateInsectVariant(i,baseSeed);
+    // === 10种昆虫 (TEX_INSECT_BASE) + 6张蝴蝶PNG原图 ===
+    for(int i=0;i<TEX_INSECT_COUNT;i++) {
+        bool usesPng = (i == 0 || i == 1 || i == 2 || i == 3 || i == 8);
+        int ww = 0, hh = 0;
+        if (usesPng && ptex::getEmbeddedInsectWingSize(0, &ww, &hh) && ww > 0) continue;
+        textures[TEX_INSECT_BASE+i]=ptex::generateInsectVariant(i,baseSeed);
+    }
+    for(int k=0;k<TEX_WING_PNG_COUNT;k++)
+        textures[TEX_WING_PNG_BASE+k]=ptex::loadEmbeddedInsectWing(k);
     // === Worley流光噪音纹理 ===
     textures[TEX_WORLEY_FLOW]=ptex::generateWorleyFlow(128,128);
     dbgPrint("[ptex] generateAll: all textures generated, building atlas...\n"); fflush(stderr);
@@ -1009,7 +1027,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 7; // v7: #7931 光点提亮白热核+光斑替换喷溅(橙红光晕)
+static const uint32_t CACHE_VERSION = 10; // v10: 蝴蝶PNG各自进atlas, 不再预拼mega-texture
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

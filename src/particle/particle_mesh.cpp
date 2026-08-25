@@ -1149,17 +1149,17 @@ ParticleMesh generateInsectMesh(int variant) {
 
 // ============================================================================
 // #1679 generateBirdMesh — 飞鸟模型 (原萤火虫槽位改为飞鸟)
-// 结构: 身体纺锤(截面管) + 头颈锥+喙 + 尾羽扇面片 + 前后翅面片×2侧
+// 结构: 细纺锤身体 + 颈锥+头球+3D喙锥 + 尾羽扇 + 宽松大翅包络(形状由贴图alpha雕)
 //
 // 坐标系 (生成时, 与昆虫同构, 之后统一交换到渲染坐标系):
 //   X=左右(翅展), Y=身体纵轴(+Y=头), Z=上下(背)
 // 交换后(渲染): X=翅展, Y=背(上), Z=身体纵轴(头=-Z)
 //
-// UV编码 (u区间区分部件, VS/FS按区间路由):
-//   [0,1)=前翅 (v: 0=后缘 1=前缘; 贴图 TEX_FLY_BASE+variant)
-//   [1,2)=后翅
+// UV编码 (u区间区分部件, VS/FS按区间路由 — 不可改区间):
+//   [0,1)=翅内段 (v: 0=后缘 1=前缘; 贴图 TEX_FLY_BASE+variant)
+//   [1,2)=翅外段
 //   [2,3)=尾羽 (程序化着色)
-//   [3,4)=头颈+喙
+//   [3,4)=头颈+喙  (3.1颈 / 3.5头 / 3.8-3.9喙)
 //   [4,5)=身体 (v: 沿身体 0=头端 1=尾端)
 // ============================================================================
 ParticleMesh generateBirdMesh() {
@@ -1182,83 +1182,81 @@ ParticleMesh generateBirdMesh() {
         pushTri(base, base+2, base+3);
     };
 
-    // === 尺寸 (单位mesh空间, VS乘size) ===
-    const float bodyLen = 0.30f;   // 身体长
-    const float bodyR   = 0.075f;  // 身体最大半径 (胸)
-    const float headR   = 0.052f;  // 头半径
-    const float neckLen = 0.13f;   // 颈长 (#R3 0.06→0.13: 球头没脖子→明显颈部)
-    const float beakLen = 0.055f;  // 喙长
-    const float tailLen = 0.16f;   // 尾羽长
-    const float tailW   = 0.11f;   // 尾羽半宽
-    const float foreLen = 0.52f;   // 翅长 (单侧全翅, #7912单对大翅)
-    const float foreWid = 0.20f;   // 翅弦宽(最大)
+    // 细身 + 大翅: 俯视必须是展翅鸟, 不是香肠团
+    const float bodyLen = 0.28f;
+    const float bodyR   = 0.042f;  // 旧 0.075: 身体过肥盖住翅膀
+    const float headR   = 0.036f;
+    const float neckLen = 0.10f;
+    const float beakLen = 0.070f;
+    const float tailLen = 0.20f;
+    const float wingLen = 0.90f;   // 单侧, 旧 0.52
+    const float chordMax= 0.38f;   // 宽松包络, 物种翅形由贴图 alpha 雕刻
+    const int seg = 16;
+    const int sides = 16;
 
-    const int seg = 14;    // 身体环数 (#R3 10→14: 平滑)
-    const int sides = 14;  // 截面边数 (#R3 8→14: 消多边形棱角)
-
-    // === 身体: 纺锤截面管 (头端+bodyLen → 尾端0; Y=纵轴) ===
-    // 半径profile: 胸部最粗, 向头/尾收窄
     auto bodyRadius = [&](float t) -> float {
-        // t: 0=头端, 1=尾端
-        // 前段(胸)粗 → 尾端锥收 (尾端留0.35半径: 尾根衔接不断开)
-        if (t < 0.35f) return bodyR * (0.80f + 0.20f * sinf(t / 0.35f * 1.5708f));
-        return bodyR * (1.0f - 0.65f * powf((t - 0.35f) / 0.65f, 1.5f));
+        // t: 0=头端 1=尾端. 胸最粗, 头/尾收成流线
+        if (t < 0.22f) {
+            float k = t / 0.22f;
+            return bodyR * (0.62f + 0.38f * sinf(k * 1.5708f));
+        }
+        if (t < 0.42f) return bodyR;
+        float k = (t - 0.42f) / 0.58f;
+        return bodyR * (1.0f - 0.72f * k * k);
     };
+
+    // === 身体纺锤: 背腹略扁 (Z*0.72) 成鸟体椭圆截面 ===
     for (int j = 0; j < seg; j++) {
         float t0 = (float)j / seg, t1 = (float)(j + 1) / seg;
-        float y0 = bodyLen * (1.0f - t0);   // 头端Y=bodyLen
+        float y0 = bodyLen * (1.0f - t0);
         float y1 = bodyLen * (1.0f - t1);
         float r0 = bodyRadius(t0), r1 = bodyRadius(t1);
         for (int i = 0; i < sides; i++) {
             float a0 = (float)i / sides * 6.28318f;
             float a1 = (float)(i + 1) / sides * 6.28318f;
             float ca0=cosf(a0),sa0=sinf(a0),ca1=cosf(a1),sa1=sinf(a1);
-            // #R3 UV: u=4+环向角度(0..0.95) — FS柱面明暗用; v=体轴
+            const float flatZ = 0.72f;
             float u0 = 4.0f + (float)i / sides * 0.95f;
             float u1 = 4.0f + (float)(i + 1) / sides * 0.95f;
             addQuad(
-                r0*ca0, y0, r0*sa0*0.85f, u0, t0,
-                r1*ca0, y1, r1*sa0*0.85f, u0, t1,
-                r1*ca1, y1, r1*sa1*0.85f, u1, t1,
-                r0*ca1, y0, r0*sa1*0.85f, u1, t0,
+                r0*ca0, y0, r0*sa0*flatZ, u0, t0,
+                r1*ca0, y1, r1*sa0*flatZ, u0, t1,
+                r1*ca1, y1, r1*sa1*flatZ, u1, t1,
+                r0*ca1, y0, r0*sa1*flatZ, u1, t0,
                 ca0, 0, sa0
             );
         }
     }
 
-    // === 头颈: 颈锥2段(8边) + 头球(5环) + 喙锥 ===
+    // === 头颈: 4段颈锥 + 头球 + 3D喙锥 ===
     {
-        // 颈: 从身体头端到头球 — 2段锥形平滑颈 (#R3: 明显脖子)
-        float neckY0 = bodyLen;                 // 身体头端
-        float headCY = neckY0 + neckLen;        // 头球心
-        const int nSides = 8;
-        // 颈2段: 根粗(0.75×胸半径)→中(0.68)→头(0.85×headR)
-        for (int s = 0; s < 2; s++) {
-            float f0 = s * 0.5f, f1 = (s + 1) * 0.5f;   // 段参数0..1
-            float rBot = bodyRadius(0.02f) * (0.75f - 0.07f * f0);
-            float rTop = bodyRadius(0.02f) * (0.75f - 0.07f * f1);
-            float yB = neckY0 + neckLen * f0 * 0.92f;
-            float yT = neckY0 + neckLen * f1 * 0.92f;
-            // 末段顶端衔接头球下缘
-            if (s == 1) { rTop = headR * 0.82f; yT = headCY - headR * 0.35f; }
-            float vB = 0.0f + f0 * 0.35f, vT = 0.0f + f1 * 0.35f;
+        float neckY0 = bodyLen;
+        float headCY = neckY0 + neckLen;
+        const int nSides = 10;
+        for (int s = 0; s < 4; s++) {
+            float f0 = s * 0.25f, f1 = (s + 1) * 0.25f;
+            float rBot = bodyRadius(0.02f) * (0.78f - 0.10f * f0);
+            float rTop = bodyRadius(0.02f) * (0.78f - 0.10f * f1);
+            float yB = neckY0 + neckLen * f0 * 0.90f;
+            float yT = neckY0 + neckLen * f1 * 0.90f;
+            if (s == 3) { rTop = headR * 0.78f; yT = headCY - headR * 0.40f; }
+            float vB = f0 * 0.35f, vT = f1 * 0.35f;
             for (int i = 0; i < nSides; i++) {
                 float a0 = (float)i / nSides * 6.28318f;
                 float a1 = (float)(i + 1) / nSides * 6.28318f;
                 float ca0=cosf(a0),sa0=sinf(a0),ca1=cosf(a1),sa1=sinf(a1);
                 addQuad(
-                    rBot*ca0, yB, rBot*sa0*0.8f, 3.1f, vB,
-                    rTop*ca0, yT, rTop*sa0*0.8f, 3.1f, vT,
-                    rTop*ca1, yT, rTop*sa1*0.8f, 3.1f, vT,
-                    rBot*ca1, yB, rBot*sa1*0.8f, 3.1f, vB,
-                    ca0, 0.3f, sa0
+                    rBot*ca0, yB, rBot*sa0*0.78f, 3.1f, vB,
+                    rTop*ca0, yT, rTop*sa0*0.78f, 3.1f, vT,
+                    rTop*ca1, yT, rTop*sa1*0.78f, 3.1f, vT,
+                    rBot*ca1, yB, rBot*sa1*0.78f, 3.1f, vB,
+                    ca0, 0.35f, sa0
                 );
             }
         }
-        // 头球: 5环 (#R3 3→5环: 圆润)
-        const int hBands = 5, hSlices = 10;
+        const int hBands = 6, hSlices = 12;
         for (int band = 0; band < hBands; band++) {
-            float ph0 = -1.0f + 2.0f * band / hBands;       // -1..1
+            float ph0 = -1.0f + 2.0f * band / hBands;
             float ph1 = -1.0f + 2.0f * (band + 1) / hBands;
             float y0 = headCY + headR * ph0, y1 = headCY + headR * ph1;
             float r0 = headR * sqrtf(std::max(0.0f, 1.0f - ph0*ph0));
@@ -1272,66 +1270,94 @@ ParticleMesh generateBirdMesh() {
                     r1*cosf(a0), y1, r1*sinf(a0), 3.5f, v0,
                     r1*cosf(a1), y1, r1*sinf(a1), 3.5f, v0,
                     r0*cosf(a1), y0, r0*sinf(a1), 3.5f, v0,
-                    cosf(a0), 0.5f, sinf(a0)
+                    cosf(a0), ph0 * 0.5f + 0.5f, sinf(a0)
                 );
             }
         }
-        // 喙: 双面小三角面片 (头前方+Y)
+        // 喙: 6边锥, 指向 +Y (头前方)
         {
-            uint16_t base0 = (uint16_t)m.vertices.size();
-            float by = headCY + headR * 0.1f;
-            // 喙三角形: 根(头前) → 尖(+Y)
-            m.vertices.push_back({-headR*0.35f, by, 0, 3.8f, 0.2f, 0, 0, 1});
-            m.vertices.push_back({ headR*0.35f, by, 0, 3.8f, 0.2f, 0, 0, 1});
-            m.vertices.push_back({ 0, by + beakLen, 0, 3.9f, 0.5f, 0, 0, 1});
-            pushTri(base0, base0+1, base0+2);
+            const int bSides = 6;
+            float by = headCY + headR * 0.18f;
+            float br = headR * 0.32f;
+            float tipY = by + beakLen;
+            for (int i = 0; i < bSides; i++) {
+                float a0 = (float)i / bSides * 6.28318f;
+                float a1 = (float)(i + 1) / bSides * 6.28318f;
+                uint16_t b0 = (uint16_t)m.vertices.size();
+                m.vertices.push_back({br*cosf(a0), by, br*sinf(a0)*0.55f, 3.82f, 0.15f, 0, 0.45f, 1});
+                m.vertices.push_back({br*cosf(a1), by, br*sinf(a1)*0.55f, 3.82f, 0.15f, 0, 0.45f, 1});
+                m.vertices.push_back({0.0f, tipY, 0.0f, 3.88f, 0.55f, 0, 0.45f, 1});
+                pushTri(b0, b0 + 1, b0 + 2);
+            }
         }
     }
 
-    // === 尾羽: 扇形面片 (尾根嵌入身体内部: 消除分离缝) ===
+    // === 尾羽: 7根扇形面片 (根藏进身体, UV 铺满 [2.05,2.95]) ===
     {
-        float tailY = bodyLen * 0.10f;
-        float tailRootW = bodyR * 0.62f;   // 尾根宽<尾端身体半径(藏在身体内)
-        uint16_t base0 = (uint16_t)m.vertices.size();
-        m.vertices.push_back({-tailRootW, tailY, 0, 2.05f, 0.0f, 0, 0, 1});
-        m.vertices.push_back({+tailRootW, tailY, 0, 2.95f, 0.0f, 0, 0, 1});
-        m.vertices.push_back({+tailW, tailY - tailLen, 0, 2.95f, 1.0f, 0, 0, 1});
-        m.vertices.push_back({-tailW, tailY - tailLen, 0, 2.05f, 1.0f, 0, 0, 1});
-        pushTri(base0, base0+1, base0+2);
-        pushTri(base0, base0+2, base0+3);
+        const int nFeather = 7;
+        float tailY = bodyLen * 0.08f;
+        float rootW = bodyR * 0.55f;
+        for (int f = 0; f < nFeather; f++) {
+            float t0 = (float)f / nFeather;
+            float t1 = (float)(f + 1) / nFeather;
+            float x0 = mixf(-rootW, rootW, (t0 + t1) * 0.5f);
+            float spread = 0.16f;
+            float xL = mixf(-spread, spread, t0);
+            float xR = mixf(-spread, spread, t1);
+            float u0 = 2.05f + t0 * 0.90f;
+            float u1 = 2.05f + t1 * 0.90f;
+            float zLift = 0.004f * (float)(3 - std::abs(f - 3)); // 中央微抬, 避共面
+            addQuad(
+                x0 - rootW * 0.12f, tailY, zLift, u0, 0.0f,
+                x0 + rootW * 0.12f, tailY, zLift, u1, 0.0f,
+                xR, tailY - tailLen, zLift, u1, 1.0f,
+                xL, tailY - tailLen, zLift, u0, 1.0f,
+                0, 0, 1
+            );
+        }
     }
-    // === 翅膀: 单对大翅×2侧, 每侧6列 (内段3列+外段3列, 关节列重合) ===
-    // #7912: 飞鸟不是昆虫 — 删除后翅; 翅形由贴图alpha雕刻(非矩形)
+
+    // === 翅膀: 宽松包络 × 两侧, 10列供柔性扇动; 形状由贴图 alpha 雕 ===
+    // 包络必须盖住最宽物种(鹰指翅), 燕/海鸥的尖形靠 alpha 丢掉多余
     {
-        const float rootY = bodyLen * 0.70f;   // 翅根附着(胸段)
-        const float wingL = foreLen;           // 全翅长(单侧)
-        // 6列: {翅长比例fx, 半弦宽比例hw, u_tag} — 弦宽渐变+前缘后掠
-        struct WingCol { float fx; float hw; float utag; };
-        const WingCol cols[6] = {
-            { 0.00f, 0.58f, 0.04f },   // 翅根(窄, 肩羽)
-            { 0.20f, 1.00f, 0.36f },   // 内段中(腕关节前最宽)
-            { 0.45f, 0.86f, 0.98f },   // 关节(内段末, 贴图u≈0.49)
-            { 0.45f, 0.86f, 1.00f },   // 关节(外段首, 贴图u=0.50)
-            { 0.75f, 0.60f, 1.52f },   // 外段中(初级飞羽)
-            { 1.00f, 0.14f, 1.96f },   // 翅尖(收窄, 细节由贴图alpha)
+        const float rootY = bodyLen * 0.68f;
+        struct WingSt { float fx; float hw; float utag; float sweep; };
+        const WingSt cols[11] = {
+            { 0.00f, 0.58f, 0.03f,  0.00f },
+            { 0.12f, 0.82f, 0.24f, -0.01f },
+            { 0.26f, 1.00f, 0.48f, -0.02f },
+            { 0.40f, 0.96f, 0.74f, -0.04f },
+            { 0.50f, 0.90f, 0.97f, -0.05f }, // 内段腕
+            { 0.50f, 0.90f, 1.03f, -0.05f }, // 外段腕
+            { 0.62f, 0.84f, 1.26f, -0.08f },
+            { 0.74f, 0.74f, 1.48f, -0.12f },
+            { 0.86f, 0.62f, 1.70f, -0.16f },
+            { 0.94f, 0.52f, 1.86f, -0.20f },
+            { 1.00f, 0.42f, 1.97f, -0.24f }, // 尖仍宽, 鹰指缝不被 mesh 裁掉
         };
         for (int side = 0; side < 2; side++) {
             float dirX = (side == 0) ? -1.0f : 1.0f;
-            for (int q = 0; q < 5; q++) {
-                const WingCol& c0 = cols[q];
-                const WingCol& c1 = cols[q + 1];
-                float x0 = dirX * (bodyR * 0.8f + c0.fx * wingL);
-                float x1 = dirX * (bodyR * 0.8f + c1.fx * wingL);
-                float w0 = c0.hw * foreWid * 0.5f;
-                float w1 = c1.hw * foreWid * 0.5f;
-                // 前缘后掠: 翅尖向尾侧(-Y)倾 — 生成系+Y=头
-                float sw0 = -c0.fx * 0.12f;
-                float sw1 = -c1.fx * 0.12f;
+            for (int q = 0; q < 10; q++) {
+                const WingSt& c0 = cols[q];
+                const WingSt& c1 = cols[q + 1];
+                float x0 = dirX * (bodyR * 0.70f + c0.fx * wingLen);
+                float x1 = dirX * (bodyR * 0.70f + c1.fx * wingLen);
+                float w0 = c0.hw * chordMax * 0.5f;
+                float w1 = c1.hw * chordMax * 0.5f;
+                float yLead0 = rootY + c0.sweep + w0;
+                float yTrail0= rootY + c0.sweep - w0;
+                float yLead1 = rootY + c1.sweep + w1;
+                float yTrail1= rootY + c1.sweep - w1;
+                // 微弯度: 弦中凸起, 俯视仍是展翅, 侧视不是薄纸
+                float cam0 = 0.018f, cam1 = 0.018f;
+                float dih0 = 0.012f * c0.fx; // 轻微上反角
+                float dih1 = 0.012f * c1.fx;
                 uint16_t b = (uint16_t)m.vertices.size();
-                m.vertices.push_back({x0, rootY + sw0 - w0, 0.0f, c0.utag, 0.0f, 0, 0, 1});
-                m.vertices.push_back({x1, rootY + sw1 - w1, 0.0f, c1.utag, 0.0f, 0, 0, 1});
-                m.vertices.push_back({x1, rootY + sw1 + w1, 0.0f, c1.utag, 1.0f, 0, 0, 1});
-                m.vertices.push_back({x0, rootY + sw0 + w0, 0.0f, c0.utag, 1.0f, 0, 0, 1});
+                // v=0 后缘, v=1 前缘 (与贴图/FS 一致)
+                m.vertices.push_back({x0, yTrail0, dih0,          c0.utag, 0.0f, 0, 0, 1});
+                m.vertices.push_back({x1, yTrail1, dih1,          c1.utag, 0.0f, 0, 0, 1});
+                m.vertices.push_back({x1, yLead1,  dih1 + cam1,   c1.utag, 1.0f, 0, 0, 1});
+                m.vertices.push_back({x0, yLead0,  dih0 + cam0,   c0.utag, 1.0f, 0, 0, 1});
                 pushTri(b, b + 1, b + 2);
                 pushTri(b, b + 2, b + 3);
             }
@@ -1341,8 +1367,6 @@ ParticleMesh generateBirdMesh() {
     m.textureIndex = 0;
 
     // === 坐标系交换 (与昆虫一致): old(x,y,z) → new(x,z,-y) ===
-    // 生成系: X=翅展, Y=身体纵轴(+Y=头), Z=背
-    // 渲染系: X=翅展, Y=背(上), Z=身体纵轴(头=-Z 远方)
     for (auto& v : m.vertices) {
         float oldY = v.y, oldZ = v.z;
         v.y = oldZ;
@@ -1350,6 +1374,24 @@ ParticleMesh generateBirdMesh() {
         float oldNy = v.ny, oldNz = v.nz;
         v.ny = oldNz;
         v.nz = -oldNy;
+    }
+    {
+        float xmin=1e9f,xmax=-1e9f,ymin=1e9f,ymax=-1e9f,zmin=1e9f,zmax=-1e9f;
+        int wingN=0, bodyN=0, tailN=0, headN=0;
+        for (const auto& v : m.vertices) {
+            xmin=std::min(xmin,v.x); xmax=std::max(xmax,v.x);
+            ymin=std::min(ymin,v.y); ymax=std::max(ymax,v.y);
+            zmin=std::min(zmin,v.z); zmax=std::max(zmax,v.z);
+            if (v.u < 2.0f) wingN++;
+            else if (v.u < 3.0f) tailN++;
+            else if (v.u < 4.0f) headN++;
+            else bodyN++;
+        }
+        dbgPrint("[pmesh] generateBirdMesh: verts=%d idx=%d wing=%d tail=%d head=%d body=%d "
+                 "spanX=%.3f bodyZ=%.3f heightY=%.3f\n",
+                 (int)m.vertices.size(), (int)m.indices.size(),
+                 wingN, tailN, headN, bodyN,
+                 xmax - xmin, zmax - zmin, ymax - ymin);
     }
     return m;
 }
@@ -1363,7 +1405,7 @@ ParticleMesh generateBirdMesh() {
 // v4: #1679 slot5 萤火虫→飞鸟 mesh (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 7; // v7: #R3 身体环向UV+指缝加强+柱面明暗
+static const uint32_t MESH_CACHE_VERSION = 8; // v8: #1679 飞鸟mesh重写(细身+大翅包络)
 
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");

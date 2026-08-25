@@ -249,6 +249,11 @@ Texture generateFireworkVariant(int variant, uint32_t seed);
 Texture generateHailVariant(int variant, uint32_t seed);
 Texture generateInsectVariant(int variant, uint32_t seed);
 
+// 内嵌蝴蝶翅膀PNG: 各自原尺寸进atlas, 不预拼mega-texture
+// wingId: 0 swallow_hind 1 swallow_fore 2 pierid_hind 3 pierid_fore 4 monarch_hind 5 monarch_fore
+bool getEmbeddedInsectWingSize(int wingId, int* w, int* h);
+Texture loadEmbeddedInsectWing(int wingId);
+
 // Worley流光噪音纹理 (128x128, RGBA, R=F1 G=F2 B=edge A=1)
 // 用于炫彩蝶流光UV动画, 打包进atlas
 Texture generateWorleyFlow(int width, int height);

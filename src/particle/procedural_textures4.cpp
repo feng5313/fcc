@@ -4,8 +4,10 @@
 // ============================================================================
 #include "procedural_textures.h"
 #include "noise_engine.h"
+#include "log.h"
 #include <cmath>
 #include <algorithm>
+#include <vector>
 
 namespace ptex {
 
@@ -599,14 +601,16 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
 
 // ============================================================================
 // #1679 飞鸟翅膀贴图 — 10种 (原萤火虫槽位改为飞鸟; 萤火虫并入火星发光模型)
-// 贴图布局 (128×128): 单侧翅膀展开图 (与昆虫翅膀同构)
-//   u (x轴→): 0=翅根(身体附着处) → 1=翅尖
-//   v (y轴↑): 0=后缘(trailing edge) → 1=前缘(leading edge)
-//   左右翅共享同一贴图 (VS中按 x<0 镜像 UV)
-// alpha=翅膀形状(边软过渡), RGB=羽毛图案(初级飞羽/覆羽/翅斑)
-// 0雀 1燕 2鹰 3雁 4鹤 5鸽 6雀群雀 7雁群雁 8海鸥 9火烈鸟
+// 贴图布局 (256×256): 单侧完全展开翅膀 (与昆虫翅膀同构, 左右翅共享, VS按 x<0 镜像)
+//   u (x轴→): 0=翅根(肩) → 1=翼尖
+//   v (y轴↑): 0=后缘(trailing) → 1=前缘(leading)
+//
+// FS 约定 (不可违反): col = tc.rgb * birdWingTint * 1.75
+//   贴图必须是高反照率近灰度羽纹, 物种色由 shader tint 提供。
+//   旧实现把覆羽/飞羽画成 V=0.12~0.32 的深色, 再乘 tint → 黑黢黢一团。
+// alpha = 不透明翅形(内部≈1, 仅边缘软), RGB = 亮羽纹(不透明像素亮度地板 0.68)
+// 0雀 1燕 2鹰 3雁 4鹤 5鸽 6雀群 7雁阵 8海鸥 9火烈鸟
 // ============================================================================
-// 本文件局部helper (textures5的static版本不可跨TU复用)
 static float bwMixf(float a, float b, float t) { return a * (1.0f - t) + b * t; }
 static float bwSmooth(float a, float b, float x) {
     float t = clamp01((x - a) / (b - a + 1e-6f));
@@ -625,222 +629,247 @@ static void bwHsv2rgb(float h, float s, float v, float& r, float& g, float& b) {
     else if (hp < 5) { r=x+m; g=m; b=c+m; }
     else { r=c+m; g=m; b=x+m; }
 }
+static float bwSegDist(float px, float py, float ax, float ay, float bx, float by) {
+    float dx = bx - ax, dy = by - ay;
+    float l2 = dx * dx + dy * dy + 1e-8f;
+    float t = clamp01(((px - ax) * dx + (py - ay) * dy) / l2);
+    float ex = px - (ax + t * dx), ey = py - (ay + t * dy);
+    return sqrtf(ex * ex + ey * ey);
+}
 
-// ============================================================================
-// #1679 R4 飞鸟翅膀贴图 — 彻底重写: 完全展开的鸟翅+真实羽毛解剖
-// 贴图 (#7925): 必须是明确的完全展开的翅膀 — 占满贴图整幅
-//   u (x→): 0=翅根(肩) → 1=翼指尖 | v (y↑): 0=后缘 → 1=前缘
-// 解剖分层 (真实鸟翼):
-//   前缘带: 小覆羽(细密横排) | 中带: 大覆羽(羽端锯齿线)
-//   后缘: 次级飞羽(u<0.5, 长羽) + 初级飞羽(u>0.45, 翼指扇形张开+V缝)
-// 每根飞羽: 羽轴亮线 + 羽枝斜纹 + 羽缝暗线 + 羽根暗
-// 0雀 1燕 2鹰 3雁 4鹤 5鸽 6雀群 7雁阵 8海鸥 9火烈鸟
-// ============================================================================
 Texture generateBirdWingVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
-    const int sz = 256; // #R4 128→256: 羽毛纹理细节
+    const int sz = 256;
     Texture t = makeTex(sz, sz);
     PerlinNoise2D perlin(seed + variant * 97u + 11u);
     PerlinNoise2D perlin2(seed + variant * 53u + 29u);
 
-    // ---- per-species: 弦宽profile(u向) + 后掠 + 羽数 ----
-    struct BirdWing {
-        float chord0, chord1, chord2; // u=0/0.45/1处弦宽(占贴图v高度比例)
-        float spanX;   // 前缘后掠(v偏移)
-        float trailUp; // 初级区后缘上收(翼指三角)
-        int   primN;   // 初级飞羽数
-        int   secN;    // 次级飞羽数
-        float slit;    // 指缝深度
+    // 轮廓参数: 占满画幅的展开翅; 初级飞羽是独立羽片(不是在色块上挖缝)
+    struct WingSh {
+        float cRoot, cWrist, cTip, sweep, trailLift, wristU;
+        int primN, secN;
+        float slitGap; // 羽片间隙
     };
-    const BirdWing W[10] = {
-        //0雀: 短圆, 浅指缝
-        {0.66f, 0.74f, 0.30f, 0.02f, 0.10f, 9, 8, 0.45f},
-        //1燕: 镰刀, 长尖+深缝
-        {0.52f, 0.50f, 0.14f, -0.16f, 0.30f, 9, 7, 0.85f},
-        //2鹰: 宽阔, 深指缝
-        {0.62f, 0.82f, 0.52f, -0.06f, 0.14f, 7, 9, 0.90f},
-        //3雁: 桨形
-        {0.64f, 0.70f, 0.30f, -0.03f, 0.12f, 9, 9, 0.40f},
-        //4鹤: 长直
-        {0.60f, 0.66f, 0.24f, -0.05f, 0.14f, 10, 9, 0.50f},
-        //5鸽: 圆翅
-        {0.66f, 0.78f, 0.34f, 0.00f, 0.08f, 9, 8, 0.30f},
-        //6雀群
-        {0.62f, 0.70f, 0.28f, 0.02f, 0.10f, 9, 8, 0.45f},
-        //7雁阵
-        {0.64f, 0.70f, 0.30f, -0.03f, 0.12f, 9, 9, 0.40f},
-        //8海鸥: 长窄
-        {0.56f, 0.60f, 0.22f, -0.08f, 0.20f, 10, 8, 0.65f},
-        //9火烈鸟: 宽
-        {0.64f, 0.76f, 0.36f, -0.04f, 0.12f, 10, 9, 0.50f},
+    const WingSh S[10] = {
+        {0.82f, 0.90f, 0.48f,  0.03f, 0.06f, 0.46f,  9, 8, 0.22f}, //0 雀 短圆
+        {0.62f, 0.58f, 0.16f, -0.20f, 0.34f, 0.40f,  9, 7, 0.55f}, //1 燕 镰刀
+        {0.84f, 0.94f, 0.70f, -0.04f, 0.08f, 0.48f,  7, 9, 0.70f}, //2 鹰 宽指
+        {0.80f, 0.86f, 0.40f, -0.03f, 0.10f, 0.47f,  9, 9, 0.28f}, //3 雁 桨
+        {0.72f, 0.76f, 0.26f, -0.05f, 0.14f, 0.47f, 10, 9, 0.38f}, //4 鹤 长直
+        {0.84f, 0.92f, 0.50f,  0.00f, 0.05f, 0.47f,  9, 8, 0.18f}, //5 鸽 圆
+        {0.82f, 0.90f, 0.48f,  0.03f, 0.06f, 0.46f,  9, 8, 0.22f}, //6 雀群
+        {0.80f, 0.86f, 0.40f, -0.03f, 0.10f, 0.47f,  9, 9, 0.28f}, //7 雁阵
+        {0.68f, 0.72f, 0.22f, -0.13f, 0.22f, 0.45f, 10, 8, 0.48f}, //8 海鸥
+        {0.82f, 0.90f, 0.44f, -0.03f, 0.08f, 0.47f, 10, 9, 0.32f}, //9 火烈鸟
     };
-    const BirdWing& w = W[variant];
+    const WingSh& s = S[variant];
 
-    // ---- per-species 配色: 覆羽/次级飞羽/初级飞羽 ----
-    struct BirdCol {
-        float coH, coS, coV;
-        float seH, seS, seV;
-        float prH, prS, prV;
-        float spotK;  // 翅斑(大覆羽带白斑)
+    // 物种色: 贴图自带羽色 (V≥0.48, 禁止画成黑羽). shader 不再乘深色 tint
+    struct Pal { float cH,cS,cV, sH,sS,sV, pH,pS,pV, barK; };
+    const Pal P[10] = {
+        { 32.f,0.58f,0.78f,  28.f,0.52f,0.62f,  24.f,0.50f,0.52f, 0.85f }, //雀 暖棕+翅斑
+        {212.f,0.42f,0.62f, 218.f,0.40f,0.52f, 222.f,0.38f,0.48f, 0.20f }, //燕 钢蓝(不是黑)
+        { 30.f,0.55f,0.70f,  26.f,0.52f,0.58f,  20.f,0.55f,0.50f, 0.35f }, //鹰  mottled棕
+        { 36.f,0.28f,0.72f,  32.f,0.30f,0.60f,  28.f,0.35f,0.52f, 0.40f }, //雁 灰褐
+        { 40.f,0.06f,0.94f,  40.f,0.05f,0.88f, 230.f,0.12f,0.48f, 0.08f }, //鹤 白+青灰初级
+        {210.f,0.18f,0.78f, 215.f,0.20f,0.64f, 218.f,0.22f,0.52f, 0.95f }, //鸽 蓝灰双黑条
+        { 32.f,0.58f,0.78f,  28.f,0.52f,0.62f,  24.f,0.50f,0.52f, 0.85f },
+        { 36.f,0.28f,0.72f,  32.f,0.30f,0.60f,  28.f,0.35f,0.52f, 0.40f },
+        {210.f,0.08f,0.94f, 208.f,0.10f,0.86f, 220.f,0.20f,0.48f, 0.15f }, //海鸥 银白+灰尖
+        {348.f,0.48f,0.92f, 350.f,0.52f,0.82f, 265.f,0.18f,0.50f, 0.20f }, //火烈鸟 粉+灰初级
     };
-    const BirdCol C[10] = {
-        { 32.0f,0.50f,0.62f,  28.0f,0.45f,0.44f, 24.0f,0.42f,0.32f, 0.55f }, //0雀
-        {215.0f,0.32f,0.26f, 220.0f,0.38f,0.16f, 225.0f,0.42f,0.12f, 0.12f }, //1燕
-        { 30.0f,0.50f,0.46f,  26.0f,0.45f,0.34f, 20.0f,0.48f,0.22f, 0.30f }, //2鹰
-        { 36.0f,0.22f,0.58f,  33.0f,0.26f,0.46f, 28.0f,0.32f,0.30f, 0.50f }, //3雁
-        { 42.0f,0.06f,0.90f, 40.0f,0.06f,0.84f, 232.0f,0.08f,0.15f, 0.08f }, //4鹤(黑初级)
-        {216.0f,0.16f,0.64f, 218.0f,0.20f,0.50f, 220.0f,0.26f,0.36f, 0.70f }, //5鸽(双黑条)
-        { 32.0f,0.46f,0.66f,  28.0f,0.42f,0.48f, 24.0f,0.40f,0.34f, 0.50f }, //6雀群
-        { 36.0f,0.22f,0.58f,  33.0f,0.26f,0.46f, 28.0f,0.32f,0.30f, 0.50f }, //7雁阵
-        {212.0f,0.08f,0.84f, 210.0f,0.08f,0.78f, 218.0f,0.10f,0.13f, 0.18f }, //8海鸥
-        {345.0f,0.50f,0.82f, 350.0f,0.55f,0.74f, 262.0f,0.15f,0.13f, 0.25f }, //9火烈鸟
+    const Pal& pal = P[variant];
+
+    auto edges = [&](float u, float& lead, float& trail) {
+        lead = 0.96f + s.sweep * u * u;
+        lead -= 0.10f * bwSmooth(0.14f, 0.0f, u);
+        float chord;
+        if (u < s.wristU) chord = bwMixf(s.cRoot, s.cWrist, bwSmooth(0.0f, s.wristU, u));
+        else {
+            float tt = (u - s.wristU) / std::max(1.0f - s.wristU, 0.01f);
+            tt = tt * tt * (3.0f - 2.0f * tt);
+            chord = bwMixf(s.cWrist, s.cTip, tt);
+        }
+        trail = lead - chord;
+        if (u > s.wristU) {
+            float tt = (u - s.wristU) / std::max(1.0f - s.wristU, 0.01f);
+            trail += s.trailLift * tt * tt;
+        }
+        trail += 0.08f * bwSmooth(0.12f, 0.0f, u);
     };
-    const BirdCol& c = C[variant];
+
+    int opaqueN = 0;
+    double sumR = 0, sumG = 0, sumB = 0, minL = 1.0;
 
     for (int py = 0; py < sz; py++) {
         for (int px = 0; px < sz; px++) {
-            float u = (float)px / (float)(sz - 1);       // 0=翅根 1=翼尖
-            float v = 1.0f - (float)py / (float)(sz - 1); // 0=后缘 1=前缘
-            float n1 = perlin.noise(u * 7.0f, v * 7.0f) * 0.5f + 0.5f;
-            float n2 = perlin2.noise(u * 18.0f, v * 18.0f) * 0.5f + 0.5f;
+            float u = (float)px / (float)(sz - 1);
+            float v = 1.0f - (float)py / (float)(sz - 1);
+            float n1 = perlin.noise(u * 8.0f, v * 8.0f) * 0.5f + 0.5f;
+            float n2 = perlin2.noise(u * 20.0f, v * 20.0f) * 0.5f + 0.5f;
 
-            // ============ 轮廓: 完全展开翅 (占满v 0.05..0.95) ============
-            // 前缘: 平直+后掠; 翅根处圆肩下延
-            float leadY = 0.95f + w.spanX * u * u;
-            // 弦宽: 根→腕(0.45最宽)→翼尖收
-            float chord;
-            if (u < 0.45f) {
-                float tt = u / 0.45f;
-                chord = bwMixf(w.chord0, w.chord1, tt * tt * (3 - 2 * tt));
-            } else {
-                float tt = (u - 0.45f) / 0.55f;
-                chord = bwMixf(w.chord1, w.chord2, tt * tt);
+            float lead, trail;
+            edges(u, lead, trail);
+            float span = std::max(lead - trail, 0.01f);
+            float depthPos = (v - trail) / span; // 0后缘 1前缘
+            float chordPos = (lead - v) / span;  // 0前缘 1后缘
+
+            // 覆羽包络
+            float env = bwSmooth(0.0f, 0.012f, lead - v) * bwSmooth(0.0f, 0.024f, v - trail);
+            env *= bwSmooth(0.0f, 0.016f, u) * bwSmooth(0.0f, 0.010f, 1.0f - u);
+            float covertEnd = 0.40f + 0.03f * sinf(u * 26.0f);
+            float covert = env * bwSmooth(covertEnd + 0.04f, covertEnd - 0.02f, chordPos);
+
+            // 次级飞羽: 腕内侧, 平行羽片
+            float secMask = 0.0f;
+            if (u < s.wristU + 0.06f && env > 0.01f && chordPos > covertEnd * 0.85f) {
+                float fu = u / std::max(s.wristU, 0.01f);
+                float fId = fu * (float)s.secN;
+                float fFrac = fId - floorf(fId);
+                float half = 0.38f;
+                float d = fabsf(fFrac - 0.5f) / half;
+                secMask = env * (1.0f - bwSmooth(0.72f, 1.0f, d));
             }
-            // 翅根圆肩: u<0.12处前缘下弯(肩羽圆)
-            leadY -= 0.14f * bwSmooth(0.12f, 0.0f, u);
-            // 后缘: 基准=leadY-chord; 初级区(u>0.45)上收成翼指三角
-            float trailY = leadY - chord;
-            if (u > 0.45f) {
-                float tt = (u - 0.45f) / 0.55f;
-                trailY += w.trailUp * tt * tt * 0.9f;
+
+            // 初级飞羽: 从腕向外扇的独立羽片
+            float primMask = 0.0f;
+            float primShaft = 0.0f;
+            float wristLead, wristTrail, tipLead, tipTrail;
+            edges(s.wristU, wristLead, wristTrail);
+            edges(0.98f, tipLead, tipTrail);
+            if (u > s.wristU * 0.88f) {
+                float vRoot = bwMixf(wristTrail, wristLead, 0.42f);
+                for (int i = 0; i < s.primN; i++) {
+                    float ft = ((float)i + 0.5f) / (float)s.primN;
+                    float u0 = s.wristU * 0.90f;
+                    float v0 = vRoot + (ft - 0.5f) * (wristLead - wristTrail) * 0.18f;
+                    float u1 = 0.985f;
+                    float v1 = bwMixf(tipLead, tipTrail, 0.12f + 0.78f * ft);
+                    float hw = (0.034f + 0.010f * (1.0f - ft)) * (1.0f - s.slitGap * 0.35f);
+                    float d = bwSegDist(u, v, u0, v0, u1, v1);
+                    float along = 0.0f;
+                    {
+                        float dx = u1 - u0, dy = v1 - v0;
+                        along = clamp01(((u - u0) * dx + (v - v0) * dy) / (dx * dx + dy * dy + 1e-8f));
+                    }
+                    float w = hw * (0.70f + 0.45f * along); // 羽根略窄, 羽端略宽
+                    float m = 1.0f - bwSmooth(w, w * 1.35f, d);
+                    if (m > primMask) {
+                        primMask = m;
+                        primShaft = 1.0f - bwSmooth(0.0f, w * 0.35f, d);
+                    }
+                }
             }
-            // 翅根后缘圆弧(腋圆)
-            trailY += 0.10f * bwSmooth(0.10f, 0.0f, u);
 
-            // alpha: 前缘锐利 / 后缘羽软
-            float shape = bwSmooth(0.0f, 0.02f, leadY - v)
-                        * bwSmooth(0.0f, 0.07f, v - trailY);
-            shape *= bwSmooth(0.0f, 0.03f, u);
-            shape *= bwSmooth(0.0f, 0.02f, 1.0f - u);
+            float shape = std::max(covert, std::max(secMask, primMask));
+            if (shape <= 0.02f) continue;
 
-            // ============ 翼指: 初级飞羽扇形张开V缝 ============
-            float primZone = bwSmooth(0.45f, 0.62f, u);
-            if (primZone > 0.01f && shape > 0.01f) {
-                float fu = (u - 0.45f) / 0.55f;               // 0..1
-                // 羽编号沿后缘: 每根羽的"缝隙线"从覆羽端点向外斜伸到后缘
-                float fId = fu * (float)w.primN;
-                float fFrac = fId - floorf(fId);               // 0..1 羽内
-                // 缝隙线: fFrac≈0处; 从后缘向内切, 深度随u(越靠翼尖越深)
-                float seamDist = fabsf(fFrac - 0.0f);
-                seamDist = std::min(seamDist, fabsf(seamDist - 1.0f));
-                float seamLine = 1.0f - bwSmooth(0.0f, 0.08f, seamDist);
-                // 切入深度: 后缘到前缘方向的深度比例(0.55=切过半弦)
-                float cutDepth = w.slit * (0.35f + 0.65f * fu);
-                float depthPos = (v - trailY) / std::max(leadY - trailY, 0.01f); // 0后缘→1前缘
-                float cut = seamLine * bwSmooth(cutDepth, cutDepth * 0.35f, depthPos);
-                shape *= (1.0f - cut * 0.97f);
-            }
-            if (shape <= 0.01f) continue;
+            float cr,cg,cb, sr,sg,sb, pr,pg,pb;
+            bwHsv2rgb(pal.cH, pal.cS, pal.cV, cr,cg,cb);
+            bwHsv2rgb(pal.sH, pal.sS, pal.sV, sr,sg,sb);
+            bwHsv2rgb(pal.pH, pal.pS, pal.pV, pr,pg,pb);
 
-            // ============ 羽毛分层 ============
             float r, g, b;
-            float cr, cg, cb, srr, sgg, sbb, prr, pgg, pbb;
-            bwHsv2rgb(c.coH, c.coS, c.coV, cr, cg, cb);
-            bwHsv2rgb(c.seH, c.seS, c.seV, srr, sgg, sbb);
-            bwHsv2rgb(c.prH, c.prS, c.prV, prr, pgg, pbb);
-
-            // 归一化弦位: 0=前缘 1=后缘
-            float chordPos = (leadY - v) / std::max(chord, 0.01f);
-            // 大覆羽羽端线(锯齿波动): chordPos≈0.45
-            float covertTip = 0.45f + 0.05f * sinf(u * 32.0f + n1 * 2.5f)
-                             + 0.02f * sinf(u * 70.0f);
-
-            if (chordPos < covertTip) {
-                // === 覆羽区: 小覆羽(前1/3)+大覆羽 ===
-                bool isSmall = chordPos < covertTip * 0.45f;
-                // 排羽: 沿u横排
-                float rows = isSmall ? 13.0f : 8.0f;
-                float rowF = fmodf(u * rows, 1.0f); if (rowF < 0) rowF += 1.0f;
-                float rowSeam = 1.0f - bwSmooth(0.0f, 0.14f, fabsf(rowF - 0.5f) * 2.0f);
-                r = cr; g = cg; b = cb;
-                if (!isSmall) {
-                    // 大覆羽: 深一档+端部暗线
-                    r = bwMixf(cr, srr, 0.30f); g = bwMixf(cg, sgg, 0.30f); b = bwMixf(cb, sbb, 0.30f);
-                    float tipDark = bwSmooth(0.04f, 0.0f, fabsf(chordPos - covertTip));
-                    r *= 1.0f - tipDark * 0.28f; g *= 1.0f - tipDark * 0.28f; b *= 1.0f - tipDark * 0.28f;
-                }
-                // 排羽缝
-                r *= 0.86f + 0.14f * rowSeam; g *= 0.86f + 0.14f * rowSeam; b *= 0.86f + 0.14f * rowSeam;
-                // 前缘羽缘亮线
-                float edge = bwSmooth(0.06f, 0.0f, chordPos);
-                r = bwMixf(r, 0.94f, edge * 0.55f);
-                g = bwMixf(g, 0.92f, edge * 0.55f);
-                b = bwMixf(b, 0.86f, edge * 0.55f);
-                // 翅斑: 大覆羽区白斑(沿u中段)
-                if (!isSmall) {
-                    float spot = bwSmooth(0.20f, 0.35f, u) * (1.0f - bwSmooth(0.55f, 0.68f, u))
-                               * bwSmooth(0.05f, 0.15f, chordPos) * c.spotK;
-                    r = bwMixf(r, 0.96f, spot * 0.8f);
-                    g = bwMixf(g, 0.96f, spot * 0.8f);
-                    b = bwMixf(b, 0.93f, spot * 0.8f);
-                }
+            if (primMask >= covert && primMask >= secMask) {
+                r = pr; g = pg; b = pb;
+                r = bwMixf(r, 0.96f, primShaft * 0.35f);
+                g = bwMixf(g, 0.93f, primShaft * 0.35f);
+                b = bwMixf(b, 0.86f, primShaft * 0.35f);
+                float barb = 0.5f + 0.5f * sinf(chordPos * 36.0f + u * 20.0f + n2 * 3.0f);
+                r *= 0.92f + 0.08f * barb; g *= 0.92f + 0.08f * barb; b *= 0.92f + 0.08f * barb;
+            } else if (secMask > covert) {
+                r = sr; g = sg; b = sb;
+                float fu = u / std::max(s.wristU, 0.01f);
+                float fFrac = fu * (float)s.secN; fFrac -= floorf(fFrac);
+                float shaft = 1.0f - bwSmooth(0.0f, 0.12f, fabsf(fFrac - 0.5f) * 2.0f);
+                r = bwMixf(r, 0.94f, shaft * 0.30f);
+                g = bwMixf(g, 0.91f, shaft * 0.30f);
+                b = bwMixf(b, 0.84f, shaft * 0.30f);
             } else {
-                // === 飞羽区: 次级(u<0.5)/初级(u>0.45) ===
-                bool isPrim = (u > 0.45f);
-                float fn = isPrim ? (float)w.primN : (float)w.secN;
-                float fu = isPrim ? (u - 0.45f) / 0.55f : u / 0.50f;
-                // 羽轴方向: 从覆羽端(翅内侧)向外后缘伸展
-                // 每根羽的横向位置: 羽轴向翅尖方向逐根偏移
-                float fId = fu * fn * 0.92f;
-                // 羽内横向坐标: 沿弦向(v向)羽轴是斜线 — 用 chordPos+fu 组合相位
-                float phase = fmodf(fId + (1.0f - chordPos) * 0.10f, 1.0f); if (phase < 0) phase += 1.0f;
-                float shaftDist = fabsf(phase - 0.5f) * 2.0f;  // 0=羽轴 1=羽缝
-                // 羽轴亮线
-                float shaft = 1.0f - bwSmooth(0.0f, 0.09f, shaftDist);
-                // 羽枝斜纹: 垂直羽轴(近似沿弦向), 频率沿羽长
-                float barb = 0.5f + 0.5f * sinf(shaftDist * 26.0f + fu * 24.0f + n2 * 4.0f);
-                // 羽缝
-                float seam = bwSmooth(0.72f, 0.92f, shaftDist);
-                if (isPrim) { r = prr; g = pgg; b = pbb; }
-                else { r = srr; g = sgg; b = sbb; }
-                // 羽轴: 骨白色亮线
-                r = bwMixf(r, 0.85f, shaft * 0.45f);
-                g = bwMixf(g, 0.82f, shaft * 0.45f);
-                b = bwMixf(b, 0.74f, shaft * 0.45f);
-                // 羽枝
-                r *= 0.90f + 0.10f * barb; g *= 0.90f + 0.10f * barb; b *= 0.90f + 0.10f * barb;
-                // 羽缝暗
-                r *= 1.0f - seam * 0.32f; g *= 1.0f - seam * 0.32f; b *= 1.0f - seam * 0.32f;
-                // 羽根(覆羽下)暗
-                float rootD = bwSmooth(0.10f, 0.0f, chordPos - covertTip);
-                r *= 1.0f - rootD * 0.30f; g *= 1.0f - rootD * 0.30f; b *= 1.0f - rootD * 0.30f;
+                r = cr; g = cg; b = cb;
+                bool small = chordPos < covertEnd * 0.42f;
+                float rows = small ? 14.0f : 8.0f;
+                float rowF = fmodf(u * rows + n1 * 0.12f, 1.0f); if (rowF < 0) rowF += 1.0f;
+                float seam = bwSmooth(0.40f, 0.50f, fabsf(rowF - 0.5f) * 2.0f);
+                r *= 1.0f - seam * 0.14f; g *= 1.0f - seam * 0.14f; b *= 1.0f - seam * 0.14f;
+                float edge = bwSmooth(0.07f, 0.0f, chordPos);
+                r = bwMixf(r, 0.95f, edge * 0.40f);
+                g = bwMixf(g, 0.93f, edge * 0.40f);
+                b = bwMixf(b, 0.88f, edge * 0.40f);
+                if (!small && pal.barK > 0.2f) {
+                    float bar = bwSmooth(0.22f, 0.32f, u) * (1.0f - bwSmooth(0.50f, 0.62f, u));
+                    r = bwMixf(r, 0.96f, bar * pal.barK * 0.75f);
+                    g = bwMixf(g, 0.94f, bar * pal.barK * 0.75f);
+                    b = bwMixf(b, 0.88f, bar * pal.barK * 0.70f);
+                    if (variant == 5) {
+                        float d1 = fabsf(u - 0.36f), d2 = fabsf(u - 0.48f);
+                        float band = bwSmooth(0.032f, 0.010f, std::min(d1, d2));
+                        r = bwMixf(r, 0.22f, band * 0.75f);
+                        g = bwMixf(g, 0.22f, band * 0.75f);
+                        b = bwMixf(b, 0.26f, band * 0.75f);
+                    }
+                }
+                r *= 0.96f + 0.08f * (n2 - 0.5f);
+                g *= 0.96f + 0.08f * (n2 - 0.5f);
+                b *= 0.96f + 0.08f * (n2 - 0.5f);
             }
 
-            // 绒感noise
-            r *= 0.91f + 0.09f * n2; g *= 0.91f + 0.09f * n2; b *= 0.91f + 0.09f * n2;
-            // 翅根肩羽暗
-            float shoulder = 1.0f - bwSmooth(0.08f, 0.25f, u);
-            r *= 1.0f - shoulder * 0.16f; g *= 1.0f - shoulder * 0.16f; b *= 1.0f - shoulder * 0.16f;
+            float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+            if (lum < 0.42f) {
+                float sc = 0.42f / std::max(lum, 0.01f);
+                r *= sc; g *= sc; b *= sc;
+            }
 
             uint8_t* p = &t.data[(py * sz + px) * 4];
             p[0] = (uint8_t)(clamp01(r) * 255.0f);
             p[1] = (uint8_t)(clamp01(g) * 255.0f);
             p[2] = (uint8_t)(clamp01(b) * 255.0f);
             p[3] = (uint8_t)(clamp01(shape) * 255.0f);
+            if (p[3] > 16) {
+                opaqueN++;
+                sumR += r; sumG += g; sumB += b;
+                float L = 0.299f * r + 0.587f * g + 0.114f * b;
+                if (L < minL) minL = L;
+            }
         }
     }
+
+    // 透明像素填入邻域RGB, 避免 mipmap 把黑边滤进翅膀
+    {
+        std::vector<uint8_t> copy = t.data;
+        for (int pass = 0; pass < 6; pass++) {
+            copy = t.data;
+            for (int y = 0; y < sz; y++) {
+                for (int x = 0; x < sz; x++) {
+                    uint8_t* p = &t.data[(y * sz + x) * 4];
+                    if (p[3] > 8) continue;
+                    int sr=0, sg=0, sb=0, n=0;
+                    for (int oy = -1; oy <= 1; oy++) {
+                        for (int ox = -1; ox <= 1; ox++) {
+                            int nx = x + ox, ny = y + oy;
+                            if (nx < 0 || ny < 0 || nx >= sz || ny >= sz) continue;
+                            const uint8_t* q = &copy[(ny * sz + nx) * 4];
+                            if (q[3] <= 8) continue;
+                            sr += q[0]; sg += q[1]; sb += q[2]; n++;
+                        }
+                    }
+                    if (n > 0) {
+                        p[0] = (uint8_t)(sr / n);
+                        p[1] = (uint8_t)(sg / n);
+                        p[2] = (uint8_t)(sb / n);
+                    }
+                }
+            }
+        }
+    }
+
+    dbgPrint("[ptex] bird wing v=%d coverage=%.1f%% avgRGB=(%.2f,%.2f,%.2f) minLum=%.3f\n",
+            variant, 100.0f * (float)opaqueN / (float)(sz * sz),
+            opaqueN ? sumR / opaqueN : 0, opaqueN ? sumG / opaqueN : 0,
+            opaqueN ? sumB / opaqueN : 0, opaqueN ? minL : 0);
     return t;
 }
+
 
 // ============================================================================
 // 烟花粒子贴图 — 硬核十字星 (白底由顶点色染色; 禁软晕叠雾)
