@@ -2198,6 +2198,22 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   bool particlePanelOpen =
       (particles::g_particleUI && particles::g_particleUI->isPanelOpen());
 
+  // #1682: 粒子面板"固定发射位置"十字星图标拖拽中 —
+  // 实时更新发射位置(双向同步面板滑条+emitter), 按住期间抑制其他左键逻辑
+  // (置于所有早退路径之前, 保证拖拽更新/释放沿任何路径都执行)
+  if (particles::g_particleUI && particles::g_particleUI->isEmitIconDragging()) {
+    bool lmbDownNow0 = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    if (lmbDownNow0 && particlePanelOpen) {
+      particles::g_particleUI->emitIconDragTo((float)cursorPos.x,
+                                              (float)cursorPos.y);
+      v.needsUpdate = true;
+      v.lmbWasDown = lmbDownNow0;
+      return; // 拖图标期间不处理图片拖拽/长按速退/单击双击/曲线
+    }
+    // 松开或面板被关闭(Esc/快捷键): 结束拖拽
+    particles::g_particleUI->emitIconEndDrag();
+  }
+
   // 桌面壁纸模式：仅允许鼠标粒子互动（水波），禁止拖拽/缩放/右键菜单/面板/信息栏
   if (desktopWallpaperIsActive()) {
     v.mouseOnImage = onImg;
@@ -2916,6 +2932,27 @@ static void processMouse(double curTime, bool wasSettingsOpen,
   }
 
   if (lmbDown && !v.lmbWasDown) {
+    // #1682/#7949: 粒子面板"固定发射位置"十字星图标 — 优先于图片拖拽/锚点拖拽
+    // (图标可能被面板遮挡 → 粒子面板矩形内的点击交给ImGui控件)
+    if (particlePanelOpen && particles::g_particleUI) {
+      bool overPanel = false;
+      float pl, pt, pr, pb;
+      particles::g_particleUI->getPanelRect(pl, pt, pr, pb);
+      if (particles::g_particleUI->isPanelRectValid() && pr > pl && pb > pt &&
+          cursorPos.x >= (long)pl && cursorPos.x <= (long)pr &&
+          cursorPos.y >= (long)pt && cursorPos.y <= (long)pb)
+        overPanel = true;
+      if (!overPanel) {
+        int hitSlot = particles::g_particleUI->emitIconHitAll(
+            (float)cursorPos.x, (float)cursorPos.y);
+        if (hitSlot >= 0) {
+          // #7949: 点击非当前slot的图标 → 自动切换到对应slot再开始拖拽
+          particles::g_particleUI->emitIconBeginDrag(hitSlot);
+          v.lmbWasDown = true;
+          return;
+        }
+      }
+    }
     // 粒子面板打开且ImGui正在捕获鼠标(Widget交互)→不启动图片拖拽
     if (particlePanelOpen && ImGui::GetIO().WantCaptureMouse) {
       v.lmbWasDown = true;

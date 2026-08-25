@@ -197,6 +197,26 @@ public:
   bool isUIVisible() const { return showUI_; }
   bool isPanelOpen() const { return showUI_; }
 
+  // === #1682: 固定发射位置十字星图标 (面板打开+固定位置模式时显示, 可拖动) ===
+  // 图标是否应显示 (面板打开 && 发射位置=固定位置 && 图片已加载)
+  bool isEmitIconVisible() const;
+  // 指定slot的图标中心屏幕坐标 (面板打开 && 该slot发射位置=固定位置)
+  // slot=-1 表示当前编辑slot; 无图标返回false
+  bool emitIconScreenPos(int slot, float &x, float &y) const;
+  // 遍历全部slot的图标, 返回命中鼠标(半径内)的slot索引; 无命中返回-1
+  // #7949: 多个粒子的十字星同时显示, 点击/拖动时自动切换对应slot
+  int emitIconHitAll(float mx, float my) const;
+  // 鼠标点是否命中图标 (半径阈值, 屏幕像素)
+  bool emitIconHitTest(float mx, float my) const;
+  // 开始拖拽指定slot的图标 (input_handler LMB按下沿命中时调用; 非当前slot自动切换)
+  void emitIconBeginDrag(int slot);
+  // 拖动图标到屏幕坐标 (换算归一化位置, 原地更新emitter+shift平移已有粒子, 双向同步滑条)
+  void emitIconDragTo(float mx, float my);
+  // 图标是否正在被拖拽 (input_handler用于抑制图片拖拽/长按/点击判定)
+  bool isEmitIconDragging() const { return emitIconDragging_; }
+  // LMB释放/面板关闭时结束拖拽
+  void emitIconEndDrag();
+
   // 面板位置（屏幕坐标）— 供 updateWindowHitRegion 使用
   void getPanelRect(float &left, float &top, float &right,
                     float &bottom) const {
@@ -460,6 +480,8 @@ private:
 
   // 跟踪面板打开/关闭状态变化（用于每次打开时重新定位）
   bool wasOpen_ = false;
+  // #1682: 固定发射位置图标拖拽状态 (input_handler按下沿置位, 释放沿清除)
+  bool emitIconDragging_ = false;
   // 打开后前N帧持续修正位置（AlwaysAutoResize需要2~3帧才收敛到真实尺寸）
   int repositionFrames_ = 0;
   // 跟踪上一帧窗口高度和底部位置（展开/折叠内容时保持底部固定，向上增长）

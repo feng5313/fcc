@@ -14,10 +14,10 @@ uniform float uFwTrail; // 烟花曳尾长度 (vfxB)
 uniform vec2 uEnvWind; // 火焰 VS 顶点风偏剪切 (全局兜底: 面板风+微风+声浪)
 uniform float uFireWindFactor; // 火焰风感度 0~1 (乘歪斜幅度)
 // #1655 per-emitter 面板风: 粒子 extra.y=emitter索引 → 该emitter的风力×风向
-// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (12×vec4=192B):
-// windEnv 是第9个vec4 → 步进192B, 不能当作紧凑vec4数组步进16B!
+// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (13×vec4=208B):
+// windEnv 是第9个vec4 → 步进208B, 不能当作紧凑vec4数组步进16B!
 // velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率); lightParams/anisoParams/normalWind=#1667
-struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind; };
+struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift; };
 layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount;
 uniform vec2 uEnvWindExt; // 全局外部风叠加 (微风+声浪, 与面板风分离)

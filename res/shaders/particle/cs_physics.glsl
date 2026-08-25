@@ -32,11 +32,11 @@ layout(std140) uniform Env {
 };
 // #1655: per-emitter 面板风场 (风力×风向/湍流随emitter独立)
 // 粒子 extra.y = 发射器索引; 越界(无归属/占位粒子)回退全局 uWindBase
-// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (12×vec4=192B):
-// windEnv 是第9个vec4 → 步进192B, 不能当作紧凑vec4数组步进16B!
+// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (13×vec4=208B):
+// windEnv 是第9个vec4 → 步进208B, 不能当作紧凑vec4数组步进16B!
 // velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率);
 // lightParams/anisoParams/normalWind = #1667 per-emitter光照/各向异性/法线+风系数
-struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind; };
+struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift; };
 layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount; // 可用风场条目数 (emitters 有效上界)
 uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
@@ -492,6 +492,19 @@ void main(){
         // 贴地水体尺寸随图片等比, 避免位置对齐后外观脱节
         if(type==14u || type==15u || (type==7u && p.extra.w > 0.5))
             size = clamp(size * viewScale, 2.0, 400.0);
+    }
+    // #7949 发射器一次性平移增量 (十字星拖动/位置滑条变化):
+    // 归属本emitter的已有粒子整体平移跟随 — 而非只在新位置重新发射。
+    // CPU端上传后立即清零, 每帧仅变化帧有非零值 (与图片拖动的viewDelta同帧不冲突)
+    {
+        int emIdSh = int(p.extra.y);
+        if(emIdSh >= 0 && emIdSh < uEmitterWindCount){
+            vec2 sh = emitters[emIdSh].emitShift.xy;
+            if(abs(sh.x) > 1e-6 || abs(sh.y) > 1e-6){
+                pos.x += sh.x;
+                pos.y += sh.y;
+            }
+        }
     }
     pos.xy += uFrameParams.zw;
 

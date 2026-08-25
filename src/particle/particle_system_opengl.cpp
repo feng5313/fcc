@@ -469,8 +469,8 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     // ---- 创建发射器SSBO ----
     glGenBuffers(1, &gpu_->emitterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
-// 预分配最大32个发射器 (每个192字节: 12×vec4, 含#1655风场+#1667光照/各向异性/法线)
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 192, nullptr, GL_DYNAMIC_DRAW);
+// 预分配最大32个发射器 (每个208字节: 13×vec4, 含#1655风场+#1667光照/各向异性/法线+#7949 emitShift)
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 208, nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 缂栬瘧Compute Shaders (璧?GL program binary cache) ----
@@ -808,10 +808,10 @@ void ParticleSystem::fillDefaultTypeVfx() {
 void ParticleSystem::uploadEmitterData() {
     if (!gpu_ || emitters_.empty()) return;
 
-// 构建发射器GPU数据 (每个发射器 12*vec4=192字节)
+// 构建发射器GPU数据 (每个发射器 13*vec4=208字节)
     // 结构: posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv,
-    //       lightParams, anisoParams, normalWind
-    // ⚠ GLSL端 struct EmitterGPU 必须与本文严格一致 (12×vec4; 勿加占位成员!)
+    //       lightParams, anisoParams, normalWind, emitShift
+    // ⚠ GLSL端 struct EmitterGPU 必须与本文严格一致 (13×vec4; 勿加占位成员!)
     struct EmitterGPUData {
         float posShape[4];     // xyz=center, w=shape
         float sizeDir[4];      // xyz=size, w=alpha
@@ -825,6 +825,7 @@ void ParticleSystem::uploadEmitterData() {
         float lightParams[4];  // #1667 per-emitter 光照: x=roll, y=pitch, z=strength, w=ambientCoef
         float anisoParams[4];  // #1667 per-emitter 各向异性: x=R, y=G, z=B, w=strength
         float normalWind[4];   // #1667 per-emitter 法线+风: x=normalMapOn, y=normalStrength, z=breeze, w=airwave
+        float emitShift[4];    // #7949 一次性平移增量: xy=shift, 已有粒子GPU端pos+=shift后CPU清零
     };
 
     std::vector<EmitterGPUData> gpuEmitters;
@@ -1018,6 +1019,13 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         g.normalWind[1] = em.normalStrength;
         g.normalWind[2] = em.breezeScale;
         g.normalWind[3] = em.airwaveScale;
+        // #7949: 一次性平移增量 (十字星拖动/位置滑条变化) — GPU应用后CPU清零
+        g.emitShift[0] = em.shiftX;
+        g.emitShift[1] = em.shiftY;
+        g.emitShift[2] = 0.0f;
+        g.emitShift[3] = 0.0f;
+        em.shiftX = 0.0f; // 本帧已打包进GPU数据, 立即清零防下帧重复平移
+        em.shiftY = 0.0f;
 
         gpuEmitters.push_back(g);
         totalEmit += emitThisFrame;

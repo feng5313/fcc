@@ -935,6 +935,129 @@ void ParticleUI::getScopeRect(float &left, float &top, float &right,
   bottom = cy + dispH * 0.5f;
 }
 
+// === #1682/#7949: 固定发射位置十字星图标 (多slot) ===
+bool ParticleUI::isEmitIconVisible() const {
+  // 显示条件: 粒子面板打开 && 图片已加载 (具体每个slot是否画由emitIconScreenPos判定)
+  return showUI_ && g_viewer.dimsLoaded;
+}
+
+// slotSettingsOrPanel: slot索引有效时读imageParticles持久化值;
+// slot==-1(当前编辑slot)读面板实时成员 (可能尚未写回)
+// g_overlay 已由 curve.h 全局声明 (extern), 此处直接使用
+static bool slotEmitPos(int slot, const ParticleSettings *&out) {
+  const auto &vec = g_overlay.imageParticles;
+  auto it = vec.find(g_overlay.currentImage);
+  if (it == vec.end() || slot < 0 || slot >= (int)it->second.size())
+    return false;
+  out = &it->second[slot];
+  return true;
+}
+
+bool ParticleUI::emitIconScreenPos(int slot, float &x, float &y) const {
+  if (!isEmitIconVisible())
+    return false;
+  // 当前编辑slot: 用面板实时值; 其他slot: 用持久化值
+  float ex, ey;
+  if (slot == currentSlot_ || slot == -1) {
+    if (emitPositionMode_ != 4)
+      return false;
+    ex = emitPosX_;
+    ey = emitPosY_;
+  } else {
+    const ParticleSettings *s = nullptr;
+    if (!slotEmitPos(slot, s) || s->emitPositionMode != 4)
+      return false;
+    ex = s->emitPosX;
+    ey = s->emitPosY;
+  }
+  float l, t, r, b;
+  getScopeRect(l, t, r, b);
+  if (r <= l || b <= t)
+    return false;
+  // 屏幕坐标: 归一化(0,0)=左上, (1,1)=右下; Y与emitter公式一致
+  x = l + ex * (r - l);
+  y = t + (1.0f - ey) * (b - t);
+  return true;
+}
+
+int ParticleUI::emitIconHitAll(float mx, float my) const {
+  if (!isEmitIconVisible())
+    return -1;
+  const auto &vec = g_overlay.imageParticles;
+  auto it = vec.find(g_overlay.currentImage);
+  int slotCount = (it == vec.end()) ? 0 : (int)it->second.size();
+  // 含currentSlot_ (可能尚未写回vec)
+  int count = (std::max)(slotCount, currentSlot_ + 1);
+  const float kHitR = 16.0f;
+  float bestD2 = kHitR * kHitR;
+  int best = -1;
+  for (int i = 0; i < count; i++) {
+    float ix, iy;
+    if (!emitIconScreenPos(i, ix, iy))
+      continue;
+    float dx = mx - ix, dy = my - iy;
+    float d2 = dx * dx + dy * dy;
+    if (d2 <= bestD2) {
+      bestD2 = d2;
+      best = i;
+    }
+  }
+  return best;
+}
+
+bool ParticleUI::emitIconHitTest(float mx, float my) const {
+  return emitIconHitAll(mx, my) >= 0;
+}
+
+void ParticleUI::emitIconBeginDrag(int slot) {
+  if (slot < 0)
+    return;
+  // #7949: 点击/拖动非当前slot的图标 → 自动切换到对应slot (与combo切换同路径)
+  if (slot != currentSlot_) {
+    auto &vec = g_overlay.imageParticles[g_overlay.currentImage];
+    if (slot < (int)vec.size() && currentSlot_ >= 0 &&
+        currentSlot_ < (int)vec.size()) {
+      vec[currentSlot_] = getSettings();
+      syncCurrentSlotEmitters();
+      currentSlot_ = slot;
+      setMembersFromSettings(vec[slot]);
+      currentPreset_ = vec[slot].preset;
+      active_ = vec[slot].active;
+      if (slot < (int)slotEmitterGroups_.size())
+        emitterIds_ = slotEmitterGroups_[slot];
+      else
+        emitterIds_.clear();
+    }
+  }
+  emitIconDragging_ = true;
+}
+
+void ParticleUI::emitIconDragTo(float mx, float my) {
+  if (!emitIconDragging_)
+    return;
+  float l, t, r, b;
+  getScopeRect(l, t, r, b);
+  if (r <= l || b <= t)
+    return;
+  // 屏幕 → 归一化 (0~1, 钳制), 与emitIconScreenPos互逆
+  emitPosX_ = std::clamp((mx - l) / (r - l), 0.0f, 1.0f);
+  emitPosY_ = std::clamp(1.0f - (my - t) / (b - t), 0.0f, 1.0f);
+  // 原地更新emitter位置 (#7949: 位置差写入一次性shift, 已有粒子GPU端实时平移跟随)
+  if (!emitterIds_.empty() && g_particleSystem) {
+    for (int id : emitterIds_) {
+      EmitterConfig &em = g_particleSystem->getEmitter(id);
+      float nx = scopeOffX_ + (emitPosX_ - 0.5f) * scopeW_;
+      float ny = scopeOffY_ + (emitPosY_ - 0.5f) * scopeH_;
+      em.shiftX += nx - em.posX;
+      em.shiftY += ny - em.posY;
+      em.posX = nx;
+      em.posY = ny;
+    }
+  }
+}
+
+void ParticleUI::emitIconEndDrag() { emitIconDragging_ = false; }
+
 void ParticleUI::updateAndRender(float dt) {
   // 延迟GPU操作: 在GL context内执行killAllParticles
   // (即使当前slot未激活也要执行)
@@ -1198,6 +1321,7 @@ void ParticleUI::renderUI() {
     lastWinH_ = 0;
     snapX_ = 0;
     snapY_ = 0;
+    emitIconDragging_ = false; // #1682: 面板关闭时复位图标拖拽
     return;
   }
 
@@ -1350,8 +1474,36 @@ void ParticleUI::renderUI() {
         _(u8"水波"), // 14=旧水花槽已合并为全图水波
         _(u8"昆虫")  // 16
     };
-    // 生成slot名称: 预设用预设名, 单粒子类型用类型名
-    auto getSlotName = [&](int idx) -> std::string {
+    // #1682: 模型分类名称查询 — 指定变体(texIdx>0)时返回该类型的模型分类名
+    // (花瓣12种, 其余带名表类型10种; 无名表类型返回nullptr → 回退类型名)
+    auto getVariantName = [](int st, int texIdx) -> const char * {
+      if (texIdx <= 0)
+        return nullptr;
+      int vi = texIdx - 1;
+      const VariantName *tbl = nullptr;
+      int cnt = 0;
+      switch ((ParticleType)st) {
+      case ParticleType::Leaf: tbl = g_leafNames; cnt = 10; break;
+      case ParticleType::Petal: tbl = g_petalNames; cnt = 12; break;
+      case ParticleType::Snow: tbl = g_snowNames; cnt = 10; break;
+      case ParticleType::Steam: tbl = g_steamNames; cnt = 10; break;
+      case ParticleType::Smoke: tbl = g_smokeNames; cnt = 10; break;
+      case ParticleType::Hail: tbl = g_hailNames; cnt = 10; break;
+      case ParticleType::Lightning: tbl = g_lightningNames; cnt = 10; break;
+      case ParticleType::Fire: tbl = g_fireNames; cnt = 10; break;
+      case ParticleType::Firework: tbl = g_fireworkNames; cnt = 10; break;
+      case ParticleType::Insect: tbl = g_insectNames; cnt = 10; break;
+      case ParticleType::Bird: tbl = g_birdNames; cnt = 10; break;
+      case ParticleType::Spark: tbl = g_sparkNames; cnt = 10; break;
+      default: return nullptr;
+      }
+      if (!tbl || vi >= cnt)
+        return nullptr;
+      return _(tbl[vi].cn);
+    };
+    // #1682: slot 基础名 — 自定义预设用预设名(用户命名, 不加后缀);
+    // 单粒子类型优先用模型分类名(如有), 否则用类型名
+    auto getSlotBaseName = [&](int idx) -> std::string {
       if (idx < 0 || idx >= slotCount)
         return _(u8"未知");
       int p = vec[idx].preset;
@@ -1363,9 +1515,31 @@ void ParticleUI::renderUI() {
       }
       // 单粒子类型: preset<0 (=-1), 基于selectedType命名
       int st = vec[idx].selectedType;
-      if (st >= 0 && st < (int)ParticleType::Count)
+      if (st >= 0 && st < (int)ParticleType::Count) {
+        // 优先使用模型分类名称 (指定了具体模型变体时)
+        const char *vn = getVariantName(st, vec[idx].paramTexIdx);
+        if (vn)
+          return vn;
         return singleTypeNames[st];
+      }
       return std::string(_(u8"自定义"));
+    };
+    // 生成slot名称: #1682 基础名 + 数字0x序号后缀 (同名基础名按出现顺序 01, 02, ...)
+    // 自定义预设名是用户命名, 保持原样不加后缀
+    auto getSlotName = [&](int idx) -> std::string {
+      std::string base = getSlotBaseName(idx);
+      if (idx < 0 || idx >= slotCount)
+        return base;
+      if (vec[idx].preset >= 100)
+        return base; // 用户命名的预设: 原样返回
+      // 统计同名基础名中本slot的出现序号 (1-based)
+      int seq = 1;
+      for (int i = 0; i < idx; i++)
+        if (getSlotBaseName(i) == base)
+          seq++;
+      char out[320];
+      snprintf(out, sizeof(out), "%s%02d", base.c_str(), seq);
+      return std::string(out);
     };
 
     if (slotCount == 0) {
@@ -1382,13 +1556,13 @@ void ParticleUI::renderUI() {
         g_overlay.save(g_overlay.currentImage);
       }
     } else {
-      // 下拉选择框 — 命名基于预设或粒子类型
+      // 下拉选择框 — #7950: 只显示粒子名, 去掉"配置 n: "前缀
       char slotLabel[256];
       // 翻译的标签 + ImGui稳定ID
       {
         char slotText[256];
-        snprintf(slotText, sizeof(slotText), _(u8"配置 %d: %s"),
-                 currentSlot_ + 1, getSlotName(currentSlot_).c_str());
+        snprintf(slotText, sizeof(slotText), "%s",
+                 getSlotName(currentSlot_).c_str());
         snprintf(slotLabel, sizeof(slotLabel), "%s###slotcombo", slotText);
       }
 
@@ -1396,8 +1570,7 @@ void ParticleUI::renderUI() {
       if (ImGui::BeginCombo(u8"##slotcombo", slotLabel)) {
         for (int i = 0; i < slotCount; i++) {
           char label[256];
-          snprintf(label, sizeof(label), _(u8"配置 %d: %s"), i + 1,
-                   getSlotName(i).c_str());
+          snprintf(label, sizeof(label), "%s", getSlotName(i).c_str());
           bool selected = (currentSlot_ == i);
           if (ImGui::Selectable(label, selected)) {
             vec[currentSlot_] = getSettings();
@@ -1867,8 +2040,14 @@ void ParticleUI::renderUI() {
             g_particleSystem) {
           for (int id : emitterIds_) {
             EmitterConfig &em = g_particleSystem->getEmitter(id);
-            em.posX = scopeOffX_ + (emitPosX_ - 0.5f) * scopeW_;
-            em.posY = scopeOffY_ + (0.5f - emitPosY_) * scopeH_;
+            // #1682: Y轴修正 — 与applyEmitterPose case4一致, 世界Y+向上
+            float nx = scopeOffX_ + (emitPosX_ - 0.5f) * scopeW_;
+            float ny = scopeOffY_ + (emitPosY_ - 0.5f) * scopeH_;
+            // #7949: 已有粒子实时跟随 — 位置差写入一次性shift(GPU平移)
+            em.shiftX += nx - em.posX;
+            em.shiftY += ny - em.posY;
+            em.posX = nx;
+            em.posY = ny;
           }
         }
       }
@@ -2768,6 +2947,56 @@ void ParticleUI::renderUI() {
   panelRectValid_ = true;
 
   ImGui::End();
+
+  // ── #1682/#7949: 固定发射位置十字星图标 — 全部固定位置slot同时显示 ──
+  // (面板关闭时renderUI早退, 不走这里)
+  if (isEmitIconVisible()) {
+    const auto &vecMap = g_overlay.imageParticles;
+    auto it = vecMap.find(g_overlay.currentImage);
+    int slotCount = (it == vecMap.end()) ? 0 : (int)it->second.size();
+    int count = (std::max)(slotCount, currentSlot_ + 1);
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    float hovX = 0, hovY = 0;
+    bool hasHover = false;
+    int hoverSlot = emitIconHitAll(ImGui::GetIO().MousePos.x,
+                                   ImGui::GetIO().MousePos.y);
+    for (int si = 0; si < count; si++) {
+      float ix, iy;
+      if (!emitIconScreenPos(si, ix, iy))
+        continue;
+      const bool isCur = (si == currentSlot_);
+      // #7949: 当前slot高亮蓝; 其他slot淡色(半透明+略小)
+      const float arm = isCur ? 12.0f : 9.0f;
+      const float diag = isCur ? 5.0f : 4.0f;
+      ImU32 col = isCur ? ImGui::GetColorU32(ImVec4(0.30f, 0.72f, 1.00f, 0.95f))
+                        : ImGui::GetColorU32(ImVec4(0.55f, 0.80f, 1.00f, 0.55f));
+      ImU32 colBg = ImGui::GetColorU32(ImVec4(0.00f, 0.00f, 0.00f, 0.45f));
+      // 拖拽中: 白色高亮 (仅当前slot可拖拽)
+      if (emitIconDragging_ && isCur)
+        col = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+      const float k = 0.70710678f; // cos45°
+      // 背景描边(黑) + 主色线, 保证任意底图可见
+      auto line = [&](float x1, float y1, float x2, float y2) {
+        dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), colBg, 5.0f);
+        dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), col, 2.5f);
+      };
+      line(ix - arm, iy, ix + arm, iy);                   // 横臂
+      line(ix, iy - arm, ix, iy + arm);                   // 竖臂
+      line(ix - diag * k, iy - diag * k, ix + diag * k, iy + diag * k);   // 45°短射线
+      line(ix - diag * k, iy + diag * k, ix + diag * k, iy - diag * k);
+      // 中心圆点
+      dl->AddCircleFilled(ImVec2(ix, iy), 3.0f, colBg);
+      dl->AddCircleFilled(ImVec2(ix, iy), 2.0f, col);
+      // 悬停/拖拽提示光圈
+      if (si == hoverSlot || (emitIconDragging_ && isCur)) {
+        dl->AddCircle(ImVec2(ix, iy), 16.0f, col, 24, 1.5f);
+        hasHover = true;
+        hovX = ix;
+        hovY = iy;
+      }
+    }
+    (void)hasHover; (void)hovX; (void)hovY;
+  }
 }
 
 bool initParticleUI(int screenW, int screenH) {
@@ -3152,7 +3381,9 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   }
   case 4: { // 固定位置
     e.posX = ox + (s.emitPosX - 0.5f) * sw;
-    e.posY = oy + (0.5f - s.emitPosY) * sh;
+    // #1682: emitPosY=1=屏幕上方 → 世界Y+向上 → (emitPosY-0.5)
+    // (旧公式(0.5-emitPosY)与Y轴相反, 导致固定位置上下镜像)
+    e.posY = oy + (s.emitPosY - 0.5f) * sh;
     e.posZ = 0;
     int st = s.selectedType;
     if (st == (int)ParticleType::Fire) {

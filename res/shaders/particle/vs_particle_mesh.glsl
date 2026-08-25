@@ -16,8 +16,8 @@ uniform vec4 uTypeAniso[17];
 uniform vec4 uTypeNormalWind[17];
 // #1667 昆虫per-emitter参数: 粒子 extra.y=发射器索引 → 该发射器的vfx/光照/各向异性/法线
 // (多昆虫发射器不再互相覆盖参数; 非昆虫类型仍用上面的per-type表)
-// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (12×vec4=192B)
-struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind; };
+// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (13×vec4=208B)
+struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift; };
 layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount; // 可用emitter条目数 (越界回退per-type表)
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
