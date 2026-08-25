@@ -604,8 +604,16 @@ void renderFire(inout vec3 rgb, inout float alpha){
     float yRoot = clamp((q.y + 1.0) * 0.5, 0.0, 1.0);
     float nW = perlin3D(vec3(q.x*2.2, q.y*1.4 - tFlick, vSeed*0.01));
     float nW2 = perlin3D(vec3(q.x*3.1+4.0, q.y*2.0 - tFlick*1.3, vSeed*0.02));
-    q.x += nW * (0.10 + 0.12*fTurb) * (0.4+0.6*yRoot) * swayMul;
-    q.y += nW2 * 0.04 * fTurb * swayMul;
+    // #7939: sv4/sv5禁横向扰动 — 窄焰体q.x抖动=尖端撕成左右双尖
+    float fadeT = clamp(vLifeRatio / 0.25, 0.0, 1.0);
+    bool narrowFire = (sv==4 || sv==5);
+    float swayFade = (narrowFire && fadeT < 1.0) ? fadeT : 1.0;
+    if(!narrowFire){
+        q.x += nW * (0.10 + 0.12*fTurb) * (0.4+0.6*yRoot) * swayMul * swayFade;
+        q.y += nW2 * 0.04 * fTurb * swayMul * swayFade;
+    } else {
+        q.y += nW2 * 0.02 * fTurb * swayMul * swayFade; // 仅纵向微颤
+    }
 
     // vFire底部无圆形边界 (#1666): 底宽封顶0.96(禁超UV外缘→圆形裁切线), 底部向内收窄,
     // 裂瓣全高作用抵消平底感; 篝火/野火/余烬/地火丛(0/3/7/9)裂瓣加强+种差微倾
@@ -637,41 +645,52 @@ void renderFire(inout vec3 rgb, inout float alpha){
 
     float n = fbm3(vec3(q.x*(2.4/max(fat,0.2)), q.y*1.8 - tFlick*(1.8+0.6*fTurb), vSeed*0.03))*0.5+0.5;
     float n2 = perlin3D(vec3(q.x*3.5, q.y*2.5 - tFlick*2.2, 9.0))*0.5+0.5;
-    float gas = mix(0.08, 1.15, pow(smoothstep(0.20, 0.72, n), 1.25)) * mix(0.50, 1.15, n2);
-    if(sv==7) gas *= mix(0.15, 1.0, smoothstep(0.35, 0.80, n2));
-    if(sv==8) gas = mix(0.35, 1.2, smoothstep(0.25, 0.65, n));
-    // #1675: 烛火(sv4)近乎实心 (稳定小焰, 噪声镂空只留轻纹理);
-    //       喷枪(sv5)芯部致密+边缘薄 (高速射流锥)
-    if(sv==4) gas = mix(0.55, 1.25, pow(smoothstep(0.15, 0.60, n), 1.1)) * mix(0.75, 1.15, n2);
-    if(sv==5) gas = mix(mix(0.45, 1.30, pow(smoothstep(0.15, 0.55, n), 1.1)),
-                        mix(0.50, 1.10, n2), clamp(xd, 0.0, 1.0));
+    float gas;
+    if(narrowFire){
+        // #7939: 完全实心 — 密度镂空是双尖/分裂根因 (纹理改在颜色阶段做)
+        gas = 1.0;
+    } else {
+        gas = mix(0.08, 1.15, pow(smoothstep(0.20, 0.72, n), 1.25)) * mix(0.50, 1.15, n2);
+        if(sv==7) gas *= mix(0.15, 1.0, smoothstep(0.35, 0.80, n2));
+        if(sv==8) gas = mix(0.35, 1.2, smoothstep(0.25, 0.65, n));
+    }
     float dens = body * gas;
     // #1675: 火焰强度→密度乘子 (0=几乎无火)
     dens *= stren;
-    // UV 圆角淡出 (几何已随风剪切, 无空域竖条)
-    // #1666: 火焰底部禁圆形边界 — 下半圆裁切线压扁(y×0.55): 底部|q.x|<0.84不受裁切,
-    // 配合 botTaper 后底部火体(半宽≤0.75)远离裁切线, 底缘由裂瓣+侧衰减自然成形
-    vec2 uvEdge = vUV * 2.0 - 1.0;
-    float uvEdgeY = (uvEdge.y < 0.0) ? uvEdge.y * 0.55 : uvEdge.y * 0.92;
-    dens *= 1.0 - smoothstep(0.92, 1.0, length(vec2(uvEdge.x, uvEdgeY)));
-    // 寿命后 1/4 淡出 (线性; 生长期改为 VS 从小变大 #1666, 不再透明淡入)
-    dens *= clamp(vLifeRatio / 0.25, 0.0, 1.0);
+    // UV 圆角淡出 — #7939: sv4/sv5禁圆形裁切 (尖端窄时圆mask先切两侧→双尖)
+    // 轮廓已由 body+tip 收口; 底部圆裁切由 botTaper/body 承担
+    if(!narrowFire){
+        vec2 uvEdge = vUV * 2.0 - 1.0;
+        float uvEdgeY = (uvEdge.y < 0.0) ? uvEdge.y * 0.55 : uvEdge.y * 0.92;
+        dens *= 1.0 - smoothstep(0.92, 1.0, length(vec2(uvEdge.x, uvEdgeY)));
+    }
+    // 寿命后 1/4 淡出
+    if(narrowFire){
+        // #7939: 仅尖端→根部收缩 — 禁 fadeT 全幅透明化(镂空放大=左右分裂)
+        dens *= 1.0 - smoothstep(fadeT, fadeT + 0.08, yN);
+        dens *= mix(0.35, 1.0, fadeT); // 整体渐暗但保持连通
+    } else {
+        dens *= fadeT;
+    }
     dens = max(dens, 0.0);
 
-    // === #1675: 焰层分离 — 内焰最亮 / 外焰较暗 (风主指示; #7936 sv4/sv5移除焰心暗核) ===
-    // #7936: 烛火/喷枪彻底禁焰心暗核 — 暗核在窄透明焰体(0.6)上任何色差/密度谷
-    // 都会被感知为"中缝劈成左右两半"(连续多轮反馈); 内焰最亮+外焰较暗双层足够,
-    // 径向亮度单调递减无任何劈裂可能
-    float outerMix = clamp((xd - 0.55) / 0.45, 0.0, 1.0);       // 0=内焰 1=外焰
-    float coreMix = 0.0;                                         // #7936: sv4/sv5恒0 (保留变量供sv8后续)
+    // === #1675: 焰层分离 — 内焰最亮 / 外焰较暗 / 焰心暗核 (根部, 仅颜色+温度) ===
+    // #7939: 暗核限根部水滴域; 禁偏移亮环/禁dens凹坑/禁圆形UV → 不可劈裂
+    float outerMix = clamp((xd - 0.55) / 0.45, 0.0, 1.0);
+    float coreMix = 0.0;
+    if(narrowFire){
+        float coreAy = clamp(1.0 - yN / 0.28, 0.0, 1.0);
+        float coreRx = 0.42 * sqrt(max(coreAy, 1e-4));
+        coreMix = 1.0 - smoothstep(coreRx * 0.55, coreRx, xd);
+        coreMix *= step(1e-4, coreAy);
+        coreMix *= smoothstep(0.10, 0.35, vLifeRatio) * fadeT;
+    }
     float tempShift = 0.0;
-    if(sv==4 || sv==5){
-        // 内焰峰值温度(+0.30), 外焰降温
-        float innerPeak = 1.0 - abs(clamp((xd - 0.38) / 0.35, -1.0, 1.0)); // xd=0.38峰值1
-        tempShift = 0.30 * innerPeak - 0.20 * outerMix;
-        dens *= mix(1.0, 0.72, outerMix);
-        // 外缘自然衰减
-        dens *= mix(1.0, 0.80, clamp((xd - 0.85) / 0.15, 0.0, 1.0));
+    if(narrowFire){
+        // #7939: 仅根部暗核(coreMix²)+外缘降温 — 禁innerWarm(xd=0冷谷=尖端双尖)
+        tempShift = -0.32 * coreMix * coreMix - 0.18 * outerMix;
+        dens *= mix(1.0, 0.78, outerMix);
+        dens *= mix(1.0, 0.85, clamp((xd - 0.90) / 0.10, 0.0, 1.0));
     }
 
     float axis = exp(-(xd*xd)*1.8);
@@ -683,20 +702,22 @@ void renderFire(inout vec3 rgb, inout float alpha){
     temp = clamp(temp + tempShift, 0.0, 0.95);
     vec3 bb = blackbodyApprox(temp);
     if(sv==4){
-        // #1675 烛火: 内焰最亮(亮黄) / 外焰较暗(橙)
+        // #1675 烛火: 内焰最亮(亮黄) / 外焰较暗(橙) / 焰心最暗(暗红芯)
         // #7917: 高温色增黄饱和 (旧(1.0,0.94,0.70)发白) — 烛焰黄 (1.0,0.78,0.24)
         bb = mix(mix(vec3(0.55,0.14,0.01), vec3(1.0,0.72,0.22), temp),
                  vec3(1.0,0.78,0.24), smoothstep(0.40, 0.85, temp));
-        // #7936: 焰心暗核移除 — bb色由温度场直接表达, 无任何中缝
+        // 焰心暗核 (#7935芯色 + #7938轴心单核; 淡出时coreMix已×fadeT²早收敛)
+        bb = mix(bb, vec3(0.85,0.45,0.10), coreMix * 0.58);
         // 外焰压暗 (较内焰暗)
         bb = mix(bb, bb * 0.62, outerMix * 0.75);
     }
     else if(sv==5){
-        // #1675 喷枪火焰: 内焰最亮(亮蓝) / 外焰较暗(中蓝)
+        // #1675 喷枪火焰: 内焰最亮(亮蓝) / 外焰较暗(中蓝) / 焰心最暗(深蓝暗核)
         // #7917: 高温色增蓝饱和 (旧(0.72,0.90,1.0)发白) — 射流亮蓝 (0.42,0.68,1.0)
         bb = mix(mix(vec3(0.04,0.12,0.70), vec3(0.22,0.52,1.0), temp),
                  vec3(0.42,0.68,1.0), smoothstep(0.45, 0.90, temp));
-        // #7936: 焰心暗核移除 — bb色由温度场直接表达, 无任何中缝
+        // 焰心暗核 (#7935芯色 + #7938轴心单核; 淡出时coreMix已×fadeT²早收敛)
+        bb = mix(bb, vec3(0.16,0.34,0.78), coreMix * 0.58);
         // 外焰压暗 (较内焰暗)
         bb = mix(bb, bb * 0.62, outerMix * 0.75);
     }
@@ -706,8 +727,8 @@ void renderFire(inout vec3 rgb, inout float alpha){
     vec3 col = bb * (1.10 + 0.90*fInt);
     // #1675: sv4/sv5 禁 col 硬clamp — 焰层渐变由bb温度场表达, clamp会压平成实心单色
     if(sv==8) col = min(col, vec3(1.10, 0.68, 0.22)); // 喷射火舌: 更高色温上限
-    else if(sv==4) col *= 0.80;                       // 烛火: 整体亮度×0.8 (风主指示)
-    else if(sv==5) col *= 0.50;                       // 喷枪: 整体亮度×0.5 (风主指示)
+    else if(sv==4) col *= 0.80 * mix(0.94, 1.0, n * 0.20); // 纹理只改色, 不动密度
+    else if(sv==5) col *= 0.50 * mix(0.96, 1.0, n2 * 0.15);
     else col = min(col, vec3(1.05, 0.72, 0.28) * (0.85+0.35*fInt));
     if(vAtlasColor==0) col = applyUserColor(col);
     rgb = col;

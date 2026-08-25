@@ -3,10 +3,11 @@ layout(std430, binding=0) readonly buffer ParticleBuffer{ float particleData[]; 
 layout(std430, binding=8) readonly buffer BbDrawIndices { uint bbIdx[]; };
 vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
 vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
-// #7917: 火焰细分网格 — 4列×12行=48单元×6顶点=288顶点 (TRIANGLES), 弧线弯曲逐顶点求值→平滑无折角
-// gl_VertexID: 0..287=火焰细分网格(仅type10走此分支), 0..3=普通quad(非火焰类型)
-// 反解: cell=vid/6 (cy=cell/4, cx=cell%4), tri=vid%6 → 角点(u,v): t0=(0,0) t1=(1,0) t2=(0,1) t3=t2 t4=t1 t5=(1,1)
-const int FIRE_COLS = 4, FIRE_ROWS = 12, FIRE_VERTS = FIRE_COLS * FIRE_ROWS * 6;
+// #7917: 火焰细分网格 — 单列×12行=12单元×6顶点=72顶点 (TRIANGLES), 弧线弯曲逐顶点求值→平滑无折角
+// gl_VertexID: 0..71=火焰细分网格(仅type10走此分支), 0..3=普通quad(非火焰类型)
+// 反解: cell=vid/6 (cy=cell, cx=0), tri=vid%6 → 角点(u,v): t0=(0,0) t1=(1,0) t2=(0,1) t3=t2 t4=t1 t5=(1,1)
+// ⚠ 禁多列: 4列共享边在sway+uvEdge下产生中缝→焰体劈成左右两半 (#7937)
+const int FIRE_COLS = 1, FIRE_ROWS = 12, FIRE_VERTS = FIRE_COLS * FIRE_ROWS * 6;
 uniform vec2 uScreenSize;
 uniform int uSkipMeshTypes;
 uniform float uTime;
@@ -99,7 +100,7 @@ void main(){
     if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==13u||type==16u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    // #7917: 火焰细分网格pass (uSkipMeshTypes==3, TRIANGLES 288顶点): 只画type10;
+    // #7917: 火焰细分网格pass (uSkipMeshTypes==3, TRIANGLES 72顶点): 只画type10;
     // 其他pass (mode 0/1/2, FAN 4顶点) 禁画火焰 — 弧线弯曲在4顶点间线性插值会折角
     if(uSkipMeshTypes==3 && type!=10u){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
@@ -156,6 +157,17 @@ void main(){
     // (非火焰类型粒子 vid=0..3, 禁误入网格分支)
     vec2 off; vec2 uvq;
     if(type==10u && gl_VertexID < FIRE_VERTS){
+        int fsvMesh = int(clamp(texIdxF - 101.5, 0.0, 9.0));
+        // #7939: sv4烛火/sv5喷枪 — 6顶点单quad (禁72行网格在尖端行边界产生双尖)
+        if(fsvMesh==4 || fsvMesh==5){
+            if(gl_VertexID >= 6){
+                gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
+            }
+            vec2 qoF[6]=vec2[6](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
+            vec2 quF[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
+            off = qoF[gl_VertexID];
+            uvq = quF[gl_VertexID];
+        } else {
         int vid = gl_VertexID;
         int cell = vid / 6;                 // 0..47
         int tri  = vid % 6;                 // 0..5
@@ -183,6 +195,7 @@ void main(){
         float py = gy;
         off = vec2(px * 2.0 - 1.0, py * 2.0 - 1.0) * 0.5; // qo域[-0.5,0.5]
         uvq = vec2(gx, gy);
+        } // fsvMesh sv4/sv5 else
     } else {
         off = qo[vi];
         uvq = qu[vi];
@@ -309,7 +322,13 @@ void main(){
         rot.y += (leanWind.y / 16.0) * leanK * tipW2;
         // === #1675: 生长以根锚(0,-0.5)为不动点 — 禁画布中心缩放导致喷口平移 ===
         // grow<1时整条焰体向根锚收缩, 喷口位置恒定; 尾部从喷口长出 (非横向平移)
-        rot = vec2(0.0, -0.5) + (rot - vec2(0.0, -0.5)) * grow;
+        // #7937: sv4烛火/sv5喷枪 寿命末1/4从尖端向根部几何收缩 — 单尖淡出禁左右分裂
+        float lifeR = life / max(initLife, 0.001);
+        float deathK = 1.0;
+        int fsvGrow = int(clamp(texIdxF - 101.5, 0.0, 9.0));
+        if((fsvGrow == 4 || fsvGrow == 5) && initLife < 1e4)
+            deathK = clamp(lifeR / 0.25, 0.06, 1.0);
+        rot = vec2(0.0, -0.5) + (rot - vec2(0.0, -0.5)) * grow * deathK;
     }
     vec2 po=rot*vec2(rs,rs*flipSY);
     vec2 ndc=(pos.xy+po)/(uScreenSize*0.5);

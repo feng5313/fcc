@@ -3030,26 +3030,28 @@ int main(int argc, char **argv) {
 
         // === #1675 火焰渲染测试: sv4烛火/sv5喷枪/sv8喷射火舌 × 强度0/默认 ===
         {
-            struct FireSpec { const char* name; int sv; float vfxA; float jetClk; float turb; float heat; };
+            struct FireSpec { const char* name; int sv; float vfxA; float jetClk; float turb; float heat; float lifeRatio; };
             FireSpec fires[] = {
                 // sv/强度/喷射方向(时钟): 3=右向喷枪最直观验证方向不回正
-                {"fire_sv4_candle_def",   4, 0.90f, 12.0f, 0.75f, 0.75f},
-                {"fire_sv4_candle_s0",    4, 0.00f, 12.0f, 0.75f, 0.75f},   // 强度0: 几乎无火
-                {"fire_sv4_turb_hi",      4, 0.90f, 12.0f, 1.40f, 0.75f},   // #7917: 烛火湍流高
-                {"fire_sv4_heat_lo",      4, 0.90f, 12.0f, 0.75f, 0.05f},   // #7917: 烛火热度低
-                {"fire_sv5_torch_def",    5, 0.90f, 3.0f, 0.75f, 0.75f},    // 喷枪: 3点(右)喷射
-                {"fire_sv5_torch_s0",     5, 0.00f, 3.0f, 0.75f, 0.75f},    // 强度0: 几乎无火
-                {"fire_sv5_torch_strong", 5, 1.50f, 3.0f, 0.75f, 0.75f},    // 强度1.5: 长射流+完全平直(#7933)
-                {"fire_sv5_torch_a1",     5, 1.00f, 3.0f, 0.75f, 0.75f},    // #7933: 强度1.0临界平直
-                {"fire_sv5_torch_a05",    5, 0.50f, 3.0f, 0.75f, 0.75f},    // #7933: 强度0.5低=弯曲上飘
-                {"fire_sv8_jet_a1",       8, 1.00f, 3.0f, 0.75f, 0.75f},    // #7933: 火舌强度1.0平直
-                {"fire_sv5_turb_hi",      5, 0.90f, 3.0f, 1.40f, 0.75f},    // #7917: 湍流滑块高
-                {"fire_sv5_heat_hi",      5, 0.90f, 3.0f, 0.75f, 1.40f},    // #7917: 热度滑块高
-                {"fire_sv5_heat_lo",      5, 0.90f, 3.0f, 0.75f, 0.05f},    // #7917: 热度滑块低
-                {"fire_sv8_jet_def",      8, 0.90f, 3.0f, 0.75f, 0.75f},    // 喷射火舌: 3点(右)验证方向维持
-                {"fire_sv8_jet_s0",       8, 0.00f, 3.0f, 0.75f, 0.75f},   // 强度0: 几乎无火
-                {"fire_sv0_campfire_def", 0, 0.90f, 12.0f, 0.75f, 0.75f},   // 回归: 普通火焰不受影响
-                {"fire_sv0_campfire_s0",  0, 0.00f, 12.0f, 0.75f, 0.75f},   // 回归: 强度0几乎无火
+                {"fire_sv4_candle_def",   4, 0.90f, 12.0f, 0.75f, 0.75f, -1.0f},
+                {"fire_sv4_candle_s0",    4, 0.00f, 12.0f, 0.75f, 0.75f, -1.0f},   // 强度0: 几乎无火
+                {"fire_sv4_candle_fade",  4, 0.90f, 12.0f, 0.75f, 0.75f, 0.12f},  // #7939: 快熄灭态
+                {"fire_sv4_turb_hi",      4, 0.90f, 12.0f, 1.40f, 0.75f, -1.0f},   // #7917: 烛火湍流高
+                {"fire_sv4_heat_lo",      4, 0.90f, 12.0f, 0.75f, 0.05f, -1.0f},   // #7917: 烛火热度低
+                {"fire_sv5_torch_def",    5, 0.90f, 3.0f, 0.75f, 0.75f, -1.0f},    // 喷枪: 3点(右)喷射
+                {"fire_sv5_torch_s0",     5, 0.00f, 3.0f, 0.75f, 0.75f, -1.0f},    // 强度0: 几乎无火
+                {"fire_sv5_torch_fade",   5, 0.90f, 3.0f, 0.75f, 0.75f, 0.12f},   // #7939: 快熄灭态
+                {"fire_sv5_torch_strong", 5, 1.50f, 3.0f, 0.75f, 0.75f, -1.0f},    // 强度1.5: 长射流+完全平直(#7933)
+                {"fire_sv5_torch_a1",     5, 1.00f, 3.0f, 0.75f, 0.75f, -1.0f},    // #7933: 强度1.0临界平直
+                {"fire_sv5_torch_a05",    5, 0.50f, 3.0f, 0.75f, 0.75f, -1.0f},    // #7933: 强度0.5低=弯曲上飘
+                {"fire_sv8_jet_a1",       8, 1.00f, 3.0f, 0.75f, 0.75f, -1.0f},    // #7933: 火舌强度1.0平直
+                {"fire_sv5_turb_hi",      5, 0.90f, 3.0f, 1.40f, 0.75f, -1.0f},    // #7917: 湍流滑块高
+                {"fire_sv5_heat_hi",      5, 0.90f, 3.0f, 0.75f, 1.40f, -1.0f},    // #7917: 热度滑块高
+                {"fire_sv5_heat_lo",      5, 0.90f, 3.0f, 0.75f, 0.05f, -1.0f},    // #7917: 热度滑块低
+                {"fire_sv8_jet_def",      8, 0.90f, 3.0f, 0.75f, 0.75f, -1.0f},    // 喷射火舌: 3点(右)验证方向维持
+                {"fire_sv8_jet_s0",       8, 0.00f, 3.0f, 0.75f, 0.75f, -1.0f},   // 强度0: 几乎无火
+                {"fire_sv0_campfire_def", 0, 0.90f, 12.0f, 0.75f, 0.75f, -1.0f},   // 回归: 普通火焰不受影响
+                {"fire_sv0_campfire_s0",  0, 0.00f, 12.0f, 0.75f, 0.75f, -1.0f},   // 回归: 强度0几乎无火
             };
             for (auto& t : fires) {
                 std::fill(px.begin(), px.end(), 0);
@@ -3058,6 +3060,8 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestFlags(0);
                 particles::g_particleUI->setTestVfx(t.vfxA, t.turb, t.heat);
                 particles::g_particleUI->setTestVfxE(t.jetClk);
+                if (t.lifeRatio >= 0.0f)
+                    particles::g_particleUI->setTestLifeRatio(t.lifeRatio);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
                     px.data(), testW, testH, 10, t.sv, -1.0f, 0.50f,
                     100.0f, 0.0f, 0.0f, 180); // warmup 3s
@@ -3109,6 +3113,28 @@ int main(int argc, char **argv) {
                         int bw = maxX - minX + 1, bh = maxY - minY + 1;
                         fprintf(logf, "DIAG: torch jet bbox %dx%d %s\n", bw, bh,
                                 bw > bh ? "OK-wide(horizontal jet)" : "WARN-tall(should be horizontal)");
+                    }
+                    // #7939: sv4/sv5 尖端水平剖面 — 中轴谷+两侧峰=双尖分裂
+                    if ((t.sv == 4 || t.sv == 5) && t.vfxA > 0.0f && nonZero > 8) {
+                        int tipY = maxY - (maxY - minY) / 5;
+                        if (tipY < minY) tipY = minY;
+                        int cx = (minX + maxX) / 2;
+                        auto rowLum = [&](int x) -> int {
+                            if (x < 0 || x >= testW || tipY < 0 || tipY >= testH) return 0;
+                            int i = tipY * testW + x;
+                            return px[i*4] + px[i*4+1] + px[i*4+2] + px[i*4+3];
+                        };
+                        int peakL = 0, peakR = 0, valley = 999999;
+                        for (int x = minX; x <= maxX; x++) {
+                            int L = rowLum(x);
+                            if (x < cx) { if (L > peakL) peakL = L; }
+                            else if (x > cx) { if (L > peakR) peakR = L; }
+                            if (abs(x - cx) <= 1) { if (L < valley) valley = L; }
+                        }
+                        bool split = (peakL > 40 && peakR > 40 &&
+                            valley < (int)(0.88f * (float)std::min(peakL, peakR)));
+                        fprintf(logf, "DIAG: tip-row split-check peakL=%d peakR=%d valley=%d %s\n",
+                                peakL, peakR, valley, split ? "FAIL-split" : "OK-single");
                     }
                 }
             }
