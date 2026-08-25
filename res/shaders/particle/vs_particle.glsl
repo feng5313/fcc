@@ -3,12 +3,10 @@ layout(std430, binding=0) readonly buffer ParticleBuffer{ float particleData[]; 
 layout(std430, binding=8) readonly buffer BbDrawIndices { uint bbIdx[]; };
 vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
 vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
-// #7917: 火焰细分网格 — 单列×12行=12单元×6顶点=72顶点 (TRIANGLES), 弧线弯曲逐顶点求值→平滑无折角
-// gl_VertexID: 0..71=火焰细分网格(仅type10走此分支), 0..3=普通quad(非火焰类型)
-// 反解: cell=vid/6 (cy=cell, cx=0), tri=vid%6 → 角点(u,v): t0=(0,0) t1=(1,0) t2=(0,1) t3=t2 t4=t1 t5=(1,1)
-// #7939: 分叉修复在FS(实心密度/无轴心冷谷/无圆UV); VS必须保留12行网格弧线细分,
-// 禁退化为4角quad — 否则喷射方向非上时仅四角插值=直角弯折 (喷射火舌sv8同此网格)
-const int FIRE_COLS = 1, FIRE_ROWS = 12, FIRE_VERTS = FIRE_COLS * FIRE_ROWS * 6;
+// #7917: 火焰细分网格 — 单列×48行=48单元×6顶点=288顶点 (TRIANGLES), 弧线弯曲逐顶点求值→平滑无折角
+// gl_VertexID: 0..287=火焰细分网格(仅type10走此分支), 0..3=普通quad(非火焰类型)
+// #7942: 48行+平滑C²弧+固定宽度轴+弧长UV — 消弯曲处竹节
+const int FIRE_COLS = 1, FIRE_ROWS = 48, FIRE_VERTS = FIRE_COLS * FIRE_ROWS * 6;
 uniform vec2 uScreenSize;
 uniform int uSkipMeshTypes;
 uniform float uTime;
@@ -227,95 +225,97 @@ void main(){
         rs *= 3.2; // 正方形画布容纳整弧, 外形纯 FS
     }
     if(type==10u){
-        // 火舌: UV 保持直立; 顶点按 tipW 剪切成平行四边形 (根不动、顶随风)
-        // 歪斜幅度 ∝ 环境风 × 风感度 (CS 禁平移, 视觉歪斜全在此)
         rot = vec2(off.x, off.y);
         flipSY = 1.0;
-        // === #1675: 喷射方向 = 弧线弯曲变形 (禁刚体旋转!) ===
-        // 火焰是流体: 根部(off.y=-0.5)固定在喷口, 初始切线=喷射方向jetVec,
-        // 沿焰轴逐渐弯向竖直上浮(浮力) — 尾部上飘, 全程无整体旋转。
-        // 弧线解析积分: P(h) = 根锚 + h·jetVec + (up-jetVec)·B(h)
-        //   B(h) = h³/(3L²)  (h≤L 弯曲段) | L/3 + (h-L)  (h>L 直上段)
-        //   → 根部切线=jetVec 精确, 尾部方向=up 精确, 曲率连续
-        // 宽度偏移沿弧线【法线】(垂直切线) — 焰体侧边始终贴合弧线, 无波浪扭曲
-        // 切线 T(h) = normalize(jetVec + (up-jetVec)·dB/dh), dB/dh=h²/L²|1
-        {
-            float jetTheta = particleData[base+15]; // angVel.w = 喷射角θ
-            int fsv = int(clamp(texIdxF - 101.5, 0.0, 9.0)); // variant
-            float fAx = clamp(uTypeVfx[10].x / 0.9, 0.0, 1.67);
-            // 喷射长度: sv5/8 画布沿焰轴拉伸 (根半边固定, 尖半边∝强度延伸)
-            float jetLen = 1.0;
-            if(fsv==5 || fsv==8){
-                jetLen = (fsv==5) ? (1.8 + 2.8*fAx)                    // 喷枪: 更长
-                                  : (1.5 + 2.2*fAx) * (0.35 + 0.65*fAx); // 火舌: 力度增益
-                float yA = clamp(off.y + 0.5, 0.0, 1.0);  // 0=根 → 1=尖
-                off = vec2(off.x, -0.5 + yA * jetLen);      // 根=-0.5恒定
-                rot = vec2(off.x, off.y);
-            }
-            if(abs(jetTheta) > 0.001){
-                float ageAbs = max(initLife - life, 0.0);   // 已存活秒数(无限寿命同此式)
-                float h = clamp(off.y + 0.5, 0.0, jetLen);  // 距根部焰轴长
-                vec2 jetVec = vec2(sin(jetTheta), cos(jetTheta));
-                // 弯曲长度 L: #7933 强度→平直度 — 强度>1完全不弯曲(纯直线);
-                // 0.9→1.0 平滑过渡 (L×1→50倍jetLen, dB/B≈0=视觉纯直);
-                // 低强度→弯曲段短(早飘), 普通焰随时间回正
-                float vfxA10 = clamp(uTypeVfx[10].x, 0.0, 1.5);
-                float straightK = 1.0 / max(1.0 - smoothstep(0.90, 1.00, vfxA10), 0.02); // 1→50
-                float L;
-                if(fsv==5)       L = jetLen * mix(0.55, 1.0, clamp(fAx, 0.0, 1.0)) * straightK; // 喷枪
-                else if(fsv==8)  L = jetLen * mix(0.15, 0.95, clamp(fAx, 0.0, 1.0)) * straightK; // 火舌: 力度→维持段
-                else             L = 0.50 * exp(-ageAbs * 1.2);           // 升腾回正 (τ≈0.83s)
-                // 弯曲累积偏移 B(h) 与其导数 dB/dh (切线方向用)
-                float B, dB;
-                if(h < L){
-                    B  = (h*h*h) / max(3.0*L*L, 1e-4);
-                    dB = (h*h) / max(L*L, 1e-4);
-                } else {
-                    B  = L*0.3333 + (h - L);
-                    dB = 1.0;
-                }
-                // 弧线位置(根锚=画布下边中点) 与单位切线
-                vec2 P = vec2(0.0, -0.5) + jetVec * h + (vec2(0.0,1.0) - jetVec) * B;
-                vec2 T = jetVec + (vec2(0.0,1.0) - jetVec) * dB;
-                float tl = length(T);
-                T = (tl > 1e-5) ? T / tl : vec2(0.0, 1.0);
-                vec2 N = vec2(-T.y, T.x);                  // 弧线法线(左手)
-                // 宽度沿法线偏移 (贴合弧线; 生长grow已含在rs, 根锚恒定不平移)
-                rot = P + N * off.x;
-                // #1675: 焰轴参数传FS — vSplash复用: x=轴向进度h/jetLen(0根→1尖)
-                // (FS焰层xd用弧线坐标, 弯曲后中心轴仍准)
-                vSplash = clamp(h / max(jetLen, 1e-4), 0.0, 1.0);
-            }
+        vSplash = -2.0;
+        int fsv = int(clamp(texIdxF - 101.5, 0.0, 9.0));
+        bool isJet = (fsv == 5 || fsv == 8);
+        float fAx = clamp(uTypeVfx[10].x / 0.9, 0.0, 1.67);
+        float jetTheta = particleData[base+15];
+        bool jetBend = abs(jetTheta) > 0.001;
+        float jetLen = 1.0;
+        if(fsv == 8)
+            jetLen = (1.5 + 2.2*fAx) * (0.35 + 0.65*fAx);
+        else if(fsv == 5 || jetBend)
+            jetLen = 1.8 + 2.8*fAx;
+        float straightK = 1.0 / max(1.0 - smoothstep(0.90, 1.00, clamp(uTypeVfx[10].x, 0.0, 1.5)), 0.02);
+        float L = jetLen * (fsv == 8
+            ? mix(0.15, 0.95, clamp(fAx, 0.0, 1.0))
+            : mix(0.55, 1.0, clamp(fAx, 0.0, 1.0))) * straightK;
+        if(isJet || jetBend){
+            float yA = clamp(off.y + 0.5, 0.0, 1.0);
+            off = vec2(off.x, -0.5 + yA * jetLen);
+            rot = vec2(off.x, off.y);
         }
-        float tipT = clamp((off.y + 1.0) * 0.5, 0.0, 1.0);
-        float tipW = tipT * tipT;
-        // #1655: 火焰歪斜用所属emitter的面板风 (extra.y), 外部风(微风+声浪)保持全局叠加
+        float arcH = clamp(off.y + 0.5, 0.0, jetLen);
+        float alongU = clamp(arcH / max(jetLen, 1e-4), 0.0, 1.0);
+
         int emId = int(particleData[base+21]);
-        vec2 emWind = uEnvWind - uEnvWindExt; // 兜底: 全局风减外部分量=面板风
-        if(emId >= 0 && emId < uEmitterWindCount)
+        vec2 emWind = uEnvWind - uEnvWindExt;
+        float windTurb = 0.0;
+        if(emId >= 0 && emId < uEmitterWindCount){
             emWind = emitters[emId].windEnv.xy;
-        vec2 leanWind = emWind + uEnvWindExt;
-        // wind=16 时 tip 侧移约 2.4 半宽 (~50°); 再乘风感度 0~1
-        // 顺风倾斜: 9点风(-X)→左偏, 3点风(+X)→右偏 (禁对 X 取反)
-        float leanK = 2.4 * clamp(uFireWindFactor, 0.0, 1.0);
-        // #1675: 喷枪(sv5)高速射流抗风(风偏×0.25); 喷射火舌(sv8)力度高→抗风
-        {
-            float fAx2 = clamp(uTypeVfx[10].x / 0.9, 0.0, 1.67);
-            if(int(clamp(texIdxF - 101.5, 0.0, 9.0)) == 5) leanK *= 0.25;
-            else if(int(clamp(texIdxF - 101.5, 0.0, 9.0)) == 8) leanK *= mix(0.4, 1.0, clamp(fAx2, 0.0, 1.0));
+            windTurb = max(emitters[emId].windEnv.z, 0.0);
         }
-        // 歪斜在旋转后的局部tip上叠加 (先旋转后剪切: 剪切沿旋转后的tip方向)
-        float tipT2 = clamp((rot.y + 1.0) * 0.5, 0.0, 1.0);
-        float tipW2 = tipT2 * tipT2;
-        rot.x += (leanWind.x / 16.0) * leanK * tipW2;
-        rot.y += (leanWind.y / 16.0) * leanK * tipW2;
-        // === #1675: 生长以根锚(0,-0.5)为不动点 — 禁画布中心缩放导致喷口平移 ===
-        // grow<1时整条焰体向根锚收缩, 喷口位置恒定; 尾部从喷口长出 (非横向平移)
-        // #7937: sv4烛火/sv5喷枪 寿命末1/4从尖端向根部几何收缩 — 单尖淡出禁左右分裂
+        vec2 leanWind = emWind + uEnvWindExt;
+        float leanK = 2.4 * clamp(uFireWindFactor, 0.0, 1.0);
+        // 环境湍流滑条 0~2 → 吹歪 1×~2× (只放大已受风的焰段)
+        float wt = clamp(windTurb * 0.5, 0.0, 1.0);
+        leanK *= mix(1.0, 2.0, wt);
+        vec2 up = vec2(0.0, 1.0);
+
+        // 沿弧错相: 各高度相位不同 → 焰气碎动, 不是整根同相摇杆
+        float nT = 0.0;
+        if(wt > 1e-4){
+            float ph = alongU * (8.0 + 8.0 * wt) + particleData[base+13] * 0.017;
+            float spd = 1.6 + 2.8 * wt;
+            nT = sin(ph + uTime * spd) + 0.50 * sin(ph * 1.83 - uTime * spd * 1.31 + 0.9);
+        }
+
+        if(jetBend){
+            vec2 jetVec = vec2(sin(jetTheta), cos(jetTheta));
+            float B_cub = (arcH*arcH*arcH) / max(3.0*L*L, 1e-4);
+            float dB_cub = (arcH*arcH) / max(L*L, 1e-4);
+            float B, dB;
+            if(L < jetLen * 0.995){
+                float knee = smoothstep(L - jetLen / float(FIRE_ROWS) * 2.5, L + jetLen / float(FIRE_ROWS) * 2.5, arcH);
+                B  = mix(B_cub, L*0.3333 + (arcH - L), knee);
+                dB = mix(dB_cub, 1.0, knee);
+            } else {
+                B = B_cub;
+                dB = dB_cub;
+            }
+            vec2 P  = vec2(0.0, -0.5) + jetVec * arcH + (up - jetVec) * B;
+            vec2 dP = jetVec + (up - jetVec) * dB;
+            float tl = length(dP);
+            vec2 T = (tl > 1e-5) ? dP / tl : up;
+            vec2 N = vec2(-T.y, T.x);
+            // 沿轴²剪切; 喷枪/火舌: 切线仍贴射流(T.y低)抗风, 已上飘段和其他焰同幅
+            float W = alongU * alongU;
+            if(isJet){
+                float rise = clamp(T.y, 0.0, 1.0);
+                W *= rise * rise;
+                W *= smoothstep(0.18, 0.55, alongU);
+            }
+            float windX = (leanWind.x / 16.0) * leanK * W;
+            if(isJet)
+                windX += W * wt * 0.09 * nT;
+            P.x += windX;
+            rot = P + N * off.x;
+            uvq.y = alongU;
+            vSplash = alongU;
+        } else {
+            float W = alongU * alongU;
+            if(isJet)
+                W *= smoothstep(0.28, 0.70, alongU);
+            float windX = (leanWind.x / 16.0) * leanK * W;
+            if(isJet)
+                windX += W * wt * 0.09 * nT;
+            rot.x += windX;
+        }
         float lifeR = life / max(initLife, 0.001);
         float deathK = 1.0;
-        int fsvGrow = int(clamp(texIdxF - 101.5, 0.0, 9.0));
-        if((fsvGrow == 4 || fsvGrow == 5) && initLife < 1e4)
+        if((fsv == 4 || fsv == 5) && initLife < 1e4)
             deathK = clamp(lifeR / 0.25, 0.06, 1.0);
         rot = vec2(0.0, -0.5) + (rot - vec2(0.0, -0.5)) * grow * deathK;
     }

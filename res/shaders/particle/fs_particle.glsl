@@ -577,9 +577,8 @@ void renderFire(inout vec3 rgb, inout float alpha){
     // #7917: 热度滑块全区间有效 — fHeat不与饱和常数相加, 改映射到温度因子区间
     // (旧 0.55+0.90*z 在默认0.75即1.225, temp早已clamp 0.92 → 上半程滑块无效)
     float fHeat = 0.40 + 0.60 * uTypeVfx[10].z;   // 0.40~1.00 全程未饱和
-    // sv5喷枪/sv8喷射火舌: 湍流形态压低 (平直高速射流), sv5更长
-    // #7917: sv5禁×0.55死压 (湍流滑块无效根因之一) — 只对形态噪声压低, 相位/闪烁保留全幅
-    if(sv==8) fTurb *= 0.55;
+    // sv8主体形态噪声略压 (平直射流); 湍流滑条仍全幅驱动尖端摆动/闪烁 (#7945)
+    float fTurbBody = (sv==8) ? fTurb * 0.70 : fTurb;
     float tAnim = uTime * (1.6 + 0.9*fTurb) + vSeed * 0.01;
     float fat=1.0, tip=0.12, lean=0.0, lobes=1.0, baseW=1.0;
     if(sv==0){ fat=1.55; tip=0.18; baseW=1.35; }
@@ -592,11 +591,8 @@ void renderFire(inout vec3 rgb, inout float alpha){
     else if(sv==7){ fat=1.40; tip=0.35; baseW=1.5; }
     else if(sv==8){ fat=0.45; tip=0.05; baseW=1.05; lean=0.02; } // #1675 喷射火舌: 细长平直
     else { fat=2.10; tip=0.28; baseW=1.8; lobes=2.5; }
-    // sv4烛火: 摆动再压 (静环境微颤); 喷枪/喷射火舌几乎不摆
-    // #7917: sv4窄焰体(半宽~4px)sway横向扰动会把边缘xd推过截止带→焰体内部撕缺口
-    // (视觉=劈成左右两半); 0.30→0.12 只留微颤
+    // sv4烛火: 摆动再压; sv5/8 主体稳 — 尖端风力/风力湍流全在 VS (#7947)
     float swayMul = (sv==4) ? 0.12 : (sv==5 || sv==8) ? 0.22 : 1.0;
-    // #7917: 湍流滑块必须有效 — 闪烁节奏随fTurb (sv4烛火亦受湍流驱动, 禁固定节奏)
     float tFlick = uTime * (0.5 + 0.8 * fTurb) + vSeed * 0.01;
 
     // 种差微倾 (非环境风); 环境风已由 VS 平行四边形承担
@@ -604,15 +600,19 @@ void renderFire(inout vec3 rgb, inout float alpha){
     float yRoot = clamp((q.y + 1.0) * 0.5, 0.0, 1.0);
     float nW = perlin3D(vec3(q.x*2.2, q.y*1.4 - tFlick, vSeed*0.01));
     float nW2 = perlin3D(vec3(q.x*3.1+4.0, q.y*2.0 - tFlick*1.3, vSeed*0.02));
-    // #7939: sv4/sv5禁横向扰动 — 窄焰体q.x抖动=尖端撕成左右双尖
+    // #7939: sv4禁横向扰动 (撕双尖); #7945: sv5/8 仅尖端横向湍流 — 主体不歪、湍流滑条明显
     float fadeT = clamp(vLifeRatio / 0.25, 0.0, 1.0);
-    bool narrowFire = (sv==4 || sv==5);
-    float swayFade = (narrowFire && fadeT < 1.0) ? fadeT : 1.0;
-    if(!narrowFire){
-        q.x += nW * (0.10 + 0.12*fTurb) * (0.4+0.6*yRoot) * swayMul * swayFade;
-        q.y += nW2 * 0.04 * fTurb * swayMul * swayFade;
+    bool candleFire = (sv==4);
+    bool narrowFire = (sv==4 || sv==5); // 实心密度/禁圆UV裁切
+    float swayFade = (candleFire && fadeT < 1.0) ? fadeT : 1.0;
+    if(sv==5 || sv==8){
+        // #7947: 尖端风偏/风力湍流全在VS; FS禁用火焰湍流冒充风力湍流乱摆
+        q.y += nW2 * 0.015 * fTurb * swayMul; // 仅纵向微颤(火焰自身形态), 禁横向
+    } else if(!candleFire){
+        q.x += nW * (0.10 + 0.12*fTurbBody) * (0.4+0.6*yRoot) * swayMul * swayFade;
+        q.y += nW2 * 0.04 * fTurbBody * swayMul * swayFade;
     } else {
-        q.y += nW2 * 0.02 * fTurb * swayMul * swayFade; // 仅纵向微颤
+        q.y += nW2 * 0.02 * fTurb * swayMul * swayFade; // 烛火仅纵向微颤
     }
 
     // vFire底部无圆形边界 (#1666): 底宽封顶0.96(禁超UV外缘→圆形裁切线), 底部向内收窄,

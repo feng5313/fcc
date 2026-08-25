@@ -2566,7 +2566,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         // (单列禁中缝劈裂; 单quad对角线折角 → 多三角形平滑过渡; 风主指示)
         loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
         myUniform1i(loc, 3);
-        myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 12 * 6, lastBbAlive_);
+        myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 48 * 6, lastBbAlive_);
         myUniform1i(loc, 1);
         myBindVertexArray(0);
 
@@ -2964,8 +2964,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     else myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
     // #7917: 火焰细分网格pass — 72顶点TRIANGLES平滑弧线弯曲 (单列禁中缝; 禁quad折角)
     myUniform1i(loc, 3);
-    if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 12 * 6, 1);
-    else myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 12 * 6, renderInstanceCount_);
+    if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 48 * 6, 1);
+    else myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 48 * 6, renderInstanceCount_);
     myUniform1i(loc, 1);
     myBindVertexArray(0);
 
