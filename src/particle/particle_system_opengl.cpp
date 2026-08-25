@@ -2617,6 +2617,8 @@ particle[1] = 0.0f;       // pos.y = 屏幕中心
     else if (type == 15) { initLife = 0.7f; age01 = 0.45f; }
     else if (type == 6 || type == 8) { initLife = 2.0f; age01 = 0.3f; }
     else if (type == 16) { age01 = 0.5f; } // Insect: 中段寿命, 避免birthFade=0导致endFade=0
+    // #7934: 测试寿命比覆盖 (火焰快熄灭态注入: 暗核收敛验证)
+    if (testLifeRatio_ >= 0.0f) age01 = 1.0f - testLifeRatio_;
     particle[4] = velX;
     particle[5] = velY;
     particle[6] = velZ;

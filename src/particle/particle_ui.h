@@ -290,11 +290,14 @@ public:
     testLightStr_ = -1.0f;
     testEnvTime_ = -1.0f;
     testSeed_ = -1;
+    testLifeRatio_ = -1.0f;
     testAnisoEn_ = false;
     testDebugMode_ = 0;
     testFlags_ = 0;
   }
   void setTestSeed(int seed) { testSeed_ = seed; }
+  // #7934: 火焰快熄灭态注入 — 覆盖注入粒子寿命比 (0..1, -1=不覆盖)
+  void setTestLifeRatio(float r) { testLifeRatio_ = r; }
 
   // 测试接口: 清除所有发射器 (用于auto-test)
   void clearAllEmitters() { clearAllSlotEmitters(); }
@@ -417,6 +420,7 @@ private:
         testLightStr_ = -1.0f;
   float testEnvTime_ = -1.0f;
   int testSeed_ = -1;
+  float testLifeRatio_ = -1.0f; // #7934: 火焰快熄灭态注入(-1=不覆盖)
   bool testAnisoEn_ = false;
   float testAnisoR_ = 0, testAnisoG_ = 0, testAnisoB_ = 0, testAnisoStr_ = 0;
   int testDebugMode_ = 0;

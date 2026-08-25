@@ -483,6 +483,8 @@ public:
     void setEnvTimeForTest(float t) { env_.time = t; }
     // 固定种子 (测试用): -1=随机(默认), >=0=固定种子
     void setTestSeed(int seed) { testSeed_ = seed; }
+    // #7934: 注入粒子寿命比覆盖 (测试用): -1=按类型默认, 0..1=固定剩余寿命比
+    void setTestLifeRatio(float r) { testLifeRatio_ = r; }
 
     // 获取particleSSBO句柄 (供test_runner直接读回粒子数据)
     uint32_t getParticleSSBO() const;
@@ -650,6 +652,7 @@ private:
     // 本帧需要绘制的粒子类型位掩码 (bit t = type t). 跳过无发射器/无存活的类型, 避免满池×全类型拖垮FPS
     uint32_t drawTypeMask_ = 0xFFFFFFFFu;
     int testSeed_ = -1; // auto-test固定种子: -1=随机, >=0=固定
+    float testLifeRatio_ = -1.0f; // #7934: 注入寿命比覆盖: -1=按类型默认, 0..1=固定
 
     // v50: 全局环境光颜色(图片平均色) + 环境光系数
     float envAmbientR_ = 0.15f, envAmbientG_ = 0.15f, envAmbientB_ = 0.15f;

@@ -1769,6 +1769,11 @@ void ParticleUI::renderUI() {
           normalMapEnabled_ = ic.normalMapEnabled;
           normalStrength_ = 0.3f;
         }
+        // #7934: 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.7 (其余火焰0.97不变)
+        if ((ParticleType)selectedType_ == ParticleType::Fire && paramTexIdx_ > 0) {
+          int fsv = paramTexIdx_ - 1;
+          if (fsv == 4 || fsv == 5) paramAlpha_ = 0.70f;
+        }
         pendingKillAll_ = true;
         rebuildCurrentSlotEmitter();
         currentPreset_ = -1;
@@ -4458,6 +4463,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
   g_particleSystem->setDebugMode(testDebugMode_);
   g_particleSystem->setTestFlags(testFlags_);
   g_particleSystem->setTestSeed(testSeed_);
+  g_particleSystem->setTestLifeRatio(testLifeRatio_); // #7934: 快熄灭态注入
 
   // === 渲染: emitter + update + render 完整物理管线 ===
   // (和正式渲染效果一致 — GPU物理步进驱动翅膀扇动/3D姿态/位置演化)
@@ -4618,6 +4624,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
   screenW_ = w;
   screenH_ = h;
   g_particleSystem->setTestSeed(testSeed_);
+  g_particleSystem->setTestLifeRatio(testLifeRatio_); // #7934: 快熄灭态注入
   g_particleSystem->injectSingleParticle(type, texIdx, hue, lit, size, 0.0f,
                                          rollDeg, pitchDeg);
 
