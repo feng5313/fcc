@@ -254,10 +254,14 @@ void main(){
                 float ageAbs = max(initLife - life, 0.0);   // 已存活秒数(无限寿命同此式)
                 float h = clamp(off.y + 0.5, 0.0, jetLen);  // 距根部焰轴长
                 vec2 jetVec = vec2(sin(jetTheta), cos(jetTheta));
-                // 弯曲长度 L: 喷枪全长近乎不飘; 火舌∝力度; 普通焰随时间回正
+                // 弯曲长度 L: #7933 强度→平直度 — 强度>1完全不弯曲(纯直线);
+                // 0.9→1.0 平滑过渡 (L×1→50倍jetLen, dB/B≈0=视觉纯直);
+                // 低强度→弯曲段短(早飘), 普通焰随时间回正
+                float vfxA10 = clamp(uTypeVfx[10].x, 0.0, 1.5);
+                float straightK = 1.0 / max(1.0 - smoothstep(0.90, 1.00, vfxA10), 0.02); // 1→50
                 float L;
-                if(fsv==5)       L = jetLen * 0.92;                       // 喷枪: 几乎不向上飘
-                else if(fsv==8)  L = jetLen * mix(0.15, 0.95, clamp(fAx, 0.0, 1.0)); // 力度→维持段
+                if(fsv==5)       L = jetLen * mix(0.55, 1.0, clamp(fAx, 0.0, 1.0)) * straightK; // 喷枪
+                else if(fsv==8)  L = jetLen * mix(0.15, 0.95, clamp(fAx, 0.0, 1.0)) * straightK; // 火舌: 力度→维持段
                 else             L = 0.50 * exp(-ageAbs * 1.2);           // 升腾回正 (τ≈0.83s)
                 // 弯曲累积偏移 B(h) 与其导数 dB/dh (切线方向用)
                 float B, dB;
