@@ -230,6 +230,9 @@ void main(){
                 vec2 N = vec2(-T.y, T.x);                  // 弧线法线(左手)
                 // 宽度沿法线偏移 (贴合弧线; 生长grow已含在rs, 根锚恒定不平移)
                 rot = P + N * off.x;
+                // #1675: 焰轴参数传FS — vSplash复用: x=轴向进度h/jetLen(0根→1尖)
+                // (FS焰层xd用弧线坐标, 弯曲后中心轴仍准)
+                vSplash = clamp(h / max(jetLen, 1e-4), 0.0, 1.0);
             }
         }
         float tipT = clamp((off.y + 1.0) * 0.5, 0.0, 1.0);

@@ -650,38 +650,50 @@ void renderFire(inout vec3 rgb, inout float alpha){
     dens *= clamp(vLifeRatio / 0.25, 0.0, 1.0);
     dens = max(dens, 0.0);
 
-    // === #1675: 焰层分离 — 焰心/内焰/外焰 (烛火sv4/喷枪sv5) ===
-    // 径向三分: xd(归一径距) 0~0.22=焰心(白亮最热) / 0.22~0.60=内焰(主色) / 0.60~1=外焰(暗冷)
-    float layerMix = clamp((xd - 0.22) / 0.38, 0.0, 1.0);   // 0=焰心 1=内焰
-    float outerMix = clamp((xd - 0.60) / 0.40, 0.0, 1.0);   // 0=内焰 1=外焰
-    float tempCore = 0.0;   // 焰层温度提升 (焰心最热)
+    // === #1675: 焰层分离 — 内焰最亮 / 外焰较暗 / 焰心最暗 (风主指示#7913/#7904) ===
+    // 径向分区: xd(归一径距) 0~0.20=焰心(暗核) / 0.20~0.55=内焰(最亮主体) / 0.55~1=外焰(较暗)
+    float outerMix = clamp((xd - 0.55) / 0.45, 0.0, 1.0);       // 0=内焰 1=外焰
+    // #7904: 焰心=椭圆暗核域 (径向×轴向联合半径) — 根部最宽, 总长1/3处收尖;
+    // 禁径向/轴向两个独立平台矩形相交 → 方形焰心且把火焰劈成左右两半
+    float coreR  = length(vec2(xd / 0.50, yN / 0.335));          // 椭圆归一半径 (轴向恰=1/3长度)
+    float coreMix = 1.0 - smoothstep(0.50, 1.0, coreR);          // 核内=1 → 边缘圆润衰减→0
+    float tempShift = 0.0;
     if(sv==4 || sv==5){
-        tempCore = (1.0 - layerMix) * (1.0 - layerMix) * 0.38 * smoothstep(0.06, 0.35, dens); // 焰心平方衰减更窄
-        dens *= mix(1.20, 0.42, outerMix);                    // 外焰密度大幅衰减(稀薄)
-        // 外焰噪声侵蚀 (不规则外缘)
-        dens *= mix(1.0, 0.55 + 0.45*smoothstep(0.30, 0.70, n2), outerMix);
+        // 内焰峰值温度(+0.30), 焰心/外焰两侧降温 (焰心椭圆域内)
+        float innerPeak = 1.0 - abs(clamp((xd - 0.38) / 0.35, -1.0, 1.0)); // xd=0.38峰值1
+        tempShift = 0.30 * innerPeak - 0.30 * coreMix * coreMix - 0.20 * outerMix;
+        // 焰心密度略降(未燃气半透明感); 外焰衰减(较暗)
+        dens *= mix(1.0, 0.80, coreMix);
+        dens *= mix(1.0, 0.72, outerMix);
+        // 外缘自然衰减
+        dens *= mix(1.0, 0.80, clamp((xd - 0.85) / 0.15, 0.0, 1.0));
     }
 
     float axis = exp(-(xd*xd)*1.8);
     float temp = clamp((0.10+dens*0.85)*(0.50+0.55*(-q.y+0.1)+0.30*axis)*fHeat, 0.0, 0.92);
     if(sv==4){
-        // #1675 烛火温度场: 峰值在中下芯部 (q.y≈-0.15), 底缘与尖端偏暗 —
-        // 经典蜡烛: 白亮内芯+外围黄橙, 而非底部最亮的篝火分布
-        temp = clamp((0.12+dens*0.88)*(0.42+0.75*(1.0-abs(q.y+0.15))+0.36*axis)*fHeat, 0.0, 0.92);
+        // #1675 烛火温度场: 峰值在中下芯部 (q.y≈-0.15); 移除轴心加温项(轴心升温会抵消焰心暗核)
+        temp = clamp((0.12+dens*0.88)*(0.42+0.75*(1.0-abs(q.y+0.15)))*fHeat, 0.0, 0.92);
     }
-    temp = clamp(temp + tempCore, 0.0, 0.95);
+    temp = clamp(temp + tempShift, 0.0, 0.95);
     vec3 bb = blackbodyApprox(temp);
     if(sv==4){
-        // #1675 烛火: 焰心白亮 / 内焰亮黄 / 外焰暗橙红 (三层分明)
-        bb = mix(mix(vec3(0.72,0.25,0.02), vec3(1.0,0.70,0.20), temp),
-                 vec3(1.0,0.99,0.94), smoothstep(0.30, 0.72, temp));
-        bb = mix(bb, vec3(0.55,0.13,0.02), outerMix * (1.0 - smoothstep(0.3, 0.7, temp))); // 外焰暗红
+        // #1675 烛火: 内焰最亮(亮黄) / 外焰较暗(橙) / 焰心最暗(暗红核)
+        bb = mix(mix(vec3(0.55,0.14,0.01), vec3(1.0,0.72,0.22), temp),
+                 vec3(1.0,0.94,0.70), smoothstep(0.40, 0.85, temp));
+        // 焰心暗核 (椭圆域圆润过渡; 深度0.72不再把火焰劈成左右两半)
+        bb = mix(bb, vec3(0.42,0.10,0.02), coreMix * 0.72);
+        // 外焰压暗 (较内焰暗)
+        bb = mix(bb, bb * 0.62, outerMix * 0.75);
     }
     else if(sv==5){
-        // #1675 喷枪火焰: 焰心白亮蓝(窄) / 内焰亮蓝(宽主体) / 外焰深蓝紫 (三层分明)
-        bb = mix(mix(vec3(0.05,0.15,0.85), vec3(0.25,0.55,1.0), temp),
-                 vec3(0.88,0.95,1.0), smoothstep(0.62, 0.94, temp));
-        bb = mix(bb, vec3(0.03,0.08,0.45), outerMix * (1.0 - smoothstep(0.3, 0.7, temp))); // 外焰深蓝
+        // #1675 喷枪火焰: 内焰最亮(亮蓝) / 外焰较暗(中蓝) / 焰心最暗(深蓝暗核)
+        bb = mix(mix(vec3(0.04,0.12,0.70), vec3(0.22,0.52,1.0), temp),
+                 vec3(0.72,0.90,1.0), smoothstep(0.45, 0.90, temp));
+        // 焰心暗核 (椭圆域圆润过渡; 深度0.72不再把火焰劈成左右两半)
+        bb = mix(bb, vec3(0.04,0.09,0.38), coreMix * 0.72);
+        // 外焰压暗 (较内焰暗)
+        bb = mix(bb, bb * 0.62, outerMix * 0.75);
     }
     else if(sv==6) bb=mix(vec3(0.9,0.35,0.05), vec3(1.0,0.97,0.88), temp);
     else if(sv==7) bb=mix(vec3(0.45,0.10,0.02), vec3(1.0,0.40,0.06), temp);
@@ -689,7 +701,9 @@ void renderFire(inout vec3 rgb, inout float alpha){
     vec3 col = bb * (1.10 + 0.90*fInt);
     // #1675: sv4/sv5 禁 col 硬clamp — 焰层渐变由bb温度场表达, clamp会压平成实心单色
     if(sv==8) col = min(col, vec3(1.10, 0.68, 0.22)); // 喷射火舌: 更高色温上限
-    else if(sv!=4 && sv!=5) col = min(col, vec3(1.05, 0.72, 0.28) * (0.85+0.35*fInt));
+    else if(sv==4) col *= 0.80;                       // 烛火: 整体亮度×0.8 (风主指示)
+    else if(sv==5) col *= 0.50;                       // 喷枪: 整体亮度×0.5 (风主指示)
+    else col = min(col, vec3(1.05, 0.72, 0.28) * (0.85+0.35*fInt));
     if(vAtlasColor==0) col = applyUserColor(col);
     rgb = col;
     // 强度0: alpha也随stren压低 → 几乎无火
