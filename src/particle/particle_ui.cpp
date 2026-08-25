@@ -451,6 +451,7 @@ void ParticleUI::applyCustomParamsToEmitters(const std::vector<int> &ids) {
     }
     em.colorAlpha = paramAlpha_;
     em.textureIndex = actualTexIdx;
+    em.emitPositionMode = emitPositionMode_;
     if (paramMeshIdx_ == 0)
       em.shape = EmitterShape::Box;
     else if (paramMeshIdx_ == 1)
@@ -466,40 +467,10 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
   if (typeIdx == (int)ParticleType::Splash)
     typeIdx = (int)ParticleType::Ripple;
 
-  // force=true时跳过所有早返回, 强制走全量重置 (用于"恢复默认"按钮)
+  // force=true时跳过早返回, 强制走全量重置 (用于"恢复默认"按钮)
+  // 类型按钮始终改当前slot的类型, 不因列表里已有同类型而切走
+  // (新增后再点「飞鸟」应把当前slot换成飞鸟, 而不是跳到已有飞鸟slot)
   if (!force) {
-  // 如果已存在该类型的slot配置, 切换到该slot并从其设置恢复面板参数
-  // (不重置不重建, 面板显示=slot中保存的实际值)
-  extern OverlayState g_overlay;
-  const std::string &imgPath = g_overlay.currentImage;
-  if (!imgPath.empty()) {
-    auto it = g_overlay.imageParticles.find(imgPath);
-    if (it != g_overlay.imageParticles.end()) {
-      auto &vec = it->second;
-      for (int si = 0; si < (int)vec.size(); si++) {
-        int st = vec[si].selectedType;
-        if (st == (int)ParticleType::Splash)
-          st = (int)ParticleType::Ripple;
-        if (st == typeIdx && vec[si].active) {
-          if (currentSlot_ >= 0 && currentSlot_ < (int)vec.size())
-            vec[currentSlot_] = getSettings();
-          syncCurrentSlotEmitters();
-          currentSlot_ = si;
-          setMembersFromSettings(vec[si]);
-          selectedType_ = typeIdx;
-          currentPreset_ = (vec[si].preset >= (int)PresetEffect::CustomPresetBase)
-                              ? vec[si].preset : -1;
-          active_ = vec[si].active;
-          if (si < (int)slotEmitterGroups_.size())
-            emitterIds_ = slotEmitterGroups_[si];
-          else
-            emitterIds_.clear();
-          return;
-        }
-      }
-    }
-  }
-
   // 当前类型按钮被点击且已有活跃emitter: 不重置
   if (selectedType_ == typeIdx && !emitterIds_.empty() && active_) {
     return;
@@ -731,7 +702,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
     break;
   case ParticleType::Bird:
     particleCount_ = 20;
-    paramEmitRate_ = 30.0f;
+    paramEmitRate_ = 5.0f;  // 所有飞鸟默认发射率5
     emitPositionMode_ = 0;  // 全屏
     paramTexIdx_ = 0;       // 随机模型
     useCustomColor_ = false; // #1674: 多模型贴图色
@@ -1586,6 +1557,12 @@ void ParticleUI::renderUI() {
       normalMapEnabled_ = ic.normalMapEnabled;
       normalStrength_ = 0.3f;
     }
+    if ((ParticleType)selectedType_ == ParticleType::Bird && paramTexIdx_ > 0) {
+      paramSize_ = getBirdSizeBase(paramTexIdx_ - 1);
+      particleCount_ = getBirdParticleCount(paramTexIdx_ - 1);
+      vfxA_ = getBirdFlapHz(paramTexIdx_ - 1);
+      paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
+    }
     // 全量同步面板参数到 emitter
     pendingKillAll_ = true;
     rebuildCurrentSlotEmitter();
@@ -1777,6 +1754,12 @@ void ParticleUI::renderUI() {
           normalMapEnabled_ = ic.normalMapEnabled;
           normalStrength_ = 0.3f;
         }
+        if ((ParticleType)selectedType_ == ParticleType::Bird && paramTexIdx_ > 0) {
+          paramSize_ = getBirdSizeBase(paramTexIdx_ - 1);
+          particleCount_ = getBirdParticleCount(paramTexIdx_ - 1);
+          vfxA_ = getBirdFlapHz(paramTexIdx_ - 1);
+          paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
+        }
         pendingKillAll_ = true;
         rebuildCurrentSlotEmitter();
         currentPreset_ = -1;
@@ -1818,7 +1801,18 @@ void ParticleUI::renderUI() {
           else if (spt == ParticleType::Fire) {
             szMin = 0.0f;
             szMax = 160.0f;
-          }
+          } else if (spt == ParticleType::Bird ||
+                     spt == ParticleType::Leaf ||
+                     spt == ParticleType::Petal ||
+                     spt == ParticleType::Dandelion ||
+                     spt == ParticleType::Paper ||
+                     spt == ParticleType::Spark ||
+                     spt == ParticleType::Snow ||
+                     spt == ParticleType::Hail ||
+                     spt == ParticleType::Insect)
+            szMax = 30.0f;
+          if (paramSize_ > szMax)
+            paramSize_ = szMax;
           pSliderFloat(TI(u8"大小", "##size").c_str(), &paramSize_, szMin,
                        szMax, "%.3f");
         }
@@ -1953,8 +1947,8 @@ void ParticleUI::renderUI() {
           pSliderFloat(TI(u8"扇翅频率", "##birdflap").c_str(), &vfxA_,
                        0.0f, 30.0f, "%.3f");
           if (pSliderWasHovered())
-            ImGui::SetTooltip("%s", _(u8"翅膀扇动频率(Hz). 默认6, "
-                                      u8"雀/燕快(10-14), 鹰/鹤慢(2-4)"));
+            ImGui::SetTooltip("%s", _(u8"翅膀扇动频率(Hz). 锁定模型时用该鸟种默认, "
+                                      u8"随机时各鸟种用各自频率"));
           vfxA_ = std::clamp(vfxA_, 0.0f, 30.0f);
           pSliderFloat(TI(u8"鼠标吸引", "##birdattract").c_str(), &vfxC_,
                        -1.0f, 1.0f, "%.3f");
@@ -2972,9 +2966,11 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   float ox = scopeOffX_, oy = scopeOffY_;
   // 火/蒸汽/烟雾: ImageArea 裁到图片, 外侧条带完全不可见 → 顶部/底部锚在内侧
   const int t = s.selectedType;
+  const bool isBird = (t == (int)ParticleType::Bird);
   const bool volInside =
       (t == (int)ParticleType::Fire || t == (int)ParticleType::Steam ||
        t == (int)ParticleType::Smoke);
+  e.emitPositionMode = s.emitPositionMode;
   // 逆风侧发射域扩展: 风力把粒子吹向顺风侧, 导致逆风侧粒子稀少。
   // 在逆风方向延伸发射域(图外), 使粒子从逆风侧图外生成再被风吹入画面。
   // #7843: 无随机风向 → 所有方向(0≡12=上)都参与逆风扩展。
@@ -3017,6 +3013,16 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     e.sizeZ = 200;
     break;
   case 1: { // 顶部 — X 方向逆风扩展 (Y 已在顶部边缘)
+    if (isBird) {
+      // 飞鸟顶部: 发射+飞行都限制在图片上部 1/3 (图内, 不从图外落入)
+      e.posX = ox;
+      e.posY = oy + sh / 3.0f;
+      e.posZ = 0;
+      e.sizeX = sw;
+      e.sizeY = sh / 3.0f;
+      e.sizeZ = 200;
+      break;
+    }
     e.posX = ox + upShiftX;
     e.posZ = 0;
     e.sizeX = sw + upSizeX;
@@ -3035,6 +3041,16 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     break;
   }
   case 2: { // 底部 — X 方向逆风扩展 (Y 已在底部边缘)
+    if (isBird) {
+      // 飞鸟底部: 发射+飞行都限制在图片下部 1/3
+      e.posX = ox;
+      e.posY = oy - sh / 3.0f;
+      e.posZ = 0;
+      e.sizeX = sw;
+      e.sizeY = sh / 3.0f;
+      e.sizeZ = 200;
+      break;
+    }
     e.posX = ox + upShiftX;
     e.posZ = 0;
     e.sizeX = sw + upSizeX;
@@ -3051,6 +3067,25 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     break;
   }
   case 3: { // 逆风侧
+    if (isBird) {
+      // 飞鸟逆风侧: 从水平逆风边进入, 横向穿越图片 (不掉头, 出图销毁)
+      // 飞行方向取风向的水平分量; 接近垂直风时默认向右
+      float windAngleDeg = (3.0f - s.windDirection) * 30.0f;
+      float windRad = windAngleDeg * 3.14159265f / 180.0f;
+      float wdx = cosf(windRad);
+      float flyX = (fabsf(wdx) > 0.2f) ? ((wdx > 0.0f) ? 1.0f : -1.0f) : 1.0f;
+      e.dirX = flyX;
+      e.dirY = 0.0f;
+      e.dirZ = 0.0f;
+      float band = sw * 0.10f;
+      e.posX = ox - flyX * (sw * 0.5f - band * 0.5f);
+      e.posY = oy;
+      e.posZ = 0;
+      e.sizeX = band;
+      e.sizeY = sh * 0.90f;
+      e.sizeZ = 200;
+      break;
+    }
     float windDir = s.windDirection;
     // #7843: 无随机风向, 0≡12=上; 连续点钟方向
     float windAngleDeg = (3.0f - windDir) * 30.0f;
@@ -3395,7 +3430,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
       if (e.sizeOverride <= 0.0f)
         e.sizeOverride = 10.0f;
-      e.sizeOverride = std::clamp(e.sizeOverride, 5.0f, 24.0f);
+      e.sizeOverride = std::clamp(e.sizeOverride, 5.0f, 30.0f);
       if (e.speedOverride <= 0.0f)
         e.speedOverride = 1600.0f;
       e.speedOverride = std::clamp(e.speedOverride, 500.0f, 3000.0f);
@@ -3426,14 +3461,16 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
       if (e.sizeOverride <= 0.0f)
         e.sizeOverride = 18.0f; // 类型默认大小18
-      e.sizeOverride = std::clamp(e.sizeOverride, 4.0f, 150.0f);
+      e.sizeOverride = std::clamp(e.sizeOverride, 4.0f, 30.0f);
       if (e.lifeOverride <= 0.0f)
         e.lifeOverride = 30.0f;
       e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
       if (e.massOverride < -900.0f)
         e.massOverride = 0.0f; // 未设置(-999)→漂浮
       e.dirY = 0.0f;           // 水平飞行
-      // textureIndex<0 保持随机模式: shader 按 shapeParam 随机选择 0~9 鸟种
+      if (s.emitPositionMode == 3 && fabsf(e.dirX) < 0.01f)
+        e.dirX = 1.0f; // 逆风侧横向穿越: 缺省向右
+      // textureIndex<0 保持随机模式: shader 按 extraParams.z=0 随机选择 0~9 变体
     } else if (t == 16) {
       // 昆虫: 飞行3D mesh粒子, 生命周期长, 尺寸中等
       // #1670: 尊重持久化参数值 — 兜底仅在未设置(<=0/-999)时给类型默认,
@@ -3442,7 +3479,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
       if (e.sizeOverride <= 0.0f)
         e.sizeOverride = 8.0f; // #1674: 默认大小8 (原20)
-      e.sizeOverride = std::clamp(e.sizeOverride, 2.0f, 150.0f);
+      e.sizeOverride = std::clamp(e.sizeOverride, 2.0f, 30.0f);
       if (e.lifeOverride <= 0.0f)
         e.lifeOverride = 30.0f;
       e.lifeOverride = std::clamp(e.lifeOverride, 0.3f, 30.0f);
@@ -3454,6 +3491,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     } else {
       // 其他粒子: 发射率上限 100/秒
       e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
+      if (t == 0 || t == 1 || t == 2 || t == 3 || t == 4 || t == 6)
+        e.sizeOverride = std::clamp(e.sizeOverride, 2.0f, 30.0f);
     }
   }
   {

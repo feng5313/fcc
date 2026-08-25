@@ -257,6 +257,9 @@ struct EmitterConfig {
     bool pixelCollision = false;
     // 星尘开关 (per-emitter: 昆虫炫彩蝶/小精灵飞行时散落星尘粒子)
     bool stardustEnabled = false;
+    // 发射位置模式 (与面板 emitPositionMode 同步; 飞鸟物理按此约束飞行范围)
+    // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
+    int emitPositionMode = 0;
 };
 
 // ============================================================================

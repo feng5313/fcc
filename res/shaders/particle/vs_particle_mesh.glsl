@@ -329,15 +329,20 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         float utag = muv.x;
         int bsv = clamp(int(texIdxF) - 52, 0, 9); // 鸟种 (TEX_FLY_BASE=52)
         float phaseB = fract(seed * 0.013) * 6.2832;
-        // 扇翅频率: per-emitter vfxA (velParams.w), 回退 per-type uTypeVfx[5].x
-        float wingFreqB = max(uTypeVfx[5].x, 0.0) * 6.2831853;
+        // 扇翅频率: 随机用鸟种表; 锁定变体用面板 vfxA (0=滑翔)
+        float flapHzB = (bsv==0||bsv==6) ? 8.0 : (bsv==1) ? 5.0 : (bsv==2) ? 1.5
+                      : (bsv==3||bsv==7) ? 2.0 : (bsv==4) ? 2.0 : (bsv==5) ? 6.0
+                      : (bsv==8) ? 3.6 : 3.0;
         {
             int emIdB = int(particleData[base+21]);
-            if(emIdB >= 0 && emIdB < uEmitterWindCount)
-                wingFreqB = max(emitters[emIdB].velParams.w, 0.0) * 6.2831853;
+            if(emIdB >= 0 && emIdB < uEmitterWindCount){
+                if(emitters[emIdB].extraParams.z > 0.5)
+                    flapHzB = emitters[emIdB].velParams.w;
+            }
         }
+        float wingFreqB = max(flapHzB, 0.0) * 6.2831853;
         // vfxA=0: 滑翔展翅, 不强制扇 (特写/auto-test 用来验外形)
-        bool glideB = (wingFreqB < 0.02);
+        bool glideB = (flapHzB < 0.02);
         // 不对称拍翅: 下扇(power stroke)快而有力, 上扇(recovery)慢而柔
         float phRaw = uTime * wingFreqB + phaseB;
         float phMod = mod(phRaw, 6.2831853);

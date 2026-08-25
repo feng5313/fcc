@@ -97,6 +97,10 @@ extern const VariantName g_sparkNames[10];
 // 花瓣变体: 宽/长比 + 相对真实大小倍率 (基准≈茉莉)
 float getPetalAspect(int variantIndex);   // 0..11
 float getPetalSizeScale(int variantIndex); // 0..11, 乘以 TypeParams.sizeBase
+float getBirdSizeBase(int variantIndex);   // 0..9, 飞鸟变体默认大小(像素)
+int getBirdParticleCount(int variantIndex); // 0..9, 飞鸟变体默认最大粒子数
+float getBirdFlapHz(int variantIndex);      // 0..9, 飞鸟变体默认扇翅频率(Hz)
+float getBirdEmitRate(int variantIndex);    // 0..9, 飞鸟变体默认发射率(/秒); 鸟群=20
 void getPetalClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 void getSteamClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 void getSmokeClassicColor(int variantIndex, float& hue, float& sat, float& lit);

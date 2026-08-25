@@ -809,7 +809,7 @@ void ParticleSystem::uploadEmitterData() {
         float typeParams[4];   // x=type, y=texIdx, z=hue, w=lightness
         float lifeParams[4];   // x=lifeBase, y=lifeVar, z=sizeBase, w=sizeVar
         float emitParams[4];   // x=emitThisFrame, y=speedBase, z=speedVar, w=vfxF(昆虫飞行速度倍率/火焰喷射方向角)
-        float extraParams[4];  // x=rotSpeed, y=windFactor, z,w=pad
+        float extraParams[4];  // x=rotSpeed(飞鸟=emitPositionMode), y=windFactor, z=锁变体, w=typeBase
         float dirCone[4];      // xyz=dir, w=coneAngleRad
         float windEnv[4];      // #1655 per-emitter 风: x=windBaseX, y=windBaseY, z=windTurbulence, w=pad
         float lightParams[4];  // #1667 per-emitter 光照: x=roll, y=pitch, z=strength, w=ambientCoef
@@ -930,7 +930,9 @@ static float s_fwMaxSize = 160.0f; // 弹体数会话上限; 勿从过低起步�
         g.velParams[2] = em.vfxC;
         g.velParams[3] = em.vfxA;
 
-        g.extraParams[0] = tp.rotationSpeed;
+        g.extraParams[0] = (em.type == ParticleType::Bird)
+                               ? (float)em.emitPositionMode
+                               : tp.rotationSpeed;
         g.extraParams[1] = tp.windFactor;
         g.extraParams[2] = (em.textureIndex >= 0) ? 1.0f : 0.0f; // 锁定纹理变体标志
 g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(typeBase), 供shader计算变体

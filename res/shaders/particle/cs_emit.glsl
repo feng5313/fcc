@@ -87,9 +87,17 @@ void main(){
     if(uint(e.typeParams.x)==5u){
         float flyMul = clamp(e.emitParams.w, 0.0, 3.0);
         sp = max(sp, 1.0) * flyMul;
-        // 鸟: 水平随机朝向起飞 (后续朝向由CS状态机追踪速度方向)
-        float hAng = rnd() * 6.28318;
-        dir = normalize(vec3(cos(hAng), 0.0, sin(hAng)));
+        int emitMode = int(e.extraParams.x + 0.5);
+        if(emitMode==3){
+            // 逆风侧: 横向穿越, 初速沿 dirCone.x (CPU按风向水平分量写入)
+            float dirX = (abs(e.dirCone.x) > 0.01) ? sign(e.dirCone.x) : 1.0;
+            dir = normalize(vec3(dirX, 0.0, (rnd()-0.5)*0.25));
+            sp = max(sp, 40.0);
+        } else {
+            // 鸟: 水平随机朝向起飞 (后续朝向由CS状态机追踪速度方向)
+            float hAng = rnd() * 6.28318;
+            dir = normalize(vec3(cos(hAng), 0.0, sin(hAng)));
+        }
     }
     vec3 vel=dir*sp;
     float life=max(e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y,0.1);
@@ -293,8 +301,11 @@ void main(){
     // 体积天气: 严格限制冲向镜头的 Z 速度/尺寸 (防遮蔽+掉帧); 雪花/闪电走 billboard
     bool isVolType = ((pt>=7u && pt<=12u) && pt!=8u && pt!=9u) || pt==14u || pt==15u;
     if(pt==6u){
-        // 雪花: size=半宽px@1080, 与 UI 滑条一致 (禁旧体积路径 6~36 硬钳谎报)
-        psize = clamp(psize, 4.0, 150.0);
+        // 雪花: size=半宽px@1080, 与 UI 滑条一致
+        psize = clamp(psize, 4.0, 30.0);
+    }
+    if(pt==8u){
+        psize = clamp(psize, 5.0, 30.0);
     }
     if(isVolType){
         vel.z = clamp(vel.z + (rnd()-0.5)*sp*0.04, -18.0, 18.0);
@@ -316,7 +327,7 @@ void main(){
          }
          else if(pt==14u) psize = clamp(psize, 36.0, 88.0);
         else if(pt==15u) psize = clamp(psize, 42.0, 100.0);
-        else if(pt==8u) psize = clamp(psize, 5.0, 24.0);
+        else if(pt==8u) psize = clamp(psize, 5.0, 30.0);
         else psize = clamp(psize, 6.0, 36.0);
         // #1674: 火焰寿命 — 滑条顶格(>=29.9)→无限寿命(1e5秒≈27.7h, float32下 life-=dt 正常),
         // 随发射器销毁/隐藏消亡 (CPU置uKillFire单帧脉冲, 物理CS对type=10置life=0);

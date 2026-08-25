@@ -483,6 +483,8 @@ void main(){
     if(abs(viewScale - 1.0) > 1e-4){
         vec2 pivot = vec2(uBoundsMin.w, uBoundsMax.w);
         pos.xy = pivot + (pos.xy - pivot) * viewScale;
+        // 飞鸟速度跟图片缩放: 只缩位置不缩速度 → 缩得越小飞得越快
+        if(type==5u) vel.xy *= viewScale;
         // 贴地水体尺寸随图片等比, 避免位置对齐后外观脱节
         if(type==14u || type==15u || (type==7u && p.extra.w > 0.5))
             size = clamp(size * viewScale, 2.0, 400.0);
@@ -500,6 +502,16 @@ void main(){
         int bsv = clamp(int(shapeParam + 0.5), 0, 9); // 鸟种 0..9
         float flapPhaseB = fract(seed * 0.013) * 6.2832;
         float activityB = 0.5 + seedC * 1.0;
+        int emitModeB = 0;
+        float crossDirXB = 1.0;
+        {
+            int emIdM = int(p.extra.y);
+            if(emIdM >= 0 && emIdM < uEmitterWindCount){
+                emitModeB = int(emitters[emIdM].extraParams.x + 0.5);
+                float dx = emitters[emIdM].dirCone.x;
+                if(abs(dx) > 0.01) crossDirXB = sign(dx);
+            }
+        }
 
         // === 物种飞行特征参数 ===
         // maxSpd/seekF: 巡航速度与转向 | flapLift: 扇翅升力 | glide: 滑翔占比(0=持续扇, 1=几乎全滑翔)
@@ -538,12 +550,26 @@ void main(){
             }
             flyMulB = clamp(vfxFb, 0.0, 3.0);
         }
-        maxSpdB *= flyMulB;
-        seekFB *= flyMulB;
+        // 面板飞行速度=1 为原生; 原生再×0.5 (此前偏快)
+        maxSpdB *= flyMulB * 0.5;
+        seekFB *= flyMulB * 0.5;
+        // 巡航速度按图片/FBO 尺度 (1080 为 1): ImageArea 缩小时 FBO 变小, 不乘会相对图面飞太快
+        float pxS = max(screenScale, 0.05);
+        maxSpdB *= pxS;
+        seekFB *= pxS;
+        flapLiftB *= pxS;
 
         // === 目标生成 ===
         vec3 boundsCenterB = (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5;
         vec3 boundsExtentB = (uBoundsMax.xyz - uBoundsMin.xyz) * 0.4;
+        // 顶部/底部: 飞行范围=发射盒 (图片上/下 1/3)
+        if(emitModeB==1 || emitModeB==2){
+            int emIdB = int(p.extra.y);
+            if(emIdB >= 0 && emIdB < uEmitterWindCount){
+                boundsCenterB = emitters[emIdB].posShape.xyz;
+                boundsExtentB = emitters[emIdB].sizeDir.xyz * 0.5;
+            }
+        }
         vec3 targetB;
         vec3 flockAnchor = vec3(0.0);
         bool isFlock = (flockB > 0.5);
@@ -627,7 +653,7 @@ void main(){
             float sideS = (colF >= 0.0) ? 1.0 : -1.0;       // 左右翼
             float colA = abs(colF);                          // 距中轴
             // 阵型基础间距 (px, 随体型)
-            float spacing = (bsv==7) ? 46.0 : (bsv==9) ? 38.0 : 30.0;
+            float spacing = ((bsv==7) ? 46.0 : (bsv==9) ? 38.0 : 30.0) * pxS;
             // 航向由seek力自然对齐 (锚点运动方向数值微分已废弃)
             // 编队偏移 (世界系近似: 以锚点航向≈X为主, 简化为水平排布+深度)
             if(bsv==7){
@@ -672,28 +698,37 @@ void main(){
             }
         }
 
+        // 逆风侧: 横向穿越 — 目标始终在前进方向, 编队只保留相对槽位, 禁止往返掉头
+        if(emitModeB==3){
+            float slotX = isFlock ? (targetB.x - flockAnchor.x) : 0.0;
+            float ty = isFlock ? targetB.y : pos.y;
+            float tz = isFlock ? targetB.z : pos.z;
+            float halfH = uCollision2.x * 0.5;
+            ty = clamp(ty, -halfH * 0.88, halfH * 0.88);
+            targetB = vec3(crossDirXB * 10000.0 + slotX, ty, tz);
+        }
+
         // === Seek: 朝目标 (有速度惯性 → 绕圈转向, 不原地转圈) ===
         vec3 toTargetB = targetB - pos;
         float distB = length(toTargetB);
         if(distB > 1.0){
             vec3 seekDirB = toTargetB / distB;
-            float distFactorB = smoothstep(0.0, 120.0, distB);
+            float distFactorB = smoothstep(0.0, 120.0 * pxS, distB);
             accel += seekDirB * seekFB * distFactorB * 4.0; // massInv=5(质量0)已隐含, 系数调低
         }
 
         // === 扇翅升力 + 滑翔 ===
         // 扇翅节律: 每鸟相位独立; 滑翔窗(能量保存式): 周期性停扑
-        float flapFreqB = (bsv==0||bsv==6) ? 9.0 : (bsv==1) ? 7.0 : (bsv==2) ? 2.2
-                       : (bsv==3||bsv==7) ? 4.0 : (bsv==4) ? 3.0 : (bsv==5) ? 6.5
-                       : (bsv==8) ? 4.5 : 3.5;
-        // per-emitter vfxA(扇翅频率Hz) → emitters[].velParams.w, 回退 uTypeBuoyancy[1].y
-        // (CPU: typeBuoyancy[5]=vfxA → uTypeBuoyancy[1].y; 见上传代码)
+        float flapFreqB = (bsv==0||bsv==6) ? 8.0 : (bsv==1) ? 5.0 : (bsv==2) ? 1.5
+                       : (bsv==3||bsv==7) ? 2.0 : (bsv==4) ? 2.0 : (bsv==5) ? 6.0
+                       : (bsv==8) ? 3.6 : 3.0;
+        // 锁定变体: 用面板 vfxA (含 0=滑翔). 随机: 用上表, 不被类型默认6盖掉.
         {
             int emIdW = int(p.extra.y);
-            float vfxAb = uTypeBuoyancy[1].y;
-            if(emIdW >= 0 && emIdW < uEmitterWindCount)
-                vfxAb = emitters[emIdW].velParams.w;
-            if(vfxAb > 0.01f) flapFreqB = vfxAb;
+            if(emIdW >= 0 && emIdW < uEmitterWindCount){
+                if(emitters[emIdW].extraParams.z > 0.5)
+                    flapFreqB = emitters[emIdW].velParams.w;
+            }
         }
         float beatCycle = time * flapFreqB * 0.5 + flapPhaseB;
         // 滑翔窗: 每鸟独立节律 (glideB越大滑翔占比越大)
@@ -703,8 +738,8 @@ void main(){
         accel.y += flapLiftNow;
         // 滑翔期微下沉+前倾加速 (真实滑翔能量交换)
         if(glideWin > 0.5){
-            accel.y -= 30.0;
-            accel += velDir * 22.0;
+            accel.y -= 30.0 * pxS;
+            accel += velDir * 22.0 * pxS;
         }
 
         // === 有机微扰 (20%噪声, 自然感) ===
@@ -713,17 +748,17 @@ void main(){
         float wanderXB = fbm3(npB + vec3(tFB * 0.15, 0, 0)) - 0.5;
         float wanderYB = fbm3(npB + vec3(0, tFB * 0.15, 0)) - 0.5;
         float wanderZB = fbm3(npB + vec3(0, 0, tFB * 0.15)) - 0.5;
-        accel += vec3(wanderXB, wanderYB * 0.6, wanderZB * 0.8) * 30.0 * activityB;
+        accel += vec3(wanderXB * (emitModeB==3 ? 0.15 : 1.0), wanderYB * 0.6, wanderZB * 0.8) * 30.0 * activityB * pxS;
 
         // 物种机动修饰:
-        if(bsv==1){
+        if(bsv==1 && emitModeB!=3){
             // 燕子: 中频急转zigzag (俯冲标志)
             float zzT = time * (5.0 + seedB * 3.0);
-            accel.xy += vec2(sin(zzT + seed * 10.0), cos(zzT * 1.4 + seed * 5.0)) * 90.0 * activityB * flyMulB;
+            accel.xy += vec2(sin(zzT + seed * 10.0), cos(zzT * 1.4 + seed * 5.0)) * 90.0 * activityB * flyMulB * pxS;
         } else if(bsv==0){
             // 麻雀: 高频小幅波浪 (弹跳式)
             float hb = time * (8.0 + seedB * 4.0);
-            accel.y += sin(hb + seed * 7.0) * 120.0 * activityB;
+            accel.y += sin(hb + seed * 7.0) * 120.0 * activityB * pxS;
         }
 
         // === 飞行力二次积分 (与昆虫同构) ===
@@ -739,6 +774,23 @@ void main(){
             if(spd3B > maxSpdEffB){ vel *= maxSpdEffB / spd3B; }
         }
 
+        // 顶部/底部: 钳在图片上/下 1/3 矩形内 (碰边折返, 不出带)
+        if(emitModeB==1 || emitModeB==2){
+            float yLo = boundsCenterB.y - boundsExtentB.y;
+            float yHi = boundsCenterB.y + boundsExtentB.y;
+            float xLo = boundsCenterB.x - boundsExtentB.x;
+            float xHi = boundsCenterB.x + boundsExtentB.x;
+            if(pos.y < yLo){ pos.y = yLo; vel.y = abs(vel.y); }
+            if(pos.y > yHi){ pos.y = yHi; vel.y = -abs(vel.y); }
+            if(pos.x < xLo){ pos.x = xLo; vel.x = abs(vel.x); }
+            if(pos.x > xHi){ pos.x = xHi; vel.x = -abs(vel.x); }
+        }
+        // 逆风侧: 锁定期望前进方向, 最低前飞速度, 禁止掉头
+        if(emitModeB==3){
+            float minFwd = max(maxSpdB * 0.35, 20.0 * pxS);
+            vel.x = crossDirXB * max(abs(vel.x), minFwd);
+        }
+
         // === #1668 yaw EMA状态机 (与昆虫完全同构, 参数对齐) ===
         {
             float spdHB = length(vel.xz);
@@ -747,7 +799,7 @@ void main(){
             float emaSB = rollVel;
             yawCurB = mod(yawCurB + 3.14159265, 6.2831853) - 3.14159265;
             // 鸟悬停速度谱更高 (海鸥悬停), 门限上调: 40/75
-            float trustB = smoothstep(40.0, 75.0, spdHB);
+            float trustB = smoothstep(40.0 * pxS, 75.0 * pxS, spdHB);
             if(trustB > 0.001){
                 float yawRawB = atan(-vel.x, -vel.z);
                 float kB = 1.0 - exp(-dt / 0.15);
@@ -770,11 +822,11 @@ void main(){
         {
             float bankF = 0.0;
             float spdXY = length(vel.xy);
-            if(spdXY > 5.0 && distB > 10.0){
+            if(spdXY > 5.0 * pxS && distB > 10.0 * pxS){
                 vec2 vDirB = vel.xy / spdXY;
                 vec2 tDirB = toTargetB.xy / max(distB, 1.0);
                 float crossB = vDirB.x * tDirB.y - vDirB.y * tDirB.x;
-                float trustB2 = smoothstep(40.0, 75.0, spdXY);
+                float trustB2 = smoothstep(40.0 * pxS, 75.0 * pxS, spdXY);
                 bankF = clamp(crossB * 2.0, -0.45, 0.45) * trustB2;
             }
             roll = bankF;
@@ -1826,6 +1878,18 @@ void main(){
             oob = false;
         } else {
             // 爆星/曳尾/crackle: 飞出图片即回收
+            oob = (pos.x < -halfW || pos.x > halfW || pos.y < -halfH || pos.y > halfH);
+        }
+    }
+    // 飞鸟逆风侧: 出图片即销毁 (比屏幕+margin更紧, 且不回头)
+    if(type==5u){
+        int emIdOob = int(p.extra.y);
+        int emModeOob = 0;
+        if(emIdOob >= 0 && emIdOob < uEmitterWindCount)
+            emModeOob = int(emitters[emIdOob].extraParams.x + 0.5);
+        if(emModeOob==3){
+            float halfW = uCollision.w * 0.5;
+            float halfH = uCollision2.x * 0.5;
             oob = (pos.x < -halfW || pos.x > halfW || pos.y < -halfH || pos.y > halfH);
         }
     }

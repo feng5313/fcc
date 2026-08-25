@@ -212,6 +212,64 @@ float getPetalSizeScale(int variantIndex) {
     return kPetalSizeScale[variantIndex];
 }
 
+float getBirdSizeBase(int variantIndex) {
+    // 未点名的种保持类型默认 18
+    static const float k[10] = {
+        8.0f,  // 0 麻雀
+        12.0f, // 1 燕子
+        12.0f, // 2 老鹰
+        18.0f, // 3 大雁
+        18.0f, // 4 白鹤
+        12.0f, // 5 鸽子/鸽群
+        8.0f,  // 6 雀群=麻雀
+        18.0f, // 7 雁阵
+        18.0f, // 8 海鸥
+        18.0f  // 9 火烈鸟
+    };
+    if (variantIndex < 0 || variantIndex > 9) return 18.0f;
+    return k[variantIndex];
+}
+
+int getBirdParticleCount(int variantIndex) {
+    static const int k[10] = {
+        12, // 0 麻雀
+        10, // 1 燕子
+        3,  // 2 老鹰
+        5,  // 3 大雁
+        3,  // 4 白鹤
+        30, // 5 鸽群
+        60, // 6 雀群
+        12, // 7 雁阵
+        30, // 8 海鸥
+        30  // 9 火烈鸟
+    };
+    if (variantIndex < 0 || variantIndex > 9) return 20;
+    return k[variantIndex];
+}
+
+float getBirdFlapHz(int variantIndex) {
+    static const float k[10] = {
+        8.0f, // 0 麻雀
+        5.0f, // 1 燕子
+        1.5f, // 2 老鹰
+        2.0f, // 3 大雁
+        2.0f, // 4 白鹤
+        6.0f, // 5 鸽群
+        8.0f, // 6 雀群
+        2.0f, // 7 雁阵
+        3.6f, // 8 海鸥
+        3.0f  // 9 火烈鸟
+    };
+    if (variantIndex < 0 || variantIndex > 9) return 6.0f;
+    return k[variantIndex];
+}
+
+float getBirdEmitRate(int variantIndex) {
+    // 单鸟保持类型默认 5; 鸟群(鸽群/雀群/雁阵/海鸥/火烈鸟) 默认 20
+    if (variantIndex >= 5 && variantIndex <= 9) return 20.0f;
+    return 5.0f;
+}
+
 static void fillPetalParams(int i, ptex::PetalParams& pp) {
     pp.width = 128; pp.height = 128;
     pp.seed = i + 1;
