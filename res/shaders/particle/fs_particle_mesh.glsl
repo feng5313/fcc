@@ -297,7 +297,7 @@ float perlin3D(vec3 p){
 vec3 fsLightDir(){
     // per-type 光照: 从uTypeLight[vType]读取 (替代全局uLightDir)
     // 昆虫(type16)用per-emitter光照角度 (#1667 多发射器不再互串)
-    vec4 lightParams = (vType==16u) ? vEmLight : uTypeLight[min(vType, 16u)];
+    vec4 lightParams = (vType==16u || vType==5u) ? vEmLight : uTypeLight[min(vType, 16u)];
     float rr=radians(lightParams.x);            // roll角度→弧度
     float pr=radians(lightParams.y);            // pitch角度→弧度
     vec3 L0=vec3(0.3,0.4,0.8);                // 默认光向: 右上前方(朝相机略偏)
@@ -444,14 +444,14 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
 
     // === 开关: UI关闭法线贴图时, 强制normalStrength=0 ===
     // per-type: 从uTypeNormalWind[vType]读取; 昆虫(type16)用per-emitter值 (#1667 多发射器不再互串)
-    vec4 normalWind = (vType==16u) ? vEmNormal : uTypeNormalWind[min(vType, 16u)];
+    vec4 normalWind = (vType==16u || vType==5u) ? vEmNormal : uTypeNormalWind[min(vType, 16u)];
     float useNormalMap = normalWind.x;   // 0 or 1
     float normalStrengthUI = normalWind.y;
     if(useNormalMap < 0.5) normalStrength = 0.0;
     else normalStrength = normalStrengthUI;  // 用UI滑块的值覆盖调用方传入的值
 
     // === 光照参数 ===
-    vec4 lightParams = (vType==16u) ? vEmLight : uTypeLight[min(vType, 16u)];
+    vec4 lightParams = (vType==16u || vType==5u) ? vEmLight : uTypeLight[min(vType, 16u)];
     vec3 L = fsLightDir();                             // 归一化光源方向(视图空间), 由fsLightDir()从per-type角度重建
     float lStr = clamp(lightParams.z, 0.0, 2.0);        // per-type 光照强度
     // === 全局环境光: 图片平均色 ===
@@ -657,7 +657,7 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
     // 色相偏移: 只在anisoStrength>0时生效
     // 关键: 用baseColor(原始颜色)提取HSV, 不用diffuse(光照后颜色)!
     // 昆虫(type16)用per-emitter各向异性 (#1667 多发射器不再互串)
-    vec4 anisoParam = (vType==16u) ? vEmAniso : uTypeAniso[min(vType, 16u)];
+    vec4 anisoParam = (vType==16u || vType==5u) ? vEmAniso : uTypeAniso[min(vType, 16u)];
     vec3 finalDiffuse = diffuse;
     if(anisoParam.w > 0.001 && anisoFactor > 0.001){
         // 基于baseColor提取色相 — baseColor不受光照/能量守恒影响, HSV稳定
@@ -1987,9 +1987,10 @@ void main(){
  }
 
    // 昆虫: 翅膀采样贴图, 身体程序化着色
-   if(vType==16u){
+   // 飞鸟(type5)完全复用凤蝶(isv==1)的 pixel shader (同一套贴图处理 + pbrShadeMesh + 发射器光照)
+   if(vType==16u || vType==5u){
     float utag = vUV.x;
-    int isv = clamp(vTexIdx - 148, 0, 9);
+    int isv = (vType==5u) ? 1 : clamp(vTexIdx - 148, 0, 9);
 
     // === 光晕溢出pass: isv>=8 输出halo色 (放大mesh已在VS处理) ===
     if(uHaloPass == 1){
@@ -2018,7 +2019,7 @@ void main(){
         return;
     }
 
-     if(utag < 2.25){
+     if(utag < (vType==5u ? 2.0 : 2.25)){
       // 甲虫后翅: 透明膜翅, 不采样鞘翅贴图
       bool isBeetleHind = (isv == 5 && utag >= 1.0);
       if(isBeetleHind){
@@ -2073,10 +2074,10 @@ void main(){
         fragColor = vec4(col*a, a);
        return;
        }
-        // === 翅膀: 6张内嵌PNG各自占atlas slot (TEX_WING_PNG_BASE=159), 不预拼mega ===
-        float wingFu = fract(utag);
+        // === 翅膀贴图采样: 飞鸟走 TEX_FLY_BASE; 凤蝶等走内嵌PNG slot ===
+        float wingFu = (vType==5u) ? clamp(utag * 0.5, 0.0, 0.999) : fract(utag);
         bool isHindWing = (utag >= 1.0);
-        bool useEmbeddedLayout = (isv==0 || isv==1 || isv==2 || isv==3 || isv==8);
+        bool useEmbeddedLayout = (vType!=5u) && (isv==0 || isv==1 || isv==2 || isv==3 || isv==8);
         vec2 wingUV = vec2(wingFu, vUV.y);
         vec4 tc = vec4(1.0);
         int sampleTexIdx = vTexIdx;
@@ -2353,6 +2354,93 @@ void main(){
         if(uDebugMode == 12 && isv == 8){ fragColor = vec4(col*a, a); return; }
         fragColor = vec4(col*a, a);
         return;
+      } else if(vType==5u){
+       // 飞鸟非翅部件: 物种 albedo, 着色参数与凤蝶身体完全相同
+       int bsv = clamp(vTexIdx - 52, 0, 9);
+       vec3 birdBody;
+       if(bsv==0){ birdBody=vec3(0.72,0.54,0.36); }
+       else if(bsv==1){ birdBody=vec3(0.32,0.38,0.55); }
+       else if(bsv==2){ birdBody=vec3(0.58,0.42,0.26); }
+       else if(bsv==3){ birdBody=vec3(0.64,0.56,0.44); }
+       else if(bsv==4){ birdBody=vec3(0.90,0.90,0.88); }
+       else if(bsv==5){ birdBody=vec3(0.62,0.64,0.70); }
+       else if(bsv==6){ birdBody=vec3(0.74,0.56,0.38); }
+       else if(bsv==7){ birdBody=vec3(0.64,0.56,0.44); }
+       else if(bsv==8){ birdBody=vec3(0.90,0.91,0.93); }
+       else { birdBody=vec3(0.95,0.62,0.66); }
+       float bodyA = vColor.a * endFade * atmosW;
+       if(bodyA < 0.005) discard;
+       vec3 col = birdBody;
+       vec2 shadeUV = vec2(vUV.y, 0.5);
+       if(utag < 3.0){
+        float tu = clamp((utag - 2.05) / 0.9, 0.0, 1.0);
+        float tv = vUV.y;
+        if(bsv == 1){
+            float notch = smoothstep(0.15, 0.75, tv) * (1.0 - smoothstep(0.0, 0.35, abs(tu - 0.5) * 2.0));
+            if(notch > 0.45) discard;
+            bodyA *= (1.0 - notch * 0.6);
+        }
+        float nTail = (bsv==2) ? 7.0 : (bsv==4) ? 6.0 : 5.0;
+        float stripe = abs(fract(tu * nTail + 0.5) - 0.5) * 2.0;
+        float shaft  = 1.0 - smoothstep(0.0, 0.22, stripe);
+        float endDark = smoothstep(0.72, 1.0, tv);
+        if(vAtlasColor != 0){
+         col = mix(col, col*1.25, shaft*0.5);
+         col *= (0.90 + 0.10 * smoothstep(0.0, 0.15, tv));
+         if(bsv==1) col = mix(col, vec3(0.10,0.10,0.16), endDark*0.9);
+         else if(bsv==4) col = mix(col, vec3(0.20,0.20,0.22), endDark*0.8);
+         else col = mix(col, col*0.45, endDark*0.7);
+        } else {
+         col = vColor.rgb * (0.5 + shaft*0.2);
+         col *= (1.0 - endDark*0.35);
+        }
+        shadeUV = vec2(tu, tv);
+       } else if(utag < 4.0){
+        if(vAtlasColor != 0){
+         if(utag >= 3.75){
+          if(bsv==4)      col = vec3(0.55,0.32,0.15);
+          else if(bsv==9) col = vec3(0.20,0.12,0.10);
+          else if(bsv==8) col = vec3(0.65,0.55,0.25);
+          else if(bsv==2) col = vec3(0.20,0.15,0.10);
+          else            col = vec3(0.25,0.18,0.10);
+         } else if(utag >= 3.3){
+          if(bsv==1)      col = vec3(0.10,0.10,0.16);
+          else if(bsv==2) col = vec3(0.44,0.38,0.30);
+          else if(bsv==4) col = vec3(0.90,0.90,0.88);
+          else if(bsv==8) col = vec3(0.88,0.89,0.90);
+          if(bsv==4 && vUV.y > 0.55 && vUV.y < 0.78) col = vec3(0.75,0.15,0.10);
+         } else {
+          if(bsv==4) col = vec3(0.15,0.15,0.16);
+          else if(bsv==1) col = vec3(0.12,0.12,0.18);
+          else if(bsv==5){
+           float irid = sin(vUV.y * 14.0 + vSeed * 6.28) * 0.5 + 0.5;
+           col = mix(vec3(0.16,0.38,0.22), vec3(0.38,0.16,0.38), irid);
+          }
+         }
+        } else {
+         col = vColor.rgb * 0.8;
+         if(utag >= 3.75) col = vColor.rgb * 0.35;
+        }
+       } else {
+        float bodyPos = clamp(vUV.y, 0.0, 1.0);
+        shadeUV = vec2(bodyPos, vUV.y);
+        if(vAtlasColor != 0){
+         float belly = smoothstep(0.30, 0.90, bodyPos);
+         if(bsv==4||bsv==8)   col = mix(col, vec3(0.90,0.90,0.88), belly*0.5);
+         else if(bsv==0||bsv==6) col = mix(col, vec3(0.72,0.60,0.45), belly*0.4);
+         else if(bsv==3||bsv==7) col = mix(col, vec3(0.60,0.55,0.45), belly*0.4);
+         else if(bsv==9)      col = mix(col, vec3(0.98,0.72,0.75), belly*0.5);
+         float furN = texture(uPerlinNormalTex, vec2(bodyPos*6.0 + vSeed*0.7, vSeed*0.3)).r;
+         col *= (0.85 + furN*0.25);
+        } else {
+         col = vColor.rgb * 0.5;
+        }
+       }
+       // 与凤蝶身体同一行 pbrShadeMesh 参数 (isv==1 蝴蝶身体)
+       col = pbrShadeMesh(col, shadeUV, vSeed, 35.0, 0.8, 0.45, 0.0, 0.2);
+       if(vAtlasColor == 0 && utag >= 4.0) col += vColor.rgb * vRim * 0.3;
+       fragColor = vec4(col*bodyA, bodyA);
+       return;
       } else if(utag >= 5.0) {
        // === 身体: 程序化着色 (深色+体节+毛绒+头胸腹区分+高光) ===
        // auto-test: uTestFlags bit1=关闭身体, 只渲染翅膀便于调试
@@ -2501,158 +2589,6 @@ void main(){
         return;
        }
    }
-
-  // === #1679 飞鸟: 翅膀采样atlas贴图(TEX_FLY_BASE+variant), 身体/头颈/尾羽程序化着色 ===
-  // 鸟mesh UV分区(与generateBirdMesh一致): [0,1)前翅 [1,2)后翅 [2,3)尾羽 [3,4)头颈+喙 [4,5)身体
-  // 翅膀v: 0=后缘 1=前缘; 身体v: 0=头端 1=尾端
-  if(vType==5u){
-   float utag = vUV.x;
-   int bsv = clamp(vTexIdx - 52, 0, 9); // TEX_FLY_BASE=52
-   // === per-species 身体色 (翅膀色在贴图里, 禁止再乘深色tint) ===
-   vec3 birdBody;
-   if(bsv==0){ birdBody=vec3(0.72,0.54,0.36); }      // 麻雀: 暖棕
-   else if(bsv==1){ birdBody=vec3(0.32,0.38,0.55); } // 燕: 钢蓝(禁止近黑)
-   else if(bsv==2){ birdBody=vec3(0.58,0.42,0.26); } // 鹰: 棕
-   else if(bsv==3){ birdBody=vec3(0.64,0.56,0.44); } // 雁: 灰褐
-   else if(bsv==4){ birdBody=vec3(0.90,0.90,0.88); } // 鹤: 白
-   else if(bsv==5){ birdBody=vec3(0.62,0.64,0.70); } // 鸽: 蓝灰
-   else if(bsv==6){ birdBody=vec3(0.74,0.56,0.38); } // 雀群
-   else if(bsv==7){ birdBody=vec3(0.64,0.56,0.44); } // 雁阵
-   else if(bsv==8){ birdBody=vec3(0.90,0.91,0.93); } // 海鸥: 银白
-   else { birdBody=vec3(0.95,0.62,0.66); }           // 火烈鸟: 粉
-
-   if(utag < 2.0){
-    // === 翅膀: 采样物种atlas贴图 — 单对大翅, 形状由贴图alpha雕刻 (#7912) ===
-    float wingFu = clamp(utag * 0.5, 0.0, 0.999);
-    vec2 wingUV = vec2(wingFu, vUV.y);
-    vec4 tc = vec4(1.0);
-    int bti = 52 + bsv;
-    if(bti >= 0 && bti < uAtlasCount){
-     vec4 aa = uAtlasUVs[bti];
-     vec2 auv = mix(aa.xy, aa.zw, wingUV);
-     tc = texture(uTextureAtlas, auv);
-    }
-    float a = tc.a * vColor.a * endFade * atmosW;
-    if(a < 0.005) discard;
-    vec3 col;
-    if(vAtlasColor != 0){
-     // 贴图已含物种羽色; 禁止 tc.rgb * 深色tint (那会把翅膀乘成黑块)
-     col = tc.rgb;
-    } else {
-     float texLum = dot(tc.rgb, vec3(0.299,0.587,0.114));
-     col = vColor.rgb * (0.45 + texLum * 0.70);
-    }
-    col = pbrShadeMesh(col, wingUV, vSeed, 35.0, 0.45, 0.55, 0.0, 0.20);
-    fragColor = vec4(col*a, a);
-    return;
-   } else if(utag < 3.0){
-    // === 尾羽: 程序化扇形条纹 (羽轴+羽间+尾端色带) ===
-    float tu = clamp((utag - 2.05) / 0.9, 0.0, 1.0);  // 0..1 横向
-    float tv = vUV.y;                                   // 0=尾根 1=尾端
-    float bodyA = vColor.a * endFade * atmosW;
-    if(bodyA < 0.005) discard;
-    // #R3 燕子深叉尾: 中央V形缺刻 — 中心区域随tv加深丢弃(尾端中央全开)
-    if(bsv == 1){
-        float notch = smoothstep(0.15, 0.75, tv) * (1.0 - smoothstep(0.0, 0.35, abs(tu - 0.5) * 2.0));
-        if(notch > 0.45) discard;
-        bodyA *= (1.0 - notch * 0.6);   // 缺刻边缘羽软渐隐
-    }
-    // 羽轴条纹: 横向周期 — 鹰7根宽/鹤6根/雀5根窄
-    float nTail = (bsv==2) ? 7.0 : (bsv==4) ? 6.0 : 5.0;
-    float stripe = abs(fract(tu * nTail + 0.5) - 0.5) * 2.0; // 0=羽轴中心 1=羽间
-    float shaft  = 1.0 - smoothstep(0.0, 0.22, stripe);      // 羽轴亮线
-    float endDark = smoothstep(0.72, 1.0, tv);               // 尾端色带
-    vec3 col;
-    if(vAtlasColor != 0){
-     col = birdBody;
-     col = mix(col, col*1.25, shaft*0.5);                    // 羽轴微亮
-     col *= (0.90 + 0.10 * smoothstep(0.0, 0.15, tv));       // 尾根略暗
-     // 物种尾端特征: 燕深叉黑尾/鹤白尾黑端/其余尾端深色带
-     if(bsv==1) col = mix(col, vec3(0.10,0.10,0.16), endDark*0.9);
-     else if(bsv==4) col = mix(col, vec3(0.20,0.20,0.22), endDark*0.8);
-     else col = mix(col, col*0.45, endDark*0.7);
-     col = pbrShadeMesh(col, vec2(tu, tv), vSeed, 35.0, 0.6, 0.55, 0.0, 0.2);
-    } else {
-     col = vColor.rgb * (0.5 + shaft*0.2);
-     col *= (1.0 - endDark*0.35);
-     col = pbrShadeMesh(col, vec2(tu, tv), vSeed, 35.0, 0.7, 0.50, 0.0, 0.15);
-    }
-    fragColor = vec4(col*bodyA, bodyA);
-    return;
-   } else if(utag < 4.0){
-    // === 头颈+喙: u 3.1=颈 3.5=头球 3.8-3.9=喙 ===
-    float bodyA = vColor.a * endFade * atmosW;
-    if(bodyA < 0.005) discard;
-    vec3 col;
-    if(vAtlasColor != 0){
-     if(utag >= 3.75){
-      // 喙: 物种喙色 (鹤橙喙/火烈鸟黑端/海鸥黄喙/其余深褐)
-      if(bsv==4)      col = vec3(0.55,0.32,0.15);
-      else if(bsv==9) col = vec3(0.20,0.12,0.10);
-      else if(bsv==8) col = vec3(0.65,0.55,0.25);
-      else if(bsv==2) col = vec3(0.20,0.15,0.10);  // 鹰: 钩喙深色
-      else            col = vec3(0.25,0.18,0.10);
-     } else if(utag >= 3.3){
-      // 头球
-      col = birdBody;
-      if(bsv==1)      col = vec3(0.10,0.10,0.16);  // 燕: 黑头
-      else if(bsv==2) col = vec3(0.44,0.38,0.30);  // 鹰: 浅头
-      else if(bsv==4) col = vec3(0.90,0.90,0.88);  // 鹤: 白头
-      else if(bsv==8) col = vec3(0.88,0.89,0.90);  // 海鸥: 白头
-      // 鹤: 红顶 (头球v上部)
-      if(bsv==4 && vUV.y > 0.55 && vUV.y < 0.78) col = vec3(0.75,0.15,0.10);
-     } else {
-      // 颈
-      col = birdBody;
-      if(bsv==4) col = vec3(0.15,0.15,0.16);      // 鹤: 黑颈
-      else if(bsv==1) col = vec3(0.12,0.12,0.18); // 燕: 深颈
-      else if(bsv==5){
-       // 鸽: 颈部虹彩 绿紫渐变
-       float irid = sin(vUV.y * 14.0 + vSeed * 6.28) * 0.5 + 0.5;
-       col = mix(vec3(0.16,0.38,0.22), vec3(0.38,0.16,0.38), irid);
-      }
-     }
-     // 颈柱面明暗 (#R3): 环向亮度变化消平直棱角
-     float neckCyl = 0.80 + 0.28 * cos(vUV.y * 20.0 + vSeed * 0.5);
-     col = pbrShadeMesh(col, vec2(vUV.y, 0.5), vSeed, 35.0, 0.6, 0.45, 0.0, 0.2);
-     col *= neckCyl;
-    } else {
-     col = vColor.rgb * 0.8;
-     if(utag >= 3.75) col = vColor.rgb * 0.35;    // 喙深
-     col = pbrShadeMesh(col, vec2(vUV.y, 0.5), vSeed, 35.0, 0.6, 0.50, 0.0, 0.15);
-    }
-    fragColor = vec4(col*bodyA, bodyA);
-    return;
-    } else {
-     // === 身体: 物种色+腹部渐变+羽毛noise+柱面明暗(#R3消棱角) ===
-     float bodyPos = clamp(vUV.y, 0.0, 1.0);  // 0=头端 1=尾端
-     float bodyA = vColor.a * endFade * atmosW;
-     if(bodyA < 0.005) discard;
-     vec3 col;
-     if(vAtlasColor != 0){
-      col = birdBody;
-      // 腹部渐变 (尾端方向提亮): 鹤/海鸥白腹, 雀/雁浅腹
-      float belly = smoothstep(0.30, 0.90, bodyPos);
-      if(bsv==4||bsv==8)   col = mix(col, vec3(0.90,0.90,0.88), belly*0.5);
-      else if(bsv==0||bsv==6) col = mix(col, vec3(0.72,0.60,0.45), belly*0.4);
-      else if(bsv==3||bsv==7) col = mix(col, vec3(0.60,0.55,0.45), belly*0.4);
-      else if(bsv==9)      col = mix(col, vec3(0.98,0.72,0.75), belly*0.5);  // 火烈鸟: 尾腹粉白
-      // 羽毛noise
-      float furN = texture(uPerlinNormalTex, vec2(bodyPos*6.0 + vSeed*0.7, vSeed*0.3)).r;
-      col *= (0.85 + furN*0.25);
-      // 柱面明暗: 环向u(0..0.95)→正弦光照 — 左亮右暗模拟圆柱曲率(消平直棱角感)
-      float circ = fract(vUV.x) * 6.2831853;
-      float cylLight = 0.78 + 0.30 * cos(circ - 0.9);
-      col *= cylLight;
-      col = pbrShadeMesh(col, vec2(bodyPos, 0.5), vSeed, 35.0, 0.4, 0.50, 0.0, 0.18);
-     } else {
-      col = pbrShadeMesh(vColor.rgb * 0.55, vec2(bodyPos, 0.5), vSeed, 35.0, 0.8, 0.50, 0.0, 0.15);
-     col += vColor.rgb * vRim * 0.3;
-    }
-    fragColor = vec4(col*bodyA, bodyA);
-    return;
-   }
-  }
 
  vec2 uv = vUV;  // 初始化为 mesh 原始 UV, 有 atlas 时重映射
  // 叶/瓣/冰雹等实体 atlas mesh

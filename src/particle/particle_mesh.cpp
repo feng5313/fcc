@@ -1348,16 +1348,24 @@ ParticleMesh generateBirdMesh() {
                 float yTrail0= rootY + c0.sweep - w0;
                 float yLead1 = rootY + c1.sweep + w1;
                 float yTrail1= rootY + c1.sweep - w1;
-                // 微弯度: 弦中凸起, 俯视仍是展翅, 侧视不是薄纸
-                float cam0 = 0.018f, cam1 = 0.018f;
-                float dih0 = 0.012f * c0.fx; // 轻微上反角
-                float dih1 = 0.012f * c1.fx;
+                float cam0 = 0.055f, cam1 = 0.055f;
+                float dih0 = 0.020f * c0.fx;
+                float dih1 = 0.020f * c1.fx;
+                // 由四边形几何算翅面法线; 左翅 dx<0 会翻面, 强制 nz>0 (生成系朝上)
+                float ex = x1 - x0, ey = yTrail1 - yTrail0, ez = dih1 - dih0;
+                float fy = yLead0 - yTrail0, fz = cam0;
+                float nx = ey * fz - ez * fy;
+                float ny = -ex * fz;
+                float nz = ex * fy;
+                if (nz < 0.0f) { nx = -nx; ny = -ny; nz = -nz; }
+                float nlen = sqrtf(nx*nx + ny*ny + nz*nz) + 1e-8f;
+                nx /= nlen; ny /= nlen; nz /= nlen;
                 uint16_t b = (uint16_t)m.vertices.size();
                 // v=0 后缘, v=1 前缘 (与贴图/FS 一致)
-                m.vertices.push_back({x0, yTrail0, dih0,          c0.utag, 0.0f, 0, 0, 1});
-                m.vertices.push_back({x1, yTrail1, dih1,          c1.utag, 0.0f, 0, 0, 1});
-                m.vertices.push_back({x1, yLead1,  dih1 + cam1,   c1.utag, 1.0f, 0, 0, 1});
-                m.vertices.push_back({x0, yLead0,  dih0 + cam0,   c0.utag, 1.0f, 0, 0, 1});
+                m.vertices.push_back({x0, yTrail0, dih0,          c0.utag, 0.0f, nx, ny, nz});
+                m.vertices.push_back({x1, yTrail1, dih1,          c1.utag, 0.0f, nx, ny, nz});
+                m.vertices.push_back({x1, yLead1,  dih1 + cam1,   c1.utag, 1.0f, nx, ny, nz});
+                m.vertices.push_back({x0, yLead0,  dih0 + cam0,   c0.utag, 1.0f, nx, ny, nz});
                 pushTri(b, b + 1, b + 2);
                 pushTri(b, b + 2, b + 3);
             }
@@ -1378,20 +1386,22 @@ ParticleMesh generateBirdMesh() {
     {
         float xmin=1e9f,xmax=-1e9f,ymin=1e9f,ymax=-1e9f,zmin=1e9f,zmax=-1e9f;
         int wingN=0, bodyN=0, tailN=0, headN=0;
+        float nY=0, nZ=0;
         for (const auto& v : m.vertices) {
             xmin=std::min(xmin,v.x); xmax=std::max(xmax,v.x);
             ymin=std::min(ymin,v.y); ymax=std::max(ymax,v.y);
             zmin=std::min(zmin,v.z); zmax=std::max(zmax,v.z);
-            if (v.u < 2.0f) wingN++;
+            if (v.u < 2.0f) { wingN++; nY += v.ny; nZ += v.nz; }
             else if (v.u < 3.0f) tailN++;
             else if (v.u < 4.0f) headN++;
             else bodyN++;
         }
         dbgPrint("[pmesh] generateBirdMesh: verts=%d idx=%d wing=%d tail=%d head=%d body=%d "
-                 "spanX=%.3f bodyZ=%.3f heightY=%.3f\n",
+                 "spanX=%.3f bodyZ=%.3f heightY=%.3f wingNavg=(y=%.3f z=%.3f)\n",
                  (int)m.vertices.size(), (int)m.indices.size(),
                  wingN, tailN, headN, bodyN,
-                 xmax - xmin, zmax - zmin, ymax - ymin);
+                 xmax - xmin, zmax - zmin, ymax - ymin,
+                 wingN ? nY / wingN : 0, wingN ? nZ / wingN : 0);
     }
     return m;
 }
@@ -1405,7 +1415,7 @@ ParticleMesh generateBirdMesh() {
 // v4: #1679 slot5 萤火虫→飞鸟 mesh (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 8; // v8: #1679 飞鸟mesh重写(细身+大翅包络)
+static const uint32_t MESH_CACHE_VERSION = 9; // v9: 飞鸟翅面用法线(不再写死+Z, 左翅不再背光)
 
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");

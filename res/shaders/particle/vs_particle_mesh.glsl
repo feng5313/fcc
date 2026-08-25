@@ -59,6 +59,7 @@ if(type==11u)return vec3(1.0);
 if(type==12u)return vec3(0.25,0.24,0.22);
 if(type==14u)return vec3(0.22,0.42,0.58);
  if(type==15u)return vec3(0.18,0.38,0.54);
+ if(type==5u)return vec3(0.72,0.54,0.36); // #1679 飞鸟暖棕 (随机模型由贴图主导)
  if(type==16u)return vec3(0.40,0.60,0.95); // 昆虫默认蓝 (随机模型时由贴图主导)
  return vec3(1.0);
 }
@@ -148,20 +149,23 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     // #1667 昆虫per-emitter参数: 按粒子发射器索引(extra.y)取本发射器的vfx/光照/各向异性/法线
     // 多昆虫发射器(不同variant)不再共享typeVfx_[16]/typeLight_[16]等被最后写入者覆盖的per-type值
     vec4 emVfx = uTypeVfx[16];   // 回退: per-type表 (单发射器/越界时行为与旧版一致)
-    if(type==16u){
+    if(type==16u || type==5u){
         int emId = int(particleData[base+21]); // extra.y = 发射器索引
         if(emId >= 0 && emId < uEmitterWindCount){
-            emVfx = vec4(emitters[emId].velParams.w,   // x=vfxA 翅膀频率
-                         emitters[emId].velParams.y,   // y=vfxB 发光强度
-                         emitters[emId].velParams.z,   // z=vfxC 鼠标吸引
-                         uTypeVfx[16].w);              // w=实时大小哨兵(per-type保留)
+            if(type==16u){
+                emVfx = vec4(emitters[emId].velParams.w,   // x=vfxA 翅膀频率
+                             emitters[emId].velParams.y,   // y=vfxB 发光强度
+                             emitters[emId].velParams.z,   // z=vfxC 鼠标吸引
+                             uTypeVfx[16].w);
+            }
             vEmLight  = emitters[emId].lightParams;
             vEmAniso  = emitters[emId].anisoParams;
             vEmNormal = emitters[emId].normalWind;
         } else {
-            vEmLight  = uTypeLight[16];
-            vEmAniso  = uTypeAniso[16];
-            vEmNormal = uTypeNormalWind[16];
+            int ti = int(type);
+            vEmLight  = uTypeLight[ti];
+            vEmAniso  = uTypeAniso[ti];
+            vEmNormal = uTypeNormalWind[ti];
         }
     }
 
@@ -1029,7 +1033,7 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
 // 默认(0,0,1)→ L=normalize(0.3,0.4,0.8) 保持原始look
 // #1667: 昆虫(type16)用per-emitter光照 (vEmLight已在main开头按粒子归属emitter赋值)
 {
-    vec4 lightParams = (type==16u) ? vEmLight : uTypeLight[min(type, 16u)];
+    vec4 lightParams = (type==16u || type==5u) ? vEmLight : uTypeLight[min(type, 16u)];
     float rollRad  = radians(lightParams.x);
     float pitchRad = radians(lightParams.y);
     float lStr     = clamp(lightParams.z, 0.0, 2.0);
@@ -1054,7 +1058,7 @@ vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),2.0);
 // v41: 各向异性改用屏幕空间面法线, 不再需要VS传法线
 // vNormal = rn; // (removed)
  vGlow=0.0;
- if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
+ if(type==4u)vGlow=1.0;else if(type==9u)vGlow=0.0;
  else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=0.0;
  // 昆虫: vfxB控制所有种类发光强度. 虚幻种类(isv>=8)默认1.0, 其他种类默认0
  else if(type==16u){
@@ -1067,7 +1071,6 @@ vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),2.0);
  // === 闪烁: 只对发光类型生效 ===
  float blinkFreq=0.0;
   if(type==4u)blinkFreq=(vTexIdx==47)?1.2:3.0; // #7926: 萤火虫(slot47)慢闪
-  else if(type==5u)blinkFreq=1.5;
  else if(type==9u)blinkFreq=3.5; // 轻闪, 禁止整段灭灯
  // Fire: 体积噪声自带闪烁, 禁止硬 blink 导致狂闪/验收抓黑帧
  else if(type==13u)blinkFreq=4.0;
