@@ -1769,10 +1769,10 @@ void ParticleUI::renderUI() {
           normalMapEnabled_ = ic.normalMapEnabled;
           normalStrength_ = 0.3f;
         }
-        // #7934: 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.7 (其余火焰0.97不变)
+        // #7934: 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.6 (其余火焰0.97不变)
         if ((ParticleType)selectedType_ == ParticleType::Fire && paramTexIdx_ > 0) {
           int fsv = paramTexIdx_ - 1;
-          if (fsv == 4 || fsv == 5) paramAlpha_ = 0.70f;
+          if (fsv == 4 || fsv == 5) paramAlpha_ = 0.60f;
         }
         pendingKillAll_ = true;
         rebuildCurrentSlotEmitter();
