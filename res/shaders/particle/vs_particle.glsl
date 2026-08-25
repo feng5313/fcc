@@ -120,22 +120,10 @@ void main(){
     float grow = 1.0;
     if(type==10u){
         rs *= 2.4;
-        // #1666: 生长=从小变大 (替代FS透明淡入), 全尺寸在寿内自然消散;
-        // 消亡期(后25%)仍由FS密度淡出承担
-        // #1674: 生长速度×2 — 窗口 35%寿命→17.5%寿命;
-        // 无限寿命(1e5秒)时 life/initLife 恒≈1 → 改用绝对年龄(初始寿命-剩余寿命, 秒):
-        //   ageAbs/0.175 即长成 (发射后0.175s达全尺寸)
-        // #1675: 喷枪火焰(sv5) 粒子产生从小到大的速度×4 (窗口0.175→0.04375s)
-        // grow不乘rs — 在t10块内以根锚(0,-0.5)为不动点缩放rot (禁中心缩放平移喷口)
-        float growWin = 0.175;
-        if(int(clamp(float(texIdxF) - 101.5, 0.0, 9.0)) == 5) growWin = 0.04375;
-        if(initLife >= 1e4){
-            float ageAbs = max(initLife - life, 0.0); // initLife恒=1e5, ageAbs=已存活秒数
-            grow = mix(0.15, 1.0, smoothstep(0.0, growWin, ageAbs));
-        } else {
-            float ageN = clamp(1.0 - life / max(initLife, 1e-3), 0.0, 1.0);
-            grow = mix(0.15, 1.0, smoothstep(0.0, growWin, ageN));
-        }
+        // 生长=从小变大, 固定 0.3s, 与寿命解绑 (无限寿/短寿同一时钟)
+        // grow不乘rs — 在t10块内以根锚(0,-0.5)为不动点缩放rot
+        float ageAbs = max(initLife - life, 0.0);
+        grow = mix(0.15, 1.0, smoothstep(0.0, 0.3, ageAbs));
     }
     if(type==11u||type==12u) rs *= 2.35;
     // 闪电段: 可见粗细 (大小由 CS boltScale 决定)
@@ -274,34 +262,34 @@ void main(){
 
         if(jetBend){
             vec2 jetVec = vec2(sin(jetTheta), cos(jetTheta));
-            float B_cub = (arcH*arcH*arcH) / max(3.0*L*L, 1e-4);
-            float dB_cub = (arcH*arcH) / max(L*L, 1e-4);
-            float B, dB;
-            if(L < jetLen * 0.995){
-                float knee = smoothstep(L - jetLen / float(FIRE_ROWS) * 2.5, L + jetLen / float(FIRE_ROWS) * 2.5, arcH);
-                B  = mix(B_cub, L*0.3333 + (arcH - L), knee);
-                dB = mix(dB_cub, 1.0, knee);
+            // C² 抬升中心线; 宽度必须垂直切线(焰带贴弧), 禁 N0→N1 插值 — 那是纸片翻折
+            float tL = clamp(arcH / max(L, 1e-4), 0.0, 1.0);
+            float dB, B;
+            if(arcH <= L){
+                dB = tL*tL*tL*(tL*(tL*6.0-15.0)+10.0);
+                B  = L * (tL*tL*tL*tL*(tL*(tL-3.0)+2.5));
             } else {
-                B = B_cub;
-                dB = dB_cub;
+                dB = 1.0;
+                B  = 0.5 * L + (arcH - L);
             }
             vec2 P  = vec2(0.0, -0.5) + jetVec * arcH + (up - jetVec) * B;
             vec2 dP = jetVec + (up - jetVec) * dB;
             float tl = length(dP);
             vec2 T = (tl > 1e-5) ? dP / tl : up;
             vec2 N = vec2(-T.y, T.x);
-            // 沿轴²剪切; 喷枪/火舌: 切线仍贴射流(T.y低)抗风, 已上飘段和其他焰同幅
+            float s1 = (arcH <= L) ? (30.0 * tL * tL * (tL - 1.0) * (tL - 1.0)) : 0.0;
+            float kappa = length(up - jetVec) * s1 / max(L * tl * tl, 1e-4);
+            float wMul = clamp(1.0 / (1.0 + kappa * 0.16), 0.82, 1.0);
             float W = alongU * alongU;
             if(isJet){
-                float rise = clamp(T.y, 0.0, 1.0);
-                W *= rise * rise;
+                W *= dB * dB;
                 W *= smoothstep(0.18, 0.55, alongU);
             }
             float windX = (leanWind.x / 16.0) * leanK * W;
             if(isJet)
                 windX += W * wt * 0.09 * nT;
             P.x += windX;
-            rot = P + N * off.x;
+            rot = P + N * off.x * wMul;
             uvq.y = alongU;
             vSplash = alongU;
         } else {
