@@ -638,22 +638,25 @@ void frameUpdateAirwave() {
     static float s_airwaveAccumulator = 0;
     static bool s_prevPanelOpen = false;
 
-    // 每帧从g_config同步参数到声浪系统（设置窗口/面板中的修改也生效）
-    g_airwave.setEnabled(g_config.airwaveEnabled);
-    g_airwave.setSoundField(g_config.airwaveSoundField);
-    g_airwave.setVolume(g_config.airwaveVolume);
-    g_airwave.setDuration(g_config.airwaveDuration);
-    g_airwave.setWavelength(g_config.airwaveWavelength);
-    g_airwave.setFrequency(g_config.airwaveFrequency);
-    g_airwave.setMultipliers(g_config.airwaveBeatMult,
-                             g_config.airwaveBassMult,
-                             g_config.airwaveIdleMult);
-    g_airwave.setBaseWindForce(g_config.airwaveBaseForce * g_config.forceFactor);
-    g_airwave.setDirection(g_config.airwaveDirection);
-    g_airwave.setAeroDirection(g_config.airwaveAeroDirection);
+    // #1684: 视频模式(视频/动画GIF, 走MPV音视频管线)禁用音频分析与全图气动。
+    //   停止WASAPI Loopback捕获(省CPU); 面板强制关闭; 声浪整体停用。
+    //   音乐模式(isMusic)不受影响。
+    bool isVideoMode = g_viewer.isVideo || g_viewer.isAnimatedGif;
 
-    // 所有情况统一使用系统音频模式分析 (捕获窗口固定50ms, 无配置项)
-    g_airwave.setSystemMode(true);
+    // 每帧从g_config同步参数到声浪系统（设置窗口/面板中的修改也生效）
+    g_airwave.setEnabled(isVideoMode ? false : g_config.airwaveEnabled);
+    g_airwave.setSoundField(g_config.airwaveSoundField);
+
+    // 系统音频模式: 视频模式下停止WASAPI Loopback捕获(省CPU, #1684),
+    // 其余情况(图片/音乐)统一启用 (捕获窗口固定50ms, 无配置项)
+    g_airwave.setSystemMode(!isVideoMode);
+
+    // #1684: 视频模式强制关闭声浪面板(J键/热键已禁用, 面板失去入口;
+    // 此处兜底: 音乐/图片模式打开面板后切到视频 → 立即关闭)
+    if (isVideoMode && g_config.airwavePanelOpen) {
+        g_config.airwavePanelOpen = false;
+        dbgPrint("[声浪#1684] 视频模式: 声浪/声场面板已强制关闭\n");
+    }
 
     // 检测airwavePanelOpen变化: false→true时设置justOpened标记(重置面板跟随位置)
     {
@@ -695,9 +698,11 @@ void frameUpdateAirwave() {
         if (nowT - s_lastProbe >= 1.0) {
             s_lastProbe = nowT;
             dbgPrint("[声浪#1669] active=%d enabled=%d sys=%d panel=%d music=%d "
+                     "video=%d "
                      "curves=%d parts=%d skipNoCurves=%d capReady=%d avail=%d bass=%.5g\n",
                      (int)airwaveActive, (int)awEnabled, (int)isSystemMode,
                      (int)g_config.airwavePanelOpen, (int)isMusicMode,
+                     (int)isVideoMode,
                      (int)countSoftbodyCurves(g_overlay.currentCurves()),
                      g_softbody.particleCount, (int)skipByNoCurves,
                      (int)g_airwave.isSystemAudioReady(),
@@ -736,6 +741,9 @@ void frameUpdateAirwave() {
         setClothWind(false, 0, 0);
         g_airwave.restoreClothOverride();
         setClothForceDisable(false);
+        // #1684: 清低音爆发驱动残留(视频模式切入/声浪关闭瞬间,
+        // 水波bassBurst触发器不再残留已过期的爆发窗口)
+        plugins().setBassBurstDrive(0.0f, 0.0f);
         s_lastUpdateTime = 0;
         s_airwaveAccumulator = 0;
     }

@@ -41,6 +41,11 @@ void registerAirwaveKeybinds() {
             return;
         }
 #endif
+        // #1684: 视频模式(视频/GIF动画)禁用音频分析与全图气动, J键一并禁用
+        if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
+            dbgPrint("[声浪#1684] 视频模式: J键已禁用\n");
+            return;
+        }
         bool panelOpen = g_config.airwavePanelOpen;
         g_config.airwavePanelOpen = !panelOpen;
         if (!panelOpen)
@@ -67,6 +72,10 @@ void drawAirwavePanel() {
     // #7815: 快速渲染模式(无GPU/VM)下声浪物理不初始化, 面板不绘制
     if (g_fastRenderMode) return;
 #endif
+
+    // #1684: 视频模式(视频/GIF动画)禁用声浪/声场, 面板不绘制
+    // (J键热键与右键菜单入口均已禁用; 此处为双保险, 兜底任何路径打开面板)
+    if (g_viewer.isVideo || g_viewer.isAnimatedGif) return;
 
     // 面板在音乐模式下显示，或系统音频捕获可用时显示(图片模式)
     bool isMusic = g_viewer.isMusic;
