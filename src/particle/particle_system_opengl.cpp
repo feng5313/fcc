@@ -2562,6 +2562,12 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         myBindVertexArray(gpu_->dummyVAO);
         // GPU-driven: 实例数=lastBbAlive_ (compact分类索引+VS cull)
         myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, lastBbAlive_);
+        // #7917: 火焰细分网格pass — 4列×12行=288顶点 TRIANGLES, 弧线弯曲逐顶点求值
+        // (单quad对角线折角 → 多三角形平滑过渡; 风主指示)
+        loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
+        myUniform1i(loc, 3);
+        myDrawArraysInstanced(GL_TRIANGLES, 0, 4 * 12 * 6, lastBbAlive_);
+        myUniform1i(loc, 1);
         myBindVertexArray(0);
 
         // Pass 2b: 发光 billboard additive
@@ -2947,12 +2953,6 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     bindAtmosMaskUniforms(gpu_->renderProgram, 2);
     glActiveTexture(GL_TEXTURE0);
     // Perlin法线贴图纹理 (TEXTURE4)
-    glActiveTexture(GL_TEXTURE0 + 4);
-    glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
-    loc = myGetUniformLocation(gpu_->renderProgram, "uPerlinNormalTex");
-    if (loc >= 0) myUniform1i(loc, 4);
-    glActiveTexture(GL_TEXTURE0);
-
     // Pass 2a: 闈炲彂鍏夌被鍨?(normal alpha blend)
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");
     myUniform1i(loc, 1);
@@ -2960,7 +2960,13 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     myBindVertexArray(gpu_->dummyVAO);
     if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, 1);
     else myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
+    // #7917: 火焰细分网格pass — 288顶点TRIANGLES平滑弧线弯曲 (禁quad折角)
+    myUniform1i(loc, 3);
+    if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLES, 0, 4 * 12 * 6, 1);
+    else myDrawArraysInstanced(GL_TRIANGLES, 0, 4 * 12 * 6, renderInstanceCount_);
+    myUniform1i(loc, 1);
     myBindVertexArray(0);
+
 
     // Pass 2b: 发光类型 (additive blend)
     loc = myGetUniformLocation(gpu_->renderProgram, "uSkipMeshTypes");

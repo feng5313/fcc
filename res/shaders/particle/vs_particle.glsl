@@ -3,6 +3,10 @@ layout(std430, binding=0) readonly buffer ParticleBuffer{ float particleData[]; 
 layout(std430, binding=8) readonly buffer BbDrawIndices { uint bbIdx[]; };
 vec2 qo[4]=vec2[4](vec2(-0.5,-0.5),vec2(0.5,-0.5),vec2(0.5,0.5),vec2(-0.5,0.5));
 vec2 qu[4]=vec2[4](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,1));
+// #7917: 火焰细分网格 — 4列×12行=48单元×6顶点=288顶点 (TRIANGLES), 弧线弯曲逐顶点求值→平滑无折角
+// gl_VertexID: 0..287=火焰细分网格(仅type10走此分支), 0..3=普通quad(非火焰类型)
+// 反解: cell=vid/6 (cy=cell/4, cx=cell%4), tri=vid%6 → 角点(u,v): t0=(0,0) t1=(1,0) t2=(0,1) t3=t2 t4=t1 t5=(1,1)
+const int FIRE_COLS = 4, FIRE_ROWS = 12, FIRE_VERTS = FIRE_COLS * FIRE_ROWS * 6;
 uniform vec2 uScreenSize;
 uniform int uSkipMeshTypes;
 uniform float uTime;
@@ -95,6 +99,14 @@ void main(){
     if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==13u||type==16u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
+    // #7917: 火焰细分网格pass (uSkipMeshTypes==3, TRIANGLES 288顶点): 只画type10;
+    // 其他pass (mode 0/1/2, FAN 4顶点) 禁画火焰 — 弧线弯曲在4顶点间线性插值会折角
+    if(uSkipMeshTypes==3 && type!=10u){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
+    }
+    if(uSkipMeshTypes!=3 && type==10u){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
+    }
     float depthF=1.0+pos.z*0.001;
     float screenScale = uScreenSize.y / 1080.0;
     float rs=max(size,2.0)*depthF*screenScale;
@@ -140,7 +152,33 @@ void main(){
     if(type==15u) rs *= 2.6;
     float flipSY=max(abs(cos(pitch)),0.05);
     float flipS=cos(pitch);
-    vec2 off=qo[vi];
+    // #7917: 火焰细分网格顶点反解 — 必须 type==10u 且 vid<FIRE_VERTS
+    // (非火焰类型粒子 vid=0..3, 禁误入网格分支)
+    vec2 off; vec2 uvq;
+    if(type==10u && gl_VertexID < FIRE_VERTS){
+        int vid = gl_VertexID;
+        int cell = vid / 6;                 // 0..47
+        int tri  = vid % 6;                 // 0..5
+        int cx = cell % FIRE_COLS, cy = cell / FIRE_COLS;
+        // 单元内角点(u,v): t0=(0,0) t1=(1,0) t2=(0,1) | t3=t2 t4=t1 t5=(1,1)
+        int u = (tri==1||tri==4||tri==5) ? 1 : 0;
+        int v = (tri>=2) ? 1 : 0;
+        // #7917: 列/行边界外扩 — 相邻三角形共享边处光栅化fill rule+FS discard
+        // 会留1-2px竖缝/横缝; 几何重叠消除孔洞 (uvq保持原值, 不触画布边缘淡出)
+        // 禁单列折叠: gx=0/1顶点uv落在画布边缘会被uvEdge淡出杀掉整半边
+        float pad = 0.12;
+        int svF2 = int(clamp(texIdxF - 101.5, 0.0, 9.0));
+        int colsUse = FIRE_COLS;
+        float gx = float(cx+u) / float(FIRE_COLS);
+        float gy = float(cy+v) / float(FIRE_ROWS);
+        float px = (u==0) ? gx - pad : gx + pad;
+        float py = (v==0) ? gy - pad : gy + pad;
+        off = vec2(px * 2.0 - 1.0, py * 2.0 - 1.0) * 0.5; // qo域[-0.5,0.5]
+        uvq = vec2(gx, gy);
+    } else {
+        off = qo[vi];
+        uvq = qu[vi];
+    }
     float c=cos(roll),s=sin(roll);
     vec2 rot=vec2(off.x*c-off.y*s,off.x*s+off.y*c);
     // 雨滴: 沿速度方向拉长 (UE Niagara 式 streak)
@@ -266,7 +304,7 @@ void main(){
     float depthNDC=clamp(pos.z*0.0005,0.0,0.99);
     gl_Position=vec4(ndc,depthNDC*2.0-1.0,1.0);
     vBillRs = max(rs, 1.0);
-    vUV=qu[vi];
+    vUV = (type==10u && gl_VertexID < FIRE_VERTS) ? uvq : qu[vi];
     vLifeRatio=life/max(initLife,0.001); vFlipScale=flipS;
     if(hue < 0.0){
         // 随机模型: 经典色 + 标记用贴图色 (绝不用 (-1,1,1) 伪青蓝!)

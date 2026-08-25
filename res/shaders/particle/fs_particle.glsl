@@ -574,9 +574,12 @@ void renderFire(inout vec3 rgb, inout float alpha){
     float stren = 0.10 + 0.90 * pow(smoothstep(0.0, 0.3, vfxA), 1.6);
     float fInt = 0.65 + 0.90 * vfxA;
     float fTurb = 0.45 + 1.20 * uTypeVfx[10].y;
-    float fHeat = 0.55 + 0.90 * uTypeVfx[10].z;
+    // #7917: 热度滑块全区间有效 — fHeat不与饱和常数相加, 改映射到温度因子区间
+    // (旧 0.55+0.90*z 在默认0.75即1.225, temp早已clamp 0.92 → 上半程滑块无效)
+    float fHeat = 0.40 + 0.60 * uTypeVfx[10].z;   // 0.40~1.00 全程未饱和
     // sv5喷枪/sv8喷射火舌: 湍流形态压低 (平直高速射流), sv5更长
-    if(sv==5 || sv==8) fTurb *= 0.55;
+    // #7917: sv5禁×0.55死压 (湍流滑块无效根因之一) — 只对形态噪声压低, 相位/闪烁保留全幅
+    if(sv==8) fTurb *= 0.55;
     float tAnim = uTime * (1.6 + 0.9*fTurb) + vSeed * 0.01;
     float fat=1.0, tip=0.12, lean=0.0, lobes=1.0, baseW=1.0;
     if(sv==0){ fat=1.55; tip=0.18; baseW=1.35; }
@@ -590,8 +593,11 @@ void renderFire(inout vec3 rgb, inout float alpha){
     else if(sv==8){ fat=0.45; tip=0.05; baseW=1.05; lean=0.02; } // #1675 喷射火舌: 细长平直
     else { fat=2.10; tip=0.28; baseW=1.8; lobes=2.5; }
     // sv4烛火: 摆动再压 (静环境微颤); 喷枪/喷射火舌几乎不摆
-    float swayMul = (sv==4) ? 0.30 : (sv==5 || sv==8) ? 0.22 : 1.0;
-    float tFlick = (sv==4) ? uTime*1.1 + vSeed*0.01 : tAnim;   // 烛焰闪烁节奏独立(缓)
+    // #7917: sv4窄焰体(半宽~4px)sway横向扰动会把边缘xd推过截止带→焰体内部撕缺口
+    // (视觉=劈成左右两半); 0.30→0.12 只留微颤
+    float swayMul = (sv==4) ? 0.12 : (sv==5 || sv==8) ? 0.22 : 1.0;
+    // #7917: 湍流滑块必须有效 — 闪烁节奏随fTurb (sv4烛火亦受湍流驱动, 禁固定节奏)
+    float tFlick = uTime * (0.5 + 0.8 * fTurb) + vSeed * 0.01;
 
     // 种差微倾 (非环境风); 环境风已由 VS 平行四边形承担
     q.x += lean * q.y;
@@ -621,7 +627,9 @@ void renderFire(inout vec3 rgb, inout float alpha){
     if(sv==5)  halfW = mix(0.75, 0.16, pow(yN, 0.85)) * botTaper;
     if(sv==8)  halfW = mix(0.42, 0.06, pow(yN, 0.80)) * botTaper;
     float xd = abs(q.x) / max(halfW, 1e-3);
-    float body = 1.0 - smoothstep(0.55, 1.05, xd);
+    // #7917: sv4边缘软化 — 截止带1.05→1.30 (窄焰体禁硬截止, 噪声扰动下硬缘=撕缺口)
+    float bodyCut = (sv==4) ? 1.30 : 1.05;
+    float body = 1.0 - smoothstep(0.55, bodyCut, xd);
     body *= smoothstep(-1.05, -0.55, q.y);
     body *= (1.0 - smoothstep(0.08 + tip*0.75, 1.02, q.y));
     // 烛火(sv4): 底部即全宽 (烛芯上直接起焰, 无下方渐宽)
@@ -662,8 +670,8 @@ void renderFire(inout vec3 rgb, inout float alpha){
         // 内焰峰值温度(+0.30), 焰心/外焰两侧降温 (焰心椭圆域内)
         float innerPeak = 1.0 - abs(clamp((xd - 0.38) / 0.35, -1.0, 1.0)); // xd=0.38峰值1
         tempShift = 0.30 * innerPeak - 0.30 * coreMix * coreMix - 0.20 * outerMix;
-        // 焰心密度略降(未燃气半透明感); 外焰衰减(较暗)
-        dens *= mix(1.0, 0.80, coreMix);
+        // #7917: 焰心禁动dens/alpha — 密度凹坑会在熄灭时把火焰劈成左右两瓣,
+        // 暗核只由下方bb颜色mix表达 (焰心=暗色不透明体, 非透明缝)
         dens *= mix(1.0, 0.72, outerMix);
         // 外缘自然衰减
         dens *= mix(1.0, 0.80, clamp((xd - 0.85) / 0.15, 0.0, 1.0));
@@ -679,8 +687,9 @@ void renderFire(inout vec3 rgb, inout float alpha){
     vec3 bb = blackbodyApprox(temp);
     if(sv==4){
         // #1675 烛火: 内焰最亮(亮黄) / 外焰较暗(橙) / 焰心最暗(暗红核)
+        // #7917: 高温色增黄饱和 (旧(1.0,0.94,0.70)发白) — 烛焰黄 (1.0,0.78,0.24)
         bb = mix(mix(vec3(0.55,0.14,0.01), vec3(1.0,0.72,0.22), temp),
-                 vec3(1.0,0.94,0.70), smoothstep(0.40, 0.85, temp));
+                 vec3(1.0,0.78,0.24), smoothstep(0.40, 0.85, temp));
         // 焰心暗核 (椭圆域圆润过渡; 深度0.72不再把火焰劈成左右两半)
         bb = mix(bb, vec3(0.42,0.10,0.02), coreMix * 0.72);
         // 外焰压暗 (较内焰暗)
@@ -688,8 +697,9 @@ void renderFire(inout vec3 rgb, inout float alpha){
     }
     else if(sv==5){
         // #1675 喷枪火焰: 内焰最亮(亮蓝) / 外焰较暗(中蓝) / 焰心最暗(深蓝暗核)
+        // #7917: 高温色增蓝饱和 (旧(0.72,0.90,1.0)发白) — 射流亮蓝 (0.42,0.68,1.0)
         bb = mix(mix(vec3(0.04,0.12,0.70), vec3(0.22,0.52,1.0), temp),
-                 vec3(0.72,0.90,1.0), smoothstep(0.45, 0.90, temp));
+                 vec3(0.42,0.68,1.0), smoothstep(0.45, 0.90, temp));
         // 焰心暗核 (椭圆域圆润过渡; 深度0.72不再把火焰劈成左右两半)
         bb = mix(bb, vec3(0.04,0.09,0.38), coreMix * 0.72);
         // 外焰压暗 (较内焰暗)
