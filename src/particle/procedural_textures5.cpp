@@ -2,7 +2,7 @@
 // procedural_textures5.cpp — 程序化昆虫翅膀贴图 (彻底重写v3)
 // 10种昆虫，每种独特形态+纹理图案
 //
-// 贴图布局 (256×256): 单侧翅膀展开图
+// 贴图布局 (128×128): 单侧翅膀展开图
 //   u (x轴→): 0=翅根(身体附着处) → 1=翅尖
 //   v (y轴↑): 0=后缘(trailing edge) → 1=前缘(leading edge)
 // ============================================================================
@@ -416,11 +416,67 @@ static void colorJitter(float& r, float& g, float& b, const NP& np, int variant,
 }
 
 // ============================================================================
-// 内嵌蝴蝶PNG: 各自原尺寸解码, 由atlas打包 (不预拼mega-texture)
+// 内嵌蝴蝶PNG: 解码后按比例缩到单边≤128, 由atlas打包 (不预拼mega-texture)
 // 水平翻转: 翅根PNG右 → 贴图左 (u=0=翅根)
 // 垂直翻转: PNG顶 y=0 → Texture 顶; Texture y=0 = PNG底 (与旧mega blit一致)
 // ============================================================================
 #if HAS_INSECT_WING_PNG
+static constexpr int kAtlasMaxDim = 128;
+
+static void atlasFitWH(int pw, int ph, int* ow, int* oh) {
+    if (pw < 1) pw = 1;
+    if (ph < 1) ph = 1;
+    if (pw <= kAtlasMaxDim && ph <= kAtlasMaxDim) {
+        *ow = pw; *oh = ph;
+        return;
+    }
+    if (pw >= ph) {
+        *ow = kAtlasMaxDim;
+        *oh = std::max(1, (ph * kAtlasMaxDim + pw / 2) / pw);
+        if (*oh > kAtlasMaxDim) *oh = kAtlasMaxDim;
+    } else {
+        *oh = kAtlasMaxDim;
+        *ow = std::max(1, (pw * kAtlasMaxDim + ph / 2) / ph);
+        if (*ow > kAtlasMaxDim) *ow = kAtlasMaxDim;
+    }
+}
+
+static Texture resizeTexBilinear(const Texture& src, int nw, int nh) {
+    Texture dst = makeTex(nw, nh);
+    if (src.width <= 0 || src.height <= 0 || nw <= 0 || nh <= 0) return dst;
+    for (int y = 0; y < nh; y++) {
+        float fy = ((y + 0.5f) * (float)src.height / (float)nh) - 0.5f;
+        int y0 = (int)floorf(fy);
+        float ty = fy - (float)y0;
+        int y1 = y0 + 1;
+        if (y0 < 0) { y0 = 0; ty = 0.0f; }
+        if (y1 >= src.height) y1 = src.height - 1;
+        if (y0 >= src.height) y0 = src.height - 1;
+        for (int x = 0; x < nw; x++) {
+            float fx = ((x + 0.5f) * (float)src.width / (float)nw) - 0.5f;
+            int x0 = (int)floorf(fx);
+            float tx = fx - (float)x0;
+            int x1 = x0 + 1;
+            if (x0 < 0) { x0 = 0; tx = 0.0f; }
+            if (x1 >= src.width) x1 = src.width - 1;
+            if (x0 >= src.width) x0 = src.width - 1;
+            const uint8_t* p00 = src.pixel(x0, y0);
+            const uint8_t* p10 = src.pixel(x1, y0);
+            const uint8_t* p01 = src.pixel(x0, y1);
+            const uint8_t* p11 = src.pixel(x1, y1);
+            uint8_t* d = dst.pixel(x, y);
+            for (int c = 0; c < 4; c++) {
+                float v = (1.0f - tx) * (1.0f - ty) * (float)p00[c]
+                        + tx * (1.0f - ty) * (float)p10[c]
+                        + (1.0f - tx) * ty * (float)p01[c]
+                        + tx * ty * (float)p11[c];
+                d[c] = (uint8_t)(v + 0.5f);
+            }
+        }
+    }
+    return dst;
+}
+
 struct EmbeddedWing {
     const unsigned char* data;
     size_t size;
@@ -442,8 +498,10 @@ bool getEmbeddedInsectWingSize(int wingId, int* w, int* h) {
     int pw = 0, ph = 0, pc = 0;
     if (!stbi_info_from_memory(e.data, (int)e.size, &pw, &ph, &pc)) return false;
     if (pw <= 0 || ph <= 0) return false;
-    if (w) *w = pw;
-    if (h) *h = ph;
+    int aw = 0, ah = 0;
+    atlasFitWH(pw, ph, &aw, &ah);
+    if (w) *w = aw;
+    if (h) *h = ah;
     return true;
 }
 
@@ -466,7 +524,12 @@ Texture loadEmbeddedInsectWing(int wingId) {
         }
     }
     stbi_image_free(px);
-    dbgPrint("[ptex] insect wing png id=%d %dx%d (native, no mega)\n", wingId, pw, ph);
+    int aw = 0, ah = 0;
+    atlasFitWH(pw, ph, &aw, &ah);
+    if (aw != pw || ah != ph)
+        t = resizeTexBilinear(t, aw, ah);
+    dbgPrint("[ptex] insect wing png id=%d native=%dx%d atlas=%dx%d (no mega)\n",
+             wingId, pw, ph, t.width, t.height);
     return t;
 }
 #else

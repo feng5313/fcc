@@ -3152,8 +3152,9 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->clearTestOverrides();
                 particles::g_particleUI->setTestDebugMode(0);
                 particles::g_particleUI->setTestFlags(0);
-                // vfxA=扇翅6Hz, vfxC=鼠标吸引默认; vfxF走getDefaultVfxF=1.0(原生速度)
-                particles::g_particleUI->setTestVfx(6.0f, 0.0f, -0.2f);
+                // vfxA=0 滑翔展平验外形; vfxC=鼠标吸引默认; vfxF=0 不飞走
+                particles::g_particleUI->setTestVfx(0.0f, 0.0f, -0.2f);
+                particles::g_particleUI->setTestLight(90.0f, 90.0f, 1.0f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
                     px.data(), testW, testH, 5, t.bsv, -1.0f, 0.50f,
                     420.0f, 0.0f, 0.0f, 60); // #R3 size 180→420: 大尺寸验结构(warmup 1s)
@@ -3185,6 +3186,26 @@ int main(int argc, char **argv) {
                 stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
                 dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%d,%d,%d) bbox=(%d,%d)-(%d,%d)\n",
                          t.name, coverage, avgR, avgG, avgB, minX, minY, maxX, maxY);
+                {
+                    int bx0 = (nonZero && minX <= maxX) ? minX : 0;
+                    int by0 = (nonZero && minY <= maxY) ? minY : 0;
+                    int bw = (nonZero && minX <= maxX) ? (maxX - minX + 1) : testW;
+                    int bh = (nonZero && minY <= maxY) ? (maxY - minY + 1) : testH;
+                    const int aw = 48, ah = 16;
+                    char row[64];
+                    for (int ay = 0; ay < ah; ay++) {
+                        int n = 0;
+                        for (int ax = 0; ax < aw; ax++) {
+                            int sx = bx0 + ax * bw / aw, sy = by0 + ay * bh / ah;
+                            if (sx < 0) sx = 0; if (sy < 0) sy = 0;
+                            if (sx >= testW) sx = testW - 1; if (sy >= testH) sy = testH - 1;
+                            const uint8_t* p = &px[((size_t)sy * testW + sx) * 4];
+                            row[n++] = (p[0] > 8 || p[1] > 8 || p[2] > 8 || p[3] > 8) ? '#' : '.';
+                        }
+                        row[n] = 0;
+                        dbgPrint("[auto-test] %s ASCII %s\n", t.name, row);
+                    }
+                }
                 if (logf) {
                     fprintf(logf, "--- %s (bsv=%d) ---\n", t.name, t.bsv);
                     fprintf(logf, "coverage=%.2f%% avgRGB=(%d,%d,%d) bbox=(%d,%d)-(%d,%d)\n",

@@ -389,8 +389,8 @@ static void initSlotDims() {
     for (int i = 0; i < 10; i++) s_slotDims[TEX_PAPER_BASE + i] = {128, 128};
     // 火星: 10种发光模型 (#7913 风主要求开放模型选择; 萤火虫=case0球光点)
     for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {128, 128};
-    // 飞鸟翅膀: 10种 (#R4 256×256羽毛细节), 原萤火虫槽位
-    for (int i = 0; i < TEX_FLY_COUNT; i++) s_slotDims[TEX_FLY_BASE + i] = {256, 256};
+    // 飞鸟翅膀: 10种, 原萤火虫槽位 (atlas 单槽 ≤128)
+    for (int i = 0; i < TEX_FLY_COUNT; i++) s_slotDims[TEX_FLY_BASE + i] = {128, 128};
     // 雪花: 64x64 (风主指示)
     for (int i = 0; i < TEX_SNOW_COUNT; i++) s_slotDims[TEX_SNOW_BASE + i] = {64, 64};
     // 雨滴: 各只用1个纹理 (风主指示), 128x128
@@ -412,9 +412,9 @@ static void initSlotDims() {
     s_slotDims[TEX_WATER] = {128, 128};
     s_slotDims[TEX_FROST] = {128, 128};
     s_slotDims[TEX_CRACK] = {128, 128};
-    // PERLIN: 噪声纹理, 保持256x256
-    s_slotDims[TEX_PERLIN] = {256, 256};
-    // 昆虫翅膀: 蝴蝶PNG各自原尺寸进atlas (TEX_WING_PNG_BASE); 程序化昆虫128x128
+    // PERLIN: atlas 噪声槽 ≤128 (独立 perlinNormalTex 仍是 256, 不进 atlas)
+    s_slotDims[TEX_PERLIN] = {128, 128};
+    // 昆虫翅膀: 蝴蝶PNG进atlas (单边≤128, 超限按比例缩小); 程序化昆虫128x128
     bool anyWingPng = false;
     for (int k = 0; k < TEX_WING_PNG_COUNT; k++) {
         int ww = 0, hh = 0;
@@ -563,7 +563,7 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     case TEX_WATER: { ptex::WaterParams wp; wp.width=128; wp.height=128; out=ptex::generateWater(wp); return; }
     case TEX_FROST: { ptex::FrostedGlassParams fp; fp.width=128; fp.height=128; out=ptex::generateFrostedGlass(fp); return; }
     case TEX_CRACK: { ptex::CrackParams cp; cp.width=128; cp.height=128; out=ptex::generateCrack(cp); return; }
-    case TEX_PERLIN: out=ptex::generatePerlin(256,256,baseSeed,4.0f,5); return;
+    case TEX_PERLIN: out=ptex::generatePerlin(128,128,baseSeed,4.0f,5); return;
     }
     // === 10种昆虫 (148-157) + 6张蝴蝶PNG原图 (159-164) ===
     if (slot >= TEX_INSECT_BASE && slot < TEX_INSECT_BASE + TEX_INSECT_COUNT) {
@@ -806,7 +806,7 @@ void ParticleTextureManager::generateAll() {
     uint32_t baseSeed = 12345;
 
     // === 10种树叶 (TEX_LEAF_BASE=0..9) — 经典默认色 ===
-    { ptex::LeafParams lp; lp.width=512; lp.height=512;
+    { ptex::LeafParams lp; lp.width=128; lp.height=128;
       // 0: 柳叶 — 嫩绿
       lp.seed=1;lp.hue=98;lp.saturation=0.52f;lp.lightness=0.44f;lp.shape=ptex::LEAF_LANCEOLATE;lp.aspectRatio=0.35f;lp.serration=0.05f;lp.veins=5;textures[0]=ptex::generateLeaf(lp);
       // 1: 枫叶 — 枫叶红
@@ -878,12 +878,10 @@ void ParticleTextureManager::generateAll() {
     // === 冰雹: 只用1个纹理 (风主指示) ===
     textures[TEX_HAIL_BASE]=ptex::generateHailVariant(0,baseSeed);
     dbgPrint("[ptex] generateAll: hail done\n"); fflush(stderr);
-    // === 10种闪电 (TEX_LIGHT_BASE) ===
-    for(int i=0;i<10;i++){ ptex::LightningParams lp; lp.width=256; lp.height=512; lp.seed=baseSeed+i*7; lp.jaggedness=0.4f+i*0.08f; lp.branches=2+i; lp.glowWidth=2.0f+i*0.3f; textures[TEX_LIGHT_BASE+i]=ptex::generateLightning(lp); }
+    // 闪电: 实时生成, 不进atlas (与 computeLayout 0x0 一致, 且单槽≤128)
     // === 10种火焰 (TEX_FIRE_BASE) ===
     for(int i=0;i<10;i++){ ptex::FireParams fp; fp.width=128; fp.height=128; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f; textures[TEX_FIRE_BASE+i]=ptex::generateFire(fp); }
-    // === 10种蒸汽/云雾模型 (TEX_STEAM_BASE) ===
-    for(int i=0;i<10;i++) textures[TEX_STEAM_BASE+i]=ptex::generateSteamVariant(i, baseSeed);
+    // 蒸汽: 体积特效, 不进atlas (与 computeLayout 0x0 一致)
     // v57: 烟雾=纯体积渲染(升腾烟柱), 无2D贴图 — 旧 generateSmokeVariant 已删除
     // === 10种烟花 (TEX_FW_BASE) ===
     for(int i=0;i<10;i++) textures[TEX_FW_BASE+i]=ptex::generateFireworkVariant(i,baseSeed);
@@ -893,7 +891,7 @@ void ParticleTextureManager::generateAll() {
     { ptex::WaterParams wp; wp.width=128; wp.height=128; textures[TEX_WATER]=ptex::generateWater(wp); }
     { ptex::FrostedGlassParams fp; fp.width=128; fp.height=128; textures[TEX_FROST]=ptex::generateFrostedGlass(fp); }
     { ptex::CrackParams cp; cp.width=128; cp.height=128; textures[TEX_CRACK]=ptex::generateCrack(cp); }
-    textures[TEX_PERLIN]=ptex::generatePerlin(256,256,42,4.0f,5);
+    textures[TEX_PERLIN]=ptex::generatePerlin(128,128,42,4.0f,5);
     // === 10种昆虫 (TEX_INSECT_BASE) + 6张蝴蝶PNG原图 ===
     for(int i=0;i<TEX_INSECT_COUNT;i++) {
         bool usesPng = (i == 0 || i == 1 || i == 2 || i == 3 || i == 8);
@@ -1027,7 +1025,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 10; // v10: 蝴蝶PNG各自进atlas, 不再预拼mega-texture
+static const uint32_t CACHE_VERSION = 18; // v18: 鸟翅贴图铺满槽位最宽处, 不再二次缩弦
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

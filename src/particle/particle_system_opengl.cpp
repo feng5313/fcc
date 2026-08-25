@@ -643,6 +643,7 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
         info[i*4+1] = meshCounts_[i];
     }
     // 昆虫type=16: .z = 每variant展开顶点数 (meshVerts按indices展开, 必须用indices数而非顶点数!)
+    info[5*4+2]  = meshCounts_[5] / 10;  // 飞鸟: 10种独立mesh
     info[16*4+2] = meshCounts_[16] / 10;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, meshInfoSSBO_);
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(info), info, GL_STATIC_DRAW);
@@ -2451,7 +2452,7 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
                 if (t == 6 || t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
                 if ((mask & (1u << t)) == 0) continue;
                 int dc = meshCounts_[t];
-                if (t == (int)ParticleType::Insect)
+        if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird)
                     dc = meshCounts_[t] / 10;
                 if (dc > maxDraw) maxDraw = dc;
             }
@@ -2839,14 +2840,14 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
             if (lastInjectType_ >= 0 && lastInjectType_ < (int)ParticleType::Count) {
                 curType = lastInjectType_;
                 int dc = meshCounts_[curType];
-                if (curType == (int)ParticleType::Insect)
+                if (curType == (int)ParticleType::Insect || curType == (int)ParticleType::Bird)
                     dc = meshCounts_[curType] / 10;
                 maxDraw = dc;
             } else {
                 for (int t = 0; t < (int)ParticleType::Count; t++) {
                     if (meshCounts_[t] <= 0) continue;
                     int dc = meshCounts_[t];
-                    if (t == (int)ParticleType::Insect)
+                    if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird)
                         dc = meshCounts_[t] / 10;
                     if (dc > maxDraw) maxDraw = dc;
                 }

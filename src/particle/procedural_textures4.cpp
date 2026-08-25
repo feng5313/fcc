@@ -601,14 +601,12 @@ Texture generateDandelionVariant(int variant, uint32_t seed) {
 
 // ============================================================================
 // #1679 飞鸟翅膀贴图 — 10种 (原萤火虫槽位改为飞鸟; 萤火虫并入火星发光模型)
-// 贴图布局 (256×256): 单侧完全展开翅膀 (与昆虫翅膀同构, 左右翅共享, VS按 x<0 镜像)
+// 贴图布局 (128×128): 单侧完全展开翅膀 (与昆虫翅膀同构, 左右翅共享, VS按 x<0 镜像)
 //   u (x轴→): 0=翅根(肩) → 1=翼尖
 //   v (y轴↑): 0=后缘(trailing) → 1=前缘(leading)
 //
-// FS 约定 (不可违反): col = tc.rgb * birdWingTint * 1.75
-//   贴图必须是高反照率近灰度羽纹, 物种色由 shader tint 提供。
-//   旧实现把覆羽/飞羽画成 V=0.12~0.32 的深色, 再乘 tint → 黑黢黢一团。
-// alpha = 不透明翅形(内部≈1, 仅边缘软), RGB = 亮羽纹(不透明像素亮度地板 0.68)
+// 形状: 前/后缘围成的一整块实心翅 (禁止胶囊飞羽/次级飞羽挖洞 — 那会画成香肠指).
+// RGB: 物种羽色画在实心翅上. shader 走凤蝶 pbr, 直接用 tc.rgb.
 // 0雀 1燕 2鹰 3雁 4鹤 5鸽 6雀群 7雁阵 8海鸥 9火烈鸟
 // ============================================================================
 static float bwMixf(float a, float b, float t) { return a * (1.0f - t) + b * t; }
@@ -629,77 +627,83 @@ static void bwHsv2rgb(float h, float s, float v, float& r, float& g, float& b) {
     else if (hp < 5) { r=x+m; g=m; b=c+m; }
     else { r=c+m; g=m; b=x+m; }
 }
-static float bwSegDist(float px, float py, float ax, float ay, float bx, float by) {
-    float dx = bx - ax, dy = by - ay;
-    float l2 = dx * dx + dy * dy + 1e-8f;
-    float t = clamp01(((px - ax) * dx + (py - ay) * dy) / l2);
-    float ex = px - (ax + t * dx), ey = py - (ay + t * dy);
-    return sqrtf(ex * ex + ey * ey);
+// 真鸟翅平面图 (禁止等宽胶囊 / 禁止填满方格的土豆):
+//   前缘靠近贴图顶、接近直线; 后缘内段鼓出(次级飞羽), 外段收到尖(初级飞羽).
+//   弦长: 肩中等 → 内约 1/4 最宽 → 外段线性收尖. pow>1 会把外半段留肥, 16行 ASCII 就是火腿肠.
+struct BirdPlan {
+    float peakU, rootChord, maxChord, tipChord, lead0, sweep, taperPow;
+    int scallopN; float scallopAmp, scallopU0;
+};
+static float birdChordAt(const BirdPlan& p, float u) {
+    u = clamp01(u);
+    float chord;
+    if (u <= p.peakU) {
+        float t = bwSmooth(0.0f, p.peakU, u);
+        chord = bwMixf(p.rootChord, p.maxChord, t);
+    } else {
+        float t = (u - p.peakU) / std::max(1.0f - p.peakU, 0.02f);
+        t = powf(t, std::max(p.taperPow, 0.50f));
+        chord = bwMixf(p.maxChord, p.tipChord, t);
+    }
+    return std::max(chord, 0.045f);
+}
+static void birdLeadTrail(const BirdPlan& p, float u, float& lead, float& trail) {
+    u = clamp01(u);
+    float chord = birdChordAt(p, u);
+    lead = p.lead0 - p.sweep * u; // 线性后掠; u² 几乎不动, 看起来又是平行胶囊
+    trail = lead - chord;
+    if (p.scallopN > 0 && u > p.scallopU0) {
+        float tt = (u - p.scallopU0) / std::max(1.0f - p.scallopU0, 0.02f);
+        float slot = 0.5f + 0.5f * sinf(tt * (float)p.scallopN * 6.2831853f);
+        trail += p.scallopAmp * slot * tt;
+    }
+    if (lead > 0.98f) lead = 0.98f;
+    if (trail < 0.02f) trail = 0.02f;
+    if (trail > lead - 0.045f) trail = lead - 0.045f;
 }
 
 Texture generateBirdWingVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
-    const int sz = 256;
+    const int sz = 128; // atlas 单槽 ≤128
     Texture t = makeTex(sz, sz);
     PerlinNoise2D perlin(seed + variant * 97u + 11u);
     PerlinNoise2D perlin2(seed + variant * 53u + 29u);
 
-    // 轮廓参数: 占满画幅的展开翅; 初级飞羽是独立羽片(不是在色块上挖缝)
-    struct WingSh {
-        float cRoot, cWrist, cTip, sweep, trailLift, wristU;
-        int primN, secN;
-        float slitGap; // 羽片间隙
+    // peakU, root, max, tip, lead0, sweep, taperPow, scallopN, amp, u0
+    // 贴图铺满槽位最宽处: 世界弦长由 mesh chord 决定. 槽内留大块透明再映射到窄四边形 = 二次缩弦 = 俯视一条线.
+    // 像素弦长 25%/80% ≥1.7 保证外段收尖, 不是等宽胶囊.
+    static const BirdPlan kPlan[10] = {
+        {0.26f, 0.72f, 0.90f, 0.12f,  0.97f, 0.10f, 1.00f, 0, 0, 1},           // 雀
+        {0.16f, 0.42f, 0.52f, 0.07f,  0.97f, 0.28f, 0.90f, 0, 0, 1},           // 燕 镰翅
+        {0.30f, 0.80f, 0.94f, 0.16f,  0.97f, 0.06f, 1.05f, 6, 0.022f, 0.58f},  // 鹰
+        {0.28f, 0.74f, 0.88f, 0.14f,  0.96f, 0.08f, 1.00f, 5, 0.018f, 0.62f},  // 雁
+        {0.22f, 0.58f, 0.72f, 0.10f,  0.97f, 0.16f, 0.95f, 0, 0, 1},           // 鹤
+        {0.28f, 0.70f, 0.88f, 0.12f,  0.97f, 0.10f, 1.00f, 0, 0, 1},           // 鸽
+        {0.26f, 0.72f, 0.90f, 0.12f,  0.97f, 0.10f, 1.00f, 0, 0, 1},           // 雀群
+        {0.28f, 0.74f, 0.88f, 0.14f,  0.96f, 0.08f, 1.00f, 5, 0.018f, 0.62f},  // 雁阵
+        {0.20f, 0.50f, 0.62f, 0.08f,  0.97f, 0.22f, 0.92f, 0, 0, 1},           // 海鸥
+        {0.26f, 0.64f, 0.80f, 0.12f,  0.96f, 0.12f, 1.00f, 0, 0, 1},           // 火烈鸟
     };
-    const WingSh S[10] = {
-        {0.82f, 0.90f, 0.48f,  0.03f, 0.06f, 0.46f,  9, 8, 0.22f}, //0 雀 短圆
-        {0.62f, 0.58f, 0.16f, -0.20f, 0.34f, 0.40f,  9, 7, 0.55f}, //1 燕 镰刀
-        {0.84f, 0.94f, 0.70f, -0.04f, 0.08f, 0.48f,  7, 9, 0.70f}, //2 鹰 宽指
-        {0.80f, 0.86f, 0.40f, -0.03f, 0.10f, 0.47f,  9, 9, 0.28f}, //3 雁 桨
-        {0.72f, 0.76f, 0.26f, -0.05f, 0.14f, 0.47f, 10, 9, 0.38f}, //4 鹤 长直
-        {0.84f, 0.92f, 0.50f,  0.00f, 0.05f, 0.47f,  9, 8, 0.18f}, //5 鸽 圆
-        {0.82f, 0.90f, 0.48f,  0.03f, 0.06f, 0.46f,  9, 8, 0.22f}, //6 雀群
-        {0.80f, 0.86f, 0.40f, -0.03f, 0.10f, 0.47f,  9, 9, 0.28f}, //7 雁阵
-        {0.68f, 0.72f, 0.22f, -0.13f, 0.22f, 0.45f, 10, 8, 0.48f}, //8 海鸥
-        {0.82f, 0.90f, 0.44f, -0.03f, 0.08f, 0.47f, 10, 9, 0.32f}, //9 火烈鸟
-    };
-    const WingSh& s = S[variant];
+    const BirdPlan& plan = kPlan[variant];
 
-    // 物种色: 贴图自带羽色 (V≥0.48, 禁止画成黑羽). shader 不再乘深色 tint
     struct Pal { float cH,cS,cV, sH,sS,sV, pH,pS,pV, barK; };
     const Pal P[10] = {
-        { 32.f,0.58f,0.78f,  28.f,0.52f,0.62f,  24.f,0.50f,0.52f, 0.85f }, //雀 暖棕+翅斑
-        {212.f,0.42f,0.62f, 218.f,0.40f,0.52f, 222.f,0.38f,0.48f, 0.20f }, //燕 钢蓝(不是黑)
-        { 30.f,0.55f,0.70f,  26.f,0.52f,0.58f,  20.f,0.55f,0.50f, 0.35f }, //鹰  mottled棕
-        { 36.f,0.28f,0.72f,  32.f,0.30f,0.60f,  28.f,0.35f,0.52f, 0.40f }, //雁 灰褐
-        { 40.f,0.06f,0.94f,  40.f,0.05f,0.88f, 230.f,0.12f,0.48f, 0.08f }, //鹤 白+青灰初级
-        {210.f,0.18f,0.78f, 215.f,0.20f,0.64f, 218.f,0.22f,0.52f, 0.95f }, //鸽 蓝灰双黑条
+        { 32.f,0.58f,0.78f,  28.f,0.52f,0.62f,  24.f,0.50f,0.52f, 0.85f },
+        {212.f,0.42f,0.62f, 218.f,0.40f,0.52f, 222.f,0.38f,0.48f, 0.20f },
+        { 30.f,0.55f,0.70f,  26.f,0.52f,0.58f,  20.f,0.55f,0.50f, 0.35f },
+        { 36.f,0.28f,0.72f,  32.f,0.30f,0.60f,  28.f,0.35f,0.52f, 0.40f },
+        { 40.f,0.06f,0.94f,  40.f,0.05f,0.88f, 230.f,0.12f,0.48f, 0.08f },
+        {210.f,0.18f,0.78f, 215.f,0.20f,0.64f, 218.f,0.22f,0.52f, 0.95f },
         { 32.f,0.58f,0.78f,  28.f,0.52f,0.62f,  24.f,0.50f,0.52f, 0.85f },
         { 36.f,0.28f,0.72f,  32.f,0.30f,0.60f,  28.f,0.35f,0.52f, 0.40f },
-        {210.f,0.08f,0.94f, 208.f,0.10f,0.86f, 220.f,0.20f,0.48f, 0.15f }, //海鸥 银白+灰尖
-        {348.f,0.48f,0.92f, 350.f,0.52f,0.82f, 265.f,0.18f,0.50f, 0.20f }, //火烈鸟 粉+灰初级
+        {210.f,0.08f,0.94f, 208.f,0.10f,0.86f, 220.f,0.20f,0.48f, 0.15f },
+        {348.f,0.48f,0.92f, 350.f,0.52f,0.82f, 265.f,0.18f,0.50f, 0.20f },
     };
     const Pal& pal = P[variant];
 
-    auto edges = [&](float u, float& lead, float& trail) {
-        lead = 0.96f + s.sweep * u * u;
-        lead -= 0.10f * bwSmooth(0.14f, 0.0f, u);
-        float chord;
-        if (u < s.wristU) chord = bwMixf(s.cRoot, s.cWrist, bwSmooth(0.0f, s.wristU, u));
-        else {
-            float tt = (u - s.wristU) / std::max(1.0f - s.wristU, 0.01f);
-            tt = tt * tt * (3.0f - 2.0f * tt);
-            chord = bwMixf(s.cWrist, s.cTip, tt);
-        }
-        trail = lead - chord;
-        if (u > s.wristU) {
-            float tt = (u - s.wristU) / std::max(1.0f - s.wristU, 0.01f);
-            trail += s.trailLift * tt * tt;
-        }
-        trail += 0.08f * bwSmooth(0.12f, 0.0f, u);
-    };
-
     int opaqueN = 0;
     double sumR = 0, sumG = 0, sumB = 0, minL = 1.0;
+    int minX = sz, maxX = 0, minY = sz, maxY = 0;
 
     for (int py = 0; py < sz; py++) {
         for (int px = 0; px < sz; px++) {
@@ -709,115 +713,90 @@ Texture generateBirdWingVariant(int variant, uint32_t seed) {
             float n2 = perlin2.noise(u * 20.0f, v * 20.0f) * 0.5f + 0.5f;
 
             float lead, trail;
-            edges(u, lead, trail);
-            float span = std::max(lead - trail, 0.01f);
-            float depthPos = (v - trail) / span; // 0后缘 1前缘
-            float chordPos = (lead - v) / span;  // 0前缘 1后缘
+            birdLeadTrail(plan, u, lead, trail);
 
-            // 覆羽包络
-            float env = bwSmooth(0.0f, 0.012f, lead - v) * bwSmooth(0.0f, 0.024f, v - trail);
-            env *= bwSmooth(0.0f, 0.016f, u) * bwSmooth(0.0f, 0.010f, 1.0f - u);
-            float covertEnd = 0.40f + 0.03f * sinf(u * 26.0f);
-            float covert = env * bwSmooth(covertEnd + 0.04f, covertEnd - 0.02f, chordPos);
-
-            // 次级飞羽: 腕内侧, 平行羽片
-            float secMask = 0.0f;
-            if (u < s.wristU + 0.06f && env > 0.01f && chordPos > covertEnd * 0.85f) {
-                float fu = u / std::max(s.wristU, 0.01f);
-                float fId = fu * (float)s.secN;
-                float fFrac = fId - floorf(fId);
-                float half = 0.38f;
-                float d = fabsf(fFrac - 0.5f) / half;
-                secMask = env * (1.0f - bwSmooth(0.72f, 1.0f, d));
-            }
-
-            // 初级飞羽: 从腕向外扇的独立羽片
-            float primMask = 0.0f;
-            float primShaft = 0.0f;
-            float wristLead, wristTrail, tipLead, tipTrail;
-            edges(s.wristU, wristLead, wristTrail);
-            edges(0.98f, tipLead, tipTrail);
-            if (u > s.wristU * 0.88f) {
-                float vRoot = bwMixf(wristTrail, wristLead, 0.42f);
-                for (int i = 0; i < s.primN; i++) {
-                    float ft = ((float)i + 0.5f) / (float)s.primN;
-                    float u0 = s.wristU * 0.90f;
-                    float v0 = vRoot + (ft - 0.5f) * (wristLead - wristTrail) * 0.18f;
-                    float u1 = 0.985f;
-                    float v1 = bwMixf(tipLead, tipTrail, 0.12f + 0.78f * ft);
-                    float hw = (0.034f + 0.010f * (1.0f - ft)) * (1.0f - s.slitGap * 0.35f);
-                    float d = bwSegDist(u, v, u0, v0, u1, v1);
-                    float along = 0.0f;
-                    {
-                        float dx = u1 - u0, dy = v1 - v0;
-                        along = clamp01(((u - u0) * dx + (v - v0) * dy) / (dx * dx + dy * dy + 1e-8f));
-                    }
-                    float w = hw * (0.70f + 0.45f * along); // 羽根略窄, 羽端略宽
-                    float m = 1.0f - bwSmooth(w, w * 1.35f, d);
-                    if (m > primMask) {
-                        primMask = m;
-                        primShaft = 1.0f - bwSmooth(0.0f, w * 0.35f, d);
-                    }
-                }
-            }
-
-            float shape = std::max(covert, std::max(secMask, primMask));
+            // 一整块实心翅, 只在边缘 AA
+            float shape = bwSmooth(0.0f, 0.018f, lead - v) * bwSmooth(0.0f, 0.022f, v - trail);
+            shape *= bwSmooth(0.0f, 0.008f, u) * bwSmooth(0.0f, 0.010f, 1.0f - u);
             if (shape <= 0.02f) continue;
+
+            float span = std::max(lead - trail, 0.01f);
+            float chordPos = (lead - v) / span; // 0前缘 1后缘
 
             float cr,cg,cb, sr,sg,sb, pr,pg,pb;
             bwHsv2rgb(pal.cH, pal.cS, pal.cV, cr,cg,cb);
             bwHsv2rgb(pal.sH, pal.sS, pal.sV, sr,sg,sb);
             bwHsv2rgb(pal.pH, pal.pS, pal.pV, pr,pg,pb);
 
-            float r, g, b;
-            if (primMask >= covert && primMask >= secMask) {
-                r = pr; g = pg; b = pb;
-                r = bwMixf(r, 0.96f, primShaft * 0.35f);
-                g = bwMixf(g, 0.93f, primShaft * 0.35f);
-                b = bwMixf(b, 0.86f, primShaft * 0.35f);
-                float barb = 0.5f + 0.5f * sinf(chordPos * 36.0f + u * 20.0f + n2 * 3.0f);
-                r *= 0.92f + 0.08f * barb; g *= 0.92f + 0.08f * barb; b *= 0.92f + 0.08f * barb;
-            } else if (secMask > covert) {
-                r = sr; g = sg; b = sb;
-                float fu = u / std::max(s.wristU, 0.01f);
-                float fFrac = fu * (float)s.secN; fFrac -= floorf(fFrac);
-                float shaft = 1.0f - bwSmooth(0.0f, 0.12f, fabsf(fFrac - 0.5f) * 2.0f);
-                r = bwMixf(r, 0.94f, shaft * 0.30f);
-                g = bwMixf(g, 0.91f, shaft * 0.30f);
-                b = bwMixf(b, 0.84f, shaft * 0.30f);
-            } else {
-                r = cr; g = cg; b = cb;
-                bool small = chordPos < covertEnd * 0.42f;
-                float rows = small ? 14.0f : 8.0f;
-                float rowF = fmodf(u * rows + n1 * 0.12f, 1.0f); if (rowF < 0) rowF += 1.0f;
-                float seam = bwSmooth(0.40f, 0.50f, fabsf(rowF - 0.5f) * 2.0f);
-                r *= 1.0f - seam * 0.14f; g *= 1.0f - seam * 0.14f; b *= 1.0f - seam * 0.14f;
-                float edge = bwSmooth(0.07f, 0.0f, chordPos);
-                r = bwMixf(r, 0.95f, edge * 0.40f);
-                g = bwMixf(g, 0.93f, edge * 0.40f);
-                b = bwMixf(b, 0.88f, edge * 0.40f);
-                if (!small && pal.barK > 0.2f) {
-                    float bar = bwSmooth(0.22f, 0.32f, u) * (1.0f - bwSmooth(0.50f, 0.62f, u));
-                    r = bwMixf(r, 0.96f, bar * pal.barK * 0.75f);
-                    g = bwMixf(g, 0.94f, bar * pal.barK * 0.75f);
-                    b = bwMixf(b, 0.88f, bar * pal.barK * 0.70f);
-                    if (variant == 5) {
-                        float d1 = fabsf(u - 0.36f), d2 = fabsf(u - 0.48f);
-                        float band = bwSmooth(0.032f, 0.010f, std::min(d1, d2));
-                        r = bwMixf(r, 0.22f, band * 0.75f);
-                        g = bwMixf(g, 0.22f, band * 0.75f);
-                        b = bwMixf(b, 0.26f, band * 0.75f);
-                    }
-                }
-                r *= 0.96f + 0.08f * (n2 - 0.5f);
-                g *= 0.96f + 0.08f * (n2 - 0.5f);
-                b *= 0.96f + 0.08f * (n2 - 0.5f);
+            float primW = bwSmooth(0.46f, 0.62f, u);
+            float secW  = (1.0f - primW) * bwSmooth(0.12f, 0.28f, u);
+            float covW  = 1.0f - primW - secW;
+            float r = cr * covW + sr * secW + pr * primW;
+            float g = cg * covW + sg * secW + pg * primW;
+            float b = cb * covW + sb * secW + pb * primW;
+
+            // 覆羽鳞片: 亮度条, 不挖洞
+            float rows = 9.0f;
+            float rowF = fmodf(u * rows + n1 * 0.10f, 1.0f); if (rowF < 0) rowF += 1.0f;
+            float seam = bwSmooth(0.42f, 0.50f, fabsf(rowF - 0.5f) * 2.0f);
+            r *= 1.0f - seam * 0.10f * covW;
+            g *= 1.0f - seam * 0.10f * covW;
+            b *= 1.0f - seam * 0.10f * covW;
+
+            // 次级飞羽轴: 平行亮线
+            float secId = u * 8.0f;
+            float secFrac = secId - floorf(secId);
+            float shaft = 1.0f - bwSmooth(0.0f, 0.14f, fabsf(secFrac - 0.5f) * 2.0f);
+            r = bwMixf(r, 0.94f, shaft * 0.22f * secW);
+            g = bwMixf(g, 0.91f, shaft * 0.22f * secW);
+            b = bwMixf(b, 0.84f, shaft * 0.22f * secW);
+
+            // 初级飞羽纹
+            float barb = 0.5f + 0.5f * sinf(chordPos * 28.0f + u * 16.0f + n2 * 2.5f);
+            r *= 1.0f - primW * (0.08f - 0.08f * barb);
+            g *= 1.0f - primW * (0.08f - 0.08f * barb);
+            b *= 1.0f - primW * (0.08f - 0.08f * barb);
+
+            // 前缘微亮
+            float edge = bwSmooth(0.10f, 0.0f, chordPos);
+            r = bwMixf(r, 0.95f, edge * 0.28f);
+            g = bwMixf(g, 0.93f, edge * 0.28f);
+            b = bwMixf(b, 0.88f, edge * 0.28f);
+
+            if (pal.barK > 0.2f && variant != 5) {
+                float bar = bwSmooth(0.22f, 0.32f, u) * (1.0f - bwSmooth(0.50f, 0.62f, u));
+                r = bwMixf(r, 0.96f, bar * pal.barK * 0.55f);
+                g = bwMixf(g, 0.94f, bar * pal.barK * 0.55f);
+                b = bwMixf(b, 0.88f, bar * pal.barK * 0.50f);
             }
+            if (variant == 5) {
+                float d1 = fabsf(u - 0.36f), d2 = fabsf(u - 0.48f);
+                float band = bwSmooth(0.028f, 0.010f, std::min(d1, d2));
+                r = bwMixf(r, 0.28f, band * 0.70f);
+                g = bwMixf(g, 0.28f, band * 0.70f);
+                b = bwMixf(b, 0.32f, band * 0.70f);
+            }
+            if (variant == 4 || variant == 8) {
+                float tip = bwSmooth(0.72f, 0.88f, u);
+                r = bwMixf(r, 0.42f, tip * 0.45f);
+                g = bwMixf(g, 0.44f, tip * 0.45f);
+                b = bwMixf(b, 0.50f, tip * 0.50f);
+            }
+            if (variant == 9) {
+                float tip = bwSmooth(0.70f, 0.86f, u);
+                r = bwMixf(r, 0.28f, tip * 0.55f);
+                g = bwMixf(g, 0.26f, tip * 0.55f);
+                b = bwMixf(b, 0.28f, tip * 0.55f);
+            }
+
+            r *= 0.97f + 0.06f * (n2 - 0.5f);
+            g *= 0.97f + 0.06f * (n2 - 0.5f);
+            b *= 0.97f + 0.06f * (n2 - 0.5f);
 
             float lum = 0.299f * r + 0.587f * g + 0.114f * b;
             if (lum < 0.42f) {
-                float sc = 0.42f / std::max(lum, 0.01f);
-                r *= sc; g *= sc; b *= sc;
+                float scv = 0.42f / std::max(lum, 0.01f);
+                r *= scv; g *= scv; b *= scv;
             }
 
             uint8_t* p = &t.data[(py * sz + px) * 4];
@@ -830,6 +809,8 @@ Texture generateBirdWingVariant(int variant, uint32_t seed) {
                 sumR += r; sumG += g; sumB += b;
                 float L = 0.299f * r + 0.587f * g + 0.114f * b;
                 if (L < minL) minL = L;
+                if (px < minX) minX = px; if (px > maxX) maxX = px;
+                if (py < minY) minY = py; if (py > maxY) maxY = py;
             }
         }
     }
@@ -863,10 +844,87 @@ Texture generateBirdWingVariant(int variant, uint32_t seed) {
         }
     }
 
-    dbgPrint("[ptex] bird wing v=%d coverage=%.1f%% avgRGB=(%.2f,%.2f,%.2f) minLum=%.3f\n",
-            variant, 100.0f * (float)opaqueN / (float)(sz * sz),
+    float bboxW = (opaqueN && maxX >= minX) ? (float)(maxX - minX + 1) : 0;
+    float bboxH = (opaqueN && maxY >= minY) ? (float)(maxY - minY + 1) : 0;
+
+    int nComp = 0, minChordPx = sz, holeCols = 0;
+    {
+        std::vector<uint8_t> seen((size_t)sz * sz, 0);
+        auto at = [&](int x, int y) -> bool {
+            return t.data[((size_t)y * sz + x) * 4 + 3] > 16;
+        };
+        for (int y = 0; y < sz; y++) {
+            for (int x = 0; x < sz; x++) {
+                if (!at(x, y) || seen[y * sz + x]) continue;
+                nComp++;
+                int qh = 0, qt = 0;
+                int qx[16384], qy[16384];
+                qx[qt] = x; qy[qt] = y; qt++;
+                seen[y * sz + x] = 1;
+                while (qh < qt) {
+                    int cx = qx[qh], cy = qy[qh]; qh++;
+                    const int dx[4] = {1,-1,0,0}, dy[4] = {0,0,1,-1};
+                    for (int k = 0; k < 4; k++) {
+                        int nx = cx + dx[k], ny = cy + dy[k];
+                        if (nx < 0 || ny < 0 || nx >= sz || ny >= sz) continue;
+                        if (seen[ny * sz + nx] || !at(nx, ny)) continue;
+                        seen[ny * sz + nx] = 1;
+                        if (qt < 16384) { qx[qt] = nx; qy[qt] = ny; qt++; }
+                    }
+                }
+            }
+        }
+        for (int x = minX; x <= maxX; x++) {
+            int y0 = -1, y1 = -1, runs = 0, prev = 0;
+            for (int y = 0; y < sz; y++) {
+                int on = at(x, y) ? 1 : 0;
+                if (on && !prev) { runs++; if (y0 < 0) y0 = y; }
+                if (on) y1 = y;
+                prev = on;
+            }
+            if (runs > 1) holeCols++;
+            int ch = (y0 >= 0) ? (y1 - y0 + 1) : 0;
+            float u = (float)x / (float)(sz - 1);
+            if (u > 0.12f && u < 0.88f && ch < minChordPx) minChordPx = ch;
+        }
+    }
+
+    auto pixChord = [&](float xf) -> int {
+        if (maxX < minX) return 0;
+        int x = minX + (int)(xf * (float)(maxX - minX) + 0.5f);
+        if (x < 0) x = 0; if (x >= sz) x = sz - 1;
+        int y0 = -1, y1 = -1;
+        for (int y = 0; y < sz; y++) {
+            if (t.data[((size_t)y * sz + x) * 4 + 3] <= 16) continue;
+            if (y0 < 0) y0 = y;
+            y1 = y;
+        }
+        return (y0 >= 0) ? (y1 - y0 + 1) : 0;
+    };
+    int pc25 = pixChord(0.25f), pc80 = pixChord(0.80f);
+    float taper = (pc80 > 0) ? ((float)pc25 / (float)pc80) : 0.0f;
+    const char* shapeTag = (taper < 1.7f) ? "FAIL-capsule" : ((taper > 8.0f) ? "FAIL-needle" : "OK-wing");
+    dbgPrint("[ptex] bird wing v=%d %dx%d cov=%.1f%% avgRGB=(%.2f,%.2f,%.2f) minLum=%.3f "
+             "bbox=%dx%d aspect=%.2f comps=%d minChord=%d holeCols=%d pixChord25=%d pixChord80=%d taper=%.2f %s\n",
+            variant, sz, sz, 100.0f * (float)opaqueN / (float)(sz * sz),
             opaqueN ? sumR / opaqueN : 0, opaqueN ? sumG / opaqueN : 0,
-            opaqueN ? sumB / opaqueN : 0, opaqueN ? minL : 0);
+            opaqueN ? sumB / opaqueN : 0, opaqueN ? minL : 0,
+            (int)bboxW, (int)bboxH, bboxH > 1.0f ? bboxW / bboxH : 0,
+            nComp, minChordPx, holeCols, pc25, pc80, taper, shapeTag);
+    {
+        const int aw = 32, ah = 16;
+        char row[40];
+        for (int ay = 0; ay < ah; ay++) {
+            int n = 0;
+            for (int ax = 0; ax < aw; ax++) {
+                int px = ax * sz / aw, py = ay * sz / ah;
+                uint8_t a = t.data[((size_t)py * sz + px) * 4 + 3];
+                row[n++] = (a > 80) ? '#' : (a > 16 ? '+' : '.');
+            }
+            row[n] = 0;
+            dbgPrint("[ptex] birdASCII v=%d %s\n", variant, row);
+        }
+    }
     return t;
 }
 

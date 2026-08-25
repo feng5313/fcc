@@ -4530,6 +4530,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     ec.vfxD = getDefaultVfxD((ParticleType)type);
     ec.vfxE = getDefaultVfxE((ParticleType)type);
     ec.vfxF = getDefaultVfxF((ParticleType)type);
+    if (type == 5) ec.vfxF = 0.0f; // 单鸟特写: 不飞走
     // #1675: 测试override — vfxA/B/C(setTypeVfxForTest路径) + 火焰喷射方向vfxE
     if (testVfxA_ >= 0.0f) ec.vfxA = testVfxA_;
     if (testVfxB_ >= 0.0f) ec.vfxB = testVfxB_;
@@ -4569,11 +4570,17 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     env.boundMinX = -(float)w; env.boundMaxX = (float)w;
     env.boundMinY = -(float)h; env.boundMaxY = (float)h;
     env.boundMinZ = -800.0f; env.boundMaxZ = 800.0f;
-    // #1679 飞鸟: 单粒子特写收缩边界 — CS的鸟群锚点/游走目标按bounds范围采样,
-    // 大边界(±512)会让鸟在warmup期间飞出画面(特写拍不到); 收缩到±80px保持居中
+    // #1679 飞鸟: 单粒子特写必须停在画面中心。
+    // CS 飞鸟块会朝 bounds 内目标加速; 旧代码只缩了 XY、Z 仍是 ±800,
+    // 俯视下 Z 映到屏幕 Y, 1秒 warmup 后鸟飞出画面只剩碎渣。
     if (type == 5) {
-      env.boundMinX = -80.0f; env.boundMaxX = 80.0f;
-      env.boundMinY = -80.0f; env.boundMaxY = 80.0f;
+      env.boundMinX = -40.0f; env.boundMaxX = 40.0f;
+      env.boundMinY = -40.0f; env.boundMaxY = 40.0f;
+      env.boundMinZ = -40.0f; env.boundMaxZ = 40.0f;
+      // vfxF=飞行速度倍率; 0 → CS 把 maxSpd 钳成 0, 停在原点仍扇翅
+      EmitterConfig &emB = g_particleSystem->getEmitter(
+          g_particleSystem->getEmitterCount() - 1);
+      emB.vfxF = 0.0f;
     }
     env.groundY = -(float)h;
     env.viewScale = 1.0f;
