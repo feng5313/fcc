@@ -1686,7 +1686,8 @@ void ParticleUI::renderUI() {
         _(u8"落叶"), _(u8"花瓣"),   _(u8"蒲公英"), _(u8"纸片"),
         _(u8"火星"), _(u8"飞鸟"), _(u8"雪花"),   _(u8"雨"),
         _(u8"冰雹"), _(u8"闪电"),   _(u8"火焰"),   _(u8"云雾"),
-        _(u8"烟雾"), _(u8"烟花"),   _(u8"水波"),   _(u8"水波")};
+        _(u8"烟雾"), _(u8"烟花"),   _(u8"水波"),   _(u8"水波"),
+        _(u8"昆虫")}; // 16 (#1693: 补齐第17项, 修复昆虫选中时OOB读)
     const char *tName =
         (selectedType_ >= 0 && selectedType_ < (int)ParticleType::Count)
             ? typeNames2[selectedType_]
@@ -1751,10 +1752,21 @@ void ParticleUI::renderUI() {
       _(u8"水波"), // 14 不显示; 15=全图水波
       _(u8"昆虫")  // 16
   };
+  // #1693: 按钮显示顺序与枚举解耦 — 枚举值受存档/贴图/mesh slot等持久化依赖不可改,
+  // 这里只调整网格排布: 昆虫(16)提前到第2行第1列(原火星位), 火星(4)挪到末尾(原昆虫位)
+  static const int kTypeBtnOrder[] = {
+      (int)ParticleType::Leaf,  (int)ParticleType::Petal,
+      (int)ParticleType::Dandelion, (int)ParticleType::Paper,
+      (int)ParticleType::Insect, // #1693 与火星交换位置 (原Spark)
+      (int)ParticleType::Bird,   (int)ParticleType::Snow,
+      (int)ParticleType::Rain,   (int)ParticleType::Hail,
+      (int)ParticleType::Lightning, (int)ParticleType::Fire,
+      (int)ParticleType::Steam,  (int)ParticleType::Smoke,
+      (int)ParticleType::Firework, (int)ParticleType::Ripple,
+      (int)ParticleType::Spark   // #1693 与昆虫交换位置 (原Insect)
+  };
   int typeBtnCol = 0;
-  for (int i = 0; i < (int)ParticleType::Count; i++) {
-    if (i == (int)ParticleType::Splash)
-      continue; // 删除独立水花
+  for (int i : kTypeBtnOrder) {
     if (typeBtnCol > 0 && typeBtnCol % 4 != 0)
       ImGui::SameLine();
     typeBtnCol++;
