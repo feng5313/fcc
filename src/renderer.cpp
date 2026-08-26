@@ -2117,7 +2117,7 @@ void renderVideoFrame() {
         }
     }
     if (frameRendered && slotPixels) {
-        renderW = slotW; renderH = slotH;  // 以槽位实际尺寸为准
+        renderW = slotW; renderH = slotH;  // 以槽位实际尺寸为准(含 SW 自适应缩放)
         try {
             if (!render::g_backend) { media::releaseSWFrame(); return; }
             // 纹理尺寸匹配时用流式更新(DYNAMIC+Map DISCARD)，尺寸变化时重建
@@ -2163,37 +2163,39 @@ void renderVideoFrame() {
     }
 
     if (frameRendered) {
-        if (!v.isMusic || !slotPixels) {
-        // 音乐封面与回退路径的上传(零拷贝路径上方已处理)
-        if (!render::g_backend) return;
-        // 纹理尺寸匹配时用流式更新(DYNAMIC+Map DISCARD)，尺寸变化时重建
-        if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
-            if (s_videoTex != render::INVALID_TEX)
-                render::g_backend->destroyTexture(s_videoTex);
-            // 视频使用流式纹理(DYNAMIC usage, Map/DISCARD更新)；
-            // 音乐封面使用普通纹理(仅渲染一次，静态)
-            if (v.isMusic) {
-                // mpv SW帧alpha通道无保证: 封面按真实alpha渲染(与看图模式一致,
-                // 透明PNG封面需透出窗口透明底), 故上传前归一化alpha=255,
-                // 避免mpv帧alpha未定义导致封面意外透明/消失
+        // 仅音乐封面 / renderToSW 回退需要从 s_swPixels 上传。
+        // 零拷贝成功时 slotPixels 非空，纹理已在上方写好；若再走这里会用
+        // 未填充的 s_swPixels(resize 零初始化, alpha=0)盖掉画面 → 无画面。
+        if (!slotPixels) {
+            if (!render::g_backend) return;
+            // 纹理尺寸匹配时用流式更新(DYNAMIC+Map DISCARD)，尺寸变化时重建
+            if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
+                if (s_videoTex != render::INVALID_TEX)
+                    render::g_backend->destroyTexture(s_videoTex);
+                // 视频使用流式纹理(DYNAMIC usage, Map/DISCARD更新)；
+                // 音乐封面使用普通纹理(仅渲染一次，静态)
+                if (v.isMusic) {
+                    // mpv SW帧alpha通道无保证: 封面按真实alpha渲染(与看图模式一致,
+                    // 透明PNG封面需透出窗口透明底), 故上传前归一化alpha=255,
+                    // 避免mpv帧alpha未定义导致封面意外透明/消失
+                    for (size_t i = 3; i < s_swPixels.size(); i += 4)
+                        s_swPixels[i] = 255;
+                    s_videoTex = render::g_backend->createTexture(s_swPixels.data(), renderW, renderH);
+                } else {
+                    s_videoTex = render::g_backend->createStreamingTexture(renderW, renderH);
+                }
+                // 首帧上传像素数据
+                if (!v.isMusic)
+                    render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
+                s_swW = renderW; s_swH = renderH;
+            } else if (v.isMusic) {
+                // mpv SW帧alpha归一化(见上), 同尺寸流式更新路径同样需要
                 for (size_t i = 3; i < s_swPixels.size(); i += 4)
                     s_swPixels[i] = 255;
-                s_videoTex = render::g_backend->createTexture(s_swPixels.data(), renderW, renderH);
-            } else {
-                s_videoTex = render::g_backend->createStreamingTexture(renderW, renderH);
-            }
-            // 首帧上传像素数据
-            if (!v.isMusic)
                 render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
-            s_swW = renderW; s_swH = renderH;
-        } else if (v.isMusic) {
-            // mpv SW帧alpha归一化(见上), 同尺寸流式更新路径同样需要
-            for (size_t i = 3; i < s_swPixels.size(); i += 4)
-                s_swPixels[i] = 255;
-            render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
-        } else {
-            render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
-        }
+            } else {
+                render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
+            }
         }
         // 尺寸更新
         if (vw > 0 && vh > 0) {
@@ -2210,6 +2212,15 @@ void renderVideoFrame() {
         }
         v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
         v.textureIsAnimOwned = false;  // #1550: 视频帧纹理归renderVideoFrame所有
+        if (!v.isMusic) {
+            static std::string s_loggedSource;
+            if (s_loggedSource != v.currentSource) {
+                s_loggedSource = v.currentSource;
+                dbgPrint("[视频] 首帧已上传: %dx%d zeroCopy=%d tex=%u src=%s\n",
+                         renderW, renderH, (int)(slotPixels != nullptr),
+                         (unsigned)s_videoTex, v.currentSource.c_str());
+            }
+        }
         if (!v.dimsLoaded) {
             v.dimsLoaded = true;
             if (!v.isMusic) v.showInfoBar();

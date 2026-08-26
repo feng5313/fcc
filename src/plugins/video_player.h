@@ -32,7 +32,8 @@ public:
     bool renderToFBO(unsigned int fbo, int w, int h);
     bool renderToSW(uint8_t* outPixels, int w, int h);
     /// #1687 零拷贝路径: 返回渲染线程槽位像素指针(不 memcpy)。
-    /// 语义与 renderToSW 一致(含目标尺寸 store + 未消费新帧检查 + 出生证比对),
+    /// 会把调用方传入的 *outW/*outH 作为目标渲染尺寸存给渲染线程, 但成功时
+    /// 写回槽位实际宽高(可能因 SW 自适应缩放更小)。须以返回尺寸上传。
     /// 成功后调用方用完像素必须调 releaseSWFrame()。
     /// 指针受 m_mainReading 保护, 渲染线程避让本槽位不会覆写。
     bool acquireNewSWFrame(const uint8_t** outPixels, int* outW, int* outH);

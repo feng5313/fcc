@@ -1066,6 +1066,19 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     m_fileLoaded = false; m_firstFrameReady = false; m_videoReconfigured = false;
     m_sawFirstReconfigAfterLoad.store(false, std::memory_order_release);
     invalidatePublishedSW();
+    // 渲染线程已停: 新文件从满分辨率重新评估 SW 发布率
+    m_swScale = 1.0f;
+    m_swRateArmed = false;
+    m_swRateStartT = 0.0;
+    m_swRateT0 = 0.0;
+    m_swRateFrames0 = 0;
+    m_swRenderMsSum = 0.0;
+    m_swRenderCount = 0;
+    m_swLastRenderT = 0.0;
+    m_swGapMsSum = 0.0;
+    m_swGapCount = 0;
+    m_swCapHinted = false;
+    m_containerFps.store(0.0, std::memory_order_relaxed);
     // currentPath 必须在 gate 内写入：否则与 stop() 并发时会被清掉，留下「已加载但 path 空」
     m_currentPath = path;
     m_loadedPath.clear();
@@ -1369,9 +1382,13 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
 bool VideoPlayer::acquireNewSWFrame(const uint8_t** outPixels, int* outW, int* outH) {
     if (!m_mpvGl || !m_mpv || !outPixels || !outW || !outH) return false;
 
-    // 与 renderToSW 相同: 告知渲染线程目标渲染尺寸
-    m_asyncRenderW.store(*outW);
-    m_asyncRenderH.store(*outH);
+    // 告知渲染线程目标渲染尺寸(显示矩形)。实际发布尺寸可能因 m_swScale
+    // 更小；调用方必须以返回的 *outW/*outH 为准上传，不能要求精确匹配。
+    // 否则自适应降分辨率后零拷贝与 renderToSW 双双因尺寸不符失败 → 画面冻结。
+    if (*outW > 0 && *outH > 0) {
+        m_asyncRenderW.store(*outW);
+        m_asyncRenderH.store(*outH);
+    }
 
     int readyIdx = m_latestReady.load(std::memory_order_acquire);
     if (readyIdx < 0 || readyIdx > 2) return false;
@@ -1379,16 +1396,11 @@ bool VideoPlayer::acquireNewSWFrame(const uint8_t** outPixels, int* outW, int* o
     const uint64_t readyEp = m_readyEpoch.load(std::memory_order_acquire);
     if (readyEp == 0 || readyEp != pathEp) return false;
     FrameBuf& fb = m_frames[readyIdx];
-    // 零拷贝放宽: 渲染线程可能按 m_swScale 缩小渲染尺寸, 尺寸不匹配时
-    // 回退走拷贝路径(主线程 memcpy 到本地再上传), 不能直接失败。
     if (fb.pixels.empty() || fb.w <= 0 || fb.h <= 0) return false;
     if (fb.path.empty() || fb.path != m_currentPath) return false;
     uint64_t curVer = m_frameVersion.load(std::memory_order_acquire);
     uint64_t consumedVer = m_consumedVersion.load(std::memory_order_relaxed);
     if (curVer == consumedVer) return false;
-
-    // 尺寸与期望一致 → 零拷贝; 不一致 → 拷贝路径(由调用方回退)
-    if (fb.w != *outW || fb.h != *outH) return false;
 
     // 拿住槽位: 渲染线程 writeIdx 选择避让 m_mainReading, 不会覆写
     m_mainReading.store(readyIdx, std::memory_order_relaxed);
