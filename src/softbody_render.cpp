@@ -673,11 +673,12 @@ bool checkSoftBodyRebuild() {
     bool curveJustAdded = (curCount > 0 && s_prevCurveCount == 0);
     s_prevCurveCount = curCount;
 
-    // 全图气动(idleMult)自动默认 (#1673/#7882/#1676): 线框/水波特效/粒子状态首次变化时
+    // 全图气动(idleMult)自动默认 (#1673/#7882/#1676, #7965): 线框/水波特效/粒子状态首次变化时
     // 有柔体线框 或 水波特效(水面线框/水波粒子slot) 或 激活粒子效果 + 无持久化声浪设置 → idleMult=0
     //   (线框: 全图布料干扰柔体; 水波: 全图布料扰动与水波折射冲突;
     //    粒子: 粒子已有自身风力模型, 全图布料气动与粒子效果叠加易过曝)
-    // 无线框/水波/粒子 + 无持久化声浪设置 → idleMult=1.0 (启用全图布料效果)
+    // 无线框/水波/粒子 + 无持久化声浪设置 → 音乐模式1.0 / 非音乐模式0.0 (#7965:
+    //   非音乐模式全图气动默认关闭, 用户可在声浪面板手动开启并持久化)
     // --always-clothes: 禁止因线框/水波/粒子把全图布料效果关掉
     {
       auto awIt = g_overlay.imagePhysics.find(g_overlay.currentImage);
@@ -698,11 +699,12 @@ bool checkSoftBodyRebuild() {
           g_config.airwaveIdleMult = 0.0f;
           dbgPrint("[声浪#1673] 运行时默认: 线框/水波/粒子特效新增 → idleMult=0\n");
         } else if (fxJustRemoved) {
-          // 线框/水波特效/粒子均已移除: 恢复 idleMult=1.0
-          g_config.airwaveIdleMult = 1.0f;
-          dbgPrint("[声浪#1673] 运行时默认: 线框/水波/粒子特效全部移除 → idleMult=1\n");
-        }
-      }
+          // 线框/水波特效/粒子均已移除: 恢复模式默认值
+          // (#7965: 非音乐模式默认0=全图气动关, 音乐模式默认1)
+          g_config.airwaveIdleMult = g_viewer.isMusic ? 1.0f : 0.0f;
+          dbgPrint("[声浪#1673] 运行时默认: 线框/水波/粒子特效全部移除 → idleMult=%.2f\n",
+                   g_config.airwaveIdleMult);
+        }      }
     }
 
     bool impulseTrigger = imgChanged || textureChanged || curveJustAdded;

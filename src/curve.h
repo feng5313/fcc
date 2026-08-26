@@ -169,7 +169,7 @@ struct PhysicsParams {
   float airwaveFrequency = 2.0f;   // 声浪波纹频率(Hz)
   float airwaveBeatMult = 50.0f;   // 律动倍率
   float airwaveBassMult = 100.0f;  // 重低音爆发力度倍率
-  float airwaveIdleMult = 1.0f;    // 全图气动: 有线框/水波/粒子→0, 无→1
+  float airwaveIdleMult = 1.0f;    // 全图气动: 有线框/水波/粒子→0; 无→音乐1/非音乐0 (#7965)
   float airwaveDirection = 11.0f;  // 力度方向(事件力度)
   float airwaveAeroDirection = 10.0f; // 气动方向(全图气动)
   bool airwaveSoundField = true;  // 声场模式开关

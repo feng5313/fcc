@@ -16,7 +16,7 @@
 // 触发类型:
 //   - 律动 (beat):       声浪基础力度 × airwaveBeatMult (默认50)
 //   - 重低音爆发 (bass): 微风力度 × airwaveBassMult (默认500)
-//   - 背景扰动 (idle):   微风力度 × airwaveIdleMult (默认2)
+//   - 背景扰动 (idle):   微风力度 × airwaveIdleMult (音乐默认1, 非音乐默认0 #7965)
 // ============================================================================
 #include <string>
 #include <vector>

@@ -1,6 +1,7 @@
 #include "curve.h"
 #include "config.h"
 #include "file_write_guard.h"
+#include "image_list.h" // #7965: ImageList::isMusicFile (音乐模式判定, 独立于g_viewer.isMusic时序)
 #include "image_meta.h"
 #include "input_handler.h"
 #include "log.h"
@@ -159,14 +160,19 @@ void updateGlobalPhysicsDefaults() {
   bool hasImagePhysics = (pit != g_overlay.imagePhysics.end() && pit->second.active);
   bool hasImageAirwave = (pit != g_overlay.imagePhysics.end() && pit->second.airwaveActive);
   if (!hasImagePhysics && !hasImageAirwave) {
-    // idleMult=0可能是由线框/水波/粒子图片自动设置的(非用户选择)
-    // 快照用临时副本, 不污染g_config (否则声浪面板会显示/生效错误的全局1.0)
+    // idleMult=0可能是由线框/水波/粒子图片自动设置的(非用户选择, #7965非音乐
+    // 模式默认也是0), 快照用临时副本, 不污染g_config (否则声浪面板会显示/生效
+    // 错误的全局值)
     bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
     bool hasRipple = hasWaterRippleEffect();
     bool hasParticles = hasActiveParticleEffect();
     if (hasCurves || hasRipple || hasParticles) {
       FccConfig tmp = g_config;
-      tmp.airwaveIdleMult = 1.0f;
+      // #7965: 快照恢复用默认值与自动逻辑一致: 音乐1 / 非音乐0
+      // (音乐判定含冷启动兜底: 按当前加载文件扩展名)
+      tmp.airwaveIdleMult = (g_viewer.isMusic ||
+                             ImageList::isMusicFile(fs::path(g_overlay.currentImage)))
+                                ? 1.0f : 0.0f;
       s_physicsDefaults.snapshotFromConfig(tmp);
     } else {
       s_physicsDefaults.snapshotFromConfig(g_config);
@@ -395,15 +401,19 @@ void OverlayState::setCurrentImage(const std::string &path) {
       // 只有当当前图片既无物理参数覆盖也无声浪参数覆盖时，
       // g_config代表全局值→更新默认值快照
       if (!prevHasPhysics && !prevHasAirwave) {
-        // idleMult=0可能是由线框/水波/粒子图片自动设置的(非用户选择)
-        // 快照用临时副本, 不污染g_config (否则声浪面板会显示/生效错误的全局1.0)
+        // idleMult=0可能是由线框/水波/粒子图片自动设置的(非用户选择, #7965非
+        // 音乐模式默认也是0), 快照用临时副本, 不污染g_config
         bool prevHadCurves = hasSoftbodyCurves(currentCurves());
         bool prevHadRipple = hasWaterRippleEffect();
         bool prevHadParticles = hasActiveParticleEffect();
         ensurePhysicsDefaults();
         if (prevHadCurves || prevHadRipple || prevHadParticles) {
           FccConfig tmp = g_config;
-          tmp.airwaveIdleMult = 1.0f;
+          // #7965: 快照恢复用默认值与自动逻辑一致: 音乐1 / 非音乐0
+          // (音乐判定含冷启动兜底: 按当前加载文件扩展名)
+          tmp.airwaveIdleMult = (g_viewer.isMusic ||
+                                 ImageList::isMusicFile(fs::path(currentImage)))
+                                    ? 1.0f : 0.0f;
           s_physicsDefaults.snapshotFromConfig(tmp);
         } else {
           s_physicsDefaults.snapshotFromConfig(g_config);
@@ -436,22 +446,31 @@ void OverlayState::setCurrentImage(const std::string &path) {
       s_physicsDefaults.applyToConfig(g_config);
     }
 
-    // 全图气动(idleMult)自动默认逻辑 (#1673/#7882/#1676):
+    // 全图气动(idleMult)自动默认逻辑 (#1673/#7882/#1676, #7965):
     // 当前图片有柔体线框 或 水波特效 或 激活粒子效果 + 无持久化声浪设置 → idleMult=0
     //   (线框: 全图布料会干扰柔体; 水波: 全图布料扰动与水波折射冲突;
     //    粒子: 粒子已有自身风力模型, 全图布料气动与粒子效果叠加易过曝)
-    // 当前图片无线框/水波/粒子 + 无持久化声浪设置 → idleMult=1(启用全图布料)
+    // 非音乐模式 + 无线框/水波/粒子 + 无持久化声浪设置 → idleMult=0 (#7965:
+    //   全图气动默认关闭, 用户可在声浪面板手动开启并持久化)
+    // 音乐模式 + 无特效 → idleMult=1 (音乐模式全图气动为默认体验)
     // 用户可通过声浪面板修改idleMult并持久化(此时airwaveActive=true)
     bool hasCurves = hasSoftbodyCurves(currentCurves());
     bool hasRipple = hasWaterRippleEffect();
     bool hasParticles = hasActiveParticleEffect();
     bool hasAirwaveOverride = (pit != imagePhysics.end() && pit->second.airwaveActive);
+    // #7965: 音乐模式判定优先用 g_viewer.isMusic; 冷启动(showImage L540先于
+    // v.isMusic置位)时尚未置位, 退化为按当前加载文件扩展名判定(isMusicFile)。
+    // 视频模式在本函数调用时同样未置位, 但视频默认0=非音乐默认, 判定结果一致。
+    bool isMusicFileMode = g_viewer.isMusic
+                               ? true
+                               : ImageList::isMusicFile(fs::path(normPath));
     if (hasAirwaveOverride) {
       // idleMult已在上面从per-image覆盖中设置
     } else if (hasCurves || hasRipple || hasParticles) {
       g_config.airwaveIdleMult = 0.0f;
     } else {
-      g_config.airwaveIdleMult = 1.0f;
+      // #7965: 非音乐模式默认0(全图气动关闭), 音乐模式默认1
+      g_config.airwaveIdleMult = isMusicFileMode ? 1.0f : 0.0f;
     }
     // #1673 诊断探针(仅--debug/--log等日志模式): 切图默认值链路
     dbgPrint("[声浪#1673] 切图默认: img='%s' curves=%d ripple=%d particles=%d "
