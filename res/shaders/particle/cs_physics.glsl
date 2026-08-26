@@ -298,6 +298,9 @@ void main(){
     //       微风/声浪系数本身就是per-type的独立控制, 不应被windFactor=0的类型(火/闪电/烟花)屏蔽
     // 注意2: 外部风力(微风/声浪)不乘massInv, 用与风力值匹配的固定系数;
     //        质量0的昆虫(massInv=5)不能被放大, 质量5的落叶(massInv=0.2)也不能被缩小
+    // #1686: extWindN 提升作用域 — t11/t12 动态平流上限需要归一化外部风力
+    //   (breezeScale/airwaveScale 默认 20000/15000 ≈ 满档, /80000与/30000归一到0~1)
+    float extWindN = 0.0;
     {
         // uTypeWindScale: 2 types per vec4, [breezeScale, airwaveScale, ...]
         uint pairIdx = (type % 2u) * 2u;
@@ -311,6 +314,11 @@ void main(){
             // 声浪力: 直接施加, 不经massInv, 系数含100放大
             windForce += uAirwaveWind.xyz * airwaveScale * 100.0;
         }
+        // 归一化外部风强度(0~1): 供 t11/t12 平流上限动态扩展 (#1686)
+        float bN = clamp(breezeScale / 80000.0, 0.0, 1.0);
+        float aN = clamp(airwaveScale / 30000.0, 0.0, 1.0);
+        extWindN = max(extWindN, bN * clamp(length(uBreezeWind.xyz) * 10.0, 0.0, 1.0));
+        extWindN = max(extWindN, aN * clamp(length(uAirwaveWind.xyz) * 2.5, 0.0, 1.0));
     }
     accel += windForce;
 
@@ -469,7 +477,21 @@ void main(){
         vel += accel*dt;
         // v60: 云雾(11)/烟雾(12)风场/湍流/微风/声浪全部正常作用(统一积分);
         //      失控漂移的根治在下方type块: vel.x有界clamp(平流封顶), 而非禁风力。
-        if(type==11u || type==12u){ vel.x = clamp(vel.x, -90.0, 90.0); }
+        // #1686: 平流封顶改为「风驱动动态上限」— 旧固定±90下, 风加速度极大
+        // (风力×100×windFactor), 任何非零风1秒内把vel.x推满固定上限 →
+        // 风力1~30/风感度0.1~1视觉全同速(饱和), 用户感知"参数无效"。
+        // 修复: drive = 面板风满档基准 + 风感度调制 + 归一化外部风(微风/声浪);
+        //       cap = 基准×(0.2+0.8×sqrt(drive)) → 风力1→cap≈40, 5→75, 10→101,
+        //       30→170 (风30×100×0.4=1200px/s² → 0.14s到顶, 全程可感不失控);
+        //       微风/声浪满档 extWindN≈1 → cap≈140/110 同样可感。
+        // 下方type块的同款clamp(60/85)已同步删除, 统一由本处管理。
+        if(type==11u || type==12u){
+            float advBase = (type==11u) ? 60.0 : 85.0;
+            float drive = clamp(length(emWindBase) * windFactor / 12.0, 0.0, 1.0);
+            drive = max(drive, extWindN);
+            float advCap = advBase * (0.2 + 0.8 * sqrt(drive));
+            vel.x = clamp(vel.x, -advCap, advCap);
+        }
         // 冰雹/雨: 强力对齐到目标下落速度 (滑条即时可见, 非只改初速)
         if((type==7u || type==8u) && fallTargetPx > 1.0){
             float vyT = -fallTargetPx * (0.92 + 0.16*seedA);
@@ -1279,8 +1301,9 @@ void main(){
             vel.y = clamp(vel.y, 0.0, 400.0);
             // v60横向: 风场/微风/声浪/湍流正常作用(积分点已加速); 此处叠加零均值perlin蛇形
             // (真实烟柱S形升腾, 每帧随机方向不累积净漂移), 最终平流有界clamp→风可见但绝失控速飞移
-            vel.x += perlin3D(vec3(seed*0.037, time*0.6, 7.7)) * 26.0 * dt;
-            vel.x = clamp(vel.x, -85.0, 85.0);
+            // #1686: 蛇形幅度随湍流滑条调制 (0→0.5×, 2→1.5×); 固定±85上限已删除
+            // (积分点改动态advCap, 风力/微风/声浪全程可感); Y向风也参与平流。
+            vel.x += perlin3D(vec3(seed*0.037, time*0.6, 7.7)) * 26.0 * (0.25 + 0.625*clamp(emWindTurb/2.0, 0.0, 1.0)) * dt;
             vel.z = 0.0;
             // 扩散生长 (#1683 二次有界化): 一阶趋近「发射基准尺寸×1.35」。
             // #1671曾用2.2×上限, 但VS端sizeMul=(2/0.58/ext)×(2/2.2)补偿后
@@ -1305,10 +1328,18 @@ void main(){
             if(type==11u){
                 // v60横向: 风场/微风/声浪/湍流正常作用(积分点已加速); 叠加gentle零均值perlin微摆,
                 // 平流有界clamp(慢云被风吹缓移可见, 但绝不会快速飞移)
-                vel.x += perlin3D(vec3(seed*0.023 + 40.0, time*0.35, 3.3)) * 9.0 * dt;
-                vel.x = clamp(vel.x, -60.0, 60.0);
+                // #1686: 微摆幅度随湍流滑条调制 (0→0.5×, 2→1.5×); 固定±60上限已删除
+                // (积分点改动态advCap); Y向扩界 — 上下风可平流(缓升保底0.6):
+                // 旧clamp(0.8,6.0)把向下风分量吃死且向上也被压到6px/s。
+                vel.x += perlin3D(vec3(seed*0.023 + 40.0, time*0.35, 3.3)) * 9.0 * (0.25 + 0.625*clamp(emWindTurb/2.0, 0.0, 1.0)) * dt;
                 vel.z = 0.0;
-                vel.y = clamp(vel.y, 0.8, 6.0); // 缓升, 禁止快冲造成「变化太快」假象
+                // Y向: 保留缓升语义(云雾默认缓升), 但允许风平流主导:
+                // 上限扩至本类型advCap同级(下限0.6防倒灌下沉假象, 上限随风)
+                float advBaseY = 60.0;
+                float driveY = clamp(length(emWindBase) * windFactor / 12.0, 0.0, 1.0);
+                driveY = max(driveY, extWindN);
+                float yCap = advBaseY * (0.01 + 0.99 * sqrt(driveY));
+                vel.y = clamp(vel.y, 0.6, max(6.0, yCap));
             }
             shapeParam = clamp(age + rise*0.001, 0.0, 1.5);
         }

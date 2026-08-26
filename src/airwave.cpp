@@ -14,6 +14,7 @@
 #include "viewer.h"
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
+#include "particle/particle_system.h" // #1686: hasExternalWindConsumers(声浪源判定)
 
 #include <cmath>
 #include <algorithm>
@@ -648,13 +649,21 @@ void frameUpdateAirwave() {
     //   水面线框/水波粒子slot)。声浪力仅作用于曲线柔体, 声场冲击仅作用于水波,
     //   两者都无 → 分析结果无处消费 → 停捕获+跳过分析 (#1684)。
     // 音乐模式无条件需要分析; 声浪面板打开时保持分析(#1669 实时曲线监控)。
+    // #1686: 粒子发射器(云雾/烟雾等)带声浪系数>0 也是消费者 —
+    //   旧逻辑纯粒子场景 stopByNoFx → WASAPI 停 → getDirectWindForce 恒0
+    //   → 声浪系数滑条对云雾/烟雾"毫无效果"。补入消费方判定。
     bool hasCurves = false;
     bool hasRipple = false;
+    bool hasParticleWindConsumer = false;
     bool skipByNoFx = false;
     if (!isVideoMode && !isMusicMode && !g_config.airwavePanelOpen) {
         hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
         hasRipple = hasWaterRippleEffect();
-        if (!hasCurves && !hasRipple) skipByNoFx = true;
+        hasParticleWindConsumer =
+            (particles::g_particleSystem &&
+             particles::g_particleSystem->hasExternalWindConsumers());
+        if (!hasCurves && !hasRipple && !hasParticleWindConsumer)
+            skipByNoFx = true;
     }
 
     // 每帧从g_config同步参数到声浪系统（设置窗口/面板中的修改也生效）

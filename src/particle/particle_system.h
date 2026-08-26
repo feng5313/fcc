@@ -506,6 +506,12 @@ public:
     // 返回存活粒子数; outMin/outMax/outAvg 填入 size 统计
     int getParticleSizeStats(float& outMin, float& outMax, float& outAvg) const;
 
+    /// #1686: 是否存在会消费外部风(微风/声浪)的活跃发射器 —
+    /// 任何类型只要微风/声浪系数>0即算消费 (雨/火焰等系数为0时自然不算)。
+    /// 供 softbody_render(微风源) / airwave(声浪WASAPI捕获) 判定
+    /// 纯粒子场景(云雾/烟雾等)不因无线框/水波而失去风力源。
+    bool hasExternalWindConsumers() const;
+
     // jquery.ripples interactive: 元素内像素坐标(原点左上) + 按下态
     void setRipplePointer(float x, float y, bool inside, bool buttonDown);
 
