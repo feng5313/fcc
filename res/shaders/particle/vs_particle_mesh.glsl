@@ -884,10 +884,15 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     if(type==12u){
         // v58烟雾: 统一按云雾基准补偿(ext=1.0), per-variant宽窄由volCloudCore scl控制
         // (旧公式ext=0.44时sizeMul=7.85→粒子3447px巨淡不可见; ext=1.35时反而小)
-        // #1671: 对齐云雾补偿结构 2/(0.58*ext.x) — t12等轴ext=smkFat,
-        // 物理侧尺寸已按发射基准×2.2有界化 → 可见口径与云雾同构, 成本对齐。
-        // ×(2.0/2.2): 物理生长上限2.2×基准, 此处把补偿口径锚回「基准×2」(与t11语义一致)
-        sizeMul = (2.0 / (0.58 * max(volExtX, 0.1))) * (2.0 / 2.2);
+        // #1683: 對齊雲霧補償結構 2/(0.58*ext.x) — t12等軸ext=smkFat,
+        // 物理側尺寸已按發射基准×1.35二次有界化 → 口徑與雲霧同構, 成本對齊。
+        // ×(1.7/1.35): 满龄可见口径锚定「基准×1.7」(t11语义是基准×2)。
+        // 固定位置烟雾10团垂直链堆叠在~300px范围内(升速42px/s×8s), quad寬
+        // ~2900px时每像素5-6层×STEPS次raymarch → 25ms尖峰触发aq降级链
+        // (阴影开关+特效档切换=用户看到的"每几秒闪现横条")。口径×0.85
+        // → 峰值~15ms进入60fps预算, aq静止, 横条消失。视觉上烟团略收敛,
+        // 与云雾同密度观感。
+        sizeMul = (1.7 / (0.58 * max(volExtX, 0.1))) * (1.0 / 1.35);
     }
     if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
     if(type==15u) sizeMul = 1.2;
@@ -922,7 +927,12 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         }
         else if(type==9u) cap=150.0;
         else if(type==10u) cap=160.0;
-        else if(type==11u||type==12u) cap=2500.0; // 允许 sizeMul 补偿后的大尺寸
+        else if(type==11u) cap=2500.0;
+        // #1683: 烟雾 cap 2500→1600 — 固定位置烟雾10团垂直链完全重叠,
+        // 满龄size=基准307×1.35(物理生长)×2.559(VS补偿)=1060 → quad宽4700px;
+        // 超出屏幕的quad区域raymarch后alpha≈0无视觉贡献(密度场有效半径0.92
+        // 在盒内, 屏外部分纯浪费填充率)。1600=4K屏高, 覆盖最大可见需求。
+        else if(type==12u) cap=1600.0;
         else if(type==15u) cap=130.0;
         else if(type==14u) cap=26.0; // 原 88, 减小70%
         else if(type==6u) cap=120.0;

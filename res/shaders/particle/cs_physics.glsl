@@ -1282,13 +1282,17 @@ void main(){
             vel.x += perlin3D(vec3(seed*0.037, time*0.6, 7.7)) * 26.0 * dt;
             vel.x = clamp(vel.x, -85.0, 85.0);
             vel.z = 0.0;
-            // 扩散生长 (#1671 有界化): 旧版指数无界生长(size*(1+dt*growRate),上限1000px)
-            // → 存活粒子膨胀至基准4~8倍, 半径²级像素覆盖×raymarch成本 → 烟雾几秒后掉到百fps。
-            // 修法: 一阶趋近「发射基准尺寸(rotation.x槽, emit存入)×2.2」:
-            // 保持烟囱口窄→高处摊开形态(growRate随age加速), 但尺寸严格有界 → 成本与云雾同构。
+            // 扩散生长 (#1683 二次有界化): 一阶趋近「发射基准尺寸×1.35」。
+            // #1671曾用2.2×上限, 但VS端sizeMul=(2/0.58/ext)×(2/2.2)补偿后
+            // 满龄quad达5504×5003px(6.7屏) → 10团垂直链重叠5-6层全屏raymarch
+            // ×14步 → render耗时20s内2ms爬到76ms, fps崩到22; 1.6×仍有
+            // 4580px宽quad(云雾同参数2003px), 稳态178fps但存在21ms尖峰段。
+            // 实验对照: 同参数云雾(物理几乎不胀)全程稳定178fps render<2.5ms。
+            // 1.35×使满龄quad≈2340px, 与云雾完全同构; 烟团摊开形态主要靠
+            // 密度场noise/eRate动态表达, 物理尺寸生长只是辅助。
             float szBase = max(roll, 4.0); // roll槽=t12发射基准尺寸(irv=0→物理不漂移)
             float growRate = mix(0.05, 1.30, growCtrl / 3.0) * (0.45 + 0.55*age);
-            float szTarget = szBase * 2.2;
+            float szTarget = szBase * 1.35;
             size = min(mix(size, szTarget, clamp(dt * growRate * 2.0, 0.0, 1.0)), szTarget);
             shapeParam = clamp(age + rise*0.001, 0.0, 1.5);
         } else {

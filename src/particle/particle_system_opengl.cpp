@@ -401,6 +401,10 @@ struct ParticleSystem::GPUResources {
     GLuint bbIndexSSBO = 0;     // binding=8: billboard pass 活粒子索引 (t4,5,6,9,10,13)
     GLuint hailIndexSSBO = 0;   // binding=9: v58 冰雹专属索引 (排序后meshIdx顺序≠分类顺序)
     GLuint counterAliveSSBO = 0; // binding=7: [meshAlive, bbAlive, hailAlive] (帧首回读)
+    // #1683: 2Hz统计回读异步中转 — GPU端copy入此buffer(命令流异步),
+    // CPU读上一次拷贝(零等待), 消除直接回读counterSSBO的GPU排空阻塞(500ms尖峰)
+    GLuint counterReadSSBO = 0;
+    bool counterCopyIssued = false; // 首个周期无旧拷贝可读(随init/shutdown复位)
 
     // Compute shaders
     GLuint physicsProgram = 0;
@@ -512,6 +516,11 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     uint32_t initAlive[16] = {}; // 全零
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initAlive), initAlive, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    // #1683: 2Hz统计异步读中转buffer (56 uint, 与counterSSBO同构)
+    glGenBuffers(1, &gpu_->counterReadSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterReadSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 56 * sizeof(uint32_t), nullptr, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 缂栬瘧娓叉煋鐫€鑹插櫒 ----
     gpu_->renderProgram = glShaderCache::buildProgramVSFS("particle_render", kVS_Particle(), kFS_Particle());
@@ -544,6 +553,7 @@ void ParticleSystem::shutdown() {
         if (gpu_->bbIndexSSBO) glDeleteBuffers(1, &gpu_->bbIndexSSBO);
         if (gpu_->hailIndexSSBO) glDeleteBuffers(1, &gpu_->hailIndexSSBO);
         if (gpu_->counterAliveSSBO) glDeleteBuffers(1, &gpu_->counterAliveSSBO);
+        if (gpu_->counterReadSSBO) glDeleteBuffers(1, &gpu_->counterReadSSBO);
         if (gpu_->compactProgram) glDeleteProgram(gpu_->compactProgram);
         if (gpu_->sortProgram) glDeleteProgram(gpu_->sortProgram);
         if (gpu_->bbSortProgram) glDeleteProgram(gpu_->bbSortProgram);
@@ -1391,8 +1401,12 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
     }
 
 // 读取活跃粒子计数 — 仅供UI统计
-// Map会强制GPU同步, 禁止热路径高频调用(改为纯2Hz)
-// 烟花音效计数器需更勤(每帧读fwSfx并清零)
+// #1683: 改异步双缓冲 — 旧路径每kReadEvery帧glGetBufferSubData直接回读counterSSBO,
+// 需等GPU排空(浓烟raymarch帧队列~10ms) → 每500ms一次part尖峰(用户报告"particles短暂占用50%+")
+// 新路径: GPU端glCopyBufferSubData拷到中转SSBO(命令流异步, CPU零等待),
+// 本tick读上一次拷贝(早已完成); 数据滞后一个周期(500ms)对统计/stickyTypes完全够用。
+// 例外: 烟花needSfx需当帧事件计数(音效实时性), 保留同步读。
+// Map会强制GPU同步, 禁止热路径高频调用
     {
         static int s_counterReadAge = 0;
         static uint32_t s_stickyTypes = 0;
@@ -1404,15 +1418,42 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
         if (++s_counterReadAge >= kReadEvery || stats_.activeParticles < 0 || needSfx) {
             if (!needSfx) s_counterReadAge = 0;
             else s_counterReadAge = std::min(s_counterReadAge, kReadEvery);
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
             uint32_t cntSnap[56] = {};
-            if (myGetBufferSubData)
-                myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(cntSnap), cntSnap);
-            else if (myMapBuffer && myUnmapBuffer) {
-                uint32_t* p = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
-                if (p) { memcpy(cntSnap, p, sizeof(cntSnap)); myUnmapBuffer(GL_SHADER_STORAGE_BUFFER); }
+            bool snapValid = true; // 首拍异步路径: 快照无效, 跳过消费(保持上次stats)
+            if (needSfx || !myCopyBufferSubData) {
+                // 烟花音效: 当帧事件必须同步读(fwSfx消费后清零, 滞后会丢事件)
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
+                if (myGetBufferSubData)
+                    myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(cntSnap), cntSnap);
+                else if (myMapBuffer && myUnmapBuffer) {
+                    uint32_t* p = (uint32_t*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+                    if (p) { memcpy(cntSnap, p, sizeof(cntSnap)); myUnmapBuffer(GL_SHADER_STORAGE_BUFFER); }
+                }
+            } else {
+                // 统计路径: GPU端异步拷贝 + 读上次拷贝 (双缓冲, 延迟一拍)
+                glBindBuffer(GL_COPY_READ_BUFFER, gpu_->counterSSBO);
+                glBindBuffer(GL_COPY_WRITE_BUFFER, gpu_->counterReadSSBO);
+                myCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0,
+                                    sizeof(cntSnap));
+                glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+                glBindBuffer(GL_COPY_READ_BUFFER, 0);
+                // 首拍只发copy不消费: 读未完成的拷贝会得到stale(可能全0)快照,
+                // freeCount=0被当成"满池" → csRangeFloor_单调抬到maxParticles不回落
+                if (gpu_->counterCopyIssued) {
+                    glBindBuffer(GL_COPY_READ_BUFFER, gpu_->counterReadSSBO);
+                    if (myGetBufferSubData)
+                        myGetBufferSubData(GL_COPY_READ_BUFFER, 0, sizeof(cntSnap), cntSnap);
+                    else if (myMapBuffer && myUnmapBuffer) {
+                        uint32_t* p = (uint32_t*)myMapBuffer(GL_COPY_READ_BUFFER, GL_READ_ONLY);
+                        if (p) { memcpy(cntSnap, p, sizeof(cntSnap)); myUnmapBuffer(GL_COPY_READ_BUFFER); }
+                    }
+                    glBindBuffer(GL_COPY_READ_BUFFER, 0);
+                } else {
+                    snapValid = false;
+                }
+                gpu_->counterCopyIssued = true;
             }
-            {
+            if (snapValid) {
                 int fc = (int)cntSnap[0];
                 stats_.activeParticles = (fc >= 0 && fc <= maxParticles_) ? (maxParticles_ - fc) : 0;
 // 动态扩/缩已禁用: 池大小仅由init()决定
@@ -1429,7 +1470,12 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
                 if (stats_.activeParticles <= 0) s_stickyTypes = 0;
 
 
-                unsigned mortar = cntSnap[34], lightB = cntSnap[35], heavyB = cntSnap[36], crackle = cntSnap[37];
+                // fwSfx事件只由同步路径消费: 异步快照是~500ms前旧数据,
+                // 消费会重复触发音效; needSfx=false时发射器已无事件可清
+                unsigned mortar = needSfx ? cntSnap[34] : 0,
+                         lightB = needSfx ? cntSnap[35] : 0,
+                         heavyB = needSfx ? cntSnap[36] : 0,
+                         crackle = needSfx ? cntSnap[37] : 0;
 if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等第一响
                 if (mortar | lightB | heavyB | crackle) {
 // 大slot: 取活跃烟花发射器的最大音量
@@ -1447,6 +1493,8 @@ if (needSfx) fireworkSfxEnsureAsync(); // 有烟花发射器即预热, 不必等
                     fireworkSfxSetMasterVolume(vol);
                     fireworkSfxConsumeEvents(mortar, lightB, heavyB, crackle);
                     uint32_t zeros[4] = {0, 0, 0, 0};
+                    // 显式绑定源counterSSBO (异步路径可能改过当前绑定)
+                    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterSSBO);
                     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 34 * sizeof(uint32_t), sizeof(zeros), zeros);
                 }
                 if (needSfx) s_counterReadAge = 0;
@@ -2235,6 +2283,16 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         lastMeshAlive_ = (curAlive[0] <= (uint32_t)maxParticles_) ? (int)curAlive[0] : 0;
         lastBbAlive_   = (curAlive[1] <= (uint32_t)maxParticles_) ? (int)curAlive[1] : 0;
         lastHailAlive_ = (curAlive[2] <= (uint32_t)maxParticles_) ? (int)curAlive[2] : 0;
+        // #1683临时诊断: 每60帧打印活数趋势 (env FCC_PARTDBG=1启用)
+        static int s_partDbgAge = 0; static bool s_partDbgInit = false; static bool s_partDbgOn = false;
+        if (!s_partDbgInit) { s_partDbgInit = true; const char* e = getenv("FCC_PARTDBG"); s_partDbgOn = (e && e[0] == '1'); }
+        if (s_partDbgOn && ++s_partDbgAge >= 60) {
+            s_partDbgAge = 0;
+            printf("[partCountDiag] statsActive=%d meshAlive=%d bbAlive=%d hailAlive=%d inst=%d csRangeFloor=%d\n",
+                   (int)stats_.activeParticles, lastMeshAlive_, lastBbAlive_, lastHailAlive_,
+                   renderInstanceCount_, csRangeFloor_);
+            fflush(stdout);
+        }
 
         // 3b) v58b: meshIdx 深度排序 (bitonic) — 消除透明粒子交叠闪烁
         //   根因: compact 用 atomicAdd 并行 append → meshIdx 顺序每帧随机

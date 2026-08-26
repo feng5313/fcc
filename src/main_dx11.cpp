@@ -5394,8 +5394,12 @@ int main(int argc, char **argv) {
           }
         }
         // 性能: 体积云雾(低频程序化内容)用半分辨率 RT 渲染, overlay 矩形不变(线性上采样)
-        // 只在场景仅含云/雾(type 11/12)时启用 — 雨雪/火花等需像素清晰度, 不降采样
+        // 只在场景仅含低频体积类型时启用 — 雨雪/火花等需像素清晰度, 不降采样
         // 云雾 fragment 开销 ∝ RT像素数, 800→400 省 4×, 视觉近无损(云絮是低频柔和的)
+        // #1683: t15水波粒子与云雾同为低频体积内容(低频环纹+软折射, 无高频细节),
+        // 实测"云雾快/烟雾慢"的真正根源: 烟雾+水波slot共存时 t15 挡住降采样,
+        // 全分辨率RT(3584x2176)×5-6层堆叠×10步raymarch → pres 8-12ms。
+        // 放行t15 → RT 1/4 → fragment 16×↓, 视觉与云雾降采样同论据(低频无损)。
         if (particles::g_particleSystem) {
           bool onlyCloudFog = false;
           int emitterCount = particles::g_particleSystem->getEmitterCount();
@@ -5403,14 +5407,26 @@ int main(int argc, char **argv) {
           for (int i = 0; i < emitterCount; i++) {
             const auto& em = particles::g_particleSystem->getEmitter(i);
             int et = (int)em.type;
-            bool isCloudFog = (et == 11 || et == 12);
-            // 有活跃发射的云雾算一个; 非云雾类型出现则不降采样
+            bool isCloudFog = (et == 11 || et == 12 || et == 15);
+            // 有活跃发射的低频体积(云雾/烟雾/水波)算一个; 其它类型出现则不降采样
             if (em.maxParticles > 0 && em.emitRate > 0.0f) {
               if (isCloudFog) activeVolEmitters++;
               else { activeVolEmitters = -1; break; }
             }
           }
           onlyCloudFog = (activeVolEmitters > 0);
+          // 迟滞防抖: slot开关/发射率调整会让低频类型瞬时消失/重现,
+          // 降采样状态每帧翻转 → interop RT 重建(300MB级)每帧一次 → 卡顿。
+          // 开启立即生效(性能收益即时); 关闭需低频类型连续缺席2秒。
+          static bool s_lowFreqDownsample = false;
+          static double s_lastLowFreqSeen = 0.0;
+          if (onlyCloudFog) {
+            s_lowFreqDownsample = true;
+            s_lastLowFreqSeen = curTime;
+          } else if (s_lowFreqDownsample && curTime - s_lastLowFreqSeen > 2.0) {
+            s_lowFreqDownsample = false;
+          }
+          onlyCloudFog = s_lowFreqDownsample;
           if (onlyCloudFog && particleW >= 200 && particleH >= 200) {
             // 自适应降采样: 云雾低频程序化内容, RT 降到 overlay 的 1/4 (800→200)
             // 4× 线性上采样对柔和云絮视觉无损; fragment 数降 ~16×
@@ -5462,9 +5478,10 @@ int main(int argc, char **argv) {
               //  首帧切图时 syncViewerImageToScene 多耗 ~35ms)
               if (s_particleInterop.available && particles::g_particleUI)
                 particles::g_particleUI->syncViewerImageToScene();
-              if (s_particleInterop.available &&
-                  particleInteropEnsureSize(s_particleInterop, particleW, particleH) &&
-                  particleInteropBegin(s_particleInterop)) {
+              bool ensured =
+                  s_particleInterop.available &&
+                  particleInteropEnsureSize(s_particleInterop, particleW, particleH);
+              if (ensured && particleInteropBegin(s_particleInterop)) {
                 particles::g_particleUI->setCollisionFBO(s_particleInterop.glFbo, particleW, particleH);
                 rendered = particles::g_particleUI->renderToBoundFBO(particleW, particleH, particleDt);
                 particleInteropEnd(s_particleInterop);
@@ -5576,6 +5593,33 @@ int main(int argc, char **argv) {
       }
       double _tAfterPart = platformGetTime();
       tPart = _tAfterPart - _tPartStart;
+      // #1683诊断: FCC_PARTDBG=1时逐帧记录partMs, 每秒汇总(均值/最大/尖峰计数)
+      // 性能面板"Particles now"列=本帧tPart, 用户报告500ms周期50%+尖峰;
+      // SLOW日志阈值30ms掩盖尖峰(尖峰帧总长~16ms), 此处无阈值全量统计。
+      {
+        static bool s_pdInit = false; static bool s_pdOn = false;
+        static double s_pdSum = 0; static int s_pdN = 0; static double s_pdMax = 0;
+        static int s_pdSpikes = 0; static double s_pdStamp = 0;
+        if (!s_pdInit) {
+          s_pdInit = true;
+          const char* e = getenv("FCC_PARTDBG");
+          s_pdOn = (e && e[0] == '1');
+          s_pdStamp = curTime;
+        }
+        if (s_pdOn) {
+          double ms = tPart * 1000.0;
+          s_pdSum += ms; s_pdN++;
+          if (ms > s_pdMax) s_pdMax = ms;
+          if (ms > 4.0) s_pdSpikes++;
+          if (curTime - s_pdStamp >= 1.0) {
+            printf("[partPerf] avg=%.2fms max=%.2fms spikes4ms=%d/%d frames\n",
+                   s_pdSum / std::max(s_pdN, 1), s_pdMax, s_pdSpikes, s_pdN);
+            fflush(stdout);
+            s_pdSum = 0; s_pdN = 0; s_pdMax = 0; s_pdSpikes = 0;
+            s_pdStamp = curTime;
+          }
+        }
+      }
 
       // 成功画出本帧内容后抓 hold, 供切图/rebuild 期间铺底 (ImGui 不入 hold)
       // auto-test: 跳过4K CopyResource(33MB/帧), 减少GPU管线长度提升Present吞吐

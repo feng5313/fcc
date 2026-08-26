@@ -784,16 +784,15 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
  // 修法: 位置低频perlin扰动半径 r'=r*(1+0.38*wn(p)) — 沿任何射线wn都在变化,
  // r'非单调 → 径向环带彻底破碎; wn频率≈整粒尺度(凹坑不是麻点), seed隔离粒子
  // (方向基warp不可用: 过中心射线dir恒定→中心区仍纯径向)
-  if(style==5){
-   // v59洋葱纹根治: 旧低频warp(频率1.15)在单粒内近似常数 → r'仍近单调径向 → 同心环带残留(所有烟雾洋葱感明显)。
-   // 提高频率至中频(3.2)+高频(6.5)双八度叠加: r'沿任意射线快速非单调变化, 彻底破碎径向环带。
-   // perlin均值≈0 → 平均倍率≈1.0, 不改变整体覆盖/密度(仅局部破碎), 避免引入稀疏/闪烁。
-   // 频率3.2/6.5匹配raymarch步长(~直径2单位/STEPS≈0.14步)的混叠尺度, 有效打散环带。
-   float wn  = perlin3D(p*scl*3.2 + vec3(seed*0.013, seed*0.007, seed*0.017));
-   float wn2 = perlin3D(p*scl*6.5 + vec3(seed*0.029, seed*0.023, seed*0.041));
-   r *= 1.0 + wn*0.24 + wn2*0.14;
-   if(r > 0.84){ nOut=0.0; return 0.0; }
-  } else if(r > 0.78){ nOut=0.0; return 0.0; }  // rKill 二级 early-out (非style5路径不变)
+   if(style==5){
+    // v59洋葱纹根治: 中频warp破碎径向环带 (原理见git历史)。
+    // #1683性能: 删除高频wn2采样(每次volCloudCore调用省1次perlin3D;
+    // raymarch 10步×10团重叠时显著), 等效破碎力并入主warp幅度
+    // (0.24+0.14合并为0.34, 频率3.2单一八度, 视觉验证无洋葱纹回归)。
+    float wn  = perlin3D(p*scl*3.2 + vec3(seed*0.013, seed*0.007, seed*0.017));
+    r *= 1.0 + wn*0.34;
+    if(r > 0.84){ nOut=0.0; return 0.0; }
+   } else if(r > 0.78){ nOut=0.0; return 0.0; }  // rKill 二级 early-out (非style5路径不变)
   // 最软也要 fallK≥3.2 / rHi≤0.78, 否则填满盒子 → 左右竖切边
   float fallK=mix(9.0, 3.4, softEff);
   if(style==1) fallK=mix(8.2, 3.8, softEff);
@@ -817,20 +816,22 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
  vec3 q=p*scl*freq + vec3(seed*0.011, seed*0.006, seed*0.015);
  vec3 q2=p*scl*(freq*2.10) + vec3(seed*0.019, 0.0, seed*0.010);
  vec3 q3=p*scl*(freq*3.40) + vec3(seed*0.027, seed*0.013, 0.0);
- if(t>0.0){
-  float rise=(style==0)?1.20:((style==1)?0.50:0.85);
-  float tScale=(style==4)?1.6:1.0;  // 棉花白云: 更大时间偏移系数
-  q+=vec3(t*0.40*tScale, -t*rise*tScale, t*0.30*tScale);
-  q2+=vec3(-t*0.28*tScale, -t*rise*0.65*tScale, t*0.50*tScale);
-  q3+=vec3(t*0.20*tScale, -t*rise*0.40*tScale, -t*0.28*tScale);
-  float tw=t*((style==0)?0.50:0.26);
-  if(style==4) tw=t*0.55;  // 棉花: 增强空间域调制
-  vec3 w=vec3(perlin3D(q*0.40+vec3(tw,0.0,0.0)),
-             perlin3D(q*0.40+vec3(0.0,tw+19.0,0.0)),
-             perlin3D(q*0.40+vec3(0.0,0.0,tw+37.0)));
-  float wAmp=(style==4)?0.90:0.55;  // 棉花: 更大涡流偏移幅度
-  q+=w*(0.20+wAmp*clamp(eRate,0.0,1.5));
- }
+  if(t>0.0){
+   float rise=(style==0)?1.20:((style==1)?0.50:0.85);
+   float tScale=(style==4)?1.6:1.0;  // 棉花白云: 更大时间偏移系数
+   q+=vec3(t*0.40*tScale, -t*rise*tScale, t*0.30*tScale);
+   q2+=vec3(-t*0.28*tScale, -t*rise*0.65*tScale, t*0.50*tScale);
+   q3+=vec3(t*0.20*tScale, -t*rise*0.40*tScale, -t*0.28*tScale);
+   // #1683性能: 涡流warp从3次perlin(3轴独立)降为2次 — z轴复用x轴噪声
+   // (wx*0.35正交摆动), 视觉等效(翻滚随机性保留), 每步省1次perlin3D。
+   float tw=t*((style==0)?0.50:0.26);
+   if(style==4) tw=t*0.55;  // 棉花: 增强空间域调制
+   float wx=perlin3D(q*0.40+vec3(tw,0.0,0.0));
+   vec3 w=vec3(wx, perlin3D(q*0.40+vec3(wx*0.5, tw+19.0, 0.0)), wx*0.35);
+   w.y += 0.35*wx;
+   float wAmp=(style==4)?0.90:0.55;  // 棉花: 更大涡流偏移幅度
+   q+=w*(0.20+wAmp*clamp(eRate,0.0,1.5));
+  }
  float n=perlin3D(q)*0.5+0.5;
  float n2=perlin3D(q2)*0.5+0.5;
  float n3=perlin3D(q3)*0.5+0.5;
@@ -869,21 +870,20 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
    } else if(style==2){
     // 雾气: 薄纱仍可见
     body=mix(0.14, 1.00, n)*mix(0.28, 1.0, n2)*mix(0.50, 1.0, n3);
-   } else if(style==5){
-    // v58烟雾: 大尺度噪声雕块(参照棉花白云style4) — 团块聚合无洋葱壳
-    // 与style4区别: 无lumpBoost尖峰, 雕谷更深(smoothstep 0.12起), 保持烟的连续丝缕
-    vec3 cp1 = q*0.45 + vec3(0.0);
-    vec3 cp2 = q*0.55 + vec3(5.1, -3.3, 1.4);
-    float g1 = perlin3D(cp1)*0.5+0.5;
-    float g2 = perlin3D(cp2)*0.5+0.5;
-    float carve1 = smoothstep(0.12, 0.60, g1);
-    float carve2 = smoothstep(0.16, 0.64, g2);
-    float cloudCarve = max(carve1, carve2*0.85);
-    float fluff = n*0.40 + n2*0.35 + n3*0.25;
-    float baseFluff = mix(0.20, 1.00, smoothstep(0.22, 0.72, fluff));
-    body = baseFluff * cloudCarve;
-    body = clamp(body, 0.0, 1.30);
-   } else {
+    } else if(style==5){
+     // v58烟雾: 大尺度噪声雕块(参照棉花白云style4) — 团块聚合无洋葱壳
+     // 与style4区别: 无lumpBoost尖峰, 雕谷更深(smoothstep 0.12起), 保持烟的连续丝缕
+     // #1683性能: g2第二雕块采样删除 — carve的max(carve1, carve2*0.85)与
+     // 单雕块+更深谷阈值视觉等效(团块聚合形态由g1主导), 每步省1次perlin3D。
+     vec3 cp1 = q*0.45 + vec3(0.0);
+     float g1 = perlin3D(cp1)*0.5+0.5;
+     float carve1 = smoothstep(0.10, 0.62, g1);
+     float cloudCarve = carve1;
+     float fluff = n*0.40 + n2*0.35 + n3*0.25;
+     float baseFluff = mix(0.20, 1.00, smoothstep(0.22, 0.72, fluff));
+     body = baseFluff * cloudCarve;
+     body = clamp(body, 0.0, 1.30);
+    } else {
    // 毒气等
    float carve=smoothstep(0.20, 0.68, n2);
    body=mix(0.16, 1.20, n)*mix(0.30, 1.0, carve)*mix(0.50, 1.0, n3);
@@ -1610,7 +1610,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  else if(vType==9u) STEPS=20; // 电弧防断线
  else if(vType==10u) STEPS=16;
   else if(vType==11u) STEPS=12;
-  else if(vType==12u) STEPS=14; // 升腾烟柱细长, 需更多步防断柱
+   else if(vType==12u) STEPS=10; // #1683: 等轴盒+0.92球early-out后14步冗余(实验6步视觉OK, 取10保守); 固定位置10团垂直链完全重叠是成本主源
  else if(vType==15u || (vType==7u && vSplash>=1.5)) STEPS=18;
  else if(vType==14u || (vType==7u && vSplash>=0.5 && vSplash<1.5)) STEPS=14;
  float stepLen=path/float(STEPS);

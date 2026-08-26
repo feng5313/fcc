@@ -640,16 +640,31 @@ void frameUpdateAirwave() {
 
     // #1684: 视频模式(视频/动画GIF, 走MPV音视频管线)禁用音频分析与全图气动。
     //   停止WASAPI Loopback捕获(省CPU); 面板强制关闭; 声浪整体停用。
-    //   音乐模式(isMusic)不受影响。
+    // 音乐模式(isMusic)不受影响。
     bool isVideoMode = g_viewer.isVideo || g_viewer.isAnimatedGif;
+    bool isMusicMode = g_viewer.isMusic;
+
+    // 图片模式: 分析必要条件 = 柔体线框 或 水波特效(hasWaterRippleEffect:
+    //   水面线框/水波粒子slot)。声浪力仅作用于曲线柔体, 声场冲击仅作用于水波,
+    //   两者都无 → 分析结果无处消费 → 停捕获+跳过分析 (#1684)。
+    // 音乐模式无条件需要分析; 声浪面板打开时保持分析(#1669 实时曲线监控)。
+    bool hasCurves = false;
+    bool hasRipple = false;
+    bool skipByNoFx = false;
+    if (!isVideoMode && !isMusicMode && !g_config.airwavePanelOpen) {
+        hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
+        hasRipple = hasWaterRippleEffect();
+        if (!hasCurves && !hasRipple) skipByNoFx = true;
+    }
 
     // 每帧从g_config同步参数到声浪系统（设置窗口/面板中的修改也生效）
     g_airwave.setEnabled(isVideoMode ? false : g_config.airwaveEnabled);
     g_airwave.setSoundField(g_config.airwaveSoundField);
 
-    // 系统音频模式: 视频模式下停止WASAPI Loopback捕获(省CPU, #1684),
-    // 其余情况(图片/音乐)统一启用 (捕获窗口固定50ms, 无配置项)
-    g_airwave.setSystemMode(!isVideoMode);
+    // 系统音频捕获按需启停 (#1684): 视频模式 或 无柔体/水波消费方(图片模式)
+    // → 停止WASAPI Loopback捕获线程(彻底停止音频分析, 省CPU);
+    // 其余情况(音乐模式/有特效/面板打开)统一启用 (捕获窗口固定50ms, 无配置项)
+    g_airwave.setSystemMode(!isVideoMode && !skipByNoFx);
 
     // #1684: 视频模式强制关闭声浪面板(J键/热键已禁用, 面板失去入口;
     // 此处兜底: 音乐/图片模式打开面板后切到视频 → 立即关闭)
@@ -671,23 +686,8 @@ void frameUpdateAirwave() {
     bool isSystemMode = g_airwave.isSystemMode();
 
     // 声浪活跃 = 声浪开关开启 且 系统音频模式可用 (统一系统音频驱动)
+    // (skipByNoFx 时捕获已停, isSystemMode=false → airwaveActive 自然为 false)
     bool airwaveActive = awEnabled && isSystemMode;
-
-    bool isMusicMode = g_viewer.isMusic;
-
-    // 图片模式(非音乐模式): 无线框/粒子时不分析系统音频, 节省CPU
-    // 例外(#1669): 声浪面板打开时无条件保持分析激活。
-    //   用户打开面板即是为了实时监控声浪曲线, 此时跳过分析会让三条曲线平直;
-    //   且声场冲击(水波, 默认落点图片下半区)无线框也生效, 不应因无线框掐死。
-    bool skipByNoCurves = false;
-    if (airwaveActive && !isMusicMode && !g_config.airwavePanelOpen) {
-        bool hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
-        int particleCount = g_softbody.particleCount;
-        if (!hasCurves && particleCount <= 0) {
-            airwaveActive = false;
-            skipByNoCurves = true;
-        }
-    }
 
     // #1669 诊断探针(--debug 日志驱动验证, #7769 向导探针同模式): 每秒输出
     // 声浪活跃链路状态 → 平直问题定位: enabled/systemMode/panelOpen/
@@ -699,12 +699,12 @@ void frameUpdateAirwave() {
             s_lastProbe = nowT;
             dbgPrint("[声浪#1669] active=%d enabled=%d sys=%d panel=%d music=%d "
                      "video=%d "
-                     "curves=%d parts=%d skipNoCurves=%d capReady=%d avail=%d bass=%.5g\n",
+                     "curves=%d parts=%d skipNoFx=%d capReady=%d avail=%d bass=%.5g\n",
                      (int)airwaveActive, (int)awEnabled, (int)isSystemMode,
                      (int)g_config.airwavePanelOpen, (int)isMusicMode,
                      (int)isVideoMode,
                      (int)countSoftbodyCurves(g_overlay.currentCurves()),
-                     g_softbody.particleCount, (int)skipByNoCurves,
+                     (int)g_softbody.particleCount, (int)skipByNoFx,
                      (int)g_airwave.isSystemAudioReady(),
                      g_airwave.getSystemAudioAvailable(),
                      g_airwave.getAnalysis().bassEnergy);
