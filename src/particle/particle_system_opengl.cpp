@@ -3129,4 +3129,15 @@ int ParticleSystem::getParticleSizeStats(float& outMin, float& outMax, float& ou
     return n;
 }
 
+bool ParticleSystem::hasExternalWindConsumers() const {
+    if (!initialized_) return false;
+    for (const auto& em : emitters_) {
+        if (em.type >= ParticleType::Count) continue;
+        // 火焰(type10)在外部风路径被豁免(仅VS歪斜), 不算消费者
+        if (em.type == ParticleType::Fire) continue;
+        if (em.breezeScale > 0.0f || em.airwaveScale > 0.0f) return true;
+    }
+    return false;
+}
+
 } // namespace particles

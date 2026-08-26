@@ -1525,6 +1525,86 @@ int main(int argc, char **argv) {
       if (id >= 0) particles::g_particleSystem->removeEmitter(id);
       cliPrint(_("烟花 90 帧 update/render: OK\n"));
     }
+    // #1686 风力敏感性测试: 云雾(11)/烟雾(12) × {风力梯度/风感度/湍流/微风/声浪}
+    // 各120物理帧后 readFirstAliveParticle 对比 X 位移 → 输出 pass/fail
+    if (ok && particles::g_particleSystem) {
+      auto ps = particles::g_particleSystem;
+      struct WindCase { const char* name; float windX, windTurb, breezeX, airwaveX; float wf; float brScale; };
+      WindCase cases[] = {
+          {"wind0",        0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"wind1",        1.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"wind5",        5.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"wind10",      10.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"wind30",      30.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"wind30_wf0.1",30.0f, 0.0f, 0.0f, 0.0f, 0.1f, 0.0f},
+          {"wind30_wf0.5",30.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.0f},
+          {"turb2",        0.0f, 2.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"breeze0.1",    0.0f, 0.0f, 0.1f, 0.0f, -1.0f, 0.0f},
+          {"breeze.1_bs.25x", 0.0f, 0.0f, 0.1f, 0.0f, -1.0f, 5000.0f},
+          {"airwave1e-4",  0.0f, 0.0f, 0.0f, 1e-4f, -1.0f, 0.0f},
+      };
+      const int types[] = {11, 12};
+      for (int tp : types) {
+        for (auto& wc : cases) {
+          ps->clearEmitters();
+          ps->killAllParticles();
+          particles::EmitterConfig e;
+          e.type = (particles::ParticleType)tp;
+          e.emitRate = 60.0f;
+          e.maxParticles = 8;
+          e.posX = 0; e.posY = 0; e.posZ = 0;
+          e.sizeX = 10; e.sizeY = 10; e.sizeZ = 10;
+          e.dirX = 0; e.dirY = 1; e.dirZ = 0;
+          e.colorAlpha = 1.0f;
+          e.textureIndex = -1;
+          e.windFactorOverride = wc.wf;
+          e.lifeOverride = 30.0f;
+          e.massOverride = 0.0f;
+          // per-emitter 风 (#1655): 模拟面板写入
+          e.windBaseX = wc.windX;
+          e.windBaseY = 0.0f;
+          e.windTurbulence = wc.windTurb;
+          // 微风/声浪系数 (默认值, 同 getDefaultBreeze/getDefaultAirwave)
+          e.breezeScale = (wc.brScale > 0.0f) ? wc.brScale : 20000.0f;
+          e.airwaveScale = 15000.0f;
+          int id = ps->addEmitter(e);
+          // 全局 env: 微风/声浪源 (Y翻转与updateAndRender一致)
+          auto& env = ps->getEnvironment();
+          env.windBaseX = wc.windX; env.windBaseY = 0.0f; env.windBaseZ = 0.0f;
+          env.windTurbulence = wc.windTurb;
+          env.breezeWindX = wc.breezeX; env.breezeWindY = 0.0f;
+          env.airwaveWindX = wc.airwaveX; env.airwaveWindY = 0.0f;
+          env.boundMinX = -8000; env.boundMaxX = 8000;
+          env.boundMinY = -8000; env.boundMaxY = 8000;
+          env.boundMinZ = -800; env.boundMaxZ = 800;
+          env.groundY = -4000;
+          float x0 = 0, y0 = 0;
+          bool alive = false;
+          for (int f = 0; f < 130; f++) {
+            ps->update(1.0f / 60.0f);
+            if (f == 9) { // 前10帧发射, 记基准
+              float pd[24];
+              if (ps->readFirstAliveParticle(pd, 4096) >= 0) {
+                x0 = pd[0]; y0 = pd[1]; alive = true;
+              }
+            }
+          }
+          float pd[24];
+          int ridx = ps->readFirstAliveParticle(pd, 4096);
+          if (alive && ridx >= 0) {
+            cliPrint("[windtest] type=%d %-11s dx=%+9.1f dy=%+9.1f vel=(%.1f,%.1f)\n",
+                     tp, wc.name, pd[0] - x0, pd[1] - y0, pd[4], pd[5]);
+          } else {
+            cliPrint("[windtest] type=%d %-11s NO ALIVE (alive0=%d ridx=%d)\n",
+                     tp, wc.name, (int)alive, ridx);
+          }
+          if (id >= 0) ps->removeEmitter(id);
+        }
+      }
+      ps->clearEmitters();
+      ps->killAllParticles();
+      cliPrint(_("[windtest] 完成\n"));
+    }
     if (particles::g_particleUI) {
       particles::g_particleUI->shutdown();
       delete particles::g_particleUI;

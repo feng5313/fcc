@@ -30,6 +30,7 @@ extern bool g_fastRenderMode;
 
 #include "platform_time.h"
 #include "plugins/plugin_host.h"
+#include "particle/particle_system.h" // #1686: hasExternalWindConsumers(微风源判定)
 
 #include "imgui.h"
 #include <algorithm>
@@ -1014,7 +1015,21 @@ void updateSoftBody(float dt) {
   float windScaleX = 0, windScaleY = 0;
   bool windHasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
 
-  if (s_windRuntimeEnabled && g_softbody.active && windHasCurves) {
+  // #1686: 纯粒子场景(云雾/烟雾等, 无线框)也是微风消费者 —
+  // 微风系数(breezeScale)对它们生效需要 getBreezeForce 非0;
+  // 旧条件 g_softbody.active && windHasCurves 导致纯粒子场景微风源恒0,
+  // 用户观感"微风系数毫无效果"。
+  bool windHasParticles = false;
+  {
+    // particles::g_particleSystem (particle_system.cpp 定义; 头文件已含声明)
+    windHasParticles =
+        (particles::g_particleSystem &&
+         particles::g_particleSystem->hasExternalWindConsumers());
+  }
+
+  if (s_windRuntimeEnabled &&
+      (windHasCurves || windHasParticles) &&
+      (g_softbody.active || windHasParticles)) {
     double curTimeWind = platformGetTime();
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
       float magnitude = (g_config.windForceMin +
