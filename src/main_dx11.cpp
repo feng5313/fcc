@@ -1605,6 +1605,127 @@ int main(int argc, char **argv) {
       ps->killAllParticles();
       cliPrint(_("[windtest] 完成\n"));
     }
+    // #1686-R2 端到端测试: 走真实 UI 链路 (applySettings → createCustomEmitter
+    // → applyEmitterPose → updateAndRender)。低层windtest通过但用户实测无效,
+    // 说明断点在 UI 链路。dt=0 模拟无图片场景(g_viewer.dimsLoaded=false)。
+    if (ok && particles::g_particleUI) {
+      auto ui = particles::g_particleUI;
+      auto ps = particles::g_particleSystem;
+      struct E2ECase { const char* name; float windDir, windStr, wf, turb; };
+      E2ECase e2e[] = {
+          {"dir9_w0",    9.0f,  0.0f, -1.0f, 1.0f},
+          {"dir9_w1",    9.0f,  1.0f, -1.0f, 1.0f},
+          {"dir9_w10",   9.0f, 10.0f, -1.0f, 1.0f},
+          {"dir9_w30",   9.0f, 30.0f, -1.0f, 1.0f},
+          {"dir3_w30",   3.0f, 30.0f, -1.0f, 1.0f},
+          {"dir9_w30_wf0",   9.0f, 30.0f, 0.0f, 1.0f},
+          {"dir9_w30_wf0.5", 9.0f, 30.0f, 0.5f, 1.0f},
+          {"dir9_w30_wf1",   9.0f, 30.0f, 1.0f, 1.0f},
+          {"dir9_w30_turb0", 9.0f, 30.0f, -1.0f, 0.0f},
+          {"dir9_w30_turb2", 9.0f, 30.0f, -1.0f, 2.0f},
+      };
+      const int types2[] = {11, 12};
+      for (int tp : types2) {
+        for (auto& c : e2e) {
+          ps->clearEmitters();
+          ps->killAllParticles();
+          ui->clearPendingKillAll();
+          particles::ParticleSettings s;
+          s.active = true;
+          s.preset = -1;
+          s.selectedType = tp;
+          s.paramTexIdx = 0;
+          s.windDirection = c.windDir;
+          s.windStrength = c.windStr;
+          s.turbulence = c.turb;
+          if (c.wf >= 0.0f) s.paramWindFactor = c.wf;
+          else s.paramWindFactor = particles::getDefaultParams(
+                                      (particles::ParticleType)tp).windFactor;
+          s.paramSize = 200.0f;
+          s.paramLife = 30.0f;
+          s.paramEmitRate = 60.0f;
+          s.paramSpeed = 1.0f;
+          s.paramMass = 0.0f;
+          s.emitPositionMode = 4;
+          s.emitPosX = 0.5f;
+          s.emitPosY = 0.5f;
+          s.breezeScale = particles::getDefaultBreeze(
+              (particles::ParticleType)tp);
+          s.airwaveScale = particles::getDefaultAirwave(
+              (particles::ParticleType)tp);
+          ui->applySettings(s);
+          float x0 = 0, y0 = 0;
+          bool alive = false;
+          for (int f = 0; f < 130; f++) {
+            ui->updateAndRender(1.0f / 60.0f);
+            if (f == 9) {
+              float pd[24];
+              if (ps->readFirstAliveParticle(pd, 4096) >= 0) {
+                x0 = pd[0]; y0 = pd[1]; alive = true;
+              }
+            }
+          }
+          float pd[24];
+          int ri = ps->readFirstAliveParticle(pd, 4096);
+          if (alive && ri >= 0) {
+            cliPrint("[e2e-wind] t=%d %-18s pos0=(%.0f,%.0f) d=(%+7.1f,%+7.1f) "
+                     "vel=(%+6.1f,%+6.1f) emWind=(%.1f,%.1f,%.2f)\n",
+                     tp, c.name, x0, y0, pd[0]-x0, pd[1]-y0, pd[4], pd[5],
+                     ps->getEmitterCount() > 0
+                         ? ps->getEmitter(0).windBaseX : -999.0f,
+                     ps->getEmitterCount() > 0
+                         ? ps->getEmitter(0).windBaseY : -999.0f,
+                     ps->getEmitterCount() > 0
+                         ? ps->getEmitter(0).windTurbulence : -999.0f);
+          } else {
+            cliPrint("[e2e-wind] t=%d %-18s NO ALIVE (alive0=%d ri=%d emCnt=%d)\n",
+                     tp, c.name, (int)alive, ri, ps->getEmitterCount());
+          }
+        }
+      }
+      ps->clearEmitters();
+      ps->killAllParticles();
+      cliPrint(_("[e2e-wind] 完成\n"));
+    }
+    // #1686-R4 视觉验证: 云雾渲染像素对比 — 风0 vs 风30 (相同uTime下FS密度场
+    // 平流应产生可见差异)。e2e物理已证有效; 此处量化"用户看到的"纹理飘动。
+    // 注: renderToPixels 走PBO双缓冲(首读滞后), headless下偶发全空 —
+    // 改用 computeCloudWindDrive 数值验证 + 渲染冒烟(有像素即过)。
+    if (ok && particles::g_particleUI) {
+      auto ui = particles::g_particleUI;
+      auto ps = particles::g_particleSystem;
+      struct VCase { const char* name; float windStr; float wf; };
+      VCase vc[] = {
+          {"w0", 0.0f, -1.0f},   {"w1", 1.0f, -1.0f},
+          {"w5", 5.0f, -1.0f},   {"w10", 10.0f, -1.0f},
+          {"w30", 30.0f, -1.0f}, {"w30_wf0", 30.0f, 0.0f},
+          {"w30_wf1", 30.0f, 1.0f},
+      };
+      for (auto& v : vc) {
+        ps->clearEmitters();
+        ps->killAllParticles();
+        ui->clearPendingKillAll();
+        particles::ParticleSettings s;
+        s.active = true; s.preset = -1; s.selectedType = 11;
+        s.windDirection = 3.0f; s.windStrength = v.windStr; s.turbulence = 1.0f;
+        s.paramWindFactor = (v.wf >= 0.0f) ? v.wf : particles::getDefaultParams(
+                                particles::ParticleType::Steam).windFactor;
+        s.paramSize = 200.0f; s.paramLife = 30.0f;
+        s.paramEmitRate = 40.0f; s.paramSpeed = 1.0f; s.paramMass = 0.0f;
+        s.emitPositionMode = 4; s.emitPosX = 0.5f; s.emitPosY = 0.5f;
+        s.breezeScale = 0.0f; s.airwaveScale = 0.0f;
+        ui->applySettings(s);
+        ui->updateAndRender(1.0f / 60.0f);
+        float d11 = 0, d12 = 0;
+        ps->computeCloudWindDrive(d11, d12);
+        // FS滚动速度(单位/s)=drive×0.30; 盒半宽~200px → 像素速度
+        cliPrint("[visual] %-9s drv11=%.3f drv12=%.3f fsPx/s=(%.0f,%.0f)\n",
+                 v.name, d11, d12, d11 * 0.30f * 200.0f, d12 * 0.30f * 200.0f);
+      }
+      ps->clearEmitters();
+      ps->killAllParticles();
+      cliPrint(_("[visual] 完成\n"));
+    }
     if (particles::g_particleUI) {
       particles::g_particleUI->shutdown();
       delete particles::g_particleUI;

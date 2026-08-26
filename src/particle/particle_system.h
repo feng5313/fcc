@@ -512,6 +512,11 @@ public:
     /// 纯粒子场景(云雾/烟雾等)不因无线框/水波而失去风力源。
     bool hasExternalWindConsumers() const;
 
+    /// #1686: 计算云雾(t11)/烟雾(t12) 的FS密度场风致平流 drive (0~1) —
+    /// 公式与物理CS动态平流上限一致: max(|合成风|×windFactor/12, 归一化外部风)。
+    /// windFactor取该类型首个emitter的override, 无则类型默认。
+    void computeCloudWindDrive(float& drvSteam, float& drvSmoke) const;
+
     // jquery.ripples interactive: 元素内像素坐标(原点左上) + 按下态
     void setRipplePointer(float x, float y, bool inside, bool buttonDown);
 

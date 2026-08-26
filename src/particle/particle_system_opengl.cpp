@@ -2442,6 +2442,17 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         loc = myGetUniformLocation(meshProgram_, "uEmitterWindCount");
         if (loc >= 0) myUniform1i(loc, emitterWindCount_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
+        // #1686: 云雾/烟雾FS密度场风致平流 — 合成风矢量+per-type drive
+        // (drive公式与物理CS动态平流上限一致: |wind|×wf/12 与 归一化外部风 取大)
+        {
+            loc = myGetUniformLocation(meshProgram_, "uEnvWindMesh");
+            if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX + env_.airwaveWindX,
+                                          env_.windBaseY + env_.breezeWindY + env_.airwaveWindY);
+            float drv11 = 0.0f, drv12 = 0.0f;
+            computeCloudWindDrive(drv11, drv12);
+            loc = myGetUniformLocation(meshProgram_, "uCloudWindDrv");
+            if (loc >= 0) myUniform2f(loc, drv11, drv12);
+        }
         // per-type 光照/各向异性/法线数组 (per-emitter → per-type)
         loc = myGetUniformLocation(meshProgram_, "uTypeLight[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeLight_[0][0]);
@@ -2866,6 +2877,16 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         loc = myGetUniformLocation(meshProgram_, "uEmitterWindCount");
         if (loc >= 0) myUniform1i(loc, emitterWindCount_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
+        // #1686: 云雾/烟雾FS密度场风致平流 (同 render() 主路径)
+        {
+            loc = myGetUniformLocation(meshProgram_, "uEnvWindMesh");
+            if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX + env_.airwaveWindX,
+                                          env_.windBaseY + env_.breezeWindY + env_.airwaveWindY);
+            float drv11 = 0.0f, drv12 = 0.0f;
+            computeCloudWindDrive(drv11, drv12);
+            loc = myGetUniformLocation(meshProgram_, "uCloudWindDrv");
+            if (loc >= 0) myUniform2f(loc, drv11, drv12);
+        }
         // per-type 光照/各向异性/法线数组
         loc = myGetUniformLocation(meshProgram_, "uTypeLight[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeLight_[0][0]);
@@ -3138,6 +3159,40 @@ bool ParticleSystem::hasExternalWindConsumers() const {
         if (em.breezeScale > 0.0f || em.airwaveScale > 0.0f) return true;
     }
     return false;
+}
+
+void ParticleSystem::computeCloudWindDrive(float& drvSteam, float& drvSmoke) const {
+    // #1686: FS密度场风致平流 drive — 与 cs_physics.glsl 动态平流上限同公式:
+    //   drive = max( |合成风| × windFactor / 12, extWindN )
+    // extWindN = max( breeze归一, airwave归一 ), 归一系数与CS一致(80000/30000, tanh→线性clamp)
+    auto clampf = [](float v, float lo, float hi){ return v < lo ? lo : (v > hi ? hi : v); };
+    float wx = env_.windBaseX + env_.breezeWindX + env_.airwaveWindX;
+    float wy = env_.windBaseY + env_.breezeWindY + env_.airwaveWindY;
+    float wMag = sqrtf(wx * wx + wy * wy);
+    float extN = 0.0f;
+    for (const auto& em : emitters_) {
+        if (em.type != ParticleType::Steam && em.type != ParticleType::Smoke) continue;
+        float bN = clampf(em.breezeScale / 80000.0f, 0.0f, 1.0f) *
+                   clampf(sqrtf(env_.breezeWindX * env_.breezeWindX +
+                                env_.breezeWindY * env_.breezeWindY) * 10.0f, 0.0f, 1.0f);
+        float aN = clampf(em.airwaveScale / 30000.0f, 0.0f, 1.0f) *
+                   clampf(sqrtf(env_.airwaveWindX * env_.airwaveWindX +
+                                env_.airwaveWindY * env_.airwaveWindY) * 2.5f, 0.0f, 1.0f);
+        extN = (std::max)(extN, (std::max)(bN, aN));
+        break; // 首个云雾/烟雾emitter即可代表
+    }
+    auto typeDrive = [&](ParticleType t) -> float {
+        float wf = getDefaultParams(t).windFactor;
+        for (const auto& em : emitters_) {
+            if (em.type != t) continue;
+            if (em.windFactorOverride >= 0.0f) wf = em.windFactorOverride;
+            break;
+        }
+        float d = clampf(wMag * wf / 12.0f, 0.0f, 1.0f);
+        return (std::max)(d, extN);
+    };
+    drvSteam = typeDrive(ParticleType::Steam);
+    drvSmoke = typeDrive(ParticleType::Smoke);
 }
 
 } // namespace particles
