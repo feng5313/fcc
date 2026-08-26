@@ -5972,9 +5972,15 @@ editorSkipRender:
         updateFramePerfStats(perf);
         if (frameMs > 100.0) {
           s_slowFrameCount++;
-          dbgPrint("[帧时序] SLOW %.0fms (ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f 3d=%.1f pres=%.1f) #%d\n",
+          dbgPrint("[帧时序] SLOW %.0fms (ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f 3d=%.1f pres=%.1f pump=%.1f input=%.1f cur=%.1f pre=%.1f pend=%.1f nav=%.1f dxb=%.1f 其它=%.1f) #%d\n",
                    frameMs, tUI * 1000.0, tHit * 1000.0, tVideo * 1000.0, tPlugin * 1000.0,
-                   tPhysics * 1000.0, tMesh * 1000.0, tPart * 1000.0, t3D * 1000.0, tPresent * 1000.0, s_slowFrameCount);
+                   tPhysics * 1000.0, tMesh * 1000.0, tPart * 1000.0, t3D * 1000.0, tPresent * 1000.0,
+                   tPump * 1000.0, tInput * 1000.0, tCursor * 1000.0, tPre * 1000.0,
+                   tPending * 1000.0, tNav * 1000.0, tDxBegin * 1000.0,
+                   frameMs - (tUI + tHit + tVideo + tPlugin + tPhysics + tMesh + tPart +
+                              t3D + tPresent + tPump + tInput + tCursor + tPre + tPending +
+                              tNav + tDxBegin) * 1000.0,
+                   s_slowFrameCount);
         }
         // 3秒窗口累加均值（单帧常因精度显示成 0.0，掩盖音乐路径真实开销）
         static double s_fpsLogTime = 0;
