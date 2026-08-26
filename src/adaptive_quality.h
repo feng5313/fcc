@@ -66,7 +66,24 @@ int currentLevel();
 /// 特效全禁(模式=无)。粒子渲染/水波/布料柔体/阴影 各处查询旁路。
 bool effectsDisabled();
 
+/// #1687: 特效全禁时 MSAA 旁路(与阴影/网格旁路同理: 无特效的平面图片
+/// 不需要抗锯齿, 而 4K 下 MSAA4x ResolveSubresource 是显著 GPU 开销)。
+/// dx11_context 渲染目标选择/resolve 处查询。
+bool msaaOff();
+
 /// 自动模式下当前帧率评估(ms, EMA)。0=无数据。
 float emaFrameMs();
+
+/// #1687: 自适应画质诊断快照（性能面板用）。
+struct DiagState {
+    int level = 0;          // 当前档位 0..12
+    bool degradeFuse = false; // 降级熔断(瓶颈在降级链外)
+    int ineffectiveDegrades = 0; // 连续无效降级计数
+    double emaAtLastDegrade = 0.0; // 上次降级时EMA(ms)
+    double targetFrameMs = 0.0;   // 目标帧时长(ms)
+    int particleLevel = 0;  // 粒子档 0=全量 1..3=÷2/÷4/÷8
+    int rippleCap = 0;      // 水波分辨率上限(0=不限)
+};
+DiagState diagState();
 
 } // namespace aq

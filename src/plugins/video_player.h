@@ -13,9 +13,14 @@
 #include <mutex>
 #include <condition_variable>
 #include <vector>
+#include <memory>
 
 typedef struct mpv_handle mpv_handle;
 typedef struct mpv_render_context mpv_render_context;
+
+#ifdef _WIN32
+class VideoGpuDx11;
+#endif
 
 class VideoPlayer {
 public:
@@ -31,6 +36,18 @@ public:
     bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false);
     bool renderToFBO(unsigned int fbo, int w, int h);
     bool renderToSW(uint8_t* outPixels, int w, int h);
+    /// DX11 GPU 硬解直出：渲染线程把帧写进 D3D11 共享纹理，主线程直接采样。
+    bool gpuInteropActive() const;
+    bool acquireGpuFrame(void** outD3dTex, int* outW, int* outH);
+    void releaseGpuFrame();
+    /// #1687 零拷贝路径: 返回渲染线程槽位像素指针(不 memcpy)。
+    /// 会把调用方传入的 *outW/*outH 作为目标渲染尺寸存给渲染线程, 但成功时
+    /// 写回槽位实际宽高(可能因 SW 自适应缩放更小)。须以返回尺寸上传。
+    /// 成功后调用方用完像素必须调 releaseSWFrame()。
+    /// 指针受 m_mainReading 保护, 渲染线程避让本槽位不会覆写。
+    bool acquireNewSWFrame(const uint8_t** outPixels, int* outW, int* outH);
+    /// 释放 acquireNewSWFrame 拿到的槽位(归还 m_mainReading)。
+    void releaseSWFrame();
     /// 复制最新已就绪 SW 帧（不要求“未消费新帧”，暂停时也可用）。
     /// outPixels==nullptr 时只填写 *outW/*outH。
     /// outPixels!=nullptr 时要求 *outW/*outH 与缓冲一致并写入像素。
@@ -77,9 +94,11 @@ public:
     /// adjustDemuxer=false：仅改线程优先级（一般应同时缩 demux，避免多槽堆内存）。
     void setStandbyMode(bool standby, bool adjustDemuxer = true);
     bool standbyMode() const { return m_standby; }
-    /// 播放槽切回硬件解码（standby 创建时 hwdec=no；晋升后调用，运行时属性，
-    /// 下一帧起生效。软→硬切换由 mpv 内部在下个关键帧完成，无黑屏）。
+    /// 播放槽切回硬件解码（standby 创建时无 GPU/hwdec=no；晋升后调用）。
     void enableHardwareDecode();
+#ifdef _WIN32
+    void destroyGpuInterop();
+#endif
 
     /// 估算本实例占用（不调用 mpv API，避免与渲染线程死锁）
     size_t estimateMemoryBytes() const;
@@ -229,6 +248,11 @@ private:
     bool m_firstFrameReady = false;
     bool m_videoReconfigured = false;
     bool m_useDx11 = false;
+    bool m_gpuInterop = false;
+    bool m_hwdecLogged = false;
+#ifdef _WIN32
+    std::unique_ptr<VideoGpuDx11> m_gpu;
+#endif
     // 防「被跳过的视频帧后插在另外两个视频之间」：mpv 的渲染上下文在 loadfile 之后
     // 仍可能短暂持有上一文件 B 的解码帧纹理。FILE_LOADED + filename 检查都通过，
     // 但 mpv_render_context_render 返回的 RGBA 实际是 B 的像素 → 渲染线程用 D 的
@@ -331,6 +355,21 @@ private:
     std::atomic<uint64_t> m_readyEpoch{0};          // Epoch of frame at m_latestReady (0=none)
     std::atomic<int> m_asyncRenderW{0};             // Desired render width
     std::atomic<int> m_asyncRenderH{0};             // Desired render height
+    std::atomic<double> m_containerFps{0.0};        // #1687 container-fps(0=未知)
+    // #1687 SW渲染自适应降分辨率的本地状态(仅渲染线程访问, 无需原子)
+    float m_swScale = 1.0f;                         // 当前渲染缩放因子
+    bool m_swRateArmed = false;                     // 热身完成
+    double m_swRateStartT = 0.0;                    // 热身起点
+    double m_swRateT0 = 0.0;                        // 本评估窗口起点
+    uint64_t m_swRateFrames0 = 0;                   // 窗口起始版本号
+    // #1687 诊断: 单帧 SW 渲染耗时累计(仅渲染线程)
+    double m_swRenderMsSum = 0.0;
+    uint64_t m_swRenderCount = 0;
+    double m_swLastRenderT = 0.0;                  // 上次render结束时刻(ms)
+    double m_swGapMsSum = 0.0;                     // render间隔(空闲)累计ms
+    uint64_t m_swGapCount = 0;
+    bool m_swCapHinted = false;                    // 已提示过硬件能力不足(每文件一次)
+    int m_swGoodWindows = 0;                       // 连续跟上片源帧率的评估窗数
     std::atomic<bool> m_renderThreadRunning{false};
     std::thread m_renderThread;
 
@@ -361,6 +400,11 @@ private:
 
     void* m_devEnum = nullptr;   // IMMDeviceEnumerator*
     void* m_devNotify = nullptr; // AudioEndpointNotify*
+
+#ifdef _WIN32
+    bool tryEnableGpuInterop();
+    void applyGpuHwdec();
+#endif
 
     static void* s_getProcAddress(void* ctx, const char* name);
     static void s_updateCallback(void* ctx);

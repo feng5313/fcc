@@ -59,9 +59,15 @@ void vp_prefetch_focus(VideoPluginHandle* handle,
 bool vp_render_to_fbo(VideoPluginHandle* handle, unsigned int fbo, int w, int h);
 // Render to software pixel buffer (DX11 mode)
 bool vp_render_to_sw(VideoPluginHandle* handle, uint8_t* outPixels, int w, int h);
+/// #1687 零拷贝: 获取渲染线程槽位像素指针(主线程持锁期间渲染线程避让)。
+bool vp_acquire_new_sw(VideoPluginHandle* handle, const uint8_t** outPixels, int* outW, int* outH);
+void vp_release_sw(VideoPluginHandle* handle);
 // Peek/copy latest ready SW frame (works while paused; ignores "unconsumed" flag).
 // outPixels==nullptr: only fills *outW/*outH. Otherwise requires matching size.
 bool vp_copy_latest_sw(VideoPluginHandle* handle, uint8_t* outPixels, int* outW, int* outH);
+bool vp_gpu_path_active(VideoPluginHandle* handle);
+bool vp_acquire_gpu_frame(VideoPluginHandle* handle, void** outD3dTex, int* outW, int* outH);
+void vp_release_gpu_frame(VideoPluginHandle* handle);
 
 // ---- State queries ----
 bool vp_is_ready(VideoPluginHandle* handle);

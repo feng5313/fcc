@@ -8,6 +8,7 @@
 #include "config.h"
 #include "log.h"
 #include "shader_manager.h"  // #1632: shader 外部化+热重载
+#include "adaptive_quality.h" // #1687: 特效全禁时 MSAA 旁路(msaaOff)
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -382,11 +383,27 @@ void dx11Shutdown() {
     if (g_d3dcompilerdll) { FreeLibrary(g_d3dcompilerdll); g_d3dcompilerdll = nullptr; }
 }
 
+// #1687: 帧级MSAA旁路标志 — 在 BeginFrame 采样一次, 本帧所有 RTV 选择/resolve
+// 统一使用同一值。若各调用点独立查 aq::msaaOff(), 模式切换与渲染同帧竞态时
+// BeginFrame 写 MSAA RTV 而 Present 不 resolve(或相反) → 花屏/黑帧。
+static bool s_msaaBypass = false;
+
 void dx11BeginFrame() {
     // #7702: 先释放隔帧retire的纹理(上一帧已Present, GPU引用已解除)
     render::dx11FlushRetiredTextures();
-    // 使用MSAA渲染目标(如果可用), 否则直接渲染到backbuffer
-    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    // #1687: 特效全禁(fx_quality=0)时旁路MSAA — 平面图片+quad无三角形边缘,
+    // 抗锯齿无意义, 而4K下MSAA4x的resolve是显著GPU开销(UHD620实测图片模式
+    // avgMs=18.6ms的主要构成之一)。帧内统一采样(见 s_msaaBypass 注释)。
+    s_msaaBypass = aq::msaaOff();
+    // #1687 诊断: 旁路状态翻转日志(验证fx_quality=0时MSAA确实被旁路)
+    static bool s_lastBypass = false;
+    if (s_msaaBypass != s_lastBypass) {
+        dbgPrint("[DX11] MSAA旁路切换: %s (msaaCount=%u)\n",
+                 s_msaaBypass ? "开(特效全禁,直渲backbuffer)" : "关(恢复MSAA)",
+                 g_dx11.msaaCount);
+        s_lastBypass = s_msaaBypass;
+    }
+    ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !s_msaaBypass) ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)g_dx11.width;
@@ -395,9 +412,12 @@ void dx11BeginFrame() {
     g_dx11.context->RSSetViewports(1, &vp);
 }
 
+bool dx11MsaaBypass() { return s_msaaBypass; }
+
 void dx11Clear(float r, float g, float b, float a) {
     float color[4] = { r, g, b, a };
-    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    // #1687: 使用帧级 s_msaaBypass(BeginFrame 采样), 保证帧内一致
+    ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !s_msaaBypass) ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->ClearRenderTargetView(rtv, color);
 }
 
@@ -521,13 +541,14 @@ void dx11HoldFrameCapture() {
     ID3D11RenderTargetView* nullRtv = nullptr;
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
-    if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+    // #1687: bypass时本帧内容在backbuffer(msaaTex陈旧), 必须走CopyResource路径
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !s_msaaBypass) {
         g_dx11.context->ResolveSubresource(s_holdTex, 0, g_dx11.msaaTex, 0,
-                                           DXGI_FORMAT_B8G8R8A8_UNORM);
+                                            DXGI_FORMAT_B8G8R8A8_UNORM);
     } else {
         ID3D11Texture2D* backBuf = nullptr;
         if (FAILED(g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D),
-                                               (void**)&backBuf)) ||
+                                                (void**)&backBuf)) ||
             !backBuf)
             return;
         g_dx11.context->CopyResource(s_holdTex, backBuf);
@@ -535,16 +556,16 @@ void dx11HoldFrameCapture() {
     }
     s_holdValid = true;
 
-    // 恢复当前帧 RT
-    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    // 恢复当前帧 RT (帧级 s_msaaBypass 保持一致)
+    ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !s_msaaBypass) ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
 }
 
 void dx11HoldFrameBlit() {
     if (!dx11HoldFrameValid() || !g_dx11.context) return;
     if (!ensureHoldPipeline()) return;
-
-    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    // #1687: 帧级 s_msaaBypass 保持一致(bypass时本帧渲染在backbuffer)
+    ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !s_msaaBypass) ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
     vp.Width = (float)g_dx11.width;
@@ -568,7 +589,9 @@ void dx11HoldFrameBlit() {
 void dx11Present(int syncInterval) {
     // MSAA resolve: 正常渲染模式在此resolve
     // 但如果drawInvertCursor已经resolve并绘制了光标到backbuffer, 跳过(否则覆盖光标)
-    if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !render::s_cursorAlreadyResolved) {
+    // #1687: 特效全禁时本帧直接渲染到backbuffer(s_msaaBypass), 无需resolve
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !s_msaaBypass &&
+        !render::s_cursorAlreadyResolved) {
         ID3D11RenderTargetView* nullRtv = nullptr;
         g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
@@ -722,7 +745,8 @@ void dx11Readback(uint8_t* buffer, int w, int h) {
     g_dx11.swapChain->GetBuffer(0, IID_ID3D11Texture2D_, (void**)&backBuf);
     if (!backBuf) return;
 
-    if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+    // #1687: bypass时本帧内容已在backbuffer, 跳过resolve(msaaTex陈旧)
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !s_msaaBypass) {
         g_dx11.context->ResolveSubresource(backBuf, 0, g_dx11.msaaTex, 0,
                                            DXGI_FORMAT_B8G8R8A8_UNORM);
     }
@@ -770,7 +794,8 @@ void dx11CaptureBackground(uint8_t* buffer, int w, int h) {
     g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
     // 从MSAA RT resolve到缓存纹理 (不碰backbuffer)
-    if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+    // #1687: bypass时本帧内容在backbuffer(msaaTex陈旧), 走CopyResource路径
+    if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !s_msaaBypass) {
         g_dx11.context->ResolveSubresource(s_resolveTex, 0, g_dx11.msaaTex, 0,
                                            DXGI_FORMAT_B8G8R8A8_UNORM);
     } else {

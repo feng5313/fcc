@@ -53,6 +53,13 @@ public:
     // Get video plugin funcs (from standard API or legacy)
     const FccVideoPluginFuncs* videoFuncs() const;
     void* videoHandle() const { return m_videoHandle; }
+    // #1687: 视频插件是否完全就绪(funcs+handle均已发布)。
+    // mpvAvailable() 在加载线程设置 funcs 后立即为 true, 但 handle 稍后才设置,
+    // 主线程在窗口期内调用 media::init 会静默失败。调用方(延迟视频初始化)
+    // 必须用本方法判断就绪, 避免竞态。
+    bool videoReady() const {
+        return m_videoFuncs != nullptr && m_videoHandle != nullptr;
+    }
 
     // Get image proc plugin funcs
     const FccImageProcPluginFuncs* imageProcFuncs() const;
@@ -109,7 +116,13 @@ public:
         void  (*release_path)(VideoPluginHandle*, const char*);
         bool  (*render_to_fbo)(VideoPluginHandle*, unsigned int, int, int);
         bool  (*render_to_sw)(VideoPluginHandle*, uint8_t*, int, int);
+        // #1687 零拷贝路径(可选, GetProcAddress): 直接取渲染线程槽位像素
+        bool  (*acquire_new_sw)(VideoPluginHandle*, const uint8_t**, int*, int*) = nullptr;
+        void  (*release_sw)(VideoPluginHandle*) = nullptr;
         bool  (*copy_latest_sw)(VideoPluginHandle*, uint8_t*, int*, int*);
+        bool  (*gpu_path_active)(VideoPluginHandle*) = nullptr;
+        bool  (*acquire_gpu_frame)(VideoPluginHandle*, void**, int*, int*) = nullptr;
+        void  (*release_gpu_frame)(VideoPluginHandle*) = nullptr;
         bool  (*is_ready)(VideoPluginHandle*);
         bool  (*has_video)(VideoPluginHandle*);
         bool  (*has_audio)(VideoPluginHandle*);

@@ -16,6 +16,7 @@ struct ParticleDxInterop {
   void* dxDevice = nullptr; // HANDLE
   void* dxObject = nullptr; // HANDLE registered object
   void* d3dTex = nullptr;   // ID3D11Texture2D* (owned by dxTexId map)
+  bool mutexHeld = false;
 };
 
 /// 探测并加载 WGL_NV_DX_interop2 入口 (需当前 GL 上下文)
@@ -28,8 +29,9 @@ void particleInteropClose(ParticleDxInterop& io);
 /// 确保共享纹理尺寸匹配；失败则 available=false
 bool particleInteropEnsureSize(ParticleDxInterop& io, int w, int h);
 
-/// Lock → 绑定 FBO（调用方在此 GL 渲染）→ Unlock
+/// Lock → 绑定 FBO（调用方在此 GL 渲染）→ Unlock GL（mutex 仍持有，Copy 后再 Unlock）
 bool particleInteropBegin(ParticleDxInterop& io);
 void particleInteropEnd(ParticleDxInterop& io);
+void particleInteropUnlock(ParticleDxInterop& io);
 
 #endif

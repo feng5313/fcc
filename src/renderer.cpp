@@ -38,6 +38,8 @@ extern "C" void selfInstWizardHook();  // #1637: 安装向导窗口(独立顶层
 
 #ifdef FCC_USE_DX11
 #include "dx11_context.h"
+extern "C" uint32_t dx11CreateColorTexture(int w, int h);
+extern "C" bool dx11CopyFromRawTexture(uint32_t dstId, void* srcTex2d);
 #endif
 
 #ifdef _WIN32
@@ -625,10 +627,9 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     if (!v.dimsLoaded || v.baseW <= 0 || v.baseH <= 0) return;
     if (!v.textureId) return;
 
-    // 音乐模式封面由主体解码管线提供（保留纹理alpha）：
-    // 透明PNG封面(bf1.png等)与看图模式一致 — 不再强制不透明。
-    // 仅当封面来自视频帧路径(mpv SW渲染, 无alpha概念)时保持不透明。
-    render::g_backend->setForceOpaque(false);
+    // 音乐封面保留纹理 alpha（透明 PNG）。视频帧无 alpha 语义：
+    // GPU FBO 常写出 A=0，预乘后整帧变全透明 → 无画面。视频强制不透明。
+    render::g_backend->setForceOpaque(v.isVideo || v.isAnimatedGif);
 
     render::TexHandle tex = (render::TexHandle)(intptr_t)v.textureId;
 
@@ -844,8 +845,13 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
 
     // #7806: 快速渲染模式(无GPU/VM) — 4顶点quad替代512²网格(26万顶点软光栅
     // 是WARP最大瓶颈), 且禁用阴影。quad无deform buffer绑定, 平面显示图片。
+    // #1687: 特效全禁(fx_quality=0)时同样用quad — 布料/柔体已被effectsDisabled
+    // 旁路禁用, 512²网格(26万顶点)的变形能力无意义, 纯浪费GPU顶点吞吐
+    // (xin UHD620实测图片模式avgMs=18.6ms, 网格渲染是主要GPU开销之一)。
     extern bool g_fastRenderMode;
-    if (g_fastRenderMode) {
+    // 视频/动图无布料, 用 quad。音乐封面必须走布料网格, 否则物理/粒子全废。
+    if (g_fastRenderMode || aq::effectsDisabled() ||
+        v.isVideo || v.isAnimatedGif) {
         shadowPx = 0.0f;  // MVP也不含阴影边距(与禁用阴影一致)
         buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                           v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
@@ -1953,6 +1959,12 @@ bool getLastVideoSWFrame(const uint8_t** outPixels, int* outW, int* outH) {
 
 static void cacheLastVideoSWFrame(const uint8_t* px, int w, int h) {
     if (!px || w <= 0 || h <= 0) return;
+    // #1687: 限频500ms — 此缓存仅供截帧/桌面壁纸/插件grab(非实时消费者),
+    // 无需每帧刷新。4K 帧每次 33MB memcpy, 30fps 下白耗 ~1GB/s 内存带宽。
+    static double s_lastCacheT = 0.0;
+    double now = platformGetTime();
+    if (now - s_lastCacheT < 0.5) return;
+    s_lastCacheT = now;
     size_t n = (size_t)w * (size_t)h * 4;
     s_lastVideoSwPixels.resize(n);
     memcpy(s_lastVideoSwPixels.data(), px, n);
@@ -1990,14 +2002,49 @@ void renderVideoFrame() {
     //   封顶到屏幕分辨率(~1920×1080 = 2M像素)后 → 每帧~8MB，60fps下 = 0.5GB/s
     // 音乐封面不受此限（仅渲染一次，追求画质）。
     if (!v.isMusic) {
-        int maxW = (int)v.screenW;
-        int maxH = (int)v.screenH;
-        // 安全下限：screenW/H可能尚未初始化
-        if (maxW < 1280) maxW = 1920;
-        if (maxH < 720) maxH = 1080;
-        // 安全上限
-        if (maxW > 3840) maxW = 3840;
-        if (maxH > 2160) maxH = 2160;
+        // #1687: 封顶目标从「屏幕全尺寸」改为「视频实际显示矩形」—
+        // SW渲染管线成本正比于像素数(YUV→RGBA + 双memcpy + Map上传)。
+        // 旧逻辑用 screenW/H 封顶: 3840×2160 视频在非全屏窗口(如 1/2 面积)
+        // 仍渲染全屏像素量, 白白多耗 ~50% CPU 带宽(4K 下每帧 33MB RGBA)。
+        // 显示矩形 = baseW/baseH × scale(用户缩放), 全屏模式用 computeFullscreenSize。
+        // 旋转90°时宽高互换(effNat); clamp 到屏幕尺寸(显示矩形不会超屏)。
+        int maxW, maxH;
+        if (v.videoFullscreen) {
+            float fbw, fbh;
+            v.computeFullscreenSize(fbw, fbh);
+            maxW = (int)fbw; maxH = (int)fbh;
+        } else {
+            maxW = (int)(v.baseW * v.scale + 0.5f);
+            maxH = (int)(v.baseH * v.scale + 0.5f);
+            if (v.isRotated90() && !media::gpuPathActive()) std::swap(maxW, maxH);
+            // GPU 路径不互换：纹理保持片源朝向，90° 由 MVP 在 GPU 上转；
+            // 避免旋转时重建共享纹理（以前非 8 对齐尺寸 TexStorageMem 失败 → 画面停住）。
+        }
+        // 安全下限: baseW/H 或屏幕可能尚未初始化
+        if (maxW < 320 || maxH < 240 || maxW > (int)v.screenW + 64 ||
+            maxH > (int)v.screenH + 64) {
+            maxW = (int)v.screenW;
+            maxH = (int)v.screenH;
+            if (maxW < 320) maxW = 1280;
+            if (maxH < 240) maxH = 720;
+        }
+        // SW 路径硬上限 1920×1080。GPU 硬解直出按显示矩形（4K 全屏即 4K）。
+        if (!media::gpuPathActive()) {
+            if (maxW > 1920) maxW = 1920;
+            if (maxH > 1080) maxH = 1080;
+        }
+
+        // 滞后(±10%): 连续缩放/动画时显示矩形逐帧微变, 若每帧追新尺寸
+        // 会每帧销毁重建流式纹理+mpv重渲染全帧。变化在带宽内保持旧封顶,
+        // 超界才更新 — 缩放过程中纹理重建次数从每帧一次降到 ~7 次/2x zoom。
+        static int s_capW = 0, s_capH = 0;
+        if (s_capW > 0 && s_capH > 0 &&
+            maxW * 10 >= s_capW * 9 && maxW * 10 <= s_capW * 11 &&
+            maxH * 10 >= s_capH * 9 && maxH * 10 <= s_capH * 11) {
+            maxW = s_capW; maxH = s_capH;
+        } else {
+            s_capW = maxW; s_capH = maxH;
+        }
 
         if (renderW > maxW || renderH > maxH) {
             float scale = std::min((float)maxW / renderW, (float)maxH / renderH);
@@ -2009,7 +2056,7 @@ void renderVideoFrame() {
         }
     }
 
-    // 软件渲染缓冲区
+    // 软件渲染缓冲区(仅零拷贝路径不可用时回退使用)
     static std::vector<uint8_t> s_swPixels;
     // #1550: 视频纹理状态外移到文件级 s_videoTexFile/s_swWFile/s_swHFile/
     // s_videoTexSourceFile（releaseVideoDisplayTexture 需访问），函数内引用别名
@@ -2063,23 +2110,94 @@ void renderVideoFrame() {
         // 直到新首帧到达 —— 这就是用户看到的「黑帧」。
     }
 
-    size_t needSize = (size_t)renderW * renderH * 4;
-    if (s_swPixels.size() < needSize) {
+    // GPU：mutex 下 CopyResource 到稳定展示纹理（禁止直接采 interop 共享纹理）。
+    bool frameRendered = false;
+    bool gpuPresented = false;
+    const uint8_t* slotPixels = nullptr;
+    int slotW = renderW, slotH = renderH;
+#ifdef FCC_USE_DX11
+    if (media::gpuPathActive() && !v.isMusic) {
+        void* gpuD3d = nullptr;
+        int gw = renderW, gh = renderH;
         try {
-            s_swPixels.resize(needSize);
-        } catch (const std::exception& e) {
-            dbgPrint("[视频] SW缓冲区分配失败 %zux%u: %s\n", (size_t)renderW, (unsigned)renderH, e.what());
-            return;
+            frameRendered = media::acquireGpuFrame(&gpuD3d, gw, gh) && gpuD3d;
+        } catch (...) {
+            frameRendered = false;
+            gpuD3d = nullptr;
+        }
+        if (frameRendered) {
+            renderW = gw;
+            renderH = gh;
+            if (!render::g_backend) { media::releaseGpuFrame(); return; }
+            if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
+                dbgPrint("[视频] GPU展示纹理 %dx%d -> %dx%d\n", s_swW, s_swH, renderW, renderH);
+                if (s_videoTex != render::INVALID_TEX)
+                    render::g_backend->destroyTexture(s_videoTex);
+                s_videoTex = (render::TexHandle)dx11CreateColorTexture(renderW, renderH);
+                s_swW = renderW;
+                s_swH = renderH;
+            }
+            if (s_videoTex != render::INVALID_TEX)
+                dx11CopyFromRawTexture((uint32_t)s_videoTex, gpuD3d);
+            media::releaseGpuFrame();
+            gpuPresented = s_videoTex != render::INVALID_TEX;
+            frameRendered = gpuPresented;
+        }
+    } else
+#endif
+    if (!v.isMusic) {
+        try {
+            frameRendered = media::acquireNewSWFrame(&slotPixels, slotW, slotH);
+        } catch (...) {
+            frameRendered = false;
         }
     }
-
-    bool frameRendered = false;
-    try {
-        frameRendered = media::renderToSW(s_swPixels.data(), renderW, renderH);
-    } catch (const std::exception& e) {
-        dbgPrint("[视频] renderToSW 异常(已捕获): %s\n", e.what());
-    } catch (...) {
-        dbgPrint("[视频] renderToSW 未知异常(已捕获)\n");
+    if (frameRendered && slotPixels) {
+        renderW = slotW; renderH = slotH;  // 以槽位实际尺寸为准(含 SW 自适应缩放)
+        try {
+            if (!render::g_backend) { media::releaseSWFrame(); return; }
+            // 纹理尺寸匹配时用流式更新(DYNAMIC+Map DISCARD)，尺寸变化时重建
+            if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
+                if (s_swW > 0 && s_swH > 0) {
+                    static int s_texRebuilds = 0;
+                    dbgPrint("[视频] 重建流式纹理 %dx%d→%dx%d (#%d)\n",
+                             s_swW, s_swH, renderW, renderH, ++s_texRebuilds);
+                }
+                if (s_videoTex != render::INVALID_TEX)
+                    render::g_backend->destroyTexture(s_videoTex);
+                s_videoTex = render::g_backend->createStreamingTexture(renderW, renderH);
+                render::g_backend->updateTextureData(s_videoTex, slotPixels, renderW, renderH);
+                s_swW = renderW; s_swH = renderH;
+            } else {
+                render::g_backend->updateTextureData(s_videoTex, slotPixels, renderW, renderH);
+            }
+        } catch (...) {
+            dbgPrint("[视频] 零拷贝纹理上传异常(已捕获)\n");
+        }
+        // 截帧缓存(限频)必须在 releaseSWFrame 之前 — release 后渲染线程即可复写槽位
+        cacheLastVideoSWFrame(slotPixels, renderW, renderH);
+        media::releaseSWFrame();
+    } else if (!media::gpuPathActive()) {
+        // 音乐封面 或 零拷贝暂无新帧/不可用 → 本地缓冲 + renderToSW
+        // GPU 路径禁止走 SW：OpenGL render context 没有 SW 指针。
+        size_t needSize = (size_t)renderW * renderH * 4;
+        if (s_swPixels.size() < needSize) {
+            try {
+                s_swPixels.resize(needSize);
+            } catch (const std::exception& e) {
+                dbgPrint("[视频] SW缓冲区分配失败 %zux%u: %s\n", (size_t)renderW, (unsigned)renderH, e.what());
+                return;
+            }
+        }
+        try {
+            frameRendered = media::renderToSW(s_swPixels.data(), renderW, renderH);
+        } catch (const std::exception& e) {
+            dbgPrint("[视频] renderToSW 异常(已捕获): %s\n", e.what());
+        } catch (...) {
+            dbgPrint("[视频] renderToSW 未知异常(已捕获)\n");
+        }
+        if (frameRendered)
+            cacheLastVideoSWFrame(s_swPixels.data(), renderW, renderH);
     }
 
     if (v.isMusic && frameRendered) {
@@ -2087,35 +2205,38 @@ void renderVideoFrame() {
     }
 
     if (frameRendered) {
-        cacheLastVideoSWFrame(s_swPixels.data(), renderW, renderH);
-        if (!render::g_backend) return;
-        // 纹理尺寸匹配时用流式更新(DYNAMIC+Map DISCARD)，尺寸变化时重建
-        if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
-            if (s_videoTex != render::INVALID_TEX)
-                render::g_backend->destroyTexture(s_videoTex);
-            // 视频使用流式纹理(DYNAMIC usage, Map/DISCARD更新)；
-            // 音乐封面使用普通纹理(仅渲染一次，静态)
-            if (v.isMusic) {
-                // mpv SW帧alpha通道无保证: 封面按真实alpha渲染(与看图模式一致,
-                // 透明PNG封面需透出窗口透明底), 故上传前归一化alpha=255,
-                // 避免mpv帧alpha未定义导致封面意外透明/消失
+        // 仅音乐封面 / renderToSW 回退需要从 s_swPixels 上传。
+        // GPU CopyResource 已写入 s_videoTex。零拷贝成功时 slotPixels 非空。
+        if (!slotPixels && !gpuPresented) {
+            if (!render::g_backend) return;
+            // 纹理尺寸匹配时用流式更新(DYNAMIC+Map DISCARD)，尺寸变化时重建
+            if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
+                if (s_videoTex != render::INVALID_TEX)
+                    render::g_backend->destroyTexture(s_videoTex);
+                // 视频使用流式纹理(DYNAMIC usage, Map/DISCARD更新)；
+                // 音乐封面使用普通纹理(仅渲染一次，静态)
+                if (v.isMusic) {
+                    // mpv SW帧alpha通道无保证: 封面按真实alpha渲染(与看图模式一致,
+                    // 透明PNG封面需透出窗口透明底), 故上传前归一化alpha=255,
+                    // 避免mpv帧alpha未定义导致封面意外透明/消失
+                    for (size_t i = 3; i < s_swPixels.size(); i += 4)
+                        s_swPixels[i] = 255;
+                    s_videoTex = render::g_backend->createTexture(s_swPixels.data(), renderW, renderH);
+                } else {
+                    s_videoTex = render::g_backend->createStreamingTexture(renderW, renderH);
+                }
+                // 首帧上传像素数据
+                if (!v.isMusic)
+                    render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
+                s_swW = renderW; s_swH = renderH;
+            } else if (v.isMusic) {
+                // mpv SW帧alpha归一化(见上), 同尺寸流式更新路径同样需要
                 for (size_t i = 3; i < s_swPixels.size(); i += 4)
                     s_swPixels[i] = 255;
-                s_videoTex = render::g_backend->createTexture(s_swPixels.data(), renderW, renderH);
-            } else {
-                s_videoTex = render::g_backend->createStreamingTexture(renderW, renderH);
-            }
-            // 首帧上传像素数据
-            if (!v.isMusic)
                 render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
-            s_swW = renderW; s_swH = renderH;
-        } else if (v.isMusic) {
-            // mpv SW帧alpha归一化(见上), 同尺寸流式更新路径同样需要
-            for (size_t i = 3; i < s_swPixels.size(); i += 4)
-                s_swPixels[i] = 255;
-            render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
-        } else {
-            render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
+            } else {
+                render::g_backend->updateTextureData(s_videoTex, s_swPixels.data(), renderW, renderH);
+            }
         }
         // 尺寸更新
         if (vw > 0 && vh > 0) {
@@ -2132,6 +2253,15 @@ void renderVideoFrame() {
         }
         v.textureId = (ImTextureID)(uintptr_t)s_videoTex;
         v.textureIsAnimOwned = false;  // #1550: 视频帧纹理归renderVideoFrame所有
+        if (!v.isMusic) {
+            static std::string s_loggedSource;
+            if (s_loggedSource != v.currentSource) {
+                s_loggedSource = v.currentSource;
+                dbgPrint("[视频] 首帧已上传: %dx%d gpu=%d zeroCopy=%d tex=%u src=%s\n",
+                         renderW, renderH, (int)gpuPresented, (int)(slotPixels != nullptr),
+                         (unsigned)s_videoTex, v.currentSource.c_str());
+            }
+        }
         if (!v.dimsLoaded) {
             v.dimsLoaded = true;
             if (!v.isMusic) v.showInfoBar();

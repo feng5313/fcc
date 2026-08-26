@@ -195,7 +195,9 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
         if (hasFrameAudio) return false;   // 有帧级音频 → 帧切换路径接管,跳过文件级
     }
 
-    if (!plugins().mpvAvailable()) {
+    // #1687: videoReady(funcs+handle均已发布) — mpvAvailable 在加载竞态窗口内
+    // (funcs已设/handle未设)为true, 此时 media::init 静默失败且音频丢失
+    if (!plugins().videoReady()) {
         // mpv仍在异步加载(首图秒开时常见) → 挂起待重试(不阻塞不放弃)
         if (plugins().mpvFailed()) return false;     // 确认加载失败: 放弃
         g_viewer.fcpAudioPendingPath = fcpPath;      // 就绪后由poll重试
@@ -253,7 +255,9 @@ static bool tryAutoPlayFcpAudio(const std::string& fcpPath) {
 // 主循环每帧调用: mpv就绪后重试挂起的fcp音频自动播放
 void imageOpsPollFcpAudio() {
     if (g_viewer.fcpAudioPendingPath.empty()) return;
-    if (!plugins().mpvAvailable()) return;   // 还没就绪
+    // #1687: 用 videoReady(funcs+handle均已发布) 判断, 避免加载竞态窗口内
+    // media::init 静默失败(pending已清空则音频丢失)
+    if (!plugins().videoReady()) return;   // 还没就绪
     std::string path = g_viewer.fcpAudioPendingPath;
     g_viewer.fcpAudioPendingPath.clear();
     // 挂起期间用户可能已切到别的文件 → 只对当前源重试
@@ -271,7 +275,8 @@ bool imageOpsTryAutoPlayFcpAudio(const std::string& fcpPath) {
 // 循环关闭(帧音频按帧时长播, 下一帧再触发新曲)
 bool imageOpsPlayFrameAudio(const fcp::FcpMetadataItem& audio) {
     if (!audio.isAudio() || audio.data.empty()) return false;
-    if (!plugins().mpvAvailable()) return false;
+    // #1687: videoReady 替代 mpvAvailable — 避免加载竞态窗口内 media::init 静默失败
+    if (!plugins().videoReady()) return false;
     if (!g_viewer.mediaInitialized) {
 #ifdef FCC_USE_DX11
         if (!media::init(true)) return false;
@@ -877,7 +882,10 @@ void showImage(int idx) {
         }
 
         // 检查MPV插件是否已加载完成
-        if (!plugins().mpvAvailable()) {
+        // #1687: 必须用 videoReady(funcs+handle均已发布) — mpvAvailable 在加载
+        // 竞态窗口内(funcs已设/handle未设)为true, 此时 media::init 静默失败且
+        // 误标 loadFailed, 视频永久无法播放(实测xin复现)
+        if (!plugins().videoReady()) {
             // MPV插件已确认加载失败（DLL缺失/配置关闭）— 标记失败，不设置pending
             if (plugins().mpvFailed()) {
                 v.images.entry(idx).loadFailed = true;
@@ -989,7 +997,13 @@ void showImage(int idx) {
     } else {
         // 切到静止图：先释放 keep-open 文件与 AO（仅 pause 会留下音频设备），
         // 避免再切回视频时 loadFile 解暂停 / AO 重配产生噪音
+        // #1687 诊断: 切图慢定位 — stop()同步阻塞(join渲染线程+mpv stop+
+        // invalidatePublishedSW重分配)是主要嫌疑, 计时确认
+        double _tStopStart = platformGetTime();
         if (media::available()) media::stop();
+        double _tStopMs = (platformGetTime() - _tStopStart) * 1000.0;
+        if (_tStopMs > 5.0)
+            dbgPrint("[显示图片] media::stop 耗时 %.1fms (切图阻塞点)\n", _tStopMs);
         // #7407: 停止上一个fcp音频(含临时文件清理)
         stopFcpAudioPlayback();
         // 卸载 GIF/WebP/Cursor 动画播放器（如果之前在播）
@@ -1005,12 +1019,17 @@ void showImage(int idx) {
         if (quickDim < 256) quickDim = 256;
 
         // 先查缓存（命中 = 零 IO/解码, 即时切图）
+        // #1687 诊断: 切图慢定位 — 缓存查询+同步解码耗时
+        double _tDecStart = platformGetTime();
         GLTexture tex = loadTexture(newSource);
         // 内嵌图片：缓存 miss 时从内存同步解码（瞬时无 IO）
         if (!tex.id && newSource.size() >= 10 &&
             newSource.substr(0, 10) == "embedded:/") {
             tex = loadTextureSync(newSource, quickDim);
         }
+        double _tDecMs = (platformGetTime() - _tDecStart) * 1000.0;
+        if (_tDecMs > 5.0)
+            dbgPrint("[显示图片] 纹理加载/解码 %.1fms (%s)\n", _tDecMs, newSource.c_str());
         if (tex.id) {
             v.isVideo = false;
             v.isAnimatedGif = false;
@@ -1504,7 +1523,11 @@ void tryCompletePendingVideo() {
         v.shouldExit = true;
         return;
     }
-    if (!plugins().mpvAvailable()) return;  // MPV仍在加载中
+    // #1687: 必须等 funcs+handle 都发布完成(videoReady), 而非仅 mpvAvailable。
+    // mpvAvailable 在加载线程设置 funcs 后立即为 true, 但 handle 稍后才设置;
+    // 窗口期内 media::init 因 vh==nullptr 静默失败且永久放弃 pending →
+    // 视频管线起不来(实测xin: fps空转500+, mediaReady=0)。
+    if (!plugins().videoReady()) return;  // MPV仍在加载中(或handle未就绪)
 
     if (!v.mediaInitialized) {
 #ifdef FCC_USE_DX11
@@ -1513,7 +1536,11 @@ void tryCompletePendingVideo() {
         if (!media::init(false)) {
 #endif
             v.pendingVideoInit = false;
-            dbgPrint("[视频] 延迟初始化失败: media::init 失败\n");
+            // #1687 诊断: 打印函数表/句柄状态, 定位静默失败点
+            dbgPrint("[视频] 延迟初始化失败: media::init 失败 (vf=%p vh=%p init=%p mpvLoaded=%d)\n",
+                     (const void*)plugins().videoFuncs(), (const void*)plugins().videoHandle(),
+                     plugins().videoFuncs() ? (const void*)plugins().videoFuncs()->init : nullptr,
+                     (int)plugins().mpvAvailable());
             return;
         }
         media::setVolume(v.videoVolume);

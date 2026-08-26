@@ -40,6 +40,10 @@
 #include <windows.h>
 #endif
 
+#ifndef _WIN32
+bool fccPluginWaitDx11Copies(int) { return true; }
+#endif
+
 // ============================================================================
 // 全局封面浏览器（单例：同一时间只有一个活跃的音乐播放器）
 // ============================================================================
@@ -64,6 +68,33 @@ void vp_forceCloseGlobalMidi();
 static bool s_coverOverrideActive = false;
 static bool s_coverForceNone = false;
 static const FccHostApi* s_hostApi = nullptr;
+
+void fccPluginGetDx11Device(void** device, void** context) {
+    if (s_hostApi && s_hostApi->get_dx11_device)
+        s_hostApi->get_dx11_device(device, context);
+    else {
+        if (device) *device = nullptr;
+        if (context) *context = nullptr;
+    }
+}
+
+#ifdef _WIN32
+bool fccPluginWaitDx11Copies(int maxMs) {
+    if (!s_hostApi || !s_hostApi->dx11_copy_issued || !s_hostApi->dx11_copy_completed)
+        return true;
+    const uint64_t n = s_hostApi->dx11_copy_issued();
+    if (s_hostApi->dx11_copy_completed() >= n)
+        return true;
+    const DWORD t0 = GetTickCount();
+    const DWORD budget = maxMs > 0 ? (DWORD)maxMs : 0;
+    while (s_hostApi->dx11_copy_completed() < n) {
+        if (GetTickCount() - t0 > budget)
+            return false;
+        Sleep(0);
+    }
+    return true;
+}
+#endif
 // (声浪/声场系统已剥离到主体: src/airwave.cpp + airwave_panel.cpp, 事务#1626)
 
 // 延迟持久化封面标签
@@ -509,11 +540,9 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
     // 不一致 → 拒绝本次 promote（返回 false），让上层改走 cold loadFile 重新加载，
     // 确保屏幕上显示的永远是「实例内部确实正在播放的那个文件」。
     to->pauseRenderThread();
-    // 晋升为播放槽：从 standby 的 hwdec=no 切回硬解。
-    // 必须在 pauseRenderThread（join 渲染线程）之后调用：渲染线程活时主线程
-    // 直接 mpv_set_property 与其 mpv_render_context_render 并发竞争 mpv 内部
-    // 状态/锁——hwdec 切换触发 decoder reinit，reinit 事件打进正在渲染的线程，
-    // 中间态渲染出 vo 残留的其他文件旧帧 → 概率性串帧。
+    from->destroyGpuInterop();
+    // 晋升为播放槽：从 standby 的 SW 切到 GPU 硬解。
+    // 必须先关掉降级槽的 NV OpenDevice，再开新槽，否则双设备把 lock 楔死。
     to->enableHardwareDecode();
     if (to->isMidiMode())
         pluginLog("[视频] promote MIDI槽: path=%s paused=%d\n",
@@ -533,7 +562,9 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
             h->slots[demotedIdx].path = from->currentPath();
         // from 的渲染线程在 437 行已被 pause；若它仍是有画面的当前文件，拉回来
         if (!from->currentPath().empty()) {
-            from->setStandbyMode(false, true); // 恢复播放级 demux 配置（468 行曾降为 standby）
+            to->destroyGpuInterop();
+            from->setStandbyMode(false, true);
+            from->enableHardwareDecode();
             from->setOutputMuted(false);
             from->resumeRenderThread();
         }
@@ -571,7 +602,9 @@ static bool promoteSlot(VideoPluginHandle* h, std::unique_lock<std::mutex>& lk,
             h->activeIdx = fromIdx;
             h->syncPlayerPtr();
             s_activeHandle = h;
+            to->destroyGpuInterop();
             from->setStandbyMode(false, true);
+            from->enableHardwareDecode();
             from->setOutputMuted(false);
             from->resumeRenderThread();
         }
@@ -898,7 +931,13 @@ void vp_destroy(VideoPluginHandle* h) {
 }
 
 bool vp_init(VideoPluginHandle* h, bool useDx11) {
-    if (!h || h->slots.empty() || !h->slots[0].vp) return false;
+    if (!h || h->slots.empty() || !h->slots[0].vp) {
+        // #1687 诊断: 此前静默return false导致media::init失败无日志可查
+        dbgPrint("[插件] vp_init 前置检查失败: h=%p slots=%zu slots[0].vp=%p\n",
+                 (const void*)h, h ? h->slots.size() : 0,
+                 (h && !h->slots.empty()) ? (const void*)h->slots[0].vp : nullptr);
+        return false;
+    }
     try {
         h->useDx11 = useDx11;
         if (!h->slots[0].vp->init(useDx11, false))
@@ -998,6 +1037,7 @@ bool vp_load_file(VideoPluginHandle* h, const char* path, double startTime, bool
             }
         }
         h->player->setDemuxerProfile(true);
+        h->player->enableHardwareDecode();
         bool ok = h->player->loadFile(path, startTime, startPaused);
         if (ok) {
             std::unique_lock<std::mutex> lk(h->poolMu);
@@ -1209,6 +1249,23 @@ bool vp_render_to_sw(VideoPluginHandle* h, uint8_t* outPixels, int w, int hgt) {
     }
 }
 
+bool vp_acquire_new_sw(VideoPluginHandle* h, const uint8_t** outPixels, int* outW, int* outH) {
+    if (!h || !h->player || !outPixels || !outW || !outH) return false;
+    try {
+        return h->player->acquireNewSWFrame(outPixels, outW, outH);
+    } catch (...) {
+        dbgPrint("[插件] vp_acquire_new_sw 异常(已捕获)\n");
+        return false;
+    }
+}
+
+void vp_release_sw(VideoPluginHandle* h) {
+    if (!h || !h->player) return;
+    try {
+        h->player->releaseSWFrame();
+    } catch (...) {}
+}
+
 bool vp_copy_latest_sw(VideoPluginHandle* h, uint8_t* outPixels, int* outW, int* outH) {
     if (!h || !h->player) return false;
     try {
@@ -1217,6 +1274,27 @@ bool vp_copy_latest_sw(VideoPluginHandle* h, uint8_t* outPixels, int* outW, int*
         dbgPrint("[插件] vp_copy_latest_sw 异常(已捕获)\n");
         return false;
     }
+}
+
+bool vp_gpu_path_active(VideoPluginHandle* h) {
+    return h && h->player && h->player->gpuInteropActive();
+}
+
+bool vp_acquire_gpu_frame(VideoPluginHandle* h, void** outD3dTex, int* outW, int* outH) {
+    if (!h || !h->player || !outD3dTex || !outW || !outH) return false;
+    try {
+        return h->player->acquireGpuFrame(outD3dTex, outW, outH);
+    } catch (...) {
+        dbgPrint("[插件] vp_acquire_gpu_frame 异常(已捕获)\n");
+        return false;
+    }
+}
+
+void vp_release_gpu_frame(VideoPluginHandle* h) {
+    if (!h || !h->player) return;
+    try {
+        h->player->releaseGpuFrame();
+    } catch (...) {}
 }
 
 bool vp_is_ready(VideoPluginHandle* h) {
@@ -1907,6 +1985,16 @@ static FccVideoPluginFuncs s_videoFuncs = {
 
 static bool std_plugin_init(const FccHostApi* host) {
     s_hostApi = host;
+
+    // #1687 关键修复: DLL 编译了独立的 log.cpp 副本(static g_debugEnabled=false),
+    // video_player.cpp 的所有 dbgPrint(渲染线程心跳/SW发布率自适应/FILE_LOADED
+    // 状态机)在插件内被静默吞掉 — 这是多轮"渲染线程日志缺失"误诊的根因。
+    // 这里镜像 host 的调试开关: --debug/--log/--test-all/--auto-test 时开启
+    // DLL 侧日志(写同一 %TEMP%\fcc_log.txt, 与主程序日志汇合)。
+    if (host && host->has_arg && (host->has_arg("--debug") || host->has_arg("--log") ||
+        host->has_arg("--test-all") || host->has_arg("--auto-test"))) {
+        setDebugEnabled(true);
+    }
 
     // 音乐封面图片解码完全由主体 API 提供
     // （music_cover.cpp 已删除插件私有 stb/libwebp/WIC 解码栈）

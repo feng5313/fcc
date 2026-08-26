@@ -2058,6 +2058,24 @@ static void cb_get_dx11_device(void** device, void** context) {
     if (context) *context = nullptr;
 #endif
 }
+#ifdef FCC_USE_DX11
+extern "C" uint64_t dx11CopyIssued();
+extern "C" uint64_t dx11CopyCompleted();
+#endif
+static uint64_t cb_dx11_copy_issued() {
+#ifdef FCC_USE_DX11
+    return dx11CopyIssued();
+#else
+    return 0;
+#endif
+}
+static uint64_t cb_dx11_copy_completed() {
+#ifdef FCC_USE_DX11
+    return dx11CopyCompleted();
+#else
+    return 0;
+#endif
+}
 
 // ---- Physics system access ----
 extern float g_sbGravity;
@@ -2683,6 +2701,8 @@ void PluginHost::buildHostApi() {
     m_hostApi->destroy_texture = cb_destroy_texture;
     m_hostApi->set_display_texture = cb_set_display_texture;
     m_hostApi->get_dx11_device = cb_get_dx11_device;
+    m_hostApi->dx11_copy_issued = cb_dx11_copy_issued;
+    m_hostApi->dx11_copy_completed = cb_dx11_copy_completed;
 
     // v4 — physics system
     m_hostApi->physics_set_enabled = cb_physics_set_enabled;
@@ -3006,7 +3026,12 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.release_path = RESOLVE_FN(dll, decltype(m_mpvFuncs.release_path), "vp_release_path");
         BRIDGE_FN(render_to_fbo);
         BRIDGE_FN(render_to_sw);
+        m_mpvFuncs.acquire_new_sw = RESOLVE_FN(dll, decltype(m_mpvFuncs.acquire_new_sw), "vp_acquire_new_sw");
+        m_mpvFuncs.release_sw = RESOLVE_FN(dll, decltype(m_mpvFuncs.release_sw), "vp_release_sw");
         m_mpvFuncs.copy_latest_sw = RESOLVE_FN(dll, decltype(m_mpvFuncs.copy_latest_sw), "vp_copy_latest_sw");
+        m_mpvFuncs.gpu_path_active = RESOLVE_FN(dll, decltype(m_mpvFuncs.gpu_path_active), "vp_gpu_path_active");
+        m_mpvFuncs.acquire_gpu_frame = RESOLVE_FN(dll, decltype(m_mpvFuncs.acquire_gpu_frame), "vp_acquire_gpu_frame");
+        m_mpvFuncs.release_gpu_frame = RESOLVE_FN(dll, decltype(m_mpvFuncs.release_gpu_frame), "vp_release_gpu_frame");
         BRIDGE_FN(is_ready);
         BRIDGE_FN(has_video);
         BRIDGE_FN(has_audio);

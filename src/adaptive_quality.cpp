@@ -69,6 +69,12 @@ int s_level = 0;
 int s_particleLevel = 0; // 0=全量 1=÷2 2=÷4 3=÷8
 MeshDivHook s_meshHook = nullptr;
 
+// #1687: 降级有效性追踪 — 记录每次降级前的EMA，若连续降级EMA无改善(瓶颈在降级链之外)
+// 则停止继续降级(避免视觉白白损失)，并把恢复门槛从绝对值改为相对比较。
+double s_emaAtLastDegrade = 0.0;   // 上次降级时刻的EMA
+int s_ineffectiveDegrades = 0;     // 连续无效降级计数(EMA改善<3%)
+bool s_degradeFuse = false;        // 降级熔断: 瓶颈在链外时停降, EMA显著改善才解除
+
 // #7822: 特效级别模式 (None/Low/Mid/High/Auto)
 int s_mode = (int)Mode::Auto;
 
@@ -224,6 +230,9 @@ void applyModeProfile() {
             applyLevelEx(0, t, true);
             s_lastDegradeT = -1e9;
             s_lastRecoverT = -1e9;
+            s_emaAtLastDegrade = 0.0;
+            s_ineffectiveDegrades = 0;
+            s_degradeFuse = false; // #1687: 切换模式重置熔断
             break;
     }
 }
@@ -260,6 +269,9 @@ int rippleResCap() {
 }
 bool active() { return s_level > 0; }
 bool effectsDisabled() { return (Mode)s_mode == Mode::None; }
+
+// #1687: 特效全禁时 MSAA 无意义(平面图片+quad, 无三角形边缘), 旁路 resolve
+bool msaaOff() { return (Mode)s_mode == Mode::None; }
 int mode() { return s_mode; }
 int currentLevel() {
     if ((Mode)s_mode == Mode::None) return kMaxLevel;
@@ -302,12 +314,15 @@ void tick(double /*frameSec*/, double curTime) {
     // 异常帧(窗口遮挡/系统休眠/断点): 丢弃不进EMA
     if (frameMs <= 0.0 || frameMs > 200.0) return;
 
+    // #1687: 启动噪声治理 — 预加载器后台解码大图(DCT 6000x4000)会把主循环
+    // 单帧拖到 100~220ms, EMA(τ≈0.5s)需数秒消化, 导致稳态误判过早降级。
+    // 对 >3×目标 的帧降低权重(1/8), 尖峰仍可见但不再淹没稳态。
+    double alpha = 1.0 / 30.0;
+    if (frameMs > s_targetFrameMs * 3.0) alpha = 1.0 / 240.0;
+    s_emaFrameMs += alpha * (frameMs - s_emaFrameMs);
+
     // #7822: 粒子系统延迟就绪 → 重应用档位(幂等, 成功一次后空转)
     reapplyParticleLevelIfNeeded();
-
-    // EMA平滑 (τ≈0.5s @30帧窗口)
-    double alpha = 1.0 / 30.0;
-    s_emaFrameMs += alpha * (frameMs - s_emaFrameMs);
 
     // 压测两阶段: 阶段1(前20s)目标240fps驱动全链降级;
     //            阶段2(20s后)目标切回60fps → 帧率远超目标 → 验证逐档恢复
@@ -316,7 +331,10 @@ void tick(double /*frameSec*/, double curTime) {
         s_targetFrameMs = stressPhase1 ? (1000.0 / 240.0) : (1000.0 / 60.0);
 
     bool tooSlow = s_emaFrameMs > s_targetFrameMs * 1.08;
-    bool fastEnough = s_emaFrameMs < s_targetFrameMs * 0.72;
+    // #1687: 恢复条件放宽 0.72→0.85 — 60Hz核显/4K DComp合成下EMA稳定在
+    // 15~17ms, 原0.72×16.7=12ms 不可达 → 一旦降级永不恢复(卡死L12, 特效≈无)。
+    // 0.85×16.7=14.2ms: 防升降抖动的迟滞带仍保留(降18%/升15%)。
+    bool fastEnough = s_emaFrameMs < s_targetFrameMs * 0.85;
 
     // 启动5秒内不动作(加载/首图/异步初始化期帧时长噪声大)
     if (curTime < 5.0) return;
@@ -335,24 +353,77 @@ void tick(double /*frameSec*/, double curTime) {
                  s_emaFrameMs, s_targetFrameMs, (int)tooSlow, s_level);
     }
 
-    if (tooSlow && s_level < kMaxLevel &&
+    if (tooSlow && !s_degradeFuse && s_level < kMaxLevel &&
         (curTime - s_lastDegradeT) > degradeCooldown) {
+        // #1687: 降级有效性检测 — 上次降级已生效(超过1个EMA时间常数)且本次
+        // EMA相对上次降级时改善<3% → 瓶颈在降级链之外(如4K DComp合成/核显
+        // Present), 继续降级只损失画质不涨帧。连续2次无效→熔断+回退一级。
+        if (s_emaAtLastDegrade > 0.0 &&
+            (curTime - s_lastDegradeT) > 1.0 &&
+            s_emaFrameMs > s_emaAtLastDegrade * 0.97) {
+            s_ineffectiveDegrades++;
+            if (s_ineffectiveDegrades >= 2) {
+                dbgPrint("[自适应画质] 降级无效(EMA %.2f→%.2fms 无改善, 瓶颈在降级链外), "
+                         "熔断降级并回退 L%d→L%d\n",
+                         s_emaAtLastDegrade, s_emaFrameMs, s_level, s_level - 1);
+                s_ineffectiveDegrades = 0;
+                s_degradeFuse = true; // 熔断: 不再自动降级(防L(n)↔L(n-1)震荡)
+                s_lastRecoverT = curTime;
+                s_lastDegradeT = curTime;
+                if (s_level > 0) {
+                    applyLevel(s_level - 1, curTime);
+                    s_shadowOff = (s_level >= 1);
+                }
+                return;
+            }
+        } else {
+            s_ineffectiveDegrades = 0; // 有效降级: 清零
+        }
         s_lastDegradeT = curTime;
         // 升档后必须重新过冷却才能再降(防升降抖动)
         s_lastRecoverT = curTime - 4.0;
+        s_emaAtLastDegrade = s_emaFrameMs;
         applyLevel(s_level + 1, curTime);
         s_shadowOff = (s_level >= 1);
     } else if ((!s_stress || !stressPhase1) && fastEnough && s_level > 0 &&
                (curTime - s_lastRecoverT) > 8.0 &&
                (curTime - s_lastDegradeT) > 4.0) {
         s_lastRecoverT = curTime;
+        s_emaAtLastDegrade = 0.0; // 恢复后重置有效性基准
+        s_ineffectiveDegrades = 0;
+        // EMA回到快区间 → 场景已变(切图/GPU空闲), 解除熔断
+        if (s_degradeFuse && s_emaFrameMs < s_targetFrameMs * 0.80) {
+            s_degradeFuse = false;
+            dbgPrint("[自适应画质] EMA=%.2fms 显著改善, 解除降级熔断\n", s_emaFrameMs);
+        }
         applyLevel(s_level - 1, curTime);
         s_shadowOff = (s_level >= 1);
+    } else if (s_degradeFuse && tooSlow) {
+        // 熔断期间帧时长再次显著恶化(如新图物理重建/粒子启动) → 解除熔断允许再降
+        if (s_emaFrameMs > s_targetFrameMs * 1.5) {
+            s_degradeFuse = false;
+            s_ineffectiveDegrades = 0;
+            s_emaAtLastDegrade = 0.0;
+            dbgPrint("[自适应画质] EMA=%.2fms 显著恶化, 解除降级熔断\n", s_emaFrameMs);
+        }
     }
 }
 
 // #7822: 柔体渲染网格密度 pending (公开接口 — 匿名namespace外的包装)
 int pendingSbMeshDiv() { return s_pendingSbMeshDiv; }
 void clearPendingSbMeshDiv() { s_pendingSbMeshDiv = 0; }
+
+// #1687: 诊断快照(性能面板) — 熔断/无效降级/EMA基准/目标帧时长
+DiagState diagState() {
+    DiagState d;
+    d.level = s_level;
+    d.degradeFuse = s_degradeFuse;
+    d.ineffectiveDegrades = s_ineffectiveDegrades;
+    d.emaAtLastDegrade = s_emaAtLastDegrade;
+    d.targetFrameMs = s_targetFrameMs;
+    d.particleLevel = s_particleLevel;
+    d.rippleCap = s_rippleCap;
+    return d;
+}
 
 } // namespace aq

@@ -10,6 +10,10 @@
 #include <GLFW/glfw3.h>
 #include <d3d11.h>
 #include <cstring>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 
 #ifndef GL_FRAMEBUFFER
 #define GL_FRAMEBUFFER 0x8D40
@@ -31,6 +35,7 @@
 
 extern "C" uint32_t dx11CreateSharedColorTexture(int w, int h, void** outTex2D);
 extern "C" void dx11DestroyTexture(uint32_t handle);
+extern "C" void dx11WaitGpuIdle();
 
 typedef void*(__stdcall* PFN_wglDXOpenDeviceNV)(void*);
 typedef int(__stdcall* PFN_wglDXCloseDeviceNV)(void*);
@@ -64,6 +69,11 @@ static PFN_glDeleteFramebuffers pDelFBO = nullptr;
 static PFN_glBindFramebuffer pBindFBO = nullptr;
 static PFN_glFramebufferTexture2D pFBOTex = nullptr;
 static PFN_glFlush pFlush = nullptr;
+
+static HANDLE nvDxMutex() {
+  static HANDLE h = CreateMutexW(nullptr, FALSE, L"Local\\fccNvDxLock");
+  return h;
+}
 
 bool particleInteropProbe() {
   if (s_probeDone)
@@ -100,6 +110,7 @@ bool particleInteropOpen(ParticleDxInterop& io) {
 }
 
 void particleInteropClose(ParticleDxInterop& io) {
+  particleInteropUnlock(io);
   if (io.dxObject && io.dxDevice && pUnregister) {
     pUnregister(io.dxDevice, io.dxObject);
     io.dxObject = nullptr;
@@ -133,6 +144,8 @@ bool particleInteropEnsureSize(ParticleDxInterop& io, int w, int h) {
     return false;
   if (io.dxTexId && io.w == w && io.h == h && io.dxObject)
     return true;
+
+  dx11WaitGpuIdle();
 
   // 注销旧 GL 注册与纹理
   if (io.dxObject && pUnregister) {
@@ -215,9 +228,15 @@ bool particleInteropEnsureSize(ParticleDxInterop& io, int w, int h) {
 bool particleInteropBegin(ParticleDxInterop& io) {
   if (!io.available || !io.dxObject || !io.dxDevice)
     return false;
+  HANDLE mtx = nvDxMutex();
+  if (mtx) WaitForSingleObject(mtx, INFINITE);
+  io.mutexHeld = true;
   void* objs[1] = {io.dxObject};
-  if (!pLock(io.dxDevice, 1, objs))
+  if (!pLock(io.dxDevice, 1, objs)) {
+    if (mtx) ReleaseMutex(mtx);
+    io.mutexHeld = false;
     return false;
+  }
   pBindFBO(GL_FRAMEBUFFER, io.glFbo);
   return true;
 }
@@ -227,9 +246,17 @@ void particleInteropEnd(ParticleDxInterop& io) {
     return;
   pBindFBO(GL_FRAMEBUFFER, 0);
   if (pFlush)
-    pFlush(); // 确保 GL 写完成后再交给 DX11 采样 (移除反降FPS: GL命令未及时提交)
+    pFlush();
   void* objs[1] = {io.dxObject};
   pUnlock(io.dxDevice, 1, objs);
+}
+
+void particleInteropUnlock(ParticleDxInterop& io) {
+  if (!io.mutexHeld)
+    return;
+  HANDLE mtx = nvDxMutex();
+  if (mtx) ReleaseMutex(mtx);
+  io.mutexHeld = false;
 }
 
 #endif // FCC_USE_DX11

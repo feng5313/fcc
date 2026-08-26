@@ -2547,6 +2547,9 @@ int main(int argc, char **argv) {
       dbgPrint("[fcc] 粒子系统异步初始化失败, 已回收GL窗口\n");
       return;
     }
+    // 视频/GIF 播放时粒子 GL 与视频 NV-DX 抢同一 D3D 设备，约 2s 后 lock 失败或 0xC0000005。
+    if (g_viewer.isVideo || g_viewer.isAnimatedGif)
+      return;
     // 采纳后台 GL 上下文 (本帧只接入, 下帧再分档收尾, 避免叠加重活)
     if (!s_particleInitDone && s_partAsync.load() == 2) {
       glParticleCtx = s_partAsyncCtx;
@@ -2591,8 +2594,11 @@ int main(int argc, char **argv) {
       }
       int pw = (std::max)(1, g_dx11.width > 0 ? g_dx11.width : fbW);
       int ph = (std::max)(1, g_dx11.height > 0 ? g_dx11.height : fbH);
-      if (particleInteropOpen(s_particleInterop))
+      if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
+        dbgPrint("[fcc] 视频播放中跳过粒子 NV OpenDevice\n");
+      } else if (particleInteropOpen(s_particleInterop)) {
         dbgPrint("[fcc] 粒子DX互操作: 零拷贝启用\n");
+      }
       if (s_particleInterop.available)
         particleInteropEnsureSize(s_particleInterop, pw, ph);
       if (!s_particleTex)
@@ -3766,8 +3772,9 @@ int main(int argc, char **argv) {
         kickParticleInitAsync(openPanel, wantWater);
       }
       g_curStageStr = "pumpParticle";
-      // #7822: 特效级别=无 — 粒子更新也停(渲染门禁已挡, 零GPU开销)
-      if (!aq::effectsDisabled())
+      // 仅视频/动图停粒子(解码抢 CPU)。音乐封面必须保留粒子特效。
+      if (!aq::effectsDisabled() &&
+          !g_viewer.isVideo && !g_viewer.isAnimatedGif)
           pumpParticleAsync();
       g_curStageStr = "pre2";
 
@@ -4828,7 +4835,15 @@ int main(int argc, char **argv) {
       // 布料物理更新 — 固定步长累加器(不受显示帧率影响)
       g_curStageStr = "physics";
       // 编辑器激活时: 暂停物理/粒子效果
-      if (editor::isEditorActive()) {
+      if (editor::isEditorActive() ||
+          g_viewer.isVideo || g_viewer.isAnimatedGif) {
+        if ((g_viewer.isVideo || g_viewer.isAnimatedGif) &&
+            s_particleInterop.dxDevice && glParticleCtx) {
+          glfwMakeContextCurrent(glParticleCtx);
+          particleInteropClose(s_particleInterop);
+          glfwMakeContextCurrent(nullptr);
+          dbgPrint("[视频] 已关闭粒子 NV OpenDevice（避免与视频抢同一 D3D 设备）\n");
+        }
         s_lastFrameTime = curTime;
         s_physicsAccumulator = 0;
         tPhysics = 0;
@@ -5597,7 +5612,8 @@ int main(int argc, char **argv) {
       // #7822: 特效级别=无 — 粒子渲染全跳过; 但需在GL ctx内执行一次 killAll
       // (清空活跃粒子+清掉 overlay 纹理, 否则残影冻结在屏上)
       if (aq::effectsDisabled() && s_particleInitDone && glParticleCtx &&
-          particles::g_particleSystem && s_particleTex) {
+          particles::g_particleSystem && s_particleTex &&
+          !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
         glfwMakeContextCurrent(glParticleCtx);
         particles::g_particleSystem->killAllParticles();
         glfwMakeContextCurrent(nullptr);
@@ -5608,10 +5624,22 @@ int main(int argc, char **argv) {
         s_particleTexH = 0;
         s_particleBufSize = 0;
       }
+      static bool s_nvClosedForVideo = false;
+      if (!(g_viewer.isVideo || g_viewer.isAnimatedGif) && s_nvClosedForVideo) {
+        s_nvClosedForVideo = false;
+        if (glParticleCtx && s_particleInitDone) {
+          glfwMakeContextCurrent(glParticleCtx);
+          particleInteropOpen(s_particleInterop);
+          glfwMakeContextCurrent(nullptr);
+        }
+      } else if (g_viewer.isVideo || g_viewer.isAnimatedGif) {
+        s_nvClosedForVideo = true;
+      }
       if (contentReady && s_particleInitDone && s_partFinishStage >= 4 &&
           particles::g_particleUI && glParticleCtx &&
           particles::g_particleUI->isActive() &&
-          !aq::effectsDisabled()) { // #7822 特效级别=无: 粒子渲染全跳过
+          !aq::effectsDisabled() &&
+          !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
         int particleW = g_dx11.width;
         int particleH = g_dx11.height;
         if (particleW < 1) particleW = 1;
@@ -5745,7 +5773,8 @@ int main(int argc, char **argv) {
         bool rendered = false;
         bool usedInterop = false;
 
-        if (particles::g_particleUI->isActive()) {
+        if (particles::g_particleUI->isActive() &&
+            !g_viewer.isVideo && !g_viewer.isAnimatedGif) {
             // 一律优先 interop→Copy 到私有 DEFAULT 纹理再叠加。
             // 旧逻辑对 ≤1280² 强制 PBO：音乐封套常落在此档 (如 1280×720),
             // CPU 回读在 softbody CS 同帧下把 part 拉到 ~0.5–1ms, 帧率锁死 ~1k;
@@ -5769,8 +5798,8 @@ int main(int argc, char **argv) {
                 particleInteropEnd(s_particleInterop);
                 usedInterop = rendered;
                 if (rendered) {
-                  // 展示帧禁止直接采样 interop 共享纹理 (每帧会 GL↔DX 同步 → 锁死 ~100fps)
-                  // 更新后 Copy 到私有 DEFAULT 纹理, 叠加只采私有纹理
+                  // 展示帧禁止直接采样 interop 共享纹理 (每帧会 GL↔DX 同步 → 锁死)
+                  // Copy 必须仍持 NV mutex，否则与视频 lock 并发会死锁。
                   if (s_particleTex && (s_particleTexW != particleW || s_particleTexH != particleH ||
                                         s_particleTex == s_particleInterop.dxTexId ||
                                         s_particleTexIsStreaming)) {
@@ -5789,6 +5818,7 @@ int main(int argc, char **argv) {
                     rendered = false;
                   }
                 }
+                particleInteropUnlock(s_particleInterop);
               }
             }
 
@@ -6174,9 +6204,15 @@ editorSkipRender:
         updateFramePerfStats(perf);
         if (frameMs > 100.0) {
           s_slowFrameCount++;
-          dbgPrint("[帧时序] SLOW %.0fms (ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f 3d=%.1f pres=%.1f) #%d\n",
+          dbgPrint("[帧时序] SLOW %.0fms (ui=%.1f hit=%.1f vid=%.1f plug=%.1f phys=%.1f mesh=%.1f part=%.1f 3d=%.1f pres=%.1f pump=%.1f input=%.1f cur=%.1f pre=%.1f pend=%.1f nav=%.1f dxb=%.1f 其它=%.1f) #%d\n",
                    frameMs, tUI * 1000.0, tHit * 1000.0, tVideo * 1000.0, tPlugin * 1000.0,
-                   tPhysics * 1000.0, tMesh * 1000.0, tPart * 1000.0, t3D * 1000.0, tPresent * 1000.0, s_slowFrameCount);
+                   tPhysics * 1000.0, tMesh * 1000.0, tPart * 1000.0, t3D * 1000.0, tPresent * 1000.0,
+                   tPump * 1000.0, tInput * 1000.0, tCursor * 1000.0, tPre * 1000.0,
+                   tPending * 1000.0, tNav * 1000.0, tDxBegin * 1000.0,
+                   frameMs - (tUI + tHit + tVideo + tPlugin + tPhysics + tMesh + tPart +
+                              t3D + tPresent + tPump + tInput + tCursor + tPre + tPending +
+                              tNav + tDxBegin) * 1000.0,
+                   s_slowFrameCount);
         }
         // 3秒窗口累加均值（单帧常因精度显示成 0.0，掩盖音乐路径真实开销）
         static double s_fpsLogTime = 0;
@@ -6228,6 +6264,10 @@ editorSkipRender:
       // vsync=false + maxFps=200: 无限制
       {
         int fpsCap = g_config.maxFps;
+        // 视频解码与超高 UI 帧抢 CPU/GPU 时锁 60。音乐封面走布料/粒子, 不锁。
+        if ((g_viewer.isVideo || g_viewer.isAnimatedGif) &&
+            (fpsCap <= 0 || fpsCap > 60))
+          fpsCap = 60;
 #ifdef _WIN32
         if (desktopWallpaperIsActive()) {
           if (fpsCap <= 0 || fpsCap >= 200 || fpsCap > 120)

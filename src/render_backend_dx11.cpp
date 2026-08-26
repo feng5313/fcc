@@ -10,7 +10,13 @@
 #include "log.h"
 #include "shader_manager.h"  // #1632: shader 外部化+热重载
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #include <d3d11.h>
+#include <d3d11_3.h>
+#include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <cstdio>
 #include <cstring>
@@ -192,6 +198,7 @@ public:
         }
     }
     void setForceOpaque(bool v) override { m_forceOpaque = v ? 1.0f : 0.0f; }
+    void setTexFlipY(bool v) override { (void)v; }
     void setNearestFilter(bool v) override { m_nearestFilter = v; }
     void setTileMode(bool v) override { m_tileMode = v; }
     void setCheckerMode(bool v, float sx, float sy) override { m_checkerMode = v ? 1.0f : 0.0f; m_checkerScaleX = sx; m_checkerScaleY = sy; }
@@ -1179,7 +1186,9 @@ public:
 
         // MSAA模式: 先将MSAA RT resolve到backbuffer, 然后切换到非MSAA backbuffer绘制光标
         // 原因: 颗粒随机hash在MSAA下每个子样本结果不同, 导致"半颗粒半圆饼"
-        if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+        // #1687: bypass帧(特效全禁)本帧直接渲染在backbuffer, msaaTex是陈旧内容,
+        // 若在此resolve会用旧帧覆盖本帧 → 必须跳过
+        if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !dx11MsaaBypass()) {
             // 解绑RT (resolve前必须解绑)
             ID3D11RenderTargetView* nullRTV = nullptr;
             ctx->OMSetRenderTargets(1, &nullRTV, nullptr);
@@ -1249,7 +1258,7 @@ private:
     ID3D11RasterizerState* m_rasterizerState=nullptr;
     int m_blendMode = 0; // 0=Normal, 1=Erase
     ID3D11Buffer* m_cbufVS=nullptr; ID3D11Buffer* m_cbufPS=nullptr;
-    float m_forceOpaque = 0.0f;  // shader标志：强制不透明渲染
+    float m_forceOpaque = 0.0f;  // 0=alpha 1=视频强制不透明
     float m_checkerMode = 0.0f;  // shader标志：棋盘格模式
     float m_checkerScaleX = 64.0f, m_checkerScaleY = 64.0f; // 棋盘格密度(每轴)
     bool m_tileMode = false; // WRAP寻址模式
@@ -1605,7 +1614,7 @@ extern "C" uint32_t dx11CreateSharedColorTexture(int w, int h, void** outTex2D) 
     return id;
 }
 
-// 非共享 DEFAULT 纹理 — 展示帧采样用 (禁直接采 interop 共享纹理, 否则每帧 GL↔DX 同步锁死 ~100fps)
+// 粒子/视频展示用非共享 DEFAULT 纹理（CopyResource 目标，禁止直接采 interop 共享纹理）
 extern "C" uint32_t dx11CreateColorTexture(int w, int h) {
     if (!g_dx11.device || w <= 0 || h <= 0) return 0;
     D3D11_TEXTURE2D_DESC td = {};
@@ -1635,6 +1644,74 @@ extern "C" uint32_t dx11CreateColorTexture(int w, int h) {
     return id;
 }
 
+static HANDLE fccNvDxMutex() {
+    static HANDLE h = CreateMutexW(nullptr, FALSE, L"Local\\fccNvDxLock");
+    return h;
+}
+static void fccNvDxEnter() {
+    HANDLE h = fccNvDxMutex();
+    if (h) WaitForSingleObject(h, INFINITE);
+}
+static void fccNvDxLeave() {
+    HANDLE h = fccNvDxMutex();
+    if (h) ReleaseMutex(h);
+}
+static void dx11WaitGpu() {
+    static ID3D11Query* q = nullptr;
+    if (!q) {
+        D3D11_QUERY_DESC d{};
+        d.Query = D3D11_QUERY_EVENT;
+        if (!g_dx11.device || FAILED(g_dx11.device->CreateQuery(&d, &q)) || !q)
+            return;
+    }
+    g_dx11.context->Flush();
+    g_dx11.context->End(q);
+    while (g_dx11.context->GetData(q, nullptr, 0, 0) == S_FALSE)
+        Sleep(0);
+}
+static void dx11UnbindSrvs() {
+    ID3D11ShaderResourceView* nulls[4] = {};
+    g_dx11.context->PSSetShaderResources(0, 4, nulls);
+    g_dx11.context->CSSetShaderResources(0, 4, nulls);
+}
+
+extern "C" void dx11WaitGpuIdle() {
+    dx11WaitGpu();
+}
+
+static ID3D11Fence* s_copyFence = nullptr;
+static ID3D11DeviceContext4* s_ctx4 = nullptr;
+static uint64_t s_copyIssued = 0;
+
+static void dx11SignalCopyFence() {
+    if (!s_copyFence) {
+        if (!g_dx11.device || !g_dx11.context) return;
+        ID3D11Device5* d5 = nullptr;
+        if (FAILED(g_dx11.device->QueryInterface(__uuidof(ID3D11Device5), (void**)&d5)) || !d5) {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                dbgPrint("[视频] Copy fence: 无 ID3D11Device5，Copy 与 GL 无法 GPU 同步\n");
+            }
+            return;
+        }
+        HRESULT hr = d5->CreateFence(0, D3D11_FENCE_FLAG_NONE, __uuidof(ID3D11Fence), (void**)&s_copyFence);
+        d5->Release();
+        g_dx11.context->QueryInterface(__uuidof(ID3D11DeviceContext4), (void**)&s_ctx4);
+        if (!s_copyFence || !s_ctx4) {
+            dbgPrint("[视频] Copy fence 创建失败 hr=0x%08lx\n", (unsigned long)hr);
+            return;
+        }
+        dbgPrint("[视频] Copy fence 已启用\n");
+    }
+    s_ctx4->Signal(s_copyFence, ++s_copyIssued);
+}
+
+extern "C" uint64_t dx11CopyIssued() { return s_copyIssued; }
+extern "C" uint64_t dx11CopyCompleted() {
+    return s_copyFence ? s_copyFence->GetCompletedValue() : s_copyIssued;
+}
+
 extern "C" bool dx11CopyTexture(uint32_t dstId, uint32_t srcId) {
     if (!g_dx11.context || !dstId || !srcId) return false;
     auto dit = render::g_dx11Textures.find(dstId);
@@ -1644,8 +1721,75 @@ extern "C" bool dx11CopyTexture(uint32_t dstId, uint32_t srcId) {
     if (!dit->second.tex || !sit->second.tex) return false;
     if (dit->second.w != sit->second.w || dit->second.h != sit->second.h)
         return false;
+    dx11UnbindSrvs();
+    fccNvDxEnter();
     g_dx11.context->CopyResource(dit->second.tex, sit->second.tex);
+    g_dx11.context->Flush();
+    dx11SignalCopyFence();
+    fccNvDxLeave();
     return true;
+}
+
+extern "C" bool dx11CopyFromRawTexture(uint32_t dstId, void* srcTex2d) {
+    if (!g_dx11.context || !dstId || !srcTex2d) return false;
+    auto dit = render::g_dx11Textures.find(dstId);
+    if (dit == render::g_dx11Textures.end() || !dit->second.tex) return false;
+    D3D11_TEXTURE2D_DESC sd{};
+    ((ID3D11Texture2D*)srcTex2d)->GetDesc(&sd);
+    const UINT dw = (UINT)dit->second.w;
+    const UINT dh = (UINT)dit->second.h;
+    if (sd.Width < dw || sd.Height < dh) {
+        dbgPrint("[视频] CopyResource 尺寸不符 dst=%dx%d src=%ux%u\n",
+                 dit->second.w, dit->second.h, sd.Width, sd.Height);
+        return false;
+    }
+    dx11UnbindSrvs();
+    fccNvDxEnter();
+    bool ok = true;
+    if (sd.Width == dw && sd.Height == dh) {
+        g_dx11.context->CopyResource(dit->second.tex, (ID3D11Texture2D*)srcTex2d);
+    } else {
+        D3D11_BOX box{};
+        box.left = 0;
+        box.top = 0;
+        box.front = 0;
+        box.right = dw;
+        box.bottom = dh;
+        box.back = 1;
+        g_dx11.context->CopySubresourceRegion(dit->second.tex, 0, 0, 0, 0,
+                                              (ID3D11Texture2D*)srcTex2d, 0, &box);
+    }
+    g_dx11.context->Flush();
+    dx11SignalCopyFence();
+    fccNvDxLeave();
+    return ok;
+}
+
+extern "C" bool dx11ReadTextureRGBA(uint32_t id, uint8_t* out, int w, int h) {
+    if (!g_dx11.device || !g_dx11.context || !out || w <= 0 || h <= 0) return false;
+    auto it = render::g_dx11Textures.find(id);
+    if (it == render::g_dx11Textures.end() || !it->second.tex) return false;
+    if (it->second.w != w || it->second.h != h) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    it->second.tex->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    ID3D11Texture2D* staging = nullptr;
+    if (FAILED(g_dx11.device->CreateTexture2D(&desc, nullptr, &staging)) || !staging)
+        return false;
+    g_dx11.context->CopyResource(staging, it->second.tex);
+    D3D11_MAPPED_SUBRESOURCE mp{};
+    bool ok = false;
+    if (SUCCEEDED(g_dx11.context->Map(staging, 0, D3D11_MAP_READ, 0, &mp))) {
+        for (int row = 0; row < h; ++row)
+            memcpy(out + (size_t)row * w * 4, (uint8_t*)mp.pData + (size_t)row * mp.RowPitch, (size_t)w * 4);
+        g_dx11.context->Unmap(staging, 0);
+        ok = true;
+    }
+    staging->Release();
+    return ok;
 }
 
 extern "C" uint32_t dx11CreateStreamingTexture(int w, int h) {
@@ -1695,7 +1839,8 @@ void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h, bool
                                 ID3D11ShaderResourceView* maskSrv, const float* imageMap8) {
     if (!g_dx11.context || !g_dx11.rtv || w <= 0 || h <= 0) return;
 
-    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    // #1687: 帧级 s_msaaBypass 保持一致(overlay绘制也必须在当前帧的RT上)
+    ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !dx11MsaaBypass()) ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
 
     if (!s_overlayVS) {

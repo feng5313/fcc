@@ -2375,6 +2375,37 @@ void drawPerfPanel() {
   perfTimeRow("Present", fp.presentMs, fp.frameMs, kTsPresent);
   perfTimeRow("Other", otherMs, fp.frameMs, kTsOther);
 
+  // ---- Adaptive quality (#1687) ----
+  ImGui::Separator();
+  ImGui::TextUnformatted("Adaptive quality");
+  {
+    aq::DiagState ad = aq::diagState();
+    static const char *modeNames[5] = {"none", "low", "mid", "high", "auto"};
+    int m = aq::mode();
+    const char *mn = (m >= 0 && m <= 4) ? modeNames[m] : "?";
+    float ema = aq::emaFrameMs();
+    bool shadowOffNow = aq::shadowOff();
+    ImGui::Text("Mode        %-5s level=%d/12  shadow=%s  particles=x/%d  "
+                "rippleCap=%d",
+                mn, ad.level, shadowOffNow ? "off" : "on", ad.particleLevel,
+                ad.rippleCap);
+    if (m == (int)aq::Mode::Auto) {
+      ImGui::Text("EMA         %6.2f ms   target %.2f ms  %s", ema,
+                  ad.targetFrameMs,
+                  ema > ad.targetFrameMs * 1.08f
+                      ? "SLOW(degrade)"
+                      : (ema < ad.targetFrameMs * 0.85f ? "fast(recover)" : "ok"));
+      ImGui::Text("Degrade     fuse=%d ineffective=%d  lastDegradeEMA=%.2fms",
+                  (int)ad.degradeFuse, ad.ineffectiveDegrades,
+                  ad.emaAtLastDegrade);
+      if (ad.degradeFuse)
+        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f),
+                           "             (bottleneck outside degrade chain)");
+    } else {
+      ImGui::TextDisabled("             (fixed mode, auto decisions frozen)");
+    }
+  }
+
   // ---- Softbody ----
   ImGui::Separator();
   ImGui::TextUnformatted("Softbody");

@@ -11,6 +11,7 @@ set(MPV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rd/mpv")
 # ============================================================================
 set(MPV_PLUGIN_SOURCES
     src/plugins/video_player.cpp
+    src/plugins/video_gpu_dx11.cpp
     src/plugins/mpv_plugin_impl.cpp
     src/plugins/music_cover.cpp
     src/plugins/music_lyrics.cpp
@@ -85,13 +86,7 @@ if(EXISTS "${MPV_DIR}/include/mpv/client.h")
 endif()
 
 if(WIN32)
-    target_link_libraries(fcc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32 windowscodecs ole32 winmm)
-    if(NOT FCC_USE_DX11)
-        find_package(OpenGL REQUIRED)
-        if(OPENGL_FOUND)
-            target_link_libraries(fcc_mpv_plugin PRIVATE ${OPENGL_gl_LIBRARY})
-        endif()
-    endif()
+    target_link_libraries(fcc_mpv_plugin PRIVATE dwmapi gdi32 user32 ws2_32 windowscodecs ole32 winmm opengl32 d3d11 dxgi dxguid)
 endif()
 
 # Set plugin DLL output directory to plugins/ subfolder (NOT Release root)
