@@ -208,6 +208,64 @@ int s_write = 0, s_read = 1;
 int s_res = 256;
 int s_dropDiagLeft = 30; // 前 N 次落点做 GPU 峰值回读
 
+// ── #1685 水波高度场分辨率选择 ──────────────────────────────────────────
+// 返回当前帧应使用的高度场边长, 并输出 speedComp(波速补偿因子)。
+//
+// 档位策略:
+//   aq cap>0 (低/中/自动降级): 保持原 256/512/1024 离散档 (cap 语义不变);
+//   aq cap==0 (特效级别=高 / 自动全开): res = 1:1 显示像素对齐 —
+//     高度场每 texel 恰好覆盖 1 个显示像素, 折射细节锐利不再模糊。
+//
+// 波速补偿 (#1685, 与 #7831 对称):
+//   updateSim 传播速度 ≈1 texel/步, 屏幕视觉波速 = texel/步 × L/res。
+//   换档时若不补偿, 波纹视觉速度随档位突变 (升档变慢/降档变快)。
+//   speedComp = res/heuristicRes: 与 #7831 cap 降档的 cap/heuristicRes 同一数学。
+int pickRes(float L, float radiusPx, float& speedComp, int overrideRes = 0) {
+    speedComp = 1.0f;
+    int heuristicRes;
+    if (overrideRes > 256) {
+        heuristicRes = overrideRes; // 外部显式指定 (当前无调用方, 保留兼容)
+    } else {
+        // #1647 双准则: need=涟漪采样质量(L*7/radius), needPx=像素密度(L/4, 4px/texel)
+        float need = L * 7.0f / (std::max)(radiusPx, 0.5f);
+        float needPx = L / 4.0f;
+        float needMax = (std::max)(need, needPx);
+        heuristicRes = 256;
+        if (needMax >= 800.0f) heuristicRes = 1024;
+        else if (needMax >= 400.0f) heuristicRes = 512;
+    }
+    int res;
+    int cap = aq::rippleResCap();
+    if (cap > 0) {
+        // 弱GPU/低中档: cap 语义不变 (res≤cap 的离散档)
+        res = (std::min)(heuristicRes, cap);
+    } else {
+        // #1685 特效级别=高: 1:1 显示像素对齐 (量化64)
+        res = (int)(L + 0.5f);
+        res = (std::max)(256, (std::min)(4096, res));   // 下限=原最低档; 4096=4K 1:1
+        res = (res + 63) & ~63;                          // 向上量化到 64 的倍数
+        // 迟滞+稳定重对齐: 拖拽/缩放连续改变 L, 每次跨 64 边界都重建
+        // (destroyHeight 清波纹+新建纹理)会闪烁卡顿 → 手势期间差异 <6.25% 保持现档;
+        // L 稳定 1.5s 后允许精确重建, 回到严格 1:1 (texel/pixel 偏差归零)
+        static double s_LHoldT = 0.0;
+        static float s_LHoldVal = -1.0f;
+        double nowT = platformGetTime();
+        if (s_LHoldVal < 0.0f || std::fabs(L - s_LHoldVal) > 0.5f) {
+            s_LHoldVal = L;
+            s_LHoldT = nowT;
+        }
+        const bool LStable = (nowT - s_LHoldT) > 1.5;
+        if (s_res >= 64 && !LStable &&
+            std::abs(res - s_res) * 16 <= s_res)
+            res = s_res;
+    }
+    // #7831/#1685 统一补偿: 传播速度≈1 texel/步, 屏幕 speed ∝ waveSpeed×L/res;
+    // res≠启发式档时按 res/heuristicRes 缩放, 换档视觉波速不变
+    if (res != heuristicRes)
+        speedComp = (float)res / (float)heuristicRes;
+    return res;
+}
+
 ID3D11Texture2D* s_sceneTex = nullptr;
 ID3D11ShaderResourceView* s_sceneSrv = nullptr;
 int s_sceneW = 0, s_sceneH = 0;
@@ -368,7 +426,7 @@ bool ensureHeight(int res) {
         td.Width = td.Height = (UINT)res;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        td.Format = DXGI_FORMAT_R32G32_FLOAT; // #1685: 只用 r=height,g=velocity; 1:1时带宽/显存减半
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -383,7 +441,7 @@ bool ensureHeight(int res) {
         td.Width = td.Height = (UINT)res;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        td.Format = DXGI_FORMAT_R32G32_FLOAT; // #1685: 与高度场一致 (RG32F)
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_STAGING;
         td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -407,7 +465,7 @@ void logGpuPeak(float expectX, float expectY, float elW, float elH, float expect
     for (int y = 0; y < s_res; y++) {
         const float* row = (const float*)((const char*)mapped.pData + y * mapped.RowPitch);
         for (int x = 0; x < s_res; x++) {
-            float h = row[x * 4]; // R = height
+            float h = row[x * 2]; // R = height (#1685: RG32F 步长2)
             if (h > best) { best = h; bestX = x; bestY = y; }
         }
     }
@@ -786,26 +844,11 @@ void warmUpForFirstFrame() {
         radiusPx = 5.0f; // 无 emitter 时保守小半径 → 预热到真实升档 res, 避免出图后重建
     if (radiusPx < 0.5f) radiusPx = 0.5f;
 
-    // #1647 分辨率选择: 双准则取最大值, 但上限 1024 (#7785: 水波硬件耗费 ≤ 落叶)
-    // 1) 涟漪采样质量: need = L*7/radiusPx (原始jquery.ripples启发式; 官方上限512)
-    // 2) 像素密度: 每 texel ≤4px — 由 L/2 放宽到 L/4:
-    //    高度场是低通量波面, 折射在 ps_render 中双线性采样, 4px/texel 视觉无可辨差异;
-    //    而 L/2 在 4K(L=3840) 下推到 2048² RGBA32F ping-pong (66MB) — 每次 updateSim
-    //    9-tap 采样+写入 ≈ 48MB 带宽, waveSpeed 子步时每秒数百次 → GPU 队列打满,
-    //    驱动线程(nvoglv64)忙等占核 + 主线程 Present 忙等占核 = CPU 双核占满的放大器。
-    //    1024 上限 + L/4 准则: 4K → 1024(原2048, 成本÷4); 2K → 1024(原2048部分场景, 成本÷4);
-    //    1080p → 512; 与落叶特效(~800×600 RT+顶点粒子)同级或更低。
-    float need = L * 7.0f / radiusPx;
-    float needPx = L / 4.0f;  // 像素密度准则: L/4 (#1647: 4px/texel)
-    float needMax = (std::max)(need, needPx);
-    int res = 256;
-    if (needMax >= 800.0f) res = 1024;         // 2K/4K: L≥3200→needPx≥800; 上限1024
-    else if (needMax >= 400.0f) res = 512;
-    // #7817: 弱GPU自适应画质 — 水波分辨率上限 (与 frame() 同一套 cap)
-    {
-        int cap = aq::rippleResCap();
-        if (cap > 0 && res > cap) res = cap;
-    }
+    // #1685: 与 frame() 同一套 pickRes (cap=0 特效:高 → 1:1 像素对齐档),
+    // 防止首帧从低档升到 1:1 重建纹理 → 出图后巨卡。
+    // 历史策略(#1647)注释: L/4 密度+1024上限 是弱GPU成本妥协; 1:1 档见 pickRes。
+    float speedComp = 1.0f;
+    int res = pickRes(L, radiusPx, speedComp);
     ensureHeight((std::max)(64, res));
 
     // 全屏场景拷贝目标也要预先建好 (captureScene 首调同样会卡)
@@ -849,32 +892,18 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     const float L = (std::max)(xf.dw, xf.dh);
 
     float radiusPx = p.dropRadiusPx >= 0.0f ? p.dropRadiusPx : 20.0f;
-    int res = p.resolution > 0 ? p.resolution : 256;
-    if (res <= 256) {
-        // 双准则取最大值 (与 warmUpForFirstFrame 一致, #1647: 上限1024 + L/4 密度)
-        float need = L * 7.0f / (std::max)(radiusPx, 0.5f);
-        float needPx = L / 4.0f;
-        float needMax = (std::max)(need, needPx);
-        if (needMax >= 800.0f) res = 1024;
-        else if (needMax >= 400.0f) res = 512;
-        else res = 256;
-    }
-    // #7817: 弱GPU自适应画质 — 水波分辨率上限 (512/256档)
-    float aqSpeedScale = 1.0f;
-    {
-        int cap = aq::rippleResCap();
-        if (cap > 0 && res > cap) {
-            aqSpeedScale = (float)cap / (float)res; // #7831: res降低→波速等比降低
-            res = cap;
-        }
-    }
+    // #1685: 统一档位选择 — cap>0(低/中/自动降级): 原 256/512/1024 档;
+    // cap==0(特效:高/自动全开): res=1:1 显示像素对齐 (与 warmUpForFirstFrame 同源)
+    float speedComp = 1.0f;
+    int res = pickRes(L, radiusPx, speedComp, p.resolution);
     if (!ensureHeight((std::max)(64, res))) return;
     if (!captureScene()) return;
 
     s_perspective = p.perspective;
     if (s_perspective < 0.0f) s_perspective = 0.0f;
     if (s_perspective > 1.0f) s_perspective = 1.0f;
-    s_waveSpeed = (std::max)(0.01f, p.waveSpeed * aqSpeedScale);
+    // #1685: 换档补偿 — res 变化时保持屏幕波速一致 (升档×res/heuristic, 降档×cap/res)
+    s_waveSpeed = (std::max)(0.01f, p.waveSpeed * speedComp);
 
     {
         static int s_prevMaskOn = -1;
@@ -1022,7 +1051,10 @@ void frame(float mouseX, float mouseY, bool inside, bool buttonDown, const Param
     // 60fps 下原 3×9=27 pass/帧 = 1620 pass/s — res=2048 时是 GPU 队列饱和的直接推手。
     // 限 4: 3×4=12 pass/帧 (720/s); 减半后 UI 满档 vfxF=2 → waveSpeed=5 > 4 仍会封顶,
     // 常见档(≤1.6)完全不受影响; 顶端档物理速度封顶 4 texel/步, 属速度参数而非质量损失。
-    const int kMaxSubSteps = 4;
+    // #1685: 1:1 像素对齐档(res>L)下 texel 变小 — speedComp 已把 waveSpeed 按
+    // res/heuristicRes 放大(4K 1:1: ×3.75), 子步上限同步 4→8 防止波速被封顶
+    // (RG32F 每子步整张 RTV pass, 8×3=24 pass/帧仍低于历史 27, 且纹理带宽已减半)。
+    const int kMaxSubSteps = s_res > 1024 ? 8 : 4;
     while (s_simAccum >= kSimDt && steps < kMaxSteps) {
         if (s_waveSpeed <= 1.0f) {
             // waveSpeed ≤ 1: delta < 1 texel, CFL 安全, 直接步进
