@@ -707,7 +707,12 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.preset        = pj.value("preset", ps.preset);
     ps.particleCount = pj.value("count", ps.particleCount);
     ps.windStrength  = pj.value("windStrength", ps.windStrength);
-    ps.windDirection = pj.value("windDirection", ps.windDirection);
+    // #1686g: 风向迁移 — 旧存档为时钟0~12(10=左上), 新版为0~360°(0=上,顺时针)
+    // 值<=12.5判定为旧点钟×30 mod 360 (12→360≡0=上); 否则视为已迁移的角度值
+    {
+        float wd = pj.value("windDirection", ps.windDirection);
+        ps.windDirection = (wd >= 0.0f && wd <= 12.5f) ? fmodf(wd * 30.0f, 360.0f) : wd;
+    }
     ps.turbulence    = pj.value("turbulence", ps.turbulence);
     ps.scope         = pj.value("scope", ps.scope);
     ps.selectedType  = pj.value("selectedType", ps.selectedType);

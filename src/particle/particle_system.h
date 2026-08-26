@@ -18,6 +18,7 @@
 // ============================================================================
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -249,10 +250,13 @@ struct EmitterConfig {
     float breezeScale = 0.0f;     // 微风系数 (0=不受微风影响)
     float airwaveScale = 0.0f;    // 声浪系数 (0=不受声浪影响)
     // per-emitter 面板风场 (#1655): 每个 emitter 独立的风力/湍流
-    // (风力滑条×风向→世界向量; 湍流强度0~N)。默认-1=未设置(CPU回退全局env_)
-    float windBaseX = -1.0f;
-    float windBaseY = -1.0f;
-    float windTurbulence = -1.0f;
+    // (风力滑条×风向→世界向量; 湍流强度0~N)。
+    // #1686f: NAN=未设置(上传GPU时→0)。禁止数值哨兵(-1):
+    // 9点风向X=-30/6点风向Y=-30是合法负风, 旧">=0才有效"判断把向左/向下风
+    // 当"未设置"清零 → 9点风变无风只剩升腾(#7987)
+    float windBaseX = std::numeric_limits<float>::quiet_NaN();
+    float windBaseY = std::numeric_limits<float>::quiet_NaN();
+    float windTurbulence = std::numeric_limits<float>::quiet_NaN();
     // 像素碰撞 (per-emitter: 控制该emitter粒子是否与背景像素边界碰撞)
     bool pixelCollision = false;
     // 星尘开关 (per-emitter: 昆虫炫彩蝶/小精灵飞行时散落星尘粒子)

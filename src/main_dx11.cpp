@@ -1525,27 +1525,39 @@ int main(int argc, char **argv) {
       if (id >= 0) particles::g_particleSystem->removeEmitter(id);
       cliPrint(_("烟花 90 帧 update/render: OK\n"));
     }
-    // #1686 风力敏感性测试: 云雾(11)/烟雾(12) × {风力梯度/风感度/湍流/微风/声浪}
-    // 各120物理帧后 readFirstAliveParticle 对比 X 位移 → 输出 pass/fail
+    // #1686 风力敏感性测试: 云雾(11)/烟雾(12) × {风力梯度/负风/风感度/湍流/微风/声浪}
+    // 各120物理帧后 readFirstAliveParticle 对比位移。直接以世界风向量驱动emitter,
+    // 验证CS物理对正/负风向的响应对称性(#7987: 旧版负风被哨兵清零)。
     if (ok && particles::g_particleSystem) {
       auto ps = particles::g_particleSystem;
-      struct WindCase { const char* name; float windX, windTurb, breezeX, airwaveX; float wf; float brScale; };
-      WindCase cases[] = {
-          {"wind0",        0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"wind1",        1.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"wind5",        5.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"wind10",      10.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"wind30",      30.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"wind30_wf0.1",30.0f, 0.0f, 0.0f, 0.0f, 0.1f, 0.0f},
-          {"wind30_wf0.5",30.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.0f},
-          {"turb2",        0.0f, 2.0f, 0.0f, 0.0f, -1.0f, 0.0f},
-          {"breeze0.1",    0.0f, 0.0f, 0.1f, 0.0f, -1.0f, 0.0f},
-          {"breeze.1_bs.25x", 0.0f, 0.0f, 0.1f, 0.0f, -1.0f, 5000.0f},
-          {"airwave1e-4",  0.0f, 0.0f, 0.0f, 1e-4f, -1.0f, 0.0f},
+      // DirectWindInput: 直接施加世界风向量的底层用例
+      //   worldWindX: 世界X风分量 (负=向左, 即270°方向)
+      //   windTurb / breeze / airwave: 湍流与外部风分量
+      //   windFactor: 风感度 (<0=类型默认); breezeScale: 微风系数
+      struct DirectWindInput {
+        const char *label;
+        float worldWindX, windTurb, breeze, airwave;
+        float windFactor, breezeScale;
+      };
+      const DirectWindInput windInputs[] = {
+          {"east_w0",          0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"east_w1",          1.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"east_w5",          5.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"east_w10",        10.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"east_w30",        30.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          // #1686f: 负风(270°向左)用例 — 旧">=0才有效"哨兵把负风清零成无风(#7987)
+          {"west_w30",       -30.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"west_w10",       -10.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"east_w30_wf0.1",  30.0f, 0.0f, 0.0f, 0.0f,  0.1f, 0.0f},
+          {"east_w30_wf0.5",  30.0f, 0.0f, 0.0f, 0.0f,  0.5f, 0.0f},
+          {"turb2",            0.0f, 2.0f, 0.0f, 0.0f, -1.0f, 0.0f},
+          {"breeze0.1",        0.0f, 0.0f, 0.1f, 0.0f, -1.0f, 0.0f},
+          {"breeze0.1_bs5000", 0.0f, 0.0f, 0.1f, 0.0f, -1.0f, 5000.0f},
+          {"airwave1e-4",      0.0f, 0.0f, 0.0f, 1e-4f, -1.0f, 0.0f},
       };
       const int types[] = {11, 12};
       for (int tp : types) {
-        for (auto& wc : cases) {
+        for (const auto &wi : windInputs) {
           ps->clearEmitters();
           ps->killAllParticles();
           particles::EmitterConfig e;
@@ -1557,15 +1569,15 @@ int main(int argc, char **argv) {
           e.dirX = 0; e.dirY = 1; e.dirZ = 0;
           e.colorAlpha = 1.0f;
           e.textureIndex = -1;
-          e.windFactorOverride = wc.wf;
+          e.windFactorOverride = wi.windFactor;
           e.lifeOverride = 30.0f;
           e.massOverride = 0.0f;
           // per-emitter 风 (#1655): 模拟面板写入
-          e.windBaseX = wc.windX;
+          e.windBaseX = wi.worldWindX;
           e.windBaseY = 0.0f;
-          e.windTurbulence = wc.windTurb;
+          e.windTurbulence = wi.windTurb;
           // 微风/声浪系数 (默认值, 同 getDefaultBreeze/getDefaultAirwave)
-          e.breezeScale = (wc.brScale > 0.0f) ? wc.brScale : 20000.0f;
+          e.breezeScale = (wi.breezeScale > 0.0f) ? wi.breezeScale : 20000.0f;
           e.airwaveScale = 15000.0f;
           int id = ps->addEmitter(e);
           // 全局 env: 仅外部风源 (面板风已per-emitter; #1686: env.windBase恒0,
@@ -1573,8 +1585,8 @@ int main(int argc, char **argv) {
           auto& env = ps->getEnvironment();
           env.windBaseX = 0.0f; env.windBaseY = 0.0f; env.windBaseZ = 0.0f;
           env.windTurbulence = 0.0f;
-          env.breezeWindX = wc.breezeX; env.breezeWindY = 0.0f;
-          env.airwaveWindX = wc.airwaveX; env.airwaveWindY = 0.0f;
+          env.breezeWindX = wi.breeze; env.breezeWindY = 0.0f;
+          env.airwaveWindX = wi.airwave; env.airwaveWindY = 0.0f;
           env.boundMinX = -8000; env.boundMaxX = 8000;
           env.boundMinY = -8000; env.boundMaxY = 8000;
           env.boundMinZ = -800; env.boundMaxZ = 800;
@@ -1593,11 +1605,11 @@ int main(int argc, char **argv) {
           float pd[24];
           int ridx = ps->readFirstAliveParticle(pd, 4096);
           if (alive && ridx >= 0) {
-            cliPrint("[windtest] type=%d %-11s dx=%+9.1f dy=%+9.1f vel=(%.1f,%.1f)\n",
-                     tp, wc.name, pd[0] - x0, pd[1] - y0, pd[4], pd[5]);
+            cliPrint("[windtest] type=%d %-16s dx=%+9.1f dy=%+9.1f vel=(%.1f,%.1f)\n",
+                     tp, wi.label, pd[0] - x0, pd[1] - y0, pd[4], pd[5]);
           } else {
-            cliPrint("[windtest] type=%d %-11s NO ALIVE (alive0=%d ridx=%d)\n",
-                     tp, wc.name, (int)alive, ridx);
+            cliPrint("[windtest] type=%d %-16s NO ALIVE (alive0=%d ridx=%d)\n",
+                     tp, wi.label, (int)alive, ridx);
           }
           if (id >= 0) ps->removeEmitter(id);
         }
@@ -1612,22 +1624,37 @@ int main(int argc, char **argv) {
     if (ok && particles::g_particleUI) {
       auto ui = particles::g_particleUI;
       auto ps = particles::g_particleSystem;
-      struct E2ECase { const char* name; float windDir, windStr, wf, turb; };
-      E2ECase e2e[] = {
-          {"dir9_w0",    9.0f,  0.0f, -1.0f, 1.0f},
-          {"dir9_w1",    9.0f,  1.0f, -1.0f, 1.0f},
-          {"dir9_w10",   9.0f, 10.0f, -1.0f, 1.0f},
-          {"dir9_w30",   9.0f, 30.0f, -1.0f, 1.0f},
-          {"dir3_w30",   3.0f, 30.0f, -1.0f, 1.0f},
-          {"dir9_w30_wf0",   9.0f, 30.0f, 0.0f, 1.0f},
-          {"dir9_w30_wf0.5", 9.0f, 30.0f, 0.5f, 1.0f},
-          {"dir9_w30_wf1",   9.0f, 30.0f, 1.0f, 1.0f},
-          {"dir9_w30_turb0", 9.0f, 30.0f, -1.0f, 0.0f},
-          {"dir9_w30_turb2", 9.0f, 30.0f, -1.0f, 2.0f},
+      // #1686g: 风向端到端测试 — 角度0~360°(0/360=12点上, 90=3点右, 180=6点下,
+      // 270=9点左, 顺时针连续浮点)。旧#7987bug: 9点(=270°)风X分量为负,
+      // 被"-1未设置哨兵"判空清零 → 向左风变无风, 烟雾只剩升腾(粒子向上飘)。
+      // 本组核对全部基准方向+斜向+参数梯度。
+      struct WindScenario {
+        const char *label;  // 用例名(角度+参数)
+        float angleDeg;     // 风向角度0~360 (0/360=上, 顺时针)
+        float strength;     // 风力
+        float windFactor;   // 风感度 (<0=类型默认)
+        float turb;         // 湍流
+      };
+      const WindScenario scenarios[] = {
+          {"270deg_w0",       270.0f,  0.0f, -1.0f, 1.0f},
+          {"270deg_w1",       270.0f,  1.0f, -1.0f, 1.0f},
+          {"270deg_w10",      270.0f, 10.0f, -1.0f, 1.0f},
+          {"270deg_w30",      270.0f, 30.0f, -1.0f, 1.0f},  // 向左: vX=-30 (旧bug=0)
+          {"0deg_w30",          0.0f, 30.0f, -1.0f, 1.0f},  // 向上: vY=+30
+          {"360deg_w30",      360.0f, 30.0f, -1.0f, 1.0f},  // 12≡0: 与0°同为上
+          {"90deg_w30",        90.0f, 30.0f, -1.0f, 1.0f},  // 向右: vX=+30
+          {"180deg_w30",      180.0f, 30.0f, -1.0f, 1.0f},  // 向下: vY=-30 (旧bug=0)
+          {"315deg_w30",      315.0f, 30.0f, -1.0f, 1.0f},  // 左上斜: vX<0,vY>0
+          {"135deg_w30",      135.0f, 30.0f, -1.0f, 1.0f},  // 右下斜: vX>0,vY<0
+          {"270deg_w30_wf0",  270.0f, 30.0f,  0.0f, 1.0f},
+          {"270deg_w30_wf05", 270.0f, 30.0f,  0.5f, 1.0f},
+          {"270deg_w30_wf1",  270.0f, 30.0f,  1.0f, 1.0f},
+          {"270deg_w30_t0",   270.0f, 30.0f, -1.0f, 0.0f},
+          {"270deg_w30_t2",   270.0f, 30.0f, -1.0f, 2.0f},
       };
       const int types2[] = {11, 12};
       for (int tp : types2) {
-        for (auto& c : e2e) {
+        for (const auto &sc : scenarios) {
           ps->clearEmitters();
           ps->killAllParticles();
           ui->clearPendingKillAll();
@@ -1636,13 +1663,12 @@ int main(int argc, char **argv) {
           s.preset = -1;
           s.selectedType = tp;
           s.paramTexIdx = 0;
-          s.windDirection = c.windDir;
-          s.windStrength = c.windStr;
-          s.turbulence = c.turb;
-          if (c.wf >= 0.0f) s.paramWindFactor = c.wf;
+          s.windDirection = sc.angleDeg;
+          s.windStrength = sc.strength;
+          s.turbulence = sc.turb;
+          if (sc.windFactor >= 0.0f) s.paramWindFactor = sc.windFactor;
           else s.paramWindFactor = particles::getDefaultParams(
                                       (particles::ParticleType)tp).windFactor;
-          s.paramSize = 200.0f;
           s.paramLife = 30.0f;
           s.paramEmitRate = 60.0f;
           s.paramSpeed = 1.0f;
@@ -1671,7 +1697,7 @@ int main(int argc, char **argv) {
           if (alive && ri >= 0) {
             cliPrint("[e2e-wind] t=%d %-18s pos0=(%.0f,%.0f) d=(%+7.1f,%+7.1f) "
                      "vel=(%+6.1f,%+6.1f) emWind=(%.1f,%.1f,%.2f)\n",
-                     tp, c.name, x0, y0, pd[0]-x0, pd[1]-y0, pd[4], pd[5],
+                     tp, sc.label, x0, y0, pd[0]-x0, pd[1]-y0, pd[4], pd[5],
                      ps->getEmitterCount() > 0
                          ? ps->getEmitter(0).windBaseX : -999.0f,
                      ps->getEmitterCount() > 0
@@ -1680,7 +1706,7 @@ int main(int argc, char **argv) {
                          ? ps->getEmitter(0).windTurbulence : -999.0f);
           } else {
             cliPrint("[e2e-wind] t=%d %-18s NO ALIVE (alive0=%d ri=%d emCnt=%d)\n",
-                     tp, c.name, (int)alive, ri, ps->getEmitterCount());
+                     tp, sc.label, (int)alive, ri, ps->getEmitterCount());
           }
         }
       }
@@ -1694,20 +1720,25 @@ int main(int argc, char **argv) {
     if (ok && particles::g_particleUI) {
       auto ui = particles::g_particleUI;
       auto ps = particles::g_particleSystem;
-      struct DualCase { const char* name; float w11, w12; };
-      DualCase dcs[] = {
+      // DualWindPair: 双类型(云雾+烟雾)共存下的独立风力组合
+      //   steamStrength / smokeStrength: 各slot的风力滑条值 (风向同90°向右)
+      struct DualWindPair {
+        const char *label;
+        float steamStrength, smokeStrength;
+      };
+      const DualWindPair dualPairs[] = {
           {"steam30_smoke0", 30.0f, 0.0f},
           {"steam0_smoke30", 0.0f, 30.0f},
           {"both30",         30.0f, 30.0f},
           {"both0",           0.0f, 0.0f},
       };
-      for (auto& c : dcs) {
+      for (const auto &dp : dualPairs) {
         ps->clearEmitters();
         ps->killAllParticles();
         ui->clearPendingKillAll();
         particles::ParticleSettings sa;
         sa.active = true; sa.preset = -1; sa.selectedType = 11;
-        sa.windDirection = 3.0f; sa.windStrength = c.w11; sa.turbulence = 1.0f;
+        sa.windDirection = 90.0f; sa.windStrength = dp.steamStrength; sa.turbulence = 1.0f; // #1686g: 90°=向右
         sa.paramWindFactor = particles::getDefaultParams(
                                  particles::ParticleType::Steam).windFactor;
         sa.paramSize = 200.0f; sa.paramLife = 30.0f; sa.paramEmitRate = 60.0f;
@@ -1716,7 +1747,7 @@ int main(int argc, char **argv) {
         sa.breezeScale = 0.0f; sa.airwaveScale = 0.0f;
         particles::ParticleSettings sb = sa;
         sb.selectedType = 12;
-        sb.windStrength = c.w12;
+        sb.windStrength = dp.smokeStrength;
         sb.emitPosX = 0.7f;
         std::vector<particles::ParticleSettings> lst = {sa, sb};
         ui->applySettingsList(lst);
@@ -1726,10 +1757,9 @@ int main(int argc, char **argv) {
         bool fa = ps->readFirstAliveOfType(11, a, 8192);
         bool fb = ps->readFirstAliveOfType(12, b, 8192);
         // 期望满速: t11 wf=0.4×30/12=1.0→cap1800; t12 wf=0.35×30/12=0.875→cap~2231
-        // (加速时间0.5s内未达上限, 报实际值即可; 关键: c0中smoke vel≈蛇形基速,
-        //  c1中steam vel≈基速 — 互不影响)
+        // (加速时间0.5s内未达上限, 报实际值即可; 关键: 前两行各自"另一方"≈基速)
         cliPrint("[dual] %-16s t11 vx=%+8.1f(em%.0f) t12 vx=%+8.1f(em%.0f) %s\n",
-                 c.name,
+                 dp.label,
                  fa ? a[2] : -9999.0f, fa ? a[4] : -1.0f,
                  fb ? b[2] : -9999.0f, fb ? b[4] : -1.0f,
                  (fa && fb) ? "" : "NO-ALIVE");
@@ -1745,21 +1775,26 @@ int main(int argc, char **argv) {
     if (ok && particles::g_particleUI) {
       auto ui = particles::g_particleUI;
       auto ps = particles::g_particleSystem;
-      struct VCase { const char* name; float windStr; float wf; };
-      VCase vc[] = {
+      // CloudDriveProbe: 云雾FS密度场平流drive数值验证 (风力/风感度梯度)
+      //   strength: 风力; windFactor: 风感度 (<0=类型默认)
+      struct CloudDriveProbe {
+        const char *label;
+        float strength, windFactor;
+      };
+      const CloudDriveProbe driveProbes[] = {
           {"w0", 0.0f, -1.0f},   {"w1", 1.0f, -1.0f},
           {"w5", 5.0f, -1.0f},   {"w10", 10.0f, -1.0f},
           {"w30", 30.0f, -1.0f}, {"w30_wf0", 30.0f, 0.0f},
           {"w30_wf1", 30.0f, 1.0f},
       };
-      for (auto& v : vc) {
+      for (const auto &probe : driveProbes) {
         ps->clearEmitters();
         ps->killAllParticles();
         ui->clearPendingKillAll();
         particles::ParticleSettings s;
         s.active = true; s.preset = -1; s.selectedType = 11;
-        s.windDirection = 3.0f; s.windStrength = v.windStr; s.turbulence = 1.0f;
-        s.paramWindFactor = (v.wf >= 0.0f) ? v.wf : particles::getDefaultParams(
+        s.windDirection = 90.0f; s.windStrength = probe.strength; s.turbulence = 1.0f; // #1686g: 90°=向右
+        s.paramWindFactor = (probe.windFactor >= 0.0f) ? probe.windFactor : particles::getDefaultParams(
                                 particles::ParticleType::Steam).windFactor;
         s.paramSize = 200.0f; s.paramLife = 30.0f;
         s.paramEmitRate = 40.0f; s.paramSpeed = 1.0f; s.paramMass = 0.0f;
@@ -1771,7 +1806,7 @@ int main(int argc, char **argv) {
         ps->computeCloudWindDrive(d11, d12);
         // FS滚动速度(单位/s)=drive×0.30; 盒半宽~200px → 像素速度
         cliPrint("[visual] %-9s drv11=%.3f drv12=%.3f fsPx/s=(%.0f,%.0f)\n",
-                 v.name, d11, d12, d11 * 0.30f * 200.0f, d12 * 0.30f * 200.0f);
+                 probe.label, d11, d12, d11 * 0.30f * 200.0f, d12 * 0.30f * 200.0f);
       }
       ps->clearEmitters();
       ps->killAllParticles();

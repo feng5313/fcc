@@ -1013,11 +1013,13 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
 // shape控制发射位置分布, coneAngle控制速度方向扩散 → 两者独立
         g.dirCone[3] = em.coneAngle * 3.14159265f / 180.0f;
 
-        // #1686 per-emitter 风场: 面板值已由applyEmitterPose每帧写入emitter;
-        // 未设置(负值)时=0 (禁止回退全局env_ — 粒子面板没有全局参数#7985)
-        g.windEnv[0] = (em.windBaseX >= 0.0f) ? em.windBaseX : 0.0f;
-        g.windEnv[1] = (em.windBaseY >= 0.0f) ? em.windBaseY : 0.0f;
-        g.windEnv[2] = (em.windTurbulence >= 0.0f) ? em.windTurbulence : 0.0f;
+        // #1686f per-emitter 风场: 面板值已由applyEmitterPose每帧写入emitter;
+        // windBaseX/Y/Turbulence使用NaN哨兵(NAN=未设置→0)。禁止数值哨兵(-1):
+        // 9点风向X=-30/6点风向Y=-30是合法负风, 旧>=0判断把它们当"未设置"清零
+        // → 向左/向下风变无风(只剩升腾=用户看到9点风把烟向上吹#7987)
+        g.windEnv[0] = std::isnan(em.windBaseX) ? 0.0f : em.windBaseX;
+        g.windEnv[1] = std::isnan(em.windBaseY) ? 0.0f : em.windBaseY;
+        g.windEnv[2] = std::isnan(em.windTurbulence) ? 0.0f : em.windTurbulence;
         g.windEnv[3] = em.stardustEnabled ? 1.0f : 0.0f; // #1667: w=星尘开关 (昆虫per-emitter, CS读取)
 
         // #1667 per-emitter 光照/各向异性/法线+风系数 (昆虫多发射器不再互串)
@@ -1908,7 +1910,8 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
         float rwx = 0.0f, rwy = 0.0f;
         for (const auto& e : emitters_) {
             if (e.type != ParticleType::Rain || e.emitRate <= 0.0f) continue;
-            if (e.windBaseX >= 0.0f || e.windBaseY >= 0.0f) {
+            // #1686f: NaN哨兵 — 负风(9点/6点方向)是合法值, 旧>=0判断误清零
+            if (!std::isnan(e.windBaseX) || !std::isnan(e.windBaseY)) {
                 rwx = e.windBaseX;
                 rwy = e.windBaseY;
             }
@@ -3198,8 +3201,8 @@ void ParticleSystem::computeCloudWindDrive(float& drvSteam, float& drvSmoke) con
         ox = 0.0f; oy = 0.0f;
         for (const auto& em : emitters_) {
             if (em.type != t) continue;
-            if (em.windBaseX >= 0.0f) ox = em.windBaseX;
-            if (em.windBaseY >= 0.0f) oy = em.windBaseY;
+            if (!std::isnan(em.windBaseX)) ox = em.windBaseX; // #1686f: NaN=未设置(负风合法)
+            if (!std::isnan(em.windBaseY)) oy = em.windBaseY;
             break;
         }
     };

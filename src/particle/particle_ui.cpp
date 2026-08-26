@@ -532,7 +532,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
 
   // === 全量重置: 禁止上一类型参数串味 ===
   windStrength_ = 3.0f;   // #1654: 风力默认3
-  windDirection_ = 10.0f; // #1654: 风向默认10.0 (点钟浮点)
+  windDirection_ = 300.0f; // #1686g: 风向默认300°(=旧10点左上), 0~360°顺时针(12点=上)
   turbulence_ = 1.0f;
   paramGravity_ = 9.8f;
   paramWindFactor_ = tp.windFactor;
@@ -2662,23 +2662,27 @@ void ParticleUI::renderUI() {
   pSliderFloat(TI(u8"风力", "##wind").c_str(), &windStrength_, 0.0f,
                30.0f, "%.3f");
   {
-    // #1654: 风向改为浮点滑条 (0=随机, 1~12点钟方向, 小数=两方向之间)
+    // #1686g: 风向=浮点角度滑条 0~360°, 从12/0点(上)起顺时针连续 (#7987系):
+    // 0≡360=上, 90=右, 180=下, 270=左; 任意小数角度合法, 12≡0都向上
     if (windDirection_ < 0.0f)
       windDirection_ = 0.0f;
-    if (windDirection_ > 12.0f)
-      windDirection_ = 12.0f;
-    int iclk = (int)lroundf(windDirection_);
-    // #7843(风主指示): 去除随机风向 — 0~12 连续点钟方向, 无 0=随机
+    if (windDirection_ > 360.0f)
+      windDirection_ = 360.0f;
+    // hint按象限基准显示 (非分段取值, 仅文本提示)
     const char *dirHint =
-        iclk == 3  ? u8"→"
-        : iclk == 6  ? u8"↓"
-        : iclk == 9  ? u8"←"
-        : iclk == 12 ? u8"↑"
-                     : u8"";
+        windDirection_ < 0.5f   ? u8"↑"
+        : windDirection_ < 89.5f ? u8"↗"
+        : windDirection_ < 90.5f ? u8"→"
+        : windDirection_ < 179.5f ? u8"↘"
+        : windDirection_ < 180.5f ? u8"↓"
+        : windDirection_ < 269.5f ? u8"↙"
+        : windDirection_ < 270.5f ? u8"←"
+        : windDirection_ < 359.5f ? u8"↖"
+                                  : u8"↑";
     char dirText[48];
-    snprintf(dirText, sizeof(dirText), "%.3f %s", windDirection_, dirHint);
-    pSliderFloatText(TI(u8"风向(点)", "##dir").c_str(), &windDirection_, 0.0f,
-                     12.0f, dirText);
+    snprintf(dirText, sizeof(dirText), "%.1f° %s", windDirection_, dirHint);
+    pSliderFloatText(TI(u8"风向(0~360°顺时针,0=上)", "##dir").c_str(),
+                     &windDirection_, 0.0f, 360.0f, dirText);
   }
   pSliderFloat(TI(u8"湍流", "##turb").c_str(), &turbulence_, 0.0f, 2.0f,
                "%.3f");
@@ -3009,7 +3013,12 @@ bool initParticleUI(int screenW, int screenH) {
               (int)PresetEffect::CustomPresetBase + (int)presets.size();
           cp.settings.particleCount = p.value("count", 80);
           cp.settings.windStrength = p.value("windStrength", 3.0f);   // #1654: 默认3
-          cp.settings.windDirection = p.value("windDirection", 10.0f); // #1654: 默认10.0
+          // #1686g: 风向迁移 — 旧自定义预设存时钟0~12, 新版0~360°(0=上顺时针)
+          {
+            float wd = p.value("windDirection", 300.0f);
+            cp.settings.windDirection =
+                (wd >= 0.0f && wd <= 12.5f) ? fmodf(wd * 30.0f, 360.0f) : wd;
+          }
           cp.settings.turbulence = p.value("turbulence", 1.0f);
           cp.settings.scope = p.value("scope", 1);
           cp.settings.selectedType = p.value("selectedType", 0);
@@ -3236,12 +3245,11 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   // 扩展量 ∝ 风感度: wf=0 不扩展, wf=15(满) 扩展 0.30
   float upShiftX = 0.0f, upShiftY = 0.0f; // 中心偏移 (向逆风方向)
   float upSizeX = 0.0f, upSizeY = 0.0f;   // 尺寸增加
-  if (!volInside) { // #7843: 无随机风向, 全程确定方向 (0≡12=上)
+  if (!volInside) { // #1686g: θ=0~360°顺时针(12点上), 向量=(sinθ,cosθ)
     float wf = std::clamp(s.paramWindFactor, 0.0f, 15.0f);
     if (wf > 0.01f) {
-      float windAngleDeg = (3.0f - s.windDirection) * 30.0f;
-      float windRad = windAngleDeg * 3.14159265f / 180.0f;
-      float wdx = cosf(windRad), wdy = sinf(windRad);
+      float windRad = s.windDirection * 3.14159265f / 180.0f;
+      float wdx = sinf(windRad), wdy = cosf(windRad);
       // wf 范围 0~15, 归一化到 0~1, 扩展系数 0.30×(wf/15)
       float f = 0.30f * (wf / 15.0f);
       // shift = -windDir * dim * f * 0.5: 向逆风方向偏移半个扩展量
@@ -3254,12 +3262,12 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   }
   // per-emitter 面板风 (#1655): slot各自的风力×风向/湍流写入emitter
   // (每帧由 syncAllEmitterTransforms→本函数刷新, 面板实时修改立即生效)
-  // 风向: (3-clock)*30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
+  // #1686g: 风向=浮点角度0~360°, 12/0点(上)起顺时针连续; 向量=(sinθ,cosθ):
+  // 0/360=上, 90=右, 180=下, 270=左 (12≡0都是向上)
   {
-    float windAngleDeg = (3.0f - s.windDirection) * 30.0f;
-    float windRad = windAngleDeg * 3.14159265f / 180.0f;
-    e.windBaseX = cosf(windRad) * s.windStrength;
-    e.windBaseY = sinf(windRad) * s.windStrength;
+    float windRad = s.windDirection * 3.14159265f / 180.0f;
+    e.windBaseX = sinf(windRad) * s.windStrength;
+    e.windBaseY = cosf(windRad) * s.windStrength;
     e.windTurbulence = s.turbulence;
   }
   switch (s.emitPositionMode) {
@@ -3329,9 +3337,9 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     if (isBird) {
       // 飞鸟逆风侧: 从水平逆风边进入, 横向穿越图片 (不掉头, 出图销毁)
       // 飞行方向取风向的水平分量; 接近垂直风时默认向右
-      float windAngleDeg = (3.0f - s.windDirection) * 30.0f;
-      float windRad = windAngleDeg * 3.14159265f / 180.0f;
-      float wdx = cosf(windRad);
+      // #1686g: θ=0~360°(0=上,90=右); 水平分量=sinθ
+      float windRad = s.windDirection * 3.14159265f / 180.0f;
+      float wdx = sinf(windRad);
       float flyX = (fabsf(wdx) > 0.2f) ? ((wdx > 0.0f) ? 1.0f : -1.0f) : 1.0f;
       e.dirX = flyX;
       e.dirY = 0.0f;
@@ -3345,11 +3353,9 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       e.sizeZ = 200;
       break;
     }
-    float windDir = s.windDirection;
-    // #7843: 无随机风向, 0≡12=上; 连续点钟方向
-    float windAngleDeg = (3.0f - windDir) * 30.0f;
-    float windRad = windAngleDeg * 3.14159265f / 180.0f;
-    float wdx = cosf(windRad), wdy = sinf(windRad);
+    // #1686g: θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
+    float windRad = s.windDirection * 3.14159265f / 180.0f;
+    float wdx = sinf(windRad), wdy = cosf(windRad);
     if (volInside) {
       // 内侧逆风带, 避免 ImageArea 外不可见
       e.posX = ox - wdx * (sw * 0.5f - sw * 0.12f);
@@ -5275,10 +5281,10 @@ bool ParticleUI::getRippleSlotWind(float &windX, float &windY, float &turb) cons
         for (const auto &s : it->second) {
             int st = (s.selectedType == (int)ParticleType::Splash) ? (int)ParticleType::Ripple : s.selectedType;
             if (st == (int)ParticleType::Ripple && s.active) {
-                float windAngleDeg = (3.0f - s.windDirection) * 30.0f;
-                float windRad = windAngleDeg * 3.14159265f / 180.0f;
-                windX = cosf(windRad) * s.windStrength;
-                windY = sinf(windRad) * s.windStrength;
+                // #1686g: θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
+                float windRad = s.windDirection * 3.14159265f / 180.0f;
+                windX = sinf(windRad) * s.windStrength;
+                windY = cosf(windRad) * s.windStrength;
                 turb = s.turbulence;
                 return true;
             }

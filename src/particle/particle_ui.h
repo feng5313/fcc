@@ -22,7 +22,10 @@ struct ParticleSettings {
       -1; // PresetEffect as int (-1=None, 0-8=builtin, 100+=custom index)
   int particleCount = 80;
   float windStrength = 3.0f;   // #1654: 风力默认3
-  float windDirection = 10.0f; // #1654: 风向默认10.0 (点钟方向浮点数)
+  // #1686g: 风向=浮点角度0~360°, 从12/0点(上)起顺时针连续 (#7987系指示):
+  // 0≡360=12点上, 90=3点右, 180=6点下, 270=9点左; 任意小数角度合法
+  // 向量=(sin θ, cos θ)。默认300°=旧10点(左上)
+  float windDirection = 300.0f;
   float turbulence = 1.0f;
   int scope = 1; // 固定为ImageArea
 
@@ -364,8 +367,9 @@ private:
 
   // UI参数
   float windStrength_ = 3.0f; // #1654: 风力默认3
-  float windDirection_ =
-      10.0f; // #1654/#7843: 时钟方向浮点数(无随机): 0≡12=上, 10=默认(左上), 3=右, 6=下, 9=左
+  // #1686g: 风向=浮点角度0~360°, 12/0点(上)起顺时针连续; 0≡360=上, 90=右,
+  // 180=下, 270=左 (旧时钟0~12存储已迁移: 旧值×30 mod 360)
+  float windDirection_ = 300.0f; // 默认300°=旧10点(左上)
   float turbulence_ = 1.0f;
   int particleCount_ = 80;
   bool showUI_ = false;
