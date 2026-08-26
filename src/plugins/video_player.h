@@ -353,6 +353,8 @@ private:
     double m_swGapMsSum = 0.0;                     // render间隔(空闲)累计ms
     uint64_t m_swGapCount = 0;
     bool m_swCapHinted = false;                    // 已提示过硬件能力不足(每文件一次)
+    bool m_swStartScaled = false;                  // 本文件已按像素预算设过起始缩放
+    int m_swGoodWindows = 0;                       // 连续跟上片源帧率的评估窗数
     std::atomic<bool> m_renderThreadRunning{false};
     std::thread m_renderThread;
 

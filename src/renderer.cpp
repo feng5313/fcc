@@ -848,7 +848,9 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     // 旁路禁用, 512²网格(26万顶点)的变形能力无意义, 纯浪费GPU顶点吞吐
     // (xin UHD620实测图片模式avgMs=18.6ms, 网格渲染是主要GPU开销之一)。
     extern bool g_fastRenderMode;
-    if (g_fastRenderMode || aq::effectsDisabled()) {
+    // 视频/动图/音乐封面无布料物理, 512²网格纯浪费顶点吞吐(也是弱机卡顿源)
+    if (g_fastRenderMode || aq::effectsDisabled() ||
+        v.isVideo || v.isAnimatedGif || v.isMusic) {
         shadowPx = 0.0f;  // MVP也不含阴影边距(与禁用阴影一致)
         buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                           v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
@@ -2032,8 +2034,8 @@ void renderVideoFrame() {
         // 超界才更新 — 缩放过程中纹理重建次数从每帧一次降到 ~7 次/2x zoom。
         static int s_capW = 0, s_capH = 0;
         if (s_capW > 0 && s_capH > 0 &&
-            maxW * 10 >= s_capW * 9 && maxW * 12 <= s_capW * 10 + 11 &&
-            maxH * 10 >= s_capH * 9 && maxH * 12 <= s_capH * 10 + 11) {
+            maxW * 10 >= s_capW * 9 && maxW * 10 <= s_capW * 11 &&
+            maxH * 10 >= s_capH * 9 && maxH * 10 <= s_capH * 11) {
             maxW = s_capW; maxH = s_capH;
         } else {
             s_capW = maxW; s_capH = maxH;
@@ -2122,6 +2124,11 @@ void renderVideoFrame() {
             if (!render::g_backend) { media::releaseSWFrame(); return; }
             // 纹理尺寸匹配时用流式更新(DYNAMIC+Map DISCARD)，尺寸变化时重建
             if (s_videoTex == render::INVALID_TEX || s_swW != renderW || s_swH != renderH) {
+                if (s_swW > 0 && s_swH > 0) {
+                    static int s_texRebuilds = 0;
+                    dbgPrint("[视频] 重建流式纹理 %dx%d→%dx%d (#%d)\n",
+                             s_swW, s_swH, renderW, renderH, ++s_texRebuilds);
+                }
                 if (s_videoTex != render::INVALID_TEX)
                     render::g_backend->destroyTexture(s_videoTex);
                 s_videoTex = render::g_backend->createStreamingTexture(renderW, renderH);

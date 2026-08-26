@@ -337,12 +337,24 @@ void VideoPlayer::renderThreadFunc() {
                 w = (std::max)(1, (int)(w * s));
                 h = (std::max)(1, (int)(h * s));
             }
-        } else if (m_swScale < 0.999f) {
-            // #1687 发布率不足时降低SW渲染分辨率(视频纹理放大显示, 4K片源
-            // 在弱机上宁可降清晰度也要保帧率 — mpv线性缩放质量足够)
-            int sw = (std::max)(2, (int)(w * m_swScale) & ~1);
-            int sh = (std::max)(2, (int)(h * m_swScale) & ~1);
-            w = sw; h = sh;
+        } else {
+            // 大分辨率起步按 ~1080p 像素预算, 跟得上再升回满分辨率。
+            // 避免 4K 全屏先以 33MB/帧卡几秒才被自适应降下来。
+            if (!m_swStartScaled) {
+                m_swStartScaled = true;
+                const int budget = 1920 * 1080;
+                if (w > 0 && h > 0 && w * h > budget) {
+                    float fit = std::sqrt((float)budget / (float)(w * h));
+                    m_swScale = (std::max)(0.35f, (std::min)(1.0f, fit));
+                    dbgPrint("[视频] SW起始缩放 %.0f%% (目标%dx%d, 1080p预算)\n",
+                             m_swScale * 100.0f, w, h);
+                }
+            }
+            if (m_swScale < 0.999f) {
+                int sw = (std::max)(2, (int)(w * m_swScale) & ~1);
+                int sh = (std::max)(2, (int)(h * m_swScale) & ~1);
+                w = sw; h = sh;
+            }
         }
 
         // Pick a buffer that neither the main thread is reading nor was just written
@@ -451,14 +463,14 @@ void VideoPlayer::renderThreadFunc() {
         {
             double nowT = (double)GetTickCount64() / 1000.0;
             if (!m_swRateArmed) {
-                // 热身: 满分辨率跑2s采样基准
+                // 热身: 0.5s 后开始评估(原先 2s, 卡顿窗口过长)
                 if (m_swRateStartT <= 0) m_swRateStartT = nowT;
-                else if (nowT - m_swRateStartT > 2.0) {
+                else if (nowT - m_swRateStartT > 0.5) {
                     m_swRateFrames0 = m_frameVersion.load(std::memory_order_relaxed);
                     m_swRateT0 = nowT;
                     m_swRateArmed = true;
                 }
-            } else if (nowT - m_swRateT0 > 2.0) {
+            } else if (nowT - m_swRateT0 > 1.0) {
                 double cfps = 0.0;
                 if (m_mpv)
                     mpv_get_property(m_mpv, "container-fps", MPV_FORMAT_DOUBLE, &cfps);
@@ -477,7 +489,8 @@ void VideoPlayer::renderThreadFunc() {
                 m_swGapCount = 0;
                 m_swRateFrames0 = ver;
                 m_swRateT0 = nowT;
-                if (rate < cfps * 0.95) {
+                if (rate < cfps * 0.92) {
+                    m_swGoodWindows = 0;
                     if (m_swScale > 0.35f) {
                         m_swScale = std::max(0.35f, m_swScale * 0.75f);
                         dbgPrint("[视频] SW发布率 %.1f < 需求 %.1f fps: 渲染缩放降至 %.0f%%\n",
@@ -490,12 +503,18 @@ void VideoPlayer::renderThreadFunc() {
                                  "建议降低播放分辨率或换低码率源\n",
                                  m_swScale * 100.0f, rate, cfps);
                     }
-                } else if (rate > cfps * 1.35 && m_swScale < 1.0f) {
-                    // 有余量: 逐步恢复分辨率
-                    m_swScale = std::min(1.0f, m_swScale / 0.85f);
-                    if (m_swScale >= 0.999f) m_swScale = 1.0f;
-                    dbgPrint("[视频] SW发布率 %.1f 有余量: 渲染缩放回升至 %.0f%%\n",
-                             rate, m_swScale * 100.0f);
+                } else if (rate >= cfps * 0.97 && m_swScale < 1.0f) {
+                    // 跟得上才升档。原先 1.35× 阈值在 video-sync=audio 下几乎不可达
+                    // (发布率被锁在片源帧率), 1080p预算起步后永远回不到满分辨率。
+                    if (++m_swGoodWindows >= 2) {
+                        m_swGoodWindows = 0;
+                        m_swScale = std::min(1.0f, m_swScale / 0.85f);
+                        if (m_swScale >= 0.999f) m_swScale = 1.0f;
+                        dbgPrint("[视频] SW发布率 %.1f 跟上需求 %.1f: 渲染缩放回升至 %.0f%%\n",
+                                 rate, cfps, m_swScale * 100.0f);
+                    }
+                } else {
+                    m_swGoodWindows = 0;
                 }
             }
         }
@@ -545,7 +564,7 @@ void VideoPlayer::setDemuxerProfile(bool playback) {
     if (m_renderThreadRunning.load(std::memory_order_relaxed) && m_renderThread.joinable()) {
         HANDLE th = (HANDLE)m_renderThread.native_handle();
         SetThreadPriority(th, m_standby ? THREAD_PRIORITY_BELOW_NORMAL
-                                        : THREAD_PRIORITY_TIME_CRITICAL);
+                                        : THREAD_PRIORITY_HIGHEST);
     }
 #endif
 }
@@ -560,7 +579,7 @@ void VideoPlayer::setStandbyMode(bool standby, bool adjustDemuxer) {
     if (m_renderThreadRunning.load(std::memory_order_relaxed) && m_renderThread.joinable()) {
         HANDLE th = (HANDLE)m_renderThread.native_handle();
         SetThreadPriority(th, standby ? THREAD_PRIORITY_BELOW_NORMAL
-                                      : THREAD_PRIORITY_TIME_CRITICAL);
+                                      : THREAD_PRIORITY_HIGHEST);
     }
 #endif
     if (standby) {
@@ -1078,6 +1097,8 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     m_swGapMsSum = 0.0;
     m_swGapCount = 0;
     m_swCapHinted = false;
+    m_swStartScaled = false;
+    m_swGoodWindows = 0;
     m_containerFps.store(0.0, std::memory_order_relaxed);
     // currentPath 必须在 gate 内写入：否则与 stop() 并发时会被清掉，留下「已加载但 path 空」
     m_currentPath = path;
@@ -1382,12 +1403,17 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
 bool VideoPlayer::acquireNewSWFrame(const uint8_t** outPixels, int* outW, int* outH) {
     if (!m_mpvGl || !m_mpv || !outPixels || !outW || !outH) return false;
 
-    // 告知渲染线程目标渲染尺寸(显示矩形)。实际发布尺寸可能因 m_swScale
-    // 更小；调用方必须以返回的 *outW/*outH 为准上传，不能要求精确匹配。
-    // 否则自适应降分辨率后零拷贝与 renderToSW 双双因尺寸不符失败 → 画面冻结。
+    // 告知渲染线程目标渲染尺寸(显示矩形)。±10% 内不改, 避免逐帧微变
+    // 导致 SW 重渲+纹理重建。实际发布尺寸可能因 m_swScale 更小。
     if (*outW > 0 && *outH > 0) {
-        m_asyncRenderW.store(*outW);
-        m_asyncRenderH.store(*outH);
+        int curW = m_asyncRenderW.load(std::memory_order_relaxed);
+        int curH = m_asyncRenderH.load(std::memory_order_relaxed);
+        if (curW <= 0 || curH <= 0 ||
+            *outW * 10 < curW * 9 || *outW * 10 > curW * 11 ||
+            *outH * 10 < curH * 9 || *outH * 10 > curH * 11) {
+            m_asyncRenderW.store(*outW);
+            m_asyncRenderH.store(*outH);
+        }
     }
 
     int readyIdx = m_latestReady.load(std::memory_order_acquire);
