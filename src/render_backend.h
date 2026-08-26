@@ -149,6 +149,7 @@ public:
   // ---- 渲染 ----
   // 设置强制不透明模式（音乐模式用：忽略纹理alpha，黑色区域不透明）
   virtual void setForceOpaque(bool v) = 0;
+  virtual void setTexFlipY(bool v) { (void)v; }
   // 设置最近邻过滤（像素点对点, 编辑器>=100%缩放时使用）
   virtual void setNearestFilter(bool v) = 0;
   // 设置纹理寻址模式: false=CLAMP(默认), true=WRAP(平铺, 用于棋盘格背景)

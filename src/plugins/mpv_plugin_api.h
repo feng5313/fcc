@@ -65,6 +65,9 @@ void vp_release_sw(VideoPluginHandle* handle);
 // Peek/copy latest ready SW frame (works while paused; ignores "unconsumed" flag).
 // outPixels==nullptr: only fills *outW/*outH. Otherwise requires matching size.
 bool vp_copy_latest_sw(VideoPluginHandle* handle, uint8_t* outPixels, int* outW, int* outH);
+bool vp_gpu_path_active(VideoPluginHandle* handle);
+bool vp_acquire_gpu_frame(VideoPluginHandle* handle, void** outD3dTex, int* outW, int* outH);
+void vp_release_gpu_frame(VideoPluginHandle* handle);
 
 // ---- State queries ----
 bool vp_is_ready(VideoPluginHandle* handle);

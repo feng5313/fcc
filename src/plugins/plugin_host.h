@@ -120,6 +120,9 @@ public:
         bool  (*acquire_new_sw)(VideoPluginHandle*, const uint8_t**, int*, int*) = nullptr;
         void  (*release_sw)(VideoPluginHandle*) = nullptr;
         bool  (*copy_latest_sw)(VideoPluginHandle*, uint8_t*, int*, int*);
+        bool  (*gpu_path_active)(VideoPluginHandle*) = nullptr;
+        bool  (*acquire_gpu_frame)(VideoPluginHandle*, void**, int*, int*) = nullptr;
+        void  (*release_gpu_frame)(VideoPluginHandle*) = nullptr;
         bool  (*is_ready)(VideoPluginHandle*);
         bool  (*has_video)(VideoPluginHandle*);
         bool  (*has_audio)(VideoPluginHandle*);

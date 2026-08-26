@@ -1735,7 +1735,7 @@
       "glowR": 0.2196,
       "lightDirPitch": 80.0,
       "lightDirRoll": 80.0,
-      "lightDirStr": 1.0,
+      "lightDirStr": 0.942,
       "normalMapEnabled": false,
       "normalStrength": 0.3,
       "paramAlpha": 1.0,
@@ -1764,7 +1764,7 @@
       "vfxC": -0.36,
       "vfxD": 0.6,
       "vfxE": 0.0,
-      "vfxF": 0.0,
+      "vfxF": 0.988,
       "viewAngle": 0.5,
       "windDirection": 9.821745,
       "windStrength": 3.1
@@ -1845,7 +1845,7 @@
       "glowR": 0.2196,
       "lightDirPitch": 15.0,
       "lightDirRoll": 41.0,
-      "lightDirStr": 1.0,
+      "lightDirStr": 0.464,
       "normalMapEnabled": false,
       "normalStrength": 0.3,
       "paramAlpha": 1.0,
@@ -1871,7 +1871,7 @@
       "useCustomColor": false,
       "vfxA": 0.18,
       "vfxB": 1.0,
-      "vfxC": 0.7,
+      "vfxC": 0.558,
       "vfxD": 0.66,
       "vfxE": 0.8,
       "vfxF": 0.604,
@@ -1924,7 +1924,7 @@
     "windWavelength": 0.4
   },
   "rotation": 0,
-  "ts": 1787573508,
+  "ts": 1787767252,
   "undo": [
     [
       {

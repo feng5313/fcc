@@ -13,9 +13,14 @@
 #include <mutex>
 #include <condition_variable>
 #include <vector>
+#include <memory>
 
 typedef struct mpv_handle mpv_handle;
 typedef struct mpv_render_context mpv_render_context;
+
+#ifdef _WIN32
+class VideoGpuDx11;
+#endif
 
 class VideoPlayer {
 public:
@@ -31,6 +36,10 @@ public:
     bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false);
     bool renderToFBO(unsigned int fbo, int w, int h);
     bool renderToSW(uint8_t* outPixels, int w, int h);
+    /// DX11 GPU 硬解直出：渲染线程把帧写进 D3D11 共享纹理，主线程直接采样。
+    bool gpuInteropActive() const;
+    bool acquireGpuFrame(void** outD3dTex, int* outW, int* outH);
+    void releaseGpuFrame();
     /// #1687 零拷贝路径: 返回渲染线程槽位像素指针(不 memcpy)。
     /// 会把调用方传入的 *outW/*outH 作为目标渲染尺寸存给渲染线程, 但成功时
     /// 写回槽位实际宽高(可能因 SW 自适应缩放更小)。须以返回尺寸上传。
@@ -85,9 +94,11 @@ public:
     /// adjustDemuxer=false：仅改线程优先级（一般应同时缩 demux，避免多槽堆内存）。
     void setStandbyMode(bool standby, bool adjustDemuxer = true);
     bool standbyMode() const { return m_standby; }
-    /// 播放槽切回硬件解码（standby 创建时 hwdec=no；晋升后调用，运行时属性，
-    /// 下一帧起生效。软→硬切换由 mpv 内部在下个关键帧完成，无黑屏）。
+    /// 播放槽切回硬件解码（standby 创建时无 GPU/hwdec=no；晋升后调用）。
     void enableHardwareDecode();
+#ifdef _WIN32
+    void destroyGpuInterop();
+#endif
 
     /// 估算本实例占用（不调用 mpv API，避免与渲染线程死锁）
     size_t estimateMemoryBytes() const;
@@ -237,6 +248,11 @@ private:
     bool m_firstFrameReady = false;
     bool m_videoReconfigured = false;
     bool m_useDx11 = false;
+    bool m_gpuInterop = false;
+    bool m_hwdecLogged = false;
+#ifdef _WIN32
+    std::unique_ptr<VideoGpuDx11> m_gpu;
+#endif
     // 防「被跳过的视频帧后插在另外两个视频之间」：mpv 的渲染上下文在 loadfile 之后
     // 仍可能短暂持有上一文件 B 的解码帧纹理。FILE_LOADED + filename 检查都通过，
     // 但 mpv_render_context_render 返回的 RGBA 实际是 B 的像素 → 渲染线程用 D 的
@@ -353,7 +369,6 @@ private:
     double m_swGapMsSum = 0.0;                     // render间隔(空闲)累计ms
     uint64_t m_swGapCount = 0;
     bool m_swCapHinted = false;                    // 已提示过硬件能力不足(每文件一次)
-    bool m_swStartScaled = false;                  // 本文件已按像素预算设过起始缩放
     int m_swGoodWindows = 0;                       // 连续跟上片源帧率的评估窗数
     std::atomic<bool> m_renderThreadRunning{false};
     std::thread m_renderThread;
@@ -385,6 +400,11 @@ private:
 
     void* m_devEnum = nullptr;   // IMMDeviceEnumerator*
     void* m_devNotify = nullptr; // AudioEndpointNotify*
+
+#ifdef _WIN32
+    bool tryEnableGpuInterop();
+    void applyGpuHwdec();
+#endif
 
     static void* s_getProcAddress(void* ctx, const char* name);
     static void s_updateCallback(void* ctx);

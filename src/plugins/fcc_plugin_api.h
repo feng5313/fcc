@@ -358,6 +358,8 @@ typedef struct FccHostApi {
     // Get current DX11 device and context (for advanced GPU operations)
     // Returns void* pointers to ID3D11Device* and ID3D11DeviceContext*
     void (*get_dx11_device)(void** device, void** context);
+    uint64_t (*dx11_copy_issued)();
+    uint64_t (*dx11_copy_completed)();
 
     // ---- Physics system access ----
     // Enable/disable physics

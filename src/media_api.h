@@ -130,6 +130,24 @@ inline void releaseSWFrame() {
     if (mpv && vh && mpv->release_sw) mpv->release_sw(vh);
 }
 
+inline bool gpuPathActive() {
+    auto* mpv = plugins().mpv();
+    auto* vh = (VideoPluginHandle*)plugins().videoHandle();
+    if (!mpv || !vh || !mpv->gpu_path_active) return false;
+    return mpv->gpu_path_active(vh);
+}
+inline bool acquireGpuFrame(void** outD3dTex, int& w, int& h) {
+    auto* mpv = plugins().mpv();
+    auto* vh = (VideoPluginHandle*)plugins().videoHandle();
+    if (!mpv || !vh || !mpv->acquire_gpu_frame) return false;
+    return mpv->acquire_gpu_frame(vh, outD3dTex, &w, &h);
+}
+inline void releaseGpuFrame() {
+    auto* mpv = plugins().mpv();
+    auto* vh = (VideoPluginHandle*)plugins().videoHandle();
+    if (mpv && vh && mpv->release_gpu_frame) mpv->release_gpu_frame(vh);
+}
+
 /// 复制最新已就绪 SW 帧到 pixels（暂停/已消费后仍可用）。成功时填写 w/h。
 inline bool copyLatestSW(std::vector<uint8_t>& pixels, int& w, int& h) {
     auto* mpv = plugins().mpv();

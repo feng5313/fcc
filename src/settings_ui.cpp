@@ -3281,6 +3281,8 @@ typedef struct FccHostApi {
     void         (*destroy_texture)(unsigned int handle);
     void         (*set_display_texture)(unsigned int handle, int w, int h);
     void         (*get_dx11_device)(void** device, void** context);
+    uint64_t     (*dx11_copy_issued)();
+    uint64_t     (*dx11_copy_completed)();
 
     // ---- v4: Physics system ----
     void         (*physics_set_enabled)(bool enabled);

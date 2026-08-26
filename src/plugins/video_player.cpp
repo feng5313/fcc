@@ -18,6 +18,7 @@ extern void pluginLog(const char* fmt, ...);
 #include <algorithm>
 #include <mutex>
 #include <atomic>
+#include <memory>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -38,8 +39,22 @@ static PROC(APIENTRY* p_wglGetProcAddress)(LPCSTR) = nullptr;
 #pragma comment(lib, "winmm.lib")
 #include <avrt.h>
 #include <psapi.h>
+#include "video_gpu_dx11.h"
+void fccPluginGetDx11Device(void** device, void** context);
 
 namespace {
+
+// DX11 走 mpv SW 渲染(CPU YUV→RGBA)。4K 全屏每帧 ~33MB, 单线程 scaler
+// 无法实时; GPU 负责把 ≤1080p 纹理放大到屏幕。硬顶必须在请求侧和渲染侧都做,
+// 禁止「跟得上再升回 4K」——那正是周期性卡顿的原因。
+static void capSwDims(int& w, int& h) {
+    const int maxW = 1920, maxH = 1080;
+    if (w <= maxW && h <= maxH) return;
+    float s = std::min((float)maxW / (float)std::max(w, 1),
+                       (float)maxH / (float)std::max(h, 1));
+    w = (std::max)(2, (int)(w * s) & ~1);
+    h = (std::max)(2, (int)(h * s) & ~1);
+}
 
 static size_t processWorkingSetBytes() {
     PROCESS_MEMORY_COUNTERS pmc{};
@@ -210,6 +225,7 @@ void VideoPlayer::invalidatePublishedSW() {
     // 作废已发布帧：主线程不得再 blit 上一文件/邻居槽残留 RGBA
     const uint64_t oldEp = m_pathEpoch.load(std::memory_order_acquire);
     m_latestReady.store(-1, std::memory_order_release);
+    m_mainReading.store(-1, std::memory_order_release);
     m_readyEpoch.store(0, std::memory_order_release);
     m_pathEpoch.fetch_add(1, std::memory_order_acq_rel);
     m_frameVersion.store(0, std::memory_order_release);
@@ -248,6 +264,8 @@ void VideoPlayer::renderThreadFunc() {
     } else {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
+    if (m_gpuInterop && m_gpu)
+        m_gpu->makeCurrent();
 #endif
     while (m_renderThreadRunning.load(std::memory_order_relaxed)) {
         if (!m_mpvGl || !m_mpv) {
@@ -274,11 +292,21 @@ void VideoPlayer::renderThreadFunc() {
         static thread_local uint64_t s_rtGateSkipPath = 0, s_rtGateSkipBasename = 0;
         s_rtUpdateCalls++;
         if ((++s_rtBeat % 5000) == 0) {
-            dbgPrint("[视频] 渲染线程心跳: update调用=%llu 帧标志命中=%llu 闸门跳过(loaded=%llu reconfig=%llu path=%llu basename=%llu) ver=%llu\n",
+            int paused = 0;
+            char* hw = m_mpv ? mpv_get_property_string(m_mpv, "hwdec-current") : nullptr;
+            if (m_mpv) mpv_get_property(m_mpv, "pause", MPV_FORMAT_FLAG, &paused);
+            dbgPrint("[视频] 渲染线程心跳: update调用=%llu 帧标志命中=%llu 闸门跳过(loaded=%llu reconfig=%llu path=%llu basename=%llu) ver=%llu fileLoaded=%d reconfig=%d %dx%d pause=%d hwdec=%s\n",
                      (unsigned long long)s_rtUpdateCalls, (unsigned long long)s_rtFrameFlags,
                      (unsigned long long)s_rtGateSkipLoaded, (unsigned long long)s_rtGateSkipReconfig,
                      (unsigned long long)s_rtGateSkipPath, (unsigned long long)s_rtGateSkipBasename,
-                     (unsigned long long)m_frameVersion.load(std::memory_order_relaxed));
+                     (unsigned long long)m_frameVersion.load(std::memory_order_relaxed),
+                     (int)m_fileLoaded, (int)m_videoReconfigured, m_frameW, m_frameH,
+                     paused, hw ? hw : "(none)");
+            videoGpuLog("[视频] 渲染线程心跳: flags=%llu loaded=%d reconfig=%d %dx%d pause=%d hwdec=%s\n",
+                        (unsigned long long)s_rtFrameFlags, (int)m_fileLoaded,
+                        (int)m_videoReconfigured, m_frameW, m_frameH, paused,
+                        hw ? hw : "(none)");
+            if (hw) mpv_free(hw);
         }
 
         // Check if mpv has a new frame to render
@@ -321,6 +349,16 @@ void VideoPlayer::renderThreadFunc() {
 
         int w = m_asyncRenderW.load();
         int h = m_asyncRenderH.load();
+#ifdef _WIN32
+        if (m_gpuInterop) {
+            w = m_frameW;
+            h = m_frameH;
+            if (w <= 0 || h <= 0) {
+                Sleep(1);
+                continue;
+            }
+        } else
+#endif
         if (w <= 0 || h <= 0) {
             // 播放槽：等主线程给出目标尺寸（音乐关轨时保持 0，勿 busy-spin）
             // 预读槽：主线程不会调 renderToSW，用片源尺寸自渲染以锁存 firstFrameReady
@@ -330,26 +368,19 @@ void VideoPlayer::renderThreadFunc() {
             }
             w = m_frameW;
             h = m_frameH;
-            // 限制预读 SW 缓冲，避免双实例各持一份 5K RGBA
+            // 预读槽限制边长，避免双实例各持一份 5K 纹理
             const int maxEdge = 1920;
             if (w > maxEdge || h > maxEdge) {
                 const float s = (float)maxEdge / (float)((w > h) ? w : h);
                 w = (std::max)(1, (int)(w * s));
                 h = (std::max)(1, (int)(h * s));
             }
+#ifdef _WIN32
+        } else if (!m_gpuInterop) {
+#else
         } else {
-            // 大分辨率起步按 ~1080p 像素预算, 跟得上再升回满分辨率。
-            // 避免 4K 全屏先以 33MB/帧卡几秒才被自适应降下来。
-            if (!m_swStartScaled) {
-                m_swStartScaled = true;
-                const int budget = 1920 * 1080;
-                if (w > 0 && h > 0 && w * h > budget) {
-                    float fit = std::sqrt((float)budget / (float)(w * h));
-                    m_swScale = (std::max)(0.35f, (std::min)(1.0f, fit));
-                    dbgPrint("[视频] SW起始缩放 %.0f%% (目标%dx%d, 1080p预算)\n",
-                             m_swScale * 100.0f, w, h);
-                }
-            }
+#endif
+            capSwDims(w, h);
             if (m_swScale < 0.999f) {
                 int sw = (std::max)(2, (int)(w * m_swScale) & ~1);
                 int sh = (std::max)(2, (int)(h * m_swScale) & ~1);
@@ -357,7 +388,6 @@ void VideoPlayer::renderThreadFunc() {
             }
         }
 
-        // Pick a buffer that neither the main thread is reading nor was just written
         int writeIdx = m_renderIdx.load();
         for (int attempt = 0; attempt < 3; attempt++) {
             if (writeIdx == m_mainReading.load() || writeIdx == m_latestReady.load()) {
@@ -366,40 +396,105 @@ void VideoPlayer::renderThreadFunc() {
                 break;
             }
         }
-        // Ensure buffer is large enough
         FrameBuf& fb = m_frames[writeIdx];
-        size_t needSize = (size_t)w * h * 4;
-        if (fb.pixels.size() < needSize)
-            fb.pixels.resize(needSize);
         fb.w = w; fb.h = h;
 
-        // Render into the buffer
-        int swSize[2] = {w, h};
-        const char* swFormat = "rgba";
-        size_t swStride = (size_t)w * 4;
-        mpv_render_param renderParams[] = {
-            {MPV_RENDER_PARAM_SW_SIZE, swSize},
-            {MPV_RENDER_PARAM_SW_FORMAT, (void*)swFormat},
-            {MPV_RENDER_PARAM_SW_STRIDE, &swStride},
-            {MPV_RENDER_PARAM_SW_POINTER, fb.pixels.data()},
-            {MPV_RENDER_PARAM_INVALID, nullptr}
-        };
-        // #1687 诊断: 统计 render_context_render 单帧耗时(含解码回拷+YUV→RGBA缩放)
-        LARGE_INTEGER tR0, tR1, qfreq;
-        QueryPerformanceFrequency(&qfreq);
-        QueryPerformanceCounter(&tR0);
-        mpv_render_context_render(m_mpvGl, renderParams);
-        QueryPerformanceCounter(&tR1);
-        double renderMs = (double)(tR1.QuadPart - tR0.QuadPart) * 1000.0 / (double)qfreq.QuadPart;
-        // #1687 诊断: 累计"两次render之间"的空闲时长 — render外的等待(Sleep/事件/等帧)
-        if (m_swLastRenderT > 0) {
-            double gapMs = tR0.QuadPart * 1000.0 / (double)qfreq.QuadPart - m_swLastRenderT;
-            if (gapMs > 0 && gapMs < 10000) { m_swGapMsSum += gapMs; m_swGapCount++; }
+#ifdef _WIN32
+        if (m_gpuInterop && m_gpu) {
+            m_gpu->tickRetire();
+            if (m_gpu->width() != w || m_gpu->height() != h) {
+                for (int spins = 0; m_mainReading.load(std::memory_order_acquire) >= 0 && spins < 50; ++spins)
+                    Sleep(1);
+                if (!m_gpu->ensureSize(w, h)) {
+                    Sleep(16);
+                    continue;
+                }
+            }
+            if (!m_gpu->begin(writeIdx)) {
+                Sleep(16);
+                continue;
+            }
+            unsigned targetFbo = m_gpu->drawFbo();
+            if (!targetFbo)
+                targetFbo = m_gpu->fbo(writeIdx);
+            mpv_opengl_fbo mpvFbo;
+            mpvFbo.fbo = (int)targetFbo;
+            mpvFbo.w = w;
+            mpvFbo.h = h;
+            mpvFbo.internal_format = 0;
+            int flipY = 0;
+            int blockFlag = 0;
+            mpv_render_param renderParams[] = {
+                {MPV_RENDER_PARAM_OPENGL_FBO, &mpvFbo},
+                {MPV_RENDER_PARAM_FLIP_Y, &flipY},
+                {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag},
+                {MPV_RENDER_PARAM_INVALID, nullptr}
+            };
+            LARGE_INTEGER tR0, tR1, qfreq;
+            QueryPerformanceFrequency(&qfreq);
+            QueryPerformanceCounter(&tR0);
+            mpv_render_context_render(m_mpvGl, renderParams);
+            bool gpuOk = m_gpu->end(writeIdx);
+            QueryPerformanceCounter(&tR1);
+            double renderMs = (double)(tR1.QuadPart - tR0.QuadPart) * 1000.0 / (double)qfreq.QuadPart;
+            m_swRenderMsSum += renderMs;
+            m_swRenderCount++;
+            mpv_render_context_report_swap(m_mpvGl);
+            fb.pixels.clear();
+            if (!gpuOk) {
+                Sleep(16);
+                continue;
+            }
+            static DWORD s_hwLogT = 0;
+            DWORD nowHw = GetTickCount();
+            if (!m_hwdecLogged || (nowHw - s_hwLogT) >= 2000) {
+                m_hwdecLogged = true;
+                s_hwLogT = nowHw;
+                char* hw = mpv_get_property_string(m_mpv, "hwdec-current");
+                char* rot = mpv_get_property_string(m_mpv, "video-rotate");
+                dbgPrint("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
+                         renderMs, w, h, hw ? hw : "(none)", rot ? rot : "?",
+                         m_gpu->interopName());
+                pluginLog("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
+                          renderMs, w, h, hw ? hw : "(none)", rot ? rot : "?",
+                          m_gpu->interopName());
+                videoGpuLog("[视频] GPU硬解 render=%.2fms %dx%d hwdec-current=%s rotate=%s interop=%s\n",
+                            renderMs, w, h, hw ? hw : "(none)", rot ? rot : "?",
+                            m_gpu->interopName());
+                if (hw) mpv_free(hw);
+                if (rot) mpv_free(rot);
+            }
+        } else
+#endif
+        {
+            size_t needSize = (size_t)w * h * 4;
+            if (fb.pixels.size() < needSize)
+                fb.pixels.resize(needSize);
+            int swSize[2] = {w, h};
+            const char* swFormat = "rgba";
+            size_t swStride = (size_t)w * 4;
+            mpv_render_param renderParams[] = {
+                {MPV_RENDER_PARAM_SW_SIZE, swSize},
+                {MPV_RENDER_PARAM_SW_FORMAT, (void*)swFormat},
+                {MPV_RENDER_PARAM_SW_STRIDE, &swStride},
+                {MPV_RENDER_PARAM_SW_POINTER, fb.pixels.data()},
+                {MPV_RENDER_PARAM_INVALID, nullptr}
+            };
+            LARGE_INTEGER tR0, tR1, qfreq;
+            QueryPerformanceFrequency(&qfreq);
+            QueryPerformanceCounter(&tR0);
+            mpv_render_context_render(m_mpvGl, renderParams);
+            QueryPerformanceCounter(&tR1);
+            double renderMs = (double)(tR1.QuadPart - tR0.QuadPart) * 1000.0 / (double)qfreq.QuadPart;
+            if (m_swLastRenderT > 0) {
+                double gapMs = tR0.QuadPart * 1000.0 / (double)qfreq.QuadPart - m_swLastRenderT;
+                if (gapMs > 0 && gapMs < 10000) { m_swGapMsSum += gapMs; m_swGapCount++; }
+            }
+            m_swLastRenderT = tR1.QuadPart * 1000.0 / (double)qfreq.QuadPart;
+            m_swRenderMsSum += renderMs;
+            m_swRenderCount++;
+            mpv_render_context_report_swap(m_mpvGl);
         }
-        m_swLastRenderT = tR1.QuadPart * 1000.0 / (double)qfreq.QuadPart;
-        m_swRenderMsSum += renderMs;
-        m_swRenderCount++;
-        mpv_render_context_report_swap(m_mpvGl);
 
         // Belt-and-suspenders：即便 processMpvEvents 已加路径校验，仍要在 publish 前
         // 再确认一次本帧属于当前路径。mpv 异步管道里仍可能夹杂上一文件的解码状态，
@@ -452,14 +547,24 @@ void VideoPlayer::renderThreadFunc() {
         m_frameVersion.fetch_add(1, std::memory_order_release);
         m_firstFrameReady = true;
         m_fileChanged = false;
+#ifdef _WIN32
+        if (m_gpuInterop) {
+            static int s_pub = 0;
+            static DWORD s_t0 = 0;
+            if (!s_t0) s_t0 = GetTickCount();
+            s_pub++;
+            DWORD now = GetTickCount();
+            if (now - s_t0 >= 1000) {
+                videoGpuLog("[视频] GPU路径: 1s 发布=%d\n", s_pub);
+                s_pub = 0;
+                s_t0 = now;
+            }
+        }
+#endif
 
-        // ===== #1687 SW渲染发布率自适应降分辨率 =====
-        // d3d11va-copy + SW 渲染的每帧成本正比于像素数; 发布率 < 视频帧率时
-        // A-V 延迟单调增长(实测4K HEVC在i5-8365U上~18fps发布 vs 29.97需求)。
-        // 策略: 每2s评估一次发布率, 不足则把渲染分辨率缩至 0.75x(累计),
-        // 直到发布率达标或达到下限(0.5x)。视频暂停/恢复会重置。
-        // container-fps 直接向 mpv 查询(渲染线程独占 mpv 调用, 无锁竞争),
-        // 比事件回调可靠(事件可能在 promote/切换时丢失)。
+#ifdef _WIN32
+        if (!m_gpuInterop)
+#endif
         {
             double nowT = (double)GetTickCount64() / 1000.0;
             if (!m_swRateArmed) {
@@ -504,8 +609,7 @@ void VideoPlayer::renderThreadFunc() {
                                  m_swScale * 100.0f, rate, cfps);
                     }
                 } else if (rate >= cfps * 0.97 && m_swScale < 1.0f) {
-                    // 跟得上才升档。原先 1.35× 阈值在 video-sync=audio 下几乎不可达
-                    // (发布率被锁在片源帧率), 1080p预算起步后永远回不到满分辨率。
+                    // 只从降级档回升到 1080p 硬顶内的 100%, 绝不升回 4K SW
                     if (++m_swGoodWindows >= 2) {
                         m_swGoodWindows = 0;
                         m_swScale = std::min(1.0f, m_swScale / 0.85f);
@@ -520,6 +624,8 @@ void VideoPlayer::renderThreadFunc() {
         }
     }
 #ifdef _WIN32
+    if (m_gpu)
+        m_gpu->unbind();
     if (mmcss)
         AvRevertMmThreadCharacteristics(mmcss);
 #endif
@@ -591,18 +697,120 @@ void VideoPlayer::setStandbyMode(bool standby, bool adjustDemuxer) {
     }
 }
 
+#ifdef _WIN32
+void VideoPlayer::applyGpuHwdec() {
+    if (!m_mpv || !m_gpu) return;
+    // 零拷贝 nvdec/d3d11va 会与主机 D3D / NV lock 抢设备。copy 回 GL 再共享。
+    mpv_set_property_string(m_mpv, "hwdec", "nvdec-copy,d3d11va-copy");
+    mpv_set_property_string(m_mpv, "gpu-api", "opengl");
+}
+
+bool VideoPlayer::tryEnableGpuInterop() {
+    if (m_gpuInterop || !m_useDx11 || !m_mpv) return false;
+    if (getenv("FCC_FORCE_SWRENDER") || getenv("FCC_FORCE_SWDEC")) return false;
+    void* d3dDev = nullptr;
+    fccPluginGetDx11Device(&d3dDev, nullptr);
+    auto gpu = std::make_unique<VideoGpuDx11>();
+    if (!gpu->create(d3dDev)) return false;
+    gpu->makeCurrent();
+    if (m_mpvGl) {
+        mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+        mpv_render_context_free(m_mpvGl);
+        m_mpvGl = nullptr;
+    }
+    mpv_opengl_init_params glInit = { VideoPlayer::s_getProcAddress, nullptr };
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_OPENGL},
+        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit},
+        {MPV_RENDER_PARAM_INVALID, nullptr}
+    };
+    int err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
+    if (err < 0) {
+        videoGpuLog("[视频] GPU路径: 晋升后 OpenGL render 失败: %s\n", mpv_error_string(err));
+        gpu->destroy();
+        mpv_render_param sw[] = {
+            {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        mpv_render_context_create(&m_mpvGl, m_mpv, sw);
+        if (m_mpvGl)
+            mpv_render_context_set_update_callback(m_mpvGl, s_updateCallback, this);
+        return false;
+    }
+    m_gpu = std::move(gpu);
+    m_gpuInterop = true;
+    m_gpu->unbind();
+    mpv_render_context_set_update_callback(m_mpvGl, s_updateCallback, this);
+    int blockFlag = 0;
+    mpv_render_param blockParam = { MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag };
+    mpv_render_context_set_parameter(m_mpvGl, blockParam);
+    applyGpuHwdec();
+    if (m_fileLoaded && m_mpv && !m_currentPath.empty()) {
+        // 预读槽用 SW render context 加载；换成 GL 后 vo 不再发 UPDATE_FRAME，
+        // 4K 大文件会一直黑屏。replace 让硬解+GL vo 重新初始化。
+        m_pendingPause = false;
+        m_pendingPauseCmd.store(0, std::memory_order_release);
+        m_paused = false;
+        m_fileLoaded = false;
+        m_videoReconfigured = false;
+        m_sawFirstReconfigAfterLoad.store(false, std::memory_order_release);
+        m_hwdecLogged = false;
+        std::string p = m_currentPath;
+        const char* args[] = {"loadfile", p.c_str(), "replace", nullptr};
+        int r = mpv_command_async(m_mpv, 0, args);
+        videoGpuLog("[视频] GPU路径: 已有文件，replace 到 GL vo ret=%d\n", r);
+    }
+    videoGpuLog("[视频] GPU路径: 晋升后已切换 OpenGL 硬解 (%s)\n", m_gpu->interopName());
+    return true;
+}
+
+void VideoPlayer::destroyGpuInterop() {
+    if (!m_gpu && !m_gpuInterop) return;
+    if (m_gpu) m_gpu->makeCurrent();
+    if (m_mpvGl) {
+        mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
+        mpv_render_context_free(m_mpvGl);
+        m_mpvGl = nullptr;
+    }
+    if (m_gpu) {
+        m_gpu->destroy();
+        m_gpu.reset();
+    }
+    m_gpuInterop = false;
+    if (!m_mpv) return;
+    mpv_set_property_string(m_mpv, "hwdec", "no");
+    mpv_render_param sw[] = {
+        {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
+        {MPV_RENDER_PARAM_INVALID, nullptr}
+    };
+    mpv_render_context_create(&m_mpvGl, m_mpv, sw);
+    if (m_mpvGl) {
+        mpv_render_context_set_update_callback(m_mpvGl, s_updateCallback, this);
+        int blockFlag = 0;
+        mpv_render_param blockParam = { MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag };
+        mpv_render_context_set_parameter(m_mpvGl, blockParam);
+    }
+    videoGpuLog("[视频] GPU路径: 已关闭 GPU 互操作（降级为 SW）\n");
+}
+#endif
+
 void VideoPlayer::enableHardwareDecode() {
     if (!m_mpv || !m_useDx11) return; // GL 后端 init 时已 auto-safe，无需切换
-    // #7531: AV1保持软解dav1d — auto-copy会选av1-d3d11va-copy(DXVA AV1),
-    // 本机RTX 4090D实测该路径晋升后渲染停摆(首帧后无帧, PotPlayer的
-    // dav1d正常); dav1d多线程软解1073fps远超50fps播放需求
+#ifdef _WIN32
+    if (!m_gpuInterop)
+        tryEnableGpuInterop();
+    if (m_gpuInterop) {
+        applyGpuHwdec();
+        return;
+    }
+#endif
+    // SW 回退: #7531 AV1 + d3d11va-copy 会停摆，排除 av1 走 dav1d
     const char* vcodec = mpv_get_property_string(m_mpv, "video-codec");
     if (vcodec && strstr(vcodec, "av1")) {
         mpv_free((void*)vcodec);
-        return; // 保持当前软解
+        return;
     }
     if (vcodec) mpv_free((void*)vcodec);
-    // 运行时属性：软解→硬解在下一个关键帧生效，不中断播放
     mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
 }
 
@@ -617,27 +825,38 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     if (!m_mpv) { dbgPrint("[视频] mpv_create 失败\n"); return false; }
 
     mpv_set_option_string(m_mpv, "vo", "libmpv");
+#ifdef _WIN32
+    if (getenv("FCC_FORCE_SWRENDER"))
+        dbgPrint("[视频] FCC_FORCE_SWRENDER=1: 强制 SW 渲染对照\n");
+    // GPU 延迟到 enableHardwareDecode：预读槽/空闲槽禁止 OpenDevice，
+    // 否则晋升时第二套 NV 设备会把 lock 楔死。
+#endif
     if (useDx11) {
-        // DX11 backend: SW rendering, use hardware decoding with copy-back
         if (standby) {
-            // 预读槽禁用硬解：首帧 SW 解码足够快，且零 NVDEC 会话 / 零 VRAM
-            // 解码面占用。多个待命实例持 hwdec=auto-copy 会与主播放器争抢
-            // 有限 NVDEC 会话并累积 VRAM 面（显存紧张时引发 WDDM 逐出抖动）。
             mpv_set_option_string(m_mpv, "hwdec", "no");
+        } else if (getenv("FCC_FORCE_SWDEC")) {
+            mpv_set_option_string(m_mpv, "hwdec", "no");
+            dbgPrint("[视频] FCC_FORCE_SWDEC=1: 强制软解对照模式\n");
+        } else if (m_gpuInterop) {
+            mpv_set_option_string(m_mpv, "hwdec", "nvdec-copy,d3d11va-copy");
+            mpv_set_option_string(m_mpv, "gpu-api", "opengl");
         } else {
-            // #7531: auto-copy对AV1会选av1-d3d11va-copy(DXVA AV1), 本机实测
-            // 该路径渲染停摆 — hwdec-codec排除av1保持dav1d软解(1073fps足够)
-            // #1687: FCC_FORCE_SWDEC=1 对照实验 — 强制软解, 定位 d3d11va-copy
-            // 回拷瓶颈 vs 解码器本身性能
-            if (getenv("FCC_FORCE_SWDEC")) {
-                mpv_set_option_string(m_mpv, "hwdec", "no");
-                dbgPrint("[视频] FCC_FORCE_SWDEC=1: 强制软解对照模式\n");
-            } else {
-                mpv_set_option_string(m_mpv, "hwdec", "auto-copy");
-                mpv_set_option_string(m_mpv, "hwdec-codec", "no,av1");
-            }
+            mpv_set_option_string(m_mpv, "hwdec", "auto-copy");
+            mpv_set_option_string(m_mpv, "hwdec-codec", "no,av1");
         }
         mpv_set_option_string(m_mpv, "vd-lavc-threads", standby ? "2" : "8");
+        if (!m_gpuInterop) {
+            mpv_set_option_string(m_mpv, "sw-fast", "yes");
+            mpv_set_option_string(m_mpv, "dither", "no");
+            mpv_set_option_string(m_mpv, "correct-downscaling", "no");
+            mpv_set_option_string(m_mpv, "linear-downscaling", "no");
+            mpv_set_option_string(m_mpv, "sigmoid-upscaling", "no");
+            mpv_set_option_string(m_mpv, "deband", "no");
+            mpv_set_option_string(m_mpv, "scale", "bilinear");
+            mpv_set_option_string(m_mpv, "dscale", "bilinear");
+            mpv_set_option_string(m_mpv, "cscale", "bilinear");
+            mpv_set_option_string(m_mpv, "framedrop", "vo");
+        }
     } else {
         // OpenGL backend: hardware decoding via GL interop
         mpv_set_option_string(m_mpv, "hwdec", "auto-safe");
@@ -705,21 +924,48 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
         dbgPrint("[视频] mpv_initialize 失败: %s\n", mpv_error_string(err));
         mpv_destroy(m_mpv);
         m_mpv = nullptr;
+#ifdef _WIN32
+        if (m_gpu) {
+            m_gpu->destroy();
+            m_gpu.reset();
+            m_gpuInterop = false;
+        }
+#endif
         return false;
     }
     // 与官方 lua 一致：initialize 后再确认一次（部分构建对 init 前 option 不生效）
     mpv_set_property_string(m_mpv, "options/audio-fallback-to-null", "yes");
 
     // Create render context based on backend
-    if (useDx11) {
-        // DX11: software render context
+#ifdef _WIN32
+    if (useDx11 && m_gpuInterop && m_gpu) {
+        mpv_opengl_init_params glInit = { VideoPlayer::s_getProcAddress, nullptr };
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_OPENGL},
+            {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit},
+            {MPV_RENDER_PARAM_INVALID, nullptr}
+        };
+        err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
+        if (err < 0) {
+            dbgPrint("[视频] GPU OpenGL render_context_create 失败: %s，回退 SW\n",
+                     mpv_error_string(err));
+            m_gpu->destroy();
+            m_gpu.reset();
+            m_gpuInterop = false;
+            mpv_set_property_string(m_mpv, "hwdec", "auto-copy");
+            mpv_set_property_string(m_mpv, "hwdec-codec", "no,av1");
+        } else {
+            m_gpu->unbind();
+        }
+    }
+#endif
+    if (useDx11 && !m_mpvGl) {
         mpv_render_param params[] = {
             {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_SW},
             {MPV_RENDER_PARAM_INVALID, nullptr}
         };
         err = mpv_render_context_create(&m_mpvGl, m_mpv, params);
-    } else {
-        // OpenGL: GL render context
+    } else if (!useDx11) {
         mpv_opengl_init_params glInit = { VideoPlayer::s_getProcAddress, nullptr };
         mpv_render_param params[] = {
             {MPV_RENDER_PARAM_API_TYPE, (void*)MPV_RENDER_API_TYPE_OPENGL},
@@ -730,6 +976,13 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     }
     if (err < 0) {
         dbgPrint("[视频] render_context_create 失败: %s (useDx11=%d)\n", mpv_error_string(err), useDx11);
+#ifdef _WIN32
+        if (m_gpu) {
+            m_gpu->destroy();
+            m_gpu.reset();
+            m_gpuInterop = false;
+        }
+#endif
         mpv_terminate_destroy(m_mpv);
         m_mpv = nullptr;
         return false;
@@ -755,6 +1008,8 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     mpv_observe_property(m_mpv, 3, "speed", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, 4, "width", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 5, "height", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, 11, "video-params/w", MPV_FORMAT_INT64);
+    mpv_observe_property(m_mpv, 12, "video-params/h", MPV_FORMAT_INT64);
     mpv_observe_property(m_mpv, 6, "aid", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, 7, "eof-reached", MPV_FORMAT_FLAG);
     // 设备列表变化 + 当前 AO：声卡恢复时触发 ao-reload（load-scripts=no，不能靠 lua）
@@ -762,6 +1017,7 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     mpv_observe_property(m_mpv, 9, "current-ao", MPV_FORMAT_STRING);
     // #1687: 容器帧率 — SW渲染分辨率自适应降级用(发布率<视频帧率时缩渲染尺寸)
     mpv_observe_property(m_mpv, 10, "container-fps", MPV_FORMAT_DOUBLE);
+    mpv_request_log_messages(m_mpv, "warn");
 
     // Start async render thread for SW (DX11) path
     if (useDx11) {
@@ -851,11 +1107,22 @@ void VideoPlayer::shutdown() {
     {
         std::lock_guard<std::mutex> gate(m_mpvGate);
         stopRenderThread();
+#ifdef _WIN32
+        if (m_gpu && m_gpuInterop)
+            m_gpu->makeCurrent();
+#endif
         if (m_mpvGl) {
             mpv_render_context_set_update_callback(m_mpvGl, nullptr, nullptr);
             mpv_render_context_free(m_mpvGl);
             m_mpvGl = nullptr;
         }
+#ifdef _WIN32
+        if (m_gpu) {
+            m_gpu->destroy();
+            m_gpu.reset();
+            m_gpuInterop = false;
+        }
+#endif
         if (m_mpv) {
             mpv_terminate_destroy(m_mpv);
             m_mpv = nullptr;
@@ -1097,8 +1364,10 @@ bool VideoPlayer::loadFile(const std::string& path, double startTime, bool start
     m_swGapMsSum = 0.0;
     m_swGapCount = 0;
     m_swCapHinted = false;
-    m_swStartScaled = false;
     m_swGoodWindows = 0;
+#ifdef _WIN32
+    m_hwdecLogged = false;
+#endif
     m_containerFps.store(0.0, std::memory_order_relaxed);
     // currentPath 必须在 gate 内写入：否则与 stop() 并发时会被清掉，留下「已加载但 path 空」
     m_currentPath = path;
@@ -1178,6 +1447,11 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             // mpv notification：reply_userdata 恒为 0（client.h L122-125）。
             // 不在此推进任何状态：FILE_LOADED 是真正可渲染的判定点。
         }
+        else if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
+            auto* msg = (mpv_event_log_message*)event->data;
+            if (msg && msg->text && msg->log_level <= MPV_LOG_LEVEL_WARN)
+                videoGpuLog("[mpv] %s: %s", msg->prefix ? msg->prefix : "?", msg->text);
+        }
         else if (event->event_id == MPV_EVENT_END_FILE) {
             // 文件结束（含 keep-open 进入暂停后的 stop/replace）。仅诊断日志；
             // 不在此清理 fileLoaded 等：keep-open=yes 时本事件不是「真正卸载文件」，
@@ -1249,6 +1523,9 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
                 self->m_loadedPath == self->m_currentPath) {
                 videoReconfigured = true;
                 self->m_sawFirstReconfigAfterLoad.store(true, std::memory_order_release);
+#ifdef _WIN32
+                if (self->m_gpu) self->m_gpu->noteSeek();
+#endif
             }
         }
         else if (event->event_id == MPV_EVENT_AUDIO_RECONFIG) {
@@ -1286,6 +1563,14 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             }
             else if (strcmp(prop->name, "height") == 0 && prop->format == MPV_FORMAT_INT64) {
                 frameH = (int)*(int64_t*)prop->data;
+            }
+            else if (strcmp(prop->name, "video-params/w") == 0 && prop->format == MPV_FORMAT_INT64) {
+                int nw = (int)*(int64_t*)prop->data;
+                if (nw > 0) { frameW = nw; hasVideo = true; }
+            }
+            else if (strcmp(prop->name, "video-params/h") == 0 && prop->format == MPV_FORMAT_INT64) {
+                int nh = (int)*(int64_t*)prop->data;
+                if (nh > 0) frameH = nh;
             }
             else if (strcmp(prop->name, "aid") == 0 && prop->format == MPV_FORMAT_FLAG)
                 hasAudio = *(int*)prop->data;
@@ -1438,6 +1723,51 @@ bool VideoPlayer::acquireNewSWFrame(const uint8_t** outPixels, int* outW, int* o
 
 void VideoPlayer::releaseSWFrame() {
     m_mainReading.store(-1, std::memory_order_release);
+    m_consumedVersion.store(m_frameVersion.load(std::memory_order_acquire),
+                            std::memory_order_release);
+}
+
+bool VideoPlayer::gpuInteropActive() const {
+#ifdef _WIN32
+    return m_gpuInterop && m_gpu && m_gpu->ready();
+#else
+    return false;
+#endif
+}
+
+bool VideoPlayer::acquireGpuFrame(void** outD3dTex, int* outW, int* outH) {
+#ifdef _WIN32
+    if (!outD3dTex || !outW || !outH) return false;
+    if (!m_gpuInterop || !m_gpu || !m_gpu->ready()) return false;
+
+    int readyIdx = m_latestReady.load(std::memory_order_acquire);
+    if (readyIdx < 0 || readyIdx > 2) return false;
+    const uint64_t pathEp = m_pathEpoch.load(std::memory_order_acquire);
+    const uint64_t readyEp = m_readyEpoch.load(std::memory_order_acquire);
+    if (readyEp == 0 || readyEp != pathEp) return false;
+    FrameBuf& fb = m_frames[readyIdx];
+    if (fb.w <= 0 || fb.h <= 0) return false;
+    if (fb.path.empty() || fb.path != m_currentPath) return false;
+    void* tex = m_gpu->d3dTex(readyIdx);
+    if (!tex) return false;
+    uint64_t curVer = m_frameVersion.load(std::memory_order_acquire);
+    uint64_t consumedVer = m_consumedVersion.load(std::memory_order_relaxed);
+    if (curVer == consumedVer) return false;
+
+    m_mainReading.store(readyIdx, std::memory_order_relaxed);
+    *outD3dTex = tex;
+    *outW = fb.w;
+    *outH = fb.h;
+    return true;
+#else
+    (void)outD3dTex; (void)outW; (void)outH;
+    return false;
+#endif
+}
+
+void VideoPlayer::releaseGpuFrame() {
+    // 只标记已消费。槽位钉在 m_mainReading，直到下次 acquire 换槽，
+    // 主线程整帧都可以直接采样这块共享纹理，不必 CopyResource。
     m_consumedVersion.store(m_frameVersion.load(std::memory_order_acquire),
                             std::memory_order_release);
 }
