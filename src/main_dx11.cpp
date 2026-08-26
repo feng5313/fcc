@@ -6264,10 +6264,12 @@ editorSkipRender:
       // vsync=false + maxFps=200: 无限制
       {
         int fpsCap = g_config.maxFps;
-        // 视频解码与超高 UI 帧抢 CPU/GPU 时锁 60。音乐封面走布料/粒子, 不锁。
-        if ((g_viewer.isVideo || g_viewer.isAnimatedGif) &&
-            (fpsCap <= 0 || fpsCap > 60))
-          fpsCap = 60;
+        // #1692: 移除视频/动图强制锁60 — 提交3e04ba4374曾因「解码与UI帧抢CPU/GPU」
+        // 无条件 fpsCap=60, 导致信息栏帧率恒显60FPS且覆盖用户fpsMode(180/无限/vsync)。
+        // 锁帧前提已失效: 视频帧消费路径全部版本门控(acquireGpuFrame/acquireNewSWFrame/
+        // renderToSW 先比对 m_frameVersion==m_consumedVersion, 无新帧快速返回false,
+        // 不做重活), UI帧率提高不放大解码/渲染成本; 弱机场景由 #1687 swScale 自适应
+        // 降分辨率兜底。音乐封面走布料/粒子本就不锁。帧率上限回归 fpsMode 用户设置。
 #ifdef _WIN32
         if (desktopWallpaperIsActive()) {
           if (fpsCap <= 0 || fpsCap >= 200 || fpsCap > 120)
