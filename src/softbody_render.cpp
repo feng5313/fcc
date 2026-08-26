@@ -1074,13 +1074,24 @@ void updateSoftBody(float dt) {
   windScaleX += breezeOnlyX;
   windScaleY += breezeOnlyY;
 
-  // 微风分量单独导出给粒子 (声浪走 getDirectWindForce / getClothWindForce)
   s_breezeForceX = breezeOnlyX;
   s_breezeForceY = breezeOnlyY;
 
+  // #1691 微风探针(--debug 日志): 每秒输出运行时开关vs设置开关 + 风力状态
+  // (验证 physics_set_wind 等外部写入 g_config.windEnabled 后运行时同步)
+  {
+    static double s_lastWindProbe = -1.0;
+    double nowT = platformGetTime();
+    if (nowT - s_lastWindProbe >= 1.0) {
+      s_lastWindProbe = nowT;
+      dbgPrint("[微风#1691] runtime=%d cfg=%d active=%d fx=%.6f fy=%.6f\n",
+               (int)s_windRuntimeEnabled, (int)g_config.windEnabled,
+               (int)s_windActive, s_breezeForceX, s_breezeForceY);
+    }
+  }
+
   if (rebuildTriggered)
     return;
-  // sbEnabled只控制布料, 不影响全图布料 — 不在这里return
 
   auto &v = g_viewer;
 
@@ -1449,6 +1460,16 @@ bool toggleWind() {
     s_windActive = false;
   }
   return s_windRuntimeEnabled;
+}
+
+// #1691: 直接设置微风运行时开关 (设置方已写 g_config.windEnabled 的场景)
+// 修复: 插件API physics.set_wind 只写 g_config, 运行时 s_windRuntimeEnabled
+// 不同步 → 微风开关对插件完全无效 (与声浪面板关闭参数不同源同类问题)。
+// 与 toggleWind 一致: 重新启用时重置触发定时器。
+void setWindEnabled(bool enabled) {
+  if (s_windRuntimeEnabled == enabled) return;
+  if (enabled) toggleWind();           // 关→开: 走toggle重置定时器
+  else s_windRuntimeEnabled = false;   // 开→关: 直接关(当前微风自然衰减)
 }
 
 bool isWindEnabled() { return s_windRuntimeEnabled; }

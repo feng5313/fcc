@@ -96,6 +96,10 @@ void clearGPUInteraction();
 /// 微风开关切换 (W键调用, 返回切换后状态)
 bool toggleWind();
 
+/// #1691: 直接设置微风运行时开关 (调用方已写 g_config.windEnabled 的场景,
+/// 如插件API physics.set_wind — 修复只写config运行时不同步导致开关无效)
+void setWindEnabled(bool enabled);
+
 /// 获取微风运行时开关状态
 bool isWindEnabled();
 

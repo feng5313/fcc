@@ -2161,6 +2161,8 @@ static void cb_physics_reset() {
 }
 static void cb_physics_set_wind(bool enabled, float force, float direction, float duration) {
     g_config.windEnabled = enabled;
+    // #1691: 同步运行时开关 — 修复只写config导致插件设置微风开关无效
+    setWindEnabled(enabled);
     if (force > 0) { g_config.windForceMin = force; g_config.windForceMax = force; }
     if (direction >= 0) g_config.windDirection = direction;
     if (duration > 0) g_config.windDuration = duration;
