@@ -72,6 +72,12 @@ void dx11Shutdown();
 /// 开始一帧：设置 RTV + viewport
 void dx11BeginFrame();
 
+/// #1687: 本帧是否旁路MSAA(特效全禁时 BeginFrame 采样 aq::msaaOff())。
+/// 帧内所有 RTV 选择/resolve 必须统一用此值, 避免模式切换竞态花屏。
+/// bypass 时 msaaTex 是陈旧内容(本帧未写入), 任何 resolve-from-msaaTex
+/// 路径(hold capture/readback/captureBackground/cursor)都必须跳过。
+bool dx11MsaaBypass();
+
 /// 清屏（预乘 Alpha：颜色 * alpha）
 void dx11Clear(float r, float g, float b, float a);
 

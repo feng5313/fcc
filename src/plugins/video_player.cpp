@@ -235,11 +235,15 @@ void VideoPlayer::invalidatePublishedSW() {
 
 void VideoPlayer::renderThreadFunc() {
 #ifdef _WIN32
-    // 播放槽：最高优先级 + MMCSS Pro Audio；预读槽用普通优先级，避免双实例互抢
+    // #1687: 播放槽渲染线程不再用 TIME_CRITICAL。4K HEVC 实测(见 SW诊断日志):
+    // 发布率仅5-6fps、单帧render 42-72ms、总CPU仅70%(解码线程被饿死)——
+    // TIME_CRITICAL 抢占 mpv 内部解码线程(Normal 优先级), 解码管线跟不上,
+    // render 内部等帧阻塞, 形成"渲染线程空转烧CPU+解码饥饿"死锁。
+    // 降为 HIGHEST(可被解码让路, 仍高于UI) + MMCSS Pro Audio(高QoS带宽)。
     DWORD mmcssTask = 0;
     HANDLE mmcss = nullptr;
     if (!m_standby) {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &mmcssTask);
     } else {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -262,13 +266,24 @@ void VideoPlayer::renderThreadFunc() {
             m_frameW, m_frameH, m_hasVideo, m_hasAudio, m_paused, m_eofReached,
             m_loop);
 
-        // 周期性刷新内存估算缓存（仅本线程碰 mpv）
-        static thread_local int s_memTick = 0;
-        if ((++s_memTick % 30) == 0)
-            refreshMemoryEstimateFromMpv();
+        // #1687 诊断: 渲染线程心跳(每~5s), 打印各闸门状态与UPDATE_FRAME命中统计,
+        // 定位「发布率日志从未出现」时线程究竟停在哪个 continue 分支
+        static thread_local int s_rtBeat = 0;
+        static thread_local uint64_t s_rtFrameFlags = 0, s_rtUpdateCalls = 0;
+        static thread_local uint64_t s_rtGateSkipLoaded = 0, s_rtGateSkipReconfig = 0;
+        static thread_local uint64_t s_rtGateSkipPath = 0, s_rtGateSkipBasename = 0;
+        s_rtUpdateCalls++;
+        if ((++s_rtBeat % 5000) == 0) {
+            dbgPrint("[视频] 渲染线程心跳: update调用=%llu 帧标志命中=%llu 闸门跳过(loaded=%llu reconfig=%llu path=%llu basename=%llu) ver=%llu\n",
+                     (unsigned long long)s_rtUpdateCalls, (unsigned long long)s_rtFrameFlags,
+                     (unsigned long long)s_rtGateSkipLoaded, (unsigned long long)s_rtGateSkipReconfig,
+                     (unsigned long long)s_rtGateSkipPath, (unsigned long long)s_rtGateSkipBasename,
+                     (unsigned long long)m_frameVersion.load(std::memory_order_relaxed));
+        }
 
         // Check if mpv has a new frame to render
         uint64_t flags = mpv_render_context_update(m_mpvGl);
+        if (flags & MPV_RENDER_UPDATE_FRAME) s_rtFrameFlags++;
         if (!(flags & MPV_RENDER_UPDATE_FRAME)) {
             // Even without a new frame, we need to poll events periodically.
             // mpv_wait_event(0) is non-blocking; Sleep(1) prevents busy-loop.
@@ -278,17 +293,19 @@ void VideoPlayer::renderThreadFunc() {
 
         if (!m_fileLoaded || m_frameW <= 0 || m_frameH <= 0 || !m_videoReconfigured) {
             // UPDATE_FRAME 已置位但尚未可渲染：休眠，避免音乐关视频轨时空转抢 CPU
+            s_rtGateSkipLoaded++;
             Sleep(1);
             continue;
         }
 
         // 关键硬门：必须等到「本 loadFile 之后」的首个 VIDEO_RECONFIG 才允许渲染。
-        // 否则 mpv 渲染上下文仍可能持上一文件 B 的解码帧纹理，render_context_render
+        // 否则 mpv渲染上下文仍可能持上一文件 B 的解码帧纹理，render_context_render
         // 会把 B 像素写入我们的缓冲——这正是「跳过的视频帧后来插在另外两个视频之间」
         // 的根因。m_sawFirstReconfigAfterLoad 在 loadFile 中被清零，仅由本线程在收到
         // VIDEO_RECONFIG 时置位。由于 loadFile 在 loadfile 之前 stopRenderThread +
         // 排空事件队列，B 的 teardown reconfig 不可能进入新渲染线程。
         if (!m_sawFirstReconfigAfterLoad.load(std::memory_order_acquire)) {
+            s_rtGateSkipReconfig++;
             Sleep(1);
             continue;
         }
@@ -320,6 +337,12 @@ void VideoPlayer::renderThreadFunc() {
                 w = (std::max)(1, (int)(w * s));
                 h = (std::max)(1, (int)(h * s));
             }
+        } else if (m_swScale < 0.999f) {
+            // #1687 发布率不足时降低SW渲染分辨率(视频纹理放大显示, 4K片源
+            // 在弱机上宁可降清晰度也要保帧率 — mpv线性缩放质量足够)
+            int sw = (std::max)(2, (int)(w * m_swScale) & ~1);
+            int sh = (std::max)(2, (int)(h * m_swScale) & ~1);
+            w = sw; h = sh;
         }
 
         // Pick a buffer that neither the main thread is reading nor was just written
@@ -349,7 +372,21 @@ void VideoPlayer::renderThreadFunc() {
             {MPV_RENDER_PARAM_SW_POINTER, fb.pixels.data()},
             {MPV_RENDER_PARAM_INVALID, nullptr}
         };
+        // #1687 诊断: 统计 render_context_render 单帧耗时(含解码回拷+YUV→RGBA缩放)
+        LARGE_INTEGER tR0, tR1, qfreq;
+        QueryPerformanceFrequency(&qfreq);
+        QueryPerformanceCounter(&tR0);
         mpv_render_context_render(m_mpvGl, renderParams);
+        QueryPerformanceCounter(&tR1);
+        double renderMs = (double)(tR1.QuadPart - tR0.QuadPart) * 1000.0 / (double)qfreq.QuadPart;
+        // #1687 诊断: 累计"两次render之间"的空闲时长 — render外的等待(Sleep/事件/等帧)
+        if (m_swLastRenderT > 0) {
+            double gapMs = tR0.QuadPart * 1000.0 / (double)qfreq.QuadPart - m_swLastRenderT;
+            if (gapMs > 0 && gapMs < 10000) { m_swGapMsSum += gapMs; m_swGapCount++; }
+        }
+        m_swLastRenderT = tR1.QuadPart * 1000.0 / (double)qfreq.QuadPart;
+        m_swRenderMsSum += renderMs;
+        m_swRenderCount++;
         mpv_render_context_report_swap(m_mpvGl);
 
         // Belt-and-suspenders：即便 processMpvEvents 已加路径校验，仍要在 publish 前
@@ -360,6 +397,7 @@ void VideoPlayer::renderThreadFunc() {
         const std::string loadedPath = m_loadedPath;
         const std::string curPath = m_currentPath;
         if (loadedPath.empty() || loadedPath != curPath) {
+            s_rtGateSkipPath++;
             continue;
         }
 
@@ -385,6 +423,7 @@ void VideoPlayer::renderThreadFunc() {
             curBase = (slash == std::string::npos) ? curPath : curPath.substr(slash + 1);
         }
         if (curBase.empty() || mpvFn != curBase) {
+            s_rtGateSkipBasename++;
             continue;
         }
 
@@ -401,6 +440,65 @@ void VideoPlayer::renderThreadFunc() {
         m_frameVersion.fetch_add(1, std::memory_order_release);
         m_firstFrameReady = true;
         m_fileChanged = false;
+
+        // ===== #1687 SW渲染发布率自适应降分辨率 =====
+        // d3d11va-copy + SW 渲染的每帧成本正比于像素数; 发布率 < 视频帧率时
+        // A-V 延迟单调增长(实测4K HEVC在i5-8365U上~18fps发布 vs 29.97需求)。
+        // 策略: 每2s评估一次发布率, 不足则把渲染分辨率缩至 0.75x(累计),
+        // 直到发布率达标或达到下限(0.5x)。视频暂停/恢复会重置。
+        // container-fps 直接向 mpv 查询(渲染线程独占 mpv 调用, 无锁竞争),
+        // 比事件回调可靠(事件可能在 promote/切换时丢失)。
+        {
+            double nowT = (double)GetTickCount64() / 1000.0;
+            if (!m_swRateArmed) {
+                // 热身: 满分辨率跑2s采样基准
+                if (m_swRateStartT <= 0) m_swRateStartT = nowT;
+                else if (nowT - m_swRateStartT > 2.0) {
+                    m_swRateFrames0 = m_frameVersion.load(std::memory_order_relaxed);
+                    m_swRateT0 = nowT;
+                    m_swRateArmed = true;
+                }
+            } else if (nowT - m_swRateT0 > 2.0) {
+                double cfps = 0.0;
+                if (m_mpv)
+                    mpv_get_property(m_mpv, "container-fps", MPV_FORMAT_DOUBLE, &cfps);
+                if (cfps <= 1.0 || cfps > 1000.0) cfps = 30.0;  // 未知时保守按30
+                uint64_t ver = m_frameVersion.load(std::memory_order_relaxed);
+                double rate = (double)(ver - m_swRateFrames0) / (nowT - m_swRateT0);
+                // #1687 诊断: 每窗口打印发布率/需求/缩放/单帧渲染耗时,
+                // 定位降级为何未触发(rate≥30但Dropped仍涨 = 解码端瓶颈)
+                double avgRenderMs = m_swRenderCount ? (m_swRenderMsSum / m_swRenderCount) : 0.0;
+                double avgGapMs = m_swGapCount ? (m_swGapMsSum / m_swGapCount) : 0.0;
+                dbgPrint("[视频] SW诊断: 发布率=%.1f 需求=%.1f swScale=%.2f 单帧渲染=%.1fms(%llu帧) 帧间空闲=%.1fms\n",
+                         rate, cfps, m_swScale, avgRenderMs, (unsigned long long)m_swRenderCount, avgGapMs);
+                m_swRenderMsSum = 0.0;
+                m_swRenderCount = 0;
+                m_swGapMsSum = 0.0;
+                m_swGapCount = 0;
+                m_swRateFrames0 = ver;
+                m_swRateT0 = nowT;
+                if (rate < cfps * 0.95) {
+                    if (m_swScale > 0.35f) {
+                        m_swScale = std::max(0.35f, m_swScale * 0.75f);
+                        dbgPrint("[视频] SW发布率 %.1f < 需求 %.1f fps: 渲染缩放降至 %.0f%%\n",
+                                 rate, cfps, m_swScale * 100.0f);
+                    } else if (!m_swCapHinted) {
+                        // #1687 已到下限仍不足: 明确提示硬件解码/渲染能力上限, 不再静默
+                        m_swCapHinted = true;
+                        dbgPrint("[视频] ⚠ SW渲染已达下限 %.0f%%, 发布率 %.1f 仍低于需求 %.1f fps: "
+                                 "本文件超出本机硬解+SW渲染能力(4K HEVC@高码率在UHD620上约10-12fps), "
+                                 "建议降低播放分辨率或换低码率源\n",
+                                 m_swScale * 100.0f, rate, cfps);
+                    }
+                } else if (rate > cfps * 1.35 && m_swScale < 1.0f) {
+                    // 有余量: 逐步恢复分辨率
+                    m_swScale = std::min(1.0f, m_swScale / 0.85f);
+                    if (m_swScale >= 0.999f) m_swScale = 1.0f;
+                    dbgPrint("[视频] SW发布率 %.1f 有余量: 渲染缩放回升至 %.0f%%\n",
+                             rate, m_swScale * 100.0f);
+                }
+            }
+        }
     }
 #ifdef _WIN32
     if (mmcss)
@@ -510,10 +608,17 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
         } else {
             // #7531: auto-copy对AV1会选av1-d3d11va-copy(DXVA AV1), 本机实测
             // 该路径渲染停摆 — hwdec-codec排除av1保持dav1d软解(1073fps足够)
-            mpv_set_option_string(m_mpv, "hwdec", "auto-copy");
-            mpv_set_option_string(m_mpv, "hwdec-codec", "no,av1");
+            // #1687: FCC_FORCE_SWDEC=1 对照实验 — 强制软解, 定位 d3d11va-copy
+            // 回拷瓶颈 vs 解码器本身性能
+            if (getenv("FCC_FORCE_SWDEC")) {
+                mpv_set_option_string(m_mpv, "hwdec", "no");
+                dbgPrint("[视频] FCC_FORCE_SWDEC=1: 强制软解对照模式\n");
+            } else {
+                mpv_set_option_string(m_mpv, "hwdec", "auto-copy");
+                mpv_set_option_string(m_mpv, "hwdec-codec", "no,av1");
+            }
         }
-        mpv_set_option_string(m_mpv, "vd-lavc-threads", standby ? "2" : "4");
+        mpv_set_option_string(m_mpv, "vd-lavc-threads", standby ? "2" : "8");
     } else {
         // OpenGL backend: hardware decoding via GL interop
         mpv_set_option_string(m_mpv, "hwdec", "auto-safe");
@@ -613,6 +718,19 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
 
     mpv_render_context_set_update_callback(m_mpvGl, VideoPlayer::s_updateCallback, this);
 
+    // #1687 关键修复: render() 内部默认对「帧显示目标时间」做阻塞等待
+    // (BLOCK_FOR_TARGET_TIME=1)。video-sync=audio 时帧目标时间锚定音频时钟;
+    // 播放落后时(A-V 持续增长)每帧 render 都要等目标时间, 实测单帧 render
+    // 42-72ms、发布率仅5-6fps、帧间空闲120ms — 且与 swScale 无关(缩分辨率
+    // 不改善, 因为等的是时间不是像素)。设为0后 render 立即取当前可渲染帧
+    // 返回, 由主线程~60fps的消费节奏决定实际显示帧率; A/V 同步仍由 mpv
+    // 内部音频时钟+framedrop 保证。仅 SW(render_to_sw)路径需要。
+    if (useDx11) {
+        int blockFlag = 0;
+        mpv_render_param blockParam = { MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &blockFlag };
+        mpv_render_context_set_parameter(m_mpvGl, blockParam);
+    }
+
     mpv_observe_property(m_mpv, 1, "time-pos", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, 2, "duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_mpv, 3, "speed", MPV_FORMAT_DOUBLE);
@@ -623,6 +741,8 @@ bool VideoPlayer::init(bool useDx11, bool standby) {
     // 设备列表变化 + 当前 AO：声卡恢复时触发 ao-reload（load-scripts=no，不能靠 lua）
     mpv_observe_property(m_mpv, 8, "audio-device-list", MPV_FORMAT_NONE);
     mpv_observe_property(m_mpv, 9, "current-ao", MPV_FORMAT_STRING);
+    // #1687: 容器帧率 — SW渲染分辨率自适应降级用(发布率<视频帧率时缩渲染尺寸)
+    mpv_observe_property(m_mpv, 10, "container-fps", MPV_FORMAT_DOUBLE);
 
     // Start async render thread for SW (DX11) path
     if (useDx11) {
@@ -1118,6 +1238,13 @@ void VideoPlayer::processMpvEvents(VideoPlayer* self, mpv_handle* mpv,
             }
             else if (strcmp(prop->name, "speed") == 0 && prop->format == MPV_FORMAT_DOUBLE)
                 speed = *(double*)prop->data;
+            else if (strcmp(prop->name, "container-fps") == 0) {
+                double f = 0;
+                if (prop->format == MPV_FORMAT_DOUBLE) f = *(double*)prop->data;
+                else if (prop->format == MPV_FORMAT_INT64) f = (double)*(int64_t*)prop->data;
+                if (self) self->m_containerFps.store(f > 0 && f < 1000 ? f : 0.0,
+                                                    std::memory_order_relaxed);
+            }
             else if (strcmp(prop->name, "width") == 0 && prop->format == MPV_FORMAT_INT64) {
                 // 无条件接受 width：迟到的旧文件尺寸即便满足 publish 前置条件，
                 // 也会被 m_loadedPath==m_currentPath 校验 + pathEpoch 拦下。
@@ -1237,6 +1364,44 @@ bool VideoPlayer::renderToSW(uint8_t* outPixels, int w, int h) {
     m_consumedVersion.store(curVer, std::memory_order_release);
 
     return true;
+}
+
+bool VideoPlayer::acquireNewSWFrame(const uint8_t** outPixels, int* outW, int* outH) {
+    if (!m_mpvGl || !m_mpv || !outPixels || !outW || !outH) return false;
+
+    // 与 renderToSW 相同: 告知渲染线程目标渲染尺寸
+    m_asyncRenderW.store(*outW);
+    m_asyncRenderH.store(*outH);
+
+    int readyIdx = m_latestReady.load(std::memory_order_acquire);
+    if (readyIdx < 0 || readyIdx > 2) return false;
+    const uint64_t pathEp = m_pathEpoch.load(std::memory_order_acquire);
+    const uint64_t readyEp = m_readyEpoch.load(std::memory_order_acquire);
+    if (readyEp == 0 || readyEp != pathEp) return false;
+    FrameBuf& fb = m_frames[readyIdx];
+    // 零拷贝放宽: 渲染线程可能按 m_swScale 缩小渲染尺寸, 尺寸不匹配时
+    // 回退走拷贝路径(主线程 memcpy 到本地再上传), 不能直接失败。
+    if (fb.pixels.empty() || fb.w <= 0 || fb.h <= 0) return false;
+    if (fb.path.empty() || fb.path != m_currentPath) return false;
+    uint64_t curVer = m_frameVersion.load(std::memory_order_acquire);
+    uint64_t consumedVer = m_consumedVersion.load(std::memory_order_relaxed);
+    if (curVer == consumedVer) return false;
+
+    // 尺寸与期望一致 → 零拷贝; 不一致 → 拷贝路径(由调用方回退)
+    if (fb.w != *outW || fb.h != *outH) return false;
+
+    // 拿住槽位: 渲染线程 writeIdx 选择避让 m_mainReading, 不会覆写
+    m_mainReading.store(readyIdx, std::memory_order_relaxed);
+    *outPixels = fb.pixels.data();
+    *outW = fb.w;
+    *outH = fb.h;
+    return true;
+}
+
+void VideoPlayer::releaseSWFrame() {
+    m_mainReading.store(-1, std::memory_order_release);
+    m_consumedVersion.store(m_frameVersion.load(std::memory_order_acquire),
+                            std::memory_order_release);
 }
 
 bool VideoPlayer::copyLatestSW(uint8_t* outPixels, int* outW, int* outH) {

@@ -115,6 +115,21 @@ inline bool renderToSW(uint8_t* outPixels, int w, int hgt) {
     return vf && vh && vf->render_to_sw ? vf->render_to_sw(vh, outPixels, w, hgt) : false;
 }
 
+// ---- #1687 零拷贝渲染路径 ----
+// acquireNewSWFrame 返回渲染线程槽位像素指针(无 memcpy)。成功后调用方
+// 持有槽位直到调用 releaseSWFrame; 期间渲染线程避让该槽不会覆写。
+inline bool acquireNewSWFrame(const uint8_t** outPixels, int& w, int& h) {
+    auto* mpv = plugins().mpv();
+    auto* vh = (VideoPluginHandle*)plugins().videoHandle();
+    if (!mpv || !vh || !mpv->acquire_new_sw) return false;
+    return mpv->acquire_new_sw(vh, outPixels, &w, &h);
+}
+inline void releaseSWFrame() {
+    auto* mpv = plugins().mpv();
+    auto* vh = (VideoPluginHandle*)plugins().videoHandle();
+    if (mpv && vh && mpv->release_sw) mpv->release_sw(vh);
+}
+
 /// 复制最新已就绪 SW 帧到 pixels（暂停/已消费后仍可用）。成功时填写 w/h。
 inline bool copyLatestSW(std::vector<uint8_t>& pixels, int& w, int& h) {
     auto* mpv = plugins().mpv();

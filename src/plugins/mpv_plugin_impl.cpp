@@ -898,7 +898,13 @@ void vp_destroy(VideoPluginHandle* h) {
 }
 
 bool vp_init(VideoPluginHandle* h, bool useDx11) {
-    if (!h || h->slots.empty() || !h->slots[0].vp) return false;
+    if (!h || h->slots.empty() || !h->slots[0].vp) {
+        // #1687 诊断: 此前静默return false导致media::init失败无日志可查
+        dbgPrint("[插件] vp_init 前置检查失败: h=%p slots=%zu slots[0].vp=%p\n",
+                 (const void*)h, h ? h->slots.size() : 0,
+                 (h && !h->slots.empty()) ? (const void*)h->slots[0].vp : nullptr);
+        return false;
+    }
     try {
         h->useDx11 = useDx11;
         if (!h->slots[0].vp->init(useDx11, false))
@@ -1207,6 +1213,23 @@ bool vp_render_to_sw(VideoPluginHandle* h, uint8_t* outPixels, int w, int hgt) {
         dbgPrint("[插件] vp_render_to_sw 异常(已捕获)\n");
         return false;
     }
+}
+
+bool vp_acquire_new_sw(VideoPluginHandle* h, const uint8_t** outPixels, int* outW, int* outH) {
+    if (!h || !h->player || !outPixels || !outW || !outH) return false;
+    try {
+        return h->player->acquireNewSWFrame(outPixels, outW, outH);
+    } catch (...) {
+        dbgPrint("[插件] vp_acquire_new_sw 异常(已捕获)\n");
+        return false;
+    }
+}
+
+void vp_release_sw(VideoPluginHandle* h) {
+    if (!h || !h->player) return;
+    try {
+        h->player->releaseSWFrame();
+    } catch (...) {}
 }
 
 bool vp_copy_latest_sw(VideoPluginHandle* h, uint8_t* outPixels, int* outW, int* outH) {
@@ -1907,6 +1930,16 @@ static FccVideoPluginFuncs s_videoFuncs = {
 
 static bool std_plugin_init(const FccHostApi* host) {
     s_hostApi = host;
+
+    // #1687 关键修复: DLL 编译了独立的 log.cpp 副本(static g_debugEnabled=false),
+    // video_player.cpp 的所有 dbgPrint(渲染线程心跳/SW发布率自适应/FILE_LOADED
+    // 状态机)在插件内被静默吞掉 — 这是多轮"渲染线程日志缺失"误诊的根因。
+    // 这里镜像 host 的调试开关: --debug/--log/--test-all/--auto-test 时开启
+    // DLL 侧日志(写同一 %TEMP%\fcc_log.txt, 与主程序日志汇合)。
+    if (host && host->has_arg && (host->has_arg("--debug") || host->has_arg("--log") ||
+        host->has_arg("--test-all") || host->has_arg("--auto-test"))) {
+        setDebugEnabled(true);
+    }
 
     // 音乐封面图片解码完全由主体 API 提供
     // （music_cover.cpp 已删除插件私有 stb/libwebp/WIC 解码栈）

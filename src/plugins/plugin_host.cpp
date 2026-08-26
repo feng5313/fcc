@@ -3006,6 +3006,8 @@ bool PluginHost::loadStandardPlugin(const std::string& path) {
         m_mpvFuncs.release_path = RESOLVE_FN(dll, decltype(m_mpvFuncs.release_path), "vp_release_path");
         BRIDGE_FN(render_to_fbo);
         BRIDGE_FN(render_to_sw);
+        m_mpvFuncs.acquire_new_sw = RESOLVE_FN(dll, decltype(m_mpvFuncs.acquire_new_sw), "vp_acquire_new_sw");
+        m_mpvFuncs.release_sw = RESOLVE_FN(dll, decltype(m_mpvFuncs.release_sw), "vp_release_sw");
         m_mpvFuncs.copy_latest_sw = RESOLVE_FN(dll, decltype(m_mpvFuncs.copy_latest_sw), "vp_copy_latest_sw");
         BRIDGE_FN(is_ready);
         BRIDGE_FN(has_video);

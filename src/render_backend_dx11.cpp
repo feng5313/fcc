@@ -1179,7 +1179,9 @@ public:
 
         // MSAA模式: 先将MSAA RT resolve到backbuffer, 然后切换到非MSAA backbuffer绘制光标
         // 原因: 颗粒随机hash在MSAA下每个子样本结果不同, 导致"半颗粒半圆饼"
-        if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+        // #1687: bypass帧(特效全禁)本帧直接渲染在backbuffer, msaaTex是陈旧内容,
+        // 若在此resolve会用旧帧覆盖本帧 → 必须跳过
+        if (g_dx11.msaaTex && g_dx11.msaaCount > 1 && !dx11MsaaBypass()) {
             // 解绑RT (resolve前必须解绑)
             ID3D11RenderTargetView* nullRTV = nullptr;
             ctx->OMSetRenderTargets(1, &nullRTV, nullptr);
@@ -1695,7 +1697,8 @@ void dx11DrawTexturedRectMasked(uint32_t texId, int x, int y, int w, int h, bool
                                 ID3D11ShaderResourceView* maskSrv, const float* imageMap8) {
     if (!g_dx11.context || !g_dx11.rtv || w <= 0 || h <= 0) return;
 
-    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    // #1687: 帧级 s_msaaBypass 保持一致(overlay绘制也必须在当前帧的RT上)
+    ID3D11RenderTargetView* rtv = (g_dx11.msaaRtv && !dx11MsaaBypass()) ? g_dx11.msaaRtv : g_dx11.rtv;
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
 
     if (!s_overlayVS) {

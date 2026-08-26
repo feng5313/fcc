@@ -66,6 +66,11 @@ int currentLevel();
 /// 特效全禁(模式=无)。粒子渲染/水波/布料柔体/阴影 各处查询旁路。
 bool effectsDisabled();
 
+/// #1687: 特效全禁时 MSAA 旁路(与阴影/网格旁路同理: 无特效的平面图片
+/// 不需要抗锯齿, 而 4K 下 MSAA4x ResolveSubresource 是显著 GPU 开销)。
+/// dx11_context 渲染目标选择/resolve 处查询。
+bool msaaOff();
+
 /// 自动模式下当前帧率评估(ms, EMA)。0=无数据。
 float emaFrameMs();
 

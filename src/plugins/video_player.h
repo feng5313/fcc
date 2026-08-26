@@ -31,6 +31,13 @@ public:
     bool loadFile(const std::string& path, double startTime = -1.0, bool startPaused = false);
     bool renderToFBO(unsigned int fbo, int w, int h);
     bool renderToSW(uint8_t* outPixels, int w, int h);
+    /// #1687 零拷贝路径: 返回渲染线程槽位像素指针(不 memcpy)。
+    /// 语义与 renderToSW 一致(含目标尺寸 store + 未消费新帧检查 + 出生证比对),
+    /// 成功后调用方用完像素必须调 releaseSWFrame()。
+    /// 指针受 m_mainReading 保护, 渲染线程避让本槽位不会覆写。
+    bool acquireNewSWFrame(const uint8_t** outPixels, int* outW, int* outH);
+    /// 释放 acquireNewSWFrame 拿到的槽位(归还 m_mainReading)。
+    void releaseSWFrame();
     /// 复制最新已就绪 SW 帧（不要求“未消费新帧”，暂停时也可用）。
     /// outPixels==nullptr 时只填写 *outW/*outH。
     /// outPixels!=nullptr 时要求 *outW/*outH 与缓冲一致并写入像素。
@@ -331,6 +338,20 @@ private:
     std::atomic<uint64_t> m_readyEpoch{0};          // Epoch of frame at m_latestReady (0=none)
     std::atomic<int> m_asyncRenderW{0};             // Desired render width
     std::atomic<int> m_asyncRenderH{0};             // Desired render height
+    std::atomic<double> m_containerFps{0.0};        // #1687 container-fps(0=未知)
+    // #1687 SW渲染自适应降分辨率的本地状态(仅渲染线程访问, 无需原子)
+    float m_swScale = 1.0f;                         // 当前渲染缩放因子
+    bool m_swRateArmed = false;                     // 热身完成
+    double m_swRateStartT = 0.0;                    // 热身起点
+    double m_swRateT0 = 0.0;                        // 本评估窗口起点
+    uint64_t m_swRateFrames0 = 0;                   // 窗口起始版本号
+    // #1687 诊断: 单帧 SW 渲染耗时累计(仅渲染线程)
+    double m_swRenderMsSum = 0.0;
+    uint64_t m_swRenderCount = 0;
+    double m_swLastRenderT = 0.0;                  // 上次render结束时刻(ms)
+    double m_swGapMsSum = 0.0;                     // render间隔(空闲)累计ms
+    uint64_t m_swGapCount = 0;
+    bool m_swCapHinted = false;                    // 已提示过硬件能力不足(每文件一次)
     std::atomic<bool> m_renderThreadRunning{false};
     std::thread m_renderThread;
 

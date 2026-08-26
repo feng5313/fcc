@@ -269,6 +269,9 @@ int rippleResCap() {
 }
 bool active() { return s_level > 0; }
 bool effectsDisabled() { return (Mode)s_mode == Mode::None; }
+
+// #1687: 特效全禁时 MSAA 无意义(平面图片+quad, 无三角形边缘), 旁路 resolve
+bool msaaOff() { return (Mode)s_mode == Mode::None; }
 int mode() { return s_mode; }
 int currentLevel() {
     if ((Mode)s_mode == Mode::None) return kMaxLevel;
