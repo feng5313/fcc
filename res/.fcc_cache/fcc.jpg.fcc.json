@@ -1,4 +1,16 @@
 {
+  "airwave": {
+    "airwaveAeroDirection": 300.0,
+    "airwaveBassMult": 100.0,
+    "airwaveBeatMult": 50.0,
+    "airwaveDirection": 297.768005,
+    "airwaveDuration": 0.16,
+    "airwaveFrequency": 2.0,
+    "airwaveIdleMult": 0.0,
+    "airwaveSoundField": true,
+    "airwaveVolume": 1.0,
+    "airwaveWavelength": 0.4
+  },
   "curves": [
     {
       "anchors": [
@@ -1764,9 +1776,9 @@
       "vfxC": -0.36,
       "vfxD": 0.6,
       "vfxE": 0.0,
-      "vfxF": 0.0,
+      "vfxF": 0.988,
       "viewAngle": 0.5,
-      "windDirection": 9.821745,
+      "windDirection": 276.510773,
       "windStrength": 3.1
     },
     {
@@ -1800,7 +1812,7 @@
       "paramHue": 90.0,
       "paramLife": 12.0,
       "paramLightness": 0.12697,
-      "paramMass": 1.6,
+      "paramMass": 1.8,
       "paramMeshIdx": 0,
       "paramSaturation": 0.958549,
       "paramSize": 22.511995,
@@ -1821,7 +1833,7 @@
       "vfxE": 0.0,
       "vfxF": 0.0,
       "viewAngle": 0.5,
-      "windDirection": 10.0,
+      "windDirection": 276.510773,
       "windStrength": 3.0
     },
     {
@@ -1845,7 +1857,7 @@
       "glowR": 0.2196,
       "lightDirPitch": 15.0,
       "lightDirRoll": 41.0,
-      "lightDirStr": 1.0,
+      "lightDirStr": 0.444,
       "normalMapEnabled": false,
       "normalStrength": 0.3,
       "paramAlpha": 1.0,
@@ -1871,22 +1883,22 @@
       "useCustomColor": false,
       "vfxA": 0.18,
       "vfxB": 1.0,
-      "vfxC": 0.7,
-      "vfxD": 0.66,
+      "vfxC": 0.527,
+      "vfxD": 0.6005,
       "vfxE": 0.8,
       "vfxF": 0.604,
       "viewAngle": 0.5,
-      "windDirection": 7.604354,
-      "windStrength": 1.16
+      "windDirection": 290.029999,
+      "windStrength": 1.553
     }
   ],
   "physics": {
     "active": true,
-    "airwaveActive": false,
-    "airwaveAeroDirection": 10.0,
-    "airwaveBassMult": 73.213997,
+    "airwaveActive": true,
+    "airwaveAeroDirection": 300.0,
+    "airwaveBassMult": 100.0,
     "airwaveBeatMult": 50.0,
-    "airwaveDirection": 11.0,
+    "airwaveDirection": 297.768005,
     "airwaveDuration": 0.16,
     "airwaveFrequency": 2.0,
     "airwaveIdleMult": 0.0,
@@ -1924,7 +1936,7 @@
     "windWavelength": 0.4
   },
   "rotation": 0,
-  "ts": 1787573508,
+  "ts": 1787771599,
   "undo": [
     [
       {
