@@ -1013,10 +1013,11 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
 // shape控制发射位置分布, coneAngle控制速度方向扩散 → 两者独立
         g.dirCone[3] = em.coneAngle * 3.14159265f / 180.0f;
 
-        // #1655 per-emitter 风场: 未设置(负值)时回退全局 env_
-        g.windEnv[0] = (em.windBaseX >= 0.0f) ? em.windBaseX : env_.windBaseX;
-        g.windEnv[1] = (em.windBaseY >= 0.0f) ? em.windBaseY : env_.windBaseY;
-        g.windEnv[2] = (em.windTurbulence >= 0.0f) ? em.windTurbulence : env_.windTurbulence;
+        // #1686 per-emitter 风场: 面板值已由applyEmitterPose每帧写入emitter;
+        // 未设置(负值)时=0 (禁止回退全局env_ — 粒子面板没有全局参数#7985)
+        g.windEnv[0] = (em.windBaseX >= 0.0f) ? em.windBaseX : 0.0f;
+        g.windEnv[1] = (em.windBaseY >= 0.0f) ? em.windBaseY : 0.0f;
+        g.windEnv[2] = (em.windTurbulence >= 0.0f) ? em.windTurbulence : 0.0f;
         g.windEnv[3] = em.stardustEnabled ? 1.0f : 0.0f; // #1667: w=星尘开关 (昆虫per-emitter, CS读取)
 
         // #1667 per-emitter 光照/各向异性/法线+风系数 (昆虫多发射器不再互串)
@@ -1078,10 +1079,12 @@ void ParticleSystem::update(float dt) {
 
     EnvUBO envUBO;
 
-    envUBO.windBase[0] = env_.windBaseX;
-    envUBO.windBase[1] = env_.windBaseY;
-    envUBO.windBase[2] = env_.windBaseZ;
-    envUBO.windBase[3] = env_.windTurbulence;
+    // #1686: 全局面板风消灭 — uWindBase恒0 (越界/无归属粒子回退=无风;
+    // 正常粒子走per-emitter emitters[em].windEnv)。粒子面板没有全局参数(#7985)
+    envUBO.windBase[0] = 0.0f;
+    envUBO.windBase[1] = 0.0f;
+    envUBO.windBase[2] = 0.0f;
+    envUBO.windBase[3] = 0.0f;
     envUBO.windParams[0] = env_.windScale;
     envUBO.windParams[1] = env_.windTimeScale;
     envUBO.windParams[2] = env_.time;
@@ -1899,9 +1902,10 @@ void ParticleSystem::drawFullscreenRain(bool testMode) {
     loc = myGetUniformLocation(rainProgram_, "uIntensity");
     if (loc >= 0) myUniform1f(loc, inten);
     loc = myGetUniformLocation(rainProgram_, "uWind");
-    // #1655: 全屏雨风 = 首个雨emitter的per-emitter面板风 (无则全局env_)
+    // #1655/#1686: 全屏雨风 = 首个雨emitter的per-emitter面板风 (无则0 —
+    // 禁止回退全局env_, 粒子面板没有全局参数)
     if (loc >= 0) {
-        float rwx = env_.windBaseX, rwy = env_.windBaseY;
+        float rwx = 0.0f, rwy = 0.0f;
         for (const auto& e : emitters_) {
             if (e.type != ParticleType::Rain || e.emitRate <= 0.0f) continue;
             if (e.windBaseX >= 0.0f || e.windBaseY >= 0.0f) {
@@ -2616,7 +2620,9 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         loc = myGetUniformLocation(gpu_->renderProgram, "uTypeNormalWind[0]");
         if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
         loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
-        if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX + env_.airwaveWindX, env_.windBaseY + env_.breezeWindY + env_.airwaveWindY);
+        // #1686: 面板风已per-emitter(VS读emitters[em].windEnv); uEnvWind仅传
+        // 外部风(越界兜底=纯外部风)。env_.windBase恒0 — 粒子面板没有全局参数
+        if (loc >= 0) myUniform2f(loc, env_.breezeWindX + env_.airwaveWindX, env_.breezeWindY + env_.airwaveWindY);
         // #1655 per-emitter 风: VS火焰歪斜按粒子所属emitter取面板风; 外部风(微风+声浪)全局叠加
         loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWindExt");
         if (loc >= 0) myUniform2f(loc, env_.breezeWindX + env_.airwaveWindX, env_.breezeWindY + env_.airwaveWindY);
@@ -3033,7 +3039,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     loc = myGetUniformLocation(gpu_->renderProgram, "uTypeNormalWind[0]");
     if (loc >= 0) myUniform4fv(loc, (int)ParticleType::Count, &typeNormalWind_[0][0]);
     loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWind");
-    if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX + env_.airwaveWindX, env_.windBaseY + env_.breezeWindY + env_.airwaveWindY); // #1666: 与 render() 一致(含声浪)
+    // #1686: 面板风已per-emitter; uEnvWind仅传外部风(env_.windBase恒0) — 与render()一致
+    if (loc >= 0) myUniform2f(loc, env_.breezeWindX + env_.airwaveWindX, env_.breezeWindY + env_.airwaveWindY); // #1666: 与 render() 一致(含声浪)
     // #1655 per-emitter 风: VS火焰歪斜按粒子所属emitter取面板风; 外部风(微风+声浪)全局叠加
     loc = myGetUniformLocation(gpu_->renderProgram, "uEnvWindExt");
     if (loc >= 0) myUniform2f(loc, env_.breezeWindX + env_.airwaveWindX, env_.breezeWindY + env_.airwaveWindY);
@@ -3180,9 +3187,22 @@ bool ParticleSystem::hasExternalWindConsumers() const {
 
 void ParticleSystem::computeCloudWindDrive(float& drvSteam, float& drvSmoke) const {
     auto clampf = [](float v, float lo, float hi){ return v < lo ? lo : (v > hi ? hi : v); };
-    float wx = env_.windBaseX + env_.breezeWindX + env_.airwaveWindX;
-    float wy = env_.windBaseY + env_.breezeWindY + env_.airwaveWindY;
+    // #1686: 面板风per-emitter — 首个云雾/烟雾emitter的windEnv代表本类型面板风
+    // (全局env_.windBase恒0, 粒子面板没有全局参数)
+    float wx = env_.breezeWindX + env_.airwaveWindX;
+    float wy = env_.breezeWindY + env_.airwaveWindY;
     float wMag = sqrtf(wx * wx + wy * wy);
+    // #1686: wMag 按类型各自的emitter面板风计算(与CS/VS同公式) —
+    // 首个Steam emitter的风只驱动drvSteam, 首个Smoke emitter的风只驱动drvSmoke
+    auto typePanelWind = [this](ParticleType t, float& ox, float& oy) {
+        ox = 0.0f; oy = 0.0f;
+        for (const auto& em : emitters_) {
+            if (em.type != t) continue;
+            if (em.windBaseX >= 0.0f) ox = em.windBaseX;
+            if (em.windBaseY >= 0.0f) oy = em.windBaseY;
+            break;
+        }
+    };
     float extN = 0.0f;
     for (const auto& em : emitters_) {
         if (em.type != ParticleType::Steam && em.type != ParticleType::Smoke) continue;
@@ -3197,12 +3217,15 @@ void ParticleSystem::computeCloudWindDrive(float& drvSteam, float& drvSmoke) con
     }
     auto typeDrive = [&](ParticleType t) -> float {
         float wf = getDefaultParams(t).windFactor;
+        float pwx = 0.0f, pwy = 0.0f;
         for (const auto& em : emitters_) {
             if (em.type != t) continue;
             if (em.windFactorOverride >= 0.0f) wf = em.windFactorOverride;
             break;
         }
-        float d = clampf(wMag * wf / 12.0f, 0.0f, 1.0f);
+        typePanelWind(t, pwx, pwy);
+        float panelMag = sqrtf(pwx * pwx + pwy * pwy);
+        float d = clampf((std::max)(panelMag, wMag) * wf / 12.0f, 0.0f, 1.0f);
         return (std::max)(d, extN);
     };
     drvSteam = typeDrive(ParticleType::Steam);

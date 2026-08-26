@@ -2438,9 +2438,11 @@ void drawPerfPanel() {
       int emN = ps.getEmitterCount();
       ImGui::Text("System      alive=%d / max=%d  emitters=%d  emitAcc=%d",
                   st.activeParticles, st.maxParticles, emN, st.emitAccumulator);
-      ImGui::Text("Env wind    %+8.4f %+8.4f  turb=%6.3f  view=%5.2f  scene=%d",
-                  env.windBaseX, env.windBaseY, env.windTurbulence,
+      ImGui::Text("Env extwind  %+8.4f %+8.4f  turb=%6.3f  view=%5.2f  scene=%d",
+                  env.breezeWindX + env.airwaveWindX,
+                  env.breezeWindY + env.airwaveWindY, env.windTurbulence,
                   ps.getViewAngle(), (int)ps.hasSceneBg());
+      // #1686: 面板风已per-emitter(全局env_.windBase恒0) → 各emitter行显示自身windEnv
 
       constexpr int kMaxEmRows = 12;
       int shown = 0;
@@ -2449,9 +2451,10 @@ void drawPerfPanel() {
         if (em.type >= particles::ParticleType::Count)
           continue;
         ImGui::Text("  em%-2d %-10s rate=%.1f max=%d size=%.0f life=%.1f "
-                    "windF=%.2f tex=%d",
+                    "windF=%.2f wind=(%.1f,%.1f)t%.2f tex=%d",
                     i, particleTypeEn(em.type), em.emitRate, em.maxParticles,
                     em.sizeOverride, em.lifeOverride, em.windFactorOverride,
+                    em.windBaseX, em.windBaseY, em.windTurbulence,
                     em.textureIndex);
         shown++;
       }

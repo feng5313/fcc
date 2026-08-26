@@ -341,19 +341,12 @@ void ParticleUI::setupEnvironment() {
   env.boundMaxY = screenH_ * 0.5f + margY;
   env.boundMinZ = -500;
   env.boundMaxZ = 500;
-  env.windTurbulence = turbulence_;
+  // #1686: 粒子面板无全局参数! 面板风力/湍流只写per-emitter(applyEmitterPose),
+  // 禁止写入全局env_.windBase/windTurbulence (会串到其他slot/全屏雨/DX水波)
+  env.windBaseX = 0.0f; env.windBaseY = 0.0f; env.windBaseZ = 0.0f;
+  env.windTurbulence = 0.0f;
   env.windScale = 0.1f;
   env.windTimeScale = 0.3f;
-
-  // 风向: 0-12=点钟方向 (3=右→X+, 6=下→Y-, 9=左→X-, 12=上→Y+)
-  // 世界坐标: +Y=上, -Y=下, +X=右, -X=左
-  // 映射: angle = (3 - clock) * 30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
-  // #7843(风主指示): 去除随机风向 — 0=12点(上), 全程确定方向
-  float windAngleDeg = (3.0f - windDirection_) * 30.0f;
-  float windRad = windAngleDeg * 3.14159265f / 180.0f;
-  env.windBaseX = cosf(windRad) * windStrength_;
-  env.windBaseY = sinf(windRad) * windStrength_;
-  env.windBaseZ = 0.0f;
 
   // ImageArea: particle FBO cropped to image AABB; image fills FBO
   scopeW_ = (float)screenW_;
@@ -1110,7 +1103,8 @@ void ParticleUI::updateAndRender(float dt) {
 #endif
 
   Environment &env = g_particleSystem->getEnvironment();
-  env.windTurbulence = turbulence_;
+  // #1686: 面板风力/湍流只写per-emitter(每帧syncAllEmitterTransforms→applyEmitterPose),
+  // 全局env_.windBase/windTurbulence恒0 — 粒子面板没有全局参数(#7985)
   g_particleSystem->setViewAngle(viewAngle_);
 
   // === 视图增量: ImageArea FBO=图片AABB → 平移由 DX 叠加矩形承担, 世界内仅缩放
@@ -1192,19 +1186,12 @@ void ParticleUI::updateAndRender(float dt) {
     env.groundY = -screenH_ * 0.5f;
   }
 
-  // === 写入本帧最终风力 (必须在 sync 之后、update 之前) ===
-  // 风向: (3-clock)*30° → 3点=0°(右), 6点=-90°(下), 9点=180°(左), 12点=90°(上)
-  // #7843(风主指示): 去除随机风向 — 0=12点(上), 全程确定方向; 0~12 连续插值
+  // === 外部风(微风/声浪)写入 (必须在 sync 之后、update 之前) ===
+  // #1686: 面板风力/风向/湍流已per-emitter化(applyEmitterPose→emitter.windBase),
+  // 全局env_.windBase恒0 — 修改当前slot风力不再影响其他slot粒子/全屏雨/水波
+  // 微风/声浪分离存储, GPU CS端由uTypeWindScale[type]分别乘breezeScale/airwaveScale
+  // 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
   {
-    float windAngleDeg = (3.0f - windDirection_) * 30.0f;
-    float windRad = windAngleDeg * 3.14159265f / 180.0f;
-    env.windBaseX = cosf(windRad) * windStrength_;
-    env.windBaseY = sinf(windRad) * windStrength_;
-    env.windBaseZ = 0.0f;
-    env.windTurbulence = turbulence_;
-
-    // 微风/声浪分离存储, GPU CS端由uTypeWindScale[type]分别乘breezeScale/airwaveScale
-    // 物理空间 +Y=下 → 粒子世界 +Y=上, Y轴翻转
     // 微风力 (breeze通道)
     float bx = getBreezeForceX();
     float by = getBreezeForceY();

@@ -31,7 +31,7 @@ layout(std140) uniform Env {
     vec4 uMouse; // xy=鼠标世界坐标, z=吸引强度(-1~1), w=散开冲量(>0=施加径向力)
 };
 // #1655: per-emitter 面板风场 (风力×风向/湍流随emitter独立)
-// 粒子 extra.y = 发射器索引; 越界(无归属/占位粒子)回退全局 uWindBase
+// 粒子 extra.y = 发射器索引; 越界(无归属/占位粒子)回退 uWindBase (CPU恒0: 无归属=无风)
 // ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (13×vec4=208B):
 // windEnv 是第9个vec4 → 步进208B, 不能当作紧凑vec4数组步进16B!
 // velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率);
@@ -169,6 +169,16 @@ void main(){
     float gravity = tp.x;       // 980 px/s² (统一常量, CPU端 9.8×100)
     float typeBounce = tp.y;    // 类型反弹系数 (冰雹等); 烟花复用=曳尾密度
     float windFactor = tp.z;
+    // #1686: 风感度 per-emitter — uTypePhysics.z是per-type表(同type多slot时
+    // overrideWind后写覆盖先写→风感度互串)。有归属时读emitters[emId].extraParams.y
+    // (CPU uploadEmitterData已写入该emitter override后的tp.windFactor)。
+    // 粒子面板没有全局参数, 所有粒子只使用自己的发射器参数(#7985)
+    {
+        int emIdWf = int(p.extra.y);
+        if(emIdWf >= 0 && emIdWf < uEmitterWindCount){
+            windFactor = emitters[emIdWf].extraParams.y;
+        }
+    }
     float turbFactor = tp.w;
     // 烟花: UI「大小」→爆星寿命系数 (turb 槽复用); 禁用统一物理
     float fwStarLifeScale = 1.0;
@@ -278,7 +288,7 @@ void main(){
     // --- 2. 风场(3D Perlin) ---
     // #1655 per-emitter 风场: 粒子 extra.y = 发射器索引 → emitters[em].windEnv
     // 每个emitter独立的面板风力×风向(xyz前两分量)与湍流强度(z);
-    // 无归属(emId越界)时回退全局 uWindBase
+    // 无归属(emId越界)时回退 uWindBase (CPU恒0: 无归属=无风, #1686无全局面板风)
     vec3 emWindBase = uWindBase.xyz;
     float emWindTurb = uWindBase.w;
     {

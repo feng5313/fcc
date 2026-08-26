@@ -1568,10 +1568,11 @@ int main(int argc, char **argv) {
           e.breezeScale = (wc.brScale > 0.0f) ? wc.brScale : 20000.0f;
           e.airwaveScale = 15000.0f;
           int id = ps->addEmitter(e);
-          // 全局 env: 微风/声浪源 (Y翻转与updateAndRender一致)
+          // 全局 env: 仅外部风源 (面板风已per-emitter; #1686: env.windBase恒0,
+          // 粒子面板没有全局参数)
           auto& env = ps->getEnvironment();
-          env.windBaseX = wc.windX; env.windBaseY = 0.0f; env.windBaseZ = 0.0f;
-          env.windTurbulence = wc.windTurb;
+          env.windBaseX = 0.0f; env.windBaseY = 0.0f; env.windBaseZ = 0.0f;
+          env.windTurbulence = 0.0f;
           env.breezeWindX = wc.breezeX; env.breezeWindY = 0.0f;
           env.airwaveWindX = wc.airwaveX; env.airwaveWindY = 0.0f;
           env.boundMinX = -8000; env.boundMaxX = 8000;
@@ -5486,15 +5487,10 @@ int main(int argc, char **argv) {
             wy = -wy;
             hasWind = (wx != 0.0f || wy != 0.0f);
           }
-          if (!hasWind && particles::g_particleSystem) {
-            const auto& env = particles::g_particleSystem->getEnvironment();
-            if (env.windBaseX != 0.0f || env.windBaseY != 0.0f) {
-              // env 世界 +Y=上; 图片UV +v=下 → Y 取反
-              wx += env.windBaseX;
-              wy += -env.windBaseY;
-              hasWind = true;
-            }
-            effTurb = env.windTurbulence;
+          if (!hasWind) {
+            // #1686: 无水波slot时不再回退全局env_ (面板风per-slot,
+            // env_.windBase恒0 — 粒子面板没有全局参数#7985)
+            effTurb = 0.0f;
           }
           // 2) 微风 (breeze): 量级 ~0.1N → ×10 归一后 tanh; 按 微风系数 影响强度
           // 3) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 按 声浪系数 影响强度;
