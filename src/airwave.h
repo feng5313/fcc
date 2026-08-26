@@ -15,7 +15,7 @@
 //
 // 触发类型:
 //   - 律动 (beat):       声浪基础力度 × airwaveBeatMult (默认50)
-//   - 重低音爆发 (bass): 微风力度 × airwaveBassMult (默认500)
+//   - 重低音爆发 (bass): 微风力度 × airwaveBassMult (默认100)
 //   - 背景扰动 (idle):   微风力度 × airwaveIdleMult (音乐默认1, 非音乐默认0 #7965)
 // ============================================================================
 #include <string>
@@ -169,13 +169,15 @@ private:
     float m_clothForceTargetX = 0;
     float m_clothForceTargetY = 0;
 
-    // 配置
+    // 配置 — 默认值必须与 config.h FccConfig 严格一致 (#1691):
+    // g_airwave 构造后未同步前仅生存一帧, 但保持一致可杜绝任何
+    // "面板关闭时用类内默认值"的回归路径。
     float m_beatMult = 50.0f;
-    float m_bassMult = 500.0f;
-    float m_idleMult = 1.0f;   // 默认: 无线框时1.0, 有线框时运行时设为0
-    float m_baseWindForce = 0.00003f; // 默认声浪基础力度 (0.03 × 0.001)
+    float m_bassMult = 100.0f;  // config默认100 (旧500为mpv插件时代遗留, 已废弃)
+    float m_idleMult = 1.0f;    // 默认: 无线框时1.0, 有线框时运行时设为0
+    float m_baseWindForce = 0.03f * 0.001f; // 默认声浪基础力度 (0.03 × forceFactor)
     float m_volume = 1.0f;        // 整体声浪力度系数
-    float m_duration = 0.5f;      // 声浪持续时间(秒)
+    float m_duration = 0.16f;     // 声浪持续时间(秒)
     float m_wavelength = 0.4f;    // 声浪波纹波长(米)
     float m_frequency = 2.0f;     // 声浪波纹频率(Hz)
     float m_direction = 330.0f;    // 力度方向(事件力度): 0~360°(0=上,90=右,顺时针); -1=随机 (#1686i旧时钟11→330)

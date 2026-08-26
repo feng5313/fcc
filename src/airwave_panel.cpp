@@ -304,16 +304,16 @@ void drawAirwavePanel() {
     }
 
         // 声浪开关 + 声场开关 + 恢复默认 (声浪分析统一使用系统音频模式, 无"系统"开关)
-        bool awEnabled = g_airwave.isEnabled();
+        // #1691: 面板UI状态一律从 g_config 初始化(单向数据流 config→UI),
+        // 修改只写 g_config, 由 frameUpdateAirwave 每帧同步到声浪系统。
+        bool awEnabled = g_config.airwaveEnabled;
         if (s_hostApi->ui_checkbox("声浪", &awEnabled)) {
-            g_airwave.setEnabled(awEnabled);
             if (s_hostApi->config_set_bool)
                 s_hostApi->config_set_bool("airwaveEnabled", awEnabled);
         }
         if (s_hostApi->ui_same_line) s_hostApi->ui_same_line();
-        bool awSoundField = g_airwave.isSoundFieldEnabled();
+        bool awSoundField = g_config.airwaveSoundField;
         if (s_hostApi->ui_checkbox("声场", &awSoundField)) {
-            g_airwave.setSoundField(awSoundField);
             if (s_hostApi->config_set_bool)
                 s_hostApi->config_set_bool("airwaveSoundField", awSoundField);
         }
@@ -331,15 +331,9 @@ void drawAirwavePanel() {
             const char* keys[] = {"airwaveVolume","airwaveDuration","airwaveWavelength","airwaveFrequency","airwaveBeatMult","airwaveBassMult","airwaveIdleMult","airwaveDirection","airwaveAeroDirection"};
             for (int i = 0; i < 9; i++)
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float(keys[i], defs[i]);
-            g_airwave.setVolume(1.0f);
-            g_airwave.setDuration(0.16f);
-            g_airwave.setWavelength(0.4f);
-            g_airwave.setFrequency(2.0f);
-            g_airwave.setMultipliers(50.0f, 100.0f, defIdle);
-            g_airwave.setDirection(330.0f);
-            g_airwave.setAeroDirection(300.0f);
             if (s_hostApi->config_set_bool) s_hostApi->config_set_bool("airwaveSoundField", true);
-            g_airwave.setSoundField(true);
+            // #1691: 不再直接写 g_airwave — 面板只写设置(g_config),
+            // frameUpdateAirwave 每帧把 g_config 同步到声浪系统。
         }
 
         s_hostApi->ui_separator();
@@ -364,35 +358,30 @@ void drawAirwavePanel() {
                 s_hostApi->ui_set_next_item_width(sliderFrameW);
             if (s_hostApi->ui_slider_float("力度系数", &awVol, 0, 2)) {
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveVolume", awVol);
-                g_airwave.setVolume(awVol);
             }
             float awDir = g_config.airwaveDirection;
             if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
                 s_hostApi->ui_set_next_item_width(sliderFrameW);
             if (s_hostApi->ui_slider_float("力度方向(0~360°,-1随机)", &awDir, -1, 360)) {
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDirection", awDir);
-                g_airwave.setDirection(awDir);
             }
             float awDur = g_config.airwaveDuration;
             if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
                 s_hostApi->ui_set_next_item_width(sliderFrameW);
             if (s_hostApi->ui_slider_float("持续时间", &awDur, 0, 0.5f)) {
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDuration", awDur);
-                g_airwave.setDuration(awDur);
             }
             float awWL = g_config.airwaveWavelength;
             if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
                 s_hostApi->ui_set_next_item_width(sliderFrameW);
             if (s_hostApi->ui_slider_float("波纹波长", &awWL, 0.01f, 2.0f)) {
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveWavelength", awWL);
-                g_airwave.setWavelength(awWL);
             }
             float awFreq = g_config.airwaveFrequency;
             if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
                 s_hostApi->ui_set_next_item_width(sliderFrameW);
             if (s_hostApi->ui_slider_float("波纹频率", &awFreq, 0, 10)) {
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveFrequency", awFreq);
-                g_airwave.setFrequency(awFreq);
             }
 
             s_hostApi->ui_separator();
@@ -423,9 +412,9 @@ void drawAirwavePanel() {
                 s_hostApi->ui_set_next_item_width(sliderFrameW);
             if (s_hostApi->ui_slider_float("气动方向(0~360°,-1随机)", &awAeroDir, -1, 360)) {
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveAeroDirection", awAeroDir);
-                g_airwave.setAeroDirection(awAeroDir);
             }
-            g_airwave.setMultipliers(beatMult, bassMult, idleMult);
+            // #1691: 不再每帧回填 g_airwave.setMultipliers(...) — 参数同步
+            // 由 frameUpdateAirwave 从 g_config 每帧执行, 面板关闭时同样生效。
 
             s_hostApi->ui_separator();
 

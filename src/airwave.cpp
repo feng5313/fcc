@@ -666,9 +666,25 @@ void frameUpdateAirwave() {
             skipByNoFx = true;
     }
 
-    // 每帧从g_config同步参数到声浪系统（设置窗口/面板中的修改也生效）
+    // 每帧从g_config同步参数到声浪系统（设置窗口/面板/切图per-image覆盖的修改都生效）
+    // #1691: 参数同步必须在主循环完成, 与面板是否打开无关。
+    // 面板只是调整参数的工具(写g_config), 绝不是参数/默认值的来源;
+    // 面板UI每帧从g_config初始化显示。修复前参数仅由 drawAirwavePanel
+    // 每帧回填 → 面板关闭时 g_airwave 保持类内默认值(bassMult=500/
+    // duration=0.5/idleMult恒1), 导致风力过大+全图布料误扰动。
     g_airwave.setEnabled(isVideoMode ? false : g_config.airwaveEnabled);
     g_airwave.setSoundField(g_config.airwaveSoundField);
+    g_airwave.setVolume(g_config.airwaveVolume);
+    g_airwave.setDuration(g_config.airwaveDuration);
+    g_airwave.setWavelength(g_config.airwaveWavelength);
+    g_airwave.setFrequency(g_config.airwaveFrequency);
+    g_airwave.setMultipliers(g_config.airwaveBeatMult,
+                             g_config.airwaveBassMult,
+                             g_config.airwaveIdleMult);
+    g_airwave.setDirection(g_config.airwaveDirection);
+    g_airwave.setAeroDirection(g_config.airwaveAeroDirection);
+    // #1691 顺带接线: 声浪基础力度滑条此前从未生效(setBaseWindForce无人调用)
+    g_airwave.setBaseWindForce(g_config.airwaveBaseForce * g_config.forceFactor);
 
     // 系统音频捕获按需启停 (#1684): 视频模式 或 无柔体/水波消费方(图片模式)
     // → 停止WASAPI Loopback捕获线程(彻底停止音频分析, 省CPU);
@@ -701,6 +717,8 @@ void frameUpdateAirwave() {
     // #1669 诊断探针(--debug 日志驱动验证, #7769 向导探针同模式): 每秒输出
     // 声浪活跃链路状态 → 平直问题定位: enabled/systemMode/panelOpen/
     // 曲线数/粒子数/捕获就绪/样本量/低音能量
+    // #1691: 增补已同步参数值(beat/bass/idle/vol/dur/base) — 验证面板
+    // 关闭时参数同样来自 g_config(修复前面板关闭用类内默认值 bass=500/dur=0.5)。
     {
         static double s_lastProbe = -1.0;
         double nowT = platformGetTime();
@@ -708,7 +726,9 @@ void frameUpdateAirwave() {
             s_lastProbe = nowT;
             dbgPrint("[声浪#1669] active=%d enabled=%d sys=%d panel=%d music=%d "
                      "video=%d "
-                     "curves=%d parts=%d skipNoFx=%d capReady=%d avail=%d bass=%.5g\n",
+                     "curves=%d parts=%d skipNoFx=%d capReady=%d avail=%d bass=%.5g "
+                     "#1691 beat=%.1f bassM=%.1f idle=%.2f vol=%.2f dur=%.3f "
+                     "base=%.6g\n",
                      (int)airwaveActive, (int)awEnabled, (int)isSystemMode,
                      (int)g_config.airwavePanelOpen, (int)isMusicMode,
                      (int)isVideoMode,
@@ -716,7 +736,11 @@ void frameUpdateAirwave() {
                      (int)g_softbody.particleCount, (int)skipByNoFx,
                      (int)g_airwave.isSystemAudioReady(),
                      g_airwave.getSystemAudioAvailable(),
-                     g_airwave.getAnalysis().bassEnergy);
+                     g_airwave.getAnalysis().bassEnergy,
+                     g_config.airwaveBeatMult, g_config.airwaveBassMult,
+                     g_config.airwaveIdleMult, g_config.airwaveVolume,
+                     g_config.airwaveDuration,
+                     g_config.airwaveBaseForce * g_config.forceFactor);
         }
     }
 
