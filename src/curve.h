@@ -170,8 +170,8 @@ struct PhysicsParams {
   float airwaveBeatMult = 50.0f;   // 律动倍率
   float airwaveBassMult = 100.0f;  // 重低音爆发力度倍率
   float airwaveIdleMult = 1.0f;    // 全图气动: 有线框/水波/粒子→0; 无→音乐1/非音乐0 (#7965)
-  float airwaveDirection = 11.0f;  // 力度方向(事件力度)
-  float airwaveAeroDirection = 10.0f; // 气动方向(全图气动)
+  float airwaveDirection = 330.0f;  // 力度方向(事件力度): 0~360°(0=上,顺时针); -1=随机 (#1686i旧11→330)
+  float airwaveAeroDirection = 300.0f; // 气动方向(全图气动): 0~360°; -1=随机 (#1686i旧10→300)
   bool airwaveSoundField = true;  // 声场模式开关
 
   // 微风
@@ -180,7 +180,7 @@ struct PhysicsParams {
   float windForceMin = 0.1f;  // 微风随机力最小值(牛顿)
   float windForceMax = 0.3f;  // 微风随机力最大值(牛顿)
   float windDuration = 0.3f;     // 微风渐进渐消总时间(秒)
-  float windDirection = 8.0f;     // 微风方向: 0=随机, >0=几点钟方向
+  float windDirection = 240.0f;  // 微风方向: 0~360°(0=上,90=右,顺时针); -1=随机 (#1686i旧时钟8→240)
   float windWavelength = 0.4f;    // 微风波纹波长(米)
   float windFrequency = 0.8f;     // 微风波纹频率(Hz)
 

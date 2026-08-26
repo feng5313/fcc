@@ -546,7 +546,10 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
                    clamp(length(uEnvWindExt) * 10.0, 0.0, 1.0);
         float aN = clamp(aScale / 30000.0, 0.0, 1.0) *
                    clamp(length(uEnvWindExt) * 2.5, 0.0, 1.0);
-        float drv = clamp(length(emWind2) * wfLoc / 12.0, 0.0, 1.0);
+        // #1686h: 面板风drive倍率与物理CS一致 — 烟雾×5, 云雾×2
+        // (低风更快达到可见平流; 封顶clamp 0~1保持上限不变)
+        float mulLoc = (type==12u) ? 5.0 : 2.0;
+        float drv = clamp(length(emWind2) * wfLoc * mulLoc / 12.0, 0.0, 1.0);
         vWindDrv = max(drv, max(bN, aN));
         vec2 wSum = emWind2 + uEnvWindExt; // 面板风 + 外部风(微风+声浪)
         vWindDir = (dot(wSum, wSum) > 1e-10) ? normalize(wSum) : vec2(0.0);

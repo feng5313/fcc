@@ -327,7 +327,7 @@ void drawAirwavePanel() {
             float defIdle = (hasCurves || hasRipple || hasParticles)
                                 ? 0.0f
                                 : (g_viewer.isMusic ? 1.0f : 0.0f);
-            const float defs[] = {1.0f, 0.16f, 0.4f, 2.0f, 50.0f, 100.0f, defIdle, 11.0f, 10.0f};
+            const float defs[] = {1.0f, 0.16f, 0.4f, 2.0f, 50.0f, 100.0f, defIdle, 330.0f, 300.0f};
             const char* keys[] = {"airwaveVolume","airwaveDuration","airwaveWavelength","airwaveFrequency","airwaveBeatMult","airwaveBassMult","airwaveIdleMult","airwaveDirection","airwaveAeroDirection"};
             for (int i = 0; i < 9; i++)
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float(keys[i], defs[i]);
@@ -336,8 +336,8 @@ void drawAirwavePanel() {
             g_airwave.setWavelength(0.4f);
             g_airwave.setFrequency(2.0f);
             g_airwave.setMultipliers(50.0f, 100.0f, defIdle);
-            g_airwave.setDirection(11.0f);
-            g_airwave.setAeroDirection(10.0f);
+            g_airwave.setDirection(330.0f);
+            g_airwave.setAeroDirection(300.0f);
             if (s_hostApi->config_set_bool) s_hostApi->config_set_bool("airwaveSoundField", true);
             g_airwave.setSoundField(true);
         }
@@ -369,7 +369,7 @@ void drawAirwavePanel() {
             float awDir = g_config.airwaveDirection;
             if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
                 s_hostApi->ui_set_next_item_width(sliderFrameW);
-            if (s_hostApi->ui_slider_float("力度方向", &awDir, 0, 12)) {
+            if (s_hostApi->ui_slider_float("力度方向(0~360°,-1随机)", &awDir, -1, 360)) {
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDirection", awDir);
                 g_airwave.setDirection(awDir);
             }
@@ -421,7 +421,7 @@ void drawAirwavePanel() {
             float awAeroDir = g_config.airwaveAeroDirection;
             if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
                 s_hostApi->ui_set_next_item_width(sliderFrameW);
-            if (s_hostApi->ui_slider_float("气动方向", &awAeroDir, 0, 12)) {
+            if (s_hostApi->ui_slider_float("气动方向(0~360°,-1随机)", &awAeroDir, -1, 360)) {
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveAeroDirection", awAeroDir);
                 g_airwave.setAeroDirection(awAeroDir);
             }

@@ -942,7 +942,7 @@ static float s_fwMaxSize = 160.0f; // 弹体数会话上限; 勿从过低起步�
         g.emitParams[1] = (em.speedOverride >= 0.0f) ? em.speedOverride : tp.speedBase;
         g.emitParams[2] = tp.speedVariance;
         // #1674: emitParams.w 复用 — 昆虫=飞行速度倍率vfxF(1=原生, 0~3);
-        // 火焰=喷射方向vfxE(时钟0~12, 12=上); 其余类型暂未使用
+        // 火焰=喷射方向vfxE(角度0~360°, 0=上,90=右,顺时针); 其余类型暂未使用
         if (em.type == ParticleType::Fire)
             g.emitParams[3] = em.vfxE;
         else
@@ -3228,7 +3228,9 @@ void ParticleSystem::computeCloudWindDrive(float& drvSteam, float& drvSmoke) con
         }
         typePanelWind(t, pwx, pwy);
         float panelMag = sqrtf(pwx * pwx + pwy * pwy);
-        float d = clampf((std::max)(panelMag, wMag) * wf / 12.0f, 0.0f, 1.0f);
+        // #1686h: 面板风drive倍率与GPU一致 — 烟雾(12)×5, 云雾(11)×2
+        float driveMul = ((int)t == 12) ? 5.0f : 2.0f;
+        float d = clampf((std::max)(panelMag * driveMul, wMag) * wf / 12.0f, 0.0f, 1.0f);
         return (std::max)(d, extN);
     };
     drvSteam = typeDrive(ParticleType::Steam);

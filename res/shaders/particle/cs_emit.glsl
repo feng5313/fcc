@@ -235,13 +235,13 @@ void main(){
             // 发射尺寸随强度坍缩 (0.9=1.0×, 0=0.15×; FS 再乘密度存在度)
             float fA = clamp(e.velParams.w / 0.9, 0.0, 1.67);
             psize *= 0.15 + 0.85 * pow(fA, 1.2);
-            // #1674: 喷射方向 emitParams.w = vfxE (时钟0~12, 12=上, 默认);
-            // 时钟→旋转角θ: 12点(上)=0°, 3点(右)=+90°, 6点(下)=180°, 9点(左)=−90°
-            // #1675: θ 持久存 angVel.w — VS 按变体旋转画布朝向(喷枪恒定/其他回正),
-            //        物理CS 按变体维持喷射速度 (不再只是出射瞬间剪切)
-            float jetClk = clamp(e.emitParams.w, 0.0, 12.0);
-            if (e.emitParams.w <= -0.5) jetClk = 12.0; // 未初始化(-1) → 默认上
-            iyv = radians((jetClk - 12.0) * 30.0);
+            // #1686i: 喷射方向 emitParams.w = vfxE 角度0~360°(0=上,90=右,顺时针);
+            // 开发阶段不兼容旧时钟0~12档, 直接按角度消费
+            // θ持久存 angVel.w — VS 按变体旋转画布朝向(喷枪恒定/其他回正),
+            // 物理CS 按变体维持喷射速度 (不再只是出射瞬间剪切)
+            float jetAng = clamp(e.emitParams.w, 0.0, 360.0);
+            if (e.emitParams.w <= -0.5) jetAng = 0.0; // 未初始化(-1) → 默认上
+            iyv = radians(jetAng);
             uint svF = min(variant, 9u);
             if (svF == 4u) {
                 // #1675 烛火: 火苗大小约半 (相对原蓝焰气0.70→0.85基准再收敛),

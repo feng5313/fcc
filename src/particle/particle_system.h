@@ -104,12 +104,12 @@ inline float getDefaultVfxD(ParticleType t) {
     }
 }
 
-/// 五级特效默认值（水波透视; 火焰: 喷射方向时钟 12=上 #1674）
+/// 五级特效默认值（水波透视; 火焰: 喷射方向角度0~360°, 0=上 #1686i与面板风向同语义）
 inline float getDefaultVfxE(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
     case ParticleType::Ripple: return 0.80f; // 透视效果 (默认开启8成)
-    case ParticleType::Fire:   return 12.0f; // #1674: 喷射方向(时钟0~12, 12=上); 旧档1.0无消费者, 安全复用
+    case ParticleType::Fire:   return 0.0f; // #1686i: 喷射方向0~360°(0=上,90=右,顺时针); 旧时钟12=上→0
     case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
     default:                   return 0.0f;
     }

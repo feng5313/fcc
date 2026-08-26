@@ -443,16 +443,16 @@ void AirWaveSystem::applyForces(float dt) {
     float totalForce = m_baseWindForce * m_analysis.intensity * m_currentMult * m_volume;
 
     // ---- 力度方向 (曲线柔体通道) ----
-    // 12=上, 3=右, 6=下, 9=左; 0=随机
+    // #1686i: 0~360°(0=上,90=右,顺时针); -1=随机 (开发阶段不兼容旧时钟档)
     m_dirTimer -= dt;
     if (m_dirTimer <= 0) {
         m_dirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.3f;
-        if (m_direction < 0.5f) {
+        if (m_direction < 0.0f) {
             float angle = (float)(rand() % 360) / 360.0f * 2.0f * 3.14159265f;
             m_dirX = sinf(angle);
             m_dirY = cosf(angle);
         } else {
-            float angle = (m_direction / 12.0f) * 2.0f * 3.14159265f;
+            float angle = m_direction * 3.14159265f / 180.0f;
             angle += ((float)(rand() % 100) / 100.0f - 0.5f) * 0.52f;
             m_dirX = sinf(angle);
             m_dirY = -cosf(angle);
@@ -463,12 +463,12 @@ void AirWaveSystem::applyForces(float dt) {
     m_aeroDirTimer -= dt;
     if (m_aeroDirTimer <= 0) {
         m_aeroDirTimer = 0.2f + (float)(rand() % 100) / 100.0f * 0.3f;
-        if (m_aeroDirection < 0.5f) {
+        if (m_aeroDirection < 0.0f) {
             float angle = (float)(rand() % 360) / 360.0f * 2.0f * 3.14159265f;
             m_aeroDirX = sinf(angle);
             m_aeroDirY = cosf(angle);
         } else {
-            float angle = (m_aeroDirection / 12.0f) * 2.0f * 3.14159265f;
+            float angle = m_aeroDirection * 3.14159265f / 180.0f;
             angle += ((float)(rand() % 100) / 100.0f - 0.5f) * 0.52f;
             m_aeroDirX = sinf(angle);
             m_aeroDirY = -cosf(angle);

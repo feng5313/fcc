@@ -301,7 +301,11 @@ void main(){
     }
     vec3 wp = pos*uWindParams.x + vec3(0, time*uWindParams.y, 0) + noiseOffset*0.1;
     vec3 wn = vec3(perlin3D(wp), perlin3D(wp+vec3(100)), perlin3D(wp+vec3(200)));
-    vec3 windForce = (emWindBase*100.0 + wn*emWindTurb*50.0*turbFactor) * windFactor;
+    // #1686h: 云雾/烟雾面板风响应倍率 (风主指示: 烟雾×5, 云雾×2 —
+    // 基础倍率太微弱, 风力滑条视觉可见)。只放大面板风+湍流项,
+    // 微风/声浪按各自系数缩放不放大。
+    float cloudWindMul = (type==12u) ? 5.0 : ((type==11u) ? 2.0 : 1.0);
+    vec3 windForce = (emWindBase*100.0*cloudWindMul + wn*emWindTurb*50.0*cloudWindMul*turbFactor) * windFactor;
     // 微风/声浪风力: per-type系数(uTypeWindScale)控制各emitter的响应倍率
     // 所有粒子类型都受微风/声浪影响 (系数为0时自然不受力)
     // 注意: 不乘windFactor — windFactor只控制基础Perlin风场;

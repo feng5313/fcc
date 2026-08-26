@@ -178,8 +178,8 @@ private:
     float m_duration = 0.5f;      // 声浪持续时间(秒)
     float m_wavelength = 0.4f;    // 声浪波纹波长(米)
     float m_frequency = 2.0f;     // 声浪波纹频率(Hz)
-    float m_direction = 11.0f;    // 力度方向(事件力度): 0=随机, >0=几点钟方向(3=右,6=下,9=左,12=上)
-    float m_aeroDirection = 10.0f; // 气动方向(全图气动): 0=随机, >0=几点钟方向
+    float m_direction = 330.0f;    // 力度方向(事件力度): 0~360°(0=上,90=右,顺时针); -1=随机 (#1686i旧时钟11→330)
+    float m_aeroDirection = 300.0f; // 气动方向(全图气动): 0~360°; -1=随机 (#1686i旧时钟10→300)
 
     // 方向 (固定或随机化) — 力度方向
     float m_dirX = -1.0f;  // 默认9点=向左

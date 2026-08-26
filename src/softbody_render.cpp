@@ -1036,13 +1036,14 @@ void updateSoftBody(float dt) {
                         (g_config.windForceMax - g_config.windForceMin) *
                             ((float)rand() / (float)RAND_MAX)) * g_config.forceFactor;
       float dirX, dirY;
-      if (g_config.windDirection < 0.5f) {
+      if (g_config.windDirection < 0.0f) {
+        // #1686i: -1=随机 (开发阶段不兼容旧时钟语义0=随机)
         float angle = (float)rand() / (float)RAND_MAX * 2.0f * 3.14159265f;
         dirX = sinf(angle);
         dirY = cosf(angle);
       } else {
-        float hour = g_config.windDirection;
-        float angle = (hour / 12.0f) * 2.0f * 3.14159265f;
+        // #1686i: 0~360°(0=上,90=右,顺时针); 物理空间Y翻转同旧
+        float angle = g_config.windDirection * 3.14159265f / 180.0f;
         dirX = sinf(angle);
         dirY = -cosf(angle);
       }

@@ -288,7 +288,7 @@ public:
     testVfxB_ = b;
     testVfxC_ = c;
   }
-  // #1675: 火焰喷射方向 override (时钟0~12, 12=上); -1=不覆盖
+  // #1675/#1686i: 火焰喷射方向 override (角度0~360°, 0=上,90=右,顺时针); -1=不覆盖
   void setTestVfxE(float e) { testVfxE_ = e; }
   void setTestLight(float roll, float pitch, float str) {
     testLightRoll_ = roll;
@@ -367,8 +367,8 @@ private:
 
   // UI参数
   float windStrength_ = 3.0f; // #1654: 风力默认3
-  // #1686g: 风向=浮点角度0~360°, 12/0点(上)起顺时针连续; 0≡360=上, 90=右,
-  // 180=下, 270=左 (旧时钟0~12存储已迁移: 旧值×30 mod 360)
+  // #1686g/#1686i: 风向=浮点角度0~360°, 12/0点(上)起顺时针连续; 0≡360=上, 90=右,
+  // 180=下, 270=左 (开发阶段不兼容旧时钟0~12存储)
   float windDirection_ = 300.0f; // 默认300°=旧10点(左上)
   float turbulence_ = 1.0f;
   int particleCount_ = 80;

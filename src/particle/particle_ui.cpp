@@ -2340,33 +2340,37 @@ void ParticleUI::renderUI() {
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"波纹传播速度倍率; 0.6=默认, 越大扩散越快"));
           }
-          // #1674: 火焰喷射方向 — 时钟0~12 (12=上=默认); 根部固定顶点剪切,
-          // τ=0.5s回正后按火焰特性上飘 (见 vs_particle.glsl)
+          // #1674/#1686i: 火焰喷射方向 — 角度0~360°(0=上, 90=右, 顺时针, 与面板风向同语义);
+          // 根部固定顶点剪切, τ=0.5s回正后按火焰特性上飘 (见 vs_particle.glsl)
           if (pt == ParticleType::Fire) {
-            if (vfxE_ < 0.0f) vfxE_ = 12.0f;
-            if (vfxE_ > 12.0f) vfxE_ = 12.0f;
-            int jclk = (int)lroundf(vfxE_);
+            if (vfxE_ < 0.0f) vfxE_ = 0.0f;
+            if (vfxE_ > 360.0f) vfxE_ = 360.0f;
             const char *jhint =
-                jclk == 3  ? u8" →"
-                : jclk == 6  ? u8" ↓"
-                : jclk == 9  ? u8" ←"
-                : jclk == 12 ? u8" ↑"
-                             : u8"";
+                vfxE_ < 0.5f   ? u8" ↑"
+                : vfxE_ < 89.5f ? u8" ↗"
+                : vfxE_ < 90.5f ? u8" →"
+                : vfxE_ < 179.5f ? u8" ↘"
+                : vfxE_ < 180.5f ? u8" ↓"
+                : vfxE_ < 269.5f ? u8" ↙"
+                : vfxE_ < 270.5f ? u8" ←"
+                : vfxE_ < 359.5f ? u8" ↖"
+                                 : u8" ↑";
             char jetText[48];
-            snprintf(jetText, sizeof(jetText), "%.3f%s", vfxE_, jhint);
-            if (pSliderFloatText(TI(u8"喷射方向(点)", "##jetdir").c_str(),
-                                 &vfxE_, 0.0f, 12.0f, jetText)) {
+            snprintf(jetText, sizeof(jetText), "%.1f°%s", vfxE_, jhint);
+            if (pSliderFloatText(TI(u8"喷射方向(0~360°,0=上)", "##jetdir").c_str(),
+                                 &vfxE_, 0.0f, 360.0f, jetText)) {
               anyVfxChanged = true;
               // 方向变化影响发射初速方向 → 同步 emitter dirX/dirY (原地更新, 不重建)
-              float ang = (3.0f - vfxE_) * 30.0f * 3.14159265f / 180.0f;
+              // #1686i: θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
+              float jetRad = vfxE_ * 3.14159265f / 180.0f;
               if (!emitterIds_.empty() && g_particleSystem) {
                 for (int id : emitterIds_) {
                   if (id < 0 || id >= g_particleSystem->getEmitterCount())
                     continue;
                   EmitterConfig &em = g_particleSystem->getEmitter(id);
                   if (em.type != ParticleType::Fire) continue;
-                  em.dirX = cosf(ang);
-                  em.dirY = sinf(ang);
+                  em.dirX = sinf(jetRad);
+                  em.dirY = cosf(jetRad);
                 }
               }
             }
@@ -3013,12 +3017,8 @@ bool initParticleUI(int screenW, int screenH) {
               (int)PresetEffect::CustomPresetBase + (int)presets.size();
           cp.settings.particleCount = p.value("count", 80);
           cp.settings.windStrength = p.value("windStrength", 3.0f);   // #1654: 默认3
-          // #1686g: 风向迁移 — 旧自定义预设存时钟0~12, 新版0~360°(0=上顺时针)
-          {
-            float wd = p.value("windDirection", 300.0f);
-            cp.settings.windDirection =
-                (wd >= 0.0f && wd <= 12.5f) ? fmodf(wd * 30.0f, 360.0f) : wd;
-          }
+          // #1686i: 开发阶段不兼容旧时钟档, 直接读角度0~360°(0=上,顺时针)
+          cp.settings.windDirection = p.value("windDirection", 300.0f);
           cp.settings.turbulence = p.value("turbulence", 1.0f);
           cp.settings.scope = p.value("scope", 1);
           cp.settings.selectedType = p.value("selectedType", 0);
@@ -3039,7 +3039,7 @@ bool initParticleUI(int screenW, int screenH) {
           cp.settings.vfxB = p.value("vfxB", 0.6f);
           cp.settings.vfxC = p.value("vfxC", 0.5f);
           cp.settings.vfxD = p.value("vfxD", 0.6f);
-          cp.settings.vfxE = p.value("vfxE", 0.0f);
+          cp.settings.vfxE = p.value("vfxE", 0.0f); // #1686i: 开发阶段不兼容旧时钟档, 直接读角度
           cp.settings.vfxF = p.value("vfxF", 0.0f);
           cp.settings.glowR = p.value("glowR", 0.2196f);
           cp.settings.glowG = p.value("glowG", 0.7412f);
@@ -3164,7 +3164,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   vfxB_ = s.vfxB;
   vfxC_ = s.vfxC;
   vfxD_ = s.vfxD;
-  vfxE_ = s.vfxE;
+  vfxE_ = s.vfxE; // #1686i: 开发阶段不兼容旧时钟档, 直接读角度0~360°
   vfxF_ = s.vfxF;
   glowR_ = s.glowR;
   glowG_ = s.glowG;
@@ -3654,13 +3654,13 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         e.sizeX = sep;
         e.sizeY = sep;
         e.sizeZ = 24.0f;
-        // #1674: 喷射方向 vfxE(时钟0~12, 12=上) → 发射初速方向
-        // 时钟→角: (3-clk)*30° → 12点=+90°(上), 3点=0°(右), 6点=-90°(下), 9点=180°(左)
+        // #1674/#1686i: 喷射方向 vfxE=角度0~360°(0=上,90=右,顺时针) → 发射初速方向
+        // 向量=(sinθ,cosθ); θ持久存angVel.w供VS/物理CS维持
         {
-          float jetClk = std::clamp(e.vfxE < 0.0f ? 12.0f : e.vfxE, 0.0f, 12.0f);
-          float ang = (3.0f - jetClk) * 30.0f * 3.14159265f / 180.0f;
-          e.dirX = cosf(ang);
-          e.dirY = sinf(ang);
+          float jetAng = std::clamp(e.vfxE < 0.0f ? 0.0f : e.vfxE, 0.0f, 360.0f);
+          float jetRad = jetAng * 3.14159265f / 180.0f;
+          e.dirX = sinf(jetRad);
+          e.dirY = cosf(jetRad);
         }
       } else if (t == 15) {
         // 全图水波: emitRate=落点/秒, 无 GPU 粒子配额
@@ -4844,11 +4844,10 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     if (testVfxC_ >= 0.0f) ec.vfxC = testVfxC_;
     if (type == 10 && testVfxE_ >= 0.0f) {
         ec.vfxE = testVfxE_;
-        // 喷射方向 → 发射初速方向 (与UI滑条同步逻辑一致)
-        float ang = (3.0f - std::clamp(testVfxE_, 0.0f, 12.0f)) * 30.0f *
-                    3.14159265f / 180.0f;
-        ec.dirX = cosf(ang);
-        ec.dirY = sinf(ang);
+        // #1686i: 喷射方向θ(0~360°,0=上,顺时针) → 发射初速方向 (sinθ,cosθ)
+        float jetRad = std::clamp(testVfxE_, 0.0f, 360.0f) * 3.14159265f / 180.0f;
+        ec.dirX = sinf(jetRad);
+        ec.dirY = cosf(jetRad);
     }
     // per-emitter 光照/各向异性/法线参数 (test override)
     ec.lightDirRoll = tLightRoll;

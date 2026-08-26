@@ -481,6 +481,7 @@ static void jsonToConfig(const json &j) {
   g_config.windForceMin = get("wind", "force_min", g_config.windForceMin);
   g_config.windForceMax = get("wind", "force_max", g_config.windForceMax);
   g_config.windDuration = get("wind", "duration", g_config.windDuration);
+  // #1686i: 开发阶段不兼容旧时钟档, 直接读角度0~360°(0=上,顺时针), -1=随机
   g_config.windDirection = get("wind", "direction", g_config.windDirection);
   g_config.windWavelength = get("wind", "wavelength", g_config.windWavelength);
   g_config.windFrequency = get("wind", "frequency", g_config.windFrequency);
@@ -509,6 +510,7 @@ static void jsonToConfig(const json &j) {
   g_config.airwaveWavelength = get("airwave", "wavelength", g_config.airwaveWavelength);
   g_config.airwaveFrequency = get("airwave", "frequency", g_config.airwaveFrequency);
   g_config.airwaveIdleMult = get("airwave", "idle_mult", g_config.airwaveIdleMult);
+  // #1686i: 开发阶段不兼容旧时钟档, 直接读角度0~360°(0=上,顺时针), -1=随机
   g_config.airwaveDirection = get("airwave", "direction", g_config.airwaveDirection);
   g_config.airwaveAeroDirection = get("airwave", "aero_direction", g_config.airwaveAeroDirection);
   g_config.airwaveClothBoost = get("airwave", "cloth_boost", g_config.airwaveClothBoost);
@@ -2505,8 +2507,8 @@ void renderSettingsWindow() {
           configSliderFloat(_("律动力度倍率"), &g_config.airwaveBeatMult, 0, 100, "%.1f");
           configSliderFloat(_("重低音力度倍率"), &g_config.airwaveBassMult, 0, 200, "%.1f");
           configSliderFloat(_("全图气动倍率"), &g_config.airwaveIdleMult, 0, 2, "%.2f");
-          configSliderFloat(_("力度方向"), &g_config.airwaveDirection, 0, 12, "%.1f");
-          configSliderFloat(_("气动方向"), &g_config.airwaveAeroDirection, 0, 12, "%.1f");
+          configSliderFloat(_("力度方向(0~360°,-1随机)"), &g_config.airwaveDirection, -1.0f, 360.0f, "%.1f°");
+          configSliderFloat(_("气动方向(0~360°,-1随机)"), &g_config.airwaveAeroDirection, -1.0f, 360.0f, "%.1f°");
           configSliderFloat(_("全图布料增强"), &g_config.airwaveClothBoost, 0, 100, "%.1f");
         }
 
@@ -2777,8 +2779,8 @@ void renderSettingsWindow() {
                        "%.3f");
       configSliderFloat(_("持续时间(秒)"), &g_config.windDuration, 0.1f, 3.0f,
                         "%.1f");
-      configSliderFloat(_("方向"), &g_config.windDirection, 0.0f, 12.0f,
-                        "%.0f");
+      configSliderFloat(_("方向(0~360°,-1随机)"), &g_config.windDirection, -1.0f,
+                        360.0f, "%.1f°");
       configSliderFloat(_("波纹波长"), &g_config.windWavelength, 0.0f, 10.0f,
                         "%.3f");
       configSliderFloat(_("波纹频率"), &g_config.windFrequency, 0.0f, 3.0f,
