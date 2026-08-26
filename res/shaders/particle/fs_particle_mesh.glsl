@@ -20,6 +20,9 @@ in float vImpactStr;
 flat in vec4 vEmLight;
 flat in vec4 vEmAniso;
 flat in vec4 vEmNormal;
+// #1686b: 云雾/烟雾 per-emitter 风致平流 (来自VS, 按粒子发射器索引)
+flat in float vWindDrv;   // 本粒子emitter的drive(0~1)
+flat in vec2  vWindDir;   // 合成风向单位向量(X右 Y上)
 // (v41: vNormal已移除, 各向异性用屏幕空间面法线)
 uniform sampler2D uTextureAtlas;
 uniform vec4 uAtlasUVs[256]; uniform int uAtlasCount;
@@ -52,12 +55,10 @@ uniform vec2 uAtmosCenter;
 uniform vec2 uAtmosDisp;
 uniform vec2 uAtmosCosSin;
 uniform sampler2D uPerlinNormalTex; // 预生成Perlin法线贴图 (256x256, RGBA: R=height, G=dhdx, B=dhdy)
-// #1686: 云雾/烟雾密度场风致平流 — 风力/风感度/微风/声浪 驱动纹理滚动
-// uEnvWindMesh: 面板风+微风+声浪 合成风矢量 (世界: X右 Y上, m/s量级)
-// uCloudWindDrv: x=云雾(t11)drive, y=烟雾(t12)drive (CPU按 风力×风感度/12 与
-//   归一化外部风取大, 与物理CS动态平流上限同公式)
-uniform vec2 uEnvWindMesh;
-uniform vec2 uCloudWindDrv;
+// #1686b: 云雾/烟雾密度场风致平流 — per-emitter (VS计算经varying传入)
+// vWindDrv: 本粒子emitter的drive(0~1) = max(|面板风|×风感度/12, 归一化外部风)
+// vWindDir: 合成风向单位向量(面板风+微风+声浪, 世界X右Y上)
+// (旧版全局uniform uEnvWindMesh/uCloudWindDrv 取首个emitter → 类型间互串, 已删除)
 out vec4 fragColor;
 vec3 fshsl(float h,float l,float s){
  float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
@@ -775,7 +776,7 @@ float volFbm2(vec3 p){
 // 云雾核心: 球形收光必须在 |p|<~0.75 内结束 — 禁止吃到单位盒竖直面
 // rKill 只用升序 smoothstep; 盒衰减只防漏边不参与外形
 float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, float seed,
-                   float edgeWiden, float wispy, int style, float windDrvL, out float nOut){
+                   float edgeWiden, float wispy, int style, out float nOut){
  // 性能 early-out: raymarch 进入盒面时 boxR≈1.0, 前几步 dens 必然为 0
  // boxKill 在 boxR>0.88 时 = 0; rKill 在 r>rHi 时 = 0
  // 这些区域跳过全部 perlin3D (6次/fragment×无效步数), 只做 1 次距离判断
@@ -818,18 +819,12 @@ float volCloudCore(vec3 p, vec3 scl, float densAmt, float soft, float eRate, flo
  // style5的r已含噪声warp → env等值面非球面, 同心壳破碎
  float env=exp(-r*r*fallK)*rKill*boxKill;
  float t=(eRate<=1e-5)?0.0:(uTime*eRate);
- // #1686: 风致平流 — 密度场噪声坐标沿风向滚动。用户看到的"飘动"主体
- // 是本函数的纹理滚动(旧版仅eRate时间驱动, 与风无关) → 风力参数视觉无效。
- // 平流速度 ∝ drive(风×风感度归一): FS盒坐标1单位=粒子盒半宽(数百px),
- // 满风drive≈1 → 滚动~0.10单位/s ≈ 60~120px/s, 与物理位移同量级叠加可见。
- // 坐标系: p=FS盒单位(Y上), 世界风向(X右Y上)同向直用;
- // 滚动方向 = 噪声采样坐标沿风移动 → 纹理往风向流动(与物理平流同视觉方向)。
- // windDrvL: 调用方按vType取uCloudWindDrv.x(云雾)/.y(烟雾)。
- // 速度=drive×0.30单位/s (drive已含风力×风感度归一; 参考: 默认"变化"eRate≈0.24
- // → q偏移0.096单位/s; 满风0.30≈其3倍, 明显但不失控), 方向=合成风单位向量。
- vec2 wDir = (dot(uEnvWindMesh, uEnvWindMesh) > 1e-10)
-           ? normalize(uEnvWindMesh) : vec2(0.0);
- vec3 advOff = vec3(wDir.x, wDir.y, 0.0) * (windDrvL * 0.30) * uTime;
+ // #1686b: 风致平流(per-emitter) — 密度场噪声坐标沿风向滚动。
+ // vWindDrv/vWindDir 由VS按粒子归属emitter计算(风力×风感度/12 与外部风取大),
+ // 多发射器(云雾+烟雾共存)各自独立, 修改任一参数不再互串。
+ // 速度 = drive×2.0单位/s (满风drive=1 → 2单位/s×盒半宽~500px = 1000px/s
+ // ≈ 与物理平流×30同量级; 参考"变化"eRate默认0.24→0.096单位/s, 满风为其~20倍)。
+ vec3 advOff = vec3(vWindDir.x, vWindDir.y, 0.0) * (vWindDrv * 2.0) * uTime;
  float freq=(style==0)?2.00:((style==1)?1.50:((style==2)?1.55:((style==4)?1.25:1.35)));
  vec3 q=p*scl*freq + vec3(seed*0.011, seed*0.006, seed*0.015) + advOff;
  vec3 q2=p*scl*(freq*2.10) + vec3(seed*0.019, 0.0, seed*0.010) + advOff*1.4;
@@ -1395,7 +1390,7 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
   float n=0.0;
   // sDens(密度滑条)只影响透明度(absorb), 不碰 densAmt → 禁止滑条改变云团大小
   // densAmt 用固定值, 保证云絮形状/体积不变; sDens 只调 absorb = 更浓/更淡
-   dens=volCloudCore(p, scl, densMul, sSoft, eRate, vSeed, edgeW, wispy, style, uCloudWindDrv.x, n)*lifeGate;
+   dens=volCloudCore(p, scl, densMul, sSoft, eRate, vSeed, edgeW, wispy, style, n)*lifeGate;
   dens=clamp(dens, 0.0, 1.35);
   // 亮云固有色恒定 — 絮状只改 dens/alpha, 禁止边缘把 emit 压黑
    if(brightCloud){
@@ -1461,7 +1456,7 @@ float volDensity(vec3 p, uint type, float splash, out vec3 emitCol, out float ab
      scl=vec3(0.44,0.44,0.44); brightCloud=false; albedo=vec3(0.72,0.71,0.70);
     }
     float n=0.0;
-     dens=volCloudCore(p, scl, densMul, sSoft, eRate, vSeed, edgeW, wispy, style, uCloudWindDrv.y, n)*lifeGate;
+     dens=volCloudCore(p, scl, densMul, sSoft, eRate, vSeed, edgeW, wispy, style, n)*lifeGate;
    dens=clamp(dens, 0.0, 1.35);
    if(brightCloud){
     emitCol=applyUserColor(vec3(1.0));

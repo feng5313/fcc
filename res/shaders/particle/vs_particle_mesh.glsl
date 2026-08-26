@@ -20,6 +20,9 @@ uniform vec4 uTypeNormalWind[17];
 struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift; };
 layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount; // 可用emitter条目数 (越界回退per-type表)
+// #1686b: 云雾/烟雾 per-emitter 风致平流 — 外部风矢量(微风+声浪, 与面板风分离)
+uniform vec2 uEnvWindExt; // 全局外部风叠加 (X右 Y上, 世界坐标)
+uniform float uTypeWindFactor[17]; // per-type 风感度(回退: emitter无override时)
 out vec2 vUV; out vec4 vColor; flat out int vTexIdx;
 out float vLifeRatio; out float vGlow; out float vLight; out float vRim;
 out float vBlink;
@@ -41,6 +44,9 @@ out float vImpactStr;   // 撞击/羽流强度 (shapeParam)
 flat out vec4 vEmLight;     // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
 flat out vec4 vEmAniso;     // [anisoR, anisoG, anisoB, anisoStrength]
 flat out vec4 vEmNormal;    // [normalMapOn, normalStrength, breezeScale, airwaveScale]
+// #1686b: 云雾/烟雾 per-emitter 风致平流 (FS密度场滚动)
+flat out float vWindDrv;    // 本粒子emitter的drive(0~1): |面板风|×风感度/12 与 外部风 取大
+flat out vec2  vWindDir;    // 合成风向(单位向量, 世界X右Y上; 含微风+声浪)
 vec3 hsl2rgb(float h,float l,float s){
 float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
 vec3 rgb;
@@ -72,7 +78,7 @@ vEmLight=vec4(0.0); vEmAniso=vec4(0.0); vEmNormal=vec4(0.0);
 int pi=int(meshIdx[gl_InstanceID]);
 // v58: bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
 if(pi==int(0xffffffff)){
-gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
 }
 int base=pi*24;
 float typeF=particleData[base+16];
@@ -81,14 +87,14 @@ float initLife=particleData[base+10];
 vLocalPos=vec3(0); vSplash=0.0;
 int ft=int(typeF);
 if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==6||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15))){
-gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
 }
 int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
  int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
  if((ti==16 || ti==5) && meshInfo[ti].z > 0) nv = meshInfo[ti].z;
- if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;return;}
+ if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;}
  // 单draw-call: 顶点超出该type的mesh范围时跳过
- if(gl_VertexID>=nv){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;return;}
+ if(gl_VertexID>=nv){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;}
     float texIdxF_early = particleData[base+17];
     if(ti==16){ sv += clamp(int(texIdxF_early)-148,0,9) * meshInfo[16].z; }
     if(ti==5){ sv += clamp(int(texIdxF_early)-52,0,9) * meshInfo[5].z; }
@@ -260,6 +266,7 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
             gl_Position = vec4(0,-10,1,1);
             vUV=vec2(0); vColor=vec4(0); vTexIdx=0;
             vLifeRatio=0; vGlow=0; vLight=0; vRim=0; vType=99u;
+            vWindDrv=0.0; vWindDir=vec2(0.0);
             return;
         }
     }
@@ -515,6 +522,35 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     float impactStr = shapeParam;
     vec2 impactDir = vec2(particleData[base+12], particleData[base+15]); // pitchVel, yawVel 复用为撞击方向
     float volExtX = 1.0; // 保存云雾ext.x供VS size补偿
+    // #1686b: 云雾/烟雾 per-emitter 风致平流drive/风向 —
+    // 与物理CS同公式: drive=max(|emitter面板风|×风感度/12, 归一化外部风),
+    // 外部风归一用 本emitter 的微风/声浪系数(emitters[emId].normalWind.zw),
+    // 越界回退 per-type 表(uTypeNormalWind)。彻底消除类型间互串
+    // (旧版FS全局uCloudWindDrv取首个emitter → 改烟雾参数影响云雾)。
+    vWindDrv = 0.0;
+    vWindDir = vec2(0.0);
+    if(type==11u || type==12u){
+        int emIdW = int(particleData[base+21]); // extra.y = emitter索引
+        float wfLoc = uTypeWindFactor[min(type, 16u)];
+        float bScale = uTypeNormalWind[min(type,16u)].z;
+        float aScale = uTypeNormalWind[min(type,16u)].w;
+        vec2 emWind2 = vec2(0.0); // 无归属(越界): 面板风不可知 → 0(仅外部风路径)
+        if(emIdW >= 0 && emIdW < uEmitterWindCount){
+            wfLoc = emitters[emIdW].extraParams.y;          // per-emitter 风感度
+            bScale = emitters[emIdW].normalWind.z;          // per-emitter 微风系数
+            aScale = emitters[emIdW].normalWind.w;          // per-emitter 声浪系数
+            emWind2 = emitters[emIdW].windEnv.xy;           // per-emitter 面板风
+        }
+        // 外部风归一 (与CS一致: /80000,/30000 + 力量级tanh线性近似)
+        float bN = clamp(bScale / 80000.0, 0.0, 1.0) *
+                   clamp(length(uEnvWindExt) * 10.0, 0.0, 1.0);
+        float aN = clamp(aScale / 30000.0, 0.0, 1.0) *
+                   clamp(length(uEnvWindExt) * 2.5, 0.0, 1.0);
+        float drv = clamp(length(emWind2) * wfLoc / 12.0, 0.0, 1.0);
+        vWindDrv = max(drv, max(bN, aN));
+        vec2 wSum = emWind2 + uEnvWindExt; // 面板风 + 外部风(微风+声浪)
+        vWindDir = (dot(wSum, wSum) > 1e-10) ? normalize(wSum) : vec2(0.0);
+    }
     if(type==6u||type==7u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u){
         vec3 ext = vec3(1.0);
         float vlen = length(pVel.xy);

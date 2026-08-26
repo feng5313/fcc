@@ -112,6 +112,7 @@ typedef void (*PFN_UNIFORM1I)(GLint, GLint);
 typedef void (*PFN_UNIFORMMATRIX4FV)(GLint, GLsizei, GLboolean, const GLfloat*);
 typedef void (*PFN_BLENDFUNC)(GLenum, GLenum);
 typedef void (*PFN_UNIFORM4FV)(GLint, GLsizei, const GLfloat*);
+typedef void (*PFN_UNIFORM1FV)(GLint, GLsizei, const GLfloat*); // #1686b: uTypeWindFactor[17]
 typedef void (*PFN_DEPTHMASK)(GLboolean);
 typedef void (*PFN_DEPTHFUNC)(GLenum);
 typedef GLint (*PFN_GETUNIFORMLOCATION)(GLuint, const GLchar*);
@@ -140,6 +141,7 @@ static PFN_DEPTHMASK       myDepthMask = nullptr;
 static PFN_DEPTHFUNC       myDepthFunc = nullptr;
 static PFN_GETUNIFORMLOCATION myGetUniformLocation = nullptr;
 static PFN_UNIFORM4FV       myUniform4fv = nullptr;
+static PFN_UNIFORM1FV       myUniform1fv = nullptr; // #1686b
 static PFN_CLEARBUFFERSUBDATA myClearBufferSubData = nullptr;
 
 #ifndef GL_INTERLEAVED_ATTRIBS
@@ -303,6 +305,7 @@ static bool loadGLFuncs() {
     myDepthFunc = (PFN_DEPTHFUNC)getGLFunc("glDepthFunc");
     myGetUniformLocation = (PFN_GETUNIFORMLOCATION)getGLFunc("glGetUniformLocation");
     myUniform4fv = (PFN_UNIFORM4FV)getGLFunc("glUniform4fv");
+    myUniform1fv = (PFN_UNIFORM1FV)getGLFunc("glUniform1fv"); // #1686b
     myGenFramebuffers = (PFN_GENFRAMEBUFFERS)getGLFunc("glGenFramebuffers");
     myDeleteFramebuffers = (PFN_DELETEFRAMEBUFFERS)getGLFunc("glDeleteFramebuffers");
     myBindFramebuffer = (PFN_BINDFRAMEBUFFER)getGLFunc("glBindFramebuffer");
@@ -2442,16 +2445,24 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         loc = myGetUniformLocation(meshProgram_, "uEmitterWindCount");
         if (loc >= 0) myUniform1i(loc, emitterWindCount_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
-        // #1686: 云雾/烟雾FS密度场风致平流 — 合成风矢量+per-type drive
-        // (drive公式与物理CS动态平流上限一致: |wind|×wf/12 与 归一化外部风 取大)
+        // #1686b: 云雾/烟雾 per-emitter 风致平流 — VS按粒子归属emitter计算
+        // drive/风向(vWindDrv/vWindDir varying), FS密度场滚动不再用全局uniform
+        // (旧uEnvWindMesh/uCloudWindDrv 取首个emitter → 类型间互串, 已删)。
+        // 仅需补传 per-type 风感度回退表(无归属粒子用)。
         {
-            loc = myGetUniformLocation(meshProgram_, "uEnvWindMesh");
-            if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX + env_.airwaveWindX,
-                                          env_.windBaseY + env_.breezeWindY + env_.airwaveWindY);
-            float drv11 = 0.0f, drv12 = 0.0f;
-            computeCloudWindDrive(drv11, drv12);
-            loc = myGetUniformLocation(meshProgram_, "uCloudWindDrv");
-            if (loc >= 0) myUniform2f(loc, drv11, drv12);
+            float wfTable[17];
+            for (int i = 0; i < 17; i++) {
+                TypeParams tp = getDefaultParams((ParticleType)i);
+                wfTable[i] = tp.windFactor;
+            }
+            for (const auto& em : emitters_) {
+                int ti = (int)em.type;
+                if (ti < 0 || ti >= 17) continue;
+                if (em.windFactorOverride >= 0.0f)
+                    wfTable[ti] = em.windFactorOverride;
+            }
+            loc = myGetUniformLocation(meshProgram_, "uTypeWindFactor[0]");
+            if (loc >= 0) myUniform1fv(loc, 17, wfTable);
         }
         // per-type 光照/各向异性/法线数组 (per-emitter → per-type)
         loc = myGetUniformLocation(meshProgram_, "uTypeLight[0]");
@@ -2877,15 +2888,21 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         loc = myGetUniformLocation(meshProgram_, "uEmitterWindCount");
         if (loc >= 0) myUniform1i(loc, emitterWindCount_);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
-        // #1686: 云雾/烟雾FS密度场风致平流 (同 render() 主路径)
+        // #1686b: per-type 风感度回退表 (同 render() 主路径)
         {
-            loc = myGetUniformLocation(meshProgram_, "uEnvWindMesh");
-            if (loc >= 0) myUniform2f(loc, env_.windBaseX + env_.breezeWindX + env_.airwaveWindX,
-                                          env_.windBaseY + env_.breezeWindY + env_.airwaveWindY);
-            float drv11 = 0.0f, drv12 = 0.0f;
-            computeCloudWindDrive(drv11, drv12);
-            loc = myGetUniformLocation(meshProgram_, "uCloudWindDrv");
-            if (loc >= 0) myUniform2f(loc, drv11, drv12);
+            float wfTable[17];
+            for (int i = 0; i < 17; i++) {
+                TypeParams tp = getDefaultParams((ParticleType)i);
+                wfTable[i] = tp.windFactor;
+            }
+            for (const auto& em : emitters_) {
+                int ti = (int)em.type;
+                if (ti < 0 || ti >= 17) continue;
+                if (em.windFactorOverride >= 0.0f)
+                    wfTable[ti] = em.windFactorOverride;
+            }
+            loc = myGetUniformLocation(meshProgram_, "uTypeWindFactor[0]");
+            if (loc >= 0) myUniform1fv(loc, 17, wfTable);
         }
         // per-type 光照/各向异性/法线数组
         loc = myGetUniformLocation(meshProgram_, "uTypeLight[0]");
@@ -3162,9 +3179,6 @@ bool ParticleSystem::hasExternalWindConsumers() const {
 }
 
 void ParticleSystem::computeCloudWindDrive(float& drvSteam, float& drvSmoke) const {
-    // #1686: FS密度场风致平流 drive — 与 cs_physics.glsl 动态平流上限同公式:
-    //   drive = max( |合成风| × windFactor / 12, extWindN )
-    // extWindN = max( breeze归一, airwave归一 ), 归一系数与CS一致(80000/30000, tanh→线性clamp)
     auto clampf = [](float v, float lo, float hi){ return v < lo ? lo : (v > hi ? hi : v); };
     float wx = env_.windBaseX + env_.breezeWindX + env_.airwaveWindX;
     float wy = env_.windBaseY + env_.breezeWindY + env_.airwaveWindY;
@@ -3193,6 +3207,37 @@ void ParticleSystem::computeCloudWindDrive(float& drvSteam, float& drvSmoke) con
     };
     drvSteam = typeDrive(ParticleType::Steam);
     drvSmoke = typeDrive(ParticleType::Smoke);
+}
+
+bool ParticleSystem::readFirstAliveOfType(int type, float out[5], int maxSearch) const {
+    if (!gpu_ || !initialized_ || !myMapBuffer) return false;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+    if (!ptr) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        return false;
+    }
+    int mapCount = maxParticles_;
+    if (maxSearch > 0) mapCount = std::min(maxSearch, maxParticles_);
+    bool found = false;
+    // Particle: 24 floats; type=float[16]; life=float[7];
+    // out: [posX, posY, velX, velY, extraY(emitterId)]
+    for (int i = 0; i < mapCount; i++) {
+        float lf = ptr[i * 24 + 7];
+        if (lf <= 0.0f) continue;
+        int tp = (int)ptr[i * 24 + 16];
+        if (tp != type) continue;
+        out[0] = ptr[i * 24 + 0];
+        out[1] = ptr[i * 24 + 1];
+        out[2] = ptr[i * 24 + 4];
+        out[3] = ptr[i * 24 + 5];
+        out[4] = ptr[i * 24 + 21];
+        found = true;
+        break;
+    }
+    if (myUnmapBuffer) myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    return found;
 }
 
 } // namespace particles

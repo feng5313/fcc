@@ -517,6 +517,10 @@ public:
     /// windFactor取该类型首个emitter的override, 无则类型默认。
     void computeCloudWindDrive(float& drvSteam, float& drvSmoke) const;
 
+    /// #1686b: 诊断 — 按类型扫描粒子SSBO, 返回该类型第一个活粒子的
+    /// [posX, posY, velX, velY, extraY(emitterId)]; 找不到返回false
+    bool readFirstAliveOfType(int type, float out[5], int maxSearch = 0) const;
+
     // jquery.ripples interactive: 元素内像素坐标(原点左上) + 按下态
     void setRipplePointer(float x, float y, bool inside, bool buttonDown);
 

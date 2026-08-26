@@ -1687,6 +1687,56 @@ int main(int argc, char **argv) {
       ps->killAllParticles();
       cliPrint(_("[e2e-wind] 完成\n"));
     }
+    // #1686b: 双类型共存 per-emitter 互斥验证 —
+    // 云雾+烟雾 同屏, 各自emitter风独立(用户报告互串的回归测试)。
+    // 采样两类粒子各自首例的 vel.x (per-emitter drive 应各自独立)。
+    if (ok && particles::g_particleUI) {
+      auto ui = particles::g_particleUI;
+      auto ps = particles::g_particleSystem;
+      struct DualCase { const char* name; float w11, w12; };
+      DualCase dcs[] = {
+          {"steam30_smoke0", 30.0f, 0.0f},
+          {"steam0_smoke30", 0.0f, 30.0f},
+          {"both30",         30.0f, 30.0f},
+          {"both0",           0.0f, 0.0f},
+      };
+      for (auto& c : dcs) {
+        ps->clearEmitters();
+        ps->killAllParticles();
+        ui->clearPendingKillAll();
+        particles::ParticleSettings sa;
+        sa.active = true; sa.preset = -1; sa.selectedType = 11;
+        sa.windDirection = 3.0f; sa.windStrength = c.w11; sa.turbulence = 1.0f;
+        sa.paramWindFactor = particles::getDefaultParams(
+                                 particles::ParticleType::Steam).windFactor;
+        sa.paramSize = 200.0f; sa.paramLife = 30.0f; sa.paramEmitRate = 60.0f;
+        sa.paramSpeed = 1.0f; sa.paramMass = 0.0f;
+        sa.emitPositionMode = 4; sa.emitPosX = 0.3f; sa.emitPosY = 0.5f;
+        sa.breezeScale = 0.0f; sa.airwaveScale = 0.0f;
+        particles::ParticleSettings sb = sa;
+        sb.selectedType = 12;
+        sb.windStrength = c.w12;
+        sb.emitPosX = 0.7f;
+        std::vector<particles::ParticleSettings> lst = {sa, sb};
+        ui->applySettingsList(lst);
+        for (int f = 0; f < 130; f++)
+          ui->updateAndRender(1.0f / 60.0f);
+        float a[5], b[5];
+        bool fa = ps->readFirstAliveOfType(11, a, 8192);
+        bool fb = ps->readFirstAliveOfType(12, b, 8192);
+        // 期望满速: t11 wf=0.4×30/12=1.0→cap1800; t12 wf=0.35×30/12=0.875→cap~2231
+        // (加速时间0.5s内未达上限, 报实际值即可; 关键: c0中smoke vel≈蛇形基速,
+        //  c1中steam vel≈基速 — 互不影响)
+        cliPrint("[dual] %-16s t11 vx=%+8.1f(em%.0f) t12 vx=%+8.1f(em%.0f) %s\n",
+                 c.name,
+                 fa ? a[2] : -9999.0f, fa ? a[4] : -1.0f,
+                 fb ? b[2] : -9999.0f, fb ? b[4] : -1.0f,
+                 (fa && fb) ? "" : "NO-ALIVE");
+      }
+      ps->clearEmitters();
+      ps->killAllParticles();
+      cliPrint(_("[dual] 完成\n"));
+    }
     // #1686-R4 视觉验证: 云雾渲染像素对比 — 风0 vs 风30 (相同uTime下FS密度场
     // 平流应产生可见差异)。e2e物理已证有效; 此处量化"用户看到的"纹理飘动。
     // 注: renderToPixels 走PBO双缓冲(首读滞后), headless下偶发全空 —
