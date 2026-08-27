@@ -113,30 +113,41 @@ float2 ornDisplace(float2 iuv, float4 o0) {
     // 像素到悬挂点的纵向归一距离 (0=悬点, 1=最远端)
     float h = saturate((iuv.y - anchorV) / lenV);
 
-    // ── #1697v5 单摆物理: ω=√(g/L), f∝1/√L — 越短晃动越快 (#8049) ──
-    // lenV 为图片UV单位; L=0.05(≈标准图5%高) 时 ω=4.0rad/s(f≈0.64Hz,T≈1.6s)
-    //   校准锚: 链L.075→T1.9s / 坠L.047→T1.3s / 锤L.16×0.6→T4.8s / 穗L.03×1.5→T0.94s
-    //   (类型系数+个性±15%再调个体差异; 相位=time·ω, time为累计秒)
-    const float gRef = 0.80f;
+    // ── #1697v5.1 单摆物理: ω=√(g/L), f∝1/√L — 越短晃动越快 (#8049/#8050) ──
+    // lenV 为图片UV单位; gRef=3.2 → L=0.05 时 ω=8.0rad/s(f≈1.27Hz,T≈0.79s)
+    //   (#8050 要求在v5基础上频率加倍: gRef 0.80→3.2, ω²关系 ×4=频率×2)
+    //   校准锚(T): 链L.075≈0.95s / 坠L.047≈0.66s / 锤L.16×0.6≈2.4s / 穗L.03×1.5≈0.47s
+    const float gRef = 3.2f;
     float typeOmega = (type == 2) ? 0.60f :      // 摆锤: 重, 慢
                       (type == 3) ? 1.50f :      // 吊穗: 轻, 快
                       (type == 1) ? 1.18f : 1.0f;// 坠/链
     typeOmega *= 0.85 + oHash(float2(seed * 0.73, 5.19)) * 0.30;  // 个性±15%
     float omega = sqrt(gRef / max(lenV, 0.006)) * typeOmega;
 
-    float bendAmp = chainBend;
-    if (type == 1) bendAmp = pendantBend;
-    else if (type == 2) bendAmp = pendulumBend;
-    else if (type == 3) bendAmp = tasselBend;
-
     // 主驱动相位 + #1697v5 全类型柔性: 相位沿 h²·0.30 个周期滞后
     // (悬点先动 → 末端甩尾拖后) — 链/坠/锤/穗全部有鞭摆柔感, 根除纸条!
     float phaseRad = time * omega - h * h * 1.885   // 0.30周期≈1.885rad
                      + seed * 17.0;                  // 挂饰个性初相
 
-    float drive = driveAngle(seed, phaseRad, anchorU) * windAmp;
+    // ★#8051 根治: 摆角 = 固有振荡 + 冲量角(拖拽惯性, CPU端已平滑;
+    //    单位=归一摆角而非UV偏置 → 与风摆共用 lever/bend 成形,
+    //    表现=瞬间甩出大角度后随振荡回弹, 永远不会"歪在一边不动")
+    float driveRaw = driveAngle(seed, phaseRad, anchorU);
+    driveRaw += impulseX * 1.1;
 
-    float2 perp = float2(-windDir.y, windDir.x);
+    float drive = driveRaw * windAmp;
+
+    // ★#8051 位移轴=纯水平切向 ±(1,0)! 钟摆绕悬点的弧线本来就是水平的,
+    // 旧式 windDir*drive 在竖直风(per-image windDirection=0, dirX≈0.05)
+    // 下把横向位移阉割剩~5% → 大部分挂饰看似冻结("只有一个在晃"的元凶)!
+    // 风向的存在感已完全由 windAmp(风力包络)承载.
+    float axX = (windDir.x >= 0.0f) ? 1.0f : -1.0f;
+
+    float bendAmp = chainBend;
+    if (type == 1) bendAmp = pendantBend;
+    else if (type == 2) bendAmp = pendulumBend;
+    else if (type == 3) bendAmp = tasselBend;
+
     float2 disp = float2(0, 0);
     if (type == 0) {
         // ── 链条: 悬点摆 + 沿链身弯曲波传播 (甩尾) ──
@@ -144,30 +155,32 @@ float2 ornDisplace(float2 iuv, float4 o0) {
         float wob2 = oNoise(float2(seed * 0.41 + 13.7,
                                    (time - phLag * 0.35))) - 0.5;
         float lever = h * h;                         // 悬点刚固端部最大
-        disp = windDir * drive * lever * bendAmp;
+        disp.x = axX * drive * lever * bendAmp;
+        // 链身 S 形弯曲扭动 (水平向二阶弯曲, 强制水平不再是会消失的perp!)
         float sBend = wob2 * sin(phLag * 1.5 + time * 2.0);
-        disp += perp * sBend * h * h * bendAmp * 0.35 * windAmp;
+        disp.x += sBend * h * h * bendAmp * 0.35 * windAmp;
     } else if (type == 1) {
         // ── 吊坠: 整体摆动+轻回弹 (钟摆) ──
         float lever = lerp(h * h, h, 0.85);
-        disp = windDir * drive * lever * bendAmp;
+        disp.x = axX * drive * lever * bendAmp;
+        // 回弹: 水平二阶阻尼荡(原perp在竖直风下本就水平—统一为显式水平)
         float bounce = sin(time * 3.1 + seed) * 0.08 * (1.0 - h * 0.5);
-        disp += perp * bounce * bendAmp * windAmp;
+        disp.x += bounce * bendAmp * windAmp;
     } else if (type == 3) {
         // ── 吊穗: 上重下轻 (倒三角) ──
         float lever = lerp(h * h, h, 0.55);
-        disp = windDir * drive * lever * bendAmp;
-        // 末端高频微颤: 固定高频 (长度定频已由ω承担; 微颤为表面纹理抖动)
+        disp.x = axX * drive * lever * bendAmp;
+        // 末端高频微颤: 水平抖动(长度定频已由ω承担; 微颤为表面纹理颤动)
         float flut = oNoise(float2(seed * 0.77 + 31.3, time * 5.5));
         flut = (flut - 0.5) * 2.0;
         float flutter = (flut * 0.6 + sin(time * 6.0 + seed * 3.0) * 0.4);
-        disp += perp * flutter * h * h * bendAmp * 0.8 * windAmp * (1.0 + gustAmp);
+        disp.x += flutter * h * h * bendAmp * 0.8 * windAmp * (1.0 + gustAmp);
     } else {
         // ── 摆锤: 重, 低频大幅慢摆 ──
         float lever = h * h * (0.7 + 0.3 * h);
-        disp = windDir * drive * lever * bendAmp;
+        disp.x = axX * drive * lever * bendAmp;
         float overshoot = sin(time * 0.9 + seed * 2.0) * 0.12;
-        disp += windDir * overshoot * lever * bendAmp * windAmp;
+        disp.x += axX * overshoot * lever * bendAmp * windAmp;
     }
     return disp;
 }
@@ -216,14 +229,7 @@ float4 main(PS_IN i) : SV_Target {
 
     float2 duv = ornDisplace(iuv, ornBuf0[owner]);
     duv.y = 0.0;   // #8032 挂饰刚性: 禁纵向位移(悬点固定, 只横向摆, 非弹簧伸缩!)
-
-    // #8029 冲量直驱(#8025二轮反馈"拖动毫无惯性"): 拖拽产生的反向水平位移
-    // 直接叠加(CPU端已快攻慢衰平滑), h²杠杆分布=根部钉死末端甩动
-    {
-        float4 oSel = ornBuf0[owner];
-        float hImp = saturate((iuv.y - oSel.y) / max(oSel.z, 1e-4));
-        duv.x += impulseX * hImp * hImp;
-    }
+                   // (#8051: 冲量已并入摆角drive, 不再独立加duv偏置)
 
     duv *= ownM;   // #8038 柔边灰度→位移随层场连续衰减: 线框中心满幅, 边缘外环带渐弱=平滑拉伸
 

@@ -740,11 +740,12 @@ void frame(const Params& p) {
     cb.r7[0] = 0.22f;                     // waveLen: 大范围波浪波长(UV)
     cb.r7[1] = 0.30f;                     // waveSpd: 波浪相速(1/s)
     {
-        // #8029 冲量直驱平滑: 快攻(0.10s)慢衰(0.65s) — 松手快速回弹鞭甩感
+        // #8029 冲量直驱(#8051重构: 单位=归一摆角, 并入drive与风摆共用lever/bend
+        // 成形; 快攻0.12s甩出/快衰0.35s回弹 — 不再是会"歪一边很久"的位置偏置!)
         float target = p.impulseX;
-        float iTau = (fabsf(target) > fabsf(s_impX)) ? 0.10f : 0.65f;
+        float iTau = (fabsf(target) > fabsf(s_impX)) ? 0.12f : 0.35f;
         s_impX += (target - s_impX) * (1.0f - expf(-dt / iTau));
-        cb.r7[2] = s_impX * 0.045f;       // 满档≈4.5%图宽水平直驱位移(UV)
+        cb.r7[2] = s_impX;                // hlsl侧 ×1.1 折算最大摆角
     }
 
     // #1697 诊断探针(--debug, #1669节流模式)
@@ -768,6 +769,41 @@ void frame(const Params& p) {
                      cb.r4[0], cb.r4[1], cb.r4[2], cb.r5[0], cb.r3[2], cb.r1[3],
                      cb.r4[0] * (float)g_dx11.width,      // 链满摆屏幕像素(诊断可见性)
                      cb.r4[2] * (float)g_dx11.height);
+            // ★#8040 逐挂饰末端位移仿真 (与 ps_ornament.hlsl 公式严格同源):
+            // 每秒打印各挂饰 tip 的有符号水平位移(屏幕像素) — 若三者数值都
+            // 在几十px量级且正负交替 → 数学层证明"三个都在摆", 问题只能出在
+            // 渲染呈现层; 若某挂饰恒≈0 则公式退化直接暴露。
+            auto oHashL = [](float a, float b) -> float {
+                float v = sinf(a * 127.1f + b * 311.7f) * 43758.5453123f;
+                return v - floorf(v);
+            };
+            const float gRefC = 3.2f;
+            for (size_t i = 0; i < s_detect.frames.size(); ++i) {
+                const auto& f = s_detect.frames[i];
+                int ty = (int)f.type;
+                float sd = f.typeAndSeed - (float)ty * 1024.0f;
+                float tOm = (ty == 2) ? 0.60f : (ty == 3) ? 1.50f
+                          : (ty == 1) ? 1.18f : 1.0f;
+                tOm *= 0.85f + oHashL(sd * 0.73f, 5.19f) * 0.30f;
+                float om = sqrtf(gRefC / (std::max)(f.lenV, 0.006f)) * tOm;
+                float phR = (float)s_phase * om - 1.885f + sd * 17.0f;
+                float bias = (oHashL(sd, 7.31f) - 0.5f) * 0.7f;
+                float osc = sinf(phR);   // 噪声呼吸项省略(±0.27幅内)
+                float bendArr[4] = { cb.r4[0], cb.r4[1], cb.r4[2], cb.r5[0] };
+                // #8051镜像: 摆角=driveAngle+冲量角; 位移轴=纯水平(axX=±1)
+                float drvRaw = bias + osc;
+                drvRaw += cb.r7[2] * 1.1f;                 // 冲量角并入
+                float axX = (cb.r2[2] >= 0.0f) ? 1.0f : -1.0f;
+                float duvTip = axX * (drvRaw * (1.0f + cb.r3[2] * 0.8f)) *
+                               bendArr[ty] * cb.r3[0];
+                // tip 屏幕像素用图片显示宽 xf.dw 校准(旧版误用全屏宽虚高~3.5x!)
+                dbgPrint("[挂饰#1697] #%zu %s seed=%.1f w=%.2frad T=%.2fs "
+                         "drv=%+.2f tip=%+.4fUV(%+.0fpx@dispW%.0f)\n",
+                         i + 1,
+                         ty == 0 ? "链" : ty == 1 ? "坠" : ty == 2 ? "锤" : "穗",
+                         sd, om, 6.2831853f / (std::max)(om, 0.01f),
+                         drvRaw, duvTip, duvTip * xf.dw, xf.dw);
+            }
         }
     }
 
