@@ -346,6 +346,18 @@ ImVec2 screenToNormalized(const ImVec2 &spos, float centerX, float centerY,
 
 std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path, int numAnchors);
 
+// #1695: Ramer-Douglas-Peucker 简化 (开放路径)
+// keep标记保留点; 点数<3返回false
+bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
+                      std::vector<bool> &keep);
+
+// #1695: 自动匹配轮廓 — 沿线框法线方向搜索边缘并吸附线框
+// inCurve锚点为归一化坐标; rgba为W×H×4像素缓冲(RGBA8)
+// 成功时outCurve=继承属性+新锚点集(矩形→曲线isRect=false); 失败返回false不改outCurve
+// 算法: 密集采样→法线±searchR梯度极大值吸附→插值补齐→平滑→RDP简化
+bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
+                         const uint8_t *rgba, int W, int H);
+
 std::vector<ImVec2> circleAnchors(const ImVec2 &p0, const ImVec2 &p1,
                                   int numAnchors, float dispW, float dispH);
 

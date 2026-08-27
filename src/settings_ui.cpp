@@ -51,6 +51,11 @@
 #include "desktop_wallpaper.h"
 #include "platform_win32.h"
 #include "self_installer.h"  // #1637 安装版隐藏"Windows桌面背景"菜单(未安装运行)
+// #1695: 自动匹配轮廓 — 像素缓存/解码
+#include "texture_cache.h"   // g_pixelCache
+#include "image_decoder.h"   // decodeFileDownsampled / PixelData
+#include "gl_helpers.h"      // g_maxTextureSize
+#include <mutex>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <windows.h>
@@ -71,6 +76,71 @@ static ImVec2 s_menuMouseNorm(0, 0); // 触发时的归一化鼠标坐标
 static int s_menuCtrlPtCurve = -1;   // 触发时控制点所属曲线索引(-1=不在控制点上)
 static int s_menuCtrlPtAnchor = -1;  // 触发时控制点锚点索引(-1=不在控制点上)
 static bool s_menuOnCtrlPt = false;  // 触发时右键是否在控制点上(精简菜单)
+
+// ============================================================================
+// #1695: 自动匹配轮廓 — 入口 (核心算法 curveAutoFitContour 在 curve.cpp)
+// ============================================================================
+// 获取当前模式像素 → 拟合指定曲线 (失败不修改原曲线)
+// 成功时在修改前先记undo快照(看图模式; 编辑器模式pushUndo内部自动跳过)
+// 返回: 0=失败(像素不可用), 1=成功, 2=失败(未找到足够边缘)
+static int s_ac_fitCurveFromCurrentImage(int curveIdx) {
+    auto& v = g_viewer;
+    auto& curves = g_overlay.currentCurves();
+    if (curveIdx < 0 || curveIdx >= (int)curves.size()) return 0;
+    const BezierCurve& src = curves[curveIdx];
+    // 拟合在副本上进行; 成功才落盘 — commit lambda统一"快照+写回"
+    auto commit = [&](BezierCurve&& fitted) {
+        g_overlay.pushUndo(); // 编辑器模式(override)自动跳过, 由pending统一历史
+        curves[curveIdx] = std::move(fitted);
+    };
+
+    // --- 像素来源1: 编辑器模式 (合成所有可见图层, curve图层不参与合成) ---
+    if (editor::isEditorActive()) {
+        auto& ectx = editor::editorCtx();
+        if (ectx.canvasW > 8 && ectx.canvasH > 8 && !ectx.layers.empty()) {
+            static std::vector<uint8_t> comp;
+            comp.assign((size_t)ectx.canvasW * ectx.canvasH * 4, 0);
+            editor::compositeLayers(ectx.layers, ectx.canvasW, ectx.canvasH,
+                                    comp.data()); // 内部先editorSyncGpuPixels
+            BezierCurve fitted;
+            // 编辑器曲线坐标即画布归一化坐标, 直接拟合
+            if (curveAutoFitContour(src, fitted, comp.data(),
+                                    ectx.canvasW, ectx.canvasH)) {
+                commit(std::move(fitted));
+                return 1;
+            }
+            return 2;
+        }
+        return 0;
+    }
+
+    // --- 像素来源2: 看图模式 (g_pixelCache → 现场解码) ---
+    extern std::unordered_map<std::string, PixelData> g_pixelCache;
+    extern std::mutex g_pixelMutex;
+    PixelData pd;
+    {
+        std::lock_guard<std::mutex> lk(g_pixelMutex);
+        auto it = g_pixelCache.find(v.currentSource);
+        if (it != g_pixelCache.end() && it->second.pixels && it->second.w > 8 &&
+            it->second.h > 8)
+            pd = it->second;
+    }
+    if (!pd.pixels || pd.w <= 8 || pd.h <= 8) {
+        extern int g_maxTextureSize;
+        pd = decodeFileDownsampled(v.currentSource, g_maxTextureSize);
+        if (pd.pixels && pd.w > 8 && pd.h > 8) {
+            std::lock_guard<std::mutex> lk(g_pixelMutex);
+            g_pixelCache[v.currentSource] = pd;
+        }
+    }
+    if (!pd.pixels || pd.w <= 8 || pd.h <= 8) return 0;
+    BezierCurve fitted;
+    if (curveAutoFitContour(src, fitted, pd.pixels->data(), pd.w, pd.h)) {
+        commit(std::move(fitted));
+        return 1;
+    }
+    return 2;
+}
 
 // 关联提示窗口状态（前向声明，定义在文件后面 renderAssocPrompt 区域）
 static bool s_assocPromptOpen = false;
@@ -1216,6 +1286,19 @@ void renderContextMenu() {
         std::string scCut = keybinds().shortcutForAction("cut_curve");
         std::string scPaste = keybinds().shortcutForAction("paste_curve");
         std::string scDelCurve = keybinds().shortcutForAction("delete_curve");
+        // #1695: 自动匹配轮廓 — 线框附近搜索边缘并吸附(复制曲线上方)
+        if (ImGui::MenuItem(_("自动匹配轮廓"), nullptr, false, onCurve)) {
+          int fr = s_ac_fitCurveFromCurrentImage(s_menuCurveIdx);
+          if (fr == 1) {
+            g_overlay.resetInteraction();
+            editor::editorNotifyCurveModifiedForHistory();
+            v.needsUpdate = true;
+            v.showToast(_("已匹配轮廓"));
+          } else {
+            v.showToast(fr == 0 ? _("图像像素不可用") : _("未找到轮廓"));
+          }
+          ImGui::CloseCurrentPopup();
+        }
         if (ImGui::MenuItem(_("复制曲线"), scCopy.c_str(), false, onCurve)) {
           g_overlay.copyCurves(); v.showToast(_("已复制曲线")); ImGui::CloseCurrentPopup();
         }
@@ -1349,6 +1432,20 @@ void renderContextMenu() {
         }
       }
       ImGui::Separator();
+      // #1695: 自动匹配轮廓 — 线框附近搜索边缘并吸附(复制曲线上方)
+      if (ImGui::MenuItem(_("自动匹配轮廓"), nullptr, false, onCurve)) {
+        int fr = s_ac_fitCurveFromCurrentImage(s_menuCurveIdx);
+        if (fr == 1) {
+          // fit内部: pushUndo(看图模式)+写回anchors
+          g_overlay.save(g_overlay.currentImage);
+          g_overlay.resetInteraction();
+          v.needsUpdate = true;
+          v.showToast(_("已匹配轮廓"));
+        } else {
+          v.showToast(fr == 0 ? _("图像像素不可用") : _("未找到轮廓"));
+        }
+        ImGui::CloseCurrentPopup();
+      }
       {
         std::string sc = keybinds().shortcutForAction("copy_curve");
         if (sc.empty())

@@ -25,3 +25,7 @@ int webmSelftestMain(const std::string& workDir);
 // 文本编码自动检测自测 (#1603): BOM/UTF-8验证/系统ANSI转换/DBCS校验/清洗/磁盘往返
 // 返回失败数 (0=全通过)
 int encodingSelftestMain(const std::string& workDir);
+
+// 自动匹配轮廓算法自测 (#1695): 合成图像边缘吸附精度/属性继承/失败路径
+// 返回失败数 (0=全通过)
+int contourFitSelftestMain(const std::string& workDir);

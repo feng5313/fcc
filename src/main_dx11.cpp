@@ -1929,6 +1929,9 @@ int main(int argc, char **argv) {
   ap.add_argument("--encoding-selftest")
       .flag()
       .help("文本编码自动检测自测（BOM/UTF-8/系统ANSI，CUE/LRC乱码，#1603）");
+  ap.add_argument("--contour-fit-selftest")
+      .flag()
+      .help("自动匹配轮廓算法自测（合成图像边缘吸附精度/属性继承/失败路径，#1695）");
   ap.add_argument("--edit-fcp-test")
       .flag()
       .help("编辑器fcp动画模式端到端自测（加载/动画模式/预览/保存往返）");
@@ -2041,6 +2044,12 @@ int main(int argc, char **argv) {
   // ---- 文本编码自动检测自测 (#1603): CUE/LRC 乱码修复验证 ----
   if (ap.is_used("--encoding-selftest")) {
     int fails = encodingSelftestMain(pathToUtf8(fs::current_path()));
+    fccForceExitNow(fails == 0 ? 0 : 1);
+  }
+
+  // ---- 自动匹配轮廓算法自测 (#1695): 合成图像边缘吸附验证 ----
+  if (ap.is_used("--contour-fit-selftest")) {
+    int fails = contourFitSelftestMain(pathToUtf8(fs::current_path()));
     fccForceExitNow(fails == 0 ? 0 : 1);
   }
 

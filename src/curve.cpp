@@ -2091,6 +2091,361 @@ std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path,
 }
 
 // ============================================================================
+// #1695: 自动匹配轮廓 — Ramer-Douglas-Peucker 简化 (供 curveAutoFitContour)
+// keep标记保留点 (开放路径; 调用方负责闭合)
+// ============================================================================
+bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
+                      std::vector<bool> &keep) {
+  int n = (int)pts.size();
+  if (n < 3)
+    return false;
+  keep.assign(n, false);
+  keep[0] = keep[n - 1] = true;
+  std::vector<std::pair<int, int>> stack;
+  stack.push_back({0, n - 1});
+  while (!stack.empty()) {
+    auto [s, e] = stack.back();
+    stack.pop_back();
+    if (e - s < 2)
+      continue;
+    float dx = pts[e].x - pts[s].x, dy = pts[e].y - pts[s].y;
+    float segLen = std::sqrt(dx * dx + dy * dy);
+    float maxDist = 0;
+    int maxIdx = s;
+    for (int i = s + 1; i < e; i++) {
+      float px = pts[i].x - pts[s].x, py = pts[i].y - pts[s].y;
+      float d = segLen < 1e-6f
+                    ? std::sqrt(px * px + py * py)
+                    : std::fabs(px * dy - py * dx) / segLen;
+      if (d > maxDist) {
+        maxDist = d;
+        maxIdx = i;
+      }
+    }
+    if (maxDist > epsilon) {
+      keep[maxIdx] = true;
+      stack.push_back({s, maxIdx});
+      stack.push_back({maxIdx, e});
+    }
+  }
+  return true;
+}
+
+// ============================================================================
+// #1695: 自动匹配轮廓 — 沿线框法线方向搜索边缘并吸附线框
+// ============================================================================
+// 思路:
+//   1. 对当前线框做密集采样得到参考路径 (矩形沿周长等距重采样;
+//      曲线用 Catmull-Rom 采样后按弧长~2px间距插值加密)
+//   2. 在每个采样点处, 沿路径法线方向 ±searchR 范围内搜索灰度梯度极大值:
+//      采样候选点, 与其法线内侧 edgeSpan 处做差分 → diff=|Δg|,
+//      score=(diff/255)/(1+d/32) 距离衰减, 选加权分最高者;
+//      要求两侧灰度差≥minEdgeContrast 才视为有效边缘 (抗纯色噪声)
+//   3. 未吸附到边缘的采样点用最近吸附点对插值补齐;
+//      吸附比例≥40% 才整体成功 (否则判定"未找到轮廓")
+//   4. 两轮3点滑动平滑 → Ramer-Douglas-Peucker 简化 → 替换锚点
+//      (闭合路径从最大跨距点对拆分为两段开放路径分别简化)
+//   5. 矩形线框匹配后转为曲线线框(isRect=false), 保留inverted/物理参数
+// 性能: 每候选2次9像素采样, 周长~8000点×100候选 ≈ 数百万像素读取 <50ms,
+//   单次菜单操作可接受
+bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
+                         const uint8_t *rgba, int W, int H) {
+  if (!rgba || W <= 8 || H <= 8)
+    return false;
+  if (inCurve.anchors.size() < 3)
+    return false;
+
+  // 1. 参考路径采样 --------------------------------------------------------
+  // 锚点是归一化坐标 → 先转像素坐标
+  // 矩形: 4角直线多边形沿周长~2px等距重采样 (矩形无中点信息)
+  // 曲线: Catmull-Rom 24段/弧 采样后按弧长~2px线性插值加密
+  std::vector<ImVec2> path;
+  {
+    std::vector<ImVec2> pixelAnchors;
+    pixelAnchors.reserve(inCurve.anchors.size());
+    for (auto &a : inCurve.anchors)
+      pixelAnchors.push_back(ImVec2(a.x * (float)W, a.y * (float)H));
+    std::vector<ImVec2> coarse;
+    if (inCurve.isRect) {
+      coarse = pixelAnchors; // 4角闭合多边形
+    } else {
+      coarse = sampleClosedCurve(pixelAnchors, 24, false);
+    }
+    if ((int)coarse.size() < 4)
+      return false;
+    // 计算周长
+    float perim = 0;
+    int nc = (int)coarse.size();
+    for (int i = 0; i < nc; i++) {
+      ImVec2 &a = coarse[i];
+      ImVec2 &b = coarse[(i + 1) % nc];
+      perim += std::sqrt((b.x - a.x) * (b.x - a.x) +
+                         (b.y - a.y) * (b.y - a.y));
+    }
+    if (perim < 8)
+      return false;
+    // 目标间距: 周长/采样数 ≈ 2px (限制采样总数 256~16384 防退化)
+    int target = std::clamp((int)(perim / 2.0f), 256, 16384);
+    float stepArc = perim / target;
+    // 沿多边形边按弧长均匀采样
+    path.reserve(target + 8);
+    float need = stepArc;
+    int idx = 0;
+    ImVec2 cur = coarse[0];
+    path.push_back(cur);
+    for (int guard = 0; guard < target * 2 && idx < nc; guard++) {
+      ImVec2 nxt = coarse[(idx + 1) % nc];
+      float segLen = std::sqrt((nxt.x - cur.x) * (nxt.x - cur.x) +
+                               (nxt.y - cur.y) * (nxt.y - cur.y));
+      if (segLen < 1e-6f) { // 退化边: 跳到下一顶点
+        idx++;
+        cur = coarse[idx % nc];
+        continue;
+      }
+      if (segLen >= need) {
+        float t = need / segLen;
+        cur = ImVec2(cur.x + (nxt.x - cur.x) * t,
+                     cur.y + (nxt.y - cur.y) * t);
+        path.push_back(cur);
+        need = stepArc;
+      } else {
+        need -= segLen;
+        cur = nxt;
+        idx++;
+      }
+    }
+    if ((int)path.size() < 16)
+      return false;
+  }
+
+  // 外接矩形对角线 → 搜索半径 (12%对角线, 8~200px)
+  float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+  for (auto &p : path) {
+    minX = std::min(minX, p.x);
+    maxX = std::max(maxX, p.x);
+    minY = std::min(minY, p.y);
+    maxY = std::max(maxY, p.y);
+  }
+  float diag = std::sqrt((maxX - minX) * (maxX - minX) +
+                         (maxY - minY) * (maxY - minY));
+  float searchR = std::clamp(diag * 0.12f, 8.0f, 200.0f);
+  int R = (int)searchR;
+
+  // 灰度采样: 3x3 box均值 (对噪声/JPEG压缩伪影鲁棒)
+  auto gray = [&](int x, int y) -> float {
+    float sum = 0;
+    int cnt = 0;
+    for (int j = -1; j <= 1; j++)
+      for (int i = -1; i <= 1; i++) {
+        int px = std::clamp(x + i, 0, W - 1);
+        int py = std::clamp(y + j, 0, H - 1);
+        const uint8_t *c = rgba + ((size_t)py * W + px) * 4;
+        sum += 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+        cnt++;
+      }
+    return sum / cnt;
+  };
+
+  // 2. 逐采样点: 法线方向双向搜索梯度极大值 ------------------------------
+  int n = (int)path.size();
+  std::vector<ImVec2> fitted(path.size());
+  std::vector<bool> snapped(path.size(), false);
+  int snapCount = 0;
+  const float minEdgeContrast = 10.0f; // 有效边缘的最小两侧灰度差
+  const float edgeSpan = 4.0f;         // 边缘跨度(法线内侧参考距离)
+  for (int i = 0; i < n; i++) {
+    ImVec2 &p = path[i];
+    fitted[i] = p; // 默认保持原位置
+    // 法线 = 路径切线旋转90°
+    ImVec2 &pa = path[(i + n - 1) % n];
+    ImVec2 &pb = path[(i + 1) % n];
+    float tx = pb.x - pa.x, ty = pb.y - pa.y;
+    float tlen = std::sqrt(tx * tx + ty * ty);
+    if (tlen < 1e-6f)
+      continue;
+    float nx = -ty / tlen, ny = tx / tlen;
+
+    float cx = (float)std::clamp((int)(p.x + 0.5f), 1, W - 2);
+    float cy = (float)std::clamp((int)(p.y + 0.5f), 1, H - 2);
+    float bestScore = 0;
+    float bestD = 0;
+    for (int off = -R; off <= R; off++) {
+      if (off > -2 && off < 2)
+        continue; // 跳过±1避免吸附自身
+      float fx = cx + nx * off, fy = cy + ny * off;
+      int sx = (int)(fx + 0.5f), sy = (int)(fy + 0.5f);
+      if (sx < 2 || sx >= W - 2 || sy < 2 || sy >= H - 2)
+        continue;
+      // 边缘强度: 候选点与法线内侧edgeSpan处的灰度差
+      int ix = (int)(fx - nx * edgeSpan + 0.5f);
+      int iy = (int)(fy - ny * edgeSpan + 0.5f);
+      if (ix < 0 || ix >= W || iy < 0 || iy >= H)
+        continue;
+      float gOut = gray(sx, sy);
+      float gIn = gray(ix, iy);
+      float diff = std::fabs(gOut - gIn);
+      if (diff < minEdgeContrast)
+        continue;
+      float d = std::fabs((float)off);
+      // score = 归一化对比度 × 距离衰减 (近处边缘优先)
+      float score = (diff / 255.0f) / (1.0f + d / 32.0f);
+      if (score > bestScore) {
+        bestScore = score;
+        bestD = (float)off;
+      }
+    }
+    if (bestScore > 0) {
+      fitted[i] = ImVec2(cx + nx * bestD, cy + ny * bestD);
+      snapped[i] = true;
+      snapCount++;
+    }
+  }
+
+  // 成功判定: ≥40%采样点吸附到边缘
+  if (snapCount < n * 40 / 100)
+    return false;
+
+  // 未吸附点: 用最近吸附点对插值补齐 (保持轮廓连续性)
+  {
+    int first = -1;
+    for (int i = 0; i < n; i++)
+      if (snapped[i]) {
+        first = i;
+        break;
+      }
+    if (first < 0)
+      return false;
+    int prev = first;
+    for (int k = 1; k <= n; k++) {
+      int i = (first + k) % n;
+      if (snapped[i]) {
+        int gap = (i - prev + n) % n;
+        for (int g = 1; g < gap; g++) {
+          int j = (prev + g) % n;
+          float t = (float)g / gap;
+          fitted[j] = ImVec2(
+              fitted[prev].x + (fitted[i].x - fitted[prev].x) * t,
+              fitted[prev].y + (fitted[i].y - fitted[prev].y) * t);
+        }
+        prev = i;
+      }
+    }
+  }
+
+  // 3. 平滑 (3点滑动窗口, 两轮) — 消除锯齿
+  for (int round = 0; round < 2; round++) {
+    std::vector<ImVec2> sm(n);
+    for (int i = 0; i < n; i++) {
+      ImVec2 &pa = fitted[(i + n - 1) % n];
+      ImVec2 &pb = fitted[i];
+      ImVec2 &pc = fitted[(i + 1) % n];
+      sm[i] = ImVec2((pa.x + 2 * pb.x + pc.x) * 0.25f,
+                     (pa.y + 2 * pb.y + pc.y) * 0.25f);
+    }
+    fitted = std::move(sm);
+  }
+
+  // 4. RDP简化 (闭合路径: 从最大跨距点对拆分为两段开放路径) --------------
+  int i0 = 0, i1 = 0;
+  float bestD2 = -1;
+  for (int a = 0; a < n; a++)
+    for (int b = a + 1; b < n; b++) {
+      float dx = fitted[a].x - fitted[b].x;
+      float dy = fitted[a].y - fitted[b].y;
+      float d2 = dx * dx + dy * dy;
+      if (d2 > bestD2) {
+        bestD2 = d2;
+        i0 = a;
+        i1 = b;
+      }
+    }
+  std::vector<ImVec2> segA, segB;
+  for (int i = i0;; i = (i + 1) % n) {
+    segA.push_back(fitted[i]);
+    if (i == i1)
+      break;
+  }
+  for (int i = i1;; i = (i + 1) % n) {
+    segB.push_back(fitted[i]);
+    if (i == i0)
+      break;
+  }
+  auto collectAnchors = [&](float eps) -> std::vector<ImVec2> {
+    std::vector<bool> kA, kB;
+    if (!curveRdpSimplify(segA, eps, kA))
+      kA.assign(segA.size(), true);
+    if (!curveRdpSimplify(segB, eps, kB))
+      kB.assign(segB.size(), true);
+    std::vector<ImVec2> anchors;
+    // 合并: 段A(去尾) + 段B(去尾) → 闭合锚点环
+    for (size_t i = 0; i + 1 < segA.size(); i++)
+      if (kA[i])
+        anchors.push_back(segA[i]);
+    for (size_t i = 0; i + 1 < segB.size(); i++)
+      if (kB[i])
+        anchors.push_back(segB[i]);
+    return anchors;
+  };
+  std::vector<ImVec2> anchors = collectAnchors(1.2f);
+  // 5a. 长直边细分: Catmull-Rom在角点少时会把直线边"圆角化"
+  //     (如矩形只剩4角锚点→中点内凹)。对相邻锚点跨度>maxGap的边
+  //     插入等距中间锚点, 保证直线段拉直; 曲线段同样受益(更平滑)
+  {
+    // maxGap自适应: 周长的4%, 且8~48px
+    float perim2 = 0;
+    int na = (int)anchors.size();
+    for (int i = 0; i < na; i++) {
+      ImVec2 &a = anchors[i];
+      ImVec2 &b = anchors[(i + 1) % na];
+      perim2 += std::sqrt((b.x - a.x) * (b.x - a.x) +
+                          (b.y - a.y) * (b.y - a.y));
+    }
+    float maxGap = std::clamp(perim2 * 0.04f, 8.0f, 48.0f);
+    std::vector<ImVec2> subdiv;
+    subdiv.reserve(anchors.size() * 2);
+    for (int i = 0; i < na; i++) {
+      ImVec2 a = anchors[i];
+      ImVec2 b = anchors[(i + 1) % na];
+      subdiv.push_back(a);
+      float len = std::sqrt((b.x - a.x) * (b.x - a.x) +
+                            (b.y - a.y) * (b.y - a.y));
+      if (len > maxGap) {
+        int k = (int)(len / maxGap); // 中间插入k-1个点
+        for (int m = 1; m < k; m++) {
+          float t = (float)m / k;
+          subdiv.push_back(ImVec2(a.x + (b.x - a.x) * t,
+                                  a.y + (b.y - a.y) * t));
+        }
+      }
+    }
+    if (subdiv.size() >= 3)
+      anchors = std::move(subdiv);
+  }
+  // 5b. 限制最大锚点数: 超过时均匀下采样
+  if (anchors.size() > 192) {
+    std::vector<ImVec2> ds;
+    size_t step = anchors.size() / 128 + 1;
+    for (size_t i = 0; i < anchors.size(); i += step)
+      ds.push_back(anchors[i]);
+    anchors = std::move(ds);
+  }
+  if (anchors.size() < 3)
+    return false;
+
+  // 6. 像素坐标 → 归一化 + 边界clamp
+  for (auto &a : anchors) {
+    a.x = std::clamp(a.x / W, 0.0f, 1.0f);
+    a.y = std::clamp(a.y / H, 0.0f, 1.0f);
+  }
+
+  // 7. 输出: 替换锚点 (保留 inverted/physics/objectKind; 矩形→曲线)
+  outCurve = inCurve; // 继承所有属性
+  outCurve.anchors = std::move(anchors);
+  outCurve.isRect = false;
+  return true;
+}
+
+// ============================================================================
 // 圆形生成
 // ============================================================================
 
