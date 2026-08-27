@@ -5667,8 +5667,21 @@ int main(int argc, char **argv) {
       // #1694 树林/草地 随风摆动 (纯GPU后处理, 在水波之后/粒子之前)
       // 风源合成 (#8007): 仅 微风 + 声浪 — 不存在全局风力/风向/风湍流数据,
       // 粒子面板风是 per-slot 的(属粒子特效), 不作为摆动风源
-      const bool ornRun = contentReady && s_partFinishStage >= 4 &&
-                          !editor::isEditorActive() && dx11orn::shouldRun();
+      // ★#8101 挂饰gate与粒子init解耦: 旧条件s_partFinishStage>=4是历史
+      //   残留(挂饰为纯DX11后处理, 不依赖GL粒子系统) — 无粒子配置的图
+      //   (如p260605)没人kickParticleInitAsync→stage永0→挂饰被永久拦截
+      //   "毫无效果"! 粒子未就绪时粒子层本就不绘制, 不存在覆盖问题.
+      const bool ornRun = contentReady && !editor::isEditorActive() &&
+                          dx11orn::shouldRun();
+      // ★#8101 TEMP诊断(节流5次): p260605挂饰无效果 — ornRun各条件值
+      {
+        static int s_dbgOrnGate = 0;
+        if (s_dbgOrnGate++ < 5)
+          dbgPrint("[挂饰#1697] ornRun判定: contentReady=%d partStage=%d "
+                   "editor=%d ornRun=%d\n",
+                   (int)contentReady, s_partFinishStage,
+                   (int)editor::isEditorActive(), (int)ornRun);
+      }
       if (contentReady && s_partFinishStage >= 4 && !editor::isEditorActive() &&
           dx11sway::shouldRun()) {
         dx11sway::Params sp;

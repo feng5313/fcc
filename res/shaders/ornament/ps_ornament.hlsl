@@ -49,6 +49,7 @@ Texture2D sceneTex : register(t0);
 Texture2DArray<float> ornMaskArr : register(t1);   // 保留绑定(归属已解析化)
 StructuredBuffer<float4> ornBuf0 : register(t2);   // x=anchorU,y=anchorV,z=lenV,w=typeAndSeed
 StructuredBuffer<float4> ornBuf1 : register(t3);   // x=bbMinU,y=bbMinV,z=bbMaxU,w=bbMaxV
+StructuredBuffer<float4> ornTheta : register(t4);  // ★#8102 链段角度 (th0..3),(th4,th5,_,_)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -96,10 +97,27 @@ float driveAngle(float seed, float phaseRad, float posU) {
 }
 
 // ============================================================================
+// ★#8102 链段角度采样: θ(h) — 沿挂饰长度 6 段摆角的平滑插值
+//   th0=顶端(悬点侧) ... th5=底端. 段间角度差 = 弯曲形态 (CPU 链式摆积分)
+// ============================================================================
+float ornThetaAt(float2 iuv, float4 o0, int kN) {
+    float lenV = max(o0.z, 1e-4);
+    float h = saturate((iuv.y - o0.y) / lenV);
+    float4 A = ornTheta[kN * 2];
+    float4 B = ornTheta[kN * 2 + 1];
+    float seg[6] = { A.x, A.y, A.z, A.w, B.x, B.y };
+    float hf = saturate(h) * 5.0;                 // 0~5 段坐标
+    int si = (int)min(hf, 4.999);
+    float ft = hf - (float)si;
+    ft = ft * ft * (3.0 - 2.0 * ft);              // smoothstep 段间过渡
+    return lerp(seg[si], seg[si + 1], ft);
+}
+
+// ============================================================================
 // 该像素所在行的水平位移量(UV) — v5.2: 纯标量场, 二级项全部显式水平
 // (#8052: 位移轴=钟摆水平切向 ±x, 风矢量只定镜面; per-image竖直风不再阉割)
 // ============================================================================
-float ornDispScalarX(float2 iuv, float4 o0) {
+float ornDispScalarX(float2 iuv, float4 o0, int kN) {
     float anchorV = o0.y;
     float lenV = max(o0.z, 1e-4);
     float typeAndSeed = o0.w;
@@ -110,9 +128,9 @@ float ornDispScalarX(float2 iuv, float4 o0) {
     // 像素到悬挂点的纵向归一距离 (0=悬点, 1=最远端)
     float h = saturate((iuv.y - anchorV) / lenV);
 
-    // ★#8099 摆角θ由CPU单摆物理积分提供(r7.z) — 旧shader端
-    //   ω/phaseRad/driveAngle全废(驱动=力, 位移=CPU二阶积分)
-    float driveComb = pendTheta;
+    // ★#8102 摆角θ(h)由CPU多段链积分提供(t4) — 链/穗沿长度θ变化=柔性弯曲
+    //   (坠/锤 CPU端kC=400强耦合≈刚体, 全段同角). 旧行波/相位滞后全废.
+    float driveComb = ornThetaAt(iuv, o0, kN);
     // ★#8097 惯性摆动复用微风实现(风主指令): 旧独立冲量振荡器
     //   (kickAmp·e^(-Δt/τ)·cosΔtω, #8061~#8096)已废 — cos初相满幅瞬跳
     //   + 与主摆拍频 = 行为诡异.
@@ -132,27 +150,22 @@ float ornDispScalarX(float2 iuv, float4 o0) {
 
     float dxs = 0.0;
     if (type == 0) {
-        // 链: 悬点摆 + S形二阶弯(水平显式)
-        float phLag = h * 2.2;
-        float wob2 = oNoise(float2(seed * 0.41 + 13.7,
-                                   (time - phLag * 0.35))) - 0.5;
-        dxs = axX * driveComb * h * h * bendAmp;
-        // S弯属行内主形变 → 不再乘windAmp(防双乘; bendAmp已预乘包络)
-        dxs += wob2 * sin(phLag * 1.5 + time * 2.0) * h * h * bendAmp * 0.35;
+        // ★#8102 链: 柔性链式摆 — θ(h)沿段变化(行波滞后)=真实S形弯曲,
+        //   杠杆h线性(质量均匀, 各段等长等重). 旧shader端wob2行波已废.
+        dxs = axX * driveComb * h * bendAmp;
     } else if (type == 1) {
-        // ★#8083(#8060复诉) 吊坠=纯刚体绕悬点旋转: lever=h 线性,
-        //   删除一切随h变化的次级项 — 整体摆动绝无局部弯曲
+        // 坠: 刚体绕悬点旋转 (kC=400全段同角, θ(h)≈常数) lever=h
         dxs = axX * driveComb * h * bendAmp;
     } else if (type == 3) {
-        // 穗: 越向下越柔软 (#8060): 杠杆下移(.55→.30)+末梢颤加权(pow1.7)
-        float lever = lerp(h * h, h, 0.30f);
-        dxs = axX * driveComb * lever * bendAmp;
+        // ★#8102 穗: 上重下轻 — CPU端m_s=lerp(2.2,0.30)底段响应快,
+        //   θ(h)沿段大幅增长=底端大甩尾; 保留末梢高频颤(噪声)
+        dxs = axX * driveComb * pow(h, 1.25) * bendAmp;
         float flut = oNoise(float2(seed * 0.77 + 31.3, time * 5.5));
         flut = (flut - 0.5) * 2.0;
         dxs += (flut * 0.6 + sin(time * 6.0 + seed * 3.0) * 0.4)
                * pow(h, 1.7) * bendAmp * 0.8 * (1.0 + gustAmp);
     } else {
-        // 锤: 低频大幅 + 过冲
+        // 锤: 刚体 + 保留低频过冲项
         float lever = h * h * (0.7 + 0.3 * h);
         dxs = axX * driveComb * lever * bendAmp;
         dxs += axX * sin(time * 0.9 + seed * 2.0) * 0.12 * lever * bendAmp;
@@ -166,8 +179,8 @@ float ornDispScalarX(float2 iuv, float4 o0) {
 //   阶跃! 果冻化让拖尾侧列位移按横向位置渐弱(轮廓熔延出去),
 //   外带只需吸收已减半的落差 → 拉伸侧无切; dy 对角牵拉消除底角切断感.
 // ============================================================================
-float2 ornDispJelly(float2 iuv, float4 o0, float4 o1) {
-    float dxRow = ornDispScalarX(iuv, o0);
+float2 ornDispJelly(float2 iuv, float4 o0, float4 o1, int kN) {
+    float dxRow = ornDispScalarX(iuv, o0, kN);
     if (abs(dxRow) < 1e-6) return float2(0, 0);
 
     // ★★v9.5 屏幕空间严格刚体旋转(#8074-1终修): 吊坠 = 绕悬挂点旋转(小角度)
@@ -259,7 +272,7 @@ float4 main(PS_IN i) : SV_Target {
     //   本体满幅区向内延伸1.28σ≈10px(图案边缘内10px仍满幅, 滞后可忽略).
     float bestW = (mK >= 0.9f) ? 1.0f : saturate(mK * (1.0f / 0.9f));
 
-    float2 dxy = ornDispJelly(iuv, ornBuf0[kN], o1);
+    float2 dxy = ornDispJelly(iuv, ornBuf0[kN], o1, kN);
     // ★★#8090 挖孔边界软限幅(风主指令: 挖孔效应作为摆动幅度的边界):
     //   位移超过裙边可平滑吸收的量(≈3.33σ带宽)必出断层/挖孔 →
     //   软限幅 y = x/(1+|x|/L): 小幅线性忠实(风感不变), 大幅平滑渐近L,
@@ -278,7 +291,7 @@ float4 main(PS_IN i) : SV_Target {
     if (bestW < 0.985f) {
         int side = (iuv.x > o1.z) ? 1 : ((iuv.x < o1.x) ? -1 : 0);
         float dBst = ornDispScalarX(float2(iuv.x, min(iuv.y, o1.w)),
-                                    ornBuf0[kN]);
+                                    ornBuf0[kN], kN);
         bool trail = (side > 0) ? (dBst >= 0.0f)
                                 : (side < 0) ? (dBst < 0.0f) : true;
         if (trail) doBlur = true;

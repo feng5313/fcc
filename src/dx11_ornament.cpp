@@ -118,11 +118,13 @@ OrnDetectState s_detect;
 // 挂饰线框数上限 (StructuredBuffer / TextureArray 固定容量)
 constexpr int kMaxOrnaments = 64;
 
-// ★#8099 单摆物理状态(风主指令: 微风/声浪/惯性=施加力或冲量, 挂饰有质量,
-//   无论如何不应该跳变!): 位移是二阶积分产物 — 力可突变, 加速度突变,
-//   但速度/位移永远连续 = 结构性杜绝瞬移. (声明前置: runDetection重置用)
-float s_pendTheta[kMaxOrnaments] = {};   // 摆角θ(无量纲, 1.0≈底端bend幅)
-float s_pendOmega[kMaxOrnaments] = {};   // 角速度θ'
+// ★#8099 单摆物理状态 → ★#8102 多段链柔性(风主: 链条/吊穗摆动应有弯曲!
+//   链条质量均匀, 吊穗上重下轻): 每挂饰 NSEG 段链式摆, 段间离散曲率张力
+//   耦合(kC) = 柔性来源; 质量分布 m_s = 类型差异 (链均匀/穗上重下轻).
+//   位移=二阶积分产物, 微风/声浪=驱动力, kick=事件帧Δω注入 → 永不跳变.
+constexpr int kOrnSeg = 6;                                  // 每挂饰段数
+float s_segTh[kMaxOrnaments * kOrnSeg] = {};                // 各段摆角θ
+float s_segOm[kMaxOrnaments * kOrnSeg] = {};                // 各段角速度θ'
 double s_lastPhysT = -1.0;               // 物理积分上次时刻
 float s_lastKickT0 = -100.0f;            // 冲量注入去重(事件帧一次性Δω)
 
@@ -293,9 +295,9 @@ void runDetection() {
     s_detect.valid = false;
     s_layers.clear();
     s_layerSigmas.clear();
-    // ★#8099 线框集变化 → 摆状态归零(新检测从静止起步, 防状态错位跳变)
-    memset(s_pendTheta, 0, sizeof(s_pendTheta));
-    memset(s_pendOmega, 0, sizeof(s_pendOmega));
+    // ★#8102 线框集变化 → 链段状态归零(新检测从静止起步, 防状态错位跳变)
+    memset(s_segTh, 0, sizeof(s_segTh));
+    memset(s_segOm, 0, sizeof(s_segOm));
     s_lastPhysT = -1.0;
 
     const auto& curves = g_overlay.currentCurves();
@@ -524,6 +526,8 @@ ID3D11Buffer* s_ornBuf0 = nullptr;       // StructuredBuffer<float4>
 ID3D11ShaderResourceView* s_ornSRV0 = nullptr;
 ID3D11Buffer* s_ornBuf1 = nullptr;
 ID3D11ShaderResourceView* s_ornSRV1 = nullptr;
+ID3D11Buffer* s_segBuf = nullptr;        // ★#8102 链段角度 float4[kMax*2]
+ID3D11ShaderResourceView* s_segSRV = nullptr;
 int s_ornCapacity = 0;
 
 ID3D11Texture2D* s_maskArr = nullptr;    // Texture2DArray R8 (每挂饰一层)
@@ -568,11 +572,13 @@ static inline float ornHash01(float a, float b) {
     return v - floorf(v);
 }
 
-// ★#8099 每帧单摆积分: θ'' = -ω0²·sinθ - c·θ' + F_wind+F_gust
-//   · 微风/声浪 = 驱动力F (幅=F0·ampSafe, 偏共振驱动r=0.85, 多频似噪)
-//   · 惯性 kick = 一次性Δω注入事件帧 (速度突变, 位移二阶连续)
-//   · 质量 = 1/ω0² (lenV长者ω0低→同力摆幅大, 慢而沉)
-static void pendulumStep(float ampSafe, float gustAmp, float kickImpulse) {
+// ★#8102 每帧多段链积分: 段s动力学
+//   m_s·θ_s'' = -m_s·ω0²·sinθ_s + kC·(θ_{s-1}-2θ_s+θ_{s+1}) + F_s - c_s·m_s·θ_s'
+//   · kC 离散曲率张力 = 段间柔性 (坠/锤 kC 大≈刚体; 链中; 穗低=大甩尾)
+//   · m_s 质量分布: 链均匀1.0; 穗上重下轻 lerp(2.2,0.30)
+//   · F_s 微风/声浪驱动力 (沿段行波相位滞后 0.55rad/段)
+//   · kick = 事件帧 Δω 注入顶端段 (经耦合传播到底端 = 鞭甩)
+static void chainStep(float ampSafe, float gustAmp, float kickImpulse) {
     const float gRef = 3.2f;
     double nowT = platformGetTime();
     if (s_lastPhysT < 0.0) s_lastPhysT = nowT;
@@ -589,27 +595,55 @@ static void pendulumStep(float ampSafe, float gustAmp, float kickImpulse) {
                   : (ty == 1) ? 1.18f : 1.0f;
         tOm *= 0.85f + ornHash01(sd * 0.73f, 5.19f) * 0.30f;
         float om0 = sqrtf(gRef / (std::max)(f.lenV, 0.006f)) * tOm;
-        // 微风波形作为力: 主sin(偏共振0.85·ω0) + 双频似噪呼吸 + 波浪调制
+        // 类型参数: 段间耦合kC / 质量分布 / 阻尼c
+        float kC, mTop, mBot, cDamp;
+        if (ty == 0) {         // 链: 质量均匀, 中等柔性 (可见S形行波弯曲)
+            kC = 40.0f; mTop = 1.0f; mBot = 1.0f; cDamp = 0.45f;
+        } else if (ty == 1) {  // 坠: 刚体整体摆 (强耦合, 单摆)
+            kC = 400.0f; mTop = 1.0f; mBot = 1.0f; cDamp = 0.35f;
+        } else if (ty == 2) {  // 锤: 刚体
+            kC = 400.0f; mTop = 1.0f; mBot = 0.85f; cDamp = 0.40f;
+        } else {               // 穗: 上重下轻 + 高柔性 (底端大甩尾)
+            kC = 14.0f; mTop = 2.2f; mBot = 0.30f; cDamp = 0.32f;
+        }
         float waveMod = 0.72f + 0.28f *
             sinf(f.anchorU * 6.2831853f / 0.22f - (float)s_phase * 0.30f);
-        float breath = 0.28f * sinf((float)s_phase * 0.7f + sd * 3.1f)
-                     + 0.27f * sinf((float)s_phase * 1.31f + sd * 7.7f);
-        float drive = sinf((float)s_phase * om0 * 0.85f + sd * 17.0f) + breath;
-        // ★#8100 力幅x5: 12→60 (风主"摆动微弱几乎看不出来, 幅度x5");
-        //   超界由 θ硬限幅±1.6(数值稳定) + 位移ornAmax软限幅(视觉边界)兜底
-        float F = ampSafe * 60.0f * drive * waveMod * (1.0f + gustAmp * 0.8f);
-        // 冲量注入(事件帧一次性): Δω=速度突变 → 位移经二阶积分平滑展开
-        if (kickImpulse != 0.0f) s_pendOmega[i] += kickImpulse;
-        // 半隐式欧拉(能量稳定): ω先更新, θ用新ω
-        float acc = -om0 * om0 * sinf(s_pendTheta[i])
-                    - 0.18f * om0 * s_pendOmega[i] + F;
-        s_pendOmega[i] += acc * dt;
-        s_pendTheta[i] += s_pendOmega[i] * dt;
-        // 硬限幅(防数值发散; 位移侧ornAmax软限幅才是视觉边界)
-        if (s_pendTheta[i] > 1.6f) { s_pendTheta[i] = 1.6f;
-            if (s_pendOmega[i] > 0.0f) s_pendOmega[i] *= 0.4f; }
-        else if (s_pendTheta[i] < -1.6f) { s_pendTheta[i] = -1.6f;
-            if (s_pendOmega[i] < 0.0f) s_pendOmega[i] *= 0.4f; }
+        float thPrev = 0.0f;   // 悬点固定 θ_{-1}=0
+        int base = i * kOrnSeg;
+        for (int s = 0; s < kOrnSeg; ++s) {
+            float hs = (float)s / (float)(kOrnSeg - 1);
+            float mS = mTop + (mBot - mTop) * hs;   // 上重下轻质量插值
+            // 驱动力: 偏共振主波 + 沿段行波滞后(0.55rad/段) + 双频似噪
+            float drive =
+                sinf((float)s_phase * om0 * 0.85f + sd * 17.0f - hs * 2.75f) +
+                0.28f * sinf((float)s_phase * 0.7f + sd * 3.1f + hs * 1.9f) +
+                0.27f * sinf((float)s_phase * 1.31f + sd * 7.7f);
+            // ★#8102 力幅标定: F0=10 → 链满风稳态θ≈2.4(共振Q≈2.2, ζ=0.225)
+            //   顶到限幅边界; 常规风0.4~0.6→θ≈1.0~1.4 贴近但不饱和
+            float F = ampSafe * 10.0f * drive * waveMod *
+                      (1.0f + gustAmp * 0.8f);
+            // 段间离散曲率张力 (邻段角度差 = 弯曲回复力)
+            float thNext = (s + 1 < kOrnSeg) ? s_segTh[base + s + 1] : thPrev;
+            float couple = kC * (thPrev - 2.0f * s_segTh[base + s] + thNext);
+            // 质量归一加速度 (重段响应慢 = 上重下轻的物理来源)
+            float acc = (F + couple) / mS
+                        - om0 * om0 * sinf(s_segTh[base + s])
+                        - cDamp * om0 * s_segOm[base + s];
+            if (kickImpulse != 0.0f && s == 0)
+                s_segOm[base] += kickImpulse;   // 冲量注顶端, 耦合传播=鞭甩
+            s_segOm[base + s] += acc * dt;
+            s_segTh[base + s] += s_segOm[base + s] * dt;
+            // 硬限幅(数值稳定; 位移侧ornAmax软限幅是视觉边界)
+            float lim = 1.8f + hs * 0.6f;       // 越往下允许越大甩角
+            if (s_segTh[base + s] > lim) {
+                s_segTh[base + s] = lim;
+                if (s_segOm[base + s] > 0.0f) s_segOm[base + s] *= 0.4f;
+            } else if (s_segTh[base + s] < -lim) {
+                s_segTh[base + s] = -lim;
+                if (s_segOm[base + s] < 0.0f) s_segOm[base + s] *= 0.4f;
+            }
+            thPrev = s_segTh[base + s];
+        }
     }
 }
 
@@ -673,6 +707,13 @@ bool ensureShaders() {
         bd.ByteWidth = kMaxOrnaments * 16;
         if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_ornBuf1))) return false;
         if (FAILED(g_dx11.device->CreateShaderResourceView(s_ornBuf1, &sd, &s_ornSRV1)))
+            return false;
+
+        // ★#8102 链段角度buffer: float4[kMax*2] = (th0..th3),(th4,th5,_,_)
+        bd.ByteWidth = kMaxOrnaments * 2 * 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_segBuf))) return false;
+        sd.Buffer.NumElements = kMaxOrnaments * 2;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_segBuf, &sd, &s_segSRV)))
             return false;
         s_ornCapacity = kMaxOrnaments;
     }
@@ -875,6 +916,21 @@ int precompileShaders() {
 }
 
 bool shouldRun() {
+    // ★#8101 TEMP诊断(节流3次): 各gate条件值 — 定位p260605挂饰无效果断点
+    static int s_dbgGate = 0;
+    if (s_dbgGate++ < 3) {
+        bool dis = aq::effectsDisabled();
+        bool noDev = !g_dx11.device;
+        const auto &cv = g_overlay.currentCurves();
+        std::string kinds;
+        for (const auto &c : cv)
+            kinds += std::to_string((int)c.objectKind) + "/" +
+                     std::to_string(c.anchors.size()) + " ";
+        dbgPrint("[挂饰#1697] shouldRun: fxDis=%d noDev=%d currentCurves=%zu "
+                 "[kind/anchors]=%s img='%s'\n",
+                 (int)dis, (int)noDev, cv.size(), kinds.c_str(),
+                 g_overlay.currentImage.c_str());
+    }
     // #7822: 特效级别=无 — 挂饰摆动全禁
     if (aq::effectsDisabled()) return false;
     if (!g_dx11.device) return false;
@@ -888,7 +944,23 @@ void frame(const Params& p) {
     ImageXform xf = makeImageXform();
     if (!xf.ok) return;
 
-    if (!hasOrnamentCurves()) return;
+    if (!hasOrnamentCurves()) {
+        // ★#8101 TEMP诊断: 风主报告挂饰线框"毫无效果" — 打印当前曲线集
+        //   数量与objectKind分布, 定位加载/归属断点 (节流3次)
+        static int s_dbgNoOrn = 0;
+        if (s_dbgNoOrn++ < 3) {
+            const auto &cv = g_overlay.currentCurves();
+            std::string kinds;
+            for (const auto &c : cv)
+                kinds += std::to_string((int)c.objectKind) + "/" +
+                         std::to_string(c.anchors.size()) + " ";
+            dbgPrint("[挂饰#1697] 无挂饰线框gate: currentCurves=%zu "
+                     "[kind/anchors]=%s img='%s'\n",
+                     cv.size(), kinds.c_str(),
+                     g_overlay.currentImage.c_str());
+        }
+        return;
+    }
 
     // ── 线框识别: 签名/图片变化时重算 (一次性, 非每帧) ──
     {
@@ -1006,10 +1078,21 @@ void frame(const Params& p) {
             kickImpulse = s_kickAmp * 7.0f;   // Δω(速度突增, 位移连续)
             s_lastKickT0 = s_kickT0;
         }
-        pendulumStep(ampSafe, s_gustSmooth, kickImpulse);
+        chainStep(ampSafe, s_gustSmooth, kickImpulse);
+    }
+    // ★#8102 链段角度上传GPU (float4[kMax*2]: (th0..3),(th4,th5,_,_))
+    if (s_segBuf) {
+        float pack[kMaxOrnaments * 2 * 4] = {};
+        for (int i = 0; i < (int)s_detect.frames.size() && i < kMaxOrnaments; ++i) {
+            int base = i * kOrnSeg;
+            float* row0 = pack + (size_t)i * 8;
+            float* row1 = row0 + 4;
+            for (int s = 0; s < kOrnSeg; ++s)
+                (s < 4 ? row0[s] : row1[s - 4]) = s_segTh[base + s];
+        }
+        g_dx11.context->UpdateSubresource(s_segBuf, 0, nullptr, pack, 0, 0);
     }
     cb.r3[0] = ampSafe;                   // windAmp(纯微风, kick已走冲量)
-    cb.r3[0] = ampSafe;                   // windAmp
     cb.r3[1] = p.windTurb;                // turbAmp
     cb.r3[2] = s_gustSmooth;              // gustAmp
     cb.r3[3] = (float)((int)s_detect.frames.size());  // ornCount
@@ -1067,8 +1150,11 @@ void frame(const Params& p) {
                 float om = sqrtf(gRefC / (std::max)(f.lenV, 0.006f)) * tOm;
                 float bendArr[4] = { p.chainBend, p.pendantBend,
                                      p.pendulumBend, p.tasselBend };
-                // ★#8099 探针直读CPU单摆积分态θ(与shader r7.z严格同源)
-                float combP = (i < kMaxOrnaments) ? s_pendTheta[i] : 0.0f;
+                // ★#8102 探针直读底段摆角(与shader θ(h=1)同源)
+                int ci = (int)i;
+                float combP = (ci < kMaxOrnaments)
+                                  ? s_segTh[ci * kOrnSeg + (kOrnSeg - 1)]
+                                  : 0.0f;
                 float axX = (cb.r2[2] >= 0.0f) ? 1.0f : -1.0f;
                 // shader底端位移=θ·bendAmp(裸bend, θ已含风强 #8100)
                 float duvTip = axX * combP * bendArr[ty];
@@ -1126,13 +1212,14 @@ void frame(const Params& p) {
         ID3D11SamplerState* samps[2] = { s_samp, s_sampMask ? s_sampMask : s_samp };
         g_dx11.context->PSSetSamplers(0, 2, samps);
 
-        ID3D11ShaderResourceView* srvs[4] = {
+        ID3D11ShaderResourceView* srvs[5] = {
             s_sceneSrv,
             s_maskArrSRV ? s_maskArrSRV : s_sceneSrv,
             s_ornSRV0 ? s_ornSRV0 : s_sceneSrv,
             s_ornSRV1 ? s_ornSRV1 : s_sceneSrv,
+            s_segSRV ? s_segSRV : s_sceneSrv,   // ★#8102 t4=链段角度
         };
-        g_dx11.context->PSSetShaderResources(0, 4, srvs);
+        g_dx11.context->PSSetShaderResources(0, 5, srvs);
         g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
 
         const int nDraw = (int)((std::min))(s_detect.frames.size(),
@@ -1191,8 +1278,7 @@ void frame(const Params& p) {
             float sigK = (k < (int)s_layerSigmas.size())
                              ? s_layerSigmas[(size_t)k] : 3.653f;
             cb.r6[2] = 0.9f * 3.33f * sigK / (float)s_layerRes;
-            // ★#8099 本挂饰摆角(物理积分态) → shader位移驱动
-            cb.r7[2] = (k < kMaxOrnaments) ? s_pendTheta[k] : 0.0f;
+            // ★#8102 摆角已走 t4 链段buffer (r7.z 废弃保留0)
             D3D11_MAPPED_SUBRESOURCE mapped;
             if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
                 memcpy(mapped.pData, &cb, sizeof(cb));
@@ -1201,8 +1287,8 @@ void frame(const Params& p) {
             g_dx11.context->Draw(4, 0);
         }
 
-        ID3D11ShaderResourceView* nullSrv[4] = {};
-        g_dx11.context->PSSetShaderResources(0, 4, nullSrv);
+        ID3D11ShaderResourceView* nullSrv[5] = {};
+        g_dx11.context->PSSetShaderResources(0, 5, nullSrv);
 
         // ★#8076 TEMP程序内取证: FCC_ORN_DUMP=1 → 4/7/10s时把呈现面内容
         //   resolve+staging 回读, 灰度降采样 PGM 落盘 D:/work/fcc/temp/
@@ -1365,6 +1451,8 @@ void shutdown() {
     SAFE_RELEASE(s_ornBuf0);
     SAFE_RELEASE(s_ornSRV1);
     SAFE_RELEASE(s_ornBuf1);
+    SAFE_RELEASE(s_segSRV);
+    SAFE_RELEASE(s_segBuf);
     s_ornCapacity = 0;
     s_shaderGen = -1;
     s_lastTime = 0.0;
