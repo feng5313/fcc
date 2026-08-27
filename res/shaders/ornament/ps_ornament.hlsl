@@ -195,20 +195,29 @@ float2 ornDispJelly(float2 iuv, float4 o0, float4 o1) {
     return float2(dx, dy);
 }
 
+// quintic smootherstep C² (输入已饱和)
+float ornQuintic(float t) {
+    return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+}
+
 float4 main(PS_IN i) : SV_Target {
     float4 plain = sceneTex.Sample(samp, i.uv);
     float2 iuv = pixelToImageUV(i.pos.xy);
     if (any(iuv < 0.0) || any(iuv > 1.0)) return plain;
     if (windAmp <= 1e-4) return plain;
 
-    // ── #8054/#8058 v5.9 角平滑拉伸: 单一解析五段式光滑窗(全C²零断层) ──
-    //   旧双轨制(mask多边形本体 vs bb矩形外带)的基准线不一致 = 裁切感元凶;
-    //   现在只有一个光滑函数: quintic 左缘窗 × 右缘窗 × 底部窗 —
-    //   四角自动形成乘积式对角衰减(角平滑!), 带宽严守 #8054 上限:
-    //   拉伸侧5px / 压缩侧2.5px(风主允许切边,给半宽)/ 底部5px.
-    //   方向性: 该行位移 D>0 时右外为拉伸侧(wH)、左外压缩侧(wHc), 反之镜像.
-    const float wH  = 5.0f  / max(imageDisp.x, 64.0f);
-    const float wV  = 5.0f  / max(imageDisp.y, 64.0f);
+    // ── #8058/#8061 v6.0 应变钳制·自适应拖尾带 (角平滑拉伸终态) ──
+    //   根因终判: 5px 固定带 × 26px 位移 = 局部应变速率 5.2 → bilinear
+    //   再平滑也糊成条纹(=观感"裁切"). 唯一自洽解=应变钳制:
+    //   · 拖尾侧(物体身后露出区)带宽随位移自适应 max(5px,|D|×0.45)
+    //     ⇒ 应变恒≈2.2 安全区, 大甩时带自动加宽(小幅时守#8054 的5px初衷)
+    //   · 前导侧(被覆盖方向)只需利落收边 3px(风主已允许压缩侧切)
+    //   · 底部 5px + 果冻内核(dy 对角牵拉) — 角部乘积式二次衰减=角平滑
+    const float pxX = max(imageDisp.x, 64.0f);
+    const float pxY = max(imageDisp.y, 64.0f);
+    const float wBaseH = 5.0f / pxX;                 // 拖尾下限(#8054)
+    const float wHead  = 3.0f / pxX;                 // 前导固定利落宽
+    const float wVb    = 5.0f / pxY;
     const int kN = (int)ornCount;
 
     float bestW = 0.0f;
@@ -216,28 +225,31 @@ float4 main(PS_IN i) : SV_Target {
     [loop] for (int k = 0; k < kN; k++) {
         float4 o1 = ornBuf1[k];
         float4 o0 = ornBuf0[k];
-        // 快速剔除: x∈[bMin-wHc, bMax+wH], y∈[bTop-ε, bBot+wV]
-        if (iuv.x < o1.x - wH || iuv.x > o1.z + wH) continue;
-        if (iuv.y < o1.y - wV * 0.5f || iuv.y > o1.w + wV) continue;
-        // 行位移符号 → 拉伸/压缩侧定向
         float dRow = ornDispScalarX(float2(iuv.x, min(iuv.y, o1.w)), o0);
-        bool stretchRight = (dRow >= 0.0f);
-        // 右缘窗: 右外侧为拉伸侧时带宽 wH(5px), 否则压缩半宽
-        float dR = iuv.x - o1.z;
-        float tR = saturate((iuv.x <= o1.z) ? 1.0f
-                            : 1.0f - dR / (stretchRight ? wH : wH * 0.5f));
-        // 左缘窗: 左外侧为拉伸侧(!stretchRight)时 wH, 否则半宽
+        float dAbsPx = abs(dRow) * pxX;
+        bool movesRight = (dRow >= 0.0f);            // 体向右摆 ⇒ 拖尾在左
+        // 双侧自适应宽度(先按最大可能的尾部估再精算):
+        float wT = max(wBaseH, dAbsPx * 0.45f / pxX);// 拖尾: 应变钳制
+        float wF = max(1.5f / pxX, min(wHead, dAbsPx * 0.45f / pxX)); // 前导≤3px
+        float wl = movesRight ? wF : wT;             // 左侧宽
+        float wr = movesRight ? wT : wF;             // 右侧宽
+        if (iuv.x < o1.x - wl || iuv.x > o1.z + wr) continue;
+        if (iuv.y < o1.y || iuv.y > o1.w + wVb) continue;
+        // 左缘窗(内部=1)
         float dL = o1.x - iuv.x;
-        bool stretchLeft = !stretchRight;
-        float tL = saturate((iuv.x >= o1.x) ? 1.0f
-                            : 1.0f - dL / (stretchLeft ? wH : wH * 0.5f));
-        // 底部窗(顶部以上位移∝h已归零免带)
+        float qL = (dL <= 0.0f)
+                       ? 1.0f
+                       : ornQuintic(saturate(1.0f - dL / wl));
+        // 右缘窗
+        float dR = iuv.x - o1.z;
+        float qR = (dR <= 0.0f)
+                       ? 1.0f
+                       : ornQuintic(saturate(1.0f - dR / wr));
+        // 底缘窗
         float dB = iuv.y - o1.w;
-        float tB = saturate((dB <= 0.0f) ? 1.0f : 1.0f - dB / wV);
-        // quintic smootherstep C² ×3 向
-        float qR = tR * tR * tR * (tR * (tR * 6.0f - 15.0f) + 10.0f);
-        float qL = tL * tL * tL * (tL * (tL * 6.0f - 15.0f) + 10.0f);
-        float qB = tB * tB * tB * (tB * (tB * 6.0f - 15.0f) + 10.0f);
+        float qB = (dB <= 0.0f)
+                       ? 1.0f
+                       : ornQuintic(saturate(1.0f - dB / wVb));
         float W = qR * qL * qB;
         if (W > bestW) { bestW = W; bestK = k; }
     }
