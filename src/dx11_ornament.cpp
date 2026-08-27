@@ -921,22 +921,14 @@ void frame(const Params& p) {
         cb.r3[2] = 1.0f;                     // gust
     }
     if (ampSafe < 1e-4f) ampSafe = 0.0f;  // 无风保护: shader 早退
-    cb.r3[0] = ampSafe;                   // windAmp
-    cb.r3[1] = p.windTurb;                // turbAmp
-    cb.r3[2] = s_gustSmooth;              // gustAmp
-    cb.r3[3] = (float)((int)s_detect.frames.size());  // ornCount
-    cb.r4[0] = p.chainBend * ampSafe;     // 满风最大位移 (UV)
-    cb.r4[1] = p.pendantBend * ampSafe;
-    cb.r4[2] = p.pendulumBend * ampSafe;
-    cb.r5[0] = p.tasselBend * ampSafe;    // 吊穗 (#8025)
-    cb.r7[0] = 0.22f;                     // waveLen: 大范围波浪波长(UV)
-    cb.r7[1] = 0.30f;                     // waveSpd: 波浪相速(1/s)
     {
-        // #8061需求变更(二次): 冲量事件模型 — 松手注入"激发"而非持续力/静态角
-        //   拖拽中(|v|>0.30) 蓄力记录峰值速度, 挂饰随图走不施力;
-        //   松手(速度回落至峰值35%)瞬间记录 kick(带符号幅值+当前s_phase时刻),
-        //   shader 用各挂饰自身ω算衰减余弦 → 来回晃动≥3秒低阻尼自由摆.
-        float vNow = p.impulseX;                  // [-1,1] 已含反向归一速度
+        // ★#8097 惯性摆动复用微风实现(风主指令"参照/复用微风"):
+        //   旧独立冲量振荡器(r5.y, #8061~#8096)行为诡异 — cos初相满幅
+        //   = 松手瞬间挂饰瞬跳最大偏角; 与主摆sin叠加产生拍频/抵消.
+        //   现改为: 松手峰值速度转成 windAmp 包络抬升 E=|kick|·e^(-dk/τ)
+        //   (τ=1.8s), 与微风包络取max(连续无叠加) — 挂饰以与微风完全
+        //   相同的 sin相位+噪声+波调 运动, 只是幅度大, 随后自然回落.
+        float vNow = p.impulseX;              // [-1,1] 已含反向归一速度
         if (fabsf(vNow) > 0.30f) {
             if (s_kickState == 0 || fabsf(vNow) > fabsf(s_vPeak))
                 s_vPeak = vNow;
@@ -948,9 +940,25 @@ void frame(const Params& p) {
             s_kickState = 0;
             s_vPeak = 0.0f;
         }
-        cb.r5[1] = s_kickAmp;
+        float dk = (float)s_phase - s_kickT0;
+        float envKick = (s_kickAmp != 0.0f && dk >= 0.0f && dk < 10.0f)
+                            ? fabsf(s_kickAmp) * expf(-dk / 1.8f)
+                            : 0.0f;
+        if (envKick > ampSafe) ampSafe = envKick;
+        cb.r5[1] = 0.0f;   // ★#8097 shader独立kick停用(微风路径复用)
         cb.r5[2] = s_kickT0;
     }
+    cb.r3[0] = ampSafe;                   // windAmp(含kick包络抬升)
+    cb.r3[0] = ampSafe;                   // windAmp
+    cb.r3[1] = p.windTurb;                // turbAmp
+    cb.r3[2] = s_gustSmooth;              // gustAmp
+    cb.r3[3] = (float)((int)s_detect.frames.size());  // ornCount
+    cb.r4[0] = p.chainBend * ampSafe;     // 满风最大位移 (UV)
+    cb.r4[1] = p.pendantBend * ampSafe;
+    cb.r4[2] = p.pendulumBend * ampSafe;
+    cb.r5[0] = p.tasselBend * ampSafe;    // 吊穗 (#8025)
+    cb.r7[0] = 0.22f;                     // waveLen: 大范围波浪波长(UV)
+    cb.r7[1] = 0.30f;                     // waveSpd: 波浪相速(1/s)
 
     // #1697 诊断探针(--debug, #1669节流模式)
     {
@@ -1008,23 +1016,12 @@ void frame(const Params& p) {
                     sinf(f.anchorU * 6.2831853f / 0.22f - (float)s_phase * 0.30f);
                 float oscEnv = (bias + osc) * waveMod
                                * (1.0f + cb.r3[2] * 0.8f);
-                // #8061二次变更镜像: kick=激发自身固有频率的低阻尼余弦振荡
-                // #8061四次变更镜像: kick=(A×1.2)·e^(-Δt/3.2)·cos(Δt·ω×2)
-                float kickTerm = 0.0f;
-                if (s_kickAmp != 0.0f) {
-                    float dk = (float)s_phase - s_kickT0;
-                    if (dk >= 0.0f && dk < 10.0f)
-                        // ★#8082 镜像: 减半 (=shader 3.6→1.8)
-                        // ★#8092 镜像: 频率减半 ×2→×1 (#8074-3)
-                        // ★#8095 镜像: 加倍 1.8→3.6; #8096 镜像: 再x3
-                        //   3.6→10.8 (超限由软限幅兜底)
-                        kickTerm = s_kickAmp * 10.8f * expf(-dk / 3.2f)
-                                   * cosf(dk * om);
-                }
-                float combP = oscEnv + kickTerm;
+                // ★#8097 kick独立振荡器已废(复用微风包络): cb.r3[0]在kick
+                //   活跃期为抬升包络, 探针乘它自动反映惯性摆幅度
+                float combP = oscEnv;
                 float axX = (cb.r2[2] >= 0.0f) ? 1.0f : -1.0f;
-                // shader底端位移=(osc+kick)·bendAmp, bendAmp=bend·windAmp(CPU
-                // 预乘ampSafe) → 探针同乘cb.r3[0]保持一致(v9.5去shader双乘后)
+                // shader底端位移=osc·bendAmp, bendAmp=bend·windAmp(CPU
+                // 预乘ampSafe, 含kick抬升) → 探针同乘cb.r3[0]保持一致
                 float duvTip = axX * combP * bendArr[ty] * cb.r3[0];
                 // ★#8090 镜像shader软限幅(挖孔边界): y=x/(1+|x|/L),
                 //   L=0.9·3.33σ_layer/res — 探针与PS位移同口径

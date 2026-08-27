@@ -18,7 +18,7 @@ cbuffer CB : register(b0) {
     float4 r2;   // xy=screenSize(DX), zw=windDir(图片UV单位向量)
     float4 r3;   // x=windAmp(0~1), y=turbAmp, z=gustAmp, w=ornCount
     float4 r4;   // x=chainBend, y=pendantBend, z=pendulumBend, w=tasselBend
-    float4 r5;   // x=吊穗备用(#8025), y=kickAmp冲量幅(±), z=kickT0激发时刻, w=保留
+    float4 r5;   // x=吊穗备用(#8025), y=kickAmp(★#8097停用恒0), z=kickT0(保留), w=保留
     float4 r6;   // x=dbgView, y=ornLayerIdx, z=ornAmax挖孔边界幅(UV), w=保留
     float4 r7;   // x=波浪波长(1/UV), y=波浪相速, z=impulseX冲量角, w=保留
 };
@@ -128,20 +128,11 @@ float ornDispScalarX(float2 iuv, float4 o0) {
     //   v9.4及之前 osc·windAmp·(bend·windAmp) = windAmp² 双乘, 实际幅度
     //   ∝风幅平方, 弱风(0.3)时只剩9%设计值; 现恢复线性风响应(探针同口径)
     float driveComb = oscVal;
-    // ★#8061(四次变更量化): kick 受迫摆 — 频率×2(ω'=2ω次数翻倍)·
-    //   幅度×1.2 · τ=3.2s低阻尼(3秒时余39%满幅≥3秒可见) · 10s硬截断;
-    //   独立于风力包络(#8059 无风归静不受影响)
-    if (kickAmp != 0.0f) {
-        float dtk = time - kickT0;
-        if (dtk >= 0.0f && dtk < 10.0f)
-            // ★#8079 x3后又#8082减半: 1.2→3.6→1.8 (探针公式CPU端同步)
-            // ★#8092 频率减半: ×2→×1 (#8074-3 "拖动惯性摆动频率太快要减半";
-            //   松手受迫摆以挂饰固有ω回荡, ×2过密促)
-            // ★#8095 幅度加倍 1.8→3.6; #8096 再x3 3.6→10.8 (风主连续
-            //   两轮反馈仍太小; 超限由 ornAmax 软限幅渐近兜底不再挖孔)
-            driveComb += kickAmp * 10.8f * exp(-dtk / 3.2f)
-                         * cos(dtk * omega);
-    }
+    // ★#8097 惯性摆动复用微风实现(风主指令): 旧独立冲量振荡器
+    //   (kickAmp·e^(-Δt/τ)·cosΔtω, #8061~#8096)已废 — cos初相满幅瞬跳
+    //   + 与主摆拍频 = 行为诡异. 现 CPU 端把松手峰值速度转成 windAmp
+    //   包络抬升(cb.r3[0]=max(微风,|kick|·e^(-Δt/1.8))) — 本shader
+    //   微风路径原样复用, 无任何独立kick代码.
 
     // 位移轴镜面符号(风来自左则镜像; 强度全由 windAmp 承载)
     float axX = (windDir.x >= 0.0f) ? 1.0f : -1.0f;
