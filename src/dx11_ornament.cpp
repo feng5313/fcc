@@ -293,6 +293,21 @@ void runDetection() {
     double t0 = platformGetTime();
     s_detect.frames.clear();
     s_detect.valid = false;
+    // ★#8103 逐层复用缓存: 松手后单次重检测只重算变化的层(拖动1线框
+    //   =重算1层~25ms; 全量10轮blur+互斥曾166ms=松手顿挫感)
+    static std::vector<uint8_t> s_prevLayers;              // 旧拼接mask
+    static std::vector<std::vector<uint8_t>> s_prevBinaries;
+    static std::vector<size_t> s_prevLayerSigs;            // 旧逐层签名
+    static std::vector<float> s_prevLayerSigmas;
+    const size_t layerSz = (size_t)s_layerRes * (size_t)s_layerRes;
+    bool canReuse = s_prevLayerSigs.size() == s_prevLayers.size() / layerSz &&
+                    s_layerRes == 512;   // res变化/未初始化 → 全量
+    std::vector<uint8_t> oldLayers;
+    std::vector<std::vector<uint8_t>> oldBinaries;
+    if (canReuse) {
+        oldLayers = std::move(s_prevLayers);
+        oldBinaries = std::move(s_prevBinaries);
+    }
     s_layers.clear();
     s_layerSigmas.clear();
     // ★#8102 线框集变化 → 链段状态归零(新检测从静止起步, 防状态错位跳变)
@@ -308,6 +323,7 @@ void runDetection() {
     std::vector<std::vector<ImVec2>> polys;
     std::vector<int> nTops, nBots;   // #8082 原始控制点拓扑: 顶/底1/4高度带锚点数
     std::vector<std::vector<uint8_t>> binaries;   // ★#8088 各层本体binary(互斥用)
+    std::vector<size_t> passLayerSigs;   // ★#8103 逐层poly签名(复用判定+缓存)
     int layerRes = 512;   // ★#8069 固定512: 挂饰bb常仅宽0.03,128res下仅3texel→采样权重碎裂("只有一个在动"根因)
     for (const auto& c : curves) {
         if (c.objectKind != ObjectKind::Ornament || c.anchors.size() < 3)
@@ -367,17 +383,55 @@ void runDetection() {
         OrnFrame f;
         std::vector<uint8_t> px, bin;
         float aU, aV, lV, bU0, bV0, bU1, bV1;
+        float sigImpl = 0.816f;
+        // ★#8103 逐层签名复用: 该层poly未变(拖的是别的线框) → 直接拷旧层
+        //   mask+binary(跳过PIP栅格化+10轮blur, ~25ms/层→~0.1ms)
+        size_t lsig = 0x9e3779b9u;
+        for (const auto& q : poly) {
+            uint32_t qx, qy;
+            memcpy(&qx, &q.x, 4);
+            memcpy(&qy, &q.y, 4);
+            lsig = lsig * 1315423911u + qx + qy * 0x85ebca6bu;
+        }
+        passLayerSigs.push_back(lsig);
+        bool reuseL = canReuse && pi < s_prevLayerSigs.size() &&
+                      s_prevLayerSigs[pi] == lsig &&
+                      oldLayers.size() >= (pi + 1) * layerSz &&
+                      pi < oldBinaries.size();
+        if (reuseL) {
+            px.assign(oldLayers.begin() + (ptrdiff_t)(pi * layerSz),
+                      oldLayers.begin() + (ptrdiff_t)((pi + 1) * layerSz));
+            bin = oldBinaries[pi];
+            // 几何参数仍需提取(bbox/anchor/type 从poly重算, 便宜)
+            float miU = 1e9f, maU = -1e9f, miV2 = 1e9f, maV2 = -1e9f;
+            for (const auto& q : poly) {
+                miU = (std::min)(miU, q.x); maU = (std::max)(maU, q.x);
+                miV2 = (std::min)(miV2, q.y); maV2 = (std::max)(maV2, q.y);
+            }
+            aU = 0; aV = miV2; lV = (std::max)(maV2 - miV2, 1e-4f);
+            bU0 = miU; bV0 = miV2; bU1 = maU; bV1 = maV2;
+            // 顶端10%带u均值(悬挂点, 与rasterize同口径)
+            {
+                float bandTop = miV2, bandBot = miV2 + (maV2 - miV2) * 0.10f;
+                float uSum = 0; int uN = 0;
+                for (const auto& q : poly)
+                    if (q.y <= bandBot) { uSum += q.x; ++uN; }
+                aU = (uN > 0) ? (uSum / (float)uN)
+                              : (miU + maU) * 0.5f;
+            }
+            sigImpl = s_prevLayerSigmas[pi];
+        } else {
         // ★#8091 裙边过渡带按线框大小自适应(风主指令: 不超过线框宽度一半):
         //   UV域比例恒定(屏幕任何缩放下"带≤bbW/2"均成立). 理想带0.024UV
         //   (≈26px@1080宽); 超限则压到bbW/2 → σ_target=band·res/3.33.
-        //   (bbW 在本循环 L334 已由 poly bbox 算出, 勿用 rasterize 输出
+        //   (bbW 在本循环已由 poly bbox 算出, 勿用 rasterize 输出
         //    bU1-bU0 — 那是调用后才赋值的未初始化变量!)
         float halfWuv = 0.5f * bbW;
         float bandUv = (std::min)(0.024f, halfWuv);
         float sigTarget = bandUv * (float)s_layerRes / 3.33f;
-        float sigImpl = 0.816f;
         rasterizeOrnamentLayer(poly, s_layerRes, px, bin, sigTarget, sigImpl,
                                aU, aV, lV, bU0, bV0, bU1, bV1);
+        }
         s_layerSigmas.push_back(sigImpl);
         f.anchorU = aU;
         f.anchorV = aV;
@@ -432,6 +486,12 @@ void runDetection() {
                  f.bbMinU, f.bbMinV, f.bbMaxU, f.bbMaxV, s_layerRes,
                  topBandW, botBandW);
     }
+    // ★#8103 复用缓存更新: 保存**互斥前**的原始层(邻居线框变化后,
+    //   旧的互斥清零结果必须可恢复 → 每次基于最新binaries重跑互斥)
+    s_prevLayers = s_layers;
+    s_prevBinaries = binaries;
+    s_prevLayerSigmas = s_layerSigmas;
+    s_prevLayerSigs = passLayerSigs;
     // ── ★#8088 跨层互斥(风主"中间吊坠挖孔"根治) ──
     //   bb嵌套/逼近时(#5烟测坠bb[0.389~0.491]含#2手绘坠[0.422~0.445]),
     //   后draw的mask裙边blur值在邻居本体处>0.02 → 以"原样图+小位移"
@@ -963,10 +1023,17 @@ void frame(const Params& p) {
     }
 
     // ── 线框识别: 签名/图片变化时重算 (一次性, 非每帧) ──
+    // ★#8103 拖动交互期间跳过重检测(风主指令): 拖点/拖线框/绘制中锚点
+    //   每帧变化 → sig每帧不同 → 全量重检测(PIP栅格化512²+10轮blur+互斥,
+    //   实测77~166ms/帧) = 拖动卡顿根源! 交互中沿用旧mask继续摆动;
+    //   松手/增删控制点(interacting=false)后下一帧 sig变化 → 立即全量更新.
     {
+        bool interacting = g_overlay.isDraggingPoint ||
+                           g_overlay.isDraggingCurve || g_overlay.isDrawing;
         size_t sig = ornamentCurveSignature(g_overlay.currentCurves());
-        if (!s_detect.valid || s_detect.image != g_overlay.currentImage ||
-            s_detect.curveSig != sig) {
+        if (!interacting &&
+            (!s_detect.valid || s_detect.image != g_overlay.currentImage ||
+             s_detect.curveSig != sig)) {
             s_layers.clear();
             runDetection();
             uploadOrnaments();
