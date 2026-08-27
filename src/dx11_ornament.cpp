@@ -810,21 +810,26 @@ bool rebuildMaskArray() {
     int layers = (int)s_detect.frames.size();
     int res = s_layerRes;
     if (layers <= 0 || res < 8) return false;
-    if (s_maskArr && s_maskArrLayers == layers && s_maskArrRes == res) return true;
+    // ★#8104(风主"拖动控制点后没有立刻更新mask"根因): 旧代码在层数/分辨率
+    //   不变时直接 return true 跳过上传 — CPU s_layers 已重算(拖点松手后),
+    //   但 GPU mask 纹理永是旧内容 = 摆动区域仍按旧线框位置!
+    //   现无条件逐层 UpdateSubresource(纹理形状不变时复用纹理对象, 只刷内容)
+    bool sameShape = s_maskArr && s_maskArrLayers == layers && s_maskArrRes == res;
+    if (!sameShape) {
+        SAFE_RELEASE(s_maskArrSRV);
+        SAFE_RELEASE(s_maskArr);
+        s_maskArrLayers = 0;
 
-    SAFE_RELEASE(s_maskArrSRV);
-    SAFE_RELEASE(s_maskArr);
-    s_maskArrLayers = 0;
-
-    D3D11_TEXTURE2D_DESC td = {};
-    td.Width = td.Height = (UINT)res;
-    td.MipLevels = 1;
-    td.ArraySize = (UINT)layers;
-    td.Format = DXGI_FORMAT_R8_UNORM;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_maskArr))) return false;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = td.Height = (UINT)res;
+        td.MipLevels = 1;
+        td.ArraySize = (UINT)layers;
+        td.Format = DXGI_FORMAT_R8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_maskArr))) return false;
+    }
 
     // 逐层上传
     for (int L = 0; L < layers; L++) {
@@ -860,15 +865,19 @@ bool rebuildMaskArray() {
                                           (UINT)res, 0);
     }
 
-    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
-    sd.Format = td.Format;
-    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-    sd.Texture2DArray.ArraySize = (UINT)layers;
-    sd.Texture2DArray.MipLevels = 1;
-    if (FAILED(g_dx11.device->CreateShaderResourceView(s_maskArr, &sd, &s_maskArrSRV)))
-        return false;
-    s_maskArrLayers = layers;
-    s_maskArrRes = res;
+    // SRV 仅在纹理对象新建时创建(sameShape 复用旧 SRV)
+    if (!sameShape) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = DXGI_FORMAT_R8_UNORM;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        sd.Texture2DArray.ArraySize = (UINT)layers;
+        sd.Texture2DArray.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_maskArr, &sd,
+                                                           &s_maskArrSRV)))
+            return false;
+        s_maskArrLayers = layers;
+        s_maskArrRes = res;
+    }
     return true;
 }
 
