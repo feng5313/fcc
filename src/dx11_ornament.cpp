@@ -140,14 +140,17 @@ size_t ornamentCurveSignature(const std::vector<BezierCurve>& curves) {
 }
 
 // 类型识别 (#8025): 按线框形状/大小
-//   Chain 链条    aspect(bbH/bbW) > 1.6   — 细长
+//   Chain 链条    aspect(bbH/bbW) > 4.0  — 极细长(真链条: 链节串联可弯)
 //   Pendulum 摆锤 aspect ≤ 1.6 且 bbH > 0.15 — 大型
 //   Tassel 吊穗   倒三角(上重下轻): 底部1/4高度带宽度 < 顶部1/4带宽度×0.6
-//   Pendant 吊坠  其余                     — 水滴/菱形
+//   Pendant 吊坠  其余(含 1.6<aspect≤4 的中等细长整体挂件) — 刚体整体摆
+// ★v9.7(#8074-1终根因): 旧阈值1.6把风主的中等细长挂件(细坠/风铃管,
+//   aspect 2~4)一刀切判链 → 套用链条S弯物理 = "吊坠和链条一样弯曲"!
+//   真链=aspect>4(烟测标准链15, 实拍链节串>>4); 1.6~4=整体摆件刚体摆.
 // topW/botW: 顶部/底部1/4高度带内线框顶点u范围宽度
 OrnType classifyOrnament(float bbW, float bbH, float topBandW, float botBandW) {
     float aspect = (bbW > 1e-5f) ? (bbH / bbW) : 1.0f;
-    if (aspect > 1.6f) return OrnType::Chain;
+    if (aspect > 4.0f) return OrnType::Chain;
     if (botBandW < topBandW * 0.6f && topBandW > 1e-4f) return OrnType::Tassel;
     if (bbH > 0.15f) return OrnType::Pendulum;
     return OrnType::Pendant;
@@ -747,11 +750,29 @@ void frame(const Params& p) {
     cb.r1[1] = xf.sinR;
     cb.r1[2] = 1.0f;                      // useMask
     cb.r1[3] = s_phase;                   // time
+    // ★#8096取证: 坐标基准打印(一次性) — 验证cb坐标系与实际显示矩形
+    {
+        static bool s_coordOnce = false;
+        if (!s_coordOnce && s_detect.frames.size() > 0) {
+            s_coordOnce = true;
+            dbgPrint("[挂饰#1697] 取证: screen=%dx%d imageCenter=(%.0f,%.0f) "
+                     "imageDisp=(%.0f,%.0f) nOrn=%zu\n",
+                     g_dx11.width, g_dx11.height, xf.cx, xf.cy, xf.dw, xf.dh,
+                     s_detect.frames.size());
+        }
+    }
     cb.r2[0] = (float)g_dx11.width;
     cb.r2[1] = (float)g_dx11.height;
     cb.r2[2] = s_dirX;
     cb.r2[3] = s_dirY;
     float ampSafe = s_ampSmooth;
+    // ★#8096 取证开关: FCC_ORN_MAXAMP=1 强制满风+满阵风+水平风向(摆幅最大
+    //   情况渲染分析; 不影响正常路径 — 环境变量仅取证用)
+    if (getenv("FCC_ORN_MAXAMP")) {
+        ampSafe = 1.0f;
+        cb.r2[2] = -1.0f; cb.r2[3] = 0.0f;   // 风向直接写cb(覆盖已填值)
+        cb.r3[2] = 1.0f;                     // gust
+    }
     if (ampSafe < 1e-4f) ampSafe = 0.0f;  // 无风保护: shader 早退
     cb.r3[0] = ampSafe;                   // windAmp
     cb.r3[1] = p.windTurb;                // turbAmp
@@ -933,8 +954,12 @@ void frame(const Params& p) {
                 vpw.Height = (float)g_dx11.height;
             } else {
                 const auto& f = s_detect.frames[(size_t)k];
-                const float mU = 10.0f / (std::max)(dxI, 64.0f);
-                const float mV = 14.0f / (std::max)(dyI, 64.0f);
+                // ★v9.7(#8074裁切感终根因): 旧外扩10/14px << 摆幅(链24~50px
+                //   +裙边23px) → 摆动前缘被viewport物理裁断 = "像素裁切感"
+                //   +满风实测位移只剩5px(v9.3~v9.5修复全部被卡死无效)!
+                //   外扩必须 ≥ 最大摆幅+柔边带: 64px保守覆盖(4K下仍小矩形).
+                const float mU = 64.0f / (std::max)(dxI, 64.0f);
+                const float mV = 64.0f / (std::max)(dyI, 64.0f);
                 float px_[4], py_[4];
                 uvToPx(f.bbMinU - mU, f.bbMinV - mV, px_[0], py_[0]);
                 uvToPx(f.bbMaxU + mU, f.bbMinV - mV, px_[1], py_[1]);
