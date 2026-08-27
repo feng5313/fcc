@@ -5784,14 +5784,13 @@ int main(int argc, char **argv) {
               gustNorm = (std::max)(gustNorm, iNorm);  // 猛甩→阵风颤动增强
               effTurb = (std::max)(effTurb, 0.6f * iNorm);
             }
-            // ★#8062+8079: 声浪期间挂饰晃动幅度×0.3 —
-            //   柔体合成力内的direct声浪分量与cloth阵风口径同砍七成
-            //   (gustAmp=1.5*gustNorm 随 gustNorm 缩放; 微风/冲量通道不受影响)
+            // ★#8062→8079→8082: 声浪期间挂饰晃动幅度连续压档
+            //   0.5(减半)→0.3→0.15(本轮再减半)
             if (aNorm > 0.05f) {
-                wx *= 0.3f;
-                wy *= 0.3f;
-                gustNorm *= 0.3f;
-                effTurb *= 0.3f;
+                wx *= 0.15f;
+                wy *= 0.15f;
+                gustNorm *= 0.15f;
+                effTurb *= 0.15f;
             }
             // #8029二轮(#8025实测v4"还是毫无惯性"): 除风向合成外, 增加独立
             // 冲量直驱通道 — 水平拖拽速度反向直接作为位移偏置(不经风包络),

@@ -130,8 +130,8 @@ float ornDispScalarX(float2 iuv, float4 o0) {
     if (kickAmp != 0.0f) {
         float dtk = time - kickT0;
         if (dtk >= 0.0f && dtk < 10.0f)
-            // ★#8079: 惯性摆幅x3 (增益1.2→3.6; 探针公式dx11_ornament.cpp同步)
-            driveComb += kickAmp * 3.6f * exp(-dtk / 3.2f)
+            // ★#8079 x3后又#8082减半: 1.2→3.6→1.8 (探针公式CPU端同步)
+            driveComb += kickAmp * 1.8f * exp(-dtk / 3.2f)
                          * cos(dtk * omega * 2.0f);
     }
 
@@ -153,10 +153,9 @@ float ornDispScalarX(float2 iuv, float4 o0) {
         // S弯属行内主形变 → 不再乘windAmp(防双乘; bendAmp已预乘包络)
         dxs += wob2 * sin(phLag * 1.5 + time * 2.0) * h * h * bendAmp * 0.35;
     } else if (type == 1) {
-        // 坠: 整体摆(刚体#8060, lag=0全形同相) + 回弹荡(次级项随包络)
-        float lever = lerp(h * h, h, 0.85);
-        dxs = axX * driveComb * lever * bendAmp;
-        dxs += sin(time * 3.1 + seed) * 0.08 * (1.0 - h * 0.5) * bendAmp * windAmp;
+        // ★#8083(#8060复诉) 吊坠=纯刚体绕悬点旋转: lever=h 线性,
+        //   删除一切随h变化的次级项 — 整体摆动绝无局部弯曲
+        dxs = axX * driveComb * h * bendAmp;
     } else if (type == 3) {
         // 穗: 越向下越柔软 (#8060): 杠杆下移(.55→.30)+末梢颤加权(pow1.7)
         float lever = lerp(h * h, h, 0.30f);
@@ -183,6 +182,9 @@ float ornDispScalarX(float2 iuv, float4 o0) {
 float2 ornDispJelly(float2 iuv, float4 o0, float4 o1) {
     float dxRow = ornDispScalarX(iuv, o0);
     if (abs(dxRow) < 1e-6) return float2(0, 0);
+    // ★#8083(#8060复诉): 吊坠免除一切果冻熔变 — dx尾侧渐弱/竖直对角牵拉
+    //   全免, 输出纯净线性场 = 整体刚性摆动零局部弯曲
+    if ((int)floor(o0.w / 1024.0) == 1) return float2(dxRow, 0.0f);
     float bbW = max(o1.z - o1.x, 1e-4);
     // 拖尾侧归一位置: 向右甩→左缘是拖尾(tN≈0), 反之右缘
     float tN = saturate((iuv.x - o1.x) / bbW);

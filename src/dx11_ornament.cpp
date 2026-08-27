@@ -199,8 +199,10 @@ void rasterizeOrnamentLayer(const std::vector<ImVec2>& poly, int res,
                 out[(size_t)y * (size_t)res + (size_t)x] = 255;
         }
     }
-    // 盒模糊 blurR=1 (3纹素柔边)
-    {
+    // 盒模糊 blurR=1 ×3轮 (#8084 "挖孔"根因: 旧1轮柔边仅≈2px屏幕宽, 与满摆
+    //  20~40px位移构成应变速率10~20, 过渡带相邻像素采样源撕裂出背景斑=挖孔;
+    //  3轮后渐变带≈15px, 满摆速率≈1.7进bilinear安全域, 平滑拉伸无孔)
+    for (int pass = 0; pass < 3; ++pass) {
         std::vector<uint8_t> tmp(out);
         // 横向
         for (int y = 0; y < res; y++) {
@@ -838,8 +840,8 @@ void frame(const Params& p) {
                 if (s_kickAmp != 0.0f) {
                     float dk = (float)s_phase - s_kickT0;
                     if (dk >= 0.0f && dk < 10.0f)
-                        // ★#8079 镜像: 惯性摆幅x3 (=shader 1.2→3.6)
-                        kickTerm = s_kickAmp * 3.6f * expf(-dk / 3.2f)
+                        // ★#8082 镜像: 减半 (=shader 3.6→1.8)
+                        kickTerm = s_kickAmp * 1.8f * expf(-dk / 3.2f)
                                    * cosf(dk * om * 2.0f);
                 }
                 float combP = oscEnv + kickTerm;
