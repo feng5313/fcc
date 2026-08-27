@@ -88,6 +88,16 @@ static_assert(sizeof(CBSway) == 128, "CBSway must be 128 bytes for DX11 cbuffer"
 // 线条: x=中心u, y=根v(mask内该列茎的最低点=最大v), z=顶v(最小v), w=半宽u
 struct SwayLine { float x, yRoot, yTop, halfW; };
 
+// 高度场: 全mask每列 根→顶归一 (根0→顶1), 256×256 RG8 (R=forest G=grass)
+// — v3: 整片 mask 都参与 h²杠杆摆动, 不再只有线条附近窄带
+constexpr int kHeightRes = 256;
+struct HeightField {
+    std::vector<uint8_t> data;    // 256*256*2
+    bool valid = false;
+};
+HeightField s_height;
+
+// 线条识别状态 (识别触发条件: 图片/mask签名变化)
 struct LineDetectState {
     std::vector<SwayLine> lines;      // 识别出的线条
     std::string image;                // 识别时的图片
@@ -99,6 +109,68 @@ struct LineDetectState {
 };
 LineDetectState s_detect;
 
+// 高度场生成: 每 mask 列扫描 cpuData → 覆盖范围 [vLo(顶), vHi(根)],
+// h=(vHi-v)/span 归一写入 RG8 (线性空间, 采样时 255→1). 列间±2平滑.
+static void buildHeightField() {
+    s_height.data.assign((size_t)kHeightRes * kHeightRes * 2, 0);
+    for (auto slot : { fxcurvemask::Slot::Forest, fxcurvemask::Slot::Grass }) {
+        const uint8_t* maskCpu = fxcurvemask::cpuData(slot);
+        int mres = fxcurvemask::resolution(slot);
+        if (!maskCpu || mres < 8) continue;
+        int ch = (slot == fxcurvemask::Slot::Forest) ? 0 : 1;
+        for (int x = 0; x < kHeightRes; x++) {
+            // 列 mask 覆盖 v 范围
+            float vLo = 1e9f, vHi = -1e9f;
+            for (int y = 0; y < mres; y++) {
+                if (maskCpu[(size_t)y * mres + (x * mres) / kHeightRes] >= 128) {
+                    float v = (y + 0.5f) / (float)mres;
+                    if (v < vLo) vLo = v;
+                    if (v > vHi) vHi = v;
+                }
+            }
+            if (vHi <= vLo) continue;
+            float span = (vHi - vLo);
+            for (int y = 0; y < kHeightRes; y++) {
+                float v = (y + 0.5f) / (float)kHeightRes;
+                float h = (vHi - v) / span;         // 根0 → 顶1
+                if (h < 0) h = 0;
+                if (h > 1) h = 1;
+                // 列向轻平滑: 相邻2列平均防茎边缘锯齿 → 在写入时与邻列叠加
+                size_t idx = ((size_t)y * kHeightRes + x) * 2 + ch;
+                s_height.data[idx] = (uint8_t)(h * 255.0f + 0.5f);
+            }
+        }
+    }
+    // 列间横向平滑 (半径1, 单次盒滤波 — 保根顶结构, 去单列尖刺)
+    std::vector<uint8_t> tmp = s_height.data;
+    for (int y = 0; y < kHeightRes; y++)
+        for (int x = 0; x < kHeightRes; x++)
+            for (int ch = 0; ch < 2; ch++) {
+                int s = 0, n = 0;
+                for (int dx = -1; dx <= 1; dx++) {
+                    int xx = x + dx;
+                    if (xx < 0 || xx >= kHeightRes) continue;
+                    s += tmp[((size_t)y * kHeightRes + xx) * 2 + ch];
+                    n++;
+                }
+                s_height.data[((size_t)y * kHeightRes + x) * 2 + ch] =
+                    (uint8_t)(s / n);
+            }
+    s_height.valid = true;
+    // 诊断: 非零高度占比+均值 (空场=h全0 → GPU位移全零无效果)
+    size_t nzF = 0, nzG = 0;
+    float sumF = 0.0f, sumG = 0.0f;
+    for (size_t i = 0; i < (size_t)kHeightRes * kHeightRes; i++) {
+        float f = s_height.data[i * 2] / 255.0f;
+        float g = s_height.data[i * 2 + 1] / 255.0f;
+        if (f > 0.02f) { nzF++; sumF += f; }
+        if (g > 0.02f) { nzG++; sumG += g; }
+    }
+    size_t total = (size_t)kHeightRes * kHeightRes;
+    dbgPrint("[摆动#1694] 高度场: forest %.1f%% (均值%.2f) grass %.1f%% (均值%.2f)\n",
+             100.0 * nzF / total, nzF ? sumF / nzF : 0.0f,
+             100.0 * nzG / total, nzG ? sumG / nzG : 0.0f);
+}
 // 亮度采样 (从 g_pixelCache 的 RGBA, 灰度)
 static inline float pxLum(const uint8_t* rgba, int idx) {
     return 0.299f * rgba[idx * 4] + 0.587f * rgba[idx * 4 + 1] +
@@ -210,6 +282,47 @@ static void detectLinesForSlot(fxcurvemask::Slot slot, bool isForest,
 // 线条数上限 (StructuredBuffer 固定容量; 超出按显著性截断)
 constexpr int kMaxLines = 512;
 
+// ============================================================================
+// v4 植株单元表: mask 按列带划分 — 每单元一列植株(树/草丛)
+// 单元 = (x中心, yRoot, yTop, halfW); 覆盖全部 mask 列 → 整片都有独立摆动
+// ============================================================================
+std::vector<SwayLine> s_units;   // 复用 SwayLine 布局
+
+static void buildUnitsForSlot(fxcurvemask::Slot slot, bool isForest,
+                              std::vector<SwayLine>& out) {
+    const uint8_t* maskCpu = fxcurvemask::cpuData(slot);
+    int mres = fxcurvemask::resolution(slot);
+    if (!maskCpu || mres < 8) return;
+
+    // 列带宽度(UV): 树0.040 草0.032 — 单元=一列植株的横向归属范围
+    const float bandW = isForest ? 0.040f : 0.032f;
+    const int NC = (int)(1.0f / bandW);            // 单元列数(约25/31)
+
+    for (int ci = 0; ci < NC; ci++) {
+        float u0 = ci * bandW, u1 = u0 + bandW;
+        // 该列带内 mask 覆盖的 v 范围(逐 mask 列扫描)
+        float vLo = 1e9f, vHi = -1e9f;
+        int mx0 = (int)(u0 * mres), mx1 = (int)(u1 * mres);
+        if (mx1 <= mx0) mx1 = mx0 + 1;
+        for (int my = 0; my < mres; my++)
+            for (int mx = mx0; mx < mx1 && mx < mres; mx++)
+                if (maskCpu[(size_t)my * mres + mx] >= 128) {
+                    float v = (my + 0.5f) / (float)mres;
+                    if (v < vLo) vLo = v;
+                    if (v > vHi) vHi = v;
+                }
+        if (vHi <= vLo) continue;                  // 该列带无mask
+        // 高度过小的窄带跳过(噪声)
+        if (vHi - vLo < (isForest ? 0.03f : 0.012f)) continue;
+        SwayLine U;
+        U.x = (u0 + u1) * 0.5f;
+        U.yRoot = vHi;
+        U.yTop = vLo;
+        U.halfW = bandW * 0.5f;
+        out.push_back(U);
+    }
+}
+
 void runLineDetection() {
     double t0 = platformGetTime();
     s_detect.lines.clear();
@@ -247,6 +360,15 @@ void runLineDetection() {
         detectLinesForSlot(fxcurvemask::Slot::Grass, false,
                            pxCopy->data(), pw, ph, s_detect.lines);
 
+    // v4: 植株单元表 — 覆盖全部mask的独立摆动单元
+    s_units.clear();
+    if (forestOn)
+        buildUnitsForSlot(fxcurvemask::Slot::Forest, true, s_units);
+    if (grassOn)
+        buildUnitsForSlot(fxcurvemask::Slot::Grass, false, s_units);
+
+    buildHeightField();   // 全mask高度场 (根0→顶1) — h²杠杆用
+
     // 截断到容量 (按长度优先: 长茎/树干更有视觉意义)
     if ((int)s_detect.lines.size() > kMaxLines) {
         std::sort(s_detect.lines.begin(), s_detect.lines.end(),
@@ -263,8 +385,9 @@ void runLineDetection() {
     s_detect.imgH = ph;
     s_detect.valid = true;
     s_detect.lastMs = (int64_t)((platformGetTime() - t0) * 1000.0);
-    dbgPrint("[摆动#1694] 线条识别: %d 条 (forest=%d grass=%d) %dx%d %lldms\n",
-             (int)s_detect.lines.size(), (int)forestOn, (int)grassOn,
+    dbgPrint("[摆动#1694] 线条=%d 植株单元=%d (forest=%d grass=%d) %dx%d %lldms\n",
+             (int)s_detect.lines.size(), (int)s_units.size(),
+             (int)forestOn, (int)grassOn,
              pw, ph, (long long)s_detect.lastMs);
 }
 
@@ -274,21 +397,28 @@ void runLineDetection() {
 ID3D11VertexShader* s_vs = nullptr;      // 复用 ripples vs_top_left
 ID3D11PixelShader* s_psSway = nullptr;
 ID3D11Buffer* s_cb = nullptr;
-ID3D11Buffer* s_lineBuf = nullptr;       // StructuredBuffer<float4>
+ID3D11Buffer* s_lineBuf = nullptr;       // StructuredBuffer<float4> 线条表
 ID3D11ShaderResourceView* s_lineSRV = nullptr;
 int s_lineCapacity = 0;
+ID3D11Buffer* s_unitBuf = nullptr;       // StructuredBuffer<float4> 植株单元表(v4)
+ID3D11ShaderResourceView* s_unitSRV = nullptr;
 ID3D11SamplerState* s_samp = nullptr;
 ID3D11SamplerState* s_sampMask = nullptr;
 ID3D11RasterizerState* s_rs = nullptr;
-ID3D11DepthStencilState* s_dss = nullptr;
-ID3D11BlendState* s_bsOpaque = nullptr;
+ID3D11DepthStencilState* s_dss = nullptr;      // ← v3编辑误删, 恢复
+ID3D11BlendState* s_bsOpaque = nullptr;        // ← v3编辑误删, 恢复
+
+bool s_inited = false;                         // ← v3编辑误删, 恢复
+int s_shaderGen = -1;   // #1632: 绑定 shaderMgr::version() 热重载代数
 
 ID3D11Texture2D* s_sceneTex = nullptr;
 ID3D11ShaderResourceView* s_sceneSrv = nullptr;
 int s_sceneW = 0, s_sceneH = 0;
 
-bool s_inited = false;
-int s_shaderGen = -1;   // #1632: 绑定 shaderMgr::version() 热重载代数
+// v3: 高度场纹理 (R=forest G=grass, 根0→顶1)
+ID3D11Texture2D* s_heightTex = nullptr;
+ID3D11ShaderResourceView* s_heightSrv = nullptr;
+bool s_heightUploaded = false;
 
 // 相位时间 (帧率无关积分; 阵风时加速)
 double s_lastTime = 0.0;
@@ -360,6 +490,22 @@ bool ensureShaders() {
         s_lineCapacity = kMaxLines;
     }
 
+    // v4: 植株单元 StructuredBuffer
+    if (!s_unitBuf) {
+        D3D11_BUFFER_DESC ubd = {};
+        ubd.ByteWidth = kMaxLines * 16;
+        ubd.Usage = D3D11_USAGE_DEFAULT;
+        ubd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ubd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        ubd.StructureByteStride = 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&ubd, nullptr, &s_unitBuf))) return false;
+        D3D11_SHADER_RESOURCE_VIEW_DESC usd = {};
+        usd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        usd.Buffer.NumElements = kMaxLines;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_unitBuf, &usd, &s_unitSRV)))
+            return false;
+    }
+
     D3D11_SAMPLER_DESC sd = {};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -403,6 +549,49 @@ void uploadLines() {
         pad[i * 4 + 3] = L.halfW;
     }
     g_dx11.context->UpdateSubresource(s_lineBuf, 0, nullptr, pad.data(), 0, 0);
+}
+
+// v4: 植株单元表 → 上传
+void uploadUnits() {
+    if (!s_unitBuf || !s_detect.valid) return;
+    static std::vector<float> upad;
+    upad.assign((size_t)kMaxLines * 4, 0.0f);
+    int n = (int)s_units.size();
+    if (n > kMaxLines) n = kMaxLines;
+    for (int i = 0; i < n; i++) {
+        const auto& U = s_units[i];
+        upad[i * 4 + 0] = U.x;
+        upad[i * 4 + 1] = U.yRoot;
+        upad[i * 4 + 2] = U.yTop;
+        upad[i * 4 + 3] = U.halfW;
+    }
+    g_dx11.context->UpdateSubresource(s_unitBuf, 0, nullptr, upad.data(), 0, 0);
+}
+
+// v3: 高度场 → 纹理 (R=forest G=grass)
+void uploadHeightField() {
+    if (!s_height.valid) return;
+    if (!s_heightTex) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = kHeightRes;
+        td.Height = kHeightRes;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_heightTex)))
+            return;
+        g_dx11.device->CreateShaderResourceView(s_heightTex, nullptr, &s_heightSrv);
+        if (!s_heightSrv) {
+            SAFE_RELEASE(s_heightTex);
+            return;
+        }
+    }
+    g_dx11.context->UpdateSubresource(s_heightTex, 0, nullptr,
+                                      s_height.data.data(), kHeightRes * 2, 0);
+    s_heightUploaded = true;
 }
 
 void destroyScene() {
@@ -502,8 +691,14 @@ void frame(const Params& p) {
         if (!s_detect.valid || s_detect.image != img ||
             s_detect.forestSig != fs || s_detect.grassSig != gs) {
             runLineDetection();
-            if (s_detect.valid) uploadLines();
+            if (s_detect.valid) {
+                uploadLines();
+                uploadUnits();         // v4
+                uploadHeightField();
+            }
         }
+        if (s_detect.valid && !s_heightUploaded)
+            uploadHeightField();       // 设备重建后重传
     }
 
     // ── 时间/相位/幅值/方向平滑 (帧率无关) ──
@@ -567,13 +762,15 @@ void frame(const Params& p) {
     cb.r3[0] = ampSafe;                   // windAmp
     cb.r3[1] = p.windTurb;                // turbAmp
     cb.r3[2] = s_gustSmooth;              // gustAmp
-    cb.r3[3] = (float)((int)s_detect.lines.size());  // lineCount
-    // 弯曲位移幅值 (UV): 满风时叶尖最大位移 — 树6‰ 草9‰ (4K≈23/35px)
+    cb.r3[3] = (float)((int)s_units.size());         // v4: unitCount
+    // 弯曲位移幅值 (UV): 满风时顶部最大位移
+    // 树1.8%(4K≈70px) 草2.8%(4K≈110px); h²杠杆根部自动归零
     cb.r6[0] = p.forestBend * ampSafe;
     cb.r6[1] = p.grassBend * ampSafe;
     cb.r6[2] = 0.006f;                    // stemThresh: 茎附近判定余量(UV)
+    cb.r6[3] = (float)((int)s_detect.lines.size());  // lineCount
     cb.r7[0] = 0.18f;                     // waveLen: 大范围波浪波长(UV)
-    cb.r7[1] = 0.35f;                     // waveSpd: 波浪相速(1/s)
+    cb.r7[1] = 0.28f;                     // waveSpd: 波浪频率(Hz)
 
     // mask包围盒
     float uMin = 0, vMin = 0, uMax = 1, vMax = 1;
@@ -598,9 +795,10 @@ void frame(const Params& p) {
         double nowT = platformGetTime();
         if (nowT - s_lastProbe >= 1.0) {
             s_lastProbe = nowT;
-            dbgPrint("[摆动#1694] lines=%d forest=%d grass=%d amp=%.3f "
+            dbgPrint("[摆动#1694] units=%d lines=%d forest=%d grass=%d amp=%.3f "
                      "dir=(%.2f,%.2f) fBend=%.4f gBend=%.4f gust=%.2f ph=%.1f\n",
-                     (int)s_detect.lines.size(), (int)forestOn, (int)grassOn,
+                     (int)s_units.size(), (int)s_detect.lines.size(),
+                     (int)forestOn, (int)grassOn,
                      cb.r3[0], cb.r2[2], cb.r2[3],
                      cb.r6[0], cb.r6[1], cb.r3[2], cb.r1[3]);
         }
@@ -632,17 +830,19 @@ void frame(const Params& p) {
         }
         g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
 
-        ID3D11ShaderResourceView* srvs[4] = {
+        ID3D11ShaderResourceView* srvs[6] = {
             s_sceneSrv,
             forestOn ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : nullptr,
             grassOn ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : nullptr,
-            s_lineSRV,
+            s_unitSRV,          // t3 植株单元表 (v4)
+            s_lineSRV,          // t4 线条表
+            s_heightSrv,        // t5 高度场
         };
-        g_dx11.context->PSSetShaderResources(0, 4, srvs);
+        g_dx11.context->PSSetShaderResources(0, 6, srvs);
         g_dx11.context->Draw(4, 0);
 
-        ID3D11ShaderResourceView* nullSrv[4] = {};
-        g_dx11.context->PSSetShaderResources(0, 4, nullSrv);
+        ID3D11ShaderResourceView* nullSrv[6] = {};
+        g_dx11.context->PSSetShaderResources(0, 6, nullSrv);
     }
 
     // 恢复渲染目标状态
@@ -659,6 +859,14 @@ void shutdown() {
     destroyScene();
     SAFE_RELEASE(s_lineSRV);
     SAFE_RELEASE(s_lineBuf);
+    SAFE_RELEASE(s_unitSRV);
+    SAFE_RELEASE(s_unitBuf);
+    SAFE_RELEASE(s_heightSrv);
+    SAFE_RELEASE(s_heightTex);
+    s_heightUploaded = false;
+    s_height = HeightField{};
+    s_units.clear();
+    s_units.shrink_to_fit();
     s_lineCapacity = 0;
     s_shaderGen = -1;
     s_lastTime = 0.0;

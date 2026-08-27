@@ -1,30 +1,36 @@
 
 // ============================================================================
-// #1694 树林/草地 随风摆动 v2 — 纯GPU后处理
-// 需求原文: 先识别 树干/草叶 线条 → 根部固定, 上部摆动 (单根线条禁止正弦!)
+// #1694 树林/草地 随风摆动 v4 — 纯GPU后处理 (植株单元化)
 //
-// 管线:
-//   CPU(一次, mask/图变化时): 列方向竖线条检测
-//     对 mask 区域逐列扫描图像亮度 → 列内竖向边缘密度高的列 = 茎/干候选
-//     相邻候选列合并成线条: x中心/半宽/根y/顶y/随机种子 → StructuredBuffer
+// #8027 反馈修正:
+//   v3 整体像素位移错误 — 大范围波浪必须通过【不同区域 树/草摆动幅度差异】
+//   实现, 不是整体位移; 必须看到单棵树/丛草的独立摆动.
+//
+// v4 结构:
+//   CPU(一次, mask/图变化时):
+//     1) 植株单元表 unitBuf(512): mask 按列带划分, 每单元一列植株
+//        (x中心 / yRoot / yTop / halfW) — 覆盖全部 mask
+//     2) 树干线条表 lineBuf: 竖条纹识别(水平梯度+z-score), 茎个性弯曲用
+//     3) 高度场 heightTex(RG8): 每列 根0→顶1, h² 杠杆=根部固定
 //   GPU(每帧, PS):
-//     mask 内像素 → 找所属线条(按x落入) → 判定茎内/背景
-//     茎内: 绕根部弯曲 — 摆角目标θa=hash(seed)·低频噪声(t), 惯性跟踪θ(t)
-//            (弹簧-阻尼积分在PS中用解析近似: 指数趋近, 非正弦振荡)
-//            位移 = θ·h²·(茎宽向) + 沿茎向剪切
-//     背景(冠层/草面): 整体缓慢起伏(极低频波浪, 幅度小)
-//   大范围波浪: 调制线条摆角目标 (相位沿x渐变 → 波浪扫过感)
+//     像素 → 归属植株单元 → 单元级摆角:
+//       swayU = 波浪包络(沿风向行进, 相位加单元hash扰动)
+//               × 个体慢noise演化(每株不同, 非正弦)
+//               × (1 + gust)
+//     位移 = windDir · swayU · bend · h²   ← 单元内根固定顶摆
+//     波浪相位相邻单元渐变 → 扫过时不同区域先后/大小摆 = 大范围起伏
+//     茎(树干线条)内: 额外慢弯曲个性叠加
 // ============================================================================
 // cbuffer 布局: 8个float4行 (128字节, 与 C++ CBSway 严格一致)
 cbuffer CB : register(b0) {
     float4 r0;   // xy=imageCenter(DX像素), zw=imageDisp(DX像素)
-    float4 r1;   // xy=cosSin(旋转), z=useMask, w=time(相位)
+    float4 r1;   // xy=cosSin(旋转), z=useMask, w=time(相位秒)
     float4 r2;   // xy=screenSize(DX), zw=windDir(图片UV单位向量)
-    float4 r3;   // x=windAmp(0~1), y=turbAmp(0~2), z=gustAmp(0~1.5), w=线条数
+    float4 r3;   // x=windAmp(0~1), y=turbAmp(0~2), z=gustAmp(0~1.5), w=植株单元数
     float4 r4;   // xy=forestBoundsMin(uMin,vMin), zw=forestBoundsMax(uMax,vMax)
     float4 r5;   // xy=grassBoundsMin(uMin,vMin), zw=grassBoundsMax(uMax,vMax)
-    float4 r6;   // x=forestBend(最大弯曲位移UV), y=grassBend, z=茎内判定阈值, w=保留
-    float4 r7;   // x=波浪波长(1/UV), y=波浪相速, zw=保留
+    float4 r6;   // x=forestBend(最大弯曲位移UV), y=grassBend, z=茎判定余量, w=线条数
+    float4 r7;   // x=波浪波长(UV), y=波浪频率(Hz), zw=保留
 };
 #define imageCenter  r0.xy
 #define imageDisp    r0.zw
@@ -36,7 +42,7 @@ cbuffer CB : register(b0) {
 #define windAmp      r3.x
 #define turbAmp      r3.y
 #define gustAmp      r3.z
-#define lineCount    r3.w
+#define unitCount    r3.w
 #define forestBounds  r4.xy
 #define forestBounds2 r4.zw
 #define grassBounds   r5.xy
@@ -44,13 +50,16 @@ cbuffer CB : register(b0) {
 #define forestBend   r6.x
 #define grassBend    r6.y
 #define stemThresh   r6.z
+#define lineCount    r6.w
 #define waveLen      r7.x
 #define waveSpd      r7.y
 
 Texture2D sceneTex : register(t0);
 Texture2D forestMask : register(t1);
 Texture2D grassMask : register(t2);
-StructuredBuffer<float4> lineBuf : register(t3);  // 线条表
+StructuredBuffer<float4> unitBuf : register(t3);  // 植株单元表
+StructuredBuffer<float4> lineBuf : register(t4);  // 树干/草叶线条表
+Texture2D heightTex : register(t5);               // R=forest高度 G=grass高度(根0→顶1)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -85,50 +94,37 @@ float2 imageUVToScreenUV(float2 iuv) {
 }
 
 // ============================================================================
-// 单根线条摆动: 根部固定弯曲 (非正弦!)
-// 摆角目标 = 风向强度 × (线条个性hash + 慢噪声演化 + 波浪调制)
-// θ 用慢噪声直接给出 — 伪惯性感由噪声自相关提供, 无需正弦振荡
-// 返回: xy = 位移(UV); z = 高度权重(供调用方)
+// 植株单元摆动 (v4 核心 — 单棵树/丛草独立摆)
+//   返回摆角系数(约 -1.6 ~ +1.6), 乘 bend·h² 得位移
+//   波浪: 相位 = 沿风向投影/waveLen + 单元hash相位扰动 → 不同区域先后摆
+//   个体: 慢noise演化(hash种子, 响应速率不同) — 非正弦
 // ============================================================================
-float2 stemBend(float2 iuv, float4 ln, float bendAmp, float freqScale) {
-    // 线条: x=中心u, y=根v(mask下沿), z=顶v, w=半宽u
-    // 高度: 根(v=y)→顶(v=z); v越小越靠上
-    float span = max(ln.y - ln.z, 1e-4);
-    float h = saturate((ln.y - iuv.y) / span);   // 0=根 1=顶
-    // 弯曲杠杆: h² — 根部刚固, 顶部最大
-    float hw = h * h;
+float unitSway(float4 U, float uPix, float freqScale) {
+    float seed = U.x * 137.0 + U.z * 61.0;
 
-    // 线条个性: 种子决定固有倾向/响应速度 (每根不同)
-    float seed = ln.x * 137.0 + ln.z * 61.0;
-    float bias = (sHash(float2(seed, 7.31)) - 0.5) * 0.8;
+    // 大范围波浪包络: 沿风向行进的调幅场(0.15~1.0)
+    float proj = dot(float2(U.x, (U.y + U.z) * 0.5), windDir);
+    float ph = proj * 6.2831853 / max(waveLen, 0.02);
+    float phJit = (sHash(float2(seed, 5.9)) - 0.5) * 1.2;   // 单元相位扰动
+    float ts = time * waveSpd * 6.2831853;
+    float wave = 0.575 + 0.425 * sin(ph - ts + phJit);       // 0.15~1.0
 
-    // 摆角目标: 风推 + 个性偏置 + 慢噪声(抖动自然, 非周期)
-    // 噪声时间尺度: grass快(freqScale大) forest慢
-    float tScale = 0.7 * freqScale;
-    float wob = sNoise(float2(seed * 0.37, time * tScale)) - 0.5;
+    // 个体慢演化: 每株固有相位+响应速率, noise非周期
+    float rate = (0.35 + 0.55 * sHash(float2(seed, 9.1))) * freqScale;
+    float wob = sNoise(float2(seed * 0.37, time * rate + phJit)) - 0.5;
 
-    // 大范围波浪: 相位沿x渐变 → 波浪扫过 (只调制摆角, 不直接位移)
-    float wavePh = iuv.x * 6.2831853 / max(waveLen, 0.01) - time * waveSpd;
-    float waveMod = sin(wavePh);   // 正弦只用于大范围包络(允许)
+    // 湍流小尺度加扰
+    float trb = (sNoise(float2(seed * 1.7, time * rate * 1.9)) - 0.5)
+                * min(turbAmp, 2.0) * 0.35;
 
-    // 合成摆角: 风1 + 个性 + 噪声抖动, 波浪调幅
-    float sway = (1.0 + bias) * (0.55 + 0.45 * wob) * (0.65 + 0.35 * waveMod);
-    sway *= (1.0 + gustAmp * 0.6);          // 阵风增强
-    sway *= windAmp;                         // 风力缩放
-
-    // 位移: 沿风向弯曲 (bendAmp=满风最大位移)
-    float2 offset = windDir * sway * bendAmp * hw;
-    return offset;
+    return (wave * (0.65 + 0.7 * wob) + trb) * (1.0 + gustAmp * 0.5);
 }
 
-// 背景整体起伏 (冠层/草面): 极低频, 幅度小 — 只给"呼吸感"
-float2 canopySway(float2 iuv, float bendAmp) {
-    float ph = dot(iuv, windDir) * 6.2831853 / max(waveLen, 0.01)
-               - time * waveSpd;
-    float w = sin(ph) * 0.35 + sin(ph * 0.5 + 1.7) * 0.2;  // 低频组合
-    float turb = sNoise(iuv * 1.8 + windDir * time * 0.2) - 0.5;
-    float s = (w + turb * turbAmp * 0.5) * windAmp;
-    return windDir * s * bendAmp * 0.3;   // 背景幅度=线条的30%
+// 树干线条慢弯曲个性 (茎内叠加, 更慢更柔)
+float stemFlex(float4 L, float freqScale) {
+    float seed = L.x * 137.0 + L.z * 61.0;
+    float rate = 0.3 * freqScale;
+    return sNoise(float2(seed * 0.29, time * rate)) - 0.5;
 }
 
 float4 main(PS_IN i) : SV_Target {
@@ -145,35 +141,52 @@ float4 main(PS_IN i) : SV_Target {
     float bendAmp = isForest ? forestBend : grassBend;
     float freqScale = isForest ? 0.55 : 1.3;   // 树慢草快
 
-    // ── 找所属线条: x 落入 [line.x-w, line.x+w] 且 v 落入 [z, y] ──
+    // 高度场: 根0 → 顶1; h²杠杆 = 根部固定
+    float2 ht = heightTex.Sample(sampMask, iuv).rg;
+    float h = isForest ? ht.r : ht.g;
+    float hh = h * h;
+    if (hh < 1e-4) return plain;               // 根部/无高度: 不动
+
+    // ── 归属植株单元: dx < halfW 且 y ∈ [yTop, yRoot] ──
     float2 duv = float2(0, 0);
-    bool onStem = false;
-    float2 stemDuv = float2(0, 0);
+    bool hit = false;
     float bestDist = 1e9;
-    [loop] for (int k = 0; k < (int)lineCount; k++) {
-        float4 L = lineBuf[k];
-        // 粗筛: 只处理同类型mask包围盒内的线条
-        float2 bMin = isForest ? forestBounds : grassBounds;
-        float2 bMax = isForest ? forestBounds2 : grassBounds2;
-        if (L.x < bMin.x - 0.02 || L.x > bMax.x + 0.02) continue;
-        float dx = abs(iuv.x - L.x);
-        if (dx > L.w + stemThresh) continue;          // 横向不在茎附近
-        if (iuv.y > L.y + 0.01 || iuv.y < L.z - 0.01) continue; // 纵向越界
+    float bestSway = 0.0;
+    float2 bMin = isForest ? forestBounds : grassBounds;
+    float2 bMax = isForest ? forestBounds2 : grassBounds2;
+    [loop] for (int k = 0; k < (int)unitCount; k++) {
+        float4 U = unitBuf[k];
+        if (U.x < bMin.x - 0.02 || U.x > bMax.x + 0.02) continue;
+        float dx = abs(iuv.x - U.x);
+        if (dx > U.w) continue;
+        if (iuv.y > U.y + 0.01 || iuv.y < U.z - 0.01) continue;
         if (dx < bestDist) {
             bestDist = dx;
-            onStem = dx <= L.w;                        // 茎内
-            stemDuv = stemBend(iuv, L, bendAmp, freqScale);
+            bestSway = unitSway(U, iuv.x, freqScale);
+            hit = true;
         }
     }
+    if (!hit) return plain;                    // mask外/单元外: 零位移(无整体位移!)
 
-    if (onStem) {
-        duv = stemDuv;
-    } else {
-        // 背景: 冠层/草面整体缓慢起伏
-        duv = canopySway(iuv, bendAmp);
+    // 单元摆动位移 (windDir 方向, h² 杠杆)
+    duv = windDir * (bestSway * bendAmp * hh);
+
+    // ── 树干/草叶线条: 茎内慢弯曲叠加 (细于单元, 个性更强) ──
+    [loop] for (int k2 = 0; k2 < (int)lineCount; k2++) {
+        float4 L = lineBuf[k2];
+        if (L.x < bMin.x - 0.02 || L.x > bMax.x + 0.02) continue;
+        float dx = abs(iuv.x - L.x);
+        if (dx > L.w + stemThresh) continue;
+        if (iuv.y > L.y + 0.01 || iuv.y < L.z - 0.01) continue;
+        float span = max(L.y - L.z, 1e-4);
+        float stemH = saturate((L.y - iuv.y) / span);
+        float sw = saturate(1.0 - dx / (L.w + stemThresh));
+        duv += windDir * (stemFlex(L, freqScale) * bendAmp * 0.7 *
+                          stemH * stemH * sw);
+        break;
     }
 
-    // mask边界保护: 位移后仍在 mask 内 + 边缘渐隐
+    // mask边界保护: 位移后仍在 mask 内 + 边缘渐隐 (防拉丝)
     float2 iuv2 = iuv + duv;
     float m2 = isForest
         ? forestMask.Sample(sampMask, saturate(iuv2)).r

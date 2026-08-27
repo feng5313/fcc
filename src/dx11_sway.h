@@ -17,9 +17,9 @@ struct Params {
     float windAmp = 0.0f;         // 风力归一化 0~1 (tanh饱和后)
     float windTurb = 0.0f;        // 湍流调幅 0~2
     float gustAmp = 0.0f;         // 阵风增强 0~1.5 (声浪)
-    // 弯曲位移幅度 (UV): 满风时茎顶最大位移
-    float forestBend = 0.006f;    // 树林弯曲 (6‰ 图片宽 ≈ 4K下23px)
-    float grassBend = 0.009f;     // 草地弯曲 (略大于树, 4K下35px)
+    // 弯曲位移幅度 (UV): 满风时顶部最大位移 — v3 可见性重构 (v2 0.006 不可见)
+    float forestBend = 0.018f;    // 树林弯曲 (1.8% 图片宽, 4K≈70px, h²杠杆下顶部)
+    float grassBend = 0.028f;     // 草地弯曲 (2.8%, 4K≈110px, 细草更飘)
 };
 
 /// 仅预编译 sway HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。
