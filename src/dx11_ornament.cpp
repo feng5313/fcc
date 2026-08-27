@@ -535,13 +535,15 @@ bool rebuildMaskArray() {
 
     // 逐层上传
     for (int L = 0; L < layers; L++) {
-        D3D11_BOX box = {};
-        box.right = (UINT)res;
-        box.bottom = (UINT)res;
-        box.front = (UINT)L;
-        box.back = (UINT)(L + 1);
         const uint8_t* p = s_layers.data() + (size_t)L * (size_t)res * (size_t)res;
-        g_dx11.context->UpdateSubresource(s_maskArr, 0, &box, p, (UINT)res, 0);
+        // ★★#8080 天案终审: 旧代码 DstSubresource 恒传0 且企图用 BOX 的
+        //   front/back 选层 — 但 Texture2DArray 选层必须走 Subresource 索引
+        //   (=Mip+Layer*MipLevels), box.z 只对 D3D texture3D 有意义!
+        //   结果三层内容全部砸进物理层0互相覆盖 → GPU里只有层0有数据,
+        //   另两层恒空 → "只有一个挂饰摆动"(逐层绿探针L1=96/L2=1/L3=6铁证)
+        UINT sub = D3D11CalcSubresource(0, (UINT)L, 1);   // mip0, arraySlice=L
+        g_dx11.context->UpdateSubresource(s_maskArr, sub, nullptr, p,
+                                          (UINT)res, 0);
     }
 
     D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
@@ -965,10 +967,16 @@ void frame(const Params& p) {
             static ID3D11Texture2D* s_stg = nullptr;
             static UINT s_stgW = 0, s_stgH = 0;
             if (s_dumpOn < 0) {
-                char b[8] = {};
+                char b[16] = {};
                 size_t sz2 = 0;
                 getenv_s(&sz2, b, sizeof(b), "FCC_ORN_DUMP");
-                s_dumpOn = (sz2 > 0 && b[0] == '1') ? 1 : 0;
+                if (sz2 > 0 && b[0] == '1' && sz2 == 2) {
+                    s_dumpOn = 1;          // 兼容旧档: '1'=4/7/10s
+                    s_nextAt = 4.0;
+                } else if (sz2 > 0) {
+                    s_dumpOn = 1;          // 'N'=从第N秒起每3s一张(稳态取证)
+                    s_nextAt = (double)atoi(b);
+                }
             }
             if (s_dumpOn && s_saved < 3) {
                 double nowT = platformGetTime();
