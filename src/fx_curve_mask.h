@@ -5,6 +5,8 @@
 // Slot::Ground    — ObjectKind::Ground (雨落地水花/水波落点)
 // Slot::Sky       — ObjectKind::Sky (云雾仅在天空内显示)
 // Slot::Obstacle  — Cloth|Prop|Face|Ornament (无天空时: 天气效果避开障碍)
+// Slot::Forest    — ObjectKind::Forest (树林风吹摆动 #1694)
+// Slot::Grass     — ObjectKind::Grass (草地风吹摆动 #1694)
 // ============================================================================
 #ifdef FCC_USE_DX11
 
@@ -18,7 +20,9 @@ enum class Slot : int {
     Ground = 1,
     Sky = 2,
     Obstacle = 3,
-    Count = 4
+    Forest = 4,
+    Grass = 5,
+    Count = 6
 };
 
 struct ImageMap {
@@ -46,6 +50,9 @@ ID3D11ShaderResourceView* srv(Slot slot);
 ImageMap currentImageMap(Slot slot);
 bool containsUV(Slot slot, float u, float v);
 bool containsScreenPixel(Slot slot, float screenX, float screenY);
+
+/// #1694: 当前图片该槽曲线签名 (线条检测缓存失效判定; 无签名变化返回稳定值)
+size_t currentCurveSig(Slot slot);
 
 const uint8_t* cpuData(Slot slot);
 int resolution(Slot slot);

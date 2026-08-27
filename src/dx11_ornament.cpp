@@ -1,0 +1,806 @@
+// ============================================================================
+// dx11_ornament.cpp — #1697 挂饰 GPU Pixel Shader 摆动
+//
+// 挂饰不再作为特殊布料(CPU PBD 挂坠), 改为纯 GPU 后处理:
+//   每个挂饰线框单独栅格化 R8 mask → Texture2DArray 独立层 → 单 SRV;
+//   每帧截屏(sceneTex) → PS 按悬点+类型位移采样 → 不透明写回 RTV。
+//
+// 类型自动识别 (#8025): 按线框包围盒形状/大小
+//   Chain 链条    aspect(bbH/bbW) > 1.6
+//   Pendulum 摆锤 aspect ≤ 1.6 且 bbH > 0.15
+//   Pendant 吊坠  其余 (小水滴/菱形)
+//
+// 风源: 与 #1694 dx11_sway 同一合成 (微风 + 声浪), 由 main_dx11 传入。
+//
+// 坐标约定 (与 dx11_sway/dx11_ripples 同一空间): mask = 图片 UV [0,1]²
+// ============================================================================
+#ifdef FCC_USE_DX11
+
+#include "dx11_ornament.h"
+#include "dx11_context.h"
+#include "adaptive_quality.h"   // #7817 特效级别=无 → 挂饰摆动全禁
+#include "curve.h"              // g_overlay, sampleClosedCurve, pointInPolygon
+#include "softbody.h"           // pointInPolygon (PIP 栅格化)
+#include "object_kind.h"
+#include "viewer.h"
+#include "log.h"
+#include "platform_time.h"
+#include "shader_manager.h"     // #1632: shader 外部化+热重载
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include <d3dcompiler.h>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+extern ViewerState g_viewer;
+
+namespace dx11orn {
+namespace {
+
+// 图片显示矩形 (DX 像素) — 与 fxcurvemask / sway / ripples 同一公式
+struct ImageXform {
+    float cx = 0, cy = 0, dw = 1, dh = 1, cosR = 1, sinR = 0;
+    bool ok = false;
+};
+
+ImageXform makeImageXform() {
+    ImageXform m;
+    if (!g_viewer.dimsLoaded || g_viewer.baseW < 1.0f || g_viewer.baseH < 1.0f)
+        return m;
+    float sx = (float)g_dx11.width /
+               (float)(g_viewer.screenW > 0 ? g_viewer.screenW : 1);
+    float sy = (float)g_dx11.height /
+               (float)(g_viewer.screenH > 0 ? g_viewer.screenH : 1);
+    m.cx = (g_viewer.screenW * 0.5f + g_viewer.offsetX) * sx;
+    m.cy = (g_viewer.screenH * 0.5f + g_viewer.offsetY) * sy;
+    m.dw = (std::max)(1.0f, g_viewer.baseW * g_viewer.scale * sx);
+    m.dh = (std::max)(1.0f, g_viewer.baseH * g_viewer.scale * sy);
+    float rad = g_viewer.rotation * 3.14159265f / 180.0f;
+    m.cosR = cosf(rad);
+    m.sinR = sinf(rad);
+    m.ok = true;
+    return m;
+}
+
+// #1632: shader 外部化 — 源码见 res/shaders/ornament/ps_ornament.hlsl
+static const char* kPSOrn() { return shaderMgr::getSource("ornament/ps_ornament.hlsl", "ornament"); }
+
+// cbuffer 布局 — 必须与 ps_ornament.hlsl 严格一致 (8×float4 = 128 字节)
+struct CBOrn {
+    float r0[4];   // xy=imageCenter, zw=imageDisp
+    float r1[4];   // xy=cosSin, z=useMask, w=time
+    float r2[4];   // xy=screenSize, zw=windDir
+    float r3[4];   // x=windAmp, y=turbAmp, z=gustAmp, w=挂饰数
+    float r4[4];   // x=chainBend, y=pendantBend, z=pendulumBend, w=保留
+    float r5[4];
+    float r6[4];
+    float r7[4];   // x=waveLen(1/UV), y=waveSpd
+};
+static_assert(sizeof(CBOrn) == 128, "CBOrn must be 128 bytes for DX11 cbuffer");
+
+// ============================================================================
+// 挂饰线框数据 (CPU, 一次性 — 线框签名或图片变化时重算)
+// ============================================================================
+enum class OrnType : int { Chain = 0, Pendant = 1, Pendulum = 2, Tassel = 3 };
+
+// 每挂饰参数 (上传 ornBuf0/ornBuf1, 与 HLSL 布局一致)
+struct OrnFrame {
+    // ornBuf0
+    float anchorU = 0.5f, anchorV = 0.0f;  // 悬挂点 (线框顶部中心)
+    float lenV = 0.1f;                     // 悬点到线框底部挂长 (v 跨度)
+    float typeAndSeed = 0.0f;              // type*1024 + seed
+    // ornBuf1
+    float bbMinU = 0, bbMinV = 0, bbMaxU = 1, bbMaxV = 1;
+    // CPU侧
+    OrnType type = OrnType::Pendant;
+};
+
+struct OrnDetectState {
+    std::vector<OrnFrame> frames;   // 每挂饰参数
+    std::string image;              // 识别时的图片
+    size_t curveSig = 0;            // 挂饰曲线集合签名
+    bool valid = false;
+    int64_t lastMs = 0;
+};
+OrnDetectState s_detect;
+
+// 挂饰线框数上限 (StructuredBuffer / TextureArray 固定容量)
+constexpr int kMaxOrnaments = 64;
+
+// 层数据 (Texture2DArray 每层一张 R8; 全体统一分辨率 — Array 硬性要求)
+std::vector<uint8_t> s_layers;           // 层数据拼接 (CPU)
+int s_layerRes = 128;                    // 当前层数据分辨率
+
+// 挂饰曲线集合签名 (仅 Ornament 线框; 锚点+矩形标志+独立物理参数)
+size_t ornamentCurveSignature(const std::vector<BezierCurve>& curves) {
+    size_t h = 0x0FF5AAu;
+    for (const auto& c : curves) {
+        if (c.objectKind != ObjectKind::Ornament || c.anchors.size() < 3)
+            continue;
+        h = h * 1315423911u + c.anchors.size() + 0x9e3779b9u;
+        h ^= (size_t)c.isRect * 0x5f3759dfu;
+        for (const auto& p : c.anchors) {
+            uint32_t ux, uy;
+            memcpy(&ux, &p.x, 4);
+            memcpy(&uy, &p.y, 4);
+            h = h * 1315423911u + ux + uy * 0x85ebca6b;
+        }
+    }
+    return h;
+}
+
+// 类型识别 (#8025): 按线框形状/大小
+//   Chain 链条    aspect(bbH/bbW) > 1.6   — 细长
+//   Pendulum 摆锤 aspect ≤ 1.6 且 bbH > 0.15 — 大型
+//   Tassel 吊穗   倒三角(上重下轻): 底部1/4高度带宽度 < 顶部1/4带宽度×0.6
+//   Pendant 吊坠  其余                     — 水滴/菱形
+// topW/botW: 顶部/底部1/4高度带内线框顶点u范围宽度
+OrnType classifyOrnament(float bbW, float bbH, float topBandW, float botBandW) {
+    float aspect = (bbW > 1e-5f) ? (bbH / bbW) : 1.0f;
+    if (aspect > 1.6f) return OrnType::Chain;
+    if (botBandW < topBandW * 0.6f && topBandW > 1e-4f) return OrnType::Tassel;
+    if (bbH > 0.15f) return OrnType::Pendulum;
+    return OrnType::Pendant;
+}
+
+// 单线框栅格化 → R8 (res×res, 0~255)。poly 已 densify。
+// 悬挂点: 线框顶部(v最小)的中心u — 用 densePath 顶部 10% 点的 u 均值,
+// 抗噪(手绘线框顶部可能不平)。
+void rasterizeOrnamentLayer(const std::vector<ImVec2>& poly, int res,
+                            std::vector<uint8_t>& out,
+                            float& anchorU, float& anchorV, float& lenV,
+                            float& bbMinU, float& bbMinV, float& bbMaxU,
+                            float& bbMaxV) {
+    // 包围盒
+    bbMinU = bbMaxU = poly[0].x;
+    bbMinV = bbMaxV = poly[0].y;
+    for (const auto& q : poly) {
+        if (q.x < bbMinU) bbMinU = q.x;
+        if (q.x > bbMaxU) bbMaxU = q.x;
+        if (q.y < bbMinV) bbMinV = q.y;
+        if (q.y > bbMaxV) bbMaxV = q.y;
+    }
+    // 悬挂点: 顶部 10% 高度带内所有顶点的 u 均值, v=bbMinV
+    float bandTop = bbMinV, bandBot = bbMinV + (bbMaxV - bbMinV) * 0.10f;
+    float uSum = 0;
+    int uN = 0;
+    for (const auto& q : poly) {
+        if (q.y <= bandBot) {
+            uSum += q.x;
+            uN++;
+        }
+    }
+    anchorU = (uN > 0) ? (uSum / (float)uN) : (bbMinU + bbMaxU) * 0.5f;
+    anchorV = bbMinV;
+    lenV = (std::max)(bbMaxV - anchorV, 1e-4f);
+
+    // PIP 栅格化 + 窄柔边(blur1, 同 fxcurvemask: 避免硬锯齿)
+    out.assign((size_t)res * (size_t)res, 0);
+    const int blurR = 1;
+    const float pad = ((float)blurR + 1.0f) / (float)res;
+    for (int y = 0; y < res; y++) {
+        float v = ((float)y + 0.5f) / (float)res;
+        for (int x = 0; x < res; x++) {
+            float u = ((float)x + 0.5f) / (float)res;
+            if (u < bbMinU - pad || u > bbMaxU + pad ||
+                v < bbMinV - pad || v > bbMaxV + pad)
+                continue;
+            if (pointInPolygon(u, v, poly))
+                out[(size_t)y * (size_t)res + (size_t)x] = 255;
+        }
+    }
+    // 盒模糊 blurR=1 (3纹素柔边)
+    {
+        std::vector<uint8_t> tmp(out);
+        // 横向
+        for (int y = 0; y < res; y++) {
+            const uint8_t* row = out.data() + (size_t)y * (size_t)res;
+            uint8_t* o = tmp.data() + (size_t)y * (size_t)res;
+            for (int x = 0; x < res; x++) {
+                int x0 = (std::max)(0, x - blurR), x1 = (std::min)(res - 1, x + blurR);
+                int sum = 0;
+                for (int xx = x0; xx <= x1; xx++) sum += row[xx];
+                o[x] = (uint8_t)(sum / (x1 - x0 + 1));
+            }
+        }
+        // 纵向 (in-place on out)
+        std::vector<int> col(res);
+        for (int x = 0; x < res; x++) {
+            for (int y = 0; y < res; y++)
+                col[y] = tmp[(size_t)y * (size_t)res + (size_t)x];
+            for (int y = 0; y < res; y++) {
+                int y0 = (std::max)(0, y - blurR), y1 = (std::min)(res - 1, y + blurR);
+                int sum = 0;
+                for (int yy = y0; yy <= y1; yy++) sum += col[yy];
+                out[(size_t)y * (size_t)res + (size_t)x] = (uint8_t)(sum / (y1 - y0 + 1));
+            }
+        }
+    }
+}
+
+void runDetection() {
+    double t0 = platformGetTime();
+    s_detect.frames.clear();
+    s_detect.valid = false;
+    s_layers.clear();
+
+    const auto& curves = g_overlay.currentCurves();
+    s_detect.curveSig = ornamentCurveSignature(curves);
+    s_detect.image = g_overlay.currentImage;
+
+    // ── Pass 1: 收集挂饰多边形 + 统一层分辨率 (Array 要求全体一致) ──
+    std::vector<std::vector<ImVec2>> polys;
+    int layerRes = 128;
+    for (const auto& c : curves) {
+        if (c.objectKind != ObjectKind::Ornament || c.anchors.size() < 3)
+            continue;
+        if ((int)polys.size() >= kMaxOrnaments)
+            break;   // 容量截断
+        // densify 8 (与 fxcurvemask 相同采样密度)
+        auto poly = sampleClosedCurve(c.anchors, 8, c.isRect);
+        if (poly.size() < 3) continue;
+        float miU = 1e9f, maU = -1e9f, miV = 1e9f, maV = -1e9f;
+        for (const auto& q : poly) {
+            miU = (std::min)(miU, q.x); maU = (std::max)(maU, q.x);
+            miV = (std::min)(miV, q.y); maV = (std::max)(maV, q.y);
+        }
+        if (maU - miU > 0.25f || maV - miV > 0.25f) layerRes = 256;
+        polys.push_back(std::move(poly));
+    }
+    s_layerRes = layerRes;
+
+    // ── Pass 2: 每挂饰 栅格化 + 参数提取 + 类型识别 ──
+    for (const auto& poly : polys) {
+        // 顶部/底部 1/4 高度带的 u 宽度 (吊穗倒三角识别)
+        float bbW = 0, bbH = 0, miV = 1e9f, maV = -1e9f;
+        {
+            float miU = 1e9f, maU = -1e9f;
+            for (const auto& q : poly) {
+                miU = (std::min)(miU, q.x); maU = (std::max)(maU, q.x);
+                miV = (std::min)(miV, q.y); maV = (std::max)(maV, q.y);
+            }
+            bbW = maU - miU;
+            bbH = maV - miV;
+        }
+        float bandH4 = bbH * 0.25f;
+        float topMinU = 1e9f, topMaxU = -1e9f, botMinU = 1e9f, botMaxU = -1e9f;
+        for (const auto& q : poly) {
+            if (q.y <= miV + bandH4) {
+                topMinU = (std::min)(topMinU, q.x);
+                topMaxU = (std::max)(topMaxU, q.x);
+            }
+            if (q.y >= maV - bandH4) {
+                botMinU = (std::min)(botMinU, q.x);
+                botMaxU = (std::max)(botMaxU, q.x);
+            }
+        }
+        float topBandW = (std::max)(0.0f, topMaxU - topMinU);
+        float botBandW = (std::max)(0.0f, botMaxU - botMinU);
+
+        OrnFrame f;
+        std::vector<uint8_t> px;
+        float aU, aV, lV, bU0, bV0, bU1, bV1;
+        rasterizeOrnamentLayer(poly, s_layerRes, px, aU, aV, lV, bU0, bV0, bU1, bV1);
+        f.anchorU = aU;
+        f.anchorV = aV;
+        f.lenV = lV;
+        f.bbMinU = bU0;
+        f.bbMinV = bV0;
+        f.bbMaxU = bU1;
+        f.bbMaxV = bV1;
+        f.type = classifyOrnament(bU1 - bU0, bV1 - bV0, topBandW, botBandW);
+        // 种子: 悬点坐标 hash (稳定, 拖动线框时种子连续变化平滑)
+        uint32_t su, sv;
+        memcpy(&su, &f.anchorU, 4);
+        memcpy(&sv, &f.anchorV, 4);
+        float seed = (float)((su * 2654435761u ^ sv * 40503u) & 1023u) / 1024.0f * 63.0f;
+        f.typeAndSeed = (float)(int)f.type * 1024.0f + seed;
+
+        // 层数据 → 拼接数组 (层索引 = frames.size())
+        s_layers.insert(s_layers.end(), px.begin(), px.end());
+
+        s_detect.frames.push_back(f);
+        dbgPrint("[挂饰#1697] #%zu: type=%s anchor=(%.3f,%.3f) len=%.3f "
+                 "bb=[%.3f,%.3f~%.3f,%.3f] res=%d topW=%.3f botW=%.3f\n",
+                 s_detect.frames.size(),
+                 f.type == OrnType::Chain ? "链条" :
+                 (f.type == OrnType::Pendulum ? "摆锤" :
+                  (f.type == OrnType::Tassel ? "吊穗" : "吊坠")),
+                 f.anchorU, f.anchorV, f.lenV,
+                 f.bbMinU, f.bbMinV, f.bbMaxU, f.bbMaxV, s_layerRes,
+                 topBandW, botBandW);
+    }
+    s_detect.valid = true;
+    s_detect.lastMs = (int64_t)((platformGetTime() - t0) * 1000.0);
+    dbgPrint("[挂饰#1697] 线框识别: %zu 个 (res=%d) %lldms\n",
+             s_detect.frames.size(), s_layerRes, (long long)s_detect.lastMs);
+}
+
+// ============================================================================
+// DX11 资源
+// ============================================================================
+ID3D11VertexShader* s_vs = nullptr;      // 复用 ripples vs_top_left
+ID3D11PixelShader* s_psOrn = nullptr;
+ID3D11Buffer* s_cb = nullptr;
+ID3D11Buffer* s_ornBuf0 = nullptr;       // StructuredBuffer<float4>
+ID3D11ShaderResourceView* s_ornSRV0 = nullptr;
+ID3D11Buffer* s_ornBuf1 = nullptr;
+ID3D11ShaderResourceView* s_ornSRV1 = nullptr;
+int s_ornCapacity = 0;
+
+ID3D11Texture2D* s_maskArr = nullptr;    // Texture2DArray R8 (每挂饰一层)
+ID3D11ShaderResourceView* s_maskArrSRV = nullptr;
+int s_maskArrLayers = 0;                 // 已上传层数/分辨率 (重建判定)
+int s_maskArrRes = 0;
+
+ID3D11SamplerState* s_samp = nullptr;
+ID3D11SamplerState* s_sampMask = nullptr;
+ID3D11RasterizerState* s_rs = nullptr;
+ID3D11DepthStencilState* s_dss = nullptr;
+ID3D11BlendState* s_bsOpaque = nullptr;
+
+ID3D11Texture2D* s_sceneTex = nullptr;
+ID3D11ShaderResourceView* s_sceneSrv = nullptr;
+int s_sceneW = 0, s_sceneH = 0;
+
+bool s_inited = false;
+int s_shaderGen = -1;   // #1632: 绑定 shaderMgr::version() 热重载代数
+
+// 相位时间 (帧率无关积分; 阵风时加速)
+double s_lastTime = 0.0;
+float s_phase = 0.0f;
+
+// 风力幅值平滑 (风起渐显/风停淡出)
+float s_ampSmooth = 0.0f;
+float s_gustSmooth = 0.0f;
+// 风向平滑 (角度最短差一阶低通, #7842 同款)
+float s_dirX = 1.0f, s_dirY = 0.0f;
+bool s_dirInit = false;
+
+bool compilePS(const char* src, ID3D11PixelShader** out) {
+    ID3DBlob* blob = nullptr;
+    if (!dx11CompileShader(src, "main", "ps_5_0", &blob) || !blob) return false;
+    HRESULT hr = g_dx11.device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, out);
+    blob->Release();
+    return SUCCEEDED(hr) && *out;
+}
+
+void releaseShaders() {
+    SAFE_RELEASE(s_psOrn);
+    SAFE_RELEASE(s_vs);
+    SAFE_RELEASE(s_cb);
+    SAFE_RELEASE(s_sampMask);
+    SAFE_RELEASE(s_samp);
+    SAFE_RELEASE(s_rs);
+    SAFE_RELEASE(s_dss);
+    SAFE_RELEASE(s_bsOpaque);
+    s_inited = false;
+}
+
+bool ensureShaders() {
+    if (s_vs && s_psOrn && s_shaderGen == (int)shaderMgr::version())
+        return true;
+    releaseShaders();
+    s_shaderGen = (int)shaderMgr::version();
+
+    const char* vsSrc = shaderMgr::getSource("ripples/vs_top_left.hlsl", "ripples");
+    if (!vsSrc) return false;
+    ID3DBlob* vsBlob = nullptr;
+    if (!dx11CompileShader(vsSrc, "main", "vs_5_0", &vsBlob) || !vsBlob) return false;
+    g_dx11.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &s_vs);
+    vsBlob->Release();
+    if (!s_vs) return false;
+    if (!compilePS(kPSOrn(), &s_psOrn)) return false;
+
+    D3D11_BUFFER_DESC cbd = {};
+    cbd.ByteWidth = 128; // CBOrn
+    cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(g_dx11.device->CreateBuffer(&cbd, nullptr, &s_cb))) return false;
+
+    // StructuredBuffer (容量固定 kMaxOrnaments; 只在数据变化时重建内容)
+    if (!s_ornBuf0) {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = kMaxOrnaments * 16;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_ornBuf0))) return false;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        sd.Buffer.NumElements = kMaxOrnaments;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_ornBuf0, &sd, &s_ornSRV0)))
+            return false;
+
+        bd.ByteWidth = kMaxOrnaments * 16;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_ornBuf1))) return false;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_ornBuf1, &sd, &s_ornSRV1)))
+            return false;
+        s_ornCapacity = kMaxOrnaments;
+    }
+
+    D3D11_SAMPLER_DESC sd = {};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    g_dx11.device->CreateSamplerState(&sd, &s_samp);
+
+    D3D11_SAMPLER_DESC sdMask = {};
+    sdMask.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sdMask.AddressU = sdMask.AddressV = sdMask.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    g_dx11.device->CreateSamplerState(&sdMask, &s_sampMask);
+
+    D3D11_RASTERIZER_DESC rd = {};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    g_dx11.device->CreateRasterizerState(&rd, &s_rs);
+
+    D3D11_DEPTH_STENCIL_DESC dd = {};
+    dd.DepthEnable = FALSE;
+    g_dx11.device->CreateDepthStencilState(&dd, &s_dss);
+
+    D3D11_BLEND_DESC bd = {};
+    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    g_dx11.device->CreateBlendState(&bd, &s_bsOpaque);
+
+    s_inited = true;
+    return true;
+}
+
+// 重建 Texture2DArray (层数/分辨率变化时)
+bool rebuildMaskArray() {
+    int layers = (int)s_detect.frames.size();
+    int res = s_layerRes;
+    if (layers <= 0 || res < 8) return false;
+    if (s_maskArr && s_maskArrLayers == layers && s_maskArrRes == res) return true;
+
+    SAFE_RELEASE(s_maskArrSRV);
+    SAFE_RELEASE(s_maskArr);
+    s_maskArrLayers = 0;
+
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = td.Height = (UINT)res;
+    td.MipLevels = 1;
+    td.ArraySize = (UINT)layers;
+    td.Format = DXGI_FORMAT_R8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_maskArr))) return false;
+
+    // 逐层上传
+    for (int L = 0; L < layers; L++) {
+        D3D11_BOX box = {};
+        box.right = (UINT)res;
+        box.bottom = (UINT)res;
+        box.front = (UINT)L;
+        box.back = (UINT)(L + 1);
+        const uint8_t* p = s_layers.data() + (size_t)L * (size_t)res * (size_t)res;
+        g_dx11.context->UpdateSubresource(s_maskArr, 0, &box, p, (UINT)res, 0);
+    }
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = td.Format;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    sd.Texture2DArray.ArraySize = (UINT)layers;
+    sd.Texture2DArray.MipLevels = 1;
+    if (FAILED(g_dx11.device->CreateShaderResourceView(s_maskArr, &sd, &s_maskArrSRV)))
+        return false;
+    s_maskArrLayers = layers;
+    s_maskArrRes = res;
+    return true;
+}
+
+// 上传 StructuredBuffer
+void uploadOrnaments() {
+    if (!s_ornBuf0 || !s_detect.valid) return;
+    static std::vector<float> pad0, pad1;
+    pad0.assign((size_t)kMaxOrnaments * 4, 0.0f);
+    pad1.assign((size_t)kMaxOrnaments * 4, 0.0f);
+    int n = (int)s_detect.frames.size();
+    if (n > kMaxOrnaments) n = kMaxOrnaments;
+    for (int i = 0; i < n; i++) {
+        const auto& f = s_detect.frames[i];
+        pad0[i * 4 + 0] = f.anchorU;
+        pad0[i * 4 + 1] = f.anchorV;
+        pad0[i * 4 + 2] = f.lenV;
+        pad0[i * 4 + 3] = f.typeAndSeed;
+        pad1[i * 4 + 0] = f.bbMinU;
+        pad1[i * 4 + 1] = f.bbMinV;
+        pad1[i * 4 + 2] = f.bbMaxU;
+        pad1[i * 4 + 3] = f.bbMaxV;
+    }
+    g_dx11.context->UpdateSubresource(s_ornBuf0, 0, nullptr, pad0.data(), 0, 0);
+    g_dx11.context->UpdateSubresource(s_ornBuf1, 0, nullptr, pad1.data(), 0, 0);
+}
+
+void destroyScene() {
+    SAFE_RELEASE(s_sceneSrv);
+    SAFE_RELEASE(s_sceneTex);
+    s_sceneW = s_sceneH = 0;
+}
+
+bool ensureScene(int w, int h) {
+    if (s_sceneTex && s_sceneW == w && s_sceneH == h) return true;
+    destroyScene();
+    s_sceneW = w;
+    s_sceneH = h;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_sceneTex))) return false;
+    g_dx11.device->CreateShaderResourceView(s_sceneTex, nullptr, &s_sceneSrv);
+    return s_sceneSrv != nullptr;
+}
+
+bool captureScene() {
+    int w = g_dx11.width, h = g_dx11.height;
+    if (w < 1 || h < 1) return false;
+    if (!ensureScene(w, h)) return false;
+
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    g_dx11.context->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+    if (g_dx11.msaaTex) {
+        if (g_dx11.msaaCount > 1)
+            g_dx11.context->ResolveSubresource(s_sceneTex, 0, g_dx11.msaaTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+        else
+            g_dx11.context->CopyResource(s_sceneTex, g_dx11.msaaTex);
+    } else {
+        ID3D11Texture2D* backBuf = nullptr;
+        g_dx11.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&backBuf);
+        if (!backBuf) return false;
+        g_dx11.context->CopyResource(s_sceneTex, backBuf);
+        backBuf->Release();
+    }
+    return true;
+}
+
+int precompileShadersImpl() {
+    struct Item { const char* src; const char* target; };
+    const Item items[] = {
+        {shaderMgr::getSource("ripples/vs_top_left.hlsl", "ripples"), "vs_5_0"},
+        {kPSOrn(), "ps_5_0"},
+    };
+    int ok = 0;
+    for (const auto& it : items) {
+        ID3DBlob* blob = nullptr;
+        if (it.src && dx11CompileShader(it.src, "main", it.target, &blob) && blob) {
+            ++ok;
+            blob->Release();
+        }
+    }
+    return ok;
+}
+
+bool hasOrnamentCurves() {
+    const auto& curves = g_overlay.currentCurves();
+    for (const auto& c : curves) {
+        if (c.objectKind == ObjectKind::Ornament && c.anchors.size() >= 3)
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
+int precompileShaders() {
+    return precompileShadersImpl();
+}
+
+bool shouldRun() {
+    // #7822: 特效级别=无 — 挂饰摆动全禁
+    if (aq::effectsDisabled()) return false;
+    if (!g_dx11.device) return false;
+    return hasOrnamentCurves();
+}
+
+void frame(const Params& p) {
+    if (!g_dx11.device || !g_dx11.context || !g_dx11.swapChain) return;
+    if (!ensureShaders()) return;
+
+    ImageXform xf = makeImageXform();
+    if (!xf.ok) return;
+
+    if (!hasOrnamentCurves()) return;
+
+    // ── 线框识别: 签名/图片变化时重算 (一次性, 非每帧) ──
+    {
+        size_t sig = ornamentCurveSignature(g_overlay.currentCurves());
+        if (!s_detect.valid || s_detect.image != g_overlay.currentImage ||
+            s_detect.curveSig != sig) {
+            s_layers.clear();
+            runDetection();
+            uploadOrnaments();
+            // 层数组重建 (层数或分辨率变化)
+            if (!rebuildMaskArray()) {
+                // 重建失败: 保持 invalid, 下帧重试
+                s_detect.valid = false;
+                return;
+            }
+        }
+    }
+
+    // ── 时间/相位/幅值/方向平滑 (帧率无关) ──
+    double now = platformGetTime();
+    if (s_lastTime <= 0.0) s_lastTime = now;
+    float dt = (float)(now - s_lastTime);
+    s_lastTime = now;
+    if (dt < 0.0f) dt = 0.0f;
+    if (dt > 0.25f) dt = 0.25f;
+    s_phase += dt * (1.0f + s_gustSmooth * 1.5f);
+
+    float tau = (p.windAmp > s_ampSmooth) ? 0.25f : 0.6f;   // 快起慢收 (#7843)
+    float alpha = 1.0f - expf(-dt / tau);
+    s_ampSmooth += (p.windAmp - s_ampSmooth) * alpha;
+    float gTau = (p.gustAmp > s_gustSmooth) ? 0.12f : 0.4f;
+    float gAlpha = 1.0f - expf(-dt / gTau);
+    s_gustSmooth += (p.gustAmp - s_gustSmooth) * gAlpha;
+
+    // 风向最短差一阶低通 (#7842: τ=0.45s)
+    {
+        float ix = p.windDirX, iy = p.windDirY;
+        float il = sqrtf(ix * ix + iy * iy);
+        if (il > 1e-6f) {
+            ix /= il; iy /= il;
+            if (!s_dirInit) {
+                s_dirX = ix; s_dirY = iy;
+                s_dirInit = true;
+            } else {
+                float cosA = s_dirX * ix + s_dirY * iy;
+                float crossZ = s_dirX * iy - s_dirY * ix;
+                float ang = atan2f(crossZ, cosA);
+                float dAlpha = 1.0f - expf(-dt / 0.45f);
+                float rot = ang * dAlpha;
+                float c = cosf(rot), s = sinf(rot);
+                float nx = s_dirX * c - s_dirY * s;
+                float ny = s_dirX * s + s_dirY * c;
+                float nl = sqrtf(nx * nx + ny * ny);
+                if (nl > 1e-6f) { s_dirX = nx / nl; s_dirY = ny / nl; }
+            }
+        }
+    }
+
+    if (!captureScene()) return;
+
+    // ── 填充 cbuffer (8×float4 行布局, 与 ps_ornament.hlsl 一致) ──
+    CBOrn cb = {};
+    cb.r0[0] = xf.cx;
+    cb.r0[1] = xf.cy;
+    cb.r0[2] = xf.dw;
+    cb.r0[3] = xf.dh;
+    cb.r1[0] = xf.cosR;
+    cb.r1[1] = xf.sinR;
+    cb.r1[2] = 1.0f;                      // useMask
+    cb.r1[3] = s_phase;                   // time
+    cb.r2[0] = (float)g_dx11.width;
+    cb.r2[1] = (float)g_dx11.height;
+    cb.r2[2] = s_dirX;
+    cb.r2[3] = s_dirY;
+    float ampSafe = s_ampSmooth;
+    if (ampSafe < 1e-4f) ampSafe = 0.0f;  // 无风保护: shader 早退
+    cb.r3[0] = ampSafe;                   // windAmp
+    cb.r3[1] = p.windTurb;                // turbAmp
+    cb.r3[2] = s_gustSmooth;              // gustAmp
+    cb.r3[3] = (float)((int)s_detect.frames.size());  // ornCount
+    cb.r4[0] = p.chainBend * ampSafe;     // 满风最大位移 (UV)
+    cb.r4[1] = p.pendantBend * ampSafe;
+    cb.r4[2] = p.pendulumBend * ampSafe;
+    cb.r5[0] = p.tasselBend * ampSafe;    // 吊穗 (#8025)
+    cb.r7[0] = 0.22f;                     // waveLen: 大范围波浪波长(UV)
+    cb.r7[1] = 0.30f;                     // waveSpd: 波浪相速(1/s)
+
+    // #1697 诊断探针(--debug, #1669节流模式)
+    {
+        static double s_lastProbe = -1.0;
+        double nowT = platformGetTime();
+        if (nowT - s_lastProbe >= 1.0) {
+            s_lastProbe = nowT;
+            int nChain = 0, nPend = 0, nPendu = 0, nTassel = 0;
+            for (const auto& f : s_detect.frames) {
+                if (f.type == OrnType::Chain) nChain++;
+                else if (f.type == OrnType::Pendulum) nPendu++;
+                else if (f.type == OrnType::Tassel) nTassel++;
+                else nPend++;
+            }
+            dbgPrint("[挂饰#1697] orns=%d (链%d坠%d锤%d穗%d) amp=%.3f "
+                     "dir=(%.2f,%.2f) bends=%.4f/%.4f/%.4f/%.4f gust=%.2f ph=%.1f\n",
+                     (int)s_detect.frames.size(), nChain, nPend, nPendu, nTassel,
+                     cb.r3[0], cb.r2[2], cb.r2[3],
+                     cb.r4[0], cb.r4[1], cb.r4[2], cb.r5[0], cb.r3[2], cb.r1[3]);
+        }
+    }
+
+    // ── 绘制: 全屏quad, 不透明替换写回 ──
+    ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
+    {
+        D3D11_VIEWPORT vp = {};
+        vp.Width = (float)g_dx11.width;
+        vp.Height = (float)g_dx11.height;
+        vp.MaxDepth = 1.0f;
+        g_dx11.context->RSSetViewports(1, &vp);
+        g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+        g_dx11.context->OMSetBlendState(s_bsOpaque, nullptr, 0xffffffff);
+        g_dx11.context->OMSetDepthStencilState(s_dss, 0);
+        g_dx11.context->RSSetState(s_rs);
+        g_dx11.context->IASetInputLayout(nullptr);
+        g_dx11.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        g_dx11.context->VSSetShader(s_vs, nullptr, 0);
+        g_dx11.context->PSSetShader(s_psOrn, nullptr, 0);
+        ID3D11SamplerState* samps[2] = { s_samp, s_sampMask ? s_sampMask : s_samp };
+        g_dx11.context->PSSetSamplers(0, 2, samps);
+
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            memcpy(mapped.pData, &cb, sizeof(cb));
+            g_dx11.context->Unmap(s_cb, 0);
+        }
+        g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
+
+        ID3D11ShaderResourceView* srvs[4] = {
+            s_sceneSrv,
+            s_maskArrSRV,
+            s_ornSRV0,
+            s_ornSRV1,
+        };
+        g_dx11.context->PSSetShaderResources(0, 4, srvs);
+        g_dx11.context->Draw(4, 0);
+
+        ID3D11ShaderResourceView* nullSrv[4] = {};
+        g_dx11.context->PSSetShaderResources(0, 4, nullSrv);
+    }
+
+    // 恢复渲染目标状态
+    g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
+    D3D11_VIEWPORT vp = {};
+    vp.Width = (float)g_dx11.width;
+    vp.Height = (float)g_dx11.height;
+    vp.MaxDepth = 1.0f;
+    g_dx11.context->RSSetViewports(1, &vp);
+}
+
+void shutdown() {
+    releaseShaders();
+    destroyScene();
+    SAFE_RELEASE(s_maskArrSRV);
+    SAFE_RELEASE(s_maskArr);
+    s_maskArrLayers = 0;
+    s_maskArrRes = 0;
+    SAFE_RELEASE(s_ornSRV0);
+    SAFE_RELEASE(s_ornBuf0);
+    SAFE_RELEASE(s_ornSRV1);
+    SAFE_RELEASE(s_ornBuf1);
+    s_ornCapacity = 0;
+    s_shaderGen = -1;
+    s_lastTime = 0.0;
+    s_phase = 0.0f;
+    s_ampSmooth = 0.0f;
+    s_gustSmooth = 0.0f;
+    s_dirX = 1.0f;
+    s_dirY = 0.0f;
+    s_dirInit = false;
+    s_detect = OrnDetectState{};
+    s_layers.clear();
+    s_layerRes = 128;
+}
+
+} // namespace dx11orn
+
+#endif

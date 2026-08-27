@@ -45,6 +45,8 @@ bool kindMatchesSlot(ObjectKind k, Slot slot) {
     case Slot::Ground: return k == ObjectKind::Ground;
     case Slot::Sky: return k == ObjectKind::Sky;
     case Slot::Obstacle: return isObstacleKind(k);
+    case Slot::Forest: return k == ObjectKind::Forest;
+    case Slot::Grass: return k == ObjectKind::Grass;
     default: return false;
     }
 }
@@ -273,31 +275,35 @@ bool wouldRasterize(Slot slot, bool enabled, int resolution) {
 namespace {
 int s_prebakeIdx = 0;
 struct PrebakeJob { Slot slot; bool en; };
-void fillPrebakeJobs(PrebakeJob out[4]) {
+void fillPrebakeJobs(PrebakeJob out[6]) {
     const bool anyWater = hasWaterSurfaceCurves();
     const bool anyGround = hasGroundSurfaceCurves();
     const bool anySky = hasSkySurfaceCurves();
     const bool anyObstacle = !anySky && hasObstacleCurves();
+    const bool anyForest = hasForestSwayCurves();
+    const bool anyGrass = hasGrassSwayCurves();
     out[0] = { Slot::Ripple, anyWater };
     out[1] = { Slot::Ground, anyGround };
     out[2] = { Slot::Sky, anySky };
     out[3] = { Slot::Obstacle, anyObstacle };
+    out[4] = { Slot::Forest, anyForest };
+    out[5] = { Slot::Grass, anyGrass };
 }
 } // namespace
 
 void prebakeResetProgress() { s_prebakeIdx = 0; }
 
 bool prebakeProgressOne(int resolution) {
-    PrebakeJob jobs[4];
+    PrebakeJob jobs[6];
     fillPrebakeJobs(jobs);
-    if (s_prebakeIdx >= 4) return false;
+    if (s_prebakeIdx >= 6) return false;
     int i = s_prebakeIdx++;
     double t0 = platformGetTime();
     sync(jobs[i].slot, jobs[i].en, resolution);
     if (jobs[i].en)
         dbgPrint("[mask] prebake slot=%d en=1: %.1fms\n", i,
                  (platformGetTime() - t0) * 1000.0);
-    return s_prebakeIdx < 4;
+    return s_prebakeIdx < 6;
 }
 
 void prebakeForCurrentImage(int resolution) {
@@ -352,6 +358,13 @@ bool containsScreenPixel(Slot slot, float screenX, float screenY) {
     float u = lx / map.dispW + 0.5f;
     float v = ly / map.dispH + 0.5f;
     return containsUV(slot, u, v);
+}
+
+// #1694: 曲线签名导出 (供 sway 线条检测缓存失效判定)
+size_t currentCurveSig(Slot slot) {
+    const auto& curves = g_overlay.currentCurves();
+    bool any = anyCurvesForSlot(curves, slot);
+    return curveSignature(curves, slot) ^ (any ? 1u : 0u) ^ 0xB10Bu;
 }
 
 const uint8_t* cpuData(Slot slot) {

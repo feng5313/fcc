@@ -118,6 +118,36 @@ bool hasObstacleCurves() {
   return false;
 }
 
+bool hasWindSwayCurves() {
+  const auto& curves = g_overlay.currentCurves();
+  for (const auto& c : curves) {
+    if (c.anchors.size() < 3) continue;
+    if (c.objectKind == ObjectKind::Forest || c.objectKind == ObjectKind::Grass)
+      return true;
+  }
+  return false;
+}
+
+bool hasForestSwayCurves() {
+  const auto& curves = g_overlay.currentCurves();
+  for (const auto& c : curves) {
+    if (c.anchors.size() < 3) continue;
+    if (c.objectKind == ObjectKind::Forest)
+      return true;
+  }
+  return false;
+}
+
+bool hasGrassSwayCurves() {
+  const auto& curves = g_overlay.currentCurves();
+  for (const auto& c : curves) {
+    if (c.anchors.size() < 3) continue;
+    if (c.objectKind == ObjectKind::Grass)
+      return true;
+  }
+  return false;
+}
+
 // ============================================================================
 // PhysicsParams 方法
 // ============================================================================
@@ -457,6 +487,8 @@ void OverlayState::setCurrentImage(const std::string &path) {
     bool hasCurves = hasSoftbodyCurves(currentCurves());
     bool hasRipple = hasWaterRippleEffect();
     bool hasParticles = hasActiveParticleEffect();
+    // #1694: 树林/草地摆动也是声浪消费方(声浪驱动摆动阵风) → idleMult=0
+    bool hasSway = hasWindSwayCurves();
     bool hasAirwaveOverride = (pit != imagePhysics.end() && pit->second.airwaveActive);
     // #7965: 音乐模式判定优先用 g_viewer.isMusic; 冷启动(showImage L540先于
     // v.isMusic置位)时尚未置位, 退化为按当前加载文件扩展名判定(isMusicFile)。
@@ -466,7 +498,7 @@ void OverlayState::setCurrentImage(const std::string &path) {
                                : ImageList::isMusicFile(fs::path(normPath));
     if (hasAirwaveOverride) {
       // idleMult已在上面从per-image覆盖中设置
-    } else if (hasCurves || hasRipple || hasParticles) {
+    } else if (hasCurves || hasRipple || hasParticles || hasSway) {
       g_config.airwaveIdleMult = 0.0f;
     } else {
       // #7965: 非音乐模式默认0(全图气动关闭), 音乐模式默认1
@@ -474,9 +506,10 @@ void OverlayState::setCurrentImage(const std::string &path) {
     }
     // #1673 诊断探针(仅--debug/--log等日志模式): 切图默认值链路
     dbgPrint("[声浪#1673] 切图默认: img='%s' curves=%d ripple=%d particles=%d "
-             "airwaveOverride=%d → idleMult=%.2f\n",
+             "sway=%d airwaveOverride=%d → idleMult=%.2f\n",
              normPath.c_str(), (int)hasCurves, (int)hasRipple,
-             (int)hasParticles, (int)hasAirwaveOverride, g_config.airwaveIdleMult);
+             (int)hasParticles, (int)hasSway, (int)hasAirwaveOverride,
+             g_config.airwaveIdleMult);
 
     // 粒子设置: 自动加载该媒体绑定的粒子效果列表 (不自动打开面板)
     // 无配置时必须 applySettingsList({}) 清掉上一张图的发射器

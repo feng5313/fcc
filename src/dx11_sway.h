@@ -1,0 +1,39 @@
+#pragma once
+// ============================================================================
+// dx11_sway.h — #1694 树林/草地 随风摆动 (DX11 纯GPU后处理)
+//
+// 在 image+softbody+ripples 画完后执行:
+//   截屏(sceneTex) → mask内UV位移采样 → 不透明写回 RTV
+// 风源合成复用 #1652 水波模型: 面板风(风力/风向/湍流) + 微风 + 声浪
+// ============================================================================
+#ifdef FCC_USE_DX11
+
+namespace dx11sway {
+
+struct Params {
+    // 风源合成结果 (图片UV空间: +u=右, +v=下)
+    float windDirX = 0.0f;        // 合成风向单位向量 X
+    float windDirY = 0.0f;        // 合成风向单位向量 Y
+    float windAmp = 0.0f;         // 风力归一化 0~1 (tanh饱和后)
+    float windTurb = 0.0f;        // 湍流调幅 0~2
+    float gustAmp = 0.0f;         // 阵风增强 0~1.5 (声浪)
+    // 弯曲位移幅度 (UV): 满风时顶部最大位移 — v3 可见性重构 (v2 0.006 不可见)
+    float forestBend = 0.018f;    // 树林弯曲 (1.8% 图片宽, 4K≈70px, h²杠杆下顶部)
+    float grassBend = 0.028f;     // 草地弯曲 (2.8%, 4K≈110px, 细草更飘)
+};
+
+/// 仅预编译 sway HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。
+int precompileShaders();
+
+/// 当前帧是否应跑摆动: 存在 树林/草地 mask 且特效未禁用
+bool shouldRun();
+
+/// 每帧渲染 (main_dx11 在 ripples 之后调用)
+void frame(const Params& p);
+
+/// 立即释放资源 (程序退出)
+void shutdown();
+
+} // namespace dx11sway
+
+#endif

@@ -71,15 +71,10 @@ inline BezierCurve makeRectCurve(std::vector<ImVec2> rectAnchors) {
   return c;
 }
 
-/// 「布料」和「挂坠」属性线框参与柔体/布料物理
+/// 「布料」属性线框参与柔体/布料物理
+/// (挂饰 #1697 不再作为特殊布料, 改为 GPU Pixel Shader 摆动 — 见 dx11_ornament)
 inline bool curveParticipatesInSoftbody(const BezierCurve &c) {
-  return c.objectKind == ObjectKind::Cloth ||
-         c.objectKind == ObjectKind::Ornament;
-}
-
-/// 「挂坠」属性线框: 特殊柔体 (质量集中底部、无弹簧、边缘不绑定)
-inline bool curveIsPendant(const BezierCurve &c) {
-  return c.objectKind == ObjectKind::Ornament;
+  return c.objectKind == ObjectKind::Cloth;
 }
 
 /// 「人脸/静物」线框: 区域内刚性跟随全图布料(整体位移、内部不变形), 不参与柔体
@@ -126,6 +121,12 @@ bool hasGroundSurfaceCurves();
 bool hasSkySurfaceCurves();
 /// 是否存在可用于障碍 mask 的「布料/静物/人脸/挂饰」线框
 bool hasObstacleCurves();
+/// 是否存在可用于风吹摆动的「树林/草地」线框 (#1694)
+bool hasWindSwayCurves();
+/// 是否存在「树林」线框 (#1694: Forest mask prebake)
+bool hasForestSwayCurves();
+/// 是否存在「草地」线框 (#1694: Grass mask prebake)
+bool hasGrassSwayCurves();
 
 // ============================================================================
 // PhysicsParams: 本图专用物理参数 (覆盖全局默认值)

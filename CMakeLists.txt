@@ -769,7 +769,7 @@ if(NOT MSVC)
 endif()
 
 if(FCC_USE_DX11 AND WIN32)
-    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/dx11_ripples.cpp src/fx_curve_mask.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp src/self_installer.cpp)
+    target_sources(fcc PRIVATE src/main_dx11.cpp src/render_backend_dx11.cpp src/dx11_context.cpp src/dx11_ripples.cpp src/dx11_sway.cpp src/dx11_ornament.cpp src/fx_curve_mask.cpp src/log.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp src/softbody_gpu_dx11.cpp src/particle_dx_interop.cpp src/self_installer.cpp)
 else()
     target_sources(fcc PRIVATE src/main.cpp src/log.cpp src/render_backend_opengl.cpp src/gl_helpers.cpp src/gl_shader_cache.cpp src/shader_manager.cpp)
 endif()
