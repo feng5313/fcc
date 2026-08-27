@@ -182,9 +182,21 @@ float ornDispScalarX(float2 iuv, float4 o0) {
 float2 ornDispJelly(float2 iuv, float4 o0, float4 o1) {
     float dxRow = ornDispScalarX(iuv, o0);
     if (abs(dxRow) < 1e-6) return float2(0, 0);
-    // ★#8083(#8060复诉): 吊坠免除一切果冻熔变 — dx尾侧渐弱/竖直对角牵拉
-    //   全免, 输出纯净线性场 = 整体刚性摆动零局部弯曲
-    if ((int)floor(o0.w / 1024.0) == 1) return float2(dxRow, 0.0f);
+
+    // ★★#8085 终极刚体化: 吊坠 = 绕悬挂点的旋转位移场(小角度) —
+    //   旧"dx∝h水平场"本质是剪切变形: 圆润水滴被剪成斜椭圆=观感"弯曲"!
+    //   真刚体: 形状零变形, 应变恒=θ≈0.03, 天然无撕裂无挖孔。
+    //   θ 从该行标量位移反解: dxRow = θ·h → θ = dxRow/h
+    if ((int)floor(o0.w / 1024.0) == 1) {
+        float h = saturate((iuv.y - o0.y) / max(o0.z, 1e-4));
+        float theta = dxRow / max(h, 0.08f);        // rad·UV 摆角
+        float pxu = iuv.x - o0.x;                   // 相对悬点横距
+        float pyv = iuv.y - o0.y;                   // 相对悬点纵距
+        // 屏幕y向下, θ>0=顺时针: 底端顺摆向, 悬点自然不动
+        float dx = theta * pyv;
+        float dy = -theta * pxu;
+        return float2(dx, dy);
+    }
     float bbW = max(o1.z - o1.x, 1e-4);
     // 拖尾侧归一位置: 向右甩→左缘是拖尾(tN≈0), 反之右缘
     float tN = saturate((iuv.x - o1.x) / bbW);
