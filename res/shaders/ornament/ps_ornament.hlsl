@@ -113,13 +113,21 @@ float ornDispScalarX(float2 iuv, float4 o0) {
     typeOmega *= 0.85 + oHash(float2(seed * 0.73, 5.19)) * 0.30;
     float omega = sqrt(gRef / max(lenV, 0.006)) * typeOmega;
 
-    // h²相位滞后(0.30周期): 悬点先动末端甩尾 = 柔性鞭摆非纸条
-    float phaseRad = time * omega - h * h * 1.885 + seed * 17.0;
+    // h²相位滞后: 悬点先动末端甩尾 = 柔性鞭摆非纸条
+    // #8060 逐类型差异化: 坠=刚体全形同相(lag 0, 整体摆动无局部弯曲!)
+    //                     穗=越向下越柔软(lag 加倍3.6rad, 底端拖后~0.57周期)
+    float lagK = (type == 1) ? 0.0f : (type == 3) ? 3.6f : 1.885f;
+    float phaseRad = time * omega - h * h * lagK + seed * 17.0;
 
-    // 冲量角并入驱动(#8051): 拖拽瞬间大角度甩出后随固有振荡回弹
-    float driveRaw = driveAngle(seed, phaseRad, anchorU);
-    driveRaw += impulseX * 1.1;
-    float drive = driveRaw * windAmp;
+    // ★#8061 双重修复:
+    //   (a) 历史双乘bug: C++端cb.r4 bends已预乘ampSafe, 主驱动若再乘windAmp
+    //       = 位移∝amp² → amp低时摆动被平方湮灭("几乎不可见"的老病根)!
+    //       现主驱动与sBend直接用预乘bend, 不再乘windAmp.
+    //   (b) #8061 冲量可见性: 冲量角脱离风力包络 —
+    //       driveComb = 固有振荡(×windAmp包络) + 冲量角(自带满幅×0.9),
+    //       无风急甩图片时挂饰照样大角度回弹, 微风/冲量互不吞并.
+    float oscVal = driveAngle(seed, phaseRad, anchorU);
+    float driveComb = oscVal * windAmp + impulseX * 0.9f;
 
     // 位移轴镜面符号(风来自左则镜像; 强度全由 windAmp 承载)
     float axX = (windDir.x >= 0.0f) ? 1.0f : -1.0f;
@@ -135,25 +143,26 @@ float ornDispScalarX(float2 iuv, float4 o0) {
         float phLag = h * 2.2;
         float wob2 = oNoise(float2(seed * 0.41 + 13.7,
                                    (time - phLag * 0.35))) - 0.5;
-        dxs = axX * drive * h * h * bendAmp;
-        dxs += wob2 * sin(phLag * 1.5 + time * 2.0) * h * h * bendAmp * 0.35 * windAmp;
+        dxs = axX * driveComb * h * h * bendAmp;
+        // S弯属行内主形变 → 不再乘windAmp(防双乘; bendAmp已预乘包络)
+        dxs += wob2 * sin(phLag * 1.5 + time * 2.0) * h * h * bendAmp * 0.35;
     } else if (type == 1) {
-        // 坠: 整体摆 + 回弹荡
+        // 坠: 整体摆(刚体#8060, lag=0全形同相) + 回弹荡(次级项随包络)
         float lever = lerp(h * h, h, 0.85);
-        dxs = axX * drive * lever * bendAmp;
+        dxs = axX * driveComb * lever * bendAmp;
         dxs += sin(time * 3.1 + seed) * 0.08 * (1.0 - h * 0.5) * bendAmp * windAmp;
     } else if (type == 3) {
-        // 穗: 上重下轻 + 末端高频颤
-        float lever = lerp(h * h, h, 0.55);
-        dxs = axX * drive * lever * bendAmp;
+        // 穗: 越向下越柔软 (#8060): 杠杆下移(.55→.30)+末梢颤加权(pow1.7)
+        float lever = lerp(h * h, h, 0.30f);
+        dxs = axX * driveComb * lever * bendAmp;
         float flut = oNoise(float2(seed * 0.77 + 31.3, time * 5.5));
         flut = (flut - 0.5) * 2.0;
         dxs += (flut * 0.6 + sin(time * 6.0 + seed * 3.0) * 0.4)
-               * h * h * bendAmp * 0.8 * windAmp * (1.0 + gustAmp);
+               * pow(h, 1.7) * bendAmp * 0.8 * windAmp * (1.0 + gustAmp);
     } else {
         // 锤: 低频大幅 + 过冲
         float lever = h * h * (0.7 + 0.3 * h);
-        dxs = axX * drive * lever * bendAmp;
+        dxs = axX * driveComb * lever * bendAmp;
         dxs += axX * sin(time * 0.9 + seed * 2.0) * 0.12 * lever * bendAmp * windAmp;
     }
     return dxs;

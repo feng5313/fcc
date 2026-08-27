@@ -789,20 +789,22 @@ void frame(const Params& p) {
                 float phR = (float)s_phase * om - 1.885f + sd * 17.0f;
                 float bias = (oHashL(sd, 7.31f) - 0.5f) * 0.7f;
                 float osc = sinf(phR);   // 噪声呼吸项省略(±0.27幅内)
-                float bendArr[4] = { cb.r4[0], cb.r4[1], cb.r4[2], cb.r5[0] };
-                // #8051镜像: 摆角=driveAngle+冲量角; 位移轴=纯水平(axX=±1)
-                float drvRaw = bias + osc;
-                drvRaw += cb.r7[2] * 1.1f;                 // 冲量角并入
+                float bendArr[4] = { p.chainBend, p.pendantBend,
+                                     p.pendulumBend, p.tasselBend };
+                // #8061镜像: comb=(固有振荡×风力包络 + 冲量角×0.9),
+                // bend用原始参数(单次线性, 不再叠 ampSafe 二次方)
+                float oscEnv = (bias + osc)
+                               * (1.0f + cb.r3[2] * 0.8f) * cb.r3[0];
+                float combP = oscEnv + cb.r7[2] * 0.9f;
                 float axX = (cb.r2[2] >= 0.0f) ? 1.0f : -1.0f;
-                float duvTip = axX * (drvRaw * (1.0f + cb.r3[2] * 0.8f)) *
-                               bendArr[ty] * cb.r3[0];
+                float duvTip = axX * combP * bendArr[ty];
                 // tip 屏幕像素用图片显示宽 xf.dw 校准(旧版误用全屏宽虚高~3.5x!)
                 dbgPrint("[挂饰#1697] #%zu %s seed=%.1f w=%.2frad T=%.2fs "
                          "drv=%+.2f tip=%+.4fUV(%+.0fpx@dispW%.0f)\n",
                          i + 1,
                          ty == 0 ? "链" : ty == 1 ? "坠" : ty == 2 ? "锤" : "穗",
                          sd, om, 6.2831853f / (std::max)(om, 0.01f),
-                         drvRaw, duvTip, duvTip * xf.dw, xf.dw);
+                         combP, duvTip, duvTip * xf.dw, xf.dw);
             }
         }
     }
