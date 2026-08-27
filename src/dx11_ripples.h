@@ -82,4 +82,33 @@ void shutdown();
 
 } // namespace dx11ripples
 
+// ============================================================================
+// #1699R2 GL 鱼群水波折射采样包 — 与 applyRender/ps_render 完全同源的参数快照
+// 鱼群(type6, mode4固定位置水下)在 GL 侧按同一高度场做折射变形。
+// 高度场经 CPU 旁路传递 (双 staging 乒乓, 每 2 帧一次无 stall 回读):
+//   RG32F 不在 D3D11 legacy SHARED 格式白名单 → interop 注册不可行;
+//   256²×8B=512KB/次上传对 PCIe 可忽略; 水波慢变化, 30Hz 回读视觉无感。
+// ============================================================================
+namespace dx11ripples {
+
+struct RippleRefract {
+    bool active = false;            // 高度场CPU快照就绪
+    int res = 256;                  // 高度场分辨率 (正方形)
+    const float* heightCpu = nullptr; // [res*res*2] RG交错(r=height), 乒乓快照(本帧GL用完后下帧失效)
+    uint32_t cpuVersion = 0;        // CPU快照版本号 (GL侧据此判断是否重新上传)
+    // ImageXform: 背板px(左上原点,y向下) → 图片UV (ps_render pixelToImageUV 同源)
+    float cx = 0, cy = 0, dw = 1, dh = 1, cosR = 1, sinR = 0;
+    float perspective = 1.0f;       // 0=俯视圆波 1=全图透视 (上弱下强)
+    float perturbance = 0.03f;      // 折射位移强度
+    // #1652 风生微波 (windRippleOffset 同源参数)
+    float windDirX = 0, windDirY = 0, windAmp = 0, turbAmp = 0;
+    float windPhase = 0, turbPhase = 0, gustAmp = 0;
+    int scrW = 0, scrH = 0;         // DX背板尺寸 (粒子FBO可能aq降档, GL侧按比例换算)
+};
+
+/// 取最近一次的折射参数快照 (GL 鱼群折射用; 高度场未回读时 heightCpu=null)
+RippleRefract getRippleRefract();
+
+} // namespace dx11ripples
+
 #endif

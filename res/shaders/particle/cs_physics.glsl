@@ -547,6 +547,42 @@ void main(){
         float maxSpeed = 2000.0;
         if(dot(vel,vel) > maxSpeed*maxSpeed) vel = normalize(vel)*maxSpeed;
         pos += vel*dt;
+
+        // #1699R2 陨石(hv6-9)飞行尾焰: 12Hz确定性相位周期spawn type4火星
+        // (fwAllocChild环形覆盖不占发射器配额, 满池自然丢弃; 窗口宽=每帧相位
+        //  前进量 → 帧率无关每周期精确命中一次, 各陨石idx*0.618独立错相)
+        if(type==8u){
+            uint hvT = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
+            if(hvT >= 6u){
+                float spdT = length(vel);
+                if(spdT > 60.0 * screenScale){
+                    float phT = fract(time * 12.0 + float(idx) * 0.61803);
+                    if(phT < 12.0 * dt){
+                        uint ciT;
+                        if(fwAllocChild(ciT)){
+                            float tickT = floor(time * 12.0);
+                            float rT  = fract(sin((float(idx) + tickT) * 91.173) * 43758.5453);
+                            float rT2 = fract(sin((float(idx) + tickT) * 29.771) * 123.456);
+                            float hueT = p.typeColor.z;
+                            float dHueT = (hueT < 0.0) ? 22.0 : hueT;   // 随机模型哨兵→熔岩橙红
+                            float lifeT = 0.25 + rT * 0.45;
+                            Particle mt;
+                            vec3 backT = -vel / max(spdT, 1.0);
+                            // 位置=陨石后方沿弹道偏移; 速度≈主体×0.12+微散 (近驻留拖尾线)
+                            mt.posSize = vec4(pos + backT * size * (0.5 + rT2 * 0.8),
+                                              (2.5 + rT2 * 5.0) * screenScale);
+                            mt.velLife = vec4(vel * 0.12 + vec3((rT - 0.5) * 40.0,
+                                              (rT2 - 0.3) * 30.0, 0.0), lifeT);
+                            mt.rotation = vec4(0.0, 0.0, lifeT, rT * 1.2);
+                            mt.angVel = vec4(0.0);
+                            mt.typeColor = vec4(4.0, 42.0, floor(clamp(dHueT, 0.0, 360.0)) + 0.96, 0.75);
+                            mt.extra = vec4(0.9, 0.0, 0.0, 0.0);        // extra.z=0 不占配额
+                            particles[ciT] = mt;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // 视图跟随: 平移 + 绕图片中心缩放 (缩放漏跟会导致水花/水波相对画面偏移)
@@ -983,7 +1019,10 @@ void main(){
         vec3 boundsExtF = (uBoundsMax.xyz - uBoundsMin.xyz) * 0.45;
         if(emIdGa >= 0 && emIdGa < uEmitterWindCount){
             emModeF = int(emitters[emIdGa].extraParams.x + 0.5);
-            if(emModeF == 1 || emModeF == 2){
+            if(emModeF == 1 || emModeF == 2 || emModeF == 4){
+                // #1699R2: mode4固定位置(水下域)同样约束到发射器域 —
+                // 鲨鱼轨道中心boundsCnF/编队锚点横穿幅度boundsExtF若取全图,
+                // 鱼群会游出发射器水域(风主需求: 水面范围内活动) → 取发射器位姿
                 boundsCnF = emitters[emIdGa].posShape.xyz;
                 boundsExtF = emitters[emIdGa].sizeDir.xyz * 0.5;
             }

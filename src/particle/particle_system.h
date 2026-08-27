@@ -276,6 +276,24 @@ struct EmitterConfig {
 };
 
 // ============================================================================
+// #1699R2: D3D11 水波折射参数快照 (GL鱼群折射用; 字段与 dx11ripples::RippleRefract
+// 一一对应, 经 main_dx11 每帧传入)。高度场CPU旁路: RG32F无legacy SHARED支持,
+// 双staging乒乓无stall回读, GL侧上传为普通纹理。
+// ============================================================================
+struct RippleRefractGL {
+    bool active = false;
+    int res = 256;
+    const float* heightData = nullptr; // [res*res*2] RG交错(r=height), 快照本帧内有效
+    uint32_t version = 0;              // 快照版本 (GL侧检测重新上传)
+    float cx = 0, cy = 0, dw = 1, dh = 1, cosR = 1, sinR = 0; // 背板px→图片UV
+    float perspective = 1.0f;          // 0=俯视圆波 1=全图透视(上弱下强)
+    float perturbance = 0.03f;         // 折射位移强度
+    float windDirX = 0, windDirY = 0, windAmp = 0, turbAmp = 0;
+    float windPhase = 0, turbPhase = 0, gustAmp = 0;  // #1652 风生微波同源参数
+    int scrW = 0, scrH = 0;            // DX背板尺寸
+};
+
+// ============================================================================
 // 全局环境参数
 // ============================================================================
 struct Environment {
@@ -449,6 +467,9 @@ public:
     void renderOnly(uint32_t textureAtlas);
     // 棉花白云光照方向
     void setLightDir(float roll, float pitch, float strength) { lightDirRoll_ = roll; lightDirPitch_ = pitch; lightDirStr_ = strength; }
+
+    // #1699R2: 水波折射参数 (鱼mode4固定位置VS折射; main_dx11每帧传入D3D11同源快照)
+    void setRippleRefract(const RippleRefractGL& r) { rippleRefract_ = r; }
 
     // v50: 全局环境光颜色(图片平均色) + 环境光系数
     void setEnvAmbient(float r, float g, float b) { envAmbientR_ = r; envAmbientG_ = g; envAmbientB_ = b; }
@@ -644,6 +665,12 @@ private:
     float atmosMaskCenterX_ = 0, atmosMaskCenterY_ = 0;
     float atmosMaskDispW_ = 1, atmosMaskDispH_ = 1;
     float atmosMaskCosR_ = 1, atmosMaskSinR_ = 0;
+    // #1699R2: 鱼群水波折射 (D3D11同源快照+GL高度场纹理懒上传, TEXTURE5)
+    RippleRefractGL rippleRefract_;
+    uint32_t rippleHfTex_ = 0;
+    uint32_t rippleHfVer_ = 0;
+    int rippleHfRes_ = 0;
+    void flushRippleRefract(); // 粒子GL上下文内: 版本变化时上传高度场 (render内调用)
     void flushMaskTextures(); // 粒子 GL 上下文内上传脏 mask
     void bindAtmosMaskUniforms(uint32_t program, int texUnit);
     void bindMaskUvUniforms(uint32_t program);

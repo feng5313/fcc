@@ -1903,6 +1903,41 @@ void ParticleSystem::bindAtmosMaskUniforms(uint32_t program, int texUnit) {
         glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+// #1699R2: 鱼群水波折射 — 版本变化时上传CPU高度场到GL纹理 (RG32F, TEXTURE5)
+// 数据源: dx11ripples 双staging乒乓回读 (applyRender末尾发布, 每帧交替无stall)
+void ParticleSystem::flushRippleRefract() {
+#ifndef GL_RG32F
+#define GL_RG32F 0x8270
+#endif
+#ifndef GL_RG
+#define GL_RG 0x8227
+#endif
+    if (!rippleRefract_.active || !rippleRefract_.heightData) return;
+    int res = rippleRefract_.res;
+    if (res <= 0 || res > 2048) return;
+    if (rippleHfTex_ && rippleHfVer_ == rippleRefract_.version && rippleHfRes_ == res)
+        return; // 已是最新
+    if (!rippleHfTex_) {
+        glGenTextures(1, &rippleHfTex_);
+        glBindTexture(GL_TEXTURE_2D, rippleHfTex_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        rippleHfRes_ = 0;
+    }
+    glBindTexture(GL_TEXTURE_2D, rippleHfTex_);
+    if (rippleHfRes_ != res) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RG32F, res, res, 0, GL_RG, GL_FLOAT,
+                     rippleRefract_.heightData);
+        rippleHfRes_ = res;
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, res, res, GL_RG, GL_FLOAT,
+                        rippleRefract_.heightData);
+    }
+    rippleHfVer_ = rippleRefract_.version;
+}
+
 void ParticleSystem::drawFullscreenRain(bool testMode) {
     ensureRainProgram();
     if (!rainProgram_ || !gpu_ || !gpu_->dummyVAO) return;
@@ -2533,6 +2568,32 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
         loc = myGetUniformLocation(meshProgram_, "uPerlinNormalTex");
         if (loc >= 0) myUniform1i(loc, 4);
+        // #1699R2: 鱼群水波折射 (mode4固定位置) — 高度场TEXTURE5+同源参数
+        flushRippleRefract();
+        {
+            const bool rAct = rippleRefract_.active && rippleRefract_.heightData;
+            glActiveTexture(GL_TEXTURE0 + 5);
+            if (rAct) glBindTexture(GL_TEXTURE_2D, rippleHfTex_);
+            else glBindTexture(GL_TEXTURE_2D, 0);
+            loc = myGetUniformLocation(meshProgram_, "uRippleHF");
+            if (loc >= 0) myUniform1i(loc, 5);
+            const auto& rr = rippleRefract_;
+            float rA[4] = { rr.cx, rr.cy, rr.cosR, rr.sinR };
+            loc = myGetUniformLocation(meshProgram_, "uRippleA");
+            if (loc >= 0) myUniform4fv(loc, 1, rA);
+            float rB[4] = { rr.dw, rr.dh, rr.perspective, rr.perturbance };
+            loc = myGetUniformLocation(meshProgram_, "uRippleB");
+            if (loc >= 0) myUniform4fv(loc, 1, rB);
+            float rC[4] = { (float)rr.res, rr.windDirX, rr.windDirY, rr.windAmp };
+            loc = myGetUniformLocation(meshProgram_, "uRippleC");
+            if (loc >= 0) myUniform4fv(loc, 1, rC);
+            float rD[4] = { rr.turbAmp, rr.windPhase, rr.turbPhase, rr.gustAmp };
+            loc = myGetUniformLocation(meshProgram_, "uRippleD");
+            if (loc >= 0) myUniform4fv(loc, 1, rD);
+            float rE[4] = { (float)rr.scrW, (float)rr.scrH, rAct ? 1.0f : 0.0f, 0.0f };
+            loc = myGetUniformLocation(meshProgram_, "uRippleE");
+            if (loc >= 0) myUniform4fv(loc, 1, rE);
+        }
         // v37: 各向异性参数 (从第一个emitter读取)
         {
           float fR=0, fG=0, fB=0, fS=0; bool nme=true; float nS=0.3f;

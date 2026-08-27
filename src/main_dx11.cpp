@@ -6052,6 +6052,24 @@ int main(int argc, char **argv) {
         if (particleDt <= 0.0f || particleDt > 0.25f) particleDt = (float)kParticleInterval;
         s_particleBudget = 0;
 
+        // #1699R2: D3D11水波参数快照 → GL粒子系统 (鱼mode4折射; 高度场CPU旁路
+        // 双staging乒乓, GL在本帧上传的是上一帧applyRender发布的数据)
+        if (particles::g_particleSystem) {
+            auto rrf = dx11ripples::getRippleRefract();
+            particles::RippleRefractGL rq;
+            rq.active = rrf.active; rq.res = rrf.res;
+            rq.heightData = rrf.heightCpu; rq.version = rrf.cpuVersion;
+            rq.cx = rrf.cx; rq.cy = rrf.cy; rq.dw = rrf.dw; rq.dh = rrf.dh;
+            rq.cosR = rrf.cosR; rq.sinR = rrf.sinR;
+            rq.perspective = rrf.perspective; rq.perturbance = rrf.perturbance;
+            rq.windDirX = rrf.windDirX; rq.windDirY = rrf.windDirY;
+            rq.windAmp = rrf.windAmp; rq.turbAmp = rrf.turbAmp;
+            rq.windPhase = rrf.windPhase; rq.turbPhase = rrf.turbPhase;
+            rq.gustAmp = rrf.gustAmp;
+            rq.scrW = rrf.scrW; rq.scrH = rrf.scrH;
+            particles::g_particleSystem->setRippleRefract(rq);
+        }
+
         bool rendered = false;
         bool usedInterop = false;
 

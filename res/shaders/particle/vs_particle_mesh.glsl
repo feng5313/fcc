@@ -48,6 +48,79 @@ flat out vec4 vEmNormal;    // [normalMapOn, normalStrength, breezeScale, airwav
 // #1686b: 云雾/烟雾 per-emitter 风致平流 (FS密度场滚动)
 flat out float vWindDrv;    // 本粒子emitter的drive(0~1): |面板风|×风感度/12 与 外部风 取大
 flat out vec2  vWindDir;    // 合成风向(单位向量, 世界X右Y上; 含微风+声浪)
+
+// ── #1699R2 鱼群水波折射 (mode4固定位置): D3D11同源参数 (ps_render.hlsl镜像) ──
+uniform sampler2D uRippleHF;   // 高度场RG32F (r=height), CPU旁路上传
+uniform vec4 uRippleA;         // [cx, cy, cosR, sinR] 背板px→图片UV (pixelToImageUV)
+uniform vec4 uRippleB;         // [dw, dh, perspective, perturbance]
+uniform vec4 uRippleC;         // [res, windDirX, windDirY, windAmp]
+uniform vec4 uRippleD;         // [turbAmp, windPhase, turbPhase, gustAmp]
+uniform vec4 uRippleE;         // [scrW, scrH, active, 0]
+
+// #1652 风生微波折射偏移 (ps_render windRippleOffset 1:1移植, 图片UV空间)
+float rippleHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+float rippleNoise(vec2 p){
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = rippleHash(i);
+    float b = rippleHash(i + vec2(1, 0));
+    float c = rippleHash(i + vec2(0, 1));
+    float d = rippleHash(i + vec2(1, 1));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float rippleFbm(vec2 p){
+    float v = 0.0, a = 0.5;
+    for(int i = 0; i < 3; i++){ v += a * rippleNoise(p); p = p * 2.03 + vec2(11.7, 27.3); a *= 0.5; }
+    return v;
+}
+float rippleDPhase(float k, vec2 dir, vec2 uv, float t, float spd){
+    return dot(uv, dir) * k * 6.2831853 - t * spd;
+}
+vec2 windRippleOffset(vec2 iuv, vec3 w /*dirX,dirY,amp*/, vec4 tw /*turbAmp,windPhase,turbPhase,gustAmp*/){
+    if(w.z <= 1e-5) return vec2(0.0);
+    vec2 windDir = w.xy;
+    float turbAmp = tw.x, windPhase = tw.y, turbPhase = tw.z, gustAmp = tw.w;
+    float ampN = clamp(w.z / 0.9, 0.0, 1.0);        // 归一化风力 0~1
+    float k1 = mix(110.0, 28.0, ampN);              // 主波长数 (低风毛细波→大风涌浪)
+    float k2 = k1 * 2.2;                            // 细波层
+    // 湍流调制: 波面强弱区域不均匀 (风浪的阵风带)
+    vec2 tUv = iuv * 2.6 + windDir * windPhase * 0.35;
+    float turb = rippleFbm(tUv + vec2(0.0, turbPhase * 0.18));
+    float mod1 = 1.0 - turbAmp * 0.55 + turbAmp * 1.3 * turb;
+    mod1 = max(mod1, 0.15);
+    float amp = w.z * mod1 * (1.0 + gustAmp * 0.5); // 阵风: 幅度增强
+    float ph = windPhase;
+    float spd1 = mix(2.0, 6.5, ampN);               // 相速度随风速增大
+    // #7834 domain warp: 波峰线弯曲消除平直栅纹
+    vec2 wq = iuv * 3.5;
+    vec2 warp = vec2(rippleFbm(wq + vec2(0.0, turbPhase * 0.11)),
+                     rippleFbm(wq + vec2(5.2, 1.7 + turbPhase * 0.13))) - 0.44;
+    vec2 wuv = iuv + warp * (0.8 / k1);
+    const float ca = 0.9515, sa = 0.3048;           // cos/sin(17.5°) 双方向波列干涉
+    vec2 dirB = vec2(windDir.x * ca - windDir.y * sa,
+                     windDir.x * sa + windDir.y * ca);
+    float w1  = sin(rippleDPhase(k1, windDir, wuv, ph, spd1));
+    float w1b = sin(rippleDPhase(k1 * 1.15, dirB, wuv, ph, spd1 * 0.85) + 1.7);
+    float w2  = sin(rippleDPhase(k2, windDir, wuv, ph, spd1 * 1.6) + rippleNoise(iuv * 9.0) * 2.7);
+    // #7836 鱼鳞纹: 大风短峰交叉波列 (风力>3逐渐显现)
+    float chop = clamp((ampN - 0.45) / 0.55, 0.0, 1.0);
+    float w5 = 0.0;
+    if(chop > 0.01){
+        const float c35 = 0.8192, s35 = 0.5736;     // ±35°
+        vec2 dirC = vec2(windDir.x * c35 - windDir.y * s35,
+                         windDir.x * s35 + windDir.y * c35);
+        vec2 dirD = vec2(windDir.x * c35 + windDir.y * s35,
+                         -windDir.x * s35 + windDir.y * c35);
+        float w3 = sin(rippleDPhase(k1 * 3.6, dirC, wuv, ph, spd1 * 1.45) + 2.3
+                       + rippleNoise(iuv * 13.0) * 1.9);
+        float w4 = sin(rippleDPhase(k1 * 4.7, dirD, wuv, ph, spd1 * 1.7) + 4.1
+                       + rippleNoise(iuv * 17.0 + 7.7) * 1.9);
+        w5 = (w3 + w4) * 0.5 * chop;
+    }
+    float slope = (0.62 * w1 + 0.38 * w1b + 0.55 * w2 + 0.75 * w5) * 0.62 * amp;
+    vec2 crossV = vec2(-windDir.y, windDir.x) * (w2 + w5) * 0.15 * amp;
+    return windDir * slope + crossV;
+}
 vec3 hsl2rgb(float h,float l,float s){
 float C=(1.0-abs(2.0*l-1.0))*s,X=C*(1.0-abs(mod(h*6.0,2.0)-1.0)),M=l-C*0.5;
 vec3 rgb;
@@ -1124,9 +1197,17 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
     if(type==15u) sizeMul = 1.2;
     if(type==6u){
-        // #1699 鱼群: 单鱼大/群鱼小; 出生淡入+死亡淡出(0.66s, 同昆虫)
+        // #1699R2 鱼大小对齐飞鸟(风主指令): 全长归一化 — 可见全长=1.75单位×size(同鸟spanX基准)
+        // mesh全长 = (kFish.len*1.92 + tailLen) * lenMul[fsv]
+        //   (body y∈[0,len] + 尾鳍根-0.92len到尾尖-len*0.92-tailLen; VS morph lenMul再缩放)
+        // fullLen表推导: 小杂鱼(0.34,0.12)*0.75=0.580 锦鲤(0.56,0.20)*1.00=1.275
+        //   鲑鱼(0.62,0.19)*1.08=1.491 鲨鱼(0.78,0.24)*1.22=2.120 鳐鱼(0.40,0.22)*0.85=0.840
+        //   海豚(0.60,0.16)*1.05=1.378 鲸鱼(0.88,0.20)*1.45=2.740 小群(0.32,0.11)*0.80=0.580
+        //   大群(0.38,0.13)*0.85=0.731 海豚群(0.52,0.15)*1.00=1.148
+        // 群鱼(fsv7-9)保留0.62群缩语义(编队单条小); 出生淡入+死亡淡出(0.66s, 同昆虫)
         int fsvS = clamp(int(texIdxF)-62, 0, 9);
-        sizeMul = (fsvS >= 7) ? 0.62 : 1.0;
+        float fullLenF[10]=float[10](0.580,1.275,1.491,2.120,0.840,1.378,2.740,0.580,0.731,1.148);
+        sizeMul = ((fsvS >= 7) ? 0.62 : 1.0) * (1.75 / fullLenF[fsvS]);
         float ageSecVS = (1.0 - vLifeRatio) * initLife;
         float remainSecVS = vLifeRatio * initLife;
         float birthScale = smoothstep(0.0, 0.66, ageSecVS);
@@ -1253,6 +1334,65 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 透视除法: 屏幕坐标 = 世界XY × (焦距/深度)
         float persp = focalLen / viewZ;
         vec2 screenPos = worldPos.xy * persp;
+        // ── #1699R2 鱼群水波折射 (mode4固定位置水下) ──
+        // 背景: ps_render 以 perturbance*offset 偏移采样位置(内容随波位移);
+        // 鱼叠加其上, 每顶点采样同一高度场 → 顶点间折射梯度不同 → 鱼随波变形,
+        // 与背景折射完全同源同步 (含透视上弱下强+高度衰减+#1652风生微波)。
+        if(uRippleE.z > 0.5 && type == 6u){
+            int emIdRf = int(particleData[base+21]);
+            if(emIdRf >= 0 && emIdRf < uEmitterWindCount){
+                if(int(emitters[emIdRf].extraParams.x + 0.5) == 4){
+                    // FBO px → DX背板px (左上原点y向下; FBO可能aq降档≠背板)
+                    vec2 scrScale = uRippleE.xy / max(uScreenSize, vec2(1.0));
+                    vec2 bpPx = vec2(screenPos.x * scrScale.x,
+                                     uRippleE.y - screenPos.y * scrScale.y);
+                    // 背板px → 图片UV (ps_render pixelToImageUV)
+                    vec2 dRf = bpPx - uRippleA.xy;
+                    vec2 lvRf = vec2(uRippleA.z * dRf.x + uRippleA.w * dRf.y,
+                                     -uRippleA.w * dRf.x + uRippleA.z * dRf.y);
+                    vec2 iuv = vec2(lvRf.x / max(uRippleB.x, 1e-3) + 0.5,
+                                    lvRf.y / max(uRippleB.y, 1e-3) + 0.5);
+                    if(all(greaterThanEqual(iuv, vec2(0.0))) && all(lessThanEqual(iuv, vec2(1.0)))){
+                        float pRf = clamp(uRippleB.z, 0.0, 1.0);
+                        float aspR = max(uRippleB.x, 1e-4) / max(uRippleB.y, 1e-4);
+                        // imageUV → 高度场UV (ps_render imageToHf: 各向异性+透视步长)
+                        float xMap, dHyDsy;
+                        vec2 hf;
+                        float stretchRf = mix(1.0, 8.0, pRf);
+                        dHyDsy = 1.0 / stretchRf;
+                        if(aspR < 1.0){ xMap = aspR; hf = vec2(iuv.x * aspR, iuv.y); }
+                        else          { xMap = 1.0;  dHyDsy /= aspR; hf = vec2(iuv.x, iuv.y / aspR); }
+                        // 高度场中心差分 → 法线 → 折射offset (高度场空间)
+                        float dtRf = 1.0 / max(uRippleC.x, 1.0);
+                        vec2 dUx = vec2(dtRf * xMap, 0.0);
+                        vec2 dUy = vec2(0.0, dtRf * max(dHyDsy, 1e-4));
+                        float hC = texture(uRippleHF, hf).r;
+                        float hX = texture(uRippleHF, hf + dUx).r;
+                        float hY = texture(uRippleHF, hf + dUy).r;
+                        vec3 dxv = vec3(dUx.x, hX - hC, 0.0);
+                        vec3 dyv = vec3(0.0, hY - hC, dUy.y);
+                        vec3 nrmRf = cross(dyv, dxv);
+                        float nlen = length(nrmRf);
+                        vec2 offset = (nlen > 1e-8) ? (-nrmRf.xz / nlen) : vec2(0.0);
+                        // 高度场空间 → 图片UV空间
+                        if(aspR < 1.0) offset.x /= max(aspR, 1e-4);
+                        else           offset.y *= aspR;
+                        // 透视: 触发点越高折射越弱 (ps_render L183)
+                        offset *= mix(1.0, mix(0.30, 1.25, iuv.y), pRf);
+                        // 高度衰减 (ps_render L187-192)
+                        offset *= max(1.0 - pRf * (1.0 - iuv.y), 0.1);
+                        // #1652 风生微波叠加 (ps_render L196-197 全额折射分量)
+                        offset += windRippleOffset(iuv, uRippleC.yzw, uRippleD);
+                        // 折射UV偏移 → 背板px位移: Δpx = R*(Δu*dw, Δv*dh)
+                        vec2 duv = offset * uRippleB.w;
+                        vec2 dpx = vec2(uRippleA.z * duv.x * uRippleB.x - uRippleA.w * duv.y * uRippleB.y,
+                                        uRippleA.w * duv.x * uRippleB.x + uRippleA.z * duv.y * uRippleB.y);
+                        // 背板px → FBO px(y向上) 叠加到投影坐标
+                        screenPos += vec2(dpx.x / scrScale.x, -dpx.y / scrScale.y);
+                    }
+                }
+            }
+        }
         // NDC深度: 映射viewZ到[0,1], 用于深度排序
         float depthNDC = clamp(1.0 - viewZ / (cameraDist * 2.0), 0.0, 0.99);
         gl_Position = vec4(screenPos / (uScreenSize * 0.5), depthNDC * 2.0 - 1.0, 1.0);
