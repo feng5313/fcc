@@ -165,45 +165,84 @@ float4 main(PS_IN i) : SV_Target {
     if (any(iuv < 0.0) || any(iuv > 1.0)) return plain;
     if (windAmp <= 1e-4) return plain;
 
-    // ── #8052 弹性介质场: 找最近的两个挂饰椭圆场做平滑叠加 ──
-    //   dn = |((uv-center)/halfSize)| 椭圆归一距离; 本体 dn≤1, halo>1 衰减
-    //   位移场 C¹连续(flat-top gaussian, 斜率0起) → 采样密度渐变 =
-    //   挂饰前缘像素压缩/尾部拉伸 — 数学家面上不可能出现整块搬移断层!
-    int sel0 = -1, sel1 = -1;
-    float dn0 = 1e9, dn1 = 1e9;
-    [loop] for (int k = 0; k < (int)ornCount; k++) {
+    // ── #8054 v5.3 紧致影响带 (#8052弹性场收紧版) ──
+    //   风主实测 v5.2 全向椭圆高斯扩散过大 → 收敛:
+    //   · 本体 = mask 多边形精确判定(恢复纹理用途), 全额摆动
+    //   · 外部 = 左右侧带 + 底部带, 各自宽度≤5屏幕像素(#8054上限!)
+    //   · 拉伸侧 quintic C² 落差禁切边; 压缩侧半宽同落差(严于"允许切边")
+    //   · 底部 quintic 5px 根治 h 饱和竖直延伸; 顶上位移∝h²天然归零免带
+    const float wH = 5.0f / max(imageDisp.x, 64.0f);   // 5屏px → 图片UV(横)
+    const float wV = 5.0f / max(imageDisp.y, 64.0f);   // 同(纵)
+    const int kN = (int)ornCount;
+
+    // Pass A: mask 本体命中(取面积最小者, 重叠取精确)
+    int coreK = -1;
+    float coreArea = 1e9;
+    [loop] for (int k = 0; k < kN; k++) {
         float4 o1 = ornBuf1[k];
-        float4 o0 = ornBuf0[k];
-        float halfW = max((o1.z - o1.x) * 0.5f, 0.006);
-        float halfH = max((o1.w - o1.y) * 0.5f, 0.006);
-        // 悬挂锚定为椭圆顶心: 本体高位静止末端甩 — 用bb中心即可(场只管对称衰减)
-        float2 ctr = float2((o1.x + o1.z) * 0.5f, (o1.y + o1.w) * 0.5f);
-        float2 q = (iuv - ctr) / float2(halfW, halfH);
-        float dn = length(q);
-        if (dn >= dn0 && dn >= dn1) continue;
-        if (dn < dn0) { dn1 = dn0; sel1 = sel0; dn0 = dn; sel0 = k; }
-        else if (dn < dn1) { dn1 = dn; sel1 = k; }
+        if (iuv.x < o1.x || iuv.x > o1.z || iuv.y < o1.y || iuv.y > o1.w)
+            continue;                                    // 包围盒粗筛
+        float mk = ornMaskArr.SampleLevel(sampMask, float3(iuv, k), 0).r;
+        if (mk < 0.02) continue;                         // 多边形外
+        float area = (o1.z - o1.x) * (o1.w - o1.y);
+        if (area < coreArea) { coreArea = area; coreK = k; }
     }
-    if (sel0 < 0) return plain;
-
-    // flat-top gaussian 形状函数: 本体1.0, halo从1起以零斜率平滑跌落
-    #define ORN_FFIELD(dn) ((dn) <= 1.0f ? 1.0f \
-        : exp(-(dn - 1.0f) * (dn - 1.0f) * 3.0f))
-    float f0 = ORN_FFIELD(dn0);
-    float shiftX = f0 * ornDispScalarX(iuv, ornBuf0[sel0]);
-    if (sel1 >= 0 && dn1 <= 2.3f) {
-        float f1 = ORN_FFIELD(dn1);
-        shiftX += f1 * ornDispScalarX(iuv, ornBuf0[sel1]);
+    if (coreK >= 0) {
+        // 本体: 全额位移 (#8038 的柔边灰度们已并入 mask 判定, 位移连续性
+        // 由接下来仅剩 5px 的窄带衔接 — 摆动瞬间本体 cohesive, 外带被卷吸)
+        float dxs = ornDispScalarX(iuv, ornBuf0[coreK]);
+        float2 iuv2 = iuv + float2(dxs, 0.0);
+        if (any(iuv2 < 0.0) || any(iuv2 > 1.0)) return plain;
+        return sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
     }
-    #undef ORN_FFIELD
 
-    // 远端快速早退(场值<千分之一 → 逐像素原样)
-    if (abs(shiftX) < 1e-5) return plain;
+    // Pass B: 外部紧致带 (≤5px) — 只有当某挂饰的行位移带符号方向确定
+    // 左/右哪侧是拉伸侧(∂dxs/∂x<0 侧), 拉伸侧最平滑(C²禁切),
+    // 压缩侧半宽收紧(等效更"陡", 即使出轻微切边也已获风主许可).
+    float extW = 0.0f;
+    int extK = -1;
+    [loop] for (int k2 = 0; k2 < kN; k2++) {
+        float4 o12 = ornBuf1[k2];
+        float4 o02 = ornBuf0[k2];
+        // 快速剔除: 水平须在本体±5px 内, 纵向须在 top..bottom+wV 内
+        if (iuv.x < o12.x - wH || iuv.x > o12.z + wH) continue;
+        if (iuv.y < o12.y || iuv.y > o12.w + wV) continue;
+        // 该行符号位移(复用同一公式, 决定拉伸/压缩侧归属)
+        float dRow = ornDispScalarX(float2(iuv.x, min(iuv.y, o12.w)), o02);
+        bool stretchRight = (dRow >= 0.0f);
+        // 水平侧距
+        float dR = iuv.x - o12.z;                // >0 在右侧
+        float dL = o12.x - iuv.x;                // >0 在左侧
+        float fH = 0.0f;
+        if (dR > 0.0f) {
+            float w = stretchRight ? wH : wH * 0.5f;      // 拉=5px 压=2.5px
+            float t = saturate(1.0f - dR / w);
+            float q = t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); // quintic C²
+            fH = q;
+        } else if (dL > 0.0f) {
+            bool stretchLeft = !stretchRight;
+            float w = stretchLeft ? wH : wH * 0.5f;
+            float t = saturate(1.0f - dL / w);
+            float q = t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+            fH = q;
+        } else {
+            fH = 1.0f;                           // 横向在包络内(bb 间隙)
+        }
+        // 底部侧距 (纵向 only 向下; 向上位移≈0 免带)
+        float dB = iuv.y - o12.w;
+        float fV = 1.0f;
+        if (dB > 0.0f) {
+            float t = saturate(1.0f - dB / wV);
+            fV = t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+        }
+        float fw = fH * fV;
+        if (fw > extW) { extW = fw; extK = k2; }         // 重叠取最强者
+    }
 
-    float2 duv = float2(shiftX, 0.0);   // #8032/#8038: 纯横摆, 纵向禁伸缩
-    float2 iuv2 = iuv + duv;
-
-    bool ok = all(iuv2 >= 0.0) && all(iuv2 <= 1.0);
-    if (!ok) return plain;
-    return sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
+    if (extK < 0 || extW < 0.02f) return plain;          // 无人问津
+    float dxsE = ornDispScalarX(iuv, ornBuf0[extK]) * extW;
+    if (abs(dxsE) < 1e-6f) return plain;
+    float2 iuvB = iuv + float2(dxsE, 0.0);
+    if (any(iuvB < 0.0) || any(iuvB > 1.0)) return plain;
+    return sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuvB)));
 }
