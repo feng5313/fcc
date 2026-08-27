@@ -75,6 +75,8 @@ void main(){
     else if(sh==2){float t=rnd()*6.2832,ph=acos(2.0*rnd()-1.0),r=pow(rnd(),1.0/3.0);pos+=vec3(r*sin(ph)*cos(t)*sz.x,r*sin(ph)*sin(t)*sz.y,r*cos(ph)*sz.z);}
     else if(sh==3){float a=rnd()*6.2832,r=sqrt(rnd());pos+=vec3(cos(a)*r*sz.x,0,sin(a)*r*sz.z);}
     else if(sh==5){float a=rnd()*e.dirCone.w,az=rnd()*6.2832,r=tan(a)*sz.y;pos+=vec3(cos(az)*r,0,sin(az)*r);}
+    // #1696: DiskXY — XY平面圆盘(均匀面积采样 r=sqrt(u)*R): 固定位置+半径的出生点
+    else if(sh==6){float a=rnd()*6.2832,r=sqrt(rnd());pos+=vec3(cos(a)*r*sz.x,sin(a)*r*sz.y,0);}
     vec3 dir=e.dirCone.xyz; float cr=e.dirCone.w;
     if(cr>0.0){float t=rnd()*cr,ph=rnd()*6.2832;dir=normalize(dir+vec3(sin(t)*cos(ph),sin(t)*sin(ph),cos(t))*0.5);}
     float sp=e.emitParams.y+(rnd()-0.5)*2.0*e.emitParams.z;

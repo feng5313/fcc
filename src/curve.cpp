@@ -732,6 +732,7 @@ static particles::ParticleSettings parseParticleSettingsFromJson(const json &pj)
     ps.emitPositionMode = pj.value("emitPositionMode", ps.emitPositionMode);
     ps.emitPosX      = pj.value("emitPosX", ps.emitPosX);
     ps.emitPosY      = pj.value("emitPosY", ps.emitPosY);
+    ps.emitRadius    = std::clamp(pj.value("emitRadius", ps.emitRadius), 0.0f, 1.0f); // #1696
     ps.vfxA          = pj.value("vfxA", ps.vfxA);
     ps.vfxB          = pj.value("vfxB", ps.vfxB);
     ps.vfxC          = pj.value("vfxC", ps.vfxC);
@@ -1094,6 +1095,7 @@ static json buildImageJsonObj(
       p["emitPositionMode"] = ps.emitPositionMode;
       p["emitPosX"] = round6(ps.emitPosX);
       p["emitPosY"] = round6(ps.emitPosY);
+      p["emitRadius"] = round6(ps.emitRadius); // #1696
       p["vfxA"] = round6(ps.vfxA); p["vfxB"] = round6(ps.vfxB); p["vfxC"] = round6(ps.vfxC); p["vfxD"] = round6(ps.vfxD); p["vfxE"] = round6(ps.vfxE); p["vfxF"] = round6(ps.vfxF);
       p["glowR"] = round6(ps.glowR); p["glowG"] = round6(ps.glowG); p["glowB"] = round6(ps.glowB);
       p["fwSfxVolume"] = round6(ps.fwSfxVolume);

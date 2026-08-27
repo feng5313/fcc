@@ -189,9 +189,10 @@ enum class EmitterShape : uint32_t {
     Point    = 0, // 点
     Box      = 1, // 长方体
     Sphere   = 2, // 球体
-    Disk     = 3, // 圆盘
+    Disk     = 3, // 圆盘 (XZ平面)
     Line     = 4, // 线段
     Cone     = 5, // 锥体
+    DiskXY   = 6, // #1696: XY平面圆盘 (固定位置+半径: 出生点/飞鸟昆虫活动范围)
 };
 
 struct EmitterConfig {
@@ -263,6 +264,8 @@ struct EmitterConfig {
     bool stardustEnabled = false;
     // 发射位置模式 (与面板 emitPositionMode 同步; 飞鸟物理按此约束飞行范围)
     // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
+    // #1696: 模式4+半径时 shape=DiskXY, sizeX/sizeY=半径px → 出生圆盘/飞鸟昆虫活动范围;
+    //        昆虫(16)同飞鸟把 emitPositionMode 传入 extraParams.x 供CS读取
     int emitPositionMode = 0;
     // #7949: 一次性平移增量 (十字星拖动/位置滑条变化时累加; 上传GPU后清零)
     // GPU物理CS把归属本emitter的已有粒子 pos += shift → 粒子实时跟随而非原地重新发射

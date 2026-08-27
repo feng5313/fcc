@@ -954,7 +954,8 @@ static float s_fwMaxSize = 160.0f; // 弹体数会话上限; 勿从过低起步�
         g.velParams[2] = em.vfxC;
         g.velParams[3] = em.vfxA;
 
-        g.extraParams[0] = (em.type == ParticleType::Bird)
+        g.extraParams[0] = (em.type == ParticleType::Bird ||
+                            em.type == ParticleType::Insect)
                                ? (float)em.emitPositionMode
                                : tp.rotationSpeed;
         g.extraParams[1] = tp.windFactor;

@@ -639,6 +639,18 @@ void main(){
                 boundsExtentB = emitters[emIdB].sizeDir.xyz * 0.5;
             }
         }
+        // #1696: 固定位置+半径 — 飞行活动范围=位置圆盘 (含半径=0的定点小圈)
+        if(emitModeB==4){
+            int emIdB = int(p.extra.y);
+            if(emIdB >= 0 && emIdB < uEmitterWindCount){
+                boundsCenterB = emitters[emIdB].posShape.xyz;
+                vec3 esz = emitters[emIdB].sizeDir.xyz * 0.5;
+                // 半径=0时给最小活动半径, 防目标退化成单点原地打转
+                boundsExtentB = vec3(max(esz.x, 60.0*pxS),
+                                     max(esz.y, 60.0*pxS),
+                                     max(esz.z, 60.0*pxS));
+            }
+        }
         vec3 targetB;
         vec3 flockAnchor = vec3(0.0);
         bool isFlock = (flockB > 0.5);
@@ -854,6 +866,17 @@ void main(){
             if(pos.x < xLo){ pos.x = xLo; vel.x = abs(vel.x); }
             if(pos.x > xHi){ pos.x = xHi; vel.x = -abs(vel.x); }
         }
+        // #1696: 固定位置+半径 — 钳在位置圆盘内 (碰边折返; 半径=0时最小圈兜底)
+        if(emitModeB==4){
+            float yLo = boundsCenterB.y - boundsExtentB.y;
+            float yHi = boundsCenterB.y + boundsExtentB.y;
+            float xLo = boundsCenterB.x - boundsExtentB.x;
+            float xHi = boundsCenterB.x + boundsExtentB.x;
+            if(pos.y < yLo){ pos.y = yLo; vel.y = abs(vel.y); }
+            if(pos.y > yHi){ pos.y = yHi; vel.y = -abs(vel.y); }
+            if(pos.x < xLo){ pos.x = xLo; vel.x = abs(vel.x); }
+            if(pos.x > xHi){ pos.x = xHi; vel.x = -abs(vel.x); }
+        }
         // 逆风侧: 锁定期望前进方向, 最低前飞速度, 禁止掉头
         if(emitModeB==3){
             float minFwd = max(maxSpdB * 0.35, 20.0 * pxS);
@@ -994,6 +1017,21 @@ void main(){
         // 目标用seed+floor(time/period)确定性生成, 3-20秒周期
         vec3 boundsCenter = (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5;
         vec3 boundsExtent = (uBoundsMax.xyz - uBoundsMin.xyz) * 0.4;
+        // #1696: 固定位置模式 — 飞行活动范围=位置+半径圆盘 (半径=0给最小圈)
+        int emitModeI = 0;
+        {
+            int emIdEI = int(p.extra.y);
+            if(emIdEI >= 0 && emIdEI < uEmitterWindCount){
+                emitModeI = int(emitters[emIdEI].extraParams.x + 0.5);
+                if(emitModeI == 4){
+                    boundsCenter = emitters[emIdEI].posShape.xyz;
+                    vec3 esz = emitters[emIdEI].sizeDir.xyz * 0.5;
+                    boundsExtent = vec3(max(esz.x, 40.0),
+                                        max(esz.y, 40.0),
+                                        max(esz.z, 40.0));
+                }
+            }
+        }
         float turnPeriod = 3.0 + fract(seed * 0.371) * 17.0;  // 3-20秒
         float cycleId = floor(time / turnPeriod + seed * 0.01);
         float ts1 = fract(sin(cycleId * 12.9898 + seed * 78.233) * 43758.5453);
@@ -1065,6 +1103,17 @@ void main(){
             float maxSpeedEff = maxSpeed * (1.0 + scatterBoost);
             float spd3D = length(vel);
             if(spd3D > maxSpeedEff){ vel *= maxSpeedEff / spd3D; }
+        }
+
+        // #1696: 固定位置模式 — 钳在位置+半径圆盘内 (软约束: 目标圈已限制,
+        // 此处仅兜底硬钳防wander/zigzag把昆虫带出圈外太远)
+        if(emitModeI == 4){
+            vec2 cLo = boundsCenter.xy - boundsExtent.xy;
+            vec2 cHi = boundsCenter.xy + boundsExtent.xy;
+            if(pos.x < cLo.x){ pos.x = cLo.x; vel.x = abs(vel.x); }
+            if(pos.x > cHi.x){ pos.x = cHi.x; vel.x = -abs(vel.x); }
+            if(pos.y < cLo.y){ pos.y = cLo.y; vel.y = abs(vel.y); }
+            if(pos.y > cHi.y){ pos.y = cHi.y; vel.y = -abs(vel.y); }
         }
 
         // === #1668: 朝向yaw状态机 — 悬停自旋根治 (v5, 经数值仿真定稿) ===
@@ -1963,6 +2012,17 @@ void main(){
             float halfH = uCollision2.x * 0.5;
             oob = (pos.x < -halfW || pos.x > halfW || pos.y < -halfH || pos.y > halfH);
         }
+        // #1696: 固定位置模式 — 飞行活动范围=发射圆盘(CS上方已钳制),
+        // 禁用屏幕bounds回收(圆盘可能大部分在图外, 否则圆盘边缘的鸟被误杀)
+        if(emModeOob==4) oob = false;
+    }
+    // #1696: 昆虫固定位置模式 — 同飞鸟: 圆盘可能延伸图外, 禁用屏幕bounds回收
+    if(type==16u){
+        int emIdOobI = int(p.extra.y);
+        int emModeOobI = 0;
+        if(emIdOobI >= 0 && emIdOobI < uEmitterWindCount)
+            emModeOobI = int(emitters[emIdOobI].extraParams.x + 0.5);
+        if(emModeOobI==4) oob = false;
     }
     if(life<=0.0||oob){
         if(type==13u){

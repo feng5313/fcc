@@ -691,6 +691,18 @@ static void processRawInputImpl() {
           // 桌面壁纸模式：不处理滚轮事件
           if (desktopWallpaperIsActive())
             continue;
+          // #1696: 粒子面板"固定发射位置"十字星图标拖拽中 —
+          // 滚轮调节发射半径(位置+半径=出生圆盘/飞鸟昆虫活动范围),
+          // 消费掉事件禁止同时缩放图片/切图
+          if (particles::g_particleUI &&
+              particles::g_particleUI->isEmitIconDragging()) {
+            bool panelOpen4Wheel = particles::g_particleUI->isPanelOpen();
+            bool lmbDown4Wheel = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            if (panelOpen4Wheel && lmbDown4Wheel && delta != 0) {
+              particles::g_particleUI->emitIconScroll(delta > 0 ? 1 : -1);
+              continue;
+            }
+          }
           // 编辑器模式：滚轮由编辑器自己处理(画布缩放)，跳过全局滚轮切图/缩放
           // 但拖拽曲线进行中时，滚轮用于缩放曲线，需继续处理
           if (editor::isEditorActive() && !g_overlay.isDraggingCurve)

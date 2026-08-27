@@ -54,6 +54,9 @@ struct ParticleSettings {
   int emitPositionMode = 0; // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
   float emitPosX = 0.5f;    // 固定位置X (0.0~1.0)
   float emitPosY = 0.5f;    // 固定位置Y (0.0~1.0)
+  // #1696: 固定位置发射半径 (0~1, 对应图片长/宽中较大者; 0=保持旧行为不扩散)
+  // 位置+半径定义粒子出生点随机圆盘范围(允许图外出生), 飞鸟/昆虫=飞行活动范围
+  float emitRadius = 0.0f;
   // 特效参数 (雨/雪/闪电/体积云雾烟火) — UI按类型显示不同标签
   float vfxA = 0.7f;
   float vfxB = 0.6f;
@@ -206,6 +209,8 @@ public:
   // 指定slot的图标中心屏幕坐标 (面板打开 && 该slot发射位置=固定位置)
   // slot=-1 表示当前编辑slot; 无图标返回false
   bool emitIconScreenPos(int slot, float &x, float &y) const;
+  // #1696: 同上, 并输出该slot半径px (radius * max(图片长,宽)) 供图标画圈
+  bool emitIconScreenPosRad(int slot, float &x, float &y, float &rad) const;
   // 遍历全部slot的图标, 返回命中鼠标(半径内)的slot索引; 无命中返回-1
   // #7949: 多个粒子的十字星同时显示, 点击/拖动时自动切换对应slot
   int emitIconHitAll(float mx, float my) const;
@@ -219,6 +224,11 @@ public:
   bool isEmitIconDragging() const { return emitIconDragging_; }
   // LMB释放/面板关闭时结束拖拽
   void emitIconEndDrag();
+  // #1696: 拖拽十字星图标期间滚轮调节半径 (dir: +1=放大一格, -1=缩小; 0=无)
+  // 面板滑条与图标圆圈同步更新
+  void emitIconScroll(int dir);
+  // #1696: 拖拽中半径是否刚被滚轮修改 (input_handler抑制图片滚轮缩放判定用)
+  bool isEmitIconScrollActive() const { return emitIconScrollActive_; }
 
   // 面板位置（屏幕坐标）— 供 updateWindowHitRegion 使用
   void getPanelRect(float &left, float &top, float &right,
@@ -404,6 +414,7 @@ private:
   int emitPositionMode_ = 0; // 0=全图, 1=顶部, 2=底部, 3=逆风侧, 4=固定位置
   float emitPosX_ = 0.5f;
   float emitPosY_ = 0.5f;
+  float emitRadius_ = 0.0f; // #1696: 固定位置发射半径 0~1 (0=旧点行为)
   float vfxA_ = 0.7f;
   float vfxB_ = 0.6f;
   float vfxC_ = 0.5f;
@@ -486,6 +497,8 @@ private:
   bool wasOpen_ = false;
   // #1682: 固定发射位置图标拖拽状态 (input_handler按下沿置位, 释放沿清除)
   bool emitIconDragging_ = false;
+  // #1696: 图标拖拽中滚轮调节半径激活标志 (emitIconScroll置位, 帧末清除)
+  bool emitIconScrollActive_ = false;
   // 打开后前N帧持续修正位置（AlwaysAutoResize需要2~3帧才收敛到真实尺寸）
   int repositionFrames_ = 0;
   // 跟踪上一帧窗口高度和底部位置（展开/折叠内容时保持底部固定，向上增长）
@@ -525,6 +538,8 @@ private:
   void setupEnvironment(); // 设置环境(风/边界等), 从applyPreset提取
   // 按当前 scope 写回发射器世界坐标/区域 (不重建、不杀粒子)
   void applyEmitterPose(const ParticleSettings &s, EmitterConfig &e) const;
+  // #1696: 全部固定位置slot的最大发射半径(px) — bounds margin扩展用
+  float maxFixedEmitRadiusPx() const;
   void
   syncAllEmitterTransforms(); // 每帧: 图片拖动/缩放后所有slot发射器对齐图片
   void createCustomEmitter(const ParticleSettings &s,

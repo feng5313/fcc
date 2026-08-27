@@ -335,6 +335,13 @@ void ParticleUI::setupEnvironment() {
   // 发射器sizeY可达sh*0.1, 需要boundMaxY > sh*0.5 + sh*0.05 + 安全余量
   float margX = screenW_ * 0.15f;
   float margY = screenH_ * 0.15f;
+  // #1696: 固定位置+半径的出生圆盘可延伸图外 — margin按全部固定位置slot
+  // 的最大半径扩展 (R = radius * max(sw,sh), 位置在图内最多再探出1个R)
+  float maxRad = maxFixedEmitRadiusPx();
+  if (maxRad > 0.0f) {
+    margX += maxRad;
+    margY += maxRad;
+  }
   env.boundMinX = -screenW_ * 0.5f - margX;
   env.boundMaxX = screenW_ * 0.5f + margX;
   env.boundMinY = -screenH_ * 0.5f - margY;
@@ -554,6 +561,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
   emitPositionMode_ = 0;
   emitPosX_ = 0.5f;
   emitPosY_ = 0.5f;
+  emitRadius_ = 0.0f; // #1696: 切换类型全量重置半径
   particleCount_ = 100;
   paramEmitRate_ = 50.0f;
   getDefaultVfx((ParticleType)typeIdx, vfxA_, vfxB_, vfxC_);
@@ -946,22 +954,58 @@ static bool slotEmitPos(int slot, const ParticleSettings *&out) {
   return true;
 }
 
+// #1696: 全部固定位置slot的最大发射半径(px) — 供bounds margin扩展
+// (当前编辑slot用面板实时值, 可能尚未写回imageParticles)
+float ParticleUI::maxFixedEmitRadiusPx() const {
+  float base = (std::max)((float)screenW_, (float)screenH_);
+  float best = 0.0f;
+  // 当前编辑slot的面板实时值
+  if (emitPositionMode_ == 4)
+    best = std::clamp(emitRadius_, 0.0f, 1.0f) * base;
+  // 其他slot的持久化值
+  const auto &vec = g_overlay.imageParticles;
+  auto it = vec.find(g_overlay.currentImage);
+  if (it != vec.end()) {
+    int n = (int)it->second.size();
+    if (currentSlot_ >= 0 && currentSlot_ < n)
+      n = currentSlot_; // currentSlot已用面板值, 跳过持久化副本
+    for (int i = 0; i < n; i++) {
+      const ParticleSettings &s = it->second[i];
+      if (s.active && s.emitPositionMode == 4) {
+        float r = std::clamp(s.emitRadius, 0.0f, 1.0f) * base;
+        if (r > best)
+          best = r;
+      }
+    }
+  }
+  return best;
+}
+
 bool ParticleUI::emitIconScreenPos(int slot, float &x, float &y) const {
+  float radDummy;
+  return emitIconScreenPosRad(slot, x, y, radDummy);
+}
+
+// #1696: 同emitIconScreenPos, 并输出该slot的归一化半径(0~1)供图标画圈
+bool ParticleUI::emitIconScreenPosRad(int slot, float &x, float &y,
+                                      float &rad) const {
   if (!isEmitIconVisible())
     return false;
   // 当前编辑slot: 用面板实时值; 其他slot: 用持久化值
-  float ex, ey;
+  float ex, ey, er;
   if (slot == currentSlot_ || slot == -1) {
     if (emitPositionMode_ != 4)
       return false;
     ex = emitPosX_;
     ey = emitPosY_;
+    er = emitRadius_;
   } else {
     const ParticleSettings *s = nullptr;
     if (!slotEmitPos(slot, s) || s->emitPositionMode != 4)
       return false;
     ex = s->emitPosX;
     ey = s->emitPosY;
+    er = s->emitRadius;
   }
   float l, t, r, b;
   getScopeRect(l, t, r, b);
@@ -970,6 +1014,8 @@ bool ParticleUI::emitIconScreenPos(int slot, float &x, float &y) const {
   // 屏幕坐标: 归一化(0,0)=左上, (1,1)=右下; Y与emitter公式一致
   x = l + ex * (r - l);
   y = t + (1.0f - ey) * (b - t);
+  // 半径px = radius * max(图片长,宽); 与applyEmitterPose一致(scope=屏幕尺寸)
+  rad = std::clamp(er, 0.0f, 1.0f) * (std::max)(r - l, b - t);
   return true;
 }
 
@@ -985,11 +1031,14 @@ int ParticleUI::emitIconHitAll(float mx, float my) const {
   float bestD2 = kHitR * kHitR;
   int best = -1;
   for (int i = 0; i < count; i++) {
-    float ix, iy;
-    if (!emitIconScreenPos(i, ix, iy))
+    float ix, iy, irad;
+    if (!emitIconScreenPosRad(i, ix, iy, irad))
       continue;
+    (void)irad; // #1696追加: 半径圆圈仅视觉显示, 不参与命中
     float dx = mx - ix, dy = my - iy;
     float d2 = dx * dx + dy * dy;
+    // #1696: 交互范围=十字星外切圆(kHitR)内 — 与半径活动圈无关,
+    // 大半径时圆盘内部点击属于图片交互(拖图/选择), 不抢事件
     if (d2 <= bestD2) {
       bestD2 = d2;
       best = i;
@@ -1049,7 +1098,34 @@ void ParticleUI::emitIconDragTo(float mx, float my) {
   }
 }
 
-void ParticleUI::emitIconEndDrag() { emitIconDragging_ = false; }
+void ParticleUI::emitIconEndDrag() {
+  emitIconDragging_ = false;
+  emitIconScrollActive_ = false; // #1696: 结束拖拽复位滚轮调节标志
+}
+
+// #1696: 拖拽十字星期间滚轮调节半径 (dir: +1=放大, -1=缩小)
+// 每格±0.03 (0~1约33格, 精细); 同步面板滑条成员+emitter圆盘(原地更新不重发射)
+void ParticleUI::emitIconScroll(int dir) {
+  if (!emitIconDragging_ || dir == 0)
+    return;
+  emitRadius_ = std::clamp(emitRadius_ + (dir > 0 ? 0.03f : -0.03f), 0.0f,
+                           1.0f);
+  emitIconScrollActive_ = true;
+  if (!emitterIds_.empty() && g_particleSystem) {
+    float er = emitRadius_ * (std::max)(scopeW_, scopeH_);
+    for (int id : emitterIds_) {
+      EmitterConfig &em = g_particleSystem->getEmitter(id);
+      if (er > 0.5f) {
+        em.shape = EmitterShape::DiskXY;
+        em.sizeX = er;
+        em.sizeY = er;
+        em.sizeZ = 40.0f;
+      }
+      // 半径滚到0: shape恢复交由面板滑条路径/重建; 拖拽中保持现有形状即可
+      // (emitRadius=0时新粒子按旧小尺寸圆盘, 与"几乎点发射"语义一致)
+    }
+  }
+}
 
 void ParticleUI::updateAndRender(float dt) {
   // 延迟GPU操作: 在GL context内执行killAllParticles
@@ -1177,6 +1253,12 @@ void ParticleUI::updateAndRender(float dt) {
   {
     float margX2 = screenW_ * 0.15f;
     float margY2 = screenH_ * 0.15f;
+    // #1696: 固定位置+半径出生圆盘可延伸图外 — margin按最大半径扩展
+    float maxRad2 = maxFixedEmitRadiusPx();
+    if (maxRad2 > 0.0f) {
+      margX2 += maxRad2;
+      margY2 += maxRad2;
+    }
     env.boundMinX = -screenW_ * 0.5f - margX2;
     env.boundMaxX = screenW_ * 0.5f + margX2;
     env.boundMinY = -screenH_ * 0.5f - margY2;
@@ -2032,11 +2114,14 @@ void ParticleUI::renderUI() {
                                         &emitPosX_, 0.0f, 1.0f, "%.3f");
         bool posYChanged = pSliderFloat(TI(u8"位置Y", "##emitpy").c_str(),
                                         &emitPosY_, 0.0f, 1.0f, "%.3f");
+        // #1696: 半径滑动条 (0~1, 对应图片长/宽中较大者; 0=点发射)
+        bool radiusChanged = pSliderFloat(
+            TI(u8"半径", "##emitr").c_str(), &emitRadius_, 0.0f, 1.0f, "%.3f");
         // 滑条值变化时, 原地更新emitter位置 (与createCustomEmitter中case
         // 4公式一致) 不重建emitter以避免粒子重置;
         // scopeW_/scopeH_/scopeOffX_/scopeOffY_已由setupEnvironment设置
-        if ((posXChanged || posYChanged) && !emitterIds_.empty() &&
-            g_particleSystem) {
+        if ((posXChanged || posYChanged || radiusChanged) &&
+            !emitterIds_.empty() && g_particleSystem) {
           for (int id : emitterIds_) {
             EmitterConfig &em = g_particleSystem->getEmitter(id);
             // #1682: Y轴修正 — 与applyEmitterPose case4一致, 世界Y+向上
@@ -2047,6 +2132,15 @@ void ParticleUI::renderUI() {
             em.shiftY += ny - em.posY;
             em.posX = nx;
             em.posY = ny;
+            // #1696: 半径变化原地更新发射圆盘 (粒子继续存活, 新粒子按新半径出生)
+            float er = std::clamp(emitRadius_, 0.0f, 1.0f) *
+                       (std::max)(scopeW_, scopeH_);
+            if (er > 0.5f) {
+              em.shape = EmitterShape::DiskXY;
+              em.sizeX = er;
+              em.sizeY = er;
+              em.sizeZ = 40.0f;
+            }
           }
         }
       }
@@ -2968,20 +3062,23 @@ void ParticleUI::renderUI() {
     int hoverSlot = emitIconHitAll(ImGui::GetIO().MousePos.x,
                                    ImGui::GetIO().MousePos.y);
     for (int si = 0; si < count; si++) {
-      float ix, iy;
-      if (!emitIconScreenPos(si, ix, iy))
+      float ix, iy, irad;
+      if (!emitIconScreenPosRad(si, ix, iy, irad))
         continue;
       const bool isCur = (si == currentSlot_);
-      // #7949: 当前slot高亮蓝; 其他slot淡色(半透明+略小)
-      const float arm = isCur ? 12.0f : 9.0f;
-      const float diag = isCur ? 5.0f : 4.0f;
-      ImU32 col = isCur ? ImGui::GetColorU32(ImVec4(0.30f, 0.72f, 1.00f, 0.95f))
-                        : ImGui::GetColorU32(ImVec4(0.55f, 0.80f, 1.00f, 0.55f));
-      ImU32 colBg = ImGui::GetColorU32(ImVec4(0.00f, 0.00f, 0.00f, 0.45f));
-      // 拖拽中: 白色高亮 (仅当前slot可拖拽)
-      if (emitIconDragging_ && isCur)
-        col = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-      const float k = 0.70710678f; // cos45°
+      const float arm = 12.0f;
+      // #1696追加: 十字星统一橙色黑边 — 选中/非选中不变色,
+      // 只在鼠标交互(hover/拖拽)时变白色
+      ImU32 col = ImGui::GetColorU32(ImVec4(1.00f, 0.55f, 0.10f, 0.95f)); // 橙
+      ImU32 colBg = ImGui::GetColorU32(ImVec4(0.00f, 0.00f, 0.00f, 0.85f)); // 黑边
+      if ((si == hoverSlot) || (emitIconDragging_ && isCur))
+        col = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f)); // 交互中白
+      // #1696: 半径圆圈 — 半透明橙色, 只在粒子选中(当前slot)时显示
+      if (irad > 2.0f && isCur) {
+        ImU32 colC = ImGui::GetColorU32(ImVec4(1.00f, 0.55f, 0.10f, 0.45f));
+        dl->AddCircle(ImVec2(ix, iy), irad, colC, 48, 2.0f);
+      }
+      // 只要一个十字 (去除中间45°小x和中心圆点)
       // 背景描边(黑) + 主色线, 保证任意底图可见
       auto line = [&](float x1, float y1, float x2, float y2) {
         dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), colBg, 5.0f);
@@ -2989,14 +3086,10 @@ void ParticleUI::renderUI() {
       };
       line(ix - arm, iy, ix + arm, iy);                   // 横臂
       line(ix, iy - arm, ix, iy + arm);                   // 竖臂
-      line(ix - diag * k, iy - diag * k, ix + diag * k, iy + diag * k);   // 45°短射线
-      line(ix - diag * k, iy + diag * k, ix + diag * k, iy - diag * k);
-      // 中心圆点
-      dl->AddCircleFilled(ImVec2(ix, iy), 3.0f, colBg);
-      dl->AddCircleFilled(ImVec2(ix, iy), 2.0f, col);
-      // 悬停/拖拽提示光圈
+      // 悬停/拖拽提示光圈 (小半径无圆圈时的辅助反馈)
       if (si == hoverSlot || (emitIconDragging_ && isCur)) {
-        dl->AddCircle(ImVec2(ix, iy), 16.0f, col, 24, 1.5f);
+        if (irad <= 16.0f) // 有大半径圈时不重复画小光圈
+          dl->AddCircle(ImVec2(ix, iy), 16.0f, col, 24, 1.5f);
         hasHover = true;
         hovX = ix;
         hovY = iy;
@@ -3066,6 +3159,8 @@ bool initParticleUI(int screenW, int screenH) {
           cp.settings.emitPositionMode = p.value("emitPositionMode", 0);
           cp.settings.emitPosX = p.value("emitPosX", 0.5f);
           cp.settings.emitPosY = p.value("emitPosY", 0.5f);
+          cp.settings.emitRadius =
+              std::clamp(p.value("emitRadius", 0.0f), 0.0f, 1.0f); // #1696
           presets.push_back(cp);
         }
         g_particleUI->setCustomPresets(presets);
@@ -3107,6 +3202,7 @@ ParticleSettings ParticleUI::getSettings() const {
   s.emitPositionMode = emitPositionMode_;
   s.emitPosX = emitPosX_;
   s.emitPosY = emitPosY_;
+  s.emitRadius = emitRadius_; // #1696
   s.vfxA = vfxA_;
   s.vfxB = vfxB_;
   s.vfxC = vfxC_;
@@ -3172,6 +3268,7 @@ void ParticleUI::setMembersFromSettings(const ParticleSettings &s) {
   emitPositionMode_ = s.emitPositionMode;
   emitPosX_ = s.emitPosX;
   emitPosY_ = s.emitPosY;
+  emitRadius_ = std::clamp(s.emitRadius, 0.0f, 1.0f); // #1696
   vfxA_ = s.vfxA;
   vfxB_ = s.vfxB;
   vfxC_ = s.vfxC;
@@ -3391,7 +3488,15 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     e.posY = oy + (s.emitPosY - 0.5f) * sh;
     e.posZ = 0;
     int st = s.selectedType;
-    if (st == (int)ParticleType::Fire) {
+    // #1696: 半径>0 → 出生圆盘/飞鸟昆虫活动范围 = 位置+半径 (允许图外)
+    // 半径归一化0~1对应图片长/宽中较大者: R = radius * max(sw, sh)
+    float emitR = std::clamp(s.emitRadius, 0.0f, 1.0f) * (std::max)(sw, sh);
+    if (emitR > 0.5f) {
+      e.shape = EmitterShape::DiskXY;
+      e.sizeX = emitR;
+      e.sizeY = emitR;
+      e.sizeZ = 40.0f;
+    } else if (st == (int)ParticleType::Fire) {
       float wf = std::clamp(s.paramWindFactor, 0.0f, 1.0f);
       float sep = 4.0f * (1.0f + 2.0f * wf); // 0→4, 1→12
       e.sizeX = sep;
@@ -3691,7 +3796,9 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         e.lifeOverride =
             std::min(e.lifeOverride > 0 ? e.lifeOverride : 0.50f, 0.85f);
         // 全图发射勿把域压成 6px 点; 仅固定点模式才收窄
-        if (s.emitPositionMode == 4) {
+        // #1696: 固定点+半径>0 → 域=半径圆盘, 不再收窄
+        if (s.emitPositionMode == 4 &&
+            std::clamp(s.emitRadius, 0.0f, 1.0f) <= 0.0f) {
           e.sizeX = std::min(e.sizeX, 6.0f);
           e.sizeY = std::min(e.sizeY, 6.0f);
         }
@@ -3778,6 +3885,10 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     int st = selType;
     if (st == 15) {
       // 全图水波: 无需发射形状
+    } else if (s.emitPositionMode == 4 &&
+               std::clamp(s.emitRadius, 0.0f, 1.0f) > 0.0f) {
+      // #1696: 固定位置+半径 — 保持 applyEmitterPose 已设置的 DiskXY 出生圆盘
+      // (paramMeshIdx"模型/形状"滑条在固定位置模式不适用, 避免覆盖半径语义)
     } else if (s.paramMeshIdx == 0)
       e.shape = EmitterShape::Box;
     else if (s.paramMeshIdx == 1)
