@@ -17,7 +17,9 @@ enum class ObjectKind : int {
   Cloth = 4,    // 布料（默认）— 无天空时参与障碍 mask
   Ornament = 5, // 挂饰 — 无天空时参与障碍 mask
   Face = 6,     // 人脸 — 无天空时参与障碍 mask
-  Count = 7
+  Forest = 7,   // 树林 — 深绿线框; 并集 → 摇摆 mask (纯GPU风吹摆动 #1694)
+  Grass = 8,    // 草地 — 浅绿线框; 并集 → 摇摆 mask (纯GPU风吹摆动 #1694)
+  Count = 9
 };
 
 inline constexpr ObjectKind kDefaultObjectKind = ObjectKind::Cloth;
@@ -32,6 +34,8 @@ inline const char* objectKindKey(ObjectKind k) {
   case ObjectKind::Cloth:    return "物体属性-布料";
   case ObjectKind::Ornament: return "物体属性-挂饰";
   case ObjectKind::Face:     return "物体属性-人脸";
+  case ObjectKind::Forest:   return "物体属性-树林";
+  case ObjectKind::Grass:    return "物体属性-草地";
   default:                  return "物体属性-布料";
   }
 }
@@ -40,12 +44,14 @@ inline const char* objectKindKey(ObjectKind k) {
 inline ImU32 objectKindColor(ObjectKind k, int alpha = 255) {
   switch (k) {
   case ObjectKind::Ground:   return IM_COL32(141, 110,  99, alpha); // 棕褐 — 土地
-  case ObjectKind::Water:    return IM_COL32( 76, 175,  80, alpha); // 绿 — 水面
+  case ObjectKind::Water:    return IM_COL32(  0, 150, 136, alpha); // 蓝绿(teal) — 水面
   case ObjectKind::Sky:      return IM_COL32(126,  87, 194, alpha); // 蓝紫 — 天空
   case ObjectKind::Prop:     return IM_COL32(158, 158, 158, alpha); // 灰 — 静物
   case ObjectKind::Cloth:    return IM_COL32( 33, 150, 243, alpha); // 蓝 — 布料
   case ObjectKind::Ornament: return IM_COL32(255, 167,  38, alpha); // 金橙 — 挂饰
   case ObjectKind::Face:     return IM_COL32(255, 138, 101, alpha); // 肤色 — 人脸
+  case ObjectKind::Forest:   return IM_COL32( 27,  94,  32, alpha); // 深绿 — 树林
+  case ObjectKind::Grass:    return IM_COL32(139, 195,  74, alpha); // 浅绿 — 草地
   default:                  return objectKindColor(kDefaultObjectKind, alpha);
   }
 }

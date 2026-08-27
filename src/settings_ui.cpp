@@ -4031,6 +4031,8 @@ void renderCurvePhysicsWindow() {
         ObjectKind::Prop,
         ObjectKind::Ornament,
         ObjectKind::Face,
+        ObjectKind::Forest,
+        ObjectKind::Grass,
     };
     static_assert((int)(sizeof(kKindOrder) / sizeof(kKindOrder[0])) ==
                       (int)ObjectKind::Count,
@@ -4047,6 +4049,8 @@ void renderCurvePhysicsWindow() {
         _(objectKindKey(kKindOrder[4])),
         _(objectKindKey(kKindOrder[5])),
         _(objectKindKey(kKindOrder[6])),
+        _(objectKindKey(kKindOrder[7])),
+        _(objectKindKey(kKindOrder[8])),
     };
     {
       ImVec4 swatch = ImGui::ColorConvertU32ToFloat4(

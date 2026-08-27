@@ -126,6 +126,12 @@ bool hasGroundSurfaceCurves();
 bool hasSkySurfaceCurves();
 /// 是否存在可用于障碍 mask 的「布料/静物/人脸/挂饰」线框
 bool hasObstacleCurves();
+/// 是否存在可用于风吹摆动的「树林/草地」线框 (#1694)
+bool hasWindSwayCurves();
+/// 是否存在「树林」线框 (#1694: Forest mask prebake)
+bool hasForestSwayCurves();
+/// 是否存在「草地」线框 (#1694: Grass mask prebake)
+bool hasGrassSwayCurves();
 
 // ============================================================================
 // PhysicsParams: 本图专用物理参数 (覆盖全局默认值)

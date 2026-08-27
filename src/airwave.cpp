@@ -655,6 +655,7 @@ void frameUpdateAirwave() {
     bool hasCurves = false;
     bool hasRipple = false;
     bool hasParticleWindConsumer = false;
+    bool hasSwayConsumer = false;   // #1694: 树林/草地摆动消费声浪(阵风)
     bool skipByNoFx = false;
     if (!isVideoMode && !isMusicMode && !g_config.airwavePanelOpen) {
         hasCurves = hasSoftbodyCurves(g_overlay.currentCurves());
@@ -662,7 +663,9 @@ void frameUpdateAirwave() {
         hasParticleWindConsumer =
             (particles::g_particleSystem &&
              particles::g_particleSystem->hasExternalWindConsumers());
-        if (!hasCurves && !hasRipple && !hasParticleWindConsumer)
+        hasSwayConsumer = hasWindSwayCurves();
+        if (!hasCurves && !hasRipple && !hasParticleWindConsumer &&
+            !hasSwayConsumer)
             skipByNoFx = true;
     }
 

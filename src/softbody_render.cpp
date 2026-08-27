@@ -1026,10 +1026,12 @@ void updateSoftBody(float dt) {
         (particles::g_particleSystem &&
          particles::g_particleSystem->hasExternalWindConsumers());
   }
+  // #1694: 树林/草地摆动也是微风消费者 (dx11sway 采样 getBreezeForce)
+  bool windHasSway = hasWindSwayCurves();
 
   if (s_windRuntimeEnabled &&
-      (windHasCurves || windHasParticles) &&
-      (g_softbody.active || windHasParticles)) {
+      (windHasCurves || windHasParticles || windHasSway) &&
+      (g_softbody.active || windHasParticles || windHasSway)) {
     double curTimeWind = platformGetTime();
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
       float magnitude = (g_config.windForceMin +
@@ -1958,6 +1960,8 @@ const char *objectKindEn(ObjectKind k) {
   case ObjectKind::Cloth: return "Cloth";
   case ObjectKind::Ornament: return "Ornament";
   case ObjectKind::Face: return "Face";
+  case ObjectKind::Forest: return "Forest";
+  case ObjectKind::Grass: return "Grass";
   default: return "?";
   }
 }
