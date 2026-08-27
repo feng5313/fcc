@@ -595,7 +595,9 @@ static void pendulumStep(float ampSafe, float gustAmp, float kickImpulse) {
         float breath = 0.28f * sinf((float)s_phase * 0.7f + sd * 3.1f)
                      + 0.27f * sinf((float)s_phase * 1.31f + sd * 7.7f);
         float drive = sinf((float)s_phase * om0 * 0.85f + sd * 17.0f) + breath;
-        float F = ampSafe * 12.0f * drive * waveMod * (1.0f + gustAmp * 0.8f);
+        // ★#8100 力幅x5: 12→60 (风主"摆动微弱几乎看不出来, 幅度x5");
+        //   超界由 θ硬限幅±1.6(数值稳定) + 位移ornAmax软限幅(视觉边界)兜底
+        float F = ampSafe * 60.0f * drive * waveMod * (1.0f + gustAmp * 0.8f);
         // 冲量注入(事件帧一次性): Δω=速度突变 → 位移经二阶积分平滑展开
         if (kickImpulse != 0.0f) s_pendOmega[i] += kickImpulse;
         // 半隐式欧拉(能量稳定): ω先更新, θ用新ω
@@ -1011,10 +1013,13 @@ void frame(const Params& p) {
     cb.r3[1] = p.windTurb;                // turbAmp
     cb.r3[2] = s_gustSmooth;              // gustAmp
     cb.r3[3] = (float)((int)s_detect.frames.size());  // ornCount
-    cb.r4[0] = p.chainBend * ampSafe;     // 满风最大位移 (UV)
-    cb.r4[1] = p.pendantBend * ampSafe;
-    cb.r4[2] = p.pendulumBend * ampSafe;
-    cb.r5[0] = p.tasselBend * ampSafe;    // 吊穗 (#8025)
+    // ★#8100 裸bend(不预乘ampSafe): 位移=θ·bend, θ已含风强(F∝ampSafe) —
+    //   否则θ∝ampSafe再乘windAmp=ampSafe²双衰减(v9.5旧疾物理版复现,
+    //   弱风幅度只剩36% = "摆动微弱几乎看不出来"主因之一)
+    cb.r4[0] = p.chainBend;
+    cb.r4[1] = p.pendantBend;
+    cb.r4[2] = p.pendulumBend;
+    cb.r5[0] = p.tasselBend;              // 吊穗 (#8025)
     cb.r7[0] = 0.22f;                     // waveLen: 大范围波浪波长(UV)
     cb.r7[1] = 0.30f;                     // waveSpd: 波浪相速(1/s)
 
@@ -1065,8 +1070,8 @@ void frame(const Params& p) {
                 // ★#8099 探针直读CPU单摆积分态θ(与shader r7.z严格同源)
                 float combP = (i < kMaxOrnaments) ? s_pendTheta[i] : 0.0f;
                 float axX = (cb.r2[2] >= 0.0f) ? 1.0f : -1.0f;
-                // shader底端位移=θ·bendAmp, bendAmp=bend·windAmp(CPU预乘)
-                float duvTip = axX * combP * bendArr[ty] * cb.r3[0];
+                // shader底端位移=θ·bendAmp(裸bend, θ已含风强 #8100)
+                float duvTip = axX * combP * bendArr[ty];
                 // ★#8090 镜像shader软限幅(挖孔边界): y=x/(1+|x|/L),
                 //   L=0.9·3.33σ_layer/res — 探针与PS位移同口径
                 {
