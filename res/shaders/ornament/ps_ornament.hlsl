@@ -159,6 +159,30 @@ float ornDispScalarX(float2 iuv, float4 o0) {
     return dxs;
 }
 
+// ============================================================================
+// ★#8058 v5.4 果冻模式: 本体横向"拖尾渐弱"(jelly) + 底缘竖直牵拉(dy)
+//   病根: 本体刚体整块平移 → 轮廓对面静止背景=必然硬切, 5px外带吸不掉26px
+//   阶跃! 果冻化让拖尾侧列位移按横向位置渐弱(轮廓熔延出去),
+//   外带只需吸收已减半的落差 → 拉伸侧无切; dy 对角牵拉消除底角切断感.
+// ============================================================================
+float2 ornDispJelly(float2 iuv, float4 o0, float4 o1) {
+    float dxRow = ornDispScalarX(iuv, o0);
+    if (abs(dxRow) < 1e-6) return float2(0, 0);
+    float bbW = max(o1.z - o1.x, 1e-4);
+    // 拖尾侧归一位置: 向右甩→左缘是拖尾(tN≈0), 反之右缘
+    float tN = saturate((iuv.x - o1.x) / bbW);
+    float trail = (dxRow >= 0.0f) ? tN : (1.0f - tN);
+    // 前半段(0~35%)刚体保持, 后段平滑衰减到58% — 形状熔延但主形仍在
+    float jelly = 1.0f - 0.42f * pow(saturate((trail - 0.35f) / 0.65f), 1.5f);
+    float dx = dxRow * jelly;
+    // x/y 同担: 贴底缘±wV 内竖直微牵拉(≤2px级, 对角熔接防角切; #8032 的
+    // "禁纵向伸缩"针对摆动主体伸缩, 此处为边界像素混融微量, 幅度差一个量级)
+    const float wVe = 5.0f / max(imageDisp.y, 64.0f);
+    float tb = 1.0f - saturate(abs(iuv.y - o1.w) / wVe);
+    float dy = -tb * abs(dx) * 0.22f;      // 负=向上回收(贴底对角拉)
+    return float2(dx, dy);
+}
+
 float4 main(PS_IN i) : SV_Target {
     float4 plain = sceneTex.Sample(samp, i.uv);
     float2 iuv = pixelToImageUV(i.pos.xy);
@@ -188,10 +212,11 @@ float4 main(PS_IN i) : SV_Target {
         if (area < coreArea) { coreArea = area; coreK = k; }
     }
     if (coreK >= 0) {
-        // 本体: 全额位移 (#8038 的柔边灰度们已并入 mask 判定, 位移连续性
-        // 由接下来仅剩 5px 的窄带衔接 — 摆动瞬间本体 cohesive, 外带被卷吸)
-        float dxs = ornDispScalarX(iuv, ornBuf0[coreK]);
-        float2 iuv2 = iuv + float2(dxs, 0.0);
+        // 本体: 果冻模式(#8058) — 拖尾侧横向渐弱 + 底缘 y 向微牵拉,
+        // 轮廓熔延消除对静止背景的硬切; 外带衔接值连续(quintic≈1起步)
+        float4 o1c = ornBuf1[coreK];
+        float2 dxy = ornDispJelly(iuv, ornBuf0[coreK], o1c);
+        float2 iuv2 = iuv + dxy;
         if (any(iuv2 < 0.0) || any(iuv2 > 1.0)) return plain;
         return sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
     }

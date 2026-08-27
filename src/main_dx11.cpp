@@ -5766,12 +5766,12 @@ int main(int argc, char **argv) {
               op.windAmp = tanhf(0.25f * flen);   // 0~1 力度归一
             }
           } else {
-            // #1697 v3 常在化+方向修正(同 sway v5 逻辑): 无外力时基础呼吸摆动.
-            // 方向必须向下(+v): 挂饰悬点在顶部, 位移向下=离开悬点摆动
-            // (v2 默认向上把像素推过悬点 → 被层边界保护吞掉=视觉不动!)
+            // #8059: 无微风/声浪/惯性时挂饰应基本静止(挂饰≠树草, 悬垂物
+            // 无风即静)! 仅留0.03级微颤防死板. (#1697独有裁决;
+            // sway 的 kSwayMinAmp=0.35 底线属#1694, 独立保留互不影响)
             op.windDirX = 0.0f;
             op.windDirY = 1.0f;
-            op.windAmp = 0.55f;
+            op.windAmp = 0.03f;
           }
           if (effTurb > 2.0f) effTurb = 2.0f;
           op.windTurb = effTurb;
