@@ -2633,13 +2633,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    fragColor=vec4(body*a,a);
    return;
   }
-  // #1699 雪雹陨实体 mesh: 雪flake×4 / 冰雹×2 / 陨石×4 (各变体贴图槽位82+hv)
-  if(vType==8u){
-   int hv=clamp(vTexIdx-82,0,9);
+   // #1699 雪雹陨实体 mesh: 雪flake×4 / 冰雹×2 / 陨石×4 (各变体贴图槽位82+hv)
+   if(vType==8u){
+    int hv=clamp(vTexIdx-82,0,9);
    int boltSlot=82+hv;
   if(boltSlot>=0&&boltSlot<uAtlasCount){
    vec4 ba=uAtlasUVs[boltSlot];
-   vec2 uvi=clamp(vUV,0.04,0.96);
+    vec2 uvi=clamp(vUV,(hv<=3)?0.0015:0.04,(hv<=3)?0.9985:0.96); // flake贴图满幅采样(六芒星臂贴边)
    uv=mix(ba.xy,ba.zw,uvi);
   }
   vec4 tc=texture(uTextureAtlas,uv);
@@ -2650,37 +2650,44 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   float NdL=clamp(vLight,0.0,1.0);
   vec3 col;
   float a;
-  if(hv<=5){
-   // === 雪/冰雹家族: 冰晶透感+菲涅尔高光 (原版冰模型扩展) ===
-   float aniso=pow(1.0-NdV, mix(1.8, 0.45, clarity/1.5));
-   float trans=mix(0.15, 0.72, clarity/1.5)*aniso;
-   float spec=pow(NdL, mix(6.0, 64.0, facet/1.5))*(0.20+1.4*facet);
-   float faceBand=abs(dot(normalize(vLocalPos+1e-4), vec3(0.577)));
-   float facetBand=pow(faceBand, mix(0.8, 6.0, facet/1.5));
-   float crack=pow(1.0-faceBand, mix(1.2, 4.0, irreg/1.5))*irreg*0.40;
-   vec3 iceBody;
    if(hv<=3){
-    iceBody=vec3(0.90,0.94,1.00);                       // 雪flake: 冷白柔亮
-    iceBody=mix(iceBody, tc.rgb, 0.62);                 // 贴图质感主导
-   } else {
-    iceBody=vec3(0.72,0.84,0.95);
+    // === #1699R1 雪flake billboard: 六芒星贴图直采 (alpha=形状, RGB=冰晶) ===
+    // 贴图slots82-85程序化六芒星(透明底), VS quad四角UV[0,1]²直采; 恒面向相机
+    float lit=mix(0.62, 1.0, NdL);
+    col=tc.rgb*(0.42+0.68*lit);
+    // 冰晶锐高光: 臂面镜面闪点
+    col+=vec3(0.93,0.97,1.0)*pow(NdL,18.0)*0.28*(0.4+0.6*tc.a);
+    // 幻晶雪(hv3): 紫青呼吸自发光 (贴图RGB已带极光渐变, 此处增强脉动)
+    if(hv==3){
+     float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
+     col+=tc.rgb*vec3(1.05,0.72,1.30)*pulse*0.85;
+    }
+    a=clamp(tc.a*vColor.a*endFade*atmosW,0.0,1.0);
+    a=min(a*1.04+0.04,1.0);                            // 冰晶存在感微增
+   } else if(hv<=5){
+    // === 冰雹家族(hv4/5): 冰晶透感+菲涅尔高光 (原版冰模型) ===
+    float aniso=pow(1.0-NdV, mix(1.8, 0.45, clarity/1.5));
+    float trans=mix(0.15, 0.72, clarity/1.5)*aniso;
+    float spec=pow(NdL, mix(6.0, 64.0, facet/1.5))*(0.20+1.4*facet);
+    float faceBand=abs(dot(normalize(vLocalPos+1e-4), vec3(0.577)));
+    float facetBand=pow(faceBand, mix(0.8, 6.0, facet/1.5));
+    float crack=pow(1.0-faceBand, mix(1.2, 4.0, irreg/1.5))*irreg*0.40;
+    vec3 iceBody=vec3(0.72,0.84,0.95);
     if(hv==5) iceBody=mix(vec3(0.80,0.76,0.98), tc.rgb, 0.5); // 辉光雹: 紫冰
     else      iceBody=mix(iceBody, tc.rgb, 0.35);
-   }
    float lit=mix(0.35, 0.95, NdL);
    col=iceBody*(lit*0.55+0.25+0.35*facetBand);
    col+=iceBody*trans*1.1;
    col+=vec3(0.92,0.97,1.0)*spec;
    col=mix(col, col*vec3(0.70,0.78,0.92), crack);
-   // 幻晶雪(hv3)/辉光雹(hv5): 内芯呼吸辉光 (自发光玄幻语义)
-   if(hv==3 || hv==5){
-    float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
-    vec3 fant=(hv==3)?vec3(0.58,0.42,1.00):vec3(0.72,0.48,0.96);
-    float inner=pow(1.0-NdV,1.4)*0.55+pow(faceBand,3.0)*0.30;
-    col+=fant*inner*pulse*(0.85+0.5*vGlow);
-   }
-   a=clamp(vColor.a*endFade*(0.78+0.18*(1.0-trans*0.5))*atmosW,0.0,1.0);
-   if(hv<=3) a=min(a+0.12,1.0);                         // 雪flake亮片保持存在感
+    // 辉光雹(hv5): 内芯呼吸辉光 (自发光玄幻语义; hv3已移flake billboard分支)
+    if(hv==5){
+     float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
+     vec3 fant=vec3(0.72,0.48,0.96);
+     float inner=pow(1.0-NdV,1.4)*0.55+pow(faceBand,3.0)*0.30;
+     col+=fant*inner*pulse*(0.85+0.5*vGlow);
+    }
+    a=clamp(vColor.a*endFade*(0.78+0.18*(1.0-trans*0.5))*atmosW,0.0,1.0);
   } else {
    // === 陨石家族(hv6-9): 岩壳贴图自发光 + 灼热边缘辉光 ===
    float litM=mix(0.22, 0.66, NdL);

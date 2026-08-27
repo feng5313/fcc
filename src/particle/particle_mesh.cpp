@@ -453,8 +453,9 @@ ParticleMesh generateHailMesh(float radius, int subdiv, int seed) {
 // ============================================================================
 // 雪雹陨封闭体mesh (#1699任务二1) — 十变体共享同一球面网格拓扑
 // rings=14 segs=28 → 每变体恒定 435顶点/784三角 (合并后VS按 texIdxF-82 偏移寻址)
-// 家族造型:
-//   v0-3 雪flake: 六辐薄板 (臂长角向调制+薄z壳, 双半球自然闭合)
+// 家族造型 (#1699R1):
+//   v0-3 雪flake: billboard化(VS quad+六芒星贴图), mesh顶点不读 — 复用冰雹球占位
+//        (十变体等拓扑约束下仅作顶点填充, 删除废弃的六辐薄盘造型代码)
 //   v4-5 冰雹: 软法线不规则冰砾 (原generateHailMesh同参数化)
 //   v6-9 陨石: 深沟壑岩壳 + 椭球拉长变形
 // ============================================================================
@@ -466,15 +467,10 @@ ParticleMesh generateSnowBoltBodyMesh(int variant, uint32_t seed) {
     ptex::PerlinNoise3D perlin3(seed + variant * 53 + 197);
     const int rings = 14;
     const int segs = 28;
-    const float PI = 3.14159265f, TAU = 6.2831853f;
+    const float TAU = 6.2831853f;
+    const float PI = 3.14159265f;
     const float radius = 0.42f;
 
-    auto fold60 = [&](float ang) -> float {
-        float a = fmodf(ang, TAU); if (a < 0) a += TAU;
-        a = fmodf(a, PI / 3.0f);
-        if (a > PI / 6.0f) a = PI / 3.0f - a;
-        return a;                                   // [0, π/6], 六辐脊=0
-    };
     auto clampF01 = [](float x) { return x < 0.f ? 0.f : (x > 1.f ? 1.f : x); };
     auto smoothF = [&](float x) { x = clampF01(x); return x * x * (3.f - 2.f * x); };
 
@@ -488,23 +484,10 @@ ParticleMesh generateSnowBoltBodyMesh(int variant, uint32_t seed) {
             float ct = cosf(theta), st = sinf(theta);
             float nx = sp * ct, ny = cp, nz = sp * st;
             MeshVertex v;
-            const int fam = (variant <= 3) ? 0 : (variant <= 5) ? 1 : 2;
-            if (fam == 0) {
-                // ---- 雪flake: 六辐薄盘 (盘面=XZ, 厚度=Y) ----
-                float a6 = fold60(theta);
-                float spoke = clampF01(1.0f - a6 * 3.8197f);     // (2/π/6归一) 主辐尖峰
-                // 二级小齿: 角向高频微扰 (保持角向连续)
-                float tooth = 0.06f * sinf(theta * 18.0f + perlin.noise(nx, ny, nz) * 4.0f);
-                float armLen = 0.34f + 0.62f * powf(spoke, 0.55f) + tooth
-                             + 0.05f * perlin2.noise(ct * 3.0f, st * 3.0f, ny);
-                float rho = sp;                                  // 离心距 0..1
-                float taper = sqrtf(std::max(0.0f, 1.0f - rho * rho * 0.22f));
-                float rr = radius * std::min(armLen, 0.99f) * taper;
-                v.x = rr * ct; v.z = rr * st;
-                v.y = cp * radius * 0.075f;                      // 薄壳厚度
-                v.u = 0.02f + 0.96f * ((float)i / (float)segs);
-                v.v = 0.02f + 0.96f * ((float)j / (float)rings);
-            } else if (fam == 1) {
+            v.u = 0.02f + 0.96f * ((float)i / (float)segs);
+            v.v = 0.02f + 0.96f * ((float)j / (float)rings);
+            const int fam = (variant <= 5) ? 1 : 2;      // flake复用冰雹占位(顶点不读)
+            if (fam == 1) {
                 // ---- 冰雹: 与原generateHailMesh同参数化的软面冰砾 ----
                 float n1 = perlin.noise(nx * 2.0f, ny * 2.0f, nz * 2.0f);
                 float n2 = perlin2.noise(nx * 4.5f, ny * 4.5f, nz * 4.5f);
@@ -513,8 +496,6 @@ ParticleMesh generateSnowBoltBodyMesh(int variant, uint32_t seed) {
                 float sy = 0.94f + n2 * 0.05f;
                 float sz = 1.0f - n1 * 0.04f;
                 v.x = r * nx * sx; v.y = r * ny * sy; v.z = r * nz * sz;
-                v.u = 0.02f + 0.96f * ((float)i / (float)segs);
-                v.v = 0.02f + 0.96f * ((float)j / (float)rings);
             } else {
                 // ---- 陨石: 深沟壑致密岩壳, 轻椭球化 (方向随seed各异) ----
                 float n1 = perlin.noise(nx * 2.3f, ny * 2.3f, nz * 2.3f);

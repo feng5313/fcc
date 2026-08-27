@@ -1049,46 +1049,77 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
             float a6 = fold60(ang);
 
             float Rv, Gv, Bv;
+            float flakeA = 1.0f;                 // #1699R1: flake六芒星形状alpha(其余=1)
             if (variant <= 3) {
-                // ===== 雪 flake 家族: 高亮冷白晶面 =====
-                float frost = clamp01(n2 * 0.35f + (1.0f - turb) * 0.30f);
-                float hl = clamp01(0.62f + 0.28f * n1 + 0.16f * frost);
-                Rv = clamp01(0.80f + hl * 0.18f);
-                Gv = clamp01(0.88f + hl * 0.11f);
-                Bv = clamp01(0.97f + hl * 0.03f - 0.04f);
-                if (variant == 0) { // 粉雪: 细颗粒柔白 (低频鼓包磨砂)
-                    float grain = clamp01(perlin3.noise(u * 22.0f, vv * 22.0f) * 0.5f + 0.5f);
-                    float pk = powf(grain, 3.0f) * 0.30f;
-                    Rv += pk * 0.55f; Gv += pk * 0.50f; Bv += pk * 0.40f;
-                    Rv = std::min(1.0f, Rv); Gv = std::min(1.0f, Gv); Bv = std::min(1.0f, Bv);
-                } else if (variant == 1) { // 棱雪: 六向棱线折射带
-                    float band = fabsf(fmodf(a6 * 3.0f + n1 * 0.25f, 1.0f) - 0.5f);
-                    float prismR = clamp01(1.0f - band * 7.0f) * (0.55f + 0.45f * r);
-                    Rv = std::min(1.0f, Rv + prismR * 0.16f);
-                    Gv = std::min(1.0f, Gv + prismR * 0.20f);
-                    Bv = std::min(1.0f, Bv + prismR * 0.26f);
-                } else if (variant == 2) { // 霜花: 细霜羽纹 (高频湍流脊线)
-                    float fern = clamp01(1.0f - fabsf(turb - 0.52f) * 9.0f);
-                    Rv = std::min(1.0f, Rv + fern * 0.22f);
-                    Gv = std::min(1.0f, Gv + fern * 0.24f);
-                    Bv = std::min(1.0f, Bv);
-                } else { // 幻晶雪(v3): 紫青极光渐变+芯辉 (自发光由FS再增强)
-                    float aurora = 0.5f + 0.5f * sinf(ang * 3.0f + r * 5.0f + n1 * 2.0f);
-                    float coreGlow = expf(-r * r * 3.4f);
-                    float fx = lerp(0.72f, 0.42f, aurora);          // 青↔紫摆动
-                    float fy = lerp(0.95f, 0.30f, aurora);
-                    float fz = lerp(1.00f, 0.85f, aurora);
-                    Rv = lerp(clamp01(Rv), fx, 0.55f);
-                    Gv = lerp(clamp01(Gv), fy, 0.55f);
-                    Bv = lerp(clamp01(Bv), fz, 0.55f);
-                    // 内芯辉光提亮 (暖白核→外围紫青)
-                    Rv = std::min(1.0f, Rv + coreGlow * 0.45f);
-                    Gv = std::min(1.0f, Gv + coreGlow * 0.38f);
-                    Bv = std::min(1.0f, Bv + coreGlow * 0.10f);
+                // ===== #1699R1 雪flake家族: billboard六芒星贴图 (alpha=形状) =====
+                // 根因: mesh薄盘随机翻滚永远侧对镜头呈"扁扁一条斜线"(风主实测) →
+                // VS已改gl_VertexID<6面向相机quad直采本贴图; 此处重生成六芒星图案。
+                // 六重对称: 6主臂(宽度随臂长收窄) + 分形侧枝 + 中心核; maxR≤0.44贴图半径
+                // 0粉雪(粗臂颗粒) 1棱雪(棱线亮带) 2霜花(细臂多枝) 3幻晶雪(紫青极光+芯辉)
+                struct FlakeSpec { float maxR; float armW0, armW1, branchGap, branchLen, coreR, wobble; };
+                FlakeSpec fs_;
+                switch (variant) {
+                case 0: fs_ = {0.360f, 3.8f, 1.6f, 10.0f, 3.0f, 7.0f, 1.6f}; break; // 粉雪
+                case 1: fs_ = {0.400f, 2.9f, 1.1f,  8.5f, 4.5f, 6.0f, 0.6f}; break; // 棱雪
+                case 2: fs_ = {0.435f, 2.2f, 0.7f,  7.0f, 6.0f, 5.0f, 0.4f}; break; // 霜花
+                default:fs_ = {0.415f, 2.6f, 0.9f,  7.5f, 5.0f, 6.5f, 0.5f}; break; // 幻晶雪
                 }
-                // 三族冰面统一微霜噪
-                float spk = clamp01(perlin3.noise(u * 14.0f + 7.0f, vv * 14.0f) * 0.5f + 0.5f);
-                if (spk > 0.80f) { Rv = std::min(1.0f, Rv + 0.06f); Bv = std::min(1.0f, Bv + 0.04f); }
+                const float aa = 1.2f;                          // 抗锯齿软边(px)
+                float halfPx = 0.5f * (float)sz;                // r=1.0对应像素距离
+                float rPx = r * halfPx;                         // 中心0 → 贴图边64
+                float side = rPx * sinf(a6);                    // 距臂中心线垂直距离(未扰动)
+                float armLen01 = clamp01((rPx - fs_.coreR)
+                                       / std::max(fs_.maxR * halfPx - fs_.coreR, 1.0f));
+                float edgeN = (perlin3.noise(u * 30.0f, vv * 30.0f) * 0.5f + 0.5f - 0.5f)
+                            * fs_.wobble;                       // 冰晶毛边扰动
+                float armW = lerp(fs_.armW0, fs_.armW1, armLen01);
+                float sDist = side + edgeN;
+                float armField = sDist - armW;                  // <0 在臂内
+                float armCap = rPx - fs_.maxR * halfPx;         // <0 在臂长内
+                float armAA = (1.0f - smoothstep(clamp01(-armField / aa)))
+                            * (1.0f - smoothstep(clamp01(armCap / aa)));
+                // 分形侧枝: 沿臂周期branchGap, ±60°伸出branchLen(越靠尖越短)
+                float branchShape = 0.0f;
+                if (rPx > fs_.coreR + 2.0f && armCap < 0.0f && fs_.branchLen > 0.5f) {
+                    float px = rPx, py = fabsf(side);
+                    float bx = fs_.coreR + 1.0f, by = fs_.armW0 * 0.7f;
+                    float c60 = 0.5f, s60 = 0.8660254f;         // cos/sin(60°)
+                    float bl = fs_.branchLen * (1.0f - 0.7f * armLen01);
+                    float tp = clamp01(((px - bx) * c60 + (py - by) * s60) / std::max(bl, 0.001f));
+                    float qx = bx + c60 * bl * tp, qy = by + s60 * bl * tp;
+                    float dBr = sqrtf((px - qx) * (px - qx) + (py - qy) * (py - qy)) - 0.9f;
+                    branchShape = 1.0f - smoothstep(clamp01(dBr / aa));
+                }
+                // 中心核
+                float coreShape = 1.0f - smoothstep(clamp01((rPx - fs_.coreR) / aa));
+                float alphaS = std::max(armAA, std::max(branchShape, coreShape));
+                flakeA = alphaS;
+                if (alphaS > 0.002f) {
+                    // 冰晶底色: 冷白高亮, 臂中心棱线提亮
+                    float hl = clamp01(0.66f + 0.22f * n1);
+                    Rv = clamp01(0.84f + hl * 0.14f);
+                    Gv = clamp01(0.91f + hl * 0.08f);
+                    Bv = clamp01(0.98f);
+                    float ridge = 1.0f - smoothstep(clamp01(fabsf(side) / std::max(armW * 0.5f, 0.3f)));
+                    float ridgeAmt = (variant == 1) ? 0.30f : 0.14f;
+                    Rv = std::min(1.0f, Rv + ridge * ridgeAmt * 0.80f);
+                    Gv = std::min(1.0f, Gv + ridge * ridgeAmt * 0.90f);
+                    Bv = std::min(1.0f, Bv + ridge * ridgeAmt);
+                    if (variant == 0) Rv = std::min(1.0f, Rv + 0.04f);          // 粉雪微暖白
+                    if (variant == 2) {                                          // 霜花冷青调
+                        Gv = std::min(1.0f, Gv + 0.02f); Bv = std::min(1.0f, Bv + 0.03f); }
+                    if (variant == 3) {
+                        // 幻晶雪: 紫青极光渐变+芯辉 (FS呼吸脉动再增强)
+                        float aurora = 0.5f + 0.5f * sinf(ang * 3.0f + r * 5.0f);
+                        float coreGlow = expf(-r * r * 3.4f);
+                        Rv = lerp(Rv, lerp(0.72f, 0.42f, aurora), 0.55f);
+                        Gv = lerp(Gv, lerp(0.95f, 0.30f, aurora), 0.55f);
+                        Bv = lerp(Bv, lerp(1.00f, 0.85f, aurora), 0.55f);
+                        Rv = std::min(1.0f, Rv + coreGlow * 0.45f);
+                        Gv = std::min(1.0f, Gv + coreGlow * 0.38f);
+                        Bv = std::min(1.0f, Bv + coreGlow * 0.10f);
+                    }
+                }
             } else if (variant == 5) {
                 // ===== 辉光雹(v5): 玄幻冰雹 — 冷冰基底+内芯紫辉光 =====
                 float coolN = clamp01(n1 * 0.5f + (1.0f - turb) * 0.25f);
@@ -1142,7 +1173,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
             p4[0] = (uint8_t)(clamp01(Rv) * 255.0f);
             p4[1] = (uint8_t)(clamp01(Gv) * 255.0f);
             p4[2] = (uint8_t)(clamp01(Bv) * 255.0f);
-            p4[3] = 255; // 强制不透明 (外形全靠封闭mesh)
+            p4[3] = (uint8_t)(clamp01(flakeA) * 255.0f); // #1699R1: flake六芒星形状alpha, 其余不透明
             (void)cx; (void)cy;
         }
     }

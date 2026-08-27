@@ -5051,7 +5051,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // CS 飞鸟块会朝 bounds 内目标加速; 旧代码只缩了 XY、Z 仍是 ±800,
     // 俯视下 Z 映到屏幕 Y, 1秒 warmup 后鸟飞出画面只剩碎渣。
     // #1699 鱼群(type6): 同样缩框+vfxF=0 — cruise巡航会让鱼游出512特写画面
-    if (type == 5 || type == 6) {
+    // #1699R1 雪雹陨(type8): 60帧warmup内陨石初速170-340px/s+落体加速远超512画面,
+    // flake上飘/冰雹落地弹出 — 不缩框则特写全部飘走(coverage≈0假阴性)
+    if (type == 5 || type == 6 || type == 8) {
       env.boundMinX = -40.0f; env.boundMaxX = 40.0f;
       env.boundMinY = -40.0f; env.boundMaxY = 40.0f;
       env.boundMinZ = -40.0f; env.boundMaxZ = 40.0f;
@@ -5097,9 +5099,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
         float pd[24] = {0};
         int pidx = g_particleSystem->readFirstAliveParticle(pd, 10000);
         if (pidx >= 0) {
-            fprintf(stderr, "[auto-test-dbg] particle idx=%d pos=(%.1f,%.1f,%.1f) size=%.1f vel=(%.1f,%.1f,%.1f) life=%.2f rot=(%.2f,%.2f) tc=(%.0f,%.0f,%.0f,%.2f)\n",
+            fprintf(stderr, "[auto-test-dbg] particle idx=%d pos=(%.1f,%.1f,%.1f) size=%.1f vel=(%.1f,%.1f,%.1f) life=%.2f rot=(%.2f,%.2f) tc=(%.0f,%.0f,%.0f,%.2f) extra=(alpha=%.3f,em=%.0f,quota=%.1f,ph=%.1f)\n",
                     pidx, pd[0], pd[1], pd[2], pd[3], pd[4], pd[5], pd[6], pd[7], pd[8], pd[9],
-                    pd[16], pd[17], pd[18], pd[19]);
+                    pd[16], pd[17], pd[18], pd[19], pd[20], pd[21], pd[22], pd[23]);
         } else {
             fprintf(stderr, "[auto-test-dbg] NO ALIVE PARTICLE after render!\n");
         }

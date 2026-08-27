@@ -135,9 +135,6 @@ public:
     uint32_t getPerlinNormalTex() const { return perlinNormalTex_; }
     void ensurePerlinNormalTex();
     void requestPerlinNormalTexAsync();
-    const ptex::AtlasEntry& getAtlasEntry(int slot) const {
-        return atlas_.entries[slot];
-    }
     const float* getAtlasUVs() const { return atlasUVData_.data(); }
     int getAtlasCount() const { return (int)atlas_.entries.size(); }
 

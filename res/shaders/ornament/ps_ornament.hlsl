@@ -114,6 +114,11 @@ float2 ornDisplace(float2 iuv, float4 o0) {
     else if (type == 2) { bendAmp = pendulumBend; freqScale = 0.35; }
     else if (type == 3) { bendAmp = tasselBend; freqScale = 2.2; }
 
+    // #1699: 频率按挂饰长度自动计算 (单摆 ω=√(g/L)): 长挂饰慢摆, 短挂饰快摆
+    // lenF = √(L0/L), L0=0.15(UV)为归一参考挂长 (lenV=0.15时因子=1)
+    float lenF = sqrt(0.15 / max(lenV, 0.02));
+    freqScale = clamp(freqScale * lenF, 0.2, 3.0);
+
     float drive = driveAngle(seed, time, freqScale, anchorU) * windAmp;
 
     float2 perp = float2(-windDir.y, windDir.x);
@@ -127,15 +132,15 @@ float2 ornDisplace(float2 iuv, float4 o0) {
         float lever = h * h;                         // 悬点刚固端部最大
         disp = windDir * drive * lever * bendAmp;
         // 链身 S 形弯曲扭动 (垂直风向, 二次噪声+滞后正弦)
-        float sBend = wob2 * sin(phLag * 1.5 + time * 2.0);
+        float sBend = wob2 * sin(phLag * 1.5 + time * 2.0 * lenF);
         disp += perp * sBend * h * h * bendAmp * 0.35 * windAmp;
     } else if (type == 1) {
         // ── 吊坠: 整体刚性小幅摆动 + 轻微回弹 (钟摆) ──
         // 刚体绕悬点旋转线性近似: 位移 ∝ h; 少量 h² 给弧线感
         float lever = lerp(h * h, h, 0.85);
         disp = windDir * drive * lever * bendAmp;
-        // 回弹: 小幅垂直阻尼振荡 (幅度随接近悬点衰减)
-        float bounce = sin(time * 3.1 + seed) * 0.08 * (1.0 - h * 0.5);
+        // 回弹: 小幅垂直阻尼振荡 (幅度随接近悬点衰减; 频率随挂长 #1699)
+        float bounce = sin(time * 3.1 * lenF + seed) * 0.08 * (1.0 - h * 0.5);
         disp += perp * bounce * bendAmp * windAmp;
     } else if (type == 3) {
         // ── 吊穗: 上重下轻 (倒三角) ──
@@ -146,17 +151,21 @@ float2 ornDisplace(float2 iuv, float4 o0) {
         // 末端高频微颤: 高频噪声项 (h² 末端权重) + 阵风增强颤动
         float flut = oNoise(float2(seed * 0.77 + 31.3, time * 3.5 * freqScale));
         flut = (flut - 0.5) * 2.0;
-        float flutter = (flut * 0.6 + sin(time * 6.0 + seed * 3.0) * 0.4);
+        float flutter = (flut * 0.6 + sin(time * 6.0 * lenF + seed * 3.0) * 0.4);
         disp += perp * flutter * h * h * bendAmp * 0.5 * windAmp * (1.0 + gustAmp);
     } else {
         // ── 摆锤: 惯量大, 低频大幅慢摆 (freqScale 已放慢) ──
         // h²(0.7+0.3h): 悬点固定, 末端更大且滞后(h³ 模拟大质量末端惯性)
         float lever = h * h * (0.7 + 0.3 * h);
         disp = windDir * drive * lever * bendAmp;
-        // 惯性过冲: 与慢驱动不同相的少量回摆
-        float overshoot = sin(time * 0.9 + seed * 2.0) * 0.12;
+        // 惯性过冲: 与慢驱动不同相的少量回摆 (频率随挂长 #1699)
+        float overshoot = sin(time * 0.9 * lenF + seed * 2.0) * 0.12;
         disp += windDir * overshoot * lever * bendAmp * windAmp;
     }
+    // #1699: 摆幅上限 (受最大幅度限制): 位移不超过挂长0.9倍, 防脱离悬点观感
+    float dMax = 0.9 * lenV;
+    float dm = length(disp);
+    if (dm > dMax) disp *= dMax / dm;
     return disp;
 }
 

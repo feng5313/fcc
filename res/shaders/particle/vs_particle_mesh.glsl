@@ -10,6 +10,7 @@ uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
 uniform float uInsectDisplayMode; // 1=单粒子展示模式(头向上翅膀展平居中), 0=正式飞行(无影响)
 uniform int uHaloPass; // 1=光晕溢出pass(mesh放大1.6x), 0=正常翅膀渲染
 uniform vec4 uTypeVfx[17]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (昆虫type16已改per-emitter, 见下)
+uniform int uHailPassMode = 0; // #1699: 雪雹陨pass二分 (1=flake quad only无深度 / 2=mesh变体only写深度)
 // per-type 光照参数 (替代全局uLightDir)
 uniform vec4 uTypeLight[17]; // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
 uniform vec4 uTypeAniso[17];
@@ -105,9 +106,40 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     if(ti==8){ sv += clamp(int(texIdxF_early)-82,0,9) * meshInfo[8].z; }
     if(ti==6){ sv += clamp(int(texIdxF_early)-62,0,9) * meshInfo[6].z; }
     int vi=gl_VertexID;
-    vec4 d0=meshVerts[(sv+vi)*2];
-    vec4 d1=meshVerts[(sv+vi)*2+1];
-    vec3 mpos=d0.xyz; vec2 muv=vec2(d0.w,d1.x); vec3 mnor=d1.yzw;
+    // #1699R1 风主钦定: 雪flake(hv0-3) billboard化 — mesh薄盘随机翻滚永远侧对镜头
+    // (实测呈"扁扁一条斜线"), gl_VertexID<6构造面向相机quad, 忽略mesh顶点d0/d1;
+    // vUV四角映射[0,1]² 六芒星贴图直采; vi>=6出屏丢弃。
+    // #1699: 雪雹陨pass二分 (uHailPassMode: 1=仅flake quad/无深度, 2=仅mesh变体/写深度)
+    // flake是平面billboard, 与stale深度互相冲突(随机杀片元) → 独立无深度通道
+    bool flakeBB = (ti==8 && clamp(int(texIdxF_early)-82,0,9)<=3);
+    if(uHailPassMode==1 && !(flakeBB && vi<6)){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
+    }
+    if(uHailPassMode==2 && flakeBB){
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
+    }
+    vec3 mpos; vec2 muv; vec3 mnor;
+    if(flakeBB){
+        if(vi>=6){
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
+        }
+        // quad角点: (0,1,2)/(3,4,5) 两三角 覆盖[-0.5,+0.5]²
+        // (if-else链构造: 部分驱动对const数组动态索引退化→顶点塌缩成点→0像素)
+        vec2 qc;
+        if(vi==0)      qc=vec2(-0.5,-0.5);
+        else if(vi==1) qc=vec2( 0.5,-0.5);
+        else if(vi==2) qc=vec2( 0.5, 0.5);
+        else if(vi==3) qc=vec2(-0.5,-0.5);
+        else if(vi==4) qc=vec2( 0.5, 0.5);
+        else           qc=vec2(-0.5, 0.5);
+        mpos=vec3(qc,0.0);
+        muv=qc+0.5;                            // UV[0,1]² → 六芒星贴图直采
+        mnor=vec3(0.0,0.0,1.0);                // 恒面向相机(+Z), 平面自旋不改变法线
+    } else {
+        vec4 d0=meshVerts[(sv+vi)*2];
+        vec4 d1=meshVerts[(sv+vi)*2+1];
+        mpos=d0.xyz; muv=vec2(d0.w,d1.x); mnor=d1.yzw;
+    }
     vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
     // === 视角俯仰 (v52: 以平视为基准, 只旋转mesh不旋转粒子位置) ===
     // 需求来源: 风主要求视角参数 0=俯视(从上往下看), 0.5=平视(水平观察), 1=仰视(从下往上看)
@@ -319,20 +351,13 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         mnor = normalize(vec3(mnor.xy, mnor.z + 0.3));
     }
 
-    if(false && type==8u){
-        // #1699 雪雹陨: 家族分化形变 (变体=texIdxF-82) [DEBUG-BYPASS-B]
-        // hv0-3 雪flake(薄板mesh) / hv4-5 冰雹(原拉伸+bump) / hv6-9 陨石(粗粝+随机弹道拉伸)
+    if(type==8u && !flakeBB){
+        // #1699R1 雪雹陨: 冰雹(hv4/5)+陨石(hv6-9) mesh形变 (flake已billboard化不走此路径)
+        // 冰雹: 原版拉伸+bump软面 / 陨石: 粗粝沟壑+随机弹道拉伸+灼热脉动
         int hv=clamp(int(texIdxF)-82,0,9);
         float irreg=clamp(uTypeVfx[8].z,0.0,1.5);
         float bump;
-        if(hv<=3){
-            // 雪: 板体已有六辐造型, 只加细颗粒微浮+呼吸涟漪
-            bump = perlin3D(mpos*5.2+vec3(seed*0.01, uTime*0.35, seed*0.02))
-                 * (0.010 + 0.028*irreg);
-            mpos += mnor * bump;
-            // 薄板轻弯翘 (flake不等平面更自然)
-            mpos.z += dot(mpos.xy,vec2(0.6,-0.35)) * 0.06 * (fract(seed*0.071)-0.5);
-        } else if(hv<=5){
+        if(hv<=5){
             // 冰雹: 原版软面不规则
             float sx[10]=float[10](1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00);
             float sy[10]=float[10](1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00);
@@ -760,9 +785,20 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     float cr=cos(roll),sr=sin(roll),cp=cos(pitch),sp=sin(pitch);
     mat3 mx=mat3(1,0,0,0,cp,-sp,0,sp,cp);  // Rx(pitch)
     mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);  // Rz(roll)
-    vec3 rp=mz*mx*mpos; vec3 rn=mz*mx*mnor;
-    vec3 rtan = mz*mx*vec3(1,0,0);
-    vec3 rbit = mz*mx*vec3(0,1,0);
+    vec3 rp; vec3 rn; vec3 rtan; vec3 rbit;
+    if(flakeBB){
+        // #1699R1 billboard: 跳过3D roll/pitch(翻滚会让quad侧对镜头变斜线),
+        // 改屏幕平面内自旋(Rz) — CS积分的roll速率即flake飘落打转, 恒面向相机。
+        float caB=cos(roll),saB=sin(roll);
+        rp=vec3(caB*mpos.x-saB*mpos.y, saB*mpos.x+caB*mpos.y, mpos.z);
+        rn=vec3(0.0,0.0,1.0);
+        rtan=vec3(caB,saB,0.0);
+        rbit=vec3(-saB,caB,0.0);
+    } else {
+        rp=mz*mx*mpos; rn=mz*mx*mnor;
+        rtan = mz*mx*vec3(1,0,0);
+        rbit = mz*mx*vec3(0,1,0);
+    }
     // === 昆虫heading: 从速度方向计算身体朝向 ===
     // 需求来源(消息#5518): 蝶/蜂/甲虫身体朝向飞行方向+头部45°朝上; 蜻蜓/豆娘身体与xz平面平行
     //
@@ -1018,7 +1054,8 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     //   俯视(+90°): +Y(翅法线)→+Z(朝相机), +Z(头)→-Y(朝下) → 看到背部展开面
     //   仰视(-90°): +Y(翅法线)→-Z(远离), +Z(头)→+Y(朝上) → 看到腹部
     // 正确性: rp/rn/rtan/rbit全部用同一旋转矩阵, 保持空间一致性
-    {
+    // #1699R1: flake billboard 跳过camPitch — quad恒面向相机(俯/仰视角下仍正对镜头)
+    if(!flakeBB){
         float cca=cos(camPitchAng), csa=sin(camPitchAng);
         // 位置
         float ry = rp.y*cca - rp.z*csa;

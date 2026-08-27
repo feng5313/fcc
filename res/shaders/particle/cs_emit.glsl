@@ -361,8 +361,8 @@ void main(){
         }
     }
     if(pt==8u){
-        // #1699 雪雹陨: 分家族尺寸在case8内完成 — 全家族硬界放宽到120(大陨石体积感)
-        psize = clamp(psize, 5.0, 120.0);
+        // #1699 雪雹陨: 分家族尺寸在case8内完成 — 上限160对齐UI大小滑条, 尊重sizeOverride
+        psize = clamp(psize, 5.0, 160.0);
     }
     if(isVolType){
         vel.z = clamp(vel.z + (rnd()-0.5)*sp*0.04, -18.0, 18.0);

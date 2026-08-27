@@ -1149,7 +1149,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 19; // v19: #1699 雪雹陨10槽(82-91)+雪花槽→鱼群皮肤 (老cache强制重建)
+static const uint32_t CACHE_VERSION = 20; // v20: #1699R1 flake82-85改六芒星billboard形状贴图(alpha) (老cache强制重建)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

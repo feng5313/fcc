@@ -26,10 +26,11 @@ struct Params {
     float windTurb = 0.0f;        // 湍流调幅 0~2
     float gustAmp = 0.0f;         // 阵风增强 0~1.5 (声浪)
     // 摆动位移幅度 (UV): 满风时最大摆幅
-    float chainBend = 0.012f;     // 链条: 甩尾幅度 (4K下 ~46px)
-    float pendantBend = 0.010f;   // 吊坠: 整体摆幅
-    float pendulumBend = 0.014f;  // 摆锤: 大幅慢摆
-    float tasselBend = 0.011f;    // 吊穗: 末端高频微颤幅度 (#8025)
+    // #1699: 幅度×3 (风主指令: 拖动惯性摆动幅度太小), 上限由PS按挂长0.9倍钳制
+    float chainBend = 0.036f;     // 链条: 甩尾幅度 (4K下 ~140px)
+    float pendantBend = 0.030f;   // 吊坠: 整体摆幅
+    float pendulumBend = 0.042f;  // 摆锤: 大幅慢摆
+    float tasselBend = 0.033f;    // 吊穗: 末端高频微颤幅度 (#8025)
 };
 
 /// 仅预编译 ornament HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。

@@ -3556,10 +3556,12 @@ int main(int argc, char **argv) {
 
         // === #7923 翅膀贴图槽导出: slot52-61原图PNG (alpha合成到灰底, 供vision分部位检查) ===
         // #7926: 扩展导出火星slot42-51 (萤火虫slot47/原始火星slot42 vision盲评)
+        // #1699: 扩展导出雪雹陨slot82-91 + 鱼皮肤slot62-71
         if (particles::g_particleTextures) {
             // 同步生成42-61槽: auto-test短窗口内异步worker可能未完成, 导出会读空白
             particles::g_particleTextures->ensureSlotsSync(42, 20);
-            for (int slot = 42; slot < 62; slot++) {
+            particles::g_particleTextures->ensureSlotsSync(62, 30);
+            for (int slot = 42; slot < 92; slot++) {
                 int w = 0, h = 0, stride = 0;
                 const uint8_t* pxs = particles::g_particleTextures->getSlotPixels(slot, w, h, stride);
                 if (!pxs || w <= 0 || h <= 0) continue;
@@ -3583,6 +3585,7 @@ int main(int argc, char **argv) {
                 stbi_write_png(pngPath, w, h, 4, out.data(), w * 4);
                 dbgPrint("[auto-test] wingtex slot%d saved (%dx%d)\n", slot, w, h);
             }
+
         }
 
         // === #1679 飞鸟渲染测试: 10鸟种各渲一张 (俯视特写, 俯视视角下type5已强制) ===

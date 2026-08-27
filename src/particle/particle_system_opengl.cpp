@@ -2317,8 +2317,8 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         if (!s_partDbgInit) { s_partDbgInit = true; const char* e = getenv("FCC_PARTDBG"); s_partDbgOn = (e && e[0] == '1'); }
         if (s_partDbgOn && ++s_partDbgAge >= 60) {
             s_partDbgAge = 0;
-            printf("[partCountDiag] statsActive=%d meshAlive=%d bbAlive=%d hailAlive=%d inst=%d csRangeFloor=%d\n",
-                   (int)stats_.activeParticles, lastMeshAlive_, lastBbAlive_, lastHailAlive_,
+            printf("[partCountDiag] statsActive=%d meshAlive=%d bbAlive=%d hailAlive=%d fishAlive=%d inst=%d csRangeFloor=%d\n",
+                   (int)stats_.activeParticles, lastMeshAlive_, lastBbAlive_, lastHailAlive_, lastFishAlive_,
                    renderInstanceCount_, csRangeFloor_);
             fflush(stdout);
         }
@@ -2553,19 +2553,37 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
 
         myBindVertexArray(gpu_->dummyVAO);
         const uint32_t mask = drawTypeMask_;
-// Pass 1a0: 冰雹不透明写深度 → 立体遮挡(体积感观感
+// Pass 1a0: 雪雹陨(t8)专属通道 — 二分draw (#1699R2 根因修复)
+//   根因: flake quad(billboard)与深度缓冲互相冲突 — LEQUAL对旧帧深度失败
+//   (粒子漂移后新深度>旧深度) → 片元永久丢失(实测跨测试随机仅3~385px存活)。
+//   flake是平面billboard无立体遮挡语义 → 独立无深度通道;
+//   冰雹/陨石mesh(hv4-9)保留写深度(立体遮挡fish语义不变)。
+//   诊断实证: NODEPTH=1 → flake全部确定性可见(1.4~1.7%); depth on → 随机残迹。
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        if (myDepthMask) myDepthMask(GL_TRUE);
         if (meshCounts_[8] > 0 && (mask & (1u << 8)) != 0) {
             // v58: meshIdx已按深度bitonic排序, 前lastHailAlive_槽不再保证是冰雹
             // → 临时把冰雹专属列表hailIdx(binding=9)绑到binding=6供VS读取, 画完恢复
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->hailIndexSSBO);
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, 8);
-            // GPU-driven: 冰雹写深度实例数=lastHailAlive_ (compact分类索引+VS cull)
-        // Pass 1a0 绘制范围: 冰雹深度pass用专用列表, draw范围=单变体展开顶点数
-        // (#1699 t8=十变体合并mesh; VS按texIdxF-82偏移+nv裁剪)
+            GLint hpmLoc = myGetUniformLocation(meshProgram_, "uHailPassMode");
+
+            // ── 子pass A: 雪flake billboard (hv0-3) — 无深度测试/写入 ──
+            if (hpmLoc >= 0) myUniform1i(hpmLoc, 1);
+            bool depthWasOn = glIsEnabled(GL_DEPTH_TEST) != 0;
+            glDisable(GL_DEPTH_TEST);
+            if (myDepthMask) myDepthMask(GL_FALSE);
             myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[8] / 10, lastHailAlive_);
+
+            // ── 子pass B: 冰雹/陨石mesh (hv4-9) — 关深度测试(stale深度毒害同源)
+            //    但保留深度写入 → 后续fish pass深度测试仍被球体遮挡(立体遮挡语义保留) ──
+            if (hpmLoc >= 0) myUniform1i(hpmLoc, 2);
+            glDisable(GL_DEPTH_TEST);
+            if (myDepthMask) myDepthMask(GL_TRUE);
+            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[8] / 10, lastHailAlive_);
+            if (depthWasOn) glEnable(GL_DEPTH_TEST); // 恢复给fish pass深度测试
+            if (hpmLoc >= 0) myUniform1i(hpmLoc, 0);
+            if (myDepthMask) myDepthMask(GL_FALSE); // 恢复透明pass默认(不写深度)
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
         }
         if (myDepthMask) myDepthMask(GL_FALSE);
@@ -3014,14 +3032,17 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
             if (lastInjectType_ >= 0 && lastInjectType_ < (int)ParticleType::Count) {
                 curType = lastInjectType_;
                 int dc = meshCounts_[curType];
-                if (curType == (int)ParticleType::Insect || curType == (int)ParticleType::Bird)
+                // #1699: 雪雹陨(8)/鱼群(6)十变体合并mesh — 每实例顶点数=总数/10
+                if (curType == (int)ParticleType::Insect || curType == (int)ParticleType::Bird ||
+                    curType == (int)ParticleType::Hail || curType == (int)ParticleType::Snow)
                     dc = meshCounts_[curType] / 10;
                 maxDraw = dc;
             } else {
                 for (int t = 0; t < (int)ParticleType::Count; t++) {
                     if (meshCounts_[t] <= 0) continue;
                     int dc = meshCounts_[t];
-                    if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird)
+                    if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird ||
+                        t == (int)ParticleType::Hail || t == (int)ParticleType::Snow)
                         dc = meshCounts_[t] / 10;
                     if (dc > maxDraw) maxDraw = dc;
                 }
