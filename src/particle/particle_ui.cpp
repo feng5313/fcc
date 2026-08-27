@@ -3066,7 +3066,8 @@ void ParticleUI::renderUI() {
       if (!emitIconScreenPosRad(si, ix, iy, irad))
         continue;
       const bool isCur = (si == currentSlot_);
-      const float arm = 12.0f;
+      const float arm = 12.0f;  // 线段外端距中心
+      const float gap = 3.0f;   // 内端距中心 (四条短线互不相接)
       // #1696追加: 十字星统一橙色黑边 — 选中/非选中不变色,
       // 只在鼠标交互(hover/拖拽)时变白色
       ImU32 col = ImGui::GetColorU32(ImVec4(1.00f, 0.55f, 0.10f, 0.95f)); // 橙
@@ -3078,14 +3079,16 @@ void ParticleUI::renderUI() {
         ImU32 colC = ImGui::GetColorU32(ImVec4(1.00f, 0.55f, 0.10f, 0.45f));
         dl->AddCircle(ImVec2(ix, iy), irad, colC, 48, 2.0f);
       }
-      // 只要一个十字 (去除中间45°小x和中心圆点)
-      // 背景描边(黑) + 主色线, 保证任意底图可见
+      // #1696追加: 四条独立短线 (上下左右), 中心留gap不相接 —
+      // 精细准星样式而非两根交差棍; 背景描边(黑)+主色线保证任意底图可见
       auto line = [&](float x1, float y1, float x2, float y2) {
         dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), colBg, 5.0f);
         dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), col, 2.5f);
       };
-      line(ix - arm, iy, ix + arm, iy);                   // 横臂
-      line(ix, iy - arm, ix, iy + arm);                   // 竖臂
+      line(ix - arm, iy, ix - gap, iy);   // 左短线: (-arm..-gap)
+      line(ix + gap, iy, ix + arm, iy);   // 右短线: (+gap..+arm)
+      line(ix, iy - arm, ix, iy - gap);   // 上短线
+      line(ix, iy + gap, ix, iy + arm);   // 下短线
       // 悬停/拖拽提示光圈 (小半径无圆圈时的辅助反馈)
       if (si == hoverSlot || (emitIconDragging_ && isCur)) {
         if (irad <= 16.0f) // 有大半径圈时不重复画小光圈
