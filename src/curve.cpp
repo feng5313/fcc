@@ -183,6 +183,11 @@ const PhysicsParams &getGlobalPhysicsDefaults() {
   return s_physicsDefaults;
 }
 
+PhysicsParams &mutableGlobalPhysicsDefaults() {
+  ensurePhysicsDefaults();
+  return s_physicsDefaults;
+}
+
 void updateGlobalPhysicsDefaults() {
   ensurePhysicsDefaults();
   // 仅当当前图片无专有物理参数且无声浪参数覆盖时，g_config才代表全局值
@@ -1199,6 +1204,16 @@ void OverlayState::saveToJson(const std::string &imagePath) const {
 }
 
 // 辅助: 解析单个图片的 JSON 对象并填充到 OverlayState 成员中
+
+// #8039: 检测旧版遗留物理快照(毒化数据特征三元组 50/0.66/16 — 曾是更早版本的
+// 全局配置默认值, 被已修复的"打开即快照"bug冻结成per-image覆盖)。共享给
+// parseImageJsonEntry 和 parseSingleImageMeta 两处解析路径。
+static bool isLegacyPhysicsSnapshot(const PhysicsParams &pp) {
+  auto nearEq = [](float a, float b) { return std::fabs(a - b) < 0.005f; };
+  return nearEq(pp.sbDamping, 50.0f) && nearEq(pp.sbStiffness, 0.66f) &&
+         nearEq(pp.sbSpringK, 16.0f);
+}
+
 void OverlayState::parseImageJsonEntry(const std::string &dir,
                                        const std::string &imagePath,
                                        const std::string &fname,
@@ -1293,7 +1308,18 @@ void OverlayState::parseImageJsonEntry(const std::string &dir,
         pp.airwaveDirection = getF("airwaveDirection", pp.airwaveDirection);
         pp.airwaveAeroDirection = getF("airwaveAeroDirection", pp.airwaveAeroDirection);
         pp.airwaveSoundField = p.contains("airwaveSoundField") ? p["airwaveSoundField"].get<bool>() : pp.airwaveSoundField;
-        imagePhysics[fullImgPath] = pp;
+
+        // #8039修复(毒化链根因R1遗留数据): 旧版bug曾把启动时g_config整体快照成
+        // per-image参数冻结进.fcc.json(典型残留=旧全局默认 50/0.66/16)。检测该
+        // 特征三元组 → 视为污染快照丢弃覆盖(active=false), 独立airwave节不受影响。
+        // 源头已封堵: 新版打开"本图物理参数"窗口不再无条件创建active覆盖。
+        if (isLegacyPhysicsSnapshot(pp)) {
+          dbgPrint("[#8039] '%s': 检测到旧版遗留物理快照(50/0.66/16), 丢弃覆盖\n",
+                   fullImgPath.c_str());
+          pp.active = false;
+        }
+        if (pp.active || pp.airwaveActive)
+          imagePhysics[fullImgPath] = pp;
       }
     }
   }
@@ -1655,6 +1681,11 @@ parseSingleImageMeta(const std::string &content, int &outRotation,
       outPhysics->airwaveDirection = getF("airwaveDirection", outPhysics->airwaveDirection);
       outPhysics->airwaveAeroDirection = getF("airwaveAeroDirection", outPhysics->airwaveAeroDirection);
       outPhysics->airwaveSoundField = p.value("airwaveSoundField", outPhysics->airwaveSoundField);
+      // #8039: 遗留毒化快照防御(与parseImageJsonEntry一致)
+      if (outPhysics->active && isLegacyPhysicsSnapshot(*outPhysics)) {
+        dbgPrint("[#8039] 元数据检测到旧版遗留物理快照(50/0.66/16), 丢弃覆盖\n");
+        outPhysics->active = false;
+      }
     }
   }
 

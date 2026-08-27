@@ -1285,6 +1285,8 @@ static bool s_physicsParamsOpen = false;
 static ImVec2 s_physicsParamsWinPos(0, 0);
 static ImVec2 s_physicsParamsWinSize(0, 0);
 static bool s_physicsParamsWinValid = false;
+// #8039: true=强制renderPhysicsParamsWindow重载编辑缓冲(打开窗口时)
+static bool s_ppReloadParams = true;
 
 // 线框独立物理参数窗口状态 (前向声明, 定义在文件末尾)
 static bool s_curvePhysicsOpen = false;
@@ -1293,7 +1295,10 @@ static ImVec2 s_curvePhysicsWinPos(0, 0);
 static ImVec2 s_curvePhysicsWinSize(0, 0);
 static bool s_curvePhysicsWinValid = false;
 
-void openPhysicsParams() { s_physicsParamsOpen = true; }
+void openPhysicsParams() {
+  s_physicsParamsOpen = true;
+  s_ppReloadParams = true; // #8039: 打开时重载编辑缓冲(全局默认或已有覆盖)
+}
 void closePhysicsParams() {
   s_physicsParamsOpen = false;
   s_physicsParamsWinValid = false;
@@ -3044,12 +3049,35 @@ void renderSettingsWindow() {
       float contentW2 = ImGui::GetWindowContentRegionMax().x -
                         ImGui::GetWindowContentRegionMin().x;
       ImGui::PushItemWidth(contentW2 * 0.5f);
+
+      // #8039修复(R3毒化链最后一环): 本Tab所有被PhysicsParams管理的字段
+      // (布料三参数+质量/迭代、全图布料、微风、初始与交互)一律绑定全局默认
+      // 持久层 gp(mutableGlobalPhysicsDefaults) 而非 g_config。
+      // 原因: g_config 运行期会被per-image覆盖通过applyToConfig改写,
+      // 直接绑g_config会导致(a)有覆盖时显示假值(b)编辑随后被切图回卷(c)保存的
+      // fcc.json读gp而显示编辑g_config → 两层脱钩, 即"设置莫名变回50/0.66/16"。
+      // 编辑gp后仅当当前图无per-image物理覆盖时才同步g_config使其立即生效。
+      PhysicsParams &gp = mutableGlobalPhysicsDefaults();
+      auto syncPhysRuntime = [&]() {
+        auto opit = g_overlay.imagePhysics.find(g_overlay.currentImage);
+        bool hasOverride =
+            (opit != g_overlay.imagePhysics.end() && opit->second.active);
+        if (!hasOverride)
+          gp.applyToConfig(g_config); // 无覆盖图: g_config=运行值 → 同步生效
+        s_configDirty = true;
+        g_viewer.needsUpdate = true;
+      };
+
       ImGui::TextColored(getAccentColor(), _("布料"));
       {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##cloth"))) {
           FccConfig d{};
-          // #7650: physicsFps已移至常规-FPS模式组(由恢复默认##display重置), 布料重置不再包含
+          // #8039: 工厂默认(FccConfig d{})同时写入gp持久层和g_config
+          gp.sbMass = d.sbMass; gp.sbIterations = d.sbIterations;
+          gp.sbDamping = d.sbDamping; gp.sbStiffness = d.sbStiffness;
+          gp.sbSpringK = d.sbSpringK;
+          gp.sbCollisionIterations = d.sbCollisionIterations;
           g_config.sbEnabled = d.sbEnabled; g_config.sbGravity = d.sbGravity;
           g_config.sbMass = d.sbMass; g_config.sbMinMass = d.sbMinMass;
           g_config.sbMeshDivisions = d.sbMeshDivisions; g_config.sbIterations = d.sbIterations;
@@ -3063,14 +3091,20 @@ void renderSettingsWindow() {
       configSliderFloat(_("重力加速度"), &g_config.sbGravity, 0.0f, 19.6f,
                         "%.1f");
 
-      configSliderFloat(_("布料质量"), &g_config.sbMass, -120.0f, 120.0f, "%.0f");
+      if (ImGui::SliderFloat(_("布料质量"), &gp.sbMass, -120.0f, 120.0f, "%.0f"))
+        syncPhysRuntime();
       configSliderInt(_("布料网格"), &g_config.sbMeshDivisions, 0, 512);
-      configSliderInt(_("约束迭代"), &g_config.sbIterations, 1, 7);
-      configSliderFloat(_("阻尼比"), &g_config.sbDamping, 0.0f, 2000.0f, "%.0f");
-      configSliderFloat(_("距离刚度"), &g_config.sbStiffness, 0.2f, 1.0f, "%.2f");
-      configSliderFloat(_("弹簧刚度"), &g_config.sbSpringK, 0.0f, 36.0f,
-                        "%.3f");
-      configSliderInt(_("碰撞迭代"), &g_config.sbCollisionIterations, 0, 6);
+      if (ImGui::SliderInt(_("约束迭代"), &gp.sbIterations, 1, 7))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("阻尼比"), &gp.sbDamping, 0.0f, 2000.0f, "%.0f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("距离刚度"), &gp.sbStiffness, 0.2f, 1.0f, "%.2f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("弹簧刚度"), &gp.sbSpringK, 0.0f, 36.0f,
+                             "%.3f"))
+        syncPhysRuntime();
+      if (ImGui::SliderInt(_("碰撞迭代"), &gp.sbCollisionIterations, 0, 6))
+        syncPhysRuntime();
 
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("布料初始与交互"));
@@ -3078,6 +3112,11 @@ void renderSettingsWindow() {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##cloth_inter"))) {
           FccConfig d{};
+          // #8039: 同步写gp持久层(防止工厂默认写入g_config后被切图回卷)
+          gp.sbInitialImpulse = d.sbInitialImpulse;
+          gp.sbDragInfluence = d.sbDragInfluence;
+          gp.sbNestingMassMult = d.sbNestingMassMult;
+          gp.sbMaxStretch = d.sbMaxStretch;
           g_config.sbInitialImpulse = d.sbInitialImpulse;
           g_config.sbDragInfluence = d.sbDragInfluence; g_config.sbNestingMassMult = d.sbNestingMassMult;
           g_config.sbMaxStretch = d.sbMaxStretch; g_config.sbRmbImpulse = d.sbRmbImpulse;
@@ -3086,14 +3125,18 @@ void renderSettingsWindow() {
           s_configDirty = true; g_viewer.needsUpdate = true;
         }
       }
-      configSliderFloat(_("初始冲量"), &g_config.sbInitialImpulse, 0.0f, 0.02f,
-                        "%.4f");
-      configSliderFloat(_("拖拽惯性"), &g_config.sbDragInfluence, 0.0f, 5.0f,
-                        "%.2f");
-      configSliderFloat(_("嵌套质量倍率"), &g_config.sbNestingMassMult, 1.0f,
-                        10.0f, "%.1f");
-      configSliderFloat(_("最大拉伸"), &g_config.sbMaxStretch, 1.0f, 2.0f,
-                        "%.2f");
+      if (ImGui::SliderFloat(_("初始冲量"), &gp.sbInitialImpulse, 0.0f,
+                             0.02f, "%.4f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("拖拽惯性"), &gp.sbDragInfluence, 0.0f, 5.0f,
+                             "%.2f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("嵌套质量倍率"), &gp.sbNestingMassMult, 1.0f,
+                             10.0f, "%.1f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("最大拉伸"), &gp.sbMaxStretch, 1.0f, 2.0f,
+                             "%.2f"))
+        syncPhysRuntime();
       configSliderFloat(_("右键单击冲量"), &g_config.sbRmbImpulse, 0.0f, 50.0f,
                        "%.2f");
       configSliderFloat(_("右键冲量半径"), &g_config.sbRmbImpulseRadius, 0.01f,
@@ -3111,6 +3154,11 @@ void renderSettingsWindow() {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##fullcloth"))) {
           FccConfig d{};
+          // #8039: 同步写gp持久层
+          gp.sbClothMeshDivisions = d.sbClothMeshDivisions;
+          gp.sbClothMass = d.sbClothMass; gp.sbClothDamping = d.sbClothDamping;
+          gp.sbClothStiffness = d.sbClothStiffness; gp.sbClothSpringK = d.sbClothSpringK;
+          gp.sbClothDragInfluence = d.sbClothDragInfluence;
           g_config.clothEnabled = d.clothEnabled; g_config.sbClothMeshDivisions = d.sbClothMeshDivisions;
           g_config.sbClothMass = d.sbClothMass; g_config.sbClothDamping = d.sbClothDamping;
           g_config.sbClothStiffness = d.sbClothStiffness; g_config.sbClothSpringK = d.sbClothSpringK;
@@ -3119,18 +3167,23 @@ void renderSettingsWindow() {
         }
       }
       configCheckbox(_("全图布料开关"), &g_config.clothEnabled);
-      configSliderInt(_("全图布料网格"), &g_config.sbClothMeshDivisions, 8,
-                      120);
-      configSliderFloat(_("全图布料质量"), &g_config.sbClothMass, 0.01f, 30.0f,
-                       "%.2f");
-      configSliderFloat(_("全图布料阻尼"), &g_config.sbClothDamping, 0.0f,
-                        2000.0f, "%.0f");
-      configSliderFloat(_("全图布料刚度"), &g_config.sbClothStiffness, 0.6f,
-                        1.0f, "%.2f");
-      configSliderFloat(_("全图布料弹簧"), &g_config.sbClothSpringK, 0.0f,
-                        36.0f, "%.3f");
-      configSliderFloat(_("全图布料拖拽惯性"), &g_config.sbClothDragInfluence,
-                        0.0f, 12.0f, "%.1f");
+      if (ImGui::SliderInt(_("全图布料网格"), &gp.sbClothMeshDivisions, 8, 120))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("全图布料质量"), &gp.sbClothMass, 0.01f, 30.0f,
+                             "%.2f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("全图布料阻尼"), &gp.sbClothDamping, 0.0f,
+                             2000.0f, "%.0f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("全图布料刚度"), &gp.sbClothStiffness, 0.6f,
+                             1.0f, "%.2f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("全图布料弹簧"), &gp.sbClothSpringK, 0.0f,
+                             36.0f, "%.3f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("全图布料拖拽惯性"), &gp.sbClothDragInfluence,
+                             0.0f, 12.0f, "%.1f"))
+        syncPhysRuntime();
 
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("全图布料初始与交互"));
@@ -3138,6 +3191,9 @@ void renderSettingsWindow() {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##fullcloth_inter"))) {
           FccConfig d{};
+          // #8039: 同步写gp持久层
+          gp.sbClothInitialImpulse = d.sbClothInitialImpulse;
+          gp.sbClothMaxStretch = d.sbClothMaxStretch;
           g_config.sbClothInitialImpulse = d.sbClothInitialImpulse; g_config.sbClothMaxStretch = d.sbClothMaxStretch;
           g_config.sbClothRmbImpulse = d.sbClothRmbImpulse; g_config.sbClothRmbImpulseRadius = d.sbClothRmbImpulseRadius;
           g_config.sbClothRmbDragBreak = d.sbClothRmbDragBreak; g_config.sbClothRmbDragRadius = d.sbClothRmbDragRadius;
@@ -3145,10 +3201,12 @@ void renderSettingsWindow() {
           s_configDirty = true; g_viewer.needsUpdate = true;
         }
       }
-      configSliderFloat(_("全图布料初始冲量"), &g_config.sbClothInitialImpulse,
-                       0.0f, 5.0f, "%.2f");
-      configSliderFloat(_("全图布料最大拉伸"), &g_config.sbClothMaxStretch,
-                        1.0f, 2.0f, "%.2f");
+      if (ImGui::SliderFloat(_("全图布料初始冲量"), &gp.sbClothInitialImpulse,
+                             0.0f, 5.0f, "%.2f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("全图布料最大拉伸"), &gp.sbClothMaxStretch,
+                             1.0f, 2.0f, "%.2f"))
+        syncPhysRuntime();
       configSliderFloat(_("全图布料右键单击冲量"), &g_config.sbClothRmbImpulse,
                        0.0f, 20.0f, "%.2f");
       configSliderFloat(_("全图布料右键冲量半径"),
@@ -3166,6 +3224,11 @@ void renderSettingsWindow() {
         ImGui::SameLine(0, 20);
         if (ImGui::SmallButton(_("恢复默认##wind"))) {
           FccConfig d{};
+          // #8039: 同步写gp持久层
+          gp.windIntervalMin = d.windIntervalMin; gp.windIntervalMax = d.windIntervalMax;
+          gp.windForceMin = d.windForceMin; gp.windForceMax = d.windForceMax;
+          gp.windDuration = d.windDuration; gp.windDirection = d.windDirection;
+          gp.windWavelength = d.windWavelength; gp.windFrequency = d.windFrequency;
           g_config.windIntervalMin = d.windIntervalMin; g_config.windIntervalMax = d.windIntervalMax;
           g_config.windForceMin = d.windForceMin; g_config.windForceMax = d.windForceMax;
           g_config.windDuration = d.windDuration; g_config.windDirection = d.windDirection;
@@ -3181,23 +3244,29 @@ void renderSettingsWindow() {
           s_configDirty = true;
         }
       }
-      configSliderFloat(_("间隔最小(秒)"), &g_config.windIntervalMin, 0.0f,
-                        60.0f, "%.1f");
-      configSliderFloat(_("间隔最大(秒)"), &g_config.windIntervalMax, 0.0f,
-                        60.0f, "%.1f");
-      configSliderFloat(_("力度最小"), &g_config.windForceMin, 0.0f, 1.0f,
-                       "%.3f");
-      configSliderFloat(_("力度最大"), &g_config.windForceMax, 0.0f, 1.0f,
-                       "%.3f");
-      configSliderFloat(_("持续时间(秒)"), &g_config.windDuration, 0.1f, 3.0f,
-                        "%.1f");
+      if (ImGui::SliderFloat(_("间隔最小(秒)"), &gp.windIntervalMin, 0.0f,
+                             60.0f, "%.1f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("间隔最大(秒)"), &gp.windIntervalMax, 0.0f,
+                             60.0f, "%.1f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("力度最小"), &gp.windForceMin, 0.0f, 1.0f,
+                             "%.3f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("力度最大"), &gp.windForceMax, 0.0f, 1.0f,
+                             "%.3f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("持续时间(秒)"), &gp.windDuration, 0.1f, 3.0f,
+                             "%.1f"))
+        syncPhysRuntime();
       configSliderFloat(_("方向(0~360°,-1随机)"), &g_config.windDirection, -1.0f,
                         360.0f, "%.1f°");
-      configSliderFloat(_("波纹波长"), &g_config.windWavelength, 0.0f, 10.0f,
-                        "%.3f");
-      configSliderFloat(_("波纹频率"), &g_config.windFrequency, 0.0f, 3.0f,
-                        "%.2f");
-
+      if (ImGui::SliderFloat(_("波纹波长"), &gp.windWavelength, 0.0f, 10.0f,
+                             "%.3f"))
+        syncPhysRuntime();
+      if (ImGui::SliderFloat(_("波纹频率"), &gp.windFrequency, 0.0f, 3.0f,
+                             "%.2f"))
+        syncPhysRuntime();
       // ---- 贝塞尔曲线 ----
       ImGui::Separator();
       ImGui::TextColored(getAccentColor(), _("贝塞尔曲线"));
@@ -4098,19 +4167,46 @@ void renderPhysicsParamsWindow() {
 
   auto &v = g_viewer;
 
-  // 获取/创建当前图片的物理参数
+  // #8039修复(毒化链根因R2): 不再无条件 imagePhysics[imgPath] 创建 active=true
+  // 的entry — 打开窗口仅预览, 用户实际拖动滑条才创建per-image覆盖。
+  // 原实现: 打开即快照g_config+active=true, 之后任何线框编辑触发overlay.save
+  // 都把全量physics写进.fcc.json → 冻结当时的g_config(可能是旧版残留50/0.66/16)
+  // 并在下次切图时applyToConfig毒化全局。
+  // 预览值: 从全局默认拷贝(而非当前g_config — 可能已被其它图的覆盖污染),
+  // 与"重置为全局默认"语义一致; 只有用户改滑条才转为本图专有参数。
   const std::string &imgPath = g_overlay.currentImage;
   if (imgPath.empty()) {
     closePhysicsParams();
     return;
   }
 
-  // 确保有PhysicsParams entry
-  auto &params = g_overlay.imagePhysics[imgPath];
-  if (!params.active) {
-    // 首次打开: 从当前g_config快照
-    params.snapshotFromConfig(g_config);
-    params.active = true;
+  // #8039: 编辑缓冲状态:
+  //   s_ppDirtyParams=true 表示用户已改动 → params转正为per-image覆盖;
+  //   s_ppReloadParams(文件级) 打开窗口时置位强制刷新缓冲
+  static PhysicsParams params;          // 本帧编辑缓冲(未提交)
+  static bool paramsInited = false;
+  static bool s_ppDirtyParams = false;
+  static std::string s_ppImgPath;       // 缓冲所属图片(切图检测)
+  if (s_ppImgPath != imgPath) {
+    // 窗口开着时切换了图片 → 下帧强制重载缓冲
+    s_ppImgPath = imgPath;
+    paramsInited = false;
+  }
+  auto pit = g_overlay.imagePhysics.find(imgPath);
+  const bool hasActiveOverride = (pit != g_overlay.imagePhysics.end() &&
+                                  pit->second.active);
+  if (!paramsInited || s_ppReloadParams) {
+    // 打开窗口或切换图片/图号新会话时刷新编辑缓冲
+    if (hasActiveOverride) {
+      params = pit->second;             // 已有本图覆盖 → 显示其值
+      params.active = true;
+    } else {
+      params = getGlobalPhysicsDefaults();
+      params.active = false;
+    }
+    paramsInited = true;
+    s_ppReloadParams = false;
+    s_ppDirtyParams = false;
   }
 
   float initW = 520.0f;
@@ -4141,7 +4237,7 @@ void renderPhysicsParamsWindow() {
   s_physicsParamsWinValid = true;
 
   // 编辑后的 dirty flag — 保存到overlay + 应用到config
-  static bool s_ppDirty = false;
+  // (s_ppDirtyParams / s_ppReloadParams 已在窗口顶部声明, 见 #8039 注释)
 
   float contentW = ImGui::GetWindowContentRegionMax().x -
                    ImGui::GetWindowContentRegionMin().x;
@@ -4154,90 +4250,90 @@ void renderPhysicsParamsWindow() {
   ImGui::Separator();
   ImGui::TextColored(getAccentColor(), _("布料"));
   if (ImGui::SliderFloat(_("物理缩放"), &params.sbScale, 0.01f, 0.53f, "%.3f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("布料质量"), &params.sbMass, -120.0f, 120.0f, "%.0f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderInt(_("约束迭代"), &params.sbIterations, 1, 7))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("阻尼比"), &params.sbDamping, 0.0f, 2000.0f, "%.0f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("距离刚度"), &params.sbStiffness, 0.2f, 1.0f, "%.2f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("弹簧刚度"), &params.sbSpringK, 0.0f, 36.0f, "%.3f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("穹顶高度"), &params.sbDomeHeight, 0.0f, 0.086f,
                          "%.3f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderInt(_("碰撞迭代"), &params.sbCollisionIterations, 0, 6))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
 
   ImGui::Separator();
   ImGui::TextColored(getAccentColor(), _("布料初始与交互"));
   if (ImGui::SliderFloat(_("初始冲量"), &params.sbInitialImpulse, 0.0f, 0.02f,
                          "%.4f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("戳刺力度"), &params.sbPokeStrength, 0.0f, 30.0f,
                          "%.2f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("拖拽惯性"), &params.sbDragInfluence, 0.0f, 5.0f,
                          "%.2f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("嵌套质量倍率"), &params.sbNestingMassMult, 1.0f,
                          10.0f, "%.1f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("最大拉伸"), &params.sbMaxStretch, 1.0f, 2.0f,
                          "%.2f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
 
   ImGui::Separator();
   ImGui::TextColored(getAccentColor(), _("全图布料"));
   if (ImGui::SliderInt(_("全图布料网格"), &params.sbClothMeshDivisions, 8, 120))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("全图布料质量"), &params.sbClothMass, 0.01f, 30.0f,
                          "%.2f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("全图布料阻尼"), &params.sbClothDamping, 0.0f, 2000.0f,
                          "%.0f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("全图布料刚度"), &params.sbClothStiffness, 0.6f,
                          1.0f, "%.2f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("全图布料弹簧"), &params.sbClothSpringK, 0.0f, 36.0f,
                          "%.3f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("全图布料拖拽惯性"), &params.sbClothDragInfluence,
                          0.0f, 12.0f, "%.1f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("全图布料初始冲量"), &params.sbClothInitialImpulse,
                          0.0f, 5.0f, "%.2f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("全图布料最大拉伸"), &params.sbClothMaxStretch, 1.0f,
                          2.0f, "%.2f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
 
   ImGui::Separator();
   ImGui::TextColored(getAccentColor(), _("微风"));
   if (ImGui::SliderFloat(_("间隔最小(秒)"), &params.windIntervalMin, 0.0f,
                          60.0f, "%.1f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("间隔最大(秒)"), &params.windIntervalMax, 0.0f,
                          60.0f, "%.1f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("力度最小"), &params.windForceMin, 0.0f, 1.0f,
                          "%.3f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("力度最大"), &params.windForceMax, 0.0f, 1.0f,
                          "%.3f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("持续时间(秒)"), &params.windDuration, 0.1f, 3.0f,
                          "%.1f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("波纹波长"), &params.windWavelength, 0.0f, 10.0f,
                          "%.3f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
   if (ImGui::SliderFloat(_("波纹频率"), &params.windFrequency, 0.0f, 3.0f,
                          "%.2f"))
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
 
   ImGui::PopItemWidth();
 
@@ -4247,17 +4343,16 @@ void renderPhysicsParamsWindow() {
     // 从全局默认值恢复 (不能用当前g_config，因为可能已被本图参数覆盖)
     params = getGlobalPhysicsDefaults();
     params.active = true;
-    params.applyToConfig(g_config);
-    s_ppDirty = true;
+    s_ppDirtyParams = true;
     v.needsUpdate = true;
   }
   ImGui::SameLine();
   if (ImGui::Button(_("清除本图参数"), ImVec2(contentW * 0.45f, 0))) {
-    params.active = false;
     g_overlay.imagePhysics.erase(imgPath);
     // 恢复全局默认值 (不能用当前g_config，因为可能已被本图参数覆盖)
     getGlobalPhysicsDefaults().applyToConfig(g_config);
     g_overlay.save(imgPath);
+    paramsInited = false; // 下帧重新加载
     v.needsUpdate = true;
     closePhysicsParams();
     ImGui::End();
@@ -4266,9 +4361,11 @@ void renderPhysicsParamsWindow() {
 
   ImGui::End();
 
-  // 实时应用变更
-  if (s_ppDirty) {
-    s_ppDirty = false;
+  // 实时应用变更 (#8039: 只在用户实际改动滑条时才创建per-image覆盖并应用)
+  if (s_ppDirtyParams) {
+    s_ppDirtyParams = false;
+    params.active = true;
+    g_overlay.imagePhysics[imgPath] = params;   // 此时才创建覆盖entry
     params.applyToConfig(g_config);
     g_overlay.save(imgPath);
     v.needsUpdate = true;

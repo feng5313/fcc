@@ -199,6 +199,13 @@ struct PhysicsParams {
 /// 用于"清除本图参数"/"重置为全局默认"时恢复g_config
 const PhysicsParams &getGlobalPhysicsDefaults();
 
+/// #8039: 获取可变的全局物理参数默认值(供设置→物理Tab直接编辑持久层)。
+/// 设计背景: s_physicsDefaults 是 fcc.json 全局物理参数的唯一事实源
+/// (configToJson 序列化时即读取它), 设置面板滑条若绑 g_config 会在当前图有
+/// per-image 覆盖时显示/编辑被覆盖的值且下次切图被 applyToConfig 回卷。
+/// 直接编辑该结构 + 同步 g_config 即可让"用户改全局默认"永不中毒。
+PhysicsParams &mutableGlobalPhysicsDefaults();
+
 /// 更新全局物理参数默认值 (当用户在设置面板修改全局参数时调用)
 /// 仅当当前图片无专有物理参数时才更新，避免覆盖
 void updateGlobalPhysicsDefaults();
