@@ -230,7 +230,8 @@ float4 main(PS_IN i) : SV_Target {
     if (dbgView > 0.5f) {
         float md = ornMaskArr.SampleLevel(
             sampMask, float3(saturate(iuv), ornLayerIdx), 0);
-        float q = ornQuintic(saturate((md - 0.30f) / 0.40f));
+        // 与主路径不对称窗同口径(#8086): 本体满幅/裙边衰减
+        float q = (md >= 0.5f) ? 1.0f : ornQuintic(saturate(md * 2.0f));
         if (q < 0.02f) return plain;
         float3 dcol = float3(0.10f, 0.90f, 0.05f);
         return float4(lerp(plain.rgb, dcol, saturate(q * 1.8f)), 1);
@@ -246,9 +247,15 @@ float4 main(PS_IN i) : SV_Target {
 
     float mK = ornMaskArr.SampleLevel(sampMask,
                                       float3(saturate(iuv), (float)kN), 0);
-    // ★#8084 加固: 窗下限0.30→0.20 — 细尖(链尾/倒三角尖)被柔边削峰后
-    //   mK≈0.5的区域也能拿到近满幅, 尖端不再"缺一角"
-    float bestW = ornQuintic(saturate((mK - 0.20f) / 0.50f));
+    // ★★#8086 自查抓获重大bug: 5轮柔边双向扩散, 线框边缘以内20px的图案
+    //   像素mK被削到0.5~0.9, 乘bestW后位移只剩65~95%且向边缘递减 →
+    //   图案自身边缘滞后弯曲(=吊坠"还是弯曲"的真因, 对宽30~40px小挂饰
+    //   裙边覆盖主体大半)! 根治=不对称窗:
+    //     · mK>=0.5(线框内含削峰边缘) → bestW=1 满幅, 图案零滞后零弯曲
+    //     · mK<0.5(线框外背景裙边)   → quintic(mK/0.5) 平滑衰减到0
+    //   mK=0.5处 quintic(1)=1且导数=0, 与内部恒1 C²对接, 无缝无棱
+    float bestW = (mK >= 0.5f) ? 1.0f
+                                : ornQuintic(saturate(mK * 2.0f));
     if (bestW < 0.02f) return plain;                         // 场外原样
 
     float2 dxy = ornDispJelly(iuv, ornBuf0[kN], o1);
