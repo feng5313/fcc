@@ -769,10 +769,10 @@ void frame(const Params& p) {
     {
         static double s_lastProbe = -1.0;
         double nowT = platformGetTime();
-        // #8061: kick 振荡活跃期(松手后5s内)探针加密到0.25s —
+        // #8061: kick 振荡活跃期(激发后10s内)探针加密到0.25s —
         // 否则 1Hz 采样看不见 T<1s 的来回摆曲线
         double probeGap =
-            (s_kickAmp != 0.0f && (float)s_phase - s_kickT0 < 7.5f) ? 0.25 : 1.0;
+            (s_kickAmp != 0.0f && (float)s_phase - s_kickT0 < 10.0f) ? 0.25 : 1.0;
         if (nowT - s_lastProbe >= probeGap) {
             s_lastProbe = nowT;
             int nChain = 0, nPend = 0, nPendu = 0, nTassel = 0;
@@ -813,14 +813,15 @@ void frame(const Params& p) {
                 float bendArr[4] = { p.chainBend, p.pendantBend,
                                      p.pendulumBend, p.tasselBend };
                 // #8061二次变更镜像: kick=激发自身固有频率的低阻尼余弦振荡
+                // #8061四次变更镜像: kick=(A×1.2)·e^(-Δt/3.2)·cos(Δt·ω×2)
                 float oscEnv = (bias + osc)
                                * (1.0f + cb.r3[2] * 0.8f) * cb.r3[0];
                 float kickTerm = 0.0f;
                 if (s_kickAmp != 0.0f) {
                     float dk = (float)s_phase - s_kickT0;
-                    if (dk >= 0.0f && dk < 7.0f)
-                        kickTerm = s_kickAmp * expf(-dk / 2.2f)
-                                   * cosf(dk * om);
+                    if (dk >= 0.0f && dk < 10.0f)
+                        kickTerm = s_kickAmp * 1.2f * expf(-dk / 3.2f)
+                                   * cosf(dk * om * 2.0f);
                 }
                 float combP = oscEnv + kickTerm;
                 float axX = (cb.r2[2] >= 0.0f) ? 1.0f : -1.0f;
