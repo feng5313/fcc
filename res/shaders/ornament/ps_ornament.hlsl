@@ -123,7 +123,10 @@ float ornDispScalarX(float2 iuv, float4 o0) {
     float phaseRad = time * omega - h * h * lagK + seed * 17.0;
 
     float oscVal = driveAngle(seed, phaseRad, anchorU);
-    float driveComb = oscVal * windAmp;
+    // ★v9.5: bendAmp(cb.r4)在CPU端已预乘 ampSafe(=windAmp), 此处不再乘 —
+    //   v9.4及之前 osc·windAmp·(bend·windAmp) = windAmp² 双乘, 实际幅度
+    //   ∝风幅平方, 弱风(0.3)时只剩9%设计值; 现恢复线性风响应(探针同口径)
+    float driveComb = oscVal;
     // ★#8061(四次变更量化): kick 受迫摆 — 频率×2(ω'=2ω次数翻倍)·
     //   幅度×1.2 · τ=3.2s低阻尼(3秒时余39%满幅≥3秒可见) · 10s硬截断;
     //   独立于风力包络(#8059 无风归静不受影响)
@@ -131,8 +134,10 @@ float ornDispScalarX(float2 iuv, float4 o0) {
         float dtk = time - kickT0;
         if (dtk >= 0.0f && dtk < 10.0f)
             // ★#8079 x3后又#8082减半: 1.2→3.6→1.8 (探针公式CPU端同步)
+            // ★#8092 频率减半: ×2→×1 (#8074-3 "拖动惯性摆动频率太快要减半";
+            //   松手受迫摆以挂饰固有ω回荡, ×2过密促)
             driveComb += kickAmp * 1.8f * exp(-dtk / 3.2f)
-                         * cos(dtk * omega * 2.0f);
+                         * cos(dtk * omega);
     }
 
     // 位移轴镜面符号(风来自左则镜像; 强度全由 windAmp 承载)
@@ -163,12 +168,12 @@ float ornDispScalarX(float2 iuv, float4 o0) {
         float flut = oNoise(float2(seed * 0.77 + 31.3, time * 5.5));
         flut = (flut - 0.5) * 2.0;
         dxs += (flut * 0.6 + sin(time * 6.0 + seed * 3.0) * 0.4)
-               * pow(h, 1.7) * bendAmp * 0.8 * windAmp * (1.0 + gustAmp);
+               * pow(h, 1.7) * bendAmp * 0.8 * (1.0 + gustAmp);
     } else {
         // 锤: 低频大幅 + 过冲
         float lever = h * h * (0.7 + 0.3 * h);
         dxs = axX * driveComb * lever * bendAmp;
-        dxs += axX * sin(time * 0.9 + seed * 2.0) * 0.12 * lever * bendAmp * windAmp;
+        dxs += axX * sin(time * 0.9 + seed * 2.0) * 0.12 * lever * bendAmp;
     }
     return dxs;
 }
@@ -183,18 +188,26 @@ float2 ornDispJelly(float2 iuv, float4 o0, float4 o1) {
     float dxRow = ornDispScalarX(iuv, o0);
     if (abs(dxRow) < 1e-6) return float2(0, 0);
 
-    // ★★#8085 终极刚体化: 吊坠 = 绕悬挂点的旋转位移场(小角度) —
-    //   旧"dx∝h水平场"本质是剪切变形: 圆润水滴被剪成斜椭圆=观感"弯曲"!
-    //   真刚体: 形状零变形, 应变恒=θ≈0.03, 天然无撕裂无挖孔。
-    //   θ 从该行标量位移反解: dxRow = θ·h → θ = dxRow/h
+    // ★★v9.5 屏幕空间严格刚体旋转(#8074-1终修): 吊坠 = 绕悬挂点旋转(小角度)
+    //   v9.3旧实现两处数学硬伤(#8076逐行自查抓获):
+    //   ① dx=theta·pyv 中 theta=dxRow/max(h,0.08)=A, dx=A·h·lenV — 比标量场
+    //     dxRow=A·h 缩水 lenV 倍(0.054~0.09) → 坠底端仅~1px, 形同静止!
+    //   ② dy=-theta·pxu 缺宽高比校正: UV域旋转在屏幕上是各向异性剪切,
+    //     9:16竖图竖直分量超 (Hd/Wd)²=3.16倍 → 水滴被竖向剪切=“还是弯曲”。
+    //   修正推导: 标量场 dxRow(h)=A·h (h线性+lagK=0全同相) 本身就是刚体
+    //   旋转的水平位移场; 旋转角 phi=A/lenV(UV径), 刚体要求:
+    //     dx_uv = phi·pyv = A·h = dxRow (恢复满幅, 悬点0底端A)
+    //     dy_uv = -phi·pxu·(Wd/Hd)² (非正方形图各向异性补偿)
+    //   形状零变形: 应变仅来自旋转角φ≈0.012rad, 天然无撕裂无挖孔。
     if ((int)floor(o0.w / 1024.0) == 1) {
-        float h = saturate((iuv.y - o0.y) / max(o0.z, 1e-4));
-        float theta = dxRow / max(h, 0.08f);        // rad·UV 摆角
-        float pxu = iuv.x - o0.x;                   // 相对悬点横距
-        float pyv = iuv.y - o0.y;                   // 相对悬点纵距
-        // 屏幕y向下, θ>0=顺时针: 底端顺摆向, 悬点自然不动
-        float dx = theta * pyv;
-        float dy = -theta * pxu;
+        float lenV = max(o0.z, 1e-4f);
+        float h = saturate((iuv.y - o0.y) / lenV);
+        float asp = imageDisp.x / max(imageDisp.y, 1.0f);
+        float phi = dxRow / max(h, 0.08f) / lenV;   // = A/lenV 常数角
+        // dx直接用标量场(其h已saturate, 线框下方恒A不发散 — 用未饱和pyv
+        // 会使裙边区位移超本体1.5倍, 违背"裙边≤本体"的渐衰原则)
+        float dx = dxRow;                           // 刚体水平位移(h≥0.08)
+        float dy = -phi * (iuv.x - o0.x) * asp * asp;
         return float2(dx, dy);
     }
     float bbW = max(o1.z - o1.x, 1e-4);

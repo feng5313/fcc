@@ -807,8 +807,8 @@ void frame(const Params& p) {
                      (int)s_detect.frames.size(), nChain, nPend, nPendu, nTassel,
                      cb.r3[0], cb.r2[2], cb.r2[3],
                      cb.r4[0], cb.r4[1], cb.r4[2], cb.r5[0], cb.r3[2], cb.r1[3],
-                     cb.r4[0] * (float)g_dx11.width,      // 链满摆屏幕像素(诊断可见性)
-                     cb.r4[2] * (float)g_dx11.height);
+                     cb.r4[0] * (float)xf.dw,        // 链满摆像素(v9.5: 图片显示宽口径, 旧全屏3840虚高3.5x)
+                     cb.r4[2] * (float)xf.dh);
             // ★#8040 逐挂饰末端位移仿真 (与 ps_ornament.hlsl 公式严格同源):
             // 每秒打印各挂饰 tip 的有符号水平位移(屏幕像素) — 若三者数值都
             // 在几十px量级且正负交替 → 数学层证明"三个都在摆", 问题只能出在
@@ -826,26 +826,36 @@ void frame(const Params& p) {
                           : (ty == 1) ? 1.18f : 1.0f;
                 tOm *= 0.85f + oHashL(sd * 0.73f, 5.19f) * 0.30f;
                 float om = sqrtf(gRefC / (std::max)(f.lenV, 0.006f)) * tOm;
-                float phR = (float)s_phase * om - 1.885f + sd * 17.0f;
+                // ★v9.5 探针严格同源化(#8088自查): 旧探针 ①固定lagK=1.885(坠
+                //   应=0/穗=3.6) ②缺waveMod波调 ③kick/主项windAmp口径混乱
+                //   ④duvTip直接乘裸bend → 报53px实际~1px(掩盖v9.3坠位移缩水
+                //   lenV倍的bug)! 现与 ps_ornament.hlsl ornDispScalarX 逐项镜像
+                float lagK = (ty == 1) ? 0.0f : (ty == 3) ? 3.6f : 1.885f;
+                float phR = (float)s_phase * om - lagK + sd * 17.0f;
                 float bias = (oHashL(sd, 7.31f) - 0.5f) * 0.7f;
                 float osc = sinf(phR);   // 噪声呼吸项省略(±0.27幅内)
                 float bendArr[4] = { p.chainBend, p.pendantBend,
                                      p.pendulumBend, p.tasselBend };
+                float waveMod = 0.72f + 0.28f *
+                    sinf(f.anchorU * 6.2831853f / 0.22f - (float)s_phase * 0.30f);
+                float oscEnv = (bias + osc) * waveMod
+                               * (1.0f + cb.r3[2] * 0.8f);
                 // #8061二次变更镜像: kick=激发自身固有频率的低阻尼余弦振荡
                 // #8061四次变更镜像: kick=(A×1.2)·e^(-Δt/3.2)·cos(Δt·ω×2)
-                float oscEnv = (bias + osc)
-                               * (1.0f + cb.r3[2] * 0.8f) * cb.r3[0];
                 float kickTerm = 0.0f;
                 if (s_kickAmp != 0.0f) {
                     float dk = (float)s_phase - s_kickT0;
                     if (dk >= 0.0f && dk < 10.0f)
                         // ★#8082 镜像: 减半 (=shader 3.6→1.8)
+                        // ★#8092 镜像: 频率减半 ×2→×1 (#8074-3)
                         kickTerm = s_kickAmp * 1.8f * expf(-dk / 3.2f)
-                                   * cosf(dk * om * 2.0f);
+                                   * cosf(dk * om);
                 }
                 float combP = oscEnv + kickTerm;
                 float axX = (cb.r2[2] >= 0.0f) ? 1.0f : -1.0f;
-                float duvTip = axX * combP * bendArr[ty];
+                // shader底端位移=(osc+kick)·bendAmp, bendAmp=bend·windAmp(CPU
+                // 预乘ampSafe) → 探针同乘cb.r3[0]保持一致(v9.5去shader双乘后)
+                float duvTip = axX * combP * bendArr[ty] * cb.r3[0];
                 // tip 屏幕像素用图片显示宽 xf.dw 校准(旧版误用全屏宽虚高~3.5x!)
                 dbgPrint("[挂饰#1697] #%zu %s seed=%.1f w=%.2frad T=%.2fs "
                          "drv=%+.2f tip=%+.4fUV(%+.0fpx@dispW%.0f)\n",
