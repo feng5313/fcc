@@ -1016,9 +1016,9 @@ void frame(const Params& p) {
                     if (dk >= 0.0f && dk < 10.0f)
                         // ★#8082 镜像: 减半 (=shader 3.6→1.8)
                         // ★#8092 镜像: 频率减半 ×2→×1 (#8074-3)
-                        // ★#8095 镜像: 幅度加倍 1.8→3.6 (shader同;
-                        //   超限由软限幅兜底)
-                        kickTerm = s_kickAmp * 3.6f * expf(-dk / 3.2f)
+                        // ★#8095 镜像: 加倍 1.8→3.6; #8096 镜像: 再x3
+                        //   3.6→10.8 (超限由软限幅兜底)
+                        kickTerm = s_kickAmp * 10.8f * expf(-dk / 3.2f)
                                    * cosf(dk * om);
                 }
                 float combP = oscEnv + kickTerm;
