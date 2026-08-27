@@ -740,12 +740,25 @@ void frame(const Params& p) {
     cb.r7[0] = 0.22f;                     // waveLen: 大范围波浪波长(UV)
     cb.r7[1] = 0.30f;                     // waveSpd: 波浪相速(1/s)
     {
-        // #8029 冲量直驱(#8051重构: 单位=归一摆角, 并入drive与风摆共用lever/bend
-        // 成形; 快攻0.12s甩出/快衰0.35s回弹 — 不再是会"歪一边很久"的位置偏置!)
-        float target = p.impulseX;
-        float iTau = (fabsf(target) > fabsf(s_impX)) ? 0.12f : 0.35f;
-        s_impX += (target - s_impX) * (1.0f - expf(-dt / iTau));
-        cb.r7[2] = s_impX;                // hlsl侧 ×1.1 折算最大摆角
+        // #8061需求变更: 持续力改为【单次冲量冲击】
+        //   拖拽中(|v|>0.30) 蓄力记录峰值速度, 挂饰随图走不额外施力;
+        //   松手(速度回落至峰值35%以下)瞬间注入一次反向满幅冲量,
+        //   之后纯指数衰减(τ=0.55s) — 一记鞭甩+自由衰减摆, 永不持续施力.
+        float vNow = p.impulseX;                  // [-1,1] 已含反向归一速度
+        static float s_vPeak = 0.0f;
+        static int s_state = 0;                   // 0=待机 1=蓄力
+        if (fabsf(vNow) > 0.30f) {
+            if (s_state == 0 || fabsf(vNow) > fabsf(s_vPeak))
+                s_vPeak = vNow;
+            s_state = 1;
+        } else if (s_state == 1 &&
+                   fabsf(vNow) < fmaxf(fabsf(s_vPeak) * 0.35f, 0.10f)) {
+            s_impX = fmaxf(-1.0f, fminf(1.0f, s_vPeak * 1.15f));  // ★单发冲量
+            s_state = 0;
+            s_vPeak = 0.0f;
+        }
+        s_impX *= expf(-dt / 0.55f);              // 冲量自由衰减(每次都执行)
+        cb.r7[2] = s_impX;
     }
 
     // #1697 诊断探针(--debug, #1669节流模式)
