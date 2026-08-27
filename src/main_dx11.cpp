@@ -54,6 +54,7 @@
 #include "dx11_context.h"
 #include "dx11_ripples.h"
 #include "dx11_sway.h"
+#include "dx11_ornament.h"
 #include "shader_manager.h"  // #1632: shader 外部化+热重载
 #include "fx_curve_mask.h"
 #include "platform_win32.h"
@@ -1189,11 +1190,12 @@ int main(int argc, char **argv) {
     int nSoft = sbgpu::precompileShaders();
     int nRipple = dx11ripples::precompileShaders();
     int nSway = dx11sway::precompileShaders();
+    int nOrn = dx11orn::precompileShaders();
     double ms = (platformGetTime() - t0) * 1000.0;
-    const int expect = 7 + 6 + 4 + 2; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4) + sway(2)
-    int got = nRender + nSoft + nRipple + nSway;
-    cliPrint("Done: render %d, softbody %d, ripples %d, sway %d  (total %d/%d, %.0f ms)\n",
-             nRender, nSoft, nRipple, nSway, got, expect, ms);
+    const int expect = 7 + 6 + 4 + 2 + 2; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4) + sway(2) + ornament(2)
+    int got = nRender + nSoft + nRipple + nSway + nOrn;
+    cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d  (total %d/%d, %.0f ms)\n",
+             nRender, nSoft, nRipple, nSway, nOrn, got, expect, ms);
 
     // GL 端 shader cache (粒子系统): 建隐藏 GL context + 跑一次 init/render,
     // 所有粒子 shader 走 glShaderCache::buildProgram* 写盘到 <outDir>/gl/
@@ -2652,6 +2654,9 @@ int main(int argc, char **argv) {
     shaderMgr::registerGroup("sway", [](void*) {
       // sway 无注册回调: ensureShaders() 每帧检查 shaderMgr::version() 自动重建 (#1694)
     }, nullptr);
+    shaderMgr::registerGroup("ornament", [](void*) {
+      // ornament 无注册回调: ensureShaders() 每帧检查 shaderMgr::version() 自动重建 (#1697)
+    }, nullptr);
     shaderMgr::registerGroup("softbody", [](void*) {
       sbgpu::reloadShadersGPU();
     }, nullptr);
@@ -2801,6 +2806,8 @@ int main(int argc, char **argv) {
     // #1694: 树林/草地摆动 shader 预热 (首帧 Present 前, 避免出图后编译卡顿)
     if (hasWindSwayCurves())
       dx11sway::shouldRun(); // 触发 ensureShaders 编译路径 (frame 内惰性编译)
+    // #1697: 挂饰摆动 shader 预热 (同样首帧前编译; 无独立预热入口,
+    //         shouldRun 仅做曲线检查, 惰性编译由 frame() 首帧完成)
 #endif
     // hold 帧已覆盖切换空洞; suppress 会让新纹理+旧 deform 短暂错配
     if (!g_config.clothEnabled && !alwaysClothes())
@@ -4717,7 +4724,8 @@ int main(int argc, char **argv) {
         bool hasVisibleCurves = hasSoftbodyCurves(g_overlay.currentCurves());
         bool softBodyActive = hasVisibleCurves || g_softbody.active;
         // #1694: 树林/草地摆动持续动画 (微风/声浪驱动) — 不可休眠
-        bool swayAnimating = hasWindSwayCurves();
+        // #1697: 挂饰摆动同理 — 不可休眠
+        bool swayAnimating = hasWindSwayCurves() || dx11orn::shouldRun();
         if (animating)
           g_viewer.showInfoBar();
         bool needsRefresh = g_viewer.infoBarVisible ||
@@ -5658,14 +5666,95 @@ int main(int argc, char **argv) {
             if (wlen > 1e-6f) {
               sp.windDirX = wx / wlen;
               sp.windDirY = wy / wlen;
-              sp.windAmp = tanhf(0.25f * wlen);   // 0~1 风力归一
             }
+          } else {
+            sp.windDirX = 0.0f;   // #1694 v5: 无风源时默认风向向上(底部固定摆)
+            sp.windDirY = -1.0f;
           }
+          // #1694 v5 摆动常在化: 微风是间歇阵风源(sin包络+随机间隔),
+          // 全程实测约半数时间 amp≈0 → 树/草完全静止, 观感"毫无摆动".
+          // 加底噪底线: 无风也有基础呼吸摆动(树h²顶≈24px@4K), 有风按实际力增强.
+          float wAbs = sqrtf(wx * wx + wy * wy);
+          float ampRaw = (wAbs > 1e-6f) ? tanhf(0.25f * wAbs) : 0.0f;
+          constexpr float kSwayMinAmp = 0.35f;
+          sp.windAmp = (std::max)(ampRaw, kSwayMinAmp);
           if (effTurb > 2.0f) effTurb = 2.0f;
           sp.windTurb = effTurb;
           sp.gustAmp = 1.5f * gustNorm;
         }
         dx11sway::frame(sp);
+
+        // #1697 挂饰 GPU 摆动 (sway 之后/粒子之前)
+        // 力源合成 (风主#8029): 微风 + 声浪 + 图片拖动惯性(柔体imageVel同源) —
+        // 拖动时不依赖 sway 开关, 独立重算三源合力。
+        if (dx11orn::shouldRun()) {
+          dx11orn::Params op;
+          {
+            float wx = 0.0f, wy = 0.0f;   // 合成力矢量 (图片UV空间: +u=右, +v=下)
+            bool hasF = false;
+            float gustNorm = 0.0f;
+            float effTurb = 0.0f;
+            {
+              // 1) 微风 (同 sway 合成口径)
+              float bx = getBreezeForceX(), by = getBreezeForceY();
+              float bMag = sqrtf(bx * bx + by * by);
+              float bMax = g_config.windForceMax * g_config.forceFactor;
+              float bNorm = (bMax > 1e-9f)
+                                ? (std::min)(bMag / bMax, 1.0f)
+                                : (bMag > 1e-7f ? 1.0f : 0.0f);
+              if (bNorm > 1e-4f && bMag > 1e-7f) {
+                wx += (bx / bMag) * bNorm * 6.0f;    // 微风满档 ≈ 6m/s 等效
+                wy += (by / bMag) * bNorm * 6.0f;
+                hasF = true;
+              }
+              effTurb = (std::max)(effTurb, 0.35f * bNorm);
+              // 2) 声浪 (direct+cloth) → 主风+阵风
+              float ax = getDirectWindForceX() + getClothWindForceX();
+              float ay = getDirectWindForceY() + getClothWindForceY();
+              float aMag = sqrtf(ax * ax + ay * ay);
+              float aNorm = tanhf(aMag * 2.5f);
+              if (aMag > 1e-7f) {
+                wx += (ax / aMag) * aNorm * 10.0f;   // 声浪满档 ≈ 10m/s 等效
+                wy += (ay / aMag) * aNorm * 10.0f;
+                hasF = true;
+              }
+              gustNorm = aNorm;
+              effTurb = (std::max)(effTurb, 0.5f * aNorm);
+              // 3) #8029 图片拖动惯性 (柔体 imageVel 同源):
+              //    拖动图片 → 惯性反向甩动挂饰 (拖右→挂饰向左甩), 幅度与柔体一致感
+              float ivx = getSoftBodyImageVelX();
+              float ivy = getSoftBodyImageVelY();
+              float ivMag = sqrtf(ivx * ivx + ivy * ivy);
+              if (ivMag > 1e-3f) {
+                // 归一: |vel|~1 轻拖 ~10 重拖; tanh 饱和防爆炸
+                float iNorm = tanhf(ivMag * 0.45f);
+                wx -= (ivx / ivMag) * iNorm * 12.0f;   // 反向=惯性甩动
+                wy -= (ivy / ivMag) * iNorm * 12.0f;
+                hasF = true;
+                gustNorm = (std::max)(gustNorm, iNorm);  // 猛甩→阵风颤动增强
+                effTurb = (std::max)(effTurb, 0.6f * iNorm);
+              }
+            }
+            if (hasF) {
+              float flen = sqrtf(wx * wx + wy * wy);
+              if (flen > 1e-6f) {
+                op.windDirX = wx / flen;
+                op.windDirY = wy / flen;
+                op.windAmp = tanhf(0.25f * flen);   // 0~1 力度归一
+              }
+            } else {
+              // #1697 v2 常在化(同 sway v5 逻辑): 无外力时基础呼吸摆动,
+              // 悬挂物静止完全不动观感"死挂"; 有力按实际力增强.
+              op.windDirX = 0.0f;    // 默认风向向上(底部固定摆)
+              op.windDirY = -1.0f;
+              op.windAmp = 0.30f;
+            }
+            if (effTurb > 2.0f) effTurb = 2.0f;
+            op.windTurb = effTurb;
+            op.gustAmp = 1.5f * gustNorm;
+          }
+          dx11orn::frame(op);
+        }
       }
       tMesh = platformGetTime() - t3DStart;
 
