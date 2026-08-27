@@ -19,7 +19,7 @@ cbuffer CB : register(b0) {
     float4 r3;   // x=windAmp(0~1), y=turbAmp, z=gustAmp, w=ornCount
     float4 r4;   // x=chainBend, y=pendantBend, z=pendulumBend, w=tasselBend
     float4 r5;   // x=吊穗备用(#8025), y=kickAmp冲量幅(±), z=kickT0激发时刻, w=保留
-    float4 r6;   // 保留
+    float4 r6;   // x=dbgView, y=ornLayerIdx, z=ornAmax挖孔边界幅(UV), w=保留
     float4 r7;   // x=波浪波长(1/UV), y=波浪相速, z=impulseX冲量角, w=保留
 };
 #define imageCenter   r0.xy
@@ -42,6 +42,7 @@ cbuffer CB : register(b0) {
 #define kickT0        r5.z   // #8061: 冲量激发时刻(s_phase口径)
 #define dbgView       r6.x   // #8067 TEMP诊断开关(FCC_ORN_DEBUG=1)
 #define ornLayerIdx   r6.y   // ★#8069 本draw挂饰层号(每线框独立draw)
+#define ornAmax       r6.z   // ★#8090 挖孔边界幅(UV): 位移软限幅渐近值
 
 Texture2D sceneTex : register(t0);
 Texture2DArray<float> ornMaskArr : register(t1);   // 保留绑定(归属已解析化)
@@ -136,7 +137,9 @@ float ornDispScalarX(float2 iuv, float4 o0) {
             // ★#8079 x3后又#8082减半: 1.2→3.6→1.8 (探针公式CPU端同步)
             // ★#8092 频率减半: ×2→×1 (#8074-3 "拖动惯性摆动频率太快要减半";
             //   松手受迫摆以挂饰固有ω回荡, ×2过密促)
-            driveComb += kickAmp * 1.8f * exp(-dtk / 3.2f)
+            // ★#8095 幅度加倍 1.8→3.6 (风主: 拖动惯性摆动幅度太小;
+            //   超限部分由 ornAmax 软限幅渐近兜底 → 不再挖孔)
+            driveComb += kickAmp * 3.6f * exp(-dtk / 3.2f)
                          * cos(dtk * omega);
     }
 
@@ -269,15 +272,23 @@ float4 main(PS_IN i) : SV_Target {
     //   图案自身边缘滞后弯曲(=吊坠"还是弯曲"的真因, 对宽30~40px小挂饰
     //   裙边覆盖主体大半)! 根治=不对称窗:
     //     · mK>=0.5(线框内含削峰边缘) → bestW=1 满幅, 图案零滞后零弯曲
-    //     · mK<0.5(线框外背景裙边)   → quintic(mK/0.5) 平滑衰减到0
-    //   mK=0.5处 quintic(1)=1且导数=0, 与内部恒1 C²对接, 无缝无棱
-    float bestW = (mK >= 0.5f) ? 1.0f
-                                : ornQuintic(saturate(mK * 2.0f));
-    if (bestW < 0.02f) discard;      // v9.8: 场外保留RT现状(护前draw摆动)
+    //     · mK<0.5(线框外背景裙边)   → 平滑衰减到0
+    //   ★#8088 衰减曲线 quintic→线性 + 窗口0.5→0.9: 线性=恒定应变(均匀
+    //   透视缩放) — 人眼对均匀缩放不敏感, 对梯度变化(二阶导)敏感 =
+    //   "平滑拉伸"的本质. 窗口提到0.9后有效衰减带= mK0.9(+1.28σ)~0.02
+    //   (−2.05σ) = 3.33σ ≈ 26px(U向), 位移在线性带上均匀衰减.
+    //   本体满幅区向内延伸1.28σ≈10px(图案边缘内10px仍满幅, 滞后可忽略).
+    float bestW = (mK >= 0.9f) ? 1.0f : saturate(mK * (1.0f / 0.9f));
 
     float2 dxy = ornDispJelly(iuv, ornBuf0[kN], o1);
+    // ★★#8090 挖孔边界软限幅(风主指令: 挖孔效应作为摆动幅度的边界):
+    //   位移超过裙边可平滑吸收的量(≈3.33σ带宽)必出断层/挖孔 →
+    //   软限幅 y = x/(1+|x|/L): 小幅线性忠实(风感不变), 大幅平滑渐近L,
+    //   C∞连续无拐点=限幅本身不产生新的不连续. L=0.9·3.33σ·texel/res.
+    dxy.x = dxy.x / (1.0f + abs(dxy.x) / max(ornAmax, 1e-4f));
     float dxs = dxy.x * bestW;                               // 拉伸/压缩裙边
     float dyv = dxy.y * bestW;                               // 对角熔接(#8058)
+    if (bestW < 0.02f) discard;      // v9.8: 场外保留RT现状(护前draw摆动)
     if (abs(dxs) + abs(dyv) < 1e-6f) discard;   // v9.8: 零位移保留RT现状
 
     // ── ★#8062b 带内像素平滑拉伸(拖尾侧水平3-tap各向异性晕染) ──
@@ -299,7 +310,7 @@ float4 main(PS_IN i) : SV_Target {
     if (!doBlur)
         return sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
 
-    float eB = (1.0f - bestW) * abs(dxs) * 0.35f;            // 局部应变半径
+    float eB = (1.0f - bestW) * abs(dxs) * 0.6f;             // 局部应变半径(#8088: 0.35→0.6 掩盖线性窗角点残余)
     float2 suC = imageUVToScreenUV(iuv2);
     float2 suL = imageUVToScreenUV(iuv2 - float2(eB, 0.0f));
     float2 suR = imageUVToScreenUV(iuv2 + float2(eB, 0.0f));
