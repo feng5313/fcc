@@ -1,23 +1,23 @@
 
 // ============================================================================
-// #1694 树林/草地 随风摆动 v8 — 纯GPU后处理 (单株实体+类型物理)
+// #1694 树林/草地 随风摆动 v9 — 纯GPU后处理 (树种几何识别+锥形摆动)
 //
-// 风主反馈链: #8027(要左右摆+风力关联, 不要上下起伏) → #8036(树草不绝对垂直,
-//   识别树干/树冠/草叶边界形成物理数据) → #8053(分树种/草种识别) →
-//   #8056(树顶晃幅=同等尺寸柔体的1/5, forestBend=0.0038)
+// 风主反馈链: #8027(要左右摆+风力关联) → #8036(树草不绝对垂直, 识别树干/
+//   树冠/草叶边界物理数据) → #8053(分树种/草种识别) → #8056(树顶晃幅=
+//   同等尺寸柔体的1/5, forestBend=0.0038) → #8057(松树冠=三角锥形!)
 //
-// CPU(一次): 种子泛洪单株分割 (种子=本槽竖条纹+绿优势局部极小补种):
-//     A表(t3): 质心cx / 根v / 水平半宽 / 种子
-//     B表(t6): 根锚x / 冠底界crownV(干/冠分界) / 面积归一 / 16*槽位+类型
-//   #8053 类型: 松/柳/阔叶/灌木 + 长叶草/短叶草/芦苇/苜蓿 (形态自动判别)
+// CPU(一次, v9 受光植被场): 受光亮绿连通域=单棵树冠 (树间暗缝天然为界),
+//   按树种几何判据分类: 松=锥度coneT>1.45三角冠, 柳=黄绿ymean>24,
+//   阔叶=fill>0.55圆冠, 灌木=贴地hU<0.045; 草: 芦苇aspect>2.6/
+//   苜蓿fill>0.72/短叶hU<0.015/长叶其余; 冠底行宽骤缩→树干中轴trunkX
+//     A表(t3): 质心cx / 根v / 锥底半宽 / 冠顶vTop
+//     B表(t6): 干轴trunkX(摆动支点=锥轴) / 冠底界crownV / 面积归一 / 16*槽位+类型
 //
 // GPU 摆动物理 (每帧): 受迫阻尼弹簧【解析解】 — θ'' = ω²·u - 2ζω·θ'
-//   类型查参数基组[频率/阻尼/稳态弯/振荡幅/阵风增益/叶噪]:
-//     松=刚缓稳弯, 柳=长荡, 阔叶=冠晃, 灌木=短颤;
-//     芦苇=硬杆回摆, 长叶草=飘摆, 短叶草=贴地微颤, 苜蓿=团叶轻颤
-//   干/冠两级: lev 沿 root→crownV 线性(干渐弯), 冠底以上饱和(冠全摇)
-//   位移按刚体绕根锚旋转, 双实体 1/(d²+ε) 权重插值 = 边界像素平滑拉伸
-//   (#8042 无分割线)
+//   松树锥形几何: 归属域=锥形(高度处半宽∝锥斜率), lev沿锥轴线性
+//   (锥底0→锥顶1, 顶点摆幅最大=三角形摆); 干区(rootY→crownV)微弯0.15
+//   其余类型: 椭圆归属域 + 干渐弯/冠饱和
+//   双实体 1/(d²+ε) 权重插值 = 边界像素平滑拉伸 (#8042 无分割线)
 // ============================================================================
 // cbuffer 布局: 8个float4行 (128字节, 与 C++ CBSway 严格一致)
 cbuffer CB : register(b0) {
@@ -55,10 +55,12 @@ cbuffer CB : register(b0) {
 Texture2D sceneTex : register(t0);
 Texture2D forestMask : register(t1);
 Texture2D grassMask : register(t2);
-StructuredBuffer<float4> entA : register(t3);  // 实体A表(质心x/根v/半径/种子)
+StructuredBuffer<float4> entA : register(t3);  // 实体A表(质心x/根v/锥底半宽/冠顶v)
 StructuredBuffer<float4> lineBuf : register(t4); // 树干线条(茎个性叠加)
 Texture2D heightTex : register(t5);            // R=forest高度 G=grass高度(根0→顶1)
-StructuredBuffer<float4> entB : register(t6);  // 实体B表(根锚x/顶v/面积归一/-)
+StructuredBuffer<float4> entB : register(t6);  // 实体B表(干轴trunkX/冠底v/面积归一/槽位+类型)
+Texture2D<uint2> entGrid : register(t7);       // 64×64 粗网格 (offset,count → CSR)
+StructuredBuffer<uint> entIdx : register(t8);  // CSR实体索引表 (v9.1)
 SamplerState samp : register(s0);
 SamplerState sampMask : register(s1);
 struct PS_IN { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -165,28 +167,44 @@ float4 main(PS_IN i) : SV_Target {
     float bendAmp = isForest ? forestBend : grassBend;
     float freqScale = isForest ? 0.8 : 1.6;    // 树慢草快
 
-    // ── 归属实体: 加权混合最近2个实体的位移 (边界柔和过渡 #8042) ──
-    // 收集距离最小的两个实体 (不同root), 按权重 w=1/(d²+ε) 归一混合:
+    // ── 归属实体: 粗网格索引 (v9.1) + 加权混合最近2实体 (边界柔和 #8042) ──
     //   实体中心区: 主导实体≈100%; 交界带: 两侧各~50% → 位移矢量线性渐变,
     //   边界像素被平滑拉伸而不是硬切出分割线.
     float bestD1 = 1e9, bestD2 = 1e9;
     float4 eA1 = float4(0, 0, 0, 0), eB1 = float4(0, 0, 0, 0);
     float4 eA2 = float4(0, 0, 0, 0), eB2 = float4(0, 0, 0, 0);
-    [loop] for (int k = 0; k < (int)entityCount; k++) {
+    int2 gc = clamp((int2)(iuv * 64.0), int2(0, 0), int2(63, 63));
+    uint2 oc = entGrid.Load(int3(gc, 0));
+    [loop] for (uint ii = 0; ii < oc.y; ii++) {
+        uint k = entIdx[oc.x + ii];
         float4 B0 = entB[k];
         bool entF = B0.w >= 8.0;            // 槽位打包: forest=16+tp, grass=tp
         if (entF != isForest) continue;     // #8036 同槽实体才参与归属
         float4 A = entA[k];
-        float4 B = B0;
-        float dxn = (iuv.x - A.x) / max(A.z * 1.6, 0.01);   // 横向/半宽*1.6
-        float dyn = (iuv.y - (A.y + B.y) * 0.5) /
-                    max(((A.y - B.y) * 0.55 + 0.02), 0.01); // 纵向跨根→冠底
-        float dd = dxn * dxn + dyn * dyn;
+        float tp0 = B0.w - (entF ? 16.0 : 0.0);
+        float dd;
+        if (tp0 < 0.5) {
+            // 松树: 锥形归属域 — 高度处半宽沿锥斜率收窄 (锥顶≈锥底×0.16)
+            //   #8057 三角冠几何: 顶部只收锥轴附近像素, 不吞邻树
+            float tC = saturate((A.y - iuv.y) / max(A.y - A.w, 0.02));
+            float hwV = A.z * lerp(1.0, 0.16, tC);
+            float dxn = (iuv.x - A.x) / max(hwV * 1.4, 0.006);
+            float dyY = (iuv.y > A.y) ? (iuv.y - A.y)      // 根以下垂距
+                                      : max(A.w - iuv.y, 0.0); // 冠顶以上垂距
+            float dyn = dyY / max((A.y - A.w) * 0.4, 0.015);
+            dd = dxn * dxn + dyn * dyn;
+        } else {
+            // 其余类型: 椭圆域 (横向/半宽, 纵向/干跨)
+            float dxn = (iuv.x - A.x) / max(A.z * 1.6, 0.01);
+            float dyn = (iuv.y - (A.y + B0.y) * 0.5) /
+                        max(((A.y - B0.y) * 0.55 + 0.02), 0.01);
+            dd = dxn * dxn + dyn * dyn;
+        }
         if (dd < bestD1) {
             bestD2 = bestD1; eA2 = eA1; eB2 = eB1;
-            bestD1 = dd; eA1 = A; eB1 = B;
+            bestD1 = dd; eA1 = A; eB1 = B0;
         } else if (dd < bestD2) {
-            bestD2 = dd; eA2 = A; eB2 = B;
+            bestD2 = dd; eA2 = A; eB2 = B0;
         }
     }
     if (bestD1 > 9.0 || !(bestD1 < 1e8)) return plain;  // 远离任何实体
@@ -202,24 +220,33 @@ float4 main(PS_IN i) : SV_Target {
     float2 ht = heightTex.Sample(sampMask, iuv).rg;
     float hN = isForest ? ht.r : ht.g;
 
-    // 实体1/2角位移 (#8053 类型物理: 解码 type = w - 槽位基)
+    // 实体1/2角位移 (#8053 类型物理: 解码 type = w - 槽位基; 个体种子
+    //   = sHash(质心,根v) — A.w 已让位给冠顶vTop)
     float tp1 = eB1.w - (eB1.w >= 8.0 ? 16.0 : 0.0);
     float tp2 = eB2.w - (eB2.w >= 8.0 ? 16.0 : 0.0);
-    float th1 = entityTheta(eA1.x, eA1.y, eA1.w, eB1.z, tp1);
-    float th2 = entityTheta(eA2.x, eA2.y, eA2.w, eB2.z, tp2);
+    float th1 = entityTheta(eA1.x, eA1.y, sHash(float2(eA1.x, eA1.y)), eB1.z, tp1);
+    float th2 = entityTheta(eA2.x, eA2.y, sHash(float2(eA2.x, eA2.y)), eB2.z, tp2);
 
     // 刚体旋转位移(小角度): 绕根锚转θ → 像素位移=垂直于(根→像素)方向×角度×距离
-    // lev: 竖向高度比 (root→crownV线性0→1, 冠底以上饱和1)
-    //   = 干区渐弯(底0固定→干顶全动), 冠区整体摇 (#8053 干/冠两级物理)
+    // lev 锥形两级梯度 (#8057 松=三角摆):
+    //   干区 (rootY→crownV): 0→0.15 线性 — 干近刚性微弯
+    //   冠区 (crownV→vTop):  0.15→1.0 线性 — 沿锥轴向上摆幅渐大
+    //   松树 crownV≈rootY → 冠段=整锥高 → 纯三角锥摆 (顶点摆幅最大)
     // 展开2实体 (HLSL无lambda)
     float2 rel1 = iuv - float2(eB1.x, eA1.y);
     float len1 = max(length(rel1), 1e-4);
     float span1 = max(eA1.y - eB1.y, 0.02);
-    float lev1 = saturate(dot(normalize(rel1), float2(0, -1)) * len1 / span1);
+    float crownH1 = max(eB1.y - eA1.w, 0.02);
+    float lev1 = (iuv.y >= eB1.y)
+        ? 0.15 * saturate((eA1.y - iuv.y) / span1)
+        : 0.15 + 0.85 * saturate((eB1.y - iuv.y) / crownH1);
     float2 rel2 = iuv - float2(eB2.x, eA2.y);
     float len2 = max(length(rel2), 1e-4);
     float span2 = max(eA2.y - eB2.y, 0.02);
-    float lev2 = saturate(dot(normalize(rel2), float2(0, -1)) * len2 / span2);
+    float crownH2 = max(eB2.y - eA2.w, 0.02);
+    float lev2 = (iuv.y >= eB2.y)
+        ? 0.15 * saturate((eA2.y - iuv.y) / span2)
+        : 0.15 + 0.85 * saturate((eB2.y - iuv.y) / crownH2);
 
     float big1 = min(eB1.z * 2.5 + 0.35, 1.4);   // 大实体杠杆略强
     float big2 = min(eB2.z * 2.5 + 0.35, 1.4);
@@ -238,7 +265,7 @@ float4 main(PS_IN i) : SV_Target {
         bool lineF = L.w > 0.0;                // halfW符号=槽位
         if (lineF != isForest) continue;
         float hf = abs(L.w);
-        float dxl = abs(iuv.x - L.x);
+        float dxl = min(abs(iuv.x - L.x), abs(iuv.x - eB1.x)); // 支点=干轴trunkX
         if (dxl > hf + stemThresh) continue;
         if (iuv.y > L.y + 0.01 || iuv.y < L.z - 0.01) continue;
         float spanL = max(L.y - L.z, 1e-4);

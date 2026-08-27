@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -323,9 +324,13 @@ struct SwayEntity {
     float areaF;        // 面积(格)
     bool isForest;
     int type;           // PlantType
+    // #8053 树干/草茎物理数据 (风主: 分别识别树干和树冠/草茎和草叶):
+    //   干 = 冠底(crownV)之下继续向下的窄中轴柱 — 根部真正的锚
+    float trunkX;       // 干中轴 x (UV)
+    float trunkTop;     // 干顶 v (=crownV, 干从此处向下到 rootY)
 };
 std::vector<SwayEntity> s_entities;
-constexpr int kMaxEntities = 512;
+constexpr int kMaxEntities = 1024;   // v9.1: 分水岭实体 542(森林265+草地277) 预算翻倍
 
 static void buildEntitiesForSlot(fxcurvemask::Slot slot, bool isForest,
                                  const uint8_t* px, int pw, int ph) {
@@ -378,73 +383,79 @@ static void buildEntitiesForSlot(fxcurvemask::Slot slot, bool isForest,
         return maskCpu[(size_t)(y / maskScale) * mres + (x / maskScale)] >= 128;
     };
 
-    // ── 种子: 本槽竖条纹 + 残区补种 (v8: lines 已带槽位, 只取本槽的) ──
-    std::vector<std::pair<int,int>> seeds;   // (工作格x,y)
+    // ═══════════════════════════════════════════════════════════════════
+    // v9 树种/草种几何识别 (#8053/#8057 风主批复: v8 泛洪套住的是树冠间
+    // 阴影缝隙, 亮树冠反被亮度门槛拒收 — 全错; 松树冠=三角锥形不是圆!)
+    //
+    // 物理模型: 单棵松树 = 【受光亮绿锥形树冠】+ 底部暗树干. 密林里树与树
+    // 的分界 = 冠间暗缝(阴影/背景透出) → 受光植被连通域 ≈ 单棵树冠.
+    //   bright = 绿优势(色度, 与光照无关) + 亮度高于mask内均值(受光面)
+    // 暗缝自然截断泛洪 → 每个连通域=一棵树的受光冠体.
+    //═══════════════════════════════════════════════════════════════════
+    // mask 内亮度均值 (受光判据基准)
+    float meanL = 0; int cntL = 0;
+    for (int y = 0; y < H; y += 2)
+        for (int x = 0; x < W; x += 2)
+            if (inMask(x, y)) { meanL += lum[(size_t)y * W + x]; cntL++; }
+    if (!cntL) return;
+    meanL /= cntL;
+
+    // 受光植被场: 绿优势 + 高于均值亮度 (受光冠面). 阈值带滞回:
+    //   种子级 gHi/lumHi 严格 → 生长级 gLo/lumLo 宽松 (形态学滞后泛洪)
+    const float gHi = isForest ? 12.0f : 16.0f;
+    const float gLo = isForest ? 8.0f : 10.0f;
+    const float lumHi = meanL + 2.0f;
+    const float lumLo = meanL - 6.0f;
+
+    // 种子: 本槽竖条纹位置(已知树干列=树心) + 受光绿峰(局部max, 间距dMin)
+    std::vector<std::pair<int,int>> seeds;
     for (const auto& L : s_detect.lines) {
-        if (L.isForest != isForest) continue;          // 只吃本槽线条
+        if (L.isForest != isForest) continue;
         int sx = (int)(L.x * W);
         bool mine = false;
         for (int y = 0; y < H && !mine; y++)
             if (inMask(sx, y)) { mine = true; break; }
         if (!mine) continue;
-        int sy = (int)(((L.yRoot + L.yTop) * 0.5f) * H);
-        seeds.emplace_back(sx, sy);
-    }
-    // 相邻重叠线条 → 单种子去重 (同一株树多列条纹只留一个)
-    {
-        std::vector<std::pair<int,int>> ded;
-        for (const auto& s : seeds) {
-            bool tooNear = false;
-            for (const auto& d : ded) {
-                int ddx = d.first - s.first, ddy = d.second - s.second;
-                if (ddx * ddx + ddy * ddy <
-                    (int)(0.008f * W) * (int)(0.008f * W)) { tooNear = true; break; }
+        // 树心线上找受光峰作种子 (无峰 → 干上段)
+        int sy = (int)(L.yTop * H) + (int)(0.25f * (L.yRoot - L.yTop) * H);
+        float best = -1; int by = sy;
+        int y0 = (int)(L.yTop * H), y1 = (int)(L.yRoot * H);
+        for (int y = y0; y <= y1; y++) {
+            if (y < 0 || y >= H || !inMask(sx, y)) continue;
+            size_t idx = (size_t)y * W + sx;
+            float sc = green[idx] + 0.25f * lum[idx];
+            if (green[idx] > gHi && lum[idx] > lumHi && sc > best) {
+                best = sc; by = y;
             }
-            if (!tooNear) ded.push_back(s);
         }
-        seeds.swap(ded);
+        seeds.emplace_back(sx, by);
     }
-
-    // ── 自动补种: 残区中【绿优势+偏暗】的局部极小 + 距已种≥dMin (内容驱动, 非网格) ──
     {
-        // 单株间距: 树冠直径约 0.012~0.03 UV (v7c复检: 0.022过大致大团合并)
-        const int dMin = isForest ? (int)(0.012f * W) : (int)(0.010f * W);
-        float mean = 0, gmean = 0; int cnt = 0;
-        for (int y = 0; y < H; y += 2)
-            for (int x = 0; x < W; x += 2)
-                if (inMask(x, y)) {
-                    mean += lum[(size_t)y * W + x];
-                    gmean += green[(size_t)y * W + x];
-                    cnt++;
-                }
-        if (!cnt) return;
-        mean /= cnt; gmean /= cnt;
-        struct Cand { float dark; int x, y; };
+        // 受光绿峰补种: 5×5局部极大 + 间距≥dMin (树冠间距典型 0.012UV)
+        const int dMin = isForest ? (int)(0.012f * W) : (int)(0.008f * W);
+        struct Cand { float sc; int x, y; };
         std::vector<Cand> cands;
-        // 活植被判定: 绿优势绝对阈值 (排除暗岩石/倒影: 它们绿优势≈0或负)
-        const float lthr = mean - 4.0f;
-        const float gabs = isForest ? 10.0f : 14.0f;   // 绿优势绝对门槛
-        for (int y = 1; y < H - 1; y++)
-            for (int x = 1; x < W - 1; x++) {
+        for (int y = 2; y < H - 2; y += 2)
+            for (int x = 2; x < W - 2; x += 2) {
                 if (!inMask(x, y)) continue;
                 size_t idx = (size_t)y * W + x;
-                if (lum[idx] > lthr || green[idx] < gabs) continue;
-                float v = lum[idx] + 0.5f * (gabs - green[idx]);  // 绿优势加权排序
-                bool isMin = true;
-                for (int dy = -2; dy <= 2 && isMin; dy++)
-                    for (int dx = -2; dx <= 2; dx++) {
+                if (green[idx] < gHi || lum[idx] < lumHi) continue;
+                float sc = green[idx] + 0.25f * lum[idx];
+                bool isMax = true;
+                for (int dy = -2; dy <= 2 && isMax; dy += 2)
+                    for (int dx = -2; dx <= 2; dx += 2) {
                         if (!dx && !dy) continue;
-                        size_t nidx = (size_t)(y + dy) * W + x + dx;
                         if (!inMask(x + dx, y + dy)) continue;
-                        // 5×5内更暗的绿植像素 → 不是种子中心
-                        if (green[nidx] >= gabs &&
-                            lum[nidx] < lum[idx]) { isMin = false; break; }
+                        size_t ni = (size_t)(y + dy) * W + x + dx;
+                        if (green[ni] >= gHi && lum[ni] >= lumHi &&
+                            green[ni] + 0.25f * lum[ni] > sc) {
+                            isMax = false; break;
+                        }
                     }
-                if (isMin) cands.push_back({v, x, y});
+                if (isMax) cands.push_back({sc, x, y});
             }
         std::sort(cands.begin(), cands.end(),
-                  [](const Cand& a, const Cand& b) { return a.dark < b.dark; });
-        // 非极大值抑制: 按 dark 排序后贪心选间距≥dMin 的种子(已实现于距离检查)
+                  [](const Cand& a, const Cand& b) { return a.sc > b.sc; });
         for (const Cand& c : cands) {
             bool isFar = true;
             for (const auto& s : seeds) {
@@ -455,79 +466,101 @@ static void buildEntitiesForSlot(fxcurvemask::Slot slot, bool isForest,
             if (seeds.size() >= kMaxEntities) break;
         }
     }
-
     if (seeds.empty()) return;
 
-    // ── 区域生长: 多源并发BFS泛洪, 相似度 = |Δluma|与|Δgreen|双门槛 ──
-    //   v7c复检修正: tau收紧(大团合并根因); 树冠内部luma差异典型<15
-    const float tauL = isForest ? 14.0f : 24.0f;   // 亮度一致性门槛(收紧)
-    const float tauG = isForest ? 12.0f : 26.0f;   // 绿优势一致性门槛
-    std::vector<int> lab((size_t)W * H, -1);       // -1=未定, 否则实体id
-    // #8053 分类特征累计: 亮度均值/方差 + 黄度 + 包围盒 + 顶最亮点(冠顶)
+    // ── v9.1 标记控制分水岭: 桶优先队列(最亮优先)多源泛洪 + 暗缝gapfill ──
+    //  离线校准实证(风主图): v9泛洪 `||(g>=gHi)` 逃逸让阴影植被(色度绿优势
+    //  光照不变)全通过 → 亮度门槛失效 → 全mask连通=2个巨块; 且绝对亮度门槛
+    //  分不开物理相触的亮冠(gLo20/lumLo+2 仍有15k巨块), 近景暗树认领不足.
+    //  分水岭: 全局最亮像素先认领 → 亮冠核心先吞, 树间暗缝最后被分配 →
+    //  天然成界; gapfill二遍(无lum下限)认领暗树/暗斑, 边界=两侧扩张等距线.
+    std::vector<int> lab((size_t)W * H, -1);
     struct Acc { long long area = 0; long long sx = 0, sy = 0;
-                 float minV = 1e9f; int argmin = -1;
                  int maxY = -1; std::vector<int> bottomXs;
                  int minX = 1 << 30, maxX = -1, minY = 1 << 30;
-                 double sumL = 0, sumL2 = 0, sumY = 0;
-                 int labId = -1; };   // 原lab数组id (巨团分裂用)
+                 double sumL = 0, sumL2 = 0, sumY = 0, sumG = 0; };
     std::vector<Acc> accs;
-
-    struct QI { short x, y; };
-    std::vector<QI> bfs;
-    size_t head = 0;
-    for (size_t si = 0; si < seeds.size() && (int)accs.size() < kMaxEntities; si++) {
-        int sx = seeds[si].first, sy = seeds[si].second;
-        if (!inMask(sx, sy)) continue;
-        if (lab[(size_t)sy * W + sx] >= 0) continue;   // 已被别的实体占
-        int eid = (int)accs.size();
-        accs.emplace_back();
-        accs[eid].labId = eid;   // 巨团分裂反查lab用
-        float seedL = lum[(size_t)sy * W + sx];
-        float seedG = green[(size_t)sy * W + sx];
-        // 种子格自身纳入统计 (v8修复: v7起种子格漏计, 空扩展时bbox反 intuition
-        // → rowTabs resize 负长 → vector too long 每帧炸)
-        {
-            Acc& A0 = accs[eid];
-            A0.area = 1; A0.sx = sx; A0.sy = sy;
-            A0.sumL = seedL; A0.sumL2 = seedL * seedL;
-            A0.sumY = yell[(size_t)sy * W + sx];
-            A0.minX = A0.maxX = sx; A0.minY = A0.maxY = sy;
-            A0.minV = seedL; A0.argmin = (int)((size_t)sy * W + sx);
-            A0.bottomXs.push_back(sx);
+    {
+        struct BQ { short x, y; int eid; };
+        std::vector<BQ> buckets[256];
+        size_t bhead[256] = {};
+        auto claim = [&](int nx, int ny, int eid) {
+            size_t idx = (size_t)ny * W + nx;
+            lab[idx] = eid;
+            Acc& A = accs[eid];
+            float l = lum[idx], g = green[idx];
+            A.area++; A.sx += nx; A.sy += ny;
+            A.sumL += l; A.sumL2 += l * l;
+            A.sumY += yell[idx]; A.sumG += g;
+            if (ny > A.maxY) { A.maxY = ny; A.bottomXs.clear(); }
+            if (ny == A.maxY) A.bottomXs.push_back(nx);
+            if (nx < A.minX) A.minX = nx;
+            if (nx > A.maxX) A.maxX = nx;
+            if (ny < A.minY) A.minY = ny;
+        };
+        for (size_t si = 0; si < seeds.size() && (int)accs.size() < kMaxEntities; si++) {
+            int sx = seeds[si].first, sy = seeds[si].second;
+            if (sx < 0 || sy < 0 || sx >= W || sy >= H) continue;
+            if (!inMask(sx, sy)) continue;
+            size_t idx = (size_t)sy * W + sx;
+            if (lab[idx] >= 0) continue;
+            float l0 = lum[idx], g0 = green[idx];
+            if (!(g0 >= gLo && l0 >= lumLo)) continue;   // 非植被种子跳过
+            int eid = (int)accs.size();
+            accs.emplace_back();
+            claim(sx, sy, eid);
+            buckets[(int)(std::min)(255.0f, (std::max)(0.0f, l0))].push_back(
+                { (short)sx, (short)sy, eid });
         }
-        lab[(size_t)sy * W + sx] = eid;
-        bfs.push_back({(short)sx, (short)sy});
-        while (head < bfs.size()) {
-            QI q = bfs[head++];
-            auto acc = [&](int nx, int ny) {
-                if (nx < 0 || ny < 0 || nx >= W || ny >= H) return;
+        int li = 255;
+        while (li >= 0) {
+            auto& bq = buckets[li];
+            if (bhead[li] >= bq.size()) { li--; continue; }
+            BQ q = bq[bhead[li]++];
+            const int nb[4][2] = { {1,0},{-1,0},{0,1},{0,-1} };
+            for (int d = 0; d < 4; d++) {
+                int nx = q.x + nb[d][0], ny = q.y + nb[d][1];
+                if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
                 size_t idx = (size_t)ny * W + nx;
-                if (lab[idx] >= 0 || !inMask(nx, ny)) return;
-                float dl = lum[idx] - seedL;
-                float dg = green[idx] - seedG;
-                if (dl * dl > tauL * tauL) return;         // 亮度相似=边界
-                if (dg * dg > tauG * tauG) return;         // 绿度相似=边界
-                lab[idx] = eid;
-                Acc& A = accs[eid];
-                A.area++; A.sx += nx; A.sy += ny;
-                float l = lum[idx];
-                A.sumL += l; A.sumL2 += l * l; A.sumY += yell[idx];
-                if (l < A.minV) { A.minV = l; A.argmin = idx; }
-                if (ny > A.maxY) { A.maxY = ny; A.bottomXs.clear(); }
-                if (ny == A.maxY) A.bottomXs.push_back(nx);
-                if (nx < A.minX) A.minX = nx;
-                if (nx > A.maxX) A.maxX = nx;
-                if (ny < A.minY) A.minY = ny;
-                bfs.push_back({(short)nx, (short)ny});
-            };
-            acc(q.x + 1, q.y); acc(q.x - 1, q.y);
-            acc(q.x, q.y + 1); acc(q.x, q.y - 1);
+                if (lab[idx] >= 0 || !inMask(nx, ny)) continue;
+                float g = green[idx], l = lum[idx];
+                if (g < gLo || l < lumLo) continue;       // 暗缝=分水岭界
+                claim(nx, ny, q.eid);
+                buckets[(int)(std::min)(255.0f, (std::max)(0.0f, l))].push_back(
+                    { (short)nx, (short)ny, q.eid });
+                if ((int)l > li) li = (int)l;             // 亮邻居回跳
+            }
+        }
+        // ── gapfill 二遍: 无亮度下限 FIFO-BFS — 近景暗树/暗斑全部认领 ──
+        struct GQ { short x, y; int eid; };
+        std::vector<GQ> gq;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+                if (lab[(size_t)y * W + x] >= 0)
+                    gq.push_back({ (short)x, (short)y, lab[(size_t)y * W + x] });
+        size_t gh = 0;
+        while (gh < gq.size()) {
+            GQ q = gq[gh++];
+            const int nb[4][2] = { {1,0},{-1,0},{0,1},{0,-1} };
+            for (int d = 0; d < 4; d++) {
+                int nx = q.x + nb[d][0], ny = q.y + nb[d][1];
+                if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+                size_t idx = (size_t)ny * W + nx;
+                if (lab[idx] >= 0 || !inMask(nx, ny)) continue;
+                if (green[idx] < gLo) continue;           // 仅要求是植被
+                claim(nx, ny, q.eid);
+                gq.push_back({ (short)nx, (short)ny, q.eid });
+            }
         }
     }
 
-    // ── 二遍扫描: 每实体逐行宽度表 → crownV(冠/干分界) (#8036/#8053) ──
-    // crownV = 自底向上首个 cnt≥45%峰宽 的行: 冠层宽(松冠落地≈root),
-    //          茎段窄(芦苇crownV远高于root) — 干/冠物理分层基准
+
+    // ── v9 树种几何分析: 逐行宽度表 → 锥度/垂丝/圆冠 + 干柱探测 ──
+    // 每类专用判据 (#8057 风主: 松树冠=三角形!):
+    //   松: 行宽自顶向下递增 (底宽≥1.5×上半中宽) → 三角锥形冠
+    //   柳: 黄绿 + 下缘行宽骤缩丝垂
+    //   阔叶: fill高 + 宽高比 0.7~1.6 圆冠
+    //   灌木: h<0.045UV 贴地; 干柱: 冠底以下中轴窄柱 → trunkX
     {
         const int nE = (int)accs.size();
         struct RowSpan { int minX, maxX, cnt; };
@@ -549,140 +582,48 @@ static void buildEntitiesForSlot(fxcurvemask::Slot slot, bool isForest,
             }
         }
 
-        // 类型名 (json/log)
         static const char* kTypeName[8] = { "pine", "willow", "broadleaf",
             "shrub", "grass_long", "grass_short", "reed", "clover" };
 
-        // ── 巨型团竖向分裂 (v8.1): 单种子吞下多棵交叠树冠 → 一个巨型连通域
-        //    内部几十株同相摆动 = "整体移动"感残留. 按列占用剖面谷点切分成
-        //    子株, 各子株重走 统计/分类/NMS. 谷=树冠间暗隙/背景透出带.
-        //    返回: 子acc列表(含rowTabs); 无谷可切 → 空
-        struct SubUnit { Acc acc; std::vector<RowSpan> rows; };
-        auto splitVertical = [&](const Acc& A, int eid)
-                -> std::vector<SubUnit> {
-            std::vector<SubUnit> out;
-            const int x0 = A.minX, x1 = A.maxX;
-            if (x1 - x0 < 8) return out;
-            // 列占用剖面
-            std::vector<int> col((size_t)(x1 - x0 + 1), 0);
-            for (int y = A.minY; y <= A.maxY; y++) {
-                const int* lr = &lab[(size_t)y * W];
-                for (int x = x0; x <= x1; x++)
-                    if (lr[x] == eid) col[x - x0]++;
-            }
-            int peak = 0;
-            for (int c : col) peak = (std::max)(peak, c);
-            if (peak < 4) return out;
-            // 谷检测: occ < 55%×峰 连续段(宽≥2) 中点 = 分割线
-            std::vector<int> cuts;
-            int vs = -1;
-            for (int i = 0; i <= (int)col.size(); i++) {
-                bool low = i < (int)col.size() && col[i] < peak * 55 / 100;
-                if (low && vs < 0) vs = i;
-                if (!low && vs >= 0) {
-                    if (i - vs >= 2) cuts.push_back(vs + (i - vs) / 2);
-                    vs = -1;
-                }
-            }
-            if (cuts.empty()) return out;
-            // 段边界: [start, cut], (cut, nextCut], ... 每段生成子acc
-            std::vector<std::pair<int,int>> segs;   // [xa,xb] 工作格x
-            int prev = x0;
-            for (int c : cuts) {
-                int cx0 = c + x0;
-                if (cx0 - prev >= 3) { segs.push_back({prev, cx0 - 1}); prev = cx0; }
-            }
-            if (x1 - prev >= 3) segs.push_back({prev, x1});
-            if (segs.size() < 2) return out;
-            // 段→子acc+rowTabs (重扫bbox)
-            for (auto& sg : segs) {
-                SubUnit U;
-                U.acc.minX = sg.first; U.acc.maxX = sg.second;
-                U.acc.minY = 1 << 30; U.acc.maxY = -1;
-                U.acc.area = 0; U.acc.sx = 0; U.acc.sy = 0;
-                U.acc.minV = 1e9f; U.acc.argmin = -1;
-                U.acc.sumL = U.acc.sumL2 = U.acc.sumY = 0;
-                for (int y = A.minY; y <= A.maxY; y++) {
-                    const int* lr = &lab[(size_t)y * W];
-                    int rminX = 1 << 30, rmaxX = -1, rcnt = 0;
-                    for (int x = sg.first; x <= sg.second; x++) {
-                        if (lr[x] != eid) continue;
-                        int xw = x, yw = y;
-                        size_t idx = (size_t)yw * W + xw;
-                        float l = lum[idx];
-                        U.acc.area++; U.acc.sx += xw; U.acc.sy += yw;
-                        U.acc.sumL += l; U.acc.sumL2 += l * l;
-                        U.acc.sumY += yell[idx];
-                        if (l < U.acc.minV) { U.acc.minV = l; U.acc.argmin = (int)idx; }
-                        if (xw < U.acc.minX) U.acc.minX = xw;
-                        if (xw > U.acc.maxX) U.acc.maxX = xw;
-                        if (yw < U.acc.minY) U.acc.minY = yw;
-                        if (yw > U.acc.maxY) U.acc.maxY = yw;
-                        if (xw < rminX) rminX = xw;
-                        if (xw > rmaxX) rmaxX = xw;
-                        rcnt++;
-                    }
-                    if (rcnt > 0)
-                        U.rows.push_back({rminX, rmaxX, rcnt});
-                }
-                if (U.acc.area >= 1 && U.acc.maxY >= U.acc.minY)
-                    out.push_back(std::move(U));
-            }
-            return out;
-        };
-
-        // 过滤 + 输出 (v8: NMS收紧—重叠带剔除; radius=真实半宽, 修v7e全0 bug)
-        //   v8.1: worklist — 巨型团先分裂再输出 (深度≤2防碎片化)
-        const int minCells = isForest ? 40 : 18;
+        // minCells=120 (离线尺寸分布实测: forest 265实体/草 277, 碎斑并入邻丛)
+        const int minCells = 120;
         struct Keep { float cx, halfW, vMin, vMax; };
         std::vector<Keep> keeps;
-        struct WorkItem { Acc acc; std::vector<RowSpan> rows; int depth; };
-        std::vector<WorkItem> work;
-        {
-            std::vector<int> order(nE);
-            for (int i = 0; i < nE; i++) order[i] = i;
-            std::sort(order.begin(), order.end(), [&](int a, int b) {
-                return accs[a].area > accs[b].area; });
-            for (int ei : order) {
-                if (accs[ei].area < minCells) continue;
-                work.push_back({std::move(accs[ei]), std::move(rowTabs[ei]), 0});
-            }
-        }
-        for (size_t wi = 0; wi < work.size() &&
-                        (int)s_entities.size() < kMaxEntities; wi++) {
-            Acc& A = work[wi].acc;
-            std::vector<RowSpan>& RT = work[wi].rows;
-            int depth = work[wi].depth;
+        std::vector<int> order(nE);
+        for (int i = 0; i < nE; i++) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            return accs[a].area > accs[b].area; });
+
+        for (int ei : order) {
+            if ((int)s_entities.size() >= kMaxEntities) break;
+            const Acc& A = accs[ei];
             if (A.area < minCells) continue;
-            // 峰宽 + crownV (自底向上首个≥45%峰宽行)
+            const auto& RT = rowTabs[ei];
+            const int nRows = (int)RT.size();
+            if (nRows < 3) continue;
+            float invW = 1.0f / W, invH = 1.0f / H;
+
+            // 行宽序列 (cnt) → 结构特征
             int peakW = 0;
             for (const auto& R : RT) peakW = (std::max)(peakW, R.cnt);
-            int crownRow = A.minY;   // 默认全冠(无茎段)
-            for (int ri = (int)RT.size() - 1; ri >= 0; ri--) {
+            if (peakW < 3) continue;
+            // 上/下半平均行宽 (锥度: 松树 下>上)
+            double wSumU = 0; int nU = 0, wSumL = 0, nL2 = 0;
+            for (int ri = 0; ri < nRows; ri++) {
+                if (ri < nRows / 2) { wSumU += RT[ri].cnt; nU++; }
+                else { wSumL += RT[ri].cnt; nL2++; }
+            }
+            float wAvgUp = nU ? (float)(wSumU / nU) : 0.0f;
+            float wAvgLo = nL2 ? (float)(wSumL / nL2) : 0.0f;
+            // 冠底行 = 自底向上首个 ≥45%峰宽行 (锥底; 茎段窄于此)
+            int crownRow = A.minY;
+            for (int ri = nRows - 1; ri >= 0; ri--) {
                 if (RT[ri].cnt >= peakW * 45 / 100) {
                     crownRow = A.minY + ri;
                     break;
                 }
             }
-            float invW = 1.0f / W, invH = 1.0f / H;
-            float halfWpx = (float)(A.maxX - A.minX + 1) * 0.5f;
-            // 巨型团: 半宽>3%图宽 且 深度<2 → 竖向分裂
-            if (halfWpx * invW > 0.030f && depth < 2) {
-                int eid = -1;   // 原lab id 已随 move 失效引用 — 用 bbox+area 匹配
-                // 注: split 需要 lab==eid; 子项从原acc拆出后原acc不再输出,
-                //     但lab仍指向原id. 原id = 泛洪顺序号, Acc被move后无法反查 →
-                //     在泛洪Acc里冗余存labId (v8.1: Acc.labId)
-                eid = A.labId;
-                if (eid >= 0) {
-                    auto subs = splitVertical(A, eid);
-                    if ((int)subs.size() >= 2) {
-                        for (auto& su : subs)
-                            work.push_back({std::move(su.acc),
-                                            std::move(su.rows), depth + 1});
-                        continue;   // 原巨型团不输出
-                    }
-                }
-            }
+
             SwayEntity E;
             E.cx = (A.sx / (float)A.area + 0.5f) * invW;
             E.cy = (A.sy / (float)A.area + 0.5f) * invH;
@@ -690,41 +631,71 @@ static void buildEntitiesForSlot(fxcurvemask::Slot slot, bool isForest,
             float bxSum = 0; int bn = 0;
             for (int x : A.bottomXs) { bxSum += x; bn++; }
             E.rootX = ((bn ? bxSum / bn : A.sx / (float)A.area) + 0.5f) * invW;
-            E.vTop = (A.minY + 0.5f) * invH;                    // 几何顶(树梢)
-            E.crownV = (crownRow + 0.5f) * invH;                // 冠底界
-            E.radius = halfWpx * invW;                          // 水平半宽 UV
+            E.vTop = (A.minY + 0.5f) * invH;
+            E.crownV = (crownRow + 0.5f) * invH;
+            float halfWpx = (float)(A.maxX - A.minX + 1) * 0.5f;
+            E.radius = halfWpx * invW;
             E.areaF = (float)A.area;
             E.isForest = isForest;
-            // ── #8053 类型分类 (形态特征, 阈值标定于 marronbells 5120x3200) ──
+            E.trunkX = E.rootX;
+            E.trunkTop = E.crownV;
+
+            // ── 树干探测 (#8053 分别识别树干): 冠底之下中轴窄柱 ──
+            // 干 = crownV 与 rootV 之间的行, 每行中心 x 均值 → 中轴
+            if (A.maxY > crownRow + 1) {
+                double tSum = 0; int tN = 0;
+                for (int ri = crownRow - A.minY; ri < nRows; ri++) {
+                    const RowSpan& R = RT[ri];
+                    if (R.cnt <= 0 || R.maxX < R.minX) continue;
+                    tSum += (R.minX + R.maxX) * 0.5;
+                    tN++;
+                }
+                if (tN > 0) E.trunkX = (float)(tSum / tN + 0.5) * invW;
+            } else {
+                // 冠落地型(松): 干藏在冠下 → 向下延伸 0.006UV 到地面
+                // (受光冠底到 mask 列底), 从 lines 树干列校准
+                E.rootY = (std::min)(E.rootY + 0.004f, 1.0f);
+                E.trunkX = E.cx;   // 锥轴即干轴
+                E.rootX = E.cx;
+            }
+
+            // ── #8053/#8057 类型判别 (每类专用几何/光谱判据) ──
             float hpx = (float)(A.maxY - A.minY + 1);
             float wpx = (float)(A.maxX - A.minX + 1);
             float hU = hpx * invH, wU = wpx * invW;
-            float fill = A.area / (hpx * wpx);                  // 紧凑度
-            float meanL = (float)(A.sumL / A.area);
-            float varL = (float)(A.sumL2 / A.area - (double)meanL * meanL);
-            float ymean = (float)(A.sumY / A.area);             // r-b 黄度
-            float aspect = hpx / (std::max)(wpx, 1.0f);
-            float trunkH = (A.maxY - crownRow) * invH;          // 干段高(UV)
+            float fill = A.area / (hpx * wpx);
+            float meanLe = (float)(A.sumL / A.area);
+            float varL = (float)(A.sumL2 / A.area - (double)meanLe * meanLe);
+            float ymean = (float)(A.sumY / A.area);
+            float gmean = (float)(A.sumG / A.area);
+            // 物理像素宽高比 (方格工作网格 x 向被 pw/ph 压缩 → 用原图尺寸还原)
+            float aspect = (hpx * (float)ph) / (std::max)(wpx * (float)pw, 1.0f);
+            float trunkH = (A.maxY - crownRow) * invH;
+            // 锥度: 下半行宽/上半行宽 (松树典型>1.5, 圆冠≈1)
+            float coneT = wAvgUp > 0.5f ? wAvgLo / wAvgUp : 1.0f;
             if (isForest) {
-                if (hU < 0.045f && fill > 0.52f && trunkH < hU * 0.4f)
-                    E.type = PT_Shrub;                          // 低矮贴地丛
-                else if (ymean > 26.0f && meanL > 60.0f)
-                    E.type = PT_Willow;                         // 亮黄绿垂枝
-                else if (varL < 850.0f && aspect > 0.9f)
-                    E.type = PT_Pine;                           // 暗色均匀针叶
+                if (hU < 0.045f && aspect < 0.62f && fill > 0.50f &&
+                    trunkH < hU * 0.35f)
+                    E.type = PT_Shrub;               // 宽扁贴地丛 (高瘦远树≠灌木)
+                else if (ymean > 24.0f && meanLe > 55.0f && coneT < 1.25f)
+                    E.type = PT_Willow;              // 亮黄绿 (垂丝由下缘行宽锯齿细化)
+                else if (coneT > 1.45f && aspect > 0.8f)
+                    E.type = PT_Pine;                // 三角锥形冠 (底宽显著>上)
+                else if (fill > 0.55f && aspect > 0.55f && aspect < 1.7f)
+                    E.type = PT_Broadleaf;           // 圆形冠
                 else
-                    E.type = PT_Broadleaf;
+                    E.type = coneT > 1.2f ? PT_Pine : PT_Broadleaf;
             } else {
                 if (aspect > 2.6f && hU > 0.028f)
-                    E.type = PT_Reed;                           // 高瘦茎+穗
+                    E.type = PT_Reed;                // 高瘦茎+顶穗
                 else if (fill > 0.72f && hU < 0.022f)
-                    E.type = PT_Clover;                         // 致密圆团
+                    E.type = PT_Clover;              // 致密圆团
                 else if (hU < 0.015f)
-                    E.type = PT_GrassShort;                     // 贴地薄层
+                    E.type = PT_GrassShort;          // 贴地薄层
                 else
                     E.type = PT_GrassLong;
             }
-            // ── NMS (v8收紧): 水平近 + 垂直重叠>50% → 同株重复团剔除 ──
+            // NMS: 水平近+垂直重叠>50% → 同株重复剔除
             bool dup = false;
             for (const Keep& kp : keeps) {
                 float dxu = fabsf(kp.cx - E.cx);
@@ -739,12 +710,15 @@ static void buildEntitiesForSlot(fxcurvemask::Slot slot, bool isForest,
             keeps.push_back({E.cx, E.radius, E.vTop, E.rootY});
             s_entities.push_back(E);
             dbgPrint("[摆动#1694] 实体%d %-10s uv=(%.3f,%.3f) h=%.3f w=%.3f "
-                     "fill=%.2f L=%.0f var=%.0f yell=%.0f trunk=%.3f\n",
+                     "fill=%.2f L=%.0f var=%.0f yell=%.0f cone=%.2f g=%.0f "
+                     "trunk=(%.3f..%.3f)\n",
                      (int)s_entities.size() - 1, kTypeName[E.type],
-                     E.cx, E.cy, hU, wU, fill, meanL, varL, ymean, trunkH);
+                     E.cx, E.cy, hU, wU, fill, meanLe, varL, ymean, coneT,
+                     gmean, E.trunkX, E.trunkTop);
         }
     }
 }
+
 
 void runLineDetection() {
     double t0 = platformGetTime();
@@ -832,11 +806,12 @@ void runLineDetection() {
                 fprintf(fp, "    {\"i\":%d,\"type\":\"%s\",\"slot\":\"%s\","
                             "\"cx\":%.4f,"
                             "\"cy\":%.4f,\"rootX\":%.4f,\"rootY\":%.4f,"
-                            "\"crownV\":%.4f,\"vTop\":%.4f,\"radius\":%.4f,"
+                            "\"crownV\":%.4f,\"vTop\":%.4f,\"trunkX\":%.4f,"
+                            "\"radius\":%.4f,"
                             "\"area\":%.0f}%s\n",
                         (int)i, kTN[E.type], E.isForest ? "forest" : "grass",
                         E.cx, E.cy, E.rootX, E.rootY, E.crownV, E.vTop,
-                        E.radius, E.areaF,
+                        E.trunkX, E.radius, E.areaF,
                         (i + 1 < s_entities.size()) ? "," : "");
             }
             fprintf(fp, "  ],\n  \"lines\": [\n");
@@ -869,6 +844,13 @@ ID3D11Buffer* s_unitBuf = nullptr;       // StructuredBuffer<float4> 实体A表(
 ID3D11ShaderResourceView* s_unitSRV = nullptr;
 ID3D11Buffer* s_anchorBuf = nullptr;     // StructuredBuffer<float4> 实体B表(v6: 根锚x/顶/面积)
 ID3D11ShaderResourceView* s_anchorSRV = nullptr;
+// v9.1: 粗网格空间索引 — shader归属循环只遍历所在格实体(O(5~15)), 与实体总数解耦
+constexpr int kGridRes = 64;
+ID3D11Texture2D* s_entGridTex = nullptr;            // R32G32_UINT (offset,count)
+ID3D11ShaderResourceView* s_entGridSRV = nullptr;
+ID3D11Buffer* s_entIdxBuf = nullptr;                // StructuredBuffer<uint> CSR索引
+ID3D11ShaderResourceView* s_entIdxSRV = nullptr;
+int s_entIdxCapacity = 0;
 ID3D11SamplerState* s_samp = nullptr;
 ID3D11SamplerState* s_sampMask = nullptr;
 ID3D11RasterizerState* s_rs = nullptr;
@@ -897,6 +879,8 @@ float s_gustSmooth = 0.0f;
 // 风向平滑 (角度最短差一阶低通, #7842 同款)
 float s_dirX = 1.0f, s_dirY = 0.0f;
 bool s_dirInit = false;
+// 本pass CPU侧耗时 (探针诊断)
+float s_swayMs = 0.0f;
 
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
@@ -976,6 +960,30 @@ bool ensureShaders() {
             return false;
     }
 
+    // v9.1: 粗网格索引纹理 64×64 R32G32_UINT (offset,count → CSR)
+    if (!s_entGridTex) {
+        D3D11_TEXTURE2D_DESC gd = {};
+        gd.Width = kGridRes;
+        gd.Height = kGridRes;
+        gd.MipLevels = 1;
+        gd.ArraySize = 1;
+        gd.Format = DXGI_FORMAT_R32G32_UINT;
+        gd.SampleDesc.Count = 1;
+        gd.Usage = D3D11_USAGE_DEFAULT;
+        gd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_dx11.device->CreateTexture2D(&gd, nullptr, &s_entGridTex)))
+            return false;
+        D3D11_SHADER_RESOURCE_VIEW_DESC gsd = {};
+        gsd.Format = DXGI_FORMAT_R32G32_UINT;
+        gsd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        gsd.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_entGridTex, &gsd,
+                                                           &s_entGridSRV))) {
+            SAFE_RELEASE(s_entGridTex);
+            return false;
+        }
+    }
+
     D3D11_SAMPLER_DESC sd = {};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -1034,19 +1042,85 @@ void uploadUnits() {
         const auto& E = s_entities[i];
         upad[i * 4 + 0] = E.cx;        // A: 质心x
         upad[i * 4 + 1] = E.rootY;     //    根v
-        upad[i * 4 + 2] = E.radius;    //    水平半宽UV (v8修复: v7e恒0)
-        float seedF = E.cx * 137.013f + E.cy * 61.717f;
-        seedF -= floorf(seedF);        // fract
-        upad[i * 4 + 3] = seedF;       //    种子
-        apad[i * 4 + 0] = E.rootX;     // B: 根锚x
-        apad[i * 4 + 1] = E.crownV;    //    冠底界v (干/冠分界, v8替代vTop)
+        upad[i * 4 + 2] = E.radius;    //    水平半宽UV (锥底半宽)
+        upad[i * 4 + 3] = E.vTop;      //    冠顶v (v9 锥形域/锥形梯度)
+        apad[i * 4 + 0] = E.trunkX;    // B: 干轴x (锥轴/干柱中轴, 摆动支点)
+        apad[i * 4 + 1] = E.crownV;    //    冠底界v (干/冠分界)
         apad[i * 4 + 2] = std::min(E.areaF / 4000.0f, 1.0f); // 面积归一(惯性权重)
-        // #8053 打包: w = 16*槽位 + 类型 (forest槽+16, grass槽+0)
-        // shader解码: >=8 → forest槽; type = w - (槽位?16:0)
+        // w = 16*槽位 + 类型 (#8053/#8057 GPU同槽过滤+类型物理查表)
         apad[i * 4 + 3] = (E.isForest ? 16.0f : 0.0f) + (float)E.type;
     }
     g_dx11.context->UpdateSubresource(s_unitBuf, 0, nullptr, upad.data(), 0, 0);
     g_dx11.context->UpdateSubresource(s_anchorBuf, 0, nullptr, apad.data(), 0, 0);
+
+    // ── v9.1 粗网格空间索引: AABB光栅化→64×64 CSR (offset,count+索引表) ──
+    //   归属判定 dd<9 覆盖域: |dx|<3×(1.4r)=4.2r, 纵向根/顶外扩0.08 → AABB裕度
+    if (!s_entGridTex || !s_entGridSRV) return;
+    constexpr int kG = kGridRes;
+    static std::vector<uint32_t> goff, gidx;
+    static std::vector<int> boxX0, boxX1, boxY0, boxY1;
+    goff.assign((size_t)kG * kG + 1, 0);
+    boxX0.clear(); boxX1.clear(); boxY0.clear(); boxY1.clear();
+    for (int i = 0; i < n; i++) {
+        const auto& E = s_entities[i];
+        float hw = E.radius * 4.5f + 0.01f;
+        int x0 = (int)((E.cx - hw) * kG), x1 = (int)((E.cx + hw) * kG);
+        int y0 = (int)((E.vTop - 0.08f) * kG), y1 = (int)((E.rootY + 0.08f) * kG);
+        x0 = (std::max)(0, (std::min)(kG - 1, x0));
+        x1 = (std::max)(0, (std::min)(kG - 1, x1));
+        y0 = (std::max)(0, (std::min)(kG - 1, y0));
+        y1 = (std::max)(0, (std::min)(kG - 1, y1));
+        boxX0.push_back(x0); boxX1.push_back(x1);
+        boxY0.push_back(y0); boxY1.push_back(y1);
+        for (int gy = y0; gy <= y1; gy++)
+            for (int gx = x0; gx <= x1; gx++)
+                goff[(size_t)gy * kG + gx + 1]++;
+    }
+    for (size_t c = 1; c < goff.size(); c++) goff[c] += goff[c - 1];
+    gidx.assign(goff.back(), 0);
+    {
+        static std::vector<uint32_t> cur;
+        cur.assign(goff.begin(), goff.end() - 1);
+        for (int i = 0; i < n; i++)
+            for (int gy = boxY0[i]; gy <= boxY1[i]; gy++)
+                for (int gx = boxX0[i]; gx <= boxX1[i]; gx++)
+                    gidx[cur[(size_t)gy * kG + gx]++] = (uint32_t)i;
+    }
+    {
+        std::vector<uint32_t> gdata((size_t)kG * kG * 2, 0);
+        for (int c = 0; c < kG * kG; c++) {
+            gdata[(size_t)c * 2 + 0] = goff[c];
+            gdata[(size_t)c * 2 + 1] = goff[c + 1] - goff[c];
+        }
+        g_dx11.context->UpdateSubresource(s_entGridTex, 0, nullptr, gdata.data(),
+                                          kG * 8, 0);
+    }
+    if ((int)gidx.size() > s_entIdxCapacity) {
+        SAFE_RELEASE(s_entIdxSRV);
+        SAFE_RELEASE(s_entIdxBuf);
+        s_entIdxCapacity = (int)gidx.size() + 256;
+        D3D11_BUFFER_DESC ibd = {};
+        ibd.ByteWidth = s_entIdxCapacity * 4;
+        ibd.Usage = D3D11_USAGE_DEFAULT;
+        ibd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ibd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        ibd.StructureByteStride = 4;
+        if (FAILED(g_dx11.device->CreateBuffer(&ibd, nullptr, &s_entIdxBuf))) {
+            s_entIdxCapacity = 0;
+            return;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC isd = {};
+        isd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        isd.Buffer.NumElements = s_entIdxCapacity;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_entIdxBuf, &isd,
+                                                           &s_entIdxSRV))) {
+            SAFE_RELEASE(s_entIdxBuf);
+            s_entIdxCapacity = 0;
+            return;
+        }
+    }
+    if (!gidx.empty() && s_entIdxBuf)
+        g_dx11.context->UpdateSubresource(s_entIdxBuf, 0, nullptr, gidx.data(), 0, 0);
 }
 
 // v3: 高度场 → 纹理 (R=forest G=grass)
@@ -1271,20 +1345,22 @@ void frame(const Params& p) {
         cb.r5[2] = 1; cb.r5[3] = 1;
     }
 
-    // #1694 诊断探针(--debug, #1669节流模式)
+    // #1694 诊断探针(--debug, #1669节流模式; swayMs=上一帧本pass CPU耗时)
     {
         static double s_lastProbe = -1.0;
         double nowT = platformGetTime();
         if (nowT - s_lastProbe >= 1.0) {
             s_lastProbe = nowT;
             dbgPrint("[摆动#1694] entities=%d lines=%d forest=%d grass=%d amp=%.3f "
-                     "dir=(%.2f,%.2f) fBend=%.4f gBend=%.4f gust=%.2f ph=%.1f\n",
+                     "dir=(%.2f,%.2f) fBend=%.4f gBend=%.4f gust=%.2f ph=%.1f "
+                     "swayMs=%.2f\n",
                      (int)s_entities.size(), (int)s_detect.lines.size(),
                      (int)forestOn, (int)grassOn,
                      cb.r3[0], cb.r2[2], cb.r2[3],
-                     cb.r6[0], cb.r6[1], cb.r3[2], cb.r1[3]);
+                     cb.r6[0], cb.r6[1], cb.r3[2], cb.r1[3], s_swayMs);
         }
     }
+    double swayT0 = platformGetTime();
 
     // ── 绘制: 全屏quad, 不透明替换写回 ──
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
@@ -1312,7 +1388,7 @@ void frame(const Params& p) {
         }
         g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
 
-        ID3D11ShaderResourceView* srvs[7] = {
+        ID3D11ShaderResourceView* srvs[9] = {
             s_sceneSrv,
             forestOn ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : nullptr,
             grassOn ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : nullptr,
@@ -1320,13 +1396,16 @@ void frame(const Params& p) {
             s_lineSRV,          // t4 线条表
             s_heightSrv,        // t5 高度场
             s_anchorSRV,        // t6 实体B表 (v6)
+            s_entGridSRV,       // t7 粗网格(offset,count) (v9.1)
+            s_entIdxSRV,        // t8 CSR实体索引 (v9.1)
         };
-        g_dx11.context->PSSetShaderResources(0, 7, srvs);
+        g_dx11.context->PSSetShaderResources(0, 9, srvs);
         g_dx11.context->Draw(4, 0);
 
-        ID3D11ShaderResourceView* nullSrv[7] = {};
-        g_dx11.context->PSSetShaderResources(0, 7, nullSrv);
+        ID3D11ShaderResourceView* nullSrv[9] = {};
+        g_dx11.context->PSSetShaderResources(0, 9, nullSrv);
     }
+    s_swayMs = (float)((platformGetTime() - swayT0) * 1000.0);
 
     // 恢复渲染目标状态
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
@@ -1346,6 +1425,11 @@ void shutdown() {
     SAFE_RELEASE(s_unitBuf);
     SAFE_RELEASE(s_anchorSRV);
     SAFE_RELEASE(s_anchorBuf);
+    SAFE_RELEASE(s_entGridSRV);
+    SAFE_RELEASE(s_entGridTex);
+    SAFE_RELEASE(s_entIdxSRV);
+    SAFE_RELEASE(s_entIdxBuf);
+    s_entIdxCapacity = 0;
     SAFE_RELEASE(s_heightSrv);
     SAFE_RELEASE(s_heightTex);
     s_heightUploaded = false;
