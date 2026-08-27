@@ -199,10 +199,10 @@ void rasterizeOrnamentLayer(const std::vector<ImVec2>& poly, int res,
                 out[(size_t)y * (size_t)res + (size_t)x] = 255;
         }
     }
-    // 盒模糊 blurR=1 ×3轮 (#8084 "挖孔"根因: 旧1轮柔边仅≈2px屏幕宽, 与满摆
+    // 盒模糊 blurR=1 ×4轮 (#8084 "挖孔"根因: 旧1轮柔边仅≈2px屏幕宽, 与满摆
     //  20~40px位移构成应变速率10~20, 过渡带相邻像素采样源撕裂出背景斑=挖孔;
-    //  3轮后渐变带≈15px, 满摆速率≈1.7进bilinear安全域, 平滑拉伸无孔)
-    for (int pass = 0; pass < 3; ++pass) {
+    //  4轮后渐变带≈19px, 40px大甩速率≈2.1仍在bilinear安全域, 平滑拉伸无孔)
+    for (int pass = 0; pass < 4; ++pass) {
         std::vector<uint8_t> tmp(out);
         // 横向
         for (int y = 0; y < res; y++) {
