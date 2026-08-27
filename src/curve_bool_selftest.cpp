@@ -253,6 +253,95 @@ int curveBoolSelftestMain(const std::string &workDir) {
       fail("dedup-cross-kind", "dedup trims across kinds");
   }
 
+  // ---- 9. (#1702b) 合并传递闭包: 链式A-B-C重叠, 从任一端触发结果一致 ----
+  {
+    auto makeChain = [] {
+      std::vector<BezierCurve> v;
+      v.push_back(rectCurve(0.00, 0.00, 0.40, 0.40)); // A 只与B重叠
+      v.push_back(rectCurve(0.30, 0.30, 0.70, 0.70)); // B 桥接
+      v.push_back(rectCurve(0.60, 0.60, 1.00, 1.00)); // C 只与B重叠
+      return v;
+    };
+    std::vector<BezierCurve> fromA = makeChain();
+    int rA = curveMergeOverlapping(fromA, 0);
+    std::vector<BezierCurve> fromC = makeChain();
+    int rC = curveMergeOverlapping(fromC, 2);
+    if (rA == 2 && rC == 2 && fromA.size() == 1 && fromC.size() == 1)
+      pass("merge-transitive-count");
+    else {
+      static char buf[80];
+      std::snprintf(buf, sizeof(buf), "rA=%d rC=%d sizes=%zu/%zu expect 2/2/1/1",
+                    rA, rC, fromA.size(), fromC.size());
+      fail("merge-transitive-count", buf);
+    }
+    if (fromA.size() == 1 && fromC.size() == 1) {
+      double aA = curveArea(fromA[0]), aC = curveArea(fromC[0]);
+      checkNear("merge-transitive-symmetric", aA, aC, 0.01);
+      // 三矩形并集面积 = 0.16*3 - 0.1*0.1*2 = 0.46
+      checkNear("merge-transitive-area", aA, 0.46, 0.01);
+    }
+  }
+
+  // ---- 10. (#1702b) 去重锚点保序: 非重叠区域原锚点精确保留, 锚点数少 ----
+  {
+    std::vector<BezierCurve> curves;
+    curves.push_back(rectCurve(0.30, 0.10, 0.45, 0.90));               // A 左带(被点)
+    curves.push_back(polyCurve(0.50, 0.50, 0.20));                     // B 圆(8锚)
+    int deduped = curveDedupOverlapping(curves, 0);
+    if (deduped != 1 || curves.size() != 2) {
+      fail("dedup-preserve-count", "expect deduped=1");
+    } else {
+      const BezierCurve &trimmed = curves[1];
+      // 原锚点(被裁掉的θ=135/180/225除外)应精确保留
+      auto hasExact = [&](float x, float y) {
+        for (const auto &a : trimmed.anchors)
+          if (std::fabs(a.x - x) < 1e-6f && std::fabs(a.y - y) < 1e-6f)
+            return true;
+        return false;
+      };
+      bool keep = hasExact(0.70f, 0.50f) && hasExact(0.50f, 0.70f) &&
+                  hasExact(0.50f, 0.30f) && hasExact(0.641421f, 0.641421f) &&
+                  hasExact(0.641421f, 0.358579f);
+      if (keep)
+        pass("dedup-preserve-anchors");
+      else
+        fail("dedup-preserve-anchors", "original anchors must survive exactly");
+      // 锚点数: 保留原锚点+交点+拐角保护点(形状锐利必需), 远小于旧全轮廓重建
+      if (trimmed.anchors.size() <= 24)
+        pass("dedup-preserve-count-few");
+      else {
+        static char buf[80];
+        std::snprintf(buf, sizeof(buf), "anchors=%zu expect <=24",
+                      trimmed.anchors.size());
+        fail("dedup-preserve-count-few", buf);
+      }
+    }
+  }
+
+  // ---- 11. (#1702b) 合并锚点保序: L形并集仅角点+稀疏插点 ----
+  {
+    std::vector<BezierCurve> curves;
+    curves.push_back(rectCurve(0.10, 0.10, 0.50, 0.50)); // A(被点)
+    curves.push_back(rectCurve(0.30, 0.30, 0.80, 0.80)); // B 右下角重叠
+    int merged = curveMergeOverlapping(curves, 0);
+    if (merged != 1 || curves.size() != 1) {
+      fail("merge-L-count", "expect merged=1");
+    } else {
+      const BezierCurve &m = curves[0];
+      // L形(非矩形)锚点: 8顶点(6原锚点+2交点) + 拐角保护点(锐利必需)
+      if (!m.isRect && m.anchors.size() <= 26)
+        pass("merge-L-anchors-few");
+      else {
+        static char buf[80];
+        std::snprintf(buf, sizeof(buf), "isRect=%d anchors=%zu expect 0/<=26",
+                      (int)m.isRect, m.anchors.size());
+        fail("merge-L-anchors-few", buf);
+      }
+      // L形面积 = 0.16+0.25-0.04 = 0.37
+      checkNear("merge-L-area", curveArea(m), 0.37, 0.006);
+    }
+  }
+
   cliPrint("[curve-bool-selftest] %s (%d fails)\n", fails == 0 ? "ALL PASS" : "FAILED",
            fails);
   return fails;
