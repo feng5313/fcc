@@ -65,8 +65,9 @@ if(type==11u)return vec3(1.0);
 if(type==12u)return vec3(0.25,0.24,0.22);
 if(type==14u)return vec3(0.22,0.42,0.58);
  if(type==15u)return vec3(0.18,0.38,0.54);
- if(type==5u)return vec3(0.72,0.54,0.36); // #1679 飞鸟暖棕 (随机模型由贴图主导)
- if(type==16u)return vec3(0.40,0.60,0.95); // 昆虫默认蓝 (随机模型时由贴图主导)
+  if(type==5u)return vec3(0.72,0.54,0.36); // #1679 飞鸟暖棕 (随机模型由贴图主导)
+  if(type==16u)return vec3(0.40,0.60,0.95); // 昆虫默认蓝 (随机模型时由贴图主导)
+  if(type==6u)return vec3(0.85,0.88,0.90); // #1699 鱼群银灰兜底 (FS主导真实着色)
  return vec3(1.0);
 }
 vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
@@ -78,6 +79,7 @@ vEmLight=vec4(0.0); vEmAniso=vec4(0.0); vEmNormal=vec4(0.0);
 int pi=int(meshIdx[gl_InstanceID]);
 // v58: bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
 if(pi==int(0xffffffff)){
+// v58: 哨兵槽 → 离屏丢弃 (bitonic排序填充的无效槽位)
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
 }
 int base=pi*24;
@@ -86,18 +88,22 @@ float life=particleData[base+7];
 float initLife=particleData[base+10];
 vLocalPos=vec3(0); vSplash=0.0;
 int ft=int(typeF);
-if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==6||ft==8||ft==9||ft==10||ft==13||ft==14||ft==15))){
+ if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==8||ft==9||ft==10||ft==13||ft==14||ft==15))){
+// life耗尽/类型不匹配 → 离屏丢弃
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
 }
 int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
  int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
- if((ti==16 || ti==5) && meshInfo[ti].z > 0) nv = meshInfo[ti].z;
+ if((ti==16 || ti==5 || ti==8 || ti==6) && meshInfo[ti].z > 0) nv = meshInfo[ti].z;
  if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;}
  // 单draw-call: 顶点超出该type的mesh范围时跳过
  if(gl_VertexID>=nv){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;}
     float texIdxF_early = particleData[base+17];
     if(ti==16){ sv += clamp(int(texIdxF_early)-148,0,9) * meshInfo[16].z; }
     if(ti==5){ sv += clamp(int(texIdxF_early)-52,0,9) * meshInfo[5].z; }
+    // #1699: 雪雹陨(t8, TEX_HAIL_BASE=82) / 鱼群(t6, TEX_SNOW_BASE=62) 十变体合并mesh
+    if(ti==8){ sv += clamp(int(texIdxF_early)-82,0,9) * meshInfo[8].z; }
+    if(ti==6){ sv += clamp(int(texIdxF_early)-62,0,9) * meshInfo[6].z; }
     int vi=gl_VertexID;
     vec4 d0=meshVerts[(sv+vi)*2];
     vec4 d1=meshVerts[(sv+vi)*2+1];
@@ -313,20 +319,112 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         mnor = normalize(vec3(mnor.xy, mnor.z + 0.3));
     }
 
-    if(type==8u){
-        // 冰雹实体封闭 mesh: 按变体拉伸 (无体积洞)
+    if(false && type==8u){
+        // #1699 雪雹陨: 家族分化形变 (变体=texIdxF-82) [DEBUG-BYPASS-B]
+        // hv0-3 雪flake(薄板mesh) / hv4-5 冰雹(原拉伸+bump) / hv6-9 陨石(粗粝+随机弹道拉伸)
         int hv=clamp(int(texIdxF)-82,0,9);
         float irreg=clamp(uTypeVfx[8].z,0.0,1.5);
-        float sx[10]=float[10](1.00,0.82,1.05,0.92,1.12,0.70,1.20,0.78,0.90,1.00);
-        float sy[10]=float[10](1.00,0.70,1.15,1.05,0.95,0.70,1.10,1.25,0.95,0.95);
-        float sz[10]=float[10](1.00,0.85,1.05,0.92,1.10,0.70,1.15,0.78,0.90,0.88);
-        mpos *= vec3(sx[hv], sy[hv], sz[hv]);
-        float bump = perlin3D(mpos*2.8+vec3(seed*0.01))*(0.02+0.18*irreg);
-        mpos += mnor * bump;
+        float bump;
+        if(hv<=3){
+            // 雪: 板体已有六辐造型, 只加细颗粒微浮+呼吸涟漪
+            bump = perlin3D(mpos*5.2+vec3(seed*0.01, uTime*0.35, seed*0.02))
+                 * (0.010 + 0.028*irreg);
+            mpos += mnor * bump;
+            // 薄板轻弯翘 (flake不等平面更自然)
+            mpos.z += dot(mpos.xy,vec2(0.6,-0.35)) * 0.06 * (fract(seed*0.071)-0.5);
+        } else if(hv<=5){
+            // 冰雹: 原版软面不规则
+            float sx[10]=float[10](1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00);
+            float sy[10]=float[10](1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00);
+            float sz[10]=float[10](1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00,1.00);
+            if(hv==4){ sx[hv]=0.96; sy[hv]=1.05; }                    // 圆砾雹: 微纵横差
+            else     { sx[hv]=1.04; sy[hv]=0.94; sz[hv]=1.04; }       // 辉光雹: 微棱鼓
+            mpos *= vec3(sx[hv], sy[hv], sz[hv]);
+            bump = perlin3D(mpos*2.8+vec3(seed*0.01))*(0.02+0.18*irreg);
+            mpos += mnor * bump;
+        } else {
+            // 陨石: 强沟壑bump + per-meteor弹道拉伸轴 (mesh已岩壳化, 此处强化姿态差异)
+            bump = perlin3D(mpos*4.0+vec3(seed*0.03))*(0.03+0.24*irreg)
+                 - abs(perlin3D(mpos*7.0+vec3(uTime*0.2))) * 0.05 * irreg;
+            mpos += mnor * bump;
+            int mv=hv-6;
+            float mx_[3]=float[3](1.18,1.30,1.10);   // 陨铁/熔岩核/暗星尘/焰星 拉伸比略异
+            float mz_[3]=float[3](0.92,0.86,0.95);
+            float stretchX = mix(mx_[min(mv,2)], 1.22, clamp(fract(seed*0.017),0.0,1.0));
+            float stretchZ = mix(mz_[min(mv,2)], 0.90, clamp(fract(seed*0.029),0.0,1.0));
+            mpos.xz *= vec2(stretchX, stretchZ);
+            // 灼热脉动微缩放 (自发光陨石呼吸感)
+            mpos *= 1.0 + 0.012*sin(uTime*7.0+seed*0.01);
+        }
         float squash = clamp(shapeParam*0.25, 0.0, 0.45);
         mpos.y *= (1.0 - squash*0.5);
         mpos.xz *= (1.0 + squash*0.3);
         mnor = normalize(mnor);
+    }
+
+    if(type==6u){
+        // === #1699 鱼群: 尾摆游动 + 身体波动 (变体=texIdxF-62) ===
+        // UV分区: [0,1)尾鳍 [1,2)背鳍 [2,3)胸鳍 [4,5)身体(u内含沿体长t)
+        // 渲染系: 头=-Z方向前进, X=左右侧扁, Y=背腹 → 游动波沿-Z传播
+        int fsv = clamp(int(texIdxF)-62, 0, 9);   // int索引(L372数组下标必须整型)
+        // --- 物种体型morph (mesh拓扑同构 → 此处拉伸强化差异) ---
+        float latMul[10]=float[10](1.00,1.05,1.00,1.06,1.85,0.98,1.18,1.00,1.02,0.98);
+        float hMul  [10]=float[10](0.90,1.00,0.92,1.15,0.72,1.00,1.35,0.92,0.95,1.00);
+        float lenMul[10]=float[10](0.75,1.00,1.08,1.22,0.85,1.05,1.45,0.80,0.85,1.00);
+        mpos *= vec3(latMul[fsv], hMul[fsv], lenMul[fsv]);
+        float phaseF = fract(seed * 0.013) * 6.2832;
+        float swimHz = (fsv==0||fsv==7||fsv==8) ? 3.2 : (fsv==2) ? 2.0 : (fsv==3) ? 1.2
+                     : (fsv==4) ? 1.1 : (fsv==5||fsv==9) ? 1.9 : (fsv==6) ? 0.55 : 1.4;
+        {
+            // 锁定变体: 面板 vfxA=尾摆频率Hz override (与昆虫/鸟同门控 extraParams.z>0.5)
+            int emIdFs = int(particleData[base+21]);
+            if(emIdFs >= 0 && emIdFs < uEmitterWindCount){
+                if(emitters[emIdFs].extraParams.z > 0.5)
+                    swimHz = emitters[emIdFs].velParams.w;
+            }
+        }
+        bool glideFish = (swimHz < 0.02);       // 0=定帧展示外形(auto-test用)
+        float sway = uTypeVfx[6].z;             // vfxC=尾摆幅度 (默认0.60)
+        sway = clamp(sway, 0.0, 1.5);
+        float wFreq = swimHz * 6.2831853 * mix(0.85, 1.15, fract(seed*0.031)) ;
+        float bodyWavePh = -mpos.z * 3.6;       // 波沿身体向后传播(头小尾大)
+
+        if(!glideFish){
+            float wag = sin(uTime * wFreq + phaseF + bodyWavePh);
+            // --- 鳐鱼(fsv4): 宽翼纵向拍动 (body双翼以|X|增益) ---
+            if(fsv==4){
+                float wingK = clamp(abs(mpos.x)/max(lenMul[4]*0.34,1e-3), 0.0, 1.4);
+                mpos.y += sin(uTime*wFreq*0.9 + phaseF) * 0.30 * sway * wingK*wingK;
+                mnor = normalize(vec3(mnor.x, mnor.y + cos(uTime*wFreq*0.9+phaseF)*0.4*wingK*wingK, mnor.z));
+            }
+            // --- 尾鳍整体摆动: 绕尾根竖直轴(Y)左右摆 ---
+            if(muv.x < 1.0){
+                // 尾根约在 z=+0.50(渲染系头-Z尾+Z), 越靠尾尖(v→1)摆幅越大
+                float gain = muv.y;
+                float angT = wag * 0.55 * sway * mix(0.35, 1.0, muv.y)
+                           * ((fsv>=7)?1.25:1.0);          // 群鱼摆幅略大更灵动
+                float rootZ = 0.50;
+                float dz = mpos.z - rootZ;
+                float ca2 = cos(angT), sa2 = sin(angT);
+                float nxA = ca2 * mpos.x + sa2 * dz;
+                float nzA = -sa2 * mpos.x + ca2 * dz;
+                mpos.x = nxA;
+                mpos.z = rootZ + nzA;
+                mpos.y += wag * 0.02 * gain * sway;    // 尾面随摆轻微起伏
+                mnor = normalize(vec3(mnor.x*ca2 - mnor.z*sa2,
+                                      mnor.y,
+                                      mnor.x*sa2*0.4 + mnor.z*ca2));
+            } else {
+                // --- 身体行波: 侧向正弦, 幅度头0→尾柄大 ---
+                float tAlong = clamp(max(muv.x,4.001) - 4.0, 0.0, 1.0);
+                float ampF = pow(tAlong, 1.6) * 0.16 * sway + 0.015;
+                mpos.x += sin(uTime * wFreq + phaseF - tAlong * 4.4) * ampF;
+                // 背/胸鳍被动随流小幅抖动
+                if(muv.x >= 1.0 && muv.x < 3.0){
+                    mpos.x += sin(uTime * wFreq * 0.7 + phaseF + muv.y * 5.0) * 0.02 * sway;
+                }
+            }
+        }
     }
 
     if(type==5u){
@@ -554,7 +652,7 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         vec2 wSum = emWind2 + uEnvWindExt; // 面板风 + 外部风(微风+声浪)
         vWindDir = (dot(wSum, wSum) > 1e-10) ? normalize(wSum) : vec2(0.0);
     }
-    if(type==6u||type==7u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u){
+    if(type==7u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u){
         vec3 ext = vec3(1.0);
         float vlen = length(pVel.xy);
         float ageLoc = clamp(1.0 - vLifeRatio, 0.0, 1.0);
@@ -632,8 +730,6 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
             }
             volExtX = ext.x;
             pitch = 0.0; roll = 0.0;
-        } else if(type==6u){
-            ext = vec3(1.15, 1.05, 1.15); // snow enlarged AABB avoid clipping
         } else {
             float squash = clamp(impactStr*0.12, 0.0, 0.25);
             ext = vec3(0.85+squash, 0.85-squash*0.35, 0.85+squash);
@@ -858,6 +954,60 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         rbit = vec3(rbx_y, rbit.y, rbz_y);
     }
 
+    // === #1699 鱼群heading: 头(-Z)对齐游动方向 — 与飞鸟同构EMA状态机 ===
+    // CS写: rotation.w=EMA sin / angVel.x=EMA cos / angVel.w=当前yaw; 门限40/75
+    if(type==6u){
+        float emaCf = particleData[base+12];
+        float emaSf = particleData[base+11];
+        float emaLenF = length(vec2(emaCf, emaSf));
+        float spdHf = length(pVel.xz);
+        float trustF = smoothstep(40.0, 75.0, spdHf);
+        float yawTgtF;
+        if(emaLenF > 0.01){
+            yawTgtF = atan(emaSf, emaCf);
+        } else {
+            vec3 fwdF = pVel;
+            float fl3 = length(fwdF);
+            if(fl3 < 1.0){
+                float blendF = fl3;
+                fwdF = mix(vec3(0.0, 0.0, -1.0), fwdF / max(fl3, 0.001), blendF);
+            }
+            yawTgtF = atan(-fwdF.x, -fwdF.z);
+        }
+        // Pitch: 鱼体基本水平, 仅随垂直速度微俯仰(±25°)
+        float velPitchF = atan(pVel.y, max(spdHf, 0.001)) * trustF;
+        float pitchHF = clamp(velPitchF, -0.44, 0.44);
+        float pcaF = cos(pitchHF), psaF = sin(pitchHF);
+        float rpy_xF = rp.y*pcaF - rp.z*psaF;
+        float rpz_xF = rp.y*psaF + rp.z*pcaF;
+        rp = vec3(rp.x, rpy_xF, rpz_xF);
+        float rny_xF = rn.y*pcaF - rn.z*psaF;
+        float rnz_xF = rn.y*psaF + rn.z*pcaF;
+        rn = vec3(rn.x, rny_xF, rnz_xF);
+
+        // Banking roll: CS已算roll=转弯倾角; 此处仅应用(Rz在通用块已乘mz,mx)
+        // Yaw: CS持久化朝向为主
+        float yawCurF = particleData[base+15];
+        yawCurF = mod(yawCurF + 3.14159265, 6.2831853) - 3.14159265;
+        float alignBF = trustF * 0.25;
+        float dyawF = yawTgtF - yawCurF;
+        dyawF = mod(dyawF + 3.14159265, 6.2831853) - 3.14159265;
+        float yawHF = yawCurF + dyawF * alignBF;
+        float ycaF = cos(yawHF), ysaF = sin(yawHF);
+        float rpx_yF = rp.x*ycaF + rp.z*ysaF;
+        float rpz_yF = -rp.x*ysaF + rp.z*ycaF;
+        rp = vec3(rpx_yF, rp.y, rpz_yF);
+        float rnx_yF = rn.x*ycaF + rn.z*ysaF;
+        float rnz_yF = -rn.x*ysaF + rn.z*ycaF;
+        rn = vec3(rnx_yF, rn.y, rnz_yF);
+        float rtx_yF = rtan.x*ycaF + rtan.z*ysaF;
+        float rtz_yF = -rtan.x*ysaF + rtan.z*ycaF;
+        rtan = vec3(rtx_yF, rtan.y, rtz_yF);
+        float rbx_yF = rbit.x*ycaF + rbit.z*ysaF;
+        float rbz_yF = -rbit.x*ysaF + rbit.z*ycaF;
+        rbit = vec3(rbx_yF, rbit.y, rbz_yF);
+    }
+
     // === 相机俯仰旋转(camPitch): 绕X轴旋转Y/Z ===
     // 需求来源: 视角参数(uViewAngle)控制俯视/平视/仰视 — camPitchAng在行3018-3027计算
     // 数据来源: camPitchAng(float, 0=平视, ±π/2=俯/仰视)
@@ -902,7 +1052,8 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     vImpact = length(impactDir) > 0.01 ? normalize(impactDir) : vec2(0.0);
     vImpactStr = impactStr;
     // 体积粒子禁止随 Z 放大冲镜 (旧 depthF 会让靠近镜头的团块遮满屏)
-    bool isVol=(type==6u||type==7u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u);
+    // #1699: t6鱼群改mesh实体, 从体积列表移除
+    bool isVol=(type==7u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u);
     float dF=isVol ? 1.0 : (1.0+pos.z*0.001);
     float screenScale = uScreenSize.y / 1080.0;
     if(isVol) screenScale = mix(1.0, screenScale, 0.35);
@@ -936,14 +1087,48 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
     if(type==15u) sizeMul = 1.2;
     if(type==6u){
-        // 蓬松度轻微影响尺寸; 默认 sizeBase=60
-        float fluff=clamp(uTypeVfx[6].x,0.0,1.5);
-        sizeMul=mix(0.85,1.25,fluff/1.5);
+        // #1699 鱼群: 单鱼大/群鱼小; 出生淡入+死亡淡出(0.66s, 同昆虫)
+        int fsvS = clamp(int(texIdxF)-62, 0, 9);
+        sizeMul = (fsvS >= 7) ? 0.62 : 1.0;
+        float ageSecVS = (1.0 - vLifeRatio) * initLife;
+        float remainSecVS = vLifeRatio * initLife;
+        float birthScale = smoothstep(0.0, 0.66, ageSecVS);
+        float deathScale = smoothstep(0.0, 0.66, remainSecVS);
+        sizeMul *= mix(0.3, 1.0, birthScale * deathScale);
+        // 固定位置发射器(mode4): 水波透视 上小下大 — vfxE=emitShift.z
+        {
+            int emIdP = int(particleData[base+21]);
+            if(emIdP >= 0 && emIdP < uEmitterWindCount){
+                if(int(emitters[emIdP].extraParams.x + 0.5) == 4){
+                    float perspStr = clamp(emitters[emIdP].emitShift.z, 0.0, 1.5);
+                    if(perspStr > 0.01){
+                        // 水面线=发射器中心y; 深度∝水面以下距离
+                        float waterYc = emitters[emIdP].posShape.y;
+                        float ryS = max(abs(emitters[emIdP].sizeDir.y), 60.0);
+                        float depthFrac = clamp((waterYc - pos.y) / max(ryS * 1.1, 80.0), 0.0, 1.0);
+                        // 上小下大: 近水面小(远) → 深处大(近); 强度=kS
+                        float kS = perspStr / 1.5;
+                        sizeMul *= mix(mix(1.06, 0.66, kS),   // 水面
+                                       mix(1.12, 1.48, kS),   // 深处
+                                       depthFrac);
+                    }
+                }
+            }
+        }
     }
     if(type==8u){
+        // #1699 雪雹陨: 家族尺寸 — 雪flake薄而宽×1.15 / 冰雹0.29基准 / 陨石大石感
+        // hv4圆砾雹随机大小(seed驱动0.7~1.45), hv6-9陨石显著大于冰粒
         int hv=clamp(int(texIdxF)-82,0,9);
-        float hs[10]=float[10](1.00,0.85,1.10,0.95,1.25,0.55,1.40,0.80,1.05,1.00);
-        sizeMul = 0.29 * hs[hv]; // 缩小80% (原1.45)
+        float baseMul;
+        if(hv<=3)     baseMul = 1.15 * mix(0.85, 1.10, clamp(fract(seed*0.037),0.0,1.0));
+        else if(hv<=5) baseMul = 0.29 * ((hv==5) ? 1.12 : 1.00);
+        else          baseMul = 0.50 + 0.06*float(hv-6);
+        if(hv==4){
+            float rndSz = fract(sin(seed*0.0521)*43758.5453);
+            baseMul *= mix(0.70, 1.45, rndSz);
+        }
+        sizeMul = baseMul;
     }
     if(type==16u){
         // 昆虫: 每种variant有独立mesh, 不需要额外缩放
@@ -974,7 +1159,6 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         else if(type==12u) cap=1600.0;
         else if(type==15u) cap=130.0;
         else if(type==14u) cap=26.0; // 原 88, 减小70%
-        else if(type==6u) cap=120.0;
         size = min(size * sizeMul, cap);
     } else size *= sizeMul;
     // === Phase1: 真正的3D透视投影 ===
@@ -992,12 +1176,27 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
         // mesh顶点向外扩展1.4倍, 产生mesh外光晕像素 (非additive, over blend)
         // v3: 1.8→1.4 (风主: 溢出太多需减半)
         vec3 rpHalo = rp;
+        // #1699 鱼群水波透视扭曲: vfxB(默认0.55)=扭曲幅度
+        // 视作水体折射抖动 — 空间正弦横向+纵向位移(随速度频率加快), 只作用鱼
         if(uHaloPass == 1 && type == 16u){
             int isvH = clamp(int(texIdxF) - 148, 0, 9);
             if(isvH >= 8){
                 // 只放大翅膀(X/Y平面), 不放大Z避免前后穿透
                 rpHalo.xy *= 1.4;
                 rpHalo.z *= 0.9;
+            }
+        }
+        if(type == 6u){
+            float warpA = clamp(uTypeVfx[6].y, 0.0, 1.5);
+            if(warpA > 0.001){
+                float spdFac = 1.0 + clamp(length(pVel.xy)/240.0, 0.0, 1.2);
+                // wob 量纲=mesh归一化单位(与rp同域); worldPos阶段统一乘size*screenScale
+                // (旧bug: wob误乘size→rpHalo被正弦甩出±size*0.025 mesh单位→鱼整体飞出视锥不可见!)
+                float wob = 0.10 * warpA;
+                rpHalo.x += sin(uTime*2.3*spdFac + pos.y*0.085 + seed*7.31) * wob
+                          + sin(uTime*4.1*spdFac + seed*3.17) * wob*0.35;
+                rpHalo.y += sin(uTime*1.7*spdFac + pos.x*0.055 + seed*9.13) * wob*0.55;
+                rpHalo.z += sin(uTime*2.9 + seed*5.71) * wob*0.30;
             }
         }
         // 世界空间顶点: 粒子位置 + mesh偏移 * size
@@ -1101,6 +1300,7 @@ vRim=pow(1.0-max(0.0,dot(rn,vec3(0,0,1))),2.0);
    if(userGlow > 0.001) vGlow = userGlow;  // 用户设置了发光强度 → 所有种类都发光
    else if(isv >= 8) vGlow = 1.0;          // 无设置时, 仅虚幻种类默认发光
  }
+ // DEBUG-SIL-FISH: 已禁用(判决完成: draw链可达) — 保留 NAN-GUARD 作精确定位
  vType=type;
  // === 闪烁: 只对发光类型生效 ===
  float blinkFreq=0.0;

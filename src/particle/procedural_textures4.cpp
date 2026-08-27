@@ -1006,4 +1006,266 @@ Texture generateHailVariant(int variant, uint32_t seed) {
     return t;
 }
 
+// ============================================================================
+// 雪雹陨贴图变体 (#1699 任务二1) — 全覆盖不透明材质 (外形由封闭 body mesh 决定)
+// 0粉雪 1棱雪 2霜花 3幻晶雪(玄幻自发光) | 4圆砾冰雹 5辉光雹(玄幻自发光)
+// | 6陨铁 7熔岩核 8暗星尘 9焰星 = 4种陨石(裂纹自发光)
+// ============================================================================
+Texture generateSnowBoltVariant(int variant, uint32_t seed) {
+    variant = std::max(0, std::min(9, variant));
+    const int sz = 128; // 128×128 全覆盖不透明
+    Texture t = makeTex(sz, sz);
+    PerlinNoise2D perlin(seed + variant * 43);
+    PerlinNoise2D perlin2(seed + variant * 43 + 60);
+    PerlinNoise2D perlin3(seed + variant * 43 + 137);
+    float cx = sz * 0.5f, cy = sz * 0.5f;
+
+    // ---- variant==4: 直接复用原版冰雹冰面材质 (风主指定保留"常见冰雹") ----
+    if (variant == 4) {
+        t = generateHailVariant(0, seed + 77);
+        return t;
+    }
+
+    auto fold60 = [](float ang) -> float {
+        const float PI = 3.14159265f, TAU = 6.2831853f;
+        float a = ang;
+        a = fmodf(a, TAU); if (a < 0) a += TAU;
+        a = fmodf(a, PI / 3.0f);
+        if (a > PI / 6.0f) a = PI / 3.0f - a;
+        return a;
+    };
+
+    const float v = (float)variant;
+    for (int y = 0; y < sz; y++) {
+        for (int x = 0; x < sz; x++) {
+            float u = (float)x / (float)sz;
+            float vv = (float)y / (float)sz;
+            float dx = u - 0.5f, dy = vv - 0.5f;
+            float r = sqrtf(dx * dx + dy * dy) * 2.0f;   // 0中心~1角
+            float n1 = perlin.noise(u * 4.0f + v * 0.1f, vv * 4.0f) * 0.5f + 0.5f;
+            float n2 = perlin2.noise(u * 9.0f, vv * 9.0f) * 0.5f + 0.5f;
+            float turb = turbulence2D(perlin2, u * 6.0f, vv * 6.0f, 4);
+            float ang = atan2f(dy, dx);
+            float a6 = fold60(ang);
+
+            float Rv, Gv, Bv;
+            if (variant <= 3) {
+                // ===== 雪 flake 家族: 高亮冷白晶面 =====
+                float frost = clamp01(n2 * 0.35f + (1.0f - turb) * 0.30f);
+                float hl = clamp01(0.62f + 0.28f * n1 + 0.16f * frost);
+                Rv = clamp01(0.80f + hl * 0.18f);
+                Gv = clamp01(0.88f + hl * 0.11f);
+                Bv = clamp01(0.97f + hl * 0.03f - 0.04f);
+                if (variant == 0) { // 粉雪: 细颗粒柔白 (低频鼓包磨砂)
+                    float grain = clamp01(perlin3.noise(u * 22.0f, vv * 22.0f) * 0.5f + 0.5f);
+                    float pk = powf(grain, 3.0f) * 0.30f;
+                    Rv += pk * 0.55f; Gv += pk * 0.50f; Bv += pk * 0.40f;
+                    Rv = std::min(1.0f, Rv); Gv = std::min(1.0f, Gv); Bv = std::min(1.0f, Bv);
+                } else if (variant == 1) { // 棱雪: 六向棱线折射带
+                    float band = fabsf(fmodf(a6 * 3.0f + n1 * 0.25f, 1.0f) - 0.5f);
+                    float prismR = clamp01(1.0f - band * 7.0f) * (0.55f + 0.45f * r);
+                    Rv = std::min(1.0f, Rv + prismR * 0.16f);
+                    Gv = std::min(1.0f, Gv + prismR * 0.20f);
+                    Bv = std::min(1.0f, Bv + prismR * 0.26f);
+                } else if (variant == 2) { // 霜花: 细霜羽纹 (高频湍流脊线)
+                    float fern = clamp01(1.0f - fabsf(turb - 0.52f) * 9.0f);
+                    Rv = std::min(1.0f, Rv + fern * 0.22f);
+                    Gv = std::min(1.0f, Gv + fern * 0.24f);
+                    Bv = std::min(1.0f, Bv);
+                } else { // 幻晶雪(v3): 紫青极光渐变+芯辉 (自发光由FS再增强)
+                    float aurora = 0.5f + 0.5f * sinf(ang * 3.0f + r * 5.0f + n1 * 2.0f);
+                    float coreGlow = expf(-r * r * 3.4f);
+                    float fx = lerp(0.72f, 0.42f, aurora);          // 青↔紫摆动
+                    float fy = lerp(0.95f, 0.30f, aurora);
+                    float fz = lerp(1.00f, 0.85f, aurora);
+                    Rv = lerp(clamp01(Rv), fx, 0.55f);
+                    Gv = lerp(clamp01(Gv), fy, 0.55f);
+                    Bv = lerp(clamp01(Bv), fz, 0.55f);
+                    // 内芯辉光提亮 (暖白核→外围紫青)
+                    Rv = std::min(1.0f, Rv + coreGlow * 0.45f);
+                    Gv = std::min(1.0f, Gv + coreGlow * 0.38f);
+                    Bv = std::min(1.0f, Bv + coreGlow * 0.10f);
+                }
+                // 三族冰面统一微霜噪
+                float spk = clamp01(perlin3.noise(u * 14.0f + 7.0f, vv * 14.0f) * 0.5f + 0.5f);
+                if (spk > 0.80f) { Rv = std::min(1.0f, Rv + 0.06f); Bv = std::min(1.0f, Bv + 0.04f); }
+            } else if (variant == 5) {
+                // ===== 辉光雹(v5): 玄幻冰雹 — 冷冰基底+内芯紫辉光 =====
+                float coolN = clamp01(n1 * 0.5f + (1.0f - turb) * 0.25f);
+                Rv = clamp01(0.66f + coolN * 0.12f);
+                Gv = clamp01(0.78f + coolN * 0.14f);
+                Bv = clamp01(0.96f + coolN * 0.04f);
+                float coreGlow = expf(-r * r * 4.2f);
+                Rv = std::min(1.0f, Rv + coreGlow * 0.50f);       // 紫芯: R/B抬升
+                Gv = std::min(1.0f, Gv + coreGlow * 0.22f);
+                Bv = std::min(1.0f, Bv + coreGlow * 0.30f);
+                // 表层极光流带
+                float band = 0.5f + 0.5f * sinf(u * 12.0f + vv * 7.0f + n1 * 3.0f);
+                Rv = std::min(1.0f, Rv + powf(band, 3.0f) * 0.10f);
+            } else {
+                // ===== 陨石家族(hv6-9): 暗色岩壳 + 自发光沟壑/星尘纹 =====
+                // 各自主题色: 6橙红岩浆网 / 7紫焰裂纹 / 8幽蓝星辉 / 9金焰流纹
+                float eR, eG, eB;
+                float rockL;                                       // 岩壳亮度
+                if (variant == 6)      { eR=1.00f; eG=0.34f; eB=0.05f; rockL=0.16f; } // 陨铁: 橙红岩浆网
+                else if (variant == 7) { eR=0.86f; eG=0.24f; eB=0.95f; rockL=0.13f; } // 熔岩核: 紫焰
+                else if (variant == 8) { eR=0.25f; eG=0.75f; eB=1.00f; rockL=0.10f; } // 暗星尘: 幽蓝
+                else                   { eR=1.00f; eG=0.80f; eB=0.22f; rockL=0.15f; } // 焰星: 金焰
+
+                // 岩壳基色 (冷暖略随噪声)
+                float rn = clamp01(n1 * 0.6f + turb * 0.4f);
+                Rv = rockL * (0.75f + 0.55f * rn);
+                Gv = rockL * (0.72f + 0.48f * rn);
+                Bv = rockL * (0.80f + 0.35f * rn);
+                // 主裂缝: 湍流脊线 (窄亮带=涌出发光熔流)
+                float veinN = turbulence2D(perlin3, u * 5.0f + 31.0f, vv * 5.0f, 4);
+                float veinBand = 1.0f - smoothstep(clamp01(fabsf(veinN - 0.50f) * 14.0f));
+                // 细支裂纹: 高频阈值点彩
+                float fineCrack = (turb > 0.665f) ? 1.0f : 0.0f;
+                // 星尘闪点 (hv8主特征, 其他族少量)
+                float spkN = perlin.noise(u * 26.0f + 91.0f, vv * 26.0f) * 0.5f + 0.5f;
+                float stars = powf(clamp01((spkN - 0.78f) / 0.22f), 2.0f);
+                float emitW = clamp01(veinBand * (variant == 8 ? 0.45f : 0.90f))
+                            + fineCrack * 0.35f + stars * (variant == 8 ? 0.95f : 0.30f);
+                emitW = clamp01(emitW);
+                Rv = lerp(Rv, eR, emitW);
+                Gv = lerp(Gv, eG, emitW);
+                Bv = lerp(Bv, eB, emitW);
+                // 陨石边缘烧蚀碳化 (环边更暗, FS rimGlow接管边缘透光)
+                float rimDark = smoothstep(clamp01((r - 0.55f) / 0.45f));
+                Rv *= (1.0f - rimDark * 0.45f);
+                Gv *= (1.0f - rimDark * 0.45f);
+                Bv *= (1.0f - rimDark * 0.45f);
+            }
+
+            uint8_t* p4 = &t.data[(y * sz + x) * 4];
+            p4[0] = (uint8_t)(clamp01(Rv) * 255.0f);
+            p4[1] = (uint8_t)(clamp01(Gv) * 255.0f);
+            p4[2] = (uint8_t)(clamp01(Bv) * 255.0f);
+            p4[3] = 255; // 强制不透明 (外形全靠封闭mesh)
+            (void)cx; (void)cy;
+        }
+    }
+    return t;
+}
+
+// ============================================================================
+// 鱼群皮肤贴图变体 (#1699任务二2 v2物种表) — 64×64, UV: u=体长[头0→尾1], v=背(0)→腹(1)
+// 0小杂鱼 1锦鲤 2鲑鱼 3鲨鱼 4鳐鱼 5海豚 6鲸鱼 | 7小鱼群 8大鱼群 9海豚群
+// ============================================================================
+Texture generateFishSkinVariant(int variant, uint32_t seed) {
+    variant = std::max(0, std::min(9, variant));
+    const int sz = 64;
+    Texture t = makeTex(sz, sz);
+    PerlinNoise2D perlin(seed + variant * 37);
+    PerlinNoise2D perlin2(seed + variant * 37 + 71);
+
+    // 物种基础配色: 背部深色 / 腹部浅色 / 特征开关
+    // patch: 大斑块; stripe: 竖纹/横槽; spots: 斑点密度; spec: 鳞光
+    struct FishSkin {
+        float backR, backG, backB;
+        float bellyR, bellyG, bellyB;
+        float patch, stripe, spots, spec;
+    };
+    static const FishSkin kSkin[10] = {
+        {0.55f,0.60f,0.66f,  0.94f,0.95f,0.96f,  0.0f,0.0f,0.15f,0.55f}, // 0小杂鱼 浅银
+        {0.92f,0.36f,0.28f,  0.98f,0.96f,0.92f,  0.9f,0.0f,0.0f,0.40f},  // 1锦鲤 红白斑
+        {0.36f,0.52f,0.48f,  0.94f,0.82f,0.76f,  0.0f,0.0f,0.35f,0.45f}, // 2鲑鱼 青背银腹+侧粉光
+        {0.42f,0.48f,0.56f,  0.93f,0.94f,0.95f,  0.0f,0.0f,0.10f,0.35f}, // 3鲨鱼 灰蓝
+        {0.28f,0.26f,0.52f,  0.96f,0.96f,0.98f,  0.0f,0.0f,0.85f,0.30f}, // 4鳐鱼 深蓝紫+亮斑
+        {0.50f,0.58f,0.68f,  0.93f,0.95f,0.97f,  0.0f,0.0f,0.08f,0.25f}, // 5海豚 光滑灰蓝
+        {0.16f,0.22f,0.34f,  0.72f,0.78f,0.86f,  0.35f,0.0f,0.50f,0.15f},// 6鲸鱼 深蓝黑斑驳
+        {0.60f,0.66f,0.74f,  0.95f,0.96f,0.97f,  0.0f,0.0f,0.10f,0.60f}, // 7小鱼群 浅银蓝
+        {0.44f,0.52f,0.58f,  0.92f,0.94f,0.95f,  0.0f,0.45f,0.12f,0.55f},// 8大鱼群 青灰竖纹(沙丁)
+        {0.54f,0.62f,0.74f,  0.94f,0.96f,0.99f,  0.0f,0.0f,0.06f,0.30f}  // 9海豚群
+    };
+    const FishSkin& sk = kSkin[variant];
+
+    for (int y = 0; y < sz; y++) {
+        for (int x = 0; x < sz; x++) {
+            float u = (float)x / (float)(sz - 1);       // 0头→1尾
+            float w = (float)y / (float)(sz - 1);       // 0背→1腹
+            float n1 = perlin.noise(u * 6.0f, w * 4.0f) * 0.5f + 0.5f;
+            float n2 = perlin2.noise(u * 14.0f, w * 9.0f) * 0.5f + 0.5f;
+            // 背腹渐变 (腰部过渡带略收窄, 有体积观感)
+            float grad = smoothstep(clamp01((w - 0.12f) / 0.76f));
+            grad = grad * grad * (3.0f - 2.0f * grad) * 0.65f + w * 0.35f;
+            float Rv = lerp(sk.backR, sk.bellyR, grad);
+            float Gv = lerp(sk.backG, sk.bellyG, grad);
+            float Bv = lerp(sk.backB, sk.bellyB, grad);
+            // 锦鲤红斑 / 鲸鱼浅色腹斑: 低频噪声大斑块
+            if (sk.patch > 0.01f) {
+                float pn = perlin2.noise(u * 3.2f + 11.0f, w * 2.4f + 5.0f) * 0.5f + 0.5f;
+                float blob = clamp01((pn - 0.56f) / 0.20f);
+                blob *= clamp01(w * 2.2f - 0.1f) * clamp01((0.98f - u) * 4.0f);
+                if (variant == 1) {       // 锦鲤红斑
+                    Rv = lerp(Rv, 0.88f, blob * sk.patch);
+                    Gv = lerp(Gv, 0.16f, blob * sk.patch);
+                    Bv = lerp(Bv, 0.14f, blob * sk.patch);
+                } else {                  // 鲸鱼腹侧浅斑
+                    Rv = lerp(Rv, 0.55f, blob * sk.patch);
+                    Gv = lerp(Gv, 0.58f, blob * sk.patch);
+                    Bv = lerp(Bv, 0.64f, blob * sk.patch);
+                }
+            }
+            // 鲑鱼侧线粉光 (生殖期雄鲑侧身玫瑰带)
+            if (variant == 2) {
+                float midP = 0.52f + 0.04f * sinf(u * 6.0f + n1 * 2.0f);
+                float roseBand = clamp01(1.0f - fabsf(w - midP) * 8.5f)
+                               * clamp01(sinf(u * 3.14159f)) ;
+                Rv = lerp(Rv, 0.88f, roseBand * 0.30f);
+                Bv = lerp(Bv, 0.70f, roseBand * 0.18f);
+            }
+            // 竖条纹 (大鱼群沙丁鱼细纹)
+            if (sk.stripe > 0.01f) {
+                float sv = sinf(u * 21.0f + n1 * 1.6f);
+                float sband = clamp01(sv * 2.6f);
+                sband *= clamp01(sinf(w * 3.14159f));
+                Rv *= (1.0f - 0.32f * sband * sk.stripe);
+                Gv *= (1.0f - 0.32f * sband * sk.stripe);
+                Bv *= (1.0f - 0.24f * sband * sk.stripe);
+            }
+            // 斑点/星散 (鳐鱼亮斑最密, 鲨鱼幼斑, 杂鱼碎鳞点)
+            if (sk.spots > 0.01f) {
+                float spN = perlin.noise(u * 20.0f + 31.0f, w * 16.0f + 7.0f) * 0.5f + 0.5f;
+                float spotty = powf(clamp01((spN - 0.70f) / 0.30f), 1.5f) * clamp01(1.2f - grad);
+                if (variant == 4) {          // 鳐鱼: 明亮珠光斑点
+                    Rv = lerp(Rv, 0.75f, spotty * sk.spots);
+                    Gv = lerp(Gv, 0.80f, spotty * sk.spots);
+                    Bv = lerp(Bv, 0.95f, spotty * sk.spots);
+                } else if (variant == 6) {   // 鲸鱼: 密集浅斑
+                    Rv = lerp(Rv, 0.42f, spotty * sk.spots);
+                    Gv = lerp(Gv, 0.46f, spotty * sk.spots);
+                    Bv = lerp(Bv, 0.55f, spotty * sk.spots);
+                } else {                     // 其他: 细微碎斑
+                    Rv *= (1.0f - spotty * sk.spots * 0.30f);
+                    Gv *= (1.0f - spotty * sk.spots * 0.30f);
+                    Bv *= (1.0f - spotty * sk.spots * 0.26f);
+                }
+            }
+            // 侧线暗细线
+            {
+                float mid = 0.46f + 0.05f * sinf(u * 7.0f + n1 * 2.0f);
+                float line = clamp01(1.0f - fabsf(w - mid) * 26.0f) * ((variant==5||variant==9)?0.14f:0.30f);
+                Rv *= (1.0f - line); Gv *= (1.0f - line); Bv *= (1.0f - line);
+            }
+            // 鳞片碎光 (海豚/鲸鱼皮肤光滑 → spec低)
+            float scl = powf(clamp01((n2 - 0.60f) / 0.40f), 2.0f) * (1.0f - grad * 0.7f);
+            Rv = std::min(1.0f, Rv + scl * sk.spec * 0.50f);
+            Gv = std::min(1.0f, Gv + scl * sk.spec * 0.50f);
+            Bv = std::min(1.0f, Bv + scl * sk.spec * 0.55f);
+            // 尾柄区略暗 (u>0.82)
+            float tailDark = clamp01((u - 0.82f) / 0.18f) * 0.18f;
+            Rv *= (1.0f - tailDark); Gv *= (1.0f - tailDark); Bv *= (1.0f - tailDark);
+
+            uint8_t* p4 = &t.data[(y * sz + x) * 4];
+            p4[0] = (uint8_t)(clamp01(Rv) * 255.0f);
+            p4[1] = (uint8_t)(clamp01(Gv) * 255.0f);
+            p4[2] = (uint8_t)(clamp01(Bv) * 255.0f);
+            p4[3] = 255; // 皮肤全覆盖不透明 (鱼形轮廓靠mesh)
+        }
+    }
+    return t;
+}
+
 } // namespace ptex

@@ -59,9 +59,9 @@ inline const char* typeName(ParticleType t) {
         case ParticleType::Paper:     return "纸片";
         case ParticleType::Spark:     return "火星";
         case ParticleType::Bird:      return "飞鸟";
-        case ParticleType::Snow:      return "雪花";
+        case ParticleType::Snow:      return "鱼群";   // #1699 原雪花槽位=鱼群特效
         case ParticleType::Rain:      return "雨";
-        case ParticleType::Hail:      return "冰雹";
+        case ParticleType::Hail:      return "雪雹陨"; // #1699 冰雹槽位=雪雹陨
         case ParticleType::Lightning: return "闪电";
         case ParticleType::Fire:      return "火焰";
         case ParticleType::Steam:     return "云雾";
@@ -78,8 +78,8 @@ inline const char* typeName(ParticleType t) {
 inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     switch (t) {
     case ParticleType::Rain:      a=0.85f; b=0.70f; c=0.65f; break; // 密度/雨丝粗细/水花
-    case ParticleType::Snow:      a=0.70f; b=0.65f; c=0.55f; break; // 蓬松/闪光/翻滚
-    case ParticleType::Hail:      a=1.15f; b=1.10f; c=0.85f; break; // 默认高晶透+高光切面
+    case ParticleType::Snow:      a=2.0f;  b=0.55f; c=0.60f; break; // #1699 鱼群: a=尾摆频率覆盖(Hz语义), b=水波扭曲, c=尾摆幅度
+    case ParticleType::Hail:      a=1.15f; b=1.10f; c=0.85f; break; // #1699 雪雹陨: 晶透/切面/沟壑
     case ParticleType::Lightning: a=2.0f; b=100.0f; c=0.80f; break; // 粗细/抖动幅度/分支概率
     case ParticleType::Fire:      a=0.90f; b=0.75f; c=0.75f; break; // 强度/湍流/热度
     case ParticleType::Firework:  a=0.85f; b=0.70f; c=0.65f; break; // 爆点亮度/曳尾/余烬闪烁
@@ -109,6 +109,7 @@ inline float getDefaultVfxE(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
     case ParticleType::Ripple: return 0.80f; // 透视效果 (默认开启8成)
+    case ParticleType::Snow:   return 0.55f; // #1699 鱼群: 水波透视(上小下大), 固定位置水下生效
     case ParticleType::Fire:   return 0.0f; // #1686i: 喷射方向0~360°(0=上,90=右,顺时针); 旧时钟12=上→0
     case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
     default:                   return 0.0f;
@@ -122,6 +123,7 @@ inline float getDefaultVfxF(ParticleType t) {
     case ParticleType::Ripple: return 0.6f; // #1654: 波纹速度默认0.6 (范围0~2)
     case ParticleType::Insect: return 1.0f; // #1674: 飞行速度倍率 1=各模型原生速度
     case ParticleType::Bird:   return 1.0f; // #1679: 飞行速度倍率 1=各鸟种原生速度
+    case ParticleType::Snow:   return 1.0f; // #1699 鱼群: 游速倍率 1=原生
     default:                   return 0.0f;
     }
 }
@@ -600,6 +602,7 @@ private:
     int lastMeshAlive_ = 0;
     int lastBbAlive_ = 0;
     int lastHailAlive_ = 0;
+    int lastFishAlive_ = 0; // #1699: 鱼群专属pass实例数 (fishIdx列表, 同hailIdx机制)
 
     // 碰撞系统
     uint32_t collisionTexture_ = 0;

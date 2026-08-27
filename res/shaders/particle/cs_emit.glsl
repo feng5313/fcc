@@ -101,6 +101,16 @@ void main(){
             dir = normalize(vec3(cos(hAng), 0.0, sin(hAng)));
         }
     }
+    // #1699: 鱼群(type6) — 水平游动起飞×vfxF速度倍率, 初速方向取水平随机
+    if(uint(e.typeParams.x)==6u){
+        float flyMulF = clamp(e.emitParams.w, 0.0, 3.0);
+        sp = max(sp, 1.0) * mix(0.85, 1.25, rnd()) * flyMulF;
+        // #1699: 特写/定帧发射器(sp基速0)保留 emitter 原始方向 — 供侧影展示固定朝向
+        if (sp > 0.5) {
+            float hAngF = rnd() * 6.28318;
+            dir = normalize(vec3(cos(hAngF), 0.0, sin(hAngF)));
+        }
+    }
     vec3 vel=dir*sp;
     float life=max(e.lifeParams.x+(rnd()-0.5)*2.0*e.lifeParams.y,0.1);
     float initLife=life;
@@ -207,16 +217,45 @@ void main(){
             iyv = 0.0;  // 初始朝向=0(头朝-Z正前方), yaw持久化由CS状态机管理
             break;
         }
-        case 6: // Snow: 双面 billboard; shapeParam>0.1 → 扁平气动翻滚
-            shapeParam=0.9; initPitch=rnd()*3.14159;
-            irv=(rnd()-0.5)*2.0; ipv=(rnd()-0.5)*1.5; iyv=(rnd()-0.5)*1.5;
+        case 6: {
+            // #1699 Fish: 鱼群 — 水平巡游, yaw状态机管理朝向(同鸟/昆虫); shapeParam=fsv
+            // 鱼体姿态pitch/roll由CS航迹+VS heading块处理, 禁随机翻滚
+            shapeParam = float(min(variant, 9u));      // 记录鱼种/编队索引供VS/FS/CS
+            irv = 0.0; ipv = 0.0;
+            // 出生朝向=发射方向 (与CS状态机/VS heading公式同源: yaw=atan(-vx,-vz))
+            // 正式场景spawn已随机水平化; 特写由emitter dir控制(定帧展示固定朝向)
+            iyv = atan(-dir.x, -dir.z);
+            initPitch = 0.0;
+            // 单鱼寿命长 (巡游持久); 群鱼略短保持循环流动性
+            life = clamp(life, 25.0, 60.0);
+            initLife = life;
             break;
+        }
         case 7: shapeParam=0.0; break;                  // Rain: 条状billboard
-        case 8: { // Hail: 10种相对大小
-            float hsz[10]=float[10](1.00,0.72,1.18,0.88,1.35,0.52,1.50,0.78,1.10,0.95);
-            psize *= hsz[min(variant,9u)];
-            shapeParam=0.15+rnd()*0.35; initPitch=rnd()*3.14159;
-            irv=(rnd()-0.5)*6.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*4.0; break;
+        case 8: {
+            // #1699 雪雹陨: hv0-3雪flake(轻灵翻滚) / hv4-5冰雹(hv4随机大小) / hv6-9陨石(大+斜向高速入场)
+            int hv=int(min(variant,9u));
+            if(hv<=3){
+                psize *= mix(0.95, 1.30, rnd());
+                // 姿态偏置: 初始pitch收敛到面向相机侧(±40°), 保留yaw/roll随机+轻旋翻滚
+                // (全随机0~π会导致约半数flake纯侧视→薄线不可见)
+                shapeParam=0.35+rnd()*0.30; initPitch=(rnd()-0.5)*1.4;
+                irv=(rnd()-0.5)*4.0; ipv=(rnd()-0.5)*3.0; iyv=(rnd()-0.5)*2.5;
+            } else if(hv<=5){
+                float hsz = (hv==4) ? mix(0.65, 1.45, rnd()) : 1.10;   // 圆砾雹: 随机大小
+                psize *= hsz * 0.62;
+                shapeParam=0.15+rnd()*0.35; initPitch=rnd()*3.14159;
+                irv=(rnd()-0.5)*6.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*4.0;
+            } else {
+                // 陨石: 大石感 + 斜向下高速弹道 + 强旋转 (落地触发爆裂→见cs_physics t8块)
+                psize *= mix(1.7, 2.7, rnd());
+                shapeParam=0.12+rnd()*0.28;
+                initPitch=rnd()*3.14159;
+                float mAng=rnd()*6.2831853;
+                vel=normalize(vec3(cos(mAng), -1.1-rnd()*1.3, sin(mAng)))*(170.0+rnd()*170.0);
+                irv=(rnd()-0.5)*24.0; ipv=(rnd()-0.5)*18.0; iyv=(rnd()-0.5)*14.0;
+            }
+            break;
         }
         case 9: {
             // 闪电领袖: 大 billboard 画整条折线电弧
@@ -308,11 +347,22 @@ void main(){
     // 体积天气: 严格限制冲向镜头的 Z 速度/尺寸 (防遮蔽+掉帧); 雪花/闪电走 billboard
     bool isVolType = ((pt>=7u && pt<=12u) && pt!=8u && pt!=9u) || pt==14u || pt==15u;
     if(pt==6u){
-        // 雪花: size=半宽px@1080, 与 UI 滑条一致
-        psize = clamp(psize, 4.0, 30.0);
+        // #1699 鱼群: 七种鱼大型化(鲨340/鲸380px), 上限与UI滑条一致800; 群鱼由VS二次缩小
+        psize = clamp(psize, 10.0, 800.0);
+        // 固定位置发射器钉在水面上(mode4): 出生点强制水下
+        // 水面线=发射器中心y; 水下=y<水面线, 给随机初始深度(不贴皮)
+        int emModeS = int(emitters[em].extraParams.x + 0.5);
+        if(emModeS == 4){
+            float waterYs = emitters[em].posShape.y;
+            float ryS = max(abs(emitters[em].sizeDir.y), 40.0);
+            float depth = abs(waterYs - pos.y) + rnd()*ryS*0.55 + 12.0;
+            pos.y = waterYs - depth;
+            vel.y = -(abs(vel.y)*0.15 + 6.0*rnd());   // 禁出生朝上跳出水面
+        }
     }
     if(pt==8u){
-        psize = clamp(psize, 5.0, 30.0);
+        // #1699 雪雹陨: 分家族尺寸在case8内完成 — 全家族硬界放宽到120(大陨石体积感)
+        psize = clamp(psize, 5.0, 120.0);
     }
     if(isVolType){
         vel.z = clamp(vel.z + (rnd()-0.5)*sp*0.04, -18.0, 18.0);

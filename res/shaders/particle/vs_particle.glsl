@@ -87,8 +87,8 @@ void main(){
     if(type==13u && size < 0.5){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    // 禁止billboard: 叶/瓣/纸 + 飞鸟(#1679) + 体积天气 + 昆虫(mesh路径); 雪花6/闪电9/火焰10 走 billboard
-    if(type<=3u || type==5u || (type>=7u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u || type==16u){
+    // 禁止billboard: 叶/瓣/纸 + 飞鸟(#1679) + 鱼群6(#1699改mesh) + 体积天气 + 昆虫(mesh路径); 闪电9/火焰10 走专属路径
+    if(type<=3u || type==5u || type==6u || (type>=7u && type<=12u && type!=9u && type!=10u) || type==14u || type==15u || type==16u){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
     // additive 仅火星/烟花; 闪电/烟花走预乘 (禁 additive 激光/铁丝过曝)
@@ -96,7 +96,7 @@ void main(){
     if(uSkipMeshTypes==2 && !(type==4u||type==13u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
-    if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==13u||type==16u)){
+    if(uSkipMeshTypes!=2 && (type==4u||type==5u||type==6u||type==13u||type==16u)){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vFlipScale=1;vBlink=1.0;vBillRs=1.0;return;
     }
     // #7917: 火焰细分网格pass (uSkipMeshTypes==3, TRIANGLES 72顶点): 只画type10;
@@ -128,12 +128,6 @@ void main(){
     if(type==11u||type==12u) rs *= 2.35;
     // 闪电段: 可见粗细 (大小由 CS boltScale 决定)
     if(type==9u) rs *= 1.05;
-    if(type==6u){
-        // 雪花 billboard: size = 1080p 下半宽像素 (与 UI「大小」1:1)
-        // 蓬松度轻微改尺寸 — 与旧 mesh 路径 sizeMul 一致; 禁止额外 1.85 放大
-        float fluff=clamp(uTypeVfx[6].x,0.0,1.5);
-        rs *= mix(0.85,1.25,fluff/1.5);
-    }
     if(type==8u) rs *= 1.55;
     if(type==7u && vSplash > 0.5) rs *= 2.4;
     if(type==14u) rs *= 0.69; // 原 2.3, 减小70%

@@ -83,7 +83,7 @@ static constexpr int TEX_COUNT   = 165;
 struct VariantName { const char* cn; const char* en; };
 extern const VariantName g_leafNames[10];
 extern const VariantName g_petalNames[12];
-extern const VariantName g_snowNames[10];
+extern const VariantName g_fishNames[10];  // #1699: 原g_snowNames→鱼群 (雪花槽位改造)
 extern const VariantName g_steamNames[10];
 extern const VariantName g_smokeNames[10];
 extern const VariantName g_hailNames[10];
@@ -101,6 +101,11 @@ float getBirdSizeBase(int variantIndex);   // 0..9, 飞鸟变体默认大小(像
 int getBirdParticleCount(int variantIndex); // 0..9, 飞鸟变体默认最大粒子数
 float getBirdFlapHz(int variantIndex);      // 0..9, 飞鸟变体默认扇翅频率(Hz)
 float getBirdEmitRate(int variantIndex);    // 0..9, 飞鸟变体默认发射率(/秒); 鸟群=20
+// #1699任务二2: 鱼群 per-variant 默认参数
+float getFishSizeBase(int variantIndex);   // 0..9, 鱼变体默认大小(像素)
+int getFishParticleCount(int variantIndex); // 0..9, 鱼变体默认最大粒子数
+float getFishSwimHz(int variantIndex);      // 0..9, 鱼变体默认尾摆频率(Hz)
+float getFishEmitRate(int variantIndex);    // 0..9, 鱼变体默认发射率(/秒); 群=25
 void getPetalClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 void getSteamClassicColor(int variantIndex, float& hue, float& sat, float& lit);
 void getSmokeClassicColor(int variantIndex, float& hue, float& sat, float& lit);

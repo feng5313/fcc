@@ -504,7 +504,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
       g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
     case ParticleType::Hail:
-      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 1);
+      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); // #1699 雪雹陨10变体
       break;
     case ParticleType::Lightning:
       g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10);
@@ -1538,7 +1538,7 @@ void ParticleUI::renderUI() {
     // 下拉选择框 — 命名基于预设或粒子类型
     const char *singleTypeNames[] = {
         _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"火星"),
-        _(u8"飞鸟"), _(u8"雪花"), _(u8"雨"),     _(u8"冰雹"), _(u8"闪电"),
+        _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹陨"), _(u8"闪电"),
         _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水波"),
         _(u8"水波"), // 14=旧水花槽已合并为全图水波
         _(u8"昆虫")  // 16
@@ -1554,10 +1554,10 @@ void ParticleUI::renderUI() {
       switch ((ParticleType)st) {
       case ParticleType::Leaf: tbl = g_leafNames; cnt = 10; break;
       case ParticleType::Petal: tbl = g_petalNames; cnt = 12; break;
-      case ParticleType::Snow: tbl = g_snowNames; cnt = 10; break;
+      case ParticleType::Snow: tbl = g_fishNames; cnt = 10; break; // #1699 雪花槽位=鱼群
       case ParticleType::Steam: tbl = g_steamNames; cnt = 10; break;
       case ParticleType::Smoke: tbl = g_smokeNames; cnt = 10; break;
-      case ParticleType::Hail: tbl = g_hailNames; cnt = 10; break;
+      case ParticleType::Hail: tbl = g_hailNames; cnt = 10; break; // #1699 冰雹槽位=雪雹陨
       case ParticleType::Lightning: tbl = g_lightningNames; cnt = 10; break;
       case ParticleType::Fire: tbl = g_fireNames; cnt = 10; break;
       case ParticleType::Firework: tbl = g_fireworkNames; cnt = 10; break;
@@ -1766,8 +1766,8 @@ void ParticleUI::renderUI() {
   if (ImGui::Button(TI(u8"保存为预设", "##savepreset").c_str())) {
     const char *typeNames2[] = {
         _(u8"落叶"), _(u8"花瓣"),   _(u8"蒲公英"), _(u8"纸片"),
-        _(u8"火星"), _(u8"飞鸟"), _(u8"雪花"),   _(u8"雨"),
-        _(u8"冰雹"), _(u8"闪电"),   _(u8"火焰"),   _(u8"云雾"),
+        _(u8"火星"), _(u8"飞鸟"), _(u8"鱼群"),   _(u8"雨"),
+        _(u8"雪雹陨"), _(u8"闪电"),   _(u8"火焰"),   _(u8"云雾"),
         _(u8"烟雾"), _(u8"烟花"),   _(u8"水波"),   _(u8"水波"),
         _(u8"昆虫")}; // 16 (#1693: 补齐第17项, 修复昆虫选中时OOB读)
     const char *tName =
@@ -1822,6 +1822,15 @@ void ParticleUI::renderUI() {
       vfxA_ = getBirdFlapHz(paramTexIdx_ - 1);
       paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
     }
+    // #1699 鱼群: 恢复当前变体默认 (大小/个数/尾摆频率/发射率)
+    if ((ParticleType)selectedType_ == ParticleType::Snow && paramTexIdx_ > 0) {
+      int fsvU = paramTexIdx_ - 1;
+      paramSize_ = getFishSizeBase(fsvU);
+      particleCount_ = getFishParticleCount(fsvU);
+      vfxA_ = getFishSwimHz(fsvU);
+      paramEmitRate_ = getFishEmitRate(fsvU);
+      vfxE_ = 0.55f;   // 水波透视(上小下大)默认强度
+    }
     // 全量同步面板参数到 emitter
     pendingKillAll_ = true;
     rebuildCurrentSlotEmitter();
@@ -1829,7 +1838,7 @@ void ParticleUI::renderUI() {
   }
   const char *typeNames[] = {
       _(u8"落叶"),   _(u8"花瓣"), _(u8"蒲公英"), _(u8"纸片"), _(u8"火星"),
-      _(u8"飞鸟"), _(u8"雪花"), _(u8"雨"),     _(u8"冰雹"), _(u8"闪电"),
+      _(u8"飞鸟"), _(u8"鱼群"), _(u8"雨"),     _(u8"雪雹陨"), _(u8"闪电"),
       _(u8"火焰"),   _(u8"云雾"), _(u8"烟雾"),   _(u8"烟花"), _(u8"水花"),
       _(u8"水波"), // 14 不显示; 15=全图水波
       _(u8"昆虫")  // 16
@@ -1896,9 +1905,9 @@ void ParticleUI::renderUI() {
         baseLabel = _(u8"随机");
         break;
       }
-      case ParticleType::Snow: {
+      case ParticleType::Snow: { // #1699 鱼群: 七种鱼+三种鱼群 (原雪花槽位)
         for (int i = 0; i < 10; i++)
-          variantNames[i] = _(g_snowNames[i].cn);
+          variantNames[i] = _(g_fishNames[i].cn);
         variantCount = 10;
         baseLabel = _(u8"随机");
         break;
@@ -2029,6 +2038,15 @@ void ParticleUI::renderUI() {
           particleCount_ = getBirdParticleCount(paramTexIdx_ - 1);
           vfxA_ = getBirdFlapHz(paramTexIdx_ - 1);
           paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
+        }
+        // #1699 鱼群: 变体切换恢复默认 (大小/个数/尾摆频率/发射率)
+        if ((ParticleType)selectedType_ == ParticleType::Snow && paramTexIdx_ > 0) {
+          int fsvU2 = paramTexIdx_ - 1;
+          paramSize_ = getFishSizeBase(fsvU2);
+          particleCount_ = getFishParticleCount(fsvU2);
+          vfxA_ = getFishSwimHz(fsvU2);
+          paramEmitRate_ = getFishEmitRate(fsvU2);
+          vfxE_ = 0.55f;
         }
         // #7934: 火焰变体默认透明度 — 烛火(sv4)/喷枪火焰(sv5) 0.6 (其余火焰0.97不变)
         if ((ParticleType)selectedType_ == ParticleType::Fire && paramTexIdx_ > 0) {
@@ -2445,6 +2463,12 @@ void ParticleUI::renderUI() {
             if (pSliderFloat(TI(u8"波纹速度", "##vfxF").c_str(), &vfxF_, 0.0f, 2.0f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"波纹传播速度倍率; 0.6=默认, 越大扩散越快"));
+          }
+          // #1699 鱼群: 水波透视(上小下大) — 固定位置发射器水下生效
+          if (pt == ParticleType::Snow) {
+            if (pSliderFloat(TI(u8"水波透视(上小下大)", "##fishE").c_str(), &vfxE_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
+            if (pSliderWasHovered())
+              ImGui::SetTooltip("%s", _(u8"固定位置发射器钉在水面时: 出生强制水下+近大远小透视(0.55=默认); 同时影响水下扭曲"));
           }
           // #1674/#1686i: 火焰喷射方向 — 角度0~360°(0=上, 90=右, 顺时针, 与面板风向同语义);
           // 根部固定顶点剪切, τ=0.5s回正后按火焰特性上飘 (见 vs_particle.glsl)
@@ -3622,7 +3646,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       g_particleTextures->ensureSlots(TEX_RAIN_BASE, 1);
       break;
     case ParticleType::Hail:
-      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 1);
+      g_particleTextures->ensureSlots(TEX_HAIL_BASE, 10); // #1699 雪雹陨10变体
       break;
     case ParticleType::Lightning:
       g_particleTextures->ensureSlots(TEX_LIGHT_BASE, 10);
@@ -3812,14 +3836,14 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         e.lifeOverride = std::min(e.lifeOverride, 4.0f);
       }
     } else if (t == 8) {
-      // 冰雹: 质量默认8, 速度滑条驱动终端下落
-      // #1670: maxParticles下限与UI一致(1~300; 旧下限50会改写保存的小配额);
-      // 寿命不再钳4 — UI可存0.3~30, shader另有物理行为
+      // #1699 雪雹陨(原冰雹): 质量默认8, 速度滑条驱动终端下落;
+      // 陨石变体(hv6-9)发射侧×2.7放大 + VS侧baseMul(雪1.15/冰0.29/陨0.50)二次缩放
+      // → 上限放宽到120 保证大陨石/特写场景的体积感
       e.maxParticles = std::clamp(e.maxParticles, 1, 140);
       e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
       if (e.sizeOverride <= 0.0f)
         e.sizeOverride = 10.0f;
-      e.sizeOverride = std::clamp(e.sizeOverride, 5.0f, 30.0f);
+      e.sizeOverride = std::clamp(e.sizeOverride, 5.0f, 120.0f);
       if (e.speedOverride <= 0.0f)
         e.speedOverride = 1600.0f;
       e.speedOverride = std::clamp(e.speedOverride, 500.0f, 3000.0f);
@@ -3880,8 +3904,11 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
     } else {
       // 其他粒子: 发射率上限 100/秒
       e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
-      if (t == 0 || t == 1 || t == 2 || t == 3 || t == 4 || t == 6)
+      if (t == 0 || t == 1 || t == 2 || t == 3 || t == 4)
         e.sizeOverride = std::clamp(e.sizeOverride, 2.0f, 30.0f);
+      // #1699 鱼群(t6): 七种鱼跨小杂鱼~鲸鱼大型化(鲨340px/鲸380px), 上限与UI滑条一致放宽到800
+      else if (t == 6)
+        e.sizeOverride = std::clamp(e.sizeOverride, 10.0f, 800.0f);
     }
   }
   {
@@ -4728,7 +4755,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     g_particleTextures->ensureSlotsSync(TEX_RAIN_BASE, 1);
     break;
   case 8:
-    g_particleTextures->ensureSlotsSync(TEX_HAIL_BASE, 1);
+    g_particleTextures->ensureSlotsSync(TEX_HAIL_BASE, 10); // #1699 雪雹陨10变体同步生成
     break;
   case 9:
     g_particleTextures->ensureSlotsSync(TEX_LIGHT_BASE, 10);
@@ -4916,6 +4943,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // (炫彩蝶的翅面发光/worley流光/边缘增亮只有俯视可见 — 平视是侧影窄条)
     // 展示模式仅影响炫彩蝶渲染姿态, 正式飞行(displayMode=0)不受影响
     // #1679: 飞鸟(type5)单粒子特写同样用俯视(展示翅面贴图; 不用展示模式)
+    // #1699: 雪雹陨(type8)俯视—雪flake薄盘(fam0厚度Y×0.075)必须盘面对相机才显形
+    //        鱼群(type6)平视(0.5)—侧影展示鱼体/尾鳍轮廓(pitchDeg=0设计语义)
     float savedViewAngle = viewAngle_;
     bool savedDispMode = g_particleSystem->getInsectDisplayMode();
     if (type == 16) {
@@ -4925,9 +4954,23 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     } else if (type == 5) {
       viewAngle_ = 0.0f;
       g_particleSystem->setViewAngle(0.0f);
+    } else if (type == 8) {
+      viewAngle_ = 0.0f;
+      g_particleSystem->setViewAngle(0.0f);
+    } else if (type == 6) {
+      viewAngle_ = 0.5f;
+      g_particleSystem->setViewAngle(0.5f);
     }
     // 保存当前emitter状态 (渲染结束后恢复)
     std::vector<EmitterConfig> savedEmitters = g_particleSystem->getEmitters();
+
+    // #1699: 特写FBO必须与正式场景的遮罩体系隔离 —
+    // 天空/障碍(atmos)/地面/水面mask沿用主屏映射时, 天气型mesh粒子(t6鱼群/t8雪雹陨)
+    // 在FS atmosCoverage中被1-mask整体discard(Sky=图片外才画/Obstacle=图片内被裁),
+    // 而鸟(t5)/昆虫(t16)不在天气列表不受影响 — 造成单粒子特写莫名空白。
+    g_particleSystem->clearAtmosMask();
+    g_particleSystem->clearGroundMask();
+    g_particleSystem->clearWaterMask();
 
     // 清除现有emitter
     g_particleSystem->clearEmitters();
@@ -4942,6 +4985,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     ec.emitRate = 60.0f;  // 高发射率确保第一帧就发射
     ec.maxParticles = 1;
     ec.dirX = 0.0f; ec.dirY = 0.0f; ec.dirZ = 0.0f;
+    // #1699: 鱼群特写发射方向=+X → spawn yaw=atan(-1,0)=-90° → 鱼侧对相机展示侧影
+    if (type == 6) ec.dirX = 1.0f;
     ec.speedOverride = 0.0f;
     ec.massOverride = 0.0f;   // 漂浮: 无重力下落
     ec.lifeOverride = 60.0f;  // 长寿命: warmup期间不死亡
@@ -5005,11 +5050,12 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // #1679 飞鸟: 单粒子特写必须停在画面中心。
     // CS 飞鸟块会朝 bounds 内目标加速; 旧代码只缩了 XY、Z 仍是 ±800,
     // 俯视下 Z 映到屏幕 Y, 1秒 warmup 后鸟飞出画面只剩碎渣。
-    if (type == 5) {
+    // #1699 鱼群(type6): 同样缩框+vfxF=0 — cruise巡航会让鱼游出512特写画面
+    if (type == 5 || type == 6) {
       env.boundMinX = -40.0f; env.boundMaxX = 40.0f;
       env.boundMinY = -40.0f; env.boundMaxY = 40.0f;
       env.boundMinZ = -40.0f; env.boundMaxZ = 40.0f;
-      // vfxF=飞行速度倍率; 0 → CS 把 maxSpd 钳成 0, 停在原点仍扇翅
+      // vfxF=飞行速度倍率; 0 → CS 把 maxSpd 钳成 0, 停在原点仍扇翅/摆尾
       EmitterConfig &emB = g_particleSystem->getEmitter(
           g_particleSystem->getEmitterCount() - 1);
       emB.vfxF = 0.0f;
@@ -5051,8 +5097,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
         float pd[24] = {0};
         int pidx = g_particleSystem->readFirstAliveParticle(pd, 10000);
         if (pidx >= 0) {
-            fprintf(stderr, "[auto-test-dbg] particle idx=%d pos=(%.1f,%.1f,%.1f) size=%.1f vel=(%.1f,%.1f,%.1f) life=%.2f rot=(%.2f,%.2f)\n",
-                    pidx, pd[0], pd[1], pd[2], pd[3], pd[4], pd[5], pd[6], pd[7], pd[8], pd[9]);
+            fprintf(stderr, "[auto-test-dbg] particle idx=%d pos=(%.1f,%.1f,%.1f) size=%.1f vel=(%.1f,%.1f,%.1f) life=%.2f rot=(%.2f,%.2f) tc=(%.0f,%.0f,%.0f,%.2f)\n",
+                    pidx, pd[0], pd[1], pd[2], pd[3], pd[4], pd[5], pd[6], pd[7], pd[8], pd[9],
+                    pd[16], pd[17], pd[18], pd[19]);
         } else {
             fprintf(stderr, "[auto-test-dbg] NO ALIVE PARTICLE after render!\n");
         }
@@ -5066,7 +5113,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     g_particleSystem->clearEmitters();
     g_particleSystem->killAllParticles();
     g_particleSystem->setEmitters(savedEmitters);
-    if (type == 16 || type == 5) {
+    if (type == 16 || type == 5 || type == 6 || type == 8) {
       viewAngle_ = savedViewAngle;
       g_particleSystem->setViewAngle(savedViewAngle);
       g_particleSystem->setInsectDisplayMode(savedDispMode);

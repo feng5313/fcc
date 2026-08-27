@@ -3667,6 +3667,118 @@ int main(int argc, char **argv) {
             }
         }
 
+        // === #1699 雪雹陨渲染测试: 10变体各渲一张 (雪flake正面板; 冰雹/陨石斜视立体) ===
+        {
+            struct BoltSpec { const char* name; int hv; float pitchDeg; float sizePx; };
+            BoltSpec bolts[] = {
+                {"bolt_hv0_powder",    0, 86, 280.0f}, {"bolt_hv1_facet",     1, 86, 280.0f},
+                {"bolt_hv2_frost",     2, 86, 280.0f}, {"bolt_hv3_dream",     3, 86, 280.0f},
+                {"bolt_hv4_roundhail", 4, 14, 160.0f}, {"bolt_hv5_glowhail",  5, 14, 160.0f},
+                {"bolt_hv6_meteoric",  6, 22, 200.0f}, {"bolt_hv7_magma",     7, 22, 200.0f},
+                {"bolt_hv8_stardust",  8, 22, 200.0f}, {"bolt_hv9_flamestar", 9, 22, 200.0f},
+            };
+            for (auto& t : bolts) {
+                std::fill(px.begin(), px.end(), 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestFlags(0);
+                // vfxA/B/C走类型默认; 幻晶雪/辉光雹自动带呼吸辉光
+                particles::g_particleUI->setTestLight(70.0f, 60.0f, 1.0f);
+                bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+                    px.data(), testW, testH, 8, t.hv, -1.0f, 0.50f,
+                    t.sizePx, 0.0f, t.pitchDeg, 60);
+                if (!ok) {
+                    dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
+                    if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
+                    continue;
+                }
+                int nonZero = 0;
+                long long sumR = 0, sumG = 0, sumB = 0;
+                for (int y = 0; y < testH; y++) for (int x = 0; x < testW; x++) {
+                    int i = y * testW + x;
+                    if (px[i*4] > 5 || px[i*4+1] > 5 || px[i*4+2] > 5 || px[i*4+3] > 5) {
+                        nonZero++; sumR += px[i*4]; sumG += px[i*4+1]; sumB += px[i*4+2];
+                    }
+                }
+                double coverage = 100.0 * nonZero / (testW * testH);
+                char pngPath[128];
+                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
+                dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%lld,%lld,%lld)\n",
+                         t.name, coverage,
+                         nonZero ? sumR/nonZero : 0LL,
+                         nonZero ? sumG/nonZero : 0LL,
+                         nonZero ? sumB/nonZero : 0LL);
+                if (logf) {
+                    fprintf(logf, "--- %s (hv=%d) ---\n", t.name, t.hv);
+                    fprintf(logf, "coverage=%.2f%%\n", coverage);
+                    if (coverage < 0.3)
+                        fprintf(logf, "DIAG: FAIL - snowbolt not visible\n");
+                    else
+                        fprintf(logf, "DIAG: OK - snowbolt rendered\n");
+                }
+            }
+        }
+
+        // === #1699 鱼群渲染测试: fsv0..9 各渲一张 (平视侧影, 尾摆静帧展形) ===
+        {
+            struct FishSpec2 { const char* name; int fsv; float sizePx; };
+            FishSpec2 fishes[] = {
+                {"fish_fsv0_minnow",   0, 300.0f},
+                {"fish_fsv1_koi",      1, 500.0f},
+                {"fish_fsv2_salmon",   2, 480.0f},
+                {"fish_fsv3_shark",    3, 560.0f},
+                {"fish_fsv4_ray",      4, 520.0f},
+                {"fish_fsv5_dolphin",  5, 520.0f},
+                {"fish_fsv6_whale",    6, 700.0f},
+                {"fish_fsv7_smallsch", 7, 250.0f},
+                {"fish_fsv8_bigsch",   8, 280.0f},
+                {"fish_fsv9_poddol",   9, 420.0f},
+            };
+            for (auto& t : fishes) {
+                std::fill(px.begin(), px.end(), 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestFlags(0);
+                // vfxA=0 定帧展示外形(同鸟glide); vfxB微幅水波扭曲点亮轮廓
+                particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
+                particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
+                bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+                    px.data(), testW, testH, 6, t.fsv, -1.0f, 0.50f,
+                    t.sizePx, 0.0f, 0.0f, 60);
+                if (!ok) {
+                    dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
+                    if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
+                    continue;
+                }
+                int nonZero = 0;
+                long long sumR = 0, sumG = 0, sumB = 0;
+                for (int y = 0; y < testH; y++) for (int x = 0; x < testW; x++) {
+                    int i = y * testW + x;
+                    if (px[i*4] > 5 || px[i*4+1] > 5 || px[i*4+2] > 5 || px[i*4+3] > 5) {
+                        nonZero++; sumR += px[i*4]; sumG += px[i*4+1]; sumB += px[i*4+2];
+                    }
+                }
+                double coverage = 100.0 * nonZero / (testW * testH);
+                char pngPath[128];
+                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
+                dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%lld,%lld,%lld)\n",
+                         t.name, coverage,
+                         nonZero ? sumR/nonZero : 0LL,
+                         nonZero ? sumG/nonZero : 0LL,
+                         nonZero ? sumB/nonZero : 0LL);
+                if (logf) {
+                    fprintf(logf, "--- %s (fsv=%d) ---\n", t.name, t.fsv);
+                    fprintf(logf, "coverage=%.2f%%\n", coverage);
+                    if (coverage < 0.3)
+                        fprintf(logf, "DIAG: FAIL - fish not visible\n");
+                    else
+                        fprintf(logf, "DIAG: OK - fish rendered\n");
+                }
+            }
+        }
+
         // === #7913 火星10模型渲染测试: 抽测5变体 (萤火星0/螺旋3/萤火虫5/电弧7/流星8) ===
         {
             struct SparkSpec { const char* name; int sv; };

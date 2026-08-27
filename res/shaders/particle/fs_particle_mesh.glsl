@@ -232,8 +232,7 @@ vec2 fragToImageUv(){
 }
 
 float atmosCoverage(uint pType){
-  if(uAtmosMode == 0) return 1.0;
-  vec2 iu = fragToImageUv();
+  if(uAtmosMode == 0) return 1.0;  vec2 iu = fragToImageUv();
   bool inImg = iu.x >= 0.0 && iu.x <= 1.0 && iu.y >= 0.0 && iu.y <= 1.0;
   float m = inImg ? texture(uAtmosMask, clamp(iu, 0.0, 1.0)).r : 0.0;
   if(uAtmosMode == 1){
@@ -1949,8 +1948,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   alpha=clamp(max(alpha, dot(accum,vec3(0.4,0.35,0.1))*0.45*vColor.a*lifeFade*bodyFade),0.0,1.2);
 }
 
-void main(){
- if(vLifeRatio<=0.0)discard;
+ void main(){
+  if(vLifeRatio<=0.0)discard;
  float atmosW = atmosCoverage(vType);
  if(atmosW < 0.002) discard;
     // v53: 固定0.66秒淡入/淡出 — 风主要求
@@ -1966,8 +1965,9 @@ void main(){
     float endFade = birthFade * deathFade * vNearFade;
  // 体积: 靠 dens 软边界消盒轮廓
  // 雪/雹/雾烟火: 只画朝向相机的壳体(防双层), 射线已从该面射入 → 翻面仍可见
- if(vType==6u||vType==7u||vType==9u||vType==10u||vType==11u||vType==12u||vType==14u||vType==15u){
-  if((vType==6u||vType==11u||vType==12u||vType==10u) && !gl_FrontFacing) discard;
+  if(vType==7u||vType==9u||vType==10u||vType==11u||vType==12u||vType==14u||vType==15u){
+   // #1699: vType==6已改实体鱼群mesh, 从体积raymarch列表移除(否则鱼被雾化劫持→暗灰像素)
+   if((vType==11u||vType==12u||vType==10u) && !gl_FrontFacing) discard;
   // fix: volBox side faces (+-X/+-Y) project as thin strips under flat ext due to perspFactor
   // gl_FrontFacing=true for these tris so they bypass discard above -> band artifacts
   // Only allow raymarch on +-Z faces where |vLocalPos.z| is dominant component
@@ -2604,48 +2604,99 @@ void main(){
    }
 
  vec2 uv = vUV;  // 初始化为 mesh 原始 UV, 有 atlas 时重映射
- // 叶/瓣/冰雹等实体 atlas mesh
-  if(vType==8u){
-   // 冰雹: 冰晶透感+菲涅尔高光 (默认即有透明感/高光, 非平白)
-   // 所有变体共用 slot 82 (TEX_HAIL_BASE) 纹理, 变体差异在程序化颜色/大小
-   int hailTexSlot = 82;
-   if(hailTexSlot>=0&&hailTexSlot<uAtlasCount){
-    vec4 aa=uAtlasUVs[hailTexSlot];
-    vec2 uvi=clamp(vUV,0.06,0.94);
-    uv=mix(aa.xy,aa.zw,uvi);
+ // #1699 鱼群实体 mesh (雪花槽位改造): 皮肤贴图+体形光影
+ if(vType==6u){
+  int fsv=clamp(vTexIdx-62,0,9);
+   int fishSlot=62+fsv;
+   if(fishSlot>=0&&fishSlot<uAtlasCount){
+    vec4 fa=uAtlasUVs[fishSlot];
+    float ufrac=fract(vUV.x);
+    vec2 uvi=vec2(ufrac, clamp(vUV.y,0.02,0.98));
+    uv=mix(fa.xy,fa.zw,uvi);
    }
+   vec4 tc=texture(uTextureAtlas,uv);
+   float a=tc.a*vColor.a*endFade*atmosW;
+   if(a<0.005)discard;
+   float NdL=clamp(vLight,0.0,1.0);
+   // 背腹梯度增强: 渲染系法线y≈1背朝天→略深, 腹朝上→提亮 (银鱼反光腹面真实感)
+   float upDot=clamp(vNormalVS.y*0.5+0.5,0.0,1.0);
+   vec3 body=tc.rgb*mix(1.10,0.80,pow(upDot,0.8));
+   // 鳞片高光: 背部锐利镜面
+   body+=vec3(0.95)*pow(NdL,mix(14.0,30.0,upDot))*0.30*(0.5+0.5*vRim);
+   // 水下环境泛蓝: 温和的固定水体调色 (保持鱼体不被贴图原色过暖)
+   vec3 waterTint=vec3(0.62,0.74,0.86);
+   body=mix(body,body*waterTint*1.35,0.22);
+   // 发射器glow>0时内核微亮
+   if(vGlow>0.01){ body+=tc.rgb*vGlow*0.35*(0.75+0.25*sin(uTime*3.0+vSeed*6.28)); }
+   // 群鱼略透明营造层次 (fsv5-9)
+   if(fsv>=5) a*=0.86;
+   fragColor=vec4(body*a,a);
+   return;
+  }
+  // #1699 雪雹陨实体 mesh: 雪flake×4 / 冰雹×2 / 陨石×4 (各变体贴图槽位82+hv)
+  if(vType==8u){
+   int hv=clamp(vTexIdx-82,0,9);
+   int boltSlot=82+hv;
+  if(boltSlot>=0&&boltSlot<uAtlasCount){
+   vec4 ba=uAtlasUVs[boltSlot];
+   vec2 uvi=clamp(vUV,0.04,0.96);
+   uv=mix(ba.xy,ba.zw,uvi);
+  }
   vec4 tc=texture(uTextureAtlas,uv);
   float clarity=clamp(uTypeVfx[8].x,0.0,1.5);
   float facet=clamp(uTypeVfx[8].y,0.0,1.5);
   float irreg=clamp(uTypeVfx[8].z,0.0,1.5);
   float NdV=clamp(vRim,0.0,1.0);
   float NdL=clamp(vLight,0.0,1.0);
-  // 菲涅尔: 边缘透亮 (晶透)
-  float aniso=pow(1.0-NdV, mix(1.8, 0.45, clarity/1.5));
-  float trans=mix(0.15, 0.72, clarity/1.5)*aniso;
-  // 切面高光 (锐度)
-  float spec=pow(NdL, mix(6.0, 64.0, facet/1.5))*(0.20+1.4*facet);
-  float faceBand=abs(dot(normalize(vLocalPos+1e-4), vec3(0.577)));
-  float facetBand=pow(faceBand, mix(0.8, 6.0, facet/1.5));
-  float crack=pow(1.0-faceBand, mix(1.2, 4.0, irreg/1.5))*irreg*0.40;
-  vec3 iceBody=vec3(0.72,0.84,0.95); // 冰蓝底, 非死白
-  if(vAtlasColor!=0){
-   int hv=clamp(vTexIdx-82,0,9);
-   if(hv==2||hv==8) iceBody=vec3(0.65,0.80,1.00);
-   else if(hv==5) iceBody=vec3(0.88,0.90,0.92);
-   else if(hv==6) iceBody=vec3(0.70,0.82,0.92);
-   iceBody=mix(iceBody, tc.rgb, 0.35);
-  }else{
-   iceBody=mix(iceBody, vColor.rgb, 0.80);
-   iceBody=mix(iceBody, tc.rgb*vColor.rgb, 0.20);
+  vec3 col;
+  float a;
+  if(hv<=5){
+   // === 雪/冰雹家族: 冰晶透感+菲涅尔高光 (原版冰模型扩展) ===
+   float aniso=pow(1.0-NdV, mix(1.8, 0.45, clarity/1.5));
+   float trans=mix(0.15, 0.72, clarity/1.5)*aniso;
+   float spec=pow(NdL, mix(6.0, 64.0, facet/1.5))*(0.20+1.4*facet);
+   float faceBand=abs(dot(normalize(vLocalPos+1e-4), vec3(0.577)));
+   float facetBand=pow(faceBand, mix(0.8, 6.0, facet/1.5));
+   float crack=pow(1.0-faceBand, mix(1.2, 4.0, irreg/1.5))*irreg*0.40;
+   vec3 iceBody;
+   if(hv<=3){
+    iceBody=vec3(0.90,0.94,1.00);                       // 雪flake: 冷白柔亮
+    iceBody=mix(iceBody, tc.rgb, 0.62);                 // 贴图质感主导
+   } else {
+    iceBody=vec3(0.72,0.84,0.95);
+    if(hv==5) iceBody=mix(vec3(0.80,0.76,0.98), tc.rgb, 0.5); // 辉光雹: 紫冰
+    else      iceBody=mix(iceBody, tc.rgb, 0.35);
+   }
+   float lit=mix(0.35, 0.95, NdL);
+   col=iceBody*(lit*0.55+0.25+0.35*facetBand);
+   col+=iceBody*trans*1.1;
+   col+=vec3(0.92,0.97,1.0)*spec;
+   col=mix(col, col*vec3(0.70,0.78,0.92), crack);
+   // 幻晶雪(hv3)/辉光雹(hv5): 内芯呼吸辉光 (自发光玄幻语义)
+   if(hv==3 || hv==5){
+    float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
+    vec3 fant=(hv==3)?vec3(0.58,0.42,1.00):vec3(0.72,0.48,0.96);
+    float inner=pow(1.0-NdV,1.4)*0.55+pow(faceBand,3.0)*0.30;
+    col+=fant*inner*pulse*(0.85+0.5*vGlow);
+   }
+   a=clamp(vColor.a*endFade*(0.78+0.18*(1.0-trans*0.5))*atmosW,0.0,1.0);
+   if(hv<=3) a=min(a+0.12,1.0);                         // 雪flake亮片保持存在感
+  } else {
+   // === 陨石家族(hv6-9): 岩壳贴图自发光 + 灼热边缘辉光 ===
+   float litM=mix(0.22, 0.66, NdL);
+   col=tc.rgb*(litM*0.9+0.16);
+   // 熔流沟壑自发光脉动: 高亮贴图像素=熔流纹权重
+   float lum=dot(tc.rgb,vec3(0.299,0.587,0.114));
+   float ember=smoothstep(0.32,0.78,lum);
+   float pulse=0.70+0.30*sin(uTime*3.4+vSeed*6.2832+float(hv));
+   col+=tc.rgb*ember*pulse*0.75;
+   // 边缘灼热rim (进入大气层燃烧感)
+   float rimE=pow(1.0-NdV,2.2);
+   vec3 rimC=(hv==8)?vec3(0.30,0.62,0.95):(hv==7)?vec3(0.75,0.36,0.92):(hv==9)?vec3(0.98,0.74,0.28):vec3(0.98,0.44,0.14);
+   col+=rimC*rimE*(0.55+0.75*ember)*pulse;
+   col*= (0.9+0.5*vGlow);
+   a=clamp(vColor.a*endFade*(0.90+0.08*ember)*atmosW,0.0,1.0);
   }
-  float lit=mix(0.35, 0.95, NdL);
-  vec3 col=iceBody*(lit*0.55+0.25+0.35*facetBand);
-  col+=iceBody*trans*1.1; // 透亮
-  col+=vec3(0.92,0.97,1.0)*spec; // 高光
-  col=mix(col, col*vec3(0.70,0.78,0.92), crack);
-  // 半透明感: alpha 随透光略降, 仍可挡
-  float a=clamp(vColor.a*endFade*(0.78+0.18*(1.0-trans*0.5))*atmosW,0.0,1.0);
   if(a<0.005)discard;
   fragColor=vec4(col*a,a);
   return;

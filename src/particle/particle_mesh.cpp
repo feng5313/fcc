@@ -451,6 +451,125 @@ ParticleMesh generateHailMesh(float radius, int subdiv, int seed) {
 }
 
 // ============================================================================
+// 雪雹陨封闭体mesh (#1699任务二1) — 十变体共享同一球面网格拓扑
+// rings=14 segs=28 → 每变体恒定 435顶点/784三角 (合并后VS按 texIdxF-82 偏移寻址)
+// 家族造型:
+//   v0-3 雪flake: 六辐薄板 (臂长角向调制+薄z壳, 双半球自然闭合)
+//   v4-5 冰雹: 软法线不规则冰砾 (原generateHailMesh同参数化)
+//   v6-9 陨石: 深沟壑岩壳 + 椭球拉长变形
+// ============================================================================
+ParticleMesh generateSnowBoltBodyMesh(int variant, uint32_t seed) {
+    variant = std::max(0, std::min(9, variant));
+    ParticleMesh m;
+    ptex::PerlinNoise3D perlin(seed + variant * 53);
+    ptex::PerlinNoise3D perlin2(seed + variant * 53 + 91);
+    ptex::PerlinNoise3D perlin3(seed + variant * 53 + 197);
+    const int rings = 14;
+    const int segs = 28;
+    const float PI = 3.14159265f, TAU = 6.2831853f;
+    const float radius = 0.42f;
+
+    auto fold60 = [&](float ang) -> float {
+        float a = fmodf(ang, TAU); if (a < 0) a += TAU;
+        a = fmodf(a, PI / 3.0f);
+        if (a > PI / 6.0f) a = PI / 3.0f - a;
+        return a;                                   // [0, π/6], 六辐脊=0
+    };
+    auto clampF01 = [](float x) { return x < 0.f ? 0.f : (x > 1.f ? 1.f : x); };
+    auto smoothF = [&](float x) { x = clampF01(x); return x * x * (3.f - 2.f * x); };
+
+    std::vector<MeshVertex> grid;
+    grid.reserve((size_t)(rings + 1) * (segs + 1));
+    for (int j = 0; j <= rings; j++) {
+        float phi = (float)j / (float)rings * PI;
+        float sp = sinf(phi), cp = cosf(phi);
+        for (int i = 0; i <= segs; i++) {
+            float theta = (float)i / (float)segs * TAU;
+            float ct = cosf(theta), st = sinf(theta);
+            float nx = sp * ct, ny = cp, nz = sp * st;
+            MeshVertex v;
+            const int fam = (variant <= 3) ? 0 : (variant <= 5) ? 1 : 2;
+            if (fam == 0) {
+                // ---- 雪flake: 六辐薄盘 (盘面=XZ, 厚度=Y) ----
+                float a6 = fold60(theta);
+                float spoke = clampF01(1.0f - a6 * 3.8197f);     // (2/π/6归一) 主辐尖峰
+                // 二级小齿: 角向高频微扰 (保持角向连续)
+                float tooth = 0.06f * sinf(theta * 18.0f + perlin.noise(nx, ny, nz) * 4.0f);
+                float armLen = 0.34f + 0.62f * powf(spoke, 0.55f) + tooth
+                             + 0.05f * perlin2.noise(ct * 3.0f, st * 3.0f, ny);
+                float rho = sp;                                  // 离心距 0..1
+                float taper = sqrtf(std::max(0.0f, 1.0f - rho * rho * 0.22f));
+                float rr = radius * std::min(armLen, 0.99f) * taper;
+                v.x = rr * ct; v.z = rr * st;
+                v.y = cp * radius * 0.075f;                      // 薄壳厚度
+                v.u = 0.02f + 0.96f * ((float)i / (float)segs);
+                v.v = 0.02f + 0.96f * ((float)j / (float)rings);
+            } else if (fam == 1) {
+                // ---- 冰雹: 与原generateHailMesh同参数化的软面冰砾 ----
+                float n1 = perlin.noise(nx * 2.0f, ny * 2.0f, nz * 2.0f);
+                float n2 = perlin2.noise(nx * 4.5f, ny * 4.5f, nz * 4.5f);
+                float r = radius * (0.88f + 0.10f * n1 + 0.05f * n2);
+                float sx = 1.0f + n1 * 0.06f;
+                float sy = 0.94f + n2 * 0.05f;
+                float sz = 1.0f - n1 * 0.04f;
+                v.x = r * nx * sx; v.y = r * ny * sy; v.z = r * nz * sz;
+                v.u = 0.02f + 0.96f * ((float)i / (float)segs);
+                v.v = 0.02f + 0.96f * ((float)j / (float)rings);
+            } else {
+                // ---- 陨石: 深沟壑致密岩壳, 轻椭球化 (方向随seed各异) ----
+                float n1 = perlin.noise(nx * 2.3f, ny * 2.3f, nz * 2.3f);
+                float n2 = perlin2.noise(nx * 5.0f, ny * 5.0f, nz * 5.0f);
+                float ridge = fabsf(perlin3.noise(nx * 3.0f + 17.0f, ny * 3.0f, nz * 3.0f));
+                float groove = smoothF((ridge - 0.28f) * 9.0f);           // 锐利熔流沟
+                float craggy = radius * (0.80f + 0.22f * n1 + 0.10f * n2)
+                             - groove * radius * 0.14f;
+                // 比variant相关固定拉伸轴: 用seed相位旋转保证各陨石形状朝向不同
+                float rollA = (float)((seed + variant * 61u) % 100u) / 100.0f * PI;
+                float ca = cosf(rollA), sa = sinf(rollA);
+                float ex = nx * ca - nz * sa;
+                float ez = nx * sa + nz * ca;
+                v.x = craggy * ex * 1.16f;                       // 拉长弹道形
+                v.y = craggy * ny * 0.88f;
+                v.z = craggy * ez * 0.98f;
+                v.u = 0.02f + 0.96f * ((float)i / (float)segs);
+                v.v = 0.02f + 0.96f * ((float)j / (float)rings);
+            }
+            grid.push_back(v);
+        }
+    }
+    m.vertices = grid;
+    for (int j = 0; j < rings; j++) {
+        for (int i = 0; i < segs; i++) {
+            uint16_t a = (uint16_t)(j * (segs + 1) + i);
+            uint16_t b = (uint16_t)(a + 1);
+            uint16_t c = (uint16_t)(a + (segs + 1));
+            uint16_t d = (uint16_t)(c + 1);
+            pushTri(m.indices, a, c, b);
+            pushTri(m.indices, b, c, d);
+        }
+    }
+    // 面积加权软法线 (同generateHailMesh)
+    for (auto& v : m.vertices) { v.nx = v.ny = v.nz = 0.f; }
+    for (size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+        auto& a = m.vertices[m.indices[t]];
+        auto& b = m.vertices[m.indices[t+1]];
+        auto& c = m.vertices[m.indices[t+2]];
+        float e1x=b.x-a.x, e1y=b.y-a.y, e1z=b.z-a.z;
+        float e2x=c.x-a.x, e2y=c.y-a.y, e2z=c.z-a.z;
+        float nx=e1y*e2z-e1z*e2y, ny=e1z*e2x-e1x*e2z, nz=e1x*e2y-e1y*e2x;
+        a.nx+=nx; a.ny+=ny; a.nz+=nz;
+        b.nx+=nx; b.ny+=ny; b.nz+=nz;
+        c.nx+=nx; c.ny+=ny; c.nz+=nz;
+    }
+    for (auto& v : m.vertices) {
+        float len = sqrtf(v.nx*v.nx + v.ny*v.ny + v.nz*v.nz);
+        if (len > 1e-6f) { v.nx/=len; v.ny/=len; v.nz/=len; }
+    }
+    m.textureIndex = 8;
+    return m;
+}
+
+// ============================================================================
 // 通用四边形
 // ============================================================================
 ParticleMesh generateQuadMesh(float w, float h) {
@@ -1453,15 +1572,195 @@ ParticleMesh generateBirdMesh(int variant) {
 }
 
 // ============================================================================
+// 鱼群mesh (#1699任务二2) — 十变体(6单鱼+4鱼群皮肤)共享同一拓扑
+// 生成坐标系(与鸟/昆虫同构): X=左右侧扁, Y=体长(+Y头), Z=背(+Z)/腹; 末尾统一交换
+// 渲染坐标系: X=左右, Y=背(上), Z=身体纵轴(头=-Z) — 与VS heading块约定一致
+// UV分区(muv.x): [0,1)尾鳍 [1,2)背鳍 [2,3)胸鳍 [4,5)身体(u=体长t, v=(1−cos a)/2背0→腹1)
+// 每变体恒定 216三角 (body160+tail28+dorsal12+pectoral16), 合并后VS按 texIdx-62 偏移寻址
+// ============================================================================
+ParticleMesh generateFishMesh(int variant) {
+    variant = std::max(0, std::min(9, variant));
+    ParticleMesh m;
+
+    auto pushTri = [&](uint16_t a, uint16_t b, uint16_t c) {
+        m.indices.push_back(a); m.indices.push_back(b); m.indices.push_back(c);
+    };
+    auto addQuad = [&](float x0,float y0,float z0, float u0,float v0,
+                       float x1,float y1,float z1, float u1,float v1,
+                       float x2,float y2,float z2, float u2,float v2,
+                       float x3,float y3,float z3, float u3,float v3,
+                       float nx, float ny, float nz) {
+        uint16_t base = (uint16_t)m.vertices.size();
+        m.vertices.push_back({x0,y0,z0, u0,v0, nx,ny,nz});
+        m.vertices.push_back({x1,y1,z1, u1,v1, nx,ny,nz});
+        m.vertices.push_back({x2,y2,z2, u2,v2, nx,ny,nz});
+        m.vertices.push_back({x3,y3,z3, u3,v3, nx,ny,nz});
+        pushTri(base, base+1, base+2);
+        pushTri(base, base+2, base+3);
+    };
+
+    // 物种体型参数: 体长/半高/侧扁系数/尾长/尾展/背鳍高/胸鳍长
+    // (拓扑全同构, 体型差异靠比例 + VS物种morph表强化 — 鳐鱼侧扁>1成翼状)
+    struct FishSpec {
+        float len, hMax, flat, tailLen, tailSpread, dorsH, pecLen;
+    };
+    static const FishSpec kFish[10] = {
+        {0.34f,0.075f,0.40f,0.12f,0.14f,0.050f,0.06f}, // 0小杂鱼
+        {0.56f,0.135f,0.46f,0.20f,0.17f,0.100f,0.09f}, // 1锦鲤
+        {0.62f,0.105f,0.42f,0.19f,0.15f,0.085f,0.08f}, // 2鲑鱼 流线深叉尾
+        {0.78f,0.130f,0.44f,0.24f,0.13f,0.160f,0.11f}, // 3鲨鱼 大背鳍
+        {0.40f,0.110f,1.30f,0.22f,0.06f,0.020f,0.16f}, // 4鳐鱼 极宽扁翼
+        {0.60f,0.115f,0.38f,0.16f,0.18f,0.075f,0.10f}, // 5海豚
+        {0.88f,0.185f,0.52f,0.20f,0.20f,0.050f,0.12f}, // 6鲸鱼 巨躯
+        {0.32f,0.070f,0.40f,0.11f,0.13f,0.045f,0.055f},// 7小鱼群成员
+        {0.38f,0.082f,0.42f,0.13f,0.15f,0.055f,0.06f}, // 8大鱼群成员
+        {0.52f,0.105f,0.38f,0.15f,0.17f,0.070f,0.09f}, // 9海豚群成员
+    };
+    const FishSpec& p = kFish[variant];
+    const int segLen = 10;   // 体长分段
+    const int sidesN = 8;    // 断面周向
+
+    auto clampF01 = [](float x) { return x < 0.f ? 0.f : (x > 1.f ? 1.f : x); };
+    auto smooth01 = [](float x) { x = x < 0.f ? 0.f : (x > 1.f ? 1.f : x); return x * x * (3.f - 2.f * x); };
+    auto hProfile = [&](float t) -> float {
+        // 头钝(t=0略收) → 胸腹最宽(t≈0.35) → 尾柄收窄(t→1)
+        float body = sinf(powf(clampF01((t - 0.02f) / 0.98f), 0.72f) * 3.14159f);
+        body = std::max(body, 0.04f);
+        float peduncle = mixf(1.0f, 0.36f, smooth01(clampF01((t - 0.62f) / 0.38f)));
+        return p.hMax * body * peduncle;
+    };
+    auto widthAt = [&](float t, float h) -> float {
+        return h * p.flat;
+    };
+
+
+    // === 身体: 椭圆断面管 (u=4+t ∈[4,5), v=(1−cos a)/2 背0→腹1) ===
+    // 断面角a: a=0 → 背(+Z顶点), ±π/2 → 左右侧, π → 腹
+    for (int j = 0; j < segLen; j++) {
+        float t0 = (float)j / segLen, t1 = (float)(j + 1) / segLen;
+        float y0 = p.len * (1.0f - t0), y1 = p.len * (1.0f - t1);   // t=0 头(+Y)
+        float h0 = hProfile(t0), h1 = hProfile(t1);
+        for (int i = 0; i < sidesN; i++) {
+            float a0 = (float)i / sidesN * 6.28318f;
+            float a1 = (float)(i + 1) / sidesN * 6.28318f;
+            float ca0=cosf(a0),sa0=sinf(a0),ca1=cosf(a1),sa1=sinf(a1);
+            float u0 = 4.0f + t0, u1 = 4.0f + t1;
+            float vA = (1.0f - ca0) * 0.5f, vB = (1.0f - ca1) * 0.5f;
+            addQuad(
+                 sa0*widthAt(t0,h0), y0, ca0*h0, u0, vA,
+                 sa0*widthAt(t1,h1), y1, ca0*h1, u1, vA,
+                 sa1*widthAt(t1,h1), y1, ca1*h1, u1, vB,
+                 sa1*widthAt(t0,h0), y0, ca1*h0, u0, vB,
+                 sa0*0.85f, 0.12f, ca0
+            );
+        }
+    }
+
+    // === 尾鳍: 竖板扇形(背腹展开=Z向), 7辐×2段 (v根0→尖1, s横跨±tailSpread) ===
+    {
+        const int nSpoke = 7, nSeg = 2;
+        float rootY = -p.len * 0.92f;
+        for (int sI = 0; sI < nSpoke; sI++) {
+            float sA = (float)sI / nSpoke, sB = (float)(sI + 1) / nSpoke;
+            for (int rJ = 0; rJ < nSeg; rJ++) {
+                float fA = (float)rJ / nSeg, fB = (float)(rJ + 1) / nSeg;
+                float zA  = mixf(-p.tailSpread, p.tailSpread, sA) * mixf(0.30f, 1.0f, fB);
+                float zB  = mixf(-p.tailSpread, p.tailSpread, sB) * mixf(0.30f, 1.0f, fB);
+                float zA0 = mixf(-p.tailSpread, p.tailSpread, sA) * mixf(0.30f, 1.0f, fA);
+                float zB0 = mixf(-p.tailSpread, p.tailSpread, sB) * mixf(0.30f, 1.0f, fA);
+                float yA = rootY - p.tailLen * fA, yB = rootY - p.tailLen * fB;
+                addQuad(
+                    0, yA, zA0, sA, fA,
+                    0, yA, zB0, sB, fA,
+                    0, yB, zB,  sB, fB,
+                    0, yB, zA,  sA, fB,
+                    1, 0, 0
+                );
+            }
+        }
+    }
+
+    // === 背鳍: 3列×2行沿背部 (基线贴+Z背脊, 向+z伸出dorsH) ===
+    {
+        const int nCol = 3, nRow = 2;
+        float tStart = 0.30f, tEnd = 0.68f;
+        for (int cI = 0; cI < nCol; cI++) {
+            float tA = mixf(tStart, tEnd, (float)cI / nCol);
+            float tB = mixf(tStart, tEnd, (float)(cI + 1) / nCol);
+            for (int rJ = 0; rJ < nRow; rJ++) {
+                float fA = (float)rJ / nRow, fB = (float)(rJ + 1) / nRow;
+                // 鳍外缘弧线: 中段最高 (sin包络)
+                float arcA = sinf(fB * 3.14159f) * 0.75f + 0.25f;
+                float arcB = sinf(fB * 3.14159f) * 0.75f + 0.25f;
+                float zBaseA = hProfile(tA) * 0.96f, zBaseB = hProfile(tB) * 0.96f;
+                float zTipA = zBaseA + p.dorsH * arcA * mixf(1.0f, 0.55f, fB);
+                float zTipB = zBaseB + p.dorsH * arcB * mixf(1.0f, 0.55f, fB);
+                float yA = p.len * (1.0f - tA), yB = p.len * (1.0f - tB);
+                addQuad(
+                    0, yA, zBaseA, 1.0f + (float)cI / nCol * 0.9f, fA,
+                    0, yB, zBaseB, 1.0f + (float)(cI + 1) / nCol * 0.9f, fA,
+                    0, yB + p.dorsH * 0.12f, zTipB, 1.0f + (float)(cI + 1) / nCol * 0.9f, fB,
+                    0, yA + p.dorsH * 0.12f, zTipA, 1.0f + (float)cI / nCol * 0.9f, fB,
+                    1, 0, 0
+                );
+            }
+        }
+    }
+
+    // === 胸鳍对: 各2×2贴体侧后方 (根在t≈0.32体侧, 向±X斜后伸展) ===
+    {
+        const float tPec = 0.30f;
+        float yRoot = p.len * (1.0f - tPec);
+        float zRoot = cosf(1.8f) * hProfile(tPec);          // 背腹中偏腹
+        float xBase = sinf(1.8f) * widthAt(tPec, hProfile(tPec));
+        for (int sideK = 0; sideK < 2; sideK++) {
+            float sxSign = (sideK == 0) ? 1.0f : -1.0f;
+            for (int qR = 0; qR < 2; qR++) {
+                for (int qC = 0; qC < 2; qC++) {
+                    float fa = (float)qR * 0.5f, fb = (float)(qR + 1) * 0.5f;
+                    float ga = (float)qC * 0.5f, gb = (float)(qC + 1) * 0.5f;
+                    auto pz = [&](float g01) { return zRoot - g01 * p.pecLen * 0.55f; };
+                    auto px = [&](float g01) { return sxSign * (xBase + g01 * p.pecLen); };
+                    auto py = [&](float f01) { return yRoot - f01 * p.pecLen * 0.8f; };
+                    float uu = 2.0f + (float)(sideK * 2 + qC) * 0.45f;
+                    addQuad(
+                        px(ga), py(fa), pz(ga), uu,           fa,
+                        px(gb), py(fa), pz(gb), uu + 0.45f,   fa,
+                        px(gb), py(fb), pz(gb), uu + 0.45f,   fb,
+                        px(ga), py(fb), pz(ga), uu,           fb,
+                        sxSign, 0, -0.35f
+                    );
+                }
+            }
+        }
+    }
+
+    m.textureIndex = 0;
+
+    // === 坐标系交换 (与昆虫/飞鸟一致): old(x,y,z) → new(x,z,-y) ===
+    // 渲染系: X=左右, Y=背(上), Z=身体纵轴(头=-Z)
+    for (auto& v : m.vertices) {
+        float oldY = v.y, oldZ = v.z;
+        v.y = oldZ;
+        v.z = -oldY;
+        float oldNy = v.ny, oldNz = v.nz;
+        v.ny = oldNz;
+        v.nz = -oldNy;
+    }
+    return m;
+}
+
+// ============================================================================
 // Mesh Cache — 序列化/反序列化所有mesh的顶点+索引数据
 // 格式: [magic(4)] [version(4)] [meshCount(4)] [hashPlaceholder(8)]
 //       per mesh: [vertCount(4)] [idxCount(4)] [texIdx(4)]
 //                 [vertices data] [indices data]
 // v3: 移除 ini 哈希校验 (参数已硬编码)
 // v4: #1679 slot5 萤火虫→飞鸟 mesh (老cache强制重建)
+// v22: #1699 slot8雪雹陨十变体 + slot6雪花→鱼群十变体 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 21; // v21: 颈/翅宽/翅长继续按物种表
+static const uint32_t MESH_CACHE_VERSION = 22; // v22: #1699 雪雹陨/鱼群mesh重建
 
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");
@@ -1566,11 +1865,44 @@ bool ParticleMeshLibrary::initFromScratch() {
     }
     ParticleMesh volBox = generateVolumeBoxMesh();
     ParticleMesh volBoxHi = generateVolumeBoxMeshSubdiv(6);
-    // Snow(6): 双面 billboard 贴图面片, 不走 mesh
-    meshes[6]  = ParticleMesh{};
+    // Snow(6)→鱼群 (#1699任务二2): 10种鱼mesh合并 (体形+鳍拓扑一致, VS按 texIdx-62 偏移)
+    {
+        ParticleMesh& fish = meshes[6];
+        int fishTrisPer = 0;
+        for (int v = 0; v < 10; v++) {
+            ParticleMesh fm = generateFishMesh(v);
+            if (v == 0) fishTrisPer = (int)fm.indices.size();
+            else if ((int)fm.indices.size() != fishTrisPer)
+                dbgPrint("[pmesh] fish variant %d tris=%d expected=%d (MUST match)\n",
+                         v, (int)fm.indices.size(), fishTrisPer);
+            uint16_t offset = (uint16_t)fish.vertices.size();
+            for (auto& vtx : fm.vertices) fish.vertices.push_back(vtx);
+            for (auto idx : fm.indices) fish.indices.push_back((uint16_t)(idx + offset));
+        }
+        fish.textureIndex = 0;
+        dbgPrint("[pmesh] fish merged verts=%d idx=%d perVariant=%d\n",
+                 (int)fish.vertices.size(), (int)fish.indices.size(), fishTrisPer);
+    }
     // Rain(7): 体积盒保留占位; 雨丝+配套水花/水波走全屏 FS
     meshes[7]  = volBoxHi;
-    meshes[8]  = generateHailMesh(0.42f, 14, 1); // Hail: 软法线封闭 mesh
+    // Hail(8)→雪雹陨 (#1699任务二1): 10变体封闭body mesh合并 (雪flake/冰雹/陨石同拓扑)
+    {
+        ParticleMesh& bolt = meshes[8];
+        int boltTrisPer = 0;
+        for (int v = 0; v < 10; v++) {
+            ParticleMesh bm = generateSnowBoltBodyMesh(v, 1 + v * 7u);
+            if (v == 0) boltTrisPer = (int)bm.indices.size();
+            else if ((int)bm.indices.size() != boltTrisPer)
+                dbgPrint("[pmesh] snowbolt variant %d tris=%d expected=%d (MUST match)\n",
+                         v, (int)bm.indices.size(), boltTrisPer);
+            uint16_t offset = (uint16_t)bolt.vertices.size();
+            for (auto& vtx : bm.vertices) bolt.vertices.push_back(vtx);
+            for (auto idx : bm.indices) bolt.indices.push_back((uint16_t)(idx + offset));
+        }
+        bolt.textureIndex = 0;
+        dbgPrint("[pmesh] snowbolt merged verts=%d idx=%d perVariant=%d\n",
+                 (int)bolt.vertices.size(), (int)bolt.indices.size(), boltTrisPer);
+    }
     meshes[9]  = volBoxHi; // Lightning
     meshes[10] = volBoxHi; // Fire
     meshes[11] = volBox; // Steam/fog/cloud volume

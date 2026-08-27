@@ -207,6 +207,10 @@ void main(){
     if(type==5u){
         gravity = 0.0;
     }
+    // #1699 鱼群: 水中巡游 — 无重力, 专用游泳块接管运动
+    if(type==6u){
+        gravity = 0.0;
+    }
     // drag 从 mass 推导
 
     // === 每粒子随机参数 ===
@@ -268,8 +272,8 @@ void main(){
 
     // === 形状分类 ===
     float aspectOrFlat = shapeParam;
-    bool isFlat = (type<=3u || type==6u) && aspectOrFlat > 0.1; // 仅叶/纸/雪; 冰雹实体禁止叶气动
-    bool isLight = (type<=2u || type==6u || type==7u); // Leaf/Petal/Dandelion/Snow/Rain: no bounce on ground
+    bool isFlat = (type<=3u) && aspectOrFlat > 0.1; // 仅叶/纸; #1699 鱼群(t6)走专用游泳块, 不再算扁平气动
+    bool isLight = (type<=2u || type==6u || type==7u); // Leaf/Petal/Dandelion/Fish(雪flake软着陆兼容)/Rain: no bounce on ground
     float aspect = shapeParam; // leaf=aspect ratio
 
     // ================================================================
@@ -409,8 +413,8 @@ void main(){
     // #1667: uMouse.z 改为「归一化激活度」(符号=当前操作极性, 幅度=动态调制: cooldown/长按渐变);
     //        实际attract = 激活度 × 本发射器|vfxC| → 多昆虫发射器各自强度, 不再互串。
     //        无归属(emId越界)粒子回退旧全局语义(uMouse.z原值)。
-    // #1679: 飞鸟(type5)同享鼠标交互 (vfxC语义与昆虫一致)
-    if(type==16u || type==5u){
+    // #1679/#1699: 飞鸟与鱼群同享鼠标交互 (vfxC语义与昆虫一致)
+    if(type==16u || type==5u || type==6u){
         vec2 mousePos = uMouse.xy;
         float attract = uMouse.z;       // 归一化激活度 -1~1 (CPU端已除以|面板vfxC|)
         {
@@ -483,8 +487,8 @@ void main(){
         // 压横向飘移, 冰雹要砸下来不是飘
         if(type==8u){ windFactor *= 0.25; }
     }
-    // v46: 昆虫/飞鸟靠翅膀飞行, 不受空气阻力影响(活物自有动力)
-    if(type!=16u && type!=5u)
+    // v46: 昆虫/飞鸟/鱼群 靠自身动力移动, 不受空气阻力影响(活物)
+    if(type!=16u && type!=5u && type!=6u)
         accel -= velDir * dragK * speed * speed;
 
     // #7926: 火星电弧(sv7) — 高频颤抖 (电弧沿路径抖动)
@@ -523,10 +527,21 @@ void main(){
             vel.x = clamp(vel.x, -advCap, advCap);
         }
         // 冰雹/雨: 强力对齐到目标下落速度 (滑条即时可见, 非只改初速)
+        // #1699 雪雹陨家族: hv6-9陨石=1.75×更迅疾且保留斜向弹道(不压横向); 雪/冰雹原样
         if((type==7u || type==8u) && fallTargetPx > 1.0){
             float vyT = -fallTargetPx * (0.92 + 0.16*seedA);
-            vel.y = mix(vel.y, vyT, clamp(6.0*dt, 0.0, 1.0));
-            vel.xz *= max(0.0, 1.0 - 2.5*dt);
+            if(type==8u){
+                uint hvF = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
+                if(hvF >= 6u){
+                    vel.y = mix(vel.y, -fallTargetPx*1.75, clamp(2.2*dt, 0.0, 1.0));
+                } else {
+                    vel.y = mix(vel.y, vyT, clamp(6.0*dt, 0.0, 1.0));
+                    vel.xz *= max(0.0, 1.0 - 2.5*dt);
+                }
+            } else {
+                vel.y = mix(vel.y, vyT, clamp(6.0*dt, 0.0, 1.0));
+                vel.xz *= max(0.0, 1.0 - 2.5*dt);
+            }
         }
         // 速度上限(防止异常)
         float maxSpeed = 2000.0;
@@ -926,6 +941,275 @@ void main(){
         pitch = 0.0; // heading pitch由VS从vel计算
     }
 
+    // === #1699 鱼群3D游泳物理 — 水域规则 + 七种独特游动特征 + 三种不同群游 ===
+    // 物种(0-6): 小杂鱼急窜/锦鲤悠缓/鲑鱼巡航冲刺/鲨鱼大回环巡逻/鳐鱼翼滑翔/
+    //            海豚跃水弧线/鲸鱼巨躯慢巡; 群(7-9): 小鱼群密球旋/大鱼群V楔迁徙/海豚群错相跃水
+    // 水域规则: 固定位置(mode4)=出生强制水下(见emit CS)+巡游钳制水下域;
+    //           其余模式仿飞鸟: 全图extent×0.9为域, 上/下1/3盒模式用发射器框, mode3逆风横穿禁折返
+    if(type==6u){
+        vec3 basicAccelF = accel;
+        int fsv = clamp(int(shapeParam + 0.5), 0, 9);       // 鱼种/编队 0..9
+        float activityF = 0.5 + seedC * 1.0;
+        bool isSchool = (fsv >= 7);
+
+        // 游速倍率 vfxF (per-emitter emitParams.w) — 与昆虫/鸟同源
+        float flyMulF = 1.0;
+        {
+            int emIdFf = int(p.extra.y);
+            float vfxFb = uTypeBuoyancy[4].w;
+            if(emIdFf >= 0 && emIdFf < uEmitterWindCount)
+                vfxFb = emitters[emIdFf].emitParams.w;
+            flyMulF = clamp(vfxFb, 0.05, 3.0);
+        }
+        float pxS = max(screenScale, 0.05);
+
+        // === 物种巡游速度(px/s基线@1080p) / seek转向刚度 ===
+        float vCruise, seekFF;
+        if(fsv==0){      vCruise=90.0;  seekFF=520.0; }   // 小杂鱼 快而碎
+        else if(fsv==1){ vCruise=38.0;  seekFF=180.0; }   // 锦鲤 悠缓
+        else if(fsv==2){ vCruise=70.0;  seekFF=300.0; }   // 鲑鱼 巡航
+        else if(fsv==3){ vCruise=64.0;  seekFF=170.0; }   // 鲨鱼 大回环
+        else if(fsv==4){ vCruise=42.0;  seekFF=200.0; }   // 鳐鱼 滑翔
+        else if(fsv==5){ vCruise=88.0;  seekFF=340.0; }   // 海豚 跃水推进
+        else if(fsv==6){ vCruise=30.0;  seekFF=140.0; }   // 鲸鱼 巨躯
+        else if(fsv==7){ vCruise=120.0; seekFF=650.0; }   // 小鱼群 密球急转
+        else if(fsv==8){ vCruise=95.0;  seekFF=420.0; }   // 大鱼群 V楔推进
+        else           { vCruise=110.0; seekFF=480.0; }   // 海豚群 跃水脉冲
+
+        // 发射模式
+        int emIdGa = int(p.extra.y);
+        int emModeF = 0;
+        vec3 boundsCnF = (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5;
+        vec3 boundsExtF = (uBoundsMax.xyz - uBoundsMin.xyz) * 0.45;
+        if(emIdGa >= 0 && emIdGa < uEmitterWindCount){
+            emModeF = int(emitters[emIdGa].extraParams.x + 0.5);
+            if(emModeF == 1 || emModeF == 2){
+                boundsCnF = emitters[emIdGa].posShape.xyz;
+                boundsExtF = emitters[emIdGa].sizeDir.xyz * 0.5;
+            }
+        }
+        float halfWw = uCollision.w * 0.5;
+        float halfHw = uCollision2.x * 0.5;
+
+        // 水下钳制域(仅固定位置): 水面线=发射器中心y
+        float swimLoY, swimHiY, swimLoX, swimHiX;
+        bool underwaterMode = (emModeF == 4);
+        if(underwaterMode){
+            float waterYc = emitters[emIdGa].posShape.y;
+            float ryW = max(abs(emitters[emIdGa].sizeDir.y), 50.0);
+            float rxW = max(abs(emitters[emIdGa].sizeDir.x), 60.0);
+            swimHiY = waterYc - 6.0*pxS;                                    // 必须水下
+            swimLoY = max(waterYc - ryW * 1.15, -halfHw * 0.96);
+            swimLoX = max(boundsCnF.x - rxW * 1.05, -halfWw * 0.94);
+            swimHiX = min(boundsCnF.x + rxW * 1.05, halfWw * 0.94);
+        } else {
+            swimLoY = boundsCnF.y - boundsExtF.y;
+            swimHiY = boundsCnF.y + boundsExtF.y;
+            swimLoX = max(boundsCnF.x - boundsExtF.x, -halfWw * 0.94);
+            swimHiX = min(boundsCnF.x + boundsExtF.x, halfWw * 0.94);
+        }
+
+        // === 目标生成 ===
+        vec3 targetF;
+        vec3 anchorF = vec3(0.0);
+        if(!isSchool){
+            if(fsv==3){
+                // 鲨鱼: 绕全域中心的大回环巡逻 (轨道缓慢, banking由转弯率自然产生)
+                float orbSh = time*(0.10+fract(seed*0.061)*0.05)*(fract(seed*0.77)>0.5?1.0:-1.0) + seed*0.13;
+                float rSh = min(swimHiX-swimLoX, swimHiY-swimLoY)*0.36;
+                targetF = vec3(boundsCnF.x + cos(orbSh)*rSh,
+                               mix(swimLoY+rSh*0.35, swimHiY-rSh*0.25, 0.5+0.4*sin(orbSh*0.63)),
+                               sin(orbSh)*rSh*0.30);
+            } else if(fsv==6){
+                // 鲸鱼: 极少变向的长直线段 (20~35s换目标), 深度带偏下
+                float perWh = 20.0 + fract(seed*0.157)*15.0;
+                float cycWh = floor(time/perWh + seed*0.01);
+                float aW = fract(sin(cycWh*12.9898+seed*78.233)*43758.5453);
+                float bW = fract(sin(cycWh*93.989+seed*15.781)*16384.0);
+                targetF = vec3(mix(swimLoX, swimHiX, aW),
+                               mix(swimLoY+40.0*pxS, mix(swimHiY, (swimLoY+swimHiY)*0.55, 0.5), bW),
+                               (bW-0.5)*160.0*pxS);
+            } else {
+                // 其余单鱼: 周期确定性换目标
+                float perF = (fsv==0) ? 2.0+fract(seed*0.371)*3.0      // 杂鱼高频碎目标
+                           : (fsv==1) ? 8.0+fract(seed*0.371)*10.0     // 锦鲤懒换向
+                           : (fsv==2) ? 4.5+fract(seed*0.371)*5.0
+                           : (fsv==4) ? 6.0+fract(seed*0.371)*6.0
+                                      : 4.0+fract(seed*0.371)*5.0;
+                float cycF = floor(time/perF + seed*0.01);
+                float t1 = fract(sin(cycF*12.9898+seed*78.233)*43758.5453);
+                float t2 = fract(sin(cycF*93.989+seed*15.781)*16384.0);
+                float t3 = fract(sin(cycF*45.123+seed*31.717)*8192.0);
+                targetF = vec3(mix(swimLoX+20.0*pxS, swimHiX-20.0*pxS, t1),
+                               mix(swimLoY+14.0*pxS, swimHiY-8.0*pxS, t2),
+                               (t3-0.5)*160.0*pxS);
+            }
+            // 物种轨迹修饰
+            if(fsv==1){
+                // 锦鲤: 周期性浮至近水面换气 (水面线附近徘徊再下潜)
+                float gulp = sin(time*0.21 + seed*0.53);
+                targetF.y += gulp > 0.55 ? (swimHiY-2.0*pxS - targetF.y)*0.85 : 0.0;
+            } else if(fsv==2){
+                // 鲑鱼: 每~6s一次冲刺脉冲目标外推
+                float burstT = fract(time*0.167 + seed*0.07);
+                if(burstT < 0.14){
+                    vec3 toC = normalize(targetF - pos + vec3(1e-3));
+                    targetF += toC * 160.0 * pxS;
+                }
+            } else if(fsv==4){
+                // 鳐鱼: 平缓滑翔正弦沉浮
+                targetF.y += sin(time*0.5 + seed*0.29) * 26.0 * pxS;
+            } else if(fsv==5){
+                // 海豚: 跃水弧线 — 目标y沿大振幅周期摆 (跨水面线跳波, 弧顶出水)
+                float jPhase = time*(0.55+fract(seed*0.09)*0.18) + seed*6.28;
+                targetF.y += sin(jPhase) * (underwaterMode ? min(halfHw*0.22, 150.0*pxS)
+                                                           : halfHw*0.30);
+            } else if(fsv==0){
+                // 杂鱼: 高频微dart抖动
+                targetF.xy += vec2(sin(time*7.3+seed*11.0), cos(time*6.1+seed*17.0))*10.0*pxS;
+            }
+        } else {
+            // === 三种鱼群 — 各自不同的群游效果 ===
+            float flockSeed = float(emIdGa >= 0 ? emIdGa : 0);
+            float memF  = fract(sin(seed*0.7193)*43758.5453);          // 成员稳定随机
+            float memNf = floor(memF*97.0);
+            if(fsv==7){
+                // 小鱼群: 密集诱饵球 — 快速绕心旋转+高斯小散布+同步急转, 整球呼吸缩胀
+                float orbB = time*(1.05+fract(flockSeed*0.11)*0.3) + flockSeed + memF*0.6;
+                float rb = (28.0 + 34.0*sqrt(fract(sin(seed*0.3117)*43758.5453)))
+                         * (0.82 + 0.18*sin(time*0.8+flockSeed));       // 呼吸
+                rb *= pxS;
+                anchorF = vec3(boundsCnF.x + cos(orbB)*min(swimHiX-swimLoX,swimHiY-swimLoY)*0.28
+                                                      *(fract(flockSeed*0.7)>0.5?1.0:-1.0),
+                               mix(swimLoY*0.65+swimHiY*0.35, swimHiY-40.0*pxS, 0.5+0.45*sin(orbB*0.8)),
+                               sin(orbB*1.37)*70.0*pxS);
+                targetF = anchorF + vec3(cos(memF*6.28), sin(memF*6.28)*0.5, sin(memF*12.4))*rb;
+                targetF.xy += vec2(sin(time*9.0+memNf), cos(time*8.0+memNf*1.7))*6.0*pxS; // 内部躁动
+            } else if(fsv==8){
+                // 大鱼群: 宽V楔迁徙纵队 — 横穿全图往返, 行列槽位+行波起伏传递
+                float backF8 = sin(time*0.055 + flockSeed*0.37);
+                anchorF = vec3(boundsCnF.x + backF8*(boundsExtF.x)*0.92,
+                               mix(swimLoY+50.0*pxS, swimHiY-30.0*pxS, 0.5+0.3*sin(time*0.09+flockSeed)),
+                               (fract(flockSeed*0.53)-0.5)*100.0*pxS);
+                int rowN = int(memNf/9.0);                 // 9列×多排
+                int colN = int(mod(memNf, 9.0)) - 4;       // -4..+4
+                float spcX = 34.0*pxS, spcZ = 44.0*pxS;
+                targetF = anchorF + vec3(colN*spcX,
+                                         -abs(float(colN))*spcX*0.16,
+                                         -float(rowN)*spcZ*sign(backF8==0?1.0:backF8));
+                // 行波: 相位随row传递 (能量沿队伍传播)
+                targetF.y += sin(time*2.6 - float(rowN)*0.7 + flockSeed)*9.0*pxS;
+                targetF.xz += vec2(cos(time*1.3+memF*5.0), sin(time*1.7+memF*7.0))*3.0*pxS;
+            } else {
+                // 海豚群: 散开弧形 pods — 成员沿垂直于航向的宽弧排布, 错相位跃水脉冲
+                float trF9 = time*0.085 + flockSeed*0.41;
+                float dirSign9 = (fract(flockSeed*0.83)<0.5)?1.0:-1.0;
+                anchorF = vec3(dirSign9*cos(trF9)*(boundsExtF.x)*0.85,
+                               mix(swimLoY+40.0*pxS, swimHiY-60.0*pxS, 0.5+0.32*sin(trF9*1.43)),
+                               sin(trF9)*80.0*pxS);
+                float arcA = (memF-0.5)*3.14159;                       // 弧上角度
+                float arcR = (60.0+memF*130.0)*pxS;
+                targetF = anchorF + vec3(sin(arcA)*arcR, abs(cos(arcA))*arcR*0.10, cos(arcA*0.7)*arcR*0.35);
+                // 跃水错相: 各成员独立相位大幅y振荡 (跨水面)
+                float jp9 = time*(0.85+memF*0.5) + memF*6.2832;
+                targetF.y += sin(jp9)*(underwaterMode ? halfHw*0.20 : halfHw*0.34);
+                // 脉冲加速: 波峰附近成员整体提速
+                if(sin(jp9) > 0.6) flyMulF *= 1.55;
+            }
+        }
+
+        // mode3 逆风侧横穿: 目标钉在前进方向∞远 (只保留编队相对槽位), 禁折返
+        if(emModeF == 3){
+            float dx = emitters[emIdGa >= 0 && emIdGa < uEmitterWindCount ? emIdGa : 0].dirCone.x;
+            float crossX = (abs(dx) > 0.01) ? sign(dx) : 1.0;
+            float slotOX = isSchool ? (targetF.x - anchorF.x) : 0.0;
+            float ty = clamp(isSchool ? targetF.y : pos.y, swimLoY, swimHiY);
+            float tz = isSchool ? targetF.z : pos.z;
+            targetF = vec3(crossX * 10000.0 + slotOX, ty, tz);
+        }
+
+        // === Seek二次积分 (与鸟同构) ===
+        vec3 toTargetF = targetF - pos;
+        float distF = length(toTargetF);
+        if(distF > 1.0){
+            vec3 seekDirF = toTargetF / distF;
+            float distFacF = smoothstep(0.0, 110.0*pxS, distF);
+            accel += seekDirF * seekFF * distFacF * 4.0;
+        }
+
+        // === 有机微扰 (噪声游走感) ===
+        float tFF = time * (0.5 + seedA * 0.5);
+        vec3 npF = vec3(seed*0.073, seed*0.131, seed*0.271);
+        accel += vec3(fbm3(npF+vec3(tFF*0.15,0,0))-0.5,
+                      (fbm3(npF+vec3(0,tFF*0.15,0))-0.5)*0.6,
+                      fbm3(npF+vec3(0,0,tFF*0.15))*0.5)
+              * 26.0 * activityF * pxS;
+
+        // === 鲸鱼缓滚摆 (巨躯慣性侧倾) ===
+        float rollFx = 0.0;
+        if(fsv==6) rollFx = sin(time*0.23 + seed*0.41)*0.07;
+
+        // === 积分差分 + 限速 ===
+        vec3 flightAccelF = accel - basicAccelF;
+        vel += flightAccelF * dt;
+        pos += flightAccelF * dt * dt * 0.5;
+        {
+            float spdF = length(vel);
+            float vmaxF = vCruise * flyMulF * 2.6;
+            if(spdF > vmaxF) vel *= vmaxF / spdF;
+            // 维持巡游速率下限 (活物不停滞; 转弯时自然减速到一半)
+            float hSpdF = length(vel.xz);
+            float vminF = vCruise * flyMulF * 0.45;
+            if(hSpdF < vminF && hSpdF > 0.01)
+                vel.xz *= vminF / hSpdF;
+        }
+
+        // === 域边界硬反射 ===
+        if(underwaterMode || emModeF == 1 || emModeF == 2){
+            if(pos.y < swimLoY){ pos.y = swimLoY; vel.y = abs(vel.y)*0.6; }
+            if(pos.y > swimHiY){ pos.y = swimHiY; vel.y = -abs(vel.y)*0.6;
+                                 if(!underwaterMode && fsv!=5 && !(isSchool&&fsv==9)) vel.y*=0.5; }
+            if(pos.x < swimLoX){ pos.x = swimLoX; vel.x = abs(vel.x)*0.6; }
+            if(pos.x > swimHiX){ pos.x = swimHiX; vel.x = -abs(vel.x)*0.6; }
+        }
+
+        // === yaw EMA状态机 (与鸟完全同构, 门限40/75) ===
+        {
+            float spdHF = length(vel.xz);
+            float yawCurF = yawVel;
+            float emaCF = pitchVel, emaSF = rollVel;
+            yawCurF = mod(yawCurF + 3.14159265, 6.2831853) - 3.14159265;
+            float trustF = smoothstep(40.0*pxS, 75.0*pxS, spdHF);
+            if(trustF > 0.001){
+                float yawRawF = atan(-vel.x, -vel.z);
+                float kF = 1.0 - exp(-dt / (0.15 + 0.25*float(fsv==3||fsv==6)));  // 鲨/鲸转向更缓
+                emaCF += (cos(yawRawF)-emaCF)*kF;
+                emaSF += (sin(yawRawF)-emaSF)*kF;
+                float yawTgtF = atan(emaSF, emaCF);
+                float dYF = mod(yawTgtF-yawCurF+3.14159265, 6.2831853)-3.14159265;
+                yawCurF += dYF * min(1.0, 10.0*dt) * trustF;
+                yawCurF = mod(yawCurF+3.14159265, 6.2831853)-3.14159265;
+                float nL = max(length(vec2(emaCF,emaSF)), 1e-4);
+                emaCF/=nL; emaSF/=nL;
+            }
+            yawVel = yawCurF; pitchVel = emaCF; rollVel = emaSF;
+        }
+
+        // === Banking roll: 转弯倾斜 (+鲸鱼缓滚) ===
+        {
+            float bankF = 0.0;
+            float spdXY = length(vel.xy);
+            if(spdXY > 5.0*pxS && distF > 10.0*pxS){
+                vec2 vDirF = vel.xy/spdXY;
+                vec2 tDirF = toTargetF.xy/max(distF, 1.0);
+                float crossB = vDirF.x*tDirF.y - vDirF.y*tDirF.x;
+                bankF = clamp(crossB*2.2, -0.5, 0.5) * smoothstep(30.0*pxS, 70.0*pxS, spdXY);
+            }
+            roll = clamp(bankF + rollFx, -0.6, 0.6);
+        }
+        pitch = 0.0;   // heading pitch由VS从vel计算
+    }
+
     // === v49: 昆虫3D飞行物理 — 目标驱动 + 物种特征 ===
     // 需求来源(消息#5518/5620): 
     //   目标驱动飞行! 目标随机且3-20秒变化! 不能原地转圈要绕圈转向!
@@ -1235,16 +1519,7 @@ void main(){
                         + sin(time * flutterFreq * 1.5 + seed*8.0) * 45.0
                         + gustImpulse * 35.0;
         aeroTorqueYaw = sin(time * 2.0 + seed*8.0) * 8.0;
-    } else if(type==6u && !grounded) {
-        // 雪花翻滚: typeBounce 槽位复用为 vfxC (CPU写入); 贴地后停转
-        float tumble = clamp(typeBounce, 0.0, 1.5);
-        float tMul = 0.2 + tumble * 3.2;
-        float spinFreq = 0.6 + tumble * 5.0;
-        aeroTorquePitch = (pitchNoise * turbFactor * 10.0
-                         + sin(time * spinFreq + seed*8.0) * 28.0 * tumble
-                         + gustImpulse * (8.0 + 22.0 * tumble)) * tMul;
-        aeroTorqueRoll = (perlin3D(vec3(seed*0.2, time*(0.4+tumble), pos.x*0.01)) * (6.0+18.0*tumble)) * tMul;
-        aeroTorqueYaw = (sin(time * (0.5+tumble*3.0) + seed*15.0) * (6.0+16.0*tumble)) * tMul;
+    // #1699: 鱼群(t6)姿态由游泳块+yaw状态机管理 — 删除旧雪花翻滚扭矩分支
     } else if(isFlat && !grounded) {
         // 其他扁平粒子: 随机旋转 + 阵风
         aeroTorquePitch = pitchNoise * turbFactor * 12.0 + gustImpulse * 15.0;
@@ -1260,11 +1535,8 @@ void main(){
 
     // 旋转积分 (闪电/烟花/昆虫自管旋转, 禁通用阻尼覆盖)
     // #1674: 火焰(10)排除 — angVel.w=喷射方向角由VS按粒子年龄衰减, CS阻尼会吃掉它
-    if(type!=9u && type!=13u && type!=16u && type!=10u){
-    if(type==6u && grounded){
-        // 雪花落地: 角速度清零 + 姿态冻结 (禁继续滚)
-        pitchVel = 0.0; rollVel = 0.0; yawVel = 0.0;
-    } else {
+    // #1699: 鱼群(6)排除 — roll/pitch/yaw全部由游泳块+yaw EMA状态机管理
+    if(type!=9u && type!=13u && type!=16u && type!=10u && type!=6u){
     float pitchDamp = isFlat ? mix(0.86, 0.94, seedB) : 0.5;
     pitchVel += aeroTorquePitch*dt; pitchVel *= pitchDamp;
     // 限制最大角速度
@@ -1277,7 +1549,6 @@ void main(){
     float yawDamp = mix(0.88, 0.95, seedA);
     yawVel += aeroTorqueYaw*dt; yawVel *= yawDamp;
     roll += yawVel*dt * 0.3; // yaw投影到billboard的roll上
-    }
     }
     // #7926: 火星流星(sv8) — roll对齐速度反方向 (贴图头朝上, 尾迹拖后):
     // 速度向上飘 → 尾迹朝下; 重力下坠 → 尾迹朝上 (流星划落视觉)
@@ -1305,7 +1576,8 @@ void main(){
     // mesh 雨丝碰地即灭, 避免错误 mesh 相位
     float groundY = uGround.x;
     // 烟花自管物理/寿命, 禁地面阻尼毁掉 rollVel(gravity)/pitchVel(decay)
-    if(type!=13u){
+    // #1699: 鱼群(t6)禁地面交互 — 域边界由游泳块管理(固定位置水下域)
+    if(type!=13u && type!=6u){
     if(type==7u){
         if(pos.y < groundY){
             pos.y = groundY;
@@ -1315,16 +1587,57 @@ void main(){
         }
     } else if(pos.y < groundY) {
         pos.y = groundY;
-        if(type==14u || type==15u) {
+        // #1699 雪雹陨家族分流: hv6-9陨石触地爆裂 / hv0-3雪flake融化着陆
+        uint hvG = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
+        if(type==8u && hvG >= 6u){
+            // === 陨石落地爆炸: 自身即死 + 径向熔岩火星飞溅 (fwAllocChild不占配额) ===
+            float hueIn = p.typeColor.z;
+            float dHueG = (hueIn < 0.0) ? 22.0 : hueIn;      // 随机模型哨兵→默认熔岩橙红h≈22
+            float gndScatter = screenScale;
+            int nEx = 12 + int(fract(sin(float(idx)*12.9898 + time*3.71)*43758.5453)*6.0);
+            nEx = min(nEx, 16);
+            for(int m=0;m<17;m++){
+                if(m>=nEx) break;
+                uint ciG;
+                if(!fwAllocChild(ciG)) break;
+                float raG = fract(sin((float(idx)+float(m)*17.31)*91.173)*43758.5453);
+                float rbG = fract(sin((float(idx)+float(m)*29.77)*123.456)*43758.5453);
+                float rcG = fract(sin((float(idx)+float(m)*41.19)*543.21 )*876.543);
+                float angG = raG*6.2831853;
+                float elG = mix(0.30, 1.15, rbG);
+                float spdG = (80.0 + rcG*250.0) * gndScatter;
+                float lifeG = 0.32 + rbG*0.62;
+                Particle mg;
+                mg.posSize = vec4(pos.x + cos(angG)*size*0.3,
+                                  pos.y + size*0.35,
+                                  pos.z + sin(angG)*size*0.3,
+                                  (4.0 + rcG*8.0)*gndScatter);
+                mg.velLife = vec4(cos(angG)*cos(elG)*spdG,
+                                  sin(elG)*spdG,
+                                  sin(angG)*cos(elG)*spdG*0.55,
+                                  lifeG);
+                mg.rotation = vec4(0.0, 0.0, lifeG, raG*1.2);
+                mg.angVel   = vec4(0.0, seed + raG*100.0, 0.0, 0.0);
+                mg.typeColor = vec4(4.0, 42.0, floor(clamp(dHueG,0.0,360.0)) + 0.96, 0.62); // type4 Spark tex42星尘光点(与昆虫星尘同模板)
+                mg.extra = vec4(0.95, 0.0, 0.0, 0.0);           // extra.z=0 不占发射器配额
+                particles[ciG] = mg;
+            }
+            life = 0.0;          // 走统一死亡回收
+            vel = vec3(0.0);
+        } else if(type==8u && hvG <= 3u){
+            // === 雪flake柔着陆融化 (原isLight路径同款) ===
+            vel = vec3(vel.x*0.05, 0.0, vel.z*0.05);
+            pitchVel = 0.0; rollVel = 0.0; yawVel = 0.0;
+            life -= dt * 4.0;
+        } else if(type==14u || type==15u) {
             // 独立水花/水波: 保持发射 Y, 仅阻尼水平扩散 (位置模式必须生效)
             vel.y = 0.0;
             vel.xz *= max(0.0, 1.0 - 4.0*dt);
             if(type==15u) vel = vec3(0.0);
         } else if(isLight) {
-            // 轻粒子(叶/花瓣/蒲公英/雪): 柔和着陆, 不弹跳; 雪花彻底停转
+            // 轻粒子(叶/花瓣/蒲公英): 柔和着陆, 不弹跳
             vel = vec3(vel.x*0.05, 0.0, vel.z*0.05);
             pitchVel = 0.0; rollVel = 0.0; yawVel = 0.0;
-            if(type==6u) vel = vec3(0.0);
             life -= dt * 4.0; // 快速消亡
         } else {
             // 冰雹等: 优先类型 bounce, 否则全局地面 bounce
@@ -2017,7 +2330,8 @@ void main(){
         if(emModeOob==4) oob = false;
     }
     // #1696: 昆虫固定位置模式 — 同飞鸟: 圆盘可能延伸图外, 禁用屏幕bounds回收
-    if(type==16u){
+    // #1699: 鱼群固定位置(水下域)同理 — 圆盘/水域边界由游泳块钳制, 不按屏幕bounds误杀
+    if(type==16u || type==6u){
         int emIdOobI = int(p.extra.y);
         int emModeOobI = 0;
         if(emIdOobI >= 0 && emIdOobI < uEmitterWindCount)

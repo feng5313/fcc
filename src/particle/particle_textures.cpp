@@ -64,12 +64,11 @@ const VariantName g_petalNames[12] = {
     {u8"菊花","Chrysanthemum"}, {u8"风信子","Hyacinth"}, {u8"月见草","EveningPrimrose"},
     {u8"茶花","Camellia"}, {u8"梅花","PlumBlossom"}, {u8"腊梅","Wintersweet"}
 };
-const VariantName g_snowNames[10] = {
-    {u8"枝状晶","Dendrite"}, {u8"扇形板","SectorPlate"},
-    {u8"针柱晶","Needle"}, {u8"星状板","StellarPlate"},
-    {u8"卡通星","CartoonStar"}, {u8"蓬松雪","Fluffy"},
-    {u8"几何晶","Geometric"}, {u8"符文晶","RuneCrystal"},
-    {u8"螺旋冰","SpiralIce"}, {u8"棱光莲","PrismLotus"}
+// #1699任务二2: 原雪花槽位=鱼群 — 七种鱼(独特游动特征)+三种鱼群(不同群游效果)
+const VariantName g_fishNames[10] = {
+    {u8"小杂鱼","Minnow"}, {u8"锦鲤","Koi"}, {u8"鲑鱼","Salmon"},
+    {u8"鲨鱼","Shark"}, {u8"鳐鱼","Ray"}, {u8"海豚","Dolphin"}, {u8"鲸鱼","Whale"},
+    {u8"小鱼群","SmallSchool"}, {u8"大鱼群","BigSchool"}, {u8"海豚群","DolphinPod"}
 };
 const VariantName g_steamNames[10] = {
     {u8"水蒸气01","Steam01"}, {u8"水蒸气02","Steam02"},
@@ -86,10 +85,12 @@ const VariantName g_smokeNames[10] = {
     {u8"炊烟袅袅","ChimneySmoke"}, {u8"浓密黑烟","ThickBlack"},
     {u8"香炉青烟","IncenseWisp"}, {u8"蜡烛余烟","CandleWisp"}
 };
+// #1699任务二1: 雪雹陨 (原冰雹槽位: 雪flake×4 + 冰雹×2 + 陨石×4)
 const VariantName g_hailNames[10] = {
-    {u8"圆砾","Round"}, {u8"扁盘","Disk"}, {u8"六棱","Hex"},
-    {u8"菱晶","Diamond"}, {u8"粗砾","Cluster"}, {u8"细霰","Graupel"},
-    {u8"巨块","Chunk"}, {u8"纺锤","Spindle"}, {u8"切面","Facet"}, {u8"双晶","Twin"}
+    {u8"粉雪","PowderSnow"}, {u8"棱雪","FacetSnow"}, {u8"霜花","FrostBloom"},
+    {u8"幻晶雪","DreamCrystal"}, {u8"圆砾雹","RoundHail"}, {u8"辉光雹","GlowHail"},
+    {u8"陨铁","MeteoricIron"}, {u8"熔岩核","MagmaCore"},
+    {u8"暗星尘","DarkStardust"}, {u8"焰星","FlameStar"}
 };
 const VariantName g_lightningNames[10] = {
     {u8"云地直闪","CloudGround"}, {u8"分叉云地","ForkedCG"},
@@ -268,6 +269,72 @@ float getBirdEmitRate(int variantIndex) {
     // 单鸟保持类型默认 5; 鸟群(鸽群/雀群/雁阵/海鸥/火烈鸟) 默认 20
     if (variantIndex >= 5 && variantIndex <= 9) return 20.0f;
     return 5.0f;
+}
+
+// ============================================================================
+// 鱼群 per-variant 默认参数 (#1699任务二2, v2物种表)
+// 七种鱼(0-6)各有独特游动特征; 三种鱼群(7-9): 小鱼群/大鱼群/海豚群
+// ============================================================================
+float getFishSizeBase(int variantIndex) {
+    static const float k[10] = {
+        8.0f,  // 0 小杂鱼
+        16.0f, // 1 锦鲤
+        15.0f, // 2 鲑鱼
+        22.0f, // 3 鲨鱼
+        20.0f, // 4 鳐鱼
+        18.0f, // 5 海豚
+        34.0f, // 6 鲸鱼
+        6.0f,  // 7 小鱼群 (成员更小)
+        8.0f,  // 8 大鱼群
+        13.0f  // 9 海豚群
+    };
+    if (variantIndex < 0 || variantIndex > 9) return 14.0f;
+    return k[variantIndex];
+}
+
+int getFishParticleCount(int variantIndex) {
+    static const int k[10] = {
+        10,  // 0 小杂鱼
+        4,   // 1 锦鲤
+        5,   // 2 鲑鱼
+        3,   // 3 鲨鱼
+        3,   // 4 鳐鱼
+        4,   // 5 海豚
+        2,   // 6 鲸鱼
+        26,  // 7 小鱼群
+        60,  // 8 大鱼群
+        14   // 9 海豚群
+    };
+    if (variantIndex < 0 || variantIndex > 9) return 12;
+    return k[variantIndex];
+}
+
+float getFishSwimHz(int variantIndex) {
+    // 尾摆频率基线 (独特特征在CS/VS按fsv分化: 鳐=翼拍/鲸=慢滚)
+    static const float k[10] = {
+        3.0f,  // 0 小杂鱼 灵巧快摆
+        1.4f,  // 1 锦鲤 悠缓
+        2.0f,  // 2 鲑鱼 巡航
+        1.2f,  // 3 鲨鱼 沉稳
+        1.1f,  // 4 鳐鱼 翼拍(语义转翼频)
+        1.9f,  // 5 海豚
+        0.55f, // 6 鲸鱼 巨躯缓摆
+        3.2f,  // 7 小鱼群
+        2.2f,  // 8 大鱼群
+        2.4f   // 9 海豚群
+    };
+    if (variantIndex < 0 || variantIndex > 9) return 2.0f;
+    return k[variantIndex];
+}
+
+float getFishEmitRate(int variantIndex) {
+    // 单鱼低频自然出现; 鱼群高发射率快速成群
+    static const float k[10] = {
+        6.0f, 8.0f, 5.0f, 2.0f, 2.0f, 3.0f, 1.0f,
+        30.0f, 60.0f, 16.0f
+    };
+    if (variantIndex < 0 || variantIndex > 9) return 4.0f;
+    return k[variantIndex];
 }
 
 static void fillPetalParams(int i, ptex::PetalParams& pp) {
@@ -453,8 +520,8 @@ static void initSlotDims() {
     for (int i = 0; i < TEX_SNOW_COUNT; i++) s_slotDims[TEX_SNOW_BASE + i] = {64, 64};
     // 雨滴: 各只用1个纹理 (风主指示), 128x128
     s_slotDims[TEX_RAIN_BASE + 0] = {128, 128};
-    // 冰雹: 各只用1个纹理 (风主指示), 128x128
-    s_slotDims[TEX_HAIL_BASE + 0] = {128, 128};
+    // 冰雹→雪雹陨 (#1699任务二1): 10变体贴图槽位, 128x128 (雪flake/冰雹/陨石全覆盖)
+    for (int i = 0; i < 10; i++) s_slotDims[TEX_HAIL_BASE + i] = {128, 128};
     // 闪电: 实时生成, 从atlas删除 (风主指示)
     // for LIGHT: 0x0 → 从atlas移除
     // 火焰: 128x128 (所有纹理≤128, 风主指示)
@@ -593,15 +660,14 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         out = ptex::generateBirdWingVariant(slot - TEX_FLY_BASE, baseSeed);
         return;
     }
-    // === 10种雪花 (63-72) ===
-    if (slot >= TEX_SNOW_BASE && slot < TEX_SNOW_BASE + 10) { out = ptex::generateSnowflakeVariant(slot-TEX_SNOW_BASE, baseSeed); return; }
+    // === 雪花槽位→鱼群皮肤 (#1699任务二2): 10种鱼 (体色渐变+鳞片+条纹/斑块) ===
+    if (slot >= TEX_SNOW_BASE && slot < TEX_SNOW_BASE + 10) { out = ptex::generateFishSkinVariant(slot-TEX_SNOW_BASE, baseSeed); return; }
     // === 10种雨滴 (73-82) ===
     // === 雨滴: 只用1个纹理 (风主指示) ===
     if (slot == TEX_RAIN_BASE + 0) { out = ptex::generateRainVariant(0, baseSeed); return; }
     if (slot > TEX_RAIN_BASE && slot < TEX_RAIN_BASE + 10) { return; }
-    // === 冰雹: 只用1个纹理 (风主指示) ===
-    if (slot == TEX_HAIL_BASE + 0) { out = ptex::generateHailVariant(0, baseSeed); return; }
-    if (slot > TEX_HAIL_BASE && slot < TEX_HAIL_BASE + 10) { return; }
+    // === 雪雹陨 (#1699任务二1): 冰雹槽位10变体 (雪flake/冰雹/陨石) ===
+    if (slot >= TEX_HAIL_BASE && slot < TEX_HAIL_BASE + 10) { out = ptex::generateSnowBoltVariant(slot-TEX_HAIL_BASE, baseSeed); return; }
     // 闪电: 实时生成, 不放入atlas (风主指示)
     if (slot >= TEX_LIGHT_BASE && slot < TEX_LIGHT_BASE + 10) { return; }
     // === 10种火焰 (103-112) ===
@@ -927,15 +993,15 @@ void ParticleTextureManager::generateAll() {
     // === 飞鸟: 10种翅膀贴图 (#1679 原萤火虫槽位) ===
     for(int i=0;i<TEX_FLY_COUNT;i++) textures[TEX_FLY_BASE+i]=ptex::generateBirdWingVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: bird wings done\n"); fflush(stderr);
-    // === 10种雪花 (TEX_SNOW_BASE) ===
-    for(int i=0;i<10;i++) textures[TEX_SNOW_BASE+i]=ptex::generateSnowflakeVariant(i,baseSeed);
-    dbgPrint("[ptex] generateAll: snow done\n"); fflush(stderr);
+    // === 雪花槽位→鱼群皮肤 (#1699任务二2) ===
+    for(int i=0;i<10;i++) textures[TEX_SNOW_BASE+i]=ptex::generateFishSkinVariant(i,baseSeed);
+    dbgPrint("[ptex] generateAll: fish skin done\n"); fflush(stderr);
     // === 雨滴: 只用1个纹理 (风主指示) ===
     textures[TEX_RAIN_BASE]=ptex::generateRainVariant(0,baseSeed);
     dbgPrint("[ptex] generateAll: rain done\n"); fflush(stderr);
-    // === 冰雹: 只用1个纹理 (风主指示) ===
-    textures[TEX_HAIL_BASE]=ptex::generateHailVariant(0,baseSeed);
-    dbgPrint("[ptex] generateAll: hail done\n"); fflush(stderr);
+    // === 雪雹陨 (#1699任务二1): 冰雹槽位10变体 ===
+    for(int i=0;i<10;i++) textures[TEX_HAIL_BASE+i]=ptex::generateSnowBoltVariant(i,baseSeed);
+    dbgPrint("[ptex] generateAll: snowbolt done\n"); fflush(stderr);
     // 闪电: 实时生成, 不进atlas (与 computeLayout 0x0 一致, 且单槽≤128)
     // === 10种火焰 (TEX_FIRE_BASE) ===
     for(int i=0;i<10;i++){ ptex::FireParams fp; fp.width=128; fp.height=128; fp.seed=baseSeed+i*11; fp.intensity=0.85f+i*0.03f; fp.turbulenceScale=3.0f+i*0.3f; textures[TEX_FIRE_BASE+i]=ptex::generateFire(fp); }
@@ -1083,7 +1149,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 18; // v18: 鸟翅贴图铺满槽位最宽处, 不再二次缩弦
+static const uint32_t CACHE_VERSION = 19; // v19: #1699 雪雹陨10槽(82-91)+雪花槽→鱼群皮肤 (老cache强制重建)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

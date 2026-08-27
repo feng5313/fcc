@@ -403,7 +403,10 @@ struct ParticleSystem::GPUResources {
     GLuint meshIndexSSBO = 0;   // binding=6: mesh pass 活粒子索引 (t0,1,2,3,8,11,12,16)
     GLuint bbIndexSSBO = 0;     // binding=8: billboard pass 活粒子索引 (t4,5,6,9,10,13)
     GLuint hailIndexSSBO = 0;   // binding=9: v58 冰雹专属索引 (排序后meshIdx顺序≠分类顺序)
-    GLuint counterAliveSSBO = 0; // binding=7: [meshAlive, bbAlive, hailAlive] (帧首回读)
+    // #1699: 鱼群(t6)专属索引 — 同冰雹理由: meshIdx共享链(bitonic sort/sentinel)对新类型顺序不稳定,
+    // 特写/正式场景下偶发整鱼不可见; 独立列表绕开共享排序链, compact直写→直绘
+    GLuint fishIndexSSBO = 0;   // binding=10
+    GLuint counterAliveSSBO = 0; // binding=7: [meshAlive, bbAlive, hailAlive, fishAlive] (帧首回读)
     // #1683: 2Hz统计回读异步中转 — GPU端copy入此buffer(命令流异步),
     // CPU读上一次拷贝(零等待), 消除直接回读counterSSBO的GPU排空阻塞(500ms尖峰)
     GLuint counterReadSSBO = 0;
@@ -513,7 +516,13 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     glBufferData(GL_SHADER_STORAGE_BUFFER, (size_t)maxParticles * sizeof(uint32_t),
                  nullptr, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-    // 分类活数计数SSBO (binding=7): [meshAlive, bbAlive, hailAlive], render()帧首回读
+    // #1699: 鱼群(t6)专属索引列表 (binding=10)
+    glGenBuffers(1, &gpu_->fishIndexSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->fishIndexSSBO);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (size_t)maxParticles * sizeof(uint32_t),
+                 nullptr, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    // 分类活数计数SSBO (binding=7): [meshAlive, bbAlive, hailAlive, fishAlive], render()帧首回读
     glGenBuffers(1, &gpu_->counterAliveSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterAliveSSBO);
     uint32_t initAlive[16] = {}; // 全零
@@ -658,6 +667,9 @@ void ParticleSystem::setMeshData(const ParticleMesh* meshes, int count) {
     // 昆虫type=16: .z = 每variant展开顶点数 (meshVerts按indices展开, 必须用indices数而非顶点数!)
     info[5*4+2]  = meshCounts_[5] / 10;  // 飞鸟: 10种独立mesh
     info[16*4+2] = meshCounts_[16] / 10;
+    // #1699: 雪雹陨(t8)/鱼群(t6) 同构十变体合并mesh
+    info[8*4+2]  = meshCounts_[8] / 10;
+    info[6*4+2]  = meshCounts_[6] / 10;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, meshInfoSSBO_);
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(info), info, GL_STATIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
@@ -769,6 +781,7 @@ void ParticleSystem::killAllParticles() {
     lastMeshAlive_ = 0;
     lastBbAlive_ = 0;
     lastHailAlive_ = 0;
+    lastFishAlive_ = 0;
 }
 
 int ParticleSystem::recommendedCapacity() const {
@@ -955,7 +968,8 @@ static float s_fwMaxSize = 160.0f; // 弹体数会话上限; 勿从过低起步�
         g.velParams[3] = em.vfxA;
 
         g.extraParams[0] = (em.type == ParticleType::Bird ||
-                            em.type == ParticleType::Insect)
+                            em.type == ParticleType::Insect ||
+                            em.type == ParticleType::Snow)
                                ? (float)em.emitPositionMode
                                : tp.rotationSpeed;
         g.extraParams[1] = tp.windFactor;
@@ -1039,7 +1053,9 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         // #7949: 一次性平移增量 (十字星拖动/位置滑条变化) — GPU应用后CPU清零
         g.emitShift[0] = em.shiftX;
         g.emitShift[1] = em.shiftY;
-        g.emitShift[2] = 0.0f;
+        // #1699 鱼群: emitShift.z 复用 = 水波透视强度(vfxE, 上小下大/水下扭曲幅度)
+        // (zw永久空闲: GPU仅消费xy后CPU清零xy; 固定位置发射器VS读取此值做透视缩放)
+        g.emitShift[2] = (em.type == ParticleType::Snow) ? std::clamp(em.vfxE, 0.0f, 1.5f) : 0.0f;
         g.emitShift[3] = 0.0f;
         em.shiftX = 0.0f; // 本帧已打包进GPU数据, 立即清零防下帧重复平移
         em.shiftY = 0.0f;
@@ -2278,6 +2294,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, gpu_->counterAliveSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, gpu_->hailIndexSSBO);
+        myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, gpu_->fishIndexSSBO); // #1699 鱼群专属列表
         GLint crLoc = myGetUniformLocation(gpu_->compactProgram, "uScanRange");
         if (crLoc >= 0) myUniform1i(crLoc, renderInstanceCount_);
         int compactGroups = (renderInstanceCount_ + 63) / 64;
@@ -2286,7 +2303,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         glUseProgram(0);
 
         // C) 回读本帧真实分类活数 → last*_ (=本帧count)，供fill/padded/draw同帧一致使用
-        uint32_t curAlive[3] = {};
+        uint32_t curAlive[4] = {};
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterAliveSSBO);
         if (myGetBufferSubData)
             myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(curAlive), curAlive);
@@ -2294,6 +2311,7 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         lastMeshAlive_ = (curAlive[0] <= (uint32_t)maxParticles_) ? (int)curAlive[0] : 0;
         lastBbAlive_   = (curAlive[1] <= (uint32_t)maxParticles_) ? (int)curAlive[1] : 0;
         lastHailAlive_ = (curAlive[2] <= (uint32_t)maxParticles_) ? (int)curAlive[2] : 0;
+        lastFishAlive_ = (curAlive[3] <= (uint32_t)maxParticles_) ? (int)curAlive[3] : 0;
         // #1683临时诊断: 每60帧打印活数趋势 (env FCC_PARTDBG=1启用)
         static int s_partDbgAge = 0; static bool s_partDbgInit = false; static bool s_partDbgOn = false;
         if (!s_partDbgInit) { s_partDbgInit = true; const char* e = getenv("FCC_PARTDBG"); s_partDbgOn = (e && e[0] == '1'); }
@@ -2545,10 +2563,26 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
             loc = myGetUniformLocation(meshProgram_, "uCurrentType");
             myUniform1i(loc, 8);
             // GPU-driven: 冰雹写深度实例数=lastHailAlive_ (compact分类索引+VS cull)
-            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[8], lastHailAlive_);
+        // Pass 1a0 绘制范围: 冰雹深度pass用专用列表, draw范围=单变体展开顶点数
+        // (#1699 t8=十变体合并mesh; VS按texIdxF-82偏移+nv裁剪)
+            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[8] / 10, lastHailAlive_);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
         }
         if (myDepthMask) myDepthMask(GL_FALSE);
+// Pass 1a00: #1699 鱼群(t6)专属通道 — 复刻冰雹机制: meshIdx共享链(sort/sentinel)对新类型
+// 在部分帧序下不稳定导致整鱼不可见; fishIdx由compact直写不受sort影响, 直绘最稳。
+        if (meshCounts_[6] > 0 && (mask & (1u << 6)) != 0) {
+            // 临时把鱼群专属列表fishIdx(binding=10)绑到binding=6供VS读取, 画完恢复
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->fishIndexSSBO);
+            loc = myGetUniformLocation(meshProgram_, "uCurrentType");
+            myUniform1i(loc, 6);
+            myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            if (myDepthMask) myDepthMask(GL_TRUE);
+            // 绘制范围=单变体展开顶点数 (VS按texIdxF-62偏移+nv裁剪)
+            myDrawArraysInstanced(GL_TRIANGLES, 0, meshCounts_[6] / 10, lastFishAlive_);
+            if (myDepthMask) myDepthMask(GL_FALSE);
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
+        }
         // Pass 1a: 单draw-call渲染所有mesh类型 (shader中按粒子type自动选择mesh范围)
         // 合并前: 每种type一个draw call (最多9个), 合并后: 1个 draw call
         myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -2557,14 +2591,16 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         if (myDepthMask) myDepthMask(GL_FALSE);
         glDisable(GL_DEPTH_TEST);
         {
-            // 计算Pass 1a需要渲染的最大顶点数 (昆虫单变体最大)
+            // 计算Pass 1a需要渲染的最大顶点数 (合并变体type取单variant数)
             int maxDraw = 0;
             for (int t = 0; t < (int)ParticleType::Count; t++) {
                 if (meshCounts_[t] <= 0) continue;
-                if (t == 6 || t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
+                // #1699: t6鱼群改走mesh pass, 从排他列表移除 (t8仍由深度pass专属绘制)
+                if (t == 8 || t == 9 || t == 10 || t == 13 || t == 14 || t == 15) continue;
                 if ((mask & (1u << t)) == 0) continue;
                 int dc = meshCounts_[t];
-        if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird)
+        if (t == (int)ParticleType::Insect || t == (int)ParticleType::Bird
+         || t == (int)ParticleType::Snow || t == (int)ParticleType::Hail)
                     dc = meshCounts_[t] / 10;
                 if (dc > maxDraw) maxDraw = dc;
             }
@@ -2591,8 +2627,8 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         myBindVertexArray(0);
     }
 
-    // ===== Pass 2: Billboard (Snow/Spark/Lightning/Fire/Firework; #1679: 飞鸟t5已移mesh pass) =====
-    const uint32_t bbMask = (1u << 4) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 13);
+    // ===== Pass 2: Billboard (Spark/Lightning/Fire/Firework; #1679飞鸟/#1699鱼群已移mesh pass) =====
+    const uint32_t bbMask = (1u << 4) | (1u << 9) | (1u << 10) | (1u << 13);
     // 昆虫(type=16)的星尘粒子是type=4 Spark，由compute shader动态生成
     // 当有昆虫emitter时，即使没有独立的Spark emitter，也需要渲染Pass 2的Spark粒子
     // #1679: 飞鸟(type=5)同理走mesh pass, 不触发bbPass (除非并存火星/雪花等)
@@ -2748,9 +2784,9 @@ int vi = texIdx; // 0-9 对应10种树叶
         case 3: shapeParam = 1.0f; break;  // Paper
         case 4: shapeParam = 0.0f; break;  // Spark (萤火虫发光小光点已并入火星 #1679)
         case 5: shapeParam = (float)std::max(0, std::min(9, texIdx - 52)); break; // Bird: variant 0~9 (#1679)
-        case 6: shapeParam = 0.9f; break;  // Snow billboard (flat aero)
+        case 6: shapeParam = (float)std::max(0, std::min(9, texIdx - 62)); break; // Fish: variant 0~9 (#1699)
         case 7: shapeParam = 0.0f; break;  // Rain
-        case 8: shapeParam = 0.2f; break;  // Hail
+        case 8: shapeParam = 0.2f; break;  // SnowBolt (#1699 squash语义, 变体走texIdxF-82)
         case 9: shapeParam = 0.0f; break;  // Lightning
         case 10: shapeParam = 0.85f; break; // Fire mature
         case 11: shapeParam = 0.7f; break; // Steam billow
@@ -3142,6 +3178,7 @@ int ParticleSystem::readFirstAliveParticle(float out[24], int maxSearch) const {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     return foundIdx;
 }
+
 
 int ParticleSystem::getParticleSizeStats(float& outMin, float& outMax, float& outAvg) const {
     outMin = 1e9f; outMax = 0; outAvg = 0;
