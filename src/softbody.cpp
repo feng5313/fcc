@@ -948,16 +948,11 @@ void SoftBodyDeformer::rebuild(int div) {
       curveHitCount++;
     }
     if (curveHitCount > 0) {
-      // 挂坠曲线: 边缘不绑定, 所有粒子自由 (applyPendantPhysics 会覆盖质量)
-      int bestCi = attr.bestCurve[idx];
-      bool isPendant =
-          (bestCi >= 0 && bestCi < (int)curves.size() &&
-           curves[bestCi].isPendant);
       p.boundaryFade = fadeSum / curveHitCount;
       // 物理边界条件: 边缘粒子(bf低)固定(invMass=0)
       // 形成四面均匀的边界框架，中心粒子在重力下弯曲变形
       float edgeThreshold = 0.05f;
-      if (!isPendant && p.boundaryFade < edgeThreshold) {
+      if (p.boundaryFade < edgeThreshold) {
         p.invMass = 0.0f; // 固定: 边缘框架不动
       } else {
         p.invMass = 1.0f;
@@ -1153,7 +1148,6 @@ void SoftBodyDeformer::rebuild(int div) {
   pinBindRegions(&freeCount);
   computeDomeZ();
   bakeParticlePhysics();
-  applyPendantPhysics();
   buildConstraintColors();
   computeRenderVertices();
   dbgPrint("[布料] rebuild: pdiv=%d(渲染=%d), 质点=%zu(自由=%d), 约束=%zu, "
@@ -1252,11 +1246,8 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
           return true;
         return particles[nj * pdiv + ni].curveIdx < 0;
       };
-      // 挂坠曲线: 边缘不绑定, 跳过边缘检测
-      bool isPendantCurve =
-          (p.curveIdx >= 0 && p.curveIdx < (int)curves.size() &&
-           curves[p.curveIdx].isPendant);
-      bool isCurveEdge = (curveHitCount > 0 && !isPendantCurve &&
+      // 曲线边缘检测 (挂饰 #1697 已移出软体, 不再有挂坠特例)
+      bool isCurveEdge = (curveHitCount > 0 &&
                           (checkNbEdge(pi - 1, pj) || checkNbEdge(pi + 1, pj) ||
                            checkNbEdge(pi, pj - 1) || checkNbEdge(pi, pj + 1)));
 
@@ -1521,7 +1512,6 @@ void SoftBodyDeformer::rebuildHybrid(int div) {
   pinBindRegions(&freeCount);
   computeDomeZ();
   bakeParticlePhysics();
-  applyPendantPhysics();
   buildConstraintColors();
   computeRenderVertices();
   dbgPrint("[混合] rebuildHybrid: physDiv=%d, 质点=%zu(自由=%d), 约束=%zu, "
@@ -1752,15 +1742,6 @@ void SoftBodyDeformer::bakeParticlePhysics() {
         std::max(cMass * fabsf(g_config.sbMass), g_config.sbMinMass) / gridCells;
     float cKEff = cp.springK * sr2 * cp.stiffness;
     float cOmega = sqrtf(std::max(cKEff / cPerMass, 0.0f));
-    // 挂坠(springK=0→cOmega=0): 用钟摆参考频率 ω=sqrt(g/L)
-    // L≈线框高度(物理米), 使阻尼率有物理意义而非0(0=永不衰减)
-    if (curves[ci].isPendant && cOmega < 1e-6f) {
-      float pendantLen =
-          (curves[ci].bbMax.y - curves[ci].bbMin.y) * g_config.sbScale * 2.0f;
-      pendantLen = std::max(pendantLen, 0.01f);
-      float gAbs = fabsf(g_config.sbGravity * g_config.gravityFactor);
-      cOmega = sqrtf(std::max(gAbs / pendantLen, 0.0f));
-    }
     float cZeta = std::clamp(cp.damping * g_config.forceFactor, 0.0f, 1.0f);
     float cMassSign = (g_config.sbMass * cp.massMult >= 0.0f) ? 1.0f : -1.0f;
     p.physSpringK = cKEff;
@@ -1769,110 +1750,6 @@ void SoftBodyDeformer::bakeParticlePhysics() {
     p.physActive = 1.0f;
   }
 }
-
-// ============================================================================
-// applyPendantPhysics — 挂坠特殊物理: 质量集中于底部10%, 所有粒子自由变形
-//
-// 物理模型:
-//   挂坠 = 钟摆系统 (轻杆/链 + 重底部)
-//   底部10%粒子: 集中挂坠总质量 → 重力下产生钟摆力矩
-//   顶部90%粒子: 极低质量(均匀分布的1%) → 近乎无惯性, 被PBD约束带动
-//   → PBD约束维持形状: 重底部拉动轻顶部 → 自然摆动
-//
-// 所有挂坠粒子:
-//   boundaryFade = 1.0  (完全跟随物理位移, 无边缘钉死)
-//   domeZ = 0           (无穹顶效果)
-// ============================================================================
-void SoftBodyDeformer::applyPendantPhysics() {
-  if (curves.empty() || activeIndices.empty())
-    return;
-
-  bool hasPendant = false;
-  for (const auto &c : curves)
-    if (c.isPendant) { hasPendant = true; break; }
-  if (!hasPendant)
-    return;
-
-  // 曲线bit位置: hybrid模式bitShift=1 (bit0=全图布料)
-  int bitShift = hybridMode ? 1 : 0;
-
-  for (size_t ci = 0; ci < curves.size(); ci++) {
-    if (!curves[ci].isPendant)
-      continue;
-    int curveBit = (int)ci + bitShift;
-
-    // 收集此挂坠曲线的所有粒子
-    std::vector<int> pendantIdx;
-    pendantIdx.reserve(128);
-    for (int idx : activeIndices) {
-      if (particles[idx].curveMask.test(curveBit))
-        pendantIdx.push_back(idx);
-    }
-    if (pendantIdx.empty())
-      continue;
-
-    // 确定底部: NDC y增大=向下 (y=-1顶部, y=+1底部)
-    float maxY = -1e9f, minY = 1e9f;
-    for (int idx : pendantIdx) {
-      float y = particles[idx].ndcY;
-      maxY = std::max(maxY, y);
-      minY = std::min(minY, y);
-    }
-    float yRange = maxY - minY;
-    if (yRange < 1e-6f)
-      continue; // 过于扁平, 跳过
-
-    // 底部10%阈值: Y值最高的10%范围
-    float bottomThresh = minY + yRange * 0.9f;
-
-    std::vector<int> bottomIdx, topIdx;
-    for (int idx : pendantIdx) {
-      if (particles[idx].ndcY >= bottomThresh)
-        bottomIdx.push_back(idx);
-      else
-        topIdx.push_back(idx);
-    }
-
-    // 兜底: 阈值法未分到任何底部粒子时, 按数量排序取最低10%
-    if (bottomIdx.empty()) {
-      std::sort(pendantIdx.begin(), pendantIdx.end(),
-                [&](int a, int b) {
-                  return particles[a].ndcY > particles[b].ndcY;
-                });
-      int nBottom = std::max(1, (int)(pendantIdx.size() * 0.1f));
-      bottomIdx.assign(pendantIdx.begin(), pendantIdx.begin() + nBottom);
-      topIdx.assign(pendantIdx.begin() + nBottom, pendantIdx.end());
-    }
-
-    // 质量分配: 集中于底部
-    float massMult = curves[ci].physics.massMult;
-    float totalMass = std::max(
-        fabsf(massMult) * fabsf(g_config.sbMass), g_config.sbMinMass);
-
-    // 底部: 总质量均分到底部粒子
-    float bottomMass = totalMass / (float)bottomIdx.size();
-    // 顶部: 均匀分布质量的1% (极轻但非零, 避免invMass=∞数值爆炸)
-    float uniformMass = totalMass / (float)pendantIdx.size();
-    float topMass = std::max(uniformMass * 0.01f, 1e-8f);
-
-    for (int idx : bottomIdx) {
-      particles[idx].invMass = 1.0f / bottomMass;
-      particles[idx].boundaryFade = 1.0f;
-      particles[idx].domeZ = 0.0f;
-    }
-    for (int idx : topIdx) {
-      particles[idx].invMass = 1.0f / topMass;
-      particles[idx].boundaryFade = 1.0f;
-      particles[idx].domeZ = 0.0f;
-    }
-
-    dbgPrint("[挂坠] 曲线#%zu: 总粒子=%zu 底部=%zu 顶部=%zu "
-             "bottomMass=%.2fkg topMass=%.4fkg yRange=%.3f\n",
-             ci, pendantIdx.size(), bottomIdx.size(), topIdx.size(),
-             bottomMass, topMass, yRange);
-  }
-}
-
 
 // ============================================================================
 // buildConstraintColors — 贪心图着色, 同色约束不共享粒子 → 可并行
@@ -1972,15 +1849,6 @@ void SoftBodyDeformer::buildConstraintColors() {
 static SoftBodyCurve makeSoftBodyCurveFromBezier(const BezierCurve &c) {
   SoftBodyCurve sc;
   sc.physics = c.physics;
-  sc.isPendant = curveIsPendant(c);
-  // 挂坠默认物理: 弹簧刚度=0 (自由摆动), 阻尼=10, PBD刚度保持正常
-  if (sc.isPendant && !sc.physics.active) {
-    sc.physics.active = true;
-    sc.physics.springK = 0.0f;
-    sc.physics.damping = 10.0f;
-    sc.physics.stiffness = 0.66f;
-    sc.physics.massMult = 1.0f;
-  }
   sc.densePath = sampleClosedCurve(c.anchors, 16, c.isRect);
   sc.bbMin = ImVec2(1e9f, 1e9f);
   sc.bbMax = ImVec2(-1e9f, -1e9f);

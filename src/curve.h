@@ -71,15 +71,10 @@ inline BezierCurve makeRectCurve(std::vector<ImVec2> rectAnchors) {
   return c;
 }
 
-/// 「布料」和「挂坠」属性线框参与柔体/布料物理
+/// 「布料」属性线框参与柔体/布料物理
+/// (挂饰 #1697 不再作为特殊布料, 改为 GPU Pixel Shader 摆动 — 见 dx11_ornament)
 inline bool curveParticipatesInSoftbody(const BezierCurve &c) {
-  return c.objectKind == ObjectKind::Cloth ||
-         c.objectKind == ObjectKind::Ornament;
-}
-
-/// 「挂坠」属性线框: 特殊柔体 (质量集中底部、无弹簧、边缘不绑定)
-inline bool curveIsPendant(const BezierCurve &c) {
-  return c.objectKind == ObjectKind::Ornament;
+  return c.objectKind == ObjectKind::Cloth;
 }
 
 /// 「人脸/静物」线框: 区域内刚性跟随全图布料(整体位移、内部不变形), 不参与柔体

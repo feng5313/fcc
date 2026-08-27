@@ -5624,6 +5624,8 @@ int main(int argc, char **argv) {
       // #1694 树林/草地 随风摆动 (纯GPU后处理, 在水波之后/粒子之前)
       // 风源合成 (#8007): 仅 微风 + 声浪 — 不存在全局风力/风向/风湍流数据,
       // 粒子面板风是 per-slot 的(属粒子特效), 不作为摆动风源
+      const bool ornRun = contentReady && s_partFinishStage >= 4 &&
+                          !editor::isEditorActive() && dx11orn::shouldRun();
       if (contentReady && s_partFinishStage >= 4 && !editor::isEditorActive() &&
           dx11sway::shouldRun()) {
         dx11sway::Params sp;
@@ -5683,78 +5685,76 @@ int main(int argc, char **argv) {
           sp.gustAmp = 1.5f * gustNorm;
         }
         dx11sway::frame(sp);
-
-        // #1697 挂饰 GPU 摆动 (sway 之后/粒子之前)
-        // 力源合成 (风主#8029): 微风 + 声浪 + 图片拖动惯性(柔体imageVel同源) —
-        // 拖动时不依赖 sway 开关, 独立重算三源合力。
-        if (dx11orn::shouldRun()) {
-          dx11orn::Params op;
+      }
+      // #1697 挂饰 GPU 摆动 — 独立于 sway (树林/草地与挂饰可不同时存在):
+      // 力源合成 (风主#8029): 微风 + 声浪 + 图片拖动惯性(柔体imageVel同源)
+      if (ornRun) {
+        dx11orn::Params op;
+        {
+          float wx = 0.0f, wy = 0.0f;   // 合成力矢量 (图片UV空间: +u=右, +v=下)
+          bool hasF = false;
+          float gustNorm = 0.0f;
+          float effTurb = 0.0f;
           {
-            float wx = 0.0f, wy = 0.0f;   // 合成力矢量 (图片UV空间: +u=右, +v=下)
-            bool hasF = false;
-            float gustNorm = 0.0f;
-            float effTurb = 0.0f;
-            {
-              // 1) 微风 (同 sway 合成口径)
-              float bx = getBreezeForceX(), by = getBreezeForceY();
-              float bMag = sqrtf(bx * bx + by * by);
-              float bMax = g_config.windForceMax * g_config.forceFactor;
-              float bNorm = (bMax > 1e-9f)
-                                ? (std::min)(bMag / bMax, 1.0f)
-                                : (bMag > 1e-7f ? 1.0f : 0.0f);
-              if (bNorm > 1e-4f && bMag > 1e-7f) {
-                wx += (bx / bMag) * bNorm * 6.0f;    // 微风满档 ≈ 6m/s 等效
-                wy += (by / bMag) * bNorm * 6.0f;
-                hasF = true;
-              }
-              effTurb = (std::max)(effTurb, 0.35f * bNorm);
-              // 2) 声浪 (direct+cloth) → 主风+阵风
-              float ax = getDirectWindForceX() + getClothWindForceX();
-              float ay = getDirectWindForceY() + getClothWindForceY();
-              float aMag = sqrtf(ax * ax + ay * ay);
-              float aNorm = tanhf(aMag * 2.5f);
-              if (aMag > 1e-7f) {
-                wx += (ax / aMag) * aNorm * 10.0f;   // 声浪满档 ≈ 10m/s 等效
-                wy += (ay / aMag) * aNorm * 10.0f;
-                hasF = true;
-              }
-              gustNorm = aNorm;
-              effTurb = (std::max)(effTurb, 0.5f * aNorm);
-              // 3) #8029 图片拖动惯性 (柔体 imageVel 同源):
-              //    拖动图片 → 惯性反向甩动挂饰 (拖右→挂饰向左甩), 幅度与柔体一致感
-              float ivx = getSoftBodyImageVelX();
-              float ivy = getSoftBodyImageVelY();
-              float ivMag = sqrtf(ivx * ivx + ivy * ivy);
-              if (ivMag > 1e-3f) {
-                // 归一: |vel|~1 轻拖 ~10 重拖; tanh 饱和防爆炸
-                float iNorm = tanhf(ivMag * 0.45f);
-                wx -= (ivx / ivMag) * iNorm * 12.0f;   // 反向=惯性甩动
-                wy -= (ivy / ivMag) * iNorm * 12.0f;
-                hasF = true;
-                gustNorm = (std::max)(gustNorm, iNorm);  // 猛甩→阵风颤动增强
-                effTurb = (std::max)(effTurb, 0.6f * iNorm);
-              }
+            // 1) 微风
+            float bx = getBreezeForceX(), by = getBreezeForceY();
+            float bMag = sqrtf(bx * bx + by * by);
+            float bMax = g_config.windForceMax * g_config.forceFactor;
+            float bNorm = (bMax > 1e-9f)
+                              ? (std::min)(bMag / bMax, 1.0f)
+                              : (bMag > 1e-7f ? 1.0f : 0.0f);
+            if (bNorm > 1e-4f && bMag > 1e-7f) {
+              wx += (bx / bMag) * bNorm * 6.0f;    // 微风满档 ≈ 6m/s 等效
+              wy += (by / bMag) * bNorm * 6.0f;
+              hasF = true;
             }
-            if (hasF) {
-              float flen = sqrtf(wx * wx + wy * wy);
-              if (flen > 1e-6f) {
-                op.windDirX = wx / flen;
-                op.windDirY = wy / flen;
-                op.windAmp = tanhf(0.25f * flen);   // 0~1 力度归一
-              }
-            } else {
-              // #1697 v2 常在化(同 sway v5 逻辑): 无外力时基础呼吸摆动,
-              // 悬挂物静止完全不动观感"死挂"; 有力按实际力增强.
-              op.windDirX = 0.0f;    // 默认风向向上(底部固定摆)
-              op.windDirY = -1.0f;
-              op.windAmp = 0.30f;
+            effTurb = (std::max)(effTurb, 0.35f * bNorm);
+            // 2) 声浪 (direct+cloth) → 主风+阵风
+            float ax = getDirectWindForceX() + getClothWindForceX();
+            float ay = getDirectWindForceY() + getClothWindForceY();
+            float aMag = sqrtf(ax * ax + ay * ay);
+            float aNorm = tanhf(aMag * 2.5f);
+            if (aMag > 1e-7f) {
+              wx += (ax / aMag) * aNorm * 10.0f;   // 声浪满档 ≈ 10m/s 等效
+              wy += (ay / aMag) * aNorm * 10.0f;
+              hasF = true;
             }
-            if (effTurb > 2.0f) effTurb = 2.0f;
-            op.windTurb = effTurb;
-            op.gustAmp = 1.5f * gustNorm;
+            gustNorm = aNorm;
+            effTurb = (std::max)(effTurb, 0.5f * aNorm);
+            // 3) #8029 图片拖动惯性 (柔体 imageVel 同源):
+            //    拖动图片 → 惯性反向甩动挂饰 (拖右→挂饰向左甩), 幅度与柔体一致感
+            float ivx = getSoftBodyImageVelX();
+            float ivy = getSoftBodyImageVelY();
+            float ivMag = sqrtf(ivx * ivx + ivy * ivy);
+            if (ivMag > 1e-3f) {
+              // 归一: |vel|~1 轻拖 ~10 重拖; tanh 饱和防爆炸
+              float iNorm = tanhf(ivMag * 0.45f);
+              wx -= (ivx / ivMag) * iNorm * 12.0f;   // 反向=惯性甩动
+              wy -= (ivy / ivMag) * iNorm * 12.0f;
+              hasF = true;
+              gustNorm = (std::max)(gustNorm, iNorm);  // 猛甩→阵风颤动增强
+              effTurb = (std::max)(effTurb, 0.6f * iNorm);
+            }
           }
-          dx11orn::frame(op);
+          if (hasF) {
+            float flen = sqrtf(wx * wx + wy * wy);
+            if (flen > 1e-6f) {
+              op.windDirX = wx / flen;
+              op.windDirY = wy / flen;
+              op.windAmp = tanhf(0.25f * flen);   // 0~1 力度归一
+            }
+          } else {
+            // #1697 v2 常在化(同 sway v5 逻辑): 无外力时基础呼吸摆动,
+            // 悬挂物静止完全不动观感"死挂"; 有力按实际力增强.
+            op.windDirX = 0.0f;    // 默认风向向上(底部固定摆)
+            op.windDirY = -1.0f;
+            op.windAmp = 0.30f;
+          }
+          if (effTurb > 2.0f) effTurb = 2.0f;
+          op.windTurb = effTurb;
+          op.gustAmp = 1.5f * gustNorm;
         }
+        dx11orn::frame(op);
       }
       tMesh = platformGetTime() - t3DStart;
 

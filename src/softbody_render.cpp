@@ -1028,10 +1028,21 @@ void updateSoftBody(float dt) {
   }
   // #1694: 树林/草地摆动也是微风消费者 (dx11sway 采样 getBreezeForce)
   bool windHasSway = hasWindSwayCurves();
+  // #1697: 挂饰 GPU 摆动同为微风消费者 (dx11orn 采样 getBreezeForce)
+  bool windHasOrn = false;
+  {
+    const auto &ocs = g_overlay.currentCurves();
+    for (const auto &c : ocs) {
+      if (c.objectKind == ObjectKind::Ornament && c.anchors.size() >= 3) {
+        windHasOrn = true;
+        break;
+      }
+    }
+  }
 
   if (s_windRuntimeEnabled &&
-      (windHasCurves || windHasParticles || windHasSway) &&
-      (g_softbody.active || windHasParticles || windHasSway)) {
+      (windHasCurves || windHasParticles || windHasSway || windHasOrn) &&
+      (g_softbody.active || windHasParticles || windHasSway || windHasOrn)) {
     double curTimeWind = platformGetTime();
     if (curTimeWind >= s_windNextTime && curTimeWind >= s_windEndTime) {
       float magnitude = (g_config.windForceMin +
@@ -1599,6 +1610,10 @@ float getClothWindForceY() { return s_clothWindForceY; }
 bool isBreezeActive() { return s_windRuntimeEnabled && (s_breezeForceX != 0.0f || s_breezeForceY != 0.0f); }
 float getBreezeForceX() { return s_breezeForceX; }
 float getBreezeForceY() { return s_breezeForceY; }
+
+// #1697: 图片平滑拖动速度 (挂饰GPU摆动惯性源, 与柔体 imageVel 同源)
+float getSoftBodyImageVelX() { return s_smoothVelX; }
+float getSoftBodyImageVelY() { return s_smoothVelY; }
 
 float getBreezeEmitMult() {
   float fx = s_breezeForceX;

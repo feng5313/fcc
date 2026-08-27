@@ -149,6 +149,11 @@ float getBreezeForceY();
 /// 微风力度 → 粒子数量/发射率倍率 (1=无风, 峰值力度 → 16)
 float getBreezeEmitMult();
 
+/// #1697: 当前图片平滑拖动速度 (柔体惯性同源, imageVel 空间; 供挂饰GPU摆动用)
+/// 拖动图片时非零, 静止时趋0; 停止拖动后自然衰减(smoothFactor=0.3低通)
+float getSoftBodyImageVelX();
+float getSoftBodyImageVelY();
+
 /// 布料内部调试状态（测试诊断用）
 struct SoftBodyDebugState {
   bool active;            // g_softbody.active — 布料是否激活
