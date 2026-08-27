@@ -40,6 +40,8 @@ cbuffer CB : register(b0) {
 #define waveSpd       r7.y
 #define kickAmp       r5.y   // #8061: 松手冲量幅(±1, 单次事件)
 #define kickT0        r5.z   // #8061: 冲量激发时刻(s_phase口径)
+#define dbgView       r6.x   // #8067 TEMP诊断开关(FCC_ORN_DEBUG=1)
+#define ornLayerIdx   r6.y   // ★#8069 本draw挂饰层号(每线框独立draw)
 
 Texture2D sceneTex : register(t0);
 Texture2DArray<float> ornMaskArr : register(t1);   // 保留绑定(归属已解析化)
@@ -128,7 +130,8 @@ float ornDispScalarX(float2 iuv, float4 o0) {
     if (kickAmp != 0.0f) {
         float dtk = time - kickT0;
         if (dtk >= 0.0f && dtk < 10.0f)
-            driveComb += kickAmp * 1.2f * exp(-dtk / 3.2f)
+            // ★#8079: 惯性摆幅x3 (增益1.2→3.6; 探针公式dx11_ornament.cpp同步)
+            driveComb += kickAmp * 3.6f * exp(-dtk / 3.2f)
                          * cos(dtk * omega * 2.0f);
     }
 
@@ -201,66 +204,66 @@ float ornQuintic(float t) {
 }
 
 float4 main(PS_IN i) : SV_Target {
-    float4 plain = sceneTex.Sample(samp, i.uv);
+    // ★#8069 小viewport修正: i.uv是quad参数域(0~1), 缩放绘制到局部矩形后
+    //   与屏幕位置脱钩 → 原样输出(plane)必须按SV_Position换算真实屏幕UV,
+    //   否则写回的是错位拷贝(风主看到的"图片变黑/花纹"由此来!)
+    float2 sUvFix = saturate(i.pos.xy / max(screenSize, float2(1, 1)));
+    float4 plain = sceneTex.Sample(samp, sUvFix);
     float2 iuv = pixelToImageUV(i.pos.xy);
     if (any(iuv < 0.0) || any(iuv > 1.0)) return plain;
+    // ★#8067 TEMP诊断(FCC_ORN_DEBUG=1→r6.x): 每draw只画本层(r6.y),
+    //   绿色按权重叠加在原图上(q=0处必须还原plain,否则整屏近黑=#8075!)
+    if (dbgView > 0.5f) {
+        float md = ornMaskArr.SampleLevel(
+            sampMask, float3(saturate(iuv), ornLayerIdx), 0);
+        float q = ornQuintic(saturate((md - 0.30f) / 0.40f));
+        if (q < 0.02f) return plain;
+        float3 dcol = float3(0.10f, 0.90f, 0.05f);
+        return float4(lerp(plain.rgb, dcol, saturate(q * 1.8f)), 1);
+    }
     if (windAmp <= 1e-4) return plain;
 
-    // ── #8058/#8061 v6.0 应变钳制·自适应拖尾带 (角平滑拉伸终态) ──
-    //   根因终判: 5px 固定带 × 26px 位移 = 局部应变速率 5.2 → bilinear
-    //   再平滑也糊成条纹(=观感"裁切"). 唯一自洽解=应变钳制:
-    //   · 拖尾侧(物体身后露出区)带宽随位移自适应 max(5px,|D|×0.45)
-    //     ⇒ 应变恒≈2.2 安全区, 大甩时带自动加宽(小幅时守#8054 的5px初衷)
-    //   · 前导侧(被覆盖方向)只需利落收边 3px(风主已允许压缩侧切)
-    //   · 底部 5px + 果冻内核(dy 对角牵拉) — 角部乘积式二次衰减=角平滑
-    const float pxX = max(imageDisp.x, 64.0f);
-    const float pxY = max(imageDisp.y, 64.0f);
-    const float wBaseH = 5.0f / pxX;                 // 拖尾下限(#8054)
-    const float wHead  = 3.0f / pxX;                 // 前导固定利落宽
-    const float wVb    = 5.0f / pxY;
-    const int kN = (int)ornCount;
+    // ── ★#8069 v6.9 每挂饰独立shader计算 (一线框一draw, r6.y=层号) ──
+    //   归属 = 本层线框mask(#8006原始架构; v5.x的bb矩形三边窗已废:
+    //   "动矩形"直线接缝=五轮裁切感病根)。512res下mask过渡≈2屏幕px,
+    //   轮廓为不规则曲线 — 平滑拉伸天然贴形。
+    const int kN = (int)(ornLayerIdx + 0.5f);
+    float4 o1 = ornBuf1[kN];
 
-    float bestW = 0.0f;
-    int bestK = -1;
-    [loop] for (int k = 0; k < kN; k++) {
-        float4 o1 = ornBuf1[k];
-        float4 o0 = ornBuf0[k];
-        float dRow = ornDispScalarX(float2(iuv.x, min(iuv.y, o1.w)), o0);
-        float dAbsPx = abs(dRow) * pxX;
-        bool movesRight = (dRow >= 0.0f);            // 体向右摆 ⇒ 拖尾在左
-        // 双侧自适应宽度(先按最大可能的尾部估再精算):
-        float wT = max(wBaseH, dAbsPx * 0.45f / pxX);// 拖尾: 应变钳制
-        float wF = max(1.5f / pxX, min(wHead, dAbsPx * 0.45f / pxX)); // 前导≤3px
-        float wl = movesRight ? wF : wT;             // 左侧宽
-        float wr = movesRight ? wT : wF;             // 右侧宽
-        if (iuv.x < o1.x - wl || iuv.x > o1.z + wr) continue;
-        if (iuv.y < o1.y || iuv.y > o1.w + wVb) continue;
-        // 左缘窗(内部=1)
-        float dL = o1.x - iuv.x;
-        float qL = (dL <= 0.0f)
-                       ? 1.0f
-                       : ornQuintic(saturate(1.0f - dL / wl));
-        // 右缘窗
-        float dR = iuv.x - o1.z;
-        float qR = (dR <= 0.0f)
-                       ? 1.0f
-                       : ornQuintic(saturate(1.0f - dR / wr));
-        // 底缘窗
-        float dB = iuv.y - o1.w;
-        float qB = (dB <= 0.0f)
-                       ? 1.0f
-                       : ornQuintic(saturate(1.0f - dB / wVb));
-        float W = qR * qL * qB;
-        if (W > bestW) { bestW = W; bestK = k; }
-    }
+    float mK = ornMaskArr.SampleLevel(sampMask,
+                                      float3(saturate(iuv), (float)kN), 0);
+    float bestW = ornQuintic(saturate((mK - 0.30f) / 0.40f));
+    if (bestW < 0.02f) return plain;                         // 场外原样
 
-    if (bestK < 0 || bestW < 0.02f) return plain;            // 场外原样
-
-    float2 dxy = ornDispJelly(iuv, ornBuf0[bestK], ornBuf1[bestK]);
+    float2 dxy = ornDispJelly(iuv, ornBuf0[kN], o1);
     float dxs = dxy.x * bestW;                               // 拉伸/压缩裙边
     float dyv = dxy.y * bestW;                               // 对角熔接(#8058)
     if (abs(dxs) + abs(dyv) < 1e-6f) return plain;
+
+    // ── ★#8062b 带内像素平滑拉伸(拖尾侧水平3-tap各向异性晕染) ──
+    //   · 仅拖尾侧(露出区需平滑衔接背景); 压缩侧保持锐利(#8054 允许切)
+    //   · 半径 eBlur=(1-bestW)·|dx|·0.35 ~≤1.2px 随局部应变自适应,
+    //     把切痕晕成单向拉丝而非硬棱
+    bool doBlur = false;
+    if (bestW < 0.985f) {
+        int side = (iuv.x > o1.z) ? 1 : ((iuv.x < o1.x) ? -1 : 0);
+        float dBst = ornDispScalarX(float2(iuv.x, min(iuv.y, o1.w)),
+                                    ornBuf0[kN]);
+        bool trail = (side > 0) ? (dBst >= 0.0f)
+                                : (side < 0) ? (dBst < 0.0f) : true;
+        if (trail) doBlur = true;
+    }
+
     float2 iuv2 = iuv + float2(dxs, dyv);
     if (any(iuv2 < 0.0) || any(iuv2 > 1.0)) return plain;
-    return sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
+    if (!doBlur)
+        return sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
+
+    float eB = (1.0f - bestW) * abs(dxs) * 0.35f;            // 局部应变半径
+    float2 suC = imageUVToScreenUV(iuv2);
+    float2 suL = imageUVToScreenUV(iuv2 - float2(eB, 0.0f));
+    float2 suR = imageUVToScreenUV(iuv2 + float2(eB, 0.0f));
+    return (sceneTex.Sample(samp, saturate(suL)) +
+            sceneTex.Sample(samp, saturate(suC)) +
+            sceneTex.Sample(samp, saturate(suR))) / 3.0f;
 }

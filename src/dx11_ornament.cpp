@@ -119,7 +119,7 @@ constexpr int kMaxOrnaments = 64;
 
 // 层数据 (Texture2DArray 每层一张 R8; 全体统一分辨率 — Array 硬性要求)
 std::vector<uint8_t> s_layers;           // 层数据拼接 (CPU)
-int s_layerRes = 128;                    // 当前层数据分辨率
+int s_layerRes = 512;                    // 当前层数据分辨率 (#8069: 128时bb仅3texel宽→mask碎裂! 线框物理尺寸小必须高精)
 
 // 挂饰曲线集合签名 (仅 Ornament 线框; 锚点+矩形标志+独立物理参数)
 size_t ornamentCurveSignature(const std::vector<BezierCurve>& curves) {
@@ -240,7 +240,7 @@ void runDetection() {
 
     // ── Pass 1: 收集挂饰多边形 + 统一层分辨率 (Array 要求全体一致) ──
     std::vector<std::vector<ImVec2>> polys;
-    int layerRes = 128;
+    int layerRes = 512;   // ★#8069 固定512: 挂饰bb常仅宽0.03,128res下仅3texel→采样权重碎裂("只有一个在动"根因)
     for (const auto& c : curves) {
         if (c.objectKind != ObjectKind::Ornament || c.anchors.size() < 3)
             continue;
@@ -249,12 +249,6 @@ void runDetection() {
         // densify 8 (与 fxcurvemask 相同采样密度)
         auto poly = sampleClosedCurve(c.anchors, 8, c.isRect);
         if (poly.size() < 3) continue;
-        float miU = 1e9f, maU = -1e9f, miV = 1e9f, maV = -1e9f;
-        for (const auto& q : poly) {
-            miU = (std::min)(miU, q.x); maU = (std::max)(maU, q.x);
-            miV = (std::min)(miV, q.y); maV = (std::max)(maV, q.y);
-        }
-        if (maU - miU > 0.25f || maV - miV > 0.25f) layerRes = 256;
         polys.push_back(std::move(poly));
     }
     s_layerRes = layerRes;
@@ -353,6 +347,28 @@ void runDetection() {
         for (int p = 0; p < total; ++p) nz += (ly[p] > 0);
         dbgPrint("[挂饰#1697] mask层#%zu: 非零 %d/%d (%.1f%%)\n",
                  i, nz, total, 100.0 * nz / (double)total);
+        // ★#8069 TEMP: 层形状 ASCII dump (64x64 下采样, '#'≥128 '+'>0)
+        {
+            const int step = s_layerRes / 64;
+            for (int yy = 0; yy < 64; yy += 2) {
+                char row[67];
+                for (int xx = 0; xx < 64; ++xx) {
+                    uint8_t mxv = 0;
+                    for (int dy = 0; dy < step; ++dy)
+                        for (int dx = 0; dx < step; ++dx) {
+                            int sx = xx * step + dx, sy = yy * step + dy;
+                            if (sx < s_layerRes && sy < s_layerRes) {
+                                uint8_t v = ly[(size_t)sy * s_layerRes + sx];
+                                if (v > mxv) mxv = v;
+                            }
+                        }
+                    row[xx] = mxv >= 128 ? '#' : (mxv > 0 ? '+' : '.');
+                }
+                row[64] = '\n';
+                row[65] = 0;
+                dbgPrint("[挂饰#1697] L%zu|%02d %s", i, yy, row);
+            }
+        }
     }
 }
 
@@ -820,7 +836,8 @@ void frame(const Params& p) {
                 if (s_kickAmp != 0.0f) {
                     float dk = (float)s_phase - s_kickT0;
                     if (dk >= 0.0f && dk < 10.0f)
-                        kickTerm = s_kickAmp * 1.2f * expf(-dk / 3.2f)
+                        // ★#8079 镜像: 惯性摆幅x3 (=shader 1.2→3.6)
+                        kickTerm = s_kickAmp * 3.6f * expf(-dk / 3.2f)
                                    * cosf(dk * om * 2.0f);
                 }
                 float combP = oscEnv + kickTerm;
@@ -837,14 +854,30 @@ void frame(const Params& p) {
         }
     }
 
-    // ── 绘制: 全屏quad, 不透明替换写回 ──
+    // ── 绘制: ★#8069 每挂饰独立 draw call (风主: 不许混在一起!) ──
+    //   每层: viewport=该线框bb(外扩8px)投影的屏幕小矩形 + cb.r6.y=层号;
+    //   shader 只算/只画这一个线框。SV_Position=RT绝对像素坐标,
+    //   小viewport与pixelToImageUV全兼容; 线框间空间分离互不覆写。
     ID3D11RenderTargetView* rtv = g_dx11.msaaRtv ? g_dx11.msaaRtv : g_dx11.rtv;
     {
-        D3D11_VIEWPORT vp = {};
-        vp.Width = (float)g_dx11.width;
-        vp.Height = (float)g_dx11.height;
-        vp.MaxDepth = 1.0f;
-        g_dx11.context->RSSetViewports(1, &vp);
+        static int s_dbgEnv = -1;
+        if (s_dbgEnv < 0) {
+            char buf[8] = {};
+            size_t sz = 0;
+            getenv_s(&sz, buf, sizeof(buf), "FCC_ORN_DEBUG");
+            // '0'=关 '1'/'2'/'3'=debug视图并只画对应层(取证模式)
+            s_dbgEnv = (sz > 0 && buf[0] >= '1' && buf[0] <= '3')
+                           ? buf[0] - '0'
+                           : 0;
+        }
+        const float cx = cb.r0[0], cyT = cb.r0[1];   // imageCenter(屏幕px)
+        const float dxI = cb.r0[2], dyI = cb.r0[3];  // imageDisp
+        const float csR = cb.r1[0], snR = cb.r1[1];  // cos/sin(旋转)
+        auto uvToPx = [&](float u, float v, float& sx, float& sy) {
+            float lx = (u - 0.5f) * dxI, ly = (v - 0.5f) * dyI;
+            sx = cx + csR * lx - snR * ly;
+            sy = cyT + snR * lx + csR * ly;
+        };
         g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
         g_dx11.context->OMSetBlendState(s_bsOpaque, nullptr, 0xffffffff);
         g_dx11.context->OMSetDepthStencilState(s_dss, 0);
@@ -856,24 +889,168 @@ void frame(const Params& p) {
         ID3D11SamplerState* samps[2] = { s_samp, s_sampMask ? s_sampMask : s_samp };
         g_dx11.context->PSSetSamplers(0, 2, samps);
 
-        D3D11_MAPPED_SUBRESOURCE mapped;
-        if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-            memcpy(mapped.pData, &cb, sizeof(cb));
-            g_dx11.context->Unmap(s_cb, 0);
-        }
-        g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
-
         ID3D11ShaderResourceView* srvs[4] = {
             s_sceneSrv,
-            s_maskArrSRV,
-            s_ornSRV0,
-            s_ornSRV1,
+            s_maskArrSRV ? s_maskArrSRV : s_sceneSrv,
+            s_ornSRV0 ? s_ornSRV0 : s_sceneSrv,
+            s_ornSRV1 ? s_ornSRV1 : s_sceneSrv,
         };
         g_dx11.context->PSSetShaderResources(0, 4, srvs);
-        g_dx11.context->Draw(4, 0);
+        g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
+
+        const int nDraw = (int)((std::min))(s_detect.frames.size(),
+                                            (size_t)kMaxOrnaments);
+        {
+            static bool s_once = false;
+            if (!s_once && nDraw > 0) {
+                s_once = true;
+                dbgPrint("[挂饰#1697] ★draw调试: nDraw=%d dbgEnv=%d "
+                         "vpW=%.0fx%.0f\n",
+                         nDraw, s_dbgEnv, (float)g_dx11.width,
+                         (float)g_dx11.height);
+            }
+        }
+        for (int k = 0; k < nDraw; ++k) {
+            // 取证模式(1/2/3): 只画指定层
+            if (s_dbgEnv >= 1 && k != s_dbgEnv - 1) continue;
+            D3D11_VIEWPORT vpw = {};
+            vpw.MaxDepth = 1.0f;
+            if (s_dbgEnv >= 1) {   // debug视图铺全屏看mask形状
+                vpw.Width = (float)g_dx11.width;
+                vpw.Height = (float)g_dx11.height;
+            } else {
+                const auto& f = s_detect.frames[(size_t)k];
+                const float mU = 10.0f / (std::max)(dxI, 64.0f);
+                const float mV = 14.0f / (std::max)(dyI, 64.0f);
+                float px_[4], py_[4];
+                uvToPx(f.bbMinU - mU, f.bbMinV - mV, px_[0], py_[0]);
+                uvToPx(f.bbMaxU + mU, f.bbMinV - mV, px_[1], py_[1]);
+                uvToPx(f.bbMaxU + mU, f.bbMaxV + mV, px_[2], py_[2]);
+                uvToPx(f.bbMinU - mU, f.bbMaxV + mV, px_[3], py_[3]);
+                float mnX = px_[0], mxX = px_[0], mnY = py_[0], mxY = py_[0];
+                for (int j = 1; j < 4; ++j) {
+                    mnX = (std::min)(mnX, px_[j]); mxX = (std::max)(mxX, px_[j]);
+                    mnY = (std::min)(mnY, py_[j]); mxY = (std::max)(mxY, py_[j]);
+                }
+                // 四角外扩2px 容纳mask柔边光栅半像素误差
+                vpw.TopLeftX = floorf(mnX) - 2.0f;
+                vpw.TopLeftY = floorf(mnY) - 2.0f;
+                vpw.Width = ceilf(mxX - mnX) + 6.0f;
+                vpw.Height = ceilf(mxY - mnY) + 6.0f;
+            }
+            g_dx11.context->RSSetViewports(1, &vpw);
+
+            // ★#8067/#8069: r6.x=debug开关 r6.y=本draw挂饰层号(Map前!)
+            cb.r6[0] = (s_dbgEnv >= 1) ? 1.0f : 0.0f;
+            cb.r6[1] = (float)k;
+            D3D11_MAPPED_SUBRESOURCE mapped;
+            if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+                memcpy(mapped.pData, &cb, sizeof(cb));
+                g_dx11.context->Unmap(s_cb, 0);
+            }
+            g_dx11.context->Draw(4, 0);
+        }
 
         ID3D11ShaderResourceView* nullSrv[4] = {};
         g_dx11.context->PSSetShaderResources(0, 4, nullSrv);
+
+        // ★#8076 TEMP程序内取证: FCC_ORN_DUMP=1 → 4/7/10s时把呈现面内容
+        //   resolve+staging 回读, 灰度降采样 PGM 落盘 D:/work/fcc/temp/
+        //   fcc_dump_N.pgm (绕开桌面截屏不可靠: 最小化/DWM/植被色混淆)
+        {
+            static int s_dumpOn = -1;
+            static int s_saved = 0;
+            static double s_t0 = -1.0;
+            static double s_nextAt = 4.0;
+            static ID3D11Texture2D* s_stg = nullptr;
+            static UINT s_stgW = 0, s_stgH = 0;
+            if (s_dumpOn < 0) {
+                char b[8] = {};
+                size_t sz2 = 0;
+                getenv_s(&sz2, b, sizeof(b), "FCC_ORN_DUMP");
+                s_dumpOn = (sz2 > 0 && b[0] == '1') ? 1 : 0;
+            }
+            if (s_dumpOn && s_saved < 3) {
+                double nowT = platformGetTime();
+                if (s_t0 < 0.0) s_t0 = nowT;
+                if (nowT - s_t0 >= s_nextAt && g_dx11.width > 1) {
+                    if (!s_stg || s_stgW != (UINT)g_dx11.width ||
+                        s_stgH != (UINT)g_dx11.height) {
+                        if (s_stg) {
+                            s_stg->Release();
+                            s_stg = nullptr;
+                        }
+                        D3D11_TEXTURE2D_DESC sd2 = {};
+                        sd2.Width = (UINT)g_dx11.width;
+                        sd2.Height = (UINT)g_dx11.height;
+                        sd2.MipLevels = 1;
+                        sd2.ArraySize = 1;
+                        sd2.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                        sd2.SampleDesc.Count = 1;
+                        sd2.Usage = D3D11_USAGE_STAGING;
+                        sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                        if (SUCCEEDED(g_dx11.device->CreateTexture2D(
+                                &sd2, nullptr, &s_stg))) {
+                            s_stgW = sd2.Width;
+                            s_stgH = sd2.Height;
+                        }
+                    }
+                    bool okdump = false;
+                    if (s_stg) {
+                        if (g_dx11.msaaTex && g_dx11.msaaCount > 1) {
+                            g_dx11.context->ResolveSubresource(
+                                s_stg, 0, g_dx11.msaaTex, 0,
+                                DXGI_FORMAT_B8G8R8A8_UNORM);
+                            okdump = true;
+                        } else {
+                            ID3D11Texture2D* bb = nullptr;
+                            if (SUCCEEDED(g_dx11.swapChain->GetBuffer(
+                                    0, __uuidof(ID3D11Texture2D),
+                                    (void**)&bb)) && bb) {
+                                g_dx11.context->CopyResource(s_stg, bb);
+                                okdump = true;
+                                bb->Release();
+                            }
+                        }
+                    }
+                    if (okdump) {
+                        D3D11_MAPPED_SUBRESOURCE mp2 = {};
+                        if (SUCCEEDED(g_dx11.context->Map(
+                                s_stg, 0, D3D11_MAP_READ, 0, &mp2))) {
+                            const int ow = 480, oh = 270;
+                            std::vector<uint8_t> gray((size_t)ow * oh);
+                            for (int oy = 0; oy < oh; ++oy) {
+                                const uint8_t* row =
+                                    (const uint8_t*)mp2.pData +
+                                    (size_t)(oy * 8) * mp2.RowPitch;
+                                for (int ox = 0; ox < ow; ++ox) {
+                                    const uint8_t* px =
+                                        row + (size_t)(ox * 8) * 4;
+                                    gray[(size_t)oy * ow + ox] =
+                                        (uint8_t)(((int)px[0] + px[1] +
+                                                   px[2]) / 3);
+                                }
+                            }
+                            char pth[MAX_PATH] = {};
+                            sprintf_s(pth, sizeof(pth),
+                                      "D:/work/fcc/temp/fcc_dump_%d.pgm",
+                                      s_saved);
+                            FILE* fp = nullptr;
+                            if (!fopen_s(&fp, pth, "wb") && fp) {
+                                fprintf(fp, "P5\n%d %d\n255\n", ow, oh);
+                                fwrite(gray.data(), 1, gray.size(), fp);
+                                fclose(fp);
+                                dbgPrint("[挂饰#1697] dump#%d t=%.1fs -> %s\n",
+                                         s_saved, nowT - s_t0, pth);
+                            }
+                            g_dx11.context->Unmap(s_stg, 0);
+                            ++s_saved;
+                        }
+                    }
+                    s_nextAt += 3.0;
+                }
+            }
+        }
     }
     // 恢复渲染目标状态
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
@@ -910,7 +1087,7 @@ void shutdown() {
     s_dirInit = false;
     s_detect = OrnDetectState{};
     s_layers.clear();
-    s_layerRes = 128;
+    s_layerRes = 512;
 }
 
 } // namespace dx11orn
