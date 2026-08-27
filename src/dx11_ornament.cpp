@@ -397,8 +397,13 @@ float s_gustSmooth = 0.0f;
 // 风向平滑 (角度最短差一阶低通, #7842 同款)
 float s_dirX = 1.0f, s_dirY = 0.0f;
 bool s_dirInit = false;
-// #8029 冲量直驱平滑态 (快攻慢衰 → 松手回弹的鞭甩感)
-float s_impX = 0.0f;
+// ★#8061(二次变更): 松手冲量事件 — 记录(带符号幅值, 激发时刻s_phase口径),
+// shader 用各挂饰自身 ω 计算衰减余弦 = 来回晃动≥3秒(τ1.35低阻尼)
+float s_kickAmp = 0.0f;
+float s_kickT0 = -100.0f;
+// 冲量事件状态机
+float s_vPeak = 0.0f;
+int s_kickState = 0;   // 0=待机 1=拖拽蓄力
 
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
@@ -740,32 +745,35 @@ void frame(const Params& p) {
     cb.r7[0] = 0.22f;                     // waveLen: 大范围波浪波长(UV)
     cb.r7[1] = 0.30f;                     // waveSpd: 波浪相速(1/s)
     {
-        // #8061需求变更: 持续力改为【单次冲量冲击】
-        //   拖拽中(|v|>0.30) 蓄力记录峰值速度, 挂饰随图走不额外施力;
-        //   松手(速度回落至峰值35%以下)瞬间注入一次反向满幅冲量,
-        //   之后纯指数衰减(τ=0.55s) — 一记鞭甩+自由衰减摆, 永不持续施力.
+        // #8061需求变更(二次): 冲量事件模型 — 松手注入"激发"而非持续力/静态角
+        //   拖拽中(|v|>0.30) 蓄力记录峰值速度, 挂饰随图走不施力;
+        //   松手(速度回落至峰值35%)瞬间记录 kick(带符号幅值+当前s_phase时刻),
+        //   shader 用各挂饰自身ω算衰减余弦 → 来回晃动≥3秒低阻尼自由摆.
         float vNow = p.impulseX;                  // [-1,1] 已含反向归一速度
-        static float s_vPeak = 0.0f;
-        static int s_state = 0;                   // 0=待机 1=蓄力
         if (fabsf(vNow) > 0.30f) {
-            if (s_state == 0 || fabsf(vNow) > fabsf(s_vPeak))
+            if (s_kickState == 0 || fabsf(vNow) > fabsf(s_vPeak))
                 s_vPeak = vNow;
-            s_state = 1;
-        } else if (s_state == 1 &&
+            s_kickState = 1;
+        } else if (s_kickState == 1 &&
                    fabsf(vNow) < fmaxf(fabsf(s_vPeak) * 0.35f, 0.10f)) {
-            s_impX = fmaxf(-1.0f, fminf(1.0f, s_vPeak * 1.15f));  // ★单发冲量
-            s_state = 0;
+            s_kickAmp = fmaxf(-1.0f, fminf(1.0f, s_vPeak * 1.15f));
+            s_kickT0 = (float)s_phase;
+            s_kickState = 0;
             s_vPeak = 0.0f;
         }
-        s_impX *= expf(-dt / 0.55f);              // 冲量自由衰减(每次都执行)
-        cb.r7[2] = s_impX;
+        cb.r5[1] = s_kickAmp;
+        cb.r5[2] = s_kickT0;
     }
 
     // #1697 诊断探针(--debug, #1669节流模式)
     {
         static double s_lastProbe = -1.0;
         double nowT = platformGetTime();
-        if (nowT - s_lastProbe >= 1.0) {
+        // #8061: kick 振荡活跃期(松手后5s内)探针加密到0.25s —
+        // 否则 1Hz 采样看不见 T<1s 的来回摆曲线
+        double probeGap =
+            (s_kickAmp != 0.0f && (float)s_phase - s_kickT0 < 7.5f) ? 0.25 : 1.0;
+        if (nowT - s_lastProbe >= probeGap) {
             s_lastProbe = nowT;
             int nChain = 0, nPend = 0, nPendu = 0, nTassel = 0;
             for (const auto& f : s_detect.frames) {
@@ -804,11 +812,17 @@ void frame(const Params& p) {
                 float osc = sinf(phR);   // 噪声呼吸项省略(±0.27幅内)
                 float bendArr[4] = { p.chainBend, p.pendantBend,
                                      p.pendulumBend, p.tasselBend };
-                // #8061镜像: comb=(固有振荡×风力包络 + 冲量角×0.9),
-                // bend用原始参数(单次线性, 不再叠 ampSafe 二次方)
+                // #8061二次变更镜像: kick=激发自身固有频率的低阻尼余弦振荡
                 float oscEnv = (bias + osc)
                                * (1.0f + cb.r3[2] * 0.8f) * cb.r3[0];
-                float combP = oscEnv + cb.r7[2] * 0.9f;
+                float kickTerm = 0.0f;
+                if (s_kickAmp != 0.0f) {
+                    float dk = (float)s_phase - s_kickT0;
+                    if (dk >= 0.0f && dk < 7.0f)
+                        kickTerm = s_kickAmp * expf(-dk / 2.2f)
+                                   * cosf(dk * om);
+                }
+                float combP = oscEnv + kickTerm;
                 float axX = (cb.r2[2] >= 0.0f) ? 1.0f : -1.0f;
                 float duvTip = axX * combP * bendArr[ty];
                 // tip 屏幕像素用图片显示宽 xf.dw 校准(旧版误用全屏宽虚高~3.5x!)
@@ -886,7 +900,10 @@ void shutdown() {
     s_phase = 0.0f;
     s_ampSmooth = 0.0f;
     s_gustSmooth = 0.0f;
-    s_impX = 0.0f;
+    s_kickAmp = 0.0f;
+    s_kickT0 = -100.0f;
+    s_vPeak = 0.0f;
+    s_kickState = 0;
     s_dirX = 1.0f;
     s_dirY = 0.0f;
     s_dirInit = false;

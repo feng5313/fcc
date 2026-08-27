@@ -18,7 +18,7 @@ cbuffer CB : register(b0) {
     float4 r2;   // xy=screenSize(DX), zw=windDir(图片UV单位向量)
     float4 r3;   // x=windAmp(0~1), y=turbAmp, z=gustAmp, w=ornCount
     float4 r4;   // x=chainBend, y=pendantBend, z=pendulumBend, w=tasselBend
-    float4 r5;   // x=吊穗备用(#8025), yzw=保留
+    float4 r5;   // x=吊穗备用(#8025), y=kickAmp冲量幅(±), z=kickT0激发时刻, w=保留
     float4 r6;   // 保留
     float4 r7;   // x=波浪波长(1/UV), y=波浪相速, z=impulseX冲量角, w=保留
 };
@@ -38,7 +38,8 @@ cbuffer CB : register(b0) {
 #define tasselBend    r4.w
 #define waveLen       r7.x
 #define waveSpd       r7.y
-#define impulseX      r7.z   // #8029: 冲量角(归一摆角, CPU端快攻慢衰平滑)
+#define kickAmp       r5.y   // #8061: 松手冲量幅(±1, 单次事件)
+#define kickT0        r5.z   // #8061: 冲量激发时刻(s_phase口径)
 
 Texture2D sceneTex : register(t0);
 Texture2DArray<float> ornMaskArr : register(t1);   // 保留绑定(归属已解析化)
@@ -119,15 +120,18 @@ float ornDispScalarX(float2 iuv, float4 o0) {
     float lagK = (type == 1) ? 0.0f : (type == 3) ? 3.6f : 1.885f;
     float phaseRad = time * omega - h * h * lagK + seed * 17.0;
 
-    // ★#8061 双重修复:
-    //   (a) 历史双乘bug: C++端cb.r4 bends已预乘ampSafe, 主驱动若再乘windAmp
-    //       = 位移∝amp² → amp低时摆动被平方湮灭("几乎不可见"的老病根)!
-    //       现主驱动与sBend直接用预乘bend, 不再乘windAmp.
-    //   (b) #8061 冲量可见性: 冲量角脱离风力包络 —
-    //       driveComb = 固有振荡(×windAmp包络) + 冲量角(自带满幅×0.9),
-    //       无风急甩图片时挂饰照样大角度回弹, 微风/冲量互不吞并.
+    // ★#8061(二次变更): 冲量=激发【各挂饰自身固有频率】的低阻尼自由振荡 —
+    //   静态角偏置只会"单次歪斜"(且固有振项被windAmp包络压制无风不可见);
+    //   余弦踢 A0·e^(-Δt/2.2)·cos(Δt·ω): 以本挂饰ω来回摆,
+    //   τ2.2s低阻尼 → 3秒时仍余~25%(满幅峰值下≈6px可见)满足"至少3秒",
+    //   独立于风力包络; 7秒硬截断省算力.
     float oscVal = driveAngle(seed, phaseRad, anchorU);
-    float driveComb = oscVal * windAmp + impulseX * 0.9f;
+    float driveComb = oscVal * windAmp;
+    if (kickAmp != 0.0f) {
+        float dtk = time - kickT0;
+        if (dtk >= 0.0f && dtk < 7.0f)
+            driveComb += kickAmp * exp(-dtk / 2.2f) * cos(dtk * omega);
+    }
 
     // 位移轴镜面符号(风来自左则镜像; 强度全由 windAmp 承载)
     float axX = (windDir.x >= 0.0f) ? 1.0f : -1.0f;
