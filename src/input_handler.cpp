@@ -1352,10 +1352,10 @@ static void processKeyboard(double curTime) {
           toggleCurvePhysicsParams(g_overlay.hoverCurveIdx);
         }
       } else if (action == "open_image_physics") {
-        // 开关全图物理参数窗口（仅线框编辑模式）
+        // 开关全图物理参数窗口 (#8089: 非线框编辑模式也有效, 与右键菜单一致)
         if (isPhysicsParamsOpen())
           closePhysicsParams();
-        else if (g_overlay.visible)
+        else
           openPhysicsParams();
       } else if (action == "delete_all_curves") {
         // 删除全部线框已移至右键菜单, 禁止按键触发
