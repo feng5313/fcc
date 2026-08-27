@@ -1819,6 +1819,7 @@ void renderFrame() {
       renderAssocPrompt();
       renderPhysicsParamsWindow();
       renderCurvePhysicsWindow();
+      renderAutoFitContourWindow(); // #1695: 自动匹配轮廓参数调节
     }
 
     // #1631 P4: 设置落盘 tick（500ms 节流合并）。无条件每帧调用——覆盖设置窗口

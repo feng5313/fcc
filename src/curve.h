@@ -351,12 +351,27 @@ std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path, int numAnchors);
 bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
                       std::vector<bool> &keep);
 
+// #1695: 自动匹配轮廓 — 拟合参数 (右键菜单调节窗口动态微调)
+struct ContourFitParams {
+  float searchScale = 0.12f;    // 搜索半径 = 外接对角线×此值 (0.02~0.40)
+  float minContrast = 10.0f;    // 跨边缘两侧最小灰度差 (4~60)
+  float distDecay = 40.0f;      // 距离衰减尺度px (8~120, 越小越贴近处边缘)
+  float rdpEps = 1.2f;          // RDP简化容差px×10 (0.5~4.0, 越小细节越多)
+  bool operator==(const ContourFitParams &o) const {
+    return searchScale == o.searchScale && minContrast == o.minContrast &&
+           distDecay == o.distDecay && rdpEps == o.rdpEps;
+  }
+};
+
 // #1695: 自动匹配轮廓 — 沿线框法线方向搜索边缘并吸附线框
 // inCurve锚点为归一化坐标; rgba为W×H×4像素缓冲(RGBA8)
 // 成功时outCurve=继承属性+新锚点集(矩形→曲线isRect=false); 失败返回false不改outCurve
 // 算法: 密集采样→法线±searchR梯度极大值吸附→插值补齐→平滑→RDP简化
+// snapRatio(可选)=吸附采样点比例输出 (0~1)
 bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
-                         const uint8_t *rgba, int W, int H);
+                         const uint8_t *rgba, int W, int H,
+                         const ContourFitParams &params = ContourFitParams(),
+                         float *snapRatio = nullptr);
 
 std::vector<ImVec2> circleAnchors(const ImVec2 &p0, const ImVec2 &p1,
                                   int numAnchors, float dispW, float dispH);

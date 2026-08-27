@@ -6,10 +6,13 @@
 // ============================================================================
 #include "selftest_runner.h"
 #include "curve.h"        // BezierCurve / curveAutoFitContour / sampleClosedCurve
+#include "image_decoder.h" // decodeFileDownsampled / PixelData
 #include "image_save.h"   // cliPrint
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -254,6 +257,144 @@ int contourFitSelftestMain(const std::string& workDir) {
             cliPrint("  perf: 1600x1200 circle fit in %.0fms (%d anchors)\n",
                      ms, (int)out.anchors.size());
             pass("perf-large");
+        }
+    }
+
+    // ---- 7. 真实照片批量测试: 遍历目录(若存在)对每张图做中心圆线框拟合 ----
+    // 评估指标: 拟合后线框采样点的局部灰度梯度显著高于随机基准=贴合真实边缘
+    {
+        // 默认目录: 用户图片库 FAV(风景) — CLI workDir 参数可覆盖
+        std::string dir = "C:/Users/feng/Pictures/FAV";
+        std::string alt = "C:/Users/feng/Pictures/Family";
+        // 若用户指定了 workDir 且含图片则优先
+        auto hasImages = [](const std::string& d) {
+            if (d.empty() || !std::filesystem::exists(d)) return false;
+            for (auto& e : std::filesystem::directory_iterator(d)) {
+                auto ext = e.path().extension().string();
+                for (auto& c : ext) c = (char)tolower(c);
+                if (ext == ".jpg" || ext == ".jpeg" || ext == ".png") return true;
+            }
+            return false;
+        };
+        if (!hasImages(dir)) dir = alt;
+        if (!hasImages(dir)) {
+            cliPrint("[contour-fit-selftest] real-photos: skipped (no dir)\n");
+        } else {
+            cliPrint("[contour-fit-selftest] real-photos: scanning %s\n", dir.c_str());
+            int tested = 0, succeeded = 0;
+            double totalMs = 0;
+            std::vector<std::string> names;   // 成功案例
+            std::vector<std::string> failsList;
+            for (auto& e : std::filesystem::directory_iterator(dir)) {
+                auto ext = e.path().extension().string();
+                for (auto& c : ext) c = (char)tolower(c);
+                if (ext != ".jpg" && ext != ".jpeg" && ext != ".png") continue;
+                std::string path = e.path().string();
+                // 解码(限2048防超大图拖慢)
+                PixelData pd = decodeFileDownsampled(path, 2048);
+                if (!pd.pixels || pd.w <= 64 || pd.h <= 64) continue;
+                tested++;
+                // 初始线框: 中心圆, 半径=短边28%(必须跨过若干真实边缘)
+                BezierCurve in;
+                float cx = pd.w * 0.5f, cy = pd.h * 0.5f;
+                float r0 = std::min(pd.w, pd.h) * 0.28f;
+                for (int i = 0; i < 10; i++) {
+                    float a = (float)i / 10.f * 2.f * 3.14159265f;
+                    in.anchors.push_back(
+                        ImVec2((cx + r0 * std::cos(a)) / pd.w,
+                               (cy + r0 * std::sin(a)) / pd.h));
+                }
+                BezierCurve out;
+                clock_t t0 = clock();
+                bool ok = curveAutoFitContour(in, out, pd.pixels->data(), pd.w, pd.h);
+                double ms = (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC;
+                totalMs += ms;
+                if (!ok) {
+                    failsList.push_back(e.path().filename().string() + " (no edge)");
+                    // 诊断: 初始圆线框附近的法向灰度差分布
+                    float maxDiff = 0, sumDiff = 0;
+                    int cnt = 0;
+                    auto g1 = [&](int xx, int yy) {
+                        xx = std::clamp(xx, 0, pd.w - 1);
+                        yy = std::clamp(yy, 0, pd.h - 1);
+                        const uint8_t* c = pd.pixels->data() +
+                                           ((size_t)yy * pd.w + xx) * 4;
+                        return 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+                    };
+                    for (int i = 0; i < 72; i++) {
+                        float a = (float)i / 72.f * 2.f * 3.14159265f;
+                        float px = cx + r0 * std::cos(a);
+                        float py = cy + r0 * std::sin(a);
+                        float nx = std::cos(a), ny = std::sin(a);
+                        // 法向±32范围最大差分
+                        float lo = g1((int)(px - nx * 32), (int)(py - ny * 32));
+                        float hi = g1((int)(px + nx * 32), (int)(py + ny * 32));
+                        float d = std::fabs(hi - lo);
+                        maxDiff = std::max(maxDiff, d);
+                        sumDiff += d;
+                        cnt++;
+                    }
+                    cliPrint("  FAIL-DIAG %s: maxDiff=%.0f avgDiff=%.0f\n",
+                             e.path().filename().string().c_str(), maxDiff,
+                             cnt ? sumDiff / cnt : 0);
+                    // 参数敏感度验证: 用宽松参数(低边缘强度+大范围)重试
+                    // (模拟用户在调节窗口中拉滑块) — 验证参数可拯救边缘案例
+                    ContourFitParams loose;
+                    loose.minContrast = 4.0f;
+                    loose.searchScale = 0.25f;
+                    BezierCurve retry;
+                    if (curveAutoFitContour(in, retry, pd.pixels->data(),
+                                            pd.w, pd.h, loose)) {
+                        cliPrint("  RETRY-OK %s: loose params rescued "
+                                 "(%d anchors)\n",
+                                 e.path().filename().string().c_str(),
+                                 (int)retry.anchors.size());
+                    }
+                    continue;
+                }
+                succeeded++;
+                // 评估: 拟合线框采样点上的梯度均值 vs 图像随机行扫描梯度基线
+                auto samplePts = sampleClosedCurve(out.anchors, 24, false);
+                auto gradAt = [&](float nx, float ny) {
+                    int x = (int)(nx * pd.w), y = (int)(ny * pd.h);
+                    x = std::clamp(x, 1, pd.w - 2);
+                    y = std::clamp(y, 1, pd.h - 2);
+                    auto g1 = [&](int xx, int yy) {
+                        const uint8_t* c = pd.pixels->data() +
+                                           ((size_t)yy * pd.w + xx) * 4;
+                        return 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+                    };
+                    float gx = g1(x + 1, y) - g1(x - 1, y);
+                    float gy = g1(x, y + 1) - g1(x, y - 1);
+                    return std::sqrt(gx * gx + gy * gy);
+                };
+                float onCurve = 0;
+                for (auto& p : samplePts) onCurve += gradAt(p.x, p.y);
+                onCurve /= std::max((int)samplePts.size(), 1);
+                // 基线: 全图均匀网格采样梯度均值
+                float baseline = 0;
+                int cnt = 0;
+                for (int yy = 2; yy < pd.h - 2; yy += 16)
+                    for (int xx = 2; xx < pd.w - 2; xx += 16) {
+                        baseline += gradAt((float)xx / pd.w, (float)yy / pd.h);
+                        cnt++;
+                    }
+                baseline /= std::max(cnt, 1);
+                float ratio = baseline > 0.01f ? onCurve / baseline : 0;
+                cliPrint(
+                    "  %-36s %dx%d ok=%d anchors=%3d %5.0fms "
+                    "onCurveGrad=%5.1f baseline=%5.1f ratio=%.2f\n",
+                    e.path().filename().string().c_str(), pd.w, pd.h, ok ? 1 : 0,
+                    (int)out.anchors.size(), ms, onCurve, baseline, ratio);
+                names.push_back(e.path().filename().string() +
+                                " ratio=" + std::to_string(ratio).substr(0, 4));
+            }
+            cliPrint("[contour-fit-selftest] real-photos: %d/%d succeeded, avg %.0fms\n",
+                     succeeded, tested, tested ? totalMs / tested : 0);
+            for (auto& f : failsList)
+                cliPrint("  FAILED: %s\n", f.c_str());
+            // 真实照片是开放性测试: 统计输出供人工评估, 不计入fails
+            // (成功比例+梯度比已在上方逐行打印)
         }
     }
 

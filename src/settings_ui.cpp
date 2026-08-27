@@ -78,72 +78,268 @@ static int s_menuCtrlPtAnchor = -1;  // 触发时控制点锚点索引(-1=不在
 static bool s_menuOnCtrlPt = false;  // 触发时右键是否在控制点上(精简菜单)
 
 // ============================================================================
-// #1695: 自动匹配轮廓 — 入口 (核心算法 curveAutoFitContour 在 curve.cpp)
+// #1695: 自动匹配轮廓 — 参数调节小窗口 (仿魔术棒参数, 动态精细调节)
 // ============================================================================
-// 获取当前模式像素 → 拟合指定曲线 (失败不修改原曲线)
-// 成功时在修改前先记undo快照(看图模式; 编辑器模式pushUndo内部自动跳过)
-// 返回: 0=失败(像素不可用), 1=成功, 2=失败(未找到足够边缘)
-static int s_ac_fitCurveFromCurrentImage(int curveIdx) {
+// 打开时快照: 原始曲线 + 像素缓冲(编辑器合成/看图解码)
+// 滑块变动 → 从原始曲线重新拟合 → 实时预览写回(无undo噪音)
+// 应用: 记undo+save+编辑器统一历史; 取消: 恢复原始曲线
+static bool s_afWinOpen = false;
+static bool s_afWinValid = false;
+static int s_afCurveIdx = -1;
+static bool s_afIsEditorMode = false;       // 打开时的模式快照
+static BezierCurve s_afOrigCurve;           // 原始曲线(快照)
+static std::vector<uint8_t> s_afPixels;     // 像素快照(RGBA)
+static int s_afPixW = 0, s_afPixH = 0;
+static ContourFitParams s_afParams;         // 当前调节参数
+static ContourFitParams s_afLastFitParams;  // 上次拟合参数(去重)
+static BezierCurve s_afLastFitResult;       // 上次拟合结果(缓存)
+static bool s_afLastFitOk = false;
+static float s_afSnapRatio = 0;
+static ImVec2 s_afWinPos(0, 0), s_afWinSize(0, 0);
+
+// 打开调节窗口: 快照曲线+像素
+static int s_ac_openAutoFitWindow(int curveIdx) {
     auto& v = g_viewer;
     auto& curves = g_overlay.currentCurves();
     if (curveIdx < 0 || curveIdx >= (int)curves.size()) return 0;
-    const BezierCurve& src = curves[curveIdx];
-    // 拟合在副本上进行; 成功才落盘 — commit lambda统一"快照+写回"
-    auto commit = [&](BezierCurve&& fitted) {
-        g_overlay.pushUndo(); // 编辑器模式(override)自动跳过, 由pending统一历史
-        curves[curveIdx] = std::move(fitted);
-    };
 
-    // --- 像素来源1: 编辑器模式 (合成所有可见图层, curve图层不参与合成) ---
+    // 像素来源1: 编辑器模式
     if (editor::isEditorActive()) {
         auto& ectx = editor::editorCtx();
         if (ectx.canvasW > 8 && ectx.canvasH > 8 && !ectx.layers.empty()) {
-            static std::vector<uint8_t> comp;
-            comp.assign((size_t)ectx.canvasW * ectx.canvasH * 4, 0);
+            s_afPixels.assign((size_t)ectx.canvasW * ectx.canvasH * 4, 0);
             editor::compositeLayers(ectx.layers, ectx.canvasW, ectx.canvasH,
-                                    comp.data()); // 内部先editorSyncGpuPixels
-            BezierCurve fitted;
-            // 编辑器曲线坐标即画布归一化坐标, 直接拟合
-            if (curveAutoFitContour(src, fitted, comp.data(),
-                                    ectx.canvasW, ectx.canvasH)) {
-                commit(std::move(fitted));
-                return 1;
-            }
-            return 2;
+                                    s_afPixels.data());
+            s_afPixW = ectx.canvasW;
+            s_afPixH = ectx.canvasH;
+            s_afIsEditorMode = true;
+        } else {
+            return 0;
         }
-        return 0;
+    } else {
+        // 像素来源2: 看图模式
+        extern std::unordered_map<std::string, PixelData> g_pixelCache;
+        extern std::mutex g_pixelMutex;
+        PixelData pd;
+        {
+            std::lock_guard<std::mutex> lk(g_pixelMutex);
+            auto it = g_pixelCache.find(v.currentSource);
+            if (it != g_pixelCache.end() && it->second.pixels &&
+                it->second.w > 8 && it->second.h > 8)
+                pd = it->second;
+        }
+        if (!pd.pixels || pd.w <= 8 || pd.h <= 8) {
+            extern int g_maxTextureSize;
+            pd = decodeFileDownsampled(v.currentSource, g_maxTextureSize);
+            if (pd.pixels && pd.w > 8 && pd.h > 8) {
+                std::lock_guard<std::mutex> lk(g_pixelMutex);
+                g_pixelCache[v.currentSource] = pd;
+            }
+        }
+        if (!pd.pixels || pd.w <= 8 || pd.h <= 8) return 0;
+        s_afPixels.assign(pd.pixels->begin(), pd.pixels->end());
+        s_afPixW = pd.w;
+        s_afPixH = pd.h;
+        s_afIsEditorMode = false;
     }
 
-    // --- 像素来源2: 看图模式 (g_pixelCache → 现场解码) ---
-    extern std::unordered_map<std::string, PixelData> g_pixelCache;
-    extern std::mutex g_pixelMutex;
-    PixelData pd;
-    {
-        std::lock_guard<std::mutex> lk(g_pixelMutex);
-        auto it = g_pixelCache.find(v.currentSource);
-        if (it != g_pixelCache.end() && it->second.pixels && it->second.w > 8 &&
-            it->second.h > 8)
-            pd = it->second;
-    }
-    if (!pd.pixels || pd.w <= 8 || pd.h <= 8) {
-        extern int g_maxTextureSize;
-        pd = decodeFileDownsampled(v.currentSource, g_maxTextureSize);
-        if (pd.pixels && pd.w > 8 && pd.h > 8) {
-            std::lock_guard<std::mutex> lk(g_pixelMutex);
-            g_pixelCache[v.currentSource] = pd;
+    s_afCurveIdx = curveIdx;
+    s_afOrigCurve = curves[curveIdx];
+    s_afParams = ContourFitParams();          // 默认参数
+    s_afLastFitParams = ContourFitParams{-1, -1, -1, -1}; // 强制首次拟合
+    s_afLastFitOk = false;
+    s_afSnapRatio = 0;
+    s_afWinOpen = true;
+    return 1;
+}
+
+static void s_ac_closeAutoFitWindow(bool apply) {
+    if (!s_afWinOpen) return;
+    auto& curves = g_overlay.currentCurves();
+    if (apply && s_afLastFitOk &&
+        s_afCurveIdx >= 0 && s_afCurveIdx < (int)curves.size()) {
+        g_overlay.pushUndo(); // 编辑器模式(override)自动跳过, 由pending统一历史
+        curves[s_afCurveIdx] = s_afLastFitResult;
+        if (s_afIsEditorMode) {
+            editor::editorNotifyCurveModifiedForHistory();
+        } else {
+            g_overlay.save(g_overlay.currentImage);
+        }
+        g_viewer.needsUpdate = true;
+        g_viewer.showToast(_("已匹配轮廓"));
+    } else {
+        // 取消: 恢复原始曲线(预览可能已改写)
+        if (s_afCurveIdx >= 0 && s_afCurveIdx < (int)curves.size()) {
+            curves[s_afCurveIdx] = s_afOrigCurve;
+            g_viewer.needsUpdate = true;
         }
     }
-    if (!pd.pixels || pd.w <= 8 || pd.h <= 8) return 0;
-    BezierCurve fitted;
-    if (curveAutoFitContour(src, fitted, pd.pixels->data(), pd.w, pd.h)) {
-        commit(std::move(fitted));
-        return 1;
-    }
-    return 2;
+    s_afWinOpen = false;
+    s_afWinValid = false;
+    s_afCurveIdx = -1;
+    // 释放像素快照内存
+    s_afPixels.clear();
+    s_afPixels.shrink_to_fit();
 }
+
+// 微调按钮 + 滑块组合 (label, 值, 范围, 步长, 格式)
+static bool s_afSliderWithNudge(const char* label, float* val, float mn,
+                                float mx, float step, const char* fmt) {
+    bool changed = false;
+    float btnW = ImGui::GetFrameHeight() * 1.1f;
+    ImGui::PushID(label);
+    if (ImGui::Button((std::string("-##nudgeL_") + label).c_str(),
+                      ImVec2(btnW, 0))) {
+        *val = std::max(mn, *val - step);
+        changed = true;
+    }
+    ImGui::SameLine();
+    float cw = ImGui::GetWindowContentRegionMax().x -
+               ImGui::GetWindowContentRegionMin().x;
+    ImGui::PushItemWidth(cw - btnW * 2 - ImGui::CalcTextSize(label).x - 24.0f);
+    if (ImGui::SliderFloat(label, val, mn, mx, fmt))
+        changed = true;
+    ImGui::PopItemWidth();
+    ImGui::SameLine();
+    if (ImGui::Button((std::string("+##nudgeR_") + label).c_str(),
+                      ImVec2(btnW, 0))) {
+        *val = std::min(mx, *val + step);
+        changed = true;
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+void renderAutoFitContourWindow() {
+    if (!s_afWinOpen) return;
+    auto& v = g_viewer;
+
+    // 曲线索引失效(外部删除/切图) → 取消关闭
+    {
+        auto& curves = g_overlay.currentCurves();
+        if (s_afCurveIdx < 0 || s_afCurveIdx >= (int)curves.size()) {
+            s_ac_closeAutoFitWindow(false);
+            return;
+        }
+    }
+
+    // 参数变化 → 重新拟合(从原始曲线) → 预览写回
+    auto refit = [&]() {
+        auto& curves = g_overlay.currentCurves();
+        float ratio = 0;
+        BezierCurve fitted;
+        bool ok = curveAutoFitContour(s_afOrigCurve, fitted, s_afPixels.data(),
+                                      s_afPixW, s_afPixH, s_afParams, &ratio);
+        s_afLastFitOk = ok;
+        s_afSnapRatio = ratio;
+        if (ok) {
+            s_afLastFitResult = fitted;
+            curves[s_afCurveIdx] = fitted; // 预览写回(无undo)
+        } else {
+            curves[s_afCurveIdx] = s_afOrigCurve; // 失败回退原状
+        }
+        s_afLastFitParams = s_afParams;
+        v.needsUpdate = true;
+    };
+
+    float initW = 420.0f;
+    float initH = 320.0f;
+    float imgCX = v.screenW * 0.5f + v.offsetX;
+    float imgCY = v.screenH * 0.5f + v.offsetY;
+    ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(360, 260),
+                                        ImVec2(v.screenW, v.screenH));
+    ImGui::SetNextWindowPos(ImVec2(imgCX - initW * 0.5f, imgCY - initH * 0.5f),
+                            ImGuiCond_FirstUseEver);
+
+    ImGuiWindowFlags flags =
+        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar;
+    char title[128];
+    snprintf(title, sizeof(title), "%s #%d###AutoFitContourWin",
+             _("自动匹配轮廓"), s_afCurveIdx + 1);
+    bool open = s_afWinOpen;
+    ImGui::Begin(title, &open, flags);
+    s_afWinOpen = open;
+    s_afWinPos = ImGui::GetWindowPos();
+    s_afWinSize = ImGui::GetWindowSize();
+    s_afWinValid = true;
+    if (!s_afWinOpen) {
+        ImGui::End();
+        s_ac_closeAutoFitWindow(false); // X按钮=取消
+        return;
+    }
+
+    float contentW = ImGui::GetWindowContentRegionMax().x -
+                     ImGui::GetWindowContentRegionMin().x;
+
+    ImGui::TextDisabled("%s #%d  (%s)", _("线框"), s_afCurveIdx + 1,
+                        s_afIsEditorMode ? _("编辑器") : _("看图"));
+    ImGui::Separator();
+
+    bool changed = false;
+    (void)changed; // refit由参数一致性检查触发, 此处仅收集UI变更
+    changed |= s_afSliderWithNudge(_("搜索范围"), &s_afParams.searchScale,
+                                   0.02f, 0.40f, 0.01f, "%.2f");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", _("线框法线方向搜索边缘的最大距离(对角线比例)"));
+    changed |= s_afSliderWithNudge(_("边缘强度"), &s_afParams.minContrast,
+                                   4.0f, 60.0f, 1.0f, "%.0f");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", _("识别为边缘所需的最小明暗对比度\n值越小越灵敏(细节多但易误吸纹理)"));
+    changed |= s_afSliderWithNudge(_("就近吸附"), &s_afParams.distDecay,
+                                   8.0f, 120.0f, 2.0f, "%.0f");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", _("值越小越优先吸附离线框近的边缘\n值越大允许吸附更远的强边缘"));
+    changed |= s_afSliderWithNudge(_("细节精度"), &s_afParams.rdpEps,
+                                   0.5f, 4.0f, 0.1f, "%.1f");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", _("轮廓简化容差(像素)\n值越小控制点越多(细节丰富)\n值越大控制点越少(更平滑)"));
+
+    // 状态行: 吸附比例/结果
+    ImGui::Separator();
+    // 参数与上次拟合不一致(含窗口刚打开的首次) → 重新拟合预览
+    if (!(s_afParams == s_afLastFitParams))
+        refit();
+    if (s_afLastFitOk) {
+        ImGui::TextColored(getAccentColor(), "%s",
+                           _("已匹配轮廓(预览)"));
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%d%% %s, %d %s)",
+                            (int)(s_afSnapRatio * 100), _("吸附"),
+                            (int)s_afLastFitResult.anchors.size(),
+                            _("控制点"));
+    } else {
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.4f, 1.0f), "%s",
+                           _("未找到轮廓 — 调整参数或移动线框靠近物体边缘"));
+    }
+
+    // 按钮
+    ImGui::Separator();
+    if (ImGui::Button(_("应用"), ImVec2(contentW * 0.30f, 0))) {
+        ImGui::End();
+        s_ac_closeAutoFitWindow(true);
+        return;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(_("恢复默认"), ImVec2(contentW * 0.30f, 0))) {
+        s_afParams = ContourFitParams();
+        refit();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(_("取消"), ImVec2(contentW * 0.30f, 0))) {
+        ImGui::End();
+        s_ac_closeAutoFitWindow(false);
+        return;
+    }
+
+    ImGui::End();
+}
+
+bool isAutoFitContourWindowOpen() { return s_afWinOpen; }
 
 // 关联提示窗口状态（前向声明，定义在文件后面 renderAssocPrompt 区域）
 static bool s_assocPromptOpen = false;
+
 
 static bool s_settingsOpen = false;
 static std::string s_jsonPath;     // fcc.json path
@@ -1286,17 +1482,13 @@ void renderContextMenu() {
         std::string scCut = keybinds().shortcutForAction("cut_curve");
         std::string scPaste = keybinds().shortcutForAction("paste_curve");
         std::string scDelCurve = keybinds().shortcutForAction("delete_curve");
-        // #1695: 自动匹配轮廓 — 线框附近搜索边缘并吸附(复制曲线上方)
-        if (ImGui::MenuItem(_("自动匹配轮廓"), nullptr, false, onCurve)) {
-          int fr = s_ac_fitCurveFromCurrentImage(s_menuCurveIdx);
-          if (fr == 1) {
-            g_overlay.resetInteraction();
-            editor::editorNotifyCurveModifiedForHistory();
-            v.needsUpdate = true;
-            v.showToast(_("已匹配轮廓"));
-          } else {
-            v.showToast(fr == 0 ? _("图像像素不可用") : _("未找到轮廓"));
-          }
+        // #1695: 自动匹配轮廓 — 打开参数调节窗口(动态精细调节, 复制曲线上方)
+        std::string afLabel = std::string(_("自动匹配轮廓")) + "...";
+        if (ImGui::MenuItem(afLabel.c_str(), nullptr, false, onCurve)) {
+          int fr = s_ac_openAutoFitWindow(s_menuCurveIdx);
+          if (fr != 1)
+            v.showToast(_("图像像素不可用"));
+          g_overlay.resetInteraction();
           ImGui::CloseCurrentPopup();
         }
         if (ImGui::MenuItem(_("复制曲线"), scCopy.c_str(), false, onCurve)) {
@@ -1432,18 +1624,13 @@ void renderContextMenu() {
         }
       }
       ImGui::Separator();
-      // #1695: 自动匹配轮廓 — 线框附近搜索边缘并吸附(复制曲线上方)
-      if (ImGui::MenuItem(_("自动匹配轮廓"), nullptr, false, onCurve)) {
-        int fr = s_ac_fitCurveFromCurrentImage(s_menuCurveIdx);
-        if (fr == 1) {
-          // fit内部: pushUndo(看图模式)+写回anchors
-          g_overlay.save(g_overlay.currentImage);
-          g_overlay.resetInteraction();
-          v.needsUpdate = true;
-          v.showToast(_("已匹配轮廓"));
-        } else {
-          v.showToast(fr == 0 ? _("图像像素不可用") : _("未找到轮廓"));
-        }
+      // #1695: 自动匹配轮廓 — 打开参数调节窗口(动态精细调节, 复制曲线上方)
+      std::string afLabel2 = std::string(_("自动匹配轮廓")) + "...";
+      if (ImGui::MenuItem(afLabel2.c_str(), nullptr, false, onCurve)) {
+        int fr = s_ac_openAutoFitWindow(s_menuCurveIdx);
+        if (fr != 1)
+          v.showToast(_("图像像素不可用"));
+        g_overlay.resetInteraction();
         ImGui::CloseCurrentPopup();
       }
       {

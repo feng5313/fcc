@@ -2149,7 +2149,10 @@ bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
 // 性能: 每候选2次9像素采样, 周长~8000点×100候选 ≈ 数百万像素读取 <50ms,
 //   单次菜单操作可接受
 bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
-                         const uint8_t *rgba, int W, int H) {
+                         const uint8_t *rgba, int W, int H,
+                         const ContourFitParams &params, float *snapRatio) {
+  if (snapRatio)
+    *snapRatio = 0;
   if (!rgba || W <= 8 || H <= 8)
     return false;
   if (inCurve.anchors.size() < 3)
@@ -2218,7 +2221,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       return false;
   }
 
-  // 外接矩形对角线 → 搜索半径 (12%对角线, 8~200px)
+  // 外接矩形对角线 → 搜索半径 (params.searchScale×对角线, 4~300px)
   float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
   for (auto &p : path) {
     minX = std::min(minX, p.x);
@@ -2228,31 +2231,37 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   }
   float diag = std::sqrt((maxX - minX) * (maxX - minX) +
                          (maxY - minY) * (maxY - minY));
-  float searchR = std::clamp(diag * 0.12f, 8.0f, 200.0f);
+  float searchR = std::clamp(diag * params.searchScale, 4.0f, 300.0f);
   int R = (int)searchR;
 
-  // 灰度采样: 3x3 box均值 (对噪声/JPEG压缩伪影鲁棒)
+  // 灰度缓存: 预计算全图灰度(一次遍历), gray()为1px查表
+  // 后续Sobel/差分全部查表, 避免重复9像素采样
+  std::vector<float> grayMap((size_t)W * H);
+  {
+    const uint8_t *src = rgba;
+    for (size_t i = 0; i < (size_t)W * H; i++)
+      grayMap[i] = 0.299f * src[i * 4] + 0.587f * src[i * 4 + 1] +
+                   0.114f * src[i * 4 + 2];
+  }
   auto gray = [&](int x, int y) -> float {
-    float sum = 0;
-    int cnt = 0;
-    for (int j = -1; j <= 1; j++)
-      for (int i = -1; i <= 1; i++) {
-        int px = std::clamp(x + i, 0, W - 1);
-        int py = std::clamp(y + j, 0, H - 1);
-        const uint8_t *c = rgba + ((size_t)py * W + px) * 4;
-        sum += 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
-        cnt++;
-      }
-    return sum / cnt;
+    return grayMap[(size_t)y * W + x];
   };
 
-  // 2. 逐采样点: 法线方向双向搜索梯度极大值 ------------------------------
+  // 2. 逐采样点: 法线方向双向搜索真实边缘 ------------------------------
+  // 边缘判定(三重条件, 抗纹理噪声):
+  //   a) 局部Sobel幅值 ≥ minGrad (真实边缘必有显著梯度)
+  //   b) 梯度方向与搜索法线对齐 |∇g·n|/|∇g| ≥ cos45° (排除沿轮廓的纹理)
+  //   c) 跨边缘对比: 候选两侧±edgeSpan灰度差 ≥ minEdgeContrast (排除细纹理线)
+  // 选择: score = sobel/255 × 对齐度 × exp(-d/decay) — 强指数距离衰减
+  //   保证吸附到"最近的真边缘"而非"远处最强边缘"
   int n = (int)path.size();
   std::vector<ImVec2> fitted(path.size());
   std::vector<bool> snapped(path.size(), false);
   int snapCount = 0;
-  const float minEdgeContrast = 10.0f; // 有效边缘的最小两侧灰度差
-  const float edgeSpan = 4.0f;         // 边缘跨度(法线内侧参考距离)
+  const float minEdgeContrast = params.minContrast; // 跨边缘两侧最小灰度差
+  const float edgeSpan = 4.0f;                      // 跨边缘采样距离(法向内外)
+  const float minGrad = params.minContrast;         // Sobel幅值阈值(与对比联动)
+  const float distDecay = params.distDecay;         // 距离衰减尺度(px)
   for (int i = 0; i < n; i++) {
     ImVec2 &p = path[i];
     fitted[i] = p; // 默认保持原位置
@@ -2276,19 +2285,37 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       int sx = (int)(fx + 0.5f), sy = (int)(fy + 0.5f);
       if (sx < 2 || sx >= W - 2 || sy < 2 || sy >= H - 2)
         continue;
-      // 边缘强度: 候选点与法线内侧edgeSpan处的灰度差
+      // a) Sobel幅值
+      float g00 = gray(sx - 1, sy - 1), g10 = gray(sx, sy - 1),
+            g20 = gray(sx + 1, sy - 1);
+      float g01 = gray(sx - 1, sy), g21 = gray(sx + 1, sy);
+      float g02 = gray(sx - 1, sy + 1), g12 = gray(sx, sy + 1),
+            g22 = gray(sx + 1, sy + 1);
+      float gxv = (g20 + 2 * g21 + g22) - (g00 + 2 * g01 + g02);
+      float gyv = (g02 + 2 * g12 + g22) - (g00 + 2 * g10 + g20);
+      float mag = std::sqrt(gxv * gxv + gyv * gyv);
+      if (mag < minGrad)
+        continue;
+      // b) 梯度方向与法线对齐(边缘法线=梯度方向)
+      float gmagInv = 1.0f / std::max(mag, 1e-6f);
+      float align = std::fabs(gxv * nx + gyv * ny) * gmagInv; // |cosθ|
+      if (align < 0.707f)
+        continue; // >45°夹角排除
+      // c) 跨边缘对比(法向内外edgeSpan处)
       int ix = (int)(fx - nx * edgeSpan + 0.5f);
       int iy = (int)(fy - ny * edgeSpan + 0.5f);
+      int ox = (int)(fx + nx * edgeSpan + 0.5f);
+      int oy = (int)(fy + ny * edgeSpan + 0.5f);
       if (ix < 0 || ix >= W || iy < 0 || iy >= H)
         continue;
-      float gOut = gray(sx, sy);
-      float gIn = gray(ix, iy);
-      float diff = std::fabs(gOut - gIn);
+      if (ox < 0 || ox >= W || oy < 0 || oy >= H)
+        continue;
+      float diff = std::fabs(gray(ox, oy) - gray(ix, iy));
       if (diff < minEdgeContrast)
         continue;
       float d = std::fabs((float)off);
-      // score = 归一化对比度 × 距离衰减 (近处边缘优先)
-      float score = (diff / 255.0f) / (1.0f + d / 32.0f);
+      // score = 梯度强度 × 对齐度 × 指数距离衰减
+      float score = (mag / 255.0f) * align * std::exp(-d / distDecay);
       if (score > bestScore) {
         bestScore = score;
         bestD = (float)off;
@@ -2304,6 +2331,39 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   // 成功判定: ≥40%采样点吸附到边缘
   if (snapCount < n * 40 / 100)
     return false;
+  if (snapRatio)
+    *snapRatio = (float)snapCount / (float)n;
+
+  // 2b. 位移连续性: 剔除离群吸附点 (位移>3×中位数的点回退为未吸附,
+  //     由后续插值补齐) — 防个别点跳到远处无关边缘形成毛刺
+  {
+    std::vector<float> disps;
+    disps.reserve(snapCount);
+    for (int i = 0; i < n; i++) {
+      if (!snapped[i]) continue;
+      float dx = fitted[i].x - path[i].x;
+      float dy = fitted[i].y - path[i].y;
+      disps.push_back(std::sqrt(dx * dx + dy * dy));
+    }
+    if (!disps.empty()) {
+      std::sort(disps.begin(), disps.end());
+      float median = disps[disps.size() / 2];
+      float limit = std::max(3.0f * median, median + 24.0f);
+      for (int i = 0; i < n; i++) {
+        if (!snapped[i]) continue;
+        float dx = fitted[i].x - path[i].x;
+        float dy = fitted[i].y - path[i].y;
+        if (std::sqrt(dx * dx + dy * dy) > limit) {
+          snapped[i] = false;
+          fitted[i] = path[i];
+          snapCount--;
+        }
+      }
+    }
+    // 剔除后重新判定
+    if (snapCount < n * 40 / 100)
+      return false;
+  }
 
   // 未吸附点: 用最近吸附点对插值补齐 (保持轮廓连续性)
   {
@@ -2386,7 +2446,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         anchors.push_back(segB[i]);
     return anchors;
   };
-  std::vector<ImVec2> anchors = collectAnchors(1.2f);
+  std::vector<ImVec2> anchors = collectAnchors(params.rdpEps);
   // 5a. 长直边细分: Catmull-Rom在角点少时会把直线边"圆角化"
   //     (如矩形只剩4角锚点→中点内凹)。对相邻锚点跨度>maxGap的边
   //     插入等距中间锚点, 保证直线段拉直; 曲线段同样受益(更平滑)

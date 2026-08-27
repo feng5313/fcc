@@ -99,6 +99,11 @@ bool isPointInCurvePhysicsWindow(float x, float y);
 bool getCurvePhysicsWindowRect(float &left, float &top, float &right, float &bottom);
 void renderCurvePhysicsWindow();
 
+// ---- #1695: 自动匹配轮廓参数调节窗口 ----
+// 打开时快照曲线+像素, 滑块实时重新拟合预览, 应用/取消
+void renderAutoFitContourWindow();
+bool isAutoFitContourWindowOpen();
+
 // External flag: set by input handler when right-click is detected
 // (used to trigger context menu)
 extern bool g_contextMenuTriggered;
