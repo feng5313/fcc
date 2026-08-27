@@ -20,7 +20,7 @@ cbuffer CB : register(b0) {
     float4 r4;   // x=chainBend, y=pendantBend, z=pendulumBend, w=tasselBend
     float4 r5;   // x=吊穗备用(#8025), y=kickAmp(★#8097停用恒0), z=kickT0(保留), w=保留
     float4 r6;   // x=dbgView, y=ornLayerIdx, z=ornAmax挖孔边界幅(UV), w=保留
-    float4 r7;   // x=波浪波长(1/UV), y=波浪相速, z=impulseX冲量角, w=保留
+    float4 r7;   // x=波浪波长(1/UV), y=波浪相速, z=pendTheta摆角(#8099), w=保留
 };
 #define imageCenter   r0.xy
 #define imageDisp     r0.zw
@@ -43,6 +43,7 @@ cbuffer CB : register(b0) {
 #define dbgView       r6.x   // #8067 TEMP诊断开关(FCC_ORN_DEBUG=1)
 #define ornLayerIdx   r6.y   // ★#8069 本draw挂饰层号(每线框独立draw)
 #define ornAmax       r6.z   // ★#8090 挖孔边界幅(UV): 位移软限幅渐近值
+#define pendTheta     r7.z   // ★#8099 CPU单摆物理积分态(摆角θ)
 
 Texture2D sceneTex : register(t0);
 Texture2DArray<float> ornMaskArr : register(t1);   // 保留绑定(归属已解析化)
@@ -109,30 +110,17 @@ float ornDispScalarX(float2 iuv, float4 o0) {
     // 像素到悬挂点的纵向归一距离 (0=悬点, 1=最远端)
     float h = saturate((iuv.y - anchorV) / lenV);
 
-    // ── 单摆物理: ω=√(g/L) f∝1/√L 越短越快 (#8049/#8050 加倍) ──
-    const float gRef = 3.2f;
-    float typeOmega = (type == 2) ? 0.60f :
-                      (type == 3) ? 1.50f :
-                      (type == 1) ? 1.18f : 1.0f;
-    typeOmega *= 0.85 + oHash(float2(seed * 0.73, 5.19)) * 0.30;
-    float omega = sqrt(gRef / max(lenV, 0.006)) * typeOmega;
-
-    // h²相位滞后: 悬点先动末端甩尾 = 柔性鞭摆非纸条
-    // #8060 逐类型差异化: 坠=刚体全形同相(lag 0, 整体摆动无局部弯曲!)
-    //                     穗=越向下越柔软(lag 加倍3.6rad, 底端拖后~0.57周期)
-    float lagK = (type == 1) ? 0.0f : (type == 3) ? 3.6f : 1.885f;
-    float phaseRad = time * omega - h * h * lagK + seed * 17.0;
-
-    float oscVal = driveAngle(seed, phaseRad, anchorU);
-    // ★v9.5: bendAmp(cb.r4)在CPU端已预乘 ampSafe(=windAmp), 此处不再乘 —
-    //   v9.4及之前 osc·windAmp·(bend·windAmp) = windAmp² 双乘, 实际幅度
-    //   ∝风幅平方, 弱风(0.3)时只剩9%设计值; 现恢复线性风响应(探针同口径)
-    float driveComb = oscVal;
+    // ★#8099 摆角θ由CPU单摆物理积分提供(r7.z) — 旧shader端
+    //   ω/phaseRad/driveAngle全废(驱动=力, 位移=CPU二阶积分)
+    float driveComb = pendTheta;
     // ★#8097 惯性摆动复用微风实现(风主指令): 旧独立冲量振荡器
     //   (kickAmp·e^(-Δt/τ)·cosΔtω, #8061~#8096)已废 — cos初相满幅瞬跳
-    //   + 与主摆拍频 = 行为诡异. 现 CPU 端把松手峰值速度转成 windAmp
-    //   包络抬升(cb.r3[0]=max(微风,|kick|·e^(-Δt/1.8))) — 本shader
-    //   微风路径原样复用, 无任何独立kick代码.
+    //   + 与主摆拍频 = 行为诡异.
+    // ★#8099 (风主: 微风/声浪/惯性=施加力或冲量, 挂饰有质量, 绝不跳变):
+    //   整个驱动改为CPU单摆状态积分 θ''=-ω0²·sinθ-c·θ'+F_wind+F_gust,
+    //   kick=事件帧一次性Δω注入(速度突变位移连续) — 微风/声浪/kick全是
+    //   "力", 位移是二阶积分产物, 结构性杜绝一切瞬移/跳变. 本shader只
+    //   读θ(r7.z)做形状展开(h结构·bendAmp), 无任何独立驱动代码.
 
     // 位移轴镜面符号(风来自左则镜像; 强度全由 windAmp 承载)
     float axX = (windDir.x >= 0.0f) ? 1.0f : -1.0f;

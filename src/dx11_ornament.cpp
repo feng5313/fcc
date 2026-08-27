@@ -118,6 +118,14 @@ OrnDetectState s_detect;
 // 挂饰线框数上限 (StructuredBuffer / TextureArray 固定容量)
 constexpr int kMaxOrnaments = 64;
 
+// ★#8099 单摆物理状态(风主指令: 微风/声浪/惯性=施加力或冲量, 挂饰有质量,
+//   无论如何不应该跳变!): 位移是二阶积分产物 — 力可突变, 加速度突变,
+//   但速度/位移永远连续 = 结构性杜绝瞬移. (声明前置: runDetection重置用)
+float s_pendTheta[kMaxOrnaments] = {};   // 摆角θ(无量纲, 1.0≈底端bend幅)
+float s_pendOmega[kMaxOrnaments] = {};   // 角速度θ'
+double s_lastPhysT = -1.0;               // 物理积分上次时刻
+float s_lastKickT0 = -100.0f;            // 冲量注入去重(事件帧一次性Δω)
+
 // 层数据 (Texture2DArray 每层一张 R8; 全体统一分辨率 — Array 硬性要求)
 std::vector<uint8_t> s_layers;           // 层数据拼接 (CPU)
 std::vector<float> s_layerSigmas;        // ★#8091 各层blur σ(texel) — A_max每层独立
@@ -285,6 +293,10 @@ void runDetection() {
     s_detect.valid = false;
     s_layers.clear();
     s_layerSigmas.clear();
+    // ★#8099 线框集变化 → 摆状态归零(新检测从静止起步, 防状态错位跳变)
+    memset(s_pendTheta, 0, sizeof(s_pendTheta));
+    memset(s_pendOmega, 0, sizeof(s_pendOmega));
+    s_lastPhysT = -1.0;
 
     const auto& curves = g_overlay.currentCurves();
     s_detect.curveSig = ornamentCurveSignature(curves);
@@ -543,13 +555,61 @@ float s_gustSmooth = 0.0f;
 // 风向平滑 (角度最短差一阶低通, #7842 同款)
 float s_dirX = 1.0f, s_dirY = 0.0f;
 bool s_dirInit = false;
-// ★#8061(二次变更): 松手冲量事件 — 记录(带符号幅值, 激发时刻s_phase口径),
-// shader 用各挂饰自身 ω 计算衰减余弦 = 来回晃动≥3秒(τ1.35低阻尼)
+// ★#8097(被#8099替代): 松手冲量事件 — 记录(带符号幅值, 激发时刻s_phase口径)
 float s_kickAmp = 0.0f;
 float s_kickT0 = -100.0f;
 // 冲量事件状态机
 float s_vPeak = 0.0f;
 int s_kickState = 0;   // 0=待机 1=拖拽蓄力
+
+// 文件级 hash01 (原探针lambda提升; 与shader oHash同构)
+static inline float ornHash01(float a, float b) {
+    float v = sinf(a * 127.1f + b * 311.7f) * 43758.5453f;
+    return v - floorf(v);
+}
+
+// ★#8099 每帧单摆积分: θ'' = -ω0²·sinθ - c·θ' + F_wind+F_gust
+//   · 微风/声浪 = 驱动力F (幅=F0·ampSafe, 偏共振驱动r=0.85, 多频似噪)
+//   · 惯性 kick = 一次性Δω注入事件帧 (速度突变, 位移二阶连续)
+//   · 质量 = 1/ω0² (lenV长者ω0低→同力摆幅大, 慢而沉)
+static void pendulumStep(float ampSafe, float gustAmp, float kickImpulse) {
+    const float gRef = 3.2f;
+    double nowT = platformGetTime();
+    if (s_lastPhysT < 0.0) s_lastPhysT = nowT;
+    float dt = (float)((std::min)(nowT - s_lastPhysT, 0.05));
+    s_lastPhysT = nowT;
+    if (dt <= 0.0f) return;
+    int n = (int)s_detect.frames.size();
+    if (n > kMaxOrnaments) n = kMaxOrnaments;
+    for (int i = 0; i < n; ++i) {
+        const auto& f = s_detect.frames[(size_t)i];
+        float sd = f.typeAndSeed - (int)f.type * 1024.0f;
+        int ty = (int)f.type;
+        float tOm = (ty == 2) ? 0.60f : (ty == 3) ? 1.50f
+                  : (ty == 1) ? 1.18f : 1.0f;
+        tOm *= 0.85f + ornHash01(sd * 0.73f, 5.19f) * 0.30f;
+        float om0 = sqrtf(gRef / (std::max)(f.lenV, 0.006f)) * tOm;
+        // 微风波形作为力: 主sin(偏共振0.85·ω0) + 双频似噪呼吸 + 波浪调制
+        float waveMod = 0.72f + 0.28f *
+            sinf(f.anchorU * 6.2831853f / 0.22f - (float)s_phase * 0.30f);
+        float breath = 0.28f * sinf((float)s_phase * 0.7f + sd * 3.1f)
+                     + 0.27f * sinf((float)s_phase * 1.31f + sd * 7.7f);
+        float drive = sinf((float)s_phase * om0 * 0.85f + sd * 17.0f) + breath;
+        float F = ampSafe * 12.0f * drive * waveMod * (1.0f + gustAmp * 0.8f);
+        // 冲量注入(事件帧一次性): Δω=速度突变 → 位移经二阶积分平滑展开
+        if (kickImpulse != 0.0f) s_pendOmega[i] += kickImpulse;
+        // 半隐式欧拉(能量稳定): ω先更新, θ用新ω
+        float acc = -om0 * om0 * sinf(s_pendTheta[i])
+                    - 0.18f * om0 * s_pendOmega[i] + F;
+        s_pendOmega[i] += acc * dt;
+        s_pendTheta[i] += s_pendOmega[i] * dt;
+        // 硬限幅(防数值发散; 位移侧ornAmax软限幅才是视觉边界)
+        if (s_pendTheta[i] > 1.6f) { s_pendTheta[i] = 1.6f;
+            if (s_pendOmega[i] > 0.0f) s_pendOmega[i] *= 0.4f; }
+        else if (s_pendTheta[i] < -1.6f) { s_pendTheta[i] = -1.6f;
+            if (s_pendOmega[i] < 0.0f) s_pendOmega[i] *= 0.4f; }
+    }
+}
 
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
@@ -922,12 +982,8 @@ void frame(const Params& p) {
     }
     if (ampSafe < 1e-4f) ampSafe = 0.0f;  // 无风保护: shader 早退
     {
-        // ★#8097 惯性摆动复用微风实现(风主指令"参照/复用微风"):
-        //   旧独立冲量振荡器(r5.y, #8061~#8096)行为诡异 — cos初相满幅
-        //   = 松手瞬间挂饰瞬跳最大偏角; 与主摆sin叠加产生拍频/抵消.
-        //   现改为: 松手峰值速度转成 windAmp 包络抬升 E=|kick|·e^(-dk/τ)
-        //   (τ=1.8s), 与微风包络取max(连续无叠加) — 挂饰以与微风完全
-        //   相同的 sin相位+噪声+波调 运动, 只是幅度大, 随后自然回落.
+        // ★#8097→#8099 冲量事件: 松手峰值速度记录→pendulumStep转Δω注入
+        //   (位移二阶积分连续 = 无论如何不瞬移; 不再走windAmp包络阶跃)
         float vNow = p.impulseX;              // [-1,1] 已含反向归一速度
         if (fabsf(vNow) > 0.30f) {
             if (s_kickState == 0 || fabsf(vNow) > fabsf(s_vPeak))
@@ -940,15 +996,17 @@ void frame(const Params& p) {
             s_kickState = 0;
             s_vPeak = 0.0f;
         }
-        float dk = (float)s_phase - s_kickT0;
-        float envKick = (s_kickAmp != 0.0f && dk >= 0.0f && dk < 10.0f)
-                            ? fabsf(s_kickAmp) * expf(-dk / 1.8f)
-                            : 0.0f;
-        if (envKick > ampSafe) ampSafe = envKick;
-        cb.r5[1] = 0.0f;   // ★#8097 shader独立kick停用(微风路径复用)
+        cb.r5[1] = 0.0f;   // shader独立kick已废(#8097)
         cb.r5[2] = s_kickT0;
+        // ★#8099 物理积分: 微风/声浪=驱动力(ampSafe为力幅), kick=Δω冲量
+        float kickImpulse = 0.0f;
+        if (s_kickAmp != 0.0f && s_kickT0 != s_lastKickT0) {
+            kickImpulse = s_kickAmp * 7.0f;   // Δω(速度突增, 位移连续)
+            s_lastKickT0 = s_kickT0;
+        }
+        pendulumStep(ampSafe, s_gustSmooth, kickImpulse);
     }
-    cb.r3[0] = ampSafe;                   // windAmp(含kick包络抬升)
+    cb.r3[0] = ampSafe;                   // windAmp(纯微风, kick已走冲量)
     cb.r3[0] = ampSafe;                   // windAmp
     cb.r3[1] = p.windTurb;                // turbAmp
     cb.r3[2] = s_gustSmooth;              // gustAmp
@@ -1002,26 +1060,12 @@ void frame(const Params& p) {
                           : (ty == 1) ? 1.18f : 1.0f;
                 tOm *= 0.85f + oHashL(sd * 0.73f, 5.19f) * 0.30f;
                 float om = sqrtf(gRefC / (std::max)(f.lenV, 0.006f)) * tOm;
-                // ★v9.5 探针严格同源化(#8088自查): 旧探针 ①固定lagK=1.885(坠
-                //   应=0/穗=3.6) ②缺waveMod波调 ③kick/主项windAmp口径混乱
-                //   ④duvTip直接乘裸bend → 报53px实际~1px(掩盖v9.3坠位移缩水
-                //   lenV倍的bug)! 现与 ps_ornament.hlsl ornDispScalarX 逐项镜像
-                float lagK = (ty == 1) ? 0.0f : (ty == 3) ? 3.6f : 1.885f;
-                float phR = (float)s_phase * om - lagK + sd * 17.0f;
-                float bias = (oHashL(sd, 7.31f) - 0.5f) * 0.7f;
-                float osc = sinf(phR);   // 噪声呼吸项省略(±0.27幅内)
                 float bendArr[4] = { p.chainBend, p.pendantBend,
                                      p.pendulumBend, p.tasselBend };
-                float waveMod = 0.72f + 0.28f *
-                    sinf(f.anchorU * 6.2831853f / 0.22f - (float)s_phase * 0.30f);
-                float oscEnv = (bias + osc) * waveMod
-                               * (1.0f + cb.r3[2] * 0.8f);
-                // ★#8097 kick独立振荡器已废(复用微风包络): cb.r3[0]在kick
-                //   活跃期为抬升包络, 探针乘它自动反映惯性摆幅度
-                float combP = oscEnv;
+                // ★#8099 探针直读CPU单摆积分态θ(与shader r7.z严格同源)
+                float combP = (i < kMaxOrnaments) ? s_pendTheta[i] : 0.0f;
                 float axX = (cb.r2[2] >= 0.0f) ? 1.0f : -1.0f;
-                // shader底端位移=osc·bendAmp, bendAmp=bend·windAmp(CPU
-                // 预乘ampSafe, 含kick抬升) → 探针同乘cb.r3[0]保持一致
+                // shader底端位移=θ·bendAmp, bendAmp=bend·windAmp(CPU预乘)
                 float duvTip = axX * combP * bendArr[ty] * cb.r3[0];
                 // ★#8090 镜像shader软限幅(挖孔边界): y=x/(1+|x|/L),
                 //   L=0.9·3.33σ_layer/res — 探针与PS位移同口径
@@ -1142,6 +1186,8 @@ void frame(const Params& p) {
             float sigK = (k < (int)s_layerSigmas.size())
                              ? s_layerSigmas[(size_t)k] : 3.653f;
             cb.r6[2] = 0.9f * 3.33f * sigK / (float)s_layerRes;
+            // ★#8099 本挂饰摆角(物理积分态) → shader位移驱动
+            cb.r7[2] = (k < kMaxOrnaments) ? s_pendTheta[k] : 0.0f;
             D3D11_MAPPED_SUBRESOURCE mapped;
             if (SUCCEEDED(g_dx11.context->Map(s_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
                 memcpy(mapped.pData, &cb, sizeof(cb));
