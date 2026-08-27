@@ -140,17 +140,21 @@ size_t ornamentCurveSignature(const std::vector<BezierCurve>& curves) {
 }
 
 // 类型识别 (#8025): 按线框形状/大小
-//   Chain 链条    aspect(bbH/bbW) > 4.0  — 极细长(真链条: 链节串联可弯)
-//   Pendulum 摆锤 aspect ≤ 1.6 且 bbH > 0.15 — 大型
-//   Tassel 吊穗   倒三角(上重下轻): 底部1/4高度带宽度 < 顶部1/4带宽度×0.6
-//   Pendant 吊坠  其余(含 1.6<aspect≤4 的中等细长整体挂件) — 刚体整体摆
-// ★v9.7(#8074-1终根因): 旧阈值1.6把风主的中等细长挂件(细坠/风铃管,
-//   aspect 2~4)一刀切判链 → 套用链条S弯物理 = "吊坠和链条一样弯曲"!
-//   真链=aspect>4(烟测标准链15, 实拍链节串>>4); 1.6~4=整体摆件刚体摆.
+//   ★v9.9(#8098三轮反馈终版): 细长档(aspect>1.6)按形状二分 —
+//     上下均匀宽(botW≈topW) = 链条(S弯甩尾); 上窄下宽(botW>topW·1.15,
+//     水滴颈肚特征) = 吊坠(刚体整体摆). v9.7纯aspect 1.6~4全判坠
+//     =风主"链条也不会弯了"(#1 botW/topW=1.08链, #2 2.44水滴细坠);
+//     v9.4之前纯1.6全判链 = 水滴细坠被S弯(#8074-1).
+//   Pendulum 摆锤 aspect≤1.6 且 bbH>0.15 — 大型
+//   Tassel 吊穗   倒三角: botW < topW×0.6
+//   Pendant 吊坠  其余(含水滴细长/矮胖水滴)
 // topW/botW: 顶部/底部1/4高度带内线框顶点u范围宽度
 OrnType classifyOrnament(float bbW, float bbH, float topBandW, float botBandW) {
     float aspect = (bbW > 1e-5f) ? (bbH / bbW) : 1.0f;
-    if (aspect > 4.0f) return OrnType::Chain;
+    if (aspect > 1.6f) {
+        bool dropShape = (topBandW > 1e-4f) && (botBandW > topBandW * 1.15f);
+        return dropShape ? OrnType::Pendant : OrnType::Chain;
+    }
     if (botBandW < topBandW * 0.6f && topBandW > 1e-4f) return OrnType::Tassel;
     if (bbH > 0.15f) return OrnType::Pendulum;
     return OrnType::Pendant;
@@ -540,6 +544,27 @@ bool rebuildMaskArray() {
     // 逐层上传
     for (int L = 0; L < layers; L++) {
         const uint8_t* p = s_layers.data() + (size_t)L * (size_t)res * (size_t)res;
+        // ★v9.9(#8098"长链只有顶部小部分摆动"真凶): 细线框(U向宽≈13texel)
+        //   被5轮柔边(带宽23px)削峰至mK≈0.22 → 不对称窗bestW=quintic(0.44)
+        //   ≈0.31 → 整链位移被削69%只剩~6px! 峰值保底归一: 层内max<200
+        //   时整层×200/max — 细链本体拿回bestW=1满幅, 裙边同步展宽(无害).
+        {
+            int mx = 0;
+            const size_t n = (size_t)res * (size_t)res;
+            for (size_t j = 0; j < n; ++j) mx = (std::max)(mx, (int)p[j]);
+            if (mx >= 8 && mx < 200) {   // ≥8防全空层噪声放大
+                std::vector<uint8_t> norm(n);
+                float s = 200.0f / (float)mx;
+                for (size_t j = 0; j < n; ++j) {
+                    int v = (int)(p[j] * s + 0.5f);
+                    norm[j] = (uint8_t)(std::min)(255, v);
+                }
+                UINT subN = D3D11CalcSubresource(0, (UINT)L, 1);
+                g_dx11.context->UpdateSubresource(
+                    s_maskArr, subN, nullptr, norm.data(), (UINT)res, 0);
+                continue;
+            }
+        }
         // ★★#8080 天案终审: 旧代码 DstSubresource 恒传0 且企图用 BOX 的
         //   front/back 选层 — 但 Texture2DArray 选层必须走 Subresource 索引
         //   (=Mip+Layer*MipLevels), box.z 只对 D3D texture3D 有意义!
@@ -957,9 +982,10 @@ void frame(const Params& p) {
                 // ★v9.7(#8074裁切感终根因): 旧外扩10/14px << 摆幅(链24~50px
                 //   +裙边23px) → 摆动前缘被viewport物理裁断 = "像素裁切感"
                 //   +满风实测位移只剩5px(v9.3~v9.5修复全部被卡死无效)!
-                //   外扩必须 ≥ 最大摆幅+柔边带: 64px保守覆盖(4K下仍小矩形).
-                const float mU = 64.0f / (std::max)(dxI, 64.0f);
-                const float mV = 64.0f / (std::max)(dyI, 64.0f);
+                //   v9.8复核: 链满摆+kick≈43px + 柔边V向23mask-px≈86屏幕px
+                //   (512res下V向1texel=1920/512=3.75px) → 64px临界不足, 96px.
+                const float mU = 96.0f / (std::max)(dxI, 96.0f);
+                const float mV = 96.0f / (std::max)(dyI, 96.0f);
                 float px_[4], py_[4];
                 uvToPx(f.bbMinU - mU, f.bbMinV - mV, px_[0], py_[0]);
                 uvToPx(f.bbMaxU + mU, f.bbMinV - mV, px_[1], py_[1]);

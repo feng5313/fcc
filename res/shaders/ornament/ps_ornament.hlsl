@@ -237,7 +237,11 @@ float4 main(PS_IN i) : SV_Target {
     float2 sUvFix = saturate(i.pos.xy / max(screenSize, float2(1, 1)));
     float4 plain = sceneTex.Sample(samp, sUvFix);
     float2 iuv = pixelToImageUV(i.pos.xy);
-    if (any(iuv < 0.0) || any(iuv > 1.0)) return plain;
+    // ★v9.8 viewport重叠保护: v9.7外扩64px后相邻挂饰viewport必然重叠
+    //   (实测风主图#1/#2 bb间隙仅29px), 后draw若返回plain(本帧截图=静止)
+    //   会把前draw的摆动结果抹平=新的裁切感! 全部早退改discard:
+    //   跳过写入保留RT现状(前draw结果或原始场景), 不透明写无alpha问题.
+    if (any(iuv < 0.0) || any(iuv > 1.0)) discard;
     // ★#8067 TEMP诊断(FCC_ORN_DEBUG=1→r6.x): 每draw只画本层(r6.y),
     //   绿色按权重叠加在原图上(q=0处必须还原plain,否则整屏近黑=#8075!)
     if (dbgView > 0.5f) {
@@ -249,7 +253,7 @@ float4 main(PS_IN i) : SV_Target {
         float3 dcol = float3(0.10f, 0.90f, 0.05f);
         return float4(lerp(plain.rgb, dcol, saturate(q * 1.8f)), 1);
     }
-    if (windAmp <= 1e-4) return plain;
+    if (windAmp <= 1e-4) discard;   // v9.8: 保留RT现状(同帧=原图, 免覆盖)
 
     // ── ★#8069 v6.9 每挂饰独立shader计算 (一线框一draw, r6.y=层号) ──
     //   归属 = 本层线框mask(#8006原始架构; v5.x的bb矩形三边窗已废:
@@ -269,12 +273,12 @@ float4 main(PS_IN i) : SV_Target {
     //   mK=0.5处 quintic(1)=1且导数=0, 与内部恒1 C²对接, 无缝无棱
     float bestW = (mK >= 0.5f) ? 1.0f
                                 : ornQuintic(saturate(mK * 2.0f));
-    if (bestW < 0.02f) return plain;                         // 场外原样
+    if (bestW < 0.02f) discard;      // v9.8: 场外保留RT现状(护前draw摆动)
 
     float2 dxy = ornDispJelly(iuv, ornBuf0[kN], o1);
     float dxs = dxy.x * bestW;                               // 拉伸/压缩裙边
     float dyv = dxy.y * bestW;                               // 对角熔接(#8058)
-    if (abs(dxs) + abs(dyv) < 1e-6f) return plain;
+    if (abs(dxs) + abs(dyv) < 1e-6f) discard;   // v9.8: 零位移保留RT现状
 
     // ── ★#8062b 带内像素平滑拉伸(拖尾侧水平3-tap各向异性晕染) ──
     //   · 仅拖尾侧(露出区需平滑衔接背景); 压缩侧保持锐利(#8054 允许切)
@@ -291,7 +295,7 @@ float4 main(PS_IN i) : SV_Target {
     }
 
     float2 iuv2 = iuv + float2(dxs, dyv);
-    if (any(iuv2 < 0.0) || any(iuv2 > 1.0)) return plain;
+    if (any(iuv2 < 0.0) || any(iuv2 > 1.0)) discard;  // v9.8: 保留RT现状
     if (!doBlur)
         return sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
 
