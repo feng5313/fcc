@@ -29,3 +29,7 @@ int encodingSelftestMain(const std::string& workDir);
 // 自动匹配轮廓算法自测 (#1695): 合成图像边缘吸附精度/属性继承/失败路径
 // 返回失败数 (0=全通过)
 int contourFitSelftestMain(const std::string& workDir);
+
+// 线框合并/去重布尔运算自测 (#1702): 并集/差集/类型过滤/覆盖删除/分裂
+// 返回失败数 (0=全通过)
+int curveBoolSelftestMain(const std::string& workDir);

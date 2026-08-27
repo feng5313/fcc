@@ -377,6 +377,24 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
 std::vector<ImVec2> circleAnchors(const ImVec2 &p0, const ImVec2 &p1,
                                   int numAnchors, float dispW, float dispH);
 
+// ============================================================================
+// #1702: 线框合并/去重 — 基于 Clipper2 多边形布尔运算(精确匹配范围)
+// 曲线经 Catmull-Rom 采样(24段/弧, 与渲染一致)成闭合多边形后参与布尔运算,
+// 结果外轮廓经 RDP 闭合简化+直边细分重建锚点环("自动删除/生成控制点")
+// ============================================================================
+
+// 线框合并: 将 curves[idx] 同类型(objectKind与inverted均相同)且重叠的线框
+// 并集(union)为单条曲线, 属性(inverted/physics/objectKind)继承curves[idx];
+// 并集恰为轴对齐矩形时生成isRect矩形线框
+// 返回被合并吸收的线框数(0=无重叠未变); idx无效或锚点<3返回-1
+int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx);
+
+// 线框去重: 从其余每条线框中裁掉与 curves[idx] 重叠的部分(difference),
+// curves[idx]自身不变; 完全被覆盖的线框删除, 差集分裂为多个连通区域时
+// 生成多条线框(继承原属性) — "必要时自动添加控制点"
+// 返回受影响(裁剪/删除)的线框数(0=无重叠未变); idx无效或锚点<3返回-1
+int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx);
+
 bool isApproximatelyLinear(const std::vector<ImVec2> &path,
                            float aspectThreshold, ImVec2 &outStart,
                            ImVec2 &outEnd);

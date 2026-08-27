@@ -1660,6 +1660,34 @@ void renderContextMenu() {
             }
             ImGui::CloseCurrentPopup();
           }
+          // #1702: 线框合并 — 同类型(objectKind+inverted)重叠线框并集为单条
+          // (自动删除被吸收线框/重建控制点; 属性继承被点线框)
+          if (ImGui::MenuItem(_("线框合并"), nullptr, false, onCtrlPt)) {
+            int merged = curveMergeOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve);
+            if (merged > 0) {
+              g_overlay.save(g_overlay.currentImage);
+              g_overlay.resetInteraction();
+              editor::editorNotifyCurveModifiedForHistory();
+              v.showToast(_("线框已合并")); v.needsUpdate = true;
+            } else if (merged == 0) {
+              v.showToast(_("无重叠线框"));
+            }
+            ImGui::CloseCurrentPopup();
+          }
+          // #1702: 线框去重 — 其余线框裁掉与本线框的重叠部分(自身不变,
+          // 精确匹配范围; 完全覆盖→删除, 分裂→多条, 必要时自动添加控制点)
+          if (ImGui::MenuItem(_("线框去重"), nullptr, false, onCtrlPt)) {
+            int deduped = curveDedupOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve);
+            if (deduped > 0) {
+              g_overlay.save(g_overlay.currentImage);
+              g_overlay.resetInteraction();
+              editor::editorNotifyCurveModifiedForHistory();
+              v.showToast(_("线框已去重")); v.needsUpdate = true;
+            } else if (deduped == 0) {
+              v.showToast(_("无重叠线框"));
+            }
+            ImGui::CloseCurrentPopup();
+          }
         }
         ImGui::Separator();
       }
@@ -1829,6 +1857,34 @@ void renderContextMenu() {
             if (g_overlay.duplicateControlPoint(s_menuCtrlPtCurve, s_menuCtrlPtAnchor)) {
               v.showToast(_("控制点已添加"));
               v.needsUpdate = true;
+            }
+            ImGui::CloseCurrentPopup();
+          }
+          // #1702: 线框合并 — 同类型(objectKind+inverted)重叠线框并集为单条
+          // (自动删除被吸收线框/重建控制点; 属性继承被点线框; 有变化才快照)
+          if (ImGui::MenuItem(_("线框合并"), nullptr, false, onCtrlPt)) {
+            int merged = curveMergeOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve);
+            if (merged > 0) {
+              g_overlay.save(g_overlay.currentImage);
+              g_overlay.resetInteraction();
+              v.showToast(_("线框已合并"));
+              v.needsUpdate = true;
+            } else if (merged == 0) {
+              v.showToast(_("无重叠线框"));
+            }
+            ImGui::CloseCurrentPopup();
+          }
+          // #1702: 线框去重 — 其余线框裁掉与本线框的重叠部分(自身不变,
+          // 精确匹配范围; 完全覆盖→删除, 分裂→多条, 必要时自动添加控制点)
+          if (ImGui::MenuItem(_("线框去重"), nullptr, false, onCtrlPt)) {
+            int deduped = curveDedupOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve);
+            if (deduped > 0) {
+              g_overlay.save(g_overlay.currentImage);
+              g_overlay.resetInteraction();
+              v.showToast(_("线框已去重"));
+              v.needsUpdate = true;
+            } else if (deduped == 0) {
+              v.showToast(_("无重叠线框"));
             }
             ImGui::CloseCurrentPopup();
           }

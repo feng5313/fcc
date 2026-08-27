@@ -364,6 +364,20 @@ if(MSVC)
     set_target_properties(libwebm PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+# ---- Clipper2 (#1702: 线框合并/去重的多边形布尔运算) ----
+# AngusJohnson/Clipper2 v2.0.1 (zlib License) — union/difference/intersection
+# 仅取 boolean 引擎所需源文件(offset/rectclip为clipper.h聚合头依赖), 无全局副作用
+add_library(clipper2 STATIC
+    3rd/clipper2/clipper2/clipper.engine.cpp
+    3rd/clipper2/clipper2/clipper.offset.cpp
+    3rd/clipper2/clipper2/clipper.rectclip.cpp
+)
+target_include_directories(clipper2 PUBLIC 3rd/clipper2)
+if(MSVC)
+    target_compile_options(clipper2 PRIVATE /utf-8 /W1)
+    set_target_properties(clipper2 PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
 # ---- libopus (#1567: WebM A_OPUS 音轨编码) ----
 # 由 build.bat 克隆到 3rd/opus (v1.5.2); 缺失时降级: 不定义 FCC_HAS_OPUS,
 # webm 音轨编码接口返回失败(编译照常通过)。
@@ -691,6 +705,7 @@ add_executable(fcc WIN32
     src/str_convert.cpp         # #1631 Q2: 宽窄/路径编码转换全局唯一定义
     src/encoding_selftest.cpp   # #1603: --encoding-selftest 自测
     src/contour_fit_selftest.cpp # #1695: --contour-fit-selftest 自动匹配轮廓自测
+    src/curve_bool_selftest.cpp # #1702: --curve-bool-selftest 线框合并/去重布尔自测
     src/plugins/plugin_host.cpp
     # #1626: 声浪/声场系统从 mpv 插件剥离到主体 — 不再依赖插件
     src/airwave.cpp
@@ -812,6 +827,8 @@ target_sources(fcc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fcc_version_gen.cpp")
 # GLFW 头文件始终包含（即使 DX11 模式也需要 GLFWwindow 类型定义）
 target_include_directories(fcc PRIVATE 3rd/glfw/include)
 target_link_libraries(fcc PRIVATE imgui nlohmann_json::nlohmann_json)
+# Clipper2: 多边形布尔运算 (#1702 线框合并/去重)
+target_link_libraries(fcc PRIVATE clipper2)
 # AnimatedGIF: GIF 动画解码/播放
 target_link_libraries(fcc PRIVATE animated_gif)
 # libwebp: WebP 解码/编码

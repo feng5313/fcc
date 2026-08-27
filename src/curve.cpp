@@ -1,4 +1,5 @@
 #include "curve.h"
+#include "clipper2/clipper.h" // #1702: 多边形布尔运算(线框合并/去重)
 #include "config.h"
 #include "file_write_guard.h"
 #include "image_list.h" // #7965: ImageList::isMusicFile (音乐模式判定, 独立于g_viewer.isMusic时序)
@@ -3000,6 +3001,356 @@ bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
     }
   }
   return found;
+}
+
+// ============================================================================
+// #1702: 线框合并/去重 — Clipper2 多边形布尔运算(精确匹配范围)
+//
+// 合并(union):  同类型(objectKind+inverted)重叠线框 → 单条曲线
+// 去重(difference): 其余线框裁掉与被点线框的重叠部分(被点线框自身不变)
+// 流程: 曲线--Catmull-Rom采样(24段/弧,与渲染同源)-->闭合多边形
+//       --Clipper布尔-->结果外轮廓--RDP闭合简化+直边细分-->锚点环重建
+// ============================================================================
+
+namespace {
+
+// 归一化[0,1]坐标 → Clipper整数域缩放(2^20≈1.05e6): 分辨率~9.5e-7,
+// 4K图(3840px)上≈3.7e-3px, 远超像素级精度要求
+constexpr int64_t kBoolScale = int64_t(1) << 20;
+// 归一化²域重叠面积阈值: 1e-8 ≈ 1000px图上0.01px² — 共享边/角点相触不误判
+constexpr double kOverlapEpsNorm2 = 1e-8;
+
+using ClipPath = Clipper2Lib::Path64;
+using ClipPaths = Clipper2Lib::Paths64;
+
+// 曲线→闭合采样多边形(Clipper整数域); 与渲染同源(24段/弧Catmull-Rom, 矩形直线边)
+ClipPath curveToClipPath(const BezierCurve &c) {
+  ClipPath out;
+  std::vector<ImVec2> pts = sampleClosedCurve(c.anchors, 24, c.isRect);
+  if ((int)pts.size() >= 3) {
+    out.reserve(pts.size());
+    for (const auto &p : pts)
+      out.push_back({(int64_t)std::llround((double)p.x * kBoolScale),
+                     (int64_t)std::llround((double)p.y * kBoolScale)});
+  }
+  return out;
+}
+
+// a∩b 重叠面积(归一化², 非负)
+double intersectAreaNorm(const ClipPath &a, const ClipPath &b) {
+  ClipPaths inter = Clipper2Lib::Intersect(ClipPaths{a}, ClipPaths{b},
+                                           Clipper2Lib::FillRule::NonZero);
+  double area = 0;
+  for (const auto &p : inter)
+    area += Clipper2Lib::Area(p);
+  return std::fabs(area) / ((double)kBoolScale * kBoolScale);
+}
+
+// 判定Clipper路径是否落在轴对齐矩形边界上(4顶点或带共线冗余点),
+// 是则输出矩形4角(与输入同方向环绕) — union常保留共线顶点, 不能只看size==4
+bool axisAlignedRectFromPath(const ClipPath &path, ClipPath &out4) {
+  if (path.size() < 4)
+    return false;
+  int64_t minX = INT64_MAX, maxX = INT64_MIN;
+  int64_t minY = INT64_MAX, maxY = INT64_MIN;
+  for (const auto &pt : path) {
+    minX = std::min(minX, pt.x);
+    maxX = std::max(maxX, pt.x);
+    minY = std::min(minY, pt.y);
+    maxY = std::max(maxY, pt.y);
+  }
+  // 所有点必须位于4条边界边之一上
+  for (const auto &pt : path) {
+    if (pt.x != minX && pt.x != maxX && pt.y != minY && pt.y != maxY)
+      return false;
+  }
+  out4 = {{minX, minY}, {maxX, minY}, {maxX, maxY}, {minX, maxY}};
+  return true;
+}
+
+// 单条布尔结果轮廓 → 锚点环("自动生成控制点"):
+// ① RDP闭合简化(最远点对拆两段, 同#1695 curveAutoFitContour; 容差0.0025归一化
+//   ≈1000px图上2.5px — 布尔顶点本就精确, 仅去共线冗余点)
+// ② 长直边细分(锚点均布直线上, 抑制Catmull-Rom把直线边圆角化; maxGap=周长
+//   4%, clamp 0.008~0.048, 同#1695的8~48px@1000px)
+// ③ 均匀降采样≤192锚点(同#1695上限)
+std::vector<ImVec2> clipPathToAnchors(const ClipPath &path) {
+  std::vector<ImVec2> poly;
+  poly.reserve(path.size());
+  for (const auto &pt : path)
+    poly.push_back({(float)((double)pt.x / kBoolScale),
+                    (float)((double)pt.y / kBoolScale)});
+  // Clipper闭合输出首尾可能重复 → 去重
+  while (poly.size() > 1) {
+    float dx = poly.front().x - poly.back().x;
+    float dy = poly.front().y - poly.back().y;
+    if (dx * dx + dy * dy < 1e-12f)
+      poly.pop_back();
+    else
+      break;
+  }
+  int n = (int)poly.size();
+  if (n < 3)
+    return {};
+
+  // ① RDP闭合简化
+  {
+    int i0 = 0, i1 = 0;
+    float bestD2 = -1;
+    for (int a = 0; a < n; a++)
+      for (int b = a + 1; b < n; b++) {
+        float dx = poly[a].x - poly[b].x;
+        float dy = poly[a].y - poly[b].y;
+        float d2 = dx * dx + dy * dy;
+        if (d2 > bestD2) {
+          bestD2 = d2;
+          i0 = a;
+          i1 = b;
+        }
+      }
+    std::vector<ImVec2> segA, segB;
+    for (int i = i0;; i = (i + 1) % n) {
+      segA.push_back(poly[i]);
+      if (i == i1)
+        break;
+    }
+    for (int i = i1;; i = (i + 1) % n) {
+      segB.push_back(poly[i]);
+      if (i == i0)
+        break;
+    }
+    std::vector<bool> kA, kB;
+    if (!curveRdpSimplify(segA, 0.0025f, kA))
+      kA.assign(segA.size(), true);
+    if (!curveRdpSimplify(segB, 0.0025f, kB))
+      kB.assign(segB.size(), true);
+    std::vector<ImVec2> anchors;
+    for (size_t i = 0; i + 1 < segA.size(); i++)
+      if (kA[i])
+        anchors.push_back(segA[i]);
+    for (size_t i = 0; i + 1 < segB.size(); i++)
+      if (kB[i])
+        anchors.push_back(segB[i]);
+    poly = std::move(anchors);
+    n = (int)poly.size();
+    if (n < 3)
+      return {};
+  }
+
+  // ② 长直边细分
+  {
+    float perim = 0;
+    for (int i = 0; i < n; i++) {
+      const ImVec2 &a = poly[i];
+      const ImVec2 &b = poly[(i + 1) % n];
+      perim += std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+    }
+    float maxGap = std::clamp(perim * 0.04f, 0.008f, 0.048f);
+    std::vector<ImVec2> subdiv;
+    subdiv.reserve(poly.size() * 2);
+    for (int i = 0; i < n; i++) {
+      ImVec2 a = poly[i];
+      ImVec2 b = poly[(i + 1) % n];
+      subdiv.push_back(a);
+      float len = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+      if (len > maxGap) {
+        int k = (int)(len / maxGap);
+        for (int m = 1; m < k; m++) {
+          float t = (float)m / k;
+          subdiv.push_back(ImVec2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+        }
+      }
+    }
+    if (subdiv.size() >= 3)
+      poly = std::move(subdiv);
+    n = (int)poly.size();
+  }
+
+  // ③ 降采样≤192
+  if (n > 192) {
+    std::vector<ImVec2> ds;
+    size_t step = poly.size() / 128 + 1;
+    for (size_t i = 0; i < poly.size(); i += step)
+      ds.push_back(poly[i]);
+    poly = std::move(ds);
+  }
+  return poly;
+}
+
+// 单条布尔结果轮廓 → BezierCurve(继承属性): 轴对齐矩形特判(isRect=4角
+// 直线边, 不过Catmull-Rom) + 其余锚点环重建; 退化(<3锚点)返回false
+bool clipPathToCurve(const ClipPath &poly, const BezierCurve &attrs,
+                     BezierCurve &out) {
+  BezierCurve c = attrs; // 继承inverted/physics/objectKind
+  ClipPath rect4;
+  if (axisAlignedRectFromPath(poly, rect4)) {
+    c.anchors.clear();
+    for (const auto &pt : rect4)
+      c.anchors.push_back({(float)((double)pt.x / kBoolScale),
+                           (float)((double)pt.y / kBoolScale)});
+    c.isRect = true;
+  } else {
+    c.anchors = clipPathToAnchors(poly);
+    c.isRect = false;
+  }
+  if (c.anchors.size() < 3)
+    return false;
+  out = std::move(c);
+  return true;
+}
+
+// 递归收集PolyTree全部非洞外轮廓(每个连通分量一条):
+// 根→外轮廓(L1)→洞(L2)→洞中之岛(L3,仍非洞); 洞=base嵌入区域,
+// 单曲线无法表达环 — 取外轮廓, mask语义无损(洞区域=base已覆盖)
+void collectOutlines(const Clipper2Lib::PolyPath64 &node,
+                     std::vector<const Clipper2Lib::PolyPath64 *> &out) {
+  for (size_t i = 0; i < node.Count(); i++) {
+    const Clipper2Lib::PolyPath64 *child = node.Child(i);
+    if (!child->IsHole())
+      out.push_back(child);
+    collectOutlines(*child, out);
+  }
+}
+
+} // namespace
+
+int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
+  if (idx < 0 || idx >= (int)curves.size())
+    return -1;
+  if (curves[idx].anchors.size() < 3)
+    return -1;
+  const BezierCurve base = curves[idx]; // 值拷贝: 属性基准
+  const ClipPath basePath = curveToClipPath(base);
+  if (basePath.size() < 3)
+    return -1;
+
+  // 1. 收集同类型(objectKind+inverted)且与base重叠的线框
+  std::vector<int> hits;
+  for (int j = 0; j < (int)curves.size(); j++) {
+    if (j == idx)
+      continue;
+    const BezierCurve &c = curves[j];
+    if (c.anchors.size() < 3)
+      continue;
+    if (c.objectKind != base.objectKind || c.inverted != base.inverted)
+      continue;
+    ClipPath cp = curveToClipPath(c);
+    if (cp.size() < 3)
+      continue;
+    if (intersectAreaNorm(basePath, cp) > kOverlapEpsNorm2)
+      hits.push_back(j);
+  }
+  if (hits.empty())
+    return 0;
+  // 即将修改 → 撤销快照(编辑器模式为no-op, 由editorNotify统一历史管理)
+  g_overlay.pushUndo();
+
+  // 2. 并集(union): base+hits → PolyTree; 交集非空⇒并集连通,
+  //    环形交叉产生的洞由单曲线表达不了 — 取最大外轮廓
+  ClipPaths subject;
+  subject.reserve(hits.size() + 1);
+  subject.push_back(basePath);
+  for (int j : hits)
+    subject.push_back(curveToClipPath(curves[j]));
+  Clipper2Lib::PolyTree64 solution;
+  Clipper2Lib::BooleanOp(Clipper2Lib::ClipType::Union,
+                         Clipper2Lib::FillRule::NonZero, subject, ClipPaths(),
+                         solution);
+  const Clipper2Lib::PolyPath64 *best = nullptr;
+  double bestArea = 0;
+  for (size_t i = 0; i < solution.Count(); i++) {
+    const Clipper2Lib::PolyPath64 *child = solution.Child(i);
+    double a = std::fabs(Clipper2Lib::Area(child->Polygon()));
+    if (a > bestArea) {
+      bestArea = a;
+      best = child;
+    }
+  }
+  if (!best)
+    return 0;
+
+  // 3. 重建单条合并曲线(自动删除旧控制点/生成新控制点)
+  BezierCurve merged;
+  if (!clipPathToCurve(best->Polygon(), base, merged))
+    return 0;
+
+  // 4. 提交: 从后往前删被吸收线框, base原位放合并结果
+  for (auto it = hits.rbegin(); it != hits.rend(); ++it)
+    curves.erase(curves.begin() + *it);
+  curves[idx] = std::move(merged);
+  return (int)hits.size();
+}
+
+int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
+  if (idx < 0 || idx >= (int)curves.size())
+    return -1;
+  if (curves[idx].anchors.size() < 3)
+    return -1;
+  const BezierCurve base = curves[idx]; // 自身不变
+  const ClipPath basePath = curveToClipPath(base);
+  if (basePath.size() < 3)
+    return -1;
+
+  // 预扫描: 存在重叠才做撤销快照(避免无变化时污染撤销栈)
+  bool anyOverlap = false;
+  for (int j = 0; j < (int)curves.size() && !anyOverlap; j++) {
+    if (j == idx || curves[j].anchors.size() < 3)
+      continue;
+    ClipPath cp = curveToClipPath(curves[j]);
+    if (cp.size() >= 3 && intersectAreaNorm(basePath, cp) > kOverlapEpsNorm2)
+      anyOverlap = true;
+  }
+  if (!anyOverlap)
+    return 0;
+  g_overlay.pushUndo(); // 编辑器模式为no-op, 由editorNotify统一历史管理
+
+  int changed = 0;
+  bool deletedWater = false;
+  // 从后往前: 裁剪会使1条→N条(插入)或删除, 倒序保证索引稳定
+  for (int j = (int)curves.size() - 1; j >= 0; j--) {
+    if (j == idx)
+      continue;
+    const BezierCurve c = curves[j];
+    if (c.anchors.size() < 3)
+      continue;
+    const ClipPath cp = curveToClipPath(c);
+    if (cp.size() < 3)
+      continue;
+    if (intersectAreaNorm(basePath, cp) <= kOverlapEpsNorm2)
+      continue;
+
+    // diff = c − base (精确匹配范围)
+    Clipper2Lib::PolyTree64 sol;
+    Clipper2Lib::BooleanOp(Clipper2Lib::ClipType::Difference,
+                           Clipper2Lib::FillRule::NonZero, ClipPaths{cp},
+                           ClipPaths{basePath}, sol);
+    std::vector<const Clipper2Lib::PolyPath64 *> outlines;
+    collectOutlines(sol, outlines);
+
+    std::vector<BezierCurve> parts;
+    parts.reserve(outlines.size());
+    for (const auto *o : outlines) {
+      BezierCurve nc;
+      if (clipPathToCurve(o->Polygon(), c, nc)) // 继承inverted/physics/objectKind
+        parts.push_back(std::move(nc));
+    }
+    if (parts.empty()) {
+      // 完全被base覆盖 → 删除
+      if (c.objectKind == ObjectKind::Water)
+        deletedWater = true;
+      curves.erase(curves.begin() + j);
+    } else {
+      // 1条→N条(必要时自动添加控制点): 首条原位替换, 其余紧随插入
+      curves[j] = std::move(parts[0]);
+      for (size_t k = 1; k < parts.size(); k++)
+        curves.insert(curves.begin() + j + (int)k, std::move(parts[k]));
+    }
+    changed++;
+  }
+  // 被删的是水面线框且删后已无其余水面 → 清除自动水波粒子(同deleteCurve)
+  if (deletedWater && !hasWaterSurfaceCurves() && particles::g_particleUI)
+    particles::g_particleUI->clearWaterRippleParticles();
+  return changed;
 }
 
 // ============================================================================
