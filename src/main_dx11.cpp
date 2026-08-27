@@ -1955,6 +1955,10 @@ int main(int argc, char **argv) {
       .help("N秒后自动退出（调试用）")
       .scan<'i', int>()
       .default_value(0);
+  ap.add_argument("--orn-test")
+      .help("#8066 挂饰自动测试: 对当前图注入标准链/坠/穗三线框")
+      .default_value(false)
+      .implicit_value(true);
 
   try {
     ap.parse_args(argc, argv);
@@ -1978,6 +1982,8 @@ int main(int argc, char **argv) {
   bool logPositions = ap.get<bool>("--log-positions");
   bool noExit = ap.get<bool>("--no-exit");
   int exitSec = ap.get<int>("--exit-sec");
+  // ★#8066 挂饰自动测试开关(#1697)
+  bool ornTestCli = ap.get<bool>("--orn-test");
   bool shotMode = ap.is_used("--shot");
   std::string shotOut =
       ap.is_used("--shot") ? ap.get<std::string>("--shot") : "";
@@ -2243,6 +2249,32 @@ int main(int argc, char **argv) {
       g_viewer.images.empty()
           ? std::string()
           : g_viewer.images.source(g_viewer.images.currentIndex()));
+
+  // ★#8066 挂饰自动测试(#1697): 对当前图注入标准链/坠/穗三线框 —
+  //   棋盘格等任意图片立变挂饰测试床; 配合 --exit-sec N / FCC_ORN_DUMP
+  //   使用: fcc.exe --debug --orn-test --exit-sec 20 <图片>
+  if (ornTestCli && !g_viewer.images.empty()) {
+    auto addOrn = [](std::vector<ImVec2> a) {
+      BezierCurve c;
+      c.anchors = std::move(a);
+      c.isRect = false;
+      c.objectKind = ObjectKind::Ornament;
+      g_overlay.currentCurves().push_back(c);
+    };
+    // 链条(细长竖条): aspect≈19 >1.6 → Chain
+    addOrn({{0.312f,0.100f},{0.320f,0.092f},{0.330f,0.092f},{0.338f,0.100f},
+            {0.340f,0.220f},{0.338f,0.400f},{0.333f,0.550f},{0.317f,0.550f},
+            {0.312f,0.400f},{0.310f,0.220f}});
+    // 吊坠(水滴: 窄颈+圆肚): → Pendant
+    addOrn({{0.445f,0.150f},{0.455f,0.150f},{0.459f,0.240f},{0.473f,0.300f},
+            {0.478f,0.380f},{0.467f,0.460f},{0.450f,0.492f},{0.433f,0.460f},
+            {0.422f,0.380f},{0.427f,0.300f},{0.441f,0.240f}});
+    // 吊穗(倒三角: 上宽下尖): botW<<topW → Tassel
+    addOrn({{0.580f,0.120f},{0.700f,0.120f},{0.692f,0.200f},{0.654f,0.380f},
+            {0.643f,0.520f},{0.640f,0.630f},{0.637f,0.520f},{0.626f,0.380f},
+            {0.588f,0.200f}});
+    dbgPrint("[挂饰#1697] --orn-test: 已注入标准链/坠/穗三线框\n");
+  }
 
   // ---- 获取屏幕尺寸 ----
   int fbW = GetSystemMetrics(SM_CXSCREEN);
