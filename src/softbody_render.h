@@ -154,6 +154,12 @@ float getBreezeEmitMult();
 float getSoftBodyImageVelX();
 float getSoftBodyImageVelY();
 
+/// #8041: 柔体最终合成风力 (微风+直接风叠加, 已含sin包络, 已用per-image参数;
+/// "统一使用最后的力度输出"原则 — 挂饰GPU摆动与柔体取同一份力)
+bool isSoftBodyWindActive();
+float getSoftBodyWindForceX();
+float getSoftBodyWindForceY();
+
 /// 布料内部调试状态（测试诊断用）
 struct SoftBodyDebugState {
   bool active;            // g_softbody.active — 布料是否激活

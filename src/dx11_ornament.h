@@ -32,6 +32,9 @@ struct Params {
     float pendantBend = 0.026f;   // 吊坠: 整体摆幅
     float pendulumBend = 0.036f;  // 摆锤: 大幅慢摆
     float tasselBend = 0.028f;    // 吊穗: 末端高频微颤幅度 (#8025)
+    // #8029二轮(#8025实测v4无效后重构): 拖拽惯性直驱水平位移偏置
+    // (-1~1, 已tanh归一; 绕过风向合成包络 — CPU端快攻慢衰平滑后进cb.r7.z)
+    float impulseX = 0.0f;
 };
 
 /// 仅预编译 ornament HLSL → 磁盘 shader cache（无需 D3D 设备）。返回成功数。

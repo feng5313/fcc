@@ -299,11 +299,32 @@ void runDetection() {
         f.bbMaxU = bU1;
         f.bbMaxV = bV1;
         f.type = classifyOrnament(bU1 - bU0, bV1 - bV0, topBandW, botBandW);
-        // 种子: 悬点坐标 hash (稳定, 拖动线框时种子连续变化平滑)
+        // 种子: 悬点坐标 hash (稳定, 拖动线框时连续变化平滑)
+        // #8040 多挂饰去相关 (#1697v5): 近邻悬点挂饰若种子相近,
+        // 摆动相位/频率近似同步 → 观感"只有一个在摆". 叠加:
+        //   (a) 层索引扰动 i*37.7 — 相位差 ≈ T(rad)·Δseed 强制异相;
+        //   (b) 打散低位3bit 进孤例桶 [0,8),[16,24)... — 避免同层两挂饰
+        //       悬点坐标只差末几位比特时 hash 后种子仍近邻相似
+        //       (保持高位随机性, 去相关而对拖动平滑影响极小);
+        //   (c) 类型校正 — 同桶强制退到相邻类型中不属于已占类型的桶;
+        // 取模 1009(质数<1024) 防 typeAndSeed 高位类型冲突.
         uint32_t su, sv;
         memcpy(&su, &f.anchorU, 4);
         memcpy(&sv, &f.anchorV, 4);
-        float seed = (float)((su * 2654435761u ^ sv * 40503u) & 1023u) / 1024.0f * 63.0f;
+        float seed = (float)((su * 2654435761u ^ sv * 40503u) & 1023u) / 1024.0f * 63.0f
+                     + (float)s_detect.frames.size() * 37.7f;
+        seed = std::fmod(seed, 1009.0f);
+        {
+            float b = std::floor(seed / 16.0f);
+            seed = b * 16.0f + std::fmod(std::floor(seed) * 5.0f + 3.0f, 8.0f);
+            bool clash = false;
+            for (const auto& pf : s_detect.frames)
+                if ((int)(pf.typeAndSeed / 1024.0f) == (int)f.type &&
+                    std::fabs(pf.typeAndSeed - std::floor(pf.typeAndSeed / 1024.0f) * 1024.0f
+                              - seed) < 1.0f) { clash = true; break; }
+            if (clash) seed += 8.0f;
+        }
+        f.typeAndSeed = (float)(int)f.type * 1024.0f + seed;
         f.typeAndSeed = (float)(int)f.type * 1024.0f + seed;
 
         // 层数据 → 拼接数组 (层索引 = frames.size())
@@ -324,6 +345,15 @@ void runDetection() {
     s_detect.lastMs = (int64_t)((platformGetTime() - t0) * 1000.0);
     dbgPrint("[挂饰#1697] 线框识别: %zu 个 (res=%d) %lldms\n",
              s_detect.frames.size(), s_layerRes, (long long)s_detect.lastMs);
+    // ★#8040 掩膜实证: 各层非零纹素占比 (>0 证明每层mask真实有内容;
+    //   全部正常但视觉仍单摆 → 问题锁定 GPU 索引/归属侧)
+    for (size_t i = 0; i < s_detect.frames.size(); ++i) {
+        const uint8_t* ly = s_layers.data() + i * (size_t)s_layerRes * (size_t)s_layerRes;
+        int nz = 0, total = s_layerRes * s_layerRes;
+        for (int p = 0; p < total; ++p) nz += (ly[p] > 0);
+        dbgPrint("[挂饰#1697] mask层#%zu: 非零 %d/%d (%.1f%%)\n",
+                 i, nz, total, 100.0 * nz / (double)total);
+    }
 }
 
 // ============================================================================
@@ -353,6 +383,7 @@ ID3D11Texture2D* s_sceneTex = nullptr;
 ID3D11ShaderResourceView* s_sceneSrv = nullptr;
 int s_sceneW = 0, s_sceneH = 0;
 
+
 bool s_inited = false;
 int s_shaderGen = -1;   // #1632: 绑定 shaderMgr::version() 热重载代数
 
@@ -366,6 +397,8 @@ float s_gustSmooth = 0.0f;
 // 风向平滑 (角度最短差一阶低通, #7842 同款)
 float s_dirX = 1.0f, s_dirY = 0.0f;
 bool s_dirInit = false;
+// #8029 冲量直驱平滑态 (快攻慢衰 → 松手回弹的鞭甩感)
+float s_impX = 0.0f;
 
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
@@ -706,6 +739,13 @@ void frame(const Params& p) {
     cb.r5[0] = p.tasselBend * ampSafe;    // 吊穗 (#8025)
     cb.r7[0] = 0.22f;                     // waveLen: 大范围波浪波长(UV)
     cb.r7[1] = 0.30f;                     // waveSpd: 波浪相速(1/s)
+    {
+        // #8029 冲量直驱平滑: 快攻(0.10s)慢衰(0.65s) — 松手快速回弹鞭甩感
+        float target = p.impulseX;
+        float iTau = (fabsf(target) > fabsf(s_impX)) ? 0.10f : 0.65f;
+        s_impX += (target - s_impX) * (1.0f - expf(-dt / iTau));
+        cb.r7[2] = s_impX * 0.045f;       // 满档≈4.5%图宽水平直驱位移(UV)
+    }
 
     // #1697 诊断探针(--debug, #1669节流模式)
     {
@@ -721,10 +761,13 @@ void frame(const Params& p) {
                 else nPend++;
             }
             dbgPrint("[挂饰#1697] orns=%d (链%d坠%d锤%d穗%d) amp=%.3f "
-                     "dir=(%.2f,%.2f) bends=%.4f/%.4f/%.4f/%.4f gust=%.2f ph=%.1f\n",
+                     "dir=(%.2f,%.2f) bends=%.4f/%.4f/%.4f/%.4f gust=%.2f ph=%.1f "
+                     "px=(%.0f,%.0f)\n",
                      (int)s_detect.frames.size(), nChain, nPend, nPendu, nTassel,
                      cb.r3[0], cb.r2[2], cb.r2[3],
-                     cb.r4[0], cb.r4[1], cb.r4[2], cb.r5[0], cb.r3[2], cb.r1[3]);
+                     cb.r4[0], cb.r4[1], cb.r4[2], cb.r5[0], cb.r3[2], cb.r1[3],
+                     cb.r4[0] * (float)g_dx11.width,      // 链满摆屏幕像素(诊断可见性)
+                     cb.r4[2] * (float)g_dx11.height);
         }
     }
 
@@ -766,7 +809,6 @@ void frame(const Params& p) {
         ID3D11ShaderResourceView* nullSrv[4] = {};
         g_dx11.context->PSSetShaderResources(0, 4, nullSrv);
     }
-
     // 恢复渲染目标状态
     g_dx11.context->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp = {};
@@ -793,6 +835,7 @@ void shutdown() {
     s_phase = 0.0f;
     s_ampSmooth = 0.0f;
     s_gustSmooth = 0.0f;
+    s_impX = 0.0f;
     s_dirX = 1.0f;
     s_dirY = 0.0f;
     s_dirInit = false;
@@ -804,3 +847,4 @@ void shutdown() {
 } // namespace dx11orn
 
 #endif
+

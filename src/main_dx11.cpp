@@ -5696,7 +5696,8 @@ int main(int argc, char **argv) {
         dx11sway::frame(sp);
       }
       // #1697 挂饰 GPU 摆动 — 独立于 sway (树林/草地与挂饰可不同时存在):
-      // 力源合成 (风主#8029): 微风 + 声浪 + 图片拖动惯性(柔体imageVel同源)
+      // 力源 (#8029/#8041): 柔体最终合成风(微风+声浪direct, per-image参数,
+      // 已含sin包络 — 与柔体取同一份输出!) + 图片拖动惯性(柔体imageVel同源)
       if (ornRun) {
         dx11orn::Params op;
         {
@@ -5705,31 +5706,38 @@ int main(int argc, char **argv) {
           float gustNorm = 0.0f;
           float effTurb = 0.0f;
           {
-            // 1) 微风
-            float bx = getBreezeForceX(), by = getBreezeForceY();
-            float bMag = sqrtf(bx * bx + by * by);
-            float bMax = g_config.windForceMax * g_config.forceFactor;
-            float bNorm = (bMax > 1e-9f)
-                              ? (std::min)(bMag / bMax, 1.0f)
-                              : (bMag > 1e-7f ? 1.0f : 0.0f);
-            if (bNorm > 1e-4f && bMag > 1e-7f) {
-              wx += (bx / bMag) * bNorm * 6.0f;    // 微风满档 ≈ 6m/s 等效
-              wy += (by / bMag) * bNorm * 6.0f;
-              hasF = true;
+            // 1) #8041 柔体最终合成风力 (g_config 已被 per-image 参数覆盖:
+            //    有图片独立物理参数时优先用之; 力含微风+直接风+sin包络)
+            if (isSoftBodyWindActive()) {
+              float fx = getSoftBodyWindForceX();
+              float fy = getSoftBodyWindForceY();
+              float fMag = sqrtf(fx * fx + fy * fy);
+              if (fMag > 1e-9f) {
+                float bMax = g_config.windForceMax * g_config.forceFactor;
+                float fNorm = (bMax > 1e-9f)
+                                  ? (std::min)(fMag / bMax, 1.0f)
+                                  : 1.0f;
+                wx += (fx / fMag) * fNorm * 6.0f;   // 满档 ≈ 6m/s 等效
+                wy += (fy / fMag) * fNorm * 6.0f;
+                hasF = true;
+                effTurb = (std::max)(effTurb, 0.35f * fNorm);
+              }
             }
-            effTurb = (std::max)(effTurb, 0.35f * bNorm);
-            // 2) 声浪 (direct+cloth) → 主风+阵风
-            float ax = getDirectWindForceX() + getClothWindForceX();
-            float ay = getDirectWindForceY() + getClothWindForceY();
+            // 2) 声浪阵风口径 (cloth通道不进主风 — 已含在柔体合成力内; 仅作阵风)
+            float ax = getClothWindForceX();
+            float ay = getClothWindForceY();
             float aMag = sqrtf(ax * ax + ay * ay);
             float aNorm = tanhf(aMag * 2.5f);
-            if (aMag > 1e-7f) {
-              wx += (ax / aMag) * aNorm * 10.0f;   // 声浪满档 ≈ 10m/s 等效
-              wy += (ay / aMag) * aNorm * 10.0f;
-              hasF = true;
-            }
-            gustNorm = aNorm;
-            effTurb = (std::max)(effTurb, 0.5f * aNorm);
+            gustNorm = (std::max)(aNorm,
+                                  isSoftBodyWindActive()
+                                      ? (std::min)(sqrtf(getSoftBodyWindForceX() *
+                                                         getSoftBodyWindForceX() +
+                                                         getSoftBodyWindForceY() *
+                                                         getSoftBodyWindForceY()) *
+                                                       1e4f,
+                                                   0.6f)
+                                      : 0.0f);
+            effTurb = (std::max)(effTurb, 0.3f * aNorm);
             // 3) #8029 图片拖动惯性 (柔体 imageVel 同源):
             //    拖动图片 → 惯性反向甩动挂饰 (拖右→挂饰向左甩), 幅度与柔体一致感
             float ivx = getSoftBodyImageVelX();
@@ -5744,6 +5752,11 @@ int main(int argc, char **argv) {
               gustNorm = (std::max)(gustNorm, iNorm);  // 猛甩→阵风颤动增强
               effTurb = (std::max)(effTurb, 0.6f * iNorm);
             }
+            // #8029二轮(#8025实测v4"还是毫无惯性"): 除风向合成外, 增加独立
+            // 冲量直驱通道 — 水平拖拽速度反向直接作为位移偏置(不经风包络),
+            // orn内部快攻慢衰(0.10s攻/0.65s衰) → 拖拽瞬间反向鞭甩+松手回弹.
+            // 分量式符号取反: 拖右(ivx>0)→挂饰左移(负), 满档4.5%图宽(dx11orn内)
+            op.impulseX = -tanhf(ivx * 0.45f);
           }
           if (hasF) {
             float flen = sqrtf(wx * wx + wy * wy);
