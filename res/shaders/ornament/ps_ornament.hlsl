@@ -79,17 +79,20 @@ float2 imageUVToScreenUV(float2 iuv) {
 }
 
 // ============================================================================
-// 摆角驱动场 (所有类型共享): 风推 + 个性偏置 + 慢噪声抖动 + 大范围波浪包络
+// 摆角驱动场 (所有类型共享): #1697v3 摆动感重构 —
+//   旧版 (bias+wob 正权叠加) 恒>0 → 全部只往风向单侧弯, 无来回摆!
+//   新版 有符号叠加: 个性偏置 ± 慢噪声 ± 波浪 → 过零来回摆 (钟摆语义),
+//   各挂饰 seed 相位不同 → 同图多挂饰异相摆动自然群感.
 // seed: 挂饰个性种子; freqScale: 时间尺度(摆锤慢/吊坠快);
-// posU: 挂饰悬点u (波浪相位参考, 同一挂饰整体同步)
-// 返回: 目标摆角 -0.2~2.2 (乘 bendAmp*windAmp 后为位移)
+// posU: 挂饰悬点u (波浪相位参考)
+// 返回: 有符号摆角 -1.7~1.7 (乘 bendAmp*windAmp 后为位移)
 // ============================================================================
 float driveAngle(float seed, float t, float freqScale, float posU) {
-    float bias = (oHash(float2(seed, 7.31)) - 0.5) * 0.7;   // 固有倾向
+    float bias = (oHash(float2(seed, 7.31)) - 0.5) * 2.4;    // 固有倾向 ±1.2
     float wob = oNoise(float2(seed * 0.41, t * freqScale)) - 0.5; // 慢噪声(非正弦)
     float wavePh = posU * 6.2831853 / max(waveLen, 0.01) - time * waveSpd;
     float waveMod = sin(wavePh);   // 大范围波浪包络(允许正弦)
-    float a = (1.0 + bias) * (0.55 + 0.45 * wob) * (0.65 + 0.35 * waveMod);
+    float a = bias + wob * 3.0 * freqScale + waveMod * 0.45;
     a *= (1.0 + gustAmp * 0.8);
     return a;
 }
@@ -147,7 +150,7 @@ float2 ornDisplace(float2 iuv, float4 o0) {
         float flut = oNoise(float2(seed * 0.77 + 31.3, time * 3.5 * freqScale));
         flut = (flut - 0.5) * 2.0;
         float flutter = (flut * 0.6 + sin(time * 6.0 + seed * 3.0) * 0.4);
-        disp += perp * flutter * h * h * bendAmp * 0.5 * windAmp * (1.0 + gustAmp);
+        disp += perp * flutter * h * h * bendAmp * 0.8 * windAmp * (1.0 + gustAmp);
     } else {
         // ── 摆锤: 惯量大, 低频大幅慢摆 (freqScale 已放慢) ──
         // h²(0.7+0.3h): 悬点固定, 末端更大且滞后(h³ 模拟大质量末端惯性)
@@ -166,7 +169,9 @@ float4 main(PS_IN i) : SV_Target {
     if (any(iuv < 0.0) || any(iuv > 1.0)) return plain;
     if (windAmp <= 1e-4) return plain;
 
-    // ── 找所属挂饰: 包围盒粗筛 → 层 mask 确认; 重叠取面积小者 ──
+    // ── 找所属挂饰: 包围盒粗筛 → 层 mask 场权重; 重叠取面积小者 ──
+    // #8038 平滑拉伸: 不做二值归属截断 — mask 柔边灰度作连续跟随权重,
+    // 线框边缘外的过渡环带像素以衰减后的位移一起动 → 拉伸感而非整体平移+边界撕裂
     int owner = -1;
     float ownM = 0.0;
     float ownArea = 1e9;
@@ -175,7 +180,7 @@ float4 main(PS_IN i) : SV_Target {
         if (iuv.x < o1.x || iuv.x > o1.z || iuv.y < o1.y || iuv.y > o1.w)
             continue;                                // 包围盒外
         float mk = ornMaskArr.SampleLevel(sampMask, float3(iuv, k), 0).r;
-        if (mk < 0.25) continue;                     // 层mask外
+        if (mk < 0.02) continue;                     // 场外
         float area = (o1.z - o1.x) * (o1.w - o1.y);
         if (area < ownArea) {                        // 更小者更精确
             ownArea = area;
@@ -183,19 +188,20 @@ float4 main(PS_IN i) : SV_Target {
             ownM = mk;
         }
     }
-    if (owner < 0 || ownM < 0.25) return plain;      // 不属于任何挂饰
+    if (owner < 0) return plain;                     // 无归属
 
     float2 duv = ornDisplace(iuv, ornBuf0[owner]);
+    duv.y = 0.0;   // #8032 挂饰刚性: 禁纵向位移(悬点固定, 只横向摆, 非弹簧伸缩!)
+    duv *= ownM;   // #8038 柔边灰度→位移随层场连续衰减: 线框中心满幅, 边缘外环带渐弱=平滑拉伸
 
-    // mask边界保护: 位移后仍在 所属层 mask 内 + 边缘渐隐 (层内精确)
+    // 采样位置保护
     float2 iuv2 = iuv + duv;
-    float m2 = ornMaskArr.SampleLevel(sampMask, float3(saturate(iuv2), owner), 0).r;
-    float edgeFade = smoothstep(0.25, 0.75, m2);
+    float edgeFade = smoothstep(0.05, 0.5, ownM);
 
     bool sampleOk = all(iuv2 >= 0.0) && all(iuv2 <= 1.0) && edgeFade > 0.01;
     float4 bg = plain;
     if (sampleOk)
-        bg = sceneTex.Sample(samp, saturate(imageUVToScreenUV(lerp(iuv, iuv2, edgeFade))));
+        bg = sceneTex.Sample(samp, saturate(imageUVToScreenUV(iuv2)));
 
-    return lerp(plain, bg, ownM);
+    return lerp(plain, bg, edgeFade);
 }

@@ -5736,10 +5736,10 @@ int main(int argc, char **argv) {
             float ivy = getSoftBodyImageVelY();
             float ivMag = sqrtf(ivx * ivx + ivy * ivy);
             if (ivMag > 1e-3f) {
-              // 归一: |vel|~1 轻拖 ~10 重拖; tanh 饱和防爆炸
+              // 归一: |vel|~1 轻拖 ~10 重拖; tanh 饱和防爆炸 (#1697v3 ×1.5 增强)
               float iNorm = tanhf(ivMag * 0.45f);
-              wx -= (ivx / ivMag) * iNorm * 12.0f;   // 反向=惯性甩动
-              wy -= (ivy / ivMag) * iNorm * 12.0f;
+              wx -= (ivx / ivMag) * iNorm * 18.0f;   // 反向=惯性甩动
+              wy -= (ivy / ivMag) * iNorm * 18.0f;
               hasF = true;
               gustNorm = (std::max)(gustNorm, iNorm);  // 猛甩→阵风颤动增强
               effTurb = (std::max)(effTurb, 0.6f * iNorm);
@@ -5753,11 +5753,12 @@ int main(int argc, char **argv) {
               op.windAmp = tanhf(0.25f * flen);   // 0~1 力度归一
             }
           } else {
-            // #1697 v2 常在化(同 sway v5 逻辑): 无外力时基础呼吸摆动,
-            // 悬挂物静止完全不动观感"死挂"; 有力按实际力增强.
-            op.windDirX = 0.0f;    // 默认风向向上(底部固定摆)
-            op.windDirY = -1.0f;
-            op.windAmp = 0.30f;
+            // #1697 v3 常在化+方向修正(同 sway v5 逻辑): 无外力时基础呼吸摆动.
+            // 方向必须向下(+v): 挂饰悬点在顶部, 位移向下=离开悬点摆动
+            // (v2 默认向上把像素推过悬点 → 被层边界保护吞掉=视觉不动!)
+            op.windDirX = 0.0f;
+            op.windDirY = 1.0f;
+            op.windAmp = 0.55f;
           }
           if (effTurb > 2.0f) effTurb = 2.0f;
           op.windTurb = effTurb;
