@@ -4894,11 +4894,17 @@ int main(int argc, char **argv) {
         static int s_stressFrame = 0;
         if (s_stressPhase == 0 && g_viewer.dimsLoaded &&
             g_overlay.currentImage.size() > 4 && !pathArg.empty()) {
-          std::vector<ImVec2> pts = { { 0.2f, 0.2f }, { 0.8f, 0.2f },
-                                      { 0.8f, 0.7f }, { 0.2f, 0.7f } };
+          std::vector<ImVec2> pts = { { 0.02f, 0.05f }, { 0.38f, 0.05f },
+                                      { 0.38f, 0.48f }, { 0.02f, 0.48f } };
           BezierCurve c = makeBezierCurve(pts);
           c.objectKind = ObjectKind::Forest;
+          // 第二条: 右下山坡树林
+          std::vector<ImVec2> pts2 = { { 0.62f, 0.42f }, { 0.98f, 0.40f },
+                                       { 0.98f, 0.50f }, { 0.62f, 0.50f } };
+          BezierCurve c2 = makeBezierCurve(pts2);
+          c2.objectKind = ObjectKind::Forest;
           g_overlay.imageCurves[g_overlay.currentImage].push_back(c);
+          g_overlay.imageCurves[g_overlay.currentImage].push_back(c2);
           g_overlay.visible = true;
           s_stressPhase = 1;
           s_stressFrame = 0;

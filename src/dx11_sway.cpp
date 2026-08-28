@@ -23,6 +23,7 @@
 #include "log.h"
 #include "platform_time.h"
 #include "shader_manager.h"     // #1632: shader 外部化+热重载
+#include "clipper2/clipper.h"   // #1694: 密林冠轮廓成片化 (Clipper2 union)
 
 #include <algorithm>
 #include <cmath>
@@ -274,6 +275,101 @@ void runLineDetection() {
              (int)s_detect.lines.size(), (int)s_entities.size(),
              (int)res.curves.size(), pw, ph, (long long)s_detect.lastMs);
 
+    // ── #1694 密林冠轮廓成片化: Voronoi 切块的相邻树冠 union 成自然片状 ──
+    //   (分割块间等距直线边界=菱形拼贴感; 质心距<0.07 的相邻冠合并)
+    {
+        namespace cl = Clipper2Lib;
+        constexpr int64_t kS = 1 << 20;
+        std::vector<const swayrecog::Curve*> crowns;
+        std::vector<ImVec2> cents;
+        for (const auto& C : res.curves)
+            if (C.kind == swayrecog::CK_Crown && C.isForest && C.u.size() >= 3) {
+                ImVec2 c(0, 0);
+                for (size_t k = 0; k < C.u.size(); k++) {
+                    c.x += C.u[k];
+                    c.y += C.v[k];
+                }
+                c.x /= (float)C.u.size();
+                c.y /= (float)C.u.size();
+                crowns.push_back(&C);
+                cents.push_back(c);
+            }
+        std::vector<int> group(crowns.size(), -1);
+        int nGroup = 0;
+        for (size_t i = 0; i < crowns.size(); i++) {
+            if (group[i] >= 0) continue;
+            group[i] = nGroup;
+            for (size_t j = i + 1; j < crowns.size(); j++) {
+                if (group[j] >= 0) continue;
+                float dx = cents[i].x - cents[j].x;
+                float dy = cents[i].y - cents[j].y;
+                if (dx * dx + dy * dy < 0.07f * 0.07f) group[j] = nGroup;
+            }
+            nGroup++;
+        }
+        if (nGroup > 0 && nGroup < (int)crowns.size()) {
+            std::vector<swayrecog::Curve> merged;
+            for (int g = 0; g < nGroup; g++) {
+                cl::PathsD paths;
+                for (size_t i = 0; i < crowns.size(); i++) {
+                    if (group[i] != g) continue;
+                    const auto& C = *crowns[i];
+                    cl::PathD p;
+                    for (size_t k = 0; k < C.u.size(); k++)
+                        p.push_back(cl::PointD(C.u[k], C.v[k]));
+                    paths.push_back(p);
+                }
+                cl::PathsD u = cl::Union(paths, cl::FillRule::NonZero);
+                for (const auto& p : u) {
+                    if (p.size() < 8) continue;
+                    cl::PathD simp = cl::SimplifyPath(p, 0.005);
+                    // 面积/形态过滤: 细长条(岩壁假冠)与微粒剔除
+                    double area = std::fabs(cl::Area(simp));
+                    if (area < 0.0004) continue;
+                    swayrecog::Curve C;
+                    C.kind = swayrecog::CK_Crown;
+                    C.species = crowns[0]->species;
+                    C.isForest = true;
+                    C.closed = true;
+                    for (const auto& pt : simp) {
+                        C.u.push_back((float)pt.x);
+                        C.v.push_back((float)pt.y);
+                        C.halfW.push_back(0.0f);
+                    }
+                    // Chaikin x2: union 方齿边界 → 圆滑树冠片
+                    for (int it = 0; it < 2; it++) {
+                        size_t nn = C.u.size();
+                        if (nn < 3 || nn > 400) break;
+                        std::vector<float> ou, ov;
+                        ou.swap(C.u);
+                        ov.swap(C.v);
+                        C.u.reserve(nn * 2);
+                        C.v.reserve(nn * 2);
+                        C.halfW.reserve(nn * 2);
+                        for (size_t q = 0; q < nn; q++) {
+                            size_t r = (q + 1) % nn;
+                            float ax = ou[q], ay = ov[q];
+                            float bx = ou[r], by = ov[r];
+                            C.u.push_back(ax * 0.75f + bx * 0.25f);
+                            C.v.push_back(ay * 0.75f + by * 0.25f);
+                            C.u.push_back(ax * 0.25f + bx * 0.75f);
+                            C.v.push_back(ay * 0.25f + by * 0.75f);
+                        }
+                    }
+                    C.halfW.assign(C.u.size(), 0.0f);
+                    merged.push_back(std::move(C));
+                }
+            }
+            // 替换: 非crown曲线保留 + merged
+            std::vector<swayrecog::Curve> out2;
+            for (auto& C : res.curves)
+                if (!(C.kind == swayrecog::CK_Crown && C.isForest))
+                    out2.push_back(std::move(C));
+            for (auto& C : merged) out2.push_back(std::move(C));
+            res.curves = std::move(out2);
+        }
+    }
+
     // #8044/#8086: 物理数据 (实体+曲线+校验指标) 导出 json 供人工检查
     {
         swayrecog::exportJson(res, g_overlay.currentImage.c_str(),
@@ -282,6 +378,13 @@ void runLineDetection() {
                  "校验fail=%d)\n",
                  (int)res.entities.size(), (int)res.curves.size(),
                  res.validationFails);
+    }
+    // FCC_DUMP_FB=1: 叠加图导出 temp/fb.png (多模态审计用; stbi按内容写png)
+    {
+        char fb[8] = {};
+        if (GetEnvironmentVariableA("FCC_DUMP_FB", fb, sizeof(fb)) && fb[0] == '1')
+            swayrecog::exportOverlay(res, pxCopy->data(), pw, ph,
+                                     "temp\\fb.png");
     }
     // 物理数据曲线留存在检测状态 → 线框层叠加显示 (风主指示)
     s_detect.curves = std::move(res.curves);

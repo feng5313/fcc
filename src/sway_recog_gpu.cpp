@@ -769,6 +769,38 @@ static bool pointInPoly(const Curve& C, float x, float y) {
     return in;
 }
 
+// Chaikin 切角平滑 (树冠阶梯多边形→圆润轮廓; 闭曲线; 半宽同步插值)
+static void chaikinSmooth(Curve& C, int iter) {
+    for (int it = 0; it < iter; it++) {
+        size_t n = C.u.size();
+        if (n < 3 || C.u.size() > 600) return;
+        std::vector<float> ou, ov, oh;
+        ou.swap(C.u);
+        ov.swap(C.v);
+        oh.swap(C.halfW);
+        size_t m = C.closed ? n : n - 1;
+        C.u.reserve(n * 2);
+        C.v.reserve(n * 2);
+        C.halfW.reserve(n * 2);
+        for (size_t i = 0; i < m; i++) {
+            size_t j = (i + 1) % n;
+            float ax = ou[i], ay = ov[i], aw = oh[i];
+            float bx = ou[j], by = ov[j], bw = oh[j];
+            C.u.push_back(ax * 0.75f + bx * 0.25f);
+            C.v.push_back(ay * 0.75f + by * 0.25f);
+            C.halfW.push_back(aw * 0.75f + bw * 0.25f);
+            C.u.push_back(ax * 0.25f + bx * 0.75f);
+            C.v.push_back(ay * 0.25f + by * 0.75f);
+            C.halfW.push_back(aw * 0.25f + bw * 0.75f);
+        }
+        if (!C.closed && n >= 2) {   // 开曲线保留末端点
+            C.u.push_back(ou.back());
+            C.v.push_back(ov.back());
+            C.halfW.push_back(oh.back());
+        }
+    }
+}
+
 void validateAndBuildLines(Result& out, const uint8_t* maskF,
                            const uint8_t* maskG, int mres) {
     int fail = 0;
@@ -781,6 +813,8 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                   why + "\n";
     };
     for (auto& C : out.curves) {
+        // 树冠阶梯多边形 → Chaikin 平滑 x2 (视觉圆润贴合树冠形态)
+        if (C.kind == CK_Crown) chaikinSmooth(C, 2);
         const uint8_t* m = C.isForest ? maskF : maskG;
         if (!m) {
             C.ok = false;

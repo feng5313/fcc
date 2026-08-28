@@ -170,6 +170,13 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
     float inv = 1.0 / WORK;
     float cx = (statsRd[sb + 1] + 0.5f) / area * inv;
     float cy = (statsRd[sb + 2] + 0.5f) / area * inv;
+    // 植被门控: 实体平均绿优势 < 10 = 天空/岩石/水面聚合 (#1694 fb审计:
+    //   用户线框盖住天空时, 天空像素被 Voronoi 聚合成"树冠"包住天空 — 垃圾)
+    float gmean = (float)statsRd[sb + 9] / (float)area - 128.0f;
+    if (gmean < 10.0f) {
+        uEnt[base * 4u + 2u] = float4(0, 0, 0, 0);          // keep=0
+        return;
+    }
     float rootY = (maxY + 0.5f) * inv;
     float vTop  = (minY + 0.5f) * inv;
     float hU = hpx * inv;
