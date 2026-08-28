@@ -2956,10 +2956,10 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
   ImU32 handleColor = IM_COL32(255, 255, 255, 220);
   ImU32 hoverColor = IM_COL32(255, 193, 7, 255);
   ImU32 invertedColor = IM_COL32(255, 152, 0, 255); // 橙色 — 反相线框
-  int segmentsPerArc = 24;
 
   // Reused buffer avoids per-curve heap alloc on every ImGui rebuild.
   static std::vector<ImVec2> s_samples;
+  static std::vector<ImVec2> s_anchorsScr;
 
   for (size_t ci = 0; ci < curves.size(); ci++) {
     const auto &curve = curves[ci];
@@ -2969,8 +2969,15 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
     ImU32 curveColor = curve.inverted ? invertedColor : objectKindColor(curve.objectKind);
     ImU32 handleBorderColor = curveColor;
 
-    sampleClosedCurveInto(curve.anchors, segmentsPerArc, s_samples,
-                          curve.isRect);
+    // ★#1706 采样量自适应(顶点爆炸根治): 锚点很多时(实例: 识别草地765锚点)
+    //   24段/弧 → 18360采样点 ≈ 74K ImGui顶点, 越过ImGui单draw命令65535顶点
+    //   边界触发命令分裂, 分裂后的图元(本曲线控制点/后续曲线/右键画线预览)
+    //   全部丢失光栅化 — 即"树林控制点可见而草地控制点消失"的确切根因。
+    //   总采样点按≈2048上限反推每弧段数(下限2): 锚点间距本身已数像素级,
+    //   2段/弧的Catmull-Rom形状保真足够; 锚点少(≤85)的曲线维持24段原样。
+    const int spa = std::min(24, std::max(
+        2, 2048 / (int)std::max<size_t>(curve.anchors.size(), 1)));
+    sampleClosedCurveInto(curve.anchors, spa, s_samples, curve.isRect);
     for (auto &p : s_samples)
       p = normalizedToScreen(p, centerX, centerY, dispW, dispH, rotationDeg);
 
@@ -2978,17 +2985,39 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       dl->AddPolyline(s_samples.data(), (int)s_samples.size(), curveColor, 2.0f,
                       ImDrawFlags_Closed);
 
-    for (size_t ai = 0; ai < curve.anchors.size(); ai++) {
-      ImVec2 sp = normalizedToScreen(curve.anchors[ai], centerX, centerY, dispW,
-                                     dispH, rotationDeg);
+    // ★#1706 控制点LOD(等弧长间距): 密集锚点(草地765点, 4K平均间距仅7.1px,
+    //   小于点直径)逐点绘制会熔成实线=看不到控制点。按累计弧长抽稀:
+    //   相邻绘制点屏幕间距≥2.5×点直径, 稀疏曲线不受影响; 悬停/拖拽锚点永远
+    //   全尺寸绘制; findNearestAnchor命中检测不受影响(仍全量参与)。
+    // 样式保持原样(风主指令): 白色实心核+线框同色描边, 4.5px半径。
+    const size_t nAnch = curve.anchors.size();
+    s_anchorsScr.resize(nAnch);
+    // 先全量写入坐标再使用(静态复用缓冲, 严禁边写边读next旧值)
+    for (size_t ai = 0; ai < nAnch; ai++) {
+      s_anchorsScr[ai] = normalizedToScreen(curve.anchors[ai], centerX, centerY,
+                                            dispW, dispH, rotationDeg);
+    }
+    const float kMinDotSpacing = 2.5f * 2.0f * 4.5f;
+    float distSinceDot = kMinDotSpacing; // 首锚点立即满足绘制条件
+    for (size_t ai = 0; ai < nAnch; ai++) {
+      if (ai > 0) {
+        const ImVec2 &a = s_anchorsScr[ai];
+        const ImVec2 &b = s_anchorsScr[ai - 1];
+        float dx = b.x - a.x, dy = b.y - a.y;
+        distSinceDot += sqrtf(dx * dx + dy * dy);
+      }
       bool isActive = ((int)ci == g_overlay.dragCurveIdx &&
                        (int)ai == g_overlay.dragAnchorIdx) ||
                       ((int)ci == g_overlay.hoverCurveIdx &&
                        (int)ai == g_overlay.hoverAnchorIdx);
+      if (!isActive && distSinceDot < kMinDotSpacing)
+        continue;
+      const ImVec2 &p = s_anchorsScr[ai];
       float r = isActive ? grabRadius : 4.5f;
       ImU32 fillColor = isActive ? hoverColor : handleColor;
-      dl->AddCircleFilled(sp, r, fillColor);
-      dl->AddCircle(sp, r, handleBorderColor, 0, 2.0f);
+      dl->AddCircleFilled(p, r, fillColor);
+      dl->AddCircle(p, r, handleBorderColor, 0, 2.0f);
+      distSinceDot = 0.0f;
     }
   }
 
@@ -3048,7 +3077,7 @@ bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
 // 合并(union):  同类型(objectKind+inverted)重叠线框 → 单条曲线
 // 去重(difference): 其余线框裁掉与被点线框的重叠部分(被点线框自身不变)
 // 流程: 曲线--Catmull-Rom采样(24段/弧,与渲染同源)-->闭合多边形
-//       --Clipper布尔-->结果外轮廓--RDP闭合简化+直边细分-->锚点环重建
+//       --Clipper布尔-->结果外轮廓--顶点溯源(锚点保序+交点标记)-->锚点环重建
 // ============================================================================
 
 namespace {
@@ -3063,22 +3092,29 @@ using ClipPath = Clipper2Lib::Path64;
 using ClipPaths = Clipper2Lib::Paths64;
 
 // 曲线→闭合采样多边形(Clipper整数域); 与渲染同源(24段/弧Catmull-Rom, 矩形直线边)
-ClipPath curveToClipPath(const BezierCurve &c) {
-  ClipPath out;
+// ★#1708w 规范化(Normalize): 识别噪声/绘制抖动会使锚点环自交(蝶形打结),
+// NonZero填充下自交环有效面积缩水甚至为空(渲染描边看着完整但布尔"隐身"),
+// 合并/去重时区域丢失。先对采样多边形Union自身 → 输出有效填充的规范边界
+// (可能多条子路径), 后续布尔/面积/重叠判定全部基于规范形状, 不再丢区域。
+ClipPaths curveToClipPaths(const BezierCurve &c) {
+  ClipPath raw;
   std::vector<ImVec2> pts = sampleClosedCurve(c.anchors, 24, c.isRect);
   if ((int)pts.size() >= 3) {
-    out.reserve(pts.size());
+    raw.reserve(pts.size());
     for (const auto &p : pts)
-      out.push_back({(int64_t)std::llround((double)p.x * kBoolScale),
+      raw.push_back({(int64_t)std::llround((double)p.x * kBoolScale),
                      (int64_t)std::llround((double)p.y * kBoolScale)});
   }
+  if (raw.size() < 3)
+    return {};
+  ClipPaths out = Clipper2Lib::Union(ClipPaths{raw},
+                                     Clipper2Lib::FillRule::NonZero);
   return out;
 }
 
-// a∩b 重叠面积(归一化², 非负)
-double intersectAreaNorm(const ClipPath &a, const ClipPath &b) {
-  ClipPaths inter = Clipper2Lib::Intersect(ClipPaths{a}, ClipPaths{b},
-                                           Clipper2Lib::FillRule::NonZero);
+// a∩b 重叠面积(归一化², 非负); 参数为规范化多路径
+double intersectAreaNorm(const ClipPaths &a, const ClipPaths &b) {
+  ClipPaths inter = Clipper2Lib::Intersect(a, b, Clipper2Lib::FillRule::NonZero);
   double area = 0;
   for (const auto &p : inter)
     area += Clipper2Lib::Area(p);
@@ -3087,6 +3123,9 @@ double intersectAreaNorm(const ClipPath &a, const ClipPath &b) {
 
 // 判定Clipper路径是否落在轴对齐矩形边界上(4顶点或带共线冗余点),
 // 是则输出矩形4角(与输入同方向环绕) — union常保留共线顶点, 不能只看size==4
+// ★#1708w 强化: 逐边必须轴对齐(水平或垂直) — 旧判定只查"顶点都在bbox边上",
+// 正五/六/八边形等凸多边形的每个顶点恰好都是某坐标极值 → 被误判塌缩成
+// 轴对齐矩形, 合并后blob细节全丢("合并只剩矩形")。
 bool axisAlignedRectFromPath(const ClipPath &path, ClipPath &out4) {
   if (path.size() < 4)
     return false;
@@ -3103,6 +3142,14 @@ bool axisAlignedRectFromPath(const ClipPath &path, ClipPath &out4) {
     if (pt.x != minX && pt.x != maxX && pt.y != minY && pt.y != maxY)
       return false;
   }
+  // 每条边必须水平或垂直(斜边=非轴对齐多边形, 立即拒绝)
+  int n = (int)path.size();
+  for (int i = 0; i < n; i++) {
+    const auto &a = path[i];
+    const auto &b = path[(i + 1) % n];
+    if (a.x != b.x && a.y != b.y)
+      return false;
+  }
   out4 = {{minX, minY}, {maxX, minY}, {maxX, maxY}, {minX, maxY}};
   return true;
 }
@@ -3112,7 +3159,8 @@ bool axisAlignedRectFromPath(const ClipPath &path, ClipPath &out4) {
 // 布尔结果轮廓 = 输入轮廓子集 + 新交点。结果顶点逐一溯源:
 //   命中原锚点 → 保留精确原坐标(非重叠区域控制点原样)
 //   命中普通采样点(Catmull-Rom细分点) → 删除(锚点由原锚点+Catmull-Rom重现)
-//   其余 → 新交点 → 保留(重叠边界)
+//   其余 → 新交点 → 保留(重叠边界), 并打junction标记供拐角保护(#1708:
+//   保护点只加在交点处, 非重叠区域原锚点绝不再插点)
 // 由此结果锚点数 ≈ 保留的原锚点数 + 交点数, 不再全轮廓重建爆炸
 // ============================================================================
 
@@ -3123,8 +3171,9 @@ inline int64_t traceKey(const Clipper2Lib::Point64 &p) {
 }
 
 struct VertexTrace {
-  std::unordered_map<int64_t, ImVec2> anchors; // 原锚点 → 精确原坐标
-  std::unordered_set<int64_t> samples;         // 普通采样点(非锚点, 删除)
+  std::unordered_map<int64_t, ImVec2> anchors;  // 原锚点 → 精确原坐标
+  std::unordered_set<int64_t> rectAnchors;      // isRect输入锚点(直边保持需保护)
+  std::unordered_set<int64_t> samples;          // 普通采样点(非锚点, 删除)
 };
 
 // 采样并登记一条曲线的锚点/采样点
@@ -3136,6 +3185,8 @@ void traceAddCurve(VertexTrace &t, const BezierCurve &c) {
     int64_t k = traceKey((int64_t)std::llround((double)a.x * kBoolScale),
                          (int64_t)std::llround((double)a.y * kBoolScale));
     t.anchors[k] = a;
+    if (c.isRect)
+      t.rectAnchors.insert(k); // 矩形直边锚点: Catmull-Rom会拉鼓包, 需保护
   }
   for (const auto &p : pts) {
     int64_t k = traceKey((int64_t)std::llround((double)p.x * kBoolScale),
@@ -3147,40 +3198,91 @@ void traceAddCurve(VertexTrace &t, const BezierCurve &c) {
 
 // 溯源结果顶点 → 锚点环:
 //   原锚点: 精确原坐标 | 普通采样点: 删除(Catmull-Rom由原锚点重现) | 其余: 交点
+// junction(可选输出): 逐顶点保护类别 —
+//   0=曲线原锚点(非重叠区, 一律不插保护点, Catmull-Rom原样重现#1708)
+//   1=布尔新交点(重叠边界, 转向角>30°时插保护点)
+//   2=isRect矩形直边原锚点(直线边保持必需, 转向角>30°时插保护点)
 std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
-                                     const VertexTrace &t) {
-  std::vector<ImVec2> out;
-  out.reserve(path.size());
-  for (const auto &v : path) {
+                                     const VertexTrace &t,
+                                     std::vector<char> *junction = nullptr) {
+  // 1. 全顶点分类: 0=原锚点 / 1=布尔新交点 / 2=普通采样点(候选删除)
+  int m = (int)path.size();
+  std::vector<ImVec2> coord((size_t)m);
+  std::vector<char> cat((size_t)m);
+  for (int i = 0; i < m; i++) {
+    const auto &v = path[(size_t)i];
     int64_t k = traceKey(v);
     auto it = t.anchors.find(k);
     if (it != t.anchors.end()) {
-      out.push_back(it->second); // 原锚点: 精确原坐标
-      continue;
+      coord[(size_t)i] = it->second;
+      cat[(size_t)i] = t.rectAnchors.count(k) ? 3 : 0; // 3=isRect直边锚点
+    } else if (t.samples.count(k)) {
+      coord[(size_t)i] = {(float)((double)v.x / kBoolScale),
+                          (float)((double)v.y / kBoolScale)};
+      cat[(size_t)i] = 2;
+    } else {
+      coord[(size_t)i] = {(float)((double)v.x / kBoolScale),
+                          (float)((double)v.y / kBoolScale)};
+      cat[(size_t)i] = 1;
     }
-    if (t.samples.count(k))
-      continue; // 普通采样点: 由原锚点+Catmull-Rom重现, 删除
-    out.push_back({(float)((double)v.x / kBoolScale),
-                   (float)((double)v.y / kBoolScale)}); // 新交点
   }
-  // Clipper闭合输出首尾可能重复 → 去重
+  // 2. 兜底(#1708w): 两端都是交点的连续采样运行段 = 凸出弧上无任何原锚点
+  //    (手绘/识别曲线锚点恰好错开凸出弧很常见) → 交点间Catmull-Rom无锚点
+  //    支撑, 走弦抹平凸出区域("合并只剩矩形")。每4个采样点保留1个垫底,
+  //    凸弧形状保留; 弦高误差~1e-4不可见。两端有锚点支撑的运行段照常全删
+  //    (Catmull-Rom由原锚点精确重现, 控制点最少)。
+  std::vector<char> keep((size_t)m, 0); // 采样点默认删除(keep只对cat==2生效)
+  for (int i = 0; i < m; i++) {
+    if (cat[(size_t)i] != 2)
+      continue;
+    int j = i;
+    while (j < m && cat[(size_t)j] == 2)
+      j++;
+    char leftCat = cat[(size_t)((i - 1 + m) % m)];
+    char rightCat = (j < m) ? cat[(size_t)j] : cat[0];
+    if (leftCat == 1 && rightCat == 1) {
+      for (int s = i; s < j; s++)
+        keep[(size_t)s] = (((s - i) % 4) == 2); // 每段中点保留1/4
+    }
+    i = j; // 跳过整个运行段
+  }
+  // 3. 输出: 原锚点精确原坐标 | isRect直边锚点(2) | 交点(1) |
+  //          兜底保留的采样点(非交点不插保护点)
+  std::vector<ImVec2> out;
+  out.reserve((size_t)m);
+  if (junction)
+    junction->clear();
+  for (int i = 0; i < m; i++) {
+    char c = cat[(size_t)i];
+    if (c == 2 && !keep[(size_t)i])
+      continue; // 普通采样点: 由原锚点+Catmull-Rom重现, 删除
+    out.push_back(coord[(size_t)i]);
+    if (junction)
+      junction->push_back((c == 1 || c == 3) ? c : 0);
+  }
+  // Clipper闭合输出首尾可能重复 → 去重(junction同步: 重复点性质必然相同)
   while (out.size() > 1) {
     float dx = out.front().x - out.back().x;
     float dy = out.front().y - out.back().y;
-    if (dx * dx + dy * dy < 1e-12f)
+    if (dx * dx + dy * dy < 1e-12f) {
       out.pop_back();
-    else
+      if (junction && junction->size() == out.size() + 1)
+        junction->pop_back();
+    } else
       break;
   }
   return out;
 }
 
-// 拐角保护: Catmull-Rom切线=相邻锚点跨度的一半 → 轮廓拐角处切线跨角取
-// 向, 直角被削圆/长边被对角远锚点拉偏过冲(实测0.5边中段外凸0.03)。
-// 对转向角>30°的顶点两侧沿边各插δ保护点, 使拐角两侧切线对齐边方向:
-// 直边精确保持直线、拐角锐利、平滑弯曲线条(夹角小)完全不受影响 —
-// 非重叠区域原锚点全部原样保留, 仅拐角处新增辅助锚点。
-std::vector<ImVec2> cornerGuardLoop(const std::vector<ImVec2> &loop) {
+// 拐角保护(按顶点来源三态): Catmull-Rom切线=相邻锚点跨度的一半 → 直边/锐角
+// 被削圆过冲(实测0.5边中段外凸0.03, L形直边膨胀19%)。junction:
+//   0=曲线原锚点: 一律不插保护点 — 非重叠区域Catmull-Rom切线与合并/去重前
+//     完全相同 → 形状原样重现、控制点数不增(#1708核心: 旧版对所有>30°顶点
+//     无差别插点导致非重叠处控制点×3爆炸, 实例8锚点圆跨角45°全触发)
+//   1=布尔交点 / 2=isRect直边锚点: 转向角>30°时两侧沿边各插δ保护点, 切线
+//     对齐边方向 → 直边精确直线、重叠边界拐角锐利(矩形并集L形几何保真)
+std::vector<ImVec2> cornerGuardLoop(const std::vector<ImVec2> &loop,
+                                    const std::vector<char> &junction) {
   constexpr float kGuard = 0.006f;   // 保护点距拐角(归一化, 1000px图6px)
   constexpr float kCosTurn = 0.866f; // cos30°: 转向角阈值
   int n = (int)loop.size();
@@ -3198,13 +3300,15 @@ std::vector<ImVec2> cornerGuardLoop(const std::vector<ImVec2> &loop) {
     float lenOut = std::sqrt((next.x - cur.x) * (next.x - cur.x) +
                              (next.y - cur.y) * (next.y - cur.y));
     out.push_back(cur);
+    if (junction[i] == 0)
+      continue; // 曲线原锚点(非重叠区): 原样保留, 不插保护点(#1708)
     if (lenIn < 1e-9f || lenOut < 1e-9f)
       continue;
     ImVec2 din = sub(prev, cur, lenIn);
     ImVec2 dout = sub(cur, next, lenOut);
     if (din.x * dout.x + din.y * dout.y >= kCosTurn)
       continue; // 平滑过渡(夹角≤30°): 原样
-    // 拐角: 两侧沿边各插保护点(边太短则跳过该侧)
+    // 交点/矩形直边锚点的拐角: 两侧沿边各插保护点(边太短则跳过该侧)
     if (lenIn > kGuard * 4)
       out.push_back({cur.x - din.x * kGuard, cur.y - din.y * kGuard});
     if (lenOut > kGuard * 4)
@@ -3227,10 +3331,12 @@ bool clipPathToCurve(const ClipPath &poly, const BezierCurve &attrs,
                            (float)((double)pt.y / kBoolScale)});
     c.isRect = true;
   } else {
-    std::vector<ImVec2> loop = tracedAnchorLoop(poly, trace);
+    std::vector<ImVec2> loop;
+    std::vector<char> junction;
+    loop = tracedAnchorLoop(poly, trace, &junction);
     if (loop.size() < 3)
       return false;
-    c.anchors = cornerGuardLoop(loop);
+    c.anchors = cornerGuardLoop(loop, junction); // 保护点按来源三态(#1708)
     c.isRect = false;
   }
   if (c.anchors.size() < 3)
@@ -3260,14 +3366,14 @@ int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
   if (curves[idx].anchors.size() < 3)
     return -1;
   const BezierCurve base = curves[idx]; // 值拷贝: 属性基准
-  const ClipPath basePath = curveToClipPath(base);
-  if (basePath.size() < 3)
+  const ClipPaths basePaths = curveToClipPaths(base);
+  if (basePaths.empty())
     return -1;
 
   // 1. 同类型(objectKind+inverted)候选
   const int n = (int)curves.size();
   std::vector<int> candIdx;
-  std::vector<ClipPath> candPath;
+  std::vector<ClipPaths> candPath;
   for (int j = 0; j < n; j++) {
     if (j == idx)
       continue;
@@ -3276,8 +3382,8 @@ int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
       continue;
     if (c.objectKind != base.objectKind || c.inverted != base.inverted)
       continue;
-    ClipPath cp = curveToClipPath(c);
-    if (cp.size() < 3)
+    ClipPaths cp = curveToClipPaths(c);
+    if (cp.empty())
       continue;
     candIdx.push_back(j);
     candPath.push_back(std::move(cp));
@@ -3286,7 +3392,7 @@ int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
   // 2. 传递闭包(BFS): 与base连通(直接或经其他组员传递重叠)的同类型线框全组
   //    — 保证不论从组内哪个控制点触发, 合并结果一致(对称性)
   std::vector<int> group{idx};
-  std::vector<ClipPath> groupPath{basePath};
+  std::vector<ClipPaths> groupPath{basePaths};
   std::vector<char> inGroup(n, 0);
   inGroup[idx] = 1;
   for (size_t gi = 0; gi < group.size(); gi++) {
@@ -3306,11 +3412,14 @@ int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
   // 即将修改 → 撤销快照(编辑器模式为no-op, 由editorNotify统一历史管理)
   g_overlay.pushUndo();
 
-  // 3. 并集(union): 全组 → PolyTree; 组连通⇒并集连通, 环形交叉产生的洞
-  //    由单曲线表达不了 — 取最大外轮廓
+  // 3. 并集(union): 全组(各成员规范化子路径摊平) → PolyTree;
+  //    组连通⇒并集连通, 环形交叉产生的洞由单曲线表达不了 — 取最大外轮廓
+  ClipPaths allPaths;
+  for (const auto &gp : groupPath)
+    allPaths.insert(allPaths.end(), gp.begin(), gp.end());
   Clipper2Lib::PolyTree64 solution;
   Clipper2Lib::BooleanOp(Clipper2Lib::ClipType::Union,
-                         Clipper2Lib::FillRule::NonZero, groupPath, ClipPaths(),
+                         Clipper2Lib::FillRule::NonZero, allPaths, ClipPaths(),
                          solution);
   const Clipper2Lib::PolyPath64 *best = nullptr;
   double bestArea = 0;
@@ -3353,8 +3462,8 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
   if (curves[idx].anchors.size() < 3)
     return -1;
   const BezierCurve base = curves[idx]; // 自身不变
-  const ClipPath basePath = curveToClipPath(base);
-  if (basePath.size() < 3)
+  const ClipPaths basePaths = curveToClipPaths(base);
+  if (basePaths.empty())
     return -1;
 
   // 预扫描: 存在重叠才做撤销快照(避免无变化时污染撤销栈)
@@ -3362,8 +3471,8 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
   for (int j = 0; j < (int)curves.size() && !anyOverlap; j++) {
     if (j == idx || curves[j].anchors.size() < 3)
       continue;
-    ClipPath cp = curveToClipPath(curves[j]);
-    if (cp.size() >= 3 && intersectAreaNorm(basePath, cp) > kOverlapEpsNorm2)
+    ClipPaths cp = curveToClipPaths(curves[j]);
+    if (!cp.empty() && intersectAreaNorm(basePaths, cp) > kOverlapEpsNorm2)
       anyOverlap = true;
   }
   if (!anyOverlap)
@@ -3379,17 +3488,17 @@ int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
     const BezierCurve c = curves[j];
     if (c.anchors.size() < 3)
       continue;
-    const ClipPath cp = curveToClipPath(c);
-    if (cp.size() < 3)
+    const ClipPaths cpPaths = curveToClipPaths(c);
+    if (cpPaths.empty())
       continue;
-    if (intersectAreaNorm(basePath, cp) <= kOverlapEpsNorm2)
+    if (intersectAreaNorm(basePaths, cpPaths) <= kOverlapEpsNorm2)
       continue;
 
     // diff = c − base (精确匹配范围); trace=c自身(非重叠区锚点保序)
     Clipper2Lib::PolyTree64 sol;
     Clipper2Lib::BooleanOp(Clipper2Lib::ClipType::Difference,
-                           Clipper2Lib::FillRule::NonZero, ClipPaths{cp},
-                           ClipPaths{basePath}, sol);
+                           Clipper2Lib::FillRule::NonZero, cpPaths, basePaths,
+                           sol);
     std::vector<const Clipper2Lib::PolyPath64 *> outlines;
     collectOutlines(sol, outlines);
 

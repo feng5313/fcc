@@ -77,10 +77,36 @@ public:
     // 获取上一张/下一张索引（循环环绕），跳过小图
     int nextIndex(int direction) const;
 
-    const ImageEntry& entry(int idx) const { return entries[idx]; }
-    ImageEntry& entry(int idx) { return entries[idx]; }
+    // ★#1706 越界安全访问 — 根治 renderFrame 间歇性 ACCESS_VIOLATION(READ 0x18):
+    //   空列表/后台重排切图瞬态 + currentIdx 残留旧值 → entries[idx] 无检查越界 →
+    //   伪造 ImageEntry.path (fs::path 内部 rep 指针为堆垃圾) →
+    //   std::filesystem::path::filename() 解引用 [null+0x18] → SEH AV →
+    //   renderFrame 整帧中止(ImGui帧丢弃不Present) → 画面停留在旧帧 →
+    //   线框编辑时控制点/悬停/拖拽反馈"不显示"(信息栏 renderer.cpp:1073 为高发点)。
+    //   无效 idx 返回空条目不崩溃, 并经 entryOobDiag 限流打印定位调用方。
+    const ImageEntry& entry(int idx) const {
+        if (idx >= 0 && idx < (int)entries.size())
+            return entries[idx];
+        entryOobDiag(idx);
+        static const ImageEntry kEmptyEntry{};
+        return kEmptyEntry;
+    }
+    ImageEntry& entry(int idx) {
+        if (idx >= 0 && idx < (int)entries.size())
+            return entries[idx];
+        entryOobDiag(idx);
+        // thread_local 哑条目: 各线程并发无效写互不干扰; 无效索引的写入直接丢弃
+        static thread_local ImageEntry kDummyEntry{};
+        return kDummyEntry;
+    }
 
-    const std::string& source(int idx) const { return sources[idx]; }
+    const std::string& source(int idx) const {
+        if (idx >= 0 && idx < (int)sources.size())
+            return sources[idx];
+        entryOobDiag(idx);
+        static const std::string kEmptySource;
+        return kEmptySource;
+    }
 
     // 加载后设置图像尺寸
     void setDimensions(int idx, int w, int h);
@@ -115,6 +141,8 @@ public:
 
 private:
     void cancelAsyncList();
+    /// ★#1706: entry()/source() 越界访问诊断 — 限流打印(仅前8次), 定位越界调用方
+    void entryOobDiag(int idx) const;
     /// 后台：枚举 dir 内媒体 + Explorer/逻辑排序
     void startAsyncScanAndSort(fs::path dir);
     /// 后台：仅对已有 paths 做 Explorer/逻辑排序（不重新枚举）

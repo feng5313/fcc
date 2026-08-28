@@ -1069,7 +1069,8 @@ void renderFrame() {
         std::string fn;
         if (editor::isEditorActive() && !editor::editorCtx().sourceImagePath.empty())
             fn = pathFilenameToUtf8(fs::path(editor::editorCtx().sourceImagePath));
-        else
+        else if (idx >= 0 && idx < (int)v.images.size())
+            // ★#1706: 先验索引 — 列表空/重排瞬态不再走 entry() 回退路径(避免每帧OOB诊断)
             fn = pathFilenameToUtf8(v.images.entry(idx).path);
         char info[512];
         const char* typeTag = "";

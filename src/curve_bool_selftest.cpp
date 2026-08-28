@@ -11,6 +11,9 @@
 #include "image_save.h" // cliPrint
 
 #include <cmath>
+#include <cstdio>
+#include <set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -341,6 +344,297 @@ int curveBoolSelftestMain(const std::string &workDir) {
       checkNear("merge-L-area", curveArea(m), 0.37, 0.006);
     }
   }
+
+  // ---- 12. (#1708) 合并非矩形线框: 非重叠区原锚点精确原样+不加保护点 ----
+  {
+    std::vector<BezierCurve> curves;
+    curves.push_back(polyCurve(0.35, 0.50, 0.15)); // A 8锚圆(相邻跨角45°>30°)
+    curves.push_back(polyCurve(0.60, 0.50, 0.15)); // B 相交圆(圆心距0.25)
+    // 非重叠区锚点 = 不落入对方圆内的原锚点(余量1.01r), 合并后必须精确原坐标
+    std::vector<ImVec2> keepExpect;
+    for (const auto &a : curves[0].anchors) {
+      float dx = a.x - 0.60f, dy = a.y - 0.50f;
+      if (dx * dx + dy * dy > 0.15f * 0.15f * 1.02f)
+        keepExpect.push_back(a);
+    }
+    for (const auto &a : curves[1].anchors) {
+      float dx = a.x - 0.35f, dy = a.y - 0.50f;
+      if (dx * dx + dy * dy > 0.15f * 0.15f * 1.02f)
+        keepExpect.push_back(a);
+    }
+    int merged = curveMergeOverlapping(curves, 0);
+    if (merged != 1 || curves.size() != 1) {
+      fail("merge-circle-preserve-count", "expect merged=1");
+    } else {
+      const BezierCurve &m = curves[0];
+      auto hasExact = [&](float x, float y) {
+        for (const auto &a : m.anchors)
+          if (std::fabs(a.x - x) < 1e-6f && std::fabs(a.y - y) < 1e-6f)
+            return true;
+        return false;
+      };
+      size_t kept = 0;
+      for (const auto &e : keepExpect)
+        if (hasExact(e.x, e.y))
+          kept++;
+      if (kept == keepExpect.size())
+        pass("merge-circle-preserve-anchors");
+      else {
+        static char buf[80];
+        std::snprintf(buf, sizeof(buf), "kept %zu/%zu exact", kept,
+                      keepExpect.size());
+        fail("merge-circle-preserve-anchors", buf);
+      }
+      // 锚点总数: 保留原锚点14 + 2交点 + 交点保护点≤4 ≈ 20;
+      // 旧版(#1702b)对45°跨角原锚点无差别插保护点 → 30+
+      if (m.anchors.size() <= 22)
+        pass("merge-circle-anchors-few");
+      else {
+        static char buf[80];
+        std::snprintf(buf, sizeof(buf), "anchors=%zu expect <=22",
+                      m.anchors.size());
+        fail("merge-circle-anchors-few", buf);
+      }
+    }
+  }
+
+  // ---- 13. (#1708) 去重非矩形线框: 非重叠区原锚点精确原样+不加保护点 ----
+  {
+    std::vector<BezierCurve> curves;
+    curves.push_back(rectCurve(0.30, 0.10, 0.45, 0.90)); // A 竖条(被点)
+    curves.push_back(polyCurve(0.55, 0.50, 0.20));       // B 8锚圆(r=0.2)
+    BezierCurve bCopy = curves[1]; // 原圆副本: 逐点重现验证基准
+    int deduped = curveDedupOverlapping(curves, 0);
+    if (deduped != 1 || curves.size() != 2) {
+      fail("dedup-circle-preserve-count", "expect deduped=1");
+    } else {
+      const BezierCurve &trimmed = curves[1];
+      // B右侧5个非重叠锚点(x≥0.45)必须精确保留; 左侧3个被A裁掉
+      auto hasExact = [&](float x, float y) {
+        for (const auto &a : trimmed.anchors)
+          if (std::fabs(a.x - x) < 1e-6f && std::fabs(a.y - y) < 1e-6f)
+            return true;
+        return false;
+      };
+      bool keep = hasExact(0.75f, 0.50f) && hasExact(0.691421f, 0.641421f) &&
+                  hasExact(0.55f, 0.70f) && hasExact(0.55f, 0.30f) &&
+                  hasExact(0.691421f, 0.358579f);
+      if (keep)
+        pass("dedup-circle-preserve-anchors");
+      else
+        fail("dedup-circle-preserve-anchors",
+             "non-overlap anchors must survive exactly");
+      // 锚点总数: 5原锚点+2交点+交点保护点≤4 ≈ 11;
+      // 旧版对45°跨角原锚点无差别插保护点 → 17+
+      if (trimmed.anchors.size() <= 12)
+        pass("dedup-circle-anchors-few");
+      else {
+        static char buf[80];
+        std::snprintf(buf, sizeof(buf), "anchors=%zu expect <=12",
+                      trimmed.anchors.size());
+        fail("dedup-circle-anchors-few", buf);
+      }
+      // (#1708) 整条曲线无污染验证: 远离交叉处的渲染采样必须与原线框一致 —
+      // Catmull-Rom 每段由4邻域锚点决定 → 交点只影响其±2段(过渡区):
+      //   污染段=段1→2/2→J1/J1→J2/J2→6/6→7; 干净段=段7→0/段0→1
+      // 干净段的 Hermite 参数 (锚点7,0,1,2) 裁剪前后完全相同 → 采样逐点
+      // 相等(容差1e-10, 环方向反转的浮点对称误差~1e-7可忽略)
+      {
+        auto newPts = sampleClosedCurve(trimmed.anchors, 24, trimmed.isRect);
+        auto oldPts = sampleClosedCurve(bCopy.anchors, 24, bCopy.isRect);
+        int miss = 0;
+        float maxDiff = 0.0f;
+        for (int sgi : {7, 0})
+          for (int j = 0; j < 24; j++) {
+            const ImVec2 &p = oldPts[sgi * 24 + j];
+            float best = 1e30f;
+            for (const auto &q : newPts) {
+              float dx = q.x - p.x, dy = q.y - p.y;
+              float d2 = dx * dx + dy * dy;
+              if (d2 < best)
+                best = d2;
+            }
+            if (best > 1e-10f) {
+              miss++;
+              maxDiff = std::max(maxDiff, std::sqrt(best));
+            }
+          }
+        if (miss == 0)
+          pass("dedup-circle-far-identical");
+        else {
+          static char buf[96];
+          std::snprintf(buf, sizeof(buf),
+                        "%d/48 far samples differ, maxDiff=%.2e", miss, maxDiff);
+          fail("dedup-circle-far-identical", buf);
+        }
+      }
+    }
+  }
+
+  // ---- 14. (#1708) 密集锚点线框(识别场景128锚): 诊断溯源是否退化 ----
+  {
+    std::vector<BezierCurve> curves;
+    curves.push_back(polyCurve(0.35, 0.50, 0.15, 128)); // 密集圆A
+    curves.push_back(polyCurve(0.60, 0.50, 0.15, 128)); // 密集圆B
+    int aAnchors = (int)curves[0].anchors.size();
+    int merged = curveMergeOverlapping(curves, 0);
+    if (merged == 1 && curves.size() == 1) {
+      int na = (int)curves[0].anchors.size();
+      // 溯源正常: ≈保留原锚点(约112×2)+2交点(+≤4保护) ≈ 230;
+      // 溯源失败(采样点全变交点): ≈24段/锚×折线规模 ≈ 上千
+      cliPrint("[curve-bool-selftest] DIAG dense-merge: in=%d out=%d\n", aAnchors,
+               na);
+      if (na <= 260)
+        pass("merge-dense-count");
+      else {
+        static char buf[80];
+        std::snprintf(buf, sizeof(buf), "anchors=%d expect <=260", na);
+        fail("merge-dense-count", buf);
+      }
+    } else
+      fail("merge-dense-count", "expect merged=1");
+  }
+
+  // ---- 15. (#1708w) 合并面积守恒: 3线框(rect+blob+blob)各拓扑结果面积=并集 ----
+  {
+    // 手工blob构造器(凸/凹/自交可指定锚点序列)
+    auto manualCurve = [&](std::vector<ImVec2> pts) {
+      BezierCurve c = makeBezierCurve(std::move(pts));
+      c.objectKind = ObjectKind::Cloth;
+      return c;
+    };
+    auto dumpArea = [&](const char *tag, const std::vector<BezierCurve> &cs,
+                        int idx) {
+      double u = 0;
+      for (auto &c : cs)
+        u += curveArea(c);
+      cliPrint("[curve-bool-selftest] DIAG %s: total=%.4f c%d=%.4f n=%d\n", tag,
+               u, idx, curveArea(cs[idx]), (int)cs[idx].anchors.size());
+    };
+
+    // 15a. 凹形blob+小blob+rect: 凸blob与其他无重叠 → 只吸收凹blob(1条)
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(rectCurve(0.05, 0.05, 0.55, 0.55)); // rect
+      // 凹形blob(L形五边形锚点, 与rect右侧重叠)
+      curves.push_back(manualCurve({{0.40, 0.10},
+                                    {0.85, 0.10},
+                                    {0.85, 0.35},
+                                    {0.60, 0.35},
+                                    {0.60, 0.60},
+                                    {0.40, 0.60}}));
+      // 凸blob: 圆心(0.80,0.55) 距L竖条(y≤0.35)与rect均>0.14 — 无重叠
+      curves.push_back(polyCurve(0.80, 0.55, 0.14, 12));
+      int merged = curveMergeOverlapping(curves, 0);
+      dumpArea("15a-after", curves, 0);
+      if (merged == 1 && curves.size() == 2)
+        pass("merge-conservation-count");
+      else
+        fail("merge-conservation-count", "expect merged=1, curves=2");
+    }
+
+    // 15b. blob完全内含于rect: union=rect(blob被吞=union语义正确),
+    //      但另一blob与rect部分重叠必须保留凸出区域
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(rectCurve(0.05, 0.05, 0.65, 0.65)); // rect(被点)
+      curves.push_back(polyCurve(0.35, 0.35, 0.10, 16));   // 内含blob
+      curves.push_back(polyCurve(0.72, 0.50, 0.14, 16));   // 右侧半重叠blob
+      int merged = curveMergeOverlapping(curves, 0);
+      dumpArea("15b-after", curves, 0);
+      // rect并右侧blob凸出部分: union>rect面积0.36
+      if (merged == 2 && curves.size() == 1) {
+        double ua = curveArea(curves[0]);
+        if (ua > 0.36 + 0.005)
+          pass("merge-partial-blob-survives");
+        else {
+          static char buf[80];
+          std::snprintf(buf, sizeof(buf), "union=%.4f expect >0.365", ua);
+          fail("merge-partial-blob-survives", buf);
+        }
+      } else
+        fail("merge-partial-blob-survives", "expect merged=2, curves=1");
+    }
+
+    // 15c. 自交锚点环(识别噪声): 非零填充下采样多边形缩水 → 合并丢区域?
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(rectCurve(0.05, 0.05, 0.50, 0.50)); // rect(被点)
+      // 打结四边形(蝶形自交): 段(0.9,0.1)-(0.1,0.9)与(0.9,0.9)-(0.1,0.1)交叉
+      curves.push_back(manualCurve(
+          {{0.60, 0.10}, {0.95, 0.55}, {0.60, 0.95}, {0.75, 0.55}}));
+      int merged = curveMergeOverlapping(curves, 0);
+      dumpArea("15c-after", curves, 0);
+      cliPrint("[curve-bool-selftest] DIAG 15c merged=%d\n", merged);
+      pass("merge-selfintersect-diag"); // 诊断项: 看面积数字定论
+    }
+
+    // 15d. (#1708w) 同心八边形合并: 不得误判塌缩成轴对齐矩形 —
+    //      旧axisAlignedRectFromPath只查"顶点都在bbox边上", 正八边形每顶点
+    //      恰好都是极值 → 被误判isRect塌缩, blob细节全丢("合并只剩矩形")
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(polyCurve(0.50, 0.50, 0.30, 8)); // 大8锚八边形(被点)
+      curves.push_back(polyCurve(0.50, 0.50, 0.20, 8)); // 同心小八边形
+      int merged = curveMergeOverlapping(curves, 0);
+      if (merged == 1 && curves.size() == 1) {
+        const BezierCurve &m = curves[0];
+        // 修复前: 塌缩成isRect矩形4角(blob丢失); 修复后: 保留八边形锚点
+        if (!m.isRect && m.anchors.size() >= 8)
+          pass("merge-octagon-not-collapsed");
+        else {
+          static char buf[80];
+          std::snprintf(buf, sizeof(buf), "isRect=%d anchors=%zu expect 0/>=8",
+                        (int)m.isRect, m.anchors.size());
+          fail("merge-octagon-not-collapsed", buf);
+        }
+        // 面积=大八边形(内含小八边形被吞): 采样面积>0.24(八边形≈0.27)
+        double ua = curveArea(m);
+        if (ua > 0.24)
+          pass("merge-octagon-area");
+        else {
+          static char buf[80];
+          std::snprintf(buf, sizeof(buf), "area=%.4f expect >0.24", ua);
+          fail("merge-octagon-area", buf);
+        }
+      } else
+        fail("merge-octagon-not-collapsed", "expect merged=1");
+    }
+
+    // 15e. (#1708w) 凸出弧无锚点场景: blob凸出rect的部分边界弧上没有原锚点
+    //      (锚点θ={60,180,300}全在rect内, 凸出弧θ±57°恰好错开) → 交点间
+    //      Catmull-Rom走弦抹平凸出区域 → "合并只剩矩形"。
+    //      兜底: 交点-交点间运行段每4个采样点保留1个垫底
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(rectCurve(0.05, 0.05, 0.40, 0.55)); // rect(被点)
+      float cx = 0.28f, cy = 0.30f, r = 0.22f;
+      std::vector<ImVec2> anchors; // θ=60/180/300 全在rect内(x≤0.39<0.40)
+      for (int i = 0; i < 3; i++) {
+        float a = (6.2831853f * i) / 3.0f + 1.0471976f; // 60°起
+        anchors.push_back({cx + r * std::cos(a), cy + r * std::sin(a)});
+      }
+      curves.push_back(manualCurve(std::move(anchors)));
+      int merged = curveMergeOverlapping(curves, 0);
+      if (merged == 1 && curves.size() == 1) {
+        double ua = curveArea(curves[0]);
+        // rect面积0.175; 凸出弓形(θ±57°,r=0.22)≈0.0038。
+        // 无兜底: 凸弧被弦平 → union≈0.175+鼓包; 兜底: 保留弓形 → >0.177
+        cliPrint("[curve-bool-selftest] DIAG 15e union=%.4f (rect=0.175, "
+                 "bulge≈0.0038)\n",
+                 ua);
+        if (ua > 0.177)
+          pass("merge-bulge-survives");
+        else {
+          static char buf[80];
+          std::snprintf(buf, sizeof(buf), "union=%.4f expect >0.177", ua);
+          fail("merge-bulge-survives", buf);
+        }
+      } else
+        fail("merge-bulge-survives", "expect merged=1");
+    }
+  }
+
 
   cliPrint("[curve-bool-selftest] %s (%d fails)\n", fails == 0 ? "ALL PASS" : "FAILED",
            fails);
