@@ -275,12 +275,19 @@ void main(){
     }
     if(type==7u || boltMeshFamP){
         fallTargetPx = clamp(turbFactor, 80.0, 3000.0) * vfxEFall;
-        turbFactor = (type==8u) ? 0.10 : 0.06;
+        // #1699R5e(风主: 湍流毫无效果): 旧0.10/0.06把driftMag∝turbFactor压死→
+        // 湍流滑条无响应。hv6-9火流星高空烧蚀受风湍流显著(0.38), hv4-5实心冰雹次之(0.18)
+        turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.38 : 0.18) : 0.06;
+        // #1699R5e 四变体坠速分化: 7熔岩核大而沉缓 / 8暗星尘小而疾速
+        if(type==8u && hvPhys>=6u)
+            fallTargetPx *= (hvPhys==7u) ? 0.72 : (hvPhys==8u) ? 1.30 : 1.0;
     } else if(type==8u){
         fallTargetPx = clamp(turbFactor, 80.0, 3000.0) * 0.035 * vfxEFall; // flake: 雪速=滑条×0.035×vfxE
         turbFactor = 0.55;                                                 // 雪花湍流敏感(轻灵摇摆)
     }
     gravity *= (0.8 + seedA * 0.4);
+    // #1699R5e: hv6-9火流星风感度保底 — 高空等离子体受风横推可见(风向滑条生效)
+    if(type==8u && hvPhys>=6u) windFactor = max(windFactor, 0.45);
     if(type!=7u && type!=8u && type!=9u)
         turbFactor *= (0.6 + seedC * 0.8);
 
@@ -603,6 +610,10 @@ void main(){
                             float rT2 = fract(sin((float(idx) + tickT) * 29.771) * 123.456);
                             float hueT = p.typeColor.z;
                             float dHueT = (hueT < 0.0) ? 22.0 : hueT;   // 随机模型哨兵→熔岩橙红
+                            // #1699R5e 四变体尾迹色分化: 6橙红/7紫焰/8幽蓝/9金焰
+                            // (旧版全落哨兵dHue22橙红→四陨石尾迹趋同"没区别")
+                            if(hvT==7u) dHueT = 285.0; else if(hvT==8u) dHueT = 205.0;
+                            else if(hvT==9u) dHueT = 45.0;
                             // #1699R5c: life 0.5-1.1s — 66Hz×0.8s均值→alive≈53颗恒定光带
                             float lifeT = 0.50 + rT * 0.60;
                             Particle mt;
@@ -641,6 +652,12 @@ void main(){
                         vec3 backW = -vel / max(spdT, 1.0);
                         float hueW = p.typeColor.z;
                         float dHueW = (hueW < 0.0) ? 22.0 : hueW;
+                        // #1699R5e 包裹层主题色分化(同尾迹): 7紫/8蓝/9金
+                        {
+                            uint hvW = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
+                            if(hvW==7u) dHueW = 285.0; else if(hvW==8u) dHueW = 205.0;
+                            else if(hvW==9u) dHueW = 45.0;
+                        }
                         // 位置=本体中心微后偏(辉光略拖尾), 尺寸=本体×1.05-1.30(包裹轮廓)
                         mw.posSize = vec4(pos + backW * size * 0.10,
                                           size * (1.05 + rW * 0.25));
@@ -1767,6 +1784,12 @@ void main(){
             // === 陨石落地爆炸: 自身即死 + 径向熔岩火星飞溅 (fwAllocChild不占配额) ===
             float hueIn = p.typeColor.z;
             float dHueG = (hueIn < 0.0) ? 22.0 : hueIn;      // 随机模型哨兵→默认熔岩橙红h≈22
+            // #1699R5e 溅射火星色按变体主题: 7紫/8蓝/9金 (同拖尾分化)
+            {
+                uint hvS = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
+                if(hvS==7u) dHueG = 285.0; else if(hvS==8u) dHueG = 205.0;
+                else if(hvS==9u) dHueG = 45.0;
+            }
             // #1699R5c: 删gndScatter(screenScale) — spawn端size/速度禁重复缩放(vs端统一缩放)
             int nEx = 12 + int(fract(sin(float(idx)*12.9898 + time*3.71)*43758.5453)*6.0);
             nEx = min(nEx, 16);

@@ -446,10 +446,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                  - abs(perlin3D(mpos*7.0+vec3(uTime*0.2))) * 0.05 * irreg;
             mpos += mnor * bump;
             int mv=hv-6;
-            float mx_[3]=float[3](1.18,1.30,1.10);   // 陨铁/熔岩核/暗星尘/焰星 拉伸比略异
-            float mz_[3]=float[3](0.92,0.86,0.95);
-            float stretchX = mix(mx_[min(mv,2)], 1.22, clamp(fract(seed*0.017),0.0,1.0));
-            float stretchZ = mix(mz_[min(mv,2)], 0.90, clamp(fract(seed*0.029),0.0,1.0));
+            // #1699R5e 变体尺寸分化: 7熔岩核×1.35沉缓巨石 / 8暗星尘×0.78疾速小陨
+            mpos *= (hv==7) ? 1.35 : (hv==8) ? 0.78 : 1.0;
+            float mx_[4]=float[4](1.18,1.30,1.10,1.14);   // 陨铁/熔岩核/暗星尘/焰星 拉伸比
+            float mz_[4]=float[4](0.92,0.86,0.95,0.90);
+            float stretchX = mix(mx_[min(mv,3)], 1.22, clamp(fract(seed*0.017),0.0,1.0));
+            float stretchZ = mix(mz_[min(mv,3)], 0.90, clamp(fract(seed*0.029),0.0,1.0));
             mpos.xz *= vec2(stretchX, stretchZ);
             // 灼热脉动微缩放 (自发光陨石呼吸感)
             mpos *= 1.0 + 0.012*sin(uTime*7.0+seed*0.01);
