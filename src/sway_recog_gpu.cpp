@@ -852,16 +852,206 @@ static void chaikinSmooth(Curve& C, int iter) {
     }
 }
 
+// 三次贝塞尔求值 (B(t), t∈[0,1]) — overlay 绘制 / bezCheck 采样共用
+static float bezEval(float p0, float p1, float p2, float p3, float t) {
+    float mt = 1 - t;
+    return mt * mt * mt * p0 + 3 * mt * mt * t * p1 + 3 * mt * t * t * p2 +
+           t * t * t * p3;
+}
+
+// 折线 → 三次贝塞尔样条 (#8104: 物理数据 = 贝塞尔曲线, 替代阶梯折线)
+//   弧长均匀重采样 (~12工作px) → Chaikin 切角 x2 → 二次B样条升阶三次贝塞尔
+//   (C1连续; 控制点与形体贴合, 无折线感/无过冲尖角)。
+//   m/mres/cx/cy: 线框 mask+质心 (可选) — 出界采样点沿质心方向二分拉回
+//   线框内 ("线框外无物理数据"硬保证; 质心缺省用曲线点均值)。
+static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
+                             float cx = 0.5f, float cy = 0.5f) {
+    C.bez.clear();
+    size_t n = C.u.size();
+    if (n < 2) { C.ok = false; if(C.failReason.empty()) C.failReason = "折线点<2"; return; }
+    if (!m || mres <= 0) {                       // 质心缺省: 曲线点均值
+        cx = cy = 0;
+        for (size_t i = 0; i < n; i++) { cx += C.u[i]; cy += C.v[i]; }
+        cx /= (float)n; cy /= (float)n;
+    }
+    // ── 弧长均匀重采样 (STEP≈12工作px) ──
+    const float STEP = 12.0f / (float)kWorkRes;
+    float total = 0;
+    for (size_t i = 0; i + 1 < n; i++)
+        total += hypotf(C.u[i + 1] - C.u[i], C.v[i + 1] - C.v[i]);
+    int steps = (std::max)(C.closed ? 3 : 2,
+                           (int)(total / STEP) + 1);
+    std::vector<float> ru, rv;
+    ru.reserve(steps + 1);
+    rv.reserve(steps + 1);
+    size_t seg = 0;
+    float acc = 0, next = 0;
+    for (int k = 0; k <= steps; k++) {
+        next = total * (float)k / (float)steps;
+        while (seg + 1 < n) {
+            float sl = hypotf(C.u[seg + 1] - C.u[seg], C.v[seg + 1] - C.v[seg]);
+            if (acc + sl >= next || sl <= 1e-12f) break;
+            acc += sl;
+            seg++;
+        }
+        float sl = hypotf(C.u[seg + 1] - C.u[seg], C.v[seg + 1] - C.v[seg]);
+        float t = sl > 1e-12f ? (next - acc) / sl : 0.0f;
+        t = (std::max)(0.0f, (std::min)(1.0f, t));
+        ru.push_back(C.u[seg] + (C.u[seg + 1] - C.u[seg]) * t);
+        rv.push_back(C.v[seg] + (C.v[seg + 1] - C.v[seg]) * t);
+    }
+    if (C.closed && ru.size() >= 2) {            // 闭合末点回正 (首点副本)
+        ru.back() = ru.front();
+        rv.back() = rv.front();
+    } else if (!C.closed) {                      // 开曲线: 端点钳位 (根/梢精确)
+        ru.front() = C.u.front();  rv.front() = C.v.front();
+        ru.back() = C.u.back();    rv.back() = C.v.back();
+    }
+    // ── Taubin λ|μ 平滑 (等距重采样点上; 仅闭合冠 — 开曲线(干/叶)是
+    //   1-3px 窄结构, 平滑位移会整体推离中心线, #8104) ──
+    if (C.closed) {
+        const float wl[2] = {0.5f, -0.53f};
+        size_t q = ru.size();
+        for (int pair = 0; pair < 1 && q >= 3; pair++)   // 1对 (轻量圆化)
+            for (int half = 0; half < 2; half++) {
+                float w = wl[half];
+                std::vector<float> nu(q), nv(q);
+                for (size_t i = 0; i < q; i++) {
+                    size_t p = (i + q - 1) % q, x2 = (i + 1) % q;
+                    nu[i] = ru[i] + w * (ru[p] + ru[x2] - 2.0f * ru[i]) * 0.5f;
+                    nv[i] = rv[i] + w * (rv[p] + rv[x2] - 2.0f * rv[i]) * 0.5f;
+                }
+                ru.swap(nu);
+                rv.swap(nv);
+            }
+    }
+    // ── Chaikin 切角 x2 (重采样点=密集等距点, 切角后平滑贴合) ──
+    std::vector<float> su, sv;
+    for (int it = 0; it < 2; it++) {
+        size_t q = ru.size();
+        if (q < 3) break;
+        su.clear(); su.reserve(q * 2); sv.clear(); sv.reserve(q * 2);
+        size_t mm = C.closed ? q : q - 1;
+        for (size_t i = 0; i < mm; i++) {
+            size_t j = (i + 1) % q;
+            su.push_back(ru[i] * 0.75f + ru[j] * 0.25f);
+            sv.push_back(rv[i] * 0.75f + rv[j] * 0.25f);
+            su.push_back(ru[i] * 0.25f + ru[j] * 0.75f);
+            sv.push_back(rv[i] * 0.25f + rv[j] * 0.75f);
+        }
+        if (!C.closed) {                         // 开曲线保端点
+            su.insert(su.begin(), ru.front());
+            sv.insert(sv.begin(), rv.front());
+            su.push_back(ru.back());
+            sv.push_back(rv.back());
+        } else {                                 // 闭合: 末点回正
+            su.back() = su.front();
+            sv.back() = sv.front();
+        }
+        ru.swap(su);
+        rv.swap(sv);
+    }
+    // ── 出界点拉回线框内 (最近on格搜索; #8104 硬验收前置) ──
+    //   方环扩展找最近 on 格, 点=格中心 — 位移最小且与质心位置无关
+    //   (旧质心方向法在质心落 mask 外时方向反、拉回失效)。
+    if (m && mres > 0) {
+        for (size_t i = 0; i < ru.size(); i++) {
+            if (maskAt(m, mres, ru[i], rv[i])) continue;
+            int px = (int)(ru[i] * mres), py = (int)(rv[i] * mres);
+            px = (std::max)(0, (std::min)(mres - 1, px));
+            py = (std::max)(0, (std::min)(mres - 1, py));
+            bool found = false;
+            for (int rr = 0; rr <= 3 && !found; rr++)    // ≤3格 (=12工作px)
+                for (int oy = -rr; oy <= rr && !found; oy++)
+                    for (int ox = -rr; ox <= rr; ox++) {
+                        if ((std::max)(abs(ox), abs(oy)) != rr) continue;
+                        int nx = px + ox, ny = py + oy;
+                        if (nx < 0 || ny < 0 || nx >= mres || ny >= mres)
+                            continue;
+                        if (m[(size_t)ny * mres + nx] >= 128) {
+                            ru[i] = (nx + 0.5f) / mres;
+                            rv[i] = (ny + 0.5f) / mres;
+                            found = true;
+                            break;
+                        }
+                    }
+        }
+    }
+    // ── 二次B样条升阶 → 三次贝塞尔段 (C1连续) ──
+    //   B样条段 i: B0=mid(P[i],P[i+1]) B1=P[i+1] B2=mid(P[i+1],P[i+2])
+    //   升阶: C1=B0+2/3(B1-B0) C2=B2+2/3(B1-B2)
+    size_t N = ru.size();
+    if (N < 3) return;                           // 过短: 留空折线回退
+    auto emitSeg = [&](float b0x, float b0y, float b1x, float b1y,
+                       float b2x, float b2y) {
+        BezSeg B;
+        B.x0 = b0x; B.y0 = b0y;
+        B.cx1 = b0x + (b1x - b0x) * (2.0f / 3.0f);
+        B.cy1 = b0y + (b1y - b0y) * (2.0f / 3.0f);
+        B.cx2 = b2x + (b1x - b2x) * (2.0f / 3.0f);
+        B.cy2 = b2y + (b1y - b2y) * (2.0f / 3.0f);
+        B.x1 = b2x; B.y1 = b2y;
+        C.bez.push_back(B);
+    };
+    if (C.closed) {
+        size_t M = N - 1;                        // 唯一点数 (末点=首点副本)
+        for (size_t i = 0; i < M; i++) {
+            size_t i1 = (i + 1) % M, i2 = (i + 2) % M;
+            emitSeg((ru[i] + ru[i1]) * 0.5f, (rv[i] + rv[i1]) * 0.5f,
+                    ru[i1], rv[i1],
+                    (ru[i1] + ru[i2]) * 0.5f, (rv[i1] + rv[i2]) * 0.5f);
+        }
+    } else {
+        std::vector<float> qu(ru), qv(rv);       // 补重节点: 端点精确钳位
+        qu.insert(qu.begin(), ru.front());
+        qv.insert(qv.begin(), rv.front());
+        qu.push_back(ru.back());
+        qv.push_back(rv.back());
+        for (size_t i = 0; i + 2 < qu.size(); i++)
+            emitSeg((qu[i] + qu[i + 1]) * 0.5f, (qv[i] + qv[i + 1]) * 0.5f,
+                    qu[i + 1], qv[i + 1],
+                    (qu[i + 1] + qu[i + 2]) * 0.5f,
+                    (qv[i + 1] + qv[i + 2]) * 0.5f);
+    }
+}
+
+// 椭圆 → 4段闭合贝塞尔 (精确参数化: C1=P(θi)+K·dP(θi), C2=P(θi+1)-K·dP)
+//   U/V=轴方向单位向量, a/b=半轴; 逆时针 θ: 0°,90°,180°,270°
+static void makeEllipseBez(Curve& C, float cx, float cy, float a, float b,
+                           float ux, float uy, float vx, float vy) {
+    C.bez.clear();
+    C.closed = true;
+    const float K = 0.552284749831f;
+    static const float cs[4] = {1.f, 0.f, -1.f, 0.f};    // cos θi
+    static const float sn[4] = {0.f, 1.f, 0.f, -1.f};    // sin θi
+    float px[4], py[4], tx[4], ty[4];
+    for (int i = 0; i < 4; i++) {
+        px[i] = cx + a * cs[i] * ux + b * sn[i] * vx;
+        py[i] = cy + a * cs[i] * uy + b * sn[i] * vy;
+        tx[i] = -a * sn[i] * ux + b * cs[i] * vx;        // dP/dθ
+        ty[i] = -a * sn[i] * uy + b * cs[i] * vy;
+    }
+    for (int i = 0; i < 4; i++) {
+        int j = (i + 1) & 3;
+        BezSeg B;
+        B.x0 = px[i]; B.y0 = py[i];
+        B.cx1 = px[i] + K * tx[i]; B.cy1 = py[i] + K * ty[i];
+        B.cx2 = px[j] - K * tx[j]; B.cy2 = py[j] - K * ty[j];
+        B.x1 = px[j]; B.y1 = py[j];
+        C.bez.push_back(B);
+    }
+}
+
 void validateAndBuildLines(Result& out, const uint8_t* maskF,
                            const uint8_t* maskG, int mres) {
     int fail = 0;
     std::string& fs = out.failSummary;
-    auto addFail = [&](const Curve& C, const char* why) {
-        fail++;
-        if (fail <= 20)
-            fs += "  [" + std::string(curveKindName(C.kind)) + "/" +
-                  plantTypeName(C.species) + (C.isForest ? "/F" : "/G") + "] " +
-                  why + "\n";
+    // 只标记 (fail 计数/汇总在实体驱动重建尾部统一重算 — 重建淘汰的曲线
+    //   不计 fail, 淘汰本身是筛选而非数据缺陷; #8104)
+    fs.clear();
+    auto addFail = [&](Curve& C, const char* why) {
+        C.ok = false;
+        C.failReason = why;
     };
     for (auto& C : out.curves) {
         // 校验原始阶梯角点 (mask 精确边界), Chaikin 平滑在校验后执行 —
@@ -1016,6 +1206,294 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                 if (!(C.halfW[i] >= 0.0f)) { C.ok = false; addFail(C, "负宽度"); }
         }
     }
+    // ── 实体驱动重建 (#8104): 物理数据形态 = 贝塞尔曲线 ──
+    //   1树 = 树干贝塞尔 + 树冠闭合贝塞尔 (配对进出, 双合格才保留);
+    //   1片草 = 草叶贝塞尔 + 宽度; 草丛实体仅作摆动锚全保留;
+    //   冠/干任一不合格 → 整树淘汰 ("线框外无物理数据"硬保证)。
+    const int nE = (int)out.entities.size();
+    const int nC = (int)out.curves.size();
+    // 归属: 冠bbox中心→域内最近forest实体; 干根端→0.02UV内最近forest实体
+    std::vector<int> cOfE((size_t)nE, -1), tOfE((size_t)nE, -1);
+    std::vector<int> entOfC((size_t)nC, -1);          // 冠/干曲线→实体
+    {
+        std::vector<float> cBest((size_t)nE, 1e9f), tBest((size_t)nE, 1e9f);
+        for (int ci = 0; ci < nC; ci++) {
+            const Curve& C = out.curves[ci];
+            if (!C.isForest) continue;
+            if (C.kind == CK_Crown) {
+                float u0 = 1, v0 = 1, u1 = 0, v1 = 0;
+                for (int i = 0; i < (int)C.u.size(); i++) {
+                    u0 = (std::min)(u0, C.u[i]);
+                    v0 = (std::min)(v0, C.v[i]);
+                    u1 = (std::max)(u1, C.u[i]);
+                    v1 = (std::max)(v1, C.v[i]);
+                }
+                float mx = (u0 + u1) * 0.5f, my = (v0 + v1) * 0.5f;
+                for (int e = 0; e < nE; e++) {
+                    const Entity& E = out.entities[e];
+                    if (!E.isForest) continue;
+                    if (mx < E.cx - 1.5f * E.radius ||
+                        mx > E.cx + 1.5f * E.radius ||
+                        my < E.vTop - 0.02f || my > E.rootY + 0.02f)
+                        continue;                    // 冠中心不在实体域
+                    float d = fabsf(mx - E.cx) + fabsf(my - E.cy);
+                    if (d < cBest[e]) {
+                        cBest[e] = d;
+                        cOfE[e] = ci;
+                    }
+                }
+            } else if (C.kind == CK_Trunk) {
+                for (int e = 0; e < nE; e++) {
+                    const Entity& E = out.entities[e];
+                    if (!E.isForest) continue;
+                    float d = hypotf(C.u[0] - E.rootX, C.v[0] - E.rootY);
+                    if (d < 0.02f && d < tBest[e]) {
+                        tBest[e] = d;
+                        tOfE[e] = ci;
+                    }
+                }
+            }
+        }
+        for (int e = 0; e < nE; e++) {
+            if (cOfE[e] >= 0) entOfC[cOfE[e]] = e;
+            if (tOfE[e] >= 0) entOfC[tOfE[e]] = e;
+        }
+    }
+    // ── 冠椭圆拟合 (#8104: GPU 域阶梯轮廓的贝塞尔化在密林中=Voronoi 拼贴
+    //   网格 — "不规则格线"的根源; PCA 椭圆拟合树冠自然形态: 平滑闭合凸线,
+    //   无拼贴线, 圆盘点云 2√λ 恰=半径) ──
+    //   maskF on 格 → 最近 forest 实体质心归属 (Voronoi 近似) → 每实体
+    //   质心/协方差(2×2特征分解)/bbox → 半轴 2√λ, bbox clamp 1.05。
+    struct CrownEll {
+        float cx = 0, cy = 0, a = 0, b = 0;
+        float ux = 1, uy = 0, vx = 0, vy = 1;
+        int n = 0;
+    };
+    std::vector<CrownEll> cEll((size_t)nE);
+    {
+        std::vector<double> s1((size_t)nE * 3, 0.0);     // Σx Σy Σn
+        std::vector<double> s2((size_t)nE * 4, 0.0);     // Σxx Σyy Σxy (ΣΣ)
+        std::vector<float> lo((size_t)nE * 2, 1e9f), hi((size_t)nE * 2, -1e9f);
+        int nF = 0;
+        for (int e = 0; e < nE; e++)
+            if (out.entities[e].isForest) nF++;
+        if (maskF && nF > 0) {
+            for (int gy = 0; gy < mres; gy++)
+                for (int gx = 0; gx < mres; gx++) {
+                    if (!maskF[(size_t)gy * mres + gx]) continue;
+                    float u = (gx + 0.5f) / mres, v = (gy + 0.5f) / mres;
+                    int best = -1;
+                    float bd = 1e9f;
+                    for (int e = 0; e < nE; e++) {
+                        if (!out.entities[e].isForest) continue;
+                        float dx = u - out.entities[e].cx;
+                        float dy = v - out.entities[e].cy;
+                        float d = dx * dx + dy * dy;
+                        if (d < bd) { bd = d; best = e; }
+                    }
+                    if (best < 0) continue;
+                    size_t b3 = (size_t)best * 3, b4 = (size_t)best * 4,
+                           b2 = (size_t)best * 2;
+                    s1[b3] += u; s1[b3 + 1] += v; s1[b3 + 2] += 1;
+                    s2[b4] += (double)u * u;
+                    s2[b4 + 1] += (double)v * v;
+                    s2[b4 + 2] += (double)u * v;
+                    s2[b4 + 3] += 1;
+                    lo[b2] = (std::min)(lo[b2], u);
+                    lo[b2 + 1] = (std::min)(lo[b2 + 1], v);
+                    hi[b2] = (std::max)(hi[b2], u);
+                    hi[b2 + 1] = (std::max)(hi[b2 + 1], v);
+                }
+            for (int e = 0; e < nE; e++) {
+                CrownEll& EL = cEll[e];
+                size_t b3 = (size_t)e * 3;
+                double n = s1[b3 + 2];
+                if (n < 8) continue;                     // 点云过小: 无椭圆
+                EL.n = (int)n;
+                EL.cx = (float)(s1[b3] / n);
+                EL.cy = (float)(s1[b3 + 1] / n);
+                size_t b4 = (size_t)e * 4;
+                double vxx = s2[b4] / n - (double)EL.cx * EL.cx;
+                double vyy = s2[b4 + 1] / n - (double)EL.cy * EL.cy;
+                double vxy = s2[b4 + 2] / n - (double)EL.cx * EL.cy;
+                // 2×2 对称协方差特征分解 (解析): λ± = (T±√(T²-4D))/2
+                double T = vxx + vyy, D = vxx * vyy - vxy * vxy;
+                double disc = T * T - 4 * D;
+                if (disc < 0) disc = 0;
+                double l1 = (T + sqrt(disc)) * 0.5;
+                double l2 = (std::max)(0.0, (T - sqrt(disc)) * 0.5);
+                EL.a = (float)(1.8 * sqrt(l1));   // 圆盘点云 2√λ=R; 1.8 微
+                EL.b = (float)(1.8 * sqrt(l2));   //   收缩 (边缘点贴线框内)
+                // 特征向量 (主轴): vxy≠0 → (vxy, l1-vxx); 否则按方差轴向
+                if (fabs(vxy) > 1e-12) {
+                    double qx = vxy, qy = l1 - vxx;
+                    double ql = sqrt(qx * qx + qy * qy);
+                    if (ql > 1e-12) {
+                        EL.ux = (float)(qx / ql);
+                        EL.uy = (float)(qy / ql);
+                        EL.vx = -EL.uy;
+                        EL.vy = EL.ux;
+                    }
+                } else if (vxx < vyy) {
+                    EL.ux = 0; EL.uy = 1; EL.vx = -1; EL.vy = 0;
+                }
+                // bbox clamp (点云散布防离谱): 半轴 ≤ 点云半宽×1.05
+                size_t b2 = (size_t)e * 2;
+                float hw = (hi[b2] - lo[b2]) * 0.5f * 1.05f;
+                float hh = (hi[b2 + 1] - lo[b2 + 1]) * 0.5f * 1.05f;
+                EL.a = (std::min)(EL.a, hw);
+                EL.b = (std::min)(EL.b, hh);
+            }
+        }
+    }
+    // 贝塞尔采样点贴线框校验 (每段12采样, mask内 或 ±1mask格9邻域 ≥0.98;
+    //   mask 256格 vs 工作1024px: 1格=4px, 邻域必须按格计否则细干/叶的
+    //   半格偏差在±tol采样下存在缝隙 (#8104 bezNear系统性崩塌根因))
+    auto bezCheck = [&](Curve& C, const uint8_t* m, float tolPx) {
+        if (C.bez.empty()) return;
+        (void)tolPx;
+        float gs = 1.0f / mres;                      // 1 mask 格
+        int hit = 0, nearHit = 0, tot = 0;
+        for (const auto& B : C.bez)
+            for (int k = 0; k <= 12; k++) {
+                float t = k / 12.0f;
+                float x = bezEval(B.x0, B.cx1, B.cx2, B.x1, t);
+                float y = bezEval(B.y0, B.cy1, B.cy2, B.y1, t);
+                tot++;
+                if (maskAt(m, mres, x, y)) { hit++; nearHit++; continue; }
+                bool nOK = false;
+                for (int oy = -1; oy <= 1 && !nOK; oy++)
+                    for (int ox = -1; ox <= 1; ox++) {
+                        if (!ox && !oy) continue;
+                        if (maskAt(m, mres, x + ox * gs, y + oy * gs)) {
+                            nOK = true;
+                            break;
+                        }
+                    }
+                if (nOK) nearHit++;
+            }
+        C.bezInRatio = tot ? (float)hit / tot : 1.0f;
+        C.bezNearRatio = tot ? (float)nearHit / tot : 1.0f;
+    };
+    for (int ci = 0; ci < nC; ci++) {
+        Curve& C = out.curves[ci];
+        if (C.kind == CK_WillowBranch) continue;      // 弃柳枝: 不生成即淘汰
+        if (C.isForest && C.kind == CK_Crown) {
+            int e = entOfC[ci];
+            if (e < 0) continue;                         // 无归属实体
+            const CrownEll& EL = cEll[e];
+            if (EL.n < 8) {                              // 点云过小: 无冠形
+                addFail(C, "冠mask点云过小");
+                continue;
+            }
+            makeEllipseBez(C, EL.cx, EL.cy, EL.a, EL.b, EL.ux, EL.uy,
+                           EL.vx, EL.vy);
+            bezCheck(C, maskF, 2.0f);
+            // 冠=拟合椭圆: 边缘穿过树冠自然空腔/邻冠间隙, 允许小比例出界;
+            //   0.85 仍淘汰伸入非植被大空隙的假阳实体椭圆
+            if (C.bezNearRatio < 0.85f)
+                addFail(C, "冠椭圆偏离线框(±1格内<85%)");
+        } else if (C.isForest && C.kind == CK_Trunk) {
+            // 干: 沿树干中心 + 出界采样点拉回 (B样条切角偏移细干中心线)
+            polylineToBezier(C, maskF, mres);
+            bezCheck(C, maskF, 3.0f);
+            if (C.bezNearRatio < 0.98f)
+                addFail(C, "干贝塞尔偏离线框(±3px内<98%)");
+        } else if (!C.isForest && C.kind == CK_Blade) {
+            polylineToBezier(C, maskG, mres);         // 草叶: 质心=曲线均值
+            bezCheck(C, maskG, 2.0f);
+            if (C.bezNearRatio < 0.98f)
+                addFail(C, "草叶贝塞尔偏离线框(±2px内<98%)");
+        }
+    }
+    // keep 判定: forest 实体需 冠OK+干OK 双合格; 草实体全保留 (摆动锚)
+    auto crownOK = [&](const Curve& C) {
+        return C.ok && C.closed && !C.bez.empty() &&
+               C.bezNearRatio >= 0.85f && C.coverRatio >= 0.35f;
+    };
+    auto trunkOK = [&](const Curve& C) {
+        return C.ok && !C.bez.empty() && C.bezNearRatio >= 0.98f;
+    };
+    std::vector<char> keepEnt((size_t)nE, 0);
+    // 诊断: 淘汰原因分布 (#8104 调参)
+    int dCrownBez = 0, dCrownCov = 0, dTrkBez = 0, dTrkNone = 0, dCrownNone = 0;
+    int dBladeCand = 0, dBladeBez = 0;
+    float bezNearMin = 1.0f, bezNearSum = 0;
+    int bezNearN = 0;
+    for (int e = 0; e < nE; e++) {
+        if (!out.entities[e].isForest) {
+            keepEnt[e] = 1;
+            continue;
+        }
+        bool cOK = cOfE[e] >= 0 && crownOK(out.curves[cOfE[e]]);
+        bool tOK = tOfE[e] >= 0 && trunkOK(out.curves[tOfE[e]]);
+        if (cOfE[e] < 0)
+            dCrownNone++;
+        else if (!crownOK(out.curves[cOfE[e]])) {
+            const Curve& CC = out.curves[cOfE[e]];
+            if (CC.closed && !CC.bez.empty() &&
+                CC.bezNearRatio < 0.98f)
+                dCrownBez++;
+            else
+                dCrownCov++;
+            if (CC.bezNearRatio < bezNearMin)
+                bezNearMin = CC.bezNearRatio;
+            bezNearSum += CC.bezNearRatio;
+            bezNearN++;
+        }
+        if (tOfE[e] < 0)
+            dTrkNone++;
+        else if (!tOK) {
+            dTrkBez++;
+            const Curve& TC = out.curves[tOfE[e]];
+            if (TC.bezNearRatio < bezNearMin)
+                bezNearMin = TC.bezNearRatio;
+            bezNearSum += TC.bezNearRatio;
+            bezNearN++;
+        }
+        keepEnt[e] = (cOK && tOK) ? 1 : 0;
+    }
+    // 重建曲线表: 存留实体的 干+冠 配对 + 合格草叶
+    {
+        std::vector<Curve> nc;
+        nc.reserve(out.curves.size());
+        for (int e = 0; e < nE; e++) {
+            if (!keepEnt[e]) continue;
+            if (tOfE[e] >= 0) nc.push_back(std::move(out.curves[tOfE[e]]));
+            if (cOfE[e] >= 0) nc.push_back(std::move(out.curves[cOfE[e]]));
+        }
+        for (auto& C : out.curves) {
+            if (C.isForest || C.kind != CK_Blade) continue;
+            dBladeCand++;
+            if (!C.ok || C.bez.empty() || C.bezNearRatio < 0.98f) {
+                dBladeBez++;
+                continue;
+            }
+            nc.push_back(std::move(C));
+        }
+        std::vector<Entity> ne;
+        ne.reserve(out.entities.size());
+        for (int e = 0; e < nE; e++)
+            if (keepEnt[e]) ne.push_back(std::move(out.entities[e]));
+        out.curves.swap(nc);
+        out.entities.swap(ne);
+    }
+    // fail 重算 (仅存留曲线; #8104)
+    for (const auto& C : out.curves)
+        if (!C.ok) {
+            fail++;
+            if (fail <= 20)
+                fs += "  [" + std::string(curveKindName(C.kind)) + "/" +
+                      plantTypeName(C.species) + (C.isForest ? "/F" : "/G") +
+                      "] " + C.failReason + "\n";
+        }
+    printf("[识别#1694] 淘汰诊断: 冠(bez低=%d cov低=%d 无冠=%d) "
+           "干(bez低=%d 无干=%d) 草叶(候选=%d bez低=%d) bezNear min=%.3f "
+           "avg=%.3f\n",
+           dCrownBez, dCrownCov, dCrownNone, dTrkBez, dTrkNone, dBladeCand,
+           dBladeBez, bezNearMin,
+           bezNearN ? bezNearSum / bezNearN : 1.0f);
+
     // ── ps_sway 线条表: 树干曲线 → SwayLine (茎微弯支点) ──
     out.lines.clear();
     for (const auto& C : out.curves) {
@@ -1151,15 +1629,24 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
                     "\"root\":[%.4f,%.4f,%.4f],\"mid\":[%.4f,%.4f,%.4f],"
                     "\"tip\":[%.4f,%.4f,%.4f],"
                     "\"onMask\":%.3f,\"cover\":%.3f,\"areaR\":%.3f,"
-                    "\"leak\":%.3f,\"rootSnap\":%.4f,\"ok\":%s}%s\n",
+                    "\"leak\":%.3f,\"rootSnap\":%.4f,"
+                    "\"bezIn\":%.3f,\"bezNear\":%.3f,\"ok\":%s,\"bez\":[",
                 i, curveKindName(C.kind), plantTypeName(C.species),
                 C.isForest ? "forest" : "grass", C.closed ? "true" : "false",
                 n, C.u[0], C.v[0], C.halfW[0],
                 C.u[mid], C.v[mid], C.halfW[mid],
                 C.u[n - 1], C.v[n - 1], C.halfW[n - 1],
                 C.onMaskRatio, C.coverRatio, C.areaRatio, C.leakRatio,
-                C.rootSnap, C.ok ? "true" : "false",
-                (i + 1 < r.curves.size()) ? "," : "");
+                C.rootSnap, C.bezInRatio, C.bezNearRatio,
+                C.ok ? "true" : "false");
+        // 贝塞尔段: [x0,y0, c1x,c1y, c2x,c2y, x1,y1] (UV; #8104 物理数据)
+        for (size_t b = 0; b < C.bez.size(); b++) {
+            const BezSeg& B = C.bez[b];
+            fprintf(fp, "%s[%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f]",
+                    b ? "," : "", B.x0, B.y0, B.cx1, B.cy1, B.cx2, B.cy2,
+                    B.x1, B.y1);
+        }
+        fprintf(fp, "]}%s", (i + 1 < r.curves.size()) ? ",\n" : "\n");
     }
     fprintf(fp, "  ]%s", r.failSummary.empty() ? "\n}\n" : ",\n  \"fails\": [\n");
     if (!r.failSummary.empty()) {
@@ -1239,11 +1726,26 @@ bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
             else { cr = 120; cg = 255; cb2 = 120; }            // 浅绿 草叶
             break;
         }
-        int n = (int)C.u.size();
-        for (int i = 0; i + 1 < n; i++)
-            line(C.u[i], C.v[i], C.u[i + 1], C.v[i + 1], cr, cg, cb2);
-        if (C.closed && n > 2)
-            line(C.u[n - 1], C.v[n - 1], C.u[0], C.v[0], cr, cg, cb2);
+        if (!C.bez.empty()) {
+            // 贝塞尔物理数据: 每段16子段采样绘制 (与 GPU 摆动一致的曲线)
+            for (const auto& B : C.bez) {
+                float lx = B.x0, ly = B.y0;
+                for (int k = 1; k <= 16; k++) {
+                    float t = k / 16.0f;
+                    float x = bezEval(B.x0, B.cx1, B.cx2, B.x1, t);
+                    float y = bezEval(B.y0, B.cy1, B.cy2, B.y1, t);
+                    line(lx, ly, x, y, cr, cg, cb2);
+                    lx = x; ly = y;
+                }
+            }
+        } else {
+            // 回退: 折线 (bezier 未生成的存留曲线; 正常应为空)
+            int n = (int)C.u.size();
+            for (int i = 0; i + 1 < n; i++)
+                line(C.u[i], C.v[i], C.u[i + 1], C.v[i + 1], cr, cg, cb2);
+            if (C.closed && n > 2)
+                line(C.u[n - 1], C.v[n - 1], C.u[0], C.v[0], cr, cg, cb2);
+        }
     }
     // 根锚十字 (红)
     for (const auto& E : r.entities) {

@@ -188,6 +188,41 @@ void buildVegetationMasks(const uint8_t* px, int pw, int ph,
                 }
         }
     }
+    // ── 碎块清除 (#8104: 线框=用户意图 — 用户不会在滩涂碎草上画零散小块;
+    //   碎格上的实体轮廓必然跨线框空隙, 违反"线框外无物理数据") ──
+    {
+        std::vector<uint8_t> alive((size_t)mres * mres, 0);
+        std::vector<int> queue;
+        queue.reserve((size_t)mres * mres);
+        for (size_t s = 0; s < (size_t)mres * mres; s++) {
+            if (alive[s] || !(maskF[s] || maskG[s])) continue;
+            queue.clear();
+            queue.push_back((int)s);
+            alive[s] = 1;
+            std::vector<int> comp;
+            comp.push_back((int)s);
+            for (size_t qi = 0; qi < queue.size(); qi++) {
+                int c = queue[qi];
+                int cx = c % mres, cy = c / mres;
+                const int dx4[4] = {1, -1, 0, 0};
+                const int dy4[4] = {0, 0, 1, -1};
+                for (int d = 0; d < 4; d++) {
+                    int nx = cx + dx4[d], ny = cy + dy4[d];
+                    if (nx < 0 || ny < 0 || nx >= mres || ny >= mres) continue;
+                    int ni = ny * mres + nx;
+                    if (alive[ni] || !(maskF[ni] || maskG[ni])) continue;
+                    alive[ni] = 1;
+                    queue.push_back(ni);
+                    comp.push_back(ni);
+                }
+            }
+            if (comp.size() < 14)                    // 碎块: <14 格
+                for (int ci : comp) {
+                    maskF[ci] = 0;
+                    maskG[ci] = 0;
+                }
+        }
+    }
     // 绿强度分布 (校准: 各区域 P10/P50/P90)
     for (int reg = 0; reg < 4; reg++) {
         static const char* rn[4] = { "左倒影", "左坡真林", "前景草", "对岸" };
@@ -355,12 +390,31 @@ int swayRecogGpuSelftestMain(const std::string& workDir) {
                trunkNoCrown);
         fails++;
     }
-    int blades = 0, branches = 0;
+    int blades = 0, branches = 0, crownBez = 0, crownBadBez = 0;
     for (const auto& C : res.curves) {
-        if (C.kind == swayrecog::CK_Blade) blades++;
+        if (C.kind == swayrecog::CK_Blade) {
+            blades++;
+            if (C.halfW.empty()) crownBadBez++;       // 草必须有宽度数据
+        }
         if (C.kind == swayrecog::CK_WillowBranch) branches++;
+        if (C.kind == swayrecog::CK_Crown) {
+            // #8104: 树冠 = 1条闭合贝塞尔曲线 (PCA椭圆; 0.85=冠空腔容差)
+            if (C.closed && !C.bez.empty() && C.bezNearRatio >= 0.85f)
+                crownBez++;
+            else
+                crownBadBez++;
+        }
     }
-    printf(_("  草叶曲线=%d 柳枝曲线=%d\n"), blades, branches);
+    printf(_("  草叶曲线=%d 柳枝曲线=%d 冠闭合贝塞尔=%d 异常=%d\n"), blades,
+           branches, crownBez, crownBadBez);
+    if (branches != 0) {
+        printf(_("  [FAIL] 柳枝识别应已放弃 (残留 %d 条)\n"), branches);
+        fails++;
+    }
+    if (crownBadBez > 0) {
+        printf(_("  [FAIL] %d 条树冠非闭合贝塞尔/草叶缺宽度\n"), crownBadBez);
+        fails++;
+    }
     if (blades == 0 && cg > 400) {
         printf(_("  [FAIL] 草地无草叶曲线\n"));
         fails++;

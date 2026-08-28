@@ -54,6 +54,11 @@ struct SwayLine { float x, yRoot, yTop, halfW; bool isForest; };
 enum CurveKind { CK_Trunk = 0, CK_Crown = 1, CK_WillowBranch = 2, CK_Blade = 3 };
 const char* curveKindName(int k);
 
+/// 三次贝塞尔段 (#8104: 物理数据 = 贝塞尔曲线): P0 → (C1,C2) → P1
+struct BezSeg {
+    float x0, y0, cx1, cy1, cx2, cy2, x1, y1;
+};
+
 /// 物理数据曲线 (UV 坐标; 平行数组)
 struct Curve {
     int kind = 0;                // CurveKind
@@ -61,12 +66,17 @@ struct Curve {
     bool isForest = false;
     bool closed = false;
     std::vector<float> u, v, halfW;
+    // 贝塞尔样条 (最终物理数据; 折线经弧长均匀重采样 + Catmull-Rom 转换,
+    //   C1 连续; closed 末段 P1 = 首段 P0)
+    std::vector<BezSeg> bez;
     // 数值校验结果 (替代 vision 的可审计证据)
     float onMaskRatio = 1.0f;    // 中心线点落在 slot mask 内的比例
     float coverRatio = 0.0f;     // 树冠: 多边形内部 mask 覆盖率
     float areaRatio = 0.0f;      // 树冠: 多边形面积 / 实体mask面积 (记录用)
     float leakRatio = 0.0f;      // 树冠: mask 植被漏包率 (植被点在多边形外)
     float rootSnap = 0.0f;       // 树干: 末端到实体根锚距离 (UV)
+    float bezInRatio = 1.0f;     // 贝塞尔采样点在线框内比例 (#8104)
+    float bezNearRatio = 1.0f;   // 贝塞尔采样点在线框内±2px 比例 (硬校验)
     bool ok = true;              // 全部硬校验通过
     std::string failReason;
 };

@@ -303,12 +303,20 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
             }
         }
     } else {
+        // 冠落地型(松): 干=冠底中轴短竖线 — 逐行向上采 on 点 (每点100%
+        //   在mask内); 底/顶两点斜连线会横穿树冠 (#8104 视觉审计)
         float4 g = rowOn(base, maxY, (uint)(cx * WORK));
-        if (g.x >= 0.0f)
+        if (g.x >= 0.0f) {
             pts[np++] = float4(g.x * inv, (maxY + 0.5f) * inv, g.y * inv, 0);
-        float4 t = rowOn(base, minY, (uint)(cx * WORK));
-        if (t.x >= 0.0f)
-            pts[np++] = float4(t.x * inv, vTop, t.y * inv, 0);
+            [loop] for (uint k2 = 1u; k2 <= 4u && np < 30u; k2++) {
+                if (maxY < k2) break;
+                float4 t = rowOn(base, maxY - k2, (uint)g.x);
+                if (t.x < 0.0f) break;
+                pts[np++] = float4(t.x * inv, (maxY - k2 + 0.5f) * inv,
+                                   t.y * inv, 0);
+                if (k2 >= 3u) break;        // 短竖干 ≥3 行即止
+            }
+        }
     }
     // 树干曲线仅森林槽 (#8086: 草的物理数据 = 草叶链曲线 kind3, 无树干)
     if (SLOT < 0.5f && np >= 2u) writeCurve(pts, np, 0u, sp);
@@ -338,6 +346,11 @@ void csContour(uint3 id : SV_DispatchThreadID) {
     float4 b4 = entRd[base * 4u + 1u];
     uint minY = (uint)(b4.x * WORK + 0.5f);
     uint maxY = statsRd[base * 10u + 6] - 1u;
+    // 轮廓内缩 (#8104: 线框外无物理数据 — 阶梯轮廓缩 2 工作像素, 贝塞尔
+    //   切角/采样永不越线框; 顶底各缩 1 行)
+    if (maxY <= minY + 3u) return;
+    minY += 1u;
+    maxY -= 1u;
     if (maxY <= minY) return;
     float inv = 1.0 / WORK;
     uint cap = 4u * (uint)CTMAX + 4u;
@@ -348,8 +361,22 @@ void csContour(uint3 id : SV_DispatchThreadID) {
     // 左缘阶梯下行: mn 变化行界落 垂直+水平 角点
     // (写点与 n 自增分开: HLSL 对 s+n++ 副作用顺序无明确定义)
     [loop] for (uint r = minY; r <= maxY && n < cap - 6u; r++) {
-        uint mn = spanMinRd[base * WORK + r];
-        if (mn == 0u || mn >= 0xFFFFFFFFu) continue;        // 空行
+        // 行span 3行中值 (空行邻居钳位为当前行): 单行mask离群毛刺不再形成
+        //   深锯齿凹角, 真实形态凹凸(≥2行宽)保留 (#8104 乱线根治)
+        uint rm = max(r - 1u, minY), rp2 = min(r + 1u, maxY);
+        uint b0 = spanMinRd[base * WORK + r];
+        uint am0 = spanMinRd[base * WORK + rm];
+        uint ap0 = spanMinRd[base * WORK + rp2];
+        uint b1 = spanMaxRd[base * WORK + r];
+        uint am1 = spanMaxRd[base * WORK + rm];
+        uint ap1 = spanMaxRd[base * WORK + rp2];
+        if (am1 == 0u || am1 <= am0) am0 = b0;              // 左邻空行
+        if (ap1 == 0u || ap1 <= ap0) ap0 = b0;              // 右邻空行
+        uint mn0 = max(min(am0, b0), min(max(am0, b0), ap0));
+        uint mx0 = max(min(am1, b1), min(max(am1, b1), ap1));
+        if (mx0 == 0u || mx0 <= mn0) continue;              // 空行
+        uint mn = mn0 + 2u;                                 // 左缘内缩 2px
+        if (mx0 - 2u <= mn) continue;                       // 窄行内缩后无效
         if (prevMn == 0xFFFFFFFFu) {                        // 首有效行: 左上角
             uCPt[s + n] = float4((float)mn * inv, (float)r * inv, 0, 0);
             n++;
@@ -369,8 +396,20 @@ void csContour(uint3 id : SV_DispatchThreadID) {
     // 右缘阶梯上行: mx 变化处在上带底界 y=r2+1 落 垂直+水平 角点
     [loop] for (uint r2 = maxY + 1u; r2 > minY && n < cap - 4u; ) {
         r2--;
-        uint mx = spanMaxRd[base * WORK + r2];
-        if (mx == 0u) continue;                             // 空行
+        uint rm2 = max(r2 - 1u, minY), rp3 = min(r2 + 1u, maxY);
+        uint c0 = spanMinRd[base * WORK + r2];
+        uint cm0 = spanMinRd[base * WORK + rm2];
+        uint cp0 = spanMinRd[base * WORK + rp3];
+        uint c1 = spanMaxRd[base * WORK + r2];
+        uint cm1 = spanMaxRd[base * WORK + rm2];
+        uint cp1 = spanMaxRd[base * WORK + rp3];
+        if (cm1 == 0u || cm1 <= cm0) cm0 = c0;              // 邻行空
+        if (cp1 == 0u || cp1 <= cp0) cp0 = c0;
+        uint mn2 = max(min(cm0, c0), min(max(cm0, c0), cp0));
+        uint mx0 = max(min(cm1, c1), min(max(cm1, c1), cp1));
+        if (mx0 == 0u || mx0 <= mn2) continue;              // 空行
+        uint mx = mx0 - 2u;                                 // 右缘内缩 2px
+        if (mx <= mn2 + 2u) continue;                       // 窄行内缩后无效
         if (prevMx == 0xFFFFFFFFu) {                        // 首有效行: 右下角
             uCPt[s + n] = float4((float)mx * inv,
                                  (float)(r2 + 1u) * inv, 0, 0);
@@ -491,11 +530,13 @@ uint chainNext(uint cur) {
     return 0xFFFFFFFFu;
 }
 
-// csChainEmit: 链头出发 → 垂柳枝条(kind2)/草叶(kind3) 带宽度中心线曲线
+// csChainEmit: 链头出发 → 草叶(kind3) 带宽度中心线曲线
+//   (#8104: 放弃柳枝识别 — 森林槽链不输出; 树物理数据 = 树干+树冠曲线)
 [numthreads(64, 1, 1)]
 void csChainEmit(uint3 id : SV_DispatchThreadID) {
     uint i = id.x;
     if (i >= rowOffRd[WORK]) return;
+    if (SLOT < 0.5f) return;                    // 放弃柳枝: 森林槽无链曲线
     if (runPrevRd[i] != 0xFFFFFFFFu) return;                // 非链头
     float inv = 1.0 / WORK;
     // 走链: 长度/平均半宽/端点
@@ -531,23 +572,8 @@ void csChainEmit(uint3 id : SV_DispatchThreadID) {
     uint4 tail = runRd[cur];
     float midU = (head.x + head.y + tail.x + tail.y) * 0.25f * inv;
     float midV = (head.z + tail.z) * 0.5f * inv;
-    uint kind, species;
-    if (SLOT < 0.5f) {
-        // 垂柳枝条: 细链 + 落在某柳树实体域内 (#8053)
-        kind = 2u;
-        bool found = false;
-        [loop] for (uint e = 0u; e < 512u && !found; e++) {
-            float4 c = entRd[e * 4u + 2u];                  // trunkX,trunkTop,sp,keep
-            if (c.w < 0.5f || abs(c.z - 1.0f) > 0.01f) continue;
-            float4 a = entRd[e * 4u + 0u];                  // cx,cy,rootX,rootY
-            float4 b = entRd[e * 4u + 1u];                  // vTop,crownV,半宽,面积
-            if (abs(midU - a.x) < 1.3f * b.z &&
-                midV > b.x - 0.02f && midV < a.y + 0.02f) found = true;
-        }
-        if (!found || avgHWpx > WMAXHW) return;
-        species = 1u;
-    } else {
-        kind = 3u;
+    uint kind = 3u, species;
+    {
         // 草种归属: 最近草地实体
         float bd = 1e9;
         species = 4u;
