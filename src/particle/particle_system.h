@@ -531,6 +531,8 @@ public:
     // out: 24 floats (posSize, velLife, rotation, angVel, typeColor, extra)
     // 返回粒子索引, -1=没有存活粒子
     int readFirstAliveParticle(float out[24], int maxSearch = 0) const;
+    // #1699R3: auto-test鱼群编队验收 — 回读全部活粒子位置(xyz三元组平铺)
+    int readAliveParticlePositions(std::vector<float>& out, int maxN = 4096) const;
 
     // 统计存活粒子 size 分布 (供 auto-test 诊断 paramSize→psize 链路)
     // 返回存活粒子数; outMin/outMax/outAvg 填入 size 统计

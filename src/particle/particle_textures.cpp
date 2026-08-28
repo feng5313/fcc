@@ -516,8 +516,8 @@ static void initSlotDims() {
     for (int i = 0; i < 10; i++) s_slotDims[TEX_SPARK_BASE + i] = {128, 128};
     // 飞鸟翅膀: 10种, 原萤火虫槽位 (atlas 单槽 ≤128)
     for (int i = 0; i < TEX_FLY_COUNT; i++) s_slotDims[TEX_FLY_BASE + i] = {128, 128};
-    // 雪花: 64x64 (风主指示)
-    for (int i = 0; i < TEX_SNOW_COUNT; i++) s_slotDims[TEX_SNOW_BASE + i] = {64, 64};
+    // 雪花→鱼群皮肤 (#1699): #1699R3 64→128px (鱼可渲染700px, 64px皮糊化)
+    for (int i = 0; i < TEX_SNOW_COUNT; i++) s_slotDims[TEX_SNOW_BASE + i] = {128, 128};
     // 雨滴: 各只用1个纹理 (风主指示), 128x128
     s_slotDims[TEX_RAIN_BASE + 0] = {128, 128};
     // 冰雹→雪雹陨 (#1699任务二1): 10变体贴图槽位, 128x128 (雪flake/冰雹/陨石全覆盖)

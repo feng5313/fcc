@@ -5028,7 +5028,45 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     ec.anisoR = tAnisoR; ec.anisoG = tAnisoG; ec.anisoB = tAnisoB; ec.anisoStrength = tAnisoS;
     ec.normalMapEnabled = normalMapEnabled_;
     ec.normalStrength = normalStrength_;
+    // #1699R3: testFlags bit8(0x100) — 鱼群mode4水波折射验收:
+    // 固定位置发射器+水波透视vfxE=1 + 合成高度场快照(正弦波) —
+    // 与关闭折射(同用例testFlags=0)渲染做像素差, 验证VS折射管线真实生效
+    if (type == 6 && (testFlags_ & 0x100) != 0) {
+      ec.emitPositionMode = 4;
+      ec.vfxE = 1.0f;
+    }
     g_particleSystem->addEmitter(ec);
+    if (type == 6 && (testFlags_ & 0x100) != 0) {
+      // 合成折射快照: RG交错高度场(128²正弦波栅格, 梯度可解析) —
+      // cx/cy=FBO中心(px), dw/dh=FBO尺寸 → scrScale=1, 背板坐标=背板尺寸
+      static std::vector<float> s_refractHF;
+      static RippleRefractGL s_rq;
+      const int rres = 128;
+      s_refractHF.assign((size_t)rres * rres * 2u, 0.0f);
+      for (int y = 0; y < rres; y++) {
+        for (int x = 0; x < rres; x++) {
+          float u = (float)x / (float)rres, v = (float)y / (float)rres;
+          float hgt = 0.5f + 0.5f * sinf(u * 6.2831853f * 6.0f + v * 6.2831853f * 4.0f);
+          size_t i = ((size_t)y * rres + (size_t)x) * 2u;
+          s_refractHF[i + 0] = hgt;
+        }
+      }
+      static uint32_t s_rqVer = 0;
+      s_rq.active = true;
+      s_rq.res = rres;
+      s_rq.heightData = s_refractHF.data();
+      s_rq.version = ++s_rqVer;
+      s_rq.cx = w * 0.5f; s_rq.cy = h * 0.5f;
+      s_rq.dw = (float)w; s_rq.dh = (float)h;
+      s_rq.cosR = 1.0f; s_rq.sinR = 0.0f;
+      s_rq.perspective = 0.8f;
+      s_rq.perturbance = 0.12f;
+      s_rq.windDirX = 0.0f; s_rq.windDirY = 0.0f;
+      s_rq.windAmp = 0.0f; s_rq.turbAmp = 0.0f;
+      s_rq.windPhase = 0.0f; s_rq.turbPhase = 0.0f; s_rq.gustAmp = 0.0f;
+      s_rq.scrW = w; s_rq.scrH = h;
+      g_particleSystem->setRippleRefract(s_rq);
+    }
 
     // 设置环境: 无风、大边界, 确保粒子不飞出画面
     Environment &env = g_particleSystem->getEnvironment();
@@ -5054,9 +5092,16 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // #1699R1 雪雹陨(type8): 60帧warmup内陨石初速170-340px/s+落体加速远超512画面,
     // flake上飘/冰雹落地弹出 — 不缩框则特写全部飘走(coverage≈0假阴性)
     if (type == 5 || type == 6 || type == 8) {
-      env.boundMinX = -40.0f; env.boundMaxX = 40.0f;
-      env.boundMinY = -40.0f; env.boundMaxY = 40.0f;
-      env.boundMinZ = -40.0f; env.boundMaxZ = 40.0f;
+      // #1699R3: 冰雹/陨石mesh家族(hv4-9)坠落物理(强制fallTarget≥80px/s+陨石出生
+      // 170-340px/s弹道)会在60帧warmup坠出±40回收框 → 特写框放宽+warmup钳短,
+      // 只验外形不验物理 (flake hv0-3轻灵漂浮, 60帧姿态收敛保持不变)
+      bool boltMeshFam = (type == 8 && texIdx >= 4);
+      env.boundMinX = boltMeshFam ? -180.0f : -40.0f;
+      env.boundMaxX = boltMeshFam ?  180.0f :  40.0f;
+      env.boundMinY = boltMeshFam ? -80.0f : -40.0f;
+      env.boundMaxY = boltMeshFam ? 240.0f : 40.0f;
+      env.boundMinZ = boltMeshFam ? -180.0f : -40.0f;
+      env.boundMaxZ = boltMeshFam ?  180.0f :  40.0f;
       // vfxF=飞行速度倍率; 0 → CS 把 maxSpd 钳成 0, 停在原点仍扇翅/摆尾
       EmitterConfig &emB = g_particleSystem->getEmitter(
           g_particleSystem->getEmitterCount() - 1);
@@ -5070,7 +5115,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // 帧循环warmup: 推进GPU物理到成熟态 (翅膀扇动等)
     // warmupFrames@60Hz, 0=不预热(直接渲染当前态)
     uint32_t atlasTex = g_particleTextures->getTextureHandle();
-    const int kWarmupFrames = warmupFrames > 0 ? warmupFrames : 0;
+    int kWarmupFrames = warmupFrames > 0 ? warmupFrames : 0;
+    // 冰雹/陨石mesh(hv4-9): 坠落物理特写钳短warmup(≤4帧, 移动<12px留画内)
+    if (type == 8 && texIdx >= 4) kWarmupFrames = std::min(kWarmupFrames, 4);
     const float kDt = 1.0f / 60.0f;
     for (int i = 0; i < kWarmupFrames; i++) {
       pBindFBO(GL_FRAMEBUFFER, s_fbo);

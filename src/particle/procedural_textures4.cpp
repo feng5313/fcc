@@ -1051,60 +1051,154 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
             float Rv, Gv, Bv;
             float flakeA = 1.0f;                 // #1699R1: flake六芒星形状alpha(其余=1)
             if (variant <= 3) {
-                // ===== #1699R1 雪flake家族: billboard六芒星贴图 (alpha=形状) =====
-                // 根因: mesh薄盘随机翻滚永远侧对镜头呈"扁扁一条斜线"(风主实测) →
-                // VS已改gl_VertexID<6面向相机quad直采本贴图; 此处重生成六芒星图案。
-                // 六重对称: 6主臂(宽度随臂长收窄) + 分形侧枝 + 中心核; maxR≤0.44贴图半径
-                // 0粉雪(粗臂颗粒) 1棱雪(棱线亮带) 2霜花(细臂多枝) 3幻晶雪(紫青极光+芯辉)
-                struct FlakeSpec { float maxR; float armW0, armW1, branchGap, branchLen, coreR, wobble; };
-                FlakeSpec fs_;
-                switch (variant) {
-                case 0: fs_ = {0.360f, 3.8f, 1.6f, 10.0f, 3.0f, 7.0f, 1.6f}; break; // 粉雪
-                case 1: fs_ = {0.400f, 2.9f, 1.1f,  8.5f, 4.5f, 6.0f, 0.6f}; break; // 棱雪
-                case 2: fs_ = {0.435f, 2.2f, 0.7f,  7.0f, 6.0f, 5.0f, 0.4f}; break; // 霜花
-                default:fs_ = {0.415f, 2.6f, 0.9f,  7.5f, 5.0f, 6.5f, 0.5f}; break; // 幻晶雪
+                // ===== #1699R3 雪flake家族: 4种本质不同剪影 (风主#8090整改) =====
+                // 0粉雪=厚实六角板+短宽臂 / 1棱雪=长针星(细针+稀疏侧刺)
+                // 2霜花=经典密枝蕨叶 / 3幻晶雪=主臂+30°辅臂+外环曼陀罗(紫青辉)
+                // 全部alpha距离场+AA; 坐标: rPx∈[0,64](r=1角), a6∈[0,π/6]折叠臂系
+                const float aa = 1.2f;
+                const float halfPx = 0.5f * (float)sz;
+                const float rPx = r * halfPx;
+                auto ss01 = [](float x) { return x < 0.f ? 0.f : (x > 1.f ? 1.f : x * x * (3.f - 2.f * x)); };
+                auto segDist = [](float px, float py, float ax, float ay,
+                                  float bx, float by) -> float {
+                    float abx = bx - ax, aby = by - ay;
+                    float tt = ((px - ax) * abx + (py - ay) * aby)
+                             / std::max(abx * abx + aby * aby, 1e-5f);
+                    tt = std::min(std::max(tt, 0.0f), 1.0f);
+                    float qx = ax + abx * tt, qy = ay + aby * tt;
+                    return sqrtf((px - qx) * (px - qx) + (py - qy) * (py - qy));
+                };
+                // 六角板填充 (apothem/cos(fold) 精确直边)
+                auto hexFill = [&](float radiusPx, float aaPx) -> float {
+                    float apoth = radiusPx * 0.8660254f;
+                    float hexR = apoth / std::max(cosf(a6), 0.25f);
+                    return 1.0f - ss01((rPx - hexR) / aaPx);
+                };
+                // 主臂系 (沿a6臂轴: along=径向, side=横向)
+                const float along = rPx * cosf(a6);
+                const float side = rPx * sinf(a6);
+                const float edgeN = (perlin3.noise(u * 30.0f, vv * 30.0f) * 0.5f + 0.5f - 0.5f) * 1.2f;
+                float alphaS = 0.0f;
+                float facetShade = 0.0f;         // v0板面六分区明暗
+                float armRidge = 0.0f;           // 臂中心棱线(亮带)
+                if (variant == 0) {
+                    // --- 粉雪: 厚实六角板(R=0.40) + 6短宽臂(伸出0.10) ---
+                    alphaS = hexFill(0.40f * halfPx, aa);
+                    facetShade = 1.0f;
+                    // 板外短臂: from板边到0.50, 宽4.5→2.0px
+                    float armA0 = 0.40f * 0.866f * halfPx + 1.0f;
+                    float armEnd = 0.50f * halfPx;
+                    if (along > armA0 - 6.0f && along < armEnd + aa) {
+                        float tA = clamp01((along - armA0) / std::max(armEnd - armA0, 0.5f));
+                        float wA = (4.5f - 2.6f * tA) + edgeN;
+                        float dArm = fabsf(side) - wA;
+                        float aArm = (1.0f - ss01(dArm / aa))
+                                   * (1.0f - ss01((along - armEnd) / aa))
+                                   * ss01((along - (armA0 - 4.0f)) / aa);
+                        alphaS = std::max(alphaS, aArm);
+                    }
+                } else if (variant == 1) {
+                    // --- 棱雪: 长针星 — 细主针(0.44) + 2对稀疏侧刺 ---
+                    float armEnd = 0.44f * halfPx;
+                    float wN = (1.5f - 1.0f * clamp01(along / armEnd)) + edgeN * 0.5f;
+                    float aArm = (1.0f - ss01((fabsf(side) - wN) / aa))
+                               * (1.0f - ss01((along - armEnd) / aa));
+                    alphaS = aArm;
+                    armRidge = 1.0f;
+                    // 侧刺对: at along=0.14/0.24 (纹理归一: ×halfPx), ±60°伸出0.075
+                    const float c60 = 0.5f, s60 = 0.8660254f;
+                    for (int bI = 0; bI < 2; bI++) {
+                        float bPos = (bI == 0) ? 0.14f * halfPx : 0.235f * halfPx;
+                        float bLen = (bI == 0) ? 0.085f * halfPx : 0.060f * halfPx;
+                        for (int sgn = 0; sgn < 2; sgn++) {
+                            float s60v = sgn ? -s60 : s60;
+                            float dBr = segDist(along, side,
+                                                bPos, wN * 0.5f,
+                                                bPos + c60 * bLen, wN * 0.5f + s60v * bLen);
+                            alphaS = std::max(alphaS, 1.0f - ss01((dBr - 0.55f) / aa));
+                        }
+                    }
+                } else if (variant == 2) {
+                    // --- 霜花: 经典密枝蕨叶 — 主臂(0.42) + 两级侧枝 ---
+                    float armEnd = 0.42f * halfPx;
+                    float wN = (2.6f - 1.9f * clamp01(along / armEnd)) + edgeN;
+                    float aArm = (1.0f - ss01((fabsf(side) - wN) / aa))
+                               * (1.0f - ss01((along - armEnd) / aa));
+                    alphaS = aArm;
+                    const float c60 = 0.5f, s60 = 0.8660254f;
+                    // L1侧枝: 沿臂每7px一对, len递减(0.11→0.05)×halfPx/64
+                    for (int bI = 0; bI < 4; bI++) {
+                        float bPos = (0.085f + 0.052f * (float)bI) * halfPx;
+                        if (bPos > armEnd - 2.0f) break;
+                        float bLen = (0.110f - 0.018f * (float)bI) * halfPx;
+                        for (int sgn = 0; sgn < 2; sgn++) {
+                            float s60v = sgn ? -s60 : s60;
+                            float ax = bPos, ay = wN * 0.4f;
+                            float bx = ax + c60 * bLen, by = ay + s60v * bLen;
+                            float dBr = segDist(along, side, ax, ay, bx, by);
+                            float aBr = 1.0f - ss01((dBr - 0.7f) / aa);
+                            alphaS = std::max(alphaS, aBr);
+                            // L2次级枝: 从L1中点垂直伸出0.035 (羽状复叶)
+                            float mx = ax + c60 * bLen * 0.55f, my = ay + s60v * bLen * 0.55f;
+                            float pDir = sgn ? -c60 : c60;   // 垂直于L1方向
+                            float dBr2 = segDist(along, side, mx, my,
+                                                 mx + pDir * 0.040f * halfPx, my + s60 * 0.040f * halfPx);
+                            alphaS = std::max(alphaS, (1.0f - ss01((dBr2 - 0.5f) / aa)) * aBr);
+                        }
+                    }
+                } else {
+                    // --- 幻晶雪: 曼陀罗 — 主臂+30°辅臂+外环+六角核环 (紫青极光) ---
+                    // 辅臂系: 折叠到30°方向
+                    float b6 = fabsf(fmodf(ang, 3.14159265f / 3.0f) - 3.14159265f / 6.0f);
+                    float alongS = rPx * cosf(b6), sideS = rPx * sinf(b6);
+                    // 主臂 0.38 (宽2.2→0.7)
+                    float armEnd = 0.38f * halfPx;
+                    float wP = (2.2f - 1.5f * clamp01(along / armEnd)) + edgeN * 0.6f;
+                    alphaS = std::max(alphaS, (1.0f - ss01((fabsf(side) - wP) / aa))
+                                            * (1.0f - ss01((along - armEnd) / aa)));
+                    // 辅臂 0.26 (宽1.3→0.5)
+                    float armEndS = 0.26f * halfPx;
+                    float wS = (1.3f - 0.8f * clamp01(alongS / armEndS));
+                    alphaS = std::max(alphaS, (1.0f - ss01((fabsf(sideS) - wS) / aa))
+                                            * (1.0f - ss01((alongS - armEndS) / aa)));
+                    // 外光环环 (R=0.445, 线宽1.3px) + 六角核环 (R=0.10, 1.7px)
+                    float ringOut = 1.0f - ss01((fabsf(rPx - 0.445f * halfPx) - 1.3f) / aa);
+                    alphaS = std::max(alphaS, ringOut);
+                    alphaS = std::max(alphaS, hexFill(0.115f * halfPx, aa)
+                                            - hexFill(0.115f * halfPx - 2.6f, aa) * 0.55f);
+                    // 主臂末端小菱形坠 (玄幻装饰)
+                    float dDia = segDist(along, side, armEnd * 0.92f, 0.0f, armEnd * 1.06f, 0.0f);
+                    alphaS = std::max(alphaS, (1.0f - ss01((dDia - 2.2f) / aa)));
+                    armRidge = 0.7f;
                 }
-                const float aa = 1.2f;                          // 抗锯齿软边(px)
-                float halfPx = 0.5f * (float)sz;                // r=1.0对应像素距离
-                float rPx = r * halfPx;                         // 中心0 → 贴图边64
-                float side = rPx * sinf(a6);                    // 距臂中心线垂直距离(未扰动)
-                float armLen01 = clamp01((rPx - fs_.coreR)
-                                       / std::max(fs_.maxR * halfPx - fs_.coreR, 1.0f));
-                float edgeN = (perlin3.noise(u * 30.0f, vv * 30.0f) * 0.5f + 0.5f - 0.5f)
-                            * fs_.wobble;                       // 冰晶毛边扰动
-                float armW = lerp(fs_.armW0, fs_.armW1, armLen01);
-                float sDist = side + edgeN;
-                float armField = sDist - armW;                  // <0 在臂内
-                float armCap = rPx - fs_.maxR * halfPx;         // <0 在臂长内
-                float armAA = (1.0f - smoothstep(clamp01(-armField / aa)))
-                            * (1.0f - smoothstep(clamp01(armCap / aa)));
-                // 分形侧枝: 沿臂周期branchGap, ±60°伸出branchLen(越靠尖越短)
-                float branchShape = 0.0f;
-                if (rPx > fs_.coreR + 2.0f && armCap < 0.0f && fs_.branchLen > 0.5f) {
-                    float px = rPx, py = fabsf(side);
-                    float bx = fs_.coreR + 1.0f, by = fs_.armW0 * 0.7f;
-                    float c60 = 0.5f, s60 = 0.8660254f;         // cos/sin(60°)
-                    float bl = fs_.branchLen * (1.0f - 0.7f * armLen01);
-                    float tp = clamp01(((px - bx) * c60 + (py - by) * s60) / std::max(bl, 0.001f));
-                    float qx = bx + c60 * bl * tp, qy = by + s60 * bl * tp;
-                    float dBr = sqrtf((px - qx) * (px - qx) + (py - qy) * (py - qy)) - 0.9f;
-                    branchShape = 1.0f - smoothstep(clamp01(dBr / aa));
-                }
-                // 中心核
-                float coreShape = 1.0f - smoothstep(clamp01((rPx - fs_.coreR) / aa));
-                float alphaS = std::max(armAA, std::max(branchShape, coreShape));
+                // 中心核 (v1/v2小核, v0并入板, v3有核环)
+                if (variant == 1 || variant == 2)
+                    alphaS = std::max(alphaS, 1.0f - ss01((rPx - 0.05f * halfPx) / aa));
                 flakeA = alphaS;
                 if (alphaS > 0.002f) {
-                    // 冰晶底色: 冷白高亮, 臂中心棱线提亮
+                    // 冰晶底色: 冷白高亮
                     float hl = clamp01(0.66f + 0.22f * n1);
                     Rv = clamp01(0.84f + hl * 0.14f);
                     Gv = clamp01(0.91f + hl * 0.08f);
                     Bv = clamp01(0.98f);
-                    float ridge = 1.0f - smoothstep(clamp01(fabsf(side) / std::max(armW * 0.5f, 0.3f)));
-                    float ridgeAmt = (variant == 1) ? 0.30f : 0.14f;
-                    Rv = std::min(1.0f, Rv + ridge * ridgeAmt * 0.80f);
-                    Gv = std::min(1.0f, Gv + ridge * ridgeAmt * 0.90f);
-                    Bv = std::min(1.0f, Bv + ridge * ridgeAmt);
+                    // 板面六分区明暗 (v0) / 臂中心棱线提亮 (v1/v2/v3)
+                    if (variant == 0 && facetShade > 0.0f) {
+                        float sec6 = sinf(ang * 3.0f);
+                        float facet = 0.5f + 0.5f * sec6;
+                        Rv *= (0.90f + 0.12f * facet);
+                        Gv *= (0.92f + 0.10f * facet);
+                        Bv *= (0.94f + 0.08f * facet);
+                        float rim6 = 1.0f - ss01((fabsf(rPx - 0.37f * halfPx) - 1.5f) / aa);
+                        Rv = std::min(1.0f, Rv + rim6 * 0.25f);
+                        Gv = std::min(1.0f, Gv + rim6 * 0.30f);
+                        Bv = std::min(1.0f, Bv + rim6 * 0.35f);
+                    }
+                    float ridgeA = 1.0f - ss01(fabsf(side) / 2.2f);
+                    float ridgeAmt = (variant == 1) ? 0.34f : (variant == 3) ? 0.22f : 0.14f;
+                    ridgeAmt *= armRidge > 0.5f ? 1.2f : 1.0f;
+                    Rv = std::min(1.0f, Rv + ridgeA * ridgeAmt * 0.80f);
+                    Gv = std::min(1.0f, Gv + ridgeA * ridgeAmt * 0.90f);
+                    Bv = std::min(1.0f, Bv + ridgeA * ridgeAmt);
                     if (variant == 0) Rv = std::min(1.0f, Rv + 0.04f);          // 粉雪微暖白
                     if (variant == 2) {                                          // 霜花冷青调
                         Gv = std::min(1.0f, Gv + 0.02f); Bv = std::min(1.0f, Bv + 0.03f); }
@@ -1186,7 +1280,7 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
 // ============================================================================
 Texture generateFishSkinVariant(int variant, uint32_t seed) {
     variant = std::max(0, std::min(9, variant));
-    const int sz = 64;
+    const int sz = 128; // #1699R3: 64→128 (鱼可渲染700px, 64px皮糊化)
     Texture t = makeTex(sz, sz);
     PerlinNoise2D perlin(seed + variant * 37);
     PerlinNoise2D perlin2(seed + variant * 37 + 71);

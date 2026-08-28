@@ -1110,49 +1110,80 @@ void main(){
         } else {
             // === 三种鱼群 — 各自不同的群游效果 ===
             float flockSeed = float(emIdGa >= 0 ? emIdGa : 0);
-            float memF  = fract(sin(seed*0.7193)*43758.5453);          // 成员稳定随机
+            // #1699R3: 成员哈希去相关 — 旧fract(sin(seed*0.7193)*)在seed∈[0,1000)时
+            // sin大参数精度塌陷 → 多成员同slot叠鱼(实测5成员重合一点);
+            // 黄金比×粒子idx解耦 + sin小参数(≤13)保证精度
+            float memF = fract(sin(fract(seed*0.017 + float(idx)*0.618034)*12.9898)*43758.5453);
             float memNf = floor(memF*97.0);
             if(fsv==7){
-                // 小鱼群: 密集诱饵球 — 快速绕心旋转+高斯小散布+同步急转, 整球呼吸缩胀
-                float orbB = time*(1.05+fract(flockSeed*0.11)*0.3) + flockSeed + memF*0.6;
-                float rb = (28.0 + 34.0*sqrt(fract(sin(seed*0.3117)*43758.5453)))
-                         * (0.82 + 0.18*sin(time*0.8+flockSeed));       // 呼吸
-                rb *= pxS;
-                anchorF = vec3(boundsCnF.x + cos(orbB)*min(swimHiX-swimLoX,swimHiY-swimLoY)*0.28
-                                                      *(fract(flockSeed*0.7)>0.5?1.0:-1.0),
-                               mix(swimLoY*0.65+swimHiY*0.35, swimHiY-40.0*pxS, 0.5+0.45*sin(orbB*0.8)),
-                               sin(orbB*1.37)*70.0*pxS);
-                targetF = anchorF + vec3(cos(memF*6.28), sin(memF*6.28)*0.5, sin(memF*12.4))*rb;
-                targetF.xy += vec2(sin(time*9.0+memNf), cos(time*8.0+memNf*1.7))*6.0*pxS; // 内部躁动
+                // 小鱼群: 密集诱饵球 (#1699R3) — 体积分布半径+差速旋转(内快外慢→
+                // 群体闪烁shimmer)+个体轨道面倾+周期同步急转(饵球防御折转)
+                // 半径按鱼体尺寸下限 (spacing<体长→视觉叠鱼)
+                float orbBase = 1.05 + fract(flockSeed*0.11)*0.3;
+                float jerkT = time*0.14 + flockSeed*1.7;
+                float jerk = (fract(jerkT) < 0.18) ? -1.0 : 1.0;    // 同步急转窗口
+                float rN = sqrt(fract(sin(seed*0.3117)*43758.5453)); // 体积均匀0..1
+                // 差速: ω∝(0.55+1.1r) — 内层快外层慢, 群体不再刚体旋转
+                float orbB = time*orbBase*(0.55+1.1*rN)*jerk + flockSeed + memF*6.28;
+                float rb = max((18.0 + 52.0*rN)
+                         * (0.82 + 0.18*sin(time*0.8+flockSeed)) * pxS,
+                         size*(0.30 + 0.85*rN));                     // 呼吸缩胀
+                float incF = (fract(sin(seed*0.913)*43758.5453)-0.5)*0.9; // 轨道面倾
+                vec3 ballC = vec3(boundsCnF.x + cos(time*0.21+flockSeed)
+                                    *min(swimHiX-swimLoX,swimHiY-swimLoY)*0.25
+                                    *(fract(flockSeed*0.7)>0.5?1.0:-1.0),
+                                  mix(swimLoY*0.65+swimHiY*0.35, swimHiY-40.0*pxS,
+                                      0.5+0.45*sin(time*0.8+flockSeed)),
+                                  sin(time*0.31+flockSeed)*60.0*pxS);
+                anchorF = ballC;
+                targetF = ballC + vec3(cos(orbB)*rb,
+                                       sin(orbB)*rb*sin(incF),
+                                       sin(orbB)*rb*cos(incF));
+                targetF.xy += vec2(sin(time*9.0+memNf), cos(time*8.0+memNf*1.7))*5.0*pxS; // 内部躁动
             } else if(fsv==8){
-                // 大鱼群: 宽V楔迁徙纵队 — 横穿全图往返, 行列槽位+行波起伏传递
-                float backF8 = sin(time*0.055 + flockSeed*0.37);
-                anchorF = vec3(boundsCnF.x + backF8*(boundsExtF.x)*0.92,
-                               mix(swimLoY+50.0*pxS, swimHiY-30.0*pxS, 0.5+0.3*sin(time*0.09+flockSeed)),
-                               (fract(flockSeed*0.53)-0.5)*100.0*pxS);
-                int rowN = int(memNf/9.0);                 // 9列×多排
-                int colN = int(mod(memNf, 9.0)) - 4;       // -4..+4
-                float spcX = 34.0*pxS, spcZ = 44.0*pxS;
-                targetF = anchorF + vec3(colN*spcX,
-                                         -abs(float(colN))*spcX*0.16,
-                                         -float(rowN)*spcZ*sign(backF8==0?1.0:backF8));
-                // 行波: 相位随row传递 (能量沿队伍传播)
-                targetF.y += sin(time*2.6 - float(rowN)*0.7 + flockSeed)*9.0*pxS;
+                // 大鱼群: 宽V楔迁徙纵队 (#1699R3) — 编队坐标系随航向旋转(V开口恒朝后,
+                // 旧实现槽位固定世界系→折返时V横着走=狗屎根因), 行波沿排传递
+                // 间距按鱼体尺寸下限 (旧固定30px<体长→鱼体互相穿插)
+                float trF8 = time*0.075 + flockSeed*0.37;
+                float back8 = cos(trF8);                     // >0前进 <0折返
+                float hdg8 = (back8>=0.0)?0.0:3.14159;       // 航向角(x±)
+                vec3 fwd8 = vec3(cos(hdg8), 0.0, sin(hdg8));
+                vec3 lat8 = vec3(-sin(hdg8), 0.0, cos(hdg8));
+                anchorF = vec3(boundsCnF.x + sin(trF8)*(boundsExtF.x)*0.92,
+                               mix(swimLoY+50.0*pxS, swimHiY-30.0*pxS,
+                                   0.5+0.3*sin(time*0.09+flockSeed)),
+                               sin(time*0.05+flockSeed*0.7)*90.0*pxS);
+                int rowN = int(memNf/9.0);                   // 排(后)
+                int colN = int(mod(memNf, 9.0)) - 4;         // 列(横)
+                float spcF = max(30.0*pxS, size*0.80);
+                float spcL = max(26.0*pxS, size*0.70);
+                // V楔: 横向随排数展开(开口朝后), 纵向沿-航向排后
+                vec3 slot8 = lat8 * (float(colN) * spcL * (1.0 + float(rowN)*0.38))
+                           - fwd8 * (float(rowN) * spcF);
+                targetF = anchorF + slot8;
+                // 行波: 相位随排+列传递 (能量沿队伍传播)
+                targetF.y += sin(time*2.6 - float(rowN)*0.7 + float(colN)*0.22)*9.0*pxS;
                 targetF.xz += vec2(cos(time*1.3+memF*5.0), sin(time*1.7+memF*7.0))*3.0*pxS;
             } else {
-                // 海豚群: 散开弧形 pods — 成员沿垂直于航向的宽弧排布, 错相位跃水脉冲
+                // 海豚群: 航向系宽弧pods (#1699R3) — 弧面垂直于航向, 跃水波沿弧位
+                // 行进传播(领先者→侧翼), 旧实现弧固定世界系+随机相位=散乱根因
                 float trF9 = time*0.085 + flockSeed*0.41;
                 float dirSign9 = (fract(flockSeed*0.83)<0.5)?1.0:-1.0;
+                float hdg9 = (dirSign9>0.0)?0.0:3.14159;
+                vec3 fwd9 = vec3(cos(hdg9), 0.0, sin(hdg9));
+                vec3 lat9 = vec3(-sin(hdg9), 0.0, cos(hdg9));
                 anchorF = vec3(dirSign9*cos(trF9)*(boundsExtF.x)*0.85,
-                               mix(swimLoY+40.0*pxS, swimHiY-60.0*pxS, 0.5+0.32*sin(trF9*1.43)),
+                               mix(swimLoY+40.0*pxS, swimHiY-60.0*pxS,
+                                   0.5+0.32*sin(trF9*1.43)),
                                sin(trF9)*80.0*pxS);
-                float arcA = (memF-0.5)*3.14159;                       // 弧上角度
-                float arcR = (60.0+memF*130.0)*pxS;
-                targetF = anchorF + vec3(sin(arcA)*arcR, abs(cos(arcA))*arcR*0.10, cos(arcA*0.7)*arcR*0.35);
-                // 跃水错相: 各成员独立相位大幅y振荡 (跨水面)
-                float jp9 = time*(0.85+memF*0.5) + memF*6.2832;
+                float arcA = (memF-0.5)*2.6;                 // 弧上角度 ±75°
+                float arcR = max((70.0+memF*120.0)*pxS, size*0.9 + memF*size*0.8);
+                targetF = anchorF + lat9*(sin(arcA)*arcR) + fwd9*(cos(arcA)*arcR*0.35);
+                // 跃水行进波: 相位∝弧上位置+群体同步基频
+                float arcPos = (memF-0.5)*2.0;
+                float jp9 = time*(1.15+fract(flockSeed*0.13)*0.3) - arcPos*1.9 + memF*0.31;
                 targetF.y += sin(jp9)*(underwaterMode ? halfHw*0.20 : halfHw*0.34);
-                // 脉冲加速: 波峰附近成员整体提速
+                // 波峰附近成员整体提速 (跃水推进)
                 if(sin(jp9) > 0.6) flyMulF *= 1.55;
             }
         }

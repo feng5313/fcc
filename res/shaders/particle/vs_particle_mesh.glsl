@@ -461,15 +461,16 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     }
 
     if(type==6u){
-        // === #1699 鱼群: 尾摆游动 + 身体波动 (变体=texIdxF-62) ===
-        // UV分区: [0,1)尾鳍 [1,2)背鳍 [2,3)胸鳍 [4,5)身体(u内含沿体长t)
+        // === #1699R3 鱼群: 尾摆游动 + 身体波动 (变体=texIdxF-62; 真鱼形mesh) ===
+        // UV分区: [0,1)尾鳍(上0-0.5/下0.5-1) [1,2)背鳍 [2,3)胸鳍 [3,4)腹鳍+二背+臀
+        //         [4,5)身体(u内含沿体长t)
         // 渲染系: 头=-Z方向前进, X=左右侧扁, Y=背腹 → 游动波沿-Z传播
+        // 鲸豚类(fsv5/6/9=海豚/鲸/海豚群): 水平尾鳍+纵向(垂直面)波动 — 基因学正确;
+        // 鱼类(其余): 竖尾+侧向(水平面)波动
         int fsv = clamp(int(texIdxF)-62, 0, 9);   // int索引(L372数组下标必须整型)
-        // --- 物种体型morph (mesh拓扑同构 → 此处拉伸强化差异) ---
-        float latMul[10]=float[10](1.00,1.05,1.00,1.06,1.85,0.98,1.18,1.00,1.02,0.98);
-        float hMul  [10]=float[10](0.90,1.00,0.92,1.15,0.72,1.00,1.35,0.92,0.95,1.00);
-        float lenMul[10]=float[10](0.75,1.00,1.08,1.22,0.85,1.05,1.45,0.80,0.85,1.00);
-        mpos *= vec3(latMul[fsv], hMul[fsv], lenMul[fsv]);
+        bool cetF = (fsv==5 || fsv==6 || fsv==9); // 鲸豚类: 垂直波动+尾鳍俯仰
+        // --- 物种体型morph (#1699R3: 真鱼形mesh自带形态, 此处归一不再叠加) ---
+        mpos *= vec3(1.0, 1.0, 1.0);
         float phaseF = fract(seed * 0.013) * 6.2832;
         float swimHz = (fsv==0||fsv==7||fsv==8) ? 3.2 : (fsv==2) ? 2.0 : (fsv==3) ? 1.2
                      : (fsv==4) ? 1.1 : (fsv==5||fsv==9) ? 1.9 : (fsv==6) ? 0.55 : 1.4;
@@ -489,36 +490,48 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
 
         if(!glideFish){
             float wag = sin(uTime * wFreq + phaseF + bodyWavePh);
-            // --- 鳐鱼(fsv4): 宽翼纵向拍动 (body双翼以|X|增益) ---
+            // --- 鳐鱼(fsv4): 宽翼纵向拍动 (body双翼以|X|增益; 翼半展≈0.84) ---
             if(fsv==4){
-                float wingK = clamp(abs(mpos.x)/max(lenMul[4]*0.34,1e-3), 0.0, 1.4);
+                float wingK = clamp(abs(mpos.x)/0.84, 0.0, 1.4);
                 mpos.y += sin(uTime*wFreq*0.9 + phaseF) * 0.30 * sway * wingK*wingK;
                 mnor = normalize(vec3(mnor.x, mnor.y + cos(uTime*wFreq*0.9+phaseF)*0.4*wingK*wingK, mnor.z));
             }
-            // --- 尾鳍整体摆动: 绕尾根竖直轴(Y)左右摆 ---
+            // --- 尾鳍整体摆动: 鱼类绕Y轴左右摆 / 鲸豚绕X轴上下拍 (尾根z≈+0.03) ---
             if(muv.x < 1.0){
-                // 尾根约在 z=+0.50(渲染系头-Z尾+Z), 越靠尾尖(v→1)摆幅越大
                 float gain = muv.y;
                 float angT = wag * 0.55 * sway * mix(0.35, 1.0, muv.y)
                            * ((fsv>=7)?1.25:1.0);          // 群鱼摆幅略大更灵动
-                float rootZ = 0.50;
+                float rootZ = 0.03;
                 float dz = mpos.z - rootZ;
-                float ca2 = cos(angT), sa2 = sin(angT);
-                float nxA = ca2 * mpos.x + sa2 * dz;
-                float nzA = -sa2 * mpos.x + ca2 * dz;
-                mpos.x = nxA;
-                mpos.z = rootZ + nzA;
-                mpos.y += wag * 0.02 * gain * sway;    // 尾面随摆轻微起伏
-                mnor = normalize(vec3(mnor.x*ca2 - mnor.z*sa2,
-                                      mnor.y,
-                                      mnor.x*sa2*0.4 + mnor.z*ca2));
+                if(cetF){
+                    // 鲸豚: 尾鳍俯仰 (绕X轴, 水平尾鳍上下拍水)
+                    float cy2 = cos(angT), sy2 = sin(angT);
+                    float ryA = cy2 * mpos.y - sy2 * dz;
+                    float rzA = sy2 * mpos.y + cy2 * dz;
+                    mpos.y = ryA;
+                    mpos.z = rootZ + rzA;
+                    mnor = normalize(vec3(mnor.x,
+                                          mnor.y*cy2 - mnor.z*sy2,
+                                          mnor.y*sy2*0.4 + mnor.z*cy2));
+                } else {
+                    // 鱠类: 尾鳍侧摆 (绕Y轴)
+                    float ca2 = cos(angT), sa2 = sin(angT);
+                    float nxA = ca2 * mpos.x + sa2 * dz;
+                    float nzA = -sa2 * mpos.x + ca2 * dz;
+                    mpos.x = nxA;
+                    mpos.z = rootZ + nzA;
+                    mnor = normalize(vec3(mnor.x*ca2 - mnor.z*sa2,
+                                          mnor.y,
+                                          mnor.x*sa2*0.4 + mnor.z*ca2));
+                }
             } else {
-                // --- 身体行波: 侧向正弦, 幅度头0→尾柄大 ---
+                // --- 身体行波: 鱠侧向 / 鲸豚纵向 (幅度头0→尾柄大) ---
                 float tAlong = clamp(max(muv.x,4.001) - 4.0, 0.0, 1.0);
                 float ampF = pow(tAlong, 1.6) * 0.16 * sway + 0.015;
-                mpos.x += sin(uTime * wFreq + phaseF - tAlong * 4.4) * ampF;
-                // 背/胸鳍被动随流小幅抖动
-                if(muv.x >= 1.0 && muv.x < 3.0){
+                if(cetF) mpos.y += sin(uTime * wFreq + phaseF - tAlong * 4.4) * ampF;
+                else     mpos.x += sin(uTime * wFreq + phaseF - tAlong * 4.4) * ampF;
+                // 背/胸/腹鳍被动随流小幅抖动 (区[1,4))
+                if(muv.x >= 1.0 && muv.x < 4.0){
                     mpos.x += sin(uTime * wFreq * 0.7 + phaseF + muv.y * 5.0) * 0.02 * sway;
                 }
             }
@@ -1197,16 +1210,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
     if(type==15u) sizeMul = 1.2;
     if(type==6u){
-        // #1699R2 鱼大小对齐飞鸟(风主指令): 全长归一化 — 可见全长=1.75单位×size(同鸟spanX基准)
-        // mesh全长 = (kFish.len*1.92 + tailLen) * lenMul[fsv]
-        //   (body y∈[0,len] + 尾鳍根-0.92len到尾尖-len*0.92-tailLen; VS morph lenMul再缩放)
-        // fullLen表推导: 小杂鱼(0.34,0.12)*0.75=0.580 锦鲤(0.56,0.20)*1.00=1.275
-        //   鲑鱼(0.62,0.19)*1.08=1.491 鲨鱼(0.78,0.24)*1.22=2.120 鳐鱼(0.40,0.22)*0.85=0.840
-        //   海豚(0.60,0.16)*1.05=1.378 鲸鱼(0.88,0.20)*1.45=2.740 小群(0.32,0.11)*0.80=0.580
-        //   大群(0.38,0.13)*0.85=0.731 海豚群(0.52,0.15)*1.00=1.148
-        // 群鱼(fsv7-9)保留0.62群缩语义(编队单条小); 出生淡入+死亡淡出(0.66s, 同昆虫)
+        // #1699R3 鱼大小对齐飞鸟(全长归一化, 可见全长=1.75单位×size 同鸟spanX基准)
+        // fullLen表(#1699R3新mesh): len×(1+snout)+max(upLen,loLen)×tailLen×len:
+        //   小杂鱼.476 锦鲤.767 鲑鱼.856 鲨鱼1.311 鳐鱼.604 海豚.828 鲸鱼1.109
+        //   小群.426 大群.508 海豚群.690; 群鱼保留0.62群缩(编队单条小)
         int fsvS = clamp(int(texIdxF)-62, 0, 9);
-        float fullLenF[10]=float[10](0.580,1.275,1.491,2.120,0.840,1.378,2.740,0.580,0.731,1.148);
+        float fullLenF[10]=float[10](0.476,0.767,0.856,1.311,0.604,0.828,1.109,0.426,0.508,0.690);
         sizeMul = ((fsvS >= 7) ? 0.62 : 1.0) * (1.75 / fullLenF[fsvS]);
         float ageSecVS = (1.0 - vLifeRatio) * initLife;
         float remainSecVS = vLifeRatio * initLife;
@@ -1235,13 +1244,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         }
     }
     if(type==8u){
-        // #1699 雪雹陨: 家族尺寸 — 雪flake薄而宽×1.15 / 冰雹0.29基准 / 陨石大石感
-        // hv4圆砾雹随机大小(seed驱动0.7~1.45), hv6-9陨石显著大于冰粒
+        // #1699 雪雹陨: 家族尺寸 — 雪flake薄而宽×1.15 / 冰雹0.55基准(可见半径≈0.42×
+        // param×0.55≈37px@1080p) / 陨石0.85+大石感 (emit侧家族缩放已删, 此处单点标定)
         int hv=clamp(int(texIdxF)-82,0,9);
         float baseMul;
         if(hv<=3)     baseMul = 1.15 * mix(0.85, 1.10, clamp(fract(seed*0.037),0.0,1.0));
-        else if(hv<=5) baseMul = 0.29 * ((hv==5) ? 1.12 : 1.00);
-        else          baseMul = 0.50 + 0.06*float(hv-6);
+        else if(hv<=5) baseMul = 0.55 * ((hv==5) ? 1.12 : 1.00);
+        else          baseMul = 0.85 + 0.05*float(hv-6);
         if(hv==4){
             float rndSz = fract(sin(seed*0.0521)*43758.5453);
             baseMul *= mix(0.70, 1.45, rndSz);
@@ -1342,17 +1351,21 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             int emIdRf = int(particleData[base+21]);
             if(emIdRf >= 0 && emIdRf < uEmitterWindCount){
                 if(int(emitters[emIdRf].extraParams.x + 0.5) == 4){
-                    // FBO px → DX背板px (左上原点y向下; FBO可能aq降档≠背板)
+                    // #1699R3 坐标系修复(折射从未生效的根因):
+                    //   screenPos是"中心化像素坐标"(x∈[-W/2,+W/2], y向上, 原点=屏心),
+                    //   旧代码当[0,W]左下原点用 → bpPx整体偏移半屏 → iuv越界 → 全部跳过。
+                    // FBO中心化px → DX背板px(左上原点y向下; FBO可能aq降档≠背板)
                     vec2 scrScale = uRippleE.xy / max(uScreenSize, vec2(1.0));
-                    vec2 bpPx = vec2(screenPos.x * scrScale.x,
-                                     uRippleE.y - screenPos.y * scrScale.y);
+                    vec2 bpPx = vec2((screenPos.x + uScreenSize.x * 0.5) * scrScale.x,
+                                     uRippleE.y - (screenPos.y + uScreenSize.y * 0.5) * scrScale.y);
                     // 背板px → 图片UV (ps_render pixelToImageUV)
                     vec2 dRf = bpPx - uRippleA.xy;
                     vec2 lvRf = vec2(uRippleA.z * dRf.x + uRippleA.w * dRf.y,
                                      -uRippleA.w * dRf.x + uRippleA.z * dRf.y);
                     vec2 iuv = vec2(lvRf.x / max(uRippleB.x, 1e-3) + 0.5,
                                     lvRf.y / max(uRippleB.y, 1e-3) + 0.5);
-                    if(all(greaterThanEqual(iuv, vec2(0.0))) && all(lessThanEqual(iuv, vec2(1.0)))){
+                    // 容差越界: 边缘鱼顶点钳位采样(单鱼跨图片边仍受波), 远离才整体跳过
+                    if(all(greaterThan(iuv, vec2(-0.12))) && all(lessThan(iuv, vec2(1.12)))){
                         float pRf = clamp(uRippleB.z, 0.0, 1.0);
                         float aspR = max(uRippleB.x, 1e-4) / max(uRippleB.y, 1e-4);
                         // imageUV → 高度场UV (ps_render imageToHf: 各向异性+透视步长)
@@ -1366,9 +1379,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         float dtRf = 1.0 / max(uRippleC.x, 1.0);
                         vec2 dUx = vec2(dtRf * xMap, 0.0);
                         vec2 dUy = vec2(0.0, dtRf * max(dHyDsy, 1e-4));
-                        float hC = texture(uRippleHF, hf).r;
-                        float hX = texture(uRippleHF, hf + dUx).r;
-                        float hY = texture(uRippleHF, hf + dUy).r;
+                        vec2 hfC = clamp(hf, vec2(0.002), vec2(0.998));
+                        float hC = texture(uRippleHF, hfC).r;
+                        float hX = texture(uRippleHF, clamp(hfC + dUx, vec2(0.002), vec2(0.998))).r;
+                        float hY = texture(uRippleHF, clamp(hfC + dUy, vec2(0.002), vec2(0.998))).r;
                         vec3 dxv = vec3(dUx.x, hX - hC, 0.0);
                         vec3 dyv = vec3(0.0, hY - hC, dUy.y);
                         vec3 nrmRf = cross(dyv, dxv);
@@ -1384,11 +1398,14 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         // #1652 风生微波叠加 (ps_render L196-197 全额折射分量)
                         offset += windRippleOffset(iuv, uRippleC.yzw, uRippleD);
                         // 折射UV偏移 → 背板px位移: Δpx = R*(Δu*dw, Δv*dh)
+                        // ps_render语义: 输出像素p采样 iuv2 = iuv + offset*pert
+                        // → 内容从源位置q移到显示位置 p = q - offset*pert
+                        // → 鱼顶点(源位置固定)显示位 = 源位 - offset*pert (负号!)
                         vec2 duv = offset * uRippleB.w;
                         vec2 dpx = vec2(uRippleA.z * duv.x * uRippleB.x - uRippleA.w * duv.y * uRippleB.y,
                                         uRippleA.w * duv.x * uRippleB.x + uRippleA.z * duv.y * uRippleB.y);
-                        // 背板px → FBO px(y向上) 叠加到投影坐标
-                        screenPos += vec2(dpx.x / scrScale.x, -dpx.y / scrScale.y);
+                        // 背板px → FBO px(y向上) 叠加到投影坐标 (取负: 跟随背景内容位移)
+                        screenPos -= vec2(dpx.x / scrScale.x, -dpx.y / scrScale.y);
                     }
                 }
             }

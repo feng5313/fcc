@@ -3584,6 +3584,21 @@ int main(int argc, char **argv) {
                 snprintf(pngPath, sizeof(pngPath), "auto_test_wingtex_slot%d.png", slot);
                 stbi_write_png(pngPath, w, h, 4, out.data(), w * 4);
                 dbgPrint("[auto-test] wingtex slot%d saved (%dx%d)\n", slot, w, h);
+                // #1699R3: 贴图alpha ASCII (flake82-85/鱼皮62-71) — 数值验证贴图形状本身
+                if (slot >= 82 && slot <= 85) {
+                    const int aw = 40, ah = 20;
+                    dbgPrint("[auto-test] slot%d alphaShape:\n", slot);
+                    for (int ay = 0; ay < ah; ay++) {
+                        char row[48]; int n = 0;
+                        for (int ax = 0; ax < aw; ax++) {
+                            int sx = ax * w / aw, sy = ay * h / ah;
+                            const uint8_t* s = pxs + ((size_t)sy * stride + sx) * 4;
+                            row[n++] = (s[3] > 96) ? '#' : (s[3] > 24 ? '+' : '.');
+                        }
+                        row[n] = 0;
+                        dbgPrint("[auto-test] slot%d row %s\n", slot, row);
+                    }
+                }
             }
 
         }
@@ -3712,6 +3727,34 @@ int main(int argc, char **argv) {
                          nonZero ? sumR/nonZero : 0LL,
                          nonZero ? sumG/nonZero : 0LL,
                          nonZero ? sumB/nonZero : 0LL);
+                // #1699R3: ASCII剪影dump — 数值验收形态分化(无vision纯log分析)
+                {
+                    int minX = testW, maxX = 0, minY = testH, maxY = 0;
+                    for (int y = 0; y < testH; y++) for (int x = 0; x < testW; x++) {
+                        const uint8_t* p = &px[((size_t)y * testW + x) * 4];
+                        if (p[0] > 8 || p[1] > 8 || p[2] > 8 || p[3] > 8) {
+                            if (x < minX) minX = x; if (x > maxX) maxX = x;
+                            if (y < minY) minY = y; if (y > maxY) maxY = y;
+                        }
+                    }
+                    if (nonZero > 0 && minX <= maxX) {
+                        int bw = maxX - minX + 1, bh = maxY - minY + 1;
+                        const int aw = 48, ah = 18;
+                        char row[64];
+                        for (int ay = 0; ay < ah; ay++) {
+                            int n = 0;
+                            for (int ax = 0; ax < aw; ax++) {
+                                int sx = minX + ax * bw / aw, sy = minY + ay * bh / ah;
+                                if (sx < 0) sx = 0; if (sy < 0) sy = 0;
+                                if (sx >= testW) sx = testW - 1; if (sy >= testH) sy = testH - 1;
+                                const uint8_t* p = &px[((size_t)sy * testW + sx) * 4];
+                                row[n++] = (p[0] > 8 || p[1] > 8 || p[2] > 8 || p[3] > 8) ? '#' : '.';
+                            }
+                            row[n] = 0;
+                            dbgPrint("[auto-test] %s ASCII %s\n", t.name, row);
+                        }
+                    }
+                }
                 if (logf) {
                     fprintf(logf, "--- %s (hv=%d) ---\n", t.name, t.hv);
                     fprintf(logf, "coverage=%.2f%%\n", coverage);
@@ -3771,6 +3814,34 @@ int main(int argc, char **argv) {
                          nonZero ? sumR/nonZero : 0LL,
                          nonZero ? sumG/nonZero : 0LL,
                          nonZero ? sumB/nonZero : 0LL);
+                // #1699R3: ASCII剪影dump — 数值验收7种鱼形态差异(无vision纯log分析)
+                {
+                    int minX = testW, maxX = 0, minY = testH, maxY = 0;
+                    for (int y = 0; y < testH; y++) for (int x = 0; x < testW; x++) {
+                        const uint8_t* p = &px[((size_t)y * testW + x) * 4];
+                        if (p[0] > 8 || p[1] > 8 || p[2] > 8 || p[3] > 8) {
+                            if (x < minX) minX = x; if (x > maxX) maxX = x;
+                            if (y < minY) minY = y; if (y > maxY) maxY = y;
+                        }
+                    }
+                    if (nonZero > 0 && minX <= maxX) {
+                        int bw = maxX - minX + 1, bh = maxY - minY + 1;
+                        const int aw = 48, ah = 18;
+                        char row[64];
+                        for (int ay = 0; ay < ah; ay++) {
+                            int n = 0;
+                            for (int ax = 0; ax < aw; ax++) {
+                                int sx = minX + ax * bw / aw, sy = minY + ay * bh / ah;
+                                if (sx < 0) sx = 0; if (sy < 0) sy = 0;
+                                if (sx >= testW) sx = testW - 1; if (sy >= testH) sy = testH - 1;
+                                const uint8_t* p = &px[((size_t)sy * testW + sx) * 4];
+                                row[n++] = (p[0] > 8 || p[1] > 8 || p[2] > 8 || p[3] > 8) ? '#' : '.';
+                            }
+                            row[n] = 0;
+                            dbgPrint("[auto-test] %s ASCII %s\n", t.name, row);
+                        }
+                    }
+                }
                 if (logf) {
                     fprintf(logf, "--- %s (fsv=%d) ---\n", t.name, t.fsv);
                     fprintf(logf, "coverage=%.2f%%\n", coverage);
@@ -3779,6 +3850,162 @@ int main(int argc, char **argv) {
                     else
                         fprintf(logf, "DIAG: OK - fish rendered\n");
                 }
+            }
+        }
+
+        // === #1699R3 鱼群水波折射验收: mode4+合成高度场, 折射开/关像素差 ===
+        // 同一鱼(fsv1锦鲤)渲染两次: OFF(testFlags=0, 无折射快照) vs ON(testFlags=0x100,
+        // mode4发射器+vfxE透视+合成正弦高度场perturbance=0.12)。
+        // VS折射管线生效 → 两次鱼像素形态必有可测差异 (纯GPU位移, 无快照必为0差)。
+        {
+            const int rw = testW, rh = testH;
+            std::vector<unsigned char> pxOff((size_t)rw * rh * 4);
+            std::vector<unsigned char> pxOn((size_t)rw * rh * 4);
+            auto renderFishRefract = [&](unsigned char* dst, int flags) -> bool {
+                std::fill(dst, dst + (size_t)rw * rh * 4, 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestFlags(flags);
+                particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
+                particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
+                return particles::g_particleUI->renderSingleParticleToPixels(
+                    dst, rw, rh, 6, 63, -1.0f, 0.50f, 420.0f, 0.0f, 0.0f, 45);
+            };
+            bool okOff = renderFishRefract(pxOff.data(), 0);
+            bool okOn = renderFishRefract(pxOn.data(), 0x100);
+            int nonOff = 0, nonOn = 0, diffPx = 0;
+            for (int i = 0; i < rw * rh; i++) {
+                const uint8_t* a = &pxOff[(size_t)i * 4];
+                const uint8_t* b = &pxOn[(size_t)i * 4];
+                if (a[0] > 5 || a[1] > 5 || a[2] > 5 || a[3] > 5) nonOff++;
+                if (b[0] > 5 || b[1] > 5 || b[2] > 5 || b[3] > 5) nonOn++;
+                if (abs(a[0] - b[0]) > 8 || abs(a[1] - b[1]) > 8 || abs(a[2] - b[2]) > 8)
+                    diffPx++;
+            }
+            double diffPct = 100.0 * diffPx / (rw * rh);
+            stbi_write_png("auto_test_fish_refract_off.png", rw, rh, 4, pxOff.data(), rw * 4);
+            stbi_write_png("auto_test_fish_refract_on.png", rw, rh, 4, pxOn.data(), rw * 4);
+            dbgPrint("[auto-test] fish_refract: off=%dpx on=%dpx diff=%dpx (%.3f%%)\n",
+                     nonOff, nonOn, diffPx, diffPct);
+            if (logf) {
+                fprintf(logf, "--- fish_refract (mode4+syntheticHF) ---\n");
+                fprintf(logf, "off=%dpx on=%dpx diff=%dpx (%.3f%%)\n", nonOff, nonOn, diffPx, diffPct);
+                if (!okOff || !okOn || nonOff < rw * rh * 0.002 || nonOn < rw * rh * 0.002)
+                    fprintf(logf, "DIAG: FAIL - fish not rendered (off=%d on=%d)\n", nonOff, nonOn);
+                else if (diffPct < 0.40)
+                    fprintf(logf, "DIAG: FAIL - refraction has no effect (diff=%.3f%% < 0.4%%)\n", diffPct);
+                else
+                    fprintf(logf, "DIAG: PASS - refraction displaces fish pixels\n");
+            }
+        }
+
+        // === #1699R3 鱼群编队验收: 3种群游40成员×5s仿真 → 位置回读数值判定 ===
+        // fsv7饵球: 半径集中(球状) | fsv8 V楔: 航向系V开口朝后(横向|z|与后排正相关)
+        // fsv9海豚群: 弧形横向展开
+        {
+            struct SchoolSpec { const char* name; int fsv; };
+            SchoolSpec schools[] = {
+                {"school_fsv7_ball", 7}, {"school_fsv8_vee", 8}, {"school_fsv9_pod", 9},
+            };
+            for (auto& t : schools) {
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestFlags(0);
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleSystem->clearEmitters();
+                particles::g_particleSystem->killAllParticles();
+                particles::g_particleSystem->clearAtmosMask();
+                particles::g_particleSystem->clearGroundMask();
+                particles::g_particleSystem->clearWaterMask();
+                particles::g_particleSystem->setScreenSize(512, 512);
+                particles::EmitterConfig ec;
+                ec.type = particles::ParticleType::Snow;
+                ec.shape = particles::EmitterShape::Point;
+                ec.posX = 0.0f; ec.posY = 0.0f; ec.posZ = 0.0f;
+                ec.sizeX = 40.0f; ec.sizeY = 40.0f; ec.sizeZ = 40.0f;
+                ec.emitRate = 200.0f;
+                ec.maxParticles = 40;
+                ec.textureIndex = 62 + t.fsv;
+                ec.speedOverride = -1.0f;
+                ec.massOverride = 0.0f;
+                ec.lifeOverride = 30.0f;
+                ec.sizeOverride = 70.0f;
+                ec.vfxF = 1.0f;
+                float defA2, defB2, defC2;
+                particles::getDefaultVfx(particles::ParticleType::Snow, defA2, defB2, defC2);
+                ec.vfxA = defA2; ec.vfxB = defB2; ec.vfxC = defC2;
+                ec.vfxE = particles::getDefaultVfxE(particles::ParticleType::Snow);
+                particles::g_particleSystem->addEmitter(ec);
+                particles::Environment& envS = particles::g_particleSystem->getEnvironment();
+                envS.windBaseX = 0.0f; envS.windBaseY = 0.0f; envS.windBaseZ = 0.0f;
+                envS.windTurbulence = 0.0f;
+                envS.breezeWindX = 0.0f; envS.breezeWindY = 0.0f;
+                envS.airwaveWindX = 0.0f; envS.airwaveWindY = 0.0f;
+                envS.boundMinX = -300.0f; envS.boundMaxX = 300.0f;
+                envS.boundMinY = -220.0f; envS.boundMaxY = 220.0f;
+                envS.boundMinZ = -300.0f; envS.boundMaxZ = 300.0f;
+                // 相位确定性: env time从8s起 (capture@13s: fsv8 trF8=0.975rad, cos>0
+                // → 航向+X, corrV公式按fwd=+x成立)
+                envS.time = 8.0f;
+                uint32_t atlasTex2 = particles::g_particleTextures->getTextureHandle();
+                const float kDtS = 1.0f / 60.0f;
+                for (int f = 0; f < 300; f++) {           // 5s编队成熟
+                    particles::g_particleSystem->update(kDtS);
+                    if ((f & 7) == 0)
+                        particles::g_particleSystem->render(atlasTex2);
+                }
+                std::vector<float> posS;
+                int nS = particles::g_particleSystem->readAliveParticlePositions(posS, 64);
+                if (nS < 12) {
+                    dbgPrint("[auto-test] %s: FAIL alive=%d\n", t.name, nS);
+                    if (logf) fprintf(logf, "DIAG: FAIL - %s only %d alive\n", t.name, nS);
+                    continue;
+                }
+                // 质心+包络
+                double cx2=0, cy2=0, cz2=0;
+                for (int i = 0; i < nS; i++) {
+                    cx2 += posS[i*3]; cy2 += posS[i*3+1]; cz2 += posS[i*3+2];
+                }
+                cx2 /= nS; cy2 /= nS; cz2 /= nS;
+                double maxR = 0, sumR = 0;
+                for (int i = 0; i < nS; i++) {
+                    double dx = posS[i*3]-cx2, dy = posS[i*3+1]-cy2, dz = posS[i*3+2]-cz2;
+                    double r = sqrt(dx*dx+dy*dy+dz*dz);
+                    maxR = (std::max)(maxR, r); sumR += r;
+                }
+                double meanR = sumR / nS;
+                // V楔相关: fwd=+x(trF8=0.375rad, cos>0), 后排x小 |z|大 → corr(cx-x, |z-cz|)
+                double corrV = 0.0;
+                if (t.fsv == 8) {
+                    double sx2=0, sy2=0, sxy=0, sx2e=0, sy2e=0;
+                    for (int i = 0; i < nS; i++) {
+                        double behind = cx2 - posS[i*3];
+                        double latAbs = fabs(posS[i*3+2] - cz2);
+                        sx2 += behind; sy2 += latAbs;
+                    }
+                    double mx2 = sx2/nS, my2 = sy2/nS;
+                    for (int i = 0; i < nS; i++) {
+                        double a = (cx2 - posS[i*3]) - mx2;
+                        double b = fabs(posS[i*3+2] - cz2) - my2;
+                        sxy += a*b; sx2e += a*a; sy2e += b*b;
+                    }
+                    if (sx2e > 1e-6 && sy2e > 1e-6) corrV = sxy / sqrt(sx2e*sy2e);
+                }
+                bool pass = false;
+                if (t.fsv == 7) pass = (maxR < 150.0 && meanR > 15.0);
+                else if (t.fsv == 8) pass = (corrV > 0.25 && maxR > 60.0);
+                else pass = (maxR > 50.0 && meanR > 20.0);
+                dbgPrint("[auto-test] %s: alive=%d meanR=%.1f maxR=%.1f corrV=%.3f %s\n",
+                         t.name, nS, meanR, maxR, corrV, pass ? "PASS" : "FAIL");
+                for (int i = 0; i < nS && i < 40; i++)
+                    dbgPrint("[auto-test] %s p%02d (%.1f,%.1f,%.1f)\n",
+                             t.name, i, posS[i*3], posS[i*3+1], posS[i*3+2]);
+                if (logf) {
+                    fprintf(logf, "--- %s --- alive=%d meanR=%.1f maxR=%.1f corrV=%.3f\n",
+                            t.name, nS, meanR, maxR, corrV);
+                    fprintf(logf, "DIAG: %s - school formation\n", pass ? "PASS" : "FAIL");
+                }
+                particles::g_particleSystem->clearEmitters();
+                particles::g_particleSystem->killAllParticles();
             }
         }
 

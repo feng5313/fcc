@@ -233,7 +233,9 @@ void main(){
         }
         case 7: shapeParam=0.0; break;                  // Rain: 条状billboard
         case 8: {
-            // #1699 雪雹陨: hv0-3雪flake(轻灵翻滚) / hv4-5冰雹(hv4随机大小) / hv6-9陨石(大+斜向高速入场)
+            // #1699 雪雹陨: hv0-3雪flake(轻灵翻滚) / hv4-5冰雹(hv4随机大小) / hv6-9陨石(斜向高速入场)
+            // #1699R3: 删除emit侧家族缩放(×0.62/×1.7-2.7) — 家族尺寸统一由VS sizeMul标定,
+            // 双重缩放+emit钳位160曾把冰雹压到~8px/陨石钳平(特写/实景观感过小)
             int hv=int(min(variant,9u));
             if(hv<=3){
                 psize *= mix(0.95, 1.30, rnd());
@@ -243,12 +245,11 @@ void main(){
                 irv=(rnd()-0.5)*4.0; ipv=(rnd()-0.5)*3.0; iyv=(rnd()-0.5)*2.5;
             } else if(hv<=5){
                 float hsz = (hv==4) ? mix(0.65, 1.45, rnd()) : 1.10;   // 圆砾雹: 随机大小
-                psize *= hsz * 0.62;
+                psize *= hsz;
                 shapeParam=0.15+rnd()*0.35; initPitch=rnd()*3.14159;
                 irv=(rnd()-0.5)*6.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*4.0;
             } else {
-                // 陨石: 大石感 + 斜向下高速弹道 + 强旋转 (落地触发爆裂→见cs_physics t8块)
-                psize *= mix(1.7, 2.7, rnd());
+                // 陨石: 斜向下高速弹道 + 强旋转 (落地触发爆裂→见cs_physics t8块)
                 shapeParam=0.12+rnd()*0.28;
                 initPitch=rnd()*3.14159;
                 float mAng=rnd()*6.2831853;
