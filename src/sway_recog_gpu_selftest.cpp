@@ -223,6 +223,41 @@ void buildVegetationMasks(const uint8_t* px, int pw, int ph,
                 }
         }
     }
+    // ── 用户线框先验 (#8104 复审: 内容判据对 斜水线倒影带/浅水焦散/水下草滩
+    //   失效 — 行级水体抑制只能处理水平水带)。夹具=模拟认真用户画线框: 线框只
+    //   框 真实陆生植被 (风中摆动物理才有意义), 湖面/倒影/水下水草不入线框。
+    //   陆地布局 = 原图多模态勘察 (03529 Maroon Bells, u,v %):
+    //     左坡林 u0-34/v15-49.5 (左水线 v≈49.2-50)
+    //     对岸带 u28-88/v30-49  (远岸水线 v≈43-48)
+    //     右坡林 u62-100/v5-49  (右水线 v≈43-48, 上部裸岩仅稀疏灌丛)
+    //     前景草甸 下缘斜线: u18-40→v92起 (露滩), u40-73→v87, u73-100→v76.5
+    //     u<18 左下角 = 水下草滩+浅水焦散 → 全排除
+    {
+        auto vTopMeadow = [](int gx, int mres) {     // 草甸上缘 (格坐标)
+            float u = 100.0f * gx / mres;
+            if (u < 18.0f) return 100.0f;            // 水下 — 不入线框
+            if (u < 40.0f) return 92.0f;
+            if (u < 73.0f) return 87.0f;
+            return 76.5f;
+        };
+        for (int gy = 0; gy < mres; gy++)
+            for (int gx = 0; gx < mres; gx++) {
+                size_t i = (size_t)gy * mres + gx;
+                if (!maskF[i] && !maskG[i]) continue;
+                float u = 100.0f * gx / mres;
+                float v = 100.0f * gy / mres;
+                bool land =
+                    (u < 34.0f && v >= 15.0f && v < 49.5f) ||   // 左坡林
+                    (u >= 28.0f && u < 88.0f && v >= 30.0f &&
+                     v < 49.0f) ||                              // 对岸带
+                    (u >= 62.0f && v >= 5.0f && v < 49.0f) ||   // 右坡林
+                    (u >= 18.0f && v >= vTopMeadow(gx, mres));  // 前景草甸
+                if (!land) {
+                    maskF[i] = 0;
+                    maskG[i] = 0;
+                }
+            }
+    }
     // 绿强度分布 (校准: 各区域 P10/P50/P90)
     for (int reg = 0; reg < 4; reg++) {
         static const char* rn[4] = { "左倒影", "左坡真林", "前景草", "对岸" };
