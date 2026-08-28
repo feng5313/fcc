@@ -1681,15 +1681,15 @@ ParticleMesh generateFishMesh(int variant) {
     static const FishSpec2 kFish2[10] = {
         //len   hMax  flat  snout blunt beak  hump flatB tm  tLen tSpr forkD upLo...   dH   dSwp dCrv dPos  d2H  d2Pos aH   aPos  pec  pSwp pDrop pel
         {0.34f,0.075f,0.42f,0.020f,0.00f,0.00f,0.00f,0.0f, 0, 0.400f,0.400f,0.50f,1.0f,1.0f, 0.70f,0.30f,0.0f,0.38f, 0.25f,0.82f,0.30f,0.75f, 0.55f,0.70f,0.25f,0.35f},//0小杂鱼
-        {0.56f,0.160f,0.48f,0.030f,0.25f,0.00f,0.30f,0.0f, 0, 0.340f,0.450f,0.12f,1.0f,1.0f, 0.35f,0.15f,0.0f,0.36f, 0.12f,0.80f,0.25f,0.72f, 1.10f,0.90f,0.70f,0.50f},//1锦鲤 圆腹飘鳍
+        {0.56f,0.160f,0.48f,0.030f,0.25f,0.00f,0.30f,0.0f, 0, 0.340f,0.450f,0.12f,1.0f,1.0f, 0.35f,0.15f,0.0f,0.36f, 0.12f,0.80f,0.25f,0.72f, 0.30f,0.50f,0.60f,0.50f},//1锦鲤 #R3c pecLen→0.30(真鲤胸鳍≈体长25%)
         {0.62f,0.120f,0.40f,0.040f,0.10f,0.10f,0.15f,0.0f, 0, 0.340f,0.420f,0.60f,1.0f,1.0f, 0.60f,0.40f,0.0f,0.40f, 0.18f,0.85f,0.35f,0.72f, 0.60f,0.60f,0.30f,0.40f},//2鲑鱼 深叉尾+脂鳍
-        {0.78f,0.130f,0.44f,0.060f,0.15f,0.00f,0.00f,0.0f, 0, 0.400f,0.380f,0.35f,1.55f,0.75f, 1.15f,0.75f,0.10f,0.42f, 0.30f,0.80f,0.35f,0.70f, 0.85f,0.55f,0.45f,0.45f},//3鲨鱼 歪尾高背鳍
-        {0.40f,0.160f,2.20f,0.050f,0.50f,0.00f,0.00f,1.0f, 2, 1.150f,0.070f,0.00f,1.0f,1.0f, 0.06f,0.20f,0.0f,0.50f, 0.00f,0.85f,0.00f,0.75f, 1.30f,0.35f,0.15f,0.35f},//4鳐鱼 圆盘+鞭尾+巨翼
-        {0.60f,0.120f,0.40f,0.120f,0.40f,0.50f,0.00f,0.0f, 1, 0.260f,0.340f,0.35f,1.0f,1.0f, 0.60f,0.80f,0.60f,0.45f, 0.00f,0.85f,0.20f,0.75f, 0.60f,0.45f,0.20f,0.30f},//5海豚 吻突+镰刀背鳍+水平尾
-        {0.88f,0.190f,0.52f,0.020f,0.90f,0.00f,0.00f,0.0f, 1, 0.240f,0.300f,0.30f,1.0f,1.0f, 0.22f,0.30f,0.0f,0.72f, 0.00f,0.85f,0.00f,0.75f, 0.55f,0.40f,0.25f,0.22f},//6鲸鱼 平截箱头+水平尾
+        {0.78f,0.130f,0.44f,0.060f,0.15f,0.00f,0.00f,0.0f, 0, 0.400f,0.380f,0.35f,1.55f,0.75f, 1.15f,0.45f,0.10f,0.42f, 0.30f,0.80f,0.35f,0.70f, 0.42f,0.55f,0.45f,0.45f},//3鲨鱼 #R3c 背鳍直立0.45 镰刀胸鳍0.42
+        {0.40f,0.160f,2.20f,0.050f,0.50f,0.00f,0.00f,1.0f, 2, 1.350f,0.070f,0.00f,1.0f,1.0f, 0.06f,0.20f,0.0f,0.50f, 0.00f,0.85f,0.00f,0.75f, 0.30f,0.35f,0.15f,0.35f},//4鳐鱼 #R3c 盘体wProf×2.2主翼(翼体一体) pecLen1.30→0.30(旧翼=分离悬空板) 鞭尾1.15→1.35
+        {0.60f,0.120f,0.40f,0.120f,0.40f,0.50f,0.00f,0.0f, 1, 0.260f,0.340f,0.35f,1.0f,1.0f, 0.60f,0.55f,0.60f,0.45f, 0.00f,0.85f,0.20f,0.75f, 0.60f,0.45f,0.20f,0.30f},//5海豚 #R3c dSweep0.80→0.55(镰刀背鳍少后掠)
+        {0.88f,0.190f,0.52f,0.020f,0.90f,0.00f,0.00f,0.0f, 1, 0.240f,0.300f,0.30f,1.0f,1.0f, 0.22f,0.30f,0.0f,0.72f, 0.00f,0.85f,0.00f,0.75f, 0.35f,0.40f,0.25f,0.22f},//6鲸鱼 #R3c 胸鳍0.55→0.35(座头≈1/3体长)
         {0.30f,0.070f,0.42f,0.020f,0.00f,0.00f,0.00f,0.0f, 0, 0.400f,0.400f,0.45f,1.0f,1.0f, 0.60f,0.30f,0.0f,0.40f, 0.22f,0.82f,0.28f,0.75f, 0.55f,0.70f,0.25f,0.35f},//7小鱼群
         {0.36f,0.085f,0.38f,0.025f,0.00f,0.00f,0.00f,0.0f, 0, 0.380f,0.400f,0.55f,1.0f,1.0f, 0.50f,0.30f,0.0f,0.40f, 0.20f,0.82f,0.30f,0.74f, 0.50f,0.65f,0.25f,0.35f},//8大鱼群 沙丁
-        {0.50f,0.100f,0.40f,0.110f,0.40f,0.50f,0.00f,0.0f, 1, 0.260f,0.340f,0.35f,1.0f,1.0f, 0.55f,0.75f,0.55f,0.46f, 0.00f,0.85f,0.20f,0.75f, 0.58f,0.45f,0.20f,0.30f},//9海豚群
+        {0.50f,0.100f,0.40f,0.110f,0.40f,0.50f,0.00f,0.0f, 1, 0.260f,0.340f,0.35f,1.0f,1.0f, 0.55f,0.50f,0.55f,0.46f, 0.00f,0.85f,0.20f,0.75f, 0.58f,0.45f,0.20f,0.30f},//9海豚群 #R3c dSweep同步0.50
     };
     const FishSpec2& p = kFish2[variant];
 
@@ -1714,10 +1714,13 @@ ParticleMesh generateFishMesh(int variant) {
         return p.hMax * body * peduncle * humpT;
     };
     auto wProf = [&](float t) -> float {
-        // 鳐鱼盘形: 宽度中段凸起 (disc widest mid)
+        // 鳐鱼盘形 (#1699R3c): 前缘突圆+后缘内收的菱形盘, 翼尖在中后段t≈0.55;
+        // 翼展≈2.4倍体长(真鳐1.8~2.5) — 旧sin^0.55半圆剖面+1.3len分离翼=像椭球插机翼
         if (p.flatBody > 0.01f) {
-            float disc = powf(sinf(clampF01((t - 0.02f) / 0.96f) * PI), 0.55f);
-            return hProf(t) * p.flat * (0.55f + 0.75f * disc);
+            float u = clampF01((t - 0.02f) / 0.96f);
+            float disc = powf(sinf(u * PI), 0.8f);
+            float sweep = 1.0f - 0.38f * smooth01(clampF01((u - 0.45f) / 0.55f));
+            return hProf(t) * p.flat * (0.55f + 0.85f * disc) * sweep;
         }
         return hProf(t) * p.flat;
     };
@@ -1756,55 +1759,60 @@ ParticleMesh generateFishMesh(int variant) {
             }
     }
 
-    // ── 尾鳍: 双叶 4辐×3段×2 (竖叉尾/水平尾/鞭尾 同拓扑) ──
-    // 上叶起点=尾柄背侧, 辐0=后缘尖(最长), 辐4=水平轴侧(短→叉凹); 水平尾: 展向±X
+    // ── 尾鳍: #1699R3c 连体单扇面 7辐×3段 (风主#8090: 旧双叶分离像两把扇子) ──
+    // 真鱼尾=上下叶在尾柄处连成整体, 后缘V形凹口: 辐0=上叶前缘(α=+1.25rad) 连续扫到
+    // 辐6=下叶后缘(α=-1.05rad), 半径沿辐变化(上叶顶→凹口缩短→下叶顶);
+    // 鲨歪尾: upLen1.55/loLen0.75不对称半径; 鲸豚水平尾: 展向±X; 鳐鞭尾: 窄幅细长
     {
-        const int nSpoke = 4, nSeg = 3;
+        const int nSpoke = 7, nSeg = 3;
         float yRoot = -0.03f * p.len;
-        float zRootU = hProf(0.96f) * 0.65f, zRootL = -hProf(0.96f) * 0.65f;
+        float zRootU = hProf(0.96f) * 0.55f, zRootL = -hProf(0.96f) * 0.55f;
         float xr = wProf(0.96f) * 0.3f;
-        for (int lobe = 0; lobe < 2; lobe++) {
-            bool upper = (lobe == 0);
-            float zRoot = upper ? zRootU : zRootL;
-            float lobeLen = (upper ? p.upLen : p.loLen) * p.tailLen * p.len;
-            float spread = p.tailSpread * p.len * (upper ? 1.0f : -1.0f);
-            for (int sI = 0; sI < nSpoke; sI++)
-            for (int rJ = 0; rJ < nSeg; rJ++) {
-                float fA = (float)sI / nSpoke, fB = (float)(sI + 1) / nSpoke;
-                float gA = (float)rJ / nSeg, gB = (float)(rJ + 1) / nSeg;
-                // 辐角: 0=朝后(尖) → 1=朝展向(短,叉凹); 鞭尾无叉(forkD=0等长)
-                float aA = mixf(0.20f, 1.30f, fA), aB = mixf(0.20f, 1.30f, fB);
-                float lA = lobeLen * mixf(1.0f, 1.0f - p.forkD * 0.85f, fA);
-                float lB = lobeLen * mixf(1.0f, 1.0f - p.forkD * 0.85f, fB);
-                (void)aA; (void)aB; (void)lA; (void)lB;
-                auto vert = [&](float fSpan, float g) -> float* {
-                    float ang = mixf(0.20f, 1.30f, fSpan);
-                    float ln = lobeLen * mixf(1.0f, 1.0f - p.forkD * 0.85f, fSpan);
-                    float r = g;
-                    static float out[3];
-                    if (p.tailMode == 1) {
-                        // 水平尾(鲸豚): 展向±X(gen), 指向-Y(后), 板面法线Z
-                        out[0] = xr + cosf(ang) * ln * r;
-                        out[1] = yRoot - sinf(ang) * ln * r;
-                        out[2] = zRoot * (1.0f - 0.8f * r);
-                    } else {
-                        // 竖尾/鞭尾: 展向±Z, 指向-Y, 板面法线X
-                        out[0] = 0.0f;
-                        out[1] = yRoot - cosf(ang) * ln * r;
-                        out[2] = zRoot + (spread - zRoot) * sinf(ang) * r;
-                    }
-                    return out;
-                };
-                float u0 = 0.02f + 0.96f * (0.5f * lobe + 0.48f * fA);
-                float u1 = 0.02f + 0.96f * (0.5f * lobe + 0.48f * fB);
-                float* P00 = vert(fA, gA); float x00=P00[0],y00=P00[1],z00=P00[2];
-                float* P01 = vert(fA, gB); float x01=P01[0],y01=P01[1],z01=P01[2];
-                float* P11 = vert(fB, gB); float x11=P11[0],y11=P11[1],z11=P11[2];
-                float* P10 = vert(fB, gA); float x10=P10[0],y10=P10[1],z10=P10[2];
-                float vA = gA, vB2 = gB;
-                addQuad(x00,y00,z00, u0,vA,  x01,y01,z01, u0,vB2,
-                        x11,y11,z11, u1,vB2, x10,y10,z10, u1,vA,  1,0,0);
-            }
+        float lenU = p.upLen * p.tailLen * p.len;
+        float lenL = p.loLen * p.tailLen * p.len;
+        float notch = 1.0f - p.forkD * 0.92f;              // 凹口处半径比(深叉)
+        float aTop = (p.tailMode == 2) ? 0.30f : 0.55f;    // #R3c 1.25→0.55 上叶后掠收窄(旧72°像折扇)
+        float aBot = (p.tailMode == 2) ? -0.30f : -0.50f;  // 下叶 -1.05→-0.50
+        float notchK = (p.tailMode == 2) ? 0.50f : 0.45f;  // 凹口辐位
+        // 半径包络 R(φ): 上叶顶lenU → 凹口rNotch → 下叶顶lenL (平滑两段, 连体无空隙)
+        float rNotch = 0.5f * (lenU + lenL) * notch;
+        auto lobeR2 = [&](float f) -> float {
+            if (f <= notchK)
+                return mixf(lenU, rNotch, smooth01(f / notchK));
+            return mixf(rNotch, lenL, smooth01((f - notchK) / (1.0f - notchK)));
+        };
+        for (int sI = 0; sI < nSpoke - 1; sI++)
+        for (int rJ = 0; rJ < nSeg; rJ++) {
+            float fA = (float)sI / (nSpoke - 1), fB = (float)(sI + 1) / (nSpoke - 1);
+            float gA = (float)rJ / nSeg, gB = (float)(rJ + 1) / nSeg;
+            auto vert = [&](float fSpan, float g) -> float* {
+                float ang = mixf(aTop, aBot, fSpan);           // 辐角: 上叶→下叶连续
+                float ln = lobeR2(fSpan);
+                float r = g;
+                static float out[3];
+                if (p.tailMode == 1) {
+                    // 水平尾(鲸豚): 连体扇面展向±X, 指向-Y, 板面法线Z
+                    out[0] = xr + cosf(ang) * ln * r;
+                    out[1] = yRoot - sinf(ang) * ln * r;
+                    out[2] = (zRootU + zRootL) * 0.5f * (1.0f - 0.85f * r);
+                } else {
+                    // 竖尾/鞭尾: 连体扇面展向±Z, 指向-Y, 板面法线X
+                    float zLine = mixf(zRootU, zRootL, fSpan); // 尾柄侧连线
+                    out[0] = 0.0f;
+                    out[1] = yRoot - cosf(ang) * ln * r;
+                    out[2] = mixf(zLine, sinf(ang) * ln, r);   // 根在尾柄线上, 展开到辐向
+                }
+                return out;
+            };
+            float u0 = 0.02f + 0.96f * fA;
+            float u1 = 0.02f + 0.96f * fB;
+            float* P00 = vert(fA, gA); float x00=P00[0],y00=P00[1],z00=P00[2];
+            float* P01 = vert(fA, gB); float x01=P01[0],y01=P01[1],z01=P01[2];
+            float* P11 = vert(fB, gB); float x11=P11[0],y11=P11[1],z11=P11[2];
+            float* P10 = vert(fB, gA); float x10=P10[0],y10=P10[1],z10=P10[2];
+            float vA = gA, vB2 = gB;
+            addQuad(x00,y00,z00, u0,vA,  x01,y01,z01, u0,vB2,
+                    x11,y11,z11, u1,vB2, x10,y10,z10, u1,vA,  1,0,0);
         }
     }
 
@@ -1989,9 +1997,10 @@ ParticleMesh generateFishMesh(int variant) {
 // v4: #1679 slot5 萤火虫→飞鸟 mesh (老cache强制重建)
 // v22: #1699 slot8雪雹陨十变体 + slot6雪花→鱼群十变体 (老cache强制重建)
 // v23: #1699R3 真鱼形mesh重做(封闭极点/尾型3模/鳍系完整) + 雪雹陨形态分化 (老cache强制重建)
+// v24: #1699R3c 尾鳍连体单扇面(7辐V凹口) + 锦鲤胸鳍去长剑 + 鲨背鳍直立 + 鳐菱形盘体 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 23; // v23: #1699R3 真鱼形/雪雹陨分化重建
+static const uint32_t MESH_CACHE_VERSION = 24; // v24: #1699R3c 尾鳍连体/鳍系比例/鳐盘体
 
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");

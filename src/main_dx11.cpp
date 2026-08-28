@@ -2107,7 +2107,9 @@ int main(int argc, char **argv) {
 
 #ifdef _WIN32
   // ---- 截屏全局热键注册（配置已加载） ----
-  registerScreenshotHotkeyFromConfig();
+  // #8094: auto-test 不注册系统级热键 (RegisterHotKey(nullptr)=全系统截获该组合键)
+  if (!autoTest)
+    registerScreenshotHotkeyFromConfig();
 #endif
 
 #ifdef _WIN32
@@ -2334,20 +2336,38 @@ int main(int argc, char **argv) {
   }
 #endif
 
-  ShowWindow(g_hwnd, SW_SHOWNORMAL);
+  // #8094/#8095 风主指令: auto-test 绝不截获键盘/鼠标 —
+  //   1) fcc窗口=全屏WS_POPUP(0,0,fbW,fbH), 覆盖整屏吃掉所有鼠标点击
+  //      → auto-test 移出屏幕外(-32000), 用户桌面完全照常工作;
+  //   2) 不激活(SW_SHOWNOACTIVATE)不抢键盘焦点;
+  //   3) 不注册 RIDEV_INPUTSINK 原始输入 + 主循环跳过 processRawInput;
+  //   4) processWin32Input 原本就跳过 (键盘鼠标处理零消费)。
+  //   消息泵(DispatchMessageW)保留 — Windows窗口存活必需, 非输入截获。
+  ShowWindow(g_hwnd, autoTest ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+  if (autoTest) {
+    // 摘掉置顶 + 移出屏幕: 全屏POPUP窗口在屏幕上=拦截全部鼠标点击
+    LONG_PTR exs = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
+    exs &= ~(LONG_PTR)WS_EX_TOPMOST;
+    SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, exs);
+    SetWindowPos(g_hwnd, HWND_NOTOPMOST, -32000, -32000, 0, 0,
+                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  }
 
   // 应用 always_on_top 配置（统一入口；配置为 false 时把创建时的
   // WS_EX_TOPMOST 降级为 NOTOPMOST）
-  applyAlwaysOnTop();
+  if (!autoTest)
+    applyAlwaysOnTop();
 
-  // 注册原始鼠标滚轮输入
-  RAWINPUTDEVICE rid = {};
-  rid.usUsagePage = 0x01;
-  rid.usUsage = 0x02;
-  rid.dwFlags = RIDEV_INPUTSINK;
-  rid.hwndTarget = g_hwnd;
-  if (!RegisterRawInputDevices(&rid, 1, sizeof(rid)))
-    dbgPrint("[fcc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
+  // 注册原始鼠标滚轮输入 (auto-test 不注册 — 不监听任何用户输入)
+  if (!autoTest) {
+    RAWINPUTDEVICE rid = {};
+    rid.usUsagePage = 0x01;
+    rid.usUsage = 0x02;
+    rid.dwFlags = RIDEV_INPUTSINK;
+    rid.hwndTarget = g_hwnd;
+    if (!RegisterRawInputDevices(&rid, 1, sizeof(rid)))
+      dbgPrint("[fcc] RegisterRawInputDevices 失败: %lu\n", GetLastError());
+  }
 
   // 注册触摸支持（用于编辑器触摸手势）
   RegisterTouchWindow(g_hwnd, 0);
@@ -3705,6 +3725,22 @@ int main(int argc, char **argv) {
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
                     px.data(), testW, testH, 8, t.hv, -1.0f, 0.50f,
                     t.sizePx, 0.0f, t.pitchDeg, 60);
+                // #1699R3c alpha谜团插桩: hv0/hv6 debug15-22 灰度定位压alpha环节
+                if (ok && (t.hv == 0 || t.hv == 6)) {
+                    for (int dm = 15; dm <= 22; dm++) {
+                        std::fill(px.begin(), px.end(), 0);
+                        particles::g_particleUI->clearTestOverrides();
+                        particles::g_particleUI->setTestDebugMode(dm);
+                        particles::g_particleUI->setTestLight(70.0f, 60.0f, 1.0f);
+                        particles::g_particleUI->renderSingleParticleToPixels(
+                            px.data(), testW, testH, 8, t.hv, -1.0f, 0.50f,
+                            t.sizePx, 0.0f, t.pitchDeg, 60);
+                        char dbgPath[128];
+                        snprintf(dbgPath, sizeof(dbgPath), "auto_test_dbg%d_hv%d.png", dm, t.hv);
+                        stbi_write_png(dbgPath, testW, testH, 4, px.data(), testW * 4);
+                    }
+                    particles::g_particleUI->clearTestOverrides();
+                }
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
                     if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
@@ -3768,18 +3804,18 @@ int main(int argc, char **argv) {
 
         // === #1699 鱼群渲染测试: fsv0..9 各渲一张 (平视侧影, 尾摆静帧展形) ===
         {
-            struct FishSpec2 { const char* name; int fsv; float sizePx; };
+            struct FishSpec2 { const char* name; int fsv; float sizePx; float pitch; };
             FishSpec2 fishes[] = {
-                {"fish_fsv0_minnow",   0, 300.0f},
-                {"fish_fsv1_koi",      1, 500.0f},
-                {"fish_fsv2_salmon",   2, 480.0f},
-                {"fish_fsv3_shark",    3, 560.0f},
-                {"fish_fsv4_ray",      4, 520.0f},
-                {"fish_fsv5_dolphin",  5, 520.0f},
-                {"fish_fsv6_whale",    6, 700.0f},
-                {"fish_fsv7_smallsch", 7, 250.0f},
-                {"fish_fsv8_bigsch",   8, 280.0f},
-                {"fish_fsv9_poddol",   9, 420.0f},
+                {"fish_fsv0_minnow",   0, 300.0f,  0.0f},
+                {"fish_fsv1_koi",      1, 500.0f,  0.0f},
+                {"fish_fsv2_salmon",   2, 480.0f,  0.0f},
+                {"fish_fsv3_shark",    3, 560.0f,  0.0f},
+                {"fish_fsv4_ray",      4, 520.0f, 62.0f},   // #R3c 鳐鱼斜俯视62°展盘体
+                {"fish_fsv5_dolphin",  5, 520.0f,  0.0f},
+                {"fish_fsv6_whale",    6, 700.0f,  0.0f},
+                {"fish_fsv7_smallsch", 7, 250.0f,  0.0f},
+                {"fish_fsv8_bigsch",   8, 280.0f,  0.0f},
+                {"fish_fsv9_poddol",   9, 420.0f,  0.0f},
             };
             for (auto& t : fishes) {
                 std::fill(px.begin(), px.end(), 0);
@@ -3791,7 +3827,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
                     px.data(), testW, testH, 6, t.fsv, -1.0f, 0.50f,
-                    t.sizePx, 0.0f, 0.0f, 60);
+                    t.sizePx, 0.0f, t.pitch, 60);
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
                     if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
@@ -3849,6 +3885,60 @@ int main(int argc, char **argv) {
                         fprintf(logf, "DIAG: FAIL - fish not visible\n");
                     else
                         fprintf(logf, "DIAG: OK - fish rendered\n");
+                }
+            }
+        }
+
+        // === #1699R3c 鱼群编队特写: fsv7-9 满编40成员群游 (编队收敛后采集) ===
+        // 单粒子特写看不出群游 — 40成员与school数值测试同规格:
+        //   fsv7饵球(密集诱饵球) / fsv8大鱼群V楔 / fsv9海豚群弧+跃水
+        // 成员sizePx=80(可见全长≈87px), warmup 420帧=7s(编队收敛, 数值验收corrV@5s=0.69)
+        {
+            struct SchoolSpec { const char* name; int fsv; };
+            SchoolSpec schools[] = {
+                {"school_fsv7_ball", 7},
+                {"school_fsv8_vee",  8},
+                {"school_fsv9_arc",  9},
+            };
+            for (auto& t : schools) {
+                std::fill(px.begin(), px.end(), 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestFlags(0);
+                particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
+                particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
+                bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+                    px.data(), testW, testH, 6, t.fsv, -1.0f, 0.50f,
+                    80.0f, 0.0f, 0.0f, 420);
+                if (!ok) {
+                    dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
+                    if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
+                    continue;
+                }
+                int nonZero = 0;
+                long long sumR = 0, sumG = 0, sumB = 0;
+                for (int y = 0; y < testH; y++) for (int x = 0; x < testW; x++) {
+                    int i = y * testW + x;
+                    if (px[i*4] > 5 || px[i*4+1] > 5 || px[i*4+2] > 5 || px[i*4+3] > 5) {
+                        nonZero++; sumR += px[i*4]; sumG += px[i*4+1]; sumB += px[i*4+2];
+                    }
+                }
+                double coverage = 100.0 * nonZero / (testW * testH);
+                char pngPath[128];
+                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
+                dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%lld,%lld,%lld)\n",
+                         t.name, coverage,
+                         nonZero ? sumR/nonZero : 0LL,
+                         nonZero ? sumG/nonZero : 0LL,
+                         nonZero ? sumB/nonZero : 0LL);
+                if (logf) {
+                    fprintf(logf, "--- %s (fsv=%d school40) ---\n", t.name, t.fsv);
+                    fprintf(logf, "coverage=%.2f%%\n", coverage);
+                    if (coverage < 2.0)
+                        fprintf(logf, "DIAG: FAIL - school too sparse (coverage=%.2f%%)\n", coverage);
+                    else
+                        fprintf(logf, "DIAG: OK - school rendered\n");
                 }
             }
         }
@@ -4060,6 +4150,35 @@ int main(int argc, char **argv) {
             }
         }
 
+        // === #1699R3c 帧率基准(#8090 "4000fps→50fps"): 满编稳态每帧实测 ===
+        // 鸟(t5成熟基线)/鱼群(t6)/雪雹陨(t8)同法对照 — 场景间ms差=新特效真实成本;
+        // 两档分辨率: 512²轻载(CS/顶点侧) + 1920×1080真实填充率(FS像素侧,
+        // 全屏4K下的FS开销只有大FBO才暴露 — 512²测不出像素填充瓶颈)。
+        {
+            struct PerfCase { const char* name; int type; int texIdx; int count; float rate; };
+            PerfCase cases[] = {
+                {"perf_bird_t5",  5, 2,  60,  60.0f},  // 飞鸟群 基线(成熟管线)
+                {"perf_fish_t6",  6, 1,  60,  60.0f},  // 鱼群满编(锦鲤60条)
+                {"perf_bolt_t8",  8, 4, 140, 100.0f},  // 雪雹陨满编(圆砾雹140, 真实坠速/爆炸)
+            };
+            for (auto& pc : cases) {
+                float msS = particles::g_particleUI->benchmarkScenarioMs(
+                    pc.type, pc.texIdx, pc.count, pc.rate, 90, 180, 512, 512);
+                dbgPrint("[perf] %s 512^2: avgMs=%.3f -> est_fps=%.0f (count=%d)\n",
+                         pc.name, msS, msS > 0.0f ? 1000.0f / msS : -1.0f, pc.count);
+                if (logf)
+                    fprintf(logf, "--- %s 512: avgMs=%.3f est_fps=%.0f ---\n",
+                            pc.name, msS, msS > 0.0f ? 1000.0f / msS : -1.0f);
+                float msF = particles::g_particleUI->benchmarkScenarioMs(
+                    pc.type, pc.texIdx, pc.count, pc.rate, 45, 120, 1920, 1080);
+                dbgPrint("[perf] %s 1080p: avgMs=%.3f -> est_fps=%.0f (count=%d)\n",
+                         pc.name, msF, msF > 0.0f ? 1000.0f / msF : -1.0f, pc.count);
+                if (logf)
+                    fprintf(logf, "--- %s 1080p: avgMs=%.3f est_fps=%.0f ---\n",
+                            pc.name, msF, msF > 0.0f ? 1000.0f / msF : -1.0f);
+            }
+        }
+
         if (logf) {
             fprintf(logf, "\n=== DONE ===\n");
             fclose(logf);
@@ -4073,7 +4192,8 @@ int main(int argc, char **argv) {
 
     // Win32 消息泵
     double _tPumpStart = platformGetTime();
-    processRawInput();
+    if (!autoTest)
+      processRawInput(); // #8094: auto-test 不读原始输入(不截获滚轮/键盘)
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
       // RegisterHotKey(nullptr,...) 投递的 WM_HOTKEY 消息 hwnd 为 NULL，
@@ -5249,17 +5369,20 @@ int main(int argc, char **argv) {
 
         // 自适应: 用上一帧总耗时(含Present阻塞)判断GPU是否积压
         // 阈值设计(物理90Hz, dt=11ms):
-        //   <33ms(30fps+): 全速3步  — GPU跟得上
-        //   33~66ms(15~30fps): 2步  — GPU开始积压，减载
-        //   66~150ms: 1步          — GPU严重积压，最小负载
+        //   <22ms(45fps+): 全速3步  — GPU跟得上
+        //   22~33ms(30~45fps): 2步  — GPU开始积压，减载
+        //   >33ms(慢帧): 1步        — GPU积压，最小负载
         //   >150ms: 0步(跳过)       — GPU饱和，让GPU追赶
-        // 自适应步数 (GPU/CPU 共用累加器; --cpu 不再每显示帧强制步进,
-        // 否则柔体~2ms/帧会把显示帧率钉在 ~300fps, 看起来像“限帧”)
+        // #1699R3d(#8090 50fps断崖): 旧梯度>33ms仍给2步 — div=256柔体每步~10ms时
+        // 2步=20ms GPU → 帧≥38ms锁死25fps死循环(帧慢→补步多→更慢)。改为1步:
+        // 帧≈12ms回升→稳态70-90fps, 物理频率等效70-90Hz接近满速, 布料观感平滑。
+        // 注意: >66ms 区间必须保留 1 步(不能 0) — auto-test/冷启动期大量慢帧,
+        // 若 0 步则柔体永不步进 → clothReady 永不就绪 → display-gate hold 全黑。
         if (s_prevFrameTotal > 0.150)
           s_physStepsThisFrame = testAll ? 1 : 0;
-        else if (s_prevFrameTotal > 0.066)
-          s_physStepsThisFrame = 1;
         else if (s_prevFrameTotal > 0.033)
+          s_physStepsThisFrame = 1;
+        else if (s_prevFrameTotal > 0.022)
           s_physStepsThisFrame = 2;
         else
           s_physStepsThisFrame = 3;
@@ -6282,6 +6405,15 @@ int main(int argc, char **argv) {
         // #1699R2: D3D11水波参数快照 → GL粒子系统 (鱼mode4折射; 高度场CPU旁路
         // 双staging乒乓, GL在本帧上传的是上一帧applyRender发布的数据)
         if (particles::g_particleSystem) {
+            // R3d性能门控(#8090水波性能): 高度场CPU快照的Map是每帧D3D11同步点,
+            // 仅存在活跃鱼群(Snow槽位type6)emitter时才回读, 无鱼场景零同步开销
+            bool hasFishEmitter = false;
+            const int emCount = particles::g_particleSystem->getEmitterCount();
+            for (int i = 0; i < emCount; i++) {
+                const auto& e = particles::g_particleSystem->getEmitter(i);
+                if ((int)e.type == 6 && e.emitRate > 0.0f) { hasFishEmitter = true; break; }
+            }
+            dx11ripples::setHeightSnapshotEnabled(hasFishEmitter);
             auto rrf = dx11ripples::getRippleRefract();
             particles::RippleRefractGL rq;
             rq.active = rrf.active; rq.res = rrf.res;

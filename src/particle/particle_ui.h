@@ -289,6 +289,18 @@ public:
                                     int warmupFrames = 0);
   double lastSingleParticleGpuMs() const { return lastSingleParticleGpuMs_; }
 
+  // #1699R3c 帧率基准(#8090 "4000fps→50fps"): 满编稳态场景每帧实测成本
+  // (type/texIdx=粒子类型与变体, count/emitRate=满编数与出生率,
+  //  warmupFrames预热后计测measureFrames帧: 每帧=完整GPU管线 update+render,
+  //  无readback干扰, 结尾glFinish同步取墙钟) — 返回平均帧毫秒(-1=失败)。
+  // bw/bh=离屏FBO分辨率: 512²轻载对照 + 1920×1080真实填充率(FS像素着色
+  // 在4K级分辨率的开销只有大FBO才暴露)。
+  // 用途: 鸟(成熟基线)/鱼群/雪雹陨同法对照, 场景间ms差=新特效真实成本。
+  float benchmarkScenarioMs(int type, int texIdx, int count, float emitRate,
+                            int warmupFrames = 90, int measureFrames = 180,
+                            int bw = 512, int bh = 512);
+
+
   // billboard worley 隔离测试: 静止2D quad直接跑worley2D着色
   void renderWorleyBillboardTest();
   // === auto-test 参数override (在 renderSingleParticleToPixels 之前设置) ===

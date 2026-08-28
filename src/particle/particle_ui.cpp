@@ -13,6 +13,7 @@
 #include "log.h"
 #include "particle_collision.h"
 #include "particle_mesh.h"
+#include "platform_time.h"       // platformGetTime (R3d分段插桩)
 #include "platform_win32.h"      // g_hwnd
 #include "plugins/plugin_host.h" // display override (music cover)
 #include "softbody_render.h"     // getBreezeForceX/Y, getDirectWindForceX/Y
@@ -20,6 +21,7 @@
 #include "viewer.h"              // g_viewer (lastMouseX/Y, lmbWasDown)
 #include "mouse_sampler.h"       // #7641 统一鼠标源(固定频率平滑,帧率无关)
 #include <algorithm>
+#include <chrono> // #1699R3c benchmarkScenarioMs 墙钟计时
 
 // stbi_write_png for billboard test
 #define STB_IMAGE_WRITE_IMPLEMENTATION_ALREADY
@@ -2469,6 +2471,22 @@ void ParticleUI::renderUI() {
             if (pSliderFloat(TI(u8"水波透视(上小下大)", "##fishE").c_str(), &vfxE_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"固定位置发射器钉在水面时: 出生强制水下+近大远小透视(0.55=默认); 同时影响水下扭曲"));
+            // #1699R3c: 鱼群编队紧凑度 (vfxD) — 群游半径/间距整体缩放
+            if (pSliderFloat(TI(u8"编队紧凑度", "##fishD").c_str(), &vfxD_, 0.4f, 1.8f, "%.3f")) anyVfxChanged = true;
+            if (pSliderWasHovered())
+              ImGui::SetTooltip("%s", _(u8"鱼群群游半径/间距倍率: 0.4=稀疏散群, 1.0=标定, 1.8=紧密诱饵球"));
+          }
+          // #1699R3c: 雪雹陨 vfxD/E/F — 自发光/坠速/旋转 (全家族生效)
+          if (pt == ParticleType::Hail) {
+            if (pSliderFloat(TI(u8"自发光", "##boltD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
+            if (pSliderWasHovered())
+              ImGui::SetTooltip("%s", _(u8"幻晶雪呼吸辉光/辉光雹内芯/陨石熔流脉动强度: 0=熄灭, 0.6=默认, 1.5=爆闪"));
+            if (pSliderFloat(TI(u8"坠落速度", "##boltE").c_str(), &vfxE_, 0.25f, 2.5f, "%.3f")) anyVfxChanged = true;
+            if (pSliderWasHovered())
+              ImGui::SetTooltip("%s", _(u8"全体下落速度倍率: 0.25=飘浮缓落, 1.0=标定, 2.5=疾坠(雪flake基准=面板速度×0.18×此值)"));
+            if (pSliderFloat(TI(u8"旋转翻滚", "##boltF").c_str(), &vfxF_, 0.0f, 3.0f, "%.3f")) anyVfxChanged = true;
+            if (pSliderWasHovered())
+              ImGui::SetTooltip("%s", _(u8"翻滚扭矩倍率: 0=冻结姿态, 1.0=标定, 3.0=狂旋(陨石翻滚/雪花摇曳)"));
           }
           // #1674/#1686i: 火焰喷射方向 — 角度0~360°(0=上, 90=右, 顺时针, 与面板风向同语义);
           // 根部固定顶点剪切, τ=0.5s回正后按火焰特性上飘 (见 vs_particle.glsl)
@@ -4945,6 +4963,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // #1679: 飞鸟(type5)单粒子特写同样用俯视(展示翅面贴图; 不用展示模式)
     // #1699: 雪雹陨(type8)俯视—雪flake薄盘(fam0厚度Y×0.075)必须盘面对相机才显形
     //        鱼群(type6)平视(0.5)—侧影展示鱼体/尾鳍轮廓(pitchDeg=0设计语义)
+    //        鳐鱼(fsv4)例外: 盘体水平展开菱形, 平视只见侧缘鼓包 — 用pitchDeg驱动
+    //        俯仰(viewAngle=0.5-pitchDeg/180, pitchDeg=62°→0.156俯视)展示盘面翼展
     float savedViewAngle = viewAngle_;
     bool savedDispMode = g_particleSystem->getInsectDisplayMode();
     if (type == 16) {
@@ -4958,8 +4978,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       viewAngle_ = 0.0f;
       g_particleSystem->setViewAngle(0.0f);
     } else if (type == 6) {
-      viewAngle_ = 0.5f;
-      g_particleSystem->setViewAngle(0.5f);
+      float fishVA = (texIdx == 4) ? (0.5f - pitchDeg / 180.0f) : 0.5f;
+      viewAngle_ = fishVA;
+      g_particleSystem->setViewAngle(fishVA);
     }
     // 保存当前emitter状态 (渲染结束后恢复)
     std::vector<EmitterConfig> savedEmitters = g_particleSystem->getEmitters();
@@ -4977,13 +4998,16 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     g_particleSystem->killAllParticles();
 
     // 创建单粒子发射器 (中心位置, 零初速, 漂浮)
+    // #1699R3c: 鱼群编队特写(type6, fsv7-9) → 40成员发射器(与school数值测试同规格),
+    // 群游语义只有满编才可验证 — 单粒子特写看不出编队
+    bool isSchoolTest = (type == 6 && texIdx >= 7);
     EmitterConfig ec;
     ec.type = (ParticleType)type;
     ec.shape = EmitterShape::Point;
     ec.posX = 0.0f; ec.posY = 0.0f; ec.posZ = 0.0f;
     ec.sizeX = 1.0f; ec.sizeY = 1.0f; ec.sizeZ = 1.0f;
-    ec.emitRate = 60.0f;  // 高发射率确保第一帧就发射
-    ec.maxParticles = 1;
+    ec.emitRate = isSchoolTest ? 480.0f : 60.0f; // school: 40成员10帧内满编
+    ec.maxParticles = isSchoolTest ? 40 : 1;
     ec.dirX = 0.0f; ec.dirY = 0.0f; ec.dirZ = 0.0f;
     // #1699: 鱼群特写发射方向=+X → spawn yaw=atan(-1,0)=-90° → 鱼侧对相机展示侧影
     if (type == 6) ec.dirX = 1.0f;
@@ -5092,20 +5116,29 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // #1699R1 雪雹陨(type8): 60帧warmup内陨石初速170-340px/s+落体加速远超512画面,
     // flake上飘/冰雹落地弹出 — 不缩框则特写全部飘走(coverage≈0假阴性)
     if (type == 5 || type == 6 || type == 8) {
-      // #1699R3: 冰雹/陨石mesh家族(hv4-9)坠落物理(强制fallTarget≥80px/s+陨石出生
-      // 170-340px/s弹道)会在60帧warmup坠出±40回收框 → 特写框放宽+warmup钳短,
-      // 只验外形不验物理 (flake hv0-3轻灵漂浮, 60帧姿态收敛保持不变)
       bool boltMeshFam = (type == 8 && texIdx >= 4);
-      env.boundMinX = boltMeshFam ? -180.0f : -40.0f;
-      env.boundMaxX = boltMeshFam ?  180.0f :  40.0f;
-      env.boundMinY = boltMeshFam ? -80.0f : -40.0f;
-      env.boundMaxY = boltMeshFam ? 240.0f : 40.0f;
-      env.boundMinZ = boltMeshFam ? -180.0f : -40.0f;
-      env.boundMaxZ = boltMeshFam ?  180.0f :  40.0f;
+      // #1699R3c: 鱼群编队特写(fsv7-9) 40成员 meanR≈75px+成员体长 → 框±250;
+      // 单鱼(fsv0-6)vfxF=0停在原点 ±40 即可
+      bool fishSchool = (type == 6 && texIdx >= 7);
+      env.boundMinX = fishSchool ? -250.0f
+                    : boltMeshFam ? -420.0f : -40.0f;
+      env.boundMaxX = fishSchool ?  250.0f
+                    : boltMeshFam ?  420.0f :  40.0f;
+      env.boundMinY = fishSchool ? -250.0f
+                    : boltMeshFam ? -420.0f : -40.0f;
+      env.boundMaxY = fishSchool ?  250.0f
+                    : boltMeshFam ?  420.0f :  40.0f;
+      env.boundMinZ = fishSchool ? -120.0f
+                    : boltMeshFam ? -420.0f : -40.0f;
+      env.boundMaxZ = fishSchool ?  120.0f
+                    : boltMeshFam ?  420.0f :  40.0f;
       // vfxF=飞行速度倍率; 0 → CS 把 maxSpd 钳成 0, 停在原点仍扇翅/摆尾
-      EmitterConfig &emB = g_particleSystem->getEmitter(
-          g_particleSystem->getEmitterCount() - 1);
-      emB.vfxF = 0.0f;
+      // (school特写不钳 — 群游巡航语义必须活着)
+      if (!fishSchool) {
+        EmitterConfig &emB = g_particleSystem->getEmitter(
+            g_particleSystem->getEmitterCount() - 1);
+        emB.vfxF = 0.0f;
+      }
     }
     env.groundY = -(float)h;
     env.viewScale = 1.0f;
@@ -5130,6 +5163,28 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     }
 
     // 最终采集帧: 清除FBO后 update+render (warmup=0时也保证粒子已发射)
+    // #1699R3c 治本: emit首粒子时机随机(0~60帧, rnd按绝对帧漂移) — 采集时粒子可能
+    // age<0.66s → birthFade≈0 → 特写随机全黑(实测flake endFade在0.03~1.0随机)。
+    // 治本: 采集前推进物理直到首活粒子成熟(age≥0.8s>0.66淡入窗口), 上限150帧(2.5s)。
+    // 陨石/冰雹弹道由放宽的±420回收框容纳(fcc粒子oob即回收, 见下emit框配置)。
+    {
+      for (int k = 0; k < 150; k++) {
+        float pdChk[24] = {0};
+        bool mature = false;
+        if (g_particleSystem->readFirstAliveParticle(pdChk, 10000) >= 0) {
+          float ageS = pdChk[10] - pdChk[7]; // initLife(rotation.z) - life(velLife.w)
+          if (ageS >= 0.8f) mature = true;
+        } else {
+          mature = true; // 尚无粒子: 继续推进发射
+        }
+        if (mature) break;
+        pBindFBO(GL_FRAMEBUFFER, s_fbo);
+        glViewport(0, 0, w, h);
+        glClear(GL_COLOR_BUFFER_BIT | 0x00000100);
+        g_particleSystem->update(kDt);
+        g_particleSystem->render(atlasTex);
+      }
+    }
     pBindFBO(GL_FRAMEBUFFER, s_fbo);
     glViewport(0, 0, w, h);
     glClearColor(0, 0, 0, 0);
@@ -5146,8 +5201,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
         float pd[24] = {0};
         int pidx = g_particleSystem->readFirstAliveParticle(pd, 10000);
         if (pidx >= 0) {
-            fprintf(stderr, "[auto-test-dbg] particle idx=%d pos=(%.1f,%.1f,%.1f) size=%.1f vel=(%.1f,%.1f,%.1f) life=%.2f rot=(%.2f,%.2f) tc=(%.0f,%.0f,%.0f,%.2f) extra=(alpha=%.3f,em=%.0f,quota=%.1f,ph=%.1f)\n",
-                    pidx, pd[0], pd[1], pd[2], pd[3], pd[4], pd[5], pd[6], pd[7], pd[8], pd[9],
+            fprintf(stderr, "[auto-test-dbg] particle idx=%d pos=(%.1f,%.1f,%.1f) size=%.1f vel=(%.1f,%.1f,%.1f) life=%.2f initLife=%.2f rot=(%.2f,%.2f) tc=(%.0f,%.0f,%.0f,%.2f) extra=(alpha=%.3f,em=%.0f,quota=%.1f,ph=%.1f)\n",
+                    pidx, pd[0], pd[1], pd[2], pd[3], pd[4], pd[5], pd[6], pd[7], pd[10], pd[8], pd[9],
                     pd[16], pd[17], pd[18], pd[19], pd[20], pd[21], pd[22], pd[23]);
         } else {
             fprintf(stderr, "[auto-test-dbg] NO ALIVE PARTICLE after render!\n");
@@ -5217,6 +5272,145 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
   myGlBindFramebuffer(GL_FRAMEBUFFER, 0);
   return true;
 #endif
+}
+
+// ============================================================================
+// benchmarkScenarioMs — #1699R3c 帧率基准(#8090 "4000fps→50fps" 定位)
+// 满编稳态场景实测: emitter持续发射→warmup进稳态→连续N帧 update+render 完整
+// GPU管线(物理CS+渲染pass, 无readback干扰), glFinish后取墙钟 → 平均帧毫秒。
+// 与鸟(t5,成熟管线)同法对照 → 鱼群(t6)/雪雹陨(t8)的场景间ms差=新特效真实成本。
+// FBO: 函数内static自建(同renderSingleParticleToPixels模式, RGBA8+DEPTH32F)。
+// ============================================================================
+float ParticleUI::benchmarkScenarioMs(int type, int texIdx, int count, float emitRate,
+                                      int warmupFrames, int measureFrames,
+                                      int bw, int bh) {
+  if (!g_particleSystem) return -1.0f;
+  const int w = bw > 0 ? bw : 512, h = bh > 0 ? bh : 512;
+
+  // 自建FBO (静态保持+按尺寸重建, 与特写渲染FBO相互独立避免状态互踩)
+  typedef void (*GLGenFramebuffersProc)(int, unsigned int *);
+  typedef void (*GLDeleteFramebuffersProc)(int, const unsigned int *);
+  typedef void (*GLBindFramebufferProc)(unsigned int, unsigned int);
+  typedef void (*GLFramebufferTexture2DProc)(
+      unsigned int, unsigned int, unsigned int, unsigned int, int);
+  static GLGenFramebuffersProc bGenFBO =
+      (GLGenFramebuffersProc)glfwGetProcAddress("glGenFramebuffers");
+  static GLDeleteFramebuffersProc bDelFBO =
+      (GLDeleteFramebuffersProc)glfwGetProcAddress("glDeleteFramebuffers");
+  static GLBindFramebufferProc bBindFBO =
+      (GLBindFramebufferProc)glfwGetProcAddress("glBindFramebuffer");
+  static GLFramebufferTexture2DProc bFBOTexture =
+      (GLFramebufferTexture2DProc)glfwGetProcAddress("glFramebufferTexture2D");
+  if (!bGenFBO || !bBindFBO || !bFBOTexture)
+    return -1.0f;
+
+  static unsigned int b_fbo = 0, b_fboTex = 0, b_fboDepth = 0;
+  static int b_fboW = 0, b_fboH = 0;
+  if (b_fboW != w || b_fboH != h) {
+    if (b_fboTex) { glDeleteTextures(1, &b_fboTex); b_fboTex = 0; }
+    if (b_fboDepth) { glDeleteTextures(1, &b_fboDepth); b_fboDepth = 0; }
+    if (b_fbo && bDelFBO) { bDelFBO(1, &b_fbo); b_fbo = 0; }
+    b_fboW = w; b_fboH = h;
+  }
+  if (!b_fbo) {
+    bGenFBO(1, &b_fbo);
+    glGenTextures(1, &b_fboTex);
+    glBindTexture(GL_TEXTURE_2D, b_fboTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x8058, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glGenTextures(1, &b_fboDepth);
+    glBindTexture(GL_TEXTURE_2D, b_fboDepth);
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x88F0 /*GL_DEPTH_COMPONENT32F*/, w, h, 0,
+                 0x1902 /*GL_DEPTH_COMPONENT*/, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    bBindFBO(GL_FRAMEBUFFER, b_fbo);
+    bFBOTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b_fboTex, 0);
+    bFBOTexture(GL_FRAMEBUFFER, 0x8D00 /*GL_DEPTH_ATTACHMENT*/, GL_TEXTURE_2D,
+                b_fboDepth, 0);
+    bBindFBO(GL_FRAMEBUFFER, 0);
+  }
+
+  // 特写环境隔离 (同 renderSingleParticleToPixels: 天气型mesh粒子被atmos mask
+  // 整体discard会造成假负载, 必须清mask)
+  g_particleSystem->clearAtmosMask();
+  g_particleSystem->clearGroundMask();
+  g_particleSystem->clearWaterMask();
+  std::vector<EmitterConfig> savedEmitters = g_particleSystem->getEmitters();
+  g_particleSystem->clearEmitters();
+  g_particleSystem->killAllParticles();
+
+  // 满编 emitter: 真实默认物理 (speed/mass/life全默认 — 下落/爆炸/巡航全走真实路径)
+  EmitterConfig ec;
+  ec.type = (ParticleType)type;
+  ec.shape = EmitterShape::Box;
+  ec.posX = 0.0f; ec.posY = 0.0f; ec.posZ = 0.0f;
+  ec.sizeX = 800.0f; ec.sizeY = 600.0f; ec.sizeZ = 300.0f; // 全屏域出生
+  ec.emitRate = emitRate;
+  ec.maxParticles = count;
+  ec.dirX = 1.0f; ec.dirY = 0.0f; ec.dirZ = 0.0f;
+  // speedOverride/massOverride/lifeOverride 保持默认(-1/-999/-1)=类型默认
+  ec.textureIndex = texIdx;
+  float defA, defB, defC;
+  getDefaultVfx((ParticleType)type, defA, defB, defC);
+  ec.vfxA = defA; ec.vfxB = defB; ec.vfxC = defC;
+  ec.vfxD = getDefaultVfxD((ParticleType)type);
+  ec.vfxE = getDefaultVfxE((ParticleType)type);
+  ec.vfxF = getDefaultVfxF((ParticleType)type);
+  g_particleSystem->addEmitter(ec);
+
+  Environment &env = g_particleSystem->getEnvironment();
+  env.windBaseX = 0.0f; env.windBaseY = 0.0f; env.windBaseZ = 0.0f;
+  env.windTurbulence = 0.0f;
+  env.breezeWindX = 0.0f; env.breezeWindY = 0.0f;
+  env.airwaveWindX = 0.0f; env.airwaveWindY = 0.0f;
+  env.boundMinX = -500.0f; env.boundMaxX = 500.0f;
+  env.boundMinY = -400.0f; env.boundMaxY = 400.0f;
+  env.boundMinZ = -250.0f; env.boundMaxZ = 250.0f;
+  env.groundY = -600.0f; env.viewScale = 1.0f;
+  env.viewPivotX = 0.0f; env.viewPivotY = 0.0f;
+  env.viewDeltaX = 0.0f; env.viewDeltaY = 0.0f;
+  g_particleSystem->setScreenSize(w, h);
+  screenW_ = w;
+  screenH_ = h;
+
+  uint32_t atlasTex = g_particleTextures->getTextureHandle();
+  const float kDt = 1.0f / 60.0f;
+  for (int i = 0; i < warmupFrames; i++) {
+    bBindFBO(GL_FRAMEBUFFER, b_fbo);
+    glViewport(0, 0, w, h);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT | 0x00000100 /*GL_DEPTH_BUFFER_BIT*/);
+    g_particleSystem->update(kDt);
+    g_particleSystem->render(atlasTex);
+  }
+  bBindFBO(GL_FRAMEBUFFER, 0);
+
+  typedef void (*PFNglFinish)(void);
+  static PFNglFinish pFinish = (PFNglFinish)glfwGetProcAddress("glFinish");
+  auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < measureFrames; i++) {
+    bBindFBO(GL_FRAMEBUFFER, b_fbo);
+    glViewport(0, 0, w, h);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT | 0x00000100);
+    g_particleSystem->update(kDt);
+    g_particleSystem->render(atlasTex);
+  }
+  if (pFinish) pFinish();
+  auto t1 = std::chrono::steady_clock::now();
+  bBindFBO(GL_FRAMEBUFFER, 0);
+
+  double totalMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  float avgMs = (float)(totalMs / (double)measureFrames);
+
+  // 恢复现场
+  g_particleSystem->clearEmitters();
+  g_particleSystem->killAllParticles();
+  g_particleSystem->setEmitters(savedEmitters);
+  return avgMs;
 }
 
 // ============================================================================

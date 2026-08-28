@@ -1082,15 +1082,16 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                 float facetShade = 0.0f;         // v0板面六分区明暗
                 float armRidge = 0.0f;           // 臂中心棱线(亮带)
                 if (variant == 0) {
-                    // --- 粉雪: 厚实六角板(R=0.40) + 6短宽臂(伸出0.10) ---
-                    alphaS = hexFill(0.40f * halfPx, aa);
+                    // --- 粉雪: 厚实六角板(R=0.31) + 6短宽臂(伸出0.53) ---
+                    // #R3c: 旧0.40板过厚渲染像方块; 板薄臂长恢复雪花感
+                    alphaS = hexFill(0.31f * halfPx, aa);
                     facetShade = 1.0f;
-                    // 板外短臂: from板边到0.50, 宽4.5→2.0px
-                    float armA0 = 0.40f * 0.866f * halfPx + 1.0f;
-                    float armEnd = 0.50f * halfPx;
+                    // 板外短臂: from板边到0.53, 宽3.6→2.0px
+                    float armA0 = 0.31f * 0.866f * halfPx + 1.0f;
+                    float armEnd = 0.53f * halfPx;
                     if (along > armA0 - 6.0f && along < armEnd + aa) {
                         float tA = clamp01((along - armA0) / std::max(armEnd - armA0, 0.5f));
-                        float wA = (4.5f - 2.6f * tA) + edgeN;
+                        float wA = (3.6f - 2.2f * tA) + edgeN;
                         float dArm = fabsf(side) - wA;
                         float aArm = (1.0f - ss01(dArm / aa))
                                    * (1.0f - ss01((along - armEnd) / aa))
@@ -1183,15 +1184,26 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                     Bv = clamp01(0.98f);
                     // 板面六分区明暗 (v0) / 臂中心棱线提亮 (v1/v2/v3)
                     if (variant == 0 && facetShade > 0.0f) {
+                        // #1699R3c: 六扇区棱面对比 0.12→0.32 (0.90+0.12太弱像方块)
+                        // 三棱柱感: 交替扇面暗/亮, 暗面染青蓝模拟冰晶背光棱
                         float sec6 = sinf(ang * 3.0f);
                         float facet = 0.5f + 0.5f * sec6;
-                        Rv *= (0.90f + 0.12f * facet);
-                        Gv *= (0.92f + 0.10f * facet);
-                        Bv *= (0.94f + 0.08f * facet);
+                        float facetD = 1.0f - facet;                 // 暗面占比
+                        Rv *= (0.80f + 0.30f * facet);
+                        Gv *= (0.83f + 0.26f * facet);
+                        Bv *= (0.87f + 0.21f * facet);
+                        // 暗棱面加青蓝冷调 (冰晶折光暗面泛青)
+                        Rv *= (1.0f - 0.18f * facetD);
+                        Bv = std::min(1.0f, Bv + 0.10f * facetD);
                         float rim6 = 1.0f - ss01((fabsf(rPx - 0.37f * halfPx) - 1.5f) / aa);
                         Rv = std::min(1.0f, Rv + rim6 * 0.25f);
                         Gv = std::min(1.0f, Gv + rim6 * 0.30f);
                         Bv = std::min(1.0f, Bv + rim6 * 0.35f);
+                        // 扇面交界棱线: ang*3过零处细亮线 (立体棱脊)
+                        float edge6 = 1.0f - ss01(fabsf(sinf(ang * 3.0f)) / 0.35f);
+                        Rv = std::min(1.0f, Rv + edge6 * 0.22f);
+                        Gv = std::min(1.0f, Gv + edge6 * 0.26f);
+                        Bv = std::min(1.0f, Bv + edge6 * 0.34f);
                     }
                     float ridgeA = 1.0f - ss01(fabsf(side) / 2.2f);
                     float ridgeAmt = (variant == 1) ? 0.34f : (variant == 3) ? 0.22f : 0.14f;

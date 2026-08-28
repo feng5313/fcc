@@ -258,10 +258,27 @@ void main(){
         if(type==4u && (svSp4==6u || svSp4==8u)) drag = 0.015;
     }
     // 冰雹/雨: turb 槽位已被 CPU 写成目标下落速度(px/s), 先取出再随机化真实湍流
+    // #1699R3c: 雪flake(hv0-3)剥离冰雹fallTarget统治 — 旧路径flake同冰雹一样
+    // 强力对齐fallTargetPx+压横向漂移+风响应×0.25 → 雪花像石头直线砸落(风主#8096)。
+    // flake改走专属飘落: 雪速=滑条×0.035+正弦摇摆+翻滚气动
+    //   (0.18→0.035: 默认滑条1600→56px/s, 落入真实雪25~60px/s飘逸区间;
+    //    288px/s仍是"急雪砸落", 56px/s才是轻雪飘舞)
+    // vfxE坠速倍率(emitShift.w, 面板五级滑条)对flake/hv4-9全家族生效。
     float fallTargetPx = 0.0;
-    if(type==7u || type==8u){
-        fallTargetPx = clamp(turbFactor, 80.0, 3000.0);
+    uint hvPhys = (type==8u) ? uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0)) : 0u;
+    bool boltMeshFamP = (type==8u && hvPhys >= 4u);   // 冰雹(hv4/5)+陨石(hv6-9)保留坠落物理
+    float vfxEFall = 1.0;                             // 雪雹陨坠速倍率 (emitShift.w)
+    if(type==8u){
+        int emIdEf = int(p.extra.y);
+        if(emIdEf >= 0 && emIdEf < uEmitterWindCount)
+            vfxEFall = max(emitters[emIdEf].emitShift.w, 0.05);
+    }
+    if(type==7u || boltMeshFamP){
+        fallTargetPx = clamp(turbFactor, 80.0, 3000.0) * vfxEFall;
         turbFactor = (type==8u) ? 0.10 : 0.06;
+    } else if(type==8u){
+        fallTargetPx = clamp(turbFactor, 80.0, 3000.0) * 0.035 * vfxEFall; // flake: 雪速=滑条×0.035×vfxE
+        turbFactor = 0.55;                                                 // 雪花湍流敏感(轻灵摇摆)
     }
     gravity *= (0.8 + seedA * 0.4);
     if(type!=7u && type!=8u && type!=9u)
@@ -471,8 +488,10 @@ void main(){
     // 对扁平粒子: pitch≈0(平展) → 迎风面积最大 → 高阻力 → 慢速下落
     //             pitch≈π/2(竖立) → 迎风面积最小 → 低阻力 → 快速下落
     // 这个振荡产生落叶特有的"快-慢-快-慢"间歇性下落模式
+    // #1699R3c: 雪flake加入扁平气动 (翻滚姿态→间歇飘落, 雪花摇曳核心)
+    bool flakeFlat = (type==8u && hvPhys <= 3u && aspectOrFlat > 0.1);
     float dragK;
-    if(isFlat) {
+    if(isFlat || flakeFlat) {
         float projArea = abs(cos(pitch)); // 投影面积: 1=平展, 0=竖立
         // drag倍率: 平展=1.0, 竖立=0.12 → 终端速度比≈3:1
         float dragMul = mix(1.0, 0.12, 1.0 - projArea*projArea);
@@ -481,7 +500,7 @@ void main(){
         dragK = drag;
     }
     // 冰雹/雨: 速度滑条 = 终端下落速度 (v_t=sqrt(g/dragK))
-    if((type==7u || type==8u) && fallTargetPx > 1.0){
+    if((type==7u || boltMeshFamP) && fallTargetPx > 1.0){
         float gAbs = max(abs(gravity), 1.0);
         dragK = gAbs / max(fallTargetPx * fallTargetPx, 100.0);
         // 压横向飘移, 冰雹要砸下来不是飘
@@ -500,7 +519,7 @@ void main(){
 
     // --- 5. 翻滚升力 (v4: 大幅增强!) ---
     // 翻转的叶片产生侧向气动力 → 滑翔/蛇形轨迹效果
-    if(isFlat && speed > 5.0) {
+    if((isFlat || flakeFlat) && speed > 5.0) {
         float liftC = sin(pitch) * cos(pitch) * 2.0; // [-1,1], 45°时最大
         vec2 perp = vec2(-velDir.y, velDir.x);
         // 升力系数从0.15提高到0.5, 轻粒子升力更显著
@@ -527,17 +546,12 @@ void main(){
             vel.x = clamp(vel.x, -advCap, advCap);
         }
         // 冰雹/雨: 强力对齐到目标下落速度 (滑条即时可见, 非只改初速)
-        // #1699 雪雹陨家族: hv6-9陨石=1.75×更迅疾且保留斜向弹道(不压横向); 雪/冰雹原样
-        if((type==7u || type==8u) && fallTargetPx > 1.0){
+        // #1699 雪雹陨家族: hv6-9陨石=1.75×更迅疾且保留斜向弹道(不压横向);
+        // #1699R3c 雪flake(hv0-3)不走对齐 — 飘落专属块(下方)负责摇摆+慢速终端
+        if((type==7u || boltMeshFamP) && fallTargetPx > 1.0){
             float vyT = -fallTargetPx * (0.92 + 0.16*seedA);
             if(type==8u){
-                uint hvF = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
-                if(hvF >= 6u){
-                    vel.y = mix(vel.y, -fallTargetPx*1.75, clamp(2.2*dt, 0.0, 1.0));
-                } else {
-                    vel.y = mix(vel.y, vyT, clamp(6.0*dt, 0.0, 1.0));
-                    vel.xz *= max(0.0, 1.0 - 2.5*dt);
-                }
+                vel.y = mix(vel.y, -fallTargetPx*1.75, clamp(2.2*dt, 0.0, 1.0));
             } else {
                 vel.y = mix(vel.y, vyT, clamp(6.0*dt, 0.0, 1.0));
                 vel.xz *= max(0.0, 1.0 - 2.5*dt);
@@ -546,6 +560,27 @@ void main(){
         // 速度上限(防止异常)
         float maxSpeed = 2000.0;
         if(dot(vel,vel) > maxSpeed*maxSpeed) vel = normalize(vel)*maxSpeed;
+        // #1699R3c 雪flake(hv0-3) 飘落专属: 慢终端+正弦横摆 (治"像石头砸落")
+        // 雪速=面板速度滑条×0.035(fallTargetPx已乘, 默认56px/s飘逸);
+        // 摆动频率1.1~1.9Hz按seed独立; 横摆幅度∝雪速(慢雪小摆/急雪大摆),
+        // 叠加微升沉(空气中涡脱落语义)。
+        // #1699R3d(环境参数生效): 摆动目标并入风力稳态漂移速度 —
+        // 一阶环节(3.5/s)下加速度a的稳态速度=a/3.5, 面板风力/风向/湍流/
+        // 微风/声浪全部经windForce以"顺风漂移+摆动叠加"生效, 不再被
+        // 每帧趋近抹掉(旧版拖风力滑条雪完全无反应)。
+        if(type==8u && hvPhys <= 3u && fallTargetPx > 1.0){
+            float swF = 1.1 + fract(seed*0.041)*0.8;               // 摆频 1.1~1.9Hz
+            float swA = fallTargetPx * (0.85 + fract(seed*0.017)*0.7); // 摆幅≈雪速0.85~1.55×
+            float swPh = seed*6.2831853;
+            float swX = sin(time*swF + swPh) * swA;
+            float swZ = sin(time*swF*0.71 + swPh*1.3) * swA * 0.35;
+            float termV = -fallTargetPx * (0.9 + 0.2*fract(seed*0.023));
+            float driftX = windForce.x / 3.5;                      // 风漂稳态速度
+            float driftZ = windForce.z / 3.5;
+            vel.x += (swX + driftX - vel.x) * min(3.5*dt, 1.0);    // 一阶趋近摆动+风漂目标
+            vel.z += (swZ + driftZ - vel.z) * min(3.5*dt, 1.0);
+            vel.y += (termV - vel.y) * min(1.6*dt, 1.0);           // 柔性终端速度
+        }
         pos += vel*dt;
 
         // #1699R2 陨石(hv6-9)飞行尾焰: 12Hz确定性相位周期spawn type4火星
@@ -1110,11 +1145,21 @@ void main(){
         } else {
             // === 三种鱼群 — 各自不同的群游效果 ===
             float flockSeed = float(emIdGa >= 0 ? emIdGa : 0);
-            // #1699R3: 成员哈希去相关 — 旧fract(sin(seed*0.7193)*)在seed∈[0,1000)时
-            // sin大参数精度塌陷 → 多成员同slot叠鱼(实测5成员重合一点);
-            // 黄金比×粒子idx解耦 + sin小参数(≤13)保证精度
-            float memF = fract(sin(fract(seed*0.017 + float(idx)*0.618034)*12.9898)*43758.5453);
+            // #1699R3: 成员哈希去相关 — GPU sin大参数精度塌陷会让不同seed得到
+            // 相同hash(实测5成员同点/同环同半径叠鱼); 全部改小参数+黄金比idx解耦
+            float hF1 = fract(sin(fract(seed*0.017 + float(idx)*0.618034)*12.9898)*43758.5453);
+            float hF2 = fract(sin(fract(hF1*7.31 + float(idx)*0.754877)*39.346)*24634.63);
+            float hF3 = fract(sin(fract(hF2*11.17 + float(idx)*0.196349)*29.758)*18973.4);
+            float memF = hF1;
             float memNf = floor(memF*97.0);
+            // #1699R3c: vfxD编队紧凑度(windEnv.w, 0.4稀散~1.8紧密, 默认1=标定间距) —
+            // 面板四级滑条驱动群游半径/弧径整体缩放
+            float packMul = 1.0;
+            {
+                int emIdPk = int(p.extra.y);
+                if(emIdPk >= 0 && emIdPk < uEmitterWindCount)
+                    packMul = clamp(emitters[emIdPk].windEnv.w, 0.4, 1.8);
+            }
             if(fsv==7){
                 // 小鱼群: 密集诱饵球 (#1699R3) — 体积分布半径+差速旋转(内快外慢→
                 // 群体闪烁shimmer)+个体轨道面倾+周期同步急转(饵球防御折转)
@@ -1122,19 +1167,21 @@ void main(){
                 float orbBase = 1.05 + fract(flockSeed*0.11)*0.3;
                 float jerkT = time*0.14 + flockSeed*1.7;
                 float jerk = (fract(jerkT) < 0.18) ? -1.0 : 1.0;    // 同步急转窗口
-                float rN = sqrt(fract(sin(seed*0.3117)*43758.5453)); // 体积均匀0..1
+                float rN = sqrt(hF2);                                // 体积均匀0..1
                 // 差速: ω∝(0.55+1.1r) — 内层快外层慢, 群体不再刚体旋转
                 float orbB = time*orbBase*(0.55+1.1*rN)*jerk + flockSeed + memF*6.28;
                 float rb = max((18.0 + 52.0*rN)
                          * (0.82 + 0.18*sin(time*0.8+flockSeed)) * pxS,
-                         size*(0.30 + 0.85*rN));                     // 呼吸缩胀
-                float incF = (fract(sin(seed*0.913)*43758.5453)-0.5)*0.9; // 轨道面倾
-                vec3 ballC = vec3(boundsCnF.x + cos(time*0.21+flockSeed)
-                                    *min(swimHiX-swimLoX,swimHiY-swimLoY)*0.25
+                         size*(0.30 + 0.85*rN)) * packMul;          // 呼吸缩胀×编队紧凑度
+                float incF = (hF3-0.5)*0.9;                          // 轨道面倾
+                // #1699R3b: 球心漂移降速 — 旧0.8rad/s垂直摆动=锚速±85px/s,
+                // 鱼群机动跟不上→球被拖成垂直香肠(实测y向190px); 降到可跟随速率
+                vec3 ballC = vec3(boundsCnF.x + cos(time*0.13+flockSeed)
+                                    *min(swimHiX-swimLoX,swimHiY-swimLoY)*0.18
                                     *(fract(flockSeed*0.7)>0.5?1.0:-1.0),
-                                  mix(swimLoY*0.65+swimHiY*0.35, swimHiY-40.0*pxS,
-                                      0.5+0.45*sin(time*0.8+flockSeed)),
-                                  sin(time*0.31+flockSeed)*60.0*pxS);
+                                  mix(swimLoY*0.55+swimHiY*0.45, swimHiY-70.0*pxS,
+                                      0.5+0.35*sin(time*0.22+flockSeed)),
+                                  sin(time*0.17+flockSeed)*45.0*pxS);
                 anchorF = ballC;
                 targetF = ballC + vec3(cos(orbB)*rb,
                                        sin(orbB)*rb*sin(incF),
@@ -1157,9 +1204,9 @@ void main(){
                 int colN = int(mod(memNf, 9.0)) - 4;         // 列(横)
                 float spcF = max(30.0*pxS, size*0.80);
                 float spcL = max(26.0*pxS, size*0.70);
-                // V楔: 横向随排数展开(开口朝后), 纵向沿-航向排后
-                vec3 slot8 = lat8 * (float(colN) * spcL * (1.0 + float(rowN)*0.38))
-                           - fwd8 * (float(rowN) * spcF);
+                // V楔: 横向随排数展开(开口朝后), 纵向沿-航向排后; ×编队紧凑度
+                vec3 slot8 = (lat8 * (float(colN) * spcL * (1.0 + float(rowN)*0.38))
+                            - fwd8 * (float(rowN) * spcF)) * packMul;
                 targetF = anchorF + slot8;
                 // 行波: 相位随排+列传递 (能量沿队伍传播)
                 targetF.y += sin(time*2.6 - float(rowN)*0.7 + float(colN)*0.22)*9.0*pxS;
@@ -1177,12 +1224,14 @@ void main(){
                                    0.5+0.32*sin(trF9*1.43)),
                                sin(trF9)*80.0*pxS);
                 float arcA = (memF-0.5)*2.6;                 // 弧上角度 ±75°
-                float arcR = max((70.0+memF*120.0)*pxS, size*0.9 + memF*size*0.8);
+                float arcR = max((70.0+memF*120.0)*pxS, size*0.9 + memF*size*0.8) * packMul;
                 targetF = anchorF + lat9*(sin(arcA)*arcR) + fwd9*(cos(arcA)*arcR*0.35);
-                // 跃水行进波: 相位∝弧上位置+群体同步基频
+                // 跃水行进波: 相位∝弧上位置+群体同步基频 (幅度按屏高但封顶140·pxS,
+                // 4K下halfHw放大不再使跃水幅度爆炸)
                 float arcPos = (memF-0.5)*2.0;
                 float jp9 = time*(1.15+fract(flockSeed*0.13)*0.3) - arcPos*1.9 + memF*0.31;
-                targetF.y += sin(jp9)*(underwaterMode ? halfHw*0.20 : halfHw*0.34);
+                targetF.y += sin(jp9)*min(underwaterMode ? halfHw*0.20 : halfHw*0.34,
+                                          140.0*pxS);
                 // 波峰附近成员整体提速 (跃水推进)
                 if(sin(jp9) > 0.6) flyMulF *= 1.55;
             }
@@ -1595,6 +1644,19 @@ void main(){
         aeroTorquePitch = pitchNoise * turbFactor * 12.0 + gustImpulse * 15.0;
         aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.3, pos.x*0.01)) * 8.0;
         aeroTorqueYaw = sin(time * 0.8 + seed*15.0) * 8.0;
+    // #1699R3c 雪雹陨持续翻滚扭矩 — 旧emit随机初速会被0.5强阻尼1秒内衰减殆尽
+    // (陨石翻滚中途"冻住"死板); 持续噪声扭矩+面板vfxF旋转倍率(windEnv.w)缩放:
+    // hv0-3雪flake轻快摇曳 / hv4-5冰雹钝重滚落 / hv6-9陨石狂暴翻滚
+    } else if(type==8u && !grounded) {
+        float spinMul = 1.0;
+        int emIdSm = int(p.extra.y);
+        if(emIdSm >= 0 && emIdSm < uEmitterWindCount)
+            spinMul = clamp(emitters[emIdSm].windEnv.w, 0.0, 3.0);
+        float spinBase = (hvPhys <= 3u) ? 11.0 : (hvPhys <= 5u ? 7.0 : 9.5);
+        aeroTorquePitch = pitchNoise * turbFactor * spinBase * spinMul
+                        + perlin3D(vec3(seed*0.13, time*0.41, pos.y*0.01)) * 5.0 * spinMul;
+        aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.33, pos.x*0.01)) * spinBase * spinMul;
+        aeroTorqueYaw = sin(time * (0.9 + fract(seed*0.037)*0.5) + seed*15.0) * 8.0 * spinMul;
     }
     // #7926/#7931: 火星发光体自旋 — 星芒(1)/十字(2)/螺旋(3)/六角(4)按形状持续旋转;
     // 不同变体不同转速与方向 (萤火虫5/熔滴6/电弧7/流星8/光斑9不转: 有体态/轨迹语义)
@@ -1607,7 +1669,9 @@ void main(){
     // #1674: 火焰(10)排除 — angVel.w=喷射方向角由VS按粒子年龄衰减, CS阻尼会吃掉它
     // #1699: 鱼群(6)排除 — roll/pitch/yaw全部由游泳块+yaw EMA状态机管理
     if(type!=9u && type!=13u && type!=16u && type!=10u && type!=6u){
-    float pitchDamp = isFlat ? mix(0.86, 0.94, seedB) : 0.5;
+    // #1699R3c: 雪flake扁平气动轻阻尼(持续摇曳); 冰雹/陨石中阻尼(0.5→0.82 防翻滚瞬衰)
+    float pitchDamp = (isFlat || flakeFlat) ? mix(0.86, 0.94, seedB)
+                    : ((type==8u) ? 0.82 : 0.5);
     pitchVel += aeroTorquePitch*dt; pitchVel *= pitchDamp;
     // 限制最大角速度
     pitchVel = clamp(pitchVel, -20.0, 20.0);

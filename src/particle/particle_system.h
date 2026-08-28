@@ -93,30 +93,34 @@ inline void getDefaultVfx(ParticleType t, float& a, float& b, float& c) {
     }
 }
 
-/// 四级特效默认值（水波:衰减; 火焰:分离度）
+/// 四级特效默认值（水波:衰减; 火焰:分离度; #1699R3c 鱼群:编队紧凑度; 雪雹陨:自发光强度）
 inline float getDefaultVfxD(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
     case ParticleType::Ripple: return 0.60f; // #1654: 衰减速度默认0.60
     case ParticleType::Fire:   return 1.00f; // 分离度: 1=发射域×3 (4→12)
     case ParticleType::Lightning: return 7.0f; // 递归深度 1-8
+    case ParticleType::Snow:   return 1.00f; // #1699R3c 鱼群: 编队紧凑度 1=标定间距 (0.4稀散~1.8紧密)
+    case ParticleType::Hail:   return 0.60f; // #1699R3c 雪雹陨: 自发光强度 (0灭~1.5爆闪, 0.6≈R3观感)
     default:                   return 0.60f;
     }
 }
 
-/// 五级特效默认值（水波透视; 火焰: 喷射方向角度0~360°, 0=上 #1686i与面板风向同语义）
+/// 五级特效默认值（水波透视; 火焰: 喷射方向角度0~360°, 0=上 #1686i与面板风向同语义;
+///                  #1699R3c 雪雹陨: 坠落速度倍率）
 inline float getDefaultVfxE(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
     case ParticleType::Ripple: return 0.80f; // 透视效果 (默认开启8成)
     case ParticleType::Snow:   return 0.55f; // #1699 鱼群: 水波透视(上小下大), 固定位置水下生效
+    case ParticleType::Hail:   return 1.00f; // #1699R3c 雪雹陨: 坠速倍率 (0.25缓落~2.5疾坠, 1=标定)
     case ParticleType::Fire:   return 0.0f; // #1686i: 喷射方向0~360°(0=上,90=右,顺时针); 旧时钟12=上→0
     case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
     default:                   return 0.0f;
     }
 }
 
-/// 六级特效默认值（水波:波纹速度倍率; 昆虫/飞鸟: 飞行速度倍率）
+/// 六级特效默认值（水波:波纹速度倍率; 昆虫/飞鸟: 飞行速度倍率; #1699R3c 雪雹陨: 旋转翻滚倍率）
 inline float getDefaultVfxF(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
@@ -124,6 +128,7 @@ inline float getDefaultVfxF(ParticleType t) {
     case ParticleType::Insect: return 1.0f; // #1674: 飞行速度倍率 1=各模型原生速度
     case ParticleType::Bird:   return 1.0f; // #1679: 飞行速度倍率 1=各鸟种原生速度
     case ParticleType::Snow:   return 1.0f; // #1699 鱼群: 游速倍率 1=原生
+    case ParticleType::Hail:   return 1.0f; // #1699R3c 雪雹陨: 旋转翻滚倍率 (0冻结~3狂旋, 1=标定)
     default:                   return 0.0f;
     }
 }
@@ -453,6 +458,10 @@ public:
 
     // 每帧更新: GPU物理步进
     void update(float dt);
+
+    // R3d(#8090): compact分类计数异步消费 — 帧首(update提交前)调用。
+    // fence非阻塞探测上一拍GPU copy, 完成才回读刷新last*Alive_; 否则零阻塞沿用旧值。
+    bool tryConsumeCompactCounters();
 
     // 渲染粒子 (使用当前绑定的渲染后端)
     // textureAtlas: 纹理图集的GPU纹理句柄

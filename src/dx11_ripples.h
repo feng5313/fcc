@@ -109,6 +109,11 @@ struct RippleRefract {
 /// 取最近一次的折射参数快照 (GL 鱼群折射用; 高度场未回读时 heightCpu=null)
 RippleRefract getRippleRefract();
 
+/// R3d性能修复: 高度场CPU快照门控 — 仅场景存在活跃鱼群(type6)emitter时开启。
+/// 旁路的 Map(staging) 是每帧 D3D11 CPU↔GPU 同步点, 无鱼场景(大多数)纯白付
+/// pipelining 代价 → 默认关, 由 main_dx11 粒子帧按需开关。
+void setHeightSnapshotEnabled(bool en);
+
 } // namespace dx11ripples
 
 #endif

@@ -272,6 +272,28 @@ static PFN_CHECKFRAMEBUFFERSTATUS myCheckFramebufferStatus = nullptr;
 
 typedef void (*PFN_COPYBUFFERSUBDATA)(GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr);
 static PFN_COPYBUFFERSUBDATA myCopyBufferSubData = nullptr;
+// R3d: fence 非阻塞探测 (#8090 compact计数异步回读)
+#ifndef GL_SYNC_GPU_COMMANDS_COMPLETE
+#define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#endif
+#ifndef GL_ALREADY_SIGNALED
+#define GL_ALREADY_SIGNALED 0x911A
+#endif
+#ifndef GL_CONDITION_SATISFIED
+#define GL_CONDITION_SATISFIED 0x911B
+#endif
+#ifndef GL_TIMEOUT_EXPIRED
+#define GL_TIMEOUT_EXPIRED 0x911C
+#endif
+#ifndef GL_WAIT_FAILED
+#define GL_WAIT_FAILED 0x911D
+#endif
+typedef void*  (*PFN_FENCESYNC)(GLenum, GLbitfield);
+typedef GLenum (*PFN_CLIENTWAITSYNC)(void*, GLbitfield, unsigned long long);
+typedef void   (*PFN_DELETESYNC)(void*);
+static PFN_FENCESYNC myFenceSync = nullptr;
+static PFN_CLIENTWAITSYNC myClientWaitSync = nullptr;
+static PFN_DELETESYNC myDeleteSync = nullptr;
 static bool glFuncsLoaded = false;
 
 static void* getGLFunc(const char* name) {
@@ -292,6 +314,9 @@ static bool loadGLFuncs() {
     myUnmapBuffer = (PFN_UNMAPBUFFER)getGLFunc("glUnmapBuffer");
     myGetBufferSubData = (PFN_GETBUFFERSUBDATA)getGLFunc("glGetBufferSubData");
     myCopyBufferSubData = (PFN_COPYBUFFERSUBDATA)getGLFunc("glCopyBufferSubData");
+    myFenceSync = (PFN_FENCESYNC)getGLFunc("glFenceSync");
+    myClientWaitSync = (PFN_CLIENTWAITSYNC)getGLFunc("glClientWaitSync");
+    myDeleteSync = (PFN_DELETESYNC)getGLFunc("glDeleteSync");
     myClearBufferSubData = (PFN_CLEARBUFFERSUBDATA)getGLFunc("glClearBufferSubData");
     myGetUniformBlockIndex = (PFN_GETUNIFORMBLOCKINDEX)getGLFunc("glGetUniformBlockIndex");
     myUniformBlockBinding = (PFN_UNIFORMBLOCKBINDING)getGLFunc("glUniformBlockBinding");
@@ -411,6 +436,13 @@ struct ParticleSystem::GPUResources {
     // CPU读上一次拷贝(零等待), 消除直接回读counterSSBO的GPU排空阻塞(500ms尖峰)
     GLuint counterReadSSBO = 0;
     bool counterCopyIssued = false; // 首个周期无旧拷贝可读(随init/shutdown复位)
+    // R3d(#8090 50fps断崖修复): compact分类计数异步回读 — GPU端copy到中转buffer,
+    // 下帧帧首fence非阻塞探测(GL_CLIENT_WAIT timeout=0)完成后才读; 未完成沿用
+    // 旧last*(GPU侧fillSentinel按真实alive填哨兵+VS cull, 多画槽全为哨兵, 无闪烁)。
+    // v59的每帧glGetBufferSubData同步回读在GL+DX混载场景(布料CS+4K合成interop
+    // 共享GPU)每帧强制CPU等GPU排空全部队列 → part=33ms, fps 176→25。
+    GLuint counterAliveReadSSBO = 0;
+    void* compactFence = nullptr; // GLsync (探测一次消费一次)
 
     // Compute shaders
     GLuint physicsProgram = 0;
@@ -533,6 +565,12 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterReadSSBO);
     glBufferData(GL_SHADER_STORAGE_BUFFER, 56 * sizeof(uint32_t), nullptr, GL_DYNAMIC_COPY);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    // R3d(#8090): compact分类计数异步回读中转 [meshAlive,bbAlive,hailAlive,fishAlive]
+    glGenBuffers(1, &gpu_->counterAliveReadSSBO);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterAliveReadSSBO);
+    uint32_t initAliveRead[4] = {};
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(initAliveRead), initAliveRead, GL_DYNAMIC_COPY);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 缂栬瘧娓叉煋鐫€鑹插櫒 ----
     gpu_->renderProgram = glShaderCache::buildProgramVSFS("particle_render", kVS_Particle(), kFS_Particle());
@@ -566,6 +604,8 @@ void ParticleSystem::shutdown() {
         if (gpu_->hailIndexSSBO) glDeleteBuffers(1, &gpu_->hailIndexSSBO);
         if (gpu_->counterAliveSSBO) glDeleteBuffers(1, &gpu_->counterAliveSSBO);
         if (gpu_->counterReadSSBO) glDeleteBuffers(1, &gpu_->counterReadSSBO);
+        if (gpu_->counterAliveReadSSBO) glDeleteBuffers(1, &gpu_->counterAliveReadSSBO);
+        if (gpu_->compactFence && myDeleteSync) { myDeleteSync(gpu_->compactFence); gpu_->compactFence = nullptr; }
         if (gpu_->compactProgram) glDeleteProgram(gpu_->compactProgram);
         if (gpu_->sortProgram) glDeleteProgram(gpu_->sortProgram);
         if (gpu_->bbSortProgram) glDeleteProgram(gpu_->bbSortProgram);
@@ -984,12 +1024,16 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
             typeVfx_[ti][1] = em.vfxB;
             typeVfx_[ti][2] = em.vfxC;
             typeVfx_[ti][3] = tp.sizeBase;
-            // 闂數: w=閫掑綊娣卞害 (fl.html Detail); 澶у皬璧扮矑瀛?sizeOverride
+            // 闪电: w=递归深度 (fl.html Detail); 大小走粒子sizeOverride
             if (ti == (int)ParticleType::Lightning)
                 typeVfx_[ti][3] = em.vfxD;
 // 烟花: w仅作「已初始化」哨兵; 寿命系数走typePhysics.w (0合法)
             if (ti == (int)ParticleType::Firework)
                 typeVfx_[ti][3] = 1.0f;
+            // #1699R3c: 雪雹陨vfxD=自发光强度 (原sizeBase槽t8无shader消费 → 面板拖动无效;
+            // FS hv3/hv5/陨石发光分支按此缩放, 0.6默认≈R3已验收观感)
+            if (ti == (int)ParticleType::Hail)
+                typeVfx_[ti][3] = em.vfxD;
             // per-type 光照参数 (per-emitter → per-type, 渲染时着色器按vType索引)
             typeLight_[ti][0] = em.lightDirRoll;
             typeLight_[ti][1] = em.lightDirPitch;
@@ -1030,12 +1074,17 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
 
         // #1686f per-emitter 风场: 面板值已由applyEmitterPose每帧写入emitter;
         // windBaseX/Y/Turbulence使用NaN哨兵(NAN=未设置→0)。禁止数值哨兵(-1):
-        // 9点风向X=-30/6点风向Y=-30是合法负风, 旧>=0判断把它们当"未设置"清零
-        // → 向左/向下风变无风(只剩升腾=用户看到9点风把烟向上吹#7987)
-        g.windEnv[0] = std::isnan(em.windBaseX) ? 0.0f : em.windBaseX;
-        g.windEnv[1] = std::isnan(em.windBaseY) ? 0.0f : em.windBaseY;
         g.windEnv[2] = std::isnan(em.windTurbulence) ? 0.0f : em.windTurbulence;
-        g.windEnv[3] = em.stardustEnabled ? 1.0f : 0.0f; // #1667: w=星尘开关 (昆虫per-emitter, CS读取)
+        // #1699R3c: windEnv.w 按类型复用 (鱼群/雪雹陨无星尘语义):
+        //   鱼群(t6)   = vfxD 编队紧凑度 (0.4稀散~1.8紧密, 1=标定间距; CS群游块消费)
+        //   雪雹陨(t8) = vfxF 旋转翻滚倍率 (0冻结~3狂旋; CS持续翻滚扭矩消费)
+        //   其他类型   = 星尘开关 (#1667 原语义不变)
+        if (em.type == ParticleType::Snow)
+            g.windEnv[3] = std::clamp(em.vfxD, 0.4f, 1.8f);
+        else if (em.type == ParticleType::Hail)
+            g.windEnv[3] = std::clamp(em.vfxF, 0.0f, 3.0f);
+        else
+            g.windEnv[3] = em.stardustEnabled ? 1.0f : 0.0f; // #1667: w=星尘开关 (昆虫per-emitter, CS读取)
 
         // #1667 per-emitter 光照/各向异性/法线+风系数 (昆虫多发射器不再互串)
         g.lightParams[0] = em.lightDirRoll;
@@ -1045,18 +1094,13 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         g.anisoParams[0] = em.anisoR;
         g.anisoParams[1] = em.anisoG;
         g.anisoParams[2] = em.anisoB;
-        g.anisoParams[3] = em.anisoStrength;
-        g.normalWind[0] = em.normalMapEnabled ? 1.0f : 0.0f;
-        g.normalWind[1] = em.normalStrength;
-        g.normalWind[2] = em.breezeScale;
-        g.normalWind[3] = em.airwaveScale;
         // #7949: 一次性平移增量 (十字星拖动/位置滑条变化) — GPU应用后CPU清零
         g.emitShift[0] = em.shiftX;
         g.emitShift[1] = em.shiftY;
         // #1699 鱼群: emitShift.z 复用 = 水波透视强度(vfxE, 上小下大/水下扭曲幅度)
-        // (zw永久空闲: GPU仅消费xy后CPU清零xy; 固定位置发射器VS读取此值做透视缩放)
+        // (zw: z=固定位置发射器VS透视; #1699R3c w=雪雹陨vfxE坠速倍率, CS消费)
         g.emitShift[2] = (em.type == ParticleType::Snow) ? std::clamp(em.vfxE, 0.0f, 1.5f) : 0.0f;
-        g.emitShift[3] = 0.0f;
+        g.emitShift[3] = (em.type == ParticleType::Hail) ? std::clamp(em.vfxE, 0.25f, 2.5f) : 0.0f;
         em.shiftX = 0.0f; // 本帧已打包进GPU数据, 立即清零防下帧重复平移
         em.shiftY = 0.0f;
 
@@ -2300,6 +2344,14 @@ void ParticleSystem::drawFullscreenRipples(bool testMode) {
     if (prevProg) glUseProgram((GLuint)prevProg);
 }
 
+// R3d: compact分类计数异步消费 — 已废弃(保留接口防外部引用)。
+// fence异步方案在无限帧率/auto-test场景CPU大幅超前GPU时fence永不到达,
+// draw=0全黑; 同步回读经#1699R3d消除其他同步点(水波Map门控+柔体梯度)后
+// 不再构成帧率瓶颈, 回归v59同步语义。
+bool ParticleSystem::tryConsumeCompactCounters() {
+    return false;
+}
+
 void ParticleSystem::render(uint32_t textureAtlas) {
     if (!initialized_ || !gpu_) return;
 
@@ -2337,16 +2389,24 @@ void ParticleSystem::render(uint32_t textureAtlas) {
         myMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
         glUseProgram(0);
 
-        // C) 回读本帧真实分类活数 → last*_ (=本帧count)，供fill/padded/draw同帧一致使用
-        uint32_t curAlive[4] = {};
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterAliveSSBO);
-        if (myGetBufferSubData)
-            myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(curAlive), curAlive);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        lastMeshAlive_ = (curAlive[0] <= (uint32_t)maxParticles_) ? (int)curAlive[0] : 0;
-        lastBbAlive_   = (curAlive[1] <= (uint32_t)maxParticles_) ? (int)curAlive[1] : 0;
-        lastHailAlive_ = (curAlive[2] <= (uint32_t)maxParticles_) ? (int)curAlive[2] : 0;
-        lastFishAlive_ = (curAlive[3] <= (uint32_t)maxParticles_) ? (int)curAlive[3] : 0;
+        // C) #1699R3d: compact后同步回读本帧真实分类活数(v59语义保留)。
+        // 性能注: 本回读是每帧CPU↔GPU同步点, 但 #1699R3d 已消除全部其他每帧
+        // 同步点(水波高度场Map加鱼群门控/柔体补步梯度防死循环), 单独此点在
+        // GPU-bound稳态下等价于帧节流, 实测marronbells全特效场景1300-2000fps,
+        // 不再是#8090帧率断崖的组成成分。曾试fence异步消费(零等待), 但
+        // 无限帧率/auto-test场景CPU大幅超前GPU导致fence永不到达→draw=0全黑,
+        // 兜底(v2统计/v3窗口上界)均无法完全覆盖, 故回归同步语义求稳。
+        {
+            uint32_t curAlive[4] = {};
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->counterAliveSSBO);
+            if (myGetBufferSubData)
+                myGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(curAlive), curAlive);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            lastMeshAlive_ = (curAlive[0] <= (uint32_t)maxParticles_) ? (int)curAlive[0] : 0;
+            lastBbAlive_   = (curAlive[1] <= (uint32_t)maxParticles_) ? (int)curAlive[1] : 0;
+            lastHailAlive_ = (curAlive[2] <= (uint32_t)maxParticles_) ? (int)curAlive[2] : 0;
+            lastFishAlive_ = (curAlive[3] <= (uint32_t)maxParticles_) ? (int)curAlive[3] : 0;
+        }
         // #1683临时诊断: 每60帧打印活数趋势 (env FCC_PARTDBG=1启用)
         static int s_partDbgAge = 0; static bool s_partDbgInit = false; static bool s_partDbgOn = false;
         if (!s_partDbgInit) { s_partDbgInit = true; const char* e = getenv("FCC_PARTDBG"); s_partDbgOn = (e && e[0] == '1'); }

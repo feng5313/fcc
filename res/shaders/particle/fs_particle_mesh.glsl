@@ -1963,6 +1963,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float birthFade = smoothstep(0.0, 0.66, ageSec);       // 0.66秒淡入
     float deathFade = smoothstep(0.0, 0.66, remainSec);     // 最后0.66秒淡出
     float endFade = birthFade * deathFade * vNearFade;
+    // #1699R3c alpha谜团插桩: debug15=atmosW / 16=endFade / 17=vNearFade / 18=vColor.a
+    // (灰度直出, auto-test渲flake特写定位压alpha环节)
+    if(uDebugMode==15){ fragColor=vec4(vec3(atmosW),1.0); return; }
+    if(uDebugMode==16){ fragColor=vec4(vec3(endFade),1.0); return; }
+    if(uDebugMode==17){ fragColor=vec4(vec3(vNearFade),1.0); return; }
+    if(uDebugMode==18){ fragColor=vec4(vec3(vColor.a),1.0); return; }
+    if(uDebugMode==19){ fragColor=vec4(vec3(ageSec*0.5),1.0); return; }
+    if(uDebugMode==20){ fragColor=vec4(vec3(vLifeRatio),1.0); return; }
+    if(uDebugMode==21){ fragColor=vec4(vec3(deathFade),1.0); return; }
+    if(uDebugMode==22){ fragColor=vec4(vec3(birthFade),1.0); return; }
  // 体积: 靠 dens 软边界消盒轮廓
  // 雪/雹/雾烟火: 只画朝向相机的壳体(防双层), 射线已从该面射入 → 翻面仍可见
   if(vType==7u||vType==9u||vType==10u||vType==11u||vType==12u||vType==14u||vType==15u){
@@ -2646,6 +2656,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   float clarity=clamp(uTypeVfx[8].x,0.0,1.5);
   float facet=clamp(uTypeVfx[8].y,0.0,1.5);
   float irreg=clamp(uTypeVfx[8].z,0.0,1.5);
+  float emitGain=clamp(uTypeVfx[8].w,0.0,1.5);   // #1699R3c vfxD自发光强度(面板四级滑条)
+  // flake/陨石分支的vfxA/B消费系数 (相对默认1.15/1.10归一, 默认=1.0保持R3观感)
+  float flakeA_adj=clamp(uTypeVfx[8].x/1.15,0.55,1.35);
+  float flakeF_adj=clamp(uTypeVfx[8].y/1.10,0.0,1.8);
+  float metR_adj=clamp(uTypeVfx[8].x/1.15,0.5,1.5);
+  float metF_adj=clamp(uTypeVfx[8].y/1.10,0.0,1.8);
   float NdV=clamp(vRim,0.0,1.0);
   float NdL=clamp(vLight,0.0,1.0);
   vec3 col;
@@ -2655,15 +2671,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 贴图slots82-85程序化六芒星(透明底), VS quad四角UV[0,1]²直采; 恒面向相机
     float lit=mix(0.62, 1.0, NdL);
     col=tc.rgb*(0.42+0.68*lit);
-    // 冰晶锐高光: 臂面镜面闪点
-    col+=vec3(0.93,0.97,1.0)*pow(NdL,18.0)*0.28*(0.4+0.6*tc.a);
-    // 幻晶雪(hv3): 紫青呼吸自发光 (贴图RGB已带极光渐变, 此处增强脉动)
+    // 冰晶锐高光: 臂面镜面闪点 (vfxB=棱面闪点强度 #R3c)
+    col+=vec3(0.93,0.97,1.0)*pow(NdL,18.0)*0.28*flakeF_adj*(0.4+0.6*tc.a);
+    // 幻晶雪(hv3): 紫青呼吸自发光 (贴图RGB已带极光渐变, 此处增强脉动; vfxD自发光)
     if(hv==3){
      float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
-     col+=tc.rgb*vec3(1.05,0.72,1.30)*pulse*0.85;
+     col+=tc.rgb*vec3(1.05,0.72,1.30)*pulse*1.42*emitGain;
     }
     a=clamp(tc.a*vColor.a*endFade*atmosW,0.0,1.0);
     a=min(a*1.04+0.04,1.0);                            // 冰晶存在感微增
+    a=clamp(a*flakeA_adj,0.0,1.0);                     // vfxA=冰晶透感(alpha调制)
    } else if(hv<=5){
     // === 冰雹家族(hv4/5): 冰晶透感+菲涅尔高光 (原版冰模型) ===
     float aniso=pow(1.0-NdV, mix(1.8, 0.45, clarity/1.5));
@@ -2680,27 +2697,28 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    col+=iceBody*trans*1.1;
    col+=vec3(0.92,0.97,1.0)*spec;
    col=mix(col, col*vec3(0.70,0.78,0.92), crack);
-    // 辉光雹(hv5): 内芯呼吸辉光 (自发光玄幻语义; hv3已移flake billboard分支)
+    // 辉光雹(hv5): 内芯呼吸辉光 (自发光玄幻语义; hv3已移flake billboard分支; vfxD自发光)
     if(hv==5){
      float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
      vec3 fant=vec3(0.72,0.48,0.96);
      float inner=pow(1.0-NdV,1.4)*0.55+pow(faceBand,3.0)*0.30;
-     col+=fant*inner*pulse*(0.85+0.5*vGlow);
+     col+=fant*inner*pulse*(0.85+0.5*vGlow)*1.42*emitGain;
     }
     a=clamp(vColor.a*endFade*(0.78+0.18*(1.0-trans*0.5))*atmosW,0.0,1.0);
   } else {
    // === 陨石家族(hv6-9): 岩壳贴图自发光 + 灼热边缘辉光 ===
-   float litM=mix(0.22, 0.66, NdL);
+   // #R3c: vfxA=岩壳亮度对比 / vfxB=灼热rim强度 / vfxD=ember自发光脉动
+   float litM=mix(0.22, 0.66, NdL) * metR_adj;
    col=tc.rgb*(litM*0.9+0.16);
    // 熔流沟壑自发光脉动: 高亮贴图像素=熔流纹权重
    float lum=dot(tc.rgb,vec3(0.299,0.587,0.114));
    float ember=smoothstep(0.32,0.78,lum);
    float pulse=0.70+0.30*sin(uTime*3.4+vSeed*6.2832+float(hv));
-   col+=tc.rgb*ember*pulse*0.75;
+   col+=tc.rgb*ember*pulse*1.25*emitGain;
    // 边缘灼热rim (进入大气层燃烧感)
    float rimE=pow(1.0-NdV,2.2);
    vec3 rimC=(hv==8)?vec3(0.30,0.62,0.95):(hv==7)?vec3(0.75,0.36,0.92):(hv==9)?vec3(0.98,0.74,0.28):vec3(0.98,0.44,0.14);
-   col+=rimC*rimE*(0.55+0.75*ember)*pulse;
+   col+=rimC*rimE*(0.55+0.75*ember)*pulse*metF_adj;
    col*= (0.9+0.5*vGlow);
    a=clamp(vColor.a*endFade*(0.90+0.08*ember)*atmosW,0.0,1.0);
   }

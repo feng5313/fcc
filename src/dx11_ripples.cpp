@@ -318,6 +318,8 @@ bool s_cpuReady[2] = {};
 int s_cpuStageIdx = 0;
 std::vector<float> s_heightCpuBuf;
 uint32_t g_cpuVersion = 0;
+// R3d性能门控: 仅存在活跃鱼群emitter时做CPU快照 (setHeightSnapshotEnabled)
+bool s_heightSnapshotEn = false;
 
 // ── 软重置状态 ──
 // 切歌等场景: 临时强制 damp 衰减以快速消散水波高度场
@@ -822,6 +824,18 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
     // 帧N: Map(staging[prev]) — 该staging是帧N-1排队的CopyResource目标, GPU早已完成;
     //      CopyResource(staging[cur], heightTex[s_read]) 排队本帧拷贝, 下帧才Map。
     // 512KB/帧 GPU内拷贝+CPU memcpy, 相比interop注册(RG32F无legacy SHARED支持)最稳。
+    // ── R3d性能门控(#8090水波性能): Map是每帧D3D11 CPU↔GPU同步点, GL+DX混载时
+    // 强制CPU等GPU排空 → 破坏pipelining(实测叠加33ms级帧阻塞)。高度场快照唯一
+    // 消费者是GL鱼群折射 → 仅场景存在活跃鱼群emitter时执行; 关闭时同步清快照,
+    // GL侧 heightCpu=null 自动退化为无折射采样(视觉: 鱼群水波变形消失, 其余不变)。
+    if (!s_heightSnapshotEn) {
+        if (g_refract.heightCpu != nullptr || g_refract.active) {
+            g_refract.heightCpu = nullptr;
+            g_refract.res = 0;
+            // active 保留水波参数有效标志(GL折射参数仍可用, 但无高度场即不采样)
+        }
+        return;
+    }
     if (!s_cpuStaging[0] && g_dx11.device && s_res > 0) {
         for (int i = 0; i < 2; i++) {
             D3D11_TEXTURE2D_DESC td = {};
@@ -863,6 +877,16 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
 // (注意: 本文件实现整体已在 namespace dx11ripples 内 — L43开, 文件尾L1306关)
 RippleRefract getRippleRefract() {
     return g_refract; // maskTex/heightTex为借用指针, 调用方不Release (由各系统持有)
+}
+
+void setHeightSnapshotEnabled(bool en) {
+    s_heightSnapshotEn = en;
+    if (!en) {
+        // 关闭时同步失效快照 (GL侧 heightCpu=null → 鱼折射自动退化)
+        g_refract.heightCpu = nullptr;
+        g_refract.res = 0;
+        s_cpuReady[0] = s_cpuReady[1] = false;
+    }
 }
 
 int precompileShaders() {

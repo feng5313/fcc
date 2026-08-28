@@ -1157,6 +1157,7 @@ static void settingsCollectPresetsAndKeybinds() {
         p["paramLightness"] = s.paramLightness; p["paramSaturation"] = s.paramSaturation;
         p["paramAlpha"] = s.paramAlpha; p["paramBounce"] = s.paramBounce; p["paramMass"] = s.paramMass; p["pixelCollision"] = s.pixelCollision;
         p["vfxA"] = s.vfxA; p["vfxB"] = s.vfxB; p["vfxC"] = s.vfxC; p["vfxF"] = s.vfxF;
+        p["vfxD"] = s.vfxD; p["vfxE"] = s.vfxE; // #1699R3c: 雪雹陨自发光/坠速+鱼群编队/透视持久化
         p["fwSfxVolume"] = s.fwSfxVolume;
         p["fwMaxRandomKinds"] = s.fwMaxRandomKinds;
         p["viewAngle"] = s.viewAngle;

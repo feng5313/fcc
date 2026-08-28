@@ -1245,12 +1245,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     }
     if(type==8u){
         // #1699 雪雹陨: 家族尺寸 — 雪flake薄而宽×1.15 / 冰雹0.55基准(可见半径≈0.42×
-        // param×0.55≈37px@1080p) / 陨石0.85+大石感 (emit侧家族缩放已删, 此处单点标定)
+        // param×0.55≈37px@1080p) / #1699R3c 陨石1.15+大石感 (需求语义: 陨石≫冰雹,
+        // 旧0.85让陨石视觉比flake六芒星还小 → 风主#8090"形态无本质差异"抱怨之一)
         int hv=clamp(int(texIdxF)-82,0,9);
         float baseMul;
         if(hv<=3)     baseMul = 1.15 * mix(0.85, 1.10, clamp(fract(seed*0.037),0.0,1.0));
         else if(hv<=5) baseMul = 0.55 * ((hv==5) ? 1.12 : 1.00);
-        else          baseMul = 0.85 + 0.05*float(hv-6);
+        else          baseMul = 1.15 + 0.05*float(hv-6);
         if(hv==4){
             float rndSz = fract(sin(seed*0.0521)*43758.5453);
             baseMul *= mix(0.70, 1.45, rndSz);
