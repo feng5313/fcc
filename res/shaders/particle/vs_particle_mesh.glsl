@@ -528,7 +528,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 }
             } else {
                 // --- 身体行波: 鱠侧向 / 鲸豚纵向 (幅度头0→尾柄大) ---
-                float tAlong = clamp(max(muv.x,4.001) - 4.0, 0.0, 1.0);
+                // #1709 v26: u≥6为眼球网格顶点 — 钳回头部区(眼球随头不随尾摆)
+                float tBodyF = clamp(max(min(muv.x, 4.999), 4.001) - 4.0, 0.0, 1.0);
+                float tAlong = (muv.x >= 5.5) ? 0.10 : tBodyF;
                 float ampF = pow(tAlong, 1.6) * 0.16 * sway + 0.015;
                 if(cetF) mpos.y += sin(uTime * wFreq + phaseF - tAlong * 4.4) * ampF;
                 else     mpos.x += sin(uTime * wFreq + phaseF - tAlong * 4.4) * ampF;
@@ -1212,12 +1214,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
     if(type==15u) sizeMul = 1.2;
     if(type==6u){
-        // #1699R3 鱼大小对齐飞鸟(全长归一化, 可见全长=1.75单位×size 同鸟spanX基准)
-        // fullLen表(len×(1+snout)+max(upLen,loLen)×tailLen×len):
-        //   小杂鱼.477 锦鲤.767 鲑鱼1.021(R5: len0.74细长化) 鲨鱼1.270(R5: upLen1.42)
-        //   鳐鱼.604 海豚.828 鲸鱼1.109 小群.426 大群.508 海豚群.690; 群鱼保留0.62群缩
+        // #1709 v26 鱼大小对齐飞鸟(全长归一化, 可见全长=1.75单位×size 同鸟spanX基准)
+        // fullLen=len×(1+max(upLen,loLen)×tailLen): v26鱼雷新表:
+        //   小杂鱼.490 锦鲤.759 鲑鱼1.088 鲨鱼1.535(歪尾1.68) 鳐鱼1.012 海豚.787
+        //   鲸鱼1.166 小群.432 大群.511 海豚群.660; 群鱼保留0.62群缩
         int fsvS = clamp(int(texIdxF)-62, 0, 9);
-        float fullLenF[10]=float[10](0.477,0.767,1.021,1.270,0.604,0.828,1.109,0.426,0.508,0.690);
+        float fullLenF[10]=float[10](0.490,0.759,1.088,1.535,1.012,0.787,1.166,0.432,0.511,0.660);
         sizeMul = ((fsvS >= 7) ? 0.62 : 1.0) * (1.75 / fullLenF[fsvS]);
         float ageSecVS = (1.0 - vLifeRatio) * initLife;
         float remainSecVS = vLifeRatio * initLife;
@@ -1316,19 +1318,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 rpHalo.z *= 0.9;
             }
         }
-        if(type == 6u){
-            float warpA = clamp(uTypeVfx[6].y, 0.0, 1.5);
-            if(warpA > 0.001){
-                float spdFac = 1.0 + clamp(length(pVel.xy)/240.0, 0.0, 1.2);
-                // wob 量纲=mesh归一化单位(与rp同域); worldPos阶段统一乘size*screenScale
-                // (旧bug: wob误乘size→rpHalo被正弦甩出±size*0.025 mesh单位→鱼整体飞出视锥不可见!)
-                float wob = 0.10 * warpA;
-                rpHalo.x += sin(uTime*2.3*spdFac + pos.y*0.085 + seed*7.31) * wob
-                          + sin(uTime*4.1*spdFac + seed*3.17) * wob*0.35;
-                rpHalo.y += sin(uTime*1.7*spdFac + pos.x*0.055 + seed*9.13) * wob*0.55;
-                rpHalo.z += sin(uTime*2.9 + seed*5.71) * wob*0.30;
-            }
-        }
+        // #1709 鱼群水波折射物理化: 删除旧"透视扭曲vfxB正弦位移"假扭曲 —
+        // 无脑正弦变形与水波高度场无关(风主#8090点名的假vfx); 真折射保留下方
+        // mode4高度场梯度分支(与ps_render背景完全同源, 仅mode4固定位置水面鱼)
+        if(false){}
         // 世界空间顶点: 粒子位置 + mesh偏移 * size
         vec3 worldPos = vec3(pos.x + rpHalo.x * size * screenScale,
                              pos.y + rpHalo.y * size * screenScale,
@@ -1378,19 +1371,25 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         dHyDsy = 1.0 / stretchRf;
                         if(aspR < 1.0){ xMap = aspR; hf = vec2(iuv.x * aspR, iuv.y); }
                         else          { xMap = 1.0;  dHyDsy /= aspR; hf = vec2(iuv.x, iuv.y / aspR); }
-                        // 高度场中心差分 → 法线 → 折射offset (高度场空间)
-                        float dtRf = 1.0 / max(uRippleC.x, 1.0);
-                        vec2 dUx = vec2(dtRf * xMap, 0.0);
-                        vec2 dUy = vec2(0.0, dtRf * max(dHyDsy, 1e-4));
-                        vec2 hfC = clamp(hf, vec2(0.002), vec2(0.998));
-                        float hC = texture(uRippleHF, hfC).r;
-                        float hX = texture(uRippleHF, clamp(hfC + dUx, vec2(0.002), vec2(0.998))).r;
-                        float hY = texture(uRippleHF, clamp(hfC + dUy, vec2(0.002), vec2(0.998))).r;
-                        vec3 dxv = vec3(dUx.x, hX - hC, 0.0);
-                        vec3 dyv = vec3(0.0, hY - hC, dUy.y);
-                        vec3 nrmRf = cross(dyv, dxv);
-                        float nlen = length(nrmRf);
-                        vec2 offset = (nlen > 1e-8) ? (-nrmRf.xz / nlen) : vec2(0.0);
+                        // 高度场平滑梯度 → 折射offset (#1709 物理化重做)
+                        // 旧texel步长(1/res)中心差分→邻顶点梯度跳变=鱼面撕碎;
+                        // 水面坡度是缓变场 → 大步长(0.018UV)对称差分求∇h,
+                        // Snell小角: 视线过波面偏折 ∝ -∇h (系数并入perturbance)
+                        float stR = 0.018;
+                        vec2 dUx = vec2(stR * xMap, 0.0);
+                        vec2 dUy = vec2(0.0, stR * max(dHyDsy, 1e-4));
+                        vec2 hfC = clamp(hf, vec2(0.02), vec2(0.98));
+                        vec2 clRf = vec2(0.002, 0.998);
+                        float hX1 = texture(uRippleHF, clamp(hfC + dUx, clRf, clRf)).r;
+                        float hX0 = texture(uRippleHF, clamp(hfC - dUx, clRf, clRf)).r;
+                        float hY1 = texture(uRippleHF, clamp(hfC + dUy, clRf, clRf)).r;
+                        float hY0 = texture(uRippleHF, clamp(hfC - dUy, clRf, clRf)).r;
+                        vec2 offset = -vec2(hX1 - hX0, hY1 - hY0) * 0.5;  // 视线向坡度下坡偏折
+                        // 折射角封顶 (波峰尖锐处梯度爆炸防护; #1709v27: 0.045→0.012UV
+                        // vision: off基线完整/on撕碎→封顶过大时相邻顶点offset跳变
+                        // 致三角形互相穿插撕裂; 512px下0.012UV≈6px=真实水面视位移量级)
+                        float offLen = length(offset);
+                        if(offLen > 0.012) offset *= 0.012 / offLen;
                         // 高度场空间 → 图片UV空间
                         if(aspR < 1.0) offset.x /= max(aspR, 1e-4);
                         else           offset.y *= aspR;
@@ -1400,6 +1399,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                         offset *= max(1.0 - pRf * (1.0 - iuv.y), 0.1);
                         // #1652 风生微波叠加 (ps_render L196-197 全额折射分量)
                         offset += windRippleOffset(iuv, uRippleC.yzw, uRippleD);
+                        float offTot = length(offset);
+                        if(offTot > 0.015) offset *= 0.015 / offTot;   // 总偏移封顶 (#1709v27: 0.06→0.015 治撕碎, diff预期~13%仍≫0.4%)
                         // 折射UV偏移 → 背板px位移: Δpx = R*(Δu*dw, Δv*dh)
                         // ps_render语义: 输出像素p采样 iuv2 = iuv + offset*pert
                         // → 内容从源位置q移到显示位置 p = q - offset*pert

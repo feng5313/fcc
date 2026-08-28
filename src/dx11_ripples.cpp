@@ -849,6 +849,12 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
                 s_cpuReady[i] = false;
         }
     }
+    // ── #1709 快照半频节流 (帧率50fps项): Map是CPU↔GPU全管线同步点, 逐帧执行
+    // 在重场景(4K+水波+鱼群)下强制排空pipelining → 实测50fps级帧阻塞。高度场
+    // 是慢变场(波周期秒级), 30Hz快照对鱼群折射视觉无损; 无鱼场景仍零开销(门控不变)
+    static int s_snapFrameCnt = 0;
+    ++s_snapFrameCnt;
+    if ((s_snapFrameCnt & 1) != 0) return;   // 奇数帧跳过: 沿用上次发布快照
     if (s_cpuStaging[0] && s_cpuStaging[1]) {
         int prev = s_cpuStageIdx;
         int cur = 1 - prev;

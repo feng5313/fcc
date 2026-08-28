@@ -1080,7 +1080,8 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         //   雪雹陨(t8) = vfxF 旋转翻滚倍率 (0冻结~3狂旋; CS持续翻滚扭矩消费)
         //   其他类型   = 星尘开关 (#1667 原语义不变)
         if (em.type == ParticleType::Snow)
-            g.windEnv[3] = std::clamp(em.vfxD, 0.4f, 1.8f);
+            g.windEnv[3] = (em.vfxD <= 0.0f) ? 1.0f          // #1709: 未设置(0)=默认标定间距1.0
+                                             : std::clamp(em.vfxD, 0.4f, 1.8f);
         else if (em.type == ParticleType::Hail)
             g.windEnv[3] = std::clamp(em.vfxF, 0.0f, 3.0f);
         else

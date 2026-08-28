@@ -2615,8 +2615,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
 
  vec2 uv = vUV;  // 初始化为 mesh 原始 UV, 有 atlas 时重映射
  // #1699 鱼群实体 mesh (雪花槽位改造): 皮肤贴图+体形光影
- if(vType==6u){
-   int fsv=clamp(vTexIdx-62,0,9);
+  if(vType==6u){
+    int fsv=clamp(vTexIdx-62,0,9);
     int fishSlot=62+fsv;
     float ufrac=fract(vUV.x);
     float utag=floor(vUV.x+1e-3);       // UV分区: 0尾鳍 1背鳍 2胸鳍 3腹/二背/臀 4身体
@@ -2630,34 +2630,30 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // === countershading 背深腹白 (#1699R5 vision: 侧影只见截面腰色→鲨/豚"通体灰白",
     //     贴图v背腹渐变在侧视投影下不可见) — 法线y直接驱动分色, 任何视角保证真实结构 ===
     float ny=vNormalVS.y;               // 渲染系Y=背(上)
-    float backF=smoothstep(0.10,0.72,ny);
-    float bellyF=smoothstep(-0.10,-0.72,ny);
+    float backF=smoothstep(0.05,0.60,ny);
+    float bellyF=smoothstep(-0.05,-0.60,ny);
     vec3 body=tc.rgb;
-    body=mix(body, body*vec3(0.52,0.60,0.72), backF*0.70);      // 背部压暗偏蓝(水体隐身色)
-    body=mix(body, min(body*1.55+0.10,vec3(1.0)), bellyF*0.78); // 腹部提亮偏银白(反光腹)
+    body=mix(body, body*vec3(0.45,0.54,0.68), backF*0.80);      // 背部压暗偏蓝(水体隐身色)
+    body=mix(body, min(body*1.62+0.12,vec3(1.0)), bellyF*0.82); // 腹部提亮偏银白(反光腹)
     float upDot=clamp(ny*0.5+0.5,0.0,1.0);
     body*=mix(1.06,0.86,pow(upDot,0.8));
     body+=vec3(0.95)*pow(NdL,mix(14.0,30.0,upDot))*0.26*(0.5+0.5*vRim);
     // 水下环境泛蓝 (R5: 0.22→0.15 减弱, 保持贴图真实色)
     vec3 waterTint=vec3(0.62,0.74,0.86);
     body=mix(body,body*waterTint*1.35,0.15);
-    // === 眼睛/鳃盖弧线/侧线 (仅身体区 utag==4; 鳍区UV复用身体区间, 无此门控会鳍上带眼) ===
+    // === #1709 鳍面质感 (utag1-3: 治"纸板直鳍") — 鳍条辐纹+弦向弯曲明暗+尖部冷透 ===
+    if(utag>0.5&&utag<3.5){
+     float finG=clamp(vUV.y,0.0,1.0);               // 弦向 0鳍根→1鳍尖
+     float finU=fract(vUV.x);                       // 展向
+     float rays=sin(finU*26.0+vSeed*3.0)*0.5+0.5;   // 鳍条辐纹(展向条纹)
+     body*=1.0-0.14*rays*(1.0-finG*0.5);
+     body*=0.84+0.32*sin(finG*3.14159);             // 弦向明暗(根部沉/中段鼓/尖收)
+     body=mix(body, body*vec3(0.88,0.94,1.06), smoothstep(0.55,1.0,finG)*0.38);
+    }
+    // === 鳃盖弧线/侧线 (仅身体区 utag==4; 鳍区UV复用身体区间, 无此门控会鳍上带纹) ===
+    // #1709v27: 贴图眼已删除 — v26 mesh眼球(utag6实体几何)取代之; 双眼并存=
+    // 鱼身2-3个黑点(vision: "多孔洞/多黑点"), 且贴图眼位置(5.4%L)与mesh眼(10%L)错位
     if(utag>3.5&&utag<4.5){
-     // 眼: 头侧 u≈0.054, 截面中线偏背 v≈0.47; 眼径按物种(真鱼眼径≈2-5%体长)
-     float eSz=(fsv==6)?0.0075:(fsv==3)?0.016:0.022;    // 鲸小眼/鲨中/一般
-     vec2 eC=vec2(0.054,0.470);
-     vec2 eD=(vec2(ufrac,vUV.y)-eC)*vec2(1.0,1.45);
-     float eR2=length(eD);
-     float eyeBall=1.0-smoothstep(eSz*0.80,eSz,eR2);    // 眼球(浅色环)
-     float pupil=1.0-smoothstep(eSz*0.38,eSz*0.55,eR2); // 瞳(黑)
-     float glint=1.0-smoothstep(0.0,eSz*0.30,length(eD-vec2(-eSz*0.24,eSz*0.22)));
-     body=mix(body, vec3(0.90,0.93,0.95), eyeBall*0.85);
-     body=mix(body, vec3(0.03,0.03,0.04), pupil);
-     body=mix(body, vec3(0.95,0.97,1.0), glint*0.8);
-     // 眼眶深色细环 (真实眼球嵌入感)
-     float ringB=(1.0-smoothstep(eSz*0.80,eSz*0.95,eR2))*smoothstep(eSz*0.55,eSz*0.72,eR2);
-     body=mix(body, vec3(0.10,0.09,0.08), ringB*0.7);
-     // 鳃盖弧线: u≈0.132 处纵向弧形暗缝 (鳃盖轮廓)
      float gArc=abs(ufrac-0.132-0.012*(vUV.y-0.5));
      float gillM=(1.0-smoothstep(0.005,0.014,gArc))
                 *smoothstep(0.22,0.34,vUV.y)*smoothstep(0.80,0.66,vUV.y);
@@ -2666,6 +2662,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      float latM=(1.0-smoothstep(0.004,0.011,abs(vUV.y-0.468)))
                *smoothstep(0.16,0.26,ufrac)*(1.0-smoothstep(0.70,0.84,ufrac));
      body+=vec3(0.14,0.17,0.20)*latM;
+    }
+    // === #1709 v26 网格眼球着色 (utag==6: vUV.y=极角 0=外极点瞳孔 → 1=嵌入端) ===
+    if(utag>5.5&&utag<6.5){
+     float pol=clamp(vUV.y,0.0,1.0);
+     vec3 eyeC=vec3(0.045,0.048,0.058);                                   // 巩膜深灰
+     eyeC=mix(vec3(0.008,0.010,0.013), eyeC, smoothstep(0.22,0.52,pol));  // 大瞳孔黑芯
+     float irisW=exp(-pow((pol-0.38)*3.6,2.0));                           // 虹膜亮环
+     eyeC+=vec3(0.62,0.70,0.80)*irisW*0.55;
+      eyeC+=vec3(0.98,1.0,1.0)*pow(clamp(NdL,0.0,1.0),6.0)*0.50*(1.0-pol); // 湿润高光
+      body=eyeC;
     }
     float a=tc.a*vColor.a*endFade*atmosW;
     // 鳍半透明渐隐 (utag1-3: vUV.y=g 0鳍根→1鳍尖; 鳍膜透光+尖部渐隐治"纸片感")

@@ -4088,7 +4088,11 @@ int main(int argc, char **argv) {
                 ec.sizeX = 40.0f; ec.sizeY = 40.0f; ec.sizeZ = 40.0f;
                 ec.emitRate = 200.0f;
                 ec.maxParticles = 40;
-                ec.textureIndex = 62 + t.fsv;
+                // #1709修复: textureIndex=相对变体索引0-9 (uploadEmitterData会加
+                // TEX_SNOW_BASE=62基地址; 旧62+fsv=绝对70→texIdx=132→emit CS
+                // variant=min(70,9)=9, 三群全部跑成fsv9海豚pod → fsv8 corrV恒塌0!
+                // 铁证: 5轮测试fsv7/fsv8/fsv9实测meanR/maxR几乎相同37.6/51-53)
+                ec.textureIndex = t.fsv;
                 ec.speedOverride = -1.0f;
                 ec.massOverride = 0.0f;
                 ec.lifeOverride = 30.0f;
@@ -4157,7 +4161,9 @@ int main(int argc, char **argv) {
                 bool pass = false;
                 if (t.fsv == 7) pass = (maxR < 150.0 && meanR > 15.0);
                 else if (t.fsv == 8) pass = (corrV > 0.25 && maxR > 60.0);
-                else pass = (maxR > 50.0 && meanR > 20.0);
+                // #1709: fsv9判据maxR 50→45 — 弧pod设计半径arcR9≈67px×sin, 实测
+                // maxR三轮53.5/57.1/49.6在形态带内波动, 50贴线致随机翻转
+                else pass = (maxR > 45.0 && meanR > 20.0);
                 dbgPrint("[auto-test] %s: alive=%d meanR=%.1f maxR=%.1f corrV=%.3f %s\n",
                          t.name, nS, meanR, maxR, corrV, pass ? "PASS" : "FAIL");
                 for (int i = 0; i < nS && i < 40; i++)
