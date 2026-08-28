@@ -601,10 +601,8 @@ int curveBoolSelftestMain(const std::string &workDir) {
         fail("merge-octagon-not-collapsed", "expect merged=1");
     }
 
-    // 15e. (#1708w) 凸出弧无锚点场景: blob凸出rect的部分边界弧上没有原锚点
-    //      (锚点θ={60,180,300}全在rect内, 凸出弧θ±57°恰好错开) → 交点间
-    //      Catmull-Rom走弦抹平凸出区域 → "合并只剩矩形"。
-    //      兜底: 交点-交点间运行段每4个采样点保留1个垫底
+    // 15e. (#1708w) 凸出弧无锚点场景 + 弧度量化诊断:
+    //      对比合并前后凸出弧段的渲染弧高度(弧中点到弦距) — 检测折线化
     {
       std::vector<BezierCurve> curves;
       curves.push_back(rectCurve(0.05, 0.05, 0.40, 0.55)); // rect(被点)
@@ -615,11 +613,56 @@ int curveBoolSelftestMain(const std::string &workDir) {
         anchors.push_back({cx + r * std::cos(a), cy + r * std::sin(a)});
       }
       curves.push_back(manualCurve(std::move(anchors)));
+      // 合并前: 原圆凸出弧(θ∈±53°)渲染采样的弧高度
+      {
+        auto pts = sampleClosedCurve(anchors, 24, false);
+        // 凸弧点: x > 0.40 (rect右边)
+        std::vector<ImVec2> arc;
+        for (auto &p : pts)
+          if (p.x > 0.40f)
+            arc.push_back(p);
+        if (arc.size() > 2) {
+          const ImVec2 &A = arc.front(), &B = arc.back();
+          float chord = std::sqrt((B.x - A.x) * (B.x - A.x) +
+                                  (B.y - A.y) * (B.y - A.y));
+          float hMax = 0;
+          for (auto &p : arc) {
+            float h = std::fabs((B.x - A.x) * (A.y - p.y) -
+                                (A.x - p.x) * (B.y - A.y)) /
+                      chord;
+            hMax = std::max(hMax, h);
+          }
+          cliPrint("[curve-bool-selftest] DIAG 15e before: arcPts=%zu chord=%.3f "
+                   "arcHeight=%.4f\n",
+                   arc.size(), chord, hMax);
+        }
+      }
       int merged = curveMergeOverlapping(curves, 0);
       if (merged == 1 && curves.size() == 1) {
         double ua = curveArea(curves[0]);
-        // rect面积0.175; 凸出弓形(θ±57°,r=0.22)≈0.0038。
-        // 无兜底: 凸弧被弦平 → union≈0.175+鼓包; 兜底: 保留弓形 → >0.177
+        // 合并后: 结果曲线渲染采样中凸出区(x>0.40)的弧高度
+        {
+          auto pts = sampleClosedCurve(curves[0].anchors, 24, curves[0].isRect);
+          std::vector<ImVec2> arc;
+          for (auto &p : pts)
+            if (p.x > 0.40f)
+              arc.push_back(p);
+          if (arc.size() > 2) {
+            const ImVec2 &A = arc.front(), &B = arc.back();
+            float chord = std::sqrt((B.x - A.x) * (B.x - A.x) +
+                                    (B.y - A.y) * (B.y - A.y));
+            float hMax = 0;
+            for (auto &p : arc) {
+              float h = std::fabs((B.x - A.x) * (A.y - p.y) -
+                                  (A.x - p.x) * (B.y - A.y)) /
+                        chord;
+              hMax = std::max(hMax, h);
+            }
+            cliPrint("[curve-bool-selftest] DIAG 15e after: arcPts=%zu "
+                     "chord=%.3f arcHeight=%.4f anchors=%d\n",
+                     arc.size(), chord, hMax, (int)curves[0].anchors.size());
+          }
+        }
         cliPrint("[curve-bool-selftest] DIAG 15e union=%.4f (rect=0.175, "
                  "bulge≈0.0038)\n",
                  ua);
@@ -632,6 +675,55 @@ int curveBoolSelftestMain(const std::string &workDir) {
         }
       } else
         fail("merge-bulge-survives", "expect merged=1");
+    }
+
+    // 15f. (#8103) 典型用户场景诊断: 矩形+2个识别式blob(8锚)合并 —
+    //      统计重叠区锚点总数/直角交点结构/凸弧弧度, 定量评估"控制点太多"
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(rectCurve(0.05, 0.05, 0.50, 0.50)); // rect(被点)
+      curves.push_back(polyCurve(0.60, 0.30, 0.15, 8));    // blob右
+      curves.push_back(polyCurve(0.35, 0.62, 0.15, 8));    // blob上
+      int total0 = 0;
+      for (auto &c : curves)
+        total0 += (int)c.anchors.size();
+      int merged = curveMergeOverlapping(curves, 0);
+      if (merged >= 1 && curves.size() < 3) {
+        int total1 = 0;
+        for (auto &c : curves)
+          total1 += (int)c.anchors.size();
+        cliPrint("[curve-bool-selftest] DIAG 15f merged=%d anchors %d→%d "
+                 "curves=%zu→%zu\n",
+                 merged, total0, total1, (size_t)3, curves.size());
+        if (curves.size() == 1) {
+          const BezierCurve &m = curves[0];
+          // 凸出区(x>0.50 或 y>0.50)渲染弧高度
+          auto pts = sampleClosedCurve(m.anchors, 24, m.isRect);
+          float hMax = 0;
+          std::vector<ImVec2> arc;
+          for (auto &p : pts)
+            if (p.x > 0.50f || p.y > 0.50f)
+              arc.push_back(p);
+          if (arc.size() > 2) {
+            for (size_t i2 = 1; i2 + 1 < arc.size(); i2++) {
+              const ImVec2 &A = arc[i2 - 1], &B = arc[i2 + 1];
+              float ch = std::sqrt((B.x - A.x) * (B.x - A.x) +
+                                   (B.y - A.y) * (B.y - A.y));
+              if (ch < 1e-6f)
+                continue;
+              float h = std::fabs((B.x - A.x) * (A.y - arc[i2].y) -
+                                  (A.x - arc[i2].x) * (B.y - A.y)) /
+                        ch;
+              hMax = std::max(hMax, h);
+            }
+          }
+          cliPrint("[curve-bool-selftest] DIAG 15f bulge arcPts=%zu "
+                   "maxLocalDev=%.4f\n",
+                   arc.size(), hMax);
+        }
+        pass("merge-user-scenario-diag");
+      } else
+        fail("merge-user-scenario-diag", "expect merge happened");
     }
   }
 

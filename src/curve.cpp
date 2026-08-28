@@ -3210,6 +3210,38 @@ void traceAddCurve(VertexTrace &t, const BezierCurve &c) {
 //   0=曲线原锚点(非重叠区, 一律不插保护点, Catmull-Rom原样重现#1708)
 //   1=布尔新交点(重叠边界, 转向角>30°时插保护点)
 //   2=isRect矩形直边原锚点(直线边保持必需, 转向角>30°时插保护点)
+// RDP简化: 采样点运行段[s,e]内按弦高容差自适应保留弯点(a/b=两端固定顶点)。
+// 用于合并/去重兜底(#8103"充分利用曲线特性"): 弯处按曲率自适应留最少点保
+// 弧度, 直处归零 — 替代死板等距保留(控制点爆炸/折线感二选一)。
+constexpr float kRdpEps = 0.002f; // ~8px@4K/2px@1000px, 过渡区视觉临界
+void rdpKeepSamples(const std::vector<ImVec2> &coord, std::vector<char> &keep,
+                    int a, int s, int e, int b) {
+  if (e < s)
+    return;
+  const ImVec2 &A = coord[(size_t)a];
+  const ImVec2 &B = coord[(size_t)b];
+  float vx = B.x - A.x, vy = B.y - A.y;
+  float L = std::sqrt(vx * vx + vy * vy);
+  if (L < 1e-9f)
+    return;
+  int farIdx = -1;
+  float dMax = 0;
+  for (int k = s; k <= e; k++) {
+    float d = std::fabs(vy * (coord[(size_t)k].x - A.x) -
+                        vx * (coord[(size_t)k].y - A.y)) /
+              L;
+    if (d > dMax) {
+      dMax = d;
+      farIdx = k;
+    }
+  }
+  if (dMax > kRdpEps && farIdx >= 0) {
+    keep[(size_t)farIdx] = 1;
+    rdpKeepSamples(coord, keep, a, s, farIdx - 1, farIdx);
+    rdpKeepSamples(coord, keep, farIdx, farIdx + 1, e, b);
+  }
+}
+
 std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
                                      const VertexTrace &t,
                                      std::vector<char> *junction = nullptr) {
@@ -3234,23 +3266,35 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
       cat[(size_t)i] = 1;
     }
   }
-  // 2. 兜底(#1708w): 两端都是交点的连续采样运行段 = 凸出弧上无任何原锚点
-  //    (手绘/识别曲线锚点恰好错开凸出弧很常见) → 交点间Catmull-Rom无锚点
-  //    支撑, 走弦抹平凸出区域("合并只剩矩形")。每4个采样点保留1个垫底,
-  //    凸弧形状保留; 弦高误差~1e-4不可见。两端有锚点支撑的运行段照常全删
-  //    (Catmull-Rom由原锚点精确重现, 控制点最少)。
+  // 2. 运行段自适应保留(#8103): 连续采样运行段按两端顶点类别分策略
+  //    (采样点=CR密集折线, 死板等距保留会控制点爆炸或折线感二选一):
+  //    a) 含交点端(交点切线被边向保护固定, 紧邻弧段变形): RDP自适应留点
+  //       垫形 — 弯处按曲率留最少点保弧度、直处归零(充分利用曲线特性)
+  //    b) 两端锚点: Catmull-Rom由原锚点精确重现 → 全删(控制点最少);
+  //       仅当弦长>0.30(长直边无控制点不可微调, "无控制点的折线部分")
+  //       时中点保留1个采样点供编辑
   std::vector<char> keep((size_t)m, 0); // 采样点默认删除(keep只对cat==2生效)
+  constexpr float kLongEdge = 0.30f;    // 长直边阈值: 中点补1锚保可编辑
   for (int i = 0; i < m; i++) {
     if (cat[(size_t)i] != 2)
       continue;
     int j = i;
     while (j < m && cat[(size_t)j] == 2)
       j++;
-    char leftCat = cat[(size_t)((i - 1 + m) % m)];
-    char rightCat = (j < m) ? cat[(size_t)j] : cat[0];
-    if (leftCat == 1 && rightCat == 1) {
-      for (int s = i; s < j; s++)
-        keep[(size_t)s] = (((s - i) % 4) == 2); // 每段中点保留1/4
+    int leftIdx = (i - 1 + m) % m;
+    int rightIdx = (j < m) ? j : 0;
+    char leftCat = cat[(size_t)leftIdx];
+    char rightCat = cat[(size_t)rightIdx];
+    if (leftCat == 1 || rightCat == 1) {
+      // 含交点端: RDP自适应保形(交点+兜底点=重叠区最少锚点)
+      rdpKeepSamples(coord, keep, leftIdx, i, j - 1, rightIdx);
+    } else {
+      // 两端锚点: 长弦中点补1锚(可编辑性), 其余全删
+      const ImVec2 &A = coord[(size_t)leftIdx];
+      const ImVec2 &B = coord[(size_t)rightIdx];
+      float dx = B.x - A.x, dy = B.y - A.y;
+      if (dx * dx + dy * dy > kLongEdge * kLongEdge)
+        keep[(size_t)(i + (j - i) / 2)] = 1;
     }
     i = j; // 跳过整个运行段
   }
@@ -3291,7 +3335,9 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
 //     对齐边方向 → 直边精确直线、重叠边界拐角锐利(矩形并集L形几何保真)
 std::vector<ImVec2> cornerGuardLoop(const std::vector<ImVec2> &loop,
                                     const std::vector<char> &junction) {
-  constexpr float kGuard = 0.006f;   // 保护点距拐角(归一化, 1000px图6px)
+  constexpr float kGuard = 0.015f;   // 保护点距拐角(归一化, 1000px图15px/
+                                     // 4K图58px) — 交点+两侧控制点结构清晰
+                                     // 不挤成一团(#8103"直角处控制点混乱")
   constexpr float kCosTurn = 0.866f; // cos30°: 转向角阈值
   int n = (int)loop.size();
   std::vector<ImVec2> out;
