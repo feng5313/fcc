@@ -94,11 +94,15 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
 bool exportJson(const Result& r, const char* imagePath, const char* outPath);
 
 /// 叠加图导出: 曲线画在原图上 (树冠=深绿封笔, 树干=棕, 柳枝/草叶=亮绿)
+/// grid=true 时叠加 10% 淡网格 (vision 审计坐标参考)
 bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
-                   const char* outPath);
+                   const char* outPath, bool grid = false);
 
 /// 预编译全部 CS 入口到磁盘 shader cache (无需设备)
 int precompileShaders();
+
+/// 诊断: JFA 标签域可视化 dump 路径 (null=关闭; selftest 审计用)
+void setDiagLabelPath(const char* path);
 
 /// 释放缓存的 GPU 资源 (设备销毁前/后)
 void shutdown();

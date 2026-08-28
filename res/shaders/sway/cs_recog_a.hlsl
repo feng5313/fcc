@@ -35,6 +35,7 @@ cbuffer CB : register(b0) {
 #define JSTEP    r3.w
 #define FILLVAL  r5.y
 #define FILLOFF  r5.z
+#define AMPQ     r5.w   // 纹理幅值门限 (量化后: ampQ=amp/2, 0..63)
 
 // ── SRV ────────────────────────────────────────────────────────────────
 Texture2D<float4> imageTex   : register(t0);   // WORK² RGBA 下采样原图
@@ -55,17 +56,36 @@ RWStructuredBuffer<uint> uStatsE : register(u5);   // 1024×10 per-seed统计
 RWStructuredBuffer<uint> uSpMin  : register(u6);   // 1024×WORK 行最小x
 RWStructuredBuffer<uint> uSpMax  : register(u7);   // 1024×WORK 行最大x+1
 
-// ── 工具 (特征打包: R=lum G=green+128 B=yell+128 A=slotbits → uint32) ──
+// ── 工具 (特征打包: R=lum G=green+128 B=yell+128 A=slotbits+ampQ<<2 → u32)
+//   ampQ = 局部绿优势纹理幅值/2 (5×5 步长2 max-min): 树冠/草=斑点纹理(高),
+//   水面倒影/天空雾霭=平滑渐变(低) → 植被可信度纹理判据 (#1694 fb审计:
+//   湖面绿褐水色度与树冠不可分, 唯纹理可辨)
 float featLum(uint p)   { return (float)(p & 255u); }
 float featGreen(uint p) { return (float)((p >> 8) & 255u) - 128.0; }
 float featYell(uint p)  { return (float)((p >> 16) & 255u) - 128.0; }
 uint  featBits(uint p)  { return (p >> 24) & 255u; }
-bool  slotBit(uint p)   { return (featBits(p) & (SLOT < 0.5 ? 1u : 2u)) != 0u; }
+uint  featAmpQ(uint p)  { return (featBits(p) >> 2) & 63u; }
+// slotBit = 槽掩码 AND 纹理可信 (全下游: 种子/聚合/span/游程链 统一语义)
+//   纹理阈亮度自适应 (#1694 二轮): 暗森林 green 绝对变化小, 固定阈值会把
+//   阴影针叶林误杀 (黑洞) → ampThrQ = max(AMPQ, lum*0.07): 暗区(40)→5,
+//   中亮(83)→6, 亮草(150)→11, 云雪(240)→17 (亮区要求更强斑驳纹理)
+bool  slotBit(uint p) {
+    if ((featBits(p) & (SLOT < 0.5 ? 1u : 2u)) == 0u) return false;
+    float thr = max(AMPQ, featLum(p) * 0.07);
+    return featAmpQ(p) >= (uint)clamp(thr, 0.0, 63.0);
+}
 uint  slotBase()        { return SLOT < 0.5 ? 0u : 512u; }
 
 // ============================================================================
 // csFeatures: 原图(已下采样 WORK²) + 双 mask → 特征纹理 (uint32 打包)
+//   含 5×5(步长2) 绿优势纹理幅值 amp (水面/天空平滑 vs 树冠/草斑驳)
 // ============================================================================
+float recogGreenAt(int2 p) {
+    p = clamp(p, int2(0, 0), int2(WORK - 1, WORK - 1));
+    float4 px = imageTex.Load(int3(p, 0)) * 255.0;
+    return px.g - 0.5f * (px.r + px.b);
+}
+
 [numthreads(8, 8, 1)]
 void csFeatures(uint3 id : SV_DispatchThreadID) {
     if (id.x >= WORK || id.y >= WORK) return;
@@ -76,6 +96,19 @@ void csFeatures(uint3 id : SV_DispatchThreadID) {
     float lum   = 0.299f * px.r + 0.587f * px.g + 0.114f * px.b;
     float green = clamp(px.g - 0.5f * (px.r + px.b), -128.0, 127.0);  // 绿优势
     float yell  = clamp(px.r - px.b, -128.0, 127.0);                  // 黄度(柳判别)
+    // 青绿色相拒绝 (#1694 三轮: 绿松石浅水 hue>150° 与植被重叠):
+    //   b>r 且 2b>r+g (hue>150° 等价式) → 非植被, 槽位清零
+    if (px.b > px.r && 2.0f * px.b > px.r + px.g) bits = 0u;
+    // 纹理幅值: 5×5 步长2 采样 green max-min (9次Load, 水面平滑<8 树冠>12)
+    float gmn = 1e9, gmx = -1e9;
+    [unroll] for (int dy = -2; dy <= 2; dy += 2)
+        [unroll] for (int dx = -2; dx <= 2; dx += 2) {
+            float gv = recogGreenAt(id.xy + int2(dx, dy));
+            gmn = min(gmn, gv); gmx = max(gmx, gv);
+        }
+    float amp = clamp(gmx - gmn, 0.0, 126.0);
+    uint ampQ = (uint)round(amp * 0.5);                     // 量化 ÷2 → 0..63
+    bits |= ampQ << 2;
     uint packv = (uint)clamp(lum, 0.0, 255.0)
                | ((uint)round(green + 128.0) << 8)
                | ((uint)round(yell + 128.0) << 16)

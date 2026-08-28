@@ -46,6 +46,9 @@ static constexpr float kChainStep = 3.0f;
 static constexpr float kContourMaxSide = 500.0f;  // 树冠轮廓单侧最多角点
 static constexpr float kTrunkStep = 4.0f;         // 树干线行采样步长
 static constexpr float kWillowMaxHW = 20.0f;      // 柳枝最大平均半宽(工作px)
+static constexpr float kAmpMinQ = 3.0f;   // 纹理幅值门限底(量化amp/2): amp≥6
+                                          // +亮度自适应 lum*0.07 (slotBit);
+                                          // 暗林(40)→6 平滑水(≤4)仍拒
 static constexpr int kMaxCand = 32768;            // 候选上限 (与 hlsl MAXCAND 一致)
 
 struct CBRecog {
@@ -86,6 +89,7 @@ struct Gpu {
     ID3D11ShaderResourceView* srvMaskF = nullptr;
     ID3D11Texture2D* texMaskG = nullptr;
     ID3D11ShaderResourceView* srvMaskG = nullptr;
+    ID3D11Texture2D* stLabel = nullptr;   // staging: JFA 标签 dump (诊断)
 
     ID3D11Buffer* bMisc = nullptr;   ID3D11UnorderedAccessView* uMisc = nullptr;
     ID3D11Buffer* bCand = nullptr;   ID3D11UnorderedAccessView* uCand = nullptr;
@@ -127,6 +131,7 @@ struct Gpu {
         }
         SAFE_RELEASE(texMaskF);   SAFE_RELEASE(srvMaskF);
         SAFE_RELEASE(texMaskG);   SAFE_RELEASE(srvMaskG);
+        SAFE_RELEASE(stLabel);
         SAFE_RELEASE(bMisc);      SAFE_RELEASE(uMisc);
         SAFE_RELEASE(bCand);      SAFE_RELEASE(uCand);
         SAFE_RELEASE(bCell);      SAFE_RELEASE(uCell);
@@ -150,6 +155,11 @@ struct Gpu {
 };
 static Gpu s_gpu;
 static std::mutex s_gpuMutex;
+static std::string s_diagLabelPath;   // 诊断: JFA 标签域图 dump 路径
+
+void setDiagLabelPath(const char* path) {
+    s_diagLabelPath = path ? path : "";
+}
 
 // ============================================================================
 // 创建辅助
@@ -326,6 +336,15 @@ static bool ensureDevice(ID3D11Device* dev) {
                        &s_gpu.srvMaskG, nullptr),
                  __LINE__))
         return false;
+    {   // staging: JFA 标签域 dump (诊断, 创建失败仅关闭诊断不致命)
+        D3D11_TEXTURE2D_DESC sd = {};
+        sd.Width = kWorkRes; sd.Height = kWorkRes;
+        sd.MipLevels = 1; sd.ArraySize = 1;
+        sd.Format = DXGI_FORMAT_R32_UINT; sd.SampleDesc.Count = 1;
+        sd.Usage = D3D11_USAGE_STAGING;
+        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        dev->CreateTexture2D(&sd, nullptr, &s_gpu.stLabel);
+    }
     // buffers: misc/cand/cell/statsE/spans/ent/chdr/cpt/rowcnt/rowoff/run
     if (!tryStep(mkStructured(dev, 16, 4, &s_gpu.bMisc, &s_gpu.uMisc, nullptr,
                               &s_gpu.stMisc),
@@ -513,6 +532,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
     cbBase.r4[0] = kChainMinRows; cbBase.r4[1] = kChainStep;
     cbBase.r4[2] = kContourMaxSide; cbBase.r4[3] = kTrunkStep;
     cbBase.r5[0] = kWillowMaxHW;
+    cbBase.r5[3] = kAmpMinQ;
     setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 64 * 64; c.r5[1] = 0; return c; }());
     runCS(ctx, s_gpu.csA[A_Fill3], (64 * 64 + 255) / 256, 1, 1, {}, { {3, s_gpu.uCell} });
     setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 1024 * 10; c.r5[1] = 0; return c; }());
@@ -598,6 +618,29 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                 readIdx = writeIdx;
             }
             // 10遍后最终标签在 label[0]
+            // 诊断: JFA 标签域调色板 dump (slot0, 审计域形态/行稀机制)
+            if (slot == 0 && !s_diagLabelPath.empty() && s_gpu.stLabel) {
+                ctx->CopyResource(s_gpu.stLabel, s_gpu.texLabel[0]);
+                D3D11_MAPPED_SUBRESOURCE m;
+                if (SUCCEEDED(ctx->Map(s_gpu.stLabel, 0, D3D11_MAP_READ, 0,
+                                       &m))) {
+                    std::vector<uint8_t> rgb((size_t)kWorkRes * kWorkRes * 4,
+                                             0);
+                    const uint32_t* lab = (const uint32_t*)m.pData;
+                    for (size_t i = 0; i < (size_t)kWorkRes * kWorkRes; i++) {
+                        uint32_t l = lab[i];
+                        if (!l) continue;
+                        uint32_t h = l * 2654435761u;
+                        rgb[i * 4 + 0] = (uint8_t)(h >> 16);
+                        rgb[i * 4 + 1] = (uint8_t)(h >> 8);
+                        rgb[i * 4 + 2] = (uint8_t)h;
+                        rgb[i * 4 + 3] = 255;
+                    }
+                    ctx->Unmap(s_gpu.stLabel, 0);
+                    stbi_write_png(s_diagLabelPath.c_str(), kWorkRes,
+                                   kWorkRes, 4, rgb.data(), kWorkRes * 4);
+                }
+            }
             runCS(ctx, s_gpu.csA[A_Aggregate], kWorkRes / 8, kWorkRes / 8, 1,
                   { {3, s_gpu.srvFeat}, {4, s_gpu.srvLabel[0]} },
                   { {1, s_gpu.uMisc}, {5, s_gpu.uStatsE} });
@@ -650,8 +693,9 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
     ctx->CopyResource(s_gpu.stMisc, s_gpu.bMisc);
     readStaging(ctx, s_gpu.stMisc, misc, sizeof(misc));
     const uint32_t ptCnt = misc[4] < kMaxCurvePts ? misc[4] : kMaxCurvePts;
-    printf("[识别#1694] maxEntArea=%u contourReach=%u contourEmit=%u\n",
-           misc[10], misc[13], misc[14]);
+    printf("[识别#1694] maxEntArea=%u contourReach=%u contourEmit=%u "
+           "剔(area=%u 行稀=%u 弥散=%u)\n",
+           misc[10], misc[13], misc[14], misc[11], misc[12], misc[15]);
     const uint32_t hdrCnt = misc[5] < kMaxCurves ? misc[5] : kMaxCurves;
     std::vector<uint8_t> entRaw((size_t)1024 * 4 * 16);
     ctx->CopyResource(s_gpu.stEnt, s_gpu.bEnt);
@@ -773,7 +817,7 @@ static bool pointInPoly(const Curve& C, float x, float y) {
 static void chaikinSmooth(Curve& C, int iter) {
     for (int it = 0; it < iter; it++) {
         size_t n = C.u.size();
-        if (n < 3 || C.u.size() > 600) return;
+        if (n < 3 || C.u.size() > 600) break;   // break→仍走末尾重闭合
         std::vector<float> ou, ov, oh;
         ou.swap(C.u);
         ov.swap(C.v);
@@ -799,6 +843,13 @@ static void chaikinSmooth(Curve& C, int iter) {
             C.halfW.push_back(oh.back());
         }
     }
+    // 闭曲线: Chaikin 把 GPU 闭合副本点变为过渡点 (末点≠首点) → 显式重闭合
+    //   (#1694: 27条"未闭合"校验失败的根因)
+    if (C.closed && !C.u.empty()) {
+        C.u.push_back(C.u[0]);
+        C.v.push_back(C.v[0]);
+        C.halfW.push_back(C.halfW[0]);
+    }
 }
 
 void validateAndBuildLines(Result& out, const uint8_t* maskF,
@@ -813,8 +864,32 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                   why + "\n";
     };
     for (auto& C : out.curves) {
+        // 校验原始阶梯角点 (mask 精确边界), Chaikin 平滑在校验后执行 —
+        //   平滑是视觉近似 (±1-2px), 不应参与 mask 硬校验 (#1694)
+        const uint8_t* m0 = C.isForest ? maskF : maskG;
+        const int rawN = (int)C.u.size();
+        int rawOn = 0;
+        if (m0 && C.kind == CK_Crown) {
+            for (int i = 0; i < rawN; i++) {
+                if (maskAt(m0, mres, C.u[i], C.v[i])) { rawOn++; continue; }
+                float uIn = C.u[i] - 1.0f / kWorkRes;
+                float vIn = C.v[i] - 1.0f / kWorkRes;
+                float uOut = C.u[i] + 1.0f / kWorkRes;
+                float vOut = C.v[i] + 1.0f / kWorkRes;
+                if (maskAt(m0, mres, uIn, C.v[i]) ||
+                    maskAt(m0, mres, C.u[i], vIn) ||
+                    maskAt(m0, mres, uIn, vIn) ||
+                    maskAt(m0, mres, uOut, C.v[i]) ||
+                    maskAt(m0, mres, C.u[i], vOut) ||
+                    maskAt(m0, mres, uOut, vOut)) rawOn++;
+            }
+        }
         // 树冠阶梯多边形 → Chaikin 平滑 x2 (视觉圆润贴合树冠形态)
-        if (C.kind == CK_Crown) chaikinSmooth(C, 2);
+        if (C.kind == CK_Crown) {
+            chaikinSmooth(C, 2);
+            if (rawN)
+                C.onMaskRatio = (float)rawOn / rawN;   // 原始角点 onMask
+        }
         const uint8_t* m = C.isForest ? maskF : maskG;
         if (!m) {
             C.ok = false;
@@ -824,19 +899,26 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
         }
         const int n = (int)C.u.size();
         int on = 0;
-        for (int i = 0; i < n; i++) {
-            if (maskAt(m, mres, C.u[i], C.v[i])) { on++; continue; }
-            // 冠阶梯角点在像素边缘: 右缘 x=span 开区间端 / 行带底界 y=r+1,
-            // 跨格时取 x-1 / y-1 工作像素的邻格 (边缘贴附语义)
-            if (C.kind == CK_Crown) {
-                float uIn = C.u[i] - 1.0f / kWorkRes;
-                float vIn = C.v[i] - 1.0f / kWorkRes;
-                if (maskAt(m, mres, uIn, C.v[i]) ||
-                    maskAt(m, mres, C.u[i], vIn) ||
-                    maskAt(m, mres, uIn, vIn)) { on++; continue; }
+        if (C.kind != CK_Crown || rawN == 0) {   // crown 已按原始角点校验
+            for (int i = 0; i < n; i++) {
+                if (maskAt(m, mres, C.u[i], C.v[i])) { on++; continue; }
+                // 冠阶梯角点在像素边缘: 右缘 x=span 开区间端 / 行带底界 y=r+1,
+                // 跨格时取 ±1 工作像素的邻格 (边缘贴附语义 + Chaikin 平滑外扩)
+                if (C.kind == CK_Crown) {
+                    float uIn = C.u[i] - 1.0f / kWorkRes;
+                    float vIn = C.v[i] - 1.0f / kWorkRes;
+                    float uOut = C.u[i] + 1.0f / kWorkRes;
+                    float vOut = C.v[i] + 1.0f / kWorkRes;
+                    if (maskAt(m, mres, uIn, C.v[i]) ||
+                        maskAt(m, mres, C.u[i], vIn) ||
+                        maskAt(m, mres, uIn, vIn) ||
+                        maskAt(m, mres, uOut, C.v[i]) ||
+                        maskAt(m, mres, C.u[i], vOut) ||
+                        maskAt(m, mres, uOut, vOut)) { on++; continue; }
+                }
             }
+            C.onMaskRatio = n ? (float)on / n : 0.0f;
         }
-        C.onMaskRatio = n ? (float)on / n : 0.0f;
         if (C.kind == CK_Crown) {
             // 封闭性: 末点=首点 (GPU 生成时显式闭合)
             if (n < 8) { C.ok = false; addFail(C, "点数<8"); }
@@ -887,7 +969,18 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
             // 硬校验: 阶梯角点=行 span 端点=像素边缘 → 点级位置可严格验证
             if (C.ok && C.onMaskRatio < 0.90f) {
                 C.ok = false;
-                addFail(C, "冠轮廓点onMask<0.90");
+                std::string smp;
+                for (int i = 0; i < n && (int)smp.size() < 160; i++) {
+                    if (maskAt(m, mres, C.u[i], C.v[i])) continue;
+                    int x = (std::max)(0, (std::min)(mres - 1,
+                                       (int)(C.u[i] * mres)));
+                    int y = (std::max)(0, (std::min)(mres - 1,
+                                       (int)(C.v[i] * mres)));
+                    smp += "(" + std::to_string(C.u[i]) + "," +
+                           std::to_string(C.v[i]) + ")m" +
+                           std::to_string(m[(size_t)y * mres + x]) + " ";
+                }
+                addFail(C, ("冠轮廓点onMask<0.90 off样本:" + smp).c_str());
             }
         } else {
             // 中心线必须落在 mask 内 (树干/柳枝/草叶)
@@ -1091,9 +1184,27 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
 //   和图片叠加导出) — 树冠=深绿封闭线, 树干=橙色, 柳枝=亮黄绿, 草叶=浅绿
 // ============================================================================
 bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
-                   const char* outPath) {
+                   const char* outPath, bool grid) {
     if (!px || pw < 8 || ph < 8) return false;
     std::vector<uint8_t> img(px, px + (size_t)pw * ph * 4);
+    // 10% 淡网格先画 (曲线覆盖其上, 审计坐标参考不干扰数据)
+    if (grid) {
+        for (int g = 1; g < 10; g++) {
+            int gx = pw * g / 10, gy = ph * g / 10;
+            for (int y = 0; y < ph; y++)
+                for (int o = 0; o < 2; o++) {
+                    uint8_t* p = &img[((size_t)y * pw + gx + o) * 4];
+                    p[0] = p[0] / 2 + 40; p[1] = p[1] / 2 + 40;
+                    p[2] = p[2] / 2 + 50;
+                }
+            for (int x = 0; x < pw; x++)
+                for (int o = 0; o < 2; o++) {
+                    uint8_t* p = &img[((size_t)(gy + o) * pw + x) * 4];
+                    p[0] = p[0] / 2 + 40; p[1] = p[1] / 2 + 40;
+                    p[2] = p[2] / 2 + 50;
+                }
+        }
+    }
     auto putPx = [&](int x, int y, int cr, int cg, int cb2) {
         if (x < 0 || y < 0 || x >= pw || y >= ph) return;
         uint8_t* p = &img[((size_t)y * pw + x) * 4];

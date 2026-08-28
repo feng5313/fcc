@@ -26,12 +26,14 @@ cbuffer CB : register(b0) {
 #define IMGW     r0.x
 #define IMGH     r0.y
 #define SLOT     r1.x
+#define GLO      r1.z
 #define MINCELLS r2.z
 #define CHMIN    r4.x
 #define CHSTEP   r4.y
 #define CTMAX    r4.z
 #define TRSTEP   r4.w
 #define WMAXHW   r5.x
+#define AMPQ     r5.w   // 纹理幅值门限 (与管线A一致)
 
 // ── SRV ────────────────────────────────────────────────────────────────
 Texture2D<uint> featTex      : register(t3);   // 打包特征 (见管线A工具注释)
@@ -45,8 +47,8 @@ StructuredBuffer<float4> entRd     : register(t12); // EntityG 4×float4
 
 // ── UAV (8个: u0..u7) ──────────────────────────────────────────────────
 RWStructuredBuffer<uint>   uMisc   : register(u0);
-// uMisc: [4]ptCnt [5]hdrCnt [10]诊断:最大实体面积 [13]诊断:轮廓到达
-//        [14]诊断:轮廓发出 (其余见管线A)
+// uMisc: [4]ptCnt [5]hdrCnt [10]诊断:最大实体面积 [11]剔:area不足
+//        [12]剔:行稀疏 [13]轮廓keep到达 [14]轮廓发出 [15]剔:绿优势低/fill弥散
 RWStructuredBuffer<float4> uEnt    : register(u1);  // 1024×4 float4 实体
 RWStructuredBuffer<int4>   uCHdr   : register(u2);  // 曲线头 MAXCURVE
 RWStructuredBuffer<float4> uCPt    : register(u3);  // 曲线点 MAXPT
@@ -55,9 +57,18 @@ RWStructuredBuffer<uint>   uRowOff : register(u5);  // WORK+1
 RWStructuredBuffer<uint4>  uRun    : register(u6);  // MAXRUN
 RWStructuredBuffer<uint>   uRunPrev: register(u7);  // MAXRUN
 
-// ── 工具 (特征打包同管线A: lum|grn+128<<8|yel+128<<16|bits<<24) ────────
+// ── 工具 (特征打包同管线A: lum|grn+128<<8|yel+128<<16|slotbits+ampQ<<2) ──
+float featLum(uint p)   { return (float)(p & 255u); }
+float featGreen(uint p) { return (float)((p >> 8) & 255u) - 128.0; }
 uint  featBits(uint p)  { return (p >> 24) & 255u; }
-bool  slotBit(uint p)   { return (featBits(p) & (SLOT < 0.5 ? 1u : 2u)) != 0u; }
+uint  featAmpQ(uint p)  { return (featBits(p) >> 2) & 63u; }
+// slotBit = 槽掩码 AND 纹理可信 (与管线A统一: 树干采样/游程链只走真实植被;
+//   纹理阈亮度自适应 — 暗森林保护, 见管线A slotBit 注释)
+bool  slotBit(uint p) {
+    if ((featBits(p) & (SLOT < 0.5 ? 1u : 2u)) == 0u) return false;
+    float thr = max(AMPQ, featLum(p) * 0.07);
+    return featAmpQ(p) >= (uint)clamp(thr, 0.0, 63.0);
+}
 uint  slotBase()          { return SLOT < 0.5 ? 0u : 512u; }
 uint  slotId()            { return SLOT < 0.5 ? 0u : 1u; }
 
@@ -95,21 +106,20 @@ float4 rowOn(uint base, uint row, uint fromX) {
     uint mn = spanMinRd[base * WORK + row], mx = spanMaxRd[base * WORK + row];
     if (mx <= mn || mx == 0u) return float4(-1, 0, 0, 0);
     if (mn >= WORK || mx > WORK) return float4(-1, 0, 0, 0);
-    uint bitM = (SLOT < 0.5f) ? 1u : 2u;
     int best = -1; uint bestD = 0xFFFFFFFFu;
     uint guard = 0;
     [loop] for (uint x = mn; x < mx && guard < 1100u; x++, guard++) {
-        if (((featTex.Load(int3(x, row, 0)) >> 24) & bitM) == 0u) continue;
+        if (!slotBit(featTex.Load(int3(x, row, 0)))) continue;
         uint d = (x > fromX) ? x - fromX : fromX - x;
         if (d < bestD) { bestD = d; best = (int)x; }
     }
     if (best < 0) return float4(-1, 0, 0, 0);
     int a = best, b = best + 1;                      // 含 best 的连续 on 段
     [loop] while (a > (int)mn &&
-                  ((featTex.Load(int3(a - 1, row, 0)) >> 24) & bitM) &&
+                  slotBit(featTex.Load(int3(a - 1, row, 0))) &&
                   (uint)(best - a) < 1100u) a--;
     [loop] while (b < (int)mx &&
-                  ((featTex.Load(int3(b, row, 0)) >> 24) & bitM) &&
+                  slotBit(featTex.Load(int3(b, row, 0))) &&
                   (uint)(b - best) < 1100u) b++;
     return float4((float)best, (float)(b - a) * 0.5f, 0, 0);
 }
@@ -130,68 +140,110 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
     uint prevMax;
     InterlockedMax(uMisc[10], min(area, 0xFFFFFFFEu), prevMax);
     if (area < (uint)MINCELLS) {
+        if (area > 0u) InterlockedAdd(uMisc[11], 1u);   // 空种子槽位不计数
         uEnt[base * 4u + 2u] = float4(0, 0, 0, 0);          // keep=0
         return;
     }
     uint minX = statsRd[sb + 3], maxX = statsRd[sb + 4] - 1u;   // 存储为+1
     uint minY = statsRd[sb + 5], maxY = statsRd[sb + 6] - 1u;   // → 含端行号
     if (maxY <= minY || maxX <= minX) {
+        InterlockedAdd(uMisc[11], 1u);
         uEnt[base * 4u + 2u] = float4(0, 0, 0, 0);
         return;
     }
-    // ── 行宽剖面: 峰宽/锥度/冠底行 (自底向上首个 ≥45% 峰宽) ──
+    // ── 主连续带 (#1694 三轮根治): Voronoi 域=全图剖分, 域的 slotBit 像素
+    //   不连续 (远端杂散像素拉大 bbox → 行覆盖失真, 97% 实体被行稀误杀).
+    //   实体主体 = 自根向上扫连续 nonEmpty 带 (空行间隙≤2 容忍), 带外忽略 ──
+    uint bandTop = minY;
+    {
+        int gap = 0;
+        bool started = false;
+        [loop] for (int r = (int)maxY; r >= (int)minY; r--) {
+            uint w = rowWidth(base, (uint)r);
+            if (w > 0u) { started = true; gap = 0; bandTop = (uint)r; }
+            else if (started) { if (++gap > 2u) break; }
+        }
+    }
+    uint bandRows = maxY - bandTop + 1u;
+    if (bandRows < 6u) {
+        InterlockedAdd(uMisc[12], 1u);
+        uEnt[base * 4u + 2u] = float4(0, 0, 0, 0);          // keep=0
+        return;
+    }
+    // ── 行宽剖面: 峰宽/锥度/冠底行 (带内, 自底向上首个 ≥45% 峰宽) ──
     uint peakW = 0;
-    uint nonEmpty = 0;                                  // 非空行数 (弥散判据)
-    [loop] for (uint r = minY; r <= maxY; r++) {
+    uint nonEmpty = 0;                                  // 带内非空行数
+    [loop] for (uint r = bandTop; r <= maxY; r++) {
         uint w = rowWidth(base, r);
         peakW = max(peakW, w);
         if (w > 0u) nonEmpty++;
     }
-    uint hpx = maxY - minY + 1u;
-    // 行覆盖过稀 (<1/3) = Voronoi 杂散聚合, 非真实单株 → 剔除
-    //   (其冠轮廓无物理意义, #8086)
-    if (nonEmpty * 3u < hpx) {
+    uint hpx = bandRows;
+    // 带内行覆盖 <40% = 杂散碎片 → 剔除 (#1694: 33%挡不住, 50%误杀密林)
+    if (nonEmpty * 5u < hpx * 2u) {
+        InterlockedAdd(uMisc[12], 1u);
         uEnt[base * 4u + 2u] = float4(0, 0, 0, 0);      // keep=0
         return;
     }
     float wUp = 0, wLo = 0;
-    [loop] for (uint r = minY; r <= maxY; r++) {
+    [loop] for (uint r = bandTop; r <= maxY; r++) {
         float w = rowWidth(base, r);
-        if (r < minY + hpx / 2u) wUp += w; else wLo += w;
+        if (r < bandTop + hpx / 2u) wUp += w; else wLo += w;
     }
     uint nU = hpx / 2u, nL = hpx - nU;
     wUp = nU ? wUp / nU : 0.0f;
     wLo = nL ? wLo / nL : 0.0f;
     float coneT = wUp > 0.5f ? wLo / wUp : 1.0f;
-    uint crownRow = minY;
-    [loop] for (uint r = maxY; r > minY; r--)
+    uint crownRow = bandTop;
+    [loop] for (uint r = maxY; r > bandTop; r--)
         if (rowWidth(base, r) >= peakW * 45u / 100u) { crownRow = r; break; }
     // ── 几何/光谱特征 ──
     float inv = 1.0 / WORK;
     float cx = (statsRd[sb + 1] + 0.5f) / area * inv;
     float cy = (statsRd[sb + 2] + 0.5f) / area * inv;
+    // 带内 x 极值 (全域极值被远端杂散像素污染 → fill/aspect/宽失真)
+    uint bMinX = 0xFFFFFFFFu, bMaxX = 0;
+    [loop] for (uint r = bandTop; r <= maxY; r++) {
+        uint mn = spanMinRd[base * WORK + r], mx = spanMaxRd[base * WORK + r];
+        if (mx == 0u || mx <= mn) continue;
+        bMinX = min(bMinX, mn);
+        bMaxX = max(bMaxX, mx);
+    }
+    if (bMaxX <= bMinX) {
+        InterlockedAdd(uMisc[12], 1u);
+        uEnt[base * 4u + 2u] = float4(0, 0, 0, 0);
+        return;
+    }
     // 植被门控: 实体平均绿优势 < 10 = 天空/岩石/水面聚合 (#1694 fb审计:
     //   用户线框盖住天空时, 天空像素被 Voronoi 聚合成"树冠"包住天空 — 垃圾)
     float gmean = (float)statsRd[sb + 9] / (float)area - 128.0f;
-    if (gmean < 10.0f) {
+    // 域弥散: fill<0.10 = 带内像素极稀疏且分散 (碎片 Voronoi 域), 轮廓必然
+    //   跨 mask 空洞 → 剔除 (#1694 二轮审计)
+    float bbox = (float)hpx * (float)(bMaxX - bMinX + 1u);
+    float fillPre = area / max(bbox, 1.0f);
+    if (gmean < 10.0f || fillPre < 0.10f) {
+        InterlockedAdd(uMisc[15], 1u);
         uEnt[base * 4u + 2u] = float4(0, 0, 0, 0);          // keep=0
         return;
     }
     float rootY = (maxY + 0.5f) * inv;
-    float vTop  = (minY + 0.5f) * inv;
+    float vTop  = (bandTop + 0.5f) * inv;               // 带顶=冠顶 (杂散剔除后)
     float hU = hpx * inv;
-    float wU = (maxX - minX) * inv;
-    float fill = area / ((float)hpx * (float)(maxX - minX));
+    float wU = (bMaxX - bMinX) * inv;
+    float fill = fillPre;                                // 同一式 (含+1防除0)
     float meanL = statsRd[sb + 7] / (float)area;
     float ymean = statsRd[sb + 8] / (float)area - 128.0f;
-    float aspect = (hpx * IMGH) / max((float)(maxX - minX) * IMGW, 1.0f);
+    float aspect = (hpx * IMGH) / max((float)(bMaxX - bMinX) * IMGW, 1.0f);
     uint trunkRows = maxY - crownRow;
-    // ── 分型 (#8053, CPU v9.1 阈值) ──
+    // ── 分型 (#8053, CPU v9.1 阈值; 二轮审计收紧) ──
+    //   柳树: 真柳=中大型宽冠+明显黄绿+锥度低 (山脊矮草甸 yell 噪声排除:
+    //   ymean 24→32, 加 hU/aspect 下限)
     uint sp;
     if (SLOT < 0.5f) {
         if (hU < 0.045 && aspect < 0.62 && fill > 0.50 &&
             trunkRows * inv < hU * 0.35f)                          sp = 3;
-        else if (ymean > 24.0 && meanL > 55.0 && coneT < 1.25)     sp = 1;
+        else if (ymean > 32.0 && meanL > 55.0 && coneT < 1.10 &&
+                 hU > 0.05 && aspect < 1.6)                        sp = 1;
         else if (coneT > 1.45 && aspect > 0.8)                     sp = 0;
         else if (fill > 0.55 && aspect > 0.55 && aspect < 1.7)     sp = 2;
         else sp = (coneT > 1.2) ? 0u : 2u;
@@ -281,8 +333,11 @@ void csContour(uint3 id : SV_DispatchThreadID) {
     if (c.w < 0.5f) return;                                 // 未保留
     if (c.z > 3.5f) return;   // 草种无冠轮廓 (草物理数据=草叶链 kind3, #8086)
     InterlockedAdd(uMisc[13], 1u);                          // 诊断: keep通过
-    // stats 存储 maxY+1 → 含端行号
-    uint minY = statsRd[base * 10u + 5], maxY = statsRd[base * 10u + 6] - 1u;
+    // 带内行范围: vTop(带顶)=主连续带上界 (stats minY 含远端杂散像素行);
+    // stats maxY 含端
+    float4 b4 = entRd[base * 4u + 1u];
+    uint minY = (uint)(b4.x * WORK + 0.5f);
+    uint maxY = statsRd[base * 10u + 6] - 1u;
     if (maxY <= minY) return;
     float inv = 1.0 / WORK;
     uint cap = 4u * (uint)CTMAX + 4u;
@@ -334,7 +389,7 @@ void csContour(uint3 id : SV_DispatchThreadID) {
         uCPt[s + n] = float4((float)prevMx * inv, (float)minY * inv, 0, 0);
         n++;
     }
-    if (n > 6u) {
+    if (n >= 5u) {   // 最小闭合=左缘2+收底+右缘2+收顶+闭合 (均匀窄带无变点)
         uCPt[s + n] = uCPt[s];                              // 闭合回起点
         n++;
         // 不归还容量: 并发归还使 ptCnt 计数器回退, 后续 reserve 复用高位区间,
@@ -386,13 +441,12 @@ void csRunEmit(uint3 id : SV_DispatchThreadID) {
     }
     uint y = lo;
     uint nth = t - rowOffRd[y];
-    uint bitM = (SLOT < 0.5f) ? 1u : 2u;
     bool inRun = false;
     bool found = false;
     uint x0 = 0, nx0 = 0, nx1 = 0;
     uint seen = 0;
     [loop] for (uint x = 0; x < WORK; x++) {
-        bool b = ((featTex.Load(int3(x, y, 0)) >> 24) & bitM) != 0u;
+        bool b = slotBit(featTex.Load(int3(x, y, 0)));
         if (b && !inRun) { x0 = x; inRun = true; }
         else if (!b && inRun) {
             if (seen == nth) { found = true; nx0 = x0; nx1 = x; }
@@ -458,6 +512,21 @@ void csChainEmit(uint3 id : SV_DispatchThreadID) {
         cur = nxt;
     }
     if (len < (uint)CHMIN) return;                          // 短链丢弃
+    // 链平均绿优势门控 (双保险 #1694: 游程中心像素实际色度 — 纹理门控漏网
+    //   的天空雾霭/水面残余链在此剔除; 阈=槽绿优势下限 GLO)
+    float gSum = 0;
+    uint gN = 0;
+    cur = i;
+    [loop] while (gN < 256u) {
+        uint4 rc = runRd[cur];
+        uint cxp = min((rc.x + rc.y) / 2u, WORK - 1u);
+        gSum += featGreen(featTex.Load(int3(cxp, rc.z, 0)));
+        gN++;
+        uint nxt = chainNext(cur);
+        if (nxt == 0xFFFFFFFFu) break;
+        cur = nxt;
+    }
+    if (gN == 0u || gSum / (float)gN < GLO) return;
     float avgHWpx = hwSum * 0.5f / len;                     // 平均半宽(工作px)
     uint4 tail = runRd[cur];
     float midU = (head.x + head.y + tail.x + tail.y) * 0.25f * inv;

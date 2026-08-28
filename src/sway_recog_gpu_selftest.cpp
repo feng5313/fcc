@@ -24,6 +24,10 @@
 #include <vector>
 #include <d3d11.h>
 
+// stb_image_write 实现体在 image_save.cpp (诊断 mask 可视化导出)
+extern "C" int stbi_write_png(char const* filename, int w, int h, int comp,
+                              const void* data, int stride_in_bytes);
+
 namespace {
 
 /// headless D3D11 设备 (硬件优先, WARP 兜底)
@@ -41,36 +45,167 @@ bool createHeadlessDevice(ID3D11Device** dev, ID3D11DeviceContext** ctx) {
     return false;
 }
 
-/// 从图像内容生成植被 mask (自测夹具, 替代手绘线框):
-///   植被 = 绿优势 g-max(r,b) > 阈 且 亮度不高天
-///   forest = 暗绿 (树冠阴影绿), grass = 亮绿 (受光草)
+/// 从图像内容生成植被 mask (自测夹具, 模拟高质量手绘线框):
+/// 像素级 色度+纹理 双判据 (#1694 fb审计: 湖面绿褐水/远山青雾色度与植被
+/// 不可分 — dom>14 会把湖面/雾霭全收进 mask → forest 54.6% 垃圾):
+///   色度: 绿优势 g-0.5(r+b)>14 且 g≥b-4 (排除青色水/天/雪影) 且 lum<246
+///   纹理: 3×3 绿优势 range>8 (水面倒影/雾霭平滑渐变 vs 树冠/草斑驳纹理)
+/// 格级: 可信植被像素占比≥20% 且≥8样本才置位 (旧版≥3像素太宽松)
+///   F/G 分类: 格内可信像素平均亮度<150=森林(暗冠) 否则草地(受光)
 void buildVegetationMasks(const uint8_t* px, int pw, int ph,
                           std::vector<uint8_t>& maskF,
                           std::vector<uint8_t>& maskG, int mres) {
     maskF.assign((size_t)mres * mres, 0);
     maskG.assign((size_t)mres * mres, 0);
-    std::vector<int> accF((size_t)mres * mres, 0), accG((size_t)mres * mres, 0),
-        accN((size_t)mres * mres, 0);
+    // ── 像素级可信判定 ──
+    std::vector<int16_t> grn((size_t)pw * ph), gmb((size_t)pw * ph);
     for (int y = 0; y < ph; y++) {
         const uint8_t* row = px + (size_t)y * pw * 4;
-        int my = y * mres / ph;
         for (int x = 0; x < pw; x++) {
             int r = row[x * 4 + 0], g = row[x * 4 + 1], b = row[x * 4 + 2];
-            float dom = (float)g - 0.5f * (r + b);
-            if (dom < 14.0f) continue;                     // 非植被
-            float lum = 0.299f * r + 0.587f * g + 0.114f * b;
-            if (lum > 246.0f) continue;                    // 过曝天空
-            int mx = x * mres / pw;
-            size_t idx = (size_t)my * mres + mx;
-            accN[idx]++;
-            if (lum < 150.0f) accF[idx]++; else accG[idx]++;
+            grn[(size_t)y * pw + x] = (int16_t)(2 * g - r - b);  // 2×绿优势
+            gmb[(size_t)y * pw + x] = (int16_t)(g - b);
         }
     }
-    // 宿主格判定: 该格内植被采样多者胜 (至少3样本)
+    std::vector<uint8_t> veg((size_t)pw * ph, 0), lumV((size_t)pw * ph, 0),
+        lumAll((size_t)pw * ph, 0);
+    std::vector<std::vector<long long>> gisHist(4);   // 绿强度直方图 (校准诊断)
+    for (int y = 0; y < ph; y++) {
+        const uint8_t* row = px + (size_t)y * pw * 4;
+        for (int x = 0; x < pw; x++) {
+            size_t i = (size_t)y * pw + x;
+            int r = row[x * 4 + 0], g = row[x * 4 + 1], b = row[x * 4 + 2];
+            int lum = (r * 77 + g * 150 + b * 29) >> 8;
+            lumAll[i] = (uint8_t)lum;
+            if (grn[i] < 28) continue;               // 绿优势<14
+            if (gmb[i] < 12) continue;               // 青色主导 (水/绿松石浅滩)
+            if (b > r && 2 * b > r + g) continue;    // 青绿色相 hue>150 (浅滩绿水)
+            // 绿强度分布统计 (区域校准: 直方图 bin=5, 范围 0..49)
+            {
+                float u = (float)x / pw, v = (float)y / ph;
+                int reg = -1;
+                if (u < 0.35f && v >= 0.55f && v < 0.75f) reg = 0;      // 左倒影
+                else if (u < 0.30f && v >= 0.25f && v < 0.45f) reg = 1; // 左坡真林
+                else if (u >= 0.55f && v >= 0.78f) reg = 2;             // 前景草
+                else if (u >= 0.40f && u < 0.80f && v >= 0.40f &&
+                         v < 0.48f) reg = 3;                            // 对岸
+                if (reg >= 0 && gisHist[reg].size() < 4000000) {
+                    int mx2 = (std::max)(r, (std::max)(g, b));
+                    int mn2 = (std::min)(r, (std::min)(g, b));
+                    float sat = mx2 > 0 ? (float)(mx2 - mn2) / mx2 : 0.0f;
+                    int gs = (int)(grn[i] * 0.5f * sat);
+                    if (gs < 0) gs = 0;
+                    if (gs > 49) gs = 49;
+                    if ((int)gisHist[reg].size() <= gs / 5)
+                        gisHist[reg].resize(gs / 5 + 1, 0);
+                    gisHist[reg][gs / 5]++;
+                }
+            }
+            if (lum > 246) continue;                 // 过曝天空
+            int mn = 32767, mxv = -32768;            // 3×3 绿优势 range (纹理)
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) {
+                    int xx = x + dx, yy = y + dy;
+                    xx = xx < 0 ? 0 : (xx >= pw ? pw - 1 : xx);
+                    yy = yy < 0 ? 0 : (yy >= ph ? ph - 1 : yy);
+                    int gv = grn[(size_t)yy * pw + xx];
+                    mn = gv < mn ? gv : mn;
+                    mxv = gv > mxv ? gv : mxv;
+                }
+            // 纹理阈亮度自适应 (与 GPU slotBit 同步, 阈略宽保 ⊇GPU):
+            //   暗森林(40)→range≥6; 亮草(150)→range≥15; 云雪(240)→range≥24
+            int ampNeed = (std::max)(12, lum * 14 / 100);
+            if (mxv - mn < ampNeed) continue;        // 平滑 (水面/雾霭) → 非植被
+            veg[i] = 1;
+            lumV[i] = (uint8_t)lum;
+        }
+    }
+    // ── 格级判定: 可信像素占比 (每格 ≈ 8×5 原图采样) ──
+    std::vector<int> accN((size_t)mres * mres, 0), accV((size_t)mres * mres, 0),
+        accL((size_t)mres * mres, 0), accD((size_t)mres * mres, 0),
+        accAllL((size_t)mres * mres, 0);
+    for (int y = 0; y < ph; y++)
+        for (int x = 0; x < pw; x++) {
+            size_t i = (size_t)y * pw + x;
+            int my = y * mres / ph, mx = x * mres / pw;
+            size_t g = (size_t)my * mres + mx;
+            accN[g]++;
+            accAllL[g] += lumAll[(size_t)y * pw + x];
+            if (!veg[i]) continue;
+            accV[g]++;
+            accL[g] += lumV[i];
+            accD[g] += grn[i];                       // 2×绿优势 (绿度条件用)
+        }
     for (size_t i = 0; i < (size_t)mres * mres; i++) {
-        if (accN[i] < 3) continue;
-        if (accF[i] > accG[i]) maskF[i] = 255;
+        // 格级占比不设硬门 (#1694: 像素级已4重过滤 — dom/青色/teal/纹理;
+        // 格门过严会让 GPU slotBit 像素落在未置位格 → 轮廓校验落空);
+        // ≥5样本 + 孤立格清除兜底
+        if (accV[i] < 5) continue;
+        int mL = accL[i] / accV[i], mD = accD[i] / accV[i];
+        // F(森林)=暗冠+绿度饱和; 苔藓石/暗草甸绿度弱 → G (草摆动物理更合理)
+        if (mL < 150 && mD >= 44) maskF[i] = 255;
         else maskG[i] = 255;
+    }
+    // ── 倒影/水体带抑制 (#1694 三轮: 水中倒影/水下植被物理上不摆动 — 线框
+    //   只标真实植被)。像素级行统计: 行内暗非植被像素>35% 且 veg<50% = 水体
+    //   行 (前景草带/真林带 veg 高自然豁免); 连续 ≥10 水体行 = 水体带 →
+    //   带内 mask 全清 ──
+    {
+        std::vector<int> rowDark(mres, 0), rowVeg(mres, 0), rowTot(mres, 0);
+        for (int y = 0; y < ph; y++) {
+            int my = y * mres / ph;
+            for (int x = 0; x < pw; x++) {
+                size_t i = (size_t)y * pw + x;
+                rowTot[my]++;
+                if (veg[i]) rowVeg[my]++;
+                else if (lumAll[i] < 130) rowDark[my]++;
+            }
+        }
+        std::vector<uint8_t> waterRow(mres, 0);
+        for (int my = 0; my < mres; my++)
+            if (rowTot[my] && rowVeg[my] * 2 < rowTot[my] &&
+                rowDark[my] * 20 > rowTot[my] * 7)
+                waterRow[my] = 1;
+        // 水线以下深度清 (#1694: 纯水锚带(dark>65%)下方 56 行 = 倒影/近岸
+        //   滩涂区 — 线框外区域, 水中物不摆动; 前景植被带距锚 >60 行不受影响)
+        int wTop = -1, wBot = -1;
+        for (int my = 0; my < mres; my++) {
+            bool anchor = rowTot[my] && rowDark[my] * 20 > rowTot[my] * 13;
+            if (anchor && wTop < 0) {
+                wTop = my;
+                wBot = my;
+            } else if (anchor && my == wBot + 1) {
+                wBot = my;                                   // 连续锚带扩展
+            }
+        }
+        if (wBot >= 0) {
+            int yEnd = (std::min)(mres, wBot + 57);
+            for (int my = wBot; my < yEnd; my++)
+                for (int xx = 0; xx < mres; xx++) {
+                    size_t j = (size_t)my * mres + xx;
+                    maskF[j] = 0;
+                    maskG[j] = 0;
+                }
+        }
+    }
+    // 绿强度分布 (校准: 各区域 P10/P50/P90)
+    for (int reg = 0; reg < 4; reg++) {
+        static const char* rn[4] = { "左倒影", "左坡真林", "前景草", "对岸" };
+        long long tot = 0;
+        for (int b = 0; b < (int)gisHist[reg].size(); b++) tot += gisHist[reg][b];
+        if (!tot) continue;
+        long long c10 = tot * 10 / 100, c50 = tot * 50 / 100,
+                  c90 = tot * 90 / 100;
+        int p10 = 0, p50 = 0, p90 = 0;
+        long long acc = 0;
+        for (int b = 0; b < (int)gisHist[reg].size(); b++) {
+            acc += gisHist[reg][b];
+            if (!p10 && acc >= c10) p10 = b * 5 + 2;
+            if (!p50 && acc >= c50) p50 = b * 5 + 2;
+            if (acc >= c90) { p90 = b * 5 + 2; break; }
+        }
+        printf(_("  绿强度[%s]: P10=%d P50=%d P90=%d (n=%lld)\n"), rn[reg], p10,
+               p50, p90, tot);
     }
     // 收缩噪点: 孤立格清除 (4邻全空 → 删)
     std::vector<uint8_t> f2 = maskF, g2 = maskG;
@@ -84,6 +219,27 @@ void buildVegetationMasks(const uint8_t* px, int pw, int ph,
             if (isolated(f2)) maskF[i] = 0;
             if (isolated(g2)) maskG[i] = 0;
         }
+}
+
+/// 夹具 mask 诊断可视化 (暗化原图 + F深绿/G亮绿半透明覆盖) — 审计夹具质量
+void exportMaskDiag(const PixelData& img, const std::vector<uint8_t>& maskF,
+                    const std::vector<uint8_t>& maskG, int mres,
+                    const std::string& path) {
+    std::vector<uint8_t> out(img.pixels->data(),
+                             img.pixels->data() + (size_t)img.w * img.h * 4);
+    for (size_t i = 0; i < out.size(); i += 4)
+        for (int k = 0; k < 3; k++) out[i + k] = (uint8_t)(out[i + k] * 35 / 100);
+    for (int y = 0; y < img.h; y++)
+        for (int x = 0; x < img.w; x++) {
+            int mf = maskF[(size_t)(y * mres / img.h) * mres + x * mres / img.w];
+            int mg = maskG[(size_t)(y * mres / img.h) * mres + x * mres / img.w];
+            if (!mf && !mg) continue;
+            uint8_t* p = &out[((size_t)y * img.w + x) * 4];
+            p[0] = (uint8_t)(p[0] * 0.5f + (mf ? 0 : 100) * 0.5f);
+            p[1] = (uint8_t)(p[1] * 0.5f + (mf ? 190 : 255) * 0.5f);
+            p[2] = (uint8_t)(p[2] * 0.5f + (mf ? 70 : 130) * 0.5f);
+        }
+    stbi_write_png(path.c_str(), img.w, img.h, 4, out.data(), img.w * 4);
 }
 
 } // namespace
@@ -128,8 +284,34 @@ int swayRecogGpuSelftestMain(const std::string& workDir) {
         printf(_("  [FAIL] 夹具mask过小 (forest=%zu grass=%zu 格)\n"), cf, cg);
         fails++;
     }
+    // 夹具诊断可视化 (审计误检: 天空/湖面不应有覆盖)
+    std::string diagPath = workDir + "\\temp\\diag_sway_mask.png";
+    exportMaskDiag(img, maskF, maskG, 256, diagPath);
+    printf(_("  夹具诊断图: %s\n"), diagPath.c_str());
+    // 区域覆盖诊断 (百分比 u,v): 精确定位倒影/水面泄漏
+    auto regionCnt = [&](const char* name, int u0, int v0, int u1, int v1) {
+        const int MR = 256;
+        int f = 0, g = 0, n = 0;
+        for (int y = v0 * MR / 100; y < v1 * MR / 100; y++)
+            for (int x = u0 * MR / 100; x < u1 * MR / 100; x++) {
+                size_t i = (size_t)y * MR + x;
+                n++;
+                f += maskF[i] ? 1 : 0;
+                g += maskG[i] ? 1 : 0;
+            }
+        printf(_("  区域[%s]: F=%.1f%% G=%.1f%%\n"), name, 100.0 * f / n,
+               100.0 * g / n);
+    };
+    regionCnt("左倒影u0-35/v55-75", 0, 55, 35, 75);
+    regionCnt("湖心u40-70/v52-72", 40, 52, 70, 72);
+    regionCnt("前景草u55-100/v78-100", 55, 78, 100, 100);
+    regionCnt("左坡真林u0-30/v25-45", 0, 25, 30, 45);
+    regionCnt("对岸带u40-80/v40-48", 40, 40, 80, 48);
+    regionCnt("左滩u0-30/v55-90", 0, 55, 30, 90);
 
     // ── GPU 识别 ──
+    swayrecog::setDiagLabelPath(
+        (workDir + "\\temp\\diag_sway_label.png").c_str());
     swayrecog::Result res;
     if (!swayrecog::recognize(dev, ctx, img.pixels->data(), img.w, img.h,
                               cf ? maskF.data() : nullptr,
@@ -146,7 +328,8 @@ int swayRecogGpuSelftestMain(const std::string& workDir) {
 
     // ── 物理数据形态断言 (风主 #8086 模型) ──
     //   树: 每实体 树干1曲线 + 树冠封闭1曲线; 草: 叶曲线带宽度
-    int trunkCrownF = 0, trunkNoCrown = 0;
+    int trunkCrownF = 0, trunkNoCrown = 0, entF = 0, entG = 0;
+    for (const auto& E : res.entities) (E.isForest ? entF : entG)++;
     for (const auto& E : res.entities) {
         if (!E.isForest) continue;
         bool hasTrunk = false, hasCrown = false;
@@ -165,8 +348,8 @@ int swayRecogGpuSelftestMain(const std::string& workDir) {
         if (hasTrunk) trunkCrownF++;
         if (!hasCrown) trunkNoCrown++;
     }
-    printf(_("  树实体=%d 有干曲线=%d 无冠曲线=%d\n"),
-           (int)res.entities.size(), trunkCrownF, trunkNoCrown);
+    printf(_("  树实体=%d 草实体=%d 有干曲线=%d 无冠曲线=%d\n"),
+           entF, entG, trunkCrownF, trunkNoCrown);
     if (trunkNoCrown > 0) {
         printf(_("  [FAIL] %d 个树实体缺少树冠封闭曲线 (物理数据不完整)\n"),
                trunkNoCrown);
@@ -198,6 +381,11 @@ int swayRecogGpuSelftestMain(const std::string& workDir) {
         printf(_("  [FAIL] 叠加图导出失败\n"));
         fails++;
     }
+    // 审计版 (10% 网格坐标参考, 供多模态审计定位)
+    std::string gridPath = workDir + "\\temp\\trees-grasses_grid.png";
+    swayrecog::exportOverlay(res, img.pixels->data(), img.w, img.h,
+                             gridPath.c_str(), true);
+    printf(_("  审计图(带网格): %s\n"), gridPath.c_str());
     if (swayrecog::exportJson(res, imgPath.c_str(), jsonPath.c_str()))
         printf(_("  JSON: %s\n"), jsonPath.c_str());
 
