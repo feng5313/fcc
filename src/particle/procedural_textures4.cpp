@@ -168,6 +168,63 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
 }
 
 // ============================================================================
+// generateEmberTexture — #1699R5b 炽热火星 (陨石拖尾/落地爆炸溅射专用 slot165)
+// 三层发光体: 白热实心亮核(σ0.16×1.6) + 橙红主环(σ0.38×0.95) + 暗红外晕(σ0.50×0.32)
+// slot51光斑白核σ0.045在小quad(≤10px)内仅≈1px且中环α0.28-0.53, additive后R<140
+// 不可见(诊断: alive4=20-81颗orange仅1/47) → ember保证r<0.3内α≥0.6
+// 软饱和映射 aF=dens/(1+0.3dens): 中心→1.0, r0.2→0.87, r0.3→0.63, r0.4→0.42
+// 颜色三段: 白热核(255,235,170) → 橙红主环(255,115,40) → 暗红边(200,55,18)
+// ============================================================================
+Texture generateEmberTexture(uint32_t seed) {
+    const int sz = 128;
+    Texture t = makeTex(sz, sz);
+    PerlinNoise2D perlin(seed + 7717u);
+    const float cx = sz * 0.5f, cy = cx;
+    for (int y = 0; y < sz; y++) {
+        for (int x = 0; x < sz; x++) {
+            float R = 0, G = 0, B = 0; float alpha = 0;
+            float nx = (x + 0.5f - cx) / cx;
+            float ny = (y + 0.5f - cy) / cy;
+            float edge = std::max(fabsf(nx), fabsf(ny));
+            float edgeT = clamp01((edge - 0.80f) / (0.98f - 0.80f));
+            float edgeKill = 1.0f - smoothstep(edgeT);
+            if (edgeKill >= 0.001f) {
+                float rr2 = sqrtf(nx * nx + ny * ny);
+                auto gaussF = [](float r2, float sg) -> float {
+                    if (sg < 1e-5f) return 0.0f;
+                    float tt = r2 / sg;
+                    return expf(-tt * tt);
+                };
+                float core  = gaussF(rr2, 0.16f) * 1.60f;   // 白热实心亮核
+                float halo  = gaussF(rr2, 0.38f) * 0.95f;   // 橙红主环
+                float outer = gaussF(rr2, 0.50f) * 0.32f;   // 暗红外晕
+                float dens = core + halo + outer;
+                if (dens > 0.002f) {
+                    float nn = perlin.noise(x * 0.045f, y * 0.045f) * 0.5f + 0.5f;
+                    dens *= (0.95f + 0.05f * nn);           // 微噪声颗粒感
+                }
+                dens *= edgeKill;
+                float aF = dens / (1.0f + 0.30f * dens);
+                aF = clamp01(aF);
+                if (aF >= 0.008f) {
+                    float hot = clamp01(gaussF(rr2, 0.20f));   // 白热因子
+                    float mid = clamp01(gaussF(rr2, 0.42f));   // 橙红因子
+                    R = 200.0f + 55.0f * mid + 0.0f * hot;     // 边200 → 中255 → 核255
+                    G = 18.0f  + 97.0f * mid + 120.0f * hot;   // 18 → 115 → 235
+                    B = 18.0f  + 22.0f * mid + 130.0f * hot;   // 18 → 40  → 170
+                    alpha = aF;
+                }
+            }
+            alpha = clamp01(alpha);
+            uint8_t* px = &t.data[(y*sz+x)*4];
+            px[0]=(uint8_t)(R); px[1]=(uint8_t)(G);
+            px[2]=(uint8_t)(B); px[3]=(uint8_t)(255*alpha);
+        }
+    }
+    return t;
+}
+
+// ============================================================================
 // 雪花变体 — 完全重写: 真实4 + 卡通3 + 玄幻3 (SDF程序化贴图)
 // 0枝状晶 1扇形板 2针柱晶 3星状板 | 4卡通星 5蓬松雪 6几何晶 | 7符文晶 8螺旋冰 9棱光莲
 // ============================================================================
@@ -1082,21 +1139,39 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                 float facetShade = 0.0f;         // v0板面六分区明暗
                 float armRidge = 0.0f;           // 臂中心棱线(亮带)
                 if (variant == 0) {
-                    // --- 粉雪: 厚实六角板(R=0.31) + 6短宽臂(伸出0.53) ---
-                    // #R3c: 旧0.40板过厚渲染像方块; 板薄臂长恢复雪花感
-                    alphaS = hexFill(0.31f * halfPx, aa);
-                    facetShade = 1.0f;
-                    // 板外短臂: from板边到0.53, 宽3.6→2.0px
-                    float armA0 = 0.31f * 0.866f * halfPx + 1.0f;
-                    float armEnd = 0.53f * halfPx;
-                    if (along > armA0 - 6.0f && along < armEnd + aa) {
-                        float tA = clamp01((along - armA0) / std::max(armEnd - armA0, 0.5f));
-                        float wA = (3.6f - 2.2f * tA) + edgeN;
-                        float dArm = fabsf(side) - wA;
-                        float aArm = (1.0f - ss01(dArm / aa))
-                                   * (1.0f - ss01((along - armEnd) / aa))
-                                   * ss01((along - (armA0 - 4.0f)) / aa);
-                        alphaS = std::max(alphaS, aArm);
+                    // --- 粉雪: 经典六重枝晶 (#1699R5 vision: 旧厚六角板R0.31+短宽臂=实心方块感) ---
+                    // 小六核(R=0.085) + 锥形主臂(至0.46, 宽2.8→0.8) + 两级对生侧枝 = 标准雪晶剪影
+                    alphaS = hexFill(0.085f * halfPx, aa) * 0.96f;
+                    facetShade = 0.35f;                    // 核区弱六分区(主层次在枝臂)
+                    float armEnd = 0.46f * halfPx;
+                    const float wA0 = 2.8f, wA1 = 0.8f;
+                    float aArm = (1.0f - ss01((fabsf(side)
+                                 - (wA0 + (wA1 - wA0) * clamp01(along / armEnd)) - edgeN) / aa))
+                               * (1.0f - ss01((along - armEnd) / aa))
+                               * ss01((along + 1.5f) / aa);
+                    alphaS = std::max(alphaS, aArm);
+                    armRidge = 1.0f;
+                    // L1侧枝: 沿臂4对(60°伸出, 长度递减, 宽随臂位收窄)
+                    const float c60 = 0.5f, s60 = 0.8660254f;
+                    for (int bI = 0; bI < 4; bI++) {
+                        float bPos = (0.085f + 0.072f * (float)bI) * halfPx;
+                        float bLen = (0.105f - 0.016f * (float)bI) * halfPx;
+                        for (int sgn = 0; sgn < 2; sgn++) {
+                            float s60v = sgn ? -s60 : s60;
+                            float ax = bPos, ay = 0.0f;
+                            float bx2 = ax + c60 * bLen, by2 = ay + s60v * bLen;
+                            float dBr = segDist(along, side, ax, ay, bx2, by2);
+                            float bW = 1.9f - 0.9f * (bPos / armEnd);
+                            float aBr = 1.0f - ss01((dBr - bW) / aa);
+                            alphaS = std::max(alphaS, aBr);
+                            // L2微枝: L1中点垂直伸出小刺 (蕨叶层次感)
+                            float mx2 = ax + c60 * bLen * 0.52f, my2 = ay + s60v * bLen * 0.52f;
+                            float pDir2 = sgn ? -c60 : c60;
+                            float dBr2 = segDist(along, side, mx2, my2,
+                                                 mx2 + pDir2 * 0.030f * halfPx,
+                                                 my2 + s60 * 0.030f * halfPx);
+                            alphaS = std::max(alphaS, (1.0f - ss01((dBr2 - 0.45f) / aa)) * aBr);
+                        }
                     }
                 } else if (variant == 1) {
                     // --- 棱雪: 长针星 — 细主针(0.44) + 2对稀疏侧刺 ---
@@ -1240,39 +1315,53 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                 float band = 0.5f + 0.5f * sinf(u * 12.0f + vv * 7.0f + n1 * 3.0f);
                 Rv = std::min(1.0f, Rv + powf(band, 3.0f) * 0.10f);
             } else {
-                // ===== 陨石家族(hv6-9): 暗色岩壳 + 自发光沟壑/星尘纹 =====
-                // 各自主题色: 6橙红岩浆网 / 7紫焰裂纹 / 8幽蓝星辉 / 9金焰流纹
+                // ===== 陨石家族(hv6-9): #1699R5d 火流星重画 (风主#8090: 下落陨石绝非黑石!) =====
+                // 物理常识: 高速大气烧蚀=炽热火球 — 白炽激波核+炽热岩浆壳+白热熔流裂缝+
+                // 边缘火焰舔边, 全体色温R>G>B; 旧版暗岩壳rockL0.10-0.16=黑石(已废)
+                // 主题色: 6橙红火焰 / 7紫焰 / 8幽蓝星辉焰 / 9金焰
                 float eR, eG, eB;
-                float rockL;                                       // 岩壳亮度
-                if (variant == 6)      { eR=1.00f; eG=0.34f; eB=0.05f; rockL=0.16f; } // 陨铁: 橙红岩浆网
-                else if (variant == 7) { eR=0.86f; eG=0.24f; eB=0.95f; rockL=0.13f; } // 熔岩核: 紫焰
-                else if (variant == 8) { eR=0.25f; eG=0.75f; eB=1.00f; rockL=0.10f; } // 暗星尘: 幽蓝
-                else                   { eR=1.00f; eG=0.80f; eB=0.22f; rockL=0.15f; } // 焰星: 金焰
+                if (variant == 6)      { eR=1.00f; eG=0.42f; eB=0.10f; }
+                else if (variant == 7) { eR=0.95f; eG=0.35f; eB=0.90f; }
+                else if (variant == 8) { eR=0.40f; eG=0.80f; eB=1.00f; }
+                else                   { eR=1.00f; eG=0.85f; eB=0.35f; }
 
-                // 岩壳基色 (冷暖略随噪声)
+                // 炽热岩浆壳基色: 深红熔壳→主题炽热色 (不再有黑岩区)
                 float rn = clamp01(n1 * 0.6f + turb * 0.4f);
-                Rv = rockL * (0.75f + 0.55f * rn);
-                Gv = rockL * (0.72f + 0.48f * rn);
-                Bv = rockL * (0.80f + 0.35f * rn);
-                // 主裂缝: 湍流脊线 (窄亮带=涌出发光熔流)
+                float shellMix = 0.30f + 0.45f * rn;
+                Rv = lerp(0.45f, eR, shellMix);
+                Gv = lerp(0.08f, eG, shellMix);
+                Bv = lerp(0.03f, eB, shellMix);
+
+                // 白炽激波核: 迎风面偏置大面积白热 (#1699R5d: σ0.42占本体45%直径,
+                // 真实火流星激波驻点白炽区覆盖迎风大半面)
+                float hotNx = dx * 2.0f + 0.30f, hotNy = dy * 2.0f + 0.26f;
+                float hotD = sqrtf(hotNx * hotNx + hotNy * hotNy);
+                float whiteCore = expf(-hotD * hotD * 3.2f) * (0.62f + 0.38f * n2);
+                // 熔流裂缝: 白热化熔流 (涌出的等离子熔岩)
                 float veinN = turbulence2D(perlin3, u * 5.0f + 31.0f, vv * 5.0f, 4);
                 float veinBand = 1.0f - smoothstep(clamp01(fabsf(veinN - 0.50f) * 14.0f));
-                // 细支裂纹: 高频阈值点彩
                 float fineCrack = (turb > 0.665f) ? 1.0f : 0.0f;
+                float veins = clamp01(veinBand * (variant == 8 ? 0.55f : 1.0f))
+                            + fineCrack * 0.5f;
                 // 星尘闪点 (hv8主特征, 其他族少量)
                 float spkN = perlin.noise(u * 26.0f + 91.0f, vv * 26.0f) * 0.5f + 0.5f;
                 float stars = powf(clamp01((spkN - 0.78f) / 0.22f), 2.0f);
-                float emitW = clamp01(veinBand * (variant == 8 ? 0.45f : 0.90f))
-                            + fineCrack * 0.35f + stars * (variant == 8 ? 0.95f : 0.30f);
-                emitW = clamp01(emitW);
-                Rv = lerp(Rv, eR, emitW);
-                Gv = lerp(Gv, eG, emitW);
-                Bv = lerp(Bv, eB, emitW);
-                // 陨石边缘烧蚀碳化 (环边更暗, FS rimGlow接管边缘透光)
-                float rimDark = smoothstep(clamp01((r - 0.55f) / 0.45f));
-                Rv *= (1.0f - rimDark * 0.45f);
-                Gv *= (1.0f - rimDark * 0.45f);
-                Bv *= (1.0f - rimDark * 0.45f);
+                // 白热叠加: G随glow平方增长/B随立方增长 → 核白黄、周缘橙红 (正确火色温)
+                float glow = clamp01(whiteCore + veins * 0.85f
+                                   + stars * (variant == 8 ? 0.9f : 0.35f));
+                Rv = lerp(Rv, 1.00f, glow);
+                Gv = lerp(Gv, 0.96f, glow * glow);
+                Bv = lerp(Bv, 0.82f, glow * glow * glow);
+                // 外缘烧蚀火焰渐变 (0.55-1.0环带: 主题色火焰舔边, 绝不暗化)
+                float rimFire = smoothstep(clamp01((r - 0.55f) / 0.45f));
+                Rv = lerp(Rv, eR * 1.05f, rimFire * 0.55f);
+                Gv = lerp(Gv, eG * 0.85f, rimFire * 0.55f);
+                Bv = lerp(Bv, eB * 0.60f, rimFire * 0.55f);
+                // #1699R5d: 圆形渐隐mask (r0.82-1.0→0) — 火球圆形轮廓+边缘火焰辉光
+                // 渐隐; 旧版alpha全1方块在炽热贴图下方形轮廓露馅
+                float ballMask = 1.0f - smoothstep(clamp01((r - 0.82f) / 0.18f));
+                Rv *= ballMask; Gv *= ballMask; Bv *= ballMask;
+                flakeA = ballMask;
             }
 
             uint8_t* p4 = &t.data[(y * sz + x) * 4];
@@ -1333,17 +1422,40 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
             // 锦鲤红斑 / 鲸鱼浅色腹斑: 低频噪声大斑块
             if (sk.patch > 0.01f) {
                 float pn = perlin2.noise(u * 3.2f + 11.0f, w * 2.4f + 5.0f) * 0.5f + 0.5f;
-                float blob = clamp01((pn - 0.56f) / 0.20f);
+                // #1699R5(vision): 旧阈0.56/宽0.20=斑块边界糊成渐变(vision"像廉价红白渐变")
+                // → 阈0.515/宽0.075 边界锐利成真绯盘; 边缘带深色描边(锦鲤绯盘黑缘moyo)
+                float blob = clamp01((pn - 0.515f) / 0.075f);
                 blob *= clamp01(w * 2.2f - 0.1f) * clamp01((0.98f - u) * 4.0f);
                 if (variant == 1) {       // 锦鲤红斑
+                    // 边缘描边: blob 0.35~0.75过渡带 → 深柿色缘 (真鲤斑缘深色收边)
+                    float blobEdge = smoothstep(clamp01(blob / 0.75f))
+                                   * (1.0f - smoothstep(clamp01((blob - 0.75f) / 0.25f)));
                     Rv = lerp(Rv, 0.88f, blob * sk.patch);
                     Gv = lerp(Gv, 0.16f, blob * sk.patch);
                     Bv = lerp(Bv, 0.14f, blob * sk.patch);
+                    Rv = lerp(Rv, 0.42f, blobEdge * blob * 0.85f);
+                    Gv = lerp(Gv, 0.10f, blobEdge * blob * 0.85f);
+                    Bv = lerp(Bv, 0.10f, blobEdge * blob * 0.85f);
                 } else {                  // 鲸鱼腹侧浅斑
                     Rv = lerp(Rv, 0.55f, blob * sk.patch);
                     Gv = lerp(Gv, 0.58f, blob * sk.patch);
                     Bv = lerp(Bv, 0.64f, blob * sk.patch);
                 }
+            }
+            // 鲸/海豚腹侧喉褶纹 (ventral pleats: 座头鲸/长须鲸腹部纵沟) #1699R5
+            if ((variant == 6 || variant == 5) && w > 0.62f) {
+                float pleat = 0.5f + 0.5f * sinf(u * 46.0f + n1 * 2.0f);
+                float pleatW = clamp01((w - 0.62f) / 0.25f) * clamp01((0.96f - grad) * 1.4f);
+                float dk = pleat * pleatW * 0.16f;
+                Rv *= (1.0f - dk); Gv *= (1.0f - dk); Bv *= (1.0f - dk * 0.85f);
+            }
+            // 鲨皮盾鳞细噪 (沙纸质感微亮噪点) #1699R5
+            if (variant == 3) {
+                float dn = perlin2.noise(u * 52.0f + 3.0f, w * 44.0f + 9.0f) * 0.5f + 0.5f;
+                float dent = clamp01((dn - 0.62f) / 0.30f) * (1.0f - grad * 0.5f);
+                Rv = std::min(1.0f, Rv + dent * 0.10f);
+                Gv = std::min(1.0f, Gv + dent * 0.11f);
+                Bv = std::min(1.0f, Bv + dent * 0.13f);
             }
             // 鲑鱼侧线粉光 (生殖期雄鲑侧身玫瑰带)
             if (variant == 2) {

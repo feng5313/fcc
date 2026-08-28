@@ -359,7 +359,8 @@ void main(){
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
     else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=1.0;
     float blinkFreq = 0.0;
-    if(type==4u) blinkFreq = (vTexIdx == 47) ? 1.2 : 3.0; // #7926: 萤火虫(slot47)慢闪1.2Hz, 其他火星3Hz
+    // #1699R5b: ember(165)炽热火星恒亮 — 拖尾/溅射3Hz闪烁会打断光带连续性
+    if(type==4u) blinkFreq = (vTexIdx == 165) ? 0.0 : ((vTexIdx == 47) ? 1.2 : 3.0); // #7926: 萤火虫(slot47)慢闪1.2Hz, 其他火星3Hz
     else if(type==5u) blinkFreq=1.5;
     else if(type==9u) blinkFreq=5.5;
     // Fire: 体积噪声自带闪烁, 不再用硬闪

@@ -531,6 +531,8 @@ static void initSlotDims() {
     // for SMOKE: 0x0 → 从atlas移除
     // 烟花: 64x64
     for (int i = 0; i < 10; i++) s_slotDims[TEX_FW_BASE + i] = {64, 64};
+    // 炽热火星: 128x128 (#1699R5b 陨石拖尾/溅射专用; slot51白核太窄小quad内不可见)
+    s_slotDims[TEX_EMBER] = {128, 128};
     // 静态效果: 128x128 (风主指示, 所有纹理≤128)
     s_slotDims[TEX_LASER] = {128, 128};
     s_slotDims[TEX_INK] = {128, 128};
@@ -655,6 +657,8 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
         out = ptex::generateSparkVariant(slot - TEX_SPARK_BASE, baseSeed);
         return;
     }
+    // === 炽热火星 (#1699R5b 陨石拖尾/落地爆炸溅射专用) ===
+    if (slot == TEX_EMBER) { out = ptex::generateEmberTexture(baseSeed); return; }
     // === 飞鸟: 10种翅膀贴图 (#1679 原萤火虫槽位) ===
     if (slot >= TEX_FLY_BASE && slot < TEX_FLY_BASE + TEX_FLY_COUNT) {
         out = ptex::generateBirdWingVariant(slot - TEX_FLY_BASE, baseSeed);
@@ -1149,7 +1153,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 21; // v21: #1699R3c hv0粉雪六扇区棱面对比加强+暗棱青蓝+棱脊亮线 (老cache强制重建)
+static const uint32_t CACHE_VERSION = 25; // v25: #1699R5d hv6-9白核扩大+圆形渐隐mask (老cache强制重建)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

@@ -239,6 +239,7 @@ Texture generateCrack(const CrackParams& p);
 // 参数化变体生成器 — 每种类型10种完全不同的形态
 // ============================================================================
 Texture generateSparkVariant(int variant, uint32_t seed);
+Texture generateEmberTexture(uint32_t seed);   // #1699R5b 炽热火星(陨石拖尾/溅射专用slot165)
 Texture generateSnowflakeVariant(int variant, uint32_t seed);
 Texture generateRainVariant(int variant, uint32_t seed);
 Texture generateDandelionVariant(int variant, uint32_t seed);

@@ -1682,8 +1682,12 @@ ParticleMesh generateFishMesh(int variant) {
         //len   hMax  flat  snout blunt beak  hump flatB tm  tLen tSpr forkD upLo...   dH   dSwp dCrv dPos  d2H  d2Pos aH   aPos  pec  pSwp pDrop pel
         {0.34f,0.075f,0.42f,0.020f,0.00f,0.00f,0.00f,0.0f, 0, 0.400f,0.400f,0.50f,1.0f,1.0f, 0.70f,0.30f,0.0f,0.38f, 0.25f,0.82f,0.30f,0.75f, 0.55f,0.70f,0.25f,0.35f},//0小杂鱼
         {0.56f,0.160f,0.48f,0.030f,0.25f,0.00f,0.30f,0.0f, 0, 0.340f,0.450f,0.12f,1.0f,1.0f, 0.35f,0.15f,0.0f,0.36f, 0.12f,0.80f,0.25f,0.72f, 0.30f,0.50f,0.60f,0.50f},//1锦鲤 #R3c pecLen→0.30(真鲤胸鳍≈体长25%)
-        {0.62f,0.120f,0.40f,0.040f,0.10f,0.10f,0.15f,0.0f, 0, 0.340f,0.420f,0.60f,1.0f,1.0f, 0.60f,0.40f,0.0f,0.40f, 0.18f,0.85f,0.35f,0.72f, 0.60f,0.60f,0.30f,0.40f},//2鲑鱼 深叉尾+脂鳍
-        {0.78f,0.130f,0.44f,0.060f,0.15f,0.00f,0.00f,0.0f, 0, 0.400f,0.380f,0.35f,1.55f,0.75f, 1.15f,0.45f,0.10f,0.42f, 0.30f,0.80f,0.35f,0.70f, 0.42f,0.55f,0.45f,0.45f},//3鲨鱼 #R3c 背鳍直立0.45 镰刀胸鳍0.42
+        // #1699R5(vision复审): 鲑鱼旧0.62/0.12=高长比0.39(真鲑0.22)"气球鱼"+胸鳍0.60len巨大如翼
+        // → 细长化0.74/0.086(比0.23), 背鳍0.60→0.42, 脂鳍0.18→0.10, 胸鳍0.60→0.24(真鲑≈0.15-0.2len)
+        {0.74f,0.086f,0.40f,0.040f,0.10f,0.10f,0.15f,0.0f, 0, 0.340f,0.420f,0.60f,1.0f,1.0f, 0.42f,0.40f,0.0f,0.40f, 0.10f,0.85f,0.35f,0.72f, 0.24f,0.60f,0.30f,0.40f},//2鲑鱼 细长纺锤+小脂鳍
+        // #1699R5: 鲨背鳍1.15×hMax≈0.15len过大(vision:鳍过大) → 0.92(真鲨D1≈0.6-0.7体高);
+        // 胸鳍0.42→0.36; 歪尾上叶1.55→1.42(保留 asymmetry 但不过分)
+        {0.78f,0.130f,0.44f,0.060f,0.15f,0.00f,0.00f,0.0f, 0, 0.400f,0.380f,0.35f,1.42f,0.75f, 0.92f,0.45f,0.10f,0.42f, 0.30f,0.80f,0.35f,0.70f, 0.36f,0.55f,0.45f,0.45f},//3鲨鱼 比例收敛
         {0.40f,0.160f,2.20f,0.050f,0.50f,0.00f,0.00f,1.0f, 2, 1.350f,0.070f,0.00f,1.0f,1.0f, 0.06f,0.20f,0.0f,0.50f, 0.00f,0.85f,0.00f,0.75f, 0.30f,0.35f,0.15f,0.35f},//4鳐鱼 #R3c 盘体wProf×2.2主翼(翼体一体) pecLen1.30→0.30(旧翼=分离悬空板) 鞭尾1.15→1.35
         {0.60f,0.120f,0.40f,0.120f,0.40f,0.50f,0.00f,0.0f, 1, 0.260f,0.340f,0.35f,1.0f,1.0f, 0.60f,0.55f,0.60f,0.45f, 0.00f,0.85f,0.20f,0.75f, 0.60f,0.45f,0.20f,0.30f},//5海豚 #R3c dSweep0.80→0.55(镰刀背鳍少后掠)
         {0.88f,0.190f,0.52f,0.020f,0.90f,0.00f,0.00f,0.0f, 1, 0.240f,0.300f,0.30f,1.0f,1.0f, 0.22f,0.30f,0.0f,0.72f, 0.00f,0.85f,0.00f,0.75f, 0.35f,0.40f,0.25f,0.22f},//6鲸鱼 #R3c 胸鳍0.55→0.35(座头≈1/3体长)
@@ -1718,16 +1722,18 @@ ParticleMesh generateFishMesh(int variant) {
         // 翼展≈2.4倍体长(真鳐1.8~2.5) — 旧sin^0.55半圆剖面+1.3len分离翼=像椭球插机翼
         if (p.flatBody > 0.01f) {
             float u = clampF01((t - 0.02f) / 0.96f);
-            float disc = powf(sinf(u * PI), 0.8f);
+            // #1699R5(vision): 指数0.8翼缘偏方(直线段感) → 1.1圆滑菱形盘
+            float disc = powf(sinf(u * PI), 1.1f);
             float sweep = 1.0f - 0.38f * smooth01(clampF01((u - 0.45f) / 0.55f));
             return hProf(t) * p.flat * (0.55f + 0.85f * disc) * sweep;
         }
         return hProf(t) * p.flat;
     };
 
-    // ── 身体: 13环×10边 椭圆/超椭圆断面, 两极点封口 ──
+    // ── 身体: 17环×12边 椭圆/超椭圆断面, 两极点封口 ──
+    // #1699R5(vision): 13×10环边太疏→盘缘/翼缘呈直线段拼多边形(鳐翼"尖锐三角"主因)
     {
-        const int RN = 13, SN = 10;
+        const int RN = 17, SN = 12;
         float rzMul = 1.0f - 0.62f * p.flatBody;      // 鳐体z向压扁
         float eSup = 2.0f + 1.6f * p.flatBody;        // 超椭圆指数(方化截面)
         for (int j = 0; j < RN; j++) {
@@ -1855,6 +1861,9 @@ ParticleMesh generateFishMesh(int variant) {
         for (int finK = 0; finK < 2; finK++) {   // 0=二背(背侧) 1=臀(腹侧)
             float hFin = (finK == 0) ? p.d2H : p.aH;
             float tPos = (finK == 0) ? p.d2Pos : p.aPos;
+            // #1699R5(vision): 鲸/海豚 d2H=aH=0 → 零高度退化quad=z-fighting"刀片状"亮线
+            // (vision在鲸背/腹看到的硬边凸起) — 高度低于1%体长直接不生成
+            if (hFin * p.hMax < 0.006f) continue;
             float uBase = (finK == 0) ? 3.02f : 3.52f;
             float sideZ = (finK == 0) ? 1.0f : -1.0f;
             float dLen2 = 0.10f * p.len;
@@ -1998,9 +2007,10 @@ ParticleMesh generateFishMesh(int variant) {
 // v22: #1699 slot8雪雹陨十变体 + slot6雪花→鱼群十变体 (老cache强制重建)
 // v23: #1699R3 真鱼形mesh重做(封闭极点/尾型3模/鳍系完整) + 雪雹陨形态分化 (老cache强制重建)
 // v24: #1699R3c 尾鳍连体单扇面(7辐V凹口) + 锦鲤胸鳍去长剑 + 鲨背鳍直立 + 鳐菱形盘体 (老cache强制重建)
+// v25: #1699R5(vision复审) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/身体17环×12边加密/退化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 24; // v24: #1699R3c 尾鳍连体/鳍系比例/鳐盘体
+static const uint32_t MESH_CACHE_VERSION = 25; // v25: #1699R5 鲑细长/鲨鳍收敛/鳐圆盘/17×12加密
 
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");

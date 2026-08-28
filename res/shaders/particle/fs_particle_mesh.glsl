@@ -2616,33 +2616,68 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  vec2 uv = vUV;  // 初始化为 mesh 原始 UV, 有 atlas 时重映射
  // #1699 鱼群实体 mesh (雪花槽位改造): 皮肤贴图+体形光影
  if(vType==6u){
-  int fsv=clamp(vTexIdx-62,0,9);
-   int fishSlot=62+fsv;
-   if(fishSlot>=0&&fishSlot<uAtlasCount){
-    vec4 fa=uAtlasUVs[fishSlot];
+   int fsv=clamp(vTexIdx-62,0,9);
+    int fishSlot=62+fsv;
     float ufrac=fract(vUV.x);
-    vec2 uvi=vec2(ufrac, clamp(vUV.y,0.02,0.98));
-    uv=mix(fa.xy,fa.zw,uvi);
+    float utag=floor(vUV.x+1e-3);       // UV分区: 0尾鳍 1背鳍 2胸鳍 3腹/二背/臀 4身体
+    if(fishSlot>=0&&fishSlot<uAtlasCount){
+     vec4 fa=uAtlasUVs[fishSlot];
+     vec2 uvi=vec2(ufrac, clamp(vUV.y,0.02,0.98));
+     uv=mix(fa.xy,fa.zw,uvi);
+    }
+    vec4 tc=texture(uTextureAtlas,uv);
+    float NdL=clamp(vLight,0.0,1.0);
+    // === countershading 背深腹白 (#1699R5 vision: 侧影只见截面腰色→鲨/豚"通体灰白",
+    //     贴图v背腹渐变在侧视投影下不可见) — 法线y直接驱动分色, 任何视角保证真实结构 ===
+    float ny=vNormalVS.y;               // 渲染系Y=背(上)
+    float backF=smoothstep(0.10,0.72,ny);
+    float bellyF=smoothstep(-0.10,-0.72,ny);
+    vec3 body=tc.rgb;
+    body=mix(body, body*vec3(0.52,0.60,0.72), backF*0.70);      // 背部压暗偏蓝(水体隐身色)
+    body=mix(body, min(body*1.55+0.10,vec3(1.0)), bellyF*0.78); // 腹部提亮偏银白(反光腹)
+    float upDot=clamp(ny*0.5+0.5,0.0,1.0);
+    body*=mix(1.06,0.86,pow(upDot,0.8));
+    body+=vec3(0.95)*pow(NdL,mix(14.0,30.0,upDot))*0.26*(0.5+0.5*vRim);
+    // 水下环境泛蓝 (R5: 0.22→0.15 减弱, 保持贴图真实色)
+    vec3 waterTint=vec3(0.62,0.74,0.86);
+    body=mix(body,body*waterTint*1.35,0.15);
+    // === 眼睛/鳃盖弧线/侧线 (仅身体区 utag==4; 鳍区UV复用身体区间, 无此门控会鳍上带眼) ===
+    if(utag>3.5&&utag<4.5){
+     // 眼: 头侧 u≈0.054, 截面中线偏背 v≈0.47; 眼径按物种(真鱼眼径≈2-5%体长)
+     float eSz=(fsv==6)?0.0075:(fsv==3)?0.016:0.022;    // 鲸小眼/鲨中/一般
+     vec2 eC=vec2(0.054,0.470);
+     vec2 eD=(vec2(ufrac,vUV.y)-eC)*vec2(1.0,1.45);
+     float eR2=length(eD);
+     float eyeBall=1.0-smoothstep(eSz*0.80,eSz,eR2);    // 眼球(浅色环)
+     float pupil=1.0-smoothstep(eSz*0.38,eSz*0.55,eR2); // 瞳(黑)
+     float glint=1.0-smoothstep(0.0,eSz*0.30,length(eD-vec2(-eSz*0.24,eSz*0.22)));
+     body=mix(body, vec3(0.90,0.93,0.95), eyeBall*0.85);
+     body=mix(body, vec3(0.03,0.03,0.04), pupil);
+     body=mix(body, vec3(0.95,0.97,1.0), glint*0.8);
+     // 眼眶深色细环 (真实眼球嵌入感)
+     float ringB=(1.0-smoothstep(eSz*0.80,eSz*0.95,eR2))*smoothstep(eSz*0.55,eSz*0.72,eR2);
+     body=mix(body, vec3(0.10,0.09,0.08), ringB*0.7);
+     // 鳃盖弧线: u≈0.132 处纵向弧形暗缝 (鳃盖轮廓)
+     float gArc=abs(ufrac-0.132-0.012*(vUV.y-0.5));
+     float gillM=(1.0-smoothstep(0.005,0.014,gArc))
+                *smoothstep(0.22,0.34,vUV.y)*smoothstep(0.80,0.66,vUV.y);
+     body=mix(body, body*0.55, gillM*0.55);
+     // 侧线: v≈0.47 微亮纵线 (鱼类感知器官, 真实感细节)
+     float latM=(1.0-smoothstep(0.004,0.011,abs(vUV.y-0.468)))
+               *smoothstep(0.16,0.26,ufrac)*(1.0-smoothstep(0.70,0.84,ufrac));
+     body+=vec3(0.14,0.17,0.20)*latM;
+    }
+    float a=tc.a*vColor.a*endFade*atmosW;
+    // 鳍半透明渐隐 (utag1-3: vUV.y=g 0鳍根→1鳍尖; 鳍膜透光+尖部渐隐治"纸片感")
+    if(utag>0.5&&utag<3.5){ a*=(1.0-0.34*clamp(vUV.y,0.0,1.0))*0.90; }
+    if(a<0.005)discard;
+    // 发射器glow>0时内核微亮
+    if(vGlow>0.01){ body+=tc.rgb*vGlow*0.35*(0.75+0.25*sin(uTime*3.0+vSeed*6.28)); }
+    // 群鱼略透明营造层次 (fsv5-9)
+    if(fsv>=5) a*=0.86;
+    fragColor=vec4(body*a,a);
+    return;
    }
-   vec4 tc=texture(uTextureAtlas,uv);
-   float a=tc.a*vColor.a*endFade*atmosW;
-   if(a<0.005)discard;
-   float NdL=clamp(vLight,0.0,1.0);
-   // 背腹梯度增强: 渲染系法线y≈1背朝天→略深, 腹朝上→提亮 (银鱼反光腹面真实感)
-   float upDot=clamp(vNormalVS.y*0.5+0.5,0.0,1.0);
-   vec3 body=tc.rgb*mix(1.10,0.80,pow(upDot,0.8));
-   // 鳞片高光: 背部锐利镜面
-   body+=vec3(0.95)*pow(NdL,mix(14.0,30.0,upDot))*0.30*(0.5+0.5*vRim);
-   // 水下环境泛蓝: 温和的固定水体调色 (保持鱼体不被贴图原色过暖)
-   vec3 waterTint=vec3(0.62,0.74,0.86);
-   body=mix(body,body*waterTint*1.35,0.22);
-   // 发射器glow>0时内核微亮
-   if(vGlow>0.01){ body+=tc.rgb*vGlow*0.35*(0.75+0.25*sin(uTime*3.0+vSeed*6.28)); }
-   // 群鱼略透明营造层次 (fsv5-9)
-   if(fsv>=5) a*=0.86;
-   fragColor=vec4(body*a,a);
-   return;
-  }
    // #1699 雪雹陨实体 mesh: 雪flake×4 / 冰雹×2 / 陨石×4 (各变体贴图槽位82+hv)
    if(vType==8u){
     int hv=clamp(vTexIdx-82,0,9);
@@ -2666,22 +2701,25 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   float NdL=clamp(vLight,0.0,1.0);
   vec3 col;
   float a;
-   if(hv<=3){
-    // === #1699R1 雪flake billboard: 六芒星贴图直采 (alpha=形状, RGB=冰晶) ===
-    // 贴图slots82-85程序化六芒星(透明底), VS quad四角UV[0,1]²直采; 恒面向相机
-    float lit=mix(0.62, 1.0, NdL);
-    col=tc.rgb*(0.42+0.68*lit);
-    // 冰晶锐高光: 臂面镜面闪点 (vfxB=棱面闪点强度 #R3c)
-    col+=vec3(0.93,0.97,1.0)*pow(NdL,18.0)*0.28*flakeF_adj*(0.4+0.6*tc.a);
-    // 幻晶雪(hv3): 紫青呼吸自发光 (贴图RGB已带极光渐变, 此处增强脉动; vfxD自发光)
-    if(hv==3){
-     float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
-     col+=tc.rgb*vec3(1.05,0.72,1.30)*pulse*1.42*emitGain;
-    }
-    a=clamp(tc.a*vColor.a*endFade*atmosW,0.0,1.0);
-    a=min(a*1.04+0.04,1.0);                            // 冰晶存在感微增
-    a=clamp(a*flakeA_adj,0.0,1.0);                     // vfxA=冰晶透感(alpha调制)
-   } else if(hv<=5){
+    if(hv<=3){
+     // === #1699R1 雪flake billboard: 六芒星贴图直采 (alpha=形状, RGB=冰晶) ===
+     // 贴图slots82-85程序化六芒星(透明底), VS quad四角UV[0,1]²直采; 恒面向相机
+     // #1699R5(vision): 旧tc.rgb*(0.42+0.68*lit)增益>1→贴图六分区/棱线明暗全截断255
+     // (枝晶内部=实心白块) → 增益≤0.85保留facet层次; 枝缘AA带冰棱透光; 镜面弱化
+     float lit=mix(0.55, 0.92, NdL);
+     col=tc.rgb*(0.50+0.34*lit);
+     float edgeGlow = smoothstep(0.18, 0.68, tc.a) * (1.0 - smoothstep(0.68, 0.96, tc.a));
+     col += vec3(0.78,0.89,1.0)*edgeGlow*0.38*flakeF_adj;       // 枝缘冰棱透光(冷蓝)
+     col += vec3(0.93,0.97,1.0)*pow(NdL,12.0)*0.14*flakeF_adj;  // 柔镜面(旧pow18×0.28过锐)
+     // 幻晶雪(hv3): 紫青呼吸自发光 (贴图RGB已带极光渐变, 此处增强脉动; vfxD自发光)
+     if(hv==3){
+      float pulse=0.72+0.28*sin(uTime*2.6+vSeed*6.2832);
+      col+=tc.rgb*vec3(1.05,0.72,1.30)*pulse*1.42*emitGain;
+     }
+     a=clamp(tc.a*vColor.a*endFade*atmosW,0.0,1.0);
+     a=min(a*1.04+0.02,1.0);                            // 冰晶存在感微增
+     a=clamp(a*flakeA_adj,0.0,1.0);                     // vfxA=冰晶透感(alpha调制)
+    } else if(hv<=5){
     // === 冰雹家族(hv4/5): 冰晶透感+菲涅尔高光 (原版冰模型) ===
     float aniso=pow(1.0-NdV, mix(1.8, 0.45, clarity/1.5));
     float trans=mix(0.15, 0.72, clarity/1.5)*aniso;
@@ -2708,19 +2746,35 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
   } else {
    // === 陨石家族(hv6-9): 岩壳贴图自发光 + 灼热边缘辉光 ===
    // #R3c: vfxA=岩壳亮度对比 / vfxB=灼热rim强度 / vfxD=ember自发光脉动
-   float litM=mix(0.22, 0.66, NdL) * metR_adj;
-   col=tc.rgb*(litM*0.9+0.16);
+   // #1699R5(vision): 旧litM 0.22-0.66×0.9+0.16 → 岩壳非零像素均值(11,6,4)几乎黑
+   // (黑底上只剩少数饱和亮点, vision="纯白光点") → 提亮岩壳到可见暗红棕,
+   // 自发光语义: 基底+0.38含微弱内部辉光; ember阈降吸入更多裂纹纹理, rim1.8加宽灼热边
+   float litM=mix(0.34, 0.95, NdL) * metR_adj;
+   col=tc.rgb*(litM*1.05+0.38);
+   // #1699R5d 激波迎风白炽 (物理正确: 火流星本体=光源, 迎速度方向被等离子激波
+   // 加热至白炽 — 翻滚时白炽区随法线流动=真实烧蚀呼吸感; 静止/慢速无激波)
+   {
+    vec2 vv2=vVel.xy; float spdS=length(vv2);
+    if(spdS>40.0){
+     float windDot=max(0.0, dot(normalize(vNormalVS.xy+vec2(1e-4)), vv2/spdS));
+     float heatK=clamp(spdS/400.0, 0.0, 1.0);
+     float shock=pow(windDot, 2.2)*heatK;
+     col+=vec3(1.00,0.90,0.66)*shock*2.1;                // 迎风白炽核 (#1699R5d: 过曝白炽)
+     col+=vec3(1.00,0.55,0.18)*pow(windDot,1.1)*heatK*0.8; // 橙焰过渡带
+    }
+   }
    // 熔流沟壑自发光脉动: 高亮贴图像素=熔流纹权重
    float lum=dot(tc.rgb,vec3(0.299,0.587,0.114));
-   float ember=smoothstep(0.32,0.78,lum);
+   float ember=smoothstep(0.20, 0.62, lum);
    float pulse=0.70+0.30*sin(uTime*3.4+vSeed*6.2832+float(hv));
-   col+=tc.rgb*ember*pulse*1.25*emitGain;
+   col+=tc.rgb*ember*pulse*1.45*emitGain;
    // 边缘灼热rim (进入大气层燃烧感)
-   float rimE=pow(1.0-NdV,2.2);
+   float rimE=pow(1.0-NdV,1.8);
    vec3 rimC=(hv==8)?vec3(0.30,0.62,0.95):(hv==7)?vec3(0.75,0.36,0.92):(hv==9)?vec3(0.98,0.74,0.28):vec3(0.98,0.44,0.14);
-   col+=rimC*rimE*(0.55+0.75*ember)*pulse*metF_adj;
+   col+=rimC*rimE*(0.60+0.80*ember)*pulse*metF_adj;
    col*= (0.9+0.5*vGlow);
    a=clamp(vColor.a*endFade*(0.90+0.08*ember)*atmosW,0.0,1.0);
+   col=clamp(col, 0.0, 1.65);   // 保留过驱动HDR亮点但限制爆白 (#1699R5d: 激波白炽1.6)
   }
   if(a<0.005)discard;
   fragColor=vec4(col*a,a);

@@ -1211,11 +1211,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     if(type==15u) sizeMul = 1.2;
     if(type==6u){
         // #1699R3 鱼大小对齐飞鸟(全长归一化, 可见全长=1.75单位×size 同鸟spanX基准)
-        // fullLen表(#1699R3新mesh): len×(1+snout)+max(upLen,loLen)×tailLen×len:
-        //   小杂鱼.476 锦鲤.767 鲑鱼.856 鲨鱼1.311 鳐鱼.604 海豚.828 鲸鱼1.109
-        //   小群.426 大群.508 海豚群.690; 群鱼保留0.62群缩(编队单条小)
+        // fullLen表(len×(1+snout)+max(upLen,loLen)×tailLen×len):
+        //   小杂鱼.477 锦鲤.767 鲑鱼1.021(R5: len0.74细长化) 鲨鱼1.270(R5: upLen1.42)
+        //   鳐鱼.604 海豚.828 鲸鱼1.109 小群.426 大群.508 海豚群.690; 群鱼保留0.62群缩
         int fsvS = clamp(int(texIdxF)-62, 0, 9);
-        float fullLenF[10]=float[10](0.476,0.767,0.856,1.311,0.604,0.828,1.109,0.426,0.508,0.690);
+        float fullLenF[10]=float[10](0.477,0.767,1.021,1.270,0.604,0.828,1.109,0.426,0.508,0.690);
         sizeMul = ((fsvS >= 7) ? 0.62 : 1.0) * (1.75 / fullLenF[fsvS]);
         float ageSecVS = (1.0 - vLifeRatio) * initLife;
         float remainSecVS = vLifeRatio * initLife;

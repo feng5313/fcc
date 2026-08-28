@@ -77,7 +77,12 @@ static constexpr int TEX_WORLEY_FLOW = 158;
 static constexpr int TEX_WING_PNG_BASE = 159;
 static constexpr int TEX_WING_PNG_COUNT = 6;
 
-static constexpr int TEX_COUNT   = 165;
+// 炽热火星 (165): #1699R5b 陨石拖尾/落地爆炸溅射专用 — 白热实心亮核+橙红主环+暗红边
+// (slot51光斑白核σ0.045在≤10px quad内仅≈1px, 中环α0.28-0.53 additive后R<140不可见;
+//  诊断: alive4=20-81颗spawn正常但orange仅1/47; slot51被小精灵isv9复用不可改)
+static constexpr int TEX_EMBER = 165;
+
+static constexpr int TEX_COUNT   = 166;
 
 // 真实植物名称表 (用于UI显示和测试)
 struct VariantName { const char* cn; const char* en; };

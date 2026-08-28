@@ -3581,7 +3581,10 @@ int main(int argc, char **argv) {
             // 同步生成42-61槽: auto-test短窗口内异步worker可能未完成, 导出会读空白
             particles::g_particleTextures->ensureSlotsSync(42, 20);
             particles::g_particleTextures->ensureSlotsSync(62, 30);
-            for (int slot = 42; slot < 92; slot++) {
+            particles::g_particleTextures->ensureSlotsSync(165, 1); // #1699R5b ember炽热火星 (防异步worker未完成假阴性)
+            // #1699R5c: 循环扩到166并纳入ember(165) — alphaShape ASCII数值验证贴图形状
+            for (int slot = 42; slot < 166; slot++) {
+                if (slot >= 92 && slot != 165) continue; // 92-164未生成, 跳过
                 int w = 0, h = 0, stride = 0;
                 const uint8_t* pxs = particles::g_particleTextures->getSlotPixels(slot, w, h, stride);
                 if (!pxs || w <= 0 || h <= 0) continue;
@@ -3605,7 +3608,7 @@ int main(int argc, char **argv) {
                 stbi_write_png(pngPath, w, h, 4, out.data(), w * 4);
                 dbgPrint("[auto-test] wingtex slot%d saved (%dx%d)\n", slot, w, h);
                 // #1699R3: 贴图alpha ASCII (flake82-85/鱼皮62-71) — 数值验证贴图形状本身
-                if (slot >= 82 && slot <= 85) {
+                if ((slot >= 82 && slot <= 85) || slot == 165) {
                     const int aw = 40, ah = 20;
                     dbgPrint("[auto-test] slot%d alphaShape:\n", slot);
                     for (int ay = 0; ay < ah; ay++) {
@@ -3726,20 +3729,26 @@ int main(int argc, char **argv) {
                     px.data(), testW, testH, 8, t.hv, -1.0f, 0.50f,
                     t.sizePx, 0.0f, t.pitchDeg, 60);
                 // #1699R3c alpha谜团插桩: hv0/hv6 debug15-22 灰度定位压alpha环节
+                // #1699R5(污染bug修复): 旧实现dbg循环直接覆盖px→正式图统计/PNG保存的
+                // 全是dbg22(birthFade灰度)残影 — vision看到的"flake实心白块/陨石白点"
+                // 全是插桩残影而非真实渲染! 改用独立缓冲, 正式图不再被污染
                 if (ok && (t.hv == 0 || t.hv == 6)) {
+                    std::vector<unsigned char> pxDbg(testW * testH * 4, 0);
                     for (int dm = 15; dm <= 22; dm++) {
-                        std::fill(px.begin(), px.end(), 0);
+                        std::fill(pxDbg.begin(), pxDbg.end(), 0);
                         particles::g_particleUI->clearTestOverrides();
                         particles::g_particleUI->setTestDebugMode(dm);
                         particles::g_particleUI->setTestLight(70.0f, 60.0f, 1.0f);
                         particles::g_particleUI->renderSingleParticleToPixels(
-                            px.data(), testW, testH, 8, t.hv, -1.0f, 0.50f,
+                            pxDbg.data(), testW, testH, 8, t.hv, -1.0f, 0.50f,
                             t.sizePx, 0.0f, t.pitchDeg, 60);
                         char dbgPath[128];
                         snprintf(dbgPath, sizeof(dbgPath), "auto_test_dbg%d_hv%d.png", dm, t.hv);
-                        stbi_write_png(dbgPath, testW, testH, 4, px.data(), testW * 4);
+                        stbi_write_png(dbgPath, testW, testH, 4, pxDbg.data(), testW * 4);
                     }
                     particles::g_particleUI->clearTestOverrides();
+                    // 恢复正式渲染状态 (debugMode=0) — px保留首次正式渲染结果
+                    particles::g_particleUI->setTestDebugMode(0);
                 }
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
@@ -3885,6 +3894,71 @@ int main(int argc, char **argv) {
                         fprintf(logf, "DIAG: FAIL - fish not visible\n");
                     else
                         fprintf(logf, "DIAG: OK - fish rendered\n");
+                }
+            }
+        }
+
+        // === #1699R5 陨石拖尾+落地爆炸 场景验证 (testFlags 0x400 弹道模式) ===
+        // 两时刻: flight=飞行中(拖尾火星链) / impact=首颗已触地(爆裂溅射)
+        // 判据: 橙红像素(R>140,G40-150,B<90) 数量+空间分布 (拖尾=竖列/爆炸=底部喷溅)
+        {
+            struct MeteorPhase { const char* name; int warmup; };
+            MeteorPhase phases[] = {
+                // 首颗发射在20帧(emitAccumulator累积1.0@3/s) → 52帧=0.87s时3颗已发射
+                // (20/40帧) 首颗飞行中段+第2颗早段 → 拖尾火星链满 (alive≈32颗恒定)
+                {"meteor_flight", 52},
+                // 100帧=1.67s: 第3颗(60帧发射,落时80-90帧)刚爆10-20帧→火星满窗;
+                // 第2颗(40帧发射,75帧落地)火星在窗尾 — 多颗叠加大幅抗时序抖动
+                {"meteor_impact", 100},
+            };
+            for (auto& t : phases) {
+                std::fill(px.begin(), px.end(), 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestFlags(0x400);
+                particles::g_particleUI->setTestLight(70.0f, 60.0f, 1.0f);
+                bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+                    px.data(), testW, testH, 8, 6, -1.0f, 0.50f,
+                    120.0f, 0.0f, 0.0f, t.warmup);
+                particles::g_particleUI->setTestFlags(0);
+                // #1699R5b: 删readFirstAliveParticle诊断块 — renderSingleParticleToPixels
+                // 返回时已killAll, 此处读回必空且永远打印误导性"NO ALIVE METEOR";
+                // 有效scan打印已前移至particle_ui.cpp killAll前(保留那里)
+                if (!ok) {
+                    dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
+                    if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
+                    continue;
+                }
+                // 橙红像素统计 (熔岩色域) + 全图非零
+                int orange = 0, oUpper = 0, oLower = 0;
+                int nonZero = 0;
+                for (int y = 0; y < testH; y++) for (int x = 0; x < testW; x++) {
+                    int i = (y * testW + x) * 4;
+                    int r = px[i], g = px[i+1], b = px[i+2];
+                    if (r > 5 || g > 5 || b > 5 || px[i+3] > 5) nonZero++;
+                    if (r > 140 && g > 40 && g < 150 && b < 90) {
+                        orange++;
+                        if (y < testH / 2) oUpper++; else oLower++;
+                    }
+                }
+                char pngPath[128];
+                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
+                dbgPrint("[auto-test] %s: orange=%d (upper=%d lower=%d) nonzero=%d\n",
+                         t.name, orange, oUpper, oLower, nonZero);
+                if (logf) {
+                    fprintf(logf, "--- %s ---\n", t.name);
+                    fprintf(logf, "orange=%d upper=%d lower=%d nonzero=%d\n",
+                            orange, oUpper, oLower, nonZero);
+                    // 判定(#1699R5c坐标实测): 拖尾火星物理y105-285→PNG y226-406中下带
+                    // (PNG=511-FBO翻转+物理y不翻转) → flight拖尾判oLower; impact溅射亦oLower
+                    if (t.warmup < 60 && oLower < 40)
+                        fprintf(logf, "DIAG: FAIL - no meteor trail visible\n");
+                    else if (t.warmup >= 60 && oLower < 120)
+                        fprintf(logf, "DIAG: FAIL - no impact burst visible\n");
+                    else
+                        fprintf(logf, "DIAG: OK - meteor %s visible\n",
+                                t.warmup < 60 ? "trail" : "burst");
                 }
             }
         }
@@ -4114,9 +4188,13 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->clearTestOverrides();
                 particles::g_particleUI->setTestDebugMode(0);
                 particles::g_particleUI->setTestFlags(0);
+                // #1699R5: size 120→260 — type4 sizeVariance ±45%随机, 120可抽到10px→
+                // sv5萤火虫高斯光斑(core仅占贴图4%)在小quad内不可见(假阴性);
+                // sv0(tex42)是星尘微光语义(vs硬钳2.5-4.5px), 判据单列
+                bool isStardust = (t.sv == 0);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
                     px.data(), testW, testH, 4, t.sv, -1.0f, 0.60f,
-                    120.0f, 0.0f, 0.0f, 30);
+                    260.0f, 0.0f, 0.0f, 30);
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
                     continue;
@@ -4142,7 +4220,13 @@ int main(int argc, char **argv) {
                     fprintf(logf, "--- %s (sv=%d) ---\n", t.name, t.sv);
                     fprintf(logf, "coverage=%.2f%% avgRGB=(%d,%d,%d)\n",
                             coverage, avgR, avgG, avgB);
-                    if (coverage < 0.1)
+                    if (isStardust) {
+                        // tex42=星尘微光语义(vs硬钳2.5-4.5px): 特写图上只见数像素是预期
+                        if (coverage < 0.0001)
+                            fprintf(logf, "DIAG: FAIL - stardust not visible (coverage=%.2f%%)\n", coverage);
+                        else
+                            fprintf(logf, "DIAG: OK - stardust rendered (micro-glow semantics)\n");
+                    } else if (coverage < 0.1)
                         fprintf(logf, "DIAG: FAIL - spark not visible (coverage=%.2f%%)\n", coverage);
                     else
                         fprintf(logf, "DIAG: OK - spark rendered\n");

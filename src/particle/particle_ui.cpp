@@ -4975,8 +4975,14 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       viewAngle_ = 0.0f;
       g_particleSystem->setViewAngle(0.0f);
     } else if (type == 8) {
-      viewAngle_ = 0.0f;
-      g_particleSystem->setViewAngle(0.0f);
+      // #1699R5: 0x400弹道场景用平视(下落/爆炸高度可见); 常规特写俯视(flake盘面)
+      if ((testFlags_ & 0x400) != 0) {
+        viewAngle_ = 0.5f;
+        g_particleSystem->setViewAngle(0.5f);
+      } else {
+        viewAngle_ = 0.0f;
+        g_particleSystem->setViewAngle(0.0f);
+      }
     } else if (type == 6) {
       float fishVA = (texIdx == 4) ? (0.5f - pitchDeg / 180.0f) : 0.5f;
       viewAngle_ = fishVA;
@@ -5014,6 +5020,19 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     ec.speedOverride = 0.0f;
     ec.massOverride = 0.0f;   // 漂浮: 无重力下落
     ec.lifeOverride = 60.0f;  // 长寿命: warmup期间不死亡
+    // #1699R5: testFlags bit10(0x400) — 陨石弹道场景: 顶部错相发射多颗+重力下落,
+    // warmup内首颗触地爆裂 — 验证飞行拖尾火星(L586 spawn链)与落地爆炸(L1730)视觉
+    if (type == 8 && (testFlags_ & 0x400) != 0) {
+        ec.shape = EmitterShape::Box;
+        ec.posY = 190.0f;                      // FBO上半部 (地面≈-256)
+        ec.sizeX = 90.0f; ec.sizeY = 10.0f; ec.sizeZ = 40.0f;
+        ec.dirY = -1.0f;                       // 竖直下落
+        ec.speedOverride = 300.0f;             // 初速300px/s + 重力加速 (拖尾可拍)
+        ec.massOverride = -1.0f;               // 类型默认质量 → 重力生效
+        ec.emitRate = 3.0f;                    // 0/0.33/0.66s 错相3颗
+        ec.maxParticles = 6;                   // 预留爆炸火星配额(子粒子不占配额)
+        ec.lifeOverride = 12.0f;
+    }
     // v58烟雾: 长寿命生消淡入太慢(25%寿命), 单粒子测试用短寿命(8s×25%=2s淡入)
     if (type == 12) ec.lifeOverride = 8.0f;
     ec.textureIndex = texIdx;
@@ -5141,6 +5160,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       }
     }
     env.groundY = -(float)h;
+    // #1699R5: 0x400陨石弹道场景 — 地面锚定FBO内底部(默认-(h)在画外→爆炸不可见)
+    if (type == 8 && (testFlags_ & 0x400) != 0) env.groundY = -236.0f;
     env.viewScale = 1.0f;
     env.viewPivotX = 0.0f; env.viewPivotY = 0.0f;
     env.viewDeltaX = 0.0f; env.viewDeltaY = 0.0f;
@@ -5150,7 +5171,10 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     uint32_t atlasTex = g_particleTextures->getTextureHandle();
     int kWarmupFrames = warmupFrames > 0 ? warmupFrames : 0;
     // 冰雹/陨石mesh(hv4-9): 坠落物理特写钳短warmup(≤4帧, 移动<12px留画内)
-    if (type == 8 && texIdx >= 4) kWarmupFrames = std::min(kWarmupFrames, 4);
+    // #1699R5: 0x400弹道场景例外 — 必须完整warmup让陨石飞行/触地爆炸按时序发生
+    bool meteorBallistic = (type == 8 && (testFlags_ & 0x400) != 0);
+    if (type == 8 && texIdx >= 4 && !meteorBallistic)
+        kWarmupFrames = std::min(kWarmupFrames, 4);
     const float kDt = 1.0f / 60.0f;
     for (int i = 0; i < kWarmupFrames; i++) {
       pBindFBO(GL_FRAMEBUFFER, s_fbo);
@@ -5167,7 +5191,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // age<0.66s → birthFade≈0 → 特写随机全黑(实测flake endFade在0.03~1.0随机)。
     // 治本: 采集前推进物理直到首活粒子成熟(age≥0.8s>0.66淡入窗口), 上限150帧(2.5s)。
     // 陨石/冰雹弹道由放宽的±420回收框容纳(fcc粒子oob即回收, 见下emit框配置)。
-    {
+    // #1699R5: 0x400弹道场景跳过mature推进 — age≥0.8s判据会把时序推过爆炸窗口
+    // (首颗0.62s触地, 推进0.8s时火星已灭/次颗错相全乱), 弹道时序由warmup精确控制
+    if (!meteorBallistic) {
       for (int k = 0; k < 150; k++) {
         float pdChk[24] = {0};
         bool mature = false;
@@ -5207,6 +5233,14 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
         } else {
             fprintf(stderr, "[auto-test-dbg] NO ALIVE PARTICLE after render!\n");
         }
+        // #1699R5: 全池alive按type统计 — 陨石拖尾/爆炸火星(type4) spawn链验证
+        int tCounts[17] = {0};
+        float t4info[8];
+        g_particleSystem->debugScanTypeCounts(tCounts, t4info);
+        fprintf(stderr, "[auto-test-dbg] scan: alive4=%d alive6=%d alive7=%d alive8=%d alive13=%d | first4 idx=%.0f pos=(%.1f,%.1f) size=%.1f life=%.2f tex=%.0f vel=(%.1f,%.1f)\n",
+                tCounts[4], tCounts[6], tCounts[7], tCounts[8], tCounts[13],
+                t4info[0], t4info[1], t4info[2], t4info[3], t4info[4],
+                t4info[5], t4info[6], t4info[7]);
     }
 
     glPixelStorei(GL_PACK_ALIGNMENT, 1);

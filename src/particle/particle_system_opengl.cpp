@@ -2771,7 +2771,11 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
     // 昆虫(type=16)的星尘粒子是type=4 Spark，由compute shader动态生成
     // 当有昆虫emitter时，即使没有独立的Spark emitter，也需要渲染Pass 2的Spark粒子
     // #1679: 飞鸟(type=5)同理走mesh pass, 不触发bbPass (除非并存火星/雪花等)
-    const bool needBillboard = (drawTypeMask_ & bbMask) != 0 || (drawTypeMask_ & (1u << 16)) != 0;
+    // #1699R5(总根因): 雪雹陨(t8)的飞行拖尾/落地爆炸子粒子是type4(由cs_physics动态
+    // fwAllocChild spawn, #8090 风主"陨石拖尾/落地爆炸为什么不实现"观感) —
+    // 纯陨石场景drawTypeMask只有bit8, 不开bb pass → 拖尾/爆炸火星永不渲染!
+    const bool needBoltFx = (drawTypeMask_ & (1u << 8)) != 0;
+    const bool needBillboard = (drawTypeMask_ & bbMask) != 0 || (drawTypeMask_ & (1u << 16)) != 0 || needBoltFx;
     if (needBillboard && gpu_->renderProgram) {
         glUseProgram(gpu_->renderProgram);
         loc = myGetUniformLocation(gpu_->renderProgram, "uScreenSize");
@@ -3007,6 +3011,57 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(di), &di);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
+    // #1699R5: 子粒子(fwAllocChild: 陨石拖尾火星/落地爆炸溅射 type4, 烟花拖尾 t13)
+    // 渲染支持 — 旧版只画注入槽0(bbIdx=[0], instance=1): 子粒子spawn成功但永不在
+    // 绘制列表 → 单粒子验证图中陨石拖尾/爆炸不可见(主路径render()由cs_compact
+    // 分类无此问题)。CPU扫描物理窗口[0,scanN)内alive的type4/13子粒子追加到
+    // bbIdx尾并扩实例数(vs_particle L91 cull表保证注入槽t8在bb pass被cull无
+    // 重影; type4/13走Pass 2b additive发光)。renderOnly为单粒子特写/auto-test
+    // 专用路径(每帧map一次可接受); 扫描窗口=csRangeFloor_(物理CS窗口, 活粒子
+    // 索引恒<该值, 与fwAllocChild分配范围一致)。
+    int bbExtra = 0;
+    {
+        int scanN = csRangeFloor_ > 0 ? csRangeFloor_ : 512;
+        if (scanN > maxParticles_) scanN = maxParticles_;
+        if (scanN > 4096) scanN = 4096;   // 单粒子测试安全上限
+        if (scanN > 1 && myMapBuffer && myUnmapBuffer) {
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+            const float* ptr = (const float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+            if (ptr) {
+                uint32_t extra[256];
+                int nExtra = 0;
+                for (int i = 1; i < scanN && nExtra < 256; i++) {
+                    const float* p = ptr + i * 24;   // Particle=24 floats
+                    if (p[7] > 0.0f) {               // velLife.w = life
+                        float ptype = p[16];         // typeColor.x
+                        if (ptype == 4.0f || ptype == 13.0f)
+                            extra[nExtra++] = (uint32_t)i;
+                    }
+                }
+                if (nExtra > 0) {
+                    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->bbIndexSSBO);
+                    glBufferSubData(GL_SHADER_STORAGE_BUFFER, sizeof(uint32_t),
+                                    (GLsizeiptr)nExtra * sizeof(uint32_t), extra);
+                    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+                    bbExtra = nExtra;
+                }
+                // #1699R5 诊断: 限流打印子粒子扫描结果 (每会话前12次, unmap前取值)
+                static int s_dbgCnt = 0;
+                if (s_dbgCnt < 12) {
+                    float dbgLife = (nExtra > 0) ? ptr[extra[0] * 24 + 7] : -1.0f;
+                    float dbgType = (nExtra > 0) ? ptr[extra[0] * 24 + 16] : -1.0f;
+                    uint32_t dbgIdx = (nExtra > 0) ? extra[0] : 0;
+                    dbgPrint("[renderOnly] scanN=%d bbExtra=%d firstIdx=%u life=%.2f type=%.0f\n",
+                             scanN, nExtra, dbgIdx, dbgLife, dbgType);
+                    s_dbgCnt++;
+                }
+                myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+            } else {
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            }
+        }
+    }
+    const int bbInstances = 1 + bbExtra;
     // VS读取分类索引: mesh pass=6, billboard pass=8
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gpu_->meshIndexSSBO);
     myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
@@ -3257,12 +3312,13 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     myUniform1i(loc, 1);
     myBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     myBindVertexArray(gpu_->dummyVAO);
-    if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, 1);
-    else myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
+    // #1699R5: 实例数=bbInstances(注入槽+alive子粒子), 子粒子(fwAllocChild)进列表
+    if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, bbInstances);
+    else myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, bbInstances);
     // #7917: 火焰细分网格pass — 72顶点TRIANGLES平滑弧线弯曲 (单列禁中缝; 禁quad折角)
     myUniform1i(loc, 3);
-    if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 48 * 6, 1);
-    else myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 48 * 6, renderInstanceCount_);
+    if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 48 * 6, bbInstances);
+    else myDrawArraysInstanced(GL_TRIANGLES, 0, 1 * 48 * 6, bbInstances);
     myUniform1i(loc, 1);
     myBindVertexArray(0);
 
@@ -3272,8 +3328,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
     myUniform1i(loc, 2);
     myBlendFunc(GL_SRC_ALPHA, GL_ONE);
     myBindVertexArray(gpu_->dummyVAO);
-    if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, 1);
-    else myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, renderInstanceCount_);
+    if (myDrawArraysInstanced) myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, bbInstances);
+    else myDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 4, bbInstances);
     myBindVertexArray(0);
 
     glDisable(GL_BLEND);
@@ -3284,6 +3340,40 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
 uint32_t ParticleSystem::getParticleSSBO() const {
     if (!gpu_) return 0;
     return gpu_->particleSSBO;
+}
+
+// #1699R5 诊断: 全池alive粒子按type统计 + 第一颗type4(火星)详情
+void ParticleSystem::debugScanTypeCounts(int counts[17], float firstType4[8]) const {
+    for (int i = 0; i < 17; i++) counts[i] = 0;
+    for (int i = 0; i < 8; i++) firstType4[i] = -1.0f;
+    if (!gpu_ || !initialized_ || !myMapBuffer || !myUnmapBuffer) return;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
+    float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
+    if (!ptr) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        return;
+    }
+    bool got4 = false;
+    for (int i = 0; i < maxParticles_; i++) {
+        const float* p = ptr + i * 24;
+        if (p[7] <= 0.0f) continue;              // velLife.w = life
+        int t = (int)p[16];                      // typeColor.x
+        if (t < 0 || t >= 17) continue;
+        counts[t]++;
+        if (t == 4 && !got4) {
+            got4 = true;
+            firstType4[0] = (float)i;            // idx
+            firstType4[1] = p[0];                // x
+            firstType4[2] = p[1];                // y
+            firstType4[3] = p[3];                // size
+            firstType4[4] = p[7];                // life
+            firstType4[5] = p[17];               // texIdx (typeColor.y)
+            firstType4[6] = p[4];                // vx
+            firstType4[7] = p[5];                // vy
+        }
+    }
+    myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 
 int ParticleSystem::readFirstAliveParticle(float out[24], int maxSearch) const {

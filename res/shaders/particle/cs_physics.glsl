@@ -583,37 +583,73 @@ void main(){
         }
         pos += vel*dt;
 
-        // #1699R2 陨石(hv6-9)飞行尾焰: 12Hz确定性相位周期spawn type4火星
-        // (fwAllocChild环形覆盖不占发射器配额, 满池自然丢弃; 窗口宽=每帧相位
-        //  前进量 → 帧率无关每周期精确命中一次, 各陨石idx*0.618独立错相)
+        // #1699R5c(vision): 离散松散点列不像拖尾 → 66Hz密集+size18-50px+速度贴弹道
+        // (vel*0.22, 散布收窄) → 火星重叠融合成连续炽热光带; alive≈66Hz×0.8s≈53颗
         if(type==8u){
             uint hvT = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
             if(hvT >= 6u){
                 float spdT = length(vel);
-                if(spdT > 60.0 * screenScale){
-                    float phT = fract(time * 12.0 + float(idx) * 0.61803);
-                    if(phT < 12.0 * dt){
+                // #1699R5c: 门限回世界单位 — vs_particle L112渲染端统一×screenScale,
+                // spawn端任何size/速度再乘screenScale都是双重缩放(FBO512下quad缩水47%)
+                if(spdT > 60.0){
+                    // #1699R5d: 88Hz — 间距732/88=8.3单位(3.9px) << 橙环直径6.6-15px
+                    // → 感知环带充分重叠, 消除串珠感
+                    float phT = fract(time * 88.0 + float(idx) * 0.61803);
+                    if(phT < 88.0 * dt){
                         uint ciT;
                         if(fwAllocChild(ciT)){
-                            float tickT = floor(time * 12.0);
+                            float tickT = floor(time * 88.0);
                             float rT  = fract(sin((float(idx) + tickT) * 91.173) * 43758.5453);
                             float rT2 = fract(sin((float(idx) + tickT) * 29.771) * 123.456);
                             float hueT = p.typeColor.z;
                             float dHueT = (hueT < 0.0) ? 22.0 : hueT;   // 随机模型哨兵→熔岩橙红
-                            float lifeT = 0.25 + rT * 0.45;
+                            // #1699R5c: life 0.5-1.1s — 66Hz×0.8s均值→alive≈53颗恒定光带
+                            float lifeT = 0.50 + rT * 0.60;
                             Particle mt;
                             vec3 backT = -vel / max(spdT, 1.0);
-                            // 位置=陨石后方沿弹道偏移; 速度≈主体×0.12+微散 (近驻留拖尾线)
-                            mt.posSize = vec4(pos + backT * size * (0.5 + rT2 * 0.8),
-                                              (2.5 + rT2 * 5.0) * screenScale);
-                            mt.velLife = vec4(vel * 0.12 + vec3((rT - 0.5) * 40.0,
-                                              (rT2 - 0.3) * 30.0, 0.0), lifeT);
+                            // #1699R5d(量化诊断): 拖尾断裂根因=出生偏移backT×size×(0.4-1.3)
+                            // 随机窗口135世界单位 >> 发射间距11单位 → 火星链天生散乱(gap 31px)
+                            // 修复: 按tick回溯主体弹道精确布点 — ageT连续递增→位置连续铺满弹道
+                            // (相邻间距=vel/66≈11单位×0.474=5.2px << quad 8.5-24px → 重叠光带)
+                            float ageT = max(time - tickT / 88.0, 0.0);
+                            vec3 trailPos = pos - vel * ageT * 0.88
+                                          + backT * size * (0.45 + rT2 * 0.25);
+                            // size禁乘screenScale — vs渲染端统一乘一次(双重缩放详见R5c)
+                            // 26-58px物理单位→FBO512下12-27px quad, 橙环带充分重叠
+                            mt.posSize = vec4(trailPos, (26.0 + rT2 * 32.0));
+                            // 速度贴弹道(×0.22) + 微散布 → 光带自然宽度
+                            mt.velLife = vec4(vel * 0.22 + vec3((rT - 0.5) * 28.0,
+                                              (rT2 - 0.3) * 20.0, 0.0), lifeT);
                             mt.rotation = vec4(0.0, 0.0, lifeT, rT * 1.2);
                             mt.angVel = vec4(0.0);
-                            mt.typeColor = vec4(4.0, 42.0, floor(clamp(dHueT, 0.0, 360.0)) + 0.96, 0.75);
+                            mt.typeColor = vec4(4.0, 165.0, floor(clamp(dHueT, 0.0, 360.0)) + 0.96, 0.95); // tex165炽热火星(R5b): 白热实心亮核, slot51光斑白核太窄不可见
                             mt.extra = vec4(0.9, 0.0, 0.0, 0.0);        // extra.z=0 不占配额
                             particles[ciT] = mt;
                         }
+                    }
+                }
+                // === 火焰包裹层: 大ember常驻本体位置, additive叠出过曝火球 (#1699R5d) ===
+                // 本体mesh贴图再炽热也只是"亮面", 真实火流星的火球感=等离子鞘辉光
+                // 包裹本体+外扩光晕 — 60Hz大尺寸ember跟随主体, 火焰呼吸脉动
+                // (backT/dHueT局部重声明: 上块变量已出作用域)
+                float phW = fract(time * 60.0 + float(idx) * 0.311);
+                if(phW < 60.0 * dt){
+                    uint ciW;
+                    if(fwAllocChild(ciW)){
+                        Particle mw;
+                        float rW = fract(sin((float(idx) + floor(time * 60.0)) * 53.77) * 269.5);
+                        vec3 backW = -vel / max(spdT, 1.0);
+                        float hueW = p.typeColor.z;
+                        float dHueW = (hueW < 0.0) ? 22.0 : hueW;
+                        // 位置=本体中心微后偏(辉光略拖尾), 尺寸=本体×1.05-1.30(包裹轮廓)
+                        mw.posSize = vec4(pos + backW * size * 0.10,
+                                          size * (1.05 + rW * 0.25));
+                        mw.velLife = vec4(vel * 0.92, 0.14 + rW * 0.08);
+                        mw.rotation = vec4(0.0);
+                        mw.angVel = vec4(0.0);
+                        mw.typeColor = vec4(4.0, 165.0, floor(clamp(dHueW, 0.0, 360.0)) + 0.96, 0.55);
+                        mw.extra = vec4(0.9, 0.0, 0.0, 0.0);
+                        particles[ciW] = mw;
                     }
                 }
             }
@@ -1193,7 +1229,11 @@ void main(){
                 // 间距按鱼体尺寸下限 (旧固定30px<体长→鱼体互相穿插)
                 float trF8 = time*0.075 + flockSeed*0.37;
                 float back8 = cos(trF8);                     // >0前进 <0折返
-                float hdg8 = (back8>=0.0)?0.0:3.14159;       // 航向角(x±)
+                // #1699R5(vision): 旧hdg硬切0↔π → 折返瞬间lat/fwd轴镜像翻转, 40成员
+                // 目标互换过中线挤团互穿("左下角杂乱一团") → 航向随cos符号连续旋转
+                // (smoothstep窗口±0.18), 鱼群整体弧线调头, 槽位场连续无跳变
+                float turn8 = smoothstep(-0.18, 0.18, back8);
+                float hdg8 = mix(3.14159, 0.0, turn8);
                 vec3 fwd8 = vec3(cos(hdg8), 0.0, sin(hdg8));
                 vec3 lat8 = vec3(-sin(hdg8), 0.0, cos(hdg8));
                 anchorF = vec3(boundsCnF.x + sin(trF8)*(boundsExtF.x)*0.92,
@@ -1727,7 +1767,7 @@ void main(){
             // === 陨石落地爆炸: 自身即死 + 径向熔岩火星飞溅 (fwAllocChild不占配额) ===
             float hueIn = p.typeColor.z;
             float dHueG = (hueIn < 0.0) ? 22.0 : hueIn;      // 随机模型哨兵→默认熔岩橙红h≈22
-            float gndScatter = screenScale;
+            // #1699R5c: 删gndScatter(screenScale) — spawn端size/速度禁重复缩放(vs端统一缩放)
             int nEx = 12 + int(fract(sin(float(idx)*12.9898 + time*3.71)*43758.5453)*6.0);
             nEx = min(nEx, 16);
             for(int m=0;m<17;m++){
@@ -1739,20 +1779,22 @@ void main(){
                 float rcG = fract(sin((float(idx)+float(m)*41.19)*543.21 )*876.543);
                 float angG = raG*6.2831853;
                 float elG = mix(0.30, 1.15, rbG);
-                float spdG = (80.0 + rcG*250.0) * gndScatter;
+                float spdG = (80.0 + rcG*250.0);
                 float lifeG = 0.32 + rbG*0.62;
                 Particle mg;
+                // #1699R5c: 9-31px物理单位(vs端×screenScale→FBO512下4-15px quad)
                 mg.posSize = vec4(pos.x + cos(angG)*size*0.3,
                                   pos.y + size*0.35,
                                   pos.z + sin(angG)*size*0.3,
-                                  (4.0 + rcG*8.0)*gndScatter);
+                                  (9.0 + rcG*22.0));
                 mg.velLife = vec4(cos(angG)*cos(elG)*spdG,
                                   sin(elG)*spdG,
                                   sin(angG)*cos(elG)*spdG*0.55,
                                   lifeG);
                 mg.rotation = vec4(0.0, 0.0, lifeG, raG*1.2);
                 mg.angVel   = vec4(0.0, seed + raG*100.0, 0.0, 0.0);
-                mg.typeColor = vec4(4.0, 42.0, floor(clamp(dHueG,0.0,360.0)) + 0.96, 0.62); // type4 Spark tex42星尘光点(与昆虫星尘同模板)
+                // #1699R5: tex42星尘钳制→改tex51(sv9光斑) 溅射火星可见 (同拖尾修法)
+                mg.typeColor = vec4(4.0, 165.0, floor(clamp(dHueG,0.0,360.0)) + 0.96, 0.9);  // tex165炽热火星(R5b): 白热实心亮核+橙红环
                 mg.extra = vec4(0.95, 0.0, 0.0, 0.0);           // extra.z=0 不占发射器配额
                 particles[ciG] = mg;
             }

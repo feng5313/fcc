@@ -988,6 +988,11 @@ void main(){
                 // 星尘粒子: 颜色完全=昆虫自定义色, 不冲白不掺白 (风主指示)
                 col = tintCol();
                 col *= (0.85 + vBlink * 0.15);
+            } else if(vTexIdx == 165){
+                // #1699R5c 炽热火星: 纹理自带三段色温(白热核255,235,170→橙红环255,115,40
+                // →暗红边200,55,18), 直接用贴图色。原vGlow路径coreWhite冲白0.30+
+                // vGlow×0.30提亮把颜色推成淡黄白(B>90)→additive后橙环隐形(诊断: orange=1)
+                col = tc.rgb * (0.88 + vBlink * 0.12);
             } else {
                 // 降低冲白保持自定义颜色 (Spark纹理alpha高, 默认0.55冲白会把颜色冲成白色)
                 float coreWhite = clamp(tc.a * 0.30, 0.0, 0.30);
