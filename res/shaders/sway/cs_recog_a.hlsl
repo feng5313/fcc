@@ -147,8 +147,8 @@ void csSeedCompact(uint3 id : SV_DispatchThreadID) {
     uint v = uCell.Load(cell.y * 64u + cell.x);
     if ((v & 1048575u) != (c.y * 1024u + c.x)) return;      // 非格冠军
     uint sc = c.z;
-    [loop] for (int dy = -2; dy <= 2; dy++)                 // 5×5 格 NMS
-        [loop] for (int dx = -2; dx <= 2; dx++) {           // (≈最小树冠直径)
+    [loop] for (int dy = -1; dy <= 1; dy++)                 // 3×3 格 NMS
+        [loop] for (int dx = -1; dx <= 1; dx++) {           // (48px@原图)
             int2 q = (int2)cell + int2(dx, dy);
             if (any(q < 0) || any(q >= 64)) continue;
             if ((uCell.Load((uint)q.y * 64u + (uint)q.x) >> 20) > sc) return;

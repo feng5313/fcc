@@ -208,9 +208,8 @@ constexpr int kMaxEntities = 1024;   // 512/槽 ×2
 
 void runLineDetection() {
     double t0 = platformGetTime();
-    s_detect.lines.clear();
-    s_detect.curves.clear();
-    s_detect.valid = false;
+    // 不预清旧数据: 识别失败(显存压力/设备忙)时保留旧曲线 → 叠加显示不闪烁
+    // (成功后整体替换). s_entities 由上传函数整体替换.
     s_entities.clear();
 
     // 像素缓存: 当前图 RGBA (可能与解码线程并发 → 加锁拷贝引用)
@@ -699,8 +698,24 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
         return ImVec2(centerX + rc * lx - rs * ly, centerY + rs * lx + rc * ly);
     };
     const float lw = (std::max)(1.5f, dispW / 1600.0f);
+    // 顶点预算: ImGui 单 DrawCmd 65535 顶点, 越界触发命令分裂→图元丢失
+    //   (闪烁根因 #1706 已证). 曲线抽稀+总量限流, 总顶点 ≤ ~5000.
+    constexpr int kMaxCurvesDraw = 96;
+    constexpr int kMaxPtsPerCurve = 96;
+    constexpr int kVertexBudget = 5000;
+    int vertexUsed = 0;
     static std::vector<ImVec2> s_pts, s_a, s_b;   // 复用缓冲 (单渲染线程)
+    int drawn = 0;
     for (const auto& C : s_detect.curves) {
+        if (drawn >= kMaxCurvesDraw || vertexUsed >= kVertexBudget) break;
+        const size_t nRaw = C.u.size();
+        if (nRaw < 2) continue;
+        // 步长抽稀: 每曲线 ≤ kMaxPtsPerCurve 点
+        int step = (int)((nRaw + kMaxPtsPerCurve - 1) / kMaxPtsPerCurve);
+        s_pts.clear();
+        for (size_t k = 0; k < nRaw; k += step)
+            s_pts.push_back(toScreen(C.u[k], C.v[k]));
+        if (s_pts.size() < 2) continue;
         ImU32 col;
         switch (C.kind) {
         case swayrecog::CK_Crown:
@@ -712,24 +727,24 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
         default:
             col = IM_COL32(120, 255, 120, 200); break;       // 浅绿 草叶
         }
-        const size_t n = C.u.size();
-        if (n < 2) continue;
-        s_pts.clear();
-        s_pts.reserve(n);
-        for (size_t k = 0; k < n; k++)
-            s_pts.push_back(toScreen(C.u[k], C.v[k]));
-        dl->AddPolyline(s_pts.data(), (int)n, col,
+        dl->AddPolyline(s_pts.data(), (int)s_pts.size(), col,
                         C.closed ? ImDrawFlags_Closed : 0, lw);
+        vertexUsed += (int)s_pts.size() * 2;
+        drawn++;
         // 带宽度曲线: 半宽>0 时画两条法向偏移轮廓 (细线, 表现带宽物理)
-        if (!C.closed && C.halfW[n / 2] > 0.0005f) {
+        if (!C.closed && C.halfW[nRaw / 2] > 0.0005f &&
+            vertexUsed < kVertexBudget) {
             s_a.clear();
             s_b.clear();
-            for (size_t k = 0; k < n; k++) {
-                size_t k0 = k ? k - 1 : 0, k1 = k + 1 < n ? k + 1 : n - 1;
-                float tx = C.u[k1] - C.u[k0], ty = C.v[k1] - C.v[k0];
+            for (size_t k = 0; k < s_pts.size(); k++) {
+                size_t k0 = k ? k - 1 : 0;
+                size_t k1 = k + 1 < s_pts.size() ? k + 1 : s_pts.size() - 1;
+                size_t j0 = k0 * step, j1 = k1 * step;
+                if (j1 >= nRaw) j1 = nRaw - 1;
+                float tx = C.u[j1] - C.u[j0], ty = C.v[j1] - C.v[j0];
                 float tl = sqrtf(tx * tx + ty * ty);
                 if (tl < 1e-6f) continue;
-                float hw = C.halfW[k];
+                float hw = C.halfW[j0];
                 float ox = -ty / tl * hw * dispW, oy = tx / tl * hw * dispH;
                 const ImVec2& p = s_pts[k];
                 s_a.push_back(ImVec2(p.x + rc * ox - rs * oy,
@@ -738,12 +753,16 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
                                      p.y - rs * ox - rc * oy));
             }
             ImU32 colDim = (col & 0x00FFFFFFu) | 0x90000000u;
-            if (s_a.size() >= 2)
+            if (s_a.size() >= 2) {
                 dl->AddPolyline(s_a.data(), (int)s_a.size(), colDim, 0,
                                 lw * 0.6f);
-            if (s_b.size() >= 2)
+                vertexUsed += (int)s_a.size() * 2;
+            }
+            if (s_b.size() >= 2 && vertexUsed < kVertexBudget) {
                 dl->AddPolyline(s_b.data(), (int)s_b.size(), colDim, 0,
                                 lw * 0.6f);
+                vertexUsed += (int)s_b.size() * 2;
+            }
         }
     }
 }
