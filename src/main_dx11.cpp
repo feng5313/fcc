@@ -1192,7 +1192,7 @@ int main(int argc, char **argv) {
     int nSway = dx11sway::precompileShaders();
     int nOrn = dx11orn::precompileShaders();
     double ms = (platformGetTime() - t0) * 1000.0;
-    const int expect = 7 + 6 + 4 + 2 + 2; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4) + sway(2) + ornament(2)
+    const int expect = 7 + 6 + 4 + 24 + 2; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4) + sway(24: vs+ps+22CS #1694v10) + ornament(2)
     int got = nRender + nSoft + nRipple + nSway + nOrn;
     cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d  (total %d/%d, %.0f ms)\n",
              nRender, nSoft, nRipple, nSway, nOrn, got, expect, ms);
@@ -1939,6 +1939,9 @@ int main(int argc, char **argv) {
   ap.add_argument("--curve-bool-selftest")
       .flag()
       .help("线框合并/去重布尔运算自测（并集/差集/类型过滤/覆盖删除/分裂，#1702）");
+  ap.add_argument("--sway-recog-selftest")
+      .flag()
+      .help("树林/草地GPU Compute Shader识别自测（物理数据曲线数值校验+trees-grasses.png，#1694）");
   ap.add_argument("--edit-fcp-test")
       .flag()
       .help("编辑器fcp动画模式端到端自测（加载/动画模式/预览/保存往返）");
@@ -2069,6 +2072,12 @@ int main(int argc, char **argv) {
   // ---- 线框合并/去重布尔运算自测 (#1702): 并集/差集精确性验证 ----
   if (ap.is_used("--curve-bool-selftest")) {
     int fails = curveBoolSelftestMain(pathToUtf8(fs::current_path()));
+    fccForceExitNow(fails == 0 ? 0 : 1);
+  }
+
+  // ---- #1694 v10 GPU识别自测: headless D3D11 全管线 + 曲线数值校验 ----
+  if (ap.is_used("--sway-recog-selftest")) {
+    int fails = swayRecogGpuSelftestMain(pathToUtf8(fs::current_path()));
     fccForceExitNow(fails == 0 ? 0 : 1);
   }
 

@@ -33,3 +33,8 @@ int contourFitSelftestMain(const std::string& workDir);
 // 线框合并/去重布尔运算自测 (#1702): 并集/差集/类型过滤/覆盖删除/分裂
 // 返回失败数 (0=全通过)
 int curveBoolSelftestMain(const std::string& workDir);
+
+// #1694 v10 树林/草地 GPU Compute Shader 识别自测: headless D3D11 跑
+// cs_recog_a/b 全管线, 物理数据曲线数值校验 + trees-grasses.png 叠加导出
+// 返回失败数 (0=全通过)
+int swayRecogGpuSelftestMain(const std::string& workDir);
