@@ -189,6 +189,14 @@ struct PhysicsParams {
   void snapshotFromConfig(const struct FccConfig &cfg);
   /// 应用到 FccConfig
   void applyToConfig(struct FccConfig &cfg) const;
+  /// 仅应用物理+微风字段（不含声浪）到 FccConfig
+  void applyPhysicsToConfig(struct FccConfig &cfg) const;
+  /// 仅应用声浪字段到 FccConfig
+  void applyAirwaveToConfig(struct FccConfig &cfg) const;
+  /// 用 src 的物理+微风字段覆盖本对象；本对象的声浪覆盖(airwaveActive及各
+  /// 声浪字段)保持不变。用于"打开/重置物理参数窗口"时不破坏声浪面板的
+  /// per-image 独立数据。无覆盖时 idleMult 取运行时自动值(由调用方设置)。
+  void adoptPhysicsFrom(const PhysicsParams &src);
   /// 序列化为 nlohmann::json 对象字符串
   std::string toJsonString() const;
   /// 从 JSON 对象解析
@@ -198,6 +206,17 @@ struct PhysicsParams {
 /// 获取全局物理参数默认值 (从首次启动时的g_config快照)
 /// 用于"清除本图参数"/"重置为全局默认"时恢复g_config
 const PhysicsParams &getGlobalPhysicsDefaults();
+
+/// 获取系统物理参数可变引用 (设置窗口物理tab直接绑定编辑)。
+/// 系统物理参数是独立数据本体，持久化到 安装目录/fcc.json；
+/// 与全图物理参数(imagePhysics)完全独立，仅在使用时经 applySystemPhysicsToRuntime
+/// 投影到 g_config 运行时值。
+PhysicsParams &systemPhysics();
+
+/// 将系统物理参数应用到 g_config 运行时值（仅物理+微风字段，不动声浪字段）。
+/// 若当前图片有 per-image 物理覆盖(active)，则不覆盖运行时值（全图参数优先）。
+/// 用户在设置窗口修改系统物理参数后调用。
+void applySystemPhysicsToRuntime();
 
 /// 更新全局物理参数默认值 (当用户在设置面板修改全局参数时调用)
 /// 仅当当前图片无专有物理参数时才更新，避免覆盖

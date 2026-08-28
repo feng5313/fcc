@@ -183,6 +183,21 @@ const PhysicsParams &getGlobalPhysicsDefaults() {
   return s_physicsDefaults;
 }
 
+PhysicsParams &systemPhysics() {
+  ensurePhysicsDefaults();
+  return s_physicsDefaults;
+}
+
+void applySystemPhysicsToRuntime() {
+  ensurePhysicsDefaults();
+  // 当前图片有 per-image 物理覆盖 → 全图参数优先, 不覆盖运行时值
+  auto pit = g_overlay.imagePhysics.find(g_overlay.currentImage);
+  if (pit != g_overlay.imagePhysics.end() && pit->second.active)
+    return;
+  // 仅应用物理+微风字段, 不动声浪字段(声浪字段可能承载本图覆盖/自动idleMult)
+  s_physicsDefaults.applyPhysicsToConfig(g_config);
+}
+
 void updateGlobalPhysicsDefaults() {
   ensurePhysicsDefaults();
   // 仅当当前图片无专有物理参数且无声浪参数覆盖时，g_config才代表全局值
@@ -257,7 +272,7 @@ void PhysicsParams::snapshotFromConfig(const FccConfig &cfg) {
   windFrequency = cfg.windFrequency;
 }
 
-void PhysicsParams::applyToConfig(FccConfig &cfg) const {
+void PhysicsParams::applyPhysicsToConfig(FccConfig &cfg) const {
   cfg.sbScale = sbScale;
   cfg.sbMass = sbMass;
   cfg.sbDamping = sbDamping;
@@ -280,6 +295,18 @@ void PhysicsParams::applyToConfig(FccConfig &cfg) const {
   cfg.sbClothDragInfluence = sbClothDragInfluence;
   cfg.sbClothInitialImpulse = sbClothInitialImpulse;
   cfg.sbClothMaxStretch = sbClothMaxStretch;
+  // 微风
+  cfg.windIntervalMin = windIntervalMin;
+  cfg.windIntervalMax = windIntervalMax;
+  cfg.windForceMin = windForceMin;
+  cfg.windForceMax = windForceMax;
+  cfg.windDuration = windDuration;
+  cfg.windDirection = windDirection;
+  cfg.windWavelength = windWavelength;
+  cfg.windFrequency = windFrequency;
+}
+
+void PhysicsParams::applyAirwaveToConfig(FccConfig &cfg) const {
   // 声浪
   cfg.airwaveVolume = airwaveVolume;
   cfg.airwaveDuration = airwaveDuration;
@@ -291,15 +318,34 @@ void PhysicsParams::applyToConfig(FccConfig &cfg) const {
   cfg.airwaveDirection = airwaveDirection;
   cfg.airwaveAeroDirection = airwaveAeroDirection;
   cfg.airwaveSoundField = airwaveSoundField;
-  // 微风
-  cfg.windIntervalMin = windIntervalMin;
-  cfg.windIntervalMax = windIntervalMax;
-  cfg.windForceMin = windForceMin;
-  cfg.windForceMax = windForceMax;
-  cfg.windDuration = windDuration;
-  cfg.windDirection = windDirection;
-  cfg.windWavelength = windWavelength;
-  cfg.windFrequency = windFrequency;
+}
+
+void PhysicsParams::applyToConfig(FccConfig &cfg) const {
+  applyPhysicsToConfig(cfg);
+  applyAirwaveToConfig(cfg);
+}
+
+void PhysicsParams::adoptPhysicsFrom(const PhysicsParams &src) {
+  bool awActive = airwaveActive;
+  float awVolume = airwaveVolume, awDuration = airwaveDuration,
+        awWavelength = airwaveWavelength, awFrequency = airwaveFrequency,
+        awBeatMult = airwaveBeatMult, awBassMult = airwaveBassMult,
+        awIdleMult = airwaveIdleMult, awDirection = airwaveDirection,
+        awAeroDirection = airwaveAeroDirection;
+  bool awSoundField = airwaveSoundField;
+  // 物理+微风字段从 src 拷贝（声浪字段先暂存, 结束前恢复）
+  *this = src;
+  airwaveActive = awActive;
+  airwaveVolume = awVolume;
+  airwaveDuration = awDuration;
+  airwaveWavelength = awWavelength;
+  airwaveFrequency = awFrequency;
+  airwaveBeatMult = awBeatMult;
+  airwaveBassMult = awBassMult;
+  airwaveIdleMult = awIdleMult;
+  airwaveDirection = awDirection;
+  airwaveAeroDirection = awAeroDirection;
+  airwaveSoundField = awSoundField;
 }
 
 std::string PhysicsParams::toJsonString() const {
@@ -460,18 +506,10 @@ void OverlayState::setCurrentImage(const std::string &path) {
       // 物理参数 + 声浪参数都从per-image覆盖
       pit->second.applyToConfig(g_config);
     } else if (pit != imagePhysics.end() && pit->second.airwaveActive) {
-      // 无物理覆盖但有声浪覆盖: 先恢复全局物理默认值, 再覆盖声浪参数
-      s_physicsDefaults.applyToConfig(g_config);
-      // 只覆盖声浪参数
-      g_config.airwaveVolume = pit->second.airwaveVolume;
-      g_config.airwaveDuration = pit->second.airwaveDuration;
-      g_config.airwaveWavelength = pit->second.airwaveWavelength;
-      g_config.airwaveFrequency = pit->second.airwaveFrequency;
-      g_config.airwaveBeatMult = pit->second.airwaveBeatMult;
-      g_config.airwaveBassMult = pit->second.airwaveBassMult;
-      g_config.airwaveIdleMult = pit->second.airwaveIdleMult;
-      g_config.airwaveDirection = pit->second.airwaveDirection;
-      g_config.airwaveAeroDirection = pit->second.airwaveAeroDirection;
+      // 无物理覆盖但有声浪覆盖: 恢复全局物理默认值(仅物理+微风字段),
+      // 声浪参数全部从per-image覆盖(含airwaveSoundField, 原手写遗漏)
+      s_physicsDefaults.applyPhysicsToConfig(g_config);
+      pit->second.applyAirwaveToConfig(g_config);
     } else {
       s_physicsDefaults.applyToConfig(g_config);
     }
