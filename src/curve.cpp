@@ -1,4 +1,5 @@
 #include "curve.h"
+#include "clipper2/clipper.h" // #1702: 多边形布尔运算(线框合并/去重)
 #include "config.h"
 #include "file_write_guard.h"
 #include "image_list.h" // #7965: ImageList::isMusicFile (音乐模式判定, 独立于g_viewer.isMusic时序)
@@ -17,6 +18,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <unordered_set> // #1702: 顶点溯源采样点集合
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -3038,6 +3040,385 @@ bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,
     }
   }
   return found;
+}
+
+// ============================================================================
+// #1702: 线框合并/去重 — Clipper2 多边形布尔运算(精确匹配范围)
+//
+// 合并(union):  同类型(objectKind+inverted)重叠线框 → 单条曲线
+// 去重(difference): 其余线框裁掉与被点线框的重叠部分(被点线框自身不变)
+// 流程: 曲线--Catmull-Rom采样(24段/弧,与渲染同源)-->闭合多边形
+//       --Clipper布尔-->结果外轮廓--RDP闭合简化+直边细分-->锚点环重建
+// ============================================================================
+
+namespace {
+
+// 归一化[0,1]坐标 → Clipper整数域缩放(2^20≈1.05e6): 分辨率~9.5e-7,
+// 4K图(3840px)上≈3.7e-3px, 远超像素级精度要求
+constexpr int64_t kBoolScale = int64_t(1) << 20;
+// 归一化²域重叠面积阈值: 1e-8 ≈ 1000px图上0.01px² — 共享边/角点相触不误判
+constexpr double kOverlapEpsNorm2 = 1e-8;
+
+using ClipPath = Clipper2Lib::Path64;
+using ClipPaths = Clipper2Lib::Paths64;
+
+// 曲线→闭合采样多边形(Clipper整数域); 与渲染同源(24段/弧Catmull-Rom, 矩形直线边)
+ClipPath curveToClipPath(const BezierCurve &c) {
+  ClipPath out;
+  std::vector<ImVec2> pts = sampleClosedCurve(c.anchors, 24, c.isRect);
+  if ((int)pts.size() >= 3) {
+    out.reserve(pts.size());
+    for (const auto &p : pts)
+      out.push_back({(int64_t)std::llround((double)p.x * kBoolScale),
+                     (int64_t)std::llround((double)p.y * kBoolScale)});
+  }
+  return out;
+}
+
+// a∩b 重叠面积(归一化², 非负)
+double intersectAreaNorm(const ClipPath &a, const ClipPath &b) {
+  ClipPaths inter = Clipper2Lib::Intersect(ClipPaths{a}, ClipPaths{b},
+                                           Clipper2Lib::FillRule::NonZero);
+  double area = 0;
+  for (const auto &p : inter)
+    area += Clipper2Lib::Area(p);
+  return std::fabs(area) / ((double)kBoolScale * kBoolScale);
+}
+
+// 判定Clipper路径是否落在轴对齐矩形边界上(4顶点或带共线冗余点),
+// 是则输出矩形4角(与输入同方向环绕) — union常保留共线顶点, 不能只看size==4
+bool axisAlignedRectFromPath(const ClipPath &path, ClipPath &out4) {
+  if (path.size() < 4)
+    return false;
+  int64_t minX = INT64_MAX, maxX = INT64_MIN;
+  int64_t minY = INT64_MAX, maxY = INT64_MIN;
+  for (const auto &pt : path) {
+    minX = std::min(minX, pt.x);
+    maxX = std::max(maxX, pt.x);
+    minY = std::min(minY, pt.y);
+    maxY = std::max(maxY, pt.y);
+  }
+  // 所有点必须位于4条边界边之一上
+  for (const auto &pt : path) {
+    if (pt.x != minX && pt.x != maxX && pt.y != minY && pt.y != maxY)
+      return false;
+  }
+  out4 = {{minX, minY}, {maxX, minY}, {maxX, maxY}, {minX, maxY}};
+  return true;
+}
+
+// ============================================================================
+// 顶点溯源(Vertex Trace) — #1702b 非重叠区域控制点保持原样:
+// 布尔结果轮廓 = 输入轮廓子集 + 新交点。结果顶点逐一溯源:
+//   命中原锚点 → 保留精确原坐标(非重叠区域控制点原样)
+//   命中普通采样点(Catmull-Rom细分点) → 删除(锚点由原锚点+Catmull-Rom重现)
+//   其余 → 新交点 → 保留(重叠边界)
+// 由此结果锚点数 ≈ 保留的原锚点数 + 交点数, 不再全轮廓重建爆炸
+// ============================================================================
+
+// 整数域坐标 → 哈希key(坐标非负, [0,2^20])
+inline int64_t traceKey(int64_t x, int64_t y) { return (x << 32) | y; }
+inline int64_t traceKey(const Clipper2Lib::Point64 &p) {
+  return traceKey(p.x, p.y);
+}
+
+struct VertexTrace {
+  std::unordered_map<int64_t, ImVec2> anchors; // 原锚点 → 精确原坐标
+  std::unordered_set<int64_t> samples;         // 普通采样点(非锚点, 删除)
+};
+
+// 采样并登记一条曲线的锚点/采样点
+void traceAddCurve(VertexTrace &t, const BezierCurve &c) {
+  std::vector<ImVec2> pts = sampleClosedCurve(c.anchors, 24, c.isRect);
+  if ((int)pts.size() < 3)
+    return;
+  for (const auto &a : c.anchors) {
+    int64_t k = traceKey((int64_t)std::llround((double)a.x * kBoolScale),
+                         (int64_t)std::llround((double)a.y * kBoolScale));
+    t.anchors[k] = a;
+  }
+  for (const auto &p : pts) {
+    int64_t k = traceKey((int64_t)std::llround((double)p.x * kBoolScale),
+                         (int64_t)std::llround((double)p.y * kBoolScale));
+    if (!t.anchors.count(k))
+      t.samples.insert(k);
+  }
+}
+
+// 溯源结果顶点 → 锚点环:
+//   原锚点: 精确原坐标 | 普通采样点: 删除(Catmull-Rom由原锚点重现) | 其余: 交点
+std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
+                                     const VertexTrace &t) {
+  std::vector<ImVec2> out;
+  out.reserve(path.size());
+  for (const auto &v : path) {
+    int64_t k = traceKey(v);
+    auto it = t.anchors.find(k);
+    if (it != t.anchors.end()) {
+      out.push_back(it->second); // 原锚点: 精确原坐标
+      continue;
+    }
+    if (t.samples.count(k))
+      continue; // 普通采样点: 由原锚点+Catmull-Rom重现, 删除
+    out.push_back({(float)((double)v.x / kBoolScale),
+                   (float)((double)v.y / kBoolScale)}); // 新交点
+  }
+  // Clipper闭合输出首尾可能重复 → 去重
+  while (out.size() > 1) {
+    float dx = out.front().x - out.back().x;
+    float dy = out.front().y - out.back().y;
+    if (dx * dx + dy * dy < 1e-12f)
+      out.pop_back();
+    else
+      break;
+  }
+  return out;
+}
+
+// 拐角保护: Catmull-Rom切线=相邻锚点跨度的一半 → 轮廓拐角处切线跨角取
+// 向, 直角被削圆/长边被对角远锚点拉偏过冲(实测0.5边中段外凸0.03)。
+// 对转向角>30°的顶点两侧沿边各插δ保护点, 使拐角两侧切线对齐边方向:
+// 直边精确保持直线、拐角锐利、平滑弯曲线条(夹角小)完全不受影响 —
+// 非重叠区域原锚点全部原样保留, 仅拐角处新增辅助锚点。
+std::vector<ImVec2> cornerGuardLoop(const std::vector<ImVec2> &loop) {
+  constexpr float kGuard = 0.006f;   // 保护点距拐角(归一化, 1000px图6px)
+  constexpr float kCosTurn = 0.866f; // cos30°: 转向角阈值
+  int n = (int)loop.size();
+  std::vector<ImVec2> out;
+  out.reserve(loop.size() * 3);
+  auto sub = [](const ImVec2 &a, const ImVec2 &b, float len) {
+    return ImVec2((b.x - a.x) / len, (b.y - a.y) / len);
+  };
+  for (int i = 0; i < n; i++) {
+    const ImVec2 &prev = loop[(i + n - 1) % n];
+    const ImVec2 &cur = loop[i];
+    const ImVec2 &next = loop[(i + 1) % n];
+    float lenIn = std::sqrt((cur.x - prev.x) * (cur.x - prev.x) +
+                            (cur.y - prev.y) * (cur.y - prev.y));
+    float lenOut = std::sqrt((next.x - cur.x) * (next.x - cur.x) +
+                             (next.y - cur.y) * (next.y - cur.y));
+    out.push_back(cur);
+    if (lenIn < 1e-9f || lenOut < 1e-9f)
+      continue;
+    ImVec2 din = sub(prev, cur, lenIn);
+    ImVec2 dout = sub(cur, next, lenOut);
+    if (din.x * dout.x + din.y * dout.y >= kCosTurn)
+      continue; // 平滑过渡(夹角≤30°): 原样
+    // 拐角: 两侧沿边各插保护点(边太短则跳过该侧)
+    if (lenIn > kGuard * 4)
+      out.push_back({cur.x - din.x * kGuard, cur.y - din.y * kGuard});
+    if (lenOut > kGuard * 4)
+      out.push_back({cur.x + dout.x * kGuard, cur.y + dout.y * kGuard});
+  }
+  return out;
+}
+
+// 单条布尔结果轮廓 → BezierCurve(trace锚点保序重建): 轴对齐矩形特判
+// (isRect=4角直线边, 不过Catmull-Rom) + 溯源锚点环 + 拐角保护;
+// 退化(<3锚点)返回false
+bool clipPathToCurve(const ClipPath &poly, const BezierCurve &attrs,
+                     const VertexTrace &trace, BezierCurve &out) {
+  BezierCurve c = attrs; // 继承inverted/physics/objectKind
+  ClipPath rect4;
+  if (axisAlignedRectFromPath(poly, rect4)) {
+    c.anchors.clear();
+    for (const auto &pt : rect4)
+      c.anchors.push_back({(float)((double)pt.x / kBoolScale),
+                           (float)((double)pt.y / kBoolScale)});
+    c.isRect = true;
+  } else {
+    std::vector<ImVec2> loop = tracedAnchorLoop(poly, trace);
+    if (loop.size() < 3)
+      return false;
+    c.anchors = cornerGuardLoop(loop);
+    c.isRect = false;
+  }
+  if (c.anchors.size() < 3)
+    return false;
+  out = std::move(c);
+  return true;
+}
+
+// 递归收集PolyTree全部非洞外轮廓(每个连通分量一条):
+// 根→外轮廓(L1)→洞(L2)→洞中之岛(L3,仍非洞); 洞=base嵌入区域,
+// 单曲线无法表达环 — 取外轮廓, mask语义无损(洞区域=base已覆盖)
+void collectOutlines(const Clipper2Lib::PolyPath64 &node,
+                     std::vector<const Clipper2Lib::PolyPath64 *> &out) {
+  for (size_t i = 0; i < node.Count(); i++) {
+    const Clipper2Lib::PolyPath64 *child = node.Child(i);
+    if (!child->IsHole())
+      out.push_back(child);
+    collectOutlines(*child, out);
+  }
+}
+
+} // namespace
+
+int curveMergeOverlapping(std::vector<BezierCurve> &curves, int idx) {
+  if (idx < 0 || idx >= (int)curves.size())
+    return -1;
+  if (curves[idx].anchors.size() < 3)
+    return -1;
+  const BezierCurve base = curves[idx]; // 值拷贝: 属性基准
+  const ClipPath basePath = curveToClipPath(base);
+  if (basePath.size() < 3)
+    return -1;
+
+  // 1. 同类型(objectKind+inverted)候选
+  const int n = (int)curves.size();
+  std::vector<int> candIdx;
+  std::vector<ClipPath> candPath;
+  for (int j = 0; j < n; j++) {
+    if (j == idx)
+      continue;
+    const BezierCurve &c = curves[j];
+    if (c.anchors.size() < 3)
+      continue;
+    if (c.objectKind != base.objectKind || c.inverted != base.inverted)
+      continue;
+    ClipPath cp = curveToClipPath(c);
+    if (cp.size() < 3)
+      continue;
+    candIdx.push_back(j);
+    candPath.push_back(std::move(cp));
+  }
+
+  // 2. 传递闭包(BFS): 与base连通(直接或经其他组员传递重叠)的同类型线框全组
+  //    — 保证不论从组内哪个控制点触发, 合并结果一致(对称性)
+  std::vector<int> group{idx};
+  std::vector<ClipPath> groupPath{basePath};
+  std::vector<char> inGroup(n, 0);
+  inGroup[idx] = 1;
+  for (size_t gi = 0; gi < group.size(); gi++) {
+    for (size_t ci = 0; ci < candIdx.size(); ci++) {
+      int j = candIdx[ci];
+      if (inGroup[j])
+        continue;
+      if (intersectAreaNorm(groupPath[gi], candPath[ci]) > kOverlapEpsNorm2) {
+        inGroup[j] = 1;
+        group.push_back(j);
+        groupPath.push_back(candPath[ci]);
+      }
+    }
+  }
+  if (group.size() == 1)
+    return 0; // 无同类型重叠
+  // 即将修改 → 撤销快照(编辑器模式为no-op, 由editorNotify统一历史管理)
+  g_overlay.pushUndo();
+
+  // 3. 并集(union): 全组 → PolyTree; 组连通⇒并集连通, 环形交叉产生的洞
+  //    由单曲线表达不了 — 取最大外轮廓
+  Clipper2Lib::PolyTree64 solution;
+  Clipper2Lib::BooleanOp(Clipper2Lib::ClipType::Union,
+                         Clipper2Lib::FillRule::NonZero, groupPath, ClipPaths(),
+                         solution);
+  const Clipper2Lib::PolyPath64 *best = nullptr;
+  double bestArea = 0;
+  for (size_t i = 0; i < solution.Count(); i++) {
+    const Clipper2Lib::PolyPath64 *child = solution.Child(i);
+    double a = std::fabs(Clipper2Lib::Area(child->Polygon()));
+    if (a > bestArea) {
+      bestArea = a;
+      best = child;
+    }
+  }
+  if (!best)
+    return 0;
+
+  // 4. 锚点保序重建: trace=组内全部线框(结果轮廓顶点溯源回原锚点)
+  VertexTrace trace;
+  for (size_t gi = 0; gi < group.size(); gi++)
+    traceAddCurve(trace, curves[group[gi]]);
+  BezierCurve merged;
+  if (!clipPathToCurve(best->Polygon(), base, trace, merged))
+    return 0;
+
+  // 5. 提交: 待删索引降序排列后从大到小删(BFS序非升序, 防删除时索引偏移);
+  //    删除小于idx的成员会使base位置左移 — 计算偏移后原位放合并结果
+  std::vector<int> doomed(group.begin() + 1, group.end());
+  std::sort(doomed.begin(), doomed.end(), std::greater<int>());
+  int shift = 0;
+  for (int j : doomed) {
+    curves.erase(curves.begin() + j);
+    if (j < idx)
+      shift++;
+  }
+  curves[idx - shift] = std::move(merged);
+  return (int)doomed.size();
+}
+
+int curveDedupOverlapping(std::vector<BezierCurve> &curves, int idx) {
+  if (idx < 0 || idx >= (int)curves.size())
+    return -1;
+  if (curves[idx].anchors.size() < 3)
+    return -1;
+  const BezierCurve base = curves[idx]; // 自身不变
+  const ClipPath basePath = curveToClipPath(base);
+  if (basePath.size() < 3)
+    return -1;
+
+  // 预扫描: 存在重叠才做撤销快照(避免无变化时污染撤销栈)
+  bool anyOverlap = false;
+  for (int j = 0; j < (int)curves.size() && !anyOverlap; j++) {
+    if (j == idx || curves[j].anchors.size() < 3)
+      continue;
+    ClipPath cp = curveToClipPath(curves[j]);
+    if (cp.size() >= 3 && intersectAreaNorm(basePath, cp) > kOverlapEpsNorm2)
+      anyOverlap = true;
+  }
+  if (!anyOverlap)
+    return 0;
+  g_overlay.pushUndo(); // 编辑器模式为no-op, 由editorNotify统一历史管理
+
+  int changed = 0;
+  bool deletedWater = false;
+  // 从后往前: 裁剪会使1条→N条(插入)或删除, 倒序保证索引稳定
+  for (int j = (int)curves.size() - 1; j >= 0; j--) {
+    if (j == idx)
+      continue;
+    const BezierCurve c = curves[j];
+    if (c.anchors.size() < 3)
+      continue;
+    const ClipPath cp = curveToClipPath(c);
+    if (cp.size() < 3)
+      continue;
+    if (intersectAreaNorm(basePath, cp) <= kOverlapEpsNorm2)
+      continue;
+
+    // diff = c − base (精确匹配范围); trace=c自身(非重叠区锚点保序)
+    Clipper2Lib::PolyTree64 sol;
+    Clipper2Lib::BooleanOp(Clipper2Lib::ClipType::Difference,
+                           Clipper2Lib::FillRule::NonZero, ClipPaths{cp},
+                           ClipPaths{basePath}, sol);
+    std::vector<const Clipper2Lib::PolyPath64 *> outlines;
+    collectOutlines(sol, outlines);
+
+    VertexTrace trace;
+    traceAddCurve(trace, c);
+    std::vector<BezierCurve> parts;
+    parts.reserve(outlines.size());
+    for (const auto *o : outlines) {
+      BezierCurve nc;
+      if (clipPathToCurve(o->Polygon(), c, trace, nc)) // 继承属性
+        parts.push_back(std::move(nc));
+    }
+    if (parts.empty()) {
+      // 完全被base覆盖 → 删除
+      if (c.objectKind == ObjectKind::Water)
+        deletedWater = true;
+      curves.erase(curves.begin() + j);
+    } else {
+      // 1条→N条(必要时自动添加控制点): 首条原位替换, 其余紧随插入
+      curves[j] = std::move(parts[0]);
+      for (size_t k = 1; k < parts.size(); k++)
+        curves.insert(curves.begin() + j + (int)k, std::move(parts[k]));
+    }
+    changed++;
+  }
+  // 被删的是水面线框且删后已无其余水面 → 清除自动水波粒子(同deleteCurve)
+  if (deletedWater && !hasWaterSurfaceCurves() && particles::g_particleUI)
+    particles::g_particleUI->clearWaterRippleParticles();
+  return changed;
 }
 
 // ============================================================================

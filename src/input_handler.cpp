@@ -1352,10 +1352,10 @@ static void processKeyboard(double curTime) {
           toggleCurvePhysicsParams(g_overlay.hoverCurveIdx);
         }
       } else if (action == "open_image_physics") {
-        // 开关全图物理参数窗口（仅线框编辑模式）
+        // 开关全图物理参数窗口 (#8089: 非线框编辑模式也有效, 与右键菜单一致)
         if (isPhysicsParamsOpen())
           closePhysicsParams();
-        else if (g_overlay.visible)
+        else
           openPhysicsParams();
       } else if (action == "delete_all_curves") {
         // 删除全部线框已移至右键菜单, 禁止按键触发
@@ -1388,6 +1388,50 @@ static void processKeyboard(double curTime) {
                                               g_overlay.hoverAnchorIdx)) {
             v.showToast(_("控制点已添加"));
             v.needsUpdate = true;
+          }
+        }
+      } else if (action == "auto_fit_contour") {
+        // 自动匹配轮廓(悬浮控制点打开参数调节窗口), 默认Shift+A(可自定义)
+        // 仅悬浮在控制点上时有效(#8089)
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          if (openAutoFitContourWindow(g_overlay.hoverCurveIdx) != 1)
+            v.showToast(_("图像像素不可用"));
+        }
+      } else if (action == "merge_overlapping_curves") {
+        // 线框合并(同类型重叠线框并集为单条), 默认H键(可自定义)
+        // 仅悬浮在控制点上时有效(#8089)
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          int merged = curveMergeOverlapping(g_overlay.currentCurves(),
+                                             g_overlay.hoverCurveIdx);
+          if (merged > 0) {
+            g_overlay.save(g_overlay.currentImage);
+            g_overlay.resetInteraction();
+            if (editor::isEditorActive())
+              editor::editorNotifyCurveModifiedForHistory();
+            v.showToast(_("线框已合并"));
+            v.needsUpdate = true;
+          } else if (merged == 0) {
+            v.showToast(_("无重叠线框"));
+          }
+        }
+      } else if (action == "dedup_overlapping_curves") {
+        // 线框去重(其余线框裁掉与悬浮线框的重叠), 默认X键(可自定义)
+        // 仅悬浮在控制点上时有效(#8089)
+        if (g_overlay.visible && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0) {
+          int deduped = curveDedupOverlapping(g_overlay.currentCurves(),
+                                              g_overlay.hoverCurveIdx);
+          if (deduped > 0) {
+            g_overlay.save(g_overlay.currentImage);
+            g_overlay.resetInteraction();
+            if (editor::isEditorActive())
+              editor::editorNotifyCurveModifiedForHistory();
+            v.showToast(_("线框已去重"));
+            v.needsUpdate = true;
+          } else if (deduped == 0) {
+            v.showToast(_("无重叠线框"));
           }
         }
       } else if (action == "delete_file") {
@@ -1547,6 +1591,10 @@ static void processKeyboard(double curTime) {
                  action == "editor_tool_hand") {
         // 编辑器工具切换
         if (!editor::isEditorActive()) continue;
+        // #8089: H键与线框合并共享(悬浮控制点时H=合并优先), 此时跳过切工具
+        if (action == "editor_tool_hand" && g_overlay.hoverCurveIdx >= 0 &&
+            g_overlay.hoverAnchorIdx >= 0)
+          continue;
         auto& ec = editor::editorCtx();
         // 工具切换时重置拖拽状态, 防止上个工具的残留状态干扰新工具
         editor::editorResetInteractionState();

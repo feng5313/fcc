@@ -159,6 +159,11 @@ static int s_ac_openAutoFitWindow(int curveIdx) {
     return 1;
 }
 
+// 供右键菜单与 Shift+A 快捷键共用(#1702: input_handler 无法触达static)
+int openAutoFitContourWindow(int curveIdx) {
+    return s_ac_openAutoFitWindow(curveIdx);
+}
+
 // 落盘dirty(滑块停止拖动时/窗口关闭时flush)
 static void s_af_flushPersist() {
     if (!s_afDirty || !s_afLastFitOk) return;
@@ -1612,7 +1617,8 @@ void renderContextMenu() {
         std::string scDelCurve = keybinds().shortcutForAction("delete_curve");
         // #1695: 自动匹配轮廓 — 打开参数调节窗口(动态精细调节, 复制曲线上方)
         std::string afLabel = std::string(_("自动匹配轮廓")) + "...";
-        if (ImGui::MenuItem(afLabel.c_str(), nullptr, false, onCurve)) {
+        std::string afSc = keybinds().shortcutForAction("auto_fit_contour");
+        if (ImGui::MenuItem(afLabel.c_str(), afSc.empty() ? nullptr : afSc.c_str(), false, onCurve)) {
           int fr = s_ac_openAutoFitWindow(s_menuCurveIdx);
           if (fr != 1)
             v.showToast(_("图像像素不可用"));
@@ -1659,6 +1665,40 @@ void renderContextMenu() {
               editor::editorNotifyCurveModifiedForHistory();
             }
             ImGui::CloseCurrentPopup();
+          }
+          // #1702: 线框合并 — 同类型(objectKind+inverted)重叠线框并集为单条
+          // (自动删除被吸收线框/重建控制点; 属性继承被点线框)
+          {
+            std::string scM = keybinds().shortcutForAction("merge_overlapping_curves");
+            if (ImGui::MenuItem(_("线框合并"), scM.empty() ? nullptr : scM.c_str(), false, onCtrlPt)) {
+              int merged = curveMergeOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve);
+              if (merged > 0) {
+                g_overlay.save(g_overlay.currentImage);
+                g_overlay.resetInteraction();
+                editor::editorNotifyCurveModifiedForHistory();
+                v.showToast(_("线框已合并")); v.needsUpdate = true;
+              } else if (merged == 0) {
+                v.showToast(_("无重叠线框"));
+              }
+              ImGui::CloseCurrentPopup();
+            }
+          }
+          // #1702: 线框去重 — 其余线框裁掉与本线框的重叠部分(自身不变,
+          // 精确匹配范围; 完全覆盖→删除, 分裂→多条, 必要时自动添加控制点)
+          {
+            std::string scD = keybinds().shortcutForAction("dedup_overlapping_curves");
+            if (ImGui::MenuItem(_("线框去重"), scD.empty() ? nullptr : scD.c_str(), false, onCtrlPt)) {
+              int deduped = curveDedupOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve);
+              if (deduped > 0) {
+                g_overlay.save(g_overlay.currentImage);
+                g_overlay.resetInteraction();
+                editor::editorNotifyCurveModifiedForHistory();
+                v.showToast(_("线框已去重")); v.needsUpdate = true;
+              } else if (deduped == 0) {
+                v.showToast(_("无重叠线框"));
+              }
+              ImGui::CloseCurrentPopup();
+            }
           }
         }
         ImGui::Separator();
@@ -1754,12 +1794,15 @@ void renderContextMenu() {
       ImGui::Separator();
       // #1695: 自动匹配轮廓 — 打开参数调节窗口(动态精细调节, 复制曲线上方)
       std::string afLabel2 = std::string(_("自动匹配轮廓")) + "...";
-      if (ImGui::MenuItem(afLabel2.c_str(), nullptr, false, onCurve)) {
-        int fr = s_ac_openAutoFitWindow(s_menuCurveIdx);
-        if (fr != 1)
-          v.showToast(_("图像像素不可用"));
-        g_overlay.resetInteraction();
-        ImGui::CloseCurrentPopup();
+      {
+        std::string scAf = keybinds().shortcutForAction("auto_fit_contour");
+        if (ImGui::MenuItem(afLabel2.c_str(), scAf.empty() ? nullptr : scAf.c_str(), false, onCurve)) {
+          int fr = s_ac_openAutoFitWindow(s_menuCurveIdx);
+          if (fr != 1)
+            v.showToast(_("图像像素不可用"));
+          g_overlay.resetInteraction();
+          ImGui::CloseCurrentPopup();
+        }
       }
       {
         std::string sc = keybinds().shortcutForAction("copy_curve");
@@ -1831,6 +1874,44 @@ void renderContextMenu() {
               v.needsUpdate = true;
             }
             ImGui::CloseCurrentPopup();
+          }
+          // #1702: 线框合并 — 同类型(objectKind+inverted)重叠线框并集为单条
+          // (自动删除被吸收线框/重建控制点; 属性继承被点线框; 有变化才快照)
+          {
+            std::string scM = keybinds().shortcutForAction("merge_overlapping_curves");
+            if (scM.empty())
+              scM = "H";
+            if (ImGui::MenuItem(_("线框合并"), scM.c_str(), false, onCtrlPt)) {
+              int merged = curveMergeOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve);
+              if (merged > 0) {
+                g_overlay.save(g_overlay.currentImage);
+                g_overlay.resetInteraction();
+                v.showToast(_("线框已合并"));
+                v.needsUpdate = true;
+              } else if (merged == 0) {
+                v.showToast(_("无重叠线框"));
+              }
+              ImGui::CloseCurrentPopup();
+            }
+          }
+          // #1702: 线框去重 — 其余线框裁掉与本线框的重叠部分(自身不变,
+          // 精确匹配范围; 完全覆盖→删除, 分裂→多条, 必要时自动添加控制点)
+          {
+            std::string scD = keybinds().shortcutForAction("dedup_overlapping_curves");
+            if (scD.empty())
+              scD = "X";
+            if (ImGui::MenuItem(_("线框去重"), scD.c_str(), false, onCtrlPt)) {
+              int deduped = curveDedupOverlapping(g_overlay.currentCurves(), s_menuCtrlPtCurve);
+              if (deduped > 0) {
+                g_overlay.save(g_overlay.currentImage);
+                g_overlay.resetInteraction();
+                v.showToast(_("线框已去重"));
+                v.needsUpdate = true;
+              } else if (deduped == 0) {
+                v.showToast(_("无重叠线框"));
+              }
+              ImGui::CloseCurrentPopup();
+            }
           }
         }
       }
@@ -2166,11 +2247,10 @@ void renderContextMenu() {
         }
       }
       ImGui::Separator();
-      // 全图物理参数 (本图专用, 仅线框编辑模式显示)
+      // 全图物理参数 (本图专用, 非线框编辑模式也可见 #8089)
       {
         std::string ipSc = keybinds().shortcutForAction("open_image_physics");
-        if (g_overlay.visible &&
-            ImGui::MenuItem(_("全图物理参数"),
+        if (ImGui::MenuItem(_("全图物理参数"),
                             ipSc.empty() ? nullptr : ipSc.c_str(),
                             isPhysicsParamsOpen())) {
           togglePhysicsParams();
