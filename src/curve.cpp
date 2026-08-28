@@ -1,6 +1,7 @@
 #include "curve.h"
 #include "clipper2/clipper.h" // #1702: 多边形布尔运算(线框合并/去重)
 #include "config.h"
+#include "dx11_sway.h" // #1694: 物理数据曲线叠加显示 (drawPhysicsCurvesOverlay)
 #include "file_write_guard.h"
 #include "image_list.h" // #7965: ImageList::isMusicFile (音乐模式判定, 独立于g_viewer.isMusic时序)
 #include "image_meta.h"
@@ -3044,6 +3045,13 @@ void drawOverlay(ImDrawList *dl, float centerX, float centerY, float dispW,
       }
     }
   }
+
+#ifdef FCC_USE_DX11
+  // #1694: 树林/草地识别出的物理数据曲线叠加显示 (风主指示:
+  //   显示线框时同时显示识别出的 树冠轮廓/树干/柳枝/草叶 物理数据)
+  dx11sway::drawPhysicsCurvesOverlay(dl, centerX, centerY, dispW, dispH,
+                                     rotationDeg);
+#endif
 }
 
 bool findNearestAnchor(float mouseX, float mouseY, float centerX, float centerY,

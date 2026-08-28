@@ -107,6 +107,7 @@ HeightField s_height;
 // 线条识别状态 (识别触发条件: 图片/mask签名变化)
 struct LineDetectState {
     std::vector<SwayLine> lines;      // 识别出的线条
+    std::vector<swayrecog::Curve> curves;  // 物理数据曲线 (叠加显示 #1694)
     std::string image;                // 识别时的图片
     size_t forestSig = 0;             // mask签名
     size_t grassSig = 0;
@@ -208,6 +209,7 @@ constexpr int kMaxEntities = 1024;   // 512/槽 ×2
 void runLineDetection() {
     double t0 = platformGetTime();
     s_detect.lines.clear();
+    s_detect.curves.clear();
     s_detect.valid = false;
     s_entities.clear();
 
@@ -282,6 +284,8 @@ void runLineDetection() {
                  (int)res.entities.size(), (int)res.curves.size(),
                  res.validationFails);
     }
+    // 物理数据曲线留存在检测状态 → 线框层叠加显示 (风主指示)
+    s_detect.curves = std::move(res.curves);
 }
 
 
@@ -678,6 +682,70 @@ int precompileShadersImpl() {
 
 int precompileShaders() {
     return precompileShadersImpl();
+}
+
+// ============================================================================
+// #1694 物理数据叠加显示 (风主: 显示线框时同时显示识别出的物理数据)
+//   树冠=深绿封闭阶梯轮廓 / 树干=橙色带宽曲线 / 柳枝=亮黄绿 / 草叶=浅绿
+//   配色与 exportOverlay 一致; 曲线UV → 线框同款屏幕变换(中心/缩放/旋转)
+// ============================================================================
+void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
+                              float dispW, float dispH, float rotationDeg) {
+    if (!dl || !s_detect.valid || s_detect.curves.empty()) return;
+    const float rad = rotationDeg * 3.14159265f / 180.0f;
+    const float rc = cosf(rad), rs = sinf(rad);
+    auto toScreen = [&](float u, float v) {
+        float lx = (u - 0.5f) * dispW, ly = (v - 0.5f) * dispH;
+        return ImVec2(centerX + rc * lx - rs * ly, centerY + rs * lx + rc * ly);
+    };
+    const float lw = (std::max)(1.5f, dispW / 1600.0f);
+    static std::vector<ImVec2> s_pts, s_a, s_b;   // 复用缓冲 (单渲染线程)
+    for (const auto& C : s_detect.curves) {
+        ImU32 col;
+        switch (C.kind) {
+        case swayrecog::CK_Crown:
+            col = IM_COL32(0, 170, 70, 220); break;          // 深绿 树冠
+        case swayrecog::CK_Trunk:
+            col = IM_COL32(255, 140, 0, 230); break;         // 橙 树干
+        case swayrecog::CK_WillowBranch:
+            col = IM_COL32(190, 255, 90, 210); break;        // 亮黄绿 柳枝
+        default:
+            col = IM_COL32(120, 255, 120, 200); break;       // 浅绿 草叶
+        }
+        const size_t n = C.u.size();
+        if (n < 2) continue;
+        s_pts.clear();
+        s_pts.reserve(n);
+        for (size_t k = 0; k < n; k++)
+            s_pts.push_back(toScreen(C.u[k], C.v[k]));
+        dl->AddPolyline(s_pts.data(), (int)n, col,
+                        C.closed ? ImDrawFlags_Closed : 0, lw);
+        // 带宽度曲线: 半宽>0 时画两条法向偏移轮廓 (细线, 表现带宽物理)
+        if (!C.closed && C.halfW[n / 2] > 0.0005f) {
+            s_a.clear();
+            s_b.clear();
+            for (size_t k = 0; k < n; k++) {
+                size_t k0 = k ? k - 1 : 0, k1 = k + 1 < n ? k + 1 : n - 1;
+                float tx = C.u[k1] - C.u[k0], ty = C.v[k1] - C.v[k0];
+                float tl = sqrtf(tx * tx + ty * ty);
+                if (tl < 1e-6f) continue;
+                float hw = C.halfW[k];
+                float ox = -ty / tl * hw * dispW, oy = tx / tl * hw * dispH;
+                const ImVec2& p = s_pts[k];
+                s_a.push_back(ImVec2(p.x + rc * ox - rs * oy,
+                                     p.y + rs * ox + rc * oy));
+                s_b.push_back(ImVec2(p.x - rc * ox + rs * oy,
+                                     p.y - rs * ox - rc * oy));
+            }
+            ImU32 colDim = (col & 0x00FFFFFFu) | 0x90000000u;
+            if (s_a.size() >= 2)
+                dl->AddPolyline(s_a.data(), (int)s_a.size(), colDim, 0,
+                                lw * 0.6f);
+            if (s_b.size() >= 2)
+                dl->AddPolyline(s_b.data(), (int)s_b.size(), colDim, 0,
+                                lw * 0.6f);
+        }
+    }
 }
 
 bool shouldRun() {

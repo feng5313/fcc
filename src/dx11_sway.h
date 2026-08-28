@@ -8,6 +8,8 @@
 // ============================================================================
 #ifdef FCC_USE_DX11
 
+struct ImDrawList;
+
 namespace dx11sway {
 
 struct Params {
@@ -32,6 +34,12 @@ bool shouldRun();
 
 /// 每帧渲染 (main_dx11 在 ripples 之后调用)
 void frame(const Params& p);
+
+/// 线框层叠加: 识别出的树林/草地物理数据曲线 (#1694 风主指示)
+///   树冠深绿封闭轮廓/树干橙/柳枝亮黄绿/草叶浅绿; 坐标系与线框 anchors 一致
+void drawPhysicsCurvesOverlay(struct ImDrawList* dl, float centerX,
+                              float centerY, float dispW, float dispH,
+                              float rotationDeg);
 
 /// 立即释放资源 (程序退出)
 void shutdown();
