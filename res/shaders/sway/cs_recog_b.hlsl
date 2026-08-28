@@ -75,8 +75,8 @@ bool appendHdr(int start, uint n, uint kindSpecies, uint slot) {
     uCHdr[old] = int4(start, (int)n, (int)kindSpecies, (int)slot);
     return true;
 }
-// 写一条曲线 (pts 固定容量 130; 调用方保证 n ≤ 128)
-void writeCurve(in float4 pts[130], uint n, uint kind, uint species) {
+// 写一条曲线 (pts 固定容量 32; 调用方保证 n ≤ 30)
+void writeCurve(in float4 pts[32], uint n, uint kind, uint species) {
     if (n < 2u) return;
     int s = reservePts(n);
     if (s < 0) return;
@@ -89,13 +89,16 @@ uint rowWidth(uint base, uint row) {
     return (mx == 0u || mx <= mn) ? 0u : mx - mn;
 }
 // 行内最近 on 像素及其连续段半宽 (工作px; 无 on → x=-1) — 树干物理采样
+// (x 扫描与段扩展均带绝对保险丝 ≤1100 步: 数据损坏也不会长跑)
 float4 rowOn(uint base, uint row, uint fromX) {
     if (row >= WORK) return float4(-1, 0, 0, 0);
     uint mn = spanMinRd[base * WORK + row], mx = spanMaxRd[base * WORK + row];
     if (mx <= mn || mx == 0u) return float4(-1, 0, 0, 0);
+    if (mn >= WORK || mx > WORK) return float4(-1, 0, 0, 0);
     uint bitM = (SLOT < 0.5f) ? 1u : 2u;
     int best = -1; uint bestD = 0xFFFFFFFFu;
-    [loop] for (uint x = mn; x < mx; x++) {
+    uint guard = 0;
+    [loop] for (uint x = mn; x < mx && guard < 1100u; x++, guard++) {
         if (((featTex.Load(int3(x, row, 0)) >> 24) & bitM) == 0u) continue;
         uint d = (x > fromX) ? x - fromX : fromX - x;
         if (d < bestD) { bestD = d; best = (int)x; }
@@ -103,9 +106,11 @@ float4 rowOn(uint base, uint row, uint fromX) {
     if (best < 0) return float4(-1, 0, 0, 0);
     int a = best, b = best + 1;                      // 含 best 的连续 on 段
     [loop] while (a > (int)mn &&
-                  ((featTex.Load(int3(a - 1, row, 0)) >> 24) & bitM)) a--;
+                  ((featTex.Load(int3(a - 1, row, 0)) >> 24) & bitM) &&
+                  (uint)(best - a) < 1100u) a--;
     [loop] while (b < (int)mx &&
-                  ((featTex.Load(int3(b, row, 0)) >> 24) & bitM)) b++;
+                  ((featTex.Load(int3(b, row, 0)) >> 24) & bitM) &&
+                  (uint)(b - best) < 1100u) b++;
     return float4((float)best, (float)(b - a) * 0.5f, 0, 0);
 }
 
@@ -207,7 +212,9 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
     //  自底向上扫连续实心段 (#8086 匹配像素轮廓): 干轴=行内最近 on 像素,
     //  半宽=该处连续 on 段一半; 连续 3 采样行无 on 像素 → 干顶(冠底).
     //  曲线点 100% 落在槽 mask 内; 根端=干底, 实体根锚同步该位置.
-    float4 pts[130]; uint np = 0;
+    //  (局部数组 32: 老版 NVIDIA 驱动 JIT 对 CS 大局部数组+动态索引有
+    //   已知 device-hung 缺陷 #1694, 2080B→512B 降低触发面)
+    float4 pts[32]; uint np = 0;
     if (!grounded) {
         // 根端: 自底向上最多回退4行找 span 有效行. rowOn 失败不兜底
         //   (均值/质心坐标偏离像素, 违反 #8086 匹配像素轮廓)
@@ -223,8 +230,10 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
             rootX = g.x * inv;
             pts[np++] = float4(rootX, (rootRow + 0.5f) * inv, g.y * inv, 0);
             uint miss = 0;
+            uint guard = 0;
             uint r = (uint)rootRow;
-            [loop] while (np < 30u && miss < 3u) {
+            [loop] while (np < 30u && miss < 3u && guard < 1100u) {
+                guard++;
                 if (r <= minY + 1u) break;
                 r = (r > minY + (uint)TRSTEP) ? r - (uint)TRSTEP : minY;
                 float4 s2 = rowOn(base, r, (uint)(trunkX * WORK));
@@ -474,11 +483,11 @@ void csChainEmit(uint3 id : SV_DispatchThreadID) {
             if (d < bd) { bd = d; species = (uint)c.z; }
         }
     }
-    // 二次走链采点 (每 CHSTEP 行一点, 上限128)
-    float4 pts[130]; uint np = 0;
+    // 二次走链采点 (每 CHSTEP 行一点, 上限30 = 数组容量32-2)
+    float4 pts[32]; uint np = 0;
     uint lastY = 0xFFFFFFFFu;
     cur = i;
-    [loop] while (np < 128u) {
+    [loop] while (np < 30u) {
         uint4 rc = runRd[cur];
         if (lastY == 0xFFFFFFFFu || rc.z - lastY >= (uint)CHSTEP) {
             pts[np] = float4((rc.x + rc.y) * 0.5f * inv, (rc.z + 0.5f) * inv,

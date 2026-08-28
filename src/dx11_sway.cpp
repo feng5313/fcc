@@ -573,8 +573,13 @@ void uploadUnits() {
             return;
         }
     }
-    if (!gidx.empty() && s_entIdxBuf)
-        g_dx11.context->UpdateSubresource(s_entIdxBuf, 0, nullptr, gidx.data(), 0, 0);
+    if (!gidx.empty() && s_entIdxBuf) {
+        // 只上传实际有效元素 (box 限制) — UpdateSubresource 无 box 时按整个
+        // buffer 大小读 pData, capacity>size 时 CPU 越界读 + 垃圾入 GPU 尾部
+        D3D11_BOX ibox = { 0, 0, 0, (UINT)gidx.size() * 4, 1, 1 };
+        g_dx11.context->UpdateSubresource(s_entIdxBuf, 0, &ibox, gidx.data(),
+                                          0, 0);
+    }
 }
 
 // v3: 高度场 → 纹理 (R=forest G=grass)

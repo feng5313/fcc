@@ -287,10 +287,15 @@ static bool ensureDevice(ID3D11Device* dev) {
         return true;
     s_gpu.release();
     s_gpu.dev = dev;
-    // 失败定位: 资源创建失败打印行号 (selftest 无 app log 时也可见)
+    // 失败定位: 资源创建失败打印行号+设备移除原因 (TDR定位)
     auto tryStep = [](bool ok, int line) {
-        if (!ok)
-            printf("[识别#1694] 资源/CS创建失败 @ensureDevice line %d\n", line);
+        if (!ok) {
+            HRESULT rm = s_gpu.dev ? s_gpu.dev->GetDeviceRemovedReason()
+                                   : E_POINTER;
+            printf("[识别#1694] 资源/CS创建失败 @ensureDevice line %d "
+                   "(removed=0x%08lX)\n",
+                   line, (unsigned long)rm);
+        }
         return ok;
     };
     if (!tryStep(mkTex(dev, kWorkRes, kWorkRes, DXGI_FORMAT_R8G8B8A8_UNORM,

@@ -1942,6 +1942,9 @@ int main(int argc, char **argv) {
   ap.add_argument("--sway-recog-selftest")
       .flag()
       .help("树林/草地GPU Compute Shader识别自测（物理数据曲线数值校验+trees-grasses.png，#1694）");
+  ap.add_argument("--sway-drag-stress")
+      .flag()
+      .help("树林线框拖动压力自测（自动注入Forest线框+300帧模拟控制点拖动，#1694）");
   ap.add_argument("--edit-fcp-test")
       .flag()
       .help("编辑器fcp动画模式端到端自测（加载/动画模式/预览/保存往返）");
@@ -2080,6 +2083,9 @@ int main(int argc, char **argv) {
     int fails = swayRecogGpuSelftestMain(pathToUtf8(fs::current_path()));
     fccForceExitNow(fails == 0 ? 0 : 1);
   }
+
+  // ---- #1694 拖动压力自测: 需要真实窗口+swapchain (复现风主拖树林线框崩溃) ----
+  bool swayDragStress = ap.is_used("--sway-drag-stress");
 
   // ---- 编辑器fcp动画模式端到端自测: 需要GUI(渲染管线), 主循环驱动 ----
   bool editFcpTest = ap.is_used("--edit-fcp-test");
@@ -4881,6 +4887,36 @@ int main(int argc, char **argv) {
       }
 
       double _tUIStart = platformGetTime();
+      // ---- #1694 拖动压力自测: 自动注入树林线框+每帧改锚点(=拖动) ----
+      //  sig 每帧变 → 每帧 GPU 识别 + ps_sway 全路径 (风主崩溃路径)
+      if (swayDragStress) {
+        static int s_stressPhase = 0;
+        static int s_stressFrame = 0;
+        if (s_stressPhase == 0 && g_viewer.dimsLoaded &&
+            g_overlay.currentImage.size() > 4 && !pathArg.empty()) {
+          std::vector<ImVec2> pts = { { 0.2f, 0.2f }, { 0.8f, 0.2f },
+                                      { 0.8f, 0.7f }, { 0.2f, 0.7f } };
+          BezierCurve c = makeBezierCurve(pts);
+          c.objectKind = ObjectKind::Forest;
+          g_overlay.imageCurves[g_overlay.currentImage].push_back(c);
+          g_overlay.visible = true;
+          s_stressPhase = 1;
+          s_stressFrame = 0;
+          cliPrint("sway-drag-stress: Forest curve injected\n");
+        } else if (s_stressPhase == 1) {
+          auto &cs = g_overlay.currentCurves();
+          if (!cs.empty()) {
+            cs[0].anchors[0].x =
+                0.2f + 0.05f * sinf((float)s_stressFrame * 0.3f);
+            cs[0].anchors[0].y =
+                0.2f + 0.03f * cosf((float)s_stressFrame * 0.23f);
+          }
+          if (++s_stressFrame > 300) {
+            cliPrint("sway-drag-stress: PASS (300帧拖动无崩溃)\n");
+            fccForceExitNow(0);
+          }
+        }
+      }
       // 图片/Present 可不限帧；ImGui 建帧单独 ≤120fps 且 ≤主 FPS。
       // 跳过的帧复用上一帧 DrawData 做 Present。
       clearPerfPanelDrawMs();
