@@ -2019,8 +2019,17 @@ void ParticleUI::renderUI() {
         paramTexIdx_ = keepTex;
         // #1699R6h(风主): 雪雹陨陨石(hv6-9→paramTexIdx 7-10)默认最大粒子数3 —
         // 大陨石少量即有效果; flake/冰雹保持applyTypeDefaults默认
-        if (keepType == (int)ParticleType::Hail && keepTex >= 7)
-          particleCount_ = 3;
+        // #1699R6h2(风主): 质量按变体回CPU默认 — 冰雹3/陨石10(flake走
+        // applyTypeDefaults的getDefaultMass=0.1); 陨石发射率默认1
+        if (keepType == (int)ParticleType::Hail) {
+          if (keepTex >= 7) {
+            particleCount_ = 3;
+            paramMass_ = 10.0f;
+            paramEmitRate_ = 1.0f;
+          } else if (keepTex >= 5) {
+            paramMass_ = 3.0f;
+          }
+        }
         // 关闭自定义颜色 (火星已是多模型)
         useCustomColor_ = false;
         // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)

@@ -263,17 +263,9 @@ void main(){
         else if(svSp4 == 6u)  baseMass = 2.0;   // 熔滴: 重质下坠
         else if(svSp4 == 8u)  baseMass = 1.5;   // 流星: 中质下坠+尾迹
     }
-    // #1699R6g(风主指定): 雪雹陨 per-hv 质量 — 旧版全家族共用8.0
-    // ("雪花和陨石一样重"=风感/翻滚/湍流响应全错的根因) —
-    //   雪flake(hv0-3): 0.1 极轻随风 — massInv≈7-13, 翻滚扭矩/升力/湍流漂移全灵敏
-    //   冰雹(hv4-5):    3   实心冰球 (坠得稳, 风推得动但不乱舞)
-    //   陨石(hv6-9):    10  重陨铁 (惯性大, 翻滚沉重缓慢, 弹道稳定)
-    if(type==8u){
-        uint hvM = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
-        if(hvM <= 3u)      baseMass = 0.1;
-        else if(hvM <= 5u) baseMass = 3.0;
-        else               baseMass = 10.0;
-    }
+    // #1699R6h2(风主): 删除t8按hv强制质量分化 — 完全信任CPU uTypeMass
+    // (面板质量滑条per-slot传递: flake默认0.1/变体切换冰雹3/陨石10, 用户可调;
+    //  "下落速度和质量相关"→用户改质量滑条→坠速即时变, GPU不再覆盖用户值)
     float absMass = abs(baseMass);
     float massInv;
     if (absMass < 0.01) {
@@ -325,11 +317,11 @@ void main(){
         // windEnv[0]/[1]→面板风恒0(已修); 此处再上调湍流响应系数让滑条拖动可见:
         // 陨石0.38→0.60 / 冰雹0.18→0.45 (实心坠物湍流响应居中)
         turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.60 : 0.45) : 0.06;
-        // #1699R6h(风主#8139): 冰雹下落速度×0.5 / 陨石下落速度×1.5 —
+        // #1699R6h2(风主#8139变更): 冰雹下落速度×1.2 / 陨石×1.5 —
         // 7熔岩核沉缓×0.72 / 8暗星尘疾速×1.30 分化保留(乘在1.5之上)
         if(type==8u){
             if(hvPhys <= 5u){
-                fallTargetPx *= 0.5;
+                fallTargetPx *= 1.2;
             } else {
                 fallTargetPx *= 1.5;
                 if(hvPhys==7u)      fallTargetPx *= 0.72;

@@ -1672,7 +1672,7 @@ int main(int argc, char **argv) {
           s.turbulence = sc.turb;
           // #1699R6g: t8锁flake hv0 — paramTexIdx=1-based变体号(textureIndex=paramTexIdx-1,
           // CPU端+base82才是绝对槽位): hv0→paramTexIdx=1 (83会=82+82=164→clamp成hv9!)
-          if (tp == 8) s.paramTexIdx = 1;
+          if (tp == 8) { s.paramTexIdx = 1; s.paramMass = 0.1f; } // flake真实默认质量0.1
           if (sc.windFactor >= 0.0f) s.paramWindFactor = sc.windFactor;
           else s.paramWindFactor = particles::getDefaultParams(
                                       (particles::ParticleType)tp).windFactor;
@@ -1726,12 +1726,12 @@ int main(int argc, char **argv) {
       // 冰雹(hv4 texIdx86)/陨石(hv6 texIdx88) 90°向右风: w30对w0的横向位移差
       // 即面板风生效铁证; t0/t5对比湍流响应
       {
-        struct BoltWindCase { const char *label; int texIdx; float strength; float turb; };
+        struct BoltWindCase { const char *label; int texIdx; float strength; float turb; float mass; };
         const BoltWindCase boltCases[] = {
-            {"hail_w0",   5,  0.0f, 1.0f},   // paramTexIdx 1-based变体号: 5→textureIndex4=hv4冰雹
-            {"hail_w30",  5, 30.0f, 1.0f},
-            {"meteor_w0",  7,  0.0f, 1.0f},  // 7→textureIndex6=hv6陨铁
-            {"meteor_w30", 7, 30.0f, 1.0f},
+            {"hail_w0",   5,  0.0f, 1.0f, 3.0f},    // 1-based变体号: 5→textureIndex4=hv4冰雹, mass3
+            {"hail_w30",  5, 30.0f, 1.0f, 3.0f},
+            {"meteor_w0",  7,  0.0f, 1.0f, 10.0f},  // 7→textureIndex6=hv6陨铁, mass10
+            {"meteor_w30", 7, 30.0f, 1.0f, 10.0f},
             {"meteor_w30_t0", 89, 30.0f, 0.0f},
             {"meteor_w30_t5", 89, 30.0f, 5.0f},
         };
@@ -1750,7 +1750,7 @@ int main(int argc, char **argv) {
           s.paramLife = 30.0f;
           s.paramEmitRate = 60.0f;
           s.paramSpeed = 1.0f;
-          s.paramMass = 0.0f;
+          s.paramMass = bc.mass; // #1699R6h2: 质量3/10 (0会漂浮)
           s.emitPositionMode = 4;
           s.emitPosX = 0.5f;
           s.emitPosY = 0.5f;
