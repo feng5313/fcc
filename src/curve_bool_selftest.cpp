@@ -1137,6 +1137,74 @@ int curveBoolSelftestMain(const std::string &workDir) {
     } else
       fail("gentle-junction-no-twins", "dedup failed");
   }
+
+  // ---- 19. (#1708风主#8122复现) 椭圆(base)去重咬掉矩形右上角 —
+  //      重叠切割段(凹弧沿椭圆~270°)必须完全复用椭圆锚点(非交叉处零新增
+  //      控制点), 弧形与原椭圆CR恒等(不塌弧不折线)
+  {
+    std::vector<BezierCurve> curves;
+    // A 椭圆(被点, base, 自身不变) — 03611_desertdark 真实数据
+    curves.push_back(makeBezierCurve({{0.536408f, 0.603673f},
+                                      {0.488556f, 0.620671f},
+                                      {0.417887f, 0.566431f},
+                                      {0.365798f, 0.472724f},
+                                      {0.362802f, 0.394444f},
+                                      {0.410654f, 0.377445f},
+                                      {0.481322f, 0.431686f},
+                                      {0.533412f, 0.525392f}}));
+    curves.back().objectKind = ObjectKind::Cloth;
+    // B 矩形(被裁) — 用户真实几何
+    curves.push_back(rectCurve(0.282989f, 0.287665f, 0.434048f, 0.538018f));
+    BezierCurve ellipseCopy = curves[0];
+    if (curveDedupOverlapping(curves, 0) == 1 && curves.size() == 2) {
+      const BezierCurve &trimmed = curves[1];
+      cliPrint("[19-diag] trimmed n=%zu isRect=%d\n", trimmed.anchors.size(),
+               (int)trimmed.isRect);
+      for (size_t i = 0; i < trimmed.anchors.size(); i++)
+        cliPrint("[19-diag] %zu: (%.6f,%.6f)\n", i, trimmed.anchors[i].x,
+                 trimmed.anchors[i].y);
+      // 非交叉处零新增: 结果锚点 ⊆ 椭圆8锚点 ∪ 矩形边(交点/直角结构)
+      auto isEllipseAnchor = [&](const ImVec2 &p) {
+        for (const auto &a : ellipseCopy.anchors)
+          if (std::fabs(a.x - p.x) < 1e-6f && std::fabs(a.y - p.y) < 1e-6f)
+            return true;
+        return false;
+      };
+      auto onRectBorder = [&](const ImVec2 &p) {
+        const float L = 0.282989f, R = 0.434048f, T = 0.538018f,
+                    B = 0.287665f;
+        auto near = [](float a, float b) { return std::fabs(a - b) < 1e-4f; };
+        return (near(p.x, L) && p.y >= B - 1e-4f && p.y <= T + 1e-4f) ||
+               (near(p.x, R) && p.y >= B - 1e-4f && p.y <= T + 1e-4f) ||
+               (near(p.y, T) && p.x >= L - 1e-4f && p.x <= R + 1e-4f) ||
+               (near(p.y, B) && p.x >= L - 1e-4f && p.x <= R + 1e-4f);
+      };
+      int foreign = 0; // 既非椭圆锚点也非矩形边上的点 = 非交叉处新造控制点
+      for (const auto &a : trimmed.anchors)
+        if (!isEllipseAnchor(a) && !onRectBorder(a)) {
+          foreign++;
+          cliPrint("[19-diag] FOREIGN (%.6f,%.6f)\n", a.x, a.y);
+        }
+      static char buf[80];
+      std::snprintf(buf, sizeof(buf), "foreign=%d", foreign);
+      if (foreign == 0)
+        pass("user8122-no-foreign-points");
+      else
+        fail("user8122-no-foreign-points", buf);
+      // base 椭圆自身不变
+      bool eSame = curves[0].anchors.size() == ellipseCopy.anchors.size();
+      for (size_t i = 0; eSame && i < ellipseCopy.anchors.size(); i++)
+        eSame = curves[0].anchors[i].x == ellipseCopy.anchors[i].x &&
+                curves[0].anchors[i].y == ellipseCopy.anchors[i].y;
+      if (eSame)
+        pass("user8122-base-unchanged");
+      else
+        fail("user8122-base-unchanged", "base ellipse must not change");
+      checkNoSelfInt("user8122-nofold", trimmed);
+    } else
+      fail("user8122-no-foreign-points", "dedup failed");
+  }
+
   }
 
   cliPrint("[curve-bool-selftest] %s (%d fails)\n", fails == 0 ? "ALL PASS" : "FAILED",

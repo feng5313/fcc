@@ -3219,9 +3219,19 @@ struct VertexTrace {
   std::unordered_map<int64_t, ImVec2> baseAnchors; // 去重: base(切割)曲线锚点 →
                                                    // 精确坐标(重叠边界完全复用)
   std::unordered_map<int64_t, float> anchorTurn;   // 锚点key → 原曲线转向cos
-                                                   // (双点化判据用原转向 —
+                                                   // (弦向, cat0"用户折角原貌"
+                                                   // 判据 + 双点化判据用原转向 —
                                                    // bool轮廓邻居被删后斜跨
                                                    // 方向会误判, 必须查原曲线)
+  std::unordered_set<int64_t> twinMembers;         // 原曲线重合对成员锚点(#8122)
+                                                   // — CR为C1连续样条, 非重合锚
+                                                   // 点处切线恒连续, 唯一切向不
+                                                   // 连续点=V,V重合对 → "折角结
+                                                   // 构本体"的本质判据: 矩形角
+                                                   // C,C是成员(双点化恢复结构),
+                                                   // 稀疏平滑弧锚(8锚圆弦向
+                                                   // 72.7°/cos0.298假锐折)非成员
+                                                   // (不双点化, 弧原貌CR恒等)
   std::unordered_set<int64_t> samples;             // 普通采样点(非锚点, 删除)
   std::unordered_map<int64_t, int> sampleOwner;    // 采样点key → 属主曲线序号
   std::vector<ClipPaths> memberBorders;            // 各组员曲线的规范化采样
@@ -3277,6 +3287,10 @@ struct VertexTrace {
           (li < 1e-12f || lo < 1e-12f)
               ? 1.0f
               : (inx * outx + iny * outy) / (li * lo);
+      // 重合对成员登记(#8122): skipCoincident 跳过即说明邻锚与本锚重合 —
+      // 该锚点是 V,V 折角结构本体(如矩形16点结构的角点C,C)
+      if (jp != (i - 1 + na) % na || jn != (i + 1) % na)
+        twinMembers.insert(k);
     }
     for (const auto &p : pts) {
       int64_t k = traceKey((int64_t)std::llround((double)p.x * kBoolScale),
@@ -3374,6 +3388,7 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
   std::vector<ImVec2> coord((size_t)m);
   std::vector<char> cat((size_t)m);
   std::vector<float> origTurn((size_t)m, 2.0f); // 原曲线转向cos(2=未知)
+  std::vector<char> twinM((size_t)m, 0); // 原曲线重合对成员(结构本体,#8122)
   for (int i = 0; i < m; i++) {
     const auto &v = path[(size_t)i];
     int64_t k = traceKey(v);
@@ -3428,6 +3443,8 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
     auto iturn = t.anchorTurn.find(k);
     if (iturn != t.anchorTurn.end())
       origTurn[(size_t)i] = iturn->second; // 原曲线转向(双点化判据)
+    if (t.twinMembers.count(k))
+      twinM[(size_t)i] = 1; // V,V折角结构本体(#8122)
   }
   // 闭合路径首尾重复顶点(归一化坐标一致)去掉尾部
   while (m > 1 && std::fabs(coord[0].x - coord[(size_t)m - 1].x) < 1e-9f &&
@@ -3436,11 +3453,12 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
   if (m < 3)
     return {};
   // 2. 采样运行段(cat==2)处理:
-  //    a) 两端均原锚点(0/3) → 全删: 两端原锚点序列不变, CR逐段恒等重现原
-  //       曲线(非交叉区零新增控制点 — #1708"非重叠非交叉处禁止改变")
-  //    b) 含交点(1)/base锚点(4)端 → RDP自适应保形垫点: 弧被交点裁断后原
-  //       对侧锚点丢失, CR切线参考点变为交点 → 不垫点则稀疏锚点弧塌弧
-  //       (15e凸弧消失教训); 垫点在原弧上=CR过点拟合, 弯处最少点直处归零
+  //    a) 两端含原锚点(0/3/4) → 全删: 原锚点序列不变, CR逐段恒等重现原
+  //       曲线(非交叉处零新增控制点 — #1708"非重叠非交叉处禁止改变",
+  //       风主#8122: 重叠切割段完全复用原线框控制点)
+  //    b) 两端均交点(1) → RDP自适应保形垫点(交叉过渡区): 跨界短弧段两端
+  //       无锚点可复用, 不垫则3点CR塌弧(15e凸弧消失教训); 垫点在原弧上=
+  //       CR过点拟合, 弯处最少点直处归零(直线段弦高0自然不垫)
   std::vector<char> keep((size_t)m, 0);
   {
     int start = 0;
@@ -3457,7 +3475,12 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
           continue;
         if ((prevFix + 1) % m != idx) { // prevFix→idx 之间是采样运行段
           char lc = cat[(size_t)prevFix], rc = cat[(size_t)idx];
-          if (lc == 1 || lc == 4 || rc == 1 || rc == 4)
+          // #1708风主#8122: 仅"两端均为交点"的跨界段(无原锚点可复用, 直线
+          // 段弦高0自然不垫/短弧段垫点保形=交叉过渡区允许的新点)才RDP垫;
+          // 原锚点端参与([锚→锚]/[锚→交])一律不垫 — 垫采样点=非交叉处
+          // 新造控制点(椭圆弧上夹出FOREIGN垫点), 且锚点序列被污染→弧形
+          // 偏离原线框("折线感")。恒等重现: 锚点间原弧由 CR 逐段精确重现
+          if (lc == 1 && rc == 1)
             rdpKeep(coord, keep, (prevFix + 1) % m, (idx - 1 + m) % m,
                     prevFix, idx);
         }
@@ -3554,6 +3577,8 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
   constexpr float kJunctionTwinCos = 0.95f;  // ≈18°: 纯交点cat1双点化阈值
   constexpr float kAnchorTwinCos = 0.5f;     // ≈60°: 锚点型tcLoop锐折阈值
   constexpr float kMinSpacing = 0.006f;      // 贴对稀释阈值(~6px@1000px图)
+  constexpr float kJunctionExtraTurnRad = 0.262f; // ≈15°: 超额转折双点化阈值
+      // 轮廓转折超过原曲线自身弦向转折15°以上 = 交叉折角顶点(见统一判据)
   std::vector<OutPt> out;
   out.reserve((size_t)nr * 2);
   for (int ri = 0; ri < nr; ri++) {
@@ -3564,22 +3589,23 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
     bool twin = false;
     if (c == 1) {
       twin = tcLoop < kJunctionTwinCos; // 真折角双点; 缓过渡单点平滑
-    } else if (c == 0) {
-      // 原锚点恰为交叉折角顶点(自身平滑tcOrig≥5°阈值, 但轮廓锐折>60°) →
-      // 补双点(交叉处允许); 自身就是折角的原锚点(用户曲线原貌)不双点化 —
-      // 非交叉处控制点禁止改变(#1708)
+    } else if (c == 0 || c == 3 || c == 4) {
+      // 统一判据(#8122): ①结构本体=原曲线重合对成员(矩形角C,C)→双点化保
+      // 持4控制点折角结构; ②超额转折=轮廓转折显著超过原曲线自身弦向转折
+      // (>15°) → 该锚点在结果轮廓中承担了额外折角=交叉折角顶点→双点化精
+      // 确拟合。数学区分: 阶梯形交点撞矩形边锚点整坐标(轮廓90°真折 vs 原
+      // 直边0°转折, merge-transitive 4角圆滑面积-2.9%教训)→双点化 ✓; 8锚
+      // 圆弧锚隔段弦72.7°假锐折 vs 原弦向转折72.7°→超额0°→不双点化(弧原
+      // 貌CR恒等, "弧线中央双重控制点折线"根治) ✓; 用户锐弯锚点原貌(自身
+      // 转折≥轮廓转折)→不双点化 ✓。溯源miss(origTurn未知)退化为纯轮廓锐
+      // 折判定(tcLoop<kAnchorTwinCos)
       float tcOrig0 = origTurn[(size_t)i];
-      twin = (tcOrig0 < 1.5f) ? (tcOrig0 >= 0.9962f && tcLoop < kAnchorTwinCos)
-                              : (tcLoop < kAnchorTwinCos);
-    } else if (c == 3 || c == 4) {
-      // 双点化判据(取或): ①原曲线转向转折(矩形直角/base锐角) → 恢复折角
-      // 结构; ②轮廓锐折 → 该原锚点恰好是交叉折角顶点(原直边锚点落在交点
-      // 上, 整坐标场景), 必须补成V,V精确拟合折角(#1708交叉处)
-      float tcOrig = origTurn[(size_t)i];
-      if (tcOrig > 1.5f)
-        tcOrig = tcLoop; // 溯源miss兜底
-      twin = (c == 3) ? (tcOrig < 0.9962f || tcLoop < kAnchorTwinCos)
-                      : (tcOrig < 0.5f || tcLoop < kAnchorTwinCos);
+      float turnLoop = std::acos(std::clamp(tcLoop, -1.0f, 1.0f));
+      float turnOrig = std::acos(std::clamp(tcOrig0, -1.0f, 1.0f));
+      twin = twinM[(size_t)i] != 0 ||
+             (tcOrig0 > 1.5f
+                  ? (tcLoop < kAnchorTwinCos) // 溯源miss兜底: 轮廓锐折
+                  : (turnLoop > turnOrig + kJunctionExtraTurnRad));
     }
     out.push_back({coord[(size_t)i], c});
     if (twin)
