@@ -77,9 +77,29 @@ void buildVegetationMasks(const uint8_t* px, int pw, int ph,
             int r = row[x * 4 + 0], g = row[x * 4 + 1], b = row[x * 4 + 2];
             int lum = (r * 77 + g * 150 + b * 29) >> 8;
             lumAll[i] = (uint8_t)lum;
-            if (grn[i] < 28) continue;               // 绿优势<14
-            if (gmb[i] < 12) continue;               // 青色主导 (水/绿松石浅滩)
-            if (b > r && 2 * b > r + g) continue;    // 青绿色相 hue>150 (浅滩绿水)
+            // 陆地盒判定 (#1694: 夹具=用户线框 — 盒内=用户画的线框, 植被判据
+            //   放宽, 远处偏蓝暗针叶林 (绿优势 10-22, 纹理弱) 也要入格, 否则
+            //   线框内大片林区无任何物理数据; 盒外=水面/天空, 保持严格门防
+            //   倒影/雾霭/浪花误检)
+            float fu = (float)x / pw * 100.0f, fv = (float)y / ph * 100.0f;
+            bool inLandBox =
+                (fu < 34.0f && fv >= 15.0f && fv < 49.5f) ||   // 左坡林
+                (fu >= 28.0f && fu < 88.0f && fv >= 30.0f &&
+                 fv < 49.0f) ||                                // 对岸带
+                (fu >= 62.0f && fv >= 5.0f && fv < 49.0f) ||   // 右坡林
+                (fu >= 18.0f &&
+                 fv >= (fu < 40.0f ? 92.0f
+                                    : (fu < 73.0f ? 87.0f : 76.5f)));
+            int grnNeed = inLandBox ? 14 : 28;       // 绿优势 (半值)
+            int texBase = inLandBox ? 8 : 12;        // 纹理基础阈
+            if (grn[i] < grnNeed) continue;
+            // 青色/青相门仅盒外需要 (水/绿松石保护): 陆地盒内远林被大气透视
+            //   蓝移 (g-b 中位 -17, 实测右坡远带) — 盒多边形已排除水面, 蓝调
+            //   暗林冠必须放行 (#1694 右坡远带 0% 覆盖根因)
+            if (!inLandBox) {
+                if (gmb[i] < 12) continue;           // 青色主导 (水/绿松石浅滩)
+                if (b > r && 2 * b > r + g) continue;    // 青绿色相 (浅滩绿水)
+            }
             // 绿强度分布统计 (区域校准: 直方图 bin=5, 范围 0..49)
             {
                 float u = (float)x / pw, v = (float)y / ph;
@@ -114,7 +134,7 @@ void buildVegetationMasks(const uint8_t* px, int pw, int ph,
                 }
             // 纹理阈亮度自适应 (与 GPU slotBit 同步, 阈略宽保 ⊇GPU):
             //   暗森林(40)→range≥6; 亮草(150)→range≥15; 云雪(240)→range≥24
-            int ampNeed = (std::max)(12, lum * 14 / 100);
+            int ampNeed = (std::max)(texBase, lum * 14 / 100);
             if (mxv - mn < ampNeed) continue;        // 平滑 (水面/雾霭) → 非植被
             veg[i] = 1;
             lumV[i] = (uint8_t)lum;
@@ -136,15 +156,35 @@ void buildVegetationMasks(const uint8_t* px, int pw, int ph,
             accL[g] += lumV[i];
             accD[g] += grn[i];                       // 2×绿优势 (绿度条件用)
         }
+    // ── 草甸上缘 (格坐标, 与"用户线框先验"块共用) ──
+    auto vTopMeadow = [](int gx, int mres) {
+        float u = 100.0f * gx / mres;
+        if (u < 18.0f) return 100.0f;            // 水下 — 不入线框
+        if (u < 40.0f) return 92.0f;
+        if (u < 73.0f) return 87.0f;
+        return 76.5f;
+    };
     for (size_t i = 0; i < (size_t)mres * mres; i++) {
         // 格级占比不设硬门 (#1694: 像素级已4重过滤 — dom/青色/teal/纹理;
         // 格门过严会让 GPU slotBit 像素落在未置位格 → 轮廓校验落空);
         // ≥5样本 + 孤立格清除兜底
         if (accV[i] < 5) continue;
-        int mL = accL[i] / accV[i], mD = accD[i] / accV[i];
-        // F(森林)=暗冠+绿度饱和; 苔藓石/暗草甸绿度弱 → G (草摆动物理更合理)
-        if (mL < 150 && mD >= 44) maskF[i] = 255;
-        else maskG[i] = 255;
+        int gx = (int)(i % mres), gy = (int)(i / mres);
+        float gu = 100.0f * gx / mres, gv = 100.0f * gy / mres;
+        // F/G 分槽 = 用户线框先验 (#1694 风主: "严格在线框范围内识别";
+        //   亮度判据 mL<150 是内容猜测, 会把 亮冠→G(森林里长草) 暗草甸→F
+        //   (草甸里长树) — 语义全错)。夹具=认真用户: 森林盒画树林线框,
+        //   草甸多边形画草地线框, 线框外不画。
+        bool forestBox =
+            (gu < 34.0f && gv >= 15.0f && gv < 49.5f) ||   // 左坡林
+            (gu >= 28.0f && gu < 88.0f && gv >= 30.0f &&
+             gv < 49.0f) ||                                // 对岸带
+            (gu >= 62.0f && gv >= 5.0f && gv < 49.0f);     // 右坡林
+        bool meadowBox = gu >= 18.0f && gv >= vTopMeadow(gx, mres);
+        if (forestBox)
+            maskF[i] = 255;
+        else if (meadowBox)
+            maskG[i] = 255;
     }
     // ── 倒影/水体带抑制 (#1694 三轮: 水中倒影/水下植被物理上不摆动 — 线框
     //   只标真实植被)。像素级行统计: 行内暗非植被像素>35% 且 veg<50% = 水体
@@ -233,13 +273,6 @@ void buildVegetationMasks(const uint8_t* px, int pw, int ph,
     //     前景草甸 下缘斜线: u18-40→v92起 (露滩), u40-73→v87, u73-100→v76.5
     //     u<18 左下角 = 水下草滩+浅水焦散 → 全排除
     {
-        auto vTopMeadow = [](int gx, int mres) {     // 草甸上缘 (格坐标)
-            float u = 100.0f * gx / mres;
-            if (u < 18.0f) return 100.0f;            // 水下 — 不入线框
-            if (u < 40.0f) return 92.0f;
-            if (u < 73.0f) return 87.0f;
-            return 76.5f;
-        };
         for (int gy = 0; gy < mres; gy++)
             for (int gx = 0; gx < mres; gx++) {
                 size_t i = (size_t)gy * mres + gx;
@@ -452,6 +485,47 @@ int swayRecogGpuSelftestMain(const std::string& workDir) {
     }
     if (blades == 0 && cg > 400) {
         printf(_("  [FAIL] 草地无草叶曲线\n"));
+        fails++;
+    }
+
+    // ── 区域语义断言 (#1694 风主: 严格在线框范围内 一根一根草/一棵一棵树) ──
+    //   夹具=用户线框: 森林盒=树林线框 (只许树), 草甸多边形=草地线框 (只许草)
+    auto inMeadow = [](float u100, float v100) {
+        if (u100 < 18.0f) return false;
+        float vt = u100 < 40.0f ? 92.0f : (u100 < 73.0f ? 87.0f : 76.5f);
+        return v100 >= vt - 0.5f;                // 0.5% 容差 (边缘格)
+    };
+    int grassOut = 0;
+    for (const auto& E : res.entities) {
+        if (E.isForest) continue;
+        if (!inMeadow(E.cx * 100.0f, E.rootY * 100.0f)) grassOut++;
+    }
+    int meadowBlades = 0;
+    for (const auto& C : res.curves) {
+        if (C.kind != swayrecog::CK_Blade) continue;
+        float cmx = 0, cmy = 0;
+        for (size_t k = 0; k < C.u.size(); k++) {
+            cmx += C.u[k];
+            cmy += C.v[k];
+        }
+        if (inMeadow(cmx / C.u.size() * 100.0f,
+                     cmy / C.u.size() * 100.0f))
+            meadowBlades++;
+    }
+    printf(_("  草甸外草实体=%d 草甸内草叶=%d 树实体=%d (一棵一棵验收)\n"),
+           grassOut, meadowBlades, entF);
+    if (grassOut > 0) {
+        printf(_("  [FAIL] %d 个草实体落在草地线框外 (森林/水面长草)\n"),
+               grassOut);
+        fails++;
+    }
+    if (meadowBlades < 30) {
+        printf(_("  [FAIL] 草甸仅 %d 条草叶曲线 (<30 = 整片识别回归)\n"),
+               meadowBlades);
+        fails++;
+    }
+    if (entF > 0 && entF < 80) {
+        printf(_("  [FAIL] 树实体仅 %d 棵 (<80 = 多棵并一实体回归)\n"), entF);
         fails++;
     }
     if (res.validationFails > 0) {

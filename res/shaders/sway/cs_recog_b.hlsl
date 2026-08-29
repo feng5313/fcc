@@ -10,10 +10,11 @@
 // ============================================================================
 #define WORK    1024
 #define MAXCAND 32768
-#define MAXSEED 512
-#define MAXCURVE 4096
+#define MAXSEED 1024
+#define MAXCURVE 6144
 #define MAXPT   (1 << 20)
-#define MAXRUN  65536
+#define MAXRUN  131072    // r9: 局部峰60%阈浅谷拆分 → 游程数暴涨 (旧65536
+                          //   会截断草甸底部拆分段)
 
 cbuffer CB : register(b0) {
     float4 r0;   // x=imgW y=imgH z=maskMres w=0
@@ -26,6 +27,7 @@ cbuffer CB : register(b0) {
 #define IMGW     r0.x
 #define IMGH     r0.y
 #define SLOT     r1.x
+#define GHI      r1.y   // 绿优势种子门 (r10 列扫描叶尖轮廓用, 同管线A)
 #define GLO      r1.z
 #define MINCELLS r2.z
 #define CHMIN    r4.x
@@ -44,6 +46,7 @@ StructuredBuffer<uint4>  runRd     : register(t9);
 StructuredBuffer<uint>   runPrevRd : register(t10);
 StructuredBuffer<uint>   rowOffRd  : register(t11); // WORK+1
 StructuredBuffer<float4> entRd     : register(t12); // EntityG 4×float4
+StructuredBuffer<uint>   tipsRd    : register(t13); // 叶尖段索引 (CPU 子计数)
 
 // ── UAV (8个: u0..u7) ──────────────────────────────────────────────────
 RWStructuredBuffer<uint>   uMisc   : register(u0);
@@ -66,29 +69,40 @@ uint  featAmpQ(uint p)  { return (featBits(p) >> 2) & 63u; }
 //   纹理阈亮度自适应 — 暗森林保护, 见管线A slotBit 注释)
 bool  slotBit(uint p) {
     if ((featBits(p) & (SLOT < 0.5 ? 1u : 2u)) == 0u) return false;
-    float thr = max(AMPQ, featLum(p) * 0.07);
+    float thr = max(AMPQ, featLum(p) * 0.05);
     return featAmpQ(p) >= (uint)clamp(thr, 0.0, 63.0);
 }
-uint  slotBase()          { return SLOT < 0.5 ? 0u : 512u; }
+uint  slotBase()          { return SLOT < 0.5 ? 0u : 1024u; }
 uint  slotId()            { return SLOT < 0.5 ? 0u : 1u; }
+
 
 // 预留曲线点区段: 返回起始索引; 容量满 → -1
 int reservePts(uint n) {
     uint old;
     InterlockedAdd(uMisc[4], n, old);
-    if (old + n > MAXPT) { InterlockedAdd(uMisc[4], -(int)n); return -1; }
+    if (old + n > MAXPT) {
+        InterlockedAdd(uMisc[4], -(int)n);
+        InterlockedAdd(uMisc[22], 1u);          // 诊断: 点容量拒
+        return -1;
+    }
     return (int)old;
 }
 bool appendHdr(int start, uint n, uint kindSpecies, uint slot) {
     uint old;
     InterlockedAdd(uMisc[5], 1, old);
-    if (old >= MAXCURVE) { InterlockedAdd(uMisc[5], -1); return false; }
+    if (old >= MAXCURVE) {
+        InterlockedAdd(uMisc[5], -1);
+        InterlockedAdd(uMisc[23], 1u);          // 诊断: 头容量拒
+        return false;
+    }
     uCHdr[old] = int4(start, (int)n, (int)kindSpecies, (int)slot);
     return true;
 }
-// 写一条曲线 (pts 固定容量 32; 调用方保证 n ≤ 30)
 void writeCurve(in float4 pts[32], uint n, uint kind, uint species) {
-    if (n < 2u) return;
+    if (n < 2u) {
+        InterlockedAdd(uMisc[24], 1u);          // 诊断: 点数<2
+        return;
+    }
     int s = reservePts(n);
     if (s < 0) return;
     [loop] for (uint k = 0; k < n; k++) uCPt[s + k] = pts[k];
@@ -353,7 +367,11 @@ void csContour(uint3 id : SV_DispatchThreadID) {
     maxY -= 1u;
     if (maxY <= minY) return;
     float inv = 1.0 / WORK;
-    uint cap = 4u * (uint)CTMAX + 4u;
+    // 容量按实体带宽定 (#1694: MAXSEED 512→1024 一棵一棵后, 固定
+    //   4×CTMAX 冠预留 2004 点/冠 × 700 树 = 1.4M > MAXPT 1M 会爆;
+    //   实际角点数 ≤ 4×带行数+8, 带宽 clamp 4×CTMAX+4)
+    uint cap = min(4u * (maxY - minY + 1u) + 8u,
+                   4u * (uint)CTMAX + 4u);
     int s = reservePts(cap);
     if (s < 0) return;
     uint n = 0;
@@ -437,24 +455,87 @@ void csContour(uint3 id : SV_DispatchThreadID) {
         InterlockedAdd(uMisc[14], 1u);                      // 诊断: 发出轮廓
     }
 }
+// ============================================================================
+// 草叶: 行域游程拆分 + 叶尖驱动回溯链 (#1694 r13 — 列域法/旧链法均废弃)
+//   r12 列域上轮廓法实测: 横向连绵密草丛 → 段=横向带 → 曲线成水平短线
+//   (与叶片方向正交)。行域法方向正确 (链=根→尖竖向路径), r8/r9 失败在
+//   链接图结构: 底部密草行内段横向紧邻 → 链接成网, chainNext 单子遍历
+//   丢分支 + 巨链。r13: csStitch 构父子网 (唯一父) + csChainCnt 子计数
+//   (原子累计入段表 w 字段); 叶尖 = 无子段 (下行死端); 每叶尖沿 runPrev
+//   回溯至链头 = 完整 根→尖 路径 = 1 条曲线。多尖共茎 → 多条完整路径
+//   (茎段共享), 零分支丢失。点序反转 → pts[0]=根 (风主: root=底部端点)。
+// ============================================================================
+// 叶内暗谷拆分: 60%×局部窗口峰值 (±8px) — r9 版 (密草浅谷可拆, 暗叶
+//   局部峰自适应不被远端亮叶误杀; 绝对下限 GLO-2 防暗游程乱拆)
+uint bladePeakAt(uint x0, uint x1, uint y, uint xc) {
+    uint a = xc > 8u ? xc - 8u : 0u;
+    if (a < x0) a = x0;
+    uint b = xc + 9u;
+    if (b > x1) b = x1;
+    uint mx = 0;
+    [loop] for (uint x = a; x < b; x++)
+        mx = max(mx, featGreen(featTex.Load(int3(x, y, 0))));
+    return mx;
+}
+uint bladeSplitN(uint x0, uint x1, uint y) {
+    if (SLOT < 0.5f || x1 <= x0) return x1 > x0 ? 1u : 0u;
+    uint cnt = 0;
+    bool inB = false;
+    [loop] for (uint x = x0; x < x1; x++) {
+        uint thr = max((uint)GLO - 2u, bladePeakAt(x0, x1, y, x) * 60u / 100u);
+        bool b = featGreen(featTex.Load(int3(x, y, 0))) >= thr;
+        if (b && !inB) { cnt++; inB = true; }
+        else if (!b) inB = false;
+    }
+    // r14: 全暗游程 (slotBit on 但无绿 — 水面/土地纹理假信号) 返回 0 段。
+    //   旧 max(cnt,1) 保留 1 段 → (0,1024) 全宽假段 → 26 条巨链横跨全图
+    //   → 每链挂数百碎段端点重复输出 (段表 dump 实证)。
+    return cnt;
+}
+// 第 s 个子游程边界 [bx0,bx1) (与 bladeSplitN 同一遍扫描规则 → 行前缀和
+//   一致)。r14: 恢复双边界 — r13 误删段内右界逻辑, csRunEmit 用"游程
+//   右界"当段右界 → 全部段拉宽到游程尾 (段表 dump: (0,1024)(876,1024)
+//   交替) → 链结构全坏。
+bool bladeSub(uint x0, uint x1, uint y, uint s, out uint bx0, out uint bx1) {
+    uint cnt = 0;
+    bool inB = false;
+    [loop] for (uint x = x0; x < x1; x++) {
+        uint thr = max((uint)GLO - 2u, bladePeakAt(x0, x1, y, x) * 60u / 100u);
+        bool b = featGreen(featTex.Load(int3(x, y, 0))) >= thr;
+        if (b && !inB) {
+            if (cnt == s) { bx0 = x; inB = true; }
+            else inB = true;
+        } else if (!b && inB) {
+            if (cnt == s) { bx1 = x; return true; }
+            cnt++;
+            inB = false;
+        }
+    }
+    if (inB && cnt == s && x1 > x0) { bx1 = x1; return true; }
+    return false;
+}
 
-// ============================================================================
-// 草叶/垂柳枝条: 逐行游程 → 竖向链串接 → 带宽度中心线曲线
-// ============================================================================
+// csRunCount: 每行拆分后子游程数 → uRowCnt
 [numthreads(64, 1, 1)]
 void csRunCount(uint3 id : SV_DispatchThreadID) {
     uint y = id.x;
     if (y >= WORK) return;
     uint cnt = 0;
     bool inRun = false;
+    uint x0 = 0;
     [loop] for (uint x = 0; x < WORK; x++) {
         bool b = slotBit(featTex.Load(int3(x, y, 0)));
-        if (b && !inRun) { cnt++; inRun = true; }
-        else if (!b) inRun = false;
+        if (b && !inRun) { x0 = x; inRun = true; }
+        else if (!b && inRun) {
+            cnt += bladeSplitN(x0, x, y);
+            inRun = false;
+        }
     }
+    if (inRun) cnt += bladeSplitN(x0, WORK, y); // 游程延伸到行尾
     uRowCnt[y] = cnt;
 }
 
+// csRowPrefix: 行前缀和 → uRowOff[0..WORK]
 [numthreads(1, 1, 1)]
 void csRowPrefix() {
     uint sum = 0;
@@ -465,9 +546,8 @@ void csRowPrefix() {
     uRowOff[WORK] = min(sum, MAXRUN);
 }
 
-// csRunEmit: 每 RUN 一个线程; 状态机循环内【只侦测不写UAV】(写在循环外一次,
-//   规避 d3dcompiler "flattened side effect" 内部错误):
-//   二分定位所属行 → 走行找第 nth 个游程边界 → 循环后单次 uRun[t] 写入
+// csRunEmit: 每 RUN 一线程; 二分定位行 → 走行找第 nth 子游程 (与 Count
+//   同规则) → 段表 uRun[t]={sx0,sx1,y,子计数0}
 [numthreads(64, 1, 1)]
 void csRunEmit(uint3 id : SV_DispatchThreadID) {
     uint t = id.x;
@@ -482,130 +562,147 @@ void csRunEmit(uint3 id : SV_DispatchThreadID) {
     uint nth = t - rowOffRd[y];
     bool inRun = false;
     bool found = false;
-    uint x0 = 0, nx0 = 0, nx1 = 0;
-    uint seen = 0;
-    [loop] for (uint x = 0; x < WORK; x++) {
+    uint sx0 = 0, sx1 = 0;
+    uint x0 = 0, seen = 0;
+    [loop] for (uint x = 0; x < WORK && !found; x++) {
         bool b = slotBit(featTex.Load(int3(x, y, 0)));
         if (b && !inRun) { x0 = x; inRun = true; }
         else if (!b && inRun) {
-            if (seen == nth) { found = true; nx0 = x0; nx1 = x; }
-            seen++;
+            uint k = bladeSplitN(x0, x, y);
+            if (nth < seen + k) {
+                bladeSub(x0, x, y, nth - seen, sx0, sx1);
+                found = true;
+            }
+            seen += k;
             inRun = false;
         }
-        if (found) break;
     }
-    if (!found && inRun && seen == nth) { found = true; nx0 = x0; nx1 = WORK; }
-    if (found) uRun[t] = uint4(nx0, nx1, y, 0u);      // 循环外唯一一次写
+    if (!found && inRun) {                      // 游程延伸到行尾
+        uint k = bladeSplitN(x0, WORK, y);
+        if (nth < seen + k) {
+            bladeSub(x0, WORK, y, nth - seen, sx0, sx1);
+            found = true;
+        }
+    }
+    if (found) uRun[t] = uint4(sx0, sx1, y, 0u);      // 循环外唯一一次写
 }
 
-// csStitch: 与上一行游程最佳重叠 ≥50% → 链接 (父指针), 否则=链头
+// csStitch: 与上一行子游程链接 (唯一父 → uRunPrev)。双判据 (r8):
+//   重叠≥最短边50% OR 中心距 ≤ (宽N+宽P)/2+2px 且绝对上限 6px。
+//   r14 关键修复: 无绝对上限时宽段(半宽和 20px+)把横移 10px 的不相干
+//   段全链上 → 仅 26 条巨链, 每链挂 ~447 个碎段端点全部当"叶尖"重复
+//   回溯输出; 6px 绝对上限 = 叶间间隙判据, 间隙>6px 视为不同叶正确
+//   断链 → 每片草叶独立成链。合法段中取重叠最大者; 无重叠合法段时
+//   取中心距最近者。
+//   r13: 段表读改 uRun UAV 自读 (bRun 不绑 SRV 无 hazard)。
 [numthreads(64, 1, 1)]
 void csStitch(uint3 id : SV_DispatchThreadID) {
     uint i = id.x;
     if (i >= rowOffRd[WORK]) return;
-    uint4 rn = runRd[i];
+    uint4 rn = uRun[i];
     if (rn.z == 0u) { uRunPrev[i] = 0xFFFFFFFFu; return; }
     uint lo = rowOffRd[rn.z - 1u], hi = rowOffRd[rn.z];
+    int cN = (int)(rn.x + rn.y) / 2;
+    int wN = (int)(rn.y - rn.x);
     uint best = 0xFFFFFFFFu;
     int bestOv = 0;
+    int bestCd = 0x7fffffff;
     [loop] for (uint j = lo; j < hi && j < MAXRUN; j++) {
-        uint4 rp = runRd[j];
+        uint4 rp = uRun[j];
         int ov = (int)min(rn.y, rp.y) - (int)max(rn.x, rp.x);
-        if (ov > bestOv) { bestOv = ov; best = j; }
-    }
-    if (best != 0xFFFFFFFFu) {
-        int minLen = (int)min(rn.y - rn.x, runRd[best].y - runRd[best].x);
-        if (bestOv * 2 < minLen) best = 0xFFFFFFFFu;        // 重叠<50% → 断链
+        int cP = (int)(rp.x + rp.y) / 2;
+        int wP = (int)(rp.y - rp.x);
+        int cd = cN > cP ? cN - cP : cP - cN;
+        int slack = min((wN + wP) / 2 + 2, 6);          // 绝对上限 6px
+        bool ok = (ov * 2 >= (int)min(rn.y - rn.x, rp.y - rp.x))
+               || (cd <= slack);
+        if (!ok) continue;
+        if (ov > 0 && ov > bestOv) { bestOv = ov; best = j; }
+        else if (ov <= 0 && best == 0xFFFFFFFFu && cd < bestCd) {
+            bestCd = cd; best = j;
+        }
     }
     uRunPrev[i] = best;
+    // r13: 子计数改 CPU 回读统计 (GPU InterlockedAdd 对 uRun[p].w 的
+    //   累计在独立核/合并核均观察不到效果 — 莫名失效, 详见 cpp 注释)
 }
 
-// 链的下一环: 下一行游程中 prev==cur 的第一个
-uint chainNext(uint cur) {
-    uint4 rc = runRd[cur];
-    if (rc.z + 1u >= WORK) return 0xFFFFFFFFu;
-    uint lo = rowOffRd[rc.z + 1u], hi = rowOffRd[rc.z + 2u];
-    [loop] for (uint j = lo; j < hi && j < MAXRUN; j++)
-        if (runPrevRd[j] == cur) return j;
-    return 0xFFFFFFFFu;
-}
-
-// csChainEmit: 链头出发 → 草叶(kind3) 带宽度中心线曲线
-//   (#8104: 放弃柳枝识别 — 森林槽链不输出; 树物理数据 = 树干+树冠曲线)
+// csChainEmit(槽6): 叶尖驱动回溯 — 叶尖= 子计数0 (含无子链尾); 沿
+//   runPrev 回溯至链头 → 完整 根→尖 路径。两遍回溯 (首遍计长 → 自适应
+//   步长 ≤30 点), 点序反转 → pts[0]=根。多尖共茎 → 多条完整路径。
+//   诊断: uMisc[16]=到达 [17]=短径拒 [18]=绿门拒 [19]=点数拒
 [numthreads(64, 1, 1)]
 void csChainEmit(uint3 id : SV_DispatchThreadID) {
-    uint i = id.x;
-    if (i >= rowOffRd[WORK]) return;
-    if (SLOT < 0.5f) return;                    // 放弃柳枝: 森林槽无链曲线
-    if (runPrevRd[i] != 0xFFFFFFFFu) return;                // 非链头
+    uint k = id.x;
+    if (k >= (uint)r5.z) return;                // r5.z=tipN (B期复用 FILLOFF)
+    if (SLOT < 0.5f) return;                    // 森林槽无草叶曲线
+    uint i = tipsRd[k];                         // 叶尖段索引 (CPU 子计数提取)
+    if (i >= MAXRUN) return;
+    InterlockedAdd(uMisc[16], 1u);              // 诊断: 到达
     float inv = 1.0 / WORK;
-    // 走链: 长度/平均半宽/端点
+    // 首遍: 回溯计长
     uint len = 0;
-    float hwSum = 0;
     uint cur = i;
-    uint4 head = runRd[i];
     [loop] while (len < 4u * WORK) {
-        uint4 rc = runRd[cur];
         len++;
-        hwSum += (rc.y - rc.x);
-        uint nxt = chainNext(cur);
-        if (nxt == 0xFFFFFFFFu) break;
-        cur = nxt;
+        uint p = runPrevRd[cur];
+        if (p == 0xFFFFFFFFu || p >= MAXRUN) break;
+        cur = p;
     }
-    if (len < (uint)CHMIN) return;                          // 短链丢弃
-    // 链平均绿优势门控 (双保险 #1694: 游程中心像素实际色度 — 纹理门控漏网
-    //   的天空雾霭/水面残余链在此剔除; 阈=槽绿优势下限 GLO)
-    float gSum = 0;
-    uint gN = 0;
+    if (len < (uint)CHMIN) {
+        InterlockedAdd(uMisc[17], 1u);          // 诊断: 短径拒
+        return;
+    }
+    // 第二遍: 自适应步长取点 (尖→根), pts 反转 → 根在前
+    uint step = max(1u, (len + 27u) / 28u);
+    float4 rev[32];
+    uint np = 0;
+    uint seen = 0;
     cur = i;
-    [loop] while (gN < 256u) {
+    [loop] while (np < 30u && seen < len) {
         uint4 rc = runRd[cur];
-        uint cxp = min((rc.x + rc.y) / 2u, WORK - 1u);
-        gSum += featGreen(featTex.Load(int3(cxp, rc.z, 0)));
-        gN++;
-        uint nxt = chainNext(cur);
-        if (nxt == 0xFFFFFFFFu) break;
-        cur = nxt;
-    }
-    if (gN == 0u || gSum / (float)gN < GLO) return;
-    float avgHWpx = hwSum * 0.5f / len;                     // 平均半宽(工作px)
-    uint4 tail = runRd[cur];
-    float midU = (head.x + head.y + tail.x + tail.y) * 0.25f * inv;
-    float midV = (head.z + tail.z) * 0.5f * inv;
-    uint kind = 3u, species;
-    {
-        // 草种归属: 最近草地实体
-        float bd = 1e9;
-        species = 4u;
-        [loop] for (uint e = 512u; e < 1024u; e++) {
-            float4 c = entRd[e * 4u + 2u];
-            if (c.w < 0.5f) continue;
-            float4 a = entRd[e * 4u + 0u];
-            float d = (midU - a.x) * (midU - a.x) + (midV - a.y) * (midV - a.y);
-            if (d < bd) { bd = d; species = (uint)c.z; }
-        }
-    }
-    // 二次走链采点 (每 CHSTEP 行一点, 上限30 = 数组容量32-2)
-    float4 pts[32]; uint np = 0;
-    uint lastY = 0xFFFFFFFFu;
-    cur = i;
-    [loop] while (np < 30u) {
-        uint4 rc = runRd[cur];
-        if (lastY == 0xFFFFFFFFu || rc.z - lastY >= (uint)CHSTEP) {
-            pts[np] = float4((rc.x + rc.y) * 0.5f * inv, (rc.z + 0.5f) * inv,
+        if (seen % step == 0u) {
+            rev[np] = float4((rc.x + rc.y) * 0.5f * inv, (rc.z + 0.5f) * inv,
                              (rc.y - rc.x) * 0.5f * inv, 0);
             np++;
-            lastY = rc.z;
         }
-        uint nxt = chainNext(cur);
-        if (nxt == 0xFFFFFFFFu) break;
-        cur = nxt;
+        seen++;
+        uint p = runPrevRd[cur];
+        if (p == 0xFFFFFFFFu || p >= MAXRUN) break;
+        cur = p;
     }
-    writeCurve(pts, np, kind, species);
-}
-
-// csFill7: uRunPrev 填充 (值=FILLVAL, 数量=FILLCNT)
-[numthreads(256, 1, 1)]
-void csFill7(uint3 id : SV_DispatchThreadID) {
-    if (id.x < (uint)r3.z) uRunPrev[id.x] = (uint)r5.y;
+    if (np < 2u) {
+        InterlockedAdd(uMisc[19], 1u);          // 诊断: 点数拒
+        return;
+    }
+    // 绿优势门控 (路径点中心平均, 拒天空雾霭/水面残余) — r14: 段右界
+    //   bug 修复后路径点回归真实叶片位置, 绿门恢复原语义
+    float gSum = 0;
+    [loop] for (uint k2 = 0; k2 < np; k2++) {
+        int gx = (int)(rev[k2].x * WORK);
+        int gy = (int)(rev[k2].y * WORK);
+        gx = min(max(gx, 0), (int)WORK - 1);
+        gy = min(max(gy, 0), (int)WORK - 1);
+        gSum += featGreen(featTex.Load(int3(gx, gy, 0)));
+    }
+    if (gSum / (float)np < GLO) return;
+    // pts 反转 (根在前; root=底部端点 = v 最大端附近)
+    float4 pts[32];
+    [loop] for (uint k2 = 0; k2 < np; k2++) pts[k2] = rev[np - 1u - k2];
+    // 种属归属: 最近草地实体 (路径中点)
+    float midU = pts[np / 2u].x;
+    float midV = pts[np / 2u].y;
+    uint species;
+    {
+        float bd = 1e9;
+        species = 4u;
+        [loop] for (uint e = 1024u; e < 2048u; e++) {
+            float4 cc = entRd[e * 4u + 2u];
+            if (cc.w < 0.5f) continue;
+            float4 a = entRd[e * 4u + 0u];
+            float d = (midU - a.x) * (midU - a.x) + (midV - a.y) * (midV - a.y);
+            if (d < bd) { bd = d; species = (uint)cc.z; }
+        }
+    }
+    writeCurve(pts, np, 3u, species);
 }

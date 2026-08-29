@@ -205,7 +205,8 @@ constexpr int kMaxLines = 512;
 // ============================================================================
 using SwayEntity = swayrecog::Entity;
 std::vector<SwayEntity> s_entities;
-constexpr int kMaxEntities = 1024;   // 512/槽 ×2
+constexpr int kMaxEntities = 2048;   // 1024/槽 ×2 (#1694 一棵一棵: 种子粒度
+                                     //   提升后实体上限同步扩容)
 
 void runLineDetection() {
     double t0 = platformGetTime();
@@ -802,10 +803,13 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
     };
     const float lw = (std::max)(1.5f, dispW / 1600.0f);
     // 顶点预算: ImGui 单 DrawCmd 65535 顶点, 越界触发命令分裂→图元丢失
-    //   (闪烁根因 #1706 已证). 曲线抽稀+总量限流, 总顶点 ≤ ~5000.
-    constexpr int kMaxCurvesDraw = 96;
+    //   (闪烁根因 #1706 已证). 曲线抽稀+总量限流.
+    //   r14 (#1694): "每片草都有数据"后曲线达 2646 条 (273 干+273 冠
+    //   +2092 叶) — 旧 96 条限流使 UI 下草叶一条不显示; 限流扩至全量,
+    //   顶点预算 32000 (单 cmd 上限 65535 内)
+    constexpr int kMaxCurvesDraw = 4096;
     constexpr int kMaxPtsPerCurve = 96;
-    constexpr int kVertexBudget = 5000;
+    constexpr int kVertexBudget = 32000;
     int vertexUsed = 0;
     static std::vector<ImVec2> s_pts, s_a, s_b;   // 复用缓冲 (单渲染线程)
     int drawn = 0;
@@ -820,18 +824,23 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
             s_pts.push_back(toScreen(C.u[k], C.v[k]));
         if (s_pts.size() < 2) continue;
         ImU32 col;
+        float clw = lw;
+        // 风主验收色标 (#1694): 树干/草叶/草茎=纯黄, 树冠闭合=纯绿
+        //   r14: 叶曲线 2092 条 — alpha 降低+线宽减半, 底图草形透出
         switch (C.kind) {
         case swayrecog::CK_Crown:
-            col = IM_COL32(0, 170, 70, 220); break;          // 深绿 树冠
+            col = IM_COL32(0, 255, 0, 220); break;           // 纯绿 树冠
         case swayrecog::CK_Trunk:
-            col = IM_COL32(255, 140, 0, 230); break;         // 橙 树干
+            col = IM_COL32(255, 255, 0, 230); break;         // 纯黄 树干
         case swayrecog::CK_WillowBranch:
-            col = IM_COL32(190, 255, 90, 210); break;        // 亮黄绿 柳枝
+            col = IM_COL32(255, 255, 0, 210); break;         // 纯黄(弃用)
         default:
-            col = IM_COL32(120, 255, 120, 200); break;       // 浅绿 草叶
+            col = IM_COL32(255, 255, 0, 110);          // 纯黄 草叶/茎
+            clw = lw * 0.6f;
+            break;
         }
         dl->AddPolyline(s_pts.data(), (int)s_pts.size(), col,
-                        C.closed ? ImDrawFlags_Closed : 0, lw);
+                        C.closed ? ImDrawFlags_Closed : 0, clw);
         vertexUsed += (int)s_pts.size() * 2;
         drawn++;
         // 带宽度曲线: 半宽>0 时画两条法向偏移轮廓 (细线, 表现带宽物理)

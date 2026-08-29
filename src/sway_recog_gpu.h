@@ -21,8 +21,8 @@
 namespace swayrecog {
 
 constexpr int kWorkRes = 1024;   // 识别工作分辨率 (需 maskMres×4)
-constexpr int kMaxEntitiesSlot = 512;
-constexpr int kMaxCurves = 4096;
+constexpr int kMaxEntitiesSlot = 1024;
+constexpr int kMaxCurves = 6144;
 constexpr int kMaxCurvePts = (1 << 20);
 
 /// 植株类型 (与 ps_sway.hlsl B.w 打包一致: B.w = 16*槽位 + type)

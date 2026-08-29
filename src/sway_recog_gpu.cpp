@@ -29,7 +29,8 @@ namespace swayrecog {
 
 // 前置声明 (实现在本文件尾部)
 void validateAndBuildLines(Result& out, const uint8_t* maskF,
-                           const uint8_t* maskG, int mres);
+                           const uint8_t* maskG, int mres,
+                           const uint8_t* work = nullptr);
 void buildStatsLine(Result& out);
 
 // ============================================================================
@@ -38,10 +39,24 @@ void buildStatsLine(Result& out);
 static constexpr int kMres = 256;                 // mask 分辨率 (WORK/4)
 static_assert(kWorkRes == kMres * 4, "MSSCL=4");
 static constexpr float kMinCells = 120.0f;        // CPU v9.1 离线校准
-static constexpr float kCellSize = 16.0f;
-static constexpr float kGHiF = 12.0f, kGLoF = 8.0f;    // 森林 绿优势阈
+static constexpr float kCellSize = 8.0f;           // 种子格元 8px (格网128²):
+                                                   //   3×3格NMS=24px 抑制半径,
+                                                   //   树粒度 (旧16px格=48px把
+                                                   //   相邻树并成巨实体 #1694)
+static constexpr float kGHiF = 7.0f, kGLoF = 6.0f;     // 森林 绿优势阈
+                                                    //   (#1694 r8 风主"每棵树
+                                                    //   都要有数据": 左坡阴影
+                                                    //   树区绿优势 P10=7 P50=12,
+                                                    //   旧门12拒半数暗区像素→
+                                                    //   阴影树漏检; 7覆盖暗区,
+                                                    //   水面/岩石由slotBit掩码
+                                                    //   ∧纹理门拒; GLO=6<GHI
+                                                    //   保持门控链自洽)
 static constexpr float kGHiG = 16.0f, kGLoG = 10.0f;   // 草地 绿优势阈
-static constexpr float kChainMinRows = 12.0f;     // 链最短行数 (≈0.012UV)
+static constexpr float kChainMinRows = 4.0f;       // 链最短行数 (#1694 r8:
+                                                   //   旧12丢弃断链短叶段,
+                                                   //   "每片草都有数据"; 4行
+                                                   //   仍滤单行噪段)
 static constexpr float kChainStep = 3.0f;
 static constexpr float kContourMaxSide = 500.0f;  // 树冠轮廓单侧最多角点
 static constexpr float kTrunkStep = 4.0f;         // 树干线行采样步长
@@ -109,8 +124,12 @@ struct Gpu {
     ID3D11ShaderResourceView* srvRowOff = nullptr;
     ID3D11Buffer* bRun = nullptr;    ID3D11UnorderedAccessView* uRun = nullptr;
     ID3D11ShaderResourceView* srvRun = nullptr;
+    ID3D11Buffer* stRun = nullptr;                   // staging: 段表回读 (诊断)
     ID3D11Buffer* bRunPrev = nullptr; ID3D11UnorderedAccessView* uRunPrev = nullptr;
     ID3D11ShaderResourceView* srvRunPrev = nullptr;
+    ID3D11Buffer* stRunPrev = nullptr;              // staging: 父表回读 (诊断)
+    ID3D11Buffer* bTips = nullptr;                  // 叶尖段索引 (CPU 子计数)
+    ID3D11ShaderResourceView* srvTips = nullptr;
     // staging (回读)
     ID3D11Buffer* stMisc = nullptr;  ID3D11Buffer* stEnt = nullptr;
     ID3D11Buffer* stCHdr = nullptr;  ID3D11Buffer* stCPt = nullptr;
@@ -118,7 +137,7 @@ struct Gpu {
     ID3D11Buffer* cb = nullptr;
 
     ID3D11ComputeShader* csA[13] = {};   // A: 8主核+5fill
-    ID3D11ComputeShader* csB[8] = {};    // B: 7主核+1fill
+    ID3D11ComputeShader* csB[7] = {};    // B: 分型/轮廓/游程/前缀/段/链/回溯
     unsigned gen = (unsigned)-1;
 
     void release() {
@@ -144,7 +163,10 @@ struct Gpu {
         SAFE_RELEASE(bRowCnt);    SAFE_RELEASE(uRowCnt);
         SAFE_RELEASE(bRowOff);    SAFE_RELEASE(uRowOff); SAFE_RELEASE(srvRowOff);
         SAFE_RELEASE(bRun);       SAFE_RELEASE(uRun);    SAFE_RELEASE(srvRun);
+        SAFE_RELEASE(stRun);
         SAFE_RELEASE(bRunPrev);   SAFE_RELEASE(uRunPrev); SAFE_RELEASE(srvRunPrev);
+        SAFE_RELEASE(stRunPrev);
+        SAFE_RELEASE(bTips);      SAFE_RELEASE(srvTips);
         SAFE_RELEASE(stMisc);     SAFE_RELEASE(stEnt);
         SAFE_RELEASE(stCHdr);     SAFE_RELEASE(stCPt);   SAFE_RELEASE(stRowOff);
         SAFE_RELEASE(cb);
@@ -232,7 +254,7 @@ static const CsEntry kEntriesA[] = {
 };
 static const CsEntry kEntriesB[] = {
     "csClassify", "csContour", "csRunCount", "csRowPrefix", "csRunEmit",
-    "csStitch", "csChainEmit", "csFill7",
+    "csStitch", "csChainEmit",
 };
 static int compileAll(ID3D11Device* dev) {
     const char* srcA = shaderMgr::getSource("sway/cs_recog_a.hlsl", "sway");
@@ -285,10 +307,10 @@ enum CsA {
     A_JFA, A_Aggregate, A_RowSpans, A_Fill1, A_Fill2, A_Fill3, A_Fill5,
     A_Fill6, A_Fill7, A_Count
 };
-// B 文件核索引
+// B 文件核索引 (#1694 r13: 行域游程 + 叶尖驱动回溯链; 子计数并入 Stitch)
 enum CsB {
     B_Classify = 0, B_Contour, B_RunCount, B_RowPrefix, B_RunEmit, B_Stitch,
-    B_ChainEmit, B_Fill7, B_Count
+    B_ChainEmit, B_Count
 };
 
 static bool ensureDevice(ID3D11Device* dev) {
@@ -346,7 +368,7 @@ static bool ensureDevice(ID3D11Device* dev) {
         dev->CreateTexture2D(&sd, nullptr, &s_gpu.stLabel);
     }
     // buffers: misc/cand/cell/statsE/spans/ent/chdr/cpt/rowcnt/rowoff/run
-    if (!tryStep(mkStructured(dev, 16, 4, &s_gpu.bMisc, &s_gpu.uMisc, nullptr,
+    if (!tryStep(mkStructured(dev, 32, 4, &s_gpu.bMisc, &s_gpu.uMisc, nullptr,
                               &s_gpu.stMisc),
                  __LINE__))
         return false;
@@ -355,23 +377,23 @@ static bool ensureDevice(ID3D11Device* dev) {
                               &s_gpu.uCand, nullptr, nullptr),
                  __LINE__))
         return false;
-    if (!tryStep(mkStructured(dev, 64 * 64, 4, &s_gpu.bCell, &s_gpu.uCell,
+    if (!tryStep(mkStructured(dev, 128 * 128, 4, &s_gpu.bCell, &s_gpu.uCell,
                               nullptr, nullptr),
                  __LINE__))
         return false;
-    if (!tryStep(mkStructured(dev, 1024 * 10, 4, &s_gpu.bStatsE, &s_gpu.uStatsE,
+    if (!tryStep(mkStructured(dev, 2048 * 10, 4, &s_gpu.bStatsE, &s_gpu.uStatsE,
                               &s_gpu.srvStatsE, nullptr),
                  __LINE__))
         return false;
-    if (!tryStep(mkStructured(dev, 1024 * kWorkRes, 4, &s_gpu.bSpMin,
+    if (!tryStep(mkStructured(dev, 2048 * kWorkRes, 4, &s_gpu.bSpMin,
                               &s_gpu.uSpMin, &s_gpu.srvSpMin, nullptr),
                  __LINE__))
         return false;
-    if (!tryStep(mkStructured(dev, 1024 * kWorkRes, 4, &s_gpu.bSpMax,
+    if (!tryStep(mkStructured(dev, 2048 * kWorkRes, 4, &s_gpu.bSpMax,
                               &s_gpu.uSpMax, &s_gpu.srvSpMax, nullptr),
                  __LINE__))
         return false;
-    if (!tryStep(mkStructured(dev, 1024 * 4, 16, &s_gpu.bEnt, &s_gpu.uEnt,
+    if (!tryStep(mkStructured(dev, 2048 * 4, 16, &s_gpu.bEnt, &s_gpu.uEnt,
                               &s_gpu.srvEnt, &s_gpu.stEnt),
                  __LINE__))
         return false;
@@ -392,12 +414,16 @@ static bool ensureDevice(ID3D11Device* dev) {
                               &s_gpu.stRowOff),
                  __LINE__))
         return false;
-    if (!tryStep(mkStructured(dev, 65536, 16, &s_gpu.bRun, &s_gpu.uRun,
-                              &s_gpu.srvRun, nullptr),
+    if (!tryStep(mkStructured(dev, 131072, 16, &s_gpu.bRun, &s_gpu.uRun,
+                              &s_gpu.srvRun, &s_gpu.stRun),
                  __LINE__))
         return false;
-    if (!tryStep(mkStructured(dev, 65536, 4, &s_gpu.bRunPrev, &s_gpu.uRunPrev,
-                              &s_gpu.srvRunPrev, nullptr),
+    if (!tryStep(mkStructured(dev, 131072, 4, &s_gpu.bRunPrev, &s_gpu.uRunPrev,
+                              &s_gpu.srvRunPrev, &s_gpu.stRunPrev),
+                 __LINE__))
+        return false;
+    if (!tryStep(mkStructured(dev, 16384, 4, &s_gpu.bTips, nullptr,
+                              &s_gpu.srvTips, nullptr),
                  __LINE__))
         return false;
     D3D11_BUFFER_DESC cbd = {};
@@ -533,14 +559,14 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
     cbBase.r4[2] = kContourMaxSide; cbBase.r4[3] = kTrunkStep;
     cbBase.r5[0] = kWillowMaxHW;
     cbBase.r5[3] = kAmpMinQ;
-    setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 64 * 64; c.r5[1] = 0; return c; }());
-    runCS(ctx, s_gpu.csA[A_Fill3], (64 * 64 + 255) / 256, 1, 1, {}, { {3, s_gpu.uCell} });
-    setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 1024 * 10; c.r5[1] = 0; return c; }());
-    runCS(ctx, s_gpu.csA[A_Fill5], (1024 * 10 + 255) / 256, 1, 1, {}, { {5, s_gpu.uStatsE} });
-    setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 1024 * kWorkRes; c.r5[1] = 0xFFFFFFFF; return c; }());
-    runCS(ctx, s_gpu.csA[A_Fill6], (1024 * kWorkRes + 255) / 256, 1, 1, {}, { {6, s_gpu.uSpMin} });
-    setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 1024 * kWorkRes; c.r5[1] = 0; return c; }());
-    runCS(ctx, s_gpu.csA[A_Fill7], (1024 * kWorkRes + 255) / 256, 1, 1, {}, { {7, s_gpu.uSpMax} });
+    setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 128 * 128; c.r5[1] = 0; return c; }());
+    runCS(ctx, s_gpu.csA[A_Fill3], (128 * 128 + 255) / 256, 1, 1, {}, { {3, s_gpu.uCell} });
+    setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 2048 * 10; c.r5[1] = 0; return c; }());
+    runCS(ctx, s_gpu.csA[A_Fill5], (2048 * 10 + 255) / 256, 1, 1, {}, { {5, s_gpu.uStatsE} });
+    setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 2048 * kWorkRes; c.r5[1] = 0xFFFFFFFF; return c; }());
+    runCS(ctx, s_gpu.csA[A_Fill6], (2048 * kWorkRes + 255) / 256, 1, 1, {}, { {6, s_gpu.uSpMin} });
+    setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 2048 * kWorkRes; c.r5[1] = 0; return c; }());
+    runCS(ctx, s_gpu.csA[A_Fill7], (2048 * kWorkRes + 255) / 256, 1, 1, {}, { {7, s_gpu.uSpMax} });
 
     // ── 特征纹理 ──
     setCB(ctx, cbBase);
@@ -575,8 +601,8 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         }());
         runCS(ctx, s_gpu.csA[A_Fill1], 1, 1, 1, {}, { {1, s_gpu.uMisc} });
         // 种子: 清格元格 → 局部极大候选
-        setCB(ctx, [&] { CBRecog c = cb; c.r3[2] = 64 * 64; c.r5[1] = 0; return c; }());
-        runCS(ctx, s_gpu.csA[A_Fill3], (64 * 64 + 255) / 256, 1, 1, {}, { {3, s_gpu.uCell} });
+        setCB(ctx, [&] { CBRecog c = cb; c.r3[2] = 128 * 128; c.r5[1] = 0; return c; }());
+        runCS(ctx, s_gpu.csA[A_Fill3], (128 * 128 + 255) / 256, 1, 1, {}, { {3, s_gpu.uCell} });
         setCB(ctx, cb);
         runCS(ctx, s_gpu.csA[A_Seeds], kWorkRes / 8, kWorkRes / 8, 1,
               { {3, s_gpu.srvFeat} },
@@ -659,7 +685,8 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
               { {6, s_gpu.srvSpMin}, {7, s_gpu.srvSpMax}, {8, s_gpu.srvStatsE},
                 {12, s_gpu.srvEnt} },
               { {0, s_gpu.uMisc}, {2, s_gpu.uCHdr}, {3, s_gpu.uCPt} });
-        // 草叶/柳枝链: 逐行游程 → 前缀和 → 串接 → 曲线
+        // 草叶 (#1694 r13): 行域游程拆分 → 前缀和 → 段表 → 父子网 →
+        // 子计数 → 叶尖回溯曲线
         runCS(ctx, s_gpu.csB[B_RunCount], kWorkRes / 64, 1, 1,
               { {3, s_gpu.srvFeat} }, { {4, s_gpu.uRowCnt} });
         runCS(ctx, s_gpu.csB[B_RowPrefix], 1, 1, 1,
@@ -669,27 +696,49 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         readStaging(ctx, s_gpu.stRowOff, ro, sizeof(ro));
         const uint32_t runN = ro[kWorkRes];
         if (slot == 0) out.chainF = (int)runN; else out.chainG = (int)runN;
-        setCB(ctx, [&] { CBRecog c = cb; c.r3[2] = 65536; c.r5[1] = 0xFFFFFFFF; return c; }());
-        runCS(ctx, s_gpu.csB[B_Fill7], 65536 / 256, 1, 1, {}, { {7, s_gpu.uRunPrev} });
-        setCB(ctx, cb);
-        // 每 run 一个线程 (B_RunEmit 存储索引=线程id; rowOff 走 SRV)
+        // 段表 (每 RUN 一线程; rowOff 走 SRV)
         runCS(ctx, s_gpu.csB[B_RunEmit], runN / 64 + 1, 1, 1,
               { {3, s_gpu.srvFeat}, {11, s_gpu.srvRowOff} },
               { {6, s_gpu.uRun} });
+        // 父子网 (唯一父 → uRunPrev; 段表经 UAV 自读, bRun 不绑 SRV)
         runCS(ctx, s_gpu.csB[B_Stitch], runN / 64 + 1, 1, 1,
-              { {9, s_gpu.srvRun}, {11, s_gpu.srvRowOff} },
-              { {7, s_gpu.uRunPrev} });
-        runCS(ctx, s_gpu.csB[B_ChainEmit], runN / 64 + 1, 1, 1,
+              { {11, s_gpu.srvRowOff} },
+              { {6, s_gpu.uRun}, {7, s_gpu.uRunPrev} });
+        // CPU 子计数 + 叶尖提取 (#1694 r13: GPU InterlockedAdd 对
+        //   uRun[p].w 的累计在独立核/合并核均观察不到效果 — 叶尖恒 11619
+        //   与链头 26 矛盾; 改 CPU 回读父表统计子计数, 叶尖列表
+        //   UpdateSubresource 传回 GPU — 确定可靠)
+        uint32_t tipN = 0;
+        if (runN > 0 && slot == 1) {
+            std::vector<uint32_t> rp(runN, 0), cnt(runN, 0), tips;
+            ctx->CopyResource(s_gpu.stRunPrev, s_gpu.bRunPrev);
+            readStaging(ctx, s_gpu.stRunPrev, rp.data(), rp.size() * 4);
+            for (uint32_t i2 = 0; i2 < runN; i2++) {
+                uint32_t p = rp[i2];
+                if (p != 0xFFFFFFFFu && p < runN) cnt[p]++;
+            }
+            for (uint32_t i2 = 0; i2 < runN; i2++)
+                if (cnt[i2] == 0) tips.push_back(i2);       // 无子 = 叶尖
+            tipN = (uint32_t)tips.size();
+            if (tipN > 0)
+                ctx->UpdateSubresource(s_gpu.bTips, 0, nullptr,
+                                       tips.data(), 0, 0);
+        }
+        // 叶尖回溯曲线 (每叶尖一线程; t13=叶尖列表; r5.z=tipN B期复用)
+        setCB(ctx, [&] { CBRecog c = cb; c.r5[2] = tipN; return c; }());
+        runCS(ctx, s_gpu.csB[B_ChainEmit], tipN / 64 + 1, 1, 1,
               { {3, s_gpu.srvFeat}, {9, s_gpu.srvRun}, {10, s_gpu.srvRunPrev},
-                {11, s_gpu.srvRowOff}, {12, s_gpu.srvEnt} },
+                {11, s_gpu.srvRowOff}, {12, s_gpu.srvEnt},
+                {13, s_gpu.srvTips} },
               { {0, s_gpu.uMisc}, {2, s_gpu.uCHdr}, {3, s_gpu.uCPt} });
+        setCB(ctx, cb);
         out.candCount = (int)candN;
     }
     unbindAll(ctx);
     out.msGpu = (float)(platformGetTime() - tGpu0) * 1000.0f;
 
     // ── 最终回读: misc(pt/hdr) → ent/chdr/cpt ──
-    uint32_t misc[16] = {};
+    uint32_t misc[32] = {};
     ctx->CopyResource(s_gpu.stMisc, s_gpu.bMisc);
     readStaging(ctx, s_gpu.stMisc, misc, sizeof(misc));
     const uint32_t ptCnt = misc[4] < kMaxCurvePts ? misc[4] : kMaxCurvePts;
@@ -697,7 +746,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
            "剔(area=%u 行稀=%u 弥散=%u)\n",
            misc[10], misc[13], misc[14], misc[11], misc[12], misc[15]);
     const uint32_t hdrCnt = misc[5] < kMaxCurves ? misc[5] : kMaxCurves;
-    std::vector<uint8_t> entRaw((size_t)1024 * 4 * 16);
+    std::vector<uint8_t> entRaw((size_t)2048 * 4 * 16);
     ctx->CopyResource(s_gpu.stEnt, s_gpu.bEnt);
     readStaging(ctx, s_gpu.stEnt, entRaw.data(), entRaw.size());
     std::vector<uint8_t> hdrRaw((size_t)hdrCnt * 16);
@@ -765,7 +814,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                skipRange);
 
     // ── 数值一致性校验 (vision 替代) + 线条表构建 ──
-    validateAndBuildLines(out, maskF, maskG, kMres);
+    validateAndBuildLines(out, maskF, maskG, kMres, work.data());
     const double t1 = platformGetTime();
     out.msTotal = (float)(t1 - t0) * 1000.0f;
     buildStatsLine(out);
@@ -1015,35 +1064,69 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
     }
 }
 
-// 椭圆 → 4段闭合贝塞尔 (精确参数化: C1=P(θi)+K·dP(θi), C2=P(θi+1)-K·dP)
-//   U/V=轴方向单位向量, a/b=半轴; 逆时针 θ: 0°,90°,180°,270°
-static void makeEllipseBez(Curve& C, float cx, float cy, float a, float b,
-                           float ux, float uy, float vx, float vy) {
-    C.bez.clear();
-    C.closed = true;
-    const float K = 0.552284749831f;
-    static const float cs[4] = {1.f, 0.f, -1.f, 0.f};    // cos θi
-    static const float sn[4] = {0.f, 1.f, 0.f, -1.f};    // sin θi
-    float px[4], py[4], tx[4], ty[4];
-    for (int i = 0; i < 4; i++) {
-        px[i] = cx + a * cs[i] * ux + b * sn[i] * vx;
-        py[i] = cy + a * cs[i] * uy + b * sn[i] * vy;
-        tx[i] = -a * sn[i] * ux + b * cs[i] * vx;        // dP/dθ
-        ty[i] = -a * sn[i] * uy + b * cs[i] * vy;
+// 草叶折线端部修剪 (#1694 多模态终审: 链串接后个别草叶首/尾伸入草丛间
+//   暗滩/湿沙缝隙 — mask 格级判据看不见格内暗像素, 叶尖/根"漂"在非草上。
+//   像素级绿优势 2g-r-b: 草叶≥20, 暗滩/沙<10。从两端剪掉连续暗段
+//   (按弧长: <60%总长才剪, 防整条暗叶误剪; 中段分散暗点容忍 — 视觉
+//   连续性优先)。work=nullptr 时跳过 (无像素可查)。
+static void trimBladeEnds(Curve& C, const uint8_t* work) {
+    if (!work) return;
+    auto greenAt = [&](size_t i) {
+        int x = (std::max)(0, (std::min)(kWorkRes - 1,
+                            (int)(C.u[i] * kWorkRes)));
+        int y = (std::max)(0, (std::min)(kWorkRes - 1,
+                            (int)(C.v[i] * kWorkRes)));
+        const uint8_t* p = work + ((size_t)y * kWorkRes + x) * 4;
+        return 2 * p[1] - p[0] - p[2];
+    };
+    size_t n = C.u.size();
+    if (n < 4) return;
+    float total = 0;
+    for (size_t i = 0; i + 1 < n; i++)
+        total += hypotf(C.u[i + 1] - C.u[i], C.v[i + 1] - C.v[i]);
+    if (total < 1e-6f) return;
+    const int kDark = 10;
+    // 首端连续暗段弧长
+    size_t head = 0;
+    float headLen = 0;
+    while (head < n && greenAt(head) < kDark) {
+        if (head + 1 < n)
+            headLen += hypotf(C.u[head + 1] - C.u[head],
+                              C.v[head + 1] - C.v[head]);
+        head++;
     }
-    for (int i = 0; i < 4; i++) {
-        int j = (i + 1) & 3;
-        BezSeg B;
-        B.x0 = px[i]; B.y0 = py[i];
-        B.cx1 = px[i] + K * tx[i]; B.cy1 = py[i] + K * ty[i];
-        B.cx2 = px[j] - K * tx[j]; B.cy2 = py[j] - K * ty[j];
-        B.x1 = px[j]; B.y1 = py[j];
-        C.bez.push_back(B);
+    if (head >= n || headLen > 0.60f * total) head = 0;   // 全暗/过长 → 不剪
+    // 尾端连续暗段弧长
+    size_t tail = 0;
+    float tailLen = 0;
+    for (size_t k = n; k > head; k--) {
+        if (greenAt(k - 1) >= kDark) break;
+        tail++;
+        if (k - 1 > 0)
+            tailLen += hypotf(C.u[k - 1] - C.u[k - 2],
+                              C.v[k - 1] - C.v[k - 2]);
+    }
+    if (tail >= n || tailLen > 0.60f * total) tail = 0;
+    if (head + tail > n - 3) return;                      // 剩余<3点 → 不剪
+    if (head < 2 && tail < 2) return;                     // 不足2点不动
+    dbgPrint("[识别#1694] 草叶修剪: head=%d(%.3f) tail=%d(%.3f) n=%d\n",
+             (int)head, headLen, (int)tail, tailLen, (int)n);
+    if (head) {
+        C.u.erase(C.u.begin(), C.u.begin() + head);
+        C.v.erase(C.v.begin(), C.v.begin() + head);
+        if (!C.halfW.empty())
+            C.halfW.erase(C.halfW.begin(), C.halfW.begin() + head);
+    }
+    if (tail) {
+        C.u.resize(C.u.size() - tail);
+        C.v.resize(C.v.size() - tail);
+        if (!C.halfW.empty()) C.halfW.resize(C.halfW.size() - tail);
     }
 }
 
 void validateAndBuildLines(Result& out, const uint8_t* maskF,
-                           const uint8_t* maskG, int mres) {
+                           const uint8_t* maskG, int mres,
+                           const uint8_t* work) {
     int fail = 0;
     std::string& fs = out.failSummary;
     // 只标记 (fail 计数/汇总在实体驱动重建尾部统一重算 — 重建淘汰的曲线
@@ -1213,10 +1296,14 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
     const int nE = (int)out.entities.size();
     const int nC = (int)out.curves.size();
     // 归属: 冠bbox中心→域内最近forest实体; 干根端→0.02UV内最近forest实体
+    // 双最近 1:1 配对 (#1694: 267 密树时同一冠/干曲线是多个实体的最近 →
+    //   重建 double-move 产生空曲线(n=0) → JSON C.u[0] 崩溃 + 异常冠;
+    //   "一棵一棵"语义 = 1实体 ↔ 1干+1冠 唯一配对, 贪心全局距离序, 确定)
     std::vector<int> cOfE((size_t)nE, -1), tOfE((size_t)nE, -1);
     std::vector<int> entOfC((size_t)nC, -1);          // 冠/干曲线→实体
     {
-        std::vector<float> cBest((size_t)nE, 1e9f), tBest((size_t)nE, 1e9f);
+        struct Cand { int e; float d; int ci; };
+        std::vector<Cand> cc, tc;
         for (int ci = 0; ci < nC; ci++) {
             const Curve& C = out.curves[ci];
             if (!C.isForest) continue;
@@ -1237,114 +1324,35 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                         my < E.vTop - 0.02f || my > E.rootY + 0.02f)
                         continue;                    // 冠中心不在实体域
                     float d = fabsf(mx - E.cx) + fabsf(my - E.cy);
-                    if (d < cBest[e]) {
-                        cBest[e] = d;
-                        cOfE[e] = ci;
-                    }
+                    cc.push_back({e, d, ci});
                 }
             } else if (C.kind == CK_Trunk) {
                 for (int e = 0; e < nE; e++) {
                     const Entity& E = out.entities[e];
                     if (!E.isForest) continue;
                     float d = hypotf(C.u[0] - E.rootX, C.v[0] - E.rootY);
-                    if (d < 0.02f && d < tBest[e]) {
-                        tBest[e] = d;
-                        tOfE[e] = ci;
-                    }
+                    if (d < 0.02f) tc.push_back({e, d, ci});
                 }
             }
         }
-        for (int e = 0; e < nE; e++) {
-            if (cOfE[e] >= 0) entOfC[cOfE[e]] = e;
-            if (tOfE[e] >= 0) entOfC[tOfE[e]] = e;
-        }
-    }
-    // ── 冠椭圆拟合 (#8104: GPU 域阶梯轮廓的贝塞尔化在密林中=Voronoi 拼贴
-    //   网格 — "不规则格线"的根源; PCA 椭圆拟合树冠自然形态: 平滑闭合凸线,
-    //   无拼贴线, 圆盘点云 2√λ 恰=半径) ──
-    //   maskF on 格 → 最近 forest 实体质心归属 (Voronoi 近似) → 每实体
-    //   质心/协方差(2×2特征分解)/bbox → 半轴 2√λ, bbox clamp 1.05。
-    struct CrownEll {
-        float cx = 0, cy = 0, a = 0, b = 0;
-        float ux = 1, uy = 0, vx = 0, vy = 1;
-        int n = 0;
-    };
-    std::vector<CrownEll> cEll((size_t)nE);
-    {
-        std::vector<double> s1((size_t)nE * 3, 0.0);     // Σx Σy Σn
-        std::vector<double> s2((size_t)nE * 4, 0.0);     // Σxx Σyy Σxy (ΣΣ)
-        std::vector<float> lo((size_t)nE * 2, 1e9f), hi((size_t)nE * 2, -1e9f);
-        int nF = 0;
-        for (int e = 0; e < nE; e++)
-            if (out.entities[e].isForest) nF++;
-        if (maskF && nF > 0) {
-            for (int gy = 0; gy < mres; gy++)
-                for (int gx = 0; gx < mres; gx++) {
-                    if (!maskF[(size_t)gy * mres + gx]) continue;
-                    float u = (gx + 0.5f) / mres, v = (gy + 0.5f) / mres;
-                    int best = -1;
-                    float bd = 1e9f;
-                    for (int e = 0; e < nE; e++) {
-                        if (!out.entities[e].isForest) continue;
-                        float dx = u - out.entities[e].cx;
-                        float dy = v - out.entities[e].cy;
-                        float d = dx * dx + dy * dy;
-                        if (d < bd) { bd = d; best = e; }
-                    }
-                    if (best < 0) continue;
-                    size_t b3 = (size_t)best * 3, b4 = (size_t)best * 4,
-                           b2 = (size_t)best * 2;
-                    s1[b3] += u; s1[b3 + 1] += v; s1[b3 + 2] += 1;
-                    s2[b4] += (double)u * u;
-                    s2[b4 + 1] += (double)v * v;
-                    s2[b4 + 2] += (double)u * v;
-                    s2[b4 + 3] += 1;
-                    lo[b2] = (std::min)(lo[b2], u);
-                    lo[b2 + 1] = (std::min)(lo[b2 + 1], v);
-                    hi[b2] = (std::max)(hi[b2], u);
-                    hi[b2 + 1] = (std::max)(hi[b2 + 1], v);
-                }
-            for (int e = 0; e < nE; e++) {
-                CrownEll& EL = cEll[e];
-                size_t b3 = (size_t)e * 3;
-                double n = s1[b3 + 2];
-                if (n < 8) continue;                     // 点云过小: 无椭圆
-                EL.n = (int)n;
-                EL.cx = (float)(s1[b3] / n);
-                EL.cy = (float)(s1[b3 + 1] / n);
-                size_t b4 = (size_t)e * 4;
-                double vxx = s2[b4] / n - (double)EL.cx * EL.cx;
-                double vyy = s2[b4 + 1] / n - (double)EL.cy * EL.cy;
-                double vxy = s2[b4 + 2] / n - (double)EL.cx * EL.cy;
-                // 2×2 对称协方差特征分解 (解析): λ± = (T±√(T²-4D))/2
-                double T = vxx + vyy, D = vxx * vyy - vxy * vxy;
-                double disc = T * T - 4 * D;
-                if (disc < 0) disc = 0;
-                double l1 = (T + sqrt(disc)) * 0.5;
-                double l2 = (std::max)(0.0, (T - sqrt(disc)) * 0.5);
-                EL.a = (float)(1.8 * sqrt(l1));   // 圆盘点云 2√λ=R; 1.8 微
-                EL.b = (float)(1.8 * sqrt(l2));   //   收缩 (边缘点贴线框内)
-                // 特征向量 (主轴): vxy≠0 → (vxy, l1-vxx); 否则按方差轴向
-                if (fabs(vxy) > 1e-12) {
-                    double qx = vxy, qy = l1 - vxx;
-                    double ql = sqrt(qx * qx + qy * qy);
-                    if (ql > 1e-12) {
-                        EL.ux = (float)(qx / ql);
-                        EL.uy = (float)(qy / ql);
-                        EL.vx = -EL.uy;
-                        EL.vy = EL.ux;
-                    }
-                } else if (vxx < vyy) {
-                    EL.ux = 0; EL.uy = 1; EL.vx = -1; EL.vy = 0;
-                }
-                // bbox clamp (点云散布防离谱): 半轴 ≤ 点云半宽×1.05
-                size_t b2 = (size_t)e * 2;
-                float hw = (hi[b2] - lo[b2]) * 0.5f * 1.05f;
-                float hh = (hi[b2 + 1] - lo[b2 + 1]) * 0.5f * 1.05f;
-                EL.a = (std::min)(EL.a, hw);
-                EL.b = (std::min)(EL.b, hh);
+        // 贪心 1:1: 全局距离升序, 曲线/实体均未占用才配对 (平局 ci,e 序确定)
+        auto assign1v1 = [&](std::vector<Cand>& v, std::vector<int>& ofE) {
+            std::sort(v.begin(), v.end(), [](const Cand& a, const Cand& b) {
+                if (a.d != b.d) return a.d < b.d;
+                if (a.ci != b.ci) return a.ci < b.ci;
+                return a.e < b.e;
+            });
+            std::vector<char> eUsed((size_t)nE, 0), cUsed((size_t)nC, 0);
+            for (const Cand& cd : v) {
+                if (eUsed[cd.e] || cUsed[cd.ci]) continue;
+                eUsed[cd.e] = 1;
+                cUsed[cd.ci] = 1;
+                ofE[cd.e] = cd.ci;
+                entOfC[cd.ci] = cd.e;
             }
-        }
+        };
+        assign1v1(cc, cOfE);
+        assign1v1(tc, tOfE);
     }
     // 贝塞尔采样点贴线框校验 (每段12采样, mask内 或 ±1mask格9邻域 ≥0.98;
     //   mask 256格 vs 工作1024px: 1格=4px, 邻域必须按格计否则细干/叶的
@@ -1379,20 +1387,16 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
         Curve& C = out.curves[ci];
         if (C.kind == CK_WillowBranch) continue;      // 弃柳枝: 不生成即淘汰
         if (C.isForest && C.kind == CK_Crown) {
-            int e = entOfC[ci];
-            if (e < 0) continue;                         // 无归属实体
-            const CrownEll& EL = cEll[e];
-            if (EL.n < 8) {                              // 点云过小: 无冠形
-                addFail(C, "冠mask点云过小");
-                continue;
-            }
-            makeEllipseBez(C, EL.cx, EL.cy, EL.a, EL.b, EL.ux, EL.uy,
-                           EL.vx, EL.vy);
+            // 冠 = 行span阶梯轮廓 (像素精确边界, 已在入口 Chaikin×2 圆化)
+            //   → 弧长重采样+Taubin/Chaikin平滑+最近on格拉回+B样条升阶
+            //   闭合三次贝塞尔 (#1694 风主: 椭圆是偷懒 — 封闭贝塞尔必须
+            //   贴合树冠像素轮廓的凹凸形态, 不是套一个几何椭圆)
+            polylineToBezier(C, maskF, mres);
             bezCheck(C, maskF, 2.0f);
-            // 冠=拟合椭圆: 边缘穿过树冠自然空腔/邻冠间隙, 允许小比例出界;
-            //   0.85 仍淘汰伸入非植被大空隙的假阳实体椭圆
-            if (C.bezNearRatio < 0.85f)
-                addFail(C, "冠椭圆偏离线框(±1格内<85%)");
+            // 冠轮廓点=span边界(2px内缩)+平滑, ±1格邻域内应几乎全命中;
+            //   <0.95 淘汰伸入非植被大空隙的假阳实体
+            if (C.bezNearRatio < 0.95f)
+                addFail(C, "冠贝塞尔偏离线框(±1格内<95%)");
         } else if (C.isForest && C.kind == CK_Trunk) {
             // 干: 沿树干中心 + 出界采样点拉回 (B样条切角偏移细干中心线)
             polylineToBezier(C, maskF, mres);
@@ -1400,6 +1404,7 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
             if (C.bezNearRatio < 0.98f)
                 addFail(C, "干贝塞尔偏离线框(±3px内<98%)");
         } else if (!C.isForest && C.kind == CK_Blade) {
+            trimBladeEnds(C, work);                   // 剪掉伸入暗滩的端部
             polylineToBezier(C, maskG, mres);         // 草叶: 质心=曲线均值
             bezCheck(C, maskG, 2.0f);
             if (C.bezNearRatio < 0.98f)
@@ -1620,18 +1625,21 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
                 (i + 1 < r.entities.size()) ? "," : "");
     }
     fprintf(fp, "  ],\n  \"curves\": [\n");
+    size_t nEmitted = 0;
     for (size_t i = 0; i < r.curves.size(); i++) {
         const Curve& C = r.curves[i];
         int n = (int)C.u.size();
+        if (n <= 0) continue;   // 防御: 空曲线 (正常不存在, 1:1配对后不可能)
         int mid = n / 2;
-        fprintf(fp, "    {\"i\":%zu,\"kind\":\"%s\",\"species\":\"%s\","
+        fprintf(fp, "%s    {\"i\":%zu,\"kind\":\"%s\",\"species\":\"%s\","
                     "\"slot\":\"%s\",\"closed\":%s,\"n\":%d,"
                     "\"root\":[%.4f,%.4f,%.4f],\"mid\":[%.4f,%.4f,%.4f],"
                     "\"tip\":[%.4f,%.4f,%.4f],"
                     "\"onMask\":%.3f,\"cover\":%.3f,\"areaR\":%.3f,"
                     "\"leak\":%.3f,\"rootSnap\":%.4f,"
                     "\"bezIn\":%.3f,\"bezNear\":%.3f,\"ok\":%s,\"bez\":[",
-                i, curveKindName(C.kind), plantTypeName(C.species),
+                nEmitted ? ",\n" : "", i, curveKindName(C.kind),
+                plantTypeName(C.species),
                 C.isForest ? "forest" : "grass", C.closed ? "true" : "false",
                 n, C.u[0], C.v[0], C.halfW[0],
                 C.u[mid], C.v[mid], C.halfW[mid],
@@ -1646,7 +1654,8 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
                     b ? "," : "", B.x0, B.y0, B.cx1, B.cy1, B.cx2, B.cy2,
                     B.x1, B.y1);
         }
-        fprintf(fp, "]}%s", (i + 1 < r.curves.size()) ? ",\n" : "\n");
+        fprintf(fp, "]}\n");
+        nEmitted++;
     }
     fprintf(fp, "  ]%s", r.failSummary.empty() ? "\n}\n" : ",\n  \"fails\": [\n");
     if (!r.failSummary.empty()) {
@@ -1668,7 +1677,7 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
 
 // ============================================================================
 // 叠加图导出: 物理数据曲线画在原图上 (风主 #8086: 树和草的物理数据线框
-//   和图片叠加导出) — 树冠=深绿封闭线, 树干=橙色, 柳枝=亮黄绿, 草叶=浅绿
+//   和图片叠加导出) — 色标=风主验收色: 树冠闭合纯绿, 树干/草叶纯黄
 // ============================================================================
 bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
                    const char* outPath, bool grid) {
@@ -1692,70 +1701,80 @@ bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
                 }
         }
     }
-    auto putPx = [&](int x, int y, int cr, int cg, int cb2) {
+    auto putPx = [&](int x, int y, int cr, int cg, int cb2, int a = 255) {
         if (x < 0 || y < 0 || x >= pw || y >= ph) return;
         uint8_t* p = &img[((size_t)y * pw + x) * 4];
-        p[0] = (uint8_t)cr; p[1] = (uint8_t)cg; p[2] = (uint8_t)cb2;
+        // alpha 混合 (r14: 2092 条叶曲线全不透明会糊死底图 — 叶线半透
+        //   明, 底图草形透出; 树干/冠 a=255 保持醒目)
+        p[0] = (uint8_t)((cr * a + p[0] * (255 - a)) / 255);
+        p[1] = (uint8_t)((cg * a + p[1] * (255 - a)) / 255);
+        p[2] = (uint8_t)((cb2 * a + p[2] * (255 - a)) / 255);
     };
     float thick = (std::max)(2.0f, pw / 1024.0f);
     auto line = [&](float u0, float v0, float u1, float v1,
-                    int cr, int cg, int cb2) {
+                    int cr, int cg, int cb2, int a = 255) {
         float x0 = u0 * pw, y0 = v0 * ph, x1 = u1 * pw, y1 = v1 * ph;
         float dx = x1 - x0, dy = y1 - y0;
         float len = sqrtf(dx * dx + dy * dy);
-        int steps = (std::max)(1, (int)(len / (thick * 0.5f)));
+        float th = (a < 255) ? 1.0f : thick;    // 半透明叶线 1px 细线
+        int steps = (std::max)(1, (int)(len / (th * 0.5f)));
+        int r0 = (int)th / 2;
         for (int i = 0; i <= steps; i++) {
             float t = (float)i / steps;
             float cx = x0 + dx * t, cy = y0 + dy * t;
-            int r0 = (int)thick / 2;
             for (int oy = -r0; oy <= r0; oy++)
                 for (int ox = -r0; ox <= r0; ox++)
-                    putPx((int)cx + ox, (int)cy + oy, cr, cg, cb2);
+                    putPx((int)cx + ox, (int)cy + oy, cr, cg, cb2, a);
         }
     };
     for (const auto& C : r.curves) {
-        int cr, cg, cb2;
+        int cr, cg, cb2, a = 255;
+        // 风主验收色标 (#1694): 树干/草叶/草茎=纯黄, 树冠闭合=纯绿
         switch (C.kind) {
-        case CK_Trunk:  cr = 255; cg = 140; cb2 = 0; break;    // 橙 树干
-        case CK_Crown:  cr = 0;   cg = 170; cb2 = 70; break;   // 深绿 树冠
-        case CK_WillowBranch: cr = 190; cg = 255; cb2 = 90; break; // 亮黄绿
+        case CK_Trunk:  cr = 255; cg = 255; cb2 = 0; break;    // 纯黄 树干
+        case CK_Crown:  cr = 0;   cg = 255; cb2 = 0; break;    // 纯绿 树冠
+        case CK_WillowBranch: cr = 255; cg = 255; cb2 = 0; break; // 纯黄(弃用)
         default:
-            if (C.species == PT_Reed) { cr = 240; cg = 220; cb2 = 90; }
-            else if (C.species == PT_Clover) { cr = 110; cg = 255; cb2 = 200; }
-            else if (C.species == PT_GrassShort) { cr = 190; cg = 255; cb2 = 150; }
-            else { cr = 120; cg = 255; cb2 = 120; }            // 浅绿 草叶
+            cr = 255; cg = 255; cb2 = 0;                       // 纯黄 草叶/茎
+            a = 150;                                           // r14 半透明
             break;
         }
         if (!C.bez.empty()) {
             // 贝塞尔物理数据: 每段16子段采样绘制 (与 GPU 摆动一致的曲线)
+            //   r14: 3 点滑动平均平滑显示 (段中心行间抖动 ±1-2px 的锯齿
+            //   根治; 物理数据 bez 本身不变, 仅显示层平滑)
+            std::vector<std::pair<float, float>> sp;
+            sp.reserve(512);
             for (const auto& B : C.bez) {
                 float lx = B.x0, ly = B.y0;
                 for (int k = 1; k <= 16; k++) {
                     float t = k / 16.0f;
-                    float x = bezEval(B.x0, B.cx1, B.cx2, B.x1, t);
-                    float y = bezEval(B.y0, B.cy1, B.cy2, B.y1, t);
-                    line(lx, ly, x, y, cr, cg, cb2);
-                    lx = x; ly = y;
+                    sp.emplace_back(bezEval(B.x0, B.cx1, B.cx2, B.x1, t),
+                                    bezEval(B.y0, B.cy1, B.cy2, B.y1, t));
                 }
             }
+            if (sp.size() >= 3) {
+                for (size_t k = 1; k + 1 < sp.size(); k++) {
+                    sp[k].first = (sp[k - 1].first + sp[k].first * 2.0f +
+                                   sp[k + 1].first) * 0.25f;
+                    sp[k].second = (sp[k - 1].second + sp[k].second * 2.0f +
+                                    sp[k + 1].second) * 0.25f;
+                }
+            }
+            for (size_t k = 1; k < sp.size(); k++)
+                line(sp[k - 1].first, sp[k - 1].second, sp[k].first,
+                     sp[k].second, cr, cg, cb2, a);
         } else {
             // 回退: 折线 (bezier 未生成的存留曲线; 正常应为空)
             int n = (int)C.u.size();
             for (int i = 0; i + 1 < n; i++)
-                line(C.u[i], C.v[i], C.u[i + 1], C.v[i + 1], cr, cg, cb2);
+                line(C.u[i], C.v[i], C.u[i + 1], C.v[i + 1], cr, cg, cb2, a);
             if (C.closed && n > 2)
-                line(C.u[n - 1], C.v[n - 1], C.u[0], C.v[0], cr, cg, cb2);
+                line(C.u[n - 1], C.v[n - 1], C.u[0], C.v[0], cr, cg, cb2, a);
         }
     }
-    // 根锚十字 (红)
-    for (const auto& E : r.entities) {
-        float x = E.rootX * pw, y = E.rootY * ph;
-        int s = (std::max)(4, (int)(pw / 400));
-        for (int o = -s; o <= s; o++) {
-            putPx((int)x + o, (int)y, 255, 60, 60);
-            putPx((int)x, (int)y + o, 255, 60, 60);
-        }
-    }
+    // 根锚不再另画标记 (#1694 风主: 树干底部/草叶茎底部端点就是 root,
+    //   物理数据 = 干/冠/叶曲线本身, 红十字是多余垃圾)
     return stbi_write_png(outPath, pw, ph, 4, img.data(), pw * 4) != 0;
 }
 

@@ -9,7 +9,8 @@
 #define WORK    1024
 #define MSSCL   4            // WORK/MRES
 #define MAXCAND 32768
-#define MAXSEED 512
+#define MAXSEED 1024
+#define CELLN   128          // 格元网格边长 (WORK/CELLSZ; CELLSZ=8)
 
 cbuffer CB : register(b0) {
     float4 r0;   // x=imgW y=imgH z=maskMres w=0
@@ -50,11 +51,11 @@ RWStructuredBuffer<uint> uMisc   : register(u1);
 // uMisc: [0]sumL_F [1]cnt_F [2]sumL_G [3]cnt_G [4]ptCnt [5]hdrCnt
 //        [6]candCnt [7]seedCnt [8..15]备用
 RWStructuredBuffer<uint4> uCand  : register(u2);   // 候选[0..MAXCAND) 种子[MAXCAND..)
-RWStructuredBuffer<uint> uCell   : register(u3);   // 64×64 格元冠军
+RWStructuredBuffer<uint> uCell   : register(u3);   // CELLN² 格元冠军
 RWTexture2D<uint>        uLabel  : register(u4);
-RWStructuredBuffer<uint> uStatsE : register(u5);   // 1024×10 per-seed统计
-RWStructuredBuffer<uint> uSpMin  : register(u6);   // 1024×WORK 行最小x
-RWStructuredBuffer<uint> uSpMax  : register(u7);   // 1024×WORK 行最大x+1
+RWStructuredBuffer<uint> uStatsE : register(u5);   // 2048×10 per-seed统计
+RWStructuredBuffer<uint> uSpMin  : register(u6);   // 2048×WORK 行最小x
+RWStructuredBuffer<uint> uSpMax  : register(u7);   // 2048×WORK 行最大x+1
 
 // ── 工具 (特征打包: R=lum G=green+128 B=yell+128 A=slotbits+ampQ<<2 → u32)
 //   ampQ = 局部绿优势纹理幅值/2 (5×5 步长2 max-min): 树冠/草=斑点纹理(高),
@@ -71,10 +72,10 @@ uint  featAmpQ(uint p)  { return (featBits(p) >> 2) & 63u; }
 //   中亮(83)→6, 亮草(150)→11, 云雪(240)→17 (亮区要求更强斑驳纹理)
 bool  slotBit(uint p) {
     if ((featBits(p) & (SLOT < 0.5 ? 1u : 2u)) == 0u) return false;
-    float thr = max(AMPQ, featLum(p) * 0.07);
+    float thr = max(AMPQ, featLum(p) * 0.05);
     return featAmpQ(p) >= (uint)clamp(thr, 0.0, 63.0);
 }
-uint  slotBase()        { return SLOT < 0.5 ? 0u : 512u; }
+uint  slotBase()        { return SLOT < 0.5 ? 0u : 1024u; }
 
 // ============================================================================
 // csFeatures: 原图(已下采样 WORK²) + 双 mask → 特征纹理 (uint32 打包)
@@ -131,14 +132,16 @@ void csSlotStats(uint3 id : SV_DispatchThreadID) {
 
 // ============================================================================
 // csSeeds: 受光植被 (绿优势+高于均值亮度) 5×5 局部极大 → 候选 + 格元冠军
-// ============================================================================
+//   (#1694 风主"一棵一棵": 去掉 LUMHI 亮度门 — 暗色远林/密林暗株 无受光中
+//   心 → 整片无实体; 绿门 GHI + slotBit(格掩码∧纹理) 已足够拒水面/岩石.
+//   sc 仍含亮度项 → 亮心优先, 暗区在 24px NMS 外自成长株中心)
 [numthreads(8, 8, 1)]
 void csSeeds(uint3 id : SV_DispatchThreadID) {
     if (id.x >= WORK || id.y >= WORK) return;
     uint p = featTex.Load(int3(id.xy, 0));
     if (!slotBit(p)) return;
     float g = featGreen(p), l = featLum(p);
-    if (g < GHI || l < LUMHI) return;
+    if (g < GHI) return;
     float sc = g + 0.25f * l;
     // 完整 5×5 邻域抑制 (步长1, 25邻居): 含 ±1 邻居 → 同格等分候选互见,
     //   字典序唯一胜者, 消除 idx 原子竞争的非确定性
@@ -149,9 +152,9 @@ void csSeeds(uint3 id : SV_DispatchThreadID) {
             if (any(q < 0) || any(q >= WORK)) continue;
             uint pn = featTex.Load(int3(q, 0));
             if (!slotBit(pn)) continue;
-            float gn = featGreen(pn), ln = featLum(pn);
-            if (gn < GHI || ln < LUMHI) continue;
-            float scn = gn + 0.25f * ln;
+            float gn = featGreen(pn);
+            if (gn < GHI) continue;
+            float scn = gn + 0.25f * featLum(pn);
             if (scn > sc || (scn == sc &&
                 (q.y < (int)id.y || (q.y == (int)id.y && q.x < (int)id.x))))
                 return;                                     // 被更强邻域抑制
@@ -162,8 +165,10 @@ void csSeeds(uint3 id : SV_DispatchThreadID) {
     uCand[idx] = uint4(id.x, id.y, (uint)sc, 0u);
     // 格元冠军打包: sc*2^20 + 坐标键 y*1024+x (原子最大 = sc 最大, 平局坐标大者
     //   胜 — 与候选 idx 原子分配顺序无关 → 确定; sc<4096, xy<2^20)
-    uint2 cell = min(id.xy / (uint)CELLSZ, uint2(63u, 63u));
-    InterlockedMax(uCell[cell.y * 64u + cell.x],
+    // 格元 8px/格 (CELLN=128): 树粒度 (#1694 风主"一棵一棵": 16px格+3×3格NMS
+    //   =48px 抑制半径把相邻树并成巨实体 — 旧版沿岸整排树 1 巨圈)
+    uint2 cell = min(id.xy / (uint)CELLSZ, uint2(CELLN - 1u, CELLN - 1u));
+    InterlockedMax(uCell[cell.y * CELLN + cell.x],
                    (uint)sc * 1048576u + id.y * 1024u + id.x);
 }
 
@@ -176,15 +181,15 @@ void csSeedCompact(uint3 id : SV_DispatchThreadID) {
     uint i = id.x;
     if (i >= CANDN || i >= MAXCAND) return;
     uint4 c = uCand.Load(i);
-    uint2 cell = min(c.xy / (uint)CELLSZ, uint2(63u, 63u));
-    uint v = uCell.Load(cell.y * 64u + cell.x);
+    uint2 cell = min(c.xy / (uint)CELLSZ, uint2(CELLN - 1u, CELLN - 1u));
+    uint v = uCell.Load(cell.y * CELLN + cell.x);
     if ((v & 1048575u) != (c.y * 1024u + c.x)) return;      // 非格冠军
     uint sc = c.z;
     [loop] for (int dy = -1; dy <= 1; dy++)                 // 3×3 格 NMS
-        [loop] for (int dx = -1; dx <= 1; dx++) {           // (48px@原图)
-            int2 q = (int2)cell + int2(dx, dy);
-            if (any(q < 0) || any(q >= 64)) continue;
-            if ((uCell.Load((uint)q.y * 64u + (uint)q.x) >> 20) > sc) return;
+        [loop] for (int dx = -1; dx <= 1; dx++) {           // (24px@工作分辨率;
+            int2 q = (int2)cell + int2(dx, dy);             //  旧 48px 巨实体根因)
+            if (any(q < 0) || any(q >= CELLN)) continue;
+            if ((uCell.Load((uint)q.y * CELLN + (uint)q.x) >> 20) > sc) return;
         }
     uint si;
     InterlockedAdd(uMisc[7], 1u, si);
