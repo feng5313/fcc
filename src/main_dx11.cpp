@@ -3163,6 +3163,23 @@ int main(int argc, char **argv) {
         if (dtMs > 30.0) {
           dbgPrint("[帧间隔] dt=%.1fms (上一帧含异常处理/pumpParticle/收尾)\n", dtMs);
         }
+        // TEMP #1699R6h7 fps探针: 每120帧输出实测fps+粒子发射器概况 (--log捕获)
+        static int s_fpsProbeN = 0;
+        static double s_fpsProbeT0 = 0;
+        if (s_fpsProbeN == 0) s_fpsProbeT0 = frameStart;
+        if (++s_fpsProbeN >= 120) {
+          double el = frameStart - s_fpsProbeT0;
+          int emCnt = particles::g_particleSystem ? particles::g_particleSystem->getEmitterCount() : -1;
+          int emType = -1;
+          long long emMaxP = 0;
+          if (emCnt > 0) {
+            emType = (int)particles::g_particleSystem->getEmitter(0).type;
+            emMaxP = (long long)particles::g_particleSystem->getEmitter(0).maxParticles;
+          }
+          dbgPrint("[fpsprobe] fps=%.0f emitters=%d type=%d maxP=%lld\n",
+                   el > 0 ? 120.0 / el : 0.0, emCnt, emType, emMaxP);
+          s_fpsProbeN = 0;
+        }
       }
       s_lastFrameStart = frameStart;
     }
