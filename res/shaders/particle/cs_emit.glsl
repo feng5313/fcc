@@ -546,6 +546,32 @@ void main(){
     if(uint(e.typeParams.x)==14u) phaseW = 1.0; // Splash
     if(uint(e.typeParams.x)==15u) phaseW = 2.0; // Ripple
     p.extra=vec4(e.sizeDir.w,float(em),1.0,phaseW); // x=alpha, y=发射器索引, z=1已计入配额, w=水花/水波相位
+    // #1699R6h9e(风主#8151"还是会游到水面以外"): 出生限制扩展到全部发射模式 —
+    // 旧版出生rejection只在mode4分支内, mode0全图/mode1顶部/mode2底部发射的鱼
+    // 出生在水面线框外(岸上)=违规。水面鱼(锚点在水面范围)+线框mask激活时:
+    // 出生点必须在水内(mask>0.5), 出界→模式相关重投≤6次, 全失败丢弃本帧配额
+    // (life=0, 下帧重试)。mode3横穿豁免(出生在画外是语义, 与活动豁免一致)。
+    if(pt==6u && emitters[em].viewParams.y > 0.5 && uWaterMaskActive > 0.5
+       && int(e.extraParams.x + 0.5) != 3){
+        bool okWm = waterMaskAt(pos.xy) > 0.5;
+        for(int tR = 0; tR < 6 && !okWm; tR++){
+            if(int(e.extraParams.x + 0.5) == 4){
+                // 固定位置: 发射器XY圆盘+水下深度 (与mode4出生分布同式)
+                float aR = rnd() * 6.2831853, rR = sqrt(rnd());
+                float wYs = emitters[em].posShape.y;
+                float ryS = max(abs(emitters[em].sizeDir.y), 40.0);
+                pos.x = emitters[em].posShape.x + cos(aR) * rR * emitters[em].sizeDir.x;
+                float yR2 = emitters[em].posShape.y + sin(aR) * rR * emitters[em].sizeDir.y;
+                pos.y = wYs - (abs(wYs - yR2) + rnd() * ryS * 0.55 + 12.0);
+            } else {
+                // 全图/顶部/底部: 全屏随机重投 (uvLocal/常规mask同屏域)
+                pos.x = (rnd() - 0.5) * uWaterMaskScreen.x;
+                pos.y = (rnd() - 0.5) * uWaterMaskScreen.y;
+            }
+            okWm = waterMaskAt(pos.xy) > 0.5;
+        }
+        if(!okWm) p.velLife.w = 0.0; // 6次全失败: 丢弃 (粒子池槽位下帧复用重试)
+    }
     particles[pi]=p;
     // 烟花壳占配额: 计入随机种类存活数 (与 orphan 归还成对)
     if(pt==13u){

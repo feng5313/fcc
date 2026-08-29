@@ -1782,6 +1782,65 @@ int main(int argc, char **argv) {
         ps->clearEmitters();
         ps->killAllParticles();
       }
+      // === #1699R6h9d 水面线框mask域限制e2e (风主#8151: "还是会游到水面以外") ===
+      // 合成圆域水面mask(uvLocal, 圆心uv(0.5,0.5) r=0.30)+鱼群7s warmup,
+      // 统计mask外活鱼数: mode4(固定位置=圆心, 出生rejection生效性) +
+      // mode0(全图发射, 出生大量在圆外→活动限制必须拉回) 双场景。
+      // 判据: outside==0 PASS (活动限制把鱼全部约束在水面线框内)
+      {
+        struct WmCase { int mode; const char* label; };
+        const WmCase wmCases[] = { {4, "mode4_center"}, {0, "mode0_full"} };
+        for (const auto& wc : wmCases) {
+          ps->clearEmitters();
+          ps->killAllParticles();
+          ui->clearPendingKillAll();
+          const int Wm = 1920, Hm = 1080;
+          ps->setScreenSize(Wm, Hm);
+          static std::vector<uint8_t> wmTab; // 256² uvLocal: 圆心uv(0.5,0.5) r=0.30
+          const int mres = 256;
+          wmTab.assign((size_t)mres * mres, 0);
+          const float rrWm = 0.30f * (float)(mres - 1);
+          for (int y = 0; y < mres; y++)
+            for (int x = 0; x < mres; x++) {
+              float dx = (float)x - 0.5f * (float)(mres - 1);
+              float dy = (float)y - 0.5f * (float)(mres - 1);
+              if (dx * dx + dy * dy <= rrWm * rrWm) wmTab[(size_t)y * mres + x] = 255;
+            }
+          ps->setWaterMask(wmTab.data(), mres, 0, 0, 0, 0, 1, 0, true);
+          particles::ParticleSettings s;
+          s.active = true;
+          s.preset = -1;
+          s.selectedType = 6;
+          s.paramTexIdx = 0;          // 随机鱼种
+          s.paramLife = 30.0f;
+          s.paramEmitRate = 150.0f;
+          s.paramSpeed = 1.0f;
+          s.emitPositionMode = wc.mode;
+          s.emitPosX = 0.5f;          // mode4: 屏心=mask圆心 (发射位置在线框内)
+          s.emitPosY = 0.5f;
+          ui->applySettings(s);
+          for (int f = 0; f < 420; f++) ui->updateAndRender(1.0f / 60.0f); // 7s
+          std::vector<float> wp;
+          int nWm = ps->readAliveParticlePositions(wp, 4096);
+          int inWm = 0, outWm = 0;
+          float maxDistWm = 0.0f;
+          for (int i = 0; i < nWm; i++) {
+            // CPU mask判定同 emitterWaterFish maskUvLocal公式: u=0.5+px/W v=0.5+py/H
+            float du = (0.5f + wp[i * 3 + 0] / (float)Wm) - 0.5f;
+            float dv = (0.5f + wp[i * 3 + 1] / (float)Hm) - 0.5f;
+            float distWm = sqrtf(du * du + dv * dv);
+            if (distWm > maxDistWm) maxDistWm = distWm;
+            if (distWm <= 0.30f) inWm++; else outWm++;
+          }
+          dbgPrint("[e2e-watermask] %s: alive=%d inside=%d outside=%d maxDistUV=%.3f (r=0.300) %s\n",
+                   wc.label, nWm, inWm, outWm, maxDistWm,
+                   (outWm == 0) ? "PASS" : "FAIL");
+          ps->clearWaterMask();
+          ps->setScreenSize(1920, 1080);
+        }
+        ps->clearEmitters();
+        ps->killAllParticles();
+      }
       // #1699R6h4(风主#8139: 雪花下落速度×4): flake坠速钉量验证 — 单粒子顶边
       // 出生全程轨迹采样(每10帧), 落地前vel.y平台=终端坠速 (期望≈-450px/s=
       // 旧实测110×4; 旧重力/阻力对抗下系数翻倍无观感, R6h4已全权接管垂直运动)
