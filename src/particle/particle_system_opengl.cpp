@@ -956,6 +956,7 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         }
         return 0.0f;
     };
+    anyWaterFish_ = false; // #1699R6h8: 每帧重算水面鱼存在标志
 
     for (auto& em : emitters_) {
         if (em.type >= ParticleType::Count) continue;
@@ -1170,6 +1171,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         //   z=水面线y(发射器中心y, FS水下变暗深度渐变)
         const float waterFish = (em.type == ParticleType::Snow)
                                     ? emitterWaterFish(em.posX, em.posY) : 0.0f;
+        if (waterFish > 0.5f) anyWaterFish_ = true; // #1699R6h8: 供flushRippleRefract门控
         g.viewParams[0] = em.viewAngle;
         g.viewParams[1] = waterFish;
         g.viewParams[2] = em.posY;
@@ -2064,6 +2066,10 @@ void ParticleSystem::flushRippleRefract() {
 #define GL_RG 0x8227
 #endif
     if (!rippleRefract_.active || !rippleRefract_.heightData) return;
+    // #1699R6h8(风主: 水波+鱼群共存帧率暴降): 高度场版本每帧变化→每帧
+    // glTexSubImage2D全量上传(res²×8B)。仅存在水面鱼发射器时才需要此纹理 —
+    // 无鱼/非水面鱼场景零上传 (anyWaterFish_在uploadEmitterData按水面鱼标志聚合)
+    if (!anyWaterFish_) return;
     int res = rippleRefract_.res;
     if (res <= 0 || res > 2048) return;
     if (rippleHfTex_ && rippleHfVer_ == rippleRefract_.version && rippleHfRes_ == res)

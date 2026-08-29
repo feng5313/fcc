@@ -687,6 +687,7 @@ private:
     float atmosMaskCosR_ = 1, atmosMaskSinR_ = 0;
     // #1699R2: 鱼群水波折射 (D3D11同源快照+GL高度场纹理懒上传, TEXTURE5)
     RippleRefractGL rippleRefract_;
+    bool anyWaterFish_ = false; // #1699R6h8: 本帧存在水面鱼发射器 (flushRippleRefract门控, uploadEmitterData聚合)
     uint32_t rippleHfTex_ = 0;
     uint32_t rippleHfVer_ = 0;
     int rippleHfRes_ = 0;
