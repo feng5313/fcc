@@ -285,6 +285,12 @@ void main(){
         // 负质量 = 浮力上升 (重力反向)
         if (baseMass < 0.0) gravity = -gravity;
     }
+    // #1699R6g2(风主: 默认参数雪花落不下来/晃动夸张): mass=0.1→massInv≈10把
+    // 通用气动公式(湍流飘移driftMag/升力liftMag/翻滚扭矩)全部×10放大 —
+    // driftMag≈gravity×1.2×turb×10≈13000px/s² > 重力13倍 → 雪花被湍流抛着走落不下来。
+    // 雪花"轻"已由坠速块(termV)+drag(0.1)+风力直加(不经massInv)表达; 气动响应
+    // 封顶=落叶级(massInv≈1.0), 冰雹3/陨石10的massInv 0.33/0.1不受影响
+    if(type==8u && massInv > 1.0) massInv = 1.0;
     // 空气阻力系数: 从质量推导
     // 质量为0的粒子(萤火虫/蒲公英): 极低阻力, 保持灵动飞舞
     float drag;
@@ -469,6 +475,10 @@ void main(){
     // 飘移强度: 对轻粒子大幅增强(下落速度的80-150%), 屏幕尺度补偿
     float driftMag = abs(gravity) * 1.2 * max(turbFactor, 0.3) * turbUI * massInv * screenScale;
     if(abs(gravity) < 1.0) driftMag = 150.0 * turbFactor * turbUI * massInv * screenScale;
+    // #1699R6g2: flake湍流飘移与质量解耦 — 锚定坠速(飘移加速度≈坠速度级):
+    // 通用公式(gravity×1.2×turb×massInv)在mass0.1下≈1300px/s²(经massInv封顶1.0),
+    // 相对坠速56px/s仍偏大; 雪花摆飘加速度≈坠速×1.2×湍流 = 温和摇摆不夺下落
+    if(type==8u && hvPhys <= 3u) driftMag = fallTargetPx * 1.2 * turbUI * screenScale;
     // 萤火虫与落叶同套 2D 飘移 (压 Y); 仅略抬 Z 分量做前后景深, 禁止另写 wander/dart
     totalDrift.y *= 0.2;
     // #1679: 飞鸟(type5)改走目标驱动飞行(下方专用块), 此处禁用飘移Z增强
@@ -626,11 +636,10 @@ void main(){
         // 每帧趋近抹掉(旧版拖风力滑条雪完全无反应)。
         if(type==8u && hvPhys <= 3u && fallTargetPx > 1.0){
             float swF = 1.1 + fract(seed*0.041)*0.8;               // 摆频 1.1~1.9Hz
-            // #1699R6g(风主: 湍流几乎毫无作用): 面板湍流放大每片摆幅(1.5×/级) —
-            // swF/swPh按seed独立 → 湍流越大雪花各自乱舞; windForce噪声项同时
-            // 经driftX(下行)以全幅度叠加, 不再被一阶环节/3.5缩水吞掉
+            // #1699R6g2(风主: 湍流晃动过于夸张): 面板湍流放大摆幅系数 1.5→0.6 —
+            // 默认湍流1.0→摆幅×1.6(温和摇摆), 湍流5→×4(风暴乱舞); 滑条全范围可用
             float swA = fallTargetPx * (0.85 + fract(seed*0.017)*0.7)
-                      * (1.0 + emWindTurb * 1.5);
+                      * (1.0 + emWindTurb * 0.6);
             float swPh = seed*6.2831853;
             float swX = sin(time*swF + swPh) * swA;
             float swZ = sin(time*swF*0.71 + swPh*1.3) * swA * 0.35;
