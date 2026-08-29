@@ -1679,7 +1679,9 @@ int main(int argc, char **argv) {
           s.paramLife = 30.0f;
           s.paramEmitRate = 60.0f;
           s.paramSpeed = 1.0f;
-          s.paramMass = 0.0f;
+          // #1699R6h3: t8保留上面0.1 — 旧paramMass=0覆盖→mass0漂浮→termV=clamp40
+          // →e2e雪花读数全部是漂浮态假象(真面板applyTypeDefaults=0.1正常下落)
+          if (tp != 8) s.paramMass = 0.0f;
           s.emitPositionMode = 4;
           s.emitPosX = 0.5f;
           s.emitPosY = 0.5f;
@@ -1775,6 +1777,43 @@ int main(int argc, char **argv) {
                      bc.label, x0, y0, pd[0]-x0, pd[1]-y0, pd[4], pd[5]);
           } else {
             dbgPrint("[e2e-wind-t8] %-16s NO ALIVE\n", bc.label);
+          }
+        }
+        ps->clearEmitters();
+        ps->killAllParticles();
+      }
+      // #1699R6h4(风主#8139: 雪花下落速度×4): flake坠速钉量验证 — 单粒子顶边
+      // 出生全程轨迹采样(每10帧), 落地前vel.y平台=终端坠速 (期望≈-450px/s=
+      // 旧实测110×4; 旧重力/阻力对抗下系数翻倍无观感, R6h4已全权接管垂直运动)
+      {
+        ps->clearEmitters();
+        ps->killAllParticles();
+        ui->clearPendingKillAll();
+        particles::ParticleSettings s;
+        s.active = true;
+        s.preset = -1;
+        s.selectedType = 8;
+        s.paramTexIdx = 1;            // 1-based变体号1 → hv0 flake
+        s.paramMass = 0.1f;           // flake真实默认质量
+        s.windDirection = 270.0f;
+        s.windStrength = 0.0f;        // 无风纯直落
+        s.turbulence = 1.0f;
+        s.paramLife = 30.0f;
+        s.paramEmitRate = 1.0f;       // 单粒子纯净轨迹 (maxParticles=1)
+        s.paramSpeed = 1.0f;
+        s.emitPositionMode = 4;
+        s.emitPosX = 0.5f;
+        s.emitPosY = 1.0f;            // 顶边出生, 全程720px可观测
+        ui->applySettings(s);
+        for (int f = 0; f <= 130; f++) {
+          ui->updateAndRender(1.0f / 60.0f);
+          if (f % 10 == 0) {
+            float pd[24];
+            if (ps->readFirstAliveParticle(pd, 4096) >= 0)
+              dbgPrint("[e2e-flake] f=%03d pos=(%+7.1f,%+7.1f) vel=(%+6.1f,%+6.1f)\n",
+                       f, pd[0], pd[1], pd[4], pd[5]);
+            else
+              dbgPrint("[e2e-flake] f=%03d DEAD\n", f);
           }
         }
         ps->clearEmitters();

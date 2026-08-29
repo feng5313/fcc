@@ -299,7 +299,7 @@ void main(){
     // flake改走专属飘落: 雪速=滑条×0.035+正弦摇摆+翻滚气动
     //   (0.18→0.035: 默认滑条1600→56px/s, 落入真实雪25~60px/s飘逸区间;
     //    288px/s仍是"急雪砸落", 56px/s才是轻雪飘舞)
-    // vfxE坠速倍率(emitShift.w, 面板五级滑条)对flake/hv4-9全家族生效。
+    // vfxE坠速倍率(emitShift.w, #1699R6h4滑条已删CPU强制1.0)对flake/hv4-9全家族生效。
     float fallTargetPx = 0.0;
     uint hvPhys = (type==8u) ? uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0)) : 0u;
     bool boltMeshFamP = (type==8u && hvPhys >= 4u);   // 冰雹(hv4/5)+陨石(hv6-9)保留坠落物理
@@ -335,6 +335,22 @@ void main(){
         turbFactor = 1.1;                                                  // 雪花湍流敏感(轻灵摇摆)
     }
     gravity *= (0.8 + seedA * 0.4);
+    // #1699R6h4(风主#8139: 雪花下落速度×4毫无改善的根因修复): flake(hv0-3)垂直
+    // 运动全权接管 — 旧通用重力(980px/s²)+二次阻力(dragK≤0.1)在坠速块approach
+    // 之前持续对抗, 平衡解 dragK·u²+r·u = g+r·T 中 g 项主导 → 实测坠速被
+    // sqrt(g/dragK)≈110-170px/s 地板钉死, termV系数7.2→14.4翻倍观感几乎不变
+    // (风主"改了这么多代码毫无改善"的物理根因)。现在: 重力/阻力清零(捕获
+    // gFall/dragFall供termV质量物理公式), flake垂直速度=termV精确可达:
+    // 默认mass0.1 → sqrt(980×0.1/0.1)×14.4≈450px/s = 旧实测110×4 兑现×4;
+    // 质量滑条单调加速(m0.3→1040/m1.0→2600)。drag必须=0(非小值!):
+    // 二次阻力dragK×v²在450px/s下drag0.002→405px/s²上向减速, 会把平衡
+    // 压到-320(实测); flake的vel.xz由摆动块一阶趋近全权接管, 阻力无职可司
+    float gFall = gravity;
+    float dragFall = drag;
+    if(type==8u && hvPhys<=3u && fallTargetPx > 1.0){
+        gravity = 0.0;
+        drag = 0.0;
+    }
     // #1699R5e: hv6-9火流星风感度保底 — 高空等离子体受风横推可见(风向滑条生效)
     // #1699R6g(风主: 风30雪花只偏移一点点, 参照树叶): 雪flake飘落块drift缩水
     //           3.5→1.5 + CPU默认windFactor 0.12→0.8(轻雪高风感) —
@@ -645,12 +661,13 @@ void main(){
             float swPh = seed*6.2831853;
             float swX = sin(time*swF + swPh) * swA;
             float swZ = sin(time*swF*0.71 + swPh*1.3) * swA * 0.35;
-            // #1699R6h(风主#8139): 坠速×4+质量关联 — 终端坠速=sqrt(g×m/drag)×7.2:
-            //   mass0.1→sqrt(980×0.1/0.1)×7.2≈224px/s(旧56×4); mass1.0→714;
-            //   mass10→drag=0.003→sqrt(980×10/0.003)×7.2≈13000→clamp1600(与陨石同级快落)
+            // #1699R6h(风主#8139): 坠速×4+质量关联 — 终端坠速=sqrt(g×m/drag)×14.4:
+            //   mass0.1→sqrt(980×0.1/0.1)×14.4≈450px/s(=旧实测110×4, ×4兑现);
             //   drag=0.03/m随质量反比→重=阻力小=快, 物理自洽; seed微差防同步
-            float termV = -clamp(sqrt(max(gravity, 1.0) * abs(baseMass) / max(drag, 0.005)) * 7.2
-                                 * (0.95 + 0.1*fract(seed*0.023)), 40.0, 1600.0);
+            // #1699R6h4: gFall/dragFall=清零前捕获值 — 通用重力/阻力已对flake清零,
+            // 坠速块approach(1.6/s)不再被对抗 → 观测坠速=termV精确可达(质量单调)
+            float termV = -clamp(sqrt(max(gFall, 1.0) * abs(baseMass) / max(dragFall, 0.005)) * 14.4
+                                 * (0.95 + 0.1*fract(seed*0.023)), 40.0, 3200.0);
             float driftX = windForce.x / 1.5;                      // 风漂稳态速度
             float driftZ = windForce.z / 1.5;
             vel.x += (swX + driftX - vel.x) * min(3.5*dt, 1.0);    // 一阶趋近摆动+风漂目标

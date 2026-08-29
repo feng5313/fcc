@@ -1135,13 +1135,14 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         g.windEnv[2] = std::isnan(em.windTurbulence) ? 0.0f : em.windTurbulence;
         // #1699R3c: windEnv.w 按类型复用 (鱼群/雪雹陨无星尘语义):
         //   鱼群(t6)   = vfxD 编队紧凑度 (0.4稀散~1.8紧密, 1=标定间距; CS群游块消费)
-        //   雪雹陨(t8) = vfxF 旋转翻滚倍率 (0冻结~3狂旋; CS持续翻滚扭矩消费)
+        //   雪雹陨(t8) = vfxF 旋转翻滚倍率 (#1699R6h4: 滑条已删, 恒1.0标定)
         //   其他类型   = 星尘开关 (#1667 原语义不变)
         if (em.type == ParticleType::Snow)
             g.windEnv[3] = (em.vfxD <= 0.0f) ? 1.0f          // #1709: 未设置(0)=默认标定间距1.0
                                              : std::clamp(em.vfxD, 0.4f, 1.8f);
         else if (em.type == ParticleType::Hail)
-            g.windEnv[3] = std::clamp(em.vfxF, 0.0f, 3.0f);
+            g.windEnv[3] = 1.0f; // #1699R6h4(风主#8139): 旋转翻滚滑条已删除 — 强制标定1.0,
+                                 // 防旧存档vfxF残留值隐形生效(面板已无可调项)
         else
             g.windEnv[3] = em.stardustEnabled ? 1.0f : 0.0f; // #1667: w=星尘开关 (昆虫per-emitter, CS读取)
 
@@ -1160,7 +1161,9 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         // (zw: z=固定位置发射器VS透视; #1699R3c w=雪雹陨vfxE坠速倍率, CS消费)
         // #1699R6: 鱼群独立透视vfxE已删除(风主#8039: 复用水波透视参数) — emitShift.z停用
         g.emitShift[2] = 0.0f;
-        g.emitShift[3] = (em.type == ParticleType::Hail) ? std::clamp(em.vfxE, 0.25f, 2.5f) : 0.0f;
+        // #1699R6h4(风主#8139): 坠落速度滑条已删除 — 雪雹陨vfxE强制标定1.0,
+        // 防旧存档残留值隐形生效(面板已无可调项); flake坠速走质量物理不受此槽影响
+        g.emitShift[3] = (em.type == ParticleType::Hail) ? 1.0f : 0.0f;
         // #1699R6 per-emitter 视角 + 水面鱼标志:
         //   x=视角(鱼群水面鱼在VS强制俯视, 其余类型用户滑条per-slot值)
         //   y=水面鱼(发射器锚点在水面范围→折射/俯视/变暗, 仅鱼群消费)

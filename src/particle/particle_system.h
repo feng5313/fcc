@@ -107,7 +107,7 @@ inline float getDefaultVfxD(ParticleType t) {
 }
 
 /// 五级特效默认值（水波透视; 火焰: 喷射方向角度0~360°, 0=上 #1686i与面板风向同语义;
-///                  #1699R3c 雪雹陨: 坠落速度倍率）
+///                  #1699R6h4 雪雹陨: 坠速倍率 — 滑条已删除, 内部恒1.0标定）
 inline float getDefaultVfxE(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
@@ -115,14 +115,14 @@ inline float getDefaultVfxE(ParticleType t) {
     // #1699R6 (风主#8039): 鱼群独立透视参数已删除 — 复用水波(Ripple)透视参数,
     // 鱼群水下近大远小/折射透视全部跟随水波emitter的vfxE
     case ParticleType::Snow:   return 0.0f; // (废弃: 旧0.55鱼群水波透视)
-    case ParticleType::Hail:   return 1.00f; // #1699R3c 雪雹陨: 坠速倍率 (0.25缓落~2.5疾坠, 1=标定)
+    case ParticleType::Hail:   return 1.00f; // #1699R6h4 雪雹陨: 坠速倍率(滑条已删, 恒1.0)
     case ParticleType::Fire:   return 0.0f; // #1686i: 喷射方向0~360°(0=上,90=右,顺时针); 旧时钟12=上→0
     case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
     default:                   return 0.0f;
     }
 }
 
-/// 六级特效默认值（水波:波纹速度倍率; 昆虫/飞鸟: 飞行速度倍率; #1699R3c 雪雹陨: 旋转翻滚倍率）
+/// 六级特效默认值（水波:波纹速度倍率; 昆虫/飞鸟: 飞行速度倍率; #1699R6h4 雪雹陨: 旋转翻滚倍率 — 滑条已删除, 内部恒1.0标定）
 inline float getDefaultVfxF(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
@@ -130,7 +130,7 @@ inline float getDefaultVfxF(ParticleType t) {
     case ParticleType::Insect: return 1.0f; // #1674: 飞行速度倍率 1=各模型原生速度
     case ParticleType::Bird:   return 1.0f; // #1679: 飞行速度倍率 1=各鸟种原生速度
     case ParticleType::Snow:   return 1.0f; // #1699 鱼群: 游速倍率 1=原生
-    case ParticleType::Hail:   return 1.0f; // #1699R3c 雪雹陨: 旋转翻滚倍率 (0冻结~3狂旋, 1=标定)
+    case ParticleType::Hail:   return 1.0f; // #1699R6h4 雪雹陨: 翻滚倍率(滑条已删, 恒1.0)
     default:                   return 0.0f;
     }
 }

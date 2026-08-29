@@ -2253,16 +2253,14 @@ void ParticleUI::renderUI() {
             "%s", _(u8"同时存在的烟花场数(升空至爆花消散); 爆星/曳尾不另占名额"));
     }
     if ((ParticleType)selectedType_ == ParticleType::Rain) {
-      // 全屏雨: 下落速度与粒子 speedBase 同单位 (px/s; 1m=100px → 500≈5m/s)
-      pSliderFloat(TI(u8"下落速度(px/s)", "##fallspd").c_str(),
-                   &paramSpeed_, 80.0f, 1200.0f, "%.3f");
+      // #1699R6h4(风主#8139): "下落速度(px/s)"滑条已删除 — 雨速由类型默认
+      // speedBase内部标定, 无用户可调项 (paramSpeed_滑条保留但雨不再展示)
       pSliderFloat(TI(u8"不透明度", "##rainalpha").c_str(), &paramAlpha_,
                    0.05f, 1.0f, "%.3f");
     } else if ((ParticleType)selectedType_ == ParticleType::Hail) {
-      // #1699R6h: 雪flake坠速已改质量物理(mass0.1→224px/s不受此滑条); 该滑条
-      // 现在影响冰雹/陨石坠落速度+flake摆幅/飘移幅度基准
-      pSliderFloat(TI(u8"下落速度(px/s)", "##hailspd").c_str(),
-                   &paramSpeed_, 500.0f, 3000.0f, "%.3f");
+      // #1699R6h3/h4(风主): "下落速度(px/s)"/"坠落速度"/"旋转翻滚"滑条已全部删除 —
+      // 雪雹陨坠速/翻滚由类型物理标定(内部speedBase/vfxE/vfxF恒1.0),
+      // flake坠速=质量物理(默认mass0.1→450px/s), 用户经"质量"滑条调节
     }
     // #1675: 非环境参数(质量/大小/寿命/速度/发射率)变更 → 清除该类型所有粒子,
     // 由发射器按新参数即时重发 (雨/水波在 killTypeParticles 内部豁免)
@@ -2496,17 +2494,13 @@ void ParticleUI::renderUI() {
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"鱼群群游半径/间距倍率: 0.4=稀疏散群, 1.0=标定, 1.8=紧密诱饵球"));
           }
-          // #1699R3c: 雪雹陨 vfxD/E/F — 自发光/坠速/旋转 (全家族生效)
+          // #1699R3c: 雪雹陨 vfxD 自发光 (vfxE坠速/vfxF翻滚滑条已删#1699R6h4)
           if (pt == ParticleType::Hail) {
             if (pSliderFloat(TI(u8"自发光", "##boltD").c_str(), &vfxD_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"幻晶雪呼吸辉光/辉光雹内芯/陨石熔流脉动强度: 0=熄灭, 0.6=默认, 1.5=爆闪"));
-            if (pSliderFloat(TI(u8"坠落速度", "##boltE").c_str(), &vfxE_, 0.25f, 2.5f, "%.3f")) anyVfxChanged = true;
-            if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"冰雹/陨石下落速度倍率: 0.25=缓落, 1.0=标定, 2.5=疾坠(冰雹×0.5/陨石×1.5已含)。雪花坠速由质量物理决定(0.1→224px/s), 不受此滑条影响"));
-            if (pSliderFloat(TI(u8"旋转翻滚", "##boltF").c_str(), &vfxF_, 0.0f, 3.0f, "%.3f")) anyVfxChanged = true;
-            if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"冰雹/陨石翻滚扭矩倍率: 0=冻结姿态, 1.0=标定, 3.0=狂旋。雪花自然摇曳, 不受此滑条影响"));
+            // #1699R6h4(风主#8139): "坠落速度"(vfxE)/"旋转翻滚"(vfxF)滑条已删除 —
+            // 雪雹陨坠速/翻滚由类型物理标定(内部恒1.0), 雪flake坠速由质量物理决定
           }
           // #1674/#1686i: 火焰喷射方向 — 角度0~360°(0=上, 90=右, 顺时针, 与面板风向同语义);
           // 根部固定顶点剪切, τ=0.5s回正后按火焰特性上飘 (见 vs_particle.glsl)
