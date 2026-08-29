@@ -1656,7 +1656,7 @@ int main(int argc, char **argv) {
           {"270deg_w30_t0",   270.0f, 30.0f, -1.0f, 0.0f},
           {"270deg_w30_t2",   270.0f, 30.0f, -1.0f, 2.0f},
       };
-      const int types2[] = {11, 12};
+      const int types2[] = {11, 12, 8}; // #1699R6f: +t8雪flake — 面板风响应e2e数值验证
       for (int tp : types2) {
         for (const auto &sc : scenarios) {
           ps->clearEmitters();
@@ -1713,6 +1713,64 @@ int main(int argc, char **argv) {
                      tp, sc.label, (int)alive, ri, ps->getEmitterCount());
           }
         }
+      }
+      // #1699R6f(风主#8039): 雪雹陨(t8) 面板风力/风向/湍流响应 e2e数值验证 —
+      // 冰雹(hv4 texIdx86)/陨石(hv6 texIdx88) 90°向右风: w30对w0的横向位移差
+      // 即面板风生效铁证; t0/t5对比湍流响应
+      {
+        struct BoltWindCase { const char *label; int texIdx; float strength; float turb; };
+        const BoltWindCase boltCases[] = {
+            {"hail_w0",   87,  0.0f, 1.0f},   // paramTexIdx 1-based: 87→textureIndex86=hv4冰雹
+            {"hail_w30",  87, 30.0f, 1.0f},
+            {"meteor_w0",  89,  0.0f, 1.0f},  // 89→textureIndex88=hv6陨铁
+            {"meteor_w30", 89, 30.0f, 1.0f},
+            {"meteor_w30_t0", 89, 30.0f, 0.0f},
+            {"meteor_w30_t5", 89, 30.0f, 5.0f},
+        };
+        for (const auto &bc : boltCases) {
+          ps->clearEmitters();
+          ps->killAllParticles();
+          ui->clearPendingKillAll();
+          particles::ParticleSettings s;
+          s.active = true;
+          s.preset = -1;
+          s.selectedType = 8;
+          s.paramTexIdx = bc.texIdx; // 锁定hv变体
+          s.windDirection = 90.0f;   // 向右
+          s.windStrength = bc.strength;
+          s.turbulence = bc.turb;
+          s.paramLife = 30.0f;
+          s.paramEmitRate = 60.0f;
+          s.paramSpeed = 1.0f;
+          s.paramMass = 0.0f;
+          s.emitPositionMode = 4;
+          s.emitPosX = 0.5f;
+          s.emitPosY = 0.5f;
+          ui->applySettings(s);
+          float x0 = 0, y0 = 0;
+          bool alive = false;
+          for (int f = 0; f < 130; f++) {
+            ui->updateAndRender(1.0f / 60.0f);
+            if (f == 9) {
+              float pd[24];
+              if (ps->readFirstAliveParticle(pd, 4096) >= 0) {
+                x0 = pd[0]; y0 = pd[1]; alive = true;
+              }
+            }
+          }
+          float pd[24];
+          int ri = ps->readFirstAliveParticle(pd, 4096);
+          if (alive && ri >= 0) {
+            // dbgPrint: cliPrint直写控制台(-mwindows), 重定向log捕获不到 → 用日志流
+            dbgPrint("[e2e-wind-t8] %-16s pos0=(%.0f,%.0f) d=(%+7.1f,%+7.1f) "
+                     "vel=(%+6.1f,%+6.1f)\n",
+                     bc.label, x0, y0, pd[0]-x0, pd[1]-y0, pd[4], pd[5]);
+          } else {
+            dbgPrint("[e2e-wind-t8] %-16s NO ALIVE\n", bc.label);
+          }
+        }
+        ps->clearEmitters();
+        ps->killAllParticles();
       }
       ps->clearEmitters();
       ps->killAllParticles();

@@ -304,17 +304,26 @@ void main(){
         fallTargetPx = clamp(turbFactor, 80.0, 3000.0) * vfxEFall;
         // #1699R5e(风主: 湍流毫无效果): 旧0.10/0.06把driftMag∝turbFactor压死→
         // 湍流滑条无响应。hv6-9火流星高空烧蚀受风湍流显著(0.38), hv4-5实心冰雹次之(0.18)
-        turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.38 : 0.18) : 0.06;
+        // #1699R6f(风主#8039: 雪雹陨完全没用面板风力/风向/湍流): 根因=CPU漏打包
+        // windEnv[0]/[1]→面板风恒0(已修); 此处再上调湍流响应系数让滑条拖动可见:
+        // 陨石0.38→0.60 / 冰雹0.18→0.45 (实心坠物湍流响应居中)
+        turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.60 : 0.45) : 0.06;
         // #1699R5e 四变体坠速分化: 7熔岩核大而沉缓 / 8暗星尘小而疾速
         if(type==8u && hvPhys>=6u)
             fallTargetPx *= (hvPhys==7u) ? 0.72 : (hvPhys==8u) ? 1.30 : 1.0;
     } else if(type==8u){
         fallTargetPx = clamp(turbFactor, 80.0, 3000.0) * 0.035 * vfxEFall; // flake: 雪速=滑条×0.035×vfxE
-        turbFactor = 0.55;                                                 // 雪花湍流敏感(轻灵摇摆)
+        turbFactor = 1.1;                                                  // 雪花湍流敏感(轻灵摇摆; R6f 0.55→1.1)
     }
     gravity *= (0.8 + seedA * 0.4);
     // #1699R5e: hv6-9火流星风感度保底 — 高空等离子体受风横推可见(风向滑条生效)
+    // #1699R6f: 全家族风感度保底 — 雪flake轻灵(0.47: 满档风力→稳态横漂≈200px/s),
+    // 冰雹实心次之(0.30, 下方×0.6压横=0.18有效), 陨石弹道横推(0.45) —
+    // 面板风力/风向滑条拖动全部类型立即可见
     if(type==8u && hvPhys>=6u) windFactor = max(windFactor, 0.45);
+    if(type==8u && hvPhys<=3u) windFactor = max(windFactor, 0.47);
+    if(type==8u && hvPhys==4u) windFactor = max(windFactor, 0.30);
+    if(type==8u && hvPhys==5u) windFactor = max(windFactor, 0.30);
     if(type!=7u && type!=8u && type!=9u)
         turbFactor *= (0.6 + seedC * 0.8);
 
@@ -539,8 +548,9 @@ void main(){
     if((type==7u || boltMeshFamP) && fallTargetPx > 1.0){
         float gAbs = max(abs(gravity), 1.0);
         dragK = gAbs / max(fallTargetPx * fallTargetPx, 100.0);
-        // 压横向飘移, 冰雹要砸下来不是飘
-        if(type==8u){ windFactor *= 0.25; }
+        // 压横向飘移, 冰雹要砸下来不是飘 (#1699R6f: 0.25→0.60 — 风感度保底0.30后
+        // 有效0.18, 面板风横向力可感但仍显著弱于flake, 保留"冰雹直落"物理层次)
+        if(type==8u){ windFactor *= 0.60; }
     }
     // v46: 昆虫/飞鸟/鱼群 靠自身动力移动, 不受空气阻力影响(活物)
     if(type!=16u && type!=5u && type!=6u)

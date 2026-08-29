@@ -1127,6 +1127,11 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
 
         // #1686f per-emitter 风场: 面板值已由applyEmitterPose每帧写入emitter;
         // windBaseX/Y/Turbulence使用NaN哨兵(NAN=未设置→0)。禁止数值哨兵(-1):
+        // #1699R6f(风主#8039): windEnv[0]/[1]=面板风力×风向向量 — 旧版只上传[2]湍流,
+        // [0]/[1]从未写入→GPU emWindBase恒0→全部类型粒子面板风力/风向完全无效
+        // (雪雹陨t8只有这条通用风路→完全无风感; 根因=uploadEmitterData漏打包)
+        g.windEnv[0] = std::isnan(em.windBaseX) ? 0.0f : em.windBaseX;
+        g.windEnv[1] = std::isnan(em.windBaseY) ? 0.0f : em.windBaseY;
         g.windEnv[2] = std::isnan(em.windTurbulence) ? 0.0f : em.windTurbulence;
         // #1699R3c: windEnv.w 按类型复用 (鱼群/雪雹陨无星尘语义):
         //   鱼群(t6)   = vfxD 编队紧凑度 (0.4稀散~1.8紧密, 1=标定间距; CS群游块消费)
