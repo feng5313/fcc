@@ -87,6 +87,7 @@ struct Result {
     std::vector<Curve> curves;           // 物理数据曲线
     int candCount = 0, seedF = 0, seedG = 0;
     int chainF = 0, chainG = 0;          // 游程链数
+    int tipF = 0, tipG = 0;              // r25: 叶尖数 (无子段, GPU 提取)
     float msGpu = 0, msTotal = 0;
     int validationFails = 0;
     std::string failSummary;             // 失败明细 (前若干条)

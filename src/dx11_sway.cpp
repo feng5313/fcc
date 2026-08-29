@@ -276,100 +276,9 @@ void runLineDetection() {
              (int)s_detect.lines.size(), (int)s_entities.size(),
              (int)res.curves.size(), pw, ph, (long long)s_detect.lastMs);
 
-    // ── #1694 密林冠轮廓成片化: Voronoi 切块的相邻树冠 union 成自然片状 ──
-    //   (分割块间等距直线边界=菱形拼贴感; 质心距<0.07 的相邻冠合并)
-    {
-        namespace cl = Clipper2Lib;
-        constexpr int64_t kS = 1 << 20;
-        std::vector<const swayrecog::Curve*> crowns;
-        std::vector<ImVec2> cents;
-        for (const auto& C : res.curves)
-            if (C.kind == swayrecog::CK_Crown && C.isForest && C.u.size() >= 3) {
-                ImVec2 c(0, 0);
-                for (size_t k = 0; k < C.u.size(); k++) {
-                    c.x += C.u[k];
-                    c.y += C.v[k];
-                }
-                c.x /= (float)C.u.size();
-                c.y /= (float)C.u.size();
-                crowns.push_back(&C);
-                cents.push_back(c);
-            }
-        std::vector<int> group(crowns.size(), -1);
-        int nGroup = 0;
-        for (size_t i = 0; i < crowns.size(); i++) {
-            if (group[i] >= 0) continue;
-            group[i] = nGroup;
-            for (size_t j = i + 1; j < crowns.size(); j++) {
-                if (group[j] >= 0) continue;
-                float dx = cents[i].x - cents[j].x;
-                float dy = cents[i].y - cents[j].y;
-                if (dx * dx + dy * dy < 0.07f * 0.07f) group[j] = nGroup;
-            }
-            nGroup++;
-        }
-        if (nGroup > 0 && nGroup < (int)crowns.size()) {
-            std::vector<swayrecog::Curve> merged;
-            for (int g = 0; g < nGroup; g++) {
-                cl::PathsD paths;
-                for (size_t i = 0; i < crowns.size(); i++) {
-                    if (group[i] != g) continue;
-                    const auto& C = *crowns[i];
-                    cl::PathD p;
-                    for (size_t k = 0; k < C.u.size(); k++)
-                        p.push_back(cl::PointD(C.u[k], C.v[k]));
-                    paths.push_back(p);
-                }
-                cl::PathsD u = cl::Union(paths, cl::FillRule::NonZero);
-                for (const auto& p : u) {
-                    if (p.size() < 8) continue;
-                    cl::PathD simp = cl::SimplifyPath(p, 0.005);
-                    // 面积/形态过滤: 细长条(岩壁假冠)与微粒剔除
-                    double area = std::fabs(cl::Area(simp));
-                    if (area < 0.0004) continue;
-                    swayrecog::Curve C;
-                    C.kind = swayrecog::CK_Crown;
-                    C.species = crowns[0]->species;
-                    C.isForest = true;
-                    C.closed = true;
-                    for (const auto& pt : simp) {
-                        C.u.push_back((float)pt.x);
-                        C.v.push_back((float)pt.y);
-                        C.halfW.push_back(0.0f);
-                    }
-                    // Chaikin x2: union 方齿边界 → 圆滑树冠片
-                    for (int it = 0; it < 2; it++) {
-                        size_t nn = C.u.size();
-                        if (nn < 3 || nn > 400) break;
-                        std::vector<float> ou, ov;
-                        ou.swap(C.u);
-                        ov.swap(C.v);
-                        C.u.reserve(nn * 2);
-                        C.v.reserve(nn * 2);
-                        C.halfW.reserve(nn * 2);
-                        for (size_t q = 0; q < nn; q++) {
-                            size_t r = (q + 1) % nn;
-                            float ax = ou[q], ay = ov[q];
-                            float bx = ou[r], by = ov[r];
-                            C.u.push_back(ax * 0.75f + bx * 0.25f);
-                            C.v.push_back(ay * 0.75f + by * 0.25f);
-                            C.u.push_back(ax * 0.25f + bx * 0.75f);
-                            C.v.push_back(ay * 0.25f + by * 0.75f);
-                        }
-                    }
-                    C.halfW.assign(C.u.size(), 0.0f);
-                    merged.push_back(std::move(C));
-                }
-            }
-            // 替换: 非crown曲线保留 + merged
-            std::vector<swayrecog::Curve> out2;
-            for (auto& C : res.curves)
-                if (!(C.kind == swayrecog::CK_Crown && C.isForest))
-                    out2.push_back(std::move(C));
-            for (auto& C : merged) out2.push_back(std::move(C));
-            res.curves = std::move(out2);
-        }
-    }
+    // #1694 r17: 移除旧"冠合并成片化"块 — r13 起树冠来自行span轮廓 (每棵
+    //   实体独立 B_Contour), 不再是 Voronoi 拼贴, 合并理由过时; 且 254干配
+    //   39冠直接违反验收"每棵树=1黄干+1绿冠闭合"。曲线原样进显示/导出。
 
     // #8044/#8086: 物理数据 (实体+曲线+校验指标) 导出 json 供人工检查
     {
@@ -789,8 +698,11 @@ int precompileShaders() {
 
 // ============================================================================
 // #1694 物理数据叠加显示 (风主: 显示线框时同时显示识别出的物理数据)
-//   树冠=深绿封闭阶梯轮廓 / 树干=橙色带宽曲线 / 柳枝=亮黄绿 / 草叶=浅绿
-//   配色与 exportOverlay 一致; 曲线UV → 线框同款屏幕变换(中心/缩放/旋转)
+//   风主验收色标: 树干/草叶/草茎 = 纯黄贝塞尔, 树冠闭合 = 纯绿贝塞尔
+//   r26 (#1694): 数据驱动线宽 — 半宽物理数据直接映射线粗 (干/叶粗=真实宽,
+//   冠闭合无半宽用基础线宽), 取消双轮廓宽度画法 (273干×3条线耗尽顶点预算
+//   → 草叶全没画, fb审计黄色缺失根因)。点数分档抽稀保证 全量曲线 < 65535
+//   单 DrawCmd 顶点上限 (#1706 命令分裂丢图元)。
 // ============================================================================
 void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
                               float dispW, float dispH, float rotationDeg) {
@@ -803,79 +715,48 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
     };
     const float lw = (std::max)(1.5f, dispW / 1600.0f);
     // 顶点预算: ImGui 单 DrawCmd 65535 顶点, 越界触发命令分裂→图元丢失
-    //   (闪烁根因 #1706 已证). 曲线抽稀+总量限流.
-    //   r14 (#1694): "每片草都有数据"后曲线达 2646 条 (273 干+273 冠
-    //   +2092 叶) — 旧 96 条限流使 UI 下草叶一条不显示; 限流扩至全量,
-    //   顶点预算 32000 (单 cmd 上限 65535 内)
+    //   (#1706 已证). r26 分档抽稀 (干12/冠48/叶10点) → 273干+273冠+1406叶
+    //   ≈ 61K 顶点, 全量显示且不越界。
     constexpr int kMaxCurvesDraw = 4096;
-    constexpr int kMaxPtsPerCurve = 96;
-    constexpr int kVertexBudget = 32000;
+    constexpr int kVertexBudget = 62000;
     int vertexUsed = 0;
-    static std::vector<ImVec2> s_pts, s_a, s_b;   // 复用缓冲 (单渲染线程)
+    static std::vector<ImVec2> s_pts;             // 复用缓冲 (单渲染线程)
     int drawn = 0;
     for (const auto& C : s_detect.curves) {
         if (drawn >= kMaxCurvesDraw || vertexUsed >= kVertexBudget) break;
         const size_t nRaw = C.u.size();
         if (nRaw < 2) continue;
-        // 步长抽稀: 每曲线 ≤ kMaxPtsPerCurve 点
-        int step = (int)((nRaw + kMaxPtsPerCurve - 1) / kMaxPtsPerCurve);
+        // 分档抽稀: 树干12点 (竖直短干), 树冠48点 (闭合保形), 草叶10点
+        int kMaxPts = C.kind == swayrecog::CK_Crown ? 48
+                    : (C.kind == swayrecog::CK_Trunk ? 12 : 10);
+        int step = (int)((nRaw + kMaxPts - 1) / kMaxPts);
         s_pts.clear();
         for (size_t k = 0; k < nRaw; k += step)
             s_pts.push_back(toScreen(C.u[k], C.v[k]));
         if (s_pts.size() < 2) continue;
         ImU32 col;
         float clw = lw;
-        // 风主验收色标 (#1694): 树干/草叶/草茎=纯黄, 树冠闭合=纯绿
-        //   r14: 叶曲线 2092 条 — alpha 降低+线宽减半, 底图草形透出
+        // 半宽物理数据 → 线粗 (宽度数据可视化; 中部半宽均值)
+        float hwMid = C.halfW.empty() ? 0.0f : C.halfW[nRaw / 2];
+        if (!C.closed && hwMid > 0.0005f) {
+            float wpx = hwMid * 2.0f * dispW;     // 全宽像素
+            clw = (std::min)((std::max)(wpx, lw * 0.7f), lw * 4.0f);
+        }
         switch (C.kind) {
         case swayrecog::CK_Crown:
-            col = IM_COL32(0, 255, 0, 220); break;           // 纯绿 树冠
+            col = IM_COL32(0, 255, 0, 230); break;           // 纯绿 树冠
         case swayrecog::CK_Trunk:
-            col = IM_COL32(255, 255, 0, 230); break;         // 纯黄 树干
+            col = IM_COL32(255, 255, 0, 255); break;         // 纯黄 树干
         case swayrecog::CK_WillowBranch:
             col = IM_COL32(255, 255, 0, 210); break;         // 纯黄(弃用)
         default:
-            col = IM_COL32(255, 255, 0, 110);          // 纯黄 草叶/茎
-            clw = lw * 0.6f;
+            col = IM_COL32(255, 255, 0, 175);                // 纯黄 草叶/茎
             break;
         }
         dl->AddPolyline(s_pts.data(), (int)s_pts.size(), col,
                         C.closed ? ImDrawFlags_Closed : 0, clw);
         vertexUsed += (int)s_pts.size() * 2;
         drawn++;
-        // 带宽度曲线: 半宽>0 时画两条法向偏移轮廓 (细线, 表现带宽物理)
-        if (!C.closed && C.halfW[nRaw / 2] > 0.0005f &&
-            vertexUsed < kVertexBudget) {
-            s_a.clear();
-            s_b.clear();
-            for (size_t k = 0; k < s_pts.size(); k++) {
-                size_t k0 = k ? k - 1 : 0;
-                size_t k1 = k + 1 < s_pts.size() ? k + 1 : s_pts.size() - 1;
-                size_t j0 = k0 * step, j1 = k1 * step;
-                if (j1 >= nRaw) j1 = nRaw - 1;
-                float tx = C.u[j1] - C.u[j0], ty = C.v[j1] - C.v[j0];
-                float tl = sqrtf(tx * tx + ty * ty);
-                if (tl < 1e-6f) continue;
-                float hw = C.halfW[j0];
-                float ox = -ty / tl * hw * dispW, oy = tx / tl * hw * dispH;
-                const ImVec2& p = s_pts[k];
-                s_a.push_back(ImVec2(p.x + rc * ox - rs * oy,
-                                     p.y + rs * ox + rc * oy));
-                s_b.push_back(ImVec2(p.x - rc * ox + rs * oy,
-                                     p.y - rs * ox - rc * oy));
-            }
-            ImU32 colDim = (col & 0x00FFFFFFu) | 0x90000000u;
-            if (s_a.size() >= 2) {
-                dl->AddPolyline(s_a.data(), (int)s_a.size(), colDim, 0,
-                                lw * 0.6f);
-                vertexUsed += (int)s_a.size() * 2;
-            }
-            if (s_b.size() >= 2 && vertexUsed < kVertexBudget) {
-                dl->AddPolyline(s_b.data(), (int)s_b.size(), colDim, 0,
-                                lw * 0.6f);
-                vertexUsed += (int)s_b.size() * 2;
-            }
-        }
     }
 }
 
@@ -898,12 +779,20 @@ void frame(const Params& p) {
     if (!forestOn && !grassOn) return;
 
     // ── 线条检测: mask签名/图片变化时重算 (一次性, 非每帧) ──
+    //  r26 (#1694 拖动卡死根治): 识别 ~270ms/次 (JFA 10遍+游程链+4次回读),
+    //  拖动控制点每帧改 sig → 每帧同步识别 → UI 冻死。拖拽中
+    //  (isDrawing/isDraggingPoint/isDraggingCurve) 跳过重识别, 沿用旧物理
+    //  数据显示; 鼠标抬起后 sig 仍 ≠ 检测值 → 下一帧识别一次即时更新。
     {
         const std::string& img = g_overlay.currentImage;
         size_t fs = fxcurvemask::currentCurveSig(fxcurvemask::Slot::Forest);
         size_t gs = fxcurvemask::currentCurveSig(fxcurvemask::Slot::Grass);
-        if (!s_detect.valid || s_detect.image != img ||
-            s_detect.forestSig != fs || s_detect.grassSig != gs) {
+        const bool interacting = g_overlay.isDrawing ||
+                                 g_overlay.isDraggingPoint ||
+                                 g_overlay.isDraggingCurve;
+        if (!interacting &&
+            (!s_detect.valid || s_detect.image != img ||
+             s_detect.forestSig != fs || s_detect.grassSig != gs)) {
             runLineDetection();
             if (s_detect.valid) {
                 uploadLines();

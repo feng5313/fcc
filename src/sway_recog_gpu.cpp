@@ -21,6 +21,11 @@
 #include <initializer_list>
 #include <mutex>
 
+#ifdef _WIN32
+#include <psapi.h>              // r26 挂死追踪: GetProcessMemoryInfo
+#pragma comment(lib, "kernel32.lib")
+#endif
+
 // stb_image_write 实现体在 image_save.cpp (PNG 叠加图导出)
 extern "C" int stbi_write_png(char const* filename, int w, int h, int comp,
                               const void* data, int stride_in_bytes);
@@ -130,8 +135,12 @@ struct Gpu {
     ID3D11Buffer* bRunPrev = nullptr; ID3D11UnorderedAccessView* uRunPrev = nullptr;
     ID3D11ShaderResourceView* srvRunPrev = nullptr;
     ID3D11Buffer* stRunPrev = nullptr;              // staging: 父表回读 (诊断)
-    ID3D11Buffer* bTips = nullptr;                  // 叶尖段索引 (CPU 子计数)
+    ID3D11Buffer* bTips = nullptr;                  // 叶尖段索引 (csTips 提取)
+    ID3D11UnorderedAccessView* uavTips = nullptr;
     ID3D11ShaderResourceView* srvTips = nullptr;
+    ID3D11Buffer* bChildCnt = nullptr;              // r25: 段子计数 (csStitch)
+    ID3D11UnorderedAccessView* uavChildCnt = nullptr;
+    ID3D11ShaderResourceView* srvChildCnt = nullptr;
     // staging (回读)
     ID3D11Buffer* stMisc = nullptr;  ID3D11Buffer* stEnt = nullptr;
     ID3D11Buffer* stCHdr = nullptr;  ID3D11Buffer* stCPt = nullptr;
@@ -139,7 +148,7 @@ struct Gpu {
     ID3D11Buffer* cb = nullptr;
 
     ID3D11ComputeShader* csA[13] = {};   // A: 8主核+5fill
-    ID3D11ComputeShader* csB[7] = {};    // B: 分型/轮廓/游程/前缀/段/链/回溯
+    ID3D11ComputeShader* csB[8] = {};    // B: 分型/轮廓/游程/前缀/段/链/脊
     unsigned gen = (unsigned)-1;
 
     void release() {
@@ -153,6 +162,8 @@ struct Gpu {
         SAFE_RELEASE(texMaskF);   SAFE_RELEASE(srvMaskF);
         SAFE_RELEASE(texMaskG);   SAFE_RELEASE(srvMaskG);
         SAFE_RELEASE(stLabel);
+        SAFE_RELEASE(bChildCnt);  SAFE_RELEASE(uavChildCnt);
+        SAFE_RELEASE(srvChildCnt);
         SAFE_RELEASE(bMisc);      SAFE_RELEASE(uMisc);
         SAFE_RELEASE(bCand);      SAFE_RELEASE(uCand);
         SAFE_RELEASE(bCell);      SAFE_RELEASE(uCell);
@@ -256,7 +267,7 @@ static const CsEntry kEntriesA[] = {
 };
 static const CsEntry kEntriesB[] = {
     "csClassify", "csContour", "csRunCount", "csRowPrefix", "csRunEmit",
-    "csStitch", "csChainEmit",
+    "csStitch", "csChainEmit", "csTips",
 };
 static int compileAll(ID3D11Device* dev) {
     const char* srcA = shaderMgr::getSource("sway/cs_recog_a.hlsl", "sway");
@@ -309,10 +320,10 @@ enum CsA {
     A_JFA, A_Aggregate, A_RowSpans, A_Fill1, A_Fill2, A_Fill3, A_Fill5,
     A_Fill6, A_Fill7, A_Count
 };
-// B 文件核索引 (#1694 r13: 行域游程 + 叶尖驱动回溯链; 子计数并入 Stitch)
+// B 文件核索引 (#1694 r25: 行域游程 + GPU 叶尖提取 + 叶尖驱动回溯链)
 enum CsB {
     B_Classify = 0, B_Contour, B_RunCount, B_RowPrefix, B_RunEmit, B_Stitch,
-    B_ChainEmit, B_Count
+    B_ChainEmit, B_Tips, B_Count
 };
 
 static bool ensureDevice(ID3D11Device* dev) {
@@ -424,8 +435,14 @@ static bool ensureDevice(ID3D11Device* dev) {
                               &s_gpu.srvRunPrev, &s_gpu.stRunPrev),
                  __LINE__))
         return false;
-    if (!tryStep(mkStructured(dev, 16384, 4, &s_gpu.bTips, nullptr,
-                              &s_gpu.srvTips, nullptr),
+    if (!tryStep(mkStructured(dev, 16384, 4, &s_gpu.bTips, &s_gpu.uavTips,
+                              &s_gpu.srvTips, nullptr),   // r25: 叶尖索引
+                 __LINE__))
+        return false;
+    // r25: 段子计数缓冲 (csStitch 原子累计 → csTips 读; 专用缓冲避开老
+    //   NVIDIA 驱动对 uint4 分量原子的失效历史)
+    if (!tryStep(mkStructured(dev, 131072, 4, &s_gpu.bChildCnt,
+                              &s_gpu.uavChildCnt, &s_gpu.srvChildCnt, nullptr),
                  __LINE__))
         return false;
     D3D11_BUFFER_DESC cbd = {};
@@ -534,8 +551,23 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         dbgPrint("[识别#1694] GPU资源/CS编译失败\n");
         return false;
     }
+    // r26 挂死定位追踪 (FCC_RECOG_TRACE=1 开启; fflush 保 kill 后可见)
+    const double tTrace0 = platformGetTime();
+    static const bool s_trace =
+        [] { char b[8] = {}; return !!GetEnvironmentVariableA(
+                                       "FCC_RECOG_TRACE", b, sizeof(b)) &&
+                                 b[0] == '1'; }();
+    auto trace = [&](const char* tag) {
+        if (!s_trace) return;
+        PROCESS_MEMORY_COUNTERS pm = { sizeof(pm) };
+        GetProcessMemoryInfo(GetCurrentProcess(), &pm, sizeof(pm));
+        printf("[识别R26] %s ws=%.0fMB t=%.1fms\n", tag,
+               pm.WorkingSetSize / (1024.0 * 1024.0),
+               (platformGetTime() - tTrace0) * 1000.0);
+        fflush(stdout);
+    };
 
-    const double t0 = platformGetTime();
+    const double t0 = tTrace0;
     // ── 上传 (IO) ──
     std::vector<uint8_t> work;
     downsampleRGBA(px, pw, ph, work);
@@ -549,10 +581,11 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                                nullptr, m, kMres, 0);
     }
 
-    // ── 清零: misc=0, cell=0, statsE=0, spanMin=0xFFFFFFFF, spanMax=0 ──
+    // ── 清零: misc=0(全32项! r25修复: 旧 z16[16] 只清半, [16..31]诊断/
+    //        tip计数脏读), cell=0, statsE=0, spanMin=0xFFFFFFFF, spanMax=0 ──
     {
-        uint32_t z16[16] = {};
-        ctx->UpdateSubresource(s_gpu.bMisc, 0, nullptr, z16, 0, 0);
+        uint32_t z32[32] = {};
+        ctx->UpdateSubresource(s_gpu.bMisc, 0, nullptr, z32, 0, 0);
     }
     CBRecog cbBase = {};
     cbBase.r0[0] = (float)pw; cbBase.r0[1] = (float)ph; cbBase.r0[2] = (float)kMres;
@@ -575,6 +608,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
     runCS(ctx, s_gpu.csA[A_Features], kWorkRes / 8, kWorkRes / 8, 1,
           { {0, s_gpu.srvImage}, {1, s_gpu.srvMaskF}, {2, s_gpu.srvMaskG} },
           { {0, s_gpu.uavFeat} });
+    trace("features");
 
     double tGpu0 = platformGetTime();
     // ── 每槽: 统计→种子→compact→JFA→聚合→行跨度→分型→轮廓→链 ──
@@ -703,37 +737,42 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
               { {3, s_gpu.srvFeat}, {11, s_gpu.srvRowOff} },
               { {6, s_gpu.uRun} });
         // 父子网 (唯一父 → uRunPrev; 段表经 UAV 自读, bRun 不绑 SRV)
+        // r25: 子计数同步 GPU 并行 — uAux(槽4)=uChildCnt, csStitch 原子累计
+        ctx->ClearUnorderedAccessViewUint(s_gpu.uavChildCnt, z);
+        setCB(ctx, [&] {
+            CBRecog c = cb;
+            c.r3[2] = 1;                        // 清 uMisc[26..26]
+            c.r5[1] = 0;
+            c.r5[2] = 26;
+            return c;
+        }());
+        runCS(ctx, s_gpu.csA[A_Fill1], 1, 1, 1, {}, { {1, s_gpu.uMisc} });
+        setCB(ctx, cb);
         runCS(ctx, s_gpu.csB[B_Stitch], runN / 64 + 1, 1, 1,
               { {11, s_gpu.srvRowOff} },
-              { {6, s_gpu.uRun}, {7, s_gpu.uRunPrev} });
-        // CPU 子计数 + 叶尖提取 (#1694 r13: GPU InterlockedAdd 对
-        //   uRun[p].w 的累计在独立核/合并核均观察不到效果 — 叶尖恒 11619
-        //   与链头 26 矛盾; 改 CPU 回读父表统计子计数, 叶尖列表
-        //   UpdateSubresource 传回 GPU — 确定可靠)
-        uint32_t tipN = 0;
-        if (runN > 0 && slot == 1) {
-            std::vector<uint32_t> rp(runN, 0), cnt(runN, 0), tips;
-            ctx->CopyResource(s_gpu.stRunPrev, s_gpu.bRunPrev);
-            readStaging(ctx, s_gpu.stRunPrev, rp.data(), rp.size() * 4);
-            for (uint32_t i2 = 0; i2 < runN; i2++) {
-                uint32_t p = rp[i2];
-                if (p != 0xFFFFFFFFu && p < runN) cnt[p]++;
-            }
-            for (uint32_t i2 = 0; i2 < runN; i2++)
-                if (cnt[i2] == 0) tips.push_back(i2);       // 无子 = 叶尖
-            tipN = (uint32_t)tips.size();
-            if (tipN > 0)
-                ctx->UpdateSubresource(s_gpu.bTips, 0, nullptr,
-                                       tips.data(), 0, 0);
+              { {6, s_gpu.uRun}, {7, s_gpu.uRunPrev},
+                {4, s_gpu.uavChildCnt} });
+        // 叶尖提取 (GPU 并行紧凑, 计数入 uMisc[26]; #8112 纯 GPU)
+        runCS(ctx, s_gpu.csB[B_Tips], runN / 64 + 1, 1, 1,
+              { {9, s_gpu.srvRun}, {11, s_gpu.srvRowOff},
+                {14, s_gpu.srvChildCnt} },
+              { {0, s_gpu.uMisc}, {4, s_gpu.uavTips} });
+        {
+            uint32_t mt[32] = {};
+            ctx->CopyResource(s_gpu.stMisc, s_gpu.bMisc);
+            readStaging(ctx, s_gpu.stMisc, mt, sizeof(mt));
+            const uint32_t tipN = mt[26];
+            if (slot == 0) out.tipF = (int)tipN; else out.tipG = (int)tipN;
+            // 叶尖回溯曲线 (每叶尖一线程; t13=叶尖表; r5.z=tipN B期复用)
+            setCB(ctx, [&] { CBRecog c = cb; c.r5[2] = (float)tipN; return c; }());
+            runCS(ctx, s_gpu.csB[B_ChainEmit], tipN / 64 + 1, 1, 1,
+                  { {3, s_gpu.srvFeat}, {9, s_gpu.srvRun},
+                    {10, s_gpu.srvRunPrev}, {11, s_gpu.srvRowOff},
+                    {12, s_gpu.srvEnt}, {13, s_gpu.srvTips} },
+                  { {0, s_gpu.uMisc}, {2, s_gpu.uCHdr}, {3, s_gpu.uCPt} });
+            setCB(ctx, cb);
         }
-        // 叶尖回溯曲线 (每叶尖一线程; t13=叶尖列表; r5.z=tipN B期复用)
-        setCB(ctx, [&] { CBRecog c = cb; c.r5[2] = tipN; return c; }());
-        runCS(ctx, s_gpu.csB[B_ChainEmit], tipN / 64 + 1, 1, 1,
-              { {3, s_gpu.srvFeat}, {9, s_gpu.srvRun}, {10, s_gpu.srvRunPrev},
-                {11, s_gpu.srvRowOff}, {12, s_gpu.srvEnt},
-                {13, s_gpu.srvTips} },
-              { {0, s_gpu.uMisc}, {2, s_gpu.uCHdr}, {3, s_gpu.uCPt} });
-        setCB(ctx, cb);
+        trace(slot == 0 ? "slot0-done" : "slot1-done");
         out.candCount = (int)candN;
     }
     unbindAll(ctx);
@@ -747,6 +786,8 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
     printf("[识别#1694] maxEntArea=%u contourReach=%u contourEmit=%u "
            "剔(area=%u 行稀=%u 弥散=%u)\n",
            misc[10], misc[13], misc[14], misc[11], misc[12], misc[15]);
+    printf("[识别#1694] r25 脊段回溯: 叶尖F/G=%d/%d 到达=%u 短拒=%u 点拒=%u\n",
+           out.tipF, out.tipG, misc[16], misc[17], misc[19]);
     const uint32_t hdrCnt = misc[5] < kMaxCurves ? misc[5] : kMaxCurves;
     std::vector<uint8_t> entRaw((size_t)2048 * 4 * 16);
     ctx->CopyResource(s_gpu.stEnt, s_gpu.bEnt);
@@ -788,7 +829,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
     const HG* hdrs = (const HG*)hdrRaw.data();
     const float* pts = (const float*)ptRaw.data();
     out.curves.reserve(hdrCnt);
-    int skipStart = 0, skipN = 0, skipRange = 0;
+    int skipStart = 0, skipN = 0, skipRange = 0, skipOob = 0;
     for (uint32_t h = 0; h < hdrCnt; h++) {
         const HG& H = hdrs[h];
         int start = H.v[0], n = H.v[1];
@@ -807,16 +848,43 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
             C.v[k] = pts[(start + k) * 4 + 1];
             C.halfW[k] = pts[(start + k) * 4 + 2];
         }
+        // r26 解析层闸门: UV 越界 (>1.5) = GPU 点数据竞争/损坏 (实测出现
+        //   2^18 倍数坐标 → 弧长重采样 5.4 亿次 → 数十GB分配挂死系统)。
+        //   整条丢弃, 不进显示/校验。
+        bool oob = false;
+        for (int k = 0; k < n && !oob; k++)
+            oob = !(C.u[k] > -1.5f && C.u[k] < 1.5f && C.v[k] > -1.5f &&
+                    C.v[k] < 1.5f);
+        if (oob) {
+            skipOob++;
+            static const bool s_oobTrace = [] {
+                char b[8] = {};
+                return !!GetEnvironmentVariableA("FCC_RECOG_TRACE", b,
+                                                 sizeof(b)) && b[0] == '1';
+            }();
+            if (s_oobTrace) {
+                printf("[识别R26] 垃圾曲线丢弃: hdr=%u start=%d n=%d kind=%d "
+                       "slot=%d pts=",
+                       h, start, n, ks / 16, slot);
+                for (int k = 0; k < n && k < 8; k++)
+                    printf("(%.4g,%.4g)", C.u[k], C.v[k]);
+                printf("\n");
+                fflush(stdout);
+            }
+            continue;
+        }
         out.curves.push_back(std::move(C));
     }
-    if (skipStart | skipN | skipRange)
+    if (skipStart | skipN | skipRange | skipOob)
         printf("[识别#1694] 曲线头: hdr=%u ptCnt=%u 解析=%d skip(start<0)=%d "
-               "skip(n<2)=%d skip(越界)=%d\n",
+               "skip(n<2)=%d skip(越界)=%d skip(UV越界)=%d\n",
                hdrCnt, ptCnt, (int)out.curves.size(), skipStart, skipN,
-               skipRange);
+               skipRange, skipOob);
+    trace("parsed");
 
     // ── 数值一致性校验 (vision 替代) + 线条表构建 ──
     validateAndBuildLines(out, maskF, maskG, kMres, work.data());
+    trace("validated");
     const double t1 = platformGetTime();
     out.msTotal = (float)(t1 - t0) * 1000.0f;
     buildStatsLine(out);
@@ -919,6 +987,15 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
                              float cx = 0.5f, float cy = 0.5f) {
     C.bez.clear();
     size_t n = C.u.size();
+    static const bool s_bTrace =
+        [] { char b[8] = {}; return !!GetEnvironmentVariableA(
+                                       "FCC_RECOG_TRACE", b, sizeof(b)) &&
+                                 b[0] == '1'; }();
+    if (s_bTrace) {
+        printf("[识别R26] B:enter n=%d closed=%d\n", (int)n,
+               (int)C.closed);
+        fflush(stdout);
+    }
     if (n < 2) { C.ok = false; if(C.failReason.empty()) C.failReason = "折线点<2"; return; }
     if (!m || mres <= 0) {                       // 质心缺省: 曲线点均值
         cx = cy = 0;
@@ -930,8 +1007,36 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
     float total = 0;
     for (size_t i = 0; i + 1 < n; i++)
         total += hypotf(C.u[i + 1] - C.u[i], C.v[i + 1] - C.v[i]);
+    // r26 防御钳制: 折线总长 >4 (全图4倍) = GPU点数据竞争/损坏 (实测
+    //   total=6291456 → steps=5.4亿 → 重采样循环分配数十GB 挂死系统)。
+    //   直接淘汰该曲线, 不再重采样。
+    if (s_bTrace && total > 2.0f) {
+        float mxu = 0, mxv = 0;
+        size_t mi = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (fabsf(C.u[i]) > mxu) { mxu = fabsf(C.u[i]); mi = i; }
+            if (fabsf(C.v[i]) > mxv) mxv = fabsf(C.v[i]);
+        }
+        printf("[识别R26] B:GARBAGE total=%.1f n=%d kind=%d closed=%d "
+               "maxu=%.4f maxv=%.4f at=%d pts=",
+               total, (int)n, (int)C.kind, (int)C.closed, mxu, mxv, (int)mi);
+        for (size_t i = 0; i < n && i < 16; i++)
+            printf("(%.3f,%.3f)", C.u[i], C.v[i]);
+        printf("\n");
+        fflush(stdout);
+    }
+    if (total > 4.0f) {
+        C.ok = false;
+        if (C.failReason.empty()) C.failReason = "折线弧长异常(点数据损坏)";
+        C.bez.clear();
+        return;
+    }
     int steps = (std::max)(C.closed ? 3 : 2,
                            (int)(total / STEP) + 1);
+    if (s_bTrace) {
+        printf("[识别R26] B:resample total=%.4f steps=%d\n", total, steps);
+        fflush(stdout);
+    }
     std::vector<float> ru, rv;
     ru.reserve(steps + 1);
     rv.reserve(steps + 1);
@@ -1033,6 +1138,10 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
     //   升阶: C1=B0+2/3(B1-B0) C2=B2+2/3(B1-B2)
     size_t N = ru.size();
     if (N < 3) return;                           // 过短: 留空折线回退
+    if (s_bTrace) {
+        printf("[识别R26] B:emit N=%d\n", (int)N);
+        fflush(stdout);
+    }
     auto emitSeg = [&](float b0x, float b0y, float b1x, float b1y,
                        float b2x, float b2y) {
         BezSeg B;
@@ -1129,6 +1238,17 @@ static void trimBladeEnds(Curve& C, const uint8_t* work) {
 void validateAndBuildLines(Result& out, const uint8_t* maskF,
                            const uint8_t* maskG, int mres,
                            const uint8_t* work) {
+    // r26 挂死定位: 分阶段 fflush 追踪 (FCC_RECOG_TRACE=1)
+    static const bool s_vTrace =
+        [] { char b[8] = {}; return !!GetEnvironmentVariableA(
+                                       "FCC_RECOG_TRACE", b, sizeof(b)) &&
+                                 b[0] == '1'; }();
+    auto vtrace = [&](const char* tag) {
+        if (!s_vTrace) return;
+        printf("[识别R26] V:%s\n", tag);
+        fflush(stdout);
+    };
+    vtrace("enter");
     int fail = 0;
     std::string& fs = out.failSummary;
     // 只标记 (fail 计数/汇总在实体驱动重建尾部统一重算 — 重建淘汰的曲线
@@ -1290,7 +1410,9 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
             for (int i = 0; i < n && C.ok; i++)
                 if (!(C.halfW[i] >= 0.0f)) { C.ok = false; addFail(C, "负宽度"); }
         }
+        vtrace("curve-loop");
     }
+    vtrace("per-curve-done");
     // ── 实体驱动重建 (#8104): 物理数据形态 = 贝塞尔曲线 ──
     //   1树 = 树干贝塞尔 + 树冠闭合贝塞尔 (配对进出, 双合格才保留);
     //   1片草 = 草叶贝塞尔 + 宽度; 草丛实体仅作摆动锚全保留;
@@ -1356,6 +1478,7 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
         assign1v1(cc, cOfE);
         assign1v1(tc, tOfE);
     }
+    vtrace("paired");
     // 贝塞尔采样点贴线框校验 (每段12采样, mask内 或 ±1mask格9邻域 ≥0.98;
     //   mask 256格 vs 工作1024px: 1格=4px, 邻域必须按格计否则细干/叶的
     //   半格偏差在±tol采样下存在缝隙 (#8104 bezNear系统性崩塌根因))
@@ -1387,6 +1510,16 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
     };
     for (int ci = 0; ci < nC; ci++) {
         Curve& C = out.curves[ci];
+        if (s_vTrace && (ci % 256) == 0) {
+            printf("[识别R26] V:bez ci=%d/%d k=%d n=%d hw=%d\n", ci, nC,
+                   (int)C.kind, (int)C.u.size(), (int)C.halfW.size());
+            fflush(stdout);
+        }
+        if (s_vTrace && ci >= 256 && ci < 520 && C.kind == CK_Trunk) {
+            printf("[识别R26] V:trunk ci=%d n=%d hw=%d\n", ci,
+                   (int)C.u.size(), (int)C.halfW.size());
+            fflush(stdout);
+        }
         if (C.kind == CK_WillowBranch) continue;      // 弃柳枝: 不生成即淘汰
         if (C.isForest && C.kind == CK_Crown) {
             // 冠 = 行span阶梯轮廓 (像素精确边界, 已在入口 Chaikin×2 圆化)
@@ -1485,6 +1618,7 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
         out.curves.swap(nc);
         out.entities.swap(ne);
     }
+    vtrace("rebuild-done");
     // fail 重算 (仅存留曲线; #8104)
     for (const auto& C : out.curves)
         if (!C.ok) {

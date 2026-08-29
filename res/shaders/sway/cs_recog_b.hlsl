@@ -46,16 +46,23 @@ StructuredBuffer<uint4>  runRd     : register(t9);
 StructuredBuffer<uint>   runPrevRd : register(t10);
 StructuredBuffer<uint>   rowOffRd  : register(t11); // WORK+1
 StructuredBuffer<float4> entRd     : register(t12); // EntityG 4×float4
-StructuredBuffer<uint>   tipsRd    : register(t13); // 叶尖段索引 (CPU 子计数)
+StructuredBuffer<uint>   tipsRd   : register(t13); // 叶尖段索引 (csTips GPU 提取)
+StructuredBuffer<uint>   childCntRd : register(t14); // 段子计数 (csStitch 累计)
+
+// uAux(r25): 复用寄存器槽4 的通用辅助缓冲 (旧 uRowCnt 声明并入此名) —
+//   csRunCount/csRowPrefix 期绑 bRowCnt (每行子游程数), csStitch 期绑
+//   bChildCnt (段子计数原子累计), csTips 期绑 bTips (叶尖紧凑输出)。
+//   D3D11 UAV 绑定按 dispatch 动态换, 寄存器声明按核独立, 单声明无冲突。
+RWStructuredBuffer<uint> uAux : register(u4);
 
 // ── UAV (8个: u0..u7) ──────────────────────────────────────────────────
 RWStructuredBuffer<uint>   uMisc   : register(u0);
 // uMisc: [4]ptCnt [5]hdrCnt [10]诊断:最大实体面积 [11]剔:area不足
 //        [12]剔:行稀疏 [13]轮廓keep到达 [14]轮廓发出 [15]剔:绿优势低/fill弥散
+//        [26]叶尖计数(csTips)
 RWStructuredBuffer<float4> uEnt    : register(u1);  // 1024×4 float4 实体
 RWStructuredBuffer<int4>   uCHdr   : register(u2);  // 曲线头 MAXCURVE
 RWStructuredBuffer<float4> uCPt    : register(u3);  // 曲线点 MAXPT
-RWStructuredBuffer<uint>   uRowCnt : register(u4);  // WORK
 RWStructuredBuffer<uint>   uRowOff : register(u5);  // WORK+1
 RWStructuredBuffer<uint4>  uRun    : register(u6);  // MAXRUN
 RWStructuredBuffer<uint>   uRunPrev: register(u7);  // MAXRUN
@@ -465,43 +472,40 @@ void csContour(uint3 id : SV_DispatchThreadID) {
 //   回溯至链头 = 完整 根→尖 路径 = 1 条曲线。多尖共茎 → 多条完整路径
 //   (茎段共享), 零分支丢失。点序反转 → pts[0]=根 (风主: root=底部端点)。
 // ============================================================================
-// 叶内暗谷拆分: 60%×局部窗口峰值 (±8px) — r9 版 (密草浅谷可拆, 暗叶
-//   局部峰自适应不被远端亮叶误杀; 绝对下限 GLO-2 防暗游程乱拆)
-uint bladePeakAt(uint x0, uint x1, uint y, uint xc) {
-    uint a = xc > 8u ? xc - 8u : 0u;
-    if (a < x0) a = x0;
-    uint b = xc + 9u;
-    if (b > x1) b = x1;
-    uint mx = 0;
-    [loop] for (uint x = a; x < b; x++)
-        mx = max(mx, featGreen(featTex.Load(int3(x, y, 0))));
-    return mx;
+// r25 脊响应判据: 叶片可见中线 = 横向亮脊 (2阶导极大)。r13-r24 全系列
+//   教训: 阈"绿强度≥局部峰k%"在缠结亮丛内大片过阈 → 段=整丛横切宽块 →
+//   链游走不贴叶。改为 脊响应 = 2G[x]-G[x-2]-G[x+2] ≥ kRidgeMin 且
+//   G[x]≥GLO-2: 段=叶片亮脊横截面 (1-3px), 宽丛内只在真中线处成段,
+//   链天然沿叶片中线走。阈值 8/255: 亮叶间浅暗谷 (G 55/45/55→20) 可拆,
+//   均匀亮区响应≈0 不拆。
+bool bladeRidge(int x, int y) {
+    int c = (int)featGreen(featTex.Load(int3(x, y, 0)));
+    if (c < (int)GLO - 2) return false;
+    int xl = x > 2 ? x - 2 : 0;
+    int xr = x < (int)WORK - 3 ? x + 2 : (int)WORK - 3;
+    int l = (int)featGreen(featTex.Load(int3(xl, y, 0)));
+    int r = (int)featGreen(featTex.Load(int3(xr, y, 0)));
+    return 2 * c - l - r >= 8;
 }
 uint bladeSplitN(uint x0, uint x1, uint y) {
     if (SLOT < 0.5f || x1 <= x0) return x1 > x0 ? 1u : 0u;
     uint cnt = 0;
     bool inB = false;
     [loop] for (uint x = x0; x < x1; x++) {
-        uint thr = max((uint)GLO - 2u, bladePeakAt(x0, x1, y, x) * 60u / 100u);
-        bool b = featGreen(featTex.Load(int3(x, y, 0))) >= thr;
+        bool b = bladeRidge((int)x, (int)y);
         if (b && !inB) { cnt++; inB = true; }
         else if (!b) inB = false;
     }
-    // r14: 全暗游程 (slotBit on 但无绿 — 水面/土地纹理假信号) 返回 0 段。
-    //   旧 max(cnt,1) 保留 1 段 → (0,1024) 全宽假段 → 26 条巨链横跨全图
-    //   → 每链挂数百碎段端点重复输出 (段表 dump 实证)。
     return cnt;
 }
 // 第 s 个子游程边界 [bx0,bx1) (与 bladeSplitN 同一遍扫描规则 → 行前缀和
-//   一致)。r14: 恢复双边界 — r13 误删段内右界逻辑, csRunEmit 用"游程
-//   右界"当段右界 → 全部段拉宽到游程尾 (段表 dump: (0,1024)(876,1024)
-//   交替) → 链结构全坏。
+//   一致)。段=连续脊像素横截面, 半宽=段宽/2 (真实叶片可见宽度)。
 bool bladeSub(uint x0, uint x1, uint y, uint s, out uint bx0, out uint bx1) {
     uint cnt = 0;
     bool inB = false;
+    uint segStart = 0;
     [loop] for (uint x = x0; x < x1; x++) {
-        uint thr = max((uint)GLO - 2u, bladePeakAt(x0, x1, y, x) * 60u / 100u);
-        bool b = featGreen(featTex.Load(int3(x, y, 0))) >= thr;
+        bool b = bladeRidge((int)x, (int)y);
         if (b && !inB) {
             if (cnt == s) { bx0 = x; inB = true; }
             else inB = true;
@@ -515,7 +519,7 @@ bool bladeSub(uint x0, uint x1, uint y, uint s, out uint bx0, out uint bx1) {
     return false;
 }
 
-// csRunCount: 每行拆分后子游程数 → uRowCnt
+// csRunCount: 每行拆分后子游程数 → uAux (槽4=bRowCnt)
 [numthreads(64, 1, 1)]
 void csRunCount(uint3 id : SV_DispatchThreadID) {
     uint y = id.x;
@@ -532,7 +536,7 @@ void csRunCount(uint3 id : SV_DispatchThreadID) {
         }
     }
     if (inRun) cnt += bladeSplitN(x0, WORK, y); // 游程延伸到行尾
-    uRowCnt[y] = cnt;
+    uAux[y] = cnt;                              // 槽4=bRowCnt
 }
 
 // csRowPrefix: 行前缀和 → uRowOff[0..WORK]
@@ -541,7 +545,7 @@ void csRowPrefix() {
     uint sum = 0;
     [loop] for (uint y = 0; y < WORK; y++) {
         uRowOff[y] = sum;
-        sum += uRowCnt.Load(y);
+        sum += uAux.Load(y);
     }
     uRowOff[WORK] = min(sum, MAXRUN);
 }
@@ -613,7 +617,9 @@ void csStitch(uint3 id : SV_DispatchThreadID) {
         int cP = (int)(rp.x + rp.y) / 2;
         int wP = (int)(rp.y - rp.x);
         int cd = cN > cP ? cN - cP : cP - cN;
-        int slack = min((wN + wP) / 2 + 2, 6);          // 绝对上限 6px
+        // r25: 脊段纤细 (1-3px), 绝对上限 6px→3px — 6px 会把 3px 间距的
+        //   相邻平行叶并成一条链; 3px 容 45° 斜叶每行 1px 横移+弧叶 2px。
+        int slack = min((wN + wP) / 2 + 2, 3);
         bool ok = (ov * 2 >= (int)min(rn.y - rn.x, rp.y - rp.x))
                || (cd <= slack);
         if (!ok) continue;
@@ -623,20 +629,37 @@ void csStitch(uint3 id : SV_DispatchThreadID) {
         }
     }
     uRunPrev[i] = best;
-    // r13: 子计数改 CPU 回读统计 (GPU InterlockedAdd 对 uRun[p].w 的
-    //   累计在独立核/合并核均观察不到效果 — 莫名失效, 详见 cpp 注释)
+    // r25: 子计数 GPU 并行统计 — 专用 uAux 缓冲 (cpp 绑 uChildCnt 到槽4),
+    //   不再用 uRun[p].w (老 NVIDIA 驱动对 uint4 分量原子累计失效历史) 也不
+    //   走 CPU 回读 (#8112 纯 GPU 并行)。
+    if (best != 0xFFFFFFFFu) InterlockedAdd(uAux[best], 1u);
+}
+
+// csTips(槽4绑uTips): 叶尖提取 GPU 并行 — 叶尖 = 无子段 (子计数0, 含无子
+//   链尾)。原子紧凑写入 uAux, 计数入 uMisc[26] (cpp 回读后作 csChainEmit
+//   dispatch 规模)。与 r13 CPU 回读方案等价, 纯 GPU (#8112)。
+[numthreads(64, 1, 1)]
+void csTips(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    if (i >= rowOffRd[WORK] || i >= MAXRUN) return;
+    if (childCntRd[i] != 0u) return;
+    uint old;
+    InterlockedAdd(uMisc[26], 1u, old);
+    if (old < 16384u) uAux[old] = i;
 }
 
 // csChainEmit(槽6): 叶尖驱动回溯 — 叶尖= 子计数0 (含无子链尾); 沿
 //   runPrev 回溯至链头 → 完整 根→尖 路径。两遍回溯 (首遍计长 → 自适应
 //   步长 ≤30 点), 点序反转 → pts[0]=根。多尖共茎 → 多条完整路径。
-//   诊断: uMisc[16]=到达 [17]=短径拒 [18]=绿门拒 [19]=点数拒
+//   r25: 段=叶片亮脊横截面 (bladeRidge), 链=沿叶片中线的脊点列 → 曲线
+//   贴合叶片可见弧线。诊断: uMisc[16]=到达 [17]=短径拒 [18]=绿门拒
+//   [19]=点数拒
 [numthreads(64, 1, 1)]
 void csChainEmit(uint3 id : SV_DispatchThreadID) {
     uint k = id.x;
     if (k >= (uint)r5.z) return;                // r5.z=tipN (B期复用 FILLOFF)
     if (SLOT < 0.5f) return;                    // 森林槽无草叶曲线
-    uint i = tipsRd[k];                         // 叶尖段索引 (CPU 子计数提取)
+    uint i = tipsRd[k];                         // 叶尖段索引 (csTips GPU 提取)
     if (i >= MAXRUN) return;
     InterlockedAdd(uMisc[16], 1u);              // 诊断: 到达
     float inv = 1.0 / WORK;
@@ -675,8 +698,7 @@ void csChainEmit(uint3 id : SV_DispatchThreadID) {
         InterlockedAdd(uMisc[19], 1u);          // 诊断: 点数拒
         return;
     }
-    // 绿优势门控 (路径点中心平均, 拒天空雾霭/水面残余) — r14: 段右界
-    //   bug 修复后路径点回归真实叶片位置, 绿门恢复原语义
+    // 绿优势门控 (路径点中心平均, 拒天空雾霭/水面残余)
     float gSum = 0;
     [loop] for (uint k2 = 0; k2 < np; k2++) {
         int gx = (int)(rev[k2].x * WORK);

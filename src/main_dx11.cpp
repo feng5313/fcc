@@ -21,6 +21,10 @@
 #include "i18n.h"
 #include "fcc_jpg.h"
 #include "fcc_version.h"
+
+// #1694 sway-fb-test: stb_image_write 实现体在 image_save.cpp (FB 1/4 导出)
+extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
+                              const void* data, int quality);
 #include "image_ops.h"
 #include "image_save.h"
 #include "image_transform.h"
@@ -1948,6 +1952,9 @@ int main(int argc, char **argv) {
   ap.add_argument("--sway-drag-stress")
       .flag()
       .help("树林线框拖动压力自测（自动注入Forest线框+300帧模拟控制点拖动，#1694）");
+  ap.add_argument("--sway-fb-test")
+      .flag()
+      .help("FB验收自测（注入树林×3+草地线框→默认显示线框+物理数据→FB 1/4导出temp/fb.jpg，#1694）");
   ap.add_argument("--edit-fcp-test")
       .flag()
       .help("编辑器fcp动画模式端到端自测（加载/动画模式/预览/保存往返）");
@@ -2095,6 +2102,10 @@ int main(int argc, char **argv) {
 
   // ---- #1694 拖动压力自测: 需要真实窗口+swapchain (复现风主拖树林线框崩溃) ----
   bool swayDragStress = ap.is_used("--sway-drag-stress");
+
+  // ---- #1694 FB验收自测: 注入树林×3+草地线框(与selftest陆地盒一致) →
+  //      默认显示线框+物理数据 → 等识别稳定 → FB 1/4 导出 temp/fb.jpg ----
+  bool swayFbTest = ap.is_used("--sway-fb-test");
 
   // ---- 编辑器fcp动画模式端到端自测: 需要GUI(渲染管线), 主循环驱动 ----
   bool editFcpTest = ap.is_used("--edit-fcp-test");
@@ -4901,6 +4912,7 @@ int main(int argc, char **argv) {
       if (swayDragStress) {
         static int s_stressPhase = 0;
         static int s_stressFrame = 0;
+        static double s_stressT0 = 0;
         if (s_stressPhase == 0 && g_viewer.dimsLoaded &&
             g_overlay.currentImage.size() > 4 && !pathArg.empty()) {
           std::vector<ImVec2> pts = { { 0.02f, 0.05f }, { 0.38f, 0.05f },
@@ -4919,6 +4931,9 @@ int main(int argc, char **argv) {
           s_stressFrame = 0;
           cliPrint("sway-drag-stress: Forest curve injected\n");
         } else if (s_stressPhase == 1) {
+          // r26: 模拟真实拖拽 — 置 isDraggingPoint (识别门控生效, 拖动中
+          //   不再每帧重识别 = 卡死根治路径); 抬起后等重识别完成再 PASS
+          g_overlay.isDraggingPoint = true;
           auto &cs = g_overlay.currentCurves();
           if (!cs.empty()) {
             cs[0].anchors[0].x =
@@ -4926,9 +4941,71 @@ int main(int argc, char **argv) {
             cs[0].anchors[0].y =
                 0.2f + 0.03f * cosf((float)s_stressFrame * 0.23f);
           }
+          if (s_stressFrame % 100 == 0)
+            cliPrint("sway-drag-stress: frame=%d curves=%zu\n", s_stressFrame,
+                     cs.size());
           if (++s_stressFrame > 300) {
-            cliPrint("sway-drag-stress: PASS (300帧拖动无崩溃)\n");
+            g_overlay.isDraggingPoint = false;     // 鼠标抬起
+            s_stressPhase = 2;
+            s_stressFrame = 0;
+            cliPrint("sway-drag-stress: 拖拽300帧完成, 等待抬起后重识别\n");
+          }
+        } else if (s_stressPhase == 2) {
+          // r26 看门狗: 抬起后 >20s 未完成重识别 = 挂死 → 自动退出防拖死系统
+          if (s_stressFrame == 0) {
+            s_stressT0 = platformGetTime();
+          } else if (s_stressFrame % 60 == 0) {
+            cliPrint("sway-drag-stress: 抬起后 %d帧 (%.1fs)\n", s_stressFrame,
+                     platformGetTime() - s_stressT0);
+          }
+          if (platformGetTime() - s_stressT0 > 20.0) {
+            cliPrint("sway-drag-stress: FAIL 抬起后20s未完成重识别 (挂死)\n");
+            fflush(stdout);
+            fccForceExitNow(7);
+          }
+          if (++s_stressFrame > 90) {              // 门控放行→识别1次(270ms)
+            cliPrint("sway-drag-stress: PASS (300帧拖拽无卡死, 抬起重识别完成)\n");
+            fflush(stdout);
             fccForceExitNow(0);
+          }
+        }
+      }
+      // ---- #1694 FB验收自测: 注入 树林×3+草地 线框 (与 --sway-recog-selftest
+      //      陆地盒一致) → 默认显示线框+物理数据 → 等识别稳定 → FB 1/4
+      //      导出 temp/fb.jpg (风主多模态验收) ----
+      static bool s_fbDumpNow = false;
+      if (swayFbTest) {
+        static int s_fbPhase = 0;
+        static int s_fbFrame = 0;
+        if (s_fbPhase == 0 && g_viewer.dimsLoaded &&
+            g_overlay.currentImage.size() > 4 && !pathArg.empty()) {
+          auto inject = [&](std::vector<ImVec2> pts, ObjectKind kind) {
+            BezierCurve c = makeBezierCurve(pts);
+            c.objectKind = kind;
+            g_overlay.imageCurves[g_overlay.currentImage].push_back(c);
+          };
+          // 左坡林 u<34 v15-49.5 / 对岸带 u28-88 v30-49 / 右坡林 u≥62 v5-49
+          inject({ { 0.01f, 0.16f }, { 0.33f, 0.16f },
+                   { 0.33f, 0.48f }, { 0.01f, 0.48f } },
+                 ObjectKind::Forest);
+          inject({ { 0.29f, 0.31f }, { 0.87f, 0.31f },
+                   { 0.87f, 0.48f }, { 0.29f, 0.48f } },
+                 ObjectKind::Forest);
+          inject({ { 0.63f, 0.06f }, { 0.99f, 0.06f },
+                   { 0.99f, 0.48f }, { 0.63f, 0.48f } },
+                 ObjectKind::Forest);
+          // 前景草甸 (斜缘 v92/87/76.5)
+          inject({ { 0.17f, 0.92f }, { 0.99f, 0.765f },
+                   { 0.99f, 0.99f }, { 0.17f, 0.99f } },
+                 ObjectKind::Grass);
+          g_overlay.visible = true;          // 测试默认显示线框 (风主要求)
+          s_fbPhase = 1;
+          s_fbFrame = 0;
+          cliPrint("sway-fb-test: 线框已注入 (Forest x3 + Grass)\n");
+        } else if (s_fbPhase == 1) {
+          if (++s_fbFrame > 400) {           // 等异步识别+叠加显示稳定
+            s_fbDumpNow = true;
+            s_fbPhase = 2;
           }
         }
       }
@@ -6420,7 +6497,7 @@ editorSkipRender:
 
 
       // 测试回读 — 必须在 Present 之前读取 backbuffer
-      if ((shotMode || testAll) && g_fboW > 0 && g_fboH > 0) {
+      if ((shotMode || testAll || swayFbTest) && g_fboW > 0 && g_fboH > 0) {
         dx11Readback(g_pixelBuffer, g_fboW, g_fboH);
       }
 
@@ -6467,6 +6544,36 @@ editorSkipRender:
           fclose(fp);
           dbgPrint("[截图] 已保存: %s\n", outFile.c_str());
         }
+        g_viewer.shouldExit = true;
+      }
+
+      // #1694 FB验收自测: FB 1/4 box下采样 → temp/fb.jpg (多模态审计)
+      if (swayFbTest && s_fbDumpNow && g_pixelBuffer && g_fboW > 0) {
+        s_fbDumpNow = false;
+        int w = g_fboW, h = g_fboH;
+        int dw = w / 4, dh = h / 4;
+        std::vector<uint8_t> out((size_t)dw * dh * 4);
+        for (int y = 0; y < dh; y++)
+          for (int x = 0; x < dw; x++) {
+            int s0 = 0, s1 = 0, s2 = 0;
+            for (int dy = 0; dy < 4; dy++)
+              for (int dx = 0; dx < 4; dx++) {
+                const uint8_t* p =
+                    g_pixelBuffer + (((size_t)(y * 4 + dy)) * w + x * 4 + dx) *
+                                        4;   // 回读缓冲行0=顶 (实测翻转验证)
+                s0 += p[0]; s1 += p[1]; s2 += p[2];
+              }
+            uint8_t* d = &out[((size_t)y * dw + x) * 4];
+            d[0] = (uint8_t)(s2 / 16);           // BGRA → JPEG RGB
+            d[1] = (uint8_t)(s1 / 16);
+            d[2] = (uint8_t)(s0 / 16);
+            d[3] = 255;
+          }
+        if (stbi_write_jpg("temp\\fb.jpg", dw, dh, 4, out.data(), 90))
+          cliPrint("sway-fb-test: FB %dx%d -> 1/4 %dx%d 已导出 temp\\fb.jpg\n",
+                   w, h, dw, dh);
+        else
+          cliPrint("sway-fb-test: fb.jpg 导出失败\n");
         g_viewer.shouldExit = true;
       }
 
