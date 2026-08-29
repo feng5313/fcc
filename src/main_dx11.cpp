@@ -3821,7 +3821,7 @@ int main(int argc, char **argv) {
                 {"fish_fsv3_shark",    3, 560.0f,  0.0f},
                 {"fish_fsv4_ray",      4, 520.0f, 62.0f},   // #R3c 鳐鱼斜俯视62°展盘体
                 {"fish_fsv5_dolphin",  5, 520.0f,  0.0f},
-                {"fish_fsv6_whale",    6, 700.0f,  0.0f},
+                {"fish_fsv6_whale",    6, 480.0f,  0.0f},   // #1699R6: 700→480 (显示全长1.166×k×480≈414px<512画布, 治裁头)
                 {"fish_fsv7_smallsch", 7, 250.0f,  0.0f},
                 {"fish_fsv8_bigsch",   8, 280.0f,  0.0f},
                 {"fish_fsv9_poddol",   9, 420.0f,  0.0f},
@@ -3829,7 +3829,7 @@ int main(int argc, char **argv) {
             for (auto& t : fishes) {
                 std::fill(px.begin(), px.end(), 0);
                 particles::g_particleUI->clearTestOverrides();
-                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestDebugMode(0); // TEMP-DIAG已还原(根因=glReadPixels行序上下颠倒, 非渲染bug)
                 particles::g_particleUI->setTestFlags(0);
                 // vfxA=0 定帧展示外形(同鸟glide); vfxB微幅水波扭曲点亮轮廓
                 particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);

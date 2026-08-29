@@ -122,9 +122,10 @@ TypeParams getDefaultParams(ParticleType type) {
             break;
         case ParticleType::Snow:
             p.windFactor = 1.5f;
-            // billboard 半宽(px@1080); 相对原默认 36 再 ×0.2
-            p.sizeBase = 7.2f;
-            p.sizeVariance = 2.0f;
+            // #1699R6 (风主#8039): 参数大小默认10 — 各鱼种在此基础上按现实比例
+            // 缩放(VS sizeMul=全长归一化: 小杂鱼0.49L~鲨鱼1.54L, 符合真实体型差)
+            p.sizeBase = 10.0f;
+            p.sizeVariance = 3.0f;    // ±30%: 同种鱼也有现实大小差
             p.lifeBase = 15.0f;
             p.lifeVariance = 5.0f;
             p.speedBase = 10.0f;

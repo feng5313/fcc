@@ -14,10 +14,11 @@ uniform float uFwTrail; // 烟花曳尾长度 (vfxB)
 uniform vec2 uEnvWind; // 火焰 VS 顶点风偏剪切 (全局兜底: 面板风+微风+声浪)
 uniform float uFireWindFactor; // 火焰风感度 0~1 (乘歪斜幅度)
 // #1655 per-emitter 面板风: 粒子 extra.y=emitter索引 → 该emitter的风力×风向
-// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (13×vec4=208B):
-// windEnv 是第9个vec4 → 步进208B, 不能当作紧凑vec4数组步进16B!
+// ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (14×vec4=224B):
+// windEnv 是第9个vec4 → 步进224B, 不能当作紧凑vec4数组步进16B!
 // velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率); lightParams/anisoParams/normalWind=#1667
-struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift; };
+// viewParams=#1699R6: x=视角(per-emitter), y=水面鱼标志, z=水面线y
+struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
 layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount;
 uniform vec2 uEnvWindExt; // 全局外部风叠加 (微风+声浪, 与面板风分离)
@@ -59,8 +60,14 @@ void main(){
     int base=pi*24;
     vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
     // 视角: 绕 X 旋转 Y/Z — 俯视把高度压进景深, 仰视抬升画面高度感
+    // #1699R6: per-emitter 视角 — 每个发射器独立(粒子面板视角滑条per-slot),
+    // 按粒子归属emitter读取; 无归属(越界)回退uViewAngle(仅特写/benchmark用)
     {
-        float t=clamp(uViewAngle,0.0,1.0);
+        float vaT = uViewAngle;
+        int emIdVa = int(particleData[base+21]);
+        if(emIdVa >= 0 && emIdVa < uEmitterWindCount)
+            vaT = emitters[emIdVa].viewParams.x;
+        float t=clamp(vaT,0.0,1.0);
         float pitchCam=(t<0.5)?mix(1.10,0.0,t*2.0):mix(0.0,-0.50,(t-0.5)*2.0);
         float ca=cos(pitchCam), sa=sin(pitchCam);
         float y2=pos.y*ca - pos.z*sa;

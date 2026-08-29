@@ -18,7 +18,7 @@ uniform vec4 uTypeNormalWind[17];
 // #1667 昆虫per-emitter参数: 粒子 extra.y=发射器索引 → 该发射器的vfx/光照/各向异性/法线
 // (多昆虫发射器不再互相覆盖参数; 非昆虫类型仍用上面的per-type表)
 // ⚠ 布局与 uploadEmitterData EmitterGPUData 严格一致 (13×vec4=208B)
-struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift; };
+struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
 layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount; // 可用emitter条目数 (越界回退per-type表)
 // #1686b: 云雾/烟雾 per-emitter 风致平流 — 外部风矢量(微风+声浪, 与面板风分离)
@@ -217,15 +217,32 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     // === 视角俯仰 (v52: 以平视为基准, 只旋转mesh不旋转粒子位置) ===
     // 需求来源: 风主要求视角参数 0=俯视(从上往下看), 0.5=平视(水平观察), 1=仰视(从下往上看)
     //           以0.5平视为基准对齐昆虫渲染和飞行的坐标系
-    // 数据来源: uViewAngle(float uniform), CPU从particle_ui.cpp的viewAngle_传入
+    // 数据来源: #1699R6 per-emitter — 粒子归属emitter的viewParams.x (视角滑条per-slot,
+    //           禁止全局: 旧uViewAngle全局uniform导致"调一个粒子视角所有粒子都变");
+    //           无归属(emId越界)回退uViewAngle (仅特写/benchmark路径)
     // 原理: camPitchAng是绕X轴的旋转角度, 只应用于mesh顶点(Step3), 不旋转粒子位置pos.xy
     //       → 飞行方向在任何视角下都一致(屏幕上方=远, 下方=近)
     // 正确性: t=0→ang=+π/2(绕X轴+90°=俯视), t=0.5→ang=0(不旋转=平视), t=1→ang=-π/2(仰视)
     float camPitchAng = 0.0;
+    float fishWaterF = 0.0;      // #1699R6 水面鱼标志 (折射/俯视/FS变暗共用)
     {
-        float t=clamp(uViewAngle,0.0,1.0);
-        // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
-        camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
+        int emIdVa = int(particleData[base+21]);
+        float vaT = uViewAngle;
+        if(emIdVa >= 0 && emIdVa < uEmitterWindCount)
+            vaT = emitters[emIdVa].viewParams.x;
+        // #1699R6 水面鱼 (发射器锚点在水面线框/图片水面内): 强制俯视 —
+        // 风主#8039"水面范围的鱼都应该是俯视! 现在全是大侧视" (俯视=盘面对相机)
+        if(emIdVa >= 0 && emIdVa < uEmitterWindCount)
+            fishWaterF = emitters[emIdVa].viewParams.y;
+        // type=6(鱼群) 且水面鱼 → 俯视 (typeF在下方才声明, 直接读particleData)
+        float typeHere = particleData[base+16];
+        if(typeHere > 6.5 && typeHere < 7.5 && fishWaterF > 0.5){
+            camPitchAng = 1.5708;  // 鱼群水面鱼: +90°俯视
+        } else {
+            float t=clamp(vaT,0.0,1.0);
+            // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
+            camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
+        }
         // 深度透视偏移: Z方向运动→屏幕Y偏移
         // 原理: 俯视时sin(ang)=+1 → pos.z>0(远处)的昆虫屏幕Y偏上(模拟高处更远)
         //       仰视时sin(ang)=-1 → pos.z>0的昆虫屏幕Y偏下
@@ -267,8 +284,11 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
 
     // #1667 昆虫per-emitter参数: 按粒子发射器索引(extra.y)取本发射器的vfx/光照/各向异性/法线
     // 多昆虫发射器(不同variant)不再共享typeVfx_[16]/typeLight_[16]等被最后写入者覆盖的per-type值
+    // #1699R6: 光照角度/强度/环境光 per-emitter 扩展到【所有类型】 —
+    // 风主#8039"调一个粒子的光照所有粒子都会变"根因=旧per-type uTypeLight[17]聚合表
+    // 同类型多emitter后写覆盖; 现在全部类型VS/FS按粒子归属emitter读取 (表仅越界回退)
     vec4 emVfx = uTypeVfx[16];   // 回退: per-type表 (单发射器/越界时行为与旧版一致)
-    if(type==16u || type==5u){
+    {
         int emId = int(particleData[base+21]); // extra.y = 发射器索引
         if(emId >= 0 && emId < uEmitterWindCount){
             if(type==16u){
@@ -505,12 +525,17 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                            * ((fsv>=7)?1.25:1.0);          // 群鱼摆幅略大更灵动
                 float rootZ = 0.03;
                 float dz = mpos.z - rootZ;
+                // #1699R6: 尾鳍整体跟随尾柄行波 — 旧版尾鳍旋转中心固定而尾柄
+                // 随身体行波横移(tAlong=1处amp=0.16sway+0.015), 摆尾相位下尾根
+                // 与尾柄脱开(vision: 锦鲤尾鳍悬空断缝根因)。
+                // 位移公式与下方身体行波 tAlong=1 端点严格一致 → 摆动全程无缝
+                float tailShift = sin(uTime * wFreq + phaseF - 4.4) * (0.16 * sway + 0.015);
                 if(cetF){
                     // 鲸豚: 尾鳍俯仰 (绕X轴, 水平尾鳍上下拍水)
                     float cy2 = cos(angT), sy2 = sin(angT);
                     float ryA = cy2 * mpos.y - sy2 * dz;
                     float rzA = sy2 * mpos.y + cy2 * dz;
-                    mpos.y = ryA;
+                    mpos.y = ryA + tailShift;
                     mpos.z = rootZ + rzA;
                     mnor = normalize(vec3(mnor.x,
                                           mnor.y*cy2 - mnor.z*sy2,
@@ -520,7 +545,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                     float ca2 = cos(angT), sa2 = sin(angT);
                     float nxA = ca2 * mpos.x + sa2 * dz;
                     float nzA = -sa2 * mpos.x + ca2 * dz;
-                    mpos.x = nxA;
+                    mpos.x = nxA + tailShift;
                     mpos.z = rootZ + nzA;
                     mnor = normalize(vec3(mnor.x*ca2 - mnor.z*sa2,
                                           mnor.y,
@@ -766,6 +791,18 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         vWindDrv = max(drv, max(bN, aN));
         vec2 wSum = emWind2 + uEnvWindExt; // 面板风 + 外部风(微风+声浪)
         vWindDir = (dot(wSum, wSum) > 1e-10) ? normalize(wSum) : vec2(0.0);
+    }
+    // #1699R6: 鱼群水下暗度 — 水面鱼(发射器锚点在水面范围)在水波下方渲染,
+    // 按深度渐暗(水面0.30 → 深处0.75); 非水面鱼=0(不变暗)。
+    // 复用vWindDrv槽位(t6不消费云雾平流drive, 互不冲突), FS vType==6分支读取
+    if(type==6u && fishWaterF > 0.5){
+        int emIdDk = int(particleData[base+21]);
+        if(emIdDk >= 0 && emIdDk < uEmitterWindCount){
+            float waterYDk = emitters[emIdDk].viewParams.z;          // 水面线y(发射器中心)
+            float ryDk = max(abs(emitters[emIdDk].sizeDir.y), 60.0); // 水域半径
+            float depthDk = clamp((waterYDk - pos.y) / max(ryDk * 1.1, 80.0), 0.0, 1.0);
+            vWindDrv = mix(0.30, 0.75, depthDk);
+        }
     }
     if(type==7u||type==9u||type==10u||type==11u||type==12u||type==14u||type==15u){
         vec3 ext = vec3(1.0);
@@ -1215,35 +1252,36 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     if(type==15u) sizeMul = 1.2;
     if(type==6u){
         // #1709 v26 鱼大小对齐飞鸟(全长归一化, 可见全长=1.75单位×size 同鸟spanX基准)
-        // fullLen=len×(1+max(upLen,loLen)×tailLen): v26鱼雷新表:
-        //   小杂鱼.490 锦鲤.759 鲑鱼1.088 鲨鱼1.535(歪尾1.68) 鳐鱼1.012 海豚.787
+        // fullLen=len×(1+max(upLen,loLen)×tailLen): #1699R6 v35鱼尾新表:
+        //   小杂鱼.490 锦鲤.759 鲑鱼1.088 鲨鱼1.247(upLen0.92新表) 鳐鱼1.012 海豚.787
         //   鲸鱼1.166 小群.432 大群.511 海豚群.660; 群鱼保留0.62群缩
         int fsvS = clamp(int(texIdxF)-62, 0, 9);
-        float fullLenF[10]=float[10](0.490,0.759,1.088,1.535,1.012,0.787,1.166,0.432,0.511,0.660);
+        float fullLenF[10]=float[10](0.490,0.759,1.088,1.247,1.012,0.787,1.166,0.432,0.511,0.660);
         sizeMul = ((fsvS >= 7) ? 0.62 : 1.0) * (1.75 / fullLenF[fsvS]);
         float ageSecVS = (1.0 - vLifeRatio) * initLife;
         float remainSecVS = vLifeRatio * initLife;
         float birthScale = smoothstep(0.0, 0.66, ageSecVS);
         float deathScale = smoothstep(0.0, 0.66, remainSecVS);
         sizeMul *= mix(0.3, 1.0, birthScale * deathScale);
-        // 固定位置发射器(mode4): 水波透视 上小下大 — vfxE=emitShift.z
-        {
+        // #1699R6: 鱼群独立"水波透视"参数(vfxE)已删除(风主#8039: 必须复用水波透视参数)
+        // 水下透视(上小下大)改用 uRippleB.z = 水波emitter的透视vfxE (同一参数驱动背景折射
+        // 透视与鱼群近大远小, 不再有独立滑条); 无水波折射(uRippleE.z<0.5)时无透视 →
+        // 鱼群发射位置不在水面 = 无水波效果, 与需求"当且仅当水面范围的鱼"一致
+        if(uRippleE.z > 0.5 && fishWaterF > 0.5){
             int emIdP = int(particleData[base+21]);
             if(emIdP >= 0 && emIdP < uEmitterWindCount){
-                if(int(emitters[emIdP].extraParams.x + 0.5) == 4){
-                    float perspStr = clamp(emitters[emIdP].emitShift.z, 0.0, 1.5);
-                    if(perspStr > 0.01){
-                        // 水面线=发射器中心y; 深度∝水面以下距离
-                        float waterYc = emitters[emIdP].posShape.y;
-                        float ryS = max(abs(emitters[emIdP].sizeDir.y), 60.0);
-                        float depthFrac = clamp((waterYc - pos.y) / max(ryS * 1.1, 80.0), 0.0, 1.0);
-                        // 上小下大: 近水面小(远) → 深处大(近); 强度=kS
-                        float kS = perspStr / 1.5;
-                        sizeMul *= mix(mix(1.06, 0.66, kS),   // 水面
-                                       mix(1.12, 1.48, kS),   // 深处
-                                       depthFrac);
-                    }
-                }
+            float perspStr = clamp(uRippleB.z, 0.0, 1.0) * 1.5;   // 水波透视0~1 → 原vfxE量程0~1.5
+            if(perspStr > 0.01){
+                // 水面线=发射器中心y (viewParams.z); 深度∝水面以下距离
+                float waterYc = emitters[emIdP].viewParams.z;
+                float ryS = max(abs(emitters[emIdP].sizeDir.y), 60.0);
+                float depthFrac = clamp((waterYc - pos.y) / max(ryS * 1.1, 80.0), 0.0, 1.0);
+                // 上小下大: 近水面小(远) → 深处大(近); 强度=kS
+                float kS = perspStr / 1.5;
+                sizeMul *= mix(mix(1.06, 0.66, kS),   // 水面
+                               mix(1.12, 1.48, kS),   // 深处
+                               depthFrac);
+            }
             }
         }
     }
@@ -1339,14 +1377,16 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 透视除法: 屏幕坐标 = 世界XY × (焦距/深度)
         float persp = focalLen / viewZ;
         vec2 screenPos = worldPos.xy * persp;
-        // ── #1699R2 鱼群水波折射 (mode4固定位置水下) ──
+        // ── #1699R2 鱼群水波折射 ──
         // 背景: ps_render 以 perturbance*offset 偏移采样位置(内容随波位移);
         // 鱼叠加其上, 每顶点采样同一高度场 → 顶点间折射梯度不同 → 鱼随波变形,
         // 与背景折射完全同源同步 (含透视上弱下强+高度衰减+#1652风生微波)。
+        // #1699R6: 门控改水面鱼标志(CPU按发射器锚点×水面线框mask/图片范围判定) —
+        // 风主#8110: 只有发射位置在水面线框范围内才用水面mask! 非水面鱼零折射。
         if(uRippleE.z > 0.5 && type == 6u){
             int emIdRf = int(particleData[base+21]);
             if(emIdRf >= 0 && emIdRf < uEmitterWindCount){
-                if(int(emitters[emIdRf].extraParams.x + 0.5) == 4){
+                if(emitters[emIdRf].viewParams.y > 0.5){
                     // #1699R3 坐标系修复(折射从未生效的根因):
                     //   screenPos是"中心化像素坐标"(x∈[-W/2,+W/2], y向上, 原点=屏心),
                     //   旧代码当[0,W]左下原点用 → bpPx整体偏移半屏 → iuv越界 → 全部跳过。
@@ -1460,11 +1500,11 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
  if((type==11u||type==12u) && sat>0.04) litUse=min(lit, 0.78);
  vColor=vec4(hsl2rgb(mod(hue,360.0)/360.0,litUse,sat)*(1.0+litUse*0.35),alpha);
 }
-// v40: 方向光照 — 从per-type uTypeLight读取(roll°,pitch°,strength)
+// v40: 方向光照 — #1699R6 per-emitter lightParams (roll°,pitch°,strength)
+// 全类型按粒子归属emitter读取(vEmLight, main开头已填) — per-type表仅无归属回退
 // 默认(0,0,1)→ L=normalize(0.3,0.4,0.8) 保持原始look
-// #1667: 昆虫(type16)用per-emitter光照 (vEmLight已在main开头按粒子归属emitter赋值)
 {
-    vec4 lightParams = (type==16u || type==5u) ? vEmLight : uTypeLight[min(type, 16u)];
+    vec4 lightParams = vEmLight;
     float rollRad  = radians(lightParams.x);
     float pitchRad = radians(lightParams.y);
     float lStr     = clamp(lightParams.z, 0.0, 2.0);
@@ -1476,7 +1516,10 @@ else if(type==12u)sat=0.08;else if(type==13u)sat=0.95;
     // 光照强度: 0=几乎纯黑(0.08环境光), 1=默认(0.30环境+0.70方向), 2=强光
     float ambient = mix(0.08, 0.30, clamp(lStr, 0.0, 1.0));
     float dirAmt = lStr * 0.70;
-    vLight = ambient + max(0.0, dot(rn, L)) * dirAmt;
+    // #1699R6 双面光照(two-sided): 鱼类mesh软法线在绕序下整体朝内 →
+    // 背面片(法线z<0)翻转后受光, 封闭体正面无影响, 双面渲染的鳍板/背面片光向正确
+    vec3 rnLit = (rn.z < 0.0) ? -rn : rn;
+    vLight = ambient + max(0.0, dot(rnLit, L)) * dirAmt;
 }
 // vRim: 掠射角因子 — 供FS各向异性和复眼高光使用
 // 需求来源: 各向异性需要掠射角信息; 复眼需要边缘高光

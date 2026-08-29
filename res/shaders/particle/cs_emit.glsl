@@ -8,10 +8,37 @@ layout(std430,binding=2) buffer Counters{
     uint fwKindAlive[10];
     uint dbgDustTry; uint dbgDustOk; uint dbgDustFail; // DEBUG: 与Physics CS一致
 };
-struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone,windEnv,lightParams,anisoParams,normalWind,emitShift;};
+struct EmitterGPU{vec4 posShape,sizeDir,velParams,typeParams,lifeParams,emitParams,extraParams,dirCone,windEnv,lightParams,anisoParams,normalWind,emitShift,viewParams;};
 layout(std140) uniform EmitUniform{uint uEmitterCount,uMaxParticles,uAliveLimit,uTimeSeed; float uElapsedTime;};
 layout(std430,binding=3) readonly buffer EmitterBuffer{EmitterGPU emitters[];};
+// #1699R6: 水面线框mask (鱼群出生rejection, 风主#8039"水面mask限制出生和活动范围";
+// 活动域限制在cs_physics同源实现) — CPU bindWaterMaskUniforms每帧写入, TEXTURE7
+uniform float uWaterMaskActive;   // 1=水面线框mask激活
+uniform int   uWaterMaskUvLocal;  // ImageArea模式: FBO即图片矩形
+uniform vec2  uWaterMaskScreen;   // (W,H) px
+uniform vec2  uWaterMaskCenter;   // mask中心(屏幕px, y向下)
+uniform vec2  uWaterMaskDisp;     // mask显示尺寸px
+uniform vec2  uWaterMaskCosSin;   // 旋转cos/sin
+uniform sampler2D uWaterMaskTex;
 uint rngState;
+// 水面mask采样: 粒子中心化px(y向上) → mask UV (与fs_fullscreen_rain screenGlUvToImageUv/
+// CPU emitterWaterFish严格同公式); 无mask=1全域放行(风主: 不在线框内不用mask)
+float waterMaskAt(vec2 posPx){
+    if(uWaterMaskActive < 0.5) return 1.0;
+    float fx = posPx.x + uWaterMaskScreen.x*0.5;
+    float fy = uWaterMaskScreen.y*0.5 - posPx.y;
+    vec2 muv;
+    if(uWaterMaskUvLocal != 0){
+        muv = vec2(fx/max(uWaterMaskScreen.x,1.0), 1.0 - fy/max(uWaterMaskScreen.y,1.0));
+    } else {
+        float dx = fx - uWaterMaskCenter.x, dy = fy - uWaterMaskCenter.y;
+        float lx = uWaterMaskCosSin.x*dx + uWaterMaskCosSin.y*dy;
+        float ly = -uWaterMaskCosSin.y*dx + uWaterMaskCosSin.x*dy;
+        muv = vec2(lx/max(uWaterMaskDisp.x,1.0)+0.5, ly/max(uWaterMaskDisp.y,1.0)+0.5);
+    }
+    if(muv.x < 0.0 || muv.x > 1.0 || muv.y < 0.0 || muv.y > 1.0) return 0.0;
+    return textureLod(uWaterMaskTex, muv, 0.0).r;
+}
 uint xs(){rngState^=rngState<<13;rngState^=rngState>>17;rngState^=rngState<<5;return rngState;}
 float rnd(){return float(xs())/4294967296.0;}
 uniform int uPhysRange; // 物理CS扫描窗口 (=csRange): 环抢范围, 保证活粒子索引恒<窗口
@@ -359,6 +386,18 @@ void main(){
             float depth = abs(waterYs - pos.y) + rnd()*ryS*0.55 + 12.0;
             pos.y = waterYs - depth;
             vel.y = -(abs(vel.y)*0.15 + 6.0*rnd());   // 禁出生朝上跳出水面
+            // #1699R6: 水面线框mask限制出生域 (风主#8039) — 水面鱼(viewParams.y)+mask激活:
+            // 出生点不在水内→重投发射器XY圆盘(与sh==6 DiskXY同分布), ≤6次;
+            // 全失败保留末次(极小mask退化场景; 活动域由cs_physics mask反射兜底)
+            if(emitters[em].viewParams.y > 0.5 && uWaterMaskActive > 0.5){
+                for(int tR = 0; tR < 6; tR++){
+                    if(waterMaskAt(pos.xy) > 0.5) break;
+                    float aR = rnd()*6.2831853, rR = sqrt(rnd());
+                    pos.x = e.posShape.x + cos(aR)*rR*sz.x;
+                    float yR2 = e.posShape.y + sin(aR)*rR*sz.y;
+                    pos.y = waterYs - (abs(waterYs - yR2) + rnd()*ryS*0.55 + 12.0);
+                }
+            }
         }
     }
     if(pt==8u){
@@ -454,7 +493,9 @@ void main(){
     p.posSize=vec4(pos,psize); p.velLife=vec4(vel,life);
     // 闪电/烟花/火焰: 禁止随机 roll (否则带状/电弧绕心拧转、方边外露)
     // 昆虫(#1668)/飞鸟(#1679): roll=banking倾角, 初始必须0(平飞); 朝向yaw由CS状态机管理
-    float initRoll = (pt==9u || pt==10u || pt==13u || pt==16u || pt==5u) ? 0.0 : rnd()*6.2832;
+    // #1699R6: 鱼群(t6)补入白名单 — 旧随机roll让鱼出生随机翻转(背鳍忽上忽下/
+    //          countershading背腹色颠倒, 侧视对称无法察觉的致命视觉bug)
+    float initRoll = (pt==9u || pt==10u || pt==13u || pt==16u || pt==5u || pt==6u) ? 0.0 : rnd()*6.2832;
     if(pt==9u || pt==10u){ initPitch=0.0; irv=0.0; }
     // #1679: 飞鸟初始水平平飞, pitch=0
     if(pt==5u){ initPitch=0.0; }

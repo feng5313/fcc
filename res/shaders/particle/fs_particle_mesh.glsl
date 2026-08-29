@@ -301,9 +301,9 @@ float perlin3D(vec3 p){
 // 合理性: 双轴旋转覆盖完整球面方向; 与VS中vLight的光照计算保持一致
 // ============================================================================
 vec3 fsLightDir(){
-    // per-type 光照: 从uTypeLight[vType]读取 (替代全局uLightDir)
-    // 昆虫(type16)用per-emitter光照角度 (#1667 多发射器不再互串)
-    vec4 lightParams = (vType==16u || vType==5u) ? vEmLight : uTypeLight[min(vType, 16u)];
+    // #1699R6 per-emitter 光照(全类型): VS按粒子归属emitter填充vEmLight —
+    // 风主#8039: 调一个粒子的光照角度/强度, 其它粒子不得变 (旧per-type聚合表已废)
+    vec4 lightParams = vEmLight;
     float rr=radians(lightParams.x);            // roll角度→弧度
     float pr=radians(lightParams.y);            // pitch角度→弧度
     vec3 L0=vec3(0.3,0.4,0.8);                // 默认光向: 右上前方(朝相机略偏)
@@ -450,15 +450,16 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
 
     // === 开关: UI关闭法线贴图时, 强制normalStrength=0 ===
     // per-type: 从uTypeNormalWind[vType]读取; 昆虫(type16)用per-emitter值 (#1667 多发射器不再互串)
-    vec4 normalWind = (vType==16u || vType==5u) ? vEmNormal : uTypeNormalWind[min(vType, 16u)];
+    vec4 normalWind = vEmNormal;
     float useNormalMap = normalWind.x;   // 0 or 1
     float normalStrengthUI = normalWind.y;
     if(useNormalMap < 0.5) normalStrength = 0.0;
     else normalStrength = normalStrengthUI;  // 用UI滑块的值覆盖调用方传入的值
 
     // === 光照参数 ===
-    vec4 lightParams = (vType==16u || vType==5u) ? vEmLight : uTypeLight[min(vType, 16u)];
-    vec3 L = fsLightDir();                             // 归一化光源方向(视图空间), 由fsLightDir()从per-type角度重建
+    // #1699R6: 全类型per-emitter(vEmLight由VS按粒子归属emitter填充) — 调一个粒子光照不再影响其它
+    vec4 lightParams = vEmLight;
+    vec3 L = fsLightDir();                             // 归一化光源方向(视图空间), 由fsLightDir()从per-emitter角度重建
     float lStr = clamp(lightParams.z, 0.0, 2.0);        // per-type 光照强度
     // === 全局环境光: 图片平均色 ===
     // 需求来源(消息#5536): 把全图整体平均颜色作为全局环境光
@@ -491,6 +492,17 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
     //           vBitangentVS(=mesh Y轴=翅法线方向, 经旋转)
     // ========================================================================
     vec3 N = normalize(vNormalVS);          // 几何法线: mesh法线(0,1,0)经旋转, 平滑
+    // #1699R6 双面法线校正: 鱼类mesh面积加权软法线在环面绕序下可能整体朝内
+    // (vision实证: 鲸鱼背腹色对调/光照反向) — 屏幕空间导数取外向面法线做
+    // faceforward, 只翻转方向不改插值 → 平滑法线保留, 背腹/countershading/光照全修正
+    {
+        vec3 fdN = cross(dFdx(vLocalPos), dFdy(vLocalPos));
+        float fdLen = length(fdN);
+        if (fdLen > 1e-10) {
+            fdN /= fdLen;
+            if (dot(N, fdN) < 0.0) N = -N;
+        }
+    }
     vec3 geoN = N;                           // 几何法线(用于各向异性, 完全平滑无噪声)
     vec3 T = normalize(vTangentVS);          // 切线T: 翅长方向(mesh X轴经旋转)
     vec3 B = normalize(vBitangentVS);        // 副切线B: 翅法线方向(mesh Y轴经旋转)
@@ -662,8 +674,8 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
 
     // 色相偏移: 只在anisoStrength>0时生效
     // 关键: 用baseColor(原始颜色)提取HSV, 不用diffuse(光照后颜色)!
-    // 昆虫(type16)用per-emitter各向异性 (#1667 多发射器不再互串)
-    vec4 anisoParam = (vType==16u || vType==5u) ? vEmAniso : uTypeAniso[min(vType, 16u)];
+    // #1699R6: 全类型per-emitter各向异性(vEmAniso由VS按归属emitter填充)
+    vec4 anisoParam = vEmAniso;
     vec3 finalDiffuse = diffuse;
     if(anisoParam.w > 0.001 && anisoFactor > 0.001){
         // 基于baseColor提取色相 — baseColor不受光照/能量守恒影响, HSV稳定
@@ -1817,7 +1829,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
           //   原理: 用cos/sin正交分解为4个权重
           //     A=cos(pitch): 正→前亮, 负→逆光
           //     B=sin(pitch): 正→方向光, 负→全暗
-           vec4 cloudLightParams = uTypeLight[min(vType, 16u)];
+           // #1699R6: per-emitter 光照(vEmLight) — 云雾/烟雾同样按归属emitter, 禁per-type聚合
+           vec4 cloudLightParams = vEmLight;
            float rollRad = cloudLightParams.x * 0.0174533;
            float pitchRad = cloudLightParams.y * 0.0174533;
            float lStr = clamp(cloudLightParams.z, 0.0, 2.0);
@@ -2617,19 +2630,41 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  // #1699 鱼群实体 mesh (雪花槽位改造): 皮肤贴图+体形光影
   if(vType==6u){
     int fsv=clamp(vTexIdx-62,0,9);
+    // #1699R6 DEBUG25: 链路验证纯品红 (21撞全局块deathFade→白伪影, 改25)
+    if(uDebugMode==25){ fragColor=vec4(1.0,0.0,1.0,1.0); return; }
     int fishSlot=62+fsv;
     float ufrac=fract(vUV.x);
     float utag=floor(vUV.x+1e-3);       // UV分区: 0尾鳍 1背鳍 2胸鳍 3腹/二背/臀 4身体
+    // #1699R6 DEBUG26: 分区色码 — 尾黄/背红/胸绿/腹蓝/身白/二背臀灰/眼黑
+    // 叠加视图系法线y符号: 法线朝上=全亮, 朝下=暗 → 定位上下翻转发生在哪一层
+    if(uDebugMode==26 || uDebugMode==27){
+      vec3 dc = (utag<0.5)?vec3(1.0,1.0,0.0):
+                (utag<1.5)?vec3(1.0,0.0,0.0):
+                (utag<2.5)?vec3(0.0,1.0,0.0):
+                (utag<3.5)?vec3(0.0,0.0,1.0):
+                (utag<4.5)?vec3(1.0,1.0,1.0):
+                (utag<5.5)?vec3(0.5,0.5,0.5):vec3(0.0,0.0,0.0);
+      float nyS = (vLocalPos.y > 0.0) ? 1.0 : 0.35; // 世界系y符号: 上=亮 下=暗
+      fragColor=vec4(dc*nyS,1.0); return;
+    }
     if(fishSlot>=0&&fishSlot<uAtlasCount){
      vec4 fa=uAtlasUVs[fishSlot];
      vec2 uvi=vec2(ufrac, clamp(vUV.y,0.02,0.98));
      uv=mix(fa.xy,fa.zw,uvi);
     }
     vec4 tc=texture(uTextureAtlas,uv);
+    if(uDebugMode==20){ fragColor=vec4(vec3(tc.a),1.0); return; } // 身体: 灰度=贴图alpha
     float NdL=clamp(vLight,0.0,1.0);
     // === countershading 背深腹白 (#1699R5 vision: 侧影只见截面腰色→鲨/豚"通体灰白",
     //     贴图v背腹渐变在侧视投影下不可见) — 法线y直接驱动分色, 任何视角保证真实结构 ===
+    // #1699R6: ny双面校正 — mesh软法线绕序朝内会把背腹对调(vision: 鲸白背深腹),
+    // 屏幕空间导数法线判定朝向后翻转, 与PBR分支(faceforward)同源
     float ny=vNormalVS.y;               // 渲染系Y=背(上)
+    {
+        vec3 fdNf = cross(dFdx(vLocalPos), dFdy(vLocalPos));
+        float fdLenF = length(fdNf);
+        if (fdLenF > 1e-10 && dot(normalize(vNormalVS), fdNf / fdLenF) < 0.0) ny = -ny;
+    }
     float backF=smoothstep(0.05,0.60,ny);
     float bellyF=smoothstep(-0.05,-0.60,ny);
     vec3 body=tc.rgb;
@@ -2641,6 +2676,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 水下环境泛蓝 (R5: 0.22→0.15 减弱, 保持贴图真实色)
     vec3 waterTint=vec3(0.62,0.74,0.86);
     body=mix(body,body*waterTint*1.35,0.15);
+    // === #1699R6 水下变暗 (风主#8039: 水面范围的鱼渲染在水波下方, 要有变暗效果) ===
+    // vWindDrv复用=水下暗度(VS按发射器水面标志+深度写入; 非水面鱼=0不变暗):
+    // 深水对红黄光吸收强 → 越深越蓝黑; 折射变形在VS已与背景同源, 此处补光衰减
+    float uwDark=clamp(vWindDrv,0.0,1.0);
+    if(uwDark>0.001){
+     body=mix(body, body*vec3(0.22,0.34,0.46), uwDark);           // 深水吸收: 蓝黑化
+     body+=vec3(0.02,0.05,0.07)*uwDark;                           // 水体微散射提底
+    }
     // === #1709 鳍面质感 (utag1-3: 治"纸板直鳍") — 鳍条辐纹+弦向弯曲明暗+尖部冷透 ===
     if(utag>0.5&&utag<3.5){
      float finG=clamp(vUV.y,0.0,1.0);               // 弦向 0鳍根→1鳍尖
@@ -2665,6 +2708,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     }
     // === #1709 v26 网格眼球着色 (utag==6: vUV.y=极角 0=外极点瞳孔 → 1=嵌入端) ===
     if(utag>5.5&&utag<6.5){
+     // #1699R6: 远侧眼剔除 — 眼球外凸+粒子内无深度测试 → 侧视两眼都浮在头上=复眼观感。
+     // 外极帽(v<0.55)顶点法线≈±眼轴: 法线背向相机(z<0)=远侧眼 → discard
+     if(vUV.y < 0.55 && vNormalVS.z < 0.0) discard;
      float pol=clamp(vUV.y,0.0,1.0);
      vec3 eyeC=vec3(0.045,0.048,0.058);                                   // 巩膜深灰
      eyeC=mix(vec3(0.008,0.010,0.013), eyeC, smoothstep(0.22,0.52,pol));  // 大瞳孔黑芯
@@ -2756,7 +2802,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
    // (黑底上只剩少数饱和亮点, vision="纯白光点") → 提亮岩壳到可见暗红棕,
    // 自发光语义: 基底+0.38含微弱内部辉光; ember阈降吸入更多裂纹纹理, rim1.8加宽灼热边
    float litM=mix(0.34, 0.95, NdL) * metR_adj;
-   col=tc.rgb*(litM*1.05+0.38);
+    // #1699R6 4陨石观感分化: 独立基底色调×暗度 (vision: 旧全变体同基底+紫rim=品红糊)
+    //   hv6陨铁=铁灰+橙灼热边 / hv7熔岩核=暗黑壳+橙红裂纹 / hv8暗星尘=小青暗+微青光 / hv9焰星=黄焰
+    vec3 baseMul = vec3(1.0); float baseDark = 1.0;
+    if(hv==6){ baseMul=vec3(0.80,0.78,0.80); baseDark=0.92; }
+    else if(hv==7){ baseMul=vec3(0.58,0.42,0.36); baseDark=0.60; }
+    else if(hv==8){ baseMul=vec3(0.60,0.64,0.72); baseDark=0.48; }
+    else if(hv==9){ baseMul=vec3(1.00,0.88,0.60); baseDark=1.00; }
+    col=tc.rgb*baseMul*(litM*1.05+0.38*baseDark);
    // #1699R5d 激波迎风白炽 (物理正确: 火流星本体=光源, 迎速度方向被等离子激波
    // 加热至白炽 — 翻滚时白炽区随法线流动=真实烧蚀呼吸感; 静止/慢速无激波)
    {
@@ -2765,19 +2818,23 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      float windDot=max(0.0, dot(normalize(vNormalVS.xy+vec2(1e-4)), vv2/spdS));
      float heatK=clamp(spdS/400.0, 0.0, 1.0);
      float shock=pow(windDot, 2.2)*heatK;
-     col+=vec3(1.00,0.90,0.66)*shock*2.1;                // 迎风白炽核 (#1699R5d: 过曝白炽)
+      float shockMul = (hv==8) ? 0.9 : 1.5;              // #1699R6: hv8暗星尘白炽减半 治白球化
+      col+=vec3(1.00,0.90,0.66)*shock*shockMul;           // 迎风白炽核
      col+=vec3(1.00,0.55,0.18)*pow(windDot,1.1)*heatK*0.8; // 橙焰过渡带
     }
    }
    // 熔流沟壑自发光脉动: 高亮贴图像素=熔流纹权重
    float lum=dot(tc.rgb,vec3(0.299,0.587,0.114));
    float ember=smoothstep(0.20, 0.62, lum);
-   float pulse=0.70+0.30*sin(uTime*3.4+vSeed*6.2832+float(hv));
-   col+=tc.rgb*ember*pulse*1.45*emitGain;
-   // 边缘灼热rim (进入大气层燃烧感)
-   float rimE=pow(1.0-NdV,1.8);
-   vec3 rimC=(hv==8)?vec3(0.30,0.62,0.95):(hv==7)?vec3(0.75,0.36,0.92):(hv==9)?vec3(0.98,0.74,0.28):vec3(0.98,0.44,0.14);
-   col+=rimC*rimE*(0.60+0.80*ember)*pulse*metF_adj;
+    float pulse=0.70+0.30*sin(uTime*3.4+vSeed*6.2832+float(hv));
+    float emberMul = (hv==8) ? 0.55 : (hv==7) ? 1.25 : 1.0; // hv8微光/hv7裂纹光强调
+    vec3 emberC = (hv==7) ? vec3(1.30,0.55,0.18) : vec3(1.0); // hv7裂纹=橙红熔流
+    col+=tc.rgb*emberC*ember*pulse*1.45*emitGain*emberMul;
+    // 边缘灼热rim (进入大气层燃烧感)
+    float rimE=pow(1.0-NdV,1.8);
+    vec3 rimC=(hv==8)?vec3(0.30,0.62,0.95):(hv==7)?vec3(1.00,0.42,0.12):(hv==9)?vec3(0.98,0.74,0.28):vec3(0.98,0.44,0.14);
+    float rimMul = (hv==8) ? 0.55 : 1.0;                    // hv8暗星尘rim收敛
+    col+=rimC*rimE*(0.60+0.80*ember)*pulse*metF_adj*rimMul;
    col*= (0.9+0.5*vGlow);
    a=clamp(vColor.a*endFade*(0.90+0.08*ember)*atmosW,0.0,1.0);
    col=clamp(col, 0.0, 1.65);   // 保留过驱动HDR亮点但限制爆白 (#1699R5d: 激波白炽1.6)

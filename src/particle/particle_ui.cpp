@@ -621,9 +621,14 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
                             paramLightness_);
     break;
   case ParticleType::Snow:
+    // #1699R6 (风主#8039): 鱼群默认发射位置=固定位置 x0.66,y0.2 半径0.2 —
+    // 粒子出生和活动范围用固定位置半径参数; emitPosY为y向上坐标(0=底部,1=顶部)
     particleCount_ = 100;
     paramEmitRate_ = 45.0f;
-    emitPositionMode_ = 1; // 顶部
+    emitPositionMode_ = 4;
+    emitPosX_ = 0.66f;
+    emitPosY_ = 0.2f;
+    emitRadius_ = 0.2f;
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
@@ -2466,11 +2471,11 @@ void ParticleUI::renderUI() {
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"波纹传播速度倍率; 0.6=默认, 越大扩散越快"));
           }
-          // #1699 鱼群: 水波透视(上小下大) — 固定位置发射器水下生效
+          // #1699 鱼群
           if (pt == ParticleType::Snow) {
-            if (pSliderFloat(TI(u8"水波透视(上小下大)", "##fishE").c_str(), &vfxE_, 0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
-            if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"固定位置发射器钉在水面时: 出生强制水下+近大远小透视(0.55=默认); 同时影响水下扭曲"));
+            // #1699R6 (风主#8039): 鱼群独立"水波透视"滑条已删除 —
+            // 必须复用水波(Ripple)的透视参数: 水下近大远小/折射透视全部由
+            // 水波特效的「透视效果」滑条驱动, 鱼群不再有独立透视参数
             // #1699R3c: 鱼群编队紧凑度 (vfxD) — 群游半径/间距整体缩放
             if (pSliderFloat(TI(u8"编队紧凑度", "##fishD").c_str(), &vfxD_, 0.4f, 1.8f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
@@ -2785,6 +2790,8 @@ void ParticleUI::renderUI() {
         em.envAmbientCoef = envAmbientCoef_;
         em.breezeScale = breezeScale_;
         em.airwaveScale = airwaveScale_;
+        // #1699R6: 视角 per-emitter (视角滑条只影响当前slot粒子, 禁全局)
+        em.viewAngle = viewAngle_;
         em.stardustEnabled = stardustEnabled_;
         if ((ParticleType)selectedType_ == ParticleType::Fire) {
           float wf = std::clamp(paramWindFactor_, 0.0f, 1.0f);
@@ -3393,6 +3400,9 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
       (t == (int)ParticleType::Fire || t == (int)ParticleType::Steam ||
        t == (int)ParticleType::Smoke);
   e.emitPositionMode = s.emitPositionMode;
+  // #1699R6: 视角 per-emitter (风主#8039"调一个粒子视角所有粒子都变"修复) —
+  // 每个slot的视角滑条只写本slot发射器, VS/排序CS按粒子归属emitter读取
+  e.viewAngle = s.viewAngle;
   // 逆风侧发射域扩展: 风力把粒子吹向顺风侧, 导致逆风侧粒子稀少。
   // 在逆风方向延伸发射域(图外), 使粒子从逆风侧图外生成再被风吹入画面。
   // #7843: 无随机风向 → 所有方向(0≡12=上)都参与逆风扩展。
@@ -4967,24 +4977,32 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     //        俯仰(viewAngle=0.5-pitchDeg/180, pitchDeg=62°→0.156俯视)展示盘面翼展
     float savedViewAngle = viewAngle_;
     bool savedDispMode = g_particleSystem->getInsectDisplayMode();
+    // #1699R6: 特写视角值 — 同时写全局回退(setViewAngle)与特写emitter.viewAngle
+    // (VS现在优先读per-emitter视角, 特写emitter必须带上目标视角, 否则被默认0.5覆盖)
+    float closeupViewAngle = viewAngle_;
     if (type == 16) {
+      closeupViewAngle = 0.0f;
       viewAngle_ = 0.0f;
       g_particleSystem->setViewAngle(0.0f);
       g_particleSystem->setInsectDisplayMode(true);
     } else if (type == 5) {
+      closeupViewAngle = 0.0f;
       viewAngle_ = 0.0f;
       g_particleSystem->setViewAngle(0.0f);
     } else if (type == 8) {
       // #1699R5: 0x400弹道场景用平视(下落/爆炸高度可见); 常规特写俯视(flake盘面)
       if ((testFlags_ & 0x400) != 0) {
+        closeupViewAngle = 0.5f;
         viewAngle_ = 0.5f;
         g_particleSystem->setViewAngle(0.5f);
       } else {
+        closeupViewAngle = 0.0f;
         viewAngle_ = 0.0f;
         g_particleSystem->setViewAngle(0.0f);
       }
     } else if (type == 6) {
       float fishVA = (texIdx == 4) ? (0.5f - pitchDeg / 180.0f) : 0.5f;
+      closeupViewAngle = fishVA;
       viewAngle_ = fishVA;
       g_particleSystem->setViewAngle(fishVA);
     }
@@ -5012,11 +5030,31 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     ec.shape = EmitterShape::Point;
     ec.posX = 0.0f; ec.posY = 0.0f; ec.posZ = 0.0f;
     ec.sizeX = 1.0f; ec.sizeY = 1.0f; ec.sizeZ = 1.0f;
+    // #1699R6: 特写视角走per-emitter (VS优先读emitter.viewParams.x)
+    ec.viewAngle = closeupViewAngle;
     ec.emitRate = isSchoolTest ? 480.0f : 60.0f; // school: 40成员10帧内满编
     ec.maxParticles = isSchoolTest ? 40 : 1;
     ec.dirX = 0.0f; ec.dirY = 0.0f; ec.dirZ = 0.0f;
     // #1699: 鱼群特写发射方向=+X → spawn yaw=atan(-1,0)=-90° → 鱼侧对相机展示侧影
     if (type == 6) ec.dirX = 1.0f;
+    // #1699R6 鱼特写构图回中: 鱼mesh沿体长轴不对称(y∈[0,+len], 原点=尾柄, 头侧质量大),
+    // yaw=-90°后头朝屏幕+x → 鱼体偏右出画(vision: 海豚/鲨头贴边被裁)。
+    // mesh原点=尾柄(尾摆摆心)不可平移mesh → 用发射器posX左移几何中心回中。
+    // ⚠ 量纲必须与VS同源: mesh单位→px = size × sizeMul × screenScale,
+    //   sizeMul=1.75/fullLen(FS同表 fullLen=len×(1+max(upLen,loLen)×tailLen)),
+    //   screenScale=uScreenSize.y/1080(特写=本FBO的h/1080)。旧公式缺sizeMul倍 →
+    //   海豚回中量少2.2倍, 头仍被裁。
+    // school(fsv7-9)是40成员boids群(中心即emitter) — 不套用单鱼回中
+    if (type == 6 && texIdx >= 0 && texIdx < 7) {
+        static const float fishLenT[10]  = {0.34f,0.55f,0.80f,0.90f,0.44f,0.62f,0.94f,0.30f,0.36f,0.52f};
+        static const float fishTailEx[10]= {0.44f,0.38f,0.36f,0.386f,1.30f,0.27f,0.24f,0.44f,0.42f,0.27f}; // max(up,lo)×tailLen
+        float fullLen = fishLenT[texIdx] * (1.0f + fishTailEx[texIdx]);
+        float sizeMulF = 1.75f / fullLen;                       // 与VS sizeMul同源(单鱼无0.62群缩)
+        float scrScale = (float)h / 1080.0f;
+        float tailExt = fishTailEx[texIdx] * fishLenT[texIdx];  // 尾鳍y向延伸(mesh单位)
+        float zC = -0.5f * (fishLenT[texIdx] - tailExt);        // 可见整体几何中心, 负=头侧(鞭尾鳐>0=尾侧)
+        ec.posX = zC * size * sizeMulF * scrScale;              // 屏幕系平移回中(px, 与VS同量纲)
+    }
     ec.speedOverride = 0.0f;
     ec.massOverride = 0.0f;   // 漂浮: 无重力下落
     ec.lifeOverride = 60.0f;  // 长寿命: warmup期间不死亡
@@ -5139,18 +5177,27 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       // #1699R3c: 鱼群编队特写(fsv7-9) 40成员 meanR≈75px+成员体长 → 框±250;
       // 单鱼(fsv0-6)vfxF=0停在原点 ±40 即可
       bool fishSchool = (type == 6 && texIdx >= 7);
+      // #1699R6: 单鱼bounds ±40→±260 — 构图回中posX偏移达-118px(whale),
+      // 出界±40会导致粒子出生即被CS清除(fsv1-6 coverage=0假阴性);
+      // vfxF=0钳速 → 大bounds无游走风险, 仅防极端
       env.boundMinX = fishSchool ? -250.0f
-                    : boltMeshFam ? -420.0f : -40.0f;
+                    : boltMeshFam ? -420.0f
+                    : (type == 6) ? -260.0f : -40.0f;
       env.boundMaxX = fishSchool ?  250.0f
-                    : boltMeshFam ?  420.0f :  40.0f;
+                    : boltMeshFam ?  420.0f
+                    : (type == 6) ?  260.0f :  40.0f;
       env.boundMinY = fishSchool ? -250.0f
-                    : boltMeshFam ? -420.0f : -40.0f;
+                    : boltMeshFam ? -420.0f
+                    : (type == 6) ? -260.0f : -40.0f;
       env.boundMaxY = fishSchool ?  250.0f
-                    : boltMeshFam ?  420.0f :  40.0f;
+                    : boltMeshFam ?  420.0f
+                    : (type == 6) ?  260.0f :  40.0f;
       env.boundMinZ = fishSchool ? -120.0f
-                    : boltMeshFam ? -420.0f : -40.0f;
+                    : boltMeshFam ? -420.0f
+                    : (type == 6) ? -260.0f : -40.0f;
       env.boundMaxZ = fishSchool ?  120.0f
-                    : boltMeshFam ?  420.0f :  40.0f;
+                    : boltMeshFam ?  420.0f
+                    : (type == 6) ?  260.0f :  40.0f;
       // vfxF=飞行速度倍率; 0 → CS 把 maxSpd 钳成 0, 停在原点仍扇翅/摆尾
       // (school特写不钳 — 群游巡航语义必须活着)
       if (!fishSchool) {
@@ -5245,6 +5292,20 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
 
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, 0x1908, GL_UNSIGNED_BYTE, pixelBuffer);
+    // #1699R6: GL原点左下, glReadPixels行序=底→顶, 而PNG行序=顶→底 →
+    // 所有auto-test PNG整体上下颠倒(历史鱼/陨石特写图全部中招: 背鳍朝下/
+    // countershading反向, 误导多轮vision判决)。垂直翻转回正:
+    // 视觉验收以正立图为准; coverage/avgRGB/ASCII统计不受行序影响。
+    {
+        std::vector<unsigned char> rowTmp((size_t)w * 4);
+        for (int yl = 0; yl < h / 2; yl++) {
+            unsigned char* rowA = pixelBuffer + (size_t)yl * w * 4;
+            unsigned char* rowB = pixelBuffer + (size_t)(h - 1 - yl) * w * 4;
+            memcpy(rowTmp.data(), rowA, (size_t)w * 4);
+            memcpy(rowA, rowB, (size_t)w * 4);
+            memcpy(rowB, rowTmp.data(), (size_t)w * 4);
+        }
+    }
     pBindFBO(GL_FRAMEBUFFER, 0);
 
     // 恢复emitter状态 + 视角 + 展示模式

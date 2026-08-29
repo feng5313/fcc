@@ -36,7 +36,7 @@ layout(std140) uniform Env {
 // windEnv 是第9个vec4 → 步进208B, 不能当作紧凑vec4数组步进16B!
 // velParams.y=vfxB(发光), .z=vfxC(鼠标吸引), .w=vfxA(翅膀频率);
 // lightParams/anisoParams/normalWind = #1667 per-emitter光照/各向异性/法线+风系数
-struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift; };
+struct EmitterGPU { vec4 posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv, lightParams, anisoParams, normalWind, emitShift, viewParams; };
 layout(std430, binding = 3) readonly buffer EmitterWindBuffer { EmitterGPU emitters[]; };
 uniform int uEmitterWindCount; // 可用风场条目数 (emitters 有效上界)
 uniform int uMaxParticlesPhys; // 粒子池真实大小 (用于fwAllocChild边界检查, ≠ csRange)
@@ -75,6 +75,33 @@ uniform float uHasSceneBg; // 1=背景已上传, 可供暗部亮度采样
 // per-type 像素碰撞标志: 17 types packed in 5 vec4 (4 types each)
 // uTypePixelCollision[type/4][type%4]: 1.0=启用像素碰撞, 0.0=禁用
 uniform vec4 uTypePixelCollision[5];
+// #1699R6: 水面线框mask (鱼群活动域限制, 风主#8039"水面mask限制出生和活动范围";
+// 出生rejection在cs_emit同源实现) — CPU bindWaterMaskUniforms每帧写入, TEXTURE7
+uniform float uWaterMaskActive;   // 1=水面线框mask激活
+uniform int   uWaterMaskUvLocal;  // ImageArea模式: FBO即图片矩形
+uniform vec2  uWaterMaskScreen;   // (W,H) px
+uniform vec2  uWaterMaskCenter;   // mask中心(屏幕px, y向下)
+uniform vec2  uWaterMaskDisp;     // mask显示尺寸px
+uniform vec2  uWaterMaskCosSin;   // 旋转cos/sin
+uniform sampler2D uWaterMaskTex;
+// 水面mask采样: 粒子中心化px(y向上) → mask UV (与fs_fullscreen_rain/CPU emitterWaterFish
+// 严格同公式); 无mask=1全域放行(风主: 不在线框内不用mask)
+float waterMaskAt(vec2 posPx){
+    if(uWaterMaskActive < 0.5) return 1.0;
+    float fx = posPx.x + uWaterMaskScreen.x*0.5;
+    float fy = uWaterMaskScreen.y*0.5 - posPx.y;
+    vec2 muv;
+    if(uWaterMaskUvLocal != 0){
+        muv = vec2(fx/max(uWaterMaskScreen.x,1.0), 1.0 - fy/max(uWaterMaskScreen.y,1.0));
+    } else {
+        float dx = fx - uWaterMaskCenter.x, dy = fy - uWaterMaskCenter.y;
+        float lx = uWaterMaskCosSin.x*dx + uWaterMaskCosSin.y*dy;
+        float ly = -uWaterMaskCosSin.y*dx + uWaterMaskCosSin.x*dy;
+        muv = vec2(lx/max(uWaterMaskDisp.x,1.0)+0.5, ly/max(uWaterMaskDisp.y,1.0)+0.5);
+    }
+    if(muv.x < 0.0 || muv.x > 1.0 || muv.y < 0.0 || muv.y > 1.0) return 0.0;
+    return textureLod(uWaterMaskTex, muv, 0.0).r;
+}
 
 vec3 hash33(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.1)),dot(p,vec3(113.5,271.9,124.6)));return -1.0+2.0*fract(sin(p)*43758.5453123);}
 float perlin3D(vec3 p){vec3 i=floor(p),f=fract(p);vec3 u=f*f*(3.0-2.0*f);return mix(mix(mix(dot(hash33(i),f),dot(hash33(i+vec3(1,0,0)),f-vec3(1,0,0)),u.x),mix(dot(hash33(i+vec3(0,1,0)),f-vec3(0,1,0)),dot(hash33(i+vec3(1,1,0)),f-vec3(1,1,0)),u.x),u.y),mix(mix(dot(hash33(i+vec3(0,0,1)),f-vec3(0,0,1)),dot(hash33(i+vec3(1,0,1)),f-vec3(1,0,1)),u.x),mix(dot(hash33(i+vec3(0,1,1)),f-vec3(0,1,1)),dot(hash33(i+vec3(1,1,1)),f-vec3(1,1,1)),u.x),u.y),u.z);}
@@ -352,18 +379,20 @@ void main(){
     float extWindN = 0.0;
     float cloudAdvDrive = 0.0; // #1686b: t11/t12 本粒子所属emitter的平流drive
     {
-        // uTypeWindScale: 2 types per vec4, [breezeScale, airwaveScale, ...]
-        uint pairIdx = (type % 2u) * 2u;
-        float breezeScale = uTypeWindScale[type/2u][pairIdx];
-        float airwaveScale = uTypeWindScale[type/2u][pairIdx + 1u];
-        // #1686b: 云雾/烟雾优先读 per-emitter 系数(emitterSSBO normalWind.zw);
-        // 越界回退 per-type 表(旧语义)
-        if((type==11u || type==12u)){
-            int emIdBs = int(p.extra.y);
-            if(emIdBs >= 0 && emIdBs < uEmitterWindCount){
-                breezeScale = emitters[emIdBs].normalWind.z;
-                airwaveScale = emitters[emIdBs].normalWind.w;
-            }
+        // #1699R6: 微风/声浪系数 per-emitter【全类型】 —
+        // 风主#8039: 粒子面板的独立环境参数必须全部生效, 禁止per-type聚合表
+        // (旧uTypeWindScale同类多emitter后写覆盖 → 调一个全变)
+        float breezeScale = 0.0;
+        float airwaveScale = 0.0;
+        int emIdBs = int(p.extra.y);
+        if(emIdBs >= 0 && emIdBs < uEmitterWindCount){
+            breezeScale = emitters[emIdBs].normalWind.z;
+            airwaveScale = emitters[emIdBs].normalWind.w;
+        } else {
+            // 无归属(越界)回退 per-type 表(旧语义)
+            uint pairIdx = (type % 2u) * 2u;
+            breezeScale = uTypeWindScale[type/2u][pairIdx];
+            airwaveScale = uTypeWindScale[type/2u][pairIdx + 1u];
         }
         // #1666: 火焰(type10)禁微风/声浪平移力 — 火焰粒子位置不受外部风改变,
         // 微风/声浪与面板风统一在 VS 顶点剪切(uEnvWindExt)共同决定火焰倾斜形态
@@ -1381,6 +1410,24 @@ void main(){
             accel += clamp(avoidF, vec3(-2200.0), vec3(2200.0));
         }
 
+        // === #1699R6 水面线框mask域限制 (风主#8039"水面mask限制活动范围") ===
+        // 仅水面鱼(emitters.viewParams.y=锚点在水面范围)+线框mask激活时生效;
+        // mode3横穿排除(横穿语义优先, 出画正常消亡); 非水面鱼/无mask零采样开销。
+        // 软推: mask值<0.75渐入(法线方向=数值梯度指水内), 提前转弯不硬撞边
+        bool maskFish = (uWaterMaskActive > 0.5) && (emModeF != 3)
+                     && (emIdGa >= 0 && emIdGa < uEmitterWindCount)
+                     && (emitters[emIdGa].viewParams.y > 0.5);
+        if(maskFish){
+            float mIn = waterMaskAt(pos.xy);
+            if(mIn < 0.75){
+                vec2 eS = vec2(10.0, 0.0);
+                float gxM = waterMaskAt(pos.xy + eS) - waterMaskAt(pos.xy - eS);
+                float gyM = waterMaskAt(pos.xy + eS.yx) - waterMaskAt(pos.xy - eS.yx);
+                vec2 nInM = normalize(vec2(gxM, gyM) + vec2(1e-4, 1e-4));
+                accel.xy += nInM * clamp((0.75 - mIn) / 0.75, 0.0, 1.0) * 1400.0 * pxS;
+            }
+        }
+
         // === 积分差分 + 限速 ===
         vec3 flightAccelF = accel - basicAccelF;
         vel += flightAccelF * dt;
@@ -1405,6 +1452,21 @@ void main(){
                                  if(!underwaterMode && fsv!=5 && !(isSchool&&fsv==9)) vel.y*=0.5; }
             if(pos.x < swimLoX){ pos.x = swimLoX; vel.x = abs(vel.x)*0.6; }
             if(pos.x > swimHiX){ pos.x = swimHiX; vel.x = -abs(vel.x)*0.6; }
+        }
+
+        // === #1699R6 水面mask硬反射兜底 (软推失效/出生在边外时) ===
+        // 数值梯度找水内方向→推回8px+速度法向反弹(0.6恢复); 出域深(mIn<0.2)推距加大
+        if(maskFish){
+            float mHd = waterMaskAt(pos.xy);
+            if(mHd < 0.5){
+                vec2 eH = vec2(2.0, 0.0);
+                float gxH = waterMaskAt(pos.xy + eH) - waterMaskAt(pos.xy - eH);
+                float gyH = waterMaskAt(pos.xy + eH.yx) - waterMaskAt(pos.xy - eH.yx);
+                vec2 nInH = normalize(vec2(gxH, gyH) + vec2(1e-4, 1e-4));
+                pos.xy += nInH * ((mHd < 0.2) ? 14.0 : 8.0) * pxS;
+                float vOut = dot(vel.xy, -nInH);
+                if(vOut > 0.0) vel.xy += nInH * vOut * 1.6;
+            }
         }
 
         // === yaw EMA状态机 (与鸟完全同构, 门限40/75) ===

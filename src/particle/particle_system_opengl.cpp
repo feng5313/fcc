@@ -511,8 +511,8 @@ std::vector<uint32_t> counters(56, 0); // 56留余量(历史含多字段, 不缩
     // ---- 创建发射器SSBO ----
     glGenBuffers(1, &gpu_->emitterSSBO);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->emitterSSBO);
-// 预分配最大32个发射器 (每个208字节: 13×vec4, 含#1655风场+#1667光照/各向异性/法线+#7949 emitShift)
-    glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 208, nullptr, GL_DYNAMIC_DRAW);
+// 预分配最大32个发射器 (每个224字节: 14×vec4, 含#1655风场+#1667光照/各向异性/法线+#7949 emitShift+#1699R6视角/水面标志)
+    glBufferData(GL_SHADER_STORAGE_BUFFER, 32 * 224, nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     // ---- 缂栬瘧Compute Shaders (璧?GL program binary cache) ----
@@ -874,10 +874,10 @@ void ParticleSystem::fillDefaultTypeVfx() {
 void ParticleSystem::uploadEmitterData() {
     if (!gpu_ || emitters_.empty()) return;
 
-// 构建发射器GPU数据 (每个发射器 13*vec4=208字节)
+// 构建发射器GPU数据 (每个发射器 14*vec4=224字节)
     // 结构: posShape, sizeDir, velParams, typeParams, lifeParams, emitParams, extraParams, dirCone, windEnv,
-    //       lightParams, anisoParams, normalWind, emitShift
-    // ⚠ GLSL端 struct EmitterGPU 必须与本文严格一致 (13×vec4; 勿加占位成员!)
+    //       lightParams, anisoParams, normalWind, emitShift, viewParams
+    // ⚠ GLSL端 struct EmitterGPU 必须与本文严格一致 (14×vec4; 勿加占位成员!)
     struct EmitterGPUData {
         float posShape[4];     // xyz=center, w=shape
         float sizeDir[4];      // xyz=size, w=alpha
@@ -892,6 +892,9 @@ void ParticleSystem::uploadEmitterData() {
         float anisoParams[4];  // #1667 per-emitter 各向异性: x=R, y=G, z=B, w=strength
         float normalWind[4];   // #1667 per-emitter 法线+风: x=normalMapOn, y=normalStrength, z=breeze, w=airwave
         float emitShift[4];    // #7949 一次性平移增量: xy=shift, 已有粒子GPU端pos+=shift后CPU清零
+        float viewParams[4];   // #1699R6: x=视角(0俯视~0.5平视~1仰视, per-emitter),
+                               // y=水面鱼标志(发射器锚点在水面范围→折射/俯视/变暗),
+                               // z=水面线y(发射器中心y, FS变暗深度用), w=预留
     };
 
     std::vector<EmitterGPUData> gpuEmitters;
@@ -903,6 +906,56 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
     memset(typePixelCollision_, 0, sizeof(typePixelCollision_));
     // 重置 per-type 星尘开关
     memset(typeStardust_, 0, sizeof(typeStardust_));
+
+    // ── #1699R6: 发射器锚点水面范围判定 (风主#8110: 只有发射位置在水面线框范围内
+    // 才用水面mask; 折射/俯视/变暗门控按发射器判定, per-emitter独立) ──
+    // 判定优先级:
+    //   1) 水面线框mask(Ripple slot)激活 → 锚点采样线框, 线框内=水面 (风主语义)
+    //   2) 无线框但水波折射高度场存在 → 图片区域=水面 (全图水波语义)
+    //   3) 都没有 → 非水面鱼 (无折射/不变暗/不强制俯视)
+    auto emitterWaterFish = [&](float posX, float posY) -> float {
+        if (screenW_ < 1 || screenH_ < 1) return 0.0f;
+        // FBO中心化px(y向上) → frag坐标(y向下): 与fs fragToImageUv同公式
+        const float fx = posX + (float)screenW_ * 0.5f;
+        const float fy = (float)screenH_ * 0.5f - posY;
+        // 1) 水面线框mask激活
+        if (waterMaskActive_ && waterMaskRes_ >= 8 && !waterMaskCpu_.empty()) {
+            if (maskUvLocal_) {
+                // ImageArea: FBO即图片矩形, UV直接归一化
+                float u = fx / (float)std::max(screenW_, 1);
+                float v = 1.0f - fy / (float)std::max(screenH_, 1);
+                if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return 0.0f;
+                int mx = std::min((int)(u * waterMaskRes_), waterMaskRes_ - 1);
+                int my = std::min((int)(v * waterMaskRes_), waterMaskRes_ - 1);
+                return waterMaskCpu_[(size_t)my * waterMaskRes_ + mx] > 127 ? 1.0f : 0.0f;
+            }
+            float sx = fx, sy = fy;
+            float dx = sx - waterMaskCenterX_, dy = sy - waterMaskCenterY_;
+            float lx = waterMaskCosR_ * dx + waterMaskSinR_ * dy;
+            float ly = -waterMaskSinR_ * dx + waterMaskCosR_ * dy;
+            float u = lx / std::max(waterMaskDispW_, 1.0f) + 0.5f;
+            float v = ly / std::max(waterMaskDispH_, 1.0f) + 0.5f;
+            if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return 0.0f;
+            int mx = std::min((int)(u * waterMaskRes_), waterMaskRes_ - 1);
+            int my = std::min((int)(v * waterMaskRes_), waterMaskRes_ - 1);
+            return waterMaskCpu_[(size_t)my * waterMaskRes_ + mx] > 127 ? 1.0f : 0.0f;
+        }
+        // 2) 无线框但水波高度场存在 → 图片区域=水面
+        if (rippleRefract_.active && rippleRefract_.heightData) {
+            // 背板px(ripple映射坐标系) — FBO/背板可能aq降档不同尺寸
+            float bkW = (rippleRefract_.scrW > 0) ? (float)rippleRefract_.scrW : (float)screenW_;
+            float bkH = (rippleRefract_.scrH > 0) ? (float)rippleRefract_.scrH : (float)screenH_;
+            float sx = fx * (bkW / (float)screenW_);
+            float sy = bkH - fy * (bkH / (float)screenH_);
+            float dx = sx - rippleRefract_.cx, dy = sy - rippleRefract_.cy;
+            float lx = rippleRefract_.cosR * dx + rippleRefract_.sinR * dy;
+            float ly = -rippleRefract_.sinR * dx + rippleRefract_.cosR * dy;
+            float u = lx / std::max(rippleRefract_.dw, 1e-3f) + 0.5f;
+            float v = ly / std::max(rippleRefract_.dh, 1e-3f) + 0.5f;
+            return (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) ? 1.0f : 0.0f;
+        }
+        return 0.0f;
+    };
 
     for (auto& em : emitters_) {
         if (em.type >= ParticleType::Count) continue;
@@ -1100,8 +1153,19 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         g.emitShift[1] = em.shiftY;
         // #1699 鱼群: emitShift.z 复用 = 水波透视强度(vfxE, 上小下大/水下扭曲幅度)
         // (zw: z=固定位置发射器VS透视; #1699R3c w=雪雹陨vfxE坠速倍率, CS消费)
-        g.emitShift[2] = (em.type == ParticleType::Snow) ? std::clamp(em.vfxE, 0.0f, 1.5f) : 0.0f;
+        // #1699R6: 鱼群独立透视vfxE已删除(风主#8039: 复用水波透视参数) — emitShift.z停用
+        g.emitShift[2] = 0.0f;
         g.emitShift[3] = (em.type == ParticleType::Hail) ? std::clamp(em.vfxE, 0.25f, 2.5f) : 0.0f;
+        // #1699R6 per-emitter 视角 + 水面鱼标志:
+        //   x=视角(鱼群水面鱼在VS强制俯视, 其余类型用户滑条per-slot值)
+        //   y=水面鱼(发射器锚点在水面范围→折射/俯视/变暗, 仅鱼群消费)
+        //   z=水面线y(发射器中心y, FS水下变暗深度渐变)
+        const float waterFish = (em.type == ParticleType::Snow)
+                                    ? emitterWaterFish(em.posX, em.posY) : 0.0f;
+        g.viewParams[0] = em.viewAngle;
+        g.viewParams[1] = waterFish;
+        g.viewParams[2] = em.posY;
+        g.viewParams[3] = 0.0f;
         em.shiftX = 0.0f; // 本帧已打包进GPU数据, 立即清零防下帧重复平移
         em.shiftY = 0.0f;
 
@@ -1366,6 +1430,9 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             if (colLoc >= 0) myUniform1i(colLoc, 4);
         }
 
+        // #1699R6: 水面线框mask → CS (鱼群活动域限制, TEXTURE7; 鱼群出生rejection在emit端)
+        bindWaterMaskUniforms(gpu_->physicsProgram, 7);
+
         // per-type 像素碰撞标志 (替代全局 uCollision2.w)
         {
             GLint pcLoc = myGetUniformLocation(gpu_->physicsProgram, "uTypePixelCollision[0]");
@@ -1450,6 +1517,9 @@ envUBO.typePhysics[i*4+1] = tp.bounceFactor;       // 地面/碰撞反弹 (冰�
             // 环抢范围=物理CS窗口: 保证fwAllocChild分配的索引恒<csRange
             GLint prLoc = myGetUniformLocation(gpu_->emitProgram, "uPhysRange");
             if (prLoc >= 0) myUniform1i(prLoc, csRange);
+
+            // #1699R6: 水面线框mask → CS (鱼群出生rejection采样, TEXTURE7)
+            bindWaterMaskUniforms(gpu_->emitProgram, 7);
 
             int emitGroups = (totalEmit + 63) / 64;
             myDispatchCompute(emitGroups, 1, 1);
@@ -1946,6 +2016,34 @@ void ParticleSystem::bindAtmosMaskUniforms(uint32_t program, int texUnit) {
         glBindTexture(GL_TEXTURE_2D, atmosMaskTex_);
     else
         glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+// #1699R6: 水面线框mask → CS uniforms+纹理绑定 (鱼群出生rejection+活动域限制)
+// 语义与fs_fullscreen_rain的screenGlUvToImageUv严格一致:
+//   粒子中心化px(y向上) → fx=posX+W/2, fy=H/2-posY(y向下);
+//   uvLocal(ImageArea): uv=(fx/W, 1-fy/H); 常规: 旋转(R = [[c,s],[-s,c]])+中心+dW/dH+0.5
+//   v=0=纹理首行=图顶 (GL texImage2D首行=v0; CPU waterMaskCpu_[row*res+col]同序)
+void ParticleSystem::bindWaterMaskUniforms(uint32_t program, int texUnit) {
+    if (!program) return;
+    flushMaskTextures();
+    const bool wmActive = waterMaskActive_ && waterMaskTex_ != 0 && waterMaskRes_ >= 8;
+    GLint loc = myGetUniformLocation(program, "uWaterMaskActive");
+    if (loc >= 0) myUniform1f(loc, wmActive ? 1.0f : 0.0f);
+    loc = myGetUniformLocation(program, "uWaterMaskUvLocal");
+    if (loc >= 0) myUniform1i(loc, maskUvLocal_ ? 1 : 0);
+    loc = myGetUniformLocation(program, "uWaterMaskScreen");
+    if (loc >= 0) myUniform2f(loc, (float)screenW_, (float)screenH_);
+    loc = myGetUniformLocation(program, "uWaterMaskCenter");
+    if (loc >= 0) myUniform2f(loc, waterMaskCenterX_, waterMaskCenterY_);
+    loc = myGetUniformLocation(program, "uWaterMaskDisp");
+    if (loc >= 0) myUniform2f(loc, waterMaskDispW_, waterMaskDispH_);
+    loc = myGetUniformLocation(program, "uWaterMaskCosSin");
+    if (loc >= 0) myUniform2f(loc, waterMaskCosR_, waterMaskSinR_);
+    loc = myGetUniformLocation(program, "uWaterMaskTex");
+    if (loc >= 0) myUniform1i(loc, texUnit);
+    glActiveTexture(GL_TEXTURE0 + texUnit);
+    glBindTexture(GL_TEXTURE_2D, wmActive ? waterMaskTex_ : 0);
+    // sampler无绑定状态时采样返回黑=0 → 上游must以uWaterMaskActive门控, 双保险
 }
 
 // #1699R2: 鱼群水波折射 — 版本变化时上传CPU高度场到GL纹理 (RG32F, TEXTURE5)
@@ -2488,12 +2586,16 @@ void ParticleSystem::render(uint32_t textureAtlas) {
             glUseProgram(gpu_->bbSortProgram);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu_->particleSSBO);
             myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, gpu_->bbIndexSSBO);
+            // #1699R6: per-emitter 视角 — 排序CS按粒子归属emitter读viewParams.x
+            myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, gpu_->emitterSSBO);
             GLint scLoc = myGetUniformLocation(gpu_->bbSortProgram, "uCount");
             GLint stLoc = myGetUniformLocation(gpu_->bbSortProgram, "uStage");
             GLint spLoc = myGetUniformLocation(gpu_->bbSortProgram, "uPass");
             GLint vaLoc = myGetUniformLocation(gpu_->bbSortProgram, "uViewAngle");
+            GLint wcLocS = myGetUniformLocation(gpu_->bbSortProgram, "uEmitterWindCount");
             if (scLoc >= 0) myUniform1i(scLoc, padded);
             if (vaLoc >= 0) myUniform1f(vaLoc, viewAngle_);
+            if (wcLocS >= 0) myUniform1i(wcLocS, emitterWindCount_);
             int sortGroups = (padded + 255) / 256;
             for (int k = 2; k <= padded; k <<= 1) {
                 for (int j = k >> 1; j > 0; j >>= 1) {

@@ -1684,17 +1684,16 @@ ParticleMesh generateFishMesh(int variant) {
         float eyeT, eyeR;               // 眼位置t/眼半径(×len) — 网格凸起眼球
     };
     static const FishSpec2 kFish2[10] = {
-        //len   hMax  flat  tPeak hdK   blunt beak  hump  flatB tm  tLen  upL   loL   swpU  forkD  dH    dPos  dLen  dSwp  d2H   d2Pos aH   aPos  pecL  pSwp  pDrp  pelL  eyeT   eyeR
-        {0.34f,0.125f,0.55f,0.33f,0.78f,0.00f,0.00f,0.00f,0.0f, 0, 0.44f,1.00f,0.92f,0.45f,0.55f, 0.62f,0.36f,0.17f,0.30f, 0.20f,0.82f,0.28f,0.74f, 0.42f,0.62f,0.35f,0.30f, 0.105f,0.030f},//0小杂鱼
-        {0.55f,0.165f,0.50f,0.34f,0.85f,0.18f,0.00f,0.35f,0.0f, 0, 0.38f,1.00f,0.96f,0.40f,0.22f, 0.34f,0.36f,0.19f,0.22f, 0.10f,0.80f,0.24f,0.72f, 0.27f,0.48f,0.68f,0.44f, 0.115f,0.040f},//1锦鲤 圆尾+飘带胸鳍
-        {0.80f,0.100f,0.58f,0.33f,0.88f,0.10f,0.08f,0.15f,0.0f, 0, 0.36f,1.00f,0.92f,0.42f,0.58f, 0.38f,0.40f,0.18f,0.38f, 0.05f,0.84f,0.32f,0.72f, 0.22f,0.55f,0.35f,0.36f, 0.105f,0.042f},//2鲑鱼 细长纺锤+小脂鳍(#1709v27: 脂鳍减半/背鳍微收/vision"两根巨大刀片")
-        {0.90f,0.115f,0.80f,0.36f,0.70f,0.28f,0.00f,0.00f,0.0f, 0, 0.42f,1.68f,0.56f,0.62f,0.74f, 0.98f,0.40f,0.20f,0.45f, 0.26f,0.80f,0.30f,0.70f, 0.36f,0.52f,0.55f,0.40f, 0.095f,0.040f},//3鲨鱼 圆筒躯干+歪尾
-        {0.44f,0.170f,2.10f,0.40f,0.70f,0.45f,0.00f,0.00f,1.0f, 2, 1.30f,1.00f,1.00f,0.10f,0.10f, 0.06f,0.48f,0.20f,0.20f, 0.00f,0.85f,0.00f,0.75f, 0.12f,0.35f,0.15f,0.30f, 0.10f,0.030f},//4鳐鱼 盘体+鞭尾+背面眼
-        {0.62f,0.125f,0.68f,0.30f,0.62f,0.45f,0.50f,0.00f,0.0f, 1, 0.27f,1.00f,1.00f,0.30f,0.35f, 0.58f,0.44f,0.17f,0.52f, 0.00f,0.85f,0.18f,0.74f, 0.15f,0.45f,0.28f,0.26f, 0.115f,0.036f},//5海豚 额隆吻凹+镰刀背鳍
-        {0.94f,0.200f,0.80f,0.30f,0.48f,0.90f,0.00f,0.00f,0.0f, 1, 0.24f,1.00f,1.00f,0.30f,0.32f, 0.20f,0.70f,0.22f,0.30f, 0.00f,0.85f,0.00f,0.74f, 0.30f,0.42f,0.38f,0.20f, 0.13f,0.020f},//6鲸鱼 箱头巨躯+宽尾叶
-        {0.30f,0.115f,0.55f,0.33f,0.78f,0.00f,0.00f,0.00f,0.0f, 0, 0.44f,1.00f,0.92f,0.45f,0.55f, 0.58f,0.36f,0.16f,0.30f, 0.20f,0.82f,0.28f,0.74f, 0.40f,0.62f,0.35f,0.28f, 0.105f,0.031f},//7小鱼群
-        {0.36f,0.105f,0.55f,0.33f,0.80f,0.00f,0.00f,0.00f,0.0f, 0, 0.42f,1.00f,0.94f,0.45f,0.58f, 0.52f,0.36f,0.16f,0.30f, 0.20f,0.82f,0.28f,0.74f, 0.42f,0.62f,0.35f,0.30f, 0.105f,0.032f},//8大鱼群 沙丁
-        {0.52f,0.115f,0.68f,0.30f,0.62f,0.45f,0.50f,0.00f,0.0f, 1, 0.27f,1.00f,1.00f,0.30f,0.35f, 0.55f,0.44f,0.17f,0.50f, 0.00f,0.85f,0.18f,0.74f, 0.15f,0.45f,0.28f,0.26f, 0.115f,0.034f},//9海豚群
+        {0.34f,0.071f,0.55f,0.33f,0.78f,0.00f,0.00f,0.00f,0.0f, 0, 0.44f,0.72f,0.92f,0.45f,0.55f, 0.62f,0.36f,0.17f,0.24f, 0.20f,0.82f,0.28f,0.74f, 0.28f,0.62f,0.35f,0.12f, 0.105f,0.030f},//0小杂鱼 (#1699R6: hMax0.125→0.071 现实H/L=0.42短胖小鱼; upLen→0.72;dSwp/pelL/pecL 治刀片鳍)
+        {0.55f,0.083f,0.50f,0.34f,0.85f,0.18f,0.00f,0.06f,0.0f, 0, 0.38f,0.78f,0.96f,0.40f,0.22f, 0.34f,0.36f,0.19f,0.20f, 0.10f,0.80f,0.24f,0.72f, 0.22f,0.48f,0.68f,0.14f, 0.115f,0.026f},//1锦鲤 圆尾+飘带胸鳍 (#1699R6: hMax0.150→0.083 现实H/L=0.30厚实纺锤; hump0.06)
+        {0.80f,0.068f,0.58f,0.33f,0.88f,0.10f,0.08f,0.15f,0.0f, 0, 0.36f,0.75f,0.92f,0.42f,0.58f, 0.38f,0.40f,0.18f,0.30f, 0.05f,0.84f,0.32f,0.72f, 0.16f,0.55f,0.35f,0.12f, 0.105f,0.042f},//2鲑鱼 细长纺锤+小脂鳍 (#1699R6: hMax0.100→0.068 现实H/L=0.17细长)
+        {0.90f,0.081f,0.80f,0.36f,0.70f,0.28f,0.00f,0.00f,0.0f, 0, 0.42f,0.92f,0.56f,0.62f,0.74f, 0.98f,0.40f,0.20f,0.32f, 0.26f,0.80f,0.30f,0.70f, 0.24f,0.52f,0.55f,0.13f, 0.095f,0.024f},//3鲨鱼 圆筒躯干+歪尾 (#1699R6: hMax0.115→0.081 现实H/L=0.18; upLen1.68→0.92)
+        {0.44f,0.170f,2.10f,0.40f,0.70f,0.45f,0.00f,0.00f,1.0f, 2, 1.30f,1.00f,1.00f,0.10f,0.10f, 0.06f,0.48f,0.20f,0.20f, 0.00f,0.85f,0.00f,0.75f, 0.12f,0.35f,0.15f,0.12f, 0.10f,0.030f},//4鳐鱼 盘体+鞭尾+背面眼 (侧视厚=rzMul0.38×hMax 已薄, 保留)
+        {0.62f,0.074f,0.68f,0.30f,0.62f,0.45f,0.50f,0.00f,0.0f, 1, 0.27f,1.00f,1.00f,0.30f,0.35f, 0.58f,0.44f,0.17f,0.38f, 0.00f,0.85f,0.18f,0.74f, 0.12f,0.45f,0.28f,0.11f, 0.115f,0.036f},//5海豚 额隆吻凹+镰刀背鳍 (#1699R6: hMax0.125→0.074 现实H/L=0.24流线)
+        {0.94f,0.094f,0.80f,0.30f,0.48f,0.55f,0.00f,0.00f,0.0f, 1, 0.24f,1.00f,1.00f,0.30f,0.32f, 0.20f,0.70f,0.22f,0.26f, 0.00f,0.85f,0.00f,0.74f, 0.18f,0.42f,0.38f,0.10f, 0.13f,0.028f},//6鲸鱼 箱头巨躯+宽尾叶 (#1699R6: hMax0.165→0.094 现实H/L=0.20)
+        {0.30f,0.063f,0.55f,0.33f,0.78f,0.00f,0.00f,0.00f,0.0f, 0, 0.44f,0.72f,0.92f,0.45f,0.55f, 0.58f,0.36f,0.16f,0.24f, 0.20f,0.82f,0.28f,0.74f, 0.26f,0.62f,0.35f,0.12f, 0.105f,0.031f},//7小鱼群 (#1699R6: hMax0.115→0.063 H/L=0.42)
+        {0.36f,0.072f,0.55f,0.33f,0.80f,0.00f,0.00f,0.00f,0.0f, 0, 0.42f,0.70f,0.94f,0.45f,0.58f, 0.52f,0.36f,0.16f,0.24f, 0.20f,0.82f,0.28f,0.74f, 0.28f,0.62f,0.35f,0.12f, 0.105f,0.032f},//8大鱼群 沙丁 (#1699R6: hMax0.105→0.072 H/L=0.40)
+        {0.52f,0.062f,0.68f,0.30f,0.62f,0.45f,0.50f,0.00f,0.0f, 1, 0.27f,1.00f,1.00f,0.30f,0.35f, 0.55f,0.44f,0.17f,0.38f, 0.00f,0.85f,0.18f,0.74f, 0.12f,0.45f,0.28f,0.11f, 0.115f,0.034f},//9海豚群 (#1699R6: hMax0.115→0.062 H/L=0.24)
     };
     const FishSpec2& p = kFish2[variant];
 
@@ -1775,18 +1774,25 @@ ParticleMesh generateFishMesh(int variant) {
     // 鳐鞭尾: 窄幅细长渐尖
     {
         const int nSpoke = 11, nSeg = 4;
-        float yRoot = -0.02f * p.len;
+        // #1699R6: 尾鳍根深插尾柄(+0.10×len 体内) — root截面完全埋入锥面,
+        // 侧面投影零缝隙(vision: 锦鲤尾鳍悬空断缝; 旧-0.02len外悬, 0.100len
+        // 为诊断实验值, R6视觉验收衔接自然 → 定版)
+        float yRoot = 0.100f * p.len;
         float hPed = hProf(0.94f), wPed = wProf(0.94f);
         float zRootU = hPed * 0.62f, zRootL = -hPed * 0.62f;
-        float xr = wPed * 0.35f;
+        // #1699R6: 鲸豚水平尾叶展向宽度基于体长(真鲸尾叶半宽≈0.12×体长) —
+        // hMax现实化下调后wPed塌缩把尾叶拖成细尖(vision: 鲸尾细尖≠宽尾叶)
+        float xr = (p.tailMode == 1) ? 0.125f * p.len : wPed * 0.35f;
         float lenU = p.upLen * p.tailLen * p.len;
         float lenL = p.loLen * p.tailLen * p.len;
         // 凹口半径: forkD深叉→凹口浅半径比
         float rNotch = (1.0f - p.forkD) * std::max(lenU, lenL) * 0.55f
                      + 0.45f * (lenU + lenL) * 0.5f * (1.0f - p.forkD);
-        // 辐角: 上叶→凹口→下叶连续 (上叶后掠sweepU加大 Shark歪尾观感)
-        float aTop = (p.tailMode == 2) ? 0.12f : (0.50f + 0.25f * p.sweepU);
-        float aBot = (p.tailMode == 2) ? -0.12f : -0.45f;
+        // 辐角: 上叶→凹口→下叶连续 (#1699R6: aTop 0.50+0.25s→0.22+0.14s —
+        // 旧37°上翘×upLen1.68=悬空巨剑(vision判决); 新上叶主轴贴近体轴延长线,
+        // 尾尖上翘由sin(ang)×ln小角度提供 = 真鲨尾"贴体后伸+尾部上翘")
+        float aTop = (p.tailMode == 2) ? 0.12f : (0.22f + 0.14f * p.sweepU);
+        float aBot = (p.tailMode == 2) ? -0.12f : -0.32f;
         float notchK = 0.5f;
         // 半径包络 R(φ): 上叶顶lenU → 凹口rNotch → 下叶顶lenL (pow平滑叶形)
         auto lobeR2 = [&](float f) -> float {
@@ -1830,10 +1836,10 @@ ParticleMesh generateFishMesh(int variant) {
         }
     }
 
-    // ── 背鳍: 5列×3行 镰刀轮廓 (#1709 v26: 峰在38%弦, 前缘陡升/后缘凹降) ──
-    // 旧直板三角=纸板感; 新轮廓+后掠弯曲 → 真鲨/海豚镰刀背
+    // ── 背鳍: 9列×4行 镰刀轮廓 (#1699R6: 5×3→9×4 — 旧5列在镰刀包络剧变处
+    // 呈阶梯碎片(vision: 悬浮碎片); 加密后高度连续过渡=整体连续曲面鳍) ──
     {
-        const int nCol = 5, nRow = 3;
+        const int nCol = 9, nRow = 4;
         for (int cI = 0; cI < nCol; cI++)
         for (int rJ = 0; rJ < nRow; rJ++) {
             float fA = (float)cI / nCol, fB = (float)(cI + 1) / nCol;
@@ -1841,15 +1847,17 @@ ParticleMesh generateFishMesh(int variant) {
             auto vert = [&](float fcol, float g) -> float* {
                 float tc = std::min(p.dPos + p.dLen * fcol, 0.90f);
                 float yc = p.len * (1.0f - tc);
-                float zc = hProf(tc) * 0.92f;
-                // 镰刀包络: 前缘sin^0.75快升到峰(fc=0.38), 后缘(1-a^1.5)^0.8凹降
-                float a1 = clampF01(fcol / 0.38f);
-                float pk = powf(sinf(a1 * 1.5708f), 0.75f);
-                float a2 = clampF01((fcol - 0.38f) / 0.62f);
+                // #1699R6: 鳍根深扎体表(hProf*0.80) — 悬浮鳍根(vision: 背鳍碎片漂浮)根因
+                float zc = hProf(tc) * 0.80f;
+                // 镰刀包络 (#1699R6: 峰位0.38→0.30+前缘^0.75→^0.5 — 陡直前缘,
+                // 治"细高斜刀片"(vision: 旧前缘缓升+大后掠=剑形悬鳍); 后缘凹降保留)
+                float a1 = clampF01(fcol / 0.30f);
+                float pk = powf(sinf(a1 * 1.5708f), 0.50f);
+                float a2 = clampF01((fcol - 0.30f) / 0.70f);
                 float dp2 = powf(1.0f - powf(a2, 1.5f), 0.8f);
                 float H = p.dH * p.hMax * pk * dp2;
                 bool degen = (H < 0.004f);              // 矮鳍零面积退化(恒定顶点数)
-                float yTip = yc - p.dSwp * H - H * 0.12f;
+                float yTip = yc - p.dSwp * H - H * 0.08f;
                 float zTip = zc + H;
                 static float out[3];
                 float gz = degen ? 0.0f : smooth01(g);
@@ -1890,7 +1898,7 @@ ParticleMesh generateFishMesh(int variant) {
                 auto vert = [&](float fcol, float g) -> float* {
                     float tc = std::min(tPos + dLen2 * fcol, 0.97f);
                     float yc = p.len * (1.0f - tc);
-                    float zc = sideZ * hProf(tc) * 0.90f;
+                    float zc = sideZ * hProf(tc) * 0.80f;  // #1699R6: 鳍根深扎体表(去悬浮)
                     float hH = degen2 ? 0.0f : hFin * p.hMax * 0.8f;
                     float zTip = zc + sideZ * hH;
                     float yTip = yc - hH * 0.5f;
@@ -2086,7 +2094,7 @@ ParticleMesh generateFishMesh(int variant) {
 // v25: #1699R5(vision复审) 鲑细长化0.74/鲨鳍比例收敛/鳐翼缘圆化disc^1.1/身体17环×12边加密/退化鳍跳过 (老cache强制重建)
 // ============================================================================
 static const uint32_t MESH_CACHE_MAGIC = 0x46434D53; // "FCMS"
-static const uint32_t MESH_CACHE_VERSION = 28; // v28: #1709 眼球心外移至体面外0.5rE(突出1.5rE恒可见, 治侧扁体fsv1/fsv5陷眼)+鲸眼0.026→0.020
+static const uint32_t MESH_CACHE_VERSION = 36; // v36: 鲸豚尾叶xr基于体长0.125len(治hMax下调后尾叶塌细尖)
 
 bool ParticleMeshLibrary::saveCache(const char* path) {
     FILE* fp = fopen(path, "wb");

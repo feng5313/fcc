@@ -112,7 +112,9 @@ inline float getDefaultVfxE(ParticleType t) {
     switch (t) {
     case ParticleType::Splash:
     case ParticleType::Ripple: return 0.80f; // 透视效果 (默认开启8成)
-    case ParticleType::Snow:   return 0.55f; // #1699 鱼群: 水波透视(上小下大), 固定位置水下生效
+    // #1699R6 (风主#8039): 鱼群独立透视参数已删除 — 复用水波(Ripple)透视参数,
+    // 鱼群水下近大远小/折射透视全部跟随水波emitter的vfxE
+    case ParticleType::Snow:   return 0.0f; // (废弃: 旧0.55鱼群水波透视)
     case ParticleType::Hail:   return 1.00f; // #1699R3c 雪雹陨: 坠速倍率 (0.25缓落~2.5疾坠, 1=标定)
     case ParticleType::Fire:   return 0.0f; // #1686i: 喷射方向0~360°(0=上,90=右,顺时针); 旧时钟12=上→0
     case ParticleType::Lightning: return 199.0f; // 光晕色相 (°), fl.html 默认 #38bdf8 ≈ 199°
@@ -254,6 +256,10 @@ struct EmitterConfig {
     float lightDirPitch = 0.0f;   // 仰角度 (度, 0-360; 0=正面全亮, 默认0)
     float lightDirStr = 1.0f;     // 强度: 0=纯环境光, 1=默认, 2=强
     float envAmbientCoef = 1.0f;  // 环境光系数: 0~2, 默认1.0
+    // #1699R6 per-emitter 视角 (0=俯视 … 0.5=平视 … 1=仰视):
+    // 风主#8039"调一个粒子视角所有粒子都变"根因=旧全局viewAngle_所有program共用
+    // → 视角滑条per-slot化, applyEmitterPose写入本emitter, VS/排序CS按粒子归属读取
+    float viewAngle = 0.5f;
     // 外部风力叠加系数 (per-emitter: 微风/声浪对该emitter的影响倍率)
     float breezeScale = 0.0f;     // 微风系数 (0=不受微风影响)
     float airwaveScale = 0.0f;    // 声浪系数 (0=不受声浪影响)
@@ -688,6 +694,9 @@ private:
     void flushMaskTextures(); // 粒子 GL 上下文内上传脏 mask
     void bindAtmosMaskUniforms(uint32_t program, int texUnit);
     void bindMaskUvUniforms(uint32_t program);
+    // #1699R6: 水面线框mask → CS (鱼群出生rejection+活动域限制, 风主#8039"水面mask
+    // 限制出生和活动范围") — emit/physics dispatch前调用; texUnit建议7(4已被collision占用)
+    void bindWaterMaskUniforms(uint32_t program, int texUnit);
     // 纹理图集UV数据
     float atlasUVs_[256 * 4] = {}; // 最多256个槽位, 每个(u0,v0,u1,v1)
     int atlasCount_ = 0;
