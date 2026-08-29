@@ -2466,6 +2466,12 @@ void ParticleSystem::rippleStepSim(bool testMode) {
     glGetIntegerv(0x8B8D /*GL_CURRENT_PROGRAM*/, &prevProg);
     GLint prevActiveTex = 0;
     glGetIntegerv(0x84E0 /*GL_ACTIVE_TEXTURE*/, &prevActiveTex);
+    // #1699R6h9b(风主: 所有粒子全黑): sim内部drop/update把TEXTURE0换成水波纹理
+    // → 污染render()入口绑定的粒子图集(uTextureAtlas=unit0) → mesh+billboard
+    // 全部粒子采样全黑。出口必须恢复TEXTURE0绑定。
+    glActiveTexture(GL_TEXTURE0);
+    GLint prevTex0Binding = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex0Binding);
 
     // active上升沿: 清残留波场 (停机期间波场冻结, 重启时旧波闪现)
     if (!rippleSimWasActive_) {
@@ -2518,10 +2524,12 @@ void ParticleSystem::rippleStepSim(bool testMode) {
         rippleUpdateSim();
     }
 
-    // 恢复状态
+    // 恢复状态 (含TEXTURE0绑定 — sim曾把图集绑定污染为水波纹理)
     myBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
     glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
     if (prevProg) glUseProgram((GLuint)prevProg);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex0Binding);
     glActiveTexture((GLenum)prevActiveTex);
 }
 
