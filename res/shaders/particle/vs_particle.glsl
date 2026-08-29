@@ -371,16 +371,35 @@ void main(){
     }
     }
     vTexIdx=int(texIdxF);
-    // #1726 真实流星(sv8)色温: 白热(新生) → 明黄 → 橙红(烧蚀将尽);
-    // 真实流星体因烧蚀加热至~2000-3000K, 颜色由温度决定; 25%保留用户色调
+    // #1726 真实流星(sv8)色温: 白热(新生) → 明黄 → 橙红(烧蚀将尽)
+    // #1726c 自定义颜色(hue>=0): 完全尊重用户色 —
+    //   新生段向白冲亮60%(烧蚀高温), 将尽段压暗35%(烧尽), 色相全程=用户色
     if(type==4u && int(texIdxF)==50){
         float ageR = clamp(1.0 - vLifeRatio, 0.0, 1.0);
-        vec3 hotC   = vec3(1.00, 0.99, 0.95); // 白热
-        vec3 midC   = vec3(1.00, 0.78, 0.32); // 明黄
-        vec3 emberC = vec3(1.00, 0.32, 0.07); // 橙红
-        vec3 tempC = (ageR < 0.45) ? mix(hotC, midC, ageR / 0.45)
-                                   : mix(midC, emberC, (ageR - 0.45) / 0.55);
-        vColor = vec4(mix(tempC, vColor.rgb, 0.25), vColor.a);
+        if(hue >= 0.0){
+            vec3 uc   = vColor.rgb;
+            vec3 hotU = mix(uc, vec3(1.0), 0.60);  // 新生: 冲白60%
+            vec3 oldU = uc * 0.65;                 // 将尽: 压暗35%
+            vec3 colU = (ageR < 0.5) ? mix(hotU, uc, ageR / 0.5)
+                                     : mix(uc, oldU, (ageR - 0.5) / 0.5);
+            vColor = vec4(colU, vColor.a);
+        } else {
+            // #1726d 贴图色/随机: 流星颜色在合理范围随机 (真实流星观测:
+            //   白热/暖白黄/明黄橙/橙红为主, 偶发青绿=镍镁谱线), 按粒子种子取色
+            float mh = fract(sin(seed * 12.9898) * 43758.5453);
+            vec3 baseC;
+            if(mh < 0.30)      baseC = vec3(1.00, 0.99, 0.93); // 白热
+            else if(mh < 0.55) baseC = vec3(1.00, 0.90, 0.68); // 暖白黄
+            else if(mh < 0.80) baseC = vec3(1.00, 0.72, 0.28); // 明黄橙
+            else if(mh < 0.93) baseC = vec3(1.00, 0.48, 0.14); // 橙红
+            else               baseC = vec3(0.55, 0.95, 0.72); // 偶发青绿
+            // 年龄动态: 新生冲白55%(高温), 将尽压暗40%(烧尽), 保持所选色相
+            vec3 hotM = mix(baseC, vec3(1.0), 0.55);
+            vec3 oldM = baseC * 0.60;
+            vec3 tempC = (ageR < 0.4) ? mix(hotM, baseC, ageR / 0.4)
+                                      : mix(baseC, oldM, (ageR - 0.4) / 0.6);
+            vColor = vec4(tempC, vColor.a);
+        }
     }
     vGlow=0.0;
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;

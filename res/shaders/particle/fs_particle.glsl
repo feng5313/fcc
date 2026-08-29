@@ -977,10 +977,14 @@ void main(){
     vec3 col;
     if(vGlow>0.0){
         // 火星/萤火虫/烟花: 随机模型必须用贴图色, 禁止 vColor 染色成青蓝
+        // #1726d 流星(sv8)例外: VS已按粒子种子从合理色板随机取色(vColor),
+        //   贴图仅提供alpha形状 — 用vColor实现流星颜色随机+年龄动态
+        bool meteorSv8 = (vType==4u && vTexIdx==50);
+        vec3 mcol = meteorSv8 ? vColor.rgb : tc.rgb;
         if(vAtlasColor != 0){
-            col = tc.rgb;
+            col = mcol;
             col *= (0.75 + vBlink * 0.25);
-            col += tc.rgb * vGlow * 0.35;
+            col += mcol * vGlow * 0.35;
         } else {
             // 自定义色: 形状=alpha, 颜色=用户色 (亮度随 alpha, 禁止满亮铺方块)
             col = tintCol();
