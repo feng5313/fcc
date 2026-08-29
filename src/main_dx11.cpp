@@ -1782,11 +1782,11 @@ int main(int argc, char **argv) {
         ps->clearEmitters();
         ps->killAllParticles();
       }
-      // === #1699R6h9d 水面线框mask域限制e2e (风主#8151: "还是会游到水面以外") ===
-      // 合成圆域水面mask(uvLocal, 圆心uv(0.5,0.5) r=0.30)+鱼群7s warmup,
-      // 统计mask外活鱼数: mode4(固定位置=圆心, 出生rejection生效性) +
-      // mode0(全图发射, 出生大量在圆外→活动限制必须拉回) 双场景。
-      // 判据: outside==0 PASS (活动限制把鱼全部约束在水面线框内)
+      // === #1699R6h9d/f 水面线框mask域限制e2e (风主#8151: "还是会游到水面以外") ===
+      // 合成非对称水面mask(图下半圆域, 圆心uv(0.5,0.75) r=0.20 — 上/下不对称,
+      // 采样v轴若翻转立即FAIL)+鱼群7s warmup, 统计mask外活鱼数:
+      // mode4(固定位置=圆心, 出生rejection生效性) + mode0(全图发射, 出生大量在
+      // 圆外→活动限制必须拉回) 双场景。判据: outside==0 PASS
       {
         struct WmCase { int mode; const char* label; };
         const WmCase wmCases[] = { {4, "mode4_center"}, {0, "mode0_full"} };
@@ -1796,14 +1796,18 @@ int main(int argc, char **argv) {
           ui->clearPendingKillAll();
           const int Wm = 1920, Hm = 1080;
           ps->setScreenSize(Wm, Hm);
-          static std::vector<uint8_t> wmTab; // 256² uvLocal: 圆心uv(0.5,0.5) r=0.30
+          // mask: 256² uvLocal语义, 圆心uv(0.5,0.75)(图下半) r=0.20 内=水255
+          // (data row y ↔ v=y/res, 圆在v>0.5侧=图片下半 — 非对称防镜像漏测)
+          static std::vector<uint8_t> wmTab;
           const int mres = 256;
           wmTab.assign((size_t)mres * mres, 0);
-          const float rrWm = 0.30f * (float)(mres - 1);
+          const float cWm = 0.5f * (float)(mres - 1);
+          const float rWm = 0.75f * (float)(mres - 1);
+          const float rrWm = 0.20f * (float)mres;
           for (int y = 0; y < mres; y++)
             for (int x = 0; x < mres; x++) {
-              float dx = (float)x - 0.5f * (float)(mres - 1);
-              float dy = (float)y - 0.5f * (float)(mres - 1);
+              float dx = (float)x - cWm;
+              float dy = (float)y - rWm;
               if (dx * dx + dy * dy <= rrWm * rrWm) wmTab[(size_t)y * mres + x] = 255;
             }
           ps->setWaterMask(wmTab.data(), mres, 0, 0, 0, 0, 1, 0, true);
@@ -1816,8 +1820,8 @@ int main(int argc, char **argv) {
           s.paramEmitRate = 150.0f;
           s.paramSpeed = 1.0f;
           s.emitPositionMode = wc.mode;
-          s.emitPosX = 0.5f;          // mode4: 屏心=mask圆心 (发射位置在线框内)
-          s.emitPosY = 0.5f;
+          s.emitPosX = 0.5f;          // mode4: 发射锚点=mask圆心(图下半) 在线框内 —
+          s.emitPosY = 0.25f;         // applyEmitterPose: posY=(emitPosY-0.5)*sh, y向上 → 0.25=屏幕下1/4=图下半(与mask圆同位)
           ui->applySettings(s);
           for (int f = 0; f < 420; f++) ui->updateAndRender(1.0f / 60.0f); // 7s
           std::vector<float> wp;
@@ -1825,14 +1829,17 @@ int main(int argc, char **argv) {
           int inWm = 0, outWm = 0;
           float maxDistWm = 0.0f;
           for (int i = 0; i < nWm; i++) {
-            // CPU mask判定同 emitterWaterFish maskUvLocal公式: u=0.5+px/W v=0.5+py/H
+            // CPU判定同 emitterWaterFish maskUvLocal修正公式: u=0.5+px/W v=0.5-py/H
+            // (v向下, v=0.75=图下半mask圆心)
             float du = (0.5f + wp[i * 3 + 0] / (float)Wm) - 0.5f;
-            float dv = (0.5f + wp[i * 3 + 1] / (float)Hm) - 0.5f;
+            float dv = (0.5f - wp[i * 3 + 1] / (float)Hm) - 0.75f;
             float distWm = sqrtf(du * du + dv * dv);
             if (distWm > maxDistWm) maxDistWm = distWm;
-            if (distWm <= 0.30f) inWm++; else outWm++;
+            // 判据对齐shader语义: 硬边界=mask值0.5≈r0.200, 柔边带(blur1≈0.004+
+            // 软推区0.5~0.75合法游区)内瞬态巡游不算出界 → 容差0.015
+            if (distWm <= 0.215f) inWm++; else outWm++;
           }
-          dbgPrint("[e2e-watermask] %s: alive=%d inside=%d outside=%d maxDistUV=%.3f (r=0.300) %s\n",
+          dbgPrint("[e2e-watermask] %s: alive=%d inside=%d outside=%d maxDistUV=%.3f (r=0.200) %s\n",
                    wc.label, nWm, inWm, outWm, maxDistWm,
                    (outWm == 0) ? "PASS" : "FAIL");
           ps->clearWaterMask();

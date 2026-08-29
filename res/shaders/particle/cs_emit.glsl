@@ -21,15 +21,17 @@ uniform vec2  uWaterMaskDisp;     // mask显示尺寸px
 uniform vec2  uWaterMaskCosSin;   // 旋转cos/sin
 uniform sampler2D uWaterMaskTex;
 uint rngState;
-// 水面mask采样: 粒子中心化px(y向上) → mask UV (与fs_fullscreen_rain screenGlUvToImageUv/
-// CPU emitterWaterFish严格同公式); 无mask=1全域放行(风主: 不在线框内不用mask)
+// 水面mask采样: 粒子中心化px(y向上) → mask UV; 无mask=1全域放行(风主: 不在线框内不用mask)
+// #1699R6h9f: fy已手动转为y向下(0=屏幕顶), mask栅格化row0=曲线v=0=图片顶 →
+// uvLocal分支 v=fy/H 直通。旧 1.0-fy/H 照抄fs_fullscreen_rain(其gl_FragCoord是
+// GL v向上才需要翻转) → v轴上下镜像, 水面线框限制到镜像区域=鱼游出真实水面!
 float waterMaskAt(vec2 posPx){
     if(uWaterMaskActive < 0.5) return 1.0;
     float fx = posPx.x + uWaterMaskScreen.x*0.5;
     float fy = uWaterMaskScreen.y*0.5 - posPx.y;
     vec2 muv;
     if(uWaterMaskUvLocal != 0){
-        muv = vec2(fx/max(uWaterMaskScreen.x,1.0), 1.0 - fy/max(uWaterMaskScreen.y,1.0));
+        muv = vec2(fx/max(uWaterMaskScreen.x,1.0), fy/max(uWaterMaskScreen.y,1.0));
     } else {
         float dx = fx - uWaterMaskCenter.x, dy = fy - uWaterMaskCenter.y;
         float lx = uWaterMaskCosSin.x*dx + uWaterMaskCosSin.y*dy;

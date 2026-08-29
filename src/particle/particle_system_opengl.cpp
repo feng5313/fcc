@@ -912,49 +912,60 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
     // 重置 per-type 星尘开关
     memset(typeStardust_, 0, sizeof(typeStardust_));
 
-    // ── #1699R6: 发射器锚点水面范围判定 (风主#8110: 只有发射位置在水面线框范围内
-    // 才用水面mask; 折射/俯视/变暗门控按发射器判定, per-emitter独立) ──
+    // ── #1699R6: 发射器水面范围判定 (风主#8110+#8151"还是会游到水面以外") ──
     // 判定优先级:
-    //   1) 水面线框mask(Ripple slot)激活 → 锚点采样线框, 线框内=水面 (风主语义)
-    //   2) 无线框但水波折射高度场存在 → 图片区域=水面 (全图水波语义)
-    //   3) 都没有 → 非水面鱼 (无折射/不变暗/不强制俯视)
-    auto emitterWaterFish = [&](float posX, float posY) -> float {
+    //   1) 水面线框mask(Ripple slot)激活 → 锚点+发射域5×5采样, 任一点在水内=水面鱼
+    //      (#1699R6h9g: 锚点单点判定扩展为发射域采样 — mode0全图发射锚点=屏心,
+    //       锚点可能在框外但发射域覆盖水面线框, 鱼会出生/游进水内必须限制;
+    //       锚点在框外的小域mode4发射器若不触水→9/25点全岸→不限制, 保持#8110语义)
+    //   2) 无线框但GL水波sim激活 → 图片显示矩形=水面 (全图水波语义)
+    //   3) 都没有 → 非水面鱼 (无折射/不变暗/不强制俯视/无mask限制)
+    auto emitterWaterFish = [&](float posX, float posY, float halfW, float halfH) -> float {
         if (screenW_ < 1 || screenH_ < 1) return 0.0f;
-        // FBO中心化px(y向上) → frag坐标(y向下): 与fs fragToImageUv同公式
-        const float fx = posX + (float)screenW_ * 0.5f;
-        const float fy = (float)screenH_ * 0.5f - posY;
-        // 1) 水面线框mask激活
-        if (waterMaskActive_ && waterMaskRes_ >= 8 && !waterMaskCpu_.empty()) {
-            if (maskUvLocal_) {
-                // ImageArea: FBO即图片矩形, UV直接归一化
-                float u = fx / (float)std::max(screenW_, 1);
-                float v = 1.0f - fy / (float)std::max(screenH_, 1);
-                if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return 0.0f;
+        // 单点采样: frag坐标(y向下) → 水内1 / 岸或域外0 / 无mask体系-1
+        auto maskSample = [&](float fx, float fy) -> int {
+            if (waterMaskActive_ && waterMaskRes_ >= 8 && !waterMaskCpu_.empty()) {
+                float u, v;
+                if (maskUvLocal_) {
+                    // ImageArea: FBO即图片矩形, UV直接归一化
+                    // #1699R6h9f: v=fy/H直通 (fy已y向下0=顶; mask row0=曲线v=0=图顶) —
+                    // 旧1.0-fy/H上下镜像=限制到镜像区域(鱼游出真实水面)
+                    u = fx / (float)std::max(screenW_, 1);
+                    v = fy / (float)std::max(screenH_, 1);
+                } else {
+                    float dx = fx - waterMaskCenterX_, dy = fy - waterMaskCenterY_;
+                    float lx = waterMaskCosR_ * dx + waterMaskSinR_ * dy;
+                    float ly = -waterMaskSinR_ * dx + waterMaskCosR_ * dy;
+                    u = lx / std::max(waterMaskDispW_, 1.0f) + 0.5f;
+                    v = ly / std::max(waterMaskDispH_, 1.0f) + 0.5f;
+                }
+                if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return 0;
                 int mx = std::min((int)(u * waterMaskRes_), waterMaskRes_ - 1);
                 int my = std::min((int)(v * waterMaskRes_), waterMaskRes_ - 1);
-                return waterMaskCpu_[(size_t)my * waterMaskRes_ + mx] > 127 ? 1.0f : 0.0f;
+                return waterMaskCpu_[(size_t)my * waterMaskRes_ + mx] > 127 ? 1 : 0;
             }
-            float sx = fx, sy = fy;
-            float dx = sx - waterMaskCenterX_, dy = sy - waterMaskCenterY_;
-            float lx = waterMaskCosR_ * dx + waterMaskSinR_ * dy;
-            float ly = -waterMaskSinR_ * dx + waterMaskCosR_ * dy;
-            float u = lx / std::max(waterMaskDispW_, 1.0f) + 0.5f;
-            float v = ly / std::max(waterMaskDispH_, 1.0f) + 0.5f;
-            if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return 0.0f;
-            int mx = std::min((int)(u * waterMaskRes_), waterMaskRes_ - 1);
-            int my = std::min((int)(v * waterMaskRes_), waterMaskRes_ - 1);
-            return waterMaskCpu_[(size_t)my * waterMaskRes_ + mx] > 127 ? 1.0f : 0.0f;
+            // 无线框但GL水波sim激活 → 图片显示矩形=水面
+            if (rippleSimReady_ && queryRippleActive() &&
+                imgRectFbo_[2] > 1.0f && imgRectFbo_[3] > 1.0f) {
+                const float fyUp = (float)screenH_ - fy;
+                return (fx >= imgRectFbo_[0] && fx <= imgRectFbo_[0] + imgRectFbo_[2] &&
+                        fyUp >= imgRectFbo_[1] && fyUp <= imgRectFbo_[1] + imgRectFbo_[3]) ? 1 : 0;
+            }
+            return -1;
+        };
+        // 锚点+发射域5×5采样 (halfW/H=发射域半宽高; 全图发射域=屏幕 → 角点=屏4角)
+        int water = 0, unknown = 0;
+        for (int sy = -2; sy <= 2; sy++) {
+            for (int sx = -2; sx <= 2; sx++) {
+                float fx = posX + (float)screenW_ * 0.5f + (float)sx * halfW * 0.5f;
+                float fy = (float)screenH_ * 0.5f - (posY + (float)sy * halfH * 0.5f);
+                int r = maskSample(fx, fy);
+                if (r > 0) water++;
+                else if (r < 0) unknown++;
+            }
         }
-        // 2) 无线框但GL水波sim激活 → 图片显示矩形=水面 (风主#8110语义: 全图水波)
-        if (rippleSimReady_ && queryRippleActive() &&
-            imgRectFbo_[2] > 1.0f && imgRectFbo_[3] > 1.0f) {
-            // imgRectFbo_={left,bottom,w,h} gl_FragCoord域(y向上); fx/fy是y向下
-            const float fyUp = (float)screenH_ - fy;
-            const bool inside = fx >= imgRectFbo_[0] && fx <= imgRectFbo_[0] + imgRectFbo_[2] &&
-                                fyUp >= imgRectFbo_[1] && fyUp <= imgRectFbo_[1] + imgRectFbo_[3];
-            return inside ? 1.0f : 0.0f;
-        }
-        return 0.0f;
+        if (unknown == 25) return 0.0f; // 无任何水面mask体系 → 非水面鱼
+        return water > 0 ? 1.0f : 0.0f;
     };
     anyWaterFish_ = false; // #1699R6h8: 每帧重算水面鱼存在标志
 
@@ -1170,7 +1181,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         //   y=水面鱼(发射器锚点在水面范围→折射/俯视/变暗, 仅鱼群消费)
         //   z=水面线y(发射器中心y, FS水下变暗深度渐变)
         const float waterFish = (em.type == ParticleType::Snow)
-                                    ? emitterWaterFish(em.posX, em.posY) : 0.0f;
+            ? emitterWaterFish(em.posX, em.posY, em.sizeX, em.sizeY) : 0.0f;
         if (waterFish > 0.5f) anyWaterFish_ = true; // #1699R6h8: 本帧存在水面鱼 (诊断/聚合)
         g.viewParams[0] = em.viewAngle;
         g.viewParams[1] = waterFish;
