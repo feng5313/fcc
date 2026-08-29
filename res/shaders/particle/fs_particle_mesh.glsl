@@ -239,7 +239,11 @@ float atmosCoverage(uint pType){
     if(pType != 11u) return 1.0;
     return m;
   }
-  if(pType!=6u && pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return 1.0;
+  // #1699R6h9c(风主#8153"鱼群被柔体mask挡住"): obstacle裁切列表移除6u —
+  // type6原是Snow天气槽(柔体裁切语义), R6已换鱼群: 鱼的活动域只由水面线框
+  // mask(cs_emit/cs_physics uWaterMask)限制, 禁止柔体/障碍mask裁切鱼!
+  // 保留: 7叶/8雪雹陨/9蒲公英/11云雾/13烟花 = 天气型避开柔体
+  if(pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return 1.0;
   return 1.0 - m;
 }
 

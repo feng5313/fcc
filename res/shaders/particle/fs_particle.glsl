@@ -52,7 +52,9 @@ float atmosCoverage(uint pType){
     return m;
   }
   // obstacle: 雪/雨/雹/电/云雾/烟花
-  if(pType!=6u && pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return 1.0;
+  // #1699R6h9c: 移除6u — type6已从Snow换鱼群, 鱼只受水面线框mask限制(鱼不走
+  // billboard路径, 此条目为死代码防御: 防未来billboard鱼被柔体mask错误裁切)
+  if(pType!=7u && pType!=8u && pType!=9u && pType!=11u && pType!=13u) return 1.0;
   return 1.0 - m;
 }
 
