@@ -5137,41 +5137,22 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // #1699R3: testFlags bit8(0x100) — 鱼群mode4水波折射验收:
     // 固定位置发射器+水波透视vfxE=1 + 合成高度场快照(正弦波) —
     // 与关闭折射(同用例testFlags=0)渲染做像素差, 验证VS折射管线真实生效
-    if (type == 6 && (testFlags_ & 0x100) != 0) {
+    if (type == 6 && (testFlags_ & 0x300) != 0) {
+      // #1699R6h9: fish_refract对照隔离 — 0x100(折射开)与0x200(折射关)使用
+      // 完全相同的发射参数(mode4固定位置+vfxE=1), 唯一差异=GL水波sim折射:
+      //   0x100: rippleStepSim注入波场+uRippleE.z=1 → 折射生效
+      //   0x200: 无波场注入+uRippleE.z=0 → 无折射 (像素基线)
+      // 旧testFlags=0基线混入vfxE/发射位置差异, diff是假阳性。
       ec.emitPositionMode = 4;
       ec.vfxE = 1.0f;
     }
     g_particleSystem->addEmitter(ec);
     if (type == 6 && (testFlags_ & 0x100) != 0) {
-      // 合成折射快照: RG交错高度场(128²正弦波栅格, 梯度可解析) —
-      // cx/cy=FBO中心(px), dw/dh=FBO尺寸 → scrScale=1, 背板坐标=背板尺寸
-      static std::vector<float> s_refractHF;
-      static RippleRefractGL s_rq;
-      const int rres = 128;
-      s_refractHF.assign((size_t)rres * rres * 2u, 0.0f);
-      for (int y = 0; y < rres; y++) {
-        for (int x = 0; x < rres; x++) {
-          float u = (float)x / (float)rres, v = (float)y / (float)rres;
-          float hgt = 0.5f + 0.5f * sinf(u * 6.2831853f * 6.0f + v * 6.2831853f * 4.0f);
-          size_t i = ((size_t)y * rres + (size_t)x) * 2u;
-          s_refractHF[i + 0] = hgt;
-        }
-      }
-      static uint32_t s_rqVer = 0;
-      s_rq.active = true;
-      s_rq.res = rres;
-      s_rq.heightData = s_refractHF.data();
-      s_rq.version = ++s_rqVer;
-      s_rq.cx = w * 0.5f; s_rq.cy = h * 0.5f;
-      s_rq.dw = (float)w; s_rq.dh = (float)h;
-      s_rq.cosR = 1.0f; s_rq.sinR = 0.0f;
-      s_rq.perspective = 0.8f;
-      s_rq.perturbance = 0.12f;
-      s_rq.windDirX = 0.0f; s_rq.windDirY = 0.0f;
-      s_rq.windAmp = 0.0f; s_rq.turbAmp = 0.0f;
-      s_rq.windPhase = 0.0f; s_rq.turbPhase = 0.0f; s_rq.gustAmp = 0.0f;
-      s_rq.scrW = w; s_rq.scrH = h;
-      g_particleSystem->setRippleRefract(s_rq);
+      // #1699R6h9: 折射验收波场由 rippleStepSim(testOn) 注入 (GL自有水波sim:
+      // 边沿一次性3 drops+12 updateSim), 不再合成CPU高度场快照。
+      // perturbance=0.12 与老合成链路同值 (diff可测量级); 透视0.8同旧vfxE。
+      g_particleSystem->setRippleWindParams(0.8f, 0.12f, 0.0f, 0.0f, 0.0f,
+                                            0.0f, 0.0f, 0.0f, 0.0f);
     }
 
     // 设置环境: 无风、大边界, 确保粒子不飞出画面

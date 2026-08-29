@@ -78,4 +78,12 @@ static const char* kFS_ParticleMesh() { return shaderMgr::getSource("particle/fs
 static const char* kVS_FullscreenRain() { return shaderMgr::getSource("particle/vs_fullscreen_rain.glsl", "particles"); }
 // #1632: shader 外部化 — 源码见 res/shaders/particle/fs_fullscreen_rain.glsl (shaderMgr 加载+热重载)
 static const char* kFS_FullscreenRain() { return shaderMgr::getSource("particle/fs_fullscreen_rain.glsl", "particles"); }
+// ============================================================================
+// #1699R6h9: GL水波模拟器 (jquery.ripples 语义移植, 256² RG32F 双FBO乒乓)
+// 鱼群折射直采 GL sim 纹理, 废除 D3D高度场→CPU staging→GL上传 链路。
+// VS 复用 kVS_FullscreenRain 全屏大三角。
+// ============================================================================
+static const char* kFS_RippleDrop() { return shaderMgr::getSource("particle/fs_ripple_drop.glsl", "particles"); }
+static const char* kFS_RippleUpdate() { return shaderMgr::getSource("particle/fs_ripple_update.glsl", "particles"); }
+static const char* kFS_RippleRender() { return shaderMgr::getSource("particle/fs_ripple_render.glsl", "particles"); }
 } // namespace particles

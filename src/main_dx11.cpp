@@ -4157,7 +4157,7 @@ int main(int argc, char **argv) {
                 return particles::g_particleUI->renderSingleParticleToPixels(
                     dst, rw, rh, 6, 63, -1.0f, 0.50f, 420.0f, 0.0f, 0.0f, 45);
             };
-            bool okOff = renderFishRefract(pxOff.data(), 0);
+            bool okOff = renderFishRefract(pxOff.data(), 0x200); // 0x200=同参数无折射基线 (#1699R6h9)
             bool okOn = renderFishRefract(pxOn.data(), 0x100);
             int nonOff = 0, nonOn = 0, diffPx = 0;
             for (int i = 0; i < rw * rh; i++) {
@@ -6618,31 +6618,25 @@ int main(int argc, char **argv) {
         if (particleDt <= 0.0f || particleDt > 0.25f) particleDt = (float)kParticleInterval;
         s_particleBudget = 0;
 
-        // #1699R2: D3D11水波参数快照 → GL粒子系统 (鱼mode4折射; 高度场CPU旁路
-        // 双staging乒乓, GL在本帧上传的是上一帧applyRender发布的数据)
+        // #1699R6h9: GL水波折射桥 — 鱼群折射直采GL自有水波sim (零CPU高度场回读)。
+        // 旧 D3D高度场→CPU staging→GL上传 链路删除 (水波+鱼群共存fps暴降根因#8151)。
+        // 本桥仅: (1)一次性注册DX落点转发钩子 (2)每帧传风生微波/透视同源参数。
         if (particles::g_particleSystem) {
-            // R3d性能门控(#8090水波性能): 高度场CPU快照的Map是每帧D3D11同步点,
-            // 仅存在活跃鱼群(Snow槽位type6)emitter时才回读, 无鱼场景零同步开销
-            bool hasFishEmitter = false;
-            const int emCount = particles::g_particleSystem->getEmitterCount();
-            for (int i = 0; i < emCount; i++) {
-                const auto& e = particles::g_particleSystem->getEmitter(i);
-                if ((int)e.type == 6 && e.emitRate > 0.0f) { hasFishEmitter = true; break; }
+            static bool s_fwdReg = false;
+            if (!s_fwdReg) {
+                s_fwdReg = true;
+                dx11ripples::setGlDropForward([](float iu0, float iv0, float iu1, float iv1,
+                                                 float radiusPx, float strength) {
+                    if (particles::g_particleSystem)
+                        particles::g_particleSystem->rippleQueueDrop(iu0, iv0, iu1, iv1,
+                                                                     radiusPx, strength);
+                });
             }
-            dx11ripples::setHeightSnapshotEnabled(hasFishEmitter);
-            auto rrf = dx11ripples::getRippleRefract();
-            particles::RippleRefractGL rq;
-            rq.active = rrf.active; rq.res = rrf.res;
-            rq.heightData = rrf.heightCpu; rq.version = rrf.cpuVersion;
-            rq.cx = rrf.cx; rq.cy = rrf.cy; rq.dw = rrf.dw; rq.dh = rrf.dh;
-            rq.cosR = rrf.cosR; rq.sinR = rrf.sinR;
-            rq.perspective = rrf.perspective; rq.perturbance = rrf.perturbance;
-            rq.windDirX = rrf.windDirX; rq.windDirY = rrf.windDirY;
-            rq.windAmp = rrf.windAmp; rq.turbAmp = rrf.turbAmp;
-            rq.windPhase = rrf.windPhase; rq.turbPhase = rrf.turbPhase;
-            rq.gustAmp = rrf.gustAmp;
-            rq.scrW = rrf.scrW; rq.scrH = rrf.scrH;
-            particles::g_particleSystem->setRippleRefract(rq);
+            auto wp = dx11ripples::getWindParams();
+            particles::g_particleSystem->setRippleWindParams(
+                wp.perspective, wp.perturbance,
+                wp.windDirX, wp.windDirY, wp.windAmp,
+                wp.turbAmp, wp.windPhase, wp.turbPhase, wp.gustAmp);
         }
 
         bool rendered = false;

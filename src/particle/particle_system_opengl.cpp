@@ -117,6 +117,9 @@ typedef void (*PFN_DEPTHMASK)(GLboolean);
 typedef void (*PFN_DEPTHFUNC)(GLenum);
 typedef GLint (*PFN_GETUNIFORMLOCATION)(GLuint, const GLchar*);
 typedef void (*PFN_CLEARBUFFERSUBDATA)(GLenum, GLenum, GLintptr, GLsizeiptr, GLenum, GLenum, const void*);
+// #1699R6h9: RG32F等GL3.0+内部格式必须走驱动入口 — 直接符号调用在Windows上是
+// opengl32.dll 的 GL1.1 generic dispatch, 不认识新 enum → GL_INVALID_ENUM + 纹理无storage
+typedef void (*PFN_TEXIMAGE2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
 
 static PFN_DISPATCHCOMPUTE    myDispatchCompute = nullptr;
 static PFN_MEMORYBARRIER      myMemoryBarrier = nullptr;
@@ -143,6 +146,7 @@ static PFN_GETUNIFORMLOCATION myGetUniformLocation = nullptr;
 static PFN_UNIFORM4FV       myUniform4fv = nullptr;
 static PFN_UNIFORM1FV       myUniform1fv = nullptr; // #1686b
 static PFN_CLEARBUFFERSUBDATA myClearBufferSubData = nullptr;
+static PFN_TEXIMAGE2D       myTexImage2D = nullptr; // #1699R6h9: 驱动入口 (RG32F)
 
 #ifndef GL_INTERLEAVED_ATTRIBS
 #define GL_INTERLEAVED_ATTRIBS 0x8C8C
@@ -336,6 +340,7 @@ static bool loadGLFuncs() {
     myBindFramebuffer = (PFN_BINDFRAMEBUFFER)getGLFunc("glBindFramebuffer");
     myFramebufferTexture2D = (PFN_FRAMEBUFFERTEXTURE2D)getGLFunc("glFramebufferTexture2D");
     myCheckFramebufferStatus = (PFN_CHECKFRAMEBUFFERSTATUS)getGLFunc("glCheckFramebufferStatus");
+    myTexImage2D = (PFN_TEXIMAGE2D)getGLFunc("glTexImage2D"); // #1699R6h9: RG32F必须驱动入口
 
     dbgPrint("[particles] GL funcs: dispatch=%d barrier=%d bindBase=%d drawInst=%d vao=%d mapBuf=%d uniBlock=%d uniLoc=%d fbo=%d\n",
              (int)(myDispatchCompute!=nullptr), (int)(myMemoryBarrier!=nullptr),
@@ -940,19 +945,14 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
             int my = std::min((int)(v * waterMaskRes_), waterMaskRes_ - 1);
             return waterMaskCpu_[(size_t)my * waterMaskRes_ + mx] > 127 ? 1.0f : 0.0f;
         }
-        // 2) 无线框但水波高度场存在 → 图片区域=水面
-        if (rippleRefract_.active && rippleRefract_.heightData) {
-            // 背板px(ripple映射坐标系) — FBO/背板可能aq降档不同尺寸
-            float bkW = (rippleRefract_.scrW > 0) ? (float)rippleRefract_.scrW : (float)screenW_;
-            float bkH = (rippleRefract_.scrH > 0) ? (float)rippleRefract_.scrH : (float)screenH_;
-            float sx = fx * (bkW / (float)screenW_);
-            float sy = bkH - fy * (bkH / (float)screenH_);
-            float dx = sx - rippleRefract_.cx, dy = sy - rippleRefract_.cy;
-            float lx = rippleRefract_.cosR * dx + rippleRefract_.sinR * dy;
-            float ly = -rippleRefract_.sinR * dx + rippleRefract_.cosR * dy;
-            float u = lx / std::max(rippleRefract_.dw, 1e-3f) + 0.5f;
-            float v = ly / std::max(rippleRefract_.dh, 1e-3f) + 0.5f;
-            return (u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f) ? 1.0f : 0.0f;
+        // 2) 无线框但GL水波sim激活 → 图片显示矩形=水面 (风主#8110语义: 全图水波)
+        if (rippleSimReady_ && queryRippleActive() &&
+            imgRectFbo_[2] > 1.0f && imgRectFbo_[3] > 1.0f) {
+            // imgRectFbo_={left,bottom,w,h} gl_FragCoord域(y向上); fx/fy是y向下
+            const float fyUp = (float)screenH_ - fy;
+            const bool inside = fx >= imgRectFbo_[0] && fx <= imgRectFbo_[0] + imgRectFbo_[2] &&
+                                fyUp >= imgRectFbo_[1] && fyUp <= imgRectFbo_[1] + imgRectFbo_[3];
+            return inside ? 1.0f : 0.0f;
         }
         return 0.0f;
     };
@@ -1171,7 +1171,7 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         //   z=水面线y(发射器中心y, FS水下变暗深度渐变)
         const float waterFish = (em.type == ParticleType::Snow)
                                     ? emitterWaterFish(em.posX, em.posY) : 0.0f;
-        if (waterFish > 0.5f) anyWaterFish_ = true; // #1699R6h8: 供flushRippleRefract门控
+        if (waterFish > 0.5f) anyWaterFish_ = true; // #1699R6h8: 本帧存在水面鱼 (诊断/聚合)
         g.viewParams[0] = em.viewAngle;
         g.viewParams[1] = waterFish;
         g.viewParams[2] = em.posY;
@@ -1691,6 +1691,7 @@ void ParticleSystem::reloadPrograms() {
     struct NewProgs {
         GLuint physics = 0, emit = 0, compact = 0, sort = 0, bbSort = 0, render = 0;
         GLuint mesh = 0, rain = 0;
+        GLuint rippleDrop = 0, rippleUpdate = 0, rippleRender = 0; // #1699R6h9
         ~NewProgs() {
             // 失败路径兜底: 未采纳的新对象直接删除
             if (physics) glDeleteProgram(physics);
@@ -1701,6 +1702,9 @@ void ParticleSystem::reloadPrograms() {
             if (render) glDeleteProgram(render);
             if (mesh) glDeleteProgram(mesh);
             if (rain) glDeleteProgram(rain);
+            if (rippleDrop) glDeleteProgram(rippleDrop);
+            if (rippleUpdate) glDeleteProgram(rippleUpdate);
+            if (rippleRender) glDeleteProgram(rippleRender);
         }
     } n;
     n.physics = glShaderCache::buildProgramCS("particle_physics", kCS_Physics());
@@ -1713,6 +1717,12 @@ void ParticleSystem::reloadPrograms() {
         n.mesh = glShaderCache::buildProgramVSFS("particle_mesh", kVS_ParticleMesh(), kFS_ParticleMesh());
     if (rainProgram_)
         n.rain = glShaderCache::buildProgramVSFS("particle_rain", kVS_FullscreenRain(), kFS_FullscreenRain());
+    // #1699R6h9: GL水波sim program (仅sim已就绪时重建)
+    if (rippleSimReady_) {
+        n.rippleDrop = glShaderCache::buildProgramVSFS("particle_ripple_drop", kVS_FullscreenRain(), kFS_RippleDrop());
+        n.rippleUpdate = glShaderCache::buildProgramVSFS("particle_ripple_update", kVS_FullscreenRain(), kFS_RippleUpdate());
+        n.rippleRender = glShaderCache::buildProgramVSFS("particle_ripple_render", kVS_FullscreenRain(), kFS_RippleRender());
+    }
 
     if (!n.physics || !n.emit || !n.compact || !n.sort || !n.bbSort || !n.render) {
         dbgPrint("[particles] 热重载: 新 program 编译失败, 保留旧 shader\n");
@@ -1724,6 +1734,10 @@ void ParticleSystem::reloadPrograms() {
     }
     if (rainProgram_ && !n.rain) {
         dbgPrint("[particles] 热重载: rain program 编译失败, 保留旧 shader\n");
+        return;
+    }
+    if (rippleSimReady_ && (!n.rippleDrop || !n.rippleUpdate || !n.rippleRender)) {
+        dbgPrint("[particles] 热重载: ripple sim program 编译失败, 保留旧 shader\n");
         return;
     }
     // 全部成功 → 采纳新, 删除旧
@@ -1743,9 +1757,19 @@ void ParticleSystem::reloadPrograms() {
     gpu_->renderProgram = n.render;
     meshProgram_ = n.mesh;
     rainProgram_ = n.rain;
+    // #1699R6h9: ripple sim program 采纳
+    if (rippleSimReady_) {
+        if (rippleDropProgram_) glDeleteProgram(rippleDropProgram_);
+        if (rippleUpdateProgram_) glDeleteProgram(rippleUpdateProgram_);
+        if (rippleRenderProgram_) glDeleteProgram(rippleRenderProgram_);
+        rippleDropProgram_ = n.rippleDrop;
+        rippleUpdateProgram_ = n.rippleUpdate;
+        rippleRenderProgram_ = n.rippleRender;
+    }
     // 置零防析构兜底误删已采纳对象
     n.physics = n.emit = n.compact = n.sort = n.bbSort = n.render = 0;
     n.mesh = n.rain = 0;
+    n.rippleDrop = n.rippleUpdate = n.rippleRender = 0;
     dbgPrint("[particles] 热重载: 全部 program 重建成功\n");
 }
 
@@ -2056,45 +2080,6 @@ void ParticleSystem::bindWaterMaskUniforms(uint32_t program, int texUnit) {
     // sampler无绑定状态时采样返回黑=0 → 上游must以uWaterMaskActive门控, 双保险
 }
 
-// #1699R2: 鱼群水波折射 — 版本变化时上传CPU高度场到GL纹理 (RG32F, TEXTURE5)
-// 数据源: dx11ripples 双staging乒乓回读 (applyRender末尾发布, 每帧交替无stall)
-void ParticleSystem::flushRippleRefract() {
-#ifndef GL_RG32F
-#define GL_RG32F 0x8270
-#endif
-#ifndef GL_RG
-#define GL_RG 0x8227
-#endif
-    if (!rippleRefract_.active || !rippleRefract_.heightData) return;
-    // #1699R6h8(风主: 水波+鱼群共存帧率暴降): 高度场版本每帧变化→每帧
-    // glTexSubImage2D全量上传(res²×8B)。仅存在水面鱼发射器时才需要此纹理 —
-    // 无鱼/非水面鱼场景零上传 (anyWaterFish_在uploadEmitterData按水面鱼标志聚合)
-    if (!anyWaterFish_) return;
-    int res = rippleRefract_.res;
-    if (res <= 0 || res > 2048) return;
-    if (rippleHfTex_ && rippleHfVer_ == rippleRefract_.version && rippleHfRes_ == res)
-        return; // 已是最新
-    if (!rippleHfTex_) {
-        glGenTextures(1, &rippleHfTex_);
-        glBindTexture(GL_TEXTURE_2D, rippleHfTex_);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        rippleHfRes_ = 0;
-    }
-    glBindTexture(GL_TEXTURE_2D, rippleHfTex_);
-    if (rippleHfRes_ != res) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RG32F, res, res, 0, GL_RG, GL_FLOAT,
-                     rippleRefract_.heightData);
-        rippleHfRes_ = res;
-    } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, res, res, GL_RG, GL_FLOAT,
-                        rippleRefract_.heightData);
-    }
-    rippleHfVer_ = rippleRefract_.version;
-}
-
 void ParticleSystem::drawFullscreenRain(bool testMode) {
     ensureRainProgram();
     if (!rainProgram_ || !gpu_ || !gpu_->dummyVAO) return;
@@ -2246,9 +2231,84 @@ void ParticleSystem::destroyRippleSim() {
 }
 
 void ParticleSystem::ensureRippleSim() {
-// 生产全图水波走DX11 dx11_ripples(扭曲场景RT), 不再在粒子GL FBO上跑高度场覆盖层。
-// auto-test/renderOnly若仍调用drawFullscreenRipples, 会因未就绪而直接跳过。
-    rippleSimReady_ = false;
+// #1699R6h9: GL自有水波模拟器 (jquery.ripples 语义移植, 256² RG32F 双FBO乒乓)。
+// 鱼群折射 (vs_particle_mesh mode4) 直采 sim 纹理 — 废除 D3D高度场→CPU staging
+// 回读→GL上传 链路 (每帧 res²×8B 上传是水波+鱼群共存帧率暴降根因, 风主#8151)。
+// 生产全图水波折射仍走 DX11 dx11ripples; 本 sim 是鱼群折射的 GL 侧同源波场,
+// 落点由 dx11ripples 转发钩子排队注入 (雨/雹/微风/鼠标/声浪全事件统一)。
+#ifndef GL_RG32F
+#define GL_RG32F 0x8230  // 注意: 0x8230才是RG32F! 旧代码误写0x8270(无效enum)→纹理创建一直静默失败
+#endif
+#ifndef GL_RG
+#define GL_RG 0x8227
+#endif
+    if (rippleSimReady_) return;
+    if (!gpu_ || !gpu_->dummyVAO || !myGenFramebuffers || !myBindFramebuffer ||
+        !myFramebufferTexture2D || !myTexImage2D) return;
+    // 失败冷却: 连续失败3次后停止重试 (防每帧重试刷屏+白付创建开销; 热重载时destroy清零)
+    if (rippleSimFailCnt_ >= 3) return;
+
+    rippleDropProgram_ = glShaderCache::buildProgramVSFS("particle_ripple_drop", kVS_FullscreenRain(), kFS_RippleDrop());
+    rippleUpdateProgram_ = glShaderCache::buildProgramVSFS("particle_ripple_update", kVS_FullscreenRain(), kFS_RippleUpdate());
+    rippleRenderProgram_ = glShaderCache::buildProgramVSFS("particle_ripple_render", kVS_FullscreenRain(), kFS_RippleRender());
+    if (!rippleDropProgram_ || !rippleUpdateProgram_ || !rippleRenderProgram_) {
+        dbgPrint("[particles] ripple sim: program build FAILED (drop=%d update=%d render=%d)\n",
+                 (int)rippleDropProgram_, (int)rippleUpdateProgram_, (int)rippleRenderProgram_);
+        destroyRippleSim();
+        return;
+    }
+
+    glGenTextures(2, rippleTex_);
+    myGenFramebuffers(2, rippleFbo_);
+    GLint prevTexBinding = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTexBinding);
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    bool ok = rippleTex_[0] && rippleTex_[1] && rippleFbo_[0] && rippleFbo_[1];
+    if (!ok)
+        dbgPrint("[particles] ripple sim: gen FAILED tex=(%u,%u) fbo=(%u,%u) err=0x%X\n",
+                 rippleTex_[0], rippleTex_[1], rippleFbo_[0], rippleFbo_[1], (unsigned)glGetError());
+    for (int i = 0; ok && i < 2; i++) {
+        GLenum e0 = glGetError(); // 清历史残留
+        glBindTexture(GL_TEXTURE_2D, rippleTex_[i]);
+        GLenum e1 = glGetError();
+        myTexImage2D(GL_TEXTURE_2D, 0, GL_RG32F, rippleResolution_, rippleResolution_, 0,
+                     GL_RG, GL_FLOAT, nullptr);
+        GLenum e2 = glGetError();
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        GLenum e3 = glGetError();
+        myBindFramebuffer(GL_FRAMEBUFFER, rippleFbo_[i]);
+        myFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               rippleTex_[i], 0);
+        GLenum e4 = glGetError();
+        const GLenum st = myCheckFramebufferStatus(GL_FRAMEBUFFER);
+        GLenum e5 = glGetError();
+        dbgPrint("[particles] ripple sim FBO[%d]: stale=0x%X bind=0x%X teximg=0x%X param=0x%X fbattach=0x%X afterchk=0x%X status=0x%X\n",
+                 i, (unsigned)e0, (unsigned)e1, (unsigned)e2, (unsigned)e3, (unsigned)e4,
+                 (unsigned)e5, (unsigned)st);
+        if (st != 0x8CD5 /*GL_FRAMEBUFFER_COMPLETE*/) ok = false;
+        // 初始静止水面 h=0,v=0 (粒子GL上下文所有glClear点均自设clearColor,
+        // 此处改写clearColor状态无持久影响)
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    myBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prevTexBinding);
+    if (!ok) {
+        dbgPrint("[particles] ripple sim: FBO/tex create FAILED\n");
+        destroyRippleSim();
+        ++rippleSimFailCnt_;
+        return;
+    }
+    rippleWrite_ = 0;
+    rippleRead_ = 1;
+    rippleSimReady_ = true;
+    rippleSimFailCnt_ = 0;
+    dbgPrint("[particles] ripple sim ready: res=%d RG32F ping-pong (GL自有波场, 零CPU上传)\n",
+             rippleResolution_);
 }
 
 bool ParticleSystem::queryRippleActive() const {
@@ -2303,9 +2363,10 @@ void ParticleSystem::rippleDrop(float x, float y, float elW, float elH,
 
     const float longestSide = std::max(elW, elH);
     const float radius = radiusPx / longestSide;
-    // dropPosition = [(2*x - elW)/L, (elH - 2*y)/L]  鈥?y 鍘熺偣鍦ㄥ厓绱犻《閮?
-    const float cx = (2.0f * x - elW) / longestSide;
-    const float cy = (elH - 2.0f * y) / longestSide;
+    // #1699R6h9: center=[0,1]域 (fs_ripple_drop: coord=gl_FragCoord/res, v向上);
+    // y 原点在元素顶部; 半径长边归一 (纹理空间圆, 与 DX dropSegAtImageUV 同语义)
+    const float cx = x / elW;
+    const float cy = 1.0f - y / elH;
 
     GLint prevFbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
@@ -2366,6 +2427,102 @@ void ParticleSystem::setRipplePointer(float x, float y, bool inside, bool button
     ripplePtrY_ = y;
     ripplePtrInside_ = inside;
     ripplePtrDown_ = buttonDown;
+}
+
+// #1699R6h9: DX落点桥队列 (dx11ripples::dropSegAtImageUV 转发钩子调用, 任意线程安全)
+// iu/iv: 图片UV (v=0顶, 与 DX imageUVToHf 同域); radiusPx/strength: DX 透视衰减后值
+void ParticleSystem::rippleQueueDrop(float iu0, float iv0, float iu1, float iv1,
+                                     float radiusPx, float strength) {
+    if (radiusPx < 0.05f || strength < 1e-6f) return;
+    std::lock_guard<std::mutex> lk(rippleDropMtx_);
+    // 队列上限 (DX每帧≤~2落点, 正常远小于此; 溢出丢弃最旧防无界增长)
+    if (pendingGlDrops_.size() > 64)
+        pendingGlDrops_.erase(pendingGlDrops_.begin());
+    pendingGlDrops_.push_back({ iu0, iv0, iu1, iv1, radiusPx, strength });
+}
+
+// #1699R6h9: 模拟驱动 (render() mesh pass前调用, GL上下文内):
+//   - queryRippleActive() 门控: 无水波emitter零开销 (sim停步, uRippleE.z=0鱼折射关)
+//   - 消费DX转发落点队列 → 多点drop (线段插值, 连续线状) + 每帧 updateSim×1
+//   - testOn (testFlags 0x100 / testMode): 验收注入固定3 drops+12 update
+void ParticleSystem::rippleStepSim(bool testMode) {
+    const bool testOn = testMode || (testFlags_ & 0x100) != 0;
+    const bool active = testOn || queryRippleActive();
+    if (!active) {
+        if (rippleSimWasActive_) rippleSimWasActive_ = false; // 下降沿: 下次激活清残留波场
+        return;
+    }
+    ensureRippleSim();
+    if (!rippleSimReady_ || !gpu_ || !gpu_->dummyVAO) return;
+    // 无场景图不跑 (避免无背景时浪费; testOn验收路径除外)
+    if (!testOn && !(collisionTexture_ && hasSceneBg_)) return;
+
+    // 保存GL状态 (在mesh program uniform设置序列中被调用)
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    GLint prevVp[4] = {};
+    glGetIntegerv(GL_VIEWPORT, prevVp);
+    GLint prevProg = 0;
+    glGetIntegerv(0x8B8D /*GL_CURRENT_PROGRAM*/, &prevProg);
+    GLint prevActiveTex = 0;
+    glGetIntegerv(0x84E0 /*GL_ACTIVE_TEXTURE*/, &prevActiveTex);
+
+    // active上升沿: 清残留波场 (停机期间波场冻结, 重启时旧波闪现)
+    if (!rippleSimWasActive_) {
+        for (int i = 0; i < 2; i++) {
+            myBindFramebuffer(GL_FRAMEBUFFER, rippleFbo_[i]);
+            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+        myBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+        rippleSimWasActive_ = true;
+    }
+
+    const float elW = (float)screenW_, elH = (float)screenH_;
+    if (testOn) {
+        // 0x100验收: 边沿一次性注入 (每帧重复会无限抬升水位)
+        if (!rippleTestInjected_) {
+            float dropRate = 12.0f, strength = 1.0f, perturbance = 0.03f, radiusPx = 20.0f;
+            queryRippleDrawParams(dropRate, strength, perturbance, radiusPx);
+            rippleDrop(elW * 0.50f, elH * 0.50f, elW, elH, radiusPx, 0.14f);
+            rippleDrop(elW * 0.35f, elH * 0.40f, elW, elH, radiusPx * 0.8f, 0.01f);
+            rippleDrop(elW * 0.65f, elH * 0.55f, elW, elH, radiusPx * 1.2f, 0.01f);
+            rippleTestInjected_ = true;
+        }
+        for (int i = 0; i < 12; i++) rippleUpdateSim();
+    } else {
+        // 消费DX转发落点: 图片UV(v=0顶)→FBO fragcoord px(y向上)→元素内px(y向下)
+        std::vector<RippleDropSeg> segs;
+        {
+            std::lock_guard<std::mutex> lk(rippleDropMtx_);
+            segs.swap(pendingGlDrops_);
+        }
+        for (const auto& s : segs) {
+            if (imgRectFbo_[2] < 1.0f || imgRectFbo_[3] < 1.0f) break; // 无图片矩形
+            const float fx0 = imgRectFbo_[0] + s.iu0 * imgRectFbo_[2];
+            const float fy0 = imgRectFbo_[1] + (1.0f - s.iv0) * imgRectFbo_[3]; // fragcoord y向上
+            const float fx1 = imgRectFbo_[0] + s.iu1 * imgRectFbo_[2];
+            const float fy1 = imgRectFbo_[1] + (1.0f - s.iv1) * imgRectFbo_[3];
+            // 线段插值多点drop (步长≈半径一半, 快速鼠标移动仍连续线状)
+            const float segLen = std::sqrt((fx1 - fx0) * (fx1 - fx0) + (fy1 - fy0) * (fy1 - fy0));
+            int nSteps = (int)(segLen / (std::max)(s.radiusPx * 0.5f, 1.0f)) + 1;
+            if (nSteps > 64) nSteps = 64;
+            if (nSteps < 1) nSteps = 1;
+            for (int k = 0; k < nSteps; k++) {
+                const float t = (nSteps > 1) ? (float)k / (float)(nSteps - 1) : 0.0f;
+                const float fx = fx0 + (fx1 - fx0) * t;
+                const float fy = fy0 + (fy1 - fy0) * t;
+                rippleDrop(fx, elH - fy, elW, elH, s.radiusPx, s.strength); // 元素内y向下
+            }
+        }
+        rippleUpdateSim();
+    }
+
+    // 恢复状态
+    myBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+    glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+    if (prevProg) glUseProgram((GLuint)prevProg);
+    glActiveTexture((GLenum)prevActiveTex);
 }
 
 void ParticleSystem::drawFullscreenRipples(bool testMode) {
@@ -2745,29 +2902,30 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
         glBindTexture(GL_TEXTURE_2D, perlinNormalTex_);
         loc = myGetUniformLocation(meshProgram_, "uPerlinNormalTex");
         if (loc >= 0) myUniform1i(loc, 4);
-        // #1699R2: 鱼群水波折射 (mode4固定位置) — 高度场TEXTURE5+同源参数
-        flushRippleRefract();
+        // #1699R6h9: 鱼群水波折射 (mode4固定位置) — 直采GL自有水波sim纹理 (零CPU上传)
+        // 驱动模拟: 消费DX转发落点 + updateSim×1 (无水波emitter时零开销跳过)
+        rippleStepSim(false);
         {
-            const bool rAct = rippleRefract_.active && rippleRefract_.heightData;
+            const bool rAct = rippleSimReady_ &&
+                (queryRippleActive() || (testFlags_ & 0x100) != 0);
             glActiveTexture(GL_TEXTURE0 + 5);
-            if (rAct) glBindTexture(GL_TEXTURE_2D, rippleHfTex_);
+            if (rAct) glBindTexture(GL_TEXTURE_2D, rippleTex_[rippleRead_]);
             else glBindTexture(GL_TEXTURE_2D, 0);
             loc = myGetUniformLocation(meshProgram_, "uRippleHF");
             if (loc >= 0) myUniform1i(loc, 5);
-            const auto& rr = rippleRefract_;
-            float rA[4] = { rr.cx, rr.cy, rr.cosR, rr.sinR };
-            loc = myGetUniformLocation(meshProgram_, "uRippleA");
-            if (loc >= 0) myUniform4fv(loc, 1, rA);
-            float rB[4] = { rr.dw, rr.dh, rr.perspective, rr.perturbance };
+            // B=[水波透视vfxE, 折射幅度perturbance, 0, 0] (main_dx11同源传入)
+            float rB[4] = { ripplePersp_, ripplePerturbance_, 0.0f, 0.0f };
             loc = myGetUniformLocation(meshProgram_, "uRippleB");
             if (loc >= 0) myUniform4fv(loc, 1, rB);
-            float rC[4] = { (float)rr.res, rr.windDirX, rr.windDirY, rr.windAmp };
+            // C=[windDirX, windDirY, windAmp, 0] (#1652 风生微波, dx11ripples同源)
+            float rC[4] = { rippleWindDirX_, rippleWindDirY_, rippleWindAmp_, 0.0f };
             loc = myGetUniformLocation(meshProgram_, "uRippleC");
             if (loc >= 0) myUniform4fv(loc, 1, rC);
-            float rD[4] = { rr.turbAmp, rr.windPhase, rr.turbPhase, rr.gustAmp };
+            float rD[4] = { rippleTurbAmp_, rippleWindPhase_, rippleTurbPhase_, rippleGustAmp_ };
             loc = myGetUniformLocation(meshProgram_, "uRippleD");
             if (loc >= 0) myUniform4fv(loc, 1, rD);
-            float rE[4] = { (float)rr.scrW, (float)rr.scrH, rAct ? 1.0f : 0.0f, 0.0f };
+            // E=[0,0,active,0] (sim域=全FBO, VS直接由uScreenSize换算UV)
+            float rE[4] = { 0.0f, 0.0f, rAct ? 1.0f : 0.0f, 0.0f };
             loc = myGetUniformLocation(meshProgram_, "uRippleE");
             if (loc >= 0) myUniform4fv(loc, 1, rE);
         }

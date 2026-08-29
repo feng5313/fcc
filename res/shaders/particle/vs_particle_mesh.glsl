@@ -49,13 +49,12 @@ flat out vec4 vEmNormal;    // [normalMapOn, normalStrength, breezeScale, airwav
 flat out float vWindDrv;    // 本粒子emitter的drive(0~1): |面板风|×风感度/12 与 外部风 取大
 flat out vec2  vWindDir;    // 合成风向(单位向量, 世界X右Y上; 含微风+声浪)
 
-// ── #1699R2 鱼群水波折射 (mode4固定位置): D3D11同源参数 (ps_render.hlsl镜像) ──
-uniform sampler2D uRippleHF;   // 高度场RG32F (r=height), CPU旁路上传
-uniform vec4 uRippleA;         // [cx, cy, cosR, sinR] 背板px→图片UV (pixelToImageUV)
-uniform vec4 uRippleB;         // [dw, dh, perspective, perturbance]
-uniform vec4 uRippleC;         // [res, windDirX, windDirY, windAmp]
+// ── #1699R6h9 鱼群水波折射 (mode4固定位置): GL自有水波sim直采 (零CPU回读) ──
+uniform sampler2D uRippleHF;   // GL水波sim纹理 RG32F (r=height), 域=全FBO [0,1]² v向上
+uniform vec4 uRippleB;         // [水波透视vfxE, perturbance, 0, 0] (dx11ripples同源)
+uniform vec4 uRippleC;         // [windDirX, windDirY, windAmp, 0] (#1652 风生微波同源)
 uniform vec4 uRippleD;         // [turbAmp, windPhase, turbPhase, gustAmp]
-uniform vec4 uRippleE;         // [scrW, scrH, active, 0]
+uniform vec4 uRippleE;         // [0, 0, active, 0]
 
 // #1652 风生微波折射偏移 (ps_render windRippleOffset 1:1移植, 图片UV空间)
 float rippleHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
@@ -1266,13 +1265,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float deathScale = smoothstep(0.0, 0.66, remainSecVS);
         sizeMul *= mix(0.3, 1.0, birthScale * deathScale);
         // #1699R6: 鱼群独立"水波透视"参数(vfxE)已删除(风主#8039: 必须复用水波透视参数)
-        // 水下透视(上小下大)改用 uRippleB.z = 水波emitter的透视vfxE (同一参数驱动背景折射
+        // 水下透视(上小下大)改用 uRippleB.x = 水波emitter的透视vfxE (同一参数驱动背景折射
         // 透视与鱼群近大远小, 不再有独立滑条); 无水波折射(uRippleE.z<0.5)时无透视 →
         // 鱼群发射位置不在水面 = 无水波效果, 与需求"当且仅当水面范围的鱼"一致
         if(uRippleE.z > 0.5 && fishWaterF > 0.5){
             int emIdP = int(particleData[base+21]);
             if(emIdP >= 0 && emIdP < uEmitterWindCount){
-            float perspStr = clamp(uRippleB.z, 0.0, 1.0) * 1.5;   // 水波透视0~1 → 原vfxE量程0~1.5
+            float perspStr = clamp(uRippleB.x, 0.0, 1.0) * 1.5;   // 水波透视0~1 → 原vfxE量程0~1.5
             if(perspStr > 0.01){
                 // 水面线=发射器中心y (viewParams.z); 深度∝水面以下距离
                 float waterYc = emitters[emIdP].viewParams.z;
@@ -1379,79 +1378,51 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 透视除法: 屏幕坐标 = 世界XY × (焦距/深度)
         float persp = focalLen / viewZ;
         vec2 screenPos = worldPos.xy * persp;
-        // ── #1699R2 鱼群水波折射 ──
-        // 背景: ps_render 以 perturbance*offset 偏移采样位置(内容随波位移);
-        // 鱼叠加其上, 每顶点采样同一高度场 → 顶点间折射梯度不同 → 鱼随波变形,
-        // 与背景折射完全同源同步 (含透视上弱下强+高度衰减+#1652风生微波)。
-        // #1699R6: 门控改水面鱼标志(CPU按发射器锚点×水面线框mask/图片范围判定) —
-        // 风主#8110: 只有发射位置在水面线框范围内才用水面mask! 非水面鱼零折射。
+        // ── #1699R6h9 鱼群水波折射 (GL自有水波sim直采) ──
+        // 背景: dx11ripples 以 perturbance*∇h 偏移采样位置(内容随波位移);
+        // 鱼每顶点采样同一GL波场 → 顶点间折射梯度不同 → 鱼随波变形, 与背景折射同源
+        // (含透视上弱下强+高度衰减+#1652风生微波, 波形与DX侧非逐波同步但事件同源)。
+        // #1699R6: 门控=水面鱼标志(CPU按发射器锚点×水面线框mask/图片范围判定) —
+        // 风主#8110: 只有发射位置在水面线框范围内才有折射! 非水面鱼零折射。
         if(uRippleE.z > 0.5 && type == 6u){
             int emIdRf = int(particleData[base+21]);
             if(emIdRf >= 0 && emIdRf < uEmitterWindCount){
                 if(emitters[emIdRf].viewParams.y > 0.5){
-                    // #1699R3 坐标系修复(折射从未生效的根因):
-                    //   screenPos是"中心化像素坐标"(x∈[-W/2,+W/2], y向上, 原点=屏心),
-                    //   旧代码当[0,W]左下原点用 → bpPx整体偏移半屏 → iuv越界 → 全部跳过。
-                    // FBO中心化px → DX背板px(左上原点y向下; FBO可能aq降档≠背板)
-                    vec2 scrScale = uRippleE.xy / max(uScreenSize, vec2(1.0));
-                    vec2 bpPx = vec2((screenPos.x + uScreenSize.x * 0.5) * scrScale.x,
-                                     uRippleE.y - (screenPos.y + uScreenSize.y * 0.5) * scrScale.y);
-                    // 背板px → 图片UV (ps_render pixelToImageUV)
-                    vec2 dRf = bpPx - uRippleA.xy;
-                    vec2 lvRf = vec2(uRippleA.z * dRf.x + uRippleA.w * dRf.y,
-                                     -uRippleA.w * dRf.x + uRippleA.z * dRf.y);
-                    vec2 iuv = vec2(lvRf.x / max(uRippleB.x, 1e-3) + 0.5,
-                                    lvRf.y / max(uRippleB.y, 1e-3) + 0.5);
-                    // 容差越界: 边缘鱼顶点钳位采样(单鱼跨图片边仍受波), 远离才整体跳过
-                    if(all(greaterThan(iuv, vec2(-0.12))) && all(lessThan(iuv, vec2(1.12)))){
-                        float pRf = clamp(uRippleB.z, 0.0, 1.0);
-                        float aspR = max(uRippleB.x, 1e-4) / max(uRippleB.y, 1e-4);
-                        // imageUV → 高度场UV (ps_render imageToHf: 各向异性+透视步长)
-                        float xMap, dHyDsy;
-                        vec2 hf;
-                        float stretchRf = mix(1.0, 8.0, pRf);
-                        dHyDsy = 1.0 / stretchRf;
-                        if(aspR < 1.0){ xMap = aspR; hf = vec2(iuv.x * aspR, iuv.y); }
-                        else          { xMap = 1.0;  dHyDsy /= aspR; hf = vec2(iuv.x, iuv.y / aspR); }
-                        // 高度场平滑梯度 → 折射offset (#1709 物理化重做)
-                        // 旧texel步长(1/res)中心差分→邻顶点梯度跳变=鱼面撕碎;
-                        // 水面坡度是缓变场 → 大步长(0.018UV)对称差分求∇h,
+                    // sim域=全FBO [0,1]² (gl_FragCoord域, v向上): screenPos是中心化px
+                    // (x∈[-W/2,+W/2], y向上, 原点=屏心) → 直接归一化, 无翻转无矩形换算
+                    vec2 hfUV = (screenPos + uScreenSize * 0.5) / max(uScreenSize, vec2(1.0));
+                    // 容差越界: 边缘鱼顶点钳位采样(单鱼跨边仍受波), 远离才整体跳过
+                    if(all(greaterThan(hfUV, vec2(-0.12))) && all(lessThan(hfUV, vec2(1.12)))){
+                        float pRf = clamp(uRippleB.x, 0.0, 1.0);
+                        // 大步长(0.018UV)对称差分求∇h — 波场缓变, 小步长会撕碎鱼面;
                         // Snell小角: 视线过波面偏折 ∝ -∇h (系数并入perturbance)
                         float stR = 0.018;
-                        vec2 dUx = vec2(stR * xMap, 0.0);
-                        vec2 dUy = vec2(0.0, stR * max(dHyDsy, 1e-4));
-                        vec2 hfC = clamp(hf, vec2(0.02), vec2(0.98));
+                        vec2 dUx = vec2(stR, 0.0);
+                        vec2 dUy = vec2(0.0, stR);
+                        vec2 hfC = clamp(hfUV, vec2(0.02), vec2(0.98));
                         vec2 clRf = vec2(0.002, 0.998);
                         float hX1 = texture(uRippleHF, clamp(hfC + dUx, clRf, clRf)).r;
                         float hX0 = texture(uRippleHF, clamp(hfC - dUx, clRf, clRf)).r;
                         float hY1 = texture(uRippleHF, clamp(hfC + dUy, clRf, clRf)).r;
                         float hY0 = texture(uRippleHF, clamp(hfC - dUy, clRf, clRf)).r;
                         vec2 offset = -vec2(hX1 - hX0, hY1 - hY0) * 0.5;  // 视线向坡度下坡偏折
-                        // 折射角封顶 (波峰尖锐处梯度爆炸防护; #1709v27: 0.045→0.012UV
-                        // vision: off基线完整/on撕碎→封顶过大时相邻顶点offset跳变
-                        // 致三角形互相穿插撕裂; 512px下0.012UV≈6px=真实水面视位移量级)
+                        // 折射角封顶 (波峰尖锐处梯度爆炸防护: 相邻顶点offset跳变
+                        // → 三角形互相穿插撕裂; 0.012UV≈真实水面视位移量级)
                         float offLen = length(offset);
                         if(offLen > 0.012) offset *= 0.012 / offLen;
-                        // 高度场空间 → 图片UV空间
-                        if(aspR < 1.0) offset.x /= max(aspR, 1e-4);
-                        else           offset.y *= aspR;
-                        // 透视: 触发点越高折射越弱 (ps_render L183)
-                        offset *= mix(1.0, mix(0.30, 1.25, iuv.y), pRf);
-                        // 高度衰减 (ps_render L187-192)
-                        offset *= max(1.0 - pRf * (1.0 - iuv.y), 0.1);
-                        // #1652 风生微波叠加 (ps_render L196-197 全额折射分量)
-                        offset += windRippleOffset(iuv, uRippleC.yzw, uRippleD);
+                        // 透视: 触发点越高折射越弱 (hfUV.y向上: 顶=1 → 1-hfUV.y=顶部0底部1)
+                        offset *= mix(1.0, mix(0.30, 1.25, 1.0 - hfUV.y), pRf);
+                        // 高度衰减 (底部全量, 顶部按pRf衰减)
+                        offset *= max(1.0 - pRf * hfUV.y, 0.1);
+                        // #1652 风生微波叠加 (风参数与dx11ripples同源, 全额折射分量)
+                        offset += windRippleOffset(hfUV, uRippleC.xyz, uRippleD);
                         float offTot = length(offset);
-                        if(offTot > 0.015) offset *= 0.015 / offTot;   // 总偏移封顶 (#1709v27: 0.06→0.015 治撕碎, diff预期~13%仍≫0.4%)
-                        // 折射UV偏移 → 背板px位移: Δpx = R*(Δu*dw, Δv*dh)
+                        if(offTot > 0.015) offset *= 0.015 / offTot;   // 总偏移封顶 (治撕碎)
+                        // 折射UV偏移 → FBO px位移: Δpx = offset * perturbance * FBO尺寸
                         // ps_render语义: 输出像素p采样 iuv2 = iuv + offset*pert
                         // → 内容从源位置q移到显示位置 p = q - offset*pert
-                        // → 鱼顶点(源位置固定)显示位 = 源位 - offset*pert (负号!)
-                        vec2 duv = offset * uRippleB.w;
-                        vec2 dpx = vec2(uRippleA.z * duv.x * uRippleB.x - uRippleA.w * duv.y * uRippleB.y,
-                                        uRippleA.w * duv.x * uRippleB.x + uRippleA.z * duv.y * uRippleB.y);
-                        // 背板px → FBO px(y向上) 叠加到投影坐标 (取负: 跟随背景内容位移)
-                        screenPos -= vec2(dpx.x / scrScale.x, -dpx.y / scrScale.y);
+                        // → 鱼顶点(源位置固定)显示位 = 源位 - offset*pert (负号, 跟随背景内容位移)
+                        screenPos -= offset * uRippleB.y * uScreenSize;
                     }
                 }
             }

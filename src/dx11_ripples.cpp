@@ -310,16 +310,10 @@ float s_gustSmooth = 0.0f;    // 阵风强度一阶低通
 float s_windDirX = 1.0f, s_windDirY = 0.0f; // 平滑后风向 (单位向量)
 bool s_windDirInit = false;                 // 首帧直接采用输入方向
 
-// #1699R2 GL鱼群折射快照 (applyRender每帧更新; getRippleRefract读取)
-RippleRefract g_refract;
-// 高度场CPU旁路: 双staging乒乓回读 (applyRender内每帧交替Map/Copy, 无stall)
-ID3D11Texture2D* s_cpuStaging[2] = {};
-bool s_cpuReady[2] = {};
-int s_cpuStageIdx = 0;
-std::vector<float> s_heightCpuBuf;
-uint32_t g_cpuVersion = 0;
-// R3d性能门控: 仅存在活跃鱼群emitter时做CPU快照 (setHeightSnapshotEnabled)
-bool s_heightSnapshotEn = false;
+// #1699R6h9 GL折射桥: 风生微波参数缓存 (applyRender每帧更新; getWindParams读取)
+// + 落点转发钩子 (dropSegAtImageUV末尾调用 → main_dx11设置的GL队列函数)
+WindParamsGL g_windGl;
+GlDropForwardFn s_glForwardFn = nullptr;
 
 // ── 软重置状态 ──
 // 切歌等场景: 临时强制 damp 衰减以快速消散水波高度场
@@ -424,9 +418,6 @@ void destroyHeight() {
         SAFE_RELEASE(s_heightSrv[i]);
         SAFE_RELEASE(s_heightRtv[i]);
         SAFE_RELEASE(s_heightTex[i]);
-        // #1699R2: 分辨率变化 → CPU旁路staging同步重建
-        SAFE_RELEASE(s_cpuStaging[i]);
-        s_cpuReady[i] = false;
     }
     SAFE_RELEASE(s_heightStaging);
 }
@@ -634,6 +625,10 @@ void dropSegAtImageUV(float iu0, float iv0, float iu1, float iv1,
                s_heightSrv[s_read], nullptr, nullptr, &cb, sizeof(cb));
     std::swap(s_write, s_read);
 
+    // #1699R6h9: GL鱼群折射落点转发 — GL自有水波sim同源注入 (雨/雹/微风/鼠标/声浪
+    // 全事件统一经此函数, 转发透视衰减后的radiusPx/strength)
+    if (s_glForwardFn) s_glForwardFn(iu0, iv0, iu1, iv1, radiusPx, strength);
+
     if (!quiet && s_dropDiagLeft > 0) {
         s_dropDiagLeft--;
         logGpuPeak(0.5f * (iu0 + iu1) * dw, 0.5f * (iv0 + iv1) * dh, dw, dh,
@@ -808,91 +803,28 @@ void applyRender(float perturbance, float perspective, const ImageXform& xf,
                maskOn ? fxcurvemask::srv(renderSlot) : nullptr,
                &cb, sizeof(cb));
 
-    // #1699R2 GL鱼群折射快照: 与本帧渲染参数完全同源 (高度场CPU数据由回读管线发布)
-    g_refract.cx = xf.cx; g_refract.cy = xf.cy;
-    g_refract.dw = xf.dw; g_refract.dh = xf.dh;
-    g_refract.cosR = xf.cosR; g_refract.sinR = xf.sinR;
-    g_refract.perspective = cb.perspective;
-    g_refract.perturbance = perturbance;
-    g_refract.windDirX = cb.windDir[0]; g_refract.windDirY = cb.windDir[1];
-    g_refract.windAmp = cb.windAmp; g_refract.turbAmp = cb.turbAmp;
-    g_refract.windPhase = cb.windPhase; g_refract.turbPhase = cb.turbPhase;
-    g_refract.gustAmp = cb.gustAmp;
-    g_refract.scrW = g_dx11.width; g_refract.scrH = g_dx11.height;
-
-    // ── #1699R2 高度场CPU旁路 (双staging乒乓, 每帧交替, Map无stall) ──
-    // 帧N: Map(staging[prev]) — 该staging是帧N-1排队的CopyResource目标, GPU早已完成;
-    //      CopyResource(staging[cur], heightTex[s_read]) 排队本帧拷贝, 下帧才Map。
-    // 512KB/帧 GPU内拷贝+CPU memcpy, 相比interop注册(RG32F无legacy SHARED支持)最稳。
-    // ── R3d性能门控(#8090水波性能): Map是每帧D3D11 CPU↔GPU同步点, GL+DX混载时
-    // 强制CPU等GPU排空 → 破坏pipelining(实测叠加33ms级帧阻塞)。高度场快照唯一
-    // 消费者是GL鱼群折射 → 仅场景存在活跃鱼群emitter时执行; 关闭时同步清快照,
-    // GL侧 heightCpu=null 自动退化为无折射采样(视觉: 鱼群水波变形消失, 其余不变)。
-    if (!s_heightSnapshotEn) {
-        if (g_refract.heightCpu != nullptr || g_refract.active) {
-            g_refract.heightCpu = nullptr;
-            g_refract.res = 0;
-            // active 保留水波参数有效标志(GL折射参数仍可用, 但无高度场即不采样)
-        }
-        return;
-    }
-    if (!s_cpuStaging[0] && g_dx11.device && s_res > 0) {
-        for (int i = 0; i < 2; i++) {
-            D3D11_TEXTURE2D_DESC td = {};
-            td.Width = td.Height = (UINT)s_res;
-            td.MipLevels = 1; td.ArraySize = 1;
-            td.Format = DXGI_FORMAT_R32G32_FLOAT;
-            td.SampleDesc.Count = 1;
-            td.Usage = D3D11_USAGE_STAGING;
-            td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (SUCCEEDED(g_dx11.device->CreateTexture2D(&td, nullptr, &s_cpuStaging[i])))
-                s_cpuReady[i] = false;
-        }
-    }
-    // ── #1709 快照半频节流 (帧率50fps项): Map是CPU↔GPU全管线同步点, 逐帧执行
-    // 在重场景(4K+水波+鱼群)下强制排空pipelining → 实测50fps级帧阻塞。高度场
-    // 是慢变场(波周期秒级), 30Hz快照对鱼群折射视觉无损; 无鱼场景仍零开销(门控不变)
-    static int s_snapFrameCnt = 0;
-    ++s_snapFrameCnt;
-    if ((s_snapFrameCnt & 1) != 0) return;   // 奇数帧跳过: 沿用上次发布快照
-    if (s_cpuStaging[0] && s_cpuStaging[1]) {
-        int prev = s_cpuStageIdx;
-        int cur = 1 - prev;
-        if (s_cpuReady[prev]) {
-            D3D11_MAPPED_SUBRESOURCE mp = {};
-            if (SUCCEEDED(g_dx11.context->Map(s_cpuStaging[prev], 0, D3D11_MAP_READ, 0, &mp))) {
-                s_heightCpuBuf.resize((size_t)s_res * (size_t)s_res * 2u);
-                memcpy(s_heightCpuBuf.data(), mp.pData,
-                       sizeof(float) * 2u * (size_t)s_res * (size_t)s_res);
-                g_dx11.context->Unmap(s_cpuStaging[prev], 0);
-                g_cpuVersion++;
-                g_refract.heightCpu = s_heightCpuBuf.data();
-                g_refract.cpuVersion = g_cpuVersion;
-                g_refract.res = s_res;
-                g_refract.active = true;
-            }
-        }
-        g_dx11.context->CopyResource(s_cpuStaging[cur], s_heightTex[s_read]);
-        s_cpuReady[cur] = true;
-        s_cpuStageIdx = cur;
-    }
+    // ── #1699R6h9 GL折射参数缓存 (main_dx11粒子帧经getWindParams拉取→GL) ──
+    // 高度场不再回读: 鱼群折射直采GL自有水波sim (落点经转发钩子同源注入)
+    g_windGl.perspective = cb.perspective;
+    g_windGl.perturbance = perturbance;
+    g_windGl.windDirX = cb.windDir[0]; g_windGl.windDirY = cb.windDir[1];
+    g_windGl.windAmp = cb.windAmp;
+    g_windGl.turbAmp = cb.turbAmp;
+    g_windGl.windPhase = cb.windPhase; g_windGl.turbPhase = cb.turbPhase;
+    g_windGl.gustAmp = cb.gustAmp;
 }
 
 } // namespace
 
-// (注意: 本文件实现整体已在 namespace dx11ripples 内 — L43开, 文件尾L1306关)
-RippleRefract getRippleRefract() {
-    return g_refract; // maskTex/heightTex为借用指针, 调用方不Release (由各系统持有)
+// (注意: 本文件实现整体已在 namespace dx11ripples 内 — L43开, 文件尾L1240关)
+
+// #1699R6h9: GL折射落点转发钩子 (dropSegAtImageUV末尾调用)
+void setGlDropForward(GlDropForwardFn fn) {
+    s_glForwardFn = fn;
 }
 
-void setHeightSnapshotEnabled(bool en) {
-    s_heightSnapshotEn = en;
-    if (!en) {
-        // 关闭时同步失效快照 (GL侧 heightCpu=null → 鱼折射自动退化)
-        g_refract.heightCpu = nullptr;
-        g_refract.res = 0;
-        s_cpuReady[0] = s_cpuReady[1] = false;
-    }
+WindParamsGL getWindParams() {
+    return g_windGl;
 }
 
 int precompileShaders() {
