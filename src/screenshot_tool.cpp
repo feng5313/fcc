@@ -242,11 +242,9 @@ static ScreenshotCtx g_ctx;
 // 矩形线框: 4角anchor直接作为多边形顶点
 // 曲线线框: 用catmullRom采样为平滑闭合曲线
 static std::vector<ImVec2> sampleShotCurve(const ShotCurve& c, int segmentsPerArc = 24) {
-    if (c.isRect) {
-        // 矩形: anchors就是4个角点
-        return c.anchors;
-    }
-    return sampleClosedCurve(c.anchors, segmentsPerArc);
+    // #1708: 统一走 sampleClosedCurve — isRect 4角输入自动升级为每直角
+    // 4控制点的贝塞尔结构后 CR 采样(直边/直角精确, 禁折线)
+    return sampleClosedCurve(c.anchors, segmentsPerArc, c.isRect);
 }
 // overload for raw anchors (used by curve-only code paths)
 static std::vector<ImVec2> sampleShotCurve(const std::vector<ImVec2>& anchors, int segmentsPerArc = 24) {
@@ -2225,7 +2223,8 @@ static void handleScreenshotInput() {
         // Update anchor drag
         if (lmbDown && g_ctx.dragCurveIdx >= 0 && g_ctx.dragAnchorIdx >= 0) {
             auto& anchors = g_ctx.curves[g_ctx.dragCurveIdx].anchors;
-            if (g_ctx.curves[g_ctx.dragCurveIdx].isRect) {
+            // #1708: 仅旧式4角矩形走对角约束; 16点直角贝塞尔矩形逐点自由编辑
+            if (g_ctx.curves[g_ctx.dragCurveIdx].isRect && anchors.size() == 4) {
                 // For rect: maintain rectangle shape when dragging a corner
                 int di = g_ctx.dragAnchorIdx;
                 anchors[di] = mouse;

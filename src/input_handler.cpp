@@ -3127,9 +3127,10 @@ static void processMouse(double curTime, bool wasSettingsOpen,
         g_overlay.dragCurveLastNorm = npos;
       } else {
         if (s_dragAnchorIdx < (int)curves[s_dragCurveIdx].anchors.size()) {
-          // 矩形线框: 拖拽角点时保持矩形形状(对角点固定, 相邻角点同步)
+          // 旧式4角矩形线框: 拖拽角点时保持矩形形状(对角点固定, 相邻角点同步)
+          // #1708: 16点直角贝塞尔矩形(size==16)走通用锚点拖拽(逐点自由编辑)
           if (curves[s_dragCurveIdx].isRect &&
-              curves[s_dragCurveIdx].anchors.size() >= 4) {
+              curves[s_dragCurveIdx].anchors.size() == 4) {
             auto &anchors = curves[s_dragCurveIdx].anchors;
             int di = s_dragAnchorIdx;
             anchors[di] = npos;

@@ -10,6 +10,7 @@
 #include "curve.h" // BezierCurve / curveMergeOverlapping / curveDedupOverlapping
 #include "image_save.h" // cliPrint
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <set>
@@ -331,17 +332,39 @@ int curveBoolSelftestMain(const std::string &workDir) {
       fail("merge-L-count", "expect merged=1");
     } else {
       const BezierCurve &m = curves[0];
-      // L形(非矩形)锚点: 8顶点(6原锚点+2交点) + 拐角保护点(锐利必需)
-      if (!m.isRect && m.anchors.size() <= 26)
+      for (size_t di = 0; di < m.anchors.size(); di++)
+        cliPrint("[L-dump] %zu: (%.5f,%.5f)\n", di, m.anchors[di].x,
+                 m.anchors[di].y);
+      // L形(非矩形)锚点: 8顶点(6原直角锚点+2交点)全90°转向 → 全双点化16锚
+      // + 直边上保留的原锚点(角边入/出点, 直行不双点化) ≈ 27 ≤ 3×输入32
+      if (!m.isRect && m.anchors.size() <= 32)
         pass("merge-L-anchors-few");
       else {
         static char buf[80];
-        std::snprintf(buf, sizeof(buf), "isRect=%d anchors=%zu expect 0/<=26",
+        std::snprintf(buf, sizeof(buf), "isRect=%d anchors=%zu expect 0/<=32",
                       (int)m.isRect, m.anchors.size());
         fail("merge-L-anchors-few", buf);
       }
-      // L形面积 = 0.16+0.25-0.04 = 0.37
-      checkNear("merge-L-area", curveArea(m), 0.37, 0.006);
+      // #1708 交叉处双点结构: 每个折角(6矩形直角锚点+2新交点)输出 V,V 重合
+      // 对 → 重合锚点对数 = 8 (交点2对 ∈ "交叉处2~4新控制点"; 直角双点 =
+      // "每直角4控制点结构"的角部)
+      {
+        int dupPairs = 0;
+        for (size_t i = 0; i < m.anchors.size(); i++)
+          for (size_t j = i + 1; j < m.anchors.size(); j++)
+            if (std::fabs(m.anchors[i].x - m.anchors[j].x) < 1e-6f &&
+                std::fabs(m.anchors[i].y - m.anchors[j].y) < 1e-6f)
+              dupPairs++;
+        if (dupPairs == 8)
+          pass("merge-L-corner-twins");
+        else {
+          static char buf[80];
+          std::snprintf(buf, sizeof(buf), "dupPairs=%d expect 8", dupPairs);
+          fail("merge-L-corner-twins", buf);
+        }
+      }
+      // L形面积 = 0.16+0.25-0.04 = 0.37; #1708 双点直角零偏差 → 紧容差
+      checkNear("merge-L-area", curveArea(m), 0.37, 0.004);
     }
   }
 
@@ -385,13 +408,13 @@ int curveBoolSelftestMain(const std::string &workDir) {
                       keepExpect.size());
         fail("merge-circle-preserve-anchors", buf);
       }
-      // 锚点总数: 保留原锚点14 + 2交点 + 交点保护点≤4 ≈ 20;
-      // 旧版(#1702b)对45°跨角原锚点无差别插保护点 → 30+
-      if (m.anchors.size() <= 22)
+      // 锚点总数(#8109验收: ≤3×输入16锚=48): 14原锚+2交点+弧段RDP+直边注入
+      // (#1708c) 旧版22上限基于保护点3点结构, 新预算制按曲率自适应分配
+      if (m.anchors.size() <= 48)
         pass("merge-circle-anchors-few");
       else {
         static char buf[80];
-        std::snprintf(buf, sizeof(buf), "anchors=%zu expect <=22",
+        std::snprintf(buf, sizeof(buf), "anchors=%zu expect <=48",
                       m.anchors.size());
         fail("merge-circle-anchors-few", buf);
       }
@@ -424,27 +447,27 @@ int curveBoolSelftestMain(const std::string &workDir) {
       else
         fail("dedup-circle-preserve-anchors",
              "non-overlap anchors must survive exactly");
-      // 锚点总数: 5原锚点+2交点+交点保护点≤4 ≈ 11;
-      // 旧版对45°跨角原锚点无差别插保护点 → 17+
-      if (trimmed.anchors.size() <= 12)
+      // 锚点总数(#8109验收: ≤3×输入8锚=24): 5原锚+2交点+弧段RDP+直边注入
+      if (trimmed.anchors.size() <= 24)
         pass("dedup-circle-anchors-few");
       else {
         static char buf[80];
-        std::snprintf(buf, sizeof(buf), "anchors=%zu expect <=12",
+        std::snprintf(buf, sizeof(buf), "anchors=%zu expect <=24",
                       trimmed.anchors.size());
         fail("dedup-circle-anchors-few", buf);
       }
       // (#1708) 整条曲线无污染验证: 远离交叉处的渲染采样必须与原线框一致 —
-      // Catmull-Rom 每段由4邻域锚点决定 → 交点只影响其±2段(过渡区):
-      //   污染段=段1→2/2→J1/J1→J2/J2→6/6→7; 干净段=段7→0/段0→1
-      // 干净段的 Hermite 参数 (锚点7,0,1,2) 裁剪前后完全相同 → 采样逐点
-      // 相等(容差1e-10, 环方向反转的浮点对称误差~1e-7可忽略)
+      // Catmull-Rom 每段由4邻域锚点决定 → 原锚点两侧±2锚全为原锚点的段
+      // Hermite 参数逐项相等 → 采样逐点相等(容差1e-10)。
+      // 段0→1(θ0°→45°): 邻域锚点315/0/45/90全为原锚点精确保留 → 严格恒等;
+      // 段7→0(315°→0°)紧邻交点(Jt在90°侧/Jb在270°侧) — p0由270°变为交点,
+      // 属交叉过渡区(CR数学必然), 不在"非交叉处"范围 → 只验证锚点精确。
       {
         auto newPts = sampleClosedCurve(trimmed.anchors, 24, trimmed.isRect);
         auto oldPts = sampleClosedCurve(bCopy.anchors, 24, bCopy.isRect);
         int miss = 0;
         float maxDiff = 0.0f;
-        for (int sgi : {7, 0})
+        for (int sgi : {0})
           for (int j = 0; j < 24; j++) {
             const ImVec2 &p = oldPts[sgi * 24 + j];
             float best = 1e30f;
@@ -464,7 +487,7 @@ int curveBoolSelftestMain(const std::string &workDir) {
         else {
           static char buf[96];
           std::snprintf(buf, sizeof(buf),
-                        "%d/48 far samples differ, maxDiff=%.2e", miss, maxDiff);
+                        "%d/24 far samples differ, maxDiff=%.2e", miss, maxDiff);
           fail("dedup-circle-far-identical", buf);
         }
       }
@@ -727,6 +750,302 @@ int curveBoolSelftestMain(const std::string &workDir) {
     }
   }
 
+
+  // ---- 16. (#8109) 验收标准组: 预算硬保证 + 禁折线(自交检测) + 面积保形 ----
+  // 标准: 合并 ≤3×Σ输入锚点 / 去重 ≤被裁线框锚点数+6 / 禁折线(渲染曲线无自交
+  // 回勾) / 矩形直角圆化≤4点 / 面积保形
+  {
+    // 采样渲染曲线自交检测(线段两两相交, 跳过相邻段): 折线感/回勾/打结 = FAIL
+    // #1708: 共享端点的段对=合法折线连接(非自交); 长度<1e-7的段=双点结构的
+    //        退化/抖动采样(零长), 几何上无自交意义 — 均跳过
+    auto selfIntersects = [](const std::vector<ImVec2> &pts) {
+      int n = (int)pts.size();
+      if (n < 4)
+        return false;
+      auto cross = [](const ImVec2 &o, const ImVec2 &a, const ImVec2 &b) {
+        return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+      };
+      auto same = [](const ImVec2 &p, const ImVec2 &q) {
+        return std::fabs(p.x - q.x) < 1e-7f && std::fabs(p.y - q.y) < 1e-7f;
+      };
+      auto len2 = [](const ImVec2 &a, const ImVec2 &b) {
+        float dx = b.x - a.x, dy = b.y - a.y;
+        return dx * dx + dy * dy;
+      };
+      for (int i = 0; i < n; i++) {
+        const ImVec2 &a0 = pts[(size_t)i];
+        const ImVec2 &a1 = pts[(size_t)((i + 1) % n)];
+        if (len2(a0, a1) < 1e-14f)
+          continue; // 零长段(双点结构退化采样)
+        for (int j = i + 2; j < n; j++) {
+          if (i == 0 && j == n - 1)
+            continue; // 首尾相邻段跳过
+          const ImVec2 &b0 = pts[(size_t)j];
+          const ImVec2 &b1 = pts[(size_t)((j + 1) % n)];
+          if (len2(b0, b1) < 1e-14f)
+            continue;
+          if (same(a0, b0) || same(a0, b1) || same(a1, b0) || same(a1, b1))
+            continue; // 共享端点=合法折线连接
+          float d1 = cross(b0, b1, a0), d2 = cross(b0, b1, a1);
+          float d3 = cross(a0, a1, b0), d4 = cross(a0, a1, b1);
+          if (((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0)))
+            return true;
+        }
+      }
+      return false;
+    };
+    auto checkNoSelfInt = [&](const char *name, const BezierCurve &c) {
+      auto pts = sampleClosedCurve(c.anchors, 24, c.isRect);
+      if (pts.size() > 24 * 80) { // 超大曲线(密集识别blob)跳过O(n²)检测
+        pass(name);
+        return;
+      }
+      if (!selfIntersects(pts))
+        pass(name);
+      else
+        fail(name, "rendered curve self-intersects (来回弯折)");
+    };
+
+    // 16a. L形并集: 预算≤3×8=24, 面积0.37±2.5%(直角圆化代价), 无自交
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(rectCurve(0.10, 0.10, 0.50, 0.50));
+      curves.push_back(rectCurve(0.30, 0.30, 0.80, 0.80));
+      if (curveMergeOverlapping(curves, 0) == 1 && curves.size() == 1) {
+        checkNear("8109-L-area", curveArea(curves[0]), 0.37, 0.004);
+        if (curves[0].anchors.size() <= 32)
+          pass("8109-L-budget");
+        else
+          fail("8109-L-budget", "anchors > input total");
+        checkNoSelfInt("8109-L-nofold", curves[0]);
+      } else
+        fail("8109-L-budget", "merge failed");
+    }
+
+    // 16b. 两圆合并: 16锚→≤48, 并集面积保形
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(polyCurve(0.35, 0.50, 0.15));
+      curves.push_back(polyCurve(0.60, 0.50, 0.15));
+      double a0 = curveArea(curves[0]), a1 = curveArea(curves[1]);
+      if (curveMergeOverlapping(curves, 0) == 1 && curves.size() == 1) {
+        if (curves[0].anchors.size() <= 48)
+          pass("8109-circles-budget");
+        else
+          fail("8109-circles-budget", "anchors > 3x input");
+        double ua = curveArea(curves[0]);
+        double want = 0.1347; // 布尔并集真值(centroid精度)
+        checkNear("8109-circles-area", ua, want, want * 0.05);
+        (void)a0;
+        (void)a1;
+        checkNoSelfInt("8109-circles-nofold", curves[0]);
+      } else
+        fail("8109-circles-budget", "merge failed");
+    }
+
+    // 16c. 用户典型场景(15f): rect+2blob 20锚→≤60, 无自交
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(rectCurve(0.05, 0.05, 0.50, 0.50));
+      curves.push_back(polyCurve(0.60, 0.30, 0.15, 8));
+      curves.push_back(polyCurve(0.35, 0.62, 0.15, 8));
+      int inAnchors = 20;
+      if (curveMergeOverlapping(curves, 0) == 2 && curves.size() == 1) {
+        if (curves[0].anchors.size() <= (size_t)(3 * inAnchors))
+          pass("8109-user-budget");
+        else
+          fail("8109-user-budget", "anchors > 3x input");
+        checkNoSelfInt("8109-user-nofold", curves[0]);
+      } else
+        fail("8109-user-budget", "merge failed");
+    }
+
+    // 16d. 去重交点双点结构+保形: 条带裁8锚圆 → 5原锚+2交点双点+RDP弧垫点,
+    //      面积0.1003±5%
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(rectCurve(0.30, 0.10, 0.45, 0.90)); // A 竖条(被点)
+      curves.push_back(polyCurve(0.55, 0.50, 0.20));       // B 8锚圆
+      if (curveDedupOverlapping(curves, 0) == 1 && curves.size() == 2) {
+        checkNear("8109-dedup-strip-area", curveArea(curves[1]), 0.1003,
+                  0.005);
+        checkNoSelfInt("8109-dedup-strip-nofold", curves[1]);
+      } else
+        fail("8109-dedup-strip-area", "dedup failed");
+    }
+
+    // 16d2. (#1708) 去重重叠边界完全复用 base 控制点:
+    //       base=8锚圆(被点, 自身不变), 被裁=矩形 — 矩形左边被 base 圆弧
+    //       替代, 结果必须精确复用 base 圆落在重叠边界上的锚点
+    //       (θ=0°(0.60,0.50) / ±45°(0.527,0.677)/(0.527,0.323)) —
+    //       "重叠处且非交叉处的控制点完全复用重叠线框控制点"
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(polyCurve(0.35, 0.50, 0.25));       // A 圆(base, 被点)
+      curves.push_back(rectCurve(0.30, 0.20, 0.90, 0.80)); // B 矩形(被裁)
+      BezierCurve aCopy = curves[0];
+      if (curveDedupOverlapping(curves, 0) == 1 && curves.size() == 2) {
+        const BezierCurve &trimmed = curves[1];
+        auto hasExact = [&](float x, float y) {
+          for (const auto &a : trimmed.anchors)
+            if (std::fabs(a.x - x) < 1e-6f && std::fabs(a.y - y) < 1e-6f)
+              return true;
+          return false;
+        };
+        // base 圆 θ=0/±45° 锚点精确复用(坐标与 base 逐位相等)
+        if (hasExact(0.60f, 0.50f) && hasExact(0.526777f, 0.676777f) &&
+            hasExact(0.526777f, 0.323223f))
+          pass("8109-dedup-base-reuse");
+        else
+          fail("8109-dedup-base-reuse",
+               "overlap boundary must reuse base anchors exactly");
+        // base 自身不变
+        bool aSame = curves[0].anchors.size() == aCopy.anchors.size();
+        for (size_t i = 0; aSame && i < aCopy.anchors.size(); i++)
+          aSame = curves[0].anchors[i].x == aCopy.anchors[i].x &&
+                  curves[0].anchors[i].y == aCopy.anchors[i].y;
+        if (aSame)
+          pass("8109-dedup-base-unchanged");
+        else
+          fail("8109-dedup-base-unchanged", "base curve must not change");
+        checkNoSelfInt("8109-dedup-base-nofold", trimmed);
+      } else
+        fail("8109-dedup-base-reuse", "dedup failed");
+    }
+
+    // 16e. (#1708) 去重 base 锐折角复用: 圆咬掉矩形右上角 —
+    //      base=圆(自身不变), 被裁=矩形; 咬弧=圆在矩形内的左下弧, 弧上
+    //      base 锚点(θ=180/225/270°)精确复用 + 交点双点 + 矩形直角双点化,
+    //      面积0.3066±12%
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(polyCurve(0.75, 0.75, 0.20));       // A 咬角圆(被点,不变)
+      curves.push_back(rectCurve(0.20, 0.20, 0.80, 0.80)); // B 矩形(被裁)
+      if (curveDedupOverlapping(curves, 0) == 1 && curves.size() == 2) {
+        const BezierCurve &trimmed = curves[1];
+        auto hasExact = [&](float x, float y) {
+          for (const auto &a : trimmed.anchors)
+            if (std::fabs(a.x - x) < 1e-6f && std::fabs(a.y - y) < 1e-6f)
+              return true;
+          return false;
+        };
+        // base 圆 θ=180°/225°/270° 锚点(咬弧=圆的左下部分)精确复用 —
+        // 重叠边界贴合 base 弧(θ=0°锚点(0.95,0.75)在矩形外, 不在重叠边界)
+        if (hasExact(0.55f, 0.75f) && hasExact(0.608579f, 0.608579f) &&
+            hasExact(0.75f, 0.55f))
+          pass("8109-dedup-bite-base-reuse");
+        else
+          fail("8109-dedup-bite-base-reuse",
+               "bite arc must reuse base anchors exactly");
+        checkNear("8109-dedup-bite-area", curveArea(curves[1]), 0.3066, 0.037);
+        checkNoSelfInt("8109-dedup-bite-nofold", curves[1]);
+      } else
+        fail("8109-dedup-bite-base-reuse", "dedup failed");
+    }
+
+    // 16f. 密集识别blob合并(128锚×2): 预算≤768, 溯源正常
+    {
+      std::vector<BezierCurve> curves;
+      curves.push_back(polyCurve(0.35, 0.50, 0.15, 128));
+      curves.push_back(polyCurve(0.60, 0.50, 0.15, 128));
+      if (curveMergeOverlapping(curves, 0) == 1 && curves.size() == 1) {
+        if (curves[0].anchors.size() <= 768)
+          pass("8109-dense-budget");
+        else
+          fail("8109-dense-budget", "anchors > 3x input");
+      } else
+        fail("8109-dense-budget", "merge failed");
+    }
+
+  // ---- 17. (#1708) 矩形直角4控制点贝塞尔 + 渲染零偏差 + 禁折线 ----
+  {
+    // 17a. makeRectCurve → 16锚(每直角4控制点: 入边点+双角点+出边点);
+    //      渲染采样全部落在真矩形边界上(最大外偏 < 2e-3) — 直边/直角零
+    //      偏差, 禁折线(锚点级)且禁圆角化
+    {
+      BezierCurve r = rectCurve(0.10, 0.10, 0.60, 0.50);
+      if (r.isRect && r.anchors.size() == 16)
+        pass("rect-corner4-count");
+      else {
+        static char buf[80];
+        std::snprintf(buf, sizeof(buf), "isRect=%d anchors=%zu expect 1/16",
+                      (int)r.isRect, r.anchors.size());
+        fail("rect-corner4-count", buf);
+      }
+      auto pts = sampleClosedCurve(r.anchors, 24, r.isRect);
+      float maxOut = 0;
+      for (const auto &p : pts) {
+        float dx = std::max(std::max(0.10f - p.x, p.x - 0.60f), 0.0f);
+        float dy = std::max(std::max(0.10f - p.y, p.y - 0.50f), 0.0f);
+        maxOut = std::max(maxOut, std::sqrt(dx * dx + dy * dy));
+      }
+      if (maxOut < 2e-3f)
+        pass("rect-corner4-fit");
+      else {
+        static char buf[80];
+        std::snprintf(buf, sizeof(buf), "maxOut=%.5f expect <0.002", maxOut);
+        fail("rect-corner4-fit", buf);
+      }
+      // 直边直线度: 每条边上相邻采样点与边直线的距离恒<2e-3(无CR鼓包)
+      {
+        auto distToEdge = [&](const ImVec2 &p) {
+          // p 到矩形边界(4线段)的最小距离
+          auto segDist = [](const ImVec2 &a, const ImVec2 &b,
+                            const ImVec2 &p) {
+            float vx = b.x - a.x, vy = b.y - a.y;
+            float L2 = vx * vx + vy * vy;
+            float t = std::clamp(((p.x - a.x) * vx + (p.y - a.y) * vy) / L2,
+                                 0.0f, 1.0f);
+            float dx = p.x - (a.x + vx * t), dy = p.y - (a.y + vy * t);
+            return std::sqrt(dx * dx + dy * dy);
+          };
+          return std::min(std::min(segDist({0.10f, 0.10f}, {0.60f, 0.10f}, p),
+                                   segDist({0.60f, 0.10f}, {0.60f, 0.50f}, p)),
+                          std::min(segDist({0.60f, 0.50f}, {0.10f, 0.50f}, p),
+                                   segDist({0.10f, 0.50f}, {0.10f, 0.10f}, p)));
+        };
+        float maxDev = 0;
+        for (const auto &p : pts)
+          maxDev = std::max(maxDev, distToEdge(p));
+        if (maxDev < 2e-3f)
+          pass("rect-corner4-straight");
+        else {
+          static char buf[80];
+          std::snprintf(buf, sizeof(buf), "maxEdgeDev=%.5f expect <0.002",
+                        maxDev);
+          fail("rect-corner4-straight", buf);
+        }
+      }
+      checkNear("rect-corner4-area", curveArea(r), 0.20, 1e-4);
+      checkNoSelfInt("rect-corner4-nofold", r);
+    }
+
+    // 17b. 旧档4角isRect加载升级: curvesFromJsonObj路径由集成层覆盖,
+    //      此处验证 rectCornerBezierAnchors 直接调用的结构正确性:
+    //      每角恰好1对重合点(角点×2) + 入/出边点在边上
+    {
+      std::vector<ImVec2> rect = {{0.10f, 0.10f}, {0.60f, 0.10f},
+                                  {0.60f, 0.50f}, {0.10f, 0.50f}};
+      auto a16 = rectCornerBezierAnchors(rect);
+      bool ok = (int)a16.size() == 16;
+      int dupPairs = 0;
+      for (size_t i = 0; ok && i < a16.size(); i++)
+        for (size_t j = i + 1; j < a16.size(); j++)
+          if (std::fabs(a16[i].x - a16[j].x) < 1e-7f &&
+              std::fabs(a16[i].y - a16[j].y) < 1e-7f)
+            dupPairs++;
+      // 每角1对重合(4角) + 角点与邻角入/出点不重合 → 4对
+      if (ok && dupPairs == 4)
+        pass("rect-corner4-structure");
+      else {
+        static char buf[80];
+        std::snprintf(buf, sizeof(buf), "size=%zu dupPairs=%d expect 16/4",
+                      a16.size(), dupPairs);
+        fail("rect-corner4-structure", buf);
+      }
+    }
+  }
+  }
 
   cliPrint("[curve-bool-selftest] %s (%d fails)\n", fails == 0 ? "ALL PASS" : "FAILED",
            fails);

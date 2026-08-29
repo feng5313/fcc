@@ -63,12 +63,57 @@ inline BezierCurve makeBezierCurve(std::vector<ImVec2> anchors) {
   return c;
 }
 
+/// 矩形直角 → 贝塞尔4控制点结构 (#1708): 每个直角 C 用
+/// [入边点A, C, C, 出边点B] 共4个控制点精确模拟 — A/B 在直边上、双角点重合,
+/// centripetal CR 下: A→C 与 C→B 段切线精确沿边方向 → 两条直边+直角零偏差
+/// (曲线精确经过角点, 非折线非圆角)。输入为4个角点(顺/逆时针均可)。
+inline std::vector<ImVec2>
+rectCornerBezierAnchors(const std::vector<ImVec2> &rectAnchors) {
+  std::vector<ImVec2> out;
+  int n = (int)rectAnchors.size();
+  if (n < 3) {
+    out = rectAnchors;
+    return out;
+  }
+  out.reserve((size_t)n * 4);
+  for (int i = 0; i < n; i++) {
+    const ImVec2 &prev = rectAnchors[(i - 1 + n) % n]; // 入边另一端
+    const ImVec2 &c = rectAnchors[i];                  // 本角
+    const ImVec2 &next = rectAnchors[(i + 1) % n];     // 出边另一端
+    auto edgeLen = [](const ImVec2 &a, const ImVec2 &b) {
+      float dx = b.x - a.x, dy = b.y - a.y;
+      return std::sqrt(dx * dx + dy * dy);
+    };
+    // 入/出点距角 = 0.25×较短邻边 → 永不越过邻角(短边中点内), 不交叉
+    float dIn = 0.25f * std::min(edgeLen(prev, c), edgeLen(c, next));
+    float dOut = dIn;
+    ImVec2 din{(c.x - prev.x) / std::max(edgeLen(prev, c), 1e-12f),
+               (c.y - prev.y) / std::max(edgeLen(prev, c), 1e-12f)};
+    ImVec2 dout{(next.x - c.x) / std::max(edgeLen(c, next), 1e-12f),
+                (next.y - c.y) / std::max(edgeLen(c, next), 1e-12f)};
+    out.push_back({c.x - din.x * dIn, c.y - din.y * dIn}); // A: 入边点
+    out.push_back(c);                                      // 角点 ×2
+    out.push_back(c);
+    out.push_back({c.x + dout.x * dOut, c.y + dout.y * dOut}); // B: 出边点
+  }
+  return out;
+}
+
 /// 新建矩形线框: 4角锚点(归一化坐标), isRect=true
-/// 矩形线框渲染/采样时4角直接作为多边形顶点(直线边), 不过Catmull-Rom平滑
+/// #1708: 矩形每个直角转换为贝塞尔曲线 — 每直角4控制点精确模拟
+/// (rectCornerBezierAnchors), 渲染走 Catmull-Rom(禁折线), 直边/直角零偏差
 inline BezierCurve makeRectCurve(std::vector<ImVec2> rectAnchors) {
-  BezierCurve c = makeBezierCurve(std::move(rectAnchors));
+  BezierCurve c = makeBezierCurve(rectCornerBezierAnchors(rectAnchors));
   c.isRect = true;
   return c;
+}
+
+/// 旧式4角isRect曲线(磁盘旧档/内存残留) → 16点直角贝塞尔结构 (#1708)
+/// 非4锚点原样返回
+inline std::vector<ImVec2> upgradeRectCurveAnchors(const BezierCurve &c) {
+  if (c.isRect && c.anchors.size() == 4)
+    return rectCornerBezierAnchors(c.anchors);
+  return c.anchors;
 }
 
 /// 「布料」属性线框参与柔体/布料物理
