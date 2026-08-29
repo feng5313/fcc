@@ -1045,6 +1045,98 @@ int curveBoolSelftestMain(const std::string &workDir) {
       }
     }
   }
+
+  // ---- 18. (#1708复审) 交点双点化分档 —
+  //      18a. 月牙尖锐折: 近重叠两圆去重, 交点=行进方向掉头166°的月牙尖
+  //           (真折角) → V,V双点化精确拟合(2对重合=2尖×1对), 非重叠区
+  //           原锚点精确保留
+  {
+    std::vector<BezierCurve> curves;
+    curves.push_back(polyCurve(0.50, 0.50, 0.25)); // A 大圆(base, 被点)
+    curves.push_back(polyCurve(0.56, 0.50, 0.25)); // B 圆心右偏0.06(被裁)
+    // 交点转向角 = 180° - 2×asin(d/2r) ≈ 180° - 13.8° = 166.2°(月牙尖掉头)
+    if (curveDedupOverlapping(curves, 0) == 1 && curves.size() == 2) {
+      const BezierCurve &trimmed = curves[1];
+      // 月牙尖真折角 → 恰好2对重合(双点化), 无其他冗余重合
+      int dupPairs = 0;
+      for (size_t i = 0; i < trimmed.anchors.size(); i++)
+        for (size_t j = i + 1; j < trimmed.anchors.size(); j++)
+          if (std::fabs(trimmed.anchors[i].x - trimmed.anchors[j].x) < 1e-6f &&
+              std::fabs(trimmed.anchors[i].y - trimmed.anchors[j].y) < 1e-6f)
+            dupPairs++;
+      if (dupPairs == 2)
+        pass("crescent-tip-twins");
+      else {
+        static char buf[80];
+        std::snprintf(buf, sizeof(buf), "dupPairs=%d expect 2", dupPairs);
+        fail("crescent-tip-twins", buf);
+      }
+      // 非重叠区原锚点精确保留(和原曲线匹配)
+      auto hasExact = [&](float x, float y) {
+        for (const auto &a : trimmed.anchors)
+          if (std::fabs(a.x - x) < 1e-6f && std::fabs(a.y - y) < 1e-6f)
+            return true;
+        return false;
+      };
+      if (hasExact(0.810f, 0.500f)) // B 右缘 θ=0 锚点(0.56+0.25)
+        pass("crescent-tip-preserve");
+      else
+        fail("crescent-tip-preserve",
+             "non-overlap anchor (0.81,0.5) must survive exactly");
+      checkNoSelfInt("crescent-tip-nofold", trimmed);
+    } else
+      fail("crescent-tip-twins", "dedup failed");
+  }
+
+  // ---- 18b. (#1708复审) 缓交点单点平滑: 水平细长条 × 斜15°细长条去重 —
+  //       4个交点中2个为165°掉头(锐折→双点化)、2个为15°缓过渡(→单点保坐
+  //       标, CR方向连续, 无"位置重复控制点+视觉折痕")
+  {
+    std::vector<BezierCurve> curves;
+    // A 水平细长条(16点矩形, base 被点)
+    curves.push_back(rectCurve(0.10, 0.45, 0.90, 0.55));
+    // B 斜15°细长条(4锚四边形, 被裁): 中心(0.5,0.5) 半长0.4 半宽0.05
+    {
+      float cx = 0.5f, cy = 0.5f;
+      float lx = 0.966f * 0.4f, ly = 0.259f * 0.4f;   // 长轴半向量
+      float sx = -0.259f * 0.05f, sy = 0.966f * 0.05f; // 短轴半向量
+      curves.push_back(makeBezierCurve({{cx + lx + sx, cy + ly + sy},
+                                        {cx + lx - sx, cy + ly - sy},
+                                        {cx - lx - sx, cy - ly - sy},
+                                        {cx - lx + sx, cy - ly + sy}}));
+      curves.back().objectKind = ObjectKind::Cloth;
+    }
+    if (curveDedupOverlapping(curves, 0) >= 1) {
+      // 找被裁的斜条(继承非isRect且锚点含交点结构)
+      const BezierCurve *trimmed = nullptr;
+      for (const auto &c : curves)
+        if (!c.isRect && &c != &curves[0]) {
+          trimmed = &c;
+          break;
+        }
+      if (trimmed) {
+        int dupPairs = 0;
+        for (size_t i = 0; i < trimmed->anchors.size(); i++)
+          for (size_t j = i + 1; j < trimmed->anchors.size(); j++)
+            if (std::fabs(trimmed->anchors[i].x - trimmed->anchors[j].x) <
+                    1e-6f &&
+                std::fabs(trimmed->anchors[i].y - trimmed->anchors[j].y) <
+                    1e-6f)
+              dupPairs++;
+        // 2个165°掉头交点双点化=2对; 2个15°缓交点单点(不计入)
+        if (dupPairs == 2)
+          pass("gentle-junction-no-twins");
+        else {
+          static char buf[80];
+          std::snprintf(buf, sizeof(buf), "dupPairs=%d expect 2", dupPairs);
+          fail("gentle-junction-no-twins", buf);
+        }
+        checkNoSelfInt("gentle-junction-nofold", *trimmed);
+      } else
+        fail("gentle-junction-no-twins", "trimmed strip not found");
+    } else
+      fail("gentle-junction-no-twins", "dedup failed");
+  }
   }
 
   cliPrint("[curve-bool-selftest] %s (%d fails)\n", fails == 0 ? "ALL PASS" : "FAILED",

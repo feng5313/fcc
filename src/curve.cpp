@@ -3519,10 +3519,10 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
       nr = (int)ring.size();
     }
   }
-  // 5. 双点化输出(cat1一律 / cat3 原转向>5° / cat4 原转向>60°):
-  //    判据用"原曲线转向"而非bool轮廓邻居方向 — 直边上保留的原锚点其轮廓
-  //    邻居(中间采样点已删)是远处点, 弦向斜穿会误判转折导致双点化弯折;
-  //    原转向描述锚点在原线框中的真实几何属性(直边点turn≈1不双点化,
+  // 5. 双点化输出(cat1真折角双点/缓交点单点 / cat3 原转向>5° / cat4 原转向
+  //    >60°): 判据用"原曲线转向"而非bool轮廓邻居方向 — 直边上保留的原锚点
+  //    其轮廓邻居(中间采样点已删)是远处点, 弦向斜穿会误判转折导致双点化弯
+  //    折; 原转向描述锚点在原线框中的真实几何属性(直边点turn≈1不双点化,
   //    直角/锐角点双点化=折角结构), 与邻居稀疏无关
   auto turnCos = [&](int a, int i, int b) {
     const ImVec2 &P = coord[(size_t)a];
@@ -3536,31 +3536,86 @@ std::vector<ImVec2> tracedAnchorLoop(const ClipPath &path,
       return 1.0f; // 零长边=无转向
     return (inx * outx + iny * outy) / (li * lo);
   };
-  std::vector<ImVec2> out;
+  // 6. 双点化输出 + 近距稀释:
+  //    cat1 交点: 轮廓转向>18°(真折角) → V,V双点精确拟合折角; 缓过渡(≤18°,
+  //    近平行边/相切式圆交) → 单点保坐标(CR过点+方向连续平滑) — 一律双点
+  //    会在缓交点制造方向硬突变("位置重复的控制点+视觉折痕, 与原曲线不匹
+  //    配" — #1708风主复审反馈)
+  //    cat0/3/4 锚点: 原转向(矩形直角/base锐角) ∪ 轮廓锐折(>60°, 该锚点
+  //    恰为交叉折角顶点如整坐标直角交点) → 双点化; tcLoop阈值0.5而非0.95 —
+  //    弧上锚点的环邻居是隔段弦(弦-切向差随锚点稀疏度增大, 8锚圆22.5°),
+  //    0.95会把全部弧锚点误双点化(折线感+面积缩水+恒等破坏)
+  //    稀释: RDP垫点(cat2)与邻居贴对<kMinSpacing时删垫点 — 消除"位置重复
+  //    的控制点"; 固定点与V,V设计性重合(折角结构本体)保留
+  struct OutPt {
+    ImVec2 p;
+    char cat;
+  };
+  constexpr float kJunctionTwinCos = 0.95f;  // ≈18°: 纯交点cat1双点化阈值
+  constexpr float kAnchorTwinCos = 0.5f;     // ≈60°: 锚点型tcLoop锐折阈值
+  constexpr float kMinSpacing = 0.006f;      // 贴对稀释阈值(~6px@1000px图)
+  std::vector<OutPt> out;
   out.reserve((size_t)nr * 2);
   for (int ri = 0; ri < nr; ri++) {
     int i = ring[(size_t)ri];
     char c = cat[(size_t)i];
+    float tcLoop = turnCos(ring[(size_t)(ri - 1 + nr) % nr], i,
+                           ring[(size_t)(ri + 1) % nr]);
     bool twin = false;
     if (c == 1) {
-      twin = true; // 交叉处: 一律双点(贝塞尔精确拟合折角, 2新控制点)
+      twin = tcLoop < kJunctionTwinCos; // 真折角双点; 缓过渡单点平滑
+    } else if (c == 0) {
+      // 原锚点恰为交叉折角顶点(自身平滑tcOrig≥5°阈值, 但轮廓锐折>60°) →
+      // 补双点(交叉处允许); 自身就是折角的原锚点(用户曲线原貌)不双点化 —
+      // 非交叉处控制点禁止改变(#1708)
+      float tcOrig0 = origTurn[(size_t)i];
+      twin = (tcOrig0 < 1.5f) ? (tcOrig0 >= 0.9962f && tcLoop < kAnchorTwinCos)
+                              : (tcLoop < kAnchorTwinCos);
     } else if (c == 3 || c == 4) {
       // 双点化判据(取或): ①原曲线转向转折(矩形直角/base锐角) → 恢复折角
-      // 结构; ②轮廓邻居方向转折 → 该原锚点恰好是交叉折角顶点(原直边锚点
-      // 落在交点上, 整坐标场景), 必须补成V,V精确拟合折角(#1708交叉处)
+      // 结构; ②轮廓锐折 → 该原锚点恰好是交叉折角顶点(原直边锚点落在交点
+      // 上, 整坐标场景), 必须补成V,V精确拟合折角(#1708交叉处)
       float tcOrig = origTurn[(size_t)i];
-      float tcLoop = turnCos(ring[(size_t)(ri - 1 + nr) % nr], i,
-                             ring[(size_t)(ri + 1) % nr]);
       if (tcOrig > 1.5f)
         tcOrig = tcLoop; // 溯源miss兜底
-      twin = (c == 3) ? (tcOrig < 0.9962f || tcLoop < 0.9962f)
-                      : (tcOrig < 0.5f || tcLoop < 0.5f);
+      twin = (c == 3) ? (tcOrig < 0.9962f || tcLoop < kAnchorTwinCos)
+                      : (tcOrig < 0.5f || tcLoop < kAnchorTwinCos);
     }
-    out.push_back(coord[(size_t)i]);
+    out.push_back({coord[(size_t)i], c});
     if (twin)
-      out.push_back(coord[(size_t)i]); // 折角双点: 入/出切线各沿边方向
+      out.push_back({coord[(size_t)i], c}); // 折角双点: 入/出切线各沿边方向
   }
-  return out;
+  // 近距稀释: 垫点(cat2)与邻居贴对<kMinSpacing → 删垫点 — 消除"位置重复的
+  // 控制点"(视觉折痕/折线感, #8119风主反馈); 固定点与V,V设计性重合(折角
+  // 结构本体)保留 — 双固定点贴对是折角精确拟合的设计结构, 不是冗余
+  for (int pass = 0; pass < 8 && out.size() > 3; pass++) {
+    bool changed = false;
+    for (size_t i = 0; i < out.size(); i++) {
+      size_t j = (i + 1) % out.size();
+      float dx = out[i].p.x - out[j].p.x, dy = out[i].p.y - out[j].p.y;
+      if (dx * dx + dy * dy >= kMinSpacing * kMinSpacing)
+        continue;
+      int del = -1;
+      if (out[i].cat == 2 && out[j].cat != 2)
+        del = (int)i;
+      else if (out[j].cat == 2 && out[i].cat != 2)
+        del = (int)j;
+      else if (out[i].cat == 2 && out[j].cat == 2)
+        del = (int)j;
+      if (del < 0)
+        continue; // 双固定点贴对(如V,V折角结构本体)保留
+      out.erase(out.begin() + del);
+      changed = true;
+      break;
+    }
+    if (!changed)
+      break;
+  }
+  std::vector<ImVec2> result;
+  result.reserve(out.size());
+  for (const auto &o : out)
+    result.push_back(o.p);
+  return result;
 }
 
 // 单条布尔结果轮廓 → BezierCurve(trace锚点保序重建): 轴对齐矩形特判
