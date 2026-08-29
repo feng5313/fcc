@@ -1429,6 +1429,9 @@ void renderFrame() {
         static const char* fxLabels[5] = {_("特效:无"), _("特效:低"), _("特效:中"),
                                           _("特效:高"), _("特效:自动")};
         int fxMode = aq::mode();
+        // #1718: 无GPU(快速渲染模式)下特效已被更底层旁路 — 信息栏按实际状态
+        // 显示"特效:无"(灰色), 而非用户配置档(默认自动, 实际全禁, 显示误导)
+        if (aq::fastRenderBypass()) fxMode = (int)aq::Mode::None;
         float fxW = ImGui::CalcTextSize(fxLabels[fxMode]).x;
         constexpr float kFxGap = 20.0f; // 左右间隔(像素)
         // 编辑模式: info 和 FPS 之间额外留 3 个空格宽度（图层数量到FPS的间隔）
@@ -1500,7 +1503,11 @@ void renderFrame() {
                     ImVec2(fx1, fy1), ImVec2(fx2, fy2),
                     IM_COL32(255, 255, 255, (int)(40 * alpha)), 3.0f);
                 // hover tooltip: 自动模式显示实际档位(#7830: 完整键, 无拼接无裸键冲突)
-                if ((aq::Mode)fxMode == aq::Mode::Auto) {
+                if (aq::fastRenderBypass()) {
+                    // #1718: 无GPU下特效全禁(快速渲染模式旁路) — 提示不可用,
+                    // 不显示自动档位tooltip(避免误导"当前:高")
+                    ImGui::SetTooltip("%s", _("无GPU: 特效不可用"));
+                } else if ((aq::Mode)fxMode == aq::Mode::Auto) {
                     int lv = aq::currentLevel();
                     const char* tip = (lv == 0) ? _("当前:高")
                                      : (lv <= 4) ? _("当前:中")

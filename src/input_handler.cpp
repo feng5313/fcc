@@ -2561,17 +2561,24 @@ static void processMouse(double curTime, bool wasSettingsOpen,
           v.needsUpdate = true;
         }
         if (s_pressedOnFx && onFx) {
-          // #7822: 特效级别循环 无→低→中→高→自动→无 (立即生效+持久化)
-          int newFx = (aq::mode() + 1) % 5;
-          aq::setMode(newFx);
-          g_config.fxQuality = newFx;
-          settingsSave();
-          static const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
-                                            _("特效:中"), _("特效:高"),
-                                            _("特效:自动")};
-          v.showToast(fxLabels[newFx]);
-          v.showInfoBar();
-          v.needsUpdate = true;
+          // #1718: 无GPU(快速渲染模式)下特效被更底层旁路, 级别切换无实际
+          // 效果且与信息栏"特效:无"显示矛盾 — 提示后不切换(不污染配置)
+          if (aq::fastRenderBypass()) {
+            v.showToast(_("无GPU: 特效不可用"));
+            v.showInfoBar();
+          } else {
+            // #7822: 特效级别循环 无→低→中→高→自动→无 (立即生效+持久化)
+            int newFx = (aq::mode() + 1) % 5;
+            aq::setMode(newFx);
+            g_config.fxQuality = newFx;
+            settingsSave();
+            static const char* fxLabels[5] = {_("特效:无"), _("特效:低"),
+                                              _("特效:中"), _("特效:高"),
+                                              _("特效:自动")};
+            v.showToast(fxLabels[newFx]);
+            v.showInfoBar();
+            v.needsUpdate = true;
+          }
         }
         s_lmbPressedOnText = false;
         s_pressedOnWheel = false;

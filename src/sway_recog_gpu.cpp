@@ -53,10 +53,12 @@ static constexpr float kGHiF = 7.0f, kGLoF = 6.0f;     // 森林 绿优势阈
                                                     //   ∧纹理门拒; GLO=6<GHI
                                                     //   保持门控链自洽)
 static constexpr float kGHiG = 16.0f, kGLoG = 10.0f;   // 草地 绿优势阈
-static constexpr float kChainMinRows = 4.0f;       // 链最短行数 (#1694 r8:
-                                                   //   旧12丢弃断链短叶段,
-                                                   //   "每片草都有数据"; 4行
-                                                   //   仍滤单行噪段)
+static constexpr float kChainMinRows = 12.0f;      // 链最短行数 (#1694 r15:
+                                                   //   真实草叶高 30-80 行,
+                                                   //   旧4放过 1-4 行碎渣 —
+                                                   //   2092 条"叶"实为碎渣堆
+                                                   //   积, 单条仅 1-5px; 12=
+                                                   //   叶高下限)
 static constexpr float kChainStep = 3.0f;
 static constexpr float kContourMaxSide = 500.0f;  // 树冠轮廓单侧最多角点
 static constexpr float kTrunkStep = 4.0f;         // 树干线行采样步长
