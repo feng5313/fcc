@@ -34,6 +34,14 @@ int contourFitSelftestMain(const std::string& workDir);
 // 返回失败数 (0=全通过)
 int curveBoolSelftestMain(const std::string& workDir);
 
+// 水面mask排除其他线框自测 (#1717/#8125): 正片并集/挖除/反相挖孔/签名失效
+// 纯CPU (复用 collectSlotPolys/rasterizePolys, 跳过DX11纹理); 实现位于
+// fx_curve_mask.cpp (FCC_USE_DX11 保护) — 仅 DX11 构建可调用
+// 返回失败数 (0=全通过)
+namespace fxcurvemask {
+int fxMaskSelftestMain(const std::string& workDir);
+}
+
 // #1694 v10 树林/草地 GPU Compute Shader 识别自测: headless D3D11 跑
 // cs_recog_a/b 全管线, 物理数据曲线数值校验 + trees-grasses.png 叠加导出
 // 返回失败数 (0=全通过)

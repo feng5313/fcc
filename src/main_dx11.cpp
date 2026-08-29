@@ -1939,6 +1939,9 @@ int main(int argc, char **argv) {
   ap.add_argument("--curve-bool-selftest")
       .flag()
       .help("线框合并/去重布尔运算自测（并集/差集/类型过滤/覆盖删除/分裂，#1702）");
+  ap.add_argument("--fx-mask-selftest")
+      .flag()
+      .help("水面mask排除其他线框自测（正片并集/挖除/反相挖孔/签名失效，#1717）");
   ap.add_argument("--sway-recog-selftest")
       .flag()
       .help("树林/草地GPU Compute Shader识别自测（物理数据曲线数值校验+trees-grasses.png，#1694）");
@@ -2075,6 +2078,12 @@ int main(int argc, char **argv) {
   // ---- 线框合并/去重布尔运算自测 (#1702): 并集/差集精确性验证 ----
   if (ap.is_used("--curve-bool-selftest")) {
     int fails = curveBoolSelftestMain(pathToUtf8(fs::current_path()));
+    fccForceExitNow(fails == 0 ? 0 : 1);
+  }
+
+  // ---- 水面mask排除其他线框自测 (#1717/#8125): 挖除/反相挖孔/签名失效 ----
+  if (ap.is_used("--fx-mask-selftest")) {
+    int fails = fxcurvemask::fxMaskSelftestMain(pathToUtf8(fs::current_path()));
     fccForceExitNow(fails == 0 ? 0 : 1);
   }
 
