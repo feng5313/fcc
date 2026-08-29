@@ -403,6 +403,9 @@ void main(){
     if(pt==8u){
         // #1699 雪雹陨: 分家族尺寸在case8内完成 — 上限160对齐UI大小滑条, 尊重sizeOverride
         psize = clamp(psize, 5.0, 160.0);
+        // #1699R6h(风主): 寿命分化 — 雪flake=面板寿命(默认10s, 漫天飘舞);
+        // 冰雹/陨石(hv4-9)坠落很快出画, 钳2.8s防堆积(与旧家族默认一致)
+        if(variant >= 4u) life = min(life, 2.8);
     }
     if(isVolType){
         vel.z = clamp(vel.z + (rnd()-0.5)*sp*0.04, -18.0, 18.0);

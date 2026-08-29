@@ -153,8 +153,9 @@ TypeParams getDefaultParams(ParticleType type) {
             p.windFactor = 0.8f;
             p.sizeBase = 10.0f;   // 缩小80% (原48)
             p.sizeVariance = 3.0f;
-            p.lifeBase = 2.8f;
-            p.lifeVariance = 0.8f;
+            // #1699R6h(风主): 雪花默认寿命10s (cs_emit对hv4-9冰雹/陨石钳2.8s防堆积)
+            p.lifeBase = 10.0f;
+            p.lifeVariance = 2.0f;
             p.speedBase = 1600.0f; // 用户指定默认基准
             p.speedVariance = 250.0f;
             p.bounceFactor = 0.55f;

@@ -325,12 +325,22 @@ void main(){
         // windEnv[0]/[1]→面板风恒0(已修); 此处再上调湍流响应系数让滑条拖动可见:
         // 陨石0.38→0.60 / 冰雹0.18→0.45 (实心坠物湍流响应居中)
         turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.60 : 0.45) : 0.06;
-        // #1699R5e 四变体坠速分化: 7熔岩核大而沉缓 / 8暗星尘小而疾速
-        if(type==8u && hvPhys>=6u)
-            fallTargetPx *= (hvPhys==7u) ? 0.72 : (hvPhys==8u) ? 1.30 : 1.0;
+        // #1699R6h(风主#8139): 冰雹下落速度×0.5 / 陨石下落速度×1.5 —
+        // 7熔岩核沉缓×0.72 / 8暗星尘疾速×1.30 分化保留(乘在1.5之上)
+        if(type==8u){
+            if(hvPhys <= 5u){
+                fallTargetPx *= 0.5;
+            } else {
+                fallTargetPx *= 1.5;
+                if(hvPhys==7u)      fallTargetPx *= 0.72;
+                else if(hvPhys==8u) fallTargetPx *= 1.30;
+            }
+        }
     } else if(type==8u){
-        fallTargetPx = clamp(turbFactor, 80.0, 3000.0) * 0.035 * vfxEFall; // flake: 雪速=滑条×0.035×vfxE
-        turbFactor = 1.1;                                                  // 雪花湍流敏感(轻灵摇摆; R6f 0.55→1.1)
+        // #1699R6h: flake坠速×4 (56→224px/s基准) — 该值现在只锚定湍流飘移/摆幅
+        // (driftMag/swA); 坠速本身由下方坠速块按质量物理计算(质量关联)
+        fallTargetPx = clamp(turbFactor, 80.0, 3000.0) * 0.14 * vfxEFall;
+        turbFactor = 1.1;                                                  // 雪花湍流敏感(轻灵摇摆)
     }
     gravity *= (0.8 + seedA * 0.4);
     // #1699R5e: hv6-9火流星风感度保底 — 高空等离子体受风横推可见(风向滑条生效)
@@ -643,9 +653,12 @@ void main(){
             float swPh = seed*6.2831853;
             float swX = sin(time*swF + swPh) * swA;
             float swZ = sin(time*swF*0.71 + swPh*1.3) * swA * 0.35;
-            float termV = -fallTargetPx * (0.9 + 0.2*fract(seed*0.023));
-            // #1699R6g: 风漂稳态速度缩水3.5→1.5(参照树叶横扫量级) —
-            // wind30×保底1.2→drift≈2400px/s(clamp 2000)=满屏横扫
+            // #1699R6h(风主#8139): 坠速×4+质量关联 — 终端坠速=sqrt(g×m/drag)×7.2:
+            //   mass0.1→sqrt(980×0.1/0.1)×7.2≈224px/s(旧56×4); mass1.0→714;
+            //   mass10→drag=0.003→sqrt(980×10/0.003)×7.2≈13000→clamp1600(与陨石同级快落)
+            //   drag=0.03/m随质量反比→重=阻力小=快, 物理自洽; seed微差防同步
+            float termV = -clamp(sqrt(max(gravity, 1.0) * abs(baseMass) / max(drag, 0.005)) * 7.2
+                                 * (0.95 + 0.1*fract(seed*0.023)), 40.0, 1600.0);
             float driftX = windForce.x / 1.5;                      // 风漂稳态速度
             float driftZ = windForce.z / 1.5;
             vel.x += (swX + driftX - vel.x) * min(3.5*dt, 1.0);    // 一阶趋近摆动+风漂目标
@@ -1860,9 +1873,11 @@ void main(){
     // (陨石翻滚中途"冻住"死板); 持续噪声扭矩+面板vfxF旋转倍率(windEnv.w)缩放:
     // hv0-3雪flake轻快摇曳 / hv4-5冰雹钝重滚落 / hv6-9陨石狂暴翻滚
     } else if(type==8u && !grounded) {
+        // #1699R6h(风主: 删除flake的"旋转翻滚"参数消费) — flake自然轻快摇曳
+        // (spinMul固定1.0, 不再受vfxF滑条控制; 冰雹/陨石保留vfxF倍率)
         float spinMul = 1.0;
         int emIdSm = int(p.extra.y);
-        if(emIdSm >= 0 && emIdSm < uEmitterWindCount)
+        if(hvPhys >= 4u && emIdSm >= 0 && emIdSm < uEmitterWindCount)
             spinMul = clamp(emitters[emIdSm].windEnv.w, 0.0, 3.0);
         float spinBase = (hvPhys <= 3u) ? 11.0 : (hvPhys <= 5u ? 7.0 : 9.5);
         aeroTorquePitch = pitchNoise * turbFactor * spinBase * spinMul

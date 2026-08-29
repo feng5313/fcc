@@ -2017,6 +2017,10 @@ void ParticleUI::renderUI() {
         const int keepTex = paramTexIdx_;
         applyTypeDefaults(keepType, true); // 恢复默认: force=true强制全量重置
         paramTexIdx_ = keepTex;
+        // #1699R6h(风主): 雪雹陨陨石(hv6-9→paramTexIdx 7-10)默认最大粒子数3 —
+        // 大陨石少量即有效果; flake/冰雹保持applyTypeDefaults默认
+        if (keepType == (int)ParticleType::Hail && keepTex >= 7)
+          particleCount_ = 3;
         // 关闭自定义颜色 (火星已是多模型)
         useCustomColor_ = false;
         // 昆虫: 恢复当前变体的默认参数 (颜色/大小/翅膀频率/发光/鼠标吸引/各向异性)
@@ -2246,6 +2250,8 @@ void ParticleUI::renderUI() {
       pSliderFloat(TI(u8"不透明度", "##rainalpha").c_str(), &paramAlpha_,
                    0.05f, 1.0f, "%.3f");
     } else if ((ParticleType)selectedType_ == ParticleType::Hail) {
+      // #1699R6h: 雪flake坠速已改质量物理(mass0.1→224px/s不受此滑条); 该滑条
+      // 现在影响冰雹/陨石坠落速度+flake摆幅/飘移幅度基准
       pSliderFloat(TI(u8"下落速度(px/s)", "##hailspd").c_str(),
                    &paramSpeed_, 500.0f, 3000.0f, "%.3f");
     }
@@ -2488,10 +2494,10 @@ void ParticleUI::renderUI() {
               ImGui::SetTooltip("%s", _(u8"幻晶雪呼吸辉光/辉光雹内芯/陨石熔流脉动强度: 0=熄灭, 0.6=默认, 1.5=爆闪"));
             if (pSliderFloat(TI(u8"坠落速度", "##boltE").c_str(), &vfxE_, 0.25f, 2.5f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"全体下落速度倍率: 0.25=飘浮缓落, 1.0=标定, 2.5=疾坠(雪flake基准=面板速度×0.18×此值)"));
+              ImGui::SetTooltip("%s", _(u8"冰雹/陨石下落速度倍率: 0.25=缓落, 1.0=标定, 2.5=疾坠(冰雹×0.5/陨石×1.5已含)。雪花坠速由质量物理决定(0.1→224px/s), 不受此滑条影响"));
             if (pSliderFloat(TI(u8"旋转翻滚", "##boltF").c_str(), &vfxF_, 0.0f, 3.0f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
-              ImGui::SetTooltip("%s", _(u8"翻滚扭矩倍率: 0=冻结姿态, 1.0=标定, 3.0=狂旋(陨石翻滚/雪花摇曳)"));
+              ImGui::SetTooltip("%s", _(u8"冰雹/陨石翻滚扭矩倍率: 0=冻结姿态, 1.0=标定, 3.0=狂旋。雪花自然摇曳, 不受此滑条影响"));
           }
           // #1674/#1686i: 火焰喷射方向 — 角度0~360°(0=上, 90=右, 顺时针, 与面板风向同语义);
           // 根部固定顶点剪切, τ=0.5s回正后按火焰特性上飘 (见 vs_particle.glsl)
