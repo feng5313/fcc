@@ -1822,6 +1822,19 @@ void ParticleUI::renderUI() {
       vfxA_ = getBirdFlapHz(paramTexIdx_ - 1);
       paramEmitRate_ = getBirdEmitRate(paramTexIdx_ - 1);
     }
+    // #1726 火星真实流星(sv8): 恢复默认同样回到真实流星参数 (与变体切换路径一致)
+    if ((ParticleType)selectedType_ == ParticleType::Spark && paramTexIdx_ > 0) {
+      int ssv = paramTexIdx_ - 1;
+      if (ssv == 8) {
+        paramMass_ = 3.0f;         // 陨石正质量下坠 (绝不为负!)
+        paramLife_ = 1.8f;
+        paramSize_ = 12.0f;
+        paramEmitRate_ = 0.3f;     // 流星默认0.3颗/秒
+        emitPositionMode_ = 1;     // 顶部划落
+        paramWindFactor_ = 0.0f;
+        turbulence_ = 0.0f;
+      }
+    }
     // 全量同步面板参数到 emitter
     pendingKillAll_ = true;
     rebuildCurrentSlotEmitter();
@@ -2035,6 +2048,21 @@ void ParticleUI::renderUI() {
           int fsv = paramTexIdx_ - 1;
           if (fsv == 4 || fsv == 5) paramAlpha_ = 0.60f;
         }
+        // #1726 火星真实流星(sv8)默认参数 — 流星不是负质量上升的火星!
+        // 正质量陨石下坠 + 顶部划落 + 高速短命 + 零风感零湍流(弹道直线)
+        // (GPU侧CS对sv8强制正质量/直线弹道, 此处同步面板显示默认值)
+        if ((ParticleType)selectedType_ == ParticleType::Spark && paramTexIdx_ > 0) {
+          int ssv = paramTexIdx_ - 1;
+          if (ssv == 8) {
+            paramMass_ = 3.0f;         // 陨石致密体: 正质量下坠 (绝不为负!)
+            paramLife_ = 1.8f;         // 短暂划过即烧蚀殆尽
+            paramSize_ = 12.0f;        // 火球头部基准
+            paramEmitRate_ = 0.3f;     // 风主钦定: 流星默认0.3颗/秒 (罕见天象)
+            emitPositionMode_ = 1;     // 顶部进入大气层
+            paramWindFactor_ = 0.0f;   // 平流层不受风
+            turbulence_ = 0.0f;        // 弹道直线, 无湍流漂移
+          }
+        }
         pendingKillAll_ = true;
         rebuildCurrentSlotEmitter();
         currentPreset_ = -1;
@@ -2150,25 +2178,15 @@ void ParticleUI::renderUI() {
       }
     }
     {
-      const bool isFwEmit =
-          ((ParticleType)selectedType_ == ParticleType::Firework);
-      const bool isSmokeEmit =
-          ((ParticleType)selectedType_ == ParticleType::Smoke);
-      float emitMin = 1.0f, emitMax = isFwEmit ? 30.0f : 100.0f;
-      if (!isSmokeEmit) {
-        if (paramEmitRate_ > emitMax)
-          paramEmitRate_ = emitMax;
-        if (paramEmitRate_ < emitMin)
-          paramEmitRate_ = emitMin;
-      }
-      // #1654: 发射率统一改为浮点滑条 (烟雾0~50, 其余1~max; 步进0.1)
-      if (isSmokeEmit) {
-        pSliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_,
-                     0.0f, 50.0f, "%.3f");
-      } else {
-        pSliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_,
-                     emitMin, emitMax, "%.3f");
-      }
+      // #1726: 全部粒子发射率统一 0~30 (支持<1小数发射率, 如流星0.3/秒)
+      // GPU emitAccumulator 浮点累积天然支持小数发射率 (0.3/s ≈ 每3.3秒1颗)
+      float emitMin = 0.0f, emitMax = 30.0f;
+      if (paramEmitRate_ > emitMax)
+        paramEmitRate_ = emitMax;
+      if (paramEmitRate_ < emitMin)
+        paramEmitRate_ = emitMin;
+      pSliderFloat(TI(u8"发射率(/秒)", "##emit").c_str(), &paramEmitRate_,
+                   emitMin, emitMax, "%.3f");
     }
     if (isRipple && pSliderWasHovered())
       ImGui::SetTooltip("%s",
@@ -3350,6 +3368,11 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   const bool volInside =
       (t == (int)ParticleType::Fire || t == (int)ParticleType::Steam ||
        t == (int)ParticleType::Smoke);
+  // #1726 火星流星(sv8): ImageArea外完全不可见 + 流星高速短命(1~2s)没有
+  // "图外生成再落入"的富余 — 顶部/底部/逆风侧发射域必须锚在图片内侧
+  // (与火/蒸汽/烟雾同策略), 否则流星在图外烧尽=完全不显示
+  const bool meteorInside =
+      (t == (int)ParticleType::Spark && s.paramTexIdx == 9);
   e.emitPositionMode = s.emitPositionMode;
   // 逆风侧发射域扩展: 风力把粒子吹向顺风侧, 导致逆风侧粒子稀少。
   // 在逆风方向延伸发射域(图外), 使粒子从逆风侧图外生成再被风吹入画面。
@@ -3357,7 +3380,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
   // 扩展量 ∝ 风感度: wf=0 不扩展, wf=15(满) 扩展 0.30
   float upShiftX = 0.0f, upShiftY = 0.0f; // 中心偏移 (向逆风方向)
   float upSizeX = 0.0f, upSizeY = 0.0f;   // 尺寸增加
-  if (!volInside) { // #1686g: θ=0~360°顺时针(12点上), 向量=(sinθ,cosθ)
+  if (!volInside && !meteorInside) { // #1726: 流星发射域恒锚图片内, 禁图外扩展
     float wf = std::clamp(s.paramWindFactor, 0.0f, 15.0f);
     if (wf > 0.01f) {
       float windRad = s.windDirection * 3.14159265f / 180.0f;
@@ -3406,8 +3429,9 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     e.posZ = 0;
     e.sizeX = sw + upSizeX;
     e.sizeZ = 200;
-    if (volInside) {
+    if (volInside || meteorInside) {
       // 内侧顶带: 整条发射域在图片内 (再内收一点给大团体积留边)
+      // #1726: 流星同此 — 顶部模式下从图片内顶带划落 (图外不可见)
       float bandH = sh * 0.18f;
       float inset = bandH * 0.5f + sh * 0.04f;
       e.posY = oy + sh * 0.5f - inset;
@@ -3434,7 +3458,7 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     e.posZ = 0;
     e.sizeX = sw + upSizeX;
     e.sizeZ = 200;
-    if (volInside) {
+    if (volInside || meteorInside) {
       float bandH = sh * 0.18f;
       float inset = bandH * 0.5f + sh * 0.04f;
       e.posY = oy - sh * 0.5f + inset;
@@ -3468,12 +3492,19 @@ void ParticleUI::applyEmitterPose(const ParticleSettings &s,
     // #1686g: θ=0~360°顺时针(0=上); 向量=(sinθ,cosθ)
     float windRad = s.windDirection * 3.14159265f / 180.0f;
     float wdx = sinf(windRad), wdy = cosf(windRad);
-    if (volInside) {
+    if (volInside || meteorInside) {
       // 内侧逆风带, 避免 ImageArea 外不可见
+      // #1726: 流星同此 + dirX记录进场水平方向(向顺风侧) —
+      // 流星随机左右划入时50%当场出图, 必须沿进场方向横穿
       e.posX = ox - wdx * (sw * 0.5f - sw * 0.12f);
       e.posY = oy - wdy * (sh * 0.5f - sh * 0.12f);
       e.sizeX = sw * 0.22f;
       e.sizeY = sh * 0.70f;
+      if (meteorInside) {
+        e.dirX = (fabsf(wdx) > 0.2f) ? ((wdx > 0.0f) ? 1.0f : -1.0f) : 1.0f;
+        e.dirY = 0.0f;
+        e.dirZ = 0.0f;
+      }
     } else {
       e.posX = ox - wdx * (sw * 0.5f + sw * 0.15f);
       e.posY = oy - wdy * (sh * 0.5f + sh * 0.15f);
@@ -3735,7 +3766,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       if (t == 11 || t == 12) {
         // 烟/雾: 大小跟面板滑条走 (禁强制320~520把滑条锁死)
         e.maxParticles = std::min(e.maxParticles, 24);
-        e.emitRate = std::min(e.emitRate, 100.0f);
+        e.emitRate = std::min(e.emitRate, 30.0f); // #1726: 0~30
         if (e.sizeOverride < 0.0f)
           e.sizeOverride = 300.0f;
         e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 1000.0f);
@@ -3748,14 +3779,15 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
           e.massOverride = 0.0f; // 未设置(-999)→质量0缓升; 已设置值不改写
       } else if (t == 7) {
         e.maxParticles = std::min(e.maxParticles, 80);
-        e.emitRate = std::min(e.emitRate, 100.0f);
+        e.emitRate = std::min(e.emitRate, 30.0f); // #1726: 0~30
         // #1670: 雨「大小/寿命」由 shader 物理约束兜底 (cs_emit clamp 4~16;
         // life=min(life,2.8)), 加载路径不再重复钳制改写持久化值
         // (旧 min(12)/min(2.5) 会改写用户保存的小雨丝/短寿命值)
       } else if (t == 10) {
         // #1670: 火舌并发数与UI一致(1~5); 旧下限2会改写保存的1
         e.maxParticles = std::clamp(e.maxParticles, 1, 5);
-        if (e.emitRate < 1.0f) e.emitRate = 1.0f;
+        // #1726: 发射率0~30统一范围 (移除旧下限1, 支持<1小数发射率)
+        e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
         // #1670: 尊重持久化大小值 — 禁止旧硬钳[40,160]改写用户保存的paramSize
         // (#1666 火焰大小语义已升级: 滑条0~160, 0=极小火舌合法值;
         //  负值=未设置→类型默认sizeBase=30, 上限与UI滑条一致)
@@ -3785,12 +3817,12 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       } else if (t == 15) {
         // 全图水波: emitRate=落点/秒, 无 GPU 粒子配额
         e.maxParticles = 1;
-        e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
+        e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // #1726: 0~30
         e.massOverride = 0.0f;
         e.shape = EmitterShape::Box; // 全图, 位置无关
       } else if (t == 9) {
         e.maxParticles = std::min(std::max(e.maxParticles, 1), 6);
-        e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
+        e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // #1726: 0~30
         // #1670: 闪电大小与UI滑条一致(2~480); 未设置(负)→类型默认100
         // (旧硬钳[60,400]会改写持久化的小/大值)
         if (e.sizeOverride < 0.0f)
@@ -3807,7 +3839,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
         }
       } else {
         e.maxParticles = std::min(e.maxParticles, 64);
-        e.emitRate = std::min(e.emitRate, 100.0f);
+        e.emitRate = std::min(e.emitRate, 30.0f); // #1726: 0~30
         e.sizeOverride = std::min(e.sizeOverride, 36.0f);
         e.lifeOverride = std::min(e.lifeOverride, 4.0f);
       }
@@ -3816,7 +3848,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       // #1670: maxParticles下限与UI一致(1~300; 旧下限50会改写保存的小配额);
       // 寿命不再钳4 — UI可存0.3~30, shader另有物理行为
       e.maxParticles = std::clamp(e.maxParticles, 1, 140);
-      e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
+      e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
       if (e.sizeOverride <= 0.0f)
         e.sizeOverride = 10.0f;
       e.sizeOverride = std::clamp(e.sizeOverride, 5.0f, 30.0f);
@@ -3826,9 +3858,9 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       if (e.massOverride < -900.0f)
         e.massOverride = 8.0f;
     } else if (t == 13) {
-      // 烟花: 配额=并发壳数; 发射率滑条 1~30; 大小=爆星寿命系数
+      // 烟花: 配额=并发壳数; 发射率滑条 0~30 (#1726); 大小=爆星寿命系数
       e.maxParticles = std::clamp(e.maxParticles, 1, 120);
-      e.emitRate = std::clamp(e.emitRate, 1.0f, 30.0f);
+      e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
       if (e.sizeOverride < 0.0f || e.sizeOverride > 3.0f)
         e.sizeOverride = 1.0f;
       e.sizeOverride = std::clamp(e.sizeOverride, 0.0f, 3.0f);
@@ -3847,7 +3879,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       // #1679 飞鸟: 飞行3D mesh粒子(同昆虫管线), 生命周期长, 尺寸中等
       // 兜底仅在未设置(<=0/-999)时给类型默认, 钳制范围与UI滑条一致
       e.maxParticles = std::clamp(e.maxParticles, 1, 300);
-      e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
+      e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // #1726: 0~30支持小数
       if (e.sizeOverride <= 0.0f)
         e.sizeOverride = 18.0f; // 类型默认大小18
       e.sizeOverride = std::clamp(e.sizeOverride, 4.0f, 30.0f);
@@ -3865,7 +3897,7 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       // #1670: 尊重持久化参数值 — 兜底仅在未设置(<=0/-999)时给类型默认,
       // 钳制范围与UI滑条一致 (旧硬钳[8,60]/[10,120]/强制mass=0会改写保存值)
       e.maxParticles = std::clamp(e.maxParticles, 1, 300);
-      e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
+      e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f); // #1726: 0~30支持小数
       if (e.sizeOverride <= 0.0f)
         e.sizeOverride = 8.0f; // #1674: 默认大小8 (原20)
       e.sizeOverride = std::clamp(e.sizeOverride, 2.0f, 30.0f);
@@ -3878,8 +3910,8 @@ void ParticleUI::createCustomEmitter(const ParticleSettings &s,
       // textureIndex<0 保持随机模式: shader 按 extraParams.z=0 随机选择 0~9 变体
       // (曾在此强制 textureIndex=0 → 随机模式退化为"只有闪蝶1种")
     } else {
-      // 其他粒子: 发射率上限 100/秒
-      e.emitRate = std::clamp(e.emitRate, 1.0f, 100.0f);
+      // 其他粒子: 发射率 0~30 (#1726: 统一范围, 支持小于1的小数发射率)
+      e.emitRate = std::clamp(e.emitRate, 0.0f, 30.0f);
       if (t == 0 || t == 1 || t == 2 || t == 3 || t == 4 || t == 6)
         e.sizeOverride = std::clamp(e.sizeOverride, 2.0f, 30.0f);
     }

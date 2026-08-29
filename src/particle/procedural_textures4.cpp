@@ -113,12 +113,38 @@ Texture generateSparkVariant(int variant, uint32_t seed) {
                     alpha = clamp01(1.0f-rr/(4.0f*s)) + clamp01(1.0f-rr/(15.0f*s))*0.4f; }
                     R=180; G=200; B=255;
                     break;
-                case 8: // 流星(带尾迹)
-                    { float trail = clamp01(1.0f - (-dy+5.0f*s)/(30.0f*s));
-                    float yd = std::max(0.0f, dy+10.0f*s);
-                    float coreR = sqrtf(dx*dx + yd*yd*0.1f);
-                    alpha = clamp01(1.0f-coreR/(4.0f*s)) + clamp01(1.0f-fabsf(dx)/(3.0f*s))*trail*0.6f; }
+                case 8: { // 流星 — 真实流星形态 (#1726): 白热球状头部 + 锥形烧蚀尾迹
+                    // 方向约定: atlas无翻转, sprite顶(v=1)=生成图底部(dy>0) →
+                    // 头部画在 dy≈+28s (sprite最顶=v≈0.94=运动方向前端);
+                    // 物理CS roll=atan(-vel.x,vel.y)使sprite顶指向速度方向 → 头前尾后严格对齐;
+                    // VS按速度向尾侧(-off.y)拉伸时头部锚定在前端 (近 Tip 无前导空带)
+                    float hx = dx;
+                    float hy = dy - 28.0f * s;          // 头部中心 (0, +28s → v=0.9375)
+                    float rHead2 = hx * hx + hy * hy;
+                    // 头部: 白热核心 + 暖色光晕 (高斯; 光晕近顶边自然裁切=头部贴前端)
+                    float core = expf(-rHead2 / (2.0f * (2.2f * s) * (2.2f * s))) * 1.5f;
+                    float halo = expf(-rHead2 / (2.0f * (5.5f * s) * (5.5f * s))) * 0.55f;
+                    // 尾迹: 从头部向 -dy (sprite下=尾侧) 延伸, 锥形收窄+平方亮度衰减
+                    float tLen = 52.0f * s;
+                    float tT = clamp01((28.0f * s - dy) / tLen); // 0=头部, 1=尾尖
+                    float tw = (3.2f * s) * (1.0f - 0.88f * tT); // 尾宽随距离收窄
+                    float lat = fabsf(dx) / std::max(tw, 0.01f);
+                    float tProfile = (1.0f - tT); tProfile *= tProfile;
+                    float trail = clamp01(1.0f - lat) * tProfile * 0.65f;
+                    // 轻微烧蚀噪声 (尾迹锯齿感)
+                    float nn = perlin.noise(x * 0.05f, y * 0.04f) * 0.5f + 0.5f;
+                    trail *= 0.75f + 0.25f * nn;
+                    float aF = clamp01(core + halo + trail);
+                    if (aF > 0.004f) {
+                        // 色温: 头白热 → 尾橙红 (烧蚀温度梯度)
+                        float heat = clamp01(core / (core + halo * 0.6f + trail + 1e-4f));
+                        R = 255;
+                        G = (int)(120.0f + 135.0f * heat);
+                        B = (int)(20.0f + 235.0f * heat * heat);
+                        alpha = aF;
+                    }
                     break;
+                }
                 case 9: { // 光斑 (#7931: 删喷溅; 萤火虫光晕算法+橙红, 行为同光点)
                     // 萤火虫billboard光晕复刻, 颜色改饱和橙红 (255,115,40)
                     const float fR = 255.0f, fG = 115.0f, fB = 40.0f;

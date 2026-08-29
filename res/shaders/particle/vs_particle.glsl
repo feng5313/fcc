@@ -175,6 +175,16 @@ void main(){
         off = qo[vi];
         uvq = qu[vi];
     }
+    // #1726 真实流星(sv8, texIdx=50): 按速度拉伸 (火球+长尾)
+    // 贴图头部在sprite最顶(v≈0.94) = 运动方向前端 (CS roll已对齐速度方向);
+    // 头侧锚定(off.y>0不动=头部钉在粒子位置), 仅向尾侧(-off.y)拉伸 → 头前尾后真实拖尾
+    if(type==4u && int(texIdxF)==50){
+        vec2 mv = vec2(particleData[base+4], particleData[base+5]);
+        float mvLen = length(mv);
+        float stretch = 1.0 + clamp(mvLen * 0.011, 0.0, 15.0); // 1400px/s → ~16倍尾迹
+        off.y = (off.y > 0.0) ? off.y : off.y * stretch; // 头侧锚定, 尾侧拉伸
+        rs *= 1.15;                                      // 头部更醒目
+    }
     float c=cos(roll),s=sin(roll);
     vec2 rot=vec2(off.x*c-off.y*s,off.x*s+off.y*c);
     // 雨滴: 沿速度方向拉长 (UE Niagara 式 streak)
@@ -361,11 +371,22 @@ void main(){
     }
     }
     vTexIdx=int(texIdxF);
+    // #1726 真实流星(sv8)色温: 白热(新生) → 明黄 → 橙红(烧蚀将尽);
+    // 真实流星体因烧蚀加热至~2000-3000K, 颜色由温度决定; 25%保留用户色调
+    if(type==4u && int(texIdxF)==50){
+        float ageR = clamp(1.0 - vLifeRatio, 0.0, 1.0);
+        vec3 hotC   = vec3(1.00, 0.99, 0.95); // 白热
+        vec3 midC   = vec3(1.00, 0.78, 0.32); // 明黄
+        vec3 emberC = vec3(1.00, 0.32, 0.07); // 橙红
+        vec3 tempC = (ageR < 0.45) ? mix(hotC, midC, ageR / 0.45)
+                                   : mix(midC, emberC, (ageR - 0.45) / 0.55);
+        vColor = vec4(mix(tempC, vColor.rgb, 0.25), vColor.a);
+    }
     vGlow=0.0;
     if(type==4u||type==5u)vGlow=1.0;else if(type==9u)vGlow=0.0;
     else if(type==10u)vGlow=0.0;else if(type==13u)vGlow=1.0;
     float blinkFreq = 0.0;
-    if(type==4u) blinkFreq = (vTexIdx == 47) ? 1.2 : 3.0; // #7926: 萤火虫(slot47)慢闪1.2Hz, 其他火星3Hz
+    if(type==4u) blinkFreq = (vTexIdx == 47) ? 1.2 : ((vTexIdx == 50) ? 0.0 : 3.0); // #7926: 萤火虫(slot47)慢闪1.2Hz; #1726: 流星(slot50)稳定燃烧不闪; 其他火星3Hz
     else if(type==5u) blinkFreq=1.5;
     else if(type==9u) blinkFreq=5.5;
     // Fire: 体积噪声自带闪烁, 不再用硬闪

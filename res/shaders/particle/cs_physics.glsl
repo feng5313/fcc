@@ -226,11 +226,20 @@ void main(){
     float baseMass = uTypeMass[tIdx/4u][tIdx%4u];
     // #7926: 火星(type4)变体分化 — 质量/重力/阻力 per-variant:
     //   v5萤火虫: mass0漂浮(旧Firefly); v6熔滴/v8流星: 正重力下坠; 其余: 火星默认浮力上升
+    // #1726: 流星(sv8)质量3.0 — 致密陨石必须正质量下坠, 绝不允许负质量上升!
     uint svSp4 = (type==4u) ? uint(clamp(p.typeColor.y - 42.0, 0.0, 9.0)) : 0u;
     if(type==4u){
         if(svSp4 == 5u)       baseMass = 0.0;   // 萤火虫: 漂浮
         else if(svSp4 == 6u)  baseMass = 2.0;   // 熔滴: 重质下坠
-        else if(svSp4 == 8u)  baseMass = 1.5;   // 流星: 中质下坠+尾迹
+        else if(svSp4 == 8u)  baseMass = 3.0;   // 流星: 致密陨石 正质量下坠
+    }
+    // #1726 真实流星(sv8): 弹道物理 —
+    //  - 重力×0.16: 高速划落时重力弯曲可忽略, 轨迹近似直线 (真实流星以
+    //    11~72km/s进入大气层, 视觉上是一条直线火线而非抛物线)
+    //  - 风感度0: 平流层流星不受任何风场/湍流影响
+    if(type==4u && svSp4==8u){
+        gravity *= 0.16;
+        windFactor = 0.0;
     }
     float absMass = abs(baseMass);
     float massInv;
@@ -251,7 +260,11 @@ void main(){
         // #7926: 火星熔滴(6)/流星(8) — 液滴/陨铁致密: 略高阻力防秒速坠落
     } else {
         drag = 0.03 / max(absMass, 0.3);
-        if(type==4u && (svSp4==6u || svSp4==8u)) drag = 0.015;
+        // #7926: 熔滴(6) — 液滴致密, 略高阻力防秒速坠落
+        // #1726: 流星(8) — 陨石烧蚀减速极缓 (0.0004: 1200px/s时减速≈576px/s²,
+        //        约半个重力加速度 → 全程高速划落, 末期由烧蚀块接管)
+        if(type==4u && svSp4==6u)      drag = 0.015;
+        else if(type==4u && svSp4==8u) drag = 0.0004;
     }
     // 冰雹/雨: turb 槽位已被 CPU 写成目标下落速度(px/s), 先取出再随机化真实湍流
     float fallTargetPx = 0.0;
@@ -339,7 +352,8 @@ void main(){
         }
         // #1666: 火焰(type10)禁微风/声浪平移力 — 火焰粒子位置不受外部风改变,
         // 微风/声浪与面板风统一在 VS 顶点剪切(uEnvWindExt)共同决定火焰倾斜形态
-        if(type != 10u){
+        // #1726: 流星(sv8)同禁 — 平流层陨石不受微风/声浪, 弹道直线
+        if(type != 10u && !(type==4u && svSp4==8u)){
             // 微风力: 直接施加, 不经massInv, 系数含100放大
             windForce += uBreezeWind.xyz * breezeScale * 100.0;
             // 声浪力: 直接施加, 不经massInv, 系数含100放大
@@ -393,6 +407,8 @@ void main(){
     // 飘移强度: 对轻粒子大幅增强(下落速度的80-150%), 屏幕尺度补偿
     float driftMag = abs(gravity) * 1.2 * max(turbFactor, 0.3) * turbUI * massInv * screenScale;
     if(abs(gravity) < 1.0) driftMag = 150.0 * turbFactor * turbUI * massInv * screenScale;
+    // #1726 流星(sv8): 弹道直线 — 湍流漂移几乎归零 (仅余1%微扰保持火花活感)
+    if(type==4u && svSp4==8u) driftMag *= 0.01;
     // 萤火虫与落叶同套 2D 飘移 (压 Y); 仅略抬 Z 分量做前后景深, 禁止另写 wander/dart
     totalDrift.y *= 0.2;
     // #1679: 飞鸟(type5)改走目标驱动飞行(下方专用块), 此处禁用飘移Z增强
@@ -1288,6 +1304,10 @@ void main(){
             rollVel = 0.0;               // 禁扭矩扰动尾迹朝向
         }
     }
+    // #1726 流星烧蚀末期: 生命最后25%速度骤减 — 陨石烧蚀殆尽的熄火减速
+    // (配合VS色温白热→橙红, 末期呈暗红慢速余迹后消散)
+    if(type==4u && svSp4==8u && initLife > 0.1 && life < initLife*0.25)
+        vel *= max(0.0, 1.0 - 2.5*dt);
     // === 寿命 ===
     life -= dt;
     // #1674: 火焰清除脉冲 (发射器销毁/隐藏) — 无限寿命火焰随发射器消亡

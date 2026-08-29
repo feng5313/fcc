@@ -49,6 +49,12 @@ float particleEmitBoost() {
     float breeze = getBreezeEmitMult();
     return (bass > breeze) ? bass : breeze;
 }
+// #1726: 发射随机数 (xorshift32; 主线程 uploadEmitterData 单点调用)
+static uint32_t s_emitRng = 0x9E3779B9u;
+float s_emitRand01() {
+    s_emitRng ^= s_emitRng << 13; s_emitRng ^= s_emitRng >> 17; s_emitRng ^= s_emitRng << 5;
+    return (float)(s_emitRng >> 8) / 16777216.0f;
+}
 int boostedMaxParticles(const EmitterConfig& em, float boost, int poolCap) {
     if (boost <= 1.001f || !isWindEmitBoostType(em.type))
         return std::max(em.maxParticles, 1);
@@ -861,8 +867,14 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         if (em.sizeOverride >= 0) tp.sizeBase = em.sizeOverride;
         if (em.lifeOverride >= 0) tp.lifeBase = em.lifeOverride;
 
-        const float typeBoost = (emitBoosting && isWindEmitBoostType(em.type)) ? emitBoost : 1.0f;
-        const int effMaxP = emitBoosting
+        const bool meteorEmit = (em.type == ParticleType::Spark && em.textureIndex == 8);
+        // #1726b: 微风/低音发射加速仅在发射率≥1时生效 —
+        //   发射率<1时实际发射率必须严格=参数值 (风主指示: 所有粒子 0.1/s=平均10秒1颗);
+        //   流星=罕见天象, 任何情况都不加速
+        const float typeBoost =
+            (emitBoosting && isWindEmitBoostType(em.type) && !meteorEmit && em.emitRate >= 1.0f)
+                ? emitBoost : 1.0f;
+        const int effMaxP = (typeBoost > 1.001f)
             ? boostedMaxParticles(em, emitBoost, maxParticles_)
             : std::max(em.maxParticles, 1);
 
@@ -903,7 +915,11 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         g.lifeParams[2] = tp.sizeBase;
         g.lifeParams[3] = tp.sizeVariance;
 
-// 本帧发射数量 = emitRate * dt + 小数累积 (防止低发射率丢帧)
+// 本帧发射数量 = 泊松薄化 (#1726b 风主指示: 随机时间间隔, 禁固定间隔):
+//   整数部分 floor(rate*dt) 必发 + 小数部分作为本帧独立伯努利概率
+//   → 每帧期望恰=rate*dt, 平均间隔=1/rate (0.1/s=平均10秒1颗, 间隔指数分布随机)
+//   ⚠ 禁用跨帧累加器: 旧累积式把小数跨帧携带再伯努利, 实际间隔∝√(2/rate·dt),
+//     发射率<1时远快于参数值 (仿真证实 0.1/s 实测0.51s/颗)
 // 全图水波/旧水花 不发射GPU粒子 (高度场另算; emitRate仅驱动落点频率)
         const bool fullscreenWater = (em.type == ParticleType::Ripple || em.type == ParticleType::Splash);
         const bool isFirework = (em.type == ParticleType::Firework);
@@ -913,11 +929,13 @@ const float emitBoost = particleEmitBoost(); // 微风1..16 / 低音6..32, 取�
         if (emitDt < 0.0f) emitDt = 0.0f;
         if (isFirework && emitDt > (1.0f / 30.0f))
             emitDt = 1.0f / 30.0f;
-        em.emitAccumulator += fullscreenWater ? 0.0f : em.emitRate * typeBoost * emitDt;
-        int emitThisFrame = (int)em.emitAccumulator;
-        em.emitAccumulator -= (float)emitThisFrame;
-        if (emitThisFrame < 0) { emitThisFrame = 0; em.emitAccumulator = 0.0f; }
-        if (fullscreenWater) emitThisFrame = 0;
+        float emitExpected = em.emitRate * typeBoost * emitDt;
+        if (fullscreenWater) emitExpected = 0.0f;
+        int emitThisFrame = (int)emitExpected;
+        float emitFrac = emitExpected - (float)emitThisFrame;
+        if (emitFrac > 1e-6f && s_emitRand01() < emitFrac)
+            emitThisFrame += 1;
+        em.emitAccumulator = 0.0f; // 泊松薄化不再使用累加器 (字段保留兼容存档)
 // 烟花: 弹体数走会话上限(与UI「大小」无关); 「大小」→爆星寿命系数→typePhysics.w
         if (isFirework) {
 // 单帧按发射率×本帧dt封顶(至少1), 禁止用maxParticles当作单帧上限
