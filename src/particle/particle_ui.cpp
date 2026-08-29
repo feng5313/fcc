@@ -629,6 +629,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
     emitPosX_ = 0.66f;
     emitPosY_ = 0.2f;
     emitRadius_ = 0.2f;
+    mouseAttract_ = vfxC_; // #1699R6h6: 同步鼠标吸引默认值 (与昆虫/鸟同门)
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
     break;
@@ -2493,6 +2494,21 @@ void ParticleUI::renderUI() {
             if (pSliderFloat(TI(u8"编队紧凑度", "##fishD").c_str(), &vfxD_, 0.4f, 1.8f, "%.3f")) anyVfxChanged = true;
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s", _(u8"鱼群群游半径/间距倍率: 0.4=稀疏散群, 1.0=标定, 1.8=紧密诱饵球"));
+            // #1699R6h6(风主#8039变更): 鼠标吸引滑条 — 与昆虫/飞鸟完全同源
+            // (vfxC→velParams.z→cs_physics鼠标力块t5/t6/t16共用, 正=绕盘旋/负=驱散)
+            pSliderFloat(TI(u8"鼠标吸引", "##fishattract").c_str(), &vfxC_,
+                         -1.0f, 1.0f, "%.3f");
+            if (pSliderWasHovered())
+              ImGui::SetTooltip("%s",
+                                _(u8"正值吸引(鱼群绕鼠标游聚), 负值驱散. 绝对值=影响半径(图片半宽的倍数)"));
+            vfxC_ = std::clamp(vfxC_, -1.0f, 1.0f);
+            mouseAttract_ = vfxC_;
+            // 尾摆幅度 (vfxB, 自旧vfxC迁入 — VS sway消费; 0=定帧 glideFish)
+            if (pSliderFloat(TI(u8"尾摆幅度", "##fishsway").c_str(), &vfxB_,
+                             0.0f, 1.5f, "%.3f")) anyVfxChanged = true;
+            if (pSliderWasHovered())
+              ImGui::SetTooltip("%s", _(u8"鱼尾/身体游动波幅度: 0=定帧展示, 0.60=标定, 1.5=狂摆"));
+            vfxB_ = std::clamp(vfxB_, 0.0f, 1.5f);
           }
           // #1699R3c: 雪雹陨 vfxD 自发光 (vfxE坠速/vfxF翻滚滑条已删#1699R6h4)
           if (pt == ParticleType::Hail) {

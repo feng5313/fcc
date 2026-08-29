@@ -505,7 +505,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             }
         }
         bool glideFish = (swimHz < 0.02);       // 0=定帧展示外形(auto-test用)
-        float sway = uTypeVfx[6].z;             // vfxC=尾摆幅度 (默认0.60)
+        float sway = clamp(uTypeVfx[6].y, 0.0, 1.5); // #1699R6h6: 尾摆幅度迁vfxB —
+                                                     // vfxC让位鼠标吸引(与昆虫/鸟同源, CS鼠标力块velParams.z)
+                                                     // (旧vfxC尾摆+无吸引滑条=风主#8039"鼠标吸引要显示在面板")
         sway = clamp(sway, 0.0, 1.5);
         float wFreq = swimHz * 6.2831853 * mix(0.85, 1.15, fract(seed*0.031)) ;
         float bodyWavePh = -mpos.z * 3.6;       // 波沿身体向后传播(头小尾大)
