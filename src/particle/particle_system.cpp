@@ -148,7 +148,9 @@ TypeParams getDefaultParams(ParticleType type) {
             p.textureIndex = TEX_RAIN_BASE;
             break;
         case ParticleType::Hail:
-            p.windFactor = 0.12f;
+            // #1699R6g(风主: 参照树叶风力): 雪雹陨家族默认风感度 0.12→0.8 —
+            // 雪flake是最轻粒子(mass0.1), 满档风力应横扫全屏; 滑条可再调
+            p.windFactor = 0.8f;
             p.sizeBase = 10.0f;   // 缩小80% (原48)
             p.sizeVariance = 3.0f;
             p.lifeBase = 2.8f;
@@ -278,7 +280,9 @@ float getDefaultMass(ParticleType type) {
         case ParticleType::Bird:      return 0.0f;   // 漂浮飞行 (同昆虫, 重力由飞行物理接管)
         case ParticleType::Snow:      return 1.0f;
         case ParticleType::Rain:      return 10.0f;
-        case ParticleType::Hail:      return 8.0f;   // 默认质量8 (终端约×雨)
+        case ParticleType::Hail:      return 0.1f;  // #1699R6g(风主指定): 雪花默认质量0.1
+                                                    // (极轻随风; 家族默认=首变体flake hv0-3。
+                                                    //  GPU cs_physics按hv分化: flake0.1/冰雹3/陨石10)
         case ParticleType::Lightning: return 1.0f;
         case ParticleType::Fire:      return 0.0f;   // 质量0: 升腾靠体积特效, 粒子不默认上升
         case ParticleType::Steam:     return 0.0f;   // 质量0: 缓升靠初速度+FS

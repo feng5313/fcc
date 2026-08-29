@@ -1670,6 +1670,9 @@ int main(int argc, char **argv) {
           s.windDirection = sc.angleDeg;
           s.windStrength = sc.strength;
           s.turbulence = sc.turb;
+          // #1699R6g: t8锁flake hv0 — paramTexIdx=1-based变体号(textureIndex=paramTexIdx-1,
+          // CPU端+base82才是绝对槽位): hv0→paramTexIdx=1 (83会=82+82=164→clamp成hv9!)
+          if (tp == 8) s.paramTexIdx = 1;
           if (sc.windFactor >= 0.0f) s.paramWindFactor = sc.windFactor;
           else s.paramWindFactor = particles::getDefaultParams(
                                       (particles::ParticleType)tp).windFactor;
@@ -1699,6 +1702,11 @@ int main(int argc, char **argv) {
           float pd[24];
           int ri = ps->readFirstAliveParticle(pd, 4096);
           if (alive && ri >= 0) {
+            // TEMP-DIAG t8: texY=锁定变体验证 shape=变体 life=寿命 yaw=朝向
+            if (tp == 8)
+              dbgPrint("[e2e-dbg] %-18s texY=%.0f shape=%.1f life=%.1f "
+                       "pos=(%.1f,%.1f,%.1f)\n",
+                       sc.label, pd[17], pd[14], pd[7], pd[0], pd[1], pd[2]);
             cliPrint("[e2e-wind] t=%d %-18s pos0=(%.0f,%.0f) d=(%+7.1f,%+7.1f) "
                      "vel=(%+6.1f,%+6.1f) emWind=(%.1f,%.1f,%.2f)\n",
                      tp, sc.label, x0, y0, pd[0]-x0, pd[1]-y0, pd[4], pd[5],
@@ -1720,10 +1728,10 @@ int main(int argc, char **argv) {
       {
         struct BoltWindCase { const char *label; int texIdx; float strength; float turb; };
         const BoltWindCase boltCases[] = {
-            {"hail_w0",   87,  0.0f, 1.0f},   // paramTexIdx 1-based: 87→textureIndex86=hv4冰雹
-            {"hail_w30",  87, 30.0f, 1.0f},
-            {"meteor_w0",  89,  0.0f, 1.0f},  // 89→textureIndex88=hv6陨铁
-            {"meteor_w30", 89, 30.0f, 1.0f},
+            {"hail_w0",   5,  0.0f, 1.0f},   // paramTexIdx 1-based变体号: 5→textureIndex4=hv4冰雹
+            {"hail_w30",  5, 30.0f, 1.0f},
+            {"meteor_w0",  7,  0.0f, 1.0f},  // 7→textureIndex6=hv6陨铁
+            {"meteor_w30", 7, 30.0f, 1.0f},
             {"meteor_w30_t0", 89, 30.0f, 0.0f},
             {"meteor_w30_t5", 89, 30.0f, 5.0f},
         };

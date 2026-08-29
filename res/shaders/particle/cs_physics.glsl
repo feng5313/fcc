@@ -263,6 +263,17 @@ void main(){
         else if(svSp4 == 6u)  baseMass = 2.0;   // 熔滴: 重质下坠
         else if(svSp4 == 8u)  baseMass = 1.5;   // 流星: 中质下坠+尾迹
     }
+    // #1699R6g(风主指定): 雪雹陨 per-hv 质量 — 旧版全家族共用8.0
+    // ("雪花和陨石一样重"=风感/翻滚/湍流响应全错的根因) —
+    //   雪flake(hv0-3): 0.1 极轻随风 — massInv≈7-13, 翻滚扭矩/升力/湍流漂移全灵敏
+    //   冰雹(hv4-5):    3   实心冰球 (坠得稳, 风推得动但不乱舞)
+    //   陨石(hv6-9):    10  重陨铁 (惯性大, 翻滚沉重缓慢, 弹道稳定)
+    if(type==8u){
+        uint hvM = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
+        if(hvM <= 3u)      baseMass = 0.1;
+        else if(hvM <= 5u) baseMass = 3.0;
+        else               baseMass = 10.0;
+    }
     float absMass = abs(baseMass);
     float massInv;
     if (absMass < 0.01) {
@@ -317,11 +328,10 @@ void main(){
     }
     gravity *= (0.8 + seedA * 0.4);
     // #1699R5e: hv6-9火流星风感度保底 — 高空等离子体受风横推可见(风向滑条生效)
-    // #1699R6f: 全家族风感度保底 — 雪flake轻灵(0.47: 满档风力→稳态横漂≈200px/s),
-    // 冰雹实心次之(0.30, 下方×0.6压横=0.18有效), 陨石弹道横推(0.45) —
-    // 面板风力/风向滑条拖动全部类型立即可见
+    // #1699R6g(风主: 风30雪花只偏移一点点, 参照树叶): 雪flake飘落块drift缩水
+    //           3.5→1.5 + CPU默认windFactor 0.12→0.8(轻雪高风感) —
+    //           滑条风感度是用户全权控制, GPU不再保底压制滑条低段
     if(type==8u && hvPhys>=6u) windFactor = max(windFactor, 0.45);
-    if(type==8u && hvPhys<=3u) windFactor = max(windFactor, 0.47);
     if(type==8u && hvPhys==4u) windFactor = max(windFactor, 0.30);
     if(type==8u && hvPhys==5u) windFactor = max(windFactor, 0.30);
     if(type!=7u && type!=8u && type!=9u)
@@ -616,13 +626,19 @@ void main(){
         // 每帧趋近抹掉(旧版拖风力滑条雪完全无反应)。
         if(type==8u && hvPhys <= 3u && fallTargetPx > 1.0){
             float swF = 1.1 + fract(seed*0.041)*0.8;               // 摆频 1.1~1.9Hz
-            float swA = fallTargetPx * (0.85 + fract(seed*0.017)*0.7); // 摆幅≈雪速0.85~1.55×
+            // #1699R6g(风主: 湍流几乎毫无作用): 面板湍流放大每片摆幅(1.5×/级) —
+            // swF/swPh按seed独立 → 湍流越大雪花各自乱舞; windForce噪声项同时
+            // 经driftX(下行)以全幅度叠加, 不再被一阶环节/3.5缩水吞掉
+            float swA = fallTargetPx * (0.85 + fract(seed*0.017)*0.7)
+                      * (1.0 + emWindTurb * 1.5);
             float swPh = seed*6.2831853;
             float swX = sin(time*swF + swPh) * swA;
             float swZ = sin(time*swF*0.71 + swPh*1.3) * swA * 0.35;
             float termV = -fallTargetPx * (0.9 + 0.2*fract(seed*0.023));
-            float driftX = windForce.x / 3.5;                      // 风漂稳态速度
-            float driftZ = windForce.z / 3.5;
+            // #1699R6g: 风漂稳态速度缩水3.5→1.5(参照树叶横扫量级) —
+            // wind30×保底1.2→drift≈2400px/s(clamp 2000)=满屏横扫
+            float driftX = windForce.x / 1.5;                      // 风漂稳态速度
+            float driftZ = windForce.z / 1.5;
             vel.x += (swX + driftX - vel.x) * min(3.5*dt, 1.0);    // 一阶趋近摆动+风漂目标
             vel.z += (swZ + driftZ - vel.z) * min(3.5*dt, 1.0);
             vel.y += (termV - vel.y) * min(1.6*dt, 1.0);           // 柔性终端速度
