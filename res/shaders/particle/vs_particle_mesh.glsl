@@ -460,18 +460,43 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             bump = perlin3D(mpos*2.8+vec3(seed*0.01))*(0.02+0.18*irreg);
             mpos += mnor * bump;
         } else {
-            // 陨石: 强沟壑bump + per-meteor弹道拉伸轴 (mesh已岩壳化, 此处强化姿态差异)
-            bump = perlin3D(mpos*4.0+vec3(seed*0.03))*(0.03+0.24*irreg)
-                 - abs(perlin3D(mpos*7.0+vec3(uTime*0.2))) * 0.05 * irreg;
-            mpos += mnor * bump;
-            int mv=hv-6;
-            // #1699R5e 变体尺寸分化: 7熔岩核×1.35沉缓巨石 / 8暗星尘×0.78疾速小陨
-            mpos *= (hv==7) ? 1.35 : (hv==8) ? 0.78 : 1.0;
-            float mx_[4]=float[4](1.18,1.30,1.10,1.14);   // 陨铁/熔岩核/暗星尘/焰星 拉伸比
-            float mz_[4]=float[4](0.92,0.86,0.95,0.90);
-            float stretchX = mix(mx_[min(mv,3)], 1.22, clamp(fract(seed*0.017),0.0,1.0));
-            float stretchZ = mix(mz_[min(mv,3)], 0.90, clamp(fract(seed*0.029),0.0,1.0));
-            mpos.xz *= vec2(stretchX, stretchZ);
+            // 陨石: #1699R7(风主#8039: 4种陨石观感必须完全不同) 形状轮廓本质分化 —
+            //   6陨铁=八面体化棱面钻石轮廓(L1球吸附+强沟壑) / 7熔岩核=球体+下方熔融滴垂
+            //   8幽蓝星尘=光滑柔球(近零bump) / 9金焰焰星=泪滴彗头(尾侧锥形拉长)
+            float bump;
+            if(hv==6u){
+                bump = perlin3D(mpos*4.5+vec3(seed*0.03))*(0.05+0.30*irreg)
+                     - abs(perlin3D(mpos*8.0+vec3(uTime*0.2))) * 0.06 * irreg;
+                mpos += mnor * bump;
+                // 八面体化: 球面顶点径→L1球面(八面体) 62%吸附 = 棱面铁陨石轮廓
+                vec3 nrm6 = normalize(mpos);
+                float l1 = abs(nrm6.x) + abs(nrm6.y) + abs(nrm6.z);
+                mpos *= mix(1.0, 1.25/max(l1, 0.4), 0.62);
+                mpos.xz *= vec2(1.10, 0.94);            // 微扁 (铁陨石常见扁棱块)
+            } else if(hv==7u){
+                bump = perlin3D(mpos*3.6+vec3(seed*0.02))*(0.03+0.20*irreg);
+                mpos += mnor * bump;
+                mpos *= 1.35;                            // 沉缓巨石 (保留R5e)
+                // 熔融滴垂: 下方(-Y)顶点向下外拉伸 (重力熔融垂泪)
+                float drip7 = clamp(-normalize(mpos).y, 0.0, 1.0);
+                mpos *= 1.0 + 0.22 * drip7*drip7 * (0.7 + 0.3*sin(uTime*2.0+seed*0.01));
+                mpos.y -= drip7*drip7 * 0.28;
+            } else if(hv==8u){
+                bump = perlin3D(mpos*5.0+vec3(seed*0.05)) * 0.012;  // 近光滑柔球
+                mpos += mnor * bump;
+                mpos *= 0.78;                            // 疾速小陨 (保留R5e)
+                mpos *= 1.0 + 0.03*sin(uTime*3.3+seed*0.013);       // 幽光呼吸
+            } else {
+                bump = perlin3D(mpos*4.0+vec3(seed*0.03))*(0.02+0.12*irreg);
+                mpos += mnor * bump;
+                // 泪滴彗头: 头(-Z)圆钝, 尾(+Z)锥形拉长 (弹道方向彗星轮廓;
+                // emit侧hv9姿态已对齐速度方向 → mesh -Z即飞行朝前)
+                float ln9 = max(length(mpos), 1e-3);
+                float t9 = clamp(mpos.z / ln9, -1.0, 1.0);
+                float cone = (t9 > 0.0) ? (1.0 - 0.52*t9*t9) : (1.0 + 0.12*t9*t9);
+                mpos.x *= cone; mpos.y *= cone;
+                mpos.z *= (t9 > 0.0) ? 1.95 : 1.05;
+            }
             // 灼热脉动微缩放 (自发光陨石呼吸感)
             mpos *= 1.0 + 0.012*sin(uTime*7.0+seed*0.01);
         }
@@ -1252,13 +1277,18 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     if(type==14u) sizeMul = 0.345; // 原 1.15, 减小70%
     if(type==15u) sizeMul = 1.2;
     if(type==6u){
-        // #1709 v26 鱼大小对齐飞鸟(全长归一化, 可见全长=1.75单位×size 同鸟spanX基准)
-        // fullLen=len×(1+max(upLen,loLen)×tailLen): #1699R6 v35鱼尾新表:
-        //   小杂鱼.490 锦鲤.759 鲑鱼1.088 鲨鱼1.247(upLen0.92新表) 鳐鱼1.012 海豚.787
-        //   鲸鱼1.166 小群.432 大群.511 海豚群.660; 群鱼保留0.62群缩
+        // #1699R7(风主#8157): 物种现实体长比例 — 旧sizeMul=1.75/fullLenF全长归一化
+        // 把10种鱼的模型len差异(0.30-0.94)完全抹除 → "大小差异微小完全不符合现实"
+        // 新: 可见全长 = 1.75单位 × size × spScale[fsv]; size默认10(风主钦定),
+        // spScale=现实体长(cm/4)^0.6幂压缩(真实375×不可显示, 0.6保留层级感):
+        //   杂鱼4cm→1.00 / 锦鲤60→5.08 / 鲑90→6.47 / 鲨250→11.95 / 鳐180→9.81
+        //   豚230→11.37 / 鲸1500→35.0 / 小群5→1.14 / 大群15→2.27 / 豚群230→11.37
+        // size=10预期可见全长(px@1080p): 17.5/89/113/209/172/199/612/20/40/199
+        // (旧群鱼0.62系数废除 — 小群成员=小鱼苗1.14已由spScale表达)
         int fsvS = clamp(int(texIdxF)-62, 0, 9);
+        float spScale[10]=float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
         float fullLenF[10]=float[10](0.490,0.759,1.088,1.247,1.012,0.787,1.166,0.432,0.511,0.660);
-        sizeMul = ((fsvS >= 7) ? 0.62 : 1.0) * (1.75 / fullLenF[fsvS]);
+        sizeMul = (spScale[fsvS] * 1.75) / fullLenF[fsvS];
         float ageSecVS = (1.0 - vLifeRatio) * initLife;
         float remainSecVS = vLifeRatio * initLife;
         float birthScale = smoothstep(0.0, 0.66, ageSecVS);

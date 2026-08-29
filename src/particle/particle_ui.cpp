@@ -5083,6 +5083,15 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     ec.speedOverride = 0.0f;
     ec.massOverride = 0.0f;   // 漂浮: 无重力下落
     ec.lifeOverride = 60.0f;  // 长寿命: warmup期间不死亡
+    // #1699R7: mesh陨石(hv4-9)特写单颗化 — 默认60/s在60帧warmup出生60颗
+    // 弹道散飞陨石(cs_emit mAng随机), 观感=多颗残骸拼图+"辉光球与石块分离"
+    // (不同个体); ⚠mesh陨石特写warmup被钳4帧(L5246) → emitRate必须≥15
+    // (4帧×15/60=1.0颗准时出生); cs_emit vfxF8块(vfxF=0+posY<100)→弹道×0.3
+    // 微漂(51-102px/s)→4帧移动<7px画内, 单颗稳定展示形态+辉光+火花拖尾
+    if (type == 8 && texIdx >= 4 && (testFlags_ & 0x400) == 0) {
+        ec.emitRate = 15.0f;
+        ec.maxParticles = 2;
+    }
     // #1699R5: testFlags bit10(0x400) — 陨石弹道场景: 顶部错相发射多颗+重力下落,
     // warmup内首颗触地爆裂 — 验证飞行拖尾火星(L586 spawn链)与落地爆炸(L1730)视觉
     if (type == 8 && (testFlags_ & 0x400) != 0) {
@@ -5145,6 +5154,11 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       // 旧testFlags=0基线混入vfxE/发射位置差异, diff是假阳性。
       ec.emitPositionMode = 4;
       ec.vfxE = 1.0f;
+      // #1699R7: 单鱼折射验收 — 特写默认emitRate=60/s在45帧warmup出生~45条
+      // 459px大鱼, mode4出生深度随机散布→错位叠成"碎块拼图"毁掉形态验收;
+      // 1.5/s→1条完整锦鲤俯视+折射形变, diff覆盖面积仍>0.4%判据
+      ec.emitRate = 1.5f;
+      ec.maxParticles = 2;
     }
     g_particleSystem->addEmitter(ec);
     if (type == 6 && (testFlags_ & 0x100) != 0) {

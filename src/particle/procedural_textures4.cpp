@@ -1091,6 +1091,19 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
         if (a > PI / 6.0f) a = PI / 3.0f - a;
         return a;
     };
+    // #1699R7 陨石家族辅助: ssR=smoothstep(0,1,x) / rimFire6=外缘烧蚀环带0.55-1.0
+    // / ballMask6=圆形渐隐mask(r0.82-1.0→0, 火球轮廓)
+    auto ssR = [](float x) -> float {
+        x = x < 0.f ? 0.f : (x > 1.f ? 1.f : x);
+        return x * x * (3.f - 2.f * x);
+    };
+    // 捕获r(像素半径0~1角)的闭包, 依赖循环变量r → 定义为带r实参的形式
+    auto rimFireR = [ssR](float rArg) -> float {
+        return ssR(clamp01((rArg - 0.55f) / 0.45f));
+    };
+    auto ballMaskR = [ssR](float rArg) -> float {
+        return 1.0f - ssR(clamp01((rArg - 0.82f) / 0.18f));
+    };
 
     const float v = (float)variant;
     for (int y = 0; y < sz; y++) {
@@ -1315,53 +1328,127 @@ Texture generateSnowBoltVariant(int variant, uint32_t seed) {
                 float band = 0.5f + 0.5f * sinf(u * 12.0f + vv * 7.0f + n1 * 3.0f);
                 Rv = std::min(1.0f, Rv + powf(band, 3.0f) * 0.10f);
             } else {
-                // ===== 陨石家族(hv6-9): #1699R5d 火流星重画 (风主#8090: 下落陨石绝非黑石!) =====
-                // 物理常识: 高速大气烧蚀=炽热火球 — 白炽激波核+炽热岩浆壳+白热熔流裂缝+
-                // 边缘火焰舔边, 全体色温R>G>B; 旧版暗岩壳rockL0.10-0.16=黑石(已废)
-                // 主题色: 6橙红火焰 / 7紫焰 / 8幽蓝星辉焰 / 9金焰
+                // ===== 陨石家族(hv6-9): #1699R7 四种陨石彻底分化 (风主#8039:
+                // "4种陨石观感毫无区别! 发光模型/拖尾/下落速度/姿态/爆炸方式全部必须完全不同")
+                // 贴图分工: 6陨铁=金属灰蓝+拇指坑+烧蚀橙缘(铁陨石regmaglypt)
+                //           7熔岩核=黑褐岩壳+炽橙裂缝网(壳暗浆亮, 与6的金属灰完全不同)
+                //           8幽蓝星尘=深蓝紫柔光球+星点+青环(无岩石感, 半透明辉光)
+                //           9金焰焰星=过曝金白核+流动焰纹(彗头泪滴方向性)
                 float eR, eG, eB;
-                if (variant == 6)      { eR=1.00f; eG=0.42f; eB=0.10f; }
-                else if (variant == 7) { eR=0.95f; eG=0.35f; eB=0.90f; }
+                if (variant == 6)      { eR=1.00f; eG=0.45f; eB=0.14f; }
+                else if (variant == 7) { eR=1.00f; eG=0.42f; eB=0.10f; }
                 else if (variant == 8) { eR=0.40f; eG=0.80f; eB=1.00f; }
                 else                   { eR=1.00f; eG=0.85f; eB=0.35f; }
 
-                // 炽热岩浆壳基色: 深红熔壳→主题炽热色 (不再有黑岩区)
-                float rn = clamp01(n1 * 0.6f + turb * 0.4f);
-                float shellMix = 0.30f + 0.45f * rn;
-                Rv = lerp(0.45f, eR, shellMix);
-                Gv = lerp(0.08f, eG, shellMix);
-                Bv = lerp(0.03f, eB, shellMix);
-
-                // 白炽激波核: 迎风面偏置大面积白热 (#1699R5d: σ0.42占本体45%直径,
-                // 真实火流星激波驻点白炽区覆盖迎风大半面)
-                float hotNx = dx * 2.0f + 0.30f, hotNy = dy * 2.0f + 0.26f;
-                float hotD = sqrtf(hotNx * hotNx + hotNy * hotNy);
-                float whiteCore = expf(-hotD * hotD * 3.2f) * (0.62f + 0.38f * n2);
-                // 熔流裂缝: 白热化熔流 (涌出的等离子熔岩)
-                float veinN = turbulence2D(perlin3, u * 5.0f + 31.0f, vv * 5.0f, 4);
-                float veinBand = 1.0f - smoothstep(clamp01(fabsf(veinN - 0.50f) * 14.0f));
-                float fineCrack = (turb > 0.665f) ? 1.0f : 0.0f;
-                float veins = clamp01(veinBand * (variant == 8 ? 0.55f : 1.0f))
-                            + fineCrack * 0.5f;
-                // 星尘闪点 (hv8主特征, 其他族少量)
-                float spkN = perlin.noise(u * 26.0f + 91.0f, vv * 26.0f) * 0.5f + 0.5f;
-                float stars = powf(clamp01((spkN - 0.78f) / 0.22f), 2.0f);
-                // 白热叠加: G随glow平方增长/B随立方增长 → 核白黄、周缘橙红 (正确火色温)
-                float glow = clamp01(whiteCore + veins * 0.85f
-                                   + stars * (variant == 8 ? 0.9f : 0.35f));
-                Rv = lerp(Rv, 1.00f, glow);
-                Gv = lerp(Gv, 0.96f, glow * glow);
-                Bv = lerp(Bv, 0.82f, glow * glow * glow);
-                // 外缘烧蚀火焰渐变 (0.55-1.0环带: 主题色火焰舔边, 绝不暗化)
-                float rimFire = smoothstep(clamp01((r - 0.55f) / 0.45f));
-                Rv = lerp(Rv, eR * 1.05f, rimFire * 0.55f);
-                Gv = lerp(Gv, eG * 0.85f, rimFire * 0.55f);
-                Bv = lerp(Bv, eB * 0.60f, rimFire * 0.55f);
-                // #1699R5d: 圆形渐隐mask (r0.82-1.0→0) — 火球圆形轮廓+边缘火焰辉光
-                // 渐隐; 旧版alpha全1方块在炽热贴图下方形轮廓露馅
-                float ballMask = 1.0f - smoothstep(clamp01((r - 0.82f) / 0.18f));
-                Rv *= ballMask; Gv *= ballMask; Bv *= ballMask;
-                flakeA = ballMask;
+                if (variant == 6) {
+                    // --- 陨铁: 金属灰蓝基底+斜向反光带+Regmaglypt拇指坑+烧蚀橙缘 ---
+                    // #1699R7v2: 基底加深 (旧0.16-0.55被特写强光照成白瓷, 失金属感)
+                    float metal = n1 * 0.5f + turb * 0.5f;
+                    Rv = lerp(0.07f, 0.24f, metal);            // 冷铁灰 (深)
+                    Gv = lerp(0.10f, 0.29f, metal);
+                    Bv = lerp(0.15f, 0.40f, metal);            // 蓝调铁色
+                    // 斜向各向异性反光带 (金属光泽: 亮暗相间条纹)
+                    float band6 = 0.5f + 0.5f * sinf((u + vv) * 14.0f + n2 * 2.5f);
+                    float bandAmt = powf(band6, 4.0f) * 0.55f;
+                    Rv = std::min(1.0f, Rv + bandAmt * 0.75f);
+                    Gv = std::min(1.0f, Gv + bandAmt * 0.80f);
+                    Bv = std::min(1.0f, Bv + bandAmt * 0.85f);
+                    // 拇指坑 (regmaglypt: 浅椭圆凹坑, 坑内暗+坑缘亮脊)
+                    // #1699R7v2: 阈值带0.10→0.17加宽, 坑占面更大 (vision: 特写下坑太细碎)
+                    float pit = perlin2.noise(u * 7.5f + 41.0f, vv * 7.5f) * 0.5f + 0.5f;
+                    float pitD = clamp01((pit - 0.42f) / 0.17f) * clamp01((0.66f - pit) / 0.07f);
+                    float pitMask = clamp01((r - 0.10f) / 0.18f) * (1.0f - rimFireR(r));
+                    Rv *= (1.0f - pitD * 0.62f * pitMask);
+                    Gv *= (1.0f - pitD * 0.58f * pitMask);
+                    Bv *= (1.0f - pitD * 0.50f * pitMask);
+                    float pitRim = pitD * clamp01((pit - 0.36f) / 0.06f) * (1.0f - pitD) * pitMask;
+                    Rv = std::min(1.0f, Rv + pitRim * 0.55f);
+                    Gv = std::min(1.0f, Gv + pitRim * 0.55f);
+                    Bv = std::min(1.0f, Bv + pitRim * 0.58f);
+                    // 烧蚀融壳边缘: 迎风侧橙红融流 (铁陨石过烧蚀面)
+                    float abl = rimFireR(r) * (0.4f + 0.6f * turb);
+                    float veinM = clamp01(1.0f - fabsf(turb - 0.5f) * 7.0f);
+                    abl = clamp01(abl + veinM * 0.45f * (0.3f + 0.7f * r));
+                    Rv = lerp(Rv, 1.00f, abl * 0.85f);
+                    Gv = lerp(Gv, 0.45f, abl * 0.80f);
+                    Bv = lerp(Bv, 0.12f, abl * 0.75f);
+                    flakeA = ballMaskR(r);
+                } else if (variant == 7) {
+                    // --- 熔岩核: 暗黑褐岩壳 + 炽橙裂缝网络 + 白热熔池 (壳暗浆亮) ---
+                    float crust = clamp01(n1 * 0.55f + turb * 0.45f);
+                    Rv = lerp(0.10f, 0.30f, crust);            // 暗黑褐壳 (与hv6金属灰蓝完全不同)
+                    Gv = lerp(0.06f, 0.20f, crust);
+                    Bv = lerp(0.04f, 0.14f, crust);
+                    // 裂缝网: 低频大脉络(#1699R7v2: 高频噪声在特写下=细碎噪点无裂缝感,
+                    // 改perlin3低频2.6周期+紧band→粗大熔岩裂缝脉络) + 中频支网
+                    float veinLo = turbulence2D(perlin3, u * 2.6f + 17.0f, vv * 2.6f, 3);
+                    float veinA = 1.0f - smoothstep(clamp01(fabsf(veinLo - 0.50f) * 7.5f));
+                    float veinB = 1.0f - smoothstep(clamp01(fabsf(turb - 0.50f) * 9.0f));
+                    float vein7 = clamp01(veinA * 0.90f + veinB * 0.40f);
+                    // 裂缝宽度不均: 中心区更宽 (熔池)
+                    vein7 *= clamp01(0.55f + 0.75f * expf(-r * r * 2.2f));
+                    Rv = lerp(Rv, 1.00f, vein7);
+                    Gv = lerp(Gv, 0.52f, vein7 * vein7);
+                    Bv = lerp(Bv, 0.10f, vein7 * vein7 * vein7);
+                    // 白热熔池: 中心偏置高亮
+                    float pool7 = expf(-r * r * 5.5f) * clamp01(n1 * 0.8f + 0.3f);
+                    Rv = lerp(Rv, 1.00f, pool7);
+                    Gv = lerp(Gv, 0.90f, pool7 * pool7);
+                    Bv = lerp(Bv, 0.55f, pool7 * pool7 * pool7);
+                    // 边缘熔融光晕 (橙红)
+                    float rim7 = rimFireR(r);
+                    Rv = lerp(Rv, eR * 1.05f, rim7 * 0.60f);
+                    Gv = lerp(Gv, eG * 0.55f, rim7 * 0.50f);
+                    Bv = lerp(Bv, eB * 0.25f, rim7 * 0.45f);
+                    flakeA = ballMaskR(r);
+                } else if (variant == 8) {
+                    // --- 幽蓝星尘: 深蓝紫柔光球 + 白星点 + 青色星环 (无岩石感) ---
+                    float coreG = expf(-r * r * 3.0f);         // 内部幽蓝辉光
+                    float halo8 = expf(-r * r * 1.1f);
+                    Rv = lerp(0.05f, 0.30f, halo8);            // 深蓝紫基底
+                    Gv = lerp(0.10f, 0.55f, coreG);
+                    Bv = lerp(0.28f, 1.00f, coreG);
+                    // 星点闪烁 (高频噪声阈值)
+                    float spk8 = perlin.noise(u * 30.0f + 91.0f, vv * 30.0f) * 0.5f + 0.5f;
+                    float star8 = powf(clamp01((spk8 - 0.74f) / 0.26f), 1.6f);
+                    star8 *= clamp01(1.15f - r);
+                    Rv = std::min(1.0f, Rv + star8 * 0.95f);
+                    Gv = std::min(1.0f, Gv + star8 * 0.98f);
+                    Bv = std::min(1.0f, Bv + star8);
+                    // 青色星环 (r=0.55宽环, #1699R7v2: 0.030→0.050加宽+亮度增强 特写可辨)
+                    float ring8 = 1.0f - ssR((fabsf(r - 0.55f) - 0.050f + 0.030f * sinf(ang * 2.0f + 1.1f)) / 0.06f);
+                    Rv = std::min(1.0f, Rv + ring8 * 0.40f);
+                    Gv = std::min(1.0f, Gv + ring8 * 0.90f);
+                    Bv = std::min(1.0f, Bv + ring8 * 0.95f);
+                    // 柔光渐隐 (比其他陨石边缘更透明 = 光球感)
+                    float mask8 = 1.0f - smoothstep(clamp01((r - 0.62f) / 0.38f));
+                    Rv *= mask8; Gv *= mask8; Bv *= mask8;
+                    flakeA = mask8;
+                } else {
+                    // --- 金焰焰星: 过曝金白核 + 流动焰纹 (彗头方向性泪滴) ---
+                    // 弹道方向性: 焰流向-V(贴图下侧=运动后方)拖长
+                    float tail = clamp01((vv - 0.30f) / 0.70f); // 0=头区, 1=尾区
+                    float coreG = expf(-r * r * (4.5f - 2.0f * tail) * (0.7f + 0.3f * dx * dx));
+                    float head9 = expf(-(dx * dx + (dy + 0.10f) * (dy + 0.10f)) * 6.0f);
+                    Rv = lerp(0.65f, 1.00f, coreG);
+                    Gv = lerp(0.38f, 0.96f, coreG * coreG);
+                    Bv = lerp(0.10f, 0.70f, coreG * coreG * coreG);
+                    // 金焰流动条纹 (沿切向的焰舌, #1699R7v2: 频率5→3.2 加粗焰纹)
+                    float flame9 = 0.5f + 0.5f * sinf(ang * 3.2f + r * 6.5f + n1 * 2.0f);
+                    float flameAmt = powf(flame9, 2.2f) * clamp01(r - 0.08f) * (0.55f + 0.55f * tail);
+                    Rv = std::min(1.0f, Rv + flameAmt * 0.65f);
+                    Gv = std::min(1.0f, Gv + flameAmt * 0.36f);
+                    // 白热头部 (迎风极亮)
+                    Rv = lerp(Rv, 1.00f, head9 * 0.9f);
+                    Gv = lerp(Gv, 1.00f, head9 * head9 * 0.85f);
+                    Bv = lerp(Bv, 0.92f, head9 * head9 * head9 * 0.75f);
+                    // 边缘金焰舔边
+                    float rim9 = rimFireR(r);
+                    Rv = lerp(Rv, eR, rim9 * 0.75f);
+                    Gv = lerp(Gv, eG * 0.80f, rim9 * 0.60f);
+                    Bv = lerp(Bv, eB * 0.35f, rim9 * 0.50f);
+                    flakeA = ballMaskR(r);
+                }
             }
 
             uint8_t* p4 = &t.data[(y * sz + x) * 4];

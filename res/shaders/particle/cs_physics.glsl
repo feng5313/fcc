@@ -319,14 +319,18 @@ void main(){
         // 陨石0.38→0.60 / 冰雹0.18→0.45 (实心坠物湍流响应居中)
         turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.60 : 0.45) : 0.06;
         // #1699R6h2(风主#8139变更): 冰雹下落速度×1.2 / 陨石×1.5 —
-        // 7熔岩核沉缓×0.72 / 8暗星尘疾速×1.30 分化保留(乘在1.5之上)
+        // #1699R7(风主#8039: 4种陨石下落速度必须完全不同): 按物种现实密度分级 —
+        //   6陨铁(铁镍致密)1.75 / 7熔岩核(岩石巨块沉缓)1.30 / 8幽蓝星尘(轻质光尘飘)0.95
+        //   / 9金焰焰星(长焦彗星最疾弹道)2.05 — 旧7×0.72/8×1.30分级反直觉(星尘最快?)
+        //   废除, 四档互不相同且差异>2倍
         if(type==8u){
             if(hvPhys <= 5u){
                 fallTargetPx *= 1.2;
             } else {
                 fallTargetPx *= 1.5;
-                if(hvPhys==7u)      fallTargetPx *= 0.72;
-                else if(hvPhys==8u) fallTargetPx *= 1.30;
+                if(hvPhys==7u)      fallTargetPx *= 0.867;   // 熔岩核1.30
+                else if(hvPhys==8u) fallTargetPx *= 0.633;   // 星尘0.95
+                else if(hvPhys==9u) fallTargetPx *= 1.367;   // 焰星2.05
             }
         }
     } else if(type==8u){
@@ -636,7 +640,11 @@ void main(){
         if((type==7u || boltMeshFamP) && fallTargetPx > 1.0){
             float vyT = -fallTargetPx * (0.92 + 0.16*seedA);
             if(type==8u){
-                vel.y = mix(vel.y, -fallTargetPx*1.75, clamp(2.2*dt, 0.0, 1.0));
+                // #1699R7 姿态/坠感分化: 收敛速率分级 — 陨铁/焰星硬弹道(快收敛),
+                // 熔岩核沉缓(中), 星尘飘(慢approach=轻盈悬浮感)
+                float apR = (hvPhys==6u) ? 3.0 : (hvPhys==7u) ? 2.0
+                          : (hvPhys==8u) ? 1.1 : 3.4;
+                vel.y = mix(vel.y, -fallTargetPx*1.75, clamp(apR*dt, 0.0, 1.0));
             } else {
                 vel.y = mix(vel.y, vyT, clamp(6.0*dt, 0.0, 1.0));
                 vel.xz *= max(0.0, 1.0 - 2.5*dt);
@@ -677,8 +685,11 @@ void main(){
         }
         pos += vel*dt;
 
-        // #1699R5c(vision): 离散松散点列不像拖尾 → 66Hz密集+size18-50px+速度贴弹道
-        // (vel*0.22, 散布收窄) → 火星重叠融合成连续炽热光带; alive≈66Hz×0.8s≈53颗
+        // #1699R7(风主#8039: 4种陨石拖尾/发光必须完全不同): per-variant 拖尾风格 —
+        //   6陨铁=稀疏迸溅金属火花(40Hz 大角度散射 短命白黄)
+        //   7熔岩核=熔岩滴(55Hz 大滴慢速下坠弧 长命橙红)
+        //   8幽蓝星尘=连续细光带(110Hz 极小散布贴弹道 幽蓝)
+        //   9金焰焰星=长彗尾(70Hz 大粒子长寿命+热浮力上飘 金色)
         if(type==8u){
             uint hvT = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
             if(hvT >= 6u){
@@ -686,74 +697,109 @@ void main(){
                 // #1699R5c: 门限回世界单位 — vs_particle L112渲染端统一×screenScale,
                 // spawn端任何size/速度再乘screenScale都是双重缩放(FBO512下quad缩水47%)
                 if(spdT > 60.0){
-                    // #1699R5d: 88Hz — 间距732/88=8.3单位(3.9px) << 橙环直径6.6-15px
-                    // → 感知环带充分重叠, 消除串珠感
-                    float phT = fract(time * 88.0 + float(idx) * 0.61803);
-                    if(phT < 88.0 * dt){
+                    float trailHz, lifeLo, lifeHi, szLo, szHi, spSpread, backK, velK, dHue, alT;
+                    float upDrift = 0.0;
+                    if(hvT==6u){        // 陨铁: 稀疏迸溅火花
+                        trailHz=40.0; lifeLo=0.25; lifeHi=0.45; szLo=12.0; szHi=26.0;
+                        spSpread=95.0; backK=0.35; velK=0.10; dHue=48.0; alT=0.95;
+                    } else if(hvT==7u){ // 熔岩核: 熔岩滴下坠弧
+                        trailHz=55.0; lifeLo=0.70; lifeHi=1.30; szLo=22.0; szHi=42.0;
+                        spSpread=45.0; backK=0.55; velK=0.50; dHue=22.0; alT=0.90;
+                    } else if(hvT==8u){ // 星尘: 连续细光带
+                        trailHz=110.0; lifeLo=0.35; lifeHi=0.60; szLo=14.0; szHi=24.0;
+                        spSpread=10.0; backK=0.90; velK=0.30; dHue=205.0; alT=0.85;
+                    } else {            // 焰星: 长彗尾+热浮力
+                        trailHz=70.0; lifeLo=0.55; lifeHi=0.85; szLo=30.0; szHi=56.0;
+                        spSpread=26.0; backK=0.55; velK=0.30; dHue=45.0; alT=0.90;
+                        upDrift=140.0;
+                    }
+                    float hueT = p.typeColor.z;
+                    float dHueT = (hueT < 0.0) ? dHue : hueT;   // 随机哨兵→变体主题色
+                    float phT = fract(time * trailHz + float(idx) * 0.61803);
+                    if(phT < trailHz * dt){
                         uint ciT;
                         if(fwAllocChild(ciT)){
-                            float tickT = floor(time * 88.0);
+                            float tickT = floor(time * trailHz);
                             float rT  = fract(sin((float(idx) + tickT) * 91.173) * 43758.5453);
                             float rT2 = fract(sin((float(idx) + tickT) * 29.771) * 123.456);
-                            float hueT = p.typeColor.z;
-                            float dHueT = (hueT < 0.0) ? 22.0 : hueT;   // 随机模型哨兵→熔岩橙红
-                            // #1699R5e 四变体尾迹色分化: 6橙红/7紫焰/8幽蓝/9金焰
-                            // (旧版全落哨兵dHue22橙红→四陨石尾迹趋同"没区别")
-                            if(hvT==7u) dHueT = 285.0; else if(hvT==8u) dHueT = 205.0;
-                            else if(hvT==9u) dHueT = 45.0;
-                            // #1699R5c: life 0.5-1.1s — 66Hz×0.8s均值→alive≈53颗恒定光带
-                            float lifeT = 0.50 + rT * 0.60;
-                            Particle mt;
+                            // 按tick回溯主体弹道精确布点 (ageT连续递增→位置连续铺满弹道)
+                            float ageT = max(time - tickT / trailHz, 0.0);
                             vec3 backT = -vel / max(spdT, 1.0);
-                            // #1699R5d(量化诊断): 拖尾断裂根因=出生偏移backT×size×(0.4-1.3)
-                            // 随机窗口135世界单位 >> 发射间距11单位 → 火星链天生散乱(gap 31px)
-                            // 修复: 按tick回溯主体弹道精确布点 — ageT连续递增→位置连续铺满弹道
-                            // (相邻间距=vel/66≈11单位×0.474=5.2px << quad 8.5-24px → 重叠光带)
-                            float ageT = max(time - tickT / 88.0, 0.0);
-                            vec3 trailPos = pos - vel * ageT * 0.88
+                            vec3 trailPos = pos - vel * ageT * backK
                                           + backT * size * (0.45 + rT2 * 0.25);
+                            float lifeT = lifeLo + rT * (lifeHi - lifeLo);
+                            Particle mt;
                             // size禁乘screenScale — vs渲染端统一乘一次(双重缩放详见R5c)
-                            // 26-58px物理单位→FBO512下12-27px quad, 橙环带充分重叠
-                            mt.posSize = vec4(trailPos, (26.0 + rT2 * 32.0));
-                            // 速度贴弹道(×0.22) + 微散布 → 光带自然宽度
-                            mt.velLife = vec4(vel * 0.22 + vec3((rT - 0.5) * 28.0,
-                                              (rT2 - 0.3) * 20.0, 0.0), lifeT);
+                            mt.posSize = vec4(trailPos, szLo + rT2 * (szHi - szLo));
+                            // 散布: 星尘≈零散布(细光带) / 陨铁大角度迸溅
+                            mt.velLife = vec4(vel * velK + vec3((rT - 0.5) * spSpread,
+                                              (rT2 - 0.3) * spSpread * 0.7 + upDrift, 0.0), lifeT);
                             mt.rotation = vec4(0.0, 0.0, lifeT, rT * 1.2);
                             mt.angVel = vec4(0.0);
-                            mt.typeColor = vec4(4.0, 165.0, floor(clamp(dHueT, 0.0, 360.0)) + 0.96, 0.95); // tex165炽热火星(R5b): 白热实心亮核, slot51光斑白核太窄不可见
+                            mt.typeColor = vec4(4.0, 165.0, floor(clamp(dHueT, 0.0, 360.0)) + 0.96, alT);
                             mt.extra = vec4(0.9, 0.0, 0.0, 0.0);        // extra.z=0 不占配额
                             particles[ciT] = mt;
                         }
                     }
                 }
-                // === 火焰包裹层: 大ember常驻本体位置, additive叠出过曝火球 (#1699R5d) ===
-                // 本体mesh贴图再炽热也只是"亮面", 真实火流星的火球感=等离子鞘辉光
-                // 包裹本体+外扩光晕 — 60Hz大尺寸ember跟随主体, 火焰呼吸脉动
-                // (backT/dHueT局部重声明: 上块变量已出作用域)
-                float phW = fract(time * 60.0 + float(idx) * 0.311);
-                if(phW < 60.0 * dt){
+                // === 火焰包裹层: ember常驻本体位置, additive叠出辉光火球 ===
+                // #1699R7 发光模型分化: 6薄橙光(45Hz×0.9-1.05, α0.25) /
+                // 7强橙脉动(80Hz×1.10-1.45, α0.55) / 8幽蓝冷光(60Hz×1.15-1.35, α0.45) /
+                // 9过曝金白(100Hz×1.20-1.50, α0.70) — 四种辉光频率/尺寸/亮度全不同
+                // #1699R7v4: 寿命0.12-0.2s — 单颗特写下滞后≈86px/s×0.15≈13px贴体,
+                // alive≈Hz×life重叠成稳定光环 (0.04s寿命=alive 2-3颗闪烁)
+                float wrapHz = (hvT==6u) ? 45.0 : (hvT==7u) ? 80.0 : (hvT==8u) ? 60.0 : 100.0;
+                float phW = fract(time * wrapHz + float(idx) * 0.311);
+                if(phW < wrapHz * dt){
                     uint ciW;
                     if(fwAllocChild(ciW)){
                         Particle mw;
-                        float rW = fract(sin((float(idx) + floor(time * 60.0)) * 53.77) * 269.5);
-                        vec3 backW = -vel / max(spdT, 1.0);
+                        float rW = fract(sin((float(idx) + floor(time * wrapHz)) * 53.77) * 269.5);
+                        float spdW = max(length(vel), 1.0);
+                        vec3 backW = -vel / spdW;
                         float hueW = p.typeColor.z;
-                        float dHueW = (hueW < 0.0) ? 22.0 : hueW;
-                        // #1699R5e 包裹层主题色分化(同尾迹): 7紫/8蓝/9金
-                        {
-                            uint hvW = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
-                            if(hvW==7u) dHueW = 285.0; else if(hvW==8u) dHueW = 205.0;
-                            else if(hvW==9u) dHueW = 45.0;
-                        }
-                        // 位置=本体中心微后偏(辉光略拖尾), 尺寸=本体×1.05-1.30(包裹轮廓)
-                        mw.posSize = vec4(pos + backW * size * 0.10,
-                                          size * (1.05 + rW * 0.25));
-                        mw.velLife = vec4(vel * 0.92, 0.14 + rW * 0.08);
+                        float dHueW = (hueW < 0.0) ? ((hvT==6u) ? 48.0 : (hvT==7u) ? 22.0
+                                                     : (hvT==8u) ? 205.0 : 45.0) : hueW;
+                        float wrapMul, wrapAl, wrapVelK, wrapLife;
+                        if(hvT==6u){      wrapMul=0.95+rW*0.10; wrapAl=0.25; wrapVelK=0.92; wrapLife=0.10+rW*0.06; }
+                        else if(hvT==7u){ wrapMul=1.10+rW*0.35; wrapAl=0.55; wrapVelK=0.90; wrapLife=0.12+rW*0.06; }
+                        else if(hvT==8u){ wrapMul=1.15+rW*0.20; wrapAl=0.45; wrapVelK=0.94; wrapLife=0.10+rW*0.05; }
+                        else {            wrapMul=1.20+rW*0.30; wrapAl=0.70; wrapVelK=0.92; wrapLife=0.14+rW*0.06; }
+                        mw.posSize = vec4(pos + backW * size * 0.10, size * wrapMul);
+                        mw.velLife = vec4(vel * wrapVelK, wrapLife);
                         mw.rotation = vec4(0.0);
                         mw.angVel = vec4(0.0);
-                        mw.typeColor = vec4(4.0, 165.0, floor(clamp(dHueW, 0.0, 360.0)) + 0.96, 0.55);
+                        mw.typeColor = vec4(4.0, 165.0, floor(clamp(dHueW, 0.0, 360.0)) + 0.96, wrapAl);
                         mw.extra = vec4(0.9, 0.0, 0.0, 0.0);
                         particles[ciW] = mw;
+                    }
+                }
+                // === 外层大光晕 (#1699R7 双层包裹) — 大尺寸低α主题色光雾,
+                // 与本体mesh融合成完整"燃烧团", 消除"石头+分离光球"的割裂感 ===
+                {
+                    float outerHz = 40.0;
+                    float phO = fract(time * outerHz + float(idx) * 0.707);
+                    if(phO < outerHz * dt){
+                        uint ciO;
+                        if(fwAllocChild(ciO)){
+                            Particle mo;
+                            float rO = fract(sin((float(idx) + floor(time * outerHz)) * 77.71) * 391.7);
+                            float spdO = max(length(vel), 1.0);
+                            vec3 backO = -vel / spdO;
+                            float hueO = p.typeColor.z;
+                            float dHueO = (hueO < 0.0) ? ((hvT==6u) ? 30.0 : (hvT==7u) ? 22.0
+                                                         : (hvT==8u) ? 205.0 : 45.0) : hueO;
+                            float oMul = (hvT==6u) ? 1.45+rO*0.35 : (hvT==7u) ? 1.70+rO*0.45
+                                       : (hvT==8u) ? 1.55+rO*0.40 : 1.80+rO*0.50;
+                            float oAl  = (hvT==6u) ? 0.16 : (hvT==7u) ? 0.30
+                                       : (hvT==8u) ? 0.22 : 0.32;
+                            mo.posSize = vec4(pos + backO * size * 0.16, size * oMul);
+                            mo.velLife = vec4(vel * 0.90, 0.10 + rO * 0.06);
+                            mo.rotation = vec4(0.0); mo.angVel = vec4(0.0);
+                            mo.typeColor = vec4(4.0, 165.0, floor(clamp(dHueO, 0.0, 360.0)) + 0.96, oAl);
+                            mo.extra = vec4(0.9, 0.0, 0.0, 0.0);
+                            particles[ciO] = mo;
+                        }
                     }
                 }
             }
@@ -1326,7 +1372,16 @@ void main(){
                 sin(time*0.055+flockSeed*0.7)*70.0*pxS);
 
             // --- boids 邻域扫描 (同发射器+同种鱼; SSBO随机读, span上限保护) ---
-            float sepRad = max(size*0.60, 10.0*pxS);            // 分离半径(测试size70/实size8均适)
+            // #1699R7 物种现实比例系数 (与vs_particle_mesh spScale同表) —
+            // 成员视觉全长=size×spScale×1.75×screenScale; CS分离/编队半径必须随
+            // 成员视觉尺寸缩放, 否则大物种(海豚群11.37×)互相叠成一坨
+            float spScaleF;
+            {
+                int fsvSc = clamp(int(p.typeColor.y - 62.0 + 0.5), 0, 9);
+                float spS[10]=float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
+                spScaleF = spS[fsvSc];
+            }
+            float sepRad = max(size*0.60*spScaleF, 10.0*pxS);   // 分离半径(测试size70/实size10均适)
             float nRad   = max(((fsv==7)?54.0:(fsv==8)?70.0:100.0)*pxS, sepRad*2.3);
             float nR2    = nRad*nRad;
             vec3  sepA = vec3(0.0), aliA = vec3(0.0), cohA = vec3(0.0);
@@ -1379,7 +1434,7 @@ void main(){
                 float rN7 = sqrt(hF2);
                 float orbB7 = time*(1.05+fract(flockSeed*0.11)*0.3)*(0.55+1.1*rN7)
                             + flockSeed + memF*6.28;
-                float rb7 = max((16.0 + 46.0*rN7)*pxS, size*(0.35+0.80*rN7)) * packMul;
+                float rb7 = max((16.0 + 46.0*rN7)*pxS, size*(0.35+0.80*rN7)*spScaleF) * packMul;
                 float incF7 = (hF3-0.5)*0.9;
                 targetF = anchorF2 + vec3(cos(orbB7)*rb7*0.55,
                                           sin(orbB7)*rb7*sin(incF7)*0.55,
@@ -1398,8 +1453,8 @@ void main(){
                 float latM8 = (0.18 + 1.82*pow(rk8, 0.85)) * (0.7 + 0.6*hF3);
                 // #1709: V尺寸随size自适应 — 槽位间距必须≥sepRad(size×0.6), 否则
                 // 分离力沿x打散rank序(fsv8塌球根因); size70测试→大V/size10实→紧凑V
-                float vlen8 = max(4.0*size, 150.0*pxS);      // 纵深全长 (域适配封顶)
-                float vlat8 = max(1.15*size, 38.0*pxS);      // 横向特征长度
+                float vlen8 = max(4.0*size*spScaleF, 150.0*pxS);      // 纵深全长 (域适配封顶)
+                float vlat8 = max(1.15*size*spScaleF, 38.0*pxS);      // 横向特征长度
                 vec3 slot8 = lat8 * (colS8 * latM8 * vlat8 * packMul)
                            - fwd8 * (rk8 * vlen8 * packMul);
                 slot8 += vec3(sin(time*1.3+memF*5.0)*5.0,
@@ -1412,7 +1467,7 @@ void main(){
                 vec3 fwd9 = vec3(dirSign9, 0.0, 0.0);
                 vec3 lat9 = vec3(0.0, 0.0, dirSign9);
                 float arcA9 = (memF-0.5)*2.6;
-                float arcR9 = max((60.0+memF*110.0)*pxS, size*0.9 + memF*size*0.8) * packMul;
+                float arcR9 = max((60.0+memF*110.0)*pxS, (size*0.9 + memF*size*0.8)*spScaleF) * packMul;
                 float arcPos9 = (memF-0.5)*2.0;
                 float jp9 = time*(1.15+fract(flockSeed*0.13)*0.3) - arcPos9*1.9 + memF*0.31;
                 targetF = anchorF2 + lat9*(sin(arcA9)*arcR9*0.55) + fwd9*(cos(arcA9)*arcR9*0.28);
@@ -1889,7 +1944,10 @@ void main(){
         int emIdSm = int(p.extra.y);
         if(hvPhys >= 4u && emIdSm >= 0 && emIdSm < uEmitterWindCount)
             spinMul = clamp(emitters[emIdSm].windEnv.w, 0.0, 3.0);
-        float spinBase = (hvPhys <= 3u) ? 11.0 : (hvPhys <= 5u ? 7.0 : 9.5);
+        // #1699R7 姿态分化: 持续扭矩也按hv分级 — 陨铁狂暴9.5/熔岩核沉缓4.0/
+        // 星尘轻摆2.5/焰星0.6(彗星弹道稳定, 头始终指向飞行方向)
+        float spinBase = (hvPhys <= 3u) ? 11.0 : (hvPhys <= 5u ? 7.0
+                        : (hvPhys==6u ? 9.5 : (hvPhys==7u ? 4.0 : (hvPhys==8u ? 2.5 : 0.6))));
         aeroTorquePitch = pitchNoise * turbFactor * spinBase * spinMul
                         + perlin3D(vec3(seed*0.13, time*0.41, pos.y*0.01)) * 5.0 * spinMul;
         aeroTorqueRoll = perlin3D(vec3(seed*0.2, time*0.33, pos.x*0.01)) * spinBase * spinMul;
@@ -1961,19 +2019,37 @@ void main(){
         // #1699 雪雹陨家族分流: hv6-9陨石触地爆裂 / hv0-3雪flake融化着陆
         uint hvG = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
         if(type==8u && hvG >= 6u){
-            // === 陨石落地爆炸: 自身即死 + 径向熔岩火星飞溅 (fwAllocChild不占配额) ===
+            // === 陨石落地爆炸 (#1699R7 四种爆炸方式完全不同, 风主#8039) ===
+            // 6陨铁=金属碎裂: 少量大碎片弹跳 + 白黄火花高速迸射
+            // 7熔岩核=岩浆喷溅: 中速熔岩滴高抛 + 长燃残渣
+            // 8幽蓝星尘=星尘迸散: 大量细光尘全向放射飘散
+            // 9金焰焰星=火焰冲击: 地面冲击波环(低仰角高速环面) + 金焰喷发
             float hueIn = p.typeColor.z;
-            float dHueG = (hueIn < 0.0) ? 22.0 : hueIn;      // 随机模型哨兵→默认熔岩橙红h≈22
-            // #1699R5e 溅射火星色按变体主题: 7紫/8蓝/9金 (同拖尾分化)
-            {
-                uint hvS = uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0));
-                if(hvS==7u) dHueG = 285.0; else if(hvS==8u) dHueG = 205.0;
-                else if(hvS==9u) dHueG = 45.0;
+            float dHueG;
+            if      (hvG==6u) dHueG = 48.0;   // 白黄火花
+            else if (hvG==7u) dHueG = 22.0;   // 熔岩橙红
+            else if (hvG==8u) dHueG = 205.0;  // 幽蓝光尘
+            else              dHueG = 45.0;   // 金焰
+            float dHueU = (hueIn < 0.0) ? dHueG : hueIn;   // 锁色尊重用户色相
+            float hashG = fract(sin(float(idx)*12.9898 + time*3.71)*43758.5453);
+            // 每变体独立: 数量/速度域/仰角域/尺寸域/寿命域
+            float nExF, spdLo, spdHi, elLo, elHi, szLo, szHi, lifeLo, lifeHi, alG;
+            if(hvG==6u){
+                nExF=20.0; spdLo=60.0; spdHi=380.0; elLo=0.25; elHi=1.20;
+                szLo=10.0; szHi=30.0; lifeLo=0.20; lifeHi=0.45; alG=0.95;
+            } else if(hvG==7u){
+                nExF=16.0; spdLo=50.0; spdHi=170.0; elLo=0.55; elHi=1.35;
+                szLo=14.0; szHi=34.0; lifeLo=0.80; lifeHi=1.50; alG=0.90;
+            } else if(hvG==8u){
+                nExF=32.0; spdLo=120.0; spdHi=420.0; elLo=0.35; elHi=1.50;
+                szLo=6.0;  szHi=14.0; lifeLo=0.50; lifeHi=0.90; alG=0.85;
+            } else {
+                nExF=30.0; spdLo=90.0; spdHi=380.0; elLo=0.05; elHi=1.10;
+                szLo=14.0; szHi=40.0; lifeLo=0.30; lifeHi=0.90; alG=0.90;
             }
-            // #1699R5c: 删gndScatter(screenScale) — spawn端size/速度禁重复缩放(vs端统一缩放)
-            int nEx = 12 + int(fract(sin(float(idx)*12.9898 + time*3.71)*43758.5453)*6.0);
-            nEx = min(nEx, 16);
-            for(int m=0;m<17;m++){
+            int nEx = int(nExF*0.6) + int(hashG * (nExF*0.4));
+            nEx = min(nEx, int(nExF));
+            for(int m=0;m<34;m++){
                 if(m>=nEx) break;
                 uint ciG;
                 if(!fwAllocChild(ciG)) break;
@@ -1981,23 +2057,26 @@ void main(){
                 float rbG = fract(sin((float(idx)+float(m)*29.77)*123.456)*43758.5453);
                 float rcG = fract(sin((float(idx)+float(m)*41.19)*543.21 )*876.543);
                 float angG = raG*6.2831853;
-                float elG = mix(0.30, 1.15, rbG);
-                float spdG = (80.0 + rcG*250.0);
-                float lifeG = 0.32 + rbG*0.62;
+                float elG = mix(elLo, elHi, rbG);
+                // #1699R7 hv9冲击波环: 环面粒子(m前2/3)压低仰角→水平扩散环
+                if(hvG==9u && m < nEx*2/3) elG = mix(0.04, 0.22, rbG);
+                float spdG = mix(spdLo, spdHi, rcG);
+                // 尺寸双峰: 陨铁碎片大(m偶数=碎片径)/其余随rc
+                float szG = szLo + rbG * (szHi - szLo);
+                if(hvG==6u && (m & 1) == 0) szG = szHi * (0.75 + rcG*0.25);  // 大碎片
+                float lifeG = mix(lifeLo, lifeHi, rbG);
                 Particle mg;
-                // #1699R5c: 9-31px物理单位(vs端×screenScale→FBO512下4-15px quad)
                 mg.posSize = vec4(pos.x + cos(angG)*size*0.3,
                                   pos.y + size*0.35,
                                   pos.z + sin(angG)*size*0.3,
-                                  (9.0 + rcG*22.0));
+                                  szG);
                 mg.velLife = vec4(cos(angG)*cos(elG)*spdG,
                                   sin(elG)*spdG,
                                   sin(angG)*cos(elG)*spdG*0.55,
                                   lifeG);
                 mg.rotation = vec4(0.0, 0.0, lifeG, raG*1.2);
                 mg.angVel   = vec4(0.0, seed + raG*100.0, 0.0, 0.0);
-                // #1699R5: tex42星尘钳制→改tex51(sv9光斑) 溅射火星可见 (同拖尾修法)
-                mg.typeColor = vec4(4.0, 165.0, floor(clamp(dHueG,0.0,360.0)) + 0.96, 0.9);  // tex165炽热火星(R5b): 白热实心亮核+橙红环
+                mg.typeColor = vec4(4.0, 165.0, floor(clamp(dHueU,0.0,360.0)) + 0.96, alG);
                 mg.extra = vec4(0.95, 0.0, 0.0, 0.0);           // extra.z=0 不占发射器配额
                 particles[ciG] = mg;
             }

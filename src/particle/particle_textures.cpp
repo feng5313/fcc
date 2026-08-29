@@ -276,20 +276,11 @@ float getBirdEmitRate(int variantIndex) {
 // 七种鱼(0-6)各有独特游动特征; 三种鱼群(7-9): 小鱼群/大鱼群/海豚群
 // ============================================================================
 float getFishSizeBase(int variantIndex) {
-    static const float k[10] = {
-        8.0f,  // 0 小杂鱼
-        16.0f, // 1 锦鲤
-        15.0f, // 2 鲑鱼
-        22.0f, // 3 鲨鱼
-        20.0f, // 4 鳐鱼
-        18.0f, // 5 海豚
-        34.0f, // 6 鲸鱼
-        6.0f,  // 7 小鱼群 (成员更小)
-        8.0f,  // 8 大鱼群
-        13.0f  // 9 海豚群
-    };
-    if (variantIndex < 0 || variantIndex > 9) return 14.0f;
-    return k[variantIndex];
+    // #1699R7(风主#8157): 大小参数默认统一=10 — 物种现实体型差异不再走sizeBase
+    // (旧8-34倍率仅4.25倍"大小差异微小"被骂), 改由VS按spScale现实体长比例表
+    // (cs_physics/vs_particle_mesh同表) 在模型层放大缩小, size滑条只控基准大小
+    (void)variantIndex;
+    return 10.0f;
 }
 
 int getFishParticleCount(int variantIndex) {
@@ -1153,7 +1144,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 25; // v25: #1699R5d hv6-9白核扩大+圆形渐隐mask (老cache强制重建)
+static const uint32_t CACHE_VERSION = 28; // v28: #1699R7v3 hv6铁灰基底加深(治白瓷感) (老cache强制重建)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

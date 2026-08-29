@@ -278,12 +278,39 @@ void main(){
                 shapeParam=0.15+rnd()*0.35; initPitch=rnd()*3.14159;
                 irv=(rnd()-0.5)*6.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*4.0;
             } else {
-                // 陨石: 斜向下高速弹道 + 强旋转 (落地触发爆裂→见cs_physics t8块)
+                // 陨石: 斜向下高速弹道 (落地触发爆裂→见cs_physics t8块)
+                // #1699R7(风主#8039: 4种陨石姿态必须完全不同):
+                //   6陨铁=狂暴翻滚(铁块乱滚) / 7熔岩核=缓慢沉稳滚落(巨岩 inertia)
+                //   8幽蓝星尘=轻微漂摆(光尘悬浮) / 9金焰焰星=弹道稳定头朝前(彗星不翻滚!
+                //   mesh沿-Z拉长→yaw/pitch对齐速度方向, 微进动)
                 shapeParam=0.12+rnd()*0.28;
-                initPitch=rnd()*3.14159;
                 float mAng=rnd()*6.2831853;
-                vel=normalize(vec3(cos(mAng), -1.1-rnd()*1.3, sin(mAng)))*(170.0+rnd()*170.0);
-                irv=(rnd()-0.5)*24.0; ipv=(rnd()-0.5)*18.0; iyv=(rnd()-0.5)*14.0;
+                float vx9=cos(mAng), vy9=-1.1-rnd()*1.3, vz9=sin(mAng);
+                // #1699R7: 特写钳定检测 — 特写API对type8钳vfxF=0(同鸟/鱼停驻);
+                // vfxF=0且非弹道场景(0x400特有posY=190顶部错相发射)→弹道×0.3微漂移,
+                // 稳定画内展示形态辉光 (240-340px/s在60帧warmup飞出512特写画外)
+                float vfxF8 = 1.0;
+                if(em >= 0 && em < int(uEmitterCount))
+                    vfxF8 = clamp(emitters[em].windEnv.w, 0.0, 3.0);
+                float spdM = 170.0+rnd()*170.0;
+                if(vfxF8 < 0.01 && e.posShape.y < 100.0) spdM *= 0.3;
+                vel=normalize(vec3(vx9,vy9,vz9))*spdM;
+                int hv9=int(min(variant,9u));
+                if(hv9==6){                                   // 陨铁: 最狂暴
+                    initPitch=rnd()*3.14159;
+                    irv=(rnd()-0.5)*28.0; ipv=(rnd()-0.5)*20.0; iyv=(rnd()-0.5)*16.0;
+                } else if(hv9==7){                            // 熔岩核: 沉缓
+                    initPitch=rnd()*3.14159;
+                    irv=(rnd()-0.5)*9.0; ipv=(rnd()-0.5)*7.0; iyv=(rnd()-0.5)*6.0;
+                } else if(hv9==8){                            // 星尘: 漂摆
+                    initPitch=rnd()*3.14159;
+                    irv=(rnd()-0.5)*5.0; ipv=(rnd()-0.5)*4.0; iyv=(rnd()-0.5)*3.0;
+                } else {                                      // 焰星: 弹道对齐
+                    // 头(-Z)指向飞行方向 (与鱼/鸟heading公式同源 yaw=atan(-vx,-vz))
+                    iyv = atan(-vx9, -vz9);
+                    initPitch = atan(vy9, sqrt(vx9*vx9+vz9*vz9));
+                    irv=(rnd()-0.5)*1.6; ipv=(rnd()-0.5)*1.2; // 仅微进动, 不翻滚
+                }
             }
             break;
         }

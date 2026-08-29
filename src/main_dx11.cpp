@@ -4000,19 +4000,21 @@ int main(int argc, char **argv) {
         }
 
         // === #1699 鱼群渲染测试: fsv0..9 各渲一张 (平视侧影, 尾摆静帧展形) ===
+        // #1699R7: VS sizeMul已改现实比例(spScale), sizePx=旧值/spScale[fsv] 保持
+        // 特写视觉尺寸与旧基线一致 (纯验模型形态, 不混入大小变化)
         {
             struct FishSpec2 { const char* name; int fsv; float sizePx; float pitch; };
             FishSpec2 fishes[] = {
-                {"fish_fsv0_minnow",   0, 300.0f,  0.0f},
-                {"fish_fsv1_koi",      1, 500.0f,  0.0f},
-                {"fish_fsv2_salmon",   2, 480.0f,  0.0f},
-                {"fish_fsv3_shark",    3, 560.0f,  0.0f},
-                {"fish_fsv4_ray",      4, 520.0f, 62.0f},   // #R3c 鳐鱼斜俯视62°展盘体
-                {"fish_fsv5_dolphin",  5, 520.0f,  0.0f},
-                {"fish_fsv6_whale",    6, 480.0f,  0.0f},   // #1699R6: 700→480 (显示全长1.166×k×480≈414px<512画布, 治裁头)
-                {"fish_fsv7_smallsch", 7, 250.0f,  0.0f},
-                {"fish_fsv8_bigsch",   8, 280.0f,  0.0f},
-                {"fish_fsv9_poddol",   9, 420.0f,  0.0f},
+                {"fish_fsv0_minnow",   0, 300.0f,  0.0f},   // /1.00
+                {"fish_fsv1_koi",      1,  98.4f,  0.0f},   // /5.08
+                {"fish_fsv2_salmon",   2,  74.2f,  0.0f},   // /6.47
+                {"fish_fsv3_shark",    3,  46.9f,  0.0f},   // /11.95
+                {"fish_fsv4_ray",      4,  53.0f, 62.0f},   // /9.81 #R3c 斜俯视62°展盘体
+                {"fish_fsv5_dolphin",  5,  45.7f,  0.0f},   // /11.37
+                {"fish_fsv6_whale",    6,  13.7f,  0.0f},   // /35.0 (#1699R6: 显示全长<512画布治裁头)
+                {"fish_fsv7_smallsch", 7, 219.3f,  0.0f},   // /1.14
+                {"fish_fsv8_bigsch",   8, 123.3f,  0.0f},   // /2.27
+                {"fish_fsv9_poddol",   9,  36.9f,  0.0f},   // /11.37
             };
             for (auto& t : fishes) {
                 std::fill(px.begin(), px.end(), 0);
@@ -4059,6 +4061,10 @@ int main(int argc, char **argv) {
                     }
                     if (nonZero > 0 && minX <= maxX) {
                         int bw = maxX - minX + 1, bh = maxY - minY + 1;
+                        // #1699R7: bbox数值证据 (特写sizePx已按spScale归一,
+                        // 各鱼bbox应与旧基线同量级; 相对大小场景见fish_scale)
+                        dbgPrint("[auto-test] %s bbox=%dx%d px\n", t.name, bw, bh);
+                        if (logf) fprintf(logf, "bbox=%dx%d px\n", bw, bh);
                         const int aw = 48, ah = 18;
                         char row[64];
                         for (int ay = 0; ay < ah; ay++) {
@@ -4085,6 +4091,70 @@ int main(int argc, char **argv) {
                 }
             }
         }
+
+        // === #1699R7 鱼现实大小层级验证: size=10(默认)下 fsv0杂鱼/fsv3鲨鱼/fsv6鲸鱼 ===
+        // 风主#8157: "大小参数默认设置为10, 在此基础上改变模型大小符合现实"
+        // 预期可见全长(px@FBO512, screenScale=512/1080=0.474):
+        //   fsv0=1.75×10×1.00×0.474≈8.3px / fsv3≈99px / fsv6≈290px (层级1:12:35)
+        // 判据: bbox宽度比 fsv6/fsv0 > 15 且 fsv3/fsv0 > 5 (幂0.6压缩后的现实层级)
+        {
+            struct ScaleSpec { const char* name; int fsv; };
+            ScaleSpec scales[] = {
+                {"fish_scale_fsv0_minnow", 0},
+                {"fish_scale_fsv3_shark",  3},
+                {"fish_scale_fsv6_whale",  6},
+            };
+            float bboxW[3] = {0, 0, 0};
+            int scIdx = 0;
+            for (auto& t : scales) {
+                std::fill(px.begin(), px.end(), 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestFlags(0);
+                particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
+                // size=10 = 新默认大小参数 (getFishSizeBase统一10)
+                bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+                    px.data(), testW, testH, 6, t.fsv, -1.0f, 0.50f,
+                    10.0f, 0.0f, 0.0f, 60);
+                if (!ok) {
+                    dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
+                    if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
+                    scIdx++;
+                    continue;
+                }
+                int nonZero2 = 0;
+                int minX2 = testW, maxX2 = 0;
+                for (int y = 0; y < testH; y++) for (int x = 0; x < testW; x++) {
+                    const uint8_t* p = &px[((size_t)y * testW + x) * 4];
+                    if (p[0] > 8 || p[1] > 8 || p[2] > 8 || p[3] > 8) {
+                        nonZero2++;
+                        if (x < minX2) minX2 = x; if (x > maxX2) maxX2 = x;
+                    }
+                }
+                if (nonZero2 > 0 && minX2 <= maxX2) bboxW[scIdx] = (float)(maxX2 - minX2 + 1);
+                char pngPath2[128];
+                snprintf(pngPath2, sizeof(pngPath2), "auto_test_%s.png", t.name);
+                stbi_write_png(pngPath2, testW, testH, 4, px.data(), testW * 4);
+                dbgPrint("[auto-test] %s: bboxW=%.0f coverage=%.2f%%\n",
+                         t.name, bboxW[scIdx], 100.0 * nonZero2 / (testW * testH));
+                if (logf) {
+                    fprintf(logf, "--- %s (size=10) ---\n", t.name);
+                    fprintf(logf, "bboxW=%.0f px\n", bboxW[scIdx]);
+                }
+                scIdx++;
+            }
+            if (logf) {
+                bool passScale = (bboxW[0] > 2.0f)
+                    && (bboxW[1] / bboxW[0] > 5.0f)
+                    && (bboxW[2] / bboxW[0] > 15.0f);
+                fprintf(logf, "scaleRatios shark/minnow=%.1f whale/minnow=%.1f (need >5 / >15)\n",
+                        bboxW[0] > 2.0f ? bboxW[1]/bboxW[0] : 0.0f,
+                        bboxW[0] > 2.0f ? bboxW[2]/bboxW[0] : 0.0f);
+                fprintf(logf, "DIAG: %s - fish real-world size hierarchy\n",
+                        passScale ? "PASS" : "FAIL");
+            }
+        }
+
 
         // === #1699R5 陨石拖尾+落地爆炸 场景验证 (testFlags 0x400 弹道模式) ===
         // 两时刻: flight=飞行中(拖尾火星链) / impact=首颗已触地(爆裂溅射)
@@ -4117,14 +4187,17 @@ int main(int argc, char **argv) {
                     if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
                     continue;
                 }
-                // 橙红像素统计 (熔岩色域) + 全图非零
+                // 燃烧色像素统计 + 全图非零
+                // #1699R7: hv6已改白黄火花拖尾(dHue48) — 色域扩为 橙红熔岩||白黄炽热
                 int orange = 0, oUpper = 0, oLower = 0;
                 int nonZero = 0;
                 for (int y = 0; y < testH; y++) for (int x = 0; x < testW; x++) {
                     int i = (y * testW + x) * 4;
                     int r = px[i], g = px[i+1], b = px[i+2];
                     if (r > 5 || g > 5 || b > 5 || px[i+3] > 5) nonZero++;
-                    if (r > 140 && g > 40 && g < 150 && b < 90) {
+                    bool burnC = (r > 140 && g > 40 && g < 150 && b < 90)   // 橙红熔岩
+                               || (r > 170 && g > 130 && b < 140);          // 白黄炽热火花
+                    if (burnC) {
                         orange++;
                         if (y < testH / 2) oUpper++; else oLower++;
                     }
@@ -4138,9 +4211,10 @@ int main(int argc, char **argv) {
                     fprintf(logf, "--- %s ---\n", t.name);
                     fprintf(logf, "orange=%d upper=%d lower=%d nonzero=%d\n",
                             orange, oUpper, oLower, nonZero);
-                    // 判定(#1699R5c坐标实测): 拖尾火星物理y105-285→PNG y226-406中下带
-                    // (PNG=511-FBO翻转+物理y不翻转) → flight拖尾判oLower; impact溅射亦oLower
-                    if (t.warmup < 60 && oLower < 40)
+                    // 判定: 0x400弹道模式下主体从上向下飞 — 拖尾跟随主体位于上半屏
+                    // (基线实测orange全部upper: 3093/0), 故flight按总燃烧像素判;
+                    // impact溅射从地面弹起 → 保留oLower判据 (R7实测lower=1013)
+                    if (t.warmup < 60 && orange < 300)
                         fprintf(logf, "DIAG: FAIL - no meteor trail visible\n");
                     else if (t.warmup >= 60 && oLower < 120)
                         fprintf(logf, "DIAG: FAIL - no impact burst visible\n");
@@ -4154,7 +4228,8 @@ int main(int argc, char **argv) {
         // === #1699R3c 鱼群编队特写: fsv7-9 满编40成员群游 (编队收敛后采集) ===
         // 单粒子特写看不出群游 — 40成员与school数值测试同规格:
         //   fsv7饵球(密集诱饵球) / fsv8大鱼群V楔 / fsv9海豚群弧+跃水
-        // 成员sizePx=80(可见全长≈87px), warmup 420帧=7s(编队收敛, 数值验收corrV@5s=0.69)
+        // 成员sizePx按编队几何守恒换算(80/spScale→sepRad/编队半径与旧基线一致,
+        // fsv9=10.0避开emit钳位下限), warmup 420帧=7s(编队收敛, 数值验收corrV@5s=0.69)
         {
             struct SchoolSpec { const char* name; int fsv; };
             SchoolSpec schools[] = {
@@ -4171,7 +4246,10 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
                     px.data(), testW, testH, 6, t.fsv, -1.0f, 0.50f,
-                    80.0f, 0.0f, 0.0f, 420);
+                    // #1699R7 编队守恒: sepRad∝size×spScale → 80/spScale[fsv]使
+                    // CS编队几何与旧基线完全一致 (成员视觉全长∝size×spScale同级放大)
+                    (t.fsv == 7) ? 70.2f : (t.fsv == 8) ? 35.2f : 10.0f,
+                    0.0f, 0.0f, 420);
                 if (!ok) {
                     dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
                     if (logf) fprintf(logf, "--- %s: RENDER FAILED ---\n", t.name);
@@ -4221,7 +4299,8 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 return particles::g_particleUI->renderSingleParticleToPixels(
-                    dst, rw, rh, 6, 63, -1.0f, 0.50f, 420.0f, 0.0f, 0.0f, 45);
+                    dst, rw, rh, 6, 63, -1.0f, 0.50f,
+                    82.7f, 0.0f, 0.0f, 45); // #1699R7: 420/5.08 spScale守恒 (fsv1锦鲤)
             };
             bool okOff = renderFishRefract(pxOff.data(), 0x200); // 0x200=同参数无折射基线 (#1699R6h9)
             bool okOn = renderFishRefract(pxOn.data(), 0x100);
@@ -4284,7 +4363,11 @@ int main(int argc, char **argv) {
                 ec.speedOverride = -1.0f;
                 ec.massOverride = 0.0f;
                 ec.lifeOverride = 30.0f;
-                ec.sizeOverride = 70.0f;
+                // #1699R7 size守恒换算: VS sizeMul已改spScale现实比例, CS编队/分离
+                // 半径∝size×spScale → 70/spScale[fsv]保持编队几何与旧基线一致
+                // (fsv7=61.4/fsv8=30.8/fsv9=6.16; 旧fsv7/8还有0.62群缩在spScale里已除)
+                ec.sizeOverride = (t.fsv == 7) ? 61.4f
+                                : (t.fsv == 8) ? 30.8f : 6.16f;
                 ec.vfxF = 1.0f;
                 float defA2, defB2, defC2;
                 particles::getDefaultVfx(particles::ParticleType::Snow, defA2, defB2, defC2);
