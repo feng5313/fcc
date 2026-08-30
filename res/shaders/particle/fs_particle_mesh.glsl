@@ -2850,8 +2850,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // #1699R9f(#8175真实度): 鲨(fsv3)口下位嘴线 — 真鲨标志: 下腹前端的
      // 宽弧形嘴缝(旧完全无嘴=圆头无面感)
      if(fsv==3){
-      float mouthU = smoothstep(0.004,0.026,ufrac)*(1.0-smoothstep(0.075,0.115,ufrac));
-      float mouthArc = 0.74 + 0.06*sin(ufrac*70.0);      // 嘴线微起伏
+      // #1699R9n39: 嘴线加长加深 — 真大白鲨嘴占头长50%腹面延伸(旧0.075-0.115
+      // 太短太浅), 弧线 mouthArc 0.74→0.62 下移至头腹面
+      float mouthU = smoothstep(0.004,0.026,ufrac)*(1.0-smoothstep(0.115,0.165,ufrac));
+      float mouthArc = 0.62 + 0.06*sin(ufrac*70.0);      // 嘴线微起伏
       float mouth = mouthU * smoothstep(mouthArc-0.055, mouthArc+0.035, vUV.y);
       // #1699R9f4: 嘴缝施加移到belly提亮之后语义无效 → 深度0.42→0.30/强度0.95
       body = mix(body, body*0.30, mouth*0.95);
