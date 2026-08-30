@@ -2842,7 +2842,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         vec3 cBelly = vec3(0.88,0.91,0.94);
         vec3 tri = (vvB < 0.45f) ? mix(cBack, cSide, smoothstep(0.05,0.45,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.45,0.88,vvB));
-        body = mix(body, tri, 0.93);
+        // #R9n53: 整体×0.80压暗 — 侧视体侧被pbr光照洗成银白(渲染图实锤,
+        // 真大白鲨背深灰近黑)
+        body = mix(body, tri, 0.93) * 0.80;
     }
     // #1699R9n41: 海豚(fsv5/9)三段色 — 真宽吻海豚: 背深灰蓝/侧浅灰/腹白灰
     // (瓶鼻海豚 体色分界柔和但清晰)
@@ -2881,11 +2883,18 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
                                  : mix(cSide, cBelly, smoothstep(0.70,0.95,vvB));
         // #R9n46d: 蓝鲸斑驳mottling — 标志性灰白斑驳皮肤(真蓝鲸全身不规则灰白斑,
         // 风主钦定蓝鲸身份特征); vLocalPos视图空间真圆斑驳
+        // #R9n53: 蓝鲸大理石斑驳 — 旧单层圆点阵规则感强(渲染图实锤像鲸鲨点纹),
+        // 真蓝鲸=不规则大理石纹: 两层不同频率噪声相乘=大小嵌套不规则斑
         vec2 mp1 = vLocalPos.xy * 0.048 + fract(vSeed*13.7);
         vec2 idM = floor(mp1); vec2 fqM = fract(mp1)-0.5;
         float hM = fract(sin(dot(idM, vec2(91.7,173.3)))*43758.5453);
-        float mott = smoothstep(0.30,0.08,length(fqM-(vec2(fract(hM*5.13),fract(hM*11.97))-0.5)*0.5)) * step(0.32,hM);
-        tri = mix(tri, tri*1.35+vec3(0.10,0.10,0.09), mott*0.45);
+        float m1 = smoothstep(0.30,0.08,length(fqM-(vec2(fract(hM*5.13),fract(hM*11.97))-0.5)*0.5)) * step(0.32,hM);
+        vec2 mp2 = vLocalPos.xy * 0.021 + 7.7;
+        vec2 idM2 = floor(mp2); vec2 fqM2 = fract(mp2)-0.5;
+        float hM2 = fract(sin(dot(idM2, vec2(63.7,141.1)))*43758.5453);
+        float m2 = smoothstep(0.38,0.10,length(fqM2-(vec2(fract(hM2*9.13),fract(hM2*3.77))-0.5)*0.5)) * step(0.25,hM2);
+        float mott = clamp(m1*0.75 + m2*0.65 + m1*m2, 0.0, 1.0);
+        tri = mix(tri, tri*1.30+vec3(0.10,0.10,0.09), mott*0.5);
         body = mix(body, tri, 0.85);
     }
     // #R9n48: 鲑(fsv2)虹鳟配色 — 橄榄绿背+虹彩粉紫侧带+密布黑斑点(虹鳟三标志,
