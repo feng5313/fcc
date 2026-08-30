@@ -66,21 +66,33 @@ RWStructuredBuffer<float4> uCPt    : register(u3);  // 曲线点 MAXPT
 RWStructuredBuffer<uint>   uRowOff : register(u5);  // WORK+1
 RWStructuredBuffer<uint4>  uRun    : register(u6);  // MAXRUN
 RWStructuredBuffer<uint>   uRunPrev: register(u7);  // MAXRUN
+// r27b 松树通道 (csPinePurge/csPineEmit 引用; u4/u5 与 uAux/uRowOff 同
+//   寄存器 — 各核独立引用, fxc 按入口解析)
+RWStructuredBuffer<uint4> uPine    : register(u4);   // 尾段=松树表
+RWStructuredBuffer<uint>  uPineSlot: register(u5);   // 松树→槽位
 
 // ── 工具 (特征打包同管线A: lum|grn+128<<8|yel+128<<16|slotbits+ampQ<<2) ──
 float featLum(uint p)   { return (float)(p & 255u); }
 float featGreen(uint p) { return (float)((p >> 8) & 255u) - 128.0; }
+float featYell(uint p)  { return (float)((p >> 16) & 255u) - 128.0; }
 uint  featBits(uint p)  { return (p >> 24) & 255u; }
 uint  featAmpQ(uint p)  { return (featBits(p) >> 2) & 63u; }
 // slotBit = 槽掩码 AND 纹理可信 (与管线A统一: 树干采样/游程链只走真实植被;
 //   纹理阈亮度自适应 — 暗森林保护, 见管线A slotBit 注释)
 bool  slotBit(uint p) {
     if ((featBits(p) & (SLOT < 0.5 ? 1u : 2u)) == 0u) return false;
+    // r28c: 森林槽横条纹否决 (ampQ LSB=涟漪/岸滩水线) — 干/冠采样不入倒影
+    if (SLOT < 0.5f && (featAmpQ(p) & 1u)) return false;
     float thr = max(AMPQ, featLum(p) * 0.05);
     return featAmpQ(p) >= (uint)clamp(thr, 0.0, 63.0);
 }
 uint  slotBase()          { return SLOT < 0.5 ? 0u : 1024u; }
 uint  slotId()            { return SLOT < 0.5 ? 0u : 1u; }
+// r27b: 植被可信位 (松树干采样用) — 槽 mask ∧ 植被色相, 无纹理门 (平滑冠)
+bool  vegBitB(uint p) {
+    if ((featBits(p) & (SLOT < 0.5 ? 1u : 2u)) == 0u) return false;
+    return max(featGreen(p), featYell(p) * 0.6f) >= GLO - 3.0f;
+}
 
 
 // 预留曲线点区段: 返回起始索引; 容量满 → -1
@@ -122,17 +134,23 @@ uint rowWidth(uint base, uint row) {
 }
 // 行内最近 on 像素及其连续段半宽 (工作px; 无 on → x=-1) — 树干物理采样
 // (x 扫描与段扩展均带绝对保险丝 ≤1100 步: 数据损坏也不会长跑)
-float4 rowOn(uint base, uint row, uint fromX) {
+// r27d: win>0 时只在 [fromX-win, fromX+win] 窗口内找 on — 全span搜索会把
+//   合并流域里其它树的像素当干点 (干/冠错位随机, fb 审计黄线乱落根因)
+float4 rowOn(uint base, uint row, uint fromX, uint win) {
     if (row >= WORK) return float4(-1, 0, 0, 0);
     uint mn = spanMinRd[base * WORK + row], mx = spanMaxRd[base * WORK + row];
     if (mx <= mn || mx == 0u) return float4(-1, 0, 0, 0);
     if (mn >= WORK || mx > WORK) return float4(-1, 0, 0, 0);
+    int lo = (fromX > win) ? (int)(fromX - win) : 0;
+    int hi = (int)min(fromX + win, mx - 1u);
+    if (lo < (int)mn) lo = (int)mn;
+    if (hi < lo) return float4(-1, 0, 0, 0);
     int best = -1; uint bestD = 0xFFFFFFFFu;
     uint guard = 0;
-    [loop] for (uint x = mn; x < mx && guard < 1100u; x++, guard++) {
+    [loop] for (int x = lo; x <= hi && guard < 1100u; x++, guard++) {
         if (!slotBit(featTex.Load(int3(x, row, 0)))) continue;
-        uint d = (x > fromX) ? x - fromX : fromX - x;
-        if (d < bestD) { bestD = d; best = (int)x; }
+        uint d = (x > (int)fromX) ? x - fromX : fromX - x;
+        if (d < bestD) { bestD = d; best = x; }
     }
     if (best < 0) return float4(-1, 0, 0, 0);
     int a = best, b = best + 1;                      // 含 best 的连续 on 段
@@ -235,18 +253,25 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
         uEnt[base * 4u + 2u] = float4(0, 0, 0, 0);
         return;
     }
-    // 植被门控: 实体平均绿优势 < 10 = 天空/岩石/水面聚合 (#1694 fb审计:
-    //   用户线框盖住天空时, 天空像素被 Voronoi 聚合成"树冠"包住天空 — 垃圾)
+    // 植被门控: 实体平均植被度 (绿优势∨黄橙度×0.6) < 10 = 天空/岩石/水面
+    //   聚合 (#1694 fb审计: 用户线框盖住天空时, 天空像素被 Voronoi 聚合成
+    //   "树冠"包住天空 — 垃圾)。r27 黄橙兼容: 秋色杨树/落叶冠 meanGreen≈0
+    //   但 meanYell 高
     float gmean = (float)statsRd[sb + 9] / (float)area - 128.0f;
+    float ymeanPre = (float)statsRd[sb + 8] / (float)area - 128.0f;
+    float vegMean = max(gmean, ymeanPre * 0.6f);
     // 域弥散: fill<0.10 = 带内像素极稀疏且分散 (碎片 Voronoi 域), 轮廓必然
     //   跨 mask 空洞 → 剔除 (#1694 二轮审计)
     float bbox = (float)hpx * (float)(bMaxX - bMinX + 1u);
     float fillPre = area / max(bbox, 1.0f);
-    if (gmean < 10.0f || fillPre < 0.10f) {
+    if (vegMean < 10.0f || fillPre < 0.10f) {
         InterlockedAdd(uMisc[15], 1u);
         uEnt[base * 4u + 2u] = float4(0, 0, 0, 0);          // keep=0
         return;
     }
+    // r27: 横向带状实体剔除 (森林槽) — 湖面倒影/岸线水草条 (aspect<0.30
+    //   且宽>61工作px) 非单树; 真单树冠 aspect 0.6-2.5, 对岸树带已被测地
+    //   分割成单树 (树间天空缝隙=屏障)。aspect/wU 定义见下方 (269/265行)
     float rootY = (maxY + 0.5f) * inv;
     float vTop  = (bandTop + 0.5f) * inv;               // 带顶=冠顶 (杂散剔除后)
     float hU = hpx * inv;
@@ -255,6 +280,11 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
     float meanL = statsRd[sb + 7] / (float)area;
     float ymean = statsRd[sb + 8] / (float)area - 128.0f;
     float aspect = (hpx * IMGH) / max((float)(bMaxX - bMinX) * IMGW, 1.0f);
+    if (SLOT < 0.5f && aspect < 0.30f) {   // 倒影条 wU 0.02-0.04 也剔 (小
+        InterlockedAdd(uMisc[15], 1u);     // 倒影圈与远岸真树同宽, 纯aspect
+        uEnt[base * 4u + 2u] = float4(0, 0, 0, 0);   // 区分: 条<0.30 树≥0.4)
+        return;
+    }
     uint trunkRows = maxY - crownRow;
     // ── 分型 (#8053, CPU v9.1 阈值; 二轮审计收紧) ──
     //   柳树: 真柳=中大型宽冠+明显黄绿+锥度低 (山脊矮草甸 yell 噪声排除:
@@ -275,8 +305,10 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
         else                                                       sp = 4;
     }
     // ── 树干探测 (#8053): 冠底以下各行中轴均值 (干 = 根部真正锚) ──
+    // r27: 干区行数 > 带高60% = 无可见短干 (冠悬空/干被冠遮) → 落地型处理
+    //   (实测 marronbells: 湖岸树冠悬空, 旧判据输出从地面贯穿树冠的假长干)
     float trunkX = cx, rootX = cx;
-    bool grounded = trunkRows <= 1u;      // 冠落地型(松): 干藏在冠下
+    bool grounded = trunkRows <= 1u || trunkRows * 5u > bandRows * 3u;
     if (!grounded) {
         float tSum = 0; uint tN = 0;
         [loop] for (uint r = crownRow; r <= maxY; r++) {
@@ -295,6 +327,12 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
     //  (局部数组 32: 老版 NVIDIA 驱动 JIT 对 CS 大局部数组+动态索引有
     //   已知 device-hung 缺陷 #1694, 2080B→512B 降低触发面)
     float4 pts[32]; uint np = 0;
+    // r27: 树干半宽上限 6 工作px (真实干径; 旧无上限时冠内宽段被当干宽
+    //   → 显示为粗黄柱, 风主审计打回)
+    const float trunkHWMax = 6.0f;
+    // r28c: 干搜索窗口 = ±12%峰宽 (clamp 2..14px) — 窗口过宽时干点沿
+    //   岸滩亮条纹左右游走成波浪线 (fb 审计 "3"形抖动)
+    uint trunkWin = (uint)clamp(peakW * 0.12f, 2.0f, 14.0f);
     if (!grounded) {
         // 根端: 自底向上最多回退4行找 span 有效行. rowOn 失败不兜底
         //   (均值/质心坐标偏离像素, 违反 #8086 匹配像素轮廓)
@@ -302,39 +340,51 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
         float4 g = float4(-1, 0, 0, 0);
         [loop] for (uint k = 0u; k < 4u; k++) {
             uint rr = (maxY >= k) ? maxY - k : 0u;
-            float4 s = rowOn(base, rr, (uint)(trunkX * WORK));
+            float4 s = rowOn(base, rr, (uint)(trunkX * WORK), trunkWin);
             if (s.x >= 0.0f) { rootRow = (int)rr; g = s; break; }
             if (rr == 0u) break;
         }
         if (rootRow >= 0) {
             rootX = g.x * inv;
-            pts[np++] = float4(rootX, (rootRow + 0.5f) * inv, g.y * inv, 0);
+            pts[np++] = float4(rootX, (rootRow + 0.5f) * inv,
+                               min(g.y, trunkHWMax) * inv, 0);
+            // r27: 干长上限 = 带高25% (r28c 30→25%: 岸滩树长黄杆戳进草甸)
+            uint maxTrunkLen = max(6u, bandRows / 4u);
             uint miss = 0;
             uint guard = 0;
             uint r = (uint)rootRow;
             [loop] while (np < 30u && miss < 3u && guard < 1100u) {
                 guard++;
                 if (r <= minY + 1u) break;
+                if ((uint)rootRow - r > maxTrunkLen) break;   // 干长上限
                 r = (r > minY + (uint)TRSTEP) ? r - (uint)TRSTEP : minY;
-                float4 s2 = rowOn(base, r, (uint)(trunkX * WORK));
+                float4 s2 = rowOn(base, r, (uint)(trunkX * WORK), trunkWin);
                 if (s2.x < 0.0f) { miss++; continue; }  // 空洞行
                 miss = 0;
                 pts[np++] = float4(s2.x * inv, (r + 0.5f) * inv,
-                                   s2.y * inv, 0);
+                                   min(s2.y, trunkHWMax) * inv, 0);
             }
         }
     } else {
         // 冠落地型(松): 干=冠底中轴短竖线 — 逐行向上采 on 点 (每点100%
         //   在mask内); 底/顶两点斜连线会横穿树冠 (#8104 视觉审计)
-        float4 g = rowOn(base, maxY, (uint)(cx * WORK));
+        // r27d: 起点用底行 span 中心 (cx 质心在合并流域偏移 → 干落偏)
+        uint bmn = spanMinRd[base * WORK + maxY];
+        uint bmx = spanMaxRd[base * WORK + maxY];
+        uint bc = (bmx > bmn && bmx <= WORK) ? (bmn + bmx) / 2u
+                                             : (uint)(cx * WORK);
+        float4 g = rowOn(base, maxY, bc, trunkWin);
         if (g.x >= 0.0f) {
-            pts[np++] = float4(g.x * inv, (maxY + 0.5f) * inv, g.y * inv, 0);
+            trunkX = g.x * inv;
+            rootX = trunkX;              // 根锚=干根像素 (配对校验 ≤0.02UV)
+            pts[np++] = float4(g.x * inv, (maxY + 0.5f) * inv,
+                               min(g.y, trunkHWMax) * inv, 0);
             [loop] for (uint k2 = 1u; k2 <= 4u && np < 30u; k2++) {
                 if (maxY < k2) break;
-                float4 t = rowOn(base, maxY - k2, (uint)g.x);
+                float4 t = rowOn(base, maxY - k2, (uint)g.x, trunkWin);
                 if (t.x < 0.0f) break;
                 pts[np++] = float4(t.x * inv, (maxY - k2 + 0.5f) * inv,
-                                   t.y * inv, 0);
+                                   min(t.y, trunkHWMax) * inv, 0);
                 if (k2 >= 3u) break;        // 短竖干 ≥3 行即止
             }
         }
@@ -461,6 +511,80 @@ void csContour(uint3 id : SV_DispatchThreadID) {
         appendHdr(s, n, 1u * 16u + (uint)(c.z + 0.5f), slotId());
         InterlockedAdd(uMisc[14], 1u);                      // 诊断: 发出轮廓
     }
+}
+// ============================================================================
+// csCrownRay (r27d): 径向扫描树冠轮廓 — 替代行span阶梯包络。
+//   阶梯包络 = 逐行 [minX,maxX] 并集 → 斜条带/凹形流域的冠覆盖水面与
+//   树间大空隙 (对岸绿圈盖湖 = fb 审计打回, 违反"线框外无物理数据")。
+//   本核: 每保留森林实体 1 线程, 自该实体种子像素 (必在标签域内) 发射
+//   CRAYS 根射线, 每根沿半径 1px 步进采样标签纹理, 首个离开本实体标签
+//   域的半径处收点 → 多边形顶点 100% 落在实体自身像素集内 (测地流域=
+//   单株团块) → 轮廓永不越线框/水面/树间缝隙; 顶点按角度序输出+闭合
+//   (kind1 树冠闭合曲线; Chaikin/贝塞尔平滑由 CPU 校验段完成)。
+// ============================================================================
+#define CRAYS 24
+Texture2D<uint> labelCrownRd : register(t15);
+RWStructuredBuffer<uint4> uCandCR : register(u6);   // 复用管线A候选/种子表
+
+[numthreads(64, 1, 1)]
+void csCrownRay(uint3 id : SV_DispatchThreadID) {
+    uint e = id.x;
+    if (e >= 1024u) return;
+    float4 keep = entRd[e * 4u + 2u];
+    if (keep.w < 0.5f) return;                              // 未保留
+    if (keep.z > 3.5f) return;                              // 草种无冠
+    if (e >= 864u) return;      // 高槽区留给 csPineEmit (防松树槽双冠)
+    uint4 sd = uCandCR[MAXCAND + e];
+    if (sd.w == 0u) return;                                 // 种子无效/打洞
+    int2 seed = clamp(int2(sd.xy), int2(0, 0), int2(WORK - 1, WORK - 1));
+    uint lab = labelCrownRd.Load(int3(seed, 0));
+    if (!lab) return;
+    InterlockedAdd(uMisc[13], 1u);                          // 诊断: 到达
+    float inv = 1.0 / WORK;
+    float4 pts[CRAYS + 1];
+    uint n = 0;
+    [loop] for (uint ry = 0u; ry < CRAYS; ry++) {
+        float ang = 6.2831853f * ((float)ry + 0.5f) / (float)CRAYS;
+        float2 dir = float2(cos(ang), sin(ang));
+        int2 hitP = seed;                                   // 默认=种子(域内)
+        [loop] for (int r = 1; r <= 1100; r++) {
+            int2 q = seed + (int2)round(dir * (float)r);
+            if (any(q < 0) || any(q >= int2(WORK, WORK))) break;
+            if (labelCrownRd.Load(int3(q, 0)) != lab) break;
+            hitP = q;
+        }
+        // r28c: 顶点向种子内缩 2 工作px — 相邻冠共享测地边界时留出暗缝
+        //   开口 (旧 csContour 同款内缩; 否则冠相贴呈镶嵌网"蜘蛛网")
+        int back = (hitP.x != seed.x || hitP.y != seed.y) ? 2 : 0;
+        int2 ip = hitP - (int2)round(dir * (float)back);
+        ip = clamp(ip, int2(0, 0), int2(WORK - 1, WORK - 1));
+        pts[n] = float4((ip.x + 0.5f) * inv, (ip.y + 0.5f) * inv, 0, 0);
+        n++;
+    }
+    // 重复点收紧: 相邻射线收同一点时保留一份 (凹陷深缝两侧)
+    float4 red[CRAYS + 1];
+    uint rn = 0;
+    [loop] for (uint k = 0u; k < n; k++) {
+        if (rn > 0) {
+            float dx = pts[k].x - red[rn - 1].x;
+            float dy = pts[k].y - red[rn - 1].y;
+            if (dx * dx + dy * dy < 1e-10f) continue;
+        }
+        red[rn++] = pts[k];
+    }
+    if (rn > 1) {
+        float dx = red[0].x - red[rn - 1].x;
+        float dy = red[0].y - red[rn - 1].y;
+        if (dx * dx + dy * dy < 1e-10f) rn--;               // 首尾同点
+    }
+    if (rn < 5u) return;                                    // 退化
+    red[rn] = red[0];                                       // 显式闭合
+    rn++;
+    int s = reservePts((uint)rn);
+    if (s < 0) return;
+    [loop] for (uint k2 = 0u; k2 < rn; k2++) uCPt[s + k2] = red[k2];
+    if (appendHdr(s, rn, 1u * 16u + (uint)(keep.z + 0.5f), slotId()))
+        InterlockedAdd(uMisc[14], 1u);                      // 诊断: 发出
 }
 // ============================================================================
 // 草叶: 行域游程拆分 + 叶尖驱动回溯链 (#1694 r13 — 列域法/旧链法均废弃)
@@ -708,6 +832,21 @@ void csChainEmit(uint3 id : SV_DispatchThreadID) {
         gSum += featGreen(featTex.Load(int3(gx, gy, 0)));
     }
     if (gSum / (float)np < GLO) return;
+    // r27 横链拒绝: 草丛顶部边缘游走的横向链 (高<宽×0.5) 不是叶片
+    //   (叶片竖向 根→尖, 高≥宽; 横链=密丛上缘亮脊连成一线 → 描边黄线)
+    {
+        float mnU = 1e9, mxU = -1e9, mnV = 1e9, mxV = -1e9;
+        [loop] for (uint k3 = 0; k3 < np; k3++) {
+            mnU = min(mnU, rev[k3].x); mxU = max(mxU, rev[k3].x);
+            mnV = min(mnV, rev[k3].y); mxV = max(mxV, rev[k3].y);
+        }
+        float hgt = max(mxV - mnV, 1e-4f);
+        float wid = max(mxU - mnU, 1e-4f);
+        if (hgt < wid * 0.5f) {
+            InterlockedAdd(uMisc[18], 1u);      // 诊断: 横链拒
+            return;
+        }
+    }
     // pts 反转 (根在前; root=底部端点 = v 最大端附近)
     float4 pts[32];
     [loop] for (uint k2 = 0; k2 < np; k2++) pts[k2] = rev[np - 1u - k2];
@@ -727,4 +866,121 @@ void csChainEmit(uint3 id : SV_DispatchThreadID) {
         }
     }
     writeCurve(pts, np, 3u, species);
+}
+
+// ============================================================================
+// csPinePurge (r27b): 测地实体质心落在松树三角扩展域内 → 剔 (keep=0) —
+//   三角内种子已打洞, 但缝隙/边缘种子仍产生碎块实体, 与三角形冠混叠成
+//   "蜘蛛网" (视觉审计)。调度: Classify 之后 / PineEmit 之前。
+// ============================================================================
+[numthreads(64, 1, 1)]
+void csPinePurge(uint3 id : SV_DispatchThreadID) {
+    uint e = id.x;
+    if (e >= 1024u) return;
+    float4 keep = uEnt[e * 4u + 2u];
+    if (keep.w < 0.5f) return;
+    float4 a = uEnt[e * 4u + 0u];
+    float cx = a.x * (float)WORK;
+    float cy = a.y * (float)WORK;
+    uint pn = uMisc[9];
+    float erad = uEnt[e * 4u + 1u].z * (float)WORK;   // 实体水平半宽(工作px)
+    [loop] for (uint p = 0u; p < pn && p < 512u; p++) {
+        uint4 P = uPine[512u + p];
+        float dx = cx - (float)P.x, dy = cy - (float)P.y;
+        // r27c: 模板 W 有偏小倾向 (核截断), 域宽用 max(W,30) — 真实针叶
+        //   冠底宽 30-80px, 模板 10-48 → 碎块域外漏剔 (绑定修正后仍只剔8)
+        float W = max((float)P.z, 30.0f), H = W * 1.55f;
+        float hw = W * 0.5f + erad + 4.0f;
+        float lim = hw * ((dy > 0.0f) ? (dy / H) * 0.8f + 0.2f : 0.35f);
+        if (dy > -H * 0.3f && dy < H * 1.25f && abs(dx) < lim) {
+            uEnt[e * 4u + 2u] = float4(0, 0, 0, 0);   // 松树覆盖 → 剔碎块
+            InterlockedAdd(uMisc[28], 1u);
+            return;
+        }
+    }
+}
+
+// ============================================================================
+// csPineEmit (r27b, 全 GPU): 松树实体+三角形冠闭合曲线+干曲线。
+//   输入: uPine 尾段 (A 期 csPineCompact) + uPineSlot (csSeedFilter 占位)。
+//   调度在 B_Classify/B_Contour 之后 — 空槽 (keep=0) 被松树实体覆盖;
+//   溢出槽 (无被删种子可占) 从高位找 keep=0 空槽。
+//   三角冠曲线 kind=5 → CPU 解析映射 crown+跳 mask 校验 (几何先验形状:
+//   边线允许穿树间暗缝, 顶点/底角在树冠上)。
+//   uMisc: [29]=松树实体数 [30]=冠曲线 [31]=干曲线
+// ============================================================================
+
+[numthreads(64, 1, 1)]
+void csPineEmit(uint3 id : SV_DispatchThreadID) {
+    uint p = id.x;
+    uint pn = uMisc[9];
+    if (p >= pn || p >= 512u) return;
+    uint slot = uPineSlot[p];
+    if (slot >= 1024u) {
+        // 无被删种子占位 → 原子递减分配高位空槽 (r27c: 并发搜索同一批
+        //   空槽 → 后写覆盖先写, 210 棵只活 24; misc[27] 初始=1024,
+        //   InterlockedAdd -1 → 唯一递减分配 1023,1022,...)
+        uint newSlot;
+        InterlockedAdd(uMisc[27], 0xFFFFFFFFu, newSlot);
+        if (newSlot < 864u || newSlot > 1023u) return;   // 溢出区耗尽
+        slot = newSlot;
+    }
+    uint4 P = uPine[512u + p];
+    float W = (float)P.z;
+    float H = W * 1.55f;
+    float cx = (float)P.x, cy = (float)P.y;
+    float inv = 1.0 / WORK;
+    float cxU = cx * inv;
+    float rootY = (cy + H) * inv;
+    float crownV = (cy + H * 0.62f) * inv;
+    if (rootY > 1.0f) return;
+    InterlockedAdd(uMisc[29], 1u);
+    // ── 实体表 (布局同 csClassify: 松树=锥形三角冠) ──
+    uEnt[slot * 4u + 0u] = float4(cxU, (cy + H * 0.40f) * inv, cxU, rootY);
+    uEnt[slot * 4u + 1u] = float4(cy * inv, crownV, W * 0.5f * inv,
+                                  W * H * 0.5f);
+    uEnt[slot * 4u + 2u] = float4(cxU, crownV, 0.0f, 1.0f);   // sp=Pine, keep
+    uEnt[slot * 4u + 3u] = float4(1.55f, 0.5f, 0.0f, 0.0f);
+    // ── 三角形冠闭合曲线 (kind5: 金字塔轮廓, 7 点含闭合) ──
+    int s = reservePts(8);
+    if (s >= 0) {
+        float hw = W * 0.46f * inv;
+        uCPt[s + 0] = float4(cxU, cy * inv, 0, 0);
+        uCPt[s + 1] = float4(cxU + hw * 0.58f, (cy + H * 0.55f) * inv, 0, 0);
+        uCPt[s + 2] = float4(cxU + hw, rootY - 1.5f * inv, 0, 0);
+        uCPt[s + 3] = float4(cxU, rootY - 1.0f * inv, 0, 0);
+        uCPt[s + 4] = float4(cxU - hw, rootY - 1.5f * inv, 0, 0);
+        uCPt[s + 5] = float4(cxU - hw * 0.58f, (cy + H * 0.55f) * inv, 0, 0);
+        uCPt[s + 6] = uCPt[s + 0];
+        if (appendHdr(s, 7u, 5u * 16u + 0u, slotId()))
+            InterlockedAdd(uMisc[30], 1u);
+    }
+    // ── 干曲线 (kind0): 冠内下部短竖线 — 松树干多被冠遮不可见, 用冠内
+    //   下部作干物理模型 (点取 vegBit 时吸附, 否则用几何位)。
+    //   pts 反转: pts[0]=根(冠底端=底部) — 与草叶链 root=底部端点一致 ──
+    float4 pts[32];
+    [unroll] for (int zi = 0; zi < 32; zi++) pts[zi] = float4(0, 0, 0, 0);
+    uint np = 0;
+    int bx = clamp((int)cx, 2, WORK - 3);
+    int y0 = (int)(cy + H * 0.80f);
+    int y1 = (int)(cy + H * 0.90f);
+    int y2 = (int)(cy + H * 0.98f);   // 收在冠内 (越冠底进缝隙 → mask 校验
+                                      //   失败被剔, 实测 json 干=0 根因)
+    float4 tmp[3];
+    uint nt = 0;
+    if (vegBitB(featTex.Load(int3(bx, clamp(y2, 0, WORK - 1), 0))))
+        tmp[nt++] = float4((float)bx * inv, (y2 + 0.5f) * inv, 4.0f * inv, 0);
+    if (vegBitB(featTex.Load(int3(bx, clamp(y1, 0, WORK - 1), 0))))
+        tmp[nt++] = float4((float)bx * inv, (y1 + 0.5f) * inv, 5.0f * inv, 0);
+    if (vegBitB(featTex.Load(int3(bx, clamp(y0, 0, WORK - 1), 0))))
+        tmp[nt++] = float4((float)bx * inv, (y0 + 0.5f) * inv, 6.0f * inv, 0);
+    if (nt == 0u) {                   // 冠底阴影区全非植被 (罕见): 几何位
+        tmp[nt++] = float4((float)bx * inv, (y2 + 0.5f) * inv, 4.0f * inv, 0);
+        tmp[nt++] = float4((float)bx * inv, (y1 + 0.5f) * inv, 5.0f * inv, 0);
+    }
+    for (uint k = 0u; k < nt && np < 32u; k++) pts[np++] = tmp[k];
+    if (np >= 2u) {
+        writeCurve(pts, np, 6u, 0u);   // kind6: GPU 松树干 → 解析映射
+        InterlockedAdd(uMisc[31], 1u); // CK_Trunk+fromCpu (跳 bezNear 校验)
+    }
 }

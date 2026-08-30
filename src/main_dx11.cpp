@@ -1196,7 +1196,7 @@ int main(int argc, char **argv) {
     int nSway = dx11sway::precompileShaders();
     int nOrn = dx11orn::precompileShaders();
     double ms = (platformGetTime() - t0) * 1000.0;
-    const int expect = 7 + 6 + 4 + 24 + 2; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4) + sway(24: vs+ps+22CS #1694v10) + ornament(2)
+    const int expect = 7 + 6 + 4 + 32 + 2; // image(2)+overlay(3)+cursor(2) + softbody(6) + ripples(4) + sway(32: vs+ps+A19CS+B11CS #1694r27d) + ornament(2)
     int got = nRender + nSoft + nRipple + nSway + nOrn;
     cliPrint("Done: render %d, softbody %d, ripples %d, sway %d, ornament %d  (total %d/%d, %.0f ms)\n",
              nRender, nSoft, nRipple, nSway, nOrn, got, expect, ms);
@@ -2138,6 +2138,8 @@ int main(int argc, char **argv) {
   }
 
   setTestFlags(testAll, testDragMode, logPositions, noExit);
+  if (swayFbTest)
+    setTestFlags(false, false, false, true);   // #1694: FB验收自测禁鼠标移出退出
   // ---- 启动计时 ----
   double tStart = platformGetTime();
 
@@ -2412,7 +2414,20 @@ int main(int argc, char **argv) {
   }
 #endif
 
-  ShowWindow(g_hwnd, SW_SHOWNORMAL);
+  // #1694 风主 #8154: 自动测试 (--sway-fb-test/--auto-test/--test-all 等)
+  //   窗口绝不闪现主屏 — 先移出屏幕右上角外, 再以 SW_SHOWNOACTIVATE 显示
+  //   (渲染/导出不受窗口位置影响; 无激活无抢焦点无遮挡)
+  const bool fccTestMode = swayFbTest || testAll || autoTest;
+  if (fccTestMode) {
+    HWND hw = GetDesktopWindow();
+    RECT dr = {};
+    GetWindowRect(hw, &dr);
+    SetWindowPos(g_hwnd, HWND_TOPMOST, dr.right + 64, dr.top + 32,
+                 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    dbgPrint("[fcc] 测试模式窗口已移出屏幕 (%d,%d)\n", dr.right + 64,
+             dr.top + 32);
+  }
+  ShowWindow(g_hwnd, fccTestMode ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
 
   // 应用 always_on_top 配置（统一入口；配置为 false 时把创建时的
   // WS_EX_TOPMOST 降级为 NOTOPMOST）
@@ -4974,14 +4989,28 @@ int main(int argc, char **argv) {
       //      陆地盒一致) → 默认显示线框+物理数据 → 等识别稳定 → FB 1/4
       //      导出 temp/fb.jpg (风主多模态验收) ----
       static bool s_fbDumpNow = false;
+      static int s_fbDumpIdx = 0;        // r29d: 0=第1拍(fb_t1) 1=第2拍(fb_t2)
       if (swayFbTest) {
         static int s_fbPhase = 0;
         static int s_fbFrame = 0;
         if (s_fbPhase == 0 && g_viewer.dimsLoaded &&
             g_overlay.currentImage.size() > 4 && !pathArg.empty()) {
+          // r29d: 清除历史 .fcc_cache 线框/undo — 注入的4条线框必须=全部
+          //   mask (旧会话残留线框与注入线框叠加 → mask 盖天空/山体 → 识别
+          //   在非树区出实体, 多模态验收失真; 每次运行又写回缓存越积越多)
+          // r29e: 同时清历史粒子 — 旧会话粒子(流星/草絮等)在草丛/天空区
+          //   持续飘动, 污染草根位移的帧间 diff 量化 (top热点 u0.2 v0.0)
+          g_overlay.imageCurves[g_overlay.currentImage].clear();
+          g_overlay.imageParticles[g_overlay.currentImage].clear();
+          g_overlay.undoStack.clear();
+          g_overlay.redoStack.clear();
           auto inject = [&](std::vector<ImVec2> pts, ObjectKind kind) {
             BezierCurve c = makeBezierCurve(pts);
             c.objectKind = kind;
+            // r29e: isRect=直线4角采样 — 贝塞尔平滑使矩形边外凸~0.04UV
+            //   (顶边凸进天空 → 松树模板在山脊绿雾成候选 → 天上假绿三角,
+            //   #8164 树识别狗屎的主输入源之一)
+            c.isRect = true;
             g_overlay.imageCurves[g_overlay.currentImage].push_back(c);
           };
           // 左坡林 u<34 v15-49.5 / 对岸带 u28-88 v30-49 / 右坡林 u≥62 v5-49
@@ -4994,18 +5023,29 @@ int main(int argc, char **argv) {
           inject({ { 0.63f, 0.06f }, { 0.99f, 0.06f },
                    { 0.99f, 0.48f }, { 0.63f, 0.48f } },
                  ObjectKind::Forest);
-          // 前景草甸 (斜缘 v92/87/76.5)
-          inject({ { 0.17f, 0.92f }, { 0.99f, 0.765f },
-                   { 0.99f, 0.99f }, { 0.17f, 0.99f } },
-                 ObjectKind::Grass);
+          // 前景草甸: 贴前景大草丛上缘的 6 点多边形 (r29e isRect 直线采样
+          //   后旧4点斜边 v0.92→0.765 把草丛大半划在框外 → 草叶零识别)
+          inject({ { 0.17f, 0.93f }, { 0.40f, 0.90f }, { 0.70f, 0.72f },
+                   { 0.99f, 0.58f }, { 0.99f, 0.99f }, { 0.17f, 0.99f } },
+                  ObjectKind::Grass);
           g_overlay.visible = true;          // 测试默认显示线框 (风主要求)
           s_fbPhase = 1;
           s_fbFrame = 0;
           cliPrint("sway-fb-test: 线框已注入 (Forest x3 + Grass)\n");
         } else if (s_fbPhase == 1) {
           if (++s_fbFrame > 400) {           // 等异步识别+叠加显示稳定
+            s_fbDumpIdx = 0;                 // r29d: 第1拍 → fb.jpg + fb_t1.jpg
             s_fbDumpNow = true;
             s_fbPhase = 2;
+            s_fbFrame = 0;
+          }
+        } else if (s_fbPhase == 2) {
+          // r29d #8159: 第2拍 — 4s 后再导一帧 (摆动相位差明显) → fb_t2.jpg
+          //   双时刻逐像素 diff 量化草根位移 (静态单帧看不出"根动不动")
+          if (!s_fbDumpNow && ++s_fbFrame > 240) {
+            s_fbDumpIdx = 1;
+            s_fbDumpNow = true;
+            s_fbPhase = 3;
           }
         }
       }
@@ -5875,13 +5915,12 @@ int main(int argc, char **argv) {
             sp.windDirX = 0.0f;   // #1694 v5: 无风源时默认风向向上(底部固定摆)
             sp.windDirY = -1.0f;
           }
-          // #1694 v5 摆动常在化: 微风是间歇阵风源(sin包络+随机间隔),
-          // 全程实测约半数时间 amp≈0 → 树/草完全静止, 观感"毫无摆动".
-          // 加底噪底线: 无风也有基础呼吸摆动(树h²顶≈24px@4K), 有风按实际力增强.
+          // r29d #8159: 移除 v5 kSwayMinAmp 假风幅底线 — 树=有状态弹簧,
+          //   风停(amp=0)后靠惯性继续摆动慢慢停; 假底线使树永不受"失去
+          //   外力"(永被 0.35 强制驱动), 且声浪幅值波动直接调制树摆幅=抽搐。
+          //   草的常在活感移入 shader bladeTheta 呼吸底噪(不乘风幅)。
           float wAbs = sqrtf(wx * wx + wy * wy);
-          float ampRaw = (wAbs > 1e-6f) ? tanhf(0.25f * wAbs) : 0.0f;
-          constexpr float kSwayMinAmp = 0.35f;
-          sp.windAmp = (std::max)(ampRaw, kSwayMinAmp);
+          sp.windAmp = (wAbs > 1e-6f) ? tanhf(0.25f * wAbs) : 0.0f;
           if (effTurb > 2.0f) effTurb = 2.0f;
           sp.windTurb = effTurb;
           sp.gustAmp = 1.5f * gustNorm;
@@ -6574,7 +6613,13 @@ editorSkipRender:
                    w, h, dw, dh);
         else
           cliPrint("sway-fb-test: fb.jpg 导出失败\n");
-        g_viewer.shouldExit = true;
+        // r29d: 双时刻导出 — 第1拍另存 fb_t1.jpg, 第2拍 fb_t2.jpg 后退出
+        if (s_fbDumpIdx == 0) {
+          stbi_write_jpg("temp\\fb_t1.jpg", dw, dh, 4, out.data(), 90);
+        } else {
+          stbi_write_jpg("temp\\fb_t2.jpg", dw, dh, 4, out.data(), 90);
+          g_viewer.shouldExit = true;
+        }
       }
 
       // 帧时序诊断 + 记录本帧总耗时供下一帧自适应使用

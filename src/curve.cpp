@@ -2964,6 +2964,17 @@ static void sampleClosedCurveInto(const std::vector<ImVec2> &anchors,
   int n = (int)pts.size();
   if (n < 3 || segmentsPerArc < 1)
     return;
+  // r29f: 非4角 isRect → 直线多边形采样 — CR 平滑把多边形显示成弧线,
+  //   与 mask 栅格化的直线语义不一致 (用户看到的线框≠实际mask边界)
+  if (isRect && upgraded.empty()) {
+    for (int i = 0; i < n; i++) {
+      const ImVec2 &a = pts[i];
+      const ImVec2 &b = pts[(i + 1) % n];
+      out.push_back(a);
+      out.push_back(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f));
+    }
+    return;
+  }
   out.reserve((size_t)n * (size_t)segmentsPerArc);
   for (int i = 0; i < n; i++) {
     const ImVec2 &p0 = pts[(i - 1 + n) % n];

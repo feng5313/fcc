@@ -79,6 +79,8 @@ struct Curve {
     float bezNearRatio = 1.0f;   // 贝塞尔采样点在线框内±2px 比例 (硬校验)
     bool ok = true;              // 全部硬校验通过
     std::string failReason;
+    bool fromCpu = false;        // r27b: CPU 构造 (松树三角冠/干) — 跳过硬
+                                 //   校验 (三角形边为几何先验, 不逐点贴mask)
 };
 
 struct Result {

@@ -96,14 +96,18 @@ static_assert(sizeof(CBSway) == 128, "CBSway must be 128 bytes for DX11 cbuffer"
 // 线条: x=中心u, yRoot=根v, yTop=顶v, halfW=半宽u (符号编码槽位 >0=forest)
 using SwayLine = swayrecog::SwayLine;
 
-// 高度场: 全mask每列 根→顶归一 (根0→顶1), 256×256 RG8 (R=forest G=grass)
+// 高度场: 全mask每列 根→顶归一 (根0→顶1), 256×256 RGBA8
+//   R=forest高度 G=grass高度 (根0→顶1, h²杠杆用)
+//   B=forest列底距 A=grass列底距 (r29e: 像素到该列mask底缘的绝对UV距离 —
+//   rootLock 边界条件: 地面附近位移绝对锁定, 根治跨叶劫持导致的草根乱动)
 // — v3: 整片 mask 都参与 h²杠杆摆动, 不再只有线条附近窄带
 constexpr int kHeightRes = 256;
 struct HeightField {
-    std::vector<uint8_t> data;    // 256*256*2
+    std::vector<uint8_t> data;    // 256*256*4
     bool valid = false;
 };
 HeightField s_height;
+
 
 // 线条识别状态 (识别触发条件: 图片/mask签名变化)
 struct LineDetectState {
@@ -119,14 +123,16 @@ struct LineDetectState {
 LineDetectState s_detect;
 
 // 高度场生成: 每 mask 列扫描 cpuData → 覆盖范围 [vLo(顶), vHi(根)],
-// h=(vHi-v)/span 归一写入 RG8 (线性空间, 采样时 255→1). 列间±2平滑.
+// h=(vHi-v)/span 归一写入 RG (线性空间, 采样时 255→1);
+// bottomDist=(vHi-v) 绝对距离写 BA (r29e 根锁边界条件). 列间平滑.
 static void buildHeightField() {
-    s_height.data.assign((size_t)kHeightRes * kHeightRes * 2, 0);
+    s_height.data.assign((size_t)kHeightRes * kHeightRes * 4, 0);
     for (auto slot : { fxcurvemask::Slot::Forest, fxcurvemask::Slot::Grass }) {
         const uint8_t* maskCpu = fxcurvemask::cpuData(slot);
         int mres = fxcurvemask::resolution(slot);
         if (!maskCpu || mres < 8) continue;
-        int ch = (slot == fxcurvemask::Slot::Forest) ? 0 : 1;
+        int chH = (slot == fxcurvemask::Slot::Forest) ? 0 : 1;   // R/G 高度
+        int chD = (slot == fxcurvemask::Slot::Forest) ? 2 : 3;   // B/A 底距
         for (int x = 0; x < kHeightRes; x++) {
             // 列 mask 覆盖 v 范围
             float vLo = 1e9f, vHi = -1e9f;
@@ -142,36 +148,41 @@ static void buildHeightField() {
             for (int y = 0; y < kHeightRes; y++) {
                 float v = (y + 0.5f) / (float)kHeightRes;
                 float h = (vHi - v) / span;         // 根0 → 顶1
+                float bDist = vHi - v;              // 到列底缘绝对距离 (UV)
                 if (h < 0) h = 0;
                 if (h > 1) h = 1;
-                // 列向轻平滑: 相邻2列平均防茎边缘锯齿 → 在写入时与邻列叠加
-                size_t idx = ((size_t)y * kHeightRes + x) * 2 + ch;
-                s_height.data[idx] = (uint8_t)(h * 255.0f + 0.5f);
+                if (bDist < 0) bDist = 0;
+                if (bDist > 1) bDist = 1;
+                size_t idx = ((size_t)y * kHeightRes + x) * 4;
+                s_height.data[idx + chH] = (uint8_t)(h * 255.0f + 0.5f);
+                s_height.data[idx + chD] = (uint8_t)(bDist * 255.0f + 0.5f);
             }
         }
     }
-    // 列间横向平滑 (半径1, 单次盒滤波 — 保根顶结构, 去单列尖刺)
-    std::vector<uint8_t> tmp = s_height.data;
-    for (int y = 0; y < kHeightRes; y++)
-        for (int x = 0; x < kHeightRes; x++)
-            for (int ch = 0; ch < 2; ch++) {
-                int s = 0, n = 0;
-                for (int dx = -1; dx <= 1; dx++) {
-                    int xx = x + dx;
-                    if (xx < 0 || xx >= kHeightRes) continue;
-                    s += tmp[((size_t)y * kHeightRes + xx) * 2 + ch];
-                    n++;
+    // 列间横向平滑 (半径1, 单次盒滤波 — 保根顶结构, 去单列尖刺; 4通道全平滑)
+    {
+        std::vector<uint8_t> tmp = s_height.data;
+        for (int y = 0; y < kHeightRes; y++)
+            for (int x = 0; x < kHeightRes; x++)
+                for (int ch = 0; ch < 4; ch++) {
+                    int s = 0, n = 0;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int xx = x + dx;
+                        if (xx < 0 || xx >= kHeightRes) continue;
+                        s += tmp[((size_t)y * kHeightRes + xx) * 4 + ch];
+                        n++;
+                    }
+                    s_height.data[((size_t)y * kHeightRes + x) * 4 + ch] =
+                        (uint8_t)(s / n);
                 }
-                s_height.data[((size_t)y * kHeightRes + x) * 2 + ch] =
-                    (uint8_t)(s / n);
-            }
+    }
     s_height.valid = true;
     // 诊断: 非零高度占比+均值 (空场=h全0 → GPU位移全零无效果)
     size_t nzF = 0, nzG = 0;
     float sumF = 0.0f, sumG = 0.0f;
     for (size_t i = 0; i < (size_t)kHeightRes * kHeightRes; i++) {
-        float f = s_height.data[i * 2] / 255.0f;
-        float g = s_height.data[i * 2 + 1] / 255.0f;
+        float f = s_height.data[i * 4] / 255.0f;
+        float g = s_height.data[i * 4 + 1] / 255.0f;
         if (f > 0.02f) { nzF++; sumF += f; }
         if (g > 0.02f) { nzG++; sumG += g; }
     }
@@ -207,6 +218,211 @@ using SwayEntity = swayrecog::Entity;
 std::vector<SwayEntity> s_entities;
 constexpr int kMaxEntities = 2048;   // 1024/槽 ×2 (#1694 一棵一棵: 种子粒度
                                      //   提升后实体上限同步扩容)
+
+// ============================================================================
+// r27d: 草叶物理曲线 GPU 表 — 摆动位移直接消费曲线数据 (风主: 摆动和显示的
+//   黄色线条必须同源!)。CPU 侧仅把识别结果 (CK_Blade 曲线, 已过校验) 打包:
+//     点表 (u, v, halfW, t): t=根→梢弧长参数 0..1
+//     头表A (ptOff, nPt, species, areaN) / 头表B (rootU, rootV, 0, 0)
+//     128² CSR 网格 (cell→曲线索引) — ps_sway 每像素 3×3 邻域查最近曲线段
+// ============================================================================
+constexpr int kCurveGridRes = 128;
+constexpr int kMaxCurvePtGpu = 65536;
+constexpr int kMaxCurveCntGpu = 4096;
+constexpr int kMaxCurveIdxGpu = 1 << 18;
+struct CurveGpuBufs {
+    ID3D11Buffer* pts = nullptr;
+    ID3D11ShaderResourceView* ptsSrv = nullptr;
+    ID3D11Buffer* hdrA = nullptr;
+    ID3D11ShaderResourceView* hdrASrv = nullptr;
+    ID3D11Buffer* hdrB = nullptr;
+    ID3D11ShaderResourceView* hdrBSrv = nullptr;
+    ID3D11Texture2D* grid = nullptr;
+    ID3D11ShaderResourceView* gridSrv = nullptr;
+    ID3D11Buffer* idx = nullptr;
+    ID3D11ShaderResourceView* idxSrv = nullptr;
+    int count = 0;                // 已上传曲线数 (0=表空, shader 跳过)
+};
+CurveGpuBufs s_cg;
+
+void releaseCurveGpu() {
+    SAFE_RELEASE(s_cg.ptsSrv);  SAFE_RELEASE(s_cg.pts);
+    SAFE_RELEASE(s_cg.hdrASrv); SAFE_RELEASE(s_cg.hdrA);
+    SAFE_RELEASE(s_cg.hdrBSrv); SAFE_RELEASE(s_cg.hdrB);
+    SAFE_RELEASE(s_cg.gridSrv); SAFE_RELEASE(s_cg.grid);
+    SAFE_RELEASE(s_cg.idxSrv);  SAFE_RELEASE(s_cg.idx);
+    s_cg.count = 0;
+}
+
+void buildCurveGpuTable() {
+    // ── 收集草叶曲线 (显示的黄色曲线 = 同一数据源) ──
+    static std::vector<float> pts, hdrA, hdrB;
+    pts.clear(); hdrA.clear(); hdrB.clear();
+    pts.reserve((size_t)kMaxCurvePtGpu * 4);
+    hdrA.reserve((size_t)kMaxCurveCntGpu * 4);
+    hdrB.reserve((size_t)kMaxCurveCntGpu * 4);
+    struct BBox { float u0 = 1, v0 = 1, u1 = 0, v1 = 0; };
+    static std::vector<BBox> boxes;
+    boxes.clear();
+    int cnt = 0;
+    for (const auto& C : s_detect.curves) {
+        if (cnt >= kMaxCurveCntGpu) break;
+        if (C.kind != swayrecog::CK_Blade || C.isForest) continue;
+        if (!C.ok || C.bez.empty()) continue;          // 只上传合格曲线
+        const size_t n = C.u.size();
+        if (n < 2) continue;
+        int off = (int)(pts.size() / 4);
+        if (off + (int)n > kMaxCurvePtGpu) break;      // 点容量满
+        BBox bx;
+        float hwSum = 0;
+        // r28: halfW 归一为 UV (旧行: 工作px 1-6 直接当 UV → shader 衰减
+        //   半径 bestHW*2 = 3~12 UV 全屏级 → wCurve 恒=1, 草被查到的任意
+        //   曲线整片劫持割裂; bbox 外扩 4~12 UV 撑爆网格 idx=133181)
+        const float invW = 1.0f / (float)swayrecog::kWorkRes;
+        // r29f: 点序即链序 — csChainEmit 已保证 pts[0]=链头=根(拓扑判定,
+        //   与图像上下无关! 斜坡草甸的根在坡上/尖垂向坡下), t=0 根 → 1 梢。
+        //   (r29e 的 rooted 视觉反转是错误 — 把正确根梢又颠倒回去)
+        for (size_t k = 0; k < n; k++) {
+            float t = (float)k / (float)(n - 1);           // t: 根0 → 梢1
+            float hwUv = (C.halfW.empty() ? 0.0f : C.halfW[k]) * invW;
+            pts.push_back(C.u[k]);
+            pts.push_back(C.v[k]);
+            pts.push_back(hwUv);
+            pts.push_back(t);
+            bx.u0 = (std::min)(bx.u0, C.u[k]);
+            bx.v0 = (std::min)(bx.v0, C.v[k]);
+            bx.u1 = (std::max)(bx.u1, C.u[k]);
+            bx.v1 = (std::max)(bx.v1, C.v[k]);
+            if (!C.halfW.empty()) hwSum += C.halfW[k];
+        }
+        float hwPx = C.halfW.empty() ? 0.0f : hwSum / (float)n;   // 像素均值
+        float hwAvg = hwPx * invW;                                // UV 均值
+        hdrA.push_back((float)off);
+        hdrA.push_back((float)n);
+        hdrA.push_back((float)C.species);
+        hdrA.push_back((std::min)((std::max)(hwPx / 6.0f, 0.2f), 1.0f));
+        hdrB.push_back(C.u.front());                   // 根=链头 (GPU 拓扑序)
+        hdrB.push_back(C.v.front());
+        // r29c: 曲线全长 (UV 弧长) — 弯曲位移的杠杆 = t × 全长 (弧长位置),
+        //   根t≈0 位移0, 梢t≈1 位移全长×θ — 草根物理固定
+        float blen = 0;
+        for (size_t k = 1; k < n; k++)
+            blen += hypotf(C.u[k] - C.u[k - 1], C.v[k] - C.v[k - 1]);
+        hdrB.push_back(blen);
+        hdrB.push_back(0.0f);
+        // 网格覆盖: bbox 外扩 半宽×2(UV)+衰减容差0.006 — 邻域查询必命中
+        //   且不撑爆网格 (0.012~0.02 UV ≈ 每曲线 9~36 cell)
+        float m = hwAvg * 2.0f + 0.006f;
+        bx.u0 = (std::max)(0.0f, bx.u0 - m);
+        bx.v0 = (std::max)(0.0f, bx.v0 - m);
+        bx.u1 = (std::min)(1.0f, bx.u1 + m);
+        bx.v1 = (std::min)(1.0f, bx.v1 + m);
+        boxes.push_back(bx);
+        cnt++;
+    }
+    s_cg.count = cnt;
+    if (cnt <= 0) return;
+
+    // ── CSR 网格 ──
+    constexpr int kG = kCurveGridRes;
+    static std::vector<uint32_t> goff, gidx;
+    goff.assign((size_t)kG * kG + 1, 0);
+    size_t idxTotal = 0;
+    for (int i = 0; i < cnt; i++) {
+        const BBox& b = boxes[i];
+        int x0 = (std::max)(0, (std::min)(kG - 1, (int)(b.u0 * kG)));
+        int x1 = (std::max)(0, (std::min)(kG - 1, (int)(b.u1 * kG)));
+        int y0 = (std::max)(0, (std::min)(kG - 1, (int)(b.v0 * kG)));
+        int y1 = (std::max)(0, (std::min)(kG - 1, (int)(b.v1 * kG)));
+        for (int gy = y0; gy <= y1; gy++)
+            for (int gx = x0; gx <= x1; gx++) goff[(size_t)gy * kG + gx + 1]++;
+    }
+    for (size_t c = 1; c < goff.size(); c++) goff[c] += goff[c - 1];
+    idxTotal = goff.back();
+    if (idxTotal > (size_t)kMaxCurveIdxGpu) idxTotal = kMaxCurveIdxGpu;
+    gidx.assign(idxTotal, 0);
+    {
+        static std::vector<uint32_t> cur;
+        cur.assign(goff.begin(), goff.end() - 1);
+        for (int i = 0; i < cnt; i++) {
+            const BBox& b = boxes[i];
+            int x0 = (std::max)(0, (std::min)(kG - 1, (int)(b.u0 * kG)));
+            int x1 = (std::max)(0, (std::min)(kG - 1, (int)(b.u1 * kG)));
+            int y0 = (std::max)(0, (std::min)(kG - 1, (int)(b.v0 * kG)));
+            int y1 = (std::max)(0, (std::min)(kG - 1, (int)(b.v1 * kG)));
+            for (int gy = y0; gy <= y1; gy++)
+                for (int gx = x0; gx <= x1; gx++) {
+                    size_t cell = (size_t)gy * kG + gx;
+                    uint32_t at = cur[cell]++;
+                    if (at < kMaxCurveIdxGpu) gidx[at] = (uint32_t)i;
+                }
+        }
+    }
+    static std::vector<uint32_t> gdata;
+    gdata.assign((size_t)kG * kG * 2, 0);
+    for (int c = 0; c < kG * kG; c++) {
+        gdata[(size_t)c * 2 + 0] = goff[c];
+        gdata[(size_t)c * 2 + 1] = goff[c + 1] - goff[c];
+    }
+
+    // ── 资源创建 (一次性, 固定容量) / 内容上传 ──
+    auto mkBuf = [&](ID3D11Buffer** buf, ID3D11ShaderResourceView** srv,
+                     UINT elems, UINT stride) {
+        if (*buf) return true;
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = elems * stride;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = stride;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, buf))) return false;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        sd.Buffer.NumElements = elems;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(*buf, &sd, srv))) {
+            SAFE_RELEASE(*buf);
+            return false;
+        }
+        return true;
+    };
+    if (!mkBuf(&s_cg.pts, &s_cg.ptsSrv, kMaxCurvePtGpu, 16) ||
+        !mkBuf(&s_cg.hdrA, &s_cg.hdrASrv, kMaxCurveCntGpu, 16) ||
+        !mkBuf(&s_cg.hdrB, &s_cg.hdrBSrv, kMaxCurveCntGpu, 16) ||
+        !mkBuf(&s_cg.idx, &s_cg.idxSrv, kMaxCurveIdxGpu, 4))
+        { releaseCurveGpu(); return; }
+    if (!s_cg.grid) {
+        D3D11_TEXTURE2D_DESC gd = {};
+        gd.Width = kG;
+        gd.Height = kG;
+        gd.MipLevels = 1;
+        gd.ArraySize = 1;
+        gd.Format = DXGI_FORMAT_R32G32_UINT;
+        gd.SampleDesc.Count = 1;
+        gd.Usage = D3D11_USAGE_DEFAULT;
+        gd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_dx11.device->CreateTexture2D(&gd, nullptr, &s_cg.grid)))
+            { releaseCurveGpu(); return; }
+        D3D11_SHADER_RESOURCE_VIEW_DESC gsd = {};
+        gsd.Format = DXGI_FORMAT_R32G32_UINT;
+        gsd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        gsd.Texture2D.MipLevels = 1;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(s_cg.grid, &gsd,
+                                                           &s_cg.gridSrv)))
+            { SAFE_RELEASE(s_cg.grid); releaseCurveGpu(); return; }
+    }
+    auto up = [&](ID3D11Buffer* buf, const void* data, size_t bytes) {
+        D3D11_BOX box = { 0, 0, 0, (UINT)bytes, 1, 1 };
+        g_dx11.context->UpdateSubresource(buf, 0, &box, data, 0, 0);
+    };
+    up(s_cg.pts, pts.data(), pts.size() * 4);
+    up(s_cg.hdrA, hdrA.data(), hdrA.size() * 4);
+    up(s_cg.hdrB, hdrB.data(), hdrB.size() * 4);
+    up(s_cg.idx, gidx.data(), gidx.size() * 4);
+    g_dx11.context->UpdateSubresource(s_cg.grid, 0, nullptr, gdata.data(),
+                                      kG * 8, 0);
+    dbgPrint("[摆动#1694] r27d 草叶曲线表: 曲线=%d 点=%d idx=%zu\n", cnt,
+             (int)pts.size() / 4, idxTotal);
+}
 
 void runLineDetection() {
     double t0 = platformGetTime();
@@ -252,7 +468,8 @@ void runLineDetection() {
         return;
     }
     s_detect.lines = std::move(res.lines);
-    s_entities = std::move(res.entities);
+    s_entities = res.entities;              // r27d: 拷贝保留 → exportJson 审计
+                                            //   (旧 std::move 后 json 实体=0)
 
     buildHeightField();   // 全mask高度场 (根0→顶1) — h²杠杆用 (CPU小场, 非识别)
 
@@ -298,6 +515,8 @@ void runLineDetection() {
     }
     // 物理数据曲线留存在检测状态 → 线框层叠加显示 (风主指示)
     s_detect.curves = std::move(res.curves);
+    // r27d: 草叶曲线 → GPU 摆动物理表 (显示的黄色曲线 = 摆动数据源, 同源)
+    buildCurveGpuTable();
 }
 
 
@@ -334,7 +553,7 @@ ID3D11Texture2D* s_sceneTex = nullptr;
 ID3D11ShaderResourceView* s_sceneSrv = nullptr;
 int s_sceneW = 0, s_sceneH = 0;
 
-// v3: 高度场纹理 (R=forest G=grass, 根0→顶1)
+// v3: 高度场纹理 (R=forest G=grass 高度; B=forest A=grass 列底距, r29e)
 ID3D11Texture2D* s_heightTex = nullptr;
 ID3D11ShaderResourceView* s_heightSrv = nullptr;
 bool s_heightUploaded = false;
@@ -352,12 +571,111 @@ bool s_dirInit = false;
 // 本pass CPU侧耗时 (探针诊断)
 float s_swayMs = 0.0f;
 
+// r29f: 显示层曲线弯曲所需的风场快照 (frame() 每帧更新, ImGui 覆盖层读)
+float s_grassBendCur = 0.0056f;
+float s_baseFreqCur = 0.8f;
+float p_windTurb = 0.0f;
+
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
     if (!dx11CompileShader(src, "main", "ps_5_0", &blob) || !blob) return false;
     HRESULT hr = g_dx11.device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, out);
     blob->Release();
     return SUCCEEDED(hr) && *out;
+}
+
+// ============================================================================
+// r29c 树弹簧积分器: 状态缓冲 (θ, vel, 0, 0)/实体 + csSwaySolver 每帧 dispatch
+//   树 = 有状态受迫阻尼谐振子 — 固有节奏(树种×大小)不随风力变化, 风停后
+//   欠阻尼自由振荡慢慢停 (风主)
+// ============================================================================
+ID3D11Buffer* s_oscBuf = nullptr;            // StructuredBuffer<float4> 状态
+ID3D11ShaderResourceView* s_oscSrv = nullptr;
+ID3D11UnorderedAccessView* s_oscUav = nullptr;
+ID3D11ComputeShader* s_solverCS = nullptr;
+ID3D11Buffer* s_solverCb = nullptr;
+int s_solverGen = -1;                        // shaderMgr 热重载代
+
+void releaseSolver() {
+    SAFE_RELEASE(s_oscSrv);
+    SAFE_RELEASE(s_oscUav);
+    SAFE_RELEASE(s_oscBuf);
+    SAFE_RELEASE(s_solverCS);
+    SAFE_RELEASE(s_solverCb);
+    s_solverGen = -1;
+}
+
+bool ensureSolver() {
+    if (s_solverCS && s_solverGen == (int)shaderMgr::version()) return true;
+    releaseSolver();
+    s_solverGen = (int)shaderMgr::version();
+    const char* psSrc = kPSSway();
+    if (!psSrc) return false;
+    ID3DBlob* blob = nullptr;
+    if (!dx11CompileShader(psSrc, "csSwaySolver", "cs_5_0", &blob) || !blob)
+        return false;
+    HRESULT hr = g_dx11.device->CreateComputeShader(
+        blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &s_solverCS);
+    blob->Release();
+    if (FAILED(hr) || !s_solverCS) return false;
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = kMaxEntities * 16;        // float4/实体
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = 16;
+    if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_oscBuf))) return false;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    sd.Buffer.NumElements = kMaxEntities;
+    if (FAILED(g_dx11.device->CreateShaderResourceView(s_oscBuf, &sd, &s_oscSrv)))
+        return false;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+    ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.NumElements = kMaxEntities;
+    if (FAILED(g_dx11.device->CreateUnorderedAccessView(s_oscBuf, &ud, &s_oscUav)))
+        return false;
+    D3D11_BUFFER_DESC cbd = {};
+    cbd.ByteWidth = 48;                      // 3×float4 SolverCB
+    cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(g_dx11.device->CreateBuffer(&cbd, nullptr, &s_solverCb)))
+        return false;
+    UINT zeros[4] = {};
+    g_dx11.context->ClearUnorderedAccessViewUint(s_oscUav, zeros);
+    return true;
+}
+
+// 每帧一步弹簧积分 (ps 绘制前调用; ps_sway 读 oscRd 得各树 θ)
+void runSolver(float dt, float windAmp, float gustAmp, float turbAmp,
+               float dirX, float dirY, float baseFreq, float waveLen,
+               float phase, int entCount) {
+    if (entCount <= 0) return;
+    if (!ensureSolver()) return;
+    float cb[12] = { dt, windAmp, gustAmp, turbAmp,
+                     dirX, dirY, baseFreq, waveLen,
+                     phase, (float)entCount, 0.0f, 0.0f };
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(g_dx11.context->Map(s_solverCb, 0, D3D11_MAP_WRITE_DISCARD,
+                                      0, &m))) {
+        memcpy(m.pData, cb, sizeof(cb));
+        g_dx11.context->Unmap(s_solverCb, 0);
+    }
+    ID3D11ShaderResourceView* srvs[7] = {};
+    srvs[3] = s_unitSRV;                     // t3 entA
+    srvs[6] = s_anchorSRV;                   // t6 entB
+    UINT initCounts = 0;
+    g_dx11.context->CSSetShader(s_solverCS, nullptr, 0);
+    g_dx11.context->CSSetConstantBuffers(1, 1, &s_solverCb);
+    g_dx11.context->CSSetShaderResources(0, 7, srvs);
+    g_dx11.context->CSSetUnorderedAccessViews(0, 1, &s_oscUav, &initCounts);
+    g_dx11.context->Dispatch((UINT)((entCount + 63) / 64), 1, 1);
+    ID3D11ShaderResourceView* nullSrv[7] = {};
+    g_dx11.context->CSSetShaderResources(0, 7, nullSrv);
+    ID3D11UnorderedAccessView* nullUav[1] = {};
+    g_dx11.context->CSSetUnorderedAccessViews(0, 1, nullUav, &initCounts);
+    g_dx11.context->CSSetShader(nullptr, nullptr, 0);
 }
 
 void releaseShaders() {
@@ -607,7 +925,7 @@ void uploadHeightField() {
         td.Height = kHeightRes;
         td.MipLevels = 1;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R8G8_UNORM;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -620,7 +938,7 @@ void uploadHeightField() {
         }
     }
     g_dx11.context->UpdateSubresource(s_heightTex, 0, nullptr,
-                                      s_height.data.data(), kHeightRes * 2, 0);
+                                      s_height.data.data(), kHeightRes * 4, 0);
     s_heightUploaded = true;
 }
 
@@ -726,36 +1044,103 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
         if (drawn >= kMaxCurvesDraw || vertexUsed >= kVertexBudget) break;
         const size_t nRaw = C.u.size();
         if (nRaw < 2) continue;
-        // 分档抽稀: 树干12点 (竖直短干), 树冠48点 (闭合保形), 草叶10点
-        int kMaxPts = C.kind == swayrecog::CK_Crown ? 48
-                    : (C.kind == swayrecog::CK_Trunk ? 12 : 10);
+        // 分档抽稀: 树干10点, 树冠28点 (闭合保形), 草叶8点 — 全量曲线
+        //   顶点 <62K 单 DrawCmd 预算 (320冠×56 + 2072叶×16 ≈ 51K)
+        int kMaxPts = C.kind == swayrecog::CK_Crown ? 28
+                    : (C.kind == swayrecog::CK_Trunk ? 10 : 6);
         int step = (int)((nRaw + kMaxPts - 1) / kMaxPts);
         s_pts.clear();
-        for (size_t k = 0; k < nRaw; k += step)
-            s_pts.push_back(toScreen(C.u[k], C.v[k]));
+        // ── r29f: 草叶显示曲线跟随摆动弯曲 ──
+        //   物理数据与摆动同源 (摆动=本曲线表驱动), 但显示线静止会显得
+        //   "线是线的、草是草的"。对每个显示点复算 shader 位移主项
+        //   (windAmp/waveLen/相位与 GPU 同输入 → 节奏幅度同步; hash 微观
+        //   项以连续 sin 场近似, 只影响叶间微差不影响同步观感)。
+        const bool blade = (C.kind == swayrecog::CK_Blade && !C.isForest);
+        float thC = 0.0f, rootU = 0.0f, rootV = 0.0f;
+        if (blade && s_height.valid) {
+            rootU = C.u.front();                       // 链头=根 (GPU 拓扑序)
+            rootV = C.v.front();
+            float hSeed = fmodf(sinf(rootU * 97.31f + rootV * 57.17f) *
+                                43758.55f, 1.0f);
+            float cohPhase = sinf(rootU * 21.0f + 7.3f) *
+                             cosf(rootV * 17.0f) * 6.2832f;
+            float proj = rootU * s_dirX + rootV * s_dirY;
+            float env = 0.62f + 0.38f * sinf(proj * 6.2832f /
+                                             0.18f - s_phase *
+                                             s_baseFreqCur * 1.8f * 0.8f);
+            float breath = 0.015f * sinf(s_phase * s_baseFreqCur * 1.3f +
+                                         cohPhase) * (0.6f + 0.4f * hSeed);
+            float wn = s_baseFreqCur * 1.8f * (0.75f + 0.5f * hSeed);
+            float A1 = 0.20f * (0.75f + 0.35f * p_windTurb) *
+                       s_ampSmooth * cosf(wn * s_phase + cohPhase);
+            thC = env * s_ampSmooth * 0.30f + breath + A1;
+        }
+        for (size_t k = 0; k < nRaw; k += step) {
+            float u = C.u[k], v = C.v[k];
+            if (blade && thC != 0.0f) {
+                float t = (float)k / (float)(nRaw - 1);
+                // 闸门与 shader 同构: 高度场 RGBA8 (G=hN A=列底距)
+                int hx = (int)(u * kHeightRes);
+                int hy = (int)(v * kHeightRes);
+                hx = (std::max)(0, (std::min)(kHeightRes - 1, hx));
+                hy = (std::max)(0, (std::min)(kHeightRes - 1, hy));
+                const uint8_t* hc =
+                    &s_height.data[((size_t)hy * kHeightRes + hx) * 4];
+                float hN = hc[1] / 255.0f;
+                float bDist = hc[3] / 255.0f;
+                auto sstep = [](float a, float b, float x) {
+                    float q = (std::max)(0.0f, (std::min)(1.0f, (x - a) /
+                                                          (b - a)));
+                    return q * q * (3.0f - 2.0f * q);
+                };
+                float gate = sstep(0.008f, 0.035f, bDist) *   // rootLock
+                             sstep(0.015f, 0.09f, hN) *       // hGate
+                             sstep(0.10f, 0.25f, t);          // tGate
+                float dx = u - rootU, dy = v - rootV;
+                float rLen = (std::max)(sqrtf(dx * dx + dy * dy), 1e-5f);
+                float shape = t * t * (3.0f - 2.0f * t);
+                float mag = thC * shape * rLen * s_grassBendCur * 180.0f *
+                            gate;
+                u += (-dy / rLen) * mag;
+                v += (dx / rLen) * mag;
+            }
+            s_pts.push_back(toScreen(u, v));
+        }
         if (s_pts.size() < 2) continue;
         ImU32 col;
         float clw = lw;
         // 半宽物理数据 → 线粗 (宽度数据可视化; 中部半宽均值)
+        //   r27b: 干粗是黄条喧宾夺主的根因 (lw*4 ≈ 冠线4倍粗) — 收紧
+        //   lw*2.2; 草叶 lw*1.25 + α70 (1902条叠加不再涂黄整丛)
         float hwMid = C.halfW.empty() ? 0.0f : C.halfW[nRaw / 2];
         if (!C.closed && hwMid > 0.0005f) {
             float wpx = hwMid * 2.0f * dispW;     // 全宽像素
-            clw = (std::min)((std::max)(wpx, lw * 0.7f), lw * 4.0f);
+            float kMax = C.kind == swayrecog::CK_Trunk ? 2.2f : 1.25f;
+            clw = (std::min)((std::max)(wpx, lw * 0.7f), lw * kMax);
         }
         switch (C.kind) {
         case swayrecog::CK_Crown:
             col = IM_COL32(0, 255, 0, 230); break;           // 纯绿 树冠
         case swayrecog::CK_Trunk:
-            col = IM_COL32(255, 255, 0, 255); break;         // 纯黄 树干
+            col = IM_COL32(255, 255, 0, 235); break;         // 纯黄 树干
         case swayrecog::CK_WillowBranch:
             col = IM_COL32(255, 255, 0, 210); break;         // 纯黄(弃用)
         default:
-            col = IM_COL32(255, 255, 0, 175);                // 纯黄 草叶/茎
+            // r29f: alpha 110→220 — 半透明黄叠过曝亮草丛对比度≈0 (风主:
+            //   "草地线框内应被黄线铺满" — 数据已铺满但显示不可见)
+            col = IM_COL32(255, 255, 0, 220);                // 纯黄 草叶/茎
             break;
         }
+        // r29f: 草叶双色描边 — 过曝亮草上纯黄线对比度≈0; 先暗底再黄面,
+        //   任何底色上可见 (顶点预算: 叶6点×1817×2遍×2=43.6K + 冠干 ≈51K)
+        bool bladeLine = C.kind != swayrecog::CK_Crown &&
+                         C.kind != swayrecog::CK_Trunk;
+        if (bladeLine)
+            dl->AddPolyline(s_pts.data(), (int)s_pts.size(),
+                            IM_COL32(40, 34, 0, 170), 0, clw + 1.4f);
         dl->AddPolyline(s_pts.data(), (int)s_pts.size(), col,
                         C.closed ? ImDrawFlags_Closed : 0, clw);
-        vertexUsed += (int)s_pts.size() * 2;
+        vertexUsed += (int)s_pts.size() * 2 * (bladeLine ? 2 : 1);
         drawn++;
     }
 }
@@ -783,6 +1168,11 @@ void frame(const Params& p) {
     //  拖动控制点每帧改 sig → 每帧同步识别 → UI 冻死。拖拽中
     //  (isDrawing/isDraggingPoint/isDraggingCurve) 跳过重识别, 沿用旧物理
     //  数据显示; 鼠标抬起后 sig 仍 ≠ 检测值 → 下一帧识别一次即时更新。
+    //  r29d (#1694 线框编辑后物理显示不更新根治): mask 每帧限1个heavy槽
+    //  分帧栅格化+切图后3帧静默 (main_dx11 mask sync 块) — sway 识别若在
+    //  栅格跟上前跑, 会用旧mask识别却存新sig → 永不重跑 (残留旧线框曲线)。
+    //  现等 rasterUpToDate(该槽已含当前sig栅格) 才识别 → 栅格完成后下一帧
+    //  即出曲线 ("立刻更新"; 延迟≈1-2帧/60ms 无感知)。
     {
         const std::string& img = g_overlay.currentImage;
         size_t fs = fxcurvemask::currentCurveSig(fxcurvemask::Slot::Forest);
@@ -790,7 +1180,15 @@ void frame(const Params& p) {
         const bool interacting = g_overlay.isDrawing ||
                                  g_overlay.isDraggingPoint ||
                                  g_overlay.isDraggingCurve;
-        if (!interacting &&
+        // mask 栅格版本一致性 (heavy 分帧/quiet 期 → 数帧 false, 自动等待)
+        bool maskReady = true;
+        if (forestOn &&
+            !fxcurvemask::rasterUpToDate(fxcurvemask::Slot::Forest, fs))
+            maskReady = false;
+        if (grassOn &&
+            !fxcurvemask::rasterUpToDate(fxcurvemask::Slot::Grass, gs))
+            maskReady = false;
+        if (!interacting && maskReady &&
             (!s_detect.valid || s_detect.image != img ||
              s_detect.forestSig != fs || s_detect.grassSig != gs)) {
             runLineDetection();
@@ -798,6 +1196,11 @@ void frame(const Params& p) {
                 uploadLines();
                 uploadUnits();         // v4
                 uploadHeightField();
+                if (s_oscUav) {        // r29c: 实体表变化 → 弹簧状态清零
+                    UINT zeros[4] = {};
+                    g_dx11.context->ClearUnorderedAccessViewUint(s_oscUav,
+                                                                 zeros);
+                }
             }
         }
         if (s_detect.valid && !s_heightUploaded)
@@ -846,6 +1249,12 @@ void frame(const Params& p) {
 
     if (!captureScene()) return;
 
+    // ── r29c 树弹簧积分步 (每帧; ps_sway 读 oscRd 得各树 θ) ──
+    float ampForSolver = (s_ampSmooth < 1e-4f) ? 0.0f : s_ampSmooth;
+    runSolver(dt, ampForSolver, s_gustSmooth, p.windTurb, s_dirX, s_dirY,
+              (std::max)(g_config.windFrequency, 0.3f), 0.18f, s_phase,
+              (int)s_entities.size());
+
     // ── 填充 cbuffer (8×float4 行布局, 与 ps_sway.hlsl 一致) ──
     CBSway cb = {};
     cb.r0[0] = xf.cx;
@@ -861,20 +1270,30 @@ void frame(const Params& p) {
     cb.r2[2] = s_dirX;
     cb.r2[3] = s_dirY;
     float ampSafe = s_ampSmooth;
-    if (ampSafe < 1e-4f) ampSafe = 0.0f;  // 无风保护: shader 早退
+    if (ampSafe < 1e-4f) ampSafe = 0.0f;  // 真实风幅 (r29d: 仅作 θ 场输入)
     cb.r3[0] = ampSafe;                   // windAmp
     cb.r3[1] = p.windTurb;                // turbAmp
     cb.r3[2] = s_gustSmooth;              // gustAmp
     cb.r3[3] = (float)((int)s_entities.size());      // v6: 实体数
     // 弯曲位移幅值 (UV): 满风时顶部最大位移
     // 树1.8%(4K≈70px) 草2.8%(4K≈110px); h²杠杆根部自动归零
-    cb.r6[0] = p.forestBend * ampSafe;
-    cb.r6[1] = p.grassBend * ampSafe;
+    // r29d #8159: 位移增益为常数, 不再乘 ampSafe —
+    //   树摆幅=弹簧 θ 固有输出(风响应已由 solver F(t) 积分进 θ; 旧乘法使
+    //   声浪风幅 ~4Hz 波动直接重调制摆幅=抽搐, 风停 ampSafe→0 把惯性振荡
+    //   一并归零=无法慢慢停止); 草幅度在 bladeTheta 场内含风响应+呼吸底噪。
+    cb.r6[0] = p.forestBend;
+    cb.r6[1] = p.grassBend;
     cb.r6[2] = 0.006f;                    // stemThresh: 茎附近判定余量(UV)
     cb.r6[3] = (float)((int)s_detect.lines.size());  // lineCount
     cb.r7[0] = 0.18f;                     // waveLen: 大范围波浪波长(UV)
     // v6: 基频来自 微风图片独立参数 windFrequency (#8034/#8027 风力关联)
     cb.r7[1] = (std::max)(g_config.windFrequency, 0.3f);
+    // r29f: 显示层曲线弯曲风场快照
+    s_grassBendCur = p.grassBend;
+    s_baseFreqCur = cb.r7[1];
+    p_windTurb = p.windTurb;
+    cb.r7[2] = (float)s_cg.count;         // r27d: 草叶曲线数 (0=表空跳过)
+    cb.r7[3] = (float)kCurveGridRes;      // r27d: 曲线网格分辨率
 
     // mask包围盒
     float uMin = 0, vMin = 0, uMax = 1, vMax = 1;
@@ -936,7 +1355,7 @@ void frame(const Params& p) {
         }
         g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
 
-        ID3D11ShaderResourceView* srvs[9] = {
+        ID3D11ShaderResourceView* srvs[15] = {
             s_sceneSrv,
             forestOn ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : nullptr,
             grassOn ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : nullptr,
@@ -946,12 +1365,18 @@ void frame(const Params& p) {
             s_anchorSRV,        // t6 实体B表 (v6)
             s_entGridSRV,       // t7 粗网格(offset,count) (v9.1)
             s_entIdxSRV,        // t8 CSR实体索引 (v9.1)
+            s_cg.ptsSrv,        // t9 草叶曲线点表 (r27d)
+            s_cg.hdrASrv,       // t10 曲线头A (r27d)
+            s_cg.hdrBSrv,       // t11 曲线头B (r27d)
+            s_cg.gridSrv,       // t12 曲线CSR网格 (r27d)
+            s_cg.idxSrv,        // t13 曲线索引 (r27d)
+            s_oscSrv,           // t14 树弹簧状态 (r29c)
         };
-        g_dx11.context->PSSetShaderResources(0, 9, srvs);
+        g_dx11.context->PSSetShaderResources(0, 15, srvs);
         g_dx11.context->Draw(4, 0);
 
-        ID3D11ShaderResourceView* nullSrv[9] = {};
-        g_dx11.context->PSSetShaderResources(0, 9, nullSrv);
+        ID3D11ShaderResourceView* nullSrv[15] = {};
+        g_dx11.context->PSSetShaderResources(0, 15, nullSrv);
     }
     s_swayMs = (float)((platformGetTime() - swayT0) * 1000.0);
 
@@ -967,6 +1392,8 @@ void frame(const Params& p) {
 void shutdown() {
     releaseShaders();
     destroyScene();
+    releaseCurveGpu();      // r27d: 草叶曲线物理表
+    releaseSolver();        // r29c: 树弹簧积分器
     SAFE_RELEASE(s_lineSRV);
     SAFE_RELEASE(s_lineBuf);
     SAFE_RELEASE(s_unitSRV);

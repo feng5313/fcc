@@ -426,6 +426,14 @@ size_t currentCurveSig(Slot slot) {
     return curveSignature(curves, slot) ^ (any ? 1u : 0u) ^ 0xB10Bu;
 }
 
+// r29d #1694: 栅格版本一致性 — sync() 成功路径把 lastCurveSig 更新为当前
+//   sig; heavy 分帧跳过/quiet 期时保持旧值 → 据此判断"该槽 mask 已含 sig"
+bool rasterUpToDate(Slot slot, size_t curveSig) {
+    const SlotState& s = slotRef(slot);
+    return s.active && s.lastEnabled && s.lastCurveSig == curveSig &&
+           s.srv != nullptr;
+}
+
 const uint8_t* cpuData(Slot slot) {
     const SlotState& s = slotRef(slot);
     if (!active(slot) || s.cpu.empty()) return nullptr;

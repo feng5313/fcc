@@ -18,7 +18,8 @@ cbuffer CB : register(b0) {
     float4 r2;   // x=lumHi y=lumLo z=minCells w=cellSize
     float4 r3;   // x=candCount y=seedCount z=fillCount w=jfaStep
     float4 r4;   // x=chainMinRows y=chainStep z=contourMaxSide w=trunkStep
-    float4 r5;   // x=willowMaxHalfW(work px) y=fillValue z=0 w=0
+    float4 r5;   // x=willowMaxHalfW(work px) y=fillValue z=0 w=ampQ门限
+    float4 r6;   // x=测地LAM(亮度差代价权重) yzw=保留
 };
 #define IMGW     r0.x
 #define IMGH     r0.y
@@ -26,6 +27,7 @@ cbuffer CB : register(b0) {
 #define SLOT     r1.x
 #define GHI      r1.y
 #define GLO      r1.z
+#define MEANL    r1.w
 #define LUMHI    r2.x
 #define LUMLO    r2.y
 #define MINCELLS r2.z
@@ -37,6 +39,8 @@ cbuffer CB : register(b0) {
 #define FILLVAL  r5.y
 #define FILLOFF  r5.z
 #define AMPQ     r5.w   // 纹理幅值门限 (量化后: ampQ=amp/2, 0..63)
+#define PINETH   r6.y   // r27d: 松树三角响应门限 (csConePick; 密林内out侧也是
+                        //   植被 → cover≈0.4 平台, 0.58 保天空剪影/亮缝强响应)
 
 // ── SRV ────────────────────────────────────────────────────────────────
 Texture2D<float4> imageTex   : register(t0);   // WORK² RGBA 下采样原图
@@ -72,7 +76,19 @@ uint  featAmpQ(uint p)  { return (featBits(p) >> 2) & 63u; }
 //   中亮(83)→6, 亮草(150)→11, 云雪(240)→17 (亮区要求更强斑驳纹理)
 bool  slotBit(uint p) {
     if ((featBits(p) & (SLOT < 0.5 ? 1u : 2u)) == 0u) return false;
-    float thr = max(AMPQ, featLum(p) * 0.05);
+    // r28c: 森林槽横条纹否决 (ampQ LSB=涟漪/岸滩水线) — 倒影带不长实体
+    if (SLOT < 0.5 && (featAmpQ(p) & 1u)) return false;
+    float g = featGreen(p), l = featLum(p);
+    // r27: 植被度 = 绿优势 ∨ 黄橙度×0.6 — 秋色杨树/落叶林 (橙红叶 green≈0,
+    //  yell=r-b 高) 被纯绿优势门全拒 (右坡杨树丛零实体根因, 特征位图审计);
+    //  强植被度免纹理检查 — 平滑大冠 (亮黄绿/橙黄平滑团, amp 5-12) 被
+    //  纹理幅值门误杀; 水面/倒影 veg≤10
+    float veg = max(g, featYell(p) * 0.6f);
+    // r27d: 豁免路径加纹理下限 — 平滑水面倒影 (veg 14+, l 60+) 无此豁免
+    //   时成片进入 slotBit → 对岸水面绿圈垃圾; ampQ≥3 (amp≥6) 真植被冠
+    //   斑驳纹理必过, 平滑倒影/水皮被拒。
+    if (veg >= 14.0 && l >= 60.0 && featAmpQ(p) >= 3u) return true;
+    float thr = max(AMPQ, l * 0.05);
     return featAmpQ(p) >= (uint)clamp(thr, 0.0, 63.0);
 }
 uint  slotBase()        { return SLOT < 0.5 ? 0u : 1024u; }
@@ -98,8 +114,11 @@ void csFeatures(uint3 id : SV_DispatchThreadID) {
     float green = clamp(px.g - 0.5f * (px.r + px.b), -128.0, 127.0);  // 绿优势
     float yell  = clamp(px.r - px.b, -128.0, 127.0);                  // 黄度(柳判别)
     // 青绿色相拒绝 (#1694 三轮: 绿松石浅水 hue>150° 与植被重叠):
-    //   b>r 且 2b>r+g (hue>150° 等价式) → 非植被, 槽位清零
-    if (px.b > px.r && 2.0f * px.b > px.r + px.g) bits = 0u;
+    //   b>r 且 b≥g 且 2b>r+g (真蓝青) → 非植被, 槽位清零。
+    //   r27d: 加 b≥g 条件 — 旧式 (仅 b>r && 2b>r+g) 把阴影针叶林整片误杀
+    //   (阴影偏蓝 g 略大于 b 仍被杀 → 右坡暗林 slotBit 全空零数据);
+    //   水面青色 b≥g (蓝≥绿) 与阴影植被 (g>b) 以此区分。
+    if (px.b > px.r && px.b >= px.g && 2.0f * px.b > px.r + px.g) bits = 0u;
     // 纹理幅值: 5×5 步长2 采样 green max-min (9次Load, 水面平滑<8 树冠>12)
     float gmn = 1e9, gmx = -1e9;
     [unroll] for (int dy = -2; dy <= 2; dy += 2)
@@ -108,7 +127,18 @@ void csFeatures(uint3 id : SV_DispatchThreadID) {
             gmn = min(gmn, gv); gmx = max(gmx, gv);
         }
     float amp = clamp(gmx - gmn, 0.0, 126.0);
-    uint ampQ = (uint)round(amp * 0.5);                     // 量化 ÷2 → 0..63
+    // r28c: 横条纹检测 (涟漪/岸滩水线) — 垂直±2行 green 范围 ampV:
+    //   植被斑点纹理各向同性 ampV≥2; 水纹水平锯齿 ampH≥6 而 ampV≤1。
+    //   编码进 ampQ 最低位 (森林槽 slotBit 否决; 草槽忽略, 草叶竖向渐变
+    //   不受影响) — ampQ 精度损失 ≤1 (阈值 3-6 可容忍)。
+    float avn = 1e9, avx = -1e9;
+    [unroll] for (int dyv = -2; dyv <= 2; dyv += 2) {
+        float gv = recogGreenAt(id.xy + int2(0, dyv));
+        avn = min(avn, gv); avx = max(avx, gv);
+    }
+    float ampV = clamp(avx - avn, 0.0, 126.0);
+    uint streak = (amp >= 6.0 && ampV <= 1.0) ? 1u : 0u;
+    uint ampQ = (((uint)round(amp * 0.5)) & ~1u) | streak;  // LSB=条纹位
     bits |= ampQ << 2;
     uint packv = (uint)clamp(lum, 0.0, 255.0)
                | ((uint)round(green + 128.0) << 8)
@@ -141,8 +171,13 @@ void csSeeds(uint3 id : SV_DispatchThreadID) {
     uint p = featTex.Load(int3(id.xy, 0));
     if (!slotBit(p)) return;
     float g = featGreen(p), l = featLum(p);
-    if (g < GHI) return;
-    float sc = g + 0.25f * l;
+    float veg = max(g, featYell(p) * 0.6f);   // 秋色叶兼容 (橙红冠 yell 高)
+    if (veg < GHI) return;
+    // r27: 宽松亮度下限 (0.72×槽均值) — 抑制水面倒影亮心成种子 (倒影
+    //   亮度低于植被均值; 暗林受光亮心 l≈0.8+ 均值保留, r8 "整片无实体"
+    //   教训的宽松版)
+    if (l * 100.0f < MEANL * 72.0f) return;
+    float sc = veg + 0.25f * l;
     // 完整 5×5 邻域抑制 (步长1, 25邻居): 含 ±1 邻居 → 同格等分候选互见,
     //   字典序唯一胜者, 消除 idx 原子竞争的非确定性
     [loop] for (int dy = -2; dy <= 2; dy++)
@@ -173,8 +208,11 @@ void csSeeds(uint3 id : SV_DispatchThreadID) {
 }
 
 // ============================================================================
-// csSeedCompact: 格冠军经 3×3 格邻域非最大抑制进入种子表
+// csSeedCompact: 格冠军经 5×5 格邻域非最大抑制进入种子表
 //   (种子=受光中心 ≈ 株数; uCand 尾段 MAXCAND..2*MAXCAND)
+//   r27: 3×3格(24px)→5×5格(40px@工作分辨率) — 密林纹理处处局部极大,
+//   24px 半径时单棵针叶树冠 (40-80px) 被切成 4-9 个小团实体 (289 棵 vs
+//   视觉 ~25 棵, 风主审计"过碎"); 40px≈半冠宽, 每树冠一个受光中心。
 // ============================================================================
 [numthreads(64, 1, 1)]
 void csSeedCompact(uint3 id : SV_DispatchThreadID) {
@@ -185,59 +223,247 @@ void csSeedCompact(uint3 id : SV_DispatchThreadID) {
     uint v = uCell.Load(cell.y * CELLN + cell.x);
     if ((v & 1048575u) != (c.y * 1024u + c.x)) return;      // 非格冠军
     uint sc = c.z;
-    [loop] for (int dy = -1; dy <= 1; dy++)                 // 3×3 格 NMS
-        [loop] for (int dx = -1; dx <= 1; dx++) {           // (24px@工作分辨率;
-            int2 q = (int2)cell + int2(dx, dy);             //  旧 48px 巨实体根因)
+    [loop] for (int dy = -2; dy <= 2; dy++)                 // 5×5 格 NMS
+        [loop] for (int dx = -2; dx <= 2; dx++) {
+            if (!dx && !dy) continue;
+            int2 q = (int2)cell + int2(dx, dy);
             if (any(q < 0) || any(q >= CELLN)) continue;
             if ((uCell.Load((uint)q.y * CELLN + (uint)q.x) >> 20) > sc) return;
         }
     uint si;
     InterlockedAdd(uMisc[7], 1u, si);
     if (si >= MAXSEED) { InterlockedAdd(uMisc[7], -1u); return; }
-    uCand[MAXCAND + si] = uint4(c.xy, c.z, 0u);
+    uCand[MAXCAND + si] = uint4(c.xy, c.z, 1u);   // w=1 有效 (r27b: 0=松树
+                                                  //  三角内打洞, SeedLabel跳)
 }
 
-// csSeedLabel: 种子像素写标签纹理 (JFA 源)
+
+// csSeedLabel: 种子像素写标签纹理 (测地源)。r27b: w=0 (松树三角内打洞)
+//   的槽位跳过 — 该三角区由 B 期 csPineEmit 直接构造实体+曲线
 [numthreads(64, 1, 1)]
 void csSeedLabel(uint3 id : SV_DispatchThreadID) {
     uint i = id.x;
     if (i >= SEEDN || i >= MAXSEED) return;
     uint4 c = uCand.Load(MAXCAND + i);
+    if (c.w == 0u) return;      // 松树区种子已打洞
     uLabel[min(c.xy, uint2(WORK - 1u, WORK - 1u))] = i + 1u;
 }
 
 // ============================================================================
-// csJFA: 跳步泛洪一遍 (step=JSTEP) — 最近种子归属 (Voronoi 等距=单株界,
-//   等价 CPU v9.1 桶优先队列分水岭的等距边界语义, 且完全数据并行)
+// csJFA 已废弃 (r27): 纯欧氏 Voronoi 在密林产生规则网格实体 (每个等距 cell
+//   一个"树"→ 八边形冠+中心干 = 网格垃圾, 风主审计打回)。分割改为测地
+//   Voronoi (csGeoInit + csGeoStep 迭代松弛):
+//     cost(p) = min_q [ cost(q) + 步长(1/√2) + λL·|lum(p)-lum(q)| ]
+//   亮度跳变 (树冠间暗缝) 构成高墙 → 流域边界沿暗缝走, 每个 label = 一棵
+//   树冠纹理团块 (真实单株), 而不是等距网格 cell。代价传播限 K 步, 远于
+//   K·步长的弱纹理区保持 label=0 → 不产生实体 (JFA 会强归属全 mask)。
 // ============================================================================
+// costIn (t5): R32U (float bits); uCost (u6): csGeo 专用寄存器
+//   (与 csFill6 的 uSpMin 同寄存器号 — 核间独立声明, dispatch 各绑各的)
+Texture2D<uint>   costIn    : register(t5);
+RWTexture2D<uint> uCost     : register(u6);
+
 [numthreads(8, 8, 1)]
-void csJFA(uint3 id : SV_DispatchThreadID) {
+void csGeoInit(uint3 id : SV_DispatchThreadID) {
     if (id.x >= WORK || id.y >= WORK) return;
     uint2 p = id.xy;
-    uint best = labelIn.Load(int3(p, 0));
-    float bd = 1e9;
-    if (best) {
-        int2 d = int2(p) - int2(uCand.Load(MAXCAND + best - 1u).xy);
-        bd = (float)dot(d, d);
+    uint f = featTex.Load(int3(p, 0));
+    if (!slotBit(f)) { uLabel[p] = 0u; uCost[p] = 0u; return; }  // mask外屏障
+    uint l = labelIn.Load(int3(p, 0));
+    uLabel[p] = l;
+    uCost[p] = l ? 0u : 0x7F800000u;        // 种子 cost=0; 未到达=+inf
+}
+
+// λL: 亮度差代价权重 (跨暗缝1-2px |Δlum|≈40-80 vs 冠内渐变2.5/px)
+#define LAM r6.x
+
+// ============================================================================
+// r27b 松树通道 (全 GPU): 密林松树=金字塔形, 测地流域产任意多边形拼块
+//   (风主: "认不出松树的三角形树冠" → 三角模板匹配, 单棵=1个三角形冠)。
+//   csConeMatch: 每线程 7 尺度三角核 (核内植被覆盖高+核外少→响应高)
+//   csConePick:  3×3 局部极大+阈值 → 候选+16px 格冠军
+//   csPineCompact: 3×3 格 NMS → 松树表 (uPine 尾段, uMisc[9]=pineN)
+//   csSeedFilter: 三角形内测地种子打洞 (w=0, 槽位让给松树, uPineSlot 映射)
+//   csPineEmit:   写实体表 (B 期 Classify 后调度, 覆盖空槽 keep=0) +
+//                 三角形冠闭合曲线 (kind5→解析映射 crown, 跳 mask 校验)
+//                 + 干曲线 (kind0, 冠底中点向下 vegBit 采样)
+// ============================================================================
+#define MAXPINE 512
+RWStructuredBuffer<uint4> uPine    : register(u7);  // [0,MAXPINE)=候选
+                                                    // [MAXPINE,2M)=松树表
+RWStructuredBuffer<uint>  uPCell   : register(u0);  // 64×64 16px 格冠军
+                                                    // (与 uFeat 同寄存器,
+                                                    //  各核独立声明)
+RWStructuredBuffer<uint>  uPineSlot: register(u3);  // 松树→实体槽位
+                                                    // (csSeedFilter 专用,
+                                                    //  与 uCell 同寄存器)
+Texture2D<float2> respRd  : register(t5);           // 响应 (resp, W)
+RWTexture2D<float2> uResp : register(u6);
+
+bool vegBit(uint p) {
+    if ((featBits(p) & (SLOT < 0.5 ? 1u : 2u)) == 0u) return false;
+    // r29f: 绿门 GLO-3→GLO — 3 的宽容度让山脊绿雾/亮岩边缘绿纹过门
+    //   (三角核内覆盖率高 → 假松候选 emit 成天上三角, #8164)
+    return max(featGreen(p), featYell(p) * 0.6f) >= GLO;
+}
+
+float coneRespAt(float cx, float cy, float W) {
+    float H = W * 1.55f;
+    float sumIn = 0, cntIn = 0, sumOut = 0, cntOut = 0;
+    float lumIn = 0, lumOut = 0;
+    [loop] for (float t = 0.18f; t <= 1.0f; t += 0.115f) {
+        int y = (int)(cy + t * H);
+        if (y < 0 || y >= WORK) return -1.0f;
+        float hw = max(1.0f, W * 0.5f * t);
+        [unroll] for (int k = 0; k < 3; k++) {
+            int x = (int)(cx + (float)(k - 1) * hw * 0.55f);
+            x = clamp(x, 0, WORK - 1);
+            uint pv = featTex.Load(int3(x, y, 0));
+            if (vegBit(pv)) { sumIn += 1.0f; lumIn += featLum(pv); }
+            cntIn += 1.0f;
+        }
+        [unroll] for (int k2 = 0; k2 < 2; k2++) {
+            int x2 = (int)(cx + (k2 ? 1.0f : -1.0f) * hw * 1.5f);
+            x2 = clamp(x2, 0, WORK - 1);
+            uint po = featTex.Load(int3(x2, y, 0));
+            if (vegBit(po)) { sumOut += 1.0f; lumOut += featLum(po); }
+            cntOut += 1.0f;
+        }
     }
+    // r27c: 受光面亮度项 — 密林松树受光冠亮于阴影冠/缝隙 (人眼单株辨识
+    //   依据), 纯覆盖响应在密林纹理平台化; lum差±60 → 项±0.24 显著分峰
+    float cover = (sumIn / cntIn) - 0.7f * (sumOut / cntOut);
+    float lumBoost = (lumIn / max(cntIn, 1.0f) - lumOut / max(cntOut, 1.0f))
+                     * 0.004f;
+    return cover + lumBoost;
+}
+
+[numthreads(8, 8, 1)]
+void csConeMatch(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= WORK || id.y >= WORK) return;
+    float best = -1.0f, bestW = 0.0f;
+    const float kS[7] = { 10, 14, 18, 24, 30, 38, 48 };
+    [unroll] for (int s = 0; s < 7; s++) {
+        float W = kS[s];
+        if ((float)id.y + W * 1.55f >= (float)WORK) continue;
+        float r = coneRespAt((float)id.x, (float)id.y, W);
+        if (r > best) { best = r; bestW = W; }
+    }
+    uResp[id.xy] = float2(best, bestW);
+}
+
+[numthreads(8, 8, 1)]
+void csConePick(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= WORK || id.y >= WORK) return;
+    float2 rw = respRd.Load(int3(id.xy, 0));
+    if (rw.x < PINETH || rw.y < 4.0f) return;
+    // 3×3 局部极大 + 字典序 tie-break (密林响应平台大片同值, 严格>
+    //   判据让平台全保留 → 512 候选爆表; 邻居≥自己 或 (==且字典序小)
+    //   即退 → 每平台唯一胜者)
     [loop] for (int dy = -1; dy <= 1; dy++)
         [loop] for (int dx = -1; dx <= 1; dx++) {
             if (!dx && !dy) continue;
-            int2 q = int2(p) + int2(dx, dy) * (int)JSTEP;
+            int2 q = (int2)id.xy + int2(dx, dy);
+            if (any(q < 0) || any(q >= WORK)) continue;
+            float2 rq = respRd.Load(int3(q, 0));
+            if (rq.x > rw.x ||
+                (rq.x == rw.x && (q.y < (int)id.y ||
+                                  (q.y == (int)id.y && q.x < (int)id.x))))
+                return;
+        }
+    uint2 cell = min(id.xy / 8u, uint2(127, 127));
+    InterlockedMax(uCell[cell.y * 128 + cell.x],
+                   (uint)(rw.x * 1000.0f) * 1048576u + id.y * 1024u + id.x);
+    uint idx;
+    InterlockedAdd(uMisc[8], 1u, idx);
+    if (idx >= MAXPINE) { InterlockedAdd(uMisc[8], -1u); return; }
+    uPine[idx] = uint4(id.x, id.y, (uint)rw.y, (uint)(rw.x * 1000.0f));
+}
+
+[numthreads(64, 1, 1)]
+void csPineCompact(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    uint cnt = uMisc[8];
+    if (i >= cnt || i >= MAXPINE) return;
+    uint4 c = uPine[i];
+    // r27c: 8px 格 (uCell 128², 松树通道内清零复用) — 16px 格的 3×3
+    //   NMS=48px 抑制把密林近邻松树 (间距 20-35px) 合并 (33棵)
+    uint2 cell = min(c.xy / 8u, uint2(127, 127));
+    uint v = uCell[cell.y * 128 + cell.x];
+    if ((v & 1048575u) != (c.y * 1024u + c.x)) return;      // 非格冠军
+    uint sc = c.w;
+    [loop] for (int dy = -1; dy <= 1; dy++)                 // 3×3 格 NMS
+        [loop] for (int dx = -1; dx <= 1; dx++) {           // r27c: 需显著
+            if (!dx && !dy) continue;                       // 更强(+0.05resp)
+            int2 q = (int2)cell + int2(dx, dy);             // 才抑制 — 相邻
+            if (any(q < 0) || any(q >= 128)) continue;      // 近树(间距25px
+            if ((uCell[(uint)q.y * 128u + (uint)q.x] >> 20) >
+                sc + 10u)                                   // 响应相近)共存
+                return;
+        }
+    uint idx;
+    InterlockedAdd(uMisc[9], 1u, idx);
+    if (idx >= MAXPINE) { InterlockedAdd(uMisc[9], -1u); return; }
+    uPine[MAXPINE + idx] = c;
+}
+
+// 三角形内种子打洞: uCand[MAXCAND+i].w=0 (SeedLabel 跳洞, 槽位空出);
+// 被删槽位让给松树 (uPineSlot[p]=i, InterlockedExchange 优先占用)
+[numthreads(64, 1, 1)]
+void csSeedFilter(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    if (i >= (uint)SEEDN || i >= MAXSEED) return;
+    uint4 c = uCand[MAXCAND + i];
+    if (c.w == 0u) return;
+    float sx = (float)c.x, sy = (float)c.y;
+    uint pn = uMisc[9];
+    [loop] for (uint p = 0; p < pn && p < MAXPINE; p++) {
+        uint4 P = uPine[MAXPINE + p];
+        float dx = sx - (float)P.x, dy = sy - (float)P.y;
+        float W = (float)P.z, H = W * 1.55f, hw = W * 0.5f;
+        float lim = hw * ((dy > 0.0f) ? (dy / H) : 0.2f) * 1.35f + 2.0f;
+        if (dy > -H * 0.15f && dy < H * 1.05f && abs(dx) < lim) {
+            uint prev;
+            InterlockedExchange(uPineSlot[p], i, prev);
+            if (prev == 0xFFFFFFFFu) uCand[MAXCAND + i].w = 0u;
+            return;
+        }
+    }
+}
+
+[numthreads(8, 8, 1)]
+void csGeoStep(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= WORK || id.y >= WORK) return;
+    uint2 p = id.xy;
+    uint f = featTex.Load(int3(p, 0));
+    if (!slotBit(f)) { uLabel[p] = 0u; uCost[p] = 0u; return; }
+    uint best = labelIn.Load(int3(p, 0));
+    float bc = asfloat(costIn.Load(int3(p, 0)));
+    float lumP = featLum(f);
+    [loop] for (int dy = -1; dy <= 1; dy++)
+        [loop] for (int dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            int2 q = int2(p) + int2(dx, dy);
             if (any(q < 0) || any(q >= WORK)) continue;
             uint l = labelIn.Load(int3(q, 0));
-            if (!l) continue;
-            int2 d = int2(p) - int2(uCand.Load(MAXCAND + l - 1u).xy);
-            float dist = (float)dot(d, d);
-            if (dist < bd) { bd = dist; best = l; }
-            else if (dist == bd && best) {
-                // 等距 tie-break: 种子坐标字典序 (与编号无关 → 确定)
-                uint2 ca = uCand.Load(MAXCAND + l - 1u).xy;
-                uint2 cb = uCand.Load(MAXCAND + best - 1u).xy;
-                if (ca.y < cb.y || (ca.y == cb.y && ca.x < cb.x)) best = l;
+            if (!l) continue;                       // mask外/未到达: 不传播
+            uint fn = featTex.Load(int3(q, 0));
+            // r27 植被屏障: 非植被色相 (蓝天/白云/雪坡/裸岩) 传播不过去
+            //   → 实体域天然限制在植被连续区内, 轮廓不包天空
+            //   veg=GLO-4 弱植被下限: 树冠阴影 green 3-12 / 秋叶暗部
+            //   yell 40+ 仍可通过
+            float vegN = max(featGreen(fn), featYell(fn) * 0.6f);
+            if (vegN < GLO - 4.0) continue;
+            float c = asfloat(costIn.Load(int3(q, 0)));
+            float st = (dx && dy) ? 1.4142 : 1.0;
+            float nc = c + st + LAM * abs(lumP - featLum(fn));
+            if (nc < bc) {
+                if (best == 0u || nc < bc - 1e-4) best = l;  // 微差保label稳定
+                bc = nc;
             }
         }
     uLabel[p] = best;
+    uCost[p] = asuint(bc);
 }
 
 // ============================================================================
