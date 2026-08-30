@@ -2646,7 +2646,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // ⚠判定必须用vNormalTrueVS(盘面钳制前快照): vNormalVS被VS"盘面法线恒定+Y"
     // 钳制成统一值(dbg30纯蓝实锤), 腹片伪装背片=剔除失效。
     // 薄鳍/鞭尾板法线垂直视线(dot≈0)不受影响; 0.02阈值抗行波法线抖动
-    if(dot(normalize(vNormalTrueVS), vec3(0.0,0.0,1.0)) < -0.02) discard;
+    // #R9n59: 鳍片双面豁免 — 鲨鱼俯视远侧胸鳍/鲸胸鳍远片被背面剔除discard后只剩
+    // 边缘线=白色细刺(渲染图实锤); 鳍片(u<3.5: 0尾/1背/2胸/3腹)是单层薄板无
+    // 背腹两面重叠, 不存在剔除要治的撕裂问题 → 双面渲染, 颜色由双面法线
+    // faceforward(VS已有)+NdotL自然处理
+    float utCull = floor(vUV.x + 1e-3);
+    bool finDblSide = (utCull < 3.5);
+    if(!finDblSide && dot(normalize(vNormalTrueVS), vec3(0.0,0.0,1.0)) < -0.02) discard;
     // #1699R6 DEBUG25: 链路验证纯品红 (21撞全局块deathFade→白伪影, 改25)
     if(uDebugMode==25){ fragColor=vec4(1.0,0.0,1.0,1.0); return; }
     // #1699R9e DEBUG28: NdotL光照灰度 (隔离法线/光照 vs 贴图/spec的板片锯齿)
@@ -2830,7 +2836,17 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(utag>1.5&&utag<2.5&&fsv==3) body=mix(body, body*vec3(0.30,0.36,0.44), 0.75);
     // #R9n58: 座头鲸(fsv6)胸鳍白色化 — 标准图whale1.jpg标志特征: 白色长胸鳍
     // (体长1/3), 旧蓝色系×1.6提亮仍灰蓝(渲染图实锤)
-    if(utag>1.5&&utag<2.5&&fsv==6) body=mix(body, vec3(0.76,0.79,0.80), 0.78);
+    if(utag>1.5&&utag<2.5&&fsv==6) {
+     // #R9n59: 座头鲸胸鳍FS白底黑斑纹 — 旧纯浅灰白0.78=白色直刀片(特写实锤),
+     // 真座头鲸胸鳍=白底+不规则黑斑驳群+后缘深色缘边(whale1.jpg标志)
+     body = mix(body, vec3(0.80,0.83,0.84), 0.68);
+     vec2 wbP = vec2(fract(vUV.x)*16.0, vUV.y*11.0) + fract(vSeed*7.3)*3.0;
+     vec2 wbId = floor(wbP); vec2 wbFq = fract(wbP)-0.5;
+     float wbH = fract(sin(dot(wbId, vec2(29.7,71.3)))*43758.5453);
+     float wblob = smoothstep(0.36,0.10,length(wbFq-(vec2(fract(wbH*7.31),fract(wbH*3.77))-0.5)*0.42))*step(0.40,wbH);
+     body = mix(body, vec3(0.10,0.11,0.13), wblob*0.60);
+     body = mix(body, vec3(0.13,0.14,0.16), smoothstep(0.78,0.97,vUV.y)*0.55);
+    }
     // 光照(roll/pitch/str)/环境光(图片平均色×ambCoef)/各向异性/法线贴图全参数生效
     // (旧实现vLight只喂眼球高光=面板光照参数对鱼体毫无效果)。
     // 皮肤贴图: rough0.42湿亮鱼体/鳞normalFreq22/spec0.22; 自定义色: rough0.50/spec0.15
@@ -2961,10 +2977,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // 3块布局: 头块(u<0.28)+中块(0.40-0.60)+尾前块(0.72-0.86) — 双频正弦波动边界
         // =有机圆润轮廓(真Kohaku斑缘必不规则)
         // #R9n58d: 波动幅度×3(0.012→0.035级) — 渲染图实锤波动0.012肉眼不可见=斑缘竖直
-        float uW1 = 0.035*sin(ufrac*22.0+vSeed) + 0.022*sin(ufrac*53.0+2.1);
-        float uW2 = 0.040*sin(ufrac*17.0+4.3) + 0.025*sin(ufrac*41.0+1.2);
-        float uW3 = 0.038*sin(ufrac*19.0+0.7) + 0.024*sin(ufrac*47.0+3.4);
-        float headP = smoothstep(0.31+uW1, 0.26+uW1, ufrac);
+        // #R9n59: 边界2D化 — 旧uW只依赖ufrac=边界竖直线左右摆(侧视实锤斑缘仍直),
+        // 加vUV.y依赖项=边界线上下不同步(真斑缘二维扭曲)
+        float uW1 = 0.035*sin(ufrac*22.0+vSeed) + 0.022*sin(ufrac*53.0+2.1) + 0.030*sin(vUV.y*11.0+ufrac*7.0);
+        float uW2 = 0.040*sin(ufrac*17.0+4.3) + 0.025*sin(ufrac*41.0+1.2) + 0.034*sin(vUV.y*9.0+ufrac*11.0+1.0);
+        float uW3 = 0.038*sin(ufrac*19.0+0.7) + 0.024*sin(ufrac*47.0+3.4) + 0.032*sin(vUV.y*13.0+ufrac*5.0+2.0);
+        // #R9n59: 头斑缩窄0.31→0.24 — 特写实锤头红斑覆盖全头到鳃后(真Kohaku头斑
+        // 独立圆斑止于眼后), 白颈环(头斑与体斑间白带)出现
+        float headP = smoothstep(0.24+uW1, 0.20+uW1, ufrac);
         // #R9n58c: 中块右缘0.58-0.63→0.54-0.59 — 俯视渲染实锤头红与中红间距太窄
         // (中段白带仅窄缝), 真Kohaku红白面积约各半
         float midP  = smoothstep(0.38+uW2, 0.41+uW2, ufrac)*(1.0-smoothstep(0.54+uW2, 0.59+uW2, ufrac));
@@ -3047,8 +3067,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      }
      // #1699R9n41: 海豚(fsv5/9)微笑嘴线 — 瓶鼻海豚标志: 吻端到脸颊上扬弧线
      if((fsv==5||fsv==9) && isBodyU){
-      float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.10,0.14,ufrac));
-      float smArc = 0.70 - 0.10*sin((ufrac-0.02)*24.0);
+      // #R9n59: 嘴线缩短0.015-0.14→0.015-0.095(特写实锤嘴线长=头长80%, 真宽吻
+      // 海豚微笑线仅头长50-60%止于眼位前方) + 弧线端点上弯加强(真"微笑"上翘)
+      float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.075,0.095,ufrac));
+      float smArc = 0.70 - 0.13*sin((ufrac-0.02)*21.0);
       // #R9n58g/m: 嘴线逐轮增强(渲染图实锤淡) → 0.16×1.0+线宽宽
       float smile = smU * (1.0-smoothstep(0.020,0.046,abs(vUV.y-smArc)));
       body = mix(body, body*0.16, smile);
