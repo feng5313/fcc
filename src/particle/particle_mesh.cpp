@@ -1959,7 +1959,9 @@ ParticleMesh generateFishMesh(int variant) {
                     // 尾stout渐细, 根应细出), 半根弦收窄
                     float rootExt = (p.tailMode == 2)
                                   ? 0.025f * p.len
-                                  : mixf(0.06f, 0.04f, fSpan) * fabsf(fSpan - 0.5f) * 2.0f * p.len;
+                                  // #R9n58: 0.06/0.04→0.09/0.06 — 渲染图实锤白条/鲑尾
+                                  // 叉根部窄(根弦带前伸量小), 真鱼尾根宽包尾柄
+                                  : mixf(0.09f, 0.06f, fSpan) * fabsf(fSpan - 0.5f) * 2.0f * p.len;
                     out[1] = yRoot + rootExt * (1.0f - g) - cosf(ang) * ln * g;
                     out[2] = mixf(zLine, sinf(ang) * ln, g);   // 根在尾柄线上, 展开到辐向
                 }
@@ -2008,7 +2010,8 @@ ParticleMesh generateFishMesh(int variant) {
                 // #R9n58c: 鲨前缘幂0.62→0.80 — 渲染图实锤背鳍顶圆头帆(前缘鼓弧),
                 // 真大白鲨背鳍前缘近直线略后倾(sin^k k越大前缘越直)
                 // #R9n58: 杂鱼/群鱼背鳍0.62直缘三角(渲染图实锤圆包, 白条鱼背鳍=小三角)
-                float pk = powf(sinf(a1 * 1.5708f), (variant == 3) ? 0.80f : ((variant==0||variant==7||variant==8) ? 0.62f : 0.35f));
+                // #R9n58: 鲑背鳍0.50方形微镰(渲染图实锤圆包, 真鲑背鳍方形略后镰)
+                float pk = powf(sinf(a1 * 1.5708f), (variant == 3) ? 0.80f : ((variant==0||variant==7||variant==8) ? 0.62f : ((variant==2) ? 0.50f : 0.35f)));
                 float a2 = clampF01((fcol - 0.30f) / 0.70f);
                 // #1699R9n36: 后缘幂2.2/0.65→2.8/0.5 — 顶部更快下降=直立三角尖顶
                 // (渲染图实锤"圆包半圆帽", 真鲨背鳍=前缘陡直角三角)

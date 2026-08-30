@@ -2808,7 +2808,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 胸鳍/腹鳍提亮 (utag2/3贴图过暗→俯视黑刺观感)
     // #1699R9n35: 鲨(fsv3)胸鳍反而深色化 — 真大白鲨胸鳍背面深灰(白纸片感根治)
     // #1699R9n43: 鲨背鳍(utag1)深炭化 — 背鳍根弦亮面片穿出体表=白块穿模(v131实锤)
-    if(utag>0.5&&utag<1.5&&fsv==3) body=mix(body, body*vec3(0.22,0.28,0.36), 0.80);
+    // #R9n58g: 根区(v<0.25)再加压0.6 — 渲染图实锤鳍根与体背交叠处白色亮带(鳍根
+    // 深扎区光照明暗差), 根区加强压暗融入体背
+    if(utag>0.5&&utag<1.5&&fsv==3){
+     body=mix(body, body*vec3(0.22,0.28,0.36), 0.80);
+     body *= mix(1.0, 0.60, 1.0-smoothstep(0.0,0.25,vUV.y));
+    }
     if(utag>1.5&&utag<3.5) body*=1.22;
     // #R9n46: 鲸(fsv6)鳍区提亮 — 共享深背色化在鲸=黑帆背鳍(渲染图实锤左上黑三角),
     // 蓝鲸鳍=体侧同灰蓝
@@ -3025,9 +3030,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      if((fsv==5||fsv==9) && isBodyU){
        float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.10,0.14,ufrac));
        float smArc = 0.70 - 0.10*sin((ufrac-0.02)*24.0);
-       // #R9n58: 嘴线增强(渲染图实锤微笑线不可见: 压暗0.42×0.85太弱) → 0.30×0.95+线宽加宽
-       float smile = smU * (1.0-smoothstep(0.016,0.038,abs(vUV.y-smArc)));
-       body = mix(body, body*0.30, smile*0.95);
+        // #R9n58: 嘴线增强(渲染图实锤微笑线不可见: 压暗0.42×0.85太弱) → 0.30×0.95+线宽加宽
+        // #R9n58g: 0.30×0.95→0.26×1.0 — 平视渲染实锤微笑线仍偏淡(真宽吻海豚微笑线明显)
+        float smile = smU * (1.0-smoothstep(0.016,0.038,abs(vUV.y-smArc)));
+        body = mix(body, body*0.26, smile);
       // (头部身份两段式的着色表达, u≈0.075 头部折角位, 背侧v<0.4区域)
       float crU = (1.0-smoothstep(0.055,0.075,ufrac))*smoothstep(0.030,0.055,ufrac);
       float crV = 1.0-smoothstep(0.10,0.40,vUV.y);
