@@ -2897,8 +2897,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(fsv==6 && isBodyU){
         // #R9n54: 座头鲸三段色(标准图whale1.jpg实锤推翻蓝鲸配色) — 深灰黑背+
         // 蓝白斑驳腹部+密喉腹褶
-        vec3 cBack  = vec3(0.09,0.11,0.13);
-        vec3 cSide  = vec3(0.30,0.36,0.40);
+        vec3 cBack  = vec3(0.07,0.085,0.10);
+        vec3 cSide  = vec3(0.26,0.30,0.34);
         vec3 cBelly = vec3(0.58,0.68,0.70);   // 座头鲸腹部蓝白底
         vec3 tri = (vvB < 0.70f) ? mix(cBack, cSide, smoothstep(0.05,0.70,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.70,0.95,vvB));
@@ -2916,7 +2916,19 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         float bellyM = smoothstep(0.50,0.72,vUV.y);
         float mott = clamp(m1*0.75 + m2*0.65, 0.0, 1.0) * bellyM;
         tri = mix(tri, vec3(0.06,0.08,0.10), mott*0.6);
-        body = mix(body, tri, 0.85);
+        // #R9n58m: 严格评测61% — ①三段色mix0.85→0.93+整体压0.72(0.62过黑成阴影,
+        // 标准图背=深灰黑但仍可见斑驳纹理)
+        body = mix(body, tri, 0.93) * 0.72;
+    }
+    // #R9n58m: 座头鲸(fsv6)吻端结节tubercles — 标准图whale1.jpg标志: 吻上缘
+    // 圆突起群(头部颗粒观感), 头区(u<0.28,v<0.30)亮斑+暗缘
+    if(fsv==6 && isBodyU){
+        vec2 tbP = vec2(ufrac, vUV.y) * vec2(48.0, 44.0);
+        vec2 tbId = floor(tbP); vec2 tbFq = fract(tbP)-0.5;
+        float tbH = fract(sin(dot(tbId, vec2(17.3,53.1)))*43758.5453);
+        float tbM = smoothstep(0.34,0.10,length(tbFq))*step(0.30,tbH)
+                  * (1.0-smoothstep(0.20,0.30,ufrac)) * smoothstep(0.30,0.10,vUV.y);
+        body = mix(body, body*1.45+0.06, tbM*0.8);
     }
     // #R9n55: 鲑(fsv2)大西洋鲑配色 — 标准图salmon.jpg实锤: 银白体+背银蓝灰+
     // 背上部密黑斑点(旧虹鳟橄榄绿+粉紫虹彩带被标准图推翻)
@@ -3023,41 +3035,36 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // #1699R9f(#8175真实度): 鲨(fsv3)口下位嘴线 — 真鲨标志: 下腹前端的
      // 宽弧形嘴缝(旧完全无嘴=圆头无面感)
      if(fsv==3){
-       // #1699R9n39: 嘴线加长加深 — 真大白鲨嘴占头长50%腹面延伸(旧0.075-0.115
-       // 太短太浅), 弧线 mouthArc 0.74→0.62 下移至头腹面
-        // #R9n58f: mouthArc 0.62→0.78 — 平视渲染实锤嘴缝在腹白区不可见(线位高于腹
-        // 缘弧), 真大白鲨侧视嘴缝位于吻腹缘(近腹白区下缘)清晰可见
-        // #R9n58m: 严格评测81%嘴线仍不可见 → 0.72(0.78太贴腹缘轮廓边缘)+0.22深
-        float mouthU = smoothstep(0.004,0.026,ufrac)*(1.0-smoothstep(0.135,0.19,ufrac));
-        float mouthArc = 0.72 + 0.05*sin(ufrac*70.0);      // 嘴线微起伏
-        float mouth = mouthU * smoothstep(mouthArc-0.06, mouthArc+0.030, vUV.y);
-        body = mix(body, body*0.22, mouth);
-        float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.10,0.14,ufrac));
-        float smArc = 0.70 - 0.10*sin((ufrac-0.02)*24.0);
-        // #R9n58: 嘴线增强(渲染图实锤微笑线不可见) → 线宽加宽
-        // #R9n58g: 0.30×0.95→0.26×1.0 — 平视渲染实锤微笑线仍偏淡(真宽吻海豚微笑线明显)
-        // #R9n58m: 严格评测70%嘴线不可见 → 0.16×1.0+线宽再宽
-        float smile = smU * (1.0-smoothstep(0.020,0.046,abs(vUV.y-smArc)));
-        body = mix(body, body*0.16, smile);
+      // #R9n58m: 严格评测81%嘴线不可见 → mouthArc 0.72(0.78太贴腹缘轮廓)+0.22深
+      float mouthU = smoothstep(0.004,0.026,ufrac)*(1.0-smoothstep(0.135,0.19,ufrac));
+      float mouthArc = 0.72 + 0.05*sin(ufrac*70.0);      // 嘴线微起伏
+      float mouth = mouthU * smoothstep(mouthArc-0.06, mouthArc+0.030, vUV.y);
+      body = mix(body, body*0.22, mouth);
+     }
+     // #1699R9n41: 海豚(fsv5/9)微笑嘴线 — 瓶鼻海豚标志: 吻端到脸颊上扬弧线
+     if((fsv==5||fsv==9) && isBodyU){
+      float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.10,0.14,ufrac));
+      float smArc = 0.70 - 0.10*sin((ufrac-0.02)*24.0);
+      // #R9n58g/m: 嘴线逐轮增强(渲染图实锤淡) → 0.16×1.0+线宽宽
+      float smile = smU * (1.0-smoothstep(0.020,0.046,abs(vUV.y-smArc)));
+      body = mix(body, body*0.16, smile);
       // (头部身份两段式的着色表达, u≈0.075 头部折角位, 背侧v<0.4区域)
       float crU = (1.0-smoothstep(0.055,0.075,ufrac))*smoothstep(0.030,0.055,ufrac);
       float crV = 1.0-smoothstep(0.10,0.40,vUV.y);
       body = mix(body, body*0.55, crU*crV*0.7);
      }
-     // #1699R9f2: 鲸(fsv6)喉腹褶FS程序化 — 贴图褶纹区(v>0.52)被bellyF提亮
-     // 洗掉(实测不可见); 移到FS在belly提亮后施加, 座头鲸式纵沟
-     // (0.22太强成横贯亮暗条纹→0.12+收紧到腹缘v>0.60)
-      if(fsv==6){
-       float pl = 0.5+0.5*sin(ufrac*40.0+1.3);
-       float plW = smoothstep(0.55,0.68,vUV.y);
-       body *= 1.0 - 0.18*pl*plW;
-       // #R9n58: 座头鲸长嘴线 — 标准图whale1.jpg标志: 长弧嘴缝从吻端延伸到
-       // 胸鳍基(体长1/4, 上扬弧); 暗线压暗0.40清晰可见
-       float mwU = smoothstep(0.02,0.05,ufrac)*(1.0-smoothstep(0.22,0.28,ufrac));
-       float mwArc = 0.62 - 0.10*sin((ufrac-0.02)*9.0);
-       float mouthW = mwU * (1.0-smoothstep(0.014,0.034,abs(vUV.y-mwArc)));
-       body = mix(body, body*0.40, mouthW*0.90);
-      }
+     // #1699R9f2+#R9n58m: 鲸(fsv6)喉腹褶加强0.18→0.40+密度40→56(严格评测61%:
+     // 纵沟不可见, 标准图whale1.jpg喉部=密集平行纵沟) + 座头鲸长嘴线
+     if(fsv==6){
+      // #R9n58m: 喉腹褶加强0.18→0.28+密度40→52(0.40过强成格子纹, 回调)
+      float pl = 0.5+0.5*sin(ufrac*52.0+1.3);
+      float plW = smoothstep(0.45,0.60,vUV.y);
+      body *= 1.0 - 0.28*pl*plW;
+      float mwU = smoothstep(0.02,0.05,ufrac)*(1.0-smoothstep(0.22,0.28,ufrac));
+      float mwArc = 0.62 - 0.10*sin((ufrac-0.02)*9.0);
+      float mouthW = mwU * (1.0-smoothstep(0.014,0.034,abs(vUV.y-mwArc)));
+      body = mix(body, body*0.40, mouthW*0.90);
+     }
      // #1699R9f(#8175真实度): 鳃盖弧线→鲨鱼(fsv3)5道真鳃裂 — 真鲨标志特征,
      // 第一道在胸鳍起点前方, 竖弧线沿体侧均匀排列(旧仅1条弧线=鳃盖非鳃裂)
      if(fsv==3){
