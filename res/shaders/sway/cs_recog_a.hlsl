@@ -9,7 +9,7 @@
 #define WORK    1024
 #define MSSCL   4            // WORK/MRES
 #define MAXCAND 32768
-#define MAXSEED 1024
+#define MAXSEED 2560
 #define CELLN   128          // 格元网格边长 (WORK/CELLSZ; CELLSZ=8)
 
 cbuffer CB : register(b0) {
@@ -229,13 +229,17 @@ void csSeedCompact(uint3 id : SV_DispatchThreadID) {
     uint v = uCell.Load(cell.y * CELLN + cell.x);
     if ((v & 1048575u) != (c.y * 1024u + c.x)) return;      // 非格冠军
     uint sc = c.z;
-    [loop] for (int dy = -1; dy <= 1; dy++)                 // 3×3 格 NMS (24px)
-        [loop] for (int dx = -1; dx <= 1; dx++) {
-            if (!dx && !dy) continue;
-            int2 q = (int2)cell + int2(dx, dy);
-            if (any(q < 0) || any(q >= CELLN)) continue;
-            if ((uCell.Load((uint)q.y * CELLN + (uint)q.x) >> 20) > sc) return;
-        }
+    // v14: 林槽仅同格冠军 (8px 间距对齐密林冠距 6-16px; 3×3=24px 使 2-3 棵
+    //   并一个种子 = 数量×3 不足)。草槽维持 3×3 (草链密度不加剧)。
+    if (SLOT >= 0.5f) {
+        [loop] for (int dy = -1; dy <= 1; dy++)                 // 3×3 格 NMS (24px)
+            [loop] for (int dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                int2 q = (int2)cell + int2(dx, dy);
+                if (any(q < 0) || any(q >= CELLN)) continue;
+                if ((uCell.Load((uint)q.y * CELLN + (uint)q.x) >> 20) > sc) return;
+            }
+    }
     uint si;
     InterlockedAdd(uMisc[7], 1u, si);
     if (si >= MAXSEED) { InterlockedAdd(uMisc[7], -1u); return; }
