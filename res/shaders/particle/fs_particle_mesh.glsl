@@ -3018,7 +3018,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
        float arcV = smoothstep(0.20,0.32,vUV.y)*(1.0-smoothstep(0.66,0.80,vUV.y));
        gillM = max(gillM, (1.0-smoothstep(0.0,1.0,gd))*arcV);
       }
-      body=mix(body, body*0.42, gillM*0.75);
+      // #R9n57: 鳃裂白色化 — 标准图shark2.jpg实锤大白鲨鳃裂=浅白色弧线(非黑色
+      // 压暗), 体色暗化后黑色鳃裂不可见, 白弧在深灰体上清晰
+      body=mix(body, vec3(0.72,0.76,0.80), gillM*0.75);
      } else {
       float gArc=abs(ufrac-0.132-0.012*(vUV.y-0.5));
       float gillM=(1.0-smoothstep(0.005,0.014,gArc))
