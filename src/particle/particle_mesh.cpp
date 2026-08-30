@@ -2215,7 +2215,9 @@ ParticleMesh generateFishMesh(int variant) {
                 // #1699R9n19: 鳐腹面压平 — v88俯视实锤盘面"人字折线帐篷"(椭圆剖面
                 // 背顶腹底→脊线在中央两翼下斜=帐篷), 真鳐=上表面缓凸+下表面近平透镜
                 if (variant == 4 && c < 0.0f) zz = centerZ + hh * c * 0.15f;
-                if (j == 0) { xx = 0.f; zz = centerZ + halfH * 0.02f; } // 吻极点(近点收口)
+                // #R9n39: 吻极点收口0.02→0.22 — 钝圆吻端(真鲨吻截面圆钝非尖点;
+                // dome前伸覆盖产生圆抛物线头部)
+                if (j == 0) { xx = 0.f; zz = centerZ + halfH * 0.22f; } // 吻极点(钝圆收口)
                 if (j == bodyRN - 1) { xx = 0.f; zz = centerZ + halfH * 0.10f; } // 尾柄极点(细收口)
                 m.vertices.push_back({xx, y, zz, 4.0f + t, (1.0f - c) * 0.5f, 0.f, 0.f, 0.f});
             }
