@@ -2829,8 +2829,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 侧银灰(0.45,0.52,0.60)/腹白(0.82,0.87,0.91)清晰三段过渡(旧乘法锁暗被新
     // 光照淹没=背亮腹暗反生理)。强混0.78保留光照细节
     if(fsv==3 && isBodyU){
-        vec3 cBack  = vec3(0.055,0.080,0.115);
-        vec3 cSide  = vec3(0.30,0.37,0.45);
+        // #R9n49: 中性灰蓝褐(旧偏鲜蓝, 真大白鲨背=灰褐蓝中性)
+        vec3 cBack  = vec3(0.075,0.095,0.120);
+        vec3 cSide  = vec3(0.32,0.38,0.44);
         vec3 cBelly = vec3(0.88,0.91,0.94);
         vec3 tri = (vvB < 0.45f) ? mix(cBack, cSide, smoothstep(0.05,0.45,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.45,0.88,vvB));
@@ -3005,7 +3006,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      if(fsv==3){
       float gillM=0.0;
       for(int gk=0;gk<5;gk++){
-       float gu = 0.126 + 0.014*float(gk);                       // 5道均匀间距
+       // #R9n49: 鳃裂位置后移 u0.126→0.175(真大白鲨鳃裂在头后/胸鳍起点前,
+       // 渲染图实锤5道竖线太靠头端)
+       float gu = 0.175 + 0.014*float(gk);
        float gd = abs(ufrac-gu)/(0.0055+0.0006*float(gk));       // 后道略宽
        float arcV = smoothstep(0.20,0.32,vUV.y)*(1.0-smoothstep(0.66,0.80,vUV.y));
        gillM = max(gillM, (1.0-smoothstep(0.0,1.0,gd))*arcV);
