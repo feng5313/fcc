@@ -77,15 +77,15 @@ static constexpr int kMaxCand = 32768;            // 候选上限 (与 hlsl MAXC
 static constexpr float kGeoLam = 1.5f;   // r27 测地 λL: 跨暗缝1-2px |Δlum|
                                          //  40-80 → 代价60-120, 冠内渐变
                                          //  2.5/px×20px=50 — 缝成墙, 流域=单株
-static constexpr float kPineThresh = 0.52f;  // r29g5: 配合 coneRespAt 形状
-                                             //  可信度调制 (响应×trust):
-                                             //  密林松(cover0.3+层理奖励)
-                                             //  ≈0.55 过门找回右坡密林;
-                                             //  草坡/岩面假三角(cover1 但
-                                             //  无层理) ≈0.42-0.51 拒; 孤松
-                                             //  ≈1.1 富余。旧 0.68 下密林
-                                             //  永不过 + 草坡 cover=1 轻松过
-                                             //  (双重误判, crop_treeL/R 审计)
+static constexpr float kPineThresh = 0.38f;  // r29i: 森林槽=松树专用 (#8180
+                                             //  只出三角形冠) → 门限放宽找
+                                             //  全左坡单株: 实测 0.46 只检
+                                             //  出 14 棵 — 大松 W≥25 响应
+                                             //  ≈0.38-0.45 (密林 cover 平台
+                                             //  0.3+层理) 被拒 → 0.38/密林
+                                             //  小冠平台 0.31; 通用通道已禁,
+                                             //  假三角代价=多一棵三角形, 不
+                                             //  再产生锯齿垃圾
 
 struct CBRecog {
     float r0[4];   // imgW imgH mres 0
@@ -113,7 +113,7 @@ const char* curveKindName(int k) {
 enum CsA {
     A_Features = 0, A_SlotStats, A_Seeds, A_SeedCompact, A_SeedLabel,
     A_GeoInit, A_GeoStep, A_Aggregate, A_RowSpans, A_ConeMatch,
-    A_ConePick, A_PineCompact, A_SeedFilter,
+    A_ConePick, A_PineFromSeed, A_PineCompact, A_SeedFilter,
     A_Fill1, A_Fill2, A_Fill3, A_Fill5, A_Fill6, A_Fill7, A_Count
 };
 // B 文件核索引 (#1694 r25: 行域游程 + GPU 叶尖提取; r27b +松树 2 核;
@@ -312,7 +312,7 @@ struct CsEntry { const char* name; };
 static const CsEntry kEntriesA[] = {
     "csFeatures", "csSlotStats", "csSeeds", "csSeedCompact", "csSeedLabel",
     "csGeoInit", "csGeoStep", "csAggregate", "csRowSpans", "csConeMatch",
-    "csConePick", "csPineCompact", "csSeedFilter",
+    "csConePick", "csPineFromSeed", "csPineCompact", "csSeedFilter",
     "csFill1", "csFill2", "csFill3", "csFill5", "csFill6", "csFill7",
 };
 static const CsEntry kEntriesB[] = {
@@ -884,9 +884,13 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
             runCS(ctx, s_gpu.csA[A_Fill3], (128 * 128 + 255) / 256, 1, 1, {},
                   { {3, s_gpu.uCell} });
             setCB(ctx, cb);
-            runCS(ctx, s_gpu.csA[A_ConePick], kWorkRes / 8, kWorkRes / 8, 1,
-                  { {3, s_gpu.srvFeat}, {5, s_gpu.srvResp} },
-                  { {1, s_gpu.uMisc}, {3, s_gpu.uCell}, {7, s_gpu.uavPine} });
+            // r29i #8180: 种子驱动松树候选 (替代 csConePick 3×3 局部极大 —
+            //   密林响应平台一胜者只产 14-16 棵); 每受光种子 → 响应图取
+            //   最佳尺度 → 候选 (写 uCell 格冠军, csPineCompact 无改动消费)
+            runCS(ctx, s_gpu.csA[A_PineFromSeed], 1024 / 64 + 1, 1, 1,
+                  { {5, s_gpu.srvResp} },
+                  { {1, s_gpu.uMisc}, {2, s_gpu.uCand}, {3, s_gpu.uCell},
+                    {7, s_gpu.uavPine} });
             // r27d 修复: csPineCompact 此前从未被调度 → uMisc[9](pineN) 恒 0
             //   → 松树通道全死 (打洞/剔除/三角冠全不生效, 日志 pineN=0 实体=0),
             //   密林松树全走通用流域路径 → 阶梯包络冠垃圾 (#8150 根因)。

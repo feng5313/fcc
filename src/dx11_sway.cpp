@@ -556,6 +556,35 @@ void buildCurveGpuTable() {
         g_dx11.context->CSSetShader(nullptr, nullptr, 0);
         dbgPrint("[摆动#1694] r29g4 最近链场烘焙: %ux%u texel bbox\n", gx * 16,
                  gy * 16);
+        // r29i 诊断: 近链场readback — d<0.2 覆盖率 (像素warp死活判据;
+        //   全空=PS跳过曲线位移 → 只剩实体场微动 = "黄线摆像素不动")
+        {
+            D3D11_TEXTURE2D_DESC sd2 = {};
+            s_nearTex->GetDesc(&sd2);
+            sd2.Usage = D3D11_USAGE_STAGING;
+            sd2.BindFlags = 0;
+            sd2.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* stg = nullptr;
+            if (SUCCEEDED(g_dx11.device->CreateTexture2D(&sd2, nullptr,
+                                                         &stg))) {
+                g_dx11.context->CopyResource(stg, s_nearTex);
+                D3D11_MAPPED_SUBRESOURCE ms;
+                if (SUCCEEDED(g_dx11.context->Map(stg, 0, D3D11_MAP_READ, 0,
+                                                  &ms))) {
+                    int cov = 0, tot = 0;
+                    for (UINT y = 0; y < kNearRes; y++) {
+                        const float* row = (const float*)(
+                            (const uint8_t*)ms.pData + (size_t)y * ms.RowPitch);
+                        for (UINT x = 0; x < kNearRes; x++, tot++)
+                            if (row[x * 4 + 3] < 0.2f) cov++;
+                    }
+                    dbgPrint("[摆动诊断] 近链场 d<0.2: %d/%d (%.1f%%)\n", cov,
+                             tot, 100.0 * cov / (tot ? tot : 1));
+                    g_dx11.context->Unmap(stg, 0);
+                }
+                stg->Release();
+            }
+        }
     }
 }
 
@@ -833,6 +862,20 @@ static void uploadThetaTable() {
         float A1 = 0.20f * (0.75f + 0.35f * p_windTurb) * s_ampSmooth *
                    cosf(wn * s_phase + cohPhase);
         th[c] = env * s_ampSmooth * 0.30f + breath + A1;
+    }
+    // r29i 诊断: θ 驱动统计 (像素warp死活判据输入; --debug 可见)
+    {
+        float thMin = 1e9f, thMax = -1e9f, thSum = 0.0f;
+        for (int c = 0; c < n; c++) {
+            thMin = (std::min)(thMin, th[c]);
+            thMax = (std::max)(thMax, th[c]);
+            thSum += th[c];
+        }
+        static int s_diagN = 0;
+        if (s_diagN++ % 60 == 0)
+            dbgPrint("[摆动诊断] thetaTable n=%d min=%.4f max=%.4f "
+                     "mean=%.4f amp=%.3f\n",
+                     n, thMin, thMax, thSum / n, s_ampSmooth);
     }
     g_dx11.context->Unmap(s_thetaBuf, 0);
 }

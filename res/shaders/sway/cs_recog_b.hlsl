@@ -313,6 +313,14 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
         uEnt[base * 4u + 2u] = float4(0, 0, 0, 0);   // 区分: 条<0.30 树≥0.4)
         return;
     }
+    // r29i #8180: 森林槽 = 松树专用 — 通用通道 (测地Voronoi域) 在密林产生
+    //   锯齿纹理拼块"树冠" + 柳/阔/灌木误分类 (风主: 只有松树的图应该只有
+    //   三角形树冠) → 森林实体一律 keep=0; 树实体/三角冠(kind5)/干(kind6)
+    //   全部由松树模板通道 csPineEmit 产出。草槽 (SLOT≥0.5) 不受影响。
+    if (SLOT < 0.5f) {
+        uEnt[base * 4u + 2u] = float4(0, 0, 0, 0);          // keep=0
+        return;
+    }
     uint trunkRows = maxY - crownRow;
     // ── 分型 (#8053, CPU v9.1 阈值; 二轮审计收紧) ──
     //   柳树: 真柳=中大型宽冠+明显黄绿+锥度低 (山脊矮草甸 yell 噪声排除:

@@ -467,6 +467,35 @@ void csPineCompact(uint3 id : SV_DispatchThreadID) {
     uPine[MAXPINE + idx] = c;
 }
 
+// ============================================================================
+// csPineFromSeed (r29i #8180): 松树候选 = 受光种子 (一棵一棵) — 每个种子
+//   (受光冠心, 5×5格NMS后 ≥40px 间距) 在三角响应图取该点最佳尺度, 响应
+//   ≥ 下限 → 松树候选。旧 csConePick 3×3 局部极大在密林响应平台只产
+//   14-16 棵 (平台=整片冠区一个胜者, 与"一棵一棵"矛盾); 种子通道保证
+//   每受光冠心 1 三角形。响应下限 PINETH-0.10: 平滑草斑/岩纹 (trust 地板
+//   0.35 → resp≈0.1) 拒, 密林冠 (cover0.3+层理→0.3+) 过。
+//   输出布局与 csConePick 一致: uPine[0..]=候选 + uCell 格冠军
+//   (csPineCompact 无改动消费: 格冠军校验 + NMS → uPine[512..] 尾段)。
+// ============================================================================
+[numthreads(64, 1, 1)]
+void csPineFromSeed(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    if (i >= (uint)SEEDN || i >= MAXSEED) return;
+    uint4 c = uCand[MAXCAND + i];
+    if (c.w == 0u) return;                                  // 无效/已打洞
+    int2 p = clamp((int2)c.xy, int2(0, 0), int2(WORK - 1, WORK - 1));
+    float2 rw = respRd.Load(int3(p, 0));
+    if (rw.x < PINETH - 0.10f || rw.y < 4.0f) return;
+    InterlockedMax(uCell[(uint)min(p.y / 8u, 127u) * 128u +
+                         (uint)min(p.x / 8u, 127u)],
+                   (uint)(rw.x * 1000.0f) * 1048576u +
+                   (uint)p.y * 1024u + (uint)p.x);
+    uint idx;
+    InterlockedAdd(uMisc[8], 1u, idx);
+    if (idx >= MAXPINE) { InterlockedAdd(uMisc[8], -1u); return; }
+    uPine[idx] = uint4(c.xy, (uint)rw.y, (uint)(rw.x * 1000.0f));
+}
+
 // 三角形内种子打洞: uCand[MAXCAND+i].w=0 (SeedLabel 跳洞, 槽位空出);
 // 被删槽位让给松树 (uPineSlot[p]=i, InterlockedExchange 优先占用)
 [numthreads(64, 1, 1)]

@@ -4996,45 +4996,28 @@ int main(int argc, char **argv) {
         static int s_fbFrame = 0;
         if (s_fbPhase == 0 && g_viewer.dimsLoaded &&
             g_overlay.currentImage.size() > 4 && !pathArg.empty()) {
-          // r29d: 清除历史 .fcc_cache 线框/undo — 注入的4条线框必须=全部
-          //   mask (旧会话残留线框与注入线框叠加 → mask 盖天空/山体 → 识别
-          //   在非树区出实体, 多模态验收失真; 每次运行又写回缓存越积越多)
-          // r29e: 同时清历史粒子 — 旧会话粒子(流星/草絮等)在草丛/天空区
+          // r29i #8179: 线框 = 用户手绘 (.fcc_cache/*.fcc.json 启动时已
+          //   加载), 绝不清空绝不信注入 — 旧版硬编码 Forest x3 + Grass 7点
+          //   与用户实际线框完全不符 (乱画线框 → 识别范围错误 → 验收失真)
+          // r29e: 历史粒子仍清 — 旧会话粒子(流星/草絮等)在草丛/天空区
           //   持续飘动, 污染草根位移的帧间 diff 量化 (top热点 u0.2 v0.0)
-          g_overlay.imageCurves[g_overlay.currentImage].clear();
           g_overlay.imageParticles[g_overlay.currentImage].clear();
           g_overlay.undoStack.clear();
           g_overlay.redoStack.clear();
-          auto inject = [&](std::vector<ImVec2> pts, ObjectKind kind) {
-            BezierCurve c = makeBezierCurve(pts);
-            c.objectKind = kind;
-            // r29e: isRect=直线4角采样 — 贝塞尔平滑使矩形边外凸~0.04UV
-            //   (顶边凸进天空 → 松树模板在山脊绿雾成候选 → 天上假绿三角,
-            //   #8164 树识别狗屎的主输入源之一)
-            c.isRect = true;
-            g_overlay.imageCurves[g_overlay.currentImage].push_back(c);
-          };
-          // 左坡林 u<34 v15-49.5 / 对岸带 u28-88 v30-49 / 右坡林 u≥62 v5-49
-          inject({ { 0.01f, 0.16f }, { 0.33f, 0.16f },
-                   { 0.33f, 0.48f }, { 0.01f, 0.48f } },
-                 ObjectKind::Forest);
-          inject({ { 0.29f, 0.31f }, { 0.87f, 0.31f },
-                   { 0.87f, 0.48f }, { 0.29f, 0.48f } },
-                 ObjectKind::Forest);
-          inject({ { 0.63f, 0.06f }, { 0.99f, 0.06f },
-                   { 0.99f, 0.48f }, { 0.63f, 0.48f } },
-                 ObjectKind::Forest);
-          // 前景草甸: 贴前景大草丛本体 7 点多边形 (r29g: 右段收窄避开
-          //   水滩倒影区 — 倒影草不是真草, 飘线违反"匹配真实草叶")
-          inject({ { 0.17f, 0.93f }, { 0.40f, 0.90f }, { 0.62f, 0.78f },
-                   { 0.78f, 0.68f }, { 0.99f, 0.62f },
-                   { 0.99f, 0.99f }, { 0.17f, 0.99f } },
-                  ObjectKind::Grass);
+          {
+            int nF = 0, nG = 0;
+            for (const auto& c :
+                 g_overlay.imageCurves[g_overlay.currentImage]) {
+              if (c.objectKind == ObjectKind::Forest) nF++;
+              if (c.objectKind == ObjectKind::Grass) nG++;
+            }
+            cliPrint("sway-fb-test: 线框=用户手绘 (Forest %d + Grass %d)\n",
+                     nF, nG);
+          }
           g_overlay.visible = true;          // 测试默认显示线框 (风主要求)
           s_fbPhase = 1;
           s_fbFrame = 0;
           s_fbT0 = platformGetTime();        // r29g4: 帧率测量基准
-          cliPrint("sway-fb-test: 线框已注入 (Forest x3 + Grass)\n");
         } else if (s_fbPhase == 1) {
           if (++s_fbFrame > 400) {           // 等异步识别+叠加显示稳定
             s_fbDumpIdx = 0;                 // r29d: 第1拍 → fb.jpg + fb_t1.jpg

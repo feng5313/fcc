@@ -84,7 +84,12 @@ cbuffer BakeCB : register(b2) {
 
 [numthreads(16, 16, 1)]
 void csBakeNearest(uint3 id : SV_DispatchThreadID) {
-    uint2 tid = id.xy;
+    // r29i 修复 (#8178 草像素不动根因): dispatch 线程 id 从 (0,0) 起,
+    //   必须加 bbox 偏移才是 512 场坐标 — 旧版直接拿 id 当 tid → 永远只
+    //   烘 [0,W)×[0,H) 左上角 (草区在 v>0.6 → 全 999) → 近链场 0% 覆盖
+    //   → PS 曲线位移分支死路 → 黄线摆而像素不动
+    uint2 tid = id.xy + (uint2)bk0.xy;
+    tid = min(tid, uint2(511, 511));        // bk0.zw=ceil(1.0*512)=512 防OOB
     if (any(tid < (uint2)bk0.xy) || any(tid > (uint2)bk0.zw)) return;
     float BN = 512.0;
     float2 uv = (tid + 0.5) / BN;
