@@ -1034,8 +1034,15 @@ void csPineEmit(uint3 id : SV_DispatchThreadID) {
             }
         }
     }
-    if (nt == 0u) {                   // 最终兜底 (三角内植被已枯竭: 假三角
-        return;                       //   概率高, 直接不出干曲线)
+    if (nt == 0u) {                   // v11: 几何位兜底 — 冠内下部 2 点
+        //   (验收"每棵树 1 干": 三角冠内下部像素=植被 (候选源自 vegBit 响应,
+        //   精修行宽也量的是植被宽度), 几何位悬空概率低; fromCpu 跳校验)
+        //   旧版直接放弃 → 217 棵只出 182 干 (35 棵缺干违反验收)。
+        //   点序: pts[0]=根(底 0.96H) — 配对判据 d=hypot(干根,实体根锚)
+        //   <0.02UV, 根=0.96H → d=0.04H=0.062W (W<330 全过); 旧序
+        //   根=0.86H → d=0.22W, 大三角 (>94px) 超阈配对失败 → 实体被剔
+        tmp[nt++] = float4(cxU, (cy + H * 0.96f) * inv, 4.0f * inv, 0);
+        tmp[nt++] = float4(cxU, (cy + H * 0.86f) * inv, 5.0f * inv, 0);
     }
     for (uint k = 0u; k < nt && np < 32u; k++) pts[np++] = tmp[k];
     if (np >= 2u) {

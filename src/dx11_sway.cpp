@@ -246,10 +246,14 @@ struct CurveGpuBufs {
 CurveGpuBufs s_cg;
 
 // r29g4: 最近链场烘焙 (512² RGBA32F) + CPU 每帧链θ表 — PS O(1) 采样
+// v11: +次近链场 (top-2) — PS 双链 1/(d²+ε) 连续混合 (链间无硬切换=无撕裂)
 constexpr UINT kNearRes = 512;
 ID3D11Texture2D* s_nearTex = nullptr;        // UAV(CS写) + SRV(PS读)
 ID3D11UnorderedAccessView* s_nearUav = nullptr;
 ID3D11ShaderResourceView* s_nearSrv = nullptr;
+ID3D11Texture2D* s_nearTexB = nullptr;       // v11: 次近链场
+ID3D11UnorderedAccessView* s_nearUavB = nullptr;
+ID3D11ShaderResourceView* s_nearSrvB = nullptr;
 ID3D11ComputeShader* s_bakeCS = nullptr;     // csBakeNearest
 ID3D11Buffer* s_bakeCb = nullptr;            // BakeCB (b1)
 int s_bakeGen = -1;                          // shaderMgr 热重载代
@@ -265,6 +269,9 @@ void releaseNearField() {
     SAFE_RELEASE(s_nearSrv);
     SAFE_RELEASE(s_nearUav);
     SAFE_RELEASE(s_nearTex);
+    SAFE_RELEASE(s_nearSrvB);
+    SAFE_RELEASE(s_nearUavB);
+    SAFE_RELEASE(s_nearTexB);
     SAFE_RELEASE(s_bakeCS);
     SAFE_RELEASE(s_bakeCb);
     SAFE_RELEASE(s_thetaSrv);
@@ -468,7 +475,7 @@ void buildCurveGpuTable() {
             bv1 = (std::max)(bv1, b.v1);
         }
         // 烘焙 CS 资源
-        if (!s_nearTex) {
+        if (!s_nearTex || !s_nearTexB) {
             D3D11_TEXTURE2D_DESC td = {};
             td.Width = td.Height = kNearRes;
             td.MipLevels = td.ArraySize = 1;
@@ -480,19 +487,34 @@ void buildCurveGpuTable() {
             if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr,
                                                       &s_nearTex)))
                 return;
+            if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr,
+                                                      &s_nearTexB))) {
+                SAFE_RELEASE(s_nearTex);
+                return;
+            }
             D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
             ud.Format = td.Format;
             ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
             if (FAILED(g_dx11.device->CreateUnorderedAccessView(
-                    s_nearTex, &ud, &s_nearUav)))
+                    s_nearTex, &ud, &s_nearUav)) ||
+                FAILED(g_dx11.device->CreateUnorderedAccessView(
+                    s_nearTexB, &ud, &s_nearUavB))) {
+                SAFE_RELEASE(s_nearTex);
+                SAFE_RELEASE(s_nearTexB);
                 return;
+            }
             D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
             sd.Format = td.Format;
             sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
             sd.Texture2D.MipLevels = 1;
             if (FAILED(g_dx11.device->CreateShaderResourceView(
-                    s_nearTex, &sd, &s_nearSrv)))
+                    s_nearTex, &sd, &s_nearSrv)) ||
+                FAILED(g_dx11.device->CreateShaderResourceView(
+                    s_nearTexB, &sd, &s_nearSrvB))) {
+                SAFE_RELEASE(s_nearTex);
+                SAFE_RELEASE(s_nearTexB);
                 return;
+            }
         }
         if (!s_bakeCS || s_bakeGen != (int)shaderMgr::version()) {
             SAFE_RELEASE(s_bakeCS);
@@ -518,6 +540,7 @@ void buildCurveGpuTable() {
         // bbox 预置 d=999 (bbox 外零算力) — clear 全图再只烘 bbox
         float clearV[4] = { 0, 0, 0, 999.0f };
         g_dx11.context->ClearUnorderedAccessViewFloat(s_nearUav, clearV);
+        g_dx11.context->ClearUnorderedAccessViewFloat(s_nearUavB, clearV);
         D3D11_MAPPED_SUBRESOURCE m;
         if (SUCCEEDED(g_dx11.context->Map(s_bakeCb, 0,
                                           D3D11_MAP_WRITE_DISCARD, 0, &m))) {
@@ -529,8 +552,9 @@ void buildCurveGpuTable() {
         }
         ID3D11Buffer* cbs[1] = { s_bakeCb };
         // 槽位对齐 hlsl csBakeNearest: t9 bladePts / t10 bladeHdrA /
-        // t12 bladeGrid / t13 bladeIdx / u1 uNearest (r29g4 修复: 原绑
-        // t0-t3+u0 全错位 → CS 读 null → 场全 999 → θ 摆动失效)
+        // t12 bladeGrid / t13 bladeIdx / u1 uNearest + u2 uNearestB (v11)
+        // (r29g4 修复: 原绑 t0-t3+u0 全错位 → CS 读 null → 场全 999 →
+        //  θ 摆动失效)
         ID3D11ShaderResourceView* srvsA[2] = { s_cg.ptsSrv, s_cg.hdrASrv };
         ID3D11ShaderResourceView* srvsB[2] = { s_cg.gridSrv, s_cg.idxSrv };
         g_dx11.context->CSSetShader(s_bakeCS, nullptr, 0);
@@ -538,7 +562,8 @@ void buildCurveGpuTable() {
         g_dx11.context->CSSetShaderResources(9, 2, srvsA);
         g_dx11.context->CSSetShaderResources(12, 2, srvsB);
         UINT initCounts = 0;
-        g_dx11.context->CSSetUnorderedAccessViews(1, 1, &s_nearUav,
+        ID3D11UnorderedAccessView* uavsBake[2] = { s_nearUav, s_nearUavB };
+        g_dx11.context->CSSetUnorderedAccessViews(1, 2, uavsBake,
                                                   &initCounts);
         UINT gx = (UINT)((ceilf(bu1 * kNearRes) - floorf(bu0 * kNearRes) +
                           15) / 16);
@@ -548,8 +573,8 @@ void buildCurveGpuTable() {
         ID3D11ShaderResourceView* nullSrv[2] = {};
         g_dx11.context->CSSetShaderResources(9, 2, nullSrv);
         g_dx11.context->CSSetShaderResources(12, 2, nullSrv);
-        ID3D11UnorderedAccessView* nullUav[1] = {};
-        g_dx11.context->CSSetUnorderedAccessViews(1, 1, nullUav,
+        ID3D11UnorderedAccessView* nullUav[2] = {};
+        g_dx11.context->CSSetUnorderedAccessViews(1, 2, nullUav,
                                                   &initCounts);
         ID3D11Buffer* nullCb[1] = {};
         g_dx11.context->CSSetConstantBuffers(2, 1, nullCb);
@@ -1590,7 +1615,7 @@ void frame(const Params& p) {
         }
         g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
 
-        ID3D11ShaderResourceView* srvs[17] = {
+        ID3D11ShaderResourceView* srvs[18] = {
             s_sceneSrv,
             forestOn ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : nullptr,
             grassOn ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : nullptr,
@@ -1608,12 +1633,13 @@ void frame(const Params& p) {
             s_oscSrv,           // t14 树弹簧状态 (r29c)
             s_nearSrv,          // t15 最近链场 (r29g4)
             s_thetaSrv,         // t16 链θ表 (r29g4)
+            s_nearSrvB,         // t17 次近链场 (v11 双链连续混合)
         };
-        g_dx11.context->PSSetShaderResources(0, 17, srvs);
+        g_dx11.context->PSSetShaderResources(0, 18, srvs);
         g_dx11.context->Draw(4, 0);
 
-        ID3D11ShaderResourceView* nullSrv[17] = {};
-        g_dx11.context->PSSetShaderResources(0, 17, nullSrv);
+        ID3D11ShaderResourceView* nullSrv[18] = {};
+        g_dx11.context->PSSetShaderResources(0, 18, nullSrv);
     }
     s_swayMs = (float)((platformGetTime() - swayT0) * 1000.0);
 

@@ -43,10 +43,14 @@ void buildStatsLine(Result& out);
 // ============================================================================
 static constexpr int kMres = 256;                 // mask 分辨率 (WORK/4)
 static_assert(kWorkRes == kMres * 4, "MSSCL=4");
-static constexpr float kMinCells = 300.0f;        // r27 树级面积下限 (300工
-                                                  //  作px≈18×18 树冠团; r29g5b
-                                                  //  试 250 配 24px 种子 NMS →
-                                                  //  碎圈蜘蛛网倒退, 均回退)
+static constexpr float kMinCells = 120.0f;        // v11 树级面积下限 (旧300=
+                                                  //  18×18 树冠团; 种子 40px
+                                                  //  NMS 改 24px (v11 风主
+                                                  //  "松树多少") 后域变小,
+                                                  //  120=11×11 树冠团 — 远坡
+                                                  //  小树 8-20px 冠宽准入,
+                                                  //  碎渣域 (<8px 行宽) 由
+                                                  //  csPinePurge+分类门拒)
 static constexpr float kCellSize = 8.0f;           // 种子格元 8px (格网128²):
                                                    //   3×3格NMS=24px 抑制半径,
                                                    //   树粒度 (旧16px格=48px把
@@ -895,9 +899,11 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
             //   → 松树通道全死 (打洞/剔除/三角冠全不生效, 日志 pineN=0 实体=0),
             //   密林松树全走通用流域路径 → 阶梯包络冠垃圾 (#8150 根因)。
             //   绑定: u1=misc u3=格冠军(cell) u7=松树表 (与 csPineCompact 一致)
+            //   v11: +t3 srvFeat (行宽剖面精修读 vegBit)
             runCS(ctx, s_gpu.csA[A_PineCompact], 512 / 64 + 1, 1, 1,
-                  {}, { {1, s_gpu.uMisc}, {3, s_gpu.uCell},
-                        {7, s_gpu.uavPine} });
+                  { {3, s_gpu.srvFeat} },
+                  { {1, s_gpu.uMisc}, {3, s_gpu.uCell},
+                    {7, s_gpu.uavPine} });
             runCS(ctx, s_gpu.csA[A_SeedFilter], seedN / 64 + 1, 1, 1,
                   {}, { {1, s_gpu.uMisc}, {2, s_gpu.uCand},
                         {7, s_gpu.uavPine}, {3, s_gpu.uavPineSlot} });

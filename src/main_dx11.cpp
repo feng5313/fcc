@@ -5048,6 +5048,13 @@ int main(int argc, char **argv) {
             s_fbFrame = 0;
             if (s_fbDumpIdx >= 11) s_fbPhase = 4;
           }
+        } else if (s_fbPhase == 4) {
+          // v11: 连拍完成 → 30帧后自动退出 (自动测试零驻留, 风主:
+          //   "自动测试不要把画面显示出来, 打扰老子工作")
+          if (++s_fbFrame > 30) {
+            cliPrint("sway-fb-test: 完成, 自动退出\n");
+            fccForceExitNow(0);
+          }
         }
       }
       // 图片/Present 可不限帧；ImGui 建帧单独 ≤120fps 且 ≤主 FPS。

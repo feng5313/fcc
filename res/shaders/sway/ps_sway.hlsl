@@ -72,11 +72,16 @@ StructuredBuffer<uint> bladeIdx : register(t13);    // CSR曲线索引
 // r29g4: 屏幕空间最近链场 (烘焙) + CPU 每帧链θ表 — PS 每像素 O(1)
 //   采样替代 O(链×段) 遍历 (4K 草区 9 亿次段计算/帧 = 90FPS 根因)
 Texture2D<float4> nearestTex : register(t15);   // (chain+0.5, t, hw, d)
+Texture2D<float4> nearestTexB : register(t17);  // v11: 次近链场 (top-2)
 StructuredBuffer<float> thetaTable : register(t16); // 每链 θ (CPU 逐帧)
 RWTexture2D<float4> uNearest : register(u1);    // 烘焙输出 (512²)
+RWTexture2D<float4> uNearestB : register(u2);   // v11: 次近链烘焙输出
 
 // r29g4 烘焙 CS: 草 bbox 内 texel 查最近链 (与旧 PS 遍历同算法, 一次性);
 //   bbox 外由 ClearUnorderedAccessViewFloat 预置 d=999 — 线框外零算力
+// v11 (风主 #8000): top-2 最近链 — 单链硬归属在链间中线两侧位移突变
+//   (两侧像素分属不同链, θ 不同 → 撕裂); 双链场供 PS 做 1/(d²+ε)
+//   连续混合 (树实体场同款) → 位移场连续 = 周边像素拉伸/压缩
 cbuffer BakeCB : register(b2) {
     float4 bk0;   // bboxTexelMin.xy, bboxTexelMax.xy (512 texel 空间)
     float4 bk1;   // gridRes, chainN, 0, 0
@@ -95,8 +100,9 @@ void csBakeNearest(uint3 id : SV_DispatchThreadID) {
     float2 uv = (tid + 0.5) / BN;
     int2 gc0 = clamp((int2)(uv * bk1.x), int2(0, 0),
                      (int2)(bk1.x - 1.0, bk1.x - 1.0));
-    float bestD2 = 1e9;
+    float bestD2 = 1e9, bestD2b = 1e9;
     float bestC = -1, bestT = 0, bestHW = 0;
+    float bestCb = -1, bestTb = 0, bestHWb = 0;
     [loop] for (int oy = -1; oy <= 1; oy++)
         [loop] for (int ox = -1; ox <= 1; ox++) {
             int2 g = clamp(gc0 + int2(ox, oy), int2(0, 0),
@@ -111,7 +117,7 @@ void csBakeNearest(uint3 id : SV_DispatchThreadID) {
                 float4 P9 = bladePts[off + np2 - 1u];
                 float2 blo = min(P0.xy, P9.xy), bhi = max(P0.xy, P9.xy);
                 float2 dq = max(max(blo - uv, uv - bhi), float2(0, 0));
-                if (dot(dq, dq) > bestD2) continue;
+                if (dot(dq, dq) > bestD2b) continue;
                 [loop] for (uint si = 0; si + 1u < np2; si++) {
                     float4 Pa = bladePts[off + si];
                     float4 Pb = bladePts[off + si + 1u];
@@ -120,17 +126,27 @@ void csBakeNearest(uint3 id : SV_DispatchThreadID) {
                     float tt = saturate(dot(uv - Pa.xy, e) / L2);
                     float2 dv = uv - (Pa.xy + e * tt);
                     float d2 = dot(dv, dv);
+                    // top-2 维护 (次优仅当链不同 — 同链更近段只更新 top1)
                     if (d2 < bestD2) {
-                        bestD2 = d2;
-                        bestC = (float)ci;
+                        if (bestC != (float)ci) {
+                            bestD2b = bestD2; bestCb = bestC;
+                            bestTb = bestT; bestHWb = bestHW;
+                        }
+                        bestD2 = d2; bestC = (float)ci;
                         bestT = lerp(Pa.w, Pb.w, tt);
                         bestHW = lerp(Pa.z, Pb.z, tt);
+                    } else if (d2 < bestD2b && bestC != (float)ci) {
+                        bestD2b = d2; bestCb = (float)ci;
+                        bestTb = lerp(Pa.w, Pb.w, tt);
+                        bestHWb = lerp(Pa.z, Pb.z, tt);
                     }
                 }
             }
         }
     if (bestC >= 0)
         uNearest[tid] = float4(bestC + 0.5, bestT, bestHW, sqrt(bestD2));
+    if (bestCb >= 0)
+        uNearestB[tid] = float4(bestCb + 0.5, bestTb, bestHWb, sqrt(bestD2b));
 }
 // r29c: 树弹簧积分状态 (θ, vel, 0, 0)/实体 — csSwaySolver 每帧更新
 StructuredBuffer<float4> oscRd : register(t14);
@@ -378,48 +394,67 @@ float4 main(PS_IN i) : SV_Target {
 
     float2 d1 = (float2(-rel1.y, rel1.x) / len1) * th1;  // 垂直方向单位量×θ
     float2 d2 = (float2(-rel2.y, rel2.x) / len2) * th2;
-    float2 duv = lerp(d1 * lev1 * big1, d2 * lev2 * big2, 1.0 - w1) *
-                 hN * hN;                      // 高度场杠杆统一调制
-    duv *= bendAmp * 55.0;                     // 弧度→UV比例系数
 
     if (hN * hN < 1e-4) return plain;          // mask根部行不动
 
-    // ── r27d/r29g4: 草叶物理曲线驱动摆动 — 最近链场 O(1) 采样 ──
-    //   (旧: 每像素 3×3 网格×链×段遍历 = 4K 草区 9 亿次段计算/帧 = 90FPS
-    //   根因; 现在 bake CS 一次性烘焙 512² 最近链场, PS 每像素 Load 一次)
-    //   风主: 性能不能比水波差 / 不在线框外浪费算力 (bbox 外场预置 d=999
-    //   早退; mask 早退已在最前)
+    // ── v11: 草叶物理曲线驱动摆动 — 双链 1/(d²+ε) 连续混合场 ──
+    //   (风主 #8000: 摆动 = 物理数据黄色曲线弯曲 + 周边像素拉伸/压缩。
+    //    旧"最近单链 + 窄带 wCurve": 链间中线两侧像素硬切换归属不同链
+    //    (θ 不同) → 位移跳变撕裂; 窄带外像素完全不动 → 草叶动背景不动。
+    //    新: 双链归一化混合 (树实体场同款 1/(d²+ε)) → 位移场在链间连续
+    //    渐变 = 像素被平滑拉伸; env 包络使远背景牵引衰减到 0。θ 仍来自
+    //    CPU thetaTable = 显示层黄色曲线同源 → 摆动与曲线完全同步。)
+    float2 duv = float2(0.0, 0.0);
+    bool grassCurve = false;
     if (!isForest && bladeCurveN > 0.5) {
-        int2 nt = (int2)(iuv * 512.0);
-        nt = clamp(nt, int2(0, 0), int2(511, 511));
-        float4 nf = nearestTex.Load(int3(nt, 0));
-        float d = nf.w;
-        if (d < 0.2) {                                   // bbox 外 999 早退
-            int bestC = (int)nf.x - 1;
-            float bestT = nf.y, bestHW = nf.z;
-            // r29f: fall≥0.014UV(54px@4K) 叶间距量级 + smoothstep — 叶身
-            //   全宽/叶间位移连续渐变 = 拉伸/压缩 (非窄条非切割)
-            float fall = max(bestHW * 2.0, 0.014);
-            float wCurve = saturate(1.0 - (d - bestHW) / fall);
-            wCurve = wCurve * wCurve * (3.0 - 2.0 * wCurve);
-            if (wCurve > 0.001) {
-                float4 HB = bladeHdrB[bestC];
-                // r29g4: θ 来自 CPU 每帧链表 (thetaTable, 显示层同源 —
-                //   摆动与黄色曲线显示完全同步)
-                float thC = (bestC < (int)bladeCurveN)
-                                ? thetaTable[bestC] : 0.0;
-                float shape = bestT * bestT * (3.0 - 2.0 * bestT);
-                // 闸门: tGate 叶根 25% 弧长固定 / hGate 列高比兜底
-                float hGate = smoothstep(0.015, 0.09, hN);
-                float tGate = smoothstep(0.10, 0.25, bestT);
-                float2 toRoot = iuv - HB.xy;
-                float rLen = max(length(toRoot), 1e-5);
-                float2 rootPerp = float2(-toRoot.y, toRoot.x) / rLen;
-                duv += rootPerp * (thC * shape * rLen *
-                                   grassBend * 180.0) *
-                       (hGate * tGate * wCurve);
-            }
+        int2 nt = clamp((int2)(iuv * 512.0), int2(0, 0), int2(511, 511));
+        float4 nA = nearestTex.Load(int3(nt, 0));
+        float4 nB = nearestTexB.Load(int3(nt, 0));
+        float hGate = smoothstep(0.015, 0.09, hN);
+        float2 Dsum = float2(0.0, 0.0);
+        float wSum = 0.0, envSum = 0.0;
+        [unroll] for (int ch = 0; ch < 2; ch++) {
+            float4 nf = (ch == 0) ? nA : nB;
+            if (nf.x < 0.5) continue;                   // 空槽 (无次近链)
+            float dch = nf.w;
+            if (dch >= 0.2) continue;                   // bbox 外 999 早退
+            int ci = (int)nf.x - 1;
+            if (ci >= (int)bladeCurveN) continue;
+            float tch = nf.y, hwch = max(nf.z, 0.002);
+            float4 HB = bladeHdrB[ci];
+            float thC = thetaTable[ci];
+            float shape = tch * tch * (3.0 - 2.0 * tch);
+            float tGate = smoothstep(0.10, 0.25, tch);
+            float2 toRoot = iuv - HB.xy;
+            float rLen = max(length(toRoot), 1e-5);
+            float2 rootPerp = float2(-toRoot.y, toRoot.x) / rLen;
+            float2 Di = rootPerp * (thC * shape * rLen *
+                                    grassBend * 180.0) * (hGate * tGate);
+            float wch = 1.0 / (dch * dch + 2.5e-5);     // 树场同款权重
+            float r1 = max(hwch * 4.0, 0.035);          // 链影响半径 (丛尺度)
+            float ech = 1.0 - smoothstep(hwch, r1, dch);
+            Dsum += Di * wch;
+            wSum += wch;
+            envSum += wch * ech;
         }
+        if (wSum > 1e-6 && envSum > 1e-4) {
+            // 归一化混合: 链上像素 100% 跟随本链弯曲; 链间过渡带双链各半
+            // (位移连续); ×加权 env → 远背景牵引→0。草丛整体连续变形。
+            duv = (Dsum / wSum) * (envSum / wSum);
+            // 位移上限防过冲 (阵风 θ 峰值 × 长杠杆; 0.025UV≈95px@4K)
+            float dMag = length(duv);
+            if (dMag > 0.025) duv *= 0.025 / dMag;
+            grassCurve = true;
+        }
+    }
+
+    // 实体场位移 — 树全走此路 (弹簧+锥形/椭圆域, 压缩/拉伸已验证);
+    //   草仅在曲线场未覆盖时兜底 (识别漏叶的草区, 物理数据缺 → 次级近似)
+    if (!grassCurve) {
+        float2 duvEnt = lerp(d1 * lev1 * big1, d2 * lev2 * big2, 1.0 - w1) *
+                        hN * hN;                   // 高度场杠杆统一调制
+        duvEnt *= bendAmp * 55.0;                  // 弧度→UV比例系数
+        duv = duvEnt;
     }
 
     // ── 树干/草茎线条: 茎内微弯叠加 (#8036 槽位符号匹配) ──

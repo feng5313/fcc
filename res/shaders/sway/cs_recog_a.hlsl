@@ -208,11 +208,13 @@ void csSeeds(uint3 id : SV_DispatchThreadID) {
 }
 
 // ============================================================================
-// csSeedCompact: 格冠军经 5×5 格邻域非最大抑制进入种子表
+// csSeedCompact: 格冠军经 3×3 格邻域非最大抑制进入种子表
 //   (种子=受光中心 ≈ 株数; uCand 尾段 MAXCAND..2*MAXCAND)
-//   r29g5c: 维持 r27 的 5×5格(40px) — 24px 实测倒退 (crop_treeL: 密林树冠
-//   被切成碎块域 → 100+ 圈堆叠"蜘蛛网", 密林单株识别应由三角通道承担,
-//   通用通道 Voronoi 域罩群本质=种子密度失控)
+//   v11 (风主 #8000 "松树多少"): 5×5格(40px)→3×3格(24px) — 40px 抑制半径
+//   把种子数封顶在 ~25×25 格网, 左坡密林 300+ 棵只能出 82 棵 (实测)。
+//   24px 旧倒退 ("碎块域蜘蛛网") 的根因是阶梯包络冠 (已被 csCrownRay 径向
+//   贴像素轮廓替代) + 种子打洞/组距不配套; v11 三角通道接管密林主体,
+//   通用域只覆盖松树间缝隙, 小域由 kMinCells 120 过滤。
 // ============================================================================
 [numthreads(64, 1, 1)]
 void csSeedCompact(uint3 id : SV_DispatchThreadID) {
@@ -223,8 +225,8 @@ void csSeedCompact(uint3 id : SV_DispatchThreadID) {
     uint v = uCell.Load(cell.y * CELLN + cell.x);
     if ((v & 1048575u) != (c.y * 1024u + c.x)) return;      // 非格冠军
     uint sc = c.z;
-    [loop] for (int dy = -2; dy <= 2; dy++)                 // 5×5 格 NMS
-        [loop] for (int dx = -2; dx <= 2; dx++) {
+    [loop] for (int dy = -1; dy <= 1; dy++)                 // 3×3 格 NMS (24px)
+        [loop] for (int dx = -1; dx <= 1; dx++) {
             if (!dx && !dy) continue;
             int2 q = (int2)cell + int2(dx, dy);
             if (any(q < 0) || any(q >= CELLN)) continue;
@@ -315,6 +317,9 @@ float coneRespAt(float cx, float cy, float W) {
     float rowTexSum = 0;                   // 行内亮差累计 (冠斑驳纹理)
     float minRowLum = 1e9;
     float sumOutHi = 0, cntOutHi = 0;      // 顶部行核外 (t≤0.35, 灌木顶融入坡地判据)
+    // v11: 大尺度 (W≥48) 行内 5 采样 (±0.75hw 覆盖) — 3 点只罩 ±0.55hw,
+    //   W=120 时 33px 采样间距漏冠缘 (近景大树冠宽 100+ 工作px)
+    bool big = W >= 48.0f;
     [loop] for (float t = 0.18f; t <= 1.0f; t += 0.115f) {
         int ri = (int)((t - 0.17f) / 0.115f + 0.5f);
         ri = clamp(ri, 0, 7);
@@ -322,8 +327,10 @@ float coneRespAt(float cx, float cy, float W) {
         if (y < 0 || y >= WORK) return -1.0f;
         float hw = max(1.0f, W * 0.5f * t);
         float mnL = 1e9, mxL = -1e9;
-        [unroll] for (int k = 0; k < 3; k++) {
-            int x = (int)(cx + (float)(k - 1) * hw * 0.55f);
+        [unroll] for (int k = 0; k < 5; k++) {
+            float off = big ? (float)(k - 2) * 0.375f : (float)(k - 1) * 0.55f;
+            if (!big && k > 2) continue;   // 小尺度只用中心 3 点
+            int x = (int)(cx + off * hw);
             x = clamp(x, 0, WORK - 1);
             uint pv = featTex.Load(int3(x, y, 0));
             float lv = featLum(pv);
@@ -393,9 +400,12 @@ void csConeMatch(uint3 id : SV_DispatchThreadID) {
     // r29g5: 尺度表 7→10 级 {8..60} — 旧上限 30(H=46px) 覆盖不到左坡
     //   大松树 (冠宽 40-80 工作px) → 大松全部漏配 → 落入测地 Voronoi
     //   通用通道被分类成阔叶 → 不规则绿圈罩群 (crop_treeL 1:1 实证)。
-    //   小尺度保密林单冠, 大尺度匹配大松树整冠。
-    const float kS[10] = { 8, 10, 13, 16, 20, 25, 30, 38, 48, 60 };
-    [unroll] for (int s = 0; s < 10; s++) {
+    // v11 (风主 #8000 "多大"): 10→13 级 {8..120} — 近景大松冠宽 60-150
+    //   工作px (左下 350px 高树), W=60 三角只罩局部 → 核外=自身树冠
+    //   cover 惩罚 → 漏配; 95/120 大核罩整冠。行距 0.115H 随 W 缩放
+    //   (W=120 → 21px 行距 ≈ 大树冠层理周期), 采样密度自适应。
+    const float kS[13] = { 8, 10, 13, 16, 20, 25, 30, 38, 48, 60, 75, 95, 120 };
+    [unroll] for (int s = 0; s < 13; s++) {
         float W = kS[s];
         if ((float)id.y + W * 1.55f >= (float)WORK) continue;
         float r = coneRespAt((float)id.x, (float)id.y, W);
@@ -447,11 +457,42 @@ void csPineCompact(uint3 id : SV_DispatchThreadID) {
     uint2 cell = min(c.xy / 8u, uint2(127, 127));
     uint v = uCell[cell.y * 128 + cell.x];
     if ((v & 1048575u) != (c.y * 1024u + c.x)) return;      // 非格冠军
-    uint sc = c.w;
+    // ── v11 行宽剖面精修 (风主 #8000 "多大"): 三角尺寸由像素证据决定。
+    //   响应峰值尺度在密林 cover 平台对 W 不敏感 → 选出的小三角远小于
+    //   树冠 (实测 15-25px 三角 vs 30-60px 树冠)。逐行量 vegBit 行宽
+    //   (中心→两侧, 步2px), 扫描半径=模板尺度×1.5:
+    //   · 开阔树: 行宽在半径内自然停止 → W* = 真实冠底宽 (像素证据)
+    //   · 密林: 树冠重叠行宽直抵扫描界 → W* = scanMax (模板上限兜底,
+    //     单树边界在密林无像素证据, 模板尺度=感知冠团宽)
+    //   · 扫描深度 scanMax×1.6, 连续4行不增长=已过冠底
+    int cx = (int)c.x, cy = (int)c.y;
+    int respW = (int)c.z;
+    int scanMax = max(respW * 3 / 2, 20);
+    int bestW = max(respW, 4), stall = 0;
+    [loop] for (int y = cy; y < min(cy + scanMax * 8 / 5, WORK - 1); y += 2) {
+        if (y < 0) continue;
+        int w = 0;
+        [loop] for (int xl = cx; xl >= max(cx - scanMax, 0); xl -= 2) {
+            if (!vegBit(featTex.Load(int3(xl, y, 0)))) break;
+            w += 2;
+        }
+        [loop] for (int xr = cx + 1; xr <= min(cx + scanMax, WORK - 1);
+                    xr += 2) {
+            if (!vegBit(featTex.Load(int3(xr, y, 0)))) break;
+            w += 2;
+        }
+        if (w > bestW) { bestW = min(w, scanMax); stall = 0; }
+        else if (++stall >= 4) break;        // 连续4行不增长 → 已过冠底
+    }
+    uint Wstar = (uint)clamp(bestW, max(respW / 2, 4), scanMax);
+    c.z = Wstar;
     // r29g5c: 大三角 (W≥38) NMS 半径 3×3→5×5 格 (24→40px) — 大松冠宽
     //   40-60px, 相邻大松 40px 内的重复三角 (一核罩两树的次优位置) 淘汰;
-    //   密林小三角维持 3×3 (近邻树共存)
-    int R = (c.z >= 38u) ? 2 : 1;
+    //   密林小三角维持 3×3 (近邻树共存)。
+    // v11: 特大三角 (W≥75, 近景大树) 7×7 格 (56px) — 120 核 40px 内次峰
+    //   重复罩同一棵大树的不同部位
+    uint sc = c.w;
+    int R = (Wstar >= 75u) ? 3 : (Wstar >= 38u) ? 2 : 1;
     [loop] for (int dy = -R; dy <= R; dy++)                 // 格 NMS (按 W)
         [loop] for (int dx = -R; dx <= R; dx++) {
             if (!dx && !dy) continue;
