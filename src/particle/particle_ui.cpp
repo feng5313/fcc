@@ -5787,7 +5787,8 @@ void ParticleUI::renderWorleyBillboardTest() {
     fprintf(stderr, "\n");
 
     char path[128];
-    snprintf(path, sizeof(path), "auto_test_bb_t%.1f.png", testTimes[ti]);
+    // #1699R9d: 产物迁temp/ (根目录零临时文件规则, 与R9其他auto-test产物一致)
+    snprintf(path, sizeof(path), "temp/auto_test_bb_t%.1f.png", testTimes[ti]);
     stbi_write_png(path, bbW, bbH, 4, bbpx.data(), bbW * 4);
     fprintf(stderr, "[bb-test] saved %s\n", path);
   }
