@@ -2882,9 +2882,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #R9n50: 宽吻海豚体色去蓝调 — 真宽吻海豚背=深灰(非蓝灰), 旧偏蓝
     // #R9n51: 背/side再深(渲染图实锤0.16被pbr光照提亮成银蓝, 真宽吻海豚背深灰)
     if((fsv==5||fsv==9) && isBodyU){
+        // #R9n58n: 严格评测去蓝化 — cSide/belly偏蓝(渲染图实锤整体蓝灰感),
+        // 真宽吻海豚=中性炭灰+暖白腹
         vec3 cBack  = vec3(0.09,0.10,0.11);
-        vec3 cSide  = vec3(0.34,0.36,0.38);
-        vec3 cBelly = vec3(0.78,0.80,0.82);
+        vec3 cSide  = vec3(0.35,0.35,0.35);
+        vec3 cBelly = vec3(0.80,0.79,0.77);
         vec3 tri = (vvB < 0.42f) ? mix(cBack, cSide, smoothstep(0.05,0.42,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.42,0.85,vvB));
         // #R9n51b: 整体×0.72压暗 — pbr光照把tri洗亮(渲染图实锤背灰偏浅)
@@ -2971,7 +2973,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // #R9n58h: 波动幅度0.10/0.05→0.22/0.12 — 侧视渲染实锤红斑呈竖直矩形条带
         // (平缓波浪=竖直边界), 大幅波动=有机圆润斑块轮廓
         // #R9n58i: 频率13→20(渲染图实锤低频大V凹口=齿轮感, 圆润斑缘需每斑2周期)
-        float vEdge = 0.58 + 0.16*sin(ufrac*20.0+1.7) + 0.09*sin(ufrac*37.0);
+        // #R9n58n: 严格评测81% — 基准0.58→0.64+幅度0.16/0.09→0.13/0.07
+        // (渲染实锤斑内M形白窗=波谷全穿透红斑, 下限0.44保持红斑覆盖背半区)
+        float vEdge = 0.64 + 0.13*sin(ufrac*20.0+1.7) + 0.07*sin(ufrac*37.0);
         float redV  = 1.0 - smoothstep(vEdge-0.05, vEdge+0.04, vUV.y);
         float redM  = clamp(max(max(headP, midP*0.95), tailP*0.80)*redV, 0.0, 1.0);
         // 斑块内部浓度晕染(真红斑深浅不均, 破除平涂塑料感)
