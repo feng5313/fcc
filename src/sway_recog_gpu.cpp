@@ -1681,34 +1681,45 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
     vtrace("enter");
     // r29h: 草槽几何框 mask — 光栅化 blurR=1 柔边带 (1格, 值≈170) 会被
     //   GPU 链当 mask 内生长出框 (验收红线)。min 3x3 腐蚀 1 格 → 柔边带
-    //   归零, 内部 255 区内缩 1 格 (= 显示框线中心几何)。仅草槽使用,
-    //   树槽生成机制 (span 边界内缩/逐行 on 采样) 天然不出框不需腐蚀。
-    std::vector<uint8_t> maskGeBuf;
-    if (maskG) {
-        maskGeBuf.assign((size_t)mres * (size_t)mres, 0);
+    //   归零, 内部 255 区内缩 1 格 (= 显示框线中心几何)。
+    // r29j: 阈值化升级 — maskAt(>=128) 判定下柔边带 (~170) 算"内", 仅腐
+    //   蚀不足以根除草链擦边出框 (实测 1-2.4 格)。先阈值化 (>=200 剔柔
+    //   边) 再腐蚀 → 几何 = anchors 光栅化硬边界内缩 1 格。
+    //   树槽同理生成 maskFe: r29i csPineFromSeed 三角形=span 包络外推,
+    //   树横跨线框时三角形大面积越界 (实测 0.0106UV=54px, 视觉压线) —
+    //   "线框外无树物理数据"硬红线要求树级框内占比判定 (crownOK)。
+    auto hard255 = [](uint8_t v) -> uint8_t { return v >= 200 ? 255 : 0; };
+    auto erodeThresh = [&](const uint8_t* mIn) {
+        std::vector<uint8_t> buf((size_t)mres * (size_t)mres, 0);
         for (int y = 0; y < mres; y++) {
-            const uint8_t* r0 = maskG + (size_t)(y > 0 ? y - 1 : 0) * mres;
-            const uint8_t* r1 = maskG + (size_t)y * mres;
+            const uint8_t* r0 = mIn + (size_t)(y > 0 ? y - 1 : 0) * mres;
+            const uint8_t* r1 = mIn + (size_t)y * mres;
             const uint8_t* r2 =
-                maskG + (size_t)(y + 1 < mres ? y + 1 : mres - 1) * mres;
-            uint8_t* o = maskGeBuf.data() + (size_t)y * mres;
+                mIn + (size_t)(y + 1 < mres ? y + 1 : mres - 1) * mres;
+            uint8_t* o = buf.data() + (size_t)y * mres;
             for (int x = 0; x < mres; x++) {
                 int x0 = x > 0 ? x - 1 : 0;
                 int x2 = x + 1 < mres ? x + 1 : mres - 1;
-                uint8_t mn = r1[x];
-                mn = (std::min)(mn, r0[x0]);
-                mn = (std::min)(mn, r0[x]);
-                mn = (std::min)(mn, r0[x2]);
-                mn = (std::min)(mn, r1[x0]);
-                mn = (std::min)(mn, r1[x2]);
-                mn = (std::min)(mn, r2[x0]);
-                mn = (std::min)(mn, r2[x]);
-                mn = (std::min)(mn, r2[x2]);
+                uint8_t mn = hard255(r1[x]);           // 阈值化剔柔边
+                mn = (std::min)(mn, hard255(r0[x0]));
+                mn = (std::min)(mn, hard255(r0[x]));
+                mn = (std::min)(mn, hard255(r0[x2]));
+                mn = (std::min)(mn, hard255(r1[x0]));
+                mn = (std::min)(mn, hard255(r1[x2]));
+                mn = (std::min)(mn, hard255(r2[x0]));
+                mn = (std::min)(mn, hard255(r2[x]));
+                mn = (std::min)(mn, hard255(r2[x2]));
                 o[x] = mn;
             }
         }
-    }
+        return buf;
+    };
+    std::vector<uint8_t> maskGeBuf = maskG ? erodeThresh(maskG)
+                                           : std::vector<uint8_t>();
+    std::vector<uint8_t> maskFeBuf = maskF ? erodeThresh(maskF)
+                                           : std::vector<uint8_t>();
     const uint8_t* maskGe = maskG ? maskGeBuf.data() : nullptr;
+    const uint8_t* maskFe = maskF ? maskFeBuf.data() : nullptr;
     int fail = 0;
     auto fpDump = [&](const char* tag) {
         int k5 = 0;
@@ -2077,8 +2088,35 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
     }
     // keep 判定: forest 实体需 冠OK+干OK 双合格; 草实体全保留 (摆动锚)
     auto crownOK = [&](const Curve& C) {
-        if (C.fromCpu)   // r27b: 松树三角冠 — 几何先验形状, 不做覆盖/偏离校验
-            return C.ok && C.closed && !C.bez.empty();
+        if (C.fromCpu) {   // r27b: 松树三角冠 — 几何先验形状, 不做覆盖/偏离校验
+            if (!C.ok || C.bez.empty()) return false;
+            // r29j 树级框内占比: csPineFromSeed 三角形=span 包络外推, 树
+            //   横跨线框时三角形大面积越界 (0.0106UV=54px, 视觉压线碎石
+            //   坡) → "线框外无树物理数据"硬红线。三角形内 24x24 网格采
+            //   样, maskFe (anchors 硬边界-1格) 命中占比 <0.60 → 整树剔
+            //   (语义 = 树主体 60% 以上长在线框内才归属该线框森林)。
+            if (maskFe) {
+                float u0 = 1, v0 = 1, u1 = 0, v1 = 0;
+                for (int i = 0; i < (int)C.u.size(); i++) {
+                    u0 = (std::min)(u0, C.u[i]);
+                    v0 = (std::min)(v0, C.v[i]);
+                    u1 = (std::max)(u1, C.u[i]);
+                    v1 = (std::max)(v1, C.v[i]);
+                }
+                int inPoly = 0, inFrame = 0;
+                const int N = 24;
+                for (int gy = 0; gy < N; gy++)
+                    for (int gx = 0; gx < N; gx++) {
+                        float pu = u0 + (gx + 0.5f) * (u1 - u0) / N;
+                        float pv = v0 + (gy + 0.5f) * (v1 - v0) / N;
+                        if (!pointInPoly(C, pu, pv)) continue;
+                        inPoly++;
+                        if (maskAt(maskFe, mres, pu, pv)) inFrame++;
+                    }
+                if (inPoly && inFrame < (int)(inPoly * 0.60f)) return false;
+            }
+            return true;
+        }
         return C.ok && C.closed && !C.bez.empty() &&
                C.bezNearRatio >= 0.85f && C.coverRatio >= 0.35f;
     };
