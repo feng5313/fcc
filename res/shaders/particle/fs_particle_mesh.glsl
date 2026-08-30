@@ -2895,19 +2895,17 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         tri = mix(tri, vec3(0.06,0.08,0.10), mott*0.6);
         body = mix(body, tri, 0.85);
     }
-    // #R9n48: 鲑(fsv2)虹鳟配色 — 橄榄绿背+虹彩粉紫侧带+密布黑斑点(虹鳟三标志,
-    // 旧金属银无特征)
+    // #R9n55: 鲑(fsv2)大西洋鲑配色 — 标准图salmon.jpg实锤: 银白体+背银蓝灰+
+    // 背上部密黑斑点(旧虹鳟橄榄绿+粉紫虹彩带被标准图推翻)
     if(fsv==2 && isBodyU){
-        vec3 olive = vec3(0.24,0.30,0.20);
-        vec3 silver = vec3(0.72,0.76,0.72);
-        vec3 base = mix(olive, silver, smoothstep(0.15,0.75,vvB));
-        float rb = 1.0-smoothstep(0.10,0.22,abs(vvB-0.56));        // 虹彩带: 体侧粉紫
-        base = mix(base, vec3(0.72,0.32,0.42), rb*0.5);
-        vec2 spS = vLocalPos.xy*0.10;                              // 背区密布黑点
+        vec3 dblue = vec3(0.45,0.52,0.58);
+        vec3 silver = vec3(0.82,0.85,0.86);
+        vec3 base = mix(dblue, silver, smoothstep(0.20,0.70,vvB));
+        vec2 spS = vLocalPos.xy*0.075;                             // 背上部密黑斑
         vec2 idS = floor(spS); vec2 fqS = fract(spS)-0.5;
         float hS = fract(sin(dot(idS, vec2(41.3,89.7)))*43758.5453);
-        float dots = smoothstep(0.16,0.05,length(fqS))*step(0.45,hS)*(1.0-smoothstep(0.30,0.55,vvB));
-        base = mix(base, vec3(0.05,0.07,0.06), dots*0.85);
+        float dots = smoothstep(0.18,0.06,length(fqS))*step(0.30,hS)*(1.0-smoothstep(0.25,0.55,vvB));
+        base = mix(base, vec3(0.06,0.08,0.09), dots*0.9);
         body = mix(body, base, 0.85);
     }
     // #R9n47: 锦鲤(fsv1)红白Kohaku — 白底+清晰红斑块(头部+背中区, 真Kohaku图案:
