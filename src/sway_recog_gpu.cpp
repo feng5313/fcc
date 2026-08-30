@@ -1829,7 +1829,7 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
             //   鏆楃紳 (onMask/闂悎/瑕嗙洊鐜囩‖鏍￠獙鍏ㄩ儴璺宠繃, ok 涓嶅弬涓庢窐姹?
             if (n < (C.fromCpu ? 7 : 5)) { C.ok = false; addFail(C, "鐐规暟<5"); }
             float gap = hypotf(C.u[0] - C.u[n - 1], C.v[0] - C.v[n - 1]);
-            if (gap > 0.002f && !C.fromCpu) { C.ok = false; addFail(C, "鏈棴鍚?); }
+            if (gap > 0.002f && !C.fromCpu) { C.ok = false; addFail(C, "crown not closed"); }
             // 鍐呴儴瑕嗙洊鐜? bbox 缃戞牸 inside鈭ask / inside
             float u0 = 1, v0 = 1, u1 = 0, v1 = 0;
             for (int i = 0; i < n; i++) {
@@ -1921,10 +1921,10 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                     best = (std::min)(best, d);
                 }
                 C.rootSnap = best;
-                if (best > 0.02f) addFail(C, "鏍戝共鏍圭鏈惛闄勫疄浣撴牴閿?);
+                if (best > 0.02f) addFail(C, "trunk root unattached");
             }
             for (int i = 0; i < n && C.ok; i++)
-                if (!(C.halfW[i] >= 0.0f)) { C.ok = false; addFail(C, "璐熷搴?); }
+                if (!(C.halfW[i] >= 0.0f)) { C.ok = false; addFail(C, "negative halfW"); }
         }
         vtrace("curve-loop");
     }
@@ -2330,7 +2330,7 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                         }
                     }
                     out.curves[bi[b]].ok = false;
-                    out.curves[bi[b]].failReason = "鍚屽彾閾惧悎骞?;
+                    out.curves[bi[b]].failReason = "same-blade merged";
                     merged++;
                 }
             }
