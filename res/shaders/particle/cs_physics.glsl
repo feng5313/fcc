@@ -540,6 +540,16 @@ void main(){
                             mousePos.y > uBoundsMin.y && mousePos.y < uBoundsMax.y) ? 1.0 : 0.0);
                     if(mIn < 0.5) waterMouseIgnore = true;
                 }
+                // #1699R9e(风主#8039): 发射位置为固定位置且半径>0 — 鼠标吸引/驱散/
+                // 点击散开忽略发射半径范围外的鼠标事件 (飞鸟/昆虫/鱼群统一;
+                // 半径==0点发射器无鼠标域限制, 交互全图生效)
+                int emModeAt = int(emitters[emIdAt].extraParams.x + 0.5);
+                if(emModeAt == 4){
+                    float radAt = max(abs(emitters[emIdAt].sizeDir.x),
+                                      abs(emitters[emIdAt].sizeDir.y));
+                    if(radAt > 0.5 && distance(mousePos, emitters[emIdAt].posShape.xy) > radAt)
+                        waterMouseIgnore = true;
+                }
             }
         }
         if(!waterMouseIgnore){
@@ -937,16 +947,19 @@ void main(){
                 boundsExtentB = emitters[emIdB].sizeDir.xyz * 0.5;
             }
         }
-        // #1696: 固定位置+半径 — 飞行活动范围=位置圆盘 (含半径=0的定点小圈)
+        // #1696: 固定位置+半径 — 飞行活动范围=位置圆盘
+        // #1699R9e(风主#8039): 半径==0 → 活动范围=全图 (不覆盖目标域, 目标=uBounds)
         if(emitModeB==4){
             int emIdB = int(p.extra.y);
             if(emIdB >= 0 && emIdB < uEmitterWindCount){
-                boundsCenterB = emitters[emIdB].posShape.xyz;
                 vec3 esz = emitters[emIdB].sizeDir.xyz * 0.5;
-                // 半径=0时给最小活动半径, 防目标退化成单点原地打转
-                boundsExtentB = vec3(max(esz.x, 60.0*pxS),
-                                     max(esz.y, 60.0*pxS),
-                                     max(esz.z, 60.0*pxS));
+                if(max(esz.x, max(esz.y, esz.z)) > 0.5){
+                    boundsCenterB = emitters[emIdB].posShape.xyz;
+                    // 半径>0: 最小活动半径防目标退化成单点原地打转
+                    boundsExtentB = vec3(max(esz.x, 60.0*pxS),
+                                         max(esz.y, 60.0*pxS),
+                                         max(esz.z, 60.0*pxS));
+                }
             }
         }
         vec3 targetB;
@@ -1270,16 +1283,26 @@ void main(){
                 // #1699R2: mode4固定位置(水下域)同样约束到发射器域 —
                 // 鲨鱼轨道中心boundsCnF/编队锚点横穿幅度boundsExtF若取全图,
                 // 鱼群会游出发射器水域(风主需求: 水面范围内活动) → 取发射器位姿
-                boundsCnF = emitters[emIdGa].posShape.xyz;
-                boundsExtF = emitters[emIdGa].sizeDir.xyz * 0.5;
+                // #1699R9e(风主#8039): 固定位置且半径==0 → 活动范围=全图
+                // (不覆盖域; 水面鱼仍受水面线框maskFish限制)
+                vec3 eszF = emitters[emIdGa].sizeDir.xyz;
+                if(max(abs(eszF.x), max(abs(eszF.y), abs(eszF.z))) > 0.5){
+                    boundsCnF = emitters[emIdGa].posShape.xyz;
+                    boundsExtF = eszF * 0.5;
+                }
             }
         }
         float halfWw = uCollision.w * 0.5;
         float halfHw = uCollision2.x * 0.5;
 
         // 水下钳制域(仅固定位置): 水面线=发射器中心y
+        // #1699R9e(风主#8039): 半径==0 → 无水下钳制域(全图活动);
+        // 水面鱼由 maskFish 域限制兜底(mask内=水域, 不跳出水面语义随mask保持)
         float swimLoY, swimHiY, swimLoX, swimHiX;
-        bool underwaterMode = (emModeF == 4);
+        float radModeF = 0.0;
+        if(emIdGa >= 0 && emIdGa < uEmitterWindCount)
+            radModeF = max(abs(emitters[emIdGa].sizeDir.x), abs(emitters[emIdGa].sizeDir.y));
+        bool underwaterMode = (emModeF == 4) && (radModeF > 0.5);
         if(underwaterMode){
             float waterYc = emitters[emIdGa].posShape.y;
             float ryW = max(abs(emitters[emIdGa].sizeDir.y), 50.0);
@@ -1736,18 +1759,21 @@ void main(){
         // 目标用seed+floor(time/period)确定性生成, 3-20秒周期
         vec3 boundsCenter = (uBoundsMin.xyz + uBoundsMax.xyz) * 0.5;
         vec3 boundsExtent = (uBoundsMax.xyz - uBoundsMin.xyz) * 0.4;
-        // #1696: 固定位置模式 — 飞行活动范围=位置+半径圆盘 (半径=0给最小圈)
+        // #1696: 固定位置模式 — 飞行活动范围=位置+半径圆盘
+        // #1699R9e(风主#8039): 半径==0 → 活动范围=全图 (不覆盖目标域, 目标=uBounds)
         int emitModeI = 0;
         {
             int emIdEI = int(p.extra.y);
             if(emIdEI >= 0 && emIdEI < uEmitterWindCount){
                 emitModeI = int(emitters[emIdEI].extraParams.x + 0.5);
                 if(emitModeI == 4){
-                    boundsCenter = emitters[emIdEI].posShape.xyz;
                     vec3 esz = emitters[emIdEI].sizeDir.xyz * 0.5;
-                    boundsExtent = vec3(max(esz.x, 40.0),
-                                        max(esz.y, 40.0),
-                                        max(esz.z, 40.0));
+                    if(max(esz.x, max(esz.y, esz.z)) > 0.5){
+                        boundsCenter = emitters[emIdEI].posShape.xyz;
+                        boundsExtent = vec3(max(esz.x, 40.0),
+                                            max(esz.y, 40.0),
+                                            max(esz.z, 40.0));
+                    }
                 }
             }
         }

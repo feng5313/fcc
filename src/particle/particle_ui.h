@@ -334,6 +334,8 @@ public:
     testMouseY_ = y;
     testMouseAttract_ = attract;
   }
+  // #1699R9e: 鱼群特写视角注入 (默认-999=不覆盖, 用类型语义视角)
+  void setTestViewAngle(float va) { testViewAngle_ = va; }
   void clearTestOverrides() {
     testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
     testVfxE_ = -1.0f;
@@ -347,6 +349,7 @@ public:
     testDebugMode_ = 0;
     testFlags_ = 0;
     testMouseAttract_ = -999.0f;
+    testViewAngle_ = -999.0f;
   }
   void setTestSeed(int seed) { testSeed_ = seed; }
   // #7934: 火焰快熄灭态注入 — 覆盖注入粒子寿命比 (0..1, -1=不覆盖)
@@ -482,6 +485,8 @@ private:
   int testFlags_ = 0; // auto-test: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
   // #1699R9d: auto-test鼠标注入 (attract=-999哨兵=不覆盖)
   float testMouseX_ = 0.0f, testMouseY_ = 0.0f, testMouseAttract_ = -999.0f;
+  // #1699R9e: auto-test视角注入 (鱼群特写强制0.5平视的旁路; -999=不覆盖)
+  float testViewAngle_ = -999.0f;
 
   // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
   bool pendingKillAll_ = false; // 需要killAllParticles

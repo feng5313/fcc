@@ -19,6 +19,7 @@ in float vImpactStr;
 // #1667 昆虫per-emitter光照/各向异性/法线参数 (来自VS, 按粒子发射器索引)
 flat in vec4 vEmLight;
 flat in vec4 vEmAniso;
+flat in float vCamPitch;   // #1699R9e: 视角俯仰角(弧度) — fsLightDir光源世界固定用
 flat in vec4 vEmNormal;
 // #1686b: 云雾/烟雾 per-emitter 风致平流 (来自VS, 按粒子发射器索引)
 flat in float vWindDrv;   // 本粒子emitter的drive(0~1)
@@ -316,9 +317,14 @@ vec3 fsLightDir(){
                  sr*L0.x+cr*L0.y,             // Y'=X sin + Y cos
                  L0.z);
     float cp=cos(pr),sp=sin(pr);
-    return normalize(vec3(Lr.x,
+    vec3 L = normalize(vec3(Lr.x,
                           Lr.y*cp-Lr.z*sp,     // 绕X旋转: Y'=Y cos - Z sin
                           Lr.y*sp+Lr.z*cp));   // Z'=Y sin + Z cos
+    // #1699R9e(DEBUG28实锤): 俯视(camPitch)把法线RotX转向视图下方, 而L固定
+    // 视图空间朝上 → 鱼背NdotL≈0整体背光全黑(俯视海豚黑棍根因)。修: L随
+    // vCamPitch同变换(光源世界固定, 太阳不随相机转) → 俯仰视角光照物理一致
+    float ca2=cos(vCamPitch), sa2=sin(vCamPitch);
+    return normalize(vec3(L.x, L.y*ca2 - L.z*sa2, L.y*sa2 + L.z*ca2));
 }
 
 // ============================================================================
@@ -474,7 +480,10 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
     // 环境光强度: uEnvAmbient(0~1) × ambientStrength(0.08~0.30) × uEnvAmbientCoef(用户控制)
     // 系数>1部分无视全图亮度(纯白基底): coef=2+全黑图 → 环境光整体≥1
     float ambCoef = max(lightParams.w, 0.0);
-    vec3 ambientColor = uEnvAmbient * (ambientStrength + min(ambCoef, 1.0))
+    // #1699R9e: uEnvAmbient黑图兜底0.30 — 纯黑/无图时背光面被压成死黑
+    // (俯视鱼腹面全黑实测); 0.30保底=夜间室内暗环境光的物理量级
+    vec3 envA = max(uEnvAmbient, vec3(0.30, 0.31, 0.33));
+    vec3 ambientColor = envA * (ambientStrength + min(ambCoef, 1.0))
                       + vec3(max(ambCoef - 1.0, 0.0));
 
     // === 视线方向 V ===
@@ -496,16 +505,12 @@ vec3 pbrShadeMesh(vec3 baseColor, vec2 uv, float seed,
     //           vBitangentVS(=mesh Y轴=翅法线方向, 经旋转)
     // ========================================================================
     vec3 N = normalize(vNormalVS);          // 几何法线: mesh法线(0,1,0)经旋转, 平滑
-    // #1699R6 双面法线校正: 鱼类mesh面积加权软法线在环面绕序下可能整体朝内
-    // (vision实证: 鲸鱼背腹色对调/光照反向) — 屏幕空间导数取外向面法线做
-    // faceforward, 只翻转方向不改插值 → 平滑法线保留, 背腹/countershading/光照全修正
+    // #1699R9e(最终判定): 旧fdN=cross(dFdx(vLocalPos),dFdy)对行波位移敏感 —
+    // 位移改变局部位置梯度→fdN噪声→ffK逐像素跳变=背脊明暗阶梯锯齿(实测
+    // sway衰减40%仍存在)。改视线判定: N.z<0=几何背面(法线插值平滑零噪声),
+    // 整体朝内mesh与侧立鳍板双面同样正确翻转
     {
-        vec3 fdN = cross(dFdx(vLocalPos), dFdy(vLocalPos));
-        float fdLen = length(fdN);
-        if (fdLen > 1e-10) {
-            fdN /= fdLen;
-            if (dot(N, fdN) < 0.0) N = -N;
-        }
+        if (N.z < 0.0) N = -N;
     }
     vec3 geoN = N;                           // 几何法线(用于各向异性, 完全平滑无噪声)
     vec3 T = normalize(vTangentVS);          // 切线T: 翅长方向(mesh X轴经旋转)
@@ -2636,6 +2641,17 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     int fsv=clamp(vTexIdx-62,0,9);
     // #1699R6 DEBUG25: 链路验证纯品红 (21撞全局块deathFade→白伪影, 改25)
     if(uDebugMode==25){ fragColor=vec4(1.0,0.0,1.0,1.0); return; }
+    // #1699R9e DEBUG28: NdotL光照灰度 (隔离法线/光照 vs 贴图/spec的板片锯齿)
+    if(uDebugMode==28){
+        vec3 N28=normalize(vNormalVS);
+        float d28=clamp(dot(N28, fsLightDir()),0.0,1.0);
+        fragColor=vec4(vec3(d28),1.0); return;
+    }
+    // #1699R9e DEBUG30: 法线可视化 (N×0.5+0.5 RGB直接输出 — 看法线单元化)
+    if(uDebugMode==30){
+        vec3 N30=normalize(vNormalVS)*0.5+0.5;
+        fragColor=vec4(N30,1.0); return;
+    }
     int fishSlot=62+fsv;
     float ufrac=fract(vUV.x);
     float utag=floor(vUV.x+1e-3);       // UV分区: 0尾鳍 1背鳍 2胸鳍 3腹/二背/臀 4身体
@@ -2672,6 +2688,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     float backF=smoothstep(0.05,0.60,ny);
     float bellyF=smoothstep(-0.05,-0.60,ny);
     vec3 body=tc.rgb;
+    // #1699R9e(#8170风主): 自定义颜色模式(vAtlasColor==0) — vColor.rgb为基底色,
+    // 复用昆虫pixel shader语义(自定义色走同一PBR管线, 贴图皮肤只保留默认模式)
+    if(vAtlasColor == 0) body = vColor.rgb * 0.85;
     body=mix(body, body*vec3(0.45,0.54,0.68), backF*0.80);      // 背部压暗偏蓝(水体隐身色)
     body=mix(body, min(body*1.62+0.12,vec3(1.0)), bellyF*0.82); // 腹部提亮偏银白(反光腹)
     float upDot=clamp(ny*0.5+0.5,0.0,1.0);
@@ -2680,6 +2699,30 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 水下环境泛蓝 (R5: 0.22→0.15 减弱, 保持贴图真实色)
     vec3 waterTint=vec3(0.62,0.74,0.86);
     body=mix(body,body*waterTint*1.35,0.15);
+    // === #1699R9e(#8175真实度): 海豚(fsv5/9)特征沙漏侧纹 — 体侧中段深色披肩
+    // (真宽吻海豚标志纹路)。#1699R9e修正: 判定用贴图vUV.y(截面角, mesh系稳定)
+    // — 旧用视图系ny, 俯视旋转后背侧ny≈-0.88导致披肩失效
+    if(fsv==5||fsv==9){
+        float capeT = smoothstep(0.12,0.35,ufrac)*(1.0-smoothstep(0.55,0.82,ufrac));
+        float capeY = smoothstep(0.52,0.28,vUV.y);   // vUV.y: 0背缝→0.5侧→1腹缝
+        float cape = capeT * capeY;
+        body = mix(body, body*vec3(0.50,0.58,0.72), cape*0.60);
+    }
+    // 尾鳍提亮 (utag0贴图偏暗, 与体侧协调)
+    if(utag<0.5) body*=1.15;
+    // 胸鳍/腹鳍提亮 (utag2/3贴图过暗→俯视黑刺观感)
+    if(utag>1.5&&utag<3.5) body*=1.22;
+    // === #1699R9e(#8170风主"复用昆虫的pixel shader"): 鱼群走pbrShadeMesh完整PBR —
+    // 光照(roll/pitch/str)/环境光(图片平均色×ambCoef)/各向异性/法线贴图全参数生效
+    // (旧实现vLight只喂眼球高光=面板光照参数对鱼体毫无效果)。
+    // 皮肤贴图: rough0.42湿亮鱼体/鳞normalFreq22/spec0.22; 自定义色: rough0.50/spec0.15
+    // (与昆虫身体同标定); 鱼类双面法线校正已由pbr内faceforward同源处理。
+    if(vAtlasColor != 0){
+     // #1699R9e: rough0.62/spec0.07 — 湿鱼皮哑光(高光跳变已由细分解决大半)
+     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 22.0, 0.7, 0.62, 0.0, 0.07);
+    } else {
+     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 22.0, 0.7, 0.66, 0.0, 0.06);
+    }
     // === #1699R6 水下变暗 (风主#8039: 水面范围的鱼渲染在水波下方, 要有变暗效果) ===
     // vWindDrv复用=水下暗度(VS按发射器水面标志+深度写入; 非水面鱼=0不变暗):
     // 深水对红黄光吸收强 → 越深越蓝黑; 折射变形在VS已与背景同源, 此处补光衰减

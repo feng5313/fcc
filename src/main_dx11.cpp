@@ -4306,6 +4306,82 @@ int main(int argc, char **argv) {
             }
         }
 
+        // === #1699R9e 鱼模型全变体单粒子特写导图 (风主#8039: 逐变体temp/导图
+        //     视觉审查; 海豚fsv5/鲸fsv6尾部脱离定位; PBR光照A/B对比验证) ===
+        // size按spScale反比缩放使全长≈统一特写占比 (@size10全长: 杂鱼17.5/锦鲤89/
+        // 鲑113/鲨209/鳐172/豚199/鲸612px)。海豚/鲸额外渲染光照B版(roll260/str2)
+        // 与默认版对比 — 调光照鱼体观感必须变化 (#8168: 旧PBR缺失光照毫无效果)
+        {
+            struct FishSpec { const char* name; int fsv; float size; float lr, lp, ls; float va = 0.50f; int dbg = 0; float swayB = 0.25f; };
+            const FishSpec fishes[] = {
+                {"fish_fsv0_minnow",  0, 450.0f, 80, 80, 1.0f},
+                {"fish_fsv1_koi",     1, 95.0f, 80, 80, 1.0f},
+                {"fish_fsv2_salmon",  2, 75.0f, 80, 80, 1.0f},
+                {"fish_fsv3_shark",   3, 42.0f, 80, 80, 1.0f},
+                {"fish_fsv4_ray",     4, 55.0f, 80, 80, 1.0f},
+                {"fish_fsv5_dolphin", 5, 45.0f, 80, 80, 1.0f},
+                {"fish_fsv5_dolphin_litB", 5, 45.0f, 260, 20, 2.0f},
+                {"fish_fsv6_whale",   6, 10.0f, 80, 80, 1.0f},
+                {"fish_fsv6_whale_litB", 6, 10.0f, 260, 20, 2.0f},
+                // 0.16俯视版 (水面鱼默认视角) — 定位俯视形态观感/尾叶展开
+                {"fish_fsv3_shark_top",   3, 42.0f, 80, 80, 1.0f, 0.16f},
+                {"fish_fsv5_dolphin_top", 5, 45.0f, 80, 80, 1.0f, 0.16f},
+                {"fish_fsv6_whale_top",   6, 10.0f, 80, 80, 1.0f, 0.16f},
+                {"fish_fsv1_koi_top",     1, 95.0f, 80, 80, 1.0f, 0.16f},
+                // DEBUG26分区色码 (尾黄/背红/胸绿/腹蓝/身白/二背臀灰/眼黑) —
+                // 定位背脊矩形板阵列的UV分区归属
+                {"fish_fsv5_dolphin_dbg26", 5, 45.0f, 80, 80, 1.0f, 0.16f, 26},
+                // dbg28 静止版: sway=0 关行波 — 判定背脊阶梯是行波还是几何
+                {"fish_fsv5_dolphin_dbg28", 5, 45.0f, 80, 80, 1.0f, 0.16f, 28, 0.0f},
+                // sway=0 正常渲染对照 (板片是否随行波消失)
+                {"fish_fsv5_dolphin_sway0", 5, 45.0f, 80, 80, 1.0f, 0.16f, 0, 0.0f},
+                // 法线可视化 (N×0.5+0.5)
+                {"fish_fsv5_dolphin_dbg30", 5, 45.0f, 80, 80, 1.0f, 0.16f, 30, 0.0f},
+            };
+            const int fw = 800, fh = 600;
+            std::vector<unsigned char> fpx((size_t)fw * fh * 4);
+            for (auto& t : fishes) {
+                std::fill(fpx.begin(), fpx.end(), 0);
+                particles::g_particleUI->clearTestOverrides();
+                particles::g_particleUI->setTestDebugMode(0);
+                particles::g_particleUI->setTestFlags(0);
+                particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
+                particles::g_particleUI->setTestLight((float)t.lr, (float)t.lp, t.ls);
+                particles::g_particleUI->setTestViewAngle(t.va);
+                particles::g_particleUI->setTestDebugMode(t.dbg);
+                particles::g_particleUI->setTestVfx(0.0f, t.swayB, -0.20f);
+                bool ok = particles::g_particleUI->renderSingleParticleToPixels(
+                    fpx.data(), fw, fh, 6, t.fsv, -1.0f, t.va,
+                    t.size, 0.0f, 0.0f, 45);
+                if (!ok) {
+                    dbgPrint("[auto-test] %s: RENDER FAILED\n", t.name);
+                    continue;
+                }
+                int nonZero = 0;
+                long long sumL = 0;
+                for (int i = 0; i < fw * fh; i++) {
+                    if (fpx[i*4] > 5 || fpx[i*4+1] > 5 || fpx[i*4+2] > 5) {
+                        nonZero++; sumL += (fpx[i*4] + fpx[i*4+1] + fpx[i*4+2]);
+                    }
+                }
+                double cov = 100.0 * nonZero / (fw * fh);
+                long long avgL = nonZero ? sumL / nonZero / 3 : 0;
+                char jp[160];
+                snprintf(jp, sizeof(jp), "temp/auto_test_%s.jpg", t.name);
+                stbi_write_jpg(jp, fw, fh, 4, fpx.data(), 92);
+                dbgPrint("[auto-test] %s: coverage=%.2f%% avgLum=%lld -> %s\n",
+                         t.name, cov, avgL, jp);
+                if (logf) {
+                    fprintf(logf, "--- %s ---\ncoverage=%.2f%% avgLum=%lld\n",
+                            t.name, cov, avgL);
+                    if (nonZero < fw * fh * 0.002)
+                        fprintf(logf, "DIAG: FAIL - fish not rendered\n");
+                    else
+                        fprintf(logf, "DIAG: OK - fish rendered\n");
+                }
+            }
+        }
+
         // === #1699R3c 鱼群编队特写: fsv7-9 满编40成员群游 (编队收敛后采集) ===
         // 单粒子特写看不出群游 — 40成员与school数值测试同规格:
         //   fsv7饵球(密集诱饵球) / fsv8大鱼群V楔 / fsv9海豚群弧+跃水

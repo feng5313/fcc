@@ -43,6 +43,7 @@ out vec2 vImpact;       // 撞击方向 (雨飞溅偏置)
 out float vImpactStr;   // 撞击/羽流强度 (shapeParam)
 // #1667 昆虫per-emitter参数 → FS (flat: 发射器级别常量; main开头赋默认值)
 flat out vec4 vEmLight;     // [lightDirRoll, lightDirPitch, lightDirStr, envAmbientCoef]
+flat out float vCamPitch;   // #1699R9e: 视角俯仰角(弧度) — FS光源世界固定用
 flat out vec4 vEmAniso;     // [anisoR, anisoG, anisoB, anisoStrength]
 flat out vec4 vEmNormal;    // [normalMapOn, normalStrength, breezeScale, airwaveScale]
 // #1686b: 云雾/烟雾 per-emitter 风致平流 (FS密度场滚动)
@@ -153,7 +154,7 @@ int pi=int(meshIdx[gl_InstanceID]);
 // v58: bitonic排序填充槽哨兵=0xffffffff → 剔除 (防particleData越界读)
 if(pi==int(0xffffffff)){
 // v58: 哨兵槽 → 离屏丢弃 (bitonic排序填充的无效槽位)
-gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
 }
 int base=pi*24;
 float typeF=particleData[base+16];
@@ -163,14 +164,14 @@ vLocalPos=vec3(0); vSplash=0.0;
 int ft=int(typeF);
  if(life<=0.0||(uCurrentType>=0&&ft!=uCurrentType)||(uCurrentType<0&&(ft==8||ft==9||ft==10||ft==13||ft==14||ft==15))){
 // life耗尽/类型不匹配 → 离屏丢弃
-gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
 }
 int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
  int sv=meshInfo[ti].x,nv=meshInfo[ti].y;
  if((ti==16 || ti==5 || ti==8 || ti==6) && meshInfo[ti].z > 0) nv = meshInfo[ti].z;
  if(nv<=0){gl_Position=vec4(0,-10,1,1);vBlink=1.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;}
  // 单draw-call: 顶点超出该type的mesh范围时跳过
- if(gl_VertexID>=nv){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;}
+ if(gl_VertexID>=nv){gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;}
     float texIdxF_early = particleData[base+17];
     if(ti==16){ sv += clamp(int(texIdxF_early)-148,0,9) * meshInfo[16].z; }
     if(ti==5){ sv += clamp(int(texIdxF_early)-52,0,9) * meshInfo[5].z; }
@@ -185,15 +186,15 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     // flake是平面billboard, 与stale深度互相冲突(随机杀片元) → 独立无深度通道
     bool flakeBB = (ti==8 && clamp(int(texIdxF_early)-82,0,9)<=3);
     if(uHailPassMode==1 && !(flakeBB && vi<6)){
-        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
     }
     if(uHailPassMode==2 && flakeBB){
-        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
+        gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
     }
     vec3 mpos; vec2 muv; vec3 mnor;
     if(flakeBB){
         if(vi>=6){
-gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
+gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
         }
         // quad角点: (0,1,2)/(3,4,5) 两三角 覆盖[-0.5,+0.5]²
         // (if-else链构造: 部分驱动对const数组动态索引退化→顶点塌缩成点→0像素)
@@ -233,13 +234,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 风主#8039"水面范围的鱼都应该是俯视! 现在全是大侧视" (俯视=盘面对相机)
         if(emIdVa >= 0 && emIdVa < uEmitterWindCount)
             fishWaterF = emitters[emIdVa].viewParams.y;
-        // type=6(鱼群) 且水面鱼 → 视角俯仰参数固定0.16
-        // (#1699R9d 风主#8039"视角俯仰参数设为0.16": 走统一插值公式非旧+90°死板垂直,
-        //  ang=mix(+90°,0°,0.16×2)=+61.2°斜俯视 — 盘面稍倾保留鱼体背脊立体透视,
-        //  与视角滑条语义完全一致: 0=俯视 0.5=平视 1=仰视)
+        // type=6(鱼群) 且水面鱼 → 视角俯仰参数**默认**0.16
+        // (#1699R9e 风主#8039"默认设为0.16": 滑条未动(默认0.5平视)时水面鱼用0.16
+        //  61.2°斜俯视; 用户显式调整视角滑条后完全尊重用户值 — 默认值语义非强制)
         float typeHere = particleData[base+16];
         float t=clamp(vaT,0.0,1.0);
-        if(typeHere > 6.5 && typeHere < 7.5 && fishWaterF > 0.5)
+        if(typeHere > 6.5 && typeHere < 7.5 && fishWaterF > 0.5 && abs(vaT - 0.5) < 0.001)
             t = 0.16;
         // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
         camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
@@ -251,6 +251,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float ca=cos(camPitchAng), sa=sin(camPitchAng);
         float depthShift = pos.z * sa * 0.3;
         pos.y += depthShift;
+        vCamPitch = camPitchAng;   // #1699R9e: 传给FS光源世界固定变换
     }
     float size=particleData[base+3];
     float roll=particleData[base+8],pitch=particleData[base+9];
@@ -396,7 +397,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         if(!vis){
             gl_Position = vec4(0,-10,1,1);
             vUV=vec2(0); vColor=vec4(0); vTexIdx=0;
-            vLifeRatio=0; vGlow=0; vLight=0; vRim=0; vType=99u;
+            vLifeRatio=0; vGlow=0; vLight=0; vCamPitch=0; vRim=0; vType=99u;
             vWindDrv=0.0; vWindDir=vec2(0.0);
             return;
         }
@@ -583,7 +584,12 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // #1709 v26: u≥6为眼球网格顶点 — 钳回头部区(眼球随头不随尾摆)
                 float tBodyF = clamp(max(min(muv.x, 4.999), 4.001) - 4.0, 0.0, 1.0);
                 float tAlong = (muv.x >= 5.5) ? 0.10 : tBodyF;
-                float ampF = pow(tAlong, 1.6) * 0.16 * sway + 0.015;
+                // #1699R9e(DEBUG28 sway=0对照实锤): 行波位移在俯视(无粒子内深度
+                // 测试)下每环台阶墙面光照=背脊梯形板锯齿。两重治理:
+                // 1) 幅度全局降标0.16→0.075(真鱼体波5-10%len, 旧16%过量)
+                // 2) 俯视时蛇形再衰减40%(尾鳍拍动保留动感, 侧视全幅)
+                float ampF = pow(tAlong, 1.6) * 0.075 * sway + 0.008;
+                ampF *= mix(1.0, 0.40, clamp(sin(camPitchAng), 0.0, 1.0));
                 if(cetF) mpos.y += sin(uTime * wFreq + phaseF - tAlong * 4.4) * ampF;
                 else     mpos.x += sin(uTime * wFreq + phaseF - tAlong * 4.4) * ampF;
                 // 背/胸/腹鳍被动随流小幅抖动 (区[1,4))

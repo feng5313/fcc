@@ -5037,6 +5037,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       }
     } else if (type == 6) {
       float fishVA = (texIdx == 4) ? (0.5f - pitchDeg / 180.0f) : 0.5f;
+      // #1699R9e: auto-test视角注入 (0.16俯视版特写/形态审查用; -999=不覆盖)
+      if (testViewAngle_ > -900.0f) fishVA = testViewAngle_;
       closeupViewAngle = fishVA;
       viewAngle_ = fishVA;
       g_particleSystem->setViewAngle(fishVA);
