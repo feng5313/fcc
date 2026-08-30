@@ -931,7 +931,7 @@ void csPinePurge(uint3 id : SV_DispatchThreadID) {
     uint pn = uMisc[9];
     float erad = uEnt[e * 4u + 1u].z * (float)WORK;   // 实体水平半宽(工作px)
     [loop] for (uint p = 0u; p < pn && p < 512u; p++) {
-        uint4 P = uPine[512u + p];
+        uint4 P = uPine[2560u + p];
         float dx = cx - (float)P.x, dy = cy - (float)P.y;
         // v12: P.z=W|(H<<8) 编码 (实测树宽/高); r27c 模板偏小倾向的
         //   max(W,30) 下限不再需要 (W=像素实测)
@@ -971,7 +971,7 @@ void csPineEmit(uint3 id : SV_DispatchThreadID) {
         if (newSlot < 864u || newSlot > 1023u) return;   // 溢出区耗尽
         slot = newSlot;
     }
-    uint4 P = uPine[512u + p];
+    uint4 P = uPine[2560u + p];
     // v12: P.z=W|(H<<8) 实测树宽/高, P.xy=树尖修正顶点 (多大=像素说的算)
     float W = (float)(P.z & 255u);
     float H = (float)(P.z >> 8u);

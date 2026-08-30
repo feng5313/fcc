@@ -1478,6 +1478,13 @@ void frame(const Params& p) {
     float tau = (p.windAmp > s_ampSmooth) ? 0.25f : 0.6f;   // 快起慢收 (#7843)
     float alpha = 1.0f - expf(-dt / tau);
     s_ampSmooth += (p.windAmp - s_ampSmooth) * alpha;
+    // v14 fb-test 诊断: 幅度链路 (每120帧一拍)
+    static int s_ampDbg = 0;
+    if (p.windAmp > 0.01f && ++s_ampDbg % 120 == 0) {
+        printf("v14 sway dbg: windAmp=%.2f ampSmooth=%.3f phase=%.1f\n",
+               p.windAmp, s_ampSmooth, s_phase);
+        fflush(stdout);
+    }
     float gTau = (p.gustAmp > s_gustSmooth) ? 0.12f : 0.4f;
     float gAlpha = 1.0f - expf(-dt / gTau);
     s_gustSmooth += (p.gustAmp - s_gustSmooth) * gAlpha;

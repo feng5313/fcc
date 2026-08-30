@@ -424,7 +424,7 @@ static bool ensureDevice(ID3D11Device* dev) {
                               nullptr, nullptr, &s_gpu.stResp),
                  __LINE__))
         return false;
-    if (!tryStep(mkStructured(dev, 512 * 2, 16, &s_gpu.bPine, &s_gpu.uavPine,
+    if (!tryStep(mkStructured(dev, 2560 * 2, 16, &s_gpu.bPine, &s_gpu.uavPine,
                               nullptr, nullptr),
                  __LINE__))
         return false;
@@ -432,7 +432,7 @@ static bool ensureDevice(ID3D11Device* dev) {
                               &s_gpu.uavPCell, nullptr, nullptr),
                  __LINE__))
         return false;
-    if (!tryStep(mkStructured(dev, 512, 4, &s_gpu.bPineSlot,
+    if (!tryStep(mkStructured(dev, 2560, 4, &s_gpu.bPineSlot,
                               &s_gpu.uavPineSlot, nullptr, nullptr),
                  __LINE__))
         return false;
@@ -893,6 +893,9 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
             // r29i #8180: 绉嶅瓙椹卞姩鏉炬爲鍊欓€?(鏇夸唬 csConePick 3脳3 灞€閮ㄦ瀬澶?鈥?
             //   瀵嗘灄鍝嶅簲骞冲彴涓€鑳滆€呭彧浜?14-16 妫?; 姣忓彈鍏夌瀛?鈫?鍝嶅簲鍥惧彇
             //   鏈€浣冲昂搴?鈫?鍊欓€?(鍐?uCell 鏍煎啝鍐? csPineCompact 鏃犳敼鍔ㄦ秷璐?
+            // v14: 种子通道恢复为候选源 (顶尖通道试验退回诊断态 — rowWAt
+            //   盲区未明前数量劣化 194→15)。Compact 已加尺度域守卫: 三角
+            //   W/H ≤ 匹配尺度 ~1.3×/2×, 树团级巨三角被尺寸封顶 (复审主诉)
             runCS(ctx, s_gpu.csA[A_PineFromSeed], 1024 / 64 + 1, 1, 1,
                   { {5, s_gpu.srvResp} },
                   { {1, s_gpu.uMisc}, {2, s_gpu.uCand}, {3, s_gpu.uCell},
@@ -903,7 +906,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
             //   缁戝畾: u1=misc u3=鏍煎啝鍐?cell) u7=鏉炬爲琛?(涓?csPineCompact 涓€鑷?
             //   v11: +t3 srvFeat (琛屽鍓栭潰绮句慨璇?vegBit)
             //   v12d: +t5 srvResp (鍝嶅簲宄颁笂婧?鈥?鏍戝皷/鐪熷疄灏哄害)
-            runCS(ctx, s_gpu.csA[A_PineCompact], 512 / 64 + 1, 1, 1,
+            runCS(ctx, s_gpu.csA[A_PineCompact], 2560 / 64 + 1, 1, 1,
                   { {3, s_gpu.srvFeat}, {5, s_gpu.srvResp} },
                   { {1, s_gpu.uMisc}, {3, s_gpu.uCell},
                     {7, s_gpu.uavPine} });
@@ -920,8 +923,9 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                 uint32_t misc2[32] = {};
                 ctx->CopyResource(s_gpu.stMisc, s_gpu.bMisc);
                 readStaging(ctx, s_gpu.stMisc, misc2, sizeof(misc2));
-                printf("[识别#1694] trunkScan: hit=%u pass=%u pineN=%u\n",
-                       misc2[25], misc2[23], misc2[9]);
+                printf("[识别#1694] trunkScan: hit=%u pass=%u pineN=%u v14a aResp=%u apex=%u | in=%u out=%u 非冠=%u 尺寸拒=%u NMS拒=%u\n",
+                       misc2[25], misc2[23], misc2[9], misc2[22], misc2[24],
+                       misc2[8], misc2[9], misc2[18], misc2[19], misc2[26]);
                 fflush(stdout);
             }
             runCS(ctx, s_gpu.csA[A_SeedFilter], seedN / 64 + 1, 1, 1,
@@ -1102,6 +1106,8 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
     printf("[璇嗗埆#1694] maxEntArea=%u contourReach=%u contourEmit=%u "
            "鍓?area=%u 琛岀█=%u 寮ユ暎=%u)\n",
            misc[10], misc[13], misc[14], misc[11], misc[12], misc[15]);
+    printf("[识别#1694] v14a 顶尖诊断: aResp=%u apex=%u\n",
+           misc[22], misc[23]);
     printf("[璇嗗埆#1694] r27b 鏉炬爲: pineN=%u 瀹炰綋=%u 鍐?%u 骞?%u "
            "pineCand=%u hdrCnt=%u ptCnt=%u 棣栨琚?%u np0=%u purge鍓?%u\n",
            misc[9], misc[29], misc[30], misc[31], misc[8], misc[5], ptCnt,

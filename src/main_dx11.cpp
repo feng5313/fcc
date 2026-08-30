@@ -5933,6 +5933,17 @@ int main(int argc, char **argv) {
           sp.windTurb = effTurb;
           sp.gustAmp = 1.5f * gustNorm;
         }
+        // #1694 v14 fb-test: 无音频环境注常值测试风 — 无风是"风停"设计态,
+        //   导出序列全静止, 摆动/曲线耦合/连续性无从验收 (01:44 复审实测
+        //   fb vs fb_t2 树草区逐位零差)
+        if (swayFbTest) {
+          sp.windAmp = 0.55f;
+          sp.windDirX = 0.94f;
+          sp.windDirY = -0.34f;
+          sp.windTurb = 0.8f;
+          sp.gustAmp = 0.6f;
+          cliPrint("v14 fb-test: 注风 amp=0.55 dir=(0.94,-0.34)\n");
+        }
         dx11sway::frame(sp);
       }
       // #1697 挂饰 GPU 摆动 — 独立于 sway (树林/草地与挂饰可不同时存在):
