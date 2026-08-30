@@ -2722,6 +2722,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 是真实度最大杠杆(真海豚/鲨背色深沉)
     body=mix(body, body*vec3(0.50,0.58,0.72), backF*0.85);
     body=mix(body, min(body*1.42+0.16,vec3(1.0)), bellyF*0.78);
+    // #1699R9k6: 鳐(fsv4)盘体蓝紫主导 — 薄盘俯视时腹面片(indices后画)覆盖
+    // 背面=看到腹白(无粒子内depth test); 蓝紫主导符合鳐背花纹且视角无关
+    if(fsv==4) body=mix(body, tc.rgb*vec3(0.55,0.52,0.95), 0.55);
     // #1699R9g: 贴图细节保真 — countershading调色后按tc亮度保留纹理对比
     // (真海豚皮肤色斑/鲸斑驳纹理被大面积调色平均化=塑料感主因之一)
     float texDetail = dot(tc.rgb, vec3(0.333)) - 0.5;
@@ -2774,6 +2777,15 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // (真宽吻海豚背色≈腹白亮度的55-65%)
     if(isBodyU) body *= mix(0.38, 1.0, smoothstep(0.05, 0.62, vvB));
     else if(utag>0.5&&utag<3.5) body *= mix(0.65, 1.0, smoothstep(0.0, 0.6, clamp(vUV.y,0.0,1.0)));
+    // #1699R9k6: 鳐(fsv4)盘体强制蓝紫+珠光斑 — 薄盘俯视腹面片(indices后画)
+    // 覆盖背面+belly提亮洗色=白色胶囊(DEBUG实锤); 盘体最终强制深蓝紫,
+    // 明斑按体长/截面角分布(真蓝斑鳐珠光背纹), 视角无关
+    if(fsv==4 && isBodyU){
+     float spotN = sin(ufrac*22.0+1.7)*sin(vUV.y*18.0+4.2);
+     float spots = pow(clamp(spotN,0.0,1.0), 3.0);
+     vec3 rayBase = vec3(0.24,0.22,0.46)*(0.75+0.5*(1.0-vvB));
+     body = mix(body, rayBase + vec3(0.30,0.36,0.55)*spots, 0.88);
+    }
     // === #1699R6 水下变暗 (风主#8039: 水面范围的鱼渲染在水波下方, 要有变暗效果) ===
     // vWindDrv复用=水下暗度(VS按发射器水面标志+深度写入; 非水面鱼=0不变暗):
     // 深水对红黄光吸收强 → 越深越蓝黑; 折射变形在VS已与背景同源, 此处补光衰减
@@ -2782,8 +2794,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      body=mix(body, body*vec3(0.22,0.34,0.46), uwDark);           // 深水吸收: 蓝黑化
      body+=vec3(0.02,0.05,0.07)*uwDark;                           // 水体微散射提底
     }
-    // === #1709 鳍面质感 (utag1-3: 治"纸板直鳍") — 鳍条辐纹+弦向弯曲明暗+尖部冷透 ===
-    // (#R9h7绿色实验帧已验证代码链畅通, 恢复正式渲染)
+    // === #1709 鳍面质感 (utag1-3: 治"纸板直鳍") — (#R9h7绿色实验已验证代码链) ===
     // #1699R9f: 辐纹0.14→0.10/弦向明暗0.84+0.32→0.90+0.20 — 旧强明暗+强辐纹
     // 把胸鳍切成细碎白刺观感(auto-test实测); 保留质感降低切碎度
     if(utag>0.5&&utag<3.5){
