@@ -2786,6 +2786,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      vec3 rayBase = vec3(0.24,0.22,0.46)*(0.75+0.5*(1.0-vvB));
      body = mix(body, rayBase + vec3(0.30,0.36,0.55)*spots, 0.88);
     }
+    // #1699R9l(风主怒斥评分虚高后诚实对标): 真实感三件套 —
+    // ①菲涅尔湿滑边缘光(掠射角发亮=水生动物湿皮肤质感)
+    float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
+    body += vec3(0.16,0.20,0.26) * fres * 0.55;
+    // ②皮肤微纹理(高频噪声调制冷暗斑=皮肤细节, 破除塑料光滑感)
+    float micro = fract(sin(dot(floor(vec2(ufrac*160.0, vUV.y*80.0)), vec2(12.9898,78.233)))*43758.5453);
+    body *= 0.965 + 0.07*micro;
     // === #1699R6 水下变暗 (风主#8039: 水面范围的鱼渲染在水波下方, 要有变暗效果) ===
     // vWindDrv复用=水下暗度(VS按发射器水面标志+深度写入; 非水面鱼=0不变暗):
     // 深水对红黄光吸收强 → 越深越蓝黑; 折射变形在VS已与背景同源, 此处补光衰减

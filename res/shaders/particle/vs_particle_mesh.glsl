@@ -601,12 +601,16 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // 测试)下每环台阶墙面光照=背脊梯形板锯齿。两重治理:
                 // 1) 幅度全局降标0.16→0.075(真鱼体波5-10%len, 旧16%过量)
                 // 2) 俯视时蛇形再衰减40%(尾鳍拍动保留动感, 侧视全幅)
-                float ampF = pow(tAlong, 1.6) * 0.075 * sway + 0.008;
-                // #1699R9f3: 俯视衰减0.40→0.25 — top视图梳齿纹(行波台阶墙面光照)
-                // 仍残留(0.16俯仰实测); 行波横向位移俯视本就近乎不可见, 伪影占比过高
-                ampF *= mix(1.0, 0.25, clamp(sin(camPitchAng), 0.0, 1.0));
-                if(cetF) mpos.y += sin(uTime * wFreq + phaseF - tAlong * 4.4) * ampF;
-                else     mpos.x += sin(uTime * wFreq + phaseF - tAlong * 4.4) * ampF;
+                // #1699R9l(风主连日指出的"贯穿全身等距竖条纹/模型破裂感"根治):
+                // 旧行波 sin(ωt-tAlong×4.4) 的空间频率项使相邻环位移差=台阶墙面,
+                // 41环等距明暗竖条纹(sw ay0对照实锤), 着色掩盖(ridgeD)治标不治本。
+                // 驻波摆动: 移除空间频率项, 全后段同相位+纯包络渐增 → 环间零位移差
+                // =条纹根治; 保留1.2rad轻相位维持游动波动感(旧4.4的1/3.7)
+                float swayEnv = pow(tAlong, 1.5) * 0.075 * sway + 0.008;
+                swayEnv *= mix(1.0, 0.25, clamp(sin(camPitchAng), 0.0, 1.0));
+                float wavePhase = uTime * wFreq + phaseF - tAlong * 1.2;
+                if(cetF) mpos.y += sin(wavePhase) * swayEnv;
+                else     mpos.x += sin(wavePhase) * swayEnv;
                 // 背/胸/腹鳍被动随流小幅抖动 (区[1,4))
                 if(muv.x >= 1.0 && muv.x < 4.0){
                     mpos.x += sin(uTime * wFreq * 0.7 + phaseF + muv.y * 5.0) * 0.02 * sway;
