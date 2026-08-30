@@ -2725,6 +2725,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(fsv==6) bellyF *= 0.35;
     // #R9n50: 大白鲨腹白压制0.6 — 腹部大片亮白发光(渲染图实锤)
     if(fsv==3) bellyF *= 0.6;
+    // #R9n51: 海豚腹白压制0.5 — 腹白发光带(渲染图实锤)
+    if(fsv==5||fsv==9) bellyF *= 0.5;
     vec3 body=tc.rgb;
     // #1699R9e(#8170风主): 自定义颜色模式(vAtlasColor==0) — vColor.rgb为基底色,
     // 复用昆虫pixel shader语义(自定义色走同一PBR管线, 贴图皮肤只保留默认模式)
@@ -2839,14 +2841,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     }
     // #1699R9n41: 海豚(fsv5/9)三段色 — 真宽吻海豚: 背深灰蓝/侧浅灰/腹白灰
     // (瓶鼻海豚 体色分界柔和但清晰)
-    // #R9n50: 宽吻海豚体色去蓝调 — 真宽吻海豚背=灰褐(非蓝灰), 旧偏蓝
+    // #R9n50: 宽吻海豚体色去蓝调 — 真宽吻海豚背=深灰(非蓝灰), 旧偏蓝
+    // #R9n51: 背/side再深(渲染图实锤0.16被pbr光照提亮成银蓝, 真宽吻海豚背深灰)
     if((fsv==5||fsv==9) && isBodyU){
-        vec3 cBack  = vec3(0.16,0.17,0.17);
-        vec3 cSide  = vec3(0.44,0.46,0.47);
-        vec3 cBelly = vec3(0.82,0.84,0.86);
+        vec3 cBack  = vec3(0.09,0.10,0.11);
+        vec3 cSide  = vec3(0.34,0.36,0.38);
+        vec3 cBelly = vec3(0.78,0.80,0.82);
         vec3 tri = (vvB < 0.42f) ? mix(cBack, cSide, smoothstep(0.05,0.42,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.42,0.85,vvB));
-        body = mix(body, tri, 0.78);
+        // #R9n51b: 整体×0.72压暗 — pbr光照把tri洗亮(渲染图实锤背灰偏浅)
+        body = mix(body, tri, 0.82) * 0.72;
     }
     // #R9n46: 鲸(fsv6)三段色 — 真蓝鲸俯视: 背蓝灰/侧浅灰/腹白(比海豚整体亮1档,
     // 旧无分支=贴图暗色×弱光=深海幽灵全黑渲染图实锤)
