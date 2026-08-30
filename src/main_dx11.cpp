@@ -4075,11 +4075,11 @@ int main(int argc, char **argv) {
                 {"fish_fsv2_salmon",   2,  74.2f,  0.0f},   // /6.47
                 {"fish_fsv3_shark",    3,  46.9f,  0.0f},   // /11.95
                 {"fish_fsv4_ray",      4,  53.0f, 62.0f},   // /9.81 #R3c 斜俯视62°展盘体
-                {"fish_fsv5_dolphin",  5,  45.7f,  0.0f},   // /11.37
-                {"fish_fsv6_whale",    6,  13.7f,  0.0f},   // /35.0 (#1699R6: 显示全长<512画布治裁头)
+                {"fish_fsv5_dolphin",  5,  34.0f,  0.0f},   // /11.37 #R9f3 45.7→34: mesh原点=尾端鱼视觉偏右, 缩尺寸防头贴边+兼对照实验
+                {"fish_fsv6_whale",    6,  12.5f,  0.0f},   // /35.0 (#1699R6: 显示全长<512画布治裁头) #R9f3 13.7→12.5
                 {"fish_fsv7_smallsch", 7, 219.3f,  0.0f},   // /1.14
                 {"fish_fsv8_bigsch",   8, 123.3f,  0.0f},   // /2.27
-                {"fish_fsv9_poddol",   9,  36.9f,  0.0f},   // /11.37
+                {"fish_fsv9_poddol",   9,  30.0f,  0.0f},   // /11.37 #R9f3 36.9→30 同fsv5缩尺寸
             };
             for (auto& t : fishes) {
                 std::fill(px.begin(), px.end(), 0);

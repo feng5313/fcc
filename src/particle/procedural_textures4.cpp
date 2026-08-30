@@ -1481,16 +1481,16 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
         float patch, stripe, spots, spec;
     };
     static const FishSkin kSkin[10] = {
-        {0.55f,0.60f,0.66f,  0.94f,0.95f,0.96f,  0.0f,0.0f,0.15f,0.55f}, // 0小杂鱼 浅银
+        {0.42f,0.50f,0.58f,  0.94f,0.95f,0.96f,  0.0f,0.0f,0.15f,0.55f}, // 0小杂鱼 浅银 (#1699R9f: 背色加深, 侧视腰色灰白根因之一=背腹对比不足)
         {0.92f,0.36f,0.28f,  0.98f,0.96f,0.92f,  0.9f,0.0f,0.0f,0.40f},  // 1锦鲤 红白斑
-        {0.36f,0.52f,0.48f,  0.94f,0.82f,0.76f,  0.0f,0.0f,0.35f,0.45f}, // 2鲑鱼 青背银腹+侧粉光
-        {0.42f,0.48f,0.56f,  0.93f,0.94f,0.95f,  0.0f,0.0f,0.10f,0.35f}, // 3鲨鱼 灰蓝
+        {0.30f,0.42f,0.40f,  0.94f,0.82f,0.76f,  0.0f,0.0f,0.35f,0.45f}, // 2鲑鱼 青背银腹+侧粉光
+        {0.28f,0.34f,0.42f,  0.90f,0.91f,0.92f,  0.0f,0.0f,0.10f,0.35f}, // 3鲨鱼 深灰蓝(#1699R9f: 真鲨背色深灰蓝, 旧0.42过浅=白塑料感)
         {0.28f,0.26f,0.52f,  0.96f,0.96f,0.98f,  0.0f,0.0f,0.85f,0.30f}, // 4鳐鱼 深蓝紫+亮斑
-        {0.50f,0.58f,0.68f,  0.93f,0.95f,0.97f,  0.0f,0.0f,0.08f,0.25f}, // 5海豚 光滑灰蓝
-        {0.16f,0.22f,0.34f,  0.72f,0.78f,0.86f,  0.35f,0.0f,0.50f,0.15f},// 6鲸鱼 深蓝黑斑驳
-        {0.60f,0.66f,0.74f,  0.95f,0.96f,0.97f,  0.0f,0.0f,0.10f,0.60f}, // 7小鱼群 浅银蓝
-        {0.44f,0.52f,0.58f,  0.92f,0.94f,0.95f,  0.0f,0.45f,0.12f,0.55f},// 8大鱼群 青灰竖纹(沙丁)
-        {0.54f,0.62f,0.74f,  0.94f,0.96f,0.99f,  0.0f,0.0f,0.06f,0.30f}  // 9海豚群
+        {0.24f,0.32f,0.42f,  0.93f,0.95f,0.97f,  0.0f,0.0f,0.08f,0.25f}, // 5海豚 真宽吻海豚深灰棕蓝(#1699R9f5: 0.34组仍偏淡, pbr环境光提亮后需更深)
+        {0.09f,0.12f,0.20f,  0.66f,0.72f,0.80f,  0.35f,0.0f,0.50f,0.15f},// 6鲸鱼 蓝鲸深蓝灰(#1699R9f: 旧0.16不够深)
+        {0.48f,0.56f,0.64f,  0.95f,0.96f,0.97f,  0.0f,0.0f,0.10f,0.60f}, // 7小鱼群 浅银蓝
+        {0.32f,0.40f,0.46f,  0.92f,0.94f,0.95f,  0.0f,0.45f,0.12f,0.55f},// 8大鱼群 青灰竖纹(沙丁)
+        {0.42f,0.50f,0.62f,  0.94f,0.96f,0.99f,  0.0f,0.0f,0.06f,0.30f}  // 9海豚群
     };
     const FishSkin& sk = kSkin[variant];
 
@@ -1500,9 +1500,11 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
             float w = (float)y / (float)(sz - 1);       // 0背→1腹
             float n1 = perlin.noise(u * 6.0f, w * 4.0f) * 0.5f + 0.5f;
             float n2 = perlin2.noise(u * 14.0f, w * 9.0f) * 0.5f + 0.5f;
-            // 背腹渐变 (腰部过渡带略收窄, 有体积观感)
-            float grad = smoothstep(clamp01((w - 0.12f) / 0.76f));
-            grad = grad * grad * (3.0f - 2.0f * grad) * 0.65f + w * 0.35f;
+            // 背腹渐变 (#1699R9f: 旧0.12起过渡=背色占比过小, 侧视腰区过半腹色
+            // →鲨/豚通体灰白根因之一。新0.30起过渡: 背色稳固占据上60%截面,
+            // 腹白只占下1/3, 符合真鲨/海豚countershading比例)
+            float grad = smoothstep(clamp01((w - 0.30f) / 0.62f));
+            grad = grad * grad * (3.0f - 2.0f * grad) * 0.72f + w * 0.28f;
             float Rv = lerp(sk.backR, sk.bellyR, grad);
             float Gv = lerp(sk.backG, sk.bellyG, grad);
             float Bv = lerp(sk.backB, sk.bellyB, grad);
@@ -1530,19 +1532,23 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                 }
             }
             // 鲸/海豚腹侧喉褶纹 (ventral pleats: 座头鲸/长须鲸腹部纵沟) #1699R5
-            if ((variant == 6 || variant == 5) && w > 0.62f) {
+            // #1699R9f: 门控w>0.62→0.52+强度0.16→0.26 — 旧门控过高侧视不可见
+            // (真布鲸喉腹褶从下颌延伸到胸鳍后方, 侧视下腹清晰可见)
+            if ((variant == 6 || variant == 5) && w > 0.52f) {
                 float pleat = 0.5f + 0.5f * sinf(u * 46.0f + n1 * 2.0f);
-                float pleatW = clamp01((w - 0.62f) / 0.25f) * clamp01((0.96f - grad) * 1.4f);
-                float dk = pleat * pleatW * 0.16f;
+                float pleatW = clamp01((w - 0.52f) / 0.25f) * clamp01((0.96f - grad) * 1.4f);
+                float dk = pleat * pleatW * 0.26f;
                 Rv *= (1.0f - dk); Gv *= (1.0f - dk); Bv *= (1.0f - dk * 0.85f);
             }
             // 鲨皮盾鳞细噪 (沙纸质感微亮噪点) #1699R5
+            // #1699R9f: 周期52/44在128px贴图每周期2.5px=采样混叠成竖白条(DEBUG29旁证)
+            // → 38/32降密+强度0.10→0.07, 保留沙纸质感消除竖条观感
             if (variant == 3) {
-                float dn = perlin2.noise(u * 52.0f + 3.0f, w * 44.0f + 9.0f) * 0.5f + 0.5f;
+                float dn = perlin2.noise(u * 38.0f + 3.0f, w * 32.0f + 9.0f) * 0.5f + 0.5f;
                 float dent = clamp01((dn - 0.62f) / 0.30f) * (1.0f - grad * 0.5f);
-                Rv = std::min(1.0f, Rv + dent * 0.10f);
-                Gv = std::min(1.0f, Gv + dent * 0.11f);
-                Bv = std::min(1.0f, Bv + dent * 0.13f);
+                Rv = std::min(1.0f, Rv + dent * 0.07f);
+                Gv = std::min(1.0f, Gv + dent * 0.08f);
+                Bv = std::min(1.0f, Bv + dent * 0.10f);
             }
             // 鲑鱼侧线粉光 (生殖期雄鲑侧身玫瑰带)
             if (variant == 2) {

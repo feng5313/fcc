@@ -252,6 +252,19 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float depthShift = pos.z * sa * 0.3;
         pos.y += depthShift;
         vCamPitch = camPitchAng;   // #1699R9e: 传给FS光源世界固定变换
+        // #1699R9f: 鱼群远侧眼球VS级剔除 — 侧视只能见近侧眼; 旧FS"vNormalVS.z<0"
+        // 判定被朝内软法线失真(auto-test实测海豚/鲨头部双黑点=复眼观感)。
+        // 屏外塌缩方案(-1e4)被行波位移撕裂成细长黑杆(行波按位置相位, 塌缩点
+        // 偏移不一致→三角形拉开覆盖鱼体) → 改x镜像: 远侧眼顶点映射到近侧眼
+        // 对称位置, 位置集合与近侧眼完全重合(行波同相位零撕裂), over-blend
+        // 叠加无观感差异; 局域坐标判定视图无关
+        // #1699R9f2: 扩展到成对鳍(utag2胸/3腹) — 远侧胸/腹鳍在腹缘显示成
+        // 第二根分离白刺(真侧视只见近侧鳍), 同镜像机制与近侧重合
+        bool finPairFar = (muv.x > 2.0 && muv.x < 3.0 && mpos.x < 0.0)
+                       || (muv.x > 3.0 && muv.x < 4.0 && mpos.x < 0.0);
+        if(typeHere > 5.5 && typeHere < 6.5 && mpos.x < 0.0
+           && ((muv.x > 5.5 && muv.x < 6.5) || finPairFar))
+            mpos.x = -mpos.x;
     }
     float size=particleData[base+3];
     float roll=particleData[base+8],pitch=particleData[base+9];
@@ -589,7 +602,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // 1) 幅度全局降标0.16→0.075(真鱼体波5-10%len, 旧16%过量)
                 // 2) 俯视时蛇形再衰减40%(尾鳍拍动保留动感, 侧视全幅)
                 float ampF = pow(tAlong, 1.6) * 0.075 * sway + 0.008;
-                ampF *= mix(1.0, 0.40, clamp(sin(camPitchAng), 0.0, 1.0));
+                // #1699R9f3: 俯视衰减0.40→0.25 — top视图梳齿纹(行波台阶墙面光照)
+                // 仍残留(0.16俯仰实测); 行波横向位移俯视本就近乎不可见, 伪影占比过高
+                ampF *= mix(1.0, 0.25, clamp(sin(camPitchAng), 0.0, 1.0));
                 if(cetF) mpos.y += sin(uTime * wFreq + phaseF - tAlong * 4.4) * ampF;
                 else     mpos.x += sin(uTime * wFreq + phaseF - tAlong * 4.4) * ampF;
                 // 背/胸/腹鳍被动随流小幅抖动 (区[1,4))
