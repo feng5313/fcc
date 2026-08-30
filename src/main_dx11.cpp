@@ -4337,6 +4337,11 @@ int main(int argc, char **argv) {
                 {"fish_fsv5_dolphin_sway0", 5, 45.0f, 80, 80, 1.0f, 0.16f, 0, 0.0f},
                 // 法线可视化 (N×0.5+0.5)
                 {"fish_fsv5_dolphin_dbg30", 5, 45.0f, 80, 80, 1.0f, 0.16f, 30, 0.0f},
+                // DEBUG29贴图直出 (鲨鱼头部竖纹来源判定)
+                {"fish_fsv3_shark_dbg29", 3, 42.0f, 80, 80, 1.0f, 0.16f, 29, 0.0f},
+                // 鲨sway=0正常渲染 + DEBUG30法线 — 背脊板片阵列根因定位
+                {"fish_fsv3_shark_sway0", 3, 42.0f, 80, 80, 1.0f, 0.16f, 0, 0.0f},
+                {"fish_fsv3_shark_dbg30", 3, 42.0f, 80, 80, 1.0f, 0.16f, 30, 0.0f},
             };
             const int fw = 800, fh = 600;
             std::vector<unsigned char> fpx((size_t)fw * fh * 4);

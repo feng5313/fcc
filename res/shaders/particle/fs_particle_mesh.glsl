@@ -2670,20 +2670,22 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(fishSlot>=0&&fishSlot<uAtlasCount){
      vec4 fa=uAtlasUVs[fishSlot];
      vec2 uvi=vec2(ufrac, clamp(vUV.y,0.02,0.98));
-     uv=mix(fa.xy,fa.zw,uvi);
+     // #1699R9e(DEBUG29贴图直出实锤): atlas槽位边界黑色分隔texel被采样 —
+     // 背脊(v=0)黑虚线+头部(u=0)竖黑槽 → 槽位UV内缩5%避开边界暗带
+     vec2 faSz = fa.zw - fa.xy;
+     uv = mix(fa.xy + faSz*0.05, fa.zw - faSz*0.05, uvi);
     }
     vec4 tc=texture(uTextureAtlas,uv);
     if(uDebugMode==20){ fragColor=vec4(vec3(tc.a),1.0); return; } // 身体: 灰度=贴图alpha
     float NdL=clamp(vLight,0.0,1.0);
     // === countershading 背深腹白 (#1699R5 vision: 侧影只见截面腰色→鲨/豚"通体灰白",
     //     贴图v背腹渐变在侧视投影下不可见) — 法线y直接驱动分色, 任何视角保证真实结构 ===
-    // #1699R6: ny双面校正 — mesh软法线绕序朝内会把背腹对调(vision: 鲸白背深腹),
-    // 屏幕空间导数法线判定朝向后翻转, 与PBR分支(faceforward)同源
+    // #1699R6: ny双面校正 — mesh软法线绕序朝内会把背腹对调(vision: 鲸白背深腹)
+    // #1699R9e(鲨背脊黑齿排实锤): fdNf=dFdx(vLocalPos)对行波位移敏感→ny逐像素
+    // 交替翻转=backF/bellyF交替=背脊黑色齿排。与pbr分支同修: N.z<0视线判定
     float ny=vNormalVS.y;               // 渲染系Y=背(上)
     {
-        vec3 fdNf = cross(dFdx(vLocalPos), dFdy(vLocalPos));
-        float fdLenF = length(fdNf);
-        if (fdLenF > 1e-10 && dot(normalize(vNormalVS), fdNf / fdLenF) < 0.0) ny = -ny;
+        if (normalize(vNormalVS).z < 0.0) ny = -ny;
     }
     float backF=smoothstep(0.05,0.60,ny);
     float bellyF=smoothstep(-0.05,-0.60,ny);
@@ -2718,10 +2720,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 皮肤贴图: rough0.42湿亮鱼体/鳞normalFreq22/spec0.22; 自定义色: rough0.50/spec0.15
     // (与昆虫身体同标定); 鱼类双面法线校正已由pbr内faceforward同源处理。
     if(vAtlasColor != 0){
-     // #1699R9e: rough0.62/spec0.07 — 湿鱼皮哑光(高光跳变已由细分解决大半)
-     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 22.0, 0.7, 0.62, 0.0, 0.07);
+     // #1699R9e: freq22→0 — Perlin鳞纹扰动在UV[0,1]²产生22周期竖板条纹
+     // (sway=0对照实锤与行波无关); rough0.62/spec0.07哑光湿鱼皮
+     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.62, 0.0, 0.07);
     } else {
-     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 22.0, 0.7, 0.66, 0.0, 0.06);
+     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
     }
     // === #1699R6 水下变暗 (风主#8039: 水面范围的鱼渲染在水波下方, 要有变暗效果) ===
     // vWindDrv复用=水下暗度(VS按发射器水面标志+深度写入; 非水面鱼=0不变暗):
