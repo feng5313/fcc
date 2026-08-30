@@ -2765,12 +2765,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // #1699R9g: 披肩重构 — 真宽吻海豚: 背侧深灰披肩沿体侧以波浪线下行到
         // 体侧中部, 分界线隐约可见(旧单纯色块被背暗区吞没)
         float capeLine = 0.40 + 0.07*sin(ufrac*9.0+1.0);              // 波浪分界线
-        float capeDeep = smoothstep(capeLine+0.12, capeLine-0.03, vUV.y);
+        // #R9n58m: 严格评测70% — ①披肩色深炭化(0.42浅蓝→0.16炭灰, 标准图背=深
+        // 炭灰) ②分界带收紧(渲染分界模糊直线)
+        float capeDeep = smoothstep(capeLine+0.07, capeLine-0.02, vUV.y);
         float capeEdge = 1.0 - smoothstep(0.0, 0.045, abs(vUV.y - capeLine));
         float cape = capeT * smoothstep(0.85,0.55,vUV.y);
-        // #R9n58: 披肩压暗0.50→0.72+覆盖加深(渲染图实锤背色浅蓝灰, 标准图
-        // dolphin.jpg背区深炭灰) — 披肩从背脊下行至体侧中下
-        body = mix(body, body*vec3(0.42,0.50,0.64), capeDeep*0.72);
+        body = mix(body, body*vec3(0.16,0.19,0.24), capeDeep*0.85);
         body += vec3(0.08,0.10,0.13)*capeEdge*cape;                   // 分界微亮
     }
     // 尾鳍提亮 (utag0贴图偏暗, 与体侧协调)
@@ -2921,16 +2921,21 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #R9n55: 鲑(fsv2)大西洋鲑配色 — 标准图salmon.jpg实锤: 银白体+背银蓝灰+
     // 背上部密黑斑点(旧虹鳟橄榄绿+粉紫虹彩带被标准图推翻)
     if(fsv==2 && isBodyU){
-        vec3 dblue = vec3(0.45,0.52,0.58);
+        // #R9n58m: 严格评测67% — ①背色0.45淡蓝→0.30深青灰 ②斑点密网化(密度
+        // 0.075→0.17格子+通过率0.30→0.58+单斑放大, 标准图=数百斑覆盖全背)
+        // ③斑点覆盖区扩到侧线上方(0.25-0.55→0.30-0.68)
+        vec3 dblue = vec3(0.30,0.36,0.42);
         vec3 silver = vec3(0.82,0.85,0.86);
         vec3 base = mix(dblue, silver, smoothstep(0.20,0.70,vvB));
-        vec2 spS = vLocalPos.xy*0.075 + vec2(0.0, 0.5*sin(ufrac*40.0));  // #R9n55b: 斑点行交错散布(旧单行排列偏规则)
+        vec2 spS = vLocalPos.xy*0.17 + vec2(0.0, 0.5*sin(ufrac*40.0));
         vec2 idS = floor(spS); vec2 fqS = fract(spS)-0.5;
         float hS = fract(sin(dot(idS, vec2(41.3,89.7)))*43758.5453);
-        float dots = smoothstep(0.18,0.06,length(fqS))*step(0.30,hS)*(1.0-smoothstep(0.25,0.55,vvB));
+        float dots = smoothstep(0.30,0.10,length(fqS))*step(0.42,hS)*(1.0-smoothstep(0.30,0.68,vvB));
         base = mix(base, vec3(0.06,0.08,0.09), dots*0.9);
         body = mix(body, base, 0.85);
     }
+    // #R9n58m: 鲑(fsv2)鳍深色化 — 标准图实锤所有鳍深黑灰(渲染图青绿淡色)
+    if(utag>0.5&&utag<3.5&&fsv==2) body=mix(body, body*vec3(0.42,0.47,0.52), 0.65);
     // #R9n58: 锦鲤(fsv1)红白Kohaku重构 — 真Kohaku: 2-4个大有机红斑(圆润曲折边界,
     // 红白面积近似均分, 红斑从背延伸到侧腹), 旧headP+midP矩形平滑块=规则条带观感
     // (渲染图实锤: 红斑只贴背脊=上红下白横条带+斑块边界笔直)
@@ -3020,23 +3025,20 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      if(fsv==3){
        // #1699R9n39: 嘴线加长加深 — 真大白鲨嘴占头长50%腹面延伸(旧0.075-0.115
        // 太短太浅), 弧线 mouthArc 0.74→0.62 下移至头腹面
-       // #R9n58f: mouthArc 0.62→0.78 — 平视渲染实锤嘴缝在腹白区不可见(线位高于腹
-       // 缘弧), 真大白鲨侧视嘴缝位于吻腹缘(近腹白区下缘)清晰可见
-       float mouthU = smoothstep(0.004,0.026,ufrac)*(1.0-smoothstep(0.135,0.19,ufrac));
-       float mouthArc = 0.78 + 0.05*sin(ufrac*70.0);      // 嘴线微起伏
-       float mouth = mouthU * smoothstep(mouthArc-0.06, mouthArc+0.030, vUV.y);
-       // #1699R9f4: 嘴缝施加移到belly提亮之后语义无效 → 深度0.42→0.30/强度0.95
-       body = mix(body, body*0.30, mouth*0.95);
-     }
-     // #1699R9n41: 海豚(fsv5/9)微笑嘴线 — 瓶鼻海豚标志: 吻端到脸颊上扬弧线
-     // (u0.02-0.13 头前段, v≈0.72 头中下高度), 暗线0.55+上扬弧=海豚"微笑"
-     if((fsv==5||fsv==9) && isBodyU){
-       float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.10,0.14,ufrac));
-       float smArc = 0.70 - 0.10*sin((ufrac-0.02)*24.0);
-        // #R9n58: 嘴线增强(渲染图实锤微笑线不可见: 压暗0.42×0.85太弱) → 0.30×0.95+线宽加宽
+        // #R9n58f: mouthArc 0.62→0.78 — 平视渲染实锤嘴缝在腹白区不可见(线位高于腹
+        // 缘弧), 真大白鲨侧视嘴缝位于吻腹缘(近腹白区下缘)清晰可见
+        // #R9n58m: 严格评测81%嘴线仍不可见 → 0.72(0.78太贴腹缘轮廓边缘)+0.22深
+        float mouthU = smoothstep(0.004,0.026,ufrac)*(1.0-smoothstep(0.135,0.19,ufrac));
+        float mouthArc = 0.72 + 0.05*sin(ufrac*70.0);      // 嘴线微起伏
+        float mouth = mouthU * smoothstep(mouthArc-0.06, mouthArc+0.030, vUV.y);
+        body = mix(body, body*0.22, mouth);
+        float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.10,0.14,ufrac));
+        float smArc = 0.70 - 0.10*sin((ufrac-0.02)*24.0);
+        // #R9n58: 嘴线增强(渲染图实锤微笑线不可见) → 线宽加宽
         // #R9n58g: 0.30×0.95→0.26×1.0 — 平视渲染实锤微笑线仍偏淡(真宽吻海豚微笑线明显)
-        float smile = smU * (1.0-smoothstep(0.016,0.038,abs(vUV.y-smArc)));
-        body = mix(body, body*0.26, smile);
+        // #R9n58m: 严格评测70%嘴线不可见 → 0.16×1.0+线宽再宽
+        float smile = smU * (1.0-smoothstep(0.020,0.046,abs(vUV.y-smArc)));
+        body = mix(body, body*0.16, smile);
       // (头部身份两段式的着色表达, u≈0.075 头部折角位, 背侧v<0.4区域)
       float crU = (1.0-smoothstep(0.055,0.075,ufrac))*smoothstep(0.030,0.055,ufrac);
       float crV = 1.0-smoothstep(0.10,0.40,vUV.y);
