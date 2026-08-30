@@ -1789,7 +1789,9 @@ ParticleMesh generateFishMesh(int variant) {
                 h = mixf(h, 0.82f, 0.72f * p.headBlunt * hb * headEndFade);
             else
                 // #R9f7: 0.92→0.62 — 旧强混合把头部原始弧线压平成"平顶+棱线"
-                h = mixf(h, mixf(0.88f, 0.66f, hb), 0.62f * p.headBlunt * hb);
+                // #R9n58o: else分支补headEndFade — 渲染图实锤锦鲤吻端折角切面
+                // (else分支无fade=端点全量混合突变棱线), 补fade=圆弧自然收口
+                h = mixf(h, mixf(0.88f, 0.66f, hb), 0.62f * p.headBlunt * hb * headEndFade);
         }
         // #1699R9k16(风主亲见"鸟喙"): 喙收缩归零 — 0.20×0.08len仍呈"尖细下弯
         // 鸟喙"(rise曲线前端+喙收缩叠加成针状); 宽吻海豚吻短平, 额隆弧+吻沟
