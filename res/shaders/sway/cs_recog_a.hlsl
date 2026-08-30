@@ -408,7 +408,11 @@ void csConeMatch(uint3 id : SV_DispatchThreadID) {
 void csConePick(uint3 id : SV_DispatchThreadID) {
     if (id.x >= WORK || id.y >= WORK) return;
     float2 rw = respRd.Load(int3(id.xy, 0));
-    if (rw.x < PINETH || rw.y < 4.0f) return;
+    // r29g6: 密林小冠分段门限 — W<25 三角 (密林单冠) 核外也是树, cover
+    //   平台 ~0.3, 层理奖励后 ~0.46 差 0.52 一线 → 密林受光冠放行
+    //   (crop_treeR 密林主体空白); 开阔大冠维持 0.52 (草坡假三角防线)
+    float th = (rw.y < 25.0f) ? PINETH - 0.07f : PINETH;
+    if (rw.x < th || rw.y < 4.0f) return;
     // 3×3 局部极大 + 字典序 tie-break (密林响应平台大片同值, 严格>
     //   判据让平台全保留 → 512 候选爆表; 邻居≥自己 或 (==且字典序小)
     //   即退 → 每平台唯一胜者)

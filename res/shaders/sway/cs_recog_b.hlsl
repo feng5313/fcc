@@ -421,7 +421,10 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
         }
     }
     // 树干曲线仅森林槽 (#8086: 草的物理数据 = 草叶链曲线 kind3, 无树干)
-    if (SLOT < 0.5f && np >= 2u) writeCurve(pts, np, 0u, sp);
+    // r29g6: 带高<10行的碎域不发干 — 落地型 3 行短竖干落在草坡碎域上
+    //   = 草坡假干线 (crop_treeL 1:1: 草丛中孤立黄短线), 真树带高≥10
+    if (SLOT < 0.5f && np >= 2u && bandRows >= 10u)
+        writeCurve(pts, np, 0u, sp);
     // ── 实体输出 (与 dx11_sway A/B 表同布局: GPU 摆动直接消费) ──
     uEnt[base * 4u + 0u] = float4(cx, cy, rootX, rootY);
     uEnt[base * 4u + 1u] = float4(vTop, crownRow * inv, wU * 0.5f, (float)area);
@@ -553,7 +556,10 @@ void csContour(uint3 id : SV_DispatchThreadID) {
 //   单株团块) → 轮廓永不越线框/水面/树间缝隙; 顶点按角度序输出+闭合
 //   (kind1 树冠闭合曲线; Chaikin/贝塞尔平滑由 CPU 校验段完成)。
 // ============================================================================
-#define CRAYS 24
+// r29g6: 24→60 射线 — 1:1 审查冠轮廓棱角感 (射线收点稀疏, 凹形冠两个
+//   射线间直线跨越凹口=星形凸包化) ; 60 射线顶点密度 2.5x, 凹口跨越
+//   距离减半, Chaikin 后闭合贝塞尔贴合凹凸
+#define CRAYS 60
 Texture2D<uint> labelCrownRd : register(t15);
 RWStructuredBuffer<uint4> uCandCR : register(u6);   // 复用管线A候选/种子表
 
