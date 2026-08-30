@@ -2951,7 +2951,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         float midP  = smoothstep(0.38+uW2, 0.41+uW2, ufrac)*(1.0-smoothstep(0.54+uW2, 0.59+uW2, ufrac));
         float tailP = smoothstep(0.71+uW3, 0.75+uW3, ufrac)*(1.0-smoothstep(0.81+uW3, 0.86+uW3, ufrac));
         // v方向: 红斑下延到侧腹(白只留腹带), 下缘随u波动=斑块沿体侧圆润轮廓
-        float vEdge = 0.60 + 0.10*sin(ufrac*13.0+1.7) + 0.05*sin(ufrac*31.0);
+        // #R9n58h: 波动幅度0.10/0.05→0.22/0.12 — 侧视渲染实锤红斑呈竖直矩形条带
+        // (平缓波浪=竖直边界), 大幅波动=有机圆润斑块轮廓
+        // #R9n58i: 频率13→20(渲染图实锤低频大V凹口=齿轮感, 圆润斑缘需每斑2周期)
+        float vEdge = 0.58 + 0.16*sin(ufrac*20.0+1.7) + 0.09*sin(ufrac*37.0);
         float redV  = 1.0 - smoothstep(vEdge-0.05, vEdge+0.04, vUV.y);
         float redM  = clamp(max(max(headP, midP*0.95), tailP*0.80)*redV, 0.0, 1.0);
         // 斑块内部浓度晕染(真红斑深浅不均, 破除平涂塑料感)
