@@ -71,6 +71,9 @@ RWStructuredBuffer<uint>   uRunPrev: register(u7);  // MAXRUN
 //   寄存器 — 各核独立引用, fxc 按入口解析)
 RWStructuredBuffer<uint4> uPine    : register(u4);   // 尾段=松树表
 RWStructuredBuffer<uint>  uPineSlot: register(u5);   // 松树→槽位
+// v16: 根游程ID随曲线导出 (csChainEmit 经 kindSpecies 高位打包, CPU 解析
+//   后按同根分组做方向聚类 — 见 appendHdr 注释), 无需 GPU 选举表。
+
 
 // ── 工具 (特征打包同管线A: lum|grn+128<<8|yel+128<<16|slotbits+ampQ<<2) ──
 float featLum(uint p)   { return (float)(p & 255u); }
@@ -107,7 +110,10 @@ int reservePts(uint n) {
     }
     return (int)old;
 }
-bool appendHdr(int start, uint n, uint kindSpecies, uint slot) {
+// v16: rootRun = 链头游程索引 (同根游程=同一叶基; 打包进 kindSpecies 高
+//   位 — kind*16+species ≤111 占8位, rootRun ≤131071 占17位, 共25<32)。
+//   CPU 据此同根分组做方向聚类 (平行脊=同叶合并, 发散方向=独立叶保留)。
+bool appendHdr(int start, uint n, uint kindSpecies, uint slot, uint rootRun) {
     uint old;
     InterlockedAdd(uMisc[5], 1, old);
     if (old >= MAXCURVE) {
@@ -115,10 +121,12 @@ bool appendHdr(int start, uint n, uint kindSpecies, uint slot) {
         InterlockedAdd(uMisc[23], 1u);          // 诊断: 头容量拒
         return false;
     }
-    uCHdr[old] = int4(start, (int)n, (int)kindSpecies, (int)slot);
+    uCHdr[old] = int4(start, (int)n,
+                      (int)(kindSpecies + (rootRun << 8)), (int)slot);
     return true;
 }
-void writeCurve(in float4 pts[32], uint n, uint kind, uint species) {
+void writeCurve(in float4 pts[32], uint n, uint kind, uint species,
+                uint rootRun) {
     if (n < 2u) {
         InterlockedAdd(uMisc[24], 1u);          // 诊断: 点数<2
         return;
@@ -126,7 +134,7 @@ void writeCurve(in float4 pts[32], uint n, uint kind, uint species) {
     int s = reservePts(n);
     if (s < 0) return;
     [loop] for (uint k = 0; k < n; k++) uCPt[s + k] = pts[k];
-    appendHdr(s, n, kind * 16u + species, slotId());
+    appendHdr(s, n, kind * 16u + species, slotId(), rootRun);
 }
 // 行宽 (无效行=0)
 uint rowWidth(uint base, uint row) {
@@ -433,7 +441,7 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
     // r29g6: 带高<10行的碎域不发干 — 落地型 3 行短竖干落在草坡碎域上
     //   = 草坡假干线 (crop_treeL 1:1: 草丛中孤立黄短线), 真树带高≥10
     if (SLOT < 0.5f && np >= 2u && bandRows >= 10u)
-        writeCurve(pts, np, 0u, sp);
+        writeCurve(pts, np, 0u, sp, 0u);
     // ── 实体输出 (与 dx11_sway A/B 表同布局: GPU 摆动直接消费) ──
     uEnt[base * 4u + 0u] = float4(cx, cy, rootX, rootY);
     uEnt[base * 4u + 1u] = float4(vTop, crownRow * inv, wU * 0.5f, (float)area);
@@ -551,7 +559,7 @@ void csContour(uint3 id : SV_DispatchThreadID) {
         n++;
         // 不归还容量: 并发归还使 ptCnt 计数器回退, 后续 reserve 复用高位区间,
         // 已发头的 start+n 会超过回退后的 ptCnt 被 CPU 丢弃 (点容量充裕)
-        appendHdr(s, n, 1u * 16u + (uint)(c.z + 0.5f), slotId());
+        appendHdr(s, n, 1u * 16u + (uint)(c.z + 0.5f), slotId(), 0u);
         InterlockedAdd(uMisc[14], 1u);                      // 诊断: 发出轮廓
     }
 }
@@ -629,7 +637,7 @@ void csCrownRay(uint3 id : SV_DispatchThreadID) {
     int s = reservePts((uint)rn);
     if (s < 0) return;
     [loop] for (uint k2 = 0u; k2 < rn; k2++) uCPt[s + k2] = red[k2];
-    if (appendHdr(s, rn, 1u * 16u + (uint)(keep.z + 0.5f), slotId()))
+    if (appendHdr(s, rn, 1u * 16u + (uint)(keep.z + 0.5f), slotId(), 0u))
         InterlockedAdd(uMisc[14], 1u);                      // 诊断: 发出
 }
 // ============================================================================
@@ -911,7 +919,7 @@ void csChainEmit(uint3 id : SV_DispatchThreadID) {
             if (d < bd) { bd = d; species = (uint)cc.z; }
         }
     }
-    writeCurve(pts, np, 3u, species);
+    writeCurve(pts, np, 3u, species, cur);   // cur=链头游程 = 叶基身份
 }
 
 // ============================================================================
@@ -1012,7 +1020,7 @@ void csPineEmit(uint3 id : SV_DispatchThreadID) {
         uCPt[s + 4] = float4(cxU - hw, rootY - 1.5f * inv, 0, 0);
         uCPt[s + 5] = float4(cxU - hw * 0.58f, (cy + H * 0.55f) * inv, 0, 0);
         uCPt[s + 6] = uCPt[s + 0];
-        if (appendHdr(s, 7u, 5u * 16u + 0u, slotId()))
+        if (appendHdr(s, 7u, 5u * 16u + 0u, slotId(), 0u))
             InterlockedAdd(uMisc[30], 1u);
     }
     // ── 干曲线 (kind0): 冠内下部短竖线 — 松树干多被冠遮不可见, 用冠内
@@ -1061,7 +1069,7 @@ void csPineEmit(uint3 id : SV_DispatchThreadID) {
     }
     for (uint k = 0u; k < nt && np < 32u; k++) pts[np++] = tmp[k];
     if (np >= 2u) {
-        writeCurve(pts, np, 6u, 0u);   // kind6: GPU 松树干 → 解析映射
+        writeCurve(pts, np, 6u, 0u, 0u);   // kind6: GPU 松树干 → 解析映射
         InterlockedAdd(uMisc[31], 1u); // CK_Trunk+fromCpu (跳 bezNear 校验)
     }
 }

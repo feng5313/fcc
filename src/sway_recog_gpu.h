@@ -81,6 +81,8 @@ struct Curve {
     std::string failReason;
     bool fromCpu = false;        // r27b: CPU 构造 (松树三角冠/干) — 跳过硬
                                  //   校验 (三角形边为几何先验, 不逐点贴mask)
+    int rootRun = -1;            // v16: 草叶链头游程ID (同根=同一叶基; 仅
+                                 //   CK_Blade 有效) — 同根分组方向聚类用
 };
 
 struct Result {

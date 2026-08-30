@@ -5876,7 +5876,11 @@ int main(int argc, char **argv) {
                    (int)contentReady, s_partFinishStage,
                    (int)editor::isEditorActive(), (int)ornRun);
       }
-      if (contentReady && s_partFinishStage >= 4 && !editor::isEditorActive() &&
+      // #1694 v16: 摆动与粒子stage解耦 (同#8101挂饰先例 — 摆动是纯DX11
+      //   后处理, 不依赖GL粒子系统; 无粒子配置的图 kickParticleInitAsync
+      //   无人调用 → s_partFinishStage 恒0 → 识别/摆动被永久拦截, 实测
+      //   forest_test2 零曲线零识别print)
+      if (contentReady && !editor::isEditorActive() &&
           dx11sway::shouldRun()) {
         dx11sway::Params sp;
         {

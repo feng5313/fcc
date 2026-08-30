@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <map>
 #include <mutex>
 
 #ifdef _WIN32
@@ -125,7 +126,8 @@ enum CsA {
 //   r27d +csCrownRay 寰勫悜璐村儚绱犲啝杞粨 鈥?鏇夸唬琛宻pan闃舵鍖呯粶)
 enum CsB {
     B_Classify = 0, B_Contour, B_RunCount, B_RowPrefix, B_RunEmit, B_Stitch,
-    B_ChainEmit, B_Tips, B_PinePurge, B_PineEmit, B_CrownRay, B_Count
+    B_ChainEmit, B_Tips, B_PinePurge, B_PineEmit, B_CrownRay,
+    B_Count
 };
 
 // ============================================================================
@@ -456,6 +458,7 @@ static bool ensureDevice(ID3D11Device* dev) {
         dev->CreateTexture2D(&sd, nullptr, &s_gpu.stLabel);
     }
     // buffers: misc/cand/cell/statsE/spans/ent/chdr/cpt/rowcnt/rowoff/run
+    // v16: misc 32→40 — [32]=同根副本剔 计数 (B期 [16..19][24][26..31] 均占用)
     if (!tryStep(mkStructured(dev, 32, 4, &s_gpu.bMisc, &s_gpu.uMisc, nullptr,
                               &s_gpu.stMisc),
                  __LINE__))
@@ -1082,7 +1085,9 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
             readStaging(ctx, s_gpu.stMisc, mt, sizeof(mt));
             const uint32_t tipN = mt[26];
             if (slot == 0) out.tipF = (int)tipN; else out.tipG = (int)tipN;
-            // 鍙跺皷鍥炴函鏇茬嚎 (姣忓彾灏栦竴绾跨▼; t13=鍙跺皷琛? r5.z=tipN B鏈熷鐢?
+            // v16: 全量发出草叶链 (每尖一条), 根游程ID随曲线头导出 —
+            //   CPU 侧按同根分组做方向聚类 (叶基身份→平行脊合并/发散保留)
+            // 叶尖回溯曲线 (每叶尖一线程; t13=叶尖表)
             setCB(ctx, [&] { CBRecog c = cb; c.r5[2] = (float)tipN; return c; }());
             runCS(ctx, s_gpu.csB[B_ChainEmit], tipN / 64 + 1, 1, 1,
                   { {3, s_gpu.srvFeat}, {9, s_gpu.srvRun},
@@ -1103,8 +1108,8 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
     ctx->CopyResource(s_gpu.stMisc, s_gpu.bMisc);
     readStaging(ctx, s_gpu.stMisc, misc, sizeof(misc));
     const uint32_t ptCnt = misc[4] < kMaxCurvePts ? misc[4] : kMaxCurvePts;
-    printf("[璇嗗埆#1694] maxEntArea=%u contourReach=%u contourEmit=%u "
-           "鍓?area=%u 琛岀█=%u 寮ユ暎=%u)\n",
+    printf("[sway#1694] contour: maxEntArea=%u reach=%u emit=%u cutArea=%u "
+           "rowSparse=%u diffuse=%u\n",
            misc[10], misc[13], misc[14], misc[11], misc[12], misc[15]);
     printf("[识别#1694] v14a 顶尖诊断: aResp=%u apex=%u\n",
            misc[22], misc[23]);
@@ -1112,7 +1117,8 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
            "pineCand=%u hdrCnt=%u ptCnt=%u 棣栨琚?%u np0=%u purge鍓?%u\n",
            misc[9], misc[29], misc[30], misc[31], misc[8], misc[5], ptCnt,
            misc[20], misc[21], misc[28]);
-    printf("[璇嗗埆#1694] r25 鑴婃鍥炴函: 鍙跺皷F/G=%d/%d 鍒拌揪=%u 鐭嫆=%u 鐐规嫆=%u\n",
+    printf("[sway#1694] v16 chain-walk: tips F/G=%d/%d reach=%u short=%u "
+           "pts=%u\n",
            out.tipF, out.tipG, misc[16], misc[17], misc[19]);
     const uint32_t hdrCnt = misc[5] < kMaxCurves ? misc[5] : kMaxCurves;
     std::vector<uint8_t> entRaw((size_t)2048 * 4 * 16);
@@ -1184,8 +1190,11 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         if (n < 2) { skipN++; continue; }
         if (start + n > (int)ptCnt) { skipRange++; continue; }
         Curve C;
-        C.kind = ks / 16;
-        C.species = ks % 16;
+        // v16: ks = kind*16+species + rootRun<<8 (kindSpecies≤111 占8位,
+        //   rootRun≤131071 占高17位) — 同根分组方向聚类的叶基身份
+        C.kind = (ks & 255) / 16;
+        C.species = (ks & 255) % 16;
+        C.rootRun = (int)((unsigned)ks >> 8);
         if (C.kind == 5) {          // r27b: GPU 鏉炬爲涓夎鍐?鈥?鍑犱綍鍏堥獙褰㈢姸
             C.kind = CK_Crown;      //   (杈圭嚎鍏佽绌挎爲闂存殫缂?, 璺?mask 鏍￠獙
             C.fromCpu = true;
@@ -2245,21 +2254,30 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
            dBladeBez, bezNearMin,
            bezNearN ? bezNearSum / bezNearN : 1.0f);
 
-    // 鈹€鈹€ r29g 鍚屽彾閾惧悎骞?(#8171 椋庝富"涓€涓崏灏栧垎鍙夊嚭N涓崏鏍?澶氭ā鎬佸疄璇? 鈹€鈹€
-    //   瀹藉彾鐗囩殑 2-3 鏉＄旱鍚戜寒绾瑰悇鑷垚閾?鈫?涓€鍙跺绾垮苟琛? 鏍圭浜ょ粐鎴愮綉銆?
-    //   鍚屽彾鍒ゆ嵁 = t 鍙傛暟鍖?8 鐐瑰钩鍧囦腑蹇冭窛 < 0.010UV 涓旇蛋鍚戠偣绉?> 0.7
-    //   涓?v 鑼冨洿閲嶅彔 > 0.5 鈫?绨囧唴淇濈暀鏈€闀块摼, halfW 閫愮偣鍙栫皣鍐呮渶澶?
-    //   (瀹藉害浠ｈ〃鐪熷疄鍙跺), 鍏朵綑鍓旈櫎銆?
+    // ── v16 同根方向聚类 (#1694: 一叶一线; 替代 r29g 全局最近邻合并) ──
+    //   同一根游程 (链头游程ID随曲线头导出, 见 appendHdr) 的草叶链 = 同一
+    //   叶基发出的链。叶基上的链有两类: ①同叶平行亮脊 (宽叶分裂成2-3条窄
+    //   链, 风主"一草尖分叉出N草样"实体) → 应并; ②扇丛多叶共根 → 应各留。
+    //   判据 (形态学先验, 非逐图调): 同组内候选对须同时满足 整链走向
+    //   dot≥0.7 (r29g 判据)、8点平均中心距 ≤0.006UV (6工作px, 叶内脊距
+    //   < 叶间暗缝)、v范围重叠 >0.5 → ①并: 最长链为主脊, halfW 逐点取
+    //   并内最大 (宽度=真实叶宽); 不满足 → ②独立叶保留。
     {
-        std::vector<int> bi;
+        std::map<int, std::vector<int>> groups;
+        int nBlade = 0;
         for (int ci = 0; ci < (int)out.curves.size(); ci++) {
             const Curve& C = out.curves[ci];
-            if (C.kind == CK_Blade && !C.isForest && C.ok && C.u.size() >= 4)
-                bi.push_back(ci);
+            if (C.kind != CK_Blade || C.isForest || !C.ok || C.u.size() < 4)
+                continue;
+            nBlade++;
+            groups[C.rootRun >= 0 ? C.rootRun : -1 - ci].push_back(ci);
         }
-        const int N = (int)bi.size();
-        if (N > 1) {
-            const int S = 8;
+        const int S = 8;
+        int clusters = 0, merged = 0;
+        for (auto& kv : groups) {
+            std::vector<int>& bi = kv.second;
+            const int N = (int)bi.size();
+            if (N < 2) { clusters++; continue; }
             std::vector<float> px((size_t)N * S), py((size_t)N * S), len(N);
             for (int a = 0; a < N; a++) {
                 const Curve& C = out.curves[bi[a]];
@@ -2280,11 +2298,11 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                 return len[x] > len[y];
             });
             std::vector<char> used(N, 0);
-            int merged = 0;
             for (int oi = 0; oi < N; oi++) {
                 int a = order[oi];
                 if (used[a]) continue;
                 used[a] = 1;
+                clusters++;
                 float dx = px[(size_t)a * S + S - 1] - px[(size_t)a * S];
                 float dy = py[(size_t)a * S + S - 1] - py[(size_t)a * S];
                 float la = hypotf(dx, dy);
@@ -2293,9 +2311,9 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                                        py[(size_t)a * S + S - 1]);
                 float v1a = (std::max)(py[(size_t)a * S],
                                        py[(size_t)a * S + S - 1]);
-                for (int oj = 0; oj < N; oj++) {
+                for (int oj = oi + 1; oj < N; oj++) {
                     int b = order[oj];
-                    if (used[b] || b == a) continue;
+                    if (used[b]) continue;
                     float dsum = 0;
                     for (int s = 0; s < S; s++) {
                         float ddx =
@@ -2305,15 +2323,15 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                         dsum += ddx * ddx + ddy * ddy;
                     }
                     dsum = sqrtf(dsum / S);
-                    if (dsum > 0.006f) continue;      // 6 宸ヤ綔px 涓績璺?
-                    //   (r29g: 0.010 鎶婂瘑闆嗕笡閭诲彾涔熷悆浜?鈥?鍙堕棿璺?2-5px)
-                    float ex = px[(size_t)b * S + S - 1] - px[(size_t)b * S];
+                    if (dsum > 0.006f) continue;      // 6工作px 中心距
+                    float ex = px[(size_t)b * S + S - 1] -
+                               px[(size_t)b * S];
                     float ey = py[(size_t)b * S + S - 1] -
-                               py[(size_t)b * S + 1];
+                               py[(size_t)b * S];
                     float lb = hypotf(ex, ey);
                     if (lb < 1e-6f) continue;
                     if ((dx * ex + dy * ey) / (la * lb) < 0.7f)
-                        continue;                     // 璧板悜涓嶅钩琛?
+                        continue;                     // 走向不平行 → 独立叶
                     float v0b = (std::min)(py[(size_t)b * S],
                                            py[(size_t)b * S + S - 1]);
                     float v1b = (std::max)(py[(size_t)b * S],
@@ -2323,8 +2341,8 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                         ((std::min)(v1a, v1b) - (std::max)(v0a, v0b)) /
                                 spanB <
                             0.5f)
-                        continue;                     // v 鑼冨洿閲嶅彔涓嶈冻
-                    // 鍚屽彾: 涓婚摼 halfW 閫愮偣鍙栧, 鍓摼鍓旈櫎
+                        continue;                     // v范围重叠不足
+                    // 同叶平行脊: 主脊 halfW 逐点取并内最大, 副链剔除
                     used[b] = 1;
                     Curve& CA = out.curves[bi[a]];
                     const Curve& CB = out.curves[bi[b]];
@@ -2336,21 +2354,22 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                         }
                     }
                     out.curves[bi[b]].ok = false;
-                    out.curves[bi[b]].failReason = "same-blade merged";
+                    out.curves[bi[b]].failReason = "same-root merged";
                     merged++;
                 }
             }
-            if (merged) {
-                std::vector<Curve> nc;
-                nc.reserve(out.curves.size() - merged);
-                for (auto& C : out.curves)
-                    if (C.ok || C.kind != CK_Blade || C.isForest)
-                        nc.push_back(std::move(C));
-                out.curves.swap(nc);
-                printf("[璇嗗埆#1694] r29g 鍚屽彾閾惧悎骞? %d鈫?d (鍓?d)\n", N,
-                       N - merged, merged);
-            }
         }
+        if (merged) {
+            std::vector<Curve> nc;
+            nc.reserve(out.curves.size() - merged);
+            for (auto& C : out.curves)
+                if (C.ok || C.kind != CK_Blade || C.isForest)
+                    nc.push_back(std::move(C));
+            out.curves.swap(nc);
+        }
+        printf("[sway#1694] v16 root-group merge: blades=%d groups=%d "
+               "clusters=%d cut=%d -> %d\n",
+               nBlade, (int)groups.size(), clusters, merged, nBlade - merged);
     }
 
     // 鈹€鈹€ ps_sway 绾挎潯琛? 鏍戝共鏇茬嚎 鈫?SwayLine (鑼庡井寮敮鐐? 鈹€鈹€
