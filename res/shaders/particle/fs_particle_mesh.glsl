@@ -2795,6 +2795,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(utag<0.5 && fsv==4){
      body = mix(body, vec3(0.15,0.11,0.08), 0.85);
     }
+    // #R9n52: 杂鱼/群鱼尾鳍根白块压暗 — 根弦带贴图浅色与体衔接露白(渲染图实锤)
+    if(utag<0.5 && (fsv==0||fsv==7||fsv==8)){
+     float finRoot = 1.0-smoothstep(0.0,0.15,vUV.y);
+     body = mix(body, body*vec3(0.55,0.60,0.62), finRoot*0.6);
+    }
     // 胸鳍/腹鳍提亮 (utag2/3贴图过暗→俯视黑刺观感)
     // #1699R9n35: 鲨(fsv3)胸鳍反而深色化 — 真大白鲨胸鳍背面深灰(白纸片感根治)
     // #1699R9n43: 鲨背鳍(utag1)深炭化 — 背鳍根弦亮面片穿出体表=白块穿模(v131实锤)
@@ -2841,6 +2846,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     }
     // #1699R9n41: 海豚(fsv5/9)三段色 — 真宽吻海豚: 背深灰蓝/侧浅灰/腹白灰
     // (瓶鼻海豚 体色分界柔和但清晰)
+    // #R9n52: 杂鱼(fsv0)/群鱼(fsv7/8)银白光泽 — 白条鱼/沙丁鱼: 银白体+背部青灰+
+    // 体侧银带(旧蓝灰塑料感无光泽)
+    if((fsv==0||fsv==7||fsv==8) && isBodyU){
+        vec3 backg = vec3(0.30,0.38,0.40);
+        vec3 silv  = vec3(0.76,0.80,0.82);
+        vec3 base = mix(backg, silv, smoothstep(0.10,0.60,vvB));
+        float ll = 1.0-smoothstep(0.05,0.14,abs(vvB-0.46));     // 体侧银带
+        base = mix(base, vec3(0.93,0.96,0.98), ll*0.7);
+        body = mix(body, base, 0.85);
+    }
     // #R9n50: 宽吻海豚体色去蓝调 — 真宽吻海豚背=深灰(非蓝灰), 旧偏蓝
     // #R9n51: 背/side再深(渲染图实锤0.16被pbr光照提亮成银蓝, 真宽吻海豚背深灰)
     if((fsv==5||fsv==9) && isBodyU){
