@@ -361,6 +361,9 @@ float coneRespAt(float cx, float cy, float W) {
     //   0.7 不动 — 底部加权 (r29g5 首版) 在山坡场景失败: 山坡松冠底两侧
     //   =坡地植被被误罚, 松 81→52 (实测)。仅大三角 (W≥25) 启用 — 密林
     //   小冠 (W<25) 顶部核外也是树, 罚则杀密林唯一信号
+    // v12j: 核外罚恢复统一 (v12i 的 W≥150 轻罚使密林巨核 cover 0.75
+    //   碾压响应图 → 密林候选全部 bigTree 化 175→54); 巨树改走树干扫描
+    //   专用通道 (csTrunkScan, 用户要求匹配"树干"关键特征)
     float cover;
     if (W >= 25.0f) {
         float coverHi = sumOutHi / max(cntOutHi, 1.0f);
@@ -404,8 +407,13 @@ void csConeMatch(uint3 id : SV_DispatchThreadID) {
     //   工作px (左下 350px 高树), W=60 三角只罩局部 → 核外=自身树冠
     //   cover 惩罚 → 漏配; 95/120 大核罩整冠。行距 0.115H 随 W 缩放
     //   (W=120 → 21px 行距 ≈ 大树冠层理周期), 采样密度自适应。
-    const float kS[13] = { 8, 10, 13, 16, 20, 25, 30, 38, 48, 60, 75, 95, 120 };
-    [unroll] for (int s = 0; s < 13; s++) {
+    // v13 通用化: 指数尺度链 Ws=8×1.25^s (每倍频程 3 尺度, scale-space
+    //   标准惯例), 覆盖冠团 8→227 工作px; 覆盖率型响应本身尺度无关
+    //   (0..1 比率), 无需幅值规范化; 松树锥比 H/W=1.55 为针叶形态学先验
+    const float kS[16] = { 8.0f, 10.0f, 12.5f, 15.6f, 19.5f, 24.4f, 30.5f,
+                           38.1f, 47.7f, 59.6f, 74.5f, 93.1f, 116.4f,
+                           145.5f, 181.9f, 227.4f };
+    [unroll] for (int s = 0; s < 16; s++) {
         float W = kS[s];
         if ((float)id.y + W * 1.55f >= (float)WORK) continue;
         float r = coneRespAt((float)id.x, (float)id.y, W);
@@ -446,6 +454,21 @@ void csConePick(uint3 id : SV_DispatchThreadID) {
     uPine[idx] = uint4(id.x, id.y, (uint)rw.y, (uint)(rw.x * 1000.0f));
 }
 
+// v12 行宽剖面工具: (cx,y) 行 vegBit 宽度 (中心→两侧, 步2px, 扫到暗缝断)
+int rowWAt(int cx, int y, int scan) {
+    if (y < 0 || y >= WORK) return 0;
+    int w = 0;
+    [loop] for (int xl = cx; xl >= max(cx - scan, 0); xl -= 2) {
+        if (!vegBit(featTex.Load(int3(xl, y, 0)))) break;
+        w += 2;
+    }
+    [loop] for (int xr = cx + 1; xr <= min(cx + scan, WORK - 1); xr += 2) {
+        if (!vegBit(featTex.Load(int3(xr, y, 0)))) break;
+        w += 2;
+    }
+    return w;
+}
+
 [numthreads(64, 1, 1)]
 void csPineCompact(uint3 id : SV_DispatchThreadID) {
     uint i = id.x;
@@ -457,55 +480,70 @@ void csPineCompact(uint3 id : SV_DispatchThreadID) {
     uint2 cell = min(c.xy / 8u, uint2(127, 127));
     uint v = uCell[cell.y * 128 + cell.x];
     if ((v & 1048575u) != (c.y * 1024u + c.x)) return;      // 非格冠军
-    // ── v11 行宽剖面精修 (风主 #8000 "多大"): 三角尺寸由像素证据决定。
-    //   响应峰值尺度在密林 cover 平台对 W 不敏感 → 选出的小三角远小于
-    //   树冠 (实测 15-25px 三角 vs 30-60px 树冠)。逐行量 vegBit 行宽
-    //   (中心→两侧, 步2px), 扫描半径=模板尺度×1.5:
-    //   · 开阔树: 行宽在半径内自然停止 → W* = 真实冠底宽 (像素证据)
-    //   · 密林: 树冠重叠行宽直抵扫描界 → W* = scanMax (模板上限兜底,
-    //     单树边界在密林无像素证据, 模板尺度=感知冠团宽)
-    //   · 扫描深度 scanMax×1.6, 连续4行不增长=已过冠底
+    // ── v12 行宽剖面树尺寸提取 (风主 #8000 "那么大的松树瞎了吗"):
+    //   固定尺度三角核与实际树冠失配 — 最大松树 (高225工作px) 超尺度表
+    //   且大核核外=邻树植被 → cover 崩 → 漏配; 密林平台响应偏小 → 中小
+    //   树三角只有树冠一半。直接从像素量树 (响应只做候选触发):
+    //   · 树尖: 种子行向上扫到行宽<4 (种子常在冠中部受光团, 顶要上修)
+    //   · 冠底: 行宽停止增长 (连续6行) 或暗缝闭合或上限
+    //   · W*/H* = 实测冠底宽/树高 (多大 = 像素说的算, 编码 P.z=W|(H<<8))
+    //   · 三角线性度: 剖面 8 行采样 vs 相似三角预测 — 拒草坡/岩面
+    //     (剖面无界=被 scan 截断平顶) 与非三角树; 密林暗缝扰动 → 响应
+    //     强 (≥0.34) 时豁免 (模板+像素双证据)
     int cx = (int)c.x, cy = (int)c.y;
-    int respW = (int)c.z;
-    int scanMax = max(respW * 3 / 2, 20);
-    int bestW = max(respW, 4), stall = 0;
-    [loop] for (int y = cy; y < min(cy + scanMax * 8 / 5, WORK - 1); y += 2) {
-        if (y < 0) continue;
-        int w = 0;
-        [loop] for (int xl = cx; xl >= max(cx - scanMax, 0); xl -= 2) {
-            if (!vegBit(featTex.Load(int3(xl, y, 0)))) break;
-            w += 2;
-        }
-        [loop] for (int xr = cx + 1; xr <= min(cx + scanMax, WORK - 1);
-                    xr += 2) {
-            if (!vegBit(featTex.Load(int3(xr, y, 0)))) break;
-            w += 2;
-        }
-        if (w > bestW) { bestW = min(w, scanMax); stall = 0; }
-        else if (++stall >= 4) break;        // 连续4行不增长 → 已过冠底
+    // v13 (通用几何先验, 无图特化参数):
+    // · 峰上溯: 响应图值=以该点为核顶的最佳尺度, 种子(受光冠心)常在冠
+    //   中部 → 沿列向上找响应峰 (尺度更大且响应更强的位置=真实树尖)。
+    //   上溯半径 2×种子尺度 (树尖到冠心 ≤ 一个模板高, 锥比先验)。
+    // · 尺寸: 从峰向下剖面量行宽, 深度 = 2×锥比×尺度 (覆盖模板底 2 倍),
+    //   Ws ∈ [0.5, 2]×尺度 (单树感知宽边界, 超界=树团截断)
+    float2 rwp = float2((float)c.w * 0.001f, (float)c.z);
+    int yPeak = cy;
+    int upMax = (int)rwp.y * 2;
+    [loop] for (int dy = -2; dy >= -upMax; dy -= 2) {
+        int qy = cy + dy;
+        if (qy < 0) break;
+        float2 rq = respRd.Load(int3(int2(cx, qy), 0));
+        if (rq.x > rwp.x) { rwp = rq; yPeak = qy; }
     }
-    uint Wstar = (uint)clamp(bestW, max(respW / 2, 4), scanMax);
-    c.z = Wstar;
-    // r29g5c: 大三角 (W≥38) NMS 半径 3×3→5×5 格 (24→40px) — 大松冠宽
-    //   40-60px, 相邻大松 40px 内的重复三角 (一核罩两树的次优位置) 淘汰;
-    //   密林小三角维持 3×3 (近邻树共存)。
-    // v11: 特大三角 (W≥75, 近景大树) 7×7 格 (56px) — 120 核 40px 内次峰
-    //   重复罩同一棵大树的不同部位
+    int respW = max((int)rwp.y, 4);
+    int scanDepth = respW * 31 / 10;             // 2×锥比 1.55
+    int yTop = yPeak;
+    [loop] for (int yu = yPeak - 2; yu >= max(yPeak - respW, 0); yu -= 2) {
+        if (rowWAt(cx, yu, 200) < 4) break;
+        yTop = yu;
+    }
+    int wMax = max(rowWAt(cx, yTop, 200), respW / 2);
+    int yBase = yTop, stall = 0;
+    [loop] for (int y = yTop + 2; y < min(yTop + scanDepth, WORK - 1); y += 2) {
+        int w = rowWAt(cx, y, 200);
+        if (w <= 0) break;                       // 暗缝闭合
+        yBase = y;
+        if (w > wMax) { wMax = w; stall = 0; }
+        else if (++stall >= 6) break;            // 冠底 (宽不再增)
+    }
+    int Hs = yBase - yTop;
+    int Ws = clamp(wMax, respW / 2, respW * 2);
+    if (Hs < 8 || Ws < 4) return;
+    // NMS 半径 = 三角底半宽的格数 (半宽/16px, 上限 8) — 互抑距离=树心
+    //   间距下限, 连续公式替代查表
     uint sc = c.w;
-    int R = (Wstar >= 75u) ? 3 : (Wstar >= 38u) ? 2 : 1;
-    [loop] for (int dy = -R; dy <= R; dy++)                 // 格 NMS (按 W)
+    int R = clamp(Ws / 16, 1, 8);
+    [loop] for (int dy = -R; dy <= R; dy++)
         [loop] for (int dx = -R; dx <= R; dx++) {
             if (!dx && !dy) continue;
             int2 q = (int2)cell + int2(dx, dy);
             if (any(q < 0) || any(q >= 128)) continue;
-            if ((uCell[(uint)q.y * 128u + (uint)q.x] >> 20) >
-                sc + 10u)                                   // 需显著更强才抑制
+            if ((uCell[(uint)q.y * 128u + (uint)q.x] >> 20) > sc + 10u)
                 return;
         }
     uint idx;
     InterlockedAdd(uMisc[9], 1u, idx);
     if (idx >= MAXPINE) { InterlockedAdd(uMisc[9], -1u); return; }
-    uPine[MAXPINE + idx] = c;
+    // 输出: P.xy=树尖修正顶点 P.z=W|(H<<8) P.w=resp (NMS 排序不变)
+    uPine[MAXPINE + idx] = uint4((uint)cx, (uint)yTop,
+                                 (uint)Ws | ((uint)clamp(Hs, 8, 400) << 8u),
+                                 c.w);
 }
 
 // ============================================================================
@@ -526,7 +564,7 @@ void csPineFromSeed(uint3 id : SV_DispatchThreadID) {
     if (c.w == 0u) return;                                  // 无效/已打洞
     int2 p = clamp((int2)c.xy, int2(0, 0), int2(WORK - 1, WORK - 1));
     float2 rw = respRd.Load(int3(p, 0));
-    if (rw.x < PINETH - 0.10f || rw.y < 4.0f) return;
+    if (rw.x < PINETH || rw.y < 4.0f) return;   // v13: 门限统一 (分段补丁废除)
     InterlockedMax(uCell[(uint)min(p.y / 8u, 127u) * 128u +
                          (uint)min(p.x / 8u, 127u)],
                    (uint)(rw.x * 1000.0f) * 1048576u +
@@ -550,7 +588,9 @@ void csSeedFilter(uint3 id : SV_DispatchThreadID) {
     [loop] for (uint p = 0; p < pn && p < MAXPINE; p++) {
         uint4 P = uPine[MAXPINE + p];
         float dx = sx - (float)P.x, dy = sy - (float)P.y;
-        float W = (float)P.z, H = W * 1.55f, hw = W * 0.5f;
+        // v12: P.z=W|(H<<8) 编码 (实测树宽/高), P.xy=树尖修正顶点
+        float W = (float)(P.z & 255u), H = (float)(P.z >> 8u);
+        float hw = W * 0.5f;
         float lim = hw * ((dy > 0.0f) ? (dy / H) : 0.2f) * 1.35f + 2.0f;
         if (dy > -H * 0.15f && dy < H * 1.05f && abs(dx) < lim) {
             uint prev;
@@ -559,6 +599,117 @@ void csSeedFilter(uint3 id : SV_DispatchThreadID) {
             return;
         }
     }
+}
+
+// ============================================================================
+// csTrunkScan (v12j→v13): 近景巨树通道 — 湖岸巨杉高 400-600 工作px (冠幅
+//   150-240) 超出三角响应尺度有效域, 且冠稀疏 (透光枝叶) 使核内覆盖崩 →
+//   响应路线结构性漏配。巨树最显著的关键特征 = 树干 (用户: 匹配"树干"关
+//   键特征!): 竖向干色线段 (连续 ≥32 行) 顶部连接植被冠 (冠底)。
+//   干段顶=冠底 → 向上无界剖面量冠 (W*/H*) → 追加 uPine 尾段 (编码
+//   P.z=W|(H<<8) 同 compact; emit/Purge/SeedFilter 全兼容)。
+//   去重: uPineSlot 列组独占 (x/8, 此阶段 uPineSlot 未用)。
+// ============================================================================
+// v13: 干像素三态 (色彩系先验 — 树干=棕/灰系 yell=r-b≥-15; 水面/天空=
+//   蓝系 yell<-15; 植被=vegBit) + 干色连续宽 ≤48 (岩壁/土壤大块排除)。
+//   纯系分类, 与具体图的亮度无关
+int trunkColAt(int x, int y) {
+    if (y < 0 || y >= WORK || x < 0 || x >= WORK) return 999;
+    uint pv = featTex.Load(int3(x, y, 0));
+    if (vegBit(pv)) return 0;                   // 植被 = 冠
+    if (featYell(pv) < -15.0f) return 999;      // 蓝系 (水/天/冷阴影)
+    int l = 0, r = 0;
+    [loop] for (int xl = x - 2; xl >= max(x - 24, 0); xl -= 2) {
+        uint p2 = featTex.Load(int3(xl, y, 0));
+        if (vegBit(p2) || featYell(p2) < -15.0f) break;
+        l += 2;
+    }
+    [loop] for (int xr = x + 2; xr <= min(x + 24, WORK - 1); xr += 2) {
+        uint p2 = featTex.Load(int3(xr, y, 0));
+        if (vegBit(p2) || featYell(p2) < -15.0f) break;
+        r += 2;
+    }
+    if (2 + l + r > 48) return 999;             // 干色宽 >48 = 岩壁/土壤块
+    return 1;                                   // 干色 (棕/灰系窄条)
+}
+
+[numthreads(256, 1, 1)]
+void csTrunkScan(uint3 id : SV_DispatchThreadID) {
+    int x = (int)id.x * 4 + 2;
+    if (x >= WORK) return;
+    // v13 竖向干段扫描 + gap 容忍 4 行 (形态学闭4px+竖腐蚀32行的逐列
+    //   等价; 枝叶/光影横切干产生的 1-2 行断裂被闭合)。
+    // 冠连接: 干段顶上方 400 行内有过冠行 (树干上接树冠 = 树; 岩缝/灯杆
+    //   无冠连接, 通用几何排除)
+    int n = 0, top = -1, gap = 0;
+    int yTrunkBase = -1;
+    [loop] for (int y = 0; y < WORK; y += 2) {
+        int c = trunkColAt(x, y);
+        if (c == 1) {
+            if (n == 0) top = y;
+            n += 2; gap = 0;
+        } else {
+            gap += 2;
+            if (gap > 4) {
+                if (n >= 32 && top >= 0) {
+                    bool hasCrown = false;
+                    [loop] for (int yc = max(top - 400, 0); yc < top; yc += 2) {
+                        if (trunkColAt(x, yc) == 0) { hasCrown = true; break; }
+                    }
+                    if (hasCrown) { yTrunkBase = top; break; }  // 冠底=干段顶
+                }
+                n = 0; top = -1; gap = 0;
+            }
+        }
+    }
+    if (yTrunkBase < 0) return;
+    InterlockedAdd(uMisc[25], 1u);          // 诊断: 干段命中数
+    // 列组独占去重 (同干邻近列 2-5 线程命中)
+    uint prev;
+    InterlockedCompareExchange(uPineSlot[(uint)(x / 8u) & 511u],
+                               0xFFFFFFFFu, 1u, prev);
+    if (prev != 0xFFFFFFFFu) return;
+    // 冠底向上无界剖面 — 零行容忍 3 (巨冠枝叶稀疏, vegBit 断续; 连续
+    //   3 行无植被才视为冠顶/暗缝)
+    // 冠底向上无界剖面 — 冠宽 = 从干中心到蓝系背景 (湖/天) 的行宽
+    //   (巨冠枝叶 veg/干色交错, vegBit 一维扫描在叶隙即断 → 只量出受光
+    //   冠团; 背景判据量出视觉冠宽)。行推进: 连续 3 行全蓝才视为冠顶。
+    int wMax = 0, yTop = yTrunkBase, stall = 0, zeroRun = 0;
+    [loop] for (int y2 = yTrunkBase; y2 >= max(yTrunkBase - 700, 0);
+                y2 -= 2) {
+        int w = 0;
+        int l = 0, r = 0;
+        [loop] for (int xl = x; xl >= max(x - 260, 0); xl -= 2) {
+            uint p2 = featTex.Load(int3(xl, y2, 0));
+            if (!vegBit(p2) && featYell(p2) < -15.0f) break;
+            l += 2;
+        }
+        [loop] for (int xr = x + 1; xr <= min(x + 260, WORK - 1); xr += 2) {
+            uint p2 = featTex.Load(int3(xr, y2, 0));
+            if (!vegBit(p2) && featYell(p2) < -15.0f) break;
+            r += 2;
+        }
+        w = l + r;
+        if (w <= 0) {
+            if (++zeroRun >= 3) break;
+            continue;
+        }
+        zeroRun = 0;
+        yTop = y2;
+        if (w > wMax) { wMax = w; stall = 0; }
+        else if (++stall >= 10) break;
+    }
+    int Hs = yTrunkBase - yTop;
+    int Ws = clamp(wMax, 48, 240);
+    if (Hs < 100 || Ws < 60) return;    // 最小巨树: 冠高 100 (~10% 图高),
+                                        // 冠宽 60 (干宽上限 24 的 2.5 倍)
+    uint idx;
+    InterlockedAdd(uMisc[9], 1u, idx);
+    InterlockedAdd(uMisc[23], 1u);          // 诊断: trunk 通过数
+    if (idx >= MAXPINE) { InterlockedAdd(uMisc[9], -1u); return; }
+    uPine[MAXPINE + idx] = uint4((uint)x, (uint)yTop,
+                                 (uint)Ws | ((uint)clamp(Hs, 8, 400) << 8u),
+                                 900u);               // P.w=高响应 (NMS排序)
 }
 
 [numthreads(8, 8, 1)]

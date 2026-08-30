@@ -39,6 +39,7 @@ cbuffer CB : register(b0) {
 
 // ── SRV ────────────────────────────────────────────────────────────────
 Texture2D<uint> featTex      : register(t3);   // 打包特征 (见管线A工具注释)
+Texture2D<float> maskTex     : register(t5);   // v12: 槽 mask (PineEmit 底收缩)
 StructuredBuffer<uint>   spanMinRd : register(t6);
 StructuredBuffer<uint>   spanMaxRd : register(t7);
 StructuredBuffer<uint>   statsRd   : register(t8);  // 10 uint/seed
@@ -932,9 +933,9 @@ void csPinePurge(uint3 id : SV_DispatchThreadID) {
     [loop] for (uint p = 0u; p < pn && p < 512u; p++) {
         uint4 P = uPine[512u + p];
         float dx = cx - (float)P.x, dy = cy - (float)P.y;
-        // r27c: 模板 W 有偏小倾向 (核截断), 域宽用 max(W,30) — 真实针叶
-        //   冠底宽 30-80px, 模板 10-48 → 碎块域外漏剔 (绑定修正后仍只剔8)
-        float W = max((float)P.z, 30.0f), H = W * 1.55f;
+        // v12: P.z=W|(H<<8) 编码 (实测树宽/高); r27c 模板偏小倾向的
+        //   max(W,30) 下限不再需要 (W=像素实测)
+        float W = (float)(P.z & 255u), H = (float)(P.z >> 8u);
         float hw = W * 0.5f + erad + 4.0f;
         float lim = hw * ((dy > 0.0f) ? (dy / H) * 0.8f + 0.2f : 0.35f);
         if (dy > -H * 0.3f && dy < H * 1.25f && abs(dx) < lim) {
@@ -971,11 +972,25 @@ void csPineEmit(uint3 id : SV_DispatchThreadID) {
         slot = newSlot;
     }
     uint4 P = uPine[512u + p];
-    float W = (float)P.z;
-    float H = W * 1.55f;
+    // v12: P.z=W|(H<<8) 实测树宽/高, P.xy=树尖修正顶点 (多大=像素说的算)
+    float W = (float)(P.z & 255u);
+    float H = (float)(P.z >> 8u);
     float cx = (float)P.x, cy = (float)P.y;
     float inv = 1.0 / WORK;
     float cxU = cx * inv;
+    // ── v12 框内底收缩: 树主体在线框内但三角底部越界 → 底行收缩到
+    //   mask 内 (r29j 框内占比60%剔整树 → 跨边界大树全灭 = "那么大的
+    //   松树没识别"; 收缩后框外零物理数据, 树的主体保留)
+    float vDepth = cy + H;
+    [loop] for (; vDepth > cy + H * 0.55f; vDepth -= 2.0f) {
+        int mx = clamp((int)(cx / (WORK / 256.0)), 0, 255);
+        int my = clamp((int)(vDepth / (WORK / 256.0)), 0, 255);
+        if (maskTex.Load(int3(mx, my, 0)) > 0.5f) break;
+    }
+    float Hc = vDepth - cy;
+    if (Hc < H * 0.55f) return;              // 树主体在框外 (r29j 语义)
+    H = Hc;
+    if (W > H * 2.0f) W = H * 2.0f;          // 底收缩后冠宽比兜底 (防扁三角)
     float rootY = (cy + H) * inv;
     float crownV = (cy + H * 0.62f) * inv;
     if (rootY > 1.0f) return;
@@ -985,7 +1000,7 @@ void csPineEmit(uint3 id : SV_DispatchThreadID) {
     uEnt[slot * 4u + 1u] = float4(cy * inv, crownV, W * 0.5f * inv,
                                   W * H * 0.5f);
     uEnt[slot * 4u + 2u] = float4(cxU, crownV, 0.0f, 1.0f);   // sp=Pine, keep
-    uEnt[slot * 4u + 3u] = float4(1.55f, 0.5f, 0.0f, 0.0f);
+    uEnt[slot * 4u + 3u] = float4(H / max(W, 1.0f), 0.5f, 0.0f, 0.0f); // v12 实测锥度
     // ── 三角形冠闭合曲线 (kind5: 金字塔轮廓, 7 点含闭合) ──
     int s = reservePts(8);
     if (s >= 0) {

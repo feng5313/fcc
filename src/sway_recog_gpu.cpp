@@ -1,10 +1,10 @@
-// ============================================================================
-// sway_recog_gpu.cpp — #1694 v10 树林/草地物理数据识别 (纯 GPU Compute Shader)
+﻿// ============================================================================
+// sway_recog_gpu.cpp 鈥?#1694 v10 鏍戞灄/鑽夊湴鐗╃悊鏁版嵁璇嗗埆 (绾?GPU Compute Shader)
 //
-// CPU 职责 (IO, 不参与识别算法): 图片下采样上传 / mask 上传 / CS 调度 /
-//   结果回读 / 数值一致性校验 (vision 工具在本环境被禁用 → 用可审计的数值
-//   证据替代多模态比对) / JSON+叠加图导出
-// 识别算法全部在 res/shaders/sway/cs_recog_a.hlsl / cs_recog_b.hlsl
+// CPU 鑱岃矗 (IO, 涓嶅弬涓庤瘑鍒畻娉?: 鍥剧墖涓嬮噰鏍蜂笂浼?/ mask 涓婁紶 / CS 璋冨害 /
+//   缁撴灉鍥炶 / 鏁板€间竴鑷存€ф牎楠?(vision 宸ュ叿鍦ㄦ湰鐜琚鐢?鈫?鐢ㄥ彲瀹¤鐨勬暟鍊?
+//   璇佹嵁鏇夸唬澶氭ā鎬佹瘮瀵? / JSON+鍙犲姞鍥惧鍑?
+// 璇嗗埆绠楁硶鍏ㄩ儴鍦?res/shaders/sway/cs_recog_a.hlsl / cs_recog_b.hlsl
 // ============================================================================
 #ifdef FCC_USE_DX11
 
@@ -22,83 +22,83 @@
 #include <mutex>
 
 #ifdef _WIN32
-#include <psapi.h>              // r26 挂死追踪: GetProcessMemoryInfo
+#include <psapi.h>              // r26 鎸傛杩借釜: GetProcessMemoryInfo
 #pragma comment(lib, "kernel32.lib")
 #endif
 
-// stb_image_write 实现体在 image_save.cpp (PNG 叠加图导出)
+// stb_image_write 瀹炵幇浣撳湪 image_save.cpp (PNG 鍙犲姞鍥惧鍑?
 extern "C" int stbi_write_png(char const* filename, int w, int h, int comp,
                               const void* data, int stride_in_bytes);
 
 namespace swayrecog {
 
-// 前置声明 (实现在本文件尾部)
+// 鍓嶇疆澹版槑 (瀹炵幇鍦ㄦ湰鏂囦欢灏鹃儴)
 void validateAndBuildLines(Result& out, const uint8_t* maskF,
                            const uint8_t* maskG, int mres,
                            const uint8_t* work = nullptr);
 void buildStatsLine(Result& out);
 
 // ============================================================================
-// 常量 / cbuffer (与 HLSL 严格一致)
+// 甯搁噺 / cbuffer (涓?HLSL 涓ユ牸涓€鑷?
 // ============================================================================
-static constexpr int kMres = 256;                 // mask 分辨率 (WORK/4)
+static constexpr int kMres = 256;                 // mask 鍒嗚鲸鐜?(WORK/4)
 static_assert(kWorkRes == kMres * 4, "MSSCL=4");
-static constexpr float kMinCells = 120.0f;        // v11 树级面积下限 (旧300=
-                                                  //  18×18 树冠团; 种子 40px
-                                                  //  NMS 改 24px (v11 风主
-                                                  //  "松树多少") 后域变小,
-                                                  //  120=11×11 树冠团 — 远坡
-                                                  //  小树 8-20px 冠宽准入,
-                                                  //  碎渣域 (<8px 行宽) 由
-                                                  //  csPinePurge+分类门拒)
-static constexpr float kCellSize = 8.0f;           // 种子格元 8px (格网128²):
-                                                   //   3×3格NMS=24px 抑制半径,
-                                                   //   树粒度 (旧16px格=48px把
-                                                   //   相邻树并成巨实体 #1694)
-static constexpr float kGHiF = 7.0f, kGLoF = 6.0f;     // 森林 绿优势阈
-                                                    //   (#1694 r8 风主"每棵树
-                                                    //   都要有数据": 左坡阴影
-                                                    //   树区绿优势 P10=7 P50=12,
-                                                    //   旧门12拒半数暗区像素→
-                                                    //   阴影树漏检; 7覆盖暗区,
-                                                    //   水面/岩石由slotBit掩码
-                                                    //   ∧纹理门拒; GLO=6<GHI
-                                                    //   保持门控链自洽)
-static constexpr float kGHiG = 16.0f, kGLoG = 10.0f;   // 草地 绿优势阈
-static constexpr float kChainMinRows = 8.0f;       // 链最短行数 (r27: 12→8
-                                                   //   矮草丛 10-14 行叶片
-                                                   //   全被短拒 (1061/2963),
-                                                   //   8=覆盖矮草, 仍拒 1-4px
-                                                   //   碎渣)
+static constexpr float kMinCells = 120.0f;        // v11 鏍戠骇闈㈢Н涓嬮檺 (鏃?00=
+                                                  //  18脳18 鏍戝啝鍥? 绉嶅瓙 40px
+                                                  //  NMS 鏀?24px (v11 椋庝富
+                                                  //  "鏉炬爲澶氬皯") 鍚庡煙鍙樺皬,
+                                                  //  120=11脳11 鏍戝啝鍥?鈥?杩滃潯
+                                                  //  灏忔爲 8-20px 鍐犲鍑嗗叆,
+                                                  //  纰庢福鍩?(<8px 琛屽) 鐢?
+                                                  //  csPinePurge+鍒嗙被闂ㄦ嫆)
+static constexpr float kCellSize = 8.0f;           // 绉嶅瓙鏍煎厓 8px (鏍肩綉128虏):
+                                                   //   3脳3鏍糔MS=24px 鎶戝埗鍗婂緞,
+                                                   //   鏍戠矑搴?(鏃?6px鏍?48px鎶?
+                                                   //   鐩搁偦鏍戝苟鎴愬法瀹炰綋 #1694)
+static constexpr float kGHiF = 7.0f, kGLoF = 6.0f;     // 妫灄 缁夸紭鍔块槇
+                                                    //   (#1694 r8 椋庝富"姣忔５鏍?
+                                                    //   閮借鏈夋暟鎹?: 宸﹀潯闃村奖
+                                                    //   鏍戝尯缁夸紭鍔?P10=7 P50=12,
+                                                    //   鏃ч棬12鎷掑崐鏁版殫鍖哄儚绱犫啋
+                                                    //   闃村奖鏍戞紡妫€; 7瑕嗙洊鏆楀尯,
+                                                    //   姘撮潰/宀╃煶鐢眘lotBit鎺╃爜
+                                                    //   鈭х汗鐞嗛棬鎷? GLO=6<GHI
+                                                    //   淇濇寔闂ㄦ帶閾捐嚜娲?
+static constexpr float kGHiG = 16.0f, kGLoG = 10.0f;   // 鑽夊湴 缁夸紭鍔块槇
+static constexpr float kChainMinRows = 8.0f;       // 閾炬渶鐭鏁?(r27: 12鈫?
+                                                   //   鐭崏涓?10-14 琛屽彾鐗?
+                                                   //   鍏ㄨ鐭嫆 (1061/2963),
+                                                   //   8=瑕嗙洊鐭崏, 浠嶆嫆 1-4px
+                                                   //   纰庢福)
 static constexpr float kChainStep = 3.0f;
-static constexpr float kContourMaxSide = 500.0f;  // 树冠轮廓单侧最多角点
-static constexpr float kTrunkStep = 4.0f;         // 树干线行采样步长
-static constexpr float kWillowMaxHW = 20.0f;      // 柳枝最大平均半宽(工作px)
-static constexpr float kAmpMinQ = 3.0f;   // 纹理幅值门限底(量化amp/2): amp≥6
-                                          // +亮度自适应 lum*0.07 (slotBit);
-                                          // 暗林(40)→6 平滑水(≤4)仍拒
-static constexpr int kMaxCand = 32768;            // 候选上限 (与 hlsl MAXCAND 一致)
-static constexpr float kGeoLam = 1.5f;   // r27 测地 λL: 跨暗缝1-2px |Δlum|
-                                         //  40-80 → 代价60-120, 冠内渐变
-                                         //  2.5/px×20px=50 — 缝成墙, 流域=单株
-static constexpr float kPineThresh = 0.38f;  // r29i: 森林槽=松树专用 (#8180
-                                             //  只出三角形冠) → 门限放宽找
-                                             //  全左坡单株: 实测 0.46 只检
-                                             //  出 14 棵 — 大松 W≥25 响应
-                                             //  ≈0.38-0.45 (密林 cover 平台
-                                             //  0.3+层理) 被拒 → 0.38/密林
-                                             //  小冠平台 0.31; 通用通道已禁,
-                                             //  假三角代价=多一棵三角形, 不
-                                             //  再产生锯齿垃圾
+static constexpr float kContourMaxSide = 500.0f;  // 鏍戝啝杞粨鍗曚晶鏈€澶氳鐐?
+static constexpr float kTrunkStep = 4.0f;         // 鏍戝共绾胯閲囨牱姝ラ暱
+static constexpr float kWillowMaxHW = 20.0f;      // 鏌虫灊鏈€澶у钩鍧囧崐瀹?宸ヤ綔px)
+static constexpr float kAmpMinQ = 3.0f;   // 绾圭悊骞呭€奸棬闄愬簳(閲忓寲amp/2): amp鈮?
+                                          // +浜害鑷€傚簲 lum*0.07 (slotBit);
+                                          // 鏆楁灄(40)鈫? 骞虫粦姘?鈮?)浠嶆嫆
+static constexpr int kMaxCand = 32768;            // 鍊欓€変笂闄?(涓?hlsl MAXCAND 涓€鑷?
+static constexpr float kGeoLam = 1.5f;   // r27 娴嬪湴 位L: 璺ㄦ殫缂?-2px |螖lum|
+                                         //  40-80 鈫?浠ｄ环60-120, 鍐犲唴娓愬彉
+                                         //  2.5/px脳20px=50 鈥?缂濇垚澧? 娴佸煙=鍗曟牚
+static constexpr float kPineThresh = 0.38f;  // r29i: 妫灄妲?鏉炬爲涓撶敤 (#8180
+                                             //  鍙嚭涓夎褰㈠啝) 鈫?闂ㄩ檺鏀惧鎵?
+                                             //  鍏ㄥ乏鍧″崟鏍? 瀹炴祴 0.46 鍙
+                                             //  鍑?14 妫?鈥?澶ф澗 W鈮?5 鍝嶅簲
+                                             //  鈮?.38-0.45 (瀵嗘灄 cover 骞冲彴
+                                             //  0.3+灞傜悊) 琚嫆 鈫?0.38/瀵嗘灄
+                                             //  灏忓啝骞冲彴 0.31; 閫氱敤閫氶亾宸茬,
+                                             //  鍋囦笁瑙掍唬浠?澶氫竴妫典笁瑙掑舰, 涓?
+                                             //  鍐嶄骇鐢熼敮榻垮瀮鍦?
 
 struct CBRecog {
     float r0[4];   // imgW imgH mres 0
     float r1[4];   // slot gHi gLo meanL
     float r2[4];   // lumHi lumLo minCells cellSize
-    float r3[4];   // candN seedN fillCnt jfaStep(废弃)
+    float r3[4];   // candN seedN fillCnt jfaStep(搴熷純)
     float r4[4];   // chainMinRows chainStep contourMaxSide trunkStep
-    float r5[4];   // willowMaxHW fillVal fillOff ampQ门限
-    float r6[4];   // x=测地LAM yzw=保留
+    float r5[4];   // willowMaxHW fillVal fillOff ampQ闂ㄩ檺
+    float r6[4];   // x=娴嬪湴LAM yzw=淇濈暀
 };
 static_assert(sizeof(CBRecog) == 112, "CBRecog must be 112 bytes");
 
@@ -113,22 +113,23 @@ const char* curveKindName(int k) {
     return (k >= 0 && k < 4) ? kN[k] : "?";
 }
 
-// A 文件核索引 (r27: csJFA→测地; r27b +松树三角通道 4 核)
+// A 鏂囦欢鏍哥储寮?(r27: csJFA鈫掓祴鍦? r27b +鏉炬爲涓夎閫氶亾 4 鏍? v12j +宸ㄦ爲骞叉壂鎻?
 enum CsA {
     A_Features = 0, A_SlotStats, A_Seeds, A_SeedCompact, A_SeedLabel,
     A_GeoInit, A_GeoStep, A_Aggregate, A_RowSpans, A_ConeMatch,
     A_ConePick, A_PineFromSeed, A_PineCompact, A_SeedFilter,
-    A_Fill1, A_Fill2, A_Fill3, A_Fill5, A_Fill6, A_Fill7, A_Count
+    A_Fill1, A_Fill2, A_Fill3, A_Fill5, A_Fill6, A_Fill7, A_TrunkScan,
+    A_Count
 };
-// B 文件核索引 (#1694 r25: 行域游程 + GPU 叶尖提取; r27b +松树 2 核;
-//   r27d +csCrownRay 径向贴像素冠轮廓 — 替代行span阶梯包络)
+// B 鏂囦欢鏍哥储寮?(#1694 r25: 琛屽煙娓哥▼ + GPU 鍙跺皷鎻愬彇; r27b +鏉炬爲 2 鏍?
+//   r27d +csCrownRay 寰勫悜璐村儚绱犲啝杞粨 鈥?鏇夸唬琛宻pan闃舵鍖呯粶)
 enum CsB {
     B_Classify = 0, B_Contour, B_RunCount, B_RowPrefix, B_RunEmit, B_Stitch,
     B_ChainEmit, B_Tips, B_PinePurge, B_PineEmit, B_CrownRay, B_Count
 };
 
 // ============================================================================
-// GPU 资源 (惰性创建, per-device)
+// GPU 璧勬簮 (鎯版€у垱寤? per-device)
 // ============================================================================
 struct Gpu {
     ID3D11Device* dev = nullptr;
@@ -140,24 +141,24 @@ struct Gpu {
     ID3D11Texture2D* texLabel[2] = {};
     ID3D11ShaderResourceView* srvLabel[2] = {};
     ID3D11UnorderedAccessView* uavLabel[2] = {};
-    ID3D11Texture2D* texCost[2] = {};     // r27: 测地代价场 (float bits)
+    ID3D11Texture2D* texCost[2] = {};     // r27: 娴嬪湴浠ｄ环鍦?(float bits)
     ID3D11ShaderResourceView* srvCost[2] = {};
     ID3D11UnorderedAccessView* uavCost[2] = {};
-    ID3D11Texture2D* texResp = nullptr;   // r27b: 松树三角响应 (resp, W)
+    ID3D11Texture2D* texResp = nullptr;   // r27b: 鏉炬爲涓夎鍝嶅簲 (resp, W)
     ID3D11ShaderResourceView* srvResp = nullptr;
     ID3D11UnorderedAccessView* uavResp = nullptr;
-    ID3D11Buffer* stResp = nullptr;       // 响应回读 staging (诊断)
-    ID3D11Buffer* bPine = nullptr;        // r27b: 松树表 (候选/紧凑双段)
+    ID3D11Buffer* stResp = nullptr;       // 鍝嶅簲鍥炶 staging (璇婃柇)
+    ID3D11Buffer* bPine = nullptr;        // r27b: 鏉炬爲琛?(鍊欓€?绱у噾鍙屾)
     ID3D11UnorderedAccessView* uavPine = nullptr;
-    ID3D11Buffer* bPCell = nullptr;       // 64×64 16px 格冠军
+    ID3D11Buffer* bPCell = nullptr;       // 64脳64 16px 鏍煎啝鍐?
     ID3D11UnorderedAccessView* uavPCell = nullptr;
-    ID3D11Buffer* bPineSlot = nullptr;    // 松树→实体槽位映射
+    ID3D11Buffer* bPineSlot = nullptr;    // 鏉炬爲鈫掑疄浣撴Ы浣嶆槧灏?
     ID3D11UnorderedAccessView* uavPineSlot = nullptr;
     ID3D11Texture2D* texMaskF = nullptr;
     ID3D11ShaderResourceView* srvMaskF = nullptr;
     ID3D11Texture2D* texMaskG = nullptr;
     ID3D11ShaderResourceView* srvMaskG = nullptr;
-    ID3D11Texture2D* stLabel = nullptr;   // staging: JFA 标签 dump (诊断)
+    ID3D11Texture2D* stLabel = nullptr;   // staging: JFA 鏍囩 dump (璇婃柇)
 
     ID3D11Buffer* bMisc = nullptr;   ID3D11UnorderedAccessView* uMisc = nullptr;
     ID3D11Buffer* bCand = nullptr;   ID3D11UnorderedAccessView* uCand = nullptr;
@@ -177,28 +178,28 @@ struct Gpu {
     ID3D11ShaderResourceView* srvRowOff = nullptr;
     ID3D11Buffer* bRun = nullptr;    ID3D11UnorderedAccessView* uRun = nullptr;
     ID3D11ShaderResourceView* srvRun = nullptr;
-    ID3D11Buffer* stRun = nullptr;                   // staging: 段表回读 (诊断)
+    ID3D11Buffer* stRun = nullptr;                   // staging: 娈佃〃鍥炶 (璇婃柇)
     ID3D11Buffer* bRunPrev = nullptr; ID3D11UnorderedAccessView* uRunPrev = nullptr;
     ID3D11ShaderResourceView* srvRunPrev = nullptr;
-    ID3D11Buffer* stRunPrev = nullptr;              // staging: 父表回读 (诊断)
-    ID3D11Buffer* bTips = nullptr;                  // 叶尖段索引 (csTips 提取)
+    ID3D11Buffer* stRunPrev = nullptr;              // staging: 鐖惰〃鍥炶 (璇婃柇)
+    ID3D11Buffer* bTips = nullptr;                  // 鍙跺皷娈电储寮?(csTips 鎻愬彇)
     ID3D11UnorderedAccessView* uavTips = nullptr;
     ID3D11ShaderResourceView* srvTips = nullptr;
-    ID3D11Buffer* bChildCnt = nullptr;              // r25: 段子计数 (csStitch)
+    ID3D11Buffer* bChildCnt = nullptr;              // r25: 娈靛瓙璁℃暟 (csStitch)
     ID3D11UnorderedAccessView* uavChildCnt = nullptr;
     ID3D11ShaderResourceView* srvChildCnt = nullptr;
-    // staging (回读)
+    // staging (鍥炶)
     ID3D11Buffer* stMisc = nullptr;  ID3D11Buffer* stEnt = nullptr;
     ID3D11Buffer* stCHdr = nullptr;  ID3D11Buffer* stCPt = nullptr;
     ID3D11Buffer* stRowOff = nullptr;
     ID3D11Buffer* cb = nullptr;
 
-    ID3D11ComputeShader* csA[A_Count] = {};   // A: 8主核+2测地+5fill
-    ID3D11ComputeShader* csB[B_Count] = {};   // B: 分型/轮廓/游程/前缀/段/链/脊
+    ID3D11ComputeShader* csA[A_Count] = {};   // A: 8涓绘牳+2娴嬪湴+5fill
+    ID3D11ComputeShader* csB[B_Count] = {};   // B: 鍒嗗瀷/杞粨/娓哥▼/鍓嶇紑/娈?閾?鑴?
     unsigned gen = (unsigned)-1;
 
     void release() {
-        // 显式逐项释放 (混合类型数组无法统一 auto 遍历)
+        // 鏄惧紡閫愰」閲婃斁 (娣峰悎绫诲瀷鏁扮粍鏃犳硶缁熶竴 auto 閬嶅巻)
         SAFE_RELEASE(texImage);   SAFE_RELEASE(srvImage);
         SAFE_RELEASE(texFeat);    SAFE_RELEASE(srvFeat);  SAFE_RELEASE(uavFeat);
         for (int i = 0; i < 2; i++) {
@@ -243,14 +244,14 @@ struct Gpu {
 };
 static Gpu s_gpu;
 static std::mutex s_gpuMutex;
-static std::string s_diagLabelPath;   // 诊断: JFA 标签域图 dump 路径
+static std::string s_diagLabelPath;   // 璇婃柇: JFA 鏍囩鍩熷浘 dump 璺緞
 
 void setDiagLabelPath(const char* path) {
     s_diagLabelPath = path ? path : "";
 }
 
 // ============================================================================
-// 创建辅助
+// 鍒涘缓杈呭姪
 // ============================================================================
 static bool mkTex(ID3D11Device* dev, int w, int h, DXGI_FORMAT fmt, UINT bind,
                   ID3D11Texture2D** tex, ID3D11ShaderResourceView** srv,
@@ -277,7 +278,7 @@ static bool mkStructured(ID3D11Device* dev, UINT elems, UINT stride,
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = elems * stride;
     bd.Usage = D3D11_USAGE_DEFAULT;
-    // UAV 绑定要求 buffer 创建时带 UNORDERED_ACCESS 标志 (否则 CreateUAV 失败)
+    // UAV 缁戝畾瑕佹眰 buffer 鍒涘缓鏃跺甫 UNORDERED_ACCESS 鏍囧織 (鍚﹀垯 CreateUAV 澶辫触)
     bd.BindFlags = D3D11_BIND_SHADER_RESOURCE |
                    (uav ? D3D11_BIND_UNORDERED_ACCESS : 0u);
     bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
@@ -310,7 +311,7 @@ static bool mkStructured(ID3D11Device* dev, UINT elems, UINT stride,
 }
 
 // ============================================================================
-// CS 编译 (带磁盘缓存, dx11CompileShader 内容寻址)
+// CS 缂栬瘧 (甯︾鐩樼紦瀛? dx11CompileShader 鍐呭瀵诲潃)
 // ============================================================================
 struct CsEntry { const char* name; };
 static const CsEntry kEntriesA[] = {
@@ -318,6 +319,7 @@ static const CsEntry kEntriesA[] = {
     "csGeoInit", "csGeoStep", "csAggregate", "csRowSpans", "csConeMatch",
     "csConePick", "csPineFromSeed", "csPineCompact", "csSeedFilter",
     "csFill1", "csFill2", "csFill3", "csFill5", "csFill6", "csFill7",
+    "csTrunkScan",
 };
 static const CsEntry kEntriesB[] = {
     "csClassify", "csContour", "csRunCount", "csRowPrefix", "csRunEmit",
@@ -328,7 +330,7 @@ static int compileAll(ID3D11Device* dev) {
     const char* srcA = shaderMgr::getSource("sway/cs_recog_a.hlsl", "sway");
     const char* srcB = shaderMgr::getSource("sway/cs_recog_b.hlsl", "sway");
     if (!srcA || !srcB) {
-        printf("[识别#1694] shaderMgr源码缺失: A=%p B=%p\n", (const void*)srcA,
+        printf("[璇嗗埆#1694] shaderMgr婧愮爜缂哄け: A=%p B=%p\n", (const void*)srcA,
                (const void*)srcB);
         return -1;
     }
@@ -338,7 +340,7 @@ static int compileAll(ID3D11Device* dev) {
         ID3DBlob* blob = nullptr;
         bool compiled = dx11CompileShader(srcA, e.name, "cs_5_0", &blob) && blob;
         if (!compiled) {
-            printf("[识别#1694] CS编译失败: A/%s\n", e.name);
+            printf("[璇嗗埆#1694] CS缂栬瘧澶辫触: A/%s\n", e.name);
             return -1;
         }
         if (SUCCEEDED(dev->CreateComputeShader(blob->GetBufferPointer(),
@@ -346,7 +348,7 @@ static int compileAll(ID3D11Device* dev) {
                                                &s_gpu.csA[idx++])))
             ++ok;
         else
-            printf("[识别#1694] CreateComputeShader失败: A/%s\n", e.name);
+            printf("[璇嗗埆#1694] CreateComputeShader澶辫触: A/%s\n", e.name);
         blob->Release();
     }
     idx = 0;
@@ -354,7 +356,7 @@ static int compileAll(ID3D11Device* dev) {
         ID3DBlob* blob = nullptr;
         bool compiled = dx11CompileShader(srcB, e.name, "cs_5_0", &blob) && blob;
         if (!compiled) {
-            printf("[识别#1694] CS编译失败: B/%s\n", e.name);
+            printf("[璇嗗埆#1694] CS缂栬瘧澶辫触: B/%s\n", e.name);
             return -1;
         }
         if (SUCCEEDED(dev->CreateComputeShader(blob->GetBufferPointer(),
@@ -362,10 +364,10 @@ static int compileAll(ID3D11Device* dev) {
                                                &s_gpu.csB[idx++])))
             ++ok;
         else
-            printf("[识别#1694] CreateComputeShader失败: B/%s\n", e.name);
+            printf("[璇嗗埆#1694] CreateComputeShader澶辫触: B/%s\n", e.name);
         blob->Release();
     }
-    if (ok <= 0) printf("[识别#1694] compileAll ok=%d\n", ok);
+    if (ok <= 0) printf("[璇嗗埆#1694] compileAll ok=%d\n", ok);
     return ok;
 }
 
@@ -375,12 +377,12 @@ static bool ensureDevice(ID3D11Device* dev) {
         return true;
     s_gpu.release();
     s_gpu.dev = dev;
-    // 失败定位: 资源创建失败打印行号+设备移除原因 (TDR定位)
+    // 澶辫触瀹氫綅: 璧勬簮鍒涘缓澶辫触鎵撳嵃琛屽彿+璁惧绉婚櫎鍘熷洜 (TDR瀹氫綅)
     auto tryStep = [](bool ok, int line) {
         if (!ok) {
             HRESULT rm = s_gpu.dev ? s_gpu.dev->GetDeviceRemovedReason()
                                    : E_POINTER;
-            printf("[识别#1694] 资源/CS创建失败 @ensureDevice line %d "
+            printf("[璇嗗埆#1694] 璧勬簮/CS鍒涘缓澶辫触 @ensureDevice line %d "
                    "(removed=0x%08lX)\n",
                    line, (unsigned long)rm);
         }
@@ -404,7 +406,7 @@ static bool ensureDevice(ID3D11Device* dev) {
                            &s_gpu.uavLabel[i]),
                      __LINE__))
             return false;
-    for (int i = 0; i < 2; i++)               // r27: 测地代价场
+    for (int i = 0; i < 2; i++)               // r27: 娴嬪湴浠ｄ环鍦?
         if (!tryStep(mkTex(dev, kWorkRes, kWorkRes, DXGI_FORMAT_R32_UINT,
                            D3D11_BIND_SHADER_RESOURCE |
                                D3D11_BIND_UNORDERED_ACCESS,
@@ -444,7 +446,7 @@ static bool ensureDevice(ID3D11Device* dev) {
                        &s_gpu.srvMaskG, nullptr),
                  __LINE__))
         return false;
-    {   // staging: JFA 标签域 dump (诊断, 创建失败仅关闭诊断不致命)
+    {   // staging: JFA 鏍囩鍩?dump (璇婃柇, 鍒涘缓澶辫触浠呭叧闂瘖鏂笉鑷村懡)
         D3D11_TEXTURE2D_DESC sd = {};
         sd.Width = kWorkRes; sd.Height = kWorkRes;
         sd.MipLevels = 1; sd.ArraySize = 1;
@@ -458,7 +460,7 @@ static bool ensureDevice(ID3D11Device* dev) {
                               &s_gpu.stMisc),
                  __LINE__))
         return false;
-    // 候选/种子共缓冲: [0,MAXCAND)=候选 [MAXCAND,2*MAXCAND)=种子
+    // 鍊欓€?绉嶅瓙鍏辩紦鍐? [0,MAXCAND)=鍊欓€?[MAXCAND,2*MAXCAND)=绉嶅瓙
     if (!tryStep(mkStructured(dev, kMaxCand * 2, 16, &s_gpu.bCand,
                               &s_gpu.uCand, nullptr, nullptr),
                  __LINE__))
@@ -509,11 +511,11 @@ static bool ensureDevice(ID3D11Device* dev) {
                  __LINE__))
         return false;
     if (!tryStep(mkStructured(dev, 16384, 4, &s_gpu.bTips, &s_gpu.uavTips,
-                              &s_gpu.srvTips, nullptr),   // r25: 叶尖索引
+                              &s_gpu.srvTips, nullptr),   // r25: 鍙跺皷绱㈠紩
                  __LINE__))
         return false;
-    // r25: 段子计数缓冲 (csStitch 原子累计 → csTips 读; 专用缓冲避开老
-    //   NVIDIA 驱动对 uint4 分量原子的失效历史)
+    // r25: 娈靛瓙璁℃暟缂撳啿 (csStitch 鍘熷瓙绱 鈫?csTips 璇? 涓撶敤缂撳啿閬垮紑鑰?
+    //   NVIDIA 椹卞姩瀵?uint4 鍒嗛噺鍘熷瓙鐨勫け鏁堝巻鍙?
     if (!tryStep(mkStructured(dev, 131072, 4, &s_gpu.bChildCnt,
                               &s_gpu.uavChildCnt, &s_gpu.srvChildCnt, nullptr),
                  __LINE__))
@@ -531,7 +533,7 @@ static bool ensureDevice(ID3D11Device* dev) {
 }
 
 // ============================================================================
-// 调度辅助
+// 璋冨害杈呭姪
 // ============================================================================
 static void setCB(ID3D11DeviceContext* ctx, const CBRecog& c) {
     D3D11_MAPPED_SUBRESOURCE m;
@@ -564,7 +566,7 @@ static void unbindAll(ID3D11DeviceContext* ctx) {
     ctx->CSSetUnorderedAccessViews(0, 8, nu, nullptr);
     ctx->CSSetShader(nullptr, nullptr, 0);
 }
-// staging 回读 (阻塞; 全量拷贝后取前 bytes 字节)
+// staging 鍥炶 (闃诲; 鍏ㄩ噺鎷疯礉鍚庡彇鍓?bytes 瀛楄妭)
 static bool readStaging(ID3D11DeviceContext* ctx, ID3D11Buffer* staging,
                         void* dst, size_t bytes) {
     D3D11_MAPPED_SUBRESOURCE m;
@@ -575,7 +577,7 @@ static bool readStaging(ID3D11DeviceContext* ctx, ID3D11Buffer* staging,
 }
 
 // ============================================================================
-// 图片下采样 (IO: pw×ph RGBA → 1024² RGBA, box filter)
+// 鍥剧墖涓嬮噰鏍?(IO: pw脳ph RGBA 鈫?1024虏 RGBA, box filter)
 // ============================================================================
 static void downsampleRGBA(const uint8_t* src, int pw, int ph,
                            std::vector<uint8_t>& dst) {
@@ -608,7 +610,7 @@ static void downsampleRGBA(const uint8_t* src, int pw, int ph,
 }
 
 // ============================================================================
-// 识别主入口
+// 璇嗗埆涓诲叆鍙?
 // ============================================================================
 bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                const uint8_t* px, int pw, int ph,
@@ -617,14 +619,14 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
     out = Result{};
     if (!dev || !ctx || !px || pw < 16 || ph < 16) return false;
     if (mres != kMres) {
-        dbgPrint("[识别#1694] mask分辨率必须=%d (got %d)\n", kMres, mres);
+        dbgPrint("[璇嗗埆#1694] mask鍒嗚鲸鐜囧繀椤?%d (got %d)\n", kMres, mres);
         return false;
     }
     if (!ensureDevice(dev)) {
-        dbgPrint("[识别#1694] GPU资源/CS编译失败\n");
+        dbgPrint("[璇嗗埆#1694] GPU璧勬簮/CS缂栬瘧澶辫触\n");
         return false;
     }
-    // r26 挂死定位追踪 (FCC_RECOG_TRACE=1 开启; fflush 保 kill 后可见)
+    // r26 鎸傛瀹氫綅杩借釜 (FCC_RECOG_TRACE=1 寮€鍚? fflush 淇?kill 鍚庡彲瑙?
     const double tTrace0 = platformGetTime();
     static const bool s_trace =
         [] { char b[8] = {}; return !!GetEnvironmentVariableA(
@@ -634,14 +636,14 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         if (!s_trace) return;
         PROCESS_MEMORY_COUNTERS pm = { sizeof(pm) };
         GetProcessMemoryInfo(GetCurrentProcess(), &pm, sizeof(pm));
-        printf("[识别R26] %s ws=%.0fMB t=%.1fms\n", tag,
+        printf("[璇嗗埆R26] %s ws=%.0fMB t=%.1fms\n", tag,
                pm.WorkingSetSize / (1024.0 * 1024.0),
                (platformGetTime() - tTrace0) * 1000.0);
         fflush(stdout);
     };
 
     const double t0 = tTrace0;
-    // ── 上传 (IO) ──
+    // 鈹€鈹€ 涓婁紶 (IO) 鈹€鈹€
     std::vector<uint8_t> work;
     downsampleRGBA(px, pw, ph, work);
     ctx->UpdateSubresource(s_gpu.texImage, 0, nullptr, work.data(),
@@ -652,7 +654,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         if (!m) { zeros.assign((size_t)kMres * kMres, 0); m = zeros.data(); }
         ctx->UpdateSubresource(slot == 0 ? s_gpu.texMaskF : s_gpu.texMaskG, 0,
                                nullptr, m, kMres, 0);
-        // FCC_MASK_DUMP=1: 输入 mask 可视化 (temp\mask_forest.png / _grass)
+        // FCC_MASK_DUMP=1: 杈撳叆 mask 鍙鍖?(temp\mask_forest.png / _grass)
         static const bool s_maskDump = [] {
             char b[8] = {};
             return !!GetEnvironmentVariableA("FCC_MASK_DUMP", b,
@@ -671,8 +673,8 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         }
     }
 
-    // ── 清零: misc=0(全32项! r25修复: 旧 z16[16] 只清半, [16..31]诊断/
-    //        tip计数脏读), cell=0, statsE=0, spanMin=0xFFFFFFFF, spanMax=0 ──
+    // 鈹€鈹€ 娓呴浂: misc=0(鍏?2椤? r25淇: 鏃?z16[16] 鍙竻鍗? [16..31]璇婃柇/
+    //        tip璁℃暟鑴忚), cell=0, statsE=0, spanMin=0xFFFFFFFF, spanMax=0 鈹€鈹€
     {
         uint32_t z32[32] = {};
         ctx->UpdateSubresource(s_gpu.bMisc, 0, nullptr, z32, 0, 0);
@@ -684,8 +686,8 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
     cbBase.r4[2] = kContourMaxSide; cbBase.r4[3] = kTrunkStep;
     cbBase.r5[0] = kWillowMaxHW;
     cbBase.r5[3] = kAmpMinQ;
-    cbBase.r6[0] = kGeoLam;       // r27: 测地亮度差代价权重 (跨暗缝高墙)
-    cbBase.r6[1] = kPineThresh;   // r27d: 松树三角响应门限 (csConePick)
+    cbBase.r6[0] = kGeoLam;       // r27: 娴嬪湴浜害宸唬浠锋潈閲?(璺ㄦ殫缂濋珮澧?
+    cbBase.r6[1] = kPineThresh;   // r27d: 鏉炬爲涓夎鍝嶅簲闂ㄩ檺 (csConePick)
     setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 128 * 128; c.r5[1] = 0; return c; }());
     runCS(ctx, s_gpu.csA[A_Fill3], (128 * 128 + 255) / 256, 1, 1, {}, { {3, s_gpu.uCell} });
     setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 2048 * 10; c.r5[1] = 0; return c; }());
@@ -695,13 +697,13 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
     setCB(ctx, [&] { CBRecog c = cbBase; c.r3[2] = 2048 * kWorkRes; c.r5[1] = 0; return c; }());
     runCS(ctx, s_gpu.csA[A_Fill7], (2048 * kWorkRes + 255) / 256, 1, 1, {}, { {7, s_gpu.uSpMax} });
 
-    // ── 特征纹理 ──
+    // 鈹€鈹€ 鐗瑰緛绾圭悊 鈹€鈹€
     setCB(ctx, cbBase);
     runCS(ctx, s_gpu.csA[A_Features], kWorkRes / 8, kWorkRes / 8, 1,
           { {0, s_gpu.srvImage}, {1, s_gpu.srvMaskF}, {2, s_gpu.srvMaskG} },
           { {0, s_gpu.uavFeat} });
     trace("features");
-    // FCC_FEAT_DUMP=1: slotBit 位图 (绿=forest可信 蓝=grass可信, 审计特征门)
+    // FCC_FEAT_DUMP=1: slotBit 浣嶅浘 (缁?forest鍙俊 钃?grass鍙俊, 瀹¤鐗瑰緛闂?
     {
         char mb[8] = {};
         if (GetEnvironmentVariableA("FCC_FEAT_DUMP", mb, sizeof(mb)) &&
@@ -718,7 +720,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                     float grn = (float)((f[i] >> 8) & 255u) - 128.0f;
                     uint8_t r = (bits & 1u) ? 255 : 0;
                     uint8_t b = (bits & 2u) ? 255 : 0;
-                    // 红叠加绿优势强度 (诊断强绿区)
+                    // 绾㈠彔鍔犵豢浼樺娍寮哄害 (璇婃柇寮虹豢鍖?
                     uint8_t gv =
                         (uint8_t)std::min(255.0f, std::max(0.0f, grn * 4.0f));
                     feat[i * 4 + 0] = (uint8_t)std::min(255, r + gv / 2);
@@ -733,7 +735,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
             }
         }
     }
-    // FCC_FEAT_DUMP=2: ampQ 纹理幅值图 (审计暗林/水面纹理可分性)
+    // FCC_FEAT_DUMP=2: ampQ 绾圭悊骞呭€煎浘 (瀹¤鏆楁灄/姘撮潰绾圭悊鍙垎鎬?
     {
         char mb[8] = {};
         if (GetEnvironmentVariableA("FCC_FEAT_DUMP", mb, sizeof(mb)) &&
@@ -751,7 +753,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                     uint8_t a8 = (uint8_t)std::min(255.0f, aq * 8.0f);
                     uint8_t g8 =
                         (uint8_t)std::min(255.0f, std::max(0.0f, grn * 2.0f));
-                    // R=ampQ×8 G=绿优势×2 B=亮度 (暗处绿纹理是否可辨)
+                    // R=ampQ脳8 G=缁夸紭鍔棵? B=浜害 (鏆楀缁跨汗鐞嗘槸鍚﹀彲杈?
                     amp[i * 4 + 0] = a8;
                     amp[i * 4 + 1] = g8;
                     amp[i * 4 + 2] = (uint8_t)lum;
@@ -763,8 +765,8 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
             }
         }
     }
-    // FCC_FEAT_DUMP=3: slotBit 完整复算 (mask∧纹理门∧植被度, 含豁免路径 —
-    //   与 HLSL csFeatures/csSlotStats 逻辑逐行一致; 审计暗林/水面过门情况)
+    // FCC_FEAT_DUMP=3: slotBit 瀹屾暣澶嶇畻 (mask鈭х汗鐞嗛棬鈭ф琚害, 鍚眮鍏嶈矾寰?鈥?
+    //   涓?HLSL csFeatures/csSlotStats 閫昏緫閫愯涓€鑷? 瀹¤鏆楁灄/姘撮潰杩囬棬鎯呭喌)
     {
         char mb[8] = {};
         if (GetEnvironmentVariableA("FCC_FEAT_DUMP", mb, sizeof(mb)) &&
@@ -792,7 +794,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                                (veg >= 14.0f && lum >= 60.0f ||
                                 ampQ >= (uint32_t)(std::min)(
                                     63.0f, (std::max)(0.0f, thr)));
-                    // R=forest可信 G=绿优势 B=grass可信
+                    // R=forest鍙俊 G=缁夸紭鍔?B=grass鍙俊
                     sb[i * 4 + 0] = fOK ? 255 : 0;
                     sb[i * 4 + 1] = (uint8_t)(std::min)(
                         255.0f, (std::max)(0.0f, grn * 2.0f));
@@ -807,7 +809,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
     }
 
     double tGpu0 = platformGetTime();
-    // ── 每槽: 统计→种子→compact→松树通道→测地→聚合→行跨度→分型→轮廓→链 ──
+    // 鈹€鈹€ 姣忔Ы: 缁熻鈫掔瀛愨啋compact鈫掓澗鏍戦€氶亾鈫掓祴鍦扳啋鑱氬悎鈫掕璺ㄥ害鈫掑垎鍨嬧啋杞粨鈫掗摼 鈹€鈹€
     for (int slot = 0; slot < 2; slot++) {
         const bool isForest = slot == 0;
         CBRecog cb = cbBase;
@@ -817,7 +819,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         setCB(ctx, cb);
         runCS(ctx, s_gpu.csA[A_SlotStats], kWorkRes / 8, kWorkRes / 8, 1,
               { {3, s_gpu.srvFeat} }, { {1, s_gpu.uMisc} });
-        // 回读槽统计 → meanL (受光判据基准)
+        // 鍥炶妲界粺璁?鈫?meanL (鍙楀厜鍒ゆ嵁鍩哄噯)
         uint32_t misc[16] = {};
         ctx->CopyResource(s_gpu.stMisc, s_gpu.bMisc);
         readStaging(ctx, s_gpu.stMisc, misc, sizeof(misc));
@@ -825,14 +827,14 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         const uint32_t cntL = isForest ? misc[1] : misc[3];
         const float meanL = cntL ? (float)sumL / (float)cntL : 96.0f;
         cb.r1[3] = meanL;
-        cb.r2[0] = meanL + 2.0f;    // lumHi (受光种子)
-        cb.r2[1] = meanL - 6.0f;    // lumLo (生长下限)
-        // misc 槽段复用清零: 只清 [6]cand [7]seed (ptCnt[4]/hdrCnt[5] 全局累计!)
+        cb.r2[0] = meanL + 2.0f;    // lumHi (鍙楀厜绉嶅瓙)
+        cb.r2[1] = meanL - 6.0f;    // lumLo (鐢熼暱涓嬮檺)
+        // misc 妲芥澶嶇敤娓呴浂: 鍙竻 [6]cand [7]seed (ptCnt[4]/hdrCnt[5] 鍏ㄥ眬绱!)
         setCB(ctx, [&] {
             CBRecog c = cb; c.r3[2] = 2; c.r5[1] = 0; c.r5[2] = 6; return c;
         }());
         runCS(ctx, s_gpu.csA[A_Fill1], 1, 1, 1, {}, { {1, s_gpu.uMisc} });
-        // 种子: 清格元格 → 局部极大候选
+        // 绉嶅瓙: 娓呮牸鍏冩牸 鈫?灞€閮ㄦ瀬澶у€欓€?
         setCB(ctx, [&] { CBRecog c = cb; c.r3[2] = 128 * 128; c.r5[1] = 0; return c; }());
         runCS(ctx, s_gpu.csA[A_Fill3], (128 * 128 + 255) / 256, 1, 1, {}, { {3, s_gpu.uCell} });
         setCB(ctx, cb);
@@ -842,7 +844,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         ctx->CopyResource(s_gpu.stMisc, s_gpu.bMisc);
         readStaging(ctx, s_gpu.stMisc, misc, sizeof(misc));
         const uint32_t candN = misc[6];
-        // misc 清零 [6][7] → 紧凑种子 (ptCnt/hdrCnt 跨槽累计, 勿清!)
+        // misc 娓呴浂 [6][7] 鈫?绱у噾绉嶅瓙 (ptCnt/hdrCnt 璺ㄦЫ绱, 鍕挎竻!)
         setCB(ctx, [&] {
             CBRecog c = cb; c.r3[2] = 2; c.r5[1] = 0; c.r5[2] = 6; return c;
         }());
@@ -858,10 +860,10 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         setCB(ctx, cb);
         if (slot == 0) out.seedF = (int)seedN; else out.seedG = (int)seedN;
 
-        // ── r27b 松树通道 (森林槽, 全 GPU CS): 三角模板匹配→NMS→种子打洞
-        //    → 松树实体/曲线由 B 期 csPineEmit 构造 (Classify 后调度)。 ──
+        // 鈹€鈹€ r27b 鏉炬爲閫氶亾 (妫灄妲? 鍏?GPU CS): 涓夎妯℃澘鍖归厤鈫扤MS鈫掔瀛愭墦娲?
+        //    鈫?鏉炬爲瀹炰綋/鏇茬嚎鐢?B 鏈?csPineEmit 鏋勯€?(Classify 鍚庤皟搴?銆?鈹€鈹€
         if (slot == 0 && seedN > 0) {
-            // 清 [8]pineCand [9]pineN + [27]溢出槽分配器=1024
+            // 娓?[8]pineCand [9]pineN + [27]婧㈠嚭妲藉垎閰嶅櫒=1024
             setCB(ctx, [&] {
                 CBRecog c = cb; c.r3[2] = 2; c.r5[1] = 0; c.r5[2] = 8;
                 return c;
@@ -877,10 +879,10 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                                  0xFFFFFFFFu };
             ctx->ClearUnorderedAccessViewUint(s_gpu.uavPineSlot, ff);
             ctx->ClearUnorderedAccessViewUint(s_gpu.uavPine, ff);
-            // 匹配(7尺度单遍) → 极大候选 → 格冠军 → 格NMS紧凑 → 种子打洞
+            // 鍖归厤(7灏哄害鍗曢亶) 鈫?鏋佸ぇ鍊欓€?鈫?鏍煎啝鍐?鈫?鏍糔MS绱у噾 鈫?绉嶅瓙鎵撴礊
             runCS(ctx, s_gpu.csA[A_ConeMatch], kWorkRes / 8, kWorkRes / 8, 1,
                   { {3, s_gpu.srvFeat} }, { {6, s_gpu.uavResp} });
-            // csConePick 前清 uCell (松树格冠军 128² 复用种子格网)
+            // csConePick 鍓嶆竻 uCell (鏉炬爲鏍煎啝鍐?128虏 澶嶇敤绉嶅瓙鏍肩綉)
             setCB(ctx, [&] {
                 CBRecog c = cb; c.r3[2] = 128 * 128; c.r5[1] = 0;
                 return c;
@@ -888,30 +890,48 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
             runCS(ctx, s_gpu.csA[A_Fill3], (128 * 128 + 255) / 256, 1, 1, {},
                   { {3, s_gpu.uCell} });
             setCB(ctx, cb);
-            // r29i #8180: 种子驱动松树候选 (替代 csConePick 3×3 局部极大 —
-            //   密林响应平台一胜者只产 14-16 棵); 每受光种子 → 响应图取
-            //   最佳尺度 → 候选 (写 uCell 格冠军, csPineCompact 无改动消费)
+            // r29i #8180: 绉嶅瓙椹卞姩鏉炬爲鍊欓€?(鏇夸唬 csConePick 3脳3 灞€閮ㄦ瀬澶?鈥?
+            //   瀵嗘灄鍝嶅簲骞冲彴涓€鑳滆€呭彧浜?14-16 妫?; 姣忓彈鍏夌瀛?鈫?鍝嶅簲鍥惧彇
+            //   鏈€浣冲昂搴?鈫?鍊欓€?(鍐?uCell 鏍煎啝鍐? csPineCompact 鏃犳敼鍔ㄦ秷璐?
             runCS(ctx, s_gpu.csA[A_PineFromSeed], 1024 / 64 + 1, 1, 1,
                   { {5, s_gpu.srvResp} },
                   { {1, s_gpu.uMisc}, {2, s_gpu.uCand}, {3, s_gpu.uCell},
                     {7, s_gpu.uavPine} });
-            // r27d 修复: csPineCompact 此前从未被调度 → uMisc[9](pineN) 恒 0
-            //   → 松树通道全死 (打洞/剔除/三角冠全不生效, 日志 pineN=0 实体=0),
-            //   密林松树全走通用流域路径 → 阶梯包络冠垃圾 (#8150 根因)。
-            //   绑定: u1=misc u3=格冠军(cell) u7=松树表 (与 csPineCompact 一致)
-            //   v11: +t3 srvFeat (行宽剖面精修读 vegBit)
+            // r27d 淇: csPineCompact 姝ゅ墠浠庢湭琚皟搴?鈫?uMisc[9](pineN) 鎭?0
+            //   鈫?鏉炬爲閫氶亾鍏ㄦ (鎵撴礊/鍓旈櫎/涓夎鍐犲叏涓嶇敓鏁? 鏃ュ織 pineN=0 瀹炰綋=0),
+            //   瀵嗘灄鏉炬爲鍏ㄨ蛋閫氱敤娴佸煙璺緞 鈫?闃舵鍖呯粶鍐犲瀮鍦?(#8150 鏍瑰洜)銆?
+            //   缁戝畾: u1=misc u3=鏍煎啝鍐?cell) u7=鏉炬爲琛?(涓?csPineCompact 涓€鑷?
+            //   v11: +t3 srvFeat (琛屽鍓栭潰绮句慨璇?vegBit)
+            //   v12d: +t5 srvResp (鍝嶅簲宄颁笂婧?鈥?鏍戝皷/鐪熷疄灏哄害)
             runCS(ctx, s_gpu.csA[A_PineCompact], 512 / 64 + 1, 1, 1,
-                  { {3, s_gpu.srvFeat} },
+                  { {3, s_gpu.srvFeat}, {5, s_gpu.srvResp} },
                   { {1, s_gpu.uMisc}, {3, s_gpu.uCell},
                     {7, s_gpu.uavPine} });
+            // v12j: 宸ㄦ爲骞叉壂鎻忛€氶亾 (婀栧哺宸ㄦ潐楂?400-600 宸ヤ綔px 鍝嶅簲璺嚎
+            //   缁撴瀯鎬ф紡閰? 鏍戝共=鐢ㄦ埛瑕佹眰鍖归厤鐨勫叧閿壒寰?銆傝拷鍔?uPine 灏?
+            //   娈?(P.z=W|(H<<8) 鍚?compact), 椤诲湪 SeedFilter 鍓嶈皟搴?鈥?
+            //   宸ㄦ爲涓夎鍐呯瀛愬悓鏍锋墦娲炪€傜粦瀹? t3 feat + u1 misc + u3
+            //   pineSlot (hlsl 澹版槑 u3, 鍒楃粍鐙崰) + u7 pine
+            runCS(ctx, s_gpu.csA[A_TrunkScan], 256, 1, 1,
+                  { {3, s_gpu.srvFeat} },
+                  { {1, s_gpu.uMisc}, {3, s_gpu.uavPineSlot},
+                    {7, s_gpu.uavPine} });
+            {   // v12k 璇婃柇: 骞叉鍛戒腑鏁?/ pineN
+                uint32_t misc2[32] = {};
+                ctx->CopyResource(s_gpu.stMisc, s_gpu.bMisc);
+                readStaging(ctx, s_gpu.stMisc, misc2, sizeof(misc2));
+                printf("[识别#1694] trunkScan: hit=%u pass=%u pineN=%u\n",
+                       misc2[25], misc2[23], misc2[9]);
+                fflush(stdout);
+            }
             runCS(ctx, s_gpu.csA[A_SeedFilter], seedN / 64 + 1, 1, 1,
                   {}, { {1, s_gpu.uMisc}, {2, s_gpu.uCand},
                         {7, s_gpu.uavPine}, {3, s_gpu.uavPineSlot} });
         }
-        // r27 测地分割: 种子落位 → init → K 次松弛迭代 (替代 JFA 等距
-        //   Voronoi — 密林网格垃圾根因)。边界=亮度暗缝(测地高墙), 流域=单株。
-        static constexpr int kGeoIters = 160;   // 传播半径 160工作px (树冠尺度
-                                                //   10-30px, 远区留空不归属)
+        // r27 娴嬪湴鍒嗗壊: 绉嶅瓙钀戒綅 鈫?init 鈫?K 娆℃澗寮涜凯浠?(鏇夸唬 JFA 绛夎窛
+        //   Voronoi 鈥?瀵嗘灄缃戞牸鍨冨溇鏍瑰洜)銆傝竟鐣?浜害鏆楃紳(娴嬪湴楂樺), 娴佸煙=鍗曟牚銆?
+        static constexpr int kGeoIters = 160;   // 浼犳挱鍗婂緞 160宸ヤ綔px (鏍戝啝灏哄害
+                                                //   10-30px, 杩滃尯鐣欑┖涓嶅綊灞?
         const UINT z[4] = {};
         ctx->ClearUnorderedAccessViewUint(s_gpu.uavLabel[0], z);
         ctx->ClearUnorderedAccessViewUint(s_gpu.uavLabel[1], z);
@@ -921,7 +941,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         if (seedN > 0) {
             runCS(ctx, s_gpu.csA[A_SeedLabel], seedN / 64 + 1, 1, 1,
                   {}, { {2, s_gpu.uCand}, {4, s_gpu.uavLabel[0]} });
-            // init: 读 label[0](种子) → 写 label[1] + cost[0]
+            // init: 璇?label[0](绉嶅瓙) 鈫?鍐?label[1] + cost[0]
             runCS(ctx, s_gpu.csA[A_GeoInit], kWorkRes / 8, kWorkRes / 8, 1,
                   { {3, s_gpu.srvFeat}, {4, s_gpu.srvLabel[0]} },
                   { {4, s_gpu.uavLabel[1]}, {6, s_gpu.uavCost[0]} });
@@ -935,8 +955,8 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                 srcL = dstL; srcC = dstC;
             }
             finalLabel = srcL;
-            // 诊断: 测地标签域调色板 dump (slot0, 审计流域形态)
-            //   FCC_GEO_DUMP=1 开启 (fb-test 也生效; 生成 temp\geo_label.png)
+            // 璇婃柇: 娴嬪湴鏍囩鍩熻皟鑹叉澘 dump (slot0, 瀹¤娴佸煙褰㈡€?
+            //   FCC_GEO_DUMP=1 寮€鍚?(fb-test 涔熺敓鏁? 鐢熸垚 temp\geo_label.png)
             static const bool s_geoDump = [] {
                 char b[8] = {};
                 return !!GetEnvironmentVariableA("FCC_GEO_DUMP", b,
@@ -976,22 +996,22 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                   { {6, s_gpu.uSpMin}, {7, s_gpu.uSpMax} });
         }
 
-        // 分型+树干曲线 + 树冠封闭曲线 (管线B; 槽1依赖槽0实体已写 → 顺序保证)
+        // 鍒嗗瀷+鏍戝共鏇茬嚎 + 鏍戝啝灏侀棴鏇茬嚎 (绠＄嚎B; 妲?渚濊禆妲?瀹炰綋宸插啓 鈫?椤哄簭淇濊瘉)
         runCS(ctx, s_gpu.csB[B_Classify], kMaxEntitiesSlot / 64, 1, 1,
               { {3, s_gpu.srvFeat}, {6, s_gpu.srvSpMin}, {7, s_gpu.srvSpMax},
                 {8, s_gpu.srvStatsE} },
               { {0, s_gpu.uMisc}, {1, s_gpu.uEnt}, {2, s_gpu.uCHdr},
                 {3, s_gpu.uCPt} });
-        // r27b: 松树碎块剔除 (Contour 之前 — keep=0 实体的轮廓不再发出)
+        // r27b: 鏉炬爲纰庡潡鍓旈櫎 (Contour 涔嬪墠 鈥?keep=0 瀹炰綋鐨勮疆寤撲笉鍐嶅彂鍑?
         if (slot == 0) {
             runCS(ctx, s_gpu.csB[B_PinePurge], kMaxEntitiesSlot / 64, 1, 1,
                   {}, { {0, s_gpu.uMisc}, {1, s_gpu.uEnt},
                         {4, s_gpu.uavPine} });
         }
-        // r27d: 树冠封闭曲线 = csCrownRay 径向贴像素轮廓 (替代行span阶梯
-        //   包络 B_Contour — 阶梯=min/max行包络, 斜条带流域的冠覆盖水面/
-        //   树间大空隙, fb 审计打回)。仅森林槽 (草无冠, 草物理=草叶链)。
-        //   自种子射线步进本实体标签域 → 顶点 100% 在实体像素集内。
+        // r27d: 鏍戝啝灏侀棴鏇茬嚎 = csCrownRay 寰勫悜璐村儚绱犺疆寤?(鏇夸唬琛宻pan闃舵
+        //   鍖呯粶 B_Contour 鈥?闃舵=min/max琛屽寘缁? 鏂滄潯甯︽祦鍩熺殑鍐犺鐩栨按闈?
+        //   鏍戦棿澶х┖闅? fb 瀹¤鎵撳洖)銆備粎妫灄妲?(鑽夋棤鍐? 鑽夌墿鐞?鑽夊彾閾?銆?
+        //   鑷瀛愬皠绾挎杩涙湰瀹炰綋鏍囩鍩?鈫?椤剁偣 100% 鍦ㄥ疄浣撳儚绱犻泦鍐呫€?
         if (slot == 0) {
             runCS(ctx, s_gpu.csB[B_CrownRay], kMaxEntitiesSlot / 64 + 1, 1, 1,
                   { {3, s_gpu.srvFeat}, {12, s_gpu.srvEnt},
@@ -999,20 +1019,21 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                   { {0, s_gpu.uMisc}, {2, s_gpu.uCHdr}, {3, s_gpu.uCPt},
                     {6, s_gpu.uCand} });
         }
-        // r27b: 松树实体/三角冠/干 (覆盖被剔空槽 keep=0)
+        // r27b: 鏉炬爲瀹炰綋/涓夎鍐?骞?(瑕嗙洊琚墧绌烘Ы keep=0)
+        //   v12: +t5 srvMaskF (PineEmit 妗嗗唴搴曟敹缂?
         if (slot == 0) {
             runCS(ctx, s_gpu.csB[B_PineEmit], 512 / 64 + 1, 1, 1,
-                  { {3, s_gpu.srvFeat} },
+                  { {3, s_gpu.srvFeat}, {5, s_gpu.srvMaskF} },
                   { {0, s_gpu.uMisc}, {1, s_gpu.uEnt}, {2, s_gpu.uCHdr},
                     {3, s_gpu.uCPt}, {4, s_gpu.uavPine},
                     {5, s_gpu.uavPineSlot} });
         }
-        // 草叶 (#1694 r13): 行域游程拆分 → 前缀和 → 段表 → 父子网 →
-        // 子计数 → 叶尖回溯曲线。
-        // r27: 仅草槽执行 — 森林槽跑草叶链把树冠亮脊纹理当"草叶" (实测
-        //   叶尖F=4814) 输出数千条黄带曲线覆盖树冠区, 直接违反验收
-        //   "每棵树=1黄干+1绿冠闭合" (树林物理数据无草叶)。树枝级细节
-        //   属垂柳 kind2 (未启用), 密林树冠纹理是冠内明暗不是草叶。
+        // 鑽夊彾 (#1694 r13): 琛屽煙娓哥▼鎷嗗垎 鈫?鍓嶇紑鍜?鈫?娈佃〃 鈫?鐖跺瓙缃?鈫?
+        // 瀛愯鏁?鈫?鍙跺皷鍥炴函鏇茬嚎銆?
+        // r27: 浠呰崏妲芥墽琛?鈥?妫灄妲借窇鑽夊彾閾炬妸鏍戝啝浜剨绾圭悊褰?鑽夊彾" (瀹炴祴
+        //   鍙跺皷F=4814) 杈撳嚭鏁板崈鏉￠粍甯︽洸绾胯鐩栨爲鍐犲尯, 鐩存帴杩濆弽楠屾敹
+        //   "姣忔５鏍?1榛勫共+1缁垮啝闂悎" (鏍戞灄鐗╃悊鏁版嵁鏃犺崏鍙?銆傛爲鏋濈骇缁嗚妭
+        //   灞炲瀭鏌?kind2 (鏈惎鐢?, 瀵嗘灄鏍戝啝绾圭悊鏄啝鍐呮槑鏆椾笉鏄崏鍙躲€?
         uint32_t runN = 0;
         if (slot == 1) {
         runCS(ctx, s_gpu.csB[B_RunCount], kWorkRes / 64, 1, 1,
@@ -1025,17 +1046,17 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         runN = ro[kWorkRes];
         }
         if (slot == 0) out.chainF = (int)runN; else out.chainG = (int)runN;
-        if (slot == 1) {                       // r27: 草叶链仅草槽
-        // 段表 (每 RUN 一线程; rowOff 走 SRV)
+        if (slot == 1) {                       // r27: 鑽夊彾閾句粎鑽夋Ы
+        // 娈佃〃 (姣?RUN 涓€绾跨▼; rowOff 璧?SRV)
         runCS(ctx, s_gpu.csB[B_RunEmit], runN / 64 + 1, 1, 1,
               { {3, s_gpu.srvFeat}, {11, s_gpu.srvRowOff} },
               { {6, s_gpu.uRun} });
-        // 父子网 (唯一父 → uRunPrev; 段表经 UAV 自读, bRun 不绑 SRV)
-        // r25: 子计数同步 GPU 并行 — uAux(槽4)=uChildCnt, csStitch 原子累计
+        // 鐖跺瓙缃?(鍞竴鐖?鈫?uRunPrev; 娈佃〃缁?UAV 鑷, bRun 涓嶇粦 SRV)
+        // r25: 瀛愯鏁板悓姝?GPU 骞惰 鈥?uAux(妲?)=uChildCnt, csStitch 鍘熷瓙绱
         ctx->ClearUnorderedAccessViewUint(s_gpu.uavChildCnt, z);
         setCB(ctx, [&] {
             CBRecog c = cb;
-            c.r3[2] = 1;                        // 清 uMisc[26..26]
+            c.r3[2] = 1;                        // 娓?uMisc[26..26]
             c.r5[1] = 0;
             c.r5[2] = 26;
             return c;
@@ -1046,7 +1067,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
               { {11, s_gpu.srvRowOff} },
               { {6, s_gpu.uRun}, {7, s_gpu.uRunPrev},
                 {4, s_gpu.uavChildCnt} });
-        // 叶尖提取 (GPU 并行紧凑, 计数入 uMisc[26]; #8112 纯 GPU)
+        // 鍙跺皷鎻愬彇 (GPU 骞惰绱у噾, 璁℃暟鍏?uMisc[26]; #8112 绾?GPU)
         runCS(ctx, s_gpu.csB[B_Tips], runN / 64 + 1, 1, 1,
               { {9, s_gpu.srvRun}, {11, s_gpu.srvRowOff},
                 {14, s_gpu.srvChildCnt} },
@@ -1057,7 +1078,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
             readStaging(ctx, s_gpu.stMisc, mt, sizeof(mt));
             const uint32_t tipN = mt[26];
             if (slot == 0) out.tipF = (int)tipN; else out.tipG = (int)tipN;
-            // 叶尖回溯曲线 (每叶尖一线程; t13=叶尖表; r5.z=tipN B期复用)
+            // 鍙跺皷鍥炴函鏇茬嚎 (姣忓彾灏栦竴绾跨▼; t13=鍙跺皷琛? r5.z=tipN B鏈熷鐢?
             setCB(ctx, [&] { CBRecog c = cb; c.r5[2] = (float)tipN; return c; }());
             runCS(ctx, s_gpu.csB[B_ChainEmit], tipN / 64 + 1, 1, 1,
                   { {3, s_gpu.srvFeat}, {9, s_gpu.srvRun},
@@ -1066,26 +1087,26 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                   { {0, s_gpu.uMisc}, {2, s_gpu.uCHdr}, {3, s_gpu.uCPt} });
             setCB(ctx, cb);
         }
-        }   // end r27 slot==1 草叶链
+        }   // end r27 slot==1 鑽夊彾閾?
         trace(slot == 0 ? "slot0-done" : "slot1-done");
         out.candCount = (int)candN;
     }
     unbindAll(ctx);
     out.msGpu = (float)(platformGetTime() - tGpu0) * 1000.0f;
 
-    // ── 最终回读: misc(pt/hdr) → ent/chdr/cpt ──
+    // 鈹€鈹€ 鏈€缁堝洖璇? misc(pt/hdr) 鈫?ent/chdr/cpt 鈹€鈹€
     uint32_t misc[32] = {};
     ctx->CopyResource(s_gpu.stMisc, s_gpu.bMisc);
     readStaging(ctx, s_gpu.stMisc, misc, sizeof(misc));
     const uint32_t ptCnt = misc[4] < kMaxCurvePts ? misc[4] : kMaxCurvePts;
-    printf("[识别#1694] maxEntArea=%u contourReach=%u contourEmit=%u "
-           "剔(area=%u 行稀=%u 弥散=%u)\n",
+    printf("[璇嗗埆#1694] maxEntArea=%u contourReach=%u contourEmit=%u "
+           "鍓?area=%u 琛岀█=%u 寮ユ暎=%u)\n",
            misc[10], misc[13], misc[14], misc[11], misc[12], misc[15]);
-    printf("[识别#1694] r27b 松树: pineN=%u 实体=%u 冠=%u 干=%u "
-           "pineCand=%u hdrCnt=%u ptCnt=%u 首植被=%u np0=%u purge剔=%u\n",
+    printf("[璇嗗埆#1694] r27b 鏉炬爲: pineN=%u 瀹炰綋=%u 鍐?%u 骞?%u "
+           "pineCand=%u hdrCnt=%u ptCnt=%u 棣栨琚?%u np0=%u purge鍓?%u\n",
            misc[9], misc[29], misc[30], misc[31], misc[8], misc[5], ptCnt,
            misc[20], misc[21], misc[28]);
-    printf("[识别#1694] r25 脊段回溯: 叶尖F/G=%d/%d 到达=%u 短拒=%u 点拒=%u\n",
+    printf("[璇嗗埆#1694] r25 鑴婃鍥炴函: 鍙跺皷F/G=%d/%d 鍒拌揪=%u 鐭嫆=%u 鐐规嫆=%u\n",
            out.tipF, out.tipG, misc[16], misc[17], misc[19]);
     const uint32_t hdrCnt = misc[5] < kMaxCurves ? misc[5] : kMaxCurves;
     std::vector<uint8_t> entRaw((size_t)2048 * 4 * 16);
@@ -1103,7 +1124,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         readStaging(ctx, s_gpu.stCPt, ptRaw.data(), ptRaw.size());
     }
 
-    // ── 实体解析 ──
+    // 鈹€鈹€ 瀹炰綋瑙ｆ瀽 鈹€鈹€
     struct EG { float v[16]; };
     const EG* ents = (const EG*)entRaw.data();
     {
@@ -1123,7 +1144,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                     }
                 }
             }
-        printf("[识别#1694] uEnt keep=%d (slot0 pine型=%d) P槽=[%s]\n",
+        printf("[璇嗗埆#1694] uEnt keep=%d (slot0 pine鍨?%d) P妲?[%s]\n",
                keepN, pineN, pslots);
     }
     for (int slot = 0; slot < 2; slot++) {
@@ -1143,7 +1164,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
             out.entities.push_back(E);
         }
     }
-    // ── 曲线解析 ──
+    // 鈹€鈹€ 鏇茬嚎瑙ｆ瀽 鈹€鈹€
     struct HG { int32_t v[4]; };
     const HG* hdrs = (const HG*)hdrRaw.data();
     const float* pts = (const float*)ptRaw.data();
@@ -1159,11 +1180,11 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         Curve C;
         C.kind = ks / 16;
         C.species = ks % 16;
-        if (C.kind == 5) {          // r27b: GPU 松树三角冠 — 几何先验形状
-            C.kind = CK_Crown;      //   (边线允许穿树间暗缝), 跳 mask 校验
+        if (C.kind == 5) {          // r27b: GPU 鏉炬爲涓夎鍐?鈥?鍑犱綍鍏堥獙褰㈢姸
+            C.kind = CK_Crown;      //   (杈圭嚎鍏佽绌挎爲闂存殫缂?, 璺?mask 鏍￠獙
             C.fromCpu = true;
         }
-        if (C.kind == 6) {          // r27c: GPU 松树干 — 冠底短竖线模型
+        if (C.kind == 6) {          // r27c: GPU 鏉炬爲骞?鈥?鍐犲簳鐭珫绾挎ā鍨?
             C.kind = CK_Trunk;
             C.fromCpu = true;
         }
@@ -1175,9 +1196,9 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
             C.v[k] = pts[(start + k) * 4 + 1];
             C.halfW[k] = pts[(start + k) * 4 + 2];
         }
-        // r26 解析层闸门: UV 越界 (>1.5) = GPU 点数据竞争/损坏 (实测出现
-        //   2^18 倍数坐标 → 弧长重采样 5.4 亿次 → 数十GB分配挂死系统)。
-        //   整条丢弃, 不进显示/校验。
+        // r26 瑙ｆ瀽灞傞椄闂? UV 瓒婄晫 (>1.5) = GPU 鐐规暟鎹珵浜?鎹熷潖 (瀹炴祴鍑虹幇
+        //   2^18 鍊嶆暟鍧愭爣 鈫?寮ч暱閲嶉噰鏍?5.4 浜挎 鈫?鏁板崄GB鍒嗛厤鎸傛绯荤粺)銆?
+        //   鏁存潯涓㈠純, 涓嶈繘鏄剧ず/鏍￠獙銆?
         bool oob = false;
         for (int k = 0; k < n && !oob; k++)
             oob = !(C.u[k] > -1.5f && C.u[k] < 1.5f && C.v[k] > -1.5f &&
@@ -1190,7 +1211,7 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
                                                  sizeof(b)) && b[0] == '1';
             }();
             if (s_oobTrace) {
-                printf("[识别R26] 垃圾曲线丢弃: hdr=%u start=%d n=%d kind=%d "
+                printf("[璇嗗埆R26] 鍨冨溇鏇茬嚎涓㈠純: hdr=%u start=%d n=%d kind=%d "
                        "slot=%d pts=",
                        h, start, n, ks / 16, slot);
                 for (int k = 0; k < n && k < 8; k++)
@@ -1203,17 +1224,17 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         out.curves.push_back(std::move(C));
     }
     if (skipStart | skipN | skipRange | skipOob)
-        printf("[识别#1694] 曲线头: hdr=%u ptCnt=%u 解析=%d skip(start<0)=%d "
-               "skip(n<2)=%d skip(越界)=%d skip(UV越界)=%d\n",
+        printf("[璇嗗埆#1694] 鏇茬嚎澶? hdr=%u ptCnt=%u 瑙ｆ瀽=%d skip(start<0)=%d "
+               "skip(n<2)=%d skip(瓒婄晫)=%d skip(UV瓒婄晫)=%d\n",
                hdrCnt, ptCnt, (int)out.curves.size(), skipStart, skipN,
                skipRange, skipOob);
     trace("parsed");
 
-    // ── 数值一致性校验 (vision 替代) + 线条表构建 ──
+    // 鈹€鈹€ 鏁板€间竴鑷存€ф牎楠?(vision 鏇夸唬) + 绾挎潯琛ㄦ瀯寤?鈹€鈹€
     {
         int k5 = 0;
         for (const auto& C : out.curves) if (C.fromCpu) k5++;
-        printf("[识别#1694] 解析后 fromCpu=%d curves=%d\n", k5,
+        printf("[璇嗗埆#1694] 瑙ｆ瀽鍚?fromCpu=%d curves=%d\n", k5,
                (int)out.curves.size());
     }
     validateAndBuildLines(out, maskF, maskG, kMres, work.data());
@@ -1221,27 +1242,27 @@ bool recognize(ID3D11Device* dev, ID3D11DeviceContext* ctx,
         int k5 = 0, k5ok = 0;
         for (const auto& C : out.curves)
             if (C.fromCpu) { k5++; if (C.ok) k5ok++; }
-        printf("[识别#1694] 校验后 fromCpu=%d ok=%d curves=%d entities=%d\n",
+        printf("[璇嗗埆#1694] 鏍￠獙鍚?fromCpu=%d ok=%d curves=%d entities=%d\n",
                k5, k5ok, (int)out.curves.size(), (int)out.entities.size());
     }
     trace("validated");
     const double t1 = platformGetTime();
     out.msTotal = (float)(t1 - t0) * 1000.0f;
     buildStatsLine(out);
-    dbgPrint("[识别#1694] GPU识别: cand=%d 种子F/G=%d/%d 链F/G=%d/%d "
-             "实体=%d 曲线=%d gpu=%.1fms 总=%.1fms | %s\n",
+    dbgPrint("[璇嗗埆#1694] GPU璇嗗埆: cand=%d 绉嶅瓙F/G=%d/%d 閾綟/G=%d/%d "
+             "瀹炰綋=%d 鏇茬嚎=%d gpu=%.1fms 鎬?%.1fms | %s\n",
              out.candCount, out.seedF, out.seedG, out.chainF, out.chainG,
              (int)out.entities.size(), (int)out.curves.size(),
              out.msGpu, out.msTotal, out.statsLine.c_str());
     if (out.validationFails)
-        dbgPrint("[识别#1694] ⚠ 校验失败%d条:\n%s", out.validationFails,
+        dbgPrint("[璇嗗埆#1694] 鈿?鏍￠獙澶辫触%d鏉?\n%s", out.validationFails,
                  out.failSummary.c_str());
     return true;
 }
 
 // ============================================================================
-// 数值一致性校验 (vision 禁用环境下的可审计证据) + ps_sway 线条表构建
-//   硬校验: 中心线点∈mask / 树冠封闭+内部覆盖率+面积匹配 / 树干根锚吸附
+// 鏁板€间竴鑷存€ф牎楠?(vision 绂佺敤鐜涓嬬殑鍙璁¤瘉鎹? + ps_sway 绾挎潯琛ㄦ瀯寤?
+//   纭牎楠? 涓績绾跨偣鈭坢ask / 鏍戝啝灏侀棴+鍐呴儴瑕嗙洊鐜?闈㈢Н鍖归厤 / 鏍戝共鏍归敋鍚搁檮
 // ============================================================================
 static bool maskAt(const uint8_t* m, int mres, float u, float v) {
     if (u < 0.0f || v < 0.0f || u >= 1.0f || v >= 1.0f) return false;
@@ -1250,7 +1271,7 @@ static bool maskAt(const uint8_t* m, int mres, float u, float v) {
     y = (std::max)(0, (std::min)(mres - 1, y));
     return m[(size_t)y * mres + x] >= 128;
 }
-// featTex slot-bit 图 (TEMP对账回查; kWorkRes²) — 诊断 off 点的 GPU 端真值
+// featTex slot-bit 鍥?(TEMP瀵硅处鍥炴煡; kWorkRes虏) 鈥?璇婃柇 off 鐐圭殑 GPU 绔湡鍊?
 static float polyArea(const Curve& C) {
     float a = 0;
     int n = (int)C.u.size();
@@ -1272,11 +1293,11 @@ static bool pointInPoly(const Curve& C, float x, float y) {
     return in;
 }
 
-// Chaikin 切角平滑 (树冠阶梯多边形→圆润轮廓; 闭曲线; 半宽同步插值)
+// Chaikin 鍒囪骞虫粦 (鏍戝啝闃舵澶氳竟褰⑩啋鍦嗘鼎杞粨; 闂洸绾? 鍗婂鍚屾鎻掑€?
 static void chaikinSmooth(Curve& C, int iter) {
     for (int it = 0; it < iter; it++) {
         size_t n = C.u.size();
-        if (n < 3 || C.u.size() > 600) break;   // break→仍走末尾重闭合
+        if (n < 3 || C.u.size() > 600) break;   // break鈫掍粛璧版湯灏鹃噸闂悎
         std::vector<float> ou, ov, oh;
         ou.swap(C.u);
         ov.swap(C.v);
@@ -1296,14 +1317,14 @@ static void chaikinSmooth(Curve& C, int iter) {
             C.v.push_back(ay * 0.25f + by * 0.75f);
             C.halfW.push_back(aw * 0.25f + bw * 0.75f);
         }
-        if (!C.closed && n >= 2) {   // 开曲线保留末端点
+        if (!C.closed && n >= 2) {   // 寮€鏇茬嚎淇濈暀鏈鐐?
             C.u.push_back(ou.back());
             C.v.push_back(ov.back());
             C.halfW.push_back(oh.back());
         }
     }
-    // 闭曲线: Chaikin 把 GPU 闭合副本点变为过渡点 (末点≠首点) → 显式重闭合
-    //   (#1694: 27条"未闭合"校验失败的根因)
+    // 闂洸绾? Chaikin 鎶?GPU 闂悎鍓湰鐐瑰彉涓鸿繃娓＄偣 (鏈偣鈮犻鐐? 鈫?鏄惧紡閲嶉棴鍚?
+    //   (#1694: 27鏉?鏈棴鍚?鏍￠獙澶辫触鐨勬牴鍥?
     if (C.closed && !C.u.empty()) {
         C.u.push_back(C.u[0]);
         C.v.push_back(C.v[0]);
@@ -1311,18 +1332,18 @@ static void chaikinSmooth(Curve& C, int iter) {
     }
 }
 
-// 三次贝塞尔求值 (B(t), t∈[0,1]) — overlay 绘制 / bezCheck 采样共用
+// 涓夋璐濆灏旀眰鍊?(B(t), t鈭圼0,1]) 鈥?overlay 缁樺埗 / bezCheck 閲囨牱鍏辩敤
 static float bezEval(float p0, float p1, float p2, float p3, float t) {
     float mt = 1 - t;
     return mt * mt * mt * p0 + 3 * mt * mt * t * p1 + 3 * mt * t * t * p2 +
            t * t * t * p3;
 }
 
-// 折线 → 三次贝塞尔样条 (#8104: 物理数据 = 贝塞尔曲线, 替代阶梯折线)
-//   弧长均匀重采样 (~12工作px) → Chaikin 切角 x2 → 二次B样条升阶三次贝塞尔
-//   (C1连续; 控制点与形体贴合, 无折线感/无过冲尖角)。
-//   m/mres/cx/cy: 线框 mask+质心 (可选) — 出界采样点沿质心方向二分拉回
-//   线框内 ("线框外无物理数据"硬保证; 质心缺省用曲线点均值)。
+// 鎶樼嚎 鈫?涓夋璐濆灏旀牱鏉?(#8104: 鐗╃悊鏁版嵁 = 璐濆灏旀洸绾? 鏇夸唬闃舵鎶樼嚎)
+//   寮ч暱鍧囧寑閲嶉噰鏍?(~12宸ヤ綔px) 鈫?Chaikin 鍒囪 x2 鈫?浜屾B鏍锋潯鍗囬樁涓夋璐濆灏?
+//   (C1杩炵画; 鎺у埗鐐逛笌褰綋璐村悎, 鏃犳姌绾挎劅/鏃犺繃鍐插皷瑙?銆?
+//   m/mres/cx/cy: 绾挎 mask+璐ㄥ績 (鍙€? 鈥?鍑虹晫閲囨牱鐐规部璐ㄥ績鏂瑰悜浜屽垎鎷夊洖
+//   绾挎鍐?("绾挎澶栨棤鐗╃悊鏁版嵁"纭繚璇? 璐ㄥ績缂虹渷鐢ㄦ洸绾跨偣鍧囧€?銆?
 static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
                              float cx = 0.5f, float cy = 0.5f) {
     C.bez.clear();
@@ -1332,24 +1353,24 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
                                        "FCC_RECOG_TRACE", b, sizeof(b)) &&
                                  b[0] == '1'; }();
     if (s_bTrace) {
-        printf("[识别R26] B:enter n=%d closed=%d\n", (int)n,
+        printf("[璇嗗埆R26] B:enter n=%d closed=%d\n", (int)n,
                (int)C.closed);
         fflush(stdout);
     }
-    if (n < 2) { C.ok = false; if(C.failReason.empty()) C.failReason = "折线点<2"; return; }
-    if (!m || mres <= 0) {                       // 质心缺省: 曲线点均值
+    if (n < 2) { C.ok = false; if(C.failReason.empty()) C.failReason = "鎶樼嚎鐐?2"; return; }
+    if (!m || mres <= 0) {                       // 璐ㄥ績缂虹渷: 鏇茬嚎鐐瑰潎鍊?
         cx = cy = 0;
         for (size_t i = 0; i < n; i++) { cx += C.u[i]; cy += C.v[i]; }
         cx /= (float)n; cy /= (float)n;
     }
-    // ── 弧长均匀重采样 (STEP≈12工作px) ──
+    // 鈹€鈹€ 寮ч暱鍧囧寑閲嶉噰鏍?(STEP鈮?2宸ヤ綔px) 鈹€鈹€
     const float STEP = 12.0f / (float)kWorkRes;
     float total = 0;
     for (size_t i = 0; i + 1 < n; i++)
         total += hypotf(C.u[i + 1] - C.u[i], C.v[i + 1] - C.v[i]);
-    // r26 防御钳制: 折线总长 >4 (全图4倍) = GPU点数据竞争/损坏 (实测
-    //   total=6291456 → steps=5.4亿 → 重采样循环分配数十GB 挂死系统)。
-    //   直接淘汰该曲线, 不再重采样。
+    // r26 闃插尽閽冲埗: 鎶樼嚎鎬婚暱 >4 (鍏ㄥ浘4鍊? = GPU鐐规暟鎹珵浜?鎹熷潖 (瀹炴祴
+    //   total=6291456 鈫?steps=5.4浜?鈫?閲嶉噰鏍峰惊鐜垎閰嶆暟鍗丟B 鎸傛绯荤粺)銆?
+    //   鐩存帴娣樻卑璇ユ洸绾? 涓嶅啀閲嶉噰鏍枫€?
     if (s_bTrace && total > 2.0f) {
         float mxu = 0, mxv = 0;
         size_t mi = 0;
@@ -1357,7 +1378,7 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
             if (fabsf(C.u[i]) > mxu) { mxu = fabsf(C.u[i]); mi = i; }
             if (fabsf(C.v[i]) > mxv) mxv = fabsf(C.v[i]);
         }
-        printf("[识别R26] B:GARBAGE total=%.1f n=%d kind=%d closed=%d "
+        printf("[璇嗗埆R26] B:GARBAGE total=%.1f n=%d kind=%d closed=%d "
                "maxu=%.4f maxv=%.4f at=%d pts=",
                total, (int)n, (int)C.kind, (int)C.closed, mxu, mxv, (int)mi);
         for (size_t i = 0; i < n && i < 16; i++)
@@ -1367,14 +1388,14 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
     }
     if (total > 4.0f) {
         C.ok = false;
-        if (C.failReason.empty()) C.failReason = "折线弧长异常(点数据损坏)";
+        if (C.failReason.empty()) C.failReason = "鎶樼嚎寮ч暱寮傚父(鐐规暟鎹崯鍧?";
         C.bez.clear();
         return;
     }
     int steps = (std::max)(C.closed ? 3 : 2,
                            (int)(total / STEP) + 1);
     if (s_bTrace) {
-        printf("[识别R26] B:resample total=%.4f steps=%d\n", total, steps);
+        printf("[璇嗗埆R26] B:resample total=%.4f steps=%d\n", total, steps);
         fflush(stdout);
     }
     std::vector<float> ru, rv;
@@ -1396,19 +1417,19 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
         ru.push_back(C.u[seg] + (C.u[seg + 1] - C.u[seg]) * t);
         rv.push_back(C.v[seg] + (C.v[seg + 1] - C.v[seg]) * t);
     }
-    if (C.closed && ru.size() >= 2) {            // 闭合末点回正 (首点副本)
+    if (C.closed && ru.size() >= 2) {            // 闂悎鏈偣鍥炴 (棣栫偣鍓湰)
         ru.back() = ru.front();
         rv.back() = rv.front();
-    } else if (!C.closed) {                      // 开曲线: 端点钳位 (根/梢精确)
+    } else if (!C.closed) {                      // 寮€鏇茬嚎: 绔偣閽充綅 (鏍?姊㈢簿纭?
         ru.front() = C.u.front();  rv.front() = C.v.front();
         ru.back() = C.u.back();    rv.back() = C.v.back();
     }
-    // ── Taubin λ|μ 平滑 (等距重采样点上; 仅闭合冠 — 开曲线(干/叶)是
-    //   1-3px 窄结构, 平滑位移会整体推离中心线, #8104) ──
+    // 鈹€鈹€ Taubin 位|渭 骞虫粦 (绛夎窛閲嶉噰鏍风偣涓? 浠呴棴鍚堝啝 鈥?寮€鏇茬嚎(骞?鍙?鏄?
+    //   1-3px 绐勭粨鏋? 骞虫粦浣嶇Щ浼氭暣浣撴帹绂讳腑蹇冪嚎, #8104) 鈹€鈹€
     if (C.closed) {
         const float wl[2] = {0.5f, -0.53f};
         size_t q = ru.size();
-        for (int pair = 0; pair < 1 && q >= 3; pair++)   // 1对 (轻量圆化)
+        for (int pair = 0; pair < 1 && q >= 3; pair++)   // 1瀵?(杞婚噺鍦嗗寲)
             for (int half = 0; half < 2; half++) {
                 float w = wl[half];
                 std::vector<float> nu(q), nv(q);
@@ -1421,7 +1442,7 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
                 rv.swap(nv);
             }
     }
-    // ── Chaikin 切角 x2 (重采样点=密集等距点, 切角后平滑贴合) ──
+    // 鈹€鈹€ Chaikin 鍒囪 x2 (閲嶉噰鏍风偣=瀵嗛泦绛夎窛鐐? 鍒囪鍚庡钩婊戣创鍚? 鈹€鈹€
     std::vector<float> su, sv;
     for (int it = 0; it < 2; it++) {
         size_t q = ru.size();
@@ -1435,21 +1456,21 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
             su.push_back(ru[i] * 0.25f + ru[j] * 0.75f);
             sv.push_back(rv[i] * 0.25f + rv[j] * 0.75f);
         }
-        if (!C.closed) {                         // 开曲线保端点
+        if (!C.closed) {                         // 寮€鏇茬嚎淇濈鐐?
             su.insert(su.begin(), ru.front());
             sv.insert(sv.begin(), rv.front());
             su.push_back(ru.back());
             sv.push_back(rv.back());
-        } else {                                 // 闭合: 末点回正
+        } else {                                 // 闂悎: 鏈偣鍥炴
             su.back() = su.front();
             sv.back() = sv.front();
         }
         ru.swap(su);
         rv.swap(sv);
     }
-    // ── 出界点拉回线框内 (最近on格搜索; #8104 硬验收前置) ──
-    //   方环扩展找最近 on 格, 点=格中心 — 位移最小且与质心位置无关
-    //   (旧质心方向法在质心落 mask 外时方向反、拉回失效)。
+    // 鈹€鈹€ 鍑虹晫鐐规媺鍥炵嚎妗嗗唴 (鏈€杩憃n鏍兼悳绱? #8104 纭獙鏀跺墠缃? 鈹€鈹€
+    //   鏂圭幆鎵╁睍鎵炬渶杩?on 鏍? 鐐?鏍间腑蹇?鈥?浣嶇Щ鏈€灏忎笖涓庤川蹇冧綅缃棤鍏?
+    //   (鏃ц川蹇冩柟鍚戞硶鍦ㄨ川蹇冭惤 mask 澶栨椂鏂瑰悜鍙嶃€佹媺鍥炲け鏁?銆?
     if (m && mres > 0) {
         for (size_t i = 0; i < ru.size(); i++) {
             if (maskAt(m, mres, ru[i], rv[i])) continue;
@@ -1457,7 +1478,7 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
             px = (std::max)(0, (std::min)(mres - 1, px));
             py = (std::max)(0, (std::min)(mres - 1, py));
             bool found = false;
-            for (int rr = 0; rr <= 3 && !found; rr++)    // ≤3格 (=12工作px)
+            for (int rr = 0; rr <= 3 && !found; rr++)    // 鈮?鏍?(=12宸ヤ綔px)
                 for (int oy = -rr; oy <= rr && !found; oy++)
                     for (int ox = -rr; ox <= rr; ox++) {
                         if ((std::max)(abs(ox), abs(oy)) != rr) continue;
@@ -1473,13 +1494,13 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
                     }
         }
     }
-    // ── 二次B样条升阶 → 三次贝塞尔段 (C1连续) ──
-    //   B样条段 i: B0=mid(P[i],P[i+1]) B1=P[i+1] B2=mid(P[i+1],P[i+2])
-    //   升阶: C1=B0+2/3(B1-B0) C2=B2+2/3(B1-B2)
+    // 鈹€鈹€ 浜屾B鏍锋潯鍗囬樁 鈫?涓夋璐濆灏旀 (C1杩炵画) 鈹€鈹€
+    //   B鏍锋潯娈?i: B0=mid(P[i],P[i+1]) B1=P[i+1] B2=mid(P[i+1],P[i+2])
+    //   鍗囬樁: C1=B0+2/3(B1-B0) C2=B2+2/3(B1-B2)
     size_t N = ru.size();
-    if (N < 3) return;                           // 过短: 留空折线回退
+    if (N < 3) return;                           // 杩囩煭: 鐣欑┖鎶樼嚎鍥為€€
     if (s_bTrace) {
-        printf("[识别R26] B:emit N=%d\n", (int)N);
+        printf("[璇嗗埆R26] B:emit N=%d\n", (int)N);
         fflush(stdout);
     }
     auto emitSeg = [&](float b0x, float b0y, float b1x, float b1y,
@@ -1494,7 +1515,7 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
         C.bez.push_back(B);
     };
     if (C.closed) {
-        size_t M = N - 1;                        // 唯一点数 (末点=首点副本)
+        size_t M = N - 1;                        // 鍞竴鐐规暟 (鏈偣=棣栫偣鍓湰)
         for (size_t i = 0; i < M; i++) {
             size_t i1 = (i + 1) % M, i2 = (i + 2) % M;
             emitSeg((ru[i] + ru[i1]) * 0.5f, (rv[i] + rv[i1]) * 0.5f,
@@ -1502,7 +1523,7 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
                     (ru[i1] + ru[i2]) * 0.5f, (rv[i1] + rv[i2]) * 0.5f);
         }
     } else {
-        std::vector<float> qu(ru), qv(rv);       // 补重节点: 端点精确钳位
+        std::vector<float> qu(ru), qv(rv);       // 琛ラ噸鑺傜偣: 绔偣绮剧‘閽充綅
         qu.insert(qu.begin(), ru.front());
         qv.insert(qv.begin(), rv.front());
         qu.push_back(ru.back());
@@ -1515,11 +1536,11 @@ static void polylineToBezier(Curve& C, const uint8_t* m = nullptr, int mres = 0,
     }
 }
 
-// 草叶折线端部修剪 (#1694 多模态终审: 链串接后个别草叶首/尾伸入草丛间
-//   暗滩/湿沙缝隙 — mask 格级判据看不见格内暗像素, 叶尖/根"漂"在非草上。
-//   像素级绿优势 2g-r-b: 草叶≥20, 暗滩/沙<10。从两端剪掉连续暗段
-//   (按弧长: <60%总长才剪, 防整条暗叶误剪; 中段分散暗点容忍 — 视觉
-//   连续性优先)。work=nullptr 时跳过 (无像素可查)。
+// 鑽夊彾鎶樼嚎绔儴淇壀 (#1694 澶氭ā鎬佺粓瀹? 閾句覆鎺ュ悗涓埆鑽夊彾棣?灏句几鍏ヨ崏涓涢棿
+//   鏆楁哗/婀挎矙缂濋殭 鈥?mask 鏍肩骇鍒ゆ嵁鐪嬩笉瑙佹牸鍐呮殫鍍忕礌, 鍙跺皷/鏍?婕?鍦ㄩ潪鑽変笂銆?
+//   鍍忕礌绾х豢浼樺娍 2g-r-b: 鑽夊彾鈮?0, 鏆楁哗/娌?10銆備粠涓ょ鍓帀杩炵画鏆楁
+//   (鎸夊姬闀? <60%鎬婚暱鎵嶅壀, 闃叉暣鏉℃殫鍙惰鍓? 涓鍒嗘暎鏆楃偣瀹瑰繊 鈥?瑙嗚
+//   杩炵画鎬т紭鍏?銆倃ork=nullptr 鏃惰烦杩?(鏃犲儚绱犲彲鏌?銆?
 static void trimBladeEnds(Curve& C, const uint8_t* work) {
     if (!work) return;
     auto greenAt = [&](size_t i) {
@@ -1537,7 +1558,7 @@ static void trimBladeEnds(Curve& C, const uint8_t* work) {
         total += hypotf(C.u[i + 1] - C.u[i], C.v[i + 1] - C.v[i]);
     if (total < 1e-6f) return;
     const int kDark = 10;
-    // 首端连续暗段弧长
+    // 棣栫杩炵画鏆楁寮ч暱
     size_t head = 0;
     float headLen = 0;
     while (head < n && greenAt(head) < kDark) {
@@ -1546,8 +1567,8 @@ static void trimBladeEnds(Curve& C, const uint8_t* work) {
                               C.v[head + 1] - C.v[head]);
         head++;
     }
-    if (head >= n || headLen > 0.60f * total) head = 0;   // 全暗/过长 → 不剪
-    // 尾端连续暗段弧长
+    if (head >= n || headLen > 0.60f * total) head = 0;   // 鍏ㄦ殫/杩囬暱 鈫?涓嶅壀
+    // 灏剧杩炵画鏆楁寮ч暱
     size_t tail = 0;
     float tailLen = 0;
     for (size_t k = n; k > head; k--) {
@@ -1558,9 +1579,9 @@ static void trimBladeEnds(Curve& C, const uint8_t* work) {
                               C.v[k - 1] - C.v[k - 2]);
     }
     if (tail >= n || tailLen > 0.60f * total) tail = 0;
-    if (head + tail > n - 3) return;                      // 剩余<3点 → 不剪
-    if (head < 2 && tail < 2) return;                     // 不足2点不动
-    dbgPrint("[识别#1694] 草叶修剪: head=%d(%.3f) tail=%d(%.3f) n=%d\n",
+    if (head + tail > n - 3) return;                      // 鍓╀綑<3鐐?鈫?涓嶅壀
+    if (head < 2 && tail < 2) return;                     // 涓嶈冻2鐐逛笉鍔?
+    dbgPrint("[璇嗗埆#1694] 鑽夊彾淇壀: head=%d(%.3f) tail=%d(%.3f) n=%d\n",
              (int)head, headLen, (int)tail, tailLen, (int)n);
     if (head) {
         C.u.erase(C.u.begin(), C.u.begin() + head);
@@ -1575,22 +1596,22 @@ static void trimBladeEnds(Curve& C, const uint8_t* work) {
     }
 }
 
-// ── r29h 草叶链几何框截断 (风主验收红线: 线框外零物理数据) ──
-//   根因链: fx_curve_mask 光栅化末尾 blurR=1 盒模糊 → mask 柔边带宽
-//   1格 (边缘值≈170 ≥128 仍判内) → GPU 草链沿柔边带生长越出显示框线
-//   0-3格 (fb 审计: 34条草曲线出框, 14条 100% 采样点出框) → bezCheck
-//   用同一柔边 mask 全数通过 (onMask 1.000 / fail=0 = 校验盲区)。
-//   修复: 草 mask 腐蚀 1 格 (min 3x3) 得几何框 maskGe — 柔边带归零;
-//   链点按 maskGe 从两端截断 (部分出框 → 保框内段; 全出框 → 清空由
-//   调用方淘汰); 拟合/校验同源 maskGe → 曲线 100% 落在显示框几何内。
-//   (裁剪替代整条淘汰: 框边草丛密, 出框链多半段在框内 — 整杀会在框
-//   边缘留数据豁口, 违反"草叶一根一根铺满"验收)
+// 鈹€鈹€ r29h 鑽夊彾閾惧嚑浣曟鎴柇 (椋庝富楠屾敹绾㈢嚎: 绾挎澶栭浂鐗╃悊鏁版嵁) 鈹€鈹€
+//   鏍瑰洜閾? fx_curve_mask 鍏夋爡鍖栨湯灏?blurR=1 鐩掓ā绯?鈫?mask 鏌旇竟甯﹀
+//   1鏍?(杈圭紭鍊尖増170 鈮?28 浠嶅垽鍐? 鈫?GPU 鑽夐摼娌挎煍杈瑰甫鐢熼暱瓒婂嚭鏄剧ず妗嗙嚎
+//   0-3鏍?(fb 瀹¤: 34鏉¤崏鏇茬嚎鍑烘, 14鏉?100% 閲囨牱鐐瑰嚭妗? 鈫?bezCheck
+//   鐢ㄥ悓涓€鏌旇竟 mask 鍏ㄦ暟閫氳繃 (onMask 1.000 / fail=0 = 鏍￠獙鐩插尯)銆?
+//   淇: 鑽?mask 鑵愯殌 1 鏍?(min 3x3) 寰楀嚑浣曟 maskGe 鈥?鏌旇竟甯﹀綊闆?
+//   閾剧偣鎸?maskGe 浠庝袱绔埅鏂?(閮ㄥ垎鍑烘 鈫?淇濇鍐呮; 鍏ㄥ嚭妗?鈫?娓呯┖鐢?
+//   璋冪敤鏂规窐姹?; 鎷熷悎/鏍￠獙鍚屾簮 maskGe 鈫?鏇茬嚎 100% 钀藉湪鏄剧ず妗嗗嚑浣曞唴銆?
+//   (瑁佸壀鏇夸唬鏁存潯娣樻卑: 妗嗚竟鑽変笡瀵? 鍑烘閾惧鍗婃鍦ㄦ鍐?鈥?鏁存潃浼氬湪妗?
+//   杈圭紭鐣欐暟鎹眮鍙? 杩濆弽"鑽夊彾涓€鏍逛竴鏍归摵婊?楠屾敹)
 static void clipBladeToMask(Curve& C, const uint8_t* m, int mres) {
     if (!m || C.u.size() < 3) return;
     size_t n = C.u.size();
     size_t head = 0;
     while (head < n && !maskAt(m, mres, C.u[head], C.v[head])) head++;
-    if (head >= n) {   // 全出框: 清空, 调用方按空曲线淘汰
+    if (head >= n) {   // 鍏ㄥ嚭妗? 娓呯┖, 璋冪敤鏂规寜绌烘洸绾挎窐姹?
         C.u.clear();
         C.v.clear();
         C.halfW.clear();
@@ -1599,9 +1620,9 @@ static void clipBladeToMask(Curve& C, const uint8_t* m, int mres) {
     size_t tail = 0;
     while (tail + 1 < n && !maskAt(m, mres, C.u[n - 1 - tail], C.v[n - 1 - tail]))
         tail++;
-    if (head < 2 && tail < 2) return;        // 端部干净/仅1点浮动 → 不动
-    if (head + tail > n - 3) return;         // 截后<3点 → 交给 bezCheck 兜底
-    dbgPrint("[识别#1694] 草叶框裁: head=%d tail=%d n=%d\n", (int)head,
+    if (head < 2 && tail < 2) return;        // 绔儴骞插噣/浠?鐐规诞鍔?鈫?涓嶅姩
+    if (head + tail > n - 3) return;         // 鎴悗<3鐐?鈫?浜ょ粰 bezCheck 鍏滃簳
+    dbgPrint("[璇嗗埆#1694] 鑽夊彾妗嗚: head=%d tail=%d n=%d\n", (int)head,
              (int)tail, (int)n);
     if (head) {
         C.u.erase(C.u.begin(), C.u.begin() + head);
@@ -1615,13 +1636,13 @@ static void clipBladeToMask(Curve& C, const uint8_t* m, int mres) {
         if (!C.halfW.empty()) C.halfW.resize(C.halfW.size() - tail);
     }
 }
-// ── r29g3 草叶根梢定向 (统一架构: 判定在数据源头重排, 所有消费方
-//    dx11_sway GPU表/显示层/exportJson 直接用 pts[0]=根) ──
-//   判据优先级:
-//   1) 地面锚定 (绝对物理): 根端 = 靠近所属草簇实体地面线 rootY (簇
-//      mask 最低行 = 地面接触点) 的一端
-//   2) 形态学 tie-break: 单子叶草叶根粗尖细 (halfW 锥形)
-//   多模态+diff 实证: 链拓扑/方位(v大小)单独判定反向率高达 65%
+// 鈹€鈹€ r29g3 鑽夊彾鏍规ⅱ瀹氬悜 (缁熶竴鏋舵瀯: 鍒ゅ畾鍦ㄦ暟鎹簮澶撮噸鎺? 鎵€鏈夋秷璐规柟
+//    dx11_sway GPU琛?鏄剧ず灞?exportJson 鐩存帴鐢?pts[0]=鏍? 鈹€鈹€
+//   鍒ゆ嵁浼樺厛绾?
+//   1) 鍦伴潰閿氬畾 (缁濆鐗╃悊): 鏍圭 = 闈犺繎鎵€灞炶崏绨囧疄浣撳湴闈㈢嚎 rootY (绨?
+//      mask 鏈€浣庤 = 鍦伴潰鎺ヨЕ鐐? 鐨勪竴绔?
+//   2) 褰㈡€佸 tie-break: 鍗曞瓙鍙惰崏鍙舵牴绮楀皷缁?(halfW 閿ュ舰)
+//   澶氭ā鎬?diff 瀹炶瘉: 閾炬嫇鎵?鏂逛綅(v澶у皬)鍗曠嫭鍒ゅ畾鍙嶅悜鐜囬珮杈?65%
 static void orientBladeRoots(Result& out) {
     int flipped = 0, kept = 0;
     for (auto& C : out.curves) {
@@ -1637,7 +1658,7 @@ static void orientBladeRoots(Result& out) {
             }
             if (q > 0) { hwFront /= q; hwBack /= q; }
         }
-        bool rooted = hwFront >= hwBack;             // 形态学 tie-breaker
+        bool rooted = hwFront >= hwBack;             // 褰㈡€佸 tie-breaker
         float cxM = 0, vM = 0;
         for (int k = 0; k < n; k++) { cxM += C.u[k]; vM += C.v[k]; }
         cxM /= n; vM /= n;
@@ -1652,10 +1673,10 @@ static void orientBladeRoots(Result& out) {
         if (best && bestD < 0.30f) {
             float dF = fabsf(C.v.front() - best->rootY);
             float dB = fabsf(C.v.back() - best->rootY);
-            if (fabsf(dF - dB) > 0.01f)              // 锚定差异显著才覆盖
+            if (fabsf(dF - dB) > 0.01f)              // 閿氬畾宸紓鏄捐憲鎵嶈鐩?
                 rooted = dF < dB;
         }
-        if (!rooted) {                                // 重排: 粗端/地面端在前
+        if (!rooted) {                                // 閲嶆帓: 绮楃/鍦伴潰绔湪鍓?
             std::reverse(C.u.begin(), C.u.end());
             std::reverse(C.v.begin(), C.v.end());
             if (!C.halfW.empty()) std::reverse(C.halfW.begin(),
@@ -1666,7 +1687,7 @@ static void orientBladeRoots(Result& out) {
             kept++;
         }
     }
-    printf("[识别#1694] r29g3 根梢定向: 保持=%d 反转=%d\n", kept, flipped);
+    printf("[璇嗗埆#1694] r29g3 鏍规ⅱ瀹氬悜: 淇濇寔=%d 鍙嶈浆=%d\n", kept, flipped);
 }
 
 
@@ -1674,26 +1695,26 @@ static void orientBladeRoots(Result& out) {
 void validateAndBuildLines(Result& out, const uint8_t* maskF,
                            const uint8_t* maskG, int mres,
                            const uint8_t* work) {
-    // r26 挂死定位: 分阶段 fflush 追踪 (FCC_RECOG_TRACE=1)
+    // r26 鎸傛瀹氫綅: 鍒嗛樁娈?fflush 杩借釜 (FCC_RECOG_TRACE=1)
     static const bool s_vTrace =
         [] { char b[8] = {}; return !!GetEnvironmentVariableA(
                                        "FCC_RECOG_TRACE", b, sizeof(b)) &&
                                  b[0] == '1'; }();
     auto vtrace = [&](const char* tag) {
         if (!s_vTrace) return;
-        printf("[识别R26] V:%s\n", tag);
+        printf("[璇嗗埆R26] V:%s\n", tag);
         fflush(stdout);
     };
     vtrace("enter");
-    // r29h: 草槽几何框 mask — 光栅化 blurR=1 柔边带 (1格, 值≈170) 会被
-    //   GPU 链当 mask 内生长出框 (验收红线)。min 3x3 腐蚀 1 格 → 柔边带
-    //   归零, 内部 255 区内缩 1 格 (= 显示框线中心几何)。
-    // r29j: 阈值化升级 — maskAt(>=128) 判定下柔边带 (~170) 算"内", 仅腐
-    //   蚀不足以根除草链擦边出框 (实测 1-2.4 格)。先阈值化 (>=200 剔柔
-    //   边) 再腐蚀 → 几何 = anchors 光栅化硬边界内缩 1 格。
-    //   树槽同理生成 maskFe: r29i csPineFromSeed 三角形=span 包络外推,
-    //   树横跨线框时三角形大面积越界 (实测 0.0106UV=54px, 视觉压线) —
-    //   "线框外无树物理数据"硬红线要求树级框内占比判定 (crownOK)。
+    // r29h: 鑽夋Ы鍑犱綍妗?mask 鈥?鍏夋爡鍖?blurR=1 鏌旇竟甯?(1鏍? 鍊尖増170) 浼氳
+    //   GPU 閾惧綋 mask 鍐呯敓闀垮嚭妗?(楠屾敹绾㈢嚎)銆俶in 3x3 鑵愯殌 1 鏍?鈫?鏌旇竟甯?
+    //   褰掗浂, 鍐呴儴 255 鍖哄唴缂?1 鏍?(= 鏄剧ず妗嗙嚎涓績鍑犱綍)銆?
+    // r29j: 闃堝€煎寲鍗囩骇 鈥?maskAt(>=128) 鍒ゅ畾涓嬫煍杈瑰甫 (~170) 绠?鍐?, 浠呰厫
+    //   铓€涓嶈冻浠ユ牴闄よ崏閾炬摝杈瑰嚭妗?(瀹炴祴 1-2.4 鏍?銆傚厛闃堝€煎寲 (>=200 鍓旀煍
+    //   杈? 鍐嶈厫铓€ 鈫?鍑犱綍 = anchors 鍏夋爡鍖栫‖杈圭晫鍐呯缉 1 鏍笺€?
+    //   鏍戞Ы鍚岀悊鐢熸垚 maskFe: r29i csPineFromSeed 涓夎褰?span 鍖呯粶澶栨帹,
+    //   鏍戞í璺ㄧ嚎妗嗘椂涓夎褰㈠ぇ闈㈢Н瓒婄晫 (瀹炴祴 0.0106UV=54px, 瑙嗚鍘嬬嚎) 鈥?
+    //   "绾挎澶栨棤鏍戠墿鐞嗘暟鎹?纭孩绾胯姹傛爲绾ф鍐呭崰姣斿垽瀹?(crownOK)銆?
     auto hard255 = [](uint8_t v) -> uint8_t { return v >= 200 ? 255 : 0; };
     auto erodeThresh = [&](const uint8_t* mIn) {
         std::vector<uint8_t> buf((size_t)mres * (size_t)mres, 0);
@@ -1706,7 +1727,7 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
             for (int x = 0; x < mres; x++) {
                 int x0 = x > 0 ? x - 1 : 0;
                 int x2 = x + 1 < mres ? x + 1 : mres - 1;
-                uint8_t mn = hard255(r1[x]);           // 阈值化剔柔边
+                uint8_t mn = hard255(r1[x]);           // 闃堝€煎寲鍓旀煍杈?
                 mn = (std::min)(mn, hard255(r0[x0]));
                 mn = (std::min)(mn, hard255(r0[x]));
                 mn = (std::min)(mn, hard255(r0[x2]));
@@ -1730,24 +1751,24 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
     auto fpDump = [&](const char* tag) {
         int k5 = 0;
         for (const auto& C : out.curves) if (C.fromCpu) k5++;
-        printf("[识别#1694] V:%s curves=%d fromCpu=%d\n", tag,
+        printf("[璇嗗埆#1694] V:%s curves=%d fromCpu=%d\n", tag,
                (int)out.curves.size(), k5);
         fflush(stdout);
     };
     fpDump("enter");
     std::string& fs = out.failSummary;
-    // 只标记 (fail 计数/汇总在实体驱动重建尾部统一重算 — 重建淘汰的曲线
-    //   不计 fail, 淘汰本身是筛选而非数据缺陷; #8104)
+    // 鍙爣璁?(fail 璁℃暟/姹囨€诲湪瀹炰綋椹卞姩閲嶅缓灏鹃儴缁熶竴閲嶇畻 鈥?閲嶅缓娣樻卑鐨勬洸绾?
+    //   涓嶈 fail, 娣樻卑鏈韩鏄瓫閫夎€岄潪鏁版嵁缂洪櫡; #8104)
     fs.clear();
     auto addFail = [&](Curve& C, const char* why) {
         C.ok = false;
         C.failReason = why;
     };
     for (auto& C : out.curves) {
-        // r27b: fromCpu (松树三角冠) 不跳过贝塞尔转换 (物理数据导出需要),
-        //   但跳 mask 硬校验 — 三角形边是几何先验, 允许穿树间暗缝
-        // 校验原始阶梯角点 (mask 精确边界), Chaikin 平滑在校验后执行 —
-        //   平滑是视觉近似 (±1-2px), 不应参与 mask 硬校验 (#1694)
+        // r27b: fromCpu (鏉炬爲涓夎鍐? 涓嶈烦杩囪礉濉炲皵杞崲 (鐗╃悊鏁版嵁瀵煎嚭闇€瑕?,
+        //   浣嗚烦 mask 纭牎楠?鈥?涓夎褰㈣竟鏄嚑浣曞厛楠? 鍏佽绌挎爲闂存殫缂?
+        // 鏍￠獙鍘熷闃舵瑙掔偣 (mask 绮剧‘杈圭晫), Chaikin 骞虫粦鍦ㄦ牎楠屽悗鎵ц 鈥?
+        //   骞虫粦鏄瑙夎繎浼?(卤1-2px), 涓嶅簲鍙備笌 mask 纭牎楠?(#1694)
         const uint8_t* m0 = C.isForest ? maskF : maskG;
         const int rawN = (int)C.u.size();
         int rawOn = 0;
@@ -1766,27 +1787,27 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                     maskAt(m0, mres, uOut, vOut)) rawOn++;
             }
         }
-        // 树冠阶梯多边形 → Chaikin 平滑 x2 (视觉圆润贴合树冠形态)
-        //   r27b: fromCpu 松树三角冠跳过 — 保三角形硬朗轮廓, 闭合点显式
+        // 鏍戝啝闃舵澶氳竟褰?鈫?Chaikin 骞虫粦 x2 (瑙嗚鍦嗘鼎璐村悎鏍戝啝褰㈡€?
+        //   r27b: fromCpu 鏉炬爲涓夎鍐犺烦杩?鈥?淇濅笁瑙掑舰纭湕杞粨, 闂悎鐐规樉寮?
         if (C.kind == CK_Crown && !C.fromCpu) {
             chaikinSmooth(C, 2);
             if (rawN)
-                C.onMaskRatio = (float)rawOn / rawN;   // 原始角点 onMask
+                C.onMaskRatio = (float)rawOn / rawN;   // 鍘熷瑙掔偣 onMask
         }
         const uint8_t* m = C.isForest ? maskF : maskG;
         if (!m) {
             C.ok = false;
-            C.failReason = "槽未启用";
-            addFail(C, "槽未启用却有曲线");
+            C.failReason = "妲芥湭鍚敤";
+            addFail(C, "妲芥湭鍚敤鍗存湁鏇茬嚎");
             continue;
         }
         const int n = (int)C.u.size();
         int on = 0;
-        if (C.kind != CK_Crown || rawN == 0) {   // crown 已按原始角点校验
+        if (C.kind != CK_Crown || rawN == 0) {   // crown 宸叉寜鍘熷瑙掔偣鏍￠獙
             for (int i = 0; i < n; i++) {
                 if (maskAt(m, mres, C.u[i], C.v[i])) { on++; continue; }
-                // 冠阶梯角点在像素边缘: 右缘 x=span 开区间端 / 行带底界 y=r+1,
-                // 跨格时取 ±1 工作像素的邻格 (边缘贴附语义 + Chaikin 平滑外扩)
+                // 鍐犻樁姊鐐瑰湪鍍忕礌杈圭紭: 鍙崇紭 x=span 寮€鍖洪棿绔?/ 琛屽甫搴曠晫 y=r+1,
+                // 璺ㄦ牸鏃跺彇 卤1 宸ヤ綔鍍忕礌鐨勯偦鏍?(杈圭紭璐撮檮璇箟 + Chaikin 骞虫粦澶栨墿)
                 if (C.kind == CK_Crown) {
                     float uIn = C.u[i] - 1.0f / kWorkRes;
                     float vIn = C.v[i] - 1.0f / kWorkRes;
@@ -1803,13 +1824,13 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
             C.onMaskRatio = n ? (float)on / n : 0.0f;
         }
         if (C.kind == CK_Crown) {
-            // 封闭性: 末点=首点 (GPU 生成时显式闭合)
-            //   r27b: fromCpu 松树三角冠 — 几何先验形状, 边线允许穿树间
-            //   暗缝 (onMask/闭合/覆盖率硬校验全部跳过, ok 不参与淘汰)
-            if (n < (C.fromCpu ? 7 : 5)) { C.ok = false; addFail(C, "点数<5"); }
+            // 灏侀棴鎬? 鏈偣=棣栫偣 (GPU 鐢熸垚鏃舵樉寮忛棴鍚?
+            //   r27b: fromCpu 鏉炬爲涓夎鍐?鈥?鍑犱綍鍏堥獙褰㈢姸, 杈圭嚎鍏佽绌挎爲闂?
+            //   鏆楃紳 (onMask/闂悎/瑕嗙洊鐜囩‖鏍￠獙鍏ㄩ儴璺宠繃, ok 涓嶅弬涓庢窐姹?
+            if (n < (C.fromCpu ? 7 : 5)) { C.ok = false; addFail(C, "鐐规暟<5"); }
             float gap = hypotf(C.u[0] - C.u[n - 1], C.v[0] - C.v[n - 1]);
-            if (gap > 0.002f && !C.fromCpu) { C.ok = false; addFail(C, "未闭合"); }
-            // 内部覆盖率: bbox 网格 inside∧mask / inside
+            if (gap > 0.002f && !C.fromCpu) { C.ok = false; addFail(C, "鏈棴鍚?); }
+            // 鍐呴儴瑕嗙洊鐜? bbox 缃戞牸 inside鈭ask / inside
             float u0 = 1, v0 = 1, u1 = 0, v1 = 0;
             for (int i = 0; i < n; i++) {
                 u0 = (std::min)(u0, C.u[i]); v0 = (std::min)(v0, C.v[i]);
@@ -1826,8 +1847,8 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                     if (maskAt(m, mres, pu, pv)) hit++;
                 }
             C.coverRatio = inside ? (float)hit / inside : 0.0f;
-            // 面积比 / 漏包率: 记录字段 (Voronoi 弥散实体的空行带混入邻实体
-            //   像素, 二者不可作硬校验; JSON 供人工审计)
+            // 闈㈢Н姣?/ 婕忓寘鐜? 璁板綍瀛楁 (Voronoi 寮ユ暎瀹炰綋鐨勭┖琛屽甫娣峰叆閭诲疄浣?
+            //   鍍忕礌, 浜岃€呬笉鍙綔纭牎楠? JSON 渚涗汉宸ュ璁?
             long long boxCells = 0, maskCells = 0;
             for (int gy = 0; gy < N; gy++)
                 for (int gx = 0; gx < N; gx++) {
@@ -1851,8 +1872,8 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                     if (!pointInPoly(C, pu, pv)) missed++;
                 }
             C.leakRatio = mOn ? (float)missed / (float)mOn : 0.0f;
-            // 硬校验: 阶梯角点=行 span 端点=像素边缘 → 点级位置可严格验证
-            //   (fromCpu 三角冠跳过 — 边线穿暗缝是三角形先验的预期形态)
+            // 纭牎楠? 闃舵瑙掔偣=琛?span 绔偣=鍍忕礌杈圭紭 鈫?鐐圭骇浣嶇疆鍙弗鏍奸獙璇?
+            //   (fromCpu 涓夎鍐犺烦杩?鈥?杈圭嚎绌挎殫缂濇槸涓夎褰㈠厛楠岀殑棰勬湡褰㈡€?
             if (C.ok && C.onMaskRatio < 0.90f && !C.fromCpu) {
                 C.ok = false;
                 std::string smp;
@@ -1866,17 +1887,17 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                            std::to_string(C.v[i]) + ")m" +
                            std::to_string(m[(size_t)y * mres + x]) + " ";
                 }
-                addFail(C, ("冠轮廓点onMask<0.90 off样本:" + smp).c_str());
+                addFail(C, ("鍐犺疆寤撶偣onMask<0.90 off鏍锋湰:" + smp).c_str());
             }
         } else {
-            // 中心线必须落在 mask 内 (树干/柳枝/草叶)
-            //   r27c: fromCpu 松树干 — 冠底短竖线模型, 跳中心线/根锚校验
+            // 涓績绾垮繀椤昏惤鍦?mask 鍐?(鏍戝共/鏌虫灊/鑽夊彾)
+            //   r27c: fromCpu 鏉炬爲骞?鈥?鍐犲簳鐭珫绾挎ā鍨? 璺充腑蹇冪嚎/鏍归敋鏍￠獙
             if (C.fromCpu) {
                 C.onMaskRatio = 1.0f;
                 C.rootSnap = 0.0f;
             } else if (C.onMaskRatio < 0.85f) {
                 C.ok = false;
-                // 前3个 off 点样本 (定位 GPU rowOn-on 与 CPU mask-off 的差异)
+                // 鍓?涓?off 鐐规牱鏈?(瀹氫綅 GPU rowOn-on 涓?CPU mask-off 鐨勫樊寮?
                 std::string smp;
                 for (int i = 0; i < n && (int)smp.size() < 120; i++) {
                     if (maskAt(m, mres, C.u[i], C.v[i])) continue;
@@ -1890,9 +1911,9 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                            ((C.u[i] < 0 || C.u[i] >= 1 || C.v[i] < 0 ||
                              C.v[i] >= 1) ? "!OOR" : "");
                 }
-                addFail(C, ("中心线onMask<0.85 off样本:" + smp).c_str());
+                addFail(C, ("涓績绾縪nMask<0.85 off鏍锋湰:" + smp).c_str());
             } else if (C.kind == CK_Trunk && C.isForest) {
-                // 根端必须吸附到某实体根锚 (≤0.02UV)
+                // 鏍圭蹇呴』鍚搁檮鍒版煇瀹炰綋鏍归敋 (鈮?.02UV)
                 float best = 1e9f;
                 for (const auto& E : out.entities) {
                     if (!E.isForest) continue;
@@ -1900,26 +1921,26 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                     best = (std::min)(best, d);
                 }
                 C.rootSnap = best;
-                if (best > 0.02f) addFail(C, "树干根端未吸附实体根锚");
+                if (best > 0.02f) addFail(C, "鏍戝共鏍圭鏈惛闄勫疄浣撴牴閿?);
             }
             for (int i = 0; i < n && C.ok; i++)
-                if (!(C.halfW[i] >= 0.0f)) { C.ok = false; addFail(C, "负宽度"); }
+                if (!(C.halfW[i] >= 0.0f)) { C.ok = false; addFail(C, "璐熷搴?); }
         }
         vtrace("curve-loop");
     }
     vtrace("per-curve-done");
-    // ── 实体驱动重建 (#8104): 物理数据形态 = 贝塞尔曲线 ──
-    //   1树 = 树干贝塞尔 + 树冠闭合贝塞尔 (配对进出, 双合格才保留);
-    //   1片草 = 草叶贝塞尔 + 宽度; 草丛实体仅作摆动锚全保留;
-    //   冠/干任一不合格 → 整树淘汰 ("线框外无物理数据"硬保证)。
+    // 鈹€鈹€ 瀹炰綋椹卞姩閲嶅缓 (#8104): 鐗╃悊鏁版嵁褰㈡€?= 璐濆灏旀洸绾?鈹€鈹€
+    //   1鏍?= 鏍戝共璐濆灏?+ 鏍戝啝闂悎璐濆灏?(閰嶅杩涘嚭, 鍙屽悎鏍兼墠淇濈暀);
+    //   1鐗囪崏 = 鑽夊彾璐濆灏?+ 瀹藉害; 鑽変笡瀹炰綋浠呬綔鎽嗗姩閿氬叏淇濈暀;
+    //   鍐?骞蹭换涓€涓嶅悎鏍?鈫?鏁存爲娣樻卑 ("绾挎澶栨棤鐗╃悊鏁版嵁"纭繚璇?銆?
     const int nE = (int)out.entities.size();
     const int nC = (int)out.curves.size();
-    // 归属: 冠bbox中心→域内最近forest实体; 干根端→0.02UV内最近forest实体
-    // 双最近 1:1 配对 (#1694: 267 密树时同一冠/干曲线是多个实体的最近 →
-    //   重建 double-move 产生空曲线(n=0) → JSON C.u[0] 崩溃 + 异常冠;
-    //   "一棵一棵"语义 = 1实体 ↔ 1干+1冠 唯一配对, 贪心全局距离序, 确定)
+    // 褰掑睘: 鍐燽box涓績鈫掑煙鍐呮渶杩慺orest瀹炰綋; 骞叉牴绔啋0.02UV鍐呮渶杩慺orest瀹炰綋
+    // 鍙屾渶杩?1:1 閰嶅 (#1694: 267 瀵嗘爲鏃跺悓涓€鍐?骞叉洸绾挎槸澶氫釜瀹炰綋鐨勬渶杩?鈫?
+    //   閲嶅缓 double-move 浜х敓绌烘洸绾?n=0) 鈫?JSON C.u[0] 宕╂簝 + 寮傚父鍐?
+    //   "涓€妫典竴妫?璇箟 = 1瀹炰綋 鈫?1骞?1鍐?鍞竴閰嶅, 璐績鍏ㄥ眬璺濈搴? 纭畾)
     std::vector<int> cOfE((size_t)nE, -1), tOfE((size_t)nE, -1);
-    std::vector<int> entOfC((size_t)nC, -1);          // 冠/干曲线→实体
+    std::vector<int> entOfC((size_t)nC, -1);          // 鍐?骞叉洸绾库啋瀹炰綋
     {
         struct Cand { int e; float d; int ci; bool fp; };
         std::vector<Cand> cc, tc;
@@ -1941,7 +1962,7 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                     if (mx < E.cx - 1.5f * E.radius ||
                         mx > E.cx + 1.5f * E.radius ||
                         my < E.vTop - 0.02f || my > E.rootY + 0.02f)
-                        continue;                    // 冠中心不在实体域
+                        continue;                    // 鍐犱腑蹇冧笉鍦ㄥ疄浣撳煙
                     float d = fabsf(mx - E.cx) + fabsf(my - E.cy);
                     cc.push_back({e, d, ci, C.fromCpu});
                 }
@@ -1954,9 +1975,9 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                 }
             }
         }
-        // 贪心 1:1: fromCpu (松树三角冠) 优先 — 三角形域内的缝隙碎块冠
-        //   距离更近会抢占松树实体 → 松树冠轮空被丢 (r27c 实测 210→0 根因);
-        //   其余全局距离升序, 曲线/实体均未占用才配对
+        // 璐績 1:1: fromCpu (鏉炬爲涓夎鍐? 浼樺厛 鈥?涓夎褰㈠煙鍐呯殑缂濋殭纰庡潡鍐?
+        //   璺濈鏇磋繎浼氭姠鍗犳澗鏍戝疄浣?鈫?鏉炬爲鍐犺疆绌鸿涓?(r27c 瀹炴祴 210鈫? 鏍瑰洜);
+        //   鍏朵綑鍏ㄥ眬璺濈鍗囧簭, 鏇茬嚎/瀹炰綋鍧囨湭鍗犵敤鎵嶉厤瀵?
         auto assign1v1 = [&](std::vector<Cand>& v, std::vector<int>& ofE) {
             std::sort(v.begin(), v.end(), [](const Cand& a, const Cand& b) {
                 if (a.fp != b.fp) return a.fp > b.fp;
@@ -1986,8 +2007,8 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
             int pineEnt = 0;
             for (const auto& E : out.entities)
                 if (E.isForest && E.type == 0) pineEnt++;
-            printf("[识别#1694] 配对: fp候选=%d fp配对=%d pine实体=%d "
-                   "(示例e=%d)\n",
+            printf("[璇嗗埆#1694] 閰嶅: fp鍊欓€?%d fp閰嶅=%d pine瀹炰綋=%d "
+                   "(绀轰緥e=%d)\n",
                    fpCand, fpPair, pineEnt, fpPair ? fpEnt : -1);
             fflush(stdout);
         }
@@ -2007,16 +2028,16 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                 }
                 if (!C.closed) fpNotClosed++;
             }
-        printf("[识别#1694] fp状态: bez空=%d notOk=%d notClosed=%d 原因=%s\n",
+        printf("[璇嗗埆#1694] fp鐘舵€? bez绌?%d notOk=%d notClosed=%d 鍘熷洜=%s\n",
                fpBezEmpty, fpNotOk, fpNotClosed, reasons.c_str());
     }
-    // 贝塞尔采样点贴线框校验 (每段12采样, mask内 或 ±1mask格9邻域 ≥0.98;
-    //   mask 256格 vs 工作1024px: 1格=4px, 邻域必须按格计否则细干/叶的
-    //   半格偏差在±tol采样下存在缝隙 (#8104 bezNear系统性崩塌根因))
+    // 璐濆灏旈噰鏍风偣璐寸嚎妗嗘牎楠?(姣忔12閲囨牱, mask鍐?鎴?卤1mask鏍?閭诲煙 鈮?.98;
+    //   mask 256鏍?vs 宸ヤ綔1024px: 1鏍?4px, 閭诲煙蹇呴』鎸夋牸璁″惁鍒欑粏骞?鍙剁殑
+    //   鍗婃牸鍋忓樊鍦眛ol閲囨牱涓嬪瓨鍦ㄧ紳闅?(#8104 bezNear绯荤粺鎬у穿濉屾牴鍥?)
     auto bezCheck = [&](Curve& C, const uint8_t* m, float tolPx) {
         if (C.bez.empty()) return;
         (void)tolPx;
-        float gs = 1.0f / mres;                      // 1 mask 格
+        float gs = 1.0f / mres;                      // 1 mask 鏍?
         int hit = 0, nearHit = 0, tot = 0;
         for (const auto& B : C.bez)
             for (int k = 0; k <= 12; k++) {
@@ -2042,65 +2063,65 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
     for (int ci = 0; ci < nC; ci++) {
         Curve& C = out.curves[ci];
         if (s_vTrace && (ci % 256) == 0) {
-            printf("[识别R26] V:bez ci=%d/%d k=%d n=%d hw=%d\n", ci, nC,
+            printf("[璇嗗埆R26] V:bez ci=%d/%d k=%d n=%d hw=%d\n", ci, nC,
                    (int)C.kind, (int)C.u.size(), (int)C.halfW.size());
             fflush(stdout);
         }
         if (s_vTrace && ci >= 256 && ci < 520 && C.kind == CK_Trunk) {
-            printf("[识别R26] V:trunk ci=%d n=%d hw=%d\n", ci,
+            printf("[璇嗗埆R26] V:trunk ci=%d n=%d hw=%d\n", ci,
                    (int)C.u.size(), (int)C.halfW.size());
             fflush(stdout);
         }
-        if (C.kind == CK_WillowBranch) continue;      // 弃柳枝: 不生成即淘汰
+        if (C.kind == CK_WillowBranch) continue;      // 寮冩煶鏋? 涓嶇敓鎴愬嵆娣樻卑
         if (C.isForest && C.kind == CK_Crown) {
-            // 冠 = 行span阶梯轮廓 (像素精确边界, 已在入口 Chaikin×2 圆化)
-            //   → 弧长重采样+Taubin/Chaikin平滑+最近on格拉回+B样条升阶
-            //   闭合三次贝塞尔 (#1694 风主: 椭圆是偷懒 — 封闭贝塞尔必须
-            //   贴合树冠像素轮廓的凹凸形态, 不是套一个几何椭圆)
-            //   r27b: fromCpu 松树三角冠 — chaikin 跳过 (保三角形硬朗),
-            //   bez 照生成, mask 校验跳过
+            // 鍐?= 琛宻pan闃舵杞粨 (鍍忕礌绮剧‘杈圭晫, 宸插湪鍏ュ彛 Chaikin脳2 鍦嗗寲)
+            //   鈫?寮ч暱閲嶉噰鏍?Taubin/Chaikin骞虫粦+鏈€杩憃n鏍兼媺鍥?B鏍锋潯鍗囬樁
+            //   闂悎涓夋璐濆灏?(#1694 椋庝富: 妞渾鏄伔鎳?鈥?灏侀棴璐濆灏斿繀椤?
+            //   璐村悎鏍戝啝鍍忕礌杞粨鐨勫嚬鍑稿舰鎬? 涓嶆槸濂椾竴涓嚑浣曟き鍦?
+            //   r27b: fromCpu 鏉炬爲涓夎鍐?鈥?chaikin 璺宠繃 (淇濅笁瑙掑舰纭湕),
+            //   bez 鐓х敓鎴? mask 鏍￠獙璺宠繃
             if (!C.fromCpu) {
                 polylineToBezier(C, maskF, mres);
                 bezCheck(C, maskF, 2.0f);
-                // 冠轮廓点=span边界(2px内缩)+平滑, ±1格邻域内应几乎全命中;
-                //   <0.95 淘汰伸入非植被大空隙的假阳实体
+                // 鍐犺疆寤撶偣=span杈圭晫(2px鍐呯缉)+骞虫粦, 卤1鏍奸偦鍩熷唴搴斿嚑涔庡叏鍛戒腑;
+                //   <0.95 娣樻卑浼稿叆闈炴琚ぇ绌洪殭鐨勫亣闃冲疄浣?
                 if (C.bezNearRatio < 0.95f)
-                    addFail(C, "冠贝塞尔偏离线框(±1格内<95%)");
+                    addFail(C, "鍐犺礉濉炲皵鍋忕绾挎(卤1鏍煎唴<95%)");
             } else {
                 polylineToBezier(C, nullptr, 0);
             }
         } else if (C.isForest && C.kind == CK_Trunk) {
-            // 干: 沿树干中心 + 出界采样点拉回 (B样条切角偏移细干中心线)
-            //   r27c: fromCpu 松树干 — bez 照生成, mask 校验跳过
+            // 骞? 娌挎爲骞蹭腑蹇?+ 鍑虹晫閲囨牱鐐规媺鍥?(B鏍锋潯鍒囪鍋忕Щ缁嗗共涓績绾?
+            //   r27c: fromCpu 鏉炬爲骞?鈥?bez 鐓х敓鎴? mask 鏍￠獙璺宠繃
             polylineToBezier(C, C.fromCpu ? nullptr : maskF, mres);
             if (!C.fromCpu) {
                 bezCheck(C, maskF, 3.0f);
                 if (C.bezNearRatio < 0.98f)
-                    addFail(C, "干贝塞尔偏离线框(±3px内<98%)");
+                    addFail(C, "骞茶礉濉炲皵鍋忕绾挎(卤3px鍐?98%)");
             }
         } else if (!C.isForest && C.kind == CK_Blade) {
-            trimBladeEnds(C, work);                   // 剪掉伸入暗滩的端部
-            // r29h: 几何框截端 — 柔边带内的出框链段剪除 (含全出框链清空)
+            trimBladeEnds(C, work);                   // 鍓帀浼稿叆鏆楁哗鐨勭閮?
+            // r29h: 鍑犱綍妗嗘埅绔?鈥?鏌旇竟甯﹀唴鐨勫嚭妗嗛摼娈靛壀闄?(鍚叏鍑烘閾炬竻绌?
             clipBladeToMask(C, maskGe, mres);
             if (C.u.size() < 2u) {
-                addFail(C, "草叶全出线框几何(柔边带外)");
+                addFail(C, "鑽夊彾鍏ㄥ嚭绾挎鍑犱綍(鏌旇竟甯﹀)");
                 continue;
             }
-            polylineToBezier(C, maskGe, mres);        // 草叶: 质心=曲线均值
+            polylineToBezier(C, maskGe, mres);        // 鑽夊彾: 璐ㄥ績=鏇茬嚎鍧囧€?
             bezCheck(C, maskGe, 2.0f);
             if (C.bezNearRatio < 0.98f)
-                addFail(C, "草叶贝塞尔偏离线框(±2px内<98%)");
+                addFail(C, "鑽夊彾璐濆灏斿亸绂荤嚎妗?卤2px鍐?98%)");
         }
     }
-    // keep 判定: forest 实体需 冠OK+干OK 双合格; 草实体全保留 (摆动锚)
+    // keep 鍒ゅ畾: forest 瀹炰綋闇€ 鍐燨K+骞睴K 鍙屽悎鏍? 鑽夊疄浣撳叏淇濈暀 (鎽嗗姩閿?
     auto crownOK = [&](const Curve& C) {
-        if (C.fromCpu) {   // r27b: 松树三角冠 — 几何先验形状, 不做覆盖/偏离校验
+        if (C.fromCpu) {   // r27b: 鏉炬爲涓夎鍐?鈥?鍑犱綍鍏堥獙褰㈢姸, 涓嶅仛瑕嗙洊/鍋忕鏍￠獙
             if (!C.ok || C.bez.empty()) return false;
-            // r29j 树级框内占比: csPineFromSeed 三角形=span 包络外推, 树
-            //   横跨线框时三角形大面积越界 (0.0106UV=54px, 视觉压线碎石
-            //   坡) → "线框外无树物理数据"硬红线。三角形内 24x24 网格采
-            //   样, maskFe (anchors 硬边界-1格) 命中占比 <0.60 → 整树剔
-            //   (语义 = 树主体 60% 以上长在线框内才归属该线框森林)。
+            // r29j 鏍戠骇妗嗗唴鍗犳瘮: csPineFromSeed 涓夎褰?span 鍖呯粶澶栨帹, 鏍?
+            //   妯法绾挎鏃朵笁瑙掑舰澶ч潰绉秺鐣?(0.0106UV=54px, 瑙嗚鍘嬬嚎纰庣煶
+            //   鍧? 鈫?"绾挎澶栨棤鏍戠墿鐞嗘暟鎹?纭孩绾裤€備笁瑙掑舰鍐?24x24 缃戞牸閲?
+            //   鏍? maskFe (anchors 纭竟鐣?1鏍? 鍛戒腑鍗犳瘮 <0.60 鈫?鏁存爲鍓?
+            //   (璇箟 = 鏍戜富浣?60% 浠ヤ笂闀垮湪绾挎鍐呮墠褰掑睘璇ョ嚎妗嗘．鏋?銆?
             if (maskFe) {
                 float u0 = 1, v0 = 1, u1 = 0, v1 = 0;
                 for (int i = 0; i < (int)C.u.size(); i++) {
@@ -2127,12 +2148,12 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                C.bezNearRatio >= 0.85f && C.coverRatio >= 0.35f;
     };
     auto trunkOK = [&](const Curve& C) {
-        if (C.fromCpu)   // r27c: 松树干 — 冠底短竖线模型, 跳偏离校验
+        if (C.fromCpu)   // r27c: 鏉炬爲骞?鈥?鍐犲簳鐭珫绾挎ā鍨? 璺冲亸绂绘牎楠?
             return C.ok && !C.bez.empty();
         return C.ok && !C.bez.empty() && C.bezNearRatio >= 0.98f;
     };
     std::vector<char> keepEnt((size_t)nE, 0);
-    // 诊断: 淘汰原因分布 (#8104 调参)
+    // 璇婃柇: 娣樻卑鍘熷洜鍒嗗竷 (#8104 璋冨弬)
     int dCrownBez = 0, dCrownCov = 0, dTrkBez = 0, dTrkNone = 0, dCrownNone = 0;
     int dBladeCand = 0, dBladeBez = 0;
     float bezNearMin = 1.0f, bezNearSum = 0;
@@ -2170,12 +2191,12 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
         }
         keepEnt[e] = (cOK && tOK) ? 1 : 0;
         if (cOfE[e] >= 0 && out.curves[cOfE[e]].fromCpu && !keepEnt[e]) {
-            printf("[识别#1694] fp实体被剔: e=%d cOfE=%d tOfE=%d cOK=%d "
+            printf("[璇嗗埆#1694] fp瀹炰綋琚墧: e=%d cOfE=%d tOfE=%d cOK=%d "
                    "tOK=%d\n",
                    e, cOfE[e], tOfE[e], (int)cOK, (int)tOK);
         }
     }
-    // 重建曲线表: 存留实体的 干+冠 配对 + 合格草叶
+    // 閲嶅缓鏇茬嚎琛? 瀛樼暀瀹炰綋鐨?骞?鍐?閰嶅 + 鍚堟牸鑽夊彾
     {
         std::vector<Curve> nc;
         nc.reserve(out.curves.size());
@@ -2202,7 +2223,7 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
     }
     vtrace("rebuild-done");
     fpDump("rebuild-done");
-    // fail 重算 (仅存留曲线; #8104)
+    // fail 閲嶇畻 (浠呭瓨鐣欐洸绾? #8104)
     for (const auto& C : out.curves)
         if (!C.ok) {
             fail++;
@@ -2211,18 +2232,18 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                       plantTypeName(C.species) + (C.isForest ? "/F" : "/G") +
                       "] " + C.failReason + "\n";
         }
-    printf("[识别#1694] 淘汰诊断: 冠(bez低=%d cov低=%d 无冠=%d) "
-           "干(bez低=%d 无干=%d) 草叶(候选=%d bez低=%d) bezNear min=%.3f "
+    printf("[璇嗗埆#1694] 娣樻卑璇婃柇: 鍐?bez浣?%d cov浣?%d 鏃犲啝=%d) "
+           "骞?bez浣?%d 鏃犲共=%d) 鑽夊彾(鍊欓€?%d bez浣?%d) bezNear min=%.3f "
            "avg=%.3f\n",
            dCrownBez, dCrownCov, dCrownNone, dTrkBez, dTrkNone, dBladeCand,
            dBladeBez, bezNearMin,
            bezNearN ? bezNearSum / bezNearN : 1.0f);
 
-    // ── r29g 同叶链合并 (#8171 风主"一个草尖分叉出N个草根"多模态实证) ──
-    //   宽叶片的 2-3 条纵向亮纹各自成链 → 一叶多线并行, 根端交织成网。
-    //   同叶判据 = t 参数化 8 点平均中心距 < 0.010UV 且走向点积 > 0.7
-    //   且 v 范围重叠 > 0.5 → 簇内保留最长链, halfW 逐点取簇内最大
-    //   (宽度代表真实叶宽), 其余剔除。
+    // 鈹€鈹€ r29g 鍚屽彾閾惧悎骞?(#8171 椋庝富"涓€涓崏灏栧垎鍙夊嚭N涓崏鏍?澶氭ā鎬佸疄璇? 鈹€鈹€
+    //   瀹藉彾鐗囩殑 2-3 鏉＄旱鍚戜寒绾瑰悇鑷垚閾?鈫?涓€鍙跺绾垮苟琛? 鏍圭浜ょ粐鎴愮綉銆?
+    //   鍚屽彾鍒ゆ嵁 = t 鍙傛暟鍖?8 鐐瑰钩鍧囦腑蹇冭窛 < 0.010UV 涓旇蛋鍚戠偣绉?> 0.7
+    //   涓?v 鑼冨洿閲嶅彔 > 0.5 鈫?绨囧唴淇濈暀鏈€闀块摼, halfW 閫愮偣鍙栫皣鍐呮渶澶?
+    //   (瀹藉害浠ｈ〃鐪熷疄鍙跺), 鍏朵綑鍓旈櫎銆?
     {
         std::vector<int> bi;
         for (int ci = 0; ci < (int)out.curves.size(); ci++) {
@@ -2278,15 +2299,15 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                         dsum += ddx * ddx + ddy * ddy;
                     }
                     dsum = sqrtf(dsum / S);
-                    if (dsum > 0.006f) continue;      // 6 工作px 中心距
-                    //   (r29g: 0.010 把密集丛邻叶也吃了 — 叶间距 2-5px)
+                    if (dsum > 0.006f) continue;      // 6 宸ヤ綔px 涓績璺?
+                    //   (r29g: 0.010 鎶婂瘑闆嗕笡閭诲彾涔熷悆浜?鈥?鍙堕棿璺?2-5px)
                     float ex = px[(size_t)b * S + S - 1] - px[(size_t)b * S];
                     float ey = py[(size_t)b * S + S - 1] -
                                py[(size_t)b * S + 1];
                     float lb = hypotf(ex, ey);
                     if (lb < 1e-6f) continue;
                     if ((dx * ex + dy * ey) / (la * lb) < 0.7f)
-                        continue;                     // 走向不平行
+                        continue;                     // 璧板悜涓嶅钩琛?
                     float v0b = (std::min)(py[(size_t)b * S],
                                            py[(size_t)b * S + S - 1]);
                     float v1b = (std::max)(py[(size_t)b * S],
@@ -2296,8 +2317,8 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                         ((std::min)(v1a, v1b) - (std::max)(v0a, v0b)) /
                                 spanB <
                             0.5f)
-                        continue;                     // v 范围重叠不足
-                    // 同叶: 主链 halfW 逐点取宽, 副链剔除
+                        continue;                     // v 鑼冨洿閲嶅彔涓嶈冻
+                    // 鍚屽彾: 涓婚摼 halfW 閫愮偣鍙栧, 鍓摼鍓旈櫎
                     used[b] = 1;
                     Curve& CA = out.curves[bi[a]];
                     const Curve& CB = out.curves[bi[b]];
@@ -2309,7 +2330,7 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                         }
                     }
                     out.curves[bi[b]].ok = false;
-                    out.curves[bi[b]].failReason = "同叶链合并";
+                    out.curves[bi[b]].failReason = "鍚屽彾閾惧悎骞?;
                     merged++;
                 }
             }
@@ -2320,13 +2341,13 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
                     if (C.ok || C.kind != CK_Blade || C.isForest)
                         nc.push_back(std::move(C));
                 out.curves.swap(nc);
-                printf("[识别#1694] r29g 同叶链合并: %d→%d (剔%d)\n", N,
+                printf("[璇嗗埆#1694] r29g 鍚屽彾閾惧悎骞? %d鈫?d (鍓?d)\n", N,
                        N - merged, merged);
             }
         }
     }
 
-    // ── ps_sway 线条表: 树干曲线 → SwayLine (茎微弯支点) ──
+    // 鈹€鈹€ ps_sway 绾挎潯琛? 鏍戝共鏇茬嚎 鈫?SwayLine (鑼庡井寮敮鐐? 鈹€鈹€
     out.lines.clear();
     for (const auto& C : out.curves) {
         if (C.kind != CK_Trunk) continue;
@@ -2347,7 +2368,7 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
         L.isForest = C.isForest;
         out.lines.push_back(L);
     }
-    // 超容量按长度截断 (dx11_sway 上传 kMaxLines=512)
+    // 瓒呭閲忔寜闀垮害鎴柇 (dx11_sway 涓婁紶 kMaxLines=512)
     if (out.lines.size() > 512) {
         std::sort(out.lines.begin(), out.lines.end(),
                   [](const SwayLine& a, const SwayLine& b) {
@@ -2356,7 +2377,7 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
         out.lines.resize(512);
     }
     out.validationFails = fail;
-    orientBladeRoots(out);   // r29g3: 数据源头统一根梢定向 (pts[0]=根)
+    orientBladeRoots(out);   // r29g3: 鏁版嵁婧愬ご缁熶竴鏍规ⅱ瀹氬悜 (pts[0]=鏍?
 }
 
 void buildStatsLine(Result& out) {
@@ -2368,8 +2389,8 @@ void buildStatsLine(Result& out) {
     for (const auto& C : out.curves) { curv[C.kind & 3]++; onSum += C.onMaskRatio; }
     char buf[256];
     snprintf(buf, sizeof(buf),
-             "树:松%d柳%d阔%d灌%d 草:长%d短%d芦%d苜%d | 曲线:干%d冠%d柳枝%d草叶%d "
-             "onMask均值%.3f 校验fail=%d",
+             "鏍?鏉?d鏌?d闃?d鐏?d 鑽?闀?d鐭?d鑺?d鑻?d | 鏇茬嚎:骞?d鍐?d鏌虫灊%d鑽夊彾%d "
+             "onMask鍧囧€?.3f 鏍￠獙fail=%d",
              cntF[0], cntF[1], cntF[2], cntF[3],
              cntG[4], cntG[5], cntG[6], cntG[7],
              curv[0], curv[1], curv[2], curv[3],
@@ -2378,7 +2399,7 @@ void buildStatsLine(Result& out) {
     out.statsLine = buf;
 }
 
-// JSON 字符串转义: 反斜杠/引号 + 非 ASCII → \uXXXX (UTF-8 解码)
+// JSON 瀛楃涓茶浆涔? 鍙嶆枩鏉?寮曞彿 + 闈?ASCII 鈫?\uXXXX (UTF-8 瑙ｇ爜)
 static std::string jsonUtf(const std::string& s) {
     std::string o;
     o.reserve(s.size() + 16);
@@ -2419,12 +2440,12 @@ static std::string jsonUtf(const std::string& s) {
 }
 
 // ============================================================================
-// JSON 导出 (实体+曲线+校验指标 — 人工检查物理数据合理性)
+// JSON 瀵煎嚭 (瀹炰綋+鏇茬嚎+鏍￠獙鎸囨爣 鈥?浜哄伐妫€鏌ョ墿鐞嗘暟鎹悎鐞嗘€?
 // ============================================================================
 bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
     FILE* fp = fopen(outPath, "wb");
     if (!fp) return false;
-    // 路径反斜杠转义 (JSON 合法性)
+    // 璺緞鍙嶆枩鏉犺浆涔?(JSON 鍚堟硶鎬?
     std::string img;
     if (imagePath)
         for (const char* p = imagePath; *p; p++) {
@@ -2457,7 +2478,7 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
     for (size_t i = 0; i < r.curves.size(); i++) {
         const Curve& C = r.curves[i];
         int n = (int)C.u.size();
-        if (n <= 0) continue;   // 防御: 空曲线 (正常不存在, 1:1配对后不可能)
+        if (n <= 0) continue;   // 闃插尽: 绌烘洸绾?(姝ｅ父涓嶅瓨鍦? 1:1閰嶅鍚庝笉鍙兘)
         int mid = n / 2;
         fprintf(fp, "%s    {\"i\":%zu,\"kind\":\"%s\",\"species\":\"%s\","
                     "\"slot\":\"%s\",\"closed\":%s,\"n\":%d,"
@@ -2475,7 +2496,7 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
                 C.onMaskRatio, C.coverRatio, C.areaRatio, C.leakRatio,
                 C.rootSnap, C.bezInRatio, C.bezNearRatio,
                 C.ok ? "true" : "false");
-        // 贝塞尔段: [x0,y0, c1x,c1y, c2x,c2y, x1,y1] (UV; #8104 物理数据)
+        // 璐濆灏旀: [x0,y0, c1x,c1y, c2x,c2y, x1,y1] (UV; #8104 鐗╃悊鏁版嵁)
         for (size_t b = 0; b < C.bez.size(); b++) {
             const BezSeg& B = C.bez[b];
             fprintf(fp, "%s[%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f]",
@@ -2487,7 +2508,7 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
     }
     fprintf(fp, "  ]%s", r.failSummary.empty() ? "\n}\n" : ",\n  \"fails\": [\n");
     if (!r.failSummary.empty()) {
-        // 逐行输出 fail 原因
+        // 閫愯杈撳嚭 fail 鍘熷洜
         size_t pos = 0;
         while (pos < r.failSummary.size()) {
             size_t e = r.failSummary.find('\n', pos);
@@ -2504,14 +2525,14 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
 }
 
 // ============================================================================
-// 叠加图导出: 物理数据曲线画在原图上 (风主 #8086: 树和草的物理数据线框
-//   和图片叠加导出) — 色标=风主验收色: 树冠闭合纯绿, 树干/草叶纯黄
+// 鍙犲姞鍥惧鍑? 鐗╃悊鏁版嵁鏇茬嚎鐢诲湪鍘熷浘涓?(椋庝富 #8086: 鏍戝拰鑽夌殑鐗╃悊鏁版嵁绾挎
+//   鍜屽浘鐗囧彔鍔犲鍑? 鈥?鑹叉爣=椋庝富楠屾敹鑹? 鏍戝啝闂悎绾豢, 鏍戝共/鑽夊彾绾粍
 // ============================================================================
 bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
                    const char* outPath, bool grid) {
     if (!px || pw < 8 || ph < 8) return false;
     std::vector<uint8_t> img(px, px + (size_t)pw * ph * 4);
-    // 10% 淡网格先画 (曲线覆盖其上, 审计坐标参考不干扰数据)
+    // 10% 娣＄綉鏍煎厛鐢?(鏇茬嚎瑕嗙洊鍏朵笂, 瀹¤鍧愭爣鍙傝€冧笉骞叉壈鏁版嵁)
     if (grid) {
         for (int g = 1; g < 10; g++) {
             int gx = pw * g / 10, gy = ph * g / 10;
@@ -2532,8 +2553,8 @@ bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
     auto putPx = [&](int x, int y, int cr, int cg, int cb2, int a = 255) {
         if (x < 0 || y < 0 || x >= pw || y >= ph) return;
         uint8_t* p = &img[((size_t)y * pw + x) * 4];
-        // alpha 混合 (r14: 2092 条叶曲线全不透明会糊死底图 — 叶线半透
-        //   明, 底图草形透出; 树干/冠 a=255 保持醒目)
+        // alpha 娣峰悎 (r14: 2092 鏉″彾鏇茬嚎鍏ㄤ笉閫忔槑浼氱硦姝诲簳鍥?鈥?鍙剁嚎鍗婇€?
+        //   鏄? 搴曞浘鑽夊舰閫忓嚭; 鏍戝共/鍐?a=255 淇濇寔閱掔洰)
         p[0] = (uint8_t)((cr * a + p[0] * (255 - a)) / 255);
         p[1] = (uint8_t)((cg * a + p[1] * (255 - a)) / 255);
         p[2] = (uint8_t)((cb2 * a + p[2] * (255 - a)) / 255);
@@ -2544,7 +2565,7 @@ bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
         float x0 = u0 * pw, y0 = v0 * ph, x1 = u1 * pw, y1 = v1 * ph;
         float dx = x1 - x0, dy = y1 - y0;
         float len = sqrtf(dx * dx + dy * dy);
-        float th = (a < 255) ? 1.0f : thick;    // 半透明叶线 1px 细线
+        float th = (a < 255) ? 1.0f : thick;    // 鍗婇€忔槑鍙剁嚎 1px 缁嗙嚎
         int steps = (std::max)(1, (int)(len / (th * 0.5f)));
         int r0 = (int)th / 2;
         for (int i = 0; i <= steps; i++) {
@@ -2557,20 +2578,20 @@ bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
     };
     for (const auto& C : r.curves) {
         int cr, cg, cb2, a = 255;
-        // 风主验收色标 (#1694): 树干/草叶/草茎=纯黄, 树冠闭合=纯绿
+        // 椋庝富楠屾敹鑹叉爣 (#1694): 鏍戝共/鑽夊彾/鑽夎寧=绾粍, 鏍戝啝闂悎=绾豢
         switch (C.kind) {
-        case CK_Trunk:  cr = 255; cg = 255; cb2 = 0; break;    // 纯黄 树干
-        case CK_Crown:  cr = 0;   cg = 255; cb2 = 0; break;    // 纯绿 树冠
-        case CK_WillowBranch: cr = 255; cg = 255; cb2 = 0; break; // 纯黄(弃用)
+        case CK_Trunk:  cr = 255; cg = 255; cb2 = 0; break;    // 绾粍 鏍戝共
+        case CK_Crown:  cr = 0;   cg = 255; cb2 = 0; break;    // 绾豢 鏍戝啝
+        case CK_WillowBranch: cr = 255; cg = 255; cb2 = 0; break; // 绾粍(寮冪敤)
         default:
-            cr = 255; cg = 255; cb2 = 0;                       // 纯黄 草叶/茎
-            a = 210;   // r29f: 150→210 半透明黄叠过曝亮草不可见 (风主"铺满")
+            cr = 255; cg = 255; cb2 = 0;                       // 绾粍 鑽夊彾/鑼?
+            a = 210;   // r29f: 150鈫?10 鍗婇€忔槑榛勫彔杩囨洕浜崏涓嶅彲瑙?(椋庝富"閾烘弧")
             break;
         }
         if (!C.bez.empty()) {
-            // 贝塞尔物理数据: 每段16子段采样绘制 (与 GPU 摆动一致的曲线)
-            //   r14: 3 点滑动平均平滑显示 (段中心行间抖动 ±1-2px 的锯齿
-            //   根治; 物理数据 bez 本身不变, 仅显示层平滑)
+            // 璐濆灏旂墿鐞嗘暟鎹? 姣忔16瀛愭閲囨牱缁樺埗 (涓?GPU 鎽嗗姩涓€鑷寸殑鏇茬嚎)
+            //   r14: 3 鐐规粦鍔ㄥ钩鍧囧钩婊戞樉绀?(娈典腑蹇冭闂存姈鍔?卤1-2px 鐨勯敮榻?
+            //   鏍规不; 鐗╃悊鏁版嵁 bez 鏈韩涓嶅彉, 浠呮樉绀哄眰骞虫粦)
             std::vector<std::pair<float, float>> sp;
             sp.reserve(512);
             for (const auto& B : C.bez) {
@@ -2593,7 +2614,7 @@ bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
                 line(sp[k - 1].first, sp[k - 1].second, sp[k].first,
                      sp[k].second, cr, cg, cb2, a);
         } else {
-            // 回退: 折线 (bezier 未生成的存留曲线; 正常应为空)
+            // 鍥為€€: 鎶樼嚎 (bezier 鏈敓鎴愮殑瀛樼暀鏇茬嚎; 姝ｅ父搴斾负绌?
             int n = (int)C.u.size();
             for (int i = 0; i + 1 < n; i++)
                 line(C.u[i], C.v[i], C.u[i + 1], C.v[i + 1], cr, cg, cb2, a);
@@ -2601,13 +2622,13 @@ bool exportOverlay(const Result& r, const uint8_t* px, int pw, int ph,
                 line(C.u[n - 1], C.v[n - 1], C.u[0], C.v[0], cr, cg, cb2, a);
         }
     }
-    // 根锚不再另画标记 (#1694 风主: 树干底部/草叶茎底部端点就是 root,
-    //   物理数据 = 干/冠/叶曲线本身, 红十字是多余垃圾)
+    // 鏍归敋涓嶅啀鍙︾敾鏍囪 (#1694 椋庝富: 鏍戝共搴曢儴/鑽夊彾鑼庡簳閮ㄧ鐐瑰氨鏄?root,
+    //   鐗╃悊鏁版嵁 = 骞?鍐?鍙舵洸绾挎湰韬? 绾㈠崄瀛楁槸澶氫綑鍨冨溇)
     return stbi_write_png(outPath, pw, ph, 4, img.data(), pw * 4) != 0;
 }
 
 // ============================================================================
-// 预编译 (无设备, 磁盘 cache 预热) / 释放
+// 棰勭紪璇?(鏃犺澶? 纾佺洏 cache 棰勭儹) / 閲婃斁
 // ============================================================================
 int precompileShaders() {
     const char* srcA = shaderMgr::getSource("sway/cs_recog_a.hlsl", "sway");
@@ -2638,3 +2659,4 @@ void shutdown() {
 
 } // namespace swayrecog
 #endif // FCC_USE_DX11
+
