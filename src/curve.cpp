@@ -2938,6 +2938,21 @@ std::vector<ImVec2> sampleClosedCurve(const std::vector<ImVec2> &anchors,
   if (n < 3 || segmentsPerArc < 1)
     return points;
 
+  // r29h: 非4角 isRect 多边形 → 直线采样 (与 sampleClosedCurveInto 的
+  //   r29f 语义对齐: "用户看到的线框 = 实际 mask 边界") — CR 平滑在锐角
+  //   顶点切线过冲 (实测: 草框右边界锚点 x=0.99, CR 外冲到 ~0.9995) →
+  //   mask 光栅化边界比显示框线宽 ~1.5%UV, GPU 草链沿过冲带生长出显示
+  //   框 (34条出框草线根因; bezCheck 同源 mask 全过 = 校验盲区)。
+  if (isRect && upgraded.empty()) {
+    for (int i = 0; i < n; i++) {
+      const ImVec2 &a = pts[i];
+      const ImVec2 &b = pts[(i + 1) % n];
+      points.push_back(a);
+      points.push_back(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f));
+    }
+    return points;
+  }
+
   points.reserve((size_t)n * (size_t)segmentsPerArc);
   for (int i = 0; i < n; i++) {
     const ImVec2 &p0 = pts[(i - 1 + n) % n];

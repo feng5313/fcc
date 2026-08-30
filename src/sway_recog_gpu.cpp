@@ -1564,6 +1564,47 @@ static void trimBladeEnds(Curve& C, const uint8_t* work) {
         if (!C.halfW.empty()) C.halfW.resize(C.halfW.size() - tail);
     }
 }
+
+// ── r29h 草叶链几何框截断 (风主验收红线: 线框外零物理数据) ──
+//   根因链: fx_curve_mask 光栅化末尾 blurR=1 盒模糊 → mask 柔边带宽
+//   1格 (边缘值≈170 ≥128 仍判内) → GPU 草链沿柔边带生长越出显示框线
+//   0-3格 (fb 审计: 34条草曲线出框, 14条 100% 采样点出框) → bezCheck
+//   用同一柔边 mask 全数通过 (onMask 1.000 / fail=0 = 校验盲区)。
+//   修复: 草 mask 腐蚀 1 格 (min 3x3) 得几何框 maskGe — 柔边带归零;
+//   链点按 maskGe 从两端截断 (部分出框 → 保框内段; 全出框 → 清空由
+//   调用方淘汰); 拟合/校验同源 maskGe → 曲线 100% 落在显示框几何内。
+//   (裁剪替代整条淘汰: 框边草丛密, 出框链多半段在框内 — 整杀会在框
+//   边缘留数据豁口, 违反"草叶一根一根铺满"验收)
+static void clipBladeToMask(Curve& C, const uint8_t* m, int mres) {
+    if (!m || C.u.size() < 3) return;
+    size_t n = C.u.size();
+    size_t head = 0;
+    while (head < n && !maskAt(m, mres, C.u[head], C.v[head])) head++;
+    if (head >= n) {   // 全出框: 清空, 调用方按空曲线淘汰
+        C.u.clear();
+        C.v.clear();
+        C.halfW.clear();
+        return;
+    }
+    size_t tail = 0;
+    while (tail + 1 < n && !maskAt(m, mres, C.u[n - 1 - tail], C.v[n - 1 - tail]))
+        tail++;
+    if (head < 2 && tail < 2) return;        // 端部干净/仅1点浮动 → 不动
+    if (head + tail > n - 3) return;         // 截后<3点 → 交给 bezCheck 兜底
+    dbgPrint("[识别#1694] 草叶框裁: head=%d tail=%d n=%d\n", (int)head,
+             (int)tail, (int)n);
+    if (head) {
+        C.u.erase(C.u.begin(), C.u.begin() + head);
+        C.v.erase(C.v.begin(), C.v.begin() + head);
+        if (!C.halfW.empty())
+            C.halfW.erase(C.halfW.begin(), C.halfW.begin() + head);
+    }
+    if (tail) {
+        C.u.resize(C.u.size() - tail);
+        C.v.resize(C.v.size() - tail);
+        if (!C.halfW.empty()) C.halfW.resize(C.halfW.size() - tail);
+    }
+}
 // ── r29g3 草叶根梢定向 (统一架构: 判定在数据源头重排, 所有消费方
 //    dx11_sway GPU表/显示层/exportJson 直接用 pts[0]=根) ──
 //   判据优先级:
@@ -1634,6 +1675,36 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
         fflush(stdout);
     };
     vtrace("enter");
+    // r29h: 草槽几何框 mask — 光栅化 blurR=1 柔边带 (1格, 值≈170) 会被
+    //   GPU 链当 mask 内生长出框 (验收红线)。min 3x3 腐蚀 1 格 → 柔边带
+    //   归零, 内部 255 区内缩 1 格 (= 显示框线中心几何)。仅草槽使用,
+    //   树槽生成机制 (span 边界内缩/逐行 on 采样) 天然不出框不需腐蚀。
+    std::vector<uint8_t> maskGeBuf;
+    if (maskG) {
+        maskGeBuf.assign((size_t)mres * (size_t)mres, 0);
+        for (int y = 0; y < mres; y++) {
+            const uint8_t* r0 = maskG + (size_t)(y > 0 ? y - 1 : 0) * mres;
+            const uint8_t* r1 = maskG + (size_t)y * mres;
+            const uint8_t* r2 =
+                maskG + (size_t)(y + 1 < mres ? y + 1 : mres - 1) * mres;
+            uint8_t* o = maskGeBuf.data() + (size_t)y * mres;
+            for (int x = 0; x < mres; x++) {
+                int x0 = x > 0 ? x - 1 : 0;
+                int x2 = x + 1 < mres ? x + 1 : mres - 1;
+                uint8_t mn = r1[x];
+                mn = (std::min)(mn, r0[x0]);
+                mn = (std::min)(mn, r0[x]);
+                mn = (std::min)(mn, r0[x2]);
+                mn = (std::min)(mn, r1[x0]);
+                mn = (std::min)(mn, r1[x2]);
+                mn = (std::min)(mn, r2[x0]);
+                mn = (std::min)(mn, r2[x]);
+                mn = (std::min)(mn, r2[x2]);
+                o[x] = mn;
+            }
+        }
+    }
+    const uint8_t* maskGe = maskG ? maskGeBuf.data() : nullptr;
     int fail = 0;
     auto fpDump = [&](const char* tag) {
         int k5 = 0;
@@ -1988,8 +2059,14 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
             }
         } else if (!C.isForest && C.kind == CK_Blade) {
             trimBladeEnds(C, work);                   // 剪掉伸入暗滩的端部
-            polylineToBezier(C, maskG, mres);         // 草叶: 质心=曲线均值
-            bezCheck(C, maskG, 2.0f);
+            // r29h: 几何框截端 — 柔边带内的出框链段剪除 (含全出框链清空)
+            clipBladeToMask(C, maskGe, mres);
+            if (C.u.size() < 2u) {
+                addFail(C, "草叶全出线框几何(柔边带外)");
+                continue;
+            }
+            polylineToBezier(C, maskGe, mres);        // 草叶: 质心=曲线均值
+            bezCheck(C, maskGe, 2.0f);
             if (C.bezNearRatio < 0.98f)
                 addFail(C, "草叶贝塞尔偏离线框(±2px内<98%)");
         }
