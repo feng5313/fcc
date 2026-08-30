@@ -4087,7 +4087,9 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestDebugMode(0); // TEMP-DIAG已还原(根因=glReadPixels行序上下颠倒, 非渲染bug)
                 particles::g_particleUI->setTestFlags(0);
                 // vfxA=0 定帧展示外形(同鸟glide); vfxB微幅水波扭曲点亮轮廓
-                particles::g_particleUI->setTestVfx(0.0f, 0.25f, -0.20f);
+                // #1699R9h: vfxB 0.25→0.0 — 行波位移面片交替覆盖=背脊黑梳齿
+                // (dbg30法线梳齿实锤), 形态审查需纯净无行波帧
+                particles::g_particleUI->setTestVfx(0.0f, 0.0f, -0.20f);
                 particles::g_particleUI->setTestLight(80.0f, 80.0f, 1.0f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
                     px.data(), testW, testH, 6, t.fsv, -1.0f, 0.50f,
@@ -4338,7 +4340,9 @@ int main(int argc, char **argv) {
                 // 法线可视化 (N×0.5+0.5)
                 {"fish_fsv5_dolphin_dbg30", 5, 45.0f, 80, 80, 1.0f, 0.16f, 30, 0.0f},
                 // DEBUG29贴图直出 (鲨鱼头部竖纹来源判定)
-                {"fish_fsv3_shark_dbg29", 3, 42.0f, 80, 80, 1.0f, 0.16f, 29, 0.0f},
+                // #1699R9h7: DEBUG31真·贴图直出 (29无FS分支=假直出; 31=tc采样后立即输出)
+                {"fish_fsv3_shark_dbg29", 3, 42.0f, 80, 80, 1.0f, 0.16f, 31, 0.0f},
+                {"fish_fsv5_dolphin_dbg29", 5, 42.0f, 80, 80, 1.0f, 0.16f, 31, 0.0f},
                 // 鲨sway=0正常渲染 + DEBUG30法线 — 背脊板片阵列根因定位
                 {"fish_fsv3_shark_sway0", 3, 42.0f, 80, 80, 1.0f, 0.16f, 0, 0.0f},
                 {"fish_fsv3_shark_dbg30", 3, 42.0f, 80, 80, 1.0f, 0.16f, 30, 0.0f},

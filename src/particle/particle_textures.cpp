@@ -1144,7 +1144,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 28; // v28: #1699R7v3 hv6铁灰基底加深(治白瓷感) (老cache强制重建)
+static const uint32_t CACHE_VERSION = 30; // v30: #1699R9h8 鱼皮渐变带重构(背色占55%+陡S过渡, 治侧视腰区亮灰假白; DEBUG31真直出实锤)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

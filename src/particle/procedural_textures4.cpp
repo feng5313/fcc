@@ -1500,11 +1500,10 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
             float w = (float)y / (float)(sz - 1);       // 0背→1腹
             float n1 = perlin.noise(u * 6.0f, w * 4.0f) * 0.5f + 0.5f;
             float n2 = perlin2.noise(u * 14.0f, w * 9.0f) * 0.5f + 0.5f;
-            // 背腹渐变 (#1699R9f: 旧0.12起过渡=背色占比过小, 侧视腰区过半腹色
-            // →鲨/豚通体灰白根因之一。新0.30起过渡: 背色稳固占据上60%截面,
-            // 腹白只占下1/3, 符合真鲨/海豚countershading比例)
-            float grad = smoothstep(clamp01((w - 0.30f) / 0.62f));
-            grad = grad * grad * (3.0f - 2.0f * grad) * 0.72f + w * 0.28f;
+            // 背腹渐变 (#1699R9h8 真实色带分布重构): 旧0.30起+w*0.28线性项=
+            // 侧视腰区70%腹色混合=亮灰"假白"(贴图直出DEBUG31实锤); 真鲨/海豚
+            // 侧视暗色延伸过体侧中线 → 背色占55%+55-90%陡S过渡+纯曲线无线性项
+            float grad = smoothstep(clamp01((w - 0.55f) / 0.35f));
             float Rv = lerp(sk.backR, sk.bellyR, grad);
             float Gv = lerp(sk.backG, sk.bellyG, grad);
             float Bv = lerp(sk.backB, sk.bellyB, grad);
