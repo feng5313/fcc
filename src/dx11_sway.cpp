@@ -279,11 +279,10 @@ void buildCurveGpuTable() {
         //   半径 bestHW*2 = 3~12 UV 全屏级 → wCurve 恒=1, 草被查到的任意
         //   曲线整片劫持割裂; bbox 外扩 4~12 UV 撑爆网格 idx=133181)
         const float invW = 1.0f / (float)swayrecog::kWorkRes;
-        // r29f: 点序即链序 — csChainEmit 已保证 pts[0]=链头=根(拓扑判定,
-        //   与图像上下无关! 斜坡草甸的根在坡上/尖垂向坡下), t=0 根 → 1 梢。
-        //   (r29e 的 rooted 视觉反转是错误 — 把正确根梢又颠倒回去)
+        // r29g3: 根梢定向已在识别源头统一完成 (orientBladeRoots 重排,
+        //   pts[0]=根=粗端/地面端) — 此处直接消费, 不再重复判定
         for (size_t k = 0; k < n; k++) {
-            float t = (float)k / (float)(n - 1);           // t: 根0 → 梢1
+            float t = (float)k / (float)(n - 1);        // t: 根0 → 梢1
             float hwUv = (C.halfW.empty() ? 0.0f : C.halfW[k]) * invW;
             pts.push_back(C.u[k]);
             pts.push_back(C.v[k]);
@@ -301,7 +300,7 @@ void buildCurveGpuTable() {
         hdrA.push_back((float)n);
         hdrA.push_back((float)C.species);
         hdrA.push_back((std::min)((std::max)(hwPx / 6.0f, 0.2f), 1.0f));
-        hdrB.push_back(C.u.front());                   // 根=链头 (GPU 拓扑序)
+        hdrB.push_back(C.u.front());                   // 根=pts[0] (源头定向)
         hdrB.push_back(C.v.front());
         // r29c: 曲线全长 (UV 弧长) — 弯曲位移的杠杆 = t × 全长 (弧长位置),
         //   根t≈0 位移0, 梢t≈1 位移全长×θ — 草根物理固定
@@ -1058,7 +1057,8 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
         const bool blade = (C.kind == swayrecog::CK_Blade && !C.isForest);
         float thC = 0.0f, rootU = 0.0f, rootV = 0.0f;
         if (blade && s_height.valid) {
-            rootU = C.u.front();                       // 链头=根 (GPU 拓扑序)
+            // r29g3: pts[0]=根 (识别源头 orientBladeRoots 已定向)
+            rootU = C.u.front();
             rootV = C.v.front();
             float hSeed = fmodf(sinf(rootU * 97.31f + rootV * 57.17f) *
                                 43758.55f, 1.0f);
@@ -1078,6 +1078,7 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
         for (size_t k = 0; k < nRaw; k += step) {
             float u = C.u[k], v = C.v[k];
             if (blade && thC != 0.0f) {
+                // r29g3: 链序已源头定向 — k/(n-1) 直接 = 根0 → 梢1
                 float t = (float)k / (float)(nRaw - 1);
                 // 闸门与 shader 同构: 高度场 RGBA8 (G=hN A=列底距)
                 int hx = (int)(u * kHeightRes);

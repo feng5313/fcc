@@ -1558,6 +1558,61 @@ static void trimBladeEnds(Curve& C, const uint8_t* work) {
         if (!C.halfW.empty()) C.halfW.resize(C.halfW.size() - tail);
     }
 }
+// ── r29g3 草叶根梢定向 (统一架构: 判定在数据源头重排, 所有消费方
+//    dx11_sway GPU表/显示层/exportJson 直接用 pts[0]=根) ──
+//   判据优先级:
+//   1) 地面锚定 (绝对物理): 根端 = 靠近所属草簇实体地面线 rootY (簇
+//      mask 最低行 = 地面接触点) 的一端
+//   2) 形态学 tie-break: 单子叶草叶根粗尖细 (halfW 锥形)
+//   多模态+diff 实证: 链拓扑/方位(v大小)单独判定反向率高达 65%
+static void orientBladeRoots(Result& out) {
+    int flipped = 0, kept = 0;
+    for (auto& C : out.curves) {
+        if (C.kind != CK_Blade || C.isForest || !C.ok) continue;
+        int n = (int)C.u.size();
+        if (n < 4) continue;
+        float hwFront = 0, hwBack = 0;
+        if (!C.halfW.empty()) {
+            int q = n / 4;
+            for (int k = 0; k < q && k < n; k++) {
+                hwFront += C.halfW[k];
+                hwBack += C.halfW[n - 1 - k];
+            }
+            if (q > 0) { hwFront /= q; hwBack /= q; }
+        }
+        bool rooted = hwFront >= hwBack;             // 形态学 tie-breaker
+        float cxM = 0, vM = 0;
+        for (int k = 0; k < n; k++) { cxM += C.u[k]; vM += C.v[k]; }
+        cxM /= n; vM /= n;
+        const Entity* best = nullptr;
+        float bestD = 1e9f;
+        for (const auto& E : out.entities) {
+            if (E.isForest) continue;
+            float d = fabsf(cxM - E.cx) +
+                      fabsf(vM - (E.rootY + E.vTop) * 0.5f) * 0.5f;
+            if (d < bestD) { bestD = d; best = &E; }
+        }
+        if (best && bestD < 0.30f) {
+            float dF = fabsf(C.v.front() - best->rootY);
+            float dB = fabsf(C.v.back() - best->rootY);
+            if (fabsf(dF - dB) > 0.01f)              // 锚定差异显著才覆盖
+                rooted = dF < dB;
+        }
+        if (!rooted) {                                // 重排: 粗端/地面端在前
+            std::reverse(C.u.begin(), C.u.end());
+            std::reverse(C.v.begin(), C.v.end());
+            if (!C.halfW.empty()) std::reverse(C.halfW.begin(),
+                                               C.halfW.end());
+            if (!C.bez.empty()) std::reverse(C.bez.begin(), C.bez.end());
+            flipped++;
+        } else {
+            kept++;
+        }
+    }
+    printf("[识别#1694] r29g3 根梢定向: 保持=%d 反转=%d\n", kept, flipped);
+}
+
+
 
 void validateAndBuildLines(Result& out, const uint8_t* maskF,
                            const uint8_t* maskG, int mres,
@@ -2032,6 +2087,114 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
            dBladeBez, bezNearMin,
            bezNearN ? bezNearSum / bezNearN : 1.0f);
 
+    // ── r29g 同叶链合并 (#8171 风主"一个草尖分叉出N个草根"多模态实证) ──
+    //   宽叶片的 2-3 条纵向亮纹各自成链 → 一叶多线并行, 根端交织成网。
+    //   同叶判据 = t 参数化 8 点平均中心距 < 0.010UV 且走向点积 > 0.7
+    //   且 v 范围重叠 > 0.5 → 簇内保留最长链, halfW 逐点取簇内最大
+    //   (宽度代表真实叶宽), 其余剔除。
+    {
+        std::vector<int> bi;
+        for (int ci = 0; ci < (int)out.curves.size(); ci++) {
+            const Curve& C = out.curves[ci];
+            if (C.kind == CK_Blade && !C.isForest && C.ok && C.u.size() >= 4)
+                bi.push_back(ci);
+        }
+        const int N = (int)bi.size();
+        if (N > 1) {
+            const int S = 8;
+            std::vector<float> px((size_t)N * S), py((size_t)N * S), len(N);
+            for (int a = 0; a < N; a++) {
+                const Curve& C = out.curves[bi[a]];
+                int n = (int)C.u.size();
+                for (int s = 0; s < S; s++) {
+                    int k = (int)((float)s / (S - 1) * (n - 1) + 0.5f);
+                    px[(size_t)a * S + s] = C.u[k];
+                    py[(size_t)a * S + s] = C.v[k];
+                }
+                float L = 0;
+                for (int k = 1; k < n; k++)
+                    L += hypotf(C.u[k] - C.u[k - 1], C.v[k] - C.v[k - 1]);
+                len[a] = L;
+            }
+            std::vector<int> order(N);
+            for (int a = 0; a < N; a++) order[a] = a;
+            std::sort(order.begin(), order.end(), [&](int x, int y) {
+                return len[x] > len[y];
+            });
+            std::vector<char> used(N, 0);
+            int merged = 0;
+            for (int oi = 0; oi < N; oi++) {
+                int a = order[oi];
+                if (used[a]) continue;
+                used[a] = 1;
+                float dx = px[(size_t)a * S + S - 1] - px[(size_t)a * S];
+                float dy = py[(size_t)a * S + S - 1] - py[(size_t)a * S];
+                float la = hypotf(dx, dy);
+                if (la < 1e-6f) continue;
+                float v0a = (std::min)(py[(size_t)a * S],
+                                       py[(size_t)a * S + S - 1]);
+                float v1a = (std::max)(py[(size_t)a * S],
+                                       py[(size_t)a * S + S - 1]);
+                for (int oj = 0; oj < N; oj++) {
+                    int b = order[oj];
+                    if (used[b] || b == a) continue;
+                    float dsum = 0;
+                    for (int s = 0; s < S; s++) {
+                        float ddx =
+                            px[(size_t)a * S + s] - px[(size_t)b * S + s];
+                        float ddy =
+                            py[(size_t)a * S + s] - py[(size_t)b * S + s];
+                        dsum += ddx * ddx + ddy * ddy;
+                    }
+                    dsum = sqrtf(dsum / S);
+                    if (dsum > 0.006f) continue;      // 6 工作px 中心距
+                    //   (r29g: 0.010 把密集丛邻叶也吃了 — 叶间距 2-5px)
+                    float ex = px[(size_t)b * S + S - 1] - px[(size_t)b * S];
+                    float ey = py[(size_t)b * S + S - 1] -
+                               py[(size_t)b * S + 1];
+                    float lb = hypotf(ex, ey);
+                    if (lb < 1e-6f) continue;
+                    if ((dx * ex + dy * ey) / (la * lb) < 0.7f)
+                        continue;                     // 走向不平行
+                    float v0b = (std::min)(py[(size_t)b * S],
+                                           py[(size_t)b * S + S - 1]);
+                    float v1b = (std::max)(py[(size_t)b * S],
+                                           py[(size_t)b * S + S - 1]);
+                    float spanB = v1b - v0b;
+                    if (spanB > 1e-6f &&
+                        ((std::min)(v1a, v1b) - (std::max)(v0a, v0b)) /
+                                spanB <
+                            0.5f)
+                        continue;                     // v 范围重叠不足
+                    // 同叶: 主链 halfW 逐点取宽, 副链剔除
+                    used[b] = 1;
+                    Curve& CA = out.curves[bi[a]];
+                    const Curve& CB = out.curves[bi[b]];
+                    if (!CA.halfW.empty() && !CB.halfW.empty()) {
+                        for (size_t w = 0; w < CA.halfW.size(); w++) {
+                            size_t w2 = w % CB.halfW.size();
+                            CA.halfW[w] =
+                                (std::max)(CA.halfW[w], CB.halfW[w2]);
+                        }
+                    }
+                    out.curves[bi[b]].ok = false;
+                    out.curves[bi[b]].failReason = "同叶链合并";
+                    merged++;
+                }
+            }
+            if (merged) {
+                std::vector<Curve> nc;
+                nc.reserve(out.curves.size() - merged);
+                for (auto& C : out.curves)
+                    if (C.ok || C.kind != CK_Blade || C.isForest)
+                        nc.push_back(std::move(C));
+                out.curves.swap(nc);
+                printf("[识别#1694] r29g 同叶链合并: %d→%d (剔%d)\n", N,
+                       N - merged, merged);
+            }
+        }
+    }
+
     // ── ps_sway 线条表: 树干曲线 → SwayLine (茎微弯支点) ──
     out.lines.clear();
     for (const auto& C : out.curves) {
@@ -2062,6 +2225,7 @@ void validateAndBuildLines(Result& out, const uint8_t* maskF,
         out.lines.resize(512);
     }
     out.validationFails = fail;
+    orientBladeRoots(out);   // r29g3: 数据源头统一根梢定向 (pts[0]=根)
 }
 
 void buildStatsLine(Result& out) {

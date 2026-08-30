@@ -5023,10 +5023,11 @@ int main(int argc, char **argv) {
           inject({ { 0.63f, 0.06f }, { 0.99f, 0.06f },
                    { 0.99f, 0.48f }, { 0.63f, 0.48f } },
                  ObjectKind::Forest);
-          // 前景草甸: 贴前景大草丛上缘的 6 点多边形 (r29e isRect 直线采样
-          //   后旧4点斜边 v0.92→0.765 把草丛大半划在框外 → 草叶零识别)
-          inject({ { 0.17f, 0.93f }, { 0.40f, 0.90f }, { 0.70f, 0.72f },
-                   { 0.99f, 0.58f }, { 0.99f, 0.99f }, { 0.17f, 0.99f } },
+          // 前景草甸: 贴前景大草丛本体 7 点多边形 (r29g: 右段收窄避开
+          //   水滩倒影区 — 倒影草不是真草, 飘线违反"匹配真实草叶")
+          inject({ { 0.17f, 0.93f }, { 0.40f, 0.90f }, { 0.62f, 0.78f },
+                   { 0.78f, 0.68f }, { 0.99f, 0.62f },
+                   { 0.99f, 0.99f }, { 0.17f, 0.99f } },
                   ObjectKind::Grass);
           g_overlay.visible = true;          // 测试默认显示线框 (风主要求)
           s_fbPhase = 1;
@@ -5045,7 +5046,17 @@ int main(int argc, char **argv) {
           if (!s_fbDumpNow && ++s_fbFrame > 240) {
             s_fbDumpIdx = 1;
             s_fbDumpNow = true;
+            s_fbFrame = 0;
             s_fbPhase = 3;
+          }
+        } else if (s_fbPhase == 3) {
+          // r29f #8173: 摆幅序列连拍 — 每1.5s一帧 fb_s0..fb_s9 (覆盖摆动
+          //   全周期, 多模态挑摆幅最大帧与原图对比验证)
+          if (!s_fbDumpNow && ++s_fbFrame > 90) {
+            s_fbDumpIdx++;
+            s_fbDumpNow = true;
+            s_fbFrame = 0;
+            if (s_fbDumpIdx >= 11) s_fbPhase = 4;
           }
         }
       }
@@ -6613,9 +6624,14 @@ editorSkipRender:
                    w, h, dw, dh);
         else
           cliPrint("sway-fb-test: fb.jpg 导出失败\n");
-        // r29d: 双时刻导出 — 第1拍另存 fb_t1.jpg, 第2拍 fb_t2.jpg 后退出
+        // r29d/r29f: 双时刻+摆幅序列导出 — fb_t1 (第1拍), fb_s0..fb_s9
+        //   (连拍, 摆动全周期), fb_t2 (最后拍) 后退出
         if (s_fbDumpIdx == 0) {
           stbi_write_jpg("temp\\fb_t1.jpg", dw, dh, 4, out.data(), 90);
+        } else if (s_fbDumpIdx >= 1 && s_fbDumpIdx <= 10) {
+          char seq[40];
+          snprintf(seq, sizeof(seq), "temp\\fb_s%d.jpg", s_fbDumpIdx - 1);
+          stbi_write_jpg(seq, dw, dh, 4, out.data(), 90);
         } else {
           stbi_write_jpg("temp\\fb_t2.jpg", dw, dh, 4, out.data(), 90);
           g_viewer.shouldExit = true;
