@@ -2794,6 +2794,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
                                  : mix(cSide, cBelly, smoothstep(0.45,0.88,vvB));
         body = mix(body, tri, 0.80);
     }
+    // #1699R9n41: 海豚(fsv5/9)三段色 — 真宽吻海豚: 背深灰蓝/侧浅灰/腹白灰
+    // (瓶鼻海豚 体色分界柔和但清晰)
+    if((fsv==5||fsv==9) && isBodyU){
+        vec3 cBack  = vec3(0.13,0.17,0.22);
+        vec3 cSide  = vec3(0.42,0.48,0.54);
+        vec3 cBelly = vec3(0.80,0.84,0.88);
+        vec3 tri = (vvB < 0.42f) ? mix(cBack, cSide, smoothstep(0.05,0.42,vvB))
+                                 : mix(cSide, cBelly, smoothstep(0.42,0.85,vvB));
+        body = mix(body, tri, 0.78);
+    }
     else if(utag>0.5&&utag<3.5) body *= mix(0.65, 1.0, smoothstep(0.0, 0.6, clamp(vUV.y,0.0,1.0)));
     // #1699R9k6: 鳐(fsv4)盘体强制蓝紫+珠光斑 — 薄盘俯视腹面片(indices后画)
     // 覆盖背面+belly提亮洗色=白色胶囊(DEBUG实锤); 盘体最终强制深蓝紫,
@@ -2857,6 +2867,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       float mouth = mouthU * smoothstep(mouthArc-0.055, mouthArc+0.035, vUV.y);
       // #1699R9f4: 嘴缝施加移到belly提亮之后语义无效 → 深度0.42→0.30/强度0.95
       body = mix(body, body*0.30, mouth*0.95);
+     }
+     // #1699R9n41: 海豚(fsv5/9)微笑嘴线 — 瓶鼻海豚标志: 吻端到脸颊上扬弧线
+     // (u0.02-0.13 头前段, v≈0.72 头中下高度), 暗线0.55+上扬弧=海豚"微笑"
+     if((fsv==5||fsv==9) && isBodyU){
+      float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.10,0.14,ufrac));
+      float smArc = 0.70 - 0.10*sin((ufrac-0.02)*24.0);
+      float smile = smU * (1.0-smoothstep(0.012,0.030,abs(vUV.y-smArc)));
+      body = mix(body, body*0.42, smile*0.85);
      }
      // #1699R9f2: 鲸(fsv6)喉腹褶FS程序化 — 贴图褶纹区(v>0.52)被bellyF提亮
      // 洗掉(实测不可见); 移到FS在belly提亮后施加, 座头鲸式纵沟
