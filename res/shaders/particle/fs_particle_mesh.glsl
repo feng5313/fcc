@@ -2768,28 +2768,33 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         float capeDeep = smoothstep(capeLine+0.12, capeLine-0.03, vUV.y);
         float capeEdge = 1.0 - smoothstep(0.0, 0.045, abs(vUV.y - capeLine));
         float cape = capeT * smoothstep(0.85,0.55,vUV.y);
-        body = mix(body, body*vec3(0.52,0.60,0.74), capeDeep*0.50);
+        // #R9n58: 披肩压暗0.50→0.72+覆盖加深(渲染图实锤背色浅蓝灰, 标准图
+        // dolphin.jpg背区深炭灰) — 披肩从背脊下行至体侧中下
+        body = mix(body, body*vec3(0.42,0.50,0.64), capeDeep*0.72);
         body += vec3(0.08,0.10,0.13)*capeEdge*cape;                   // 分界微亮
     }
     // 尾鳍提亮 (utag0贴图偏暗, 与体侧协调)
     if(utag<0.5) body*=1.15;
-    // #1699R9n43: 鲨(fsv3)尾鳍根白块压暗 — 根弦带(rootExt前伸面片)法线朝上
-    // NdotL高=亮白方片穿模感(v118渲染图实锤), 根区vUV.y<0.3压暗融入体背色
+    // #R9n58: 鲨(fsv3)尾鳍整体背灰化(合并旧R9n43根白块压暗) — 渲染图实锤尾叶浅蓝白
+    // (utag0提亮1.15×腹侧贴图色), 真大白鲨尾叶背面=深灰与体背一致; 根区finRoot保留
     if(utag<0.5 && fsv==3){
+     body = mix(body, body*vec3(0.42,0.48,0.56), smoothstep(0.25,0.75,vUV.y)*0.85);
      float finRoot = 1.0 - smoothstep(0.10, 0.35, vUV.y);
      body *= mix(1.0, 0.45, finRoot);
     }
     // #1699R9k3: 鲸豚(fsv5/6/9)尾鳍深灰化 — 侧视尾叶白杆感, 0.52→0.38 深灰叶
     // #1699R9n11: 0.38→0.52 — v80渲染图实锤尾叶"黑色下弯钩"(与体色反差过大=断裂感)
     // #1699R9n14: 0.52→0.62 — v83仍黑(叶尖下反背光面), 0.62接近体侧灰
-    if(utag<0.5 && (fsv==5||fsv==9)) body*=0.62;
+    // #R9n58: 鲸豚(fsv5/6/9)尾叶0.62→0.52再深灰 — 尾端小片浅蓝仍扎眼
+    if(utag<0.5 && (fsv==5||fsv==9)) body*=0.52;
     // #R9n46: 鲸(fsv6)尾叶提亮0.75 — 0.62共享分支在海豚合适但鲸尾叶过暗(渲染图实锤左端黑块)
     if(utag<0.5 && fsv==6) body*=0.75;
-    // #R9n47: 锦鲤尾鳍白底红根 — 旧全粉红(渲染图实锤), 真Kohaku尾=白底或红白
+    // #R9n47/#R9n58b: 锦鲤尾鳍白底红根 — 旧全粉红(渲染图实锤), 真Kohaku尾=白底为主
+    // 或红白斑; 0.65→0.82白底占比(渲染图实锤均匀粉红=红白混浊) + 红根0.55→0.45
     if(utag<0.5 && fsv==1){
-     body = mix(body, vec3(0.93,0.92,0.88), 0.65);
-     float rroot = 1.0-smoothstep(0.0,0.28,vUV.y);
-     body = mix(body, vec3(0.78,0.10,0.08), rroot*0.55);
+     body = mix(body, vec3(0.95,0.94,0.91), 0.82);
+     float rroot = 1.0-smoothstep(0.0,0.22,vUV.y);
+     body = mix(body, vec3(0.82,0.14,0.10), rroot*0.45);
     }
     // #R9n50: 鞭尾深褐(标准图实锤: 尾与盘同色纯深褐, 无蓝纹)
     if(utag<0.5 && fsv==4){
@@ -2807,9 +2812,19 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(utag>1.5&&utag<3.5) body*=1.22;
     // #R9n46: 鲸(fsv6)鳍区提亮 — 共享深背色化在鲸=黑帆背鳍(渲染图实锤左上黑三角),
     // 蓝鲸鳍=体侧同灰蓝
+    // #R9n58: 锦鲤(fsv1)胸鳍/腹鳍白底红晕 — 渲染图实锤旧暗红棍(鳍压暗0.65×红基色),
+    // 真Kohaku鳍=白底+沿弦向鳍尖红晕渐变
+    if(utag>0.5&&utag<3.5&&fsv==1){
+     // #R9n58b: 淡粉白底(0.72白混合后融入白腹不可见) → 淡粉基调+红缘0.38→0.55
+     body = mix(body, vec3(0.93,0.87,0.85), 0.60);
+     body = mix(body, vec3(0.86,0.16,0.11), smoothstep(0.35,0.92,vUV.y)*0.55);
+    }
+    // #R9n46: 鲸(fsv6)鳍区提亮 — 共享深背色化在鲸=黑帆背鳍(渲染图实锤左上黑三角), 蓝鲸鳍=体侧同灰蓝
     if(utag>0.5&&utag<3.5&&fsv==6) body=mix(body, body*vec3(1.6,1.7,1.8), 0.5);
     if(utag>1.5&&utag<2.5&&fsv==3) body=mix(body, body*vec3(0.30,0.36,0.44), 0.75);
-    // === #1699R9e(#8170风主"复用昆虫的pixel shader"): 鱼群走pbrShadeMesh完整PBR —
+    // #R9n58: 座头鲸(fsv6)胸鳍白色化 — 标准图whale1.jpg标志特征: 白色长胸鳍
+    // (体长1/3), 旧蓝色系×1.6提亮仍灰蓝(渲染图实锤)
+    if(utag>1.5&&utag<2.5&&fsv==6) body=mix(body, vec3(0.76,0.79,0.80), 0.78);
     // 光照(roll/pitch/str)/环境光(图片平均色×ambCoef)/各向异性/法线贴图全参数生效
     // (旧实现vLight只喂眼球高光=面板光照参数对鱼体毫无效果)。
     // 皮肤贴图: rough0.42湿亮鱼体/鳞normalFreq22/spec0.22; 自定义色: rough0.50/spec0.15
@@ -2882,16 +2897,18 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         vec3 tri = (vvB < 0.70f) ? mix(cBack, cSide, smoothstep(0.05,0.70,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.70,0.95,vvB));
         // #R9n54: 座头鲸腹面黑斑纹(斑驳集中腹部, 两层嵌套噪声)
-        vec2 mp1 = vLocalPos.xy * 0.048 + fract(vSeed*13.7);
+        // #R9n58: 密度加大0.048→0.075/0.021→0.034+阈值降(渲染图实锤斑点稀疏,
+        // 标准图whale1.jpg腹部=密集斑块群)
+        vec2 mp1 = vLocalPos.xy * 0.075 + fract(vSeed*13.7);
         vec2 idM = floor(mp1); vec2 fqM = fract(mp1)-0.5;
         float hM = fract(sin(dot(idM, vec2(91.7,173.3)))*43758.5453);
-        float m1 = smoothstep(0.30,0.08,length(fqM-(vec2(fract(hM*5.13),fract(hM*11.97))-0.5)*0.5)) * step(0.32,hM);
-        vec2 mp2 = vLocalPos.xy * 0.021 + 7.7;
+        float m1 = smoothstep(0.30,0.08,length(fqM-(vec2(fract(hM*5.13),fract(hM*11.97))-0.5)*0.5)) * step(0.22,hM);
+        vec2 mp2 = vLocalPos.xy * 0.034 + 7.7;
         vec2 idM2 = floor(mp2); vec2 fqM2 = fract(mp2)-0.5;
         float hM2 = fract(sin(dot(idM2, vec2(63.7,141.1)))*43758.5453);
-        float m2 = smoothstep(0.38,0.10,length(fqM2-(vec2(fract(hM2*9.13),fract(hM2*3.77))-0.5)*0.5)) * step(0.25,hM2);
-        float bellyM = smoothstep(0.55,0.75,vUV.y);
-        float mott = clamp(m1*0.7 + m2*0.6, 0.0, 1.0) * bellyM;
+        float m2 = smoothstep(0.38,0.10,length(fqM2-(vec2(fract(hM2*9.13),fract(hM2*3.77))-0.5)*0.5)) * step(0.18,hM2);
+        float bellyM = smoothstep(0.50,0.72,vUV.y);
+        float mott = clamp(m1*0.75 + m2*0.65, 0.0, 1.0) * bellyM;
         tri = mix(tri, vec3(0.06,0.08,0.10), mott*0.6);
         body = mix(body, tri, 0.85);
     }
@@ -2908,18 +2925,31 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         base = mix(base, vec3(0.06,0.08,0.09), dots*0.9);
         body = mix(body, base, 0.85);
     }
-    // #R9n47: 锦鲤(fsv1)红白Kohaku — 白底+清晰红斑块(头部+背中区, 真Kohaku图案:
-    // 红白边界清晰波浪状, 旧一整片红+腹下白完全错误)
+    // #R9n58: 锦鲤(fsv1)红白Kohaku重构 — 真Kohaku: 2-4个大有机红斑(圆润曲折边界,
+    // 红白面积近似均分, 红斑从背延伸到侧腹), 旧headP+midP矩形平滑块=规则条带观感
+    // (渲染图实锤: 红斑只贴背脊=上红下白横条带+斑块边界笔直)
     if(fsv==1 && isBodyU){
-        vec3 white = vec3(0.93,0.92,0.88);
-        vec3 red   = vec3(0.78,0.10,0.08);
-        float headP = 1.0-smoothstep(0.30,0.36,ufrac);          // 头部红斑 u<0.33
-        float midP  = smoothstep(0.42,0.46,ufrac)*(1.0-smoothstep(0.62,0.68,ufrac)); // 背中块 u0.44-0.64
-        float backM = 1.0-smoothstep(0.28,0.55,vUV.y);          // 红斑偏背区
-        float wav = sin(ufrac*47.0+vSeed)*0.5+sin(vUV.y*33.0)*0.3; // 边界微扰
-        float redM = clamp((headP+midP*0.9)*backM + wav*0.05, 0.0, 1.0);
-        body = mix(body, red, redM*0.9);
-        body = mix(body, white, (1.0-redM)*0.75);
+        // #R9n58b: 红白边界收紧(渲染图实锤宽渐变带=红白晕染脏, 真Kohaku"肌地"红白分明)
+        // +斑块缩窄(红色覆盖率70%+过高, 真Kohaku红白面积约各半)
+        vec3 white = vec3(0.96,0.95,0.92);
+        vec3 red   = vec3(0.86,0.14,0.10);
+        // 3块布局: 头块(u<0.28)+中块(0.40-0.60)+尾前块(0.72-0.86) — 双频正弦波动边界
+        // =有机圆润轮廓(真Kohaku斑缘必不规则)
+        // #R9n58d: 波动幅度×3(0.012→0.035级) — 渲染图实锤波动0.012肉眼不可见=斑缘竖直
+        float uW1 = 0.035*sin(ufrac*22.0+vSeed) + 0.022*sin(ufrac*53.0+2.1);
+        float uW2 = 0.040*sin(ufrac*17.0+4.3) + 0.025*sin(ufrac*41.0+1.2);
+        float uW3 = 0.038*sin(ufrac*19.0+0.7) + 0.024*sin(ufrac*47.0+3.4);
+        float headP = smoothstep(0.31+uW1, 0.26+uW1, ufrac);
+        float midP  = smoothstep(0.39+uW2, 0.42+uW2, ufrac)*(1.0-smoothstep(0.58+uW2, 0.63+uW2, ufrac));
+        float tailP = smoothstep(0.71+uW3, 0.75+uW3, ufrac)*(1.0-smoothstep(0.81+uW3, 0.86+uW3, ufrac));
+        // v方向: 红斑下延到侧腹(白只留腹带), 下缘随u波动=斑块沿体侧圆润轮廓
+        float vEdge = 0.60 + 0.10*sin(ufrac*13.0+1.7) + 0.05*sin(ufrac*31.0);
+        float redV  = 1.0 - smoothstep(vEdge-0.05, vEdge+0.04, vUV.y);
+        float redM  = clamp(max(max(headP, midP*0.95), tailP*0.80)*redV, 0.0, 1.0);
+        // 斑块内部浓度晕染(真红斑深浅不均, 破除平涂塑料感)
+        float mott = 0.85 + 0.15*sin(ufrac*35.0+vUV.y*21.0+vSeed*7.0);
+        body = mix(body, red*mott, redM*0.94);
+        body = mix(body, white, (1.0-redM)*0.85);
     }
     else if(utag>0.5&&utag<3.5) body *= mix(0.65, 1.0, smoothstep(0.0, 0.6, clamp(vUV.y,0.0,1.0)));
     // #1699R9k6: 鳐(fsv4)盘体强制蓝紫+珠光斑 — 薄盘俯视腹面片(indices后画)
@@ -2977,22 +3007,24 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // #1699R9f(#8175真实度): 鲨(fsv3)口下位嘴线 — 真鲨标志: 下腹前端的
      // 宽弧形嘴缝(旧完全无嘴=圆头无面感)
      if(fsv==3){
-      // #1699R9n39: 嘴线加长加深 — 真大白鲨嘴占头长50%腹面延伸(旧0.075-0.115
-      // 太短太浅), 弧线 mouthArc 0.74→0.62 下移至头腹面
-      float mouthU = smoothstep(0.004,0.026,ufrac)*(1.0-smoothstep(0.115,0.165,ufrac));
-      float mouthArc = 0.62 + 0.06*sin(ufrac*70.0);      // 嘴线微起伏
-      float mouth = mouthU * smoothstep(mouthArc-0.055, mouthArc+0.035, vUV.y);
-      // #1699R9f4: 嘴缝施加移到belly提亮之后语义无效 → 深度0.42→0.30/强度0.95
-      body = mix(body, body*0.30, mouth*0.95);
+       // #1699R9n39: 嘴线加长加深 — 真大白鲨嘴占头长50%腹面延伸(旧0.075-0.115
+       // 太短太浅), 弧线 mouthArc 0.74→0.62 下移至头腹面
+       // #R9n58f: mouthArc 0.62→0.78 — 平视渲染实锤嘴缝在腹白区不可见(线位高于腹
+       // 缘弧), 真大白鲨侧视嘴缝位于吻腹缘(近腹白区下缘)清晰可见
+       float mouthU = smoothstep(0.004,0.026,ufrac)*(1.0-smoothstep(0.135,0.19,ufrac));
+       float mouthArc = 0.78 + 0.05*sin(ufrac*70.0);      // 嘴线微起伏
+       float mouth = mouthU * smoothstep(mouthArc-0.06, mouthArc+0.030, vUV.y);
+       // #1699R9f4: 嘴缝施加移到belly提亮之后语义无效 → 深度0.42→0.30/强度0.95
+       body = mix(body, body*0.30, mouth*0.95);
      }
      // #1699R9n41: 海豚(fsv5/9)微笑嘴线 — 瓶鼻海豚标志: 吻端到脸颊上扬弧线
      // (u0.02-0.13 头前段, v≈0.72 头中下高度), 暗线0.55+上扬弧=海豚"微笑"
      if((fsv==5||fsv==9) && isBodyU){
-      float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.10,0.14,ufrac));
-      float smArc = 0.70 - 0.10*sin((ufrac-0.02)*24.0);
-      float smile = smU * (1.0-smoothstep(0.012,0.030,abs(vUV.y-smArc)));
-      body = mix(body, body*0.42, smile*0.85);
-      // #1699R9n41: 额隆-吻沟暗线 — 真海豚额隆(melon)与吻部(rostrum)分界沟
+       float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.10,0.14,ufrac));
+       float smArc = 0.70 - 0.10*sin((ufrac-0.02)*24.0);
+       // #R9n58: 嘴线增强(渲染图实锤微笑线不可见: 压暗0.42×0.85太弱) → 0.30×0.95+线宽加宽
+       float smile = smU * (1.0-smoothstep(0.016,0.038,abs(vUV.y-smArc)));
+       body = mix(body, body*0.30, smile*0.95);
       // (头部身份两段式的着色表达, u≈0.075 头部折角位, 背侧v<0.4区域)
       float crU = (1.0-smoothstep(0.055,0.075,ufrac))*smoothstep(0.030,0.055,ufrac);
       float crV = 1.0-smoothstep(0.10,0.40,vUV.y);
@@ -3001,11 +3033,17 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // #1699R9f2: 鲸(fsv6)喉腹褶FS程序化 — 贴图褶纹区(v>0.52)被bellyF提亮
      // 洗掉(实测不可见); 移到FS在belly提亮后施加, 座头鲸式纵沟
      // (0.22太强成横贯亮暗条纹→0.12+收紧到腹缘v>0.60)
-     if(fsv==6){
-      float pl = 0.5+0.5*sin(ufrac*40.0+1.3);
-      float plW = smoothstep(0.55,0.68,vUV.y);
-      body *= 1.0 - 0.18*pl*plW;
-     }
+      if(fsv==6){
+       float pl = 0.5+0.5*sin(ufrac*40.0+1.3);
+       float plW = smoothstep(0.55,0.68,vUV.y);
+       body *= 1.0 - 0.18*pl*plW;
+       // #R9n58: 座头鲸长嘴线 — 标准图whale1.jpg标志: 长弧嘴缝从吻端延伸到
+       // 胸鳍基(体长1/4, 上扬弧); 暗线压暗0.40清晰可见
+       float mwU = smoothstep(0.02,0.05,ufrac)*(1.0-smoothstep(0.22,0.28,ufrac));
+       float mwArc = 0.62 - 0.10*sin((ufrac-0.02)*9.0);
+       float mouthW = mwU * (1.0-smoothstep(0.014,0.034,abs(vUV.y-mwArc)));
+       body = mix(body, body*0.40, mouthW*0.90);
+      }
      // #1699R9f(#8175真实度): 鳃盖弧线→鲨鱼(fsv3)5道真鳃裂 — 真鲨标志特征,
      // 第一道在胸鳍起点前方, 竖弧线沿体侧均匀排列(旧仅1条弧线=鳃盖非鳃裂)
      if(fsv==3){
@@ -3022,12 +3060,15 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       // 压暗), 体色暗化后黑色鳃裂不可见, 白弧在深灰体上清晰
       body=mix(body, vec3(0.72,0.76,0.80), gillM*0.75);
      } else {
-      float gArc=abs(ufrac-0.132-0.012*(vUV.y-0.5));
-      float gillM=(1.0-smoothstep(0.005,0.014,gArc))
-                 *smoothstep(0.22,0.34,vUV.y)*smoothstep(0.80,0.66,vUV.y);
-      body=mix(body, body*0.55, gillM*0.55);
-     }
-     // 侧线: v≈0.47 微亮纵线 (鱼类感知器官, 真实感细节)
+       float gArc=abs(ufrac-0.132-0.012*(vUV.y-0.5));
+       float gillM=(1.0-smoothstep(0.005,0.014,gArc))
+                  *smoothstep(0.22,0.34,vUV.y)*smoothstep(0.80,0.66,vUV.y);
+       // #R9n58: 锦鲤(fsv1)鳃盖线弱化0.55→0.18 — 渲染图俯视实锤头后横贯黑线
+       // (白底上暗线对比过强, 真锦鲤俯视鳃盖轮廓不显黑)
+       float gillK=(fsv==1)?0.18:0.55;
+        body=mix(body, body*0.55, gillM*gillK);
+      }
+      // 侧线: v≈0.47 微亮纵线 (鱼类感知器官, 真实感细节)
      // #1699R9f4: 0.14/0.17/0.20→0.05/0.06/0.07 — 旧太亮成贯穿棱线(实测)
      float latM=(1.0-smoothstep(0.003,0.008,abs(vUV.y-0.468)))
                *smoothstep(0.16,0.26,ufrac)*(1.0-smoothstep(0.70,0.84,ufrac));
