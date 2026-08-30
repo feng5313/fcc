@@ -5042,6 +5042,7 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
       closeupViewAngle = fishVA;
       viewAngle_ = fishVA;
       g_particleSystem->setViewAngle(fishVA);
+      dbgPrint("[RAY-DBG] fsv=%d pitchDeg=%.3f testVA=%.3f closeupVA=%.3f\n", texIdx, pitchDeg, testViewAngle_, closeupViewAngle);
     }
     // 保存当前emitter状态 (渲染结束后恢复)
     std::vector<EmitterConfig> savedEmitters = g_particleSystem->getEmitters();
@@ -5073,7 +5074,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     ec.maxParticles = isSchoolTest ? 40 : 1;
     ec.dirX = 0.0f; ec.dirY = 0.0f; ec.dirZ = 0.0f;
     // #1699: 鱼群特写发射方向=+X → spawn yaw=atan(-1,0)=-90° → 鱼侧对相机展示侧影
-    if (type == 6) ec.dirX = 1.0f;
+    // #1699R9n28: dirY/dirZ显式置零 — 构造默认值非零致iyv=atan(-1,-z0)≠-90°,
+    // 渲染图实锤盘长轴45°斜立(v99飞镖形真因; RAY-DBG实证closeupVA传值正确)
+    if (type == 6) { ec.dirX = 1.0f; ec.dirY = 0.0f; ec.dirZ = 0.0f; }
     // #1699R6 鱼特写构图回中: 鱼mesh沿体长轴不对称(y∈[0,+len], 原点=尾柄, 头侧质量大),
     // yaw=-90°后头朝屏幕+x → 鱼体偏右出画(vision: 海豚/鲨头贴边被裁)。
     // mesh原点=尾柄(尾摆摆心)不可平移mesh → 用发射器posX左移几何中心回中。
@@ -5093,6 +5096,9 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
         ec.posX = zC * size * sizeMulF * scrScale;              // 屏幕系平移回中(px, 与VS同量纲)
     }
     ec.speedOverride = 0.0f;
+    // #1699R9n28: 鱼特写静态锁定(viewParams.w=1→CS鱼块vel锁定/朝向保持出生-90°)
+    // — 巡游推进力把鱼加速游出中心(RAY-DBG+dbg vel=(-165,53,8)实锤), 评审构图污染
+    if (type == 6) ec.closeupStatic = 1.0f;
     ec.massOverride = 0.0f;   // 漂浮: 无重力下落
     ec.lifeOverride = 60.0f;  // 长寿命: warmup期间不死亡
     // #1699R7: mesh陨石(hv4-9)特写单颗化 — 默认60/s在60帧warmup出生60颗

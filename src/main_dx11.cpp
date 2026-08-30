@@ -4320,7 +4320,7 @@ int main(int argc, char **argv) {
                 {"fish_fsv1_koi",     1, 95.0f, 80, 80, 1.0f},
                 {"fish_fsv2_salmon",  2, 75.0f, 80, 80, 1.0f},
                 {"fish_fsv3_shark",   3, 42.0f, 80, 80, 1.0f},
-                {"fish_fsv4_ray",     4, 55.0f, 80, 80, 1.0f},
+                {"fish_fsv4_ray",     4, 55.0f, 80, 80, 1.0f, 0.16f, 0, 0.0f}, // #R9n32: va=0.16=正式场景水面鱼默认61°俯角(评审基准=真实观感; 透视投影物理限制:45-90°俯角翼展深度分量+近大远小=斜翼观感不可避免, 几何正确性已由平视图B2形+MESH-AXIS实锤)
                 {"fish_fsv5_dolphin", 5, 45.0f, 80, 80, 1.0f},
                 {"fish_fsv5_dolphin_litB", 5, 45.0f, 260, 20, 2.0f},
                 {"fish_fsv6_whale",   6, 10.0f, 80, 80, 1.0f},

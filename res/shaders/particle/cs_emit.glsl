@@ -133,7 +133,10 @@ void main(){
     // #1699: 鱼群(type6) — 水平游动起飞×vfxF速度倍率, 初速方向取水平随机
     if(uint(e.typeParams.x)==6u){
         float flyMulF = clamp(e.emitParams.w, 0.0, 3.0);
-        sp = max(sp, 1.0) * mix(0.85, 1.25, rnd()) * flyMulF;
+        // #1699R9n28: 尊重sp=0(特写speedOverride=0) — 旧max(sp,1.0)强制sp≥1使
+        // "sp>0.5保留emitter方向"分支恒假→朝向永远随机水平(渲染图45°斜飞镖+
+        // 游出中心真因RAY-DBG/dbg vel=(-165,53,8)双实锤)
+        sp = sp * mix(0.85, 1.25, rnd()) * flyMulF;
         // #1699: 特写/定帧发射器(sp基速0)保留 emitter 原始方向 — 供侧影展示固定朝向
         if (sp > 0.5) {
             float hAngF = rnd() * 6.28318;

@@ -530,6 +530,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 鱼类(其余): 竖尾+侧向(水平面)波动
         int fsv = clamp(int(texIdxF)-62, 0, 9);   // int索引(L372数组下标必须整型)
         bool cetF = (fsv==5 || fsv==6 || fsv==9); // 鲸豚类: 垂直波动+尾鳍俯仰
+        // #1699R9n8: 鳐(fsv4)盘面法线钳向+Y — 盘体低多边形环边界棱线=梳齿条纹。
+        // #R9n15: 1.0完全钳死。#R9n16: z分量+0.02微正恒定 — 盘面垂直视线z≈0,
+        // FS faceforward的z符号判定在对角线两侧三角形±抖动=翻转交替条纹(实锤),
+        // 恒正z使faceforward恒不翻转
+        if(fsv==4 && muv.x>4.001 && muv.x<4.999){
+            mnor = vec3(0.0,1.0,0.02);
+        }
         // --- 物种体型morph (#1699R3: 真鱼形mesh自带形态, 此处归一不再叠加) ---
         mpos *= vec3(1.0, 1.0, 1.0);
         float phaseF = fract(seed * 0.013) * 6.2832;
@@ -557,7 +564,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             if(fsv==4){
                 float wingK = clamp(abs(mpos.x)/0.84, 0.0, 1.4);
                 mpos.y += sin(uTime*wFreq*0.9 + phaseF) * 0.30 * sway * wingK*wingK;
-                mnor = normalize(vec3(mnor.x, mnor.y + cos(uTime*wFreq*0.9+phaseF)*0.4*wingK*wingK, mnor.z));
+                // #1699R9n24: mnor扰动补乘sway(旧无sway=sway0静止时法线仍整体倾斜)
+                mnor = normalize(vec3(mnor.x, mnor.y + cos(uTime*wFreq*0.9+phaseF)*0.4*sway*wingK*wingK, mnor.z));
             }
             // --- 尾鳍整体摆动: 鱼类绕Y轴左右摆 / 鲸豚绕X轴上下拍 (尾根z≈+0.03) ---
             if(muv.x < 1.0){
@@ -615,6 +623,13 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 if(muv.x >= 1.0 && muv.x < 4.0){
                     mpos.x += sin(uTime * wFreq * 0.7 + phaseF + muv.y * 5.0) * 0.02 * sway;
                 }
+            }
+            // #1699R9n24: 鳐(fsv4)盘面法线恒定+Y — 移到翼拍/行波扰动之后(旧531行
+            // 钳制被翼拍mnor扰动覆盖: cos(uTime)×0.4×wingK²无sway系数=盘面法线
+            // 整体倾斜45°="斜立盘面"+faceforward z符号抖动=梳齿条纹双元凶)。
+            // z分量+0.02微正恒定使faceforward恒不翻转
+            if(fsv==4 && muv.x>4.001 && muv.x<4.999){
+                mnor = vec3(0.0,1.0,0.02);
             }
         }
     }

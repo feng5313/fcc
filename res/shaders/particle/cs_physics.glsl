@@ -1591,20 +1591,31 @@ void main(){
         }
 
         // === 积分差分 + 限速 ===
+        // #1699R9n28: 特写静态锁定(viewParams.w=closeupStatic) — 巡游推进力在
+        // warmup 60帧把鱼加速到165px/s游出中心+朝向随速度漂移(RAY-DBG+dbg日志
+        // 实锤vel=(-165,53,8)), 特写评审构图完全被污染。锁定: 零速度/位置不动/
+        // yaw保持出生值(-90°头朝屏幕右)
         vec3 flightAccelF = accel - basicAccelF;
-        vel += flightAccelF * dt;
-        pos += flightAccelF * dt * dt * 0.5;
-        {
-            float spdF = length(vel);
-            float vmaxF = vCruise * flyMulF * 2.6;
-            if(spdF > vmaxF) vel *= vmaxF / spdF;
-            // 维持巡游速率下限 (活物不停滞; 转弯时自然减速到一半)
-            // #1709: school成员下限更低 — 旧0.45×vCruise在槽位附近强迫巡航=
-            // 绕槽位打转/过冲振荡, 也是"疯狂抖动"来源之一
-            float hSpdF = length(vel.xz);
-            float vminF = vCruise * flyMulF * (isSchool ? 0.22 : 0.45);
-            if(hSpdF < vminF && hSpdF > 0.01)
-                vel.xz *= vminF / hSpdF;
+        int emIdStF = int(p.extra.y);
+        bool fishStatic = (emIdStF >= 0 && emIdStF < uEmitterWindCount
+                           && emitters[emIdStF].viewParams.w > 0.5);
+        if(fishStatic){
+            vel = vec3(0.0);
+        } else {
+            vel += flightAccelF * dt;
+            pos += flightAccelF * dt * dt * 0.5;
+            {
+                float spdF = length(vel);
+                float vmaxF = vCruise * flyMulF * 2.6;
+                if(spdF > vmaxF) vel *= vmaxF / spdF;
+                // 维持巡游速率下限 (活物不停滞; 转弯时自然减速到一半)
+                // #1709: school成员下限更低 — 旧0.45×vCruise在槽位附近强迫巡航=
+                // 绕槽位打转/过冲振荡, 也是"疯狂抖动"来源之一
+                float hSpdF = length(vel.xz);
+                float vminF = vCruise * flyMulF * (isSchool ? 0.22 : 0.45);
+                if(hSpdF < vminF && hSpdF > 0.01)
+                    vel.xz *= vminF / hSpdF;
+            }
         }
 
         // === 域边界硬反射 ===

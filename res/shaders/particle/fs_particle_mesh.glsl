@@ -2755,7 +2755,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 尾鳍提亮 (utag0贴图偏暗, 与体侧协调)
     if(utag<0.5) body*=1.15;
     // #1699R9k3: 鲸豚(fsv5/6/9)尾鳍深灰化 — 侧视尾叶白杆感, 0.52→0.38 深灰叶
-    if(utag<0.5 && (fsv==5||fsv==6||fsv==9)) body*=0.38;
+    // #1699R9n11: 0.38→0.52 — v80渲染图实锤尾叶"黑色下弯钩"(与体色反差过大=断裂感)
+    // #1699R9n14: 0.52→0.62 — v83仍黑(叶尖下反背光面), 0.62接近体侧灰
+    if(utag<0.5 && (fsv==5||fsv==6||fsv==9)) body*=0.62;
     // 胸鳍/腹鳍提亮 (utag2/3贴图过暗→俯视黑刺观感)
     if(utag>1.5&&utag<3.5) body*=1.22;
     // === #1699R9e(#8170风主"复用昆虫的pixel shader"): 鱼群走pbrShadeMesh完整PBR —
@@ -2766,7 +2768,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(vAtlasColor != 0){
      // #1699R9e: freq22→0 — Perlin鳞纹扰动在UV[0,1]²产生22周期竖板条纹
      // (sway=0对照实锤与行波无关); rough0.62/spec0.07哑光湿鱼皮
-     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.62, 0.0, 0.07);
+     // #1699R9n18: 盘体spec 0.07→0.0 — 俯视实锤盘面"长条高光带"(无曲率细节的
+     // 平面specular拉伸=塑料反光带)
+     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.62, 0.0, (fsv==4)?0.0:0.07);
     } else {
      body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
     }
@@ -2781,18 +2785,27 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 覆盖背面+belly提亮洗色=白色胶囊(DEBUG实锤); 盘体最终强制深蓝紫,
     // 明斑按体长/截面角分布(真蓝斑鳐珠光背纹), 视角无关
     if(fsv==4 && isBodyU){
-     float spotN = sin(ufrac*22.0+1.7)*sin(vUV.y*18.0+4.2);
-     float spots = pow(clamp(spotN,0.0,1.0), 3.0);
+     // #1699R9n17: 珠光斑改稀疏大圆斑(3×4网格smoothstep圆) — v86俯视83°实锤
+     // sin双周期在俯视大面=点阵纹理(真蓝斑魟=稀疏大圆斑); 混合0.55→0.85压住
+     // 腹白泄漏(vUV.y背腹分界在盘面露出=上翼暗紫下翼亮蓝分色)
+     float gU = fract(ufrac*3.0), gV = fract(vUV.y*4.0);
+     float spot = smoothstep(0.30, 0.10, length(vec2(gU-0.5, gV-0.5)));
      vec3 rayBase = vec3(0.24,0.22,0.46)*(0.75+0.5*(1.0-vvB));
-     body = mix(body, rayBase + vec3(0.30,0.36,0.55)*spots, 0.88);
+     body = mix(body, rayBase + vec3(0.30,0.36,0.55)*spot, 0.85);
     }
     // #1699R9l(风主怒斥评分虚高后诚实对标): 真实感三件套 —
     // ①菲涅尔湿滑边缘光(掠射角发亮=水生动物湿皮肤质感)
     float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
-    body += vec3(0.16,0.20,0.26) * fres * 0.55;
+    // #1699R9n12: 0.55→0.30 — v80渲染图实锤鲸豚尾柄"白色横杆"=细长管全掠射角
+    // fres边缘光过强(整管染白), 身体主面不受影响(法线正对vRim小fres弱)
+    body += vec3(0.16,0.20,0.26) * fres * 0.30;
     // ②皮肤微纹理(高频噪声调制冷暗斑=皮肤细节, 破除塑料光滑感)
     float micro = fract(sin(dot(floor(vec2(ufrac*160.0, vUV.y*80.0)), vec2(12.9898,78.233)))*43758.5453);
-    body *= 0.965 + 0.07*micro;
+    // #1699R9n11: 鳐盘体micro振幅7%→1.5% — v80渲染图实锤盘面"梳齿竖条纹"=micro的
+    // floor(ufrac×160)量化格(暗面显形/亮面不可见), 盘面大面积均匀色上±7%微调
+    // 呈现周期性量化条纹
+    if(fsv==4) body *= 0.9925 + 0.015*micro;
+    else body *= 0.965 + 0.07*micro;
     // === #1699R6 水下变暗 (风主#8039: 水面范围的鱼渲染在水波下方, 要有变暗效果) ===
     // vWindDrv复用=水下暗度(VS按发射器水面标志+深度写入; 非水面鱼=0不变暗):
     // 深水对红黄光吸收强 → 越深越蓝黑; 折射变形在VS已与背景同源, 此处补光衰减
