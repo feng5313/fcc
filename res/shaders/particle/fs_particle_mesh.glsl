@@ -2874,17 +2874,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #R9n46b: 背色加深(渲染图实锤背区被三段色提亮成银白, 真蓝鲸=中蓝灰)
     // +腹白分界下移0.45→0.58(真鲸腹白仅限体侧下缘)
     if(fsv==6 && isBodyU){
-        // #R9n46c: 背/side再暗一档(渲染图实锤光照把0.17-0.28洗成银白)
-        vec3 cBack  = vec3(0.12,0.16,0.20);
-        vec3 cSide  = vec3(0.36,0.42,0.48);
-        vec3 cBelly = vec3(0.84,0.88,0.90);
-        // #R9n46b: 腹白分界再下移0.58→0.70(渲染图实锤侧白区仍占40%, 真蓝鲸腹白仅底部20%)
+        // #R9n54: 座头鲸三段色(标准图whale1.jpg实锤推翻蓝鲸配色) — 深灰黑背+
+        // 蓝白斑驳腹部+密喉腹褶
+        vec3 cBack  = vec3(0.09,0.11,0.13);
+        vec3 cSide  = vec3(0.30,0.36,0.40);
+        vec3 cBelly = vec3(0.58,0.68,0.70);   // 座头鲸腹部蓝白底
         vec3 tri = (vvB < 0.70f) ? mix(cBack, cSide, smoothstep(0.05,0.70,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.70,0.95,vvB));
-        // #R9n46d: 蓝鲸斑驳mottling — 标志性灰白斑驳皮肤(真蓝鲸全身不规则灰白斑,
-        // 风主钦定蓝鲸身份特征); vLocalPos视图空间真圆斑驳
-        // #R9n53: 蓝鲸大理石斑驳 — 旧单层圆点阵规则感强(渲染图实锤像鲸鲨点纹),
-        // 真蓝鲸=不规则大理石纹: 两层不同频率噪声相乘=大小嵌套不规则斑
+        // #R9n54: 座头鲸腹面黑斑纹(斑驳集中腹部, 两层嵌套噪声)
         vec2 mp1 = vLocalPos.xy * 0.048 + fract(vSeed*13.7);
         vec2 idM = floor(mp1); vec2 fqM = fract(mp1)-0.5;
         float hM = fract(sin(dot(idM, vec2(91.7,173.3)))*43758.5453);
@@ -2893,8 +2890,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         vec2 idM2 = floor(mp2); vec2 fqM2 = fract(mp2)-0.5;
         float hM2 = fract(sin(dot(idM2, vec2(63.7,141.1)))*43758.5453);
         float m2 = smoothstep(0.38,0.10,length(fqM2-(vec2(fract(hM2*9.13),fract(hM2*3.77))-0.5)*0.5)) * step(0.25,hM2);
-        float mott = clamp(m1*0.75 + m2*0.65 + m1*m2, 0.0, 1.0);
-        tri = mix(tri, tri*1.30+vec3(0.10,0.10,0.09), mott*0.5);
+        float bellyM = smoothstep(0.55,0.75,vUV.y);
+        float mott = clamp(m1*0.7 + m2*0.6, 0.0, 1.0) * bellyM;
+        tri = mix(tri, vec3(0.06,0.08,0.10), mott*0.6);
         body = mix(body, tri, 0.85);
     }
     // #R9n48: 鲑(fsv2)虹鳟配色 — 橄榄绿背+虹彩粉紫侧带+密布黑斑点(虹鳟三标志,
