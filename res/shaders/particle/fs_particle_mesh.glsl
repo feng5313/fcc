@@ -2901,7 +2901,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         vec3 dblue = vec3(0.45,0.52,0.58);
         vec3 silver = vec3(0.82,0.85,0.86);
         vec3 base = mix(dblue, silver, smoothstep(0.20,0.70,vvB));
-        vec2 spS = vLocalPos.xy*0.075;                             // 背上部密黑斑
+        vec2 spS = vLocalPos.xy*0.075 + vec2(0.0, 0.5*sin(ufrac*40.0));  // #R9n55b: 斑点行交错散布(旧单行排列偏规则)
         vec2 idS = floor(spS); vec2 fqS = fract(spS)-0.5;
         float hS = fract(sin(dot(idS, vec2(41.3,89.7)))*43758.5453);
         float dots = smoothstep(0.18,0.06,length(fqS))*step(0.30,hS)*(1.0-smoothstep(0.25,0.55,vvB));
