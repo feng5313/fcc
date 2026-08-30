@@ -2781,6 +2781,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(utag<0.5 && (fsv==5||fsv==9)) body*=0.62;
     // #R9n46: 鲸(fsv6)尾叶提亮0.75 — 0.62共享分支在海豚合适但鲸尾叶过暗(渲染图实锤左端黑块)
     if(utag<0.5 && fsv==6) body*=0.75;
+    // #R9n47: 锦鲤尾鳍白底红根 — 旧全粉红(渲染图实锤), 真Kohaku尾=白底或红白
+    if(utag<0.5 && fsv==1){
+     body = mix(body, vec3(0.93,0.92,0.88), 0.65);
+     float rroot = 1.0-smoothstep(0.0,0.28,vUV.y);
+     body = mix(body, vec3(0.78,0.10,0.08), rroot*0.55);
+    }
     // #R9n45: 鞭尾配色 — 褐底(FishBase尾同盘色)+2条电蓝侧纵纹(前段, 蓝斑延伸)
     if(utag<0.5 && fsv==4){
      body = mix(body, vec3(0.40,0.34,0.23), 0.8);
@@ -2860,6 +2866,19 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         float mott = smoothstep(0.30,0.08,length(fqM-(vec2(fract(hM*5.13),fract(hM*11.97))-0.5)*0.5)) * step(0.32,hM);
         tri = mix(tri, tri*1.35+vec3(0.10,0.10,0.09), mott*0.45);
         body = mix(body, tri, 0.85);
+    }
+    // #R9n47: 锦鲤(fsv1)红白Kohaku — 白底+清晰红斑块(头部+背中区, 真Kohaku图案:
+    // 红白边界清晰波浪状, 旧一整片红+腹下白完全错误)
+    if(fsv==1 && isBodyU){
+        vec3 white = vec3(0.93,0.92,0.88);
+        vec3 red   = vec3(0.78,0.10,0.08);
+        float headP = 1.0-smoothstep(0.30,0.36,ufrac);          // 头部红斑 u<0.33
+        float midP  = smoothstep(0.42,0.46,ufrac)*(1.0-smoothstep(0.62,0.68,ufrac)); // 背中块 u0.44-0.64
+        float backM = 1.0-smoothstep(0.28,0.55,vUV.y);          // 红斑偏背区
+        float wav = sin(ufrac*47.0+vSeed)*0.5+sin(vUV.y*33.0)*0.3; // 边界微扰
+        float redM = clamp((headP+midP*0.9)*backM + wav*0.05, 0.0, 1.0);
+        body = mix(body, red, redM*0.9);
+        body = mix(body, white, (1.0-redM)*0.75);
     }
     else if(utag>0.5&&utag<3.5) body *= mix(0.65, 1.0, smoothstep(0.0, 0.6, clamp(vUV.y,0.0,1.0)));
     // #1699R9k6: 鳐(fsv4)盘体强制蓝紫+珠光斑 — 薄盘俯视腹面片(indices后画)
