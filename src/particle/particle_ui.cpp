@@ -1328,6 +1328,13 @@ void ParticleUI::updateAndRender(float dt) {
     // 鼠标在scope内检查
     env.mouseInside =
         (mx >= sLeft && mx <= sRight && my >= sTop && my <= sBottom);
+    // #1699R9d: auto-test鼠标注入 (e2e-watermask-fishmouse) —
+    // 覆盖真实鼠标世界坐标/inside (哨兵attract<-900=不覆盖, 生产路径恒关闭)
+    if (testMouseAttract_ > -900.0f) {
+      env.mouseWorldX = testMouseX_;
+      env.mouseWorldY = testMouseY_;
+      env.mouseInside = true;
+    }
     // 吸引强度 — 鼠标必须在图片范围内才生效
     float effectiveAttract = env.mouseInside ? mouseAttract_ : 0.0f;
     // 鼠标左键状态 — 鼠标在图片范围内才响应点击/长按
@@ -1366,6 +1373,9 @@ void ParticleUI::updateAndRender(float dt) {
       }
     }
     env.attractStrength = effectiveAttract;
+    // #1699R9d: auto-test鼠标注入 — 覆盖吸引激活度 (含真实鼠标的cooldown分支全部旁路)
+    if (testMouseAttract_ > -900.0f)
+      env.attractStrength = testMouseAttract_;
     // #1667: 面板当前slot的|鼠标吸引|原始值 — 归一化激活度除数 (昆虫vfxC语义保持不变)
     env.mouseAttractBase = fabsf(mouseAttract_);
     lmbWasDown_ = lmbDown;

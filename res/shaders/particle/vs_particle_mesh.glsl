@@ -233,15 +233,16 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // 风主#8039"水面范围的鱼都应该是俯视! 现在全是大侧视" (俯视=盘面对相机)
         if(emIdVa >= 0 && emIdVa < uEmitterWindCount)
             fishWaterF = emitters[emIdVa].viewParams.y;
-        // type=6(鱼群) 且水面鱼 → 俯视 (typeF在下方才声明, 直接读particleData)
+        // type=6(鱼群) 且水面鱼 → 视角俯仰参数固定0.16
+        // (#1699R9d 风主#8039"视角俯仰参数设为0.16": 走统一插值公式非旧+90°死板垂直,
+        //  ang=mix(+90°,0°,0.16×2)=+61.2°斜俯视 — 盘面稍倾保留鱼体背脊立体透视,
+        //  与视角滑条语义完全一致: 0=俯视 0.5=平视 1=仰视)
         float typeHere = particleData[base+16];
-        if(typeHere > 6.5 && typeHere < 7.5 && fishWaterF > 0.5){
-            camPitchAng = 1.5708;  // 鱼群水面鱼: +90°俯视
-        } else {
-            float t=clamp(vaT,0.0,1.0);
-            // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
-            camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
-        }
+        float t=clamp(vaT,0.0,1.0);
+        if(typeHere > 6.5 && typeHere < 7.5 && fishWaterF > 0.5)
+            t = 0.16;
+        // 分段线性插值: [0,0.5)→[+90°,0°], [0.5,1]→[0°,-90°]
+        camPitchAng=(t<0.5)?mix(1.5708,0.0,t*2.0):mix(0.0,-1.5708,(t-0.5)*2.0);
         // 深度透视偏移: Z方向运动→屏幕Y偏移
         // 原理: 俯视时sin(ang)=+1 → pos.z>0(远处)的昆虫屏幕Y偏上(模拟高处更远)
         //       仰视时sin(ang)=-1 → pos.z>0的昆虫屏幕Y偏下

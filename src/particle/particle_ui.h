@@ -327,6 +327,13 @@ public:
   }
   void setTestDebugMode(int m) { testDebugMode_ = m; }
   void setTestFlags(int f) { testFlags_ = f; }
+  // #1699R9d: auto-test鼠标注入 (e2e-watermask-fishmouse 水面鱼鼠标过滤) —
+  // 覆盖真实鼠标世界坐标/吸引激活度 (attract=-999哨兵=不覆盖; inside强制true)
+  void setTestMouse(float x, float y, float attract) {
+    testMouseX_ = x;
+    testMouseY_ = y;
+    testMouseAttract_ = attract;
+  }
   void clearTestOverrides() {
     testVfxA_ = testVfxB_ = testVfxC_ = -1.0f;
     testVfxE_ = -1.0f;
@@ -339,6 +346,7 @@ public:
     testAnisoEn_ = false;
     testDebugMode_ = 0;
     testFlags_ = 0;
+    testMouseAttract_ = -999.0f;
   }
   void setTestSeed(int seed) { testSeed_ = seed; }
   // #7934: 火焰快熄灭态注入 — 覆盖注入粒子寿命比 (0..1, -1=不覆盖)
@@ -472,6 +480,8 @@ private:
   float testAnisoR_ = 0, testAnisoG_ = 0, testAnisoB_ = 0, testAnisoStr_ = 0;
   int testDebugMode_ = 0;
   int testFlags_ = 0; // auto-test: bit0=关闭星尘, bit1=关闭身体(仅翅膀)
+  // #1699R9d: auto-test鼠标注入 (attract=-999哨兵=不覆盖)
+  float testMouseX_ = 0.0f, testMouseY_ = 0.0f, testMouseAttract_ = -999.0f;
 
   // 延迟GPU操作标志 (renderUI中设置, updateAndRender中在GL context内执行)
   bool pendingKillAll_ = false; // 需要killAllParticles

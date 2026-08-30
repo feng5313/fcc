@@ -521,12 +521,28 @@ void main(){
     if(type==16u || type==5u || type==6u){
         vec2 mousePos = uMouse.xy;
         float attract = uMouse.z;       // 归一化激活度 -1~1 (CPU端已除以|面板vfxC|)
+        // #1699R9d(风主#8039): 水面线框内的鱼群 — 鼠标吸引/驱散/点击散开
+        // 忽略水面范围外的鼠标事件 (鼠标不在水内→整个交互块跳过):
+        // 1) 线框mask激活 → waterMaskAt采样鼠标点 (与出生/活动限制同源判定;
+        //    注意uWaterMaskActive<0.5时waterMaskAt恒返1.0, 故必须显式分支)
+        // 2) mask未激活但CPU判定水面鱼(GL水波sim激活→图片显示矩形=水面,
+        //    emitterWaterFish fallback同语义) → uBounds显示矩形判定
+        // 非水面鱼(viewParams.y≤0.5)/无归属粒子不受任何影响
+        bool waterMouseIgnore = false;
         {
             int emIdAt = int(p.extra.y);
             if(emIdAt >= 0 && emIdAt < uEmitterWindCount){
                 attract *= abs(emitters[emIdAt].velParams.z); // per-emitter |vfxC| 强度
+                if(emitters[emIdAt].viewParams.y > 0.5){
+                    float mIn = (uWaterMaskActive > 0.5)
+                        ? waterMaskAt(mousePos)
+                        : ((mousePos.x > uBoundsMin.x && mousePos.x < uBoundsMax.x &&
+                            mousePos.y > uBoundsMin.y && mousePos.y < uBoundsMax.y) ? 1.0 : 0.0);
+                    if(mIn < 0.5) waterMouseIgnore = true;
+                }
             }
         }
+        if(!waterMouseIgnore){
         float scatter = uMouse.w;       // 瞬时散开冲量 (全局, 点击散开对所有昆虫生效)
         vec2 toMouse = mousePos - pos.xy;
         float dist = length(toMouse);
@@ -569,6 +585,7 @@ void main(){
             float zScatter = fract(seed * 0.731) * 2.0 - 1.0;
             accel.z += zScatter * scatter * 12000.0 * falloff2;
         }
+        } // #1699R9d end if(!waterMouseIgnore) — 水面鱼忽略水面外鼠标
     }
 
     // --- 4. 朝向相关阻力 (v3核心改进!) ---
@@ -666,8 +683,10 @@ void main(){
             // 默认湍流1.0→摆幅×1.6(温和摇摆), 湍流5→×4(风暴乱舞); 滑条全范围可用
             // #1699R9b(风主: 固有摆动也要乘湍流系数!): 湍流0→摆幅0纯直落,
             // 湍流1→0.6×基础, 湍流5→3×基础(风暴乱舞); 摆幅锚回R6h的224基准
-            float swA = fallTargetPx * 0.5 * (0.85 + fract(seed*0.017)*0.7)
-                      * min(emWindTurb * 0.6, 4.0);
+            // #1699R9c(风主调校: 湍流1→1.8x; 湍流2在3.6x仍嫌弱x3≈10.8 → 幂曲线
+            // 1.8×turb^2.5 两点同时满足: 1→1.8x / 2→10.2x / 0→0纯直落, min20防失控)
+            float swT = min(1.8 * pow(max(emWindTurb, 0.0), 2.5), 20.0);
+            float swA = fallTargetPx * 0.5 * (0.85 + fract(seed*0.017)*0.7) * swT;
             float swPh = seed*6.2831853;
             float swX = sin(time*swF + swPh) * swA;
             float swZ = sin(time*swF*0.71 + swPh*1.3) * swA * 0.35;
