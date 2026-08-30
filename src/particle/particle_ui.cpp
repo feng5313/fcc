@@ -5088,9 +5088,14 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     // (不同个体); ⚠mesh陨石特写warmup被钳4帧(L5246) → emitRate必须≥15
     // (4帧×15/60=1.0颗准时出生); cs_emit vfxF8块(vfxF=0+posY<100)→弹道×0.3
     // 微漂(51-102px/s)→4帧移动<7px画内, 单颗稳定展示形态+辉光+火花拖尾
+    // #1699R8(风主#8039: 残骸拼图观感残留): R7给maxParticles=2但成熟推进循环
+    // (L5264, 首颗age≥0.8s前一直update)在4帧warmup后继续以15/s补发射 → 采集帧
+    // 恒有2颗(1颗成熟带辉光+1颗fresh=裸岩/裸光球错位), vision证hv6残骸拼图仍在。
+    // maxParticles=1: 子粒子拖尾火花(type4)不占配额(cs_physics extra.z=0), 单颗
+    // 陨石(本体+双层辉光融合本体+火花拖尾)稳定展示至age0.8s
     if (type == 8 && texIdx >= 4 && (testFlags_ & 0x400) == 0) {
         ec.emitRate = 15.0f;
-        ec.maxParticles = 2;
+        ec.maxParticles = 1;
     }
     // #1699R5: testFlags bit10(0x400) — 陨石弹道场景: 顶部错相发射多颗+重力下落,
     // warmup内首颗触地爆裂 — 验证飞行拖尾火星(L586 spawn链)与落地爆炸(L1730)视觉
@@ -5100,9 +5105,17 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
         ec.sizeX = 90.0f; ec.sizeY = 10.0f; ec.sizeZ = 40.0f;
         ec.dirY = -1.0f;                       // 竖直下落
         ec.speedOverride = 300.0f;             // 初速300px/s + 重力加速 (拖尾可拍)
-        ec.massOverride = -1.0f;               // 类型默认质量 → 重力生效
-        ec.emitRate = 3.0f;                    // 0/0.33/0.66s 错相3颗
-        ec.maxParticles = 6;                   // 预留爆炸火星配额(子粒子不占配额)
+        // #1699R8(实测vy=+150陨石升天→永不触地永不爆炸): 旧-1.0被CPU当作真实
+        // 质量覆盖(L1307: >-999即生效) = 负质量浮力上升(cs_physics L279 gravity
+        // 取反+980), 注释"类型默认"意图与实现不符; 正确哨兵=-999。
+        // hv6/7/9强fall-alignment(approach3.0-3.4拉向-700~-900px/s)压过+980浮力
+        // 仍能落地, hv8轻柔approach(1.1拉向-498)输给浮力→升到+420回收框消失。
+        // -999=用类型默认质量0.1(正) → 重力正常向下+approach接管终端坠速
+        ec.massOverride = -999.0f;             // 类型默认质量 → 重力生效
+        ec.emitRate = 8.0f;                    // #1699R8: 每7.5帧错相1颗 — 落地间隔
+                                               // 0.125s << 最短爆裂寿命0.2s, 任意采集
+                                               // 帧必有1-3处新鲜爆裂在窗(抗时序抖动)
+        ec.maxParticles = 10;                  // 预留爆炸火星配额(子粒子不占配额)
         ec.lifeOverride = 12.0f;
     }
     // v58烟雾: 长寿命生消淡入太慢(25%寿命), 单粒子测试用短寿命(8s×25%=2s淡入)
@@ -5224,6 +5237,10 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
         EmitterConfig &emB = g_particleSystem->getEmitter(
             g_particleSystem->getEmitterCount() - 1);
         emB.vfxF = 0.0f;
+        // #1699R8: mesh陨石特写静态展台 — viewParams.w上传(cs_physics boltStatic
+        // 坠落对齐/重力全关 + cs_emit spdM=0), 治"光球与岩体分离"残骸拼图。
+        // ⚠仅非弹道: 0x400弹道场景(重力下落+触地爆裂验收)必须排除
+        if (type == 8 && (testFlags_ & 0x400) == 0) emB.closeupStatic = 1.0f;
       }
     }
     env.groundY = -(float)h;
@@ -5303,11 +5320,16 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
         // #1699R5: 全池alive按type统计 — 陨石拖尾/爆炸火星(type4) spawn链验证
         int tCounts[17] = {0};
         float t4info[8];
-        g_particleSystem->debugScanTypeCounts(tCounts, t4info);
+        float t8info[8];
+        g_particleSystem->debugScanTypeCounts(tCounts, t4info, t8info);
         fprintf(stderr, "[auto-test-dbg] scan: alive4=%d alive6=%d alive7=%d alive8=%d alive13=%d | first4 idx=%.0f pos=(%.1f,%.1f) size=%.1f life=%.2f tex=%.0f vel=(%.1f,%.1f)\n",
                 tCounts[4], tCounts[6], tCounts[7], tCounts[8], tCounts[13],
                 t4info[0], t4info[1], t4info[2], t4info[3], t4info[4],
                 t4info[5], t4info[6], t4info[7]);
+        if (tCounts[8] > 0)
+            fprintf(stderr, "[auto-test-dbg] first8 idx=%.0f pos=(%.1f,%.1f) size=%.1f life=%.2f hv=%.0f vel=(%.1f,%.1f)\n",
+                    t8info[0], t8info[1], t8info[2], t8info[3], t8info[4],
+                    t8info[5], t8info[6], t8info[7]);
     }
 
     glPixelStorei(GL_PACK_ALIGNMENT, 1);

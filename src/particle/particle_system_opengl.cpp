@@ -1186,7 +1186,10 @@ g.extraParams[3] = (float)tp.textureIndex; // 该类型的atlas基础索引(type
         g.viewParams[0] = em.viewAngle;
         g.viewParams[1] = waterFish;
         g.viewParams[2] = em.posY;
-        g.viewParams[3] = 0.0f;
+        // #1699R8: w=特写静态展台标志 — 特写API(vfxF=0静态展示)专用, 生产恒0:
+        // 旧cs_emit vfxF8钳制读windEnv.w, 而CPU对Hail强制windEnv[3]=1.0(L1156)
+        // → 钳制从未生效, 特写mesh陨石全速弹道飞行=拖尾火星与岩体分离残骸拼图
+        g.viewParams[3] = em.closeupStatic;
         em.shiftX = 0.0f; // 本帧已打包进GPU数据, 立即清零防下帧重复平移
         em.shiftY = 0.0f;
 
@@ -3637,9 +3640,10 @@ uint32_t ParticleSystem::getParticleSSBO() const {
 }
 
 // #1699R5 诊断: 全池alive粒子按type统计 + 第一颗type4(火星)详情
-void ParticleSystem::debugScanTypeCounts(int counts[17], float firstType4[8]) const {
+void ParticleSystem::debugScanTypeCounts(int counts[17], float firstType4[8], float firstType8[8]) const {
     for (int i = 0; i < 17; i++) counts[i] = 0;
     for (int i = 0; i < 8; i++) firstType4[i] = -1.0f;
+    if (firstType8) for (int i = 0; i < 8; i++) firstType8[i] = -1.0f;
     if (!gpu_ || !initialized_ || !myMapBuffer || !myUnmapBuffer) return;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, gpu_->particleSSBO);
     float* ptr = (float*)myMapBuffer(GL_SHADER_STORAGE_BUFFER, GL_READ_ONLY);
@@ -3647,7 +3651,7 @@ void ParticleSystem::debugScanTypeCounts(int counts[17], float firstType4[8]) co
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         return;
     }
-    bool got4 = false;
+    bool got4 = false, got8 = false;
     for (int i = 0; i < maxParticles_; i++) {
         const float* p = ptr + i * 24;
         if (p[7] <= 0.0f) continue;              // velLife.w = life
@@ -3664,6 +3668,18 @@ void ParticleSystem::debugScanTypeCounts(int counts[17], float firstType4[8]) co
             firstType4[5] = p[17];               // texIdx (typeColor.y)
             firstType4[6] = p[4];                // vx
             firstType4[7] = p[5];                // vy
+        }
+        // #1699R8: 0x400弹道调试 — 首颗type8陨石 pos/life/hv/vy
+        if (t == 8 && !got8 && firstType8) {
+            got8 = true;
+            firstType8[0] = (float)i;            // idx
+            firstType8[1] = p[0];                // x
+            firstType8[2] = p[1];                // y
+            firstType8[3] = p[3];                // size
+            firstType8[4] = p[7];                // life
+            firstType8[5] = p[17] - 82.0f;       // hv (typeColor.y-82)
+            firstType8[6] = p[4];                // vx
+            firstType8[7] = p[5];                // vy
         }
     }
     myUnmapBuffer(GL_SHADER_STORAGE_BUFFER);

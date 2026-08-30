@@ -286,14 +286,14 @@ void main(){
                 shapeParam=0.12+rnd()*0.28;
                 float mAng=rnd()*6.2831853;
                 float vx9=cos(mAng), vy9=-1.1-rnd()*1.3, vz9=sin(mAng);
-                // #1699R7: 特写钳定检测 — 特写API对type8钳vfxF=0(同鸟/鱼停驻);
-                // vfxF=0且非弹道场景(0x400特有posY=190顶部错相发射)→弹道×0.3微漂移,
-                // 稳定画内展示形态辉光 (240-340px/s在60帧warmup飞出512特写画外)
-                float vfxF8 = 1.0;
-                if(em >= 0 && em < int(uEmitterCount))
-                    vfxF8 = clamp(emitters[em].windEnv.w, 0.0, 3.0);
+                // #1699R8: 旧vfxF8特写钳定已废 — windEnv.w被CPU对Hail强制1.0
+                // (particle_system_opengl L1156)从未生效(死代码), 改用viewParams.w
+                // 特写静态展台标志(下方, 同cs_physics boltStatic)
                 float spdM = 170.0+rnd()*170.0;
-                if(vfxF8 < 0.01 && e.posShape.y < 100.0) spdM *= 0.3;
+                // #1699R8: 特写静态展台(viewParams.w, 同cs_physics boltStatic) —
+                // 零漂移确定性居中, 岩体原地展示形态+双层辉光融合本体
+                if(em >= 0 && em < int(uEmitterCount) && emitters[em].viewParams.w > 0.5)
+                    spdM = 0.0;
                 vel=normalize(vec3(vx9,vy9,vz9))*spdM;
                 int hv9=int(min(variant,9u));
                 if(hv9==6){                                   // 陨铁: 最狂暴

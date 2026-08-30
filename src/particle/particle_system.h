@@ -217,6 +217,8 @@ struct EmitterConfig {
     // 初始速度方向 (for Cone/Line)
     float dirX = 0.0f, dirY = -1.0f, dirZ = 0.0f;
     float coneAngle = 30.0f; // 度
+    // #1699R8: 特写静态展台标志 (auto-test特写API专用; viewParams.w上传, 生产恒0)
+    float closeupStatic = 0.0f;
     // 物理参数覆盖 (负值=使用类型默认)
     float gravityOverride = -1.0f;
     float windFactorOverride = -1.0f;
@@ -543,7 +545,7 @@ public:
     int readFirstAliveParticle(float out[24], int maxSearch = 0) const;
     // #1699R5 诊断: 全池alive粒子按type统计 + 第一颗type4(火星)详情
     // (idx,x,y,size,life,texIdx,vx,vy) — 拖尾/爆炸spawn链验证, auto-test专用
-    void debugScanTypeCounts(int counts[17], float firstType4[8]) const;
+    void debugScanTypeCounts(int counts[17], float firstType4[8], float firstType8[8] = nullptr) const;
     // #1699R3: auto-test鱼群编队验收 — 回读全部活粒子位置(xyz三元组平铺)
     int readAliveParticlePositions(std::vector<float>& out, int maxN = 4096) const;
 

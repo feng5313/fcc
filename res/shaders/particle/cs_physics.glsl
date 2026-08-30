@@ -304,6 +304,14 @@ void main(){
     float fallTargetPx = 0.0;
     uint hvPhys = (type==8u) ? uint(clamp(p.typeColor.y - 82.0, 0.0, 9.0)) : 0u;
     bool boltMeshFamP = (type==8u && hvPhys >= 4u);   // 冰雹(hv4/5)+陨石(hv6-9)保留坠落物理
+    // #1699R8: 特写静态展台 — viewParams.w=closeupStatic(特写API专用, 生产恒0):
+    // 旧vfxF8钳制读windEnv.w, CPU对Hail强制1.0(L1156)→钳制从未生效, 特写陨石
+    // 全速弹道飞行+拖尾火星浮力上升堆叠 = "光球与岩体分离"残骸拼图真因。
+    // 静态展台: 坠落对齐/重力全关, 岩体原地展示形态+双层辉光融合本体,
+    // 火星拖尾以零速门放行(火花迸溅绕体)
+    int emIdSt = int(p.extra.y);
+    bool boltStatic = (type==8u && hvPhys>=4u && emIdSt>=0 && emIdSt<uEmitterWindCount
+                       && emitters[emIdSt].viewParams.w > 0.5);
     float vfxEFall = 1.0;                             // 雪雹陨坠速倍率 (emitShift.w)
     if(type==8u){
         int emIdEf = int(p.extra.y);
@@ -340,6 +348,7 @@ void main(){
         turbFactor = 1.1;                                                  // 雪花湍流敏感(轻灵摇摆)
     }
     gravity *= (0.8 + seedA * 0.4);
+    if(boltStatic) gravity = 0.0;   // 特写静态展台: 零重力 (mesh陨石原地展示)
     // #1699R6h4(风主#8139: 雪花下落速度×4毫无改善的根因修复): flake(hv0-3)垂直
     // 运动全权接管 — 旧通用重力(980px/s²)+二次阻力(dragK≤0.1)在坠速块approach
     // 之前持续对抗, 平衡解 dragK·u²+r·u = g+r·T 中 g 项主导 → 实测坠速被
@@ -637,7 +646,7 @@ void main(){
         // 冰雹/雨: 强力对齐到目标下落速度 (滑条即时可见, 非只改初速)
         // #1699 雪雹陨家族: hv6-9陨石=1.75×更迅疾且保留斜向弹道(不压横向);
         // #1699R3c 雪flake(hv0-3)不走对齐 — 飘落专属块(下方)负责摇摆+慢速终端
-        if((type==7u || boltMeshFamP) && fallTargetPx > 1.0){
+        if((type==7u || boltMeshFamP) && fallTargetPx > 1.0 && !boltStatic){
             float vyT = -fallTargetPx * (0.92 + 0.16*seedA);
             if(type==8u){
                 // #1699R7 姿态/坠感分化: 收敛速率分级 — 陨铁/焰星硬弹道(快收敛),
@@ -696,7 +705,8 @@ void main(){
                 float spdT = length(vel);
                 // #1699R5c: 门限回世界单位 — vs_particle L112渲染端统一×screenScale,
                 // spawn端任何size/速度再乘screenScale都是双重缩放(FBO512下quad缩水47%)
-                if(spdT > 60.0){
+                // #1699R8: 静态展台放行 (vel=0仍生成绕体迸溅火花, hugK→0贴体)
+                if(spdT > 60.0 || boltStatic){
                     float trailHz, lifeLo, lifeHi, szLo, szHi, spSpread, backK, velK, dHue, alT;
                     float upDrift = 0.0;
                     if(hvT==6u){        // 陨铁: 稀疏迸溅火花
@@ -725,8 +735,14 @@ void main(){
                             // 按tick回溯主体弹道精确布点 (ageT连续递增→位置连续铺满弹道)
                             float ageT = max(time - tickT / trailHz, 0.0);
                             vec3 backT = -vel / max(spdT, 1.0);
+                            // #1699R8(vision: 特写"光球与岩体分离"残骸拼图真因):
+                            // 固定后移backT*size*(0.45~0.70)在弹道速(500-900px/s)下读作
+                            // "火焰拖尾"正确, 特写微漂(51-102px/s)下=脱离岩体90-140px的
+                            // 独立火球。按速度自适应: 弹道速→1(拖尾全展开), 微漂→0(贴体)。
+                            // 弹道拖尾长度仍由 -vel*ageT*backK 项承担(∝速度), 不受损
+                            float hugK = smoothstep(60.0, 300.0, spdT);
                             vec3 trailPos = pos - vel * ageT * backK
-                                          + backT * size * (0.45 + rT2 * 0.25);
+                                          + backT * size * (0.45 + rT2 * 0.25) * hugK;
                             float lifeT = lifeLo + rT * (lifeHi - lifeLo);
                             Particle mt;
                             // size禁乘screenScale — vs渲染端统一乘一次(双重缩放详见R5c)
@@ -2044,8 +2060,10 @@ void main(){
                 nExF=32.0; spdLo=120.0; spdHi=420.0; elLo=0.35; elHi=1.50;
                 szLo=6.0;  szHi=14.0; lifeLo=0.50; lifeHi=0.90; alG=0.85;
             } else {
+                // 9金焰焰星: 冲击波环+金焰喷发 — #1699R8(vision实测: 尘埃14-40px
+                // 渲染成白色小点, 爆裂观感弱于其余3种): 放大金焰粒子+延长喷发窗口
                 nExF=30.0; spdLo=90.0; spdHi=380.0; elLo=0.05; elHi=1.10;
-                szLo=14.0; szHi=40.0; lifeLo=0.30; lifeHi=0.90; alG=0.90;
+                szLo=20.0; szHi=52.0; lifeLo=0.40; lifeHi=1.10; alG=0.92;
             }
             int nEx = int(nExF*0.6) + int(hashG * (nExF*0.4));
             nEx = min(nEx, int(nExF));

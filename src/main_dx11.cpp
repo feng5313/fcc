@@ -3991,7 +3991,9 @@ int main(int argc, char **argv) {
                 if (logf) {
                     fprintf(logf, "--- %s (hv=%d) ---\n", t.name, t.hv);
                     fprintf(logf, "coverage=%.2f%%\n", coverage);
-                    if (coverage < 0.3)
+                    // #1699R8: hv4-9 mesh陨石特写已单颗化(maxParticles=1, 治残骸拼图)
+                    // → coverage较旧双颗时代减半, 阈值0.3→0.15 (hv4实测0.24%)
+                    if (coverage < ((t.hv >= 4) ? 0.15 : 0.3))
                         fprintf(logf, "DIAG: FAIL - snowbolt not visible\n");
                     else
                         fprintf(logf, "DIAG: OK - snowbolt rendered\n");
@@ -4158,16 +4160,25 @@ int main(int argc, char **argv) {
 
         // === #1699R5 陨石拖尾+落地爆炸 场景验证 (testFlags 0x400 弹道模式) ===
         // 两时刻: flight=飞行中(拖尾火星链) / impact=首颗已触地(爆裂溅射)
-        // 判据: 橙红像素(R>140,G40-150,B<90) 数量+空间分布 (拖尾=竖列/爆炸=底部喷溅)
+        // #1699R8(风主#8039: 发光模型/拖尾/颜色/下落姿态/爆炸方式全部必须完全不同):
+        // R5-R7仅验hv6 — 扩展到hv6-9全部4种陨石, 每种flight+impact各一张供vision取证
         {
-            struct MeteorPhase { const char* name; int warmup; };
+            struct MeteorPhase { const char* name; int hv; int warmup; };
             MeteorPhase phases[] = {
                 // 首颗发射在20帧(emitAccumulator累积1.0@3/s) → 52帧=0.87s时3颗已发射
                 // (20/40帧) 首颗飞行中段+第2颗早段 → 拖尾火星链满 (alive≈32颗恒定)
-                {"meteor_flight", 52},
-                // 100帧=1.67s: 第3颗(60帧发射,落时80-90帧)刚爆10-20帧→火星满窗;
-                // 第2颗(40帧发射,75帧落地)火星在窗尾 — 多颗叠加大幅抗时序抖动
-                {"meteor_impact", 100},
+                // 100帧=1.67s: hv6(坠速1.75/approach3.0)首颗80-90帧触地刚爆10-20帧→
+                // 火星满窗; hv7(1.30/2.0)触地稍晚/hv8(0.95/1.1飘)最晚但100帧时爆裂
+                // 粒子(命0.7-1.3s)仍在窗内; hv9(2.05/3.4最疾)更早触地第2颗补爆叠加 —
+                // 固定时序对四档坠速均落在爆裂窗口(实测见R8)
+                {"meteor_flight_hv6", 6, 52},  {"meteor_impact_hv6", 6, 112},
+                {"meteor_flight_hv7", 7, 52},  {"meteor_impact_hv7", 7, 112},
+                {"meteor_flight_hv8", 8, 52},  {"meteor_impact_hv8", 8, 112},
+                // #1699R8实测(质量哨兵修复后): hv6 vy-577/hv7 -473/hv8 -318(最轻,
+                // 100帧刚触地爆裂lower=7663)/hv9 -828 — 帧序与坠速分级完全一致
+                // hv9最疾(spawn60触地≈帧87, spawn80≈帧107) → impact=112拍新鲜
+                // 冲击波环(帧107爆裂仅5帧龄) + 次新喷发余烬 + 第5颗飞行拖尾
+                {"meteor_flight_hv9", 9, 52},  {"meteor_impact_hv9", 9, 112},
             };
             for (auto& t : phases) {
                 std::fill(px.begin(), px.end(), 0);
@@ -4176,7 +4187,7 @@ int main(int argc, char **argv) {
                 particles::g_particleUI->setTestFlags(0x400);
                 particles::g_particleUI->setTestLight(70.0f, 60.0f, 1.0f);
                 bool ok = particles::g_particleUI->renderSingleParticleToPixels(
-                    px.data(), testW, testH, 8, 6, -1.0f, 0.50f,
+                    px.data(), testW, testH, 8, t.hv, -1.0f, 0.50f,
                     120.0f, 0.0f, 0.0f, t.warmup);
                 particles::g_particleUI->setTestFlags(0);
                 // #1699R5b: 删readFirstAliveParticle诊断块 — renderSingleParticleToPixels
@@ -4189,14 +4200,21 @@ int main(int argc, char **argv) {
                 }
                 // 燃烧色像素统计 + 全图非零
                 // #1699R7: hv6已改白黄火花拖尾(dHue48) — 色域扩为 橙红熔岩||白黄炽热
+                // #1699R8: 按hv分色域 — hv8幽蓝星尘的拖尾/爆裂是蓝白细光尘(b通道高),
+                // 旧橙红域恒0会假阴性; 尘埃随alpha衰减r通道易跌<110 → 宽松蓝域
                 int orange = 0, oUpper = 0, oLower = 0;
                 int nonZero = 0;
                 for (int y = 0; y < testH; y++) for (int x = 0; x < testW; x++) {
                     int i = (y * testW + x) * 4;
                     int r = px[i], g = px[i+1], b = px[i+2];
                     if (r > 5 || g > 5 || b > 5 || px[i+3] > 5) nonZero++;
-                    bool burnC = (r > 140 && g > 40 && g < 150 && b < 90)   // 橙红熔岩
-                               || (r > 170 && g > 130 && b < 140);          // 白黄炽热火花
+                    bool burnC;
+                    if (t.hv == 8)
+                        burnC = (b > 110 && b > r + 10 && g > 70)     // 幽蓝光尘(含衰减态)
+                             || (r > 170 && g > 170 && b > 170);      // 白炽星点
+                    else
+                        burnC = (r > 140 && g > 40 && g < 150 && b < 90)   // 橙红熔岩
+                             || (r > 170 && g > 130 && b < 140);           // 白黄炽热火花
                     if (burnC) {
                         orange++;
                         if (y < testH / 2) oUpper++; else oLower++;
