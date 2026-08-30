@@ -2754,12 +2754,20 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     }
     // 尾鳍提亮 (utag0贴图偏暗, 与体侧协调)
     if(utag<0.5) body*=1.15;
+    // #1699R9n43: 鲨(fsv3)尾鳍根白块压暗 — 根弦带(rootExt前伸面片)法线朝上
+    // NdotL高=亮白方片穿模感(v118渲染图实锤), 根区vUV.y<0.3压暗融入体背色
+    if(utag<0.5 && fsv==3){
+     float finRoot = 1.0 - smoothstep(0.10, 0.35, vUV.y);
+     body *= mix(1.0, 0.45, finRoot);
+    }
     // #1699R9k3: 鲸豚(fsv5/6/9)尾鳍深灰化 — 侧视尾叶白杆感, 0.52→0.38 深灰叶
     // #1699R9n11: 0.38→0.52 — v80渲染图实锤尾叶"黑色下弯钩"(与体色反差过大=断裂感)
     // #1699R9n14: 0.52→0.62 — v83仍黑(叶尖下反背光面), 0.62接近体侧灰
     if(utag<0.5 && (fsv==5||fsv==6||fsv==9)) body*=0.62;
     // 胸鳍/腹鳍提亮 (utag2/3贴图过暗→俯视黑刺观感)
     // #1699R9n35: 鲨(fsv3)胸鳍反而深色化 — 真大白鲨胸鳍背面深灰(白纸片感根治)
+    // #1699R9n43: 鲨背鳍(utag1)深炭化 — 背鳍根弦亮面片穿出体表=白块穿模(v131实锤)
+    if(utag>0.5&&utag<1.5&&fsv==3) body=mix(body, body*vec3(0.22,0.28,0.36), 0.80);
     if(utag>1.5&&utag<3.5) body*=1.22;
     if(utag>1.5&&utag<2.5&&fsv==3) body=mix(body, body*vec3(0.30,0.36,0.44), 0.75);
     // === #1699R9e(#8170风主"复用昆虫的pixel shader"): 鱼群走pbrShadeMesh完整PBR —
@@ -2787,12 +2795,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 侧银灰(0.45,0.52,0.60)/腹白(0.82,0.87,0.91)清晰三段过渡(旧乘法锁暗被新
     // 光照淹没=背亮腹暗反生理)。强混0.78保留光照细节
     if(fsv==3 && isBodyU){
-        vec3 cBack  = vec3(0.10,0.14,0.19);
-        vec3 cSide  = vec3(0.40,0.47,0.55);
-        vec3 cBelly = vec3(0.85,0.89,0.92);
+        vec3 cBack  = vec3(0.055,0.080,0.115);
+        vec3 cSide  = vec3(0.30,0.37,0.45);
+        vec3 cBelly = vec3(0.88,0.91,0.94);
         vec3 tri = (vvB < 0.45f) ? mix(cBack, cSide, smoothstep(0.05,0.45,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.45,0.88,vvB));
-        body = mix(body, tri, 0.80);
+        body = mix(body, tri, 0.93);
     }
     // #1699R9n41: 海豚(fsv5/9)三段色 — 真宽吻海豚: 背深灰蓝/侧浅灰/腹白灰
     // (瓶鼻海豚 体色分界柔和但清晰)
@@ -2875,6 +2883,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       float smArc = 0.70 - 0.10*sin((ufrac-0.02)*24.0);
       float smile = smU * (1.0-smoothstep(0.012,0.030,abs(vUV.y-smArc)));
       body = mix(body, body*0.42, smile*0.85);
+      // #1699R9n41: 额隆-吻沟暗线 — 真海豚额隆(melon)与吻部(rostrum)分界沟
+      // (头部身份两段式的着色表达, u≈0.075 头部折角位, 背侧v<0.4区域)
+      float crU = (1.0-smoothstep(0.055,0.075,ufrac))*smoothstep(0.030,0.055,ufrac);
+      float crV = 1.0-smoothstep(0.10,0.40,vUV.y);
+      body = mix(body, body*0.55, crU*crV*0.7);
      }
      // #1699R9f2: 鲸(fsv6)喉腹褶FS程序化 — 贴图褶纹区(v>0.52)被bellyF提亮
      // 洗掉(实测不可见); 移到FS在belly提亮后施加, 座头鲸式纵沟
