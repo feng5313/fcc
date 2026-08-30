@@ -32,6 +32,7 @@ flat out uint vType;
 flat out int vAtlasColor;
 out vec3 vLocalPos;
 out vec3 vNormalVS;     // v50: 顶点法线(视图空间, 已含roll/pitch/camPitch)
+out vec3 vNormalTrueVS; // #R9n45: 真实几何法线(盘面钳制前快照, 同链旋转) — FS软件背面剔除
 out vec3 vTangentVS;    // 切线(视图空间) — mesh X方向经旋转
 out vec3 vBitangentVS;  // 副切线(视图空间) — mesh Y方向经旋转
 out float vSplash;
@@ -191,7 +192,7 @@ int ti=clamp(uCurrentType>=0?uCurrentType:int(typeF),0,16);
     if(uHailPassMode==2 && flakeBB){
         gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
     }
-    vec3 mpos; vec2 muv; vec3 mnor;
+    vec3 mpos; vec2 muv; vec3 mnor; vec3 mnorTrue;
     if(flakeBB){
         if(vi>=6){
 gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vGlow=0;vLight=0;vCamPitch=0;vRim=0;vBlink=1.0;vType=99u;vAtlasColor=0;vVel=vec3(0);vSeed=0.0;vAge=0.0;vImpact=vec2(0);vImpactStr=0.0;vWindDrv=0.0;vWindDir=vec2(0.0);return;
@@ -211,7 +212,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     } else {
         vec4 d0=meshVerts[(sv+vi)*2];
         vec4 d1=meshVerts[(sv+vi)*2+1];
-        mpos=d0.xyz; muv=vec2(d0.w,d1.x); mnor=d1.yzw;
+        mpos=d0.xyz; muv=vec2(d0.w,d1.x); mnor=d1.yzw; mnorTrue=mnor;
     }
     vec3 pos=vec3(particleData[base+0],particleData[base+1],particleData[base+2]);
     // === 视角俯仰 (v52: 以平视为基准, 只旋转mesh不旋转粒子位置) ===
@@ -534,9 +535,8 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // #R9n15: 1.0完全钳死。#R9n16: z分量+0.02微正恒定 — 盘面垂直视线z≈0,
         // FS faceforward的z符号判定在对角线两侧三角形±抖动=翻转交替条纹(实锤),
         // 恒正z使faceforward恒不翻转
-        if(fsv==4 && muv.x>4.001 && muv.x<4.999){
-            mnor = vec3(0.0,1.0,0.02);
-        }
+        // #R9n45: 此处旧钳制已删(R9n24"移到翼拍后"时残留的死代码 — 翼拍扰动
+        // 基于钳制值计算+sway=0时污染mnorTrue真实法线快照), 权威钳制在动画块末尾
         // --- 物种体型morph (#1699R3: 真鱼形mesh自带形态, 此处归一不再叠加) ---
         mpos *= vec3(1.0, 1.0, 1.0);
         float phaseF = fract(seed * 0.013) * 6.2832;
@@ -628,6 +628,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             // 钳制被翼拍mnor扰动覆盖: cos(uTime)×0.4×wingK²无sway系数=盘面法线
             // 整体倾斜45°="斜立盘面"+faceforward z符号抖动=梳齿条纹双元凶)。
             // z分量+0.02微正恒定使faceforward恒不翻转
+            // #R9n45: 真实几何法线快照(钳制前) — 钳制只服务光照(防梳齿条纹),
+            // 遮挡判定(FS软件背面剔除)必须用真实法线, 否则腹片伪装背片=剔除失效
+            mnorTrue = mnor;
             if(fsv==4 && muv.x>4.001 && muv.x<4.999){
                 mnor = vec3(0.0,1.0,0.02);
             }
@@ -979,17 +982,18 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
     float cr=cos(roll),sr=sin(roll),cp=cos(pitch),sp=sin(pitch);
     mat3 mx=mat3(1,0,0,0,cp,-sp,0,sp,cp);  // Rx(pitch)
     mat3 mz=mat3(cr,-sr,0,sr,cr,0,0,0,1);  // Rz(roll)
-    vec3 rp; vec3 rn; vec3 rtan; vec3 rbit;
+    vec3 rp; vec3 rn; vec3 rtan; vec3 rbit; vec3 rnr;
     if(flakeBB){
         // #1699R1 billboard: 跳过3D roll/pitch(翻滚会让quad侧对镜头变斜线),
         // 改屏幕平面内自旋(Rz) — CS积分的roll速率即flake飘落打转, 恒面向相机。
         float caB=cos(roll),saB=sin(roll);
         rp=vec3(caB*mpos.x-saB*mpos.y, saB*mpos.x+caB*mpos.y, mpos.z);
         rn=vec3(0.0,0.0,1.0);
+        rnr=rn;
         rtan=vec3(caB,saB,0.0);
         rbit=vec3(-saB,caB,0.0);
     } else {
-        rp=mz*mx*mpos; rn=mz*mx*mnor;
+        rp=mz*mx*mpos; rn=mz*mx*mnor; rnr=mz*mx*mnorTrue;
         rtan = mz*mx*vec3(1,0,0);
         rbit = mz*mx*vec3(0,1,0);
     }
@@ -1214,6 +1218,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float rny_xF = rn.y*pcaF - rn.z*psaF;
         float rnz_xF = rn.y*psaF + rn.z*pcaF;
         rn = vec3(rn.x, rny_xF, rnz_xF);
+        // #R9n45: 真实法线同步旋转 (heading pitch)
+        float rnyT_xF = rnr.y*pcaF - rnr.z*psaF;
+        float rnzT_xF = rnr.y*psaF + rnr.z*pcaF;
+        rnr = vec3(rnr.x, rnyT_xF, rnzT_xF);
 
         // Banking roll: CS已算roll=转弯倾角; 此处仅应用(Rz在通用块已乘mz,mx)
         // Yaw: CS持久化朝向为主
@@ -1230,6 +1238,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float rnx_yF = rn.x*ycaF + rn.z*ysaF;
         float rnz_yF = -rn.x*ysaF + rn.z*ycaF;
         rn = vec3(rnx_yF, rn.y, rnz_yF);
+        // #R9n45: 真实法线同步旋转 (heading yaw)
+        float rnxT_yF = rnr.x*ycaF + rnr.z*ysaF;
+        float rnzT_yF = -rnr.x*ysaF + rnr.z*ycaF;
+        rnr = vec3(rnxT_yF, rnr.y, rnzT_yF);
         float rtx_yF = rtan.x*ycaF + rtan.z*ysaF;
         float rtz_yF = -rtan.x*ysaF + rtan.z*ycaF;
         rtan = vec3(rtx_yF, rtan.y, rtz_yF);
@@ -1259,6 +1271,10 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         float rny = rn.y*cca - rn.z*csa;
         float rnz = rn.y*csa + rn.z*cca;
         rn = vec3(rn.x, rny, rnz);
+        // #R9n45: 真实法线同步旋转 (camPitch) — FS软件背面剔除用
+        float rnyT = rnr.y*cca - rnr.z*csa;
+        float rnzT = rnr.y*csa + rnr.z*cca;
+        rnr = vec3(rnr.x, rnyT, rnzT);
         // 切线
         float t_y = rtan.y*cca - rtan.z*csa;
         float t_z = rtan.y*csa + rtan.z*cca;
@@ -1277,6 +1293,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         }
     }
     vNormalVS = rn;
+    vNormalTrueVS = rnr;   // #R9n45: 真实几何法线(未被盘面钳制污染) — FS遮挡判定
     vTangentVS = rtan;
     vBitangentVS = rbit;
     vInitLife = initLife;
@@ -1328,7 +1345,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         // (旧群鱼0.62系数废除 — 小群成员=小鱼苗1.14已由spScale表达)
         int fsvS = clamp(int(texIdxF)-62, 0, 9);
         float spScale[10]=float[10](1.00,5.08,6.47,11.95,9.81,11.37,35.00,1.14,2.27,11.37);
-        float fullLenF[10]=float[10](0.490,0.759,1.088,1.247,1.012,0.787,1.166,0.432,0.511,0.660);
+        float fullLenF[10]=float[10](0.490,0.759,1.088,1.247,0.920,0.787,1.166,0.432,0.511,0.660); // #R9n45: fsv4=0.40×2.3同步len
         sizeMul = (spScale[fsvS] * 1.75) / fullLenF[fsvS];
         float ageSecVS = (1.0 - vLifeRatio) * initLife;
         float remainSecVS = vLifeRatio * initLife;

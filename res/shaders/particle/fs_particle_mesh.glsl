@@ -7,6 +7,7 @@ flat in uint vType;
 flat in int vAtlasColor;
 in vec3 vLocalPos;
 in vec3 vNormalVS;     // v50: 顶点法线(视图空间)
+in vec3 vNormalTrueVS; // #R9n45: 真实几何法线(盘面钳制前快照) — 软件背面剔除用
 in vec3 vTangentVS;    // 切线(视图空间)
 in vec3 vBitangentVS;  // 副切线(视图空间)
 in float vSplash;
@@ -2639,6 +2640,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
  // #1699 鱼群实体 mesh (雪花槽位改造): 皮肤贴图+体形光影
   if(vType==6u){
     int fsv=clamp(vTexIdx-62,0,9);
+    // #R9n45: 软件背面剔除 — 鱼mesh双面渲染无粒子内depth test, 俯视时背/腹面片
+    // 投影重叠区被绘制顺序撕裂(像素PCA实锤: 正俯视G=10314/R=8639背腹各半, 上绿
+    // 下红)。真实遮挡语义: 法线背离视线的表面被朝相机的表面遮挡 → discard。
+    // ⚠判定必须用vNormalTrueVS(盘面钳制前快照): vNormalVS被VS"盘面法线恒定+Y"
+    // 钳制成统一值(dbg30纯蓝实锤), 腹片伪装背片=剔除失效。
+    // 薄鳍/鞭尾板法线垂直视线(dot≈0)不受影响; 0.02阈值抗行波法线抖动
+    if(dot(normalize(vNormalTrueVS), vec3(0.0,0.0,1.0)) < -0.02) discard;
     // #1699R6 DEBUG25: 链路验证纯品红 (21撞全局块deathFade→白伪影, 改25)
     if(uDebugMode==25){ fragColor=vec4(1.0,0.0,1.0,1.0); return; }
     // #1699R9e DEBUG28: NdotL光照灰度 (隔离法线/光照 vs 贴图/spec的板片锯齿)
@@ -2651,6 +2659,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(uDebugMode==30){
         vec3 N30=normalize(vNormalVS)*0.5+0.5;
         fragColor=vec4(N30,1.0); return;
+    }
+    // #R9n45 DEBUG32: 背面剔除dot值可视化 (dot(N,视线)灰度: 白=朝相机保留/黑=背离discard)
+    if(uDebugMode==32){
+        float d32=dot(normalize(vNormalVS), vec3(0.0,0.0,1.0));
+        fragColor=vec4(vec3(clamp(d32*0.5+0.5,0.0,1.0)),1.0); return;
     }
     int fishSlot=62+fsv;
     float ufrac=fract(vUV.x);
@@ -2764,6 +2777,14 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #1699R9n11: 0.38→0.52 — v80渲染图实锤尾叶"黑色下弯钩"(与体色反差过大=断裂感)
     // #1699R9n14: 0.52→0.62 — v83仍黑(叶尖下反背光面), 0.62接近体侧灰
     if(utag<0.5 && (fsv==5||fsv==6||fsv==9)) body*=0.62;
+    // #R9n45: 鞭尾配色 — 褐底(FishBase尾同盘色)+2条电蓝侧纵纹(前段, 蓝斑延伸)
+    if(utag<0.5 && fsv==4){
+     body = mix(body, vec3(0.40,0.34,0.23), 0.8);
+     float bandM = (1.0-smoothstep(0.010,0.030,abs(vUV.x-0.35)))
+                 + (1.0-smoothstep(0.010,0.030,abs(vUV.x-0.65)));
+     float lenM = 1.0-smoothstep(0.20,0.55,vUV.y);
+     body = mix(body, vec3(0.16,0.47,0.92), clamp(bandM,0.0,1.0)*lenM*0.75);
+    }
     // 胸鳍/腹鳍提亮 (utag2/3贴图过暗→俯视黑刺观感)
     // #1699R9n35: 鲨(fsv3)胸鳍反而深色化 — 真大白鲨胸鳍背面深灰(白纸片感根治)
     // #1699R9n43: 鲨背鳍(utag1)深炭化 — 背鳍根弦亮面片穿出体表=白块穿模(v131实锤)
@@ -2817,20 +2838,40 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 覆盖背面+belly提亮洗色=白色胶囊(DEBUG实锤); 盘体最终强制深蓝紫,
     // 明斑按体长/截面角分布(真蓝斑鳐珠光背纹), 视角无关
     if(fsv==4 && isBodyU){
-     // #1699R9n17: 珠光斑改稀疏大圆斑(3×4网格smoothstep圆) — v86俯视83°实锤
-     // sin双周期在俯视大面=点阵纹理(真蓝斑魟=稀疏大圆斑); 混合0.55→0.85压住
-     // 腹白泄漏(vUV.y背腹分界在盘面露出=上翼暗紫下翼亮蓝分色)
-     float gU = fract(ufrac*3.0), gV = fract(vUV.y*4.0);
-     float spot = smoothstep(0.30, 0.10, length(vec2(gU-0.5, gV-0.5)));
-     vec3 rayBase = vec3(0.24,0.22,0.46)*(0.75+0.5*(1.0-vvB));
-     body = mix(body, rayBase + vec3(0.30,0.36,0.55)*spot, 0.85);
+     // #R9n45: 真蓝斑魟(Taeniura lymma)配色革命 — 旧蓝紫底(0.24,0.22,0.46)+渐变斑=
+     // 塑料玩具感(渲染图实锤); FishBase权威: 灰褐-黄-橄榄绿背面+腹白+亮蓝大圆斑
+     // #R9n45c: 斑改vLocalPos视图空间真圆 — vUV环向参数化弧长不均(透镜截面),
+     // 圆斑被拉成竖条(渲染图实锤); vLocalPos.xy两轴天然等比px坐标
+     // (已知局限: 鱼yaw旋转时斑相对盘缓移, 特写评审/慢游无感)
+     vec3 rayBase = vec3(0.40,0.35,0.24)*(0.88+0.35*(1.0-vvB));  // 橄榄褐底(#R9n45d绿分量下调), 背深缘浅
+     body = mix(body, rayBase, 0.92);  // #R9n45d: 0.88→0.92强锁色压中央光照亮雾(真魟盘面色调均匀)
+     vec2 spP = vLocalPos.xy * 0.030;                 // #R9n45e: 0.040→0.030=33px格斑再加大(FishBase"large"斑径达盘宽8-12%)
+     vec2 gA = spP + vec2(0.37*floor(vSeed*7.0), 0.0); // seed偏移防全群同斑
+     vec2 idA = floor(gA); vec2 fqA = fract(gA)-0.5;
+     float hA = fract(sin(dot(idA, vec2(127.1,311.7)))*43758.5453);
+     float dA = length(fqA-(vec2(fract(hA*7.31), fract(hA*13.77))-0.5)*0.55);
+     float spotA = smoothstep(0.42,0.16,dA)*step(0.34,hA);
+     vec2 gB = spP * 1.9 + 11.7;
+     vec2 idB = floor(gB); vec2 fqB = fract(gB)-0.5;
+     float hB = fract(sin(dot(idB, vec2(269.5,183.3)))*43758.5453);
+     float dB = length(fqB-(vec2(fract(hB*5.13), fract(hB*11.97))-0.5)*0.55);
+     float spotB = smoothstep(0.30,0.12,dB)*step(0.58,hB);
+     float spot = clamp(spotA+spotB*0.85, 0.0, 1.0);
+     spot *= 1.0 - smoothstep(0.42,0.58,vUV.y);   // 斑只在背面(腹面纯白)
+     // #R9n45d: 盘缘留白只收大斑(小斑层全盘散布=真魟斑含中央头胸区)
+     float spotA2 = spotA * (1.0 - smoothstep(0.14,0.24,abs(vUV.y-0.25))) * smoothstep(0.015,0.05,ufrac);
+     spot = clamp(spotA2 + spotB*0.85, 0.0, 1.0);
+     body = mix(body, vec3(0.16,0.47,0.92), spot*0.92);
+     // 腹面纯白(真蓝斑魟腹面乳白) — 软件剔除后仰视/斜仰视可见
+     body = mix(body, vec3(0.86,0.87,0.86), smoothstep(0.60,0.80,vUV.y)*0.9);
     }
     // #1699R9l(风主怒斥评分虚高后诚实对标): 真实感三件套 —
     // ①菲涅尔湿滑边缘光(掠射角发亮=水生动物湿皮肤质感)
     float fres = pow(1.0 - clamp(vRim, 0.0, 1.0), 3.0);
     // #1699R9n12: 0.55→0.30 — v80渲染图实锤鲸豚尾柄"白色横杆"=细长管全掠射角
     // fres边缘光过强(整管染白), 身体主面不受影响(法线正对vRim小fres弱)
-    body += vec3(0.16,0.20,0.26) * fres * 0.30;
+    // #R9n45d: 鳐盘缘压暗 — 盘大平面边缘全掠射=亮边环(fsv4边缘0.10弱化)
+    body += vec3(0.16,0.20,0.26) * fres * ((fsv==4)?0.10:0.30);
     // ②皮肤微纹理(高频噪声调制冷暗斑=皮肤细节, 破除塑料光滑感)
     float micro = fract(sin(dot(floor(vec2(ufrac*160.0, vUV.y*80.0)), vec2(12.9898,78.233)))*43758.5453);
     // #1699R9n11: 鳐盘体micro振幅7%→1.5% — v80渲染图实锤盘面"梳齿竖条纹"=micro的

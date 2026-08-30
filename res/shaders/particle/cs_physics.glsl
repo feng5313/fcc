@@ -1601,6 +1601,11 @@ void main(){
                            && emitters[emIdStF].viewParams.w > 0.5);
         if(fishStatic){
             vel = vec3(0.0);
+            // #1699R9n45: 特写yaw锁定 — spawn iyv理论上=atan(-dir)= -90°, 但RAY-DBG+
+            // 像素PCA实锤VS收到的yawCurF≈-62°(主轴斜62°, 鱼体45°斜立) — 特写链路
+            // spawn→CS→VS某路径改写了yaw。锁定语义本就是"yaw保持出生-90°头朝屏幕右",
+            // 显式写死(生产closeupStatic恒0零影响)
+            yawVel = -1.5707963f;
         } else {
             vel += flightAccelF * dt;
             pos += flightAccelF * dt * dt * 0.5;

@@ -4330,6 +4330,15 @@ int main(int argc, char **argv) {
                 {"fish_fsv5_dolphin_top", 5, 45.0f, 150, 35, 1.4f, 0.16f},
                 {"fish_fsv6_whale_top",   6, 10.0f, 150, 35, 1.4f, 0.16f},
                 {"fish_fsv1_koi_top",     1, 95.0f, 150, 35, 1.4f, 0.16f},
+                // TEMP-DIAG R9n45: 鳐视角对照 (定位va映射方向bug: 俯/仰/平)
+                {"fish_fsv4_ray_dn", 4, 55.0f, 150, 35, 1.4f, 0.0f, 0, 0.0f},
+                {"fish_fsv4_ray_up", 4, 55.0f, 150, 35, 1.4f, 1.0f, 0, 0.0f},
+                {"fish_fsv4_ray_fl", 4, 55.0f, 150, 35, 1.4f, 0.5f, 0, 0.0f},
+                {"fish_fsv4_ray_dbg32", 4, 55.0f, 150, 35, 1.4f, 0.16f, 32, 0.0f},
+                {"fish_fsv4_ray_dn_dbg32", 4, 55.0f, 150, 35, 1.4f, 0.0f, 32, 0.0f},
+                {"fish_fsv4_ray_up_dbg32", 4, 55.0f, 150, 35, 1.4f, 1.0f, 32, 0.0f},
+                {"fish_fsv4_ray_dn_dbg30", 4, 55.0f, 150, 35, 1.4f, 0.0f, 30, 0.0f},
+                {"fish_fsv4_ray_dbg30", 4, 55.0f, 150, 35, 1.4f, 0.16f, 30, 0.0f},
                 // DEBUG26分区色码 (尾黄/背红/胸绿/腹蓝/身白/二背臀灰/眼黑) —
                 // 定位背脊矩形板阵列的UV分区归属
                 {"fish_fsv5_dolphin_dbg26", 5, 45.0f, 150, 35, 1.4f, 0.16f, 26},
