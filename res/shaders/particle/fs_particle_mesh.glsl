@@ -2721,6 +2721,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #1699R9h(白鳍根因): 鳍区禁用belly提亮! — 下垂鳍法线朝下→ny<0→belly提亮
     // 1.42×=胸/尾鳍洗成白塑料刺(鲨/海豚/鲸全物种实测)
     if(!isBodyU) bellyF = 0.0;
+    // #R9n46d: 蓝鲸腹白提亮压制 — bellyF 1.42×在三段色白区形成发光带(渲染图实锤)
+    if(fsv==6) bellyF *= 0.35;
     vec3 body=tc.rgb;
     // #1699R9e(#8170风主): 自定义颜色模式(vAtlasColor==0) — vColor.rgb为基底色,
     // 复用昆虫pixel shader语义(自定义色走同一PBR管线, 贴图皮肤只保留默认模式)
@@ -2776,7 +2778,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #1699R9k3: 鲸豚(fsv5/6/9)尾鳍深灰化 — 侧视尾叶白杆感, 0.52→0.38 深灰叶
     // #1699R9n11: 0.38→0.52 — v80渲染图实锤尾叶"黑色下弯钩"(与体色反差过大=断裂感)
     // #1699R9n14: 0.52→0.62 — v83仍黑(叶尖下反背光面), 0.62接近体侧灰
-    if(utag<0.5 && (fsv==5||fsv==6||fsv==9)) body*=0.62;
+    if(utag<0.5 && (fsv==5||fsv==9)) body*=0.62;
+    // #R9n46: 鲸(fsv6)尾叶提亮0.75 — 0.62共享分支在海豚合适但鲸尾叶过暗(渲染图实锤左端黑块)
+    if(utag<0.5 && fsv==6) body*=0.75;
     // #R9n45: 鞭尾配色 — 褐底(FishBase尾同盘色)+2条电蓝侧纵纹(前段, 蓝斑延伸)
     if(utag<0.5 && fsv==4){
      body = mix(body, vec3(0.40,0.34,0.23), 0.8);
@@ -2790,6 +2794,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #1699R9n43: 鲨背鳍(utag1)深炭化 — 背鳍根弦亮面片穿出体表=白块穿模(v131实锤)
     if(utag>0.5&&utag<1.5&&fsv==3) body=mix(body, body*vec3(0.22,0.28,0.36), 0.80);
     if(utag>1.5&&utag<3.5) body*=1.22;
+    // #R9n46: 鲸(fsv6)鳍区提亮 — 共享深背色化在鲸=黑帆背鳍(渲染图实锤左上黑三角),
+    // 蓝鲸鳍=体侧同灰蓝
+    if(utag>0.5&&utag<3.5&&fsv==6) body=mix(body, body*vec3(1.6,1.7,1.8), 0.5);
     if(utag>1.5&&utag<2.5&&fsv==3) body=mix(body, body*vec3(0.30,0.36,0.44), 0.75);
     // === #1699R9e(#8170风主"复用昆虫的pixel shader"): 鱼群走pbrShadeMesh完整PBR —
     // 光照(roll/pitch/str)/环境光(图片平均色×ambCoef)/各向异性/法线贴图全参数生效
@@ -2832,6 +2839,27 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         vec3 tri = (vvB < 0.42f) ? mix(cBack, cSide, smoothstep(0.05,0.42,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.42,0.85,vvB));
         body = mix(body, tri, 0.78);
+    }
+    // #R9n46: 鲸(fsv6)三段色 — 真蓝鲸俯视: 背蓝灰/侧浅灰/腹白(比海豚整体亮1档,
+    // 旧无分支=贴图暗色×弱光=深海幽灵全黑渲染图实锤)
+    // #R9n46b: 背色加深(渲染图实锤背区被三段色提亮成银白, 真蓝鲸=中蓝灰)
+    // +腹白分界下移0.45→0.58(真鲸腹白仅限体侧下缘)
+    if(fsv==6 && isBodyU){
+        // #R9n46c: 背/side再暗一档(渲染图实锤光照把0.17-0.28洗成银白)
+        vec3 cBack  = vec3(0.12,0.16,0.20);
+        vec3 cSide  = vec3(0.36,0.42,0.48);
+        vec3 cBelly = vec3(0.84,0.88,0.90);
+        // #R9n46b: 腹白分界再下移0.58→0.70(渲染图实锤侧白区仍占40%, 真蓝鲸腹白仅底部20%)
+        vec3 tri = (vvB < 0.70f) ? mix(cBack, cSide, smoothstep(0.05,0.70,vvB))
+                                 : mix(cSide, cBelly, smoothstep(0.70,0.95,vvB));
+        // #R9n46d: 蓝鲸斑驳mottling — 标志性灰白斑驳皮肤(真蓝鲸全身不规则灰白斑,
+        // 风主钦定蓝鲸身份特征); vLocalPos视图空间真圆斑驳
+        vec2 mp1 = vLocalPos.xy * 0.048 + fract(vSeed*13.7);
+        vec2 idM = floor(mp1); vec2 fqM = fract(mp1)-0.5;
+        float hM = fract(sin(dot(idM, vec2(91.7,173.3)))*43758.5453);
+        float mott = smoothstep(0.30,0.08,length(fqM-(vec2(fract(hM*5.13),fract(hM*11.97))-0.5)*0.5)) * step(0.32,hM);
+        tri = mix(tri, tri*1.35+vec3(0.10,0.10,0.09), mott*0.45);
+        body = mix(body, tri, 0.85);
     }
     else if(utag>0.5&&utag<3.5) body *= mix(0.65, 1.0, smoothstep(0.0, 0.6, clamp(vUV.y,0.0,1.0)));
     // #1699R9k6: 鳐(fsv4)盘体强制蓝紫+珠光斑 — 薄盘俯视腹面片(indices后画)

@@ -4323,8 +4323,8 @@ int main(int argc, char **argv) {
                 {"fish_fsv4_ray",     4, 55.0f, 150, 35, 1.4f, 0.16f, 0, 0.0f}, // #R9n32: va=0.16=正式场景水面鱼默认61°俯角(评审基准=真实观感; 透视投影物理限制:45-90°俯角翼展深度分量+近大远小=斜翼观感不可避免, 几何正确性已由平视图B2形+MESH-AXIS实锤)
                 {"fish_fsv5_dolphin", 5, 45.0f, 150, 35, 1.4f},
                 {"fish_fsv5_dolphin_litB", 5, 45.0f, 260, 20, 2.0f},
-                {"fish_fsv6_whale",   6, 10.0f, 150, 35, 1.4f},
-                {"fish_fsv6_whale_litB", 6, 10.0f, 260, 20, 2.0f},
+                {"fish_fsv6_whale",   6, 18.0f, 150, 35, 1.4f},   // #R9n46: size10→18背鳍0.7px被淹没(dH0.38×hMax0.115在10px场景<1px)
+                {"fish_fsv6_whale_litB", 6, 18.0f, 260, 20, 2.0f},
                 // 0.16俯视版 (水面鱼默认视角) — 定位俯视形态观感/尾叶展开
                 {"fish_fsv3_shark_top",   3, 42.0f, 150, 35, 1.4f, 0.16f},
                 {"fish_fsv5_dolphin_top", 5, 45.0f, 150, 35, 1.4f, 0.16f},
