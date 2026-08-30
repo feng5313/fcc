@@ -4316,36 +4316,36 @@ int main(int argc, char **argv) {
         {
             struct FishSpec { const char* name; int fsv; float size; float lr, lp, ls; float va = 0.50f; int dbg = 0; float swayB = 0.25f; };
             const FishSpec fishes[] = {
-                {"fish_fsv0_minnow",  0, 450.0f, 80, 80, 1.0f},
-                {"fish_fsv1_koi",     1, 95.0f, 80, 80, 1.0f},
-                {"fish_fsv2_salmon",  2, 75.0f, 80, 80, 1.0f},
-                {"fish_fsv3_shark",   3, 42.0f, 80, 80, 1.0f},
-                {"fish_fsv4_ray",     4, 55.0f, 80, 80, 1.0f, 0.16f, 0, 0.0f}, // #R9n32: va=0.16=正式场景水面鱼默认61°俯角(评审基准=真实观感; 透视投影物理限制:45-90°俯角翼展深度分量+近大远小=斜翼观感不可避免, 几何正确性已由平视图B2形+MESH-AXIS实锤)
-                {"fish_fsv5_dolphin", 5, 45.0f, 80, 80, 1.0f},
+                {"fish_fsv0_minnow",  0, 450.0f, 150, 35, 1.4f},
+                {"fish_fsv1_koi",     1, 95.0f, 150, 35, 1.4f},
+                {"fish_fsv2_salmon",  2, 75.0f, 150, 35, 1.4f},
+                {"fish_fsv3_shark",   3, 42.0f, 150, 35, 1.4f},
+                {"fish_fsv4_ray",     4, 55.0f, 150, 35, 1.4f, 0.16f, 0, 0.0f}, // #R9n32: va=0.16=正式场景水面鱼默认61°俯角(评审基准=真实观感; 透视投影物理限制:45-90°俯角翼展深度分量+近大远小=斜翼观感不可避免, 几何正确性已由平视图B2形+MESH-AXIS实锤)
+                {"fish_fsv5_dolphin", 5, 45.0f, 150, 35, 1.4f},
                 {"fish_fsv5_dolphin_litB", 5, 45.0f, 260, 20, 2.0f},
-                {"fish_fsv6_whale",   6, 10.0f, 80, 80, 1.0f},
+                {"fish_fsv6_whale",   6, 10.0f, 150, 35, 1.4f},
                 {"fish_fsv6_whale_litB", 6, 10.0f, 260, 20, 2.0f},
                 // 0.16俯视版 (水面鱼默认视角) — 定位俯视形态观感/尾叶展开
-                {"fish_fsv3_shark_top",   3, 42.0f, 80, 80, 1.0f, 0.16f},
-                {"fish_fsv5_dolphin_top", 5, 45.0f, 80, 80, 1.0f, 0.16f},
-                {"fish_fsv6_whale_top",   6, 10.0f, 80, 80, 1.0f, 0.16f},
-                {"fish_fsv1_koi_top",     1, 95.0f, 80, 80, 1.0f, 0.16f},
+                {"fish_fsv3_shark_top",   3, 42.0f, 150, 35, 1.4f, 0.16f},
+                {"fish_fsv5_dolphin_top", 5, 45.0f, 150, 35, 1.4f, 0.16f},
+                {"fish_fsv6_whale_top",   6, 10.0f, 150, 35, 1.4f, 0.16f},
+                {"fish_fsv1_koi_top",     1, 95.0f, 150, 35, 1.4f, 0.16f},
                 // DEBUG26分区色码 (尾黄/背红/胸绿/腹蓝/身白/二背臀灰/眼黑) —
                 // 定位背脊矩形板阵列的UV分区归属
-                {"fish_fsv5_dolphin_dbg26", 5, 45.0f, 80, 80, 1.0f, 0.16f, 26},
+                {"fish_fsv5_dolphin_dbg26", 5, 45.0f, 150, 35, 1.4f, 0.16f, 26},
                 // dbg28 静止版: sway=0 关行波 — 判定背脊阶梯是行波还是几何
-                {"fish_fsv5_dolphin_dbg28", 5, 45.0f, 80, 80, 1.0f, 0.16f, 28, 0.0f},
+                {"fish_fsv5_dolphin_dbg28", 5, 45.0f, 150, 35, 1.4f, 0.16f, 28, 0.0f},
                 // sway=0 正常渲染对照 (板片是否随行波消失)
-                {"fish_fsv5_dolphin_sway0", 5, 45.0f, 80, 80, 1.0f, 0.16f, 0, 0.0f},
+                {"fish_fsv5_dolphin_sway0", 5, 45.0f, 150, 35, 1.4f, 0.16f, 0, 0.0f},
                 // 法线可视化 (N×0.5+0.5)
-                {"fish_fsv5_dolphin_dbg30", 5, 45.0f, 80, 80, 1.0f, 0.16f, 30, 0.0f},
+                {"fish_fsv5_dolphin_dbg30", 5, 45.0f, 150, 35, 1.4f, 0.16f, 30, 0.0f},
                 // DEBUG29贴图直出 (鲨鱼头部竖纹来源判定)
                 // #1699R9h7: DEBUG31真·贴图直出 (29无FS分支=假直出; 31=tc采样后立即输出)
-                {"fish_fsv3_shark_dbg29", 3, 42.0f, 80, 80, 1.0f, 0.16f, 31, 0.0f},
-                {"fish_fsv5_dolphin_dbg29", 5, 42.0f, 80, 80, 1.0f, 0.16f, 31, 0.0f},
+                {"fish_fsv3_shark_dbg29", 3, 42.0f, 150, 35, 1.4f, 0.16f, 31, 0.0f},
+                {"fish_fsv5_dolphin_dbg29", 5, 42.0f, 150, 35, 1.4f, 0.16f, 31, 0.0f},
                 // 鲨sway=0正常渲染 + DEBUG30法线 — 背脊板片阵列根因定位
-                {"fish_fsv3_shark_sway0", 3, 42.0f, 80, 80, 1.0f, 0.16f, 0, 0.0f},
-                {"fish_fsv3_shark_dbg30", 3, 42.0f, 80, 80, 1.0f, 0.16f, 30, 0.0f},
+                {"fish_fsv3_shark_sway0", 3, 42.0f, 150, 35, 1.4f, 0.16f, 0, 0.0f},
+                {"fish_fsv3_shark_dbg30", 3, 42.0f, 150, 35, 1.4f, 0.16f, 30, 0.0f},
             };
             const int fw = 800, fh = 600;
             std::vector<unsigned char> fpx((size_t)fw * fh * 4);

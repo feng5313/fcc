@@ -2759,7 +2759,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #1699R9n14: 0.52→0.62 — v83仍黑(叶尖下反背光面), 0.62接近体侧灰
     if(utag<0.5 && (fsv==5||fsv==6||fsv==9)) body*=0.62;
     // 胸鳍/腹鳍提亮 (utag2/3贴图过暗→俯视黑刺观感)
+    // #1699R9n35: 鲨(fsv3)胸鳍反而深色化 — 真大白鲨胸鳍背面深灰(白纸片感根治)
     if(utag>1.5&&utag<3.5) body*=1.22;
+    if(utag>1.5&&utag<2.5&&fsv==3) body=mix(body, body*vec3(0.30,0.36,0.44), 0.75);
     // === #1699R9e(#8170风主"复用昆虫的pixel shader"): 鱼群走pbrShadeMesh完整PBR —
     // 光照(roll/pitch/str)/环境光(图片平均色×ambCoef)/各向异性/法线贴图全参数生效
     // (旧实现vLight只喂眼球高光=面板光照参数对鱼体毫无效果)。
@@ -2770,7 +2772,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // (sway=0对照实锤与行波无关); rough0.62/spec0.07哑光湿鱼皮
      // #1699R9n18: 盘体spec 0.07→0.0 — 俯视实锤盘面"长条高光带"(无曲率细节的
      // 平面specular拉伸=塑料反光带)
-     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.62, 0.0, (fsv==4)?0.0:0.07);
+     // #1699R9n36: 鲨(fsv3)皮肤 rough 0.62→0.88 — 真鲨皮=盾鳞砂纸哑光(渲染图实锤光滑塑料感)
+     body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, (fsv==3)?0.88f:0.62f, 0.0, (fsv==4)?0.0f:0.07f);
     } else {
      body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
     }
@@ -2780,6 +2783,17 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #1699R9h6: 0.15极端测试证实暗化链路畅通 → 回调合理值0.38
     // (真宽吻海豚背色≈腹白亮度的55-65%)
     if(isBodyU) body *= mix(0.38, 1.0, smoothstep(0.05, 0.62, vvB));
+    // #1699R9n35: 真鲨三段色革命 — 真大白鲨照片基准: 背深灰蓝(0.16,0.20,0.26)/
+    // 侧银灰(0.45,0.52,0.60)/腹白(0.82,0.87,0.91)清晰三段过渡(旧乘法锁暗被新
+    // 光照淹没=背亮腹暗反生理)。强混0.78保留光照细节
+    if(fsv==3 && isBodyU){
+        vec3 cBack  = vec3(0.10,0.14,0.19);
+        vec3 cSide  = vec3(0.40,0.47,0.55);
+        vec3 cBelly = vec3(0.85,0.89,0.92);
+        vec3 tri = (vvB < 0.45f) ? mix(cBack, cSide, smoothstep(0.05,0.45,vvB))
+                                 : mix(cSide, cBelly, smoothstep(0.45,0.88,vvB));
+        body = mix(body, tri, 0.80);
+    }
     else if(utag>0.5&&utag<3.5) body *= mix(0.65, 1.0, smoothstep(0.0, 0.6, clamp(vUV.y,0.0,1.0)));
     // #1699R9k6: 鳐(fsv4)盘体强制蓝紫+珠光斑 — 薄盘俯视腹面片(indices后画)
     // 覆盖背面+belly提亮洗色=白色胶囊(DEBUG实锤); 盘体最终强制深蓝紫,
