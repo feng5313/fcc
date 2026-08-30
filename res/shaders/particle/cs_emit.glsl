@@ -266,8 +266,19 @@ void main(){
             // #1699R3: 删除emit侧家族缩放(×0.62/×1.7-2.7) — 家族尺寸统一由VS sizeMul标定,
             // 双重缩放+emit钳位160曾把冰雹压到~8px/陨石钳平(特写/实景观感过小)
             int hv=int(min(variant,9u));
+            // #1699R9(风主: 雪花/冰雹/陨石 初速=终端坠速, 没落地前一个速度!):
+            // famK家族坠速表 — 与cs_physics fallTargetPx家族表严格同值(单源双写):
+            //   flake0.28(448@1600) / 冰雹1.2(1920) / 陨铁1.75(2800) / 熔岩1.30(2080)
+            //   / 星尘0.95(1520) / 焰星2.05(3280)。旧初速=dir×speedBase(1600)与
+            //   termV(450)双源脱节→出生2.5s收敛段=整个下落"和陨石一样快"且改坠速
+            //   "毫无变化"。现在出生vel=dir×sp×famK=终端坠速, 无收敛段恒速落地;
+            //   cs_physics approach仅回弹风扰(起点=终点, 分级approach=坠感保留)
+            float famK = (hv<=3) ? 0.14 : (hv<=5) ? 1.2
+                       : (hv==6) ? 1.75 : (hv==7) ? 1.30 : (hv==8) ? 0.95 : 2.05;
+            float vFall = sp * famK;
             if(hv<=3){
                 psize *= mix(0.95, 1.30, rnd());
+                vel = dir * vFall;
                 // 姿态偏置: 初始pitch收敛到面向相机侧(±40°), 保留yaw/roll随机+轻旋翻滚
                 // (全随机0~π会导致约半数flake纯侧视→薄线不可见)
                 shapeParam=0.35+rnd()*0.30; initPitch=(rnd()-0.5)*1.4;
@@ -275,6 +286,7 @@ void main(){
             } else if(hv<=5){
                 float hsz = (hv==4) ? mix(0.65, 1.45, rnd()) : 1.10;   // 圆砾雹: 随机大小
                 psize *= hsz;
+                vel = dir * vFall;
                 shapeParam=0.15+rnd()*0.35; initPitch=rnd()*3.14159;
                 irv=(rnd()-0.5)*6.0; ipv=(rnd()-0.5)*5.0; iyv=(rnd()-0.5)*4.0;
             } else {
@@ -286,15 +298,11 @@ void main(){
                 shapeParam=0.12+rnd()*0.28;
                 float mAng=rnd()*6.2831853;
                 float vx9=cos(mAng), vy9=-1.1-rnd()*1.3, vz9=sin(mAng);
-                // #1699R8: 旧vfxF8特写钳定已废 — windEnv.w被CPU对Hail强制1.0
-                // (particle_system_opengl L1156)从未生效(死代码), 改用viewParams.w
-                // 特写静态展台标志(下方, 同cs_physics boltStatic)
-                float spdM = 170.0+rnd()*170.0;
-                // #1699R8: 特写静态展台(viewParams.w, 同cs_physics boltStatic) —
-                // 零漂移确定性居中, 岩体原地展示形态+双层辉光融合本体
+                // 特写静态展台(viewParams.w, 同cs_physics boltStatic) → vFall=0
+                // 原地展示形态+双层辉光融合本体
                 if(em >= 0 && em < int(uEmitterCount) && emitters[em].viewParams.w > 0.5)
-                    spdM = 0.0;
-                vel=normalize(vec3(vx9,vy9,vz9))*spdM;
+                    vFall = 0.0;
+                vel=normalize(vec3(vx9,vy9,vz9))*vFall;
                 int hv9=int(min(variant,9u));
                 if(hv9==6){                                   // 陨铁: 最狂暴
                     initPitch=rnd()*3.14159;

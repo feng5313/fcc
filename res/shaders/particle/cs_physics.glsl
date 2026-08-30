@@ -318,34 +318,22 @@ void main(){
         if(emIdEf >= 0 && emIdEf < uEmitterWindCount)
             vfxEFall = max(emitters[emIdEf].emitShift.w, 0.05);
     }
-    if(type==7u || boltMeshFamP){
-        fallTargetPx = clamp(turbFactor, 80.0, 3000.0) * vfxEFall;
-        // #1699R5e(风主: 湍流毫无效果): 旧0.10/0.06把driftMag∝turbFactor压死→
-        // 湍流滑条无响应。hv6-9火流星高空烧蚀受风湍流显著(0.38), hv4-5实心冰雹次之(0.18)
-        // #1699R6f(风主#8039: 雪雹陨完全没用面板风力/风向/湍流): 根因=CPU漏打包
-        // windEnv[0]/[1]→面板风恒0(已修); 此处再上调湍流响应系数让滑条拖动可见:
-        // 陨石0.38→0.60 / 冰雹0.18→0.45 (实心坠物湍流响应居中)
-        turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.60 : 0.45) : 0.06;
-        // #1699R6h2(风主#8139变更): 冰雹下落速度×1.2 / 陨石×1.5 —
-        // #1699R7(风主#8039: 4种陨石下落速度必须完全不同): 按物种现实密度分级 —
-        //   6陨铁(铁镍致密)1.75 / 7熔岩核(岩石巨块沉缓)1.30 / 8幽蓝星尘(轻质光尘飘)0.95
-        //   / 9金焰焰星(长焦彗星最疾弹道)2.05 — 旧7×0.72/8×1.30分级反直觉(星尘最快?)
-        //   废除, 四档互不相同且差异>2倍
-        if(type==8u){
-            if(hvPhys <= 5u){
-                fallTargetPx *= 1.2;
-            } else {
-                fallTargetPx *= 1.5;
-                if(hvPhys==7u)      fallTargetPx *= 0.867;   // 熔岩核1.30
-                else if(hvPhys==8u) fallTargetPx *= 0.633;   // 星尘0.95
-                else if(hvPhys==9u) fallTargetPx *= 1.367;   // 焰星2.05
-            }
-        }
-    } else if(type==8u){
-        // #1699R6h: flake坠速×4 (56→224px/s基准) — 该值现在只锚定湍流飘移/摆幅
-        // (driftMag/swA); 坠速本身由下方坠速块按质量物理计算(质量关联)
-        fallTargetPx = clamp(turbFactor, 80.0, 3000.0) * 0.14 * vfxEFall;
-        turbFactor = 1.1;                                                  // 雪花湍流敏感(轻灵摇摆)
+    if(type==7u || type==8u){
+        // #1699R9(风主: 雪花/冰雹/陨石 初速=终端坠速, 没落地前一个速度!): famK家族
+        // 坠速表(与cs_emit初速严格同表同值, 单源双写): flake0.28(448@1600)/冰雹1.2(1920)
+        // /陨铁1.75(2800)/熔岩1.30(2080)/星尘0.95(1520)/焰星2.05(3280)/雨1.0。
+        // 旧双源(sqrt(g·m/drag)×14.4质量关联termV=450 vs 初速dir×speedBase=1600)
+        // →出生即1600砸落+2.5s收敛段=观感"和陨石一样快"且改坠速"毫无变化"。
+        // 现在出生vel=终端坠速, approach仅回弹风扰(起点=终点, 分级approach=坠感保留)
+        float famK = (type==7u) ? 1.0
+                   : (hvPhys<=3u) ? 0.14 : (hvPhys<=5u) ? 1.2
+                   : (hvPhys==6u) ? 1.75 : (hvPhys==7u) ? 1.30 : (hvPhys==8u) ? 0.95 : 2.05;
+        // #1699R9: 滑条/特写API速度=0 → 悬停(fallTargetPx=0, 下行重力清零配合),
+        // 删旧clamp下限80(曾把特写冰雉抬到96px/s坠出采集画面)
+        fallTargetPx = (turbFactor > 0.5)
+                     ? clamp(turbFactor, 80.0, 3000.0) * vfxEFall * famK : 0.0;
+        // #1699R5e/R6f: 湍流响应(陨石0.60/冰雹0.45/雨0.06) + flake 1.1轻灵摇摆
+        turbFactor = (type==8u) ? ((hvPhys>=6u) ? 0.60 : (hvPhys<=3u) ? 1.1 : 0.45) : 0.06;
     }
     gravity *= (0.8 + seedA * 0.4);
     if(boltStatic) gravity = 0.0;   // 特写静态展台: 零重力 (mesh陨石原地展示)
@@ -359,9 +347,11 @@ void main(){
     // 质量滑条单调加速(m0.3→1040/m1.0→2600)。drag必须=0(非小值!):
     // 二次阻力dragK×v²在450px/s下drag0.002→405px/s²上向减速, 会把平衡
     // 压到-320(实测); flake的vel.xz由摆动块一阶趋近全权接管, 阻力无职可司
-    float gFall = gravity;
-    float dragFall = drag;
-    if(type==8u && hvPhys<=3u && fallTargetPx > 1.0){
+    // #1699R6h4(风主#8139): flake(hv0-3)垂直运动全权接管 — 旧通用重力+二次阻力
+    // 与坠速approach对抗把坠速钉死。#1699R9: 匀速语义下重力/阻力必须清零
+    // (初速=终端坠速, 重力在则恒速段被加速破坏); 风扰由approach回弹。
+    // fallTargetPx=0(特写/滑条0)=悬停也清零(否则自由落体破坏悬停)
+    if(type==8u && (hvPhys<=3u || fallTargetPx < 0.5)){
         gravity = 0.0;
         drag = 0.0;
     }
@@ -510,7 +500,7 @@ void main(){
     // #1699R6g2: flake湍流飘移与质量解耦 — 锚定坠速(飘移加速度≈坠速度级):
     // 通用公式(gravity×1.2×turb×massInv)在mass0.1下≈1300px/s²(经massInv封顶1.0),
     // 相对坠速56px/s仍偏大; 雪花摆飘加速度≈坠速×1.2×湍流 = 温和摇摆不夺下落
-    if(type==8u && hvPhys <= 3u) driftMag = fallTargetPx * 1.2 * turbUI * screenScale;
+    if(type==8u && hvPhys <= 3u) driftMag = fallTargetPx * 0.6 * turbUI * screenScale;  // #1699R9: 锚回224基准
     // 萤火虫与落叶同套 2D 飘移 (压 Y); 仅略抬 Z 分量做前后景深, 禁止另写 wander/dart
     totalDrift.y *= 0.2;
     // #1679: 飞鸟(type5)改走目标驱动飞行(下方专用块), 此处禁用飘移Z增强
@@ -647,7 +637,7 @@ void main(){
         // #1699 雪雹陨家族: hv6-9陨石=1.75×更迅疾且保留斜向弹道(不压横向);
         // #1699R3c 雪flake(hv0-3)不走对齐 — 飘落专属块(下方)负责摇摆+慢速终端
         if((type==7u || boltMeshFamP) && fallTargetPx > 1.0 && !boltStatic){
-            float vyT = -fallTargetPx * (0.92 + 0.16*seedA);
+            float vyT = -fallTargetPx;   // #1699R9: 去per-particle随机域(风主"一个速度")
             if(type==8u){
                 // #1699R7 姿态/坠感分化: 收敛速率分级 — 陨铁/焰星硬弹道(快收敛),
                 // 熔岩核沉缓(中), 星尘飘(慢approach=轻盈悬浮感)
@@ -674,18 +664,19 @@ void main(){
             float swF = 1.1 + fract(seed*0.041)*0.8;               // 摆频 1.1~1.9Hz
             // #1699R6g2(风主: 湍流晃动过于夸张): 面板湍流放大摆幅系数 1.5→0.6 —
             // 默认湍流1.0→摆幅×1.6(温和摇摆), 湍流5→×4(风暴乱舞); 滑条全范围可用
-            float swA = fallTargetPx * (0.85 + fract(seed*0.017)*0.7)
-                      * (1.0 + emWindTurb * 0.6);
+            // #1699R9b(风主: 固有摆动也要乘湍流系数!): 湍流0→摆幅0纯直落,
+            // 湍流1→0.6×基础, 湍流5→3×基础(风暴乱舞); 摆幅锚回R6h的224基准
+            float swA = fallTargetPx * 0.5 * (0.85 + fract(seed*0.017)*0.7)
+                      * min(emWindTurb * 0.6, 4.0);
             float swPh = seed*6.2831853;
             float swX = sin(time*swF + swPh) * swA;
             float swZ = sin(time*swF*0.71 + swPh*1.3) * swA * 0.35;
             // #1699R6h(风主#8139): 坠速×4+质量关联 — 终端坠速=sqrt(g×m/drag)×14.4:
-            //   mass0.1→sqrt(980×0.1/0.1)×14.4≈450px/s(=旧实测110×4, ×4兑现);
-            //   drag=0.03/m随质量反比→重=阻力小=快, 物理自洽; seed微差防同步
-            // #1699R6h4: gFall/dragFall=清零前捕获值 — 通用重力/阻力已对flake清零,
-            // 坠速块approach(1.6/s)不再被对抗 → 观测坠速=termV精确可达(质量单调)
-            float termV = -clamp(sqrt(max(gFall, 1.0) * abs(baseMass) / max(dragFall, 0.005)) * 14.4
-                                 * (0.95 + 0.1*fract(seed*0.023)), 40.0, 3200.0);
+            //   mass0.1→450px/s; drag=0.03/m随质量反比→重=阻力小=快, 物理自洽
+            // #1699R9(风主: 初速=终端坠速一个速度!): termV单源化=-fallTargetPx
+            //   (=speedBase×0.28×vfxEFall, 与cs_emit初速同表同值) — 出生即匀速,
+            //   质量滑条不再关联坠速(改管风感/摆动惯量), 速度滑条全权管坠速
+            float termV = -fallTargetPx;
             float driftX = windForce.x / 1.5;                      // 风漂稳态速度
             float driftZ = windForce.z / 1.5;
             vel.x += (swX + driftX - vel.x) * min(3.5*dt, 1.0);    // 一阶趋近摆动+风漂目标

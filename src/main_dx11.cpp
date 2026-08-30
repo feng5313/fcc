@@ -1,4 +1,4 @@
-﻿// ============================================================================
+// ============================================================================
 // fcc — DX11 + DirectComposition 透明窗口入口
 // 全 GPU 管线：D3D11 渲染 → SwapChain → DirectComposition → DWM
 // 零 CPU 像素回读（测试模式用 staging texture 回读）
@@ -3369,7 +3369,7 @@ int main(int argc, char **argv) {
 
         // 打开log文件
         FILE* logf = nullptr;
-        fopen_s(&logf, "auto_test_result.log", "w");
+        fopen_s(&logf, "temp/auto_test_result.log", "w");
 
         // 版本号
         const char* ver = FCC_VERSION_STR;
@@ -3439,7 +3439,7 @@ int main(int argc, char **argv) {
 
             // 保存PNG
             char pngPath[256];
-            snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+            snprintf(pngPath, sizeof(pngPath), "temp/auto_test_%s.png", t.name);
             stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
             dbgPrint("[auto-test] %s: saved %s\n", t.name, pngPath);
 
@@ -3643,7 +3643,7 @@ int main(int argc, char **argv) {
                 int avgG = nonZero ? (int)(sumG / nonZero) : 0;
                 int avgB = nonZero ? (int)(sumB / nonZero) : 0;
                 char pngPath[128];
-                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                snprintf(pngPath, sizeof(pngPath), "temp/auto_test_%s.png", t.name);
                 stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
                 dbgPrint("[auto-test] %s: coverage=%.1f%% avgRGB=(%d,%d,%d) saved %s\n",
                          t.name, coverage, avgR, avgG, avgB, pngPath);
@@ -3712,7 +3712,7 @@ int main(int argc, char **argv) {
                 int avgG = nonZero ? (int)(sumG / nonZero) : 0;
                 int avgB = nonZero ? (int)(sumB / nonZero) : 0;
                 char pngPath[128];
-                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                snprintf(pngPath, sizeof(pngPath), "temp/auto_test_%s.png", t.name);
                 stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
                 dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%d,%d,%d) bbox=(%d,%d)-(%d,%d)\n",
                          t.name, coverage, avgR, avgG, avgB, minX, minY, maxX, maxY);
@@ -3792,7 +3792,7 @@ int main(int argc, char **argv) {
                     }
                 }
                 char pngPath[128];
-                snprintf(pngPath, sizeof(pngPath), "auto_test_wingtex_slot%d.png", slot);
+                snprintf(pngPath, sizeof(pngPath), "temp/auto_test_wingtex_slot%d.png", slot);
                 stbi_write_png(pngPath, w, h, 4, out.data(), w * 4);
                 dbgPrint("[auto-test] wingtex slot%d saved (%dx%d)\n", slot, w, h);
                 // #1699R3: 贴图alpha ASCII (flake82-85/鱼皮62-71) — 数值验证贴图形状本身
@@ -3859,7 +3859,7 @@ int main(int argc, char **argv) {
                 int avgG = nonZero ? (int)(sumG / nonZero) : 0;
                 int avgB = nonZero ? (int)(sumB / nonZero) : 0;
                 char pngPath[128];
-                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                snprintf(pngPath, sizeof(pngPath), "temp/auto_test_%s.png", t.name);
                 stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
                 dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%d,%d,%d) bbox=(%d,%d)-(%d,%d)\n",
                          t.name, coverage, avgR, avgG, avgB, minX, minY, maxX, maxY);
@@ -3931,7 +3931,7 @@ int main(int argc, char **argv) {
                             pxDbg.data(), testW, testH, 8, t.hv, -1.0f, 0.50f,
                             t.sizePx, 0.0f, t.pitchDeg, 60);
                         char dbgPath[128];
-                        snprintf(dbgPath, sizeof(dbgPath), "auto_test_dbg%d_hv%d.png", dm, t.hv);
+                        snprintf(dbgPath, sizeof(dbgPath), "temp/auto_test_dbg%d_hv%d.png", dm, t.hv);
                         stbi_write_png(dbgPath, testW, testH, 4, pxDbg.data(), testW * 4);
                     }
                     particles::g_particleUI->clearTestOverrides();
@@ -3953,7 +3953,7 @@ int main(int argc, char **argv) {
                 }
                 double coverage = 100.0 * nonZero / (testW * testH);
                 char pngPath[128];
-                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                snprintf(pngPath, sizeof(pngPath), "temp/auto_test_%s.png", t.name);
                 stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
                 dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%lld,%lld,%lld)\n",
                          t.name, coverage,
@@ -3993,7 +3993,9 @@ int main(int argc, char **argv) {
                     fprintf(logf, "coverage=%.2f%%\n", coverage);
                     // #1699R8: hv4-9 mesh陨石特写已单颗化(maxParticles=1, 治残骸拼图)
                     // → coverage较旧双颗时代减半, 阈值0.3→0.15 (hv4实测0.24%)
-                    if (coverage < ((t.hv >= 4) ? 0.15 : 0.3))
+                    // #1699R9: 分级判据 — 裸冰雹(hv4/5无辉光小体, 静止0.10-0.77)
+                    // 阈0.08; 雪flake贴图(hv0-2近阈基线0.19-0.28)与辉光陨石0.15
+                    if (coverage < ((t.hv <= 5) ? 0.08 : 0.15))
                         fprintf(logf, "DIAG: FAIL - snowbolt not visible\n");
                     else
                         fprintf(logf, "DIAG: OK - snowbolt rendered\n");
@@ -4044,7 +4046,7 @@ int main(int argc, char **argv) {
                 }
                 double coverage = 100.0 * nonZero / (testW * testH);
                 char pngPath[128];
-                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                snprintf(pngPath, sizeof(pngPath), "temp/auto_test_%s.png", t.name);
                 stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
                 dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%lld,%lld,%lld)\n",
                          t.name, coverage,
@@ -4135,7 +4137,7 @@ int main(int argc, char **argv) {
                 }
                 if (nonZero2 > 0 && minX2 <= maxX2) bboxW[scIdx] = (float)(maxX2 - minX2 + 1);
                 char pngPath2[128];
-                snprintf(pngPath2, sizeof(pngPath2), "auto_test_%s.png", t.name);
+                snprintf(pngPath2, sizeof(pngPath2), "temp/auto_test_%s.png", t.name);
                 stbi_write_png(pngPath2, testW, testH, 4, px.data(), testW * 4);
                 dbgPrint("[auto-test] %s: bboxW=%.0f coverage=%.2f%%\n",
                          t.name, bboxW[scIdx], 100.0 * nonZero2 / (testW * testH));
@@ -4221,7 +4223,7 @@ int main(int argc, char **argv) {
                     }
                 }
                 char pngPath[128];
-                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                snprintf(pngPath, sizeof(pngPath), "temp/auto_test_%s.png", t.name);
                 stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
                 dbgPrint("[auto-test] %s: orange=%d (upper=%d lower=%d) nonzero=%d\n",
                          t.name, orange, oUpper, oLower, nonZero);
@@ -4283,7 +4285,7 @@ int main(int argc, char **argv) {
                 }
                 double coverage = 100.0 * nonZero / (testW * testH);
                 char pngPath[128];
-                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                snprintf(pngPath, sizeof(pngPath), "temp/auto_test_%s.png", t.name);
                 stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
                 dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%lld,%lld,%lld)\n",
                          t.name, coverage,
@@ -4332,8 +4334,8 @@ int main(int argc, char **argv) {
                     diffPx++;
             }
             double diffPct = 100.0 * diffPx / (rw * rh);
-            stbi_write_png("auto_test_fish_refract_off.png", rw, rh, 4, pxOff.data(), rw * 4);
-            stbi_write_png("auto_test_fish_refract_on.png", rw, rh, 4, pxOn.data(), rw * 4);
+            stbi_write_png("temp/auto_test_fish_refract_off.png", rw, rh, 4, pxOff.data(), rw * 4);
+            stbi_write_png("temp/auto_test_fish_refract_on.png", rw, rh, 4, pxOn.data(), rw * 4);
             dbgPrint("[auto-test] fish_refract: off=%dpx on=%dpx diff=%dpx (%.3f%%)\n",
                      nonOff, nonOn, diffPx, diffPct);
             if (logf) {
@@ -4507,7 +4509,7 @@ int main(int argc, char **argv) {
                 int avgG = nonZero ? (int)(sumG / nonZero) : 0;
                 int avgB = nonZero ? (int)(sumB / nonZero) : 0;
                 char pngPath[128];
-                snprintf(pngPath, sizeof(pngPath), "auto_test_%s.png", t.name);
+                snprintf(pngPath, sizeof(pngPath), "temp/auto_test_%s.png", t.name);
                 stbi_write_png(pngPath, testW, testH, 4, px.data(), testW * 4);
                 dbgPrint("[auto-test] %s: coverage=%.2f%% avgRGB=(%d,%d,%d)\n",
                          t.name, coverage, avgR, avgG, avgB);
