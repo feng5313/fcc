@@ -44,9 +44,9 @@ void buildStatsLine(Result& out);
 static constexpr int kMres = 256;                 // mask 分辨率 (WORK/4)
 static_assert(kWorkRes == kMres * 4, "MSSCL=4");
 static constexpr float kMinCells = 300.0f;        // r27 树级面积下限 (300工
-                                                  //  作px≈18×18 树冠团; 旧120
-                                                  //  放过纹理碎块→289棵 vs 视
-                                                  //  觉~25棵"过碎")
+                                                  //  作px≈18×18 树冠团; r29g5b
+                                                  //  试 250 配 24px 种子 NMS →
+                                                  //  碎圈蜘蛛网倒退, 均回退)
 static constexpr float kCellSize = 8.0f;           // 种子格元 8px (格网128²):
                                                    //   3×3格NMS=24px 抑制半径,
                                                    //   树粒度 (旧16px格=48px把
@@ -77,9 +77,15 @@ static constexpr int kMaxCand = 32768;            // 候选上限 (与 hlsl MAXC
 static constexpr float kGeoLam = 1.5f;   // r27 测地 λL: 跨暗缝1-2px |Δlum|
                                          //  40-80 → 代价60-120, 冠内渐变
                                          //  2.5/px×20px=50 — 缝成墙, 流域=单株
-static constexpr float kPineThresh = 0.58f;  // r27d: 松树三角响应门限 (r6.y;
-                                             //  密林 cover 平台 ~0.4 全拒,
-                                             //  天空剪影/亮缝强响应 ≥0.58 留)
+static constexpr float kPineThresh = 0.52f;  // r29g5: 配合 coneRespAt 形状
+                                             //  可信度调制 (响应×trust):
+                                             //  密林松(cover0.3+层理奖励)
+                                             //  ≈0.55 过门找回右坡密林;
+                                             //  草坡/岩面假三角(cover1 但
+                                             //  无层理) ≈0.42-0.51 拒; 孤松
+                                             //  ≈1.1 富余。旧 0.68 下密林
+                                             //  永不过 + 草坡 cover=1 轻松过
+                                             //  (双重误判, crop_treeL/R 审计)
 
 struct CBRecog {
     float r0[4];   // imgW imgH mres 0

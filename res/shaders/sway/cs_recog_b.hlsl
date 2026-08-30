@@ -162,6 +162,34 @@ float4 rowOn(uint base, uint row, uint fromX, uint win) {
                   (uint)(b - best) < 1100u) b++;
     return float4((float)best, (float)(b - a) * 0.5f, 0, 0);
 }
+// r29g5c: 干贯通采样 — 域span把冠底以下划给别域/无主 (测地分割沿冠间
+//   暗缝走, 树干区常被切出) → rowOn 域空 miss≥3 → 干线短小不贯通冠底到
+//   地面 (crop_treeL 1:1 实证黄杆只有几像素)。本版: 域内有 span 走域内
+//   (严格防劫持, r27d 行为); 域空行回退窗口内全行扫 — 冠下地面/干区
+//   真植被像素支撑干贯通; 窗口 (±12%峰宽 clamp 2..14) 仍防远邻树劫持
+float4 rowOnTrunk(uint base, uint row, uint fromX, uint win) {
+    float4 s = rowOn(base, row, fromX, win);
+    if (s.x >= 0.0f) return s;
+    if (row >= WORK) return float4(-1, 0, 0, 0);
+    int lo = (fromX > win) ? (int)(fromX - win) : 0;
+    int hi = (int)min(fromX + win, (uint)(WORK - 1));
+    int best = -1; uint bestD = 0xFFFFFFFFu;
+    uint guard = 0;
+    [loop] for (int x = lo; x <= hi && guard < 1100u; x++, guard++) {
+        if (!slotBit(featTex.Load(int3(x, row, 0)))) continue;
+        uint d = (x > (int)fromX) ? x - fromX : fromX - x;
+        if (d < bestD) { bestD = d; best = x; }
+    }
+    if (best < 0) return float4(-1, 0, 0, 0);
+    int a = best, b = best + 1;
+    [loop] while (a > 0 &&
+                  slotBit(featTex.Load(int3(a - 1, row, 0))) &&
+                  (uint)(best - a) < 1100u) a--;
+    [loop] while (b < (int)WORK &&
+                  slotBit(featTex.Load(int3(b, row, 0))) &&
+                  (uint)(b - best) < 1100u) b++;
+    return float4((float)best, (float)(b - a) * 0.5f, 0, 0);
+}
 
 // ============================================================================
 // csClassify: 行宽剖面 → crownV/锥度/干柱 → 树种/草种判别 + 树干物理曲线
@@ -334,13 +362,14 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
     //   岸滩亮条纹左右游走成波浪线 (fb 审计 "3"形抖动)
     uint trunkWin = (uint)clamp(peakW * 0.12f, 2.0f, 14.0f);
     if (!grounded) {
-        // 根端: 自底向上最多回退4行找 span 有效行. rowOn 失败不兜底
-        //   (均值/质心坐标偏离像素, 违反 #8086 匹配像素轮廓)
+        // 根端: 自底向上最多回退8行找 span 有效行 (r29g5c: 4→8, 坡地冠底
+        //   碎域容错). rowOnTrunk 失败不兜底 (均值/质心坐标偏离像素, 违反
+        //   #8086 匹配像素轮廓)
         int rootRow = -1;
         float4 g = float4(-1, 0, 0, 0);
-        [loop] for (uint k = 0u; k < 4u; k++) {
+        [loop] for (uint k = 0u; k < 8u; k++) {
             uint rr = (maxY >= k) ? maxY - k : 0u;
-            float4 s = rowOn(base, rr, (uint)(trunkX * WORK), trunkWin);
+            float4 s = rowOnTrunk(base, rr, (uint)(trunkX * WORK), trunkWin);
             if (s.x >= 0.0f) { rootRow = (int)rr; g = s; break; }
             if (rr == 0u) break;
         }
@@ -348,8 +377,10 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
             rootX = g.x * inv;
             pts[np++] = float4(rootX, (rootRow + 0.5f) * inv,
                                min(g.y, trunkHWMax) * inv, 0);
-            // r27: 干长上限 = 带高25% (r28c 30→25%: 岸滩树长黄杆戳进草甸)
-            uint maxTrunkLen = max(6u, bandRows / 4u);
+            // r27: 干长上限 = 带高25%; r29g5c: 45% — 冠底到地面贯通
+            //   (rowOnTrunk 域空回退全行扫后干可延伸; 45% 仍 < 带高一半,
+            //   不至于戳穿草甸到 mask 底)
+            uint maxTrunkLen = max(6u, bandRows * 45u / 100u);
             uint miss = 0;
             uint guard = 0;
             uint r = (uint)rootRow;
@@ -358,7 +389,7 @@ void csClassify(uint3 id : SV_DispatchThreadID) {
                 if (r <= minY + 1u) break;
                 if ((uint)rootRow - r > maxTrunkLen) break;   // 干长上限
                 r = (r > minY + (uint)TRSTEP) ? r - (uint)TRSTEP : minY;
-                float4 s2 = rowOn(base, r, (uint)(trunkX * WORK), trunkWin);
+                float4 s2 = rowOnTrunk(base, r, (uint)(trunkX * WORK), trunkWin);
                 if (s2.x < 0.0f) { miss++; continue; }  // 空洞行
                 miss = 0;
                 pts[np++] = float4(s2.x * inv, (r + 0.5f) * inv,
@@ -974,9 +1005,23 @@ void csPineEmit(uint3 id : SV_DispatchThreadID) {
         tmp[nt++] = float4((float)bx * inv, (y1 + 0.5f) * inv, 5.0f * inv, 0);
     if (vegBitB(featTex.Load(int3(bx, clamp(y0, 0, WORK - 1), 0))))
         tmp[nt++] = float4((float)bx * inv, (y0 + 0.5f) * inv, 6.0f * inv, 0);
-    if (nt == 0u) {                   // 冠底阴影区全非植被 (罕见): 几何位
-        tmp[nt++] = float4((float)bx * inv, (y2 + 0.5f) * inv, 4.0f * inv, 0);
-        tmp[nt++] = float4((float)bx * inv, (y1 + 0.5f) * inv, 5.0f * inv, 0);
+    if (nt == 0u) {                   // 冠底阴影区全非植被: ±5列扫描吸附
+        //   最近冠内植被 (r29g: 纯几何位悬空在草坡/树间暗区, 1:1 实证
+        //   干线不贴任何真实像素)
+        [loop] for (int sy = (int)y2; sy >= (int)y0 && nt == 0u; sy -= 2) {
+            int yy = clamp(sy, 0, (int)WORK - 1);
+            [loop] for (int sx = (int)bx - 5; sx <= (int)bx + 5; sx += 2) {
+                int xx = clamp(sx, 1, (int)WORK - 2);
+                if (vegBitB(featTex.Load(int3(xx, yy, 0)))) {
+                    tmp[nt++] = float4((float)xx * inv,
+                                       (yy + 0.5f) * inv, 4.0f * inv, 0);
+                    break;
+                }
+            }
+        }
+    }
+    if (nt == 0u) {                   // 最终兜底 (三角内植被已枯竭: 假三角
+        return;                       //   概率高, 直接不出干曲线)
     }
     for (uint k = 0u; k < nt && np < 32u; k++) pts[np++] = tmp[k];
     if (np >= 2u) {

@@ -210,9 +210,9 @@ void csSeeds(uint3 id : SV_DispatchThreadID) {
 // ============================================================================
 // csSeedCompact: 格冠军经 5×5 格邻域非最大抑制进入种子表
 //   (种子=受光中心 ≈ 株数; uCand 尾段 MAXCAND..2*MAXCAND)
-//   r27: 3×3格(24px)→5×5格(40px@工作分辨率) — 密林纹理处处局部极大,
-//   24px 半径时单棵针叶树冠 (40-80px) 被切成 4-9 个小团实体 (289 棵 vs
-//   视觉 ~25 棵, 风主审计"过碎"); 40px≈半冠宽, 每树冠一个受光中心。
+//   r29g5c: 维持 r27 的 5×5格(40px) — 24px 实测倒退 (crop_treeL: 密林树冠
+//   被切成碎块域 → 100+ 圈堆叠"蜘蛛网", 密林单株识别应由三角通道承担,
+//   通用通道 Voronoi 域罩群本质=种子密度失控)
 // ============================================================================
 [numthreads(64, 1, 1)]
 void csSeedCompact(uint3 id : SV_DispatchThreadID) {
@@ -311,39 +311,91 @@ float coneRespAt(float cx, float cy, float W) {
     float H = W * 1.55f;
     float sumIn = 0, cntIn = 0, sumOut = 0, cntOut = 0;
     float lumIn = 0, lumOut = 0;
+    float rowLum[8];                       // 各枝层行亮度 (层理判据)
+    float rowTexSum = 0;                   // 行内亮差累计 (冠斑驳纹理)
+    float minRowLum = 1e9;
+    float sumOutHi = 0, cntOutHi = 0;      // 顶部行核外 (t≤0.35, 灌木顶融入坡地判据)
     [loop] for (float t = 0.18f; t <= 1.0f; t += 0.115f) {
+        int ri = (int)((t - 0.17f) / 0.115f + 0.5f);
+        ri = clamp(ri, 0, 7);
         int y = (int)(cy + t * H);
         if (y < 0 || y >= WORK) return -1.0f;
         float hw = max(1.0f, W * 0.5f * t);
+        float mnL = 1e9, mxL = -1e9;
         [unroll] for (int k = 0; k < 3; k++) {
             int x = (int)(cx + (float)(k - 1) * hw * 0.55f);
             x = clamp(x, 0, WORK - 1);
             uint pv = featTex.Load(int3(x, y, 0));
-            if (vegBit(pv)) { sumIn += 1.0f; lumIn += featLum(pv); }
+            float lv = featLum(pv);
+            mnL = min(mnL, lv); mxL = max(mxL, lv);
+            if (vegBit(pv)) { sumIn += 1.0f; lumIn += lv; }
             cntIn += 1.0f;
         }
+        rowLum[ri] = (mnL + mxL) * 0.5f;
+        minRowLum = min(minRowLum, (mnL + mxL) * 0.5f);
+        rowTexSum += mxL - mnL;
         [unroll] for (int k2 = 0; k2 < 2; k2++) {
             int x2 = (int)(cx + (k2 ? 1.0f : -1.0f) * hw * 1.5f);
             x2 = clamp(x2, 0, WORK - 1);
             uint po = featTex.Load(int3(x2, y, 0));
-            if (vegBit(po)) { sumOut += 1.0f; lumOut += featLum(po); }
+            if (vegBit(po)) {
+                sumOut += 1.0f; lumOut += featLum(po);
+                if (t <= 0.35f) sumOutHi += 1.0f;
+            }
             cntOut += 1.0f;
+            if (t <= 0.35f) cntOutHi += 1.0f;
         }
     }
     // r27c: 受光面亮度项 — 密林松树受光冠亮于阴影冠/缝隙 (人眼单株辨识
     //   依据), 纯覆盖响应在密林纹理平台化; lum差±60 → 项±0.24 显著分峰
-    float cover = (sumIn / cntIn) - 0.7f * (sumOut / cntOut);
+    // r29g5b 顶部加权核外: 真松树冠顶突出于背景 (顶部两侧=天空/远山 非
+    //   植被), 灌木丛顶融入坡地 (顶部两侧=坡植被) — 顶部行 (t≤0.35) 核外
+    //   植被重罚 ×0.8 拒灌木假三角 (crop_treeL 顶部岩坡实证); 底部均匀
+    //   0.7 不动 — 底部加权 (r29g5 首版) 在山坡场景失败: 山坡松冠底两侧
+    //   =坡地植被被误罚, 松 81→52 (实测)。仅大三角 (W≥25) 启用 — 密林
+    //   小冠 (W<25) 顶部核外也是树, 罚则杀密林唯一信号
+    float cover;
+    if (W >= 25.0f) {
+        float coverHi = sumOutHi / max(cntOutHi, 1.0f);
+        cover = (sumIn / cntIn) - 0.7f * (sumOut / cntOut) - 0.8f * coverHi;
+    } else {
+        cover = (sumIn / cntIn) - 0.7f * (sumOut / cntOut);
+    }
     float lumBoost = (lumIn / max(cntIn, 1.0f) - lumOut / max(cntOut, 1.0f))
                      * 0.004f;
-    return cover + lumBoost;
+    // r29g5 形状可信度调制 (1:1 审计三大误判根因):
+    //   ①草坡/岩面假三角: 核内全植被 cover=1 → 旧公式轻松过门 —
+    //     草地行间平滑无枝层理 → layer 惩罚
+    //   ②密林真松: 核外也是树 cover≈0.3 平台 → 旧门 0.68 永不过 →
+    //     密林零三角 (右坡密集林只 25 棵根因) — layer 层理奖励找回
+    //   ③真松冠 = 枝层明暗交替 (行亮度 std 10-25) + 冠内斑驳纹理
+    //     (行内亮差 10+) + 阴影枝缝暗层 (min 行亮 << 均值)
+    float meanRL = 0;
+    [unroll] for (int i = 0; i < 8; i++) meanRL += rowLum[i];
+    meanRL *= 0.125f;
+    float varRL = 0;
+    [unroll] for (int j = 0; j < 8; j++) {
+        float dd = rowLum[j] - meanRL;
+        varRL += dd * dd;
+    }
+    float layer = saturate(sqrt(varRL * 0.125f) * 0.07f);   // std 14→1
+    float tex = saturate(rowTexSum * 0.011375f);            // 行均差 11→1
+    float darkLayer = (minRowLum < meanRL - 18.0f) ? 0.12f : 0.0f;
+    // 无层理无纹理 = 草坡/岩面/均匀冠 → ×0.35 强惩罚; 真枝层冠全额
+    float trust = 0.35f + 0.65f * max(layer, tex * 0.7f);
+    return (cover + lumBoost + 0.25f * layer + darkLayer) * trust;
 }
 
 [numthreads(8, 8, 1)]
 void csConeMatch(uint3 id : SV_DispatchThreadID) {
     if (id.x >= WORK || id.y >= WORK) return;
     float best = -1.0f, bestW = 0.0f;
-    const float kS[7] = { 10, 14, 18, 24, 30, 38, 48 };
-    [unroll] for (int s = 0; s < 7; s++) {
+    // r29g5: 尺度表 7→10 级 {8..60} — 旧上限 30(H=46px) 覆盖不到左坡
+    //   大松树 (冠宽 40-80 工作px) → 大松全部漏配 → 落入测地 Voronoi
+    //   通用通道被分类成阔叶 → 不规则绿圈罩群 (crop_treeL 1:1 实证)。
+    //   小尺度保密林单冠, 大尺度匹配大松树整冠。
+    const float kS[10] = { 8, 10, 13, 16, 20, 25, 30, 38, 48, 60 };
+    [unroll] for (int s = 0; s < 10; s++) {
         float W = kS[s];
         if ((float)id.y + W * 1.55f >= (float)WORK) continue;
         float r = coneRespAt((float)id.x, (float)id.y, W);
@@ -392,13 +444,17 @@ void csPineCompact(uint3 id : SV_DispatchThreadID) {
     uint v = uCell[cell.y * 128 + cell.x];
     if ((v & 1048575u) != (c.y * 1024u + c.x)) return;      // 非格冠军
     uint sc = c.w;
-    [loop] for (int dy = -1; dy <= 1; dy++)                 // 3×3 格 NMS
-        [loop] for (int dx = -1; dx <= 1; dx++) {           // r27c: 需显著
-            if (!dx && !dy) continue;                       // 更强(+0.05resp)
-            int2 q = (int2)cell + int2(dx, dy);             // 才抑制 — 相邻
-            if (any(q < 0) || any(q >= 128)) continue;      // 近树(间距25px
+    // r29g5c: 大三角 (W≥38) NMS 半径 3×3→5×5 格 (24→40px) — 大松冠宽
+    //   40-60px, 相邻大松 40px 内的重复三角 (一核罩两树的次优位置) 淘汰;
+    //   密林小三角维持 3×3 (近邻树共存)
+    int R = (c.z >= 38u) ? 2 : 1;
+    [loop] for (int dy = -R; dy <= R; dy++)                 // 格 NMS (按 W)
+        [loop] for (int dx = -R; dx <= R; dx++) {
+            if (!dx && !dy) continue;
+            int2 q = (int2)cell + int2(dx, dy);
+            if (any(q < 0) || any(q >= 128)) continue;
             if ((uCell[(uint)q.y * 128u + (uint)q.x] >> 20) >
-                sc + 10u)                                   // 响应相近)共存
+                sc + 10u)                                   // 需显著更强才抑制
                 return;
         }
     uint idx;

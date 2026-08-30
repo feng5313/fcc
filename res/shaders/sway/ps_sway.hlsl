@@ -69,6 +69,64 @@ StructuredBuffer<float4> bladeHdrA : register(t10); // (ptOff, nPt, species, are
 StructuredBuffer<float4> bladeHdrB : register(t11); // (rootU, rootV, 0, 0)
 Texture2D<uint2> bladeGrid : register(t12);         // 128² CSR (offset,count)
 StructuredBuffer<uint> bladeIdx : register(t13);    // CSR曲线索引
+// r29g4: 屏幕空间最近链场 (烘焙) + CPU 每帧链θ表 — PS 每像素 O(1)
+//   采样替代 O(链×段) 遍历 (4K 草区 9 亿次段计算/帧 = 90FPS 根因)
+Texture2D<float4> nearestTex : register(t15);   // (chain+0.5, t, hw, d)
+StructuredBuffer<float> thetaTable : register(t16); // 每链 θ (CPU 逐帧)
+RWTexture2D<float4> uNearest : register(u1);    // 烘焙输出 (512²)
+
+// r29g4 烘焙 CS: 草 bbox 内 texel 查最近链 (与旧 PS 遍历同算法, 一次性);
+//   bbox 外由 ClearUnorderedAccessViewFloat 预置 d=999 — 线框外零算力
+cbuffer BakeCB : register(b2) {
+    float4 bk0;   // bboxTexelMin.xy, bboxTexelMax.xy (512 texel 空间)
+    float4 bk1;   // gridRes, chainN, 0, 0
+};
+
+[numthreads(16, 16, 1)]
+void csBakeNearest(uint3 id : SV_DispatchThreadID) {
+    uint2 tid = id.xy;
+    if (any(tid < (uint2)bk0.xy) || any(tid > (uint2)bk0.zw)) return;
+    float BN = 512.0;
+    float2 uv = (tid + 0.5) / BN;
+    int2 gc0 = clamp((int2)(uv * bk1.x), int2(0, 0),
+                     (int2)(bk1.x - 1.0, bk1.x - 1.0));
+    float bestD2 = 1e9;
+    float bestC = -1, bestT = 0, bestHW = 0;
+    [loop] for (int oy = -1; oy <= 1; oy++)
+        [loop] for (int ox = -1; ox <= 1; ox++) {
+            int2 g = clamp(gc0 + int2(ox, oy), int2(0, 0),
+                           (int2)(bk1.x - 1.0, bk1.x - 1.0));
+            uint2 oc2 = bladeGrid.Load(int3(g, 0));
+            [loop] for (uint kk = 0; kk < oc2.y; kk++) {
+                uint ci = bladeIdx[oc2.x + kk];
+                float4 HA = bladeHdrA[ci];
+                uint off = (uint)HA.x;
+                uint np2 = min((uint)HA.y, 64u);
+                float4 P0 = bladePts[off];
+                float4 P9 = bladePts[off + np2 - 1u];
+                float2 blo = min(P0.xy, P9.xy), bhi = max(P0.xy, P9.xy);
+                float2 dq = max(max(blo - uv, uv - bhi), float2(0, 0));
+                if (dot(dq, dq) > bestD2) continue;
+                [loop] for (uint si = 0; si + 1u < np2; si++) {
+                    float4 Pa = bladePts[off + si];
+                    float4 Pb = bladePts[off + si + 1u];
+                    float2 e = Pb.xy - Pa.xy;
+                    float L2 = max(dot(e, e), 1e-10);
+                    float tt = saturate(dot(uv - Pa.xy, e) / L2);
+                    float2 dv = uv - (Pa.xy + e * tt);
+                    float d2 = dot(dv, dv);
+                    if (d2 < bestD2) {
+                        bestD2 = d2;
+                        bestC = (float)ci;
+                        bestT = lerp(Pa.w, Pb.w, tt);
+                        bestHW = lerp(Pa.z, Pb.z, tt);
+                    }
+                }
+            }
+        }
+    if (bestC >= 0)
+        uNearest[tid] = float4(bestC + 0.5, bestT, bestHW, sqrt(bestD2));
+}
 // r29c: 树弹簧积分状态 (θ, vel, 0, 0)/实体 — csSwaySolver 每帧更新
 StructuredBuffer<float4> oscRd : register(t14);
 SamplerState samp : register(s0);
@@ -321,87 +379,34 @@ float4 main(PS_IN i) : SV_Target {
 
     if (hN * hN < 1e-4) return plain;          // mask根部行不动
 
-    // ── r27d: 草叶物理曲线驱动摆动 (风主: 摆动必须与黄色曲线物理数据同源)
-    //   草地像素 → 3×3网格邻域查最近曲线段 → 该叶自身 θ(种属物理+叶根种子)
-    //   × t² 杠杆(根0→梢1) × 横向衰减; 近叶处完全替换草丛均一场 (曲线即位移
-    //   数据), 远叶处保留实体场 (草丛整体波浪, 无缝无撕裂) ──
+    // ── r27d/r29g4: 草叶物理曲线驱动摆动 — 最近链场 O(1) 采样 ──
+    //   (旧: 每像素 3×3 网格×链×段遍历 = 4K 草区 9 亿次段计算/帧 = 90FPS
+    //   根因; 现在 bake CS 一次性烘焙 512² 最近链场, PS 每像素 Load 一次)
+    //   风主: 性能不能比水波差 / 不在线框外浪费算力 (bbox 外场预置 d=999
+    //   早退; mask 早退已在最前)
     if (!isForest && bladeCurveN > 0.5) {
-        float bestD2 = 1e9;
-        int bestC = -1;
-        float bestT = 0, bestHW = 0;
-        float2 bestN = float2(0, 0);
-        int2 gc0 = clamp((int2)(iuv * bladeGridRes), int2(0, 0),
-                         (int2)(bladeGridRes - 1.0, bladeGridRes - 1.0));
-        [loop] for (int oy = -1; oy <= 1; oy++)
-            [loop] for (int ox = -1; ox <= 1; ox++) {
-                int2 g = clamp(gc0 + int2(ox, oy), int2(0, 0),
-                               (int2)(bladeGridRes - 1.0, bladeGridRes - 1.0));
-                uint2 oc2 = bladeGrid.Load(int3(g, 0));
-                [loop] for (uint kk = 0; kk < oc2.y; kk++) {
-                    uint ci = bladeIdx[oc2.x + kk];
-                    float4 HA = bladeHdrA[ci];
-                    uint off = (uint)HA.x;
-                    uint np2 = min((uint)HA.y, 64u);
-                    // bbox 粗剔: 曲线首末点矩形外且距离>当前最优 → 跳过
-                    float4 P0 = bladePts[off];
-                    float4 P9 = bladePts[off + np2 - 1u];
-                    float2 blo = min(P0.xy, P9.xy), bhi = max(P0.xy, P9.xy);
-                    float2 dq = max(max(blo - iuv, iuv - bhi), float2(0, 0));
-                    if (dot(dq, dq) > bestD2) continue;
-                    [loop] for (uint si = 0; si + 1u < np2; si++) {
-                        float4 Pa = bladePts[off + si];
-                        float4 Pb = bladePts[off + si + 1u];
-                        float2 e = Pb.xy - Pa.xy;
-                        float L2 = max(dot(e, e), 1e-10);
-                        float tt = saturate(dot(iuv - Pa.xy, e) / L2);
-                        float2 dv = iuv - (Pa.xy + e * tt);
-                        float d2 = dot(dv, dv);
-                        if (d2 < bestD2) {
-                            bestD2 = d2;
-                            bestC = (int)ci;
-                            bestT = lerp(Pa.w, Pb.w, tt);
-                            bestHW = lerp(Pa.z, Pb.z, tt);
-                            // r29: 最近段法线 = 叶片局部弯曲方向 (根→梢
-                            //   切线旋转90°; 全叶法线同向 → 弯曲场连续)
-                            float invL = rsqrt(L2);
-                            bestN = float2(-e.y, e.x) * invL;
-                        }
-                    }
-                }
-            }
-        if (bestC >= 0) {
-            float d = sqrt(bestD2);
-            // r29f 风主"只有黄线窄条在摆/切割像素": halfW=亮脊半宽(1-2工作
-            //   px)≠叶宽 → 衰减带以脊宽为基准只有 ~0.006UV(23px@4K) = 贴线
-            //   窄条动。改叶间距量级 fall≥0.014UV(54px@4K) + smoothstep 平滑
-            //   + 位移按 wCurve 衰减(加法混合) → 叶身全宽/叶间像素位移连续
-            //   渐变 = 拉伸/压缩变形, 无切割。
+        int2 nt = (int2)(iuv * 512.0);
+        nt = clamp(nt, int2(0, 0), int2(511, 511));
+        float4 nf = nearestTex.Load(int3(nt, 0));
+        float d = nf.w;
+        if (d < 0.2) {                                   // bbox 外 999 早退
+            int bestC = (int)nf.x - 1;
+            float bestT = nf.y, bestHW = nf.z;
+            // r29f: fall≥0.014UV(54px@4K) 叶间距量级 + smoothstep — 叶身
+            //   全宽/叶间位移连续渐变 = 拉伸/压缩 (非窄条非切割)
             float fall = max(bestHW * 2.0, 0.014);
             float wCurve = saturate(1.0 - (d - bestHW) / fall);
             wCurve = wCurve * wCurve * (3.0 - 2.0 * wCurve);
             if (wCurve > 0.001) {
                 float4 HB = bladeHdrB[bestC];
-                // r29: 连贯弯曲角 (相邻叶同相 → 不撕裂; 稳态顺风+低频振荡)
-                float thC = bladeTheta(HB.xy);
-                // r29c 风主: 草根必须不动! 弯曲杠杆 = 该像素在曲线上的
-                //   弧长位置 (bestT × 曲线全长 HB.z) — 贴草根=t≈0→位移0,
-                //   贴草尖=t≈1→位移全长×θ。悬臂梁形 δ(t)=t²(3-2t)。
-                //   (r28b 错误: 用 |iuv-邻叶根| 当杠杆 → 草根被邻叶梢段
-                //   拖得大幅乱动)
+                // r29g4: θ 来自 CPU 每帧链表 (thetaTable, 显示层同源 —
+                //   摆动与黄色曲线显示完全同步)
+                float thC = (bestC < (int)bladeCurveN)
+                                ? thetaTable[bestC] : 0.0;
                 float shape = bestT * bestT * (3.0 - 2.0 * bestT);
-                float lenAt = bestT * HB.z;
-                // r29e #8159 草根固定双闸门 (帧间diff实测: 草中/根带51 vs 树底4.1
-                //   — 根部带大位移元凶=曲线路径的叶根段+跨叶劫持):
-                //   1) tGate: 叶根 25% 弧长段位移强制归零 (真草根被土固定);
-                //   2) hGate: 列高度比根行兜底 (堵邻叶中/梢段跨叶劫持泄漏);
+                // 闸门: tGate 叶根 25% 弧长固定 / hGate 列高比兜底
                 float hGate = smoothstep(0.015, 0.09, hN);
-                //   3) 幅度 300→180: 梢部满摆 240px@4K 过猛 → 144px, 与树顶
-                //      摆幅同数量级 (悬臂梁 δ=t²(3-2t)·L·θ 分布不变)。
                 float tGate = smoothstep(0.10, 0.25, bestT);
-                // r29e #8159 风主: 草摆动不许平移像素 — 参考树的 拉伸/压缩!
-                //   位移方向⊥(像素→叶根), 量=θ×距根弧长×悬臂梁形。
-                // r29f: wCurve 衰减乘进位移量 (加法叠加到实体场) — 邻域
-                //   位移空间连续, 远离叶身平滑过渡到实体场 = 拉伸/压缩。
                 float2 toRoot = iuv - HB.xy;
                 float rLen = max(length(toRoot), 1e-5);
                 float2 rootPerp = float2(-toRoot.y, toRoot.x) / rLen;

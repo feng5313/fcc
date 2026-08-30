@@ -4990,6 +4990,7 @@ int main(int argc, char **argv) {
       //      导出 temp/fb.jpg (风主多模态验收) ----
       static bool s_fbDumpNow = false;
       static int s_fbDumpIdx = 0;        // r29d: 0=第1拍(fb_t1) 1=第2拍(fb_t2)
+      static double s_fbT0 = 0.0;        // r29g4: 帧率测量基准
       if (swayFbTest) {
         static int s_fbPhase = 0;
         static int s_fbFrame = 0;
@@ -5032,6 +5033,7 @@ int main(int argc, char **argv) {
           g_overlay.visible = true;          // 测试默认显示线框 (风主要求)
           s_fbPhase = 1;
           s_fbFrame = 0;
+          s_fbT0 = platformGetTime();        // r29g4: 帧率测量基准
           cliPrint("sway-fb-test: 线框已注入 (Forest x3 + Grass)\n");
         } else if (s_fbPhase == 1) {
           if (++s_fbFrame > 400) {           // 等异步识别+叠加显示稳定
@@ -5039,6 +5041,11 @@ int main(int argc, char **argv) {
             s_fbDumpNow = true;
             s_fbPhase = 2;
             s_fbFrame = 0;
+            double el = platformGetTime() - s_fbT0;
+            if (s_fbT0 > 0 && el > 0.5)
+              cliPrint("sway-fb-test: 前段帧率 %.0f FPS (%.1fs/400帧)\n",
+                       400.0 / el, el);
+            s_fbT0 = platformGetTime();
           }
         } else if (s_fbPhase == 2) {
           // r29d #8159: 第2拍 — 4s 后再导一帧 (摆动相位差明显) → fb_t2.jpg
@@ -6628,6 +6635,18 @@ editorSkipRender:
         //   (连拍, 摆动全周期), fb_t2 (最后拍) 后退出
         if (s_fbDumpIdx == 0) {
           stbi_write_jpg("temp\\fb_t1.jpg", dw, dh, 4, out.data(), 90);
+          // r29g5: 全尺寸 FB 导出 (BGRA→RGB) — 1:1 树区/草区裁剪审查
+          //   (1/4 缩略会掩盖干线悬空/三角罩群, 风主 #1694)
+          {
+            std::vector<uint8_t> full((size_t)w * h * 4);
+            for (size_t i = 0; i < (size_t)w * h; i++) {
+              full[i * 4 + 0] = g_pixelBuffer[i * 4 + 2];
+              full[i * 4 + 1] = g_pixelBuffer[i * 4 + 1];
+              full[i * 4 + 2] = g_pixelBuffer[i * 4 + 0];
+              full[i * 4 + 3] = 255;
+            }
+            stbi_write_png("temp\\fb_full.png", w, h, 4, full.data(), w * 4);
+          }
         } else if (s_fbDumpIdx >= 1 && s_fbDumpIdx <= 10) {
           char seq[40];
           snprintf(seq, sizeof(seq), "temp\\fb_s%d.jpg", s_fbDumpIdx - 1);

@@ -245,6 +245,34 @@ struct CurveGpuBufs {
 };
 CurveGpuBufs s_cg;
 
+// r29g4: 最近链场烘焙 (512² RGBA32F) + CPU 每帧链θ表 — PS O(1) 采样
+constexpr UINT kNearRes = 512;
+ID3D11Texture2D* s_nearTex = nullptr;        // UAV(CS写) + SRV(PS读)
+ID3D11UnorderedAccessView* s_nearUav = nullptr;
+ID3D11ShaderResourceView* s_nearSrv = nullptr;
+ID3D11ComputeShader* s_bakeCS = nullptr;     // csBakeNearest
+ID3D11Buffer* s_bakeCb = nullptr;            // BakeCB (b1)
+int s_bakeGen = -1;                          // shaderMgr 热重载代
+ID3D11Buffer* s_thetaBuf = nullptr;          // 每链 θ (动态)
+ID3D11ShaderResourceView* s_thetaSrv = nullptr;
+int s_thetaCapacity = 0;
+// r29g4 风场快照 + 链根数组 (buildCurveGpuTable 填, uploadThetaTable 用)
+static std::vector<float> s_chainRootUV;     // 2×chainN (根 u,v)
+static float s_baseFreqCur = 0.8f;
+static float p_windTurb = 0.0f;
+
+void releaseNearField() {
+    SAFE_RELEASE(s_nearSrv);
+    SAFE_RELEASE(s_nearUav);
+    SAFE_RELEASE(s_nearTex);
+    SAFE_RELEASE(s_bakeCS);
+    SAFE_RELEASE(s_bakeCb);
+    SAFE_RELEASE(s_thetaSrv);
+    SAFE_RELEASE(s_thetaBuf);
+    s_thetaCapacity = 0;
+    s_bakeGen = -1;
+}
+
 void releaseCurveGpu() {
     SAFE_RELEASE(s_cg.ptsSrv);  SAFE_RELEASE(s_cg.pts);
     SAFE_RELEASE(s_cg.hdrASrv); SAFE_RELEASE(s_cg.hdrA);
@@ -320,6 +348,13 @@ void buildCurveGpuTable() {
         cnt++;
     }
     s_cg.count = cnt;
+    // r29g4: 链根数组 (uploadThetaTable 每帧用)
+    s_chainRootUV.clear();
+    s_chainRootUV.reserve((size_t)cnt * 2);
+    for (int c = 0; c < cnt; c++) {
+        s_chainRootUV.push_back(hdrB[(size_t)c * 4 + 0]);
+        s_chainRootUV.push_back(hdrB[(size_t)c * 4 + 1]);
+    }
     if (cnt <= 0) return;
 
     // ── CSR 网格 ──
@@ -421,6 +456,107 @@ void buildCurveGpuTable() {
                                       kG * 8, 0);
     dbgPrint("[摆动#1694] r27d 草叶曲线表: 曲线=%d 点=%d idx=%zu\n", cnt,
              (int)pts.size() / 4, idxTotal);
+
+    // ── r29g4: 最近链场烘焙 (草 bbox 内 512² texel, 一次性; 线框外零算力
+    //   — bbox 外 ClearUavFloat 预置 d=999, PS Load 早退) ──
+    {
+        float bu0 = 1, bv0 = 1, bu1 = 0, bv1 = 0;
+        for (const auto& b : boxes) {
+            bu0 = (std::min)(bu0, b.u0);
+            bv0 = (std::min)(bv0, b.v0);
+            bu1 = (std::max)(bu1, b.u1);
+            bv1 = (std::max)(bv1, b.v1);
+        }
+        // 烘焙 CS 资源
+        if (!s_nearTex) {
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = td.Height = kNearRes;
+            td.MipLevels = td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT;
+            td.BindFlags = D3D11_BIND_SHADER_RESOURCE |
+                           D3D11_BIND_UNORDERED_ACCESS;
+            if (FAILED(g_dx11.device->CreateTexture2D(&td, nullptr,
+                                                      &s_nearTex)))
+                return;
+            D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+            ud.Format = td.Format;
+            ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+            if (FAILED(g_dx11.device->CreateUnorderedAccessView(
+                    s_nearTex, &ud, &s_nearUav)))
+                return;
+            D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+            sd.Format = td.Format;
+            sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            sd.Texture2D.MipLevels = 1;
+            if (FAILED(g_dx11.device->CreateShaderResourceView(
+                    s_nearTex, &sd, &s_nearSrv)))
+                return;
+        }
+        if (!s_bakeCS || s_bakeGen != (int)shaderMgr::version()) {
+            SAFE_RELEASE(s_bakeCS);
+            SAFE_RELEASE(s_bakeCb);
+            s_bakeGen = (int)shaderMgr::version();
+            const char* bs = kPSSway();
+            ID3DBlob* blob = nullptr;
+            if (bs && dx11CompileShader(bs, "csBakeNearest", "cs_5_0",
+                                        &blob) && blob) {
+                g_dx11.device->CreateComputeShader(
+                    blob->GetBufferPointer(), blob->GetBufferSize(),
+                    nullptr, &s_bakeCS);
+                blob->Release();
+            }
+            D3D11_BUFFER_DESC cbd = {};
+            cbd.ByteWidth = 32;
+            cbd.Usage = D3D11_USAGE_DYNAMIC;
+            cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            g_dx11.device->CreateBuffer(&cbd, nullptr, &s_bakeCb);
+            if (!s_bakeCS || !s_bakeCb) return;
+        }
+        // bbox 预置 d=999 (bbox 外零算力) — clear 全图再只烘 bbox
+        float clearV[4] = { 0, 0, 0, 999.0f };
+        g_dx11.context->ClearUnorderedAccessViewFloat(s_nearUav, clearV);
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (SUCCEEDED(g_dx11.context->Map(s_bakeCb, 0,
+                                          D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            float cb[8] = { floorf(bu0 * kNearRes), floorf(bv0 * kNearRes),
+                            ceilf(bu1 * kNearRes), ceilf(bv1 * kNearRes),
+                            (float)kG, (float)cnt, 0, 0 };
+            memcpy(m.pData, cb, sizeof(cb));
+            g_dx11.context->Unmap(s_bakeCb, 0);
+        }
+        ID3D11Buffer* cbs[1] = { s_bakeCb };
+        // 槽位对齐 hlsl csBakeNearest: t9 bladePts / t10 bladeHdrA /
+        // t12 bladeGrid / t13 bladeIdx / u1 uNearest (r29g4 修复: 原绑
+        // t0-t3+u0 全错位 → CS 读 null → 场全 999 → θ 摆动失效)
+        ID3D11ShaderResourceView* srvsA[2] = { s_cg.ptsSrv, s_cg.hdrASrv };
+        ID3D11ShaderResourceView* srvsB[2] = { s_cg.gridSrv, s_cg.idxSrv };
+        g_dx11.context->CSSetShader(s_bakeCS, nullptr, 0);
+        g_dx11.context->CSSetConstantBuffers(2, 1, cbs);
+        g_dx11.context->CSSetShaderResources(9, 2, srvsA);
+        g_dx11.context->CSSetShaderResources(12, 2, srvsB);
+        UINT initCounts = 0;
+        g_dx11.context->CSSetUnorderedAccessViews(1, 1, &s_nearUav,
+                                                  &initCounts);
+        UINT gx = (UINT)((ceilf(bu1 * kNearRes) - floorf(bu0 * kNearRes) +
+                          15) / 16);
+        UINT gy = (UINT)((ceilf(bv1 * kNearRes) - floorf(bv0 * kNearRes) +
+                          15) / 16);
+        g_dx11.context->Dispatch((std::max)(1u, gx), (std::max)(1u, gy), 1);
+        ID3D11ShaderResourceView* nullSrv[2] = {};
+        g_dx11.context->CSSetShaderResources(9, 2, nullSrv);
+        g_dx11.context->CSSetShaderResources(12, 2, nullSrv);
+        ID3D11UnorderedAccessView* nullUav[1] = {};
+        g_dx11.context->CSSetUnorderedAccessViews(1, 1, nullUav,
+                                                  &initCounts);
+        ID3D11Buffer* nullCb[1] = {};
+        g_dx11.context->CSSetConstantBuffers(2, 1, nullCb);
+        g_dx11.context->CSSetShader(nullptr, nullptr, 0);
+        dbgPrint("[摆动#1694] r29g4 最近链场烘焙: %ux%u texel bbox\n", gx * 16,
+                 gy * 16);
+    }
 }
 
 void runLineDetection() {
@@ -572,8 +708,6 @@ float s_swayMs = 0.0f;
 
 // r29f: 显示层曲线弯曲所需的风场快照 (frame() 每帧更新, ImGui 覆盖层读)
 float s_grassBendCur = 0.0056f;
-float s_baseFreqCur = 0.8f;
-float p_windTurb = 0.0f;
 
 bool compilePS(const char* src, ID3D11PixelShader** out) {
     ID3DBlob* blob = nullptr;
@@ -646,6 +780,62 @@ bool ensureSolver() {
     return true;
 }
 
+// r29g4: 每帧 CPU 计算各链 θ (与显示层弯曲同公式同相位 → 摆动与黄线
+//   显示完全同步; 旧 shader hash 项以连续 sin 场近似) — 807 链 × 几十
+//   flop 每帧 ≈ 0.03ms, 动态 buffer 3.2KB/帧
+static void uploadThetaTable() {
+    int n = s_cg.count;
+    size_t roots = s_chainRootUV.size() / 2;
+    if (n <= 0 || (int)roots < n) return;
+    if (s_thetaCapacity < n) {
+        SAFE_RELEASE(s_thetaSrv);
+        SAFE_RELEASE(s_thetaBuf);
+        s_thetaCapacity = n + 64;
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = s_thetaCapacity * 4;
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        bd.StructureByteStride = 4;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(g_dx11.device->CreateBuffer(&bd, nullptr, &s_thetaBuf)))
+            return;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        // structured buffer SRV: Format 必须 UNKNOWN (typed R32_FLOAT 绑
+        // structured 声明 = 驱动资源损坏 → Map rename 内核 AV #1694 r29g4)
+        sd.Format = DXGI_FORMAT_UNKNOWN;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        sd.Buffer.NumElements = s_thetaCapacity;
+        if (FAILED(g_dx11.device->CreateShaderResourceView(
+                s_thetaBuf, &sd, &s_thetaSrv))) {
+            SAFE_RELEASE(s_thetaBuf);
+            return;
+        }
+    }
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(g_dx11.context->Map(s_thetaBuf, 0, D3D11_MAP_WRITE_DISCARD,
+                                   0, &m)))
+        return;
+    float* th = (float*)m.pData;
+    float baseFreq = s_baseFreqCur;
+    for (int c = 0; c < n; c++) {
+        float ru = s_chainRootUV[c * 2], rv = s_chainRootUV[c * 2 + 1];
+        float hSeed = fmodf(sinf(ru * 97.31f + rv * 57.17f) * 43758.55f,
+                            1.0f);
+        float cohPhase = sinf(ru * 21.0f + 7.3f) * cosf(rv * 17.0f) *
+                         6.2832f;
+        float proj = ru * s_dirX + rv * s_dirY;
+        float env = 0.62f + 0.38f * sinf(proj * 6.2832f / 0.18f -
+                                          s_phase * baseFreq * 1.8f * 0.8f);
+        float breath = 0.015f * sinf(s_phase * baseFreq * 1.3f + cohPhase) *
+                       (0.6f + 0.4f * hSeed);
+        float wn = baseFreq * 1.8f * (0.75f + 0.5f * hSeed);
+        float A1 = 0.20f * (0.75f + 0.35f * p_windTurb) * s_ampSmooth *
+                   cosf(wn * s_phase + cohPhase);
+        th[c] = env * s_ampSmooth * 0.30f + breath + A1;
+    }
+    g_dx11.context->Unmap(s_thetaBuf, 0);
+}
 // 每帧一步弹簧积分 (ps 绘制前调用; ps_sway 读 oscRd 得各树 θ)
 void runSolver(float dt, float windAmp, float gustAmp, float turbAmp,
                float dirX, float dirY, float baseFreq, float waveLen,
@@ -1250,11 +1440,12 @@ void frame(const Params& p) {
 
     if (!captureScene()) return;
 
-    // ── r29c 树弹簧积分步 (每帧; ps_sway 读 oscRd 得各树 θ) ──
+    // ── r29g4 树弹簧积分步 (每帧; ps_sway 读 oscRd 得各树 θ) ──
     float ampForSolver = (s_ampSmooth < 1e-4f) ? 0.0f : s_ampSmooth;
     runSolver(dt, ampForSolver, s_gustSmooth, p.windTurb, s_dirX, s_dirY,
               (std::max)(g_config.windFrequency, 0.3f), 0.18f, s_phase,
               (int)s_entities.size());
+    uploadThetaTable();   // r29g4: 草叶链 θ 表 (CPU, 显示层同源)
 
     // ── 填充 cbuffer (8×float4 行布局, 与 ps_sway.hlsl 一致) ──
     CBSway cb = {};
@@ -1356,7 +1547,7 @@ void frame(const Params& p) {
         }
         g_dx11.context->PSSetConstantBuffers(0, 1, &s_cb);
 
-        ID3D11ShaderResourceView* srvs[15] = {
+        ID3D11ShaderResourceView* srvs[17] = {
             s_sceneSrv,
             forestOn ? fxcurvemask::srv(fxcurvemask::Slot::Forest) : nullptr,
             grassOn ? fxcurvemask::srv(fxcurvemask::Slot::Grass) : nullptr,
@@ -1372,12 +1563,14 @@ void frame(const Params& p) {
             s_cg.gridSrv,       // t12 曲线CSR网格 (r27d)
             s_cg.idxSrv,        // t13 曲线索引 (r27d)
             s_oscSrv,           // t14 树弹簧状态 (r29c)
+            s_nearSrv,          // t15 最近链场 (r29g4)
+            s_thetaSrv,         // t16 链θ表 (r29g4)
         };
-        g_dx11.context->PSSetShaderResources(0, 15, srvs);
+        g_dx11.context->PSSetShaderResources(0, 17, srvs);
         g_dx11.context->Draw(4, 0);
 
-        ID3D11ShaderResourceView* nullSrv[15] = {};
-        g_dx11.context->PSSetShaderResources(0, 15, nullSrv);
+        ID3D11ShaderResourceView* nullSrv[17] = {};
+        g_dx11.context->PSSetShaderResources(0, 17, nullSrv);
     }
     s_swayMs = (float)((platformGetTime() - swayT0) * 1000.0);
 
@@ -1393,6 +1586,7 @@ void frame(const Params& p) {
 void shutdown() {
     releaseShaders();
     destroyScene();
+    releaseNearField();     // r29g4: 最近链场+θ表
     releaseCurveGpu();      // r27d: 草叶曲线物理表
     releaseSolver();        // r29c: 树弹簧积分器
     SAFE_RELEASE(s_lineSRV);
