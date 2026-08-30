@@ -2815,9 +2815,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #R9n58: 锦鲤(fsv1)胸鳍/腹鳍白底红晕 — 渲染图实锤旧暗红棍(鳍压暗0.65×红基色),
     // 真Kohaku鳍=白底+沿弦向鳍尖红晕渐变
     if(utag>0.5&&utag<3.5&&fsv==1){
-     // #R9n58b: 淡粉白底(0.72白混合后融入白腹不可见) → 淡粉基调+红缘0.38→0.55
-     body = mix(body, vec3(0.93,0.87,0.85), 0.60);
-     body = mix(body, vec3(0.86,0.16,0.11), smoothstep(0.35,0.92,vUV.y)*0.55);
+     // #R9n58c: 红缘0.55→0.35+白底0.60→0.72(俯视渲染实锤整条鳍粉红棍, 真锦鲤
+     // 胸鳍白色为主仅鳍尖淡红晕)
+     body = mix(body, vec3(0.94,0.92,0.90), 0.72);
+     body = mix(body, vec3(0.86,0.18,0.12), smoothstep(0.45,0.95,vUV.y)*0.35);
     }
     // #R9n46: 鲸(fsv6)鳍区提亮 — 共享深背色化在鲸=黑帆背鳍(渲染图实锤左上黑三角), 蓝鲸鳍=体侧同灰蓝
     if(utag>0.5&&utag<3.5&&fsv==6) body=mix(body, body*vec3(1.6,1.7,1.8), 0.5);
@@ -2940,7 +2941,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         float uW2 = 0.040*sin(ufrac*17.0+4.3) + 0.025*sin(ufrac*41.0+1.2);
         float uW3 = 0.038*sin(ufrac*19.0+0.7) + 0.024*sin(ufrac*47.0+3.4);
         float headP = smoothstep(0.31+uW1, 0.26+uW1, ufrac);
-        float midP  = smoothstep(0.39+uW2, 0.42+uW2, ufrac)*(1.0-smoothstep(0.58+uW2, 0.63+uW2, ufrac));
+        // #R9n58c: 中块右缘0.58-0.63→0.54-0.59 — 俯视渲染实锤头红与中红间距太窄
+        // (中段白带仅窄缝), 真Kohaku红白面积约各半
+        float midP  = smoothstep(0.38+uW2, 0.41+uW2, ufrac)*(1.0-smoothstep(0.54+uW2, 0.59+uW2, ufrac));
         float tailP = smoothstep(0.71+uW3, 0.75+uW3, ufrac)*(1.0-smoothstep(0.81+uW3, 0.86+uW3, ufrac));
         // v方向: 红斑下延到侧腹(白只留腹带), 下缘随u波动=斑块沿体侧圆润轮廓
         float vEdge = 0.60 + 0.10*sin(ufrac*13.0+1.7) + 0.05*sin(ufrac*31.0);
