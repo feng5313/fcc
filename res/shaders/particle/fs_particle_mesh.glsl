@@ -2723,6 +2723,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(!isBodyU) bellyF = 0.0;
     // #R9n46d: 蓝鲸腹白提亮压制 — bellyF 1.42×在三段色白区形成发光带(渲染图实锤)
     if(fsv==6) bellyF *= 0.35;
+    // #R9n50: 大白鲨腹白压制0.6 — 腹部大片亮白发光(渲染图实锤)
+    if(fsv==3) bellyF *= 0.6;
     vec3 body=tc.rgb;
     // #1699R9e(#8170风主): 自定义颜色模式(vAtlasColor==0) — vColor.rgb为基底色,
     // 复用昆虫pixel shader语义(自定义色走同一PBR管线, 贴图皮肤只保留默认模式)
@@ -2787,13 +2789,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      float rroot = 1.0-smoothstep(0.0,0.28,vUV.y);
      body = mix(body, vec3(0.78,0.10,0.08), rroot*0.55);
     }
-    // #R9n45: 鞭尾配色 — 褐底(FishBase尾同盘色)+2条电蓝侧纵纹(前段, 蓝斑延伸)
+    // #R9n50: 鞭尾深褐(标准图实锤: 尾与盘同色纯深褐, 无蓝纹)
     if(utag<0.5 && fsv==4){
-     body = mix(body, vec3(0.40,0.34,0.23), 0.8);
-     float bandM = (1.0-smoothstep(0.010,0.030,abs(vUV.x-0.35)))
-                 + (1.0-smoothstep(0.010,0.030,abs(vUV.x-0.65)));
-     float lenM = 1.0-smoothstep(0.20,0.55,vUV.y);
-     body = mix(body, vec3(0.16,0.47,0.92), clamp(bandM,0.0,1.0)*lenM*0.75);
+     body = mix(body, vec3(0.15,0.11,0.08), 0.85);
     }
     // 胸鳍/腹鳍提亮 (utag2/3贴图过暗→俯视黑刺观感)
     // #1699R9n35: 鲨(fsv3)胸鳍反而深色化 — 真大白鲨胸鳍背面深灰(白纸片感根治)
@@ -2830,8 +2828,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 光照淹没=背亮腹暗反生理)。强混0.78保留光照细节
     if(fsv==3 && isBodyU){
         // #R9n49: 中性灰蓝褐(旧偏鲜蓝, 真大白鲨背=灰褐蓝中性)
-        vec3 cBack  = vec3(0.075,0.095,0.120);
-        vec3 cSide  = vec3(0.32,0.38,0.44);
+        // #R9n50: 背再暗一档(真大白鲨背深灰近黑, 渲染图实锤背区偏亮银)
+        vec3 cBack  = vec3(0.055,0.068,0.082);
+        // #R9n50: side加深(侧视体侧=vvB0.5=cSide浅银灰, 真大白鲨体侧中深灰)
+        vec3 cSide  = vec3(0.22,0.27,0.32);
         vec3 cBelly = vec3(0.88,0.91,0.94);
         vec3 tri = (vvB < 0.45f) ? mix(cBack, cSide, smoothstep(0.05,0.45,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.45,0.88,vvB));
@@ -2839,10 +2839,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     }
     // #1699R9n41: 海豚(fsv5/9)三段色 — 真宽吻海豚: 背深灰蓝/侧浅灰/腹白灰
     // (瓶鼻海豚 体色分界柔和但清晰)
+    // #R9n50: 宽吻海豚体色去蓝调 — 真宽吻海豚背=灰褐(非蓝灰), 旧偏蓝
     if((fsv==5||fsv==9) && isBodyU){
-        vec3 cBack  = vec3(0.13,0.17,0.22);
-        vec3 cSide  = vec3(0.42,0.48,0.54);
-        vec3 cBelly = vec3(0.80,0.84,0.88);
+        vec3 cBack  = vec3(0.16,0.17,0.17);
+        vec3 cSide  = vec3(0.44,0.46,0.47);
+        vec3 cBelly = vec3(0.82,0.84,0.86);
         vec3 tri = (vvB < 0.42f) ? mix(cBack, cSide, smoothstep(0.05,0.42,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.42,0.85,vvB));
         body = mix(body, tri, 0.78);
@@ -2901,31 +2902,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // 覆盖背面+belly提亮洗色=白色胶囊(DEBUG实锤); 盘体最终强制深蓝紫,
     // 明斑按体长/截面角分布(真蓝斑鳐珠光背纹), 视角无关
     if(fsv==4 && isBodyU){
-     // #R9n45: 真蓝斑魟(Taeniura lymma)配色革命 — 旧蓝紫底(0.24,0.22,0.46)+渐变斑=
-     // 塑料玩具感(渲染图实锤); FishBase权威: 灰褐-黄-橄榄绿背面+腹白+亮蓝大圆斑
-     // #R9n45c: 斑改vLocalPos视图空间真圆 — vUV环向参数化弧长不均(透镜截面),
-     // 圆斑被拉成竖条(渲染图实锤); vLocalPos.xy两轴天然等比px坐标
-     // (已知局限: 鱼yaw旋转时斑相对盘缓移, 特写评审/慢游无感)
-     vec3 rayBase = vec3(0.40,0.35,0.24)*(0.88+0.35*(1.0-vvB));  // 橄榄褐底(#R9n45d绿分量下调), 背深缘浅
-     body = mix(body, rayBase, 0.92);  // #R9n45d: 0.88→0.92强锁色压中央光照亮雾(真魟盘面色调均匀)
-     vec2 spP = vLocalPos.xy * 0.030;                 // #R9n45e: 0.040→0.030=33px格斑再加大(FishBase"large"斑径达盘宽8-12%)
-     vec2 gA = spP + vec2(0.37*floor(vSeed*7.0), 0.0); // seed偏移防全群同斑
-     vec2 idA = floor(gA); vec2 fqA = fract(gA)-0.5;
-     float hA = fract(sin(dot(idA, vec2(127.1,311.7)))*43758.5453);
-     float dA = length(fqA-(vec2(fract(hA*7.31), fract(hA*13.77))-0.5)*0.55);
-     float spotA = smoothstep(0.42,0.16,dA)*step(0.34,hA);
-     vec2 gB = spP * 1.9 + 11.7;
-     vec2 idB = floor(gB); vec2 fqB = fract(gB)-0.5;
-     float hB = fract(sin(dot(idB, vec2(269.5,183.3)))*43758.5453);
-     float dB = length(fqB-(vec2(fract(hB*5.13), fract(hB*11.97))-0.5)*0.55);
-     float spotB = smoothstep(0.30,0.12,dB)*step(0.58,hB);
-     float spot = clamp(spotA+spotB*0.85, 0.0, 1.0);
-     spot *= 1.0 - smoothstep(0.42,0.58,vUV.y);   // 斑只在背面(腹面纯白)
-     // #R9n45d: 盘缘留白只收大斑(小斑层全盘散布=真魟斑含中央头胸区)
-     float spotA2 = spotA * (1.0 - smoothstep(0.14,0.24,abs(vUV.y-0.25))) * smoothstep(0.015,0.05,ufrac);
-     spot = clamp(spotA2 + spotB*0.85, 0.0, 1.0);
-     body = mix(body, vec3(0.16,0.47,0.92), spot*0.92);
-     // 腹面纯白(真蓝斑魟腹面乳白) — 软件剔除后仰视/斜仰视可见
+     // #R9n50: 风主标准图(ray.jpg)配色 — 纯深褐(标准图实锤: 深褐黑无斑无橄榄无蓝斑);
+     // 旧蓝斑魟配色(橄榄褐+电蓝斑)被标准图推翻
+     vec3 rayBase = vec3(0.16,0.12,0.09)*(0.85+0.45*(1.0-vvB));  // 深褐底, 背深缘浅
+     body = mix(body, rayBase, 0.92);
+     // 腹面纯白(俯仰切换可见)
      body = mix(body, vec3(0.86,0.87,0.86), smoothstep(0.60,0.80,vUV.y)*0.9);
     }
     // #1699R9l(风主怒斥评分虚高后诚实对标): 真实感三件套 —
