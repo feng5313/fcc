@@ -3168,17 +3168,16 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
        // 渲染图实锤5道竖线太靠头端)
        float gu = 0.175 + 0.014*float(gk);
        float gd = abs(ufrac-gu)/(0.0055+0.0006*float(gk));       // 后道略宽
-       float arcV = smoothstep(0.20,0.32,vUV.y)*(1.0-smoothstep(0.66,0.80,vUV.y));
+       float arcV = smoothstep(0.25,0.38,vUV.y)*(1.0-smoothstep(0.58,0.70,vUV.y)); // #R9n68: v0.20-0.80→0.25-0.70 收短鳃裂纵长(渲染实锤斜纹延伸到体中, 真鲨鳃裂紧凑头部)
        gillM = max(gillM, (1.0-smoothstep(0.0,1.0,gd))*arcV);
       }
       // #R9n57: 鳃裂白色化 — 标准图shark2.jpg实锤大白鲨鳃裂=浅白色弧线(非黑色
       // 压暗), 体色暗化后黑色鳃裂不可见, 白弧在深灰体上清晰
-      body=mix(body, vec3(0.72,0.76,0.80), gillM*0.75);
-     } else {
-       float gArc=abs(ufrac-0.132-0.012*(vUV.y-0.5));
-       float gillM=(1.0-smoothstep(0.005,0.014,gArc))
-                  *smoothstep(0.22,0.34,vUV.y)*smoothstep(0.80,0.66,vUV.y);
-       // #R9n58: 锦鲤(fsv1)鳃盖线弱化0.55→0.18 — 渲染图俯视实锤头后横贯黑线
+      body=mix(body, vec3(0.72,0.76,0.80), gillM*0.45); // #R9n67: 0.75→0.45 收敛鳃裂白度(渲染实锤白条过亮过宽, 真鲨鳃裂=细缝浅白)
+      } else {
+        float gArc=abs(ufrac-0.132-0.012*(vUV.y-0.5));
+        float gillM=(1.0-smoothstep(0.005,0.014,gArc))
+                   *smoothstep(0.22,0.34,vUV.y)*smoothstep(0.80,0.66,vUV.y);
        // (白底上暗线对比过强, 真锦鲤俯视鳃盖轮廓不显黑)
        float gillK=(fsv==1)?0.18:0.55;
         body=mix(body, body*0.55, gillM*gillK);
