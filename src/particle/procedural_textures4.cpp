@@ -1562,10 +1562,10 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     Bv = lerp(Bv, 0.60f, blob * sk.patch);
                 }
             }
-            // 鲸/海豚腹侧喉褶纹 (ventral pleats: 座头鲸/长须鲸腹部纵沟) #1699R5
-            // #1699R9f: 门控w>0.62→0.52+强度0.16→0.26 — 旧门控过高侧视不可见
-            // (真布鲸喉腹褶从下颌延伸到胸鳍后方, 侧视下腹清晰可见)
-            if ((variant == 6 || variant == 5) && w > 0.52f) {
+            // 鲸腹侧喉褶纹 (ventral pleats: 须鲸腹部纵沟) #1699R5
+            // #R9n66: 删除海豚(fsv5) — 真宽吻海豚无喉腹褶(dolphin.jpg实锤光洁喉部);
+            // 且sin(u×46)在128px贴图每周期2.8px=采样混叠成斜黑纹(dbg31头部黑斜纹实锤)
+            if (variant == 6 && w > 0.52f) {
                 float pleat = 0.5f + 0.5f * sinf(u * 46.0f + n1 * 2.0f);
                 float pleatW = clamp01((w - 0.52f) / 0.25f) * clamp01((0.96f - grad) * 1.4f);
                 float dk = pleat * pleatW * 0.26f;
@@ -1628,7 +1628,7 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
             // 背面眼(v≈0.05俯视可见, ray.jpg)。眼深灰近黑+暗环, 哑光无高光
             {
                 static const float kEyeU[10] = {0.105f,0.150f,0.075f,0.085f,0.10f,0.180f,0.13f,0.105f,0.105f,0.115f};
-                static const float kEyeR[10] = {0.030f,0.028f,0.026f,0.020f,0.018f,0.024f,0.012f,0.026f,0.026f,0.024f};
+                static const float kEyeR[10] = {0.030f,0.028f,0.026f,0.020f,0.018f,0.024f,0.020f,0.026f,0.026f,0.024f}; // #R9n66: 鲸0.012→0.020(128px贴图1.5px半径=3px直径不可见根因; 0.020=2.6px半径渲染放大后可见)
                 float eu  = kEyeU[variant];
                 float ev  = (variant == 4) ? 0.055f : 0.50f;   // #R9n65c: 0.40→0.50正侧腹((1-c)/2映射: v0.40=φ78°近背脊不可见, 渲染实锤海豚无眼/锦鲤背脊疤痕)
                 float dpx = (u - eu) * (float)sz;

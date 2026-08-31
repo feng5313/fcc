@@ -574,15 +574,19 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
             // --- 尾鳍整体摆动: 鱼类绕Y轴左右摆 / 鲸豚绕X轴上下拍 (尾根z≈+0.03) ---
             if(muv.x < 1.0){
                 float gain = muv.y;
+                // #R9n66h(#8234动画脱节根治): 尾鳍摆动与身体行波三重同步 —
+                // ①tailShift相位-4.4是旧空间频率行波时代残留, 身体已改驻波(-1.2)
+                // →相位差3.2rad≈183°=摆动时尾鳍与尾柄反相甩开(风主实锤"动画摆动
+                // 和身体完全脱节毫无关联")
+                // ②幅度(0.16sway+0.015)→(0.075sway+0.008)严格=身体tAlong=1端点
+                // ③补俯视衰减pitchDamp(身体有mix(1,0.25)尾鳍没有=俯视脱节)
+                float pitchDamp = mix(1.0, 0.25, clamp(sin(camPitchAng), 0.0, 1.0));
                 float angT = wag * 0.55 * sway * mix(0.35, 1.0, muv.y)
-                           * ((fsv>=7)?1.25:1.0);          // 群鱼摆幅略大更灵动
+                           * ((fsv>=7)?1.25:1.0) * pitchDamp;   // 群鱼摆幅略大更灵动
                 float rootZ = 0.03;
                 float dz = mpos.z - rootZ;
-                // #1699R6: 尾鳍整体跟随尾柄行波 — 旧版尾鳍旋转中心固定而尾柄
-                // 随身体行波横移(tAlong=1处amp=0.16sway+0.015), 摆尾相位下尾根
-                // 与尾柄脱开(vision: 锦鲤尾鳍悬空断缝根因)。
                 // 位移公式与下方身体行波 tAlong=1 端点严格一致 → 摆动全程无缝
-                float tailShift = sin(uTime * wFreq + phaseF - 4.4) * (0.16 * sway + 0.015);
+                float tailShift = sin(uTime * wFreq + phaseF - 1.2) * (0.075 * sway + 0.008) * pitchDamp;
                 if(cetF){
                     // 鲸豚: 尾鳍俯仰 (绕X轴, 水平尾鳍上下拍水)
                     float cy2 = cos(angT), sy2 = sin(angT);
@@ -618,7 +622,7 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
                 // 41环等距明暗竖条纹(sw ay0对照实锤), 着色掩盖(ridgeD)治标不治本。
                 // 驻波摆动: 移除空间频率项, 全后段同相位+纯包络渐增 → 环间零位移差
                 // =条纹根治; 保留1.2rad轻相位维持游动波动感(旧4.4的1/3.7)
-                float swayEnv = pow(tAlong, 1.5) * 0.075 * sway + 0.008;
+                float swayEnv = pow(tAlong, 1.5) * 0.075 * sway; // #R9n66s: 删+0.008底值 — sway=0静帧仍有底值位移+波相位=体表竖条纹(俯视实锤)
                 swayEnv *= mix(1.0, 0.25, clamp(sin(camPitchAng), 0.0, 1.0));
                 float wavePhase = uTime * wFreq + phaseF - tAlong * 1.2;
                 if(cetF) mpos.y += sin(wavePhase) * swayEnv;

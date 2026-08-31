@@ -1151,7 +1151,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 37; // v37: #R9n65 程序化贴图眼(#8233: mesh眼球quad删除, 眼画进贴图u=eyeT/v=截面角, 鳐背面眼) — ⚠️纪律: 贴图配色/图案/槽位布局改动必须递增(否则加载旧atlas cache改动全部无效)
+static const uint32_t CACHE_VERSION = 38; // v38: #R9n66 海豚pleats删除(宽吻海豚无喉褶+128px混叠黑斜纹) + 鲸眼kEyeR0.012→0.020
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();
