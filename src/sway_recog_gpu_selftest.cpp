@@ -172,25 +172,25 @@ int swayRecogGpuSelftestMain(const std::string &) {
     check(nTuftArc == 1, "tuft-arc ent x1");
     check(nBlade == 1, "blade ent x1");
 
-    // 每凸起 1 条完整叶形封闭曲线 (尖部弧线+沿中轴延伸叶身 #8238)
-    int nGrassLeaf = 0, nBladeLeaf = 0;
+    // 每条草线框 = 1 条纯绿封闭贝塞尔轮廓曲线 (=线框本身 #8238)
+    int nGrassOutline = 0, nBladeLeaf = 0;
     for (const auto& C : res.curves) {
         if (C.isForest) continue;
         if (C.kind != swayrecog::CK_Tuft && C.kind != swayrecog::CK_Blade)
             continue;
-        check(C.closed && !C.bez.empty(), "grass leaf closed bez (#8238)");
+        check(C.closed && !C.bez.empty(), "grass outline closed bez (#8238)");
         float vMin = 1e9f, vMax = -1e9f;
         for (float v : C.v) {
             vMin = (std::min)(vMin, v);
             vMax = (std::max)(vMax, v);
         }
-        check(fabsf(vMax - 0.80f) < 0.005f, "leaf bottom = frame bottom");
-        check(vMin < 0.70f, "leaf tip follows peak");   // 弧丛峰0.64
-        if (C.kind == swayrecog::CK_Tuft) nGrassLeaf++;
+        check(fabsf(vMax - 0.80f) < 0.005f, "outline bottom = frame bottom");
+        check(vMin < 0.70f, "outline tips follow peaks");  // 弧丛峰0.64
+        if (C.kind == swayrecog::CK_Tuft) nGrassOutline++;
         else nBladeLeaf++;
     }
-    check(nGrassLeaf == 3, "grass tuft leaf x3");
-    check(nBladeLeaf == 1, "grass blade leaf x1");
+    check(nGrassOutline == 1, "grass outline x1 (per wireframe)");
+    check(nBladeLeaf == 0, "no per-blade curves (outline only)");
 
     for (const auto& E : res.entities) {
         if (E.isForest) continue;
