@@ -2960,7 +2960,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // ③斑点覆盖区扩到侧线上方(0.25-0.55→0.30-0.68)
         vec3 dblue = vec3(0.30,0.36,0.42);
         vec3 silver = vec3(0.82,0.85,0.86);
-        vec3 base = mix(dblue, silver, smoothstep(0.20,0.70,vvB));
+        // #R9n59d: 背深区扩大0.20-0.70→0.30-0.75(平视帧实锤银白区过大, 真大西
+        // 洋鲑背部深青灰占背侧1/3)
+        vec3 base = mix(dblue, silver, smoothstep(0.30,0.75,vvB));
         vec2 spS = vLocalPos.xy*0.17 + vec2(0.0, 0.5*sin(ufrac*40.0));
         vec2 idS = floor(spS); vec2 fqS = fract(spS)-0.5;
         float hS = fract(sin(dot(idS, vec2(41.3,89.7)))*43758.5453);
