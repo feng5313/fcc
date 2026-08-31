@@ -2920,6 +2920,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         base = mix(base, vec3(0.93,0.96,0.98), ll*0.7);
         body = mix(body, base, 0.85);
     }
+    // #R9n50: 宽吻海豚体色 — #8217架构回归: 三段色由预生成皮肤贴图承载
+    // (generateFishSkinVariant kSkin[5]), FS实时噪声分支全部删除
     // #R9n50: 宽吻海豚体色去蓝调 — 真宽吻海豚背=深灰(非蓝灰), 旧偏蓝
     // #R9n51: 背/side再深(渲染图实锤0.16被pbr光照提亮成银蓝, 真宽吻海豚背深灰)
     if((fsv==5||fsv==9) && isBodyU){
@@ -2972,44 +2974,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     }
     // #R9n58m: 鲑(fsv2)鳍深色化 — 标准图实锤所有鳍深黑灰(渲染图青绿淡色)
     if(utag>0.5&&utag<3.5&&fsv==2) body=mix(body, body*vec3(0.42,0.47,0.52), 0.65);
-    // #R9n58: 锦鲤(fsv1)红白Kohaku重构 — 真Kohaku: 2-4个大有机红斑(圆润曲折边界,
-    // 红白面积近似均分, 红斑从背延伸到侧腹), 旧headP+midP矩形平滑块=规则条带观感
-    // (渲染图实锤: 红斑只贴背脊=上红下白横条带+斑块边界笔直)
-    if(fsv==1 && isBodyU){
-        // #R9n58b: 红白边界收紧(渲染图实锤宽渐变带=红白晕染脏, 真Kohaku"肌地"红白分明)
-        // +斑块缩窄(红色覆盖率70%+过高, 真Kohaku红白面积约各半)
-        vec3 white = vec3(0.96,0.95,0.92);
-        vec3 red   = vec3(0.86,0.14,0.10);
-        // 3块布局: 头块(u<0.28)+中块(0.40-0.60)+尾前块(0.72-0.86) — 双频正弦波动边界
-        // =有机圆润轮廓(真Kohaku斑缘必不规则)
-        // #R9n58d: 波动幅度×3(0.012→0.035级) — 渲染图实锤波动0.012肉眼不可见=斑缘竖直
-        // #R9n59: 边界2D化 — 旧uW只依赖ufrac=边界竖直线左右摆(侧视实锤斑缘仍直),
-        // 加vUV.y依赖项=边界线上下不同步(真斑缘二维扭曲)
-        float uW1 = 0.035*sin(ufrac*22.0+vSeed) + 0.022*sin(ufrac*53.0+2.1) + 0.030*sin(vUV.y*11.0+ufrac*7.0);
-        float uW2 = 0.040*sin(ufrac*17.0+4.3) + 0.025*sin(ufrac*41.0+1.2) + 0.034*sin(vUV.y*9.0+ufrac*11.0+1.0);
-        float uW3 = 0.038*sin(ufrac*19.0+0.7) + 0.024*sin(ufrac*47.0+3.4) + 0.032*sin(vUV.y*13.0+ufrac*5.0+2.0);
-        // #R9n59: 头斑缩窄0.31→0.24 — 特写实锤头红斑覆盖全头到鳃后(真Kohaku头斑
-        // 独立圆斑止于眼后), 白颈环(头斑与体斑间白带)出现
-        float headP = smoothstep(0.24+uW1, 0.20+uW1, ufrac);
-        // #R9n58c: 中块右缘0.58-0.63→0.54-0.59 — 俯视渲染实锤头红与中红间距太窄
-        // (中段白带仅窄缝), 真Kohaku红白面积约各半
-        float midP  = smoothstep(0.38+uW2, 0.41+uW2, ufrac)*(1.0-smoothstep(0.54+uW2, 0.59+uW2, ufrac));
-        float tailP = smoothstep(0.71+uW3, 0.75+uW3, ufrac)*(1.0-smoothstep(0.81+uW3, 0.86+uW3, ufrac));
-        // v方向: 红斑下延到侧腹(白只留腹带), 下缘随u波动=斑块沿体侧圆润轮廓
-        // #R9n58h: 波动幅度0.10/0.05→0.22/0.12 — 侧视渲染实锤红斑呈竖直矩形条带
-        // (平缓波浪=竖直边界), 大幅波动=有机圆润斑块轮廓
-        // #R9n58i: 频率13→20(渲染图实锤低频大V凹口=齿轮感, 圆润斑缘需每斑2周期)
-        // #R9n58n: 严格评测81% — 基准0.58→0.64+幅度0.16/0.09→0.13/0.07
-        // (渲染实锤斑内M形白窗=波谷全穿透红斑, 下限0.44保持红斑覆盖背半区)
-        float vEdge = 0.64 + 0.13*sin(ufrac*20.0+1.7) + 0.07*sin(ufrac*37.0);
-        float redV  = 1.0 - smoothstep(vEdge-0.05, vEdge+0.04, vUV.y);
-        float redM  = clamp(max(max(headP, midP*0.95), tailP*0.80)*redV, 0.0, 1.0);
-        // 斑块内部浓度晕染(真红斑深浅不均, 破除平涂塑料感)
-        float mott = 0.85 + 0.15*sin(ufrac*35.0+vUV.y*21.0+vSeed*7.0);
-        body = mix(body, red*mott, redM*0.94);
-        body = mix(body, white, (1.0-redM)*0.85);
-    }
-    else if(utag>0.5&&utag<3.5) body *= mix(0.65, 1.0, smoothstep(0.0, 0.6, clamp(vUV.y,0.0,1.0)));
+    // #R9n60w #8217: 锦鲤红斑FS实时波动整块删除 — 红白图案由预生成皮肤贴图
+    // 承载(generateFishSkinVariant kSkin[1] patch0.9红斑已烘焙, 随机斑块分布
+    // =真Kohaku有机观感); #8217: 所有实时斑纹禁止, 纹理必须预生成合并atlas
+    if(utag>0.5&&utag<3.5) body *= mix(0.65, 1.0, smoothstep(0.0, 0.6, clamp(vUV.y,0.0,1.0)));
     // #1699R9k6: 鳐(fsv4)盘体强制蓝紫+珠光斑 — 薄盘俯视腹面片(indices后画)
     // 覆盖背面+belly提亮洗色=白色胶囊(DEBUG实锤); 盘体最终强制深蓝紫,
     // 明斑按体长/截面角分布(真蓝斑鳐珠光背纹), 视角无关
