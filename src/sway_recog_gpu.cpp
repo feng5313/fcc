@@ -271,6 +271,21 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
     }
 
     // ── 峰候选: 局部极小 + 平台中心化 (光滑贝塞尔输入, 无噪声) ──
+    {
+        int nInf = 0;
+        for (int x = env.lo; x <= env.hi; x++)
+            if (top[x] > 1e8f) nInf++;
+        printf("[SEGIN] %s n=%zu x[%.3f,%.3f] y[%.3f,%.3f] cols[%d,%d] inf=%d "
+               "top[lo]=%.3f top[hi]=%.3f\n",
+               isForest ? "F" : "G", poly.size(),
+               poly.empty() ? 0.f : poly.front().x,
+               poly.empty() ? 0.f : poly.front().x,
+               poly.empty() ? 0.f : poly.front().y,
+               poly.empty() ? 0.f : poly.back().y, env.lo, env.hi, nInf,
+               top[env.lo] < 1e8f ? top[env.lo] : -1.f,
+               top[env.hi] < 1e8f ? top[env.hi] : -1.f);
+        fflush(stdout);
+    }
     std::vector<int> peaks;
     for (int x = env.lo + 1; x <= env.hi - 1; x++) {
         if (top[x] < top[x - 1] && top[x] <= top[x + 1]) {
@@ -773,7 +788,9 @@ static std::vector<Vec2> clipPolyRect(const std::vector<Vec2>& poly) {
         auto hit = [&](const Vec2& a, const Vec2& b) {
             float va = xAxis ? a.x : a.y;
             float vb = xAxis ? b.x : b.y;
-            float t = (lo - va) / (vb - va);
+            float bd = keepGe ? lo : hi;    // 交点在正确边界上 (#8238 修复:
+            float t = (bd - va) / (vb - va); //  上界误用 lo 致多边形塌缩)
+            if (vb - va == 0.0f) return a;   // 平行防御
             return Vec2{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
         };
         size_t n = in.size();
@@ -907,13 +924,20 @@ bool exportJson(const Result& r, const char* imagePath, const char* outPath) {
     for (size_t i = 0; i < r.curves.size(); i++) {
         const Curve& C = r.curves[i];
         fprintf(fp, "%s    {\"i\":%zu,\"kind\":\"%s\",\"species\":\"%s\","
-                    "\"slot\":\"%s\",\"closed\":%s,\"bez\":%zu}%s",
+                    "\"slot\":\"%s\",\"closed\":%s,\"bez\":[",
                 i ? ",\n" : "", i, curveKindName(C.kind),
                 plantTypeName(C.species),
-                C.isForest ? "forest" : "grass", C.closed ? "true" : "false",
-                C.bez.size(), (i + 1 < r.curves.size()) ? "" : "\n");
+                C.isForest ? "forest" : "grass", C.closed ? "true" : "false");
+        // bez 控制点全量导出 (草丛物理数据 log 数值分析 #8238)
+        for (size_t j = 0; j < C.bez.size(); j++) {
+            const BezSeg& B = C.bez[j];
+            fprintf(fp, "%s[%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f]",
+                    j ? "," : "", B.x0, B.y0, B.cx1, B.cy1, B.cx2, B.cy2,
+                    B.x1, B.y1);
+        }
+        fprintf(fp, "]}");
     }
-    fprintf(fp, "  ]\n}\n");
+    fprintf(fp, "\n  ]\n}\n");
     fclose(fp);
     return true;
 }
