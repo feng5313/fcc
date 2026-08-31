@@ -123,16 +123,14 @@ int swayRecogGpuSelftestMain(const std::string &) {
     check(nPine == 3, "tree pine-tri x3");
     check(nBroad == 1, "tree broadleaf-ell x1");
 
+    // 树干显示曲线已删 (风主 #1694: 树干数据没用就别画 — 摆动支点由
+    //    Entity.trunkX=树冠中心承担); 仅断言无 CK_Trunk 曲线输出
+    nTrunk = 0;
     for (const auto& C : res.curves) {
         if (C.kind != swayrecog::CK_Trunk) continue;
         nTrunk++;
-        check(C.isForest && !C.closed && C.bez.size() >= 1, "trunk bez open");
-        if (C.u.size() >= 2)
-            check(fabsf(C.u[0] - C.u[1]) < 1e-4f, "trunk vertical");
-        if (!C.v.empty())
-            check(fabsf(C.v.back() - 0.80f) < 0.005f, "trunk bottom = frame bottom");
     }
-    check(nTrunk == 4, "trunk curves x4");
+    check(nTrunk == 0, "trunk display curve removed (#1694)");
 
     for (const auto& C : res.curves) {
         if (C.kind != swayrecog::CK_Crown) continue;
@@ -140,13 +138,48 @@ int swayRecogGpuSelftestMain(const std::string &) {
         if (C.species == swayrecog::PT_Pine) {
             nCrownPine++;
             check(C.u.size() == 3, "tri crown 3 pts");
+            // 风主 #1694: 树冠延伸到线框底部 (三角底边 v == 线框底 0.80)
+            if (C.v.size() >= 3) {
+                check(fabsf(C.v[0] - 0.80f) < 0.005f,
+                      "tri crown bottom = frame bottom");
+                check(fabsf(C.v[2] - 0.80f) < 0.005f,
+                      "tri crown bottom2 = frame bottom");
+            }
         } else {
             nCrownEll++;
             check(C.u.size() >= 12, "ell crown closed pts");
+            // 椭圆冠底同样到线框底
+            float vMax = -1e9f;
+            for (float v : C.v) vMax = (std::max)(vMax, v);
+            check(fabsf(vMax - 0.80f) < 0.005f,
+                  "ell crown bottom = frame bottom");
         }
     }
     check(nCrownPine == 3, "tri crowns x3");
     check(nCrownEll == 1, "ell crown x1");
+
+    // 树干轴对齐树冠中心 (风主 #1694: 峰点x在斜凸起时歪, 轴=冠中心)
+    for (const auto& E : res.entities) {
+        if (!E.isForest) continue;
+        bool aligned = false;
+        for (const auto& C : res.curves) {
+            if (C.kind != swayrecog::CK_Crown || !C.isForest) continue;
+            if (C.species != E.type || C.u.empty()) continue;
+            float a = 1e9f, b = -1e9f;
+            for (float u : C.u) {
+                a = (std::min)(a, u);
+                b = (std::max)(b, u);
+            }
+            if (E.trunkX < a - 1e-4f || E.trunkX > b + 1e-4f)
+                continue; // 不是这棵树的冠
+            if (C.species == swayrecog::PT_Pine && C.u.size() == 3)
+                aligned = fabsf(E.trunkX - 0.5f * (C.u[0] + C.u[2])) < 1e-4f;
+            else
+                aligned = true; // 椭圆: 中心即轴
+            break;
+        }
+        check(aligned, "trunk axis at crown center (#1694)");
+    }
 
     // 峰 x = 树干中线 (3 尖峰: 0.15/0.35/0.55)
     std::vector<float> expectX = {0.15f, 0.35f, 0.55f, 0.80f};

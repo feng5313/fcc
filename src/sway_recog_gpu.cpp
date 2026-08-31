@@ -570,18 +570,18 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
     E.trunkX = peakU;
 
     if (isForest) {
-        // ── 树: 冠 + 干 ──
+        // ── 树: 冠 + 干轴 (风主 #1694: 树冠必须延伸到线框底部 — 很多只有
+        //    顶部一小段; 树干轴必须对齐树冠中心 — 峰点x在斜凸起时全歪) ──
         Curve crown;
         crown.kind = CK_Crown;
         crown.isForest = true;
         crown.closed = true;
         float crownV, radius;
         if (s.tri) {
-            // 三角形树冠: 顶点=亚箱峰点 (精确匹配 #8232), 斜边沿峰侧包络
-            // 拟合斜率 (贴合实际凸起边缘) 向下延伸到冠底; 水平 clamp 领地
-            // (禁重叠 #8232)
-            crownV = baseV + rp.triCrownExt * s.depth;
-            crownV = (std::min)(crownV, botV);
+            // 三角形树冠: 顶点=亚箱峰点 (尖部精确匹配 #8232), 斜边沿峰侧
+            // 包络拟合斜率一直延伸到线框底部 botV (风主: 冠到底, 不再
+            // triCrownExt 截短); 水平领地 clamp (禁重叠 #8232)
+            crownV = botV;
             float cotL = (s.slopeL < -1e-4f)
                 ? -s.slopeL / (std::max)(s.depth, 1e-4f)
                 : ((s.xp > s.xL)
@@ -607,13 +607,15 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
             crown.bez.push_back(bezLine(uL, crownV, peakU, peakV));
             crown.bez.push_back(bezLine(peakU, peakV, uR, crownV));
             crown.bez.push_back(bezLine(uR, crownV, uL, crownV));
+            // 树干轴 = 冠中心 (三角=底边中点) — 对齐树冠 (风主: 干轴
+            //   对齐凸出部分/树冠中心, 峰点x在斜凸起时全歪)
+            E.trunkX = 0.5f * (uL + uR);
         } else {
-            // 椭圆树冠: 顶点 = 亚箱峰点 peakV (尖部精确匹配 #8232 — 压缩
-            // 也不低于峰点); 垂直半径 b = min(凸起深, 到线框底距离一半) →
-            // 冠底 crownV=peakV+2b ≤ botV 永不出框; 水平半径收缩到领地内
-            // 峰点两侧 (禁重叠); GPU 归属域 b=(crownV-vTop)/2 同形
-            float b = (std::min)(s.depth,
-                (std::max)((botV - peakV) * 0.5f, 0.002f));
+            // 椭圆树冠: 顶点 = 亚箱峰点 peakV (尖部精确匹配 #8232);
+            // 垂直半径 b = 到线框底距离一半 → 冠底 crownV = botV 恒成立
+            // (风主: 冠延伸到线框底部); 水平半径收缩到领地内峰点两侧
+            // (禁重叠); GPU 归属域 b=(crownV-vTop)/2 同形
+            float b = (std::max)((botV - peakV) * 0.5f, 0.002f);
             crownV = peakV + 2.0f * b;
             crown.species = PT_Broadleaf;
             E.type = PT_Broadleaf;
@@ -630,6 +632,8 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
                 crown.v.push_back(peakV + b + b * sinf(a));
             }
             polylineToBez(crown, true);   // 保形: 无过冲穿插邻冠 #8238
+            // 树干轴 = 椭圆中心 x (=峰点, 椭圆对称天然对齐)
+            E.trunkX = peakU;
         }
         E.cx = midU;
         E.cy = 0.5f * (crownV + botV);
@@ -637,20 +641,8 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
         E.areaF = s.width * (std::max)(s.depth, 0.001f) +
                   s.width * (botV - crownV);
         out.curves.push_back(std::move(crown));
-        // 树干 = 凸起竖直中线 (冠底 → 线框底)
-        Curve trunk;
-        trunk.kind = CK_Trunk;
-        trunk.isForest = true;
-        trunk.species = E.type;
-        trunk.u = {peakU, peakU};
-        trunk.v = {crownV, botV};
-        polylineToBez(trunk);
-        out.curves.push_back(std::move(trunk));
-        SwayLine L;
-        L.x = peakU; L.yRoot = botV; L.yTop = crownV;
-        L.halfW = (std::max)(0.002f, 0.06f * radius);
-        L.isForest = true;
-        out.lines.push_back(L);
+        // 树干显示曲线/树干细条摆动线已删 (风主: 树干数据没用就别画 —
+        //   crownV=botV 后均退化; 摆动支点/归属域由 Entity.trunkX 承担)
     } else {
         // ── 草丛/草叶摆动实体 (终版 #8238): 轮廓曲线由 recognize 按线框
         //    统一输出 (每条草线框 1 条封闭贝塞尔 = 线框轮廓本身 — 上缘

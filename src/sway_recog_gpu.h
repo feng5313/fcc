@@ -47,7 +47,6 @@ struct RecogParams {
     float minDepth = 0.006f;   // 最小凸起深度 (UV, 相对线框高) — 去锚点抖动
     float bladeMaxW = 0.01f;   // 窄条判定: 宽 (UV) ≤ 此值 → 草叶 (风主: 窄条)
     float bladeMinDepth = 0.01f; // 草叶最小凸起深 (UV)
-    float triCrownExt = 0.6f;  // 三角树冠向下延伸量 (×凸起深)
     float ellCrownV = 0.55f;   // 椭圆树冠底 = 中心v + 此值×短半轴 (出界时压到底)
     float rootSkewMax = 1.0f;  // 草根水平偏移上限 (×凸起宽) — 斜丛/叶中轴对齐凸出方向
     float envRes = 2048.0f;    // 上包络分箱分辨率 (2048: 亚箱峰插值误差≤0.5px@5120)
@@ -56,7 +55,8 @@ struct RecogParams {
 /// 植株实体 (兼容 dx11_sway 上传 / ps_sway.hlsl A·B 表语义)
 ///   GPU 编码: A.x=cx, A.y=rootY, A.z=radius, A.w=vTop
 ///             B.x=trunkX, B.y=crownV, B.z=面积, B.w=16*槽位+type
-///   树: cx=凸起FWHM中心, trunkX=峰点x (竖直中线, 摆动支点)
+///   树: cx=凸起FWHM中心, trunkX=树冠中心x (三角=冠底边中点/椭圆=峰点x;
+///       竖直干轴, 摆动支点 — 风主: 干轴对齐树冠中心, 峰点x斜凸起全歪)
 ///   草: cx=底边中点 (弧线跟随轮廓向下补齐矩形底 — 摆动支点/归属根),
 ///       trunkX=顶点 x (=凸起峰点; 横波斜中轴 lerp 目标)
 struct Entity {

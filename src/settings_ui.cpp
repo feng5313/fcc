@@ -731,7 +731,6 @@ static json configToJson() {
   j["sway"]["recog_min_depth"] = g_config.recogMinDepth;
   j["sway"]["recog_blade_max_w"] = g_config.recogBladeMaxW;
   j["sway"]["recog_blade_min_depth"] = g_config.recogBladeMinDepth;
-  j["sway"]["recog_tri_crown_ext"] = g_config.recogTriCrownExt;
   j["sway"]["recog_ell_crown_v"] = g_config.recogEllCrownV;
   j["sway"]["recog_root_skew_max"] = g_config.recogRootSkewMax;
   j["sway"]["fbtest_settle"] = g_config.fbTestSettle;
@@ -1026,7 +1025,6 @@ static void jsonToConfig(const json &j) {
     g_config.recogMinDepth = get("sway", "recog_min_depth", g_config.recogMinDepth);
     g_config.recogBladeMaxW = get("sway", "recog_blade_max_w", g_config.recogBladeMaxW);
     g_config.recogBladeMinDepth = get("sway", "recog_blade_min_depth", g_config.recogBladeMinDepth);
-    g_config.recogTriCrownExt = get("sway", "recog_tri_crown_ext", g_config.recogTriCrownExt);
     g_config.recogEllCrownV = get("sway", "recog_ell_crown_v", g_config.recogEllCrownV);
     g_config.recogRootSkewMax = get("sway", "recog_root_skew_max", g_config.recogRootSkewMax);
     g_config.fbTestSettle = get("sway", "fbtest_settle", g_config.fbTestSettle);

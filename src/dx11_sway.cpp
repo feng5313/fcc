@@ -261,7 +261,6 @@ void runLineDetection() {
     rp.minDepth = g_config.recogMinDepth;
     rp.bladeMaxW = g_config.recogBladeMaxW;
     rp.bladeMinDepth = g_config.recogBladeMinDepth;
-    rp.triCrownExt = g_config.recogTriCrownExt;
     rp.ellCrownV = g_config.recogEllCrownV;
     rp.rootSkewMax = g_config.recogRootSkewMax;
     std::vector<std::vector<swayrecog::Vec2>> fPolys, gPolys;
@@ -868,6 +867,13 @@ int precompileShaders() {
 // ============================================================================
 void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
                               float dispW, float dispH, float rotationDeg) {
+    // 风主 #1694 最新指令: 不画物理数据线了 — 草地区域用户线框+物理曲线
+    //   叠加(轮廓+茎线)重复显示成"3种线"(水面线框/草线框/物理贝塞尔),
+    //   视觉杂乱且误导编辑 — 整体停用: 线框模式下只显示用户线框本身;
+    //   摆动(s_detect)照常计算, 仅不叠加绘制物理曲线。
+    (void)dl; (void)centerX; (void)centerY; (void)dispW; (void)dispH;
+    (void)rotationDeg;
+    return;
     if (!dl || !s_detect.valid || s_detect.curves.empty()) return;
     const float rad = rotationDeg * 3.14159265f / 180.0f;
     const float rc = cosf(rad), rs = sinf(rad);
@@ -912,10 +918,11 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
             col = IM_COL32(255, 255, 0, 235);
         else
             col = IM_COL32(0, 255, 0, 225);
-        // 草轮廓细线 (叶形双边可辨; 树冠/干保持粗线 #8235)
+        // 草叶形加粗 1.35x (盖过 overlay 线框 2.0px, 物理数据清晰可见
+        //   #8238: 线太细=亚像素不可见='没有物理数据')
         float lwC = (!C.isForest && (C.kind == swayrecog::CK_Tuft ||
                                      C.kind == swayrecog::CK_Blade))
-                        ? lw * 0.55f
+                        ? lw * 1.35f
                         : lw;
         dl->AddPolyline(s_pts.data(), (int)s_pts.size(), col,
                         C.closed ? ImDrawFlags_Closed : 0, lwC);
