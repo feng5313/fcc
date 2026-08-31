@@ -155,10 +155,12 @@ void csSwaySolver(uint3 id : SV_DispatchThreadID) {
     float proj = dot(float2(A.x, A.y * 0.65), sw1.xy);
     float env = 0.62 + 0.38 * sin(proj * 6.2831853 / max(sw1.w, 0.02)
                                   - sw2.x * 0.9);
-    // 顺风侧系数 = 风向水平分量 (连续 ∈[-1,1], CPU 已低通旋转平滑) —
-    //   旧式硬 sign(dirX) 在风向过零瞬间驱动力瞬间反号 = 草弹簧猛弹
-    //   = 间歇性抽搐根因 (草轻质高增益最明显; 风主 #1694 抽搐)
-    float side = sw1.x;
+    // 顺风侧驱动强度 = 恒 1 — 弹簧受迫振荡本身即"来回摆"(θ 绕平衡振
+    //   荡), 驱动幅=windAmp 全量 (风主 #1694: 树林看不出摆动根因链:
+    //   sign(dirX) 过零跳=抽搐 → dirX 随机阵向徘徊0=不起摆 → abs 仍被
+    //   垂直向声浪/随机方向压成 ≈0; 恒 1 无跳变无死区, 方向感由 env
+    //   空间波形(proj)承担) (#1694)
+    float side = 1.0f;
     float gGain = isTree ? 1.0 : max(sw2.w, 0.1); // 草驱动增益 (config)
     float F = sw0.y * env * 0.45 * side * (1.0 + 0.3 * sw0.w) * gGain;
     F += sw0.z * 0.30 * env * gGain;
