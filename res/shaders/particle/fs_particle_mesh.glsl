@@ -3089,6 +3089,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      body*=1.0-0.10*rays*(1.0-finG*0.5);
      body*=0.90+0.20*sin(finG*3.14159);             // 弦向明暗(根部沉/中段鼓/尖收)
      body=mix(body, body*vec3(0.88,0.94,1.06), smoothstep(0.55,1.0,finG)*0.38);
+     // #R9n60w: 鳍面亮度地板 — 背光面鳍片渲染过暗(白底黑斑被吞), 环境垫底
+     body += vec3(0.05,0.055,0.06);
     }
     // === 鳃盖弧线/侧线 (仅身体区 utag==4; 鳍区UV复用身体区间, 无此门控会鳍上带纹) ===
     // #1709v27: 贴图眼已删除 — v26 mesh眼球(utag6实体几何)取代之; 双眼并存=
