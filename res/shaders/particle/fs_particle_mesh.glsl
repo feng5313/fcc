@@ -3037,7 +3037,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #1699R9n12: 0.55→0.30 — v80渲染图实锤鲸豚尾柄"白色横杆"=细长管全掠射角
     // fres边缘光过强(整管染白), 身体主面不受影响(法线正对vRim小fres弱)
     // #R9n45d: 鳐盘缘压暗 — 盘大平面边缘全掠射=亮边环(fsv4边缘0.10弱化)
-    body += vec3(0.16,0.20,0.26) * fres * ((fsv==4)?0.10:0.30);
+    // #R9n60f: 鲸豚0.15 — 背脊"fres刀刃高光带"减半(掠射棱线生硬)
+    body += vec3(0.16,0.20,0.26) * fres * ((fsv==4)?0.10:((fsv==5||fsv==6||fsv==9)?0.15:0.30));
     // ②皮肤微纹理(高频噪声调制冷暗斑=皮肤细节, 破除塑料光滑感)
     float micro = fract(sin(dot(floor(vec2(ufrac*160.0, vUV.y*80.0)), vec2(12.9898,78.233)))*43758.5453);
     // #1699R9n11: 鳐盘体micro振幅7%→1.5% — v80渲染图实锤盘面"梳齿竖条纹"=micro的
@@ -3097,7 +3098,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       // #R9n59: 嘴线缩短0.015-0.14→0.015-0.095(特写实锤嘴线长=头长80%, 真宽吻
       // 海豚微笑线仅头长50-60%止于眼位前方) + 弧线端点上弯加强(真"微笑"上翘)
       float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.075,0.095,ufrac));
-      float smArc = 0.70 - 0.13*sin((ufrac-0.02)*21.0);
+      // #R9n60f: 上扬缓化0.13→0.10(微笑线尾端上翘过头的"咧嘴感"收敛)
+      float smArc = 0.70 - 0.10*sin((ufrac-0.02)*21.0);
       // #R9n58g/m: 嘴线逐轮增强(渲染图实锤淡) → 0.16×1.0+线宽宽
       // #R9n60: 线宽收细0.020-0.046→0.016-0.032(高清帧实锤嘴线粗如胶带)
       float smile = smU * (1.0-smoothstep(0.016,0.032,abs(vUV.y-smArc)));
