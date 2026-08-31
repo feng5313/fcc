@@ -2434,131 +2434,40 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     return d2;
   };
 
-  // ---- 3. 容差 flood fill (4邻域, YCbCr多维度量) + 种子自动优选 --------------
-  // 目标mask=线框内的紧致结构(草丛/鱼/鲸), 背景mask(水面/天空)延绵全图。
-  // 候选种子=内切圆心+距离场次极大点(彼此色距>2tol, 最多5个); 每候选独立
-  // flood fill, 以"框外泄漏率"评估 — 泄漏率=框外mask/总mask(背景mask大量
-  // 泄漏到框外)。选泄漏率最低且框内占比≥8%的候选(紧凑目标); 无合格者保持
-  // 圆心种子(零回归兜底)。
+  // ---- 3. 瀹瑰樊 flood fill (4閭诲煙, YCbCr澶氱淮搴﹂噺) -----------------------
   const uint8_t *seedPx = rgba + ((size_t)seedY * W + seedX) * 4;
   float tol = std::max(params.tolerance, 0.0f);
   int tol2 = (int)(tol * tol);
   std::vector<uint8_t> mask((size_t)W * H, 0);
   {
-    auto floodFrom = [&](int sx, int sy, std::vector<uint8_t> &m) {
-      size_t si = (size_t)sy * W + sx;
-      float sY = grayMap[si], sCb = cbMap[si], sCr = crMap[si];
-      float sH = hMap[si], sS = sMap[si], sV = vMap[si];
-      auto cm = [&](int x, int y) {
-        return yccDist2((size_t)y * W + x, sY, sCb, sCr, sH, sS, sV) <=
-               (float)tol2;
-      };
-      std::vector<uint8_t> vis((size_t)W * H, 0);
-      std::vector<std::pair<int, int>> q;
-      q.reserve((size_t)(W * H) / 4 + 16);
-      size_t head = 0;
-      q.push_back({sx, sy});
-      vis[(size_t)sy * W + sx] = 1;
-      while (head < q.size()) {
-        auto [x, y] = q[head++];
-        m[(size_t)y * W + x] = 255;
-        const int nb[4][2] = {{x + 1, y}, {x - 1, y}, {x, y + 1}, {x, y - 1}};
-        for (auto &nn : nb) {
-          int nx = nn[0], ny = nn[1];
-          if (nx < 0 || nx >= W || ny < 0 || ny >= H)
-            continue;
-          if (vis[(size_t)ny * W + nx])
-            continue;
-          if (cm(nx, ny)) {
-            vis[(size_t)ny * W + nx] = 1;
-            q.push_back({nx, ny});
-          }
-        }
-      }
+    size_t si = (size_t)seedY * W + seedX;
+    float sY = grayMap[si], sCb = cbMap[si], sCr = crMap[si];
+    float sH = hMap[si], sS = sMap[si], sV = vMap[si];
+    auto colorMatch = [&](int x, int y) {
+      return yccDist2((size_t)y * W + x, sY, sCb, sCr, sH, sS, sV) <=
+             (float)tol2;
     };
-
-    // 候选生成: 圆心 + 距离场5x5局部极大(彼此色距>2tol, 降序取前5)
-    auto dtransC = chamfer(inside, false);
-    struct Cand {
-      int x, y;
-    };
-    std::vector<Cand> cands;
-    cands.push_back({seedX, seedY});
-    auto rgbDist2 = [&](int x1, int y1, int x2, int y2) {
-      const uint8_t *c1 = rgba + ((size_t)y1 * W + x1) * 4;
-      const uint8_t *c2 = rgba + ((size_t)y2 * W + x2) * 4;
-      float dr = (float)c1[0] - c2[0], dg = (float)c1[1] - c2[1],
-            db = (float)c1[2] - c2[2];
-      return dr * dr + dg * dg + db * db;
-    };
-    float sepD2 = tol * tol; // 候选色距间隔=tol(RGB近不等于色相近, 过大间隔
-                             // 会滤掉"同灰度异色相"的关键候选, 如绿草vs砂底)
-    std::vector<std::pair<float, Cand>> scored;
-    for (int y = 2; y < H - 2; y++)
-      for (int x = 2; x < W - 2; x++) {
-        size_t i = (size_t)y * W + x;
-        if (!inside[i] || dtransC[i] < 3.0f)
+    std::vector<uint8_t> vis((size_t)W * H, 0);
+    std::vector<std::pair<int, int>> queue;
+    queue.reserve((size_t)(W * H) / 4 + 16);
+    size_t head = 0;
+    queue.push_back({seedX, seedY});
+    vis[(size_t)seedY * W + seedX] = 1;
+    while (head < queue.size()) {
+      auto [x, y] = queue[head++];
+      mask[(size_t)y * W + x] = 255;
+      const int nb[4][2] = {{x + 1, y}, {x - 1, y}, {x, y + 1}, {x, y - 1}};
+      for (auto &nn : nb) {
+        int nx = nn[0], ny = nn[1];
+        if (nx < 0 || nx >= W || ny < 0 || ny >= H)
           continue;
-        bool isMax = true;
-        for (int yy = -2; yy <= 2 && isMax; yy++)
-          for (int xx = -2; xx <= 2; xx++) {
-            size_t q = (size_t)(y + yy) * W + (x + xx);
-            if (inside[q] && dtransC[q] > dtransC[i]) {
-              isMax = false;
-              break;
-            }
-          }
-        if (isMax)
-          scored.push_back({dtransC[i], {x, y}});
-      }
-    std::sort(scored.begin(), scored.end(),
-              [](auto &a, auto &b) { return a.first > b.first; });
-    for (auto &sc : scored) {
-      if ((int)cands.size() >= 5)
-        break;
-      bool isFar = true;
-      for (auto &c : cands)
-        if (rgbDist2(sc.second.x, sc.second.y, c.x, c.y) < sepD2) {
-          isFar = false;
-          break;
+        if (vis[(size_t)ny * W + nx])
+          continue;
+        if (colorMatch(nx, ny)) {
+          vis[(size_t)ny * W + nx] = 1;
+          queue.push_back({nx, ny});
         }
-      if (isFar)
-        cands.push_back(sc.second);
-    }
-
-    // 每候选flood fill + 泄漏率评估
-    size_t inCnt = 0;
-    for (size_t i = 0; i < (size_t)W * H; i++)
-      if (inside[i])
-        inCnt++;
-    int bestIdx = -1;
-    float bestLeak = 1e9f;
-    std::vector<uint8_t> bestMask;
-    for (size_t ci = 0; ci < cands.size(); ci++) {
-      std::vector<uint8_t> m((size_t)W * H, 0);
-      floodFrom(cands[ci].x, cands[ci].y, m);
-      size_t total = 0, inM = 0;
-      for (size_t i = 0; i < (size_t)W * H; i++)
-        if (m[i]) {
-          total++;
-          if (inside[i])
-            inM++;
-        }
-      if (!total || (float)inM < (float)inCnt * 0.05f)
-        continue; // 框内占比<5% = 碎块/孤立纹理
-      float leak = 1.0f - (float)inM / (float)total;
-      if (leak < bestLeak) {
-        bestLeak = leak;
-        bestIdx = (int)ci;
-        bestMask = std::move(m);
       }
-    }
-    if (bestIdx > 0) { // >0: 圆心候选(bestIdx==0)本就会被采用
-      mask = std::move(bestMask);
-      seedX = cands[bestIdx].x;
-      seedY = cands[bestIdx].y;
-    } else {
-      floodFrom(seedX, seedY, mask); // 圆心或无合格候选 → 原行为
     }
   }
 
@@ -4192,76 +4101,6 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                       base[i].y + ny * offset * outward);
     }
     fitted = std::move(off);
-  }
-
-  // ---- 8e-b. 边缘精修 (#8247效果): mask吸附边界是色域边界, 与视觉轮廓
-  //      (图像梯度脊线)存在系统性偏移(宽容差时尤甚)。每锚点沿法线±R搜索
-  //      Sobel梯度极大, 超过阈值则吸附到脊线; 无强边缘(弱对比)处保持原位。
-  //      仅scale≈0.5主轮廓启用(缩放偏移轮廓是人工边界, 同8e抢占禁用理由)。
-  if (std::fabs(params.scale - 0.5f) <= 0.001f) {
-    const float refineR = 10.0f;   // 法线搜索半径px
-    const float refineThr = 60.0f; // 强边缘梯度阈值
-    auto sobAt = [&](float fx, float fy) -> float {
-      int xx = std::clamp((int)(fx + 0.5f), 1, W - 2);
-      int yy = std::clamp((int)(fy + 0.5f), 1, H - 2);
-      auto g = [&](int qx, int qy) {
-        const uint8_t *c = rgba + ((size_t)qy * W + qx) * 4;
-        return 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
-      };
-      float gx = (g(xx + 1, yy - 1) + 2 * g(xx + 1, yy) + g(xx + 1, yy + 1)) -
-                 (g(xx - 1, yy - 1) + 2 * g(xx - 1, yy) + g(xx - 1, yy + 1));
-      float gy = (g(xx - 1, yy + 1) + 2 * g(xx, yy + 1) + g(xx + 1, yy + 1)) -
-                 (g(xx - 1, yy - 1) + 2 * g(xx, yy - 1) + g(xx + 1, yy - 1));
-      return std::sqrt(gx * gx + gy * gy);
-    };
-    std::vector<ImVec2> ref(n);
-    for (int i = 0; i < n; i++) {
-      // 法线 = 平均切线(±2点)的垂直
-      ImVec2 &pa = fitted[(i + n - 2) % n];
-      ImVec2 &pb = fitted[(i + 2) % n];
-      float tx = pb.x - pa.x, ty = pb.y - pa.y;
-      float tl = std::sqrt(tx * tx + ty * ty);
-      float nx = 0, ny = 0;
-      if (tl >= 1e-6f) {
-        nx = -ty / tl;
-        ny = tx / tl;
-      }
-      float bestG = sobAt(fitted[i].x, fitted[i].y);
-      float bestOff = 0.0f;
-      if (bestG < refineThr) {
-        for (float d = 1.0f; d <= refineR; d += 1.0f) {
-          float gp = sobAt(fitted[i].x + nx * d, fitted[i].y + ny * d);
-          if (gp > bestG) {
-            bestG = gp;
-            bestOff = d;
-          }
-          float gn = sobAt(fitted[i].x - nx * d, fitted[i].y - ny * d);
-          if (gn > bestG) {
-            bestG = gn;
-            bestOff = -d;
-          }
-        }
-      }
-      if (bestG >= refineThr && bestOff != 0.0f)
-        ref[i] = ImVec2(fitted[i].x + nx * bestOff,
-                        fitted[i].y + ny * bestOff);
-      else
-        ref[i] = fitted[i];
-    }
-    // ±2点加权平滑(单轮)防精修锯齿
-    std::vector<ImVec2> sm2(n);
-    for (int i = 0; i < n; i++) {
-      float ax = 0, ay = 0, wsum = 0;
-      for (int k = -2; k <= 2; k++) {
-        float w = (k == 0) ? 2.0f : 1.0f;
-        const ImVec2 &q = ref[(i + k + n) % n];
-        ax += q.x * w;
-        ay += q.y * w;
-        wsum += w;
-      }
-      sm2[i] = ImVec2(ax / wsum, ay / wsum);
-    }
-    fitted = std::move(sm2);
   }
 
   // ---- 8f. 杞粨鑷氦鐜竻鐞? (瀹炵幇宸叉挙閿€ 鈥?鐜粫澶嶅埗鍒犻櫎閫昏緫鏈塨ug鐮村潖
