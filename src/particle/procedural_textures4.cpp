@@ -1634,11 +1634,11 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     float rPx = sp.eyeR * (float)sz;
                     float ddE = sqrtf(dpx * dpx + dpy * dpy) / (rPx > 0.8f ? rPx : 0.8f);
                     if (ddE < 2.0f) {
-                        float eyeM = 1.0f - sstep(0.55f, 1.0f, ddE);
+                        float eyeM = 1.0f - sstep(0.60f, 1.05f, ddE);
                         float ringM = sstep(1.0f, 1.15f, ddE) * (1.0f - sstep(1.45f, 1.85f, ddE));
-                        R = R * (1.0f - eyeM * 0.88f) + 0.06f * eyeM * 0.88f;
-                        G = G * (1.0f - eyeM * 0.88f) + 0.06f * eyeM * 0.88f;
-                        B = B * (1.0f - eyeM * 0.88f) + 0.07f * eyeM * 0.88f;
+                        R = R * (1.0f - eyeM * 0.92f) + 0.04f * eyeM * 0.92f;
+                        G = G * (1.0f - eyeM * 0.92f) + 0.04f * eyeM * 0.92f;
+                        B = B * (1.0f - eyeM * 0.92f) + 0.05f * eyeM * 0.92f;
                         R *= (1.0f - ringM * 0.30f); G *= (1.0f - ringM * 0.30f); B *= (1.0f - ringM * 0.30f);
                     }
                 }
