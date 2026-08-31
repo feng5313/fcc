@@ -2875,7 +2875,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      float fishSpec  = (fsv==4)?0.0f:((fsv==5||fsv==6||fsv==9)?0.08f:0.09f);
      // #R9n60f: 背脊区(v<0.16)spec归零 — 背脊"刀刃高光带"根治(背脊法线密集
      // +specular=亮白棱线横贯背线, 真鱼背脊是柔和暗脊)
-     if(fsv!=4 && vUV.y < 0.16f) fishSpec *= smoothstep(0.02f, 0.16f, vUV.y);
+     // #R9n60q: 高光带扩展v<0.28 — 真图实锤棱线仍在(仅盖0.16太窄)
+     if(fsv!=4 && vUV.y < 0.28f) fishSpec *= smoothstep(0.04f, 0.28f, vUV.y);
      // #R9n60g: 鳞纹频率修正 — 旧ufrac×2.2预缩放×freq40=88周期@420px=4.8px/鳞
      // =逐像素采样混叠(高频噪声→白噪声→视觉均匀灰, "完全光滑塑料"的真根因);
      // 直接freq36=10px/鳞可分辨颗粒
