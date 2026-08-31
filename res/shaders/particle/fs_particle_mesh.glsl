@@ -3048,6 +3048,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // #R9n59: 鲸豚背鳍深灰化移到pbr后 — 旧在pbr前被贴图色重新覆盖(渲染实锤
      // 背鳍仍蓝色圆帆), 真鲸豚背鳍与背色一致深灰 (#R9n59c: 去蓝色调)
      if(fsv==5||fsv==6||fsv==9) body=mix(body, body*vec3(0.32,0.32,0.34), 0.75);
+     // #R9n59d: 锦鲤鳍白底红晕同移pbr后 — 旧pbr前执行被贴图色覆盖(渲染实锤
+     // 胸鳍黑色细棍, 真锦鲤胸鳍=白底带红晕)
+     if(fsv==1){
+      body = mix(body, vec3(0.94,0.92,0.90), 0.72);
+      body = mix(body, vec3(0.86,0.18,0.12), smoothstep(0.45,0.95,clamp(vUV.y,0.0,1.0))*0.35);
+     }
      float finG=clamp(vUV.y,0.0,1.0);               // 弦向 0鳍根→1鳍尖
      float finU=fract(vUV.x);                       // 展向
      float rays=sin(finU*26.0+vSeed*3.0)*0.5+0.5;   // 鳍条辐纹(展向条纹)
