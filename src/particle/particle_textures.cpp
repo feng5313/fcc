@@ -524,6 +524,8 @@ static void initSlotDims() {
     for (int i = 0; i < 10; i++) s_slotDims[TEX_FW_BASE + i] = {64, 64};
     // 炽热火星: 128x128 (#1699R5b 陨石拖尾/溅射专用; slot51白核太窄小quad内不可见)
     s_slotDims[TEX_EMBER] = {128, 128};
+    // #R9n61z: 鱼眼贴图槽位 (方平面片+alpha-test圆眼)
+    s_slotDims[TEX_FISH_EYE] = {64, 64};
     // 静态效果: 128x128 (风主指示, 所有纹理≤128)
     s_slotDims[TEX_LASER] = {128, 128};
     s_slotDims[TEX_INK] = {128, 128};
@@ -657,6 +659,8 @@ void ParticleTextureManager::generateSlotPixels(int slot, ptex::Texture& out) {
     }
     // === 雪花槽位→鱼群皮肤 (#1699任务二2): 10种鱼 (体色渐变+鳞片+条纹/斑块) ===
     if (slot >= TEX_SNOW_BASE && slot < TEX_SNOW_BASE + 10) { out = ptex::generateFishSkinVariant(slot-TEX_SNOW_BASE, baseSeed); return; }
+    // === 鱼眼贴图 (#R9n61z 风主钦定: 方平面片+alpha-test圆眼) ===
+    if (slot == TEX_FISH_EYE) { out = ptex::generateFishEye(baseSeed); return; }
     // === 10种雨滴 (73-82) ===
     // === 雨滴: 只用1个纹理 (风主指示) ===
     if (slot == TEX_RAIN_BASE + 0) { out = ptex::generateRainVariant(0, baseSeed); return; }
@@ -991,6 +995,9 @@ void ParticleTextureManager::generateAll() {
     // === 雪花槽位→鱼群皮肤 (#1699任务二2) ===
     for(int i=0;i<10;i++) textures[TEX_SNOW_BASE+i]=ptex::generateFishSkinVariant(i,baseSeed);
     dbgPrint("[ptex] generateAll: fish skin done\n"); fflush(stderr);
+    // === 鱼眼贴图 (#R9n61z 风主钦定: 方平面片+alpha-test圆眼) ===
+    textures[TEX_FISH_EYE]=ptex::generateFishEye(baseSeed);
+    dbgPrint("[ptex] generateAll: fish eye done\n"); fflush(stderr);
     // === 雨滴: 只用1个纹理 (风主指示) ===
     textures[TEX_RAIN_BASE]=ptex::generateRainVariant(0,baseSeed);
     dbgPrint("[ptex] generateAll: rain done\n"); fflush(stderr);
@@ -1144,7 +1151,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 30; // v30: #1699R9h8 鱼皮渐变带重构(背色占55%+陡S过渡, 治侧视腰区亮灰假白; DEBUG31真直出实锤)
+static const uint32_t CACHE_VERSION = 34; // v34: #R9n61ap 分界波浪化+侧线减淡+spots减半(黑V箭头锯齿根治) — ⚠️纪律: 贴图配色/图案/槽位布局改动必须递增(否则加载旧atlas cache改动全部无效)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

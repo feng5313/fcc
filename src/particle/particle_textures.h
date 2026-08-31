@@ -81,8 +81,10 @@ static constexpr int TEX_WING_PNG_COUNT = 6;
 // (slot51光斑白核σ0.045在≤10px quad内仅≈1px, 中环α0.28-0.53 additive后R<140不可见;
 //  诊断: alive4=20-81颗spawn正常但orange仅1/47; slot51被小精灵isv9复用不可改)
 static constexpr int TEX_EMBER = 165;
+// 鱼眼贴图 (166): #R9n61z 风主钦定 — 方平面片+alpha-test圆形眼睛(琥珀虹膜+黑瞳+高光)
+static constexpr int TEX_FISH_EYE = 166;
 
-static constexpr int TEX_COUNT   = 166;
+static constexpr int TEX_COUNT   = 167;
 
 // 真实植物名称表 (用于UI显示和测试)
 struct VariantName { const char* cn; const char* en; };

@@ -1482,9 +1482,9 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
     };
     static const FishSkin kSkin[10] = {
         {0.42f,0.50f,0.58f,  0.94f,0.95f,0.96f,  0.0f,0.0f,0.15f,0.55f}, // 0小杂鱼 浅银 (#1699R9f: 背色加深, 侧视腰色灰白根因之一=背腹对比不足)
-        {0.92f,0.36f,0.28f,  0.98f,0.96f,0.92f,  0.9f,0.0f,0.0f,0.40f},  // 1锦鲤 红白斑
+        {0.96f,0.94f,0.91f,  0.98f,0.96f,0.92f,  0.9f,0.0f,0.0f,0.40f},  // 1锦鲤 白底红斑 (#R9n61d: back橙红0.92/0.36/0.28→白底0.96/0.94/0.91 — 渲染实锤红吞全身根因: 背色本身橙红+FS锁色R-G>0.35把红背+红斑全锁朱红; 真Kohaku白底为主红斑仅blob区)
         {0.30f,0.42f,0.40f,  0.94f,0.82f,0.76f,  0.0f,0.0f,0.35f,0.45f}, // 2鲑鱼 青背银腹+侧粉光
-        {0.28f,0.34f,0.42f,  0.90f,0.91f,0.92f,  0.0f,0.0f,0.10f,0.35f}, // 3鲨鱼 深灰蓝(#1699R9f: 真鲨背色深灰蓝, 旧0.42过浅=白塑料感)
+        {0.32f,0.33f,0.35f,  0.90f,0.91f,0.92f,  0.0f,0.0f,0.10f,0.35f},  // 3鲨鱼 灰褐(#R9n61o: 再中性化(0.30,0.34,0.38)仍偏蓝→(0.32,0.33,0.35), shark1.jpg真大白鲨灰褐)
         {0.28f,0.26f,0.52f,  0.96f,0.96f,0.98f,  0.0f,0.0f,0.85f,0.30f}, // 4鳐鱼 深蓝紫+亮斑
         {0.24f,0.32f,0.42f,  0.93f,0.95f,0.97f,  0.0f,0.0f,0.08f,0.25f}, // 5海豚 真宽吻海豚深灰棕蓝(#1699R9f5: 0.34组仍偏淡, pbr环境光提亮后需更深)
         {0.09f,0.12f,0.20f,  0.66f,0.72f,0.80f,  0.35f,0.0f,0.50f,0.15f},// 6鲸鱼 蓝鲸深蓝灰(#1699R9f: 旧0.16不够深)
@@ -1503,33 +1503,50 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
             // 背腹渐变 (#1699R9h8 真实色带分布重构): 旧0.30起+w*0.28线性项=
             // 侧视腰区70%腹色混合=亮灰"假白"(贴图直出DEBUG31实锤); 真鲨/海豚
             // 侧视暗色延伸过体侧中线 → 背色占55%+55-90%陡S过渡+纯曲线无线性项
-            float grad = smoothstep(clamp01((w - 0.55f) / 0.35f));
+            // #R9n61ap: 背腹分界锯齿根治 — 渲染实锤黑V箭头=贴图分界锯齿放大3.75×:
+            // ①sideLine暗线(sin(u×7)≈8周期+0.30压暗=锯齿主源)减淡放宽
+            // ②spots压暗减半 ③分界线加低频波浪扰动=自然波浪过渡(真海豚分界)
+            float gradWave = w + 0.035f * std::sinf(u * 5.0f + n1 * 2.5f) * std::sinf(u * 2.3f + 1.0f);
+            float grad = smoothstep(clamp01((gradWave - 0.55f) / 0.35f));
             float Rv = lerp(sk.backR, sk.bellyR, grad);
             float Gv = lerp(sk.backG, sk.bellyG, grad);
             float Bv = lerp(sk.backB, sk.bellyB, grad);
-            // 锦鲤红斑 / 鲸鱼浅色腹斑: 低频噪声大斑块
+            // 锦鲤红斑 / 鲸鱼浅色腹斑
             if (sk.patch > 0.01f) {
-                float pn = perlin2.noise(u * 3.2f + 11.0f, w * 2.4f + 5.0f) * 0.5f + 0.5f;
-                // #1699R5(vision): 阈0.515/宽0.04 边界锐利(渲染实锤红斑晕染=煮熟虾观感)
-                // #R9n60z: 阈0.515→0.585+patch0.85 — 渲染实锤红吞全身(红90%白10%,
-                // 真Kohaku红白各半: 2-4大块红斑+大片白底)
-                float blob = clamp01((pn - 0.585f) / 0.04f);
-                // #R9n60w: 红斑集中背部 — 渲染实锤红斑反了(腹部红多, 真Kohaku绯盘
-                // 在背脊两侧, 腹部白): w翻转0.1-1.0权重
-                blob *= clamp01((1.0f - w) * 2.2f - 0.1f) * clamp01((0.98f - u) * 4.0f);
-                if (variant == 1) {       // 锦鲤红斑
+                if (variant == 1) {
+                    // #R9n61t: Kohaku绯盘格点化v4 — sin伪随机实锤失效(13:09渲染:
+                    // gu0-4×gv0-1的10格sin(127.1×gu+311.7×gv)高度相关几乎全hasPatch
+                    // =红斑仍70%+吞全身); v4: Knuth整数散列真随机+斑径格55%+概率40%
+                    float cu = u * 5.0f, cv = w * 2.0f;
+                    int gu = (int)cu, gv = (int)cv;
+                    float fu = cu - gu, fv = cv - gv;
+                    uint32_t hu = ((uint32_t)gu * 73856093u) ^ ((uint32_t)gv * 19349663u);
+                    hu = hu * 2654435761u;
+                    float h = (float)(hu & 0xFFFFu) / 65535.0f;
+                    float hasPatch = (h > 0.40f) ? 1.0f : 0.0f;
+                    float pcu = 0.25f + 0.50f * (float)((hu >> 8) & 0xFFu) / 255.0f;
+                    float pcv = 0.40f + 0.25f * (float)((hu >> 16) & 0xFFu) / 255.0f;
+                    // #R9n61w: 绯盘不规则化 — 渲染实锤正圆列队(图章感); 椭圆化
+                    // (dx÷0.75横长)+斑径随机(0.75-1.25)≈真Kohaku不规则大绯盘
+                    float pScale = 0.75f + 0.50f * (float)((hu >> 20) & 0xFFu) / 255.0f;
+                    float dx = (fu - pcu) / 0.75f, dy = fv - pcv;
+                    float blob = hasPatch * clamp01(1.0f - std::sqrt(dx * dx + dy * dy) * 2.2f * pScale);
+                    blob *= clamp01((0.66f - w) * 3.2f + 0.2f) * clamp01((0.98f - u) * 4.0f);
                     // 边缘描边: blob 0.35~0.75过渡带 → 深柿色缘 (真鲤斑缘深色收边)
                     float blobEdge = smoothstep(clamp01(blob / 0.75f))
                                    * (1.0f - smoothstep(clamp01((blob - 0.75f) / 0.25f)));
-                    // #R9n60w: 朱红预补偿 — FS countershading backF压暗红斑(渲染
-                    // 实锤红棕"煮熟虾"), 贴图预提亮R0.98+压G/B=鲜艳朱红
+                    // 朱红预补偿 — FS countershading backF压暗红斑, 贴图预提亮鲜艳朱红
                     Rv = lerp(Rv, 0.98f, blob * sk.patch);
                     Gv = lerp(Gv, 0.10f, blob * sk.patch);
                     Bv = lerp(Bv, 0.08f, blob * sk.patch);
                     Rv = lerp(Rv, 0.42f, blobEdge * blob * 0.85f);
                     Gv = lerp(Gv, 0.10f, blobEdge * blob * 0.85f);
                     Bv = lerp(Bv, 0.10f, blobEdge * blob * 0.85f);
-                } else {                  // 鲸鱼腹侧浅斑
+                } else {
+                    // 鲸鱼腹侧浅斑: Perlin低频斑块
+                    float pn = perlin2.noise(u * 2.0f + 11.0f, w * 1.6f + 5.0f) * 0.5f + 0.5f;
+                    float blob = clamp01((pn - 0.60f) / 0.06f);
+                    blob *= clamp01((1.0f - w) * 2.2f - 0.1f) * clamp01((0.98f - u) * 4.0f);
                     Rv = lerp(Rv, 0.55f, blob * sk.patch);
                     Gv = lerp(Gv, 0.58f, blob * sk.patch);
                     Bv = lerp(Bv, 0.64f, blob * sk.patch);
@@ -1589,10 +1606,10 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     Bv *= (1.0f - spotty * sk.spots * 0.26f);
                 }
             }
-            // 侧线暗细线
+            // 侧线暗细线 (#R9n61ap: 0.30→0.10减淡+26→14放宽 — 渲染实锤锯齿黑V主源)
             {
                 float mid = 0.46f + 0.05f * sinf(u * 7.0f + n1 * 2.0f);
-                float line = clamp01(1.0f - fabsf(w - mid) * 26.0f) * ((variant==5||variant==9)?0.14f:0.30f);
+                float line = clamp01(1.0f - fabsf(w - mid) * 14.0f) * ((variant==5||variant==9)?0.05f:0.10f);
                 Rv *= (1.0f - line); Gv *= (1.0f - line); Bv *= (1.0f - line);
             }
             // 鳞片碎光 (海豚/鲸鱼皮肤光滑 → spec低)
@@ -1609,6 +1626,66 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
             p4[1] = (uint8_t)(clamp01(Gv) * 255.0f);
             p4[2] = (uint8_t)(clamp01(Bv) * 255.0f);
             p4[3] = 255; // 皮肤全覆盖不透明 (鱼形轮廓靠mesh)
+        }
+    }
+    // #R9n61m: 头端接缝修补 — 渲染实锤鲨吻端白色横带: 头端极点收口区UV将贴图
+    // u=0列整列拉伸到吻端一圈, u=0列与u=1列的噪声色差=吻端横带伪影;
+    // 用u=5列颜色覆盖u=0-3列消除接缝
+    for (int y2 = 0; y2 < sz; y2++)
+        for (int x2 = 0; x2 < 4; x2++) {
+            uint8_t* dst = &t.data[(y2 * sz + x2) * 4];
+            const uint8_t* src = &t.data[(y2 * sz + 5) * 4];
+            dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
+        }
+    // #R9n61ao: 诊断 — 导出海豚皮肤PPM(查黑三角图案在贴图层还是渲染层)
+    if (variant == 5) {
+        FILE* fp = fopen("temp/diag_dolphin_skin.ppm", "wb");
+        if (fp) {
+            fprintf(fp, "P6\n%d %d\n255\n", sz, sz);
+            for (int y2 = 0; y2 < sz; y2++)
+                for (int x2 = 0; x2 < sz; x2++) {
+                    const uint8_t* p = &t.data[(y2 * sz + x2) * 4];
+                    fwrite(p, 1, 3, fp);
+                }
+            fclose(fp);
+        }
+    }
+    return t;
+}
+
+// ============================================================================
+// 鱼眼贴图 (#R9n61z 风主钦定) — 64² RGBA, 方平面片+alpha-test圆形眼睛:
+// 外圈alpha=0 (alpha-test丢弃) / 琥珀虹膜带放射纹理 / 纯黑瞳孔 / 左上高光点
+// ============================================================================
+Texture generateFishEye(uint32_t seed) {
+    (void)seed;
+    const int sz = 64;
+    Texture t = makeTex(sz, sz);
+    float cx = (sz - 1) * 0.5f, cy = (sz - 1) * 0.5f;
+    for (int y = 0; y < sz; y++) {
+        for (int x = 0; x < sz; x++) {
+            float dx = x - cx, dy = y - cy;
+            float d = std::sqrt(dx * dx + dy * dy);
+            float R = sz * 0.44f;                    // 眼球外径 (44%半幅)
+            float a = clamp01((R - d) / 1.5f);       // 外圈抗锯齿alpha
+            float Rr = R * 0.94f;                    // 虹膜外缘
+            float Rp = R * 0.46f;                    // 瞳孔半径
+            float ir = clamp01((Rr - d) / (Rr - Rp + 0.001f));   // 虹膜径向0外1内
+            float ang = std::atan2(dy, dx);
+            float ray = 0.5f + 0.5f * std::sinf(ang * 18.0f + d * 0.6f);  // 放射纹
+            float rr = lerp(0.82f, 0.42f, ir) * (0.86f + 0.14f * ray);
+            float gg = lerp(0.56f, 0.24f, ir) * (0.86f + 0.14f * ray);
+            float bb = lerp(0.22f, 0.09f, ir);
+            float pd = clamp01((Rp - d) / 1.5f);     // 瞳孔纯黑
+            rr = lerp(rr, 0.02f, pd); gg = lerp(gg, 0.02f, pd); bb = lerp(bb, 0.03f, pd);
+            float hx = x - (cx - R * 0.30f), hy = y - (cy - R * 0.30f);
+            float hl = clamp01((R * 0.15f - std::sqrt(hx * hx + hy * hy)) / 1.5f);  // 高光点
+            rr = lerp(rr, 0.98f, hl); gg = lerp(gg, 0.98f, hl); bb = lerp(bb, 0.98f, hl);
+            uint8_t* p = &t.data[(y * sz + x) * 4];
+            p[0] = (uint8_t)(clamp01(rr) * 255.0f);
+            p[1] = (uint8_t)(clamp01(gg) * 255.0f);
+            p[2] = (uint8_t)(clamp01(bb) * 255.0f);
+            p[3] = (uint8_t)(clamp01(a) * 255.0f);
         }
     }
     return t;

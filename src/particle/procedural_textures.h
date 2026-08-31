@@ -252,6 +252,8 @@ Texture generateHailVariant(int variant, uint32_t seed);
 Texture generateSnowBoltVariant(int variant, uint32_t seed);
 // #1699 任务二2: 鱼群 — 原雪花槽位改为鱼皮肤贴图 (体色渐变+鳞片+条纹/斑块)
 Texture generateFishSkinVariant(int variant, uint32_t seed);
+// #R9n61z 风主钦定: 鱼眼贴图 (琥珀虹膜+黑瞳+高光, 外圈alpha=0配alpha-test面片)
+Texture generateFishEye(uint32_t seed);
 Texture generateInsectVariant(int variant, uint32_t seed);
 
 // 内嵌蝴蝶翅膀PNG: 进atlas前单边≤128 (超限按比例缩小), 不预拼mega-texture
