@@ -3156,6 +3156,67 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   int snapCount = 0;
   {
     // 8.1 边界像素提取: mask前景且4邻域含背景(或触及图像边缘)
+    // 8.1a 洞边界排除 (#8211 套环乱线根治): 非mask连通块中不含图缘者
+    // = 被mask包围的背景洞(海水亮斑等), 洞的环状边界吸上线框点产生
+    // 套环乱线 — 洞边界像素不作为吸附候选(仅外轮廓边界有效)
+    std::vector<uint8_t> holeB((size_t)W * H, 0);
+    {
+      std::vector<uint8_t> outsideReach((size_t)W * H, 0);
+      std::vector<int> q0;
+      for (int x = 0; x < W; x++) {
+        if (!mask[(size_t)x]) {
+          outsideReach[x] = 1;
+          q0.push_back(x);
+        }
+        size_t b = (size_t)(H - 1) * W + x;
+        if (!mask[b] && !outsideReach[b]) {
+          outsideReach[b] = 1;
+          q0.push_back((int)b);
+        }
+      }
+      for (int y = 0; y < H; y++) {
+        size_t l = (size_t)y * W, r = (size_t)y * W + W - 1;
+        if (!mask[l] && !outsideReach[l]) {
+          outsideReach[l] = 1;
+          q0.push_back((int)l);
+        }
+        if (!mask[r] && !outsideReach[r]) {
+          outsideReach[r] = 1;
+          q0.push_back((int)r);
+        }
+      }
+      size_t h0 = 0;
+      while (h0 < q0.size()) {
+        int c = q0[h0++];
+        int cx = c % W, cy = c / W;
+        const int nb[4][2] = {{cx + 1, cy}, {cx - 1, cy},
+                              {cx, cy + 1}, {cx, cy - 1}};
+        for (auto &nn : nb) {
+          int nx = nn[0], ny = nn[1];
+          if (nx < 0 || nx >= W || ny < 0 || ny >= H)
+            continue;
+          size_t ni = (size_t)ny * W + nx;
+          if (outsideReach[ni] || mask[ni])
+            continue;
+          outsideReach[ni] = 1;
+          q0.push_back(ni);
+        }
+      }
+      for (int y = 1; y < H - 1; y++)
+        for (int x = 1; x < W - 1; x++) {
+          size_t i = (size_t)y * W + x;
+          if (!mask[i])
+            continue;
+          const int nb[4][2] = {{x + 1, y}, {x - 1, y},
+                                {x, y + 1}, {x, y - 1}};
+          for (auto &nn : nb) {
+            int nx = nn[0], ny = nn[1];
+            size_t ni = (size_t)ny * W + nx;
+            if (!mask[ni] && !outsideReach[ni])
+              holeB[i] = 1; // 邻接洞 → 洞边界
+          }
+        }
+    }
     std::vector<ImVec2> bpts;
     bpts.reserve(8192);
     for (int y = 0; y < H; y++)
@@ -3163,6 +3224,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         size_t i = (size_t)y * W + x;
         if (!mask[i])
           continue;
+        if (holeB[i])
+          continue; // 洞边界 → 不作为吸附候选
         bool edge = x == 0 || x == W - 1 || y == 0 || y == H - 1 ||
                     !mask[i - 1] || !mask[i + 1] || !mask[i - W] ||
                     !mask[i + W];
@@ -3600,7 +3663,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
               double ddy = (double)(path[s] / W - path[s - 1] / W);
               plen += std::sqrt(ddx * ddx + ddy * ddy);
             }
-            if (plen <= (double)chord * 2.5 + 24.0 && plen > 0) {
+            if (plen <= (double)chord * 1.6 + 24.0 && plen > 0) {
               // 沿路径弧长均匀采样 gap-1 个中间点
               for (int g = 1; g < gap; g++) {
                 double target = plen * ((double)g / gap);
@@ -3889,6 +3952,10 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
     fitted = std::move(off);
   }
+
+  // ---- 8f. 轮廓自交环清理: (实现已撤销 — 环绕复制删除逻辑有bug破坏
+  // 轮廓致 real-photos 8/21; 套环问题待以"路径分解+非环主弧保留"方式
+  // 重做) ----------------------------------------------------------------
 
   // ---- 9. 平滑 (3点滑动窗口, 两轮) — 消除锯齿, 保留细节凹凸 ------------
   for (int round = 0; round < 2; round++) {
