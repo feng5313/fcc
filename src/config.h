@@ -218,7 +218,7 @@ struct FccConfig {
     float swayGrassWaveHLen = 3.0f;    // 草横向伸缩水波: 宽度内波长数 (波长=宽/此值; 需求: 波长=宽/3)
     float swayGrassStretchAmp = 0.12f; // 草横向伸缩率幅 (伸缩式水波, 节点两侧像素拉伸/压缩, 无平移切割 #8231)
     float swayGrassWaveWindGain = 1.6f;// 草两向波动风幅门控增益 (幅度×saturate(windAmp×此值); 无风→波动静默)
-    float swayGrassWaveHTimeMul = 0.8f;// 草横波时间频率倍率 (×grassFreq)
+    float swayGrassWaveHTimeMul = 1.0f;// 草横波时间频率倍率 (×grassFreq; 需求: 频率=摆动频率 → 恒1.0)
     float swayGrassBendVTimeMul = 1.0f;// 草纵弯时间频率倍率 (×grassFreq)
     float swayGrassDriveGain = 2.0f;   // 草弹簧驱动增益 (轻质: 同风响应倍数)
     float swayTreeBendAmp = 0.55f;     // 树弹簧角→UV位移系数 (r29h链: forestBend0.010×55; 满风顶摆≈6px@4K)

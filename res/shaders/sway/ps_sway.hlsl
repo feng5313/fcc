@@ -318,11 +318,15 @@ float4 main(PS_IN i) : SV_Target {
         // 实体相位 (位置 hash — 草丛间独立, 同丛连贯)
         float ph0 = sHash(float2(eB1.x * 91.7, eA1.y * 57.3)) * 6.2831853;
         float windGate = saturate(windAmp * grassWaveWindGain);
-        // 纵向弯曲: 沿高度正弦 (波长=高/bendVLen=高/2, 波幅=宽/bendVAmpDiv=宽/5)
-        //   连续弯曲位移场 (根部 hNc 渐入) — 草丛/茎/叶统一
-        float bendV = sin(hNc * bendVLen * 6.2831853
-                          - omg * time * grassBendVTimeMul + ph0)
-                      * (wGrass / max(bendVAmpDiv, 0.5)) * hNc * windGate;
+        // 纵向弯曲 (伸缩式 — 风主 #1694: 纵波/横波必须拉伸/压缩像素实现,
+        //   禁切断平移; 旧式整行同位移=平移已废): 伸缩率场沿高度 sin
+        //   (波长=高/bendVLen=高/2), 位移=伸缩率空间积分 (节点位移0,
+        //   竖向像素围绕节点拉伸/压缩成弯曲); 波幅=位移幅=宽/bendVAmpDiv=宽/5
+        float kh = 6.2831853 * max(bendVLen, 0.5) / hFull;
+        float phV = -omg * time * grassBendVTimeMul + ph0;
+        float ampV = wGrass / max(bendVAmpDiv, 0.5);
+        float bendV = ampV * 0.5 *
+                      (cos(phV) - cos(kh * hFull * hNc + phV));
         // 横向伸缩水波: 伸缩率场沿横向 sin (波长=宽/waveHLen=宽/3),
         //   位移 = 伸缩率的空间积分 (节点处位移 0, 无平移分量) —
         //   两侧像素围绕节点拉伸/压缩, 图像连续不切割 (风主 #8231)
@@ -332,9 +336,10 @@ float4 main(PS_IN i) : SV_Target {
         float phT = omg * time * grassWaveHTimeMul + phH;
         float dispH = (grassStretchAmp / kw) *
                       (cos(phT) - cos(kw * (iuv.x - cxAx) + phT));
-        // 高度权重: 根部锁死 → 顶部全量 (hNc²); 频率=摆动频率
+        // 高度权重: 根部锁死 → 顶部全量 (hNc²); 频率=摆动频率;
+        //   风幅门控 windGate: 无风→两向波动静默, 与微风/声浪强关联
         float gw = hNc * hNc * rootLock;
-        duv.x += (bendV + dispH) * gw;
+        duv.x += (bendV + dispH) * gw * windGate;
     }
 
     // ── 位移上限 (风主: 树上限 capTree; 草=3×, cbuffer capGrass) ──
