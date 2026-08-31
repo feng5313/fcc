@@ -1628,7 +1628,7 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
             // 背面眼(v≈0.05俯视可见, ray.jpg)。眼深灰近黑+暗环, 哑光无高光
             {
                 static const float kEyeU[10] = {0.105f,0.150f,0.075f,0.085f,0.10f,0.180f,0.13f,0.105f,0.105f,0.115f};
-                static const float kEyeR[10] = {0.030f,0.028f,0.026f,0.020f,0.018f,0.024f,0.020f,0.026f,0.026f,0.024f}; // #R9n66: 鲸0.012→0.020(128px贴图1.5px半径=3px直径不可见根因; 0.020=2.6px半径渲染放大后可见)
+                static const float kEyeR[10] = {0.030f,0.028f,0.026f,0.020f,0.018f,0.017f,0.018f,0.026f,0.026f,0.017f}; // #R9n66z: 海豚0.024→0.017/群0.024→0.017+鲸0.020(眼暗环斑点过重=db31丑黑斑, 缩小淡化自然)
                 float eu  = kEyeU[variant];
                 float ev  = (variant == 4) ? 0.055f : 0.50f;   // #R9n65c: 0.40→0.50正侧腹((1-c)/2映射: v0.40=φ78°近背脊不可见, 渲染实锤海豚无眼/锦鲤背脊疤痕)
                 float dpx = (u - eu) * (float)sz;

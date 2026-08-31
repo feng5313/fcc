@@ -2703,7 +2703,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // 采样中后段偏白=白塑料尾; #R9h6 0.55→0.40 更深背色
      // #R9n61ab: 鲸豚尾utag0 0.40→0.75大幅放宽+灰化加强(渲染实锤尾镰深蓝扎眼,
      // 贴图深背蓝主导; 真海豚尾叶=体侧同灰)
-     if(utag<0.5) vSamp = 0.55 + vSamp*((fsv==5||fsv==6||fsv==9)?0.35f:0.40f);
+     // #R9n66z(#8234尾白线根治): 鲸豚尾叶vSamp取背色带0.02-0.35 — 旧0.55-0.90
+     // 采样腹部白色带=侧视尾叶白色细线(dbg31贴图直出实锤); 真海豚尾叶背面=体背灰
+     if(utag<0.5) vSamp = ((fsv==5||fsv==6||fsv==9)?0.02f:0.40f) + vSamp*0.33f;
      vec2 uvi=vec2(ufrac, vSamp);
      // #1699R9e(DEBUG29贴图直出实锤): atlas槽位边界黑色分隔texel被采样 —
      // 背脊(v=0)黑虚线+头部(u=0)竖黑槽 → 槽位UV内缩5%避开边界暗带
@@ -2924,7 +2926,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      if(fsv!=4 && vUV.y < 0.28f) fishSpec *= smoothstep(0.04f, 0.28f, vUV.y);
       // #R9n61am: 鳞纹黑白菱形格根治 — freq36+nStr0.60渲染实锤强黑白菱格;
       // 海豚/鲸皮肤光滑=低频18+弱法线0.30/普通28+0.42
-      float fishFreq = (fsv==5||fsv==6||fsv==9)?18.0:28.0;
+      float fishFreq = 0.0; // #R9n66y: freq18/28归零试验 — 环纹根因二分(贴图✗几何✗→pbr鳞纹周期嫌疑; 若条纹消失则pbrShadeMesh内部freq路径产生)
       float fishNStr = 0.0f; // #R9n61ao: 二分验证箭头纹根因(法线扰动归零)
       body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, fishFreq, fishNStr, fishRough, 0.0, fishSpec);
     } else {
@@ -3050,7 +3052,7 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #R9n60f: 鲸豚0.15 — 背脊"fres刀刃高光带"减半(掠射棱线生硬)
     body += vec3(0.16,0.20,0.26) * fres * ((fsv==4)?0.10:((fsv==5||fsv==6||fsv==9)?0.15:0.30));
     // ②皮肤微纹理(高频噪声调制冷暗斑=皮肤细节, 破除塑料光滑感)
-    float micro = fract(sin(dot(floor(vec2(ufrac*160.0, vUV.y*80.0)), vec2(12.9898,78.233)))*43758.5453);
+    float micro = fract(sin(dot(floor(vec2(ufrac*420.0, vUV.y*260.0)), vec2(12.9898,78.233)))*43758.5453); // #R9n66z: 160/80→420/260 格宽4px→1.5px(竖条纹根治, 62°特写仍呈细颗粒)
     // #1699R9n11: 鳐盘体micro振幅7%→1.5% — v80渲染图实锤盘面"梳齿竖条纹"=micro的
     // floor(ufrac×160)量化格(暗面显形/亮面不可见), 盘面大面积均匀色上±7%微调
     // 呈现周期性量化条纹
