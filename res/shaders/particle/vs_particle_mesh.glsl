@@ -7,6 +7,7 @@ uniform vec2 uScreenSize;
 uniform int uCurrentType;
 uniform float uTime;
 uniform float uViewAngle; // 0=俯视 … 0.5=平视 … 1=仰视
+uniform float uTestOrtho = 0.0; // R9n69q: auto-test正交门控(1=相机拉远15倍压平透视, 视觉评估无近大远小失真)
 uniform float uInsectDisplayMode; // 1=单粒子展示模式(头向上翅膀展平居中), 0=正式飞行(无影响)
 uniform int uHaloPass; // 1=光晕溢出pass(mesh放大1.6x), 0=正常翅膀渲染
 uniform vec4 uTypeVfx[17]; // 雪花等: 蓬松/闪光/翻滚 → 尺寸与外观 (昆虫type16已改per-emitter, 见下)
@@ -1485,8 +1486,9 @@ gl_Position=vec4(0,-10,1,1);vUV=vec2(0);vColor=vec4(0);vTexIdx=0;vLifeRatio=0;vG
         vec3 worldPos = vec3(pos.x + rpHalo.x * size * screenScale,
                              pos.y + rpHalo.y * size * screenScale,
                              pos.z + rpHalo.z * size * screenScale);
-        float cameraDist = uScreenSize.y * 2.0;  // 相机距离(像素) — 较近以增强Z方向透视感
-        float focalLen   = uScreenSize.y * 2.0;  // 焦距(像素)
+        float orthoMul = 1.0 + uTestOrtho * 14.0;  // R9n69q: 门控正交化(相机/焦距同步放大, 鱼大小不变透视压平)
+        float cameraDist = uScreenSize.y * 2.0 * orthoMul;  // 相机距离(像素) — 较近以增强Z方向透视感
+        float focalLen   = uScreenSize.y * 2.0 * orthoMul;  // 焦距(像素)
         // 视图空间Z (正值=在相机前方, 负值=在相机后方应被裁剪)
         float viewZ = cameraDist - worldPos.z;
         // 接近镜头淡出: viewZ太小时(靠近相机)平滑淡出, 避免突然消失

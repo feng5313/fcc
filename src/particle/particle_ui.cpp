@@ -4852,6 +4852,8 @@ bool ParticleUI::renderSingleParticleToPixels(unsigned char *pixelBuffer, int w,
     g_particleSystem->setAtlasUVs(g_particleTextures->getAtlasUVs(),
                                   g_particleTextures->getAtlasCount());
   }
+  // R9n69q: auto-test正交门控 — 相机拉远15倍压平透视, 形态评估无近大远小失真
+  g_particleSystem->setTestOrtho(1.0f);
 
 #ifdef FCC_USE_DX11
 // === FBO创建/复用 ===

@@ -533,6 +533,8 @@ public:
     void setEnvTimeForTest(float t) { env_.time = t; }
     // 固定种子 (测试用): -1=随机(默认), >=0=固定种子
     void setTestSeed(int seed) { testSeed_ = seed; }
+    // R9n69q: auto-test正交门控 (1=mesh VS相机拉远15倍压平透视, 形态评估无失真)
+    void setTestOrtho(float v) { testOrtho_ = v; }
     // #7934: 注入粒子寿命比覆盖 (测试用): -1=按类型默认, 0..1=固定剩余寿命比
     void setTestLifeRatio(float r) { testLifeRatio_ = r; }
 
@@ -739,6 +741,7 @@ private:
     // 本帧需要绘制的粒子类型位掩码 (bit t = type t). 跳过无发射器/无存活的类型, 避免满池×全类型拖垮FPS
     uint32_t drawTypeMask_ = 0xFFFFFFFFu;
     int testSeed_ = -1; // auto-test固定种子: -1=随机, >=0=固定
+    float testOrtho_ = 0.0f; // R9n69q: mesh VS正交门控(auto-test形态评估用)
     float testLifeRatio_ = -1.0f; // #7934: 注入寿命比覆盖: -1=按类型默认, 0..1=固定
 
     // v50: 全局环境光颜色(图片平均色) + 环境光系数

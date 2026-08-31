@@ -2843,6 +2843,8 @@ glDisable(GL_CULL_FACE); // 确保双面渲染
 
         loc = myGetUniformLocation(meshProgram_, "uScreenSize");
         myUniform2f(loc, (float)screenW_, (float)screenH_);
+        loc = myGetUniformLocation(meshProgram_, "uTestOrtho");
+        if (loc >= 0) myUniform1f(loc, testOrtho_);
         loc = myGetUniformLocation(meshProgram_, "uTextureAtlas");
         myUniform1i(loc, 0);
         loc = myGetUniformLocation(meshProgram_, "uAtlasCount");
@@ -3417,6 +3419,8 @@ void ParticleSystem::renderOnly(uint32_t textureAtlas) {
         myBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, meshInfoSSBO_);
         loc = myGetUniformLocation(meshProgram_, "uScreenSize");
         myUniform2f(loc, (float)screenW_, (float)screenH_);
+        loc = myGetUniformLocation(meshProgram_, "uTestOrtho");
+        if (loc >= 0) myUniform1f(loc, testOrtho_);
         loc = myGetUniformLocation(meshProgram_, "uTextureAtlas");
         myUniform1i(loc, 0);
         loc = myGetUniformLocation(meshProgram_, "uAtlasCount");
