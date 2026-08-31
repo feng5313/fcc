@@ -447,18 +447,22 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
         if (gl < 1e-5f) { gx = 0.0f; gy = 1.0f; }
         else { gx /= gl; gy /= gl; }
         float tx1, ty1, tx2, ty2;
-        arcTan(A, true, tx1, ty1);      // A 弧尾切线 (流出)
-        arcTan(B, false, tx2, ty2);     // B 弧首切线 (流出)
-        float ttx = 0.5f * (tx1 + tx2), tty = 0.5f * (ty1 + ty2);
-        float tl = sqrtf(ttx * ttx + tty * tty);
-        if (tl < 1e-5f) { ttx = gx; tty = gy; }
-        else { ttx /= tl; tty /= tl; }
-        // 延伸方向 = 谷流出切线 (凸起边缘的自然延续 — 平滑弯曲非竖直;
-        //   线框锯齿谷切线皆为斜向 → 叶间边界为斜弧, 无纯竖直线 #8238)
-        A.dirRx = B.dirLx = ttx;
-        A.dirRy = B.dirLy = tty;
-        A.tanRx = B.tanLx = ttx;
-        A.tanRy = B.tanLy = tty;
+        arcTan(A, true, tx1, ty1);      // A 弧尾切线 (流出, 向下)
+        arcTan(B, false, tx2, ty2);     // B 弧首切线 (流出, 向下)
+        auto norm = [](float& vx, float& vy) {
+            float l = sqrtf(vx * vx + vy * vy);
+            if (l < 1e-5f) { vx = 0.0f; vy = 1.0f; }
+            else { vx /= l; vy /= l; }
+        };
+        norm(tx1, ty1);
+        norm(tx2, ty2);
+        // 延伸方向 = 凹陷两侧凸起朝向的合成 (风主 #8238: 算法与坐标系
+        //   无关 — 从凹处向线框内部延伸, 方向/曲率由两侧凸出朝向决定;
+        //   延伸边 C1 沿谷流出切线衔接 → 平滑弯曲非直线)
+        A.dirRx = B.dirLx = gx;
+        A.dirRy = B.dirLy = gy;
+        A.tanRx = B.tanLx = tx1;
+        A.tanRy = B.tanLy = ty1;
     }
 
     // ── 端部实体侧边界 = 线框多边形实际边界 (#8238: 线框端部无垂直线) ──
@@ -786,6 +790,37 @@ bool recognize(const std::vector<std::vector<Vec2>>& forestPolys,
                 polylineToBez(tf, true);
                 out.curves.push_back(std::move(tf));
             }
+        }
+        // ── 波谷草茎延伸线 (#8238: 草茎 — 每个波谷 1 条, 从谷点沿两侧
+        //    凸起朝向合成方向平滑弯曲向下到线框底; 相邻谷共享同一条茎线
+        //    — 方向/切线已由 splitSegs 按谷统一; 纯绿开放贝塞尔曲线) ──
+        for (size_t i = 0; i + 1 < segs.size(); i++) {
+            const Seg& A = segs[i];
+            if (A.arcU.size() < 2 || A.dirRy < 0.05f) continue;
+            float gx0 = A.arcU.back();               // 谷点 (弧尾)
+            float gy0 = A.arcV.back();
+            float drop = (std::max)(A.botV - gy0, 0.0f);
+            if (drop < 1e-4f) continue;
+            float tE = drop / A.dirRy;
+            float gx1 = (std::max)(0.0f,
+                (std::min)(1.0f, gx0 + A.dirRx * tE));
+            Curve st;
+            st.kind = CK_Blade;
+            st.isForest = false;
+            st.closed = false;
+            st.species = PT_GrassBlade;
+            st.u = {gx0,
+                    gx0 + A.tanRx * 0.25f * drop,    // C1: 沿流出切线
+                    gx0 + A.dirRx * 0.75f * drop,    // C2: 弯向合成方向
+                    gx1};                             // 底端
+            st.v = {gy0,
+                    gy0 + A.tanRy * 0.25f * drop,
+                    A.botV - A.dirRy * 0.25f * drop,
+                    A.botV};
+            st.rU = gx1;
+            st.rV = A.botV;
+            polylineToBez(st);                        // 4 点 → 3 段 C1 样条
+            out.curves.push_back(std::move(st));
         }
     }
     out.msTotal = (float)((platformGetTime() - t0) * 1000.0);

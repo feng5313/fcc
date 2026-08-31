@@ -172,12 +172,21 @@ int swayRecogGpuSelftestMain(const std::string &) {
     check(nTuftArc == 1, "tuft-arc ent x1");
     check(nBlade == 1, "blade ent x1");
 
-    // 每条草线框 = 1 条纯绿封闭贝塞尔轮廓曲线 (=线框本身 #8238)
-    int nGrassOutline = 0, nBladeLeaf = 0;
+    // 每条草线框 = 1 条纯绿封闭贝塞尔轮廓曲线 + 每波谷 1 条茎线 (#8238)
+    int nGrassOutline = 0, nStem = 0;
     for (const auto& C : res.curves) {
         if (C.isForest) continue;
         if (C.kind != swayrecog::CK_Tuft && C.kind != swayrecog::CK_Blade)
             continue;
+        if (C.kind == swayrecog::CK_Blade && !C.closed) {
+            // 波谷茎线: 开放贝塞尔, 从谷点平滑弯曲到线框底
+            nStem++;
+            check(!C.bez.empty(), "stem bez (#8238)");
+            float vMax = -1e9f;
+            for (float v : C.v) vMax = (std::max)(vMax, v);
+            check(vMax <= 0.805f, "stem bottom within frame");
+            continue;
+        }
         check(C.closed && !C.bez.empty(), "grass outline closed bez (#8238)");
         float vMin = 1e9f, vMax = -1e9f;
         for (float v : C.v) {
@@ -186,28 +195,26 @@ int swayRecogGpuSelftestMain(const std::string &) {
         }
         check(fabsf(vMax - 0.80f) < 0.005f, "outline bottom = frame bottom");
         check(vMin < 0.70f, "outline tips follow peaks");  // 弧丛峰0.64
-        if (C.kind == swayrecog::CK_Tuft) nGrassOutline++;
-        else nBladeLeaf++;
+        nGrassOutline++;
     }
     check(nGrassOutline == 1, "grass outline x1 (per wireframe)");
-    check(nBladeLeaf == 0, "no per-blade curves (outline only)");
+    // 夹具: 4 凸起 → 3 谷 → 3 条茎线
+    check(nStem == 3, "valley stem x3 (#8238)");
 
     for (const auto& E : res.entities) {
         if (E.isForest) continue;
         check(fabsf(E.rootY - 0.80f) < 0.005f, "grass root = frame bottom");
     }
 
-    // ── 物理数据禁重叠 (#8232): 同类曲线水平投影两两不重叠 ──
+    // ── 物理数据禁重叠 (#8232): 树冠水平投影两两不重叠; 草叶形相邻
+    //    共享谷边界 (包围盒允许相邻) → 树冠断言保留 ──
     auto xspan = [](const swayrecog::Curve& C, float& a, float& b) {
         a = 1e9f; b = -1e9f;
         for (float u : C.u) { a = (std::min)(a, u); b = (std::max)(b, u); }
     };
-    std::vector<const swayrecog::Curve*> grassC, crownC;
+    std::vector<const swayrecog::Curve*> crownC;
     for (const auto& C : res.curves) {
         if (C.bez.empty() || C.u.empty()) continue;
-        if (!C.isForest &&
-            (C.kind == swayrecog::CK_Tuft || C.kind == swayrecog::CK_Blade))
-            grassC.push_back(&C);
         if (C.isForest && C.kind == swayrecog::CK_Crown) crownC.push_back(&C);
     }
     auto noOverlap = [&](const std::vector<const swayrecog::Curve*>& v,
@@ -220,7 +227,6 @@ int swayRecogGpuSelftestMain(const std::string &) {
                 check((std::min)(a1, b1) - (std::max)(a0, b0) <= 1e-4f, what);
             }
     };
-    noOverlap(grassC, "grass curves x-no-overlap (#8232)");
     noOverlap(crownC, "crowns x-no-overlap (#8232)");
 
     // ── 边界: 空 input ──
