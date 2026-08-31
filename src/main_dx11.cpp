@@ -4314,7 +4314,9 @@ int main(int argc, char **argv) {
         // 鲑113/鲨209/鳐172/豚199/鲸612px)。海豚/鲸额外渲染光照B版(roll260/str2)
         // 与默认版对比 — 调光照鱼体观感必须变化 (#8168: 旧PBR缺失光照毫无效果)
         {
-            struct FishSpec { const char* name; int fsv; float size; float lr, lp, ls; float va = 0.50f; int dbg = 0; float swayB = 0.25f; };
+            // #R9n59: swayB默认0.25→0.0 — 行波扭曲污染形态评测(弓背/尾鳍断开/
+            // 头端勾状伪影全是vfxB行波), 形态审查必须纯净无行波帧(#1699R9h同判例)
+            struct FishSpec { const char* name; int fsv; float size; float lr, lp, ls; float va = 0.50f; int dbg = 0; float swayB = 0.0f; };
             const FishSpec fishes[] = {
                 {"fish_fsv0_minnow",  0, 450.0f, 150, 35, 1.4f},
                 {"fish_fsv1_koi",     1, 95.0f, 150, 35, 1.4f},

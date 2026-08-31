@@ -2839,12 +2839,13 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     if(utag>1.5&&utag<2.5&&fsv==6) {
      // #R9n59: 座头鲸胸鳍FS白底黑斑纹 — 旧纯浅灰白0.78=白色直刀片(特写实锤),
      // 真座头鲸胸鳍=白底+不规则黑斑驳群+后缘深色缘边(whale1.jpg标志)
-     body = mix(body, vec3(0.80,0.83,0.84), 0.68);
-     vec2 wbP = vec2(fract(vUV.x)*16.0, vUV.y*11.0) + fract(vSeed*7.3)*3.0;
+     body = mix(body, vec3(0.80,0.83,0.84), 0.62);
+     // #R9n59b: 斑格7×5放大(16×11=176格时斑径仅4px肉眼不可见)
+     vec2 wbP = vec2(fract(vUV.x)*7.0, vUV.y*5.0) + fract(vSeed*7.3)*3.0;
      vec2 wbId = floor(wbP); vec2 wbFq = fract(wbP)-0.5;
      float wbH = fract(sin(dot(wbId, vec2(29.7,71.3)))*43758.5453);
-     float wblob = smoothstep(0.36,0.10,length(wbFq-(vec2(fract(wbH*7.31),fract(wbH*3.77))-0.5)*0.42))*step(0.40,wbH);
-     body = mix(body, vec3(0.10,0.11,0.13), wblob*0.60);
+     float wblob = smoothstep(0.42,0.10,length(wbFq-(vec2(fract(wbH*7.31),fract(wbH*3.77))-0.5)*0.42))*step(0.30,wbH);
+     body = mix(body, vec3(0.09,0.10,0.12), wblob*0.78);
      body = mix(body, vec3(0.13,0.14,0.16), smoothstep(0.78,0.97,vUV.y)*0.55);
     }
     // 光照(roll/pitch/str)/环境光(图片平均色×ambCoef)/各向异性/法线贴图全参数生效
@@ -2901,10 +2902,12 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         // #R9n58n: 严格评测去蓝化 — cSide/belly偏蓝(渲染图实锤整体蓝灰感),
         // 真宽吻海豚=中性炭灰+暖白腹
         vec3 cBack  = vec3(0.09,0.10,0.11);
-        vec3 cSide  = vec3(0.35,0.35,0.35);
-        vec3 cBelly = vec3(0.80,0.79,0.77);
-        vec3 tri = (vvB < 0.42f) ? mix(cBack, cSide, smoothstep(0.05,0.42,vvB))
-                                 : mix(cSide, cBelly, smoothstep(0.42,0.85,vvB));
+        vec3 cSide  = vec3(0.30,0.30,0.31);
+        vec3 cBelly = vec3(0.72,0.71,0.69);
+        // #R9n59c: 腹白分界下移0.42-0.85→0.55-0.90(渲染实锤体侧洗白, 真宽吻
+        // 海豚腹白只占体侧下1/3, 侧视大面积=中性灰)
+        vec3 tri = (vvB < 0.55f) ? mix(cBack, cSide, smoothstep(0.05,0.55,vvB))
+                                 : mix(cSide, cBelly, smoothstep(0.55,0.90,vvB));
         // #R9n51b: 整体×0.72压暗 — pbr光照把tri洗亮(渲染图实锤背灰偏浅)
         body = mix(body, tri, 0.82) * 0.72;
     }
@@ -3041,6 +3044,9 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #1699R9f: 辐纹0.14→0.10/弦向明暗0.84+0.32→0.90+0.20 — 旧强明暗+强辐纹
     // 把胸鳍切成细碎白刺观感(auto-test实测); 保留质感降低切碎度
     if(utag>0.5&&utag<3.5){
+     // #R9n59: 鲸豚背鳍深灰化移到pbr后 — 旧在pbr前被贴图色重新覆盖(渲染实锤
+     // 背鳍仍蓝色圆帆), 真鲸豚背鳍与背色一致深灰 (#R9n59c: 去蓝色调)
+     if(fsv==5||fsv==6||fsv==9) body=mix(body, body*vec3(0.32,0.32,0.34), 0.75);
      float finG=clamp(vUV.y,0.0,1.0);               // 弦向 0鳍根→1鳍尖
      float finU=fract(vUV.x);                       // 展向
      float rays=sin(finU*26.0+vSeed*3.0)*0.5+0.5;   // 鳍条辐纹(展向条纹)
@@ -3083,9 +3089,11 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // 纵沟不可见, 标准图whale1.jpg喉部=密集平行纵沟) + 座头鲸长嘴线
      if(fsv==6){
       // #R9n58m: 喉腹褶加强0.18→0.28+密度40→52(0.40过强成格子纹, 回调)
-      float pl = 0.5+0.5*sin(ufrac*52.0+1.3);
+      // #R9n59c: 纵沟化 — 旧sin(ufrac×52)=体长向横纹(渲染实锤点状阵), 真喉腹褶
+      // =沿体长方向平行纵沟(环向44条); 振幅沿体长衰减(头端强尾端弱)
+      float pl = 0.5+0.5*sin(vUV.y*44.0+1.3);
       float plW = smoothstep(0.45,0.60,vUV.y);
-      body *= 1.0 - 0.28*pl*plW;
+      body *= 1.0 - 0.26*pl*plW*(1.0-smoothstep(0.30,0.55,ufrac));
       float mwU = smoothstep(0.02,0.05,ufrac)*(1.0-smoothstep(0.22,0.28,ufrac));
       float mwArc = 0.62 - 0.10*sin((ufrac-0.02)*9.0);
       float mouthW = mwU * (1.0-smoothstep(0.014,0.034,abs(vUV.y-mwArc)));
