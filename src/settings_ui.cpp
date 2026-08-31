@@ -78,13 +78,16 @@ static int s_menuCtrlPtAnchor = -1;  // 触发时控制点锚点索引(-1=不在
 static bool s_menuOnCtrlPt = false;  // 触发时右键是否在控制点上(精简菜单)
 
 // ============================================================================
-// #1695: 自动匹配轮廓 — 参数调节小窗口 (仿魔术棒参数, 滑块即时生效)
+// #1736: 自动匹配轮廓 — 参数调节小窗口 (魔术棒参数: 容差/羽化/粒度/缩放)
 // ============================================================================
 // 打开时快照: 原始曲线 + 像素缓冲(编辑器合成/看图解码)
 // 滑块变动 → 立即重拟合写回曲线(实时生效) → 停止变动时落盘(去抖)
 //   - 会话首次触摸参数时pushUndo一次 → Ctrl+Z一步回到原始线框
 //   - 落盘(看图save/编辑器统一历史)在滑块停止拖动的那一帧flush
-// 仅打开未触摸参数 → 纯预览, 关闭时恢复原状(无undo/无落盘)
+// 关闭语义 (#8193):
+//   确认按钮/右上角X → 保留当前匹配线框(未触摸时补记undo+落盘); 失败则恢复原状
+//   取消按钮 → 恢复匹配前线框(弹回本窗口undo, 覆盖中间态落盘)
+//   仅打开未触摸参数且无结果 → 纯预览, 恢复原状(无undo/无落盘)
 static bool s_afWinOpen = false;
 static bool s_afWinValid = false;
 static int s_afCurveIdx = -1;
@@ -175,18 +178,35 @@ static void s_af_flushPersist() {
     }
 }
 
-static void s_ac_closeAutoFitWindow() {
+// 确认关闭: 保留当前匹配的线框并关闭 (确认按钮/右上角X按钮共用)
+//   - 拟合结果有效 → 保留(未触摸过时补记undo, 保证Ctrl+Z可回退) + flush落盘
+//   - 无结果(失败状态) → 恢复匹配前线框(必要时弹回本窗口undo+落盘覆盖中间态)
+static void s_ac_confirmAutoFitWindow() {
     if (!s_afWinOpen) return;
+    auto& v = g_viewer;
     auto& curves = g_overlay.currentCurves();
-    if (!s_afTouched) {
-        // 未触摸参数即关闭: 预览拟合不算数, 恢复原始曲线(无undo/无落盘)
-        if (s_afCurveIdx >= 0 && s_afCurveIdx < (int)curves.size()) {
-            curves[s_afCurveIdx] = s_afOrigCurve;
-            g_viewer.needsUpdate = true;
+    bool idxValid = s_afCurveIdx >= 0 && s_afCurveIdx < (int)curves.size();
+    if (s_afLastFitOk && idxValid) {
+        // 保留当前匹配的线框
+        if (!s_afTouched) {
+            s_afTouched = true;
+            g_overlay.pushUndo(); // 确认接受预览结果 → 补记undo
+            s_afDirty = true;     // 首帧预览未落盘过, 强制flush
         }
+        s_af_flushPersist(); // flush未落盘部分(滑块刚拖完就关的场景)
     } else {
-        // 已实时修改: flush未落盘部分(滑块刚拖完就关的场景)
-        s_af_flushPersist();
+        // 无拟合结果 → 恢复匹配前线框
+        if (idxValid) {
+            curves[s_afCurveIdx] = s_afOrigCurve;
+            v.needsUpdate = true;
+        }
+        if (s_afTouched) {
+            g_overlay.popUndo(); // 弹回本窗口undo条目(不残留无意义快照)
+            if (s_afIsEditorMode)
+                editor::editorNotifyCurveModifiedForHistory();
+            else
+                g_overlay.save(g_overlay.currentImage); // 覆盖可能的中间态落盘
+        }
     }
     s_afWinOpen = false;
     s_afWinValid = false;
@@ -196,43 +216,109 @@ static void s_ac_closeAutoFitWindow() {
     s_afPixels.shrink_to_fit();
 }
 
-// 微调按钮 + 滑块组合 (label, 值, 范围, 步长, 格式)
-static bool s_afSliderWithNudge(const char* label, float* val, float mn,
-                                float mx, float step, const char* fmt) {
-    bool changed = false;
-    float btnW = ImGui::GetFrameHeight() * 1.1f;
-    ImGui::PushID(label);
-    if (ImGui::Button((std::string("-##nudgeL_") + label).c_str(),
-                      ImVec2(btnW, 0))) {
-        *val = std::max(mn, *val - step);
-        changed = true;
+// 取消关闭: 恢复匹配前线框并关闭 (取消按钮)
+static void s_ac_cancelAutoFitWindow() {
+    if (!s_afWinOpen) return;
+    auto& v = g_viewer;
+    auto& curves = g_overlay.currentCurves();
+    if (s_afCurveIdx >= 0 && s_afCurveIdx < (int)curves.size()) {
+        curves[s_afCurveIdx] = s_afOrigCurve;
+        v.needsUpdate = true;
     }
-    ImGui::SameLine();
-    float cw = ImGui::GetWindowContentRegionMax().x -
-               ImGui::GetWindowContentRegionMin().x;
-    ImGui::PushItemWidth(cw - btnW * 2 - ImGui::CalcTextSize(label).x - 24.0f);
-    if (ImGui::SliderFloat(label, val, mn, mx, fmt))
-        changed = true;
-    ImGui::PopItemWidth();
-    ImGui::SameLine();
-    if (ImGui::Button((std::string("+##nudgeR_") + label).c_str(),
-                      ImVec2(btnW, 0))) {
-        *val = std::min(mx, *val + step);
-        changed = true;
+    if (s_afTouched) {
+        g_overlay.popUndo(); // 弹回本窗口undo条目
+        if (s_afIsEditorMode)
+            editor::editorNotifyCurveModifiedForHistory();
+        else
+            g_overlay.save(g_overlay.currentImage); // 覆盖可能的中间态落盘
+    }
+    s_afWinOpen = false;
+    s_afWinValid = false;
+    s_afCurveIdx = -1;
+    // 释放像素快照内存
+    s_afPixels.clear();
+    s_afPixels.shrink_to_fit();
+}
+
+// 长按重复按钮: 首次点击立即触发, 之后长按按io.KeyRepeatRate重复
+// (同粒子面板 pRepeatButton #1654)
+static bool s_afRepeatButton(const char* label, const ImVec2& size) {
+    ImGui::PushButtonRepeat(true);
+    bool clicked = ImGui::Button(label, size);
+    ImGui::PopButtonRepeat();
+    return clicked;
+}
+
+// 带左右微调按钮的浮点滑条 (参照粒子面板 pSliderFloat 布局#1654):
+//   < 按钮 + 滑条 + > 按钮 + 右侧标签; 步进=(max-min)/1000, 长按重复
+// 返回滑条本体hover状态(供tooltip; IsItemHovered在组合控件后指向末项)
+// changed(可选)=值是否变化
+static bool s_afSliderFloat(const char* label, float* v, float mn, float mx,
+                            const char* fmt, bool* changed = nullptr) {
+    bool ch = false;
+    float step = (mx - mn) * 0.001f;
+    float btnW = ImGui::GetFrameHeight() * 0.7f;
+    float lblW = ImGui::CalcTextSize(_(label)).x + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::PushID(label);
+    if (s_afRepeatButton("<", {btnW, 0})) {
+        *v = std::clamp(*v - step, mn, mx);
+        ch = true;
+    }
+    ImGui::SameLine(0, 2);
+    float avail = ImGui::GetContentRegionAvail().x;
+    ImGui::SetNextItemWidth(std::max(avail - btnW - lblW - 6.0f, 40.0f));
+    ch = ImGui::SliderFloat("##s", v, mn, mx, fmt) || ch;
+    bool hov = ImGui::IsItemHovered();
+    ImGui::SameLine(0, 2);
+    if (s_afRepeatButton(">", {btnW, 0})) {
+        *v = std::clamp(*v + step, mn, mx);
+        ch = true;
     }
     ImGui::PopID();
-    return changed;
+    ImGui::SameLine();
+    ImGui::TextUnformatted(_(label));
+    if (changed) *changed = ch;
+    return hov;
+}
+
+// 带左右微调按钮的整型滑条 (同上布局; 步进=max(1, 范围/1000))
+static bool s_afSliderInt(const char* label, int* v, int mn, int mx,
+                          bool* changed = nullptr) {
+    bool ch = false;
+    int step = std::max(1, (int)(((float)(mx - mn) * 0.001f) + 0.5f));
+    float btnW = ImGui::GetFrameHeight() * 0.7f;
+    float lblW = ImGui::CalcTextSize(_(label)).x + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::PushID(label);
+    if (s_afRepeatButton("<", {btnW, 0})) {
+        *v = std::clamp(*v - step, mn, mx);
+        ch = true;
+    }
+    ImGui::SameLine(0, 2);
+    float avail = ImGui::GetContentRegionAvail().x;
+    ImGui::SetNextItemWidth(std::max(avail - btnW - lblW - 6.0f, 40.0f));
+    ch = ImGui::SliderInt("##s", v, mn, mx) || ch;
+    bool hov = ImGui::IsItemHovered();
+    ImGui::SameLine(0, 2);
+    if (s_afRepeatButton(">", {btnW, 0})) {
+        *v = std::clamp(*v + step, mn, mx);
+        ch = true;
+    }
+    ImGui::PopID();
+    ImGui::SameLine();
+    ImGui::TextUnformatted(_(label));
+    if (changed) *changed = ch;
+    return hov;
 }
 
 void renderAutoFitContourWindow() {
     if (!s_afWinOpen) return;
     auto& v = g_viewer;
 
-    // 曲线索引失效(外部删除/切图) → 关闭(未触摸恢复/已修改flush)
+    // 曲线索引失效(外部删除/切图) → 确认关闭(保留状态/恢复+落盘)
     {
         auto& curves = g_overlay.currentCurves();
         if (s_afCurveIdx < 0 || s_afCurveIdx >= (int)curves.size()) {
-            s_ac_closeAutoFitWindow();
+            s_ac_confirmAutoFitWindow();
             return;
         }
     }
@@ -353,7 +439,7 @@ void renderAutoFitContourWindow() {
     s_afWinValid = true;
     if (!s_afWinOpen) {
         ImGui::End();
-        s_ac_closeAutoFitWindow(); // X按钮: 未触摸恢复原状/已修改保留
+        s_ac_confirmAutoFitWindow(); // X按钮 = 确认(保留当前匹配线框)
         return;
     }
 
@@ -364,31 +450,52 @@ void renderAutoFitContourWindow() {
                         s_afIsEditorMode ? _("编辑器") : _("看图"));
     ImGui::Separator();
 
+    // 参数滑块 (参照图片编辑模式"魔术棒"参数; 粒子面板式左右微调按钮布局)
+    // 滑块参数变化立刻更新匹配的线框 (下方参数一致性检查触发refit)
     bool changed = false;
-    (void)changed; // refit由参数一致性检查触发, 此处仅收集UI变更
-    changed |= s_afSliderWithNudge(_("搜索范围"), &s_afParams.searchScale,
-                                   0.02f, 0.40f, 0.01f, "%.2f");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _("线框法线方向搜索边缘的最大距离(对角线比例)"));
-    changed |= s_afSliderWithNudge(_("边缘强度"), &s_afParams.minContrast,
-                                   4.0f, 60.0f, 1.0f, "%.0f");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _("识别为边缘所需的最小明暗对比度\n值越小越灵敏(细节多但易误吸纹理)"));
-    changed |= s_afSliderWithNudge(_("就近吸附"), &s_afParams.distDecay,
-                                   8.0f, 120.0f, 2.0f, "%.0f");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _("值越小越优先吸附离线框近的边缘\n值越大允许吸附更远的强边缘"));
-    changed |= s_afSliderWithNudge(_("细节精度"), &s_afParams.rdpEps,
-                                   0.5f, 4.0f, 0.1f, "%.1f");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", _("轮廓简化容差(像素)\n值越小控制点越多(细节丰富)\n值越大控制点越少(更平滑)"));
+    {
+        int tolI = (int)std::lround(s_afParams.tolerance);
+        bool ch = false;
+        bool hov = s_afSliderInt(_("容差"), &tolI, 0, 255, &ch);
+        if (ch)
+            s_afParams.tolerance = (float)tolI;
+        if (hov)
+            ImGui::SetTooltip("%s", _("与种子点颜色的相似度阈值\n值越大匹配范围越广"));
+        changed |= ch;
+    }
+    {
+        int feaI = (int)std::lround(s_afParams.feather);
+        bool ch = false;
+        bool hov = s_afSliderInt(_("羽化"), &feaI, 0, 50, &ch);
+        if (ch)
+            s_afParams.feather = (float)feaI;
+        if (hov)
+            ImGui::SetTooltip("%s", _("匹配区域边缘柔化半径(像素)\n值越大轮廓越平滑"));
+        changed |= ch;
+    }
+    {
+        bool ch = false;
+        bool hov = s_afSliderFloat(_("粒度"), &s_afParams.precision, 0.1f, 3.0f,
+                                   "%.2f", &ch);
+        if (hov)
+            ImGui::SetTooltip("%s", _("轮廓简化容差(像素)\n值越小控制点越多(细节丰富)\n值越大控制点越少(更平滑)"));
+        changed |= ch;
+    }
+    {
+        bool ch = false;
+        bool hov = s_afSliderFloat(_("缩放"), &s_afParams.scale, 0.0f, 1.0f,
+                                   "%.2f", &ch);
+        if (hov)
+            ImGui::SetTooltip("%s", _("0.50=原样匹配\n减小=线框向内收缩匹配轮廓\n增大=线框向外扩张匹配轮廓(最大全图)"));
+        changed |= ch;
+    }
 
     // 状态行: 吸附比例/结果
     ImGui::Separator();
     // 参数与上次拟合不一致 → 立即重拟合(滑块即时生效)
     // 注: 窗口刚打开的首次refit是默认参数预览(未触摸), 不置touched
     bool firstShow = !s_afLastFitOk && !(s_afParams == s_afLastFitParams) &&
-                     (s_afLastFitParams.searchScale < 0); // 首帧标记(-1哨兵)
+                     (s_afLastFitParams.tolerance < 0); // 首帧标记(-1哨兵)
     if (firstShow) {
         // 首帧默认参数纯预览: 不记undo不置touched
         auto& curves = g_overlay.currentCurves();
@@ -418,7 +525,7 @@ void renderAutoFitContourWindow() {
                             _("控制点"));
     } else {
         ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.4f, 1.0f), "%s",
-                           _("未找到轮廓 — 调整参数或移动线框靠近物体边缘"));
+                           _("匹配失败 — 调整容差或缩放参数"));
     }
 
     // 滑块停止拖动 → 落盘(去抖: 拖动中不save, 每帧检查是否无新变动)
@@ -431,37 +538,19 @@ void renderAutoFitContourWindow() {
         s_afSliderActive = active;
     }
 
-    // 按钮: 撤销修改 / 恢复默认 / 关闭 (无应用按钮 — 滑块即时生效)
+    // 按钮: 取消(恢复匹配前线框并关闭) / 确认(保留当前匹配线框并关闭)
+    // 右上角X按钮等同"确认"
     ImGui::Separator();
-    if (ImGui::Button(_("撤销修改"), ImVec2(contentW * 0.30f, 0))) {
-        // 恢复到打开时的原始线框
-        auto& curves = g_overlay.currentCurves();
-        if (s_afCurveIdx >= 0 && s_afCurveIdx < (int)curves.size()) {
-            curves[s_afCurveIdx] = s_afOrigCurve;
-            s_afParams = ContourFitParams();
-            s_afLastFitParams = ContourFitParams{-1, -1, -1, -1};
-            s_afLastFitOk = false;
-            s_afTouched = false;
-            s_afDirty = false;
-            v.needsUpdate = true;
-            v.showToast(_("已恢复原线框"));
-            if (s_afIsEditorMode) {
-                editor::editorNotifyCurveModifiedForHistory();
-            } else {
-                g_overlay.save(g_overlay.currentImage);
-            }
-        }
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(_("恢复默认"), ImVec2(contentW * 0.30f, 0))) {
-        s_afParams = ContourFitParams();
-        if (!(s_afParams == s_afLastFitParams))
-            refit();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(_("关闭"), ImVec2(contentW * 0.30f, 0))) {
+    float btnW = contentW * 0.5f - 4.0f;
+    if (ImGui::Button(_("取消"), ImVec2(btnW, 0))) {
         ImGui::End();
-        s_ac_closeAutoFitWindow();
+        s_ac_cancelAutoFitWindow();
+        return;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(_("确认"), ImVec2(contentW - btnW - 8.0f, 0))) {
+        ImGui::End();
+        s_ac_confirmAutoFitWindow();
         return;
     }
 
@@ -621,6 +710,31 @@ static json configToJson() {
   j["wind"]["direction"] = gp.windDirection;
   j["wind"]["wavelength"] = gp.windWavelength;
   j["wind"]["frequency"] = gp.windFrequency;
+  // 树林/草地随风摆动 (#1694 v12 — 识别形态学参数+摆动物理参数, 无UI)
+  j["sway"]["version"] = 2;   // v2: recog* 语义改 UV (v1 = mask 格 — 旧值全部忽略)
+  j["sway"]["cap_tree"] = g_config.swayCapTree;
+  j["sway"]["grass_amp_mult"] = g_config.swayGrassAmpMult;
+  j["sway"]["grass_freq_min"] = g_config.swayGrassFreqMin;
+  j["sway"]["grass_freq_max"] = g_config.swayGrassFreqMax;
+  j["sway"]["grass_freq_wind_lo"] = g_config.swayGrassFreqWindLo;
+  j["sway"]["grass_freq_wind_hi"] = g_config.swayGrassFreqWindHi;
+  j["sway"]["grass_bend_v_len"] = g_config.swayGrassBendVLen;
+  j["sway"]["grass_bend_v_amp"] = g_config.swayGrassBendVAmp;
+  j["sway"]["grass_wave_h_len"] = g_config.swayGrassWaveHLen;
+  j["sway"]["grass_wave_h_amp"] = g_config.swayGrassWaveHAmp;
+  j["sway"]["grass_drive_gain"] = g_config.swayGrassDriveGain;
+  j["sway"]["tree_bend_amp"] = g_config.swayTreeBendAmp;
+  j["sway"]["grass_bend_amp"] = g_config.swayGrassBendAmp;
+  j["sway"]["recog_min_depth"] = g_config.recogMinDepth;
+  j["sway"]["recog_blade_max_w"] = g_config.recogBladeMaxW;
+  j["sway"]["recog_blade_min_depth"] = g_config.recogBladeMinDepth;
+  j["sway"]["recog_tri_crown_ext"] = g_config.recogTriCrownExt;
+  j["sway"]["recog_ell_crown_v"] = g_config.recogEllCrownV;
+  j["sway"]["fbtest_settle"] = g_config.fbTestSettle;
+  j["sway"]["fbtest_beat_gap"] = g_config.fbTestBeatGap;
+  j["sway"]["fbtest_seq_gap"] = g_config.fbTestSeqGap;
+  j["sway"]["fbtest_seq_frames"] = g_config.fbTestSeqFrames;
+  j["sway"]["fbtest_tail_frames"] = g_config.fbTestTailFrames;
   // AirWave (PhysicsParams管理的字段用gp, 开关/基础参数用g_config)
   j["airwave"]["version"] = 3;  // v3: 删除climax_mult, 新增base_force
   j["airwave"]["enabled"] = g_config.airwaveEnabled;
@@ -884,6 +998,35 @@ static void jsonToConfig(const json &j) {
   g_config.windDirection = get("wind", "direction", g_config.windDirection);
   g_config.windWavelength = get("wind", "wavelength", g_config.windWavelength);
   g_config.windFrequency = get("wind", "frequency", g_config.windFrequency);
+  // 树林/草地随风摆动 (#1694) — sway 版本迁移:
+  //   v0/v1 = recog* 旧格语义 (mask 格, minDepth=4 等) — 与 v13 的 UV 语义
+  //   完全不同, 旧值必须全部忽略 (否则 minDepth=4.0 UV 毒杀全部凸起)
+  //   v2 = UV 语义 (当前)
+  if (get("sway", "version", 0) >= 2) {
+    g_config.swayCapTree = get("sway", "cap_tree", g_config.swayCapTree);
+    g_config.swayGrassAmpMult = get("sway", "grass_amp_mult", g_config.swayGrassAmpMult);
+    g_config.swayGrassFreqMin = get("sway", "grass_freq_min", g_config.swayGrassFreqMin);
+    g_config.swayGrassFreqMax = get("sway", "grass_freq_max", g_config.swayGrassFreqMax);
+    g_config.swayGrassFreqWindLo = get("sway", "grass_freq_wind_lo", g_config.swayGrassFreqWindLo);
+    g_config.swayGrassFreqWindHi = get("sway", "grass_freq_wind_hi", g_config.swayGrassFreqWindHi);
+    g_config.swayGrassBendVLen = get("sway", "grass_bend_v_len", g_config.swayGrassBendVLen);
+    g_config.swayGrassBendVAmp = get("sway", "grass_bend_v_amp", g_config.swayGrassBendVAmp);
+    g_config.swayGrassWaveHLen = get("sway", "grass_wave_h_len", g_config.swayGrassWaveHLen);
+    g_config.swayGrassWaveHAmp = get("sway", "grass_wave_h_amp", g_config.swayGrassWaveHAmp);
+    g_config.swayGrassDriveGain = get("sway", "grass_drive_gain", g_config.swayGrassDriveGain);
+    g_config.swayTreeBendAmp = get("sway", "tree_bend_amp", g_config.swayTreeBendAmp);
+    g_config.swayGrassBendAmp = get("sway", "grass_bend_amp", g_config.swayGrassBendAmp);
+    g_config.recogMinDepth = get("sway", "recog_min_depth", g_config.recogMinDepth);
+    g_config.recogBladeMaxW = get("sway", "recog_blade_max_w", g_config.recogBladeMaxW);
+    g_config.recogBladeMinDepth = get("sway", "recog_blade_min_depth", g_config.recogBladeMinDepth);
+    g_config.recogTriCrownExt = get("sway", "recog_tri_crown_ext", g_config.recogTriCrownExt);
+    g_config.recogEllCrownV = get("sway", "recog_ell_crown_v", g_config.recogEllCrownV);
+    g_config.fbTestSettle = get("sway", "fbtest_settle", g_config.fbTestSettle);
+    g_config.fbTestBeatGap = get("sway", "fbtest_beat_gap", g_config.fbTestBeatGap);
+    g_config.fbTestSeqGap = get("sway", "fbtest_seq_gap", g_config.fbTestSeqGap);
+    g_config.fbTestSeqFrames = get("sway", "fbtest_seq_frames", g_config.fbTestSeqFrames);
+    g_config.fbTestTailFrames = get("sway", "fbtest_tail_frames", g_config.fbTestTailFrames);
+  }
   // AirWave — 版本迁移: v1(旧默认值)→v2(新默认值)
   {
       int awVer = get("airwave", "version", 0);
@@ -3019,8 +3162,8 @@ void renderSettingsWindow() {
           configSliderFloat(_("律动力度倍率"), &g_config.airwaveBeatMult, 0, 100, "%.1f");
           configSliderFloat(_("重低音力度倍率"), &g_config.airwaveBassMult, 0, 200, "%.1f");
           configSliderFloat(_("全图气动倍率"), &g_config.airwaveIdleMult, 0, 2, "%.2f");
-          configSliderFloat(_("力度方向(0~360°,-1随机)"), &g_config.airwaveDirection, -1.0f, 360.0f, "%.1f°");
-          configSliderFloat(_("气动方向(0~360°,-1随机)"), &g_config.airwaveAeroDirection, -1.0f, 360.0f, "%.1f°");
+          configSliderFloat(_("力度方向"), &g_config.airwaveDirection, -1.0f, 360.0f, "%.1f°");
+          configSliderFloat(_("气动方向"), &g_config.airwaveAeroDirection, -1.0f, 360.0f, "%.1f°");
           configSliderFloat(_("全图布料增强"), &g_config.airwaveClothBoost, 0, 100, "%.1f");
         }
 
@@ -3304,7 +3447,7 @@ void renderSettingsWindow() {
                      "%.3f");
       sysSliderFloat(_("持续时间(秒)"), &systemPhysics().windDuration, 0.1f, 3.0f,
                      "%.1f");
-      sysSliderFloat(_("方向(0~360°,-1随机)"), &systemPhysics().windDirection, -1.0f,
+      sysSliderFloat(_("方向"), &systemPhysics().windDirection, -1.0f,
                      360.0f, "%.1f°");
       sysSliderFloat(_("波纹波长"), &systemPhysics().windWavelength, 0.0f, 10.0f,
                      "%.3f");

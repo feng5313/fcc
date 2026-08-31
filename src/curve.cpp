@@ -38,6 +38,10 @@ namespace fcc_embedded {
     size_t metaSize();
 }
 
+// #1736: 自动匹配轮廓中间步骤调试钩子 (curve.h 声明; selftest 设置导出)
+std::function<void(int step, const uint8_t *mask, int W, int H)>
+    g_contourFitDebugHook;
+
 // 访问当前音乐内嵌封面的原始编码数据 (由 plugin_host.cpp 提供)
 // 用于音乐模式下从内嵌封面图片(如ID3v2/FLAC中提取的JPEG/PNG)读取线框元数据
 namespace music_cover_meta {
@@ -671,6 +675,14 @@ void OverlayState::pushUndo() {
   if (undoStack.size() > MAX_UNDO)
     undoStack.erase(undoStack.begin());
   redoStack.clear(); // new action invalidates redo history
+}
+
+bool OverlayState::popUndo() {
+  // 编辑器模式没有push过, 无栈可弹
+  if (activeCurveOverride || undoStack.empty())
+    return false;
+  undoStack.pop_back();
+  return true;
 }
 
 bool OverlayState::undo() {
@@ -2211,22 +2223,29 @@ bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
 }
 
 // ============================================================================
-// #1695: 自动匹配轮廓 — 沿线框法线方向搜索边缘并吸附线框
+// #1736: 自动匹配轮廓 — 魔术棒语义 + 线框法线吸附 (以原始线框为基础匹配)
 // ============================================================================
-// 思路:
-//   1. 对当前线框做密集采样得到参考路径 (矩形沿周长等距重采样;
-//      曲线用 Catmull-Rom 采样后按弧长~2px间距插值加密)
-//   2. 在每个采样点处, 沿路径法线方向 ±searchR 范围内搜索灰度梯度极大值:
-//      采样候选点, 与其法线内侧 edgeSpan 处做差分 → diff=|Δg|,
-//      score=(diff/255)/(1+d/32) 距离衰减, 选加权分最高者;
-//      要求两侧灰度差≥minEdgeContrast 才视为有效边缘 (抗纯色噪声)
-//   3. 未吸附到边缘的采样点用最近吸附点对插值补齐;
-//      吸附比例≥40% 才整体成功 (否则判定"未找到轮廓")
-//   4. 两轮3点滑动平滑 → Ramer-Douglas-Peucker 简化 → 替换锚点
-//      (闭合路径从最大跨距点对拆分为两段开放路径分别简化)
-//   5. 矩形线框匹配后转为曲线线框(isRect=false), 保留inverted/物理参数
-// 性能: 每候选2次9像素采样, 周长~8000点×100候选 ≈ 数百万像素读取 <50ms,
-//   单次菜单操作可接受
+// 思路 (容差/羽化/粒度参数语义同图片编辑模式魔术棒; 匹配始终围绕原始线框):
+//   1. 线框→像素多边形 (矩形4角升级贝塞尔角点后CR采样; 曲线Catmull-Rom采样)
+//   2. 多边形扫描线光栅化 + chamfer距离场 → 内切圆心 = flood fill种子
+//      (线框内部最深处, 避免种子落在凹陷/边缘/小块纹理上)
+//   3. 容差 flood fill (4邻域): 与种子颜色RGBA通道差平方和 ≤ tolerance²×4
+//   4. 羽化: mask bbox局部可分离高斯模糊 (sigma=radius/2, 同 featherSelection)
+//   5. 二值化 >64 → 缩放: 距离场 re-threshold
+//      k=(scale-0.5)*2; k<0 腐蚀 distIn>-k×maxIn (0=收缩至消失);
+//      k>0 膨胀 distOut≤k×diag (1.0=扩张至全图)
+//   6. 参考路径: 线框沿弧长~2px等距密集采样
+//   7. 法线吸附(双准则): 每个采样点沿法线±R(线框bbox对角线×0.15+缩放位移)
+//      搜索 a) mask边界最近处(容差/羽化语义, 亚像素中点定位)
+//           b) 无mask边界时回退灰度梯度边缘(原#1695三重条件, 保照片可用性)
+//      吸附率≥40%才成功 — 结果与原始线框强关联,
+//      线框附近无任何边界(如容差过大扩散全图/纯色图)时判失败回退原状
+//   8. 离群剔除(位移>3×中位数回退) → 未吸附点最近吸附对插值补齐 →
+//      3点滑动平滑×2 → RDP简化(粒度) → 相邻重复点去除 → 长直边细分 → 上限192
+//   9. 归一化输出, 继承inverted/physics/objectKind; 矩形→曲线(isRect=false)
+// snapRatio = 吸附采样点比例 (0~1)
+// 性能: flood fill+距离变换 O(W×H) + 法线吸附O(采样点×R),
+//   1600×1200 圆形全流程 ~40ms, 滑块拖动即时刷新
 bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                          const uint8_t *rgba, int W, int H,
                          const ContourFitParams &params, float *snapRatio) {
@@ -2237,51 +2256,776 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   if (inCurve.anchors.size() < 3)
     return false;
 
-  // 1. 参考路径采样 --------------------------------------------------------
-  // 锚点是归一化坐标 → 先转像素坐标
-  // 矩形: 4角直线多边形沿周长~2px等距重采样 (矩形无中点信息)
-  // 曲线: Catmull-Rom 24段/弧 采样后按弧长~2px线性插值加密
-  std::vector<ImVec2> path;
+  // ---- 1. 线框 → 像素多边形 ------------------------------------------
+  std::vector<ImVec2> poly;
   {
     std::vector<ImVec2> pixelAnchors;
     pixelAnchors.reserve(inCurve.anchors.size());
     for (auto &a : inCurve.anchors)
       pixelAnchors.push_back(ImVec2(a.x * (float)W, a.y * (float)H));
-    std::vector<ImVec2> coarse;
-    if (inCurve.isRect) {
-      coarse = pixelAnchors; // 4角闭合多边形
-    } else {
-      coarse = sampleClosedCurve(pixelAnchors, 24, false);
+    // isRect: sampleClosedCurve 内部升级贝塞尔角点后 CR 采样(直边零偏差);
+    // 曲线: Catmull-Rom 24段/弧
+    poly = sampleClosedCurve(pixelAnchors, 24, inCurve.isRect);
+    // 去除退化重复点 (含首尾闭合重复)
+    std::vector<ImVec2> cleaned;
+    cleaned.reserve(poly.size());
+    for (auto &p : poly) {
+      if (!cleaned.empty()) {
+        ImVec2 &q = cleaned.back();
+        if (std::fabs(p.x - q.x) < 1e-4f && std::fabs(p.y - q.y) < 1e-4f)
+          continue;
+      }
+      cleaned.push_back(p);
     }
-    if ((int)coarse.size() < 4)
+    if (cleaned.size() >= 2) {
+      ImVec2 &f = cleaned.front();
+      ImVec2 &b = cleaned.back();
+      if (std::fabs(f.x - b.x) < 1e-4f && std::fabs(f.y - b.y) < 1e-4f)
+        cleaned.pop_back();
+    }
+    poly = std::move(cleaned);
+    if (poly.size() < 3)
       return false;
-    // 计算周长
+  }
+
+  // ---- chamfer两遍扫描近似欧氏距离 (m=输入mask; srcFg=源为前景集合) ----
+  auto chamfer = [&](const std::vector<uint8_t> &m, bool srcFg) {
+    const float d1 = 1.0f, d2 = 1.41421356f;
+    std::vector<float> dist((size_t)W * H);
+    for (int y = 0; y < H; y++)
+      for (int x = 0; x < W; x++) {
+        bool fg = m[(size_t)y * W + x] != 0;
+        dist[(size_t)y * W + x] = (fg == srcFg) ? 0.0f : 1e9f;
+      }
+    for (int y = 0; y < H; y++)
+      for (int x = 0; x < W; x++) {
+        float &d = dist[(size_t)y * W + x];
+        if (d == 0)
+          continue;
+        if (x > 0)
+          d = std::min(d, dist[(size_t)y * W + x - 1] + d1);
+        if (y > 0)
+          d = std::min(d, dist[(size_t)(y - 1) * W + x] + d1);
+        if (x > 0 && y > 0)
+          d = std::min(d, dist[(size_t)(y - 1) * W + x - 1] + d2);
+        if (x < W - 1 && y > 0)
+          d = std::min(d, dist[(size_t)(y - 1) * W + x + 1] + d2);
+      }
+    for (int y = H - 1; y >= 0; y--)
+      for (int x = W - 1; x >= 0; x--) {
+        float &d = dist[(size_t)y * W + x];
+        if (d == 0)
+          continue;
+        if (x < W - 1)
+          d = std::min(d, dist[(size_t)y * W + x + 1] + d1);
+        if (y < H - 1)
+          d = std::min(d, dist[(size_t)(y + 1) * W + x] + d1);
+        if (x < W - 1 && y < H - 1)
+          d = std::min(d, dist[(size_t)(y + 1) * W + x + 1] + d2);
+        if (x > 0 && y < H - 1)
+          d = std::min(d, dist[(size_t)(y + 1) * W + x - 1] + d2);
+      }
+    return dist;
+  };
+
+  // ---- 2. 多边形光栅化 + 距离场 → 内切圆心 = flood fill种子 -----------
+  int seedX = -1, seedY = -1;
+  std::vector<uint8_t> inside((size_t)W * H, 0); // 线框内区(3b背景采样排除用)
+  {
+    std::vector<float> xhits;
+    for (int y = 0; y < H; y++) {
+      float sy = y + 0.5f;
+      xhits.clear();
+      for (size_t i = 0; i < poly.size(); i++) {
+        ImVec2 a = poly[i], b = poly[(i + 1) % poly.size()];
+        if ((a.y <= sy && b.y > sy) || (b.y <= sy && a.y > sy)) {
+          float t = (sy - a.y) / (b.y - a.y);
+          xhits.push_back(a.x + t * (b.x - a.x));
+        }
+      }
+      if (xhits.size() < 2)
+        continue;
+      std::sort(xhits.begin(), xhits.end());
+      for (size_t i = 0; i + 1 < xhits.size(); i += 2) {
+        int x0 = std::clamp((int)std::lround(xhits[i]), 0, W - 1);
+        int x1 = std::clamp((int)std::lround(xhits[i + 1]), 0, W - 1);
+        for (int x = x0; x <= x1; x++)
+          inside[(size_t)y * W + x] = 255;
+      }
+    }
+    auto dtrans = chamfer(inside, false); // inside内像素到外部的距离
+    float best = 0;
+    for (int y = 1; y < H - 1; y++)
+      for (int x = 1; x < W - 1; x++) {
+        size_t i = (size_t)y * W + x;
+        if (inside[i] && dtrans[i] > best) {
+          best = dtrans[i];
+          seedX = x;
+          seedY = y;
+        }
+      }
+    if (seedX < 0)
+      return false; // 多边形完全出图/退化
+  }
+
+  // ---- 3a. 灰度/亮度色度缓存 (#8208: HSV多维分析 → YCbCr亮度/色度分离;
+  //      亮度差与色度差独立度量, 银灰vs白底等"仅亮度差"边界可分辨) --------
+  std::vector<float> grayMap((size_t)W * H);
+  std::vector<float> cbMap((size_t)W * H); // Cb-128 [-128,127]
+  std::vector<float> crMap((size_t)W * H); // Cr-128
+  {
+    const uint8_t *src = rgba;
+    for (size_t i = 0; i < (size_t)W * H; i++) {
+      float r = src[i * 4], g = src[i * 4 + 1], b = src[i * 4 + 2];
+      grayMap[i] = 0.299f * r + 0.587f * g + 0.114f * b; // Y
+      cbMap[i] = -0.169f * r - 0.331f * g + 0.5f * b;    // Cb-128
+      crMap[i] = 0.5f * r - 0.419f * g - 0.081f * b;     // Cr-128
+    }
+  }
+  auto gray = [&](int x, int y) -> float {
+    return grayMap[(size_t)y * W + x];
+  };
+  // YCbCr加权颜色距离²: 亮度差 + 色度差×0.25²权重(人眼色度敏感度低,
+  // 色度阈值相对放宽 → 渐变同色系区域更易连通, 强色差边界更清晰)
+  auto yccDist2 = [&](size_t i, float y, float cb, float cr) -> float {
+    float dy = grayMap[i] - y;
+    float dcb = cbMap[i] - cb;
+    float dcr = crMap[i] - cr;
+    return dy * dy + (dcb * dcb + dcr * dcr) * 0.0625f;
+  };
+
+  // ---- 3. 容差 flood fill (4邻域, YCbCr多维度量) -----------------------
+  const uint8_t *seedPx = rgba + ((size_t)seedY * W + seedX) * 4;
+  float tol = std::max(params.tolerance, 0.0f);
+  int tol2 = (int)(tol * tol);
+  std::vector<uint8_t> mask((size_t)W * H, 0);
+  {
+    size_t si = (size_t)seedY * W + seedX;
+    float sY = grayMap[si], sCb = cbMap[si], sCr = crMap[si];
+    auto colorMatch = [&](int x, int y) {
+      return yccDist2((size_t)y * W + x, sY, sCb, sCr) <= (float)tol2;
+    };
+    std::vector<uint8_t> vis((size_t)W * H, 0);
+    std::vector<std::pair<int, int>> queue;
+    queue.reserve((size_t)(W * H) / 4 + 16);
+    size_t head = 0;
+    queue.push_back({seedX, seedY});
+    vis[(size_t)seedY * W + seedX] = 1;
+    while (head < queue.size()) {
+      auto [x, y] = queue[head++];
+      mask[(size_t)y * W + x] = 255;
+      const int nb[4][2] = {{x + 1, y}, {x - 1, y}, {x, y + 1}, {x, y - 1}};
+      for (auto &nn : nb) {
+        int nx = nn[0], ny = nn[1];
+        if (nx < 0 || nx >= W || ny < 0 || ny >= H)
+          continue;
+        if (vis[(size_t)ny * W + nx])
+          continue;
+        if (colorMatch(nx, ny)) {
+          vis[(size_t)ny * W + nx] = 1;
+          queue.push_back({nx, ny});
+        }
+      }
+    }
+  }
+
+  // 高置信背景标记(#8211 salmon回归防护): ①路径=背景估计可靠, mask边界
+  // 可信 → 吸附端禁用Sobel强边缘抢占(鳃盖/嘴部强边缘密集区抢占会跳到
+  // 纹理边缘产生锯齿); ②合并60%路径=同色系混合估计不可靠 → 允许抢占用
+  // 真实图像边缘修正mask边界(whale2头部/背鳍)
+  bool bgStrong = false;
+
+  if (g_contourFitDebugHook)
+    g_contourFitDebugHook(0, mask.data(), W, H);
+
+  // ---- 3b. 背景分割补全: 三范围综合采样背景色 → 非背景区并入目标 -------
+  // 采样范围(#8208): a)线框线条贯穿条带(路径±6px) b)线框外包矩形环带
+  // c)全图四周边缘条带 — 三源合并取RGB通道中位数=背景色(中位数抗噪)。
+  // bgMask=YCbCr距离≤容差的全图像素; 目标 mask |= !bgMask。
+  // 单种子flood fill只覆盖与种子同色区域(鱼身银灰), 无法覆盖目标内部
+  // 颜色多样部分(黑尾/深灰背/白腹); 白底/纯色背景场景深色尾鳍等强对比
+  // 区自动并入, 边界=目标真实轮廓。
+  // 环带背景占比<60% → 背景不均匀(复杂照片) → 禁用退回fg+梯度回退。
+  {
+    float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    for (auto &p : poly) {
+      bx0 = std::min(bx0, p.x);
+      bx1 = std::max(bx1, p.x);
+      by0 = std::min(by0, p.y);
+      by1 = std::max(by1, p.y);
+    }
+    std::vector<uint8_t> rs, gs, bs; // 三源合并采样
+    auto sample = [&](float fx, float fy, std::vector<uint8_t> *dstR = nullptr,
+                      std::vector<uint8_t> *dstG = nullptr,
+                      std::vector<uint8_t> *dstB = nullptr) {
+      int x = (int)(fx + 0.5f), y = (int)(fy + 0.5f);
+      if (x < 0 || x >= W || y < 0 || y >= H)
+        return;
+      const uint8_t *p = rgba + ((size_t)y * W + x) * 4;
+      (dstR ? *dstR : rs).push_back(p[0]);
+      (dstG ? *dstG : gs).push_back(p[1]);
+      (dstB ? *dstB : bs).push_back(p[2]);
+    };
+    // a) 线框线条贯穿条带: 沿poly路径±6px邻域(线条两侧, 用户画框穿越区)
+    //    单独收集 — 条带均匀(占比≥80%)时是背景色的高置信直接判据
+    std::vector<uint8_t> trs, tgs, tbs;
+    {
+      int stride = std::max(1, (int)poly.size() / 512);
+      for (size_t i = 0; i < poly.size(); i += stride) {
+        ImVec2 &p = poly[i];
+        ImVec2 &q = poly[(i + 1) % poly.size()];
+        float tx = q.x - p.x, ty = q.y - p.y;
+        float tl = std::sqrt(tx * tx + ty * ty);
+        if (tl < 1e-5f)
+          continue;
+        float nx = -ty / tl * 6.0f, ny = tx / tl * 6.0f;
+        sample(p.x + nx, p.y + ny, &trs, &tgs, &tbs);
+        sample(p.x - nx, p.y - ny, &trs, &tgs, &tbs);
+        sample(p.x, p.y, &trs, &tgs, &tbs); // 线上点(线条自身覆盖处)
+      }
+    }
+    // b) 线框外包矩形环带: bbox外扩12%框带, 步进4px
+    float margin = 0.12f * std::max(bx1 - bx0, by1 - by0) + 4.0f;
+    int ex0 = std::max(0, (int)(bx0 - margin));
+    int ey0 = std::max(0, (int)(by0 - margin));
+    int ex1 = std::min(W - 1, (int)(bx1 + margin));
+    int ey1 = std::min(H - 1, (int)(by1 + margin));
+    for (int y = ey0; y <= ey1; y += 4)
+      for (int x = ex0; x <= ex1; x += 4) {
+        if (inside[(size_t)y * W + x])
+          continue; // 排除线框内(目标区)
+        sample((float)x, (float)y);
+      }
+    // c) 全图四周边缘条带(四边各6%, 步进4px) — 目标通常不在图像边缘
+    {
+      int bw = std::max(4, (int)(std::min(W, H) * 0.06f));
+      for (int y = 0; y < H; y += 4)
+        for (int x = 0; x < W; x += 4) {
+          if (x < bw || x >= W - bw || y < bw || y >= H - bw)
+            sample((float)x, (float)y);
+        }
+    }
+    // 背景判定: ①线框贯穿条带占比≥80% = 高置信直接判据(用户画框穿越区
+    // 纯色 → 该色即背景, #8204 风主指示); ②否则三源合并占比≥60% 启用
+    float bgR = 0, bgG = 0, bgB = 0;
+    bool bgUsable = false;
+    auto med = [](std::vector<uint8_t> &v) {
+      std::sort(v.begin(), v.end());
+      return (float)v[v.size() / 2];
+    };
+    auto toY = [&](float r, float g, float b) {
+      return 0.299f * r + 0.587f * g + 0.114f * b;
+    };
+    auto toCb = [&](float r, float g, float b) {
+      return -0.169f * r - 0.331f * g + 0.5f * b;
+    };
+    auto toCr = [&](float r, float g, float b) {
+      return 0.5f * r - 0.419f * g - 0.081f * b;
+    };
+    auto ratioNear = [&](std::vector<uint8_t> &v1, std::vector<uint8_t> &v2,
+                         std::vector<uint8_t> &v3, float by, float bcb,
+                         float bcr) {
+      int nearCnt = 0;
+      for (size_t i = 0; i < v1.size(); i++) {
+        float dy = toY(v1[i], v2[i], v3[i]) - by;
+        float dcb = toCb(v1[i], v2[i], v3[i]) - bcb;
+        float dcr = toCr(v1[i], v2[i], v3[i]) - bcr;
+        if (dy * dy + (dcb * dcb + dcr * dcr) * 0.0625f <= (float)tol2)
+          nearCnt++;
+      }
+      return v1.empty()
+                 ? 0.0f
+                 : (float)nearCnt * 100.0f / (float)v1.size();
+    };
+    // ① 条带高置信判据 (占比≥80%)
+    if ((int)trs.size() >= 32) {
+      bgR = med(trs);
+      bgG = med(tgs);
+      bgB = med(tbs);
+      if (ratioNear(trs, tgs, tbs, toY(bgR, bgG, bgB),
+                    toCb(bgR, bgG, bgB),
+                    toCr(bgR, bgG, bgB)) >= 80.0f) {
+        bgUsable = true;
+        bgStrong = true;
+      }
+    }
+    // ② 三源合并占比≥60%
+    if (!bgUsable && (int)rs.size() >= 32) {
+      bgR = med(rs);
+      bgG = med(gs);
+      bgB = med(bs);
+      if (ratioNear(rs, gs, bs, toY(bgR, bgG, bgB), toCb(bgR, bgG, bgB),
+                    toCr(bgR, bgG, bgB)) >= 60.0f)
+        bgUsable = true;
+    }
+    if (bgUsable) {
+      float bgY = toY(bgR, bgG, bgB), bgCb = toCb(bgR, bgG, bgB),
+            bgCr = toCr(bgR, bgG, bgB);
+        // 非背景并入限种子区G邻域内: 目标=fg ∪ (!bg ∩ dist(fg)≤G)
+        // (#8212 trees: 远处草地阴影/邻近灌木与线框无关, 不并入;
+        //  G=法线吸附搜索半径同源, 树冠亮面等贴邻区正常并入)
+        // bg判定容差×1.5: 背景色是估计值有误差, 海水/天空渐变带应宽松
+        // 归入背景(边界由轮廓梯度兜底), 防止渐变桥把水印/浪花等噪声
+        // 与目标连通后并入 (#8211 whale2 水印凸起根因)
+        float diagPoly = std::sqrt((bx1 - bx0) * (bx1 - bx0) +
+                                   (by1 - by0) * (by1 - by0));
+        float scaleSpan = std::fabs(params.scale - 0.5f) * 2.0f *
+                          std::sqrt((float)W * W + (float)H * H);
+        float G = std::clamp(diagPoly * 0.15f + scaleSpan, 4.0f, 4096.0f);
+        std::vector<uint8_t> fgCopy = mask;
+        auto distFg = chamfer(fgCopy, true); // 各像素到fgMask的距离
+        float bgTol2 = (float)tol2 * 2.25f;  // 1.5² 宽松背景容差
+        // 边缘阻断生长 (#8211 whale2 根治): 全场一次并入把"隔着真实轮廓
+        // 的大片同色系背景"(亮海水)并进mask, mask边界=背景内部色变线/3d
+        // 裁剪人工边界(无目标语义)→吸附乱线/贴线框。BFS从fg0生长, 阻断
+        // 条件=颜色跳变 或 强图像边缘(Sobel>100): 草纹/体表纹理色差大但
+        // 非边缘(低Sobel)畅通, 鲸/水·树/天真实轮廓双高阻断 → mask边界
+        // 收敛到真实轮廓
+        {
+          auto sobelMag = [&](int x, int y) -> float {
+            auto gg = [&](int xx, int yy) {
+              return grayMap[(size_t)std::clamp(yy, 0, H - 1) * W +
+                             std::clamp(xx, 0, W - 1)];
+            };
+            float gx = (gg(x + 1, y - 1) + 2 * gg(x + 1, y) +
+                        gg(x + 1, y + 1)) -
+                       (gg(x - 1, y - 1) + 2 * gg(x - 1, y) +
+                        gg(x - 1, y + 1));
+            float gy = (gg(x - 1, y + 1) + 2 * gg(x, y + 1) +
+                        gg(x + 1, y + 1)) -
+                       (gg(x - 1, y - 1) + 2 * gg(x, y - 1) +
+                        gg(x + 1, y - 1));
+            return std::sqrt(gx * gx + gy * gy);
+          };
+          const float growTol2 = 64.0f;      // 相邻色差跳变阈值 (8²)
+          const float edgeMag = 100.0f;      // 强图像边缘阻断阈值
+          std::vector<uint8_t> vis((size_t)W * H, 0);
+          std::vector<int> queue;
+          queue.reserve((size_t)(W * H) / 4 + 16);
+          // 种子队列: 现有fg边界的非bg宽松邻像素
+          for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+              size_t i = (size_t)y * W + x;
+              if (!mask[i])
+                continue;
+              const int nb[4][2] = {{x + 1, y}, {x - 1, y},
+                                    {x, y + 1}, {x, y - 1}};
+              for (auto &nn : nb) {
+                int nx = nn[0], ny = nn[1];
+                if (nx < 0 || nx >= W || ny < 0 || ny >= H)
+                  continue;
+                size_t j = (size_t)ny * W + nx;
+                if (vis[j] || mask[j])
+                  continue;
+                if (yccDist2(j, bgY, bgCb, bgCr) <= bgTol2)
+                  continue; // 背景色 → 永不并入
+                if (distFg[j] > G)
+                  continue; // 种子区G邻域语义总闸
+                vis[j] = 1;
+                queue.push_back((int)j);
+              }
+            }
+          size_t head = 0;
+          while (head < queue.size()) {
+            int ci = queue[head++];
+            size_t i = (size_t)ci;
+            mask[i] = 255;
+            float cy = grayMap[i], cb = cbMap[i], cr = crMap[i];
+            int x = ci % W, y = ci / W;
+            const int nb[4][2] = {{x + 1, y}, {x - 1, y},
+                                  {x, y + 1}, {x, y - 1}};
+            for (auto &nn : nb) {
+              int nx = nn[0], ny = nn[1];
+              if (nx < 0 || nx >= W || ny < 0 || ny >= H)
+                continue;
+              size_t j = (size_t)ny * W + nx;
+              if (vis[j] || mask[j])
+                continue;
+              if (yccDist2(j, bgY, bgCb, bgCr) <= bgTol2)
+                continue;
+              if (distFg[j] > G)
+                continue;
+              if (yccDist2(j, cy, cb, cr) > growTol2)
+                continue; // 与邻接已并入像素颜色跳变 → 阻断
+              if (sobelMag(nx, ny) > edgeMag)
+                continue; // 强图像边缘=真实轮廓 → 不跨
+              vis[j] = 1;
+              queue.push_back((int)j);
+            }
+          }
+        }
+        // 连通性过滤: 目标=与种子空间连通的区域 — 排除远处与线框无关的
+        // 非背景噪声块(白浪花/漂浮物等, #8211 whale2右侧凸起根因)
+        {
+          std::vector<uint8_t> conn((size_t)W * H, 0);
+          std::vector<uint8_t> vis((size_t)W * H, 0);
+          std::vector<std::pair<int, int>> queue;
+          queue.reserve((size_t)(W * H) / 4 + 16);
+          size_t head = 0;
+          queue.push_back({seedX, seedY});
+          vis[(size_t)seedY * W + seedX] = 1;
+          while (head < queue.size()) {
+            auto [x, y] = queue[head++];
+            conn[(size_t)y * W + x] = 255;
+            const int nb[4][2] = {{x + 1, y}, {x - 1, y},
+                                  {x, y + 1}, {x, y - 1}};
+            for (auto &nn : nb) {
+              int nx = nn[0], ny = nn[1];
+              if (nx < 0 || nx >= W || ny < 0 || ny >= H)
+                continue;
+              if (vis[(size_t)ny * W + nx])
+                continue;
+              if (mask[(size_t)ny * W + nx]) {
+                vis[(size_t)ny * W + nx] = 1;
+                queue.push_back({nx, ny});
+              }
+            }
+          }
+          mask = std::move(conn);
+        }
+      }
+  }
+
+  if (g_contourFitDebugHook)
+    g_contourFitDebugHook(1, mask.data(), W, H);
+
+  // ---- 3c. 框内主类校验 (#8212 trees 多目标混合框选, 通用非过拟合) ------
+  // 线框内是"目标+背景"混合(多棵树+草地间隙/卵石+水+草)时, 单种子flood
+  // fill的种子可能落在背景类上 → fgMask只占框内少数且与用户意图不符。
+  // fg∩inside < inside的25% → 触发双类分割; fg>75% (#8213 grasses: 框内
+  // 草+水面+卵石全被容差吞掉 → mask无判别力 → 吸附率崩) 对称触发。
+  // 2-means(YCbCr, 亮度主轴初始化)聚类; 目标类=框内占比-框外占比最大者
+  // (框内显著存在、框外稀少 = 用户框住的目标); 分裂结果框内占比20~90%
+  // 质量守卫通过才采用, 否则保留原mask; mask=目标类重构+连通过滤。
+  {
+    int inCnt = 0, fgIn = 0;
+    for (int i = 0; i < W * H; i++)
+      if (inside[i]) {
+        inCnt++;
+        if (mask[i])
+          fgIn++;
+      }
+    if (inCnt > 0 && (fgIn * 100 < inCnt * 25 || fgIn * 100 > inCnt * 75)) {
+      // 触发条件(保守, 视觉验证: 50%阈值会破坏salmon等fg占40-90%的正常
+      // 场景): fg只占框内<25% = 种子明显落在少数派背景类才重度干预
+      // 线框内像素采样(步进2px)
+      std::vector<size_t> idx;
+      for (int y = 0; y < H; y += 2)
+        for (int x = 0; x < W; x += 2)
+          if (inside[(size_t)y * W + x])
+            idx.push_back((size_t)y * W + x);
+      if ((int)idx.size() >= 64) {
+        // 初始中心: 框内亮度四分位 (稳定主轴初始化)
+        std::vector<float> ys;
+        ys.reserve(idx.size());
+        for (size_t k = 0; k < idx.size(); k++)
+          ys.push_back(grayMap[idx[k]]);
+        std::sort(ys.begin(), ys.end());
+        float c1[3] = {ys[ys.size() / 4], 0, 0};
+        float c2[3] = {ys[ys.size() * 3 / 4], 0, 0};
+        auto memOf = [&](size_t i) {
+          float d1 = (grayMap[i] - c1[0]) * (grayMap[i] - c1[0]) +
+                     ((cbMap[i] - c1[1]) * (cbMap[i] - c1[1]) +
+                      (crMap[i] - c1[2]) * (crMap[i] - c1[2])) *
+                         0.0625f;
+          float d2 = (grayMap[i] - c2[0]) * (grayMap[i] - c2[0]) +
+                     ((cbMap[i] - c2[1]) * (cbMap[i] - c2[1]) +
+                      (crMap[i] - c2[2]) * (crMap[i] - c2[2])) *
+                         0.0625f;
+          return d1 <= d2 ? 0 : 1;
+        };
+        int nFin[2] = {0, 0};
+        for (int it = 0; it < 8; it++) { // 2-means迭代
+          float s[2][3] = {{0, 0, 0}, {0, 0, 0}};
+          nFin[0] = nFin[1] = 0;
+          for (size_t k = 0; k < idx.size(); k++) {
+            size_t i = idx[k];
+            int m = memOf(i);
+            s[m][0] += grayMap[i];
+            s[m][1] += cbMap[i];
+            s[m][2] += crMap[i];
+            nFin[m]++;
+          }
+          if (nFin[0]) {
+            c1[0] = s[0][0] / nFin[0];
+            c1[1] = s[0][1] / nFin[0];
+            c1[2] = s[0][2] / nFin[0];
+          }
+          if (nFin[1]) {
+            c2[0] = s[1][0] / nFin[1];
+            c2[1] = s[1][1] / nFin[1];
+            c2[2] = s[1][2] / nFin[1];
+          }
+        }
+        if (nFin[0] > 0 && nFin[1] > 0) {
+          // 目标类判定: 框内占比 - 框外占比 (差大者=用户框住的目标)
+          auto classScore = [&](const float *c) {
+            int inC = 0, inT = 0, outC = 0, outT = 0;
+            for (int y = 0; y < H; y += 3)
+              for (int x = 0; x < W; x += 3) {
+                size_t i = (size_t)y * W + x;
+                float d = (grayMap[i] - c[0]) * (grayMap[i] - c[0]) +
+                          ((cbMap[i] - c[1]) * (cbMap[i] - c[1]) +
+                           (crMap[i] - c[2]) * (crMap[i] - c[2])) *
+                              0.0625f;
+                bool mem = d <= (float)tol2;
+                if (inside[i]) {
+                  inT++;
+                  if (mem)
+                    inC++;
+                } else {
+                  outT++;
+                  if (mem)
+                    outC++;
+                }
+              }
+            float rin = inT ? (float)inC / inT : 0;
+            float rout = outT ? (float)outC / outT : 0;
+            return rin - rout;
+          };
+          const float *tc = classScore(c1) >= classScore(c2) ? c1 : c2;
+          const float *bc = classScore(c1) >= classScore(c2) ? c2 : c1;
+          // 重构mask: Voronoi最近类中心分割(与2-means一致, 类半径自适应;
+          // 固定容差会因类离散度>用户容差而几乎空集) — 全图目标类像素
+          std::vector<uint8_t> nm((size_t)W * H, 0);
+          for (int i = 0; i < W * H; i++) {
+            float dt = (grayMap[i] - tc[0]) * (grayMap[i] - tc[0]) +
+                       ((cbMap[i] - tc[1]) * (cbMap[i] - tc[1]) +
+                        (crMap[i] - tc[2]) * (crMap[i] - tc[2])) *
+                           0.0625f;
+            float db = (grayMap[i] - bc[0]) * (grayMap[i] - bc[0]) +
+                       ((cbMap[i] - bc[1]) * (cbMap[i] - bc[1]) +
+                        (crMap[i] - bc[2]) * (crMap[i] - bc[2])) *
+                           0.0625f;
+            if (dt <= db)
+              nm[i] = 255;
+          }
+          // 连通过滤: 从框内目标类像素BFS(种子可能已不属于新目标类)
+          {
+            std::vector<uint8_t> conn((size_t)W * H, 0);
+            std::vector<uint8_t> vis((size_t)W * H, 0);
+            std::vector<std::pair<int, int>> queue;
+            int sx = -1, sy = -1;
+            for (int y = 0; y < H && sx < 0; y += 2)
+              for (int x = 0; x < W; x += 2)
+                if (inside[(size_t)y * W + x] && nm[(size_t)y * W + x]) {
+                  sx = x;
+                  sy = y;
+                  break;
+                }
+            if (sx >= 0) {
+              queue.reserve((size_t)(W * H) / 4 + 16);
+              size_t head = 0;
+              queue.push_back({sx, sy});
+              vis[(size_t)sy * W + sx] = 1;
+              while (head < queue.size()) {
+                auto [x, y] = queue[head++];
+                conn[(size_t)y * W + x] = 255;
+                const int nb[4][2] = {{x + 1, y}, {x - 1, y},
+                                      {x, y + 1}, {x, y - 1}};
+                for (auto &nn : nb) {
+                  int nx = nn[0], ny = nn[1];
+                  if (nx < 0 || nx >= W || ny < 0 || ny >= H)
+                    continue;
+                  if (vis[(size_t)ny * W + nx])
+                    continue;
+                  if (nm[(size_t)ny * W + nx]) {
+                    vis[(size_t)ny * W + nx] = 1;
+                    queue.push_back({nx, ny});
+                  }
+                }
+              }
+            }
+            // 质量守卫(#8213 grasses): 分裂后目标类框内占比20~90%才采用
+            // (分裂退化成全吞/全空时保留原mask, 最坏不劣化)
+            int newIn = 0;
+            for (int i = 0; i < W * H; i++)
+              if (inside[i] && conn[i])
+                newIn++;
+            bool guardOk =
+                inCnt > 0 && newIn * 100 >= inCnt * 20 &&
+                newIn * 100 <= inCnt * 90;
+            if (guardOk)
+              mask = std::move(conn);
+          }
+        }
+      }
+    }
+  }
+
+  if (g_contourFitDebugHook)
+    g_contourFitDebugHook(2, mask.data(), W, H);
+
+  // ---- 3d. 目标范围约束: mask ∩= 线框G邻域 ("线框附近匹配"语义总闸) ----
+  // 目标类像素若在线框外远处(同类相邻树冠/延伸物), 超出G不纳入吸附目标,
+  // 防止红线伸出用户框选范围 (#8212 trees 框外树冠)
+  {
+    float px0 = 1e9f, py0 = 1e9f, px1 = -1e9f, py1 = -1e9f;
+    for (auto &p : poly) {
+      px0 = std::min(px0, p.x);
+      px1 = std::max(px1, p.x);
+      py0 = std::min(py0, p.y);
+      py1 = std::max(py1, p.y);
+    }
+    float diagPoly = std::sqrt((px1 - px0) * (px1 - px0) +
+                               (py1 - py0) * (py1 - py0));
+    float scaleSpanG = std::fabs(params.scale - 0.5f) * 2.0f *
+                       std::sqrt((float)W * W + (float)H * H);
+    float G2 = std::clamp(diagPoly * 0.15f + scaleSpanG, 4.0f, 4096.0f);
+    auto distIn = chamfer(inside, true); // 全图像素到线框内区的距离
+    for (int i = 0; i < W * H; i++)
+      if (mask[i] && distIn[i] > G2)
+        mask[i] = 0;
+  }
+
+  if (g_contourFitDebugHook)
+    g_contourFitDebugHook(3, mask.data(), W, H);
+
+  // ---- 3e. 形态学开运算(r=2px): 去叶簇级孤立毛刺, 保持主轮廓形状 ------
+  {
+    const float rOpen = 2.0f;
+    auto distIn2 = chamfer(mask, false); // 前景到背景距离
+    std::vector<uint8_t> ero((size_t)W * H, 0);
+    for (int i = 0; i < W * H; i++)
+      if (mask[i] && distIn2[i] >= rOpen)
+        ero[i] = 255;
+    auto distEro = chamfer(ero, true); // 腐蚀图外像素到腐蚀图的距离
+    for (int i = 0; i < W * H; i++) {
+      if (ero[i])
+        continue; // 腐蚀核保留
+      mask[i] = (distEro[i] <= rOpen) ? 255 : 0; // 邻近回膨胀, 其余清除
+    }
+  }
+
+  if (g_contourFitDebugHook)
+    g_contourFitDebugHook(4, mask.data(), W, H);
+
+  // ---- 4. 羽化: mask bbox局部可分离高斯模糊 (sigma=radius/2) ----------
+  float feather = std::clamp(params.feather, 0.0f, 50.0f);
+  if (feather >= 0.5f) {
+    int r = (int)std::ceil(feather);
+    int bx0 = W, by0 = H, bx1 = -1, by1 = -1;
+    for (int y = 0; y < H; y++) {
+      const uint8_t *row = &mask[(size_t)y * W];
+      for (int x = 0; x < W; x++) {
+        if (row[x]) {
+          bx0 = std::min(bx0, x);
+          bx1 = std::max(bx1, x);
+          by0 = std::min(by0, y);
+          by1 = std::max(by1, y);
+        }
+      }
+    }
+    if (bx1 < 0)
+      return false; // 空mask(种子自身必在, 纯保险)
+    bx0 = std::max(bx0 - r - 1, 0);
+    by0 = std::max(by0 - r - 1, 0);
+    bx1 = std::min(bx1 + r + 1, W - 1);
+    by1 = std::min(by1 + r + 1, H - 1);
+    int bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
+    float sigma = std::max(feather / 2.0f, 0.5f);
+    float t2s2 = 2.0f * sigma * sigma;
+    std::vector<float> kern((size_t)r * 2 + 1);
+    float ksum = 0;
+    for (int i = -r; i <= r; i++) {
+      kern[i + r] = std::exp(-(float)(i * i) / t2s2);
+      ksum += kern[i + r];
+    }
+    for (auto &v : kern)
+      v /= ksum;
+    std::vector<float> tmp((size_t)bw * bh);
+    for (int y = by0; y <= by1; y++) {
+      const uint8_t *sr = &mask[(size_t)y * W];
+      float *dr = &tmp[(size_t)(y - by0) * bw];
+      for (int x = bx0; x <= bx1; x++) {
+        float a = 0;
+        for (int kk = -r; kk <= r; kk++) {
+          int nx = std::clamp(x + kk, bx0, bx1);
+          a += sr[nx] * kern[kk + r];
+        }
+        dr[x - bx0] = a;
+      }
+    }
+    for (int x = 0; x < bw; x++) {
+      std::vector<float> col((size_t)bh);
+      for (int y = 0; y < bh; y++)
+        col[y] = tmp[(size_t)y * bw + x];
+      for (int y = 0; y < bh; y++) {
+        float a = 0;
+        for (int kk = -r; kk <= r; kk++) {
+          int ny = std::clamp(y + kk, 0, bh - 1);
+          a += col[ny] * kern[kk + r];
+        }
+        mask[(size_t)(y + by0) * W + (x + bx0)] =
+            (uint8_t)std::clamp(a + 0.5f, 0.0f, 255.0f);
+      }
+    }
+  }
+
+  if (g_contourFitDebugHook)
+    g_contourFitDebugHook(5, mask.data(), W, H);
+
+  // ---- 5. 二值化 (≥128=0.5等值线: 高斯模糊的0.5等值线保持原边界位置,
+  //      羽化只平滑不位移; >64会外移边界破坏吸附精度) ----------------------
+  for (auto &v : mask)
+    v = v >= 128 ? 255 : 0;
+  if (g_contourFitDebugHook)
+    g_contourFitDebugHook(6, mask.data(), W, H);
+
+  // ---- 6. 缩放: 距离场 re-threshold (内收/外扩) ------------------------
+  float k = (params.scale - 0.5f) * 2.0f;
+  if (k < -0.001f) {
+    // 向内收缩: 腐蚀 distIn > (-k)×maxIn (scale=0 → 收缩至消失=失败)
+    auto dist = chamfer(mask, false);
+    float maxIn = 0;
+    for (int i = 0; i < W * H; i++)
+      if (mask[i])
+        maxIn = std::max(maxIn, dist[i]);
+    float shrink = -k * maxIn;
+    for (int i = 0; i < W * H; i++)
+      if (mask[i] && dist[i] <= shrink)
+        mask[i] = 0;
+  } else if (k > 0.001f) {
+    // 向外扩张: 膨胀 distOut ≤ k×diag (scale=1 → 全图覆盖)
+    float diag = std::sqrt((float)W * W + (float)H * H);
+    float expand = k * diag;
+    auto dist = chamfer(mask, true);
+    for (int i = 0; i < W * H; i++)
+      if (!mask[i] && dist[i] <= expand)
+        mask[i] = 255;
+  }
+
+  if (g_contourFitDebugHook)
+    g_contourFitDebugHook(7, mask.data(), W, H);
+
+  // ---- 7. 参考路径: 线框沿弧长~2px等距密集采样 ------------------------
+  std::vector<ImVec2> path;
+  float diagR;
+  {
     float perim = 0;
-    int nc = (int)coarse.size();
+    int nc = (int)poly.size();
     for (int i = 0; i < nc; i++) {
-      ImVec2 &a = coarse[i];
-      ImVec2 &b = coarse[(i + 1) % nc];
+      ImVec2 &a = poly[i];
+      ImVec2 &b = poly[(i + 1) % nc];
       perim += std::sqrt((b.x - a.x) * (b.x - a.x) +
                          (b.y - a.y) * (b.y - a.y));
     }
     if (perim < 8)
       return false;
-    // 目标间距: 周长/采样数 ≈ 2px (限制采样总数 256~16384 防退化)
     int target = std::clamp((int)(perim / 2.0f), 256, 16384);
     float stepArc = perim / target;
-    // 沿多边形边按弧长均匀采样
     path.reserve(target + 8);
     float need = stepArc;
     int idx = 0;
-    ImVec2 cur = coarse[0];
+    ImVec2 cur = poly[0];
     path.push_back(cur);
     for (int guard = 0; guard < target * 2 && idx < nc; guard++) {
-      ImVec2 nxt = coarse[(idx + 1) % nc];
+      ImVec2 nxt = poly[(idx + 1) % nc];
       float segLen = std::sqrt((nxt.x - cur.x) * (nxt.x - cur.x) +
                                (nxt.y - cur.y) * (nxt.y - cur.y));
       if (segLen < 1e-6f) { // 退化边: 跳到下一顶点
         idx++;
-        cur = coarse[idx % nc];
+        cur = poly[idx % nc];
         continue;
       }
       if (segLen >= need) {
@@ -2298,128 +3042,305 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
     if ((int)path.size() < 16)
       return false;
+    // 线框bbox对角线 → 法线搜索半径 R (0.15×对角线, 4~300px)
+    float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+    for (auto &p : path) {
+      minX = std::min(minX, p.x);
+      maxX = std::max(maxX, p.x);
+      minY = std::min(minY, p.y);
+      maxY = std::max(maxY, p.y);
+    }
+    diagR = std::sqrt((maxX - minX) * (maxX - minX) +
+                      (maxY - minY) * (maxY - minY));
   }
+  // 搜索半径: 基础=线框bbox对角线×0.15; 缩放滑块会移动mask边界
+  // (腐蚀/膨胀最多±imgDiag), 故按缩放位移量扩展, 保证放大/缩小到极限仍可吸附
+  float scaleSpan = std::fabs(params.scale - 0.5f) * 2.0f *
+                    std::sqrt((float)W * W + (float)H * H);
+  int R = (int)std::clamp(diagR * 0.15f + scaleSpan, 4.0f, 4096.0f);
+  // 主动放大(scale>0.5)时图像边框=合法mask边界(全图语义);
+  // 原样/缩小时图框不算目标边界(防止无关联匹配吸到图框)
+  bool allowImageEdge = params.scale > 0.501f;
 
-  // 外接矩形对角线 → 搜索半径 (params.searchScale×对角线, 4~300px)
-  float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
-  for (auto &p : path) {
-    minX = std::min(minX, p.x);
-    maxX = std::max(maxX, p.x);
-    minY = std::min(minY, p.y);
-    maxY = std::max(maxY, p.y);
-  }
-  float diag = std::sqrt((maxX - minX) * (maxX - minX) +
-                         (maxY - minY) * (maxY - minY));
-  float searchR = std::clamp(diag * params.searchScale, 4.0f, 300.0f);
-  int R = (int)searchR;
-
-  // 灰度缓存: 预计算全图灰度(一次遍历), gray()为1px查表
-  // 后续Sobel/差分全部查表, 避免重复9像素采样
-  std::vector<float> grayMap((size_t)W * H);
-  {
-    const uint8_t *src = rgba;
-    for (size_t i = 0; i < (size_t)W * H; i++)
-      grayMap[i] = 0.299f * src[i * 4] + 0.587f * src[i * 4 + 1] +
-                   0.114f * src[i * 4 + 2];
-  }
-  auto gray = [&](int x, int y) -> float {
-    return grayMap[(size_t)y * W + x];
-  };
-
-  // 2. 逐采样点: 法线方向双向搜索真实边缘 ------------------------------
-  // 边缘判定(三重条件, 抗纹理噪声):
-  //   a) 局部Sobel幅值 ≥ minGrad (真实边缘必有显著梯度)
-  //   b) 梯度方向与搜索法线对齐 |∇g·n|/|∇g| ≥ cos45° (排除沿轮廓的纹理)
-  //   c) 跨边缘对比: 候选两侧±edgeSpan灰度差 ≥ minEdgeContrast (排除细纹理线)
-  // 选择: score = sobel/255 × 对齐度 × exp(-d/decay) — 强指数距离衰减
-  //   保证吸附到"最近的真边缘"而非"远处最强边缘"
+  // ---- 8. 最近边界点吸附: mask边界像素全提取+空间网格, 每个线框采样点
+  //      吸附到R内最近边界点 — 完整跟随凹形细节(嘴裂/鳍凹, #8204 嘴部根因:
+  //      旧"法线首个跳变"会跨凹口直线连到对侧), 无交替跳变噪声 ------------
   int n = (int)path.size();
-  std::vector<ImVec2> fitted(path.size());
-  std::vector<bool> snapped(path.size(), false);
+  std::vector<ImVec2> fitted(n);
+  std::vector<bool> snapped(n, false);
   int snapCount = 0;
-  const float minEdgeContrast = params.minContrast; // 跨边缘两侧最小灰度差
-  const float edgeSpan = 4.0f;                      // 跨边缘采样距离(法向内外)
-  const float minGrad = params.minContrast;         // Sobel幅值阈值(与对比联动)
-  const float distDecay = params.distDecay;         // 距离衰减尺度(px)
-  for (int i = 0; i < n; i++) {
-    ImVec2 &p = path[i];
-    fitted[i] = p; // 默认保持原位置
-    // 法线 = 路径切线旋转90°
-    ImVec2 &pa = path[(i + n - 1) % n];
-    ImVec2 &pb = path[(i + 1) % n];
-    float tx = pb.x - pa.x, ty = pb.y - pa.y;
-    float tlen = std::sqrt(tx * tx + ty * ty);
-    if (tlen < 1e-6f)
-      continue;
-    float nx = -ty / tlen, ny = tx / tlen;
-
-    float cx = (float)std::clamp((int)(p.x + 0.5f), 1, W - 2);
-    float cy = (float)std::clamp((int)(p.y + 0.5f), 1, H - 2);
-    float bestScore = 0;
-    float bestD = 0;
-    for (int off = -R; off <= R; off++) {
-      if (off > -2 && off < 2)
-        continue; // 跳过±1避免吸附自身
-      float fx = cx + nx * off, fy = cy + ny * off;
-      int sx = (int)(fx + 0.5f), sy = (int)(fy + 0.5f);
-      if (sx < 2 || sx >= W - 2 || sy < 2 || sy >= H - 2)
-        continue;
-      // a) Sobel幅值
-      float g00 = gray(sx - 1, sy - 1), g10 = gray(sx, sy - 1),
-            g20 = gray(sx + 1, sy - 1);
-      float g01 = gray(sx - 1, sy), g21 = gray(sx + 1, sy);
-      float g02 = gray(sx - 1, sy + 1), g12 = gray(sx, sy + 1),
-            g22 = gray(sx + 1, sy + 1);
-      float gxv = (g20 + 2 * g21 + g22) - (g00 + 2 * g01 + g02);
-      float gyv = (g02 + 2 * g12 + g22) - (g00 + 2 * g10 + g20);
-      float mag = std::sqrt(gxv * gxv + gyv * gyv);
-      if (mag < minGrad)
-        continue;
-      // b) 梯度方向与法线对齐(边缘法线=梯度方向)
-      float gmagInv = 1.0f / std::max(mag, 1e-6f);
-      float align = std::fabs(gxv * nx + gyv * ny) * gmagInv; // |cosθ|
-      if (align < 0.707f)
-        continue; // >45°夹角排除
-      // c) 跨边缘对比(法向内外edgeSpan处)
-      int ix = (int)(fx - nx * edgeSpan + 0.5f);
-      int iy = (int)(fy - ny * edgeSpan + 0.5f);
-      int ox = (int)(fx + nx * edgeSpan + 0.5f);
-      int oy = (int)(fy + ny * edgeSpan + 0.5f);
-      if (ix < 0 || ix >= W || iy < 0 || iy >= H)
-        continue;
-      if (ox < 0 || ox >= W || oy < 0 || oy >= H)
-        continue;
-      float diff = std::fabs(gray(ox, oy) - gray(ix, iy));
-      if (diff < minEdgeContrast)
-        continue;
-      float d = std::fabs((float)off);
-      // score = 梯度强度 × 对齐度 × 指数距离衰减
-      float score = (mag / 255.0f) * align * std::exp(-d / distDecay);
-      if (score > bestScore) {
-        bestScore = score;
-        bestD = (float)off;
+  {
+    // 8.1 边界像素提取: mask前景且4邻域含背景(或触及图像边缘)
+    std::vector<ImVec2> bpts;
+    bpts.reserve(8192);
+    for (int y = 0; y < H; y++)
+      for (int x = 0; x < W; x++) {
+        size_t i = (size_t)y * W + x;
+        if (!mask[i])
+          continue;
+        bool edge = x == 0 || x == W - 1 || y == 0 || y == H - 1 ||
+                    !mask[i - 1] || !mask[i + 1] || !mask[i - W] ||
+                    !mask[i + W];
+        if (edge)
+          bpts.push_back(ImVec2((float)x, (float)y));
+      }
+    if (bpts.empty())
+      return false;
+    // 8.2 空间网格 (cell=32px)
+    const int CELL = 32;
+    int gw = (W + CELL - 1) / CELL, gh = (H + CELL - 1) / CELL;
+    std::vector<std::vector<int>> grid((size_t)gw * gh);
+    for (int k = 0; k < (int)bpts.size(); k++) {
+      int gx = std::clamp((int)bpts[k].x / CELL, 0, gw - 1);
+      int gy = std::clamp((int)bpts[k].y / CELL, 0, gh - 1);
+      grid[(size_t)gy * gw + gx].push_back(k);
+    }
+    // 8.3 逐线框采样点: R邻域候选边界点按距离排序, 首个通过梯度验证者吸附。
+    //     梯度验证(通用): 真实轮廓必伴颜色落差, 排除fg渐变截止假边界;
+    //     阈值与容差联动(低对比差5+小容差2=用户要求尊重弱边界, clamp 3~6);
+    //     采样距离随羽化自适应(过渡带加宽2σ需跨带);
+    //     缩放(scale≠0.5)时边界是人工的, 跳过验证(否则系统性误拒)
+    bool scaleSkipGrad = std::fabs(params.scale - 0.5f) > 0.001f;
+    float vd = 3.0f + feather;
+    float gThr = std::clamp(params.tolerance / 4.0f, 3.0f, 6.0f);
+    std::vector<std::pair<float, int>> cand;
+    // 吸附连续性传播 (#8211 whale2 乱线根治): 真实轮廓上相邻采样点的吸附
+    // 目标沿轮廓连续移动(≈采样速度); 跳到远处无关强边缘(水印/背景色变线)
+    // 的候选与上一吸附目标相距远超采样间隔 → 拒绝。gap越大允许跳越远。
+    int lastIdx = -1;          // 前一个成功吸附的采样点序号
+    ImVec2 lastQ(0, 0);        // 其吸附目标
+    for (int i = 0; i < n; i++) {
+      ImVec2 &p = path[i];
+      fitted[i] = p; // 默认保持原位置
+      // 法线 = 路径切线旋转90° (候选全拒时的Sobel梯度回退方向)
+      ImVec2 &pa = path[(i + n - 1) % n];
+      ImVec2 &pb = path[(i + 1) % n];
+      float tx = pb.x - pa.x, ty = pb.y - pa.y;
+      float tlen = std::sqrt(tx * tx + ty * ty);
+      float nx = 0, ny = 0;
+      if (tlen >= 1e-6f) {
+        nx = -ty / tlen;
+        ny = tx / tlen;
+      }
+      int gx0 = std::clamp(((int)p.x - R) / CELL, 0, gw - 1);
+      int gx1 = std::clamp(((int)p.x + R) / CELL, 0, gw - 1);
+      int gy0 = std::clamp(((int)p.y - R) / CELL, 0, gh - 1);
+      int gy1 = std::clamp(((int)p.y + R) / CELL, 0, gh - 1);
+      cand.clear();
+      for (int gy = gy0; gy <= gy1; gy++)
+        for (int gx = gx0; gx <= gx1; gx++)
+          for (int k : grid[(size_t)gy * gw + gx]) {
+            float dx = bpts[k].x - p.x, dy = bpts[k].y - p.y;
+            float d2 = dx * dx + dy * dy;
+            if (d2 <= (float)R * R)
+              cand.push_back({d2, k});
+          }
+      // A. Sobel法线边缘搜索 (前置计算: 强真实边缘可抢占mask候选)
+      //    三重条件: 幅值+法线对齐+跨边缘对比 (原#1695边缘强度),
+      //    score = 幅值×对齐度×指数距离衰减
+      float sobScore = 0, sobOff = 0;
+      if (tlen >= 1e-6f) {
+        const float minGrad = 10.0f; // Sobel幅值阈值 (原#1695默认边缘强度)
+        // 跨边缘对比阈值: 仅极低容差(tol<8, 用户明确要求尊重低对比边界,
+        // #8193 tol-small 低对比圆差5)时放低到3, 其余保持10 — 真实照片
+        // 中等容差(16)下放低会吸附大量弱噪声边缘形成乱线
+        const float diffThr = params.tolerance < 8.0f ? 3.0f : 10.0f;
+        const float edgeSpan = 4.0f; // 跨边缘采样距离(法向内外)
+        for (int off = 1; off <= R && sobScore == 0; off++) {
+          for (int s = 0; s < 2 && sobScore == 0; s++) {
+            float o = s ? -(float)off : (float)off;
+            float fx = p.x + nx * o, fy = p.y + ny * o;
+            int sx = (int)(fx + 0.5f), sy = (int)(fy + 0.5f);
+            if (sx < 2 || sx >= W - 2 || sy < 2 || sy >= H - 2)
+              continue;
+            float g00 = gray(sx - 1, sy - 1), g10 = gray(sx, sy - 1),
+                  g20 = gray(sx + 1, sy - 1);
+            float g01 = gray(sx - 1, sy), g21 = gray(sx + 1, sy);
+            float g02 = gray(sx - 1, sy + 1), g12 = gray(sx, sy + 1),
+                  g22 = gray(sx + 1, sy + 1);
+            float gxv = (g20 + 2 * g21 + g22) - (g00 + 2 * g01 + g02);
+            float gyv = (g02 + 2 * g12 + g22) - (g00 + 2 * g10 + g20);
+            float mag = std::sqrt(gxv * gxv + gyv * gyv);
+            if (mag < minGrad)
+              continue;
+            // 边缘法线(梯度方向)与吸附法线对齐(排除沿轮廓的纹理)
+            float gmagInv = 1.0f / std::max(mag, 1e-6f);
+            float align = std::fabs(gxv * nx + gyv * ny) * gmagInv;
+            if (align < 0.707f)
+              continue;
+            // 跨边缘对比(法向内外edgeSpan处, 排除细纹理线)
+            int ix = (int)(fx - nx * edgeSpan + 0.5f);
+            int iy = (int)(fy - ny * edgeSpan + 0.5f);
+            int ox = (int)(fx + nx * edgeSpan + 0.5f);
+            int oy = (int)(fy + ny * edgeSpan + 0.5f);
+            if (ix < 0 || ix >= W || iy < 0 || iy >= H)
+              continue;
+            if (ox < 0 || ox >= W || oy < 0 || oy >= H)
+              continue;
+            float diff = std::fabs(gray(ox, oy) - gray(ix, iy));
+            if (diff < diffThr)
+              continue;
+            float score = (mag / 255.0f) * align *
+                          std::exp(-std::fabs(o) / 40.0f);
+            if (score > sobScore) {
+              sobScore = score;
+              sobOff = o;
+            }
+          }
+        }
+      }
+      // B. mask边界候选吸附: R邻域候选按距离排序, 首个通过梯度验证者
+      bool maskSnap = false;
+      if (!cand.empty()) {
+        std::sort(cand.begin(), cand.end());
+        for (auto &c : cand) {
+          ImVec2 q = bpts[c.second];
+          bool ok = scaleSkipGrad;
+          if (!ok) {
+            float dirx = q.x - p.x, diry = q.y - p.y;
+            float dl = std::sqrt(dirx * dirx + diry * diry);
+            if (dl < 1e-3f) {
+              ok = true;
+            } else {
+              dirx /= dl;
+              diry /= dl;
+              float gBack =
+                  gray(std::clamp((int)(q.x - dirx * vd + 0.5f), 0, W - 1),
+                       std::clamp((int)(q.y - diry * vd + 0.5f), 0, H - 1));
+              float gFwd =
+                  gray(std::clamp((int)(q.x + dirx * vd + 0.5f), 0, W - 1),
+                       std::clamp((int)(q.y + diry * vd + 0.5f), 0, H - 1));
+              ok = std::fabs(gFwd - gBack) >= gThr;
+            }
+          }
+          if (ok && lastIdx >= 0) {
+            float jx = q.x - lastQ.x, jy = q.y - lastQ.y;
+            if (std::sqrt(jx * jx + jy * jy) >
+                6.0f * (float)(i - lastIdx))
+              ok = false; // 与上一吸附目标跳变过大 → 拒
+          }
+          if (ok) {
+            fitted[i] = q;
+            maskSnap = true;
+            lastIdx = i;
+            lastQ = q;
+            break;
+          }
+        }
+      }
+      // C. 决策: Sobel强真实边缘抢占mask候选 (#8211 whale2 根因: mask
+      //    色分割在同色系图(鲸vs海水)边界失真, 弱色变边界抢占吸附形成
+      //    锯齿/尖刺; 真实轮廓必伴强图像边缘, score>=0.30 且不远于
+      //    mask候选时优先 — 背鳍/头部/胸鳍等强边缘区恢复精确贴合)。
+      //    scale≠0.5 时mask边界是人工缩放边界(无图像边缘支撑), 抢占
+      //    会把缩放匹配拉回原图边缘破坏缩放语义 — 仅 scale=0.5 启用
+      bool snappedNow = maskSnap;
+      // bgStrong只禁"抢占"(mask候选可信时不被Sobel覆盖), mask候选缺位
+      // 时的Sobel回退始终允许(低对比合成圆兜底)
+      if (!scaleSkipGrad && sobScore > 0 && (!bgStrong || !maskSnap)) {
+        ImVec2 sq(p.x + nx * sobOff, p.y + ny * sobOff);
+        bool jumpOk = true;
+        if (lastIdx >= 0) {
+          float jx = sq.x - lastQ.x, jy = sq.y - lastQ.y;
+          if (std::sqrt(jx * jx + jy * jy) > 6.0f * (float)(i - lastIdx))
+            jumpOk = false; // 与上一吸附目标跳变过大 → 拒
+        }
+        if (jumpOk) {
+          if (maskSnap) {
+            float dcx = fitted[i].x - p.x, dcy = fitted[i].y - p.y;
+            float dc = std::sqrt(dcx * dcx + dcy * dcy);
+            float ds = std::fabs(sobOff);
+            if (sobScore >= 0.25f && ds <= dc * 2.5f + 12.0f) {
+              fitted[i] = sq;
+              lastIdx = i;
+              lastQ = sq;
+            }
+          } else {
+            fitted[i] = sq;
+            snappedNow = true;
+            lastIdx = i;
+            lastQ = sq;
+          }
+        }
+      }
+      if (snappedNow) {
+        snapped[i] = true;
+        snapCount++;
       }
     }
-    if (bestScore > 0) {
-      fitted[i] = ImVec2(cx + nx * bestD, cy + ny * bestD);
-      snapped[i] = true;
-      snapCount++;
-    }
   }
 
-  // 成功判定: ≥40%采样点吸附到边缘
-  if (snapCount < n * 40 / 100)
-    return false;
+  if (g_contourFitDebugHook && snapped.size() == (size_t)n) {
+    // step8: 吸附后的轮廓叠加可视化 (红线=吸附点, 灰底=mask)
+    static thread_local std::vector<uint8_t> dbg8;
+    dbg8.assign((size_t)W * H * 4, 0);
+    for (int y = 0; y < H; y++)
+      for (int x = 0; x < W; x++) {
+        size_t i = (size_t)y * W + x;
+        uint8_t v = mask[i] ? 255 : 40;
+        dbg8[i * 4] = v;
+        dbg8[i * 4 + 1] = v;
+        dbg8[i * 4 + 2] = v;
+        dbg8[i * 4 + 3] = 255;
+      }
+    for (int i = 0; i < n; i++)
+      if (snapped[i]) {
+        int x = std::clamp((int)(fitted[i].x + 0.5f), 0, W - 1);
+        int y = std::clamp((int)(fitted[i].y + 0.5f), 0, H - 1);
+        size_t o = ((size_t)y * W + x) * 4;
+        dbg8[o] = 255;
+        dbg8[o + 1] = 0;
+        dbg8[o + 2] = 0;
+      }
+    g_contourFitDebugHook(8, dbg8.data(), W, H);
+  }
+
+
+  // 成功判定: ≥40%采样点吸附到边界 — 保证与原始线框强关联
+  if (snapCount < n * 40 / 100) {
+    fprintf(stderr,
+            "[fit-reject] A40%% snap=%d/%d tol=%.1f scale=%.2f feather=%.1f\n",
+            snapCount, n, params.tolerance, params.scale, params.feather);
+    return false; // 线框附近无匹配边界(容差过大扩散全图/区域远离线框等)
+  }
   if (snapRatio)
     *snapRatio = (float)snapCount / (float)n;
 
-  // 2b. 位移连续性: 剔除离群吸附点 (位移>3×中位数的点回退为未吸附,
-  //     由后续插值补齐) — 防个别点跳到远处无关边缘形成毛刺
+  // ---- 8b. 位移连续性: 剔除离群吸附点 (位移>3×中位数的点回退为未吸附,
+  //     由后续插值补齐) — 防个别点跳到远处无关边界形成毛刺 ----------------
   {
+    // 反向连续性复查 (#8211 whale2 尾鳍乱线根治): 正向传播从 path[0] 起步,
+    // 起点无参考可自由吸附 — 若起点落在纹理/无关边界密集区(尾鳍叉/水印)
+    // 起步段乱线且污染后续参考。从末端反向再传播一遍, 与反向参考跳变
+    // 超限的吸附取消 → 插值补齐, 起步乱线收敛为平滑过渡
+    {
+      int rIdx = -1;
+      ImVec2 rQ(0, 0);
+      for (int k = n; k >= 1; k--) {
+        int i = k % n;
+        if (!snapped[i])
+          continue;
+        if (rIdx >= 0) {
+          int gap = rIdx - i;
+          if (gap < 0)
+            gap += n;
+          float jx = fitted[i].x - rQ.x, jy = fitted[i].y - rQ.y;
+          if (std::sqrt(jx * jx + jy * jy) > 6.0f * (float)gap) {
+            snapped[i] = false;
+            fitted[i] = path[i];
+            snapCount--;
+            continue; // 取消后不更新反向参考
+          }
+        }
+        rIdx = i;
+        rQ = fitted[i];
+      }
+    }
     std::vector<float> disps;
     disps.reserve(snapCount);
     for (int i = 0; i < n; i++) {
-      if (!snapped[i]) continue;
+      if (!snapped[i])
+        continue;
       float dx = fitted[i].x - path[i].x;
       float dy = fitted[i].y - path[i].y;
       disps.push_back(std::sqrt(dx * dx + dy * dy));
@@ -2429,7 +3350,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       float median = disps[disps.size() / 2];
       float limit = std::max(3.0f * median, median + 24.0f);
       for (int i = 0; i < n; i++) {
-        if (!snapped[i]) continue;
+        if (!snapped[i])
+          continue;
         float dx = fitted[i].x - path[i].x;
         float dy = fitted[i].y - path[i].y;
         if (std::sqrt(dx * dx + dy * dy) > limit) {
@@ -2439,12 +3361,50 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         }
       }
     }
+    // 方向反转检测: 相邻吸附点位移方向夹角>90°(点积<0)且吸附目标相距
+    // 远(>12px=交替跳跃两段边界) = 锯齿特征, 回退位移较小者由插值补齐。
+    // 真实轮廓(凹口/鳍尖)相邻点位移方向虽可能反向但目标紧邻(<12px)不受
+    // 影响 (#8211 whale2 头部/胸鳍锯齿乱线根因)
+    for (int round = 0; round < 2; round++) {
+      bool changed = false;
+      for (int i = 0; i < n; i++) {
+        if (!snapped[i])
+          continue;
+        int j = (i + 1) % n;
+        while (j != i && !snapped[j])
+          j = (j + 1) % n;
+        if (j == i)
+          break;
+        float ax = fitted[i].x - path[i].x, ay = fitted[i].y - path[i].y;
+        float bx = fitted[j].x - path[j].x, by = fitted[j].y - path[j].y;
+        if (ax * bx + ay * by < 0) {
+          float qxdx = fitted[i].x - fitted[j].x;
+          float qydy = fitted[i].y - fitted[j].y;
+          if (qxdx * qxdx + qydy * qydy > 144.0f) { // 目标相距>12px
+            float la = ax * ax + ay * ay, lb = bx * bx + by * by;
+            int victim = la <= lb ? i : j;
+            snapped[victim] = false;
+            fitted[victim] = path[victim];
+            snapCount--;
+            changed = true;
+          }
+        }
+      }
+      if (!changed)
+        break;
+    }
     // 剔除后重新判定
-    if (snapCount < n * 40 / 100)
+    if (snapCount < n * 40 / 100) {
+      fprintf(stderr, "[fit-reject] B8b snap=%d/%d tol=%.1f scale=%.2f\n",
+              snapCount, n, params.tolerance, params.scale);
       return false;
+    }
   }
 
-  // 未吸附点: 用最近吸附点对插值补齐 (保持轮廓连续性)
+  // ---- 8c. 未吸附点: 用最近吸附点对直线插值补齐 (保持轮廓连续性) ------
+  // (形状保持插值已回滚: fitted=path+t×(lerp-path) 会把未吸附段沉向
+  //  线框 — salmon腹缘线框远离鱼体85px → 腹缘插值段下坠成深V假轮廓;
+  //  直线插值两端锚在真实吸附点, 中段近似轮廓弦, 无此问题)
   {
     int first = -1;
     for (int i = 0; i < n; i++)
@@ -2455,8 +3415,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     if (first < 0)
       return false;
     int prev = first;
-    for (int k = 1; k <= n; k++) {
-      int i = (first + k) % n;
+    for (int kk = 1; kk <= n; kk++) {
+      int i = (first + kk) % n;
       if (snapped[i]) {
         int gap = (i - prev + n) % n;
         for (int g = 1; g < gap; g++) {
@@ -2471,7 +3431,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
   }
 
-  // 3. 平滑 (3点滑动窗口, 两轮) — 消除锯齿
+  // ---- 9. 平滑 (3点滑动窗口, 两轮) — 消除锯齿, 保留细节凹凸 ------------
   for (int round = 0; round < 2; round++) {
     std::vector<ImVec2> sm(n);
     for (int i = 0; i < n; i++) {
@@ -2484,7 +3444,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     fitted = std::move(sm);
   }
 
-  // 4. RDP简化 (闭合路径: 从最大跨距点对拆分为两段开放路径) --------------
+  // ---- 10. RDP简化 (粒度=epsilon; 闭合路径拆两段开放路径) --------------
   int i0 = 0, i1 = 0;
   float bestD2 = -1;
   for (int a = 0; a < n; a++)
@@ -2525,12 +3485,33 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         anchors.push_back(segB[i]);
     return anchors;
   };
-  std::vector<ImVec2> anchors = collectAnchors(params.rdpEps);
-  // 5a. 长直边细分: Catmull-Rom在角点少时会把直线边"圆角化"
-  //     (如矩形只剩4角锚点→中点内凹)。对相邻锚点跨度>maxGap的边
-  //     插入等距中间锚点, 保证直线段拉直; 曲线段同样受益(更平滑)
+  float eps = std::clamp(params.precision, 0.1f, 3.0f);
+  std::vector<ImVec2> anchors = collectAnchors(eps);
+
+  // ---- 11a. 相邻重复点去除 (禁止无意义重复控制点) ---------------------
   {
-    // maxGap自适应: 周长的4%, 且8~48px
+    std::vector<ImVec2> dedup;
+    dedup.reserve(anchors.size());
+    for (auto &p : anchors) {
+      if (!dedup.empty()) {
+        float dx = p.x - dedup.back().x, dy = p.y - dedup.back().y;
+        if (dx * dx + dy * dy < 1.0f)
+          continue; // <1px 视为重复
+      }
+      dedup.push_back(p);
+    }
+    while (dedup.size() >= 2) {
+      float dx = dedup.front().x - dedup.back().x;
+      float dy = dedup.front().y - dedup.back().y;
+      if (dx * dx + dy * dy < 1.0f)
+        dedup.pop_back(); // 首尾相邻重复
+      else
+        break;
+    }
+    anchors = std::move(dedup);
+  }
+  // ---- 11b. 长直边细分: 防Catmull-Rom把直线边圆角化 -------------------
+  {
     float perim2 = 0;
     int na = (int)anchors.size();
     for (int i = 0; i < na; i++) {
@@ -2549,9 +3530,9 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       float len = std::sqrt((b.x - a.x) * (b.x - a.x) +
                             (b.y - a.y) * (b.y - a.y));
       if (len > maxGap) {
-        int k = (int)(len / maxGap); // 中间插入k-1个点
-        for (int m = 1; m < k; m++) {
-          float t = (float)m / k;
+        int kk = (int)(len / maxGap); // 中间插入kk-1个点
+        for (int m = 1; m < kk; m++) {
+          float t = (float)m / kk;
           subdiv.push_back(ImVec2(a.x + (b.x - a.x) * t,
                                   a.y + (b.y - a.y) * t));
         }
@@ -2560,7 +3541,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     if (subdiv.size() >= 3)
       anchors = std::move(subdiv);
   }
-  // 5b. 限制最大锚点数: 超过时均匀下采样
+  // ---- 11c. 限制最大锚点数: 超过时均匀下采样 --------------------------
   if (anchors.size() > 192) {
     std::vector<ImVec2> ds;
     size_t step = anchors.size() / 128 + 1;
@@ -2571,13 +3552,13 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   if (anchors.size() < 3)
     return false;
 
-  // 6. 像素坐标 → 归一化 + 边界clamp
+  // ---- 12. 像素坐标 → 归一化 + 边界clamp ------------------------------
   for (auto &a : anchors) {
     a.x = std::clamp(a.x / W, 0.0f, 1.0f);
     a.y = std::clamp(a.y / H, 0.0f, 1.0f);
   }
 
-  // 7. 输出: 替换锚点 (保留 inverted/physics/objectKind; 矩形→曲线)
+  // ---- 13. 输出: 替换锚点 (保留 inverted/physics/objectKind; 矩形→曲线) ---
   outCurve = inCurve; // 继承所有属性
   outCurve.anchors = std::move(anchors);
   outCurve.isRect = false;

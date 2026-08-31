@@ -5,6 +5,7 @@
 #include "particle/particle_ui.h"
 #include <nlohmann/json.hpp>
 #include <cmath>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -353,6 +354,9 @@ struct OverlayState {
 
   // Undo/Redo
   void pushUndo(); // 修改前快照当前曲线状态
+  // 弹出栈顶undo快照(不恢复) — 用于"取消"类操作撤销本窗口刚push的undo条目
+  // (编辑器模式/栈空返回false)
+  bool popUndo();
   bool undo();
   bool redo();
   void clearUndoRedo() {
@@ -416,23 +420,32 @@ std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path, int numAnchors);
 bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
                       std::vector<bool> &keep);
 
-// #1695: 自动匹配轮廓 — 拟合参数 (右键菜单调节窗口动态微调)
+// #1736: 自动匹配轮廓 — 拟合参数 (右键菜单调节窗口动态微调)
+// 语义参照图片编辑模式"魔术棒": 容差flood fill + 羽化 + 轮廓追踪 + RDP简化
 struct ContourFitParams {
-  float searchScale = 0.12f;    // 搜索半径 = 外接对角线×此值 (0.02~0.40)
-  float minContrast = 10.0f;    // 跨边缘两侧最小灰度差 (4~60)
-  float distDecay = 40.0f;      // 距离衰减尺度px (8~120, 越小越贴近处边缘)
-  float rdpEps = 1.2f;          // RDP简化容差px×10 (0.5~4.0, 越小细节越多)
+  float tolerance = 32.0f;  // 容差 0~255 (与种子颜色的RGBA通道差平方和阈值)
+  float feather = 0.0f;     // 羽化半径px 0~50 (mask边缘高斯软化, 越大轮廓越平滑)
+  float precision = 2.0f;   // 粒度 0.1~3.0 (轮廓简化容差px, 越小控制点越多越贴细节)
+  float scale = 0.5f;       // 缩放 0~1 (0.5=原样匹配; <0.5向内收缩匹配;
+                            //       >0.5向外扩张匹配, 1.0=扩张至全图)
   bool operator==(const ContourFitParams &o) const {
-    return searchScale == o.searchScale && minContrast == o.minContrast &&
-           distDecay == o.distDecay && rdpEps == o.rdpEps;
+    return tolerance == o.tolerance && feather == o.feather &&
+           precision == o.precision && scale == o.scale;
   }
 };
 
-// #1695: 自动匹配轮廓 — 沿线框法线方向搜索边缘并吸附线框
+// #1736: 自动匹配轮廓 — 算法中间步骤调试钩子 (selftest/诊断用, 默认空)
+// step: 0=fg flood fill后 1=背景分割后 2=框内主类校验后 3=G范围约束后
+//       4=开运算后 5=羽化后 6=二值化后
+extern std::function<void(int step, const uint8_t *mask, int W, int H)>
+    g_contourFitDebugHook;
+
+// #1736: 自动匹配轮廓 — 魔术棒式轮廓匹配
 // inCurve锚点为归一化坐标; rgba为W×H×4像素缓冲(RGBA8)
 // 成功时outCurve=继承属性+新锚点集(矩形→曲线isRect=false); 失败返回false不改outCurve
-// 算法: 密集采样→法线±searchR梯度极大值吸附→插值补齐→平滑→RDP简化
-// snapRatio(可选)=吸附采样点比例输出 (0~1)
+// 算法: 线框内部取种子点 → 容差flood fill → 羽化 → 缩放(距离变换内收/外扩) →
+//   最大连通域边界追踪 → 平滑 → RDP简化(粒度) → 长直边细分
+// snapRatio(可选)=原线框采样点落入匹配区域的比例输出 (0~1)
 bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                          const uint8_t *rgba, int W, int H,
                          const ContourFitParams &params = ContourFitParams(),

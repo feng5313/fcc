@@ -99,8 +99,8 @@ bool isPointInCurvePhysicsWindow(float x, float y);
 bool getCurvePhysicsWindowRect(float &left, float &top, float &right, float &bottom);
 void renderCurvePhysicsWindow();
 
-// ---- #1695: 自动匹配轮廓参数调节窗口 ----
-// 打开时快照曲线+像素, 滑块实时重新拟合预览, 应用/取消
+// ---- #1736: 自动匹配轮廓参数调节窗口 ----
+// 打开时快照曲线+像素, 滑块实时重新拟合预览, 确认/取消
 // openAutoFitContourWindow: 打开指定曲线的调节窗口(返回1=成功, 0=像素不可用/
 // 索引无效) — 供右键菜单与 Shift+A 快捷键共用
 int openAutoFitContourWindow(int curveIdx);

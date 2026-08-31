@@ -2991,7 +2991,7 @@ static void renderLeftPanel(){
         ImGui::Text("%s",_("魔术棒"));ImGui::Separator();
         sliderRow("##mt",&ctx.magicWand.tolerance,0,255,_("容差"));
         sliderRow("##mf",&ctx.magicWand.feather,0,50,_("羽化"));
-        sliderRow("##mp",&ctx.magicWand.precision,0.1f,3.0f,_("精度"));
+        sliderRow("##mp",&ctx.magicWand.precision,0.1f,3.0f,_("粒度"));
         if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",_("控制轮廓曲率精度\n值越小→控制点越多(细节丰富)\n值越大→控制点越少(更平滑)"));
         break;
     case Tool::SelectRect:case Tool::SelectEllipse:case Tool::SelectLasso:
