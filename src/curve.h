@@ -428,9 +428,17 @@ struct ContourFitParams {
   float precision = 2.0f;   // 粒度 0.1~3.0 (轮廓简化容差px, 越小控制点越多越贴细节)
   float scale = 0.5f;       // 缩放 0~1 (0.5=原样匹配; <0.5向内收缩匹配;
                             //       >0.5向外扩张匹配, 1.0=扩张至全图)
+  // HSV 多维判据权重 (#8245): 各维度差异归一化后加权计入颜色距离
+  // (0=不启用, 全0时与纯YCbCr判据行为完全一致; 低饱和度区域Cb/Cr抖动大而
+  //  色相环距离稳定 — 色相权重对症亮度相近但颜色不同的弱对比边界)
+  float hueWeight = 0.0f;   // 色相权重 0~1 (色相环差异, 圆形度量)
+  float satWeight = 0.0f;   // 饱和度权重 0~1
+  float valWeight = 0.0f;   // 明度权重 0~1 (HSV明度=通道最大值, 与YCbCr亮度互补)
   bool operator==(const ContourFitParams &o) const {
     return tolerance == o.tolerance && feather == o.feather &&
-           precision == o.precision && scale == o.scale;
+           precision == o.precision && scale == o.scale &&
+           hueWeight == o.hueWeight && satWeight == o.satWeight &&
+           valWeight == o.valWeight;
   }
 };
 

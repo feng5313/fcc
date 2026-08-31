@@ -35,8 +35,10 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <imgui.h>
 #include "imgui_internal.h" // g.Windows / ImGuiWindowFlags_Popup — 用于检测调色板popup区域
 #include <nlohmann/json.hpp>
@@ -103,6 +105,17 @@ static float s_afSnapRatio = 0;
 static ImVec2 s_afWinPos(0, 0), s_afWinSize(0, 0);
 static bool s_afTouched = false;    // 用户已改过参数(首次改时pushUndo)
 static bool s_afDirty = false;      // 拟合结果未落盘(滑块停止时flush)
+// 异步拟合状态 (#8247 修滑块卡死): curveAutoFitContour 单次 250-400ms+, 同步调用
+// 阻塞 UI 线程 → 拟合移到后台分离线程, UI 线程每帧只收取结果。
+// gen=会话代数(open/confirm/cancel 时++) — 迟到的旧会话结果按代数作废不应用。
+static std::atomic<bool> s_afBusy{false};          // 后台拟合在途
+static std::atomic<bool> s_afResultReady{false};   // 结果就绪待收取
+static std::atomic<uint64_t> s_afGen{0};           // 会话代数
+static uint64_t s_afAsyncGen = 0;                  // 在途请求的代数(仅UI线程访问)
+static bool s_afAsyncOk = false;                   // 后台结果: 成功与否
+static float s_afAsyncRatio = 0;                   // 后台结果: 吸附比例
+static BezierCurve s_afAsyncResult;                // 后台结果: 曲线
+static ContourFitParams s_afAsyncParams;           // 发起请求时的参数快照
 
 // 打开调节窗口: 快照曲线+像素
 static int s_ac_openAutoFitWindow(int curveIdx) {
@@ -158,6 +171,9 @@ static int s_ac_openAutoFitWindow(int curveIdx) {
     s_afSnapRatio = 0;
     s_afTouched = false;
     s_afDirty = false;
+    // 异步状态复位: 代数++作废旧会话在途结果(在途线程自然跑完, 结果被丢弃)
+    s_afGen.fetch_add(1, std::memory_order_release);
+    s_afResultReady.store(false, std::memory_order_release);
     s_afWinOpen = true;
     return 1;
 }
@@ -211,6 +227,9 @@ static void s_ac_confirmAutoFitWindow() {
     s_afWinOpen = false;
     s_afWinValid = false;
     s_afCurveIdx = -1;
+    // 作废在途拟合结果(迟到的后台结果不得污染下一会话)
+    s_afGen.fetch_add(1, std::memory_order_release);
+    s_afResultReady.store(false, std::memory_order_release);
     // 释放像素快照内存
     s_afPixels.clear();
     s_afPixels.shrink_to_fit();
@@ -235,6 +254,9 @@ static void s_ac_cancelAutoFitWindow() {
     s_afWinOpen = false;
     s_afWinValid = false;
     s_afCurveIdx = -1;
+    // 作废在途拟合结果
+    s_afGen.fetch_add(1, std::memory_order_release);
+    s_afResultReady.store(false, std::memory_order_release);
     // 释放像素快照内存
     s_afPixels.clear();
     s_afPixels.shrink_to_fit();
@@ -323,33 +345,60 @@ void renderAutoFitContourWindow() {
         }
     }
 
-    // 参数变化 → 立即重拟合写回(实时生效, 无需应用按钮) → 置dirty待落盘
-    auto refit = [&]() {
-        auto& curves = g_overlay.currentCurves();
-        // 首次触摸: 记undo快照(整会话一个undo条目; 编辑器模式pushUndo内部跳过)
-        if (!s_afTouched) {
+    // 参数变化 → 请求后台重拟合(实时生效, 无需应用按钮) → 收取后置dirty待落盘
+    // (#8247: 拟合在后台线程执行, UI线程每帧仅收取; busy时跳过 — 参数一致性
+    //  检查会在收取完成后自动再次触发, 等效排队)
+    auto requestRefit = [&](bool userTouch) {
+        // 首次触摸: 记undo快照(发起时记, 此刻曲线=改动前状态; 编辑器模式pushUndo内部跳过)
+        if (userTouch && !s_afTouched) {
             s_afTouched = true;
             g_overlay.pushUndo();
         }
-        float ratio = 0;
-        BezierCurve fitted;
-        bool ok = curveAutoFitContour(s_afOrigCurve, fitted, s_afPixels.data(),
-                                      s_afPixW, s_afPixH, s_afParams, &ratio);
-        s_afLastFitOk = ok;
-        s_afSnapRatio = ratio;
-        if (ok) {
-            s_afLastFitResult = fitted;
-            curves[s_afCurveIdx] = fitted; // 实时写回
-        } else {
-            curves[s_afCurveIdx] = s_afOrigCurve; // 失败回退原状
-        }
-        s_afLastFitParams = s_afParams;
-        s_afDirty = true;
-        v.needsUpdate = true;
+        if (s_afBusy.load(std::memory_order_acquire))
+            return; // 在途: 完成后一致性检查再触发
+        s_afAsyncParams = s_afParams;
+        s_afAsyncGen = s_afGen.load(std::memory_order_relaxed);
+        std::vector<uint8_t> pix; // 值拷贝快照(线程安全, UI侧后续修改无碍)
+        pix.assign(s_afPixels.begin(), s_afPixels.end());
+        int pw = s_afPixW, ph = s_afPixH;
+        BezierCurve orig = s_afOrigCurve;
+        ContourFitParams prm = s_afAsyncParams;
+        s_afBusy.store(true, std::memory_order_release);
+        std::thread([pix = std::move(pix), pw, ph, orig, prm]() {
+            float ratio = 0;
+            BezierCurve fitted;
+            bool ok = curveAutoFitContour(orig, fitted, pix.data(), pw, ph,
+                                          prm, &ratio);
+            s_afAsyncOk = ok;
+            s_afAsyncRatio = ratio;
+            if (ok)
+                s_afAsyncResult = std::move(fitted);
+            s_afResultReady.store(true, std::memory_order_release);
+            s_afBusy.store(false, std::memory_order_release);
+        }).detach();
     };
 
+    // 收取后台拟合结果(每帧至多一次; 代数不符=过期会话 → 丢弃)
+    if (s_afResultReady.load(std::memory_order_acquire) &&
+        !s_afBusy.load(std::memory_order_acquire)) {
+        s_afResultReady.store(false, std::memory_order_relaxed);
+        if (s_afAsyncGen == s_afGen.load(std::memory_order_acquire)) {
+            auto& curves = g_overlay.currentCurves();
+            s_afLastFitOk = s_afAsyncOk;
+            s_afSnapRatio = s_afAsyncRatio;
+            if (s_afAsyncOk)
+                s_afLastFitResult = s_afAsyncResult;
+            // 实时写回(失败回退原状)
+            curves[s_afCurveIdx] = s_afAsyncOk ? s_afAsyncResult : s_afOrigCurve;
+            // 用发起时参数快照写回(拖动中滑块已变的场景防参数-结果错位)
+            s_afLastFitParams = s_afAsyncParams;
+            s_afDirty = s_afTouched; // 预览(未触摸)不落盘
+            v.needsUpdate = true;
+        }
+    }
+
     float initW = 420.0f;
-    float initH = 320.0f;
+    float initH = 400.0f;
     // 窗口定位: 图片中心附近, 尽量避开原线框bbox(用户需要看着线框调滑块)
     // 策略: 中心/上/下/左/右五个候选位, 选与线框bbox重叠面积最小者
     ImVec2 winPos;
@@ -422,7 +471,7 @@ void renderAutoFitContourWindow() {
         }
     }
     ImGui::SetNextWindowSize(ImVec2(initW, initH), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(360, 260),
+    ImGui::SetNextWindowSizeConstraints(ImVec2(360, 320),
                                         ImVec2(v.screenW, v.screenH));
     ImGui::SetNextWindowPos(winPos, ImGuiCond_Appearing);
 
@@ -489,32 +538,40 @@ void renderAutoFitContourWindow() {
             ImGui::SetTooltip("%s", _("0.50=原样匹配\n减小=线框向内收缩匹配轮廓\n增大=线框向外扩张匹配轮廓(最大全图)"));
         changed |= ch;
     }
+    {
+        // HSV多维判据 (#8245): 色相/饱和度/明度差异加权计入颜色距离
+        bool ch = false;
+        bool hov = s_afSliderFloat(_("色相权重"), &s_afParams.hueWeight,
+                                   0.0f, 1.0f, "%.2f", &ch);
+        if (hov)
+            ImGui::SetTooltip("%s", _("色相差异计入轮廓判定的强度\n色相环距离对明暗变化稳定\n对症亮度相近但颜色不同的弱对比边界"));
+        changed |= ch;
+    }
+    {
+        bool ch = false;
+        bool hov = s_afSliderFloat(_("饱和度权重"), &s_afParams.satWeight,
+                                   0.0f, 1.0f, "%.2f", &ch);
+        if (hov)
+            ImGui::SetTooltip("%s", _("饱和度差异计入轮廓判定的强度\n区分浓色与淡色/灰白边界"));
+        changed |= ch;
+    }
+    {
+        bool ch = false;
+        bool hov = s_afSliderFloat(_("明度权重"), &s_afParams.valWeight,
+                                   0.0f, 1.0f, "%.2f", &ch);
+        if (hov)
+            ImGui::SetTooltip("%s", _("明度(HSV的V)差异计入轮廓判定的强度\n与亮度容差互补的明暗维度"));
+        changed |= ch;
+    }
 
     // 状态行: 吸附比例/结果
     ImGui::Separator();
-    // 参数与上次拟合不一致 → 立即重拟合(滑块即时生效)
-    // 注: 窗口刚打开的首次refit是默认参数预览(未触摸), 不置touched
-    bool firstShow = !s_afLastFitOk && !(s_afParams == s_afLastFitParams) &&
-                     (s_afLastFitParams.tolerance < 0); // 首帧标记(-1哨兵)
-    if (firstShow) {
-        // 首帧默认参数纯预览: 不记undo不置touched
-        auto& curves = g_overlay.currentCurves();
-        float ratio = 0;
-        BezierCurve fitted;
-        bool ok = curveAutoFitContour(s_afOrigCurve, fitted, s_afPixels.data(),
-                                      s_afPixW, s_afPixH, s_afParams, &ratio);
-        s_afLastFitOk = ok;
-        s_afSnapRatio = ratio;
-        if (ok) {
-            s_afLastFitResult = fitted;
-            curves[s_afCurveIdx] = fitted;
-        } else {
-            curves[s_afCurveIdx] = s_afOrigCurve;
-        }
-        s_afLastFitParams = s_afParams;
-        v.needsUpdate = true;
+    // 参数与上次拟合不一致 → 请求重拟合(滑块即时生效, 后台线程收取后写回)
+    // 注: 窗口刚打开的首次拟合是默认参数预览(未触摸), 不记undo不置touched
+    if (s_afLastFitParams.tolerance < 0) {
+        requestRefit(false); // 首帧哨兵(-1)
     } else if (!(s_afParams == s_afLastFitParams)) {
-        refit();
+        requestRefit(true);
     }
     if (s_afLastFitOk) {
         ImGui::TextColored(getAccentColor(), "%s", _("已匹配轮廓"));
@@ -523,6 +580,8 @@ void renderAutoFitContourWindow() {
                             (int)(s_afSnapRatio * 100), _("吸附"),
                             (int)s_afLastFitResult.anchors.size(),
                             _("控制点"));
+    } else if (s_afBusy.load(std::memory_order_acquire)) {
+        ImGui::TextDisabled("%s", _("匹配中..."));
     } else {
         ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.4f, 1.0f), "%s",
                            _("匹配失败 — 调整容差或缩放参数"));

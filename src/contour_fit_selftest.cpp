@@ -265,6 +265,99 @@ int contourFitSelftestMain(const std::string& workDir) {
         }
     }
 
+    // ---- 5c. HSV多维判据 (#8245): 红圆@品红背景 — 纯YCbCr距离(红vs品红≈1960)
+    //      在tol=48²(2304)内 → 默认权重下flood fill穿过色相边界扩散全图 → 拒绝;
+    //      hueWeight=1 → 色相惩罚(≈2408)使总距(≈4368)>tol² → 色相边界阻挡 → 匹配成功
+    {
+        const int W2 = 400, H2 = 400;
+        std::vector<uint8_t> img((size_t)W2 * H2 * 4);
+        for (int y = 0; y < H2; y++)
+            for (int x = 0; x < W2; x++) {
+                float dx = x - 200, dyv = y - 200;
+                bool inC = dx * dx + dyv * dyv <= 120.0f * 120.0f;
+                size_t i = ((size_t)y * W2 + x) * 4;
+                img[i] = 255;
+                img[i + 1] = 0;
+                img[i + 2] = inC ? 0 : 255; // 目标=红, 背景=品红
+                img[i + 3] = 255;
+            }
+        BezierCurve in;
+        in.isRect = false;
+        for (int i = 0; i < 12; i++) {
+            float a = (float)i / 12.f * 2.f * 3.14159265f;
+            in.anchors.push_back(ImVec2(
+                (200 + 140 * std::cos(a)) / W2, (200 + 140 * std::sin(a)) / H2));
+        }
+        // 5c-1. 默认权重: flood fill的mask(step0)穿过色相边界扩散全图
+        //       (红vs品红YCbCr距离≈1895 < tol²=2304 — 纯YCbCr判据分不开)
+        size_t hsvStep0All = 0, hsvStep0Circle = 0;
+        {
+            ContourFitParams p;
+            p.tolerance = 48.0f;
+            g_contourFitDebugHook = [&](int step, const uint8_t *m, int w,
+                                        int h) {
+                if (step != 0)
+                    return;
+                size_t cnt = 0;
+                for (size_t i = 0; i < (size_t)w * h; i++)
+                    if (m[i])
+                        cnt++;
+                hsvStep0All = cnt;
+            };
+            BezierCurve out;
+            curveAutoFitContour(in, out, img.data(), W2, H2, p);
+            g_contourFitDebugHook = nullptr;
+            if (hsvStep0All * 100 < (size_t)W2 * H2 * 90) {
+                fail("hsv-default-reject",
+                     "mask did not spread across hue edge (unexpected)");
+            } else {
+                cliPrint("  hsv-default: mask=%zu/%d (spread across hue edge)\n",
+                         hsvStep0All, W2 * H2);
+                pass("hsv-default-reject");
+            }
+        }
+        // 5c-2. hueWeight=1: 色相维度阻挡 → mask(step0)=红圆 + 匹配成功
+        {
+            ContourFitParams p;
+            p.tolerance = 48.0f;
+            p.hueWeight = 1.0f;
+            g_contourFitDebugHook = [&](int step, const uint8_t *m, int w,
+                                        int h) {
+                if (step != 0)
+                    return;
+                size_t cnt = 0;
+                for (size_t i = 0; i < (size_t)w * h; i++)
+                    if (m[i])
+                        cnt++;
+                hsvStep0Circle = cnt;
+            };
+            BezierCurve out;
+            bool ok = curveAutoFitContour(in, out, img.data(), W2, H2, p);
+            g_contourFitDebugHook = nullptr;
+            float circleArea = 3.14159265f * 120.0f * 120.0f; // ≈45239
+            if (!ok) {
+                fail("hsv-hue-fit",
+                     "hue dimension did not separate red/magenta");
+            } else if (hsvStep0Circle < (size_t)(circleArea * 0.75f) ||
+                       hsvStep0Circle > (size_t)(circleArea * 1.35f)) {
+                fail("hsv-hue-fit", "step0 mask is not the red circle");
+            } else {
+                float maxErr, avgErr;
+                measureError(out, 0, 200, 200, 120, 120, 0, W2, H2, maxErr,
+                             avgErr);
+                if (avgErr > 3.0f)
+                    fail("hsv-hue-fit", "avg error too large");
+                else {
+                    cliPrint("  hsv-hue: mask=%zu (circle≈%d), %d anchors, "
+                             "maxErr=%.2fpx avgErr=%.2fpx\n",
+                             hsvStep0Circle, (int)circleArea,
+                             (int)out.anchors.size(), maxErr, avgErr);
+                    pass("hsv-hue-fit");
+                }
+            }
+        }
+    }
+
     // ---- 6. 缩放: 轮廓随 scale 内收/外扩 (#8193 缩放滑块语义) ----
     {
         std::vector<uint8_t> img;

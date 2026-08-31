@@ -2368,11 +2368,15 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       return false; // 澶氳竟褰㈠畬鍏ㄥ嚭鍥?閫€鍖?
   }
 
-  // ---- 3a. 鐏板害/浜害鑹插害缂撳瓨 (#8208: HSV澶氱淮鍒嗘瀽 鈫?YCbCr浜害/鑹插害鍒嗙;
-  //      浜害宸笌鑹插害宸嫭绔嬪害閲? 閾剁伆vs鐧藉簳绛?浠呬寒搴﹀樊"杈圭晫鍙垎杈? --------
+  // ---- 3a. 灰度/亮度色度缓存 (#8208: 多维分析 → YCbCr亮度/色度分离;
+  //      亮度差与色度差独立度量 银灰vs白底等仅亮度差"边界可分辩") --------
   std::vector<float> grayMap((size_t)W * H);
   std::vector<float> cbMap((size_t)W * H); // Cb-128 [-128,127]
   std::vector<float> crMap((size_t)W * H); // Cr-128
+  // HSV平面 (#8245 多维判据: 色相/饱和度/明度权重可调)
+  std::vector<float> hMap((size_t)W * H);  // 色相 0~360
+  std::vector<float> sMap((size_t)W * H);  // 饱和度 0~1
+  std::vector<float> vMap((size_t)W * H);  // 明度 0~255
   {
     const uint8_t *src = rgba;
     for (size_t i = 0; i < (size_t)W * H; i++) {
@@ -2380,18 +2384,54 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
       grayMap[i] = 0.299f * r + 0.587f * g + 0.114f * b; // Y
       cbMap[i] = -0.169f * r - 0.331f * g + 0.5f * b;    // Cb-128
       crMap[i] = 0.5f * r - 0.419f * g - 0.081f * b;     // Cr-128
+      float mx = std::max(r, std::max(g, b));
+      float mn = std::min(r, std::min(g, b));
+      float d = mx - mn;
+      vMap[i] = mx;
+      sMap[i] = mx > 0.0f ? d / mx : 0.0f;
+      float h = 0.0f;
+      if (d > 1e-6f) {
+        if (mx == r)
+          h = 60.0f * std::fmod((g - b) / d, 6.0f);
+        else if (mx == g)
+          h = 60.0f * ((b - r) / d + 2.0f);
+        else
+          h = 60.0f * ((r - g) / d + 4.0f);
+        if (h < 0.0f)
+          h += 360.0f;
+      }
+      hMap[i] = h;
     }
   }
   auto gray = [&](int x, int y) -> float {
     return grayMap[(size_t)y * W + x];
   };
-  // YCbCr鍔犳潈棰滆壊璺濈虏: 浜害宸?+ 鑹插害宸?.25虏鏉冮噸(浜虹溂鑹插害鏁忔劅搴︿綆,
-  // 鑹插害闃堝€肩浉瀵规斁瀹?鈫?娓愬彉鍚岃壊绯诲尯鍩熸洿鏄撹繛閫? 寮鸿壊宸竟鐣屾洿娓呮櫚)
-  auto yccDist2 = [&](size_t i, float y, float cb, float cr) -> float {
+  // HSV多维权重 (#8245): 全0时与纯YCbCr判据行为完全一致
+  const float hueW = std::clamp(params.hueWeight, 0.0f, 1.0f);
+  const float satW = std::clamp(params.satWeight, 0.0f, 1.0f);
+  const float valW = std::clamp(params.valWeight, 0.0f, 1.0f);
+  const float hsvWsum = hueW + satW + valW;
+  // 加权颜色距离²: YCbCr(亮度差+色度差0.25²权重) + HSV多维加权惩罚项
+  // (#8245: 色相环距离(圆形度量)/饱和度差/明度差各自归一化后加权平均,
+  //  ×65025/3 归一到RGB量纲 — 满权重满差异 ≈ 255²/3, 与tol同量级)
+  auto yccDist2 = [&](size_t i, float y, float cb, float cr, float h, float s,
+                      float v) -> float {
     float dy = grayMap[i] - y;
     float dcb = cbMap[i] - cb;
     float dcr = crMap[i] - cr;
-    return dy * dy + (dcb * dcb + dcr * dcr) * 0.0625f;
+    float d2 = dy * dy + (dcb * dcb + dcr * dcr) * 0.0625f;
+    if (hsvWsum > 0.0f) {
+      float dh = std::fabs(hMap[i] - h);
+      if (dh > 180.0f)
+        dh = 360.0f - dh; // 色相环圆形距离
+      dh *= (1.0f / 180.0f);
+      float ds = sMap[i] - s;
+      float dv = (vMap[i] - v) * (1.0f / 255.0f);
+      float hsv2 =
+          (hueW * dh * dh + satW * ds * ds + valW * dv * dv) / hsvWsum;
+      d2 += hsv2 * (65025.0f / 3.0f);
+    }
+    return d2;
   };
 
   // ---- 3. 瀹瑰樊 flood fill (4閭诲煙, YCbCr澶氱淮搴﹂噺) -----------------------
@@ -2402,8 +2442,10 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
   {
     size_t si = (size_t)seedY * W + seedX;
     float sY = grayMap[si], sCb = cbMap[si], sCr = crMap[si];
+    float sH = hMap[si], sS = sMap[si], sV = vMap[si];
     auto colorMatch = [&](int x, int y) {
-      return yccDist2((size_t)y * W + x, sY, sCb, sCr) <= (float)tol2;
+      return yccDist2((size_t)y * W + x, sY, sCb, sCr, sH, sS, sV) <=
+             (float)tol2;
     };
     std::vector<uint8_t> vis((size_t)W * H, 0);
     std::vector<std::pair<int, int>> queue;
@@ -2582,6 +2624,25 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     if (bgUsable) {
       float bgY = toY(bgR, bgG, bgB), bgCb = toCb(bgR, bgG, bgB),
             bgCr = toCr(bgR, bgG, bgB);
+      // 背景色的HSV种子 (#8245: HSV多维判据; 由RGB中位数转换, 抗采样噪声)
+      float bgH = 0.0f, bgS = 0.0f, bgV = 0.0f;
+      {
+        float bmx = std::max((float)bgR, std::max((float)bgG, (float)bgB));
+        float bmn = std::min((float)bgR, std::min((float)bgG, (float)bgB));
+        float bd = bmx - bmn;
+        bgV = bmx;
+        bgS = bmx > 0.0f ? bd / bmx : 0.0f;
+        if (bd > 1e-6f) {
+          if (bmx == (float)bgR)
+            bgH = 60.0f * std::fmod(((float)bgG - (float)bgB) / bd, 6.0f);
+          else if (bmx == (float)bgG)
+            bgH = 60.0f * (((float)bgB - (float)bgR) / bd + 2.0f);
+          else
+            bgH = 60.0f * (((float)bgR - (float)bgG) / bd + 4.0f);
+          if (bgH < 0.0f)
+            bgH += 360.0f;
+        }
+      }
         // 闈炶儗鏅苟鍏ラ檺绉嶅瓙鍖篏閭诲煙鍐? 鐩爣=fg 鈭?(!bg 鈭?dist(fg)鈮)
         // (杩滃鍚岀被绾圭悊涓庣嚎妗嗘棤鍏? 涓嶅苟鍏?
         //  G=娉曠嚎鍚搁檮鎼滅储鍗婂緞鍚屾簮, 鏍戝啝浜潰绛夎创閭诲尯姝ｅ父骞跺叆)
@@ -2650,7 +2711,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                 size_t j = (size_t)ny * W + nx;
                 if (vis[j] || mask[j])
                   continue;
-                if (yccDist2(j, bgY, bgCb, bgCr) <= bgTol2)
+                if (yccDist2(j, bgY, bgCb, bgCr, bgH, bgS, bgV) <= bgTol2)
                   continue;
                 if (distIn[j] > G)
                   continue;
@@ -2674,7 +2735,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
               size_t j = (size_t)ny * W + nx;
               if (vis[j] || mask[j])
                 continue;
-              if (yccDist2(j, bgY, bgCb, bgCr) <= bgTol2)
+              if (yccDist2(j, bgY, bgCb, bgCr, bgH, bgS, bgV) <= bgTol2)
                 continue;
               if (distIn[j] > G)
                 continue;
@@ -2726,7 +2787,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                       q2.push_back(ni);
                       continue;
                     }
-                    if (yccDist2(ni, bgY, bgCb, bgCr) > bgTol2 &&
+                    if (yccDist2(ni, bgY, bgCb, bgCr, bgH, bgS, bgV) > bgTol2 &&
                         distFg2[ni] <= G) {
                       v2[ni] = 1;
                       q2.push_back(ni);
@@ -2826,7 +2887,7 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
                 size_t j = (size_t)ny * W + nx;
                 if (vis[j] || mask[j])
                   continue;
-                if (yccDist2(j, bgY, bgCb, bgCr) <= bgTol2)
+                if (yccDist2(j, bgY, bgCb, bgCr, bgH, bgS, bgV) <= bgTol2)
                   continue; // 鑳屾櫙鑹?鈫?姘镐笉骞跺叆
                 if (distFg[j] > G)
                   continue; // 绉嶅瓙鍖篏閭诲煙璇箟鎬婚椄
@@ -2838,8 +2899,8 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
           while (head < queue.size()) {
             int ci = queue[head++];
             size_t i = (size_t)ci;
-            mask[i] = 255;
             float cy = grayMap[i], cb = cbMap[i], cr = crMap[i];
+            float ch = hMap[i], cs = sMap[i], cv = vMap[i];
             int x = ci % W, y = ci / W;
             const int nb[4][2] = {{x + 1, y}, {x - 1, y},
                                   {x, y + 1}, {x, y - 1}};
@@ -2850,11 +2911,11 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
               size_t j = (size_t)ny * W + nx;
               if (vis[j] || mask[j])
                 continue;
-              if (yccDist2(j, bgY, bgCb, bgCr) <= bgTol2)
+              if (yccDist2(j, bgY, bgCb, bgCr, bgH, bgS, bgV) <= bgTol2)
                 continue;
               if (distFg[j] > G)
                 continue;
-              if (yccDist2(j, cy, cb, cr) > growTol2)
+              if (yccDist2(j, cy, cb, cr, ch, cs, cv) > growTol2)
                 continue; // 涓庨偦鎺ュ凡骞跺叆鍍忕礌棰滆壊璺冲彉 鈫?闃绘柇
               if (sobelMag(nx, ny) > edgeMag)
                 continue; // 寮哄浘鍍忚竟缂?鐪熷疄杞粨 鈫?涓嶈法
