@@ -644,6 +644,7 @@ void ParticleUI::applyTypeDefaults(int typeIdx, bool force) {
     particleCount_ = 14;
     paramEmitRate_ = 10.0f;
     paramSize_ = 300.0f;
+    windDirection_ = 270.0f; // #1733(风主#8167): 云雾默认风向270°(=正左), 覆盖全局300°默认
     emitPositionMode_ = 1; // 顶部
     getParticleClassicColor((ParticleType)typeIdx, paramHue_, paramSaturation_,
                             paramLightness_);
@@ -2128,6 +2129,12 @@ void ParticleUI::renderUI() {
     }
     pSliderFloat(TI(u8"寿命(秒)", "##life").c_str(), &paramLife_, 0.3f,
                  30.0f, "%.3f");
+    // #1730: 视角(俯→仰)滑条从面板底部「环境参数」类别移到「发射位置」上方
+    // (始终可见; 与粒子渲染相关, 水波时禁用)
+    ImGui::BeginDisabled(isRipple);
+    pSliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_,
+                 0.0f, 1.0f, "%.3f");
+    ImGui::EndDisabled();
     // === 粒子发射位置 (v52: 原独立类别去除, 参数移到发射率上方) ===
     {
       const char *posModeNames[] = {_(u8"全图"), _(u8"顶部"), _(u8"底部"),
@@ -2481,7 +2488,7 @@ void ParticleUI::renderUI() {
                                  : u8" ↑";
             char jetText[48];
             snprintf(jetText, sizeof(jetText), "%.1f°%s", vfxE_, jhint);
-            if (pSliderFloatText(TI(u8"喷射方向(0~360°,0=上)", "##jetdir").c_str(),
+            if (pSliderFloatText(TI(u8"喷射方向", "##jetdir").c_str(),
                                  &vfxE_, 0.0f, 360.0f, jetText)) {
               anyVfxChanged = true;
               // 方向变化影响发射初速方向 → 同步 emitter dirX/dirY (原地更新, 不重建)
@@ -2500,7 +2507,7 @@ void ParticleUI::renderUI() {
             }
             if (pSliderWasHovered())
               ImGui::SetTooltip("%s",
-                                _(u8"火焰喷射方向(点钟); 12=向上. 根部沿此方向喷出, 尾部逐渐上飘 "
+                                _(u8"火焰喷射方向; 12=向上. 根部沿此方向喷出, 尾部逐渐上飘 "
                                   u8"(喷枪火焰几乎不飘, 喷射火舌按强度维持方向)"));
           }
           if (pt == ParticleType::Steam) {
@@ -2782,9 +2789,9 @@ void ParticleUI::renderUI() {
   }
 
   // v52: 环境参数折叠类别位于面板底部 (默认折叠)
-  // 内含: 风力/风向/湍流/视角 + 方向光照4参数 + 微风/声浪系数 + 像素碰撞
-  // #1652: 风力/风向/湍流对水波生效 (渲染层风生微波) — 水波时不再禁用;
-  // 视角仍与粒子渲染相关, 水波时保持禁用
+  // 内含: 风力/风向/湍流 + 方向光照4参数 + 微风/声浪系数 + 像素碰撞
+  // (#1730: 视角滑条已移到主面板「发射位置」上方, 水波时禁用)
+  // #1652: 风力/风向/湍流对水波生效 (渲染层风生微波) — 水波时不再禁用
   ImGui::Separator();
   if (ImGui::CollapsingHeader(TI(u8"环境参数", "###envparams").c_str())) {
   pSliderFloat(TI(u8"风力", "##wind").c_str(), &windStrength_, 0.0f,
@@ -2809,16 +2816,13 @@ void ParticleUI::renderUI() {
                                   : u8"↑";
     char dirText[48];
     snprintf(dirText, sizeof(dirText), "%.1f° %s", windDirection_, dirHint);
-    pSliderFloatText(TI(u8"风向(0~360°顺时针,0=上)", "##dir").c_str(),
+    pSliderFloatText(TI(u8"风向", "##dir").c_str(),
                      &windDirection_, 0.0f, 360.0f, dirText);
   }
   pSliderFloat(TI(u8"湍流", "##turb").c_str(), &turbulence_, 0.0f, 2.0f,
                "%.3f");
-  ImGui::BeginDisabled(isRipple);
-  pSliderFloat(TI(u8"视角(俯→仰)", "##viewang").c_str(), &viewAngle_,
-               0.0f, 1.0f, "%.3f");
-  ImGui::EndDisabled();
 
+  // #1730: 视角(俯→仰)滑条已移到主面板「发射位置」上方
   // v40/v52: 方向光照 — per-emitter 参数, 随当前slot设置/写入, 并入环境参数类别
   pSliderFloat(TI(_(u8"光照水平角度"), "##lightRoll").c_str(),
                &lightDirRoll_, 0.0f, 360.0f, "%.0f°");

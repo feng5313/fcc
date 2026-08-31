@@ -362,7 +362,7 @@ void drawAirwavePanel() {
             float awDir = g_config.airwaveDirection;
             if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
                 s_hostApi->ui_set_next_item_width(sliderFrameW);
-            if (s_hostApi->ui_slider_float("力度方向(0~360°,-1随机)", &awDir, -1, 360)) {
+            if (s_hostApi->ui_slider_float("力度方向", &awDir, -1, 360)) {
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveDirection", awDir);
             }
             float awDur = g_config.airwaveDuration;
@@ -410,7 +410,7 @@ void drawAirwavePanel() {
             float awAeroDir = g_config.airwaveAeroDirection;
             if (s_hostApi->ui_set_next_item_width && sliderFrameW > 0)
                 s_hostApi->ui_set_next_item_width(sliderFrameW);
-            if (s_hostApi->ui_slider_float("气动方向(0~360°,-1随机)", &awAeroDir, -1, 360)) {
+            if (s_hostApi->ui_slider_float("气动方向", &awAeroDir, -1, 360)) {
                 if (s_hostApi->config_set_float) s_hostApi->config_set_float("airwaveAeroDirection", awAeroDir);
             }
             // #1691: 不再每帧回填 g_airwave.setMultipliers(...) — 参数同步

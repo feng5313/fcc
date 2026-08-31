@@ -852,14 +852,24 @@ void renderImage3D_Dynamic(int winX, int winY, int fboW, int fboH) {
     // 视频/动图无布料, 用 quad。音乐封面必须走布料网格, 否则物理/粒子全废。
     if (g_fastRenderMode || aq::effectsDisabled() ||
         v.isVideo || v.isAnimatedGif) {
-        shadowPx = 0.0f;  // MVP也不含阴影边距(与禁用阴影一致)
+        // #1728: 视频/动图quad化(58fbd56b2)时误将阴影一并清零 → 视频模式无阴影。
+        // 阴影是PS内UV边距带的高斯衰减输出(ps.hlsl/backend_fs.glsl), 与网格拓扑
+        // 无关, quad同样成立; 且阴影只多画图像外一圈半透明像素, 无额外draw call,
+        // 不损quad化省顶点的收益 → 恢复与图片模式一致判据(shadowEnabled&&!aqOff)。
+        // 仅g_fastRenderMode(WARP软光栅,#7806)保持禁用: 软光栅逐像素exp()开销大。
+        if (g_fastRenderMode) shadowPx = 0.0f;  // MVP也不含阴影边距(与禁用阴影一致)
         buildImageMVP_FBO(mvp, v.baseW, v.baseH, v.scale, (float)v.rotation,
                           v.offsetX, v.offsetY, (float)fboW, (float)fboH, shadowPx);
+        shadowPadX = shadowPx / std::max(dispW + shadowPx * 2.0f, 1.0f);
+        shadowPadY = shadowPx / std::max(dispH + shadowPx * 2.0f, 1.0f);
         static render::MeshHandle s_fastQuad = render::INVALID_MESH;
         if (s_fastQuad == render::INVALID_MESH)
             s_fastQuad = render::g_backend->createQuadMesh();
         if (s_fastQuad != render::INVALID_MESH) {
-            render::g_backend->renderMesh(s_fastQuad, renderTex, mvp, 1.0f, 0, 0, 0);
+            render::g_backend->renderMesh(s_fastQuad, renderTex, mvp, 1.0f,
+                                  shadowPadX, shadowPadY,
+                                  (g_config.shadowEnabled && !aqShadowOff && !g_fastRenderMode)
+                                      ? g_config.shadowOpacity : 0.0f);
             return;
         }
     }

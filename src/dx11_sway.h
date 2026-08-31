@@ -17,6 +17,8 @@ struct Params {
     float windDirX = 0.0f;        // 合成风向单位向量 X
     float windDirY = 0.0f;        // 合成风向单位向量 Y
     float windAmp = 0.0f;         // 风力归一化 0~1 (tanh饱和后)
+    float windSpeed = 0.0f;       // 合成风等效风速 (m/s 量级; 微风+声浪矢量模)
+                                  //   #8206: <3 → 草频率固定0.5Hz; ≥3 → 0.5~2Hz
     float windTurb = 0.0f;        // 湍流调幅 0~2
     float gustAmp = 0.0f;         // 阵风增强 0~1.5 (声浪)
     // 弯曲位移幅度 (UV): 满风时顶部最大位移 — v3 可见性重构 (v2 0.006 不可见)
@@ -35,6 +37,9 @@ int precompileShaders();
 
 /// 当前帧是否应跑摆动: 存在 树林/草地 mask 且特效未禁用
 bool shouldRun();
+
+/// 识别是否已完成且数据有效 (fb-test 等自动测试的推进门控)
+bool recogValid();
 
 /// 每帧渲染 (main_dx11 在 ripples 之后调用)
 void frame(const Params& p);

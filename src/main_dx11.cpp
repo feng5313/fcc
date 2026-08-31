@@ -58,6 +58,7 @@ extern "C" int stbi_write_jpg(char const* filename, int w, int h, int comp,
 #include "dx11_context.h"
 #include "dx11_ripples.h"
 #include "dx11_sway.h"
+#include "sway_recog_gpu.h"   // #1694 v12: kMaskRes (sway 槽识别分辨率)
 #include "dx11_ornament.h"
 #include "shader_manager.h"  // #1632: shader 外部化+热重载
 #include "fx_curve_mask.h"
@@ -3036,7 +3037,7 @@ int main(int argc, char **argv) {
     SYMBOL_INFOW* sym = (SYMBOL_INFOW*)symBuf; sym->SizeOfStruct = sizeof(SYMBOL_INFOW); sym->MaxNameLen = 256;
     DWORD64 disp = 0;
     DWORD64 excModBase = SymGetModuleBase64(hProc, sf.AddrPC.Offset);
-    dbgPrint("[fcc][SEH #%d STACK] ---- modBase=%llX\n", sehNum, (unsigned long long)excModBase);
+    cliPrint("[fcc][SEH #%d STACK] ---- modBase=%llX\n", sehNum, (unsigned long long)excModBase);
     // 直接解析异常地址的符号
     if (SymFromAddrW(hProc, sf.AddrPC.Offset, &disp, sym)) {
       char narrow[256]; int len = WideCharToMultiByte(CP_UTF8, 0, sym->Name, (int)sym->NameLen, narrow, 256, nullptr, nullptr);
@@ -3045,18 +3046,18 @@ int main(int argc, char **argv) {
       IMAGEHLP_LINEW64 line{}; line.SizeOfStruct = sizeof(IMAGEHLP_LINEW64);
       BOOL gotLine = SymGetLineFromAddrW64(hProc, sf.AddrPC.Offset, (PDWORD)&lineDisp, &line);
       if (gotLine)
-        dbgPrint("  EXC %p %s  %s:%d\n", (void*)sf.AddrPC.Offset, narrow, line.FileName, (int)line.LineNumber);
+        cliPrint("  EXC %p %s  %s:%d\n", (void*)sf.AddrPC.Offset, narrow, line.FileName, (int)line.LineNumber);
       else
-        dbgPrint("  EXC %p %s\n", (void*)sf.AddrPC.Offset, narrow);
+        cliPrint("  EXC %p %s\n", (void*)sf.AddrPC.Offset, narrow);
     } else {
       DWORD le = GetLastError();
-      dbgPrint("  EXC %p (no sym) err=%lu\n", (void*)sf.AddrPC.Offset, le);
+      cliPrint("  EXC %p (no sym) err=%lu\n", (void*)sf.AddrPC.Offset, le);
     }
     for (int i = 0; i < 12; ++i) {
       BOOL ok = StackWalk64(g_machineType, hProc, hThr, &sf, &ctxCopy, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr);
       if (!ok) {
         DWORD le = GetLastError();
-        dbgPrint("  #%d StackWalk64 FAIL err=%lu rip=%p rsp=%p\n", i, le, (void*)sf.AddrPC.Offset, (void*)sf.AddrStack.Offset);
+        cliPrint("  #%d StackWalk64 FAIL err=%lu rip=%p rsp=%p\n", i, le, (void*)sf.AddrPC.Offset, (void*)sf.AddrStack.Offset);
         break;
       }
       DWORD lineDisp = 0;
@@ -3069,14 +3070,14 @@ int main(int argc, char **argv) {
         char narrow[256]; int len = WideCharToMultiByte(CP_UTF8, 0, sym->Name, (int)sym->NameLen, narrow, 256, nullptr, nullptr);
         narrow[len < 0 ? 0 : len] = 0;
         if (gotLine)
-          dbgPrint("  #%d %p %s  %s:%d\n", i, (void*)sf.AddrPC.Offset, narrow, line.FileName, (int)line.LineNumber);
+          cliPrint("  #%d %p %s  %s:%d\n", i, (void*)sf.AddrPC.Offset, narrow, line.FileName, (int)line.LineNumber);
         else
-          dbgPrint("  #%d %p %s rva=%llX\n", i, (void*)sf.AddrPC.Offset, narrow, (unsigned long long)rva);
+          cliPrint("  #%d %p %s rva=%llX\n", i, (void*)sf.AddrPC.Offset, narrow, (unsigned long long)rva);
       } else {
-        dbgPrint("  #%d %p rva=%llX (no sym)\n", i, (void*)sf.AddrPC.Offset, (unsigned long long)rva);
+        cliPrint("  #%d %p rva=%llX (no sym)\n", i, (void*)sf.AddrPC.Offset, (unsigned long long)rva);
       }
     }
-    dbgPrint("[fcc][SEH #%d STACK] ----\n", sehNum);
+    cliPrint("[fcc][SEH #%d STACK] ----\n", sehNum);
   };
 
   _set_se_translator([](unsigned int code, _EXCEPTION_POINTERS* ep) {
@@ -3101,6 +3102,9 @@ int main(int argc, char **argv) {
     int n = g_sehCount.fetch_add(1) + 1;
     dbgPrint("[fcc][SEH #%d] %s code=0x%08X at %p rw=%llu faultAddr=0x%llX stage=%s\n",
              n, name, code, addr, (unsigned long long)info0, (unsigned long long)info1,
+             g_curStageStr.c_str());
+    cliPrint("[fcc][SEH #%d] %s at %p rw=%llu faultAddr=0x%llX stage=%s\n",
+             n, name, addr, (unsigned long long)info0, (unsigned long long)info1,
              g_curStageStr.c_str());
     static int s_stackCaptured = 0;
     if (s_stackCaptured < 1 && ep && ep->ContextRecord) {
@@ -5019,39 +5023,46 @@ int main(int argc, char **argv) {
           s_fbFrame = 0;
           s_fbT0 = platformGetTime();        // r29g4: 帧率测量基准
         } else if (s_fbPhase == 1) {
-          if (++s_fbFrame > 400) {           // 等异步识别+叠加显示稳定
-            s_fbDumpIdx = 0;                 // r29d: 第1拍 → fb.jpg + fb_t1.jpg
+          // 风主 #8220: 自动测试必须 --exit-sec 5 (5秒自动退出) → 流程
+          //   时间门控压缩; 门控 = 识别完成(dx11sway::recogValid) + 时长
+          //   (帧率失控时纯帧计数会在识别前瞬间 dump 初始画面 — 已踩坑)
+          double el = platformGetTime() - s_fbT0;
+          if (dx11sway::recogValid() && el > (double)g_config.fbTestSettle) {
+            cliPrint("sway-fb-test: Phase1->2 t=%.2fs (拍1)\n",
+                     platformGetTime());
+            s_fbDumpIdx = 0;                 // 第1拍 → fb.jpg + fb_t1.jpg
             s_fbDumpNow = true;
             s_fbPhase = 2;
-            s_fbFrame = 0;
-            double el = platformGetTime() - s_fbT0;
-            if (s_fbT0 > 0 && el > 0.5)
-              cliPrint("sway-fb-test: 前段帧率 %.0f FPS (%.1fs/400帧)\n",
-                       400.0 / el, el);
             s_fbT0 = platformGetTime();
+          } else if (++s_fbFrame % 600 == 0) {  // 失控帧率限频诊断
+            cliPrint("sway-fb-test: Phase1 wait valid=%d t=%.2fs\n",
+                     (int)dx11sway::recogValid(), el);
           }
         } else if (s_fbPhase == 2) {
-          // r29d #8159: 第2拍 — 4s 后再导一帧 (摆动相位差明显) → fb_t2.jpg
-          //   双时刻逐像素 diff 量化草根位移 (静态单帧看不出"根动不动")
-          if (!s_fbDumpNow && ++s_fbFrame > 240) {
+          // 第2拍 — fbTestBeatGap 后再导一帧 (摆动相位差明显) → fb_t2.jpg
+          if (!s_fbDumpNow && platformGetTime() - s_fbT0 > (double)g_config.fbTestBeatGap) {
+            cliPrint("sway-fb-test: Phase2->3 (拍2)\n");
             s_fbDumpIdx = 1;
             s_fbDumpNow = true;
-            s_fbFrame = 0;
             s_fbPhase = 3;
+            s_fbT0 = platformGetTime();
           }
         } else if (s_fbPhase == 3) {
-          // r29f #8173: 摆幅序列连拍 — 每1.5s一帧 fb_s0..fb_s9 (覆盖摆动
-          //   全周期, 多模态挑摆幅最大帧与原图对比验证)
-          if (!s_fbDumpNow && ++s_fbFrame > 90) {
+          // 摆幅序列连拍 — 每 fbTestSeqGap 一帧 fb_s0..s{N-1} (覆盖摆动半周期)
+          if (!s_fbDumpNow && platformGetTime() - s_fbT0 > (double)g_config.fbTestSeqGap) {
+            cliPrint("sway-fb-test: Phase3 拍%d\n", s_fbDumpIdx + 1);
             s_fbDumpIdx++;
             s_fbDumpNow = true;
-            s_fbFrame = 0;
-            if (s_fbDumpIdx >= 11) s_fbPhase = 4;
+            s_fbT0 = platformGetTime();
+            if (s_fbDumpIdx >= g_config.fbTestSeqFrames) {
+              s_fbPhase = 4;
+              s_fbFrame = 0;
+              cliPrint("sway-fb-test: Phase3完成 -> Phase4\n");
+            }
           }
         } else if (s_fbPhase == 4) {
-          // v11: 连拍完成 → 30帧后自动退出 (自动测试零驻留, 风主:
-          //   "自动测试不要把画面显示出来, 打扰老子工作")
-          if (++s_fbFrame > 30) {
+          // v11: 连拍完成 → fbTestTailFrames 帧后自动退出 (自动测试零驻留)
+          if (++s_fbFrame > g_config.fbTestTailFrames) {
             cliPrint("sway-fb-test: 完成, 自动退出\n");
             fccForceExitNow(0);
           }
@@ -5261,14 +5272,18 @@ int main(int argc, char **argv) {
         const bool allowHeavy = (s_maskQuietFrames <= 0);
         if (s_maskQuietFrames > 0) s_maskQuietFrames--;
 
-        struct MaskJob { fxcurvemask::Slot slot; bool en; };
+        struct MaskJob { fxcurvemask::Slot slot; bool en; int res; };
+        // Forest/Grass = sway 识别槽: 512² (窄条草叶/树冠凸起几何精度;
+        //   其余特效槽 256² 默认) — #1694 v12
         const MaskJob jobs[] = {
-            { fxcurvemask::Slot::Ripple, anyWater },
-            { fxcurvemask::Slot::Ground, anyGround },
-            { fxcurvemask::Slot::Sky, anySky },
-            { fxcurvemask::Slot::Obstacle, anyObstacle },
-            { fxcurvemask::Slot::Forest, anyForest },
-            { fxcurvemask::Slot::Grass, anyGrass },
+            { fxcurvemask::Slot::Ripple, anyWater, 256 },
+            { fxcurvemask::Slot::Ground, anyGround, 256 },
+            { fxcurvemask::Slot::Sky, anySky, 256 },
+            { fxcurvemask::Slot::Obstacle, anyObstacle, 256 },
+            { fxcurvemask::Slot::Forest, anyForest,
+              swayrecog::kMaskRes },
+            { fxcurvemask::Slot::Grass, anyGrass,
+              swayrecog::kMaskRes },
         };
         if (!allowHeavy) {
           // 安静期: 禁止 wouldRasterize/curveSignature (扫全曲线也很贵); 已 prebake 的保留
@@ -5283,11 +5298,11 @@ int main(int argc, char **argv) {
               fxcurvemask::sync(j.slot, false);
               continue;
             }
-            const bool heavy = fxcurvemask::wouldRasterize(j.slot, true);
+            const bool heavy = fxcurvemask::wouldRasterize(j.slot, true, j.res);
             if (heavy && heavyLeft <= 0)
               continue;
             if (heavy) heavyLeft--;
-            fxcurvemask::sync(j.slot, true);
+            fxcurvemask::sync(j.slot, true, j.res);
           }
         }
         // 水面水波粒子: 异步收尾完成后再 ensure; 未就绪则只排队
@@ -5362,6 +5377,7 @@ int main(int argc, char **argv) {
       s_ripplePrevEditorActive = rippleEditorActive;
       if (contentReady && s_partFinishStage >= 4 && !rippleEditorActive &&
           dx11ripples::shouldRun()) {
+        g_curStageStr = "ripples";   // #1694 临时异常定位标记
         dx11ripples::Params rp;
         rp.perspective = 0.0f; // 初始化为0, 由emitter vfxE取max覆盖 (默认值1.0会导致透视永远固定)
         bool hasRippleEmitter = false;
@@ -5882,8 +5898,10 @@ int main(int argc, char **argv) {
       //   forest_test2 零曲线零识别print)
       if (contentReady && !editor::isEditorActive() &&
           dx11sway::shouldRun()) {
+        g_curStageStr = "sway";      // #1694 临时异常定位标记
         dx11sway::Params sp;
         {
+          g_curStageStr = "sway-params";  // #1694 临时: sp构造力源定位
           float wx = 0.0f, wy = 0.0f;   // 合成风矢量 (图片UV空间: +u=右, +v=下)
           float effTurb = 0.0f;         // 湍流 (微风/声浪脉动贡献)
           bool hasWind = false;
@@ -5933,6 +5951,7 @@ int main(int argc, char **argv) {
           //   草的常在活感移入 shader bladeTheta 呼吸底噪(不乘风幅)。
           float wAbs = sqrtf(wx * wx + wy * wy);
           sp.windAmp = (wAbs > 1e-6f) ? tanhf(0.25f * wAbs) : 0.0f;
+          sp.windSpeed = wAbs;   // #8206: 草频率档位判据 (等效风速)
           if (effTurb > 2.0f) effTurb = 2.0f;
           sp.windTurb = effTurb;
           sp.gustAmp = 1.5f * gustNorm;
@@ -5944,16 +5963,24 @@ int main(int argc, char **argv) {
           sp.windAmp = 0.55f;
           sp.windDirX = 0.94f;
           sp.windDirY = -0.34f;
+          sp.windSpeed = 6.0f;   // 等效风速≥3 → 草频率进入随风段 (#8206)
           sp.windTurb = 0.8f;
           sp.gustAmp = 0.6f;
-          cliPrint("v14 fb-test: 注风 amp=0.55 dir=(0.94,-0.34)\n");
+          static bool s_windPrinted = false;   // 帧率失控下限频 (原每帧打)
+          if (!s_windPrinted) {
+            s_windPrinted = true;
+            cliPrint("v14 fb-test: 注风 amp=0.55 dir=(0.94,-0.34)\n");
+          }
         }
+        g_curStageStr = "sway-frame";    // #1694 临时: frame定位
         dx11sway::frame(sp);
+        g_curStageStr = "sway-done";     // #1694 临时: frame后
       }
       // #1697 挂饰 GPU 摆动 — 独立于 sway (树林/草地与挂饰可不同时存在):
       // 力源 (#8029/#8041): 柔体最终合成风(微风+声浪direct, per-image参数,
       // 已含sin包络 — 与柔体取同一份输出!) + 图片拖动惯性(柔体imageVel同源)
       if (ornRun) {
+        g_curStageStr = "ornament";  // #1694 临时异常定位标记
         dx11orn::Params op;
         {
           float wx = 0.0f, wy = 0.0f;   // 合成力矢量 (图片UV空间: +u=右, +v=下)
@@ -6610,6 +6637,11 @@ editorSkipRender:
       }
 
       // #1694 FB验收自测: FB 1/4 box下采样 → temp/fb.jpg (多模态审计)
+      if (swayFbTest && s_fbDumpNow) {
+        if (!g_pixelBuffer || g_fboW <= 0)
+          cliPrint("sway-fb-test: DUMP SKIP pixel=%p fboW=%d\n",
+                   (void*)g_pixelBuffer, g_fboW);
+      }
       if (swayFbTest && s_fbDumpNow && g_pixelBuffer && g_fboW > 0) {
         s_fbDumpNow = false;
         int w = g_fboW, h = g_fboH;
@@ -6761,6 +6793,9 @@ editorSkipRender:
       // vsync=false + maxFps=200: 无限制
       {
         int fpsCap = g_config.maxFps;
+        // #1694: fb-test 自动测试锁60 — 防止 Present(0) 失控帧率(实测2600fps)
+        //   空转烧CPU + 状态机秒级时序失真 (拍间隔按墙钟但日志噪声放大)
+        if (swayFbTest && (fpsCap <= 0 || fpsCap > 60)) fpsCap = 60;
         // #1692: 移除视频/动图强制锁60 — 提交3e04ba4374曾因「解码与UI帧抢CPU/GPU」
         // 无条件 fpsCap=60, 导致信息栏帧率恒显60FPS且覆盖用户fpsMode(180/无限/vsync)。
         // 锁帧前提已失效: 视频帧消费路径全部版本门控(acquireGpuFrame/acquireNewSWFrame/
@@ -6821,9 +6856,21 @@ editorSkipRender:
                e.what(), g_curStageStr.c_str(),
                tPre * 1000.0, tPlugin * 1000.0, tPhysics * 1000.0,
                tMesh * 1000.0, tPart * 1000.0, tImGui * 1000.0);
+      {   // #1694: stdout 显形 (dbgPrint 静默吞异常 → 自动测试无从诊断)
+        static int s_excN = 0;
+        if (s_excN++ < 20)
+          cliPrint("[fcc] 主循环异常#%d: %s (阶段=%s)\n",
+                   s_excN, e.what(), g_curStageStr.c_str());
+      }
       g_viewer.needsUpdate = true;
     } catch (...) {
       dbgPrint("[fcc] 主循环未知异常 (阶段=%s)\n", g_curStageStr.c_str());
+      {   // #1694: stdout 显形
+        static int s_excU = 0;
+        if (s_excU++ < 20)
+          cliPrint("[fcc] 主循环未知异常#%d (阶段=%s)\n",
+                   s_excU, g_curStageStr.c_str());
+      }
       g_viewer.needsUpdate = true;
     }
   }

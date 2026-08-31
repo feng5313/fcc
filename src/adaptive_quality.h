@@ -74,6 +74,11 @@ bool msaaOff();
 /// 自动模式下当前帧率评估(ms, EMA)。0=无数据。
 float emaFrameMs();
 
+/// #1718: 无GPU(快速渲染模式)下特效被更底层旁路 — 比用户所选级别更优先。
+/// 信息栏按实际状态显示"特效:无"并禁止级别切换(hover/点击提示)。
+/// GL 构建恒 false(无快速渲染模式概念)。
+bool fastRenderBypass();
+
 /// #1687: 自适应画质诊断快照（性能面板用）。
 struct DiagState {
     int level = 0;          // 当前档位 0..12
