@@ -2865,7 +2865,10 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      // ③spec回升(鲸豚0.05/普通0.09 — 全禁=死灰塑料, 湿亮生物感需适度镜面)
      float fishRough = (fsv==3)?0.85f:((fsv==5||fsv==6||fsv==9)?0.50f:0.55f);
      float fishSpec  = (fsv==4)?0.0f:((fsv==5||fsv==6||fsv==9)?0.08f:0.09f);
-     body = pbrShadeMesh(body, vec2(ufrac*2.2, vUV.y*1.1), vSeed, 40.0, 0.35, fishRough, 0.0, fishSpec);
+     // #R9n60f: 背脊区(v<0.16)spec归零 — 背脊"刀刃高光带"根治(背脊法线密集
+     // +specular=亮白棱线横贯背线, 真鱼背脊是柔和暗脊)
+     if(fsv!=4 && vUV.y < 0.16f) fishSpec *= smoothstep(0.02f, 0.16f, vUV.y);
+     body = pbrShadeMesh(body, vec2(ufrac*2.2, vUV.y*1.1), vSeed, 40.0, 0.50, fishRough, 0.0, fishSpec);
     } else {
      body = pbrShadeMesh(body, vec2(ufrac, vUV.y), vSeed, 0.0, 0.0, 0.66, 0.0, 0.06);
     }
