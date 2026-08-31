@@ -1151,7 +1151,7 @@ void ParticleTextureManager::regeneratePetal(float hue1, float hue2) {
 // ============================================================================
 
 static const uint32_t CACHE_MAGIC = 0x46434154; // "FCAT"
-static const uint32_t CACHE_VERSION = 42; // v42: #R9n69u 海豚额隆-吻分界弧线(吻缝视觉暗示)
+static const uint32_t CACHE_VERSION = 43; // v43: #R9n69x 海豚嘴线加深0.62(光照冲淡补偿)
 
 bool ParticleTextureManager::saveAtlasCache(const char* path) {
     if (!layoutReady_) computeLayout();

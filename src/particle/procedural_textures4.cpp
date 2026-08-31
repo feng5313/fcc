@@ -1627,7 +1627,7 @@ Texture generateFishSkinVariant(int variant, uint32_t seed) {
                     float mU = sstep(0.050f, 0.072f, u) * (1.0f - sstep(0.155f, 0.185f, u));
                     float mArc = 0.575f - 0.07f * sinf((u - 0.05f) * 21.0f);
                     float m = mU * (1.0f - sstep(0.005f, 0.012f, fabsf(vb - mArc)));
-                    R *= (1.0f - m * 0.45f); G *= (1.0f - m * 0.45f); B *= (1.0f - m * 0.45f);
+                    R *= (1.0f - m * 0.62f); G *= (1.0f - m * 0.62f); B *= (1.0f - m * 0.62f);   // R9n69x: 0.45→0.62 嘴线加深(光照冲淡补偿)
                     // R9n69u: 额隆-吻分界弧线(宽吻海豚吻缝视觉暗示, FC单调插值无法表达的折角用贴图补)
                     if (variant == 5 || variant == 9) {
                         float fU = sstep(0.040f, 0.062f, u) * (1.0f - sstep(0.105f, 0.130f, u));
