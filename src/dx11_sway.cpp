@@ -994,10 +994,11 @@ void frame(const Params& p) {
     float dt = (float)(now - s_lastTime);
     s_lastTime = now;
     if (dt < 0.0f) dt = 0.0f;
-    // dt 钳 0.05s: 草弹簧 ωn_max≈14.5rad/s, 半隐式欧拉稳定域要求
-    //   ωn·dt<~1 → dt<0.069 — 旧 0.25 上限在偶发卡顿帧数值失稳
-    //   (状态爆→巨幅→cap硬钳→视觉抽一下) (#1694 抽搐加固)
-    if (dt > 0.05f) dt = 0.05f;
+    // dt 钳 0.06s: 草弹簧 ωn_max≈14.5rad/s 半隐式欧拉稳定域 ωn·dt<1.0
+    //   (0.87 稳定) — 防偶发大 dt 帧数值失稳(状态爆=抽一下); 0.06 亦使
+    //   15fps 低帧率机时间流速≈90% (旧 0.25→v28 曾 0.05: 15fps=75%,
+    //   5fps=25% 摆动慢如静止 "树林看不出摆动" 加重因) (#1694)
+    if (dt > 0.06f) dt = 0.06f;
     s_phase += dt * (1.0f + s_gustSmooth * 1.5f);
 
     float tau = (p.windAmp > s_ampSmooth) ? 0.25f : 0.6f;   // 快起慢收
@@ -1020,7 +1021,10 @@ void frame(const Params& p) {
                 float cosA = s_dirX * ix + s_dirY * iy;
                 float crossZ = s_dirX * iy - s_dirY * ix;
                 float ang = atan2f(crossZ, cosA);
-                float dAlpha = 1.0f - expf(-dt / 0.45f);
+                // 方向旋转低通 τ=2.0s (风主 #1694: 随机阵向每 0.35s 跳变,
+                //   旧 τ0.45s 跟随过快 → 摆向快速反转 → 位移抵消看不出摆动;
+                //   2.0s 单位矢量旋转插值保模长=1 不归零, 方向缓慢漂移自然)
+                float dAlpha = 1.0f - expf(-dt / 2.0f);
                 float rot = ang * dAlpha;
                 float c = cosf(rot), s = sinf(rot);
                 float nx = s_dirX * c - s_dirY * s;
@@ -1039,9 +1043,12 @@ void frame(const Params& p) {
     //   swayGrassFreqMin; ≥ → 随风速线性升到 swayGrassFreqMax
     {
         float wsp = (std::max)(p.windSpeed, 0.0f);
-        float tauW = (wsp > s_windSpdSmooth) ? 0.25f : 0.6f;
+        // 频率档位专用强低通 (τ=1.5s 恒定) — 风主 #1694: 大风力应"逐渐
+        //   增加摆动频率"而非抽搐; 旧快低通(0.25s快起)把声浪阵发的高频
+        //   波动直接传导为 grassFreq 快速往复 → 波动相位速率抖动=抽搐感。
+        //   频率必须远慢于幅度包络(幅度τ0.25/0.6 不变, 只慢频率)。
         s_windSpdSmooth += (wsp - s_windSpdSmooth) *
-                           (1.0f - expf(-dt / tauW));
+                           (1.0f - expf(-dt / 1.5f));
     }
     float grassFreqHz;
     if (s_windSpdSmooth < g_config.swayGrassFreqWindLo) {

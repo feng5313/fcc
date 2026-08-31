@@ -378,11 +378,27 @@ float4 main(PS_IN i) : SV_Target {
     dMag = length(duv);
     if (dMag > cap) duv *= cap / dMag;
 
-    // mask边界保护: 位移后仍在mask内 + 边缘渐隐 (防拉丝)
+    // mask边界保护 (风主 #1694: 大风力从某值起突然抽搐根因之一 — 旧式
+    //   位移后出mask即 edgeFade→0 回跳plain, 草尖边缘像素定住而邻像素
+    //   仍在动 = 撕裂抽动): 改为沿位移方向二分回缩贴边 — 草尖沿轮廓
+    //   平滑滑动不回跳; 首采样在mask渐变带内(≥0.5)则保留羽化
     float2 iuv2 = iuv + duv;
     float m2 = isForest
         ? forestMask.Sample(sampMask, saturate(iuv2)).r
         : grassMask.Sample(sampMask, saturate(iuv2)).r;
+    if (m2 < 0.5 && dMag > 1e-6) {
+        float lo = 0.0f, hi = 1.0f;   // iuv 在mask内, iuv+duv 在外
+        [unroll] for (int bit = 0; bit < 4; bit++) {
+            float mid = 0.5f * (lo + hi);
+            float2 pm = iuv + duv * mid;
+            float mm = isForest
+                ? forestMask.Sample(sampMask, saturate(pm)).r
+                : grassMask.Sample(sampMask, saturate(pm)).r;
+            if (mm >= 0.5) lo = mid; else hi = mid;
+        }
+        iuv2 = iuv + duv * lo;
+        m2 = 1.0f;
+    }
     float edgeFade = smoothstep(0.25, 0.75, m2);
 
     bool sampleOk = all(iuv2 >= 0.0) && all(iuv2 <= 1.0) && edgeFade > 0.01;

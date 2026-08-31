@@ -5914,12 +5914,35 @@ int main(int argc, char **argv) {
           {
             // 1) 微风 (breeze): 力已被 forceFactor 缩放到 ~1e-4N, 力的tanh归一
             // 会让 windAmp≈0.002 → 摆幅≈0.02px 完全不可见 (实测).
-            // 改用包络归一: |力| / windForceMax(用户档位) → 微风激活即满档可视.
+            // 改用包络归一: |力| / 满量程(1N·forceFactor) → 档位线性可视.
             float bx = getBreezeForceX(), by = getBreezeForceY();
+            // 摆动专用微风幅度平滑 (风主 #1694: 树/草摆动不应应用微风
+            //   "持续时间"参数 — 发生器 sin(πt)渐进渐消包络+随机间隔使
+            //   摆幅阵发性忽大忽小; 幅度标量 τ=2.5s 长低通剥离阵发节奏,
+            //   只保留风力档位量级; 方向取即时归一并保持上次值, 交由
+            //   sway 内部风向旋转低通进一步平滑)
+            static float s_breezeMagSm = 0.0f;
+            static float s_breezeDx = 0.0f, s_breezeDy = -1.0f;
+            static double s_breezeLst = 0.0;
+            double bNowT = platformGetTime();
+            float bDt = (s_breezeLst > 0.0)
+                            ? (float)(bNowT - s_breezeLst)
+                            : 0.016f;
+            s_breezeLst = bNowT;
+            if (bDt < 0.0f) bDt = 0.0f;
+            if (bDt > 0.1f) bDt = 0.1f;
+            float bMagInst = sqrtf(bx * bx + by * by);
+            s_breezeMagSm +=
+                (bMagInst - s_breezeMagSm) *
+                (1.0f - expf(-bDt / 2.5f));
+            if (bMagInst > 1e-9f) {
+              s_breezeDx = bx / bMagInst;
+              s_breezeDy = by / bMagInst;
+            }
+            float bMag = s_breezeMagSm;
             // 2) 声浪 (direct+cloth): 量级 ~1e-4N → ×2.5 归一; 同时作阵风 gustAmp
             float ax = getDirectWindForceX() + getClothWindForceX();
             float ay = getDirectWindForceY() + getClothWindForceY();
-            float bMag = sqrtf(bx * bx + by * by);
             // 归一参考 = 滑条满量程 1 牛顿 ×forceFactor (风主 #1694: 微风
             //   风力 0.01 与 1 摆幅无差别根因 — 旧式 bMax=windForceMax*
             //   forceFactor 分子分母同随档位缩放, bNorm 恒满档, 档位信息
@@ -5928,9 +5951,15 @@ int main(int argc, char **argv) {
             float bNorm = (bMax > 1e-9f)
                               ? (std::min)(bMag / bMax, 1.0f)
                               : (bMag > 1e-7f ? 1.0f : 0.0f);
-            if (bNorm > 1e-4f && bMag > 1e-7f) {
-              wx += (bx / bMag) * bNorm * 6.0f;    // 微风满档 ≈ 6m/s 等效
-              wy += (by / bMag) * bNorm * 6.0f;
+            // 可见性底线 (风主 #1694: 线性归一后小档位摆幅按比例小到不可
+            //   见 "树林看不出摆动"; 而 0.01 与 1 档又必须有差别) —
+            //   40% 底线 + 60% 线性段: 0.01档≈41% 满摆(4K顶摆≈2.4px 可见),
+            //   1档=100%(≈6px), 档位间摆幅差 2.5 倍单调可辨
+            if (bNorm > 1e-4f)
+                bNorm = (std::min)(0.40f + 0.60f * bNorm, 1.0f);
+            if (bNorm > 1e-4f && bMag > 1e-9f) {
+              wx += s_breezeDx * bNorm * 6.0f;     // 微风满档 ≈ 6m/s 等效
+              wy += s_breezeDy * bNorm * 6.0f;
               hasWind = true;
             }
             effTurb = (std::max)(effTurb, 0.35f * bNorm);

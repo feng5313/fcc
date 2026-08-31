@@ -269,6 +269,46 @@ int swayRecogGpuSelftestMain(const std::string &) {
         check(r2.entities.empty(), "empty -> zero entities");
     }
 
+    // ── 风主 #1694: 线框重叠/嵌套 — 每条线框分别识别分别摆动 ──
+    {
+        swayrecog::Result r3;
+        // 两条部分重叠的草线框: A x[0.05,0.45] 与 B x[0.35,0.75]
+        // (重叠带 x[0.35,0.45]) — 各自独立分割凸起/实体
+        std::vector<std::vector<swayrecog::Vec2>> g2;
+        auto addTufts = [&](const swayrecog::Vec2* top, int nTop) {
+            std::vector<swayrecog::Vec2> p;
+            densify(p, top, nTop);
+            float xLast = top[nTop - 1].x;
+            const swayrecog::Vec2 bot[] = {{xLast, 0.80f},
+                                           {top[0].x, 0.80f}};
+            densify(p, bot, 2, 48);
+            p.push_back(p.front());
+            g2.push_back(std::move(p));
+        };
+        // 两条部分重叠的锯齿草线框 (重叠带 x[0.38,0.42]) — 各自独立
+        // 分割凸起/实体, 分别摆动 (风主 #1694: 允许线框重叠/嵌套)
+        const swayrecog::Vec2 tuftsA[] = {
+            {0.05f, 0.78f}, {0.15f, 0.55f}, {0.24f, 0.78f},
+            {0.32f, 0.58f}, {0.42f, 0.78f}};
+        const swayrecog::Vec2 tuftsB[] = {
+            {0.38f, 0.78f}, {0.50f, 0.52f}, {0.58f, 0.78f},
+            {0.66f, 0.56f}, {0.78f, 0.78f}};
+        addTufts(tuftsA, 5);
+        addTufts(tuftsB, 5);
+        check(swayrecog::recognize({}, g2, r3, rp), "overlap recognize ok");
+        check(r3.segTotal >= 2, "overlap: both wireframes segmented");
+        check((int)r3.entities.size() >= 2,
+              "overlap: entities from both wireframes");
+        // 两线框的实体 x 范围各自覆盖本框 (分别摆动, 无跨框吞并)
+        float xmin = 1e9f, xmax = -1e9f;
+        for (const auto& E : r3.entities) {
+            xmin = (std::min)(xmin, E.cx);
+            xmax = (std::max)(xmax, E.cx);
+        }
+        check(xmin < 0.45f && xmax > 0.35f,
+              "overlap: entities span both regions");
+    }
+
     // ── JSON 导出 ──
     check(swayrecog::exportJson(res, "synthetic",
                                 "temp\\sway_recog_selftest.json"),
