@@ -4103,6 +4103,76 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     fitted = std::move(off);
   }
 
+  // ---- 8e-b. 边缘精修 (#8247效果): mask吸附边界是色域边界, 与视觉轮廓
+  //      (图像梯度脊线)存在系统性偏移(宽容差时尤甚)。每锚点沿法线±R搜索
+  //      Sobel梯度极大, 超过阈值则吸附到脊线; 无强边缘(弱对比)处保持原位。
+  //      仅scale≈0.5主轮廓启用(缩放偏移轮廓是人工边界, 同8e抢占禁用理由)。
+  if (std::fabs(params.scale - 0.5f) <= 0.001f) {
+    const float refineR = 10.0f;   // 法线搜索半径px
+    const float refineThr = 60.0f; // 强边缘梯度阈值
+    auto sobAt = [&](float fx, float fy) -> float {
+      int xx = std::clamp((int)(fx + 0.5f), 1, W - 2);
+      int yy = std::clamp((int)(fy + 0.5f), 1, H - 2);
+      auto g = [&](int qx, int qy) {
+        const uint8_t *c = rgba + ((size_t)qy * W + qx) * 4;
+        return 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+      };
+      float gx = (g(xx + 1, yy - 1) + 2 * g(xx + 1, yy) + g(xx + 1, yy + 1)) -
+                 (g(xx - 1, yy - 1) + 2 * g(xx - 1, yy) + g(xx - 1, yy + 1));
+      float gy = (g(xx - 1, yy + 1) + 2 * g(xx, yy + 1) + g(xx + 1, yy + 1)) -
+                 (g(xx - 1, yy - 1) + 2 * g(xx, yy - 1) + g(xx + 1, yy - 1));
+      return std::sqrt(gx * gx + gy * gy);
+    };
+    std::vector<ImVec2> ref(n);
+    for (int i = 0; i < n; i++) {
+      // 法线 = 平均切线(±2点)的垂直
+      ImVec2 &pa = fitted[(i + n - 2) % n];
+      ImVec2 &pb = fitted[(i + 2) % n];
+      float tx = pb.x - pa.x, ty = pb.y - pa.y;
+      float tl = std::sqrt(tx * tx + ty * ty);
+      float nx = 0, ny = 0;
+      if (tl >= 1e-6f) {
+        nx = -ty / tl;
+        ny = tx / tl;
+      }
+      float bestG = sobAt(fitted[i].x, fitted[i].y);
+      float bestOff = 0.0f;
+      if (bestG < refineThr) {
+        for (float d = 1.0f; d <= refineR; d += 1.0f) {
+          float gp = sobAt(fitted[i].x + nx * d, fitted[i].y + ny * d);
+          if (gp > bestG) {
+            bestG = gp;
+            bestOff = d;
+          }
+          float gn = sobAt(fitted[i].x - nx * d, fitted[i].y - ny * d);
+          if (gn > bestG) {
+            bestG = gn;
+            bestOff = -d;
+          }
+        }
+      }
+      if (bestG >= refineThr && bestOff != 0.0f)
+        ref[i] = ImVec2(fitted[i].x + nx * bestOff,
+                        fitted[i].y + ny * bestOff);
+      else
+        ref[i] = fitted[i];
+    }
+    // ±2点加权平滑(单轮)防精修锯齿
+    std::vector<ImVec2> sm2(n);
+    for (int i = 0; i < n; i++) {
+      float ax = 0, ay = 0, wsum = 0;
+      for (int k = -2; k <= 2; k++) {
+        float w = (k == 0) ? 2.0f : 1.0f;
+        const ImVec2 &q = ref[(i + k + n) % n];
+        ax += q.x * w;
+        ay += q.y * w;
+        wsum += w;
+      }
+      sm2[i] = ImVec2(ax / wsum, ay / wsum);
+    }
+    fitted = std::move(sm2);
+  }
+
   // ---- 8f. 杞粨鑷氦鐜竻鐞? (瀹炵幇宸叉挙閿€ 鈥?鐜粫澶嶅埗鍒犻櫎閫昏緫鏈塨ug鐮村潖
   // 杞粨鑷?real-photos 8/21; 濂楃幆闂寰呬互"璺緞鍒嗚В+闈炵幆涓诲姬淇濈暀"鏂瑰紡
   // 閲嶅仛) ----------------------------------------------------------------
