@@ -1965,7 +1965,7 @@ ParticleMesh generateFishMesh(int variant) {
                     // 真鲸豚尾叶有螺距扭转(侧视照片=有厚度月牙), 左右叶弦线错开
                     // 0.10×chord=侧影厚度自然形成
                     out[2] = -(spanS * spanS) * xr * 0.14f * g
-                           + spanS * chord * 0.10f * (1.0f - g)
+                           + spanS * chord * 0.06f * (1.0f - g)
                            + rootThick * (0.5f - g * g * g * 0.55f);
                 } else {
                     // 竖尾/鞭尾: 连体扇面展向±Z, 指向-Y, 板面法线X
@@ -2040,7 +2040,8 @@ ParticleMesh generateFishMesh(int variant) {
                 // 旧:pk(sinf幂)×dp2(凹弧)镰刀包络=渲染圆帽/弯镰观感;
                 // 新:线性三角 — 前缘直线升至顶点(pkPeak)+后缘直线降回,
                 // dSwp整体后掠=风主语义"背鳍是三角形"
-                const float pkPeak = 0.40f;
+                // #R9n60: 鲸/海豚顶点后移0.55(弯镰背鳍顶点偏后, 三角形语义不变)
+                const float pkPeak = (variant==5||variant==9) ? 0.50f : ((variant==6) ? 0.55f : 0.40f);
                 float triH = (fcol < pkPeak) ? (fcol / pkPeak)
                                              : clampF01(1.0f - (fcol - pkPeak) / (1.0f - pkPeak));
                 float H = p.dH * p.hMax * triH;
@@ -2147,9 +2148,12 @@ ParticleMesh generateFishMesh(int variant) {
                     out[0] = xRoot + ux * span * fcol;
                     // #R9n59d: 弦向纵深0.50→0.28(鲸帧实锤胸鳍宽0.14len=巨镰,
                     // 真座头鲸胸鳍窄叶宽≈0.06len)
+                    // #R9n60: 后缘波浪sin(fcol×9)×0.05span — 高清帧实锤胸鳍"硬直
+                    // 边菜刀"(真鲸胸鳍缘=柔软波浪, FishBase: scalloped trailing edge)
                     out[1] = y0 + uy * span * fcol - 0.30f * span * g * sinf(p.pecSweep)
                            - 0.20f * span * fcol * fcol
-                           - g * span * 0.28f * (0.55f + 0.45f * fcol);
+                           - g * span * 0.28f * (0.55f + 0.45f * fcol)
+                           - 0.05f * span * sinf(fcol * 9.0f) * g;
                     // #R9n59b: 弦向camber 0.12→0.35×span(非鳐) — 侧视胸鳍"窄直刀"
                     // 根因=弦向无弯曲(静态帧实锤), 真鲸胸鳍侧视=宽弯月叶(叶宽来自
                     // 弦向曲面投影); 0.35×0.34len=0.12len弯深
