@@ -625,7 +625,9 @@ std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Select
     
     // 对每条轮廓: RDP简化 → 转归一化坐标
     // precision: 曲率精度, 值越小→锚点越多(细节越丰富), 值越大→锚点越少(更平滑)
-    float epsilon = precision;
+    // #1741/#8254: CR补偿 ×2 — CR插值偏差≈弦高1/4, 弦高容差翻倍后渲染精度
+    // 不变而平滑轮廓锚点约减半
+    float epsilon = precision * 2.0f;
     float minContourLen = 20.0f; // 最小轮廓周长(像素), 过滤噪点
     
     for (auto& contour : allContours) {
@@ -653,6 +655,11 @@ std::vector<std::vector<std::pair<float,float>>> magicWandToAnchors(const Select
                 simplified.push_back(contour[idx]);
             }
         }
+        
+        // #1741/#8254: CR拐角结构化 — 拐角(转角≥60°且邻边≥6px)替换为
+        // [入,角,角,出]4锚(入段切线精确沿入边/出段沿出边):
+        // 直边0中间点, 精确匹配下控制点最少; 噪声转角保留单点防4×膨胀
+        simplified = crCornerStructureAnchorsP(simplified);
         
         // 限制最大锚点数(避免过于复杂) — 上限与精度联动: 精度越低(值越小)允许锚点越多
         // 0.1→256, 0.5→128, 1.0→64, 3.0→32; 保证低精度时精确匹配轮廓细节

@@ -420,6 +420,34 @@ std::vector<ImVec2> fitAnchors(const std::vector<ImVec2> &path, int numAnchors);
 bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
                       std::vector<bool> &keep);
 
+// #1741/#8254 (风主指令): CR拐角结构化 — 精确匹配下控制点最少。
+// 转角≥cornerDeg且两邻边≥minEdge的拐角替换为[入点,角,角,出点]4锚结构(同#1708
+// rectCornerBezierAnchors规则, 入/出点距角=0.25×较短邻边): centripetal CR下
+// 入段切线精确沿入边、出段沿出边 → 直边/拐角零偏差。平缓点原样保留。
+// 直边0中间点(CR共线4点严格保直) — 替代旧"长直边盲目均分插点",
+// 直线/简单弧段上不再堆冗余控制点(每直边≤2结构点, 简单弧段≤4点)。
+// cornerDeg=60°: 只结构化真尖角(矩形90°✓); 自然轮廓噪声级转角(<60°)保留单点
+// 避免4×膨胀。minEdge=6px: 毛刺小特征不结构化。
+std::vector<ImVec2>
+crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
+                         float cornerDeg = 60.0f, float minEdge = 6.0f);
+
+// pair<float,float> 坐标版(编辑器魔术棒像素坐标容器): 逐点转换→结构化→转回
+inline std::vector<std::pair<float, float>>
+crCornerStructureAnchorsP(const std::vector<std::pair<float, float>> &pts,
+                          float cornerDeg = 60.0f, float minEdge = 6.0f) {
+  std::vector<ImVec2> v;
+  v.reserve(pts.size());
+  for (const auto &p : pts)
+    v.push_back({p.first, p.second});
+  v = crCornerStructureAnchors(v, cornerDeg, minEdge);
+  std::vector<std::pair<float, float>> out;
+  out.reserve(v.size());
+  for (const auto &p : v)
+    out.emplace_back(p.x, p.y);
+  return out;
+}
+
 // #1741: 单个线框控制点数量硬上限 (风主指令) — 自动匹配线框/编辑模式魔术棒
 // 生成的单条曲线锚点数不得超过此值
 constexpr size_t kWireframeMaxAnchors = 256;

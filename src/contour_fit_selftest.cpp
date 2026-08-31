@@ -167,6 +167,35 @@ int contourFitSelftestMain(const std::string& workDir) {
             else {
                 pass("rect-fit");
             }
+            // ---- #1741/#8254: 控制点最少断言 (风主指令: 直线上禁止>4控制点) ----
+            // 角结构化后每条直边应只有两端角结构的入/出点(≤4), 总锚点收紧
+            {
+                int edgeCnt[4] = {0, 0, 0, 0}; // top/bottom/left/right
+                for (const auto &a : out.anchors) {
+                    float ax = a.x * W, ay = a.y * H;
+                    if (std::fabs(ay - (cy - ry)) < 0.75f &&
+                        ax > cx - rx - 0.5f && ax < cx + rx + 0.5f)
+                        edgeCnt[0]++;
+                    if (std::fabs(ay - (cy + ry)) < 0.75f &&
+                        ax > cx - rx - 0.5f && ax < cx + rx + 0.5f)
+                        edgeCnt[1]++;
+                    if (std::fabs(ax - (cx - rx)) < 0.75f &&
+                        ay > cy - ry - 0.5f && ay < cy + ry + 0.5f)
+                        edgeCnt[2]++;
+                    if (std::fabs(ax - (cx + rx)) < 0.75f &&
+                        ay > cy - ry - 0.5f && ay < cy + ry + 0.5f)
+                        edgeCnt[3]++;
+                }
+                int worst = *std::max_element(edgeCnt, edgeCnt + 4);
+                cliPrint("  rect few-anchors: total=%d worst-edge=%d\n",
+                         (int)out.anchors.size(), worst);
+                if (out.anchors.size() > 20)
+                    fail("rect-fit-few-anchors", "anchor count regressed (>20)");
+                else if (worst > 4)
+                    fail("rect-fit-few-anchors", ">4 anchors on a straight edge");
+                else
+                    pass("rect-fit-few-anchors");
+            }
         }
     }
 

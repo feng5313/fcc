@@ -518,6 +518,54 @@ int curveBoolSelftestMain(const std::string &workDir) {
       fail("merge-dense-count", "expect merged=1");
   }
 
+  // ---- 14b. (#1741) 合并输出硬上限: 超密输入(512锚x2)合并结果 ≤256 ----
+  // tracedAnchorLoop 预算 3x输入 仍可能超 256 → clipPathToCurve 出口钳制
+  {
+    std::vector<BezierCurve> curves;
+    curves.push_back(polyCurve(0.35, 0.50, 0.15, 512)); // 超密圆A
+    curves.push_back(polyCurve(0.60, 0.50, 0.15, 512)); // 超密圆B
+    int merged = curveMergeOverlapping(curves, 0);
+    if (merged == 1 && curves.size() == 1) {
+      int na = (int)curves[0].anchors.size();
+      cliPrint("[curve-bool-selftest] DIAG ultra-dense-merge: out=%d\n", na);
+      if (na <= (int)kWireframeMaxAnchors)
+        pass("merge-ultra-dense-cap256");
+      else {
+        static char buf[80];
+        std::snprintf(buf, sizeof(buf), "anchors=%d expect <=%d", na,
+                      (int)kWireframeMaxAnchors);
+        fail("merge-ultra-dense-cap256", buf);
+      }
+    } else
+      fail("merge-ultra-dense-cap256", "expect merged=1");
+  }
+
+  // ---- 14c. (#1741) 去重输出同样受 256 硬上限约束 ----
+  // 注: 去重语义=idx的base自身不变, 其余线框被裁剪重建 — 只检查被重建的输出
+  {
+    std::vector<BezierCurve> curves;
+    curves.push_back(polyCurve(0.56, 0.50, 0.25, 512)); // A base(自身不变)
+    curves.push_back(polyCurve(0.44, 0.50, 0.25, 512)); // B 被裁剪重建
+    int nch = curveDedupOverlapping(curves, 0);
+    bool ok = nch >= 1;
+    if (ok) {
+      for (size_t ci = 1; ci < curves.size(); ci++)
+        if (curves[ci].anchors.size() > kWireframeMaxAnchors)
+          ok = false;
+      cliPrint("[curve-bool-selftest] DIAG ultra-dense-dedup: out=%d\n",
+               (int)curves[1].anchors.size());
+    }
+    if (ok)
+      pass("dedup-ultra-dense-cap256");
+    else {
+      static char buf[80];
+      std::snprintf(buf, sizeof(buf),
+                    "dedup=%d rebuilt output exceeds %d anchors", nch,
+                    (int)kWireframeMaxAnchors);
+      fail("dedup-ultra-dense-cap256", buf);
+    }
+  }
+
   // ---- 15. (#1708w) 合并面积守恒: 3线框(rect+blob+blob)各拓扑结果面积=并集 ----
   {
     // 手工blob构造器(凸/凹/自交可指定锚点序列)

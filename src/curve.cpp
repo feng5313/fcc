@@ -2221,6 +2221,63 @@ bool curveRdpSimplify(const std::vector<ImVec2> &pts, float epsilon,
   return true;
 }
 
+
+// ============================================================================
+// #1741/#8254 (user directive): CR corner structuring — fewest anchors while
+// staying exact. A sharp corner (turn angle >= cornerDeg) is expanded into the
+// 4-anchor structure [inPoint, corner, corner, outPoint] (same rule as #1708
+// rectCornerBezierAnchors: in/out points at 0.25x the shorter adjacent edge).
+// Under centripetal Catmull-Rom the in-segment tangent is exactly along the
+// incoming edge and the out-segment along the outgoing edge -> zero deviation
+// on straight edges and corners. Gentle points are kept as-is (RDP already
+// yields the minimal anchor set at the precision tolerance). Straight edges
+// get ZERO middle anchors (4 collinear CR points reproduce the line exactly),
+// so lines/simple arcs no longer accumulate redundant control points.
+// ============================================================================
+std::vector<ImVec2>
+crCornerStructureAnchors(const std::vector<ImVec2> &anchors,
+                         float cornerDeg, float minEdge) {
+  const int n = (int)anchors.size();
+  if (n < 3)
+    return anchors;
+  const float cosThresh = std::cos(cornerDeg * 3.14159265f / 180.0f);
+  std::vector<ImVec2> out;
+  out.reserve((size_t)n * 2);
+  auto vlen = [](const ImVec2 &v) {
+    return std::sqrt(v.x * v.x + v.y * v.y);
+  };
+  for (int i = 0; i < n; i++) {
+    const ImVec2 &prev = anchors[(i - 1 + n) % n];
+    const ImVec2 &c = anchors[i];
+    const ImVec2 &next = anchors[(i + 1) % n];
+    const float dinx = c.x - prev.x, diny = c.y - prev.y;
+    const float doutx = next.x - c.x, douty = next.y - c.y;
+    const float lin = vlen({dinx, diny});
+    const float lout = vlen({doutx, douty});
+    // Degenerate (zero-length edge) or tiny-feature spike (either adjacent
+    // edge below minEdge): CR 4x inflation not worth it on natural-contour
+    // noise corners — keep as gentle point.
+    if (lin < minEdge || lout < minEdge) {
+      out.push_back(c);
+      continue;
+    }
+    const float cosA =
+        (dinx * doutx + diny * douty) / (lin * lout);
+    if (cosA > cosThresh) { // turn angle < cornerDeg: gentle point, keep
+      out.push_back(c);
+      continue;
+    }
+    // Sharp corner -> [A, C, C, B]; A/B at 0.25x the shorter adjacent edge
+    // (never reaches the neighboring corner, never crosses — #1708 rule).
+    const float d = 0.25f * std::min(lin, lout);
+    out.push_back({c.x - dinx / lin * d, c.y - diny / lin * d}); // in-point
+    out.push_back(c);                                            // corner x2
+    out.push_back(c);
+    out.push_back({c.x + doutx / lout * d, c.y + douty / lout * d}); // out
+  }
+  return out;
+}
+
 // ============================================================================
 // #1736: 鑷姩鍖归厤杞粨 鈥?榄旀湳妫掕涔?+ 绾挎娉曠嚎鍚搁檮 (浠ュ師濮嬬嚎妗嗕负鍩虹鍖归厤)
 // ============================================================================
@@ -4160,7 +4217,12 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
         anchors.push_back(segB[i]);
     return anchors;
   };
-  float eps = std::clamp(params.precision, 0.1f, 3.0f);
+  // #1741/#8254 (user directive): CR compensation — Catmull-Rom interpolation
+  // deviation between adjacent anchors is ~1/4 of their chord sagitta, so a
+  // 2x RDP chord budget keeps the RENDERED deviation at the same precision
+  // while roughly halving the anchor count on smooth contours.
+  constexpr float kRdpCrCompensation = 2.0f;
+  float eps = std::clamp(params.precision, 0.1f, 3.0f) * kRdpCrCompensation;
   std::vector<ImVec2> anchors = collectAnchors(eps);
 
   // ---- 11a. 鐩搁偦閲嶅鐐瑰幓闄?(绂佹鏃犳剰涔夐噸澶嶆帶鍒剁偣) ---------------------
@@ -4185,38 +4247,12 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     }
     anchors = std::move(dedup);
   }
-  // ---- 11b. 闀跨洿杈圭粏鍒? 闃睠atmull-Rom鎶婄洿绾胯竟鍦嗚鍖?-------------------
+  // ---- 11b. (#1741/#8254) CR corner structuring (replaces blind even
+  // subdivision): straight edges keep ZERO middle anchors, sharp corners
+  // (>=60deg, both edges >=6px) get the exact 4-anchor structure.
   {
-    float perim2 = 0;
-    int na = (int)anchors.size();
-    for (int i = 0; i < na; i++) {
-      ImVec2 &a = anchors[i];
-      ImVec2 &b = anchors[(i + 1) % na];
-      perim2 += std::sqrt((b.x - a.x) * (b.x - a.x) +
-                          (b.y - a.y) * (b.y - a.y));
-    }
-    float maxGap = std::clamp(perim2 * 0.04f, 8.0f, 48.0f);
-    std::vector<ImVec2> subdiv;
-    subdiv.reserve(anchors.size() * 2);
-    for (int i = 0; i < na; i++) {
-      ImVec2 a = anchors[i];
-      ImVec2 b = anchors[(i + 1) % na];
-      subdiv.push_back(a);
-      float len = std::sqrt((b.x - a.x) * (b.x - a.x) +
-                            (b.y - a.y) * (b.y - a.y));
-      if (len > maxGap) {
-        int kk = (int)(len / maxGap); // 涓棿鎻掑叆kk-1涓偣
-        for (int m = 1; m < kk; m++) {
-          float t = (float)m / kk;
-          subdiv.push_back(ImVec2(a.x + (b.x - a.x) * t,
-                                  a.y + (b.y - a.y) * t));
-        }
-      }
-    }
-    if (subdiv.size() >= 3)
-      anchors = std::move(subdiv);
+    anchors = crCornerStructureAnchors(anchors);
   }
-  // ---- 11c. 闄愬埗鏈€澶ч敋鐐规暟: 瓒呰繃鏃跺潎鍖€涓嬮噰鏍?--------------------------
   if (anchors.size() > kWireframeMaxAnchors) {
     // #1741: hard cap 256 anchors per wireframe (user directive).
     // ceil-step downsampling keeps count as close to the cap as possible.
@@ -5331,6 +5367,18 @@ bool clipPathToCurve(const ClipPath &poly, const BezierCurve &attrs,
     std::vector<ImVec2> loop = tracedAnchorLoop(poly, trace);
     if (loop.size() < 3)
       return false;
+    // #1741 (user directive): merged/dedup output hard cap too — ceil-step
+    // uniform downsampling, same as curveAutoFitContour step 11c. Budgeted
+    // traces (3x input / N+6) can still exceed 256 with dense inputs.
+    if (loop.size() > kWireframeMaxAnchors) {
+      std::vector<ImVec2> ds;
+      ds.reserve(kWireframeMaxAnchors + 1);
+      const size_t n = loop.size();
+      const size_t step = (n + kWireframeMaxAnchors - 1) / kWireframeMaxAnchors;
+      for (size_t i = 0; i < n; i += step)
+        ds.push_back(loop[i]);
+      loop = std::move(ds);
+    }
     c.anchors = std::move(loop);
     c.isRect = false;
   }
