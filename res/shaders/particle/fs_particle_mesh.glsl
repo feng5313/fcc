@@ -3096,7 +3096,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
       float smU = smoothstep(0.015,0.03,ufrac)*(1.0-smoothstep(0.075,0.095,ufrac));
       float smArc = 0.70 - 0.13*sin((ufrac-0.02)*21.0);
       // #R9n58g/m: 嘴线逐轮增强(渲染图实锤淡) → 0.16×1.0+线宽宽
-      float smile = smU * (1.0-smoothstep(0.020,0.046,abs(vUV.y-smArc)));
+      // #R9n60: 线宽收细0.020-0.046→0.016-0.032(高清帧实锤嘴线粗如胶带)
+      float smile = smU * (1.0-smoothstep(0.016,0.032,abs(vUV.y-smArc)));
       body = mix(body, body*0.16, smile);
       // (头部身份两段式的着色表达, u≈0.075 头部折角位, 背侧v<0.4区域)
       float crU = (1.0-smoothstep(0.055,0.075,ufrac))*smoothstep(0.030,0.055,ufrac);

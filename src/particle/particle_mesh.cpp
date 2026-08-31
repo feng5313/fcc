@@ -1960,7 +1960,12 @@ ParticleMesh generateFishMesh(int variant) {
                     // #R9n59b: 下反0.08→0.20xr — 静态帧实锤侧视尾叶"细棒"(水平尾侧视
                     // 只显chord×thick, 真鲸月牙尾侧影=宽三角); 加大叶尖下垂=侧视叶高
                     // #R9n59d: 0.20→0.14 — 平视帧实锤上叶尖翘过弯(鞭卷感)
+                    // #R9n60: 展向扭转spanS×chord×0.10 — z-test实锤纯平面尾叶侧视
+                    // =线段集合(左右叶投影重合被深度剔成两根针, roll=0后暴露);
+                    // 真鲸豚尾叶有螺距扭转(侧视照片=有厚度月牙), 左右叶弦线错开
+                    // 0.10×chord=侧影厚度自然形成
                     out[2] = -(spanS * spanS) * xr * 0.14f * g
+                           + spanS * chord * 0.10f * (1.0f - g)
                            + rootThick * (0.5f - g * g * g * 0.55f);
                 } else {
                     // 竖尾/鞭尾: 连体扇面展向±Z, 指向-Y, 板面法线X
