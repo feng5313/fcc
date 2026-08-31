@@ -2434,40 +2434,131 @@ bool curveAutoFitContour(const BezierCurve &inCurve, BezierCurve &outCurve,
     return d2;
   };
 
-  // ---- 3. 瀹瑰樊 flood fill (4閭诲煙, YCbCr澶氱淮搴﹂噺) -----------------------
+  // ---- 3. 容差 flood fill (4邻域, YCbCr多维度量) + 种子自动优选 --------------
+  // 目标mask=线框内的紧致结构(草丛/鱼/鲸), 背景mask(水面/天空)延绵全图。
+  // 候选种子=内切圆心+距离场次极大点(彼此色距>2tol, 最多5个); 每候选独立
+  // flood fill, 以"框外泄漏率"评估 — 泄漏率=框外mask/总mask(背景mask大量
+  // 泄漏到框外)。选泄漏率最低且框内占比≥8%的候选(紧凑目标); 无合格者保持
+  // 圆心种子(零回归兜底)。
   const uint8_t *seedPx = rgba + ((size_t)seedY * W + seedX) * 4;
   float tol = std::max(params.tolerance, 0.0f);
   int tol2 = (int)(tol * tol);
   std::vector<uint8_t> mask((size_t)W * H, 0);
   {
-    size_t si = (size_t)seedY * W + seedX;
-    float sY = grayMap[si], sCb = cbMap[si], sCr = crMap[si];
-    float sH = hMap[si], sS = sMap[si], sV = vMap[si];
-    auto colorMatch = [&](int x, int y) {
-      return yccDist2((size_t)y * W + x, sY, sCb, sCr, sH, sS, sV) <=
-             (float)tol2;
-    };
-    std::vector<uint8_t> vis((size_t)W * H, 0);
-    std::vector<std::pair<int, int>> queue;
-    queue.reserve((size_t)(W * H) / 4 + 16);
-    size_t head = 0;
-    queue.push_back({seedX, seedY});
-    vis[(size_t)seedY * W + seedX] = 1;
-    while (head < queue.size()) {
-      auto [x, y] = queue[head++];
-      mask[(size_t)y * W + x] = 255;
-      const int nb[4][2] = {{x + 1, y}, {x - 1, y}, {x, y + 1}, {x, y - 1}};
-      for (auto &nn : nb) {
-        int nx = nn[0], ny = nn[1];
-        if (nx < 0 || nx >= W || ny < 0 || ny >= H)
-          continue;
-        if (vis[(size_t)ny * W + nx])
-          continue;
-        if (colorMatch(nx, ny)) {
-          vis[(size_t)ny * W + nx] = 1;
-          queue.push_back({nx, ny});
+    auto floodFrom = [&](int sx, int sy, std::vector<uint8_t> &m) {
+      size_t si = (size_t)sy * W + sx;
+      float sY = grayMap[si], sCb = cbMap[si], sCr = crMap[si];
+      float sH = hMap[si], sS = sMap[si], sV = vMap[si];
+      auto cm = [&](int x, int y) {
+        return yccDist2((size_t)y * W + x, sY, sCb, sCr, sH, sS, sV) <=
+               (float)tol2;
+      };
+      std::vector<uint8_t> vis((size_t)W * H, 0);
+      std::vector<std::pair<int, int>> q;
+      q.reserve((size_t)(W * H) / 4 + 16);
+      size_t head = 0;
+      q.push_back({sx, sy});
+      vis[(size_t)sy * W + sx] = 1;
+      while (head < q.size()) {
+        auto [x, y] = q[head++];
+        m[(size_t)y * W + x] = 255;
+        const int nb[4][2] = {{x + 1, y}, {x - 1, y}, {x, y + 1}, {x, y - 1}};
+        for (auto &nn : nb) {
+          int nx = nn[0], ny = nn[1];
+          if (nx < 0 || nx >= W || ny < 0 || ny >= H)
+            continue;
+          if (vis[(size_t)ny * W + nx])
+            continue;
+          if (cm(nx, ny)) {
+            vis[(size_t)ny * W + nx] = 1;
+            q.push_back({nx, ny});
+          }
         }
       }
+    };
+
+    // 候选生成: 圆心 + 距离场5x5局部极大(彼此色距>2tol, 降序取前5)
+    auto dtransC = chamfer(inside, false);
+    struct Cand {
+      int x, y;
+    };
+    std::vector<Cand> cands;
+    cands.push_back({seedX, seedY});
+    auto rgbDist2 = [&](int x1, int y1, int x2, int y2) {
+      const uint8_t *c1 = rgba + ((size_t)y1 * W + x1) * 4;
+      const uint8_t *c2 = rgba + ((size_t)y2 * W + x2) * 4;
+      float dr = (float)c1[0] - c2[0], dg = (float)c1[1] - c2[1],
+            db = (float)c1[2] - c2[2];
+      return dr * dr + dg * dg + db * db;
+    };
+    float sepD2 = tol * tol; // 候选色距间隔=tol(RGB近不等于色相近, 过大间隔
+                             // 会滤掉"同灰度异色相"的关键候选, 如绿草vs砂底)
+    std::vector<std::pair<float, Cand>> scored;
+    for (int y = 2; y < H - 2; y++)
+      for (int x = 2; x < W - 2; x++) {
+        size_t i = (size_t)y * W + x;
+        if (!inside[i] || dtransC[i] < 3.0f)
+          continue;
+        bool isMax = true;
+        for (int yy = -2; yy <= 2 && isMax; yy++)
+          for (int xx = -2; xx <= 2; xx++) {
+            size_t q = (size_t)(y + yy) * W + (x + xx);
+            if (inside[q] && dtransC[q] > dtransC[i]) {
+              isMax = false;
+              break;
+            }
+          }
+        if (isMax)
+          scored.push_back({dtransC[i], {x, y}});
+      }
+    std::sort(scored.begin(), scored.end(),
+              [](auto &a, auto &b) { return a.first > b.first; });
+    for (auto &sc : scored) {
+      if ((int)cands.size() >= 5)
+        break;
+      bool isFar = true;
+      for (auto &c : cands)
+        if (rgbDist2(sc.second.x, sc.second.y, c.x, c.y) < sepD2) {
+          isFar = false;
+          break;
+        }
+      if (isFar)
+        cands.push_back(sc.second);
+    }
+
+    // 每候选flood fill + 泄漏率评估
+    size_t inCnt = 0;
+    for (size_t i = 0; i < (size_t)W * H; i++)
+      if (inside[i])
+        inCnt++;
+    int bestIdx = -1;
+    float bestLeak = 1e9f;
+    std::vector<uint8_t> bestMask;
+    for (size_t ci = 0; ci < cands.size(); ci++) {
+      std::vector<uint8_t> m((size_t)W * H, 0);
+      floodFrom(cands[ci].x, cands[ci].y, m);
+      size_t total = 0, inM = 0;
+      for (size_t i = 0; i < (size_t)W * H; i++)
+        if (m[i]) {
+          total++;
+          if (inside[i])
+            inM++;
+        }
+      if (!total || (float)inM < (float)inCnt * 0.05f)
+        continue; // 框内占比<5% = 碎块/孤立纹理
+      float leak = 1.0f - (float)inM / (float)total;
+      if (leak < bestLeak) {
+        bestLeak = leak;
+        bestIdx = (int)ci;
+        bestMask = std::move(m);
+      }
+    }
+    if (bestIdx > 0) { // >0: 圆心候选(bestIdx==0)本就会被采用
+      mask = std::move(bestMask);
+      seedX = cands[bestIdx].x;
+      seedY = cands[bestIdx].y;
+    } else {
+      floodFrom(seedX, seedY, mask); // 圆心或无合格候选 → 原行为
     }
   }
 

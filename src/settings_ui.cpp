@@ -539,28 +539,20 @@ void renderAutoFitContourWindow() {
         changed |= ch;
     }
     {
-        // HSV多维判据 (#8245): 色相/饱和度/明度差异加权计入颜色距离
+        // 色彩区分 (#8245 HSV多维判据的用户语义收敛: 3权重合一)
+        // 内部映射: 色相=V主导(区分力最强), 饱和度/明度=0.5V辅助
         bool ch = false;
-        bool hov = s_afSliderFloat(_("色相权重"), &s_afParams.hueWeight,
-                                   0.0f, 1.0f, "%.2f", &ch);
+        float sep = std::max({s_afParams.hueWeight, s_afParams.satWeight,
+                              s_afParams.valWeight});
+        bool hov = s_afSliderFloat(_("色彩区分"), &sep, 0.0f, 1.0f, "%.2f",
+                                   &ch);
+        if (ch) {
+            s_afParams.hueWeight = sep;
+            s_afParams.satWeight = sep * 0.5f;
+            s_afParams.valWeight = sep * 0.5f;
+        }
         if (hov)
-            ImGui::SetTooltip("%s", _("色相差异计入轮廓判定的强度\n色相环距离对明暗变化稳定\n对症亮度相近但颜色不同的弱对比边界"));
-        changed |= ch;
-    }
-    {
-        bool ch = false;
-        bool hov = s_afSliderFloat(_("饱和度权重"), &s_afParams.satWeight,
-                                   0.0f, 1.0f, "%.2f", &ch);
-        if (hov)
-            ImGui::SetTooltip("%s", _("饱和度差异计入轮廓判定的强度\n区分浓色与淡色/灰白边界"));
-        changed |= ch;
-    }
-    {
-        bool ch = false;
-        bool hov = s_afSliderFloat(_("明度权重"), &s_afParams.valWeight,
-                                   0.0f, 1.0f, "%.2f", &ch);
-        if (hov)
-            ImGui::SetTooltip("%s", _("明度(HSV的V)差异计入轮廓判定的强度\n与亮度容差互补的明暗维度"));
+            ImGui::SetTooltip("%s", _("区分不同颜色区域的强度\n值越大, 颜色差异越被重视(适合目标与背景颜色不同的场景)\n值越小, 主要按颜色相似度匹配(适合黑白/低饱和图像)"));
         changed |= ch;
     }
 
