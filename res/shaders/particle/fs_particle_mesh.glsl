@@ -2941,40 +2941,15 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
     // #R9n46b: 背色加深(渲染图实锤背区被三段色提亮成银白, 真蓝鲸=中蓝灰)
     // +腹白分界下移0.45→0.58(真鲸腹白仅限体侧下缘)
     if(fsv==6 && isBodyU){
-        // #R9n54: 座头鲸三段色(标准图whale1.jpg实锤推翻蓝鲸配色) — 深灰黑背+
-        // 蓝白斑驳腹部+密喉腹褶
+        // #8216/#8217 蓝鲸(风主钦定) — 三段色体色: 背蓝灰/侧浅灰/腹白灰
+        // #8217: 实时斑驳噪声/结节全部删除(所有纹理必须预生成合并atlas, 禁止
+        // 实时斑纹 — 蓝鲸体色=均匀蓝灰渐变, 斑驳纹理待atlas预生成迁移)
         vec3 cBack  = vec3(0.07,0.085,0.10);
         vec3 cSide  = vec3(0.26,0.30,0.34);
-        vec3 cBelly = vec3(0.58,0.68,0.70);   // 座头鲸腹部蓝白底
+        vec3 cBelly = vec3(0.58,0.68,0.70);   // 蓝鲸腹部蓝白底
         vec3 tri = (vvB < 0.70f) ? mix(cBack, cSide, smoothstep(0.05,0.70,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.70,0.95,vvB));
-        // #R9n54: 座头鲸腹面黑斑纹(斑驳集中腹部, 两层嵌套噪声)
-        // #R9n58: 密度加大0.048→0.075/0.021→0.034+阈值降(渲染图实锤斑点稀疏,
-        // 标准图whale1.jpg腹部=密集斑块群)
-        vec2 mp1 = vLocalPos.xy * 0.075 + fract(vSeed*13.7);
-        vec2 idM = floor(mp1); vec2 fqM = fract(mp1)-0.5;
-        float hM = fract(sin(dot(idM, vec2(91.7,173.3)))*43758.5453);
-        float m1 = smoothstep(0.30,0.08,length(fqM-(vec2(fract(hM*5.13),fract(hM*11.97))-0.5)*0.5)) * step(0.22,hM);
-        vec2 mp2 = vLocalPos.xy * 0.034 + 7.7;
-        vec2 idM2 = floor(mp2); vec2 fqM2 = fract(mp2)-0.5;
-        float hM2 = fract(sin(dot(idM2, vec2(63.7,141.1)))*43758.5453);
-        float m2 = smoothstep(0.38,0.10,length(fqM2-(vec2(fract(hM2*9.13),fract(hM2*3.77))-0.5)*0.5)) * step(0.18,hM2);
-        float bellyM = smoothstep(0.50,0.72,vUV.y);
-        float mott = clamp(m1*0.75 + m2*0.65, 0.0, 1.0) * bellyM;
-        tri = mix(tri, vec3(0.06,0.08,0.10), mott*0.6);
-        // #R9n58m: 严格评测61% — ①三段色mix0.85→0.93+整体压0.72(0.62过黑成阴影,
-        // 标准图背=深灰黑但仍可见斑驳纹理)
         body = mix(body, tri, 0.93) * 0.72;
-    }
-    // #R9n58m: 座头鲸(fsv6)吻端结节tubercles — 标准图whale1.jpg标志: 吻上缘
-    // 圆突起群(头部颗粒观感), 头区(u<0.28,v<0.30)亮斑+暗缘
-    if(fsv==6 && isBodyU){
-        vec2 tbP = vec2(ufrac, vUV.y) * vec2(48.0, 44.0);
-        vec2 tbId = floor(tbP); vec2 tbFq = fract(tbP)-0.5;
-        float tbH = fract(sin(dot(tbId, vec2(17.3,53.1)))*43758.5453);
-        float tbM = smoothstep(0.34,0.10,length(tbFq))*step(0.30,tbH)
-                  * (1.0-smoothstep(0.20,0.30,ufrac)) * smoothstep(0.30,0.10,vUV.y);
-        body = mix(body, body*1.45+0.06, tbM*0.8);
     }
     // #R9n55: 鲑(fsv2)大西洋鲑配色 — 标准图salmon.jpg实锤: 银白体+背银蓝灰+
     // 背上部密黑斑点(旧虹鳟橄榄绿+粉紫虹彩带被标准图推翻)
