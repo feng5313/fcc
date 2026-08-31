@@ -2844,8 +2844,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
      vec2 wbP = vec2(fract(vUV.x)*7.0, vUV.y*5.0) + fract(vSeed*7.3)*3.0;
      vec2 wbId = floor(wbP); vec2 wbFq = fract(wbP)-0.5;
      float wbH = fract(sin(dot(wbId, vec2(29.7,71.3)))*43758.5453);
-     float wblob = smoothstep(0.42,0.10,length(wbFq-(vec2(fract(wbH*7.31),fract(wbH*3.77))-0.5)*0.42))*step(0.30,wbH);
-     body = mix(body, vec3(0.09,0.10,0.12), wblob*0.78);
+     float wblob = smoothstep(0.42,0.10,length(wbFq-(vec2(fract(wbH*7.31),fract(wbH*3.77))-0.5)*0.42))*step(0.55,wbH);
+     body = mix(body, vec3(0.09,0.10,0.12), wblob*0.72);
      body = mix(body, vec3(0.13,0.14,0.16), smoothstep(0.78,0.97,vUV.y)*0.55);
     }
     // 光照(roll/pitch/str)/环境光(图片平均色×ambCoef)/各向异性/法线贴图全参数生效
@@ -2909,7 +2909,8 @@ void volumetricRaymarchAll(inout vec3 rgb, inout float alpha){
         vec3 tri = (vvB < 0.55f) ? mix(cBack, cSide, smoothstep(0.05,0.55,vvB))
                                  : mix(cSide, cBelly, smoothstep(0.55,0.90,vvB));
         // #R9n51b: 整体×0.72压暗 — pbr光照把tri洗亮(渲染图实锤背灰偏浅)
-        body = mix(body, tri, 0.82) * 0.72;
+        // #R9n59c: 0.72→0.62+tri锁色0.82→0.88 — 平视帧实锤体色仍偏银白
+        body = mix(body, tri, 0.88) * 0.62;
     }
     // #R9n46: 鲸(fsv6)三段色 — 真蓝鲸俯视: 背蓝灰/侧浅灰/腹白(比海豚整体亮1档,
     // 旧无分支=贴图暗色×弱光=深海幽灵全黑渲染图实锤)
