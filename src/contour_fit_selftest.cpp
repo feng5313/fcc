@@ -781,6 +781,10 @@ int contourFitSelftestMain(const std::string& workDir) {
                 {"tol8p1", [] { ContourFitParams p; p.tolerance = 8; p.precision = 1.0f; return p; }()},
                 {"tol32s06", [] { ContourFitParams p; p.scale = 0.6f; return p; }()},
                 {"tol32s04", [] { ContourFitParams p; p.scale = 0.4f; return p; }()},
+                {"hue50", [] { ContourFitParams p; p.tolerance = 48; p.hueWeight = 0.5f; return p; }()},
+                {"hsvMix", [] { ContourFitParams p; p.tolerance = 48; p.hueWeight = 0.34f; p.satWeight = 0.33f; p.valWeight = 0.33f; return p; }()},
+                {"tol64hue", [] { ContourFitParams p; p.tolerance = 64; p.hueWeight = 0.5f; return p; }()},
+                {"tol64hsv", [] { ContourFitParams p; p.tolerance = 64; p.hueWeight = 0.34f; p.satWeight = 0.33f; p.valWeight = 0.33f; return p; }()},
             };
             std::string outDir = "temp/salmon_fit";
             std::filesystem::create_directories(outDir);
@@ -856,10 +860,11 @@ int contourFitSelftestMain(const std::string& workDir) {
                 cliPrint("  %s %-10s ok=%d ratio=%.2f anchors=%d\n", ci.tag,
                          c.name, ok ? 1 : 0, ratio,
                          ok ? (int)out.anchors.size() : 0);
-                // def参数输出完整审核图集(全图+四象限2x), 其余仅full
+                // def+HSV参数输出完整审核图集(全图+四象限2x), 其余仅full
                 fprintf(stderr, "[T9] %s %s render start\n", ci.tag, c.name);
                 fflush(stderr);
-                if (std::string(c.name) == "def") {
+                std::string cname(c.name);
+                if (cname == "def" || cname == "hue50" || cname == "hsvMix") {
                     char fp[512];
                     snprintf(fp, sizeof(fp), "%s/%s_fit_%s",
                              outDir.c_str(), ci.tag, c.name);
