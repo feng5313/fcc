@@ -892,26 +892,8 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
         if (drawn >= kMaxCurvesDraw || vertexUsed >= kVertexBudget) break;
         if (C.bez.empty()) continue;
         s_pts.clear();
-        // ── 草叶显示跟随摆动 (与 ps_sway 草实体场/纵向弯曲同源近似:
-        //   风场快照 s_ampSmooth/s_dirX·Y/s_phase — hash 项以连续 sin 近似,
-        //   只影响叶间微差不影响同步观感) ──
-        const bool blade = (C.kind == swayrecog::CK_Blade && !C.isForest);
-        float rootU = (C.rU != 0.0f || C.rV != 0.0f)
-                          ? C.rU
-                          : (C.u.empty() ? 0.0f : C.u.front());
-        float rootV = (C.rU != 0.0f || C.rV != 0.0f)
-                          ? C.rV
-                          : (C.v.empty() ? 0.0f : C.v.front());
-        float bendNow = 0.0f;
-        if (blade && s_height.valid) {
-            float hSeed = fmodf(sinf(rootU * 97.31f + rootV * 57.17f) *
-                                43758.55f, 1.0f);
-            float proj = rootU * s_dirX + rootV * s_dirY;
-            float env = 0.62f + 0.38f * sinf(proj * 6.2832f / 0.18f -
-                                             s_phase * 0.9f);
-            bendNow = env * s_ampSmooth * 0.60f +         // ×2 草增益
-                      0.03f * sinf(s_phase * 1.2f + hSeed * 6.28f);
-        }
+        // 物理数据曲线 = 静态叠加 (风主 #8238: 每帧疯狂晃动的绿色线条 =
+        //   狗屎 — 摆动由 ps_sway 像素位移承担, 物理数据保持静止参考)
         for (const auto& B : C.bez) {
             for (int k = (s_pts.empty() ? 1 : 0); k <= 8; k++) {
                 float t = (float)k / 8.0f;
@@ -920,15 +902,6 @@ void drawPhysicsCurvesOverlay(ImDrawList* dl, float centerX, float centerY,
                 // 物理数据不越出图片范围 (letterbox 黑边禁显示 #8235)
                 u = (std::max)(0.0f, (std::min)(1.0f, u));
                 v = (std::max)(0.0f, (std::min)(1.0f, v));
-                if (blade && bendNow != 0.0f) {
-                    // t = 根0 → 梢1; 弯曲量 ∝ shape(t)×弧长 (根锁)
-                    float nRaw = (float)C.bez.size();
-                    float tt = ((float)s_pts.size() + t) /
-                               (std::max)(nRaw * 8.0f, 1.0f);
-                    float shape = tt * tt * (3.0f - 2.0f * tt);
-                    // 位移沿水平方向 (纵向弯曲 = 左右弯)
-                    u += bendNow * shape * 0.35f;
-                }
                 s_pts.push_back(toScreen(u, v));
             }
         }

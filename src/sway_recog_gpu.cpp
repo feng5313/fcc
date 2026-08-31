@@ -125,6 +125,10 @@ struct Seg {
     //   并集填满线框且互不重叠 #8237; 向下单位向量)
     float dirLx = 0, dirLy = 1, tanLx = 0, tanLy = 1;
     float dirRx = 0, dirRy = 1, tanRx = 0, tanRy = 1;
+    // 端部实体侧边界 = 线框多边形实际边界点列 (bndL*=首实体左端/
+    //   bndR*=末实体右端; 线框端部无垂直线 → 侧边界沿用户画的边 #8238)
+    std::vector<float> bndLU, bndLV;   // 首实体: 弧首 → 底 (顺序)
+    std::vector<float> bndRU, bndRV;   // 末实体: 弧尾 → 底 (顺序)
 };
 
 /// 段轮廓 vs 模型归一残差; tri: 左右直边; arc: 半椭圆
@@ -240,13 +244,31 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
     Env env;
     buildEnv(poly, (int)rp.envRes, env);
     if (env.hi < env.lo) return;
-    const auto& top = env.top;
+    auto& top = env.top;                           // 边缘列置无效需可写
     const float inv1 = 1.0f / rp.envRes;
-    // 线框全局底 (草实体统一底边 → 草丛/草叶并集填满线框底部 #8237)
     float frameBot = -1e9f;
     for (int x = env.lo; x <= env.hi; x++)
         if (env.bot[x] > -1e8f && env.bot[x] > frameBot)
             frameBot = env.bot[x];
+    // 图片边缘 3 列包络置无效 (clip 裁剪切面不生成贴边实体 #8238)
+    for (int x = env.lo; x <= (std::min)(env.hi, 2); x++) top[x] = 1e9f;
+    for (int x = (std::max)(env.lo, env.res - 3); x <= env.hi; x++)
+        top[x] = 1e9f;
+    // 贴图片顶的切面列无效 (线框出顶 → clip 顶边切面假峰 #8238)
+    for (int x = env.lo; x <= env.hi; x++)
+        if (top[x] < 1e8f && top[x] < 0.008f) top[x] = 1e9f;
+    // INF 邻接传播 ×3 (clip 切面列 = 与无效区邻接的有效列 → 无效;
+    //   根治切面假峰/长竖线 #8238; 副本快照防链式全灭; 邻接判定限制
+    //   在 [lo,hi] 内 — 包络外初始 1e9 不是 INF 源)
+    for (int pass = 0; pass < 3; pass++) {
+        std::vector<float> orig = top;
+        for (int x = env.lo; x <= env.hi; x++) {
+            if (orig[x] > 1e8f) continue;
+            if ((x - 1 >= env.lo && orig[x - 1] > 1e8f) ||
+                (x + 1 <= env.hi && orig[x + 1] > 1e8f))
+                top[x] = 1e9f;
+        }
+    }
 
     // ── 峰候选: 局部极小 + 平台中心化 (光滑贝塞尔输入, 无噪声) ──
     std::vector<int> peaks;
@@ -271,10 +293,13 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
     //    锚点抖动 (minDepth UV) — 用户画的凸起全部保留 (风主: 凸起数 =
     //    实体数, 一一对应) ──
     auto valleyBetween = [&](int a, int b, float& vOut) {
-        int gx = a;
-        float gv = top[a];
-        for (int x = a; x <= b; x++)
+        int gx = -1;
+        float gv = -1e9f;
+        for (int x = a; x <= b; x++) {
+            if (top[x] > 1e8f) continue;           // 跳过无效列 (边缘/空)
             if (top[x] > gv) { gv = top[x]; gx = x; }
+        }
+        if (gx < 0) { gx = (a + b) / 2; gv = top[(std::max)(a, (std::min)(b, gx))]; }
         vOut = gv;
         return gx;
     };
@@ -283,15 +308,21 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
         int p = peaks[i];
         int xl, xr;
         float baseL, baseR;
+        // 线框端点基线: env.lo/hi 列可能被边缘无效化 → 向内找最近有效列
+        auto endBase = [&](int xe, int dir) {
+            for (int x = xe; x >= env.lo && x <= env.hi; x += dir)
+                if (top[x] < 1e8f) return top[x];
+            return top[xe];
+        };
         if (i == 0) {
             xl = env.lo;
-            baseL = top[env.lo];
+            baseL = endBase(env.lo, +1);
         } else {
             xl = valleyBetween(peaks[i - 1], p, baseL);
         }
         if (i + 1 == peaks.size()) {
             xr = env.hi;
-            baseR = top[env.hi];
+            baseR = endBase(env.hi, -1);
         } else {
             xr = valleyBetween(p, peaks[i + 1], baseR);
         }
@@ -411,6 +442,38 @@ void splitSegs(const std::vector<Vec2>& poly, bool isForest,
         A.dirRy = B.dirLy = gy;
         A.tanRx = B.tanLx = ttx;
         A.tanRy = B.tanLy = tty;
+    }
+
+    // ── 端部实体侧边界 = 线框多边形实际边界 (#8238: 线框端部无垂直线) ──
+    //   首实体左边界 / 末实体右边界 = 沿用户画的线框边 (从弧线端点到底)
+    if (!segs.empty() && (int)poly.size() > 2) {
+        auto collectBnd = [&](Seg& sg, bool atRight) {
+            float uEnd = atRight ? sg.arcU.back() : sg.arcU.front();
+            size_t n = poly.size(), i0 = 0;
+            float best = 1e9f;
+            for (size_t i = 0; i < n; i++) {
+                float d = fabsf(poly[i].x - uEnd) +
+                          fabsf(poly[i].y - sg.baseV) * 0.5f;
+                if (d < best) { best = d; i0 = i; }
+            }
+            // 边界方向 = 相邻两点 v 更大 (向下) 的方向
+            Vec2 nx0 = poly[(i0 + 1) % n], pv0 = poly[(i0 + n - 1) % n];
+            int stp = (nx0.y >= pv0.y) ? 1 : -1;
+            std::vector<float>& bu = atRight ? sg.bndRU : sg.bndLU;
+            std::vector<float>& bv = atRight ? sg.bndRV : sg.bndLV;
+            bu.clear();
+            bv.clear();
+            bu.push_back(uEnd);
+            bv.push_back(atRight ? sg.arcV.back() : sg.arcV.front());
+            for (int k = 0; k <= (int)n; k++) {
+                size_t i = ((size_t)((long long)i0 + stp * k) % n + n) % n;
+                bu.push_back(poly[i].x);
+                bv.push_back(poly[i].y);
+                if (poly[i].y >= sg.botV - 0.002f) break;   // 到线框底
+            }
+        };
+        collectBnd(segs.front(), false);           // 首实体左边界
+        collectBnd(segs.back(), true);             // 末实体右边界
     }
 }
 
@@ -624,10 +687,37 @@ void emitSeg(const Seg& s, bool isForest, const RecogParams& rp,
         BL.cx2 = uL - s.tanLx * 0.28f * drop;
         BL.cy2 = baseV - s.tanLy * 0.28f * drop;
         BL.x1 = uL; BL.y1 = baseV;
-        tf.bez.push_back(BR);
-        tf.bez.push_back(bezLine(xRe, botV, xLe, botV));
-        tf.bez.push_back(BL);
-        float cxm = 0.5f * (xLe + xRe);
+        // 右延伸边: 末实体 = 线框右端实际边界 (无垂直线); 中间 = 共享谷曲线
+        bool hasBR = !s.bndRU.empty();
+        bool hasBL = !s.bndLV.empty();
+        float bxR = xRe, bxL = xLe;
+        if (hasBR) {
+            Curve b;
+            b.u = s.bndRU;
+            b.v = s.bndRV;
+            b.closed = false;
+            polylineToBez(b, true);
+            for (const auto& Z : b.bez) tf.bez.push_back(Z);
+            bxR = s.bndRU.back();
+        } else {
+            tf.bez.push_back(BR);
+        }
+        // 左延伸边 (反向: 底左 → 弧首); 首实体 = 线框左端实际边界
+        if (hasBL) {
+            std::vector<float> ru(s.bndLU.rbegin(), s.bndLU.rend());
+            std::vector<float> rv(s.bndLV.rbegin(), s.bndLV.rend());
+            Curve b;
+            b.u = std::move(ru);
+            b.v = std::move(rv);
+            b.closed = false;
+            polylineToBez(b, true);
+            for (const auto& Z : b.bez) tf.bez.push_back(Z);
+            bxL = s.bndLU.back();
+        } else {
+            tf.bez.push_back(BL);
+        }
+        tf.bez.push_back(bezLine(bxR, botV, bxL, botV));
+        float cxm = 0.5f * (bxL + bxR);
         tf.rU = cxm;                     // 底边中点 (叶摆显示支点)
         tf.rV = botV;
         // 折线 (u/v: 诊断/重叠断言; bez 为最终物理数据)
@@ -670,12 +760,51 @@ void buildStatsLine(Result& out) {
 // ============================================================================
 // 识别入口: 纯贝塞尔直算 (线框凸起 → 实体一一对应; 无像素分析)
 // ============================================================================
+/// 多边形裁剪到 [0,1]² 图片矩形 (Sutherland-Hodgman) — 出图线框段
+///   不生成物理数据 (风主: 画到图片外的绿色线条 = 狗屎, 根治)
+static std::vector<Vec2> clipPolyRect(const std::vector<Vec2>& poly) {
+    auto clipEdge = [](std::vector<Vec2> in, bool xAxis, float lo,
+                       float hi, bool keepGe) {
+        std::vector<Vec2> out;
+        auto inside = [&](const Vec2& p) {
+            float v = xAxis ? p.x : p.y;
+            return keepGe ? v >= lo : v <= hi;
+        };
+        auto hit = [&](const Vec2& a, const Vec2& b) {
+            float va = xAxis ? a.x : a.y;
+            float vb = xAxis ? b.x : b.y;
+            float t = (lo - va) / (vb - va);
+            return Vec2{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+        };
+        size_t n = in.size();
+        for (size_t i = 0; i < n; i++) {
+            Vec2 a = in[i], b = in[(i + 1) % n];
+            bool inA = inside(a), inB = inside(b);
+            if (inA) {
+                out.push_back(a);
+                if (!inB) out.push_back(hit(a, b));
+            } else if (inB) {
+                out.push_back(hit(a, b));
+            }
+        }
+        return out;
+    };
+    std::vector<Vec2> p = poly;
+    p = clipEdge(p, true, 0.0f, 1.0f, true);    // x ≥ 0
+    p = clipEdge(p, true, 0.0f, 1.0f, false);   // x ≤ 1
+    p = clipEdge(p, false, 0.0f, 1.0f, true);   // y ≥ 0
+    p = clipEdge(p, false, 0.0f, 1.0f, false);  // y ≤ 1
+    return p;
+}
+
 bool recognize(const std::vector<std::vector<Vec2>>& forestPolys,
                const std::vector<std::vector<Vec2>>& grassPolys,
                Result& out, const RecogParams& rp) {
     out = Result{};
     double t0 = platformGetTime();
-    for (const auto& poly : forestPolys) {
+    for (const auto& poly0 : forestPolys) {
+        std::vector<Vec2> poly = clipPolyRect(poly0);
+        if (poly.size() < 3) continue;
         std::vector<Seg> segs;
         splitSegs(poly, true, rp, segs);
         for (const auto& s : segs)
@@ -683,7 +812,9 @@ bool recognize(const std::vector<std::vector<Vec2>>& forestPolys,
         out.segTotal += (int)segs.size();
         for (const auto& s : segs) emitSeg(s, true, rp, out);
     }
-    for (const auto& poly : grassPolys) {
+    for (const auto& poly0 : grassPolys) {
+        std::vector<Vec2> poly = clipPolyRect(poly0);
+        if (poly.size() < 3) continue;
         std::vector<Seg> segs;
         splitSegs(poly, false, rp, segs);
         for (const auto& s : segs) {
